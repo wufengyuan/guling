@@ -1,0 +1,18 @@
+{
+  "name": "@guling/kernel-dsh",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "DSH 适配器：版本方言、profile 编译、ACP 驱动（全仓库唯一引用 DSH 的包）",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@guling/kernel-port": "workspace:*",
+    "@agentclientprotocol/sdk": "1.4.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh": "0.2.2-rc.1",
+    "@guling/kernel-contract": "workspace:*",
+    "@guling/runtime-launcher": "workspace:*",
+    "@guling/sim-model": "workspace:*"
+  }
+}
