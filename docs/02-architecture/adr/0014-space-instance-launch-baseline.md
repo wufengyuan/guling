@@ -31,6 +31,8 @@ related: [REQ-KER-005, REQ-SES-005, NFR-PRIV-002]
 - 缓解：会话凭据可即时吊销、只在数据平面有效且绑定实例（ADR-0010）；宿主启动后从进程环境删除密钥；容器非 root、只读根文件系统、无外网。
 - 根治：Kubernetes 启动器改为每实例一个 Pod（步骤 4.6）；compose 单机形态保留此风险并在部署文档中说明。
 
+- 实例原地重启（ADR-0017）保留 `dsh-home`，本基线"每次启动 `DSH_HOME` 为空"的前提在重启时不再成立，残余风险见 R16。
+
 ## 验证方式
 `experiments/src/v4-baseline.ts`；kernel-contract 中的"不安全能力不可开启"与"工具白名单"用例。
 

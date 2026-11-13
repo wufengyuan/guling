@@ -301,3 +301,10 @@
   - `web-search-deepseek` 和 `web-deepseek-api` 使用 `DEEPSEEK_API_KEY`。
   - 发往自定义网关的请求只额外带 `user-agent` 头。
   - Web/Desktop 的产品分析插件 `dsh-host-product-telemetry-otel` **不在** ACP 组合中（`ACP-CFG` 无此行）。
+
+
+## 会话恢复（实验 V6，2026-11-14）
+
+- ACP `session/resume` 依赖 `DSH_HOME` 中由内核自己保存的会话状态：进程被杀后以同一 `DSH_HOME` 重启，`resumeSession` 成功，模型请求带有崩溃前的历史，恢复时传入的 MCP 请求头（新凭据）生效；只保留 `dsh-home`、`home` 与 `agents-home` 重建即可。
+- 全新 `DSH_HOME` 或未知会话 id：`session/resume` 返回错误。
+- 古灵不读取这些状态文件，只决定重启时保留哪个目录（ADR-0017）。依据：`experiments/results-archive/v6-resume.json`。

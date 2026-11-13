@@ -1,0 +1,36 @@
+{
+  "dshVersion": "0.2.2-rc.1",
+  "date": "2026-11-14",
+  "dirsAfterFirst": [
+    "agents-home",
+    "dsh-home",
+    "home",
+    "launch",
+    "patches"
+  ],
+  "keep:dsh-home": {
+    "resumed": true,
+    "resumeMs": 800,
+    "historyCarried": true,
+    "credentialsSeen": [
+      "gls_after_1"
+    ]
+  },
+  "keep:dsh-home+home+agents-home": {
+    "resumed": true,
+    "resumeMs": 733,
+    "historyCarried": true,
+    "credentialsSeen": [
+      "gls_after_3"
+    ]
+  },
+  "fresh": {
+    "resumed": false,
+    "error": "KernelError: 内核调用失败"
+  },
+  "unknown": {
+    "resumed": false,
+    "error": "KernelError: 内核调用失败"
+  },
+  "pass": true
+}

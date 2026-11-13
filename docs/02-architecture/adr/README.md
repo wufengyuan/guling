@@ -18,3 +18,4 @@
 | [ADR-0014](0014-space-instance-launch-baseline.md) | 空间实例启动基线 | accepted |
 | [ADR-0015](0015-sql-repositories-and-openapi-validation.md) | 手写 SQL 仓储 + 以 OpenAPI 文档直接驱动接口校验 | accepted |
 | [ADR-0016](0016-audit-hash-chain-in-database.md) | 审计哈希链在数据库内计算，审计与业务变更经环境事务同提交 | accepted |
+| [ADR-0017](0017-in-place-instance-restart.md) | 实例崩溃后原地重启并恢复会话：只保留内核声明的状态目录 | accepted |

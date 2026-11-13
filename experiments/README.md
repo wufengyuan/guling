@@ -10,6 +10,7 @@
 | V3 | `src/v4-baseline.ts`（第 4 部分） | DSH 本地审批链路 | macOS 上未触发审批即写出工作区 → 人在回路走工具总线（ADR-0013） |
 | V4 | `src/v4-baseline.ts` | 安全基线、三级 AGENTS.md 隔离、重新开启无效 | 通过（ADR-0014） |
 | V5 | `src/v5-concurrency.ts` | 单实例并发基线 | 40 并发全部成功，p95 960 ms，RSS ≈ 400 MB → 默认上限 28 |
+| V6 | `src/v6-resume.ts` | 进程重启后 `session/resume` 能否恢复会话（步骤 2.12） | 保留 `dsh-home` 原地重启后恢复成功、历史延续、工具收到新凭据；全新目录与未知会话 id 失败（ADR-0017）。只在 rc.1 实测，rc.2 由契约测试覆盖 |
 
 运行：`node experiments/src/v1-token.ts`（自动启动脚本化模型、桩 MCP 与 DSH，无需 API key）。
 

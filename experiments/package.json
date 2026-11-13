@@ -5,11 +5,15 @@
   "type": "module",
   "description": "阶段 1 内核技术验证（V1–V5）。结论写入 ADR；本包代码不进入产品。",
   "dependencies": {
+    "@agentclientprotocol/sdk": "1.4.0",
     "@deepseek-ai/dsh": "0.2.2-rc.1",
     "@deepseek-ai/dsh-sdk-client": "0.2.2-rc.1",
-    "@agentclientprotocol/sdk": "1.4.0",
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@guling/kernel-contract": "workspace:*",
+    "@guling/kernel-dsh": "workspace:*",
+    "@guling/kernel-port": "workspace:*",
+    "@guling/runtime-launcher": "workspace:*",
     "@guling/sim-model": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "zod": "4.1.12"
   }
 }

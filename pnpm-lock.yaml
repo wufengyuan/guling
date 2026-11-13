@@ -322,6 +322,18 @@ importers:
       '@deepseek-ai/dsh-sdk-client':
         specifier: 0.2.2-rc.1
         version: 0.2.2-rc.1(727f7a5f6e3ddd991988d5cc5bcfa03f)
+      '@guling/kernel-contract':
+        specifier: workspace:*
+        version: link:../packages/kernel-contract
+      '@guling/kernel-dsh':
+        specifier: workspace:*
+        version: link:../packages/kernel-dsh
+      '@guling/kernel-port':
+        specifier: workspace:*
+        version: link:../packages/kernel-port
+      '@guling/runtime-launcher':
+        specifier: workspace:*
+        version: link:../packages/runtime-launcher
       '@guling/sim-model':
         specifier: workspace:*
         version: link:../packages/sim-model
