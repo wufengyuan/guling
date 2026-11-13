@@ -120,6 +120,19 @@ export class DshAcpDriver implements KernelDriver {
     await this.call('session/resume', () => this.connection.resumeSession({ sessionId, cwd: request.workingDirectory, mcpServers: request.toolMounts.map(this.dialect.driver.mcpServer) }));
   }
 
+  /** ACP `session/list` (one page) as a liveness probe; a hung kernel fails with `timeout`. */
+  async healthCheck(timeoutMs: number): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new KernelError('timeout', `health check exceeded ${timeoutMs}ms`)), timeoutMs);
+    });
+    try {
+      await Promise.race([this.call('session/list', () => this.connection.listSessions({})), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   onEvent(listener: (event: HarnessEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);

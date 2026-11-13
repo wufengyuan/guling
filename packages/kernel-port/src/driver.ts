@@ -23,6 +23,11 @@ export interface KernelDriver {
   closeSession(sessionId: string): Promise<void>;
   resumeSession(sessionId: string, request: Omit<OpenSessionRequest, 'model'>): Promise<void>;
   onEvent(listener: (event: HarnessEvent) => void): () => void;
+  /**
+   * Cheap round trip proving the kernel still answers. Present only when `capabilities.healthCheck` is true
+   * (ADR-0004: callers branch on the capability, never on the kernel version).
+   */
+  healthCheck?(timeoutMs: number): Promise<void>;
   shutdown(): Promise<void>;
 }
 

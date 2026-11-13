@@ -168,6 +168,12 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
       expect(Date.now() - started).toBeLessThan(15000);
     });
 
+    it('REQ-SES-002 健康检查在正常实例上成功（能力声明时）', async () => {
+      if (!factory.adapter.capabilities.healthCheck) return;
+      expect(rig.driver.healthCheck).toBeTypeOf('function');
+      await expect(rig.driver.healthCheck!(5000)).resolves.toBeUndefined();
+    });
+
     it('REQ-KER-001 已关闭的会话不能再发消息', async () => {
       const s = await rig.driver.openSession({ workingDirectory: userDir('u1'), toolMounts: [] });
       await rig.driver.closeSession(s.sessionId);

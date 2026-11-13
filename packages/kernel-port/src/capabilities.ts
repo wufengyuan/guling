@@ -26,6 +26,8 @@ export const KernelCapabilities = z.object({
   subagentsInheritSessionTools: z.boolean(),
   /** Layered AGENTS.md instruction files are loaded from the working directory chain. */
   instructionFiles: z.boolean(),
+  /** The driver implements `healthCheck()` (a cheap round trip that detects hung kernels). */
+  healthCheck: z.boolean(),
 });
 export type KernelCapabilities = z.infer<typeof KernelCapabilities>;
 

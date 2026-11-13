@@ -132,6 +132,7 @@ export const v0_2_2: DshDialect = {
     externalPermissionRequests: true,
     subagentsInheritSessionTools: false,
     instructionFiles: true,
+    healthCheck: true,
   },
   launch: {
     imageBinPath: '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js',

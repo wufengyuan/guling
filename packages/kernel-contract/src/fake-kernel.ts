@@ -198,6 +198,10 @@ class FakeDriver implements KernelDriver {
     s.closed = false;
   }
 
+  async healthCheck(): Promise<void> {
+    if (this.exited) throw new KernelError('closed', 'instance exited');
+  }
+
   onEvent(listener: (event: HarnessEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -220,6 +224,7 @@ export class FakeKernelAdapter implements KernelAdapter {
     externalPermissionRequests: false,
     subagentsInheritSessionTools: false,
     instructionFiles: true,
+    healthCheck: true,
   };
   readonly nativeTools: readonly string[] = [];
 
