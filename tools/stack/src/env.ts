@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { dirname, join } from 'node:path';
 
 /** Secrets generated once per machine and stored in deploy/compose/.env (gitignored). */
-const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET'] as const;
+const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET', 'MODEL_GATEWAY_KEY'] as const;
 
 const DEFAULTS: Record<string, string> = {
   PG_PORT: '15432',

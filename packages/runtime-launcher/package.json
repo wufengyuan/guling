@@ -3,7 +3,15 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "与内核无关的本地进程启动器：执行 LaunchPlan，返回 stdio 通道（runtime-host 与契约测试共用）",
-  "exports": { ".": "./src/index.ts" },
-  "dependencies": { "@guling/kernel-port": "workspace:*" }
+  "description": "\u4e0e\u5185\u6838\u65e0\u5173\u7684\u672c\u5730\u8fdb\u7a0b\u542f\u52a8\u5668\uff1a\u6267\u884c LaunchPlan\uff0c\u8fd4\u56de stdio \u901a\u9053\uff08runtime-host \u4e0e\u5951\u7ea6\u6d4b\u8bd5\u5171\u7528\uff09",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@guling/kernel-port": "workspace:*",
+    "ws": "8.18.3"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.1"
+  }
 }

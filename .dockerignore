@@ -1,0 +1,9 @@
+**/node_modules
+.git
+.data
+.tools
+deploy/compose/.env
+deploy/compose/.generated
+experiments/results
+**/*.log
+**/.DS_Store

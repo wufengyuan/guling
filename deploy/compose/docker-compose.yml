@@ -13,6 +13,7 @@ networks:
 volumes:
   pgdata: {}
   seaweed: {}
+  dsh-instances: {}
 
 services:
   postgres:
@@ -91,4 +92,22 @@ services:
       interval: 3s
       timeout: 3s
       retries: 30
+    restart: unless-stopped
+
+  # DSH 运行时（ADR-0009、ADR-0014）：只接入无出口的 kernel 网络；非 root、只读根文件系统
+  runtime-dsh:
+    build:
+      context: ../..
+      dockerfile: runtime/dsh-0.2.2-rc.1/Dockerfile
+    image: guling-dsh-runtime:0.2.2-rc.1-dev
+    environment:
+      RUNTIME_HOST_SECRET: ${RUNTIME_HOST_SECRET:?run pnpm stack:up}
+      SECRET_GULING_MODEL_KEY: ${MODEL_GATEWAY_KEY:?run pnpm stack:up}
+    volumes:
+      - dsh-instances:/var/lib/guling/instances
+    tmpfs: [/tmp]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [kernel]
     restart: unless-stopped

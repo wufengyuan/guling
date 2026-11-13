@@ -14,7 +14,7 @@ export default defineConfig({
       {
         test: {
           name: 'contract',
-          include: ['packages/*/test/**/*.contract.test.ts'],
+          include: ['packages/*/test/**/*.contract.test.ts', 'apps/*/test/**/*.contract.test.ts'],
           testTimeout: 120_000,
           hookTimeout: 120_000,
           fileParallelism: false,

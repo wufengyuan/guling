@@ -97,3 +97,5 @@ export function launchLocal(input: LaunchPlanInput, options: LocalLaunchOptions)
     },
   } as StdioChannel & { readonly stderrTail: string };
 }
+
+export { launchRemote, type RemoteHost } from './remote.ts';

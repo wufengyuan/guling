@@ -1,0 +1,123 @@
+openapi: 3.1.0
+info:
+  title: 古灵 runtime-host 内部接口
+  version: 0.1.0
+  description: |
+    运行时宿主在无外网出口的 kernel 网络中执行内核启动计划，并经 WebSocket 中继内核进程的 stdio（ADR-0009）。
+    仅供 server（运行时池）调用。除 /healthz 外均需 `Authorization: Bearer <RUNTIME_HOST_SECRET>`。
+    stdio 帧可能包含会话凭据：宿主不记录帧内容。
+servers:
+  - url: http://runtime-dsh:7070
+security:
+  - bearer: []
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      x-req: [REQ-KER-008]
+      security: []
+      responses:
+        '200':
+          description: 存活
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean }, instances: { type: integer } }, required: [ok, instances] }
+  /instances:
+    post:
+      operationId: createInstance
+      x-req: [REQ-KER-008]
+      summary: 按启动计划拉起内核实例
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LaunchPlan' }
+      responses:
+        '201':
+          description: 已启动
+          content:
+            application/json:
+              schema: { type: object, properties: { instanceId: { type: string }, startedAt: { type: string, format: date-time } }, required: [instanceId, startedAt] }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+    get:
+      operationId: listInstances
+      x-req: [REQ-KER-008]
+      responses:
+        '200':
+          description: 实例列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    instanceId: { type: string }
+                    startedAt: { type: string, format: date-time }
+                    exit: { oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/Exit' }] }
+                    attached: { type: boolean }
+                  required: [instanceId, startedAt, exit, attached]
+        '401': { $ref: '#/components/responses/Error' }
+  /instances/{instanceId}:
+    delete:
+      operationId: deleteInstance
+      x-req: [REQ-KER-008]
+      summary: 终止并移除实例（先关闭 stdin，宽限后 SIGTERM / SIGKILL）
+      parameters:
+        - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
+      responses:
+        '204': { description: 已终止 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /instances/{instanceId}/stdio:
+    get:
+      operationId: attachStdio
+      x-req: [REQ-KER-008]
+      summary: WebSocket 升级；二进制帧双向中继 stdin / stdout
+      description: |
+        同一时刻只允许一个连接。未连接期间的输出有界缓冲（默认 4 MiB，超出即终止实例）。
+        进程退出时以关闭码 4000 关闭连接，关闭原因为 JSON `{ code, signal }`。
+      parameters:
+        - { name: instanceId, in: path, required: true, schema: { type: string } }
+      responses:
+        '101': { description: 已升级为 WebSocket }
+        '403': { description: 未认证、实例不存在、已退出或已有连接 }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        details: { type: array, items: { type: string } }
+      required: [code, message]
+    Exit:
+      type: object
+      properties:
+        code: { type: [integer, 'null'] }
+        signal: { type: [string, 'null'] }
+      required: [code, signal]
+    LaunchPlan:
+      description: 与 packages/kernel-port 的 LaunchPlan 一致；路径相对实例根目录，`${INSTANCE_ROOT}` 由宿主替换。
+      type: object
+      properties:
+        instanceId: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' }
+        command: { type: string, description: 必须在宿主的可执行程序白名单内 }
+        args: { type: array, items: { type: string } }
+        env: { type: object, additionalProperties: { type: string }, description: 变量名必须在宿主的环境变量白名单内 }
+        files: { type: array, items: { type: object, properties: { path: { type: string }, content: { type: string } }, required: [path, content] } }
+        launchDir: { type: string }
+        dirs: { type: array, items: { type: string } }
+        secretEnv: { type: array, items: { type: string }, description: 由宿主按名注入的密钥变量；值永不随计划传输 }
+      required: [instanceId, command, args, env, files, launchDir]

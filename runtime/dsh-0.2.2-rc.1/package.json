@@ -1,0 +1,6 @@
+{
+  "name": "guling-dsh-runtime-0.2.2-rc.1",
+  "private": true,
+  "description": "运行时镜像中的 DSH 安装（锁定版本，ADR-0002）",
+  "dependencies": { "@deepseek-ai/dsh": "0.2.2-rc.1" }
+}

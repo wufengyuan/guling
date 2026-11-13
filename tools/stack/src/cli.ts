@@ -9,6 +9,10 @@ const root = resolve(import.meta.dirname, '../../..');
 const composeDir = resolve(root, 'deploy/compose');
 const envPath = resolve(composeDir, '.env');
 
+function composeArgs(args: string[]): string[] {
+  return ['compose', '-f', resolve(composeDir, 'docker-compose.yml'), '--env-file', envPath, ...args];
+}
+
 function compose(args: string[]): number {
   const result = spawnSync('docker', ['compose', '-f', resolve(composeDir, 'docker-compose.yml'), '--env-file', envPath, ...args], {
     stdio: 'inherit',
@@ -38,7 +42,12 @@ switch (command) {
     process.exit(compose(['ps', ...rest]));
     break;
   case 'smoke': {
-    const results = await runChecks(env);
+    const results = await runChecks(env, {
+      exec(service, args) {
+        const r = spawnSync('docker', composeArgs(['exec', '-T', service, ...args]), { encoding: 'utf8' });
+        return { code: r.status ?? 1, stdout: r.stdout ?? '' };
+      },
+    });
     for (const r of results) console.log(`${r.ok ? '✔' : '✘'} ${r.name}  (${r.detail})`);
     const failed = results.filter((r) => !r.ok).length;
     console.log(failed === 0 ? `冒烟通过：${results.length} 项` : `冒烟失败：${failed}/${results.length} 项`);

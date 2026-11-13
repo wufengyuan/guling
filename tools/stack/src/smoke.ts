@@ -7,7 +7,31 @@ export interface CheckResult {
   detail: string;
 }
 
-export type Check = (env: Record<string, string>) => Promise<CheckResult>;
+export interface CheckContext {
+  /** Runs a command inside a compose service; returns { code, stdout }. */
+  exec(service: string, args: string[]): { code: number; stdout: string };
+}
+
+export type Check = (env: Record<string, string>, ctx: CheckContext) => Promise<CheckResult>;
+
+const nodeEval = (code: string) => ['node', '-e', code];
+
+export const runtimeHealthCheck: Check = async (_env, ctx) => {
+  const r = ctx.exec('runtime-dsh', nodeEval("fetch('http://127.0.0.1:7070/healthz').then(r=>r.json()).then(j=>{console.log(JSON.stringify(j));process.exit(j.ok?0:1)}).catch(()=>process.exit(1))"));
+  return { name: 'runtime-dsh：健康检查', ok: r.code === 0, detail: r.stdout.trim() || `exit ${r.code}` };
+};
+
+export const runtimeNonRootCheck: Check = async (_env, ctx) => {
+  const r = ctx.exec('runtime-dsh', nodeEval('console.log(process.getuid())'));
+  const uid = r.stdout.trim();
+  return { name: 'runtime-dsh：以非 root 运行', ok: r.code === 0 && uid !== '' && uid !== '0', detail: `uid=${uid}` };
+};
+
+export const runtimeNoEgressCheck: Check = async (_env, ctx) => {
+  // ADR-0006 / NFR-PRIV-002: the kernel network has no route out.
+  const r = ctx.exec('runtime-dsh', nodeEval("fetch('https://registry.npmmirror.com',{signal:AbortSignal.timeout(4000)}).then(()=>{console.log('reachable');process.exit(0)}).catch(e=>{console.log('blocked:'+(e.cause?.code??e.name));process.exit(3)})"));
+  return { name: 'runtime-dsh：无法访问外网', ok: r.code === 3, detail: r.stdout.trim() };
+};
 
 async function httpCheck(name: string, url: string, accept: (status: number, body: string) => boolean): Promise<CheckResult> {
   try {
@@ -68,8 +92,8 @@ export const s3Check: Check = (env) =>
 export const edgeCheck: Check = (env) =>
   httpCheck('edge：健康检查与首页', `http://127.0.0.1:${env.EDGE_PORT}/healthz`, (status, body) => status === 200 && body.trim() === 'ok');
 
-export const CHECKS: Check[] = [postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck];
+export const CHECKS: Check[] = [postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck];
 
-export async function runChecks(env: Record<string, string>, checks: Check[] = CHECKS): Promise<CheckResult[]> {
-  return Promise.all(checks.map((check) => check(env)));
+export async function runChecks(env: Record<string, string>, ctx: CheckContext, checks: Check[] = CHECKS): Promise<CheckResult[]> {
+  return Promise.all(checks.map((check) => check(env, ctx)));
 }

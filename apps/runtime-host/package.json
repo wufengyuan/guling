@@ -1,0 +1,21 @@
+{
+  "name": "@guling/runtime-host",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "\u8fd0\u884c\u65f6\u5bbf\u4e3b\uff1a\u5728\u5185\u6838\u7f51\u7edc\u4e2d\u6309\u542f\u52a8\u8ba1\u5212\u62c9\u8d77\u5185\u6838\u8fdb\u7a0b\u5e76\u7ecf WebSocket \u4e2d\u7ee7 stdio\uff08\u4e0e\u5185\u6838\u65e0\u5173\uff0cADR-0009\uff09",
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@guling/kernel-port": "workspace:*",
+    "@guling/runtime-launcher": "workspace:*",
+    "ws": "8.18.3"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.1",
+    "@guling/kernel-contract": "workspace:*",
+    "@guling/kernel-dsh": "workspace:*",
+    "@deepseek-ai/dsh": "0.2.2-rc.1"
+  }
+}
