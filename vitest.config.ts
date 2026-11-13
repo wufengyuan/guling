@@ -8,7 +8,18 @@ export default defineConfig({
         test: {
           name: 'unit',
           include: ['packages/*/test/**/*.test.ts', 'apps/*/test/**/*.test.ts', 'apps/connectors/*/test/**/*.test.ts', 'tools/*/test/**/*.test.ts'],
-          exclude: ['**/*.contract.test.ts', '**/*.isolation.test.ts', '**/node_modules/**'],
+          exclude: ['**/*.contract.test.ts', '**/*.isolation.test.ts', '**/node_modules/**', 'apps/workbench/**'],
+        },
+      },
+      {
+        // Web workbench (spec 006): components and browser modules in jsdom.
+        extends: './apps/workbench/vite.config.ts',
+        test: {
+          name: 'web',
+          root: './apps/workbench',
+          environment: 'jsdom',
+          include: ['test/**/*.test.{ts,tsx}'],
+          setupFiles: ['test/setup.ts'],
         },
       },
       {

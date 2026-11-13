@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile } from '@guling/kernel-port';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
-import { ApprovalService, CredentialService, DomainError, EventLog, RuntimePool, SessionService, WorkspaceService, type AuditSink, type CredentialContext, type Principal, type TenancyService, type Transactor } from '../src/index.ts';
+import { ApprovalService, CredentialService, DomainError, sensitiveHintOf, EventLog, RuntimePool, SessionService, WorkspaceService, type AuditSink, type CredentialContext, type Principal, type TenancyService, type Transactor } from '../src/index.ts';
 import { MemoryCredentialStore } from './fakes.ts';
 import { MemoryApprovals, MemoryEvents, MemoryFs, MemoryInstances, MemoryInstructions, MemoryKernels, MemoryLauncher, MemorySessions } from './runtime-fakes.ts';
 
@@ -77,6 +77,16 @@ function setup(options: { auditFails?: (type: string) => boolean } = {}) {
   };
   return { approvals, sessions, store, events, audits, due, principals, sessionStore, contextOf, launcher };
 }
+
+describe('REQ-APR-001 敏感提示（规格 006 AC9）', () => {
+  it('flags questions that contain or ask for personal data, on normalised text', () => {
+    expect(sensitiveHintOf('请提供患者的身份证号')).toBe(true);
+    expect(sensitiveHintOf('请告诉我您的验证码')).toBe(true);
+    expect(sensitiveHintOf('病人电话 138 1234 5678 对吗')).toBe(true);
+    expect(sensitiveHintOf('请确认就诊科室')).toBe(false);
+    expect(sensitiveHintOf('请选择', ['13812345678', '其他'])).toBe(true); // options count too
+  });
+});
 
 describe('REQ-APR-001 待办', () => {
   it('ask_user creates a pending to-do at once and records approval.requested in the session', async () => {

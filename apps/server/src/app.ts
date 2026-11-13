@@ -25,6 +25,14 @@ export const REDACT_PATHS = [
   'body.password',
 ];
 
+function sameOrigin(origin: string, host: string | undefined): boolean {
+  try {
+    return host !== undefined && new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
 export async function buildApp(deps: ServerDeps, options: ServerOptions): Promise<FastifyInstance> {
   const app = Fastify({
     logger: { level: options.logLevel ?? 'info', redact: { paths: REDACT_PATHS, censor: '[REDACTED]' }, ...(options.logStream ? { stream: options.logStream } : {}) },
@@ -33,6 +41,19 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
     genReqId: () => crypto.randomUUID(),
   });
   await app.register(cookie);
+  // API responses carry personal data: never stored by browsers on shared ward computers (spec 006 review L3).
+  app.addHook('onSend', async (request, reply) => {
+    if (request.url.startsWith('/api/')) reply.header('cache-control', 'no-store');
+  });
+  // CSRF beyond SameSite=Strict: a sibling sub-domain of the hospital intranet is "same site", so state-changing
+  // API requests must also be same-origin when the browser says where they come from (spec 006 review L5).
+  app.addHook('onRequest', async (request) => {
+    if (request.method === 'GET' || request.method === 'HEAD' || !request.url.startsWith('/api/')) return;
+    const site = request.headers['sec-fetch-site'];
+    const origin = request.headers.origin;
+    const crossSite = (site !== undefined && site !== 'same-origin' && site !== 'none') || (origin !== undefined && !sameOrigin(origin, request.headers.host));
+    if (crossSite) throw new DomainError('forbidden', '请求来源不被允许');
+  });
 
   app.setErrorHandler((error, request, reply) => {
     const traceId = request.id;

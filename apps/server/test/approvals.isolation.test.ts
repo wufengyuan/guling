@@ -90,14 +90,27 @@ describe('REQ-APR-001/002 待办闭环（真实数据库 + 假内核 + server �
     expect(toolResult).toBeDefined();
     const todos = (await app.inject({ method: 'GET', url: '/api/approvals', headers: { cookie } })).json() as { id: string; question: string; options: string[]; status: string }[];
     expect(todos).toHaveLength(1);
-    expect(todos[0]).toMatchObject({ question: '请确认就诊科室', options: ['心内科', '神经内科'], status: 'pending' });
+    expect(todos[0]).toMatchObject({ question: '请确认就诊科室', options: ['心内科', '神经内科'], status: 'pending', sensitiveHint: false });
     const decided = await app.inject({ method: 'POST', url: `/api/approvals/${todos[0]!.id}/decision`, headers: { cookie }, payload: { action: 'answer', text: '心内科' } });
     expect(decided.statusCode).toBe(200);
-    expect(decided.json()).toMatchObject({ status: 'answered', answer: '心内科' });
+    expect(decided.json()).toMatchObject({ status: 'answered', answer: '心内科', sensitiveHint: false });
     await expect
       .poll(async () => (await eventsOf(me.tenantId, s.id)).some((e) => e.type === 'message.delta' && String((e as { text?: string }).text).includes('已回答：心内科')), { timeout: 8000 })
       .toBe(true);
     expect((await app.inject({ method: 'POST', url: `/api/approvals/${todos[0]!.id}/decision`, headers: { cookie }, payload: { action: 'reject' } })).statusCode).toBe(409);
+    await app.inject({ method: 'DELETE', url: `/api/sessions/${s.id}`, headers: { cookie } });
+  });
+
+  it('REQ-APR-001 approvals carry sensitiveHint (spec 006 AC9)', async () => {
+    const cookie = cookieOf(await login('dr-a', 'doctor-password-1'));
+    const me = (await app.inject({ method: 'GET', url: '/api/me', headers: { cookie } })).json();
+    const s = (await app.inject({ method: 'POST', url: '/api/sessions', headers: { cookie }, payload: { spaceId, purpose: 'clinical' } })).json();
+    await app.inject({ method: 'POST', url: `/api/sessions/${s.id}/messages`, headers: { cookie }, payload: { text: '[[call:mcp__guling__ask_user {"question":"请提供患者的身份证号"}]]' } });
+    await expect.poll(async () => (await eventsOf(me.tenantId, s.id)).some((e) => e.type === 'approval.requested'), { timeout: 8000 }).toBe(true);
+    const todo = ((await app.inject({ method: 'GET', url: '/api/approvals', headers: { cookie } })).json() as { id: string; question: string; sensitiveHint: boolean }[]).find((t) => t.question === '请提供患者的身份证号')!;
+    expect(todo.sensitiveHint).toBe(true);
+    const decided = await app.inject({ method: 'POST', url: `/api/approvals/${todo.id}/decision`, headers: { cookie }, payload: { action: 'reject' } });
+    expect(decided.json()).toMatchObject({ status: 'rejected', sensitiveHint: true });
     await app.inject({ method: 'DELETE', url: `/api/sessions/${s.id}`, headers: { cookie } });
   });
 

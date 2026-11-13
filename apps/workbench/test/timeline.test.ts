@@ -1,0 +1,80 @@
+import { describe, expect, it } from 'vitest';
+import type { SessionEvent } from '../src/events/types.ts';
+import { reduceEvents } from '../src/timeline/model.ts';
+
+let seq = 0;
+const ev = (e: Record<string, unknown>): SessionEvent => ({ seq: ++seq, at: `2026-11-13T00:00:${String(seq).padStart(2, '0')}Z`, ...e }) as SessionEvent;
+
+describe('REQ-CH-001 AC6 时间线归并（队列模型）', () => {
+  it('assigns output to the oldest unfinished turn when messages were queued back to back', () => {
+    seq = 0;
+    const t = reduceEvents([
+      ev({ type: 'session.started', purpose: 'clinical' }),
+      ev({ type: 'user.message', text: 'A' }),
+      ev({ type: 'user.message', text: 'B' }),
+      ev({ type: 'message.delta', text: '回复' }),
+      ev({ type: 'message.delta', text: 'A' }),
+      ev({ type: 'turn.end', stopReason: 'end_turn' }),
+      ev({ type: 'message.delta', text: '回复B' }),
+    ]);
+    expect(t.turns.map((x) => [x.prompt, x.reply, x.done])).toEqual([
+      ['A', '回复A', true],
+      ['B', '回复B', false],
+    ]);
+  });
+
+  it('a delivered to-do result queues behind the running turn and is marked as such', () => {
+    seq = 0;
+    const t = reduceEvents([
+      ev({ type: 'user.message', text: '查一下' }),
+      ev({ type: 'approval.requested', approvalId: 'a1', kind: 'question', title: '科室', question: '科室？', expiresAt: 'x' }),
+      ev({ type: 'user.message', text: '[古灵待办 a1] 已回答：心内科', origin: 'approval' }),
+      ev({ type: 'approval.resolved', approvalId: 'a1', status: 'answered', answer: '心内科', delivered: true }),
+      ev({ type: 'message.delta', text: '第一轮的回复' }),
+      ev({ type: 'turn.end', stopReason: 'end_turn' }),
+      ev({ type: 'message.delta', text: '收到' }),
+    ]);
+    expect(t.turns[0]!.reply).toBe('第一轮的回复');
+    expect(t.turns[0]!.approvals.get('a1')).toMatchObject({ status: 'answered', answer: '心内科', delivered: true });
+    expect(t.turns[1]).toMatchObject({ fromApproval: true, reply: '收到' });
+  });
+
+  it('merges tool calls by id, replaces output, prefers toolName, records stop reasons and failures', () => {
+    seq = 0;
+    const t = reduceEvents([
+      ev({ type: 'user.message', text: 'x' }),
+      ev({ type: 'thought.delta', text: '想' }),
+      ev({ type: 'tool.call', toolCallId: 'c1', title: 'mcp__guling__ask_user', toolName: 'mcp__guling__ask_user', status: 'pending', input: { q: 1 } }),
+      ev({ type: 'tool.update', toolCallId: 'c1', status: 'in_progress', output: '部分' }),
+      ev({ type: 'tool.update', toolCallId: 'c1', status: 'completed', output: '完整输出' }),
+      ev({ type: 'permission.requested', title: 'write', decision: 'rejected' }),
+      ev({ type: 'usage', used: 10, size: 100 }),
+      ev({ type: 'turn.end', stopReason: 'cancelled' }),
+      ev({ type: 'user.message', text: 'y' }),
+      ev({ type: 'turn.failed', message: '本轮处理失败' }),
+    ]);
+    const [a, b] = t.turns;
+    expect(a!.thought).toBe('想');
+    expect(a!.tools.get('c1')).toMatchObject({ name: 'mcp__guling__ask_user', status: 'completed', output: '完整输出', input: { q: 1 } });
+    expect(a!.steps.map((s) => s.kind)).toEqual(['tool', 'permission']);
+    expect(a!.usage).toEqual({ used: 10, size: 100 });
+    expect(a!.stopReason).toBe('cancelled');
+    expect(b).toMatchObject({ done: true, failed: '本轮处理失败' });
+    expect(t.ended).toBe(false);
+  });
+
+  it('hides kernel.unknown and ends every open turn on a terminal event', () => {
+    seq = 0;
+    const t = reduceEvents([
+      ev({ type: 'user.message', text: 'a' }),
+      ev({ type: 'user.message', text: 'b' }),
+      ev({ type: 'kernel.unknown', kind: 'session/update:plan', raw: {} }),
+      ev({ type: 'session.interrupted', reason: '内核实例异常' }),
+    ]);
+    expect(t.hidden).toHaveLength(1);
+    expect(reduceEvents([ev({ type: 'session.started', purpose: 'clinical' })]).hidden.map((h) => h.type)).toEqual(['session.started']);
+    expect(t.turns.every((x) => x.done)).toBe(true);
+    expect(t.ended).toBe(true);
+    expect(t.notices[0]).toMatchObject({ type: 'session.interrupted', text: '内核实例异常' });
+  });
+});

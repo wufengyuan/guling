@@ -43,6 +43,15 @@ module.exports = {
       to: { path: ['^packages/kernel-dsh/', 'node_modules/@deepseek-ai/'] },
     },
     {
+      name: 'workbench-only-contracts',
+      comment: '工作台只依赖接口类型（contracts）与前端库，不得引用领域、数据库、内核或服务端代码（规格 006）',
+      severity: 'error',
+      from: { path: '^apps/workbench/' },
+      // Allowlist: only its own files, the contracts package and installed libraries. Bare `@guling/*` names catch
+      // undeclared workspace packages, which do not resolve to a path.
+      to: { pathNot: ['^apps/workbench/', '^packages/contracts/', 'node_modules/'], path: ['^(packages|apps|tools|e2e)/', '^@guling/(?!contracts($|/))'] },
+    },
+    {
       name: 'no-circular',
       severity: 'error',
       from: {},
@@ -54,6 +63,6 @@ module.exports = {
     exclude: { path: '(node_modules|/generated/)' },
     tsPreCompilationDeps: true,
     tsConfig: { fileName: 'tsconfig.json' },
-    enhancedResolveOptions: { exportsFields: ['exports'], conditionNames: ['import', 'require', 'node', 'default'], extensions: ['.ts', '.js', '.json'] },
+    enhancedResolveOptions: { exportsFields: ['exports'], conditionNames: ['import', 'require', 'node', 'default'], extensions: ['.ts', '.tsx', '.js', '.json'] },
   },
 };

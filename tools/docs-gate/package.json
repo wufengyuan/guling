@@ -10,6 +10,7 @@
     "docs-gate": "./src/cli.ts"
   },
   "dependencies": {
-    "@guling/db": "workspace:*"
+    "@guling/db": "workspace:*",
+    "yaml": "2.8.1"
   }
 }

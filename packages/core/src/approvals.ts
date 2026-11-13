@@ -7,7 +7,7 @@ import { DomainError } from './errors.ts';
 import type { SessionService } from './sessions.ts';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import type { TenancyService } from './tenancy.ts';
-import { sensitiveFindings } from './workspace.ts';
+import { normalizeForRules, sensitiveFindings } from './workspace.ts';
 
 export type ApprovalKind = 'question' | 'write';
 export type ApprovalStatus = 'pending' | 'answered' | 'approved' | 'rejected' | 'expired' | 'cancelled';
@@ -67,6 +67,18 @@ const LIST_LIMIT = 200;
 const MAX_TEXT = 2000;
 
 const shortId = (id: string) => id.replace(/-/g, '').slice(0, 8);
+/** Words that ask for personal data; matched on the normalised text (spec 006 AC9). */
+const REQUEST_WORDS = /身份证|证件号|手机号|电话号码|病历号|住院号|住址|密码|验证码|银行卡/;
+
+/**
+ * Heuristic hint for the workbench (spec 006 AC9, spec 004 security review I1): the question contains personal
+ * data or asks for it. Shown as a warning on the to-do card; never blocks anything.
+ */
+export function sensitiveHintOf(question: string, options: readonly string[] = []): boolean {
+  const text = [question, ...options].join('\n');
+  return sensitiveFindings(text).length > 0 || REQUEST_WORDS.test(normalizeForRules(text));
+}
+
 const titleOf = (question: string) => (sensitiveFindings(question).length > 0 ? '待回答的问题' : question.slice(0, 40));
 
 export class ApprovalService {

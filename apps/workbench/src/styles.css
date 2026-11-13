@@ -1,0 +1,58 @@
+:root {
+  --ink: #173f3a;
+  --ink-soft: #2f5a54;
+  --cinnabar: #b5401f;
+  --paper: #f5f2ea;
+  --rule: #ddd6c6;
+  --muted: #6b7470;
+  --serif: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+  --mono: "SF Mono", "Menlo", "Consolas", monospace;
+}
+html, body, #root { height: 100%; margin: 0; }
+body {
+  background:
+    radial-gradient(circle at 12% -10%, rgba(23, 63, 58, 0.06), transparent 45%),
+    repeating-linear-gradient(0deg, transparent 0 31px, rgba(23, 63, 58, 0.025) 31px 32px),
+    var(--paper);
+}
+.gl-brand { font-family: var(--serif); letter-spacing: 0.2em; color: #f5f2ea; font-size: 20px; }
+.gl-brand small { font-family: inherit; letter-spacing: 0.1em; opacity: 0.7; font-size: 12px; margin-left: 12px; }
+.gl-serif { font-family: var(--serif); }
+.gl-mono { font-family: var(--mono); font-size: 12px; }
+
+/* Login: a chart card with a stamped seal. */
+.gl-login { min-height: 100%; display: grid; place-items: center; }
+.gl-login-card { width: 360px; padding: 40px 36px 28px; background: #fffdf8; border: 1px solid var(--rule); box-shadow: 0 18px 40px -24px rgba(23, 63, 58, 0.45); position: relative; animation: gl-rise 420ms ease-out both; }
+.gl-login-card h1 { font-family: var(--serif); font-weight: 600; color: var(--ink); letter-spacing: 0.15em; margin: 0 0 4px; }
+.gl-seal { position: absolute; top: 22px; right: 26px; width: 46px; height: 46px; border: 2px solid var(--cinnabar); color: var(--cinnabar); font-family: var(--serif); display: grid; place-items: center; font-size: 13px; line-height: 1.1; text-align: center; transform: rotate(-8deg); opacity: 0.85; }
+
+/* Session index cards. */
+.gl-session { padding: 8px 10px; border-bottom: 1px solid var(--rule); cursor: pointer; }
+.gl-session:hover { background: rgba(23, 63, 58, 0.04); }
+.gl-session.is-selected { background: #e2dccb; box-shadow: inset 3px 0 0 var(--ink); }
+.gl-session-title { font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Conversation: records, not chat bubbles. */
+.gl-turn { border-left: 2px solid var(--rule); padding: 4px 0 18px 18px; margin-left: 6px; position: relative; animation: gl-rise 260ms ease-out both; }
+.gl-turn::before { content: ""; position: absolute; left: -6px; top: 8px; width: 10px; height: 10px; border-radius: 50%; background: var(--paper); border: 2px solid var(--ink); }
+.gl-turn.is-open::before { background: var(--ink); animation: gl-pulse 1.2s ease-in-out infinite; }
+.gl-prompt { font-weight: 600; color: var(--ink); white-space: pre-wrap; }
+.gl-prompt.from-approval { color: var(--cinnabar); font-weight: 500; }
+.gl-reply { white-space: pre-wrap; line-height: 1.75; margin-top: 6px; }
+.gl-meta { color: var(--muted); font-size: 12px; }
+.gl-step > .gl-meta { white-space: nowrap; margin-left: auto; }
+.gl-step { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; border-bottom: 1px dashed var(--rule); cursor: default; }
+.gl-step.is-tool { cursor: pointer; }
+.gl-step.is-tool:hover { background: rgba(23, 63, 58, 0.04); }
+.gl-step.is-selected { background: rgba(23, 63, 58, 0.08); }
+.gl-toggle { background: none; border: 0; padding: 0; cursor: pointer; }
+.gl-notice { border: 1px solid var(--cinnabar); color: var(--cinnabar); padding: 6px 10px; margin: 8px 0 16px 24px; font-size: 13px; }
+
+/* To-dos: an attention slip. */
+.gl-todo { border: 1px solid var(--rule); border-left: 3px solid var(--cinnabar); background: #fffdf8; padding: 10px 12px; margin-bottom: 10px; }
+.gl-todo .gl-by { color: var(--cinnabar); font-size: 12px; letter-spacing: 0.08em; }
+.gl-pre { white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 12px; background: #fbf9f3; border: 1px solid var(--rule); padding: 8px; margin: 4px 0 10px; }
+
+@keyframes gl-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes gl-pulse { 50% { box-shadow: 0 0 0 4px rgba(23, 63, 58, 0.15); } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

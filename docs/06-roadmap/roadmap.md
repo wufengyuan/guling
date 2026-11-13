@@ -47,7 +47,7 @@ status: approved (autonomous, 2026-11-13)
 | 2.6 | 标准化事件流：持久化、SSE、AsyncAPI | REQ-SES-006 | 断线续传不丢不重 | done |
 | 2.7 | 审批与待办（`ask_user`）、处理结果作为新消息投递回会话（ADR-0013）、超时 | REQ-APR-001/002/003, REQ-KER-004 | 应答后会话继续 | done |
 | 2.8 | 哈希链审计；把 2.2 中暂写结构化日志的角色变更与停用 / 启用、2.5 的实例重启与指令修改、2.7 的审批记录改为写审计 | REQ-AUD-001, NFR-SEC-005, REQ-TEN-002 | 篡改可被定位；角色变更进入审计，且审计写入与业务变更在同一事务（写失败则变更回滚） | done |
-| 2.9 ∥ | 工作台 v0（待办标明“由 agent 提出”，问题命中敏感规则时提示用户勿填个人信息——规格 004 安全审查 I1） | REQ-CH-001 | REQ-CH-001 验收标准逐条有组件测试或 e2e | todo |
+| 2.9 ∥ | 工作台 v0（待办标明“由 agent 提出”，问题命中敏感规则时提示用户勿填个人信息——规格 004 安全审查 I1） | REQ-CH-001 | REQ-CH-001 验收标准逐条有组件测试或 e2e | done |
 | 2.10 ∥ | 管理控制台 v0 | REQ-CH-002, REQ-TEN-004, REQ-AUD-002, REQ-MOD-002 | 各验收标准逐条有组件测试或 e2e | todo |
 | 2.12 | 实例崩溃后原地恢复会话：runtime-host 同一实例原地重启（复用实例目录）、ACP 恢复会话、会话凭据轮换 | REQ-SES-002, NFR-AVL-002 | 故障注入下可恢复会话恢复率 ≥ 95% | todo |
 | 2.11 ◆ | 端到端：登录 → 建会话 → 对话 → 审批 → 时间线 → 审计 | — | Playwright 通过；tag `v0.2.0-skeleton` | todo |
@@ -56,7 +56,7 @@ status: approved (autonomous, 2026-11-13)
 
 | 步骤 | 内容 | REQ | 完成标准 | 状态 |
 |---|---|---|---|---|
-| 3.1 | 工具总线 + PEP（规则 PDP）、mcp-kit；接管 `guling` 挂载（`ask_user` 以服务令牌转调 server 的 ApprovalService），移除 server 临时 `/mcp` 端点并处理 R13 | REQ-DP-001/002/003/008, REQ-TEN-006, NFR-SEC-003, NFR-PERF-002 | 每种判定有测试；审计失败即拒 | todo |
+| 3.1 | 工具总线 + PEP（规则 PDP）、mcp-kit；接管 `guling` 挂载（`ask_user` 以服务令牌转调 server 的 ApprovalService），移除 server 临时 `/mcp` 端点并处理 R13；工作台时间线展示 PEP 判定与子 agent、处理 write 类待办 | REQ-DP-001/002/003/008, REQ-TEN-006, NFR-SEC-003, NFR-PERF-002 | 每种判定有测试；审计失败即拒 | todo |
 | 3.2 ∥ | 合成临床数据连接器 | — | 注册到总线 | todo |
 | 3.3 ∥ | 实体句柄服务 | REQ-DP-004 | 映射加密、只在域内解析 | todo |
 | 3.4 ∥ | 模型网关 + 规则版 EgressGuard、计量、全域内模式 | REQ-MOD-001/002/003, REQ-EGR-001/002/004 | 含真实标识的云端请求被拒 | todo |
@@ -92,7 +92,7 @@ status: approved (autonomous, 2026-11-13)
 | 步骤 | 内容 | REQ | 完成标准 | 状态 |
 |---|---|---|---|---|
 | 6.1 | 评测体系与反馈 | REQ-EVL-001/002 | 可出评测报告 | todo |
-| 6.2 | Agent 工厂与草稿试跑 | REQ-FAC-001/002, REQ-KER-009 | 草稿对他人不可见 | todo |
+| 6.2 | Agent 工厂与草稿试跑；工作台新建会话列出空间 preset | REQ-FAC-001/002, REQ-KER-009 | 草稿对他人不可见 | todo |
 | 6.3 | 闸门 → 评审 → 灰度 → 发布 → 回滚 | REQ-FAC-003 | 全流程走通 | todo |
 | 6.4 | 试跑实例 | REQ-FAC-004 | 崩溃不影响空间实例 | todo |
 | 6.5 | 评测接入升级流水线 | REQ-EVL-003 | 报告含评测对比 | todo |

@@ -25,6 +25,7 @@ export {
   ApprovalService,
   DEFAULT_APPROVAL_TIMEOUTS,
   MAX_PENDING_PER_SESSION,
+  sensitiveHintOf,
   type ApprovalConfig,
   type ApprovalKind,
   type ApprovalRecord,

@@ -1,0 +1,164 @@
+// Session events → turns (spec 006 design). Queue model: the server writes `user.message` when a message is
+// queued, and runs queued messages one at a time, so output always belongs to the oldest unfinished turn.
+import type { SessionEvent } from '../events/types.ts';
+
+export interface ToolCall {
+  toolCallId: string;
+  name: string;
+  status: 'pending' | 'in_progress' | 'completed' | 'failed';
+  input: unknown;
+  output: string | undefined;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface TurnApproval {
+  approvalId: string;
+  question: string;
+  status: 'pending' | 'answered' | 'approved' | 'rejected' | 'expired';
+  answer?: string;
+  delivered?: boolean;
+}
+
+export type Step =
+  | { kind: 'tool'; toolCallId: string }
+  | { kind: 'permission'; title: string; at: string }
+  | { kind: 'approval'; approvalId: string };
+
+export interface Turn {
+  seq: number;
+  /** The message that opened the turn; `fromApproval` when it is a delivered to-do result. */
+  prompt: string;
+  fromApproval: boolean;
+  at: string;
+  reply: string;
+  thought: string;
+  tools: Map<string, ToolCall>;
+  approvals: Map<string, TurnApproval>;
+  steps: Step[];
+  usage?: { used?: number; size?: number };
+  done: boolean;
+  stopReason?: string;
+  failed?: string;
+}
+
+export interface Timeline {
+  turns: Turn[];
+  notices: { seq: number; type: string; text: string; at: string }[];
+  hidden: { seq: number; type: string; at: string }[];
+  ended: boolean;
+}
+
+const newTurn = (seq: number, prompt: string, fromApproval: boolean, at: string): Turn => ({
+  seq,
+  prompt,
+  fromApproval,
+  at,
+  reply: '',
+  thought: '',
+  tools: new Map(),
+  approvals: new Map(),
+  steps: [],
+  done: false,
+});
+
+/** Pure: events must be ordered by seq (the stream guarantees it). */
+export function reduceEvents(events: readonly SessionEvent[]): Timeline {
+  const t: Timeline = { turns: [], notices: [], hidden: [], ended: false };
+  const current = (): Turn | undefined => t.turns.find((x) => !x.done) ?? t.turns.at(-1);
+  const byApproval = new Map<string, Turn>();
+  for (const e of events) {
+    switch (e.type) {
+      case 'session.started':
+        t.hidden.push({ seq: e.seq, type: e.type, at: e.at });
+        break;
+      case 'user.message':
+        t.turns.push(newTurn(e.seq, e.text, e.origin === 'approval', e.at));
+        break;
+      case 'message.delta': {
+        const turn = current();
+        if (turn) turn.reply += e.text;
+        break;
+      }
+      case 'thought.delta': {
+        const turn = current();
+        if (turn) turn.thought += e.text;
+        break;
+      }
+      case 'tool.call': {
+        const turn = current();
+        if (turn === undefined) break;
+        const existing = turn.tools.get(e.toolCallId);
+        if (existing === undefined) turn.steps.push({ kind: 'tool', toolCallId: e.toolCallId });
+        turn.tools.set(e.toolCallId, { toolCallId: e.toolCallId, name: e.toolName ?? e.title, status: e.status, input: e.input, output: existing?.output, startedAt: existing?.startedAt ?? e.at, updatedAt: e.at });
+        break;
+      }
+      case 'tool.update': {
+        const turn = t.turns.find((x) => x.tools.has(e.toolCallId)) ?? current();
+        if (turn === undefined) break;
+        const prev = turn.tools.get(e.toolCallId);
+        if (prev === undefined) turn.steps.push({ kind: 'tool', toolCallId: e.toolCallId });
+        turn.tools.set(e.toolCallId, {
+          toolCallId: e.toolCallId,
+          name: prev?.name ?? e.toolCallId,
+          status: e.status ?? prev?.status ?? 'pending',
+          input: prev?.input,
+          // The dialect sends the complete output each time: replace, never append.
+          output: e.output ?? prev?.output,
+          startedAt: prev?.startedAt ?? e.at,
+          updatedAt: e.at,
+        });
+        break;
+      }
+      case 'usage': {
+        const turn = current();
+        if (turn) turn.usage = { ...(e.used !== undefined ? { used: e.used } : {}), ...(e.size !== undefined ? { size: e.size } : {}) };
+        break;
+      }
+      case 'permission.requested': {
+        const turn = current();
+        if (turn) turn.steps.push({ kind: 'permission', title: e.title ?? '', at: e.at });
+        break;
+      }
+      case 'approval.requested': {
+        const turn = current();
+        if (turn === undefined) break;
+        turn.approvals.set(e.approvalId, { approvalId: e.approvalId, question: e.question, status: 'pending' });
+        turn.steps.push({ kind: 'approval', approvalId: e.approvalId });
+        byApproval.set(e.approvalId, turn);
+        break;
+      }
+      case 'approval.resolved': {
+        const turn = byApproval.get(e.approvalId);
+        const a = turn?.approvals.get(e.approvalId);
+        if (a) Object.assign(a, { status: e.status, delivered: e.delivered, ...(e.answer !== undefined ? { answer: e.answer } : {}) });
+        break;
+      }
+      case 'turn.end': {
+        const turn = t.turns.find((x) => !x.done);
+        if (turn) Object.assign(turn, { done: true, stopReason: e.stopReason });
+        break;
+      }
+      case 'turn.failed': {
+        const turn = t.turns.find((x) => !x.done);
+        if (turn) Object.assign(turn, { done: true, failed: e.message ?? '本轮处理失败' });
+        break;
+      }
+      case 'session.interrupted':
+      case 'session.closed':
+        t.notices.push({ seq: e.seq, type: e.type, text: e.reason ?? (e.type === 'session.closed' ? '会话已关闭' : '会话已中断'), at: e.at });
+        t.ended = true;
+        for (const turn of t.turns) turn.done = true;
+        break;
+      case 'kernel.unknown':
+        t.hidden.push({ seq: e.seq, type: e.kind ? `kernel.unknown（${e.kind}）` : 'kernel.unknown', at: e.at });
+        break;
+      default: {
+        // Exhaustive: a type added to EVENT_TYPES without a case here fails the type check.
+        const unhandled: never = e;
+        void unhandled;
+      }
+    }
+  }
+  return t;
+}

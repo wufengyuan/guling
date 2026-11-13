@@ -1,0 +1,48 @@
+// Session event types (docs/04-api/asyncapi/session-events.yaml). Hand-written: event-types.test.ts keeps this
+// list equal to the AsyncAPI document. EventSource only delivers types with a registered listener, so a new
+// server event must be added to AsyncAPI first, then here.
+
+export const EVENT_TYPES = [
+  'session.started',
+  'user.message',
+  'message.delta',
+  'thought.delta',
+  'tool.call',
+  'tool.update',
+  'turn.end',
+  'turn.failed',
+  'usage',
+  'permission.requested',
+  'kernel.unknown',
+  'session.interrupted',
+  'session.closed',
+  'approval.requested',
+  'approval.resolved',
+] as const;
+
+export type EventType = (typeof EVENT_TYPES)[number];
+export const TERMINAL_EVENTS: ReadonlySet<string> = new Set(['session.closed', 'session.interrupted']);
+
+type ToolStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
+type ApprovalOutcome = 'answered' | 'approved' | 'rejected' | 'expired';
+
+export interface Payloads {
+  'session.started': { purpose?: string };
+  'user.message': { text: string; origin?: 'approval' };
+  'message.delta': { text: string };
+  'thought.delta': { text: string };
+  'tool.call': { toolCallId: string; title: string; toolName?: string; status: ToolStatus; input?: unknown };
+  'tool.update': { toolCallId: string; status?: ToolStatus; output?: string };
+  'turn.end': { stopReason: 'end_turn' | 'cancelled' | 'max_tokens' | 'refusal' | 'error' };
+  'turn.failed': { message?: string };
+  usage: { used?: number; size?: number };
+  'permission.requested': { title?: string; decision?: 'rejected' | 'cancelled' };
+  'kernel.unknown': { kind?: string; raw?: unknown };
+  'session.interrupted': { reason?: string };
+  'session.closed': { reason?: string };
+  'approval.requested': { approvalId: string; kind: 'question' | 'write'; title: string; question: string; options?: string[]; expiresAt: string };
+  'approval.resolved': { approvalId: string; status: ApprovalOutcome; answer?: string; delivered: boolean };
+}
+
+/** One event as received over SSE: `seq` is the SSE id; every payload carries `at`. */
+export type SessionEvent = { [K in EventType]: { seq: number; type: K; at: string } & Payloads[K] }[EventType];

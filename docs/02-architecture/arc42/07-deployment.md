@@ -17,7 +17,7 @@ status: approved (autonomous, 2026-11-13)
 
 ## 7.2 本地 / 单机：Docker Compose
 
-`deploy/compose/docker-compose.yml`。默认 core 配置：edge、server、migrate（一次性）、runtime-dsh（runtime-host + DSH）、postgres（pgvector）、valkey、seaweedfs、openbao；随阶段加入 data-plane、model-gateway、合成临床数据连接器。阶段 3.4 之前，kernel 网络上的 `sim-model`（脚本化模型）充当模型后端。工作目录卷 `/data/ws`：server 读写、运行时只读。步骤 3.1 之前 server 在 `/mcp/i/<实例>` 提供临时 `guling` 工具服务（`HITL_URL`），edge 只反代 `/api/`，该端点不对外暴露。密钥以 compose secrets 文件挂载。可选 profile：`sso`（Keycloak）、`kb`（文档解析与知识入库）、`obs`（可观测）、`sandbox`（代码执行）。本地模型使用宿主机 Ollama，经 model-gateway 的 egress 网络访问。
+`deploy/compose/docker-compose.yml`。默认 core 配置：edge、server、migrate（一次性）、runtime-dsh（runtime-host + DSH）、postgres（pgvector）、valkey、seaweedfs、openbao；随阶段加入 data-plane、model-gateway、合成临床数据连接器。阶段 3.4 之前，kernel 网络上的 `sim-model`（脚本化模型）充当模型后端。工作目录卷 `/data/ws`：server 读写、运行时只读。edge 镜像（`deploy/docker/edge.Dockerfile`）在构建时打包 Web 工作台静态资源，与 `/api` 同源；哈希命名的资源长缓存，`index.html` 不缓存。步骤 3.1 之前 server 在 `/mcp/i/<实例>` 提供临时 `guling` 工具服务（`HITL_URL`），edge 只反代 `/api/`，该端点不对外暴露。密钥以 compose secrets 文件挂载。可选 profile：`sso`（Keycloak）、`kb`（文档解析与知识入库）、`obs`（可观测）、`sandbox`（代码执行）。本地模型使用宿主机 Ollama，经 model-gateway 的 egress 网络访问。
 
 ## 7.3 Kubernetes
 

@@ -7,6 +7,7 @@ import { listFiles } from './files.ts';
 import { checkAdrIndex, checkTrace } from './trace.ts';
 import { unclassifiedColumns } from './migrations.ts';
 import { loadMigrations, migrationsHash } from '@guling/db';
+import { parse as parseYaml } from 'yaml';
 
 const root = resolve(import.meta.dirname, '../../..');
 const read = (path: string): string => readFileSync(resolve(root, path), 'utf8');
@@ -41,6 +42,16 @@ for (const m of migrations) {
 const hashFile = resolve(root, 'docs/05-database/generated/.source-hash');
 const recorded = existsSync(hashFile) ? readFileSync(hashFile, 'utf8').trim() : '';
 if (migrations.length > 0 && recorded !== migrationsHash()) errors.push('数据字典已过期：运行 pnpm stack:up && pnpm db:migrate && pnpm db:docs');
+
+// 5. Every interface document under docs/04-api parses as YAML (Spectral only lints the OpenAPI files; an
+//    invalid AsyncAPI document went unnoticed once).
+for (const file of listFiles(resolve(root, 'docs/04-api'), ['.yaml', '.yml'])) {
+  try {
+    parseYaml(readFileSync(file, 'utf8'));
+  } catch (error) {
+    errors.push(`接口文档 ${file.replace(root + '/', '')} 不是合法 YAML：${(error as Error).message.split('\n')[0]}`);
+  }
+}
 
 for (const e of errors) console.error(e);
 if (errors.length > 0) {

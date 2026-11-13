@@ -1,0 +1,64 @@
+// Typed, same-origin fetch wrapper (spec 006). Types come from the generated OpenAPI contract.
+import type { InternalComponents } from '@guling/contracts';
+
+export type Schemas = InternalComponents['schemas'];
+export type Me = Schemas['Me'];
+export type Session = Schemas['Session'];
+export type Approval = Schemas['Approval'];
+export type ApprovalStatus = Schemas['ApprovalStatus'];
+export type Purpose = Session['purpose'];
+
+/** Error as returned by the server: Chinese `message`, safe to show. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+let onUnauthenticated: () => void = () => undefined;
+/** Called on any 401 (AC1): the app returns to the login page. */
+export function setUnauthenticatedHandler(fn: () => void): void {
+  onUnauthenticated = fn;
+}
+
+export async function request<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown, options: { quiet401?: boolean } = {}): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      credentials: 'same-origin',
+      headers: body === undefined ? { accept: 'application/json' } : { accept: 'application/json', 'content-type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  } catch {
+    throw new ApiError(0, 'network', '网络连接失败，请检查网络后重试');
+  }
+  if (res.status === 401 && !options.quiet401) onUnauthenticated();
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { code?: string; message?: string };
+    throw new ApiError(res.status, err.code ?? 'error', err.message ?? `请求失败（${res.status}）`);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const api = {
+  login: (tenantCode: string, login: string, password: string) => request<Me>('POST', '/api/auth/login', { tenantCode, login, password }, { quiet401: true }),
+  logout: () => request<void>('POST', '/api/auth/logout'),
+  me: (opts: { quiet401?: boolean } = {}) => request<Me>('GET', '/api/me', undefined, opts),
+  setSpace: (spaceId: string) => request<void>('PUT', '/api/me/space', { spaceId }),
+  sessions: () => request<Session[]>('GET', '/api/sessions'),
+  session: (id: string) => request<Session>('GET', `/api/sessions/${id}`),
+  createSession: (spaceId: string, purpose: Purpose) => request<Session>('POST', '/api/sessions', { spaceId, purpose }),
+  closeSession: (id: string) => request<void>('DELETE', `/api/sessions/${id}`),
+  send: (id: string, text: string) => request<{ queued: number }>('POST', `/api/sessions/${id}/messages`, { text }),
+  cancel: (id: string) => request<void>('POST', `/api/sessions/${id}/cancel`),
+  approvals: (status: ApprovalStatus = 'pending') => request<Approval[]>('GET', `/api/approvals?status=${status}`),
+  decide: (id: string, action: 'answer' | 'reject', text?: string) =>
+    request<Approval>('POST', `/api/approvals/${id}/decision`, action === 'answer' ? { action, text } : { action }),
+};

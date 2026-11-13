@@ -7,3 +7,6 @@ deploy/compose/.generated
 experiments/results
 **/*.log
 **/.DS_Store
+apps/workbench/dist
+**/.env
+**/.env.*

@@ -92,6 +92,26 @@ export const s3Check: Check = (env) =>
 export const edgeCheck: Check = (env) =>
   httpCheck('edge：健康检查与首页', `http://127.0.0.1:${env.EDGE_PORT}/healthz`, (status, body) => status === 200 && body.trim() === 'ok');
 
+/** Spec 006 AC11: the edge serves the workbench, same origin, with its script and an unrelaxed CSP. */
+export const workbenchCheck: Check = async (env) => {
+  const name = 'edge：Web 工作台（同源脚本、CSP 未放宽）';
+  try {
+    const base = `http://127.0.0.1:${env.EDGE_PORT}`;
+    const res = await fetch(`${base}/`, { signal: AbortSignal.timeout(10000) });
+    const html = await res.text();
+    const csp = res.headers.get('content-security-policy') ?? '';
+    const script = /<script[^>]+src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
+    const js = script ? await fetch(`${base}${script}`) : undefined;
+    // One policy everywhere: page, hashed assets and API responses (headers live in one included file).
+    const api = await fetch(`${base}/api/me`);
+    const same = js?.headers.get('content-security-policy') === csp && api.headers.get('content-security-policy') === csp;
+    const ok = res.ok && html.includes('<div id="root">') && script !== undefined && js?.ok === true && csp.includes("default-src 'self'") && !csp.includes('unsafe-eval') && same && api.headers.get('cache-control') === 'no-store';
+    return { name, ok, detail: `index ${res.status}, script ${js?.status ?? 'missing'}, csp ${csp ? (same ? 'present, same on assets and api' : 'differs') : 'missing'}, api cache ${api.headers.get('cache-control')}` };
+  } catch (error) {
+    return { name, ok: false, detail: String(error) };
+  }
+};
+
 export const loginCheck: Check = async (env) => {
   const name = 'server：经 edge 登录并读取当前用户';
   try {
@@ -167,6 +187,7 @@ export const approvalCheck: Check = async (env) => {
       if (todo === undefined) await new Promise((r) => setTimeout(r, 500));
     }
     if (todo === undefined) return { name, ok: false, detail: 'to-do never appeared' };
+    if (typeof (todo as { sensitiveHint?: unknown }).sensitiveHint !== 'boolean') return { name, ok: false, detail: 'sensitiveHint missing (spec 006 AC9)' };
     const decided = await fetch(`${base}/api/approvals/${todo.id}/decision`, { method: 'POST', headers: json, body: JSON.stringify({ action: 'answer', text: '冒烟答复' }) });
     if (decided.status !== 200) return { name, ok: false, detail: `decision ${decided.status}` };
     const ctrl = new AbortController();
@@ -213,7 +234,7 @@ export const auditChainCheck: Check = async (env, ctx) => {
   return { name: 'server：审计哈希链校验', ok: r.code === 0 && lines.length === 1 && lines[0]!.startsWith('✔') && count > 0, detail: lines[0]?.slice(0, 80) ?? `exit ${r.code}` };
 };
 
-export const CHECKS: Check[] = [loginCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck];
+export const CHECKS: Check[] = [workbenchCheck, loginCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck];
 
 /** Run after the other checks: the audit chain must include what the session and approval checks just wrote. */
 export const FINAL_CHECKS: Check[] = [auditChainCheck];

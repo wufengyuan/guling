@@ -86,6 +86,6 @@ components:
         required: [approvalId, status, delivered]
         properties:
           approvalId: { type: string, format: uuid }
-          status: { type: string, enum: [answered, approved, rejected, expired], description: 会话结束时的取消只写审计，不产生本事件 }
+          status: { type: string, enum: [answered, approved, rejected, expired], description: '会话结束时的取消只写审计，不产生本事件' }
           answer: { type: string }
-          delivered: { type: boolean, description: 结果是否已排入会话（会话已结束或队列已满时为 false）。投递成功时，带 `origin: approval` 的 `user.message` 排在本事件之前 }
+          delivered: { type: boolean, description: '结果是否已排入会话（会话已结束或队列已满时为 false）。投递成功时，带 `origin: approval` 的 `user.message` 排在本事件之前' }

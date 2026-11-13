@@ -20,6 +20,7 @@ pnpm stack:smoke   # 冒烟：基础设施、运行时、经 edge 登录
 - 入口：<http://127.0.0.1:18080>（edge）。演示租户代码 `demo-hospital`，管理员 `admin`，密码见 `deploy/compose/.env` 中的 `DEMO_ADMIN_PASSWORD`。
 - 一次性服务 `migrate` 以数据库所有者身份执行迁移并初始化演示租户；`server` 只持有应用角色密码。
 - 本地开发模式：基础设施在 compose 中运行，应用在宿主机运行（`pnpm db:migrate`、`node apps/server/src/main.ts`，`COOKIE_SECURE=false`）。
+- Web 工作台开发：`pnpm --filter @guling/workbench dev`（Vite，`/api` 代理到本地 edge `http://127.0.0.1:18080`）；生产构建由 edge 镜像完成（`pnpm stack:up`）。
 - `pnpm stack:reset` 清空全部数据卷。
 
 ## 审计

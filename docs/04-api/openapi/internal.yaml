@@ -705,7 +705,7 @@ components:
     ApprovalStatus: { type: string, enum: [pending, answered, approved, rejected, expired, cancelled] }
     Approval:
       type: object
-      required: [id, sessionId, spaceId, kind, title, question, options, status, answer, createdAt, expiresAt, decidedAt]
+      required: [id, sessionId, spaceId, kind, title, question, options, sensitiveHint, status, answer, createdAt, expiresAt, decidedAt]
       properties:
         id: { $ref: '#/components/schemas/Id' }
         sessionId: { $ref: '#/components/schemas/Id' }
@@ -714,6 +714,7 @@ components:
         title: { type: string }
         question: { type: string }
         options: { type: array, items: { type: string } }
+        sensitiveHint: { type: boolean, readOnly: true, description: 启发式提示——问题疑似包含或在索要个人信息（工作台显示提醒，不拦截） }
         status: { $ref: '#/components/schemas/ApprovalStatus' }
         answer: { oneOf: [{ type: string }, { type: 'null' }] }
         createdAt: { type: string, format: date-time }

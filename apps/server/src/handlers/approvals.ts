@@ -1,5 +1,5 @@
 import type { FastifyRequest } from 'fastify';
-import { APPROVAL_STATUSES, DomainError, type ApprovalRecord, type ApprovalStatus } from '@guling/core';
+import { APPROVAL_STATUSES, DomainError, sensitiveHintOf, type ApprovalRecord, type ApprovalStatus } from '@guling/core';
 import { requireCtx, type ServerDeps } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 
@@ -11,6 +11,7 @@ export const approvalDto = (a: ApprovalRecord) => ({
   title: a.title,
   question: a.question,
   options: a.options,
+  sensitiveHint: sensitiveHintOf(a.question, a.options),
   status: a.status,
   answer: a.answer,
   createdAt: a.createdAt.toISOString(),

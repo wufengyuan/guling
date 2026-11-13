@@ -479,6 +479,8 @@ export interface components {
             title: string;
             question: string;
             options: string[];
+            /** @description 启发式提示——问题疑似包含或在索要个人信息（工作台显示提醒，不拦截） */
+            readonly sensitiveHint: boolean;
             status: components["schemas"]["ApprovalStatus"];
             answer: string | null;
             /** Format: date-time */
