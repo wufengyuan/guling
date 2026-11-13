@@ -7,7 +7,7 @@ import type { CredentialService } from './credentials.ts';
 import { DomainError } from './errors.ts';
 import type { KernelRegistry, RuntimePool } from './runtime-pool.ts';
 import type { TenancyService } from './tenancy.ts';
-import type { WorkspaceService } from './workspace.ts';
+import { sensitiveFindings, type WorkspaceService } from './workspace.ts';
 
 export type Purpose = 'clinical' | 'qc_audit' | 'research';
 export type SessionStatus = 'starting' | 'active' | 'interrupted' | 'closed';
@@ -29,12 +29,19 @@ export interface SessionRecord {
 
 export interface SessionStore {
   insert(r: Omit<SessionRecord, 'createdAt' | 'expiresAt' | 'kernelSessionId' | 'status' | 'title'>): Promise<SessionRecord>;
-  activate(tenantId: string, id: string, kernelSessionId: string): Promise<void>;
-  setStatus(tenantId: string, id: string, status: SessionStatus): Promise<void>;
+  /** starting → active only; false when the session left starting meanwhile (e.g. interrupted). */
+  activate(tenantId: string, id: string, kernelSessionId: string): Promise<boolean>;
+  /** Sets the status; with `from`, only when the current status is one of them. Returns whether a row changed. */
+  setStatus(tenantId: string, id: string, status: SessionStatus, from?: SessionStatus[]): Promise<boolean>;
   setTitle(tenantId: string, id: string, title: string): Promise<void>;
   get(tenantId: string, id: string): Promise<SessionRecord | undefined>;
   listByMember(tenantId: string, memberId: string): Promise<SessionRecord[]>;
   activeOnInstance(tenantId: string, instanceId: string): Promise<SessionRecord[]>;
+}
+
+/** Cross-tenant list of active sessions that must close (expired, or member/space/tenant no longer active). */
+export interface SessionSweepSource {
+  toClose(limit: number): Promise<{ tenantId: string; id: string; reason: 'expired' | 'access-ended' }[]>;
 }
 
 export interface StoredEvent {
@@ -83,6 +90,14 @@ export class EventLog {
     };
   }
 
+  /** Drops per-session bookkeeping once the session is finished (subscribers stay until they disconnect). */
+  forget(sessionId: string): void {
+    const tail = this.chains.get(sessionId);
+    void tail?.finally(() => {
+      if (this.chains.get(sessionId) === tail) this.chains.delete(sessionId);
+    });
+  }
+
   after(tenantId: string, sessionId: string, seq: number, limit = 500): Promise<StoredEvent[]> {
     return this.store.after(tenantId, sessionId, seq, limit);
   }
@@ -100,6 +115,12 @@ export interface SessionConfig {
 }
 
 const PURPOSES: Purpose[] = ['clinical', 'qc_audit', 'research'];
+const mapKey = (instanceId: string, kernelSessionId: string) => `${instanceId}\u0000${kernelSessionId}`;
+/** Titles come from the first message; one that looks like it names a person is replaced (spec 003 AC4). */
+const titleFrom = (text: string) => (sensitiveFindings(text).length > 0 ? '新会话' : text.slice(0, 40));
+const EARLY_TTL_MS = 30_000;
+const EARLY_MAX_EVENTS = 64;
+const EARLY_MAX_SESSIONS = 256;
 
 export class SessionService {
   private readonly pool: RuntimePool;
@@ -111,9 +132,17 @@ export class SessionService {
   readonly events: EventLog;
   private readonly config: SessionConfig;
   private readonly clock: Clock;
-  /** kernel session id → Guling session (kernel events carry only the kernel id). */
+  /**
+   * (instance, kernel session id) → Guling session. Keyed by instance too: an instance may only ever address the
+   * sessions it hosts, so a compromised instance cannot inject events into another instance's sessions.
+   */
   private readonly byKernelSession = new Map<string, { tenantId: string; sessionId: string }>();
   private readonly queues = new Map<string, { tail: Promise<unknown>; depth: number }>();
+  /** Events that arrive before openSession returns (the mapping is not known yet); bounded, short-lived. */
+  private readonly early = new Map<string, { at: number; events: HarnessEvent[] }>();
+  private readonly log: (event: Record<string, unknown>) => void;
+  private readonly sweepSource: SessionSweepSource | undefined;
+  private sweeper: ReturnType<typeof setInterval> | undefined;
 
   constructor(deps: {
     pool: RuntimePool;
@@ -125,7 +154,11 @@ export class SessionService {
     events: EventLog;
     config: SessionConfig;
     clock?: Clock;
+    log?: (event: Record<string, unknown>) => void;
+    sweepSource?: SessionSweepSource;
   }) {
+    this.sweepSource = deps.sweepSource;
+    this.log = deps.log ?? (() => undefined);
     this.pool = deps.pool;
     this.kernels = deps.kernels;
     this.tenancy = deps.tenancy;
@@ -135,33 +168,75 @@ export class SessionService {
     this.events = deps.events;
     this.config = deps.config;
     this.clock = deps.clock ?? systemClock;
-    this.pool.onKernelEvent((_instanceId, event) => void this.onKernelEvent(event));
+    this.pool.onKernelEvent((instanceId, event) => void this.onKernelEvent(instanceId, event));
     this.pool.onInstanceFailure((tenantId, instanceId) => this.interruptInstance(tenantId, instanceId));
   }
 
-  private async onKernelEvent(event: HarnessEvent): Promise<void> {
+  private async onKernelEvent(instanceId: string, event: HarnessEvent): Promise<void> {
     if (event.sessionId === '*') return;
-    const target = this.byKernelSession.get(event.sessionId);
-    if (target === undefined) return;
+    const key = mapKey(instanceId, event.sessionId);
+    const target = this.byKernelSession.get(key);
+    if (target === undefined) {
+      this.holdEarly(key, event);
+      return;
+    }
+    await this.persistKernelEvent(target, event);
+  }
+
+  private holdEarly(key: string, event: HarnessEvent): void {
+    const now = this.clock.now().getTime();
+    for (const [id, entry] of this.early) if (now - entry.at > EARLY_TTL_MS) this.early.delete(id);
+    const entry = this.early.get(key) ?? { at: now, events: [] };
+    if (entry.events.length >= EARLY_MAX_EVENTS || (!this.early.has(key) && this.early.size >= EARLY_MAX_SESSIONS)) {
+      this.log({ event: 'session.event-dropped', type: event.type, reason: 'unmapped' });
+      return;
+    }
+    entry.events.push(event);
+    this.early.set(key, entry);
+  }
+
+  private async persistKernelEvent(target: { tenantId: string; sessionId: string }, event: HarnessEvent): Promise<void> {
     const { type, sessionId: _kernelId, ...payload } = event;
-    await this.events.append(target.tenantId, target.sessionId, type, payload as Record<string, unknown>).catch(() => undefined);
+    await this.events.append(target.tenantId, target.sessionId, type, payload as Record<string, unknown>).catch(() => {
+      this.log({ event: 'session.event-dropped', type, reason: 'persist-failed', sessionId: target.sessionId });
+    });
+  }
+
+  private mapKernelSession(instanceId: string, kernelSessionId: string, target: { tenantId: string; sessionId: string }): Promise<void> {
+    const key = mapKey(instanceId, kernelSessionId);
+    this.byKernelSession.set(key, target);
+    const held = this.early.get(key);
+    this.early.delete(key);
+    return (held?.events ?? []).reduce((chain, e) => chain.then(() => this.persistKernelEvent(target, e)), Promise.resolve());
   }
 
   private async interruptInstance(tenantId: string, instanceId: string): Promise<void> {
     for (const s of await this.store.activeOnInstance(tenantId, instanceId)) {
-      await this.store.setStatus(tenantId, s.id, 'interrupted');
-      await this.credentials.revokeSession(tenantId, s.id);
-      if (s.kernelSessionId) this.byKernelSession.delete(s.kernelSessionId);
-      await this.events.append(tenantId, s.id, 'session.interrupted', { reason: '内核实例异常，会话已中断，请新建会话' }).catch(() => undefined);
+      // Revoke first: a credential must never outlive the session it was issued for. One failure must not stop
+      // the others; the database gate (session must be active) still blocks a credential whose revoke failed.
+      try {
+        await this.credentials.revokeSession(tenantId, s.id);
+        await this.store.setStatus(tenantId, s.id, 'interrupted', ['starting', 'active']);
+        if (s.kernelSessionId) this.byKernelSession.delete(mapKey(instanceId, s.kernelSessionId));
+        this.queues.delete(s.id);
+        await this.events.append(tenantId, s.id, 'session.interrupted', { reason: '内核实例异常，会话已中断，请新建会话' }).catch(() => undefined);
+        this.events.forget(s.id);
+      } catch (error) {
+        this.log({ level: 'alert', event: 'session.interrupt-failed', tenantId, sessionId: s.id, error: String(error) });
+      }
     }
   }
 
   async create(p: Principal, input: { spaceId: string; purpose: Purpose; preset?: string }): Promise<SessionRecord> {
     if (!PURPOSES.includes(input.purpose)) throw new DomainError('invalid', '用途不正确');
     await this.tenancy.assertCanEnterSpace(p, input.spaceId);
-    const workingDirectory = await this.workspace.prepare(p.tenantId, input.spaceId, p.memberId);
     const kernelVersion = await this.config.kernelVersionFor(p.tenantId, input.spaceId);
     const profile = await this.config.profileFor(p.tenantId, input.spaceId);
+    const workingDirectory = await this.workspace.prepare(p.tenantId, input.spaceId, p.memberId, profile.instructionRootMarker).catch((error: unknown) => {
+      // A tenant or space text that now trips a rule blocks every member of that scope: make it visible to ops.
+      if (error instanceof DomainError && error.code === 'invalid') this.log({ level: 'alert', event: 'instructions.render-refused', tenantId: p.tenantId, spaceId: input.spaceId });
+      throw error;
+    });
     const { instanceId, driver } = await this.pool.acquire(p.tenantId, kernelVersion, profile);
     let record: SessionRecord | undefined;
     let kernelSessionId: string | undefined;
@@ -170,24 +245,37 @@ export class SessionService {
       const credential = await this.credentials.issue({ tenantId: p.tenantId, memberId: p.memberId, spaceId: input.spaceId, sessionId: record.id, instanceId, parentSessionId: null });
       const toolMounts: ToolMount[] = this.config.toolBusUrl ? [{ name: 'guling', url: this.config.toolBusUrl, headers: { [this.config.credentialHeader]: credential } }] : [];
       kernelSessionId = (await driver.openSession({ workingDirectory, toolMounts })).sessionId;
-      this.byKernelSession.set(kernelSessionId, { tenantId: p.tenantId, sessionId: record.id });
-      await this.store.activate(p.tenantId, record.id, kernelSessionId);
-      await this.events.append(p.tenantId, record.id, 'session.started', { purpose: input.purpose, kernelVersion });
+      if (!(await this.store.activate(p.tenantId, record.id, kernelSessionId))) throw new DomainError('unavailable', '内核实例异常，会话创建失败，请稍后再试');
+      await this.events.append(p.tenantId, record.id, 'session.started', { purpose: input.purpose });
+      await this.mapKernelSession(instanceId, kernelSessionId, { tenantId: p.tenantId, sessionId: record.id });
       return { ...record, kernelSessionId, status: 'active' };
     } catch (error) {
       // Leave nothing half-created: close the kernel session, revoke the credential, free the slot.
       if (kernelSessionId) await driver.closeSession(kernelSessionId).catch(() => undefined);
       if (record) {
-        await this.credentials.revokeSession(p.tenantId, record.id).catch(() => undefined);
-        await this.store.setStatus(p.tenantId, record.id, 'closed').catch(() => undefined);
+        const failedId = record.id;
+        await this.credentials.revokeSession(p.tenantId, failedId).catch((e: unknown) => {
+          this.log({ level: 'alert', event: 'credential.revoke-failed', tenantId: p.tenantId, sessionId: failedId, error: String(e) });
+        });
+        await this.store.setStatus(p.tenantId, failedId, 'closed').catch(() => undefined);
       }
       await this.pool.release(p.tenantId, instanceId);
       throw error instanceof DomainError ? error : new DomainError('unavailable', '会话创建失败，请稍后再试');
     }
   }
 
-  /** Owned, non-expired session or 404 (others' sessions are indistinguishable from missing ones). */
+  /**
+   * Owned, non-expired session in a space the member can still enter, or 404/403. Others' sessions are
+   * indistinguishable from missing ones; leaving a space (or its suspension) ends access to its history.
+   */
   async get(p: Principal, sessionId: string): Promise<SessionRecord> {
+    const s = await this.owned(p, sessionId);
+    await this.tenancy.assertCanEnterSpace(p, s.spaceId);
+    return s;
+  }
+
+  /** Ownership only: closing must stay possible after access to the space ended. */
+  private async owned(p: Principal, sessionId: string): Promise<SessionRecord> {
     const s = await this.store.get(p.tenantId, sessionId);
     if (s === undefined || s.memberId !== p.memberId) throw new DomainError('not-found', '会话不存在');
     if (s.status === 'active' && s.expiresAt <= this.clock.now()) {
@@ -197,8 +285,18 @@ export class SessionService {
     return s;
   }
 
-  list(p: Principal): Promise<SessionRecord[]> {
-    return this.store.listByMember(p.tenantId, p.memberId);
+  async list(p: Principal): Promise<SessionRecord[]> {
+    const all = await this.store.listByMember(p.tenantId, p.memberId);
+    const allowed = new Set<string>();
+    for (const spaceId of new Set(all.map((s) => s.spaceId))) {
+      if (await this.tenancy.assertCanEnterSpace(p, spaceId).then(() => true, () => false)) allowed.add(spaceId);
+    }
+    return all.filter((s) => allowed.has(s.spaceId));
+  }
+
+  /** Whether an open event stream may keep running (re-checked on every heartbeat). */
+  async canStillRead(p: Principal, sessionId: string): Promise<boolean> {
+    return this.get(p, sessionId).then(() => true, () => false);
   }
 
   private driverFor(s: SessionRecord) {
@@ -210,14 +308,13 @@ export class SessionService {
   /** Queues a message (serial per session, bounded). Resolves when the kernel finished the turn. */
   async prompt(p: Principal, sessionId: string, text: string): Promise<{ queued: number }> {
     const s = await this.get(p, sessionId);
-    await this.tenancy.assertCanEnterSpace(p, s.spaceId);
     const driver = this.driverFor(s);
     const q = this.queues.get(sessionId) ?? { tail: Promise.resolve(), depth: 0 };
     if (q.depth >= (this.config.maxQueuedPrompts ?? 4)) throw new DomainError('rate-limited', '消息排队已满，请稍后再发');
     q.depth++;
     this.queues.set(sessionId, q);
     await this.events.append(p.tenantId, sessionId, 'user.message', { text });
-    if (s.title === null) await this.store.setTitle(p.tenantId, sessionId, text.slice(0, 40)).catch(() => undefined);
+    if (s.title === null) await this.store.setTitle(p.tenantId, sessionId, titleFrom(text)).catch(() => undefined);
     q.tail = q.tail
       .catch(() => undefined)
       .then(() => driver.prompt(s.kernelSessionId!, text))
@@ -236,19 +333,54 @@ export class SessionService {
   }
 
   async close(p: Principal, sessionId: string): Promise<void> {
-    const s = await this.get(p, sessionId);
+    const s = await this.owned(p, sessionId);
     if (s.status === 'closed') return;
     await this.closeRecord(s, '会话已关闭');
   }
 
   private async closeRecord(s: SessionRecord, reason: string): Promise<void> {
     await this.credentials.revokeSession(s.tenantId, s.id);
+    // Only the caller that actually moves the row to closed releases the slot (concurrent closes, expiry).
+    if (!(await this.store.setStatus(s.tenantId, s.id, 'closed', [s.status]))) return;
     const driver = this.pool.driverOf(s.instanceId);
     if (driver && s.kernelSessionId && s.status === 'active') await driver.closeSession(s.kernelSessionId).catch(() => undefined);
-    if (s.kernelSessionId) this.byKernelSession.delete(s.kernelSessionId);
-    await this.store.setStatus(s.tenantId, s.id, 'closed');
+    if (s.kernelSessionId) this.byKernelSession.delete(mapKey(s.instanceId, s.kernelSessionId));
+    this.queues.delete(s.id);
     if (s.status === 'active') await this.pool.release(s.tenantId, s.instanceId);
     await this.events.append(s.tenantId, s.id, 'session.closed', { reason }).catch(() => undefined);
+    this.events.forget(s.id);
+  }
+
+  /**
+   * Closes active sessions that expired or whose member, space or tenant is no longer active (spec 003 AC4b):
+   * frees their instance slots so drained instances can stop. Returns how many were closed.
+   */
+  async sweep(limit = 200): Promise<number> {
+    if (this.sweepSource === undefined) return 0;
+    let closed = 0;
+    for (const item of await this.sweepSource.toClose(limit)) {
+      try {
+        const s = await this.store.get(item.tenantId, item.id);
+        if (s === undefined || s.status !== 'active') continue;
+        await this.closeRecord(s, item.reason === 'expired' ? '会话已到期，请新建会话' : '账号或空间已停用，会话已关闭');
+        closed++;
+      } catch (error) {
+        this.log({ level: 'alert', event: 'session.sweep-failed', tenantId: item.tenantId, sessionId: item.id, error: String(error) });
+      }
+    }
+    return closed;
+  }
+
+  startSweeper(intervalMs = 60_000): void {
+    this.sweeper ??= setInterval(() => {
+      this.sweep().catch((error: unknown) => this.log({ level: 'alert', event: 'session.sweep-failed', error: String(error) }));
+    }, intervalMs);
+    this.sweeper.unref();
+  }
+
+  stopSweeper(): void {
+    if (this.sweeper) clearInterval(this.sweeper);
+    this.sweeper = undefined;
   }
 
   /** Admin: kernel version per space (gray upgrade entry, spec 003 AC8). */

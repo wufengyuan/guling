@@ -21,3 +21,23 @@ pnpm stack:smoke   # 冒烟：基础设施、运行时、经 edge 登录
 - 一次性服务 `migrate` 以数据库所有者身份执行迁移并初始化演示租户；`server` 只持有应用角色密码。
 - 本地开发模式：基础设施在 compose 中运行，应用在宿主机运行（`pnpm db:migrate`、`node apps/server/src/main.ts`，`COOKIE_SECURE=false`）。
 - `pnpm stack:reset` 清空全部数据卷。
+
+## 配置项
+
+server（`apps/server`）主要环境变量。密钥一律以 `<名称>_FILE` 指向挂载文件，不放进环境变量值。
+
+| 变量 | 说明 | 生产要求 |
+|---|---|---|
+| `DATABASE_URL_APP_FILE` | 应用角色连接串文件 | 必填 |
+| `RUNTIME_HOSTS` | `<内核版本>=<runtime-host 地址>`，逗号分隔；compose 取支持矩阵生产版本 | 必填 |
+| `RUNTIME_HOST_SECRET_FILE` | runtime-host 共享密钥文件 | 配置了 `RUNTIME_HOSTS` 时必填且至少 16 位，否则拒绝启动 |
+| `MODEL_GATEWAY_URL` | 模型网关地址（3.4 之前为 sim-model） | 生产拒绝 sim-model，除非 `GULING_ALLOW_SIM_MODEL=1`（只用于本地 compose） |
+| `MODEL_IDS` | 模型列表，首个为默认 | — |
+| `WORKSPACE_ROOT` | 工作目录根（共享卷，server 读写、运行时只读） | — |
+| `TOOL_BUS_URL` | 工具总线地址 | 步骤 3.1（PEP）之前生产拒绝 |
+| `COOKIE_SECURE` | Web 会话 Cookie 是否 Secure | 生产必须为 true，除非 `GULING_ALLOW_INSECURE_COOKIE=1`（只用于本地 HTTP） |
+| `TRUSTED_PROXIES` | 可信边缘代理网段（CIDR） | 只填边缘网关网段 |
+
+sim-model：`SIM_MODEL_DEBUG=1` 才开放 `/_sim/requests`（记录含提示词与密钥），只用于测试进程。
+
+数据存储：数据库数据盘须启用磁盘或卷加密（R12 的补偿措施，直到步骤 4.3 列级加密落地）。本地 compose 不加密，只能放合成数据。

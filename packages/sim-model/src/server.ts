@@ -82,6 +82,11 @@ export interface SimModelOptions {
   host?: string;
   /** Model ids advertised by GET /v1/models. */
   models?: string[];
+  /**
+   * Serve /_sim/requests over HTTP. Recorded requests hold prompts and the bearer key of every caller, so this
+   * is off unless a test process asks for it; in-process callers read `requests` directly.
+   */
+  debugEndpoints?: boolean;
 }
 
 export async function startSimModel(options: SimModelOptions = {}): Promise<SimModelServer> {
@@ -103,9 +108,9 @@ export async function startSimModel(options: SimModelOptions = {}): Promise<SimM
           const promptTokens = estimateTokens(body);
           if (body.stream) streamCompletion(res, body, reply, promptTokens);
           else json(res, 200, completion(body.model, reply, promptTokens));
-        } else if (req.method === 'GET' && path === '/_sim/requests') {
+        } else if (options.debugEndpoints === true && req.method === 'GET' && path === '/_sim/requests') {
           json(res, 200, requests);
-        } else if (req.method === 'DELETE' && path === '/_sim/requests') {
+        } else if (options.debugEndpoints === true && req.method === 'DELETE' && path === '/_sim/requests') {
           requests.length = 0;
           json(res, 200, { ok: true });
         } else if (req.method === 'GET' && path === '/healthz') {

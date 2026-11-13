@@ -4,14 +4,14 @@
 
 ## Columns
 
-| Name       | Type                     | Default | Nullable | Children | Parents                               | Comment                                                   |
-| ---------- | ------------------------ | ------- | -------- | -------- | ------------------------------------- | --------------------------------------------------------- |
-| tenant_id  | uuid                     |         | false    |          | [public.sessions](public.sessions.md) | L1 加密:否 所属租户                                              |
-| session_id | uuid                     |         | false    |          | [public.sessions](public.sessions.md) | L1 加密:否 会话                                                |
-| seq        | bigint                   |         | false    |          |                                       | L1 加密:否 会话内单调序号（SSE 事件 id）                                |
-| type       | text                     |         | false    |          |                                       | L1 加密:否 标准事件类型                                            |
-| payload    | jsonb                    |         | false    |          |                                       | L2 加密:否 标准化事件载荷（工具结果已句柄化，凭据已脱敏）                           |
-| created_at | timestamp with time zone | now()   | false    |          |                                       | L1 加密:否 记录时间                                              |
+| Name       | Type                     | Default | Nullable | Children | Parents                               | Comment                                                                                         |
+| ---------- | ------------------------ | ------- | -------- | -------- | ------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| tenant_id  | uuid                     |         | false    |          | [public.sessions](public.sessions.md) | L1 加密:否 所属租户                                                                                    |
+| session_id | uuid                     |         | false    |          | [public.sessions](public.sessions.md) | L1 加密:否 会话                                                                                      |
+| seq        | bigint                   |         | false    |          |                                       | L1 加密:否 会话内单调序号（SSE 事件 id）                                                                      |
+| type       | text                     |         | false    |          |                                       | L1 加密:否 标准事件类型                                                                                  |
+| payload    | jsonb                    |         | false    |          |                                       | L3 加密:否 标准化事件载荷（含用户消息、模型回复与工具输出原文；凭据已脱敏；列级加密见步骤 4.3）                                            |
+| created_at | timestamp with time zone | now()   | false    |          |                                       | L1 加密:否 记录时间                                                                                    |
 
 ## Constraints
 

@@ -46,7 +46,11 @@ export class WebSessionService {
     return { token, expiresAt };
   }
 
-  async authenticate(token: string | undefined): Promise<WebSession | undefined> {
+  /**
+   * `touch: false` validates without counting as user activity: background checks (SSE heartbeats) must not
+   * keep an unattended session alive past the idle timeout.
+   */
+  async authenticate(token: string | undefined, options: { touch?: boolean } = {}): Promise<WebSession | undefined> {
     if (token === undefined || !/^gws_[A-Za-z0-9_-]{43}$/.test(token)) return undefined;
     const tokenHash = sha256Hex(token);
     let record: WebSessionRecord | undefined;
@@ -61,7 +65,7 @@ export class WebSessionService {
       await this.store.revoke(record.tenantId, tokenHash).catch(() => undefined);
       return undefined;
     }
-    if (now.getTime() - record.lastSeenAt.getTime() > TOUCH_INTERVAL_MS) await this.store.touch(record.tenantId, tokenHash, now).catch(() => undefined);
+    if (options.touch !== false && now.getTime() - record.lastSeenAt.getTime() > TOUCH_INTERVAL_MS) await this.store.touch(record.tenantId, tokenHash, now).catch(() => undefined);
     return { ...record, tokenHash };
   }
 

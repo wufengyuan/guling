@@ -44,7 +44,8 @@ function normalize(n: RawNotification): HarnessEvent[] {
     case 'usage_update':
       return [{ type: 'usage', sessionId, used: Number(u.used), size: Number(u.size) }];
     default:
-      return [{ type: 'kernel.unknown', sessionId, kind: `session/update:${u.sessionUpdate}`, raw: redact(n) }];
+      // Only the update body: the envelope carries the kernel session id, which never reaches users (AC4).
+      return [{ type: 'kernel.unknown', sessionId, kind: `session/update:${u.sessionUpdate}`, raw: redact(u) }];
   }
 }
 

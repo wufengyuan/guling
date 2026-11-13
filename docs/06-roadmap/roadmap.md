@@ -39,12 +39,12 @@ status: approved (autonomous, 2026-11-13)
 
 | 步骤 | 内容 | REQ | 完成标准 | 状态 |
 |---|---|---|---|---|
-| 2.1 | 数据库基础：迁移、`tenant_id` + RLS、tbls 数据字典并接入 docs-gate | REQ-TEN-001 | 跨租户读取被数据库拒绝 | todo |
-| 2.2 | 租户 / 空间 / 成员 / 角色、IdentityProvider + 本地账号、登录与空间切换；首个 OpenAPI 与 Spectral 接入 docs-gate | REQ-TEN-001/002/003 | RBAC 单测覆盖全部角色 | todo |
-| 2.3 | crypto 包、会话凭据签发 / 校验 / 吊销 / 轮换、服务令牌 | NFR-SEC-002 | 伪造、吊销、他实例、停用成员的凭据与伪造 / 过期服务令牌全拒 | todo |
-| 2.4 | 运行时池（经 runtime-host）：路由、负载、健康、重启、扩容、排空 | REQ-SES-001/002/008, NFR-AVL-002 | 崩溃自愈；会话固定 | todo |
-| 2.5 | 会话代理：归属、工作目录、AGENTS.md 渲染、会话操作 | REQ-SES-003/004/005/007 | 只能操作本人会话 | todo |
-| 2.6 | 标准化事件流：持久化、SSE、AsyncAPI | REQ-SES-006 | 断线续传不丢不重 | todo |
+| 2.1 | 数据库基础：迁移、`tenant_id` + RLS、tbls 数据字典并接入 docs-gate | REQ-TEN-001 | 跨租户读取被数据库拒绝 | done |
+| 2.2 | 租户 / 空间 / 成员 / 角色、IdentityProvider + 本地账号、登录与空间切换；首个 OpenAPI 与 Spectral 接入 docs-gate | REQ-TEN-001/002/003 | RBAC 单测覆盖全部角色 | done |
+| 2.3 | crypto 包、会话凭据签发 / 校验 / 吊销 / 轮换、服务令牌 | NFR-SEC-002 | 伪造、吊销、他实例、停用成员的凭据与伪造 / 过期服务令牌全拒 | done |
+| 2.4 | 运行时池（经 runtime-host）：路由、负载、健康、重启、扩容、排空 | REQ-SES-001/002/008, NFR-AVL-002 | 崩溃自愈；会话固定 | done（原地恢复见 2.12） |
+| 2.5 | 会话代理：归属、工作目录、AGENTS.md 渲染、会话操作 | REQ-SES-003/004/005/007 | 只能操作本人会话 | done |
+| 2.6 | 标准化事件流：持久化、SSE、AsyncAPI | REQ-SES-006 | 断线续传不丢不重 | done |
 | 2.7 | 审批与待办、网关代替内核应答、超时 | REQ-APR-001/002/003, REQ-KER-004 | 应答后会话继续 | todo |
 | 2.8 | 哈希链审计；把 2.2 中暂写结构化日志的角色变更与停用 / 启用改为写审计 | REQ-AUD-001, NFR-SEC-005, REQ-TEN-002 | 篡改可被定位；角色变更进入审计，且审计写入与业务变更在同一事务（写失败则变更回滚） | todo |
 | 2.9 ∥ | 工作台 v0 | REQ-CH-001 | REQ-CH-001 验收标准逐条有组件测试或 e2e | todo |
@@ -69,7 +69,7 @@ status: approved (autonomous, 2026-11-13)
 |---|---|---|---|---|
 | 4.1 ∥ | Keycloak SSO（profile `sso`）、IdP 适配器 | REQ-TEN-003 | SSO 登录全流程 | todo |
 | 4.2 | 用途、数据级别、范围、临时授权、紧急访问；PDP 切换 OPA | REQ-TEN-005/006/007, REQ-DP-002 | 用途 × 级别矩阵全覆盖 | todo |
-| 4.3 ∥ | OpenBao、信封加密、非对称令牌、国密模式 | REQ-OPS-004, NFR-CMP-001 | 国密模式全套测试通过 | todo |
+| 4.3 ∥ | OpenBao、信封加密（含 `sessions.title`、`session_events.payload` 列级加密，消除 R12）、非对称令牌、国密模式 | REQ-OPS-004, NFR-CMP-001 | 国密模式全套测试通过 | todo |
 | 4.4 ∥ | 本地模型监督与注入防护、增量检查与缓存 | REQ-EGR-003, REQ-DP-005, NFR-SEC-004, NFR-PERF-003 | 达到 NFR-PERF-003 | todo |
 | 4.5 ∥ | WORM 归档、根哈希签名、取证包、会话保留期 | REQ-AUD-003, REQ-SES-009 | 取证包可独立校验 | todo |
 | 4.6 | Helm chart、NetworkPolicy、k3s | REQ-OPS-002, REQ-EGR-001 | 模板 + schema 校验；网络测试 | todo |

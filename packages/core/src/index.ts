@@ -19,4 +19,4 @@ export {
   type PoolOptions,
   type RuntimeLauncher,
 } from './runtime-pool.ts';
-export { EventLog, SessionService, type EventStore, type Purpose, type SessionConfig, type SessionRecord, type SessionStatus, type SessionStore, type StoredEvent } from './sessions.ts';
+export { EventLog, SessionService, type EventStore, type Purpose, type SessionConfig, type SessionRecord, type SessionStatus, type SessionStore, type SessionSweepSource, type StoredEvent } from './sessions.ts';

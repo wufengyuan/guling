@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { InstructionService, WorkspaceService, can, type Principal } from '../src/index.ts';
+import { InstructionService, WorkspaceService, can, sensitiveFindings, type Principal } from '../src/index.ts';
 import { MemoryFs, MemoryInstructions } from './runtime-fakes.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
@@ -22,6 +22,31 @@ describe('REQ-SES-005 工作目录与三级 AGENTS.md', () => {
     expect(fs.files.get(`/data/ws/${T}/AGENTS.md`)).toBe('术语以院内术语表为准');
     expect(fs.files.get(`/data/ws/${T}/${S}/AGENTS.md`)).toBe('输出使用 SOAP 格式');
     expect(fs.files.get(`${cwd}/AGENTS.md`)).toBe('回答简短');
+  });
+
+  it('writes the root marker named by the kernel profile, refusing unsafe names', async () => {
+    const fs = new MemoryFs();
+    const ws = new WorkspaceService('/data/ws', fs, new MemoryInstructions());
+    await ws.prepare(T, S, M, '.custom-root');
+    expect(fs.files.get(`/data/ws/${T}/.custom-root`)).toBe('');
+    expect(fs.files.has(`/data/ws/${T}/.guling-root`)).toBe(false);
+    await expect(ws.prepare(T, S, M, '../x')).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('refuses to render a level whose stored text now matches a rule (rules tightened after saving)', async () => {
+    const store = new MemoryInstructions();
+    await store.put(T, 'space', S, '值班电话 13812345678');
+    const fs = new MemoryFs();
+    await expect(new WorkspaceService('/data/ws', fs, store).prepare(T, S, M)).rejects.toMatchObject({ status: 400, message: expect.stringContaining('空间') });
+    expect(fs.files.size).toBe(0);
+  });
+
+  it('sees through spacing, hyphens and full-width digits', () => {
+    expect(sensitiveFindings('联系 138 1234 5678')).toContain('手机号');
+    expect(sensitiveFindings('联系 138-1234-5678')).toContain('手机号');
+    expect(sensitiveFindings('联系 １３８１２３４５６７８')).toContain('手机号');
+    expect(sensitiveFindings('身份证 110105 19491231 002X')).toContain('身份证号');
+    expect(sensitiveFindings('版本 2.0 共 3 项')).toEqual([]);
   });
 
   it('refuses sensitive identifiers and non-UUID path parts', async () => {

@@ -50,7 +50,7 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
     request.ctx = { session, principal };
   };
 
-  registerOpenApi(app, loadOpenApi('internal'), { ...authHandlers(deps, options), ...adminHandlers(deps), ...sessionHandlers(deps) }, authenticate);
+  registerOpenApi(app, loadOpenApi('internal'), { ...authHandlers(deps, options), ...adminHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs) }, authenticate);
   app.get('/healthz', async () => ({ ok: true }));
   return app;
 }

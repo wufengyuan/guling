@@ -29,6 +29,19 @@ describe('REQ-TEN-003 Web 会话', () => {
     expect(await svc.authenticate(token)).toBeUndefined();
     expect(store.rows.get(sha256Hex(token))!.revoked).toBe(true);
   });
+
+  it('background checks (touch: false) do not keep an unattended session alive', async () => {
+    const store = new MemoryWebSessionStore();
+    const clock = fixedClock('2026-11-13T00:00:00Z');
+    const svc = new WebSessionService(store, clock);
+    const { token } = await svc.issue('t1', 'm1');
+    for (let i = 0; i < 7; i++) {
+      clock.advance(15 * 60_000);
+      expect(await svc.authenticate(token, { touch: false })).toBeDefined();
+    }
+    clock.advance(30 * 60_000);
+    expect(await svc.authenticate(token, { touch: false })).toBeUndefined(); // 2 h 15 min without user activity
+  });
 });
 
 describe('NFR-SEC-002 内核会话凭据', () => {

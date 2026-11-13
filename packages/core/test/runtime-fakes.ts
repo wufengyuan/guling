@@ -97,10 +97,16 @@ export class MemorySessions implements SessionStore {
     return rec;
   }
   async activate(_t: string, id: string, k: string) {
-    Object.assign(this.rows.get(id)!, { kernelSessionId: k, status: 'active' });
+    const row = this.rows.get(id)!;
+    if (row.status !== 'starting') return false;
+    Object.assign(row, { kernelSessionId: k, status: 'active' });
+    return true;
   }
-  async setStatus(_t: string, id: string, status: SessionRecord['status']) {
-    this.rows.get(id)!.status = status;
+  async setStatus(_t: string, id: string, status: SessionRecord['status'], from?: SessionRecord['status'][]) {
+    const row = this.rows.get(id)!;
+    if (from !== undefined && !from.includes(row.status)) return false;
+    row.status = status;
+    return true;
   }
   async setTitle(_t: string, id: string, title: string) {
     this.rows.get(id)!.title = title;

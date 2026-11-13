@@ -1,11 +1,14 @@
 asyncapi: 3.0.0
 info:
   title: 古灵会话事件流
-  version: 0.1.0
+  version: 0.1.1
   description: |
     `GET /api/sessions/{sessionId}/events`（SSE）推送的事件。每条 SSE 消息：`id` = 会话内序号，
     `event` = 事件类型，`data` = JSON 载荷。内核事件由 kernel-dsh 方言归一化（REQ-SES-006）；
-    无法识别的内核通知以 `kernel.unknown` 保留。载荷中不含会话凭据（NFR-SEC-002）。
+    无法识别的内核通知以 `kernel.unknown` 保留。载荷中不含会话凭据、内核会话 id 与内核版本（NFR-SEC-002、规格 003 AC4）。
+    每条 `data` 除下列字段外还带 `at`（ISO 8601 记录时间，date-time）。
+    `session.closed`、`session.interrupted` 之后服务端结束事件流；每 15 秒发送注释心跳 `: ping`，
+    心跳时复核登录状态与空间权限，不再允许时服务端断开。
 channels:
   sessionEvents:
     address: /api/sessions/{sessionId}/events
@@ -31,7 +34,7 @@ operations:
     channel: { $ref: '#/channels/sessionEvents' }
 components:
   messages:
-    sessionStarted: { name: session.started, payload: { type: object, properties: { purpose: { type: string }, kernelVersion: { type: string } } } }
+    sessionStarted: { name: session.started, payload: { type: object, properties: { purpose: { type: string } } } }
     userMessage: { name: user.message, payload: { type: object, required: [text], properties: { text: { type: string } } } }
     messageDelta: { name: message.delta, payload: { type: object, required: [text], properties: { text: { type: string } } } }
     thoughtDelta: { name: thought.delta, payload: { type: object, required: [text], properties: { text: { type: string } } } }
@@ -59,6 +62,6 @@ components:
     turnFailed: { name: turn.failed, payload: { type: object, properties: { message: { type: string } } } }
     usage: { name: usage, payload: { type: object, properties: { used: { type: number }, size: { type: number } } } }
     permissionRequested: { name: permission.requested, payload: { type: object, properties: { title: { type: string }, decision: { type: string, enum: [rejected, cancelled] } } } }
-    kernelUnknown: { name: kernel.unknown, payload: { type: object, properties: { kind: { type: string }, raw: { description: 已脱敏的原始通知 } } } }
+    kernelUnknown: { name: kernel.unknown, payload: { type: object, properties: { kind: { type: string }, raw: { description: 已脱敏的原始 update 本体（不含内核会话 id） } } } }
     sessionInterrupted: { name: session.interrupted, payload: { type: object, properties: { reason: { type: string } } } }
     sessionClosed: { name: session.closed, payload: { type: object, properties: { reason: { type: string } } } }

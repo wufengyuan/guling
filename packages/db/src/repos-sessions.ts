@@ -1,5 +1,5 @@
 // PostgreSQL implementations of the runtime/session ports (spec 003). RLS applies to every tenant-scoped call.
-import type { EventStore, InstanceRecord, InstanceStatus, InstanceStore, InstructionScope, InstructionStore, SessionRecord, SessionStatus, SessionStore, StoredEvent } from '@guling/core';
+import type { EventStore, InstanceRecord, InstanceStatus, InstanceStore, InstructionScope, InstructionStore, SessionRecord, SessionStatus, SessionStore, SessionSweepSource, StoredEvent } from '@guling/core';
 import type { Database } from './pool.ts';
 
 interface InstanceRow {
@@ -48,6 +48,19 @@ export class PgInstanceStore implements InstanceStore {
   async liveAcrossTenants(): Promise<{ tenantId: string; id: string; host: string }[]> {
     const { rows } = await this.db.withPlatform((tx) => tx.query<{ tenant_id: string; id: string; host: string }>('select tenant_id, id, host from ops_live_instances()'));
     return rows.map((r) => ({ tenantId: r.tenant_id, id: r.id, host: r.host }));
+  }
+}
+
+export class PgSessionSweepSource implements SessionSweepSource {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async toClose(limit: number): Promise<{ tenantId: string; id: string; reason: 'expired' | 'access-ended' }[]> {
+    const { rows } = await this.db.withPlatform((tx) =>
+      tx.query<{ tenant_id: string; id: string; reason: 'expired' | 'access-ended' }>('select tenant_id, id, reason from ops_sessions_to_close($1)', [limit]),
+    );
+    return rows.map((r) => ({ tenantId: r.tenant_id, id: r.id, reason: r.reason }));
   }
 }
 
@@ -100,13 +113,20 @@ export class PgSessionStore implements SessionStore {
     );
     return toSession(rows[0]!);
   }
-  async activate(tenantId: string, id: string, kernelSessionId: string): Promise<void> {
-    await this.db.withTenant(tenantId, (tx) => tx.query("update sessions set kernel_session_id = $2, status = 'active', updated_at = now() where id = $1", [id, kernelSessionId]));
-  }
-  async setStatus(tenantId: string, id: string, status: SessionStatus): Promise<void> {
-    await this.db.withTenant(tenantId, (tx) =>
-      tx.query("update sessions set status = $2, updated_at = now(), closed_at = case when $2 = 'closed' then now() else closed_at end where id = $1", [id, status]),
+  async activate(tenantId: string, id: string, kernelSessionId: string): Promise<boolean> {
+    const { rowCount } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query("update sessions set kernel_session_id = $2, status = 'active', updated_at = now() where id = $1 and status = 'starting'", [id, kernelSessionId]),
     );
+    return (rowCount ?? 0) > 0;
+  }
+  async setStatus(tenantId: string, id: string, status: SessionStatus, from?: SessionStatus[]): Promise<boolean> {
+    const { rowCount } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query(
+        "update sessions set status = $2, updated_at = now(), closed_at = case when $2 = 'closed' then now() else closed_at end where id = $1 and ($3::text[] is null or status = any($3::text[]))",
+        [id, status, from ?? null],
+      ),
+    );
+    return (rowCount ?? 0) > 0;
   }
   async setTitle(tenantId: string, id: string, title: string): Promise<void> {
     await this.db.withTenant(tenantId, (tx) => tx.query('update sessions set title = $2 where id = $1 and title is null', [id, title]));

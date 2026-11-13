@@ -1,7 +1,7 @@
 // Wires PostgreSQL-backed services and the kernel runtime. Used by main.ts and isolation tests.
 // This file is a composition root: it may register kernel adapters (dependency rule apps-not-depend-on-kernel-dsh).
 import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { KernelProfile, type KernelAdapter } from '@guling/kernel-port';
+import { KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
 import {
   CredentialService,
   EventLog,
@@ -27,6 +27,7 @@ import {
   PgInstructionStore,
   PgLoginStore,
   PgSessionStore,
+  PgSessionSweepSource,
   PgTenancyRepo,
   PgWebSessionStore,
   type DbConfig,
@@ -61,7 +62,8 @@ export interface RuntimeConfig {
   fs?: WorkspaceFs;
 }
 
-export function dshRegistry(config: RuntimeConfig): KernelRegistry {
+export function dshRegistry(config: RuntimeConfig, log: (event: Record<string, unknown>) => void = () => undefined): KernelRegistry {
+  if (config.adapterFor !== undefined && process.env.NODE_ENV === 'production') throw new Error('adapterFor is a test-only override');
   const matrix = supportMatrix();
   const supported = new Set(matrix.versions.map((v) => v.version));
   const adapters = new Map<string, KernelAdapter>();
@@ -71,7 +73,14 @@ export function dshRegistry(config: RuntimeConfig): KernelRegistry {
       if (host === undefined || !(supported.has(version) || config.adapterFor)) return undefined;
       let adapter = adapters.get(version);
       if (adapter === undefined) {
-        adapter = config.adapterFor ? config.adapterFor(version) : new DshAdapter({ version });
+        const candidate = config.adapterFor ? config.adapterFor(version) : new DshAdapter({ version });
+        // Core assumes the required capabilities without branching: a kernel lacking one is refused.
+        const missing = missingCapabilities(candidate.capabilities);
+        if (missing.length > 0) {
+          log({ event: 'kernel.capabilities-missing', version, missing });
+          return undefined;
+        }
+        adapter = candidate;
         adapters.set(version, adapter);
       }
       return { adapter, host };
@@ -85,7 +94,9 @@ export function remoteLauncher(secret: string): RuntimeLauncher {
   return {
     launch: (host, plan) => launchRemote({ baseUrl: host, secret }, plan),
     async remove(host, instanceId) {
-      await fetch(`${host}/instances/${instanceId}`, { method: 'DELETE', headers: { authorization: `Bearer ${secret}` } });
+      const res = await fetch(`${host}/instances/${instanceId}`, { method: 'DELETE', headers: { authorization: `Bearer ${secret}` } });
+      // 404: already gone. Anything else means the process may still run (and hold the model key).
+      if (!res.ok && res.status !== 404) throw new Error(`runtime-host DELETE ${instanceId}: HTTP ${res.status}`);
     },
   };
 }
@@ -101,7 +112,7 @@ export function composeServices(
   const webSessions = new WebSessionService(new PgWebSessionStore(db));
   const credentials = new CredentialService(new PgCredentialStore(db));
   const tenancy = new TenancyService({ repo: new PgTenancyRepo(db), sessions: webSessions, credentials, audit });
-  const kernels = dshRegistry(runtime);
+  const kernels = dshRegistry(runtime, log);
   const pool = new RuntimePool({ store: new PgInstanceStore(db), launcher, kernels }, { log });
   const instructionStore = new PgInstructionStore(db);
   const profile = KernelProfile.parse({
@@ -119,6 +130,8 @@ export function composeServices(
     credentials,
     store: new PgSessionStore(db),
     events: new EventLog(new PgEventStore(db)),
+    log,
+    sweepSource: new PgSessionSweepSource(db),
     config: { profileFor: async () => profile, kernelVersionFor, credentialHeader: CREDENTIAL_HEADER, ...(runtime.toolBusUrl ? { toolBusUrl: runtime.toolBusUrl } : {}) },
   });
   const reconcileTenantRoutes = async (tenantId: string) => {
@@ -135,7 +148,8 @@ export function composeServices(
       webSessions,
       tenancy,
       sessions,
-      instructions: new InstructionService(instructionStore),
+      instructions: new InstructionService(instructionStore, { audit, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
+      audit,
       runtime: { pool, reconcileTenantRoutes },
     },
   };

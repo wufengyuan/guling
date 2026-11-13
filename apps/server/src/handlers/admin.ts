@@ -26,7 +26,13 @@ export function adminHandlers(deps: ServerDeps): Record<string, Handler> {
     async createSpace(req: FastifyRequest, reply: FastifyReply) {
       return reply.status(201).send(spaceDto(await t.createSpace(requireCtx(req).principal, (req.body as { name: string }).name)));
     },
-    setSpaceStatus: async (req) => spaceDto(await t.setSpaceStatus(requireCtx(req).principal, (req.params as Params).spaceId, (req.body as { status: Status }).status)),
+    setSpaceStatus: async (req) => {
+      const { principal } = requireCtx(req);
+      const space = await t.setSpaceStatus(principal, (req.params as Params).spaceId, (req.body as { status: Status }).status);
+      // A suspended space no longer maps to a route: its instances drain (spec 003 AC8); the sweeper closes its sessions.
+      await deps.runtime.reconcileTenantRoutes(principal.tenantId);
+      return spaceDto(space);
+    },
     listSpaceMembers: async (req) => t.listSpaceMembers(requireCtx(req).principal, (req.params as Params).spaceId),
     listInstances: async (req) => {
       const { principal } = requireCtx(req);
@@ -36,7 +42,10 @@ export function adminHandlers(deps: ServerDeps): Record<string, Handler> {
     async restartInstance(req: FastifyRequest, reply: FastifyReply) {
       const { principal } = requireCtx(req);
       authorize(principal, 'instance.restart');
-      await deps.runtime.pool.drain(principal.tenantId, (req.params as Params).instanceId);
+      const { instanceId } = req.params as Params;
+      // Restart = drain: new sessions start a fresh instance on demand; this one stops after its last session.
+      await deps.runtime.pool.drain(principal.tenantId, instanceId);
+      await deps.audit.record({ type: 'instance.restarted', tenantId: principal.tenantId, actor: principal.memberId, target: instanceId });
       return reply.status(204).send();
     },
     setSpaceKernel: async (req) => {

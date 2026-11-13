@@ -104,6 +104,15 @@ export class RuntimePool {
     this.log = options.log ?? (() => undefined);
   }
 
+  /** The process may still run (and hold the model key): never silent. */
+  private removeFailed(tenantId: string, instanceId: string, error: unknown): void {
+    this.log({ level: 'alert', event: 'instance.remove-failed', tenantId, instanceId, error: String(error) });
+  }
+
+  private listenerFailed(tenantId: string, instanceId: string, error: unknown): void {
+    this.log({ level: 'alert', event: 'instance.failure-handler-failed', tenantId, instanceId, error: String(error) });
+  }
+
   onInstanceFailure(listener: InstanceFailureListener): void {
     this.failureListeners.push(listener);
   }
@@ -163,7 +172,7 @@ export class RuntimePool {
       driver = await binding.adapter.connect(channel, profile);
     } catch (error) {
       await this.store.setStatus(tenantId, id, 'failed');
-      await this.launcher.remove(binding.host, id).catch(() => undefined);
+      await this.launcher.remove(binding.host, id).catch((e: unknown) => this.removeFailed(tenantId, id, e));
       this.log({ event: 'instance.start-failed', tenantId, instanceId: id, error: String(error) });
       throw new DomainError('unavailable', '内核运行时暂不可用，请稍后再试');
     }
@@ -184,7 +193,7 @@ export class RuntimePool {
     l.record.status = status;
     await this.store.setStatus(l.record.tenantId, l.record.id, status).catch(() => undefined);
     await l.driver.shutdown().catch(() => undefined);
-    await this.launcher.remove(l.record.host, l.record.id).catch(() => undefined);
+    await this.launcher.remove(l.record.host, l.record.id).catch((e: unknown) => this.removeFailed(l.record.tenantId, l.record.id, e));
   }
 
   /** Marks the instance failed, interrupts its sessions, and restarts the route with backoff. */
@@ -193,7 +202,7 @@ export class RuntimePool {
     const hadSessions = l.record.activeSessions > 0 || l.record.status === 'ready';
     this.log({ event: 'instance.failed', tenantId: l.record.tenantId, instanceId: l.record.id, reason });
     await this.stop(l, 'failed');
-    for (const listener of this.failureListeners) await Promise.resolve(listener(l.record.tenantId, l.record.id)).catch(() => undefined);
+    for (const listener of this.failureListeners) await Promise.resolve(listener(l.record.tenantId, l.record.id)).catch((e: unknown) => this.listenerFailed(l.record.tenantId, l.record.id, e));
     if (hadSessions && !this.stopped) void this.restartRoute(l, 0);
   }
 
@@ -267,9 +276,9 @@ export class RuntimePool {
   async reconcileOnStartup(): Promise<number> {
     const orphans = await this.store.liveAcrossTenants();
     for (const o of orphans) {
-      await this.launcher.remove(o.host, o.id).catch(() => undefined);
+      await this.launcher.remove(o.host, o.id).catch((e: unknown) => this.removeFailed(o.tenantId, o.id, e));
       await this.store.setStatus(o.tenantId, o.id, 'failed');
-      for (const listener of this.failureListeners) await Promise.resolve(listener(o.tenantId, o.id)).catch(() => undefined);
+      for (const listener of this.failureListeners) await Promise.resolve(listener(o.tenantId, o.id)).catch((e: unknown) => this.listenerFailed(o.tenantId, o.id, e));
     }
     return orphans.length;
   }

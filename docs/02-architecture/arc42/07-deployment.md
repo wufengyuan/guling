@@ -10,7 +10,7 @@ status: approved (autonomous, 2026-11-13)
 |---|---|---|
 | edge | 边缘网关（nginx / APISIX）、前端静态资源 | 仅对用户 |
 | app | server、data-plane、model-gateway、基础设施、连接器 | 无公网 |
-| kernel | runtime-host（DSH 实例）、server（驱动 runtime-host）、data-plane、model-gateway | **无任何出口**（internal） |
+| kernel | runtime-host（DSH 实例）、server（驱动 runtime-host）、data-plane、model-gateway；步骤 3.4 之前另有 sim-model（脚本化模型） | **无任何出口**（internal） |
 | egress | 仅 model-gateway | 本地推理资源、云端大模型 |
 
 这保证"整张图只有一条线跨出私有域"可以被网络层验证。
@@ -25,7 +25,7 @@ Helm chart（`deploy/helm/guling`）：同样的部署单元；runtime-host 以�
 
 ## 7.4 运行时镜像
 
-每个支持的 DSH 版本一个镜像：`guling-dsh-runtime:<dsh版本>-<古灵版本>`，内含 runtime-host、官方 DSH 包与对应方言的上下文插件；非 root、只读根文件系统。运行时池为每个实例记录内核描述（版本、方言、镜像），同一部署可同时运行两个 DSH 版本，实现按空间灰度。
+每个支持的 DSH 版本一个镜像：`guling-dsh-runtime:<dsh版本>-<古灵版本>`，内含 runtime-host、官方 DSH 包与对应方言的上下文插件；非 root、只读根文件系统。运行时池为每个实例记录内核描述（版本、方言、runtime-host 地址；镜像由 runtime-host 与版本一一对应），同一部署可同时运行两个 DSH 版本，实现按空间灰度。
 
 ## 7.5 多环境
 

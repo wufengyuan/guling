@@ -1,6 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { InstructionScope, Purpose, SessionRecord, StoredEvent } from '@guling/core';
-import { requireCtx, type ServerDeps } from '../context.ts';
+import { DomainError } from '@guling/core';
+import { SESSION_COOKIE, requireCtx, type ServerDeps } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 
 /** Never exposes instance ids, kernel session ids or credentials (spec 003 AC4). */
@@ -17,9 +18,15 @@ export const sessionDto = (s: SessionRecord) => ({
 
 type P = { sessionId: string; scope: InstructionScope; scopeId: string; instanceId: string; spaceId: string };
 const HEARTBEAT_MS = 15_000;
+const TERMINAL = new Set(['session.closed', 'session.interrupted']);
 
-export function sessionHandlers(deps: ServerDeps): Record<string, Handler> {
+export function sessionHandlers(deps: ServerDeps, heartbeatMs = HEARTBEAT_MS): Record<string, Handler> {
   const svc = deps.sessions;
+  const stillAllowed = async (req: FastifyRequest, sessionId: string): Promise<boolean> => {
+    const web = await deps.webSessions.authenticate(req.cookies[SESSION_COOKIE], { touch: false });
+    if (web === undefined) return false;
+    return svc.canStillRead(await deps.tenancy.principal(web.tenantId, web.memberId), sessionId);
+  };
   return {
     listSessions: async (req) => (await svc.list(requireCtx(req).principal)).map(sessionDto),
     async createSession(req: FastifyRequest, reply: FastifyReply) {
@@ -45,24 +52,40 @@ export function sessionHandlers(deps: ServerDeps): Record<string, Handler> {
       const { principal } = requireCtx(req);
       const session = await svc.get(principal, (req.params as P).sessionId);
       const header = req.headers['last-event-id'];
-      const query = (req.query as { after?: number }).after;
-      let last = Number(Array.isArray(header) ? header[0] : (header ?? query ?? 0)) || 0;
+      const raw = Array.isArray(header) ? header[0] : header;
+      // Validate before hijacking: afterwards errors can no longer become a proper 400.
+      if (raw !== undefined && !/^\d{1,15}$/.test(raw.trim())) throw new DomainError('invalid', 'Last-Event-ID 必须是非负整数');
+      let last = raw !== undefined ? Number(raw.trim()) : ((req.query as { after?: number }).after ?? 0);
       reply.hijack();
       const res = reply.raw;
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
       const pending: StoredEvent[] = [];
       let backfilled = false;
-      const send = (e: StoredEvent) => {
-        if (e.seq <= last) return;
-        last = e.seq;
-        res.write(`id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify({ ...e.payload, at: e.at })}\n\n`);
-      };
-      const unsubscribe = svc.events.subscribe(session.id, (e) => (backfilled ? send(e) : pending.push(e)));
-      const heartbeat = setInterval(() => res.write(': ping\n\n'), HEARTBEAT_MS);
-      req.raw.on('close', () => {
+      let ended = false;
+      const end = () => {
+        if (ended) return;
+        ended = true;
         clearInterval(heartbeat);
         unsubscribe();
-      });
+        res.end();
+      };
+      const send = (e: StoredEvent) => {
+        if (ended || e.seq <= last) return;
+        last = e.seq;
+        res.write(`id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify({ ...e.payload, at: e.at })}\n\n`);
+        if (TERMINAL.has(e.type)) end();
+      };
+      const unsubscribe = svc.events.subscribe(session.id, (e) => (backfilled ? send(e) : pending.push(e)));
+      // Every heartbeat re-checks the web session and space access: logout, member disable or leaving the
+      // space ends an open stream within one interval (fail closed).
+      const heartbeat = setInterval(() => {
+        void stillAllowed(req, session.id).then((ok) => {
+          if (ended) return;
+          if (ok) res.write(': ping\n\n');
+          else end();
+        }, end);
+      }, heartbeatMs);
+      req.raw.on('close', end);
       try {
         for (;;) {
           const page = await svc.events.after(principal.tenantId, session.id, last, 500);

@@ -69,6 +69,22 @@ describe('REQ-SES-002 / NFR-AVL-002 实例故障', () => {
     expect(launcher.removed).toContain(a.instanceId);
   });
 
+  it('AC2: stops restarting and raises an alert after three failed restarts', async () => {
+    const logs: Record<string, unknown>[] = [];
+    const { pool, launcher } = setup({ log: (e: Record<string, unknown>) => void logs.push(e) });
+    const a = await pool.acquire(T1, '1.0.0', profile);
+    const realLaunch = launcher.launch.bind(launcher);
+    let attempts = 0;
+    launcher.launch = async () => {
+      attempts++;
+      throw new Error('runtime-host down');
+    };
+    launcher.channels.get(a.instanceId)!.crash();
+    await expect.poll(() => logs.find((e) => e.event === 'instance.restart-gave-up'), { timeout: 2000 }).toMatchObject({ level: 'alert', tenantId: T1 });
+    expect(attempts).toBe(3);
+    launcher.launch = realLaunch;
+  });
+
   it('a hung instance is killed after consecutive failed health checks', async () => {
     const { pool, kernels, failures } = setup({ healthFailuresBeforeKill: 3 });
     const a = await pool.acquire(T1, '1.0.0', profile);

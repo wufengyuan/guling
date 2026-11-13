@@ -30,15 +30,18 @@ afterAll(async () => {
 });
 
 /** Credentials reference a session (0003): create an instance and a session in tenant B. */
-async function newSessionB(): Promise<string> {
+async function newSession(tenant: 'a' | 'b' = 'b'): Promise<{ session: string; instance: string }> {
   const instance = `rls-${randomUUID().slice(0, 12)}`;
   const session = randomUUID();
-  await db.withTenant(T.b.id, async (tx) => {
-    await tx.query("insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host) values ($1, $2, 'k', 'v', 'd', 'h')", [instance, T.b.id]);
-    await tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose) values ($1, $2, $3, $4, $5, 'clinical')", [session, T.b.id, ids.spaceB, ids.memberB, instance]);
+  const [tenantId, spaceId, memberId] = tenant === 'a' ? [T.a.id, ids.spaceA, ids.memberA] : [T.b.id, ids.spaceB, ids.memberB];
+  await db.withTenant(tenantId, async (tx) => {
+    await tx.query("insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host) values ($1, $2, 'k', 'v', 'd', 'h')", [instance, tenantId]);
+    await tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose) values ($1, $2, $3, $4, $5, 'clinical')", [session, tenantId, spaceId, memberId, instance]);
+    await tx.query("update sessions set status = 'active', kernel_session_id = 'k1' where id = $1", [session]);
   });
-  return session;
+  return { session, instance };
 }
+const newSessionB = async () => (await newSession('b')).session;
 
 describe('REQ-TEN-001 行级安全', () => {
   it('without tenant context the application role sees no tenant rows', async () => {
@@ -59,6 +62,39 @@ describe('REQ-TEN-001 行级安全', () => {
       db.withTenant(T.a.id, (tx) => tx.query("insert into members (tenant_id, login, display_name) values ($1, 'mallory', 'M')", [T.b.id])),
     ).rejects.toThrow(/row-level security/);
     await expect(db.withTenant(T.a.id, (tx) => tx.query("update spaces set name = 'x' where id = $1 returning id", [ids.spaceB]))).resolves.toMatchObject({ rowCount: 0 });
+  });
+
+  it('spec 003 tables: tenant A can neither read nor write tenant B rows', async () => {
+    const { session, instance } = await newSession('b');
+    await db.withTenant(T.b.id, async (tx) => {
+      await tx.query("insert into session_events (tenant_id, session_id, seq, type, payload) values ($1, $2, 1, 'user.message', '{}')", [T.b.id, session]);
+      await tx.query("insert into instruction_texts (tenant_id, scope, scope_id, content, updated_by) values ($1, 'space', $2, 'b', $3)", [T.b.id, ids.spaceB, ids.memberB]);
+    });
+    const asA = (sql: string, params: unknown[]) => db.withTenant(T.a.id, async (tx) => (await tx.query(sql, params)).rows);
+    expect(await asA('select 1 from kernel_instances where id = $1', [instance])).toEqual([]);
+    expect(await asA('select 1 from sessions where id = $1', [session])).toEqual([]);
+    expect(await asA('select 1 from session_events where session_id = $1', [session])).toEqual([]);
+    expect(await asA('select 1 from instruction_texts where scope_id = $1', [ids.spaceB])).toEqual([]);
+    expect(await asA("update sessions set status = 'closed' where id = $1 returning id", [session])).toEqual([]);
+    expect(await asA("update kernel_instances set status = 'stopped' where id = $1 returning id", [instance])).toEqual([]);
+    await expect(asA("insert into session_events (tenant_id, session_id, seq, type, payload) values ($1, $2, 2, 'x', '{}')", [T.b.id, session])).rejects.toThrow(/row-level security/);
+    await expect(asA("insert into instruction_texts (tenant_id, scope, scope_id, content, updated_by) values ($1, 'tenant', $1, 'x', $2)", [T.b.id, ids.memberA])).rejects.toThrow(/row-level security/);
+    // Tenant A's own row cannot point at tenant B's session (composite foreign key).
+    await expect(asA("insert into session_events (tenant_id, session_id, seq, type, payload) values ($1, $2, 99, 'x', '{}')", [T.a.id, session])).rejects.toThrow(/foreign key/);
+  });
+
+  it('every table with a tenant_id column has row-level security enabled and forced', async () => {
+    const rows = await db.withOwner(async (tx) =>
+      (
+        await tx.query<{ relname: string; on: boolean; forced: boolean }>(
+          `select c.relname, c.relrowsecurity as on, c.relforcerowsecurity as forced from pg_class c
+           join pg_namespace n on n.oid = c.relnamespace join pg_attribute a on a.attrelid = c.oid
+           where n.nspname = 'public' and c.relkind = 'r' and a.attname = 'tenant_id' and not a.attisdropped`,
+        )
+      ).rows,
+    );
+    expect(rows.length).toBeGreaterThan(5);
+    expect(rows.filter((r) => !r.on || !r.forced).map((r) => r.relname)).toEqual([]);
   });
 
   it('rejects a malformed tenant id before touching the database', async () => {
@@ -107,8 +143,35 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
     await db.withTenant(T.b.id, (tx) => tx.query("update members set status = 'disabled' where id = $1", [ids.memberB]));
     expect(await lookup()).toEqual([]);
     await db.withTenant(T.b.id, (tx) => tx.query("update members set status = 'active' where id = $1", [ids.memberB]));
+    await db.withTenant(T.b.id, (tx) => tx.query("update sessions set status = 'starting' where id = $1", [session]));
+    expect(await lookup()).toHaveLength(1); // DSH connects the tool bus during session/new, before activation
+    await db.withTenant(T.b.id, (tx) => tx.query("update sessions set status = 'interrupted' where id = $1", [session]));
+    expect(await lookup()).toEqual([]);
+    await db.withTenant(T.b.id, (tx) => tx.query("update sessions set status = 'closed' where id = $1", [session]));
+    expect(await lookup()).toEqual([]); // spec 003 review: the session itself is a gate (revoke may have failed)
+    await db.withTenant(T.b.id, (tx) => tx.query("update sessions set status = 'active' where id = $1", [session]));
+    expect(await lookup()).toHaveLength(1);
     await db.withTenant(T.b.id, (tx) => tx.query('update kernel_credentials set revoked_at = now() where credential_hash = $1', [sha(cred)]));
     expect(await lookup()).toEqual([]);
+  });
+
+  it('the session sweep lists expired sessions and sessions whose member was disabled, across tenants', async () => {
+    const expired = await newSession('a');
+    const ofDisabled = await newSession('b');
+    const healthy = await newSession('b');
+    // expires_at is not writable by the application role; the owner ages the row.
+    await db.withOwner((tx) => tx.query("update sessions set expires_at = now() - interval '1 second' where id = $1", [expired.session]));
+    const sweepIds = async () => new Map((await db.withPlatform(async (tx) => (await tx.query<{ id: string; reason: string }>('select id, reason from ops_sessions_to_close(1000)')).rows)).map((r) => [r.id, r.reason]));
+    let found = await sweepIds();
+    expect(found.get(expired.session)).toBe('expired');
+    expect(found.has(healthy.session)).toBe(false);
+    await db.withTenant(T.b.id, (tx) => tx.query("update members set status = 'disabled' where id = $1", [ids.memberB]));
+    found = await sweepIds();
+    expect(found.get(ofDisabled.session)).toBe('access-ended');
+    await db.withTenant(T.b.id, (tx) => tx.query("update members set status = 'active' where id = $1", [ids.memberB]));
+    for (const [t, s] of [[T.a.id, expired.session], [T.b.id, ofDisabled.session], [T.b.id, healthy.session]] as const) {
+      await db.withTenant(t, (tx) => tx.query("update sessions set status = 'closed' where id = $1", [s]));
+    }
   });
 
   it('expired kernel credentials are rejected', async () => {
@@ -152,8 +215,9 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
         ).rows,
     );
     expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_web_session']);
-    const ops = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname = 'ops_live_instances'")).rows);
-    expect(ops).toEqual([{ pub: false }]);
+    const ops = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select p.proname, coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname like 'ops\\_%' group by p.proname")).rows);
+    expect(ops).toHaveLength(2);
+    expect(ops.every((o) => o.pub === false)).toBe(true);
     expect(rows.every((r) => r.pub === false)).toBe(true);
   });
 });

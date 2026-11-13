@@ -63,6 +63,7 @@ describe('DSH ACP 驱动', () => {
     await driver.prompt('s1', 'x');
     const unknown = events.find((e) => e.type === 'kernel.unknown');
     expect(unknown).toMatchObject({ kind: 'session/update:plan' });
+    expect(JSON.stringify((unknown as { raw: unknown }).raw)).not.toContain('s1');
     expect(JSON.stringify(events)).not.toContain(CRED);
     expect(events).toContainEqual({ type: 'message.delta', sessionId: 's1', text: 'hi' });
   });

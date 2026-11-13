@@ -53,6 +53,14 @@ function routeSchema(doc: OpenApiDoc, op: OpenApiOperation): Record<string, unkn
   if (pathParams.length > 0) {
     schema.params = { type: 'object', required: pathParams.map((p) => p.name), properties: Object.fromEntries(pathParams.map((p) => [p.name, p.schema])) };
   }
+  const queryParams = params.filter((p) => p.in === 'query');
+  if (queryParams.length > 0) {
+    schema.querystring = {
+      type: 'object',
+      required: queryParams.filter((p) => p.required === true).map((p) => p.name),
+      properties: Object.fromEntries(queryParams.map((p) => [p.name, p.schema])),
+    };
+  }
   const response: Record<string, unknown> = {};
   for (const [status, res] of Object.entries(op.responses)) {
     const content = (deref(doc, res) as { content?: Record<string, { schema: unknown }> }).content;

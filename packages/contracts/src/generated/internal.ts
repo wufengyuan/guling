@@ -171,7 +171,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description 停用或启用空间。 */
+        /** @description 停用或启用空间。停用后该空间的旧路由实例排空，其会话由后台清扫关闭。 */
         put: operations["setSpaceStatus"];
         post?: never;
         delete?: never;
@@ -221,7 +221,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 列出本人的会话（最近 100 个）。 */
+        /** @description 列出本人的会话（最近 100 个）。（只列出当前仍可进入的空间中的会话） */
         get: operations["listSessions"];
         put?: never;
         /** @description 在当前空间新建会话；按空间配置路由到内核实例。运行时不可用时返回 503。 */
@@ -239,11 +239,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 本人会话详情；他人会话返回 404。 */
+        /** @description 本人会话详情；他人会话返回 404；已不能进入会话所在空间（离开或空间停用）返回 403。 */
         get: operations["getSession"];
         put?: never;
         post?: never;
-        /** @description 关闭会话并吊销其会话凭据。 */
+        /** @description 关闭会话并吊销其会话凭据（离开空间后仍可关闭自己的会话）。 */
         delete: operations["closeSession"];
         options?: never;
         head?: never;
@@ -259,7 +259,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 发送消息；同一会话串行处理，排队上限 4（超出 429）。结果经事件流推送。 */
+        /** @description 发送消息；同一会话串行处理，排队上限 4（含执行中的一轮，超出 429）。结果经事件流推送。 */
         post: operations["sendMessage"];
         delete?: never;
         options?: never;
@@ -292,7 +292,8 @@ export interface paths {
             cookie?: never;
         };
         /** @description Server-Sent Events。每条 `id` 为会话内序号；断线重连带 `Last-Event-ID` 头或 `after` 参数续传。
-         *     事件载荷见 AsyncAPI `docs/04-api/asyncapi/session-events.yaml`。
+         *     事件载荷见 AsyncAPI `docs/04-api/asyncapi/session-events.yaml`。`Last-Event-ID` 须为非负整数（否则 400）。
+         *     心跳时复核登录与空间权限，不再允许即断开；`session.closed` / `session.interrupted` 后结束。
          *      */
         get: operations["streamSessionEvents"];
         put?: never;
@@ -310,9 +311,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 读取租户、空间或本人的偏好与约定文本（渲染为 AGENTS.md）。 */
+        /** @description 读取租户、空间或本人的偏好与约定文本（渲染为 AGENTS.md）。租户级本租户成员可读；空间级该空间成员或有权维护者可读（他租户空间 404）；成员级仅本人。 */
         get: operations["getInstructions"];
-        /** @description 保存文本（≤16KB）；疑似个人信息（证件号、手机号、病历号）时拒绝。租户级仅租户管理员，空间级仅空间负责人或租户管理员，成员级仅本人。 */
+        /** @description 保存文本（≤16KB）；疑似个人信息（证件号、手机号、病历号）时拒绝。租户级仅租户管理员，空间级仅空间负责人或租户管理员（他租户空间 404），成员级仅本人。修改写入审计（只记内容哈希）。 */
         put: operations["putInstructions"];
         post?: never;
         delete?: never;
@@ -347,7 +348,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 将实例置为 draining：新会话进入新实例，存量会话结束后回收。 */
+        /** @description 重启即排空：将实例置为 draining，新会话按需进入新实例，存量会话结束后回收；写入审计。 */
         post: operations["restartInstance"];
         delete?: never;
         options?: never;
@@ -958,7 +959,9 @@ export interface operations {
                     "application/json": components["schemas"]["Session"];
                 };
             };
+            400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
         };
     };
@@ -980,6 +983,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             404: components["responses"]["Error"];
         };
@@ -1012,6 +1016,7 @@ export interface operations {
                     };
                 };
             };
+            400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
@@ -1037,7 +1042,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
         };
@@ -1064,7 +1071,9 @@ export interface operations {
                     "text/event-stream": string;
                 };
             };
+            400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
         };
     };

@@ -11,6 +11,7 @@ const alice: Principal = { tenantId: T, memberId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaa
 const bob: Principal = { ...alice, memberId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' };
 let sim: SimModelServer;
 const pools: RuntimePool[] = [];
+type Internals = { onKernelEvent(i: string, e: unknown): Promise<void>; mapKernelSession(i: string, k: string, t: { tenantId: string; sessionId: string }): Promise<void> };
 
 beforeAll(async () => {
   sim = await startSimModel();
@@ -20,7 +21,7 @@ afterEach(async () => {
   for (const p of pools.splice(0)) await p.shutdown();
 });
 
-function setup() {
+function setup(sweep: { tenantId: string; id: string; reason: 'expired' | 'access-ended' }[] = []) {
   const launcher = new MemoryLauncher();
   const pool = new RuntimePool({ store: new MemoryInstances(), launcher, kernels: new MemoryKernels() }, { backoffMs: [10] });
   pools.push(pool);
@@ -37,6 +38,7 @@ function setup() {
     credentials: new CredentialService(credStore),
     store: sessions,
     events: new EventLog(events),
+    sweepSource: { toClose: async () => sweep },
     config: { profileFor: async () => profile, kernelVersionFor: async () => '1.0.0', credentialHeader: 'x-guling-session', maxQueuedPrompts: 2 },
   });
   return { svc, launcher, credStore, sessions, events };
@@ -51,6 +53,86 @@ describe('REQ-SES-004 / REQ-SES-007 会话', () => {
     const mine = events.rows.filter((e) => e.sessionId === s.id);
     expect(mine.map((e) => e.seq)).toEqual(mine.map((_, i) => i + 1));
     expect(mine.find((e) => e.type === 'message.delta')?.payload.text).toBe('你好');
+  });
+
+  it('keeps kernel events that arrive before the session mapping exists and records them once mapped', async () => {
+    const { svc, events } = setup();
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    const internals = svc as unknown as Internals;
+    await internals.onKernelEvent('inst-a', { type: 'kernel.unknown', sessionId: 'k-early', kind: 'config_option_update', raw: {} });
+    expect(events.rows.some((e) => e.type === 'kernel.unknown')).toBe(false);
+    await internals.mapKernelSession('inst-a', 'k-early', { tenantId: T, sessionId: s.id });
+    expect(events.rows.filter((e) => e.sessionId === s.id && e.type === 'kernel.unknown')).toHaveLength(1);
+  });
+
+  it('ignores events an instance sends for a session hosted on another instance', async () => {
+    const { svc, events } = setup();
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    const internals = svc as unknown as Internals;
+    await internals.mapKernelSession('inst-a', 'k-victim', { tenantId: T, sessionId: s.id });
+    await internals.onKernelEvent('inst-b', { type: 'message.delta', sessionId: 'k-victim', text: '伪造' });
+    expect(events.rows.some((e) => e.sessionId === s.id && e.payload.text === '伪造')).toBe(false);
+  });
+
+  it('releases the slot once when two closes race', async () => {
+    const { svc, sessions } = setup();
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    const pool = (svc as unknown as { pool: RuntimePool }).pool;
+    let releases = 0;
+    const original = pool.release.bind(pool);
+    pool.release = async (t, i) => {
+      releases++;
+      return original(t, i);
+    };
+    await Promise.all([svc.close(alice, s.id), svc.close(alice, s.id)]);
+    expect(releases).toBe(1);
+    expect(sessions.rows.get(s.id)!.status).toBe('closed');
+  });
+
+  it('ends access to history once the member can no longer enter the space', async () => {
+    const { svc } = setup();
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    const left: Principal = { ...alice, spaceRoles: new Map() };
+    await expect(svc.get(left, s.id)).rejects.toMatchObject({ status: 403 });
+    expect(await svc.list(left)).toEqual([]);
+    await expect(svc.close(left, s.id)).resolves.toBeUndefined();
+  });
+
+  it('AC4b: the sweeper closes sessions the database reports and frees their slots', async () => {
+    const toClose: { tenantId: string; id: string; reason: 'expired' | 'access-ended' }[] = [];
+    const { svc, sessions, credStore, events } = setup(toClose);
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    toClose.push({ tenantId: T, id: s.id, reason: 'expired' });
+    expect(await svc.sweep()).toBe(1);
+    expect(sessions.rows.get(s.id)!.status).toBe('closed');
+    expect([...credStore.rows.values()].every((c) => c.revoked)).toBe(true);
+    expect(events.rows.find((e) => e.sessionId === s.id && e.type === 'session.closed')?.payload.reason).toContain('到期');
+    expect(await svc.sweep()).toBe(0);
+  });
+
+  it('fails creation when the session left starting before activation (instance died meanwhile)', async () => {
+    const { svc, sessions, credStore } = setup();
+    const original = sessions.activate.bind(sessions);
+    sessions.activate = async (t, id, k) => {
+      sessions.rows.get(id)!.status = 'interrupted';
+      return original(t, id, k);
+    };
+    await expect(svc.create(alice, { spaceId: SPACE, purpose: 'clinical' })).rejects.toMatchObject({ status: 503 });
+    expect([...credStore.rows.values()].every((c) => c.revoked)).toBe(true);
+    expect([...sessions.rows.values()].some((s) => s.status === 'active')).toBe(false);
+  });
+
+  it('replaces a first message that looks like personal data with a neutral title', async () => {
+    const { svc, sessions } = setup();
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    await svc.prompt(alice, s.id, '[[say:好]] 患者电话 13812345678');
+    expect(sessions.rows.get(s.id)!.title).toBe('新会话');
+  });
+
+  it('does not expose the kernel version to members in session.started', async () => {
+    const { svc, events } = setup();
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    expect(events.rows.find((e) => e.sessionId === s.id && e.type === 'session.started')?.payload).toEqual({ purpose: 'clinical' });
   });
 
   it("hides other members' sessions as not found", async () => {

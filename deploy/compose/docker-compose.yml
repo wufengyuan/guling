@@ -157,6 +157,7 @@ services:
       RUNTIME_HOST_SECRET_FILE: /run/secrets/runtime_host_secret
       RUNTIME_HOSTS: ${DSH_VERSION}=http://runtime-dsh:7070
       MODEL_GATEWAY_URL: http://sim-model:18900/v1 # 步骤 3.4 改为模型网关
+      GULING_ALLOW_SIM_MODEL: "1" # 仅本地 compose：生产镜像默认拒绝脚本化模型
       WORKSPACE_ROOT: /data/ws
       COOKIE_SECURE: "false" # 本地 HTTP；生产经 TLS 终止后必须为 true（生产环境拒绝 false）
       GULING_ALLOW_INSECURE_COOKIE: "1"

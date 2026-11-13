@@ -177,6 +177,7 @@
 | public.auth_web_session                 | record           | p_token_hash text                      | FUNCTION |
 | public.auth_kernel_credential           | record           | p_credential_hash text                 | FUNCTION |
 | public.ops_live_instances               | record           |                                        | FUNCTION |
+| public.ops_sessions_to_close            | record           | p_limit integer                        | FUNCTION |
 
 ## Relations
 

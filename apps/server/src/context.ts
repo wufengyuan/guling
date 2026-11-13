@@ -1,6 +1,6 @@
 // Shared request context and server types (kept separate from app.ts to avoid import cycles).
 import type { FastifyRequest } from 'fastify';
-import { DomainError, type IdentityProvider, type InstructionService, type Principal, type RateLimiter, type RuntimePool, type SessionService, type TenancyService, type WebSession, type WebSessionService } from '@guling/core';
+import { DomainError, type AuditSink, type IdentityProvider, type InstructionService, type Principal, type RateLimiter, type RuntimePool, type SessionService, type TenancyService, type WebSession, type WebSessionService } from '@guling/core';
 
 export const SESSION_COOKIE = 'guling_session';
 
@@ -11,6 +11,7 @@ export interface ServerDeps {
   tenancy: TenancyService;
   sessions: SessionService;
   instructions: InstructionService;
+  audit: AuditSink;
   runtime: {
     pool: RuntimePool;
     /** Drains instances whose route key no active space of the tenant maps to (spec 003 AC8). */
@@ -28,6 +29,8 @@ export interface ServerOptions {
   /** Log destination (tests capture it). */
   logStream?: NodeJS.WritableStream;
   logLevel?: string;
+  /** SSE heartbeat and permission re-check interval (default 15 s; tests shorten it). */
+  sseHeartbeatMs?: number;
 }
 
 export interface RequestContext {
