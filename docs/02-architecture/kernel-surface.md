@@ -22,7 +22,7 @@ verified-by: experiments/src/v1-token.ts, v2-models.ts, v2b-executor.ts, v4-base
 | 8 | `session/request_permission`（仅根 agent，选项 allow_once / reject_once） | 兜底：意外请求一律拒绝 | 空间实例未出现 | `driver.rejectOptionKinds` |
 | 9 | MCP 工具命名 `mcp__<serverName>__<tool>` | PEP 审计中把工具名映射回古灵工具 | 可用 | `toolName` |
 | 10 | `agent-instructions` 行：`maxBytes`、`projectRootMarkers`、`instructionFileCandidates`、`localInstructionFileCandidates`；首个 pre-step 读入一次 | 三级 AGENTS.md 偏好记忆 | 可用（标记 `.guling-root`） | `securityLayer`（`agent-instructions` 行） |
-| 11 | 环境变量：`DSH_HOME`、`DSH_AGENTS_HOME`、`DSH_TELEMETRY_DISABLED`、`HOME`、模型密钥变量 | 实例隔离 | 可用 | `launch.env`、`launch.dirs` |
+| 11 | 环境变量：`DSH_HOME`、`DSH_AGENTS_HOME`、`DSH_TELEMETRY_DISABLED`、`NARB_DISABLE_NATIVE_CACHE`（原生插件就地加载，运行时 /tmp 保持 noexec）、`HOME`、模型密钥变量 | 实例隔离 | 可用 | `launch.env`、`launch.dirs` |
 | 12 | 进程退出与 stdin EOF 关闭语义 | 实例生命周期 | stdin EOF → 有界关闭 | `launch` |
 
 ## 安全基线禁用的行（ADR-0014）

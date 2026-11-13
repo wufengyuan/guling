@@ -97,6 +97,8 @@ export async function startSimModel(options: SimModelOptions = {}): Promise<SimM
         } else if (req.method === 'POST' && path === '/chat/completions') {
           const body = (await readJson(req)) as ChatRequest;
           requests.push({ at: Date.now(), path, headers: req.headers, body });
+          // Recorded for tests; bounded so a long-running compose service does not grow without limit.
+          if (requests.length > 1000) requests.splice(0, requests.length - 1000);
           const reply = decide(body);
           const promptTokens = estimateTokens(body);
           if (body.stream) streamCompletion(res, body, reply, promptTokens);

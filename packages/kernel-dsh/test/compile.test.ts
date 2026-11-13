@@ -47,6 +47,7 @@ describe('REQ-KER-008 DSH 启动计划', () => {
       DSH_HOME: '${INSTANCE_ROOT}/dsh-home',
       DSH_AGENTS_HOME: '${INSTANCE_ROOT}/agents-home',
       DSH_TELEMETRY_DISABLED: '1',
+      NARB_DISABLE_NATIVE_CACHE: '1',
     });
     expect(plan.launchDir).toBe('launch');
     expect(plan.secretEnv).toEqual(['GULING_MODEL_KEY']);

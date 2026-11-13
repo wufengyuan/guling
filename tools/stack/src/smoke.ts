@@ -111,7 +111,42 @@ export const loginCheck: Check = async (env) => {
   }
 };
 
-export const CHECKS: Check[] = [loginCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck];
+/** Real DSH end to end: space → session → message → SSE reply → close (spec 003 AC10). */
+export const sessionCheck: Check = async (env) => {
+  const name = 'server + DSH：建会话、发消息、经事件流收到回复、关闭';
+  const base = `http://127.0.0.1:${env.EDGE_PORT}`;
+  try {
+    const res = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }) });
+    const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    const json = { 'content-type': 'application/json', cookie };
+    const me = (await (await fetch(`${base}/api/me`, { headers: { cookie } })).json()) as { member: { id: string } };
+    const space = (await (await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: json, body: JSON.stringify({ name: `冒烟-${Date.now()}` }) })).json()) as { id: string };
+    await fetch(`${base}/api/admin/spaces/${space.id}/members/${me.member.id}`, { method: 'PUT', headers: json, body: JSON.stringify({ roles: ['member'] }) });
+    const created = await fetch(`${base}/api/sessions`, { method: 'POST', headers: json, body: JSON.stringify({ spaceId: space.id, purpose: 'clinical' }), signal: AbortSignal.timeout(60000) });
+    if (created.status !== 201) return { name, ok: false, detail: `create ${created.status} ${await created.text()}` };
+    const session = (await created.json()) as { id: string };
+    await fetch(`${base}/api/sessions/${session.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: '[[say:冒烟回复]]' }) });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 60000);
+    const stream = await fetch(`${base}/api/sessions/${session.id}/events`, { headers: { cookie }, signal: ctrl.signal });
+    const reader = stream.body!.getReader();
+    let text = '';
+    while (!text.includes('event: turn.end')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += new TextDecoder().decode(value);
+    }
+    clearTimeout(timer);
+    ctrl.abort();
+    const closed = await fetch(`${base}/api/sessions/${session.id}`, { method: 'DELETE', headers: { cookie } });
+    const ok = text.includes('冒烟回复') && text.includes('event: turn.end') && closed.status === 204;
+    return { name, ok, detail: ok ? 'reply via SSE, closed' : `events: ${text.slice(0, 200)}` };
+  } catch (error) {
+    return { name, ok: false, detail: String(error) };
+  }
+};
+
+export const CHECKS: Check[] = [loginCheck, sessionCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck];
 
 export async function runChecks(env: Record<string, string>, ctx: CheckContext, checks: Check[] = CHECKS): Promise<CheckResult[]> {
   return Promise.all(checks.map((check) => check(env, ctx)));

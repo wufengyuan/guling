@@ -25,6 +25,7 @@ volumes:
   pgdata: {}
   seaweed: {}
   dsh-instances: {}
+  workspaces: {} # /data/ws：server 读写，运行时只读（规格 003 AC5）
 
 services:
   postgres:
@@ -121,6 +122,7 @@ services:
       - { source: GULING_MODEL_KEY, target: /run/secrets/host/GULING_MODEL_KEY }
     volumes:
       - dsh-instances:/var/lib/guling/instances
+      - workspaces:/data/ws:ro
     tmpfs: ["/tmp:rw,noexec,nosuid,size=256m"]
     read_only: true
     cap_drop: [ALL]
@@ -152,13 +154,21 @@ services:
     image: guling-server:dev
     environment:
       DATABASE_URL_APP_FILE: /run/secrets/database_url_app
+      RUNTIME_HOST_SECRET_FILE: /run/secrets/runtime_host_secret
+      RUNTIME_HOSTS: ${DSH_VERSION}=http://runtime-dsh:7070
+      MODEL_GATEWAY_URL: http://sim-model:18900/v1 # 步骤 3.4 改为模型网关
+      WORKSPACE_ROOT: /data/ws
       COOKIE_SECURE: "false" # 本地 HTTP；生产经 TLS 终止后必须为 true（生产环境拒绝 false）
       GULING_ALLOW_INSECURE_COOKIE: "1"
       TRUSTED_PROXIES: 172.30.10.0/24
       PORT: "8080"
-    secrets: [database_url_app]
+    secrets: [database_url_app, runtime_host_secret]
+    volumes:
+      - workspaces:/data/ws
     depends_on:
       migrate: { condition: service_completed_successfully }
+      runtime-dsh: { condition: service_healthy }
+      sim-model: { condition: service_healthy }
     read_only: true
     tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
     cap_drop: [ALL]
@@ -169,4 +179,25 @@ services:
       interval: 3s
       timeout: 3s
       retries: 40
+    restart: unless-stopped
+
+  # 临时模型后端（脚本化模型，kernel 网络）。步骤 3.4 由模型网关取代。
+  sim-model:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/node-app.Dockerfile
+      args: { APP: "@guling/sim-model", APP_DIR: packages/sim-model }
+    image: guling-sim-model:dev
+    environment:
+      SIM_MODEL_HOST: 0.0.0.0
+      SIM_MODEL_PORT: "18900"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [kernel]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:18900/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
     restart: unless-stopped

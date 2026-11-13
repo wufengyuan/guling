@@ -15,7 +15,8 @@ RUN pnpm install --frozen-lockfile --prod --filter "${APP}..." \
 
 FROM ${NODE_IMAGE}
 ARG APP_DIR
-RUN groupadd --system guling && useradd --system --gid guling --home-dir /nonexistent --shell /usr/sbin/nologin guling
+RUN groupadd --system guling && useradd --system --gid guling --home-dir /nonexistent --shell /usr/sbin/nologin guling \
+ && mkdir -p /data/ws && chown guling:guling /data/ws
 COPY --from=build /app /app
 WORKDIR /app/${APP_DIR}
 ENV NODE_ENV=production

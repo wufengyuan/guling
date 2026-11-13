@@ -25,7 +25,7 @@ RUN pnpm install --frozen-lockfile --prod \
 FROM ${NODE_IMAGE}
 LABEL org.opencontainers.image.title="guling-dsh-runtime" org.guling.dsh-version="0.2.2-rc.1" org.guling.dialect="dsh-0.2.2"
 RUN groupadd --system guling && useradd --system --gid guling --home-dir /nonexistent --shell /usr/sbin/nologin guling \
- && mkdir -p /var/lib/guling/instances && chown guling:guling /var/lib/guling/instances
+ && mkdir -p /var/lib/guling/instances /data/ws && chown guling:guling /var/lib/guling/instances
 COPY --from=dsh /opt/dsh /opt/dsh
 COPY --from=host /app/node_modules /app/node_modules
 COPY --from=host /app/packages/kernel-port /app/packages/kernel-port
@@ -38,7 +38,7 @@ ENV INSTANCE_ROOT=/var/lib/guling/instances \
     ALLOWED_COMMANDS=node \
     ALLOWED_ENTRIES=/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js \
     ALLOWED_FLAGS=--profile,--patch \
-    ALLOWED_ENV=DSH_HOME,DSH_AGENTS_HOME,DSH_TELEMETRY_DISABLED \
+    ALLOWED_ENV=DSH_HOME,DSH_AGENTS_HOME,DSH_TELEMETRY_DISABLED,NARB_DISABLE_NATIVE_CACHE \
     MAX_INSTANCES=16 \
     NODE_ENV=production
 USER guling

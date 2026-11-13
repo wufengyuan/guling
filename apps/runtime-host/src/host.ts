@@ -154,6 +154,8 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
         instances.set(inst.id, inst);
         void channel.exited.then((exit) => {
           inst.exit = exit;
+          // Exit status only: kernel stderr is never kept (it may carry sensitive data).
+          console.log(JSON.stringify({ msg: 'instance exited', instanceId: inst.id, code: exit.code, signal: exit.signal, uptimeMs: Date.now() - Date.parse(inst.startedAt) }));
           inst.socket?.close(4000, JSON.stringify(exit));
         });
         void pumpOutput(inst);

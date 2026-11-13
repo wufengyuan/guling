@@ -143,6 +143,9 @@ export const v0_2_2: DshDialect = {
       DSH_HOME: '${INSTANCE_ROOT}/dsh-home',
       DSH_AGENTS_HOME: '${INSTANCE_ROOT}/agents-home',
       DSH_TELEMETRY_DISABLED: '1',
+      // DSH's native addon loader copies .node files into os.tmpdir() before dlopen; the runtime keeps /tmp
+      // noexec, so load the prebuilt in place from the read-only image instead.
+      NARB_DISABLE_NATIVE_CACHE: '1',
     },
     dirs: ['home', 'dsh-home', 'agents-home'],
   },
