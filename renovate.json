@@ -1,0 +1,19 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "minimumReleaseAge": "3 days",
+  "rangeStrategy": "pin",
+  "packageRules": [
+    {
+      "description": "DSH 内核不走常规依赖升级：由 kernel-watch 工作流发现新版本并运行 kernel:check，按 docs/07-operations/dsh-upgrade.md 处理",
+      "matchPackageNames": ["@deepseek-ai/**", "@agentclientprotocol/**"],
+      "enabled": false
+    },
+    {
+      "description": "开发工具依赖按周合并",
+      "matchDepTypes": ["devDependencies"],
+      "groupName": "dev tooling",
+      "schedule": ["before 6am on monday"]
+    }
+  ]
+}

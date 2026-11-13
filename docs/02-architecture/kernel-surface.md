@@ -1,6 +1,6 @@
 ---
 status: approved (autonomous, 2026-11-13)
-dsh-version: 0.2.2-rc.1
+dsh-version: 0.2.2-rc.1, 0.2.2-rc.2
 verified-by: experiments/src/v1-token.ts, v2-models.ts, v2b-executor.ts, v4-baseline.ts, v5-concurrency.ts
 ---
 
@@ -47,4 +47,5 @@ DSH 自带 Web 界面与实例 token、SDK 驱动、DSH 进程内子 agent、内
 | 未配置标记时 AGENTS.md 向上读到含 `.git` 的目录 | 必须配置 `projectRootMarkers` | V4 |
 | 启动目录 `.env`、`$DSH_HOME/.credentials.yaml` 会被读取 | 空启动目录；只用环境变量注入凭据 | 包文档 |
 | npm 页面 README 与安装版本不一致 | 一律以安装版本与实测为准 | V1 |
+| 0.2.2-rc.2 新增 `agent-team`、`tool-agent-team`（团队模式任务板，依赖子 agent） | 方言 `dsh-0.2.2-rc.2` 禁用 | 1.10 |
 | ACP `initialize` 的 `agentInfo` 为 `deepseek-harness-acp` / `0.0.1`（桥自身版本，不是 DSH 版本） | 握手只校验 agent 名称；DSH 版本由运行时镜像与 kernel:check（`dsh --version`）保证 | 1.9 |

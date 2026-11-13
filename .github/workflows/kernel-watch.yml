@@ -1,0 +1,26 @@
+# DSH 新版本发现与自动升级检查（REQ-KER-007、NFR-UPG-002）。每天运行；发现支持矩阵未覆盖的
+# latest / next 版本时，对每个版本运行 kernel:check 并上传报告。合入仍需人工评审报告与方言改动。
+name: kernel-watch
+on:
+  schedule: [{ cron: '17 2 * * *' }]
+  workflow_dispatch: {}
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - id: watch
+        run: |
+          set +e
+          pnpm -s kernel:watch | tee watch.txt
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+      - if: steps.watch.outputs.code == '10'
+        run: |
+          for v in $(grep '^待检查：' watch.txt | sed 's/^待检查：//'); do pnpm kernel:check "$v" || true; done
+      - if: steps.watch.outputs.code == '10'
+        uses: actions/upload-artifact@v4
+        with: { name: kernel-check-reports, path: docs/07-operations/kernel-check/ }

@@ -2,6 +2,14 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-13 · 阶段 1 完成 ◆ v0.1.0-kernel
+
+- **1.7–1.9**：kernel-port、kernel-contract（10 项契约 + 假内核）、kernel-dsh（方言、编译、ACP 驱动）、runtime-launcher、runtime-host、运行时镜像。契约：假内核 10、真实 DSH 12、经 runtime-host 10，共 32 项。冒烟 8 项（含运行时非 root、无外网）。
+- **审查**：内核边界审查与安全审查均首轮不通过，问题全部修复：启动器改为宿主侧启动策略（入口脚本与参数白名单，堵住 `node -e` / `--require` / `NODE_OPTIONS` 任意代码执行）、每实例 attach 令牌、资源上限与背压、O_EXCL 写文件、版本相关常量全部移入方言、测试也受依赖规则约束。同 uid 残余风险记入 ADR-0014，根治在 4.6（每实例一个 Pod）。
+- **1.10 升级演练**：`kernel:check 0.2.2-rc.2` 发现新增 `agent-team`、`tool-agent-team` 两行 → L1，新增 16 行派生方言与运行时目录；`packages/core`、`apps/*` 零改动（NFR-UPG-001）。演练中还发现运行时锁文件绕过了供应链发布时长策略，已修正。
+- **新增**：`pnpm kernel:watch` + CI `kernel-watch` 工作流（每日发现新版本并自动检查）、Renovate（DSH 由 kernel-watch 管理）、DSH 升级手册。
+- **偏离**：原计划 1.10 预期 L0，实际为 L1——这正是升级检查要发现的情况。REQ-KER-009（草稿 preset 热加载）未在 V4 验证，推迟到 6.2。
+
 ## 2026-11-13 · 规格 001 内核适配层批准
 
 - docs-consistency-reviewer 三轮：第一轮 9 条必须修改（令牌续签未决、AC5 覆盖不全、工具白名单可被调用方放宽、runtime-host 可执行任意命令与环境、驱动权限处理器语义、依赖规则缺口、镜像无验收、不做范围不清、验证方式不具体）；第二轮剩术语表与 NFR-SEC-002 措辞；第三轮修正后批准。

@@ -23,7 +23,8 @@
     "stack:logs": "node tools/stack/src/cli.ts logs",
     "stack:smoke": "node tools/stack/src/cli.ts smoke",
     "stack:ps": "node tools/stack/src/cli.ts ps",
-    "kernel:check": "node tools/kernel-upgrade-check/src/cli.ts"
+    "kernel:check": "node tools/kernel-upgrade-check/src/cli.ts",
+    "kernel:watch": "node tools/kernel-upgrade-check/src/watch.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

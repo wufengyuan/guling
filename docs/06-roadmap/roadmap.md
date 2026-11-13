@@ -28,12 +28,12 @@ status: approved (autonomous, 2026-11-13)
 | 1.2 ∥ | 实验 V1：上下文令牌穿过 DSH | REQ-KER-002 | 同进程两用户各以自身身份到达桩 PEP；结论写入 ADR-0010 | done |
 | 1.3 ∥ | 实验 V2：双模型分工与子 agent 令牌继承 | REQ-KER-003 | 结论 + ADR | done |
 | 1.4 ∥ | 实验 V3：外部应答提问与权限请求 | REQ-KER-004 | 结论写入 ADR-0011 | done |
-| 1.5 ∥ | 实验 V4：cwd 与 AGENTS.md 隔离、不安全能力关闭且不可重开、草稿热加载 | REQ-KER-005, REQ-KER-009, REQ-SES-005 | 每项有脚本与结论 | done |
+| 1.5 ∥ | 实验 V4：cwd 与 AGENTS.md 隔离、不安全能力关闭且不可重开（草稿热加载未验证：ACP profile 的 patch 仅启动时生效，推迟到 6.2） | REQ-KER-005, REQ-KER-009, REQ-SES-005 | 每项有脚本与结论 | done |
 | 1.6 ∥ | 实验 V5：单实例并发基线 | NFR-PERF-004 | 基线写入 NFR | done |
-| 1.7 | kernel-port 定稿；按 1.2–1.5 结论定稿 ADR-0010~0014 | REQ-KER-001 | 审查通过；五个 ADR 为 accepted | doing |
-| 1.8 | kernel-contract：契约套件、假内核 | REQ-KER-006 | 假内核全绿 | todo |
-| 1.9 | kernel-dsh（方言、profile 编译、ACP 驱动）、runtime-launcher、runtime-host、运行时镜像 | REQ-KER-002/005/008 | 真实 DSH 契约全绿 | todo |
-| 1.10 ◆ | `kernel:check`、对 0.2.2-rc.2 的真实升级演练、Renovate、升级手册 | REQ-KER-006/007/008, REQ-SES-008, NFR-UPG-001/002/003 | 业务代码零改动；tag `v0.1.0-kernel` | todo |
+| 1.7 | kernel-port 定稿；按 1.2–1.5 结论定稿 ADR-0010~0014 | REQ-KER-001 | 审查通过；五个 ADR 为 accepted | done |
+| 1.8 | kernel-contract：契约套件、假内核 | REQ-KER-006 | 假内核全绿 | done |
+| 1.9 | kernel-dsh（方言、profile 编译、ACP 驱动）、runtime-launcher、runtime-host、运行时镜像 | REQ-KER-002/005/008 | 真实 DSH 契约全绿 | done |
+| 1.10 ◆ | `kernel:check` / `kernel:watch`、对 0.2.2-rc.2 的真实升级演练（实际为 L1）、Renovate、升级手册 | REQ-KER-006/007/008, REQ-SES-008, NFR-UPG-001/002/003 | 业务代码零改动；tag `v0.1.0-kernel` | done |
 
 ## 阶段 2 · 平台骨架
 
