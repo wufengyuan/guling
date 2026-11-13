@@ -889,16 +889,21 @@ components:
           oneOf:
             - { type: 'null' }
             - type: string
-              description: OpenBao 路径；每段 ≤ 64 字，任一段不得以常见密钥前缀开头（大小写不敏感）
-              pattern: '^openbao:(?!(?:[^/]*/)*(?:[sS][kK][-_]|[aA][kK]-|[aA][kK][iI][aA]|[gG][hH][pPoO]_|[xX][oO][xX][aAbBpP]-|[eE][yY][jJ]))(?:[A-Za-z0-9_-]{1,64}/){0,7}[A-Za-z0-9_-]{1,64}$'
+              description: 本租户的 OpenBao 路径 openbao:kv/guling/<tenant_id>/models/<名称>（服务端核对 tenant_id）
+              pattern: '^openbao:kv/guling/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/models/[a-z0-9-]{1,64}$'
     ModelEntry:
-      allOf:
-        - $ref: '#/components/schemas/ModelInput'
-        - type: object
-          required: [name, keyRef, updatedAt]
-          properties:
-            name: { $ref: '#/components/schemas/ModelName' }
-            updatedAt: { type: string, format: date-time }
+      type: object
+      additionalProperties: false
+      required: [name, backend, backendModel, egress, keyRef, updatedAt]
+      properties:
+        name: { $ref: '#/components/schemas/ModelName' }
+        backend: { type: string, enum: [sim, ollama, deepseek, openai-compatible] }
+        backendModel: { type: string }
+        egress: { type: boolean }
+        keyRef:
+          type: [string, 'null']
+          description: 只有租户管理员能看到；其他角色恒为 null
+        updatedAt: { type: string, format: date-time }
     KernelVersions:
       type: object
       required: [production, versions]

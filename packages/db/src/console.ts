@@ -23,7 +23,7 @@ export class PgSpaceConfigStore implements SpaceConfigStore {
   async write(tenantId: string, spaceId: string, config: SpaceConfig, newRevision: number): Promise<void> {
     // The reserved kernelVersion key survives every save (only setSpaceKernel writes it).
     await this.db.withTenant(tenantId, (tx) =>
-      tx.query("update spaces set config = $2::jsonb || jsonb_strip_nulls(jsonb_build_object('kernelVersion', config->'kernelVersion')), config_revision = $3 where id = $1", [
+      tx.query("update spaces set config = ($2::jsonb - 'kernelVersion') || jsonb_strip_nulls(jsonb_build_object('kernelVersion', config->'kernelVersion')), config_revision = $3 where id = $1", [
         spaceId,
         JSON.stringify(config),
         newRevision,
@@ -63,14 +63,16 @@ export class PgModelCatalogStore implements ModelCatalogStore {
     );
     return toModel(rows[0]!);
   }
-  async lockShared(tenantId: string, names: string[]): Promise<string[]> {
+  async lockShared(tenantId: string, names: string[]): Promise<{ name: string; egress: boolean }[]> {
     if (names.length === 0) return [];
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ name: string }>('select name from model_catalog where name = any($1::text[]) for share', [names]));
-    return rows.map((r) => r.name);
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ name: string; egress: boolean }>('select name, egress from model_catalog where name = any($1::text[]) for share', [names]),
+    );
+    return rows;
   }
-  async lockForDelete(tenantId: string, name: string): Promise<boolean> {
-    const { rowCount } = await this.db.withTenant(tenantId, (tx) => tx.query('select 1 from model_catalog where name = $1 for update', [name]));
-    return (rowCount ?? 0) > 0;
+  async lockForDelete(tenantId: string, name: string): Promise<ModelEntry | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<ModelRow>(`select ${MODEL_COLS} from model_catalog where name = $1 for update`, [name]));
+    return rows[0] && toModel(rows[0]);
   }
   async referencedBy(tenantId: string, name: string): Promise<string[]> {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>

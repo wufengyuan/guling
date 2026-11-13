@@ -5,6 +5,7 @@
   "type": "module",
   "description": "跨部署单元的端到端、契约与隔离测试",
   "devDependencies": {
+    "@guling/core": "workspace:*",
     "@guling/kernel-contract": "workspace:*",
     "@guling/kernel-dsh": "workspace:*",
     "@guling/runtime-host": "workspace:*",

@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Empty, Layout, Select, Space, Tabs, message } from 'antd';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { consoleAccess } from '../api/admin.ts';
 import { ApiError, api, type Me } from '../api/client.ts';
 import { ApprovalList } from '../components/ApprovalList.tsx';
 import { ConnectionBadge } from '../components/ConnectionBadge.tsx';
@@ -13,7 +14,16 @@ import { useSessionEvents } from '../events/useSessionEvents.ts';
 import { zh } from '../i18n/zh.ts';
 import { reduceEvents } from '../timeline/model.ts';
 
+// Spec 007: the console is a separate bundle; ordinary members never download it.
+const ConsoleApp = lazy(() => import('../console/ConsoleApp.tsx'));
+
 export function Workbench({ me, onLogout }: { me: Me; onLogout(): void }) {
+  const [view, setView] = useState<'workbench' | 'console'>(location.hash.startsWith('#/console') ? 'console' : 'workbench');
+  const canManage = consoleAccess(me).any;
+  const switchView = (v: 'workbench' | 'console') => {
+    setView(v);
+    history.replaceState(null, '', v === 'console' ? '#/console' : '#/');
+  };
   const qc = useQueryClient();
   const [spaceId, setSpaceId] = useState<string | undefined>(me.currentSpaceId ?? me.spaces[0]?.id);
   const [sessionId, setSessionId] = useState<string>();
@@ -92,12 +102,23 @@ export function Workbench({ me, onLogout }: { me: Me; onLogout(): void }) {
             aria-label={zh.space}
           />
         ) : null}
+        {canManage ? (
+          <Button size="small" onClick={() => switchView(view === 'console' ? 'workbench' : 'console')}>
+            {view === 'console' ? '返回工作台' : '管理'}
+          </Button>
+        ) : null}
         <span style={{ color: '#d9e3df' }}>{me.member.displayName}</span>
         <Button size="small" onClick={() => void logout()}>
           {zh.logout}
         </Button>
       </Layout.Header>
-      {me.spaces.length === 0 || spaceId === undefined ? (
+      {view === 'console' && canManage ? (
+        <Layout.Content style={{ minHeight: 0 }}>
+          <Suspense fallback={null}>
+            <ConsoleApp me={me} />
+          </Suspense>
+        </Layout.Content>
+      ) : me.spaces.length === 0 || spaceId === undefined ? (
         <Layout.Content style={{ display: 'grid', placeItems: 'center' }}>
           <Empty description={zh.noSpace} />
         </Layout.Content>

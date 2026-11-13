@@ -592,8 +592,14 @@ export interface components {
             egress: boolean;
             keyRef?: null | string;
         };
-        ModelEntry: components["schemas"]["ModelInput"] & {
+        ModelEntry: {
             name: components["schemas"]["ModelName"];
+            /** @enum {string} */
+            backend: "sim" | "ollama" | "deepseek" | "openai-compatible";
+            backendModel: string;
+            egress: boolean;
+            /** @description 只有租户管理员能看到；其他角色恒为 null */
+            keyRef: string | null;
             /** Format: date-time */
             updatedAt: string;
         };

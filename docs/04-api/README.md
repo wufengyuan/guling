@@ -2,7 +2,7 @@
 
 | 文件 | 内容 | 消费方 |
 |---|---|---|
-| `openapi/internal.yaml` | 工作台、控制台使用的接口 | apps/workbench、apps/console |
+| `openapi/internal.yaml` | 工作台、控制台使用的接口 | apps/workbench、Web 应用的管理控制台（apps/workbench/src/console） |
 | `openapi/public.yaml` | 开放 API | 第三方集成、生成的 SDK |
 | `asyncapi/session-events.yaml` | 标准化 agent 事件流（SSE） | 工作台、审计 |
 | [`mcp/guling-tools.md`](mcp/guling-tools.md) | `guling` 挂载的 MCP 工具（名称、参数、输出、错误） | 内核 |

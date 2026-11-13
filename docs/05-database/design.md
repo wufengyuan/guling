@@ -25,6 +25,8 @@ status: draft
 | 0004_session_gates | auth_kernel_credential 增加会话存活条件；ops_sessions_to_close；sessions 清扫部分索引；sessions.title、session_events.payload 改标 L3 |
 | 0005_approvals | approvals（待办）；ops_approvals_to_expire |
 | 0006_audit | audit_events（哈希链、只追加触发器）；tenants 的 id 插入授权（应用生成租户 id） |
+| 0007_model_catalog | model_catalog（模型目录：只存 KMS 路径、出域与后端一致的约束） |
+| 0008_model_key_ref_tenant | model_catalog.key_ref 改为绑定本行租户的正向结构 `openbao:kv/guling/<tenant_id>/models/<名称>`（规格 007 安全审查） |
 
 L3 自由文本列（会话标题、事件载荷）的列级加密随步骤 4.3（OpenBao 信封加密）落地；在此之前为明文存储，只有行级安全、应用角色列级授权与数据库网络隔离（只对 app 网段开放）作为补偿，登记为残余风险 R12（[11 风险](../02-architecture/arc42/11-risks.md)）。生产部署要求启用数据盘加密（见[运维文档](../07-operations/README.md#配置项)）。
 

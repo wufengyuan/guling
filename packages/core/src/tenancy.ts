@@ -70,6 +70,11 @@ export type { AuditSink } from './audit.ts';
 
 const SPACE_ROLE = /^[a-z][a-z0-9_-]{1,31}$/;
 
+/** Separation of duties (H1): whoever administers the tenant does not also audit it. */
+function assertSeparationOfDuties(roles: readonly string[]): void {
+  if (roles.includes('tenant_admin') && roles.includes('auditor')) throw new DomainError('invalid', '租户管理员与审计员不能由同一成员兼任');
+}
+
 export class TenancyService {
   private readonly repo: TenancyRepo;
   private readonly sessions: WebSessionService;
@@ -129,12 +134,14 @@ export class TenancyService {
     authorize(p, 'member.create');
     const roles = input.tenantRoles ?? [];
     authorize(p, 'member.tenant-roles', { grantTenantRoles: roles });
+    assertSeparationOfDuties(roles);
     if (input.password !== undefined && input.password.length < 10) throw new DomainError('invalid', '密码至少 10 个字符');
     // Hash outside the transaction: scrypt is slow and must not hold the tenant's audit lock.
     const passwordHash = input.password === undefined ? null : await hashPassword(input.password);
     return this.tx.inTenant(p.tenantId, async () => {
       const member = await this.repo.createMember(p.tenantId, { login: input.login, displayName: input.displayName, passwordHash, tenantRoles: roles });
-      await this.audit.record({ type: 'member.created', tenantId: p.tenantId, actor: p.memberId, target: member.id, after: { login: member.login, tenantRoles: roles } });
+      // Ids and roles only: the login is identifying and lives in the members table (L4).
+      await this.audit.record({ type: 'member.created', tenantId: p.tenantId, actor: p.memberId, target: member.id, after: { tenantRoles: roles } });
       return member;
     });
   }
@@ -149,10 +156,11 @@ export class TenancyService {
 
   async setMemberStatus(p: Principal, memberId: string, status: Status): Promise<Member> {
     authorize(p, 'member.status');
-    if (memberId === p.memberId && status === 'disabled') throw new DomainError('invalid', '不能停用自己');
     return this.tx.inTenant(p.tenantId, async () => {
       const target = await this.repo.getMember(p.tenantId, memberId);
       if (target === undefined) throw new DomainError('not-found', '成员不存在');
+      // Compare the stored (canonical) id: the path may spell the same UUID in upper case.
+      if (target.id === p.memberId && status === 'disabled') throw new DomainError('invalid', '不能停用自己');
       await this.guardAdminChange(p, target, status === 'disabled');
       const member = await this.repo.setMemberStatus(p.tenantId, memberId, status);
       if (member === undefined) throw new DomainError('not-found', '成员不存在');
@@ -168,9 +176,14 @@ export class TenancyService {
 
   async setMemberTenantRoles(p: Principal, memberId: string, roles: string[]): Promise<Member> {
     authorize(p, 'member.tenant-roles', { grantTenantRoles: roles });
+    // Nobody changes their own tenant roles (a tenant admin could otherwise make themselves auditor of
+    // their own actions); platform admins are managed outside the tenant (H1).
+    assertSeparationOfDuties(roles);
     return this.tx.inTenant(p.tenantId, async () => {
       const before = await this.repo.getMember(p.tenantId, memberId);
       if (before === undefined) throw new DomainError('not-found', '成员不存在');
+      // Compared on the stored id, so an upper-case spelling of one's own UUID does not slip through.
+      if (before.id === p.memberId && !p.platformAdmin) throw new DomainError('forbidden', '不能修改自己的租户角色，请由其他租户管理员操作');
       await this.guardAdminChange(p, before, !roles.includes('tenant_admin'));
       const member = await this.repo.setMemberTenantRoles(p.tenantId, memberId, roles);
       await this.audit.record({ type: 'member.tenant-roles', tenantId: p.tenantId, actor: p.memberId, target: memberId, before: before.tenantRoles, after: roles });

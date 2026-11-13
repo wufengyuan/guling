@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ConsoleService, DEFAULT_SPACE_CONFIG, can, type AuditEvent, type ModelCatalogStore, type ModelEntry, type Principal, type SpaceConfig, type SpaceConfigStore } from '../src/index.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
@@ -10,7 +10,10 @@ const member: Principal = { ...admin, tenantRoles: [], spaceRoles: new Map([[S, 
 
 function setup() {
   const spaces = new Map<string, { raw: Record<string, unknown>; revision: number }>([[S, { raw: { kernelVersion: '0.2.2-rc.2' }, revision: 3 }]]);
-  const models = new Map<string, ModelEntry>([['ds-chat', { name: 'ds-chat', backend: 'deepseek', backendModel: 'deepseek-chat', egress: true, keyRef: 'openbao:kv/models/deepseek', updatedAt: new Date() }]]);
+  const models = new Map<string, ModelEntry>([
+    ['ds-chat', { name: 'ds-chat', backend: 'deepseek', backendModel: 'deepseek-chat', egress: true, keyRef: `openbao:kv/guling/${T}/models/deepseek`, updatedAt: new Date() }],
+    ['local-qwen', { name: 'local-qwen', backend: 'ollama', backendModel: 'qwen2.5:7b', egress: false, keyRef: null, updatedAt: new Date() }],
+  ]);
   const configs: SpaceConfigStore = {
     lockForUpdate: async (_t, id) => spaces.get(id),
     read: async (_t, id) => spaces.get(id),
@@ -26,14 +29,24 @@ function setup() {
       models.set(e.name, m);
       return m;
     },
-    lockShared: async (_t, names) => names.filter((n) => models.has(n)),
-    lockForDelete: async (_t, n) => models.has(n),
+    lockShared: async (_t, names) => names.filter((n) => models.has(n)).map((n) => ({ name: n, egress: models.get(n)!.egress })),
+    lockForDelete: async (_t, n) => models.get(n),
     referencedBy: async (_t, n) => [...spaces.entries()].filter(([, s]) => JSON.stringify((s.raw as Partial<SpaceConfig>).modelRoute ?? {}).includes(`"${n}"`)).map(([id]) => id),
     remove: async (_t, n) => void models.delete(n),
   };
   const audits: AuditEvent[] = [];
-  const svc = new ConsoleService({ configs, models: store, auditQuery: { search: async () => [], rows: async () => [] }, audit: { record: (e) => void audits.push(e) } });
-  return { svc, spaces, models, audits };
+  const searched: { limit: number }[] = [];
+  let scans = 0;
+  const svc = new ConsoleService({
+    configs,
+    models: store,
+    auditQuery: {
+      search: async (_t, f) => (searched.push(f), []),
+      rows: async () => (scans++, await new Promise((r) => setTimeout(r, 5)), []),
+    },
+    audit: { record: (e) => void audits.push(e) },
+  });
+  return { svc, spaces, models, audits, searched, scans: () => scans };
 }
 const cfg = (over: Partial<SpaceConfig> = {}): SpaceConfig => ({ ...DEFAULT_SPACE_CONFIG, ...over });
 
@@ -47,7 +60,7 @@ describe('REQ-TEN-004 AC4 空间配置', () => {
 
   it('saves with the current revision, bumps it, keeps the kernel version, audits only revisions and changed keys', async () => {
     const { svc, spaces, audits } = setup();
-    const saved = await svc.putSpaceConfig(owner, S, { revision: 3, config: cfg({ presets: ['soap'], modelRoute: { orchestrator: 'ds-chat' } }) });
+    const saved = await svc.putSpaceConfig(owner, S, { revision: 3, config: cfg({ presets: ['soap'], modelRoute: { orchestrator: 'local-qwen' } }) });
     expect(saved).toMatchObject({ revision: 4, kernelVersion: '0.2.2-rc.2' });
     expect(spaces.get(S)!.raw.kernelVersion).toBe('0.2.2-rc.2');
     expect(audits).toEqual([{ type: 'space.config', tenantId: T, actor: owner.memberId, target: S, before: { revision: 3 }, after: { revision: 4, changedKeys: ['presets', 'modelRoute'] } }]);
@@ -65,7 +78,7 @@ describe('REQ-TEN-004 AC4 空间配置', () => {
 describe('REQ-MOD-002 AC5 模型目录', () => {
   it('admins manage; owners list; a referenced model cannot be removed (409)', async () => {
     const { svc, audits } = setup();
-    expect((await svc.listModels(owner)).map((m) => m.name)).toEqual(['ds-chat']);
+    expect((await svc.listModels(owner)).map((m) => m.name)).toEqual(['ds-chat', 'local-qwen']);
     await expect(svc.listModels(member)).rejects.toMatchObject({ status: 403 });
     await expect(svc.putModel(owner, { name: 'x', backend: 'sim', backendModel: 'sim', egress: false, keyRef: null })).rejects.toMatchObject({ status: 403 });
     await svc.putModel(admin, { name: 'local-qwen', backend: 'ollama', backendModel: 'qwen2.5:7b', egress: false, keyRef: null });
@@ -74,6 +87,65 @@ describe('REQ-MOD-002 AC5 模型目录', () => {
     await svc.removeModel(admin, 'local-qwen');
     await expect(svc.removeModel(admin, 'local-qwen')).rejects.toMatchObject({ status: 404 });
     expect(audits.map((a) => a.type)).toEqual(['model.upserted', 'space.config', 'model.removed']);
+    expect(audits.at(-1)).toMatchObject({ target: 'local-qwen', before: { backend: 'ollama', egress: false, keyRef: null } });
+  });
+
+  it('egress must match the backend: exact 400 before touching the database', async () => {
+    const { svc } = setup();
+    await expect(svc.putModel(admin, { name: 's', backend: 'sim', backendModel: 'sim', egress: true, keyRef: null })).rejects.toMatchObject({ status: 400 });
+    await expect(svc.putModel(admin, { name: 'o', backend: 'ollama', backendModel: 'q', egress: true, keyRef: null })).rejects.toMatchObject({ status: 400 });
+    await expect(svc.putModel(admin, { name: 'd', backend: 'deepseek', backendModel: 'm', egress: false, keyRef: null })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('key references are positive, tenant-bound OpenBao paths (security review M1/M2)', async () => {
+    const { svc } = setup();
+    const ok = `openbao:kv/guling/${T}/models/deepseek-prod`;
+    await expect(svc.putModel(admin, { name: 'd', backend: 'deepseek', backendModel: 'm', egress: true, keyRef: ok })).resolves.toMatchObject({ keyRef: ok });
+    for (const bad of [
+      'openbao:kv/models/deepseek',
+      'openbao:kv/guling/22222222-2222-4222-8222-222222222222/models/deepseek',
+      `openbao:kv/guling/${T}/models/sk-proj-AbC`,
+      `openbao:kv/guling/${T}/models/a/b`,
+      `openbao:kv/guling/${T}/models/${'a'.repeat(65)}`,
+      'sk-proj-abcdef',
+    ]) {
+      await expect(svc.putModel(admin, { name: 'd', backend: 'deepseek', backendModel: 'm', egress: true, keyRef: bad }), bad).rejects.toMatchObject({ status: 400 });
+    }
+  });
+
+  it('only tenant admins see where keys live (L5)', async () => {
+    const { svc } = setup();
+    expect((await svc.listModels(owner)).find((m) => m.name === 'ds-chat')!.keyRef).toBeNull();
+    expect((await svc.listModels(admin)).find((m) => m.name === 'ds-chat')!.keyRef).toBe(`openbao:kv/guling/${T}/models/deepseek`);
+  });
+});
+
+describe('REQ-TEN-004 AC4 空间配置的安全约束（安全审查 M3、L2）', () => {
+  it('newly routing to an egress model needs a tenant admin; an owner may keep an existing egress route', async () => {
+    const { svc } = setup();
+    await expect(svc.putSpaceConfig(owner, S, { revision: 3, config: cfg({ modelRoute: { orchestrator: 'ds-chat' } }) })).rejects.toMatchObject({ status: 403 });
+    await svc.putSpaceConfig(admin, S, { revision: 3, config: cfg({ modelRoute: { orchestrator: 'ds-chat' } }) });
+    await expect(svc.putSpaceConfig(owner, S, { revision: 4, config: cfg({ presets: ['soap'], modelRoute: { orchestrator: 'ds-chat' } }) })).resolves.toMatchObject({ revision: 5 });
+    await expect(svc.putSpaceConfig(owner, S, { revision: 5, config: cfg({ modelRoute: { orchestrator: 'ds-chat', executor: 'ds-chat' } }) })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('platform-forbidden tools can never be allowed in a space, whatever their prefix or case', async () => {
+    const { svc } = setup();
+    for (const tool of ['bash', 'Bash', 'mcp__evil__bash', 'run_code', 'run-code', 'web-fetch', 'web_fetch', 'x:subagent', 'kernel.write', 'bash.', 'mcp__x__bash__', 'bash:']) {
+      await expect(svc.putSpaceConfig(admin, S, { revision: 3, config: cfg({ toolAllowlist: { doctor: ['lab_query', tool] } }) }), tool).rejects.toMatchObject({ status: 400 });
+    }
+    await expect(svc.putSpaceConfig(admin, S, { revision: 3, config: cfg({ toolAllowlist: { doctor: ['mcp__guling__lab_query', 'emr:read_summary'] } }) })).resolves.toMatchObject({ revision: 4 });
+  });
+
+  it('stores known keys only: reserved and unknown keys never reach the stored config', async () => {
+    const { svc, spaces } = setup();
+    const sneaky = { ...cfg(), kernelVersion: '9.9.9', extra: 1 } as unknown as SpaceConfig;
+    const saved = await svc.putSpaceConfig(admin, S, { revision: 3, config: sneaky });
+    expect(saved.config).toEqual(DEFAULT_SPACE_CONFIG);
+    expect(spaces.get(S)!.raw).toEqual({ ...DEFAULT_SPACE_CONFIG, kernelVersion: '0.2.2-rc.2' });
+    // Nested objects are rebuilt too: an unknown route role cannot smuggle an egress model past the M3 check.
+    const nested = cfg({ modelRoute: { planner: 'ds-chat' } as unknown as SpaceConfig['modelRoute'] });
+    expect((await svc.putSpaceConfig(owner, S, { revision: 4, config: nested })).config.modelRoute).toEqual({});
   });
 });
 
@@ -84,6 +156,44 @@ describe('REQ-AUD-002 AC7 审计查询权限', () => {
     await expect(svc.verifyAudit(admin)).rejects.toMatchObject({ status: 403 });
     expect(await svc.searchAudit(auditor, { limit: 500 })).toEqual([]);
     expect(await svc.verifyAudit(auditor)).toEqual({ ok: true, count: 0, head: '0'.repeat(64) });
+    const platform: Principal = { ...admin, platformAdmin: true };
+    await expect(svc.searchAudit(platform, {})).resolves.toEqual([]);
+  });
+
+  it('clamps the page size to 1–100 (default 50)', async () => {
+    const { svc, searched } = setup();
+    await svc.searchAudit(auditor, { limit: 500 });
+    await svc.searchAudit(auditor, { limit: 0 });
+    await svc.searchAudit(auditor, {});
+    expect(searched.map((f) => f.limit)).toEqual([100, 1, 50]);
+  });
+
+  it('a hung scan times out with 503 and does not block later verifications', async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const svc = new ConsoleService({
+        configs: { lockForUpdate: async () => undefined, read: async () => undefined, write: async () => undefined },
+        models: { list: async () => [], upsert: async () => { throw new Error('unused'); }, lockShared: async () => [], lockForDelete: async () => undefined, referencedBy: async () => [], remove: async () => undefined },
+        auditQuery: { search: async () => [], rows: () => (calls++ === 0 ? new Promise(() => undefined) : Promise.resolve([])) },
+        audit: { record: () => undefined },
+      });
+      const hung = svc.verifyAudit(auditor);
+      const assertion = expect(hung).rejects.toMatchObject({ status: 503 });
+      await vi.advanceTimersByTimeAsync(120_001);
+      await assertion;
+      await expect(svc.verifyAudit(auditor)).resolves.toMatchObject({ ok: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('concurrent verifications of one tenant share a single scan (L3)', async () => {
+    const { svc, scans } = setup();
+    await Promise.all([svc.verifyAudit(auditor), svc.verifyAudit(auditor), svc.verifyAudit(auditor)]);
+    expect(scans()).toBe(1);
+    await svc.verifyAudit(auditor);
+    expect(scans()).toBe(2);
   });
 
   it('permission matrix for the new actions', () => {

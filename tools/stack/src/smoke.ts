@@ -112,6 +112,29 @@ export const workbenchCheck: Check = async (env) => {
   }
 };
 
+/** Spec 007: the demo admin reads a space configuration (with its revision) and the offered kernel versions. */
+export const consoleCheck: Check = async (env) => {
+  const name = 'server：控制台读取空间配置与可用内核版本';
+  try {
+    const base = `http://127.0.0.1:${env.EDGE_PORT}`;
+    const res = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }) });
+    const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    const get = async (path: string) => {
+      const r = await fetch(`${base}${path}`, { headers: { cookie } });
+      if (r.status !== 200) throw new Error(`${path} → ${r.status}`);
+      return r.json() as Promise<unknown>;
+    };
+    const spaces = (await get('/api/admin/spaces')) as { id: string }[];
+    if (spaces.length === 0) throw new Error('演示租户没有空间');
+    const kernels = (await get('/api/admin/kernels')) as { production: string; versions: string[] };
+    const config = (await get(`/api/admin/spaces/${spaces[0]!.id}/config`)) as { revision?: number };
+    const ok = kernels.versions.includes(kernels.production) && typeof config.revision === 'number';
+    return { name, ok, detail: `kernels ${kernels.versions.join(',')}, production ${kernels.production}, config revision ${config.revision}` };
+  } catch (error) {
+    return { name, ok: false, detail: String(error) };
+  }
+};
+
 export const loginCheck: Check = async (env) => {
   const name = 'server：经 edge 登录并读取当前用户';
   try {
@@ -234,7 +257,7 @@ export const auditChainCheck: Check = async (env, ctx) => {
   return { name: 'server：审计哈希链校验', ok: r.code === 0 && lines.length === 1 && lines[0]!.startsWith('✔') && count > 0, detail: lines[0]?.slice(0, 80) ?? `exit ${r.code}` };
 };
 
-export const CHECKS: Check[] = [workbenchCheck, loginCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck];
+export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck];
 
 /** Run after the other checks: the audit chain must include what the session and approval checks just wrote. */
 export const FINAL_CHECKS: Check[] = [auditChainCheck];

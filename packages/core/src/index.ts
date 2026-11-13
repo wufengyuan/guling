@@ -51,6 +51,9 @@ export {
 export {
   ConsoleService,
   DEFAULT_SPACE_CONFIG,
+  PLATFORM_FORBIDDEN_TOOLS,
+  forbiddenTool,
+  keyRefPrefix,
   type AuditEntryDto,
   type AuditFilter,
   type AuditQueryStore,

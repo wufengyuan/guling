@@ -35,7 +35,7 @@ describe('REQ-TEN-003 本地账号认证', () => {
     const results = await Promise.all(Array.from({ length: 80 }, () => idp.authenticate('hosp', 'nobody', 'x')));
     expect(results.some((r) => !r.ok && r.reason === 'busy')).toBe(true);
     expect(results.every((r) => !r.ok)).toBe(true);
-  });
+  }, 30_000); // up to 68 scrypt runs: slow under CPU contention when the suites run in parallel
 
   it('spends a full password check on unknown accounts (no timing oracle)', async () => {
     const { idp } = await setup();

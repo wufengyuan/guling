@@ -292,6 +292,9 @@ importers:
 
   e2e:
     devDependencies:
+      '@guling/core':
+        specifier: workspace:*
+        version: link:../packages/core
       '@guling/kernel-contract':
         specifier: workspace:*
         version: link:../packages/kernel-contract

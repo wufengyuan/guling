@@ -131,3 +131,17 @@ describe('REQ-CH-001 AC8 / AC10 / AC1 刷新、断开与登出', () => {
   });
 });
 
+
+describe('REQ-CH-002 AC1 管理入口', () => {
+  it.each([
+    ['plain member', { ...me }, false],
+    ['tenant admin', { ...me, member: { ...me.member, tenantRoles: ['tenant_admin'] } }, true],
+    ['auditor', { ...me, member: { ...me.member, tenantRoles: ['auditor'] } }, true],
+    ['space owner', { ...me, spaces: [{ ...me.spaces[0]!, roles: ['space_owner'] }] }, true],
+  ])('header shows 管理 only to those with a console page (%s)', async (_who, who, shown) => {
+    mockApi({ 'GET /api/me': { body: who }, 'GET /api/sessions': { body: [] }, 'GET /api/approvals?status=pending': { body: [] } });
+    app();
+    expect(await screen.findByText(me.member.displayName)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /管\s*理/ }) !== null).toBe(shown);
+  });
+});

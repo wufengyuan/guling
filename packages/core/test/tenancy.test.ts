@@ -89,6 +89,24 @@ describe('REQ-TEN-001 / REQ-TEN-002 租户管理用例', () => {
     await expect(svc.setMemberTenantRoles(root, 'admin', [])).rejects.toMatchObject({ status: 400, message: '不能移除最后一个租户管理员' });
   });
 
+  it('separation of duties: nobody changes their own tenant roles; tenant admin and auditor are exclusive (H1)', async () => {
+    const { svc, admin, repo, events } = setup();
+    repo.members.set('admin', { id: 'admin', tenantId: 't1', login: 'admin', displayName: 'A', tenantRoles: ['tenant_admin'], platformAdmin: false, status: 'active' });
+    await expect(svc.setMemberTenantRoles(admin, 'admin', ['tenant_admin', 'auditor'])).rejects.toMatchObject({ status: 400 });
+    await expect(svc.setMemberTenantRoles(admin, 'admin', ['auditor'])).rejects.toMatchObject({ status: 403 });
+    // The check uses the stored id: another spelling of one's own id (the repository resolves it) is still oneself.
+    const lookup = repo.getMember.bind(repo);
+    repo.getMember = async (t: string, id: string) => lookup(t, id.toLowerCase());
+    await expect(svc.setMemberTenantRoles(admin, 'ADMIN', ['auditor'])).rejects.toMatchObject({ status: 403 });
+    await expect(svc.setMemberStatus(admin, 'ADMIN', 'disabled')).rejects.toMatchObject({ status: 400 });
+    await expect(svc.createMember(admin, { login: 'both', displayName: 'B', tenantRoles: ['tenant_admin', 'auditor'] })).rejects.toMatchObject({ status: 400 });
+    const m = await svc.createMember(admin, { login: 'carol', displayName: 'C', tenantRoles: ['auditor'] });
+    await expect(svc.setMemberTenantRoles(admin, m.id, ['auditor', 'tenant_admin'])).rejects.toMatchObject({ status: 400 });
+    await expect(svc.setMemberTenantRoles(admin, m.id, ['tenant_admin'])).resolves.toMatchObject({ tenantRoles: ['tenant_admin'] });
+    // The audit payload carries ids and roles only (L4).
+    expect(events.find((e) => e.type === 'member.created')).not.toHaveProperty('after.login');
+  });
+
   it('disabled members are not authenticated principals', async () => {
     const { svc, admin } = setup();
     const m = await svc.createMember(admin, { login: 'zed', displayName: 'Zed' });
