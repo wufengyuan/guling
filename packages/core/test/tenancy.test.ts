@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import { CredentialService, DomainError, TenancyService, WebSessionService, type Member, type Principal, type Space, type TenancyRepo } from '../src/index.ts';
+import { MemoryCredentialStore, MemoryWebSessionStore } from './fakes.ts';
+
+class MemoryTenancy implements TenancyRepo {
+  members = new Map<string, Member>();
+  spaces = new Map<string, Space>();
+  roles = new Map<string, string[]>(); // `${space}/${member}`
+  async listTenants() { return []; }
+  async createTenant(code: string, name: string) { return { id: 't-new', code, name, status: 'active' as const }; }
+  async getMember(_t: string, id: string) { return this.members.get(id); }
+  async listMembers() { return [...this.members.values()]; }
+  async createMember(tenantId: string, i: { login: string; displayName: string; tenantRoles: string[] }) {
+    const m: Member = { id: `m-${this.members.size + 1}`, tenantId, login: i.login, displayName: i.displayName, tenantRoles: i.tenantRoles, platformAdmin: false, status: 'active' };
+    this.members.set(m.id, m);
+    return m;
+  }
+  async setMemberStatus(_t: string, id: string, status: 'active' | 'disabled') { const m = this.members.get(id); if (m) m.status = status; return m; }
+  async setMemberTenantRoles(_t: string, id: string, roles: string[]) { const m = this.members.get(id); if (m) m.tenantRoles = roles; return m; }
+  async getSpace(_t: string, id: string) { return this.spaces.get(id); }
+  async listSpaces() { return [...this.spaces.values()]; }
+  async createSpace(tenantId: string, name: string) { const s: Space = { id: `s-${this.spaces.size + 1}`, tenantId, name, status: 'active', configRevision: 1 }; this.spaces.set(s.id, s); return s; }
+  async setSpaceStatus(_t: string, id: string, status: 'active' | 'disabled') { const s = this.spaces.get(id); if (s) s.status = status; return s; }
+  async spaceRolesOf(_t: string, memberId: string) {
+    const out = new Map<string, string[]>();
+    for (const [k, v] of this.roles) { const [s, m] = k.split('/'); if (m === memberId) out.set(s!, v); }
+    return out;
+  }
+  async listSpaceMembers(_t: string, spaceId: string) { return [...this.roles].filter(([k]) => k.startsWith(`${spaceId}/`)).map(([k, roles]) => ({ spaceId, memberId: k.split('/')[1]!, roles })); }
+  async putSpaceMember(_t: string, spaceId: string, memberId: string, roles: string[]) { this.roles.set(`${spaceId}/${memberId}`, roles); return { spaceId, memberId, roles }; }
+}
+
+const setup = () => {
+  const repo = new MemoryTenancy();
+  const sessionStore = new MemoryWebSessionStore();
+  const credStore = new MemoryCredentialStore();
+  const events: { type: string }[] = [];
+  const svc = new TenancyService({ repo, sessions: new WebSessionService(sessionStore), credentials: new CredentialService(credStore), audit: { record: (e) => void events.push(e) } });
+  const admin: Principal = { tenantId: 't1', memberId: 'admin', platformAdmin: false, tenantRoles: ['tenant_admin'], spaceRoles: new Map() };
+  return { repo, svc, admin, sessionStore, credStore, events };
+};
+
+describe('REQ-TEN-001 / REQ-TEN-002 租户管理用例', () => {
+  it('disabling a member revokes all of their web sessions and kernel credentials (AC4c)', async () => {
+    const { svc, admin, sessionStore, credStore, events } = setup();
+    const m = await svc.createMember(admin, { login: 'bob', displayName: 'Bob', password: 'long enough pw' });
+    await new WebSessionService(sessionStore).issue('t1', m.id);
+    const cred = await new CredentialService(credStore).issue({ tenantId: 't1', memberId: m.id, spaceId: 's', sessionId: 'x', instanceId: 'i', parentSessionId: null });
+    await svc.setMemberStatus(admin, m.id, 'disabled');
+    expect([...sessionStore.rows.values()].every((r) => r.revoked)).toBe(true);
+    expect((await new CredentialService(credStore).verify(cred)).ok).toBe(false);
+    expect(events.map((e) => e.type)).toEqual(['member.created', 'member.disabled']);
+  });
+
+  it('refuses to grant platform_admin and returns a Chinese 403 error', async () => {
+    const { svc, admin } = setup();
+    const m = await svc.createMember(admin, { login: 'eve', displayName: 'Eve' });
+    await expect(svc.setMemberTenantRoles(admin, m.id, ['platform_admin'])).rejects.toMatchObject({ status: 403, message: '没有权限执行该操作' });
+  });
+
+  it('space owners manage their own space only; members cannot enter spaces they do not belong to', async () => {
+    const { svc, admin, repo } = setup();
+    const s1 = await svc.createSpace(admin, 'cardio');
+    const s2 = await svc.createSpace(admin, 'icu');
+    const owner = await svc.createMember(admin, { login: 'olga', displayName: 'Olga' });
+    const doc = await svc.createMember(admin, { login: 'dan', displayName: 'Dan' });
+    await svc.putSpaceMember(admin, s1.id, owner.id, ['space_owner']);
+    const ownerP = await svc.principal('t1', owner.id);
+    await expect(svc.putSpaceMember(ownerP, s1.id, doc.id, ['member', 'doctor'])).resolves.toMatchObject({ roles: ['member', 'doctor'] });
+    await expect(svc.putSpaceMember(ownerP, s2.id, doc.id, ['member'])).rejects.toBeInstanceOf(DomainError);
+    const docP = await svc.principal('t1', doc.id);
+    expect((await svc.mySpaces(docP)).map((s) => s.name)).toEqual(['cardio']);
+    await expect(svc.assertCanEnterSpace(docP, s2.id)).rejects.toMatchObject({ status: 403 });
+    await svc.setSpaceStatus(admin, s1.id, 'disabled');
+    await expect(svc.assertCanEnterSpace(docP, s1.id)).rejects.toMatchObject({ status: 403 });
+    expect(repo.spaces.get(s1.id)!.status).toBe('disabled');
+  });
+
+  it('disabled members are not authenticated principals', async () => {
+    const { svc, admin } = setup();
+    const m = await svc.createMember(admin, { login: 'zed', displayName: 'Zed' });
+    await svc.setMemberStatus(admin, m.id, 'disabled');
+    await expect(svc.principal('t1', m.id)).rejects.toMatchObject({ status: 401 });
+  });
+});

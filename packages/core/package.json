@@ -1,0 +1,12 @@
+{
+  "name": "@guling/core",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "古灵领域层：租户与权限、身份、Web 会话、内核会话凭据……（不依赖 Web 框架与具体存储）",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@guling/crypto": "workspace:*",
+    "@guling/kernel-port": "workspace:*"
+  }
+}

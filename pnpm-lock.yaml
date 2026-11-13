@@ -234,6 +234,17 @@ importers:
         specifier: 4.1.12
         version: 4.1.12
 
+  packages/core:
+    dependencies:
+      '@guling/crypto':
+        specifier: workspace:*
+        version: link:../crypto
+      '@guling/kernel-port':
+        specifier: workspace:*
+        version: link:../kernel-port
+
+  packages/crypto: {}
+
   packages/db:
     dependencies:
       pg:

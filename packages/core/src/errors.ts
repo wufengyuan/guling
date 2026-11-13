@@ -1,0 +1,15 @@
+export type DomainErrorCode = 'unauthenticated' | 'forbidden' | 'not-found' | 'conflict' | 'invalid' | 'locked' | 'rate-limited';
+
+const STATUS: Record<DomainErrorCode, number> = { unauthenticated: 401, forbidden: 403, 'not-found': 404, conflict: 409, invalid: 400, locked: 423, 'rate-limited': 429 };
+
+/** Typed domain error; `message` is Chinese and safe to show to users. */
+export class DomainError extends Error {
+  readonly code: DomainErrorCode;
+  readonly status: number;
+  constructor(code: DomainErrorCode, message: string) {
+    super(message);
+    this.name = 'DomainError';
+    this.code = code;
+    this.status = STATUS[code];
+  }
+}
