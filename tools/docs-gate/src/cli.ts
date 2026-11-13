@@ -5,6 +5,8 @@ import { resolve } from 'node:path';
 import { findBrokenLinks } from './links.ts';
 import { listFiles } from './files.ts';
 import { checkAdrIndex, checkTrace } from './trace.ts';
+import { unclassifiedColumns } from './migrations.ts';
+import { loadMigrations, migrationsHash } from '@guling/db';
 
 const root = resolve(import.meta.dirname, '../../..');
 const read = (path: string): string => readFileSync(resolve(root, path), 'utf8');
@@ -31,9 +33,18 @@ const adrDir = resolve(root, 'docs/02-architecture/adr');
 const adrFiles = readdirSync(adrDir).filter((f) => /^\d{4}-.*\.md$/.test(f));
 errors.push(...checkAdrIndex(read('docs/02-architecture/adr/README.md'), adrFiles));
 
+// 4. Migrations: every column classified; generated data dictionary up to date.
+const migrations = loadMigrations();
+for (const m of migrations) {
+  for (const col of unclassifiedColumns(m.sql)) errors.push(`迁移 ${m.file}：列 ${col} 缺少 'L<0-3> 加密:<是|否> 说明' 注释`);
+}
+const hashFile = resolve(root, 'docs/05-database/generated/.source-hash');
+const recorded = existsSync(hashFile) ? readFileSync(hashFile, 'utf8').trim() : '';
+if (migrations.length > 0 && recorded !== migrationsHash()) errors.push('数据字典已过期：运行 pnpm stack:up && pnpm db:migrate && pnpm db:docs');
+
 for (const e of errors) console.error(e);
 if (errors.length > 0) {
   console.error(`docs-gate: ${errors.length} 个问题`);
   process.exit(1);
 }
-console.log(`docs-gate: 通过（${docs.length} 个文档；${requirementDocs.length} 份需求文档与路线图可追溯；${adrFiles.length} 个 ADR）`);
+console.log(`docs-gate: 通过（${docs.length} 个文档；${requirementDocs.length} 份需求文档与路线图可追溯；${adrFiles.length} 个 ADR；${migrations.length} 个迁移）`);

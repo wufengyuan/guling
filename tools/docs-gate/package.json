@@ -3,6 +3,13 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "bin": { "docs-gate": "./src/cli.ts" }
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "docs-gate": "./src/cli.ts"
+  },
+  "dependencies": {
+    "@guling/db": "workspace:*"
+  }
 }

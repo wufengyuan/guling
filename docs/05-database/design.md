@@ -21,4 +21,6 @@ status: draft
 |---|---|
 | 0001_tenancy | tenants、members、spaces、space_members、web_sessions、kernel_credentials；auth_login_lookup、auth_web_session、auth_kernel_credential |
 
-字段明细见自动生成的数据字典 `docs/05-database/generated/`（`pnpm db:docs`）。
+字段明细见自动生成的 [数据字典](generated/README.md)（`pnpm db:docs`）。
+
+生产部署要求：执行迁移的所有者角色须具备 `BYPASSRLS`（或为超级用户），因为 security definer 查找函数以属主身份运行，而业务表启用了 `FORCE ROW LEVEL SECURITY`。

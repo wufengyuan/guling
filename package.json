@@ -9,7 +9,7 @@
     "node": ">=24.9.0"
   },
   "scripts": {
-    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm docs:check",
+    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm docs:check && pnpm lint:api",
     "lint": "oxlint --deny-warnings . && depcruise --config .dependency-cruiser.cjs packages apps tools e2e",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run --project unit",
@@ -24,7 +24,10 @@
     "stack:smoke": "node tools/stack/src/cli.ts smoke",
     "stack:ps": "node tools/stack/src/cli.ts ps",
     "kernel:check": "node tools/kernel-upgrade-check/src/cli.ts",
-    "kernel:watch": "node tools/kernel-upgrade-check/src/watch.ts"
+    "kernel:watch": "node tools/kernel-upgrade-check/src/watch.ts",
+    "db:migrate": "node packages/db/src/cli.ts",
+    "db:docs": "node packages/db/src/docs-cli.ts",
+    "lint:api": "node tools/docs-gate/src/api-lint.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

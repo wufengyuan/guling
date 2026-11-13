@@ -14,6 +14,7 @@ paths:
   /healthz:
     get:
       operationId: getHealth
+      description: 存活检查，不需认证，不暴露实例信息。
       x-req: [REQ-KER-008]
       security: []
       responses:
@@ -27,6 +28,7 @@ paths:
       operationId: createInstance
       x-req: [REQ-KER-008]
       summary: 按启动计划拉起内核实例
+      description: 宿主按启动策略（命令、入口脚本、参数、环境变量白名单）校验计划后启动进程；返回一次性 attach 令牌，只在本响应中出现。
       requestBody:
         required: true
         content:
@@ -37,13 +39,15 @@ paths:
           description: 已启动
           content:
             application/json:
-              schema: { type: object, properties: { instanceId: { type: string }, startedAt: { type: string, format: date-time } }, required: [instanceId, startedAt] }
+              schema: { type: object, properties: { instanceId: { type: string }, startedAt: { type: string, format: date-time }, attachToken: { type: string, description: 一次性 attach 令牌 } }, required: [instanceId, startedAt, attachToken] }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
     get:
       operationId: listInstances
+      description: 列出实例及其退出状态、是否已连接。
       x-req: [REQ-KER-008]
       responses:
         '200':
@@ -65,7 +69,8 @@ paths:
     delete:
       operationId: deleteInstance
       x-req: [REQ-KER-008]
-      summary: 终止并移除实例（先关闭 stdin，宽限后 SIGTERM / SIGKILL）
+      summary: 终止并移除实例
+      description: 先关闭 stdin，宽限后 SIGTERM / SIGKILL，并删除实例目录。
       parameters:
         - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
       responses:
@@ -75,10 +80,11 @@ paths:
   /instances/{instanceId}/stdio:
     get:
       operationId: attachStdio
+      x-websocket: true
       x-req: [REQ-KER-008]
       summary: WebSocket 升级；二进制帧双向中继 stdin / stdout
       description: |
-        同一时刻只允许一个连接。未连接期间的输出有界缓冲（默认 4 MiB，超出即终止实例）。
+        需同时携带 `x-attach-token`（创建实例时返回）。同一时刻只允许一个连接。未连接期间的输出有界缓冲（默认 4 MiB，超出即终止实例）。
         进程退出时以关闭码 4000 关闭连接，关闭原因为 JSON `{ code, signal }`。
       parameters:
         - { name: instanceId, in: path, required: true, schema: { type: string } }

@@ -1,0 +1,141 @@
+// Isolation tests against the compose PostgreSQL (fails, never skips, when the database is unavailable).
+import { createHash, randomUUID } from 'node:crypto';
+import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Database, MIGRATIONS_DIR, migrate } from '../src/index.ts';
+import { localDbConfig } from '../src/local.ts';
+
+const db = new Database(localDbConfig());
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+const suffix = randomUUID().slice(0, 8);
+const T = { a: { id: '', code: `rls-a-${suffix}` }, b: { id: '', code: `rls-b-${suffix}` } };
+const ids = { memberA: randomUUID(), memberB: randomUUID(), spaceA: randomUUID(), spaceB: randomUUID() };
+
+beforeAll(async () => {
+  await migrate(db);
+  await db.withOwner(async (tx) => {
+    for (const t of [T.a, T.b]) {
+      const { rows } = await tx.query<{ id: string }>('insert into tenants (code, name) values ($1, $1) returning id', [t.code]);
+      t.id = rows[0]!.id;
+    }
+    await tx.query("insert into members (id, tenant_id, login, display_name, password_hash) values ($1, $2, 'alice', 'Alice', 'h1'), ($3, $4, 'alice', 'Alice B', 'h2')", [ids.memberA, T.a.id, ids.memberB, T.b.id]);
+    await tx.query("insert into spaces (id, tenant_id, name) values ($1, $2, 'cardio'), ($3, $4, 'cardio')", [ids.spaceA, T.a.id, ids.spaceB, T.b.id]);
+  });
+});
+
+afterAll(async () => {
+  await db.close();
+});
+
+describe('REQ-TEN-001 行级安全', () => {
+  it('without tenant context the application role sees no tenant rows', async () => {
+    const rows = await db.withPlatform(async (tx) => (await tx.query('select id from members')).rows);
+    expect(rows).toEqual([]);
+  });
+
+  it('a tenant context only exposes that tenant', async () => {
+    const rows = await db.withTenant(T.a.id, async (tx) => (await tx.query<{ id: string; tenant_id: string }>('select id, tenant_id from members')).rows);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((r) => r.tenant_id === T.a.id)).toBe(true);
+    const leaked = await db.withTenant(T.a.id, async (tx) => (await tx.query('select 1 from members where id = $1', [ids.memberB])).rows);
+    expect(leaked).toEqual([]);
+  });
+
+  it('cannot write rows for another tenant', async () => {
+    await expect(
+      db.withTenant(T.a.id, (tx) => tx.query("insert into members (tenant_id, login, display_name) values ($1, 'mallory', 'M')", [T.b.id])),
+    ).rejects.toThrow(/row-level security/);
+    await expect(db.withTenant(T.a.id, (tx) => tx.query("update spaces set name = 'x' where id = $1 returning id", [ids.spaceB]))).resolves.toMatchObject({ rowCount: 0 });
+  });
+
+  it('rejects a malformed tenant id before touching the database', async () => {
+    await expect(db.withTenant("x' or '1'='1", async () => 1)).rejects.toThrow('invalid tenant id');
+  });
+});
+
+describe('REQ-TEN-002 列级权限防止提权', () => {
+  it('the application role cannot set platform_admin or change a tenant code', async () => {
+    await expect(db.withTenant(T.a.id, (tx) => tx.query('update members set platform_admin = true where id = $1', [ids.memberA]))).rejects.toThrow(/permission denied/);
+    await expect(db.withPlatform((tx) => tx.query("update tenants set code = 'hijack' where id = $1", [T.a.id]))).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe('NFR-SEC-002 无租户上下文的查找函数', () => {
+  it('login lookup needs the exact tenant code', async () => {
+    const hit = await db.withPlatform(async (tx) => (await tx.query('select tenant_id, member_id from auth_login_lookup($1, $2)', [T.a.code, 'alice'])).rows);
+    expect(hit).toEqual([{ tenant_id: T.a.id, member_id: ids.memberA }]);
+    const miss = await db.withPlatform(async (tx) => (await tx.query('select 1 from auth_login_lookup($1, $2)', ['no-such-tenant', 'alice'])).rows);
+    expect(miss).toEqual([]);
+  });
+
+  it('web session lookup returns only live sessions of active members', async () => {
+    const live = `live-${suffix}`;
+    const revoked = `revoked-${suffix}`;
+    const expired = `expired-${suffix}`;
+    await db.withTenant(T.a.id, async (tx) => {
+      await tx.query("insert into web_sessions (token_hash, tenant_id, member_id, expires_at) values ($1, $4, $5, now() + interval '1 hour'), ($2, $4, $5, now() + interval '1 hour'), ($3, $4, $5, now() - interval '1 second')", [sha(live), sha(revoked), sha(expired), T.a.id, ids.memberA]);
+      await tx.query('update web_sessions set revoked_at = now() where token_hash = $1', [sha(revoked)]);
+    });
+    const lookup = (t: string) => db.withPlatform(async (tx) => (await tx.query('select tenant_id, member_id from auth_web_session($1)', [sha(t)])).rows);
+    expect(await lookup(live)).toEqual([{ tenant_id: T.a.id, member_id: ids.memberA }]);
+    expect(await lookup(revoked)).toEqual([]);
+    expect(await lookup(expired)).toEqual([]);
+  });
+
+  it('kernel credential lookup fails closed for revoked credentials and disabled members or spaces', async () => {
+    const cred = `gls_${suffix}`;
+    const session = randomUUID();
+    await db.withTenant(T.b.id, (tx) => tx.query("insert into kernel_credentials (credential_hash, tenant_id, member_id, space_id, session_id, instance_id) values ($1, $2, $3, $4, $5, 'inst-1')", [sha(cred), T.b.id, ids.memberB, ids.spaceB, session]));
+    const lookup = () => db.withPlatform(async (tx) => (await tx.query('select tenant_id, session_id, instance_id from auth_kernel_credential($1)', [sha(cred)])).rows);
+    expect(await lookup()).toEqual([{ tenant_id: T.b.id, session_id: session, instance_id: 'inst-1' }]);
+    await db.withTenant(T.b.id, (tx) => tx.query("update spaces set status = 'disabled' where id = $1", [ids.spaceB]));
+    expect(await lookup()).toEqual([]);
+    await db.withTenant(T.b.id, (tx) => tx.query("update spaces set status = 'active' where id = $1", [ids.spaceB]));
+    await db.withTenant(T.b.id, (tx) => tx.query("update members set status = 'disabled' where id = $1", [ids.memberB]));
+    expect(await lookup()).toEqual([]);
+    await db.withTenant(T.b.id, (tx) => tx.query("update members set status = 'active' where id = $1", [ids.memberB]));
+    await db.withTenant(T.b.id, (tx) => tx.query('update kernel_credentials set revoked_at = now() where credential_hash = $1', [sha(cred)]));
+    expect(await lookup()).toEqual([]);
+  });
+
+  it('lookup functions are not executable by PUBLIC', async () => {
+    const rows = await db.withOwner(
+      async (tx) =>
+        (
+          await tx.query<{ f: string; pub: boolean }>(
+            "select p.proname as f, coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname like 'auth\\_%' group by p.proname",
+          )
+        ).rows,
+    );
+    expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_web_session']);
+    expect(rows.every((r) => r.pub === false)).toBe(true);
+  });
+});
+
+describe('REQ-TEN-001 迁移', () => {
+  it('is idempotent', async () => {
+    expect(await migrate(db)).toEqual([]);
+  });
+
+  it('refuses a modified applied migration', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mig-'));
+    cpSync(MIGRATIONS_DIR, dir, { recursive: true });
+    writeFileSync(join(dir, '0001_tenancy.sql'), '-- tampered\n');
+    await expect(migrate(db, dir)).rejects.toThrow(/modified after being applied/);
+  });
+
+  it('every business column carries a data level and encryption comment', async () => {
+    const rows = await db.withOwner(
+      async (tx) =>
+        (
+          await tx.query<{ col: string; comment: string | null }>(
+            "select c.table_name || '.' || c.column_name as col, col_description((quote_ident(c.table_name))::regclass, c.ordinal_position) as comment from information_schema.columns c where c.table_schema = 'public' and c.table_name <> 'schema_migrations'",
+          )
+        ).rows,
+    );
+    expect(rows.length).toBeGreaterThan(30);
+    expect(rows.filter((r) => !/^L[0-3] 加密:(是|否) /.test(r.comment ?? '')).map((r) => r.col)).toEqual([]);
+  });
+});

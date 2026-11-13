@@ -1,0 +1,46 @@
+# 接口文档规则（ADR-0008、ADR-0015）。运行：pnpm lint:api
+extends: ["spectral:oas"]
+rules:
+  guling-operation-x-req:
+    description: 每个操作必须用 x-req 标注需求编号
+    given: "$.paths[*][get,put,post,delete,patch]"
+    severity: error
+    then:
+      field: x-req
+      function: truthy
+  guling-x-req-format:
+    given: "$.paths[*][get,put,post,delete,patch].x-req[*]"
+    severity: error
+    then:
+      function: pattern
+      functionOptions: { match: "^(REQ|NFR)-[A-Z]+-\\d{3}$" }
+  guling-operation-id:
+    given: "$.paths[*][get,put,post,delete,patch]"
+    severity: error
+    then:
+      field: operationId
+      function: truthy
+  guling-no-2020-only-keywords:
+    description: 只用 JSON Schema draft-07 与 2020-12 的共同子集（Fastify 默认 Ajv）
+    given: "$..[prefixItems,$dynamicRef,$dynamicAnchor,dependentSchemas,unevaluatedProperties,unevaluatedItems]"
+    severity: error
+    then:
+      function: falsy
+  operation-success-response: off
+  guling-operation-success-response:
+    description: 操作必须有 2xx 或 3xx 响应（x-websocket 升级操作除外）
+    given: "$.paths[*][?(@property.match(/^(get|put|post|delete|patch)$/) && @['x-websocket'] !== true)].responses"
+    severity: error
+    then:
+      function: schema
+      functionOptions:
+        schema:
+          anyOf:
+            - { required: ['200'] }
+            - { required: ['201'] }
+            - { required: ['202'] }
+            - { required: ['204'] }
+            - { required: ['302'] }
+            - { required: ['303'] }
+  operation-tags: off
+  info-contact: off

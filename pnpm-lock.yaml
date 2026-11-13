@@ -234,6 +234,16 @@ importers:
         specifier: 4.1.12
         version: 4.1.12
 
+  packages/db:
+    dependencies:
+      pg:
+        specifier: 8.16.3
+        version: 8.16.3
+    devDependencies:
+      '@types/pg':
+        specifier: 8.15.5
+        version: 8.15.5
+
   packages/kernel-contract:
     dependencies:
       '@guling/kernel-port':
@@ -296,7 +306,11 @@ importers:
 
   packages/sim-model: {}
 
-  tools/docs-gate: {}
+  tools/docs-gate:
+    dependencies:
+      '@guling/db':
+        specifier: workspace:*
+        version: link:../../packages/db
 
   tools/kernel-upgrade-check:
     dependencies:
