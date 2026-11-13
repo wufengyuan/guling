@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile } from '@guling/kernel-port';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
-import { ApprovalService, CredentialService, EventLog, RuntimePool, SessionService, WorkspaceService, type AuditSink, type CredentialContext, type Principal, type TenancyService } from '../src/index.ts';
+import { ApprovalService, CredentialService, DomainError, EventLog, RuntimePool, SessionService, WorkspaceService, type AuditSink, type CredentialContext, type Principal, type TenancyService, type Transactor } from '../src/index.ts';
 import { MemoryCredentialStore } from './fakes.ts';
 import { MemoryApprovals, MemoryEvents, MemoryFs, MemoryInstances, MemoryInstructions, MemoryKernels, MemoryLauncher, MemorySessions } from './runtime-fakes.ts';
 
@@ -37,7 +37,7 @@ function setup(options: { auditFails?: (type: string) => boolean } = {}) {
   const audits: { type: string; target: string }[] = [];
   const audit: AuditSink = {
     record: (e) => {
-      if (options.auditFails?.(e.type)) throw new Error('audit down');
+      if (options.auditFails?.(e.type)) throw new DomainError('unavailable', '审计暂不可用');
       audits.push({ type: e.type, target: e.target });
     },
   };
@@ -53,11 +53,24 @@ function setup(options: { auditFails?: (type: string) => boolean } = {}) {
     credentials: new CredentialService(credStore),
     store: sessionStore,
     events: new EventLog(events),
+    audit,
     config: { profileFor: async () => profile, kernelVersionFor: async () => '1.0.0', credentialHeader: 'x-guling-session', maxQueuedPrompts: 4 },
   });
   const store = new MemoryApprovals();
+  // Stands in for the database transaction: a thrown error restores the approvals as they were.
+  const tx: Transactor = {
+    inTenant: async (_t, fn) => {
+      const snapshot = new Map([...store.rows].map(([k, v]) => [k, { ...v }]));
+      try {
+        return await fn();
+      } catch (error) {
+        store.rows = snapshot;
+        throw error;
+      }
+    },
+  };
   const due: { tenantId: string; id: string }[] = [];
-  const approvals = new ApprovalService({ store, sessions, tenancy, audit, sweepSource: { toExpire: async () => due.splice(0) } });
+  const approvals = new ApprovalService({ store, sessions, tenancy, audit, tx, sweepSource: { toExpire: async () => due.splice(0) } });
   const contextOf = async (p: Principal): Promise<CredentialContext> => {
     const s = await sessions.create(p, { spaceId: SPACE, purpose: 'clinical' });
     return { tenantId: T, memberId: p.memberId, spaceId: SPACE, sessionId: s.id, instanceId: s.instanceId, parentSessionId: null };
@@ -119,20 +132,16 @@ describe('REQ-APR-001 待办', () => {
     expect(await approvals.list(bob)).toEqual([]);
   });
 
-  it('AC7: an insert failure after the request audit leaves a request-failed audit record and no to-do', async () => {
+  it('spec 005 AC4: a failed insert writes no audit; a failed audit leaves no to-do (same transaction)', async () => {
     const { approvals, store, audits, contextOf } = setup();
     const ctx = await contextOf(alice);
     store.failInsert = true;
     await expect(approvals.ask(ctx, { question: 'x' })).rejects.toThrow('db down');
-    const requested = audits.find((x) => x.type === 'approval.requested')!;
-    expect(audits).toContainEqual({ type: 'approval.request-failed', target: requested.target });
-    expect(store.rows.size).toBe(0);
-  });
+    expect(audits.some((x) => x.type.startsWith('approval.'))).toBe(false);
 
-  it('AC7: no to-do when the request audit fails', async () => {
-    const { approvals, store, contextOf } = setup({ auditFails: (t) => t === 'approval.requested' });
-    await expect(approvals.ask(await contextOf(alice), { question: 'x' })).rejects.toThrow('audit down');
-    expect(store.rows.size).toBe(0);
+    const failing = setup({ auditFails: (t) => t === 'approval.requested' });
+    await expect(failing.approvals.ask(await failing.contextOf(alice), { question: 'x' })).rejects.toMatchObject({ status: 503 });
+    expect(failing.store.rows.size).toBe(0);
   });
 });
 
@@ -163,7 +172,7 @@ describe('REQ-APR-002 处理后投递回会话', () => {
     const ctx = await contextOf(alice);
     const a = await approvals.ask(ctx, { question: 'x' });
     await expect(approvals.decide(alice, a.id, { action: 'answer', text: '好' })).rejects.toMatchObject({ status: 503 });
-    expect(store.rows.get(a.id)).toMatchObject({ status: 'pending', answer: null, decidedBy: null, decidedAt: null });
+    expect(store.rows.get(a.id)).toMatchObject({ status: 'pending', answer: null, decidedBy: null, decidedAt: null }); // rolled back
     expect(events.rows.some((e) => e.sessionId === ctx.sessionId && e.payload.origin === 'approval')).toBe(false);
   });
 
@@ -242,7 +251,7 @@ describe('REQ-APR-003 中断', () => {
     expect(await approvals.sweep()).toBe(1);
     await sessions.close(alice, ctx.sessionId);
     expect(store.rows.get(b.id)!.status).toBe('cancelled');
-    expect(logs.filter((e) => e.event === 'approval.audit-failed' && e.level === 'alert')).toHaveLength(2);
+    expect(logs.filter((e) => e.event === 'audit.write-failed' && e.level === 'alert').map((e) => e.auditType)).toEqual(['approval.expired', 'approval.cancelled']);
   });
 });
 

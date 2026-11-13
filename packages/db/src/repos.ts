@@ -153,8 +153,8 @@ export class PgTenancyRepo implements TenancyRepo {
   async listTenants(): Promise<Tenant[]> {
     return (await this.db.withPlatform((tx) => tx.query<Tenant>('select id, code, name, status from tenants order by created_at'))).rows;
   }
-  async createTenant(code: string, name: string): Promise<Tenant> {
-    return (await this.db.withPlatform((tx) => tx.query<Tenant>('insert into tenants (code, name) values ($1, $2) returning id, code, name, status', [code, name]))).rows[0]!;
+  async createTenant(id: string, code: string, name: string): Promise<Tenant> {
+    return (await this.db.withPlatform((tx) => tx.query<Tenant>('insert into tenants (id, code, name) values ($1, $2, $3) returning id, code, name, status', [id, code, name]))).rows[0]!;
   }
   async getMember(tenantId: string, memberId: string): Promise<Member | undefined> {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<MemberRow>(`select ${MEMBER_COLS} from members where id = $1`, [memberId]));

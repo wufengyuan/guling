@@ -259,6 +259,11 @@ export class RuntimePool {
     this.healthTimer.unref();
   }
 
+  /** Whether a live instance belongs to the tenant (other tenants' instances are indistinguishable from missing). */
+  owns(tenantId: string, instanceId: string): boolean {
+    return this.live.get(instanceId)?.record.tenantId === tenantId;
+  }
+
   /** New sessions avoid this instance; it stops when its last session ends. */
   async drain(tenantId: string, instanceId: string): Promise<void> {
     const l = this.live.get(instanceId);

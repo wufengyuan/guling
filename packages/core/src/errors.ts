@@ -6,8 +6,8 @@ const STATUS: Record<DomainErrorCode, number> = { unauthenticated: 401, forbidde
 export class DomainError extends Error {
   readonly code: DomainErrorCode;
   readonly status: number;
-  constructor(code: DomainErrorCode, message: string) {
-    super(message);
+  constructor(code: DomainErrorCode, message: string, options?: { cause?: unknown }) {
+    super(message, options);
     this.name = 'DomainError';
     this.code = code;
     this.status = STATUS[code];

@@ -14,7 +14,7 @@ import { localDbConfig } from '@guling/db/local';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { buildApp } from '../src/app.ts';
 import { bootstrap } from '../src/bootstrap.ts';
-import { composeServices, logAuditSink } from '../src/composition.ts';
+import { composeServices } from '../src/composition.ts';
 import type { ServerDeps } from '../src/context.ts';
 
 const suffix = randomUUID().slice(0, 8);
@@ -53,7 +53,6 @@ beforeAll(async () => {
   };
   const composed = composeServices(
     { appUrl: config.appUrl },
-    logAuditSink(() => undefined),
     { hosts: { '1.0.0': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, modelIds: ['sim-orchestrator'], workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), hitlUrl: base, adapterFor: () => new FakeKernelAdapter() },
     () => undefined,
     launcher,

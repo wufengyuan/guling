@@ -19,6 +19,7 @@ status: approved (autonomous, 2026-11-13)
 | R11 | 同一运行时容器内实例同 uid（ADR-0014 残余风险） | 每实例一个 Pod | 4.6 |
 | R12 | L3 自由文本（`sessions.title`、`session_events.payload`、`approvals` 的 title / question / options / answer）在步骤 4.3 之前明文存储，偏离 8.4“静态数据按租户密钥加密” | 行级安全、列级授权、数据库只对 app 网段开放；标题命中敏感规则时用占位标题；生产要求数据盘加密；4.3 列级信封加密 | 4.3 |
 | R13 | server 同时在 app 与 kernel 网络上，`/api` 与临时 `/mcp` 共用 8080 端口：kernel 网络上被攻破的实例可绕过 edge 直接访问用户接口（仍需登录 Cookie） | 3.1 移除 server `/mcp` 后，server 退出 kernel 网络之外的入站（只保留对 runtime-host 的出站），或为 `/mcp` 单独监听只对 kernel 网络开放的端口 | 3.1 |
+| R14 | 审计哈希不带密钥：能绕过触发器的角色（表所有者、超级用户）可在改写后重算后续链、在链尾追加或截断链尾而不被链本身发现；`session_events` 只靠授权只追加，所有者改写不可发现；例外路径审计写入失败时事件从链中缺失 | 生产中应用只用 `guling_app`；所有者凭据离线保管；`audit.write-failed` 告警监控；步骤 4.5 每日签名根哈希（含 session_events 摘要）与 WORM 归档，此后仍有最长一天的窗口 | 4.5 |
 
 已知的文档技术债（来自架构 v0.5，已在本 arc42 中修正）：
 

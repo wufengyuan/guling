@@ -5,7 +5,8 @@ import { systemClock } from './clock.ts';
 import type { CredentialContext } from './credentials.ts';
 import { DomainError } from './errors.ts';
 import type { SessionService } from './sessions.ts';
-import type { AuditSink, TenancyService } from './tenancy.ts';
+import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
+import type { TenancyService } from './tenancy.ts';
 import { sensitiveFindings } from './workspace.ts';
 
 export type ApprovalKind = 'question' | 'write';
@@ -45,8 +46,6 @@ export interface ApprovalStore {
    * not expired (user decisions: a timed-out approval is a rejection, AC4).
    */
   resolve(tenantId: string, id: string, status: ApprovalStatus, decidedBy: string | null, answer: string | null, beforeDeadline?: boolean): Promise<ApprovalRecord | undefined>;
-  /** Undo a resolution (audit failed): back to pending with the decision fields cleared. */
-  reopen(tenantId: string, id: string, fromStatus: ApprovalStatus): Promise<boolean>;
   /** Marks every pending approval of the session cancelled and returns them. */
   cancelForSession(tenantId: string, sessionId: string): Promise<ApprovalRecord[]>;
 }
@@ -76,6 +75,7 @@ export class ApprovalService {
   private readonly sessions: SessionService;
   private readonly tenancy: TenancyService;
   private readonly audit: AuditSink;
+  private readonly tx: Transactor;
   private readonly clock: Clock;
   private readonly log: (event: Record<string, unknown>) => void;
   private readonly config: ApprovalConfig;
@@ -86,6 +86,7 @@ export class ApprovalService {
     sessions: SessionService;
     tenancy: TenancyService;
     audit: AuditSink;
+    tx?: Transactor;
     sweepSource?: ApprovalSweepSource;
     clock?: Clock;
     log?: (event: Record<string, unknown>) => void;
@@ -96,6 +97,7 @@ export class ApprovalService {
     this.sessions = deps.sessions;
     this.tenancy = deps.tenancy;
     this.audit = deps.audit;
+    this.tx = deps.tx ?? directTransactor;
     this.clock = deps.clock ?? systemClock;
     this.log = deps.log ?? (() => undefined);
     this.config = { timeoutSeconds: { ...DEFAULT_APPROVAL_TIMEOUTS, ...deps.config?.timeoutSeconds }, maxPendingPerSession: deps.config?.maxPendingPerSession ?? MAX_PENDING_PER_SESSION };
@@ -117,11 +119,9 @@ export class ApprovalService {
     if (question.length === 0 || question.length > MAX_TEXT) throw new DomainError('invalid', '问题长度应为 1–2000 字');
     if (options.length > 8 || options.some((o) => o.length === 0 || o.length > 100)) throw new DomainError('invalid', '候选答案最多 8 个，每个 1–100 字');
     const id = crypto.randomUUID();
-    // Audit first (fail closed): no audit, no to-do.
-    await this.audit.record({ type: 'approval.requested', tenantId: context.tenantId, actor: context.memberId, target: id, after: { kind: 'question', sessionId: context.sessionId } });
-    let inserted: ApprovalRecord | 'limit' | 'session-ended';
-    try {
-      inserted = await this.store.insert({
+    // To-do and audit commit together (spec 005 AC4): no audit, no to-do.
+    const inserted = await this.tx.inTenant(context.tenantId, async () => {
+      const result = await this.store.insert({
         id,
         tenantId: context.tenantId,
         sessionId: context.sessionId,
@@ -133,15 +133,13 @@ export class ApprovalService {
         options,
         expiresAt: new Date(this.clock.now().getTime() + this.config.timeoutSeconds.question * 1000),
       }, this.config.maxPendingPerSession!);
-    } catch (error) {
-      await this.auditOrAlert({ type: 'approval.request-failed', tenantId: context.tenantId, actor: context.memberId, target: id });
-      throw error;
-    }
-    if (typeof inserted === 'string') {
-      await this.auditOrAlert({ type: 'approval.request-failed', tenantId: context.tenantId, actor: context.memberId, target: id, after: { reason: inserted } });
-      if (inserted === 'limit') throw new DomainError('rate-limited', '待回答的问题过多，请等待用户处理后再提问');
-      throw new DomainError('unauthenticated', '会话已结束');
-    }
+      if (typeof result !== 'string') {
+        await this.audit.record({ type: 'approval.requested', tenantId: context.tenantId, actor: context.memberId, target: id, after: { kind: 'question', sessionId: context.sessionId } });
+      }
+      return result;
+    });
+    if (inserted === 'limit') throw new DomainError('rate-limited', '待回答的问题过多，请等待用户处理后再提问');
+    if (inserted === 'session-ended') throw new DomainError('unauthenticated', '会话已结束');
     const record = inserted;
     await this.sessions.events
       .append(context.tenantId, context.sessionId, 'approval.requested', {
@@ -174,19 +172,14 @@ export class ApprovalService {
     const text = input.text?.trim() ?? '';
     if (input.action === 'answer' && (text.length === 0 || text.length > MAX_TEXT)) throw new DomainError('invalid', '答复长度应为 1–2000 字');
     const status: ApprovalStatus = input.action === 'answer' ? 'answered' : 'rejected';
-    const resolved = await this.store.resolve(p.tenantId, id, status, p.memberId, input.action === 'answer' ? text : null, true);
-    if (resolved === undefined) {
-      throw new DomainError('conflict', current.status === 'pending' && current.expiresAt <= this.clock.now() ? '待办已超时' : '待办已被处理');
-    }
-    try {
+    // Decision and audit commit together; an audit failure rolls the decision back (503) and nothing is delivered.
+    const resolved = await this.tx.inTenant(p.tenantId, async () => {
+      const r = await this.store.resolve(p.tenantId, id, status, p.memberId, input.action === 'answer' ? text : null, true);
+      if (r === undefined) throw new DomainError('conflict', current.status === 'pending' && current.expiresAt <= this.clock.now() ? '待办已超时' : '待办已被处理');
       await this.audit.record({ type: 'approval.decided', tenantId: p.tenantId, actor: p.memberId, target: id, after: { status } });
-    } catch {
-      // Fail closed: undo the decision and deliver nothing.
-      const reopened = await this.store.reopen(p.tenantId, id, status).catch(() => false);
-      if (!reopened) this.log({ level: 'alert', event: 'approval.reopen-failed', tenantId: p.tenantId, approvalId: id });
-      throw new DomainError('unavailable', '审计暂不可用，处理未生效，请稍后再试');
-    }
-    await this.finish(resolved);
+      return r;
+    });
+    await this.finish(resolved); // after commit
     return resolved;
   }
 
@@ -196,9 +189,13 @@ export class ApprovalService {
     let expired = 0;
     for (const item of await this.sweepSource.toExpire(limit)) {
       try {
-        const resolved = await this.store.resolve(item.tenantId, item.id, 'expired', null, null);
+        // Expiry always takes effect (ADR-0016 exception): the audit is written in a savepoint, failures alert.
+        const resolved = await this.tx.inTenant(item.tenantId, async () => {
+          const r = await this.store.resolve(item.tenantId, item.id, 'expired', null, null);
+          if (r !== undefined) await auditOrAlert(this.audit, { type: 'approval.expired', tenantId: item.tenantId, actor: 'system', target: item.id }, this.log);
+          return r;
+        });
         if (resolved === undefined) continue;
-        await this.auditOrAlert({ type: 'approval.expired', tenantId: item.tenantId, actor: 'system', target: item.id });
         await this.finish(resolved);
         expired++;
       } catch (error) {
@@ -208,10 +205,13 @@ export class ApprovalService {
     return expired;
   }
 
+  /** Cancellation always takes effect (ADR-0016 exception); no session event (the stream has ended). */
   async cancelForSession(tenantId: string, sessionId: string): Promise<void> {
-    for (const a of await this.store.cancelForSession(tenantId, sessionId)) {
-      await this.auditOrAlert({ type: 'approval.cancelled', tenantId, actor: 'system', target: a.id });
-    }
+    await this.tx.inTenant(tenantId, async () => {
+      for (const a of await this.store.cancelForSession(tenantId, sessionId)) {
+        await auditOrAlert(this.audit, { type: 'approval.cancelled', tenantId, actor: 'system', target: a.id }, this.log);
+      }
+    });
   }
 
   startSweeper(intervalMs = 60_000): void {
@@ -224,16 +224,6 @@ export class ApprovalService {
   stopSweeper(): void {
     if (this.sweeper) clearInterval(this.sweeper);
     this.sweeper = undefined;
-  }
-
-  /** For system-side transitions that already happened: an audit failure must be loud, not fatal. */
-  private async auditOrAlert(event: Parameters<AuditSink['record']>[0]): Promise<void> {
-    try {
-      // `await` inside try also catches sinks that throw synchronously.
-      await this.audit.record(event);
-    } catch (error) {
-      this.log({ level: 'alert', event: 'approval.audit-failed', tenantId: event.tenantId, approvalId: event.target, auditType: event.type, error: String(error) });
-    }
   }
 
   /** Event + delivery into the session (same serial queue as user messages). */

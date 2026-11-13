@@ -15,6 +15,7 @@
 | [public.session_events](public.session_events.md)         | 6       |         | BASE TABLE |
 | [public.instruction_texts](public.instruction_texts.md)   | 6       |         | BASE TABLE |
 | [public.approvals](public.approvals.md)                   | 15      |         | BASE TABLE |
+| [public.audit_events](public.audit_events.md)             | 10      |         | BASE TABLE |
 
 ## Stored procedures and functions
 
@@ -180,6 +181,8 @@
 | public.ops_live_instances               | record           |                                        | FUNCTION |
 | public.ops_sessions_to_close            | record           | p_limit integer                        | FUNCTION |
 | public.ops_approvals_to_expire          | record           | p_limit integer                        | FUNCTION |
+| public.audit_events_chain               | trigger          |                                        | FUNCTION |
+| public.audit_events_append_only         | trigger          |                                        | FUNCTION |
 
 ## Relations
 

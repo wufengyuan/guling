@@ -59,7 +59,7 @@ adrs: [ADR-0005, ADR-0006, ADR-0007, ADR-0008, ADR-0010, ADR-0015]
 - `identity.ts`：`IdentityProvider` 接口 `{ authenticate(tenantCode, login, password) }`；`LocalIdentityProvider`（scrypt：N=2^15、r=8、p=1、16 字节盐，常量时间比较；账号不存在时对固定假哈希执行一次 scrypt；所有失败统一 `invalid-credentials`；失败 5 次锁定 15 分钟）。`LoginRateLimiter`：按 IP 令牌桶（内存实现，接口可换 Valkey）。
 - `web-sessions.ts`：登录总是签发新令牌；绝对 12 小时、空闲 2 小时；吊销；停用成员时吊销全部。
 - `credentials.ts`：内核会话凭据签发、校验、吊销、轮换（ADR-0010）；校验中任何异常返回 `{ ok: false, reason }`；停用成员时吊销全部。
-- `admin.ts`：租户 / 空间 / 成员管理用例；角色变更与停用写结构化日志（2.8 改写审计）。
+- `admin.ts`：租户 / 空间 / 成员管理用例；角色变更与停用写结构化日志（2.8 改写审计）。〔已由规格 005 取代：与业务变更同事务写入哈希链审计。〕
 
 ### packages/crypto
 

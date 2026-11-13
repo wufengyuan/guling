@@ -46,7 +46,7 @@ status: approved (autonomous, 2026-11-13)
 | 2.5 | 会话代理：归属、工作目录、AGENTS.md 渲染、会话操作 | REQ-SES-003/004/005/007 | 只能操作本人会话 | done |
 | 2.6 | 标准化事件流：持久化、SSE、AsyncAPI | REQ-SES-006 | 断线续传不丢不重 | done |
 | 2.7 | 审批与待办（`ask_user`）、处理结果作为新消息投递回会话（ADR-0013）、超时 | REQ-APR-001/002/003, REQ-KER-004 | 应答后会话继续 | done |
-| 2.8 | 哈希链审计；把 2.2 中暂写结构化日志的角色变更与停用 / 启用、2.5 的实例重启与指令修改、2.7 的审批记录改为写审计 | REQ-AUD-001, NFR-SEC-005, REQ-TEN-002 | 篡改可被定位；角色变更进入审计，且审计写入与业务变更在同一事务（写失败则变更回滚） | todo |
+| 2.8 | 哈希链审计；把 2.2 中暂写结构化日志的角色变更与停用 / 启用、2.5 的实例重启与指令修改、2.7 的审批记录改为写审计 | REQ-AUD-001, NFR-SEC-005, REQ-TEN-002 | 篡改可被定位；角色变更进入审计，且审计写入与业务变更在同一事务（写失败则变更回滚） | done |
 | 2.9 ∥ | 工作台 v0（待办标明“由 agent 提出”，问题命中敏感规则时提示用户勿填个人信息——规格 004 安全审查 I1） | REQ-CH-001 | REQ-CH-001 验收标准逐条有组件测试或 e2e | todo |
 | 2.10 ∥ | 管理控制台 v0 | REQ-CH-002, REQ-TEN-004, REQ-AUD-002, REQ-MOD-002 | 各验收标准逐条有组件测试或 e2e | todo |
 | 2.12 | 实例崩溃后原地恢复会话：runtime-host 同一实例原地重启（复用实例目录）、ACP 恢复会话、会话凭据轮换 | REQ-SES-002, NFR-AVL-002 | 故障注入下可恢复会话恢复率 ≥ 95% | todo |
@@ -67,11 +67,11 @@ status: approved (autonomous, 2026-11-13)
 
 | 步骤 | 内容 | REQ | 完成标准 | 状态 |
 |---|---|---|---|---|
-| 4.1 ∥ | Keycloak SSO（profile `sso`）、IdP 适配器 | REQ-TEN-003 | SSO 登录全流程 | todo |
+| 4.1 ∥ | Keycloak SSO（profile `sso`）、IdP 适配器、登录审计 | REQ-TEN-003 | SSO 登录全流程 | todo |
 | 4.2 | 用途、数据级别、范围、临时授权、紧急访问；PDP 切换 OPA | REQ-TEN-005/006/007, REQ-DP-002 | 用途 × 级别矩阵全覆盖 | todo |
 | 4.3 ∥ | OpenBao、信封加密（含 `sessions.title`、`session_events.payload` 与 `approvals` 自由文本列的列级加密，消除 R12）、非对称令牌、国密模式 | REQ-OPS-004, NFR-CMP-001 | 国密模式全套测试通过 | todo |
 | 4.4 ∥ | 本地模型监督与注入防护、增量检查与缓存 | REQ-EGR-003, REQ-DP-005, NFR-SEC-004, NFR-PERF-003 | 达到 NFR-PERF-003 | todo |
-| 4.5 ∥ | WORM 归档、根哈希签名、取证包、会话保留期 | REQ-AUD-003, REQ-SES-009 | 取证包可独立校验 | todo |
+| 4.5 ∥ | WORM 归档、根哈希签名（含 `session_events` 每日摘要，消除 R14 的主要部分）、取证包、会话保留期 | REQ-AUD-003, REQ-SES-009 | 取证包可独立校验 | todo |
 | 4.6 | Helm chart、NetworkPolicy、k3s | REQ-OPS-002, REQ-EGR-001 | 模板 + schema 校验；网络测试 | todo |
 | 4.7 ∥ | 可观测（profile `obs`）、成本报表 | REQ-OPS-005, REQ-MOD-003 | REQ-OPS-005 验收标准逐条验证 | todo |
 | 4.8 | 数据湖 MCP（L0–L3 视图） | REQ-DP-007 | 判定正确 | todo |

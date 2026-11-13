@@ -12,7 +12,7 @@ describe('REQ-SES-005 工作目录与三级 AGENTS.md', () => {
   it('renders tenant, space and member instructions under the root marker', async () => {
     const fs = new MemoryFs();
     const store = new MemoryInstructions();
-    const svc = new InstructionService(store);
+    const svc = new InstructionService(store, { audit: { record: () => undefined } });
     await svc.put(admin, 'tenant', T, '术语以院内术语表为准');
     await svc.put(admin, 'space', S, '输出使用 SOAP 格式');
     await svc.put(member, 'member', M, '回答简短');
@@ -50,14 +50,14 @@ describe('REQ-SES-005 工作目录与三级 AGENTS.md', () => {
   });
 
   it('refuses sensitive identifiers and non-UUID path parts', async () => {
-    const svc = new InstructionService(new MemoryInstructions());
+    const svc = new InstructionService(new MemoryInstructions(), { audit: { record: () => undefined } });
     await expect(svc.put(member, 'member', M, '患者身份证 11010519491231002X 请记住')).rejects.toMatchObject({ status: 400 });
     await expect(svc.put(member, 'member', M, '联系 13812345678')).rejects.toMatchObject({ status: 400 });
     await expect(new WorkspaceService('/data/ws', new MemoryFs(), new MemoryInstructions()).prepare(T, '../../etc', M)).rejects.toMatchObject({ status: 400 });
   });
 
   it('enforces who may write each scope', async () => {
-    const svc = new InstructionService(new MemoryInstructions());
+    const svc = new InstructionService(new MemoryInstructions(), { audit: { record: () => undefined } });
     await expect(svc.put(member, 'tenant', T, 'x')).rejects.toMatchObject({ status: 403 });
     await expect(svc.put(member, 'space', S, 'x')).rejects.toMatchObject({ status: 403 });
     await expect(svc.put(member, 'member', admin.memberId, 'x')).rejects.toMatchObject({ status: 403 });

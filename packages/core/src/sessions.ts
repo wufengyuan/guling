@@ -1,5 +1,6 @@
 // Session proxy (spec 003 AC4–AC7): ownership, per-session queue, credentials, kernel event persistence.
 import type { HarnessEvent, KernelProfile, ToolMount } from '@guling/kernel-port';
+import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { authorize, type Principal } from './authz.ts';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
@@ -124,6 +125,7 @@ const mapKey = (instanceId: string, kernelSessionId: string) => `${instanceId}\u
 /** Titles come from the first message; one that looks like it names a person is replaced (spec 003 AC4). */
 const titleFrom = (text: string) => (sensitiveFindings(text).length > 0 ? '新会话' : text.slice(0, 40));
 const EARLY_TTL_MS = 30_000;
+const PERMISSION_AUDIT_WINDOW_MS = 60_000;
 const EARLY_MAX_EVENTS = 64;
 const EARLY_MAX_SESSIONS = 256;
 
@@ -147,7 +149,10 @@ export class SessionService {
   private readonly early = new Map<string, { at: number; events: HarnessEvent[] }>();
   private readonly log: (event: Record<string, unknown>) => void;
   private readonly sweepSource: SessionSweepSource | undefined;
+  private readonly audit: AuditSink;
+  private readonly tx: Transactor;
   private sweeper: ReturnType<typeof setInterval> | undefined;
+  private readonly permissionWindows = new Map<string, { since: number; suppressed: number }>();
   private readonly endedListeners: ((tenantId: string, sessionId: string) => Promise<void> | void)[] = [];
 
   constructor(deps: {
@@ -162,7 +167,11 @@ export class SessionService {
     clock?: Clock;
     log?: (event: Record<string, unknown>) => void;
     sweepSource?: SessionSweepSource;
+    audit: AuditSink;
+    tx?: Transactor;
   }) {
+    this.audit = deps.audit;
+    this.tx = deps.tx ?? directTransactor;
     this.sweepSource = deps.sweepSource;
     this.log = deps.log ?? (() => undefined);
     this.pool = deps.pool;
@@ -194,14 +203,32 @@ export class SessionService {
     for (const [id, entry] of this.early) if (now - entry.at > EARLY_TTL_MS) this.early.delete(id);
     const entry = this.early.get(key) ?? { at: now, events: [] };
     if (entry.events.length >= EARLY_MAX_EVENTS || (!this.early.has(key) && this.early.size >= EARLY_MAX_SESSIONS)) {
-      this.log({ event: 'session.event-dropped', type: event.type, reason: 'unmapped' });
+      // A dropped permission decision also misses its audit row: make it loud.
+      this.log({ ...(event.type === 'permission.requested' ? { level: 'alert' } : {}), event: 'session.event-dropped', type: event.type, reason: 'unmapped' });
       return;
     }
     entry.events.push(event);
     this.early.set(key, entry);
   }
 
+  /**
+   * A permission decision (always reject, spec 001) is audited; the decision already happened, so a failed audit
+   * write alerts (ADR-0016 exception). Only the session id and decision, never the kernel's title. The model
+   * controls how often this fires: at most one row per session per minute, carrying the number suppressed.
+   */
+  private async auditPermission(target: { tenantId: string; sessionId: string }, decision: string): Promise<void> {
+    const now = this.clock.now().getTime();
+    const w = this.permissionWindows.get(target.sessionId);
+    if (w !== undefined && now - w.since < PERMISSION_AUDIT_WINDOW_MS) {
+      w.suppressed++;
+      return;
+    }
+    this.permissionWindows.set(target.sessionId, { since: now, suppressed: 0 });
+    await auditOrAlert(this.audit, { type: 'kernel.permission-rejected', tenantId: target.tenantId, actor: 'system', target: target.sessionId, after: { decision, suppressedBefore: w?.suppressed ?? 0 } }, this.log);
+  }
+
   private async persistKernelEvent(target: { tenantId: string; sessionId: string }, event: HarnessEvent): Promise<void> {
+    if (event.type === 'permission.requested') await this.auditPermission(target, event.decision);
     const { type, sessionId: _kernelId, ...payload } = event;
     await this.events.append(target.tenantId, target.sessionId, type, payload as Record<string, unknown>).catch(() => {
       this.log({ event: 'session.event-dropped', type, reason: 'persist-failed', sessionId: target.sessionId });
@@ -221,8 +248,14 @@ export class SessionService {
       // Revoke first: a credential must never outlive the session it was issued for. One failure must not stop
       // the others; the database gate (session must be active) still blocks a credential whose revoke failed.
       try {
+        // Revoke first, in its own transaction: it must survive any failure of the status write below. Then
+        // status + audit (ADR-0016 exception: the audit rides in a savepoint, failures alert).
         await this.credentials.revokeSession(tenantId, s.id);
-        await this.store.setStatus(tenantId, s.id, 'interrupted', ['starting', 'active']);
+        await this.tx.inTenant(tenantId, async () => {
+          if (await this.store.setStatus(tenantId, s.id, 'interrupted', ['starting', 'active'])) {
+            await auditOrAlert(this.audit, { type: 'session.interrupted', tenantId, actor: 'system', target: s.id, after: { instanceId } }, this.log);
+          }
+        });
         if (s.kernelSessionId) this.byKernelSession.delete(mapKey(instanceId, s.kernelSessionId));
         this.queues.delete(s.id);
         await this.events.append(tenantId, s.id, 'session.interrupted', { reason: '内核实例异常，会话已中断，请新建会话' }).catch(() => undefined);
@@ -259,7 +292,13 @@ export class SessionService {
           ? [{ name: 'guling', url: `${this.config.hitlUrl.replace(/\/+$/, '')}/mcp/i/${instanceId}`, headers }]
           : [];
       kernelSessionId = (await driver.openSession({ workingDirectory, toolMounts })).sessionId;
-      if (!(await this.store.activate(p.tenantId, record.id, kernelSessionId))) throw new DomainError('unavailable', '内核实例异常，会话创建失败，请稍后再试');
+      const sessionId = record.id;
+      const openedKernelSession = kernelSessionId;
+      // Activation and its audit commit together (spec 005 AC4): no audit, no session (cleanup below).
+      await this.tx.inTenant(p.tenantId, async () => {
+        if (!(await this.store.activate(p.tenantId, sessionId, openedKernelSession))) throw new DomainError('unavailable', '内核实例异常，会话创建失败，请稍后再试');
+        await this.audit.record({ type: 'session.created', tenantId: p.tenantId, actor: p.memberId, target: sessionId, after: { spaceId: input.spaceId, purpose: input.purpose } });
+      });
       await this.events.append(p.tenantId, record.id, 'session.started', { purpose: input.purpose });
       await this.mapKernelSession(instanceId, kernelSessionId, { tenantId: p.tenantId, sessionId: record.id });
       return { ...record, kernelSessionId, status: 'active' };
@@ -293,7 +332,7 @@ export class SessionService {
     const s = await this.store.get(p.tenantId, sessionId);
     if (s === undefined || s.memberId !== p.memberId) throw new DomainError('not-found', '会话不存在');
     if (s.status === 'active' && s.expiresAt <= this.clock.now()) {
-      await this.closeRecord(s, '会话已到期，请新建会话');
+      await this.closeRecord(s, '会话已到期，请新建会话', 'system');
       return { ...s, status: 'closed' };
     }
     return s;
@@ -386,13 +425,20 @@ export class SessionService {
   async close(p: Principal, sessionId: string): Promise<void> {
     const s = await this.owned(p, sessionId);
     if (s.status === 'closed') return;
-    await this.closeRecord(s, '会话已关闭');
+    await this.closeRecord(s, '会话已关闭', p.memberId);
   }
 
-  private async closeRecord(s: SessionRecord, reason: string): Promise<void> {
-    await this.credentials.revokeSession(s.tenantId, s.id);
+  private async closeRecord(s: SessionRecord, reason: string, actor: string): Promise<void> {
+    // Always takes effect (ADR-0016 exception): revoke + status commit; the audit rides in a savepoint.
     // Only the caller that actually moves the row to closed releases the slot (concurrent closes, expiry).
-    if (!(await this.store.setStatus(s.tenantId, s.id, 'closed', [s.status]))) return;
+    // Revoke first, in its own transaction (it must not be rolled back with a failed status write).
+    await this.credentials.revokeSession(s.tenantId, s.id);
+    const transitioned = await this.tx.inTenant(s.tenantId, async () => {
+      if (!(await this.store.setStatus(s.tenantId, s.id, 'closed', [s.status]))) return false;
+      await auditOrAlert(this.audit, { type: 'session.closed', tenantId: s.tenantId, actor, target: s.id, after: { reason } }, this.log);
+      return true;
+    });
+    if (!transitioned) return;
     const driver = this.pool.driverOf(s.instanceId);
     if (driver && s.kernelSessionId && s.status === 'active') await driver.closeSession(s.kernelSessionId).catch(() => undefined);
     if (s.kernelSessionId) this.byKernelSession.delete(mapKey(s.instanceId, s.kernelSessionId));
@@ -400,6 +446,7 @@ export class SessionService {
     if (s.status === 'active') await this.pool.release(s.tenantId, s.instanceId);
     await this.events.append(s.tenantId, s.id, 'session.closed', { reason }).catch(() => undefined);
     this.events.forget(s.id);
+    this.permissionWindows.delete(s.id);
     await this.notifyEnded(s.tenantId, s.id);
   }
 
@@ -414,7 +461,7 @@ export class SessionService {
       try {
         const s = await this.store.get(item.tenantId, item.id);
         if (s === undefined || s.status !== 'active') continue;
-        await this.closeRecord(s, item.reason === 'expired' ? '会话已到期，请新建会话' : '账号或空间已停用，会话已关闭');
+        await this.closeRecord(s, item.reason === 'expired' ? '会话已到期，请新建会话' : '账号或空间已停用，会话已关闭', 'system');
         closed++;
       } catch (error) {
         this.log({ level: 'alert', event: 'session.sweep-failed', tenantId: item.tenantId, sessionId: item.id, error: String(error) });
@@ -433,6 +480,17 @@ export class SessionService {
   stopSweeper(): void {
     if (this.sweeper) clearInterval(this.sweeper);
     this.sweeper = undefined;
+  }
+
+  /**
+   * Admin: restart = drain (spec 003 AC9). The audit commits on its own first (spec 005 AC4): no audit, no drain.
+   * Draining (process state, runtime-host calls) runs after the commit, never inside a transaction.
+   */
+  async restartInstance(p: Principal, instanceId: string): Promise<void> {
+    authorize(p, 'instance.restart');
+    if (!this.pool.owns(p.tenantId, instanceId)) throw new DomainError('not-found', '实例不存在');
+    await this.audit.record({ type: 'instance.restart-requested', tenantId: p.tenantId, actor: p.memberId, target: instanceId });
+    await this.pool.drain(p.tenantId, instanceId);
   }
 
   /** Admin: kernel version per space (gray upgrade entry, spec 003 AC8). */

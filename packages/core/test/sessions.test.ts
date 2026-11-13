@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile } from '@guling/kernel-port';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
-import { CredentialService, EventLog, RuntimePool, SessionService, WorkspaceService, type Principal, type TenancyService } from '../src/index.ts';
+import { CredentialService, EventLog, RuntimePool, SessionService, WorkspaceService, type AuditEvent, type Principal, type TenancyService } from '../src/index.ts';
 import { MemoryCredentialStore } from './fakes.ts';
 import { MemoryEvents, MemoryFs, MemoryInstances, MemoryInstructions, MemoryKernels, MemoryLauncher, MemorySessions } from './runtime-fakes.ts';
 
@@ -28,6 +28,7 @@ function setup(sweep: { tenantId: string; id: string; reason: 'expired' | 'acces
   const credStore = new MemoryCredentialStore();
   const sessions = new MemorySessions();
   const events = new MemoryEvents();
+  const audits: AuditEvent[] = [];
   const tenancy = { assertCanEnterSpace: async (p: Principal, s: string) => { if (!p.spaceRoles.has(s)) throw Object.assign(new Error('no'), { status: 403 }); } } as unknown as TenancyService;
   const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'K', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
   const svc = new SessionService({
@@ -38,10 +39,11 @@ function setup(sweep: { tenantId: string; id: string; reason: 'expired' | 'acces
     credentials: new CredentialService(credStore),
     store: sessions,
     events: new EventLog(events),
+    audit: { record: (e) => void audits.push(e) },
     sweepSource: { toClose: async () => sweep },
     config: { profileFor: async () => profile, kernelVersionFor: async () => '1.0.0', credentialHeader: 'x-guling-session', maxQueuedPrompts: 2 },
   });
-  return { svc, launcher, credStore, sessions, events };
+  return { svc, launcher, credStore, sessions, events, audits };
 }
 
 describe('REQ-SES-004 / REQ-SES-007 会话', () => {
@@ -120,6 +122,28 @@ describe('REQ-SES-004 / REQ-SES-007 会话', () => {
     await expect(svc.create(alice, { spaceId: SPACE, purpose: 'clinical' })).rejects.toMatchObject({ status: 503 });
     expect([...credStore.rows.values()].every((c) => c.revoked)).toBe(true);
     expect([...sessions.rows.values()].some((s) => s.status === 'active')).toBe(false);
+  });
+
+  it('spec 005: session lifecycle is audited; a kernel permission rejection is audited without its title', async () => {
+    const { svc, audits, launcher } = setup();
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    await svc.close(alice, s.id);
+    expect(audits.map((a) => [a.type, a.actor])).toEqual([
+      ['session.created', alice.memberId],
+      ['session.closed', alice.memberId],
+    ]);
+    const s2 = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    const internals = svc as unknown as Internals;
+    await internals.mapKernelSession(s2.instanceId, 'k-perm', { tenantId: T, sessionId: s2.id });
+    await internals.onKernelEvent(s2.instanceId, { type: 'permission.requested', sessionId: 'k-perm', title: '写入 患者张三 的病历', decision: 'rejected' });
+    const rejected = audits.find((a) => a.type === 'kernel.permission-rejected')!;
+    expect(rejected).toMatchObject({ actor: 'system', target: s2.id, after: { decision: 'rejected' } });
+    expect(JSON.stringify(rejected)).not.toContain('张三');
+    // The model controls the rate: further rejections within a minute are counted, not written.
+    await internals.onKernelEvent(s2.instanceId, { type: 'permission.requested', sessionId: 'k-perm', title: 'x', decision: 'rejected' });
+    expect(audits.filter((a) => a.type === 'kernel.permission-rejected')).toHaveLength(1);
+    launcher.channels.get(s2.instanceId)!.crash();
+    await expect.poll(() => audits.some((a) => a.type === 'session.interrupted' && a.target === s2.id)).toBe(true);
   });
 
   it('replaces a first message that looks like personal data with a neutral title', async () => {

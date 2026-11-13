@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
 
 export interface DbConfig {
@@ -15,9 +16,21 @@ export interface Tx {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** The open tenant transaction of the current async context (ADR-0016). */
+interface Ambient {
+  tenantId: string;
+  client: Tx;
+  open: boolean;
+  /** Joined calls run one at a time: savepoints on one connection cannot interleave. */
+  tail: Promise<unknown>;
+  /** True inside a joined call's callback: a nested database call there would wait on itself, so it is refused. */
+  inJoin: boolean;
+}
+
 export class Database {
   readonly app: pg.Pool;
   readonly owner: pg.Pool | undefined;
+  private readonly ambient = new AsyncLocalStorage<Ambient>();
 
   constructor(config: DbConfig) {
     this.app = new pg.Pool({ connectionString: config.appUrl, max: config.maxConnections ?? 10 });
@@ -27,7 +40,8 @@ export class Database {
   private async transaction<T>(pool: pg.Pool, setup: (c: pg.PoolClient) => Promise<void>, fn: (tx: Tx) => Promise<T>): Promise<T> {
     const client = await pool.connect();
     try {
-      await client.query('begin');
+      // The audit chain trigger reads the chain head after taking its lock: it needs READ COMMITTED (ADR-0016).
+      await client.query('begin isolation level read committed');
       await setup(client);
       const result = await fn(client);
       await client.query('commit');
@@ -40,14 +54,78 @@ export class Database {
     }
   }
 
+  private static setTenant(tenantId: string) {
+    return async (c: pg.PoolClient) => void (await c.query("select set_config('app.tenant_id', $1, true)", [tenantId]));
+  }
+
+  /**
+   * Ambient tenant transaction (ADR-0016, implements core's `Transactor`): every `withTenant` / `withPlatform`
+   * call inside `fn` for the same tenant joins this transaction in its own savepoint, so business changes and
+   * their audit rows commit or roll back together. A call for another tenant inside `fn` is refused.
+   */
+  inTenant<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
+    if (!UUID.test(tenantId)) return Promise.reject(new Error('invalid tenant id'));
+    const current = this.ambient.getStore();
+    if (current?.open) {
+      if (current.tenantId !== tenantId) return Promise.reject(new Error('cross-tenant call inside a tenant transaction'));
+      // A nested unit of work could swallow its own audit failure and still commit its business change with the
+      // outer transaction: refuse instead (fail closed).
+      return Promise.reject(new Error('nested tenant transaction'));
+    }
+    return this.transaction(this.app, Database.setTenant(tenantId), async (client) => {
+      const ambient: Ambient = { tenantId, client, open: true, tail: Promise.resolve(), inJoin: false };
+      try {
+        return await this.ambient.run(ambient, fn);
+      } finally {
+        // Close first, then drain the queue before commit/rollback: a call that was queued but not awaited
+        // (a rule violation) is refused below and never touches this connection after it is released.
+        ambient.open = false;
+        await ambient.tail.catch(() => undefined);
+      }
+    });
+  }
+
+  /** Joins the open ambient transaction: serialised, each call in its own savepoint. */
+  private join<T>(ambient: Ambient, fn: (tx: Tx) => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
+      if (!ambient.open) throw new Error('joined call after the tenant transaction ended (calls inside inTenant must be awaited)');
+      await ambient.client.query('savepoint guling_join');
+      try {
+        const result = await this.ambient.run({ ...ambient, inJoin: true }, () => fn(ambient.client));
+        await ambient.client.query('release savepoint guling_join');
+        return result;
+      } catch (error) {
+        await ambient.client.query('rollback to savepoint guling_join').catch(() => undefined);
+        await ambient.client.query('release savepoint guling_join').catch(() => undefined);
+        throw error;
+      }
+    };
+    if (ambient.inJoin) return Promise.reject(new Error('nested database call inside a joined call (repository callbacks must only run SQL)'));
+    const next = ambient.tail.catch(() => undefined).then(run);
+    ambient.tail = next;
+    return next;
+  }
+
   /** Runs `fn` in a transaction scoped to one tenant: RLS only exposes that tenant's rows. */
   withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
     if (!UUID.test(tenantId)) return Promise.reject(new Error('invalid tenant id'));
-    return this.transaction(this.app, async (c) => void (await c.query("select set_config('app.tenant_id', $1, true)", [tenantId])), fn);
+    const current = this.ambient.getStore();
+    if (current?.open) {
+      if (current.tenantId !== tenantId) return Promise.reject(new Error('cross-tenant call inside a tenant transaction'));
+      return this.join(current, fn);
+    }
+    return this.transaction(this.app, Database.setTenant(tenantId), fn);
   }
 
-  /** Runs `fn` without tenant context: only platform-level tables and auth lookup functions are reachable. */
+  /**
+   * Runs `fn` without tenant context: only platform-level tables and auth lookup functions are reachable. Inside an
+   * ambient tenant transaction it joins that transaction (platform tables are not subject to RLS). Constraint:
+   * platform queries touch only `tenants` and `auth_*` / `ops_*` functions — inside a tenant transaction a query on
+   * an RLS table would see that tenant's rows.
+   */
   withPlatform<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
+    const current = this.ambient.getStore();
+    if (current?.open) return this.join(current, fn);
     return this.transaction(this.app, async () => undefined, fn);
   }
 

@@ -187,12 +187,6 @@ export class MemoryApprovals implements ApprovalStore {
     Object.assign(r, { status, decidedBy, answer, decidedAt: new Date() });
     return { ...r };
   }
-  async reopen(_t: string, id: string, from: ApprovalStatus) {
-    const r = this.rows.get(id);
-    if (r === undefined || r.status !== from) return false;
-    Object.assign(r, { status: 'pending', decidedBy: null, answer: null, decidedAt: null });
-    return true;
-  }
   async cancelForSession(_t: string, sessionId: string) {
     const out: ApprovalRecord[] = [];
     for (const r of this.rows.values()) {

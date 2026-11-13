@@ -203,8 +203,24 @@ export const mcpNotExposedCheck: Check = async (env) => {
   }
 };
 
+/** Spec 005: every tenant's audit chain verifies (run inside the server container, application role). */
+export const auditChainCheck: Check = async (env, ctx) => {
+  // Only the demo tenant: isolation tests deliberately tamper with their own throw-away tenants' chains.
+  const r = ctx.exec('server', ['node', '/app/packages/db/src/audit-cli.ts', '--tenant', env.DEMO_TENANT_CODE ?? 'demo-hospital']);
+  const lines = r.stdout.trim().split('\n').filter(Boolean);
+  // Non-empty: the session and approval checks above must have produced audit rows that now verify.
+  const count = Number(/：(\d+) 条/.exec(lines[0] ?? '')?.[1] ?? 0);
+  return { name: 'server：审计哈希链校验', ok: r.code === 0 && lines.length === 1 && lines[0]!.startsWith('✔') && count > 0, detail: lines[0]?.slice(0, 80) ?? `exit ${r.code}` };
+};
+
 export const CHECKS: Check[] = [loginCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck];
 
-export async function runChecks(env: Record<string, string>, ctx: CheckContext, checks: Check[] = CHECKS): Promise<CheckResult[]> {
-  return Promise.all(checks.map((check) => check(env, ctx)));
+/** Run after the other checks: the audit chain must include what the session and approval checks just wrote. */
+export const FINAL_CHECKS: Check[] = [auditChainCheck];
+
+export async function runChecks(env: Record<string, string>, ctx: CheckContext, checks: Check[] = CHECKS, finalChecks: Check[] = FINAL_CHECKS): Promise<CheckResult[]> {
+  const first = await Promise.all(checks.map((check) => check(env, ctx)));
+  const last: CheckResult[] = [];
+  for (const check of finalChecks) last.push(await check(env, ctx));
+  return [...first, ...last];
 }

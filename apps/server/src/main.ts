@@ -2,7 +2,7 @@
 // Composition root of the server.
 import { localDbConfig } from '@guling/db/local';
 import { buildApp } from './app.ts';
-import { composeServices, logAuditSink } from './composition.ts';
+import { composeServices } from './composition.ts';
 import { validateConfig } from './config.ts';
 import { readSecret } from './secrets.ts';
 
@@ -19,7 +19,6 @@ const { config } = checked;
 let log: (o: Record<string, unknown>) => void = () => undefined;
 const { db, deps } = composeServices(
   dbConfig,
-  logAuditSink((o) => log(o)),
   {
     hosts: config.hosts,
     hostSecret: config.hostSecret,

@@ -25,6 +25,7 @@ import {
 import {
   Database,
   PgApprovalStore,
+  PgAuditSink,
   PgApprovalSweepSource,
   PgCredentialStore,
   PgEventStore,
@@ -44,9 +45,26 @@ import type { ServerDeps } from './context.ts';
 export { CREDENTIAL_HEADER } from './context.ts';
 import { CREDENTIAL_HEADER } from './context.ts';
 
-/** Until step 2.8: security events go to the structured log (spec 002 AC4b). */
-export function logAuditSink(log: (obj: Record<string, unknown>) => void): AuditSink {
-  return { record: (e) => log({ audit: true, ...e }) };
+/**
+ * The tamper-evident audit log (spec 005) plus a one-line structured log entry (type and target only) so operators
+ * can search recent events without querying the database.
+ */
+export function databaseAuditSink(db: Database, log: (obj: Record<string, unknown>) => void): AuditSink {
+  const sink = new PgAuditSink(db);
+  return {
+    async record(e) {
+      try {
+        await sink.record(e);
+      } catch (error) {
+        // Cause type/code only: pg's `detail` on a check failure contains the whole row (the payload).
+        const cause = (error as { cause?: { code?: unknown; name?: unknown } }).cause;
+        log({ level: 'warn', event: 'audit.write-failed', auditType: e.type, tenantId: e.tenantId, causeCode: cause?.code, causeName: cause?.name });
+        throw error;
+      }
+      // Written when the row is inserted, not when it commits: an enclosing transaction may still roll it back.
+      log({ audit: true, committed: false, type: e.type, tenantId: e.tenantId, target: e.target });
+    },
+  };
 }
 
 export const nodeWorkspaceFs: WorkspaceFs = {
@@ -112,15 +130,18 @@ export function remoteLauncher(secret: string): RuntimeLauncher {
 
 export function composeServices(
   config: DbConfig,
-  audit: AuditSink,
   runtime: RuntimeConfig,
   log: (e: Record<string, unknown>) => void = () => undefined,
   launcher: RuntimeLauncher = remoteLauncher(runtime.hostSecret),
+  overrides: { audit?: (db: Database) => AuditSink } = {},
 ): { db: Database; deps: ServerDeps; credentials: CredentialService } {
   const db = new Database(config);
+  // Every business change and its audit row commit together through the ambient transaction (ADR-0016).
+  const tx = db;
+  const audit = overrides.audit?.(db) ?? databaseAuditSink(db, log);
   const webSessions = new WebSessionService(new PgWebSessionStore(db));
   const credentials = new CredentialService(new PgCredentialStore(db));
-  const tenancy = new TenancyService({ repo: new PgTenancyRepo(db), sessions: webSessions, credentials, audit });
+  const tenancy = new TenancyService({ repo: new PgTenancyRepo(db), sessions: webSessions, credentials, audit, tx });
   const kernels = dshRegistry(runtime, log);
   const pool = new RuntimePool({ store: new PgInstanceStore(db), launcher, kernels }, { log });
   const instructionStore = new PgInstructionStore(db);
@@ -132,6 +153,8 @@ export function composeServices(
     return space?.kernelVersion ?? kernels.productionVersion();
   };
   const sessions = new SessionService({
+    audit,
+    tx,
     pool,
     kernels,
     tenancy,
@@ -156,6 +179,7 @@ export function composeServices(
     sessions,
     tenancy,
     audit,
+    tx,
     log,
     config: { timeoutSeconds: { ...DEFAULT_APPROVAL_TIMEOUTS, ...runtime.approvalTimeouts } },
   });
@@ -175,7 +199,7 @@ export function composeServices(
       sessions,
       approvals,
       credentials,
-      instructions: new InstructionService(instructionStore, { audit, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
+      instructions: new InstructionService(instructionStore, { audit, tx, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
       audit,
       runtime: { pool, reconcileTenantRoutes },
     },

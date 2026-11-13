@@ -265,12 +265,6 @@ export class PgApprovalStore implements ApprovalStore {
     );
     return rows[0] && toApproval(rows[0]);
   }
-  async reopen(tenantId: string, id: string, fromStatus: ApprovalStatus): Promise<boolean> {
-    const { rowCount } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query("update approvals set status = 'pending', decided_by = null, answer = null, decided_at = null where id = $1 and status = $2", [id, fromStatus]),
-    );
-    return (rowCount ?? 0) > 0;
-  }
   async cancelForSession(tenantId: string, sessionId: string): Promise<ApprovalRecord[]> {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<ApprovalRow>(`update approvals set status = 'cancelled', decided_at = now() where session_id = $1 and status = 'pending' returning ${APPROVAL_COLS}`, [sessionId]),

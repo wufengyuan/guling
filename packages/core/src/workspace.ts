@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { authorize, type Principal } from './authz.ts';
 import { DomainError } from './errors.ts';
-import type { AuditSink } from './tenancy.ts';
+import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
 
 export type InstructionScope = 'tenant' | 'space' | 'member';
 
@@ -46,11 +46,13 @@ const MAX_BYTES = 16384;
 
 export class InstructionService {
   private readonly store: InstructionStore;
-  private readonly audit: AuditSink | undefined;
+  private readonly audit: AuditSink;
+  private readonly tx: Transactor;
   private readonly spaceInTenant: ((tenantId: string, spaceId: string) => Promise<boolean>) | undefined;
-  constructor(store: InstructionStore, options: { audit?: AuditSink; spaceInTenant?: (tenantId: string, spaceId: string) => Promise<boolean> } = {}) {
+  constructor(store: InstructionStore, options: { audit: AuditSink; tx?: Transactor; spaceInTenant?: (tenantId: string, spaceId: string) => Promise<boolean> }) {
     this.store = store;
     this.audit = options.audit;
+    this.tx = options.tx ?? directTransactor;
     this.spaceInTenant = options.spaceInTenant;
   }
 
@@ -85,9 +87,12 @@ export class InstructionService {
     if (Buffer.byteLength(content, 'utf8') > MAX_BYTES) throw new DomainError('invalid', '内容超过 16 KB');
     const findings = sensitiveFindings(content);
     if (findings.length > 0) throw new DomainError('invalid', `内容疑似包含敏感信息（${findings.join('、')}），偏好与约定不能包含个人信息`);
-    await this.store.put(p.tenantId, scope, scopeId, content, p.memberId);
-    // Tenant and space texts reach every member's model context: changes are audited (content by hash only).
-    await this.audit?.record({ type: 'instructions.updated', tenantId: p.tenantId, actor: p.memberId, target: `${scope}:${scopeId}`, after: { sha256: createHash('sha256').update(content).digest('hex'), bytes: Buffer.byteLength(content, 'utf8') } });
+    // Tenant and space texts reach every member's model context: changes are audited (content by hash only),
+    // in the same transaction as the change (spec 005 AC4).
+    await this.tx.inTenant(p.tenantId, async () => {
+      await this.store.put(p.tenantId, scope, scopeId, content, p.memberId);
+      await this.audit.record({ type: 'instructions.updated', tenantId: p.tenantId, actor: p.memberId, target: `${scope}:${scopeId}`, after: { sha256: createHash('sha256').update(content).digest('hex'), bytes: Buffer.byteLength(content, 'utf8') } });
+    });
   }
 }
 

@@ -13,7 +13,7 @@ status: draft
 - 迁移为手写 SQL（`packages/db/migrations/NNNN_<名称>.sql`），只进不退；数据字典由 tbls 生成到 `generated/`。
 - 每个字段在迁移注释中标注数据级别与是否加密，格式 `L<0-3> 加密:<是|否> <说明>`，例如 `comment on column members.password_hash is 'L3 加密:否 scrypt 哈希（不可逆）'`；docs-gate 检查。
 - 时间一律 `timestamptz`；主键默认 `uuid`（应用生成 v7）。例外：`kernel_instances.id` 为文本（它同时是 runtime-host 的实例目录名，格式受启动策略约束）；`session_events` 用复合主键 `(session_id, seq)`（序号即事件流 `id`，按会话单调）。
-- 审计表只追加：撤销 UPDATE / DELETE 权限 + 触发器拒绝。
+- 审计表只追加：应用角色只有 select、insert；触发器拒绝 UPDATE / DELETE / TRUNCATE；序号、时间与哈希由插入触发器在租户咨询锁下计算（ADR-0016，哈希输入见规格 005 设计）。
 
 ## 表清单
 
@@ -24,6 +24,7 @@ status: draft
 | 0003_sessions | kernel_instances、sessions、session_events、instruction_texts；kernel_credentials → sessions 外键（NOT VALID）；ops_live_instances |
 | 0004_session_gates | auth_kernel_credential 增加会话存活条件；ops_sessions_to_close；sessions 清扫部分索引；sessions.title、session_events.payload 改标 L3 |
 | 0005_approvals | approvals（待办）；ops_approvals_to_expire |
+| 0006_audit | audit_events（哈希链、只追加触发器）；tenants 的 id 插入授权（应用生成租户 id） |
 
 L3 自由文本列（会话标题、事件载荷）的列级加密随步骤 4.3（OpenBao 信封加密）落地；在此之前为明文存储，只有行级安全、应用角色列级授权与数据库网络隔离（只对 app 网段开放）作为补偿，登记为残余风险 R12（[11 风险](../02-architecture/arc42/11-risks.md)）。生产部署要求启用数据盘加密（见[运维文档](../07-operations/README.md#配置项)）。
 

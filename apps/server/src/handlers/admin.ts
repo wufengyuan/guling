@@ -41,11 +41,7 @@ export function adminHandlers(deps: ServerDeps): Record<string, Handler> {
     },
     async restartInstance(req: FastifyRequest, reply: FastifyReply) {
       const { principal } = requireCtx(req);
-      authorize(principal, 'instance.restart');
-      const { instanceId } = req.params as Params;
-      // Restart = drain: new sessions start a fresh instance on demand; this one stops after its last session.
-      await deps.runtime.pool.drain(principal.tenantId, instanceId);
-      await deps.audit.record({ type: 'instance.restarted', tenantId: principal.tenantId, actor: principal.memberId, target: instanceId });
+      await deps.sessions.restartInstance(principal, (req.params as Params).instanceId);
       return reply.status(204).send();
     },
     setSpaceKernel: async (req) => {

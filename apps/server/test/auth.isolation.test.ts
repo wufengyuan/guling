@@ -6,7 +6,7 @@ import { RateLimiter } from '@guling/core';
 import { localDbConfig } from '@guling/db/local';
 import { buildApp } from '../src/app.ts';
 import { bootstrap } from '../src/bootstrap.ts';
-import { composeServices, logAuditSink } from '../src/composition.ts';
+import { composeServices } from '../src/composition.ts';
 
 const suffix = randomUUID().slice(0, 8);
 const A = { code: `iso-a-${suffix}`, admin: 'root', password: 'root-password-A1' };
@@ -21,7 +21,7 @@ beforeAll(async () => {
   const config = localDbConfig();
   await bootstrap(config, { tenantCode: A.code, tenantName: 'A', admin: A.admin, password: A.password });
   await bootstrap(config, { tenantCode: B.code, tenantName: 'B', admin: B.admin, password: B.password });
-  const { db, deps } = composeServices({ appUrl: config.appUrl }, logAuditSink(() => undefined), { hosts: {}, hostSecret: '', modelGatewayUrl: 'http://127.0.0.1:9/v1', modelIds: ['m'], workspaceRoot: '/tmp/guling-ws-test' });
+  const { db, deps } = composeServices({ appUrl: config.appUrl }, { hosts: {}, hostSecret: '', modelGatewayUrl: 'http://127.0.0.1:9/v1', modelIds: ['m'], workspaceRoot: '/tmp/guling-ws-test' });
   // All test logins come from one address; the production limiter (10/min burst) is covered by unit tests.
   deps.loginLimiter = new RateLimiter(1000);
   app = await buildApp(deps, { cookieSecure: false, logLevel: 'silent' });

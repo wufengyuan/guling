@@ -7,7 +7,7 @@ class MemoryTenancy implements TenancyRepo {
   spaces = new Map<string, Space>();
   roles = new Map<string, string[]>(); // `${space}/${member}`
   async listTenants() { return []; }
-  async createTenant(code: string, name: string) { return { id: 't-new', code, name, status: 'active' as const }; }
+  async createTenant(id: string, code: string, name: string) { return { id, code, name, status: 'active' as const }; }
   async getMember(_t: string, id: string) { return this.members.get(id); }
   async listMembers() { return [...this.members.values()]; }
   async createMember(tenantId: string, i: { login: string; displayName: string; tenantRoles: string[] }) {
