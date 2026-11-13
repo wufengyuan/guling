@@ -1,0 +1,55 @@
+// Builds the Fastify application from injected services (tests use fakes, main.ts wires PostgreSQL).
+import cookie from '@fastify/cookie';
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { loadOpenApi } from '@guling/contracts/openapi';
+import { DomainError } from '@guling/core';
+import { SESSION_COOKIE, type ServerDeps, type ServerOptions } from './context.ts';
+import { adminHandlers } from './handlers/admin.ts';
+import { authHandlers } from './handlers/auth.ts';
+import { registerOpenApi } from './openapi-routes.ts';
+
+export { SESSION_COOKIE, requireCtx, type RequestContext, type ServerDeps, type ServerOptions } from './context.ts';
+
+/** Paths redacted from every log line (spec 002 AC7b). */
+export const REDACT_PATHS = [
+  'req.headers.authorization',
+  'req.headers.cookie',
+  'req.headers["x-guling-session"]',
+  'res.headers["set-cookie"]',
+  '*.password',
+  '*.token',
+  '*.credential',
+  'body.password',
+];
+
+export async function buildApp(deps: ServerDeps, options: ServerOptions): Promise<FastifyInstance> {
+  const app = Fastify({
+    logger: { level: options.logLevel ?? 'info', redact: { paths: REDACT_PATHS, censor: '[REDACTED]' }, ...(options.logStream ? { stream: options.logStream } : {}) },
+    trustProxy: true,
+    bodyLimit: 1_000_000,
+    genReqId: () => crypto.randomUUID(),
+  });
+  await app.register(cookie);
+
+  app.setErrorHandler((error, request, reply) => {
+    const traceId = request.id;
+    if (error instanceof DomainError) return reply.status(error.status).send({ code: error.code, message: error.message, traceId });
+    const e = error as { validation?: unknown; statusCode?: number; code?: string; message: string };
+    if (e.validation !== undefined) return reply.status(400).send({ code: 'invalid', message: '请求参数无效', details: [e.message], traceId });
+    if (e.code === '23505') return reply.status(409).send({ code: 'conflict', message: '数据已存在', traceId });
+    if (e.statusCode !== undefined && e.statusCode < 500) return reply.status(e.statusCode).send({ code: 'invalid', message: '请求无效', traceId });
+    request.log.error({ err: { type: (error as Error).name, code: e.code } }, 'unhandled error');
+    return reply.status(500).send({ code: 'internal', message: '服务器内部错误', traceId });
+  });
+
+  const authenticate = async (request: FastifyRequest): Promise<void> => {
+    const session = await deps.sessions.authenticate(request.cookies[SESSION_COOKIE]);
+    if (session === undefined) throw new DomainError('unauthenticated', '请先登录');
+    const principal = await deps.tenancy.principal(session.tenantId, session.memberId);
+    request.ctx = { session, principal };
+  };
+
+  registerOpenApi(app, loadOpenApi('internal'), { ...authHandlers(deps, options), ...adminHandlers(deps) }, authenticate);
+  app.get('/healthz', async () => ({ ok: true }));
+  return app;
+}

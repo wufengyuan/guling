@@ -1,0 +1,201 @@
+// PostgreSQL implementations of core storage ports (spec 002). Lookups without tenant context go through the
+// security definer functions; everything else runs inside withTenant (RLS). Parameterised SQL only.
+import type {
+  CredentialContext,
+  CredentialStore,
+  LoginRecord,
+  LoginStore,
+  Member,
+  Space,
+  SpaceMember,
+  Status,
+  TenancyRepo,
+  Tenant,
+  WebSessionRecord,
+  WebSessionStore,
+} from '@guling/core';
+import type { Database } from './pool.ts';
+
+interface MemberRow {
+  id: string;
+  tenant_id: string;
+  login: string;
+  display_name: string;
+  tenant_roles: string[];
+  platform_admin: boolean;
+  status: Status;
+}
+const MEMBER_COLS = 'id, tenant_id, login, display_name, tenant_roles, platform_admin, status';
+const toMember = (r: MemberRow): Member => ({ id: r.id, tenantId: r.tenant_id, login: r.login, displayName: r.display_name, tenantRoles: r.tenant_roles, platformAdmin: r.platform_admin, status: r.status });
+
+interface SpaceRow {
+  id: string;
+  tenant_id: string;
+  name: string;
+  status: Status;
+  config_revision: number;
+}
+const SPACE_COLS = 'id, tenant_id, name, status, config_revision';
+const toSpace = (r: SpaceRow): Space => ({ id: r.id, tenantId: r.tenant_id, name: r.name, status: r.status, configRevision: r.config_revision });
+
+export class PgLoginStore implements LoginStore {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async lookup(tenantCode: string, login: string): Promise<LoginRecord | undefined> {
+    const { rows } = await this.db.withPlatform((tx) =>
+      tx.query<{ tenant_id: string; member_id: string; password_hash: string | null; status: string; locked_until: Date | null; failed_logins: number }>(
+        'select tenant_id, member_id, password_hash, status, locked_until, failed_logins from auth_login_lookup($1, $2)',
+        [tenantCode, login],
+      ),
+    );
+    const r = rows[0];
+    return r && { tenantId: r.tenant_id, memberId: r.member_id, passwordHash: r.password_hash, status: r.status, lockedUntil: r.locked_until, failedLogins: r.failed_logins };
+  }
+  async recordFailure(tenantId: string, memberId: string, failedLogins: number, lockedUntil: Date | null): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update members set failed_logins = $2, locked_until = $3 where id = $1', [memberId, failedLogins, lockedUntil]));
+  }
+  async recordSuccess(tenantId: string, memberId: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update members set failed_logins = 0, locked_until = null where id = $1', [memberId]));
+  }
+}
+
+export class PgWebSessionStore implements WebSessionStore {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async insert(tokenHash: string, tenantId: string, memberId: string, expiresAt: Date): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('insert into web_sessions (token_hash, tenant_id, member_id, expires_at) values ($1, $2, $3, $4)', [tokenHash, tenantId, memberId, expiresAt]));
+  }
+  async lookup(tokenHash: string): Promise<WebSessionRecord | undefined> {
+    const { rows } = await this.db.withPlatform((tx) =>
+      tx.query<{ tenant_id: string; member_id: string; current_space_id: string | null; last_seen_at: Date; expires_at: Date }>(
+        'select tenant_id, member_id, current_space_id, last_seen_at, expires_at from auth_web_session($1)',
+        [tokenHash],
+      ),
+    );
+    const r = rows[0];
+    return r && { tenantId: r.tenant_id, memberId: r.member_id, currentSpaceId: r.current_space_id, lastSeenAt: r.last_seen_at, expiresAt: r.expires_at };
+  }
+  async touch(tenantId: string, tokenHash: string, at: Date): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update web_sessions set last_seen_at = $2 where token_hash = $1', [tokenHash, at]));
+  }
+  async setSpace(tenantId: string, tokenHash: string, spaceId: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update web_sessions set current_space_id = $2 where token_hash = $1', [tokenHash, spaceId]));
+  }
+  async revoke(tenantId: string, tokenHash: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update web_sessions set revoked_at = now() where token_hash = $1 and revoked_at is null', [tokenHash]));
+  }
+  async revokeAllForMember(tenantId: string, memberId: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update web_sessions set revoked_at = now() where member_id = $1 and revoked_at is null', [memberId]));
+  }
+}
+
+export class PgCredentialStore implements CredentialStore {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async insert(hash: string, c: CredentialContext): Promise<void> {
+    await this.db.withTenant(c.tenantId, (tx) =>
+      tx.query('insert into kernel_credentials (credential_hash, tenant_id, member_id, space_id, session_id, instance_id, parent_session_id) values ($1, $2, $3, $4, $5, $6, $7)', [
+        hash,
+        c.tenantId,
+        c.memberId,
+        c.spaceId,
+        c.sessionId,
+        c.instanceId,
+        c.parentSessionId,
+      ]),
+    );
+  }
+  async lookup(hash: string): Promise<CredentialContext | undefined> {
+    const { rows } = await this.db.withPlatform((tx) =>
+      tx.query<{ tenant_id: string; member_id: string; space_id: string; session_id: string; instance_id: string; parent_session_id: string | null }>(
+        'select tenant_id, member_id, space_id, session_id, instance_id, parent_session_id from auth_kernel_credential($1)',
+        [hash],
+      ),
+    );
+    const r = rows[0];
+    return r && { tenantId: r.tenant_id, memberId: r.member_id, spaceId: r.space_id, sessionId: r.session_id, instanceId: r.instance_id, parentSessionId: r.parent_session_id };
+  }
+  async revoke(tenantId: string, hash: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_credentials set revoked_at = now() where credential_hash = $1 and revoked_at is null', [hash]));
+  }
+  async revokeSession(tenantId: string, sessionId: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_credentials set revoked_at = now() where (session_id = $1 or parent_session_id = $1) and revoked_at is null', [sessionId]));
+  }
+  async revokeAllForMember(tenantId: string, memberId: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_credentials set revoked_at = now() where member_id = $1 and revoked_at is null', [memberId]));
+  }
+}
+
+export class PgTenancyRepo implements TenancyRepo {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async listTenants(): Promise<Tenant[]> {
+    return (await this.db.withPlatform((tx) => tx.query<Tenant>('select id, code, name, status from tenants order by created_at'))).rows;
+  }
+  async createTenant(code: string, name: string): Promise<Tenant> {
+    return (await this.db.withPlatform((tx) => tx.query<Tenant>('insert into tenants (code, name) values ($1, $2) returning id, code, name, status', [code, name]))).rows[0]!;
+  }
+  async getMember(tenantId: string, memberId: string): Promise<Member | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<MemberRow>(`select ${MEMBER_COLS} from members where id = $1`, [memberId]));
+    return rows[0] && toMember(rows[0]);
+  }
+  async listMembers(tenantId: string): Promise<Member[]> {
+    return (await this.db.withTenant(tenantId, (tx) => tx.query<MemberRow>(`select ${MEMBER_COLS} from members order by login`))).rows.map(toMember);
+  }
+  async createMember(tenantId: string, i: { login: string; displayName: string; passwordHash: string | null; tenantRoles: string[] }): Promise<Member> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<MemberRow>(`insert into members (tenant_id, login, display_name, password_hash, tenant_roles) values ($1, $2, $3, $4, $5) returning ${MEMBER_COLS}`, [
+        tenantId,
+        i.login,
+        i.displayName,
+        i.passwordHash,
+        i.tenantRoles,
+      ]),
+    );
+    return toMember(rows[0]!);
+  }
+  async setMemberStatus(tenantId: string, memberId: string, status: Status): Promise<Member | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<MemberRow>(`update members set status = $2 where id = $1 returning ${MEMBER_COLS}`, [memberId, status]));
+    return rows[0] && toMember(rows[0]);
+  }
+  async setMemberTenantRoles(tenantId: string, memberId: string, roles: string[]): Promise<Member | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<MemberRow>(`update members set tenant_roles = $2 where id = $1 returning ${MEMBER_COLS}`, [memberId, roles]));
+    return rows[0] && toMember(rows[0]);
+  }
+  async getSpace(tenantId: string, spaceId: string): Promise<Space | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SpaceRow>(`select ${SPACE_COLS} from spaces where id = $1`, [spaceId]));
+    return rows[0] && toSpace(rows[0]);
+  }
+  async listSpaces(tenantId: string): Promise<Space[]> {
+    return (await this.db.withTenant(tenantId, (tx) => tx.query<SpaceRow>(`select ${SPACE_COLS} from spaces order by name`))).rows.map(toSpace);
+  }
+  async createSpace(tenantId: string, name: string): Promise<Space> {
+    return toSpace((await this.db.withTenant(tenantId, (tx) => tx.query<SpaceRow>(`insert into spaces (tenant_id, name) values ($1, $2) returning ${SPACE_COLS}`, [tenantId, name]))).rows[0]!);
+  }
+  async setSpaceStatus(tenantId: string, spaceId: string, status: Status): Promise<Space | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SpaceRow>(`update spaces set status = $2 where id = $1 returning ${SPACE_COLS}`, [spaceId, status]));
+    return rows[0] && toSpace(rows[0]);
+  }
+  async spaceRolesOf(tenantId: string, memberId: string): Promise<Map<string, string[]>> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ space_id: string; roles: string[] }>('select space_id, roles from space_members where member_id = $1', [memberId]));
+    return new Map(rows.map((r) => [r.space_id, r.roles]));
+  }
+  async listSpaceMembers(tenantId: string, spaceId: string): Promise<SpaceMember[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ space_id: string; member_id: string; roles: string[] }>('select space_id, member_id, roles from space_members where space_id = $1', [spaceId]));
+    return rows.map((r) => ({ spaceId: r.space_id, memberId: r.member_id, roles: r.roles }));
+  }
+  async putSpaceMember(tenantId: string, spaceId: string, memberId: string, roles: string[]): Promise<SpaceMember> {
+    await this.db.withTenant(tenantId, (tx) =>
+      tx.query('insert into space_members (tenant_id, space_id, member_id, roles) values ($1, $2, $3, $4) on conflict (space_id, member_id) do update set roles = excluded.roles', [tenantId, spaceId, memberId, roles]),
+    );
+    return { spaceId, memberId, roles };
+  }
+}

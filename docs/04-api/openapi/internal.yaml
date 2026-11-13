@@ -1,0 +1,413 @@
+openapi: 3.1.0
+info:
+  title: 古灵内部接口（工作台、管理控制台）
+  version: 0.2.0
+  description: |
+    工作台与管理控制台经 edge 访问的接口。认证：登录后服务端下发 HttpOnly Cookie `guling_session`。
+    错误统一为 `Error`，`message` 为中文。Schema 只使用 JSON Schema draft-07 与 2020-12 的共同子集（ADR-0015）。
+servers:
+  - url: /
+security:
+  - cookieAuth: []
+tags:
+  - name: auth
+  - name: admin
+paths:
+  /api/auth/login:
+    post:
+      operationId: login
+      x-req: [REQ-TEN-003]
+      tags: [auth]
+      summary: 账号密码登录
+      description: 必须提供租户代码。所有失败返回同一错误；按客户端 IP 限流；连续失败 5 次锁定 15 分钟。成功时总是签发新的会话 Cookie。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tenantCode, login, password]
+              properties:
+                tenantCode: { type: string, pattern: '^[a-z0-9][a-z0-9-]{1,62}$' }
+                login: { type: string, minLength: 2, maxLength: 64 }
+                password: { type: string, minLength: 1, maxLength: 256 }
+      responses:
+        '200':
+          description: 登录成功；响应头 Set-Cookie 携带会话
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Me' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /api/auth/logout:
+    post:
+      operationId: logout
+      x-req: [REQ-TEN-003]
+      tags: [auth]
+      description: 吊销当前会话并清除 Cookie。
+      responses:
+        '204': { description: 已登出 }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/me:
+    get:
+      operationId: getMe
+      x-req: [REQ-TEN-003]
+      tags: [auth]
+      description: 当前成员、租户、当前空间与可进入的空间。
+      responses:
+        '200':
+          description: 当前用户
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Me' }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/me/space:
+    put:
+      operationId: selectSpace
+      x-req: [REQ-TEN-001]
+      tags: [auth]
+      description: 切换当前空间；非成员或已停用空间返回 403。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [spaceId]
+              properties:
+                spaceId: { $ref: '#/components/schemas/Id' }
+      responses:
+        '204': { description: 已切换 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/admin/tenants:
+    get:
+      operationId: listTenants
+      x-req: [REQ-TEN-001]
+      tags: [admin]
+      description: 平台管理员列出租户。
+      responses:
+        '200':
+          description: 租户列表
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Tenant' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createTenant
+      x-req: [REQ-TEN-001]
+      tags: [admin]
+      description: 平台管理员开通租户。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code, name]
+              properties:
+                code: { type: string, pattern: '^[a-z0-9][a-z0-9-]{1,62}$' }
+                name: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/admin/members:
+    get:
+      operationId: listMembers
+      x-req: [REQ-TEN-002]
+      tags: [admin]
+      description: 租户管理员与审计员列出本租户成员。
+      responses:
+        '200':
+          description: 成员列表
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Member' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createMember
+      x-req: [REQ-TEN-002]
+      tags: [admin]
+      description: 租户管理员创建成员；可授予 tenant_admin、auditor。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [login, displayName]
+              properties:
+                login: { type: string, pattern: '^[A-Za-z0-9._@-]{2,64}$' }
+                displayName: { type: string, minLength: 1, maxLength: 100 }
+                password: { type: string, minLength: 10, maxLength: 256 }
+                tenantRoles: { $ref: '#/components/schemas/TenantRoles' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Member' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/admin/members/{memberId}/status:
+    put:
+      operationId: setMemberStatus
+      x-req: [REQ-TEN-001]
+      tags: [admin]
+      description: 停用或启用成员；停用即吊销其全部 Web 会话与内核会话凭据。
+      parameters:
+        - $ref: '#/components/parameters/MemberId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StatusChange' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Member' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/admin/members/{memberId}/roles:
+    put:
+      operationId: setMemberTenantRoles
+      x-req: [REQ-TEN-002]
+      tags: [admin]
+      description: 设置租户级角色（tenant_admin、auditor）；平台管理员不可经接口授予。
+      parameters:
+        - $ref: '#/components/parameters/MemberId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tenantRoles]
+              properties:
+                tenantRoles: { $ref: '#/components/schemas/TenantRoles' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Member' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/admin/spaces:
+    get:
+      operationId: listSpaces
+      x-req: [REQ-TEN-001]
+      tags: [admin]
+      description: 租户管理员列出全部空间。
+      responses:
+        '200':
+          description: 空间列表
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Space' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createSpace
+      x-req: [REQ-TEN-001]
+      tags: [admin]
+      description: 租户管理员创建空间。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Space' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/admin/spaces/{spaceId}/status:
+    put:
+      operationId: setSpaceStatus
+      x-req: [REQ-TEN-001]
+      tags: [admin]
+      description: 停用或启用空间。
+      parameters:
+        - $ref: '#/components/parameters/SpaceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StatusChange' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Space' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/admin/spaces/{spaceId}/members:
+    get:
+      operationId: listSpaceMembers
+      x-req: [REQ-TEN-002]
+      tags: [admin]
+      description: 空间成员及其空间级角色。
+      parameters:
+        - $ref: '#/components/parameters/SpaceId'
+      responses:
+        '200':
+          description: 空间成员
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SpaceMember' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/admin/spaces/{spaceId}/members/{memberId}:
+    put:
+      operationId: putSpaceMember
+      x-req: [REQ-TEN-002]
+      tags: [admin]
+      description: 加入空间或修改空间级角色（space_owner、member、developer 及业务角色标签）。
+      parameters:
+        - $ref: '#/components/parameters/SpaceId'
+        - $ref: '#/components/parameters/MemberId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [roles]
+              properties:
+                roles:
+                  type: array
+                  minItems: 1
+                  maxItems: 16
+                  items: { type: string, pattern: '^[a-z][a-z0-9_-]{1,31}$' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpaceMember' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: guling_session }
+  parameters:
+    SpaceId: { name: spaceId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    MemberId: { name: memberId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Id: { type: string, format: uuid }
+    Status: { type: string, enum: [active, disabled] }
+    StatusChange:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { $ref: '#/components/schemas/Status' }
+    TenantRoles:
+      type: array
+      maxItems: 2
+      items: { type: string, enum: [tenant_admin, auditor] }
+    Error:
+      type: object
+      required: [code, message, traceId]
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        details: { type: array, items: { type: string } }
+        traceId: { type: string }
+    Tenant:
+      type: object
+      required: [id, code, name, status]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        code: { type: string }
+        name: { type: string }
+        status: { $ref: '#/components/schemas/Status' }
+    Member:
+      type: object
+      required: [id, login, displayName, tenantRoles, platformAdmin, status]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        login: { type: string }
+        displayName: { type: string }
+        tenantRoles: { type: array, items: { type: string } }
+        platformAdmin: { type: boolean }
+        status: { $ref: '#/components/schemas/Status' }
+    Space:
+      type: object
+      required: [id, name, status, configRevision]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        name: { type: string }
+        status: { $ref: '#/components/schemas/Status' }
+        configRevision: { type: integer }
+    SpaceMember:
+      type: object
+      required: [spaceId, memberId, roles]
+      properties:
+        spaceId: { $ref: '#/components/schemas/Id' }
+        memberId: { $ref: '#/components/schemas/Id' }
+        roles: { type: array, items: { type: string } }
+    Me:
+      type: object
+      required: [member, tenantId, currentSpaceId, spaces]
+      properties:
+        member: { $ref: '#/components/schemas/Member' }
+        tenantId: { $ref: '#/components/schemas/Id' }
+        currentSpaceId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+        spaces:
+          type: array
+          items:
+            type: object
+            required: [id, name, roles]
+            properties:
+              id: { $ref: '#/components/schemas/Id' }
+              name: { type: string }
+              roles: { type: array, items: { type: string } }

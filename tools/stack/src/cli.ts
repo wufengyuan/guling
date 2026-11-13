@@ -30,9 +30,13 @@ process.env.DSH_VERSION = matrix.production;
 writeGenerated(composeDir, env);
 
 switch (command) {
-  case 'up':
-    process.exit(compose(['up', '-d', '--build', '--wait', '--remove-orphans', ...rest]));
+  case 'up': {
+    const code = compose(['up', '-d', '--build', '--wait', '--remove-orphans', ...rest]);
+    // Bind-mounted edge config changes do not recreate the container: reload nginx explicitly.
+    if (code === 0) compose(['exec', '-T', 'edge', 'nginx', '-s', 'reload']);
+    process.exit(code);
     break;
+  }
   case 'down':
     process.exit(compose(['down', ...rest]));
     break;

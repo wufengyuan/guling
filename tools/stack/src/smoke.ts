@@ -92,7 +92,26 @@ export const s3Check: Check = (env) =>
 export const edgeCheck: Check = (env) =>
   httpCheck('edge：健康检查与首页', `http://127.0.0.1:${env.EDGE_PORT}/healthz`, (status, body) => status === 200 && body.trim() === 'ok');
 
-export const CHECKS: Check[] = [postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck];
+export const loginCheck: Check = async (env) => {
+  const name = 'server：经 edge 登录并读取当前用户';
+  try {
+    const base = `http://127.0.0.1:${env.EDGE_PORT}`;
+    const res = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }),
+      signal: AbortSignal.timeout(10000),
+    });
+    const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    const me = await fetch(`${base}/api/me`, { headers: { cookie }, signal: AbortSignal.timeout(5000) });
+    const body = (await me.json()) as { member?: { login?: string } };
+    return { name, ok: res.status === 200 && me.status === 200 && body.member?.login === 'admin', detail: `login ${res.status}, me ${me.status}` };
+  } catch (error) {
+    return { name, ok: false, detail: String(error) };
+  }
+};
+
+export const CHECKS: Check[] = [loginCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck];
 
 export async function runChecks(env: Record<string, string>, ctx: CheckContext, checks: Check[] = CHECKS): Promise<CheckResult[]> {
   return Promise.all(checks.map((check) => check(env, ctx)));

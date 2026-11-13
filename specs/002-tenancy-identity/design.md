@@ -68,7 +68,7 @@ adrs: [ADR-0005, ADR-0006, ADR-0007, ADR-0008, ADR-0010, ADR-0015]
 
 ### 接口与服务端
 
-- `docs/04-api/openapi/internal.yaml`：`POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/me`、`PUT /api/me/space`、`GET/POST /api/admin/tenants`、`GET/POST /api/admin/spaces`、`GET/POST/PUT /api/admin/spaces/{spaceId}/members`、`PUT /api/admin/spaces/{spaceId}/status`、`GET/POST /api/admin/members`、`PUT /api/admin/members/{memberId}/status`、`PUT /api/admin/members/{memberId}/roles`。
+- `docs/04-api/openapi/internal.yaml`：`POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/me`、`PUT /api/me/space`、`GET/POST /api/admin/tenants`、`GET/POST /api/admin/spaces`、`GET /api/admin/spaces/{spaceId}/members`、`PUT /api/admin/spaces/{spaceId}/members/{memberId}`、`PUT /api/admin/spaces/{spaceId}/status`、`GET/POST /api/admin/members`、`PUT /api/admin/members/{memberId}/status`、`PUT /api/admin/members/{memberId}/roles`。
 - `pnpm gen:contracts`：openapi-typescript 生成 `packages/contracts/src/generated/internal.ts`。
 - `apps/server`：Fastify；启动时读取 YAML，按 operationId 注册处理器，请求体 / 参数 / 响应 Schema 取自文档（文档限定在 JSON Schema draft-07 与 2020-12 的共同子集，Fastify 默认 Ajv 可直接使用，Spectral 规则检查）；统一错误 `{ code, message, details?, traceId }`，`message` 中文。Cookie 名 `guling_session`。日志用 pino，脱敏路径：`req.headers.authorization`、`req.headers.cookie`、`req.headers["x-guling-session"]`、`res.headers["set-cookie"]`、`*.password`、`*.token`、`*.credential`。
 - compose 新增 `server` 服务（app + kernel 网络），edge 反向代理 `/api`。

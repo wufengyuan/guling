@@ -1,0 +1,17 @@
+{
+  "name": "@guling/contracts",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "由 docs/04-api 生成的接口类型（生成物，禁止手改；运行时校验直接用文档 Schema，ADR-0015）",
+  "exports": {
+    ".": "./src/index.ts",
+    "./openapi": "./src/openapi.ts"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.9.1"
+  },
+  "dependencies": {
+    "yaml": "2.8.1"
+  }
+}

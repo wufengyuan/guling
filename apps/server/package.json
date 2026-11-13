@@ -1,0 +1,17 @@
+{
+  "name": "@guling/server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "古灵 server：接入网关、会话代理、控制面 API（模块化单体，ADR-0006）",
+  "exports": { ".": "./src/app.ts" },
+  "scripts": { "start": "node src/main.ts" },
+  "dependencies": {
+    "@fastify/cookie": "11.1.5",
+    "@guling/contracts": "workspace:*",
+    "@guling/core": "workspace:*",
+    "@guling/crypto": "workspace:*",
+    "@guling/db": "workspace:*",
+    "fastify": "5.12.8"
+  }
+}
