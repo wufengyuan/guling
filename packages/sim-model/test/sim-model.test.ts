@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { decide, startSimModel, type ChatRequest, type SimModelServer } from '../src/index.ts';
+import { decide, parseDirectives, startSimModel, type ChatRequest, type SimModelServer } from '../src/index.ts';
 
 const tools: ChatRequest['tools'] = [{ type: 'function', function: { name: 'guling__lookup_patient', parameters: {} } }];
 
@@ -91,5 +91,16 @@ describe('sim-model 回合判定', () => {
       ],
     });
     expect(reply).toMatchObject({ kind: 'tool_call', call: { function: { arguments: '{"id":"new"}' } } });
+  });
+});
+
+describe('sim-model 嵌套指令', () => {
+  it('parses JSON args structurally so they can carry nested directives', () => {
+    const inner = '[[call:*whoami {}]]';
+    const text = `[[call:subagent ${JSON.stringify({ description: 'x', prompt: inner })}]] 之后 [[say:好]]`;
+    expect(parseDirectives(text)).toEqual([
+      { type: 'call', name: 'subagent', args: JSON.stringify({ description: 'x', prompt: inner }) },
+      { type: 'say', name: '好', args: '' },
+    ]);
   });
 });

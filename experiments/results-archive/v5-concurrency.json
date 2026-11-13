@@ -1,0 +1,46 @@
+{
+  "idleRssMb": 232,
+  "rows": [
+    {
+      "concurrentSessions": 5,
+      "failed": 0,
+      "wallMs": 299,
+      "p50Ms": 266,
+      "p95Ms": 292,
+      "rssMb": 323,
+      "toolCalls": 5,
+      "identitiesOk": true
+    },
+    {
+      "concurrentSessions": 10,
+      "failed": 0,
+      "wallMs": 301,
+      "p50Ms": 260,
+      "p95Ms": 294,
+      "rssMb": 382,
+      "toolCalls": 10,
+      "identitiesOk": true
+    },
+    {
+      "concurrentSessions": 20,
+      "failed": 0,
+      "wallMs": 486,
+      "p50Ms": 418,
+      "p95Ms": 478,
+      "rssMb": 390,
+      "toolCalls": 20,
+      "identitiesOk": true
+    },
+    {
+      "concurrentSessions": 40,
+      "failed": 0,
+      "wallMs": 986,
+      "p50Ms": 850,
+      "p95Ms": 960,
+      "rssMb": 401,
+      "toolCalls": 40,
+      "identitiesOk": true
+    }
+  ],
+  "note": "sim model, local MCP stub; excludes model latency"
+}

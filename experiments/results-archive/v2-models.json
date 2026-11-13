@@ -1,0 +1,87 @@
+{
+  "subagent": {
+    "stopReason": "end_turn",
+    "reply": "完成：started subagent d2329944-23ab-4a5a-94cb-e8eec5c58cd3收到：Background subagent d2329944-23ab-4a5a-94cb-e8eec5c58cd3 finished and will do no further work unless you send it more.Its closing message:找不到工具：*whoami",
+    "stubCalls": [],
+    "childSawTools": [
+      [
+        "mcp__guling__lookup_patient",
+        "mcp__guling__whoami",
+        "mcp__guling__write_order_draft"
+      ],
+      [
+        "mcp__guling__lookup_patient",
+        "mcp__guling__whoami",
+        "mcp__guling__write_order_draft"
+      ],
+      [],
+      [
+        "mcp__guling__lookup_patient",
+        "mcp__guling__whoami",
+        "mcp__guling__write_order_draft"
+      ]
+    ]
+  },
+  "configOptions": [
+    {
+      "id": "model",
+      "name": "Model",
+      "category": "model",
+      "type": "select",
+      "currentValue": "[\"guling\",\"sim-orchestrator\"]",
+      "options": [
+        {
+          "group": "guling",
+          "name": "古灵模型网关",
+          "options": [
+            {
+              "value": "[\"guling\",\"sim-orchestrator\"]",
+              "name": "sim-orchestrator"
+            },
+            {
+              "value": "[\"guling\",\"sim-executor\"]",
+              "name": "sim-executor"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "setModel": {
+    "configOptions": [
+      {
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "currentValue": "[\"guling\",\"sim-executor\"]",
+        "options": [
+          {
+            "group": "guling",
+            "name": "古灵模型网关",
+            "options": [
+              {
+                "value": "[\"guling\",\"sim-orchestrator\"]",
+                "name": "sim-orchestrator"
+              },
+              {
+                "value": "[\"guling\",\"sim-executor\"]",
+                "name": "sim-executor"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "modelsUsedAfterSwitch": [
+    "sim-executor"
+  ],
+  "modelsUsedOverall": [
+    "sim-orchestrator",
+    "sim-executor"
+  ],
+  "subagentInheritsIdentity": false,
+  "perSessionModel": true,
+  "pass": false
+}

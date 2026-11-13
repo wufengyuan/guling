@@ -5,10 +5,11 @@
 | 实验 | 脚本 | 问题 | 结论 |
 |---|---|---|---|
 | V1 | `src/v1-token.ts` | 上下文令牌能否按会话穿过 DSH 到达 PEP，且模型看不到 | 通过：ACP 按会话 HTTP MCP 请求头（ADR-0010） |
-| V2 | `src/v2-models.ts` | 双模型分工、子 agent 令牌继承 | 待运行 |
-| V3 | `src/v3-approval.ts` | 外部应答权限请求与提问 | 待运行 |
-| V4 | `src/v4-baseline.ts` | cwd / AGENTS.md 隔离、不安全能力关闭 | 待运行 |
-| V5 | `src/v5-concurrency.ts` | 单实例并发基线 | 待运行 |
+| V2 | `src/v2-models.ts` | 双模型分工、子 agent 令牌继承 | 按会话选模型可行；进程内子 agent 不继承会话 MCP |
+| V2b | `src/v2b-executor.ts` | 古灵托管的执行者会话 | 通过（ADR-0012） |
+| V3 | `src/v4-baseline.ts`（第 4 部分） | DSH 本地审批链路 | macOS 上未触发审批即写出工作区 → 人在回路走工具总线（ADR-0013） |
+| V4 | `src/v4-baseline.ts` | 安全基线、三级 AGENTS.md 隔离、重新开启无效 | 通过（ADR-0014） |
+| V5 | `src/v5-concurrency.ts` | 单实例并发基线 | 40 并发全部成功，p95 960 ms，RSS ≈ 400 MB → 默认上限 28 |
 
 运行：`node experiments/src/v1-token.ts`（自动启动脚本化模型、桩 MCP 与 DSH，无需 API key）。
 
@@ -17,3 +18,5 @@
 ## 观察到的安全事项
 
 - DSH 默认的 `skill-filesystem` 会读取宿主用户目录 `~/.agents/skills`：空间实例必须以独立 `HOME` 启动并关闭文件系统技能（REQ-KER-005）。
+
+- 详细的 DSH 配置事实笔记：`notes/dsh-0.2.2-rc.1-facts.md`（逐条附包内文件依据）。

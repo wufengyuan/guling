@@ -13,3 +13,6 @@
 | [ADR-0009](0009-local-compose-and-runtime-host.md) | 本地以 Docker Compose 部署；runtime-host 托管 DSH 进程 | accepted |
 | [ADR-0010](0010-context-token-propagation.md) | 上下文令牌的传递方式 | proposed |
 | [ADR-0011](0011-kernel-driver-protocol.md) | 内核驱动协议：ACP 还是 SDK | proposed |
+| [ADR-0012](0012-guling-managed-executor.md) | 执行者由古灵托管的关联会话承担 | proposed |
+| [ADR-0013](0013-human-in-the-loop-via-tool-bus.md) | 人在回路由工具总线异步处理 | proposed |
+| [ADR-0014](0014-space-instance-launch-baseline.md) | 空间实例启动基线 | proposed |

@@ -27,6 +27,8 @@ export interface StartOptions {
   patches?: string[];
   env?: Record<string, string>;
   profile?: string;
+  /** Launch directory. DSH reads `.env` from here, so production uses an empty directory. */
+  cwd?: string;
 }
 
 export const rejectAll: PermissionHandler = (request) => {
@@ -49,6 +51,7 @@ export async function startDsh(options: StartOptions): Promise<DshProcess> {
   const child = spawn(process.execPath, [DSH_BIN, '--profile', options.profile ?? 'acp', ...patchArgs], {
     env: { ...process.env, DSH_HOME: options.dshHome, ...options.env },
     stdio: ['pipe', 'pipe', 'pipe'],
+    cwd: options.cwd,
   });
   const stderr: string[] = [];
   child.stderr!.on('data', (d: Buffer) => stderr.push(d.toString()));

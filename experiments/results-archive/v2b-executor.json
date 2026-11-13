@@ -1,0 +1,19 @@
+{
+  "stopReason": "end_turn",
+  "orchestratorReply": "完成：执行者摘要：完成：patient h_42 visible to sha-800efab7",
+  "stubCalls": [
+    {
+      "tool": "delegate_executor",
+      "identity": "tok-ERIN"
+    },
+    {
+      "tool": "lookup_patient",
+      "identity": "tok-ERIN"
+    }
+  ],
+  "requestsByModel": {
+    "orchestrator": 2,
+    "executor": 2
+  },
+  "pass": true
+}

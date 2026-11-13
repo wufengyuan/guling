@@ -2,6 +2,16 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-13 · 阶段 1 实验完成（1.0–1.6）
+
+- **驱动协议改定为 ACP**（ADR-0011）：安装版本支持按会话 MCP 请求头、按会话选模型、取消、关闭、恢复。npm 页面 README 过时，以安装版本实测为准。
+- **令牌传递不需要上下文插件**（ADR-0010）：ACP `session/new` 按会话挂载工具总线并带身份头；V1 两并发会话各以自身身份到达 PEP，模型请求中无令牌。
+- **偏离原方案**：DSH 进程内子 agent 不继承会话 MCP → executor 改由古灵托管的关联会话承担（ADR-0012，V2b 通过）；人在回路改为工具总线异步处理（ADR-0013）；空间实例启动基线（ADR-0014，V4 通过）。
+- **安全发现**：DSH 默认读宿主 `~/.agents/skills`；未配置标记时 AGENTS.md 向上读到 `.git` 所在目录（实验中读到了本仓库 CLAUDE.md）；macOS 上本地写工具未经审批写出工作区；会读启动目录 `.env`。全部由 ADR-0014 基线处理。
+- **V5**：40 并发全部成功，p95 960 ms，RSS ≈ 400 MB → 默认每实例并发上限 28（NFR-PERF-004）。
+- **脚本化模型**：按整回合读取用户消息；指令参数按 JSON 结构解析以支持嵌套。
+- **流程**：一次提交在 lint 失败时仍执行了（管道退出码取自 tail），已用 amend 修正；此后脚本使用 `set -o pipefail`。
+
 ## 2026-11-13 · 阶段 0 完成
 
 - **0.1b 完成**：compose 骨架（postgres+pgvector、valkey、seaweedfs、openbao dev、nginx edge），网络 edge / app / kernel(internal) / egress；`pnpm stack:*` 由 `tools/stack` 封装，首次运行生成随机密钥到 `deploy/compose/.env`（0600，不提交），SeaweedFS S3 配置生成到 `.generated/`。从干净数据卷 `stack:up` + `stack:smoke` 5 项通过；core 内存约 110 MB。

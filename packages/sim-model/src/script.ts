@@ -48,10 +48,53 @@ interface Directive {
   args: string;
 }
 
-const DIRECTIVE_RE = /\[\[(call|say):([^\s\]]+)(?:\s+([\s\S]*?))?\]\]/g;
+/** Index just past the JSON value starting at `start` (object/array), honouring strings; -1 if unbalanced. */
+function scanJson(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (ch === '\\') i++;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === '{' || ch === '[') depth++;
+    else if (ch === '}' || ch === ']') {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
 
+/**
+ * Parses `[[call:<tool> <json>]]` and `[[say:<text>]]`. JSON arguments are scanned structurally,
+ * so they may themselves contain nested directives (e.g. a subagent prompt).
+ */
 export function parseDirectives(text: string): Directive[] {
-  return [...text.matchAll(DIRECTIVE_RE)].map((m) => ({ type: m[1] as 'call' | 'say', name: m[2]!, args: (m[3] ?? '').trim() }));
+  const out: Directive[] = [];
+  const opener = /\[\[(call|say):([^\s\]]+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = opener.exec(text)) !== null) {
+    const type = match[1] as 'call' | 'say';
+    const name = match[2]!;
+    let i = opener.lastIndex;
+    while (text[i] === ' ' || text[i] === '\n' || text[i] === '\t') i++;
+    if (type === 'call' && (text[i] === '{' || text[i] === '[')) {
+      const end = scanJson(text, i);
+      if (end === -1) continue;
+      const close = text.indexOf(']]', end);
+      if (close === -1) continue;
+      out.push({ type, name, args: text.slice(i, end) });
+      opener.lastIndex = close + 2;
+    } else {
+      const close = text.indexOf(']]', opener.lastIndex);
+      if (close === -1) continue;
+      out.push({ type, name, args: text.slice(opener.lastIndex, close).trim() });
+      opener.lastIndex = close + 2;
+    }
+  }
+  return out;
 }
 
 function resolveTool(name: string, tools: ToolSpec[] | undefined): string | undefined {

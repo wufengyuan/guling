@@ -1,0 +1,40 @@
+{
+  "bashDisabledInComposition": true,
+  "toolsSeen": [
+    "list_mcp_resource_templates",
+    "list_mcp_resources",
+    "mcp__guling__lookup_patient",
+    "mcp__guling__whoami",
+    "mcp__guling__write_order_draft",
+    "read_mcp_resource",
+    "todo_write"
+  ],
+  "forbiddenToolsSeen": [],
+  "instructions": {
+    "u1": {
+      "tenant": true,
+      "space": true,
+      "own": true,
+      "other": false
+    },
+    "u2": {
+      "tenant": true,
+      "space": true,
+      "own": true,
+      "other": false
+    }
+  },
+  "hostSkillsVisible": false,
+  "launchDirStillEmpty": true,
+  "bashAttemptReply": "u1找不到工具：bash",
+  "v3": {
+    "permissionRequests": [],
+    "fileWritten": true,
+    "reply": "/xxkf9lpn4232mw3qss9j9st00000gn/T/guling-v3-1794544159693.txt</path>\n<type>file</type>\n<content>\nCreated file\n</content>"
+  },
+  "pass": true,
+  "v3Observation": {
+    "dshLocalApprovalTriggered": false,
+    "wroteOutsideWorkspace": true
+  }
+}

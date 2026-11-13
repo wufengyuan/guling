@@ -30,8 +30,20 @@ export function identityLabel(identity: string | undefined): string {
   return identity === undefined ? 'none' : `sha-${createHash('sha256').update(identity).digest('hex').slice(0, 8)}`;
 }
 
-function buildServer(identity: string | undefined, calls: ToolCallRecord[]): McpServer {
+export type DelegateHandler = (identity: string | undefined, task: string) => Promise<string>;
+
+function buildServer(identity: string | undefined, calls: ToolCallRecord[], onDelegate?: DelegateHandler): McpServer {
   const server = new McpServer({ name: 'guling-stub', version: '0.0.0' });
+  if (onDelegate) {
+    server.registerTool(
+      'delegate_executor',
+      { description: '把取数与处理任务委派给域内执行者（古灵托管的关联会话）', inputSchema: { task: z.string() } },
+      async ({ task }) => {
+        calls.push({ tool: 'delegate_executor', identity, args: { task } });
+        return { content: [{ type: 'text', text: await onDelegate(identity, task) }] };
+      },
+    );
+  }
   server.registerTool('whoami', { description: '返回调用者身份（实验用）', inputSchema: {} }, async () => {
     calls.push({ tool: 'whoami', identity, args: {} });
     // A real PEP never echoes the token; it answers with a derived identity.
@@ -56,7 +68,7 @@ function buildServer(identity: string | undefined, calls: ToolCallRecord[]): Mcp
   return server;
 }
 
-export async function startStubMcp(port = 0): Promise<StubMcp> {
+export async function startStubMcp(port = 0, onDelegate?: DelegateHandler): Promise<StubMcp> {
   const calls: ToolCallRecord[] = [];
   const http: Server = createServer((req, res) => {
     void (async () => {
@@ -65,7 +77,7 @@ export async function startStubMcp(port = 0): Promise<StubMcp> {
         return;
       }
       const identity = headerOf(req);
-      const server = buildServer(identity, calls);
+      const server = buildServer(identity, calls, onDelegate);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => {
         void transport.close();
