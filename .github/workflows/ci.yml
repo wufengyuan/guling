@@ -1,0 +1,26 @@
+# 参考 CI（GitHub Actions 语法）；任何支持容器的 CI 可等价移植。本地等价命令：pnpm check
+name: ci
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+  contract:
+    needs: check
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        dsh: [from-support-matrix]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:contract

@@ -1,0 +1,16 @@
+packages:
+  - packages/*
+  - apps/*
+  - apps/connectors/*
+  - tools/*
+  - e2e
+
+# Supply-chain guard: only install versions published at least 3 days ago,
+# except the DSH kernel, which we track at the "latest" dist-tag on purpose.
+minimumReleaseAge: 4320
+minimumReleaseAgeExclude:
+  - "@deepseek-ai/*"
+  - "@agentclientprotocol/*"
+
+onlyBuiltDependencies:
+  - esbuild

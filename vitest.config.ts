@@ -1,0 +1,34 @@
+import { defineConfig } from 'vitest/config';
+
+// unit: 快速、无外部依赖；contract: 内核契约（假内核 + 真实 DSH）；isolation: 隔离与红队（需要真实 DSH 与数据平面）
+export default defineConfig({
+  test: {
+    projects: [
+      {
+        test: {
+          name: 'unit',
+          include: ['packages/*/test/**/*.test.ts', 'apps/*/test/**/*.test.ts', 'apps/connectors/*/test/**/*.test.ts', 'tools/*/test/**/*.test.ts'],
+          exclude: ['**/*.contract.test.ts', '**/*.isolation.test.ts', '**/node_modules/**'],
+        },
+      },
+      {
+        test: {
+          name: 'contract',
+          include: ['packages/*/test/**/*.contract.test.ts'],
+          testTimeout: 120_000,
+          hookTimeout: 120_000,
+          fileParallelism: false,
+        },
+      },
+      {
+        test: {
+          name: 'isolation',
+          include: ['e2e/isolation/**/*.isolation.test.ts', 'packages/*/test/**/*.isolation.test.ts', 'apps/*/test/**/*.isolation.test.ts'],
+          testTimeout: 180_000,
+          hookTimeout: 180_000,
+          fileParallelism: false,
+        },
+      },
+    ],
+  },
+});

@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "categories": { "correctness": "error", "suspicious": "warn" },
+  "rules": {
+    "no-console": "off",
+    "no-restricted-imports": ["error", { "patterns": [{ "group": ["@deepseek-ai/*"], "message": "只有 packages/kernel-dsh 可以引用 DSH（宪章：内核隔离）" }] }]
+  },
+  "overrides": [
+    { "files": ["packages/kernel-dsh/**", "experiments/**", "runtime/**"], "rules": { "no-restricted-imports": "off" } }
+  ],
+  "ignorePatterns": ["node_modules", "dist", "**/generated/**", ".tools"]
+}
