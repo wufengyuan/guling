@@ -1,0 +1,9 @@
+{
+  "name": "@guling/runtime-launcher",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "与内核无关的本地进程启动器：执行 LaunchPlan，返回 stdio 通道（runtime-host 与契约测试共用）",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@guling/kernel-port": "workspace:*" }
+}

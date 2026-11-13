@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-13
 related: [REQ-APR-001, REQ-APR-002, REQ-APR-003, REQ-KER-004]
 ---

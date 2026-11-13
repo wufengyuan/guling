@@ -203,6 +203,37 @@ importers:
         specifier: 4.1.12
         version: 4.1.12
 
+  packages/kernel-contract:
+    dependencies:
+      '@guling/kernel-port':
+        specifier: workspace:*
+        version: link:../kernel-port
+      '@guling/sim-model':
+        specifier: workspace:*
+        version: link:../sim-model
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.2
+        version: 1.32.2(supports-color@7.2.0)(zod@4.1.12)
+      zod:
+        specifier: 4.1.12
+        version: 4.1.12
+    devDependencies:
+      '@guling/runtime-launcher':
+        specifier: workspace:*
+        version: link:../runtime-launcher
+
+  packages/kernel-port:
+    dependencies:
+      zod:
+        specifier: 4.1.12
+        version: 4.1.12
+
+  packages/runtime-launcher:
+    dependencies:
+      '@guling/kernel-port':
+        specifier: workspace:*
+        version: link:../kernel-port
+
   packages/sim-model: {}
 
   tools/docs-gate: {}

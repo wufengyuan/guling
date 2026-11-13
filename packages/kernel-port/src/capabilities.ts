@@ -1,0 +1,44 @@
+import { z } from 'zod';
+
+/** Identifies the kernel implementation an instance runs. Recorded per instance by the runtime pool. */
+export const KernelDescriptor = z.object({
+  kind: z.string().min(1), // 'dsh' | 'fake' | future kernels
+  version: z.string().min(1),
+  dialect: z.string().min(1),
+});
+export type KernelDescriptor = z.infer<typeof KernelDescriptor>;
+
+/**
+ * What a kernel can do. Business code branches on these, never on version numbers (ADR-0004).
+ */
+export const KernelCapabilities = z.object({
+  /** Each session has its own absolute working directory. */
+  perSessionWorkingDirectory: z.boolean(),
+  /** How the per-session context token reaches the tool bus (ADR-0010). */
+  contextPropagation: z.enum(['session-tool-headers', 'context-plugin']),
+  /** Sessions can switch model independently (ADR-0012 executor sessions need this). */
+  perSessionModel: z.boolean(),
+  cancel: z.boolean(),
+  resume: z.boolean(),
+  /** The kernel may ask the client to approve local actions; Guling always rejects (ADR-0013). */
+  externalPermissionRequests: z.boolean(),
+  /** Whether in-kernel subagents see session-mounted tools. Guling does not rely on them (ADR-0012). */
+  subagentsInheritSessionTools: z.boolean(),
+  /** Layered AGENTS.md instruction files are loaded from the working directory chain. */
+  instructionFiles: z.boolean(),
+});
+export type KernelCapabilities = z.infer<typeof KernelCapabilities>;
+
+/** Minimum capabilities the platform requires to start (fail fast otherwise). */
+export const REQUIRED_CAPABILITIES: Partial<KernelCapabilities> = {
+  perSessionWorkingDirectory: true,
+  perSessionModel: true,
+  cancel: true,
+  instructionFiles: true,
+};
+
+export function missingCapabilities(caps: KernelCapabilities, required: Partial<KernelCapabilities> = REQUIRED_CAPABILITIES): string[] {
+  return Object.entries(required)
+    .filter(([key, value]) => caps[key as keyof KernelCapabilities] !== value)
+    .map(([key]) => key);
+}

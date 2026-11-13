@@ -1,0 +1,9 @@
+{
+  "name": "@guling/kernel-port",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "古灵自有的内核契约：能力表、启动计划、驱动、标准事件、错误码（只依赖 zod）",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "zod": "4.1.12" }
+}

@@ -17,7 +17,8 @@ status: approved (autonomous, 2026-11-13)
 | 试跑实例 | trial instance | 带未评审插件代码的临时实例，坏了直接销毁 |
 | 会话 | session | 用户在一个空间里与 agent 的一次连续交互；固定在创建它的实例上 |
 | 会话代理 | session proxy | 记录会话归属、按空间路由到实例、代替用户与 DSH 通信的古灵组件 |
-| 上下文令牌 | context token | 会话代理签发的短期签名令牌，携带租户、空间、用户、角色、用途、数据范围、会话 id；随工具调用到达 PEP，模型看不到也改不了 |
+| 会话凭据（上下文令牌） | session credential / context token | 会话代理在建会话时生成的不透明随机凭据（前缀 `gls_`），作为工具总线挂载的请求头随每次工具调用到达 PEP；数据平面只存哈希，按凭据查出会话当前的租户、空间、用户、角色、用途、数据范围；模型看不到也改不了；会话关闭或吊销即失效（ADR-0010） |
+| 服务令牌 | service token | 平台内服务之间使用的短期签名令牌，不进入内核 |
 | PEP | policy enforcement point | 策略执行点：每次工具调用判定允许 / 裁剪 / 拒绝 / 转审批 |
 | PDP | policy decision point | 策略决策点：给出判定结果与义务（裁剪字段、行过滤、审批） |
 | 工具总线 | tool bus | 统一的 MCP 入口，所有工具调用经此并经 PEP |

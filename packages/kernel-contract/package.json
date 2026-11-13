@@ -1,0 +1,19 @@
+{
+  "name": "@guling/kernel-contract",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "内核契约测试套件、测试工具服务与进程内假内核（对任意 KernelAdapter 运行）",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@guling/kernel-port": "workspace:*",
+    "@guling/sim-model": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.1.12"
+  },
+  "devDependencies": {
+    "@guling/runtime-launcher": "workspace:*"
+  }
+}
