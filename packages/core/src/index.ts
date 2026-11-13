@@ -48,3 +48,15 @@ export {
   type ChainCheck,
   type Transactor,
 } from './audit.ts';
+export {
+  ConsoleService,
+  DEFAULT_SPACE_CONFIG,
+  type AuditEntryDto,
+  type AuditFilter,
+  type AuditQueryStore,
+  type ModelCatalogStore,
+  type ModelEntry,
+  type SpaceConfig,
+  type SpaceConfigStore,
+  type SpaceConfigVersion,
+} from './console.ts';

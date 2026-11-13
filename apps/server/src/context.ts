@@ -1,6 +1,6 @@
 // Shared request context and server types (kept separate from app.ts to avoid import cycles).
 import type { FastifyRequest } from 'fastify';
-import { DomainError, type ApprovalService, type AuditSink, type CredentialService, type IdentityProvider, type InstructionService, type Principal, type RateLimiter, type RuntimePool, type SessionService, type TenancyService, type WebSession, type WebSessionService } from '@guling/core';
+import { DomainError, type ApprovalService, type ConsoleService, type AuditSink, type CredentialService, type IdentityProvider, type InstructionService, type Principal, type RateLimiter, type RuntimePool, type SessionService, type TenancyService, type WebSession, type WebSessionService } from '@guling/core';
 
 export const SESSION_COOKIE = 'guling_session';
 /** Header carrying the opaque session credential on the `guling` tool mount (ADR-0010). */
@@ -13,6 +13,7 @@ export interface ServerDeps {
   tenancy: TenancyService;
   sessions: SessionService;
   approvals: ApprovalService;
+  console: ConsoleService;
   /** Verifies session credentials presented to the server-hosted `guling` tool service (spec 004). */
   credentials: CredentialService;
   instructions: InstructionService;
@@ -21,6 +22,8 @@ export interface ServerDeps {
     pool: RuntimePool;
     /** Drains instances whose route key no active space of the tenant maps to (spec 003 AC8). */
     reconcileTenantRoutes(tenantId: string): Promise<void>;
+    /** Kernel versions offered for spaces: support matrix ∩ configured runtime hosts (spec 007 AC6). */
+    kernels(): { production: string; versions: string[] };
   };
 }
 

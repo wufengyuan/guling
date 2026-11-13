@@ -188,7 +188,7 @@ export class ApprovalService {
     const resolved = await this.tx.inTenant(p.tenantId, async () => {
       const r = await this.store.resolve(p.tenantId, id, status, p.memberId, input.action === 'answer' ? text : null, true);
       if (r === undefined) throw new DomainError('conflict', current.status === 'pending' && current.expiresAt <= this.clock.now() ? '待办已超时' : '待办已被处理');
-      await this.audit.record({ type: 'approval.decided', tenantId: p.tenantId, actor: p.memberId, target: id, after: { status } });
+      await this.audit.record({ type: 'approval.decided', tenantId: p.tenantId, actor: p.memberId, target: id, after: { status, sessionId: r.sessionId } });
       return r;
     });
     await this.finish(resolved); // after commit
@@ -204,7 +204,7 @@ export class ApprovalService {
         // Expiry always takes effect (ADR-0016 exception): the audit is written in a savepoint, failures alert.
         const resolved = await this.tx.inTenant(item.tenantId, async () => {
           const r = await this.store.resolve(item.tenantId, item.id, 'expired', null, null);
-          if (r !== undefined) await auditOrAlert(this.audit, { type: 'approval.expired', tenantId: item.tenantId, actor: 'system', target: item.id }, this.log);
+          if (r !== undefined) await auditOrAlert(this.audit, { type: 'approval.expired', tenantId: item.tenantId, actor: 'system', target: item.id, after: { sessionId: r.sessionId } }, this.log);
           return r;
         });
         if (resolved === undefined) continue;
@@ -221,7 +221,7 @@ export class ApprovalService {
   async cancelForSession(tenantId: string, sessionId: string): Promise<void> {
     await this.tx.inTenant(tenantId, async () => {
       for (const a of await this.store.cancelForSession(tenantId, sessionId)) {
-        await auditOrAlert(this.audit, { type: 'approval.cancelled', tenantId, actor: 'system', target: a.id }, this.log);
+        await auditOrAlert(this.audit, { type: 'approval.cancelled', tenantId, actor: 'system', target: a.id, after: { sessionId: a.sessionId } }, this.log);
       }
     });
   }

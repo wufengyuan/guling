@@ -4,6 +4,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
 import {
   ApprovalService,
+  ConsoleService,
   CredentialService,
   DEFAULT_APPROVAL_TIMEOUTS,
   EventLog,
@@ -25,6 +26,9 @@ import {
 import {
   Database,
   PgApprovalStore,
+  PgAuditQueryStore,
+  PgModelCatalogStore,
+  PgSpaceConfigStore,
   PgAuditSink,
   PgApprovalSweepSource,
   PgCredentialStore,
@@ -201,7 +205,8 @@ export function composeServices(
       credentials,
       instructions: new InstructionService(instructionStore, { audit, tx, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
       audit,
-      runtime: { pool, reconcileTenantRoutes },
+      console: new ConsoleService({ configs: new PgSpaceConfigStore(db), models: new PgModelCatalogStore(db), auditQuery: new PgAuditQueryStore(db), audit, tx }),
+      runtime: { pool, reconcileTenantRoutes, kernels: () => ({ production: kernels.productionVersion(), versions: kernels.versions() }) },
     },
   };
 }

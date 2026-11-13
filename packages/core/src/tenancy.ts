@@ -39,6 +39,9 @@ export interface SpaceMember {
   spaceId: string;
   memberId: string;
   roles: string[];
+  /** Present in listings (spec 007: owners must recognise members). */
+  login?: string;
+  displayName?: string;
 }
 
 /** Storage port. Tenant-scoped methods run under RLS for `tenantId`. */

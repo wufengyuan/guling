@@ -100,6 +100,15 @@ describe('REQ-TEN-001 行级安全', () => {
     await db.withTenant(T.b.id, (tx) => tx.query("update approvals set status = 'expired', decided_at = now() where id = $1", [id]));
   });
 
+  it('spec 007 model_catalog: tenant A can neither read nor write tenant B entries', async () => {
+    await db.withTenant(T.b.id, (tx) => tx.query("insert into model_catalog (tenant_id, name, backend, backend_model, egress, updated_by) values ($1, 'b-model', 'sim', 'sim', false, $2)", [T.b.id, ids.memberB]));
+    const asA = (sql: string, params: unknown[]) => db.withTenant(T.a.id, async (tx) => (await tx.query(sql, params)).rows);
+    expect(await asA("select 1 from model_catalog where name = 'b-model'", [])).toEqual([]);
+    expect(await asA("update model_catalog set egress = false where name = 'b-model' returning name", [])).toEqual([]);
+    expect(await asA("delete from model_catalog where name = 'b-model' returning name", [])).toEqual([]);
+    await expect(asA("insert into model_catalog (tenant_id, name, backend, backend_model, egress, updated_by) values ($1, 'x', 'sim', 'sim', false, $2)", [T.b.id, ids.memberA])).rejects.toThrow(/row-level security|foreign key/);
+  });
+
   it('every table with a tenant_id column has row-level security enabled and forced', async () => {
     const rows = await db.withOwner(async (tx) =>
       (

@@ -187,7 +187,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 空间成员及其空间级角色。 */
+        /** @description 空间成员及其空间级角色（含登录名与姓名，供空间负责人在控制台识别成员，规格 007）。 */
         get: operations["listSpaceMembers"];
         put?: never;
         post?: never;
@@ -409,6 +409,112 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/spaces/{spaceId}/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 空间配置与版本号；内核版本只读返回（保留键，经 setSpaceKernel 修改）。租户管理员、该空间负责人、审计员（只读）。 */
+        get: operations["getSpaceConfig"];
+        /** @description 保存空间配置，须携带当前版本号；版本已变化 409；模型路由引用的虚拟名须存在于模型目录（否则 400）。保存不改变内核版本。租户管理员或该空间负责人。 */
+        put: operations["putSpaceConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 本租户模型目录（租户管理员或任一空间负责人）。 */
+        get: operations["listModels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/models/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description 新增或修改模型目录条目（租户管理员）。密钥引用只接受 OpenBao 路径，不接受密钥本身。 */
+        put: operations["putModel"];
+        post?: never;
+        /** @description 删除模型目录条目（租户管理员）；被任一空间的模型路由引用时 409。 */
+        delete: operations["deleteModel"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/kernels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 可选的内核版本（支持矩阵中且已配置运行时）与生产版本（租户管理员）。 */
+        get: operations["listKernels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 审计查询（审计员、平台管理员；租户管理员无权，职责分离）。按序号倒序；`type` 前缀匹配；`actor` 为成员标识或 system；
+         *     `sessionId` 匹配对象为该会话或载荷 after.sessionId 为该会话的记录；`from` 含、`to` 不含；`before` 为严格小于的序号游标。
+         *      */
+        get: operations["searchAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/audit/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 复算本租户审计链（审计员、平台管理员）。本步全量校验；4.5 起增量。 */
+        post: operations["verifyAudit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -453,6 +559,65 @@ export interface components {
             spaceId: components["schemas"]["Id"];
             memberId: components["schemas"]["Id"];
             roles: string[];
+        };
+        SpaceMemberInfo: components["schemas"]["SpaceMember"] & {
+            login: string;
+            displayName: string;
+        };
+        ModelName: string;
+        SpaceConfig: {
+            presets: string[];
+            modelRoute: {
+                orchestrator?: components["schemas"]["ModelName"];
+                executor?: components["schemas"]["ModelName"];
+            };
+            toolAllowlist: {
+                [key: string]: string[];
+            };
+            /** @enum {string} */
+            defaultScope: "own" | "space";
+            /** @enum {string} */
+            defaultPurpose: "clinical" | "qc_audit" | "research";
+        };
+        SpaceConfigVersion: {
+            revision: number;
+            /** @description 只读；经 setSpaceKernel 修改 */
+            kernelVersion: string | null;
+            config: components["schemas"]["SpaceConfig"];
+        };
+        ModelInput: {
+            /** @enum {string} */
+            backend: "sim" | "ollama" | "deepseek" | "openai-compatible";
+            backendModel: string;
+            egress: boolean;
+            keyRef?: null | string;
+        };
+        ModelEntry: components["schemas"]["ModelInput"] & {
+            name: components["schemas"]["ModelName"];
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        KernelVersions: {
+            production: string;
+            versions: string[];
+        };
+        AuditEntry: {
+            seq: number;
+            /** Format: date-time */
+            at: string;
+            type: string;
+            actor: string;
+            target: string;
+            /** @description 原文 JSON 文本 */
+            payload: string;
+        };
+        AuditVerification: {
+            ok: boolean;
+            count?: number;
+            head?: string;
+            seq?: number;
+            /** @enum {string} */
+            reason?: "gap" | "prev-mismatch" | "hash-mismatch" | "unknown-alg";
         };
         Session: {
             id: components["schemas"]["Id"];
@@ -528,6 +693,7 @@ export interface components {
         SessionId: components["schemas"]["Id"];
         Scope: "tenant" | "space" | "member";
         ScopeId: components["schemas"]["Id"];
+        ModelName: components["schemas"]["ModelName"];
     };
     requestBodies: never;
     headers: never;
@@ -908,7 +1074,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SpaceMember"][];
+                    "application/json": components["schemas"]["SpaceMemberInfo"][];
                 };
             };
             401: components["responses"]["Error"];
@@ -1334,6 +1500,218 @@ export interface operations {
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
             503: components["responses"]["Error"];
+        };
+    };
+    getSpaceConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 配置 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceConfigVersion"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    putSpaceConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    config: components["schemas"]["SpaceConfig"];
+                };
+            };
+        };
+        responses: {
+            /** @description 新版本 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceConfigVersion"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 模型目录 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelEntry"][];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    putModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: components["parameters"]["ModelName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelInput"];
+            };
+        };
+        responses: {
+            /** @description 已保存 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelEntry"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    deleteModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: components["parameters"]["ModelName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已删除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listKernels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 内核版本 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KernelVersions"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    searchAudit: {
+        parameters: {
+            query?: {
+                type?: string;
+                actor?: string;
+                sessionId?: components["schemas"]["Id"];
+                from?: string;
+                to?: string;
+                before?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 审计记录 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditEntry"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    verifyAudit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 校验结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditVerification"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
         };
     };
 }

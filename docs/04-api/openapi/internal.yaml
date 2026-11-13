@@ -293,7 +293,7 @@ paths:
       operationId: listSpaceMembers
       x-req: [REQ-TEN-002]
       tags: [admin]
-      description: 空间成员及其空间级角色。
+      description: 空间成员及其空间级角色（含登录名与姓名，供空间负责人在控制台识别成员，规格 007）。
       parameters:
         - $ref: '#/components/parameters/SpaceId'
       responses:
@@ -301,7 +301,7 @@ paths:
           description: 空间成员
           content:
             application/json:
-              schema: { type: array, items: { $ref: '#/components/schemas/SpaceMember' } }
+              schema: { type: array, items: { $ref: '#/components/schemas/SpaceMemberInfo' } }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
   /api/admin/spaces/{spaceId}/members/{memberId}:
@@ -620,6 +620,157 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /api/admin/spaces/{spaceId}/config:
+    get:
+      operationId: getSpaceConfig
+      x-req: [REQ-TEN-004]
+      tags: [admin]
+      description: 空间配置与版本号；内核版本只读返回（保留键，经 setSpaceKernel 修改）。租户管理员、该空间负责人、审计员（只读）。
+      parameters:
+        - $ref: '#/components/parameters/SpaceId'
+      responses:
+        '200':
+          description: 配置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpaceConfigVersion' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: putSpaceConfig
+      x-req: [REQ-TEN-004]
+      tags: [admin]
+      description: 保存空间配置，须携带当前版本号；版本已变化 409；模型路由引用的虚拟名须存在于模型目录（否则 400）。保存不改变内核版本。租户管理员或该空间负责人。
+      parameters:
+        - $ref: '#/components/parameters/SpaceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, config]
+              properties:
+                revision: { type: integer, minimum: 0 }
+                config: { $ref: '#/components/schemas/SpaceConfig' }
+      responses:
+        '200':
+          description: 新版本
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpaceConfigVersion' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/models:
+    get:
+      operationId: listModels
+      x-req: [REQ-MOD-002]
+      tags: [admin]
+      description: 本租户模型目录（租户管理员或任一空间负责人）。
+      responses:
+        '200':
+          description: 模型目录
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/ModelEntry' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/admin/models/{name}:
+    put:
+      operationId: putModel
+      x-req: [REQ-MOD-002]
+      tags: [admin]
+      description: 新增或修改模型目录条目（租户管理员）。密钥引用只接受 OpenBao 路径，不接受密钥本身。
+      parameters:
+        - $ref: '#/components/parameters/ModelName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ModelInput' }
+      responses:
+        '200':
+          description: 已保存
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelEntry' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteModel
+      x-req: [REQ-MOD-002]
+      tags: [admin]
+      description: 删除模型目录条目（租户管理员）；被任一空间的模型路由引用时 409。
+      parameters:
+        - $ref: '#/components/parameters/ModelName'
+      responses:
+        '204': { description: 已删除 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/kernels:
+    get:
+      operationId: listKernels
+      x-req: [REQ-SES-008]
+      tags: [admin]
+      description: 可选的内核版本（支持矩阵中且已配置运行时）与生产版本（租户管理员）。
+      responses:
+        '200':
+          description: 内核版本
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KernelVersions' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/admin/audit:
+    get:
+      operationId: searchAudit
+      x-req: [REQ-AUD-002]
+      tags: [admin]
+      description: |
+        审计查询（审计员、平台管理员；租户管理员无权，职责分离）。按序号倒序；`type` 前缀匹配；`actor` 为成员标识或 system；
+        `sessionId` 匹配对象为该会话或载荷 after.sessionId 为该会话的记录；`from` 含、`to` 不含；`before` 为严格小于的序号游标。
+      parameters:
+        - { name: type, in: query, required: false, schema: { type: string, minLength: 1, maxLength: 64, pattern: '^[a-z0-9._-]+$' } }
+        - { name: actor, in: query, required: false, schema: { type: string, pattern: '^(system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$' } }
+        - { name: sessionId, in: query, required: false, schema: { $ref: '#/components/schemas/Id' } }
+        - { name: from, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: before, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 999999999999999 } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        '200':
+          description: 审计记录
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/AuditEntry' } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/admin/audit/verify:
+    post:
+      operationId: verifyAudit
+      x-req: [REQ-AUD-002, NFR-SEC-005]
+      tags: [admin]
+      description: 复算本租户审计链（审计员、平台管理员）。本步全量校验；4.5 起增量。
+      responses:
+        '200':
+          description: 校验结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuditVerification' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     cookieAuth: { type: apiKey, in: cookie, name: guling_session }
@@ -629,6 +780,7 @@ components:
     SessionId: { name: sessionId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
     Scope: { name: scope, in: path, required: true, schema: { type: string, enum: [tenant, space, member] } }
     ScopeId: { name: scopeId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    ModelName: { name: name, in: path, required: true, schema: { $ref: '#/components/schemas/ModelName' } }
   responses:
     Error:
       description: 错误
@@ -690,6 +842,88 @@ components:
         spaceId: { $ref: '#/components/schemas/Id' }
         memberId: { $ref: '#/components/schemas/Id' }
         roles: { type: array, items: { type: string } }
+    SpaceMemberInfo:
+      allOf:
+        - $ref: '#/components/schemas/SpaceMember'
+        - type: object
+          required: [login, displayName]
+          properties:
+            login: { type: string }
+            displayName: { type: string }
+    ModelName: { type: string, pattern: '^[a-z0-9][a-z0-9._-]{1,63}$' }
+    SpaceConfig:
+      type: object
+      additionalProperties: false
+      required: [presets, modelRoute, toolAllowlist, defaultScope, defaultPurpose]
+      properties:
+        presets: { type: array, maxItems: 20, uniqueItems: true, items: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' } }
+        modelRoute:
+          type: object
+          additionalProperties: false
+          properties:
+            orchestrator: { $ref: '#/components/schemas/ModelName' }
+            executor: { $ref: '#/components/schemas/ModelName' }
+        toolAllowlist:
+          type: object
+          maxProperties: 64
+          propertyNames: { pattern: '^[a-z][a-z0-9_-]{1,31}$' }
+          additionalProperties: { type: array, maxItems: 100, uniqueItems: true, items: { type: string, pattern: '^[A-Za-z0-9_.:-]{1,96}$' } }
+        defaultScope: { type: string, enum: [own, space] }
+        defaultPurpose: { type: string, enum: [clinical, qc_audit, research] }
+    SpaceConfigVersion:
+      type: object
+      required: [revision, kernelVersion, config]
+      properties:
+        revision: { type: integer }
+        kernelVersion: { oneOf: [{ type: string }, { type: 'null' }], description: 只读；经 setSpaceKernel 修改 }
+        config: { $ref: '#/components/schemas/SpaceConfig' }
+    ModelInput:
+      type: object
+      additionalProperties: false
+      required: [backend, backendModel, egress]
+      properties:
+        backend: { type: string, enum: [sim, ollama, deepseek, openai-compatible] }
+        backendModel: { type: string, minLength: 1, maxLength: 128 }
+        egress: { type: boolean }
+        keyRef:
+          oneOf:
+            - { type: 'null' }
+            - type: string
+              description: OpenBao 路径；每段 ≤ 64 字，任一段不得以常见密钥前缀开头（大小写不敏感）
+              pattern: '^openbao:(?!(?:[^/]*/)*(?:[sS][kK][-_]|[aA][kK]-|[aA][kK][iI][aA]|[gG][hH][pPoO]_|[xX][oO][xX][aAbBpP]-|[eE][yY][jJ]))(?:[A-Za-z0-9_-]{1,64}/){0,7}[A-Za-z0-9_-]{1,64}$'
+    ModelEntry:
+      allOf:
+        - $ref: '#/components/schemas/ModelInput'
+        - type: object
+          required: [name, keyRef, updatedAt]
+          properties:
+            name: { $ref: '#/components/schemas/ModelName' }
+            updatedAt: { type: string, format: date-time }
+    KernelVersions:
+      type: object
+      required: [production, versions]
+      properties:
+        production: { type: string }
+        versions: { type: array, items: { type: string } }
+    AuditEntry:
+      type: object
+      required: [seq, at, type, actor, target, payload]
+      properties:
+        seq: { type: integer }
+        at: { type: string, format: date-time }
+        type: { type: string }
+        actor: { type: string }
+        target: { type: string }
+        payload: { type: string, description: 原文 JSON 文本 }
+    AuditVerification:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean }
+        count: { type: integer }
+        head: { type: string }
+        seq: { type: integer }
+        reason: { type: string, enum: [gap, prev-mismatch, hash-mismatch, unknown-alg] }
     Session:
       type: object
       required: [id, spaceId, purpose, status, title, createdAt, expiresAt]

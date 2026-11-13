@@ -1,0 +1,41 @@
+// Admin console endpoints (spec 007). Structure is validated by the OpenAPI schemas; semantics live in core.
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { authorize, type ModelEntry, type SpaceConfig } from '@guling/core';
+import { requireCtx, type ServerDeps } from '../context.ts';
+import type { Handler } from '../openapi-routes.ts';
+
+const modelDto = (m: ModelEntry) => ({ name: m.name, backend: m.backend, backendModel: m.backendModel, egress: m.egress, keyRef: m.keyRef, updatedAt: m.updatedAt.toISOString() });
+
+export function consoleHandlers(deps: ServerDeps): Record<string, Handler> {
+  const c = deps.console;
+  return {
+    getSpaceConfig: async (req) => c.getSpaceConfig(requireCtx(req).principal, (req.params as { spaceId: string }).spaceId),
+    putSpaceConfig: async (req) => c.putSpaceConfig(requireCtx(req).principal, (req.params as { spaceId: string }).spaceId, req.body as { revision: number; config: SpaceConfig }),
+    listModels: async (req) => (await c.listModels(requireCtx(req).principal)).map(modelDto),
+    putModel: async (req) => {
+      const body = req.body as { backend: ModelEntry['backend']; backendModel: string; egress: boolean; keyRef?: string | null };
+      return modelDto(await c.putModel(requireCtx(req).principal, { name: (req.params as { name: string }).name, backend: body.backend, backendModel: body.backendModel, egress: body.egress, keyRef: body.keyRef ?? null }));
+    },
+    async deleteModel(req: FastifyRequest, reply: FastifyReply) {
+      await c.removeModel(requireCtx(req).principal, (req.params as { name: string }).name);
+      return reply.status(204).send();
+    },
+    listKernels: async (req) => {
+      authorize(requireCtx(req).principal, 'instance.list');
+      return deps.runtime.kernels();
+    },
+    searchAudit: async (req) => {
+      const q = req.query as { type?: string; actor?: string; sessionId?: string; from?: string; to?: string; before?: number; limit?: number };
+      return c.searchAudit(requireCtx(req).principal, {
+        ...(q.type ? { type: q.type } : {}),
+        ...(q.actor ? { actor: q.actor } : {}),
+        ...(q.sessionId ? { sessionId: q.sessionId } : {}),
+        ...(q.from ? { from: new Date(q.from) } : {}),
+        ...(q.to ? { to: new Date(q.to) } : {}),
+        ...(q.before !== undefined ? { before: q.before } : {}),
+        ...(q.limit !== undefined ? { limit: q.limit } : {}),
+      });
+    },
+    verifyAudit: async (req) => c.verifyAudit(requireCtx(req).principal),
+  };
+}

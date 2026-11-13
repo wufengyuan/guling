@@ -1,0 +1,116 @@
+// Spec 007 repositories: space configuration (versioned), model catalogue, audit query. Parameterised SQL only.
+import type { AuditEntryDto, AuditFilter, AuditQueryStore, AuditRow, ModelCatalogStore, ModelEntry, SpaceConfig, SpaceConfigStore } from '@guling/core';
+import { PgAuditReader } from './audit.ts';
+import type { Database } from './pool.ts';
+
+export class PgSpaceConfigStore implements SpaceConfigStore {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  private async select(tenantId: string, spaceId: string, lock: boolean) {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ config: Record<string, unknown>; config_revision: number }>(`select config, config_revision from spaces where id = $1${lock ? ' for update' : ''}`, [spaceId]),
+    );
+    return rows[0] && { raw: rows[0].config, revision: rows[0].config_revision };
+  }
+  lockForUpdate(tenantId: string, spaceId: string) {
+    return this.select(tenantId, spaceId, true);
+  }
+  read(tenantId: string, spaceId: string) {
+    return this.select(tenantId, spaceId, false);
+  }
+  async write(tenantId: string, spaceId: string, config: SpaceConfig, newRevision: number): Promise<void> {
+    // The reserved kernelVersion key survives every save (only setSpaceKernel writes it).
+    await this.db.withTenant(tenantId, (tx) =>
+      tx.query("update spaces set config = $2::jsonb || jsonb_strip_nulls(jsonb_build_object('kernelVersion', config->'kernelVersion')), config_revision = $3 where id = $1", [
+        spaceId,
+        JSON.stringify(config),
+        newRevision,
+      ]),
+    );
+  }
+}
+
+interface ModelRow {
+  name: string;
+  backend: ModelEntry['backend'];
+  backend_model: string;
+  egress: boolean;
+  key_ref: string | null;
+  updated_at: Date;
+}
+const toModel = (r: ModelRow): ModelEntry => ({ name: r.name, backend: r.backend, backendModel: r.backend_model, egress: r.egress, keyRef: r.key_ref, updatedAt: r.updated_at });
+const MODEL_COLS = 'name, backend, backend_model, egress, key_ref, updated_at';
+
+export class PgModelCatalogStore implements ModelCatalogStore {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async list(tenantId: string): Promise<ModelEntry[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<ModelRow>(`select ${MODEL_COLS} from model_catalog order by name`));
+    return rows.map(toModel);
+  }
+  async upsert(tenantId: string, e: Omit<ModelEntry, 'updatedAt'>, by: string): Promise<ModelEntry> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<ModelRow>(
+        `insert into model_catalog (tenant_id, name, backend, backend_model, egress, key_ref, updated_by) values ($1, $2, $3, $4, $5, $6, $7)
+         on conflict (tenant_id, name) do update set backend = excluded.backend, backend_model = excluded.backend_model, egress = excluded.egress, key_ref = excluded.key_ref, updated_by = excluded.updated_by, updated_at = now()
+         returning ${MODEL_COLS}`,
+        [tenantId, e.name, e.backend, e.backendModel, e.egress, e.keyRef, by],
+      ),
+    );
+    return toModel(rows[0]!);
+  }
+  async lockShared(tenantId: string, names: string[]): Promise<string[]> {
+    if (names.length === 0) return [];
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ name: string }>('select name from model_catalog where name = any($1::text[]) for share', [names]));
+    return rows.map((r) => r.name);
+  }
+  async lockForDelete(tenantId: string, name: string): Promise<boolean> {
+    const { rowCount } = await this.db.withTenant(tenantId, (tx) => tx.query('select 1 from model_catalog where name = $1 for update', [name]));
+    return (rowCount ?? 0) > 0;
+  }
+  async referencedBy(tenantId: string, name: string): Promise<string[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ id: string }>("select id from spaces where config->'modelRoute'->>'orchestrator' = $1 or config->'modelRoute'->>'executor' = $1", [name]),
+    );
+    return rows.map((r) => r.id);
+  }
+  async remove(tenantId: string, name: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('delete from model_catalog where name = $1', [name]));
+  }
+}
+
+export class PgAuditQueryStore implements AuditQueryStore {
+  private readonly db: Database;
+  private readonly reader: PgAuditReader;
+  constructor(db: Database) {
+    this.db = db;
+    this.reader = new PgAuditReader(db);
+  }
+  async search(tenantId: string, f: AuditFilter & { limit: number }): Promise<AuditEntryDto[]> {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    const add = (template: (n: string) => string, value: unknown) => {
+      params.push(value);
+      where.push(template(`$${params.length}`));
+    };
+    // starts_with, not LIKE: type names contain '_' which LIKE treats as a wildcard.
+    if (f.type !== undefined) add((n) => `starts_with(type, ${n})`, f.type);
+    if (f.actor !== undefined) add((n) => `actor = ${n}`, f.actor);
+    if (f.sessionId !== undefined) add((n) => `(target = ${n} or (payload::jsonb -> 'after' ->> 'sessionId') = ${n})`, f.sessionId);
+    if (f.from !== undefined) add((n) => `created_at >= ${n}`, f.from);
+    if (f.to !== undefined) add((n) => `created_at < ${n}`, f.to);
+    if (f.before !== undefined) add((n) => `seq < ${n}`, f.before);
+    params.push(f.limit);
+    const filter = where.length > 0 ? `where ${where.join(' and ')}` : '';
+    const sql = `select seq::text, created_at, type, actor, target, payload from audit_events ${filter} order by audit_events.seq desc limit $${params.length}`;
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ seq: string; created_at: Date; type: string; actor: string; target: string; payload: string }>(sql, params));
+    return rows.map((r) => ({ seq: Number(r.seq), at: r.created_at.toISOString(), type: r.type, actor: r.actor, target: r.target, payload: r.payload }));
+  }
+  rows(tenantId: string): Promise<AuditRow[]> {
+    return this.reader.rows(tenantId);
+  }
+}

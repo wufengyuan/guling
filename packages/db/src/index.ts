@@ -3,3 +3,4 @@ export { MIGRATIONS_DIR, loadMigrations, migrate, migrationsHash, type Migration
 export { PgCredentialStore, PgLoginStore, PgTenancyRepo, PgWebSessionStore } from './repos.ts';
 export { PgApprovalStore, PgApprovalSweepSource, PgEventStore, PgInstanceStore, PgInstructionStore, PgSessionStore, PgSessionSweepSource } from './repos-sessions.ts';
 export { PgAuditReader, PgAuditSink } from './audit.ts';
+export { PgAuditQueryStore, PgModelCatalogStore, PgSpaceConfigStore } from './console.ts';

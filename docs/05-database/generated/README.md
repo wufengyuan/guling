@@ -16,6 +16,7 @@
 | [public.instruction_texts](public.instruction_texts.md)   | 6       |         | BASE TABLE |
 | [public.approvals](public.approvals.md)                   | 15      |         | BASE TABLE |
 | [public.audit_events](public.audit_events.md)             | 10      |         | BASE TABLE |
+| [public.model_catalog](public.model_catalog.md)           | 8       |         | BASE TABLE |
 
 ## Stored procedures and functions
 

@@ -215,8 +215,13 @@ export class PgTenancyRepo implements TenancyRepo {
     return new Map(rows.map((r) => [r.space_id, r.roles]));
   }
   async listSpaceMembers(tenantId: string, spaceId: string): Promise<SpaceMember[]> {
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ space_id: string; member_id: string; roles: string[] }>('select space_id, member_id, roles from space_members where space_id = $1', [spaceId]));
-    return rows.map((r) => ({ spaceId: r.space_id, memberId: r.member_id, roles: r.roles }));
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ space_id: string; member_id: string; roles: string[]; login: string; display_name: string }>(
+        'select sm.space_id, sm.member_id, sm.roles, m.login, m.display_name from space_members sm join members m on m.tenant_id = sm.tenant_id and m.id = sm.member_id where sm.space_id = $1 order by m.login',
+        [spaceId],
+      ),
+    );
+    return rows.map((r) => ({ spaceId: r.space_id, memberId: r.member_id, roles: r.roles, login: r.login, displayName: r.display_name }));
   }
   async putSpaceMember(tenantId: string, spaceId: string, memberId: string, roles: string[]): Promise<SpaceMember> {
     await this.db.withTenant(tenantId, (tx) =>

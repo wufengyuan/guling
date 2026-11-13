@@ -29,6 +29,9 @@ export type Action =
   | 'space.members.read'
   | 'space.members.manage'
   | 'audit.read'
+  | 'model.list'
+  | 'model.manage'
+  | 'space.config.read'
   | 'instance.list'
   | 'instance.restart'
   | 'space.kernel'
@@ -67,6 +70,13 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
       return isTenantAdmin(p) || ownsSpace(p, r.spaceId) || p.tenantRoles.includes('auditor');
     case 'audit.read':
       return p.tenantRoles.includes('auditor') || p.platformAdmin;
+    case 'model.list':
+      // Space owners pick models for their spaces' routes.
+      return isTenantAdmin(p) || [...p.spaceRoles.values()].some((roles) => roles.includes('space_owner'));
+    case 'model.manage':
+      return isTenantAdmin(p);
+    case 'space.config.read':
+      return isTenantAdmin(p) || ownsSpace(p, r.spaceId) || p.tenantRoles.includes('auditor');
     case 'instance.list':
     case 'instance.restart':
     case 'space.kernel':

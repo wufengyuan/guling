@@ -6,6 +6,7 @@ import { DomainError } from '@guling/core';
 import { SESSION_COOKIE, type ServerDeps, type ServerOptions } from './context.ts';
 import { adminHandlers } from './handlers/admin.ts';
 import { approvalHandlers } from './handlers/approvals.ts';
+import { consoleHandlers } from './handlers/console.ts';
 import { authHandlers } from './handlers/auth.ts';
 import { sessionHandlers } from './handlers/sessions.ts';
 import { registerMcp } from './mcp.ts';
@@ -38,6 +39,8 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
     logger: { level: options.logLevel ?? 'info', redact: { paths: REDACT_PATHS, censor: '[REDACTED]' }, ...(options.logStream ? { stream: options.logStream } : {}) },
     trustProxy: options.trustedProxies && options.trustedProxies.length > 0 ? options.trustedProxies : false,
     bodyLimit: 1_000_000,
+    // Fail closed: undeclared fields are rejected (400), not silently stripped (Fastify's default removeAdditional).
+    ajv: { customOptions: { removeAdditional: false } },
     genReqId: () => crypto.randomUUID(),
   });
   await app.register(cookie);
@@ -73,7 +76,7 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
     request.ctx = { session, principal };
   };
 
-  registerOpenApi(app, loadOpenApi('internal'), { ...authHandlers(deps, options), ...adminHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps) }, authenticate);
+  registerOpenApi(app, loadOpenApi('internal'), { ...authHandlers(deps, options), ...adminHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...consoleHandlers(deps) }, authenticate);
   // Only when this server provides the `guling` mount (spec 004); otherwise there is no second tool entry point.
   if (options.hitl === true) registerMcp(app, deps);
   app.get('/healthz', async () => ({ ok: true }));
