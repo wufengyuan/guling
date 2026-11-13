@@ -3,16 +3,19 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "DSH 适配器：版本方言、profile 编译、ACP 驱动（全仓库唯一引用 DSH 的包）",
-  "exports": { ".": "./src/index.ts" },
+  "description": "DSH \u9002\u914d\u5668\uff1a\u7248\u672c\u65b9\u8a00\u3001profile \u7f16\u8bd1\u3001ACP \u9a71\u52a8\uff08\u5168\u4ed3\u5e93\u552f\u4e00\u5f15\u7528 DSH \u7684\u5305\uff09",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
+  },
   "dependencies": {
     "@guling/kernel-port": "workspace:*",
-    "@agentclientprotocol/sdk": "1.4.0"
+    "@agentclientprotocol/sdk": "1.4.0",
+    "@guling/runtime-launcher": "workspace:*"
   },
   "devDependencies": {
     "@deepseek-ai/dsh": "0.2.2-rc.1",
     "@guling/kernel-contract": "workspace:*",
-    "@guling/runtime-launcher": "workspace:*",
     "@guling/sim-model": "workspace:*"
   }
 }

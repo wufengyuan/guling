@@ -98,16 +98,19 @@ services:
   runtime-dsh:
     build:
       context: ../..
-      dockerfile: runtime/dsh-0.2.2-rc.1/Dockerfile
-    image: guling-dsh-runtime:0.2.2-rc.1-dev
+      dockerfile: runtime/dsh-${DSH_VERSION:?run pnpm stack:up}/Dockerfile
+    image: guling-dsh-runtime:${DSH_VERSION}-dev
     environment:
       RUNTIME_HOST_SECRET: ${RUNTIME_HOST_SECRET:?run pnpm stack:up}
       SECRET_GULING_MODEL_KEY: ${MODEL_GATEWAY_KEY:?run pnpm stack:up}
     volumes:
       - dsh-instances:/var/lib/guling/instances
-    tmpfs: [/tmp]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=256m"]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    pids_limit: 1024
+    mem_limit: 3g
+    cpus: 4
     networks: [kernel]
     restart: unless-stopped

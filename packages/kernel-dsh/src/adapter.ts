@@ -1,6 +1,6 @@
 import { KernelError, type InstanceRequest, type KernelAdapter, type KernelCapabilities, type KernelDescriptor, type KernelDriver, type KernelProfile, type LaunchPlan, type StdioChannel } from '@guling/kernel-port';
 import { compilePatches } from './compile.ts';
-import { dialectFor } from './dialects/index.ts';
+import { DIALECTS, dialectFor } from './dialects/index.ts';
 import type { DshDialect } from './dialects/types.ts';
 import { DshAcpDriver } from './driver.ts';
 
@@ -11,6 +11,11 @@ export interface DshAdapterOptions {
   binPath?: string;
   /** Command that runs the bin (defaults to `node` inside the image). */
   nodeCommand?: string;
+  /**
+   * Force a dialect for a version it does not list yet. Only kernel:check uses this, to probe whether a new
+   * DSH version is an L0 upgrade of an existing dialect.
+   */
+  probeDialect?: string;
 }
 
 export class DshAdapter implements KernelAdapter {
@@ -22,7 +27,7 @@ export class DshAdapter implements KernelAdapter {
   private readonly nodeCommand: string;
 
   constructor(options: DshAdapterOptions) {
-    const dialect = dialectFor(options.version);
+    const dialect = options.probeDialect !== undefined ? DIALECTS.find((d) => d.id === options.probeDialect) : dialectFor(options.version);
     if (dialect === undefined) throw new KernelError('unsupported-version', `DSH ${options.version}`);
     this.dialect = dialect;
     this.descriptor = { kind: 'dsh', version: options.version, dialect: dialect.id };
@@ -41,11 +46,11 @@ export class DshAdapter implements KernelAdapter {
     return {
       instanceId: request.instanceId,
       command: this.nodeCommand,
-      args: [this.binPath, '--profile', this.dialect.launch.profile, ...patches.flatMap((p) => ['--patch', `\${INSTANCE_ROOT}/${p.name}`])],
+      args: [this.binPath, ...this.dialect.launch.args(patches.map((p) => p.name))],
       env: { ...this.dialect.launch.env },
       files: patches.map((p) => ({ path: p.name, content: p.content })),
       launchDir: 'launch',
-      dirs: ['home', 'dsh-home', 'agents-home'],
+      dirs: [...this.dialect.launch.dirs],
       secretEnv: [request.profile.modelGateway.apiKeyEnv],
     };
   }

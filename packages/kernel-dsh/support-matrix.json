@@ -1,0 +1,7 @@
+{
+  "$comment": "DSH 版本支持矩阵（REQ-KER-006）。只有 kernel:check 全绿的版本才能加入；production 指生产默认版本。",
+  "production": "0.2.2-rc.1",
+  "versions": [
+    { "version": "0.2.2-rc.1", "dialect": "dsh-0.2.2", "image": "runtime/dsh-0.2.2-rc.1", "checkedAt": "2026-11-13" }
+  ]
+}

@@ -1,24 +1,35 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, normalize, relative, resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { INSTANCE_ROOT_TOKEN, KernelError, LaunchPlan, type LaunchPlanInput, type StdioChannel } from '@guling/kernel-port';
 
-export interface LocalLaunchOptions {
+/**
+ * Host-side launch policy. The host never trusts a plan's command line: the executable, the entry script and
+ * every flag must be allow-listed here, and every path argument must stay inside the instance root.
+ */
+export interface LaunchPolicy {
+  /** Executables a plan may start (e.g. `node`). */
+  allowedCommands: string[];
+  /** Entry scripts allowed as args[0] (absolute paths inside the image). */
+  allowedEntries: string[];
+  /** Flags allowed after the entry script (e.g. `--profile`, `--patch`). Values follow their flag. */
+  allowedFlags: string[];
+  /** Env var names a plan may set. */
+  allowedEnv: string[];
+}
+
+export interface LocalLaunchOptions extends Partial<LaunchPolicy> {
   /** Parent directory of all instance roots. */
   rootDir: string;
   /** Values for plan.secretEnv, held by the host (never transmitted in a plan). */
   secrets: Record<string, string>;
-  /** Executables a plan may start. Defaults to the current Node binary only. */
-  allowedCommands?: string[];
-  /** Env var names a plan may set (host-side allowlist). Defaults to DEFAULT_ALLOWED_ENV. */
-  allowedEnv?: string[];
   /** Grace period between SIGTERM and SIGKILL. */
   killGraceMs?: number;
 }
 
-/** Kernel-agnostic default: only isolation/home variables. Kernel-specific names are added by host config. */
-export const DEFAULT_ALLOWED_ENV = ['HOME', 'TMPDIR', 'LANG', 'TZ', 'NODE_OPTIONS'];
+/** Kernel-agnostic default: isolation/home variables only. NODE_OPTIONS is deliberately absent (code injection). */
+export const DEFAULT_ALLOWED_ENV = ['HOME', 'TMPDIR', 'LANG', 'TZ'];
 
 /** Resolves `path` inside `root`, refusing anything that escapes it. */
 export function resolveInside(root: string, path: string): string {
@@ -28,11 +39,25 @@ export function resolveInside(root: string, path: string): string {
   throw new KernelError('launch-failed', `path escapes instance root: ${path}`);
 }
 
+/** Replaces ${INSTANCE_ROOT}; a value that becomes a path must stay inside the root. */
 function substitute(value: string, root: string): string {
-  return value.split(INSTANCE_ROOT_TOKEN).join(root);
+  if (!value.includes(INSTANCE_ROOT_TOKEN)) return value;
+  const replaced = value.split(INSTANCE_ROOT_TOKEN).join(root);
+  if (!value.startsWith(INSTANCE_ROOT_TOKEN)) throw new KernelError('launch-failed', `\${INSTANCE_ROOT} must prefix the value: ${value}`);
+  resolveInside(root, relative(root, normalize(replaced)));
+  return replaced;
 }
 
-/** Builds the child environment: empty except PATH, plan env, and named host secrets. */
+/** Validates args against the policy: entry script first, then allow-listed flags and their values. */
+export function checkArgs(args: string[], policy: Pick<LaunchPolicy, 'allowedEntries' | 'allowedFlags'>): void {
+  const [entry, ...rest] = args;
+  if (entry === undefined || !policy.allowedEntries.includes(entry)) throw new KernelError('launch-failed', `entry script not allowed: ${String(entry)}`);
+  for (const arg of rest) {
+    if (arg.startsWith('-') && !policy.allowedFlags.includes(arg)) throw new KernelError('launch-failed', `flag not allowed: ${arg}`);
+  }
+}
+
+/** Builds the child environment: empty except PATH, allow-listed plan env, and named host secrets. */
 export function buildEnv(plan: LaunchPlan, root: string, secrets: Record<string, string>, allowedEnv: string[] = DEFAULT_ALLOWED_ENV): Record<string, string> {
   const env: Record<string, string> = { PATH: process.env.PATH ?? '/usr/bin:/bin' };
   for (const [k, v] of Object.entries(plan.env)) {
@@ -49,30 +74,35 @@ export function buildEnv(plan: LaunchPlan, root: string, secrets: Record<string,
 
 export function launchLocal(input: LaunchPlanInput, options: LocalLaunchOptions): StdioChannel {
   const plan = LaunchPlan.parse(input);
-  const allowed = options.allowedCommands ?? [process.execPath];
-  if (!allowed.includes(plan.command)) throw new KernelError('launch-failed', `command not allowed: ${plan.command}`);
+  const allowedCommands = options.allowedCommands ?? [process.execPath];
+  if (!allowedCommands.includes(plan.command)) throw new KernelError('launch-failed', `command not allowed: ${plan.command}`);
+  checkArgs(plan.args, { allowedEntries: options.allowedEntries ?? [], allowedFlags: options.allowedFlags ?? [] });
 
   const root = resolveInside(options.rootDir, plan.instanceId);
-  mkdirSync(root, { recursive: true });
-  for (const dir of plan.dirs) mkdirSync(resolveInside(root, dir), { recursive: true });
+  // A fresh directory per launch: reused directories could hold planted symlinks from a previous instance.
+  if (existsSync(root)) throw new KernelError('launch-failed', `instance directory already exists: ${plan.instanceId}`);
+  const args = plan.args.map((a) => substitute(a, root));
+  const env = buildEnv(plan, root, options.secrets, options.allowedEnv);
   const launchDir = resolveInside(root, plan.launchDir);
-  mkdirSync(launchDir, { recursive: true });
   for (const file of plan.files) {
     const target = resolveInside(root, file.path);
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, file.content, { mode: 0o600 });
+    const rel = relative(launchDir, target);
+    if (!rel.startsWith('..') && !isAbsolute(rel)) throw new KernelError('launch-failed', `files must not be written into the launch directory: ${file.path}`);
   }
 
-  const child = spawn(
-    plan.command,
-    plan.args.map((a) => substitute(a, root)),
-    { cwd: launchDir, env: buildEnv(plan, root, options.secrets, options.allowedEnv), stdio: ['pipe', 'pipe', 'pipe'] },
-  );
-  // Kernel stderr is diagnostic only; keep a bounded tail for launch failures.
-  let stderrTail = '';
-  child.stderr.on('data', (d: Buffer) => {
-    stderrTail = (stderrTail + d.toString()).slice(-4000);
-  });
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  for (const dir of plan.dirs) mkdirSync(resolveInside(root, dir), { recursive: true, mode: 0o700 });
+  mkdirSync(launchDir, { recursive: true, mode: 0o700 });
+  for (const file of plan.files) {
+    const target = resolveInside(root, file.path);
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    // 'wx' = O_CREAT|O_EXCL: never follows or overwrites an existing path.
+    writeFileSync(target, file.content, { mode: 0o600, flag: 'wx' });
+  }
+
+  const child = spawn(plan.command, args, { cwd: launchDir, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  // Kernel stderr is diagnostic only and may contain sensitive data: drain it, never store it.
+  child.stderr.resume();
   const exited = new Promise<{ code: number | null; signal: string | null }>((resolveExit) => {
     child.once('exit', (code, signal) => resolveExit({ code, signal }));
     child.once('error', () => resolveExit({ code: null, signal: 'spawn-error' }));
@@ -83,9 +113,6 @@ export function launchLocal(input: LaunchPlanInput, options: LocalLaunchOptions)
     readable: Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
     writable: Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
     exited,
-    get stderrTail() {
-      return stderrTail;
-    },
     async kill() {
       if (child.exitCode !== null || child.signalCode !== null) return;
       child.stdin.end();
@@ -95,7 +122,7 @@ export function launchLocal(input: LaunchPlanInput, options: LocalLaunchOptions)
       clearTimeout(timer);
       clearTimeout(hard);
     },
-  } as StdioChannel & { readonly stderrTail: string };
+  };
 }
 
 export { launchRemote, type RemoteHost } from './remote.ts';

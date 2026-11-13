@@ -1,0 +1,11 @@
+{
+  "name": "@guling/kernel-upgrade-check",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "pnpm kernel:check <版本>：DSH 升级检查（REQ-KER-007）",
+  "dependencies": {
+    "@guling/kernel-dsh": "workspace:*",
+    "@guling/kernel-port": "workspace:*"
+  }
+}

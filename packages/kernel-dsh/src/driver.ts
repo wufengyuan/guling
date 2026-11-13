@@ -1,25 +1,16 @@
 // KernelDriver over DSH's ACP server (ADR-0011). Permission requests are always rejected (ADR-0013).
 import * as acp from '@agentclientprotocol/sdk';
-import { KernelError, type HarnessEvent, type KernelDriver, type KernelProfile, type OpenSessionRequest, type StdioChannel, type StopReason, type ToolMount } from '@guling/kernel-port';
+import { KernelError, type HarnessEvent, type KernelDriver, type KernelProfile, type OpenSessionRequest, type StdioChannel, type StopReason } from '@guling/kernel-port';
 import type { DshDialect } from './dialects/types.ts';
 import { redactText } from './redact.ts';
 
-const STOP: Record<string, StopReason> = {
-  end_turn: 'end_turn',
-  cancelled: 'cancelled',
-  max_tokens: 'max_tokens',
-  max_turn_requests: 'max_tokens',
-  refusal: 'refusal',
-};
-
-function toAcpServers(mounts: ToolMount[]): acp.McpServer[] {
-  return mounts.map((m) => ({ type: 'http', name: m.name, url: m.url, headers: Object.entries(m.headers).map(([name, value]) => ({ name, value })) }));
-}
-
-/** Picks the reject option; never allows. */
-export function rejectPermission(request: acp.RequestPermissionRequest): acp.RequestPermissionResponse {
-  const reject = request.options.find((o) => o.kind === 'reject_once') ?? request.options.find((o) => o.kind.startsWith('reject'));
-  return reject ? { outcome: { outcome: 'selected', optionId: reject.optionId } } : { outcome: { outcome: 'cancelled' } };
+/** Picks a reject option (dialect preference order); never allows. Falls back to cancelled. */
+export function rejectPermission(dialect: DshDialect, request: acp.RequestPermissionRequest): acp.RequestPermissionResponse {
+  for (const kind of dialect.driver.rejectOptionKinds) {
+    const option = request.options.find((o) => o.kind === kind);
+    if (option) return { outcome: { outcome: 'selected', optionId: option.optionId } };
+  }
+  return { outcome: { outcome: 'cancelled' } };
 }
 
 export class DshAcpDriver implements KernelDriver {
@@ -41,7 +32,7 @@ export class DshAcpDriver implements KernelDriver {
       },
       requestPermission: async (params) => {
         // Fail closed: no handler, no exceptions, no timeouts can turn this into an allow.
-        const response = rejectPermission(params);
+        const response = rejectPermission(dialect, params);
         this.emit({
           type: 'permission.requested',
           sessionId: params.sessionId,
@@ -61,7 +52,13 @@ export class DshAcpDriver implements KernelDriver {
   }
 
   private emit(event: HarnessEvent): void {
-    for (const listener of this.listeners) listener(event);
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch {
+        // A failing listener must not change kernel-facing behaviour (e.g. turn a reject into an RPC error).
+      }
+    }
   }
 
   /** Runs an ACP call; fails with `closed` if the instance exits first, `rpc-failed` (redacted) otherwise. */
@@ -72,7 +69,8 @@ export class DshAcpDriver implements KernelDriver {
     } catch (error) {
       if (error instanceof KernelError) throw error;
       // The ACP stream usually closes a moment before the process exit is observed.
-      if (this.exited || (await this.exitsSoon())) throw new KernelError('closed', what, { cause: error });
+      // No `cause`: the raw error may carry request data (mount headers).
+      if (this.exited || (await this.exitsSoon())) throw new KernelError('closed', what);
       const message = error instanceof Error ? error.message : JSON.stringify(error);
       throw new KernelError('rpc-failed', `${what}: ${redactText(message)}`);
     }
@@ -90,14 +88,14 @@ export class DshAcpDriver implements KernelDriver {
   }
 
   async openSession(request: OpenSessionRequest): Promise<{ sessionId: string }> {
-    const res = await this.call('session/new', () => this.connection.newSession({ cwd: request.workingDirectory, mcpServers: toAcpServers(request.toolMounts) }));
+    const res = await this.call('session/new', () => this.connection.newSession({ cwd: request.workingDirectory, mcpServers: request.toolMounts.map(this.dialect.driver.mcpServer) }));
     if (request.model !== undefined && request.model !== this.profile.modelGateway.defaultModel) await this.setModel(res.sessionId, request.model);
     return { sessionId: res.sessionId };
   }
 
   async prompt(sessionId: string, text: string): Promise<{ stopReason: StopReason }> {
     const res = await this.call('session/prompt', () => this.connection.prompt({ sessionId, prompt: [{ type: 'text', text }] }));
-    const stopReason = STOP[res.stopReason] ?? 'error';
+    const stopReason: StopReason = this.dialect.driver.stopReasons[res.stopReason] ?? 'error';
     this.emit({ type: 'turn.end', sessionId, stopReason });
     return { stopReason };
   }
@@ -119,7 +117,7 @@ export class DshAcpDriver implements KernelDriver {
   }
 
   async resumeSession(sessionId: string, request: Omit<OpenSessionRequest, 'model'>): Promise<void> {
-    await this.call('session/resume', () => this.connection.resumeSession({ sessionId, cwd: request.workingDirectory, mcpServers: toAcpServers(request.toolMounts) }));
+    await this.call('session/resume', () => this.connection.resumeSession({ sessionId, cwd: request.workingDirectory, mcpServers: request.toolMounts.map(this.dialect.driver.mcpServer) }));
   }
 
   onEvent(listener: (event: HarnessEvent) => void): () => void {

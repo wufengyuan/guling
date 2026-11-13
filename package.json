@@ -10,7 +10,7 @@
   },
   "scripts": {
     "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm docs:check",
-    "lint": "oxlint --deny-warnings . && depcruise --config .dependency-cruiser.cjs packages apps tools",
+    "lint": "oxlint --deny-warnings . && depcruise --config .dependency-cruiser.cjs packages apps tools e2e",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run --project unit",
     "test:watch": "vitest --project unit",
@@ -22,7 +22,8 @@
     "stack:reset": "node tools/stack/src/cli.ts reset",
     "stack:logs": "node tools/stack/src/cli.ts logs",
     "stack:smoke": "node tools/stack/src/cli.ts smoke",
-    "stack:ps": "node tools/stack/src/cli.ts ps"
+    "stack:ps": "node tools/stack/src/cli.ts ps",
+    "kernel:check": "node tools/kernel-upgrade-check/src/cli.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

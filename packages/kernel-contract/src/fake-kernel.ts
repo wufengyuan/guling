@@ -232,7 +232,7 @@ export class FakeKernelAdapter implements KernelAdapter {
     return {
       instanceId: request.instanceId,
       command: process.execPath,
-      args: ['-e', 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));'],
+      args: [join(import.meta.dirname, 'idle-process.mjs')],
       env: { HOME: '${INSTANCE_ROOT}/home' },
       files: [],
       launchDir: 'launch',

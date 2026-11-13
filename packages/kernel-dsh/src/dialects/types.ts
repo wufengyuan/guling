@@ -1,4 +1,5 @@
-import type { HarnessEvent, KernelCapabilities } from '@guling/kernel-port';
+import type * as acp from '@agentclientprotocol/sdk';
+import type { HarnessEvent, KernelCapabilities, KernelProfile, StopReason, ToolMount } from '@guling/kernel-port';
 
 /** A raw ACP session notification as received from DSH. */
 export interface RawNotification {
@@ -6,9 +7,17 @@ export interface RawNotification {
   update: { sessionUpdate: string; [key: string]: unknown };
 }
 
+/** One entry of a DSH patch layer: targets a row by id. */
+export interface PatchEntry {
+  id: string;
+  disabled?: boolean;
+  config?: Record<string, unknown>;
+}
+
 /**
- * Everything that differs between DSH versions lives here (ADR-0004). Field names follow
- * docs/02-architecture/kernel-surface.md.
+ * Everything that differs between DSH versions lives here (ADR-0004). Generic code (compile.ts, driver.ts,
+ * adapter.ts) only orchestrates; it must not contain row ids, config keys, CLI flags or protocol constants.
+ * Field names follow docs/02-architecture/kernel-surface.md.
  */
 export interface DshDialect {
   id: string;
@@ -23,26 +32,36 @@ export interface DshDialect {
   acpAgentName: string;
   capabilities: KernelCapabilities;
   launch: {
-    profile: string;
     /** Bin path inside the runtime image. */
     imageBinPath: string;
+    /** Command-line after the bin path, given the instance-relative patch file paths (in order). */
+    args(patchPaths: string[]): string[];
+    /** Flags appearing in args (runtime-host launch policy). */
+    flags: readonly string[];
     /** Isolation env; values may use ${INSTANCE_ROOT}. */
     env: Record<string, string>;
+    /** Instance-relative directories created before start. */
+    dirs: readonly string[];
   };
-  modelBinding: {
-    providerRoute: string;
-    displayName: string;
-    api: string;
-  };
-  /** Rows disabled by the security layer (always the last patch). */
+  modelBinding: { providerRoute: string };
+  /** Provider layer: every model goes through the Guling gateway (kernel-surface #3, #4). */
+  providerLayer(profile: KernelProfile): PatchEntry[];
+  /** Security layer (ADR-0014): always the LAST patch. */
+  securityLayer(profile: KernelProfile): PatchEntry[];
+  /** Rows disabled by the security layer. */
   disabledRows: readonly string[];
-  /** Full default config of rows the compiler overrides (patches replace whole row configs). */
-  rowDefaults: Record<string, Record<string, unknown>>;
-  instructions: { row: string; candidates: readonly string[] };
+  /** Packages that must not be active in a space instance (absent or disabled). */
+  forbiddenPackages: readonly string[];
   /** Native tools the model may see in a space instance. */
   toolAllowlist: readonly string[];
+  /** Native tool names contract tests try to call; they must not exist. */
+  forbiddenToolNames: readonly string[];
   driver: {
     modelOption: { configId: string; encode(provider: string, model: string): string };
+    stopReasons: Record<string, StopReason>;
+    mcpServer(mount: ToolMount): acp.McpServer;
+    /** Permission option kinds that mean "reject", in order of preference. */
+    rejectOptionKinds: readonly string[];
   };
   toolName(mount: string, tool: string): string;
   normalizeEvent(notification: RawNotification): HarnessEvent[];

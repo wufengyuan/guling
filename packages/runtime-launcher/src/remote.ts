@@ -15,7 +15,8 @@ export async function launchRemote(host: RemoteHost, plan: LaunchPlanInput): Pro
     const body = (await res.json().catch(() => ({}))) as { details?: string[] };
     throw new KernelError('launch-failed', `runtime-host HTTP ${res.status} ${(body.details ?? []).join('; ')}`);
   }
-  const ws = new WebSocket(`${host.baseUrl.replace(/^http/, 'ws')}/instances/${plan.instanceId}/stdio`, { headers: auth });
+  const { attachToken } = (await res.json()) as { attachToken: string };
+  const ws = new WebSocket(`${host.baseUrl.replace(/^http/, 'ws')}/instances/${plan.instanceId}/stdio`, { headers: { ...auth, 'x-attach-token': attachToken } });
   await new Promise<void>((resolve, reject) => {
     ws.once('open', () => resolve());
     ws.once('error', (error) => reject(new KernelError('launch-failed', `stdio attach failed: ${error.message}`)));
@@ -32,10 +33,15 @@ export async function launchRemote(host: RemoteHost, plan: LaunchPlanInput): Pro
         } catch {
           // already closed
         }
+        let exit: { code: number | null; signal: string | null } = { code: null, signal: `relay-closed:${code}` };
         if (code === 4000) {
-          const exit = JSON.parse(reason.toString()) as { code: number | null; signal: string | null };
-          resolveExit(exit);
-        } else resolveExit({ code: null, signal: `relay-closed:${code}` });
+          try {
+            exit = JSON.parse(reason.toString()) as typeof exit;
+          } catch {
+            // malformed close reason: keep the generic relay-closed exit
+          }
+        }
+        resolveExit(exit);
       });
     },
   });

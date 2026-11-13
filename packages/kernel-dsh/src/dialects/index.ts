@@ -8,4 +8,4 @@ export function dialectFor(version: string): DshDialect | undefined {
   return DIALECTS.find((d) => d.versionRange.includes(version));
 }
 
-export type { DshDialect, RawNotification } from './types.ts';
+export type { DshDialect, PatchEntry, RawNotification } from './types.ts';

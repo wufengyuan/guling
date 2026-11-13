@@ -1,18 +1,26 @@
 // Runtime host: executes LaunchPlans and relays stdio over authenticated WebSockets (ADR-0009).
-// Kernel-agnostic by design: it never interprets plan contents beyond the launcher's safety checks.
-import { timingSafeEqual } from 'node:crypto';
+// Kernel-agnostic by design: it never interprets plan contents beyond the launcher's policy checks.
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { KernelError, LaunchPlan, type StdioChannel } from '@guling/kernel-port';
-import { launchLocal, type LocalLaunchOptions } from '@guling/runtime-launcher';
+import { launchLocal, resolveInside, type LaunchPolicy } from '@guling/runtime-launcher';
 
-export interface HostConfig extends Omit<LocalLaunchOptions, 'secrets'> {
+export interface HostConfig extends LaunchPolicy {
   secret: string;
+  rootDir: string;
   /** Host-held secrets injected by name (plan.secretEnv). */
   secrets: Record<string, string>;
+  /** Maximum running instances. */
+  maxInstances?: number;
   /** Maximum bytes of kernel output buffered while no client is attached. */
   maxBufferedBytes?: number;
+  /** Socket send-buffer high-water mark; kernel output reading pauses above it. */
+  sendHighWaterBytes?: number;
+  killGraceMs?: number;
   port?: number;
   host?: string;
 }
@@ -21,11 +29,14 @@ interface Instance {
   id: string;
   channel: StdioChannel;
   startedAt: string;
+  attachTokenHash: Buffer;
   exit?: { code: number | null; signal: string | null };
   socket?: WebSocket;
   buffer: Uint8Array[];
   buffered: number;
   writer: WritableStreamDefaultWriter<Uint8Array>;
+  /** Serialises stdin writes (backpressure for inbound frames). */
+  writes: Promise<void>;
 }
 
 export interface RuntimeHost {
@@ -35,12 +46,18 @@ export interface RuntimeHost {
   close(): Promise<void>;
 }
 
+const sha256 = (s: string) => createHash('sha256').update(s).digest();
+
+function equalSecret(given: string | undefined, expected: Buffer): boolean {
+  if (given === undefined) return false;
+  const g = sha256(given);
+  return timingSafeEqual(g, expected);
+}
+
 /** Constant-time Bearer check. */
 export function authorized(header: string | undefined, secret: string): boolean {
   if (header === undefined || !header.startsWith('Bearer ')) return false;
-  const given = Buffer.from(header.slice(7));
-  const expected = Buffer.from(secret);
-  return given.length === expected.length && timingSafeEqual(given, expected);
+  return equalSecret(header.slice(7), sha256(secret));
 }
 
 /** Parses SECRET_<NAME>=value entries from an environment into { NAME: value }. */
@@ -70,14 +87,21 @@ async function readJson(req: IncomingMessage, limit = 1_000_000): Promise<unknow
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost> {
   if (config.secret.length < 16) throw new Error('RUNTIME_HOST_SECRET must be at least 16 characters');
   const instances = new Map<string, Instance>();
+  const maxInstances = config.maxInstances ?? 32;
   const maxBuffered = config.maxBufferedBytes ?? 4 * 1024 * 1024;
+  const highWater = config.sendHighWaterBytes ?? 1024 * 1024;
+  const running = () => [...instances.values()].filter((i) => i.exit === undefined).length;
 
   const pumpOutput = async (inst: Instance) => {
     const reader = inst.channel.readable.getReader();
     for (;;) {
+      // Backpressure: stop reading kernel output while the client is slow.
+      while (inst.socket !== undefined && inst.socket.bufferedAmount > highWater) await sleep(10);
       const { value, done } = await reader.read().catch(() => ({ value: undefined, done: true as const }));
       if (done || value === undefined) return;
       if (inst.socket?.readyState === 1) inst.socket.send(value);
@@ -90,10 +114,17 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
     }
   };
 
+  const removeInstance = async (inst: Instance) => {
+    await inst.channel.kill();
+    inst.socket?.close(4001, 'deleted');
+    instances.delete(inst.id);
+    rmSync(resolveInside(config.rootDir, inst.id), { recursive: true, force: true });
+  };
+
   const http: Server = createServer((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? '/', 'http://host');
-      if (req.method === 'GET' && url.pathname === '/healthz') return send(res, 200, { ok: true, instances: instances.size });
+      if (req.method === 'GET' && url.pathname === '/healthz') return send(res, 200, { ok: true });
       if (!authorized(req.headers.authorization, config.secret)) return send(res, 401, { code: 'unauthorized', message: '未认证' });
 
       if (req.method === 'POST' && url.pathname === '/instances') {
@@ -101,21 +132,32 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
         if (!parsed.success) return send(res, 400, { code: 'invalid-plan', message: '启动计划无效', details: parsed.error.issues.map((i) => i.message) });
         const plan = parsed.data;
         if (instances.has(plan.instanceId)) return send(res, 409, { code: 'exists', message: '实例已存在' });
+        if (running() >= maxInstances) return send(res, 429, { code: 'capacity', message: '实例数已达上限' });
         let channel: StdioChannel;
         try {
-          channel = launchLocal(plan, { ...config, secrets: config.secrets });
+          channel = launchLocal(plan, config);
         } catch (error) {
-          const detail = error instanceof KernelError ? error.detail : String(error);
-          return send(res, 422, { code: 'launch-failed', message: '实例启动失败', details: [detail] });
+          const detail = error instanceof KernelError ? error.detail : 'internal error';
+          return send(res, 422, { code: 'launch-failed', message: '实例启动失败', details: [detail ?? ''] });
         }
-        const inst: Instance = { id: plan.instanceId, channel, startedAt: new Date().toISOString(), buffer: [], buffered: 0, writer: channel.writable.getWriter() };
+        const attachToken = randomBytes(32).toString('base64url');
+        const inst: Instance = {
+          id: plan.instanceId,
+          channel,
+          startedAt: new Date().toISOString(),
+          attachTokenHash: sha256(attachToken),
+          buffer: [],
+          buffered: 0,
+          writer: channel.writable.getWriter(),
+          writes: Promise.resolve(),
+        };
         instances.set(inst.id, inst);
         void channel.exited.then((exit) => {
           inst.exit = exit;
           inst.socket?.close(4000, JSON.stringify(exit));
         });
         void pumpOutput(inst);
-        return send(res, 201, { instanceId: inst.id, startedAt: inst.startedAt });
+        return send(res, 201, { instanceId: inst.id, startedAt: inst.startedAt, attachToken });
       }
 
       if (req.method === 'GET' && url.pathname === '/instances') {
@@ -126,20 +168,28 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
       if (req.method === 'DELETE' && del) {
         const inst = instances.get(del[1]!);
         if (inst === undefined) return send(res, 404, { code: 'not-found', message: '实例不存在' });
-        await inst.channel.kill();
-        instances.delete(inst.id);
+        await removeInstance(inst);
         return send(res, 204);
       }
       return send(res, 404, { code: 'not-found', message: '接口不存在' });
-    })().catch(() => send(res, 500, { code: 'internal', message: '内部错误' }));
+    })().catch(() => {
+      if (!res.headersSent) send(res, 500, { code: 'internal', message: '内部错误' });
+    });
   });
 
   // stdio relay. Frames carry session credentials: never log their contents.
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   http.on('upgrade', (req, socket, head) => {
     const match = /^\/instances\/([a-z0-9-]+)\/stdio$/.exec(new URL(req.url ?? '/', 'http://host').pathname);
     const inst = match ? instances.get(match[1]!) : undefined;
-    if (!authorized(req.headers.authorization, config.secret) || inst === undefined || inst.socket !== undefined || inst.exit !== undefined) {
+    const token = req.headers['x-attach-token'];
+    const ok =
+      authorized(req.headers.authorization, config.secret) &&
+      inst !== undefined &&
+      inst.socket === undefined &&
+      inst.exit === undefined &&
+      equalSecret(Array.isArray(token) ? token[0] : token, inst.attachTokenHash);
+    if (!ok) {
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       socket.destroy();
       return;
@@ -149,7 +199,8 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
       for (const chunk of inst.buffer.splice(0)) ws.send(chunk);
       inst.buffered = 0;
       ws.on('message', (data: Buffer) => {
-        void inst.writer.write(new Uint8Array(data)).catch(() => undefined);
+        const chunk = new Uint8Array(data);
+        inst.writes = inst.writes.then(() => inst.writer.write(chunk)).catch(() => undefined);
       });
       ws.on('close', () => {
         inst.socket = undefined;
@@ -171,3 +222,5 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
     },
   };
 }
+
+export const instanceDir = (rootDir: string, id: string) => join(rootDir, id);

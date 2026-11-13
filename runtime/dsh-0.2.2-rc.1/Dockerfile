@@ -36,7 +36,10 @@ ENV INSTANCE_ROOT=/var/lib/guling/instances \
     PORT=7070 \
     HOST=0.0.0.0 \
     ALLOWED_COMMANDS=node \
+    ALLOWED_ENTRIES=/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js \
+    ALLOWED_FLAGS=--profile,--patch \
     ALLOWED_ENV=DSH_HOME,DSH_AGENTS_HOME,DSH_TELEMETRY_DISABLED \
+    MAX_INSTANCES=16 \
     NODE_ENV=production
 USER guling
 EXPOSE 7070

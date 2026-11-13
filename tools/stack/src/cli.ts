@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // pnpm stack:<command> — wraps docker compose for the local deployment (ADR-0009).
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ensureEnv, writeGenerated } from './env.ts';
 import { runChecks } from './smoke.ts';
@@ -14,7 +15,7 @@ function composeArgs(args: string[]): string[] {
 }
 
 function compose(args: string[]): number {
-  const result = spawnSync('docker', ['compose', '-f', resolve(composeDir, 'docker-compose.yml'), '--env-file', envPath, ...args], {
+  const result = spawnSync('docker', composeArgs(args), {
     stdio: 'inherit',
     cwd: root,
   });
@@ -23,6 +24,9 @@ function compose(args: string[]): number {
 
 const [command = 'help', ...rest] = process.argv.slice(2);
 const env = ensureEnv(envPath);
+// The DSH runtime version always follows the support matrix's production version (ADR-0004).
+const matrix = JSON.parse(readFileSync(resolve(root, 'packages/kernel-dsh/support-matrix.json'), 'utf8')) as { production: string };
+process.env.DSH_VERSION = matrix.production;
 writeGenerated(composeDir, env);
 
 switch (command) {

@@ -14,7 +14,7 @@ export const HarnessEvent = z.discriminatedUnion('type', [
     ...base,
     toolCallId: z.string(),
     title: z.string(),
-    /** Kernel-facing tool name if known (e.g. mcp__guling__lookup_patient). */
+    /** Kernel-facing tool name if known (as produced by KernelAdapter.mountedToolName). */
     toolName: z.string().optional(),
     status: z.enum(['pending', 'in_progress', 'completed', 'failed']),
     input: z.unknown().optional(),

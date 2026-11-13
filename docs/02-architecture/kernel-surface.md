@@ -12,17 +12,17 @@ verified-by: experiments/src/v1-token.ts, v2-models.ts, v2b-executor.ts, v4-base
 
 | # | 接触面 | 古灵用途 | 0.2.2-rc.1 实测 | 方言字段 |
 |---|---|---|---|---|
-| 1 | 启动器 `dsh --profile acp --patch <f>…`；`--dump-config` | 启动实例；契约测试检查最终组合 | 可用；`--patch` 为最后一层 | `launch` |
-| 2 | profile 组合：bundles `dsh-base` + `dsh-acp-app`，patch 条目 `- id: <行> [disabled] [config]` | 下发 provider、安全基线、preset | patch **整体替换**行 config；后续层可重新开启 | `compile`、`rowDefaults`、`disabledRows` |
-| 3 | `llm-pi-ai` 行 `providers.<路由>`：`api: openai-completions`、`baseURL`、`apiKeyEnv`、`models[]` | 所有模型指向古灵模型网关 | 可用 | `modelBinding` |
+| 1 | 启动器 `dsh --profile acp --patch <f>…`；`--dump-config` | 启动实例；契约测试检查最终组合 | 可用；`--patch` 为最后一层 | `launch.args`、`launch.flags` |
+| 2 | profile 组合：bundles `dsh-base` + `dsh-acp-app`，patch 条目 `- id: <行> [disabled] [config]` | 下发 provider、安全基线、preset | patch **整体替换**行 config；后续层可重新开启 | `providerLayer`、`securityLayer`、`disabledRows`、`forbiddenPackages` |
+| 3 | `llm-pi-ai` 行 `providers.<路由>`：`api: openai-completions`、`baseURL`、`apiKeyEnv`、`models[]` | 所有模型指向古灵模型网关 | 可用 | `providerLayer`、`modelBinding` |
 | 4 | `acp` 行 `provider`、`model` | 会话默认模型 | 可用（`agent-default-model` 在 ACP 下不生效） | `modelBinding` |
-| 5 | ACP 客户端协议（`@agentclientprotocol/sdk` 1.4.0）：`initialize`、`session/new`（cwd、`mcpServers[{type:'http',name,url,headers}]`）、`session/prompt`、`session/cancel`、`session/close`、`session/list`、`session/resume` | 驱动会话 | 全部可用 | `driver` |
+| 5 | ACP 客户端协议（`@agentclientprotocol/sdk` 1.4.0）：`initialize`、`session/new`（cwd、`mcpServers[{type:'http',name,url,headers}]`）、`session/prompt`、`session/cancel`、`session/close`、`session/list`、`session/resume` | 驱动会话 | 全部可用 | `driver.mcpServer`、`driver.stopReasons` |
 | 6 | `session/set_config_option`：配置项 `model`，值为 JSON 字符串 `["<provider>","<model>"]` | 按会话选择模型（orchestrator / executor） | 可用 | `driver.modelOption` |
 | 7 | `session/update` 通知（`agent_message_chunk`、`agent_thought_chunk`、`tool_call`、`tool_call_update`、配置变更、上下文用量） | 时间线、审计 | 可用 | `normalizeEvent` |
-| 8 | `session/request_permission`（仅根 agent，选项 allow_once / reject_once） | 兜底：意外请求一律拒绝 | 空间实例未出现 | `driver.permissions` |
+| 8 | `session/request_permission`（仅根 agent，选项 allow_once / reject_once） | 兜底：意外请求一律拒绝 | 空间实例未出现 | `driver.rejectOptionKinds` |
 | 9 | MCP 工具命名 `mcp__<serverName>__<tool>` | PEP 审计中把工具名映射回古灵工具 | 可用 | `toolName` |
-| 10 | `agent-instructions` 行：`maxBytes`、`projectRootMarkers`、`instructionFileCandidates`、`localInstructionFileCandidates`；首个 pre-step 读入一次 | 三级 AGENTS.md 偏好记忆 | 可用（标记 `.guling-root`） | `instructions` |
-| 11 | 环境变量：`DSH_HOME`、`DSH_AGENTS_HOME`、`DSH_TELEMETRY_DISABLED`、`HOME`、模型密钥变量 | 实例隔离 | 可用 | `launch.env` |
+| 10 | `agent-instructions` 行：`maxBytes`、`projectRootMarkers`、`instructionFileCandidates`、`localInstructionFileCandidates`；首个 pre-step 读入一次 | 三级 AGENTS.md 偏好记忆 | 可用（标记 `.guling-root`） | `securityLayer`（`agent-instructions` 行） |
+| 11 | 环境变量：`DSH_HOME`、`DSH_AGENTS_HOME`、`DSH_TELEMETRY_DISABLED`、`HOME`、模型密钥变量 | 实例隔离 | 可用 | `launch.env`、`launch.dirs` |
 | 12 | 进程退出与 stdin EOF 关闭语义 | 实例生命周期 | stdin EOF → 有界关闭 | `launch` |
 
 ## 安全基线禁用的行（ADR-0014）
@@ -31,7 +31,7 @@ verified-by: experiments/src/v1-token.ts, v2-models.ts, v2b-executor.ts, v4-base
 
 不能禁用（会导致启动失败）：`agent`、`session`、`session-persistence-jsonl`、`llm`、`tools`、`system-prompt`、`session-projection`、`acp-app-startup`、`tool-executor-native`、`agent-loop`、`acp`。
 
-模型可见工具白名单：`mcp__guling__*`、`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`、`todo_write`、`get_goal`、`create_goal`、`update_goal`。DSH 新版本新增的工具行若出现在模型可见工具中，契约测试失败，必须在方言中明确处理。
+模型可见工具白名单（方言 `toolAllowlist`）：`mcp__guling__*`、`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`、`todo_write`、`get_goal`、`create_goal`、`update_goal`。DSH 新版本新增的工具行若出现在模型可见工具中，契约测试失败，必须在方言中明确处理。
 
 ## 明确不碰
 

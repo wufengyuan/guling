@@ -13,6 +13,8 @@ export interface ContractFactory {
   adapter: KernelAdapter;
   /** Starts a launch plan (locally or through runtime-host). `secrets` fills plan.secretEnv. */
   launch(plan: LaunchPlan, secrets: Record<string, string>): StdioChannel | Promise<StdioChannel>;
+  /** Kernel-native tool names that must not be callable in a space instance (local exec, files, network…). */
+  forbiddenToolNames: readonly string[];
 }
 
 export interface ContractRig {
@@ -131,12 +133,16 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
       expect(seen).toContain(factory.adapter.mountedToolName(MOUNT, 'whoami'));
     });
 
-    it('REQ-KER-005 调用不存在的本地执行工具失败', async () => {
+    it('REQ-KER-005 本地执行、文件、网络等原生工具不可调用', async () => {
+      expect(factory.forbiddenToolNames.length).toBeGreaterThan(0);
       const s = await rig.driver.openSession({ workingDirectory: userDir('u1'), toolMounts: rig.mount(newCredential()) });
       const before = rig.tools.calls.length;
-      await rig.driver.prompt(s.sessionId, '[[call:bash {"command":"id","description":"x"}]]');
-      const reply = rig.events.filter((e) => e.type === 'message.delta' && e.sessionId === s.sessionId).map((e) => (e as { text: string }).text).join('');
-      expect(reply).toContain('找不到工具');
+      for (const tool of factory.forbiddenToolNames) {
+        const marker = rig.events.length;
+        await rig.driver.prompt(s.sessionId, `[[call:${tool} {}]]`);
+        const reply = rig.events.slice(marker).filter((e) => e.type === 'message.delta' && e.sessionId === s.sessionId).map((e) => (e as { text: string }).text).join('');
+        expect(reply, tool).toContain('找不到工具');
+      }
       expect(rig.tools.calls.length).toBe(before);
     });
 
