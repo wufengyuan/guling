@@ -146,7 +146,64 @@ export const sessionCheck: Check = async (env) => {
   }
 };
 
-export const CHECKS: Check[] = [loginCheck, sessionCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck];
+/** Real DSH: the model asks via ask_user, the member answers, the session continues (spec 004 AC9). */
+export const approvalCheck: Check = async (env) => {
+  const name = 'server + DSH：ask_user 提问 → 待办 → 回答 → 会话继续';
+  const base = `http://127.0.0.1:${env.EDGE_PORT}`;
+  try {
+    const res = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }) });
+    const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    const json = { 'content-type': 'application/json', cookie };
+    const me = (await (await fetch(`${base}/api/me`, { headers: { cookie } })).json()) as { member: { id: string } };
+    const space = (await (await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: json, body: JSON.stringify({ name: `冒烟待办-${Date.now()}` }) })).json()) as { id: string };
+    await fetch(`${base}/api/admin/spaces/${space.id}/members/${me.member.id}`, { method: 'PUT', headers: json, body: JSON.stringify({ roles: ['member'] }) });
+    const session = (await (await fetch(`${base}/api/sessions`, { method: 'POST', headers: json, body: JSON.stringify({ spaceId: space.id, purpose: 'clinical' }), signal: AbortSignal.timeout(60000) })).json()) as { id: string };
+    const question = `冒烟提问-${Date.now()}`;
+    await fetch(`${base}/api/sessions/${session.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: `[[call:mcp__guling__ask_user {"question":"${question}"}]]` }) });
+    let todo: { id: string } | undefined;
+    for (let i = 0; i < 60 && todo === undefined; i++) {
+      const list = (await (await fetch(`${base}/api/approvals`, { headers: { cookie } })).json()) as { id: string; question: string }[];
+      todo = list.find((t) => t.question === question);
+      if (todo === undefined) await new Promise((r) => setTimeout(r, 500));
+    }
+    if (todo === undefined) return { name, ok: false, detail: 'to-do never appeared' };
+    const decided = await fetch(`${base}/api/approvals/${todo.id}/decision`, { method: 'POST', headers: json, body: JSON.stringify({ action: 'answer', text: '冒烟答复' }) });
+    if (decided.status !== 200) return { name, ok: false, detail: `decision ${decided.status}` };
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 60000);
+    const stream = await fetch(`${base}/api/sessions/${session.id}/events`, { headers: { cookie }, signal: ctrl.signal });
+    const reader = stream.body!.getReader();
+    let text = '';
+    // The scripted model echoes the delivered message ("收到：[古灵待办 …] 已回答：冒烟答复").
+    while (!(text.includes('approval.resolved') && text.includes('收到：[古灵待办'))) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += new TextDecoder().decode(value);
+    }
+    clearTimeout(timer);
+    ctrl.abort();
+    await fetch(`${base}/api/sessions/${session.id}`, { method: 'DELETE', headers: { cookie } });
+    const ok = text.includes('approval.resolved') && text.includes('冒烟答复') && text.includes('收到：[古灵待办');
+    return { name, ok, detail: ok ? 'answer delivered, agent replied' : `events: ${text.slice(-300)}` };
+  } catch (error) {
+    return { name, ok: false, detail: String(error) };
+  }
+};
+
+/** The temporary guling tool service must not be reachable through the edge (spec 004 AC6). */
+export const mcpNotExposedCheck: Check = async (env) => {
+  const name = 'edge：不暴露 /mcp 工具服务';
+  try {
+    const res = await fetch(`http://127.0.0.1:${env.EDGE_PORT}/mcp/i/gsmoke-test-1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    const body = await res.text();
+    const ok = !body.includes('jsonrpc') && !body.includes('身份校验');
+    return { name, ok, detail: `HTTP ${res.status}` };
+  } catch (error) {
+    return { name, ok: false, detail: String(error) };
+  }
+};
+
+export const CHECKS: Check[] = [loginCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck];
 
 export async function runChecks(env: Record<string, string>, ctx: CheckContext, checks: Check[] = CHECKS): Promise<CheckResult[]> {
   return Promise.all(checks.map((check) => check(env, ctx)));

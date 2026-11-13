@@ -83,6 +83,23 @@ describe('REQ-TEN-001 行级安全', () => {
     await expect(asA("insert into session_events (tenant_id, session_id, seq, type, payload) values ($1, $2, 99, 'x', '{}')", [T.a.id, session])).rejects.toThrow(/foreign key/);
   });
 
+  it('spec 004 approvals: tenant A can neither read nor write tenant B to-dos; the expiry sweep crosses tenants', async () => {
+    const { session } = await newSession('b');
+    const id = randomUUID();
+    await db.withTenant(T.b.id, (tx) =>
+      tx.query("insert into approvals (id, tenant_id, session_id, space_id, member_id, kind, title, question, expires_at) values ($1, $2, $3, $4, $5, 'question', 'q', 'q?', now() - interval '1 second')", [id, T.b.id, session, ids.spaceB, ids.memberB]),
+    );
+    const asA = (sql: string, params: unknown[]) => db.withTenant(T.a.id, async (tx) => (await tx.query(sql, params)).rows);
+    expect(await asA('select 1 from approvals where id = $1', [id])).toEqual([]);
+    expect(await asA("update approvals set status = 'answered' where id = $1 returning id", [id])).toEqual([]);
+    await expect(asA("insert into approvals (id, tenant_id, session_id, space_id, member_id, kind, title, question, expires_at) values ($1, $2, $3, $4, $5, 'question', 'q', 'q?', now())", [randomUUID(), T.b.id, session, ids.spaceB, ids.memberB])).rejects.toThrow(/row-level security/);
+    // The application role cannot rewrite the question (column grants).
+    await expect(db.withTenant(T.b.id, (tx) => tx.query("update approvals set question = 'x' where id = $1", [id]))).rejects.toThrow(/permission denied/);
+    const due = await db.withPlatform(async (tx) => (await tx.query<{ id: string; tenant_id: string }>('select tenant_id, id from ops_approvals_to_expire(1000)')).rows);
+    expect(due).toContainEqual({ tenant_id: T.b.id, id });
+    await db.withTenant(T.b.id, (tx) => tx.query("update approvals set status = 'expired', decided_at = now() where id = $1", [id]));
+  });
+
   it('every table with a tenant_id column has row-level security enabled and forced', async () => {
     const rows = await db.withOwner(async (tx) =>
       (
@@ -216,7 +233,7 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
     );
     expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_web_session']);
     const ops = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select p.proname, coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname like 'ops\\_%' group by p.proname")).rows);
-    expect(ops).toHaveLength(2);
+    expect(ops).toHaveLength(3);
     expect(ops.every((o) => o.pub === false)).toBe(true);
     expect(rows.every((r) => r.pub === false)).toBe(true);
   });

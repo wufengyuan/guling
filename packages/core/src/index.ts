@@ -20,3 +20,16 @@ export {
   type RuntimeLauncher,
 } from './runtime-pool.ts';
 export { EventLog, SessionService, type EventStore, type Purpose, type SessionConfig, type SessionRecord, type SessionStatus, type SessionStore, type SessionSweepSource, type StoredEvent } from './sessions.ts';
+export {
+  APPROVAL_STATUSES,
+  ApprovalService,
+  DEFAULT_APPROVAL_TIMEOUTS,
+  MAX_PENDING_PER_SESSION,
+  type ApprovalConfig,
+  type ApprovalKind,
+  type ApprovalRecord,
+  type ApprovalStatus,
+  type ApprovalStore,
+  type ApprovalSweepSource,
+  type NewApproval,
+} from './approvals.ts';

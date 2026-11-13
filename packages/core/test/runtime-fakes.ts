@@ -1,7 +1,7 @@
 // In-memory ports and a controllable fake kernel channel for runtime-pool and session tests.
 import type { KernelAdapter, KernelDriver, KernelProfile, LaunchPlan, StdioChannel } from '@guling/kernel-port';
 import { FakeKernelAdapter } from '@guling/kernel-contract';
-import type { EventStore, InstanceRecord, InstanceStore, InstructionScope, InstructionStore, KernelRegistry, RuntimeLauncher, SessionRecord, SessionStore, StoredEvent, WorkspaceFs } from '../src/index.ts';
+import type { ApprovalRecord, ApprovalStatus, ApprovalStore, EventStore, InstanceRecord, InstanceStore, NewApproval, InstructionScope, InstructionStore, KernelRegistry, RuntimeLauncher, SessionRecord, SessionStore, StoredEvent, WorkspaceFs } from '../src/index.ts';
 
 export class TestChannel implements StdioChannel {
   readable = new ReadableStream<Uint8Array>();
@@ -157,5 +157,50 @@ export class MemoryFs implements WorkspaceFs {
   }
   async removeFile(p: string) {
     this.files.delete(p);
+  }
+}
+
+export class MemoryApprovals implements ApprovalStore {
+  rows = new Map<string, ApprovalRecord>();
+  failInsert = false;
+  /** Session ids treated as ended (the database checks the sessions table). */
+  ended = new Set<string>();
+  async insert(a: NewApproval, maxPending: number) {
+    if (this.failInsert) throw new Error('db down');
+    if (this.ended.has(a.sessionId)) return 'session-ended' as const;
+    if ([...this.rows.values()].filter((r) => r.sessionId === a.sessionId && r.status === 'pending').length >= maxPending) return 'limit' as const;
+    const r: ApprovalRecord = { ...a, status: 'pending', answer: null, decidedBy: null, createdAt: new Date(), decidedAt: null };
+    this.rows.set(a.id, r);
+    return { ...r };
+  }
+  async get(_t: string, id: string) {
+    const r = this.rows.get(id);
+    return r && { ...r };
+  }
+  async listByMember(_t: string, memberId: string, status: ApprovalStatus, limit: number) {
+    return [...this.rows.values()].filter((r) => r.memberId === memberId && r.status === status).slice(0, limit);
+  }
+  async resolve(_t: string, id: string, status: ApprovalStatus, decidedBy: string | null, answer: string | null, beforeDeadline = false) {
+    const r = this.rows.get(id);
+    if (r === undefined || r.status !== 'pending') return undefined;
+    if (beforeDeadline && r.expiresAt <= new Date()) return undefined;
+    Object.assign(r, { status, decidedBy, answer, decidedAt: new Date() });
+    return { ...r };
+  }
+  async reopen(_t: string, id: string, from: ApprovalStatus) {
+    const r = this.rows.get(id);
+    if (r === undefined || r.status !== from) return false;
+    Object.assign(r, { status: 'pending', decidedBy: null, answer: null, decidedAt: null });
+    return true;
+  }
+  async cancelForSession(_t: string, sessionId: string) {
+    const out: ApprovalRecord[] = [];
+    for (const r of this.rows.values()) {
+      if (r.sessionId === sessionId && r.status === 'pending') {
+        Object.assign(r, { status: 'cancelled', decidedAt: new Date() });
+        out.push({ ...r });
+      }
+    }
+    return out;
   }
 }

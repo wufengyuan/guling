@@ -1,0 +1,258 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { KernelProfile } from '@guling/kernel-port';
+import { startSimModel, type SimModelServer } from '@guling/sim-model';
+import { ApprovalService, CredentialService, EventLog, RuntimePool, SessionService, WorkspaceService, type AuditSink, type CredentialContext, type Principal, type TenancyService } from '../src/index.ts';
+import { MemoryCredentialStore } from './fakes.ts';
+import { MemoryApprovals, MemoryEvents, MemoryFs, MemoryInstances, MemoryInstructions, MemoryKernels, MemoryLauncher, MemorySessions } from './runtime-fakes.ts';
+
+const T = '11111111-1111-4111-8111-111111111111';
+const SPACE = '33333333-3333-4333-8333-333333333333';
+const alice: Principal = { tenantId: T, memberId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', platformAdmin: false, tenantRoles: [], spaceRoles: new Map([[SPACE, ['member']]]) };
+const bob: Principal = { ...alice, memberId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' };
+let sim: SimModelServer;
+const pools: RuntimePool[] = [];
+
+beforeAll(async () => {
+  sim = await startSimModel();
+});
+afterAll(async () => sim.close());
+afterEach(async () => {
+  for (const p of pools.splice(0)) await p.shutdown();
+});
+
+function setup(options: { auditFails?: (type: string) => boolean } = {}) {
+  const launcher = new MemoryLauncher();
+  const pool = new RuntimePool({ store: new MemoryInstances(), launcher, kernels: new MemoryKernels() }, { backoffMs: [10] });
+  pools.push(pool);
+  const principals = new Map<string, Principal>([
+    [alice.memberId, alice],
+    [bob.memberId, bob],
+  ]);
+  const tenancy = {
+    assertCanEnterSpace: async (p: Principal, s: string) => {
+      if (!p.spaceRoles.has(s)) throw Object.assign(new Error('no'), { status: 403 });
+    },
+    principal: async (_t: string, m: string) => principals.get(m)!,
+  } as unknown as TenancyService;
+  const audits: { type: string; target: string }[] = [];
+  const audit: AuditSink = {
+    record: (e) => {
+      if (options.auditFails?.(e.type)) throw new Error('audit down');
+      audits.push({ type: e.type, target: e.target });
+    },
+  };
+  const credStore = new MemoryCredentialStore();
+  const events = new MemoryEvents();
+  const sessionStore = new MemorySessions();
+  const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'K', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
+  const sessions = new SessionService({
+    pool,
+    kernels: new MemoryKernels(),
+    tenancy,
+    workspace: new WorkspaceService('/data/ws', new MemoryFs(), new MemoryInstructions()),
+    credentials: new CredentialService(credStore),
+    store: sessionStore,
+    events: new EventLog(events),
+    config: { profileFor: async () => profile, kernelVersionFor: async () => '1.0.0', credentialHeader: 'x-guling-session', maxQueuedPrompts: 4 },
+  });
+  const store = new MemoryApprovals();
+  const due: { tenantId: string; id: string }[] = [];
+  const approvals = new ApprovalService({ store, sessions, tenancy, audit, sweepSource: { toExpire: async () => due.splice(0) } });
+  const contextOf = async (p: Principal): Promise<CredentialContext> => {
+    const s = await sessions.create(p, { spaceId: SPACE, purpose: 'clinical' });
+    return { tenantId: T, memberId: p.memberId, spaceId: SPACE, sessionId: s.id, instanceId: s.instanceId, parentSessionId: null };
+  };
+  return { approvals, sessions, store, events, audits, due, principals, sessionStore, contextOf, launcher };
+}
+
+describe('REQ-APR-001 待办', () => {
+  it('ask_user creates a pending to-do at once and records approval.requested in the session', async () => {
+    const { approvals, events, audits, contextOf } = setup();
+    const ctx = await contextOf(alice);
+    const a = await approvals.ask(ctx, { question: '请确认就诊科室', options: ['心内科', '神经内科'] });
+    expect(a).toMatchObject({ status: 'pending', kind: 'question', title: '请确认就诊科室', options: ['心内科', '神经内科'], memberId: alice.memberId });
+    expect(a.expiresAt.getTime() - Date.now()).toBeGreaterThan(29 * 60_000);
+    expect(events.rows.find((e) => e.sessionId === ctx.sessionId && e.type === 'approval.requested')?.payload.approvalId).toBe(a.id);
+    expect(audits).toContainEqual({ type: 'approval.requested', target: a.id });
+    expect((await approvals.list(alice)).map((x) => x.id)).toEqual([a.id]);
+  });
+
+  it('AC2b: at most 20 pending to-dos per session', async () => {
+    const { approvals, contextOf } = setup();
+    const ctx = await contextOf(alice);
+    for (let i = 0; i < 20; i++) await approvals.ask(ctx, { question: `问题 ${i}` });
+    await expect(approvals.ask(ctx, { question: '再问一个' })).rejects.toMatchObject({ status: 429 });
+  });
+
+  it('AC2b: concurrent asks cannot overshoot the limit; a closed session takes no new to-dos', async () => {
+    const { approvals, store, contextOf } = setup();
+    const ctx = await contextOf(alice);
+    const results = await Promise.allSettled(Array.from({ length: 30 }, (_, i) => approvals.ask(ctx, { question: `并发 ${i}` })));
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(20);
+    store.ended.add(ctx.sessionId);
+    store.rows.clear();
+    await expect(approvals.ask(ctx, { question: '会话已结束' })).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('AC4: a to-do past its deadline cannot be answered before the sweeper runs', async () => {
+    const { approvals, store, contextOf } = setup();
+    const a = await approvals.ask(await contextOf(alice), { question: 'x' });
+    store.rows.get(a.id)!.expiresAt = new Date(Date.now() - 1000);
+    await expect(approvals.decide(alice, a.id, { action: 'answer', text: '晚了' })).rejects.toMatchObject({ status: 409, message: '待办已超时' });
+  });
+
+  it('AC6: refuses executor credentials, members who left the space, and invalid input', async () => {
+    const { approvals, principals, contextOf } = setup();
+    const ctx = await contextOf(alice);
+    await expect(approvals.ask({ ...ctx, parentSessionId: ctx.sessionId }, { question: 'x' })).rejects.toMatchObject({ status: 403 });
+    await expect(approvals.ask(ctx, { question: '  ' })).rejects.toMatchObject({ status: 400 });
+    await expect(approvals.ask(ctx, { question: 'x', options: Array.from({ length: 9 }, (_, i) => `o${i}`) })).rejects.toMatchObject({ status: 400 });
+    principals.set(alice.memberId, { ...alice, spaceRoles: new Map() });
+    await expect(approvals.ask(ctx, { question: '离开空间后还能问吗' })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("AC2: another member's to-do is not found; the title hides personal data", async () => {
+    const { approvals, contextOf } = setup();
+    const a = await approvals.ask(await contextOf(alice), { question: '患者电话 13812345678 是否正确' });
+    expect(a.title).toBe('待回答的问题');
+    await expect(approvals.decide(bob, a.id, { action: 'reject' })).rejects.toMatchObject({ status: 404 });
+    expect(await approvals.list(bob)).toEqual([]);
+  });
+
+  it('AC7: an insert failure after the request audit leaves a request-failed audit record and no to-do', async () => {
+    const { approvals, store, audits, contextOf } = setup();
+    const ctx = await contextOf(alice);
+    store.failInsert = true;
+    await expect(approvals.ask(ctx, { question: 'x' })).rejects.toThrow('db down');
+    const requested = audits.find((x) => x.type === 'approval.requested')!;
+    expect(audits).toContainEqual({ type: 'approval.request-failed', target: requested.target });
+    expect(store.rows.size).toBe(0);
+  });
+
+  it('AC7: no to-do when the request audit fails', async () => {
+    const { approvals, store, contextOf } = setup({ auditFails: (t) => t === 'approval.requested' });
+    await expect(approvals.ask(await contextOf(alice), { question: 'x' })).rejects.toThrow('audit down');
+    expect(store.rows.size).toBe(0);
+  });
+});
+
+describe('REQ-APR-002 处理后投递回会话', () => {
+  it('an answer is delivered to the session as a message and the agent replies', async () => {
+    const { approvals, events, contextOf } = setup();
+    const ctx = await contextOf(alice);
+    const a = await approvals.ask(ctx, { question: '请确认科室' });
+    const done = await approvals.decide(alice, a.id, { action: 'answer', text: '心内科' });
+    expect(done).toMatchObject({ status: 'answered', answer: '心内科', decidedBy: alice.memberId });
+    const mine = () => events.rows.filter((e) => e.sessionId === ctx.sessionId);
+    const delivered = mine().find((e) => e.type === 'user.message' && e.payload.origin === 'approval');
+    expect(delivered?.payload.text).toBe(`[古灵待办 ${a.id.replace(/-/g, '').slice(0, 8)}] 已回答：心内科`);
+    expect(mine().find((e) => e.type === 'approval.resolved')?.payload).toMatchObject({ approvalId: a.id, status: 'answered', delivered: true });
+    await expect.poll(() => mine().some((e) => e.type === 'message.delta' && String(e.payload.text).includes('已回答：心内科'))).toBe(true);
+  });
+
+  it('a second or concurrent decision is a conflict (409)', async () => {
+    const { approvals, contextOf } = setup();
+    const a = await approvals.ask(await contextOf(alice), { question: 'x' });
+    const results = await Promise.allSettled([approvals.decide(alice, a.id, { action: 'reject' }), approvals.decide(alice, a.id, { action: 'answer', text: '好' })]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((r) => r.status === 'rejected')).toMatchObject({ reason: { status: 409 } });
+  });
+
+  it('AC7: when the decision audit fails the decision is undone (503) and nothing is delivered', async () => {
+    const { approvals, store, events, contextOf } = setup({ auditFails: (t) => t === 'approval.decided' });
+    const ctx = await contextOf(alice);
+    const a = await approvals.ask(ctx, { question: 'x' });
+    await expect(approvals.decide(alice, a.id, { action: 'answer', text: '好' })).rejects.toMatchObject({ status: 503 });
+    expect(store.rows.get(a.id)).toMatchObject({ status: 'pending', answer: null, decidedBy: null, decidedAt: null });
+    expect(events.rows.some((e) => e.sessionId === ctx.sessionId && e.payload.origin === 'approval')).toBe(false);
+  });
+
+  it('an answer needs text; leaving the space blocks deciding (403)', async () => {
+    const { approvals, contextOf } = setup();
+    const a = await approvals.ask(await contextOf(alice), { question: 'x' });
+    await expect(approvals.decide(alice, a.id, { action: 'answer' })).rejects.toMatchObject({ status: 400 });
+    await expect(approvals.decide({ ...alice, spaceRoles: new Map() }, a.id, { action: 'reject' })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('AC3: when delivery is not possible the decision stands and approval.resolved says delivered: false', async () => {
+    const { approvals, sessions, events, contextOf } = setup();
+    const ctx = await contextOf(alice);
+    const a = await approvals.ask(ctx, { question: 'x' });
+    sessions.deliver = async () => false; // session ended or queue full
+    const done = await approvals.decide(alice, a.id, { action: 'answer', text: '好' });
+    expect(done.status).toBe('answered');
+    expect(events.rows.find((e) => e.type === 'approval.resolved' && e.payload.approvalId === a.id)?.payload).toMatchObject({ status: 'answered', delivered: false });
+    expect(events.rows.some((e) => e.sessionId === ctx.sessionId && e.payload.origin === 'approval')).toBe(false);
+  });
+
+  it('closing the session cancels its to-dos, so a later decision is a conflict (409) and nothing is emitted', async () => {
+    const { approvals, sessions, events, contextOf } = setup();
+    const ctx = await contextOf(alice);
+    const a = await approvals.ask(ctx, { question: 'x' });
+    const b = await approvals.ask(ctx, { question: 'y' });
+    await sessions.close(alice, ctx.sessionId);
+    // Closing cancelled both: deciding is now a conflict.
+    await expect(approvals.decide(alice, a.id, { action: 'reject' })).rejects.toMatchObject({ status: 409 });
+    expect(events.rows.filter((e) => e.type === 'approval.resolved' && [a.id, b.id].includes(String(e.payload.approvalId)))).toEqual([]);
+  });
+});
+
+describe('REQ-APR-003 超时与取消', () => {
+  it('the sweeper expires overdue to-dos and delivers a timeout-as-rejection', async () => {
+    const { approvals, events, audits, due, contextOf } = setup();
+    const ctx = await contextOf(alice);
+    const a = await approvals.ask(ctx, { question: 'x' });
+    due.push({ tenantId: T, id: a.id });
+    expect(await approvals.sweep()).toBe(1);
+    expect(events.rows.find((e) => e.sessionId === ctx.sessionId && e.payload.origin === 'approval')?.payload.text).toContain('已超时（按拒绝处理）');
+    expect(audits).toContainEqual({ type: 'approval.expired', target: a.id });
+    expect(await approvals.sweep()).toBe(0);
+  });
+
+  it('closing the session cancels its pending to-dos with an audit record and no session event', async () => {
+    const { approvals, sessions, store, events, audits, contextOf } = setup();
+    const ctx = await contextOf(alice);
+    const a = await approvals.ask(ctx, { question: 'x' });
+    await sessions.close(alice, ctx.sessionId);
+    expect(store.rows.get(a.id)!.status).toBe('cancelled');
+    expect(audits).toContainEqual({ type: 'approval.cancelled', target: a.id });
+    const mine = events.rows.filter((e) => e.sessionId === ctx.sessionId).map((e) => e.type);
+    expect(mine.at(-1)).toBe('session.closed');
+  });
+});
+
+describe('REQ-APR-003 中断', () => {
+  it('an instance crash interrupts the session and cancels its pending to-dos', async () => {
+    const { approvals, store, audits, contextOf, launcher } = setup();
+    const ctx = await contextOf(alice);
+    const a = await approvals.ask(ctx, { question: 'x' });
+    launcher.channels.get(ctx.instanceId)!.crash();
+    await expect.poll(() => store.rows.get(a.id)!.status).toBe('cancelled');
+    expect(audits).toContainEqual({ type: 'approval.cancelled', target: a.id });
+  });
+
+  it('expiry and cancellation audit failures raise alerts without blocking', async () => {
+    const logs: Record<string, unknown>[] = [];
+    const { approvals, sessions, store, due, contextOf } = setup({ auditFails: (t) => t === 'approval.expired' || t === 'approval.cancelled' });
+    (approvals as unknown as { log: (e: Record<string, unknown>) => void }).log = (e) => void logs.push(e);
+    const ctx = await contextOf(alice);
+    const a = await approvals.ask(ctx, { question: 'x' });
+    const b = await approvals.ask(ctx, { question: 'y' });
+    due.push({ tenantId: T, id: a.id });
+    expect(await approvals.sweep()).toBe(1);
+    await sessions.close(alice, ctx.sessionId);
+    expect(store.rows.get(b.id)!.status).toBe('cancelled');
+    expect(logs.filter((e) => e.event === 'approval.audit-failed' && e.level === 'alert')).toHaveLength(2);
+  });
+});
+
+describe('REQ-SES-007 内部投递', () => {
+  it('deliver queues only into active sessions', async () => {
+    const { sessions, contextOf } = setup();
+    const ctx = await contextOf(alice);
+    expect(await sessions.deliver(T, ctx.sessionId, 'hello', 'approval')).toBe(true);
+    await sessions.close(alice, ctx.sessionId);
+    expect(await sessions.deliver(T, ctx.sessionId, 'hello', 'approval')).toBe(false);
+    expect(await sessions.deliver(T, '99999999-9999-4999-8999-999999999999', 'x', 'approval')).toBe(false);
+  });
+});

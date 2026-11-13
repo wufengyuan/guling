@@ -109,8 +109,14 @@ export class RuntimePool {
     this.log({ level: 'alert', event: 'instance.remove-failed', tenantId, instanceId, error: String(error) });
   }
 
-  private listenerFailed(tenantId: string, instanceId: string, error: unknown): void {
-    this.log({ level: 'alert', event: 'instance.failure-handler-failed', tenantId, instanceId, error: String(error) });
+  private async notifyFailure(tenantId: string, instanceId: string): Promise<void> {
+    for (const listener of this.failureListeners) {
+      try {
+        await listener(tenantId, instanceId); // inside try: synchronous throws are caught too
+      } catch (error) {
+        this.log({ level: 'alert', event: 'instance.failure-handler-failed', tenantId, instanceId, error: String(error) });
+      }
+    }
   }
 
   onInstanceFailure(listener: InstanceFailureListener): void {
@@ -202,7 +208,7 @@ export class RuntimePool {
     const hadSessions = l.record.activeSessions > 0 || l.record.status === 'ready';
     this.log({ event: 'instance.failed', tenantId: l.record.tenantId, instanceId: l.record.id, reason });
     await this.stop(l, 'failed');
-    for (const listener of this.failureListeners) await Promise.resolve(listener(l.record.tenantId, l.record.id)).catch((e: unknown) => this.listenerFailed(l.record.tenantId, l.record.id, e));
+    await this.notifyFailure(l.record.tenantId, l.record.id);
     if (hadSessions && !this.stopped) void this.restartRoute(l, 0);
   }
 
@@ -278,7 +284,7 @@ export class RuntimePool {
     for (const o of orphans) {
       await this.launcher.remove(o.host, o.id).catch((e: unknown) => this.removeFailed(o.tenantId, o.id, e));
       await this.store.setStatus(o.tenantId, o.id, 'failed');
-      for (const listener of this.failureListeners) await Promise.resolve(listener(o.tenantId, o.id)).catch((e: unknown) => this.listenerFailed(o.tenantId, o.id, e));
+      await this.notifyFailure(o.tenantId, o.id);
     }
     return orphans.length;
   }

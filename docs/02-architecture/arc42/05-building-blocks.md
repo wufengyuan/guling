@@ -105,7 +105,7 @@ flowchart TB
 | 产物沉淀发布 | 控制面 | 交付物与文件变更事件 | 产物中心：入库、审核、版本、溯源、复用为模板 | 事件 |
 | 多用户 / 多租户 | 接入层 + 运行时 | 会话、后台任务按会话隔离 | 租户隔离、会话归属、实例池调度、配额、上下文插件 | 驱动、插件 |
 | 上下文与记忆 | 控制面 + 数据平面 | 会话存储（按工作目录分组）、上下文压缩、AGENTS.md 指令链 | 记忆服务（四个范围）、抽取与确认、MCP 记忆工具 | cwd、AGENTS.md、MCP |
-| 审批与人工确认 | 控制面 | 提问工具、权限审批（需外部应答者） | 待办中心、审批流、写回确认、紧急访问审批，网关替 DSH 应答 | 驱动 |
+| 审批与人工确认 | 控制面 | 提问工具、权限审批（需外部应答者） | 待办中心、审批流、写回确认、紧急访问审批；处理结果作为新消息投递回会话（ADR-0013） | MCP `ask_user`（`guling` 挂载）+ 会话消息投递 |
 | 评测与反馈 | 控制面 | 无 | 评测集、回归、红队、反馈，接入发布闸门与升级流水线 | 驱动、事件 |
 | 用户自建 agent | 控制面 | preset、persona、skill、子 agent | Agent 工厂：配置 → patch → 试跑 → 闸门 → 评审 → 发布 | patch |
 | 审计 | 横切 | 会话事件日志 | 汇聚权限决策、出域判定、监督结论，哈希链 WORM | 事件 |
@@ -119,7 +119,7 @@ flowchart TB
 | 向量库 | pgvector（同库） | 知识库与记忆检索 | 同上 |
 | 对象存储 | SeaweedFS（S3 API），或客户已有 S3 兼容存储 | 附件、产物、沙箱文件、审计归档 | compose `seaweedfs` |
 | 缓存与发布订阅 | Valkey | SSE 多副本扇出、限流 | compose `valkey` |
-| 消息与任务 | pg-boss（PostgreSQL 内）；规模大时 NATS JetStream | 定时任务、审批超时、入库任务 | 随 server |
+| 消息与任务 | pg-boss（PostgreSQL 内）；规模大时 NATS JetStream | 定时任务、入库任务；审批超时与会话清扫在单副本阶段为 server 进程内每分钟清扫（不新增组件），多副本（7.1）时迁到 pg-boss 或数据库咨询锁 | 随 server |
 | 高可用与灾备 | PostgreSQL 主从 + 时间点恢复；对象存储多副本 | RPO / RTO（NFR-AVL-003） | 生产形态 |
 | 多环境 | dev / test / staging / prod | 见 [部署视图 7.5](07-deployment.md) | — |
 | 审计与可观测（横切） | 审计哈希链（`packages/core` 审计模块 + PostgreSQL 只追加表 + WORM 归档）；OpenTelemetry → VictoriaMetrics / VictoriaLogs / Jaeger / Grafana | 防篡改审计、取证包、监控面板、成本计量 | 审计随 server / data-plane；可观测为 compose profile `obs` |

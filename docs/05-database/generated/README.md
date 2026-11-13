@@ -14,6 +14,7 @@
 | [public.sessions](public.sessions.md)                     | 14      |         | BASE TABLE |
 | [public.session_events](public.session_events.md)         | 6       |         | BASE TABLE |
 | [public.instruction_texts](public.instruction_texts.md)   | 6       |         | BASE TABLE |
+| [public.approvals](public.approvals.md)                   | 15      |         | BASE TABLE |
 
 ## Stored procedures and functions
 
@@ -178,6 +179,7 @@
 | public.auth_kernel_credential           | record           | p_credential_hash text                 | FUNCTION |
 | public.ops_live_instances               | record           |                                        | FUNCTION |
 | public.ops_sessions_to_close            | record           | p_limit integer                        | FUNCTION |
+| public.ops_approvals_to_expire          | record           | p_limit integer                        | FUNCTION |
 
 ## Relations
 

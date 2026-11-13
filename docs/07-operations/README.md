@@ -35,6 +35,8 @@ server（`apps/server`）主要环境变量。密钥一律以 `<名称>_FILE` �
 | `MODEL_IDS` | 模型列表，首个为默认 | — |
 | `WORKSPACE_ROOT` | 工作目录根（共享卷，server 读写、运行时只读） | — |
 | `TOOL_BUS_URL` | 工具总线地址 | 步骤 3.1（PEP）之前生产拒绝 |
+| `HITL_URL` | server 自身的内部地址，用于挂载临时 `guling` 工具服务（`ask_user`，步骤 3.1 前） | 可用于生产；与 `TOOL_BUS_URL` 同时配置时拒绝启动 |
+| `APPROVAL_TIMEOUT_QUESTION` / `APPROVAL_TIMEOUT_WRITE` | 待办超时秒数（默认 1800 / 86400） | 60–604800，越界拒绝启动 |
 | `COOKIE_SECURE` | Web 会话 Cookie 是否 Secure | 生产必须为 true，除非 `GULING_ALLOW_INSECURE_COOKIE=1`（只用于本地 HTTP） |
 | `TRUSTED_PROXIES` | 可信边缘代理网段（CIDR） | 只填边缘网关网段 |
 

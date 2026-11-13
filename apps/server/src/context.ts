@@ -1,8 +1,10 @@
 // Shared request context and server types (kept separate from app.ts to avoid import cycles).
 import type { FastifyRequest } from 'fastify';
-import { DomainError, type AuditSink, type IdentityProvider, type InstructionService, type Principal, type RateLimiter, type RuntimePool, type SessionService, type TenancyService, type WebSession, type WebSessionService } from '@guling/core';
+import { DomainError, type ApprovalService, type AuditSink, type CredentialService, type IdentityProvider, type InstructionService, type Principal, type RateLimiter, type RuntimePool, type SessionService, type TenancyService, type WebSession, type WebSessionService } from '@guling/core';
 
 export const SESSION_COOKIE = 'guling_session';
+/** Header carrying the opaque session credential on the `guling` tool mount (ADR-0010). */
+export const CREDENTIAL_HEADER = 'x-guling-session';
 
 export interface ServerDeps {
   identity: IdentityProvider;
@@ -10,6 +12,9 @@ export interface ServerDeps {
   webSessions: WebSessionService;
   tenancy: TenancyService;
   sessions: SessionService;
+  approvals: ApprovalService;
+  /** Verifies session credentials presented to the server-hosted `guling` tool service (spec 004). */
+  credentials: CredentialService;
   instructions: InstructionService;
   audit: AuditSink;
   runtime: {
@@ -31,6 +36,8 @@ export interface ServerOptions {
   logLevel?: string;
   /** SSE heartbeat and permission re-check interval (default 15 s; tests shorten it). */
   sseHeartbeatMs?: number;
+  /** Serve the temporary `guling` tool service on /mcp (HITL_URL configured, spec 004). */
+  hitl?: boolean;
 }
 
 export interface RequestContext {

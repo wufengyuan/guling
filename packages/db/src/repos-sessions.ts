@@ -1,5 +1,5 @@
 // PostgreSQL implementations of the runtime/session ports (spec 003). RLS applies to every tenant-scoped call.
-import type { EventStore, InstanceRecord, InstanceStatus, InstanceStore, InstructionScope, InstructionStore, SessionRecord, SessionStatus, SessionStore, SessionSweepSource, StoredEvent } from '@guling/core';
+import type { ApprovalRecord, ApprovalStatus, ApprovalStore, ApprovalSweepSource, EventStore, InstanceRecord, InstanceStatus, InstanceStore, InstructionScope, InstructionStore, NewApproval, SessionRecord, SessionStatus, SessionStore, SessionSweepSource, StoredEvent } from '@guling/core';
 import type { Database } from './pool.ts';
 
 interface InstanceRow {
@@ -187,5 +187,105 @@ export class PgInstructionStore implements InstructionStore {
         [tenantId, scope, scopeId, content, updatedBy],
       ),
     );
+  }
+}
+
+interface ApprovalRow {
+  id: string;
+  tenant_id: string;
+  session_id: string;
+  space_id: string;
+  member_id: string;
+  kind: ApprovalRecord['kind'];
+  title: string;
+  question: string;
+  options: string[];
+  status: ApprovalStatus;
+  answer: string | null;
+  decided_by: string | null;
+  created_at: Date;
+  expires_at: Date;
+  decided_at: Date | null;
+}
+const APPROVAL_COLS = 'id, tenant_id, session_id, space_id, member_id, kind, title, question, options, status, answer, decided_by, created_at, expires_at, decided_at';
+const toApproval = (r: ApprovalRow): ApprovalRecord => ({
+  id: r.id,
+  tenantId: r.tenant_id,
+  sessionId: r.session_id,
+  spaceId: r.space_id,
+  memberId: r.member_id,
+  kind: r.kind,
+  title: r.title,
+  question: r.question,
+  options: r.options,
+  status: r.status,
+  answer: r.answer,
+  decidedBy: r.decided_by,
+  createdAt: r.created_at,
+  expiresAt: r.expires_at,
+  decidedAt: r.decided_at,
+});
+
+export class PgApprovalStore implements ApprovalStore {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async insert(a: NewApproval, maxPending: number): Promise<ApprovalRecord | 'limit' | 'session-ended'> {
+    return this.db.withTenant(a.tenantId, async (tx) => {
+      // Serialise inserts per session (transaction-scoped advisory lock), so the count below cannot race.
+      await tx.query("select pg_advisory_xact_lock(hashtextextended('approvals:' || $1, 0))", [a.sessionId]);
+      const live = await tx.query("select 1 from sessions where id = $1 and status in ('starting', 'active')", [a.sessionId]);
+      if (live.rowCount === 0) return 'session-ended' as const;
+      const { rows: counted } = await tx.query<{ n: number }>("select count(*)::int as n from approvals where session_id = $1 and status = 'pending'", [a.sessionId]);
+      if (counted[0]!.n >= maxPending) return 'limit' as const;
+      const { rows } = await tx.query<ApprovalRow>(
+        `insert into approvals (id, tenant_id, session_id, space_id, member_id, kind, title, question, options, expires_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning ${APPROVAL_COLS}`,
+        [a.id, a.tenantId, a.sessionId, a.spaceId, a.memberId, a.kind, a.title, a.question, JSON.stringify(a.options), a.expiresAt],
+      );
+      return toApproval(rows[0]!);
+    });
+  }
+  async get(tenantId: string, id: string): Promise<ApprovalRecord | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<ApprovalRow>(`select ${APPROVAL_COLS} from approvals where id = $1`, [id]));
+    return rows[0] && toApproval(rows[0]);
+  }
+  async listByMember(tenantId: string, memberId: string, status: ApprovalStatus, limit: number): Promise<ApprovalRecord[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<ApprovalRow>(`select ${APPROVAL_COLS} from approvals where member_id = $1 and status = $2 order by created_at desc limit $3`, [memberId, status, limit]),
+    );
+    return rows.map(toApproval);
+  }
+  async resolve(tenantId: string, id: string, status: ApprovalStatus, decidedBy: string | null, answer: string | null, beforeDeadline = false): Promise<ApprovalRecord | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<ApprovalRow>(
+        `update approvals set status = $2, decided_by = $3, answer = $4, decided_at = now() where id = $1 and status = 'pending' and (not $5 or expires_at > now()) returning ${APPROVAL_COLS}`,
+        [id, status, decidedBy, answer, beforeDeadline],
+      ),
+    );
+    return rows[0] && toApproval(rows[0]);
+  }
+  async reopen(tenantId: string, id: string, fromStatus: ApprovalStatus): Promise<boolean> {
+    const { rowCount } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query("update approvals set status = 'pending', decided_by = null, answer = null, decided_at = null where id = $1 and status = $2", [id, fromStatus]),
+    );
+    return (rowCount ?? 0) > 0;
+  }
+  async cancelForSession(tenantId: string, sessionId: string): Promise<ApprovalRecord[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<ApprovalRow>(`update approvals set status = 'cancelled', decided_at = now() where session_id = $1 and status = 'pending' returning ${APPROVAL_COLS}`, [sessionId]),
+    );
+    return rows.map(toApproval);
+  }
+}
+
+export class PgApprovalSweepSource implements ApprovalSweepSource {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async toExpire(limit: number): Promise<{ tenantId: string; id: string }[]> {
+    const { rows } = await this.db.withPlatform((tx) => tx.query<{ tenant_id: string; id: string }>('select tenant_id, id from ops_approvals_to_expire($1)', [limit]));
+    return rows.map((r) => ({ tenantId: r.tenant_id, id: r.id }));
   }
 }

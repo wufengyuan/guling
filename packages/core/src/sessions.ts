@@ -110,6 +110,11 @@ export interface SessionConfig {
   kernelVersionFor(tenantId: string, spaceId: string): Promise<string>;
   /** Tool bus mounted into every session (undefined until step 3.1). */
   toolBusUrl?: string;
+  /**
+   * Server-hosted `guling` tool service (`ask_user` only) until the tool bus exists (spec 004). Mutually exclusive
+   * with `toolBusUrl` (the composition root refuses both).
+   */
+  hitlUrl?: string;
   credentialHeader: string;
   maxQueuedPrompts?: number;
 }
@@ -143,6 +148,7 @@ export class SessionService {
   private readonly log: (event: Record<string, unknown>) => void;
   private readonly sweepSource: SessionSweepSource | undefined;
   private sweeper: ReturnType<typeof setInterval> | undefined;
+  private readonly endedListeners: ((tenantId: string, sessionId: string) => Promise<void> | void)[] = [];
 
   constructor(deps: {
     pool: RuntimePool;
@@ -221,6 +227,7 @@ export class SessionService {
         this.queues.delete(s.id);
         await this.events.append(tenantId, s.id, 'session.interrupted', { reason: '内核实例异常，会话已中断，请新建会话' }).catch(() => undefined);
         this.events.forget(s.id);
+        await this.notifyEnded(tenantId, s.id);
       } catch (error) {
         this.log({ level: 'alert', event: 'session.interrupt-failed', tenantId, sessionId: s.id, error: String(error) });
       }
@@ -243,7 +250,14 @@ export class SessionService {
     try {
       record = await this.store.insert({ id: crypto.randomUUID(), tenantId: p.tenantId, spaceId: input.spaceId, memberId: p.memberId, instanceId, purpose: input.purpose, preset: input.preset ?? null });
       const credential = await this.credentials.issue({ tenantId: p.tenantId, memberId: p.memberId, spaceId: input.spaceId, sessionId: record.id, instanceId, parentSessionId: null });
-      const toolMounts: ToolMount[] = this.config.toolBusUrl ? [{ name: 'guling', url: this.config.toolBusUrl, headers: { [this.config.credentialHeader]: credential } }] : [];
+      const headers = { [this.config.credentialHeader]: credential };
+      // The instance id in the URL is written here, never chosen by the model; the tool service checks it against
+      // the instance the credential is bound to.
+      const toolMounts: ToolMount[] = this.config.toolBusUrl
+        ? [{ name: 'guling', url: this.config.toolBusUrl, headers }]
+        : this.config.hitlUrl
+          ? [{ name: 'guling', url: `${this.config.hitlUrl.replace(/\/+$/, '')}/mcp/i/${instanceId}`, headers }]
+          : [];
       kernelSessionId = (await driver.openSession({ workingDirectory, toolMounts })).sessionId;
       if (!(await this.store.activate(p.tenantId, record.id, kernelSessionId))) throw new DomainError('unavailable', '内核实例异常，会话创建失败，请稍后再试');
       await this.events.append(p.tenantId, record.id, 'session.started', { purpose: input.purpose });
@@ -308,23 +322,60 @@ export class SessionService {
   /** Queues a message (serial per session, bounded). Resolves when the kernel finished the turn. */
   async prompt(p: Principal, sessionId: string, text: string): Promise<{ queued: number }> {
     const s = await this.get(p, sessionId);
+    const queued = await this.enqueue(s, text, undefined);
+    if (queued === undefined) throw new DomainError('rate-limited', '消息排队已满，请稍后再发');
+    return { queued };
+  }
+
+  /**
+   * Internal entry without a principal (spec 004: approval results). Queues the text like a user message when
+   * the session is active; returns false when it is not, or when the queue is full.
+   */
+  async deliver(tenantId: string, sessionId: string, text: string, origin: 'approval'): Promise<boolean> {
+    const s = await this.store.get(tenantId, sessionId);
+    if (s === undefined || s.status !== 'active' || s.expiresAt <= this.clock.now() || this.pool.driverOf(s.instanceId) === undefined) return false;
+    return (await this.enqueue(s, text, origin)) !== undefined;
+  }
+
+  /** Serial per-session queue (bounded). Returns the queue depth, or undefined when full. */
+  private async enqueue(s: SessionRecord, text: string, origin: 'approval' | undefined): Promise<number | undefined> {
     const driver = this.driverFor(s);
-    const q = this.queues.get(sessionId) ?? { tail: Promise.resolve(), depth: 0 };
-    if (q.depth >= (this.config.maxQueuedPrompts ?? 4)) throw new DomainError('rate-limited', '消息排队已满，请稍后再发');
+    const q = this.queues.get(s.id) ?? { tail: Promise.resolve(), depth: 0 };
+    if (q.depth >= (this.config.maxQueuedPrompts ?? 4)) return undefined;
     q.depth++;
-    this.queues.set(sessionId, q);
-    await this.events.append(p.tenantId, sessionId, 'user.message', { text });
-    if (s.title === null) await this.store.setTitle(p.tenantId, sessionId, titleFrom(text)).catch(() => undefined);
+    this.queues.set(s.id, q);
+    try {
+      await this.events.append(s.tenantId, s.id, 'user.message', origin === undefined ? { text } : { text, origin });
+    } catch (error) {
+      q.depth--; // the slot was never used: do not leak it
+      throw error;
+    }
+    if (s.title === null && origin === undefined) await this.store.setTitle(s.tenantId, s.id, titleFrom(text)).catch(() => undefined);
     q.tail = q.tail
       .catch(() => undefined)
       .then(() => driver.prompt(s.kernelSessionId!, text))
       .catch(async () => {
-        await this.events.append(p.tenantId, sessionId, 'turn.failed', { message: '本轮处理失败' }).catch(() => undefined);
+        await this.events.append(s.tenantId, s.id, 'turn.failed', { message: '本轮处理失败' }).catch(() => undefined);
       })
       .finally(() => {
         q.depth--;
       });
-    return { queued: q.depth };
+    return q.depth;
+  }
+
+  /** Called after a session closed (incl. sweep) or was interrupted; its terminal event is already written. */
+  onSessionEnded(listener: (tenantId: string, sessionId: string) => Promise<void> | void): void {
+    this.endedListeners.push(listener);
+  }
+
+  private async notifyEnded(tenantId: string, sessionId: string): Promise<void> {
+    for (const listener of this.endedListeners) {
+      try {
+        await listener(tenantId, sessionId); // inside try: synchronous throws are caught too
+      } catch (error) {
+        this.log({ level: 'alert', event: 'session.ended-listener-failed', tenantId, sessionId, error: String(error) });
+      }
+    }
   }
 
   async cancel(p: Principal, sessionId: string): Promise<void> {
@@ -349,6 +400,7 @@ export class SessionService {
     if (s.status === 'active') await this.pool.release(s.tenantId, s.instanceId);
     await this.events.append(s.tenantId, s.id, 'session.closed', { reason }).catch(() => undefined);
     this.events.forget(s.id);
+    await this.notifyEnded(s.tenantId, s.id);
   }
 
   /**

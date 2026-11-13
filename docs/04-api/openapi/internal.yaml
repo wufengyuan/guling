@@ -13,6 +13,7 @@ tags:
   - name: auth
   - name: admin
   - name: sessions
+  - name: approvals
 paths:
   /api/auth/login:
     post:
@@ -560,6 +561,55 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /api/approvals:
+    get:
+      operationId: listApprovals
+      x-req: [REQ-APR-001]
+      tags: [approvals]
+      description: 本人的待办（默认只列 pending）；已不能进入的空间中的待办不列出。
+      parameters:
+        - { name: status, in: query, required: false, schema: { $ref: '#/components/schemas/ApprovalStatus' } }
+      responses:
+        '200':
+          description: 待办列表（最近 200 条）
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Approval' } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/approvals/{approvalId}/decision:
+    post:
+      operationId: decideApproval
+      x-req: [REQ-APR-002]
+      tags: [approvals]
+      description: |
+        处理本人的待办。`question` 类型：`answer`（需 `text`）或 `reject`。只有 pending 可处理，重复或并发处理返回 409。
+        处理结果作为一条消息排入原会话（会话仍为 active 时），agent 继续执行。他人待办 404；已不能进入待办所在空间 403；审计写入失败时撤销处理并返回 503。
+      parameters:
+        - { name: approvalId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties:
+                action: { type: string, enum: [answer, reject] }
+                text: { type: string, minLength: 1, maxLength: 2000 }
+      responses:
+        '200':
+          description: 已处理
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Approval' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     cookieAuth: { type: apiKey, in: cookie, name: guling_session }
@@ -642,6 +692,23 @@ components:
         title: { oneOf: [{ type: string }, { type: 'null' }] }
         createdAt: { type: string, format: date-time }
         expiresAt: { type: string, format: date-time }
+    ApprovalStatus: { type: string, enum: [pending, answered, approved, rejected, expired, cancelled] }
+    Approval:
+      type: object
+      required: [id, sessionId, spaceId, kind, title, question, options, status, answer, createdAt, expiresAt, decidedAt]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        sessionId: { $ref: '#/components/schemas/Id' }
+        spaceId: { $ref: '#/components/schemas/Id' }
+        kind: { type: string, enum: [question, write] }
+        title: { type: string }
+        question: { type: string }
+        options: { type: array, items: { type: string } }
+        status: { $ref: '#/components/schemas/ApprovalStatus' }
+        answer: { oneOf: [{ type: string }, { type: 'null' }] }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        decidedAt: { oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
     Instructions:
       type: object
       additionalProperties: false

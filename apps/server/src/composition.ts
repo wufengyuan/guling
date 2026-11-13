@@ -3,7 +3,9 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
 import {
+  ApprovalService,
   CredentialService,
+  DEFAULT_APPROVAL_TIMEOUTS,
   EventLog,
   InstructionService,
   LocalIdentityProvider,
@@ -14,6 +16,7 @@ import {
   WebSessionService,
   WorkspaceService,
   routeKeyOf,
+  type ApprovalKind,
   type AuditSink,
   type KernelRegistry,
   type RuntimeLauncher,
@@ -21,6 +24,8 @@ import {
 } from '@guling/core';
 import {
   Database,
+  PgApprovalStore,
+  PgApprovalSweepSource,
   PgCredentialStore,
   PgEventStore,
   PgInstanceStore,
@@ -36,7 +41,8 @@ import { DshAdapter, supportMatrix } from '@guling/kernel-dsh';
 import { launchRemote } from '@guling/runtime-launcher';
 import type { ServerDeps } from './context.ts';
 
-export const CREDENTIAL_HEADER = 'x-guling-session';
+export { CREDENTIAL_HEADER } from './context.ts';
+import { CREDENTIAL_HEADER } from './context.ts';
 
 /** Until step 2.8: security events go to the structured log (spec 002 AC4b). */
 export function logAuditSink(log: (obj: Record<string, unknown>) => void): AuditSink {
@@ -57,6 +63,9 @@ export interface RuntimeConfig {
   modelIds: string[];
   workspaceRoot: string;
   toolBusUrl?: string;
+  /** Server-hosted `guling` tool service until step 3.1 (spec 004); exclusive with toolBusUrl. */
+  hitlUrl?: string;
+  approvalTimeouts?: Partial<Record<ApprovalKind, number>>;
   /** Override adapters (tests use the fake kernel). */
   adapterFor?: (version: string) => KernelAdapter;
   fs?: WorkspaceFs;
@@ -132,7 +141,23 @@ export function composeServices(
     events: new EventLog(new PgEventStore(db)),
     log,
     sweepSource: new PgSessionSweepSource(db),
-    config: { profileFor: async () => profile, kernelVersionFor, credentialHeader: CREDENTIAL_HEADER, ...(runtime.toolBusUrl ? { toolBusUrl: runtime.toolBusUrl } : {}) },
+    config: {
+      profileFor: async () => profile,
+      kernelVersionFor,
+      credentialHeader: CREDENTIAL_HEADER,
+      ...(runtime.toolBusUrl ? { toolBusUrl: runtime.toolBusUrl } : {}),
+      ...(runtime.hitlUrl ? { hitlUrl: runtime.hitlUrl } : {}),
+    },
+  });
+  // Registered here, before main's reconcileOnStartup(): interrupted sessions also cancel their to-dos.
+  const approvals = new ApprovalService({
+    store: new PgApprovalStore(db),
+    sweepSource: new PgApprovalSweepSource(db),
+    sessions,
+    tenancy,
+    audit,
+    log,
+    config: { timeoutSeconds: { ...DEFAULT_APPROVAL_TIMEOUTS, ...runtime.approvalTimeouts } },
   });
   const reconcileTenantRoutes = async (tenantId: string) => {
     const spaces = (await tenancy.spacesOf(tenantId)).filter((s) => s.status === 'active');
@@ -148,6 +173,8 @@ export function composeServices(
       webSessions,
       tenancy,
       sessions,
+      approvals,
+      credentials,
       instructions: new InstructionService(instructionStore, { audit, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
       audit,
       runtime: { pool, reconcileTenantRoutes },

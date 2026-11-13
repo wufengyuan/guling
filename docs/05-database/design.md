@@ -8,7 +8,7 @@ status: draft
 
 - PostgreSQL 17 + pgvector；SQL 保持 PG 兼容子集（ADR-0007）。
 - 所有业务表带 `tenant_id uuid not null`，`enable` + `force row level security`，策略 `tenant_isolation`：`using` 与 `with check` 均为 `tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid`（未设置租户时匹配 0 行）；应用以非超级用户、非表所有者角色 `guling_app` 连接；每个事务 `set_config('app.tenant_id', …, true)`；只用参数化 SQL（ADR-0015）。
-- 无租户上下文的查找（登录、Web 会话、内核凭据）与跨租户运维查询（server 启动对账 `ops_live_instances`、会话清扫 `ops_sessions_to_close`）只能经 security definer 函数：固定 `search_path`、撤销 public 执行权限、只按哈希或精确键查找、只返回必要字段。
+- 无租户上下文的查找（登录、Web 会话、内核凭据）与跨租户运维查询（server 启动对账 `ops_live_instances`、会话清扫 `ops_sessions_to_close`、待办超时清扫 `ops_approvals_to_expire`）只能经 security definer 函数：固定 `search_path`、撤销 public 执行权限、只按哈希或精确键查找、只返回必要字段。
 - 平台级表（`tenants`）不带 RLS；应用角色只有列级写权限，只允许平台管理接口调用。平台管理员是 `members.platform_admin` 标记，只能由初始化命令设置。
 - 迁移为手写 SQL（`packages/db/migrations/NNNN_<名称>.sql`），只进不退；数据字典由 tbls 生成到 `generated/`。
 - 每个字段在迁移注释中标注数据级别与是否加密，格式 `L<0-3> 加密:<是|否> <说明>`，例如 `comment on column members.password_hash is 'L3 加密:否 scrypt 哈希（不可逆）'`；docs-gate 检查。
@@ -23,6 +23,7 @@ status: draft
 | 0002_credential_expiry_and_lockout | kernel_credentials.expires_at（最长 7 天）；auth_kernel_credential 增加到期条件；members 登录失败计数与锁定（原子 SQL） |
 | 0003_sessions | kernel_instances、sessions、session_events、instruction_texts；kernel_credentials → sessions 外键（NOT VALID）；ops_live_instances |
 | 0004_session_gates | auth_kernel_credential 增加会话存活条件；ops_sessions_to_close；sessions 清扫部分索引；sessions.title、session_events.payload 改标 L3 |
+| 0005_approvals | approvals（待办）；ops_approvals_to_expire |
 
 L3 自由文本列（会话标题、事件载荷）的列级加密随步骤 4.3（OpenBao 信封加密）落地；在此之前为明文存储，只有行级安全、应用角色列级授权与数据库网络隔离（只对 app 网段开放）作为补偿，登记为残余风险 R12（[11 风险](../02-architecture/arc42/11-risks.md)）。生产部署要求启用数据盘加密（见[运维文档](../07-operations/README.md#配置项)）。
 

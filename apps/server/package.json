@@ -16,10 +16,12 @@
     "@guling/core": "workspace:*",
     "@guling/crypto": "workspace:*",
     "@guling/db": "workspace:*",
-    "fastify": "5.12.8",
     "@guling/kernel-dsh": "workspace:*",
     "@guling/kernel-port": "workspace:*",
-    "@guling/runtime-launcher": "workspace:*"
+    "@guling/runtime-launcher": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "fastify": "5.12.8",
+    "zod": "4.1.12"
   },
   "devDependencies": {
     "@guling/kernel-contract": "workspace:*",

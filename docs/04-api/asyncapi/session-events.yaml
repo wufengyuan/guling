@@ -1,7 +1,7 @@
 asyncapi: 3.0.0
 info:
   title: 古灵会话事件流
-  version: 0.1.1
+  version: 0.2.0
   description: |
     `GET /api/sessions/{sessionId}/events`（SSE）推送的事件。每条 SSE 消息：`id` = 会话内序号，
     `event` = 事件类型，`data` = JSON 载荷。内核事件由 kernel-dsh 方言归一化（REQ-SES-006）；
@@ -28,6 +28,8 @@ channels:
       kernelUnknown: { $ref: '#/components/messages/kernelUnknown' }
       sessionInterrupted: { $ref: '#/components/messages/sessionInterrupted' }
       sessionClosed: { $ref: '#/components/messages/sessionClosed' }
+      approvalRequested: { $ref: '#/components/messages/approvalRequested' }
+      approvalResolved: { $ref: '#/components/messages/approvalResolved' }
 operations:
   receiveSessionEvents:
     action: receive
@@ -35,7 +37,7 @@ operations:
 components:
   messages:
     sessionStarted: { name: session.started, payload: { type: object, properties: { purpose: { type: string } } } }
-    userMessage: { name: user.message, payload: { type: object, required: [text], properties: { text: { type: string } } } }
+    userMessage: { name: user.message, payload: { type: object, required: [text], properties: { text: { type: string }, origin: { type: string, enum: [approval], description: 由待办处理结果投递（规格 004）；缺省为用户直接发送 } } } }
     messageDelta: { name: message.delta, payload: { type: object, required: [text], properties: { text: { type: string } } } }
     thoughtDelta: { name: thought.delta, payload: { type: object, required: [text], properties: { text: { type: string } } } }
     toolCall:
@@ -65,3 +67,25 @@ components:
     kernelUnknown: { name: kernel.unknown, payload: { type: object, properties: { kind: { type: string }, raw: { description: 已脱敏的原始 update 本体（不含内核会话 id） } } } }
     sessionInterrupted: { name: session.interrupted, payload: { type: object, properties: { reason: { type: string } } } }
     sessionClosed: { name: session.closed, payload: { type: object, properties: { reason: { type: string } } } }
+    approvalRequested:
+      name: approval.requested
+      payload:
+        type: object
+        required: [approvalId, kind, title, question, expiresAt]
+        properties:
+          approvalId: { type: string, format: uuid }
+          kind: { type: string, enum: [question, write] }
+          title: { type: string }
+          question: { type: string }
+          options: { type: array, items: { type: string } }
+          expiresAt: { type: string, format: date-time }
+    approvalResolved:
+      name: approval.resolved
+      payload:
+        type: object
+        required: [approvalId, status, delivered]
+        properties:
+          approvalId: { type: string, format: uuid }
+          status: { type: string, enum: [answered, approved, rejected, expired], description: 会话结束时的取消只写审计，不产生本事件 }
+          answer: { type: string }
+          delivered: { type: boolean, description: 结果是否已排入会话（会话已结束或队列已满时为 false）。投递成功时，带 `origin: approval` 的 `user.message` 排在本事件之前 }
