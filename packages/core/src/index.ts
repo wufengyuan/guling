@@ -5,3 +5,18 @@ export { LOCK_MINUTES, LocalIdentityProvider, MAX_FAILED_LOGINS, RateLimiter, ty
 export { SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, WebSessionService, type WebSession, type WebSessionRecord, type WebSessionStore } from './web-sessions.ts';
 export { CREDENTIAL_PATTERN, CredentialService, type CredentialCheck, type CredentialContext, type CredentialStore } from './credentials.ts';
 export { TenancyService, type AuditSink, type Member, type Space, type SpaceMember, type Status, type Tenant, type TenancyRepo } from './tenancy.ts';
+export { InstructionService, ROOT_MARKER, SENSITIVE_PATTERNS, WorkspaceService, sensitiveFindings, type InstructionScope, type InstructionStore, type WorkspaceFs } from './workspace.ts';
+export {
+  RuntimePool,
+  instanceIdOf,
+  routeKeyOf,
+  type InstanceFailureListener,
+  type InstanceRecord,
+  type InstanceStatus,
+  type InstanceStore,
+  type KernelBinding,
+  type KernelRegistry,
+  type PoolOptions,
+  type RuntimeLauncher,
+} from './runtime-pool.ts';
+export { EventLog, SessionService, type EventStore, type Purpose, type SessionConfig, type SessionRecord, type SessionStatus, type SessionStore, type StoredEvent } from './sessions.ts';

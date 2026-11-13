@@ -1,0 +1,171 @@
+// PostgreSQL implementations of the runtime/session ports (spec 003). RLS applies to every tenant-scoped call.
+import type { EventStore, InstanceRecord, InstanceStatus, InstanceStore, InstructionScope, InstructionStore, SessionRecord, SessionStatus, SessionStore, StoredEvent } from '@guling/core';
+import type { Database } from './pool.ts';
+
+interface InstanceRow {
+  id: string;
+  tenant_id: string;
+  route_key: string;
+  kernel_version: string;
+  dialect: string;
+  host: string;
+  status: InstanceStatus;
+  active_sessions: number;
+  restarts: number;
+}
+const toInstance = (r: InstanceRow): InstanceRecord => ({ id: r.id, tenantId: r.tenant_id, routeKey: r.route_key, kernelVersion: r.kernel_version, dialect: r.dialect, host: r.host, status: r.status, activeSessions: r.active_sessions, restarts: r.restarts });
+
+export class PgInstanceStore implements InstanceStore {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async insert(r: InstanceRecord): Promise<void> {
+    await this.db.withTenant(r.tenantId, (tx) =>
+      tx.query('insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, status, active_sessions, restarts) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [
+        r.id,
+        r.tenantId,
+        r.routeKey,
+        r.kernelVersion,
+        r.dialect,
+        r.host,
+        r.status,
+        r.activeSessions,
+        r.restarts,
+      ]),
+    );
+  }
+  async setStatus(tenantId: string, id: string, status: InstanceStatus): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_instances set status = $2, updated_at = now() where id = $1', [id, status]));
+  }
+  async setSessions(tenantId: string, id: string, n: number): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_instances set active_sessions = $2, updated_at = now() where id = $1', [id, n]));
+  }
+  async list(tenantId: string): Promise<InstanceRecord[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<InstanceRow>('select * from kernel_instances order by started_at desc limit 200'));
+    return rows.map(toInstance);
+  }
+  async liveAcrossTenants(): Promise<{ tenantId: string; id: string; host: string }[]> {
+    const { rows } = await this.db.withPlatform((tx) => tx.query<{ tenant_id: string; id: string; host: string }>('select tenant_id, id, host from ops_live_instances()'));
+    return rows.map((r) => ({ tenantId: r.tenant_id, id: r.id, host: r.host }));
+  }
+}
+
+interface SessionRow {
+  id: string;
+  tenant_id: string;
+  space_id: string;
+  member_id: string;
+  instance_id: string;
+  kernel_session_id: string | null;
+  purpose: SessionRecord['purpose'];
+  preset: string | null;
+  status: SessionStatus;
+  title: string | null;
+  created_at: Date;
+  expires_at: Date;
+}
+const SESSION_COLS = 'id, tenant_id, space_id, member_id, instance_id, kernel_session_id, purpose, preset, status, title, created_at, expires_at';
+const toSession = (r: SessionRow): SessionRecord => ({
+  id: r.id,
+  tenantId: r.tenant_id,
+  spaceId: r.space_id,
+  memberId: r.member_id,
+  instanceId: r.instance_id,
+  kernelSessionId: r.kernel_session_id,
+  purpose: r.purpose,
+  preset: r.preset,
+  status: r.status,
+  title: r.title,
+  createdAt: r.created_at,
+  expiresAt: r.expires_at,
+});
+
+export class PgSessionStore implements SessionStore {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async insert(r: Omit<SessionRecord, 'createdAt' | 'expiresAt' | 'kernelSessionId' | 'status' | 'title'>): Promise<SessionRecord> {
+    const { rows } = await this.db.withTenant(r.tenantId, (tx) =>
+      tx.query<SessionRow>(`insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, preset) values ($1,$2,$3,$4,$5,$6,$7) returning ${SESSION_COLS}`, [
+        r.id,
+        r.tenantId,
+        r.spaceId,
+        r.memberId,
+        r.instanceId,
+        r.purpose,
+        r.preset,
+      ]),
+    );
+    return toSession(rows[0]!);
+  }
+  async activate(tenantId: string, id: string, kernelSessionId: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query("update sessions set kernel_session_id = $2, status = 'active', updated_at = now() where id = $1", [id, kernelSessionId]));
+  }
+  async setStatus(tenantId: string, id: string, status: SessionStatus): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) =>
+      tx.query("update sessions set status = $2, updated_at = now(), closed_at = case when $2 = 'closed' then now() else closed_at end where id = $1", [id, status]),
+    );
+  }
+  async setTitle(tenantId: string, id: string, title: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update sessions set title = $2 where id = $1 and title is null', [id, title]));
+  }
+  async get(tenantId: string, id: string): Promise<SessionRecord | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SessionRow>(`select ${SESSION_COLS} from sessions where id = $1`, [id]));
+    return rows[0] && toSession(rows[0]);
+  }
+  async listByMember(tenantId: string, memberId: string): Promise<SessionRecord[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SessionRow>(`select ${SESSION_COLS} from sessions where member_id = $1 order by created_at desc limit 100`, [memberId]));
+    return rows.map(toSession);
+  }
+  async activeOnInstance(tenantId: string, instanceId: string): Promise<SessionRecord[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SessionRow>(`select ${SESSION_COLS} from sessions where instance_id = $1 and status in ('starting', 'active')`, [instanceId]));
+    return rows.map(toSession);
+  }
+}
+
+export class PgEventStore implements EventStore {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  /** Callers serialise appends per session (EventLog); max(seq)+1 is then gap-free. */
+  async append(tenantId: string, sessionId: string, type: string, payload: Record<string, unknown>): Promise<StoredEvent> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ seq: string; created_at: Date }>(
+        'insert into session_events (tenant_id, session_id, seq, type, payload) select $1, $2, coalesce(max(seq), 0) + 1, $3, $4 from session_events where session_id = $2 returning seq, created_at',
+        [tenantId, sessionId, type, JSON.stringify(payload)],
+      ),
+    );
+    return { seq: Number(rows[0]!.seq), type, payload, at: rows[0]!.created_at.toISOString() };
+  }
+  async after(tenantId: string, sessionId: string, seq: number, limit: number): Promise<StoredEvent[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ seq: string; type: string; payload: Record<string, unknown>; created_at: Date }>(
+        'select seq, type, payload, created_at from session_events where session_id = $1 and seq > $2 order by seq limit $3',
+        [sessionId, seq, limit],
+      ),
+    );
+    return rows.map((r) => ({ seq: Number(r.seq), type: r.type, payload: r.payload, at: r.created_at.toISOString() }));
+  }
+}
+
+export class PgInstructionStore implements InstructionStore {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async get(tenantId: string, scope: InstructionScope, scopeId: string): Promise<string | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ content: string }>('select content from instruction_texts where scope = $1 and scope_id = $2', [scope, scopeId]));
+    return rows[0]?.content;
+  }
+  async put(tenantId: string, scope: InstructionScope, scopeId: string, content: string, updatedBy: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) =>
+      tx.query(
+        'insert into instruction_texts (tenant_id, scope, scope_id, content, updated_by) values ($1,$2,$3,$4,$5) on conflict (tenant_id, scope, scope_id) do update set content = excluded.content, updated_by = excluded.updated_by, updated_at = now()',
+        [tenantId, scope, scopeId, content, updatedBy],
+      ),
+    );
+  }
+}

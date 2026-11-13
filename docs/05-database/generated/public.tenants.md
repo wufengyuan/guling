@@ -4,13 +4,13 @@
 
 ## Columns
 
-| Name       | Type                     | Default           | Nullable | Children                                                              | Parents | Comment                                         |
-| ---------- | ------------------------ | ----------------- | -------- | --------------------------------------------------------------------- | ------- | ----------------------------------------------- |
-| id         | uuid                     | gen_random_uuid() | false    | [public.members](public.members.md) [public.spaces](public.spaces.md) |         | L1 加密:否 租户标识                                    |
-| code       | text                     |                   | false    |                                                                       |         | L1 加密:否 租户代码，登录时使用，创建后不可修改                      |
-| name       | text                     |                   | false    |                                                                       |         | L1 加密:否 租户名称                                    |
-| status     | text                     | 'active'::text    | false    |                                                                       |         | L1 加密:否 active / disabled                       |
-| created_at | timestamp with time zone | now()             | false    |                                                                       |         | L1 加密:否 创建时间                                    |
+| Name       | Type                     | Default           | Nullable | Children                                                                                                                                                                            | Parents | Comment                                         |
+| ---------- | ------------------------ | ----------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ----------------------------------------------- |
+| id         | uuid                     | gen_random_uuid() | false    | [public.members](public.members.md) [public.spaces](public.spaces.md) [public.kernel_instances](public.kernel_instances.md) [public.instruction_texts](public.instruction_texts.md) |         | L1 加密:否 租户标识                                    |
+| code       | text                     |                   | false    |                                                                                                                                                                                     |         | L1 加密:否 租户代码，登录时使用，创建后不可修改                      |
+| name       | text                     |                   | false    |                                                                                                                                                                                     |         | L1 加密:否 租户名称                                    |
+| status     | text                     | 'active'::text    | false    |                                                                                                                                                                                     |         | L1 加密:否 active / disabled                       |
+| created_at | timestamp with time zone | now()             | false    |                                                                                                                                                                                     |         | L1 加密:否 创建时间                                    |
 
 ## Constraints
 

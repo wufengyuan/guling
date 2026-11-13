@@ -273,6 +273,13 @@ importers:
       '@guling/kernel-port':
         specifier: workspace:*
         version: link:../kernel-port
+    devDependencies:
+      '@guling/kernel-contract':
+        specifier: workspace:*
+        version: link:../kernel-contract
+      '@guling/sim-model':
+        specifier: workspace:*
+        version: link:../sim-model
 
   packages/crypto: {}
 

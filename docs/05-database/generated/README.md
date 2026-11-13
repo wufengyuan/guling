@@ -10,6 +10,10 @@
 | [public.space_members](public.space_members.md)           | 4       |         | BASE TABLE |
 | [public.web_sessions](public.web_sessions.md)             | 8       |         | BASE TABLE |
 | [public.kernel_credentials](public.kernel_credentials.md) | 10      |         | BASE TABLE |
+| [public.kernel_instances](public.kernel_instances.md)     | 11      |         | BASE TABLE |
+| [public.sessions](public.sessions.md)                     | 14      |         | BASE TABLE |
+| [public.session_events](public.session_events.md)         | 6       |         | BASE TABLE |
+| [public.instruction_texts](public.instruction_texts.md)   | 6       |         | BASE TABLE |
 
 ## Stored procedures and functions
 
@@ -172,6 +176,7 @@
 | public.auth_login_lookup                | record           | p_tenant_code text, p_login text       | FUNCTION |
 | public.auth_web_session                 | record           | p_token_hash text                      | FUNCTION |
 | public.auth_kernel_credential           | record           | p_credential_hash text                 | FUNCTION |
+| public.ops_live_instances               | record           |                                        | FUNCTION |
 
 ## Relations
 

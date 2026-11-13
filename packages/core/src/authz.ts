@@ -28,7 +28,12 @@ export type Action =
   | 'space.status'
   | 'space.members.read'
   | 'space.members.manage'
-  | 'audit.read';
+  | 'audit.read'
+  | 'instance.list'
+  | 'instance.restart'
+  | 'space.kernel'
+  | 'instructions.tenant.write'
+  | 'instructions.space.write';
 
 export interface Resource {
   spaceId?: string;
@@ -62,6 +67,13 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
       return isTenantAdmin(p) || ownsSpace(p, r.spaceId) || p.tenantRoles.includes('auditor');
     case 'audit.read':
       return p.tenantRoles.includes('auditor') || p.platformAdmin;
+    case 'instance.list':
+    case 'instance.restart':
+    case 'space.kernel':
+    case 'instructions.tenant.write':
+      return isTenantAdmin(p);
+    case 'instructions.space.write':
+      return isTenantAdmin(p) || ownsSpace(p, r.spaceId);
   }
 }
 

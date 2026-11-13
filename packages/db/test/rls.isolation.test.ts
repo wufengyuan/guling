@@ -29,6 +29,17 @@ afterAll(async () => {
   await db.close();
 });
 
+/** Credentials reference a session (0003): create an instance and a session in tenant B. */
+async function newSessionB(): Promise<string> {
+  const instance = `rls-${randomUUID().slice(0, 12)}`;
+  const session = randomUUID();
+  await db.withTenant(T.b.id, async (tx) => {
+    await tx.query("insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host) values ($1, $2, 'k', 'v', 'd', 'h')", [instance, T.b.id]);
+    await tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose) values ($1, $2, $3, $4, $5, 'clinical')", [session, T.b.id, ids.spaceB, ids.memberB, instance]);
+  });
+  return session;
+}
+
 describe('REQ-TEN-001 行级安全', () => {
   it('without tenant context the application role sees no tenant rows', async () => {
     const rows = await db.withPlatform(async (tx) => (await tx.query('select id from members')).rows);
@@ -86,7 +97,7 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
 
   it('kernel credential lookup fails closed for revoked credentials and disabled members or spaces', async () => {
     const cred = `gls_${suffix}`;
-    const session = randomUUID();
+    const session = await newSessionB();
     await db.withTenant(T.b.id, (tx) => tx.query("insert into kernel_credentials (credential_hash, tenant_id, member_id, space_id, session_id, instance_id) values ($1, $2, $3, $4, $5, 'inst-1')", [sha(cred), T.b.id, ids.memberB, ids.spaceB, session]));
     const lookup = () => db.withPlatform(async (tx) => (await tx.query('select tenant_id, session_id, instance_id from auth_kernel_credential($1)', [sha(cred)])).rows);
     expect(await lookup()).toEqual([{ tenant_id: T.b.id, session_id: session, instance_id: 'inst-1' }]);
@@ -102,7 +113,8 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
 
   it('expired kernel credentials are rejected', async () => {
     const cred = `gls_exp_${suffix}`;
-    await db.withTenant(T.b.id, (tx) => tx.query("insert into kernel_credentials (credential_hash, tenant_id, member_id, space_id, session_id, instance_id, expires_at) values ($1, $2, $3, $4, $5, 'inst-1', now() - interval '1 second')", [sha(cred), T.b.id, ids.memberB, ids.spaceB, randomUUID()]));
+    const session = await newSessionB();
+    await db.withTenant(T.b.id, (tx) => tx.query("insert into kernel_credentials (credential_hash, tenant_id, member_id, space_id, session_id, instance_id, expires_at) values ($1, $2, $3, $4, $5, 'inst-1', now() - interval '1 second')", [sha(cred), T.b.id, ids.memberB, ids.spaceB, session]));
     expect(await db.withPlatform(async (tx) => (await tx.query('select 1 from auth_kernel_credential($1)', [sha(cred)])).rows)).toEqual([]);
   });
 
@@ -117,6 +129,19 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
     expect([locked?.failedLogins, locked?.lockedUntil !== null]).toEqual([0, true]);
   });
 
+  it('a credential cannot reference a session that does not exist (0003 foreign key)', async () => {
+    await expect(
+      db.withTenant(T.b.id, (tx) => tx.query("insert into kernel_credentials (credential_hash, tenant_id, member_id, space_id, session_id, instance_id) values ($1, $2, $3, $4, $5, 'x')", [sha(randomUUID()), T.b.id, ids.memberB, ids.spaceB, randomUUID()])),
+    ).rejects.toThrow(/foreign key/);
+  });
+
+  it('the startup reconciliation function lists live instances across tenants without exposing other data', async () => {
+    await newSessionB();
+    const rows = await db.withPlatform(async (tx) => (await tx.query<Record<string, unknown>>('select * from ops_live_instances()')).rows);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(Object.keys(rows[0]!).toSorted()).toEqual(['host', 'id', 'status', 'tenant_id']);
+  });
+
   it('lookup functions are not executable by PUBLIC', async () => {
     const rows = await db.withOwner(
       async (tx) =>
@@ -127,6 +152,8 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
         ).rows,
     );
     expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_web_session']);
+    const ops = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname = 'ops_live_instances'")).rows);
+    expect(ops).toEqual([{ pub: false }]);
     expect(rows.every((r) => r.pub === false)).toBe(true);
   });
 });

@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest';
+import { InstructionService, WorkspaceService, can, type Principal } from '../src/index.ts';
+import { MemoryFs, MemoryInstructions } from './runtime-fakes.ts';
+
+const T = '11111111-1111-4111-8111-111111111111';
+const S = '33333333-3333-4333-8333-333333333333';
+const M = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const admin: Principal = { tenantId: T, memberId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', platformAdmin: false, tenantRoles: ['tenant_admin'], spaceRoles: new Map() };
+const member: Principal = { tenantId: T, memberId: M, platformAdmin: false, tenantRoles: [], spaceRoles: new Map([[S, ['member']]]) };
+
+describe('REQ-SES-005 工作目录与三级 AGENTS.md', () => {
+  it('renders tenant, space and member instructions under the root marker', async () => {
+    const fs = new MemoryFs();
+    const store = new MemoryInstructions();
+    const svc = new InstructionService(store);
+    await svc.put(admin, 'tenant', T, '术语以院内术语表为准');
+    await svc.put(admin, 'space', S, '输出使用 SOAP 格式');
+    await svc.put(member, 'member', M, '回答简短');
+    const cwd = await new WorkspaceService('/data/ws', fs, store).prepare(T, S, M);
+    expect(cwd).toBe(`/data/ws/${T}/${S}/${M}`);
+    expect(fs.files.get(`/data/ws/${T}/.guling-root`)).toBe('');
+    expect(fs.files.get(`/data/ws/${T}/AGENTS.md`)).toBe('术语以院内术语表为准');
+    expect(fs.files.get(`/data/ws/${T}/${S}/AGENTS.md`)).toBe('输出使用 SOAP 格式');
+    expect(fs.files.get(`${cwd}/AGENTS.md`)).toBe('回答简短');
+  });
+
+  it('refuses sensitive identifiers and non-UUID path parts', async () => {
+    const svc = new InstructionService(new MemoryInstructions());
+    await expect(svc.put(member, 'member', M, '患者身份证 11010519491231002X 请记住')).rejects.toMatchObject({ status: 400 });
+    await expect(svc.put(member, 'member', M, '联系 13812345678')).rejects.toMatchObject({ status: 400 });
+    await expect(new WorkspaceService('/data/ws', new MemoryFs(), new MemoryInstructions()).prepare(T, '../../etc', M)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('enforces who may write each scope', async () => {
+    const svc = new InstructionService(new MemoryInstructions());
+    await expect(svc.put(member, 'tenant', T, 'x')).rejects.toMatchObject({ status: 403 });
+    await expect(svc.put(member, 'space', S, 'x')).rejects.toMatchObject({ status: 403 });
+    await expect(svc.put(member, 'member', admin.memberId, 'x')).rejects.toMatchObject({ status: 403 });
+    await expect(svc.put(admin, 'tenant', '22222222-2222-4222-8222-222222222222', 'x')).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('REQ-SES-008 instance and kernel administration is tenant-admin only', () => {
+    for (const action of ['instance.list', 'instance.restart', 'space.kernel'] as const) {
+      expect(can(admin, action)).toBe(true);
+      expect(can(member, action)).toBe(false);
+    }
+  });
+});
