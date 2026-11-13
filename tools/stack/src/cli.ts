@@ -1,0 +1,50 @@
+#!/usr/bin/env node
+// pnpm stack:<command> — wraps docker compose for the local deployment (ADR-0009).
+import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { ensureEnv, writeGenerated } from './env.ts';
+import { runChecks } from './smoke.ts';
+
+const root = resolve(import.meta.dirname, '../../..');
+const composeDir = resolve(root, 'deploy/compose');
+const envPath = resolve(composeDir, '.env');
+
+function compose(args: string[]): number {
+  const result = spawnSync('docker', ['compose', '-f', resolve(composeDir, 'docker-compose.yml'), '--env-file', envPath, ...args], {
+    stdio: 'inherit',
+    cwd: root,
+  });
+  return result.status ?? 1;
+}
+
+const [command = 'help', ...rest] = process.argv.slice(2);
+const env = ensureEnv(envPath);
+writeGenerated(composeDir, env);
+
+switch (command) {
+  case 'up':
+    process.exit(compose(['up', '-d', '--build', '--wait', '--remove-orphans', ...rest]));
+    break;
+  case 'down':
+    process.exit(compose(['down', ...rest]));
+    break;
+  case 'reset':
+    process.exit(compose(['down', '-v', '--remove-orphans', ...rest]));
+    break;
+  case 'logs':
+    process.exit(compose(['logs', '-f', '--tail=100', ...rest]));
+    break;
+  case 'ps':
+    process.exit(compose(['ps', ...rest]));
+    break;
+  case 'smoke': {
+    const results = await runChecks(env);
+    for (const r of results) console.log(`${r.ok ? '✔' : '✘'} ${r.name}  (${r.detail})`);
+    const failed = results.filter((r) => !r.ok).length;
+    console.log(failed === 0 ? `冒烟通过：${results.length} 项` : `冒烟失败：${failed}/${results.length} 项`);
+    process.exit(failed === 0 ? 0 : 1);
+    break;
+  }
+  default:
+    console.log('用法：pnpm stack:<up|down|reset|logs|ps|smoke>');
+}

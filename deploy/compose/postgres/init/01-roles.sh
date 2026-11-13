@@ -1,0 +1,9 @@
+#!/bin/sh
+# 创建应用角色 guling_app：非超级用户、非表所有者、不能绕过 RLS（docs/05-database/design.md）。
+set -eu
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<SQL
+CREATE ROLE guling_app LOGIN PASSWORD '${GULING_APP_PASSWORD}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+GRANT CONNECT ON DATABASE ${POSTGRES_DB} TO guling_app;
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+SQL

@@ -1,0 +1,48 @@
+---
+status: approved (autonomous, 2026-11-13)
+---
+
+# 7 部署视图
+
+## 7.1 网络分区（所有形态一致）
+
+| 网络 | 成员 | 出口 |
+|---|---|---|
+| edge | 边缘网关（nginx / APISIX）、前端静态资源 | 仅对用户 |
+| app | server、data-plane、model-gateway、基础设施、连接器 | 无公网 |
+| kernel | runtime-host（DSH 实例）、server（驱动 runtime-host）、data-plane、model-gateway | **无任何出口**（internal） |
+| egress | 仅 model-gateway | 本地推理资源、云端大模型 |
+
+这保证"整张图只有一条线跨出私有域"可以被网络层验证。
+
+## 7.2 本地 / 单机：Docker Compose
+
+`deploy/compose/docker-compose.yml`。默认 core 配置：edge、server、data-plane、model-gateway、runtime-host、postgres（pgvector）、valkey、seaweedfs、openbao、合成临床数据连接器。可选 profile：`sso`（Keycloak）、`kb`（文档解析与知识入库）、`obs`（可观测）、`sandbox`（代码执行）。本地模型使用宿主机 Ollama，经 model-gateway 的 egress 网络访问。
+
+## 7.3 Kubernetes
+
+Helm chart（`deploy/helm/guling`）：同样的部署单元；runtime-host 以每实例一个 Pod 运行，DSH_HOME 用持久卷；NetworkPolicy 实现 7.1 的分区；数据库主从由客户方案或 CloudNativePG 提供。
+
+## 7.4 运行时镜像
+
+每个支持的 DSH 版本一个镜像：`guling-dsh-runtime:<dsh版本>-<古灵版本>`，内含 runtime-host、官方 DSH 包与对应方言的上下文插件；非 root、只读根文件系统。运行时池为每个实例记录内核描述（版本、方言、镜像），同一部署可同时运行两个 DSH 版本，实现按空间灰度。
+
+## 7.5 多环境
+
+| 环境 | 用途 | 数据 | 部署 |
+|---|---|---|---|
+| dev | 本地开发 | 合成数据 | docker compose（`pnpm stack:up`）或基础设施在 compose、应用在宿主机 |
+| test | CI 与自动化测试 | 合成数据，每次重建 | docker compose（CI 中） |
+| staging | 发布前验收、DSH 升级灰度预演 | 合成数据 | 与生产同形态（Helm） |
+| prod | 客户生产 | 真实数据，不出客户环境 | Helm / 单机 compose |
+
+环境差异只通过环境变量与密钥（OpenBao）表达，镜像相同；非生产环境禁止接入真实数据。
+
+## 7.6 部署形态
+
+| 形态 | 适用 | 说明 |
+|---|---|---|
+| 单机版 | 试点、小型租户 | docker compose 或 k3s 单节点 |
+| 标准版 | 大型医院、集团、委办局 | Kubernetes 多节点，model-gateway 独立节点 |
+| 全域内版 | 不允许云端调用 | 关闭出域网关，orchestrator 也用本地大模型 |
+| 多租户 SaaS | 后期 | 单独立项 |

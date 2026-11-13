@@ -1,21 +1,39 @@
 #!/usr/bin/env node
-import { existsSync } from 'node:fs';
+// pnpm docs:check — documentation gate (ADR-0008).
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { findBrokenLinks } from './links.ts';
 import { listFiles } from './files.ts';
+import { checkAdrIndex, checkTrace } from './trace.ts';
 
 const root = resolve(import.meta.dirname, '../../..');
-const targets = [...listFiles(resolve(root, 'docs'), ['.md']), ...listFiles(resolve(root, 'specs'), ['.md'])];
-for (const top of ['CLAUDE.md', 'README.md']) {
-  if (existsSync(resolve(root, top))) targets.push(resolve(root, top));
+const read = (path: string): string => readFileSync(resolve(root, path), 'utf8');
+const errors: string[] = [];
+
+// 1. Broken relative links in all markdown docs.
+const docs = [...listFiles(resolve(root, 'docs'), ['.md']), ...listFiles(resolve(root, 'specs'), ['.md'])];
+for (const top of ['CLAUDE.md', 'README.md']) if (existsSync(resolve(root, top))) docs.push(resolve(root, top));
+for (const p of docs.flatMap((file) => findBrokenLinks(file))) {
+  errors.push(`断链 ${p.file.replace(root + '/', '')}:${p.line} → ${p.target}`);
 }
 
-const problems = targets.flatMap((file) => findBrokenLinks(file));
-for (const p of problems) {
-  console.error(`断链 ${p.file.replace(root + '/', '')}:${p.line} → ${p.target}`);
+// 2. Requirements ↔ roadmap traceability.
+const reqDir = resolve(root, 'docs/01-requirements');
+const requirementDocs = readdirSync(reqDir)
+  .filter((f) => /^(PRD-.*|NFR)\.md$/.test(f))
+  .map((f) => readFileSync(resolve(reqDir, f), 'utf8'));
+for (const p of checkTrace(requirementDocs, read('docs/06-roadmap/roadmap.md'))) {
+  errors.push(`追溯 ${p.id}：${p.detail}`);
 }
-if (problems.length > 0) {
-  console.error(`docs-gate: ${problems.length} 个问题`);
+
+// 3. ADR index ↔ ADR files.
+const adrDir = resolve(root, 'docs/02-architecture/adr');
+const adrFiles = readdirSync(adrDir).filter((f) => /^\d{4}-.*\.md$/.test(f));
+errors.push(...checkAdrIndex(read('docs/02-architecture/adr/README.md'), adrFiles));
+
+for (const e of errors) console.error(e);
+if (errors.length > 0) {
+  console.error(`docs-gate: ${errors.length} 个问题`);
   process.exit(1);
 }
-console.log(`docs-gate: 通过（检查了 ${targets.length} 个文档）`);
+console.log(`docs-gate: 通过（${docs.length} 个文档；${requirementDocs.length} 份需求文档与路线图可追溯；${adrFiles.length} 个 ADR）`);

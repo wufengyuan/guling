@@ -1,0 +1,41 @@
+---
+status: approved (autonomous, 2026-11-13)
+---
+
+# 术语表
+
+| 术语 | 英文 / 代码 | 定义 |
+|---|---|---|
+| 古灵 | Guling | 本平台的产品名，即"古珀 Harness" |
+| DSH | DeepSeek Harness | 第三方智能体运行时内核，古灵原样使用、不修改 |
+| 租户 | tenant / `tenant_id` | 一个客户组织，如一家医院、一个集团、一个委办局。租户之间数据与实例完全隔离 |
+| 空间 | space / `space_id` | 租户内的工作单元：一组成员 + 共用的 agent、插件、模型、知识库配置 + 可访问的数据范围。会话总在一个空间里进行 |
+| 成员 | member | 属于某租户的用户；可加入多个空间，在每个空间有角色 |
+| 角色 | role | 成员在空间中的身份，如医生、护士、信息科、空间负责人、审计员 |
+| 实例 | instance | 用一份 DSH 代码启动的一个进程，独占 DSH_HOME、profile 组合与端口 |
+| 运行时池 | runtime pool | 实例集合 + 古灵的池管理（归属、健康、负载、版本） |
+| 试跑实例 | trial instance | 带未评审插件代码的临时实例，坏了直接销毁 |
+| 会话 | session | 用户在一个空间里与 agent 的一次连续交互；固定在创建它的实例上 |
+| 会话代理 | session proxy | 记录会话归属、按空间路由到实例、代替用户与 DSH 通信的古灵组件 |
+| 上下文令牌 | context token | 会话代理签发的短期签名令牌，携带租户、空间、用户、角色、用途、数据范围、会话 id；随工具调用到达 PEP，模型看不到也改不了 |
+| PEP | policy enforcement point | 策略执行点：每次工具调用判定允许 / 裁剪 / 拒绝 / 转审批 |
+| PDP | policy decision point | 策略决策点：给出判定结果与义务（裁剪字段、行过滤、审批） |
+| 工具总线 | tool bus | 统一的 MCP 入口，所有工具调用经此并经 PEP |
+| 模型网关 | model gateway | OpenAI 兼容的统一模型入口，按虚拟模型名路由到本地或云端 |
+| 出域网关 | egress gateway / EgressGuard | 模型网关中唯一允许访问域外模型的部分：规则 + 监督模型判定 |
+| 句柄 | handle（`h_…`） | 真实实体 id 的不可逆替身，只在域内的实体句柄服务里能解析 |
+| 敏感实体 | sensitive entity | 患者、客户、员工、办事人等，取决于行业 |
+| 用途 | purpose | 会话声明的数据使用目的：`clinical` 日常业务、`qc_audit` 质控审计、`research` 分析研究 |
+| 数据范围 | scope | `own` 本人负责的对象、`space` 整个空间 |
+| 数据级别 | L0–L3 | L0 公开、L1 内部、L2 敏感已脱敏、L3 直接标识与高敏（见数据分级规范） |
+| orchestrator | — | 负责意图与编排的主 agent，可使用云端模型，只见句柄与脱敏事实 |
+| executor | — | 在域内取数和处理的子 agent，使用本地模型 |
+| preset | — | agent 配置（提示词、工具、模型、知识库）；草稿 preset 只允许作者使用 |
+| patch | — | DSH profile 的配置叠加层；古灵把 preset 编译成 patch |
+| 方言 | dialect | kernel-dsh 中描述某个 DSH 版本差异的唯一文件 |
+| 能力表 | KernelCapabilities | 内核适配器声明的能力；业务按能力分支，不按版本号 |
+| 偏好类记忆 | preference memory | 租户 / 空间 / 用户三级的偏好与约定，不含敏感数据，渲染为 AGENTS.md |
+| 对象记忆 | object memory | 关于某个敏感实体的历史结论，按句柄加密存储，只能经 MCP + PEP 读取 |
+| 产物 | artifact | agent 产生的报告、结论、技能等，经审核后发布 |
+| 紧急访问 | break-glass | 临时越权取数，必须事后审查 |
+| 受控写回 | controlled write-back | 写业务系统：草稿 → 审批 → 执行 → 快照 → 可回滚 |

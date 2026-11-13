@@ -1,0 +1,94 @@
+# 古灵本地 / 单机部署（ADR-0009）。网络分区见 docs/02-architecture/arc42/07-deployment.md。
+# 启动：pnpm stack:up   冒烟：pnpm stack:smoke   清空：pnpm stack:reset
+# 密钥由 pnpm stack:up 首次运行时随机生成到 deploy/compose/.env（不提交）。
+name: guling
+
+networks:
+  edge: {}
+  app: {}
+  kernel:
+    internal: true # DSH 实例所在网络：没有任何外网出口
+  egress: {}       # 只有 model-gateway 接入
+
+volumes:
+  pgdata: {}
+  seaweed: {}
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.1-pg17
+    environment:
+      POSTGRES_DB: guling
+      POSTGRES_USER: guling_owner
+      POSTGRES_PASSWORD: ${PG_OWNER_PASSWORD:?run pnpm stack:up}
+      GULING_APP_PASSWORD: ${PG_APP_PASSWORD:?run pnpm stack:up}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    ports: ["127.0.0.1:${PG_PORT:-15432}:5432"]
+    networks: [app]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U guling_owner -d guling"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  valkey:
+    image: valkey/valkey:8.1-alpine
+    command: ["valkey-server", "--requirepass", "${VALKEY_PASSWORD:?run pnpm stack:up}", "--appendonly", "yes"]
+    environment:
+      REDISCLI_AUTH: ${VALKEY_PASSWORD}
+    ports: ["127.0.0.1:${VALKEY_PORT:-16379}:6379"]
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:3.99
+    command: ["server", "-dir=/data", "-s3", "-s3.config=/etc/seaweedfs/s3.json", "-master.volumeSizeLimitMB=256", "-volume.max=8"]
+    volumes:
+      - seaweed:/data
+      - ./.generated/s3.json:/etc/seaweedfs/s3.json:ro
+    ports: ["127.0.0.1:${S3_PORT:-18333}:8333"]
+    networks: [app]
+    healthcheck:
+      # S3 网关比 master 晚启动几秒，所以直接探测 S3 端口
+      test: ["CMD", "nc", "-z", "127.0.0.1", "8333"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  openbao:
+    image: openbao/openbao:2.4.4
+    command: ["server", "-dev", "-dev-listen-address=0.0.0.0:8200"]
+    environment:
+      BAO_DEV_ROOT_TOKEN_ID: ${BAO_ROOT_TOKEN:?run pnpm stack:up}
+    cap_add: [IPC_LOCK]
+    ports: ["127.0.0.1:${BAO_PORT:-18200}:8200"]
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8200/v1/sys/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  edge:
+    image: nginx:1.29-alpine
+    volumes:
+      - ./edge/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./edge/html:/usr/share/nginx/html:ro
+    ports: ["127.0.0.1:${EDGE_PORT:-18080}:80"]
+    networks: [edge, app]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped

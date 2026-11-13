@@ -1,0 +1,72 @@
+import { randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+/** Secrets generated once per machine and stored in deploy/compose/.env (gitignored). */
+const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET'] as const;
+
+const DEFAULTS: Record<string, string> = {
+  PG_PORT: '15432',
+  VALKEY_PORT: '16379',
+  S3_PORT: '18333',
+  BAO_PORT: '18200',
+  EDGE_PORT: '18080',
+  S3_ACCESS_KEY: 'guling-local',
+};
+
+export function parseEnv(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    out[trimmed.slice(0, eq)] = trimmed.slice(eq + 1);
+  }
+  return out;
+}
+
+export function randomSecret(): string {
+  return randomBytes(24).toString('base64url');
+}
+
+/**
+ * Ensures the env file exists and contains every required key. Missing secrets are generated;
+ * existing values are never overwritten. Returns the merged values.
+ */
+export function ensureEnv(envPath: string, secret: () => string = randomSecret): Record<string, string> {
+  const current = existsSync(envPath) ? parseEnv(readFileSync(envPath, 'utf8')) : {};
+  const merged: Record<string, string> = { ...DEFAULTS, ...current };
+  for (const key of SECRET_KEYS) {
+    merged[key] ??= secret();
+  }
+  const changed = Object.keys(merged).some((k) => current[k] !== merged[k]);
+  if (changed) {
+    mkdirSync(dirname(envPath), { recursive: true });
+    const body = Object.entries(merged)
+      .map(([k, v]) => `${k}=${v}`)
+      .join('\n');
+    writeFileSync(envPath, `# 由 pnpm stack:up 生成，勿提交\n${body}\n`, { mode: 0o600 });
+  }
+  // writeFileSync's mode only applies on creation; tighten pre-existing files too.
+  if (existsSync(envPath)) chmodSync(envPath, 0o600);
+  return merged;
+}
+
+/** Writes config files that must embed secrets into deploy/compose/.generated (gitignored). */
+export function writeGenerated(composeDir: string, env: Record<string, string>): void {
+  const dir = join(composeDir, '.generated');
+  mkdirSync(dir, { recursive: true });
+  const s3 = {
+    identities: [
+      {
+        name: 'guling',
+        credentials: [{ accessKey: env.S3_ACCESS_KEY, secretKey: env.S3_SECRET_KEY }],
+        actions: ['Admin', 'Read', 'Write', 'List', 'Tagging'],
+      },
+    ],
+  };
+  const s3Path = join(dir, 's3.json');
+  writeFileSync(s3Path, JSON.stringify(s3, null, 2), { mode: 0o600 });
+  chmodSync(s3Path, 0o644); // read by the seaweedfs container user; directory is gitignored
+}

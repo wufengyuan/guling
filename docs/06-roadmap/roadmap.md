@@ -1,0 +1,119 @@
+---
+status: approved (autonomous, 2026-11-13)
+---
+
+# 路线图
+
+按步骤推进，不排时间。状态：`todo` · `doing` · `done` · `done (emulated)`（在模拟环境验证，真实环境待验证项见 [external-verification](external-verification.md)）· `blocked-external`。
+∥ 表示可与同阶段其他 ∥ 步骤并行；◆ 表示里程碑（打 tag）。进展与决策见 [progress-log](progress-log.md)。
+
+## 阶段 0 · 项目底座
+
+| 步骤 | 内容 | REQ | 完成标准 | 状态 |
+|---|---|---|---|---|
+| 0.1 | 独立仓库、pnpm 工作区、TS / oxlint / Vitest / dependency-cruiser、参考 CI | — | `pnpm check` 通过 | done |
+| 0.1b | docker compose 基础设施骨架（postgres、valkey、seaweedfs、openbao、nginx）、`stack:*` 命令 | REQ-OPS-001, NFR-OPS-001 | `pnpm stack:up && pnpm stack:smoke` 从干净数据卷通过 | done |
+| 0.2 | CLAUDE.md、`.claude` 设置 / 钩子 / 命令 / 审查子 agent | — | 钩子能拦截违规编辑 | done |
+| 0.3 | 文档目录、模板、文档地图、术语表 | — | 模板齐全 | done |
+| 0.4 | arc42 + Mermaid C4、首批 ADR，修正架构 v0.5 的 5 处问题 | — | 审查通过 | done |
+| 0.5 | PRD、NFR、路线图、进展日志；实施方案更新到 v3 | 全部 | 每条 REQ / NFR 映射到步骤 | done |
+| 0.6 | 文档门禁：断链、需求 ↔ 路线图追溯、ADR 索引；Spectral 与 tbls 随第一个接口 / 迁移接入（2.1、2.2） | — | 故意制造的不一致被拦下（单测覆盖） | done |
+
+## 阶段 1 · 内核验证与契约
+
+| 步骤 | 内容 | REQ | 完成标准 | 状态 |
+|---|---|---|---|---|
+| 1.0 | 脚本化模型服务（OpenAI 兼容，可编排工具调用） | REQ-KER-006 | 能驱动真实 DSH 完成一次工具调用 | todo |
+| 1.1 | 安装 DSH 0.2.2-rc.1，写 DSH 接触面清单 | REQ-KER-001 | 清单覆盖五接口与插件 | todo |
+| 1.2 ∥ | 实验 V1：上下文令牌穿过 DSH | REQ-KER-002 | 同进程两用户各以自身身份到达桩 PEP；结论写入 ADR-0010 | todo |
+| 1.3 ∥ | 实验 V2：双模型分工与子 agent 令牌继承 | REQ-KER-003 | 结论 + ADR | todo |
+| 1.4 ∥ | 实验 V3：外部应答提问与权限请求 | REQ-KER-004 | 结论写入 ADR-0011 | todo |
+| 1.5 ∥ | 实验 V4：cwd 与 AGENTS.md 隔离、不安全能力关闭且不可重开、草稿热加载 | REQ-KER-005, REQ-KER-009, REQ-SES-005 | 每项有脚本与结论 | todo |
+| 1.6 ∥ | 实验 V5：单实例并发基线 | NFR-PERF-004 | 基线写入 NFR | todo |
+| 1.7 | kernel-port 定稿；按 1.2–1.5 结论定稿 ADR-0010、ADR-0011 | REQ-KER-001 | 审查通过；两个 ADR 为 accepted | todo |
+| 1.8 | kernel-contract：契约套件、假内核 | REQ-KER-006 | 假内核全绿 | todo |
+| 1.9 | kernel-dsh（方言、profile 编译、上下文插件）、runtime-host、运行时镜像 | REQ-KER-002/005/008 | 真实 DSH 契约全绿 | todo |
+| 1.10 ◆ | `kernel:check`、对 0.2.2-rc.2 的真实升级演练、Renovate、升级手册 | REQ-KER-006/007/008, REQ-SES-008, NFR-UPG-001/002/003 | 业务代码零改动；tag `v0.1.0-kernel` | todo |
+
+## 阶段 2 · 平台骨架
+
+| 步骤 | 内容 | REQ | 完成标准 | 状态 |
+|---|---|---|---|---|
+| 2.1 | 数据库基础：迁移、`tenant_id` + RLS、tbls 数据字典并接入 docs-gate | REQ-TEN-001 | 跨租户读取被数据库拒绝 | todo |
+| 2.2 | 租户 / 空间 / 成员 / 角色、IdentityProvider + 本地账号、登录与空间切换；首个 OpenAPI 与 Spectral 接入 docs-gate | REQ-TEN-001/002/003 | RBAC 单测覆盖全部角色 | todo |
+| 2.3 | crypto 包、上下文令牌签发 / 校验 / 续签 | NFR-SEC-002 | 四类攻击令牌全拒 | todo |
+| 2.4 | 运行时池（经 runtime-host）：路由、负载、健康、重启、扩容、排空 | REQ-SES-001/002/008, NFR-AVL-002 | 崩溃自愈；会话固定 | todo |
+| 2.5 | 会话代理：归属、工作目录、AGENTS.md 渲染、会话操作 | REQ-SES-003/004/005/007 | 只能操作本人会话 | todo |
+| 2.6 | 标准化事件流：持久化、SSE、AsyncAPI | REQ-SES-006 | 断线续传不丢不重 | todo |
+| 2.7 | 审批与待办、网关代替内核应答、超时 | REQ-APR-001/002/003, REQ-KER-004 | 应答后会话继续 | todo |
+| 2.8 | 哈希链审计 | REQ-AUD-001, NFR-SEC-005 | 篡改可被定位 | todo |
+| 2.9 ∥ | 工作台 v0 | REQ-CH-001 | REQ-CH-001 验收标准逐条有组件测试或 e2e | todo |
+| 2.10 ∥ | 管理控制台 v0 | REQ-CH-002, REQ-TEN-004, REQ-AUD-002, REQ-MOD-002 | 各验收标准逐条有组件测试或 e2e | todo |
+| 2.11 ◆ | 端到端：登录 → 建会话 → 对话 → 审批 → 时间线 → 审计 | — | Playwright 通过；tag `v0.2.0-skeleton` | todo |
+
+## 阶段 3 · 数据平面最小闭环
+
+| 步骤 | 内容 | REQ | 完成标准 | 状态 |
+|---|---|---|---|---|
+| 3.1 | 工具总线 + PEP（规则 PDP）、mcp-kit | REQ-DP-001/002/003/008, REQ-TEN-006, NFR-SEC-003, NFR-PERF-002 | 每种判定有测试；审计失败即拒 | todo |
+| 3.2 ∥ | 合成临床数据连接器 | — | 注册到总线 | todo |
+| 3.3 ∥ | 实体句柄服务 | REQ-DP-004 | 映射加密、只在域内解析 | todo |
+| 3.4 ∥ | 模型网关 + 规则版 EgressGuard、计量、全域内模式 | REQ-MOD-001/002/003, REQ-EGR-001/002/004 | 含真实标识的云端请求被拒 | todo |
+| 3.5 ∥ | 输入防护规则版 | REQ-DP-005, NFR-SEC-004 | 样本拦截并审计 | todo |
+| 3.6 ◆ | 隔离与红队套件 | NFR-SEC-001/002, NFR-PRIV-001/002 | 全部通过；tag `v0.3.0-mvp` | todo |
+
+## 阶段 4 · 生产安全与试点就绪
+
+| 步骤 | 内容 | REQ | 完成标准 | 状态 |
+|---|---|---|---|---|
+| 4.1 ∥ | Keycloak SSO（profile `sso`）、IdP 适配器 | REQ-TEN-003 | SSO 登录全流程 | todo |
+| 4.2 | 用途、数据级别、范围、临时授权、紧急访问；PDP 切换 OPA | REQ-TEN-005/006/007, REQ-DP-002 | 用途 × 级别矩阵全覆盖 | todo |
+| 4.3 ∥ | OpenBao、信封加密、非对称令牌、国密模式 | REQ-OPS-004, NFR-CMP-001 | 国密模式全套测试通过 | todo |
+| 4.4 ∥ | 本地模型监督与注入防护、增量检查与缓存 | REQ-EGR-003, REQ-DP-005, NFR-SEC-004, NFR-PERF-003 | 达到 NFR-PERF-003 | todo |
+| 4.5 ∥ | WORM 归档、根哈希签名、取证包、会话保留期 | REQ-AUD-003, REQ-SES-009 | 取证包可独立校验 | todo |
+| 4.6 | Helm chart、NetworkPolicy、k3s | REQ-OPS-002, REQ-EGR-001 | 模板 + schema 校验；网络测试 | todo |
+| 4.7 ∥ | 可观测（profile `obs`）、成本报表 | REQ-OPS-005, REQ-MOD-003 | REQ-OPS-005 验收标准逐条验证 | todo |
+| 4.8 | 数据湖 MCP（L0–L3 视图） | REQ-DP-007 | 判定正确 | todo |
+| 4.9 ◆ | 安全验收：红队全量、ZAP 基线、k6、恢复演练 | NFR-SEC-006, NFR-PERF-* | tag `v0.4.0-pilot-ready` | todo |
+
+## 阶段 5 · 知识、记忆、执行、产物
+
+| 步骤 | 内容 | REQ | 完成标准 | 状态 |
+|---|---|---|---|---|
+| 5.1 ∥ | 文档解析服务（profile `kb`） | REQ-KB-001 | 基准集达标 | todo |
+| 5.2 | 知识库 | REQ-KB-002/003, REQ-MOD-004 | 结果可追溯出处 | todo |
+| 5.3 ∥ | 记忆服务 | REQ-MEM-001/002/003, NFR-PRIV-003 | 删除后不可检索 | todo |
+| 5.4 ∥ | 产物中心 | REQ-ART-001 | 交付物事件入库、审核、按发布范围可见有测试 | todo |
+| 5.5 ∥ | 代码执行服务（profile `sandbox`） | REQ-SBX-001 | 沙箱互不可见、断网 | todo |
+
+## 阶段 6 · Agent 工厂与评测
+
+| 步骤 | 内容 | REQ | 完成标准 | 状态 |
+|---|---|---|---|---|
+| 6.1 | 评测体系与反馈 | REQ-EVL-001/002 | 可出评测报告 | todo |
+| 6.2 | Agent 工厂与草稿试跑 | REQ-FAC-001/002, REQ-KER-009 | 草稿对他人不可见 | todo |
+| 6.3 | 闸门 → 评审 → 灰度 → 发布 → 回滚 | REQ-FAC-003 | 全流程走通 | todo |
+| 6.4 | 试跑实例 | REQ-FAC-004 | 崩溃不影响空间实例 | todo |
+| 6.5 | 评测接入升级流水线 | REQ-EVL-003 | 报告含评测对比 | todo |
+
+## 阶段 7 · 接入渠道与规模化
+
+| 步骤 | 内容 | REQ | 完成标准 | 状态 |
+|---|---|---|---|---|
+| 7.1 | 自动扩缩、合用实例、配额与限流 | REQ-SES-001 | 配额生效 | todo |
+| 7.2 ∥ | 内嵌 SDK | REQ-CH-003 | 伪造上下文被拒 | todo |
+| 7.3 ∥ | 开放 API 与 SDK | REQ-CH-004 | SDK 由 OpenAPI 生成 | todo |
+| 7.4 ∥ | IM 适配 | REQ-CH-005 | 模拟服务端验签通过 | todo |
+| 7.5 ∥ | 移动端 H5 | REQ-CH-006 | REQ-CH-006 验收标准 e2e（移动视口）通过 | todo |
+| 7.6 ∥ | 定时与事件触发 | REQ-CH-007 | 所有者失权自动停用 | todo |
+| 7.7 | 受控写回 | REQ-DP-006, REQ-APR-004 | 回滚演练通过 | todo |
+
+## 阶段 8 · 产品化
+
+| 步骤 | 内容 | REQ | 完成标准 | 状态 |
+|---|---|---|---|---|
+| 8.1 | 离线安装包 | REQ-OPS-003 | 无外网安装成功 | todo |
+| 8.2 | 信创适配矩阵 | REQ-OPS-007, NFR-OPS-002 | 每项有验证记录 | todo |
+| 8.3 | 高可用与灾备演练 | REQ-OPS-006, NFR-AVL-001/003 | 达到 RPO / RTO | todo |
+| 8.4 | 合规材料 | NFR-CMP-* | 待法务复核 | todo |
+| 8.5 | 运维手册、应急预案、升级手册定稿 | — | 按手册可独立部署、升级、回滚 | todo |

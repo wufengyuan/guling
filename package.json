@@ -17,11 +17,12 @@
     "test:contract": "vitest run --project contract",
     "test:isolation": "vitest run --project isolation",
     "docs:check": "node tools/docs-gate/src/cli.ts",
-    "stack:up": "docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env up -d --build --wait",
-    "stack:down": "docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env down",
-    "stack:reset": "docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env down -v",
-    "stack:logs": "docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env logs -f --tail=100",
-    "stack:smoke": "node tools/stack-smoke/src/cli.ts"
+    "stack:up": "node tools/stack/src/cli.ts up",
+    "stack:down": "node tools/stack/src/cli.ts down",
+    "stack:reset": "node tools/stack/src/cli.ts reset",
+    "stack:logs": "node tools/stack/src/cli.ts logs",
+    "stack:smoke": "node tools/stack/src/cli.ts smoke",
+    "stack:ps": "node tools/stack/src/cli.ts ps"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

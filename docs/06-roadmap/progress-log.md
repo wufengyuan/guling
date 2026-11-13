@@ -1,0 +1,22 @@
+# 进展日志
+
+新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
+
+## 2026-11-13 · 阶段 0 完成
+
+- **0.1b 完成**：compose 骨架（postgres+pgvector、valkey、seaweedfs、openbao dev、nginx edge），网络 edge / app / kernel(internal) / egress；`pnpm stack:*` 由 `tools/stack` 封装，首次运行生成随机密钥到 `deploy/compose/.env`（0600，不提交），SeaweedFS S3 配置生成到 `.generated/`。从干净数据卷 `stack:up` + `stack:smoke` 5 项通过；core 内存约 110 MB。
+- **修复**：postgres 初始化脚本缺执行权限导致应用角色未创建；SeaweedFS 健康检查改为探测 S3 端口（S3 网关晚于 master 启动）；`.env` 已存在时权限未收紧。
+- **文档批准**：docs-consistency-reviewer 第一轮不批准（9 条必须修改：NFR 未挂路线图、路线图缺 REQ、kernel 网络缺 server、未定义角色"空间管理员"、缺基础设施构件与多环境、驱动协议定稿步骤不一致、ADR 引用错误、方案版本号、3 条验收标准不可测），全部修改后第二轮批准。
+- **0.6 完成**：docs-gate 新增需求 ↔ 路线图追溯检查（支持 `REQ-KER-002/005` 与 `NFR-PERF-*` 缩写）与 ADR 索引双向检查。Spectral、tbls 随第一个接口 / 迁移接入（2.1、2.2）。
+- **偏离**：项目级子 agent 在创建它的会话里不可用，本会话以通用 agent 加载 `.claude/agents/*.md` 规则执行审查；新会话可直接使用。
+
+## 2026-11-13 · 阶段 0 启动
+
+- **0.1 完成**：独立 git 仓库（位于上级 gupo 仓库目录内，上级仓库未改动）；pnpm 12 工作区；TypeScript 6.0.3（7.0 原生版无 JS API，周边工具未适配）；Node 24 直接运行 `.ts`；oxlint、dependency-cruiser（内核隔离等 6 条规则）、Vitest（unit / contract / isolation 三个项目）；docs-gate 断链检查。
+- **决策**：供应链防护 `minimumReleaseAge: 3 天`，但 `@deepseek-ai/*`、`@agentclientprotocol/*` 例外（要跟踪最新内核）。
+- **决策**：DSH 锁定 `0.2.2-rc.1`（npm latest），`0.2.2-rc.2`（next）作为升级演练目标。
+- **决策**：中文全文检索改为应用侧 jieba 分词 + `simple` tsvector，不编译 zhparser（ADR-0007）。
+- **决策**：C4 图使用 Mermaid（零工具依赖、可在任何 Markdown 渲染），不引入 LikeC4。
+- **环境**：Docker Hub 可直连（较慢），DaoCloud 镜像不通；npm 源为阿里云镜像。宿主机 Ollama 可用：qwen2.5:7b、bge-large 等。无 DeepSeek API key → "云端"路由由 Ollama 承接但仍经 EgressGuard。
+- **0.2–0.5 完成**：CLAUDE.md、钩子、7 个命令、3 个审查子 agent；文档骨架与模板；arc42 12 章 + 11 个 ADR（0010、0011 待阶段 1 实验定稿）；PRD 9 份、NFR；路线图。
+- **自主批准说明**：用户授权全托管，文档状态写 `approved (autonomous, 日期)`。

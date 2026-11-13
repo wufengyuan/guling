@@ -1,0 +1,125 @@
+---
+status: approved (autonomous, 2026-11-13)
+---
+
+# 5 构件视图
+
+## 5.1 第一层：总图
+
+从上到下是一次请求经过的层：端侧接入、统一接入网关、控制面与运行时、数据平面、数据与知识源；审计与可观测横切所有层。
+
+```mermaid
+flowchart TB
+  subgraph 端侧接入
+    WB[Web 工作台] --- EMB[业务系统内嵌] --- MOB[移动端 · IM] --- API[开放 API · SDK] --- TRG[定时与事件触发] --- CON[管理控制台]
+  end
+  GW[统一接入网关<br/>SSO · 会话代理 · 事件流 · 待办推送 · 限流配额]
+  subgraph 控制面[古灵控制面]
+    direction LR
+    C1[租户·空间·成员] --- C2[数据权限策略] --- C3[插件权限] --- C4[插件·连接器注册]
+    C5[模型注册与路由] --- C6[知识库管理] --- C7[Agent 工厂] --- C8[评测与反馈]
+    C9[产物中心] --- C10[记忆管理] --- C11[审批与人工确认] --- C12[运行时池与版本]
+  end
+  subgraph DSH[DSH 运行时池（内核，不修改）]
+    I1[空间 A 实例] --- I2[空间 B 实例] --- I3[试跑实例]
+    CP[古灵上下文插件（外挂）]
+  end
+  subgraph 数据平面
+    BUS[MCP 工具总线 + PEP<br/>允许/裁剪/拒绝/转审批 · 输入防护 · 写操作确认]
+    MG[模型网关<br/>本地：执行 · 监督 · 嵌入 · 重排]
+    EG[出域网关<br/>规则 + 监督 agent]
+  end
+  subgraph 数据知识记忆[数据、知识与记忆]
+    LAKE[数据湖 L0–L3] --- KB[知识库] --- MEMS[记忆存储] --- CONN[业务连接器] --- HDL[实体句柄] --- SBX[代码沙箱] --- INF[推理资源] --- DOC[文档解析]
+  end
+  CLOUD[云端大模型]
+  端侧接入 --> GW
+  GW -->|鉴权 · 查权限 · 待办| 控制面
+  GW -->|驱动会话 · 应答审批| DSH
+  控制面 -->|patch · 插件 · 记忆| DSH
+  DSH -.->|事件| 控制面
+  控制面 -->|下发策略| BUS
+  DSH -->|MCP 调用 + 令牌| BUS
+  DSH -->|OpenAI 兼容| MG
+  BUS --> 数据知识记忆
+  MG --> INF
+  MG --> EG
+  EG ==>|唯一出口| CLOUD
+```
+
+## 5.2 第二层：部署单元与代码模块
+
+| 部署单元 | 代码 | 职责 | 为什么独立进程 |
+|---|---|---|---|
+| server | `apps/server` | 接入网关、会话代理、控制面 API、运行时池管理（模块化单体） | — |
+| data-plane | `apps/data-plane` | MCP 工具总线、PEP、输入防护、实体句柄服务 | 权限执行点，故障域与控制面分开 |
+| model-gateway | `apps/model-gateway` | 模型网关 + 出域网关 | 唯一外网出口，单独卡网络策略 |
+| runtime-host | `apps/runtime-host` + DSH | 在内核网络中托管 DSH 实例进程，转发其 stdio | 第三方内核，网络隔离 |
+| 连接器 | `apps/connectors/*` | 业务系统 / 数据湖的 MCP 服务 | 各自部署、各自凭据 |
+| 前端 | `apps/workbench`、`apps/console`、`apps/mobile`、`apps/embed-sdk` | 用户界面 | 静态资源 |
+| Python 服务 | `services/doc-parser`、`services/kb-ingest` | 文档解析、知识入库 | Python 生态 |
+| 沙箱服务 | `apps/sandbox-service` | 每会话一个代码执行沙箱 | 需要特权创建隔离环境 |
+
+共享包：
+
+| 包 | 职责 | 允许依赖 |
+|---|---|---|
+| `packages/kernel-port` | 古灵自有内核契约：五接口类型、能力表、标准事件、错误码 | 只有 zod |
+| `packages/kernel-contract` | 契约测试套件、假内核、脚本化模型 | kernel-port |
+| `packages/kernel-dsh` | DSH 适配器、方言、profile 编译、上下文插件 | kernel-port、DSH |
+| `packages/core` | 领域层（租户、令牌、PDP 接口、运行时池、会话代理、审批、审计、记忆…） | kernel-port、contracts、crypto（不依赖 Web 框架） |
+| `packages/contracts` | 由 docs/04-api 生成的类型与校验器 | zod |
+| `packages/db` | 迁移、仓储、RLS | core |
+| `packages/crypto` | 签名、加密、哈希抽象（国际 / 国密） | — |
+| `packages/mcp-kit` | 连接器开发套件 | MCP SDK |
+| `packages/ui` | 前端共享组件 | React |
+
+依赖规则由 `.dependency-cruiser.cjs` 强制（ADR-0004、ADR-0006）。
+
+## 5.3 DSH 五个接口
+
+古灵只通过这五个接口和 DSH 打交道；DSH 升级时跑一遍这五个接口的契约测试，通过即可换版本。
+
+| 接口 | DSH 侧 | 古灵侧 |
+|---|---|---|
+| 1 配置 | profile / patch：agent、子 agent、可用工具、模型选择 | Agent 工厂生成 preset → 方言编译为 patch；不改 DSH 自带配置 |
+| 2 工具 | MCP 客户端 | 数据湖、知识库、业务系统、实体句柄、记忆、代码执行全部做成 MCP；数据权限在 MCP 侧判定 |
+| 3 模型 | OpenAI 兼容 provider | 只指向古灵模型网关，DSH 不持有任何厂商密钥 |
+| 4 驱动 | SDK / ACP / Web RPC | 会话代理建会话、发消息、读事件、应答审批（协议选择见 ADR-0011） |
+| 5 事件 | 会话事件流：turn、step、工具调用、子 agent 收尾、交付物 | 执行时间线、审计、产物沉淀 |
+| 外挂插件 | 插件管理 / DSH-BOOT | 古灵上下文插件：给每次 MCP 调用加上当前会话的上下文令牌（若 DSH 原生支持按会话请求头则不需要） |
+
+## 5.4 业务模块落点
+
+| 业务模块 | 所在层 | DSH 已提供 | 古灵自建 | 接口 |
+|---|---|---|---|---|
+| 数据接入（数据湖） | 数据平面 | MCP 客户端 | 数据湖 MCP、分级视图 L0–L3、实体句柄、PEP | MCP |
+| 模型接入 | 数据平面 | OpenAI 兼容 provider | 模型注册、模型网关、密钥托管、出域规则与监督 agent | provider |
+| 插件管理 | 控制面 | plugin-manager、profile / patch | 插件仓库、签名与版本、按租户 / 空间分发、上下线 | patch |
+| 连接器管理 | 控制面 + 数据平面 | MCP 客户端 | 业务系统只读适配器，统一注册成 MCP | MCP |
+| 插件权限 | 控制面 | preset 级工具集合 | 角色 × 空间工具白名单写进 preset，PEP 再校验 | patch、PEP |
+| 人员权限（含数据权限） | 控制面 | 无（只有匿名安装 id） | 租户与空间、SSO、RBAC、ABAC（用途、范围、级别）、紧急访问与事后审查 | 网关、令牌、PEP |
+| 知识库管理 | 数据平面 | 技能目录 | 入库、切分、向量与全文索引、版本与出处、按空间可见 | MCP |
+| 应用调用 | 接入层 | Web RPC、SDK、ACP | 会话代理、应用 API、标准化事件流 | SDK / ACP |
+| 端侧接入 | 接入层 | 自带 Web 客户端（不对最终用户开放） | 工作台、内嵌侧边栏、移动端、IM | 网关 API |
+| 产物沉淀发布 | 控制面 | 交付物与文件变更事件 | 产物中心：入库、审核、版本、溯源、复用为模板 | 事件 |
+| 多用户 / 多租户 | 接入层 + 运行时 | 会话、后台任务按会话隔离 | 租户隔离、会话归属、实例池调度、配额、上下文插件 | 驱动、插件 |
+| 上下文与记忆 | 控制面 + 数据平面 | 会话存储（按工作目录分组）、上下文压缩、AGENTS.md 指令链 | 记忆服务（四个范围）、抽取与确认、MCP 记忆工具 | cwd、AGENTS.md、MCP |
+| 审批与人工确认 | 控制面 | 提问工具、权限审批（需外部应答者） | 待办中心、审批流、写回确认、紧急访问审批，网关替 DSH 应答 | 驱动 |
+| 评测与反馈 | 控制面 | 无 | 评测集、回归、红队、反馈，接入发布闸门与升级流水线 | 驱动、事件 |
+| 用户自建 agent | 控制面 | preset、persona、skill、子 agent | Agent 工厂：配置 → patch → 试跑 → 闸门 → 评审 → 发布 | patch |
+| 审计 | 横切 | 会话事件日志 | 汇聚权限决策、出域判定、监督结论，哈希链 WORM | 事件 |
+
+## 5.5 基础设施与横切构件
+
+| 构件 | 组件 | 用途 | 部署 |
+|---|---|---|---|
+| 密钥管理 KMS | OpenBao | 模型密钥、连接器账号、按租户信封加密（Transit） | compose `openbao` / Helm |
+| 关系库 | PostgreSQL 17 | 业务数据、RLS、任务队列（pg-boss） | compose `postgres` / 主从 |
+| 向量库 | pgvector（同库） | 知识库与记忆检索 | 同上 |
+| 对象存储 | SeaweedFS（S3 API），或客户已有 S3 兼容存储 | 附件、产物、沙箱文件、审计归档 | compose `seaweedfs` |
+| 缓存与发布订阅 | Valkey | SSE 多副本扇出、限流 | compose `valkey` |
+| 消息与任务 | pg-boss（PostgreSQL 内）；规模大时 NATS JetStream | 定时任务、审批超时、入库任务 | 随 server |
+| 高可用与灾备 | PostgreSQL 主从 + 时间点恢复；对象存储多副本 | RPO / RTO（NFR-AVL-003） | 生产形态 |
+| 多环境 | dev / test / staging / prod | 见 [部署视图 7.5](07-deployment.md) | — |
+| 审计与可观测（横切） | 审计哈希链（`packages/core` 审计模块 + PostgreSQL 只追加表 + WORM 归档）；OpenTelemetry → VictoriaMetrics / VictoriaLogs / Jaeger / Grafana | 防篡改审计、取证包、监控面板、成本计量 | 审计随 server / data-plane；可观测为 compose profile `obs` |

@@ -1,0 +1,15 @@
+# ADR 索引
+
+| 编号 | 标题 | 状态 |
+|---|---|---|
+| [ADR-0001](0001-record-architecture-decisions.md) | 用 ADR 记录架构决策 | accepted |
+| [ADR-0002](0002-dsh-as-unmodified-kernel.md) | DSH 作为不修改的运行时内核，使用官方 npm 包并锁定版本 | accepted |
+| [ADR-0003](0003-space-instance-pool.md) | 采用空间实例池（方案 B） | accepted |
+| [ADR-0004](0004-kernel-port-and-dialects.md) | 内核端口 + 版本化方言适配器 | accepted |
+| [ADR-0005](0005-typescript-node-type-stripping.md) | TypeScript 为主，Node 24 直接运行 TS 源码 | accepted |
+| [ADR-0006](0006-modular-monolith-and-process-boundaries.md) | 模块化单体 + 三类独立进程边界 | accepted |
+| [ADR-0007](0007-postgresql-core-storage.md) | PostgreSQL 为核心存储，应用侧中文分词 | accepted |
+| [ADR-0008](0008-docs-as-code.md) | 文档即代码与机器门禁 | accepted |
+| [ADR-0009](0009-local-compose-and-runtime-host.md) | 本地以 Docker Compose 部署；runtime-host 托管 DSH 进程 | accepted |
+| [ADR-0010](0010-context-token-propagation.md) | 上下文令牌的传递方式 | proposed |
+| [ADR-0011](0011-kernel-driver-protocol.md) | 内核驱动协议：ACP 还是 SDK | proposed |

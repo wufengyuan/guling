@@ -1,0 +1,79 @@
+# 古灵（Guling）
+
+古灵是包在 DeepSeek Harness（DSH）外面的私有化智能体平台，面向医院、企业、政务等数据必须留在本地的租户。
+DSH 是第三方运行时内核：原样使用、锁定版本、随官方升级、一行不改。
+
+## 宪章
+
+1. **文档先行**：没有已批准的需求与设计，不写功能代码。
+2. **内核隔离**：DSH 只出现在 `packages/kernel-dsh`；业务只认 `kernel-port` 类型与 `KernelCapabilities`。
+3. **数据不出域**：发往域外的请求只能经出域网关；真实标识只在域内解析。
+4. **拿不准就拒绝**：权限、令牌、出域、审计任一环节不确定时，结果是拒绝。
+5. **简单优先**：能用已有组件解决的不新增组件；新增依赖要在设计里写明理由和被否决的更简单方案。
+6. **必须验证**：每个改动声明验证方式；契约、权限、出域、审计相关改动必须有自动化测试。
+
+## 开始任何任务前
+
+1. 读 [docs/README.md](docs/README.md)，按索引找到相关的 REQ、ADR、DES。
+2. 进行中的工作看 [路线图](docs/06-roadmap/roadmap.md) 与 [进展日志](docs/06-roadmap/progress-log.md)。
+3. 判断改动类型：
+   - 新功能 / 改行为 / 改接口 / 改表 → 完整流程：`/req` →（`/adr`）→ `/spec` → `/tasks` → 测试先行 → 实现
+   - 不改接口、表、对外行为的修复或重构 → 简化流程，提交说明写清原因和验证方式
+4. 找不到依据的需求不要自行假设：先查文档，仍不确定就记入进展日志并选择最保守的做法。
+
+## 硬规则（违反即不合并）
+
+- **接口**：先改 `docs/04-api` 下的 YAML，再运行 `pnpm gen:contracts`；不得手改 `packages/contracts/src/generated`。
+- **表结构**：先写 `packages/db/migrations` 下的 SQL 迁移，再运行 `pnpm db:docs`；每个新字段在迁移注释里标注数据级别（L0–L3）与是否加密。
+- **多租户**：所有业务表带 `tenant_id` 并启用 RLS；查询只经仓储层，不得绕过。
+- **内核**：只有 `packages/kernel-dsh` 可以引用 `@deepseek-ai/*`。其他代码按 `KernelCapabilities` 分支，不按 DSH 版本号分支；版本差异只写在 `packages/kernel-dsh/src/dialects/`。
+- **不碰 DSH 内部**：不读写 DSH_HOME 中的文件，不解析 DSH 会话文件，不使用 DSH 自带 Web 界面与实例 token，不修改 DSH 源码。
+- **空间实例安全**：不得开启本地 bash / 文件 / run_code 工具、跨会话引用、DSH 内置定时任务。
+- **出域**：发往域外模型的请求必须经过 `apps/model-gateway` 的 EgressGuard。
+- **敏感数据**：真实患者 / 客户信息不得出现在代码、日志、测试数据、快照、AGENTS.md、提交信息中；只用合成数据。
+- **失败即拒绝**：PEP、令牌、出域、审计相关逻辑不确定时返回拒绝；审计写入失败则拒绝该次操作。
+- **密钥**：不提交任何密钥；本地密钥放 `deploy/compose/.env`（已忽略）或 OpenBao。
+
+## 完成的定义
+
+- `pnpm check` 通过（lint、依赖边界、类型检查、单元测试、文档门禁）
+- 改了内核适配层：`pnpm test:contract` 通过
+- 改了权限 / 出域 / 隔离相关代码：`pnpm test:isolation` 通过
+- 改了用户可见流程或部署：`pnpm stack:up && pnpm stack:smoke` 通过
+- 相关文档已更新；路线图步骤状态与进展日志已更新
+- 跳过的检查必须在提交说明中写明原因与风险
+
+## 文档位置
+
+| 类型 | 位置 |
+|---|---|
+| 需求 | `docs/01-requirements/` |
+| 架构（含 ADR、DSH 接触面清单） | `docs/02-architecture/` |
+| 设计 | `docs/03-design/`、`specs/` |
+| 接口 | `docs/04-api/` |
+| 数据库 | `packages/db/migrations/` + `docs/05-database/` |
+| 路线图与进展 | `docs/06-roadmap/` |
+| 运维 / 合规 | `docs/07-operations/`、`docs/08-compliance/` |
+| 模板 | `docs/templates/` |
+
+## 常用命令
+
+```
+pnpm check            # 提交前必跑
+pnpm test             # 单元测试
+pnpm test:contract    # 内核契约（假内核 + 真实 DSH）
+pnpm test:isolation   # 隔离与红队
+pnpm docs:check       # 文档门禁
+pnpm stack:up         # docker compose 启动全部服务（deploy/compose）
+pnpm stack:smoke      # 冒烟验收
+pnpm stack:reset      # 清空数据卷
+pnpm kernel:check <版本>   # DSH 升级检查
+```
+
+## 代码约定
+
+- TypeScript 严格模式，Node 24 直接运行 `.ts`（只用可擦除语法：不用 enum、namespace、参数属性）；相对导入写 `.ts` 后缀。
+- 领域逻辑放 `packages/core`，不依赖 Web 框架；`apps/*` 只做装配与传输；适配器只在组合根（`src/main.ts` / `src/composition.ts`）注册。
+- 标识符与代码注释用英文；文档、界面文案、对用户的错误提示用中文。
+- 错误使用带错误码的类型化错误；对外错误码在 OpenAPI 中登记。
+- 新增依赖锁定精确版本；供应链规则见 `pnpm-workspace.yaml`。
