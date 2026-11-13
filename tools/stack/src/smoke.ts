@@ -141,10 +141,13 @@ export const loginCheck: Check = async (env) => {
     const base = `http://127.0.0.1:${env.EDGE_PORT}`;
     const res = await fetch(`${base}/api/auth/login`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      // Sent the way a browser does (Origin and Sec-Fetch-Site): the edge must forward Host with its port,
+      // or the server's same-origin guard refuses every browser write (found by the spec 008 e2e).
+      headers: { 'content-type': 'application/json', origin: base, 'sec-fetch-site': 'same-origin' },
       body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }),
       signal: AbortSignal.timeout(10000),
     });
+    if (res.status !== 200) return { name, ok: false, detail: `login ${res.status} ${await res.text()}` };
     const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
     const me = await fetch(`${base}/api/me`, { headers: { cookie }, signal: AbortSignal.timeout(5000) });
     const body = (await me.json()) as { member?: { login?: string } };

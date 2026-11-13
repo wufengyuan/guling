@@ -590,7 +590,8 @@ export interface components {
             backend: "sim" | "ollama" | "deepseek" | "openai-compatible";
             backendModel: string;
             egress: boolean;
-            keyRef?: null | string;
+            /** @description 本租户的 OpenBao 路径 openbao:kv/guling/<tenant_id>/models/<名称>（服务端核对 tenant_id）；null 表示不需要密钥 */
+            keyRef?: string | null;
         };
         ModelEntry: {
             name: components["schemas"]["ModelName"];

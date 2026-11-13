@@ -73,6 +73,7 @@ flowchart TB
 | `packages/crypto` | 签名、加密、哈希抽象（国际 / 国密） | — |
 | `packages/mcp-kit` | 连接器开发套件 | MCP SDK |
 | `packages/ui` | 前端共享组件 | React |
+| `e2e`（测试包） | 跨部署单元的测试：`e2e/kernel` 远程 DSH 契约与平台禁止工具覆盖各方言；`e2e/browser` 本地栈上的 Playwright 端到端（规格 008，经浏览器与 HTTP 接触系统，不 import 业务包） | Playwright、各内核包（仅 `e2e/kernel`） |
 
 依赖规则由 `.dependency-cruiser.cjs` 强制（ADR-0004、ADR-0006）。
 

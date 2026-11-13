@@ -143,6 +143,10 @@ describe('REQ-MOD-002 AC5 模型目录（真实数据库）', () => {
     for (const bad of ['sk-proj-abcdef', 'openbao:kv/models/deepseek', `openbao:kv/guling/${tenantB}/models/deepseek`, `openbao:kv/guling/${tenantA}/models/SK-proj`, `openbao:kv/guling/${tenantA}/models/${'a'.repeat(65)}`]) {
       expect((await put('bad', { backend: 'deepseek', backendModel: 'm', egress: true, keyRef: bad })).statusCode, bad).toBe(400);
     }
+    // An explicit null key reference stays null (request coercion must not turn it into "").
+    const local = await put('local-null-key', { backend: 'ollama', backendModel: 'qwen2.5:7b', egress: false, keyRef: null });
+    expect(local.statusCode).toBe(200);
+    expect(local.json().keyRef).toBeNull();
     // sim / ollama can never be marked egress; deepseek always is (semantic 400; database constraints behind it).
     expect((await put('sim1', { backend: 'sim', backendModel: 'sim', egress: true })).statusCode).toBe(400);
     expect((await put('ds2', { backend: 'deepseek', backendModel: 'm', egress: false })).statusCode).toBe(400);

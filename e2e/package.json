@@ -9,6 +9,7 @@
     "@guling/kernel-contract": "workspace:*",
     "@guling/kernel-dsh": "workspace:*",
     "@guling/runtime-host": "workspace:*",
-    "@guling/runtime-launcher": "workspace:*"
+    "@guling/runtime-launcher": "workspace:*",
+    "@playwright/test": "1.65.0"
   }
 }

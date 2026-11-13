@@ -1,5 +1,26 @@
 {
   "extends": "./tsconfig.base.json",
-  "include": ["packages/*/src", "packages/*/test", "apps/*/src", "apps/*/test", "apps/connectors/*/src", "apps/connectors/*/test", "tools/*/src", "tools/*/test", "experiments/src", "experiments/test", "e2e", "vitest.config.ts"],
-  "exclude": ["apps/workbench", "apps/console", "apps/mobile", "apps/embed-sdk", "packages/ui", "node_modules"]
+  "include": [
+    "packages/*/src",
+    "packages/*/test",
+    "apps/*/src",
+    "apps/*/test",
+    "apps/connectors/*/src",
+    "apps/connectors/*/test",
+    "tools/*/src",
+    "tools/*/test",
+    "experiments/src",
+    "experiments/test",
+    "e2e",
+    "vitest.config.ts"
+  ],
+  "exclude": [
+    "apps/workbench",
+    "apps/console",
+    "apps/mobile",
+    "apps/embed-sdk",
+    "packages/ui",
+    "node_modules",
+    "e2e/browser"
+  ]
 }

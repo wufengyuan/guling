@@ -66,6 +66,8 @@ pnpm test:isolation   # 隔离与红队
 pnpm docs:check       # 文档门禁
 pnpm stack:up         # docker compose 启动全部服务（deploy/compose）
 pnpm stack:smoke      # 冒烟验收
+pnpm e2e:install      # 首次：把 Chromium 装到仓库内 .tools/ms-playwright
+pnpm e2e              # 浏览器端到端（需已 stack:up）
 pnpm stack:reset      # 清空数据卷
 pnpm kernel:check <版本>   # DSH 升级检查
 ```

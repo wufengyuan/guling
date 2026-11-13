@@ -11,7 +11,7 @@
   "scripts": {
     "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm docs:check && pnpm gen:contracts:check && pnpm lint:api",
     "lint": "oxlint --deny-warnings . && depcruise --config .dependency-cruiser.cjs packages apps tools e2e",
-    "typecheck": "tsc -p tsconfig.json && tsc -p apps/workbench/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p apps/workbench/tsconfig.json && tsc -p e2e/browser/tsconfig.json",
     "test": "vitest run --project unit --project web",
     "test:watch": "vitest --project unit --project web",
     "test:contract": "vitest run --project contract",
@@ -31,7 +31,9 @@
     "lint:api": "node tools/docs-gate/src/api-lint.ts",
     "gen:contracts": "node packages/contracts/src/gen.ts",
     "guling:bootstrap": "node apps/server/src/bootstrap.ts",
-    "gen:contracts:check": "node packages/contracts/src/gen.ts --check"
+    "gen:contracts:check": "node packages/contracts/src/gen.ts --check",
+    "e2e:install": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.tools/ms-playwright pnpm --filter @guling/e2e exec playwright install chromium",
+    "e2e": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.tools/ms-playwright pnpm --filter @guling/e2e exec playwright test -c browser/playwright.config.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

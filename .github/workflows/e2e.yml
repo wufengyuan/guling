@@ -1,0 +1,18 @@
+# 浏览器端到端（规格 008）：需要具备 Docker 的 runner 与真实 DSH 镜像，只手动触发；本地验证为准（pnpm e2e）。
+# 不上传 trace / 截图制品：其中含测试会话 Cookie 与测试口令。
+name: e2e
+on: [workflow_dispatch]
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm stack:up
+      - run: pnpm e2e:install
+      - run: pnpm e2e
+      - if: always()
+        run: pnpm stack:down

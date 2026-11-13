@@ -50,7 +50,7 @@ status: approved (autonomous, 2026-11-13)
 | 2.9 ∥ | 工作台 v0（待办标明“由 agent 提出”，问题命中敏感规则时提示用户勿填个人信息——规格 004 安全审查 I1） | REQ-CH-001 | REQ-CH-001 验收标准逐条有组件测试或 e2e | done |
 | 2.10 ∥ | 管理控制台 v0 | REQ-CH-002, REQ-TEN-004, REQ-AUD-002, REQ-MOD-002 | 各验收标准逐条有组件测试或 e2e | done |
 | 2.12 | 实例崩溃后原地恢复会话：runtime-host 同一实例原地重启（复用实例目录）、ACP 恢复会话、会话凭据轮换 | REQ-SES-002, NFR-AVL-002 | 故障注入下可恢复会话恢复率 ≥ 95% | todo |
-| 2.11 ◆ | 端到端：登录 → 建会话 → 对话 → 审批 → 时间线 → 审计 | — | Playwright 通过；tag `v0.2.0-skeleton` | todo |
+| 2.11 ◆ | 端到端：登录 → 建会话 → 对话 → 审批 → 时间线 → 审计 | REQ-CH-001 | Playwright 通过；tag `v0.2.0-skeleton` | doing（e2e 已通过；tag 待 2.12） |
 
 ## 阶段 3 · 数据平面最小闭环
 

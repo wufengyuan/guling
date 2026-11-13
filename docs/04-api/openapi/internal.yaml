@@ -886,11 +886,11 @@ components:
         backendModel: { type: string, minLength: 1, maxLength: 128 }
         egress: { type: boolean }
         keyRef:
-          oneOf:
-            - { type: 'null' }
-            - type: string
-              description: 本租户的 OpenBao 路径 openbao:kv/guling/<tenant_id>/models/<名称>（服务端核对 tenant_id）
-              pattern: '^openbao:kv/guling/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/models/[a-z0-9-]{1,64}$'
+          # One nullable type, not oneOf [null, string]: with Fastify's coerceTypes the string branch would
+          # rewrite null into "" in the request body (pattern does not apply to null).
+          type: [string, 'null']
+          description: 本租户的 OpenBao 路径 openbao:kv/guling/<tenant_id>/models/<名称>（服务端核对 tenant_id）；null 表示不需要密钥
+          pattern: '^openbao:kv/guling/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/models/[a-z0-9-]{1,64}$'
     ModelEntry:
       type: object
       additionalProperties: false

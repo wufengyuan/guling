@@ -101,9 +101,9 @@ edge（nginx）：多阶段镜像，构建 workbench 后拷贝到 /usr/share/ngi
 | AC8 | `ApprovalList.test.tsx`："由 agent 提出"、候选答案提交、自由答复、拒绝、409 与 503 提示并刷新、`write` 只读显示；`Workbench.test.tsx`：`approval.requested` / `approval.resolved` 与终止事件触发待办刷新 |
 | AC9 | `ApprovalList.test.tsx`：`sensitiveHint` 为真时显示提示；core 单测与 server 隔离测试（见上） |
 | AC10 | `stream.test.ts`（模拟 EventSource）：去重、状态切换、终止事件后关闭不再重连、401 / 403 / 其他三种断开原因；`ConnectionBadge.test.tsx` |
-| AC11 | 冒烟（首页、脚本、CSP 头）；浏览器实际执行 CSP 无违规在 2.11 验证 |
+| AC11 | 冒烟（首页、脚本、CSP 头）；浏览器实际执行 CSP 无违规：`e2e/browser`（规格 008，每个用例计数为 0） |
 | 事件清单 | `event-types.test.ts`：AsyncAPI 的每个事件名都在清单中并被处理 |
-| 多标签一致 | 2.11（浏览器端到端） |
+| 多标签一致 | `e2e/browser/tabs.spec.ts`（规格 008） |
 
 ## 接口改动
 internal.yaml：`Approval.sensitiveHint`（见上）并 `pnpm gen:contracts`；AsyncAPI 不变。
