@@ -1,0 +1,15 @@
+{
+  "name": "@guling/experiments",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "阶段 1 内核技术验证（V1–V5）。结论写入 ADR；本包代码不进入产品。",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-sdk-client": "0.2.2-rc.1",
+    "@agentclientprotocol/sdk": "1.4.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@guling/sim-model": "workspace:*",
+    "zod": "4.1.12"
+  }
+}

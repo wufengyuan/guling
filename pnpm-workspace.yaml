@@ -4,6 +4,7 @@ packages:
   - apps/connectors/*
   - tools/*
   - e2e
+  - experiments
 
 # Supply-chain guard: only install versions published at least 3 days ago,
 # except the DSH kernel, which we track at the "latest" dist-tag on purpose.
@@ -12,5 +13,11 @@ minimumReleaseAgeExclude:
   - "@deepseek-ai/*"
   - "@agentclientprotocol/*"
 
-onlyBuiltDependencies:
-  - esbuild
+# 只放行确有必要的构建脚本（供应链防护）；新增条目需在提交说明里写明理由。
+allowBuilds:
+  esbuild: true
+  "@deepseek-ai/dsh-subprocess-local": true # DSH 子进程启动助手
+  node-pty: true # DSH 终端插件依赖的预编译原生模块
+  koffi: true # DSH 原生 FFI 依赖（预编译）
+  "@google/genai": false # 脚本为空操作
+  protobufjs: false # 仅版本检查

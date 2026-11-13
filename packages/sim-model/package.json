@@ -1,0 +1,9 @@
+{
+  "name": "@guling/sim-model",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "确定性的 OpenAI 兼容脚本化模型：测试、实验与模型网关 sim 后端使用",
+  "exports": { ".": "./src/index.ts" },
+  "bin": { "guling-sim-model": "./src/main.ts" }
+}

@@ -1,0 +1,60 @@
+{
+  "sessions": [
+    {
+      "user": "u-alice",
+      "stopReason": "end_turn",
+      "reply": "完成：identity=sha-023d4b6d"
+    },
+    {
+      "user": "u-bob",
+      "stopReason": "end_turn",
+      "reply": "完成：identity=sha-e10d38c1"
+    }
+  ],
+  "stubCalls": [
+    {
+      "tool": "whoami",
+      "identity": "tok-ALICE-7f3a",
+      "args": {}
+    },
+    {
+      "tool": "whoami",
+      "identity": "tok-BOB-91c2",
+      "args": {}
+    }
+  ],
+  "permissionRequests": [],
+  "toolNamesSeenByModel": [
+    "bash",
+    "create_goal",
+    "edit",
+    "get_goal",
+    "glob",
+    "grep",
+    "interrupt_agent",
+    "job_kill",
+    "job_list",
+    "job_output",
+    "list_agents",
+    "list_mcp_resource_templates",
+    "list_mcp_resources",
+    "mcp__guling__lookup_patient",
+    "mcp__guling__whoami",
+    "mcp__guling__write_order_draft",
+    "read",
+    "read_image",
+    "read_mcp_resource",
+    "send_message",
+    "skill",
+    "subagent",
+    "subagent_fork",
+    "todo_write",
+    "update_goal",
+    "web_fetch",
+    "workflow",
+    "working_directory",
+    "write"
+  ],
+  "tokenVisibleToModel": false,
+  "pass": true
+}

@@ -23,9 +23,9 @@ status: approved (autonomous, 2026-11-13)
 
 | 步骤 | 内容 | REQ | 完成标准 | 状态 |
 |---|---|---|---|---|
-| 1.0 | 脚本化模型服务（OpenAI 兼容，可编排工具调用） | REQ-KER-006 | 能驱动真实 DSH 完成一次工具调用 | todo |
-| 1.1 | 安装 DSH 0.2.2-rc.1，写 DSH 接触面清单 | REQ-KER-001 | 清单覆盖五接口与插件 | todo |
-| 1.2 ∥ | 实验 V1：上下文令牌穿过 DSH | REQ-KER-002 | 同进程两用户各以自身身份到达桩 PEP；结论写入 ADR-0010 | todo |
+| 1.0 | 脚本化模型服务（OpenAI 兼容，可编排工具调用） | REQ-KER-006 | 能驱动真实 DSH 完成一次工具调用 | done |
+| 1.1 | 安装 DSH 0.2.2-rc.1，写 DSH 接触面清单 | REQ-KER-001 | 清单覆盖五接口与插件 | doing |
+| 1.2 ∥ | 实验 V1：上下文令牌穿过 DSH | REQ-KER-002 | 同进程两用户各以自身身份到达桩 PEP；结论写入 ADR-0010 | done |
 | 1.3 ∥ | 实验 V2：双模型分工与子 agent 令牌继承 | REQ-KER-003 | 结论 + ADR | todo |
 | 1.4 ∥ | 实验 V3：外部应答提问与权限请求 | REQ-KER-004 | 结论写入 ADR-0011 | todo |
 | 1.5 ∥ | 实验 V4：cwd 与 AGENTS.md 隔离、不安全能力关闭且不可重开、草稿热加载 | REQ-KER-005, REQ-KER-009, REQ-SES-005 | 每项有脚本与结论 | todo |
