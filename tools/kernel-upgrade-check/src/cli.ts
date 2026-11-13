@@ -68,7 +68,9 @@ const failed = cases.filter((c) => c.status !== 'passed');
 
 // 5. report
 const securityGap = diff.missingDisabledRows.length > 0;
-const l0 = reported === version && failed.length === 0 && cases.length > 0 && !securityGap && diff.addedRows.length === 0;
+// New rows are handled when the dialect disables them or lists them as reviewed-and-allowed.
+const unhandledRows = diff.addedRows.filter((r) => !dialect.disabledRows.includes(r) && !dialect.reviewedRows.includes(r));
+const l0 = reported === version && failed.length === 0 && cases.length > 0 && !securityGap && unhandledRows.length === 0;
 const conclusion = l0
   ? existing
     ? `**已在支持范围内**：方言 \`${dialect.id}\` 已列出 ${version}，全部检查通过。`
@@ -89,7 +91,7 @@ const lines = [
   '',
   '## 组合差异（同一套 patch，生产版本 vs 候选版本）',
   '',
-  `- 新增插件行：${diff.addedRows.length === 0 ? '无' : diff.addedRows.map((r) => `\`${r}\``).join('、')}`,
+  `- 新增插件行：${diff.addedRows.length === 0 ? '无' : diff.addedRows.map((r) => `\`${r}\`${unhandledRows.includes(r) ? '（未处理）' : '（方言已处理）'}`).join('、')}`,
   `- 移除插件行：${diff.removedRows.length === 0 ? '无' : diff.removedRows.map((r) => `\`${r}\``).join('、')}`,
   `- 安全层要求禁用、但候选版本中不存在的行：${securityGap ? diff.missingDisabledRows.map((r) => `\`${r}\``).join('、') + '（**行可能改名，安全缺口**）' : '无'}`,
   `- 新增行需要人工确认是否引入新的模型可见工具；契约用例"模型可见工具白名单"会自动拦截。`,

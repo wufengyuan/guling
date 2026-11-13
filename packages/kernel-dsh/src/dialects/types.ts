@@ -50,6 +50,8 @@ export interface DshDialect {
   securityLayer(profile: KernelProfile): PatchEntry[];
   /** Rows disabled by the security layer. */
   disabledRows: readonly string[];
+  /** Rows reviewed and deliberately left enabled (kernel:check stops flagging them as new). */
+  reviewedRows: readonly string[];
   /** Packages that must not be active in a space instance (absent or disabled). */
   forbiddenPackages: readonly string[];
   /** Native tools the model may see in a space instance. */

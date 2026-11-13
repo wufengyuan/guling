@@ -149,6 +149,7 @@ export const v0_2_2: DshDialect = {
   providerLayer,
   securityLayer,
   disabledRows: DISABLED_ROWS,
+  reviewedRows: [],
   forbiddenPackages: ['@deepseek-ai/dsh-schedule', '@deepseek-ai/dsh-session-reference', '@deepseek-ai/dsh-tool-ask-user'],
   toolAllowlist: ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource', 'todo_write', 'get_goal', 'create_goal', 'update_goal'],
   forbiddenToolNames: ['bash', 'read', 'write', 'edit', 'glob', 'grep', 'web_fetch', 'subagent', 'workflow', 'skill', 'working_directory'],
