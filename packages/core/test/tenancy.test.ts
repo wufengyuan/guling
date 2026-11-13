@@ -17,6 +17,7 @@ class MemoryTenancy implements TenancyRepo {
   }
   async setMemberStatus(_t: string, id: string, status: 'active' | 'disabled') { const m = this.members.get(id); if (m) m.status = status; return m; }
   async setMemberTenantRoles(_t: string, id: string, roles: string[]) { const m = this.members.get(id); if (m) m.tenantRoles = roles; return m; }
+  async countActiveTenantAdmins() { return [...this.members.values()].filter((m) => m.status === 'active' && m.tenantRoles.includes('tenant_admin')).length; }
   async getSpace(_t: string, id: string) { return this.spaces.get(id); }
   async listSpaces() { return [...this.spaces.values()]; }
   async createSpace(tenantId: string, name: string) { const s: Space = { id: `s-${this.spaces.size + 1}`, tenantId, name, status: 'active', configRevision: 1 }; this.spaces.set(s.id, s); return s; }
@@ -48,7 +49,7 @@ describe('REQ-TEN-001 / REQ-TEN-002 租户管理用例', () => {
     const cred = await new CredentialService(credStore).issue({ tenantId: 't1', memberId: m.id, spaceId: 's', sessionId: 'x', instanceId: 'i', parentSessionId: null });
     await svc.setMemberStatus(admin, m.id, 'disabled');
     expect([...sessionStore.rows.values()].every((r) => r.revoked)).toBe(true);
-    expect((await new CredentialService(credStore).verify(cred)).ok).toBe(false);
+    expect((await new CredentialService(credStore).verify(cred, 'i')).ok).toBe(false);
     expect(events.map((e) => e.type)).toEqual(['member.created', 'member.disabled']);
   });
 
@@ -74,6 +75,17 @@ describe('REQ-TEN-001 / REQ-TEN-002 租户管理用例', () => {
     await svc.setSpaceStatus(admin, s1.id, 'disabled');
     await expect(svc.assertCanEnterSpace(docP, s1.id)).rejects.toMatchObject({ status: 403 });
     expect(repo.spaces.get(s1.id)!.status).toBe('disabled');
+  });
+
+  it('tenant admins cannot disable or demote a platform admin, nor remove the last tenant admin', async () => {
+    const { svc, admin, repo } = setup();
+    repo.members.set('admin', { id: 'admin', tenantId: 't1', login: 'admin', displayName: 'A', tenantRoles: ['tenant_admin'], platformAdmin: false, status: 'active' });
+    repo.members.set('root', { id: 'root', tenantId: 't1', login: 'root', displayName: 'R', tenantRoles: ['tenant_admin'], platformAdmin: true, status: 'active' });
+    await expect(svc.setMemberStatus(admin, 'root', 'disabled')).rejects.toMatchObject({ status: 403 });
+    await expect(svc.setMemberTenantRoles(admin, 'root', [])).rejects.toMatchObject({ status: 403 });
+    repo.members.get('root')!.status = 'disabled';
+    const root: Principal = { ...admin, memberId: 'root', platformAdmin: true };
+    await expect(svc.setMemberTenantRoles(root, 'admin', [])).rejects.toMatchObject({ status: 400, message: '不能移除最后一个租户管理员' });
   });
 
   it('disabled members are not authenticated principals', async () => {

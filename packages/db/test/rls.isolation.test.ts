@@ -100,6 +100,23 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
     expect(await lookup()).toEqual([]);
   });
 
+  it('expired kernel credentials are rejected', async () => {
+    const cred = `gls_exp_${suffix}`;
+    await db.withTenant(T.b.id, (tx) => tx.query("insert into kernel_credentials (credential_hash, tenant_id, member_id, space_id, session_id, instance_id, expires_at) values ($1, $2, $3, $4, $5, 'inst-1', now() - interval '1 second')", [sha(cred), T.b.id, ids.memberB, ids.spaceB, randomUUID()]));
+    expect(await db.withPlatform(async (tx) => (await tx.query('select 1 from auth_kernel_credential($1)', [sha(cred)])).rows)).toEqual([]);
+  });
+
+  it('concurrent failed logins all count (atomic lockout)', async () => {
+    const { PgLoginStore } = await import('../src/repos.ts');
+    const store = new PgLoginStore(db);
+    await Promise.all(Array.from({ length: 4 }, () => store.recordFailure(T.a.id, ids.memberA, 5, 15)));
+    const r = await store.lookup(T.a.code, 'alice');
+    expect(r?.failedLogins).toBe(4);
+    await store.recordFailure(T.a.id, ids.memberA, 5, 15);
+    const locked = await store.lookup(T.a.code, 'alice');
+    expect([locked?.failedLogins, locked?.lockedUntil !== null]).toEqual([0, true]);
+  });
+
   it('lookup functions are not executable by PUBLIC', async () => {
     const rows = await db.withOwner(
       async (tx) =>

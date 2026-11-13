@@ -6,24 +6,31 @@ import { randomBytes } from 'node:crypto';
 import { hashPassword } from '@guling/crypto';
 import { Database, migrate, type DbConfig } from '@guling/db';
 import { localDbConfig } from '@guling/db/local';
+import { readSecret } from './secrets.ts';
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
   return i === -1 ? undefined : process.argv[i + 1];
 }
 
-export async function bootstrap(config: DbConfig, input: { tenantCode: string; tenantName: string; admin: string; password: string }): Promise<{ tenantId: string; memberId: string }> {
+/**
+ * Idempotent: an existing tenant/admin is left untouched unless `reset` is set (then the password, lock state,
+ * status and platform_admin flag are restored — an explicit break-glass operation).
+ */
+export async function bootstrap(config: DbConfig, input: { tenantCode: string; tenantName: string; admin: string; password: string; reset?: boolean }): Promise<{ tenantId: string; memberId: string; created: boolean }> {
   const db = new Database(config);
   try {
     await migrate(db);
     return await db.withOwner(async (tx) => {
-      const tenant = await tx.query<{ id: string }>('insert into tenants (code, name) values ($1, $2) on conflict (code) do update set name = excluded.name returning id', [input.tenantCode, input.tenantName]);
-      const tenantId = tenant.rows[0]!.id;
+      await tx.query('insert into tenants (code, name) values ($1, $2) on conflict (code) do nothing', [input.tenantCode, input.tenantName]);
+      const tenantId = (await tx.query<{ id: string }>('select id from tenants where code = $1', [input.tenantCode])).rows[0]!.id;
+      const existing = await tx.query<{ id: string }>('select id from members where tenant_id = $1 and login = $2', [tenantId, input.admin]);
+      if (existing.rows[0] !== undefined && !input.reset) return { tenantId, memberId: existing.rows[0].id, created: false };
       const member = await tx.query<{ id: string }>(
         "insert into members (tenant_id, login, display_name, password_hash, tenant_roles, platform_admin) values ($1, $2, $2, $3, '{tenant_admin}', true) on conflict (tenant_id, login) do update set password_hash = excluded.password_hash, platform_admin = true, status = 'active', failed_logins = 0, locked_until = null returning id",
         [tenantId, input.admin, await hashPassword(input.password)],
       );
-      return { tenantId, memberId: member.rows[0]!.id };
+      return { tenantId, memberId: member.rows[0]!.id, created: existing.rows[0] === undefined };
     });
   } finally {
     await db.close();
@@ -38,12 +45,14 @@ if (import.meta.main) {
     process.exit(2);
   }
   const fromEnv = arg('password-env');
-  const password = fromEnv ? process.env[fromEnv] : randomBytes(12).toString('base64url');
+  const reset = process.argv.includes('--reset');
+  const password = fromEnv ? readSecret(fromEnv) : randomBytes(12).toString('base64url');
   if (password === undefined) {
     console.error(`环境变量 ${fromEnv} 未设置`);
     process.exit(2);
   }
-  const ids = await bootstrap(process.env.DATABASE_URL_OWNER ? { appUrl: process.env.DATABASE_URL_OWNER, ownerUrl: process.env.DATABASE_URL_OWNER } : localDbConfig(), { tenantCode, tenantName: arg('tenant-name') ?? tenantCode, admin, password });
-  console.log(`租户 ${tenantCode}（${ids.tenantId}）管理员 ${admin} 已就绪。`);
-  if (!fromEnv) console.log(`初始密码（只显示一次）：${password}`);
+  const ownerUrl = readSecret('DATABASE_URL_OWNER');
+  const ids = await bootstrap(ownerUrl ? { appUrl: ownerUrl, ownerUrl } : localDbConfig(), { tenantCode, tenantName: arg('tenant-name') ?? tenantCode, admin, password, reset });
+  console.log(ids.created || reset ? `租户 ${tenantCode} 管理员 ${admin} 已${reset ? '重置' : '创建'}。` : `租户 ${tenantCode} 与管理员 ${admin} 已存在，未做修改（如需重置请加 --reset）。`);
+  if (!fromEnv && (ids.created || reset)) console.log(`初始密码（只显示一次）：${password}`);
 }

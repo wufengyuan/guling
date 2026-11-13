@@ -45,21 +45,28 @@ describe('NFR-SEC-002 内核会话凭据', () => {
     const store = new MemoryCredentialStore();
     const svc = new CredentialService(store);
     const credential = await svc.issue(ctx);
-    expect(await svc.verify(undefined)).toEqual({ ok: false, reason: 'malformed' });
-    expect(await svc.verify('gls_' + 'A'.repeat(43))).toEqual({ ok: false, reason: 'unknown' });
+    expect(await svc.verify(undefined, 'inst-1')).toEqual({ ok: false, reason: 'malformed' });
+    expect(await svc.verify('gls_' + 'A'.repeat(43), 'inst-1')).toEqual({ ok: false, reason: 'unknown' });
     expect(await svc.verify(credential, 'inst-2')).toEqual({ ok: false, reason: 'instance-mismatch' });
     store.failNext = true;
-    expect(await svc.verify(credential)).toEqual({ ok: false, reason: 'error' });
+    expect(await svc.verify(credential, 'inst-1')).toEqual({ ok: false, reason: 'error' });
     store.failNext = false;
     await svc.revokeSession('t1', 'sess-1');
-    expect(await svc.verify(credential)).toEqual({ ok: false, reason: 'unknown' });
+    expect(await svc.verify(credential, 'inst-1')).toEqual({ ok: false, reason: 'unknown' });
   });
 
   it('rotation invalidates the old credential', async () => {
     const svc = new CredentialService(new MemoryCredentialStore());
     const old = await svc.issue(ctx);
     const fresh = await svc.rotate(old, ctx);
-    expect((await svc.verify(old)).ok).toBe(false);
-    expect((await svc.verify(fresh)).ok).toBe(true);
+    expect((await svc.verify(old, 'inst-1')).ok).toBe(false);
+    expect((await svc.verify(fresh, 'inst-1')).ok).toBe(true);
+  });
+
+  it('refuses to rotate a credential that belongs to another session', async () => {
+    const svc = new CredentialService(new MemoryCredentialStore());
+    const other = await svc.issue({ ...ctx, sessionId: 'sess-2' });
+    await expect(svc.rotate(other, ctx)).rejects.toThrow(/refused/);
+    expect((await svc.verify(other, 'inst-1')).ok).toBe(true);
   });
 });

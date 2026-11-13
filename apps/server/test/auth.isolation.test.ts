@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import { RateLimiter } from '@guling/core';
 import { localDbConfig } from '@guling/db/local';
 import { buildApp } from '../src/app.ts';
 import { bootstrap } from '../src/bootstrap.ts';
@@ -21,6 +22,8 @@ beforeAll(async () => {
   await bootstrap(config, { tenantCode: A.code, tenantName: 'A', admin: A.admin, password: A.password });
   await bootstrap(config, { tenantCode: B.code, tenantName: 'B', admin: B.admin, password: B.password });
   const { db, deps } = composeServices({ appUrl: config.appUrl }, logAuditSink(() => undefined));
+  // All test logins come from one address; the production limiter (10/min burst) is covered by unit tests.
+  deps.loginLimiter = new RateLimiter(1000);
   app = await buildApp(deps, { cookieSecure: false, logLevel: 'silent' });
   close = async () => {
     await app.close();
@@ -76,6 +79,13 @@ describe('REQ-TEN-001 / REQ-TEN-002 租户隔离与权限（真实数据库）',
     expect((await app.inject({ method: 'PUT', url: `/api/admin/members/${memberId}/status`, headers: { cookie: adminA }, payload: { status: 'disabled' } })).statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url: '/api/me', headers: { cookie: docCookie } })).statusCode).toBe(401);
     expect((await login(A.code, 'dr-li', 'doctor-password-1')).statusCode).toBe(401);
+  });
+
+  it('bootstrap is idempotent and does not reset an existing admin without --reset', async () => {
+    const again = await bootstrap(localDbConfig(), { tenantCode: A.code, tenantName: 'A', admin: A.admin, password: 'another-password-1' });
+    expect(again.created).toBe(false);
+    expect((await login(A.code, A.admin, A.password)).statusCode).toBe(200);
+    expect((await login(A.code, A.admin, 'another-password-1')).statusCode).toBe(401);
   });
 
   it('only platform admins create tenants; duplicate codes conflict', async () => {

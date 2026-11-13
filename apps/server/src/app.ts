@@ -25,7 +25,7 @@ export const REDACT_PATHS = [
 export async function buildApp(deps: ServerDeps, options: ServerOptions): Promise<FastifyInstance> {
   const app = Fastify({
     logger: { level: options.logLevel ?? 'info', redact: { paths: REDACT_PATHS, censor: '[REDACTED]' }, ...(options.logStream ? { stream: options.logStream } : {}) },
-    trustProxy: true,
+    trustProxy: options.trustedProxies && options.trustedProxies.length > 0 ? options.trustedProxies : false,
     bodyLimit: 1_000_000,
     genReqId: () => crypto.randomUUID(),
   });

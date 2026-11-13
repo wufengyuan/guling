@@ -8,6 +8,7 @@ const setup = async () => {
   store.records.set('hosp/alice', { tenantId: 't1', memberId: 'm1', passwordHash: await hashPassword('correct horse'), status: 'active', lockedUntil: null, failedLogins: 0 });
   store.records.set('hosp/ghost', { tenantId: 't1', memberId: 'm2', passwordHash: await hashPassword('correct horse'), status: 'disabled', lockedUntil: null, failedLogins: 0 });
   const clock = fixedClock('2026-11-13T00:00:00Z');
+  store.now = clock.now;
   return { store, clock, idp: new LocalIdentityProvider(store, clock) };
 };
 
@@ -20,6 +21,20 @@ describe('REQ-TEN-003 本地账号认证', () => {
     expect(await idp.authenticate('hosp', 'nobody', 'correct horse')).toEqual(fail);
     expect(await idp.authenticate('other', 'alice', 'correct horse')).toEqual(fail);
     expect(await idp.authenticate('hosp', 'ghost', 'correct horse')).toEqual(fail);
+  });
+
+  it('every failure path costs one database round trip after lookup (no timing oracle)', async () => {
+    const { idp, store } = await setup();
+    await idp.authenticate('hosp', 'nobody', 'x');
+    await idp.authenticate('hosp', 'ghost', 'x');
+    expect(store.misses).toBe(2);
+  });
+
+  it('refuses with busy instead of queueing unbounded password checks', async () => {
+    const { idp } = await setup();
+    const results = await Promise.all(Array.from({ length: 80 }, () => idp.authenticate('hosp', 'nobody', 'x')));
+    expect(results.some((r) => !r.ok && r.reason === 'busy')).toBe(true);
+    expect(results.every((r) => !r.ok)).toBe(true);
   });
 
   it('spends a full password check on unknown accounts (no timing oracle)', async () => {

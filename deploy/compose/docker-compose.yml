@@ -3,12 +3,23 @@
 # 密钥由 pnpm stack:up 首次运行时随机生成到 deploy/compose/.env（不提交）。
 name: guling
 
+# 子网固定：server 只信任 edge 所在 app 网段转发的 X-Forwarded-For（TRUSTED_PROXIES）。
 networks:
   edge: {}
-  app: {}
+  app:
+    ipam: { config: [{ subnet: 172.30.10.0/24 }] }
   kernel:
     internal: true # DSH 实例所在网络：没有任何外网出口
+    ipam: { config: [{ subnet: 172.30.20.0/24 }] }
   egress: {}       # 只有 model-gateway 接入
+
+# 密钥以文件挂载（/run/secrets），不出现在容器环境变量与 docker inspect 中；文件由 pnpm stack:up 生成。
+secrets:
+  database_url_app: { file: ./.generated/secrets/database_url_app }
+  database_url_owner: { file: ./.generated/secrets/database_url_owner }
+  demo_admin_password: { file: ./.generated/secrets/demo_admin_password }
+  runtime_host_secret: { file: ./.generated/secrets/runtime_host_secret }
+  GULING_MODEL_KEY: { file: ./.generated/secrets/host/GULING_MODEL_KEY }
 
 volumes:
   pgdata: {}
@@ -103,8 +114,11 @@ services:
       dockerfile: runtime/dsh-${DSH_VERSION:?run pnpm stack:up}/Dockerfile
     image: guling-dsh-runtime:${DSH_VERSION}-dev
     environment:
-      RUNTIME_HOST_SECRET: ${RUNTIME_HOST_SECRET:?run pnpm stack:up}
-      SECRET_GULING_MODEL_KEY: ${MODEL_GATEWAY_KEY:?run pnpm stack:up}
+      RUNTIME_HOST_SECRET_FILE: /run/secrets/runtime_host_secret
+      HOST_SECRETS_DIR: /run/secrets/host
+    secrets:
+      - runtime_host_secret
+      - { source: GULING_MODEL_KEY, target: /run/secrets/host/GULING_MODEL_KEY }
     volumes:
       - dsh-instances:/var/lib/guling/instances
     tmpfs: ["/tmp:rw,noexec,nosuid,size=256m"]
@@ -126,8 +140,9 @@ services:
     image: guling-server:dev
     command: ["node", "src/bootstrap.ts", "--tenant-code", "${DEMO_TENANT_CODE:-demo-hospital}", "--tenant-name", "演示医院", "--admin", "admin", "--password-env", "DEMO_ADMIN_PASSWORD"]
     environment:
-      DATABASE_URL_OWNER: postgres://guling_owner:${PG_OWNER_PASSWORD}@postgres:5432/guling
-      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:?run pnpm stack:up}
+      DATABASE_URL_OWNER_FILE: /run/secrets/database_url_owner
+      DEMO_ADMIN_PASSWORD_FILE: /run/secrets/demo_admin_password
+    secrets: [database_url_owner, demo_admin_password]
     depends_on:
       postgres: { condition: service_healthy }
     networks: [app]
@@ -136,9 +151,12 @@ services:
   server:
     image: guling-server:dev
     environment:
-      DATABASE_URL_APP: postgres://guling_app:${PG_APP_PASSWORD}@postgres:5432/guling
-      COOKIE_SECURE: "false" # 本地 HTTP；生产经 TLS 终止后必须为 true
+      DATABASE_URL_APP_FILE: /run/secrets/database_url_app
+      COOKIE_SECURE: "false" # 本地 HTTP；生产经 TLS 终止后必须为 true（生产环境拒绝 false）
+      GULING_ALLOW_INSECURE_COOKIE: "1"
+      TRUSTED_PROXIES: 172.30.10.0/24
       PORT: "8080"
+    secrets: [database_url_app]
     depends_on:
       migrate: { condition: service_completed_successfully }
     read_only: true

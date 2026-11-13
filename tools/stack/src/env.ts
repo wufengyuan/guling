@@ -67,6 +67,21 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
       },
     ],
   };
+  // Secret files mounted by compose (`secrets:`). 0644 so the non-root container user can read them on Linux
+  // bind mounts; the directory is gitignored and local to the developer machine.
+  const secrets = join(dir, 'secrets');
+  mkdirSync(join(secrets, 'host'), { recursive: true });
+  const files: Record<string, string> = {
+    database_url_app: `postgres://guling_app:${encodeURIComponent(env.PG_APP_PASSWORD!)}@postgres:5432/guling`,
+    database_url_owner: `postgres://guling_owner:${encodeURIComponent(env.PG_OWNER_PASSWORD!)}@postgres:5432/guling`,
+    demo_admin_password: env.DEMO_ADMIN_PASSWORD!,
+    runtime_host_secret: env.RUNTIME_HOST_SECRET!,
+    'host/GULING_MODEL_KEY': env.MODEL_GATEWAY_KEY!,
+  };
+  for (const [name, value] of Object.entries(files)) {
+    writeFileSync(join(secrets, name), value, { mode: 0o644 });
+    chmodSync(join(secrets, name), 0o644);
+  }
   const s3Path = join(dir, 's3.json');
   writeFileSync(s3Path, JSON.stringify(s3, null, 2), { mode: 0o600 });
   chmodSync(s3Path, 0o644); // read by the seaweedfs container user; directory is gitignored

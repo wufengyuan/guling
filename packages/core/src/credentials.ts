@@ -36,13 +36,16 @@ export class CredentialService {
     return credential;
   }
 
-  /** Never throws; any doubt is a rejection (NFR-SEC-003). */
-  async verify(credential: string | undefined, expectedInstanceId?: string): Promise<CredentialCheck> {
+  /**
+   * Never throws; any doubt is a rejection (NFR-SEC-003). The calling instance is required: a credential is
+   * only valid from the instance it was issued for.
+   */
+  async verify(credential: string | undefined, expectedInstanceId: string): Promise<CredentialCheck> {
     if (credential === undefined || !CREDENTIAL_PATTERN.test(credential)) return { ok: false, reason: 'malformed' };
     try {
       const context = await this.store.lookup(sha256Hex(credential));
       if (context === undefined) return { ok: false, reason: 'unknown' };
-      if (expectedInstanceId !== undefined && context.instanceId !== expectedInstanceId) return { ok: false, reason: 'instance-mismatch' };
+      if (context.instanceId !== expectedInstanceId) return { ok: false, reason: 'instance-mismatch' };
       return { ok: true, context };
     } catch {
       return { ok: false, reason: 'error' };
@@ -51,6 +54,10 @@ export class CredentialService {
 
   /** New credential for the same session (e.g. on resume); the old one stops working. */
   async rotate(oldCredential: string, ctx: CredentialContext): Promise<string> {
+    const old = await this.store.lookup(sha256Hex(oldCredential));
+    if (old === undefined || old.tenantId !== ctx.tenantId || old.sessionId !== ctx.sessionId || old.memberId !== ctx.memberId) {
+      throw new Error('credential rotation refused: old credential does not belong to this session');
+    }
     const fresh = await this.issue(ctx);
     await this.store.revoke(ctx.tenantId, sha256Hex(oldCredential));
     return fresh;

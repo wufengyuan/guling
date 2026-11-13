@@ -9,7 +9,7 @@
 | [public.spaces](public.spaces.md)                         | 7       |         | BASE TABLE |
 | [public.space_members](public.space_members.md)           | 4       |         | BASE TABLE |
 | [public.web_sessions](public.web_sessions.md)             | 8       |         | BASE TABLE |
-| [public.kernel_credentials](public.kernel_credentials.md) | 9       |         | BASE TABLE |
+| [public.kernel_credentials](public.kernel_credentials.md) | 10      |         | BASE TABLE |
 
 ## Stored procedures and functions
 

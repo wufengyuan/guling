@@ -15,11 +15,17 @@ export interface LoginRecord {
 /** Storage port; lookup runs without tenant context (security definer function). */
 export interface LoginStore {
   lookup(tenantCode: string, login: string): Promise<LoginRecord | undefined>;
-  recordFailure(tenantId: string, memberId: string, failedLogins: number, lockedUntil: Date | null): Promise<void>;
+  /**
+   * Atomically counts one failure and locks the account when the count reaches `maxFailures`
+   * (a single statement: concurrent guesses cannot overwrite each other's count).
+   */
+  recordFailure(tenantId: string, memberId: string, maxFailures: number, lockMinutes: number): Promise<void>;
   recordSuccess(tenantId: string, memberId: string): Promise<void>;
+  /** One database round trip without effect, so every failure path costs the same (no timing oracle). */
+  recordMiss(): Promise<void>;
 }
 
-export type AuthResult = { ok: true; tenantId: string; memberId: string } | { ok: false; reason: 'invalid-credentials' };
+export type AuthResult = { ok: true; tenantId: string; memberId: string } | { ok: false; reason: 'invalid-credentials' | 'busy' };
 
 export interface IdentityProvider {
   authenticate(tenantCode: string, login: string, password: string): Promise<AuthResult>;
@@ -28,27 +34,49 @@ export interface IdentityProvider {
 export const MAX_FAILED_LOGINS = 5;
 export const LOCK_MINUTES = 15;
 
+/** Bounded concurrency for expensive password checks (each scrypt uses ~32 MB). */
+export const MAX_CONCURRENT_HASHES = 4;
+export const MAX_QUEUED_HASHES = 64;
+
 export class LocalIdentityProvider implements IdentityProvider {
   private readonly store: LoginStore;
   private readonly clock: Clock;
+  private active = 0;
+  private readonly waiting: (() => void)[] = [];
 
   constructor(store: LoginStore, clock: Clock = systemClock) {
     this.store = store;
     this.clock = clock;
   }
 
+  private async withSlot<T>(fn: () => Promise<T>): Promise<T | 'busy'> {
+    if (this.active >= MAX_CONCURRENT_HASHES) {
+      if (this.waiting.length >= MAX_QUEUED_HASHES) return 'busy';
+      await new Promise<void>((resolve) => this.waiting.push(resolve));
+    }
+    this.active++;
+    try {
+      return await fn();
+    } finally {
+      this.active--;
+      this.waiting.shift()?.();
+    }
+  }
+
   async authenticate(tenantCode: string, login: string, password: string): Promise<AuthResult> {
     const fail: AuthResult = { ok: false, reason: 'invalid-credentials' };
     const record = await this.store.lookup(tenantCode, login);
     // Same work and the same answer whether or not the account exists (no enumeration by timing or message).
-    const matches = await verifyPassword(password, record?.passwordHash ?? DUMMY_PASSWORD_HASH);
-    if (record === undefined || record.passwordHash === null || record.status !== 'active') return fail;
-    const now = this.clock.now();
-    if (record.lockedUntil !== null && record.lockedUntil > now) return fail;
+    const matches = await this.withSlot(() => verifyPassword(password, record?.passwordHash ?? DUMMY_PASSWORD_HASH));
+    if (matches === 'busy') return { ok: false, reason: 'busy' };
+    const usable = record !== undefined && record.passwordHash !== null && record.status === 'active';
+    const locked = record?.lockedUntil != null && record.lockedUntil > this.clock.now();
+    if (!usable || locked) {
+      await this.store.recordMiss();
+      return fail;
+    }
     if (!matches) {
-      const failed = record.failedLogins + 1;
-      const lock = failed >= MAX_FAILED_LOGINS ? new Date(now.getTime() + LOCK_MINUTES * 60_000) : null;
-      await this.store.recordFailure(record.tenantId, record.memberId, lock ? 0 : failed, lock);
+      await this.store.recordFailure(record.tenantId, record.memberId, MAX_FAILED_LOGINS, LOCK_MINUTES);
       return fail;
     }
     await this.store.recordSuccess(record.tenantId, record.memberId);
@@ -76,8 +104,10 @@ export class RateLimiter {
     b.at = now;
     const allowed = b.tokens >= 1;
     if (allowed) b.tokens -= 1;
+    // Re-insert so Map order is least-recently-used first; evict the oldest key, never everyone's buckets.
+    this.buckets.delete(key);
     this.buckets.set(key, b);
-    if (this.buckets.size > 100_000) this.buckets.clear(); // bound memory under abuse
+    if (this.buckets.size > 100_000) this.buckets.delete(this.buckets.keys().next().value!);
     return allowed;
   }
 }

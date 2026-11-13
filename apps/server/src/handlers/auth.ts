@@ -17,6 +17,7 @@ export function authHandlers(deps: ServerDeps, options: ServerOptions): Record<s
       if (!deps.loginLimiter.take(request.ip)) throw new DomainError('rate-limited', '登录尝试过于频繁，请稍后再试');
       const { tenantCode, login, password } = request.body as { tenantCode: string; login: string; password: string };
       const result = await deps.identity.authenticate(tenantCode, login, password);
+      if (!result.ok && result.reason === 'busy') throw new DomainError('rate-limited', '系统繁忙，请稍后再试');
       if (!result.ok) throw new DomainError('unauthenticated', '租户、账号或密码不正确');
       const { token, expiresAt } = await deps.sessions.issue(result.tenantId, result.memberId);
       reply.setCookie(SESSION_COOKIE, token, { httpOnly: true, sameSite: 'strict', secure: options.cookieSecure, path: '/', expires: expiresAt });

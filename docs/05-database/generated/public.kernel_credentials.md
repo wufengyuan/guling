@@ -4,17 +4,18 @@
 
 ## Columns
 
-| Name              | Type                     | Default | Nullable | Children | Parents                                                               | Comment                                         |
-| ----------------- | ------------------------ | ------- | -------- | -------- | --------------------------------------------------------------------- | ----------------------------------------------- |
-| credential_hash   | text                     |         | false    |          |                                                                       | L3 加密:否 会话凭据的 SHA-256（凭据本身不存储）                  |
-| tenant_id         | uuid                     |         | false    |          | [public.members](public.members.md) [public.spaces](public.spaces.md) | L1 加密:否 所属租户                                    |
-| member_id         | uuid                     |         | false    |          | [public.members](public.members.md)                                   | L1 加密:否 会话所属成员                                  |
-| space_id          | uuid                     |         | false    |          | [public.spaces](public.spaces.md)                                     | L1 加密:否 会话所在空间                                  |
-| session_id        | uuid                     |         | false    |          |                                                                       | L1 加密:否 古灵会话标识                                  |
-| instance_id       | text                     |         | false    |          |                                                                       | L1 加密:否 运行该会话的内核实例                              |
-| parent_session_id | uuid                     |         | true     |          |                                                                       | L1 加密:否 执行者会话的父会话（ADR-0012）                     |
-| created_at        | timestamp with time zone | now()   | false    |          |                                                                       | L1 加密:否 签发时间                                    |
-| revoked_at        | timestamp with time zone |         | true     |          |                                                                       | L1 加密:否 吊销时间（会话关闭、轮换、成员停用）                      |
+| Name              | Type                     | Default                      | Nullable | Children | Parents                                                               | Comment                                                        |
+| ----------------- | ------------------------ | ---------------------------- | -------- | -------- | --------------------------------------------------------------------- | -------------------------------------------------------------- |
+| credential_hash   | text                     |                              | false    |          |                                                                       | L3 加密:否 会话凭据的 SHA-256（凭据本身不存储）                                 |
+| tenant_id         | uuid                     |                              | false    |          | [public.members](public.members.md) [public.spaces](public.spaces.md) | L1 加密:否 所属租户                                                   |
+| member_id         | uuid                     |                              | false    |          | [public.members](public.members.md)                                   | L1 加密:否 会话所属成员                                                 |
+| space_id          | uuid                     |                              | false    |          | [public.spaces](public.spaces.md)                                     | L1 加密:否 会话所在空间                                                 |
+| session_id        | uuid                     |                              | false    |          |                                                                       | L1 加密:否 古灵会话标识                                                 |
+| instance_id       | text                     |                              | false    |          |                                                                       | L1 加密:否 运行该会话的内核实例                                             |
+| parent_session_id | uuid                     |                              | true     |          |                                                                       | L1 加密:否 执行者会话的父会话（ADR-0012）                                    |
+| created_at        | timestamp with time zone | now()                        | false    |          |                                                                       | L1 加密:否 签发时间                                                   |
+| revoked_at        | timestamp with time zone |                              | true     |          |                                                                       | L1 加密:否 吊销时间（会话关闭、轮换、成员停用）                                     |
+| expires_at        | timestamp with time zone | (now() + '7 days'::interval) | false    |          |                                                                       | L1 加密:否 最长有效期（默认 7 天）；到期须新建会话或经轮换签发                            |
 
 ## Constraints
 

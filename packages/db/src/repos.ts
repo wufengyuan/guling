@@ -53,8 +53,20 @@ export class PgLoginStore implements LoginStore {
     const r = rows[0];
     return r && { tenantId: r.tenant_id, memberId: r.member_id, passwordHash: r.password_hash, status: r.status, lockedUntil: r.locked_until, failedLogins: r.failed_logins };
   }
-  async recordFailure(tenantId: string, memberId: string, failedLogins: number, lockedUntil: Date | null): Promise<void> {
-    await this.db.withTenant(tenantId, (tx) => tx.query('update members set failed_logins = $2, locked_until = $3 where id = $1', [memberId, failedLogins, lockedUntil]));
+  async recordFailure(tenantId: string, memberId: string, maxFailures: number, lockMinutes: number): Promise<void> {
+    // One statement: concurrent failures each increment; reaching the limit locks and resets the counter.
+    await this.db.withTenant(tenantId, (tx) =>
+      tx.query(
+        `update members set
+           locked_until = case when failed_logins + 1 >= $2 then now() + make_interval(mins => $3) else locked_until end,
+           failed_logins = case when failed_logins + 1 >= $2 then 0 else failed_logins + 1 end
+         where id = $1`,
+        [memberId, maxFailures, lockMinutes],
+      ),
+    );
+  }
+  async recordMiss(): Promise<void> {
+    await this.db.withPlatform((tx) => tx.query('select 1'));
   }
   async recordSuccess(tenantId: string, memberId: string): Promise<void> {
     await this.db.withTenant(tenantId, (tx) => tx.query('update members set failed_logins = 0, locked_until = null where id = $1', [memberId]));
@@ -169,6 +181,10 @@ export class PgTenancyRepo implements TenancyRepo {
   async setMemberTenantRoles(tenantId: string, memberId: string, roles: string[]): Promise<Member | undefined> {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<MemberRow>(`update members set tenant_roles = $2 where id = $1 returning ${MEMBER_COLS}`, [memberId, roles]));
     return rows[0] && toMember(rows[0]);
+  }
+  async countActiveTenantAdmins(tenantId: string): Promise<number> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ n: string }>("select count(*) as n from members where status = 'active' and 'tenant_admin' = any(tenant_roles)"));
+    return Number(rows[0]!.n);
   }
   async getSpace(tenantId: string, spaceId: string): Promise<Space | undefined> {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SpaceRow>(`select ${SPACE_COLS} from spaces where id = $1`, [spaceId]));

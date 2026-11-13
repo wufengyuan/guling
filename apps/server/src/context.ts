@@ -13,6 +13,11 @@ export interface ServerDeps {
 
 export interface ServerOptions {
   cookieSecure: boolean;
+  /**
+   * Proxies whose X-Forwarded-For is trusted (CIDRs of the edge). Never `true`: anyone who can reach the server
+   * could otherwise choose their own client IP and bypass the login rate limit.
+   */
+  trustedProxies?: string[];
   /** Log destination (tests capture it). */
   logStream?: NodeJS.WritableStream;
   logLevel?: string;

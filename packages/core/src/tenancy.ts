@@ -47,6 +47,8 @@ export interface TenancyRepo {
   createMember(tenantId: string, input: { login: string; displayName: string; passwordHash: string | null; tenantRoles: string[] }): Promise<Member>;
   setMemberStatus(tenantId: string, memberId: string, status: Status): Promise<Member | undefined>;
   setMemberTenantRoles(tenantId: string, memberId: string, roles: string[]): Promise<Member | undefined>;
+  /** Active members holding tenant_admin. */
+  countActiveTenantAdmins(tenantId: string): Promise<number>;
   getSpace(tenantId: string, spaceId: string): Promise<Space | undefined>;
   listSpaces(tenantId: string): Promise<Space[]>;
   createSpace(tenantId: string, name: string): Promise<Space>;
@@ -127,9 +129,20 @@ export class TenancyService {
     return member;
   }
 
+  /** Platform admins can only be changed by platform admins; the last active tenant admin cannot be removed. */
+  private async guardAdminChange(p: Principal, target: Member, removesTenantAdmin: boolean): Promise<void> {
+    if (target.platformAdmin && !p.platformAdmin) throw new DomainError('forbidden', '没有权限修改平台管理员');
+    if (removesTenantAdmin && target.tenantRoles.includes('tenant_admin') && target.status === 'active' && (await this.repo.countActiveTenantAdmins(p.tenantId)) <= 1) {
+      throw new DomainError('invalid', '不能移除最后一个租户管理员');
+    }
+  }
+
   async setMemberStatus(p: Principal, memberId: string, status: Status): Promise<Member> {
     authorize(p, 'member.status');
     if (memberId === p.memberId && status === 'disabled') throw new DomainError('invalid', '不能停用自己');
+    const target = await this.repo.getMember(p.tenantId, memberId);
+    if (target === undefined) throw new DomainError('not-found', '成员不存在');
+    await this.guardAdminChange(p, target, status === 'disabled');
     const member = await this.repo.setMemberStatus(p.tenantId, memberId, status);
     if (member === undefined) throw new DomainError('not-found', '成员不存在');
     if (status === 'disabled') {
@@ -145,6 +158,7 @@ export class TenancyService {
     authorize(p, 'member.tenant-roles', { grantTenantRoles: roles });
     const before = await this.repo.getMember(p.tenantId, memberId);
     if (before === undefined) throw new DomainError('not-found', '成员不存在');
+    await this.guardAdminChange(p, before, !roles.includes('tenant_admin'));
     const member = await this.repo.setMemberTenantRoles(p.tenantId, memberId, roles);
     await this.audit.record({ type: 'member.tenant-roles', tenantId: p.tenantId, actor: p.memberId, target: memberId, before: before.tenantRoles, after: roles });
     return member!;

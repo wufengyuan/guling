@@ -1,16 +1,21 @@
 #!/usr/bin/env node
 // Composition root of runtime-host. Configuration via environment (deploy/compose, Helm, runtime image ENV).
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { DEFAULT_ALLOWED_ENV } from '@guling/runtime-launcher';
 import { secretsFromEnv, startRuntimeHost } from './host.ts';
 
 const env = process.env;
-const secret = env.RUNTIME_HOST_SECRET;
+// Secrets from files (compose / Kubernetes secrets) are preferred; env vars remain for local development.
+const secret = env.RUNTIME_HOST_SECRET_FILE ? readFileSync(env.RUNTIME_HOST_SECRET_FILE, 'utf8').trim() : env.RUNTIME_HOST_SECRET;
 if (secret === undefined) {
   console.error('RUNTIME_HOST_SECRET is required');
   process.exit(1);
 }
 const list = (v: string | undefined) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const secrets = secretsFromEnv(env);
+// HOST_SECRETS_DIR: each file name is a secret name (e.g. GULING_MODEL_KEY), its content the value.
+if (env.HOST_SECRETS_DIR) for (const name of readdirSync(env.HOST_SECRETS_DIR)) if (/^[A-Z][A-Z0-9_]*$/.test(name)) secrets[name] = readFileSync(join(env.HOST_SECRETS_DIR, name), 'utf8').trim();
 // Drop secrets from this process's environment so nothing spawned later inherits them by accident.
 // Residual risk (documented in ADR-0014): /proc/<pid>/environ keeps the initial block for same-uid readers.
 delete env.RUNTIME_HOST_SECRET;

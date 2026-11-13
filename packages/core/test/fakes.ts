@@ -61,8 +61,18 @@ export class MemoryLoginStore implements LoginStore {
     this.lookups++;
     return this.records.get(`${code}/${login}`);
   }
-  async recordFailure(_t: string, memberId: string, failed: number, lockedUntil: Date | null) {
-    for (const r of this.records.values()) if (r.memberId === memberId) Object.assign(r, { failedLogins: failed, lockedUntil });
+  now: () => Date = () => new Date();
+  misses = 0;
+  async recordFailure(_t: string, memberId: string, max: number, lockMinutes: number) {
+    for (const r of this.records.values()) {
+      if (r.memberId !== memberId) continue;
+      const failed = r.failedLogins + 1;
+      if (failed >= max) Object.assign(r, { failedLogins: 0, lockedUntil: new Date(this.now().getTime() + lockMinutes * 60_000) });
+      else r.failedLogins = failed;
+    }
+  }
+  async recordMiss() {
+    this.misses++;
   }
   async recordSuccess(_t: string, memberId: string) {
     for (const r of this.records.values()) if (r.memberId === memberId) Object.assign(r, { failedLogins: 0, lockedUntil: null });
