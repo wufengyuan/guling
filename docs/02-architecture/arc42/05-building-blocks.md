@@ -68,7 +68,7 @@ flowchart TB
 | `packages/kernel-contract` | 契约测试套件、假内核、脚本化模型 | kernel-port |
 | `packages/kernel-dsh` | DSH 适配器、方言、profile 编译、上下文插件 | kernel-port、DSH |
 | `packages/core` | 领域层（租户、令牌、PDP 接口、运行时池、会话代理、审批、审计、记忆…） | kernel-port、contracts、crypto（不依赖 Web 框架） |
-| `packages/contracts` | 由 docs/04-api 生成的类型与校验器 | zod |
+| `packages/contracts` | 由 docs/04-api 生成的 TypeScript 类型（运行时校验直接用文档 Schema，ADR-0015） | — |
 | `packages/db` | 迁移、仓储、RLS | core |
 | `packages/crypto` | 签名、加密、哈希抽象（国际 / 国密） | — |
 | `packages/mcp-kit` | 连接器开发套件 | MCP SDK |

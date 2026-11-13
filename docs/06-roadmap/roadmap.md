@@ -41,12 +41,12 @@ status: approved (autonomous, 2026-11-13)
 |---|---|---|---|---|
 | 2.1 | 数据库基础：迁移、`tenant_id` + RLS、tbls 数据字典并接入 docs-gate | REQ-TEN-001 | 跨租户读取被数据库拒绝 | todo |
 | 2.2 | 租户 / 空间 / 成员 / 角色、IdentityProvider + 本地账号、登录与空间切换；首个 OpenAPI 与 Spectral 接入 docs-gate | REQ-TEN-001/002/003 | RBAC 单测覆盖全部角色 | todo |
-| 2.3 | crypto 包、上下文令牌签发 / 校验 / 续签 | NFR-SEC-002 | 四类攻击令牌全拒 | todo |
+| 2.3 | crypto 包、会话凭据签发 / 校验 / 吊销 / 轮换、服务令牌 | NFR-SEC-002 | 伪造、吊销、他实例、停用成员的凭据与伪造 / 过期服务令牌全拒 | todo |
 | 2.4 | 运行时池（经 runtime-host）：路由、负载、健康、重启、扩容、排空 | REQ-SES-001/002/008, NFR-AVL-002 | 崩溃自愈；会话固定 | todo |
 | 2.5 | 会话代理：归属、工作目录、AGENTS.md 渲染、会话操作 | REQ-SES-003/004/005/007 | 只能操作本人会话 | todo |
 | 2.6 | 标准化事件流：持久化、SSE、AsyncAPI | REQ-SES-006 | 断线续传不丢不重 | todo |
 | 2.7 | 审批与待办、网关代替内核应答、超时 | REQ-APR-001/002/003, REQ-KER-004 | 应答后会话继续 | todo |
-| 2.8 | 哈希链审计 | REQ-AUD-001, NFR-SEC-005 | 篡改可被定位 | todo |
+| 2.8 | 哈希链审计；把 2.2 中暂写结构化日志的角色变更与停用 / 启用改为写审计 | REQ-AUD-001, NFR-SEC-005, REQ-TEN-002 | 篡改可被定位；角色变更进入审计 | todo |
 | 2.9 ∥ | 工作台 v0 | REQ-CH-001 | REQ-CH-001 验收标准逐条有组件测试或 e2e | todo |
 | 2.10 ∥ | 管理控制台 v0 | REQ-CH-002, REQ-TEN-004, REQ-AUD-002, REQ-MOD-002 | 各验收标准逐条有组件测试或 e2e | todo |
 | 2.11 ◆ | 端到端：登录 → 建会话 → 对话 → 审批 → 时间线 → 审计 | — | Playwright 通过；tag `v0.2.0-skeleton` | todo |
