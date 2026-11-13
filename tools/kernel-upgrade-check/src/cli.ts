@@ -28,7 +28,7 @@ writeFileSync(join(workDir, 'package.json'), JSON.stringify({ name: `kernel-chec
 writeFileSync(join(workDir, 'pnpm-workspace.yaml'), readFileSync(join(root, 'runtime/dsh-0.2.2-rc.1/pnpm-workspace.yaml'), 'utf8'));
 console.log(`安装候选 DSH ${version} …`);
 // The candidate dir has its own pnpm-workspace.yaml (allowBuilds), so it is its own workspace root.
-const install = spawnSync('pnpm', ['install', '--config.minimumReleaseAge=0'], { cwd: workDir, encoding: 'utf8' });
+const install = spawnSync('pnpm', ['install'], { cwd: workDir, encoding: 'utf8' });
 if (install.status !== 0) {
   console.error(install.stdout.slice(-2000), install.stderr.slice(-2000));
   process.exit(1);
