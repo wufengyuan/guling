@@ -22,6 +22,7 @@ class MemoryTenancy implements TenancyRepo {
   async listSpaces() { return [...this.spaces.values()]; }
   async createSpace(tenantId: string, name: string) { const s: Space = { id: `s-${this.spaces.size + 1}`, tenantId, name, status: 'active', configRevision: 1 }; this.spaces.set(s.id, s); return s; }
   async setSpaceStatus(_t: string, id: string, status: 'active' | 'disabled') { const s = this.spaces.get(id); if (s) s.status = status; return s; }
+  async setSpaceKernel(_t: string, id: string, v: string) { const s = this.spaces.get(id); if (s) s.kernelVersion = v; return s; }
   async spaceRolesOf(_t: string, memberId: string) {
     const out = new Map<string, string[]>();
     for (const [k, v] of this.roles) { const [s, m] = k.split('/'); if (m === memberId) out.set(s!, v); }

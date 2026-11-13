@@ -6,6 +6,7 @@ import { DomainError } from '@guling/core';
 import { SESSION_COOKIE, type ServerDeps, type ServerOptions } from './context.ts';
 import { adminHandlers } from './handlers/admin.ts';
 import { authHandlers } from './handlers/auth.ts';
+import { sessionHandlers } from './handlers/sessions.ts';
 import { registerOpenApi } from './openapi-routes.ts';
 
 export { SESSION_COOKIE, requireCtx, type RequestContext, type ServerDeps, type ServerOptions } from './context.ts';
@@ -43,13 +44,13 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
   });
 
   const authenticate = async (request: FastifyRequest): Promise<void> => {
-    const session = await deps.sessions.authenticate(request.cookies[SESSION_COOKIE]);
+    const session = await deps.webSessions.authenticate(request.cookies[SESSION_COOKIE]);
     if (session === undefined) throw new DomainError('unauthenticated', '请先登录');
     const principal = await deps.tenancy.principal(session.tenantId, session.memberId);
     request.ctx = { session, principal };
   };
 
-  registerOpenApi(app, loadOpenApi('internal'), { ...authHandlers(deps, options), ...adminHandlers(deps) }, authenticate);
+  registerOpenApi(app, loadOpenApi('internal'), { ...authHandlers(deps, options), ...adminHandlers(deps), ...sessionHandlers(deps) }, authenticate);
   app.get('/healthz', async () => ({ ok: true }));
   return app;
 }

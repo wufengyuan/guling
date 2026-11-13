@@ -1,18 +1,12 @@
 // Test/dev helpers: let other workspace packages (contract runs, e2e) use a locally installed DSH without
 // referencing DSH themselves (kernel isolation, ADR-0002).
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
 import { DEFAULT_ALLOWED_ENV, type LaunchPolicy } from '@guling/runtime-launcher';
 import { dialectFor } from './dialects/index.ts';
 
 const require = createRequire(import.meta.url);
 
-/** Production DSH version from the support matrix. */
-export function productionVersion(): string {
-  const matrix = JSON.parse(readFileSync(join(import.meta.dirname, '../support-matrix.json'), 'utf8')) as { production: string };
-  return matrix.production;
-}
+export { productionVersion } from './support-matrix.ts';
 
 /** Path of the DSH bin installed as kernel-dsh's dev dependency (local development and tests only). */
 export function localDshBin(): string {

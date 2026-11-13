@@ -21,7 +21,7 @@ beforeAll(async () => {
   const config = localDbConfig();
   await bootstrap(config, { tenantCode: A.code, tenantName: 'A', admin: A.admin, password: A.password });
   await bootstrap(config, { tenantCode: B.code, tenantName: 'B', admin: B.admin, password: B.password });
-  const { db, deps } = composeServices({ appUrl: config.appUrl }, logAuditSink(() => undefined));
+  const { db, deps } = composeServices({ appUrl: config.appUrl }, logAuditSink(() => undefined), { hosts: {}, hostSecret: '', modelGatewayUrl: 'http://127.0.0.1:9/v1', modelIds: ['m'], workspaceRoot: '/tmp/guling-ws-test' });
   // All test logins come from one address; the production limiter (10/min burst) is covered by unit tests.
   deps.loginLimiter = new RateLimiter(1000);
   app = await buildApp(deps, { cookieSecure: false, logLevel: 'silent' });

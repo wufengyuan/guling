@@ -29,5 +29,5 @@ export function stubDeps(): ServerDeps {
     principal: async () => ({ tenantId: member.tenantId, memberId: member.id, platformAdmin: false, tenantRoles: [], spaceRoles: new Map(), member }),
     mySpaces: async () => [],
   } as unknown as TenancyService;
-  return { identity, loginLimiter: new RateLimiter(100), sessions: new WebSessionService(new MemStore()), tenancy };
+  return { identity, loginLimiter: new RateLimiter(100), webSessions: new WebSessionService(new MemStore()), tenancy, sessions: {} as never, instructions: {} as never, runtime: {} as never };
 }

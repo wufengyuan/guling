@@ -1,0 +1,64 @@
+asyncapi: 3.0.0
+info:
+  title: 古灵会话事件流
+  version: 0.1.0
+  description: |
+    `GET /api/sessions/{sessionId}/events`（SSE）推送的事件。每条 SSE 消息：`id` = 会话内序号，
+    `event` = 事件类型，`data` = JSON 载荷。内核事件由 kernel-dsh 方言归一化（REQ-SES-006）；
+    无法识别的内核通知以 `kernel.unknown` 保留。载荷中不含会话凭据（NFR-SEC-002）。
+channels:
+  sessionEvents:
+    address: /api/sessions/{sessionId}/events
+    parameters:
+      sessionId: { description: 古灵会话标识 }
+    messages:
+      sessionStarted: { $ref: '#/components/messages/sessionStarted' }
+      userMessage: { $ref: '#/components/messages/userMessage' }
+      messageDelta: { $ref: '#/components/messages/messageDelta' }
+      thoughtDelta: { $ref: '#/components/messages/thoughtDelta' }
+      toolCall: { $ref: '#/components/messages/toolCall' }
+      toolUpdate: { $ref: '#/components/messages/toolUpdate' }
+      turnEnd: { $ref: '#/components/messages/turnEnd' }
+      turnFailed: { $ref: '#/components/messages/turnFailed' }
+      usage: { $ref: '#/components/messages/usage' }
+      permissionRequested: { $ref: '#/components/messages/permissionRequested' }
+      kernelUnknown: { $ref: '#/components/messages/kernelUnknown' }
+      sessionInterrupted: { $ref: '#/components/messages/sessionInterrupted' }
+      sessionClosed: { $ref: '#/components/messages/sessionClosed' }
+operations:
+  receiveSessionEvents:
+    action: receive
+    channel: { $ref: '#/channels/sessionEvents' }
+components:
+  messages:
+    sessionStarted: { name: session.started, payload: { type: object, properties: { purpose: { type: string }, kernelVersion: { type: string } } } }
+    userMessage: { name: user.message, payload: { type: object, required: [text], properties: { text: { type: string } } } }
+    messageDelta: { name: message.delta, payload: { type: object, required: [text], properties: { text: { type: string } } } }
+    thoughtDelta: { name: thought.delta, payload: { type: object, required: [text], properties: { text: { type: string } } } }
+    toolCall:
+      name: tool.call
+      payload:
+        type: object
+        required: [toolCallId, title, status]
+        properties:
+          toolCallId: { type: string }
+          title: { type: string }
+          toolName: { type: string }
+          status: { type: string, enum: [pending, in_progress, completed, failed] }
+          input: { description: 已脱敏的工具参数 }
+    toolUpdate:
+      name: tool.update
+      payload:
+        type: object
+        required: [toolCallId]
+        properties:
+          toolCallId: { type: string }
+          status: { type: string, enum: [pending, in_progress, completed, failed] }
+          output: { type: string, description: 已脱敏的工具输出 }
+    turnEnd: { name: turn.end, payload: { type: object, required: [stopReason], properties: { stopReason: { type: string, enum: [end_turn, cancelled, max_tokens, refusal, error] } } } }
+    turnFailed: { name: turn.failed, payload: { type: object, properties: { message: { type: string } } } }
+    usage: { name: usage, payload: { type: object, properties: { used: { type: number }, size: { type: number } } } }
+    permissionRequested: { name: permission.requested, payload: { type: object, properties: { title: { type: string }, decision: { type: string, enum: [rejected, cancelled] } } } }
+    kernelUnknown: { name: kernel.unknown, payload: { type: object, properties: { kind: { type: string }, raw: { description: 已脱敏的原始通知 } } } }
+    sessionInterrupted: { name: session.interrupted, payload: { type: object, properties: { reason: { type: string } } } }
+    sessionClosed: { name: session.closed, payload: { type: object, properties: { reason: { type: string } } } }

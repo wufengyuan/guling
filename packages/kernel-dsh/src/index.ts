@@ -3,3 +3,4 @@ export { compilePatches, type PatchFile } from './compile.ts';
 export { DIALECTS, dialectFor, type DshDialect, type PatchEntry } from './dialects/index.ts';
 export { DshAcpDriver, rejectPermission } from './driver.ts';
 export { redact, redactText } from './redact.ts';
+export { productionVersion, supportMatrix, type SupportMatrix } from './support-matrix.ts';

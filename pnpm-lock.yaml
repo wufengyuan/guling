@@ -215,9 +215,25 @@ importers:
       '@guling/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@guling/kernel-dsh':
+        specifier: workspace:*
+        version: link:../../packages/kernel-dsh
+      '@guling/kernel-port':
+        specifier: workspace:*
+        version: link:../../packages/kernel-port
+      '@guling/runtime-launcher':
+        specifier: workspace:*
+        version: link:../../packages/runtime-launcher
       fastify:
         specifier: 5.12.8
         version: 5.12.8
+    devDependencies:
+      '@guling/kernel-contract':
+        specifier: workspace:*
+        version: link:../../packages/kernel-contract
+      '@guling/sim-model':
+        specifier: workspace:*
+        version: link:../../packages/sim-model
 
   e2e:
     devDependencies:

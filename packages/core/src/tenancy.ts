@@ -30,6 +30,8 @@ export interface Space {
   name: string;
   status: Status;
   configRevision: number;
+  /** Kernel version pinned for the space; undefined = support-matrix production version. */
+  kernelVersion?: string;
 }
 
 export interface SpaceMember {
@@ -53,6 +55,7 @@ export interface TenancyRepo {
   listSpaces(tenantId: string): Promise<Space[]>;
   createSpace(tenantId: string, name: string): Promise<Space>;
   setSpaceStatus(tenantId: string, spaceId: string, status: Status): Promise<Space | undefined>;
+  setSpaceKernel(tenantId: string, spaceId: string, kernelVersion: string): Promise<Space | undefined>;
   spaceRolesOf(tenantId: string, memberId: string): Promise<Map<string, string[]>>;
   listSpaceMembers(tenantId: string, spaceId: string): Promise<SpaceMember[]>;
   putSpaceMember(tenantId: string, spaceId: string, memberId: string, roles: string[]): Promise<SpaceMember>;
@@ -182,6 +185,21 @@ export class TenancyService {
     if (space === undefined) throw new DomainError('not-found', '空间不存在');
     await this.audit.record({ type: `space.${status === 'active' ? 'enabled' : 'disabled'}`, tenantId: p.tenantId, actor: p.memberId, target: spaceId });
     return space;
+  }
+
+  /** Caller validates the version against the kernel registry (SessionService.assertKernelVersion). */
+  async setSpaceKernel(p: Principal, spaceId: string, kernelVersion: string): Promise<Space> {
+    authorize(p, 'space.kernel');
+    const before = await this.repo.getSpace(p.tenantId, spaceId);
+    if (before === undefined) throw new DomainError('not-found', '空间不存在');
+    const space = (await this.repo.setSpaceKernel(p.tenantId, spaceId, kernelVersion))!;
+    await this.audit.record({ type: 'space.kernel', tenantId: p.tenantId, actor: p.memberId, target: spaceId, before: before.kernelVersion ?? null, after: kernelVersion });
+    return space;
+  }
+
+  /** Internal (no principal): spaces of a tenant, for route reconciliation and session config. */
+  spacesOf(tenantId: string): Promise<Space[]> {
+    return this.repo.listSpaces(tenantId);
   }
 
   async listSpaceMembers(p: Principal, spaceId: string): Promise<SpaceMember[]> {
