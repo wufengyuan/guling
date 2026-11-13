@@ -1,0 +1,12 @@
+packages: []
+# 与仓库根一致：DSH 自家包跟踪最新发布，其余依赖要求发布满 3 天
+minimumReleaseAge: 4320
+minimumReleaseAgeExclude:
+  - "@deepseek-ai/*"
+  - "@agentclientprotocol/*"
+allowBuilds:
+  "@deepseek-ai/dsh-subprocess-local": true
+  node-pty: true
+  koffi: true
+  "@google/genai": false
+  protobufjs: false
