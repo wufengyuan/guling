@@ -67,7 +67,7 @@ status: approved (autonomous, 2026-11-13)
 
 | 步骤 | 内容 | REQ | 完成标准 | 状态 |
 |---|---|---|---|---|
-| 4.1 ∥ | Keycloak SSO（profile `sso`）、IdP 适配器、登录审计；认证改在请求体解析之前（`onRequest`）——未认证的畸形请求当前得 400 而非 401（3.6 安全审查 L4） | REQ-TEN-003 | SSO 登录全流程 | todo |
+| 4.1 ∥ | Keycloak SSO（profile `sso`）、IdP 适配器、登录审计；认证改在请求体解析之前（`onRequest`）——未认证的畸形请求当前得 400 而非 401（3.6 安全审查 L4） | REQ-TEN-003 | SSO 登录全流程 | doing |
 | 4.2 | 用途、数据级别、范围、临时授权、紧急访问；PDP 切换 OPA | REQ-TEN-005/006/007, REQ-DP-002 | 用途 × 级别矩阵全覆盖 | todo |
 | 4.3 ∥ | OpenBao、信封加密（含 `sessions.title`、`session_events.payload`、`approvals` 自由文本列与 `tool_writes.args` / `result` 的列级加密，消除 R12）、非对称令牌、国密模式；OpenBao 动态数据库凭据与 data-plane 专用最小授权角色（消除 R18）；实体句柄密钥迁入 OpenBao、国密方案版本 2（新租户 HMAC-SM3 + SM4，存量租户句柄函数不变作为 NFR-CMP-001 显式例外，交密评确认），缓解 R19；模型网关按 `key_ref` 从 OpenBao 读模型密钥（按租户前缀授权）、`MODEL_TOKEN_KEY` 迁入 OpenBao、网关专用数据库角色 | REQ-OPS-004, NFR-CMP-001 | 国密模式全套测试通过 | todo |
 | 4.4 ∥ | 本地模型监督与注入防护、增量检查与缓存；准标识关联风险（R19 (b)）；NFR-PERF-003 20 并发会话基准（含规则部分）；出域规则对抗输入的耗时（3.6 安全复审 C3：128 KiB 对抗输入约 84 ms、4 MiB 约 3.1 s 同步阻塞——按组预计算长度、限制每条链的窗口工作量、超阈值移入 worker，加 4 MiB 对抗耗时测试）；模型网关后端按名称配置（域内 OpenAI 兼容推理与云端 OpenAI 兼容后端并存） | REQ-EGR-003, REQ-DP-005, NFR-SEC-004, NFR-PERF-003 | 达到 NFR-PERF-003 | todo |

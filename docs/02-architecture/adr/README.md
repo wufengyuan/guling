@@ -22,3 +22,4 @@
 | [ADR-0018](0018-data-plane-tool-bus.md) | 数据平面工具总线：连接器清单、服务令牌转调与监听隔离 | accepted |
 | [ADR-0019](0019-entity-handles.md) | 实体句柄：按租户密钥的确定性 HMAC 句柄与加密映射表 | accepted |
 | [ADR-0020](0020-model-gateway.md) | 模型网关：实例绑定的模型凭据、按目录路由与网关内出域判定 | accepted |
+| [ADR-0021](0021-oidc-sso.md) | 单点登录：server 作为 OIDC 机密客户端（授权码 + PKCE），Keycloak 经 edge 同源暴露 | accepted |

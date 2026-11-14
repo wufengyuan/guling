@@ -2,6 +2,12 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-14 · 阶段 3 完成 ◆ v0.3.0-mvp；步骤 4.1 开始：单点登录（规格 016，ADR-0021）
+
+- 阶段 3（3.1–3.6）全部完成，tag `v0.3.0-mvp`（本地，未推送）。
+- 4.1 输入：REQ-TEN-003（OIDC 对接 Keycloak）、REQ-AUD-001（登录审计）、3.6 安全审查 L4（认证移到请求体解析之前）。草拟 ADR-0021 与规格 016：server 作为 OIDC 机密客户端（授权码 + PKCE，`openid-client`），预先开通成员并在首次登录时绑定 `(issuer, sub)`，Keycloak 只接 internal app 网络、经 edge 同源暴露（不新增外网出口），登录与登出审计失败即拒绝。送文档审查与安全设计审查。
+- 审查：文档审查首轮不批准（19 条）、安全设计审查首轮不通过（2 高：首次登录按用户名绑定可接管成员含平台管理员；同源反代 Keycloak 使古灵会话 Cookie 送到 Keycloak 且暴露 `master` realm）。修订：成员逐个开启 SSO、特权成员不经 SSO、声明白名单、绑定存 HMAC；Keycloak 改为 edge 的独立源（本地以 `localhost` 与 `127.0.0.1` 跨站）与 internal `sso` 网络；按租户回调、RFC 9207、加密状态 Cookie；绑定 / 会话 / 审计同一事务；口令登录审计等量。复审双双附条件通过，条件已写入（提权自动关闭 SSO 并吊销会话、状态与主体密钥分开、登出列入 ADR-0016 例外等）。ADR-0021 accepted，规格 016 批准。
+
 ## 2026-11-14 · 规格 015 隔离与红队套件（步骤 3.6）
 
 - **网络（R21 缩小）**：compose app 网络改为 internal；开发端口改由 dev-ports（官方 nginx，只含 stream、固定地址目标）转发；edge 与 dev-ports 只读根文件系统、`cap_drop ALL` 加最小能力。基础设施模式（`pnpm stack:up postgres valkey seaweedfs openbao dev-ports`）手动验证：只起 5 个容器，宿主连库与 RLS 隔离测试通过。
