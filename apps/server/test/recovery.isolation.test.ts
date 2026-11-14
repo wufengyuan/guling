@@ -2,7 +2,6 @@
 // instance directory) is killed; the pool restarts it in place and the sessions are resumed.
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -13,6 +12,7 @@ import { FakeKernelAdapter } from '@guling/kernel-contract';
 import { localDbConfig } from '@guling/db/local';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { buildApp } from '../src/app.ts';
+import { busPorts, busRuntime, startBus, testKeys } from './tool-bus-stack.ts';
 import { bootstrap } from '../src/bootstrap.ts';
 import { composeServices } from '../src/composition.ts';
 import type { ServerDeps } from '../src/context.ts';
@@ -21,6 +21,7 @@ import { localTestLauncher } from './local-launcher.ts';
 const suffix = randomUUID().slice(0, 8);
 const A = { code: `rec-a-${suffix}`, admin: 'root', password: 'root-password-A1' };
 let app: FastifyInstance;
+let bus: Awaited<ReturnType<typeof startBus>> | undefined;
 let deps: ServerDeps;
 let db: Database;
 let owner: Database;
@@ -31,24 +32,18 @@ let launcher: ReturnType<typeof localTestLauncher>;
 const cookieOf = (res: { cookies: { name: string; value: string }[] }) => `guling_session=${res.cookies.find((c) => c.name === 'guling_session')!.value}`;
 const login = (l: string, password: string) => app.inject({ method: 'POST', url: '/api/auth/login', payload: { tenantCode: A.code, login: l, password } });
 
-async function freePort(): Promise<number> {
-  const s = createServer();
-  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
-  const { port } = s.address() as { port: number };
-  await new Promise((r) => s.close(r));
-  return port;
-}
 
 beforeAll(async () => {
   sim = await startSimModel();
   const config = localDbConfig();
   owner = new Database(config);
   await bootstrap(config, { tenantCode: A.code, tenantName: 'A', admin: A.admin, password: A.password });
-  const port = await freePort();
+  const keys = testKeys();
+  const ports = await busPorts();
   launcher = localTestLauncher(mkdtempSync(join(tmpdir(), 'guling-rec-instances-')));
   const composed = composeServices(
     { appUrl: config.appUrl },
-    { hosts: { '1.0.0': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, modelIds: ['sim-orchestrator'], workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), hitlUrl: `http://127.0.0.1:${port}`, adapterFor: () => new FakeKernelAdapter() },
+    { hosts: { '1.0.0': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, modelIds: ['sim-orchestrator'], workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), ...busRuntime(keys, ports), adapterFor: () => new FakeKernelAdapter() },
     () => undefined,
     launcher,
     // Short backoff and stability window so five injected crashes fit in one test (spec 009 AC5).
@@ -57,8 +52,8 @@ beforeAll(async () => {
   deps = composed.deps;
   db = composed.db;
   deps.loginLimiter = new RateLimiter(1000);
-  app = await buildApp(deps, { cookieSecure: false, logLevel: 'silent', hitl: true });
-  await app.listen({ port, host: '127.0.0.1' });
+  app = await buildApp(deps, { cookieSecure: false, logLevel: 'silent' });
+  bus = await startBus(deps, keys, ports);
   const admin = cookieOf(await login(A.admin, A.password));
   tenantId = (await app.inject({ method: 'GET', url: '/api/me', headers: { cookie: admin } })).json().tenantId;
   spaceId = (await app.inject({ method: 'POST', url: '/api/admin/spaces', headers: { cookie: admin }, payload: { name: '心内科' } })).json().id;
@@ -67,6 +62,7 @@ beforeAll(async () => {
   await app.inject({ method: 'PUT', url: `/api/admin/spaces/${spaceId}/members/${m.id}`, headers: { cookie: admin }, payload: { roles: ['member'] } });
 });
 afterAll(async () => {
+  await bus?.close();
   await app?.close();
   await deps?.runtime.pool.shutdown();
   await db?.close();

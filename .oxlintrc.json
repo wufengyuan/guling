@@ -18,6 +18,14 @@
           }
         ]
       }
+    ],
+    "no-underscore-dangle": [
+      "warn",
+      {
+        "allow": [
+          "_meta"
+        ]
+      }
     ]
   },
   "overrides": [

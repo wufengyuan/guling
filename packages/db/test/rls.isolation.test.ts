@@ -240,9 +240,9 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
           )
         ).rows,
     );
-    expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_web_session']);
+    expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_tool_context', 'auth_web_session']);
     const ops = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select p.proname, coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname like 'ops\\_%' group by p.proname")).rows);
-    expect(ops).toHaveLength(3);
+    expect(ops).toHaveLength(4); // + ops_stale_tool_writes (spec 010)
     expect(ops.every((o) => o.pub === false)).toBe(true);
     expect(rows.every((r) => r.pub === false)).toBe(true);
   });

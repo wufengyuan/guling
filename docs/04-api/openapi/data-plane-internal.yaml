@@ -1,0 +1,69 @@
+openapi: 3.1.0
+info:
+  title: 古灵 data-plane 内部接口（供 server）
+  version: 0.1.0
+  description: |
+    只在 app 网络地址监听（ADR-0018）。调用方 server 以服务令牌认证：Ed25519，`aud: guling-data-plane`、`sub: guling-server`、
+    `typ: internal`，有效期 60 秒；令牌的 `jti` 只能使用一次（防重放，规格 010）；写执行令牌还须带 `approvalId` 与 `tenantId`
+    两个 claim，分别与路径和请求体一致（不一致：前者 401，后者 400）。实现为手写校验（node:http），
+    `apps/data-plane/test/internal.test.ts` 按本文件比对状态码与响应结构。
+servers:
+  - url: http://172.30.10.30:8092
+security:
+  - serviceToken: []
+paths:
+  /healthz:
+    get:
+      operationId: getDataPlaneHealth
+      x-req: [REQ-DP-001]
+      description: 存活检查，不需认证。
+      security: []
+      responses:
+        '200': { description: 存活, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean } } } } } }
+  /internal/v1/writes/{approvalId}/execute:
+    post:
+      operationId: executeWrite
+      x-req: [REQ-DP-002, REQ-APR-002]
+      summary: 执行已获批的写操作
+      description: |
+        原子领取（approved → executing）并写"开始执行"审计（失败即不执行）；复核会话、成员与白名单仍有效；调用连接器；
+        结果按会话用途裁剪。同一待办只能执行一次（再次调用 409）。
+      parameters:
+        - { name: approvalId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [tenantId], properties: { tenantId: { type: string, format: uuid } } }
+      responses:
+        '200':
+          description: 已执行（或执行前校验未通过 / 执行失败，见 status）
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, text]
+                properties:
+                  status: { type: string, enum: [executed, failed, unknown], description: unknown 表示连接器调用中断，写入可能已发生 }
+                  text: { type: string, maxLength: 2000, description: 投递给会话的结果文本（已裁剪） }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    serviceToken: { type: http, scheme: bearer, bearerFormat: JWT }
+  responses:
+    Error:
+      description: 错误
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        traceId: { type: string }

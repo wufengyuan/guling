@@ -52,6 +52,24 @@ module.exports = {
       to: { pathNot: ['^apps/workbench/', '^packages/contracts/', 'node_modules/'], path: ['^(packages|apps|tools|e2e)/', '^@guling/(?!contracts($|/))'] },
     },
     {
+      name: 'data-plane-boundaries',
+      comment: '数据平面只依赖领域、数据库、加密、接口类型、mcp-kit 与 MCP SDK；不得引用 server、内核适配器或运行时（ADR-0006 / ADR-0018）',
+      severity: 'error',
+      from: { path: '^apps/data-plane/src/' },
+      // Allowlist (spec 010 design): anything else — other workspace packages or third-party libraries — is refused.
+      to: {
+        pathNot: ['^apps/data-plane/src/', '^packages/(core|db|crypto|contracts|mcp-kit)/', 'node_modules/@modelcontextprotocol/sdk/'],
+        dependencyTypesNot: ['core'],
+      },
+    },
+    {
+      name: 'mcp-kit-boundaries',
+      comment: '连接器套件只依赖领域（声明校验）、加密、MCP SDK 与 zod（规格 010）',
+      severity: 'error',
+      from: { path: '^packages/mcp-kit/' },
+      to: { path: ['^apps/', '^packages/(?!mcp-kit/|core/|crypto/)', 'node_modules/(?!@modelcontextprotocol/|zod/)'] },
+    },
+    {
       name: 'no-circular',
       severity: 'error',
       from: {},

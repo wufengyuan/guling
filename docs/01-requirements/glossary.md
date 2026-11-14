@@ -17,12 +17,16 @@ status: approved (autonomous, 2026-11-13)
 | 试跑实例 | trial instance | 带未评审插件代码的临时实例，坏了直接销毁 |
 | 会话 | session | 用户在一个空间里与 agent 的一次连续交互；固定在创建它的实例上 |
 | 会话代理 | session proxy | 记录会话归属、按空间路由到实例、代替用户与 DSH 通信的古灵组件 |
-| 会话凭据（上下文令牌） | session credential / context token | 会话代理在建会话时生成的不透明随机凭据（前缀 `gls_`），作为工具总线挂载的请求头随每次工具调用到达 PEP；数据平面只存哈希，按凭据查出会话当前的租户、空间、用户、角色、用途、数据范围；模型看不到也改不了；会话关闭或吊销即失效（ADR-0010）；步骤 3.1 之前由 server 的临时 `guling` 端点校验 |
+| 会话凭据（上下文令牌） | session credential / context token | 会话代理在建会话时生成的不透明随机凭据（前缀 `gls_`），作为工具总线挂载的请求头随每次工具调用到达 PEP；数据平面只存哈希，按凭据查出会话当前的租户、空间、用户、角色、用途、数据范围；模型看不到也改不了；会话关闭或吊销即失效（ADR-0010）；步骤 3.1 起由数据平面工具总线的 PEP 校验（此前由 server 的临时 `guling` 端点校验） |
 | runtime-host 密钥 | runtime host secret | server 访问 runtime-host 的共享密钥；另有每实例一次性 attach 令牌 |
 | 服务令牌 | service token | 平台内服务之间使用的短期签名令牌，不进入内核 |
 | PEP | policy enforcement point | 策略执行点：每次工具调用判定允许 / 裁剪 / 拒绝 / 转审批 |
 | PDP | policy decision point | 策略决策点：给出判定结果与义务（裁剪字段、行过滤、审批） |
 | 工具总线 | tool bus | 统一的 MCP 入口，所有工具调用经此并经 PEP |
+| 连接器 | connector | 把一个业务系统（HIS、LIS、合成数据等）的工具以 MCP 提供给工具总线的服务，用 `packages/mcp-kit` 开发；只接受数据平面签发的服务令牌，按令牌中的会话 claims（租户、成员、用途、数据范围）过滤行（规格 010） |
+| 总线工具名 | bus tool name | 模型看到的工具名 `<连接器>_<工具>`（内置工具如 `ask_user` 除外），空间工具白名单按此配置 |
+| 平台禁止清单 | platform-forbidden tools | 任何空间都不能开放的工具名（如 `bash`、`run_code`、文件写入类），按完整名、末段与总线名中的工具段匹配（规格 007 / 010） |
+| 服务令牌 | service token | 平台服务之间的 Ed25519 短期令牌（≤ 300 秒，实际 60 秒），同时校验受众 `aud`、签发方 `sub` 与类型 `typ`：`connector`（数据平面 → 连接器的工具调用，带会话 claims）、`catalog`（数据平面读取连接器工具目录）、`internal`（数据平面 ↔ server 内部接口）；从不进入内核（ADR-0010 / ADR-0018） |
 | 模型网关 | model gateway | OpenAI 兼容的统一模型入口，按虚拟模型名路由到本地或云端 |
 | 出域网关 | egress gateway / EgressGuard | 模型网关中唯一允许访问域外模型的部分：规则 + 监督模型判定 |
 | 句柄 | handle（`h_…`） | 真实实体 id 的不可逆替身，只在域内的实体句柄服务里能解析 |

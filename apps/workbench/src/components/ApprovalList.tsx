@@ -17,7 +17,7 @@ function ApprovalCard({ a, now, onDone }: { a: Approval; now: number; onDone(): 
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const minutes = Math.floor((Date.parse(a.expiresAt) - now) / 60_000);
-  const decide = async (action: 'answer' | 'reject', answer?: string) => {
+  const decide = async (action: 'answer' | 'reject' | 'approve', answer?: string) => {
     setBusy(true);
     try {
       await api.decide(a.id, action, answer);
@@ -34,7 +34,17 @@ function ApprovalCard({ a, now, onDone }: { a: Approval; now: number; onDone(): 
       <div style={{ whiteSpace: 'pre-wrap', margin: '4px 0' }}>{a.question}</div>
       {a.sensitiveHint ? <Alert type="warning" showIcon title={zh.sensitive} style={{ marginBottom: 8 }} data-testid="sensitive" /> : null}
       {a.kind === 'write' ? (
-        <Tag>{zh.writeReadonly}</Tag>
+        // Spec 010 AC8: the write runs only after this approval; its result arrives in the session.
+        <Space style={{ marginTop: 6 }}>
+          <Tag color="orange">{zh.writeApproval}</Tag>
+          <Button type="primary" size="small" disabled={busy} onClick={() => void decide('approve')}>
+            {zh.approve}
+          </Button>
+          <Button size="small" danger disabled={busy} onClick={() => void decide('reject')}>
+            {zh.reject}
+          </Button>
+          <span className="gl-meta">{zh.remaining(minutes)}</span>
+        </Space>
       ) : (
         <>
           {a.options.length > 0 ? (

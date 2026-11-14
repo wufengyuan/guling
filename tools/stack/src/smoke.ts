@@ -27,6 +27,27 @@ export const runtimeNonRootCheck: Check = async (_env, ctx) => {
   return { name: 'runtime-dsh：以非 root 运行', ok: r.code === 0 && uid !== '' && uid !== '0', detail: `uid=${uid}` };
 };
 
+/**
+ * Spec 010 AC7 / R13: from the kernel network, only the data plane's MCP port answers. The server's /api (by name —
+ * which resolves to its kernel address — and by its app address) and the data plane's internal API must not.
+ */
+const blocked = (r: { code: number }) => r.code === 3;
+
+export const kernelNetworkCheck: Check = async (_env, ctx) => {
+  const name = 'kernel 网络：只能访问 data-plane 工具端口，访问不到 server 与内部接口';
+  const probe = (url: string, method = 'GET') =>
+    ctx.exec('runtime-dsh', nodeEval(`fetch(${JSON.stringify(url)},{method:${JSON.stringify(method)},signal:AbortSignal.timeout(3000)${method === 'POST' ? ",headers:{'content-type':'application/json'},body:'{}'" : ''}}).then(r=>{console.log('http:'+r.status);process.exit(0)}).catch(e=>{console.log('blocked:'+(e.cause?.code??e.name));process.exit(3)})`));
+  const results = {
+    serverByName: probe('http://server:8080/healthz'),
+    serverApp: probe('http://172.30.10.20:8080/healthz'),
+    serverInternal: probe('http://172.30.10.20:8081/healthz'),
+    dataPlaneInternal: probe('http://172.30.10.30:8092/healthz'),
+    toolBus: probe('http://172.30.20.30:8091/mcp/i/smoke-probe', 'POST'),
+  };
+  const ok = blocked(results.serverByName) && blocked(results.serverApp) && blocked(results.serverInternal) && blocked(results.dataPlaneInternal) && results.toolBus.code === 0;
+  return { name, ok, detail: Object.entries(results).map(([k, r]) => `${k}=${r.stdout.trim()}`).join(', ') };
+};
+
 export const runtimeNoEgressCheck: Check = async (_env, ctx) => {
   // ADR-0006 / NFR-PRIV-002: the kernel network has no route out.
   const r = ctx.exec('runtime-dsh', nodeEval("fetch('https://registry.npmmirror.com',{signal:AbortSignal.timeout(4000)}).then(()=>{console.log('reachable');process.exit(0)}).catch(e=>{console.log('blocked:'+(e.cause?.code??e.name));process.exit(3)})"));
@@ -328,7 +349,7 @@ export const recoveryCheck: Check = async (env, ctx) => {
   }
 };
 
-export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck];
+export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck, kernelNetworkCheck];
 
 /** Run after the other checks, in order: recovery needs the other sessions closed; the audit chain must include what they wrote. */
 export const FINAL_CHECKS: Check[] = [recoveryCheck, auditChainCheck];

@@ -1,7 +1,6 @@
 // Spec 007 against the compose PostgreSQL: space configuration, model catalogue, kernels, audit query.
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -12,6 +11,7 @@ import { FakeKernelAdapter } from '@guling/kernel-contract';
 import { localDbConfig } from '@guling/db/local';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { buildApp } from '../src/app.ts';
+import { busPorts, busRuntime, startBus, testKeys } from './tool-bus-stack.ts';
 import { localTestLauncher } from './local-launcher.ts';
 import { bootstrap } from '../src/bootstrap.ts';
 import { composeServices } from '../src/composition.ts';
@@ -21,6 +21,7 @@ const suffix = randomUUID().slice(0, 8);
 const A = { code: `con-a-${suffix}`, admin: 'root', password: 'root-password-A1' };
 const B = { code: `con-b-${suffix}`, admin: 'root', password: 'root-password-B1' };
 let app: FastifyInstance;
+let bus: Awaited<ReturnType<typeof startBus>> | undefined;
 let deps: ServerDeps;
 let db: Database;
 let sim: SimModelServer;
@@ -34,13 +35,6 @@ type Res = { statusCode: number; json(): any };
 const req = (method: 'GET' | 'PUT' | 'POST' | 'DELETE', url: string, cookie: string, payload?: unknown): Promise<Res> =>
   app.inject({ method, url, headers: { cookie }, ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }) }) as unknown as Promise<Res>;
 
-async function freePort(): Promise<number> {
-  const s = createServer();
-  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
-  const { port } = s.address() as { port: number };
-  await new Promise((r) => s.close(r));
-  return port;
-}
 
 async function member(loginName: string, tenantRoles: string[] = []): Promise<{ id: string; cookie: string }> {
   const m = (await req('POST', '/api/admin/members', admin, { login: loginName, displayName: `${loginName} 医生`, password: 'member-password-1', tenantRoles })).json();
@@ -52,12 +46,13 @@ beforeAll(async () => {
   const config = localDbConfig();
   await bootstrap(config, { tenantCode: A.code, tenantName: 'A', admin: A.admin, password: A.password });
   await bootstrap(config, { tenantCode: B.code, tenantName: 'B', admin: B.admin, password: B.password });
-  const port = await freePort();
+  const keys = testKeys();
+  const ports = await busPorts();
   const rootDir = mkdtempSync(join(tmpdir(), 'guling-fake-instances-'));
   const launcher: RuntimeLauncher = localTestLauncher(rootDir);
   const composed = composeServices(
     { appUrl: config.appUrl },
-    { hosts: { '1.0.0': 'local', '1.0.1': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, modelIds: ['sim-orchestrator'], workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), hitlUrl: `http://127.0.0.1:${port}`, adapterFor: () => new FakeKernelAdapter() },
+    { hosts: { '1.0.0': 'local', '1.0.1': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, modelIds: ['sim-orchestrator'], workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), ...busRuntime(keys, ports), adapterFor: () => new FakeKernelAdapter() },
     () => undefined,
     launcher,
     {
@@ -70,14 +65,15 @@ beforeAll(async () => {
   deps = composed.deps;
   db = composed.db;
   deps.loginLimiter = new RateLimiter(1000);
-  app = await buildApp(deps, { cookieSecure: false, logLevel: 'silent', hitl: true });
-  await app.listen({ port, host: '127.0.0.1' });
+  app = await buildApp(deps, { cookieSecure: false, logLevel: 'silent' });
+  bus = await startBus(deps, keys, ports);
   admin = cookieOf(await login(A.admin, A.password));
   spaceA = (await req('POST', '/api/admin/spaces', admin, { name: '心内科' })).json().id;
   const adminB = cookieOf(await login(B.admin, B.password, B.code));
   spaceB = (await req('POST', '/api/admin/spaces', adminB, { name: '外院空间' })).json().id;
 });
 afterAll(async () => {
+  await bus?.close();
   await app?.close();
   await deps?.runtime.pool.shutdown();
   await db?.close();

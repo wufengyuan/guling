@@ -1,7 +1,6 @@
 // Spec 004 end to end against the compose PostgreSQL: fake kernel → server-hosted guling tools → to-do → answer.
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -12,6 +11,7 @@ import { FakeKernelAdapter } from '@guling/kernel-contract';
 import { localDbConfig } from '@guling/db/local';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { buildApp } from '../src/app.ts';
+import { busPorts, busRuntime, startBus, testKeys } from './tool-bus-stack.ts';
 import { localTestLauncher } from './local-launcher.ts';
 import { bootstrap } from '../src/bootstrap.ts';
 import { composeServices } from '../src/composition.ts';
@@ -21,6 +21,7 @@ const suffix = randomUUID().slice(0, 8);
 const A = { code: `apr-a-${suffix}`, admin: 'root', password: 'root-password-A1' };
 const B = { code: `apr-b-${suffix}`, admin: 'root', password: 'root-password-B1' };
 let app: FastifyInstance;
+let bus: Awaited<ReturnType<typeof startBus>> | undefined;
 let deps: ServerDeps;
 let db: Database;
 let sim: SimModelServer;
@@ -31,34 +32,28 @@ const login = (l: string, password: string, tenantCode = A.code) => app.inject({
 
 const textOf = async (res: Response) => JSON.stringify(await res.json());
 
-async function freePort(): Promise<number> {
-  const s = createServer();
-  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
-  const { port } = s.address() as { port: number };
-  await new Promise((r) => s.close(r));
-  return port;
-}
 
 beforeAll(async () => {
   sim = await startSimModel();
   const config = localDbConfig();
   await bootstrap(config, { tenantCode: A.code, tenantName: 'A', admin: A.admin, password: A.password });
   await bootstrap(config, { tenantCode: B.code, tenantName: 'B', admin: B.admin, password: B.password });
-  const port = await freePort();
-  base = `http://127.0.0.1:${port}`;
+  const keys = testKeys();
+  const ports = await busPorts();
+  base = `http://127.0.0.1:${ports.mcp}`;
   const rootDir = mkdtempSync(join(tmpdir(), 'guling-fake-instances-'));
   const launcher: RuntimeLauncher = localTestLauncher(rootDir);
   const composed = composeServices(
     { appUrl: config.appUrl },
-    { hosts: { '1.0.0': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, modelIds: ['sim-orchestrator'], workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), hitlUrl: base, adapterFor: () => new FakeKernelAdapter() },
+    { hosts: { '1.0.0': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, modelIds: ['sim-orchestrator'], workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), ...busRuntime(keys, ports), adapterFor: () => new FakeKernelAdapter() },
     () => undefined,
     launcher,
   );
   deps = composed.deps;
   db = composed.db;
   deps.loginLimiter = new RateLimiter(1000);
-  app = await buildApp(deps, { cookieSecure: false, logLevel: 'silent', hitl: true });
-  await app.listen({ port, host: '127.0.0.1' });
+  app = await buildApp(deps, { cookieSecure: false, logLevel: 'silent' });
+  bus = await startBus(deps, keys, ports);
   const admin = cookieOf(await login(A.admin, A.password));
   spaceId = (await app.inject({ method: 'POST', url: '/api/admin/spaces', headers: { cookie: admin }, payload: { name: '心内科' } })).json().id;
   await app.inject({ method: 'PUT', url: `/api/admin/spaces/${spaceId}/kernel`, headers: { cookie: admin }, payload: { kernelVersion: '1.0.0' } });
@@ -68,6 +63,7 @@ beforeAll(async () => {
   }
 });
 afterAll(async () => {
+  await bus?.close();
   await app?.close();
   await deps?.runtime.pool.shutdown();
   await db?.close();
@@ -149,7 +145,7 @@ describe('REQ-APR-001/002 待办闭环（真实数据库 + 假内核 + server �
     expect(await db.withTenant(me.tenantId, async (tx) => (await tx.query("select 1 from approvals where question = '离开空间后提问'")).rows)).toEqual([]);
   });
 
-  it('without HITL_URL the server has no /mcp endpoint at all', async () => {
+  it('spec 010 AC7: the server has no /mcp endpoint any more (the data plane serves the guling mount)', async () => {
     const plain = await buildApp(deps, { cookieSecure: false, logLevel: 'silent' });
     expect((await plain.inject({ method: 'POST', url: '/mcp/i/gsome-instance-1', payload: {} })).statusCode).toBe(404);
     await plain.close();

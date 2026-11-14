@@ -4,3 +4,4 @@ export { PgCredentialStore, PgLoginStore, PgTenancyRepo, PgWebSessionStore } fro
 export { PgApprovalStore, PgApprovalSweepSource, PgEventStore, PgInstanceStore, PgInstructionStore, PgSessionStore, PgSessionSweepSource } from './repos-sessions.ts';
 export { PgAuditReader, PgAuditSink } from './audit.ts';
 export { PgAuditQueryStore, PgModelCatalogStore, PgSpaceConfigStore } from './console.ts';
+export { PgToolContextSource, PgToolWriteStore, PgToolWriteSweepSource } from './tool-writes.ts';

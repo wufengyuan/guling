@@ -36,9 +36,20 @@ describe('REQ-CH-001 AC8 待办', () => {
     expect(screen.getByText('会话 55555555')).toBeTruthy(); // session not in the list: short id label
   });
 
-  it('AC9: shows the sensitive-data warning; write to-dos are read-only', () => {
-    render(<ApprovalList approvals={[approval({ sensitiveHint: true }), approval({ id: '77777777-7777-4777-8777-777777777777', kind: 'write', question: '写入医嘱' })] as never} sessions={[]} onChanged={() => undefined} />);
+  it('AC9: shows the sensitive-data warning', () => {
+    render(<ApprovalList approvals={[approval({ sensitiveHint: true })] as never} sessions={[]} onChanged={() => undefined} />);
     expect(screen.getByTestId('sensitive').textContent).toContain('请勿在答复中填写身份证号');
-    expect(screen.getByText('写操作审批（暂不支持在工作台处理）')).toBeTruthy();
+  });
+
+  it('REQ-APR-001 写操作待办（规格 010 AC8）: approve or reject, no free-text answer', async () => {
+    const W = '77777777-7777-4777-8777-777777777777';
+    const calls = mockApi({ [`POST /api/approvals/${W}/decision`]: { body: approval({ id: W, kind: 'write', status: 'approved' }) } });
+    const changed = vi.fn();
+    render(<ApprovalList approvals={[approval({ id: W, kind: 'write', question: '工具：医嘱草稿\n参数：{"drug":"阿司匹林"}' })] as never} sessions={[]} onChanged={changed} />);
+    expect(screen.getByText('写操作审批')).toBeTruthy();
+    expect(screen.queryByPlaceholderText('输入答复（1–2000 字）')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: '同意执行' }));
+    await waitFor(() => expect(calls.find((c) => c.key === `POST /api/approvals/${W}/decision`)?.body).toEqual({ action: 'approve' }));
+    expect(changed).toHaveBeenCalled();
   });
 });

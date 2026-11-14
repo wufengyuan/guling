@@ -17,12 +17,13 @@ status: approved (autonomous, 2026-11-13)
 | R9 | 开源组件许可证 | CI 许可证扫描 | 持续 |
 | R10 | 登录查找函数让应用角色可读到全部租户成员的密码哈希（无租户上下文登录的固有代价） | scrypt 高成本哈希；应用角色凭据只以文件挂载；数据库网络只对 app 网段开放；SSO 上线后本地密码可停用 | 4.1、4.3 |
 | R11 | 同一运行时容器内实例同 uid（ADR-0014 残余风险） | 每实例一个 Pod | 4.6 |
-| R12 | L3 自由文本（`sessions.title`、`session_events.payload`、`approvals` 的 title / question / options / answer）在步骤 4.3 之前明文存储，偏离 8.4“静态数据按租户密钥加密” | 行级安全、列级授权、数据库只对 app 网段开放；标题命中敏感规则时用占位标题；生产要求数据盘加密；4.3 列级信封加密 | 4.3 |
-| R13 | server 同时在 app 与 kernel 网络上，`/api` 与临时 `/mcp` 共用 8080 端口：kernel 网络上被攻破的实例可绕过 edge 直接访问用户接口（仍需登录 Cookie） | 3.1 移除 server `/mcp` 后，server 退出 kernel 网络之外的入站（只保留对 runtime-host 的出站），或为 `/mcp` 单独监听只对 kernel 网络开放的端口 | 3.1 |
+| R12 | L3 自由文本（`sessions.title`、`session_events.payload`、`approvals` 的 title / question / options / answer、`tool_writes` 的 args / result）在步骤 4.3 之前明文存储，偏离 8.4“静态数据按租户密钥加密” | 行级安全、列级授权、数据库只对 app 网段开放；标题命中敏感规则时用占位标题；生产要求数据盘加密；4.3 列级信封加密 | 4.3 |
+| R13 | ~~server 同时在 app 与 kernel 网络上，`/api` 与临时 `/mcp` 共用 8080 端口~~ | **已消除（步骤 3.1，规格 010 / ADR-0018）**：临时 `/mcp` 删除；server 的 `/api` 与内部接口只绑定 app 网络地址，kernel 网络上访问 server 的 kernel 地址连接被拒；冒烟"kernel 网络"检查验证 | 已完成 |
 | R14 | 审计哈希不带密钥：能绕过触发器的角色（表所有者、超级用户）可在改写后重算后续链、在链尾追加或截断链尾而不被链本身发现；`session_events` 只靠授权只追加，所有者改写不可发现；例外路径审计写入失败时事件从链中缺失 | 生产中应用只用 `guling_app`；所有者凭据离线保管；`audit.write-failed` 告警监控；步骤 4.5 每日签名根哈希（含 session_events 摘要）与 WORM 归档，此后仍有最长一天的窗口 | 4.5 |
 | R15 | 租户内职责分离不完整：租户管理员可新建审计员（初始密码由其浏览器生成、可抢先登录）或先建傀儡管理员再由其改自己的角色；bootstrap 建出的主账号是平台管理员，本就同时可管理与查审计 | 不能改自己的租户角色、管理员与审计员互斥（规格 007）；所有授予都进防篡改审计链；生产中平台管理员账号离线保管、不做日常管理 | 4.1（授予审计员需另一名管理员复核或平台管理员批准，并单独告警；首次登录强制改密） |
 | R16 | 实例原地重启保留 `dsh-home`（ADR-0017）：上一个进程写入的内容（如 `$DSH_HOME/AGENTS.md` 全局指令）成为下一个进程的启动输入；需上一个进程已被攻破（DSH 自身漏洞）或 DSH 自己写入，影响限于同一实例 | 安全 patch 仍为最后一层（禁用行不能被重新开启，dump-config 测试）；契约测试断言重启前后工具集与指令不变；DSH 无法通过配置关闭全局指令加载 | 4.6（与 R11 一同：每实例一个 Pod、状态目录完整性） |
 | R17 | 服务令牌（data-plane ↔ server、data-plane → 连接器）在 app 网络上明文传输，有效期（60 秒）内可被同网段的不可信连接器截获重放；只有写执行接口要求一次性 `jti` | 令牌短期、受众 / 主体 / 类型三重校验、连接器保留名；写执行另有原子领取防重复 | 4.6（mTLS / NetworkPolicy） |
+| R18 | data-plane 与 server 共用应用数据库角色 `guling_app`：data-plane 是唯一在 kernel 网络上监听的服务，若被远程代码执行（如 MCP SDK 解析漏洞），攻击者可设置任意 `app.tenant_id` 跨租户读写全部业务表 | data-plane 只监听两个端口、请求体上限 64 KiB、批量 JSON-RPC 拒绝；容器只读、非 root、`cap_drop: ALL`；数据库只对 app 网段开放 | 4.3（OpenBao 动态数据库凭据；data-plane 专用最小授权角色：上下文函数、审计写入、`tool_writes` 按列更新与复核所需只读表） |
 
 已知的文档技术债（来自架构 v0.5，已在本 arc42 中修正）：
 

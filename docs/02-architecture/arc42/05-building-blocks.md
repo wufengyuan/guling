@@ -52,7 +52,7 @@ flowchart TB
 | 部署单元 | 代码 | 职责 | 为什么独立进程 |
 |---|---|---|---|
 | server | `apps/server` | 接入网关、会话代理、控制面 API、运行时池管理（模块化单体） | — |
-| data-plane | `apps/data-plane` | MCP 工具总线、PEP、输入防护、实体句柄服务 | 权限执行点，故障域与控制面分开 |
+| data-plane | `apps/data-plane` | MCP 工具总线、PEP（规则 PDP，规格 010）、写操作执行；输入防护（3.5）、实体句柄服务（3.3）接入流水线挂接点 | 权限执行点，故障域与控制面分开；MCP 端口只在 kernel 网络、内部接口只在 app 网络（ADR-0018） |
 | model-gateway | `apps/model-gateway` | 模型网关 + 出域网关 | 唯一外网出口，单独卡网络策略 |
 | runtime-host | `apps/runtime-host` + DSH | 在内核网络中托管 DSH 实例进程，转发其 stdio | 第三方内核，网络隔离 |
 | 连接器 | `apps/connectors/*` | 业务系统 / 数据湖的 MCP 服务 | 各自部署、各自凭据 |
@@ -71,9 +71,9 @@ flowchart TB
 | `packages/contracts` | 由 docs/04-api 生成的 TypeScript 类型（运行时校验直接用文档 Schema，ADR-0015） | — |
 | `packages/db` | 迁移、仓储、RLS | core |
 | `packages/crypto` | 签名、加密、哈希抽象（国际 / 国密） | — |
-| `packages/mcp-kit` | 连接器开发套件 | MCP SDK |
+| `packages/mcp-kit` | 连接器开发套件：模板与声明校验、服务令牌中间件、测试桩（规格 010） | core（声明校验与平台禁止清单）、crypto、MCP SDK、zod |
 | `packages/ui` | 前端共享组件 | React |
-| `e2e`（测试包） | 跨部署单元的测试：`e2e/kernel` 远程 DSH 契约与平台禁止工具覆盖各方言；`e2e/browser` 本地栈上的 Playwright 端到端（规格 008，经浏览器与 HTTP 接触系统，不 import 业务包） | Playwright、各内核包（仅 `e2e/kernel`） |
+| `e2e`（测试包） | 跨部署单元的测试：`e2e/kernel` 远程 DSH 契约与平台禁止工具覆盖各方言；`e2e/browser` 本地栈上的 Playwright 端到端（规格 008，经浏览器与 HTTP 接触系统，不 import 业务包）；`e2e/bench` PEP 性能基准（规格 010，`pnpm bench:pep`，真实数据库） | Playwright、各内核包（仅 `e2e/kernel`）；server 组合根与 bootstrap、db、core、runtime-launcher、kernel-contract、sim-model、data-plane、mcp-kit（仅 `e2e/bench`） |
 
 依赖规则由 `.dependency-cruiser.cjs` 强制（ADR-0004、ADR-0006）。
 

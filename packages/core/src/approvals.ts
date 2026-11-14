@@ -5,6 +5,7 @@ import { systemClock } from './clock.ts';
 import type { CredentialContext } from './credentials.ts';
 import { DomainError } from './errors.ts';
 import { RECOVERY_DEADLINE_MS, type SessionService } from './sessions.ts';
+import type { ToolWriteStore, ToolWriteSweepSource, WriteExecutor } from './tool-bus.ts';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import type { TenancyService } from './tenancy.ts';
 import { normalizeForRules, sensitiveFindings } from './workspace.ts';
@@ -91,6 +92,9 @@ export class ApprovalService {
   private readonly clock: Clock;
   private readonly log: (event: Record<string, unknown>) => void;
   private readonly config: ApprovalConfig;
+  private readonly writes: ToolWriteStore | undefined;
+  private readonly writeSweepSource: ToolWriteSweepSource | undefined;
+  private readonly executor: WriteExecutor | undefined;
   private sweeper: ReturnType<typeof setInterval> | undefined;
 
   constructor(deps: {
@@ -103,7 +107,14 @@ export class ApprovalService {
     clock?: Clock;
     log?: (event: Record<string, unknown>) => void;
     config?: Partial<ApprovalConfig>;
+    /** Tool-bus writes (spec 010): parameters, execution through the data plane, stale-write sweep. */
+    writes?: ToolWriteStore;
+    writeSweepSource?: ToolWriteSweepSource;
+    executor?: WriteExecutor;
   }) {
+    this.writes = deps.writes;
+    this.writeSweepSource = deps.writeSweepSource;
+    this.executor = deps.executor;
     this.store = deps.store;
     this.sweepSource = deps.sweepSource;
     this.sessions = deps.sessions;
@@ -121,16 +132,50 @@ export class ApprovalService {
    * `ask_user` (spec 004 AC1): the caller is identified only by its verified session credential. Returns at once;
    * the answer reaches the session later as a new message.
    */
-  async ask(context: CredentialContext, input: { question: string; options?: string[] }): Promise<ApprovalRecord> {
-    // Executor sessions (ADR-0012) have no delivery target defined yet: refuse.
-    if (context.parentSessionId !== null) throw new DomainError('forbidden', '执行者会话不能向用户提问');
-    const principal = await this.tenancy.principal(context.tenantId, context.memberId);
-    await this.tenancy.assertCanEnterSpace(principal, context.spaceId);
+  async ask(context: CredentialContext, input: { question: string; options?: string[] }, approvalId?: string): Promise<ApprovalRecord> {
     const question = input.question.trim();
     const options = (input.options ?? []).map((o) => o.trim());
     if (question.length === 0 || question.length > MAX_TEXT) throw new DomainError('invalid', '问题长度应为 1–2000 字');
     if (options.length > 8 || options.some((o) => o.length === 0 || o.length > 100)) throw new DomainError('invalid', '候选答案最多 8 个，每个 1–100 字');
-    const id = crypto.randomUUID();
+    return this.create(context, { kind: 'question', title: titleOf(question), question, options }, approvalId);
+  }
+
+  /**
+   * Tool-bus write (spec 010 AC4): the to-do, the write parameters and the audit commit together. Idempotent on
+   * the id the data plane generated.
+   */
+  async requestWrite(context: CredentialContext, input: { connector: string; tool: string; title: string; args: Record<string, unknown> }, approvalId: string): Promise<ApprovalRecord> {
+    if (this.writes === undefined) throw new DomainError('unavailable', '写操作审批未启用');
+    const writes = this.writes;
+    const json = JSON.stringify(input.args);
+    // 8 KiB: the jsonb text form (checked ≤ 16384 by the table) adds a space per separator, so it stays below.
+    if (json.length > 8192) throw new DomainError('invalid', '写操作参数过大');
+    const shown = json.length > 1500 ? `${json.slice(0, 1500)}…` : json;
+    const question = `工具：${input.title}\n参数：${shown}`;
+    return this.create(context, { kind: 'write', title: `写操作：${input.title}`.slice(0, 40), question, options: [] }, approvalId, (id) =>
+      writes.insert(context.tenantId, id, { connector: input.connector, tool: input.tool, args: input.args }),
+    );
+  }
+
+  private async create(
+    context: CredentialContext,
+    a: { kind: ApprovalKind; title: string; question: string; options: string[] },
+    approvalId: string | undefined,
+    alsoInTransaction?: (id: string) => Promise<void>,
+  ): Promise<ApprovalRecord> {
+    // Executor sessions (ADR-0012) have no delivery target defined yet: refuse.
+    if (context.parentSessionId !== null) throw new DomainError('forbidden', '执行者会话不能向用户提问');
+    const principal = await this.tenancy.principal(context.tenantId, context.memberId);
+    await this.tenancy.assertCanEnterSpace(principal, context.spaceId);
+    if (approvalId !== undefined) {
+      // Idempotent retry from the data plane: the same id returns the same to-do (never someone else's).
+      const existing = await this.store.get(context.tenantId, approvalId);
+      if (existing !== undefined) {
+        if (existing.sessionId !== context.sessionId || existing.kind !== a.kind) throw new DomainError('conflict', '待办编号冲突');
+        return existing;
+      }
+    }
+    const id = approvalId ?? crypto.randomUUID();
     // To-do and audit commit together (spec 005 AC4): no audit, no to-do.
     const inserted = await this.tx.inTenant(context.tenantId, async () => {
       const result = await this.store.insert({
@@ -139,14 +184,15 @@ export class ApprovalService {
         sessionId: context.sessionId,
         spaceId: context.spaceId,
         memberId: context.memberId,
-        kind: 'question',
-        title: titleOf(question),
-        question,
-        options,
-        expiresAt: new Date(this.clock.now().getTime() + this.config.timeoutSeconds.question * 1000),
+        kind: a.kind,
+        title: a.title,
+        question: a.question,
+        options: a.options,
+        expiresAt: new Date(this.clock.now().getTime() + this.config.timeoutSeconds[a.kind] * 1000),
       }, this.config.maxPendingPerSession!);
       if (typeof result !== 'string') {
-        await this.audit.record({ type: 'approval.requested', tenantId: context.tenantId, actor: context.memberId, target: id, after: { kind: 'question', sessionId: context.sessionId } });
+        await alsoInTransaction?.(id);
+        await this.audit.record({ type: 'approval.requested', tenantId: context.tenantId, actor: context.memberId, target: id, after: { kind: a.kind, sessionId: context.sessionId } });
       }
       return result;
     });
@@ -176,23 +222,104 @@ export class ApprovalService {
   }
 
   /** Answer or reject one of the member's own pending approvals (spec 004 AC3). */
-  async decide(p: Principal, id: string, input: { action: 'answer' | 'reject'; text?: string }): Promise<ApprovalRecord> {
+  async decide(p: Principal, id: string, input: { action: 'answer' | 'reject' | 'approve'; text?: string }): Promise<ApprovalRecord> {
     const current = await this.store.get(p.tenantId, id);
     if (current === undefined || current.memberId !== p.memberId) throw new DomainError('not-found', '待办不存在');
     await this.tenancy.assertCanEnterSpace(p, current.spaceId);
-    if (current.kind !== 'question') throw new DomainError('invalid', '此类待办暂不支持处理');
+    const allowed = current.kind === 'question' ? ['answer', 'reject'] : ['approve', 'reject'];
+    if (!allowed.includes(input.action)) throw new DomainError('invalid', current.kind === 'question' ? '提问只能回答或拒绝' : '写操作只能同意或拒绝');
+    if (current.kind === 'write' && this.writes === undefined) throw new DomainError('unavailable', '写操作审批未启用');
     const text = input.text?.trim() ?? '';
     if (input.action === 'answer' && (text.length === 0 || text.length > MAX_TEXT)) throw new DomainError('invalid', '答复长度应为 1–2000 字');
-    const status: ApprovalStatus = input.action === 'answer' ? 'answered' : 'rejected';
+    const status: ApprovalStatus = input.action === 'answer' ? 'answered' : input.action === 'approve' ? 'approved' : 'rejected';
     // Decision and audit commit together; an audit failure rolls the decision back (503) and nothing is delivered.
     const resolved = await this.tx.inTenant(p.tenantId, async () => {
       const r = await this.store.resolve(p.tenantId, id, status, p.memberId, input.action === 'answer' ? text : null, true);
       if (r === undefined) throw new DomainError('conflict', current.status === 'pending' && current.expiresAt <= this.clock.now() ? '待办已超时' : '待办已被处理');
+      if (r.kind === 'write' && !(await this.writes!.transition(p.tenantId, id, ['awaiting'], status === 'approved' ? 'approved' : 'void'))) {
+        throw new DomainError('conflict', '待办已被处理');
+      }
       await this.audit.record({ type: 'approval.decided', tenantId: p.tenantId, actor: p.memberId, target: id, after: { status, sessionId: r.sessionId } });
       return r;
     });
-    await this.finish(resolved); // after commit
+    // After commit (ADR-0016: no background work spawned inside a transaction). An approved write runs in the
+    // background: the decision request returns at once (spec 010 AC4).
+    if (resolved.status === 'approved') void this.executeApproved(resolved);
+    else await this.finish(resolved);
     return resolved;
+  }
+
+  /** Runs an approved write through the data plane and delivers what really happened (spec 010 AC4). */
+  private async executeApproved(a: ApprovalRecord): Promise<void> {
+    let text: string;
+    try {
+      if (this.executor === undefined) throw new Error('no write executor');
+      const r = await this.executor.execute(a.tenantId, a.id);
+      text = r.status === 'executed' ? `已同意，执行结果：${r.text}` : r.status === 'failed' ? `已同意，执行未成功：${r.text}` : `已同意，${r.text}`;
+    } catch (error) {
+      text = await this.afterFailedExecution(a, String(error));
+    }
+    await this.finish(a, text);
+  }
+
+  /** The executor could not be reached or did not answer: tell the truth about the write's state. */
+  private async afterFailedExecution(a: ApprovalRecord, error: string): Promise<string> {
+    try {
+      const notStarted = await this.tx.inTenant(a.tenantId, async () => {
+        if (!(await this.writes!.transition(a.tenantId, a.id, ['approved'], 'failed', '未能执行'))) return false;
+        await auditOrAlert(this.audit, { type: 'tool.write-failed', tenantId: a.tenantId, actor: 'system', target: a.id, after: { sessionId: a.sessionId, status: 'failed', stage: 'dispatch' } }, this.log);
+        return true;
+      });
+      if (notStarted) return '已同意，但未能执行（数据平面暂不可用），请稍后让 agent 重新发起';
+      const w = await this.writes!.get(a.tenantId, a.id);
+      if (w?.status === 'executed') return `已同意，执行结果：${w.result ?? ''}`;
+      if (w?.status === 'failed') return `已同意，执行未成功：${w.result ?? ''}`;
+    } catch {
+      // fall through: state unknown
+    }
+    this.log({ level: 'alert', event: 'tool.write-dispatch-failed', tenantId: a.tenantId, approvalId: a.id, error });
+    return `已同意，执行结果未知，请到业务系统核实（待办 ${shortId(a.id)}）`;
+  }
+
+  /** Spec 010 C1: the data plane could not confirm a to-do it asked for: cancel it while still pending. */
+  async withdraw(tenantId: string, approvalId: string): Promise<void> {
+    await this.tx.inTenant(tenantId, async () => {
+      const r = await this.store.resolve(tenantId, approvalId, 'cancelled', null, null);
+      if (r === undefined) return;
+      if (r.kind === 'write') await this.writes?.transition(tenantId, approvalId, ['awaiting'], 'void');
+      await auditOrAlert(this.audit, { type: 'approval.cancelled', tenantId, actor: 'system', target: approvalId, after: { sessionId: r.sessionId, reason: 'withdrawn' } }, this.log);
+    });
+  }
+
+  /**
+   * Writes stuck after approval (spec 010 AC4): `approved` and never claimed (the server stopped before
+   * dispatching) → failed, nothing ran; `executing` for too long (the data plane stopped mid-write) → unknown.
+   */
+  async sweepWrites(olderThanSeconds = 300, limit = 100): Promise<number> {
+    if (this.writeSweepSource === undefined || this.writes === undefined) return 0;
+    const writes = this.writes;
+    let handled = 0;
+    for (const [from, to, text] of [
+      ['approved', 'failed', '已同意，但未能执行，请稍后让 agent 重新发起'],
+      ['executing', 'unknown', '已同意，执行结果未知，请到业务系统核实'],
+    ] as const) {
+      for (const item of await this.writeSweepSource.stale(from, olderThanSeconds, limit)) {
+        try {
+          const moved = await this.tx.inTenant(item.tenantId, async () => {
+            if (!(await writes.transition(item.tenantId, item.approvalId, [from], to, text))) return false;
+            await auditOrAlert(this.audit, { type: 'tool.write-failed', tenantId: item.tenantId, actor: 'system', target: item.approvalId, after: { status: to, stage: 'sweep' } }, this.log);
+            return true;
+          });
+          if (!moved) continue;
+          const a = await this.store.get(item.tenantId, item.approvalId);
+          if (a !== undefined) await this.finish(a, `${text}（待办 ${shortId(a.id)}）`);
+          handled++;
+        } catch (error) {
+          this.log({ level: 'alert', event: 'tool.write-sweep-failed', tenantId: item.tenantId, approvalId: item.approvalId, error: String(error) });
+        }
+      }
+    }
+    return handled;
   }
 
   /** Expires pending approvals past their deadline and delivers "rejected by timeout" (spec 004 AC4). */
@@ -204,6 +331,7 @@ export class ApprovalService {
         // Expiry always takes effect (ADR-0016 exception): the audit is written in a savepoint, failures alert.
         const resolved = await this.tx.inTenant(item.tenantId, async () => {
           const r = await this.store.resolve(item.tenantId, item.id, 'expired', null, null);
+          if (r?.kind === 'write') await this.writes?.transition(item.tenantId, item.id, ['awaiting'], 'void');
           if (r !== undefined) await auditOrAlert(this.audit, { type: 'approval.expired', tenantId: item.tenantId, actor: 'system', target: item.id, after: { sessionId: r.sessionId } }, this.log);
           return r;
         });
@@ -221,6 +349,7 @@ export class ApprovalService {
   async cancelForSession(tenantId: string, sessionId: string): Promise<void> {
     await this.tx.inTenant(tenantId, async () => {
       for (const a of await this.store.cancelForSession(tenantId, sessionId)) {
+        if (a.kind === 'write') await this.writes?.transition(tenantId, a.id, ['awaiting'], 'void');
         await auditOrAlert(this.audit, { type: 'approval.cancelled', tenantId, actor: 'system', target: a.id, after: { sessionId: a.sessionId } }, this.log);
       }
     });
@@ -229,6 +358,7 @@ export class ApprovalService {
   startSweeper(intervalMs = 60_000): void {
     this.sweeper ??= setInterval(() => {
       this.sweep().catch((error: unknown) => this.log({ level: 'alert', event: 'approval.sweep-failed', error: String(error) }));
+      this.sweepWrites().catch((error: unknown) => this.log({ level: 'alert', event: 'tool.write-sweep-failed', error: String(error) }));
     }, intervalMs);
     this.sweeper.unref();
   }
@@ -239,22 +369,22 @@ export class ApprovalService {
   }
 
   /** Event + delivery into the session (same serial queue as user messages). */
-  private async finish(a: ApprovalRecord): Promise<void> {
+  private async finish(a: ApprovalRecord, text?: string): Promise<void> {
     // Spec 009 AC3: the session is being resumed after an instance restart. Never block the decision (or the
     // sweep) on it: deliver in the background once the session — not merely its instance — is back. Called after
     // the decision committed, so no background work is spawned inside a transaction (ADR-0016).
     if (await this.sessions.recoveryPending(a.tenantId, a.sessionId)) {
       void this.sessions
         .whenSessionRecovered(a.tenantId, a.sessionId, RECOVERY_DEADLINE_MS)
-        .then(() => this.deliverResult(a))
+        .then(() => this.deliverResult(a, text))
         .catch(() => undefined);
       return;
     }
-    await this.deliverResult(a);
+    await this.deliverResult(a, text);
   }
 
-  private async deliverResult(a: ApprovalRecord): Promise<void> {
-    const result = a.status === 'answered' ? `已回答：${a.answer ?? ''}` : a.status === 'expired' ? '已超时（按拒绝处理）' : '已拒绝';
+  private async deliverResult(a: ApprovalRecord, text?: string): Promise<void> {
+    const result = text ?? (a.status === 'answered' ? `已回答：${a.answer ?? ''}` : a.status === 'expired' ? '已超时（按拒绝处理）' : '已拒绝');
     const delivered = await this.sessions.deliver(a.tenantId, a.sessionId, `[古灵待办 ${shortId(a.id)}] ${result}`, 'approval').catch(() => false);
     await this.sessions.events
       .append(a.tenantId, a.sessionId, 'approval.resolved', { approvalId: a.id, status: a.status, ...(a.answer !== null ? { answer: a.answer } : {}), delivered })

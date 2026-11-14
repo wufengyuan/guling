@@ -59,6 +59,6 @@ export const api = {
   send: (id: string, text: string) => request<{ queued: number }>('POST', `/api/sessions/${id}/messages`, { text }),
   cancel: (id: string) => request<void>('POST', `/api/sessions/${id}/cancel`),
   approvals: (status: ApprovalStatus = 'pending') => request<Approval[]>('GET', `/api/approvals?status=${status}`),
-  decide: (id: string, action: 'answer' | 'reject', text?: string) =>
+  decide: (id: string, action: 'answer' | 'reject' | 'approve', text?: string) =>
     request<Approval>('POST', `/api/approvals/${id}/decision`, action === 'answer' ? { action, text } : { action }),
 };

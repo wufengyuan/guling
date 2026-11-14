@@ -2,6 +2,29 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-14 · 规格 010 工具总线与 PEP（步骤 3.1）
+
+- **实现**：
+  - 新进程 `apps/data-plane`：MCP Streamable HTTP（无状态，`POST /mcp/i/<实例>`，只绑定 kernel 网络地址）、内部写执行接口（只绑定 app 网络地址，`jti` 一次性）、连接器目录（每 60 秒刷新、保留名、重名两者都不收录）、连接器调用器、server 网关。
+  - core：规则 PDP `tool-policy.ts`（内置 `ask_user` 允许 → 执行者会话拒绝 → 平台禁止 → 空间角色白名单 → 用途 × 级别 → 写操作转审批；按路径裁剪、未覆盖叶子按工具级别、文本只从裁剪后的结构化结果生成）；PEP 编排 `tool-bus.ts`（先审计后动作、读调用审计失败结果作废、预生成待办编号幂等转调与撤销、写执行领取与 `tool.write-started` 同事务、执行前复核、结束走 ADR-0016 例外）；`approvals.ts` 写操作待办（同意后后台执行、失败 CAS、清扫 `approved` / `executing`、超时与取消置 `void`）。
+  - `packages/mcp-kit`：连接器模板、服务令牌中间件（`aud` = 连接器名、`sub data-plane`、`typ` catalog / connector，调用令牌绑定工具名）、测试桩、README 与可执行示例。
+  - 迁移 0009 `tool_writes`、0010 `auth_tool_context`；server 删除临时 `/mcp` 与 `HITL_URL`，新增内部接口（`createApproval`、`withdrawApproval`、`postSessionEvent`）与 `DataPlaneWriteExecutor`；服务令牌 `aud` / `sub` / `typ` 三重校验。
+  - compose：data-plane 服务、固定地址与 `ip_range`、`TRUSTED_PROXIES` 收窄为 edge 一个地址、Ed25519 密钥生成；R13 消除（冒烟验证 kernel 网络上 server 不可达、只有工具端口可达）。
+  - 工作台：时间线显示 PEP 判定（挂到对应工具调用）、写操作待办"同意执行 / 拒绝"。
+- **性能（NFR-PERF-002）**：初版每次调用 5–7 次数据库往返，P95 3.8 秒（373 次 / 秒）。改为单次上下文查询（0010）；SQL security definer 函数每次重新规划（约 8.6 ms）→ 改写为 PL/pgSQL 缓存计划；事务前导合并为一次往返。结果（本机 compose 数据库、单租户、500 次 / 秒、5000 次）：
+  - 主机空闲时三次 P95 17 / 6 / 19 ms（通过，余量小；同环境 `select 1` 的 P99 约 20 ms）；
+  - 审查修复后复跑时主机负载约 10（macOS 存储管理进程占约 2 核）：P95 34 / 496 / 526 ms（不通过），同时段顺序调用 P95 2.84 ms、各阶段 P95 ≤ 3.4 ms——超出来自固定速率下的排队，不是代码变慢。基准对机器负载敏感，按设计不放进隔离套件；4.x 在专用环境复测（见下"未决"）。
+- **偏离**（均写入设计修订记录）：基准在 `e2e/bench`（需要 server 组合根，server 包新增 exports）；端到端隔离测试在 `apps/server/test/tool-bus.isolation.test.ts`，内部接口用例并入；mcp-kit 依赖 core（复用声明校验与禁止清单）；新增迁移 0010 与 `Database.platformQuery`；PEP 接受 `starting` 会话（内核在 `session/new` 期间列工具），写执行复核仍只接受 `active`；data-plane 监听用 node:http 手写校验（另有按 yaml 比对的测试）；`tool.called` 单条审计不包 `inTenant`；时间线子 agent 展示推迟到新增步骤 4.10。
+- **实现审查**：
+  - 文档一致性（不通过：5 高 7 中 7 低 → 全部处理）：设计修订记录、tasks T010 实际文件、运维配置表（`HITL_URL` 已移除、补齐 server 与 data-plane 全部变量）、AC5 改为 README 示例连接器原样注册到总线并经总线调用、`createApproval` 登记 409、`data-plane-internal.yaml` 补 404 / 500 并加一致性测试、data-plane 依赖规则改为允许名单（探针验证 fastify 与 sim-model 被拒）、R12 措辞、arc42 05 e2e 行与 06 步骤 3.1 说明、重名收录测试、数据库设计排序、规格 004 重复标题、tsconfig、投递文本全集、PRD 列表、术语表（连接器、总线工具名、平台禁止清单、服务令牌）。
+  - 安全（不通过：1 高 2 中 6 低 6 提示）：
+    - H1 `redact` 以普通对象查字段级别，结果键为 `constructor` / `toString` / `__proto__` 等时取到原型链属性，整棵子树按"已允许"原样返回——L3 可到达内核。改为只查自有、合法的声明（Map），补顶层 / 嵌套 / 数组用例。
+    - M1 字面键含 `.` / `[]` 时借用已声明路径的较低级别 → 这类键之下不再查路径，按祖先覆盖或工具级别处理。
+    - M2 data-plane 与 server 共用 `guling_app` 角色：data-plane 被远程代码执行时可跨租户读写 → 登记 R18，4.3 以 OpenBao 动态凭据与专用最小授权角色消除（init 脚本只在新数据卷运行，现有卷需要建角色的迁移路径，与 4.3 一并设计）。
+    - 低危：空间配置畸形时拒绝并审计；模型给的不合格式工具名审计记 `<invalid>`；服务令牌有效期上限 300 秒、校验 `iat`、`fromPem` 校验密钥配对；写执行令牌绑定 `approvalId` 与 `tenantId`；密钥目录 0700；写操作参数上限 8192 字符（jsonb 文本加空格后仍在表约束 16384 内）。提示：目录收录校验名称类型、标题 ≤ 100 与描述类型；`forbiddenTool` 注释更正；`tool_writes` 查询显式带 `tenant_id`；连接器元数据纳入 3.5 输入防护范围（路线图已改）；"结果未知"可能投递两次写入接口文档。
+- **验证**：单测 363（含 web）；隔离 75（真实数据库：判定、身份、裁剪、写操作端到端、示例连接器经总线、内部接口令牌）；冒烟 17（真实 DSH，含 kernel 网络可达性与 ask_user 经数据平面）；e2e 4（审查修复前，修复未改工作台）；契约 43（审查修复前；修复未改内核适配层，未复跑）。
+- **未决**：NFR-PERF-002 在负载主机上不稳定，需在无干扰环境复测（并入 4.6 部署验证）；R17（服务令牌明文）→ 4.6；R18 → 4.3。
+
 ## 2026-11-14 · 规格 009 实例崩溃后原地恢复会话（步骤 2.12）；阶段 2 完成（tag `v0.2.0-skeleton`）
 
 - **实验 V6**（`experiments/src/v6-resume.ts`）：真实 DSH 0.2.2-rc.1 进程被杀后，保留 `dsh-home`、其余重建并重启，ACP `session/resume` 成功（约 0.8 秒）、历史延续、工具收到恢复时传入的新凭据；全新目录与未知会话 id 失败。

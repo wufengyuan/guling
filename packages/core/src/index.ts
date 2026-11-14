@@ -51,6 +51,7 @@ export {
 export {
   ConsoleService,
   DEFAULT_SPACE_CONFIG,
+  spaceConfigOf,
   PLATFORM_FORBIDDEN_TOOLS,
   forbiddenTool,
   keyRefPrefix,
@@ -63,3 +64,5 @@ export {
   type SpaceConfigStore,
   type SpaceConfigVersion,
 } from './console.ts';
+export { DATA_LEVELS, allowedLevelFor, decide, redact, toolMetaProblem, type DataLevel, type Decision, type DecisionKind, type PolicyInput, type ToolDescriptor, type ToolKind } from './tool-policy.ts';
+export { GatewayRefusal, ToolBusService, passThroughGuard, type ApprovalGateway, type ConnectorClaims, type ConnectorInvoker, type ConnectorResult, type DecisionEvents, type InputGuard, type PepDecisionPayload, type ToolCallResult, type ToolCatalog, type ToolContext, type ToolContextSource, type ToolWriteRecord, type ToolWriteStatus, type ToolWriteStore, type ToolWriteSweepSource, type WriteExecutor, type WriteOutcome } from './tool-bus.ts';

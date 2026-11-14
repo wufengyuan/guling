@@ -9,7 +9,6 @@ import { approvalHandlers } from './handlers/approvals.ts';
 import { consoleHandlers } from './handlers/console.ts';
 import { authHandlers } from './handlers/auth.ts';
 import { sessionHandlers } from './handlers/sessions.ts';
-import { registerMcp } from './mcp.ts';
 import { registerOpenApi } from './openapi-routes.ts';
 
 export { SESSION_COOKIE, requireCtx, type RequestContext, type ServerDeps, type ServerOptions } from './context.ts';
@@ -77,8 +76,6 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
   };
 
   registerOpenApi(app, loadOpenApi('internal'), { ...authHandlers(deps, options), ...adminHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...consoleHandlers(deps) }, authenticate);
-  // Only when this server provides the `guling` mount (spec 004); otherwise there is no second tool entry point.
-  if (options.hitl === true) registerMcp(app, deps);
   app.get('/healthz', async () => ({ ok: true }));
   return app;
 }

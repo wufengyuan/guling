@@ -10,14 +10,14 @@ status: approved (autonomous, 2026-11-13)
 |---|---|---|
 | edge | 边缘网关（nginx / APISIX）、前端静态资源 | 仅对用户 |
 | app | server、data-plane、model-gateway、基础设施、连接器 | 无公网 |
-| kernel | runtime-host（DSH 实例）、server（驱动 runtime-host）、data-plane、model-gateway；步骤 3.4 之前另有 sim-model（脚本化模型） | **无任何出口**（internal） |
+| kernel | runtime-host（DSH 实例）、server（只出站驱动 runtime-host，不在 kernel 地址上监听）、data-plane（只有 MCP 工具端口在 kernel 地址上监听）、model-gateway；步骤 3.4 之前另有 sim-model（脚本化模型） | **无任何出口**（internal） |
 | egress | 仅 model-gateway | 本地推理资源、云端大模型 |
 
 这保证"整张图只有一条线跨出私有域"可以被网络层验证。
 
 ## 7.2 本地 / 单机：Docker Compose
 
-`deploy/compose/docker-compose.yml`。默认 core 配置：edge、server、migrate（一次性）、runtime-dsh（runtime-host + DSH）、postgres（pgvector）、valkey、seaweedfs、openbao；随阶段加入 data-plane、model-gateway、合成临床数据连接器。阶段 3.4 之前，kernel 网络上的 `sim-model`（脚本化模型）充当模型后端。工作目录卷 `/data/ws`：server 读写、运行时只读。edge 镜像（`deploy/docker/edge.Dockerfile`）在构建时打包 Web 应用（工作台与管理控制台）静态资源，与 `/api` 同源；哈希命名的资源长缓存，`index.html` 不缓存。步骤 3.1 之前 server 在 `/mcp/i/<实例>` 提供临时 `guling` 工具服务（`HITL_URL`），edge 只反代 `/api/`，该端点不对外暴露。密钥以 compose secrets 文件挂载。可选 profile：`sso`（Keycloak）、`kb`（文档解析与知识入库）、`obs`（可观测）、`sandbox`（代码执行）。本地模型使用宿主机 Ollama，经 model-gateway 的 egress 网络访问。
+`deploy/compose/docker-compose.yml`。默认 core 配置：edge、server、migrate（一次性）、runtime-dsh（runtime-host + DSH）、postgres（pgvector）、valkey、seaweedfs、openbao；步骤 3.1 起加入 data-plane；随阶段加入 model-gateway、合成临床数据连接器。阶段 3.4 之前，kernel 网络上的 `sim-model`（脚本化模型）充当模型后端。工作目录卷 `/data/ws`：server 读写、运行时只读。edge 镜像（`deploy/docker/edge.Dockerfile`）在构建时打包 Web 应用（工作台与管理控制台）静态资源，与 `/api` 同源；哈希命名的资源长缓存，`index.html` 不缓存。步骤 3.1 起 `guling` 工具挂载由 data-plane 提供（规格 010）：服务之间一律用固定地址（edge 172.30.10.10、server 172.30.10.20、data-plane 172.30.10.30 / 172.30.20.30，在 ipam `ip_range` 动态范围之外），每个监听端口只绑定一个网络的地址（ADR-0018，消除 R13）；server 与 data-plane 之间以 Ed25519 服务令牌认证，密钥由 `pnpm stack:up` 生成一次并保留。密钥以 compose secrets 文件挂载。可选 profile：`sso`（Keycloak）、`kb`（文档解析与知识入库）、`obs`（可观测）、`sandbox`（代码执行）。本地模型使用宿主机 Ollama，经 model-gateway 的 egress 网络访问。
 
 ## 7.3 Kubernetes
 

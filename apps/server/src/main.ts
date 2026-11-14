@@ -3,13 +3,18 @@
 import { localDbConfig } from '@guling/db/local';
 import { buildApp } from './app.ts';
 import { composeServices } from './composition.ts';
+import { buildInternalApp } from './internal.ts';
 import { validateConfig } from './config.ts';
 import { readSecret } from './secrets.ts';
 
 const env = process.env;
 const appUrl = readSecret('DATABASE_URL_APP');
 const dbConfig = appUrl ? { appUrl } : localDbConfig();
-const checked = validateConfig(env, { runtimeHostSecret: readSecret('RUNTIME_HOST_SECRET') });
+const checked = validateConfig(env, {
+  runtimeHostSecret: readSecret('RUNTIME_HOST_SECRET'),
+  ...(readSecret('SERVER_SIGNING_KEY') ? { serverSigningKey: readSecret('SERVER_SIGNING_KEY')! } : {}),
+  ...(readSecret('DATA_PLANE_PUBLIC_KEY') ? { dataPlanePublicKey: readSecret('DATA_PLANE_PUBLIC_KEY')! } : {}),
+});
 if (!checked.ok) {
   console.error(checked.error);
   process.exit(1);
@@ -26,23 +31,29 @@ const { db, deps } = composeServices(
     modelIds: config.modelIds,
     workspaceRoot: config.workspaceRoot,
     approvalTimeouts: config.approvalTimeouts,
-    ...(config.toolBusUrl ? { toolBusUrl: config.toolBusUrl } : {}),
-    ...(config.hitlUrl ? { hitlUrl: config.hitlUrl } : {}),
+    toolBusUrl: config.toolBusUrl,
+    dataPlaneInternalUrl: config.dataPlaneInternalUrl,
+    serverSigningKeyPem: config.serverSigningKeyPem,
+    dataPlanePublicKeyPem: config.dataPlanePublicKeyPem,
   },
   (o) => log(o),
 );
-const app = await buildApp(deps, { cookieSecure: config.cookieSecure, hitl: config.hitlUrl !== undefined, trustedProxies: config.trustedProxies, logLevel: env.LOG_LEVEL ?? 'info' });
+const app = await buildApp(deps, { cookieSecure: config.cookieSecure, trustedProxies: config.trustedProxies, logLevel: env.LOG_LEVEL ?? 'info' });
+const internal = await buildInternalApp(deps, { logLevel: env.LOG_LEVEL ?? 'info' });
 log = ({ level, ...o }) => (level === 'alert' ? app.log.error(o, 'alert') : app.log.info(o, 'event'));
 const orphans = await deps.runtime.pool.reconcileOnStartup();
 if (orphans > 0) app.log.warn({ orphans }, 'removed instances left by a previous server process');
 deps.runtime.pool.startHealthChecks();
 deps.sessions.startSweeper();
 deps.approvals.startSweeper();
-await app.listen({ port: Number(env.PORT ?? 8080), host: env.HOST ?? '0.0.0.0' });
+// Both listeners bind to the app network address only (ADR-0018, R13): kernel-network peers find nothing here.
+await app.listen({ port: Number(env.PORT ?? 8080), host: env.HOST ?? '127.0.0.1' });
+await internal.listen({ port: Number(env.INTERNAL_PORT ?? 8081), host: env.INTERNAL_HOST ?? env.HOST ?? '127.0.0.1' });
 
 const shutdown = () =>
   void app
     .close()
+    .then(() => internal.close())
     .then(() => deps.sessions.stopSweeper())
     .then(() => deps.approvals.stopSweeper())
     .then(() => deps.runtime.pool.shutdown())

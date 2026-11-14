@@ -1,0 +1,462 @@
+// Tool bus PEP (spec 010, ADR-0018): every tool call is decided, audited and — for connector reads — redacted
+// here. Transport (MCP) and the HTTP clients to connectors and the server stay in apps/data-plane.
+import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
+import { spaceConfigOf, type SpaceConfigStore } from './console.ts';
+import { sha256Hex } from '@guling/crypto';
+import { CREDENTIAL_PATTERN, type CredentialContext, type CredentialService } from './credentials.ts';
+import { DomainError } from './errors.ts';
+import type { Purpose, SessionStore } from './sessions.ts';
+import type { TenancyService } from './tenancy.ts';
+import { DATA_LEVELS, decide, redact, type Decision, type DecisionKind, type ToolDescriptor } from './tool-policy.ts';
+
+export type ToolWriteStatus = 'awaiting' | 'approved' | 'executing' | 'executed' | 'failed' | 'unknown' | 'void';
+
+export interface ToolWriteRecord {
+  tenantId: string;
+  approvalId: string;
+  connector: string;
+  tool: string;
+  args: Record<string, unknown>;
+  status: ToolWriteStatus;
+  result: string | null;
+  /** From the approval (single source). */
+  sessionId: string;
+  memberId: string;
+  spaceId: string;
+}
+
+export interface ToolWriteStore {
+  insert(tenantId: string, approvalId: string, w: { connector: string; tool: string; args: Record<string, unknown> }): Promise<void>;
+  get(tenantId: string, approvalId: string): Promise<ToolWriteRecord | undefined>;
+  /** Conditional update; false when the current status is not in `from`. */
+  transition(tenantId: string, approvalId: string, from: readonly ToolWriteStatus[], to: ToolWriteStatus, result?: string): Promise<boolean>;
+}
+
+export interface ToolWriteSweepSource {
+  stale(status: 'approved' | 'executing', olderThanSeconds: number, limit: number): Promise<{ tenantId: string; approvalId: string }[]>;
+}
+
+/** `unknown`: the connector call broke off, the write may or may not have happened. */
+export interface WriteOutcome {
+  status: 'executed' | 'failed' | 'unknown';
+  text: string;
+}
+
+export interface WriteExecutor {
+  execute(tenantId: string, approvalId: string): Promise<WriteOutcome>;
+}
+
+/** Everything a tool call needs, in one lookup by credential hash (spec 010 AC9); undefined when refused. */
+export interface ToolContext {
+  ctx: CredentialContext;
+  purpose: Purpose;
+  spaceRoles: string[];
+  config: Record<string, unknown>;
+}
+
+export interface ToolContextSource {
+  lookup(credentialHash: string): Promise<ToolContext | undefined>;
+}
+
+export interface ToolCatalog {
+  list(): ToolDescriptor[];
+  get(name: string): ToolDescriptor | undefined;
+}
+
+export interface ConnectorClaims {
+  tenantId: string;
+  spaceId: string;
+  memberId: string;
+  sessionId: string;
+  purpose: Purpose;
+  scope: 'own' | 'space';
+  tool: string;
+  approvalId?: string;
+}
+
+export interface ConnectorResult {
+  structured?: unknown;
+  text: string;
+  /** The tool itself reported an error (no side effect assumed). */
+  isError?: boolean;
+}
+
+export interface ConnectorInvoker {
+  call(connector: string, tool: string, args: Record<string, unknown>, claims: ConnectorClaims): Promise<ConnectorResult>;
+}
+
+/** Errors the server's internal API answers with a client status (400, 403, 429) — mapped to tool errors. */
+export class GatewayRefusal extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'GatewayRefusal';
+    this.status = status;
+  }
+}
+
+export interface ApprovalGateway {
+  ask(approvalId: string, context: CredentialContext, input: { question: string; options?: string[] }): Promise<void>;
+  requestWrite(approvalId: string, context: CredentialContext, input: { connector: string; tool: string; title: string; args: Record<string, unknown> }): Promise<void>;
+  withdraw(tenantId: string, approvalId: string): Promise<void>;
+}
+
+export interface PepDecisionPayload {
+  tool: string;
+  decision: DecisionKind;
+  reason: string;
+  redacted?: number;
+  approvalId?: string;
+}
+
+export interface DecisionEvents {
+  emit(tenantId: string, sessionId: string, payload: PepDecisionPayload): Promise<void>;
+}
+
+/** Prompt-injection check of tool results before they reach the model (step 3.5; pass-through until then). */
+export interface InputGuard {
+  inspect(text: string, context: { tenantId: string; sessionId: string; tool: string }): Promise<string>;
+}
+
+export const passThroughGuard: InputGuard = { inspect: async (text) => text };
+
+export interface ToolCallResult {
+  isError: boolean;
+  text: string;
+  structured?: Record<string, unknown>;
+}
+
+const MAX_RESULT = 2000;
+const shortId = (id: string) => id.replace(/-/g, '').slice(0, 8);
+const fail = (text: string): ToolCallResult => ({ isError: true, text });
+const truncate = (text: string) => (text.length > MAX_RESULT ? `${text.slice(0, MAX_RESULT - 1)}…` : text);
+
+interface CallState {
+  ctx: CredentialContext;
+  spaceRoles: readonly string[];
+  toolAllowlist: Record<string, string[]>;
+  purpose: Purpose;
+  scope: 'own' | 'space';
+}
+
+/** Any bus tool name (`<connector>_<tool>` ≤ 80 characters, or a built-in). */
+const BUS_TOOL_NAME = /^[a-z][a-z0-9_-]{0,95}$/;
+
+export class ToolBusService {
+  private readonly credentials: CredentialService;
+  private readonly tenancy: TenancyService;
+  private readonly sessions: Pick<SessionStore, 'get'>;
+  private readonly configs: Pick<SpaceConfigStore, 'read'>;
+  private readonly catalog: ToolCatalog;
+  private readonly connectors: ConnectorInvoker;
+  private readonly approvals: ApprovalGateway;
+  private readonly events: DecisionEvents;
+  private readonly guard: InputGuard;
+  private readonly writes: ToolWriteStore;
+  private readonly audit: AuditSink;
+  private readonly tx: Transactor;
+  private readonly log: (event: Record<string, unknown>) => void;
+  private readonly contexts: ToolContextSource | undefined;
+
+  constructor(deps: {
+    /** One-round-trip context lookup (production); without it the services below are queried one by one. */
+    contexts?: ToolContextSource;
+    credentials: CredentialService;
+    tenancy: TenancyService;
+    sessions: Pick<SessionStore, 'get'>;
+    configs: Pick<SpaceConfigStore, 'read'>;
+    catalog: ToolCatalog;
+    connectors: ConnectorInvoker;
+    approvals: ApprovalGateway;
+    events: DecisionEvents;
+    writes: ToolWriteStore;
+    audit: AuditSink;
+    guard?: InputGuard;
+    tx?: Transactor;
+    log?: (event: Record<string, unknown>) => void;
+  }) {
+    this.credentials = deps.credentials;
+    this.tenancy = deps.tenancy;
+    this.sessions = deps.sessions;
+    this.configs = deps.configs;
+    this.catalog = deps.catalog;
+    this.connectors = deps.connectors;
+    this.approvals = deps.approvals;
+    this.events = deps.events;
+    this.guard = deps.guard ?? passThroughGuard;
+    this.writes = deps.writes;
+    this.audit = deps.audit;
+    this.tx = deps.tx ?? directTransactor;
+    this.log = deps.log ?? (() => undefined);
+    this.contexts = deps.contexts;
+  }
+
+  /**
+   * Verified context (and, with a context source, the whole call state) or undefined. Rejections are logged,
+   * never the credential itself. No caching: revocation takes effect on the next call.
+   */
+  private async resolve(credential: string | undefined, instanceId: string): Promise<{ ctx: CredentialContext; state?: CallState; invalid?: true } | undefined> {
+    if (this.contexts === undefined) {
+      const ctx = await this.verify(credential, instanceId);
+      return ctx === undefined ? undefined : { ctx };
+    }
+    const reject = (reason: string) => {
+      this.log({ ...(reason === 'instance-mismatch' ? { level: 'alert' } : {}), event: 'credential.rejected', reason, instanceId });
+      return undefined;
+    };
+    if (credential === undefined || !CREDENTIAL_PATTERN.test(credential)) return reject('malformed');
+    let found: ToolContext | undefined;
+    try {
+      found = await this.contexts.lookup(sha256Hex(credential));
+    } catch {
+      return reject('store-unavailable');
+    }
+    if (found === undefined) return reject('unknown');
+    if (found.ctx.instanceId !== instanceId) return reject('instance-mismatch');
+    let config: ReturnType<typeof spaceConfigOf>;
+    try {
+      config = spaceConfigOf(found.config);
+    } catch {
+      // A malformed space config: the caller refuses (and audits) with a known tenant.
+      this.log({ level: 'alert', event: 'pep.config-invalid', tenantId: found.ctx.tenantId, spaceId: found.ctx.spaceId });
+      return { ctx: found.ctx, invalid: true };
+    }
+    return { ctx: found.ctx, state: { ctx: found.ctx, spaceRoles: found.spaceRoles, toolAllowlist: config.toolAllowlist, purpose: found.purpose, scope: config.defaultScope } };
+  }
+
+  /** Verified context or undefined (rejections are logged, never the credential itself). */
+  private async verify(credential: string | undefined, instanceId: string): Promise<CredentialContext | undefined> {
+    const check = await this.credentials.verify(credential, instanceId).catch(() => ({ ok: false as const, reason: 'store-unavailable' }));
+    if (check.ok) return check.context;
+    this.log({ ...(check.reason === 'instance-mismatch' ? { level: 'alert' } : {}), event: 'credential.rejected', reason: check.reason, instanceId });
+    return undefined;
+  }
+
+  private async stateOf(ctx: CredentialContext, allowStarting = true): Promise<CallState> {
+    const principal = await this.tenancy.principal(ctx.tenantId, ctx.memberId);
+    await this.tenancy.assertCanEnterSpace(principal, ctx.spaceId);
+    const session = await this.sessions.get(ctx.tenantId, ctx.sessionId);
+    // starting: the kernel connects to the bus during session/new (same gate as the credential, migration 0004).
+    // A write is executed only for an active session (spec 010 executeWrite re-check).
+    if (session === undefined || (session.status !== 'active' && !(allowStarting && session.status === 'starting'))) throw new DomainError('unauthenticated', '会话已结束');
+    const raw = await this.configs.read(ctx.tenantId, ctx.spaceId);
+    if (raw === undefined) throw new DomainError('not-found', '空间不存在');
+    const config = spaceConfigOf(raw.raw);
+    return { ctx, spaceRoles: principal.spaceRoles.get(ctx.spaceId) ?? [], toolAllowlist: config.toolAllowlist, purpose: session.purpose, scope: config.defaultScope };
+  }
+
+  private decideFor(state: CallState, tool: ToolDescriptor): Decision {
+    return decide({ tool, spaceRoles: state.spaceRoles, toolAllowlist: state.toolAllowlist, purpose: state.purpose, executor: state.ctx.parentSessionId !== null });
+  }
+
+  /** `tool.called`: one insert, committed in its own tenant transaction by the sink; throws on failure (fail closed). */
+  private async record(ctx: CredentialContext, after: PepDecisionPayload): Promise<void> {
+    await this.audit.record({ type: 'tool.called', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { ...after } });
+  }
+
+  private async recordQuietly(ctx: CredentialContext, after: PepDecisionPayload): Promise<void> {
+    await this.record(ctx, after).catch((error: unknown) => this.log({ level: 'alert', event: 'audit.write-failed', type: 'tool.called', tenantId: ctx.tenantId, error: String(error) }));
+  }
+
+  private emit(ctx: CredentialContext, payload: PepDecisionPayload): void {
+    void this.events.emit(ctx.tenantId, ctx.sessionId, payload).catch(() => this.log({ event: 'pep.event-dropped', tenantId: ctx.tenantId, sessionId: ctx.sessionId }));
+  }
+
+  /** Tools the session may see (tools/list): the deny rules only; every call is still decided again. */
+  async visibleTools(instanceId: string, credential: string | undefined): Promise<ToolDescriptor[]> {
+    const r = await this.resolve(credential, instanceId);
+    if (r === undefined || r.invalid) return [];
+    try {
+      const state = r.state ?? (await this.stateOf(r.ctx));
+      return this.catalog.list().filter((t) => this.decideFor(state, t).decision !== 'deny');
+    } catch {
+      return [];
+    }
+  }
+
+  /** One tool call through the PEP (spec 010 AC2). */
+  async call(instanceId: string, credential: string | undefined, toolName: string, args: Record<string, unknown>): Promise<ToolCallResult> {
+    const r = await this.resolve(credential, instanceId);
+    if (r === undefined) return fail('身份校验失败');
+    const ctx = r.ctx;
+    // The model's tool name goes to audit and logs only when it can be a catalog name (no free text, bounded).
+    if (!BUS_TOOL_NAME.test(toolName)) toolName = '<invalid>';
+    if (r.invalid) {
+      await this.recordQuietly(ctx, { tool: toolName, decision: 'deny', reason: '服务暂不可用' });
+      return fail('服务暂不可用');
+    }
+    try {
+      return await this.decideAndAct(ctx, toolName, args, r.state);
+    } catch (error) {
+      this.log({ level: 'alert', event: 'pep.failed', tenantId: ctx.tenantId, tool: toolName, error: String(error) });
+      await this.recordQuietly(ctx, { tool: toolName, decision: 'deny', reason: '服务暂不可用' });
+      return fail('服务暂不可用');
+    }
+  }
+
+  private async decideAndAct(ctx: CredentialContext, toolName: string, args: Record<string, unknown>, resolved?: CallState): Promise<ToolCallResult> {
+    let state: CallState;
+    try {
+      state = resolved ?? (await this.stateOf(ctx));
+    } catch (error) {
+      const refused = error instanceof DomainError && error.status !== 503;
+      await this.recordQuietly(ctx, { tool: toolName, decision: 'deny', reason: refused ? '身份校验失败' : '服务暂不可用' });
+      return fail(refused ? '身份校验失败' : '服务暂不可用');
+    }
+    const tool = this.catalog.get(toolName);
+    if (tool === undefined) return this.denied(ctx, toolName, '工具不存在或暂不可用');
+    const d = this.decideFor(state, tool);
+    if (d.decision === 'deny') return this.denied(ctx, toolName, d.reason);
+    if (d.decision === 'needs_approval') return this.toApproval(state, tool, args, d);
+    if (tool.connector === null) return this.askUser(ctx, args);
+    return this.read(state, tool, args, d);
+  }
+
+  /** Decision known before any action: audit first (fail closed), then answer. */
+  private async denied(ctx: CredentialContext, tool: string, reason: string): Promise<ToolCallResult> {
+    const payload: PepDecisionPayload = { tool, decision: 'deny', reason };
+    try {
+      await this.record(ctx, payload);
+    } catch {
+      return fail('服务暂不可用');
+    }
+    this.emit(ctx, payload);
+    return fail(reason);
+  }
+
+  /**
+   * Audit first, then the server (idempotent on the pre-generated approval id, one retry). When the server cannot
+   * be reached the call is denied, audited again, and the possibly created to-do is withdrawn.
+   */
+  private async viaServer(ctx: CredentialContext, tool: string, decision: DecisionKind, reason: string, send: (approvalId: string) => Promise<void>): Promise<{ approvalId: string } | ToolCallResult> {
+    const approvalId = crypto.randomUUID();
+    try {
+      await this.record(ctx, { tool, decision, reason, approvalId });
+    } catch {
+      return fail('服务暂不可用');
+    }
+    try {
+      await send(approvalId).catch(async (error: unknown) => {
+        if (error instanceof GatewayRefusal) throw error;
+        await send(approvalId); // one retry with the same idempotency key
+      });
+    } catch (error) {
+      const refusal = error instanceof GatewayRefusal ? error : undefined;
+      const text = refusal === undefined ? '服务暂不可用' : refusal.status === 400 ? '参数不正确' : refusal.status === 429 ? refusal.message : '身份校验失败';
+      await this.recordQuietly(ctx, { tool, decision: 'deny', reason: text, approvalId });
+      if (refusal === undefined) await this.approvals.withdraw(ctx.tenantId, approvalId).catch(() => this.log({ level: 'alert', event: 'approval.withdraw-failed', tenantId: ctx.tenantId, approvalId }));
+      return fail(text);
+    }
+    this.emit(ctx, { tool, decision, reason, approvalId });
+    return { approvalId };
+  }
+
+  private async askUser(ctx: CredentialContext, args: Record<string, unknown>): Promise<ToolCallResult> {
+    const question = typeof args.question === 'string' ? args.question : '';
+    const options = Array.isArray(args.options) ? args.options.filter((o): o is string => typeof o === 'string') : undefined;
+    const r = await this.viaServer(ctx, 'ask_user', 'allow', '平台内置工具', (id) => this.approvals.ask(id, ctx, { question, ...(options ? { options } : {}) }));
+    if ('isError' in r) return r;
+    return { isError: false, text: `问题已发送给用户（待办 ${shortId(r.approvalId)}）。回答会作为新消息发给你；在此之前不要假设答案，可以先结束本轮。` };
+  }
+
+  private async toApproval(state: CallState, tool: ToolDescriptor, args: Record<string, unknown>, d: Decision): Promise<ToolCallResult> {
+    const r = await this.viaServer(state.ctx, tool.name, 'needs_approval', d.reason, (id) =>
+      this.approvals.requestWrite(id, state.ctx, { connector: tool.connector!, tool: tool.tool, title: tool.title, args }),
+    );
+    if ('isError' in r) return r;
+    return {
+      isError: false,
+      text: `已提交审批（待办 ${shortId(r.approvalId)}）：用户同意后才会执行，执行结果会作为新消息发给你；在此之前不要假设已执行，可以先结束本轮。`,
+      structured: { status: 'pending_approval', approvalId: r.approvalId },
+    };
+  }
+
+  /** Result text for the kernel: only from the redacted structured result when there is one (spec 010 AC3). */
+  private async shape(state: CallState, tool: ToolDescriptor, d: Decision, result: ConnectorResult): Promise<{ text: string; redacted: number } | undefined> {
+    let text: string;
+    let redacted = 0;
+    if (result.structured !== undefined) {
+      const r = redact(result.structured, tool, d.allowedLevel);
+      text = JSON.stringify(r.value);
+      redacted = r.redacted;
+    } else if (d.decision === 'redact') {
+      return undefined; // cannot redact field by field
+    } else {
+      text = result.text;
+    }
+    return { text: await this.guard.inspect(text, { tenantId: state.ctx.tenantId, sessionId: state.ctx.sessionId, tool: tool.name }), redacted };
+  }
+
+  private claimsOf(state: CallState, tool: ToolDescriptor, approvalId?: string): ConnectorClaims {
+    const c = state.ctx;
+    return { tenantId: c.tenantId, spaceId: c.spaceId, memberId: c.memberId, sessionId: c.sessionId, purpose: state.purpose, scope: state.scope, tool: tool.name, ...(approvalId ? { approvalId } : {}) };
+  }
+
+  private async read(state: CallState, tool: ToolDescriptor, args: Record<string, unknown>, d: Decision): Promise<ToolCallResult> {
+    let result: ConnectorResult;
+    try {
+      result = await this.connectors.call(tool.connector!, tool.tool, args, this.claimsOf(state, tool));
+    } catch {
+      return this.denied(state.ctx, tool.name, '工具暂不可用');
+    }
+    const shaped = await this.shape(state, tool, d, result);
+    if (shaped === undefined) return this.denied(state.ctx, tool.name, '结果无法按字段裁剪');
+    const payload: PepDecisionPayload = { tool: tool.name, decision: d.decision, reason: d.reason, ...(shaped.redacted > 0 ? { redacted: shaped.redacted } : {}) };
+    // Audit after the (side-effect-free) read; when it fails the result is discarded (fail closed).
+    try {
+      await this.record(state.ctx, payload);
+    } catch {
+      return fail('服务暂不可用');
+    }
+    this.emit(state.ctx, payload);
+    return { isError: result.isError === true, text: truncate(shaped.text) };
+  }
+
+  /**
+   * Executes an approved write once (spec 010 AC4): claim + `tool.write-started` commit together (no audit, no
+   * write); re-check; call; finish in the ADR-0016 exception path (the side effect has happened).
+   */
+  async executeWrite(tenantId: string, approvalId: string): Promise<WriteOutcome> {
+    const w = await this.writes.get(tenantId, approvalId);
+    if (w === undefined) throw new DomainError('conflict', '该待办不可执行');
+    await this.tx.inTenant(tenantId, async () => {
+      if (!(await this.writes.transition(tenantId, approvalId, ['approved'], 'executing'))) throw new DomainError('conflict', '该待办不可执行');
+      await this.audit.record({ type: 'tool.write-started', tenantId, actor: 'system', target: approvalId, after: { sessionId: w.sessionId, connector: w.connector, tool: w.tool } });
+    });
+    const ctx: CredentialContext = { tenantId, memberId: w.memberId, spaceId: w.spaceId, sessionId: w.sessionId, instanceId: '', parentSessionId: null };
+    const tool = this.catalog.get(`${w.connector}_${w.tool}`);
+    let state: CallState;
+    let d: Decision;
+    try {
+      if (tool === undefined) throw new Error('tool unavailable');
+      state = await this.stateOf(ctx, false);
+      d = this.decideFor(state, tool);
+      if (d.decision !== 'needs_approval') throw new Error(d.reason);
+    } catch {
+      // Withdrawing the execution: exception path, the status is written whatever the audit does.
+      return this.finishWrite(tenantId, w, 'failed', '执行前校验未通过，未执行', 'precheck');
+    }
+    let result: ConnectorResult;
+    try {
+      result = await this.connectors.call(w.connector, w.tool, w.args, this.claimsOf(state, tool!, approvalId));
+    } catch {
+      // Unreachable, timeout or broken response: the write may or may not have happened.
+      return this.finishWrite(tenantId, w, 'unknown', '执行结果未知，请到业务系统核实', 'connector');
+    }
+    const hidden = result.structured === undefined && DATA_LEVELS.indexOf(tool!.level) > DATA_LEVELS.indexOf(d.allowedLevel);
+    const shaped = hidden ? undefined : await this.shape(state, tool!, { ...d, decision: 'allow' }, result);
+    const text = shaped === undefined ? '执行完成（结果超出可见级别，未展示）' : truncate(shaped.text);
+    return this.finishWrite(tenantId, w, result.isError === true ? 'failed' : 'executed', text, 'done');
+  }
+
+  private async finishWrite(tenantId: string, w: ToolWriteRecord, status: WriteOutcome['status'], text: string, stage: string): Promise<WriteOutcome> {
+    const type = status === 'executed' ? 'tool.write-executed' : 'tool.write-failed';
+    await this.tx.inTenant(tenantId, async () => {
+      const moved = await this.writes.transition(tenantId, w.approvalId, ['executing'], status, text);
+      // A sweep already marked it unknown: keep the fact of execution in the chain anyway.
+      if (!moved) this.log({ level: 'alert', event: 'tool.write-late', tenantId, approvalId: w.approvalId, status });
+      await auditOrAlert(this.audit, { type, tenantId, actor: 'system', target: w.approvalId, after: { sessionId: w.sessionId, status, stage } }, this.log);
+    });
+    return { status, text };
+  }
+}

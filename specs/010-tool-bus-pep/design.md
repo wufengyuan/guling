@@ -78,7 +78,7 @@ redact(structured: unknown, tool, allowedLevel): { value: unknown; redacted: num
 
 **`approvals.ts` 修改**
 - `requestWrite(context, { connector, tool, title, args })`：主体复核同 `ask`；同一事务插入 `write` 类待办（问题文本 = `工具：<title>\n参数：<JSON，截断 1500 字>`，`sensitiveHint` 照常）、插入 `tool_writes`（`awaiting`）、审计 `approval.requested`（`kind: write`）。每会话待回答上限 20 沿用。
-- `decide`：`write` 类接受 `approve` / `reject`（`question` 类仍是 `answer` / `reject`）；同一事务把 `tool_writes` 置为 `approved` / `void`。**提交后立即返回**；`approved` 的执行在后台进行（ADR-0016：事务提交之后才派生）：会话在恢复中时先等会话级恢复（规格 009）→ `WriteExecutor.execute` → 投递 `[古灵待办 <编号>] 已同意，执行结果：<文本>`。
+- `decide`：`write` 类接受 `approve` / `reject`（`question` 类仍是 `answer` / `reject`）；同一事务把 `tool_writes` 置为 `approved` / `void`。**提交后立即返回**；`approved` 的执行在后台进行（ADR-0016：事务提交之后才派生）：`WriteExecutor.execute`（立即执行；会话在恢复中时只把投递推迟到会话级恢复之后，规格 009）→ 投递 `[古灵待办 <编号>] 已同意，执行结果：<文本>`。
 - 执行调用失败（超时、传输错误）：以期望原状态 `approved` CAS 置为 `failed`（成功时补写审计 `tool.write-failed`，例外路径）：成功 → 投递"已同意，但未能执行：<原因>"；不成功（已被领取）→ 读当前状态：`executed` → 投递结果；`executing` / `failed` → 投递"已同意，执行结果未知，请到业务系统核实（待办 <编号>）"。
 - 清扫（已有每分钟一次的待办清扫中增加）：`approved` 超过 5 分钟未领取（server 在提交后、调用前崩溃）→ CAS 置 `failed`、审计 `tool.write-failed`（例外路径）并投递"已同意，但未能执行"；`executing` 超过 5 分钟（data-plane 执行中崩溃）→ 置 `unknown` 并投递"执行结果未知，请到业务系统核实"，审计 `tool.write-failed`（原因 unknown，例外路径）。
 - 待办超时与取消：`tool_writes` 同事务置为 `void`。
@@ -110,7 +110,7 @@ redact(structured: unknown, tool, allowedLevel): { value: unknown; redacted: num
 - 测试桩：`startTestConnector(def)`、`testSigner()`。
 - 文档 `packages/mcp-kit/README.md` 与可执行示例 `packages/mcp-kit/examples/hello-connector.ts`（测试中启动并经总线调用，保证文档示例可用）。
 
-依赖：`@modelcontextprotocol/sdk` 1.32.2（已锁定）、`zod`（已锁定）、`@guling/crypto`。不新增第三方依赖。
+依赖：`@modelcontextprotocol/sdk` 1.32.2（已锁定）、`zod`（已锁定）、`@guling/crypto`、`@guling/core`（复用 `toolMetaProblem` 声明校验与平台禁止清单，避免连接器端与总线端两份规则漂移；见修订记录）。不新增第三方依赖。
 
 ### 服务令牌
 
@@ -175,6 +175,8 @@ redact(structured: unknown, tool, allowedLevel): { value: unknown; redacted: num
 
 迁移 `0009_tool_writes.sql`：`tool_writes` 表与 `ops_stale_tool_writes` 函数（见上）。
 
+迁移 `0010_tool_context.sql`（实现中新增，见修订记录）：PL/pgSQL security definer 函数 `auth_tool_context(hash)`，按会话凭据哈希一次返回租户、成员、空间、会话、实例、父会话、用途、该成员在空间内的角色与空间配置；闸门与 `auth_kernel_credential` 相同（凭据未吊销未过期、租户与成员启用、会话 starting / active），另要求成员仍在该空间（`space_members`）。只授予应用角色执行权。
+
 ## 安全与隐私影响
 
 | 项 | 措施 | 验证 |
@@ -207,24 +209,36 @@ redact(structured: unknown, tool, allowedLevel): { value: unknown; redacted: num
 ## 需要同步的文档
 
 - ADR-0018 定稿；arc42 `05`（data-plane、mcp-kit 构件与依赖规则）、`06`（工具调用路径）、`07`（部署：data-plane、固定地址）、`08`（8.2 / 8.3）、`11`（R13 消除、R12 扩展、R17 新增）。
-- `docs/04-api/README.md`、`docs/04-api/mcp/guling-tools.md`；`docs/05-database/design.md`（0009）、数据字典；`docs/07-operations/README.md`（配置项、密钥、可信代理）。
+- `docs/04-api/README.md`、`docs/04-api/mcp/guling-tools.md`；`docs/05-database/design.md`（0009、0010）、数据字典；`docs/07-operations/README.md`（配置项、密钥、可信代理）。
 - `PRD-data-plane.md`（REQ-DP-003 偏离注记）、`PRD-tenancy.md`（REQ-TEN-006 第 1 条由连接器执行）；`glossary.md` 会话凭据条目；规格 004 设计（临时 `/mcp` 已移除）。
-- `.dependency-cruiser.cjs`：`apps/data-plane` 只依赖 core / db / crypto / contracts / mcp-kit；`packages/mcp-kit` 只依赖 crypto、MCP SDK 与 zod（arc42 05 "允许依赖"列同步）。
+- `.dependency-cruiser.cjs`：`apps/data-plane` 只依赖 core / db / crypto / contracts / mcp-kit 与 MCP SDK（允许名单）；`packages/mcp-kit` 只依赖 core、crypto、MCP SDK 与 zod（arc42 05 "允许依赖"列同步）。
 - 路线图：3.1 REQ 列补 REQ-APR-001/002/003；4.3 行加入 `tool_writes`；新增 4.10 执行者会话；进展日志。
 
 ## 验收标准 → 测试
 
 | AC | 测试 |
 |---|---|
-| AC1 | `apps/data-plane/test/catalog.test.ts`（合法 `_meta.guling`、名称规则、保留名、重名两者都不收录、字段级别 > 工具级别不收录、平台禁止、刷新与下线移除）；`apps/data-plane/test/mcp.test.ts`（`tools/list` 按会话过滤、凭据无效返回空列表、批量拒绝）；`apps/data-plane/test/data-plane.isolation.test.ts` |
+| AC1 | `apps/data-plane/test/catalog.test.ts`（合法 `_meta.guling`、名称规则、保留名、重名两者都不收录、字段级别 > 工具级别不收录、平台禁止、刷新与下线移除）；`apps/data-plane/test/mcp.test.ts`（`tools/list` 按会话过滤、凭据无效返回空列表、批量拒绝）；`apps/server/test/tool-bus.isolation.test.ts` |
 | AC2 | `packages/core/test/tool-bus.test.ts`（顺序、四种判定、先审计后转调、审计内容；故障注入：凭据存储、上下文、PDP、审计、server、连接器异常 → 拒绝；读调用审计失败结果不返回；转调失败补 deny 审计） |
 | AC3 | `packages/core/test/tool-policy.test.ts`（规则逐条、执行者会话、路径裁剪与同名键、未覆盖叶子、文本只从结构化结果生成、无结构化结果改判拒绝） |
-| AC4 | `packages/core/test/approvals.test.ts`（`requestWrite` 同事务、`approve` 后台执行与投递、执行失败 CAS、清扫 `approved` / `executing`、超时 `void`、恢复中先等会话）；`tool-bus.test.ts`（`executeWrite` 领取与 `write-started` 同事务、审计失败不执行、复核失败、重复执行被拒、结果裁剪、结束审计例外）；`data-plane.isolation.test.ts`（端到端：写工具 → 待办 → 同意 → 连接器收到写入 → 结果投递） |
-| AC5 | `packages/mcp-kit/test/connector.test.ts`（模板、`_meta.guling`、启动校验、令牌中间件、测试桩）；`packages/mcp-kit/test/example.test.ts`（README 示例连接器经总线可调用） |
-| AC6 | `packages/crypto/test/service-token.test.ts`（`sub`、`typ` 校验）；`connector.test.ts`（过期 / 受众 / 签名 / `typ` 拒绝，目录令牌不能 `tools/call`）；`data-plane.isolation.test.ts`（连接器收到的 claims 与会话一致、不含会话凭据） |
-| AC7 | `apps/server/test/config.test.ts`（`TOOL_BUS_URL` 必填与形态、`HITL_URL` 拒绝）；`apps/server/test/internal.isolation.test.ts`（内部接口令牌 `aud` / `sub` / `typ`、复核会话；`/mcp/i/*` 返回 404）；冒烟（网络可达性）。原 `approvals.isolation.test.ts` 中经 server `/mcp` 的用例迁移到 `data-plane.isolation.test.ts`（经 data-plane 的 ask_user），`config.test.ts` 中 `HITL_URL` 用例改为"拒绝" |
+| AC4 | `packages/core/test/approvals.test.ts`（`requestWrite` 同事务、`approve` 后台执行与投递、执行失败 CAS、清扫 `approved` / `executing`、超时 `void`、恢复中先等会话）；`tool-bus.test.ts`（`executeWrite` 领取与 `write-started` 同事务、审计失败不执行、复核失败、重复执行被拒、结果裁剪、结束审计例外）；`apps/server/test/tool-bus.isolation.test.ts`（端到端：写工具 → 待办 → 同意 → 连接器收到写入 → 结果投递） |
+| AC5 | `packages/mcp-kit/test/connector.test.ts`（模板、`_meta.guling`、启动校验、令牌中间件、测试桩）；`packages/mcp-kit/test/example.test.ts`（示例连接器按数据范围过滤）；`apps/server/test/tool-bus.isolation.test.ts`（README 示例连接器原样注册到总线并经总线调用） |
+| AC6 | `packages/crypto/test/crypto.test.ts`（`sub`、`typ`、有效期上限、密钥配对）；`connector.test.ts`（过期 / 受众 / 签名 / `typ` 拒绝，目录令牌不能 `tools/call`）；`apps/server/test/tool-bus.isolation.test.ts`（连接器收到的 claims 与会话一致、不含会话凭据）；`apps/data-plane/test/internal.test.ts`（写执行令牌绑定待办与租户、一次性 `jti`、按 `data-plane-internal.yaml` 比对响应） |
+| AC7 | `apps/server/test/config.test.ts`（`TOOL_BUS_URL` 必填与形态、`HITL_URL` 拒绝）；`apps/server/test/tool-bus.isolation.test.ts`（内部接口令牌 `aud` / `sub` / `typ`、复核会话）；`apps/server/test/approvals.isolation.test.ts`（`/mcp/i/*` 返回 404；ask_user 经 data-plane）；冒烟（网络可达性）。`config.test.ts` 中 `HITL_URL` 用例改为"拒绝" |
 | AC8 | `apps/workbench/test/timeline.test.ts`（判定挂到工具调用）；`ApprovalList.test.tsx`（写操作同意 / 拒绝）；`event-types.test.ts` |
-| AC9 | `pnpm bench:pep`（`apps/data-plane/bench/pep.bench.ts`） |
+| AC9 | `pnpm bench:pep`（`e2e/bench/pep.bench.ts`）；`packages/core/test/tool-bus.test.ts`（单次上下文查询） |
+
+## 修订记录（实现偏离，2026-11-14）
+
+实现与审查中的偏离，均经文档一致性审查与安全审查：
+
+1. **单次上下文查询（NFR-PERF-002）**：初版每次调用 5–7 次数据库往返，基准 P95 3.8 秒。新增迁移 `0010_tool_context.sql`（`auth_tool_context`，PL/pgSQL 以缓存执行计划——SQL 函数的 security definer 每次重新规划，约 8.6 ms）与 core 端口 `ToolContextSource`（`packages/db` 的 `PgToolContextSource`）；上文"上下文"一步改为一次查询。不注入 `contexts` 时仍走原多服务路径（单测用）。`Database.transaction` 把 `begin` 与租户 `set_config` 合并为一次往返（租户 id 先按 UUID 校验）；新增 `Database.platformQuery`（单语句、不开事务，只用于平台函数）。
+2. **PEP 接受 `starting` 会话**：内核在 `session/new` 期间就列工具，`starting` 时拒绝会导致会话看不到 `ask_user`；与迁移 0004 的凭据闸门一致。**写执行的复核仍只接受 `active`**（安全审查后收紧）。
+3. **mcp-kit 依赖 `@guling/core`**：复用声明校验与平台禁止清单（宪章 5：一份规则，避免漂移）；依赖规则与 arc42 05 已同步。
+4. **data-plane 两个监听用 node:http 手写校验**，未用 OpenAPI 驱动的 Fastify（只有一个写执行接口与一个 MCP 端点，引入 Fastify 不划算）；`apps/data-plane/test/internal.test.ts` 按 `data-plane-internal.yaml` 比对状态码与响应结构，防止漂移。server 内部接口仍为 OpenAPI 驱动。
+5. **`ToolBusService` 的 `tool.called` 审计不包 `inTenant`**：单条审计由审计接收器在自己的租户事务中提交，没有同事务的业务写入，不违反 ADR-0016；写操作的领取与 `tool.write-started` 仍同事务。
+6. **测试与基准位置**：基准在 `e2e/bench/pep.bench.ts`（需要 server 组合根建会话；server 包新增 exports `./composition`、`./bootstrap`）；端到端隔离测试在 `apps/server/test/tool-bus.isolation.test.ts`（server 测试以 devDependency 使用 data-plane 与 mcp-kit），内部接口用例并入其中，未单独建 `internal.isolation.test.ts`。
+7. **安全审查后的加固**：`redact` 只按自有、合法的声明查级别（原型链属性名如 `constructor` 曾可绕过裁剪），字面键含 `.` / `[]` 等字符时不借用已声明路径的级别；空间配置畸形时拒绝并审计；模型给的不合格式工具名在审计中记为 `<invalid>`；服务令牌有效期上限 300 秒并校验 `iat`、`fromPem` 校验密钥配对；写执行令牌绑定 `approvalId` 与 `tenantId`；目录收录校验名称、标题（≤ 100）与描述类型；写操作参数上限改为 8192 字符（数据库 jsonb 文本 ≤ 16384 兜底）；密钥目录 0700。data-plane 与 server 共用应用数据库角色登记为 R18（4.3 以 OpenBao 动态凭据与专用角色消除）。
 
 ## 验证方式
 

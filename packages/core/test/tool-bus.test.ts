@@ -1,0 +1,334 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CredentialService,
+  GatewayRefusal,
+  ToolBusService,
+  type ApprovalGateway,
+  type AuditEvent,
+  type ConnectorClaims,
+  type ConnectorResult,
+  type Principal,
+  type TenancyService,
+  type ToolDescriptor,
+  type ToolWriteRecord,
+  type ToolWriteStatus,
+  type ToolWriteStore,
+} from '../src/index.ts';
+import { MemoryCredentialStore } from './fakes.ts';
+
+const T = '11111111-1111-4111-8111-111111111111';
+const SPACE = '33333333-3333-4333-8333-333333333333';
+const MEMBER = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const SESSION = '55555555-5555-4555-8555-555555555555';
+const INSTANCE = 'g1111-inst-1';
+const principal: Principal = { tenantId: T, memberId: MEMBER, platformAdmin: false, tenantRoles: [], spaceRoles: new Map([[SPACE, ['member', 'doctor']]]) };
+
+const tools: ToolDescriptor[] = [
+  { name: 'ask_user', connector: null, tool: 'ask_user', title: '提问', kind: 'read', level: 'L0' },
+  { name: 'his_lab_query', connector: 'his', tool: 'lab_query', title: '检验查询', kind: 'read', level: 'L3', fieldLevels: { 'items[].item': 'L1', 'items[].value': 'L2' } },
+  { name: 'his_ward_list', connector: 'his', tool: 'ward_list', title: '病区', kind: 'read', level: 'L1' },
+  { name: 'his_order_draft', connector: 'his', tool: 'order_draft', title: '医嘱草稿', kind: 'write', level: 'L2' },
+  { name: 'his_order_sign', connector: 'his', tool: 'order_sign', title: '医嘱签署', kind: 'write', level: 'L3', fieldLevels: { orderId: 'L1' } },
+  { name: 'his_secret', connector: 'his', tool: 'secret', title: '未开放', kind: 'read', level: 'L1' },
+];
+
+class Writes implements ToolWriteStore {
+  rows = new Map<string, ToolWriteRecord>();
+  async insert(tenantId: string, approvalId: string, w: { connector: string; tool: string; args: Record<string, unknown> }) {
+    this.rows.set(approvalId, { tenantId, approvalId, ...w, status: 'awaiting', result: null, sessionId: SESSION, memberId: MEMBER, spaceId: SPACE });
+  }
+  async get(_t: string, id: string) {
+    const r = this.rows.get(id);
+    return r && { ...r };
+  }
+  async transition(_t: string, id: string, from: readonly ToolWriteStatus[], to: ToolWriteStatus, result?: string) {
+    const r = this.rows.get(id);
+    if (r === undefined || !from.includes(r.status)) return false;
+    Object.assign(r, { status: to, ...(result !== undefined ? { result } : {}) });
+    return true;
+  }
+}
+
+async function setup(over: { connector?: (tool: string, claims: ConnectorClaims) => Promise<ConnectorResult>; auditFails?: (e: AuditEvent) => boolean } = {}) {
+  const credStore = new MemoryCredentialStore();
+  const credentials = new CredentialService(credStore);
+  const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null });
+  const audits: AuditEvent[] = [];
+  const calls: { tool: string; args: unknown; claims: ConnectorClaims }[] = [];
+  const gatewayCalls: string[] = [];
+  const events: unknown[] = [];
+  const logs: Record<string, unknown>[] = [];
+  const state = { contextFails: false, gatewayFails: 0, gatewayRefusal: undefined as GatewayRefusal | undefined, purpose: 'clinical' as 'clinical' | 'research', sessionStatus: undefined as string | undefined };
+  const gateway: ApprovalGateway = {
+    ask: async (id) => {
+      gatewayCalls.push(`ask:${id}`);
+      if (state.gatewayRefusal) throw state.gatewayRefusal;
+      if (state.gatewayFails-- > 0) throw new Error('server down');
+    },
+    requestWrite: async (id) => {
+      gatewayCalls.push(`write:${id}`);
+      if (state.gatewayFails-- > 0) throw new Error('server down');
+    },
+    withdraw: async (_t, id) => void gatewayCalls.push(`withdraw:${id}`),
+  };
+  const writes = new Writes();
+  const bus = new ToolBusService({
+    credentials,
+    tenancy: {
+      principal: async () => {
+        if (state.contextFails) throw new Error('db down');
+        return principal;
+      },
+      assertCanEnterSpace: async () => undefined,
+    } as unknown as TenancyService,
+    sessions: { get: async () => ({ id: SESSION, tenantId: T, status: state.sessionStatus ?? 'active', purpose: state.purpose }) as never },
+    configs: { read: async () => ({ raw: { toolAllowlist: { doctor: ['his_lab_query', 'his_ward_list', 'his_order_draft', 'his_order_sign'] }, defaultScope: 'own' }, revision: 1 }) },
+    catalog: { list: () => tools, get: (n) => tools.find((t) => t.name === n) },
+    connectors: {
+      call: async (_c, tool, args, claims) => {
+        calls.push({ tool, args, claims });
+        return over.connector ? over.connector(tool, claims) : { structured: { items: [{ item: 'K', value: 3.5, patient: '张某' }] }, text: '张某 K 3.5（原文）' };
+      },
+    },
+    approvals: gateway,
+    events: { emit: async (_t, _s, p) => void events.push(p) },
+    writes,
+    // Stands in for the database transaction: a thrown error restores the write records as they were.
+    tx: {
+      inTenant: async (_t, fn) => {
+        const snapshot = new Map([...writes.rows].map(([k, v]) => [k, { ...v }]));
+        try {
+          return await fn();
+        } catch (error) {
+          writes.rows = snapshot;
+          throw error;
+        }
+      },
+    },
+    audit: {
+      record: (e) => {
+        if (over.auditFails?.(e)) throw new Error('audit down');
+        audits.push(e);
+      },
+    },
+    log: (e) => void logs.push(e),
+  });
+  const call = (tool: string, args: Record<string, unknown> = {}) => bus.call(INSTANCE, credential, tool, args);
+  return { bus, credential, credStore, call, audits, calls, gatewayCalls, events, logs, state, writes };
+}
+
+const called = (audits: AuditEvent[]) => audits.filter((a) => a.type === 'tool.called').map((a) => a.after as Record<string, unknown>);
+
+describe('REQ-DP-002 PEP 流水线（规格 010 AC2）', () => {
+  it('allow: the connector gets the claims (purpose, scope), the text comes from the structured result only, audited and emitted', async () => {
+    const { call, calls, audits, events } = await setup({ connector: async () => ({ structured: { wards: ['3 病区'] }, text: '连接器自带的文本' }) });
+    const r = await call('his_ward_list', { q: 1 });
+    expect(r).toEqual({ isError: false, text: '{"wards":["3 病区"]}' });
+    expect(calls[0]!.claims).toEqual({ tenantId: T, spaceId: SPACE, memberId: MEMBER, sessionId: SESSION, purpose: 'clinical', scope: 'own', tool: 'his_ward_list' });
+    expect(called(audits)).toEqual([{ tool: 'his_ward_list', decision: 'allow', reason: '允许' }]);
+    expect(audits[0]).toMatchObject({ actor: MEMBER, target: SESSION });
+    expect(events).toEqual([{ tool: 'his_ward_list', decision: 'allow', reason: '允许' }]);
+  });
+
+  it('redact: fields above the allowed level are replaced; a redact without a structured result is denied', async () => {
+    const { call, audits } = await setup();
+    const r = await call('his_lab_query');
+    expect(JSON.parse(r.text)).toEqual({ items: [{ item: 'K', value: 3.5, patient: '[已裁剪：L3]' }] });
+    expect(called(audits)[0]).toMatchObject({ decision: 'redact', redacted: 1 });
+    const plain = await setup({ connector: async () => ({ text: '张某 K 3.5' }) });
+    expect(await plain.call('his_lab_query')).toEqual({ isError: true, text: '结果无法按字段裁剪' });
+  });
+
+  it('deny: tools outside the allowlist or the catalogue are refused before any connector call, audited', async () => {
+    const { call, calls, audits } = await setup();
+    expect(await call('his_secret')).toEqual({ isError: true, text: '空间未对你的角色开放此工具' });
+    expect(await call('nope_tool')).toEqual({ isError: true, text: '工具不存在或暂不可用' });
+    expect(calls).toEqual([]);
+    expect(called(audits).map((a) => a.decision)).toEqual(['deny', 'deny']);
+  });
+
+  it('needs_approval: audited first with the pre-generated id, then the server; returns pending_approval', async () => {
+    const { call, audits, gatewayCalls, calls } = await setup();
+    const r = await call('his_order_draft', { drug: '阿司匹林' });
+    const id = (r.structured as { approvalId: string }).approvalId;
+    expect(r.structured).toEqual({ status: 'pending_approval', approvalId: id });
+    expect(r.text).toContain('已提交审批');
+    expect(called(audits)).toEqual([{ tool: 'his_order_draft', decision: 'needs_approval', reason: '写操作需要用户确认', approvalId: id }]);
+    expect(gatewayCalls).toEqual([`write:${id}`]);
+    expect(calls).toEqual([]); // never executed before approval
+  });
+
+  it('ask_user goes to the server after its audit', async () => {
+    const { call, audits, gatewayCalls } = await setup();
+    const r = await call('ask_user', { question: '选哪个？' });
+    expect(r.text).toContain('问题已发送给用户');
+    expect(called(audits)[0]).toMatchObject({ tool: 'ask_user', decision: 'allow' });
+    expect(gatewayCalls[0]).toMatch(/^ask:/);
+  });
+
+  it('tools/list shows only what the session may call; an invalid credential sees nothing', async () => {
+    const { bus, credential } = await setup();
+    expect((await bus.visibleTools(INSTANCE, credential)).map((t) => t.name)).toEqual(['ask_user', 'his_lab_query', 'his_ward_list', 'his_order_draft', 'his_order_sign']);
+    expect(await bus.visibleTools(INSTANCE, 'gls_forged')).toEqual([]);
+    expect(await bus.visibleTools('other-instance', credential)).toEqual([]);
+  });
+});
+
+describe('NFR-SEC-003 失败即拒绝（故障注入，规格 010 AC2）', () => {
+  it('credential store down → refused, no connector call', async () => {
+    const { call, credStore, calls } = await setup();
+    credStore.failNext = true;
+    expect(await call('his_ward_list')).toEqual({ isError: true, text: '身份校验失败' });
+    expect(calls).toEqual([]);
+  });
+
+  it('context lookup down → refused (audited when possible)', async () => {
+    const { call, state, calls } = await setup();
+    state.contextFails = true;
+    expect((await call('his_ward_list')).isError).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('audit down on a deny → refused with 服务暂不可用', async () => {
+    const { call } = await setup({ auditFails: () => true });
+    expect(await call('his_secret')).toEqual({ isError: true, text: '服务暂不可用' });
+  });
+
+  it('audit down before a write approval → the server is never asked', async () => {
+    const { call, gatewayCalls } = await setup({ auditFails: () => true });
+    expect((await call('his_order_draft')).isError).toBe(true);
+    expect(gatewayCalls).toEqual([]);
+  });
+
+  it('server down twice → deny audited and the possibly created to-do withdrawn; a refusal maps to its message without withdrawal', async () => {
+    const { call, state, gatewayCalls, audits } = await setup();
+    state.gatewayFails = 2;
+    expect(await call('his_order_draft')).toEqual({ isError: true, text: '服务暂不可用' });
+    const id = gatewayCalls[0]!.split(':')[1]!;
+    expect(gatewayCalls).toEqual([`write:${id}`, `write:${id}`, `withdraw:${id}`]); // one retry, same idempotency key
+    expect(called(audits).map((a) => a.decision)).toEqual(['needs_approval', 'deny']);
+    state.gatewayRefusal = new GatewayRefusal(429, '待回答的问题过多，请等待用户处理后再提问');
+    expect(await call('ask_user', { question: 'x' })).toEqual({ isError: true, text: '待回答的问题过多，请等待用户处理后再提问' });
+    expect(gatewayCalls.filter((c) => c.startsWith('withdraw'))).toHaveLength(1);
+  });
+
+  it('connector down → denied and audited; audit down after a read → the result is discarded', async () => {
+    const broken = await setup({ connector: async () => Promise.reject(new Error('unreachable')) });
+    expect(await broken.call('his_ward_list')).toEqual({ isError: true, text: '工具暂不可用' });
+    expect(called(broken.audits)[0]).toMatchObject({ decision: 'deny', reason: '工具暂不可用' });
+    const noAudit = await setup({ auditFails: (e) => e.type === 'tool.called' });
+    const r = await noAudit.call('his_ward_list');
+    expect(noAudit.calls).toHaveLength(1);
+    expect(r).toEqual({ isError: true, text: '服务暂不可用' });
+  });
+});
+
+async function approved(over: Parameters<typeof setup>[0] = {}, tool = 'order_draft') {
+  const s = await setup(over);
+  const r = await s.call(`his_${tool}`, { drug: '阿司匹林' });
+  const id = (r.structured as { approvalId: string }).approvalId;
+  await s.writes.insert(T, id, { connector: 'his', tool, args: { drug: '阿司匹林' } });
+  await s.writes.transition(T, id, ['awaiting'], 'approved');
+  return { ...s, id };
+}
+
+describe('REQ-DP-002 / REQ-APR-002 写操作执行（规格 010 AC4）', () => {
+
+  it('claims once with a write-started audit, re-checks, calls with the approval id, redacts, audits the end', async () => {
+    const s = await approved({ connector: async () => ({ structured: { orderId: 'O-1', patient: '张某' }, text: 'x' }) });
+    const out = await s.bus.executeWrite(T, s.id);
+    expect(out.status).toBe('executed');
+    expect(JSON.parse(out.text)).toEqual({ orderId: 'O-1', patient: '张某' });
+    expect(s.calls.at(-1)!.claims.approvalId).toBe(s.id);
+    expect(s.audits.filter((a) => a.type.startsWith('tool.write')).map((a) => a.type)).toEqual(['tool.write-started', 'tool.write-executed']);
+    expect((await s.writes.get(T, s.id))!.status).toBe('executed');
+    await expect(s.bus.executeWrite(T, s.id)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('no write-started audit, no write: the status stays approved', async () => {
+    const s = await approved({ auditFails: (e) => e.type === 'tool.write-started' });
+    await expect(s.bus.executeWrite(T, s.id)).rejects.toThrow();
+    expect(s.calls).toHaveLength(0);
+    expect((await s.writes.get(T, s.id))!.status).toBe('approved');
+  });
+
+  it('a failed re-check does not call the connector; a broken connector call is reported as unknown', async () => {
+    const s = await approved();
+    s.state.contextFails = true;
+    expect(await s.bus.executeWrite(T, s.id)).toEqual({ status: 'failed', text: '执行前校验未通过，未执行' });
+    expect(s.calls).toHaveLength(0);
+    const b = await approved({ connector: async () => Promise.reject(new Error('timeout')) });
+    expect((await b.bus.executeWrite(T, b.id)).status).toBe('unknown');
+    expect((await b.writes.get(T, b.id))!.status).toBe('unknown');
+    const starting = await approved();
+    starting.state.sessionStatus = 'starting'; // a starting session may list and read, but a write runs only when active
+    expect((await starting.bus.executeWrite(T, starting.id)).text).toBe('执行前校验未通过，未执行');
+    expect(starting.calls).toHaveLength(0);
+  });
+
+  it('an unstructured result above the visible level is not shown; a late finish after the sweep alerts but is still audited', async () => {
+    const s = await approved({ connector: async () => ({ text: '张某的医嘱已签署' }) }, 'order_sign');
+    expect(await s.bus.executeWrite(T, s.id)).toEqual({ status: 'executed', text: '执行完成（结果超出可见级别，未展示）' });
+    const r = await approved({ connector: async () => ({ text: 'x' }) });
+    r.state.purpose = 'research'; // research may not see L2: the re-check denies, nothing runs
+    expect((await r.bus.executeWrite(T, r.id)).text).toBe('执行前校验未通过，未执行');
+    const late = await approved({
+      connector: async () => {
+        await late.writes.transition(T, late.id, ['executing'], 'unknown');
+        return { text: '完成' };
+      },
+    });
+    const out = await late.bus.executeWrite(T, late.id);
+    expect(out.status).toBe('executed');
+    expect(late.logs.some((l) => l.event === 'tool.write-late')).toBe(true);
+    expect(late.audits.some((a) => a.type === 'tool.write-executed')).toBe(true);
+  });
+});
+
+describe('NFR-PERF-002 单次上下文查询（规格 010 AC9）', () => {
+  it('with a context source each call needs one lookup and no service queries; refusals stay refusals', async () => {
+    const credStore = new MemoryCredentialStore();
+    const credentials = new CredentialService(credStore);
+    const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null });
+    const lookups: string[] = [];
+    let found = true;
+    let config: unknown = { toolAllowlist: { doctor: ['his_ward_list'] } };
+    const audits: AuditEvent[] = [];
+    const bus = new ToolBusService({
+      contexts: {
+        lookup: async (hash) => {
+          lookups.push(hash);
+          return found ? { ctx: { tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null }, purpose: 'clinical', spaceRoles: ['doctor'], config: config as never } : undefined;
+        },
+      },
+      credentials,
+      tenancy: new Proxy({}, { get: () => () => Promise.reject(new Error('must not be called')) }) as never,
+      sessions: { get: () => Promise.reject(new Error('must not be called')) },
+      configs: { read: () => Promise.reject(new Error('must not be called')) },
+      catalog: { list: () => tools, get: (n) => tools.find((t) => t.name === n) },
+      connectors: { call: async () => ({ structured: { wards: [] }, text: '' }) },
+      approvals: { ask: async () => undefined, requestWrite: async () => undefined, withdraw: async () => undefined },
+      events: { emit: async () => undefined },
+      writes: new Writes(),
+      audit: { record: (e) => void audits.push(e) },
+    });
+    expect(await bus.call(INSTANCE, credential, 'his_ward_list', {})).toEqual({ isError: false, text: '{"wards":[]}' });
+    expect(lookups).toHaveLength(1);
+    expect(await bus.call('other-instance', credential, 'his_ward_list', {})).toEqual({ isError: true, text: '身份校验失败' });
+    expect(await bus.call(INSTANCE, 'not-a-credential', 'his_ward_list', {})).toEqual({ isError: true, text: '身份校验失败' });
+    found = false; // revoked: refused on the very next call (no cache)
+    expect(await bus.call(INSTANCE, credential, 'his_ward_list', {})).toEqual({ isError: true, text: '身份校验失败' });
+    expect(audits.map((a) => (a.after as { decision: string }).decision)).toEqual(['allow']);
+    // A malformed space config: refused, audited, nothing listed; a free-text tool name is not echoed into the audit.
+    found = true;
+    config = { toolAllowlist: 'everything' };
+    expect(await bus.visibleTools(INSTANCE, credential)).toEqual([]);
+    expect(await bus.call(INSTANCE, credential, 'his_ward_list', {})).toEqual({ isError: true, text: '服务暂不可用' });
+    config = { toolAllowlist: { doctor: ['his_ward_list'] } };
+    await bus.call(INSTANCE, credential, '张某 身份证 110…'.repeat(20), {});
+    expect(audits.slice(1).map((a) => a.after)).toEqual([
+      { tool: 'his_ward_list', decision: 'deny', reason: '服务暂不可用' },
+      { tool: '<invalid>', decision: 'deny', reason: '工具不存在或暂不可用' },
+    ]);
+  });
+});

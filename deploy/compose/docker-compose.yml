@@ -6,11 +6,12 @@ name: guling
 # 子网固定：server 只信任 edge 所在 app 网段转发的 X-Forwarded-For（TRUSTED_PROXIES）。
 networks:
   edge: {}
+  # 固定地址（edge .10、server .20、data-plane .30，规格 010）在动态分配范围（ip_range）之外，避免撞车。
   app:
-    ipam: { config: [{ subnet: 172.30.10.0/24 }] }
+    ipam: { config: [{ subnet: 172.30.10.0/24, ip_range: 172.30.10.128/25 }] }
   kernel:
     internal: true # DSH 实例所在网络：没有任何外网出口
-    ipam: { config: [{ subnet: 172.30.20.0/24 }] }
+    ipam: { config: [{ subnet: 172.30.20.0/24, ip_range: 172.30.20.128/25 }] }
   egress: {}       # 只有 model-gateway 接入
 
 # 密钥以文件挂载（/run/secrets），不出现在容器环境变量与 docker inspect 中；文件由 pnpm stack:up 生成。
@@ -19,6 +20,10 @@ secrets:
   database_url_owner: { file: ./.generated/secrets/database_url_owner }
   demo_admin_password: { file: ./.generated/secrets/demo_admin_password }
   runtime_host_secret: { file: ./.generated/secrets/runtime_host_secret }
+  server_signing_key: { file: ./.generated/secrets/server_signing_key }
+  server_public_key: { file: ./.generated/secrets/server_public_key }
+  data_plane_signing_key: { file: ./.generated/secrets/data_plane_signing_key }
+  data_plane_public_key: { file: ./.generated/secrets/data_plane_public_key }
   GULING_MODEL_KEY: { file: ./.generated/secrets/host/GULING_MODEL_KEY }
 
 volumes:
@@ -101,7 +106,9 @@ services:
     depends_on:
       server: { condition: service_healthy }
     ports: ["127.0.0.1:${EDGE_PORT:-18080}:80"]
-    networks: [edge, app]
+    networks:
+      edge: {}
+      app: { ipv4_address: 172.30.10.10 }
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
       interval: 3s
@@ -160,25 +167,69 @@ services:
       MODEL_GATEWAY_URL: http://sim-model:18900/v1 # 步骤 3.4 改为模型网关
       GULING_ALLOW_SIM_MODEL: "1" # 仅本地 compose：生产镜像默认拒绝脚本化模型
       WORKSPACE_ROOT: /data/ws
-      HITL_URL: http://server:8080 # 规格 004：步骤 3.1 前由 server 提供 guling 工具服务（只在内部网络可达）
+      # 规格 010：guling 工具挂载由 data-plane 提供；服务之间一律用固定地址（同在两个网络上的服务名可能解析到没有监听的地址）
+      TOOL_BUS_URL: http://172.30.20.30:8091/mcp
+      DATA_PLANE_INTERNAL_URL: http://172.30.10.30:8092
+      SERVER_SIGNING_KEY_FILE: /run/secrets/server_signing_key
+      DATA_PLANE_PUBLIC_KEY_FILE: /run/secrets/data_plane_public_key
       COOKIE_SECURE: "false" # 本地 HTTP；生产经 TLS 终止后必须为 true（生产环境拒绝 false）
       GULING_ALLOW_INSECURE_COOKIE: "1"
-      TRUSTED_PROXIES: 172.30.10.0/24
+      TRUSTED_PROXIES: 172.30.10.10/32 # 只有 edge；连接器与 data-plane 也在 app 网络上，不能被当作可信代理
+      # /api 与内部接口只绑定 app 网络地址（R13）：kernel 网络上的实例访问 server 的 kernel 地址时没有监听
+      HOST: 172.30.10.20
       PORT: "8080"
-    secrets: [database_url_app, runtime_host_secret]
+      INTERNAL_HOST: 172.30.10.20
+      INTERNAL_PORT: "8081"
+    secrets: [database_url_app, runtime_host_secret, server_signing_key, data_plane_public_key]
     volumes:
       - workspaces:/data/ws
     depends_on:
       migrate: { condition: service_completed_successfully }
       runtime-dsh: { condition: service_healthy }
       sim-model: { condition: service_healthy }
+      data-plane: { condition: service_healthy }
     read_only: true
     tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    networks: [app, kernel]
+    networks:
+      app: { ipv4_address: 172.30.10.20 }
+      kernel: {} # 只为出站访问 runtime-host；不在 kernel 地址上监听
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://172.30.10.20:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  # 数据平面（规格 010，ADR-0018）：MCP 工具总线 + PEP。MCP 端口只绑定 kernel 网络地址，内部接口只绑定 app 网络地址。
+  data-plane:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/node-app.Dockerfile
+      args: { APP: "@guling/data-plane", APP_DIR: apps/data-plane }
+    image: guling-data-plane:dev
+    environment:
+      DATABASE_URL_APP_FILE: /run/secrets/database_url_app
+      SERVER_INTERNAL_URL: http://172.30.10.20:8081
+      DATA_PLANE_SIGNING_KEY_FILE: /run/secrets/data_plane_signing_key
+      SERVER_PUBLIC_KEY_FILE: /run/secrets/server_public_key
+      MCP_HOST: 172.30.20.30
+      MCP_PORT: "8091"
+      INTERNAL_HOST: 172.30.10.30
+      INTERNAL_PORT: "8092"
+      CONNECTORS: "[]" # 合成临床数据连接器在步骤 3.2 注册
+    secrets: [database_url_app, data_plane_signing_key, server_public_key]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      app: { ipv4_address: 172.30.10.30 }
+      kernel: { ipv4_address: 172.30.20.30 }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://172.30.10.30:8092/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 3s
       timeout: 3s
       retries: 40

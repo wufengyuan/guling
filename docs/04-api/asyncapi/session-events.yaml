@@ -27,6 +27,7 @@ channels:
       permissionRequested: { $ref: '#/components/messages/permissionRequested' }
       kernelUnknown: { $ref: '#/components/messages/kernelUnknown' }
       sessionInterrupted: { $ref: '#/components/messages/sessionInterrupted' }
+      pepDecision: { $ref: '#/components/messages/pepDecision' }
       sessionRecovering: { $ref: '#/components/messages/sessionRecovering' }
       sessionRecovered: { $ref: '#/components/messages/sessionRecovered' }
       sessionClosed: { $ref: '#/components/messages/sessionClosed' }
@@ -68,6 +69,18 @@ components:
     permissionRequested: { name: permission.requested, payload: { type: object, properties: { title: { type: string }, decision: { type: string, enum: [rejected, cancelled] } } } }
     kernelUnknown: { name: kernel.unknown, payload: { type: object, properties: { kind: { type: string }, raw: { description: 已脱敏的原始 update 本体（不含内核会话 id） } } } }
     sessionInterrupted: { name: session.interrupted, payload: { type: object, properties: { reason: { type: string } } } }
+    pepDecision:
+      name: pep.decision
+      summary: "工具总线 PEP 的判定（规格 010）；挂到同名工具调用上显示"
+      payload:
+        type: object
+        required: [tool, decision, reason]
+        properties:
+          tool: { type: string, description: 总线工具名（不含 mcp__guling__ 前缀） }
+          decision: { type: string, enum: [allow, redact, deny, needs_approval] }
+          reason: { type: string }
+          redacted: { type: integer, description: 被裁剪的字段数 }
+          approvalId: { type: string, format: uuid }
     sessionRecovering: { name: session.recovering, summary: "内核实例异常，正在原地重启并恢复会话（规格 009）；非终止事件", payload: { type: object, properties: { reason: { type: string } } } }
     sessionRecovered: { name: session.recovered, summary: "会话已恢复；崩溃时进行中的一轮未完成（规格 009）；非终止事件", payload: { type: object, properties: { reason: { type: string } } } }
     sessionClosed: { name: session.closed, payload: { type: object, properties: { reason: { type: string } } } }

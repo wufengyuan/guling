@@ -28,6 +28,8 @@ pnpm stack:smoke   # 冒烟：基础设施、运行时、经 edge 登录
 - `pnpm audit:verify [--tenant <租户代码>]`：复算各租户审计哈希链，完整时输出条数与链头，不一致时指出起始序号与原因，退出码 1。容器内：`docker compose exec server node /app/packages/db/src/audit-cli.ts`（使用 `DATABASE_URL_APP_FILE`）。
 - 开发库提示：隔离测试会在临时租户上故意篡改审计链，并在测试结束时删除这些行；若测试中途被打断，残留租户会让不带参数的 `pnpm audit:verify` 返回 1，此时用 `--tenant` 校验目标租户或 `pnpm stack:reset`。生产库不运行隔离测试。
 - 监控要求：日志中 `level: alert` 且 `event: audit.write-failed` 表示一条例外路径的审计未写入（会话中断 / 关闭、待办超时 / 取消、内核权限请求被拒），该事件不在链中（R14），须告警并人工补记；`credential.rejected` 的 `instance-mismatch` 同样告警。
+- 数据平面（规格 010）：`data-plane` 服务的 MCP 端口（`MCP_HOST:MCP_PORT`）只绑定 kernel 网络地址，内部接口（`INTERNAL_HOST:INTERNAL_PORT`）只绑定 app 网络地址。配置：`SERVER_INTERNAL_URL`、`DATA_PLANE_SIGNING_KEY_FILE`（data-plane 私钥）、`SERVER_PUBLIC_KEY_FILE`、`CONNECTORS`（JSON：`[{"name","url"}]`，连接器名不得以 `guling` 开头、不得为 `ask`）。server 新增必填 `TOOL_BUS_URL`（`http(s)://<主机>[:端口]/mcp`）、`DATA_PLANE_INTERNAL_URL`、`SERVER_SIGNING_KEY_FILE`、`DATA_PLANE_PUBLIC_KEY_FILE`，可选 `INTERNAL_HOST` / `INTERNAL_PORT`；`HITL_URL` 不再接受（出现即拒绝启动）。`TRUSTED_PROXIES` 只填 edge 的地址。告警：`internal.token-rejected`（内部接口令牌无效）、`credential.rejected`（`instance-mismatch` 为告警级）、`catalog.duplicate-name`（两个连接器工具重名，均不收录）、`tool.write-late` / `tool.write-dispatch-failed`（写操作执行状态需人工核实）、`approval.withdraw-failed`。
+- 性能基准：`pnpm bench:pep`（NFR-PERF-002；真实数据库、单租户、500 次 / 秒，P95 ≥ 20 ms 以非零退出；`BENCH_TENANTS=n` 多租户、`BENCH_PROFILE=1|rate` 分解耗时）。
 - 部署约束（规格 009）：一组 runtime-host 只能由一个 server 实例使用——server 启动时会删除这些 host 上的全部内核实例（server 重启后不存在仍被使用的实例）。蓝绿切换或扩容时不得让两个 server 共用 host，否则会互删实例、中断会话；多副本按归属删除在阶段 8 高可用中处理。
 - 运行时告警（规格 009）：`instance.recover-gave-up`（实例原地重启 3 次失败或连续崩溃 3 次，已停止实例并中断其上会话，需排查内核或运行时容器）；`instance.remove-failed`（删除实例失败，进程可能仍在运行并持有模型密钥；之后每轮健康检查自动重试，成功时记 `instance.removed-after-retry`）；`instance.host-unreachable`（server 启动时无法列出某 runtime-host 的实例，之后重试）。`instance.recovered` 为信息日志，含恢复耗时。
 
@@ -43,11 +45,30 @@ server（`apps/server`）主要环境变量。密钥一律以 `<名称>_FILE` �
 | `MODEL_GATEWAY_URL` | 模型网关地址（3.4 之前为 sim-model） | 生产拒绝 sim-model，除非 `GULING_ALLOW_SIM_MODEL=1`（只用于本地 compose） |
 | `MODEL_IDS` | 模型列表，首个为默认 | — |
 | `WORKSPACE_ROOT` | 工作目录根（共享卷，server 读写、运行时只读） | — |
-| `TOOL_BUS_URL` | 工具总线地址 | 步骤 3.1（PEP）之前生产拒绝 |
-| `HITL_URL` | server 自身的内部地址，用于挂载临时 `guling` 工具服务（`ask_user`，步骤 3.1 前） | 可用于生产；与 `TOOL_BUS_URL` 同时配置时拒绝启动 |
+| `TOOL_BUS_URL` | 数据平面 MCP 端点，`http(s)://<主机>[:端口]/mcp`；挂载地址为 `${TOOL_BUS_URL}/i/<实例>` | 必填；路径必须恰为 `/mcp`，不得含凭据、查询、片段 |
+| `DATA_PLANE_INTERNAL_URL` | 数据平面内部接口基础地址（写操作执行） | 必填 |
+| `SERVER_SIGNING_KEY_FILE` | server 的 Ed25519 私钥（PEM），签发给数据平面的内部令牌 | 必填 |
+| `DATA_PLANE_PUBLIC_KEY_FILE` | 数据平面的 Ed25519 公钥（PEM），校验其内部令牌 | 必填 |
+| `HOST` / `PORT` | `/api` 监听地址与端口（默认 127.0.0.1:8080） | compose 中只绑定 app 网络地址 172.30.10.20 |
+| `INTERNAL_HOST` / `INTERNAL_PORT` | 内部接口监听（默认取 `HOST`、8081） | 只绑定 app 网络地址 |
+| `HITL_URL` | 已移除（步骤 3.1） | 出现即拒绝启动，提示改用 `TOOL_BUS_URL` |
 | `APPROVAL_TIMEOUT_QUESTION` / `APPROVAL_TIMEOUT_WRITE` | 待办超时秒数（默认 1800 / 86400） | 60–604800，越界拒绝启动 |
 | `COOKIE_SECURE` | Web 会话 Cookie 是否 Secure | 生产必须为 true，除非 `GULING_ALLOW_INSECURE_COOKIE=1`（只用于本地 HTTP） |
-| `TRUSTED_PROXIES` | 可信边缘代理网段（CIDR） | 只填边缘网关网段 |
+| `TRUSTED_PROXIES` | 可信边缘代理（CIDR） | 只填 edge 的地址（compose 为 `172.30.10.10/32`）；连接器与数据平面同在 app 网络，不能被当作可信代理 |
+
+data-plane（`apps/data-plane`）环境变量：
+
+| 变量 | 说明 | 生产要求 |
+|---|---|---|
+| `DATABASE_URL_APP_FILE` | 应用角色连接串文件（与 server 同一角色，R18） | 必填 |
+| `SERVER_INTERNAL_URL` | server 内部接口基础地址（`ask_user`、写操作待办、`pep.decision` 事件） | 必填 |
+| `DATA_PLANE_SIGNING_KEY_FILE` | 数据平面 Ed25519 私钥（PEM）：签发连接器、目录与内部令牌 | 必填 |
+| `SERVER_PUBLIC_KEY_FILE` | server 的 Ed25519 公钥（PEM） | 必填 |
+| `MCP_HOST` / `MCP_PORT` | MCP 监听（默认 127.0.0.1:8091） | 只绑定 kernel 网络地址（compose 172.30.20.30） |
+| `INTERNAL_HOST` / `INTERNAL_PORT` | 内部接口监听（默认 127.0.0.1:8092） | 只绑定 app 网络地址（compose 172.30.10.30） |
+| `CONNECTORS` | JSON：`[{"name":"…","url":"…"}]` | 连接器名 `^[a-z][a-z0-9-]{1,30}$`，不得以 `guling` 开头、不得为 `ask`；URL 不得含凭据；不合规拒绝启动 |
+
+本地密钥文件（`deploy/compose/.generated/secrets/`，目录 0700，已忽略）只用于本地开发；生产经 OpenBao（步骤 4.3）。
 
 sim-model：`SIM_MODEL_DEBUG=1` 才开放 `/_sim/requests`（记录含提示词与密钥），只用于测试进程。
 

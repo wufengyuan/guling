@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { DUMMY_PASSWORD_HASH, Ed25519TokenSigner, TokenError, hashPassword, randomToken, sha256Hex, verifyPassword } from '../src/index.ts';
 
 describe('NFR-SEC-002 随机令牌与哈希', () => {
@@ -61,5 +61,41 @@ describe('NFR-SEC-002 服务令牌（EdDSA）', () => {
     const { privateKey, publicKey } = generateKeyPairSync('ed25519');
     const k2 = new Ed25519TokenSigner('k2', privateKey, publicKey);
     expect(() => signer.verify(k2.sign({ sub: 's', aud: 'data-plane' }, 60, now), 'data-plane', now)).toThrow(/未知/);
+  });
+});
+
+describe('NFR-SEC-002 服务令牌：受众、签发方与类型同时校验（规格 010 AC6）', () => {
+  it('rejects a token whose subject or type differs, even with the right audience', () => {
+    const signer = Ed25519TokenSigner.generate('dp-1');
+    const token = signer.sign({ sub: 'data-plane', aud: 'guling-server', typ: 'connector' }, 60);
+    expect(() => signer.verify(token, { aud: 'guling-server', sub: 'data-plane', typ: 'internal' })).toThrow(expect.objectContaining({ code: 'type' }));
+    expect(() => signer.verify(token, { aud: 'guling-server', sub: 'evil', typ: 'connector' })).toThrow(expect.objectContaining({ code: 'subject' }));
+    expect(signer.verify(token, { aud: 'guling-server', sub: 'data-plane', typ: 'connector' }).typ).toBe('connector');
+  });
+
+  it('loads keys from PEM; a public-only signer verifies but cannot sign', () => {
+    const { privatePem, publicPem } = Ed25519TokenSigner.generate('k').exportPem();
+    const full = Ed25519TokenSigner.fromPem('k', privatePem, publicPem);
+    const verifyOnly = Ed25519TokenSigner.fromPem('k', undefined, publicPem);
+    const token = full.sign({ sub: 's', aud: 'a' }, 60);
+    expect(verifyOnly.verify(token, 'a').sub).toBe('s');
+    expect(() => verifyOnly.sign({ sub: 's', aud: 'a' }, 60)).toThrow();
+    const other = Ed25519TokenSigner.generate('k').exportPem();
+    expect(() => Ed25519TokenSigner.fromPem('k', other.privatePem, publicPem)).toThrow(/mismatch/);
+  });
+
+  it('refuses long-lived or future-dated tokens even when the signature is valid; will not sign them either', () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const s = new Ed25519TokenSigner('k', privateKey, publicKey);
+    const forge = (iat: number, exp: number) => {
+      const head = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT', kid: 'k' })).toString('base64url');
+      const body = Buffer.from(JSON.stringify({ sub: 's', aud: 'a', iat, exp })).toString('base64url');
+      return `${head}.${body}.${cryptoSign(null, Buffer.from(`${head}.${body}`), privateKey).toString('base64url')}`;
+    };
+    const now = 1_800_000_000;
+    expect(s.verify(forge(now, now + 300), 'a', now).sub).toBe('s');
+    expect(() => s.verify(forge(now, now + 86_400), 'a', now)).toThrow(expect.objectContaining({ code: 'lifetime' }));
+    expect(() => s.verify(forge(now + 120, now + 180), 'a', now)).toThrow(expect.objectContaining({ code: 'lifetime' }));
+    expect(() => s.sign({ sub: 's', aud: 'a' }, 3600)).toThrow();
   });
 });

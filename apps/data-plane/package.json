@@ -1,0 +1,23 @@
+{
+  "name": "@guling/data-plane",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "古灵数据平面：MCP 工具总线与 PEP（规格 010，ADR-0006 / ADR-0018）",
+  "exports": {
+    ".": "./src/composition.ts"
+  },
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@guling/core": "workspace:*",
+    "@guling/crypto": "workspace:*",
+    "@guling/db": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2"
+  },
+  "devDependencies": {
+    "@guling/contracts": "workspace:*",
+    "@guling/mcp-kit": "workspace:*"
+  }
+}

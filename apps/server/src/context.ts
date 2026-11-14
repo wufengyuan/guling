@@ -1,5 +1,6 @@
 // Shared request context and server types (kept separate from app.ts to avoid import cycles).
 import type { FastifyRequest } from 'fastify';
+import type { ServiceTokenSigner } from '@guling/crypto';
 import { DomainError, type ApprovalService, type ConsoleService, type AuditSink, type CredentialService, type IdentityProvider, type InstructionService, type Principal, type RateLimiter, type RuntimePool, type SessionService, type TenancyService, type WebSession, type WebSessionService } from '@guling/core';
 
 export const SESSION_COOKIE = 'guling_session';
@@ -14,7 +15,6 @@ export interface ServerDeps {
   sessions: SessionService;
   approvals: ApprovalService;
   console: ConsoleService;
-  /** Verifies session credentials presented to the server-hosted `guling` tool service (spec 004). */
   credentials: CredentialService;
   instructions: InstructionService;
   audit: AuditSink;
@@ -25,6 +25,8 @@ export interface ServerDeps {
     /** Kernel versions offered for spaces: support matrix ∩ configured runtime hosts (spec 007 AC6). */
     kernels(): { production: string; versions: string[] };
   };
+  /** Verifies the data plane's internal service tokens (spec 010, ADR-0018). */
+  internalVerifier: ServiceTokenSigner;
 }
 
 export interface ServerOptions {
@@ -39,8 +41,6 @@ export interface ServerOptions {
   logLevel?: string;
   /** SSE heartbeat and permission re-check interval (default 15 s; tests shorten it). */
   sseHeartbeatMs?: number;
-  /** Serve the temporary `guling` tool service on /mcp (HITL_URL configured, spec 004). */
-  hitl?: boolean;
 }
 
 export interface RequestContext {

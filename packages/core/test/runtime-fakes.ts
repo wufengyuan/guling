@@ -1,7 +1,7 @@
 // In-memory ports and a controllable fake kernel channel for runtime-pool and session tests.
 import type { KernelAdapter, KernelDriver, KernelProfile, LaunchPlan, StdioChannel } from '@guling/kernel-port';
 import { FakeKernelAdapter } from '@guling/kernel-contract';
-import type { ApprovalRecord, ApprovalStatus, ApprovalStore, EventStore, InstanceRecord, InstanceStore, NewApproval, InstructionScope, InstructionStore, KernelRegistry, RuntimeLauncher, SessionRecord, SessionStore, StoredEvent, WorkspaceFs } from '../src/index.ts';
+import type { ApprovalRecord, ApprovalStatus, ApprovalStore, ToolWriteRecord, ToolWriteStatus, ToolWriteStore, EventStore, InstanceRecord, InstanceStore, NewApproval, InstructionScope, InstructionStore, KernelRegistry, RuntimeLauncher, SessionRecord, SessionStore, StoredEvent, WorkspaceFs } from '../src/index.ts';
 
 /**
  * In-memory kernel channel. With a `disk`, it plays the fake kernel's placeholder process (ADR-0017): it reports the
@@ -259,3 +259,33 @@ export class MemoryApprovals implements ApprovalStore {
     return out;
   }
 }
+
+/** Tool-bus write records (spec 010); session fields come from the approvals fake, like the database join. */
+export class MemoryToolWrites implements ToolWriteStore {
+  rows = new Map<string, { tenantId: string; approvalId: string; connector: string; tool: string; args: Record<string, unknown>; status: ToolWriteStatus; result: string | null; updatedAt: number }>();
+  private readonly approvals: MemoryApprovals;
+  constructor(approvals: MemoryApprovals) {
+    this.approvals = approvals;
+  }
+  async insert(tenantId: string, approvalId: string, w: { connector: string; tool: string; args: Record<string, unknown> }) {
+    this.rows.set(approvalId, { tenantId, approvalId, ...w, status: 'awaiting', result: null, updatedAt: Date.now() });
+  }
+  async get(_t: string, id: string): Promise<ToolWriteRecord | undefined> {
+    const r = this.rows.get(id);
+    const a = this.approvals.rows.get(id);
+    if (r === undefined || a === undefined) return undefined;
+    const { updatedAt: _u, ...rest } = r;
+    return { ...rest, sessionId: a.sessionId, memberId: a.memberId, spaceId: a.spaceId };
+  }
+  async transition(_t: string, id: string, from: readonly ToolWriteStatus[], to: ToolWriteStatus, result?: string) {
+    const r = this.rows.get(id);
+    if (r === undefined || !from.includes(r.status)) return false;
+    Object.assign(r, { status: to, updatedAt: Date.now(), ...(result !== undefined ? { result } : {}) });
+    return true;
+  }
+  /** Sweep source: everything in the status, regardless of age (tests set the age by hand). */
+  async stale(status: 'approved' | 'executing') {
+    return [...this.rows.values()].filter((r) => r.status === status).map((r) => ({ tenantId: r.tenantId, approvalId: r.approvalId }));
+  }
+}
+

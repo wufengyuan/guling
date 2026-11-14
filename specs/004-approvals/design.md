@@ -129,3 +129,4 @@ internal.yaml 新增 2 个操作与 2 个 Schema；AsyncAPI 新增 2 类事件�
 
 - 2026-11-13（规格 005）：审计改为与业务同事务（ADR-0016）。`ask` 的“先审计、插入失败补记 request-failed”与 `decide` 的 `reopen` 撤销被取代，`ApprovalStore.reopen` 移除。
 - 2026-11-13（规格 007）：`approval.decided`、`approval.expired`、`approval.cancelled` 的审计载荷补 `after.sessionId`，审计查询可按会话命中待办的处理记录。
+- 2026-11-14（步骤 3.1，规格 010）：server 的临时 `/mcp/i/<instance>` 与 `HITL_URL` 已删除；`ask_user` 由数据平面工具总线提供，经服务令牌转调 server 内部接口 `POST /internal/v1/approvals`（以 data-plane 预生成的待办编号幂等）。待办语义与本设计相同。

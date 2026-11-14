@@ -94,7 +94,15 @@ export function forbiddenTool(name: string): boolean {
   const segments = lower.split(/__|:|\./);
   // An empty segment ("bash.", "mcp__x__bash__") is malformed: refuse rather than guess.
   if (segments.some((s) => s === '')) return true;
-  return PLATFORM_FORBIDDEN_TOOLS.includes(lower) || PLATFORM_FORBIDDEN_TOOLS.includes(segments.at(-1)!);
+  const names = [lower, segments.at(-1)!];
+  const candidates = [...names];
+  // Tool-bus names are `<connector>_<tool>`: also check what follows the first `_`. Not exact for connector names
+  // with `-` (normalised to `_` above), so the PDP and the catalog also check the connector's own tool name.
+  for (const c of names) {
+    const bus = /^[a-z][a-z0-9]{0,30}_(.+)$/.exec(c);
+    if (bus !== null) candidates.push(bus[1]!);
+  }
+  return candidates.some((c) => PLATFORM_FORBIDDEN_TOOLS.includes(c));
 }
 
 /** Bounded wait for a full-chain scan: a hung read must not block every later verification. */
@@ -121,6 +129,11 @@ function normaliseConfig(raw: Record<string, unknown>): SpaceConfig {
     toolAllowlist[role] = [...tools];
   }
   return { presets: isStringArray(c.presets) ? [...c.presets] : [], modelRoute, toolAllowlist, defaultScope: c.defaultScope, defaultPurpose: c.defaultPurpose };
+}
+
+/** The stored configuration with defaults filled in (tool bus PEP, spec 010). */
+export function spaceConfigOf(raw: Record<string, unknown>): SpaceConfig {
+  return normaliseConfig(raw);
 }
 
 const changedKeys = (before: SpaceConfig, after: SpaceConfig): string[] =>

@@ -8,8 +8,10 @@ export interface ServerConfig {
   modelGatewayUrl: string;
   modelIds: string[];
   workspaceRoot: string;
-  toolBusUrl?: string;
-  hitlUrl?: string;
+  toolBusUrl: string;
+  dataPlaneInternalUrl: string;
+  serverSigningKeyPem: string;
+  dataPlanePublicKeyPem: string;
   trustedProxies: string[];
   approvalTimeouts: Record<ApprovalKind, number>;
 }
@@ -38,7 +40,7 @@ const MIN_TIMEOUT = 60;
 const MAX_TIMEOUT = 7 * 24 * 3600;
 
 /** Pure: environment (plus already-read secrets) in, configuration or the reason for refusing out. */
-export function validateConfig(env: Record<string, string | undefined>, secrets: { runtimeHostSecret?: string } = {}): ConfigResult {
+export function validateConfig(env: Record<string, string | undefined>, secrets: { runtimeHostSecret?: string; serverSigningKey?: string; dataPlanePublicKey?: string } = {}): ConfigResult {
   const production = env.NODE_ENV === 'production';
   const cookieSecure = env.COOKIE_SECURE !== 'false';
   if (!cookieSecure && production && env.GULING_ALLOW_INSECURE_COOKIE !== '1') {
@@ -50,18 +52,20 @@ export function validateConfig(env: Record<string, string | undefined>, secrets:
   if (Object.keys(hosts).length > 0 && hostSecret.length < 16) return refuse('RUNTIME_HOSTS is set but RUNTIME_HOST_SECRET(_FILE) is missing or shorter than 16 characters');
   const modelGatewayUrl = env.MODEL_GATEWAY_URL ?? 'http://sim-model:18900/v1';
   if (!plainHttpUrl(modelGatewayUrl)) return refuse('MODEL_GATEWAY_URL must be a plain http(s) URL');
-  // The session credential travels to HITL_URL in every tool call: only a plain internal http(s) base URL.
-  if (env.HITL_URL !== undefined && !plainHttpUrl(env.HITL_URL, true)) return refuse('HITL_URL must be a plain http(s) base URL without credentials, path, query or fragment');
+  // The server-hosted tool service of spec 004 is gone (spec 010): a leftover setting is a configuration error.
+  if (env.HITL_URL !== undefined) return refuse('HITL_URL is no longer supported: the guling tool mount is served by the data plane (set TOOL_BUS_URL)');
+  // The session credential travels to TOOL_BUS_URL in every tool call: a plain http(s) URL whose path is /mcp.
+  const toolBusUrl = env.TOOL_BUS_URL;
+  if (toolBusUrl === undefined || !plainHttpUrl(toolBusUrl) || new URL(toolBusUrl).pathname !== '/mcp') return refuse('TOOL_BUS_URL is required: http(s)://<host>[:port]/mcp without credentials, query or fragment');
+  const dataPlaneInternalUrl = env.DATA_PLANE_INTERNAL_URL;
+  if (dataPlaneInternalUrl === undefined || !plainHttpUrl(dataPlaneInternalUrl, true)) return refuse('DATA_PLANE_INTERNAL_URL is required: a plain http(s) base URL');
+  if (secrets.serverSigningKey === undefined || secrets.dataPlanePublicKey === undefined) return refuse('SERVER_SIGNING_KEY(_FILE) and DATA_PLANE_PUBLIC_KEY(_FILE) are required (internal service tokens, spec 010)');
   if (production) {
-    // Until the model gateway (step 3.4) and the tool bus with its PEP (step 3.1) exist, production refuses the
-    // stand-ins: the scripted model, and any tool server reachable without the PEP (fail closed, constitution 4).
+    // Until the model gateway (step 3.4) exists, production refuses the scripted model (fail closed, constitution 4).
     if (new URL(modelGatewayUrl).hostname === 'sim-model' && env.GULING_ALLOW_SIM_MODEL !== '1') {
       return refuse('MODEL_GATEWAY_URL points at sim-model, which is refused in production (set GULING_ALLOW_SIM_MODEL=1 only for the local compose stack)');
     }
-    if (env.TOOL_BUS_URL) return refuse('TOOL_BUS_URL is refused in production until the tool bus with its PEP is in place (step 3.1)');
   }
-  // Both provide the `guling` mount: never pick one silently (spec 004 AC8).
-  if (env.TOOL_BUS_URL && env.HITL_URL) return refuse('TOOL_BUS_URL and HITL_URL both provide the guling tool mount; configure only one');
   const approvalTimeouts = { ...DEFAULT_APPROVAL_TIMEOUTS };
   for (const [kind, name] of [
     ['question', 'APPROVAL_TIMEOUT_QUESTION'],
@@ -82,8 +86,10 @@ export function validateConfig(env: Record<string, string | undefined>, secrets:
       modelGatewayUrl,
       modelIds: list(env.MODEL_IDS ?? 'sim-orchestrator,sim-executor'),
       workspaceRoot: env.WORKSPACE_ROOT ?? '/data/ws',
-      ...(env.TOOL_BUS_URL ? { toolBusUrl: env.TOOL_BUS_URL } : {}),
-      ...(env.HITL_URL ? { hitlUrl: env.HITL_URL } : {}),
+      toolBusUrl,
+      dataPlaneInternalUrl,
+      serverSigningKeyPem: secrets.serverSigningKey,
+      dataPlanePublicKeyPem: secrets.dataPlanePublicKey,
       trustedProxies: list(env.TRUSTED_PROXIES),
       approvalTimeouts,
     },

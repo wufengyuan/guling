@@ -2,7 +2,7 @@ import { Think } from '@ant-design/x';
 import { Tag } from 'antd';
 import { useState } from 'react';
 import { zh } from '../i18n/zh.ts';
-import type { Timeline as TimelineModel, ToolCall, Turn } from '../timeline/model.ts';
+import type { PepView, Timeline as TimelineModel, ToolCall, Turn } from '../timeline/model.ts';
 
 const TOOL_COLOR: Record<string, string> = { pending: 'default', in_progress: 'processing', completed: 'success', failed: 'error' };
 const clock = (iso: string) => (Number.isFinite(Date.parse(iso)) ? new Date(iso).toLocaleTimeString('zh-CN', { hour12: false }) : '');
@@ -12,6 +12,19 @@ const duration = (t: ToolCall) => {
 };
 
 /** One turn: prompt, reply, thought and the execution steps (AC5, AC6). */
+const PEP_COLOR: Record<string, string> = { allow: 'green', redact: 'gold', deny: 'red', needs_approval: 'orange' };
+
+/** Spec 010 AC8: the PEP decision for a tool call, with its reason. */
+function PepTag({ pep }: { pep: PepView }) {
+  const label = pep.decision === 'redact' && pep.redacted ? `${zh.pep.redact} ${pep.redacted} 项` : zh.pep[pep.decision];
+  return (
+    <span data-testid="pep">
+      <Tag color={PEP_COLOR[pep.decision]}>{label}</Tag>
+      {pep.decision === 'allow' ? null : <span className="gl-meta">{pep.reason}</span>}
+    </span>
+  );
+}
+
 export function TurnView(props: { turn: Turn; selectedTool: string | undefined; onSelectTool(toolCallId: string): void }) {
   const { turn } = props;
   // AC6: each turn's steps can be folded; open by default.
@@ -48,9 +61,18 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
                 >
                   <span className="gl-mono">{tool.name}</span>
                   <Tag color={TOOL_COLOR[tool.status]}>{zh.tool[tool.status]}</Tag>
+                  {tool.pep ? <PepTag pep={tool.pep} /> : null}
                   <span className="gl-meta" data-testid="tool-times">
                     {clock(tool.startedAt)}–{clock(tool.updatedAt)} {duration(tool)}
                   </span>
+                </div>
+              );
+            }
+            if (step.kind === 'pep') {
+              return (
+                <div key={`pep-${step.at}-${step.tool}`} className="gl-step">
+                  <span className="gl-mono">{step.tool}</span>
+                  <PepTag pep={step.pep} />
                 </div>
               );
             }

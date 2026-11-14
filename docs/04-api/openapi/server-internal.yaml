@@ -1,0 +1,150 @@
+openapi: 3.1.0
+info:
+  title: 古灵 server 内部接口（供 data-plane）
+  version: 0.1.0
+  description: |
+    只在 app 网络地址监听（ADR-0018）。调用方 data-plane 以服务令牌认证：`Authorization: Bearer <令牌>`，
+    Ed25519，`aud: guling-server`、`sub: data-plane`、`typ: internal`，有效期 60 秒。
+    请求中的会话上下文由 data-plane 在会话凭据校验后给出；server 仍复核会话属于该租户、为 active、实例一致（失败即拒绝）。
+servers:
+  - url: http://172.30.10.20:8081
+security:
+  - serviceToken: []
+paths:
+  /healthz:
+    get:
+      operationId: getInternalHealth
+      x-req: [REQ-DP-001]
+      description: 存活检查，不需认证。
+      security: []
+      responses:
+        '200': { description: 存活, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean } } } } } }
+  /internal/v1/approvals:
+    post:
+      operationId: createApproval
+      x-req: [REQ-APR-001, REQ-KER-004]
+      summary: 创建待办（向用户提问，或写操作审批）
+      description: |
+        `approvalId` 由 data-plane 预先生成，作为幂等键：同一 `approvalId` 已存在时直接返回该待办（规格 010）。
+        `write` 类在同一事务中保存写操作参数（`tool_writes`）并写审计。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/QuestionRequest'
+                - $ref: '#/components/schemas/WriteRequest'
+      responses:
+        '201':
+          description: 已创建（或幂等返回）
+          content: { application/json: { schema: { type: object, required: [approvalId], properties: { approvalId: { $ref: '#/components/schemas/Id' } } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409':
+          description: 待办编号冲突——同一 `approvalId` 已用于另一会话或另一类型的待办
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /internal/v1/approvals/{approvalId}/withdraw:
+    post:
+      operationId: withdrawApproval
+      x-req: [REQ-APR-001]
+      summary: 撤销 data-plane 无法确认的待办
+      description: 待办存在且仍为 pending 时取消（审计 approval.cancelled，写操作参数置 void）；不存在或已处理时同样返回 204。
+      parameters:
+        - { name: approvalId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [tenantId], properties: { tenantId: { $ref: '#/components/schemas/Id' } } }
+      responses:
+        '204': { description: 已撤销或无需撤销 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /internal/v1/events:
+    post:
+      operationId: postSessionEvent
+      x-req: [REQ-DP-002]
+      summary: 时间线中的 PEP 判定
+      description: 尽力而为（审计才是记录）；会话不属于该租户或已结束时 404。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tenantId, sessionId, type, payload]
+              properties:
+                tenantId: { $ref: '#/components/schemas/Id' }
+                sessionId: { $ref: '#/components/schemas/Id' }
+                type: { type: string, enum: [pep.decision] }
+                payload: { $ref: '#/components/schemas/PepDecision' }
+      responses:
+        '204': { description: 已记录 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    serviceToken: { type: http, scheme: bearer, bearerFormat: JWT }
+  responses:
+    Error:
+      description: 错误
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  schemas:
+    Id: { type: string, format: uuid }
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        traceId: { type: string }
+    Context:
+      type: object
+      additionalProperties: false
+      required: [tenantId, memberId, spaceId, sessionId, instanceId, parentSessionId]
+      properties:
+        tenantId: { $ref: '#/components/schemas/Id' }
+        memberId: { $ref: '#/components/schemas/Id' }
+        spaceId: { $ref: '#/components/schemas/Id' }
+        sessionId: { $ref: '#/components/schemas/Id' }
+        instanceId: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' }
+        parentSessionId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+    QuestionRequest:
+      type: object
+      additionalProperties: false
+      required: [approvalId, context, kind, question]
+      properties:
+        approvalId: { $ref: '#/components/schemas/Id' }
+        context: { $ref: '#/components/schemas/Context' }
+        kind: { type: string, enum: [question] }
+        question: { type: string, minLength: 1, maxLength: 2000 }
+        options: { type: array, maxItems: 8, items: { type: string, minLength: 1, maxLength: 100 } }
+    WriteRequest:
+      type: object
+      additionalProperties: false
+      required: [approvalId, context, kind, connector, tool, title, args]
+      properties:
+        approvalId: { $ref: '#/components/schemas/Id' }
+        context: { $ref: '#/components/schemas/Context' }
+        kind: { type: string, enum: [write] }
+        connector: { type: string, pattern: '^[a-z][a-z0-9-]{1,30}$' }
+        tool: { type: string, pattern: '^[a-z][a-z0-9_]{0,47}$' }
+        title: { type: string, minLength: 1, maxLength: 100 }
+        args: { type: object, description: 写操作参数（L3）；JSON 序列化后 ≤ 8192 字符（数据库以 jsonb 文本 ≤ 16384 字符兜底） }
+    PepDecision:
+      type: object
+      additionalProperties: false
+      required: [tool, decision, reason]
+      properties:
+        tool: { type: string, maxLength: 96 }
+        decision: { type: string, enum: [allow, redact, deny, needs_approval] }
+        reason: { type: string, maxLength: 200 }
+        redacted: { type: integer, minimum: 0 }
+        approvalId: { $ref: '#/components/schemas/Id' }

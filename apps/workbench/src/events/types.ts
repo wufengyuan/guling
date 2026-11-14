@@ -14,6 +14,7 @@ export const EVENT_TYPES = [
   'usage',
   'permission.requested',
   'kernel.unknown',
+  'pep.decision',
   'session.interrupted',
   'session.recovering',
   'session.recovered',
@@ -40,6 +41,7 @@ export interface Payloads {
   usage: { used?: number; size?: number };
   'permission.requested': { title?: string; decision?: 'rejected' | 'cancelled' };
   'kernel.unknown': { kind?: string; raw?: unknown };
+  'pep.decision': { tool: string; decision: 'allow' | 'redact' | 'deny' | 'needs_approval'; reason: string; redacted?: number; approvalId?: string };
   'session.interrupted': { reason?: string };
   'session.recovering': { reason?: string };
   'session.recovered': { reason?: string };

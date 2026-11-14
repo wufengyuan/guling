@@ -1,5 +1,6 @@
 // Wires PostgreSQL-backed services and the kernel runtime. Used by main.ts and isolation tests.
 // This file is a composition root: it may register kernel adapters (dependency rule apps-not-depend-on-kernel-dsh).
+import { createPublicKey } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
 import {
@@ -23,7 +24,10 @@ import {
   type PoolOptions,
   type RuntimeLauncher,
   type WorkspaceFs,
+  type WriteExecutor,
+  type WriteOutcome,
 } from '@guling/core';
+import { Ed25519TokenSigner } from '@guling/crypto';
 import {
   Database,
   PgApprovalStore,
@@ -40,6 +44,8 @@ import {
   PgSessionStore,
   PgSessionSweepSource,
   PgTenancyRepo,
+  PgToolWriteStore,
+  PgToolWriteSweepSource,
   PgWebSessionStore,
   type DbConfig,
 } from '@guling/db';
@@ -85,9 +91,14 @@ export interface RuntimeConfig {
   modelGatewayUrl: string;
   modelIds: string[];
   workspaceRoot: string;
-  toolBusUrl?: string;
-  /** Server-hosted `guling` tool service until step 3.1 (spec 004); exclusive with toolBusUrl. */
-  hitlUrl?: string;
+  /** The data plane's MCP endpoint, `http(s)://host[:port]/mcp` (spec 010); mounts are `${toolBusUrl}/i/<instance>`. */
+  toolBusUrl: string;
+  /** Base URL of the data plane's internal API (write execution). */
+  dataPlaneInternalUrl: string;
+  /** Server's Ed25519 private key (PEM): signs internal tokens to the data plane. */
+  serverSigningKeyPem: string;
+  /** Data plane's Ed25519 public key (PEM): verifies its internal tokens. */
+  dataPlanePublicKeyPem: string;
   approvalTimeouts?: Partial<Record<ApprovalKind, number>>;
   /** Override adapters (tests use the fake kernel). */
   adapterFor?: (version: string) => KernelAdapter;
@@ -137,6 +148,30 @@ export function remoteLauncher(secret: string): RuntimeLauncher {
   };
 }
 
+export const SERVER_KID = 'server';
+export const DATA_PLANE_KID = 'data-plane';
+
+/** Calls the data plane's internal API to execute an approved write (spec 010 AC4); one-time jti per call. */
+export class DataPlaneWriteExecutor implements WriteExecutor {
+  private readonly baseUrl: string;
+  private readonly signer: Ed25519TokenSigner;
+  constructor(baseUrl: string, signer: Ed25519TokenSigner) {
+    this.baseUrl = baseUrl.replace(/\/+$/, '');
+    this.signer = signer;
+  }
+  async execute(tenantId: string, approvalId: string): Promise<WriteOutcome> {
+    const token = this.signer.sign({ sub: 'guling-server', aud: 'guling-data-plane', typ: 'internal', jti: crypto.randomUUID(), approvalId, tenantId }, 60);
+    const res = await fetch(`${this.baseUrl}/internal/v1/writes/${approvalId}/execute`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ tenantId }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (res.status !== 200) throw new Error(`data plane HTTP ${res.status}`);
+    return (await res.json()) as WriteOutcome;
+  }
+}
+
 export function composeServices(
   config: DbConfig,
   runtime: RuntimeConfig,
@@ -177,11 +212,12 @@ export function composeServices(
       profileFor: async () => profile,
       kernelVersionFor,
       credentialHeader: CREDENTIAL_HEADER,
-      ...(runtime.toolBusUrl ? { toolBusUrl: runtime.toolBusUrl } : {}),
-      ...(runtime.hitlUrl ? { hitlUrl: runtime.hitlUrl } : {}),
+      toolBusUrl: runtime.toolBusUrl,
     },
   });
   // Registered here, before main's reconcileOnStartup(): interrupted sessions also cancel their to-dos.
+  const signer = Ed25519TokenSigner.fromPem(SERVER_KID, runtime.serverSigningKeyPem, createPublicKey(runtime.serverSigningKeyPem).export({ type: 'spki', format: 'pem' }).toString());
+  const writes = new PgToolWriteStore(db);
   const approvals = new ApprovalService({
     store: new PgApprovalStore(db),
     sweepSource: new PgApprovalSweepSource(db),
@@ -191,6 +227,9 @@ export function composeServices(
     tx,
     log,
     config: { timeoutSeconds: { ...DEFAULT_APPROVAL_TIMEOUTS, ...runtime.approvalTimeouts } },
+    writes,
+    writeSweepSource: new PgToolWriteSweepSource(db),
+    executor: new DataPlaneWriteExecutor(runtime.dataPlaneInternalUrl, signer),
   });
   const reconcileTenantRoutes = async (tenantId: string) => {
     const spaces = (await tenancy.spacesOf(tenantId)).filter((s) => s.status === 'active');
@@ -212,6 +251,7 @@ export function composeServices(
       audit,
       console: new ConsoleService({ configs: new PgSpaceConfigStore(db), models: new PgModelCatalogStore(db), auditQuery: new PgAuditQueryStore(db), audit, tx }),
       runtime: { pool, reconcileTenantRoutes, kernels: () => ({ production: kernels.productionVersion(), versions: kernels.versions() }) },
+      internalVerifier: Ed25519TokenSigner.fromPem(DATA_PLANE_KID, undefined, runtime.dataPlanePublicKeyPem),
     },
   };
 }

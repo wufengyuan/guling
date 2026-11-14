@@ -5,7 +5,9 @@
   "type": "module",
   "description": "古灵 server：接入网关、会话代理、控制面 API（模块化单体，ADR-0006）",
   "exports": {
-    ".": "./src/app.ts"
+    ".": "./src/app.ts",
+    "./composition": "./src/composition.ts",
+    "./bootstrap": "./src/bootstrap.ts"
   },
   "scripts": {
     "start": "node src/main.ts"
@@ -24,7 +26,9 @@
     "zod": "4.1.12"
   },
   "devDependencies": {
+    "@guling/data-plane": "workspace:*",
     "@guling/kernel-contract": "workspace:*",
+    "@guling/mcp-kit": "workspace:*",
     "@guling/sim-model": "workspace:*"
   }
 }

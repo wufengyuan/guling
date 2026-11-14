@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile } from '@guling/kernel-port';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
-import { ApprovalService, CredentialService, DomainError, sensitiveHintOf, EventLog, RuntimePool, SessionService, WorkspaceService, type AuditSink, type CredentialContext, type Principal, type TenancyService, type Transactor } from '../src/index.ts';
+import { ApprovalService, CredentialService, DomainError, sensitiveHintOf, EventLog, RuntimePool, SessionService, WorkspaceService, type AuditSink, type CredentialContext, type Principal, type TenancyService, type Transactor, type WriteExecutor } from '../src/index.ts';
 import { MemoryCredentialStore } from './fakes.ts';
-import { MemoryApprovals, MemoryEvents, MemoryFs, MemoryInstances, MemoryInstructions, MemoryKernels, MemoryLauncher, MemorySessions } from './runtime-fakes.ts';
+import { MemoryApprovals, MemoryToolWrites, MemoryEvents, MemoryFs, MemoryInstances, MemoryInstructions, MemoryKernels, MemoryLauncher, MemorySessions } from './runtime-fakes.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
 const SPACE = '33333333-3333-4333-8333-333333333333';
@@ -20,7 +20,7 @@ afterEach(async () => {
   for (const p of pools.splice(0)) await p.shutdown();
 });
 
-function setup(options: { auditFails?: (type: string) => boolean; resumable?: boolean; backoffMs?: number[] } = {}) {
+function setup(options: { auditFails?: (type: string) => boolean; resumable?: boolean; backoffMs?: number[]; executor?: WriteExecutor } = {}) {
   const launcher = new MemoryLauncher();
   const poolKernels = new MemoryKernels();
   poolKernels.adapter.resumable = options.resumable ?? true;
@@ -72,12 +72,15 @@ function setup(options: { auditFails?: (type: string) => boolean; resumable?: bo
     },
   };
   const due: { tenantId: string; id: string }[] = [];
-  const approvals = new ApprovalService({ store, sessions, tenancy, audit, tx, sweepSource: { toExpire: async () => due.splice(0) } });
+  const writes = new MemoryToolWrites(store);
+  const executed: string[] = [];
+  const executor: WriteExecutor = options.executor ?? { execute: async (_t, id) => (executed.push(id), { status: 'executed', text: '{"orderId":"O-1"}' }) };
+  const approvals = new ApprovalService({ store, sessions, tenancy, audit, tx, sweepSource: { toExpire: async () => due.splice(0) }, writes, writeSweepSource: writes, executor });
   const contextOf = async (p: Principal): Promise<CredentialContext> => {
     const s = await sessions.create(p, { spaceId: SPACE, purpose: 'clinical' });
     return { tenantId: T, memberId: p.memberId, spaceId: SPACE, sessionId: s.id, instanceId: s.instanceId, parentSessionId: null };
   };
-  return { approvals, sessions, store, events, audits, due, principals, sessionStore, contextOf, launcher, pool };
+  return { approvals, sessions, store, events, audits, due, principals, sessionStore, contextOf, launcher, pool, writes, executed };
 }
 
 describe('REQ-APR-001 敏感提示（规格 006 AC9）', () => {
@@ -319,3 +322,100 @@ describe('规格 009 安全审查 L5：崩溃后尚未登记的窗口', () => {
     await expect.poll(() => events.rows.find((e) => e.type === 'approval.resolved')?.payload, { timeout: 3000 }).toMatchObject({ approvalId: a.id, delivered: true });
   });
 });
+
+const delivered = (events: MemoryEvents) => events.rows.filter((e) => e.type === 'user.message' && e.payload.origin === 'approval').map((e) => String(e.payload.text));
+
+
+describe('REQ-APR-001/002 写操作审批（规格 010 AC4）', () => {
+  const write = { connector: 'his', tool: 'order_draft', title: '医嘱草稿', args: { drug: '阿司匹林' } };
+  it('a write to-do, its parameters and the audit commit together; the same id is idempotent', async () => {
+    const { approvals, contextOf, writes, audits, store } = setup();
+    const ctx = await contextOf(alice);
+    const id = crypto.randomUUID();
+    const a = await approvals.requestWrite(ctx, write, id);
+    expect(a).toMatchObject({ id, kind: 'write', status: 'pending', question: expect.stringContaining('医嘱草稿') });
+    expect(writes.rows.get(id)).toMatchObject({ status: 'awaiting', args: { drug: '阿司匹林' } });
+    expect(audits).toContainEqual({ type: 'approval.requested', target: id });
+    expect((await approvals.requestWrite(ctx, write, id)).id).toBe(id);
+    expect([...store.rows.keys()].filter((k) => k === id)).toHaveLength(1);
+    // Parameters must fit the table's jsonb check even after jsonb adds its spaces: refused as invalid up front.
+    await expect(approvals.requestWrite(ctx, { ...write, args: { note: 'x'.repeat(8200) } }, crypto.randomUUID())).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('only approve / reject apply to writes; approving returns at once and the result is delivered', async () => {
+    const { approvals, contextOf, writes, events, executed } = setup();
+    const ctx = await contextOf(alice);
+    const a = await approvals.requestWrite(ctx, write, crypto.randomUUID());
+    await expect(approvals.decide(alice, a.id, { action: 'answer', text: 'x' })).rejects.toMatchObject({ status: 400 });
+    const r = await approvals.decide(alice, a.id, { action: 'approve' });
+    expect(r.status).toBe('approved');
+    expect(writes.rows.get(a.id)!.status).toBe('approved');
+    await expect.poll(() => delivered(events)).toContainEqual(expect.stringContaining('已同意，执行结果：{"orderId":"O-1"}'));
+    expect(executed).toEqual([a.id]);
+  });
+
+  it('rejecting voids the write and delivers 已拒绝; questions still cannot be approved', async () => {
+    const { approvals, contextOf, writes, events, executed } = setup();
+    const ctx = await contextOf(alice);
+    const a = await approvals.requestWrite(ctx, write, crypto.randomUUID());
+    await approvals.decide(alice, a.id, { action: 'reject' });
+    expect(writes.rows.get(a.id)!.status).toBe('void');
+    await expect.poll(() => delivered(events)).toContainEqual(expect.stringContaining('已拒绝'));
+    expect(executed).toEqual([]);
+    const q = await approvals.ask(ctx, { question: 'x' });
+    await expect(approvals.decide(alice, q.id, { action: 'approve' })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('the data plane unreachable before claiming → failed and told so; after claiming → the true state or 结果未知', async () => {
+    const down = setup({ executor: { execute: async () => Promise.reject(new Error('unreachable')) } });
+    const ctx = await down.contextOf(alice);
+    const a = await down.approvals.requestWrite(ctx, write, crypto.randomUUID());
+    await down.approvals.decide(alice, a.id, { action: 'approve' });
+    await expect.poll(() => delivered(down.events)).toContainEqual(expect.stringContaining('未能执行'));
+    expect(down.writes.rows.get(a.id)!.status).toBe('failed');
+    expect(down.audits).toContainEqual({ type: 'tool.write-failed', target: a.id });
+
+    let claimed!: MemoryToolWrites;
+    const midway = setup({
+      executor: {
+        execute: async (_t, id) => {
+          await claimed.transition(T, id, ['approved'], 'executing');
+          throw new Error('timeout');
+        },
+      },
+    });
+    claimed = midway.writes;
+    const ctx2 = await midway.contextOf(alice);
+    const b = await midway.approvals.requestWrite(ctx2, write, crypto.randomUUID());
+    await midway.approvals.decide(alice, b.id, { action: 'approve' });
+    await expect.poll(() => delivered(midway.events)).toContainEqual(expect.stringContaining('执行结果未知'));
+  });
+
+  it('the sweep handles stuck writes: approved never claimed → failed; executing too long → unknown', async () => {
+    const { approvals, contextOf, writes, events, audits } = setup();
+    const ctx = await contextOf(alice);
+    const a = await approvals.requestWrite(ctx, write, crypto.randomUUID());
+    const b = await approvals.requestWrite(ctx, write, crypto.randomUUID());
+    writes.rows.get(a.id)!.status = 'approved';
+    writes.rows.get(b.id)!.status = 'executing';
+    expect(await approvals.sweepWrites()).toBe(2);
+    expect([writes.rows.get(a.id)!.status, writes.rows.get(b.id)!.status]).toEqual(['failed', 'unknown']);
+    await expect.poll(() => delivered(events).length).toBe(2);
+    expect(audits.filter((x) => x.type === 'tool.write-failed')).toHaveLength(2);
+  });
+
+  it('expiry, session end and withdrawal void a pending write', async () => {
+    const { approvals, contextOf, writes, due, store } = setup();
+    const ctx = await contextOf(alice);
+    const a = await approvals.requestWrite(ctx, write, crypto.randomUUID());
+    store.rows.get(a.id)!.expiresAt = new Date(Date.now() - 1000);
+    due.push({ tenantId: T, id: a.id });
+    await approvals.sweep();
+    expect(writes.rows.get(a.id)!.status).toBe('void');
+    const b = await approvals.requestWrite(ctx, write, crypto.randomUUID());
+    await approvals.withdraw(T, b.id);
+    expect([store.rows.get(b.id)!.status, writes.rows.get(b.id)!.status]).toEqual(['cancelled', 'void']);
+    await approvals.withdraw(T, crypto.randomUUID()); // unknown id: nothing to do
+  });
+});
+

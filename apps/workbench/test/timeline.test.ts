@@ -96,3 +96,22 @@ describe('REQ-SES-002 实例原地恢复的提示（规格 009 AC7）', () => {
   });
 });
 
+describe('REQ-DP-002 PEP 判定挂到工具调用（规格 010 AC8）', () => {
+  it('attaches a decision to the matching tool call, before or after the call event; unmatched decisions become steps', () => {
+    seq = 0;
+    const t = reduceEvents([
+      ev({ type: 'user.message', text: 'q' }),
+      ev({ type: 'pep.decision', tool: 'his_lab_query', decision: 'redact', reason: '超出可见级别的字段已裁剪', redacted: 2 }),
+      ev({ type: 'tool.call', toolCallId: 'c1', title: 'mcp__guling__his_lab_query', status: 'in_progress' }),
+      ev({ type: 'tool.call', toolCallId: 'c2', title: 'mcp__guling__his_secret', status: 'in_progress' }),
+      ev({ type: 'pep.decision', tool: 'his_secret', decision: 'deny', reason: '空间未对你的角色开放此工具' }),
+      ev({ type: 'pep.decision', tool: 'ghost_tool', decision: 'deny', reason: '工具不存在或暂不可用' }),
+      ev({ type: 'tool.update', toolCallId: 'c2', status: 'failed', output: '空间未对你的角色开放此工具' }),
+    ]);
+    const turn = t.turns[0]!;
+    expect(turn.tools.get('c1')!.pep).toEqual({ decision: 'redact', reason: '超出可见级别的字段已裁剪', redacted: 2 });
+    expect(turn.tools.get('c2')!.pep).toMatchObject({ decision: 'deny' }); // kept through the update
+    expect(turn.steps.map((s) => s.kind)).toEqual(['tool', 'tool', 'pep']);
+  });
+});
+

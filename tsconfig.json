@@ -12,7 +12,8 @@
     "experiments/src",
     "experiments/test",
     "e2e",
-    "vitest.config.ts"
+    "vitest.config.ts",
+    "packages/*/examples"
   ],
   "exclude": [
     "apps/workbench",

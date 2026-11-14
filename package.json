@@ -33,7 +33,8 @@
     "guling:bootstrap": "node apps/server/src/bootstrap.ts",
     "gen:contracts:check": "node packages/contracts/src/gen.ts --check",
     "e2e:install": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.tools/ms-playwright pnpm --filter @guling/e2e exec playwright install chromium",
-    "e2e": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.tools/ms-playwright pnpm --filter @guling/e2e exec playwright test -c browser/playwright.config.ts"
+    "e2e": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.tools/ms-playwright pnpm --filter @guling/e2e exec playwright test -c browser/playwright.config.ts",
+    "bench:pep": "node e2e/bench/pep.bench.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

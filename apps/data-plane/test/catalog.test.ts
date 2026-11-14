@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest';
+import { Ed25519TokenSigner } from '@guling/crypto';
+import { RegistryCatalog, validateRegistrations } from '../src/catalog.ts';
+
+const signer = Ed25519TokenSigner.generate('data-plane');
+const tool = (name: string, guling: unknown, extra: Record<string, unknown> = {}) => ({ name, title: name, description: 'd', inputSchema: { type: 'object' }, _meta: { guling }, ...extra });
+
+function catalogWith(lists: Record<string, unknown[] | Error>) {
+  const tokens: { url: string; claims: unknown }[] = [];
+  const logs: Record<string, unknown>[] = [];
+  const catalog = new RegistryCatalog({
+    connectors: Object.keys(lists).map((name) => ({ name, url: `http://${name}.local/mcp` })),
+    signer,
+    rpc: async (url, token) => {
+      tokens.push({ url, claims: signer.verify(token, { aud: new URL(url).hostname.split('.')[0]!, sub: 'data-plane', typ: 'catalog' }) });
+      const r = lists[new URL(url).hostname.split('.')[0]!]!;
+      if (r instanceof Error) throw r;
+      return { tools: r };
+    },
+    log: (e) => void logs.push(e),
+  });
+  return { catalog, tokens, logs };
+}
+
+describe('REQ-DP-001 工具目录（规格 010 AC1）', () => {
+  it('lists ask_user and valid connector tools as <connector>_<tool>, reading with catalog tokens', async () => {
+    const { catalog, tokens } = catalogWith({ his: [tool('lab_query', { kind: 'read', level: 'L2', fieldLevels: { 'items[].item': 'L1' } })] });
+    await catalog.refresh();
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'his_lab_query']);
+    expect(catalog.get('his_lab_query')).toMatchObject({ connector: 'his', tool: 'lab_query', kind: 'read', level: 'L2', fieldLevels: { 'items[].item': 'L1' } });
+    expect(tokens).toHaveLength(1);
+  });
+
+  it('skips tools without or with bad _meta.guling, bad names, platform-forbidden names and field levels above the tool level', async () => {
+    const { catalog, logs } = catalogWith({
+      his: [
+        tool('no_meta', undefined),
+        tool('bad_kind', { kind: 'delete', level: 'L1' }),
+        tool('Bad-Name', { kind: 'read', level: 'L1' }),
+        tool('bash', { kind: 'read', level: 'L0' }),
+        tool('run_code', { kind: 'read', level: 'L0' }),
+        tool('leaky', { kind: 'read', level: 'L1', fieldLevels: { name: 'L3' } }),
+        tool('ok_tool', { kind: 'read', level: 'L1' }),
+      ],
+    });
+    await catalog.refresh();
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'his_ok_tool']);
+    expect(logs.filter((l) => l.event === 'catalog.tool-skipped')).toHaveLength(6);
+  });
+
+  it('two entries resolving to one bus name: neither is listed, and an alert is logged', async () => {
+    const { catalog, logs } = catalogWith({ his: [tool('lab_query', { kind: 'read', level: 'L0' }), tool('lab_query', { kind: 'write', level: 'L2' }), tool('other', { kind: 'read', level: 'L0' })] });
+    await catalog.refresh();
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'his_other']);
+    expect(logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'catalog.duplicate-name', tool: 'his_lab_query' }));
+  });
+
+  it('skips non-string names, over-long titles and non-string descriptions (the server refuses titles over 100)', async () => {
+    const { catalog } = catalogWith({
+      his: [
+        tool(undefined as never, { kind: 'read', level: 'L0' }),
+        tool('long_title', { kind: 'write', level: 'L0' }, { title: '题'.repeat(101) }),
+        tool('odd_description', { kind: 'read', level: 'L0' }, { description: { text: 'x' } }),
+        tool('fine', { kind: 'read', level: 'L0' }, { title: '题'.repeat(100) }),
+      ],
+    });
+    await catalog.refresh();
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'his_fine']);
+  });
+
+  it('an unreachable connector loses its tools until it answers again', async () => {
+    const lists: Record<string, unknown[] | Error> = { his: [tool('a', { kind: 'read', level: 'L0' })] };
+    const { catalog } = catalogWith(lists);
+    await catalog.refresh();
+    expect(catalog.get('his_a')).toBeDefined();
+    lists.his = new Error('down');
+    await catalog.refresh();
+    expect(catalog.get('his_a')).toBeUndefined();
+  });
+
+  it('refuses reserved and malformed connector registrations', () => {
+    expect(() => validateRegistrations([{ name: 'guling-server', url: 'http://x/mcp' }])).toThrow(/not allowed/);
+    expect(() => validateRegistrations([{ name: 'ask', url: 'http://x/mcp' }])).toThrow(/not allowed/);
+    expect(() => validateRegistrations([{ name: 'a_b', url: 'http://x/mcp' }])).toThrow(/not allowed/);
+    expect(() => validateRegistrations([{ name: 'ab', url: 'http://u:p@x/mcp' }])).toThrow(/url/);
+    expect(() => validateRegistrations([{ name: 'ab', url: 'http://x/mcp' }, { name: 'ab', url: 'http://y/mcp' }])).toThrow(/duplicate/);
+    expect(validateRegistrations([{ name: 'his', url: 'http://his:9000/mcp' }])).toEqual([{ name: 'his', url: 'http://his:9000/mcp' }]);
+  });
+});

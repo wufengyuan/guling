@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -68,9 +68,11 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     ],
   };
   // Secret files mounted by compose (`secrets:`). 0644 so the non-root container user can read them on Linux
-  // bind mounts; the directory is gitignored and local to the developer machine.
+  // bind mounts; the directory itself is 0700 (other host users cannot reach the files; the daemon mounts them as
+  // root) and gitignored. Local development only: production uses OpenBao (step 4.3).
   const secrets = join(dir, 'secrets');
   mkdirSync(join(secrets, 'host'), { recursive: true });
+  chmodSync(secrets, 0o700);
   const files: Record<string, string> = {
     database_url_app: `postgres://guling_app:${encodeURIComponent(env.PG_APP_PASSWORD!)}@postgres:5432/guling`,
     database_url_owner: `postgres://guling_owner:${encodeURIComponent(env.PG_OWNER_PASSWORD!)}@postgres:5432/guling`,
@@ -81,6 +83,14 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
   for (const [name, value] of Object.entries(files)) {
     writeFileSync(join(secrets, name), value, { mode: 0o644 });
     chmodSync(join(secrets, name), 0o644);
+  }
+  // Ed25519 service-token keys (spec 010): generated once, kept across stack:up so running services agree.
+  for (const who of ['server', 'data_plane']) {
+    const priv = join(secrets, `${who}_signing_key`);
+    if (existsSync(priv)) continue;
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    writeFileSync(priv, privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), { mode: 0o644 });
+    writeFileSync(join(secrets, `${who}_public_key`), publicKey.export({ type: 'spki', format: 'pem' }).toString(), { mode: 0o644 });
   }
   const s3Path = join(dir, 's3.json');
   writeFileSync(s3Path, JSON.stringify(s3, null, 2), { mode: 0o600 });

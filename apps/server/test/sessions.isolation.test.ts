@@ -11,6 +11,7 @@ import type { Database } from '@guling/db';
 import { localDbConfig } from '@guling/db/local';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { buildApp } from '../src/app.ts';
+import { busRuntime, testKeys } from './tool-bus-stack.ts';
 import { localTestLauncher } from './local-launcher.ts';
 import { bootstrap } from '../src/bootstrap.ts';
 import { composeServices } from '../src/composition.ts';
@@ -40,7 +41,7 @@ beforeAll(async () => {
   const launcher: RuntimeLauncher = localTestLauncher(rootDir);
   const composed = composeServices(
     { appUrl: config.appUrl },
-    { hosts: { '1.0.0': 'local', '1.0.1': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, modelIds: ['sim-orchestrator'], workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), toolBusUrl: tools.url, adapterFor: () => new FakeKernelAdapter() },
+    { hosts: { '1.0.0': 'local', '1.0.1': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, modelIds: ['sim-orchestrator'], workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), ...busRuntime(testKeys(), { mcp: 1, dataPlaneInternal: 1, serverInternal: 1 }), toolBusUrl: tools.url, adapterFor: () => new FakeKernelAdapter() },
     () => undefined,
     launcher,
   );

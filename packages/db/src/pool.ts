@@ -37,12 +37,14 @@ export class Database {
     this.owner = config.ownerUrl ? new pg.Pool({ connectionString: config.ownerUrl, max: 2 }) : undefined;
   }
 
-  private async transaction<T>(pool: pg.Pool, setup: (c: pg.PoolClient) => Promise<void>, fn: (tx: Tx) => Promise<T>): Promise<T> {
+  private async transaction<T>(pool: pg.Pool, tenantId: string | undefined, fn: (tx: Tx) => Promise<T>): Promise<T> {
     const client = await pool.connect();
     try {
       // The audit chain trigger reads the chain head after taking its lock: it needs READ COMMITTED (ADR-0016).
-      await client.query('begin isolation level read committed');
-      await setup(client);
+      // Begin and the tenant setting travel in one round trip (spec 010 AC9); the tenant id was checked against
+      // the UUID pattern by every caller, so inlining it cannot inject SQL.
+      if (tenantId !== undefined && !UUID.test(tenantId)) throw new Error('invalid tenant id');
+      await client.query(tenantId === undefined ? 'begin isolation level read committed' : `begin isolation level read committed; select set_config('app.tenant_id', '${tenantId}', true)`);
       const result = await fn(client);
       await client.query('commit');
       return result;
@@ -52,10 +54,6 @@ export class Database {
     } finally {
       client.release();
     }
-  }
-
-  private static setTenant(tenantId: string) {
-    return async (c: pg.PoolClient) => void (await c.query("select set_config('app.tenant_id', $1, true)", [tenantId]));
   }
 
   /**
@@ -72,7 +70,7 @@ export class Database {
       // outer transaction: refuse instead (fail closed).
       return Promise.reject(new Error('nested tenant transaction'));
     }
-    return this.transaction(this.app, Database.setTenant(tenantId), async (client) => {
+    return this.transaction(this.app, tenantId, async (client) => {
       const ambient: Ambient = { tenantId, client, open: true, tail: Promise.resolve(), inJoin: false };
       try {
         return await this.ambient.run(ambient, fn);
@@ -114,7 +112,7 @@ export class Database {
       if (current.tenantId !== tenantId) return Promise.reject(new Error('cross-tenant call inside a tenant transaction'));
       return this.join(current, fn);
     }
-    return this.transaction(this.app, Database.setTenant(tenantId), fn);
+    return this.transaction(this.app, tenantId, fn);
   }
 
   /**
@@ -126,13 +124,22 @@ export class Database {
   withPlatform<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
     const current = this.ambient.getStore();
     if (current?.open) return this.join(current, fn);
-    return this.transaction(this.app, async () => undefined, fn);
+    return this.transaction(this.app, undefined, fn);
+  }
+
+  /**
+   * One read-only statement without tenant context and without a transaction (a single statement is atomic): for
+   * hot auth lookups (security-definer functions). Never inside an ambient tenant transaction.
+   */
+  async platformQuery<R extends pg.QueryResultRow>(sql: string, params: unknown[]): Promise<pg.QueryResult<R>> {
+    if (this.ambient.getStore()?.open) throw new Error('platformQuery inside a tenant transaction');
+    return this.app.query<R>(sql, params);
   }
 
   /** Owner connection (migrations, bootstrap). Bypasses RLS: never use from request handling. */
   withOwner<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
     if (this.owner === undefined) return Promise.reject(new Error('owner connection not configured'));
-    return this.transaction(this.owner, async () => undefined, fn);
+    return this.transaction(this.owner, undefined, fn);
   }
 
   async close(): Promise<void> {

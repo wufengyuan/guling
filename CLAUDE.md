@@ -68,6 +68,7 @@ pnpm stack:up         # docker compose 启动全部服务（deploy/compose）
 pnpm stack:smoke      # 冒烟验收
 pnpm e2e:install      # 首次：把 Chromium 装到仓库内 .tools/ms-playwright
 pnpm e2e              # 浏览器端到端（需已 stack:up）
+pnpm bench:pep        # PEP 性能基准（NFR-PERF-002，需本地数据库）
 pnpm stack:reset      # 清空数据卷
 pnpm kernel:check <版本>   # DSH 升级检查
 ```

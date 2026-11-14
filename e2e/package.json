@@ -6,10 +6,14 @@
   "description": "跨部署单元的端到端、契约与隔离测试",
   "devDependencies": {
     "@guling/core": "workspace:*",
+    "@guling/crypto": "workspace:*",
+    "@guling/db": "workspace:*",
     "@guling/kernel-contract": "workspace:*",
     "@guling/kernel-dsh": "workspace:*",
     "@guling/runtime-host": "workspace:*",
     "@guling/runtime-launcher": "workspace:*",
+    "@guling/server": "workspace:*",
+    "@guling/sim-model": "workspace:*",
     "@playwright/test": "1.65.0"
   }
 }

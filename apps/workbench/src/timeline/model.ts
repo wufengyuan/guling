@@ -10,6 +10,14 @@ export interface ToolCall {
   output: string | undefined;
   startedAt: string;
   updatedAt: string;
+  /** The tool bus PEP's decision for this call (spec 010 AC8). */
+  pep?: PepView;
+}
+
+export interface PepView {
+  decision: 'allow' | 'redact' | 'deny' | 'needs_approval';
+  reason: string;
+  redacted?: number;
 }
 
 export interface TurnApproval {
@@ -23,7 +31,9 @@ export interface TurnApproval {
 export type Step =
   | { kind: 'tool'; toolCallId: string }
   | { kind: 'permission'; title: string; at: string }
-  | { kind: 'approval'; approvalId: string };
+  | { kind: 'approval'; approvalId: string }
+  /** A decision whose tool call is not (yet) in the timeline. */
+  | { kind: 'pep'; tool: string; pep: PepView; at: string };
 
 export interface Turn {
   seq: number;
@@ -62,6 +72,9 @@ const newTurn = (seq: number, prompt: string, fromApproval: boolean, at: string)
   done: false,
 });
 
+/** The kernel shows `mcp__guling__<tool>`; the PEP names the bus tool `<tool>`. */
+const toolMatches = (kernelName: string, busTool: string) => kernelName === busTool || kernelName.endsWith(`__${busTool}`);
+
 /** Pure: events must be ordered by seq (the stream guarantees it). */
 export function reduceEvents(events: readonly SessionEvent[]): Timeline {
   const t: Timeline = { turns: [], notices: [], hidden: [], ended: false };
@@ -90,7 +103,21 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
         if (turn === undefined) break;
         const existing = turn.tools.get(e.toolCallId);
         if (existing === undefined) turn.steps.push({ kind: 'tool', toolCallId: e.toolCallId });
-        turn.tools.set(e.toolCallId, { toolCallId: e.toolCallId, name: e.toolName ?? e.title, status: e.status, input: e.input, output: existing?.output, startedAt: existing?.startedAt ?? e.at, updatedAt: e.at });
+        const name = e.toolName ?? e.title;
+        // A decision that arrived before its tool call is attached now.
+        const early = existing?.pep === undefined ? turn.steps.findIndex((s) => s.kind === 'pep' && toolMatches(name, s.tool)) : -1;
+        const pep = existing?.pep ?? (early >= 0 ? (turn.steps[early] as { pep: PepView }).pep : undefined);
+        if (early >= 0) turn.steps.splice(early, 1);
+        turn.tools.set(e.toolCallId, { toolCallId: e.toolCallId, name, status: e.status, input: e.input, output: existing?.output, startedAt: existing?.startedAt ?? e.at, updatedAt: e.at, ...(pep ? { pep } : {}) });
+        break;
+      }
+      case 'pep.decision': {
+        const turn = current();
+        if (turn === undefined) break;
+        const pep: PepView = { decision: e.decision, reason: e.reason, ...(e.redacted !== undefined ? { redacted: e.redacted } : {}) };
+        const target = [...turn.tools.values()].toReversed().find((tc) => tc.pep === undefined && toolMatches(tc.name, e.tool));
+        if (target !== undefined) target.pep = pep;
+        else turn.steps.push({ kind: 'pep', tool: e.tool, pep, at: e.at });
         break;
       }
       case 'tool.update': {
@@ -107,6 +134,7 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
           output: e.output ?? prev?.output,
           startedAt: prev?.startedAt ?? e.at,
           updatedAt: e.at,
+          ...(prev?.pep ? { pep: prev.pep } : {}),
         });
         break;
       }

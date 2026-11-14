@@ -399,7 +399,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 处理本人的待办。`question` 类型：`answer`（需 `text`）或 `reject`。只有 pending 可处理，重复或并发处理返回 409。
+        /** @description 处理本人的待办。`question` 类型：`answer`（需 `text`）或 `reject`；`write` 类型（规格 010）：`approve` 或 `reject`，
+         *     其余组合 400。同意写操作后接口立即返回，执行在后台进行，结果作为消息投递回会话。只有 pending 可处理，重复或并发处理返回 409。
          *     处理结果作为一条消息排入原会话（会话仍为 active 时），agent 继续执行。他人待办 404；已不能进入待办所在空间 403；审计写入失败时撤销处理并返回 503。
          *      */
         post: operations["decideApproval"];
@@ -1488,7 +1489,7 @@ export interface operations {
             content: {
                 "application/json": {
                     /** @enum {string} */
-                    action: "answer" | "reject";
+                    action: "answer" | "reject" | "approve";
                     text?: string;
                 };
             };

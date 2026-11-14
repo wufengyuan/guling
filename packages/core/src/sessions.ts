@@ -109,13 +109,8 @@ export interface SessionConfig {
   profileFor(tenantId: string, spaceId: string): Promise<KernelProfile>;
   /** Space kernel version (defaults to the support matrix production version). */
   kernelVersionFor(tenantId: string, spaceId: string): Promise<string>;
-  /** Tool bus mounted into every session (undefined until step 3.1). */
+  /** The data plane's tool bus endpoint mounted into every session (spec 010); none in core unit tests. */
   toolBusUrl?: string;
-  /**
-   * Server-hosted `guling` tool service (`ask_user` only) until the tool bus exists (spec 004). Mutually exclusive
-   * with `toolBusUrl` (the composition root refuses both).
-   */
-  hitlUrl?: string;
   credentialHeader: string;
   maxQueuedPrompts?: number;
 }
@@ -324,11 +319,22 @@ export class SessionService {
   /** Tool mounts carrying the session credential (the instance id in the URL is ours, never the model's). */
   private mountsFor(instanceId: string, credential: string): ToolMount[] {
     const headers = { [this.config.credentialHeader]: credential };
-    return this.config.toolBusUrl
-      ? [{ name: 'guling', url: this.config.toolBusUrl, headers }]
-      : this.config.hitlUrl
-        ? [{ name: 'guling', url: `${this.config.hitlUrl.replace(/\/+$/, '')}/mcp/i/${instanceId}`, headers }]
-        : [];
+    // The data plane's tool bus (spec 010): `${TOOL_BUS_URL}/i/<instance>`; the instance id is ours, never the model's.
+    return this.config.toolBusUrl ? [{ name: 'guling', url: `${this.config.toolBusUrl.replace(/\/+$/, '')}/i/${instanceId}`, headers }] : [];
+  }
+
+  /**
+   * Re-check of a context the data plane derived from a session credential (spec 010 internal API): the session
+   * belongs to the tenant, member and space, runs on that instance, and is starting or active.
+   */
+  /** Whether the session exists in the tenant and is active (data-plane decision events, spec 010). */
+  async isActive(tenantId: string, sessionId: string): Promise<boolean> {
+    return (await this.store.get(tenantId, sessionId))?.status === 'active';
+  }
+
+  async isLiveContext(ctx: { tenantId: string; memberId: string; spaceId: string; sessionId: string; instanceId: string }): Promise<boolean> {
+    const s = await this.store.get(ctx.tenantId, ctx.sessionId);
+    return s !== undefined && (s.status === 'active' || s.status === 'starting') && s.memberId === ctx.memberId && s.spaceId === ctx.spaceId && s.instanceId === ctx.instanceId;
   }
 
   private async onKernelEvent(instanceId: string, event: HarnessEvent): Promise<void> {
