@@ -28,6 +28,7 @@ secrets:
   server_public_key: { file: ./.generated/secrets/server_public_key }
   data_plane_signing_key: { file: ./.generated/secrets/data_plane_signing_key }
   data_plane_public_key: { file: ./.generated/secrets/data_plane_public_key }
+  handle_master_key: { file: ./.generated/secrets/handle_master_key } # 实体句柄主密钥（规格 012）：只挂载给 data-plane
   GULING_MODEL_KEY: { file: ./.generated/secrets/host/GULING_MODEL_KEY }
 
 volumes:
@@ -218,12 +219,13 @@ services:
       SERVER_INTERNAL_URL: http://172.30.10.20:8081
       DATA_PLANE_SIGNING_KEY_FILE: /run/secrets/data_plane_signing_key
       SERVER_PUBLIC_KEY_FILE: /run/secrets/server_public_key
+      HANDLE_MASTER_KEY_FILE: /run/secrets/handle_master_key
       MCP_HOST: 172.30.20.30
       MCP_PORT: "8091"
       INTERNAL_HOST: 172.30.10.30
       INTERNAL_PORT: "8092"
       CONNECTORS: '[{"name":"synth","url":"http://172.30.30.40:9101/mcp"}]'
-    secrets: [database_url_app, data_plane_signing_key, server_public_key]
+    secrets: [database_url_app, data_plane_signing_key, server_public_key, handle_master_key]
     depends_on:
       migrate: { condition: service_completed_successfully }
     read_only: true

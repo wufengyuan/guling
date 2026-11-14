@@ -1,8 +1,8 @@
 // Composition root of the data plane (spec 010): core PEP + PostgreSQL stores + HTTP clients.
 import { createPublicKey } from 'node:crypto';
-import { CredentialService, TenancyService, ToolBusService, WebSessionService, type AuditSink, type InputGuard } from '@guling/core';
-import { Ed25519TokenSigner } from '@guling/crypto';
-import { Database, PgAuditSink, PgCredentialStore, PgSessionStore, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
+import { CredentialService, HandleService, TenancyService, ToolBusService, WebSessionService, type AuditSink, type InputGuard } from '@guling/core';
+import { Ed25519TokenSigner, HANDLE_SCHEME, HandleKeyring } from '@guling/crypto';
+import { Database, PgAuditSink, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgSessionStore, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
 import { RegistryCatalog, validateRegistrations, type ConnectorRegistration } from './catalog.ts';
 import { HttpConnectorInvoker } from './connectors.ts';
 import { listenInternal } from './internal.ts';
@@ -23,6 +23,15 @@ export interface DataPlaneConfig {
   serverPublicKeyPem: string;
   mcp: { host: string; port: number };
   internal: { host: string; port: number };
+  /** Entity-handle master key: exactly 32 bytes (spec 012, ADR-0019). */
+  handleMasterKey: Uint8Array;
+}
+
+/** `HANDLE_MASTER_KEY_FILE` content: 64 hex characters. Anything else refuses to start. */
+export function parseHandleMasterKey(text: string): Buffer {
+  const hex = text.trim();
+  if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error('HANDLE_MASTER_KEY_FILE must contain 64 lowercase hex characters (32 bytes)');
+  return Buffer.from(hex, 'hex');
 }
 
 const publicOf = (privatePem: string) => createPublicKey(privatePem).export({ type: 'spki', format: 'pem' }).toString();
@@ -50,6 +59,8 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   const serverVerifier = Ed25519TokenSigner.fromPem(SERVER_KID, undefined, config.serverPublicKeyPem);
   const catalog = new RegistryCatalog({ connectors: validateRegistrations(config.connectors), signer, rpc: (url, token, method, params) => mcpRpc(url, token, method, params, 10_000), log });
   const gateway = new ServerGateway({ baseUrl: config.serverInternalUrl, signer });
+  const keyring = new HandleKeyring(config.handleMasterKey);
+  const handles = new HandleService({ keyring, store: new PgHandleStore(db), log });
   const bus = new ToolBusService({
     contexts: new PgToolContextSource(db),
     credentials,
@@ -64,6 +75,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     audit,
     tx: db,
     log,
+    handles,
     ...(overrides.guard ? { guard: overrides.guard } : {}),
   });
   let listeners: Listening[] = [];
@@ -73,6 +85,11 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     catalog,
     signer,
     async start(): Promise<{ mcp: Listening; internal: Listening }> {
+      // A master key other than the registered one would make every existing handle unresolvable: refuse to start.
+      if (!(await new PgHandleKeyRegistry(db).check(HANDLE_SCHEME, keyring.fingerprint()))) {
+        log({ level: 'fatal', event: 'handle.key-mismatch' });
+        throw new Error('handle master key does not match the registered fingerprint');
+      }
       await catalog.refresh();
       catalog.start();
       const mcp = await listenMcp(bus, config.mcp.port, config.mcp.host);

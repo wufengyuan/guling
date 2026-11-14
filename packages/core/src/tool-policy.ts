@@ -19,6 +19,10 @@ export interface ToolDescriptor {
   level: DataLevel;
   /** Field levels by path (`a.b`, `items[].name`); a path on an object node covers its subtree. */
   fieldLevels?: Record<string, DataLevel>;
+  /** Result paths holding real identifiers → entity type; replaced by handles (spec 012). */
+  identifiers?: Record<string, string>;
+  /** Top-level parameters accepting handles → entity type; only these are resolved (spec 012). */
+  handleParams?: Record<string, string>;
 }
 
 export interface PolicyInput {
@@ -57,7 +61,9 @@ export function decide(input: PolicyInput): Decision {
   if (!input.spaceRoles.some((role) => (input.toolAllowlist[role] ?? []).includes(t.name))) return deny('空间未对你的角色开放此工具');
   let redacting = false;
   if (rank(t.level) > rank(allowedLevel)) {
-    const someFieldAllowed = Object.values(t.fieldLevels ?? {}).some((l) => isLevel(l) && rank(l) <= rank(allowedLevel));
+    // Identifier fields become handles, visible at L2 (spec 012).
+    const idsAllowed = Object.keys(t.identifiers ?? {}).length > 0 && rank(HANDLE_LEVEL) <= rank(allowedLevel);
+    const someFieldAllowed = idsAllowed || Object.values(t.fieldLevels ?? {}).some((l) => isLevel(l) && rank(l) <= rank(allowedLevel));
     if (!someFieldAllowed) return deny('用途不允许访问该级别的数据');
     redacting = true;
   }
@@ -70,14 +76,27 @@ export function decide(input: PolicyInput): Decision {
  * (its own path or an ancestor's); uncovered leaves count at the tool level, so same-named keys elsewhere never
  * borrow a lower level.
  */
-export function redact(value: unknown, tool: ToolDescriptor, allowed: DataLevel): { value: unknown; redacted: number } {
-  if (rank(tool.level) <= rank(allowed)) return { value, redacted: 0 };
+export function redact(value: unknown, tool: ToolDescriptor, allowed: DataLevel, handle?: (type: string, raw: string) => string): { value: unknown; redacted: number } {
+  const ids = new Map(Object.entries(tool.identifiers ?? {}));
+  // A tool declaring identifiers never takes the shortcut: its identifiers must become handles.
+  if (ids.size === 0 && rank(tool.level) <= rank(allowed)) return { value, redacted: 0 };
   // Own, valid entries only: a plain-object lookup would find `constructor`, `__proto__`… on the prototype.
   const levels = new Map(Object.entries(tool.fieldLevels ?? {}).filter((e): e is [string, DataLevel] => isLevel(e[1])));
   let redacted = 0;
   // path === null: below a key that cannot appear in a declared path (`a.b`, `x[]`…) — no lookups, so a literal key
   // never borrows the level of a declared path; only an ancestor's cover (or the tool level) applies.
+  const identifier = (node: unknown, type: string): unknown => {
+    const scalar = (typeof node === 'string' && node !== '' && Buffer.byteLength(node) <= MAX_IDENTIFIER_BYTES) || (typeof node === 'number' && Number.isFinite(node));
+    redacted++;
+    if (!scalar || handle === undefined) return '[已裁剪：L3]';
+    if (rank(HANDLE_LEVEL) > rank(allowed)) return `[已裁剪：${HANDLE_LEVEL}]`;
+    redacted--;
+    return handle(type, String(node));
+  };
   const walk = (node: unknown, path: string | null, covering: DataLevel | undefined): unknown => {
+    // Identifiers win over field levels and covering paths.
+    const type = path === null || path === '' ? undefined : ids.get(path);
+    if (type !== undefined) return identifier(node, type);
     const own = path === null || path === '' ? undefined : levels.get(path);
     const cover = own === undefined ? covering : covering === undefined ? own : max(covering, own);
     if (Array.isArray(node)) return node.map((item) => walk(item, path === null ? null : `${path}[]`, cover));
@@ -96,14 +115,35 @@ export function redact(value: unknown, tool: ToolDescriptor, allowed: DataLevel)
 }
 
 const KEY = /^[A-Za-z0-9_-]+$/;
+/** Handles are pseudonyms: visible like other de-identified sensitive data (arc42 8.4). */
+export const HANDLE_LEVEL: DataLevel = 'L2';
+const MAX_IDENTIFIER_BYTES = 1024;
+const ENTITY_TYPE = /^[a-z][a-z0-9_]{0,30}$/;
+const PARAM_NAME = /^[a-zA-Z][a-zA-Z0-9_]{0,31}$/;
+const MAX_DECLARATIONS = 10;
+
+function mapProblem(name: string, value: unknown, keyOk: (k: string) => boolean, keyLabel: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return `${name} must be an object`;
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.length > MAX_DECLARATIONS) return `${name}: too many entries`;
+  for (const [k, type] of entries) {
+    if (!keyOk(k)) return `${name}: bad ${keyLabel} ${k}`;
+    if (typeof type !== 'string' || !ENTITY_TYPE.test(type)) return `${name}: bad entity type at ${k}`;
+  }
+  return undefined;
+}
 const PATH = /^(?:\[\]|[A-Za-z0-9_-]+(?:\[\])*)(?:\.[A-Za-z0-9_-]+(?:\[\])*)*$/;
 
 /** Problem with a connector's `_meta.guling` declaration, or undefined when it is acceptable (spec 010 AC1). */
 export function toolMetaProblem(meta: unknown): string | undefined {
   if (meta === null || typeof meta !== 'object') return 'missing _meta.guling';
-  const m = meta as { kind?: unknown; level?: unknown; fieldLevels?: unknown };
+  const m = meta as { kind?: unknown; level?: unknown; fieldLevels?: unknown; identifiers?: unknown; handleParams?: unknown };
   if (m.kind !== 'read' && m.kind !== 'write') return `unknown kind ${String(m.kind)}`;
   if (!(DATA_LEVELS as readonly unknown[]).includes(m.level)) return `unknown level ${String(m.level)}`;
+  const ids = mapProblem('identifiers', m.identifiers, (k) => PATH.test(k), 'path') ?? mapProblem('handleParams', m.handleParams, (k) => PARAM_NAME.test(k), 'param');
+  if (ids !== undefined) return ids;
+  if (m.identifiers !== undefined && Object.keys(m.identifiers as object).length > 0 && rank(m.level as DataLevel) < rank(HANDLE_LEVEL)) return 'a tool declaring identifiers must be at least L2';
   if (m.fieldLevels === undefined) return undefined;
   if (m.fieldLevels === null || typeof m.fieldLevels !== 'object' || Array.isArray(m.fieldLevels)) return 'fieldLevels must be an object';
   for (const [path, level] of Object.entries(m.fieldLevels as Record<string, unknown>)) {

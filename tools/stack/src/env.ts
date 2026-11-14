@@ -41,6 +41,9 @@ export function ensureEnv(envPath: string, secret: () => string = randomSecret):
   for (const key of SECRET_KEYS) {
     merged[key] ??= secret();
   }
+  // Entity-handle master key (spec 012): 32 bytes as hex, generated once and never overwritten — this file is its only
+  // backup; a new key would make every existing handle unresolvable (the data plane refuses to start).
+  merged.HANDLE_MASTER_KEY ??= randomBytes(32).toString('hex');
   const changed = Object.keys(merged).some((k) => current[k] !== merged[k]);
   if (changed) {
     mkdirSync(dirname(envPath), { recursive: true });
@@ -79,6 +82,7 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     demo_admin_password: env.DEMO_ADMIN_PASSWORD!,
     runtime_host_secret: env.RUNTIME_HOST_SECRET!,
     'host/GULING_MODEL_KEY': env.MODEL_GATEWAY_KEY!,
+    handle_master_key: env.HANDLE_MASTER_KEY!,
   };
   for (const [name, value] of Object.entries(files)) {
     writeFileSync(join(secrets, name), value, { mode: 0o644 });

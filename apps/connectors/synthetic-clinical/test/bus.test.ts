@@ -1,6 +1,7 @@
 // Spec 011 AC1/AC4/AC4b: the connector behind the real tool bus pieces (catalog intake, invoker, PEP).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ToolBusService, type AuditEvent, type Purpose } from '@guling/core';
+import { HandleService, ToolBusService, type AuditEvent, type HandleRow, type HandleStore, type Purpose } from '@guling/core';
+import { HandleKeyring } from '@guling/crypto';
 import { RegistryCatalog } from '@guling/data-plane/catalog';
 import { HttpConnectorInvoker } from '@guling/data-plane/connectors';
 import { mcpRpc } from '@guling/data-plane/rpc';
@@ -13,6 +14,20 @@ const INSTANCE = 'g1-inst';
 const CREDENTIAL = `gls_${'a'.repeat(43)}`;
 const TOOLS = ['ward_census', 'patient_search', 'lab_results', 'medication_orders', 'vital_signs', 'order_draft'].map((t) => `synth_${t}`);
 const drafts = new DraftStore();
+/** In-memory mapping store: the real one is PostgreSQL (isolation tests). */
+class MemoryHandles implements HandleStore {
+  rows = new Map<string, HandleRow>();
+  async save(_t: string, rows: HandleRow[]) {
+    const existing = rows.flatMap((r) => (this.rows.has(r.handle) ? [this.rows.get(r.handle)!] : []));
+    const inserted = rows.filter((r) => !this.rows.has(r.handle)).map((r) => r.handle);
+    for (const r of rows) if (!this.rows.has(r.handle)) this.rows.set(r.handle, r);
+    return { existing, inserted };
+  }
+  async load(_t: string, handles: string[]) {
+    return handles.flatMap((h) => (this.rows.has(h) ? [this.rows.get(h)!] : []));
+  }
+}
+const store = new MemoryHandles();
 const refuse = () => Promise.reject(new Error('not used: the context source answers'));
 const longest = (n: number, ch: string) => ch.repeat(n);
 let c: Awaited<ReturnType<typeof startTestConnector>>;
@@ -45,6 +60,7 @@ beforeAll(async () => {
     events: { emit: async () => undefined },
     writes: { insert: refuse, get: refuse, transition: refuse } as never,
     audit: { record: (e) => void audits.push(e) },
+    handles: new HandleService({ keyring: new HandleKeyring(crypto.getRandomValues(new Uint8Array(32))), store }),
   });
 });
 afterAll(async () => c.close());
@@ -60,13 +76,37 @@ describe('REQ-DP-001 注册到总线（规格 011 AC1）', () => {
   });
 });
 
+describe('REQ-DP-004 句柄链路（规格 012 AC7）', () => {
+  it('clinical: search gives handles; the handle finds the same patient\'s labs; no record number ever reaches the kernel', async () => {
+    purpose = 'clinical';
+    const search = await call('patient_search', { ward: 'C3' });
+    expect(search.text).not.toMatch(/SYN\d{8}/);
+    const first = JSON.parse(search.text).patients[0] as { mrn: string; bed: string };
+    const labs = await call('lab_results', { patient: first.mrn });
+    expect(labs.isError).toBe(false);
+    expect(JSON.parse(labs.text).bed).toBe(first.bed);
+    expect(JSON.parse((await call('patient_search', { query: first.mrn })).text).patients.map((p: { bed: string }) => p.bed)).toEqual([first.bed]);
+    expect(JSON.parse((await call('patient_search', { ward: 'C3' })).text).patients[0].mrn).toBe(first.mrn); // stable
+  });
+
+  it('red team: a handle placed where the connector echoes it never comes back as the record number', async () => {
+    purpose = 'clinical';
+    const h = JSON.parse((await call('patient_search', { ward: 'R2' })).text).patients[0].mrn as string;
+    // `item` is echoed nowhere useful, but is not a handle parameter: the connector sees the handle itself.
+    const r = await call('lab_results', { patient: h, item: h });
+    expect(r.text).not.toMatch(/SYN\d{8}/);
+    // A forged handle is refused before the connector is called.
+    expect(await call('lab_results', { patient: `h_${'a'.repeat(20)}` })).toMatchObject({ isError: true, text: '句柄无效' });
+  });
+});
+
 describe('REQ-DP-002 经总线的分级效果（规格 011 AC4）', () => {
   it('clinical: names and record numbers redacted, beds and diagnoses visible; labs, orders, vitals whole; drafts need approval', async () => {
     purpose = 'clinical';
     const search = JSON.parse((await call('patient_search')).text);
     expect(lastDecision()).toBe('redact');
     for (const p of search.patients) {
-      expect(p.mrn).toBe('[已裁剪：L3]');
+      expect(p.mrn).toMatch(/^h_[a-z2-7]{20}$/); // spec 012: a handle, never the record number
       expect(p.name).toBe('[已裁剪：L3]');
       expect(p.bed).toMatch(/^(C3|R2|E5)-\d{2}$/);
       expect(typeof p.diagnosis).toBe('string');
@@ -94,8 +134,10 @@ describe('REQ-DP-002 经总线的分级效果（规格 011 AC4）', () => {
     for (const tool of ['lab_results', 'medication_orders', 'vital_signs', 'order_draft']) {
       expect(await call(tool, { patient: patients[0]!.bed, drug: '药', dose: '1', frequency: 'qd' })).toMatchObject({ isError: true, text: '用途不允许访问该级别的数据' });
     }
-    // A connector error on a redacted tool is withheld (spec 011 bus fix).
-    expect(await call('patient_search', { ward: 'C3', query: 'x'.repeat(30) })).toEqual({ isError: true, text: '工具返回错误（详情超出可见级别，未展示）' });
+    // A connector error on a tool declaring identifiers is always withheld (spec 012 AC5).
+    expect(await call('patient_search', { ward: 'C3', query: 'x'.repeat(30) })).toEqual({ isError: true, text: '工具返回错误（详情已隐藏）' });
+    // Research: record numbers would be handles, but handles are L2 — redacted.
+    expect(JSON.parse((await call('patient_search')).text).patients[0].mrn).toBe('[已裁剪：L2]');
   });
 
   it('every result stays within the bus limit (2000) at the largest data size, with maximal draft arguments', async () => {

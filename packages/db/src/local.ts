@@ -19,3 +19,19 @@ export function localDbConfig(root = resolve(import.meta.dirname, '../../..')): 
     ownerUrl: `postgres://guling_owner:${encodeURIComponent(env.PG_OWNER_PASSWORD ?? '')}@127.0.0.1:${port}/guling`,
   };
 }
+
+/**
+ * The local stack's entity-handle master key (spec 012): tests and benchmarks use the compose database, where the
+ * stack's key fingerprint is registered, so they must use the same key. `HANDLE_MASTER_KEY` (env) wins, for CI.
+ */
+export function localHandleMasterKey(root = resolve(import.meta.dirname, '../../..')): Buffer {
+  let hex = process.env.HANDLE_MASTER_KEY;
+  if (hex === undefined) {
+    const envFile = resolve(root, 'deploy/compose/.env');
+    if (!existsSync(envFile)) throw new Error('deploy/compose/.env not found: run pnpm stack:up first');
+    const line = readFileSync(envFile, 'utf8').split('\n').find((l) => l.startsWith('HANDLE_MASTER_KEY='));
+    hex = line?.slice('HANDLE_MASTER_KEY='.length);
+  }
+  if (hex === undefined || !/^[0-9a-f]{64}$/.test(hex)) throw new Error('HANDLE_MASTER_KEY missing or not 64 hex characters: run pnpm stack:up');
+  return Buffer.from(hex, 'hex');
+}

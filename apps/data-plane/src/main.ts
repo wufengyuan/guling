@@ -3,7 +3,7 @@
 // address, the internal API on the app network address.
 import { readFileSync } from 'node:fs';
 import { localDbConfig } from '@guling/db/local';
-import { composeDataPlane } from './composition.ts';
+import { composeDataPlane, parseHandleMasterKey } from './composition.ts';
 
 function secret(name: string): string | undefined {
   const file = process.env[`${name}_FILE`];
@@ -18,6 +18,21 @@ function required(name: string): string {
   return v;
 }
 
+/** Only from a file (never an environment value): the master key must not show up in `docker inspect`. */
+function handleMasterKey(): Buffer {
+  const file = process.env.HANDLE_MASTER_KEY_FILE;
+  if (file === undefined || file === '') {
+    console.error('HANDLE_MASTER_KEY_FILE is required');
+    process.exit(1);
+  }
+  try {
+    return parseHandleMasterKey(readFileSync(file, 'utf8'));
+  } catch (error) {
+    console.error(String(error));
+    process.exit(1);
+  }
+}
+
 const env = process.env;
 const appUrl = secret('DATABASE_URL_APP');
 const log = (e: Record<string, unknown>) => console.log(JSON.stringify({ time: new Date().toISOString(), ...e }));
@@ -30,6 +45,7 @@ const dp = composeDataPlane(
     serverPublicKeyPem: required('SERVER_PUBLIC_KEY'),
     mcp: { host: env.MCP_HOST ?? '127.0.0.1', port: Number(env.MCP_PORT ?? 8091) },
     internal: { host: env.INTERNAL_HOST ?? '127.0.0.1', port: Number(env.INTERNAL_PORT ?? 8092) },
+    handleMasterKey: handleMasterKey(),
   },
   log,
 );

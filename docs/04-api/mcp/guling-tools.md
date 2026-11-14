@@ -54,10 +54,17 @@ status: approved (autonomous, 2026-11-14)
 | 总线工具名 | 类型 / 级别 | 参数 | 结果（字段级别） |
 |---|---|---|---|
 | `synth_ward_census` | 读 / L1 | `ward?`（`C3` / `R2` / `E5`） | `{ wards: [{ code, name, beds, occupied }] }` |
-| `synth_patient_search` | 读 / L3 | `ward?`、`query?`（完整病历号或床位，不按姓名匹配；`research` 下忽略） | `{ total, patients[≤10]: { mrn, name, sex, age, ward, bed, admittedOn, diagnosis } }`；`mrn` / `name` L3，`bed` / `sex` / `age` / `admittedOn` / `diagnosis` L2，`ward` / `total` L1 |
-| `synth_lab_results` | 读 / L2 | `patient`（病历号或床位）、`item?` | `{ bed, results: [{ item, value, unit, range, flag, takenAt }] }` |
+| `synth_patient_search` | 读 / L3 | `ward?`、`query?`（患者句柄或床位，不按姓名匹配；`research` 下忽略） | `{ total, patients[≤10]: { mrn, name, sex, age, ward, bed, admittedOn, diagnosis } }`；`mrn` 为患者句柄（L2），`name` L3，`bed` / `sex` / `age` / `admittedOn` / `diagnosis` L2，`ward` / `total` L1 |
+| `synth_lab_results` | 读 / L2 | `patient`（患者句柄或床位）、`item?` | `{ bed, results: [{ item, value, unit, range, flag, takenAt }] }` |
 | `synth_medication_orders` | 读 / L2 | `patient` | `{ bed, orders: [{ orderId, drug, dose, route, frequency, status, startedOn }] }`（含最近 5 条草稿） |
 | `synth_vital_signs` | 读 / L2 | `patient` | `{ bed, vitals: [{ takenAt, temperature, heartRate, bloodPressure, spo2 }] }` |
 | `synth_order_draft` | 写 / L2 | `patient`、`drug`（≤ 40）、`dose`（≤ 20）、`frequency`（≤ 20）、`note?`（≤ 200） | `{ draftId, bed, status: "draft" }` |
 
 参数不允许控制 / 格式字符、双引号与反斜杠；`order_draft` 的 `drug` / `dose` / `frequency` 只允许汉字、字母、数字、空格与 `. % / -`。连接器错误文本：`未找到患者`（范围外与不存在相同）、`写操作必须经审批执行`、`该患者草稿过多`、`草稿存储已满`。
+
+## 实体句柄（规格 012，ADR-0019）
+
+- 连接器声明的结果标识（如病历号）以句柄 `h_` + 20 位 base32 返回；同一租户、同一连接器与实体类型下同一实体恒为同一句柄，可跨会话引用。句柄按 L2 处理：`research` 下显示为 `[已裁剪：L2]`。
+- 把句柄传回时，只有连接器声明为"接受句柄"的参数会被解析（如 `synth_lab_results` 的 `patient`）；其他位置的句柄原样传给连接器。
+- 文本：`句柄无效`（句柄不存在、属于他连接器或他实体类型、或无法解密）；`结果中的标识过多`（单个结果超过 200 个）；`工具返回错误（详情已隐藏）`（声明了标识或本次解析过句柄的工具返回错误）；声明了标识的工具返回非结构化结果，或任何结果中出现本次解析出的原值（值或键名）时，为 `结果无法按字段裁剪`；声明了接受句柄参数的工具，错误文本同样隐藏。
+- 写操作：待办中显示句柄形式的参数，执行时再解析；解析失败投递 `已同意，执行未成功：执行前校验未通过，未执行`。

@@ -1,17 +1,18 @@
 // Spec 010 end to end against the compose PostgreSQL: fake kernel → data plane (PEP) → mcp-kit connector, and
 // write approvals back through the server. Synthetic data only.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { RateLimiter } from '@guling/core';
-import { Ed25519TokenSigner } from '@guling/crypto';
-import { Database } from '@guling/db';
-import { localDbConfig } from '@guling/db/local';
+import { HandleService, RateLimiter } from '@guling/core';
+import { Ed25519TokenSigner, HandleKeyring } from '@guling/crypto';
+import { Database, PgHandleStore } from '@guling/db';
+import { localDbConfig, localHandleMasterKey } from '@guling/db/local';
 import { FakeKernelAdapter } from '@guling/kernel-contract';
+import { composeDataPlane } from '@guling/data-plane';
 import { createConnector, type CallerContext, type RunningConnector } from '@guling/mcp-kit';
 import { wardConnector } from '@guling/mcp-kit/examples/hello-connector';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
@@ -81,6 +82,27 @@ beforeAll(async () => {
         inputSchema: { note: z.string() },
         handler: (args, context) => (seen.push({ tool: 'order_note', args, context }), { saved: true, approvalId: context.approvalId }),
       },
+      {
+        name: 'patient_find',
+        title: '患者查询',
+        description: '按床位列出患者（病历号以句柄返回）',
+        kind: 'read',
+        level: 'L3',
+        fieldLevels: { 'patients[].bed': 'L2' },
+        identifiers: { 'patients[].mrn': 'patient' },
+        inputSchema: {},
+        handler: () => ({ patients: PATIENTS.map((p, i) => ({ mrn: `SYN5000000${i}`, bed: p.bed })) }),
+      },
+      {
+        name: 'patient_get',
+        title: '患者详情',
+        description: '按句柄取患者',
+        kind: 'read',
+        level: 'L2',
+        handleParams: { patient: 'patient' },
+        inputSchema: { patient: z.string() },
+        handler: (args, context) => (seen.push({ tool: 'patient_get', args, context }), { found: true }),
+      },
       { name: 'hidden_tool', title: '未开放', description: '未在白名单中', kind: 'read', level: 'L0', inputSchema: {}, handler: () => 'x' },
     ],
   }).listen();
@@ -107,7 +129,7 @@ beforeAll(async () => {
     await app.inject({ method: 'PUT', url: `/api/admin/spaces/${spaceId}/members/${m.id}`, headers: { cookie: admin }, payload: { roles: ['member'] } });
   }
   const v = (await app.inject({ method: 'GET', url: `/api/admin/spaces/${spaceId}/config`, headers: { cookie: admin } })).json();
-  const put = await app.inject({ method: 'PUT', url: `/api/admin/spaces/${spaceId}/config`, headers: { cookie: admin }, payload: { revision: v.revision, config: { ...v.config, toolAllowlist: { member: ['his_bed_list', 'his_order_note', 'ward_bed_list'] }, defaultScope: 'own' } } });
+  const put = await app.inject({ method: 'PUT', url: `/api/admin/spaces/${spaceId}/config`, headers: { cookie: admin }, payload: { revision: v.revision, config: { ...v.config, toolAllowlist: { member: ['his_bed_list', 'his_order_note', 'ward_bed_list', 'his_patient_find', 'his_patient_get'] }, defaultScope: 'own' } } });
   expect(put.statusCode).toBe(200);
 });
 afterAll(async () => {
@@ -217,6 +239,50 @@ describe('REQ-DP-001/002 工具总线端到端（真实数据库 + 假内核 + �
       body: JSON.stringify({ tenantId }),
     });
     expect(again.status).toBe(409);
+  });
+});
+
+describe('REQ-DP-004 实体句柄（真实数据库，规格 012 AC2/AC4/AC6）', () => {
+  it('handles reach the kernel, the mapping holds only ciphertext, the handle resolves back for this tenant only', async () => {
+    const { cookie, s } = await sessionOf('dr-x');
+    await send(cookie, s.id, '[[call:mcp__guling__his_patient_find {}]]');
+    await expect.poll(async () => (await eventsOf(s.id)).map((e) => e.type), { timeout: 10_000 }).toContain('turn.end');
+    const all = JSON.stringify(await eventsOf(s.id));
+    expect(all).not.toMatch(/SYN5000000/);
+    const out = (await eventsOf(s.id)).find((e) => e.type === 'tool.update' && String(e.output ?? '').includes('patients'));
+    const handle = JSON.parse(String(out!.output)).patients[0].mrn as string;
+    expect(handle).toMatch(/^h_[a-z2-7]{20}$/);
+    const rows = (await owner.withOwner((tx) => tx.query<{ namespace: string; sealed: Buffer; scheme: number }>('select namespace, sealed, scheme from entity_handles where tenant_id = $1 and handle = $2', [tenantId, handle]))).rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ namespace: 'his:patient', scheme: 1 });
+    expect(rows[0]!.sealed.toString('latin1')).not.toContain('SYN5000000');
+    // The handle as an argument: the connector receives the record number.
+    await send(cookie, s.id, `[[call:mcp__guling__his_patient_get {"patient":"${handle}"}]]`);
+    await expect.poll(() => seen.findLast((c) => c.tool === 'patient_get')?.args, { timeout: 10_000 }).toEqual({ patient: 'SYN50000000' });
+    // Another tenant cannot resolve it (RLS + tenant keys).
+    const svc = new HandleService({ keyring: new HandleKeyring(localHandleMasterKey()), store: new PgHandleStore(db) });
+    const other = (await owner.withOwner((tx) => tx.query<{ id: string }>('select id from tenants where id <> $1 limit 1', [tenantId]))).rows[0]!.id;
+    await expect(svc.resolveArgs(other, 'his', { patient: 'patient' }, { patient: handle })).rejects.toMatchObject({ message: '句柄无效' });
+    expect((await svc.resolveArgs(tenantId, 'his', { patient: 'patient' }, { patient: handle })).args).toEqual({ patient: 'SYN50000000' });
+    await app.inject({ method: 'DELETE', url: `/api/sessions/${s.id}`, headers: { cookie } });
+  });
+
+  it('a data plane with another master key refuses to start (fingerprint mismatch)', async () => {
+    const wrong = composeDataPlane({
+      db: { appUrl: localDbConfig().appUrl },
+      serverInternalUrl: 'http://127.0.0.1:1',
+      connectors: [],
+      signingKeyPem: keys.dataPlane.privatePem,
+      serverPublicKeyPem: keys.server.publicPem,
+      mcp: { host: '127.0.0.1', port: 0 },
+      internal: { host: '127.0.0.1', port: 0 },
+      handleMasterKey: randomBytes(32),
+    });
+    try {
+      await expect(wrong.start()).rejects.toThrow(/fingerprint/);
+    } finally {
+      await wrong.close();
+    }
   });
 });
 

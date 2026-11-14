@@ -77,6 +77,19 @@ describe('REQ-DP-008 mcp-kit 连接器模板（规格 010 AC5/AC6）', () => {
     expect(JSON.stringify(r.body)).not.toContain('password');
   });
 
+  it('publishes identifiers and handle parameters; a handle parameter must exist in the input schema (spec 012 AC1)', async () => {
+    const tools = [{ name: 'find', title: '查找', description: 'd', kind: 'read' as const, level: 'L3' as const, identifiers: { 'items[].mrn': 'patient' }, handleParams: { patient: 'patient' }, inputSchema: { patient: z.string() }, handler: () => ({ items: [] }) }];
+    const p = await startTestConnector('idx', tools);
+    try {
+      const r = await rpc(p.url, catalogToken(p.signer, 'idx'), 'tools/list');
+      expect(r.body.result.tools[0]._meta).toEqual({ guling: { kind: 'read', level: 'L3', identifiers: { 'items[].mrn': 'patient' }, handleParams: { patient: 'patient' } } });
+    } finally {
+      await p.close();
+    }
+    expect(definitionProblems({ name: 'idx', tools: [{ ...tools[0]!, handleParams: { other: 'patient' } }] }).join()).toMatch(/not in the input schema/);
+    expect(definitionProblems({ name: 'idx', tools: [{ ...tools[0]!, level: 'L1' }] }).join()).toMatch(/L2/);
+  });
+
   it('refuses invalid definitions at start: names, reserved words, field levels above the tool level', () => {
     const tool = { title: 't', description: 'd', kind: 'read' as const, level: 'L1' as const, inputSchema: {}, handler: () => '' };
     expect(definitionProblems({ name: 'guling-x', tools: [] })).toHaveLength(1);

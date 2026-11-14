@@ -110,3 +110,51 @@ describe('REQ-DP-001 工具声明校验（规格 010 AC1）', () => {
     expect(toolMetaProblem(undefined)).toMatch(/missing/);
   });
 });
+
+const handle = (type: string, raw: string) => `h_${type}_${raw}`; // stand-in: the bus passes a real collector
+
+describe('REQ-DP-004 标识声明与句柄化（规格 012 AC1/AC2）', () => {
+  const t = tool({ level: 'L3', fieldLevels: { total: 'L1', 'patients[].bed': 'L2', 'patients[].name': 'L3' }, identifiers: { 'patients[].mrn': 'patient' } });
+
+  it('validates identifiers and handle parameters', () => {
+    expect(toolMetaProblem({ kind: 'read', level: 'L3', identifiers: { 'patients[].mrn': 'patient' }, handleParams: { patient: 'patient' } })).toBeUndefined();
+    expect(toolMetaProblem({ kind: 'read', level: 'L1', identifiers: { mrn: 'patient' } })).toMatch(/L2/);
+    expect(toolMetaProblem({ kind: 'read', level: 'L2', identifiers: { 'a..b': 'patient' } })).toMatch(/path/);
+    expect(toolMetaProblem({ kind: 'read', level: 'L2', identifiers: { mrn: 'Patient!' } })).toMatch(/type/);
+    expect(toolMetaProblem({ kind: 'read', level: 'L2', handleParams: { 'a.b': 'patient' } })).toMatch(/param/);
+    expect(toolMetaProblem({ kind: 'read', level: 'L2', handleParams: [] })).toMatch(/object/);
+    const many = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`f${i}`, 'patient']));
+    expect(toolMetaProblem({ kind: 'read', level: 'L2', identifiers: many })).toMatch(/too many/);
+    expect(toolMetaProblem({ kind: 'read', level: 'L2', handleParams: many })).toMatch(/too many/);
+  });
+
+  it('replaces identifiers with handles (L2) for clinical, whatever covers them; other fields are redacted as before', () => {
+    const out = redact({ total: 1, patients: [{ mrn: 'SYN00000001', name: '测试甲01', bed: 'C3-01' }, { mrn: 42, name: 'x', bed: 'C3-02' }] }, t, 'L2', handle);
+    expect(out.value).toEqual({ total: 1, patients: [{ mrn: 'h_patient_SYN00000001', name: '[已裁剪：L3]', bed: 'C3-01' }, { mrn: 'h_patient_42', name: '[已裁剪：L3]', bed: 'C3-02' }] });
+    const covered = redact({ p: { mrn: 'SYN1' } }, tool({ level: 'L3', fieldLevels: { p: 'L3' }, identifiers: { 'p.mrn': 'patient' } }), 'L2', handle);
+    expect(covered.value).toEqual({ p: { mrn: 'h_patient_SYN1' } });
+  });
+
+  it('research: handles are redacted at L2; without a handle service identifiers are redacted at L3', () => {
+    expect(redact({ patients: [{ mrn: 'SYN1' }] }, t, 'L1', handle).value).toEqual({ patients: [{ mrn: '[已裁剪：L2]' }] });
+    expect(redact({ patients: [{ mrn: 'SYN1' }] }, t, 'L2').value).toEqual({ patients: [{ mrn: '[已裁剪：L3]' }] });
+  });
+
+  it('empty, over-long and non-scalar identifier values are redacted, never handled', () => {
+    const out = redact({ patients: [{ mrn: '' }, { mrn: 'x'.repeat(1025) }, { mrn: { id: 'SYN1' } }, { mrn: ['SYN1'] }, { mrn: true }, { mrn: Number.NaN }] }, t, 'L2', handle);
+    expect(JSON.stringify(out.value)).not.toContain('SYN1');
+    expect((out.value as { patients: { mrn: string }[] }).patients.every((p) => p.mrn === '[已裁剪：L3]')).toBe(true);
+    expect(out.redacted).toBe(6);
+  });
+
+  it('a tool declaring identifiers never takes the "level allowed" shortcut', () => {
+    const l2 = tool({ level: 'L2', identifiers: { mrn: 'patient' } });
+    expect(redact({ mrn: 'SYN1', value: 3 }, l2, 'L2', handle).value).toEqual({ mrn: 'h_patient_SYN1', value: 3 });
+  });
+
+  it('identifiers count as allowed L2 fields when deciding between redact and deny', () => {
+    const onlyIds = tool({ level: 'L3', identifiers: { mrn: 'patient' } });
+    expect(decide(input({ tool: onlyIds })).decision).toBe('redact');
+    expect(decide(input({ tool: onlyIds, purpose: 'research' })).decision).toBe('deny');
+  });
+});

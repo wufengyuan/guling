@@ -48,6 +48,19 @@ describe('REQ-DP-001 工具目录（规格 010 AC1）', () => {
     expect(logs.filter((l) => l.event === 'catalog.tool-skipped')).toHaveLength(6);
   });
 
+  it('takes identifiers and handle parameters; skips bad declarations (spec 012 AC1)', async () => {
+    const { catalog } = catalogWith({
+      his: [
+        tool('find', { kind: 'read', level: 'L3', identifiers: { 'items[].mrn': 'patient' }, handleParams: { patient: 'patient' } }),
+        tool('low', { kind: 'read', level: 'L1', identifiers: { mrn: 'patient' } }),
+        tool('bad_param', { kind: 'read', level: 'L2', handleParams: { 'a.b': 'patient' } }),
+      ],
+    });
+    await catalog.refresh();
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'his_find']);
+    expect(catalog.get('his_find')).toMatchObject({ identifiers: { 'items[].mrn': 'patient' }, handleParams: { patient: 'patient' } });
+  });
+
   it('two entries resolving to one bus name: neither is listed, and an alert is logged', async () => {
     const { catalog, logs } = catalogWith({ his: [tool('lab_query', { kind: 'read', level: 'L0' }), tool('lab_query', { kind: 'write', level: 'L2' }), tool('other', { kind: 'read', level: 'L0' })] });
     await catalog.refresh();

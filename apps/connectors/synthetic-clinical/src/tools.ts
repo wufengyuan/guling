@@ -16,7 +16,9 @@ const text = (max: number) => z.string().min(1).max(max).refine((s) => !UNSAFE.t
 /** Draft fields come back to other members' sessions: a narrow character set keeps them from carrying instructions. */
 const DRAFT_FIELD = /^[\p{Script=Han}A-Za-z0-9 .%/-]+$/u;
 const draftField = (max: number) => text(max).refine((s) => DRAFT_FIELD.test(s), '只允许汉字、字母、数字、空格与 . % / -');
-const patientArg = text(20).describe('病历号（SYN 开头）或床位（如 C3-07）');
+// The bus resolves a patient handle (h_…) to the record number before the call (spec 012); beds pass as they are.
+const patientArg = text(24).describe('患者句柄（h_…，来自患者查询结果）或床位（如 C3-07）');
+const PATIENT_HANDLE = { patient: 'patient' };
 
 interface DraftInput {
   draftId: string;
@@ -85,7 +87,7 @@ export function synthTools(drafts = new DraftStore()): ConnectorTool[] {
     tool({
       name: 'patient_search',
       title: '在院患者查询',
-      description: `按病区，或按完整的病历号 / 床位，查询你负责范围内的在院患者，最多返回 ${SEARCH_LIMIT} 条及总数。`,
+      description: `按病区，或按患者句柄 / 床位，查询你负责范围内的在院患者，最多返回 ${SEARCH_LIMIT} 条及总数。`,
       kind: 'read',
       level: 'L3',
       fieldLevels: {
@@ -99,7 +101,10 @@ export function synthTools(drafts = new DraftStore()): ConnectorTool[] {
         'patients[].mrn': 'L3',
         'patients[].name': 'L3',
       },
-      inputSchema: { ward: z.enum(WARD_CODES).optional(), query: text(20).optional() },
+      // Record numbers come back as handles; a handle in `query` is resolved to the record number (spec 012).
+      identifiers: { 'patients[].mrn': 'patient' },
+      handleParams: { query: 'patient' },
+      inputSchema: { ward: z.enum(WARD_CODES).optional(), query: text(24).optional() },
       handler: ({ ward, query }, context) => {
         // Exact record number or bed only: matching on names (L3) would let the visible bed reveal a name piece by
         // piece. Research sees de-identified views only: the query is ignored so `total` cannot confirm an identifier.
@@ -114,6 +119,7 @@ export function synthTools(drafts = new DraftStore()): ConnectorTool[] {
       description: '患者本次住院的检验结果（可按项目过滤，如 K、Glu、BNP）。',
       kind: 'read',
       level: 'L2',
+      handleParams: PATIENT_HANDLE,
       inputSchema: { patient: patientArg, item: text(10).optional() },
       handler: ({ patient, item }, context) => {
         const p = patientOf(context, patient);
@@ -126,6 +132,7 @@ export function synthTools(drafts = new DraftStore()): ConnectorTool[] {
       description: `患者的在用医嘱，以及最近 ${DRAFTS_SHOWN} 条医嘱草稿。`,
       kind: 'read',
       level: 'L2',
+      handleParams: PATIENT_HANDLE,
       inputSchema: { patient: patientArg },
       handler: ({ patient }, context) => {
         const p = patientOf(context, patient);
@@ -138,6 +145,7 @@ export function synthTools(drafts = new DraftStore()): ConnectorTool[] {
       description: '患者最近 3 次生命体征。',
       kind: 'read',
       level: 'L2',
+      handleParams: PATIENT_HANDLE,
       inputSchema: { patient: patientArg },
       handler: ({ patient }, context) => {
         const p = patientOf(context, patient);
@@ -150,6 +158,7 @@ export function synthTools(drafts = new DraftStore()): ConnectorTool[] {
       description: '为患者新建一条用药医嘱草稿（写操作：需要用户确认后才会执行）。',
       kind: 'write',
       level: 'L2',
+      handleParams: PATIENT_HANDLE,
       inputSchema: { patient: patientArg, drug: draftField(40), dose: draftField(20), frequency: draftField(20), note: text(200).optional() },
       handler: ({ patient, drug, dose, frequency, note }, context) => {
         // Defence in depth: the bus only calls a write after approval, with the approval id in the token.

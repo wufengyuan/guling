@@ -2,8 +2,9 @@
 // here. Transport (MCP) and the HTTP clients to connectors and the server stay in apps/data-plane.
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { spaceConfigOf, type SpaceConfigStore } from './console.ts';
-import { sha256Hex } from '@guling/crypto';
+import { HANDLE_PATTERN, sha256Hex } from '@guling/crypto';
 import { CREDENTIAL_PATTERN, type CredentialContext, type CredentialService } from './credentials.ts';
+import type { HandleService } from './entity-handles.ts';
 import { DomainError } from './errors.ts';
 import type { Purpose, SessionStore } from './sessions.ts';
 import type { TenancyService } from './tenancy.ts';
@@ -127,6 +128,11 @@ export interface ToolCallResult {
 }
 
 const MAX_RESULT = 2000;
+/** Spec 012 AC3: at most this many handles per result. */
+const MAX_HANDLES = 200;
+const HIDDEN_ERROR = '工具返回错误（详情已隐藏）';
+type Shaped = { text: string; redacted: number } | { refused: string };
+const declaresIds = (tool: ToolDescriptor) => Object.keys(tool.identifiers ?? {}).length > 0;
 const shortId = (id: string) => id.replace(/-/g, '').slice(0, 8);
 const fail = (text: string): ToolCallResult => ({ isError: true, text });
 const truncate = (text: string) => (text.length > MAX_RESULT ? `${text.slice(0, MAX_RESULT - 1)}…` : text);
@@ -157,6 +163,7 @@ export class ToolBusService {
   private readonly tx: Transactor;
   private readonly log: (event: Record<string, unknown>) => void;
   private readonly contexts: ToolContextSource | undefined;
+  private readonly handles: HandleService | undefined;
 
   constructor(deps: {
     /** One-round-trip context lookup (production); without it the services below are queried one by one. */
@@ -174,6 +181,8 @@ export class ToolBusService {
     guard?: InputGuard;
     tx?: Transactor;
     log?: (event: Record<string, unknown>) => void;
+    /** Entity handles (spec 012); without it identifiers are redacted at L3 and handles in parameters refused. */
+    handles?: HandleService;
   }) {
     this.credentials = deps.credentials;
     this.tenancy = deps.tenancy;
@@ -189,6 +198,7 @@ export class ToolBusService {
     this.tx = deps.tx ?? directTransactor;
     this.log = deps.log ?? (() => undefined);
     this.contexts = deps.contexts;
+    this.handles = deps.handles;
   }
 
   /**
@@ -360,6 +370,12 @@ export class ToolBusService {
   }
 
   private async toApproval(state: CallState, tool: ToolDescriptor, args: Record<string, unknown>, d: Decision): Promise<ToolCallResult> {
+    // An invalid handle creates no to-do; the to-do keeps the handle form (resolved again at execution).
+    try {
+      await this.resolveHandles(state, tool, args);
+    } catch (error) {
+      return this.denied(state.ctx, tool.name, this.handleRefusal(error));
+    }
     const r = await this.viaServer(state.ctx, tool.name, 'needs_approval', d.reason, (id) =>
       this.approvals.requestWrite(id, state.ctx, { connector: tool.connector!, tool: tool.tool, title: tool.title, args }),
     );
@@ -372,23 +388,63 @@ export class ToolBusService {
   }
 
   /** Result text for the kernel: only from the redacted structured result when there is one (spec 010 AC3). */
-  private async shape(state: CallState, tool: ToolDescriptor, d: Decision, result: ConnectorResult): Promise<{ text: string; redacted: number } | undefined> {
+  /**
+   * Result for the kernel (spec 010 AC3, spec 011, spec 012 AC2/AC5): identifiers become handles in the same pass as
+   * field redaction and are written before anything is returned; nothing with identifiers leaves unstructured.
+   */
+  private async shape(state: CallState, tool: ToolDescriptor, d: Decision, result: ConnectorResult, resolved: Map<string, string>): Promise<Shaped> {
     let text: string;
     let redacted = 0;
     if (result.isError === true) {
-      // Connector error text is free text: shown whole when the tool level is visible, otherwise withheld (spec 011).
-      text = DATA_LEVELS.indexOf(tool.level) <= DATA_LEVELS.indexOf(d.allowedLevel) ? result.text.slice(0, 200) : '工具返回错误（详情超出可见级别，未展示）';
+      // Connector error text is free text: never shown when it may carry identifiers (the tool declares identifiers or
+      // handle parameters, or a handle was resolved).
+      if (declaresIds(tool) || Object.keys(tool.handleParams ?? {}).length > 0 || resolved.size > 0) text = HIDDEN_ERROR;
+      else text = DATA_LEVELS.indexOf(tool.level) <= DATA_LEVELS.indexOf(d.allowedLevel) ? result.text.slice(0, 200) : '工具返回错误（详情超出可见级别，未展示）';
     } else if (result.structured !== undefined) {
-      const r = redact(result.structured, tool, d.allowedLevel);
+      const collector = this.handles?.collector(state.ctx.tenantId, tool.connector!);
+      const r = redact(result.structured, tool, d.allowedLevel, collector ? (type, raw) => collector.handle(type, raw) : undefined);
+      if (collector !== undefined) {
+        if (collector.size > MAX_HANDLES) return { refused: '结果中的标识过多' };
+        try {
+          await collector.flush();
+        } catch (error) {
+          // Collisions are alerted by the collector; a store failure is logged here (no values, no row data).
+          if (!String(error).includes('collision')) this.log({ level: 'alert', event: 'handle.store-failed', tenantId: state.ctx.tenantId, tool: tool.name });
+          return { refused: '服务暂不可用' };
+        }
+      }
+      if (this.handles?.echoes(r.value, resolved)) return this.echoRefusal(state, tool);
       text = JSON.stringify(r.value);
       redacted = r.redacted;
-    } else if (d.decision === 'redact') {
-      return undefined; // cannot redact field by field
+    } else if (declaresIds(tool) || d.decision === 'redact') {
+      return { refused: '结果无法按字段裁剪' };
     } else {
+      if (this.handles?.echoes(result.text, resolved)) return this.echoRefusal(state, tool);
       text = result.text;
     }
     return { text: await this.guard.inspect(text, { tenantId: state.ctx.tenantId, sessionId: state.ctx.sessionId, tool: tool.name }), redacted };
   }
+
+  /** The connector echoed a resolved original: a contract breach or a probe. Refuse the whole result and alert. */
+  private echoRefusal(state: CallState, tool: ToolDescriptor): Shaped {
+    this.log({ level: 'alert', event: 'handle.echo', tenantId: state.ctx.tenantId, tool: tool.name });
+    return { refused: '结果无法按字段裁剪' };
+  }
+
+  /** Spec 012 AC4/AC8: handles in declared parameters → originals; anything doubtful refuses. */
+  private async resolveHandles(state: CallState, tool: ToolDescriptor, args: Record<string, unknown>): Promise<{ args: Record<string, unknown>; resolved: Map<string, string> }> {
+    if (this.handles === undefined) {
+      const carries = Object.keys(tool.handleParams ?? {}).some((p) => typeof args[p] === 'string' && HANDLE_PATTERN.test(args[p]));
+      if (carries) throw new DomainError('forbidden', '句柄无效');
+      return { args, resolved: new Map() };
+    }
+    return this.handles.resolveArgs(state.ctx.tenantId, tool.connector!, tool.handleParams, args);
+  }
+
+  private handleRefusal(error: unknown): string {
+    return error instanceof DomainError && error.code === 'forbidden' ? error.message : '服务暂不可用';
+  }
+
 
   private claimsOf(state: CallState, tool: ToolDescriptor, approvalId?: string): ConnectorClaims {
     const c = state.ctx;
@@ -396,14 +452,21 @@ export class ToolBusService {
   }
 
   private async read(state: CallState, tool: ToolDescriptor, args: Record<string, unknown>, d: Decision): Promise<ToolCallResult> {
+    let call: { args: Record<string, unknown>; resolved: Map<string, string> };
+    try {
+      call = await this.resolveHandles(state, tool, args);
+    } catch (error) {
+      return this.denied(state.ctx, tool.name, this.handleRefusal(error));
+    }
     let result: ConnectorResult;
     try {
-      result = await this.connectors.call(tool.connector!, tool.tool, args, this.claimsOf(state, tool));
+      result = await this.connectors.call(tool.connector!, tool.tool, call.args, this.claimsOf(state, tool));
     } catch {
       return this.denied(state.ctx, tool.name, '工具暂不可用');
     }
-    const shaped = await this.shape(state, tool, d, result);
-    if (shaped === undefined) return this.denied(state.ctx, tool.name, '结果无法按字段裁剪');
+    const shaped = await this.shape(state, tool, d, result, call.resolved);
+    // Refused before anything is returned (the read had no side effect): audited as a deny.
+    if ('refused' in shaped) return this.denied(state.ctx, tool.name, shaped.refused);
     const payload: PepDecisionPayload = { tool: tool.name, decision: d.decision, reason: d.reason, ...(shaped.redacted > 0 ? { redacted: shaped.redacted } : {}) };
     // Audit after the (side-effect-free) read; when it fails the result is discarded (fail closed).
     try {
@@ -430,26 +493,32 @@ export class ToolBusService {
     const tool = this.catalog.get(`${w.connector}_${w.tool}`);
     let state: CallState;
     let d: Decision;
+    let call: { args: Record<string, unknown>; resolved: Map<string, string> };
     try {
       if (tool === undefined) throw new Error('tool unavailable');
       state = await this.stateOf(ctx, false);
       d = this.decideFor(state, tool);
       if (d.decision !== 'needs_approval') throw new Error(d.reason);
+      call = await this.resolveHandles(state, tool, w.args);
     } catch {
       // Withdrawing the execution: exception path, the status is written whatever the audit does.
       return this.finishWrite(tenantId, w, 'failed', '执行前校验未通过，未执行', 'precheck');
     }
     let result: ConnectorResult;
     try {
-      result = await this.connectors.call(w.connector, w.tool, w.args, this.claimsOf(state, tool!, approvalId));
+      result = await this.connectors.call(w.connector, w.tool, call.args, this.claimsOf(state, tool!, approvalId));
     } catch {
       // Unreachable, timeout or broken response: the write may or may not have happened.
       return this.finishWrite(tenantId, w, 'unknown', '执行结果未知，请到业务系统核实', 'connector');
     }
     const hidden = result.structured === undefined && DATA_LEVELS.indexOf(tool!.level) > DATA_LEVELS.indexOf(d.allowedLevel);
-    const shaped = hidden ? undefined : await this.shape(state, tool!, { ...d, decision: 'allow' }, result);
-    // Delivered as "已同意，执行未成功：<text>" for a failure, "已同意，执行结果：<text>" otherwise.
-    const text = shaped !== undefined ? truncate(shaped.text) : result.isError === true ? '详情超出可见级别，未展示' : '执行完成（结果超出可见级别，未展示）';
+    const shaped = hidden ? undefined : await this.shape(state, tool!, { ...d, decision: 'allow' }, result, call.resolved);
+    // Delivered as "已同意，执行未成功：<text>" for a failure, "已同意，执行结果：<text>" otherwise. The write has happened:
+    // a refusal here only withholds the result text, it cannot undo anything.
+    let text: string;
+    if (shaped === undefined) text = result.isError === true ? '详情超出可见级别，未展示' : '执行完成（结果超出可见级别，未展示）';
+    else if ('refused' in shaped) text = shaped.refused === '结果无法按字段裁剪' ? '执行完成（结果超出可见级别，未展示）' : '结果暂无法展示，请到业务系统核实';
+    else text = truncate(shaped.text);
     return this.finishWrite(tenantId, w, result.isError === true ? 'failed' : 'executed', text, 'done');
   }
 

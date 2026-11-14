@@ -30,6 +30,10 @@ export interface ConnectorTool<S extends ZodRawShape = ZodRawShape> {
   level: DataLevel;
   /** Field levels by path (`items[].name`); each must be ≤ `level`. */
   fieldLevels?: Record<string, DataLevel>;
+  /** Result paths holding real identifiers → entity type: the bus replaces them with handles (spec 012). */
+  identifiers?: Record<string, string>;
+  /** Top-level parameters that accept handles → entity type: only these are resolved by the bus (spec 012). */
+  handleParams?: Record<string, string>;
   inputSchema: S;
   /** Return an object (structured result, redactable by the bus) or a string. Throwing reports a tool error. */
   handler(args: z.infer<z.ZodObject<S>>, context: CallerContext): Promise<unknown> | unknown;
@@ -58,10 +62,22 @@ export function definitionProblems(def: Pick<ConnectorDefinition, 'name' | 'tool
     if (forbiddenTool(t.name) || forbiddenTool(`${def.name}_${t.name}`)) out.push(`tool name is platform-reserved: ${t.name}`);
     if (seen.has(t.name)) out.push(`duplicate tool: ${t.name}`);
     seen.add(t.name);
-    const problem = toolMetaProblem({ kind: t.kind, level: t.level, ...(t.fieldLevels ? { fieldLevels: t.fieldLevels } : {}) });
+    const problem = toolMetaProblem(metaOf(t));
     if (problem !== undefined) out.push(`${t.name}: ${problem}`);
+    for (const param of Object.keys(t.handleParams ?? {})) if (!Object.hasOwn(t.inputSchema, param)) out.push(`${t.name}: handle parameter ${param} is not in the input schema`);
   }
   return out;
+}
+
+/** What the bus reads from `_meta.guling`. */
+function metaOf(t: ConnectorTool): Record<string, unknown> {
+  return {
+    kind: t.kind,
+    level: t.level,
+    ...(t.fieldLevels ? { fieldLevels: t.fieldLevels } : {}),
+    ...(t.identifiers ? { identifiers: t.identifiers } : {}),
+    ...(t.handleParams ? { handleParams: t.handleParams } : {}),
+  };
 }
 
 const bearer = (req: IncomingMessage) => {
@@ -96,7 +112,7 @@ function buildServer(def: ConnectorDefinition, claims: VerifiedClaims): McpServe
   for (const t of def.tools) {
     server.registerTool(
       t.name,
-      { title: t.title, description: t.description, inputSchema: t.inputSchema, _meta: { guling: { kind: t.kind, level: t.level, ...(t.fieldLevels ? { fieldLevels: t.fieldLevels } : {}) } } },
+      { title: t.title, description: t.description, inputSchema: t.inputSchema, _meta: { guling: metaOf(t) } },
       async (args: Record<string, unknown>) => {
         // Directory tokens list tools but cannot call them; a call token is bound to this very tool.
         const context = claims.typ === 'connector' && claims.tool === `${def.name}_${t.name}` ? contextOf(claims) : undefined;

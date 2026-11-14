@@ -671,9 +671,54 @@
 <!-- public.tool_writes&#45;&gt;public.approvals -->
 <g id="edge24" class="edge">
 <title>public.tool_writes:tenant_id&#45;&gt;public.approvals:tenant_id</title>
-<path fill="none" stroke="black" d="M1372.13,-2322.6C1568.57,-2307.21 1559.77,-1857 1356.19,-1857"/>
-<polygon fill="black" stroke="black" points="1372.02,-2322.6 1361.85,-2318.49 1366.69,-2322.81 1362.36,-2322.97 1362.36,-2322.97 1362.36,-2322.97 1366.69,-2322.81 1362.2,-2327.48 1372.02,-2322.6"/>
-<text text-anchor="start" x="1368.69" y="-2333" font-family="Arial" font-size="10.00">FOREIGN KEY (tenant_id, approval_id) REFERENCES approvals(tenant_id, id)</text>
+<path fill="none" stroke="black" d="M1370.47,-2318.08C1412.64,-2268.28 1404.83,-1857 1356.19,-1857"/>
+<polygon fill="black" stroke="black" points="1370.71,-2317.95 1359.79,-2318.91 1366.06,-2320.56 1362.28,-2322.67 1362.28,-2322.67 1362.28,-2322.67 1366.06,-2320.56 1364.19,-2326.76 1370.71,-2317.95"/>
+<text text-anchor="start" x="1000.09" y="-2333" font-family="Arial" font-size="10.00">FOREIGN KEY (tenant_id, approval_id) REFERENCES approvals(tenant_id, id)</text>
+</g>
+<!-- public.entity_handles -->
+<g id="node15" class="node">
+<title>public.entity_handles</title>
+<polygon fill="#efefef" stroke="none" points="1464.73,-2292.2 1464.73,-2327.8 1757.69,-2327.8 1757.69,-2292.2 1464.73,-2292.2"/>
+<polygon fill="none" stroke="black" points="1464.73,-2292.2 1464.73,-2327.8 1757.69,-2327.8 1757.69,-2292.2 1464.73,-2292.2"/>
+<text text-anchor="start" x="1471.73" y="-2305.6" font-family="Arial Bold" font-size="18.00">public.entity_handles</text>
+<text text-anchor="start" x="1626.2" y="-2305.6" font-family="Arial" font-size="14.00">    </text>
+<text text-anchor="start" x="1657.31" y="-2305.6" font-family="Arial" font-size="14.00" fill="#666666">[BASE TABLE]</text>
+<polygon fill="none" stroke="black" points="1464.73,-2261.4 1464.73,-2292.2 1757.69,-2292.2 1757.69,-2261.4 1464.73,-2261.4"/>
+<text text-anchor="start" x="1471.73" y="-2273.6" font-family="Arial" font-size="14.00">tenant_id </text>
+<text text-anchor="start" x="1533.23" y="-2273.6" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
+<polygon fill="none" stroke="black" points="1464.73,-2230.6 1464.73,-2261.4 1757.69,-2261.4 1757.69,-2230.6 1464.73,-2230.6"/>
+<text text-anchor="start" x="1471.73" y="-2242.8" font-family="Arial" font-size="14.00">handle </text>
+<text text-anchor="start" x="1517.66" y="-2242.8" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="1464.73,-2199.8 1464.73,-2230.6 1757.69,-2230.6 1757.69,-2199.8 1464.73,-2199.8"/>
+<text text-anchor="start" x="1471.73" y="-2212" font-family="Arial" font-size="14.00">namespace </text>
+<text text-anchor="start" x="1548" y="-2212" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="1464.73,-2169 1464.73,-2199.8 1757.69,-2199.8 1757.69,-2169 1464.73,-2169"/>
+<text text-anchor="start" x="1471.73" y="-2181.2" font-family="Arial" font-size="14.00">scheme </text>
+<text text-anchor="start" x="1524.64" y="-2181.2" font-family="Arial" font-size="14.00" fill="#666666">[smallint]</text>
+<polygon fill="none" stroke="black" points="1464.73,-2138.2 1464.73,-2169 1757.69,-2169 1757.69,-2138.2 1464.73,-2138.2"/>
+<text text-anchor="start" x="1471.73" y="-2150.4" font-family="Arial" font-size="14.00">sealed </text>
+<text text-anchor="start" x="1516.87" y="-2150.4" font-family="Arial" font-size="14.00" fill="#666666">[bytea]</text>
+<polygon fill="none" stroke="black" points="1464.73,-2107.4 1464.73,-2138.2 1757.69,-2138.2 1757.69,-2107.4 1464.73,-2107.4"/>
+<text text-anchor="start" x="1471.73" y="-2119.6" font-family="Arial" font-size="14.00">created_at </text>
+<text text-anchor="start" x="1541.78" y="-2119.6" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+</g>
+<!-- public.handle_key_fingerprints -->
+<g id="node16" class="node">
+<title>public.handle_key_fingerprints</title>
+<polygon fill="#efefef" stroke="none" points="1862.24,-2246 1862.24,-2281.6 2226.17,-2281.6 2226.17,-2246 1862.24,-2246"/>
+<polygon fill="none" stroke="black" points="1862.24,-2246 1862.24,-2281.6 2226.17,-2281.6 2226.17,-2246 1862.24,-2246"/>
+<text text-anchor="start" x="1869.24" y="-2259.4" font-family="Arial Bold" font-size="18.00">public.handle_key_fingerprints</text>
+<text text-anchor="start" x="2094.68" y="-2259.4" font-family="Arial" font-size="14.00">    </text>
+<text text-anchor="start" x="2125.8" y="-2259.4" font-family="Arial" font-size="14.00" fill="#666666">[BASE TABLE]</text>
+<polygon fill="none" stroke="black" points="1862.24,-2215.2 1862.24,-2246 2226.17,-2246 2226.17,-2215.2 1862.24,-2215.2"/>
+<text text-anchor="start" x="1869.24" y="-2227.4" font-family="Arial" font-size="14.00">scheme </text>
+<text text-anchor="start" x="1922.15" y="-2227.4" font-family="Arial" font-size="14.00" fill="#666666">[smallint]</text>
+<polygon fill="none" stroke="black" points="1862.24,-2184.4 1862.24,-2215.2 2226.17,-2215.2 2226.17,-2184.4 1862.24,-2184.4"/>
+<text text-anchor="start" x="1869.24" y="-2196.6" font-family="Arial" font-size="14.00">fingerprint </text>
+<text text-anchor="start" x="1935.39" y="-2196.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="1862.24,-2153.6 1862.24,-2184.4 2226.17,-2184.4 2226.17,-2153.6 1862.24,-2153.6"/>
+<text text-anchor="start" x="1869.24" y="-2165.8" font-family="Arial" font-size="14.00">registered_at </text>
+<text text-anchor="start" x="1954.85" y="-2165.8" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
 </g>
 </g>
 </svg>

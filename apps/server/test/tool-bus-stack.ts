@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import type { FastifyInstance } from 'fastify';
 import { Ed25519TokenSigner } from '@guling/crypto';
 import { composeDataPlane } from '@guling/data-plane';
-import { localDbConfig } from '@guling/db/local';
+import { localDbConfig, localHandleMasterKey } from '@guling/db/local';
 import type { ServerDeps } from '../src/context.ts';
 import { buildInternalApp } from '../src/internal.ts';
 
@@ -53,6 +53,8 @@ export async function startBus(deps: ServerDeps, keys: BusKeys, ports: BusPorts,
     serverPublicKeyPem: keys.server.publicPem,
     mcp: { host: '127.0.0.1', port: ports.mcp },
     internal: { host: '127.0.0.1', port: ports.dataPlaneInternal },
+    // The compose database has the local stack's key fingerprint registered: use the same key (spec 012).
+    handleMasterKey: localHandleMasterKey(),
   });
   await dp.start();
   return {

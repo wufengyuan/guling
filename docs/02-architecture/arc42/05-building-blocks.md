@@ -52,7 +52,7 @@ flowchart TB
 | 部署单元 | 代码 | 职责 | 为什么独立进程 |
 |---|---|---|---|
 | server | `apps/server` | 接入网关、会话代理、控制面 API、运行时池管理（模块化单体） | — |
-| data-plane | `apps/data-plane` | MCP 工具总线、PEP（规则 PDP，规格 010）、写操作执行；输入防护（3.5）、实体句柄服务（3.3）接入流水线挂接点 | 权限执行点，故障域与控制面分开；MCP 端口只在 kernel 网络、内部接口只在 app 网络（ADR-0018） |
+| data-plane | `apps/data-plane` | MCP 工具总线、PEP（规则 PDP，规格 010）、写操作执行；实体句柄（规格 012：结果标识换句柄、声明参数中的句柄解析、加密映射表）；输入防护（3.5）接入流水线挂接点 | 权限执行点，故障域与控制面分开；MCP 端口只在 kernel 网络、内部接口只在 app 网络（ADR-0018） |
 | model-gateway | `apps/model-gateway` | 模型网关 + 出域网关 | 唯一外网出口，单独卡网络策略 |
 | runtime-host | `apps/runtime-host` + DSH | 在内核网络中托管 DSH 实例进程，转发其 stdio | 第三方内核，网络隔离 |
 | 连接器 | `apps/connectors/*` | 业务系统 / 数据湖的 MCP 服务；`synthetic-clinical`（`synth`）为只含合成数据的演示与测试连接器（规格 011） | 各自部署、各自凭据；依赖规则 `connectors-boundaries`：`src` 只依赖 mcp-kit、crypto、zod 与 Node 内置模块 |

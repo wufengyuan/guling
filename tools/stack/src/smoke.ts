@@ -32,6 +32,7 @@ export const runtimeNonRootCheck: Check = async (_env, ctx) => {
  * which resolves to its kernel address — and by its app address) and the data plane's internal API must not.
  */
 const blocked = (r: { code: number }) => r.code === 3;
+const turns = (t: string) => t.split('turn.end').length - 1;
 const unreachable = (v: unknown) => ['ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'timeout'].includes(String(v));
 
 export const kernelNetworkCheck: Check = async (_env, ctx) => {
@@ -258,7 +259,7 @@ export const connectorHardeningCheck: Check = async (_env, ctx) => {
  * use (names withheld), then the labs of a bed taken from that result, allowed whole.
  */
 export const synthConnectorCheck: Check = async (env) => {
-  const name = 'server + DSH：经工具总线调用合成临床连接器（裁剪与允许）';
+  const name = 'server + DSH：经工具总线调用合成临床连接器（裁剪、句柄与允许）';
   const base = `http://127.0.0.1:${env.EDGE_PORT}`;
   try {
     const res = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }) });
@@ -277,16 +278,18 @@ export const synthConnectorCheck: Check = async (env) => {
     const session = (await (await fetch(`${base}/api/sessions`, { method: 'POST', headers: json, body: JSON.stringify({ spaceId: space.id, purpose: 'clinical' }), signal: AbortSignal.timeout(60000) })).json()) as { id: string };
     const send = (text: string) => fetch(`${base}/api/sessions/${session.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text }) });
     await send('[[call:mcp__guling__synth_patient_search {}]]');
-    const first = await readEvents(base, cookie, session.id, (t) => t.includes('"decision":"redact"') && /\\?"bed\\?":\\?"[A-Z]\d-\d{2}/.test(t), 60000);
-    const bed = /\\?"bed\\?":\\?"([A-Z]\d-\d{2})/.exec(first)?.[1];
-    if (bed === undefined || !first.includes('[已裁剪：L3]')) return { name, ok: false, detail: `search: ${first.slice(-300)}` };
+    // Spec 012: record numbers come back as handles; the handle is then used to ask for the same patient's labs.
+    // Read each turn through to its end (the stream replays from the start), then check the whole text.
+    const first = await readEvents(base, cookie, session.id, (t) => t.includes('"decision":"redact"') && /h_[a-z2-7]{20}/.test(t) && turns(t) >= 1, 60000);
+    const handle = /h_[a-z2-7]{20}/.exec(first)?.[0];
+    if (handle === undefined || !first.includes('[已裁剪：L3]')) return { name, ok: false, detail: `search: ${first.slice(-300)}` };
     // No synthetic name or record number may reach the session at all (clinical sees neither).
     if (/测试[甲乙丙丁戊己庚辛壬癸]\d{2}|SYN\d{8}/.test(first)) return { name, ok: false, detail: 'a name or record number reached the session' };
-    await send(`[[call:mcp__guling__synth_lab_results {"patient":"${bed}"}]]`);
-    const second = await readEvents(base, cookie, session.id, (t) => t.includes('"decision":"allow"') && t.includes('results'), 60000);
+    await send(`[[call:mcp__guling__synth_lab_results {"patient":"${handle}"}]]`);
+    const second = await readEvents(base, cookie, session.id, (t) => t.includes('"decision":"allow"') && t.includes('results') && turns(t) >= 2, 60000);
     await fetch(`${base}/api/sessions/${session.id}`, { method: 'DELETE', headers: { cookie } });
-    const ok = second.includes('"decision":"allow"') && second.includes('results');
-    return { name, ok, detail: ok ? `search redacted, labs of ${bed} allowed` : `labs: ${second.slice(-300)}` };
+    const ok = second.includes('"decision":"allow"') && second.includes('results') && !/SYN\d{8}|测试[甲乙丙丁戊己庚辛壬癸]\d{2}/.test(second);
+    return { name, ok, detail: ok ? `search redacted with handles, labs via ${handle.slice(0, 8)}… allowed, no record number` : `labs: ${second.slice(-300)}` };
   } catch (error) {
     return { name, ok: false, detail: String(error) };
   }

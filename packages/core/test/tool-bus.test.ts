@@ -14,6 +14,9 @@ import {
   type ToolWriteStatus,
   type ToolWriteStore,
 } from '../src/index.ts';
+import { randomBytes } from 'node:crypto';
+import { HandleKeyring } from '@guling/crypto';
+import { HandleService, type HandleRow, type HandleStore } from '../src/index.ts';
 import { MemoryCredentialStore } from './fakes.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
@@ -30,6 +33,10 @@ const tools: ToolDescriptor[] = [
   { name: 'his_order_draft', connector: 'his', tool: 'order_draft', title: '医嘱草稿', kind: 'write', level: 'L2' },
   { name: 'his_order_sign', connector: 'his', tool: 'order_sign', title: '医嘱签署', kind: 'write', level: 'L3', fieldLevels: { orderId: 'L1' } },
   { name: 'his_secret', connector: 'his', tool: 'secret', title: '未开放', kind: 'read', level: 'L1' },
+  // Spec 012: identifiers in results, handles accepted in declared parameters.
+  { name: 'his_patient_find', connector: 'his', tool: 'patient_find', title: '患者', kind: 'read', level: 'L3', fieldLevels: { 'items[].bed': 'L2', 'items[].note': 'L2' }, identifiers: { 'items[].mrn': 'patient' }, handleParams: { query: 'patient' } },
+  { name: 'his_patient_labs', connector: 'his', tool: 'patient_labs', title: '检验', kind: 'read', level: 'L2', handleParams: { patient: 'patient' } },
+  { name: 'his_order_create', connector: 'his', tool: 'order_create', title: '医嘱', kind: 'write', level: 'L2', handleParams: { patient: 'patient' } },
 ];
 
 class Writes implements ToolWriteStore {
@@ -49,13 +56,14 @@ class Writes implements ToolWriteStore {
   }
 }
 
-async function setup(over: { connector?: (tool: string, claims: ConnectorClaims) => Promise<ConnectorResult>; auditFails?: (e: AuditEvent) => boolean } = {}) {
+async function setup(over: { connector?: (tool: string, claims: ConnectorClaims, args: unknown) => Promise<ConnectorResult>; auditFails?: (e: AuditEvent) => boolean; handles?: HandleService | null } = {}) {
   const credStore = new MemoryCredentialStore();
   const credentials = new CredentialService(credStore);
   const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null });
   const audits: AuditEvent[] = [];
   const calls: { tool: string; args: unknown; claims: ConnectorClaims }[] = [];
   const gatewayCalls: string[] = [];
+  const writeInputs: unknown[] = [];
   const events: unknown[] = [];
   const logs: Record<string, unknown>[] = [];
   const state = { contextFails: false, gatewayFails: 0, gatewayRefusal: undefined as GatewayRefusal | undefined, purpose: 'clinical' as 'clinical' | 'research', sessionStatus: undefined as string | undefined };
@@ -65,8 +73,9 @@ async function setup(over: { connector?: (tool: string, claims: ConnectorClaims)
       if (state.gatewayRefusal) throw state.gatewayRefusal;
       if (state.gatewayFails-- > 0) throw new Error('server down');
     },
-    requestWrite: async (id) => {
+    requestWrite: async (id, _ctx, input) => {
       gatewayCalls.push(`write:${id}`);
+      writeInputs.push(input);
       if (state.gatewayFails-- > 0) throw new Error('server down');
     },
     withdraw: async (_t, id) => void gatewayCalls.push(`withdraw:${id}`),
@@ -82,12 +91,12 @@ async function setup(over: { connector?: (tool: string, claims: ConnectorClaims)
       assertCanEnterSpace: async () => undefined,
     } as unknown as TenancyService,
     sessions: { get: async () => ({ id: SESSION, tenantId: T, status: state.sessionStatus ?? 'active', purpose: state.purpose }) as never },
-    configs: { read: async () => ({ raw: { toolAllowlist: { doctor: ['his_lab_query', 'his_ward_list', 'his_order_draft', 'his_order_sign'] }, defaultScope: 'own' }, revision: 1 }) },
+    configs: { read: async () => ({ raw: { toolAllowlist: { doctor: ['his_lab_query', 'his_ward_list', 'his_order_draft', 'his_order_sign', 'his_patient_find', 'his_patient_labs', 'his_order_create'] }, defaultScope: 'own' }, revision: 1 }) },
     catalog: { list: () => tools, get: (n) => tools.find((t) => t.name === n) },
     connectors: {
       call: async (_c, tool, args, claims) => {
         calls.push({ tool, args, claims });
-        return over.connector ? over.connector(tool, claims) : { structured: { items: [{ item: 'K', value: 3.5, patient: '张某' }] }, text: '张某 K 3.5（原文）' };
+        return over.connector ? over.connector(tool, claims, args) : { structured: { items: [{ item: 'K', value: 3.5, patient: '张某' }] }, text: '张某 K 3.5（原文）' };
       },
     },
     approvals: gateway,
@@ -112,9 +121,10 @@ async function setup(over: { connector?: (tool: string, claims: ConnectorClaims)
       },
     },
     log: (e) => void logs.push(e),
+    ...(over.handles ? { handles: over.handles } : {}),
   });
   const call = (tool: string, args: Record<string, unknown> = {}) => bus.call(INSTANCE, credential, tool, args);
-  return { bus, credential, credStore, call, audits, calls, gatewayCalls, events, logs, state, writes };
+  return { bus, credential, credStore, call, audits, calls, gatewayCalls, writeInputs, events, logs, state, writes };
 }
 
 const called = (audits: AuditEvent[]) => audits.filter((a) => a.type === 'tool.called').map((a) => a.after as Record<string, unknown>);
@@ -168,7 +178,7 @@ describe('REQ-DP-002 PEP 流水线（规格 010 AC2）', () => {
 
   it('tools/list shows only what the session may call; an invalid credential sees nothing', async () => {
     const { bus, credential } = await setup();
-    expect((await bus.visibleTools(INSTANCE, credential)).map((t) => t.name)).toEqual(['ask_user', 'his_lab_query', 'his_ward_list', 'his_order_draft', 'his_order_sign']);
+    expect((await bus.visibleTools(INSTANCE, credential)).map((t) => t.name)).toEqual(['ask_user', 'his_lab_query', 'his_ward_list', 'his_order_draft', 'his_order_sign', 'his_patient_find', 'his_patient_labs', 'his_order_create']);
     expect(await bus.visibleTools(INSTANCE, 'gls_forged')).toEqual([]);
     expect(await bus.visibleTools('other-instance', credential)).toEqual([]);
   });
@@ -346,5 +356,169 @@ describe('NFR-PERF-002 单次上下文查询（规格 010 AC9）', () => {
       { tool: 'his_ward_list', decision: 'deny', reason: '服务暂不可用' },
       { tool: '<invalid>', decision: 'deny', reason: '工具不存在或暂不可用' },
     ]);
+  });
+});
+
+class MemoryHandles implements HandleStore {
+  rows = new Map<string, HandleRow>();
+  failSave = false;
+  async save(_t: string, rows: HandleRow[]) {
+    if (this.failSave) throw new Error('db down');
+    const inserted: string[] = [];
+    const existing: HandleRow[] = [];
+    for (const r of rows) {
+      const found = this.rows.get(r.handle);
+      if (found) existing.push(found);
+      else {
+        this.rows.set(r.handle, r);
+        inserted.push(r.handle);
+      }
+    }
+    return { existing, inserted };
+  }
+  async load(_t: string, handles: string[]) {
+    return handles.flatMap((h) => (this.rows.get(h) ? [this.rows.get(h)!] : []));
+  }
+}
+const handleSetup = () => {
+  const store = new MemoryHandles();
+  return { store, handles: new HandleService({ keyring: new HandleKeyring(randomBytes(32)), store }) };
+};
+const patients = (n: number) => ({ structured: { items: Array.from({ length: n }, (_, i) => ({ mrn: `SYN${String(i).padStart(8, '0')}`, bed: `C3-${i}`, note: `第 ${i} 位` })) }, text: '' });
+const HANDLE = /h_[a-z2-7]{20}/;
+
+describe('REQ-DP-004 实体句柄经总线（规格 012 AC2–AC5/AC8）', () => {
+  it('identifiers come back as handles, written before the result; the same patient keeps its handle', async () => {
+    const { handles, store } = handleSetup();
+    const s = await setup({ handles, connector: async () => patients(2) });
+    const r = await s.call('his_patient_find');
+    expect(r.isError).toBe(false);
+    expect(r.text).not.toContain('SYN0000000');
+    const items = JSON.parse(r.text).items as { mrn: string; bed: string }[];
+    expect(items.every((i) => HANDLE.test(i.mrn))).toBe(true);
+    expect(store.rows.size).toBe(2);
+    const again = JSON.parse((await s.call('his_patient_find')).text).items as { mrn: string }[];
+    expect(again[0]!.mrn).toBe(items[0]!.mrn);
+    expect(called(s.audits).at(-1)).toMatchObject({ decision: 'redact' });
+  });
+
+  it('a handle in a declared parameter reaches the connector as the original; elsewhere it stays a handle', async () => {
+    const { handles } = handleSetup();
+    const s = await setup({ handles, connector: async (tool) => (tool === 'patient_find' ? patients(1) : { structured: { k: 3.5 }, text: '' }) });
+    const h = JSON.parse((await s.call('his_patient_find')).text).items[0].mrn as string;
+    await s.call('his_patient_labs', { patient: h, note: h });
+    expect(s.calls.at(-1)!.args).toEqual({ patient: 'SYN00000000', note: h });
+  });
+
+  it('an invalid handle is refused and audited before the connector is called', async () => {
+    const { handles } = handleSetup();
+    const s = await setup({ handles });
+    expect(await s.call('his_patient_labs', { patient: `h_${'a'.repeat(20)}` })).toEqual({ isError: true, text: '句柄无效' });
+    expect(s.calls).toHaveLength(0);
+    expect(called(s.audits).at(-1)).toMatchObject({ decision: 'deny', reason: '句柄无效' });
+  });
+
+  it('mapping store down, too many identifiers, or an unstructured result: refused and audited, never the raw values', async () => {
+    const down = handleSetup();
+    down.store.failSave = true;
+    const a = await setup({ handles: down.handles, connector: async () => patients(1) });
+    expect(await a.call('his_patient_find')).toEqual({ isError: true, text: '服务暂不可用' });
+    expect(called(a.audits).at(-1)).toMatchObject({ decision: 'deny', reason: '服务暂不可用' });
+    const b = await setup({ handles: handleSetup().handles, connector: async () => patients(201) });
+    expect(await b.call('his_patient_find')).toEqual({ isError: true, text: '结果中的标识过多' });
+    const c = await setup({ handles: handleSetup().handles, connector: async () => ({ text: 'SYN00000001 测试甲01' }) });
+    expect(await c.call('his_patient_find')).toEqual({ isError: true, text: '结果无法按字段裁剪' });
+  });
+
+  it('error text is hidden for tools with identifiers or handle parameters; an echoed original refuses the whole result (M1/M2)', async () => {
+    const { handles } = handleSetup();
+    let echo = false;
+    const s = await setup({
+      handles,
+      connector: async (tool, _c, args) => {
+        if (tool === 'patient_find') return echo ? { isError: true, text: '未找到 SYN00000000' } : patients(1);
+        const p = (args as { patient: string }).patient;
+        return echo ? { isError: true, text: `未找到 ${p}` } : { structured: { echoed: `查询 ${p}` }, text: '' };
+      },
+    });
+    const h = JSON.parse((await s.call('his_patient_find')).text).items[0].mrn as string;
+    expect(await s.call('his_patient_labs', { patient: h })).toEqual({ isError: true, text: '结果无法按字段裁剪' });
+    expect(s.logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'handle.echo', tool: 'his_patient_labs' }));
+    expect(JSON.stringify(s.logs)).not.toContain('SYN00000000');
+    echo = true;
+    expect(await s.call('his_patient_labs', { patient: h })).toEqual({ isError: true, text: '工具返回错误（详情已隐藏）' });
+    expect(await s.call('his_patient_find')).toEqual({ isError: true, text: '工具返回错误（详情已隐藏）' });
+    // A bed instead of a handle: nothing resolved, but the tool takes handles — its errors stay hidden (L1).
+    expect(await s.call('his_patient_labs', { patient: 'C3-01' })).toEqual({ isError: true, text: '工具返回错误（详情已隐藏）' });
+  });
+
+  it('an original echoed as an object key refuses the result too', async () => {
+    const { handles } = handleSetup();
+    const s = await setup({ handles, connector: async (tool, _c, args) => (tool === 'patient_find' ? patients(1) : { structured: { [(args as { patient: string }).patient]: { k: 1 } }, text: '' }) });
+    const h = JSON.parse((await s.call('his_patient_find')).text).items[0].mrn as string;
+    expect(await s.call('his_patient_labs', { patient: h })).toEqual({ isError: true, text: '结果无法按字段裁剪' });
+  });
+
+  it('a mapping store failure is logged without values', async () => {
+    const down = handleSetup();
+    down.store.failSave = true;
+    const s = await setup({ handles: down.handles, connector: async () => patients(1) });
+    await s.call('his_patient_find');
+    expect(s.logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'handle.store-failed', tool: 'his_patient_find' }));
+    expect(JSON.stringify(s.logs)).not.toContain('SYN');
+  });
+
+  it('writes: an invalid handle creates no to-do; the to-do keeps the handle; execution resolves it', async () => {
+    const { handles } = handleSetup();
+    const s = await setup({ handles, connector: async (tool) => (tool === 'patient_find' ? patients(1) : { structured: { orderId: 'O-1' }, text: '' }) });
+    expect(await s.call('his_order_create', { patient: `h_${'b'.repeat(20)}`, drug: '药' })).toEqual({ isError: true, text: '句柄无效' });
+    expect(s.gatewayCalls).toEqual([]);
+    const h = JSON.parse((await s.call('his_patient_find')).text).items[0].mrn as string;
+    const r = await s.call('his_order_create', { patient: h, drug: '药' });
+    const id = (r.structured as { approvalId: string }).approvalId;
+    expect(s.gatewayCalls).toEqual([`write:${id}`]);
+    expect(s.writeInputs.at(-1)).toMatchObject({ args: { patient: h, drug: '药' } }); // the to-do keeps the handle
+    await s.writes.insert(T, id, { connector: 'his', tool: 'order_create', args: { patient: h, drug: '药' } });
+    await s.writes.transition(T, id, ['awaiting'], 'approved');
+    expect((await s.bus.executeWrite(T, id)).status).toBe('executed');
+    expect(s.calls.at(-1)!.args).toEqual({ patient: 'SYN00000000', drug: '药' });
+    const bad = `h_${'c'.repeat(20)}`;
+    const id2 = crypto.randomUUID();
+    await s.writes.insert(T, id2, { connector: 'his', tool: 'order_create', args: { patient: bad, drug: '药' } });
+    await s.writes.transition(T, id2, ['awaiting'], 'approved');
+    expect(await s.bus.executeWrite(T, id2)).toEqual({ status: 'failed', text: '执行前校验未通过，未执行' });
+  });
+
+  it('writes: when the result cannot be shown (store down, or unstructured with identifiers) the write still counts', async () => {
+    const down = handleSetup();
+    let mode: 'down' | 'text' = 'down';
+    const s = await setup({ handles: down.handles, connector: async () => (mode === 'down' ? patients(1) : { text: 'SYN00000000 已建' }) });
+    const make = async () => {
+      const id = crypto.randomUUID();
+      await s.writes.insert(T, id, { connector: 'his', tool: 'order_create', args: { drug: '药' } });
+      await s.writes.transition(T, id, ['awaiting'], 'approved');
+      return id;
+    };
+    // Temporarily let the write tool declare identifiers (the catalog stand-in is a shared list).
+    const tool = tools.find((t) => t.name === 'his_order_create')!;
+    tool.identifiers = { 'items[].mrn': 'patient' };
+    tool.level = 'L3';
+    tool.fieldLevels = { 'items[].bed': 'L2', 'items[].note': 'L2' };
+    try {
+      down.store.failSave = true;
+      expect(await s.bus.executeWrite(T, await make())).toEqual({ status: 'executed', text: '结果暂无法展示，请到业务系统核实' });
+      mode = 'text';
+      expect(await s.bus.executeWrite(T, await make())).toEqual({ status: 'executed', text: '执行完成（结果超出可见级别，未展示）' });
+    } finally {
+      delete tool.identifiers;
+      delete tool.fieldLevels;
+      tool.level = 'L2';
+    }
+  });
+
+  it('without a handle service identifiers are redacted at L3 and handles in parameters are refused', async () => {
+    const s = await setup({ connector: async () => patients(1) });
+    expect(JSON.parse((await s.call('his_patient_find')).text).items[0].mrn).toBe('[已裁剪：L3]');
+    expect(await s.call('his_patient_labs', { patient: `h_${'a'.repeat(20)}` })).toEqual({ isError: true, text: '句柄无效' });
   });
 });

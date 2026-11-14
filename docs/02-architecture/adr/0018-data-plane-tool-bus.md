@@ -55,6 +55,8 @@ related: [REQ-DP-001, REQ-DP-002, REQ-DP-003, REQ-DP-008, REQ-TEN-006, REQ-APR-0
   - 固定地址依赖 compose 网络配置，服务之间必须用固定地址（同在两个网络上的服务名可能解析到没有监听的地址）；Kubernetes 形态以 NetworkPolicy 达到同样效果（4.6）。
   - 残余风险 R17：服务令牌在 app 网络上明文传输、有效期内可重放（写执行接口要求一次性 `jti`，其余接口不要求）；不可信的连接器也在 app 网络上（注：步骤 3.2 起 compose 中的连接器改在内部网络 `connectors`，只与 data-plane 相连，见规格 011；data-plane ↔ server 的令牌仍在 app 网络上明文传输）。4.6 以 mTLS / NetworkPolicy 消除。
 
+- 注（步骤 3.3，规格 012 / ADR-0019）：句柄化与字段裁剪在同一遍历中完成；调用连接器之前先解析声明参数中的句柄。
+
 ## 验证方式
 
 PEP 每种判定的单测与故障注入（凭据、PDP、审计、server 不可用即拒绝）；隔离测试：跨会话、跨租户、白名单外工具、研究用途访问 L2；冒烟：runtime-dsh 容器访问 server `/api` 与 data-plane 内部端口失败；基准测试 NFR-PERF-002。

@@ -2,22 +2,24 @@
 
 ## Tables
 
-| Name                                                      | Columns | Comment | Type       |
-| --------------------------------------------------------- | ------- | ------- | ---------- |
-| [public.tenants](public.tenants.md)                       | 5       |         | BASE TABLE |
-| [public.members](public.members.md)                       | 11      |         | BASE TABLE |
-| [public.spaces](public.spaces.md)                         | 7       |         | BASE TABLE |
-| [public.space_members](public.space_members.md)           | 4       |         | BASE TABLE |
-| [public.web_sessions](public.web_sessions.md)             | 8       |         | BASE TABLE |
-| [public.kernel_credentials](public.kernel_credentials.md) | 10      |         | BASE TABLE |
-| [public.kernel_instances](public.kernel_instances.md)     | 11      |         | BASE TABLE |
-| [public.sessions](public.sessions.md)                     | 14      |         | BASE TABLE |
-| [public.session_events](public.session_events.md)         | 6       |         | BASE TABLE |
-| [public.instruction_texts](public.instruction_texts.md)   | 6       |         | BASE TABLE |
-| [public.approvals](public.approvals.md)                   | 15      |         | BASE TABLE |
-| [public.audit_events](public.audit_events.md)             | 10      |         | BASE TABLE |
-| [public.model_catalog](public.model_catalog.md)           | 8       |         | BASE TABLE |
-| [public.tool_writes](public.tool_writes.md)               | 9       |         | BASE TABLE |
+| Name                                                                | Columns | Comment | Type       |
+| ------------------------------------------------------------------- | ------- | ------- | ---------- |
+| [public.tenants](public.tenants.md)                                 | 5       |         | BASE TABLE |
+| [public.members](public.members.md)                                 | 11      |         | BASE TABLE |
+| [public.spaces](public.spaces.md)                                   | 7       |         | BASE TABLE |
+| [public.space_members](public.space_members.md)                     | 4       |         | BASE TABLE |
+| [public.web_sessions](public.web_sessions.md)                       | 8       |         | BASE TABLE |
+| [public.kernel_credentials](public.kernel_credentials.md)           | 10      |         | BASE TABLE |
+| [public.kernel_instances](public.kernel_instances.md)               | 11      |         | BASE TABLE |
+| [public.sessions](public.sessions.md)                               | 14      |         | BASE TABLE |
+| [public.session_events](public.session_events.md)                   | 6       |         | BASE TABLE |
+| [public.instruction_texts](public.instruction_texts.md)             | 6       |         | BASE TABLE |
+| [public.approvals](public.approvals.md)                             | 15      |         | BASE TABLE |
+| [public.audit_events](public.audit_events.md)                       | 10      |         | BASE TABLE |
+| [public.model_catalog](public.model_catalog.md)                     | 8       |         | BASE TABLE |
+| [public.tool_writes](public.tool_writes.md)                         | 9       |         | BASE TABLE |
+| [public.entity_handles](public.entity_handles.md)                   | 6       |         | BASE TABLE |
+| [public.handle_key_fingerprints](public.handle_key_fingerprints.md) | 3       |         | BASE TABLE |
 
 ## Stored procedures and functions
 
@@ -187,6 +189,7 @@
 | public.audit_events_append_only         | trigger          |                                                              | FUNCTION |
 | public.ops_stale_tool_writes            | record           | p_status text, p_older_than_seconds integer, p_limit integer | FUNCTION |
 | public.auth_tool_context                | record           | p_credential_hash text                                       | FUNCTION |
+| public.register_handle_key              | bool             | p_scheme smallint, p_fingerprint text                        | FUNCTION |
 
 ## Relations
 

@@ -25,4 +25,12 @@ describe('REQ-OPS-001 本地部署密钥生成', () => {
     const second = ensureEnv(envPath, () => 'should-not-be-used');
     expect(second).toEqual(first);
   });
+
+  it('REQ-DP-004 generates the entity-handle master key once as 64 hex characters and never overwrites it (spec 012)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stack-env-'));
+    const envPath = join(dir, '.env');
+    const first = ensureEnv(envPath);
+    expect(first.HANDLE_MASTER_KEY).toMatch(/^[0-9a-f]{64}$/);
+    expect(ensureEnv(envPath).HANDLE_MASTER_KEY).toBe(first.HANDLE_MASTER_KEY);
+  });
 });

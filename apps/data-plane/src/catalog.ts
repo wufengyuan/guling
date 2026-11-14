@@ -87,7 +87,7 @@ export class RegistryCatalog implements ToolCatalog {
         const token = this.signer.sign({ sub: 'data-plane', aud: c.name, typ: 'catalog' }, 60);
         const result = (await this.rpc(c.url, token, 'tools/list')) as { tools?: { name: string; title?: string; description?: string; inputSchema?: Record<string, unknown>; _meta?: { guling?: unknown } }[] };
         for (const t of result.tools ?? []) {
-          const meta = t._meta?.guling as { kind: ToolKind; level: DataLevel; fieldLevels?: Record<string, DataLevel> } | undefined;
+          const meta = t._meta?.guling as { kind: ToolKind; level: DataLevel; fieldLevels?: Record<string, DataLevel>; identifiers?: Record<string, string>; handleParams?: Record<string, string> } | undefined;
           const problem = typeof t.name !== 'string' || !TOOL_NAME.test(t.name)
             ? 'bad tool name'
             : (t.title !== undefined && (typeof t.title !== 'string' || t.title.length > 100)) || (t.description !== undefined && typeof t.description !== 'string')
@@ -105,6 +105,8 @@ export class RegistryCatalog implements ToolCatalog {
             kind: meta!.kind,
             level: meta!.level,
             ...(meta!.fieldLevels ? { fieldLevels: meta!.fieldLevels } : {}),
+            ...(meta!.identifiers ? { identifiers: meta!.identifiers } : {}),
+            ...(meta!.handleParams ? { handleParams: meta!.handleParams } : {}),
             description: t.description ?? '',
             inputSchema: t.inputSchema ?? { type: 'object' },
           });

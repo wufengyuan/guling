@@ -2,13 +2,14 @@
 // NFR-PERF-002 / spec 010 AC9: PEP decision latency at 500 calls/s against the real database, single tenant
 // (worst case: audit writes serialise per tenant). Measures credential check, context lookups, PDP and the audit
 // write; the connector answers in-process and its (zero) time is not counted. Exits non-zero when P95 ≥ 20 ms.
+// BENCH_SCENARIO=handles (spec 012 AC9): each result carries 10 identifiers (5 known, 5 new) and one handle is resolved.
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RateLimiter, ToolBusService, type ConnectorInvoker, type RuntimeLauncher } from '@guling/core';
-import { Ed25519TokenSigner } from '@guling/crypto';
-import { PgSessionStore, PgSpaceConfigStore, PgToolContextSource, PgToolWriteStore } from '@guling/db';
-import { localDbConfig } from '@guling/db/local';
+import { HandleService, RateLimiter, ToolBusService, type ConnectorInvoker, type RuntimeLauncher, type ToolDescriptor } from '@guling/core';
+import { Ed25519TokenSigner, HandleKeyring } from '@guling/crypto';
+import { PgHandleStore, PgSessionStore, PgSpaceConfigStore, PgToolContextSource, PgToolWriteStore } from '@guling/db';
+import { localDbConfig, localHandleMasterKey } from '@guling/db/local';
 import { FakeKernelAdapter, startToolServer } from '@guling/kernel-contract';
 import { launchLocal, relaunchLocal } from '@guling/runtime-launcher';
 import { bootstrap } from '@guling/server/bootstrap';
@@ -72,27 +73,48 @@ const fixtures: Awaited<ReturnType<typeof fixture>>[] = [];
 for (let i = 0; i < TENANTS; i++) fixtures.push(await fixture());
 const { tenantId, p, space, session, credential } = fixtures[0]!;
 
-const connector: ConnectorInvoker = { call: async () => ({ structured: { ok: true }, text: '' }) };
+const HANDLES = process.env.BENCH_SCENARIO === 'handles';
+const handles = new HandleService({ keyring: new HandleKeyring(localHandleMasterKey()), store: new PgHandleStore(db) });
+let fresh = 0;
+const known = Array.from({ length: 5 }, (_, i) => `SYNB${String(i).padStart(7, '0')}`);
+const connector: ConnectorInvoker = {
+  call: async () =>
+    HANDLES
+      ? { structured: { items: [...known, ...Array.from({ length: 5 }, () => `SYNN${String(fresh++).padStart(7, '0')}`)].map((mrn, i) => ({ mrn, v: i })) }, text: '' }
+      : { structured: { ok: true }, text: '' },
+};
+const benchTool: ToolDescriptor = HANDLES
+  ? { name: 'bench_query', connector: 'bench', tool: 'query', title: '基准', kind: 'read', level: 'L2', fieldLevels: { 'items[].v': 'L1' }, identifiers: { 'items[].mrn': 'patient' }, handleParams: { patient: 'patient' } }
+  : { name: 'bench_query', connector: 'bench', tool: 'query', title: '基准', kind: 'read', level: 'L1' };
+const args: Record<string, string> = {};
+if (HANDLES) {
+  for (const f of fixtures) {
+    const c = handles.collector(f.tenantId, 'bench');
+    args[f.tenantId] = c.handle('patient', known[0]!);
+    await c.flush();
+  }
+}
 const bus = new ToolBusService({
   contexts: new PgToolContextSource(db),
   credentials: deps.credentials,
   tenancy: deps.tenancy,
   sessions: new PgSessionStore(db),
   configs: new PgSpaceConfigStore(db),
-  catalog: { list: () => [], get: (n) => (n === 'bench_query' ? { name: 'bench_query', connector: 'bench', tool: 'query', title: '基准', kind: 'read', level: 'L1' } : undefined) },
+  catalog: { list: () => [], get: (n) => (n === 'bench_query' ? benchTool : undefined) },
   connectors: connector,
   approvals: { ask: async () => undefined, requestWrite: async () => undefined, withdraw: async () => undefined },
   events: { emit: async () => undefined },
   writes: new PgToolWriteStore(db),
   audit: deps.audit,
   tx: db,
+  handles,
 });
 
 let turn = 0;
 async function one(): Promise<number> {
   const f = fixtures[turn++ % fixtures.length]!;
   const t0 = performance.now();
-  const r = await bus.call(f.session.instanceId, f.credential, 'bench_query', {});
+  const r = await bus.call(f.session.instanceId, f.credential, 'bench_query', HANDLES ? { patient: args[f.tenantId]! } : {});
   if (r.isError) throw new Error(`call failed: ${r.text}`);
   return performance.now() - t0;
 }
@@ -157,7 +179,7 @@ const elapsed = (performance.now() - started) / 1000;
 samples.sort((a, b) => a - b);
 const pct = (q: number) => samples[Math.min(samples.length - 1, Math.floor(q * samples.length))]!;
 const result = { calls: samples.length, seconds: Number(elapsed.toFixed(2)), rate: Math.round(samples.length / elapsed), p50: Number(pct(0.5).toFixed(2)), p95: Number(pct(0.95).toFixed(2)), p99: Number(pct(0.99).toFixed(2)), max: Number(samples.at(-1)!.toFixed(2)) };
-console.log(JSON.stringify({ benchmark: 'pep', tenants: TENANTS, ...result, limitP95Ms: LIMIT_MS }));
+console.log(JSON.stringify({ benchmark: 'pep', scenario: HANDLES ? 'handles' : 'plain', tenants: TENANTS, ...result, limitP95Ms: LIMIT_MS }));
 for (const f of fixtures) await deps.sessions.close(f.p, f.session.id);
 await deps.runtime.pool.shutdown();
 await db.close();

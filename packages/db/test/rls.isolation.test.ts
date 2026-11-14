@@ -43,6 +43,8 @@ async function newSession(tenant: 'a' | 'b' = 'b'): Promise<{ session: string; i
 }
 const newSessionB = async () => (await newSession('b')).session;
 
+const fp = (c: string) => c.repeat(64);
+
 describe('REQ-TEN-001 行级安全', () => {
   it('without tenant context the application role sees no tenant rows', async () => {
     const rows = await db.withPlatform(async (tx) => (await tx.query('select id from members')).rows);
@@ -107,6 +109,30 @@ describe('REQ-TEN-001 行级安全', () => {
     expect(await asA("update model_catalog set egress = false where name = 'b-model' returning name", [])).toEqual([]);
     expect(await asA("delete from model_catalog where name = 'b-model' returning name", [])).toEqual([]);
     await expect(asA("insert into model_catalog (tenant_id, name, backend, backend_model, egress, updated_by) values ($1, 'x', 'sim', 'sim', false, $2)", [T.b.id, ids.memberA])).rejects.toThrow(/row-level security|foreign key/);
+  });
+
+  it('spec 012 entity_handles: tenant A can neither read nor write tenant B handles; the application role cannot change or delete them', async () => {
+    const handle = `h_${'b'.repeat(20)}`;
+    const row = [T.b.id, handle, 'synth:patient', 1, Buffer.alloc(40, 7)];
+    await db.withTenant(T.b.id, (tx) => tx.query('insert into entity_handles (tenant_id, handle, namespace, scheme, sealed) values ($1, $2, $3, $4, $5)', row));
+    const asA = (sql: string, params: unknown[]) => db.withTenant(T.a.id, async (tx) => (await tx.query(sql, params)).rows);
+    expect(await asA('select 1 from entity_handles where handle = $1', [handle])).toEqual([]);
+    await expect(asA('insert into entity_handles (tenant_id, handle, namespace, scheme, sealed) values ($1, $2, $3, $4, $5)', [T.b.id, `h_${'c'.repeat(20)}`, 'synth:patient', 1, Buffer.alloc(40)])).rejects.toThrow(/row-level security/);
+    await expect(db.withTenant(T.b.id, (tx) => tx.query("update entity_handles set namespace = 'x:y' where handle = $1", [handle]))).rejects.toThrow(/permission denied/);
+    await expect(db.withTenant(T.b.id, (tx) => tx.query('delete from entity_handles where handle = $1', [handle]))).rejects.toThrow(/permission denied/);
+    await expect(db.withTenant(T.b.id, (tx) => tx.query("insert into entity_handles (tenant_id, handle, namespace, scheme, sealed) values ($1, 'H_BAD', 'synth:patient', 1, $2)", [T.b.id, Buffer.alloc(40)]))).rejects.toThrow(/check constraint/);
+  });
+
+  it('spec 012 handle key fingerprints: registered once through the function only, then compared', async () => {
+    await expect(db.withPlatform((tx) => tx.query('select * from handle_key_fingerprints'))).rejects.toThrow(/permission denied/);
+    try {
+      const check = async (f: string) => (await db.withPlatform((tx) => tx.query<{ ok: boolean }>('select register_handle_key(9::smallint, $1) as ok', [f]))).rows[0]!.ok;
+      expect(await check(fp('a'))).toBe(true); // first registration
+      expect(await check(fp('a'))).toBe(true);
+      expect(await check(fp('b'))).toBe(false); // a different master key is refused
+    } finally {
+      await db.withOwner((tx) => tx.query('delete from handle_key_fingerprints where scheme = 9'));
+    }
   });
 
   it('every table with a tenant_id column has row-level security enabled and forced', async () => {
@@ -244,6 +270,8 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
     const ops = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select p.proname, coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname like 'ops\\_%' group by p.proname")).rows);
     expect(ops).toHaveLength(4); // + ops_stale_tool_writes (spec 010)
     expect(ops.every((o) => o.pub === false)).toBe(true);
+    const reg = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname = 'register_handle_key' group by p.proname")).rows);
+    expect(reg).toEqual([{ pub: false }]);
     expect(rows.every((r) => r.pub === false)).toBe(true);
   });
 });

@@ -29,7 +29,7 @@ status: approved (autonomous, 2026-11-13)
 | 服务令牌 | service token | 平台服务之间的 Ed25519 短期令牌（≤ 300 秒，实际 60 秒），同时校验受众 `aud`、签发方 `sub` 与类型 `typ`：`connector`（数据平面 → 连接器的工具调用，带会话 claims）、`catalog`（数据平面读取连接器工具目录）、`internal`（数据平面 ↔ server 内部接口）；从不进入内核（ADR-0010 / ADR-0018） |
 | 模型网关 | model gateway | OpenAI 兼容的统一模型入口，按虚拟模型名路由到本地或云端 |
 | 出域网关 | egress gateway / EgressGuard | 模型网关中唯一允许访问域外模型的部分：规则 + 监督模型判定 |
-| 句柄 | handle（`h_…`） | 真实实体 id 的不可逆替身，只在域内的实体句柄服务里能解析 |
+| 句柄 | handle（`h_…`） | 真实实体 id 的不可逆替身，只在域内的实体句柄服务里能解析。格式 `h_` + 20 位 base32；按租户密钥与命名空间 `<连接器>:<实体类型>` 确定性生成，同一租户、同一连接器与实体类型下同一 id 恒得同一句柄；按 L2 处理（规格 012，ADR-0019） |
 | 敏感实体 | sensitive entity | 患者、客户、员工、办事人等，取决于行业 |
 | 用途 | purpose | 会话声明的数据使用目的：`clinical` 日常业务、`qc_audit` 质控审计、`research` 分析研究 |
 | 数据范围 | scope | `own` 本人负责的对象、`space` 整个空间 |

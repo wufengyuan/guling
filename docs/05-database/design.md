@@ -12,7 +12,7 @@ status: draft
 - 平台级表（`tenants`）不带 RLS；应用角色只有列级写权限，只允许平台管理接口调用。平台管理员是 `members.platform_admin` 标记，只能由初始化命令设置。
 - 迁移为手写 SQL（`packages/db/migrations/NNNN_<名称>.sql`），只进不退；数据字典由 tbls 生成到 `generated/`。
 - 每个字段在迁移注释中标注数据级别与是否加密，格式 `L<0-3> 加密:<是|否> <说明>`，例如 `comment on column members.password_hash is 'L3 加密:否 scrypt 哈希（不可逆）'`；docs-gate 检查。
-- 时间一律 `timestamptz`；主键默认 `uuid`（应用生成 v7）。例外：`kernel_instances.id` 为文本（它同时是 runtime-host 的实例目录名，格式受启动策略约束）；`session_events` 用复合主键 `(session_id, seq)`（序号即事件流 `id`，按会话单调）。
+- 时间一律 `timestamptz`；主键默认 `uuid`（应用生成 v7）。例外：`kernel_instances.id` 为文本（它同时是 runtime-host 的实例目录名，格式受启动策略约束）；`session_events` 用复合主键 `(session_id, seq)`（序号即事件流 `id`，按会话单调）；`entity_handles` 用文本复合主键 `(tenant_id, handle)`（句柄本身就是查找键，代理键无用）；`handle_key_fingerprints` 是不含租户数据的平台元数据（无 `tenant_id`、无 RLS，只经 security definer 函数访问）。
 - 审计表只追加：应用角色只有 select、insert；触发器拒绝 UPDATE / DELETE / TRUNCATE；序号、时间与哈希由插入触发器在租户咨询锁下计算（ADR-0016，哈希输入见规格 005 设计）。
 
 ## 表清单
@@ -29,6 +29,7 @@ status: draft
 | 0008_model_key_ref_tenant | model_catalog.key_ref 改为绑定本行租户的正向结构 `openbao:kv/guling/<tenant_id>/models/<名称>`（规格 007 安全审查） |
 | 0009_tool_writes | tool_writes（工具总线写操作的执行阶段：参数、状态、结果；会话等字段经复合外键取自 approvals）与清扫函数 `ops_stale_tool_writes`（规格 010） |
 | 0010_tool_context | `auth_tool_context`：工具调用的单次上下文查询（与凭据查询同一闸门，另返回用途、空间角色与空间配置；PL/pgSQL 以缓存计划，NFR-PERF-002） |
+| 0011_entity_handles | `entity_handles`（实体句柄映射：句柄、命名空间、方案版本、原值的应用层 AES-256-GCM 密文；只增不改）、`handle_key_fingerprints` 与 `register_handle_key`（主密钥指纹登记与比对，规格 012） |
 
 L3 自由文本列（会话标题、事件载荷）的列级加密随步骤 4.3（OpenBao 信封加密）落地；在此之前为明文存储，只有行级安全、应用角色列级授权与数据库网络隔离（只对 app 网段开放）作为补偿，登记为残余风险 R12（[11 风险](../02-architecture/arc42/11-risks.md)）。生产部署要求启用数据盘加密（见[运维文档](../07-operations/README.md#配置项)）。
 

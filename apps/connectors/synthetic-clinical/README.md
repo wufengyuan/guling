@@ -9,13 +9,13 @@
 | 工具 | 类型 / 级别 | 参数 | 结果与字段级别 |
 |---|---|---|---|
 | `ward_census` | 读 / L1 | `ward?` | 各病区床位数与在院人数（统计，不受数据范围影响） |
-| `patient_search` | 读 / L3 | `ward?`、`query?`（完整病历号或床位） | `{ total, patients[≤10] }`；`mrn` / `name` L3；`bed` / `sex` / `age` / `admittedOn` / `diagnosis` L2；`ward` / `total` L1 |
+| `patient_search` | 读 / L3 | `ward?`、`query?`（患者句柄或床位） | `{ total, patients[≤10] }`；`mrn` / `name` L3；`bed` / `sex` / `age` / `admittedOn` / `diagnosis` L2；`ward` / `total` L1 |
 | `lab_results` | 读 / L2 | `patient`、`item?` | `{ bed, results }` |
 | `medication_orders` | 读 / L2 | `patient` | `{ bed, orders }`（含最近 5 条草稿） |
 | `vital_signs` | 读 / L2 | `patient` | `{ bed, vitals }`（最近 3 次） |
 | `order_draft` | 写 / L2 | `patient`、`drug`、`dose`、`frequency`、`note?` | `{ draftId, bed, status: 'draft' }` |
 
-`patient` 写病历号或床位。按用途的效果（规则 PDP）：`clinical` / `qc_audit` 看不到姓名与病历号，其余可见；`research` 只能用 `ward_census` 与 `patient_search` 的病区和总数，患者级工具被拒绝（床位是指向单个患者的间接标识，为 L2）。
+`patient` 写患者句柄（`h_…`，来自 `patient_search` 结果）或床位；病历号经总线返回时已换为句柄（规格 012），总线在调用前把句柄解析回病历号。按用途的效果（规则 PDP）：`clinical` / `qc_audit` 看不到姓名与病历号，其余可见；`research` 只能用 `ward_census` 与 `patient_search` 的病区和总数，患者级工具被拒绝（床位是指向单个患者的间接标识，为 L2）。
 
 ## 合成标识格式
 
