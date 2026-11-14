@@ -1,0 +1,60 @@
+---
+status: accepted
+date: 2026-11-14
+related: [REQ-DP-001, REQ-DP-002, REQ-DP-003, REQ-DP-008, REQ-TEN-006, REQ-APR-001, REQ-APR-002, REQ-APR-003, NFR-SEC-003, ADR-0006, ADR-0010, ADR-0013, ADR-0016]
+---
+
+# ADR-0018 数据平面工具总线：连接器清单、服务令牌转调与监听隔离
+
+## 背景
+
+步骤 3.1 把 `guling` 挂载从 server 的临时 `/mcp`（规格 004）移到独立进程 data-plane（ADR-0006）。需要决定四件事：
+
+1. 连接器如何向总线声明工具的读写类别与数据级别（PDP 的输入）；
+2. 需要会话事件流与会话队列的动作（`ask_user`、写操作转审批、时间线中的判定）如何从 data-plane 到达 server——会话事件订阅与会话队列都在 server 进程内存中；
+3. 总线如何把调用者上下文交给连接器（行过滤只有连接器能做：责任关系来自业务系统，REQ-TEN-006）；
+4. R13：server 同时在 app 与 kernel 网络上，kernel 网络上的实例可直接访问 `/api`；data-plane 也会同时在两个网络上。
+
+## 决策驱动因素
+
+- 失败即拒绝（NFR-SEC-003）：凭据、PDP、审计任一不可用即拒绝。
+- 内核与连接器都不被信任：连接器只能看到经 PEP 判定后的调用，内核只能看到经裁剪的结果。
+- 简单优先：不新增中间件（消息队列、服务网格）。
+
+## 考虑过的方案
+
+**连接器清单**
+1. 总线配置文件中逐个工具登记类别与级别：与连接器代码分离，容易漂移。
+2. **MCP 工具定义的 `_meta.guling` 字段**（选定）：连接器用 mcp-kit 注册工具时声明 `kind`（read / write）、`level`（L0–L3）与按字段的级别；总线启动时（及定期）经 `tools/list` 读取。未声明 `_meta.guling` 的工具一律不暴露（失败即拒绝）。
+
+**data-plane → server**
+1. data-plane 直接使用 core 的 ApprovalService 与 EventLog 写数据库：事件不会到达 server 进程内的 SSE 订阅者，待办答复也无法进入 server 的会话队列。
+2. 引入消息队列 / PostgreSQL `LISTEN/NOTIFY`：新组件或新的跨进程语义。
+3. **server 内部接口 + 服务令牌**（选定）：server 另开只在 app 网络监听的内部端口，接口 `POST /internal/v1/approvals`（提问与写操作待办）与 `POST /internal/v1/events`（时间线中的 PEP 判定）；data-plane 以 Ed25519 服务令牌（`aud: guling-server`、`sub: data-plane`，步骤 2.3）调用。写操作获批后，server 以服务令牌（`aud: guling-data-plane`）调用 data-plane 内部接口执行。
+
+**总线 → 连接器**
+1. 原样转发会话凭据：连接器就能冒充会话调用其他工具。
+2. **每次调用签发短期服务令牌**（选定）：`aud` 为连接器名、`sub` 为 data-plane、`typ` 为 `connector`，声明租户、空间、成员、会话、用途、数据范围与工具名，有效期 60 秒；mcp-kit 中间件校验后把上下文交给工具处理函数。读取工具清单用 `typ: catalog` 的令牌，不能调用工具。所有服务令牌都校验 `aud`、`sub`、`typ` 三者；内部接口用 `typ: internal`；连接器名不能以 `guling` 开头（受众冒用）。
+
+**监听隔离（R13）**
+1. 每个进程只监听 0.0.0.0：kernel 网络上的实例可达全部端口。
+2. **按网络绑定地址**（选定）：compose 为 server 与 data-plane 在各网络上分配固定地址；server 的 `/api` 与内部端口只绑定 app 网络地址；data-plane 的 MCP 端口只绑定 kernel 网络地址，内部端口只绑定 app 网络地址。kernel 网络上的实例只能到达 data-plane 的 MCP 端口（与 runtime-host、模型后端）。
+
+## 决策
+
+按上表选定方案。PEP 流水线：凭据校验 → 工具目录 → PDP（白名单、用途 × 数据级别、读写类别）→ 审计与动作（判定已知的拒绝 / 转审批先审计后转调；连接器读调用在结果裁剪后审计，审计失败结果作废）→ 字段裁剪（按路径，文本只由裁剪后的结构化结果生成）→ 输入防护（步骤 3.5 接入，本步为直通）→ 判定事件（尽力而为，审计才是记录）。实体句柄化在步骤 3.3 接入裁剪之后。
+
+对 ADR-0013 的细化：`needs_approval` 返回结构化结果 `{ status: "pending_approval", approvalId }`；审批通过后由 data-plane 执行，执行在同一事务中领取并写"开始执行"审计（失败即不执行），结束审计走 ADR-0016 例外（副作用已发生）。
+
+## 后果
+
+- 正面：server 的 `/api` 不再对 kernel 网络开放（R13 消除）；连接器无法冒充会话；工具清单与代码在一处。
+- 负面 / 代价：
+  - server 与 data-plane 之间多了两组内部接口（OpenAPI 登记、服务令牌密钥分发）；
+  - 每次工具调用一次数据库审计写入（NFR-PERF-002 的基准测试覆盖）；
+  - 固定地址依赖 compose 网络配置，服务之间必须用固定地址（同在两个网络上的服务名可能解析到没有监听的地址）；Kubernetes 形态以 NetworkPolicy 达到同样效果（4.6）。
+  - 残余风险 R17：服务令牌在 app 网络上明文传输、有效期内可重放（写执行接口要求一次性 `jti`，其余接口不要求）；不可信的连接器也在 app 网络上。4.6 以 mTLS / NetworkPolicy 消除。
+
+## 验证方式
+
+PEP 每种判定的单测与故障注入（凭据、PDP、审计、server 不可用即拒绝）；隔离测试：跨会话、跨租户、白名单外工具、研究用途访问 L2；冒烟：runtime-dsh 容器访问 server `/api` 与 data-plane 内部端口失败；基准测试 NFR-PERF-002。

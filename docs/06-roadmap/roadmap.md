@@ -56,7 +56,7 @@ status: approved (autonomous, 2026-11-13)
 
 | 步骤 | 内容 | REQ | 完成标准 | 状态 |
 |---|---|---|---|---|
-| 3.1 | 工具总线 + PEP（规则 PDP）、mcp-kit；接管 `guling` 挂载（`ask_user` 以服务令牌转调 server 的 ApprovalService），移除 server 临时 `/mcp` 端点并处理 R13；工作台时间线展示 PEP 判定与子 agent、处理 write 类待办 | REQ-DP-001/002/003/008, REQ-TEN-006, NFR-SEC-003, NFR-PERF-002 | 每种判定有测试；审计失败即拒 | todo |
+| 3.1 | 工具总线 + PEP（规则 PDP）、mcp-kit；接管 `guling` 挂载（`ask_user` 以服务令牌转调 server 的 ApprovalService），移除 server 临时 `/mcp` 端点并处理 R13；工作台时间线展示 PEP 判定、处理 write 类待办（子 agent 展示移至 4.10） | REQ-DP-001/002/003/008, REQ-TEN-006, REQ-APR-001/002/003, NFR-SEC-003, NFR-PERF-002 | 每种判定有测试；审计失败即拒 | todo |
 | 3.2 ∥ | 合成临床数据连接器 | — | 注册到总线 | todo |
 | 3.3 ∥ | 实体句柄服务 | REQ-DP-004 | 映射加密、只在域内解析 | todo |
 | 3.4 ∥ | 模型网关 + 规则版 EgressGuard、计量、全域内模式 | REQ-MOD-001/002/003, REQ-EGR-001/002/004 | 含真实标识的云端请求被拒 | todo |
@@ -69,12 +69,13 @@ status: approved (autonomous, 2026-11-13)
 |---|---|---|---|---|
 | 4.1 ∥ | Keycloak SSO（profile `sso`）、IdP 适配器、登录审计 | REQ-TEN-003 | SSO 登录全流程 | todo |
 | 4.2 | 用途、数据级别、范围、临时授权、紧急访问；PDP 切换 OPA | REQ-TEN-005/006/007, REQ-DP-002 | 用途 × 级别矩阵全覆盖 | todo |
-| 4.3 ∥ | OpenBao、信封加密（含 `sessions.title`、`session_events.payload` 与 `approvals` 自由文本列的列级加密，消除 R12）、非对称令牌、国密模式 | REQ-OPS-004, NFR-CMP-001 | 国密模式全套测试通过 | todo |
+| 4.3 ∥ | OpenBao、信封加密（含 `sessions.title`、`session_events.payload`、`approvals` 自由文本列与 `tool_writes.args` / `result` 的列级加密，消除 R12）、非对称令牌、国密模式 | REQ-OPS-004, NFR-CMP-001 | 国密模式全套测试通过 | todo |
 | 4.4 ∥ | 本地模型监督与注入防护、增量检查与缓存 | REQ-EGR-003, REQ-DP-005, NFR-SEC-004, NFR-PERF-003 | 达到 NFR-PERF-003 | todo |
 | 4.5 ∥ | WORM 归档、根哈希签名（含 `session_events` 每日摘要，消除 R14 的主要部分）、取证包、会话保留期 | REQ-AUD-003, REQ-SES-009 | 取证包可独立校验 | todo |
 | 4.6 | Helm chart、NetworkPolicy、k3s | REQ-OPS-002, REQ-EGR-001 | 模板 + schema 校验；网络测试 | todo |
 | 4.7 ∥ | 可观测（profile `obs`）、成本报表 | REQ-OPS-005, REQ-MOD-003 | REQ-OPS-005 验收标准逐条验证 | todo |
 | 4.8 | 数据湖 MCP（L0–L3 视图） | REQ-DP-007 | 判定正确 | todo |
+| 4.10 ∥ | 执行者会话（ADR-0012）：令牌由父会话派生、L3 只对域内执行者开放、时间线展示子 agent（规格 010 推迟项） | REQ-KER-003, REQ-DP-002 | 执行者会话隔离测试；L3 只在域内模型可见 | todo |
 | 4.9 ◆ | 安全验收：红队全量、ZAP 基线、k6、恢复演练 | NFR-SEC-006, NFR-PERF-* | tag `v0.4.0-pilot-ready` | todo |
 
 ## 阶段 5 · 知识、记忆、执行、产物
