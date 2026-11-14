@@ -15,6 +15,8 @@ export const EVENT_TYPES = [
   'permission.requested',
   'kernel.unknown',
   'session.interrupted',
+  'session.recovering',
+  'session.recovered',
   'session.closed',
   'approval.requested',
   'approval.resolved',
@@ -39,6 +41,8 @@ export interface Payloads {
   'permission.requested': { title?: string; decision?: 'rejected' | 'cancelled' };
   'kernel.unknown': { kind?: string; raw?: unknown };
   'session.interrupted': { reason?: string };
+  'session.recovering': { reason?: string };
+  'session.recovered': { reason?: string };
   'session.closed': { reason?: string };
   'approval.requested': { approvalId: string; kind: 'question' | 'write'; title: string; question: string; options?: string[]; expiresAt: string };
   'approval.resolved': { approvalId: string; status: ApprovalOutcome; answer?: string; delivered: boolean };

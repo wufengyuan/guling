@@ -23,6 +23,8 @@ export interface InstanceStore {
   insert(record: InstanceRecord): Promise<void>;
   setStatus(tenantId: string, id: string, status: InstanceStatus): Promise<void>;
   setSessions(tenantId: string, id: string, activeSessions: number): Promise<void>;
+  /** Consecutive restarts of the route's instance (column `restarts`). */
+  setRestarts(tenantId: string, id: string, restarts: number): Promise<void>;
   list(tenantId: string): Promise<InstanceRecord[]>;
   /** Cross-tenant live instances (security definer function) for startup reconciliation. */
   liveAcrossTenants(): Promise<{ tenantId: string; id: string; host: string }[]>;
@@ -31,6 +33,10 @@ export interface InstanceStore {
 export interface RuntimeLauncher {
   launch(host: string, plan: LaunchPlan): Promise<StdioChannel>;
   remove(host: string, instanceId: string): Promise<void>;
+  /** In-place restart (ADR-0017): stops a still-running process, keeps the plan's stateDirs, starts again. */
+  relaunch(host: string, instanceId: string, plan: LaunchPlan): Promise<StdioChannel>;
+  /** Instance ids the host currently knows (startup reconciliation). */
+  list(host: string): Promise<string[]>;
 }
 
 export interface KernelBinding {
@@ -48,12 +54,22 @@ export interface KernelRegistry {
 /** Notified when an instance fails, so sessions on it can be interrupted (credentials revoked). */
 export type InstanceFailureListener = (tenantId: string, instanceId: string) => Promise<void> | void;
 
+/** In-place recovery (spec 009): `recovered` gets the new driver; sessions are resumed by the listener. */
+export interface InstanceRecoveryListener {
+  recovering(tenantId: string, instanceId: string): Promise<void> | void;
+  recovered(tenantId: string, instanceId: string, driver: KernelDriver): Promise<void> | void;
+}
+
 export interface PoolOptions {
   maxSessionsPerInstance?: number;
   healthIntervalMs?: number;
   healthTimeoutMs?: number;
   healthFailuresBeforeKill?: number;
   backoffMs?: number[];
+  /** Bound on one relaunch + connect attempt. */
+  relaunchTimeoutMs?: number;
+  /** A crash sooner than this after the instance became ready counts towards the crash streak. */
+  stableMs?: number;
   log?: (event: Record<string, unknown>) => void;
 }
 
@@ -63,7 +79,20 @@ interface Live {
   channel: StdioChannel;
   profile: KernelProfile;
   healthFailures: number;
+  /** The binding resolved at start: restarts and connects always use it (spec 009 AC6). */
+  adapter: KernelAdapter;
+  plan: LaunchPlan;
+  /** Events of older drivers are ignored (one crash, one recovery). */
+  generation: number;
+  unsubscribe: () => void;
+  /** Set while the instance itself is being restarted; resolves true when it is ready again. */
+  recovering?: Promise<boolean>;
+  crashStreak: number;
+  readySince: number;
+  drainRequested: boolean;
 }
+
+const MAX_CRASH_STREAK = 3;
 
 export function routeKeyOf(tenantId: string, kernelVersion: string, profile: KernelProfile): string {
   return createHash('sha256').update(JSON.stringify([tenantId, kernelVersion, profile])).digest('hex');
@@ -87,6 +116,16 @@ export class RuntimePool {
   private readonly live = new Map<string, Live>();
   private readonly routeLocks = new Map<string, Promise<unknown>>();
   private readonly failureListeners: InstanceFailureListener[] = [];
+  private readonly recoveryListeners: InstanceRecoveryListener[] = [];
+  private readonly relaunchTimeoutMs: number;
+  private readonly stableMs: number;
+  /** Removals that failed: retried every health round. */
+  private readonly pendingRemovals = new Map<string, { tenantId: string; host: string }>();
+  /** Hosts whose startup sweep could not list instances: retried every health round. */
+  private readonly pendingSweeps = new Set<string>();
+  /** Instances launched but not yet registered as live: a host sweep must spare them. */
+  private readonly launching = new Set<string>();
+  private checking = false;
   private readonly eventListeners: ((instanceId: string, event: HarnessEvent) => void)[] = [];
   private healthTimer: NodeJS.Timeout | undefined;
   private stopped = false;
@@ -101,12 +140,43 @@ export class RuntimePool {
     this.healthTimeoutMs = options.healthTimeoutMs ?? 5_000;
     this.healthFailuresBeforeKill = options.healthFailuresBeforeKill ?? 3;
     this.backoffMs = options.backoffMs ?? [1000, 4000, 16000];
+    this.relaunchTimeoutMs = options.relaunchTimeoutMs ?? 20_000;
+    this.stableMs = options.stableMs ?? 60_000;
     this.log = options.log ?? (() => undefined);
   }
 
-  /** The process may still run (and hold the model key): never silent. */
-  private removeFailed(tenantId: string, instanceId: string, error: unknown): void {
+  /** The process may still run (and hold the model key): never silent; retried on later health rounds. */
+  private removeFailed(tenantId: string, instanceId: string, host: string, error: unknown): void {
     this.log({ level: 'alert', event: 'instance.remove-failed', tenantId, instanceId, error: String(error) });
+    this.pendingRemovals.set(instanceId, { tenantId, host });
+  }
+
+  private async retryPending(): Promise<void> {
+    for (const [instanceId, p] of Array.from(this.pendingRemovals)) {
+      try {
+        await this.launcher.remove(p.host, instanceId);
+        this.pendingRemovals.delete(instanceId);
+        this.log({ event: 'instance.removed-after-retry', tenantId: p.tenantId, instanceId });
+      } catch {
+        // stays pending; the first failure already alerted
+      }
+    }
+    for (const host of Array.from(this.pendingSweeps)) if (await this.sweepHost(host)) this.pendingSweeps.delete(host);
+  }
+
+  /** Removes every instance a host runs that this process does not use. False when the host is unreachable. */
+  private async sweepHost(host: string): Promise<boolean> {
+    let ids: string[];
+    try {
+      ids = await this.launcher.list(host);
+    } catch (error) {
+      return (this.log({ level: 'alert', event: 'instance.host-unreachable', host, error: String(error) }), false);
+    }
+    for (const id of ids) {
+      if (this.live.has(id) || this.launching.has(id)) continue;
+      await this.launcher.remove(host, id).catch((e: unknown) => this.removeFailed('', id, host, e));
+    }
+    return true;
   }
 
   private async notifyFailure(tenantId: string, instanceId: string): Promise<void> {
@@ -123,13 +193,52 @@ export class RuntimePool {
     this.failureListeners.push(listener);
   }
 
+  onInstanceRecovery(listener: InstanceRecoveryListener): void {
+    this.recoveryListeners.push(listener);
+  }
+
+  private async notifyRecovery(phase: 'recovering' | 'recovered', l: Live): Promise<void> {
+    for (const listener of this.recoveryListeners) {
+      try {
+        if (phase === 'recovering') await listener.recovering(l.record.tenantId, l.record.id);
+        else await listener.recovered(l.record.tenantId, l.record.id, l.driver);
+      } catch (error) {
+        this.log({ level: 'alert', event: 'instance.recovery-handler-failed', tenantId: l.record.tenantId, instanceId: l.record.id, phase, error: String(error) });
+      }
+    }
+  }
+
   /** Kernel events of every instance (the session layer maps kernel session ids to sessions). */
   onKernelEvent(listener: (instanceId: string, event: HarnessEvent) => void): void {
     this.eventListeners.push(listener);
   }
 
+  /** Undefined while the instance is being restarted (its old driver is dead). */
   driverOf(instanceId: string): KernelDriver | undefined {
-    return this.live.get(instanceId)?.driver;
+    const l = this.live.get(instanceId);
+    return l === undefined || l.recovering !== undefined ? undefined : l.driver;
+  }
+
+  /** Whether the instance itself is being restarted in place. */
+  isRecovering(instanceId: string): boolean {
+    return this.live.get(instanceId)?.recovering !== undefined;
+  }
+
+  /** Instance-level: waits for an in-place restart (true when ready); otherwise whether the instance is usable. */
+  async whenRecovered(instanceId: string, timeoutMs: number): Promise<boolean> {
+    const l = this.live.get(instanceId);
+    if (l === undefined) return false;
+    if (l.recovering === undefined) return true;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<boolean>((r) => {
+      timer = setTimeout(() => r(false), timeoutMs);
+      timer.unref();
+    });
+    try {
+      return await Promise.race([l.recovering, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private withRouteLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -162,7 +271,7 @@ export class RuntimePool {
     if (l === undefined || l.record.tenantId !== tenantId) return;
     l.record.activeSessions = Math.max(0, l.record.activeSessions - 1);
     await this.store.setSessions(tenantId, instanceId, l.record.activeSessions);
-    if (l.record.status === 'draining' && l.record.activeSessions === 0) await this.stop(l, 'stopped');
+    if (l.record.status === 'draining' && l.record.activeSessions === 0 && l.recovering === undefined) await this.stop(l, 'stopped');
   }
 
   private async start(tenantId: string, kernelVersion: string, routeKey: string, profile: KernelProfile, restarts: number): Promise<Live> {
@@ -171,35 +280,156 @@ export class RuntimePool {
     const id = instanceIdOf(tenantId, routeKey);
     const record: InstanceRecord = { id, tenantId, routeKey, kernelVersion, dialect: binding.adapter.descriptor.dialect, host: binding.host, status: 'starting', activeSessions: 0, restarts };
     await this.store.insert(record);
+    const plan = binding.adapter.plan({ instanceId: id, profile });
     let channel: StdioChannel;
     let driver: KernelDriver;
+    this.launching.add(id);
     try {
-      channel = await this.launcher.launch(binding.host, binding.adapter.plan({ instanceId: id, profile }));
+      channel = await this.launcher.launch(binding.host, plan);
       driver = await binding.adapter.connect(channel, profile);
     } catch (error) {
+      this.launching.delete(id);
       await this.store.setStatus(tenantId, id, 'failed');
-      await this.launcher.remove(binding.host, id).catch((e: unknown) => this.removeFailed(tenantId, id, e));
+      await this.launcher.remove(binding.host, id).catch((e: unknown) => this.removeFailed(tenantId, id, binding.host, e));
       this.log({ event: 'instance.start-failed', tenantId, instanceId: id, error: String(error) });
       throw new DomainError('unavailable', '内核运行时暂不可用，请稍后再试');
     }
-    const live: Live = { record, driver, channel, profile, healthFailures: 0 };
+    const live: Live = {
+      record,
+      driver,
+      channel,
+      profile,
+      healthFailures: 0,
+      adapter: binding.adapter,
+      plan,
+      generation: 0,
+      unsubscribe: () => undefined,
+      crashStreak: 0,
+      readySince: this.clock.now().getTime(),
+      drainRequested: false,
+    };
     this.live.set(id, live);
-    driver.onEvent((event) => {
-      if (event.type === 'instance.exited') void this.fail(live, 'exited');
-      for (const listener of this.eventListeners) listener(id, event);
-    });
+    this.launching.delete(id);
+    this.attach(live, driver, channel);
     record.status = 'ready';
     await this.store.setStatus(tenantId, id, 'ready');
     this.log({ event: 'instance.ready', tenantId, instanceId: id, kernelVersion });
     return live;
   }
 
+  /** Makes `driver` the instance's current driver; events of any earlier driver are ignored from now on. */
+  private attach(l: Live, driver: KernelDriver, channel: StdioChannel): void {
+    l.unsubscribe();
+    const generation = ++l.generation;
+    l.driver = driver;
+    l.channel = channel;
+    l.unsubscribe = driver.onEvent((event) => {
+      if (generation !== l.generation) return;
+      if (event.type === 'instance.exited') void this.crashed(l, 'exited');
+      for (const listener of this.eventListeners) listener(l.record.id, event);
+    });
+  }
+
+  private canRecoverInPlace(l: Live): boolean {
+    return l.adapter.capabilities.resume && l.plan.stateDirs.length > 0;
+  }
+
+  private async crashed(l: Live, reason: string): Promise<void> {
+    if (this.canRecoverInPlace(l)) this.recover(l, reason);
+    else await this.fail(l, reason);
+  }
+
+  /**
+   * In-place recovery (spec 009, ADR-0017). Idempotent per crash: while a restart runs, further triggers return.
+   * Up to backoffMs.length attempts; a crash streak of MAX_CRASH_STREAK (crashes sooner than stableMs after
+   * becoming ready) gives up without another attempt.
+   */
+  private recover(l: Live, reason: string): void {
+    if (l.recovering !== undefined || !this.live.has(l.record.id) || l.record.status === 'failed') return;
+    const now = this.clock.now().getTime();
+    l.crashStreak = now - l.readySince < this.stableMs ? l.crashStreak + 1 : 1;
+    // Detach from the dead driver at once: its exit, or a 4002 close of the old relay, is not a new crash.
+    l.generation++;
+    l.unsubscribe();
+    l.unsubscribe = () => undefined;
+    this.log({ event: 'instance.crashed', tenantId: l.record.tenantId, instanceId: l.record.id, reason, crashStreak: l.crashStreak });
+    if (l.crashStreak >= MAX_CRASH_STREAK || this.stopped) {
+      void this.giveUp(l, this.stopped ? 'shutdown' : 'crash-loop');
+      return;
+    }
+    const phase = this.relaunchInPlace(l);
+    l.recovering = phase;
+    void phase.then(async (ok) => {
+      // Instance-level recovery ends here: drivers are available before sessions are resumed (spec 009 C1).
+      l.recovering = undefined;
+      if (!ok) return this.giveUp(l, this.stopped ? 'shutdown' : 'relaunch-failed');
+      await this.notifyRecovery('recovered', l);
+      if (l.record.status === 'draining' && l.record.activeSessions === 0) await this.stop(l, 'stopped');
+    });
+  }
+
+  private async relaunchInPlace(l: Live): Promise<boolean> {
+    const { tenantId, id, host } = { tenantId: l.record.tenantId, id: l.record.id, host: l.record.host };
+    const started = this.clock.now().getTime();
+    l.record.status = 'starting';
+    l.record.restarts = l.crashStreak;
+    await this.store.setStatus(tenantId, id, 'starting').catch(() => undefined);
+    await this.store.setRestarts(tenantId, id, l.crashStreak).catch(() => undefined);
+    await this.notifyRecovery('recovering', l);
+    for (let attempt = 0; attempt < this.backoffMs.length; attempt++) {
+      await new Promise((r) => setTimeout(r, this.backoffMs[attempt]).unref());
+      if (this.stopped || !this.live.has(id)) return false;
+      try {
+        const channel = await this.bounded(this.launcher.relaunch(host, id, l.plan));
+        const driver = await this.bounded(l.adapter.connect(channel, l.profile));
+        if (this.stopped || !this.live.has(id)) {
+          // Shut down meanwhile: do not resurrect it (no ready status, no session resume).
+          await driver.shutdown().catch(() => undefined);
+          await this.launcher.remove(host, id).catch((e: unknown) => this.removeFailed(tenantId, id, host, e));
+          return false;
+        }
+        this.attach(l, driver, channel);
+        l.healthFailures = 0;
+        l.readySince = this.clock.now().getTime();
+        l.record.status = l.drainRequested ? 'draining' : 'ready';
+        await this.store.setStatus(tenantId, id, l.record.status).catch(() => undefined);
+        this.log({ event: 'instance.recovered', tenantId, instanceId: id, attempt: attempt + 1, ms: l.readySince - started });
+        return true;
+      } catch (error) {
+        this.log({ event: 'instance.relaunch-failed', tenantId, instanceId: id, attempt: attempt + 1, error: String(error) });
+      }
+    }
+    return false;
+  }
+
+  private async bounded<T>(work: Promise<T>): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        work,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('relaunch timeout')), this.relaunchTimeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async giveUp(l: Live, reason: string): Promise<void> {
+    if (!this.live.has(l.record.id)) return; // shutdown already stopped it
+    this.log({ level: 'alert', event: 'instance.recover-gave-up', tenantId: l.record.tenantId, instanceId: l.record.id, reason });
+    await this.stop(l, 'failed');
+    await this.notifyFailure(l.record.tenantId, l.record.id);
+  }
+
   private async stop(l: Live, status: 'stopped' | 'failed'): Promise<void> {
     this.live.delete(l.record.id);
+    l.unsubscribe();
     l.record.status = status;
     await this.store.setStatus(l.record.tenantId, l.record.id, status).catch(() => undefined);
     await l.driver.shutdown().catch(() => undefined);
-    await this.launcher.remove(l.record.host, l.record.id).catch((e: unknown) => this.removeFailed(l.record.tenantId, l.record.id, e));
+    await this.launcher.remove(l.record.host, l.record.id).catch((e: unknown) => this.removeFailed(l.record.tenantId, l.record.id, l.record.host, e));
   }
 
   /** Marks the instance failed, interrupts its sessions, and restarts the route with backoff. */
@@ -227,6 +457,17 @@ export class RuntimePool {
 
   /** One health round: hung kernels (healthFailuresBeforeKill consecutive failures) are killed. */
   async checkHealth(): Promise<void> {
+    if (this.checking) return; // a slow round (hung runtime-host) must not pile up behind itself
+    this.checking = true;
+    try {
+      await this.checkHealthRound();
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  private async checkHealthRound(): Promise<void> {
+    await this.retryPending();
     await Promise.all(
       [...this.live.values()].map(async (l) => {
         const binding = this.kernels.resolve(l.record.kernelVersion);
@@ -244,8 +485,13 @@ export class RuntimePool {
         } catch {
           l.healthFailures++;
           if (l.healthFailures >= this.healthFailuresBeforeKill) {
-            await l.channel.kill().catch(() => undefined);
-            await this.fail(l, 'health-check');
+            // In-place recovery stops the hung process itself (a remote channel's kill() would delete the
+            // instance directory); kernels without it keep the spec 003 path.
+            if (this.canRecoverInPlace(l)) this.recover(l, 'health-check');
+            else {
+              await l.channel.kill().catch(() => undefined);
+              await this.fail(l, 'health-check');
+            }
           }
         } finally {
           clearTimeout(timer);
@@ -268,6 +514,8 @@ export class RuntimePool {
   async drain(tenantId: string, instanceId: string): Promise<void> {
     const l = this.live.get(instanceId);
     if (l === undefined || l.record.tenantId !== tenantId) throw new DomainError('not-found', '实例不存在');
+    l.drainRequested = true;
+    if (l.recovering !== undefined) return; // applied when the restart completes
     l.record.status = 'draining';
     await this.store.setStatus(tenantId, instanceId, 'draining');
     if (l.record.activeSessions === 0) await this.stop(l, 'stopped');
@@ -287,10 +535,14 @@ export class RuntimePool {
   async reconcileOnStartup(): Promise<number> {
     const orphans = await this.store.liveAcrossTenants();
     for (const o of orphans) {
-      await this.launcher.remove(o.host, o.id).catch((e: unknown) => this.removeFailed(o.tenantId, o.id, e));
+      await this.launcher.remove(o.host, o.id).catch((e: unknown) => this.removeFailed(o.tenantId, o.id, o.host, e));
       await this.store.setStatus(o.tenantId, o.id, 'failed');
       await this.notifyFailure(o.tenantId, o.id);
     }
+    // No instance survives a server restart (single server, spec 009 AC6): remove whatever the hosts still run,
+    // including instances whose earlier removal failed. Unreachable hosts are swept on later health rounds.
+    const hosts = new Set(this.kernels.versions().map((v) => this.kernels.resolve(v)?.host).filter((h): h is string => h !== undefined));
+    for (const host of hosts) if (!(await this.sweepHost(host))) this.pendingSweeps.add(host);
     return orphans.length;
   }
 
@@ -302,6 +554,7 @@ export class RuntimePool {
     this.stopped = true;
     if (this.healthTimer) clearInterval(this.healthTimer);
     for (const l of Array.from(this.live.values())) await this.stop(l, 'stopped'); // copy: stop() mutates the map
+    await this.retryPending();
   }
 
   /** For tests and diagnostics. */

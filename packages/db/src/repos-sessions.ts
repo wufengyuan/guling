@@ -41,6 +41,9 @@ export class PgInstanceStore implements InstanceStore {
   async setSessions(tenantId: string, id: string, n: number): Promise<void> {
     await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_instances set active_sessions = $2, updated_at = now() where id = $1', [id, n]));
   }
+  async setRestarts(tenantId: string, id: string, n: number): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_instances set restarts = $2, updated_at = now() where id = $1', [id, n]));
+  }
   async list(tenantId: string): Promise<InstanceRecord[]> {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<InstanceRow>('select * from kernel_instances order by started_at desc limit 200'));
     return rows.map(toInstance);

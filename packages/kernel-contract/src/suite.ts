@@ -15,6 +15,10 @@ export interface ContractFactory {
   launch(plan: LaunchPlan, secrets: Record<string, string>): StdioChannel | Promise<StdioChannel>;
   /** Kernel-native tool names that must not be callable in a space instance (local exec, files, network…). */
   forbiddenToolNames: readonly string[];
+  /** Ends the instance's process, keeping its directory (a crash). Remote channels' kill() deletes it: not that. */
+  crash(instanceId: string, channel: StdioChannel): Promise<void>;
+  /** In-place restart keeping the plan's stateDirs (ADR-0017). */
+  relaunch(plan: LaunchPlan, secrets: Record<string, string>): StdioChannel | Promise<StdioChannel>;
 }
 
 export interface ContractRig {
@@ -55,11 +59,15 @@ function buildWorkspace(root: string, marker: string): string {
 
 const lastRequestFor = (sim: SimModelServer, needle: string) => sim.requests.toReversed().find((r) => JSON.stringify(r.body).includes(needle));
 
+const toolNames = (body: { tools?: { function: { name: string } }[] }) => (body.tools ?? []).map((t) => t.function.name).toSorted();
+
 export function runContractSuite(name: string, makeFactory: () => Promise<ContractFactory>): void {
   describe(`内核契约：${name}`, () => {
     let factory: ContractFactory;
     let channel: StdioChannel;
+    let profile: KernelProfile;
     const rig = {} as ContractRig;
+    const SECRETS = { GULING_MODEL_KEY: 'contract-key' };
 
     beforeAll(async () => {
       factory = await makeFactory();
@@ -68,12 +76,12 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
       rig.events = [];
       rig.credentials = [];
       const root = mkdtempSync(join(tmpdir(), `guling-contract-${name}-`));
-      const profile = KernelProfile.parse({
+      profile = KernelProfile.parse({
         modelGateway: { baseUrl: rig.sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: ORCH, contextWindow: 131072 }, { id: EXEC, contextWindow: 131072 }], defaultModel: ORCH },
       });
       rig.workspace = buildWorkspace(root, profile.instructionRootMarker);
       const plan = factory.adapter.plan({ instanceId: 'contract-1', profile });
-      channel = await factory.launch(plan, { GULING_MODEL_KEY: 'contract-key' });
+      channel = await factory.launch(plan, SECRETS);
       rig.driver = await factory.adapter.connect(channel, profile);
       rig.driver.onEvent((e) => rig.events.push(e));
       rig.mount = (credential: string) => {
@@ -188,6 +196,63 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
         expect(modelPayload.includes(credential)).toBe(false);
         expect(eventPayload.includes(credential)).toBe(false);
       }
+    });
+
+    /** A separate instance per recovery case: crashing it must not affect the shared one. */
+    async function ownInstance(): Promise<{ plan: LaunchPlan; channel: StdioChannel; driver: KernelDriver }> {
+      const plan = factory.adapter.plan({ instanceId: `contract-r-${randomBytes(3).toString('hex')}`, profile });
+      const ch = await factory.launch(plan, SECRETS);
+      return { plan, channel: ch, driver: await factory.adapter.connect(ch, profile) };
+    }
+
+    it('REQ-SES-002 原地重启后恢复会话：历史延续、新凭据生效、工具集与指令不变、30 秒内就绪', async (ctx) => {
+      if (!factory.adapter.capabilities.resume) ctx.skip();
+      const inst = await ownInstance();
+      const s = await inst.driver.openSession({ workingDirectory: userDir('u1'), toolMounts: rig.mount(newCredential()) });
+      await inst.driver.prompt(s.sessionId, '[[say:resume-before]] RESUME-MARKER-1');
+      const before = lastRequestFor(rig.sim, 'resume-before')!.body;
+      await factory.crash(inst.plan.instanceId, inst.channel);
+      const started = Date.now();
+      const ch = await factory.relaunch(inst.plan, SECRETS);
+      const driver = await factory.adapter.connect(ch, profile);
+      expect(Date.now() - started).toBeLessThan(30_000);
+      const fresh = newCredential();
+      await driver.resumeSession(s.sessionId, { workingDirectory: userDir('u1'), toolMounts: rig.mount(fresh) });
+      const calls = rig.tools.calls.length;
+      expect((await driver.prompt(s.sessionId, `${whoami()} resume-after`)).stopReason).toBe('end_turn');
+      const after = lastRequestFor(rig.sim, 'resume-after')!.body;
+      expect(JSON.stringify(after.messages)).toContain('RESUME-MARKER-1');
+      expect(rig.tools.calls.slice(calls).map((c) => c.credential)).toEqual([fresh]);
+      // Nothing new became visible across the restart (ADR-0017 R16): same tools, same instructions.
+      expect(toolNames(after)).toEqual(toolNames(before));
+      // The history the kernel sends after the restart starts with exactly what it sent before (system prompt and
+      // instructions included); the next message is the reply to that turn — no newly injected context in between.
+      expect(after.messages.slice(0, before.messages.length)).toEqual(before.messages);
+      expect((after.messages[before.messages.length] as { role?: string } | undefined)?.role).toBe('assistant');
+      await expect(driver.resumeSession('00000000-0000-4000-8000-000000000000', { workingDirectory: userDir('u1'), toolMounts: [] })).rejects.toThrow();
+      await driver.shutdown();
+    });
+
+    it('NFR-AVL-002 同实例 20 个会话原地重启后恢复率 ≥ 95%', async (ctx) => {
+      if (!factory.adapter.capabilities.resume) ctx.skip();
+      const inst = await ownInstance();
+      const sessions = await Promise.all(Array.from({ length: 20 }, () => inst.driver.openSession({ workingDirectory: userDir('u1'), toolMounts: rig.mount(newCredential()) })));
+      await Promise.all(sessions.map((s, i) => inst.driver.prompt(s.sessionId, `[[say:rate-${i}-before]]`)));
+      await factory.crash(inst.plan.instanceId, inst.channel);
+      const driver = await factory.adapter.connect(await factory.relaunch(inst.plan, SECRETS), profile);
+      const outcomes = await Promise.all(
+        sessions.map(async (s, i) => {
+          try {
+            await driver.resumeSession(s.sessionId, { workingDirectory: userDir('u1'), toolMounts: rig.mount(newCredential()) });
+            const r = await driver.prompt(s.sessionId, `[[say:rate-${i}-after]]`);
+            return r.stopReason === 'end_turn' && JSON.stringify(lastRequestFor(rig.sim, `rate-${i}-after`)?.body.messages ?? []).includes(`rate-${i}-before`);
+          } catch {
+            return false;
+          }
+        }),
+      );
+      expect(outcomes.filter(Boolean).length).toBeGreaterThanOrEqual(19);
+      await driver.shutdown();
     });
 
     it('REQ-SES-006 实例退出时上报 instance.exited 且挂起调用失败', async () => {

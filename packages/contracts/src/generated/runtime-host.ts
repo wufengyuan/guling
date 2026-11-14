@@ -62,6 +62,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/instances/{instanceId}/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 原地重启实例（ADR-0017）
+         * @description 使用创建时已校验并保存的启动计划，不接受请求体。进程仍在运行时先终止（关闭 stdin，宽限后 SIGTERM / SIGKILL）；
+         *     旧连接以关闭码 4002 关闭；删除实例根下除 `stateDirs` 以外的全部内容并按计划重建，再启动进程。
+         *     状态目录顶层是符号链接或非目录时拒绝（422）；不存在时创建为空目录。返回新的一次性 attach 令牌，实例 id 不变。
+         *
+         */
+        post: operations["restartInstance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/instances/{instanceId}/stdio": {
         parameters: {
             query?: never;
@@ -72,7 +95,7 @@ export interface paths {
         /**
          * WebSocket 升级；二进制帧双向中继 stdin / stdout
          * @description 需同时携带 `x-attach-token`（创建实例时返回）。同一时刻只允许一个连接。未连接期间的输出有界缓冲（默认 4 MiB，超出即终止实例）。
-         *     进程退出时以关闭码 4000 关闭连接，关闭原因为 JSON `{ code, signal }`。
+         *     进程退出时以关闭码 4000 关闭连接，关闭原因为 JSON `{ code, signal }`；原地重启时旧连接以 4002 关闭。
          *
          */
         get: operations["attachStdio"];
@@ -116,6 +139,8 @@ export interface components {
             dirs?: string[];
             /** @description 由宿主按名注入的密钥变量；值永不随计划传输 */
             secretEnv?: string[];
+            /** @description 原地重启时保留的内核状态目录（单段路径、属于 dirs；ADR-0017）；宿主不读其内容 */
+            stateDirs?: string[];
         };
     };
     responses: {
@@ -241,6 +266,38 @@ export interface operations {
             };
             401: components["responses"]["Error"];
             404: components["responses"]["Error"];
+        };
+    };
+    restartInstance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已重启 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        instanceId: string;
+                        /** Format: date-time */
+                        startedAt: string;
+                        /** @description 一次性 attach 令牌 */
+                        attachToken: string;
+                    };
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            429: components["responses"]["Error"];
         };
     };
     attachStdio: {

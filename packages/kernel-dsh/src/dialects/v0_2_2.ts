@@ -149,6 +149,8 @@ export const v0_2_2: DshDialect = {
       NARB_DISABLE_NATIVE_CACHE: '1',
     },
     dirs: ['home', 'dsh-home', 'agents-home'],
+    // Experiment V6: session/resume needs DSH_HOME only; HOME and DSH_AGENTS_HOME are rebuilt empty.
+    stateDirs: ['dsh-home'],
   },
   modelBinding: { providerRoute: PROVIDER_ROUTE },
   providerLayer,

@@ -19,6 +19,11 @@ export const KernelCapabilities = z.object({
   /** Sessions can switch model independently (ADR-0012 executor sessions need this). */
   perSessionModel: z.boolean(),
   cancel: z.boolean(),
+  /**
+   * After an in-place restart that keeps the plan's `stateDirs`, `resumeSession` restores sessions (ADR-0017).
+   * The platform only recovers in place when the plan also declares `stateDirs`; `resume` without them means
+   * "resume within one process" and a crash takes the interrupt path.
+   */
   resume: z.boolean(),
   /** The kernel may ask the client to approve local actions; Guling always rejects (ADR-0013). */
   externalPermissionRequests: z.boolean(),

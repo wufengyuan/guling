@@ -4,7 +4,7 @@ import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import type { CredentialContext } from './credentials.ts';
 import { DomainError } from './errors.ts';
-import type { SessionService } from './sessions.ts';
+import { RECOVERY_DEADLINE_MS, type SessionService } from './sessions.ts';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import type { TenancyService } from './tenancy.ts';
 import { normalizeForRules, sensitiveFindings } from './workspace.ts';
@@ -240,6 +240,20 @@ export class ApprovalService {
 
   /** Event + delivery into the session (same serial queue as user messages). */
   private async finish(a: ApprovalRecord): Promise<void> {
+    // Spec 009 AC3: the session is being resumed after an instance restart. Never block the decision (or the
+    // sweep) on it: deliver in the background once the session — not merely its instance — is back. Called after
+    // the decision committed, so no background work is spawned inside a transaction (ADR-0016).
+    if (await this.sessions.recoveryPending(a.tenantId, a.sessionId)) {
+      void this.sessions
+        .whenSessionRecovered(a.tenantId, a.sessionId, RECOVERY_DEADLINE_MS)
+        .then(() => this.deliverResult(a))
+        .catch(() => undefined);
+      return;
+    }
+    await this.deliverResult(a);
+  }
+
+  private async deliverResult(a: ApprovalRecord): Promise<void> {
     const result = a.status === 'answered' ? `已回答：${a.answer ?? ''}` : a.status === 'expired' ? '已超时（按拒绝处理）' : '已拒绝';
     const delivered = await this.sessions.deliver(a.tenantId, a.sessionId, `[古灵待办 ${shortId(a.id)}] ${result}`, 'approval').catch(() => false);
     await this.sessions.events

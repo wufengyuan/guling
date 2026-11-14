@@ -2,6 +2,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile } from '@guling/kernel-port';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { CredentialService, EventLog, RuntimePool, SessionService, WorkspaceService, type AuditEvent, type Principal, type TenancyService } from '../src/index.ts';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { MemoryCredentialStore } from './fakes.ts';
 import { MemoryEvents, MemoryFs, MemoryInstances, MemoryInstructions, MemoryKernels, MemoryLauncher, MemorySessions } from './runtime-fakes.ts';
 
@@ -21,16 +23,31 @@ afterEach(async () => {
   for (const p of pools.splice(0)) await p.shutdown();
 });
 
-function setup(sweep: { tenantId: string; id: string; reason: 'expired' | 'access-ended' }[] = []) {
+function setup(sweep: { tenantId: string; id: string; reason: 'expired' | 'access-ended' }[] = [], options: { resumable?: boolean; backoffMs?: number[]; gatewayUrl?: string; auditFails?: (type: string) => boolean } = {}) {
   const launcher = new MemoryLauncher();
-  const pool = new RuntimePool({ store: new MemoryInstances(), launcher, kernels: new MemoryKernels() }, { backoffMs: [10] });
+  const poolKernels = new MemoryKernels();
+  poolKernels.adapter.resumable = options.resumable ?? true;
+  const pool = new RuntimePool({ store: new MemoryInstances(), launcher, kernels: poolKernels }, { backoffMs: options.backoffMs ?? [10] });
   pools.push(pool);
   const credStore = new MemoryCredentialStore();
   const sessions = new MemorySessions();
   const events = new MemoryEvents();
   const audits: AuditEvent[] = [];
-  const tenancy = { assertCanEnterSpace: async (p: Principal, s: string) => { if (!p.spaceRoles.has(s)) throw Object.assign(new Error('no'), { status: 403 }); } } as unknown as TenancyService;
-  const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'K', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
+  const principals = new Map<string, Principal>([
+    [alice.memberId, alice],
+    [bob.memberId, bob],
+  ]);
+  const tenancy = {
+    assertCanEnterSpace: async (p: Principal, s: string) => {
+      if (!p.spaceRoles.has(s)) throw Object.assign(new Error('no'), { status: 403 });
+    },
+    principal: async (_t: string, m: string) => {
+      const p = principals.get(m);
+      if (p === undefined) throw Object.assign(new Error('disabled'), { status: 401 });
+      return p;
+    },
+  } as unknown as TenancyService;
+  const profile = KernelProfile.parse({ modelGateway: { baseUrl: options.gatewayUrl ?? sim.url, apiKeyEnv: 'K', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
   const svc = new SessionService({
     pool,
     kernels: new MemoryKernels(),
@@ -39,11 +56,16 @@ function setup(sweep: { tenantId: string; id: string; reason: 'expired' | 'acces
     credentials: new CredentialService(credStore),
     store: sessions,
     events: new EventLog(events),
-    audit: { record: (e) => void audits.push(e) },
+    audit: {
+      record: (e) => {
+        if (options.auditFails?.(e.type)) throw new Error('audit down');
+        audits.push(e);
+      },
+    },
     sweepSource: { toClose: async () => sweep },
     config: { profileFor: async () => profile, kernelVersionFor: async () => '1.0.0', credentialHeader: 'x-guling-session', maxQueuedPrompts: 2 },
   });
-  return { svc, launcher, credStore, sessions, events, audits };
+  return { svc, launcher, credStore, sessions, events, audits, pool, principals };
 }
 
 describe('REQ-SES-004 / REQ-SES-007 会话', () => {
@@ -125,7 +147,7 @@ describe('REQ-SES-004 / REQ-SES-007 会话', () => {
   });
 
   it('spec 005: session lifecycle is audited; a kernel permission rejection is audited without its title', async () => {
-    const { svc, audits, launcher } = setup();
+    const { svc, audits, launcher } = setup([], { resumable: false });
     const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
     await svc.close(alice, s.id);
     expect(audits.map((a) => [a.type, a.actor])).toEqual([
@@ -198,8 +220,8 @@ describe('NFR-SEC-002 会话凭据随会话失效', () => {
     await expect(svc.prompt(alice, s.id, 'x')).rejects.toMatchObject({ status: 409 });
   });
 
-  it('an instance crash interrupts the session, revokes its credential and tells the user', async () => {
-    const { svc, launcher, credStore, events, sessions } = setup();
+  it('an instance crash without in-place recovery interrupts the session, revokes its credential and tells the user', async () => {
+    const { svc, launcher, credStore, events, sessions } = setup([], { resumable: false });
     const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
     launcher.channels.get(s.instanceId)!.crash();
     await expect.poll(() => sessions.rows.get(s.id)!.status).toBe('interrupted');
@@ -212,5 +234,106 @@ describe('NFR-SEC-002 会话凭据随会话失效', () => {
     const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
     sessions.rows.get(s.id)!.expiresAt = new Date(Date.now() - 1);
     expect((await svc.get(alice, s.id)).status).toBe('closed');
+  });
+});
+
+const live = (credStore: MemoryCredentialStore, sessionId: string) => [...credStore.rows.values()].filter((r) => r.sessionId === sessionId && !r.revoked);
+const types = (events: MemoryEvents, sessionId: string) => events.rows.filter((e) => e.sessionId === sessionId).map((e) => e.type);
+
+describe('REQ-SES-002 原地恢复会话（规格 009）', () => {
+
+  it('AC2: resumes with a rotated credential, audits it, and the conversation continues with its history', async () => {
+    const { svc, launcher, credStore, events, sessions, audits } = setup();
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    await svc.prompt(alice, s.id, '[[say:恢复前]] HISTORY-MARKER');
+    await expect.poll(() => types(events, s.id)).toContain('turn.end');
+    const keyOf = (sessionId: string) => [...credStore.rows.entries()].filter(([, r]) => r.sessionId === sessionId && !r.revoked).map(([hash]) => hash);
+    const [before] = keyOf(s.id);
+    launcher.channels.get(s.instanceId)!.crash();
+    await expect.poll(() => types(events, s.id)).toContain('session.recovered');
+    expect(types(events, s.id).filter((t) => t.startsWith('session.recover'))).toEqual(['session.recovering', 'session.recovered']);
+    expect(sessions.rows.get(s.id)!.status).toBe('active');
+    const after = keyOf(s.id);
+    expect(after).toHaveLength(1);
+    expect(after[0]).not.toBe(before);
+    expect(audits.filter((a) => a.type === 'session.recovered')).toEqual([expect.objectContaining({ actor: 'system', target: s.id, after: { instanceId: s.instanceId } })]);
+    const marker = sim.requests.length;
+    await svc.prompt(alice, s.id, '[[say:恢复后]]');
+    await expect.poll(() => types(events, s.id).filter((t) => t === 'turn.end').length).toBe(2);
+    expect(JSON.stringify(sim.requests.slice(marker).map((r) => r.body.messages))).toContain('HISTORY-MARKER');
+  });
+
+  it('AC2: one session that cannot be resumed is interrupted alone, its slot released; the others recover', async () => {
+    const { svc, launcher, sessions, principals, pool } = setup();
+    const a = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    const b = await svc.create(bob, { spaceId: SPACE, purpose: 'clinical' });
+    expect(b.instanceId).toBe(a.instanceId);
+    principals.delete(bob.memberId); // bob was disabled while the instance was down
+    launcher.channels.get(a.instanceId)!.crash();
+    await expect.poll(() => sessions.rows.get(b.id)!.status).toBe('interrupted');
+    await expect.poll(() => svc.isRecovering(a.id)).toBe(false);
+    expect(sessions.rows.get(a.id)!.status).toBe('active');
+    expect((await pool.list(T)).find((i) => i.id === a.instanceId)!.activeSessions).toBe(1);
+  });
+
+  it('AC2: an audit failure on recovery interrupts the session (granting access is not an ADR-0016 exception)', async () => {
+    const { svc, launcher, sessions, credStore } = setup([], { auditFails: (t) => t === 'session.recovered' });
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    launcher.channels.get(s.instanceId)!.crash();
+    await expect.poll(() => sessions.rows.get(s.id)!.status).toBe('interrupted');
+    expect(live(credStore, s.id)).toHaveLength(0);
+  });
+
+  it('a session closed while its instance restarts is not resumed and keeps no credential', async () => {
+    const { svc, launcher, sessions, credStore, events, pool } = setup([], { backoffMs: [150] });
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    launcher.channels.get(s.instanceId)!.crash();
+    await expect.poll(() => svc.isRecovering(s.id)).toBe(true);
+    await svc.close(alice, s.id);
+    await expect.poll(() => pool.driverOf(s.instanceId) !== undefined, { timeout: 2000 }).toBe(true);
+    await expect.poll(() => svc.isRecovering(s.id)).toBe(false);
+    expect(sessions.rows.get(s.id)!.status).toBe('closed');
+    expect(live(credStore, s.id)).toHaveLength(0);
+    expect(types(events, s.id)).not.toContain('session.recovered');
+  });
+
+  it('AC3: messages and cancel during recovery are refused with 503; in-flight and queued turns fail', async () => {
+    // A model gateway that never answers keeps the first turn in flight.
+    const hang = createServer(() => undefined);
+    await new Promise<void>((r) => hang.listen(0, '127.0.0.1', r));
+    const { svc, launcher, events } = setup([], { backoffMs: [300], gatewayUrl: `http://127.0.0.1:${(hang.address() as AddressInfo).port}/v1` });
+    try {
+      const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+      await svc.prompt(alice, s.id, '第一条');
+      await svc.prompt(alice, s.id, '第二条（排队）');
+      launcher.channels.get(s.instanceId)!.crash();
+      await expect.poll(() => svc.isRecovering(s.id)).toBe(true);
+      await expect(svc.prompt(alice, s.id, '恢复中')).rejects.toMatchObject({ status: 503 });
+      await expect(svc.cancel(alice, s.id)).rejects.toMatchObject({ status: 503 });
+      await expect.poll(() => types(events, s.id).filter((t) => t === 'turn.failed').length).toBe(2);
+      await expect.poll(() => types(events, s.id)).toContain('session.recovered');
+      expect(types(events, s.id).filter((t) => t === 'turn.failed')).toHaveLength(2); // the queued one did not run on the new process
+    } finally {
+      hang.closeAllConnections();
+      await new Promise((r) => hang.close(r));
+    }
+  });
+});
+
+describe('规格 009 安全审查 M3：恢复整体失败', () => {
+  it('when the session listing fails after the restart, the sessions are abandoned: credential revoked, not stuck recovering', async () => {
+    const { svc, launcher, sessions, credStore, pool } = setup([], { backoffMs: [100] });
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    launcher.channels.get(s.instanceId)!.crash();
+    await expect.poll(() => svc.isRecovering(s.id)).toBe(true);
+    const real = sessions.activeOnInstance.bind(sessions);
+    sessions.activeOnInstance = async () => {
+      throw new Error('database unavailable');
+    };
+    await expect.poll(() => pool.driverOf(s.instanceId) !== undefined, { timeout: 2000 }).toBe(true);
+    await expect.poll(() => svc.isRecovering(s.id)).toBe(false);
+    sessions.activeOnInstance = real;
+    expect(live(credStore, s.id)).toHaveLength(0);
+    expect(sessions.rows.get(s.id)!.status).toBe('interrupted');
   });
 });

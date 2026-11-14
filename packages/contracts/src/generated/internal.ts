@@ -259,7 +259,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 发送消息；同一会话串行处理，排队上限 4（含执行中的一轮，超出 429）。结果经事件流推送。 */
+        /** @description 发送消息；同一会话串行处理，排队上限 4（含执行中的一轮，超出 429）。结果经事件流推送。内核实例正在恢复时 503（规格 009）。 */
         post: operations["sendMessage"];
         delete?: never;
         options?: never;
@@ -276,7 +276,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 取消进行中的回合。 */
+        /** @description 取消进行中的回合。内核实例正在恢复时 503（规格 009）。 */
         post: operations["cancelSession"];
         delete?: never;
         options?: never;
@@ -1259,6 +1259,7 @@ export interface operations {
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
             429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     cancelSession: {
@@ -1284,6 +1285,7 @@ export interface operations {
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     streamSessionEvents: {

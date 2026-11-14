@@ -3,9 +3,31 @@ import type { KernelAdapter, KernelDriver, KernelProfile, LaunchPlan, StdioChann
 import { FakeKernelAdapter } from '@guling/kernel-contract';
 import type { ApprovalRecord, ApprovalStatus, ApprovalStore, EventStore, InstanceRecord, InstanceStore, NewApproval, InstructionScope, InstructionStore, KernelRegistry, RuntimeLauncher, SessionRecord, SessionStore, StoredEvent, WorkspaceFs } from '../src/index.ts';
 
+/**
+ * In-memory kernel channel. With a `disk`, it plays the fake kernel's placeholder process (ADR-0017): it reports the
+ * sessions on disk at start and stores every `save` line, so an in-place restart that reuses the disk can resume.
+ */
 export class TestChannel implements StdioChannel {
-  readable = new ReadableStream<Uint8Array>();
-  writable = new WritableStream<Uint8Array>();
+  readable: ReadableStream<Uint8Array>;
+  writable: WritableStream<Uint8Array>;
+  constructor(disk: Record<string, unknown> = {}) {
+    this.readable = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(`${JSON.stringify({ type: 'state', sessions: disk })}\n`));
+      },
+    });
+    let buffer = '';
+    this.writable = new WritableStream<Uint8Array>({
+      write(chunk) {
+        buffer += new TextDecoder().decode(chunk);
+        for (let i = buffer.indexOf('\n'); i >= 0; i = buffer.indexOf('\n')) {
+          const message = JSON.parse(buffer.slice(0, i)) as { type: string; session: { id: string } };
+          buffer = buffer.slice(i + 1);
+          if (message.type === 'save') disk[message.session.id] = structuredClone(message.session);
+        }
+      },
+    });
+  }
   private resolveExit!: (v: { code: number | null; signal: string | null }) => void;
   exited = new Promise<{ code: number | null; signal: string | null }>((r) => (this.resolveExit = r));
   crash(code = 1) {
@@ -18,18 +40,47 @@ export class TestChannel implements StdioChannel {
 
 export class MemoryLauncher implements RuntimeLauncher {
   channels = new Map<string, TestChannel>();
+  /** Per-instance state directory contents: kept by relaunch, fresh on launch. */
+  disks = new Map<string, Record<string, unknown>>();
   removed: string[] = [];
   failNext = false;
+  /** In-place restarts: instance id and the plan's state dirs. */
+  relaunches: { id: string; stateDirs: string[] }[] = [];
+  failRelaunches = 0;
+  failRemoves = 0;
+  failList = false;
+  async relaunch(_host: string, id: string, plan: LaunchPlan) {
+    // Like runtime-host: a still-running process is stopped first.
+    await this.channels.get(id)?.kill();
+    this.relaunches.push({ id, stateDirs: [...plan.stateDirs] });
+    if (this.failRelaunches > 0) {
+      this.failRelaunches--;
+      throw new Error('relaunch failed');
+    }
+    const c = new TestChannel(this.disks.get(id) ?? {});
+    this.channels.set(id, c);
+    return c;
+  }
+  async list() {
+    if (this.failList) throw new Error('runtime-host unreachable');
+    return [...this.channels.keys()].filter((id) => !this.removed.includes(id));
+  }
   async launch(_host: string, plan: LaunchPlan) {
     if (this.failNext) {
       this.failNext = false;
       throw new Error('runtime-host down');
     }
-    const c = new TestChannel();
+    const disk = {};
+    this.disks.set(plan.instanceId, disk);
+    const c = new TestChannel(disk);
     this.channels.set(plan.instanceId, c);
     return c;
   }
   async remove(_host: string, id: string) {
+    if (this.failRemoves > 0) {
+      this.failRemoves--;
+      throw new Error('remove failed');
+    }
     this.removed.push(id);
   }
 }
@@ -38,9 +89,14 @@ export class MemoryLauncher implements RuntimeLauncher {
 export class HangableAdapter implements KernelAdapter {
   private readonly inner = new FakeKernelAdapter();
   readonly descriptor = this.inner.descriptor;
-  readonly capabilities = this.inner.capabilities;
   readonly nativeTools = this.inner.nativeTools;
   hang = false;
+  /** false: behave like a kernel without in-place recovery (spec 003 path). */
+  resumable = true;
+  connects = 0;
+  get capabilities() {
+    return { ...this.inner.capabilities, resume: this.resumable };
+  }
   mountedToolName(m: string, t: string) {
     return this.inner.mountedToolName(m, t);
   }
@@ -48,6 +104,7 @@ export class HangableAdapter implements KernelAdapter {
     return this.inner.plan(r);
   }
   async connect(channel: StdioChannel, profile: KernelProfile): Promise<KernelDriver> {
+    this.connects++;
     const driver = await this.inner.connect(channel, profile);
     const original = driver.healthCheck!.bind(driver);
     driver.healthCheck = (ms: number) => (this.hang ? new Promise<void>(() => undefined) : original(ms));
@@ -80,6 +137,10 @@ export class MemoryInstances implements InstanceStore {
   async setSessions(_t: string, id: string, n: number) {
     const r = this.rows.get(id);
     if (r) r.activeSessions = n;
+  }
+  async setRestarts(_t: string, id: string, n: number) {
+    const r = this.rows.get(id);
+    if (r) r.restarts = n;
   }
   async list(t: string) {
     return [...this.rows.values()].filter((r) => r.tenantId === t);

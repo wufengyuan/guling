@@ -3,14 +3,19 @@ import { z } from 'zod';
 const RelativePath = z
   .string()
   .min(1)
-  .refine((p) => !p.startsWith('/') && !p.split('/').includes('..'), { message: 'path must be relative to the instance root and must not contain ..' });
+  .refine((p) => !p.startsWith('/') && !p.split('/').includes('..'), { message: 'path must be relative to the instance root and must not contain ..' })
+  // Normalised form only: no '.' or empty segments, so prefix checks against state dirs cannot be dodged.
+  .refine((p) => p.split('/').every((seg) => seg !== '' && seg !== '.'), { message: 'path must not contain empty or . segments' });
 
 /**
  * Everything needed to start one kernel instance, as plain data. Produced by a KernelAdapter and executed
  * by the kernel-agnostic runtime-host (ADR-0009). Paths are relative to the instance root directory;
  * the token `${INSTANCE_ROOT}` inside args/env is replaced by the host with the absolute root.
  */
-export const LaunchPlan = z.object({
+const head = (p: string) => p.split('/')[0];
+
+export const LaunchPlan = z
+  .object({
   instanceId: z.string().regex(/^[a-z0-9][a-z0-9-]{2,62}$/),
   command: z.string().min(1),
   args: z.array(z.string()),
@@ -24,7 +29,23 @@ export const LaunchPlan = z.object({
   dirs: z.array(RelativePath).default([]),
   /** Names of env vars the host must fill from its own secret store (never sent in the plan). */
   secretEnv: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/)).default([]),
-});
+  /**
+   * Directories kept across an in-place restart (ADR-0017): the kernel's own state, never read by Guling.
+   * Everything else under the instance root is rebuilt. Single segments only, inside `dirs`.
+   */
+  stateDirs: z.array(RelativePath).default([]),
+})
+  .superRefine((plan, ctx) => {
+    for (const dir of plan.stateDirs) {
+      const issue = (message: string) => ctx.addIssue({ code: 'custom', path: ['stateDirs'], message });
+      if (dir.includes('/')) issue(`state dir must be a single path segment: ${dir}`);
+      if (!plan.dirs.includes(dir)) issue(`state dir must be listed in dirs: ${dir}`);
+      if (head(plan.launchDir) === dir) issue(`state dir must not contain the launch directory: ${dir}`);
+      if (plan.files.some((f) => head(f.path) === dir)) issue(`state dir must not contain plan files: ${dir}`);
+      // Everything under a state dir is the kernel's: the host creates nothing inside it.
+      if (plan.dirs.some((d) => d !== dir && head(d) === dir)) issue(`state dir must not contain other plan dirs: ${dir}`);
+    }
+  });
 export type LaunchPlan = z.infer<typeof LaunchPlan>;
 export type LaunchPlanInput = z.input<typeof LaunchPlan>;
 

@@ -42,6 +42,8 @@ export interface DshDialect {
     env: Record<string, string>;
     /** Instance-relative directories created before start. */
     dirs: readonly string[];
+    /** Kept across in-place restarts (ADR-0017); the kernel's own session state. */
+    stateDirs: readonly string[];
   };
   modelBinding: { providerRoute: string };
   /** Provider layer: every model goes through the Guling gateway (kernel-surface #3, #4). */

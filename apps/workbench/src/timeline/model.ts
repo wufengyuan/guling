@@ -144,6 +144,11 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
         if (turn) Object.assign(turn, { done: true, failed: e.message ?? '本轮处理失败' });
         break;
       }
+      // Spec 009 AC7: an in-place instance restart is a notice, not an end — the input stays usable.
+      case 'session.recovering':
+      case 'session.recovered':
+        t.notices.push({ seq: e.seq, type: e.type, text: e.reason ?? (e.type === 'session.recovering' ? '正在恢复会话' : '会话已恢复'), at: e.at });
+        break;
       case 'session.interrupted':
       case 'session.closed':
         t.notices.push({ seq: e.seq, type: e.type, text: e.reason ?? (e.type === 'session.closed' ? '会话已关闭' : '会话已中断'), at: e.at });

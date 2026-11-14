@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildEnv, checkArgs, launchLocal, resolveInside } from '../src/index.ts';
+import { LaunchPlan } from '@guling/kernel-port';
+import { buildEnv, checkArgs, launchLocal, relaunchLocal, resolveInside } from '../src/index.ts';
 
 const ENTRY_DIR = mkdtempSync(join(tmpdir(), 'launcher-entry-'));
 const ENTRY = join(ENTRY_DIR, 'entry.mjs');
@@ -88,5 +89,89 @@ describe('REQ-KER-008 与内核无关的启动器', () => {
 
   it('refuses commands outside the allowlist', () => {
     expect(detailOf(() => launchLocal(plan({ command: '/bin/sh' }), { rootDir: tmpdir(), secrets: { GW_KEY: 'k' }, ...policy }))).toBe('command not allowed: /bin/sh');
+  });
+});
+
+const statePlan = () => plan({ dirs: ['home', 'state'], stateDirs: ['state'] });
+const bad = (extra: Record<string, unknown>) => () => LaunchPlan.parse(plan(extra));
+
+describe('REQ-SES-002 原地重启（规格 009 AC1，ADR-0017）', () => {
+
+  it('keeps only the state directories, rebuilds everything else and starts the plan again', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'launcher-'));
+    const p = statePlan();
+    const first = launchLocal(p, { rootDir, secrets: { GW_KEY: 'k1' }, ...policy });
+    await first.exited;
+    const root = join(rootDir, p.instanceId);
+    // What the previous process left behind: kernel state, plus things that must not survive.
+    writeFileSync(join(root, 'state', 'session.json'), 'kept');
+    writeFileSync(join(root, 'home', 'planted'), 'x');
+    writeFileSync(join(root, 'launch', '.env'), 'X=1');
+    writeFileSync(join(root, 'patches', '0.yml'), 'tampered');
+    writeFileSync(join(root, 'stray'), 'x');
+    const again = relaunchLocal(p, { rootDir, secrets: { GW_KEY: 'k2' }, ...policy });
+    const out = JSON.parse(await new Response(again.readable).text()) as { key: string };
+    await again.exited;
+    expect(out.key).toBe('k2');
+    expect(readFileSync(join(root, 'state', 'session.json'), 'utf8')).toBe('kept');
+    expect(readFileSync(join(root, 'patches', '0.yml'), 'utf8')).toBe('- id: x');
+    expect(readdirSync(join(root, 'home'))).toEqual([]);
+    expect(readdirSync(join(root, 'launch'))).toEqual([]);
+    expect(readdirSync(root).toSorted()).toEqual(['home', 'launch', 'patches', 'state']);
+  });
+
+  it('refuses a missing instance root, and a state directory that is a symlink or not a directory', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'launcher-'));
+    const opts = { rootDir, secrets: { GW_KEY: 'k' }, ...policy };
+    expect(detailOf(() => relaunchLocal(statePlan(), opts))).toMatch(/does not exist/);
+    const p = statePlan();
+    await launchLocal(p, opts).exited;
+    const root = join(rootDir, p.instanceId);
+    rmSync(join(root, 'state'), { recursive: true });
+    symlinkSync(tmpdir(), join(root, 'state'));
+    expect(detailOf(() => relaunchLocal(p, opts))).toMatch(/state directory/);
+    unlinkSync(join(root, 'state'));
+    writeFileSync(join(root, 'state'), 'file');
+    expect(detailOf(() => relaunchLocal(p, opts))).toMatch(/state directory/);
+    expect(readFileSync(join(root, 'state'), 'utf8')).toBe('file'); // nothing deleted on refusal
+  });
+
+  it('creates a missing state directory empty (the kernel then cannot resume)', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'launcher-'));
+    const opts = { rootDir, secrets: { GW_KEY: 'k' }, ...policy };
+    const p = statePlan();
+    await launchLocal(p, opts).exited;
+    rmSync(join(rootDir, p.instanceId, 'state'), { recursive: true });
+    await relaunchLocal(p, opts).exited;
+    expect(readdirSync(join(rootDir, p.instanceId, 'state'))).toEqual([]);
+  });
+
+  it('plans validate state directories: single segment, listed in dirs, apart from launch dir and files', () => {
+    expect(bad({ dirs: ['home', 'a/b'], stateDirs: ['a/b'] })).toThrow(/single path segment/);
+    expect(bad({ stateDirs: ['state'] })).toThrow(/listed in dirs/);
+    expect(bad({ dirs: ['home', 'launch'], stateDirs: ['launch'] })).toThrow(/launch directory/);
+    expect(bad({ dirs: ['home', 'patches'], stateDirs: ['patches'] })).toThrow(/plan files/);
+    expect(LaunchPlan.parse(statePlan()).stateDirs).toEqual(['state']);
+  });
+});
+
+describe('REQ-SES-002 状态目录不能被路径写法绕过（规格 009 安全审查 M2）', () => {
+  it('plans reject . and empty segments, and dirs nested in a state dir', () => {
+    expect(bad({ launchDir: './state/x', dirs: ['home', 'state'], stateDirs: ['state'] })).toThrow(/segments/);
+    expect(bad({ files: [{ path: './state/f', content: 'x' }], dirs: ['home', 'state'], stateDirs: ['state'] })).toThrow(/segments/);
+    expect(bad({ dirs: ['home', 'state', 'state/sub'], stateDirs: ['state'] })).toThrow(/other plan dirs/);
+    expect(bad({ dirs: ['.'], stateDirs: ['.'] })).toThrow(/segments/);
+    expect(bad({ launchDir: 'a//b' })).toThrow(/segments/);
+  });
+
+  it('relaunch never writes through a symlink planted inside a state dir', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'launcher-'));
+    const opts = { rootDir, secrets: { GW_KEY: 'k' }, ...policy };
+    const p = plan({ dirs: ['home', 'state'], stateDirs: ['state'] });
+    await launchLocal(p, opts).exited;
+    const outside = mkdtempSync(join(tmpdir(), 'outside-'));
+    symlinkSync(outside, join(rootDir, p.instanceId, 'state', 'sub'));
+    await relaunchLocal(p, opts).exited;
+    expect(readdirSync(outside)).toEqual([]); // the host created nothing through the planted link
   });
 });

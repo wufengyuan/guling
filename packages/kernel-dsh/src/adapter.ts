@@ -51,6 +51,7 @@ export class DshAdapter implements KernelAdapter {
       files: patches.map((p) => ({ path: p.name, content: p.content })),
       launchDir: 'launch',
       dirs: [...this.dialect.launch.dirs],
+      stateDirs: [...this.dialect.launch.stateDirs],
       secretEnv: [request.profile.modelGateway.apiKeyEnv],
     };
   }

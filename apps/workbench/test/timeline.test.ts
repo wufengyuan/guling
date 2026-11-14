@@ -78,3 +78,21 @@ describe('REQ-CH-001 AC6 时间线归并（队列模型）', () => {
     expect(t.notices[0]).toMatchObject({ type: 'session.interrupted', text: '内核实例异常' });
   });
 });
+
+describe('REQ-SES-002 实例原地恢复的提示（规格 009 AC7）', () => {
+  it('recovery events are notices: the session does not end, the failed turn is closed by turn.failed, later turns work', () => {
+    seq = 0;
+    const t = reduceEvents([
+      ev({ type: 'user.message', text: '第一条' }),
+      ev({ type: 'turn.failed', message: '本轮处理失败' }),
+      ev({ type: 'session.recovering', reason: '内核实例异常，正在恢复会话' }),
+      ev({ type: 'session.recovered', reason: '会话已恢复；中断时进行中的一轮未完成，如需请重新发送' }),
+      ev({ type: 'user.message', text: '第二条' }),
+    ]);
+    expect(t.ended).toBe(false);
+    expect(t.notices.map((n) => n.type)).toEqual(['session.recovering', 'session.recovered']);
+    expect(t.notices[1]!.text).toContain('会话已恢复');
+    expect(t.turns.map((x) => x.done)).toEqual([true, false]);
+  });
+});
+

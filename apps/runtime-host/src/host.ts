@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { KernelError, LaunchPlan, type StdioChannel } from '@guling/kernel-port';
-import { launchLocal, resolveInside, type LaunchPolicy } from '@guling/runtime-launcher';
+import { launchLocal, relaunchLocal, resolveInside, type LaunchPolicy } from '@guling/runtime-launcher';
 
 export interface HostConfig extends LaunchPolicy {
   secret: string;
@@ -27,6 +27,8 @@ export interface HostConfig extends LaunchPolicy {
 
 interface Instance {
   id: string;
+  /** The plan validated at creation; in-place restarts reuse it (callers cannot swap plans). */
+  plan: LaunchPlan;
   channel: StdioChannel;
   startedAt: string;
   attachTokenHash: Buffer;
@@ -114,11 +116,55 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
     }
   };
 
+  /**
+   * Restart and delete of one instance run one at a time (spec 009 review M1): otherwise a delete could remove the
+   * record of a process a concurrent restart just started (an orphan holding the model key), or two restarts could
+   * share one state directory.
+   */
+  const ops = new Map<string, Promise<unknown>>();
+  const serial = <T>(id: string, fn: () => Promise<T>): Promise<T> => {
+    const run = (ops.get(id) ?? Promise.resolve()).catch(() => undefined).then(fn);
+    const tail = run.catch(() => undefined);
+    ops.set(id, tail);
+    void tail.then(() => {
+      if (ops.get(id) === tail) ops.delete(id);
+    });
+    return run;
+  };
+
   const removeInstance = async (inst: Instance) => {
     await inst.channel.kill();
     inst.socket?.close(4001, 'deleted');
+    // Only the record we were asked to remove (never a successor started meanwhile).
+    if (instances.get(inst.id) !== inst) return;
     instances.delete(inst.id);
     rmSync(resolveInside(config.rootDir, inst.id), { recursive: true, force: true });
+  };
+
+  /** Registers a started process as the (new) record of its instance id. A fresh object per start: the previous
+   * process's exit callback only ever touches its own record. */
+  const track = (plan: LaunchPlan, channel: StdioChannel): { inst: Instance; attachToken: string } => {
+    const attachToken = randomBytes(32).toString('base64url');
+    const inst: Instance = {
+      id: plan.instanceId,
+      plan,
+      channel,
+      startedAt: new Date().toISOString(),
+      attachTokenHash: sha256(attachToken),
+      buffer: [],
+      buffered: 0,
+      writer: channel.writable.getWriter(),
+      writes: Promise.resolve(),
+    };
+    instances.set(inst.id, inst);
+    void channel.exited.then((exit) => {
+      inst.exit = exit;
+      // Exit status only: kernel stderr is never kept (it may carry sensitive data).
+      console.log(JSON.stringify({ msg: 'instance exited', instanceId: inst.id, code: exit.code, signal: exit.signal, uptimeMs: Date.now() - Date.parse(inst.startedAt) }));
+      inst.socket?.close(4000, JSON.stringify(exit));
+    });
+    void pumpOutput(inst);
+    return { inst, attachToken };
   };
 
   const http: Server = createServer((req, res) => {
@@ -133,32 +179,14 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
         const plan = parsed.data;
         if (instances.has(plan.instanceId)) return send(res, 409, { code: 'exists', message: '实例已存在' });
         if (running() >= maxInstances) return send(res, 429, { code: 'capacity', message: '实例数已达上限' });
-        let channel: StdioChannel;
+        let started: { inst: Instance; attachToken: string };
         try {
-          channel = launchLocal(plan, config);
+          started = track(plan, launchLocal(plan, config));
         } catch (error) {
           const detail = error instanceof KernelError ? error.detail : 'internal error';
           return send(res, 422, { code: 'launch-failed', message: '实例启动失败', details: [detail ?? ''] });
         }
-        const attachToken = randomBytes(32).toString('base64url');
-        const inst: Instance = {
-          id: plan.instanceId,
-          channel,
-          startedAt: new Date().toISOString(),
-          attachTokenHash: sha256(attachToken),
-          buffer: [],
-          buffered: 0,
-          writer: channel.writable.getWriter(),
-          writes: Promise.resolve(),
-        };
-        instances.set(inst.id, inst);
-        void channel.exited.then((exit) => {
-          inst.exit = exit;
-          // Exit status only: kernel stderr is never kept (it may carry sensitive data).
-          console.log(JSON.stringify({ msg: 'instance exited', instanceId: inst.id, code: exit.code, signal: exit.signal, uptimeMs: Date.now() - Date.parse(inst.startedAt) }));
-          inst.socket?.close(4000, JSON.stringify(exit));
-        });
-        void pumpOutput(inst);
+        const { inst, attachToken } = started;
         return send(res, 201, { instanceId: inst.id, startedAt: inst.startedAt, attachToken });
       }
 
@@ -166,12 +194,35 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
         return send(res, 200, [...instances.values()].map((i) => ({ instanceId: i.id, startedAt: i.startedAt, exit: i.exit ?? null, attached: i.socket !== undefined })));
       }
 
+      const restart = /^\/instances\/([a-z0-9-]+)\/restart$/.exec(url.pathname);
+      if (req.method === 'POST' && restart) {
+        return serial(restart[1]!, async () => {
+        const old = instances.get(restart[1]!);
+        if (old === undefined) return send(res, 404, { code: 'not-found', message: '实例不存在' });
+        // Close the old link first so the client sees 4002 (restarted), then stop a still-running process.
+        old.socket?.close(4002, 'restarted');
+        old.socket = undefined;
+        if (old.exit === undefined) await old.channel.kill();
+        if (running() >= maxInstances) return send(res, 429, { code: 'capacity', message: '实例数已达上限' });
+        let started: { inst: Instance; attachToken: string };
+        try {
+          started = track(old.plan, relaunchLocal(old.plan, config));
+        } catch (error) {
+          const detail = error instanceof KernelError ? error.detail : 'internal error';
+          return send(res, 422, { code: 'launch-failed', message: '实例重启失败', details: [detail ?? ''] });
+        }
+        return send(res, 201, { instanceId: started.inst.id, startedAt: started.inst.startedAt, attachToken: started.attachToken });
+        });
+      }
+
       const del = /^\/instances\/([a-z0-9-]+)$/.exec(url.pathname);
       if (req.method === 'DELETE' && del) {
-        const inst = instances.get(del[1]!);
-        if (inst === undefined) return send(res, 404, { code: 'not-found', message: '实例不存在' });
-        await removeInstance(inst);
-        return send(res, 204);
+        return serial(del[1]!, async () => {
+          const inst = instances.get(del[1]!);
+          if (inst === undefined) return send(res, 404, { code: 'not-found', message: '实例不存在' });
+          await removeInstance(inst);
+          return send(res, 204);
+        });
       }
       return send(res, 404, { code: 'not-found', message: '接口不存在' });
     })().catch(() => {

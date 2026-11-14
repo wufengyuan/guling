@@ -20,9 +20,11 @@ afterEach(async () => {
   for (const p of pools.splice(0)) await p.shutdown();
 });
 
-function setup(options: { auditFails?: (type: string) => boolean } = {}) {
+function setup(options: { auditFails?: (type: string) => boolean; resumable?: boolean; backoffMs?: number[] } = {}) {
   const launcher = new MemoryLauncher();
-  const pool = new RuntimePool({ store: new MemoryInstances(), launcher, kernels: new MemoryKernels() }, { backoffMs: [10] });
+  const poolKernels = new MemoryKernels();
+  poolKernels.adapter.resumable = options.resumable ?? true;
+  const pool = new RuntimePool({ store: new MemoryInstances(), launcher, kernels: poolKernels }, { backoffMs: options.backoffMs ?? [10] });
   pools.push(pool);
   const principals = new Map<string, Principal>([
     [alice.memberId, alice],
@@ -75,7 +77,7 @@ function setup(options: { auditFails?: (type: string) => boolean } = {}) {
     const s = await sessions.create(p, { spaceId: SPACE, purpose: 'clinical' });
     return { tenantId: T, memberId: p.memberId, spaceId: SPACE, sessionId: s.id, instanceId: s.instanceId, parentSessionId: null };
   };
-  return { approvals, sessions, store, events, audits, due, principals, sessionStore, contextOf, launcher };
+  return { approvals, sessions, store, events, audits, due, principals, sessionStore, contextOf, launcher, pool };
 }
 
 describe('REQ-APR-001 敏感提示（规格 006 AC9）', () => {
@@ -241,8 +243,8 @@ describe('REQ-APR-003 超时与取消', () => {
 });
 
 describe('REQ-APR-003 中断', () => {
-  it('an instance crash interrupts the session and cancels its pending to-dos', async () => {
-    const { approvals, store, audits, contextOf, launcher } = setup();
+  it('an instance crash without in-place recovery interrupts the session and cancels its pending to-dos', async () => {
+    const { approvals, store, audits, contextOf, launcher } = setup({ resumable: false });
     const ctx = await contextOf(alice);
     const a = await approvals.ask(ctx, { question: 'x' });
     launcher.channels.get(ctx.instanceId)!.crash();
@@ -273,5 +275,47 @@ describe('REQ-SES-007 内部投递', () => {
     await sessions.close(alice, ctx.sessionId);
     expect(await sessions.deliver(T, ctx.sessionId, 'hello', 'approval')).toBe(false);
     expect(await sessions.deliver(T, '99999999-9999-4999-8999-999999999999', 'x', 'approval')).toBe(false);
+  });
+});
+
+describe('REQ-APR-002 实例原地恢复期间的待办（规格 009 AC3）', () => {
+  it('a to-do survives an in-place restart; answering it while the session resumes returns at once and delivers afterwards', async () => {
+    const { approvals, store, events, contextOf, launcher, pool, sessions } = setup({ backoffMs: [150] });
+    const ctx = await contextOf(alice);
+    const a = await approvals.ask(ctx, { question: '选哪个方案？' });
+    launcher.channels.get(ctx.instanceId)!.crash();
+    await expect.poll(() => sessions.isRecovering(ctx.sessionId)).toBe(true);
+    const started = Date.now();
+    await approvals.decide(alice, a.id, { action: 'answer', text: '方案甲' });
+    expect(Date.now() - started).toBeLessThan(100); // never blocked by the recovery
+    expect(store.rows.get(a.id)!.status).toBe('answered');
+    expect(events.rows.some((e) => e.type === 'approval.resolved')).toBe(false);
+    // The instance becomes ready first; the answer waits for the session itself (spec 009 C1).
+    await expect.poll(() => pool.driverOf(ctx.instanceId) !== undefined, { timeout: 2000 }).toBe(true);
+    await expect.poll(() => events.rows.find((e) => e.type === 'approval.resolved')?.payload, { timeout: 3000 }).toMatchObject({ approvalId: a.id, delivered: true });
+    expect(events.rows.filter((e) => e.sessionId === ctx.sessionId).map((e) => e.type)).toEqual(expect.arrayContaining(['session.recovering', 'session.recovered', 'user.message']));
+  });
+
+  it('when the session cannot be resumed the answer is recorded as not delivered', async () => {
+    const { approvals, events, contextOf, launcher, principals, sessions } = setup({ backoffMs: [150] });
+    const ctx = await contextOf(alice);
+    const a = await approvals.ask(ctx, { question: '选哪个方案？' });
+    launcher.channels.get(ctx.instanceId)!.crash();
+    await expect.poll(() => sessions.isRecovering(ctx.sessionId)).toBe(true);
+    await approvals.decide(alice, a.id, { action: 'answer', text: '方案甲' });
+    principals.delete(alice.memberId); // member gone meanwhile: the resume is refused
+    await expect.poll(() => events.rows.find((e) => e.type === 'approval.resolved')?.payload, { timeout: 3000 }).toMatchObject({ approvalId: a.id, delivered: false });
+  });
+});
+
+describe('规格 009 安全审查 L5：崩溃后尚未登记的窗口', () => {
+  it('an answer in the window before the session is registered as recovering is still deferred and delivered', async () => {
+    const { approvals, events, contextOf, launcher, pool } = setup({ backoffMs: [150] });
+    const ctx = await contextOf(alice);
+    const a = await approvals.ask(ctx, { question: '选哪个方案？' });
+    launcher.channels.get(ctx.instanceId)!.crash();
+    await expect.poll(() => pool.isRecovering(ctx.instanceId)).toBe(true);
+    await approvals.decide(alice, a.id, { action: 'answer', text: '方案乙' });
+    await expect.poll(() => events.rows.find((e) => e.type === 'approval.resolved')?.payload, { timeout: 3000 }).toMatchObject({ approvalId: a.id, delivered: true });
   });
 });

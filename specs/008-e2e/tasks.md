@@ -10,4 +10,4 @@ spec: 008-e2e
 - [x] T004 `console.spec.ts`：AC4 管理链路
 - [x] T005 `tabs.spec.ts`：AC5 多标签一致
 - [x] T006 `.github/workflows/e2e.yml`（仅手动触发、不上传制品）；文档同步（CLAUDE.md 命令、arc42 05、规格 006 遗留项、PRD-channel 注记、路线图、进展日志）
-- [ ] T007 全量验证：check、isolation、contract、smoke、e2e；2.12 完成后打本地附注 tag `v0.2.0-skeleton`
+- [x] T007 全量验证：check、isolation、contract、smoke、e2e；2.12 完成后打本地附注 tag `v0.2.0-skeleton`

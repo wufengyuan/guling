@@ -7,11 +7,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { RateLimiter, type RuntimeLauncher } from '@guling/core';
 import { FakeKernelAdapter, startToolServer, type ContractToolServer } from '@guling/kernel-contract';
-import { launchLocal } from '@guling/runtime-launcher';
 import type { Database } from '@guling/db';
 import { localDbConfig } from '@guling/db/local';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { buildApp } from '../src/app.ts';
+import { localTestLauncher } from './local-launcher.ts';
 import { bootstrap } from '../src/bootstrap.ts';
 import { composeServices } from '../src/composition.ts';
 import type { ServerDeps } from '../src/context.ts';
@@ -37,10 +37,7 @@ beforeAll(async () => {
   await bootstrap(config, { tenantCode: A.code, tenantName: 'A', admin: A.admin, password: A.password });
   await bootstrap(config, { tenantCode: B.code, tenantName: 'B', admin: B.admin, password: B.password });
   const rootDir = mkdtempSync(join(tmpdir(), 'guling-fake-instances-'));
-  const launcher: RuntimeLauncher = {
-    launch: async (_host, plan) => launchLocal(plan, { rootDir, secrets: { K: 'k', GULING_MODEL_KEY: 'k' }, allowedEntries: [plan.args[0]!], allowedEnv: ['HOME'] }),
-    remove: async () => undefined,
-  };
+  const launcher: RuntimeLauncher = localTestLauncher(rootDir);
   const composed = composeServices(
     { appUrl: config.appUrl },
     { hosts: { '1.0.0': 'local', '1.0.1': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, modelIds: ['sim-orchestrator'], workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), toolBusUrl: tools.url, adapterFor: () => new FakeKernelAdapter() },

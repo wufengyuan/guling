@@ -20,6 +20,7 @@ import {
   type ApprovalKind,
   type AuditSink,
   type KernelRegistry,
+  type PoolOptions,
   type RuntimeLauncher,
   type WorkspaceFs,
 } from '@guling/core';
@@ -43,7 +44,7 @@ import {
   type DbConfig,
 } from '@guling/db';
 import { DshAdapter, supportMatrix } from '@guling/kernel-dsh';
-import { launchRemote } from '@guling/runtime-launcher';
+import { launchRemote, listRemote, relaunchRemote } from '@guling/runtime-launcher';
 import type { ServerDeps } from './context.ts';
 
 export { CREDENTIAL_HEADER } from './context.ts';
@@ -124,8 +125,12 @@ export function dshRegistry(config: RuntimeConfig, log: (event: Record<string, u
 export function remoteLauncher(secret: string): RuntimeLauncher {
   return {
     launch: (host, plan) => launchRemote({ baseUrl: host, secret }, plan),
+    // runtime-host reuses the plan it validated at creation (spec 009); ours is not sent.
+    relaunch: (host, instanceId) => relaunchRemote({ baseUrl: host, secret }, instanceId),
+    list: (host) => listRemote({ baseUrl: host, secret }),
     async remove(host, instanceId) {
-      const res = await fetch(`${host}/instances/${instanceId}`, { method: 'DELETE', headers: { authorization: `Bearer ${secret}` } });
+      // Bounded: a hung runtime-host must not stall health rounds (the removal is retried later).
+      const res = await fetch(`${host}/instances/${encodeURIComponent(instanceId)}`, { method: 'DELETE', headers: { authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(30_000) });
       // 404: already gone. Anything else means the process may still run (and hold the model key).
       if (!res.ok && res.status !== 404) throw new Error(`runtime-host DELETE ${instanceId}: HTTP ${res.status}`);
     },
@@ -137,7 +142,7 @@ export function composeServices(
   runtime: RuntimeConfig,
   log: (e: Record<string, unknown>) => void = () => undefined,
   launcher: RuntimeLauncher = remoteLauncher(runtime.hostSecret),
-  overrides: { audit?: (db: Database) => AuditSink } = {},
+  overrides: { audit?: (db: Database) => AuditSink; pool?: Omit<PoolOptions, 'log'> } = {},
 ): { db: Database; deps: ServerDeps; credentials: CredentialService } {
   const db = new Database(config);
   // Every business change and its audit row commit together through the ambient transaction (ADR-0016).
@@ -147,7 +152,7 @@ export function composeServices(
   const credentials = new CredentialService(new PgCredentialStore(db));
   const tenancy = new TenancyService({ repo: new PgTenancyRepo(db), sessions: webSessions, credentials, audit, tx });
   const kernels = dshRegistry(runtime, log);
-  const pool = new RuntimePool({ store: new PgInstanceStore(db), launcher, kernels }, { log });
+  const pool = new RuntimePool({ store: new PgInstanceStore(db), launcher, kernels }, { ...overrides.pool, log });
   const instructionStore = new PgInstructionStore(db);
   const profile = KernelProfile.parse({
     modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: runtime.modelIds.map((id) => ({ id, contextWindow: 131072 })), defaultModel: runtime.modelIds[0]! },

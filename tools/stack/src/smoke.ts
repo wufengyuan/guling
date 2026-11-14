@@ -260,10 +260,78 @@ export const auditChainCheck: Check = async (env, ctx) => {
   return { name: 'server：审计哈希链校验', ok: r.code === 0 && lines.length === 1 && lines[0]!.startsWith('✔') && count > 0, detail: lines[0]?.slice(0, 80) ?? `exit ${r.code}` };
 };
 
+/** Reads an SSE stream until `until` matches the accumulated text (or the timeout). */
+async function readEvents(base: string, cookie: string, sessionId: string, until: (text: string) => boolean, timeoutMs: number): Promise<string> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let text = '';
+  try {
+    const stream = await fetch(`${base}/api/sessions/${sessionId}/events`, { headers: { cookie }, signal: ctrl.signal });
+    const reader = stream.body!.getReader();
+    while (!until(text)) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += new TextDecoder().decode(value);
+    }
+  } catch {
+    // timeout: return what arrived
+  } finally {
+    clearTimeout(timer);
+    ctrl.abort();
+  }
+  return text;
+}
+
+/**
+ * Spec 009 AC5 on real DSH: kill the kernel process of the one busy instance inside runtime-dsh (no ps / pkill in
+ * the image: scan /proc, match the instance directory in the arguments, never this script); the session must be resumed
+ * and answer again.
+ * Runs after the session and to-do checks closed their sessions, so exactly one instance is busy.
+ */
+export const recoveryCheck: Check = async (env, ctx) => {
+  const name = 'server + DSH：杀掉内核进程后会话原地恢复并继续对话';
+  const base = `http://127.0.0.1:${env.EDGE_PORT}`;
+  try {
+    const res = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }) });
+    const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    const json = { 'content-type': 'application/json', cookie };
+    const me = (await (await fetch(`${base}/api/me`, { headers: { cookie } })).json()) as { member: { id: string } };
+    const space = (await (await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: json, body: JSON.stringify({ name: `冒烟恢复-${Date.now()}` }) })).json()) as { id: string };
+    await fetch(`${base}/api/admin/spaces/${space.id}/members/${me.member.id}`, { method: 'PUT', headers: json, body: JSON.stringify({ roles: ['member'] }) });
+    const session = (await (await fetch(`${base}/api/sessions`, { method: 'POST', headers: json, body: JSON.stringify({ spaceId: space.id, purpose: 'clinical' }), signal: AbortSignal.timeout(60000) })).json()) as { id: string };
+    try {
+      await fetch(`${base}/api/sessions/${session.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: '[[say:恢复前回复]] SMOKE-RECOVERY-MARKER' }) });
+      const first = await readEvents(base, cookie, session.id, (t) => t.includes('event: turn.end'), 60000);
+      if (!first.includes('恢复前回复')) return { name, ok: false, detail: `no first reply: ${first.slice(0, 200)}` };
+      const instances = (await (await fetch(`${base}/api/admin/instances`, { headers: { cookie } })).json()) as { id: string; status: string; activeSessions: number }[];
+      const busy = instances.filter((i) => i.status === 'ready' && i.activeSessions > 0);
+      if (busy.length !== 1) return { name, ok: false, detail: `expected exactly one busy instance, found ${busy.length}` };
+      const instanceId = busy[0]!.id;
+      const kill = ctx.exec('runtime-dsh', [
+        ...nodeEval(
+          "const fs=require('fs');const id=process.argv[1];let n=0;for(const p of fs.readdirSync('/proc')){if(!/^[0-9]+$/.test(p)||Number(p)===process.pid)continue;try{const a=fs.readFileSync('/proc/'+p+'/cmdline','utf8').split(String.fromCharCode(0));if(a.some(x=>x.includes('/'+id+'/'))){process.kill(Number(p),'SIGKILL');n++}}catch{}}console.log(n);process.exit(n>0?0:2)",
+        ),
+        instanceId,
+      ]);
+      if (kill.code !== 0) return { name, ok: false, detail: `kill ${instanceId}: exit ${kill.code} ${kill.stdout.trim()}` };
+      const recovered = await readEvents(base, cookie, session.id, (t) => t.includes('event: session.recovered') || t.includes('event: session.interrupted'), 60000);
+      if (!recovered.includes('event: session.recovered')) return { name, ok: false, detail: `not recovered: ${recovered.slice(-300)}` };
+      await fetch(`${base}/api/sessions/${session.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: '[[say:恢复后回复]]' }) });
+      const after = await readEvents(base, cookie, session.id, (t) => t.includes('恢复后回复') && t.split('event: turn.end').length > 2, 60000);
+      const ok = after.includes('恢复后回复');
+      return { name, ok, detail: ok ? `instance ${instanceId}: killed ${kill.stdout.trim()} process(es), session recovered and replied` : `no reply after recovery: ${after.slice(-300)}` };
+    } finally {
+      await fetch(`${base}/api/sessions/${session.id}`, { method: 'DELETE', headers: { cookie } }).catch(() => undefined);
+    }
+  } catch (error) {
+    return { name, ok: false, detail: String(error) };
+  }
+};
+
 export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck];
 
-/** Run after the other checks: the audit chain must include what the session and approval checks just wrote. */
-export const FINAL_CHECKS: Check[] = [auditChainCheck];
+/** Run after the other checks, in order: recovery needs the other sessions closed; the audit chain must include what they wrote. */
+export const FINAL_CHECKS: Check[] = [recoveryCheck, auditChainCheck];
 
 export async function runChecks(env: Record<string, string>, ctx: CheckContext, checks: Check[] = CHECKS, finalChecks: Check[] = FINAL_CHECKS): Promise<CheckResult[]> {
   const first = await Promise.all(checks.map((check) => check(env, ctx)));

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runContractSuite } from '@guling/kernel-contract';
 import { KernelProfile } from '@guling/kernel-port';
-import { launchLocal } from '@guling/runtime-launcher';
+import { buildEnv, launchLocal, relaunchLocal } from '@guling/runtime-launcher';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { DIALECTS, DshAdapter, compilePatches, dialectFor } from '../src/index.ts';
 import { launchPolicyFor, localDshBin, productionVersion } from '../src/testing.ts';
@@ -21,7 +21,13 @@ const newAdapter = () => new DshAdapter({ version: VERSION, binPath, nodeCommand
 
 runContractSuite(`dsh-${VERSION}`, async () => {
   const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-instances-'));
-  return { adapter: newAdapter(), launch: (plan, secrets) => launchLocal(plan, { rootDir, secrets, ...policy }), forbiddenToolNames: dialect.forbiddenToolNames };
+  return {
+    adapter: newAdapter(),
+    launch: (plan, secrets) => launchLocal(plan, { rootDir, secrets, ...policy }),
+    forbiddenToolNames: dialect.forbiddenToolNames,
+    crash: (_id, channel) => channel.kill(),
+    relaunch: (plan, secrets) => relaunchLocal(plan, { rootDir, secrets, ...policy }),
+  };
 });
 
 describe(`DSH ${VERSION} 安全基线`, () => {
@@ -72,5 +78,29 @@ describe(`DSH ${VERSION} 安全基线`, () => {
     expect(payload).toContain('skills-check');
     expect(payload).not.toContain('<available_skills>');
     await driver.shutdown();
+  });
+
+  it('ADR-0017 R16 原地重启保留的 DSH_HOME 上，最终组合中的禁用行仍为禁用', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-r16-'));
+    const adapter = newAdapter();
+    const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
+    const plan = adapter.plan({ instanceId: 'r16-1', profile });
+    const channel = launchLocal(plan, { rootDir, secrets: { GULING_MODEL_KEY: 'k' }, ...policy });
+    const driver = await adapter.connect(channel, profile);
+    const ws = join(rootDir, 'ws', 'u');
+    mkdirSync(ws, { recursive: true });
+    const s = await driver.openSession({ workingDirectory: ws, toolMounts: [] });
+    await driver.prompt(s.sessionId, '[[say:r16]]');
+    await channel.kill(); // crash: the kernel's own state stays in dsh-home
+    // Compose the configuration the restarted kernel would get: the plan's own arguments and environment (from the
+    // dialect), with the kept DSH_HOME. Guling only points DSH at the directory; it never reads the files inside.
+    // More conservative than a real restart: HOME and DSH_AGENTS_HOME still hold whatever the old process left.
+    const root = join(rootDir, 'r16-1');
+    const args = plan.args.map((a) => a.split('${INSTANCE_ROOT}').join(root));
+    const dump = execFileSync(plan.command, [...args, '--dump-config'], { cwd: join(root, plan.launchDir), env: buildEnv(plan, root, { GULING_MODEL_KEY: 'k' }, policy.allowedEnv) }).toString();
+    const blocks = dump.split(/\n(?=- id: )/);
+    for (const row of dialect.disabledRows) {
+      for (const b of blocks.filter((x) => x.startsWith(`- id: ${row}\n`))) expect(b, row).toMatch(/\n {2}disabled: true/);
+    }
   });
 });

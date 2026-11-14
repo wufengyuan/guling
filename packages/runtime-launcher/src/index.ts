@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, normalize, relative, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { INSTANCE_ROOT_TOKEN, KernelError, LaunchPlan, type LaunchPlanInput, type StdioChannel } from '@guling/kernel-port';
 
@@ -72,15 +72,13 @@ export function buildEnv(plan: LaunchPlan, root: string, secrets: Record<string,
   return env;
 }
 
-export function launchLocal(input: LaunchPlanInput, options: LocalLaunchOptions): StdioChannel {
+/** Validates a plan against the host policy; returns the parsed plan and its instance root. */
+function prepare(input: LaunchPlanInput, options: LocalLaunchOptions): { plan: LaunchPlan; root: string; env: Record<string, string>; args: string[]; launchDir: string } {
   const plan = LaunchPlan.parse(input);
   const allowedCommands = options.allowedCommands ?? [process.execPath];
   if (!allowedCommands.includes(plan.command)) throw new KernelError('launch-failed', `command not allowed: ${plan.command}`);
   checkArgs(plan.args, { allowedEntries: options.allowedEntries ?? [], allowedFlags: options.allowedFlags ?? [] });
-
   const root = resolveInside(options.rootDir, plan.instanceId);
-  // A fresh directory per launch: reused directories could hold planted symlinks from a previous instance.
-  if (existsSync(root)) throw new KernelError('launch-failed', `instance directory already exists: ${plan.instanceId}`);
   const args = plan.args.map((a) => substitute(a, root));
   const env = buildEnv(plan, root, options.secrets, options.allowedEnv);
   const launchDir = resolveInside(root, plan.launchDir);
@@ -89,8 +87,12 @@ export function launchLocal(input: LaunchPlanInput, options: LocalLaunchOptions)
     const rel = relative(launchDir, target);
     if (!rel.startsWith('..') && !isAbsolute(rel)) throw new KernelError('launch-failed', `files must not be written into the launch directory: ${file.path}`);
   }
+  return { plan, root, env, args, launchDir };
+}
 
-  mkdirSync(root, { recursive: true, mode: 0o700 });
+/** Creates the plan's directories and files under an existing root and starts the process. */
+function materializeAndSpawn(p: ReturnType<typeof prepare>, options: LocalLaunchOptions, beforeSpawn: () => void = () => undefined): StdioChannel {
+  const { plan, root, env, args, launchDir } = p;
   for (const dir of plan.dirs) mkdirSync(resolveInside(root, dir), { recursive: true, mode: 0o700 });
   mkdirSync(launchDir, { recursive: true, mode: 0o700 });
   for (const file of plan.files) {
@@ -100,6 +102,7 @@ export function launchLocal(input: LaunchPlanInput, options: LocalLaunchOptions)
     writeFileSync(target, file.content, { mode: 0o600, flag: 'wx' });
   }
 
+  beforeSpawn();
   const child = spawn(plan.command, args, { cwd: launchDir, env, stdio: ['pipe', 'pipe', 'pipe'] });
   // Kernel stderr is diagnostic only and may contain sensitive data: drain it, never store it.
   child.stderr.resume();
@@ -125,4 +128,51 @@ export function launchLocal(input: LaunchPlanInput, options: LocalLaunchOptions)
   };
 }
 
-export { launchRemote, type RemoteHost } from './remote.ts';
+export function launchLocal(input: LaunchPlanInput, options: LocalLaunchOptions): StdioChannel {
+  const p = prepare(input, options);
+  // A fresh directory per launch: reused directories could hold planted symlinks from a previous instance.
+  if (existsSync(p.root)) throw new KernelError('launch-failed', `instance directory already exists: ${p.plan.instanceId}`);
+  mkdirSync(p.root, { recursive: true, mode: 0o700 });
+  return materializeAndSpawn(p, options);
+}
+
+/**
+ * In-place restart (ADR-0017): the instance root must exist; only the plan's `stateDirs` survive (they must be
+ * real directories, never symlinks); everything else is deleted and rebuilt from the plan. The caller must have
+ * stopped the previous process. Guling never reads what the state directories contain.
+ */
+export function relaunchLocal(input: LaunchPlanInput, options: LocalLaunchOptions): StdioChannel {
+  const p = prepare(input, options);
+  const rootStat = lstatOrUndefined(p.root);
+  if (rootStat === undefined || !rootStat.isDirectory()) throw new KernelError('launch-failed', `instance directory does not exist: ${p.plan.instanceId}`);
+  // Check every state directory before deleting anything: a refusal leaves the root untouched.
+  for (const dir of p.plan.stateDirs) {
+    const st = lstatOrUndefined(resolveInside(p.root, dir));
+    if (st !== undefined && (st.isSymbolicLink() || !st.isDirectory())) throw new KernelError('launch-failed', `state directory is not a real directory: ${dir}`);
+  }
+  // Defence in depth (plans are not trusted, ADR-0009): nothing the host writes may land inside a state dir.
+  const stateRoots = p.plan.stateDirs.map((d) => resolveInside(p.root, d));
+  const insideState = (target: string) => stateRoots.some((s) => target === s || target.startsWith(`${s}/`));
+  const created = [...p.plan.dirs.filter((d) => !p.plan.stateDirs.includes(d)), p.plan.launchDir, ...p.plan.files.map((f) => f.path)];
+  for (const path of created) if (insideState(resolveInside(p.root, path))) throw new KernelError('launch-failed', `plan writes into a state directory: ${path}`);
+  for (const entry of readdirSync(p.root)) {
+    if (!p.plan.stateDirs.includes(entry)) rmSync(join(p.root, entry), { recursive: true, force: true });
+  }
+  return materializeAndSpawn(p, options, () => {
+    // Re-check right before the start: a leftover process could have swapped a state dir for a symlink meanwhile.
+    for (const dir of p.plan.stateDirs) {
+      const st = lstatOrUndefined(resolveInside(p.root, dir));
+      if (st === undefined || st.isSymbolicLink() || !st.isDirectory()) throw new KernelError('launch-failed', `state directory is not a real directory: ${dir}`);
+    }
+  });
+}
+
+function lstatOrUndefined(path: string) {
+  try {
+    return lstatSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+export { launchRemote, listRemote, relaunchRemote, type RemoteHost } from './remote.ts';

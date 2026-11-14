@@ -55,6 +55,47 @@ export function instructionChain(cwd: string, marker: string): string[] {
 
 const toolName = (mount: string, tool: string): string => `mcp__${mount}__${tool}`;
 
+interface PersistedSession {
+  id: string;
+  cwd: string;
+  model: string;
+  history: unknown[];
+  closed: boolean;
+}
+
+/** First stdout line of the placeholder process; empty after 3 s (in-memory test channels print nothing). */
+async function readStateLine(readable: ReadableStream<Uint8Array>): Promise<Record<string, PersistedSession>> {
+  const reader = readable.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<undefined>((r) => {
+    timer = setTimeout(() => r(undefined), 3000);
+    timer.unref();
+  });
+  try {
+    while (!text.includes('\n')) {
+      const chunk = await Promise.race([reader.read(), timeout]);
+      if (chunk === undefined || chunk.done) return {};
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    const message = JSON.parse(text.slice(0, text.indexOf('\n'))) as { type?: string; sessions?: Record<string, PersistedSession> };
+    return message.type === 'state' ? (message.sessions ?? {}) : {};
+  } catch {
+    return {};
+  } finally {
+    clearTimeout(timer);
+    // Keep draining so the placeholder process never blocks on a full pipe.
+    void (async () => {
+      try {
+        for (;;) if ((await reader.read()).done) return;
+      } catch {
+        // channel gone
+      }
+    })();
+  }
+}
+
 class FakeDriver implements KernelDriver {
   private readonly sessions = new Map<string, FakeSession>();
   private readonly listeners = new Set<(event: HarnessEvent) => void>();
@@ -63,10 +104,22 @@ class FakeDriver implements KernelDriver {
   private readonly profile: KernelProfile;
   private readonly channel: StdioChannel;
 
+  /** Sessions the placeholder process reported from the instance directory at start (ADR-0017). */
+  private readonly persisted: Promise<Record<string, PersistedSession>>;
+  private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
+
   constructor(profile: KernelProfile, channel: StdioChannel) {
     this.profile = profile;
     this.channel = channel;
+    this.writer = channel.writable.getWriter();
+    this.persisted = readStateLine(channel.readable);
     void channel.exited.then(({ code, signal }) => this.onExit(code, signal));
+  }
+
+  /** Hands the session to the placeholder process, which keeps it in the instance's state directory. */
+  private save(s: FakeSession): void {
+    const session: PersistedSession = { id: s.id, cwd: s.cwd, model: s.model, history: s.history, closed: s.closed };
+    void this.writer.write(new TextEncoder().encode(`${JSON.stringify({ type: 'save', session })}\n`)).catch(() => undefined);
   }
 
   private emit(event: HarnessEvent): void {
@@ -106,7 +159,9 @@ class FakeDriver implements KernelDriver {
     const model = request.model ?? this.profile.modelGateway.defaultModel;
     this.assertModel(model);
     const id = randomUUID();
-    this.sessions.set(id, { id, cwd: request.workingDirectory, model, mounts: await this.mount(request.toolMounts), history: [], closed: false });
+    const session: FakeSession = { id, cwd: request.workingDirectory, model, mounts: await this.mount(request.toolMounts), history: [], closed: false };
+    this.sessions.set(id, session);
+    this.save(session);
     return { sessionId: id };
   }
 
@@ -160,6 +215,7 @@ class FakeDriver implements KernelDriver {
       throw error;
     } finally {
       s.abort = undefined;
+      if (!this.exited) this.save(s);
     }
   }
 
@@ -185,13 +241,21 @@ class FakeDriver implements KernelDriver {
   async closeSession(sessionId: string): Promise<void> {
     const s = this.session(sessionId);
     s.closed = true;
+    this.save(s);
     s.abort?.abort();
     await Promise.all(s.mounts.map((m) => m.client.close()));
   }
 
   async resumeSession(sessionId: string, request: Omit<OpenSessionRequest, 'model'>): Promise<void> {
-    const s = this.sessions.get(sessionId);
-    if (s === undefined || this.exited) throw new KernelError('closed', `session ${sessionId}`);
+    if (this.exited) throw new KernelError('closed', `session ${sessionId}`);
+    let s = this.sessions.get(sessionId);
+    if (s === undefined) {
+      // After an in-place restart the session exists only in the instance's state directory.
+      const p = (await this.persisted)[sessionId];
+      if (p === undefined || p.closed) throw new KernelError('closed', `session ${sessionId}`);
+      s = { id: p.id, cwd: p.cwd, model: p.model, history: p.history, mounts: [], closed: false };
+      this.sessions.set(sessionId, s);
+    }
     await Promise.all(s.mounts.map((m) => m.client.close()));
     s.mounts = await this.mount(request.toolMounts);
     s.cwd = request.workingDirectory;
@@ -241,7 +305,8 @@ export class FakeKernelAdapter implements KernelAdapter {
       env: { HOME: '${INSTANCE_ROOT}/home' },
       files: [],
       launchDir: 'launch',
-      dirs: ['home'],
+      dirs: ['home', 'state'],
+      stateDirs: ['state'],
       secretEnv: [request.profile.modelGateway.apiKeyEnv],
     };
   }

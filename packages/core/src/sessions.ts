@@ -1,5 +1,5 @@
 // Session proxy (spec 003 AC4–AC7): ownership, per-session queue, credentials, kernel event persistence.
-import type { HarnessEvent, KernelProfile, ToolMount } from '@guling/kernel-port';
+import type { HarnessEvent, KernelDriver, KernelProfile, ToolMount } from '@guling/kernel-port';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { authorize, type Principal } from './authz.ts';
 import type { Clock } from './clock.ts';
@@ -125,6 +125,8 @@ const mapKey = (instanceId: string, kernelSessionId: string) => `${instanceId}\u
 /** Titles come from the first message; one that looks like it names a person is replaced (spec 003 AC4). */
 const titleFrom = (text: string) => (sensitiveFindings(text).length > 0 ? '新会话' : text.slice(0, 40));
 const EARLY_TTL_MS = 30_000;
+/** Longer than the worst in-place recovery (backoff 1+4+16 s plus 3 × 20 s attempts). */
+export const RECOVERY_DEADLINE_MS = 120_000;
 const PERMISSION_AUDIT_WINDOW_MS = 60_000;
 const EARLY_MAX_EVENTS = 64;
 const EARLY_MAX_SESSIONS = 256;
@@ -154,6 +156,8 @@ export class SessionService {
   private sweeper: ReturnType<typeof setInterval> | undefined;
   private readonly permissionWindows = new Map<string, { since: number; suppressed: number }>();
   private readonly endedListeners: ((tenantId: string, sessionId: string) => Promise<void> | void)[] = [];
+  /** Sessions being resumed after an in-place instance restart (spec 009); `done` resolves with the outcome. */
+  private readonly recovering = new Map<string, { instanceId: string; done: Promise<boolean>; settle: (ok: boolean) => void }>();
 
   constructor(deps: {
     pool: RuntimePool;
@@ -185,6 +189,146 @@ export class SessionService {
     this.clock = deps.clock ?? systemClock;
     this.pool.onKernelEvent((instanceId, event) => void this.onKernelEvent(instanceId, event));
     this.pool.onInstanceFailure((tenantId, instanceId) => this.interruptInstance(tenantId, instanceId));
+    this.pool.onInstanceRecovery({
+      recovering: (tenantId, instanceId) => this.onRecovering(tenantId, instanceId),
+      recovered: (tenantId, instanceId, driver) => this.onRecovered(tenantId, instanceId, driver),
+    });
+  }
+
+  /** Whether the session is being resumed after an in-place instance restart. */
+  isRecovering(sessionId: string): boolean {
+    return this.recovering.has(sessionId);
+  }
+
+  /** Also true in the short window after a crash before the session is registered as recovering. */
+  async recoveryPending(tenantId: string, sessionId: string): Promise<boolean> {
+    if (this.recovering.has(sessionId)) return true;
+    const s = await this.store.get(tenantId, sessionId).catch(() => undefined);
+    return s !== undefined && s.status === 'active' && this.pool.isRecovering(s.instanceId);
+  }
+
+  /** Session-level: waits for its resume (true when resumed); outside a recovery, whether it can take messages. */
+  async whenSessionRecovered(tenantId: string, sessionId: string, timeoutMs: number): Promise<boolean> {
+    let entry = this.recovering.get(sessionId);
+    if (entry === undefined) {
+      const s = await this.store.get(tenantId, sessionId);
+      if (s === undefined || s.status !== 'active') return false;
+      // Crash window before registration: wait for the instance, then for the session's own resume.
+      if (this.pool.isRecovering(s.instanceId)) await this.pool.whenRecovered(s.instanceId, timeoutMs);
+      entry = this.recovering.get(sessionId);
+      if (entry === undefined) return this.pool.driverOf(s.instanceId) !== undefined && (await this.store.get(tenantId, sessionId))?.status === 'active';
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<boolean>((r) => {
+      timer = setTimeout(() => r(false), timeoutMs);
+      timer.unref();
+    });
+    try {
+      return await Promise.race([entry.done, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private settleRecovery(sessionId: string, ok: boolean): void {
+    const entry = this.recovering.get(sessionId);
+    if (entry === undefined) return;
+    this.recovering.delete(sessionId);
+    entry.settle(ok);
+  }
+
+  private async onRecovering(tenantId: string, instanceId: string): Promise<void> {
+    for (const s of await this.store.activeOnInstance(tenantId, instanceId)) {
+      if (!this.recovering.has(s.id)) {
+        let settle!: (ok: boolean) => void;
+        const done = new Promise<boolean>((r) => (settle = r));
+        this.recovering.set(s.id, { instanceId, done, settle });
+        // Never "recovering" forever (spec 009 review M3): past the longest possible recovery, give up on it.
+        setTimeout(() => {
+          if (this.recovering.has(s.id)) void this.abandonRecovery(tenantId, s.id, 'deadline');
+        }, RECOVERY_DEADLINE_MS).unref();
+      }
+      await this.events.append(tenantId, s.id, 'session.recovering', { reason: '内核实例异常，正在恢复会话' }).catch(() => undefined);
+    }
+  }
+
+  /**
+   * A recovery that cannot be completed: the session must not stay usable with its old credential. Revoke it
+   * (the database gate then refuses the kernel) and interrupt the session when its record can be read.
+   */
+  private async abandonRecovery(tenantId: string, sessionId: string, reason: string): Promise<void> {
+    this.log({ level: 'alert', event: 'session.recovery-abandoned', tenantId, sessionId, reason });
+    await this.credentials.revokeSession(tenantId, sessionId).catch((error: unknown) => {
+      this.log({ level: 'alert', event: 'credential.revoke-failed', tenantId, sessionId, error: String(error) });
+    });
+    const s = await this.store.get(tenantId, sessionId).catch(() => undefined);
+    if (s?.status === 'active') await this.interruptSession(tenantId, s.instanceId, s, this.pool.driverOf(s.instanceId) !== undefined);
+    this.settleRecovery(sessionId, false);
+  }
+
+  /** Resumes every active session of a restarted instance; one failure interrupts that session only. */
+  private async onRecovered(tenantId: string, instanceId: string, driver: KernelDriver): Promise<void> {
+    try {
+      await this.resumeAll(tenantId, instanceId, driver);
+    } catch (error) {
+      // The listing itself failed (e.g. the database is briefly down): abandon every session of this instance.
+      this.log({ level: 'alert', event: 'session.recovery-failed', tenantId, instanceId, error: String(error) });
+      for (const [sessionId, entry] of Array.from(this.recovering)) if (entry.instanceId === instanceId) await this.abandonRecovery(tenantId, sessionId, 'listing-failed');
+    }
+  }
+
+  private async resumeAll(tenantId: string, instanceId: string, driver: KernelDriver): Promise<void> {
+    for (const s of await this.store.activeOnInstance(tenantId, instanceId)) {
+      let ok = false;
+      try {
+        ok = await this.resumeOne(s, driver);
+      } catch (error) {
+        this.log({ level: 'warn', event: 'session.resume-failed', tenantId, sessionId: s.id, error: String(error) });
+      }
+      if (!ok) await this.interruptSession(tenantId, instanceId, s, true);
+      this.settleRecovery(s.id, ok);
+    }
+    // Sessions closed while the instance restarted: nothing to resume; make sure no credential survives.
+    for (const [sessionId, entry] of Array.from(this.recovering)) {
+      if (entry.instanceId !== instanceId) continue;
+      await this.credentials.revokeSession(tenantId, sessionId).catch(() => undefined);
+      this.settleRecovery(sessionId, false);
+    }
+  }
+
+  /**
+   * Spec 009 AC2: re-check the principal → revoke the old credential → issue a new one → resume with it → audit
+   * together with the "still active" check (granting access: no ADR-0016 exception, an audit failure throws).
+   */
+  private async resumeOne(s: SessionRecord, driver: KernelDriver): Promise<boolean> {
+    if (s.kernelSessionId === null) return false;
+    const p = await this.tenancy.principal(s.tenantId, s.memberId);
+    await this.tenancy.assertCanEnterSpace(p, s.spaceId);
+    await this.credentials.revokeSession(s.tenantId, s.id);
+    const profile = await this.config.profileFor(s.tenantId, s.spaceId);
+    const workingDirectory = await this.workspace.prepare(s.tenantId, s.spaceId, s.memberId, profile.instructionRootMarker).catch((error: unknown) => {
+      if (error instanceof DomainError && error.code === 'invalid') this.log({ level: 'alert', event: 'instructions.render-refused', tenantId: s.tenantId, spaceId: s.spaceId });
+      throw error;
+    });
+    const credential = await this.credentials.issue({ tenantId: s.tenantId, memberId: s.memberId, spaceId: s.spaceId, sessionId: s.id, instanceId: s.instanceId, parentSessionId: null });
+    await driver.resumeSession(s.kernelSessionId, { workingDirectory, toolMounts: this.mountsFor(s.instanceId, credential) });
+    await this.tx.inTenant(s.tenantId, async () => {
+      const current = await this.store.get(s.tenantId, s.id);
+      if (current?.status !== 'active') throw new DomainError('conflict', '会话已结束');
+      await this.audit.record({ type: 'session.recovered', tenantId: s.tenantId, actor: 'system', target: s.id, after: { instanceId: s.instanceId } });
+    });
+    await this.events.append(s.tenantId, s.id, 'session.recovered', { reason: '会话已恢复；中断时进行中的一轮未完成，如需请重新发送' }).catch(() => undefined);
+    return true;
+  }
+
+  /** Tool mounts carrying the session credential (the instance id in the URL is ours, never the model's). */
+  private mountsFor(instanceId: string, credential: string): ToolMount[] {
+    const headers = { [this.config.credentialHeader]: credential };
+    return this.config.toolBusUrl
+      ? [{ name: 'guling', url: this.config.toolBusUrl, headers }]
+      : this.config.hitlUrl
+        ? [{ name: 'guling', url: `${this.config.hitlUrl.replace(/\/+$/, '')}/mcp/i/${instanceId}`, headers }]
+        : [];
   }
 
   private async onKernelEvent(instanceId: string, event: HarnessEvent): Promise<void> {
@@ -244,26 +388,38 @@ export class SessionService {
   }
 
   private async interruptInstance(tenantId: string, instanceId: string): Promise<void> {
-    for (const s of await this.store.activeOnInstance(tenantId, instanceId)) {
-      // Revoke first: a credential must never outlive the session it was issued for. One failure must not stop
-      // the others; the database gate (session must be active) still blocks a credential whose revoke failed.
-      try {
-        // Revoke first, in its own transaction: it must survive any failure of the status write below. Then
-        // status + audit (ADR-0016 exception: the audit rides in a savepoint, failures alert).
-        await this.credentials.revokeSession(tenantId, s.id);
-        await this.tx.inTenant(tenantId, async () => {
-          if (await this.store.setStatus(tenantId, s.id, 'interrupted', ['starting', 'active'])) {
-            await auditOrAlert(this.audit, { type: 'session.interrupted', tenantId, actor: 'system', target: s.id, after: { instanceId } }, this.log);
-          }
-        });
-        if (s.kernelSessionId) this.byKernelSession.delete(mapKey(instanceId, s.kernelSessionId));
-        this.queues.delete(s.id);
-        await this.events.append(tenantId, s.id, 'session.interrupted', { reason: '内核实例异常，会话已中断，请新建会话' }).catch(() => undefined);
-        this.events.forget(s.id);
-        await this.notifyEnded(tenantId, s.id);
-      } catch (error) {
-        this.log({ level: 'alert', event: 'session.interrupt-failed', tenantId, sessionId: s.id, error: String(error) });
+    for (const s of await this.store.activeOnInstance(tenantId, instanceId)) await this.interruptSession(tenantId, instanceId, s, false);
+    for (const [sessionId, entry] of Array.from(this.recovering)) if (entry.instanceId === instanceId) this.settleRecovery(sessionId, false);
+  }
+
+  /**
+   * Interrupts one session (spec 003). When its instance still runs (spec 009: only this session failed to
+   * resume), the kernel session is closed and the slot released as well.
+   */
+  private async interruptSession(tenantId: string, instanceId: string, s: SessionRecord, instanceAlive: boolean): Promise<void> {
+    // Revoke first: a credential must never outlive the session it was issued for. One failure must not stop
+    // the others; the database gate (session must be active) still blocks a credential whose revoke failed.
+    try {
+      // Revoke first, in its own transaction: it must survive any failure of the status write below. Then
+      // status + audit (ADR-0016 exception: the audit rides in a savepoint, failures alert).
+      await this.credentials.revokeSession(tenantId, s.id);
+      const transitioned = await this.tx.inTenant(tenantId, async () => {
+        if (!(await this.store.setStatus(tenantId, s.id, 'interrupted', ['starting', 'active']))) return false;
+        await auditOrAlert(this.audit, { type: 'session.interrupted', tenantId, actor: 'system', target: s.id, after: { instanceId } }, this.log);
+        return true;
+      });
+      if (instanceAlive && transitioned) {
+        const driver = this.pool.driverOf(instanceId);
+        if (driver && s.kernelSessionId) await driver.closeSession(s.kernelSessionId).catch(() => undefined);
+        await this.pool.release(tenantId, instanceId);
       }
+      if (s.kernelSessionId) this.byKernelSession.delete(mapKey(instanceId, s.kernelSessionId));
+      this.queues.delete(s.id);
+      await this.events.append(tenantId, s.id, 'session.interrupted', { reason: '内核实例异常，会话已中断，请新建会话' }).catch(() => undefined);
+      this.events.forget(s.id);
+      await this.notifyEnded(tenantId, s.id);
+    } catch (error) {
+      this.log({ level: 'alert', event: 'session.interrupt-failed', tenantId, sessionId: s.id, error: String(error) });
     }
   }
 
@@ -283,14 +439,9 @@ export class SessionService {
     try {
       record = await this.store.insert({ id: crypto.randomUUID(), tenantId: p.tenantId, spaceId: input.spaceId, memberId: p.memberId, instanceId, purpose: input.purpose, preset: input.preset ?? null });
       const credential = await this.credentials.issue({ tenantId: p.tenantId, memberId: p.memberId, spaceId: input.spaceId, sessionId: record.id, instanceId, parentSessionId: null });
-      const headers = { [this.config.credentialHeader]: credential };
       // The instance id in the URL is written here, never chosen by the model; the tool service checks it against
       // the instance the credential is bound to.
-      const toolMounts: ToolMount[] = this.config.toolBusUrl
-        ? [{ name: 'guling', url: this.config.toolBusUrl, headers }]
-        : this.config.hitlUrl
-          ? [{ name: 'guling', url: `${this.config.hitlUrl.replace(/\/+$/, '')}/mcp/i/${instanceId}`, headers }]
-          : [];
+      const toolMounts = this.mountsFor(instanceId, credential);
       kernelSessionId = (await driver.openSession({ workingDirectory, toolMounts })).sessionId;
       const sessionId = record.id;
       const openedKernelSession = kernelSessionId;
@@ -353,6 +504,7 @@ export class SessionService {
   }
 
   private driverFor(s: SessionRecord) {
+    if (s.status === 'active' && (this.recovering.has(s.id) || this.pool.isRecovering(s.instanceId))) throw new DomainError('unavailable', '内核实例正在恢复，请稍后再试');
     const driver = this.pool.driverOf(s.instanceId);
     if (s.status !== 'active' || driver === undefined || s.kernelSessionId === null) throw new DomainError('conflict', s.status === 'interrupted' ? '会话已中断，请新建会话' : '会话已结束');
     return driver;
@@ -372,7 +524,7 @@ export class SessionService {
    */
   async deliver(tenantId: string, sessionId: string, text: string, origin: 'approval'): Promise<boolean> {
     const s = await this.store.get(tenantId, sessionId);
-    if (s === undefined || s.status !== 'active' || s.expiresAt <= this.clock.now() || this.pool.driverOf(s.instanceId) === undefined) return false;
+    if (s === undefined || s.status !== 'active' || s.expiresAt <= this.clock.now() || this.recovering.has(s.id) || this.pool.driverOf(s.instanceId) === undefined) return false;
     return (await this.enqueue(s, text, origin)) !== undefined;
   }
 

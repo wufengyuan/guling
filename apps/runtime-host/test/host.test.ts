@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import { isKernelError } from '@guling/kernel-port';
-import { launchRemote } from '@guling/runtime-launcher';
+import { launchRemote, relaunchRemote } from '@guling/runtime-launcher';
 import { authorized, secretsFromEnv, startRuntimeHost, type RuntimeHost } from '../src/host.ts';
 
 const SECRET = 'test-secret-0123456789';
@@ -110,5 +110,74 @@ describe('REQ-KER-008 runtime-host', () => {
 
   it('refuses to launch when a required host secret is missing', async () => {
     await expect(launchRemote({ baseUrl: host.url, secret: SECRET }, echoPlan('rh-nokey', { secretEnv: ['MISSING_KEY'] }))).rejects.toSatisfy((e) => isKernelError(e, 'launch-failed'));
+  });
+
+  it('REQ-SES-002 restarts in place with the saved plan: state kept, rest rebuilt, new attach token, old link closed 4002', async () => {
+    const remote = { baseUrl: host.url, secret: SECRET };
+    const id = 'rh-restart-1';
+    const plan = echoPlan(id, { env: { HOME: '${INSTANCE_ROOT}/home' }, dirs: ['home', 'state'], stateDirs: ['state'], files: [{ path: 'cfg/a.yml', content: 'a' }] });
+    const first = await launchRemote(remote, plan);
+    const root = join(rootDir, id);
+    writeFileSync(join(root, 'state', 'kept'), 'k');
+    writeFileSync(join(root, 'home', 'planted'), 'x');
+    const firstExit = first.exited;
+    // Running process: the host terminates it first; the old relay closes with 4002.
+    const second = await relaunchRemote(remote, id);
+    expect((await firstExit).signal).toBe('relay-closed:4002');
+    expect(readFileSync(join(root, 'state', 'kept'), 'utf8')).toBe('k');
+    expect(existsSync(join(root, 'home', 'planted'))).toBe(false);
+    expect(readFileSync(join(root, 'cfg', 'a.yml'), 'utf8')).toBe('a');
+    const reader = second.readable.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain('key=gw-key');
+    // The old process's exit must not mark the new instance exited.
+    const listed = (await (await fetch(`${host.url}/instances`, { headers: { authorization: `Bearer ${SECRET}` } })).json()) as { instanceId: string; exit: unknown }[];
+    expect(listed.find((i) => i.instanceId === id)?.exit).toBeNull();
+    // Restart after a crash (process already exited) also works.
+    await second.writable.getWriter().write(new TextEncoder().encode('quit'));
+    expect((await second.exited).code).toBe(7);
+    const third = await relaunchRemote(remote, id);
+    expect(new TextDecoder().decode((await third.readable.getReader().read()).value)).toContain('key=gw-key');
+    await fetch(`${host.url}/instances/${id}`, { method: 'DELETE', headers: { authorization: `Bearer ${SECRET}` } });
+  });
+
+  it('restart: 404 for unknown instances, 401 without the secret, 422 when a state directory was replaced by a symlink', async () => {
+    const remote = { baseUrl: host.url, secret: SECRET };
+    expect((await fetch(`${host.url}/instances/rh-none/restart`, { method: 'POST', headers: { authorization: `Bearer ${SECRET}` } })).status).toBe(404);
+    expect((await fetch(`${host.url}/instances/rh-none/restart`, { method: 'POST' })).status).toBe(401);
+    const id = 'rh-restart-2';
+    const ch = await launchRemote(remote, echoPlan(id, { dirs: ['state'], stateDirs: ['state'] }));
+    await ch.writable.getWriter().write(new TextEncoder().encode('quit'));
+    await ch.exited;
+    rmSync(join(rootDir, id, 'state'), { recursive: true });
+    symlinkSync(tmpdir(), join(rootDir, id, 'state'));
+    expect((await fetch(`${host.url}/instances/${id}/restart`, { method: 'POST', headers: { authorization: `Bearer ${SECRET}` } })).status).toBe(422);
+    await fetch(`${host.url}/instances/${id}`, { method: 'DELETE', headers: { authorization: `Bearer ${SECRET}` } });
+  });
+
+  it('restart counts capacity excluding the instance itself', async () => {
+    const remote = { baseUrl: host.url, secret: SECRET };
+    const ids = ['rh-rcap-1', 'rh-rcap-2', 'rh-rcap-3'];
+    for (const id of ids) await launchRemote(remote, echoPlan(id));
+    // All three slots are used; restarting one of them stays within the cap.
+    const again = await relaunchRemote(remote, 'rh-rcap-1');
+    expect(new TextDecoder().decode((await again.readable.getReader().read()).value)).toContain('key=gw-key');
+    for (const id of ids) await fetch(`${host.url}/instances/${id}`, { method: 'DELETE', headers: { authorization: `Bearer ${SECRET}` } });
+  });
+
+  it('restart and delete of one instance are serialised: no orphan process survives a concurrent delete (review M1)', async () => {
+    const remote = { baseUrl: host.url, secret: SECRET };
+    const id = 'rh-race-1';
+    await launchRemote(remote, echoPlan(id));
+    const auth = { authorization: `Bearer ${SECRET}` };
+    const [restart, del] = await Promise.all([
+      fetch(`${host.url}/instances/${id}/restart`, { method: 'POST', headers: auth }),
+      fetch(`${host.url}/instances/${id}`, { method: 'DELETE', headers: auth }),
+    ]);
+    expect([restart.status, del.status]).toEqual([201, 204]);
+    // The delete ran after the restart and took the new process with it.
+    expect(host.instances.has(id)).toBe(false);
+    expect(existsSync(join(rootDir, id))).toBe(false);
+    const list = (await (await fetch(`${host.url}/instances`, { headers: auth })).json()) as { instanceId: string }[];
+    expect(list.map((i) => i.instanceId)).not.toContain(id);
   });
 });

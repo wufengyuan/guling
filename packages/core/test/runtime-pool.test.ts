@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { KernelProfile } from '@guling/kernel-port';
 import { RuntimePool } from '../src/index.ts';
-import { MemoryInstances, MemoryKernels, MemoryLauncher } from './runtime-fakes.ts';
+import { HangableAdapter, MemoryInstances, MemoryKernels, MemoryLauncher, TestChannel as TestChannelFor } from './runtime-fakes.ts';
 
 const T1 = '11111111-1111-4111-8111-111111111111';
 const T2 = '22222222-2222-4222-8222-222222222222';
@@ -13,10 +13,16 @@ function setup(options = {}) {
   const launcher = new MemoryLauncher();
   const kernels = new MemoryKernels();
   const failures: string[] = [];
-  const pool = new RuntimePool({ store, launcher, kernels }, { maxSessionsPerInstance: 2, backoffMs: [10, 10, 10], healthTimeoutMs: 50, ...options });
+  const recovery: string[] = [];
+  const logs: Record<string, unknown>[] = [];
+  const pool = new RuntimePool({ store, launcher, kernels }, { maxSessionsPerInstance: 2, backoffMs: [10, 10, 10], healthTimeoutMs: 50, log: (e) => void logs.push(e), ...options });
   pool.onInstanceFailure((_t, id) => void failures.push(id));
+  pool.onInstanceRecovery({
+    recovering: (_t, id) => void recovery.push(`recovering:${id}`),
+    recovered: (_t, id, driver) => void recovery.push(`recovered:${id}:${driver === pool.driverOf(id) ? 'current' : 'stale'}`),
+  });
   pools.push(pool);
-  return { pool, store, launcher, kernels, failures };
+  return { pool, store, launcher, kernels, failures, recovery, logs };
 }
 afterEach(async () => {
   for (const p of pools.splice(0)) await p.shutdown();
@@ -59,8 +65,9 @@ describe('REQ-SES-001 运行时池路由', () => {
 });
 
 describe('REQ-SES-002 / NFR-AVL-002 实例故障', () => {
-  it('a crashed instance interrupts its sessions and a new instance is started with backoff', async () => {
-    const { pool, launcher, store, failures } = setup();
+  it('a kernel without in-place recovery: a crash interrupts its sessions and a new instance is started with backoff', async () => {
+    const { pool, launcher, store, failures, kernels } = setup();
+    kernels.adapter.resumable = false;
     const a = await pool.acquire(T1, '1.0.0', profile);
     launcher.channels.get(a.instanceId)!.crash();
     await expect.poll(() => failures).toEqual([a.instanceId]);
@@ -71,7 +78,8 @@ describe('REQ-SES-002 / NFR-AVL-002 实例故障', () => {
 
   it('AC2: stops restarting and raises an alert after three failed restarts', async () => {
     const logs: Record<string, unknown>[] = [];
-    const { pool, launcher } = setup({ log: (e: Record<string, unknown>) => void logs.push(e) });
+    const { pool, launcher, kernels } = setup({ log: (e: Record<string, unknown>) => void logs.push(e) });
+    kernels.adapter.resumable = false;
     const a = await pool.acquire(T1, '1.0.0', profile);
     const realLaunch = launcher.launch.bind(launcher);
     let attempts = 0;
@@ -85,8 +93,9 @@ describe('REQ-SES-002 / NFR-AVL-002 实例故障', () => {
     launcher.launch = realLaunch;
   });
 
-  it('a hung instance is killed after consecutive failed health checks', async () => {
+  it('a hung instance is killed after consecutive failed health checks (kernel without in-place recovery)', async () => {
     const { pool, kernels, failures } = setup({ healthFailuresBeforeKill: 3 });
+    kernels.adapter.resumable = false;
     const a = await pool.acquire(T1, '1.0.0', profile);
     await pool.checkHealth();
     expect(failures).toEqual([]);
@@ -121,5 +130,191 @@ describe('REQ-SES-003 / REQ-SES-008 排空与对账', () => {
     expect(launcher.removed).toContain('gorphan-1');
     expect(store.rows.get('gorphan-1')!.status).toBe('failed');
     expect(failures).toEqual(['gorphan-1']);
+  });
+});
+
+describe('REQ-SES-002 / NFR-AVL-002 原地重启（规格 009）', () => {
+  it('AC1: a crash restarts the same instance in place, keeps its state dirs, and reports recovering → recovered', async () => {
+    const { pool, launcher, store, failures, recovery } = setup();
+    const a = await pool.acquire(T1, '1.0.0', profile);
+    const before = pool.driverOf(a.instanceId);
+    launcher.channels.get(a.instanceId)!.crash();
+    await expect.poll(() => recovery).toEqual([`recovering:${a.instanceId}`, `recovered:${a.instanceId}:current`]);
+    expect(launcher.relaunches).toEqual([{ id: a.instanceId, stateDirs: ['state'] }]);
+    expect(failures).toEqual([]);
+    expect(launcher.removed).toEqual([]);
+    expect(store.rows.get(a.instanceId)).toMatchObject({ status: 'ready', activeSessions: 1, restarts: 1 });
+    expect(pool.driverOf(a.instanceId)).not.toBe(before);
+    expect(await pool.whenRecovered(a.instanceId, 100)).toBe(true);
+  });
+
+  it('while restarting the instance is starting, has no driver, takes no new sessions, and whenRecovered waits', async () => {
+    const { pool, launcher, store } = setup({ backoffMs: [200, 10, 10] });
+    const a = await pool.acquire(T1, '1.0.0', profile);
+    launcher.channels.get(a.instanceId)!.crash();
+    await expect.poll(() => store.rows.get(a.instanceId)!.status).toBe('starting');
+    expect(pool.driverOf(a.instanceId)).toBeUndefined();
+    expect(pool.isRecovering(a.instanceId)).toBe(true);
+    const other = await pool.acquire(T1, '1.0.0', profile);
+    expect(other.instanceId).not.toBe(a.instanceId);
+    expect(await pool.whenRecovered(a.instanceId, 5000)).toBe(true);
+    expect(pool.driverOf(a.instanceId)).toBeDefined();
+  });
+
+  it('one crash recovers once: the health-check path does not delete the instance, and old-process exits are ignored', async () => {
+    const { pool, launcher, kernels, recovery } = setup({ healthFailuresBeforeKill: 3 });
+    await pool.acquire(T1, '1.0.0', profile);
+    kernels.adapter.hang = true;
+    for (let i = 0; i < 3; i++) await pool.checkHealth();
+    kernels.adapter.hang = false;
+    await expect.poll(() => recovery.length).toBe(2);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(launcher.relaunches).toHaveLength(1); // relaunch stopped the hung process: its exit belongs to the old generation
+    expect(launcher.removed).toEqual([]);
+    await pool.checkHealth();
+    expect(launcher.relaunches).toHaveLength(1);
+  });
+
+  it('AC4: three failed relaunches give up: instance removed, sessions interrupted, alert', async () => {
+    const { pool, launcher, store, failures, logs } = setup();
+    const a = await pool.acquire(T1, '1.0.0', profile);
+    launcher.failRelaunches = 3;
+    launcher.channels.get(a.instanceId)!.crash();
+    await expect.poll(() => failures).toEqual([a.instanceId]);
+    expect(launcher.relaunches).toHaveLength(3);
+    expect(store.rows.get(a.instanceId)!.status).toBe('failed');
+    expect(launcher.removed).toContain(a.instanceId);
+    expect(logs.find((e) => e.event === 'instance.recover-gave-up')).toMatchObject({ level: 'alert', tenantId: T1, instanceId: a.instanceId });
+    expect(await pool.whenRecovered(a.instanceId, 100)).toBe(false);
+  });
+
+  it('AC4: a third crash within the stability window gives up without another relaunch (crash loop)', async () => {
+    const { pool, launcher, failures, logs } = setup();
+    const a = await pool.acquire(T1, '1.0.0', profile);
+    for (let i = 0; i < 2; i++) {
+      launcher.channels.get(a.instanceId)!.crash();
+      await expect.poll(() => pool.driverOf(a.instanceId) !== undefined && launcher.relaunches.length === i + 1).toBe(true);
+    }
+    launcher.channels.get(a.instanceId)!.crash();
+    await expect.poll(() => failures).toEqual([a.instanceId]);
+    expect(launcher.relaunches).toHaveLength(2);
+    expect(logs.find((e) => e.event === 'instance.recover-gave-up')).toMatchObject({ reason: 'crash-loop' });
+  });
+
+  it('crashes far enough apart do not accumulate', async () => {
+    const { pool, launcher, failures, store } = setup({ stableMs: 30 });
+    const a = await pool.acquire(T1, '1.0.0', profile);
+    for (let i = 0; i < 4; i++) {
+      await new Promise((r) => setTimeout(r, 40));
+      launcher.channels.get(a.instanceId)!.crash();
+      await expect.poll(() => launcher.relaunches.length === i + 1 && pool.driverOf(a.instanceId) !== undefined).toBe(true);
+    }
+    expect(failures).toEqual([]);
+    expect(store.rows.get(a.instanceId)!.restarts).toBe(1);
+  });
+
+  it('a draining instance stays draining after recovery; drain during recovery is kept; shutdown stops a recovery', async () => {
+    const { pool, launcher, store } = setup({ backoffMs: [100, 10, 10] });
+    const a = await pool.acquire(T1, '1.0.0', profile);
+    await pool.drain(T1, a.instanceId);
+    launcher.channels.get(a.instanceId)!.crash();
+    await expect.poll(() => pool.driverOf(a.instanceId) !== undefined, { timeout: 2000 }).toBe(true);
+    expect(store.rows.get(a.instanceId)!.status).toBe('draining');
+    const b = await pool.acquire(T1, '1.0.0', profile);
+    launcher.channels.get(b.instanceId)!.crash();
+    await expect.poll(() => pool.isRecovering(b.instanceId)).toBe(true);
+    await pool.drain(T1, b.instanceId);
+    await expect.poll(() => pool.driverOf(b.instanceId) !== undefined, { timeout: 2000 }).toBe(true);
+    expect(store.rows.get(b.instanceId)!.status).toBe('draining');
+    const c = await pool.acquire(T1, '1.0.0', profile);
+    launcher.channels.get(c.instanceId)!.crash();
+    await expect.poll(() => pool.isRecovering(c.instanceId)).toBe(true);
+    await pool.shutdown();
+    await new Promise((r) => setTimeout(r, 150));
+    expect(launcher.relaunches.filter((x) => x.id === c.instanceId)).toHaveLength(0);
+  });
+
+  it('recovery uses the adapter the instance started with, even if the registry changed', async () => {
+    const { pool, launcher, kernels, recovery } = setup();
+    const a = await pool.acquire(T1, '1.0.0', profile);
+    const original = kernels.adapter;
+    kernels.adapter = new HangableAdapter();
+    launcher.channels.get(a.instanceId)!.crash();
+    await expect.poll(() => recovery.length).toBe(2);
+    expect(original.connects).toBe(2);
+    expect(kernels.adapter.connects).toBe(0);
+  });
+});
+
+describe('REQ-SES-002 规格 003 遗留项（规格 009 AC6）', () => {
+  it('a failed removal is retried on later health rounds (first failure alerts)', async () => {
+    const { pool, launcher, kernels, logs } = setup();
+    kernels.adapter.resumable = false;
+    const a = await pool.acquire(T1, '1.0.0', profile);
+    launcher.failRemoves = 1;
+    launcher.channels.get(a.instanceId)!.crash();
+    await expect.poll(() => logs.some((e) => e.event === 'instance.remove-failed')).toBe(true);
+    expect(logs.find((e) => e.event === 'instance.remove-failed')).toMatchObject({ level: 'alert' });
+    await pool.checkHealth();
+    expect(launcher.removed).toContain(a.instanceId);
+    expect(logs.some((e) => e.event === 'instance.removed-after-retry')).toBe(true);
+  });
+
+  it('startup removes every instance the hosts still run; an unreachable host alerts and is swept later, sparing live instances', async () => {
+    const { pool, launcher, logs } = setup();
+    launcher.channels.set('gleft-over-1', new TestChannelFor());
+    launcher.failList = true;
+    await pool.reconcileOnStartup();
+    expect(logs.find((e) => e.event === 'instance.host-unreachable')).toMatchObject({ level: 'alert' });
+    const live = await pool.acquire(T1, '1.0.0', profile);
+    launcher.failList = false;
+    await pool.checkHealth();
+    expect(launcher.removed).toContain('gleft-over-1');
+    expect(launcher.removed).not.toContain(live.instanceId);
+  });
+});
+
+describe('规格 009 安全审查（L1、L2）', () => {
+  it('a relaunch that completes after shutdown does not resurrect the instance', async () => {
+    const { pool, launcher, recovery, store } = setup({ backoffMs: [10] });
+    const a = await pool.acquire(T1, '1.0.0', profile);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const real = launcher.relaunch.bind(launcher);
+    launcher.relaunch = async (h, id, plan) => {
+      await gate;
+      return real(h, id, plan);
+    };
+    launcher.channels.get(a.instanceId)!.crash();
+    await expect.poll(() => pool.isRecovering(a.instanceId)).toBe(true);
+    await expect.poll(() => launcher.relaunches.length === 0).toBe(true);
+    const shutdown = pool.shutdown();
+    release();
+    await shutdown;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(recovery.filter((r) => r.startsWith('recovered'))).toEqual([]);
+    expect(store.rows.get(a.instanceId)!.status).not.toBe('ready');
+    expect(launcher.removed).toContain(a.instanceId);
+  });
+
+  it('a host sweep spares an instance that is still being launched', async () => {
+    const { pool, launcher } = setup();
+    launcher.failList = true;
+    await pool.reconcileOnStartup();
+    launcher.failList = false;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const real = launcher.launch.bind(launcher);
+    launcher.launch = async (h, plan) => {
+      const c = await real(h, plan);
+      await gate; // launched on the host, not yet registered as live
+      return c;
+    };
+    const acquiring = pool.acquire(T1, '1.0.0', profile);
+    await expect.poll(() => launcher.channels.size).toBe(1);
+    await pool.checkHealth(); // retries the pending sweep while the instance is launching
+    release();
+    const a = await acquiring;
+    expect(launcher.removed).not.toContain(a.instanceId);
   });
 });

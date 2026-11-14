@@ -9,10 +9,10 @@ import type { FastifyInstance } from 'fastify';
 import { DomainError, RateLimiter, type AuditSink, type RuntimeLauncher } from '@guling/core';
 import { Database, PgAuditSink } from '@guling/db';
 import { FakeKernelAdapter } from '@guling/kernel-contract';
-import { launchLocal } from '@guling/runtime-launcher';
 import { localDbConfig } from '@guling/db/local';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { buildApp } from '../src/app.ts';
+import { localTestLauncher } from './local-launcher.ts';
 import { bootstrap } from '../src/bootstrap.ts';
 import { composeServices } from '../src/composition.ts';
 import type { ServerDeps } from '../src/context.ts';
@@ -54,10 +54,7 @@ beforeAll(async () => {
   await bootstrap(config, { tenantCode: B.code, tenantName: 'B', admin: B.admin, password: B.password });
   const port = await freePort();
   const rootDir = mkdtempSync(join(tmpdir(), 'guling-fake-instances-'));
-  const launcher: RuntimeLauncher = {
-    launch: async (_host, plan) => launchLocal(plan, { rootDir, secrets: { K: 'k', GULING_MODEL_KEY: 'k' }, allowedEntries: [plan.args[0]!], allowedEnv: ['HOME'] }),
-    remove: async () => undefined,
-  };
+  const launcher: RuntimeLauncher = localTestLauncher(rootDir);
   const composed = composeServices(
     { appUrl: config.appUrl },
     { hosts: { '1.0.0': 'local', '1.0.1': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, modelIds: ['sim-orchestrator'], workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), hitlUrl: `http://127.0.0.1:${port}`, adapterFor: () => new FakeKernelAdapter() },

@@ -9,14 +9,35 @@ export interface RemoteHost {
 }
 
 export async function launchRemote(host: RemoteHost, plan: LaunchPlanInput): Promise<StdioChannel> {
-  const auth = { authorization: `Bearer ${host.secret}` };
-  const res = await fetch(`${host.baseUrl}/instances`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify(plan) });
+  const res = await fetch(`${host.baseUrl}/instances`, { method: 'POST', headers: { ...authOf(host), 'content-type': 'application/json' }, body: JSON.stringify(plan) });
+  return attach(host, plan.instanceId, res);
+}
+
+/** In-place restart through runtime-host (ADR-0017): the host reuses the plan it validated at creation. */
+export async function relaunchRemote(host: RemoteHost, instanceId: string): Promise<StdioChannel> {
+  // Bounded: the host may wait up to its kill grace for a hung process before restarting it.
+  const res = await fetch(`${host.baseUrl}/instances/${encodeURIComponent(instanceId)}/restart`, { method: 'POST', headers: authOf(host), signal: AbortSignal.timeout(30_000) });
+  return attach(host, instanceId, res);
+}
+
+/** Instance ids the host knows (startup reconciliation). */
+export async function listRemote(host: RemoteHost): Promise<string[]> {
+  const res = await fetch(`${host.baseUrl}/instances`, { headers: authOf(host), signal: AbortSignal.timeout(10_000) });
+  if (res.status !== 200) throw new KernelError('launch-failed', `runtime-host HTTP ${res.status}`);
+  return ((await res.json()) as { instanceId: string }[]).map((i) => i.instanceId);
+}
+
+const authOf = (host: RemoteHost) => ({ authorization: `Bearer ${host.secret}` });
+
+async function attach(host: RemoteHost, instanceId: string, res: Response): Promise<StdioChannel> {
+  const auth = authOf(host);
   if (res.status !== 201) {
     const body = (await res.json().catch(() => ({}))) as { details?: string[] };
     throw new KernelError('launch-failed', `runtime-host HTTP ${res.status} ${(body.details ?? []).join('; ')}`);
   }
   const { attachToken } = (await res.json()) as { attachToken: string };
-  const ws = new WebSocket(`${host.baseUrl.replace(/^http/, 'ws')}/instances/${plan.instanceId}/stdio`, { headers: { ...auth, 'x-attach-token': attachToken } });
+  const plan = { instanceId };
+  const ws = new WebSocket(`${host.baseUrl.replace(/^http/, 'ws')}/instances/${instanceId}/stdio`, { headers: { ...auth, 'x-attach-token': attachToken } });
   await new Promise<void>((resolve, reject) => {
     ws.once('open', () => resolve());
     ws.once('error', (error) => reject(new KernelError('launch-failed', `stdio attach failed: ${error.message}`)));

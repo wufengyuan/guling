@@ -77,6 +77,27 @@ paths:
         '204': { description: 已终止 }
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /instances/{instanceId}/restart:
+    post:
+      operationId: restartInstance
+      x-req: [REQ-SES-002]
+      summary: 原地重启实例（ADR-0017）
+      description: |
+        使用创建时已校验并保存的启动计划，不接受请求体。进程仍在运行时先终止（关闭 stdin，宽限后 SIGTERM / SIGKILL）；
+        旧连接以关闭码 4002 关闭；删除实例根下除 `stateDirs` 以外的全部内容并按计划重建，再启动进程。
+        状态目录顶层是符号链接或非目录时拒绝（422）；不存在时创建为空目录。返回新的一次性 attach 令牌，实例 id 不变。
+      parameters:
+        - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
+      responses:
+        '201':
+          description: 已重启
+          content:
+            application/json:
+              schema: { type: object, properties: { instanceId: { type: string }, startedAt: { type: string, format: date-time }, attachToken: { type: string, description: 一次性 attach 令牌 } }, required: [instanceId, startedAt, attachToken] }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
   /instances/{instanceId}/stdio:
     get:
       operationId: attachStdio
@@ -85,7 +106,7 @@ paths:
       summary: WebSocket 升级；二进制帧双向中继 stdin / stdout
       description: |
         需同时携带 `x-attach-token`（创建实例时返回）。同一时刻只允许一个连接。未连接期间的输出有界缓冲（默认 4 MiB，超出即终止实例）。
-        进程退出时以关闭码 4000 关闭连接，关闭原因为 JSON `{ code, signal }`。
+        进程退出时以关闭码 4000 关闭连接，关闭原因为 JSON `{ code, signal }`；原地重启时旧连接以 4002 关闭。
       parameters:
         - { name: instanceId, in: path, required: true, schema: { type: string } }
       responses:
@@ -126,4 +147,5 @@ components:
         launchDir: { type: string }
         dirs: { type: array, items: { type: string } }
         secretEnv: { type: array, items: { type: string }, description: 由宿主按名注入的密钥变量；值永不随计划传输 }
+        stateDirs: { type: array, items: { type: string }, description: 原地重启时保留的内核状态目录（单段路径、属于 dirs；ADR-0017）；宿主不读其内容 }
       required: [instanceId, command, args, env, files, launchDir]
