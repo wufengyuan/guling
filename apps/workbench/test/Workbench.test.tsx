@@ -123,7 +123,7 @@ describe('REQ-CH-001 AC8 / AC10 / AC1 刷新、断开与登出', () => {
     const seen: boolean[] = [];
     const observer = new MutationObserver(() => seen.push(document.body.textContent?.includes('甲的会话') ?? false));
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-    await userEvent.click(screen.getByRole('button', { name: /登\s*录/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^登\s*录$/ }));
     expect(await screen.findByText('医生乙')).toBeTruthy();
     await waitFor(() => expect(screen.queryAllByText('从左侧选择一个会话，或新建会话').length).toBeGreaterThan(0));
     observer.disconnect();

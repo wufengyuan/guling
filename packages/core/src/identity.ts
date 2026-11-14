@@ -1,4 +1,4 @@
-// Local accounts (REQ-TEN-003, spec 002 AC5). SSO providers implement the same interface in step 4.1.
+// Local accounts (REQ-TEN-003, spec 002 AC5). SSO goes through OidcLoginService (spec 016), not this interface.
 import { DUMMY_PASSWORD_HASH, verifyPassword } from '@guling/crypto';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
@@ -25,7 +25,11 @@ export interface LoginStore {
   recordMiss(): Promise<void>;
 }
 
-export type AuthResult = { ok: true; tenantId: string; memberId: string } | { ok: false; reason: 'invalid-credentials' | 'busy' };
+/**
+ * Failures say why and, when the account exists, which member (spec 016 AC5: audit only; callers answer every
+ * failure identically).
+ */
+export type AuthResult = { ok: true; tenantId: string; memberId: string } | { ok: false; reason: 'invalid-credentials' | 'locked'; memberId?: string } | { ok: false; reason: 'busy' };
 
 export interface IdentityProvider {
   authenticate(tenantCode: string, login: string, password: string): Promise<AuthResult>;
@@ -64,7 +68,6 @@ export class LocalIdentityProvider implements IdentityProvider {
   }
 
   async authenticate(tenantCode: string, login: string, password: string): Promise<AuthResult> {
-    const fail: AuthResult = { ok: false, reason: 'invalid-credentials' };
     const record = await this.store.lookup(tenantCode, login);
     // Same work and the same answer whether or not the account exists (no enumeration by timing or message).
     const matches = await this.withSlot(() => verifyPassword(password, record?.passwordHash ?? DUMMY_PASSWORD_HASH));
@@ -73,11 +76,12 @@ export class LocalIdentityProvider implements IdentityProvider {
     const locked = record?.lockedUntil != null && record.lockedUntil > this.clock.now();
     if (!usable || locked) {
       await this.store.recordMiss();
-      return fail;
+      if (record === undefined) return { ok: false, reason: 'invalid-credentials' };
+      return { ok: false, reason: usable && locked ? 'locked' : 'invalid-credentials', memberId: record.memberId };
     }
     if (!matches) {
       await this.store.recordFailure(record.tenantId, record.memberId, MAX_FAILED_LOGINS, LOCK_MINUTES);
-      return fail;
+      return { ok: false, reason: 'invalid-credentials', memberId: record.memberId };
     }
     await this.store.recordSuccess(record.tenantId, record.memberId);
     return { ok: true, tenantId: record.tenantId, memberId: record.memberId };

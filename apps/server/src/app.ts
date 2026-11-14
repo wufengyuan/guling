@@ -1,6 +1,6 @@
 // Builds the Fastify application from injected services (tests use fakes, main.ts wires PostgreSQL).
 import cookie from '@fastify/cookie';
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { loadOpenApi } from '@guling/contracts/openapi';
 import { DomainError } from '@guling/core';
 import { SESSION_COOKIE, type ServerDeps, type ServerOptions } from './context.ts';
@@ -8,10 +8,11 @@ import { adminHandlers } from './handlers/admin.ts';
 import { approvalHandlers } from './handlers/approvals.ts';
 import { consoleHandlers } from './handlers/console.ts';
 import { authHandlers } from './handlers/auth.ts';
+import { oidcErrorHandler, oidcHandlers } from './handlers/oidc.ts';
 import { sessionHandlers } from './handlers/sessions.ts';
 import { registerOpenApi } from './openapi-routes.ts';
 
-export { SESSION_COOKIE, requireCtx, type RequestContext, type ServerDeps, type ServerOptions } from './context.ts';
+export { SESSION_COOKIE, oidcStateCookie, requireCtx, type RequestContext, type ServerDeps, type ServerOptions } from './context.ts';
 
 /** Paths redacted from every log line (spec 002 AC7b). */
 export const REDACT_PATHS = [
@@ -25,6 +26,15 @@ export const REDACT_PATHS = [
   'body.password',
 ];
 
+/**
+ * Request logs keep the path only (spec 016 AC4, review L3): SSO callbacks carry the authorization code and state in
+ * the query, and path normalisation by proxies (`/api//auth/oidc/…`) must not decide whether they are logged.
+ */
+export function loggedUrl(url: string): string {
+  const i = url.indexOf('?');
+  return i === -1 ? url : url.slice(0, i);
+}
+
 function sameOrigin(origin: string, host: string | undefined): boolean {
   try {
     return host !== undefined && new URL(origin).host === host;
@@ -35,12 +45,26 @@ function sameOrigin(origin: string, host: string | undefined): boolean {
 
 export async function buildApp(deps: ServerDeps, options: ServerOptions): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: { level: options.logLevel ?? 'info', redact: { paths: REDACT_PATHS, censor: '[REDACTED]' }, ...(options.logStream ? { stream: options.logStream } : {}) },
+    logger: {
+      level: options.logLevel ?? 'info',
+      redact: { paths: REDACT_PATHS, censor: '[REDACTED]' },
+      serializers: {
+        req: (request: FastifyRequest) => ({ method: request.method, url: loggedUrl(request.url), host: request.host, remoteAddress: request.ip, remotePort: request.socket?.remotePort }),
+      },
+      ...(options.logStream ? { stream: options.logStream } : {}),
+    },
     trustProxy: options.trustedProxies && options.trustedProxies.length > 0 ? options.trustedProxies : false,
     bodyLimit: 1_000_000,
     // Fail closed: undeclared fields are rejected (400), not silently stripped (Fastify's default removeAdditional).
     ajv: { customOptions: { removeAdditional: false } },
     genReqId: () => crypto.randomUUID(),
+    // Malformed URLs never reach a route: the SSO paths still answer with their fixed redirect, everything else with a
+    // generic 400 that does not echo the URL (spec 016 AC2).
+    frameworkErrors: (_error, request, rawReply) => {
+      const reply = rawReply as unknown as FastifyReply;
+      if (request.url.startsWith('/api/auth/oidc/')) return reply.redirect('/login?error=sso-failed', 302);
+      return reply.status(400).send({ code: 'invalid', message: '请求无效', traceId: request.id });
+    },
   });
   await app.register(cookie);
   // API responses carry personal data: never stored by browsers on shared ward computers (spec 006 review L3).
@@ -68,6 +92,9 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
     return reply.status(500).send({ code: 'internal', message: '服务器内部错误', traceId });
   });
 
+  // Fastify's default 404 logs and answers with the full URL, query string included (review L3): neither is kept.
+  app.setNotFoundHandler((request, reply) => reply.status(404).send({ code: 'not-found', message: '接口不存在', traceId: request.id }));
+
   const authenticate = async (request: FastifyRequest): Promise<void> => {
     const session = await deps.webSessions.authenticate(request.cookies[SESSION_COOKIE]);
     if (session === undefined) throw new DomainError('unauthenticated', '请先登录');
@@ -75,7 +102,14 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
     request.ctx = { session, principal };
   };
 
-  registerOpenApi(app, loadOpenApi('internal'), { ...authHandlers(deps, options), ...adminHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...consoleHandlers(deps) }, authenticate);
+  registerOpenApi(
+    app,
+    loadOpenApi('internal'),
+    { ...authHandlers(deps, options), ...oidcHandlers(deps, options), ...adminHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...consoleHandlers(deps) },
+    authenticate,
+    // No automatic HEAD routes on the SSO endpoints (review L5): a HEAD must not start a login or spend a code.
+    { getOidcStart: { errorHandler: oidcErrorHandler, exposeHeadRoute: false }, oidcCallback: { errorHandler: oidcErrorHandler, exposeHeadRoute: false } },
+  );
   app.get('/healthz', async () => ({ ok: true }));
   return app;
 }

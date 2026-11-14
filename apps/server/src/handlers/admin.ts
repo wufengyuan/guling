@@ -21,6 +21,7 @@ export function adminHandlers(deps: ServerDeps): Record<string, Handler> {
       return reply.status(201).send(memberDto(await t.createMember(requireCtx(req).principal, body)));
     },
     setMemberStatus: async (req) => memberDto(await t.setMemberStatus(requireCtx(req).principal, (req.params as Params).memberId, (req.body as { status: Status }).status)),
+    setMemberSso: async (req) => memberDto(await t.setMemberSso(requireCtx(req).principal, (req.params as Params).memberId, (req.body as { enabled: boolean }).enabled)),
     setMemberTenantRoles: async (req) => memberDto(await t.setMemberTenantRoles(requireCtx(req).principal, (req.params as Params).memberId, (req.body as { tenantRoles: string[] }).tenantRoles)),
     listSpaces: async (req) => (await t.listSpaces(requireCtx(req).principal)).map(spaceDto),
     async createSpace(req: FastifyRequest, reply: FastifyReply) {

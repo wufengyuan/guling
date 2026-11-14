@@ -5,7 +5,7 @@
 | Name                                                                | Columns | Comment | Type       |
 | ------------------------------------------------------------------- | ------- | ------- | ---------- |
 | [public.tenants](public.tenants.md)                                 | 6       |         | BASE TABLE |
-| [public.members](public.members.md)                                 | 11      |         | BASE TABLE |
+| [public.members](public.members.md)                                 | 14      |         | BASE TABLE |
 | [public.spaces](public.spaces.md)                                   | 7       |         | BASE TABLE |
 | [public.space_members](public.space_members.md)                     | 4       |         | BASE TABLE |
 | [public.web_sessions](public.web_sessions.md)                       | 8       |         | BASE TABLE |
@@ -193,6 +193,9 @@
 | public.register_handle_key              | bool             | p_scheme smallint, p_fingerprint text                        | FUNCTION |
 | public.set_tenant_egress                | bool             | p_allowed boolean                                            | FUNCTION |
 | public.auth_model_instance              | record           | p_instance_id text                                           | FUNCTION |
+| public.members_privileged_no_sso        | trigger          |                                                              | FUNCTION |
+| public.bind_member_idp                  | bool             | p_member uuid, p_issuer text, p_subject_hmac text            | FUNCTION |
+| public.set_member_sso                   | record           | p_member uuid, p_enabled boolean                             | FUNCTION |
 
 ## Relations
 

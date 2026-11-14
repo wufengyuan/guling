@@ -1,7 +1,7 @@
 // Tenancy model and use cases (REQ-TEN-001/002/004, spec 002 AC4–AC6).
 import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { hashPassword } from '@guling/crypto';
-import { authorize, type Principal } from './authz.ts';
+import { authorize, isPrivileged, type Principal } from './authz.ts';
 import type { CredentialService } from './credentials.ts';
 import { DomainError } from './errors.ts';
 import type { WebSessionService } from './web-sessions.ts';
@@ -23,6 +23,8 @@ export interface Member {
   tenantRoles: string[];
   platformAdmin: boolean;
   status: Status;
+  /** Single sign-on allowed (spec 016; always false for privileged members). */
+  ssoEnabled: boolean;
 }
 
 export interface Space {
@@ -54,6 +56,11 @@ export interface TenancyRepo {
   createMember(tenantId: string, input: { login: string; displayName: string; passwordHash: string | null; tenantRoles: string[] }): Promise<Member>;
   setMemberStatus(tenantId: string, memberId: string, status: Status): Promise<Member | undefined>;
   setMemberTenantRoles(tenantId: string, memberId: string, roles: string[]): Promise<Member | undefined>;
+  /**
+   * `set_member_sso` (migration 0014): turning SSO off also clears the IdP binding. 'privileged' when enabling is
+   * refused by the database (defence in depth), 'not-found' outside the tenant.
+   */
+  setMemberSso(tenantId: string, memberId: string, enabled: boolean): Promise<{ before: boolean; cleared: boolean } | 'not-found' | 'privileged'>;
   /** Active members holding tenant_admin. */
   countActiveTenantAdmins(tenantId: string): Promise<number>;
   getSpace(tenantId: string, spaceId: string): Promise<Space | undefined>;
@@ -185,10 +192,50 @@ export class TenancyService {
       // Compared on the stored id, so an upper-case spelling of one's own UUID does not slip through.
       if (before.id === p.memberId && !p.platformAdmin) throw new DomainError('forbidden', '不能修改自己的租户角色，请由其他租户管理员操作');
       await this.guardAdminChange(p, before, !roles.includes('tenant_admin'));
+      // An SSO session must not gain administrator rights by promotion (spec 016 AC6): SSO goes off, the binding is
+      // cleared and every session of the member is revoked, in this transaction.
+      // Always through set_member_sso when the new roles are privileged: it reads the SSO state under its row lock, so
+      // a concurrent SSO login either commits first (and is revoked here) or sees the promotion (review M1).
+      if (isPrivileged({ platformAdmin: before.platformAdmin, tenantRoles: roles })) await this.switchSsoOff(p, before.id, 'privileged-role');
       const member = await this.repo.setMemberTenantRoles(p.tenantId, memberId, roles);
       await this.audit.record({ type: 'member.tenant-roles', tenantId: p.tenantId, actor: p.memberId, target: memberId, before: before.tenantRoles, after: roles });
       return member!;
     });
+  }
+
+  /** Spec 016 AC6: tenant admins enable SSO per member (non-privileged only); disabling also revokes everything. */
+  async setMemberSso(p: Principal, memberId: string, enabled: boolean): Promise<Member> {
+    authorize(p, 'member.sso');
+    return this.tx.inTenant(p.tenantId, async () => {
+      const target = await this.repo.getMember(p.tenantId, memberId);
+      if (target === undefined) throw new DomainError('not-found', '成员不存在');
+      if (enabled && isPrivileged(target)) throw new DomainError('conflict', '平台管理员与租户管理员不能开启单位账号登录');
+      if (enabled) {
+        const r = await this.repo.setMemberSso(p.tenantId, target.id, true);
+        if (r === 'not-found') throw new DomainError('not-found', '成员不存在');
+        if (r === 'privileged') throw new DomainError('conflict', '平台管理员与租户管理员不能开启单位账号登录');
+        await this.audit.record({ type: 'member.sso-changed', tenantId: p.tenantId, actor: p.memberId, target: target.id, before: { ssoEnabled: r.before }, after: { ssoEnabled: true, bindingCleared: false, reason: 'admin' } });
+      } else {
+        await this.switchSsoOff(p, target.id, 'admin');
+      }
+      const member = await this.repo.getMember(p.tenantId, target.id);
+      if (member === undefined) throw new DomainError('not-found', '成员不存在');
+      return member;
+    });
+  }
+
+  /** Inside the caller's transaction: SSO off, binding cleared, sessions and kernel credentials revoked, audited. */
+  private async switchSsoOff(p: Principal, memberId: string, reason: 'admin' | 'privileged-role'): Promise<void> {
+    const r = await this.repo.setMemberSso(p.tenantId, memberId, false);
+    if (r === 'not-found' || r === 'privileged') throw new DomainError('not-found', '成员不存在');
+    // A promotion of a member that never had SSO changes nothing here: no revocation, no audit row.
+    if (reason === 'privileged-role' && !r.before && !r.cleared) return;
+    if (r.before) {
+      // Same revocation path as disabling the member (spec 002 AC4c): SSO sessions are not told apart from others.
+      await this.sessions.revokeAllForMember(p.tenantId, memberId);
+      await this.credentials.revokeAllForMember(p.tenantId, memberId);
+    }
+    await this.audit.record({ type: 'member.sso-changed', tenantId: p.tenantId, actor: p.memberId, target: memberId, before: { ssoEnabled: r.before }, after: { ssoEnabled: false, bindingCleared: r.cleared, reason } });
   }
 
   async listSpaces(p: Principal): Promise<Space[]> {

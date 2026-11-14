@@ -328,3 +328,63 @@ describe('REQ-TEN-001 迁移', () => {
     expect(rows.filter((r) => !/^L[0-3] 加密:(是|否) /.test(r.comment ?? '')).map((r) => r.col)).toEqual([]);
   });
 });
+
+const hmac = (c: string) => c.repeat(64);
+const member = async (tenantId: string, login: string, extra = '') => {
+  const id = randomUUID();
+  await db.withOwner((tx) => tx.query(`insert into members (id, tenant_id, login, display_name${extra ? ', tenant_roles' : ''}) values ($1, $2, $3, $3${extra ? ", '{tenant_admin}'" : ''})`, [id, tenantId, login]));
+  return id;
+};
+const row = async (tenantId: string, id: string) =>
+  (await db.withOwner((tx) => tx.query<{ sso_enabled: boolean; idp_issuer: string | null; idp_subject_hmac: string | null }>('select sso_enabled, idp_issuer, idp_subject_hmac from members where tenant_id = $1 and id = $2', [tenantId, id]))).rows[0]!;
+const asTenant = (tenantId: string, sql: string, params: unknown[]) => db.withTenant(tenantId, (tx) => tx.query(sql, params));
+
+describe('REQ-TEN-003 成员单点登录绑定（规格 016，迁移 0014）', () => {
+  it('the application role can neither insert nor update the new columns directly', async () => {
+    await expect(asTenant(T.a.id, "insert into members (tenant_id, login, display_name, sso_enabled) values ($1, 'x-sso', 'x', true)", [T.a.id])).rejects.toThrow(/permission denied/);
+    await expect(asTenant(T.a.id, 'update members set sso_enabled = true where id = $1', [ids.memberA])).rejects.toThrow(/permission denied/);
+    await expect(asTenant(T.a.id, "update members set idp_issuer = 'i', idp_subject_hmac = $2 where id = $1", [ids.memberA, hmac('a')])).rejects.toThrow(/permission denied/);
+  });
+
+  it('enables SSO, binds once, and only in the current tenant', async () => {
+    const m = await member(T.a.id, `sso-${suffix}`);
+    // Not yet enabled: binding writes nothing.
+    expect((await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3) as ok', [m, 'https://idp.a', hmac('a')])).rows[0]).toEqual({ ok: false });
+    expect((await asTenant(T.a.id, 'select * from set_member_sso($1, true)', [m])).rows[0]).toEqual({ before: false, cleared: false });
+    // Another tenant's context cannot bind (or enable) this member.
+    expect((await asTenant(T.b.id, 'select bind_member_idp($1, $2, $3) as ok', [m, 'https://idp.b', hmac('b')])).rows[0]).toEqual({ ok: false });
+    await expect(asTenant(T.b.id, 'select * from set_member_sso($1, true)', [m])).rejects.toThrow(/member not found/);
+    // Two concurrent first logins: exactly one binds.
+    const results = await Promise.all([
+      asTenant(T.a.id, 'select bind_member_idp($1, $2, $3) as ok', [m, 'https://idp.a', hmac('a')]),
+      asTenant(T.a.id, 'select bind_member_idp($1, $2, $3) as ok', [m, 'https://idp.a', hmac('c')]),
+    ]);
+    expect(results.map((r) => (r.rows[0] as { ok: boolean }).ok).toSorted()).toEqual([false, true]);
+    expect((await row(T.a.id, m)).idp_issuer).toBe('https://idp.a');
+    // Already bound: a later bind writes nothing.
+    expect((await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3) as ok', [m, 'https://idp.a', hmac('d')])).rows[0]).toEqual({ ok: false });
+    // Turning SSO off clears the binding.
+    expect((await asTenant(T.a.id, 'select * from set_member_sso($1, false)', [m])).rows[0]).toEqual({ before: true, cleared: true });
+    expect(await row(T.a.id, m)).toEqual({ sso_enabled: false, idp_issuer: null, idp_subject_hmac: null });
+    await expect(db.withTenant(T.a.id, (tx) => tx.query('select bind_member_idp($1, $2, $3)', [m, 'https://idp.a', hmac('a')])).then(() => db.withPlatform((tx) => tx.query('select bind_member_idp($1, $2, $3)', [m, 'i', hmac('a')])))).rejects.toThrow(/tenant context/);
+  });
+
+  it('privileged members are never SSO members: refused on enable, not bindable, switched off when promoted', async () => {
+    const admin = await member(T.a.id, `sso-adm-${suffix}`, 'admin');
+    await expect(asTenant(T.a.id, 'select * from set_member_sso($1, true)', [admin])).rejects.toThrow(/privileged member/);
+    const m = await member(T.a.id, `sso-pro-${suffix}`);
+    await asTenant(T.a.id, 'select * from set_member_sso($1, true)', [m]);
+    await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3)', [m, 'https://idp.a', hmac('e')]);
+    // Promotion through the ordinary role update: the trigger switches SSO off and clears the binding.
+    await asTenant(T.a.id, "update members set tenant_roles = '{tenant_admin}' where id = $1", [m]);
+    expect(await row(T.a.id, m)).toEqual({ sso_enabled: false, idp_issuer: null, idp_subject_hmac: null });
+    expect((await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3) as ok', [m, 'https://idp.a', hmac('e')])).rows[0]).toEqual({ ok: false });
+  });
+
+  it('one (issuer, subject) binds at most one member of a tenant', async () => {
+    const [m1, m2] = [await member(T.a.id, `sso-u1-${suffix}`), await member(T.a.id, `sso-u2-${suffix}`)];
+    for (const m of [m1, m2]) await asTenant(T.a.id, 'select * from set_member_sso($1, true)', [m]);
+    await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3)', [m1, 'https://idp.a', hmac('f')]);
+    await expect(asTenant(T.a.id, 'select bind_member_idp($1, $2, $3)', [m2, 'https://idp.a', hmac('f')])).rejects.toThrow(/members_idp_unique/);
+  });
+});

@@ -247,7 +247,7 @@ OpenAPI `internal.yaml`：
 | AC7 | `apps/server/test/auth-order.test.ts`：路由枚举与未认证集合；畸形请求体 401；跨源 403；内部监听器 |
 | AC8 | `apps/server/test/config.test.ts` |
 | AC9 | `tools/stack/test/keycloak-realm.test.ts`（生成的 realm 逐项断言：关闭注册、改用户名、重复邮箱，暴力破解防护，精确回调、空 `webOrigins`、无直接与隐式授权、PKCE S256、无 `master` 管理员）；edge Cookie 剥离以回显桩上游测试；冒烟 `ssoLoginCheck`（keycloak 未运行时跳过）、`ssoEdgeCheck`（总是运行）；`e2e/browser/sso.spec.ts` |
-| AC10 | `auth.isolation.test.ts`（`passwordLogin: false`）；`apps/workbench/src/console/MembersPage.test.tsx`（仅单位账号登录、SSO 开关） |
+| AC10 | `auth.isolation.test.ts`（`passwordLogin: false`）；`apps/workbench/test/console/MembersPage.test.tsx`（仅单位账号登录、SSO 开关） |
 
 ## 验证方式
 
@@ -265,3 +265,13 @@ OpenAPI `internal.yaml`：
   - `onRequest` 与同源防护的顺序；R10 交付方式；跨站本地测试；启用 profile 的方式；
   - 文档同步清单。
 - 2026-11-14（复审：文档审查附 8 条条件批准、安全审查附条件通过，条件全部写入）：首次发现时的同源与 RFC 9207 校验（不再写作启动时拒绝）；RFC 9207 必须；ID 令牌算法固定 RS256；登出列入 ADR-0016 例外清单；授予特权角色自动关闭 SSO 并吊销会话、关闭 SSO 即吊销会话，数据库函数加非特权条件；状态密钥与主体 HMAC 密钥分开；realm 生成器单测与控制台测试文件；edge 精确匹配、编码路径 404、Cookie 剥离以回显桩测试、回调 location 的代理头与日志级别；SSO 独立限流桶；5 秒超时；只对 ASCII 折叠；首次绑定的剩余风险写入运维文档。
+- 2026-11-14（实现）：
+  - `openid-client` 锁定 6.8.9（6.9.0 发布不足 3 天，被供应链规则挡住），依赖 `jose` 6.2.17、`oauth4webapi` 3.8.8；测试的假 IdP 以 `jose` 签名（server 的开发依赖）。
+  - `openid-client` 默认不校验经后端通道取得的 ID 令牌签名：开启 `enableNonRepudiationChecks`，否则篡改签名与未知 `kid` 会被接受（测试覆盖）。
+  - `GULING_ALLOW_INSECURE_OIDC`：原写"生产环境拒绝该开关"与本地栈（镜像为 `NODE_ENV=production`）冲突，改为与 `GULING_ALLOW_INSECURE_COOKIE` 相同——该开关是显式确认，生产环境未设置时 `http` 一律拒绝，值不为 1 即拒绝启动。
+  - 设计未点名的原因码：重复查询参数为 `idp-error`；不区分大小写匹配到多个成员为 `not-provisioned`（计入任意状态的成员，更严）；回调时租户已停用为 `disabled`。
+  - `passwordLogin: false` 在口令校验之后判断（`auth_login_lookup` 不返回角色），口令正确时同样拒绝。
+  - 关闭 SSO 只在由开到关时吊销会话（从未开启的成员不受影响），审计照写；bootstrap 的 `--reset` 把 SSO 成员提为管理员时同样吊销并审计。
+  - 状态密钥与主体密钥直接使用两个密钥文件（tasks 中的 HKDF 子密钥已被设计修订取代）；SSO 限流桶 120、每秒补 2。
+  - OpenAPI 两个 SSO 路由的 `tenantCode` 补 `pattern`；格式不合法同样重定向（路由级错误处理）。
+  - 本机 Docker Desktop 不能发布 `[::1]`：只发布 `127.0.0.1`，`localhost` 在本机先解析为 IPv4（Node fetch 与 Chromium 实测可达）。Compose v2.31.0 实测：不带 profile 的 `up --remove-orphans` 不删除运行中的 keycloak；不带 profile 的 `down` 会留下 keycloak 而删不掉 `sso` 网络——`stack:down` / `reset` / `ps` 改为 `--profile '*'`。realm 变化时以标签哈希强制重建 keycloak（`--import-realm` 会跳过已存在的 realm）。

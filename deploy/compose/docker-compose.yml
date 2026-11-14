@@ -1,11 +1,13 @@
 # 古灵本地 / 单机部署（ADR-0009）。网络分区见 docs/02-architecture/arc42/07-deployment.md。
 # 启动：pnpm stack:up   冒烟：pnpm stack:smoke   清空：pnpm stack:reset
+# 单点登录演示（规格 016，profile sso）：COMPOSE_PROFILES=sso pnpm stack:up —— 另起 keycloak（只接 internal 网络 sso），
+# 经 edge 的独立源 http://localhost:${SSO_PORT:-18081} 暴露（路径白名单、去掉古灵 Cookie）；工作台仍为 http://127.0.0.1:${EDGE_PORT}。
 # 密钥由 pnpm stack:up 首次运行时随机生成到 deploy/compose/.env（不提交）。
 name: guling
 
 # 子网固定：server 只信任 edge 所在 app 网段转发的 X-Forwarded-For（TRUSTED_PROXIES）。
 # 外网出口（规格 015，R21）：只有 egress（模型网关）是有意的出口；edge 与 dev-ports 所在的 edge / devports 网络
-# 因 Docker 发布宿主端口而保留出站路由（剩余风险，4.6 关闭）；app、kernel、connectors 均为 internal。
+# 因 Docker 发布宿主端口而保留出站路由（剩余风险，4.6 关闭）；app、kernel、connectors、sso 均为 internal。
 networks:
   edge: {}
   # 开发端口转发（规格 015）：只接 dev-ports。
@@ -23,6 +25,11 @@ networks:
   connectors:
     internal: true
     ipam: { config: [{ subnet: 172.30.30.0/24, ip_range: 172.30.30.128/25 }] }
+  # 单点登录网络（规格 016）：keycloak（.10，固定地址：edge 的 proxy_pass 与 server 的发现地址都写死它）、edge（入站转发）、
+  # server（后端通道：发现、令牌、JWKS）。无外网；keycloak 接触不到 app 网络上的数据库、缓存、OpenBao 与内部接口。
+  sso:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.40.0/24, ip_range: 172.30.40.128/25 }] }
 
 # 密钥以文件挂载（/run/secrets），不出现在容器环境变量与 docker inspect 中；文件由 pnpm stack:up 生成。
 secrets:
@@ -36,6 +43,10 @@ secrets:
   data_plane_public_key: { file: ./.generated/secrets/data_plane_public_key }
   handle_master_key: { file: ./.generated/secrets/handle_master_key } # 实体句柄主密钥（规格 012）：只挂载给 data-plane
   model_token_key: { file: ./.generated/secrets/model_token_key } # 实例模型凭据的 HMAC 密钥（规格 013）：只给 server 与 model-gateway
+  # 规格 016：只挂载给 server。客户端密钥与演示 realm 中的相同；状态 Cookie 密钥可随时轮换；主体 HMAC 密钥实际上不可轮换。
+  oidc_client_secret: { file: ./.generated/secrets/oidc_client_secret }
+  oidc_state_key: { file: ./.generated/secrets/oidc_state_key }
+  oidc_subject_key: { file: ./.generated/secrets/oidc_subject_key }
 
 volumes:
   pgdata: {}
@@ -138,6 +149,7 @@ services:
 
   # 边缘网关：nginx + Web 工作台静态资源（规格 006，镜像内构建）；只反代 /api/。终结用户 HTTP（会话 Cookie、接口与
   # SSE 内容）；保留出站路由（Docker 发布端口的前提，R21 剩余风险），只读根文件系统、最小能力。
+  # 第二个监听 8081（规格 016）：Keycloak 的独立源，只放行演示 realm 的授权、登录交互与静态资源，其余 404；未启用 sso 时返回 502。
   edge:
     build:
       context: ../..
@@ -145,10 +157,15 @@ services:
     image: guling-edge:dev
     depends_on:
       server: { condition: service_healthy }
-    ports: ["127.0.0.1:${EDGE_PORT:-18080}:80"]
+    ports:
+      - "127.0.0.1:${EDGE_PORT:-18080}:80"
+      # IdP origin (spec 016), reached as localhost:${SSO_PORT}. IPv4 loopback only: a "[::1]" binding is accepted but not
+      # applied by Docker Desktop 27.4 (IPv6 off); clients that resolve localhost to ::1 first fall back to 127.0.0.1.
+      - "127.0.0.1:${SSO_PORT:-18081}:8081"
     networks:
       edge: {}
       app: { ipv4_address: 172.30.10.10 }
+      sso: {}
     read_only: true
     tmpfs: ["/var/run:noexec,nosuid", "/var/cache/nginx:noexec,nosuid", "/tmp:noexec,nosuid"]
     security_opt: ["no-new-privileges:true"]
@@ -198,6 +215,8 @@ services:
     environment:
       DATABASE_URL_OWNER_FILE: /run/secrets/database_url_owner
       DEMO_ADMIN_PASSWORD_FILE: /run/secrets/demo_admin_password
+      # 规格 016：演示租户的 SSO 成员（无口令、已开启 SSO、非特权），对应演示 realm 中的合成用户；sso-stranger 不开通
+      DEMO_SSO_MEMBER: sso-doctor
     secrets: [database_url_owner, demo_admin_password]
     depends_on:
       postgres: { condition: service_healthy }
@@ -226,7 +245,13 @@ services:
       PORT: "8080"
       INTERNAL_HOST: 172.30.10.20
       INTERNAL_PORT: "8081"
-    secrets: [database_url_app, runtime_host_secret, server_signing_key, data_plane_public_key, model_token_key]
+      # 规格 016：演示租户经演示 Keycloak 单点登录。始终设置：未启用 profile sso 时首次发现失败，SSO 一律重定向到错误码。
+      # 发现走 sso 网络的固定地址（后端通道）；发行者与授权端点是浏览器看到的独立源 localhost:${SSO_PORT}；回调在工作台源。
+      OIDC_PROVIDERS: '[{"tenantCode":"${DEMO_TENANT_CODE:-demo-hospital}","issuer":"http://localhost:${SSO_PORT:-18081}/realms/guling-demo","discoveryUrl":"http://172.30.40.10:8080/realms/guling-demo/.well-known/openid-configuration","clientId":"guling","clientSecretFile":"/run/secrets/oidc_client_secret","loginClaim":"preferred_username","redirectUri":"http://127.0.0.1:${EDGE_PORT:-18080}/api/auth/oidc/${DEMO_TENANT_CODE:-demo-hospital}/callback"}]'
+      OIDC_STATE_KEY_FILE: /run/secrets/oidc_state_key
+      OIDC_SUBJECT_KEY_FILE: /run/secrets/oidc_subject_key
+      GULING_ALLOW_INSECURE_OIDC: "1" # 仅本地：显式确认允许 http 的发行者、发现与回调地址（与 GULING_ALLOW_INSECURE_COOKIE 相同：未设置时任何环境都拒绝 http，取值不是 1 即拒绝启动）
+    secrets: [database_url_app, runtime_host_secret, server_signing_key, data_plane_public_key, model_token_key, oidc_client_secret, oidc_state_key, oidc_subject_key]
     volumes:
       - workspaces:/data/ws
     depends_on:
@@ -241,6 +266,7 @@ services:
     networks:
       app: { ipv4_address: 172.30.10.20 }
       kernel: {} # 只为出站访问 runtime-host；不在 kernel 地址上监听
+      sso: {} # 规格 016：只出站访问 keycloak（后端通道）；不在 sso 地址上监听
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://172.30.10.20:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 3s
@@ -368,4 +394,38 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+    restart: unless-stopped
+
+  # 演示 IdP（规格 016，ADR-0021；profile sso，COMPOSE_PROFILES=sso pnpm stack:up）：只接 internal 网络 sso（无外网），
+  # 浏览器只经 edge 的独立源（8081 → 宿主 localhost:${SSO_PORT}）访问白名单路径。start-dev 只用于本地（H2 存于容器层，
+  # 重建即重新导入 realm）；生产部署（TLS、持久数据库、高可用）见 4.6。不创建 master 管理员（无 KC_BOOTSTRAP_ADMIN_*）。
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4.7
+    profiles: [sso]
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_HOSTNAME: http://localhost:${SSO_PORT:-18081}
+      # Back-channel URLs (token, JWKS) follow the request: discovery via 172.30.40.10 returns them on that origin.
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+    labels:
+      # pnpm stack:up sets the hash of the generated realm: a changed realm (ports, secrets) recreates the container,
+      # whose fresh H2 database imports it again (--import-realm skips a realm that already exists).
+      guling.realm-hash: ${KEYCLOAK_REALM_HASH:-}
+    volumes:
+      - ./.generated/keycloak/guling-demo-realm.json:/opt/keycloak/data/import/guling-demo-realm.json:ro
+    networks:
+      sso: { ipv4_address: 172.30.40.10 }
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 512
+    healthcheck:
+      # The image has no curl: bash /dev/tcp against the management port.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && read -r line <&3 && [[ $$line == *' 200'* ]]"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 10s
     restart: unless-stopped

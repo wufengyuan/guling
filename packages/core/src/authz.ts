@@ -22,6 +22,7 @@ export type Action =
   | 'member.create'
   | 'member.status'
   | 'member.tenant-roles'
+  | 'member.sso'
   | 'space.list-all'
   | 'space.create'
   | 'space.update'
@@ -44,6 +45,9 @@ export interface Resource {
   grantTenantRoles?: readonly string[];
 }
 
+/** Platform or tenant administrators: never SSO members (spec 016), keep their password under `passwordLogin: false`. */
+export const isPrivileged = (m: { platformAdmin: boolean; tenantRoles: readonly string[] }): boolean => m.platformAdmin || m.tenantRoles.includes('tenant_admin');
+
 const isTenantAdmin = (p: Principal) => p.platformAdmin || p.tenantRoles.includes('tenant_admin');
 const ownsSpace = (p: Principal, spaceId: string | undefined) => spaceId !== undefined && (p.spaceRoles.get(spaceId) ?? []).includes('space_owner');
 
@@ -56,6 +60,7 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
       return isTenantAdmin(p) || p.tenantRoles.includes('auditor');
     case 'member.create':
     case 'member.status':
+    case 'member.sso':
     case 'space.list-all':
     case 'space.create':
     case 'space.status':

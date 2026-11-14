@@ -34,8 +34,10 @@ const qs = (q: object) => {
 
 export const admin = {
   members: () => request<Member[]>('GET', '/api/admin/members'),
-  createMember: (input: { login: string; displayName: string; password: string; tenantRoles: string[] }) => request<Member>('POST', '/api/admin/members', input),
+  // No password = sign-in through the organisation's IdP only (spec 016 AC10).
+  createMember: (input: { login: string; displayName: string; password?: string; tenantRoles: string[] }) => request<Member>('POST', '/api/admin/members', input),
   setMemberStatus: (id: string, status: 'active' | 'disabled') => request<Member>('PUT', `/api/admin/members/${enc(id)}/status`, { status }),
+  setMemberSso: (id: string, enabled: boolean) => request<Member>('PUT', `/api/admin/members/${enc(id)}/sso`, { enabled }),
   setMemberRoles: (id: string, tenantRoles: string[]) => request<Member>('PUT', `/api/admin/members/${enc(id)}/roles`, { tenantRoles }),
   spaces: () => request<Space[]>('GET', '/api/admin/spaces'),
   createSpace: (name: string) => request<Space>('POST', '/api/admin/spaces', { name }),

@@ -36,12 +36,15 @@ const { db, deps } = composeServices(
     dataPlaneInternalUrl: config.dataPlaneInternalUrl,
     serverSigningKeyPem: config.serverSigningKeyPem,
     dataPlanePublicKeyPem: config.dataPlanePublicKeyPem,
+    oidc: config.oidc,
   },
   (o) => log(o),
 );
 const app = await buildApp(deps, { cookieSecure: config.cookieSecure, trustedProxies: config.trustedProxies, logLevel: env.LOG_LEVEL ?? 'info' });
 const internal = await buildInternalApp(deps, { logLevel: env.LOG_LEVEL ?? 'info' });
 log = ({ level, ...o }) => (level === 'alert' ? app.log.error(o, 'alert') : app.log.info(o, 'event'));
+// Plain-http OIDC is a local-development concession (spec 016 AC8, review L2): visible in every startup log.
+if (config.oidc.allowInsecure) app.log.error({ event: 'oidc.insecure-http-allowed', level: 'alert' }, 'alert');
 const orphans = await deps.runtime.pool.reconcileOnStartup();
 if (orphans > 0) app.log.warn({ orphans }, 'removed instances left by a previous server process');
 deps.runtime.pool.startHealthChecks();

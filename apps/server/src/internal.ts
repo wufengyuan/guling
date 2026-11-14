@@ -29,6 +29,7 @@ export async function buildInternalApp(deps: ServerDeps, options: { logLevel?: s
     return reply.status(503).send({ code: 'unavailable', message: '服务暂不可用', traceId: request.id });
   });
 
+  // Registered as a route-level onRequest hook: the token is checked before the body is read (spec 016 AC7).
   const authenticate = async (request: FastifyRequest): Promise<void> => {
     const header = request.headers.authorization;
     try {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CredentialService, DomainError, TenancyService, WebSessionService, type Member, type Principal, type Space, type TenancyRepo } from '../src/index.ts';
+import { CredentialService, DomainError, TenancyService, WebSessionService, type AuditEvent, type Member, type Principal, type Space, type TenancyRepo } from '../src/index.ts';
 import { MemoryCredentialStore, MemoryWebSessionStore } from './fakes.ts';
 
 class MemoryTenancy implements TenancyRepo {
@@ -11,12 +11,22 @@ class MemoryTenancy implements TenancyRepo {
   async getMember(_t: string, id: string) { return this.members.get(id); }
   async listMembers() { return [...this.members.values()]; }
   async createMember(tenantId: string, i: { login: string; displayName: string; tenantRoles: string[] }) {
-    const m: Member = { id: `m-${this.members.size + 1}`, tenantId, login: i.login, displayName: i.displayName, tenantRoles: i.tenantRoles, platformAdmin: false, status: 'active' };
+    const m: Member = { id: `m-${this.members.size + 1}`, tenantId, login: i.login, displayName: i.displayName, tenantRoles: i.tenantRoles, platformAdmin: false, status: 'active', ssoEnabled: false };
     this.members.set(m.id, m);
     return m;
   }
   async setMemberStatus(_t: string, id: string, status: 'active' | 'disabled') { const m = this.members.get(id); if (m) m.status = status; return m; }
   async setMemberTenantRoles(_t: string, id: string, roles: string[]) { const m = this.members.get(id); if (m) m.tenantRoles = roles; return m; }
+  bound = new Set<string>();
+  async setMemberSso(_t: string, id: string, enabled: boolean) {
+    const m = this.members.get(id);
+    if (m === undefined) return 'not-found' as const;
+    if (enabled && (m.platformAdmin || m.tenantRoles.includes('tenant_admin'))) return 'privileged' as const;
+    const before = m.ssoEnabled;
+    const cleared = !enabled && this.bound.delete(id);
+    m.ssoEnabled = enabled;
+    return { before, cleared };
+  }
   async countActiveTenantAdmins() { return [...this.members.values()].filter((m) => m.status === 'active' && m.tenantRoles.includes('tenant_admin')).length; }
   async getSpace(_t: string, id: string) { return this.spaces.get(id); }
   async listSpaces() { return [...this.spaces.values()]; }
@@ -80,8 +90,8 @@ describe('REQ-TEN-001 / REQ-TEN-002 租户管理用例', () => {
 
   it('tenant admins cannot disable or demote a platform admin, nor remove the last tenant admin', async () => {
     const { svc, admin, repo } = setup();
-    repo.members.set('admin', { id: 'admin', tenantId: 't1', login: 'admin', displayName: 'A', tenantRoles: ['tenant_admin'], platformAdmin: false, status: 'active' });
-    repo.members.set('root', { id: 'root', tenantId: 't1', login: 'root', displayName: 'R', tenantRoles: ['tenant_admin'], platformAdmin: true, status: 'active' });
+    repo.members.set('admin', { id: 'admin', tenantId: 't1', login: 'admin', displayName: 'A', tenantRoles: ['tenant_admin'], platformAdmin: false, status: 'active', ssoEnabled: false });
+    repo.members.set('root', { id: 'root', tenantId: 't1', login: 'root', displayName: 'R', tenantRoles: ['tenant_admin'], platformAdmin: true, status: 'active', ssoEnabled: false });
     await expect(svc.setMemberStatus(admin, 'root', 'disabled')).rejects.toMatchObject({ status: 403 });
     await expect(svc.setMemberTenantRoles(admin, 'root', [])).rejects.toMatchObject({ status: 403 });
     repo.members.get('root')!.status = 'disabled';
@@ -91,7 +101,7 @@ describe('REQ-TEN-001 / REQ-TEN-002 租户管理用例', () => {
 
   it('separation of duties: nobody changes their own tenant roles; tenant admin and auditor are exclusive (H1)', async () => {
     const { svc, admin, repo, events } = setup();
-    repo.members.set('admin', { id: 'admin', tenantId: 't1', login: 'admin', displayName: 'A', tenantRoles: ['tenant_admin'], platformAdmin: false, status: 'active' });
+    repo.members.set('admin', { id: 'admin', tenantId: 't1', login: 'admin', displayName: 'A', tenantRoles: ['tenant_admin'], platformAdmin: false, status: 'active', ssoEnabled: false });
     await expect(svc.setMemberTenantRoles(admin, 'admin', ['tenant_admin', 'auditor'])).rejects.toMatchObject({ status: 400 });
     await expect(svc.setMemberTenantRoles(admin, 'admin', ['auditor'])).rejects.toMatchObject({ status: 403 });
     // The check uses the stored id: another spelling of one's own id (the repository resolves it) is still oneself.
@@ -112,5 +122,45 @@ describe('REQ-TEN-001 / REQ-TEN-002 租户管理用例', () => {
     const m = await svc.createMember(admin, { login: 'zed', displayName: 'Zed' });
     await svc.setMemberStatus(admin, m.id, 'disabled');
     await expect(svc.principal('t1', m.id)).rejects.toMatchObject({ status: 401 });
+  });
+});
+
+describe('REQ-TEN-003 成员单点登录开关（规格 016 AC6）', () => {
+  it('REQ-TEN-003 tenant admins enable SSO for non-privileged members only; switching off revokes sessions and credentials, audited', async () => {
+    const { svc, admin, repo, sessionStore, credStore, events } = setup();
+    const m = await svc.createMember(admin, { login: 'sso-doc', displayName: 'D' });
+    await expect(svc.setMemberSso(admin, m.id, true)).resolves.toMatchObject({ ssoEnabled: true });
+    repo.bound.add(m.id);
+    await new WebSessionService(sessionStore).issue('t1', m.id);
+    const cred = await new CredentialService(credStore).issue({ tenantId: 't1', memberId: m.id, spaceId: 's', sessionId: 'x', instanceId: 'i', parentSessionId: null });
+    await expect(svc.setMemberSso(admin, m.id, false)).resolves.toMatchObject({ ssoEnabled: false });
+    expect([...sessionStore.rows.values()].every((r) => r.revoked)).toBe(true);
+    expect((await new CredentialService(credStore).verify(cred, 'i')).ok).toBe(false);
+    expect(events.filter((e) => e.type === 'member.sso-changed').map((e) => [(e as AuditEvent).before, (e as AuditEvent).after])).toEqual([
+      [{ ssoEnabled: false }, { ssoEnabled: true, bindingCleared: false, reason: 'admin' }],
+      [{ ssoEnabled: true }, { ssoEnabled: false, bindingCleared: true, reason: 'admin' }],
+    ]);
+    // Privileged members: 409; members cannot switch it themselves; unknown members: 404.
+    const boss = await svc.createMember(admin, { login: 'boss', displayName: 'B', tenantRoles: ['tenant_admin'] });
+    await expect(svc.setMemberSso(admin, boss.id, true)).rejects.toMatchObject({ status: 409 });
+    await expect(svc.setMemberSso({ ...admin, memberId: m.id, tenantRoles: [] }, m.id, true)).rejects.toMatchObject({ status: 403 });
+    await expect(svc.setMemberSso(admin, 'missing', true)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('REQ-TEN-003 granting tenant_admin to an SSO member switches SSO off and revokes its sessions in the same transaction', async () => {
+    const { svc, admin, repo, sessionStore, events } = setup();
+    const m = await svc.createMember(admin, { login: 'sso-up', displayName: 'U' });
+    await svc.setMemberSso(admin, m.id, true);
+    repo.bound.add(m.id);
+    await new WebSessionService(sessionStore).issue('t1', m.id);
+    await svc.setMemberTenantRoles(admin, m.id, ['tenant_admin']);
+    expect(repo.members.get(m.id)).toMatchObject({ ssoEnabled: false, tenantRoles: ['tenant_admin'] });
+    expect([...sessionStore.rows.values()].every((r) => r.revoked)).toBe(true);
+    expect(events.filter((e) => e.type === 'member.sso-changed').at(-1)).toMatchObject({ before: { ssoEnabled: true }, after: { ssoEnabled: false, bindingCleared: true, reason: 'privileged-role' } });
+    // Granting auditor (not privileged) leaves SSO alone.
+    const a = await svc.createMember(admin, { login: 'sso-aud', displayName: 'A' });
+    await svc.setMemberSso(admin, a.id, true);
+    await svc.setMemberTenantRoles(admin, a.id, ['auditor']);
+    expect(repo.members.get(a.id)!.ssoEnabled).toBe(true);
   });
 });

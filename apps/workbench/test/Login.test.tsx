@@ -11,7 +11,7 @@ async function fillLogin() {
   await userEvent.type(await screen.findByLabelText('租户代码'), 'demo-hospital');
   await userEvent.type(screen.getByLabelText('账号'), 'dr');
   await userEvent.type(screen.getByLabelText('密码'), 'secret-password');
-  await userEvent.click(screen.getByRole('button', { name: /登\s*录/ }));
+  await userEvent.click(screen.getByRole('button', { name: /^登\s*录$/ }));
 }
 
 describe('REQ-CH-001 AC1 登录与登出', () => {
@@ -54,5 +54,50 @@ describe('REQ-CH-001 AC1 登录与登出', () => {
     mockApi({ 'GET /api/me': { body: me }, 'GET /api/sessions': { status: 401, body: { code: 'unauthenticated', message: '请先登录' } }, 'GET /api/approvals?status=pending': { body: [] } });
     renderWith(<App />);
     await waitFor(() => expect(screen.getByLabelText('租户代码')).toBeTruthy());
+  });
+});
+
+describe('REQ-TEN-003 规格 016 单位账号登录入口', () => {
+  const unauthenticated = { 'GET /api/me': { status: 401, body: { code: 'unauthenticated', message: '请先登录' } } };
+  afterEach(() => window.history.replaceState(null, '', '/'));
+
+  it('navigates (no form submit) to the start URL with the tenant code encoded', async () => {
+    const calls = mockApi(unauthenticated);
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, search: '', pathname: '/', assign });
+    render(<App />);
+    await userEvent.type(await screen.findByLabelText('租户代码'), ' 演示/医院?a ');
+    await userEvent.click(screen.getByRole('button', { name: '单位账号登录' }));
+    expect(assign).toHaveBeenCalledWith(`/api/auth/oidc/${encodeURIComponent('演示/医院?a')}/start`);
+    expect(calls.some((c) => c.key === 'POST /api/auth/login')).toBe(false);
+  });
+
+  it('asks for the tenant code first', async () => {
+    mockApi(unauthenticated);
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, search: '', pathname: '/', assign });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: '单位账号登录' }));
+    expect(await screen.findByText('请输入租户代码')).toBeTruthy();
+    await userEvent.type(screen.getByLabelText('租户代码'), '   ');
+    await userEvent.click(screen.getByRole('button', { name: '单位账号登录' }));
+    expect(await screen.findByText('请输入租户代码')).toBeTruthy();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('shows the fixed message for ?error=sso-failed, once', async () => {
+    mockApi(unauthenticated);
+    window.history.replaceState(null, '', '/login?error=sso-failed');
+    render(<App />);
+    expect(await screen.findByText('单位账号登录未成功，请联系管理员确认是否已开通')).toBeTruthy();
+    expect(window.location.search).toBe('');
+  });
+
+  it('ignores any other error code', async () => {
+    mockApi(unauthenticated);
+    window.history.replaceState(null, '', '/login?error=%3Cb%3Ex%3C%2Fb%3E');
+    render(<App />);
+    expect(await screen.findByLabelText('租户代码')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

@@ -7,7 +7,7 @@ import type { Check, CheckResult } from './check-types.ts';
 
 const PROJECT = 'guling';
 /** Asynchronous: these checks run beside others whose timeouts a blocked event loop would trip. */
-const docker = (args: string[]) =>
+export const docker = (args: string[]) =>
   new Promise<{ code: number; stdout: string; stderr: string }>((done) => {
     execFile('docker', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }, (error, stdout, stderr) => {
       const code = error === null ? 0 : typeof error.code === 'number' ? error.code : 1;
@@ -30,7 +30,7 @@ export const OUTBOUND_NETWORKS: Record<string, string[]> = {
   [`${PROJECT}_egress`]: ['model-gateway'],
   [`${PROJECT}_devports`]: ['dev-ports'],
 };
-export const INTERNAL_NETWORKS = [`${PROJECT}_app`, `${PROJECT}_kernel`, `${PROJECT}_connectors`];
+export const INTERNAL_NETWORKS = [`${PROJECT}_app`, `${PROJECT}_kernel`, `${PROJECT}_connectors`, `${PROJECT}_sso`];
 
 /** `guling-model-gateway-1` → `model-gateway`. */
 export const serviceOf = (container: string) => container.replace(new RegExp(`^${PROJECT}-`), '').replace(/-\d+$/, '');
@@ -67,10 +67,10 @@ async function listNetworks(): Promise<NetworkInfo[]> {
 
 /** Networks each service may join (security review 3.6 M4): exited containers (migrate) and unlabelled networks too. */
 export const SERVICE_NETWORKS: Record<string, string[]> = {
-  edge: ['app', 'edge'],
+  edge: ['app', 'edge', 'sso'],
   'dev-ports': ['app', 'devports'],
   'model-gateway': ['app', 'egress', 'kernel'],
-  server: ['app', 'kernel'],
+  server: ['app', 'kernel', 'sso'],
   'data-plane': ['app', 'connectors', 'kernel'],
   'runtime-dsh': ['kernel'],
   'connector-synthetic': ['connectors'],
@@ -80,6 +80,8 @@ export const SERVICE_NETWORKS: Record<string, string[]> = {
   valkey: ['app'],
   seaweedfs: ['app'],
   openbao: ['app'],
+  // Spec 016 (profile sso): the demo IdP, on the internal sso network only.
+  keycloak: ['sso'],
 };
 export interface ContainerNetworks {
   service: string;
@@ -113,7 +115,7 @@ async function listContainerNetworks(): Promise<ContainerNetworks[]> {
 }
 
 export const networkTopologyCheck: Check = async () => {
-  const name = 'NFR-PRIV-002 网络拓扑：app / kernel / connectors 为 internal，出站网络只有白名单成员，每个容器只接入其允许的网络';
+  const name = 'NFR-PRIV-002 网络拓扑：app / kernel / connectors / sso 为 internal，出站网络只有白名单成员，每个容器只接入其允许的网络';
   const [networks, containers] = await Promise.all([listNetworks(), listContainerNetworks()]);
   const problems = [...topologyProblems(networks), ...containerNetworkProblems(containers)];
   if (containers.length === 0) problems.push('没有容器');
@@ -269,7 +271,7 @@ export function scanLog(service: string, log: string, secrets: SecretValue[]): s
 const pemBody = (pem: string) => pem.split('\n').filter((l) => !l.startsWith('-----')).toSorted((a, b) => b.length - a.length)[0] ?? '';
 
 export function deploymentSecrets(env: Record<string, string>, secretsDir: string): SecretValue[] {
-  const keys = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET', 'DEMO_ADMIN_PASSWORD', 'HANDLE_MASTER_KEY', 'MODEL_TOKEN_KEY'];
+  const keys = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET', 'DEMO_ADMIN_PASSWORD', 'HANDLE_MASTER_KEY', 'MODEL_TOKEN_KEY', 'OIDC_DEMO_CLIENT_SECRET', 'OIDC_STATE_KEY', 'OIDC_SUBJECT_KEY', 'SSO_DEMO_PASSWORD', 'SSO_STRANGER_PASSWORD'];
   const list: SecretValue[] = keys.filter((k) => env[k]).map((k) => ({ name: k, value: env[k]!, ...(k === 'BAO_ROOT_TOKEN' ? { exemptIn: ['openbao'] } : {}) }));
   // Both private keys must be there (review 3.6 L1): a missing file must fail the check, not shrink the secret set.
   const files = readdirSync(secretsDir).filter((f) => f.endsWith('_signing_key'));
@@ -297,5 +299,5 @@ export const logsNoSecretsCheck: Check = async (env) => {
     const found = scanLog(serviceOf(c), r.stdout + r.stderr, secrets);
     if (found.length > 0) hits.push(`${serviceOf(c)}: ${found.join(',')}`);
   }
-  return { name, ok: containers.length > 0 && secrets.length >= 12 && hits.length === 0, detail: hits.length > 0 ? hits.join('; ') : `${containers.length} 个容器、${secrets.length} 个密钥值，未命中` };
+  return { name, ok: containers.length > 0 && secrets.length >= 17 && hits.length === 0, detail: hits.length > 0 ? hits.join('; ') : `${containers.length} 个容器、${secrets.length} 个密钥值，未命中` };
 };

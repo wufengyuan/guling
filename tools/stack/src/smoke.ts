@@ -3,7 +3,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { resolve as resolvePath } from 'node:path';
 import pg from 'pg';
-import { allContainersNoInternetCheck, edgeNotRelayCheck, logsNoSecretsCheck, networkTopologyCheck } from './network-checks.ts';
+import { SSO_DEMO_USER, SSO_STRANGER_USER } from './keycloak-realm.ts';
+import { allContainersNoInternetCheck, docker, edgeNotRelayCheck, logsNoSecretsCheck, networkTopologyCheck } from './network-checks.ts';
+import { keycloakRunning, ssoEdgeCheck, ssoLogin } from './sso-checks.ts';
 
 import type { Check, CheckContext, CheckResult } from './check-types.ts';
 
@@ -547,14 +549,61 @@ export const recoveryCheck: Check = async (env, ctx) => {
   }
 };
 
-export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck, kernelNetworkCheck, connectorHardeningCheck, synthConnectorCheck, egressNetworkCheck, egressCheck];
+/**
+ * Spec 016 AC9 (profile sso; skipped when keycloak is not running): the provisioned synthetic user signs in through
+ * Keycloak (cookie jar, redirects by hand), the unprovisioned one is refused, both are audited, and the callback's
+ * code and state reach no log.
+ */
+export const ssoLoginCheck: Check = async (env) => {
+  const name = 'REQ-TEN-003 单点登录：经 Keycloak 登录已开通的合成用户、未开通者被拒、登录审计、回调查询串不进日志';
+  if (!(await keycloakRunning())) return { name, ok: false, skipped: true, detail: 'keycloak 未运行（COMPOSE_PROFILES=sso pnpm stack:up 启用）' };
+  try {
+    const base = `http://127.0.0.1:${env.EDGE_PORT}`;
+    const cookie = await adminCookie(base, env);
+    const audits = async (type: string) => (await (await fetch(`${base}/api/admin/audit?type=${type}&limit=50`, { headers: { cookie } })).json()) as { seq: number; payload: string }[];
+    // Only audit rows written by this run count.
+    const since = Math.max(0, ...[...(await audits('auth.login')), ...(await audits('auth.login-failed'))].map((a) => a.seq));
+    const me = async (jar: { header(url: string): string }) => {
+      const r = await fetch(`${base}/api/me`, { headers: { cookie: jar.header(`${base}/api/me`) } });
+      return { status: r.status, login: r.status === 200 ? ((await r.json()) as { member?: { login?: string } }).member?.login : undefined };
+    };
+    const doctor = await ssoLogin(env, SSO_DEMO_USER, env.SSO_DEMO_PASSWORD ?? '');
+    const doctorMe = await me(doctor.jar);
+    const stranger = await ssoLogin(env, SSO_STRANGER_USER, env.SSO_STRANGER_PASSWORD ?? '');
+    const strangerMe = await me(stranger.jar);
+    const fresh = async (type: string) => (await audits(type)).filter((a) => a.seq > since);
+    const oidcLogins = (await fresh('auth.login')).filter((a) => a.payload.includes('oidc'));
+    const failed = await fresh('auth.login-failed');
+    // AC4: the authorization code and state are in no log (edge, server, Keycloak).
+    const leaked: string[] = [];
+    for (const service of ['edge', 'server', 'keycloak']) {
+      const r = await docker(['logs', `guling-${service}-1`]);
+      if (r.code !== 0) leaked.push(`${service}(日志读取失败)`);
+      else if ([...doctor.secrets, ...stranger.secrets].some((v) => (r.stdout + r.stderr).includes(v))) leaked.push(service);
+    }
+    const problems = [
+      ...(doctorMe.login === SSO_DEMO_USER ? [] : [`${SSO_DEMO_USER}: 回调到 ${doctor.final}，/api/me ${doctorMe.status} ${doctorMe.login ?? ''}`]),
+      ...(stranger.final === '/login?error=sso-failed' && strangerMe.status === 401 ? [] : [`${SSO_STRANGER_USER}: 回调到 ${stranger.final}，/api/me ${strangerMe.status}`]),
+      ...(oidcLogins.length > 0 ? [] : ['没有本次的 auth.login（oidc）审计']),
+      ...(failed.length > 0 ? [] : ['没有本次的 auth.login-failed 审计']),
+      ...(doctor.secrets.length === 2 && stranger.secrets.length === 2 ? [] : ['回调缺少 code 或 state']),
+      ...(leaked.length === 0 ? [] : [`日志含授权码或 state：${leaked.join(',')}`]),
+    ];
+    const detail = `${SSO_DEMO_USER} → ${doctor.final}，/api/me 为 ${doctorMe.login}；${SSO_STRANGER_USER} → ${stranger.final}；auth.login(oidc) ${oidcLogins.length} 条、auth.login-failed ${failed.length} 条；日志无授权码与 state`;
+    return { name, ok: problems.length === 0, detail: problems.length > 0 ? problems.join('; ') : detail };
+  } catch (error) {
+    return { name, ok: false, detail: String(error) };
+  }
+};
+
+export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck, kernelNetworkCheck, connectorHardeningCheck, synthConnectorCheck, egressNetworkCheck, egressCheck, ssoLoginCheck];
 
 /**
  * Run after the other checks, in order: recovery needs the other sessions closed; the audit chain must include what
  * they wrote; the network checks start containers and exec into others (kept out of the concurrent batch); the log
  * scan comes last so every credential the run produced has had the chance to leak.
  */
-export const FINAL_CHECKS: Check[] = [recoveryCheck, auditChainCheck, networkTopologyCheck, allContainersNoInternetCheck, edgeNotRelayCheck, logsNoSecretsCheck];
+export const FINAL_CHECKS: Check[] = [recoveryCheck, auditChainCheck, networkTopologyCheck, allContainersNoInternetCheck, edgeNotRelayCheck, ssoEdgeCheck, logsNoSecretsCheck];
 
 export async function runChecks(env: Record<string, string>, ctx: CheckContext, checks: Check[] = CHECKS, finalChecks: Check[] = FINAL_CHECKS): Promise<CheckResult[]> {
   const first = await Promise.all(checks.map((check) => check(env, ctx)));

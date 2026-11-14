@@ -10,6 +10,13 @@ status: approved (autonomous, 2026-11-13)
 - 实例永远不跨租户共用。
 - 隔离规则：用户拿不到实例 token；空间实例不挂本地执行工具；关闭跨会话引用；对象记忆不进 AGENTS.md；用户可查看、删除自己的记忆；会话文件设保留期；静态数据按租户密钥加密；试跑实例网络只放通模型网关和工具总线。
 
+## 8.1a 登录与单点登录
+
+- 本地口令登录（规格 002）与单位账号登录（OIDC，规格 016，ADR-0021）并存。server 是 OIDC 机密客户端（授权码 + PKCE，`response_mode=query`），校验 RFC 9207 `iss` 与 ID 令牌签名（RS256），IdP 令牌不保存、不进浏览器；成功后签发与口令登录相同的古灵会话 Cookie。
+- 成员由租户管理员逐个开启 SSO；平台与租户管理员不经 SSO；首次登录绑定 `(issuer, sub)` 的 HMAC，之后只认该绑定；授予特权角色或关闭 SSO 即吊销该成员的会话。
+- IdP 一跳不同源：Keycloak 经 edge 的独立端口（生产为独立主机名）暴露，只放行登录必需路径，古灵 Cookie 不转发；其余请求仍全部同源。
+- 登录、失败、登出、绑定、SSO 开关全部入审计链；登录审计失败即拒绝，登出总是生效（ADR-0016 例外）。认证先于请求体解析（`onRequest`）。
+
 ## 8.2 上下文令牌（会话凭据）
 
 进入内核的身份是**不透明会话凭据**（ADR-0010）：256 位随机值，前缀 `gls_`，在会话创建时作为工具总线挂载的请求头传给内核；数据平面只存哈希，绑定 `sessionId` 与 `instanceId`。每次工具调用按凭据查出会话当前上下文：`tenant`、`space`、`user`、`role`、`purpose`、`scope`（委托身份另有 `actor`、`onBehalfOf`；执行者会话另有 `parentSessionId`）。无需续签；会话关闭、用户停用、吊销即时失效；恢复会话时轮换。平台内服务之间使用签名令牌（算法可切换国际 / SM2）。凭据与令牌永不进入模型上下文、日志与对用户的响应。步骤 3.1 起由数据平面工具总线的 PEP 校验（规格 010；此前由 server 临时提供，规格 004）：每次调用一次查询（`auth_tool_context`，迁移 0010）得到会话上下文，不缓存，吊销即时生效。凭据只在 data-plane 校验，连接器得到的是每次调用签发的 60 秒服务令牌（受众为连接器名、类型 connector）。
@@ -55,7 +62,7 @@ PEP 对每次工具调用依次：验证实例凭据与令牌（签名、有效�
 
 - 模型输出、工具输出、问题与答复一律按纯文本渲染（React 文本节点）；禁止 `dangerouslySetInnerHTML`（lint 规则 `react/no-danger`）；本阶段不渲染 Markdown。
 - CSP 不放宽：`default-src 'self'`，不需要 `unsafe-eval`，不加载任何外部资源（字体用系统字体栈）；antd 的样式注入依赖已允许的 `style-src 'unsafe-inline'`。
-- 会话 Cookie 为 HttpOnly + SameSite=Strict，前端不读写；所有请求同源（edge 统一提供 `/` 与 `/api`）。SameSite 挡不住同站的兄弟子域（医院内网常见），因此 server 对非 GET 的 `/api` 请求另校验 `Origin` 与 `Sec-Fetch-Site`，跨源或同站非同源一律拒绝；`/api` 响应带 `Cache-Control: no-store`，共享电脑的浏览器不落盘。
+- 会话 Cookie 为 HttpOnly + SameSite=Strict，前端不读写；所有请求同源（edge 统一提供 `/` 与 `/api`；单位账号登录时浏览器到 IdP 的一跳例外，见 8.1a）。SameSite 挡不住同站的兄弟子域（医院内网常见），因此 server 对非 GET 的 `/api` 请求另校验 `Origin` 与 `Sec-Fetch-Site`，跨源或同站非同源一律拒绝；`/api` 响应带 `Cache-Control: no-store`，共享电脑的浏览器不落盘。
 - 登出、任何 401 都清空前端接口缓存（共享工位上下一位医生不会看到上一位的数据）；登出接口失败时界面不假装已退出。
 - 浏览器 EventSource 只投递已注册监听的事件类型：新增会话事件必须先登记 AsyncAPI，工作台的事件清单测试随之失败并同步更新。
 

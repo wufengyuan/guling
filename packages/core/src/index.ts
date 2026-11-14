@@ -1,6 +1,6 @@
 export { DomainError, type DomainErrorCode } from './errors.ts';
 export { systemClock, type Clock } from './clock.ts';
-export { SPACE_ADMIN_ROLES, TENANT_ROLES, authorize, can, type Action, type Principal, type Resource, type TenantRole } from './authz.ts';
+export { SPACE_ADMIN_ROLES, TENANT_ROLES, authorize, can, isPrivileged, type Action, type Principal, type Resource, type TenantRole } from './authz.ts';
 export { LOCK_MINUTES, LocalIdentityProvider, MAX_FAILED_LOGINS, RateLimiter, type AuthResult, type IdentityProvider, type LoginRecord, type LoginStore } from './identity.ts';
 export { SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, WebSessionService, type WebSession, type WebSessionRecord, type WebSessionStore } from './web-sessions.ts';
 export { CREDENTIAL_PATTERN, CredentialService, type CredentialCheck, type CredentialContext, type CredentialStore } from './credentials.ts';
@@ -70,3 +70,23 @@ export { HandleService, type HandleCollector, type HandleRow, type HandleStore }
 export { compileFormats, idCardCheckDigit, scanRequest, type EgressHit, type IdentifierFormat } from './egress-guard.ts';
 export { DEFAULT_MODEL, GatewayError, ModelGatewayService, type GatewayAuth, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type ResolvedRoute, type UsageOutcome, type UsageRow, type UsageSink } from './model-gateway.ts';
 export { INJECTION_PLACEHOLDER, INJECTION_RULES, MAX_INSPECTED_PARTS, inspectText, inspectValue, metadataProblem, parseInternalDomains, type GuardOptions, type InjectionHit } from './injection-guard.ts';
+export { AuthService, loginEvent, loginFailedEvent, type AuthServiceDeps, type LoginFailureReason, type LoginMethod, type LoginOutcome, type TenantDirectory } from './auth-service.ts';
+export {
+  OIDC_STATE_TTL_SECONDS,
+  OidcFailure,
+  OidcLoginService,
+  callbackPath,
+  foldAscii,
+  normalizeLoginClaim,
+  openState,
+  sealState,
+  subjectHmac,
+  type OidcClient,
+  type OidcFailureReason,
+  type OidcIdentity,
+  type OidcKeys,
+  type OidcLoginDeps,
+  type OidcProvider,
+  type SsoMemberRecord,
+  type SsoMemberStore,
+} from './oidc-login.ts';

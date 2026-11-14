@@ -47,6 +47,13 @@ sequenceDiagram
 4. 超时按拒绝投递；会话结束时 pending 待办取消；会话从不挂起。
 5. 内核自带的权限请求（ACP `request_permission`）在空间实例中不应出现，一旦出现即拒绝并记录，不进入待办。
 
+## 6.3a 单位账号登录（规格 016）
+
+1. 用户在登录页填写租户代码，点"单位账号登录" → `GET /api/auth/oidc/{租户}/start`：server 生成 `state`、`nonce`、PKCE，写加密状态 Cookie，302 到 IdP（Keycloak，经 edge 的独立源）。
+2. 用户在 IdP 登录 → 302 回 `GET /api/auth/oidc/{租户}/callback?code&state&iss`。
+3. server 校验 Cookie、`state`、`iss`，经 `sso` 网络向 IdP 令牌端点换取令牌并校验 ID 令牌，在同一事务内：锁定成员行（`for share`）并复核状态、SSO 开关、非特权与绑定 → 首次登录绑定 → 签发会话 → 写 `auth.login`。
+4. 302 到工作台；任何失败 302 到 `/login?error=sso-failed`，原因只进审计与日志。
+
 ## 6.4 会话与实例
 
 - 会话代理按空间配置哈希选负载最低的就绪实例，没有则启动；会话固定在该实例上。

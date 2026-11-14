@@ -1,4 +1,4 @@
-import { RateLimiter, WebSessionService, type IdentityProvider, type Member, type TenancyService, type WebSessionRecord, type WebSessionStore } from '@guling/core';
+import { AuthService, OidcLoginService, RateLimiter, WebSessionService, type IdentityProvider, type Member, type TenancyService, type WebSessionRecord, type WebSessionStore } from '@guling/core';
 import type { ServerDeps } from '../src/context.ts';
 
 class MemStore implements WebSessionStore {
@@ -21,7 +21,7 @@ class MemStore implements WebSessionStore {
 }
 
 export function stubDeps(): ServerDeps {
-  const member: Member = { id: '00000000-0000-4000-8000-000000000001', tenantId: '00000000-0000-4000-8000-0000000000aa', login: 'alice', displayName: 'Alice', tenantRoles: [], platformAdmin: false, status: 'active' };
+  const member: Member = { id: '00000000-0000-4000-8000-000000000001', tenantId: '00000000-0000-4000-8000-0000000000aa', login: 'alice', displayName: 'Alice', tenantRoles: [], platformAdmin: false, status: 'active', ssoEnabled: false };
   const identity: IdentityProvider = {
     authenticate: async (_c, login, password) => (login === 'alice' && password === 'secret-password-1' ? { ok: true, tenantId: member.tenantId, memberId: member.id } : { ok: false, reason: 'invalid-credentials' }),
   };
@@ -29,5 +29,30 @@ export function stubDeps(): ServerDeps {
     principal: async () => ({ tenantId: member.tenantId, memberId: member.id, platformAdmin: false, tenantRoles: [], spaceRoles: new Map(), member }),
     mySpaces: async () => [],
   } as unknown as TenancyService;
-  return { identity, loginLimiter: new RateLimiter(100), webSessions: new WebSessionService(new MemStore()), tenancy, sessions: {} as never, approvals: {} as never, console: {} as never, credentials: {} as never, instructions: {} as never, audit: { record: () => undefined }, runtime: {} as never, internalVerifier: {} as never };
+  const webSessions = new WebSessionService(new MemStore());
+  const audit = { record: () => undefined };
+  const tenants = { byCode: async (code: string) => (code === 'demo' ? { id: member.tenantId, status: 'active' as const } : undefined) };
+  const auth = new AuthService({ identity, sessions: webSessions, tenants, members: { getMember: async () => member }, audit });
+  const oidc = new OidcLoginService({ providers: new Map(), keys: undefined, tenants, members: {} as never, sessions: webSessions, audit });
+  return {
+    auth,
+    oidc,
+    loginLimiter: new RateLimiter(100),
+    ssoLimiter: new RateLimiter(100),
+    webSessions,
+    tenancy,
+    sessions: {} as never,
+    approvals: {} as never,
+    console: {} as never,
+    credentials: {} as never,
+    instructions: {} as never,
+    audit,
+    runtime: {} as never,
+    // Refuses every token (the internal listener's tests only check that authentication runs first).
+    internalVerifier: {
+      verify: () => {
+        throw new Error('no token accepted');
+      },
+    } as never,
+  };
 }

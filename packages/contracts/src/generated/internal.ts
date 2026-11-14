@@ -24,6 +24,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/oidc/{tenantCode}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 单位账号登录（OIDC）发起
+         * @description 重定向到租户配置的 IdP 授权端点（授权码 + PKCE，规格 016 AC1），并写入加密的状态 Cookie。 一切失败（租户不存在或停用、未配置 IdP、参数格式不合法、限流、IdP 不可用）都重定向到 `/login?error=sso-failed`，不返回 JSON 错误。
+         */
+        get: operations["getOidcStart"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/oidc/{tenantCode}/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 单位账号登录（OIDC）回调
+         * @description 校验状态 Cookie、`state`、授权响应 `iss`（RFC 9207）与 ID 令牌，映射到已开启 SSO 的非特权成员，签发会话并重定向到工作台（规格 016 AC2–AC4）。 一切失败都重定向到 `/login?error=sso-failed`。查询参数按 IdP 返回的原样接受（含 `iss`、`session_state` 等），在处理中校验。
+         */
+        get: operations["oidcCallback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/logout": {
         parameters: {
             query?: never;
@@ -103,7 +143,7 @@ export interface paths {
         /** @description 租户管理员与审计员列出本租户成员。 */
         get: operations["listMembers"];
         put?: never;
-        /** @description 租户管理员创建成员；可授予 tenant_admin、auditor。 */
+        /** @description 租户管理员创建成员；可授予 tenant_admin、auditor。不提供口令即"仅单位账号登录"（之后需开启 SSO，规格 016 AC10）。 */
         post: operations["createMember"];
         delete?: never;
         options?: never;
@@ -121,6 +161,23 @@ export interface paths {
         get?: never;
         /** @description 停用或启用成员；停用即吊销其全部 Web 会话与内核会话凭据。 */
         put: operations["setMemberStatus"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/members/{memberId}/sso": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description 租户管理员开启或关闭成员的单位账号登录（规格 016 AC6）。特权成员（平台或租户管理员）不能开启（409）。 关闭时解除 IdP 绑定，并吊销该成员全部会话与内核会话凭据。写审计 `member.sso-changed`。 */
+        put: operations["setMemberSso"];
         post?: never;
         delete?: never;
         options?: never;
@@ -569,6 +626,8 @@ export interface components {
             tenantRoles: string[];
             platformAdmin: boolean;
             status: components["schemas"]["Status"];
+            /** @description 是否允许单位账号登录（规格 016） */
+            ssoEnabled: boolean;
         };
         Space: {
             id: components["schemas"]["Id"];
@@ -765,6 +824,55 @@ export interface operations {
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             429: components["responses"]["Error"];
+            /** @description 登录审计写入失败，登录未生效（规格 016 AC5；对存在与不存在的账号相同） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getOidcStart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenantCode: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 重定向到 IdP 或登录页（错误码） */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    oidcCallback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenantCode: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 重定向到工作台（登录成功）或登录页（错误码） */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     logout: {
@@ -972,6 +1080,40 @@ export interface operations {
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    setMemberSso: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                memberId: components["parameters"]["MemberId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    enabled: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description 已更新 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Member"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             503: components["responses"]["Error"];
         };
     };

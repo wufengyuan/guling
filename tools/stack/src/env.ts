@@ -1,9 +1,13 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { writeKeycloakRealm } from './keycloak-realm.ts';
 
 /** Secrets generated once per machine and stored in deploy/compose/.env (gitignored). */
 const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET', 'DEMO_ADMIN_PASSWORD'] as const;
+
+/** Spec 016: 64 hex characters each, generated once into .env and never overwritten. */
+export const SSO_HEX_KEYS = ['SSO_DEMO_PASSWORD', 'SSO_STRANGER_PASSWORD', 'OIDC_DEMO_CLIENT_SECRET', 'OIDC_STATE_KEY', 'OIDC_SUBJECT_KEY'] as const;
 
 const DEFAULTS: Record<string, string> = {
   PG_PORT: '15432',
@@ -11,6 +15,8 @@ const DEFAULTS: Record<string, string> = {
   S3_PORT: '18333',
   BAO_PORT: '18200',
   EDGE_PORT: '18080',
+  // Keycloak's own origin on edge (spec 016, profile sso): http://localhost:${SSO_PORT}.
+  SSO_PORT: '18081',
   S3_ACCESS_KEY: 'guling-local',
   DEMO_TENANT_CODE: 'demo-hospital',
 };
@@ -46,6 +52,9 @@ export function ensureEnv(envPath: string, secret: () => string = randomSecret):
   merged.HANDLE_MASTER_KEY ??= randomBytes(32).toString('hex');
   // Instance-bound model credentials (spec 013): HMAC key shared by the server and the model gateway.
   merged.MODEL_TOKEN_KEY ??= randomBytes(32).toString('hex');
+  // Spec 016 (profile sso): demo IdP passwords, the client secret, the state-cookie key and the subject HMAC key. The
+  // subject key is effectively not rotatable (a new one means every SSO member re-binds): generated once, kept.
+  for (const key of SSO_HEX_KEYS) merged[key] ??= randomBytes(32).toString('hex');
   const changed = Object.keys(merged).some((k) => current[k] !== merged[k]);
   if (changed) {
     mkdirSync(dirname(envPath), { recursive: true });
@@ -87,6 +96,10 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     runtime_host_secret: env.RUNTIME_HOST_SECRET!,
     handle_master_key: env.HANDLE_MASTER_KEY!,
     model_token_key: env.MODEL_TOKEN_KEY!,
+    // Spec 016: mounted into server only (OIDC_PROVIDERS clientSecretFile, OIDC_STATE_KEY_FILE, OIDC_SUBJECT_KEY_FILE).
+    oidc_client_secret: env.OIDC_DEMO_CLIENT_SECRET!,
+    oidc_state_key: env.OIDC_STATE_KEY!,
+    oidc_subject_key: env.OIDC_SUBJECT_KEY!,
   };
   for (const [name, value] of Object.entries(files)) {
     writeFileSync(join(secrets, name), value, { mode: 0o644 });
@@ -103,4 +116,6 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
   const s3Path = join(dir, 's3.json');
   writeFileSync(s3Path, JSON.stringify(s3, null, 2), { mode: 0o600 });
   chmodSync(s3Path, 0o644); // read by the seaweedfs container user; directory is gitignored
+  // Spec 016: the demo realm follows .env on every run (ports, client secret, passwords).
+  writeKeycloakRealm(dir, env);
 }

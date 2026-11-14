@@ -8,18 +8,19 @@ status: approved (autonomous, 2026-11-13)
 
 | 网络 | 成员 | 出口 |
 |---|---|---|
-| edge | 边缘网关（nginx / APISIX）、前端静态资源 | 仅对用户（本地 compose：edge 因发布宿主端口保留出站路由，R21 剩余风险，4.6 关闭） |
+| edge | 边缘网关（nginx / APISIX）、前端静态资源；第二个监听为 IdP 的独立源（规格 016：本地宿主 `127.0.0.1:${SSO_PORT}`，生产为独立主机名），只放行租户 realm 的授权、登录交互与静态资源路径，转发前去掉古灵 Cookie | 仅对用户（本地 compose：edge 因发布宿主端口保留出站路由，R21 剩余风险，4.6 关闭） |
 | app | server、data-plane、model-gateway、基础设施 | 无公网（compose 中为 internal，规格 015；生产以 NetworkPolicy 实现） |
 | devports（仅本地） | dev-ports：宿主 127.0.0.1 开发端口 → app 网络上的 postgres / valkey / seaweedfs / openbao（固定目标的 TCP 转发） | 因发布宿主端口保留出站路由（R21 剩余风险）；不进入生产拓扑 |
 | connectors | 连接器、data-plane（只出站调用连接器，不在该地址监听） | **无任何出口**（internal）；连接器到不了 server、postgres 与 app 网络上的服务间流量（规格 011） |
 | kernel | runtime-host（DSH 实例）、server（只出站驱动 runtime-host，不在 kernel 地址上监听）、data-plane（只有 MCP 工具端口在 kernel 地址上监听）、model-gateway（只有模型端口在 kernel 地址 172.30.20.40 上监听） | **无任何出口**（internal） |
 | egress | 仅 model-gateway | 本地推理资源、云端大模型 |
+| sso（规格 016） | keycloak（172.30.40.10，只在 profile `sso` 启用时运行）、edge（入站转发到 keycloak 的白名单路径）、server（只出站：发现、令牌、JWKS 的后端通道，不在该地址监听） | **无任何出口**（internal）；keycloak 接触不到 app 网络上的数据库、缓存、OpenBao 与内部接口 |
 
 这保证"整张图只有一条线跨出私有域"可以被网络层验证。
 
 ## 7.2 本地 / 单机：Docker Compose
 
-`deploy/compose/docker-compose.yml`。默认 core 配置：edge、server、migrate（一次性）、runtime-dsh（runtime-host + DSH）、postgres（pgvector）、valkey、seaweedfs、openbao；步骤 3.1 起加入 data-plane；步骤 3.4 起加入模型网关：`model-gateway`（kernel 172.30.20.40 监听；app 172.30.10.60 与 egress 只出站），脚本化模型 `sim-model` 改在 app 网络（172.30.10.50），作为网关的本地后端，kernel 网络访问不到它；共享的宿主模型密钥移除，模型凭据按实例铸造（`model_token_key` 只给 server 与网关，ADR-0020）。步骤 3.6 起 app 网络为 internal，开发端口由 dev-ports 转发（基础设施模式：`pnpm stack:up postgres valkey seaweedfs openbao dev-ports`），冒烟逐容器探测外网并校验每个容器只接入其允许的网络：除模型网关外不可达，edge、dev-ports 因发布宿主端口保留出站路由（R21 剩余风险，4.6 关闭）。步骤 3.2 起加入合成临床数据连接器 `connector-synthetic`（内部网络 `connectors`，172.30.30.40；data-plane 在该网络的地址为 172.30.30.30）。工作目录卷 `/data/ws`：server 读写、运行时只读。edge 镜像（`deploy/docker/edge.Dockerfile`）在构建时打包 Web 应用（工作台与管理控制台）静态资源，与 `/api` 同源；哈希命名的资源长缓存，`index.html` 不缓存。步骤 3.1 起 `guling` 工具挂载由 data-plane 提供（规格 010）：服务之间一律用固定地址（edge 172.30.10.10、server 172.30.10.20、data-plane 172.30.10.30 / 172.30.20.30，在 ipam `ip_range` 动态范围之外），每个监听端口只绑定一个网络的地址（ADR-0018，消除 R13）；server 与 data-plane 之间以 Ed25519 服务令牌认证，密钥由 `pnpm stack:up` 生成一次并保留。密钥以 compose secrets 文件挂载；实体句柄主密钥 `handle_master_key`（步骤 3.3，规格 012）只挂载给 data-plane，本地以 `deploy/compose/.env` 的 `HANDLE_MASTER_KEY` 为唯一备份（不存在才生成、永不覆盖）。可选 profile：`sso`（Keycloak）、`kb`（文档解析与知识入库）、`obs`（可观测）、`sandbox`（代码执行）。本地模型使用宿主机 Ollama，经 model-gateway 的 egress 网络访问。
+`deploy/compose/docker-compose.yml`。默认 core 配置：edge、server、migrate（一次性）、runtime-dsh（runtime-host + DSH）、postgres（pgvector）、valkey、seaweedfs、openbao；步骤 3.1 起加入 data-plane；步骤 3.4 起加入模型网关：`model-gateway`（kernel 172.30.20.40 监听；app 172.30.10.60 与 egress 只出站），脚本化模型 `sim-model` 改在 app 网络（172.30.10.50），作为网关的本地后端，kernel 网络访问不到它；共享的宿主模型密钥移除，模型凭据按实例铸造（`model_token_key` 只给 server 与网关，ADR-0020）。步骤 3.6 起 app 网络为 internal，开发端口由 dev-ports 转发（基础设施模式：`pnpm stack:up postgres valkey seaweedfs openbao dev-ports`），冒烟逐容器探测外网并校验每个容器只接入其允许的网络：除模型网关外不可达，edge、dev-ports 因发布宿主端口保留出站路由（R21 剩余风险，4.6 关闭）。步骤 3.2 起加入合成临床数据连接器 `connector-synthetic`（内部网络 `connectors`，172.30.30.40；data-plane 在该网络的地址为 172.30.30.30）。工作目录卷 `/data/ws`：server 读写、运行时只读。edge 镜像（`deploy/docker/edge.Dockerfile`）在构建时打包 Web 应用（工作台与管理控制台）静态资源，与 `/api` 同源；哈希命名的资源长缓存，`index.html` 不缓存。步骤 3.1 起 `guling` 工具挂载由 data-plane 提供（规格 010）：服务之间一律用固定地址（edge 172.30.10.10、server 172.30.10.20、data-plane 172.30.10.30 / 172.30.20.30，在 ipam `ip_range` 动态范围之外），每个监听端口只绑定一个网络的地址（ADR-0018，消除 R13）；server 与 data-plane 之间以 Ed25519 服务令牌认证，密钥由 `pnpm stack:up` 生成一次并保留。密钥以 compose secrets 文件挂载；实体句柄主密钥 `handle_master_key`（步骤 3.3，规格 012）只挂载给 data-plane，本地以 `deploy/compose/.env` 的 `HANDLE_MASTER_KEY` 为唯一备份（不存在才生成、永不覆盖）。步骤 4.1 起 profile `sso`（规格 016，`COMPOSE_PROFILES=sso pnpm stack:up`）加入演示 IdP keycloak（`quay.io/keycloak/keycloak:26.4.7`、`start-dev`、只接 internal 网络 `sso`，172.30.40.10，无 `master` 管理员），edge 增加第二个监听 8081 作为 IdP 的独立源（宿主 `127.0.0.1:${SSO_PORT:-18081}`，浏览器以 `http://localhost:${SSO_PORT}` 访问，与工作台 `http://127.0.0.1:${EDGE_PORT}` 跨站），server 经 `sso` 网络访问后端通道；演示 realm 与 OIDC 密钥由 `pnpm stack:up` 按 `.env` 生成，密钥只挂载给 server。其余可选 profile：`kb`（文档解析与知识入库）、`obs`（可观测）、`sandbox`（代码执行）。本地模型使用宿主机 Ollama，经 model-gateway 的 egress 网络访问。
 
 ## 7.3 Kubernetes
 

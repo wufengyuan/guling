@@ -3,7 +3,7 @@ import { DomainError, type Member, type Principal } from '@guling/core';
 import { SESSION_COOKIE, requireCtx, type ServerDeps, type ServerOptions } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 
-export const memberDto = (m: Member) => ({ id: m.id, login: m.login, displayName: m.displayName, tenantRoles: m.tenantRoles, platformAdmin: m.platformAdmin, status: m.status });
+export const memberDto = (m: Member) => ({ id: m.id, login: m.login, displayName: m.displayName, tenantRoles: m.tenantRoles, platformAdmin: m.platformAdmin, status: m.status, ssoEnabled: m.ssoEnabled });
 
 async function meOf(deps: ServerDeps, p: Principal & { member: Member }, currentSpaceId: string | null) {
   const spaces = await deps.tenancy.mySpaces(p);
@@ -16,10 +16,9 @@ export function authHandlers(deps: ServerDeps, options: ServerOptions): Record<s
     async login(request: FastifyRequest, reply: FastifyReply) {
       if (!deps.loginLimiter.take(request.ip)) throw new DomainError('rate-limited', '登录尝试过于频繁，请稍后再试');
       const { tenantCode, login, password } = request.body as { tenantCode: string; login: string; password: string };
-      const result = await deps.identity.authenticate(tenantCode, login, password);
-      if (!result.ok && result.reason === 'busy') throw new DomainError('rate-limited', '系统繁忙，请稍后再试');
-      if (!result.ok) throw new DomainError('unauthenticated', '租户、账号或密码不正确');
-      const { token, expiresAt } = await deps.webSessions.issue(result.tenantId, result.memberId);
+      // Audited inside (spec 016 AC5): one row per attempt, 503 when the audit cannot be written.
+      const result = await deps.auth.passwordLogin(tenantCode, login, password);
+      const { token, expiresAt } = result;
       reply.setCookie(SESSION_COOKIE, token, { httpOnly: true, sameSite: 'strict', secure: options.cookieSecure, path: '/', expires: expiresAt });
       request.log.info({ event: 'auth.login', tenantId: result.tenantId, memberId: result.memberId }, 'login');
       return meOf(deps, await deps.tenancy.principal(result.tenantId, result.memberId), null);
@@ -27,7 +26,7 @@ export function authHandlers(deps: ServerDeps, options: ServerOptions): Record<s
 
     async logout(request: FastifyRequest, reply: FastifyReply) {
       const { session } = requireCtx(request);
-      await deps.webSessions.revoke(session);
+      await deps.auth.logout(session);
       reply.clearCookie(SESSION_COOKIE, { path: '/' });
       return reply.status(204).send();
     },

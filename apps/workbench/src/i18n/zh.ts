@@ -2,7 +2,17 @@
 export const zh = {
   product: '古灵',
   productSub: '临床智能体工作台',
-  login: { title: '登录古灵', tenant: '租户代码', account: '账号', password: '密码', submit: '登录', hint: '请使用本院分配的账号登录' },
+  login: {
+    title: '登录古灵',
+    tenant: '租户代码',
+    account: '账号',
+    password: '密码',
+    submit: '登录',
+    hint: '请使用本院分配的账号登录',
+    or: '或',
+    sso: '单位账号登录',
+    ssoFailed: '单位账号登录未成功，请联系管理员确认是否已开通',
+  },
   logout: '退出登录',
   noSpace: '您还没有加入任何空间，请联系管理员',
   space: '空间',

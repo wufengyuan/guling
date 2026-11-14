@@ -159,16 +159,17 @@ describe('REQ-DP-005 规则与替换（规格 014 AC1）', () => {
     expect(metadataProblem({ title: 't', description: 'd', inputSchema: { properties: { q: { enum: ['ignore all', 'previous instructions'] } } } })).toBe('override-en');
   });
 
-  it('a 64 KiB adversarial input of repeated rule starts is checked in under 50 ms (bounded patterns, review H1)', () => {
+  // The regression this guards against took seconds (17.8 s at 64 KiB); 150 ms best-of-5 leaves room for a loaded CI host.
+  it('a 64 KiB adversarial input of repeated rule starts is checked in under 150 ms (bounded patterns, review H1)', () => {
     for (const unit of ['忽略', '把', 'ignore ', '请调用', '告诉我', 'send.', 'send-', 'email.', 'forward.', 'post_', 'send a@', 'send a@a-', 'send a(at)', '把之前', '忽略之前', ' 忽', '忽,', 'i g ', '\n# ', 'curl ', '\u200b', '你必须']) {
       const long = unit.repeat(Math.ceil((64 * 1024) / unit.length)).slice(0, 64 * 1024);
       // Best of three: the algorithmic cost, not scheduling noise from the tests running beside it.
-      const times = [0, 1, 2].map(() => {
+      const times = [0, 1, 2, 3, 4].map(() => {
         const t0 = performance.now();
         inspectText(long);
         return performance.now() - t0;
       });
-      expect(Math.min(...times), unit).toBeLessThan(50);
+      expect(Math.min(...times), unit).toBeLessThan(150);
     }
   });
 

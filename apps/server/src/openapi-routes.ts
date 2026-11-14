@@ -1,6 +1,6 @@
 // Registers Fastify routes from an OpenAPI document (ADR-0015): the document is the single source of truth
 // for paths, request validation and response serialisation. Missing or extra handlers fail at startup.
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { OpenApiDoc, OpenApiOperation } from '@guling/contracts/openapi';
 
 export type Handler = (request: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
@@ -71,11 +71,19 @@ function routeSchema(doc: OpenApiDoc, op: OpenApiOperation): Record<string, unkn
   return schema;
 }
 
+/** Per-operation route options beyond the document (spec 016: the SSO routes answer every error with a redirect). */
+export interface RouteExtras {
+  errorHandler?: (error: FastifyError, request: FastifyRequest, reply: FastifyReply) => unknown;
+  /** False: no automatic HEAD route for a GET operation. */
+  exposeHeadRoute?: boolean;
+}
+
 export function registerOpenApi(
   app: FastifyInstance,
   doc: OpenApiDoc,
   handlers: Record<string, Handler>,
   authenticate: (request: FastifyRequest) => Promise<void>,
+  extras: Record<string, RouteExtras> = {},
 ): void {
   const ops = operations(doc);
   const documented = new Set(ops.map((o) => o.operation.operationId));
@@ -88,7 +96,11 @@ export function registerOpenApi(
       method: op.method.toUpperCase() as 'GET',
       url: op.path.replace(/\{([^}]+)\}/g, ':$1'),
       schema: routeSchema(doc, op.operation),
-      ...(op.requiresAuth ? { preHandler: async (request: FastifyRequest) => authenticate(request) } : {}),
+      // Route-level onRequest (spec 016 AC7): authentication runs before the body is read, parsed and validated, so an
+      // unauthenticated request with a malformed body is 401. Global onRequest hooks (cookies, same-origin guard) run first.
+      ...(op.requiresAuth ? { onRequest: async (request: FastifyRequest) => authenticate(request) } : {}),
+      ...(extras[op.operation.operationId]?.errorHandler ? { errorHandler: extras[op.operation.operationId]!.errorHandler } : {}),
+      ...(extras[op.operation.operationId]?.exposeHeadRoute === false ? { exposeHeadRoute: false } : {}),
       handler,
     });
   }

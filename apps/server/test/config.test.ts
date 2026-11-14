@@ -40,3 +40,109 @@ describe('REQ-APR-003 / NFR-SEC-002 启动配置守卫（规格 004 AC8、规格
     expect(validateConfig({ NODE_ENV: 'production', MODEL_GATEWAY_URL: 'http://gw/v1', ...bus }, keys)).toMatchObject({ ok: true });
   });
 });
+
+const provider = (over: Record<string, unknown> = {}) => ({
+  tenantCode: 'demo-hospital',
+  issuer: 'https://sso.hospital.example/realms/demo',
+  clientId: 'guling',
+  clientSecretFile: '/run/secrets/a',
+  loginClaim: 'preferred_username',
+  redirectUri: 'https://guling.hospital.example/api/auth/oidc/demo-hospital/callback',
+  ...over,
+});
+
+describe('REQ-TEN-003 / NFR-SEC-002 单点登录配置（规格 016 AC8）', () => {
+  const files: Record<string, string> = {
+    '/run/secrets/a': 'secret-a\n',
+    '/run/secrets/b': 'secret-b',
+    '/run/secrets/dup': '  secret-a  ',
+    '/run/secrets/empty': '   \n',
+    '/run/secrets/state': `${'1a'.repeat(32)}\n`,
+    '/run/secrets/subject': '2b'.repeat(32),
+    '/run/secrets/upper': 'AB'.repeat(32),
+  };
+  const readFile = (path: string) => {
+    const v = files[path];
+    if (v === undefined) throw new Error('ENOENT');
+    return v;
+  };
+  const second = provider({ tenantCode: 'other-hospital', issuer: 'https://sso.hospital.example/realms/other', clientSecretFile: '/run/secrets/b', redirectUri: 'https://guling.hospital.example/api/auth/oidc/other-hospital/callback' });
+  const withKeys = { OIDC_STATE_KEY_FILE: '/run/secrets/state', OIDC_SUBJECT_KEY_FILE: '/run/secrets/subject' };
+  const check = (providers: unknown, env: Record<string, string> = withKeys) => validateConfig({ ...bus, ...env, OIDC_PROVIDERS: typeof providers === 'string' ? providers : JSON.stringify(providers) }, keys, readFile);
+
+  it('REQ-TEN-003 accepts providers, reads and trims the client secret, defaults the discovery URL, and needs no keys without providers', () => {
+    const r = check([provider(), { ...second, passwordLogin: false, loginClaim: 'email' }]);
+    expect(r).toMatchObject({
+      ok: true,
+      config: {
+        oidc: {
+          allowInsecure: false,
+          providers: [
+            { tenantCode: 'demo-hospital', clientSecret: 'secret-a', discoveryUrl: 'https://sso.hospital.example/realms/demo/.well-known/openid-configuration', passwordLogin: true },
+            { tenantCode: 'other-hospital', loginClaim: 'email', passwordLogin: false },
+          ],
+        },
+      },
+    });
+    if (r.ok) expect([r.config.oidc.stateKey?.length, r.config.oidc.subjectKey?.length]).toEqual([32, 32]);
+    expect(validateConfig(bus, keys, readFile)).toMatchObject({ ok: true, config: { oidc: { providers: [] } } });
+    expect(check([], {})).toMatchObject({ ok: true, config: { oidc: { providers: [] } } });
+  });
+
+  it('NFR-SEC-002 refuses malformed providers, unknown fields and claims outside the allowlist', () => {
+    for (const bad of ['{', '{}', JSON.stringify([provider({ loginClaim: 'sub' })]), JSON.stringify([provider({ extra: 1 })]), JSON.stringify([provider({ tenantCode: 'BAD' })]), JSON.stringify([provider({ passwordLogin: true })])]) {
+      expect(check(bad), bad).toMatchObject({ ok: false, error: expect.stringContaining('OIDC_PROVIDERS') });
+    }
+  });
+
+  it('NFR-SEC-002 refuses unreadable or empty secret files and duplicated tenants, issuers, clients and secrets', () => {
+    expect(check([provider({ clientSecretFile: '/run/secrets/missing' })])).toMatchObject({ ok: false, error: expect.stringContaining('not readable') });
+    expect(check([provider({ clientSecretFile: '/run/secrets/empty' })])).toMatchObject({ ok: false, error: expect.stringContaining('empty') });
+    expect(check([provider(), { ...second, tenantCode: 'demo-hospital', redirectUri: provider().redirectUri }])).toMatchObject({ ok: false, error: expect.stringContaining('twice') });
+    expect(check([provider(), { ...second, issuer: provider().issuer }])).toMatchObject({ ok: false, error: expect.stringContaining('issuer') });
+    expect(check([provider(), { ...second, clientSecretFile: '/run/secrets/dup' }])).toMatchObject({ ok: false, error: expect.stringContaining('client secret') });
+    // (issuer, clientId) can only repeat together with the issuer, which is refused first; covered by the issuer case.
+  });
+
+  it('NFR-SEC-002 requires https everywhere (production included) unless GULING_ALLOW_INSECURE_OIDC=1; the callback path is fixed', () => {
+    const insecure = [provider({ issuer: 'http://localhost:18081/realms/demo', discoveryUrl: 'http://172.30.40.10:8080/realms/demo/.well-known/openid-configuration', redirectUri: 'http://127.0.0.1:18080/api/auth/oidc/demo-hospital/callback' })];
+    expect(check(insecure)).toMatchObject({ ok: false, error: expect.stringContaining('GULING_ALLOW_INSECURE_OIDC') });
+    expect(check(insecure, { ...withKeys, GULING_ALLOW_INSECURE_OIDC: '1', COOKIE_SECURE: 'false' })).toMatchObject({ ok: true, config: { oidc: { allowInsecure: true } } });
+    // The local compose stack: production image, insecure cookies acknowledged, insecure OIDC acknowledged.
+    const compose = { ...withKeys, NODE_ENV: 'production', MODEL_GATEWAY_URL: 'http://gw/v1', COOKIE_SECURE: 'false', GULING_ALLOW_INSECURE_COOKIE: '1', GULING_ALLOW_INSECURE_OIDC: '1' };
+    expect(check(insecure, compose)).toMatchObject({ ok: true });
+    // Production without the acknowledgement refuses http; with it (the local compose stack runs NODE_ENV=production) http is accepted.
+    expect(check(insecure, { ...withKeys, NODE_ENV: 'production', MODEL_GATEWAY_URL: 'http://gw/v1' })).toMatchObject({ ok: false, error: expect.stringContaining('GULING_ALLOW_INSECURE_OIDC') });
+    expect(check(insecure, { ...withKeys, GULING_ALLOW_INSECURE_OIDC: 'yes' })).toMatchObject({ ok: false, error: expect.stringContaining('accepts only 1') });
+    for (const over of [
+      { discoveryUrl: 'http://sso.hospital.example/realms/demo/.well-known/openid-configuration' },
+      { discoveryUrl: 'https://sso.hospital.example/realms/demo' }, // not the full well-known URL
+      { redirectUri: 'https://guling.hospital.example/api/auth/oidc/other-hospital/callback' },
+      { redirectUri: 'https://guling.hospital.example/api/auth/oidc/demo-hospital/callback?x=1' },
+      { issuer: 'https://user:pw@sso.hospital.example/realms/demo' },
+      { issuer: 'not a url' },
+    ]) {
+      expect(check([provider(over)]), JSON.stringify(over)).toMatchObject({ ok: false });
+    }
+  });
+
+  it('NFR-SEC-002 with secure cookies the insecure flag only relaxes the discovery URL: issuer and callback stay https (review L2)', () => {
+    const internalDiscovery = { discoveryUrl: 'http://172.30.40.10:8080/realms/demo/.well-known/openid-configuration' };
+    const secureEnv = { ...withKeys, GULING_ALLOW_INSECURE_OIDC: '1', COOKIE_SECURE: 'true' };
+    expect(check([provider(internalDiscovery)], secureEnv)).toMatchObject({ ok: true, config: { oidc: { allowInsecure: true } } });
+    expect(check([provider({ ...internalDiscovery, issuer: 'http://sso.hospital.example/realms/demo' })], secureEnv)).toMatchObject({ ok: false, error: expect.stringContaining('issuer') });
+    expect(check([provider({ ...internalDiscovery, redirectUri: 'http://guling.hospital.example/api/auth/oidc/demo-hospital/callback' })], secureEnv)).toMatchObject({ ok: false, error: expect.stringContaining('redirectUri') });
+    // The local stack (COOKIE_SECURE=false) keeps plain http for all three.
+    const local = [provider({ ...internalDiscovery, issuer: 'http://localhost:18081/realms/demo', redirectUri: 'http://127.0.0.1:18080/api/auth/oidc/demo-hospital/callback' })];
+    expect(check(local, { ...withKeys, GULING_ALLOW_INSECURE_OIDC: '1', COOKIE_SECURE: 'false' })).toMatchObject({ ok: true });
+  });
+
+  it('NFR-SEC-002 the state and subject keys are files of 64 lowercase hex characters, required with providers, and different', () => {
+    expect(check([provider()], {})).toMatchObject({ ok: false, error: expect.stringContaining('OIDC_STATE_KEY_FILE') });
+    expect(check([provider()], { ...withKeys, OIDC_SUBJECT_KEY_FILE: '/run/secrets/missing' })).toMatchObject({ ok: false, error: expect.stringContaining('OIDC_SUBJECT_KEY_FILE') });
+    expect(check([provider()], { ...withKeys, OIDC_STATE_KEY_FILE: '/run/secrets/upper' })).toMatchObject({ ok: false, error: expect.stringContaining('64 lowercase hex') });
+    expect(check([provider()], { ...withKeys, OIDC_SUBJECT_KEY_FILE: '/run/secrets/state' })).toMatchObject({ ok: false, error: expect.stringContaining('different') });
+    // Never as plain environment variables.
+    expect(check([provider()], { ...withKeys, OIDC_STATE_KEY: '1a'.repeat(32) })).toMatchObject({ ok: false, error: expect.stringContaining('only accepted as a file') });
+  });
+});

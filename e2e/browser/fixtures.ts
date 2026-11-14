@@ -25,7 +25,7 @@ export async function login(page: Page, f: Fixture, who: Account): Promise<void>
   await page.getByLabel('租户代码').fill(f.tenantCode);
   await page.getByLabel('账号').fill(who.login);
   await page.getByLabel('密码').fill(who.password);
-  await page.getByRole('button', { name: /登\s*录/ }).click();
+  await page.getByRole('button', { name: /^登\s*录$/ }).click();
   await expect(page.getByText(who.displayName)).toBeVisible();
 }
 

@@ -24,9 +24,10 @@ interface MemberRow {
   tenant_roles: string[];
   platform_admin: boolean;
   status: Status;
+  sso_enabled: boolean;
 }
-const MEMBER_COLS = 'id, tenant_id, login, display_name, tenant_roles, platform_admin, status';
-const toMember = (r: MemberRow): Member => ({ id: r.id, tenantId: r.tenant_id, login: r.login, displayName: r.display_name, tenantRoles: r.tenant_roles, platformAdmin: r.platform_admin, status: r.status });
+const MEMBER_COLS = 'id, tenant_id, login, display_name, tenant_roles, platform_admin, status, sso_enabled';
+const toMember = (r: MemberRow): Member => ({ id: r.id, tenantId: r.tenant_id, login: r.login, displayName: r.display_name, tenantRoles: r.tenant_roles, platformAdmin: r.platform_admin, status: r.status, ssoEnabled: r.sso_enabled });
 
 interface SpaceRow {
   id: string;
@@ -182,6 +183,18 @@ export class PgTenancyRepo implements TenancyRepo {
   async setMemberTenantRoles(tenantId: string, memberId: string, roles: string[]): Promise<Member | undefined> {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<MemberRow>(`update members set tenant_roles = $2 where id = $1 returning ${MEMBER_COLS}`, [memberId, roles]));
     return rows[0] && toMember(rows[0]);
+  }
+  async setMemberSso(tenantId: string, memberId: string, enabled: boolean): Promise<{ before: boolean; cleared: boolean } | 'not-found' | 'privileged'> {
+    try {
+      const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ before: boolean; cleared: boolean }>('select before, cleared from set_member_sso($1, $2)', [memberId, enabled]));
+      return rows[0]!;
+    } catch (error) {
+      // Raised by the function (migration 0014): P0002 = no such member in this tenant, P0001 = privileged member.
+      const code = (error as { code?: string }).code;
+      if (code === 'P0002') return 'not-found';
+      if (code === 'P0001') return 'privileged';
+      throw error;
+    }
   }
   async countActiveTenantAdmins(tenantId: string): Promise<number> {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ n: string }>("select count(*) as n from members where status = 'active' and 'tenant_admin' = any(tenant_roles)"));

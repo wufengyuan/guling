@@ -24,6 +24,7 @@ status: approved (autonomous, 2026-11-13)
   1. 提供 `IdentityProvider` 接口；内置本地账号（密码哈希存储）用于开发与小型部署。
   2. 生产可通过 OIDC 对接 Keycloak，Keycloak 再对接 LDAP / AD / SAML 或客户 SSO。
   3. 登录后用户选择当前空间；会话令牌不包含密码类信息。
+- **注**：验收标准 2 由步骤 4.1 交付（规格 016，ADR-0021）：OIDC 授权码 + PKCE，成员逐个开启 SSO，特权成员不经 SSO，Keycloak 以 compose profile `sso` 提供。RP / 后端通道登出、控制台管理 IdP 推迟。
 
 ### REQ-TEN-004 空间配置
 - **优先级**：P0 · **步骤**：2.10

@@ -5,6 +5,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
 import {
   ApprovalService,
+  AuthService,
   ConsoleService,
   CredentialService,
   DEFAULT_APPROVAL_TIMEOUTS,
@@ -13,6 +14,7 @@ import {
   EventLog,
   InstructionService,
   LocalIdentityProvider,
+  OidcLoginService,
   RateLimiter,
   RuntimePool,
   SessionService,
@@ -24,6 +26,8 @@ import {
   type ApprovalKind,
   type AuditSink,
   type KernelRegistry,
+  type OidcProvider,
+  type SsoMemberStore,
   type PoolOptions,
   type RuntimeLauncher,
   type WorkspaceFs,
@@ -46,7 +50,9 @@ import {
   PgLoginStore,
   PgSessionStore,
   PgSessionSweepSource,
+  PgSsoMemberStore,
   PgTenancyRepo,
+  PgTenantDirectory,
   PgToolWriteStore,
   PgToolWriteSweepSource,
   PgWebSessionStore,
@@ -54,7 +60,9 @@ import {
 } from '@guling/db';
 import { DshAdapter, supportMatrix } from '@guling/kernel-dsh';
 import { launchRemote, listRemote, relaunchRemote } from '@guling/runtime-launcher';
+import type { OidcConfig } from './config.ts';
 import type { ServerDeps } from './context.ts';
+import { OpenIdClientAdapter } from './oidc-client.ts';
 
 export { CREDENTIAL_HEADER } from './context.ts';
 import { CREDENTIAL_HEADER } from './context.ts';
@@ -104,6 +112,8 @@ export interface RuntimeConfig {
   /** Data plane's Ed25519 public key (PEM): verifies its internal tokens. */
   dataPlanePublicKeyPem: string;
   approvalTimeouts?: Partial<Record<ApprovalKind, number>>;
+  /** Single sign-on (spec 016); absent = no providers, every SSO request is refused. */
+  oidc?: OidcConfig;
   /** Override adapters (tests use the fake kernel). */
   adapterFor?: (version: string) => KernelAdapter;
   fs?: WorkspaceFs;
@@ -184,15 +194,23 @@ export function composeServices(
   runtime: RuntimeConfig,
   log: (e: Record<string, unknown>) => void = () => undefined,
   launcher: RuntimeLauncher = remoteLauncher(runtime.hostSecret),
-  overrides: { audit?: (db: Database) => AuditSink; pool?: Omit<PoolOptions, 'log'> } = {},
+  overrides: { audit?: (db: Database) => AuditSink; pool?: Omit<PoolOptions, 'log'>; ssoMembers?: (db: Database) => SsoMemberStore } = {},
 ): { db: Database; deps: ServerDeps; credentials: CredentialService } {
+  if (overrides.ssoMembers !== undefined && process.env.NODE_ENV === 'production') throw new Error('ssoMembers is a test-only override');
   const db = new Database(config);
   // Every business change and its audit row commit together through the ambient transaction (ADR-0016).
   const tx = db;
   const audit = overrides.audit?.(db) ?? databaseAuditSink(db, log);
   const webSessions = new WebSessionService(new PgWebSessionStore(db));
   const credentials = new CredentialService(new PgCredentialStore(db));
-  const tenancy = new TenancyService({ repo: new PgTenancyRepo(db), sessions: webSessions, credentials, audit, tx });
+  const tenancyRepo = new PgTenancyRepo(db);
+  const tenancy = new TenancyService({ repo: tenancyRepo, sessions: webSessions, credentials, audit, tx });
+  const tenants = new PgTenantDirectory(db);
+  const oidcConfig = runtime.oidc ?? { providers: [], allowInsecure: false };
+  const providers = new Map<string, OidcProvider>(
+    oidcConfig.providers.map((p) => [p.tenantCode, { tenantCode: p.tenantCode, issuer: p.issuer, redirectUri: p.redirectUri, client: new OpenIdClientAdapter(p, { allowInsecure: oidcConfig.allowInsecure, log }) }]),
+  );
+  const oidcKeys = oidcConfig.stateKey && oidcConfig.subjectKey ? { stateKey: oidcConfig.stateKey, subjectKey: oidcConfig.subjectKey } : undefined;
   const kernels = dshRegistry(runtime, log);
   // Each instance gets its own model gateway credential, delivered in its launch plan (spec 013 AC2).
   const pool = new RuntimePool(
@@ -269,8 +287,20 @@ export function composeServices(
     db,
     credentials,
     deps: {
-      identity: new LocalIdentityProvider(new PgLoginStore(db)),
+      auth: new AuthService({
+        identity: new LocalIdentityProvider(new PgLoginStore(db)),
+        sessions: webSessions,
+        tenants,
+        members: tenancyRepo,
+        audit,
+        tx,
+        log,
+        passwordLoginDisabled: new Set(oidcConfig.providers.filter((p) => !p.passwordLogin).map((p) => p.tenantCode)),
+      }),
+      oidc: new OidcLoginService({ providers, keys: oidcKeys, tenants, members: overrides.ssoMembers?.(db) ?? new PgSsoMemberStore(db), sessions: webSessions, audit, tx, log }),
       loginLimiter: new RateLimiter(),
+      // Two requests per SSO login, many staff behind one hospital egress address: a larger, separate bucket.
+      ssoLimiter: new RateLimiter(120, 2),
       webSessions,
       tenancy,
       sessions,

@@ -1,15 +1,38 @@
 // Shared request context and server types (kept separate from app.ts to avoid import cycles).
 import type { FastifyRequest } from 'fastify';
 import type { ServiceTokenSigner } from '@guling/crypto';
-import { DomainError, type ApprovalService, type ConsoleService, type AuditSink, type CredentialService, type IdentityProvider, type InstructionService, type Principal, type RateLimiter, type RuntimePool, type SessionService, type TenancyService, type WebSession, type WebSessionService } from '@guling/core';
+import {
+  DomainError,
+  type ApprovalService,
+  type AuthService,
+  type ConsoleService,
+  type AuditSink,
+  type CredentialService,
+  type InstructionService,
+  type OidcLoginService,
+  type Principal,
+  type RateLimiter,
+  type RuntimePool,
+  type SessionService,
+  type TenancyService,
+  type WebSession,
+  type WebSessionService,
+} from '@guling/core';
 
 export const SESSION_COOKIE = 'guling_session';
+/** Encrypted OIDC state cookie (spec 016 AC1); `__Secure-` prefixed when cookies are secure. */
+export const oidcStateCookie = (secure: boolean) => (secure ? '__Secure-guling_oidc' : 'guling_oidc');
 /** Header carrying the opaque session credential on the `guling` tool mount (ADR-0010). */
 export const CREDENTIAL_HEADER = 'x-guling-session';
 
 export interface ServerDeps {
-  identity: IdentityProvider;
+  /** Password login, logout and their audit (spec 016 AC5). */
+  auth: AuthService;
+  /** Single sign-on (spec 016); without configured providers every SSO request is refused. */
+  oidc: OidcLoginService;
   loginLimiter: RateLimiter;
+  /** Separate, larger bucket for SSO start and callback (one hospital egress address, many staff; AC1). */
+  ssoLimiter: RateLimiter;
   webSessions: WebSessionService;
   tenancy: TenancyService;
   sessions: SessionService;

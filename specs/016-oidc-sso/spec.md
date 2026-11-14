@@ -65,7 +65,7 @@ REQ-TEN-003 验收标准 2：租户可通过 OIDC 对接 Keycloak（Keycloak 再
     - 格式不合法；
     - 密钥文件不可读或为空；
     - 同一租户重复，或发行者在租户间重复，或 `(issuer, clientId)` 重复、客户端密钥内容重复；
-    - `http://` 发行者、发现地址或回调地址未经 `GULING_ALLOW_INSECURE_OIDC=1` 允许（生产环境拒绝该开关）。
+    - `http://` 发行者、发现地址或回调地址未经 `GULING_ALLOW_INSECURE_OIDC=1` 允许（含生产环境：与 `GULING_ALLOW_INSECURE_COOKIE` 相同，该开关是显式确认；值不为 1 即拒绝启动）。
   - `OIDC_STATE_KEY_FILE`（状态 Cookie 加密，可随时轮换）与 `OIDC_SUBJECT_KEY_FILE`（主体 HMAC，轮换即须全部重新绑定）：各为 64 个小写十六进制字符（32 字节），只接受文件形式，只在 `OIDC_PROVIDERS` 非空时必填，两者不得相同。
   - 发现地址为完整的 `…/.well-known/openid-configuration`；发现延迟到首次使用（5 秒超时，失败缓存 30 秒，不阻塞启动）。首次发现时校验：`issuer` 等于配置、令牌与密钥端点与发现地址同源、声明支持 RFC 9207；任一不满足即视为发现失败（该租户 SSO 一律失败，记告警）。
   - ID 令牌签名算法固定为 RS256。

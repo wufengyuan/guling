@@ -9,6 +9,7 @@ const good: NetworkInfo[] = [
   { name: 'guling_app', internal: true, members: ['guling-server-1', 'guling-postgres-1'] },
   { name: 'guling_kernel', internal: true, members: ['guling-runtime-dsh-1'] },
   { name: 'guling_connectors', internal: true, members: [] },
+  { name: 'guling_sso', internal: true, members: ['guling-edge-1', 'guling-server-1', 'guling-keycloak-1'] },
   { name: 'guling_edge', internal: false, members: ['guling-edge-1'] },
   { name: 'guling_egress', internal: false, members: ['guling-model-gateway-1'] },
   { name: 'guling_devports', internal: false, members: ['guling-dev-ports-1'] },
@@ -115,5 +116,21 @@ describe('NFR-SEC-002 日志凭据扫描（规格 015 AC3）', () => {
     expect(list.map((s) => s.name).toSorted()).toEqual(['BAO_ROOT_TOKEN', 'HANDLE_MASTER_KEY', 'PG_APP_PASSWORD', 'data_plane_signing_key', 'server_signing_key']);
     expect(list.find((s) => s.name === 'server_signing_key')!.value).toBe('MC4CAQAwBQYDK2VwBCIEIsyntheticsyntheticsynthetic');
     expect(list.find((s) => s.name === 'BAO_ROOT_TOKEN')!.exemptIn).toEqual(['openbao']);
+  });
+
+  it('REQ-TEN-003 includes the SSO values of spec 016: client secret, state and subject keys, both demo passwords', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stack-secrets-'));
+    for (const f of ['server_signing_key', 'data_plane_signing_key']) writeFileSync(join(dir, f), `-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIE${f}synthetic\n-----END PRIVATE KEY-----\n`);
+    const sso = { OIDC_DEMO_CLIENT_SECRET: '1'.repeat(64), OIDC_STATE_KEY: '2'.repeat(64), OIDC_SUBJECT_KEY: '3'.repeat(64), SSO_DEMO_PASSWORD: '4'.repeat(64), SSO_STRANGER_PASSWORD: '5'.repeat(64) };
+    const names = deploymentSecrets(sso, dir).map((s) => s.name);
+    expect(names).toEqual(expect.arrayContaining(Object.keys(sso)));
+    expect(scanLog('keycloak', `password ${'4'.repeat(64)}`, deploymentSecrets(sso, dir))).toEqual(['密钥 SSO_DEMO_PASSWORD']);
+  });
+
+  it('REQ-TEN-003 lets keycloak join the sso network only, and edge and server join sso besides their own', () => {
+    expect(containerNetworkProblems([{ service: 'keycloak', networkMode: 'guling_sso', networks: ['guling_sso'] }, { service: 'edge', networkMode: 'guling_app', networks: ['guling_app', 'guling_edge', 'guling_sso'] }, { service: 'server', networkMode: 'guling_app', networks: ['guling_app', 'guling_kernel', 'guling_sso'] }])).toEqual([]);
+    expect(containerNetworkProblems([{ service: 'keycloak', networkMode: 'guling_sso', networks: ['guling_sso', 'guling_app'] }])).toEqual(['keycloak 接入了 guling_app']);
+    expect(containerNetworkProblems([{ service: 'data-plane', networkMode: 'guling_app', networks: ['guling_app', 'guling_sso'] }])).toEqual(['data-plane 接入了 guling_sso']);
+    expect(topologyProblems(good.map((n) => (n.name === 'guling_sso' ? { ...n, internal: false } : n)))).toEqual(expect.arrayContaining(['guling_sso 不是 internal']));
   });
 });

@@ -1,12 +1,17 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Checkbox, Form, Input, Modal, Space, Table, Tag, Typography } from 'antd';
+import { Button, Checkbox, Form, Input, Modal, Space, Switch, Table, Tag, Tooltip, Typography, message } from 'antd';
 import { useState } from 'react';
 import { admin, initialPassword, type Member } from '../api/admin.ts';
 import { ROLE_TEXT, STATUS_TEXT, attempt } from './shared.tsx';
 
 const TENANT_ROLES = ['tenant_admin', 'auditor'];
 
-/** Spec 007 AC2: members, status and tenant roles (server rules decide; errors shown as returned). */
+type NewMember = { login: string; displayName: string; tenantRoles?: string[]; ssoOnly?: boolean };
+
+/** Platform and tenant administrators never sign in through the IdP (spec 016 AC6); the server enforces it (409). */
+const privileged = (m: Member) => m.platformAdmin || m.tenantRoles.includes('tenant_admin');
+
+/** Spec 007 AC2: members, status and tenant roles; spec 016 AC6/AC10: sign-in through the IdP (server rules decide; errors shown as returned). */
 export function MembersPage({ selfId }: { selfId: string }) {
   const qc = useQueryClient();
   const members = useQuery({ queryKey: ['admin', 'members'], queryFn: admin.members });
@@ -14,14 +19,36 @@ export function MembersPage({ selfId }: { selfId: string }) {
   const [shownPassword, setShownPassword] = useState<{ login: string; password: string }>();
   const refresh = () => void qc.invalidateQueries({ queryKey: ['admin', 'members'] });
 
-  const create = async (v: { login: string; displayName: string; tenantRoles?: string[] }) => {
-    const password = initialPassword();
-    const created = await attempt(() => admin.createMember({ login: v.login, displayName: v.displayName, password, tenantRoles: v.tenantRoles ?? [] }));
+  const create = async (v: NewMember) => {
+    // IdP-only members get no password at all (spec 016 AC10); the switch in the list then opens IdP sign-in.
+    const password = v.ssoOnly ? undefined : initialPassword();
+    const input = { login: v.login, displayName: v.displayName, tenantRoles: v.tenantRoles ?? [] };
+    const created = await attempt(() => admin.createMember(password === undefined ? input : { ...input, password }));
     if (created) {
       setCreating(false);
-      setShownPassword({ login: created.login, password });
+      if (password === undefined) void message.success(`已创建 ${created.login}（未设口令），请在列表中开启其单位账号登录`);
+      else setShownPassword({ login: created.login, password });
       refresh();
     }
+  };
+
+  const setSso = (m: Member, enabled: boolean) => {
+    if (enabled) {
+      void attempt(() => admin.setMemberSso(m.id, true)).then(refresh);
+      return;
+    }
+    // Turning it off unbinds the IdP identity and ends every session of the member (spec 016 AC6): ask first.
+    Modal.confirm({
+      title: '关闭单位账号登录？',
+      content: `关闭后 ${m.login} 不能再以单位账号登录，并解除其单位账号绑定；该成员当前的全部会话将被结束。`,
+      okText: '确认关闭',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        await attempt(() => admin.setMemberSso(m.id, false));
+        refresh();
+      },
+    });
   };
 
   return (
@@ -57,6 +84,20 @@ export function MembersPage({ selfId }: { selfId: string }) {
             ),
           },
           {
+            title: '单位账号登录',
+            render: (_: unknown, m) => {
+              const sw = <Switch size="small" aria-label={`${m.login} 的单位账号登录`} checked={m.ssoEnabled} disabled={privileged(m)} onChange={(on) => setSso(m, on)} />;
+              // A disabled control swallows pointer events; the wrapper keeps the tooltip reachable.
+              return privileged(m) ? (
+                <Tooltip title="管理员账号不使用单位账号登录">
+                  <span>{sw}</span>
+                </Tooltip>
+              ) : (
+                sw
+              );
+            },
+          },
+          {
             title: '操作',
             render: (_: unknown, m) => (
               <Button size="small" type="link" onClick={() => void attempt(() => admin.setMemberStatus(m.id, m.status === 'active' ? 'disabled' : 'active')).then(refresh)}>
@@ -67,7 +108,7 @@ export function MembersPage({ selfId }: { selfId: string }) {
         ]}
       />
       <Modal open={creating} title="添加成员" footer={null} onCancel={() => setCreating(false)} destroyOnHidden>
-        <Form layout="vertical" onFinish={(v) => void create(v as { login: string; displayName: string; tenantRoles?: string[] })}>
+        <Form layout="vertical" onFinish={(v) => void create(v as NewMember)}>
           <Form.Item label="登录名" name="login" rules={[{ required: true, message: '请输入登录名' }]}>
             <Input />
           </Form.Item>
@@ -76,6 +117,9 @@ export function MembersPage({ selfId }: { selfId: string }) {
           </Form.Item>
           <Form.Item label="租户角色" name="tenantRoles">
             <Checkbox.Group options={TENANT_ROLES.map((r) => ({ label: ROLE_TEXT[r]!, value: r }))} />
+          </Form.Item>
+          <Form.Item name="ssoOnly" valuePropName="checked" extra="不生成初始密码；创建后在列表中开启其单位账号登录。">
+            <Checkbox>仅单位账号登录（不设口令）</Checkbox>
           </Form.Item>
           <Button type="primary" htmlType="submit">
             创建

@@ -25,6 +25,26 @@ pnpm stack:smoke   # 冒烟：基础设施、运行时、经 edge 登录
 - Web 工作台开发：`pnpm --filter @guling/workbench dev`（Vite，`/api` 代理到本地 edge `http://127.0.0.1:18080`）；生产构建由 edge 镜像完成（`pnpm stack:up`）。
 - `pnpm stack:reset` 清空全部数据卷。
 
+### 单点登录演示（profile `sso`，规格 016）
+
+```bash
+COMPOSE_PROFILES=sso pnpm stack:up   # 另起 keycloak（演示 IdP），约 20 秒就绪
+pnpm stack:smoke                     # SSO 登录检查不再跳过
+```
+
+- 入口：工作台 <http://127.0.0.1:18080> 登录页填租户代码 `demo-hospital`，点"单位账号登录"，跳到 Keycloak（<http://localhost:18081>）。合成用户 `sso-doctor`（已在古灵开通并开启 SSO，口令见 `.env` 的 `SSO_DEMO_PASSWORD`）可登录；`sso-stranger`（只在 IdP 中存在，口令 `SSO_STRANGER_PASSWORD`）被拒，回到登录页并提示。两个站点（`127.0.0.1` 与 `localhost`）有意不同，本地即覆盖跨站 Cookie 行为。
+- 拓扑：keycloak 只接 internal 网络 `sso`（172.30.40.10，无外网，接触不到 app 网络）；浏览器只经 edge 的第二个监听（宿主 `127.0.0.1:${SSO_PORT}`，默认 18081）访问，edge 只放行演示 realm 的授权端点、`login-actions/` 与 `/resources/`，其余（`master`、`/admin`、账户控制台、客户端注册、令牌端点、编码或带 `;` / `..` 的路径）一律 404，转发前从 Cookie 头去掉 `guling_session` / `guling_oidc`。server 经 `sso` 网络做发现、换令牌与取 JWKS（后端通道）。只发布 IPv4 回环：Docker Desktop 27.4 接受但不生效 `[::1]` 绑定；先把 `localhost` 解析为 `::1` 的客户端会回退到 `127.0.0.1`。
+- 启用与关闭：`COMPOSE_PROFILES=sso` 只在本次 `stack:up` 生效。之后不带该变量的 `pnpm stack:up` 不启动也不删除已运行的 keycloak（`--remove-orphans` 只删除已不在 compose 文件中的服务，Compose v2.31 实测）；`pnpm stack:down` / `stack:reset` 对全部 profile 生效（否则 keycloak 留下、`sso` 网络删不掉）。未启用时 SSO 冒烟与 e2e 报告为"跳过"，工作台的"单位账号登录"重定向回登录页并提示失败（首次发现失败，30 秒内不重试）。
+- `.env` 中生成一次、永不覆盖（各 64 位十六进制）：`SSO_DEMO_PASSWORD`、`SSO_STRANGER_PASSWORD`、`OIDC_DEMO_CLIENT_SECRET`、`OIDC_STATE_KEY`、`OIDC_SUBJECT_KEY`；`SSO_PORT` 默认 18081。`stack:up` 写出只挂载给 server 的 `secrets/oidc_client_secret`、`oidc_state_key`、`oidc_subject_key`，并每次按 `.env` 重新生成 `.generated/keycloak/guling-demo-realm.json`（目录 0700、文件 0644，单文件只读挂载）；realm 内容变化（端口、客户端密钥、口令）时 keycloak 容器重建并重新导入（`start-dev` 的 H2 数据在容器层，重建即清空 IdP 侧会话与锁定计数）。日志扫描的密钥集合包含上述五个值。
+- server 在 compose 中的配置：`OIDC_PROVIDERS`（演示租户；发现地址 `http://172.30.40.10:8080/realms/guling-demo/.well-known/openid-configuration`，发行者 `http://localhost:${SSO_PORT}/realms/guling-demo`，回调 `http://127.0.0.1:${EDGE_PORT}/api/auth/oidc/demo-hospital/callback`，`clientSecretFile`、`loginClaim: preferred_username`）始终设置；`OIDC_STATE_KEY_FILE`、`OIDC_SUBJECT_KEY_FILE`；`GULING_ALLOW_INSECURE_OIDC=1`（显式确认：未设置时 `http` 一律拒绝，含生产环境；值不为 1 即拒绝启动；生效期间启动时记告警 `oidc.insecure-http-allowed`）。migrate 以 `DEMO_SSO_MEMBER=sso-doctor` 开通演示 SSO 成员。
+- 演示 realm（合成数据）：关闭自助注册、改用户名、用邮箱登录与重复邮箱，开启暴力破解防护；客户端 `guling` 为机密客户端，只允许精确回调、`webOrigins` 为空、无直接授权（口令模式）与隐式授权、要求 PKCE S256、ID 令牌 RS256；不创建 `master` 管理员（不设 `KC_BOOTSTRAP_ADMIN_*`，管理控制台本就经 edge 不可达）。`start-dev` 只用于本地；生产 Keycloak（TLS、持久数据库、高可用）见步骤 4.6。
+- **对接真实 IdP 的要求**：
+  - IdP 侧必须关闭自助注册与用户修改用户名（Keycloak：realm 设置 *User registration* 与 *Edit username* 关闭），用户名或邮箱不得由用户自己改动；用 `email` 作登录名声明时只认 `email_verified=true`。
+  - 必须声明支持 RFC 9207（`authorization_response_iss_parameter_supported`），令牌与 JWKS 端点与发现地址同源，否则首次发现即判失败（告警 `oidc.discovery-failed`）。
+  - 发行者须在域内（server 无外网出口）；对接客户 SSO（LDAP / AD / SAML）经域内 Keycloak 转接。
+- **首次绑定的剩余风险**：非特权成员的首次 SSO 登录绑定 IdP 主体（"首次使用即信任"）。管理员开启某成员的 SSO 之前，须确认古灵登录名与该员工在 IdP 中的用户名一致；否则 IdP 中同名的另一个人会先绑定该成员。绑定之后只认同一主体，改绑须先关闭再开启 SSO（会清除绑定并吊销该成员全部会话）。
+- **主体 HMAC 密钥实际上不可轮换**：`OIDC_SUBJECT_KEY_FILE` 换新即所有已绑定成员无法登录，须逐个关闭再开启 SSO 并重新首次绑定（重新承担上一条风险）；按长期密钥备份与保管（4.3 迁入 OpenBao）。`OIDC_STATE_KEY_FILE` 只加密 10 分钟的登录状态 Cookie，可随时轮换（只影响进行中的登录）；两把密钥不得相同。
+
 ## 审计
 
 - `pnpm audit:verify [--tenant <租户代码>]`：复算各租户审计哈希链，完整时输出条数与链头，不一致时指出起始序号与原因，退出码 1。容器内：`docker compose exec server node /app/packages/db/src/audit-cli.ts`（使用 `DATABASE_URL_APP_FILE`）。

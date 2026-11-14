@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // pnpm stack:<command> — wraps docker compose for the local deployment (ADR-0009).
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ensureEnv, writeGenerated } from './env.ts';
+import { REALM_FILE } from './keycloak-realm.ts';
 import { runChecks } from './smoke.ts';
 
 const root = resolve(import.meta.dirname, '../../..');
@@ -28,6 +30,10 @@ const env = ensureEnv(envPath);
 const matrix = JSON.parse(readFileSync(resolve(root, 'packages/kernel-dsh/support-matrix.json'), 'utf8')) as { production: string };
 process.env.DSH_VERSION = matrix.production;
 writeGenerated(composeDir, env);
+// Spec 016: a changed demo realm recreates keycloak (label guling.realm-hash), whose fresh database imports it again.
+process.env.KEYCLOAK_REALM_HASH = createHash('sha256').update(readFileSync(resolve(composeDir, '.generated/keycloak', REALM_FILE))).digest('hex').slice(0, 16);
+// The sso profile (Keycloak) is enabled with COMPOSE_PROFILES=sso pnpm stack:up: compose reads COMPOSE_PROFILES from
+// this process's environment, inherited by every compose call below.
 
 switch (command) {
   case 'up': {
@@ -39,17 +45,20 @@ switch (command) {
     process.exit(code);
     break;
   }
+  // Every profile (spec 016): without it, down leaves a running keycloak behind and cannot remove the sso network
+  // (verified on Compose v2.31). A later up without COMPOSE_PROFILES=sso, by contrast, leaves keycloak running
+  // (--remove-orphans only removes services no longer in the file).
   case 'down':
-    process.exit(compose(['down', ...rest]));
+    process.exit(compose(['--profile', '*', 'down', ...rest]));
     break;
   case 'reset':
-    process.exit(compose(['down', '-v', '--remove-orphans', ...rest]));
+    process.exit(compose(['--profile', '*', 'down', '-v', '--remove-orphans', ...rest]));
     break;
   case 'logs':
     process.exit(compose(['logs', '-f', '--tail=100', ...rest]));
     break;
   case 'ps':
-    process.exit(compose(['ps', ...rest]));
+    process.exit(compose(['--profile', '*', 'ps', ...rest]));
     break;
   case 'smoke': {
     const results = await runChecks(env, {

@@ -2,6 +2,24 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-14 · 规格 016 单点登录与登录审计（步骤 4.1）
+
+- **实现**（三个并行代理按文件边界分工，集成后统一验证）：
+  - 迁移 0014：`members.sso_enabled` / `idp_issuer` / `idp_subject_hmac`（主体只存 HMAC），限当前租户与非特权的 `bind_member_idp`、`set_member_sso`，提权自动关闭 SSO 的触发器；应用角色对新列无写权限。
+  - core：`AuthService`（口令登录审计等量、锁定不随审计回滚、`passwordLogin: false`、登出总是生效）、`OidcLoginService`（AES-256-GCM 状态 Cookie、声明白名单、NFC 与只对 ASCII 折叠、绑定 / 会话 / 审计同一事务、签发会话前 `for share` 复核成员）。
+  - server：`openid-client` 6.8.9 适配器（完整发现地址、发行者与同源校验、RFC 9207、RS256、`enableNonRepudiationChecks`、30 秒容差、5 秒超时、失败缓存），按租户回调，所有失败重定向，SSO 独立限流桶，请求日志一律去查询串、自定义 404 不回显 URL，认证改到 `onRequest`（含内部监听器），成员 SSO 开关与提权时吊销会话，配置校验。
+  - 工作台：登录页"单位账号登录"（`location.assign`），控制台"仅单位账号登录"新建与成员 SSO 开关。
+  - 部署：Keycloak 26.4.7（profile `sso`，只接 internal `sso` 网络，无 master 管理员，加固），edge 独立端口（路径白名单、编码路径 404、古灵 Cookie 全部剥离、无古灵 CSP），realm 与密钥生成，冒烟 `ssoEdgeCheck` / `ssoLoginCheck`，e2e 跨站（`localhost` 与 `127.0.0.1`）走完单位账号登录。
+- **审查**：设计阶段两轮（见上一条）；代码安全审查附条件通过（1 中：登录与关闭 SSO / 提权并发时新会话可能漏吊销 → 登录事务内 `for share` 复核，提权一律经 `set_member_sso`，4 条真实数据库并发测试且去掉锁即失败；6 低：Kelvin 符号等 NFC 变体、`COOKIE_SECURE=true` 时发行者与回调必须 https、请求日志去查询串、SSO 路由不暴露 HEAD、Keycloak `request.uris` 置空、过时注释）。`__Host-` Cookie 前缀记入 4.6。
+- **实现中的发现**：
+  - `openid-client` 默认不校验后端通道 ID 令牌的签名（篡改签名被接受）→ 开启 `enableNonRepudiationChecks`，测试覆盖。
+  - `GULING_ALLOW_INSECURE_OIDC` 原写"生产环境拒绝"与本地栈（镜像 `NODE_ENV=production`）冲突 → 与 `GULING_ALLOW_INSECURE_COOKIE` 一致：显式确认，值不为 1 即拒绝启动，生效时启动告警。
+  - Keycloak 开发模式数据在容器内，`stack:down` 后重新导入使演示用户换了 `sub`，古灵按设计拒绝（`subject-mismatch`）→ realm 生成器为演示用户给固定 id；本地开发库中 `sso-doctor` 的旧绑定以 `set_member_sso` 关再开清除一次（合成演示数据，未经审计链，特此记录）。
+  - 本机 Docker Desktop 不能发布 `[::1]`；Compose v2.31.0 不带 profile 的 `up --remove-orphans` 不删除运行中的 keycloak，但不带 profile 的 `down` 会留下它 → `stack:down` / `reset` / `ps` 改为 `--profile '*'`。
+  - 输入防护 64 KiB 耗时测试在满负载并行下偶发超 50 ms → 改为 150 ms、取 5 次最好（所防的回溯问题是秒级）。
+- **偏离**：管理员经 SSO、RP / 后端通道登出、控制台管理 IdP 推迟；`__Host-` 前缀与生产 Keycloak 随 4.6。
+- **验证**：单测 581；隔离 131；契约未改动内核适配层（未重跑）；冒烟（profile `sso`）27 项、`stack:down` 后重建再次 27 项；冒烟（无 keycloak）26 项、SSO 登录检查跳过；e2e 6（含单位账号登录跨站）。
+
 ## 2026-11-14 · 阶段 3 完成 ◆ v0.3.0-mvp；步骤 4.1 开始：单点登录（规格 016，ADR-0021）
 
 - 阶段 3（3.1–3.6）全部完成，tag `v0.3.0-mvp`（本地，未推送）。

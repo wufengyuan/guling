@@ -17,10 +17,11 @@ describe('REQ-TEN-003 本地账号认证', () => {
     const { idp } = await setup();
     expect(await idp.authenticate('hosp', 'alice', 'correct horse')).toEqual({ ok: true, tenantId: 't1', memberId: 'm1' });
     const fail = { ok: false, reason: 'invalid-credentials' };
-    expect(await idp.authenticate('hosp', 'alice', 'wrong')).toEqual(fail);
+    // The member id (when the account exists) is for the audit row only; callers answer every failure the same.
+    expect(await idp.authenticate('hosp', 'alice', 'wrong')).toEqual({ ...fail, memberId: 'm1' });
     expect(await idp.authenticate('hosp', 'nobody', 'correct horse')).toEqual(fail);
     expect(await idp.authenticate('other', 'alice', 'correct horse')).toEqual(fail);
-    expect(await idp.authenticate('hosp', 'ghost', 'correct horse')).toEqual(fail);
+    expect(await idp.authenticate('hosp', 'ghost', 'correct horse')).toEqual({ ...fail, memberId: 'm2' });
   });
 
   it('every failure path costs one database round trip after lookup (no timing oracle)', async () => {
@@ -52,7 +53,7 @@ describe('REQ-TEN-003 本地账号认证', () => {
     const { idp, clock, store } = await setup();
     for (let i = 0; i < 5; i++) await idp.authenticate('hosp', 'alice', 'wrong');
     expect(store.records.get('hosp/alice')!.lockedUntil).not.toBeNull();
-    expect((await idp.authenticate('hosp', 'alice', 'correct horse')).ok).toBe(false);
+    expect(await idp.authenticate('hosp', 'alice', 'correct horse')).toEqual({ ok: false, reason: 'locked', memberId: 'm1' });
     clock.advance(15 * 60_000 + 1);
     expect((await idp.authenticate('hosp', 'alice', 'correct horse')).ok).toBe(true);
     expect(store.records.get('hosp/alice')!.failedLogins).toBe(0);

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { RateLimiter } from '@guling/core';
+import { DomainError, RateLimiter, type AuditSink } from '@guling/core';
+import { Database, PgAuditSink } from '@guling/db';
 import { FakeKernelAdapter, startToolServer, type ContractToolServer } from '@guling/kernel-contract';
 import { localDbConfig } from '@guling/db/local';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
@@ -18,7 +19,14 @@ import { composeServices } from '../src/composition.ts';
 const suffix = randomUUID().slice(0, 8);
 const A = { code: `iso-a-${suffix}`, admin: 'root', password: 'root-password-A1' };
 const B = { code: `iso-b-${suffix}`, admin: 'root', password: 'root-password-B1' };
+/** Tenant whose IdP entry sets `passwordLogin: false` (spec 016 AC10). */
+const C = { code: `iso-c-sso-${suffix}`, admin: 'root', password: 'root-password-C1' };
 let app: FastifyInstance;
+let owner: Database;
+const ids: Record<string, string> = {};
+const logs: Record<string, unknown>[] = [];
+/** Audit types that currently fail (spec 016 AC5). */
+const failing = new Set<string>();
 let sim: SimModelServer;
 let tools: ContractToolServer;
 let close: () => Promise<void>;
@@ -28,16 +36,55 @@ const login = (tenantCode: string, l: string, password: string) => app.inject({ 
 
 beforeAll(async () => {
   const config = localDbConfig();
-  await bootstrap(config, { tenantCode: A.code, tenantName: 'A', admin: A.admin, password: A.password });
-  await bootstrap(config, { tenantCode: B.code, tenantName: 'B', admin: B.admin, password: B.password });
+  ids.A = (await bootstrap(config, { tenantCode: A.code, tenantName: 'A', admin: A.admin, password: A.password })).tenantId;
+  ids.B = (await bootstrap(config, { tenantCode: B.code, tenantName: 'B', admin: B.admin, password: B.password })).tenantId;
+  ids.C = (await bootstrap(config, { tenantCode: C.code, tenantName: 'C', admin: C.admin, password: C.password })).tenantId;
+  owner = new Database(config);
   // The fake kernel lets the NFR-SEC-002 cases below open a real session in tenant A.
   sim = await startSimModel();
   tools = await startToolServer();
   const { db, deps } = composeServices(
     { appUrl: config.appUrl },
-    { hosts: { '1.0.0': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), ...busRuntime(testKeys(), { mcp: 1, dataPlaneInternal: 1, serverInternal: 1 }), toolBusUrl: tools.url, adapterFor: () => new FakeKernelAdapter() },
-    () => undefined,
+    {
+      hosts: { '1.0.0': 'local' },
+      hostSecret: '',
+      modelGatewayUrl: sim.url,
+      workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')),
+      ...busRuntime(testKeys(), { mcp: 1, dataPlaneInternal: 1, serverInternal: 1 }),
+      toolBusUrl: tools.url,
+      adapterFor: () => new FakeKernelAdapter(),
+      // Never contacted here (discovery is lazy): only its passwordLogin flag matters.
+      oidc: {
+        providers: [
+          {
+            tenantCode: C.code,
+            issuer: 'http://127.0.0.1:9/realms/c',
+            discoveryUrl: 'http://127.0.0.1:9/realms/c/.well-known/openid-configuration',
+            clientId: 'guling',
+            clientSecret: 'unused-synthetic-secret',
+            loginClaim: 'preferred_username',
+            redirectUri: `http://127.0.0.1:18080/api/auth/oidc/${C.code}/callback`,
+            passwordLogin: false,
+          },
+        ],
+        stateKey: randomBytes(32),
+        subjectKey: randomBytes(32),
+        allowInsecure: true,
+      },
+    },
+    (e) => void logs.push(e),
     localTestLauncher(mkdtempSync(join(tmpdir(), 'guling-fake-instances-'))),
+    {
+      audit: (database): AuditSink => {
+        const real = new PgAuditSink(database);
+        return {
+          record: async (e) => {
+            if (failing.has(e.type)) throw new DomainError('unavailable', '审计暂不可用');
+            await real.record(e);
+          },
+        };
+      },
+    },
   );
   // All test logins come from one address; the production limiter (10/min burst) is covered by unit tests.
   deps.loginLimiter = new RateLimiter(1000);
@@ -48,6 +95,7 @@ beforeAll(async () => {
     await db.close();
     await sim.close();
     await tools.close();
+    await owner.close();
   };
 });
 afterAll(async () => close?.());
@@ -223,5 +271,89 @@ describe('NFR-SEC-002 会话 Cookie 凭据矩阵（规格 015 AC2）', () => {
     const res = await app.inject({ method: 'GET', url: `/api/admin/spaces/${spaceA}/members`, headers: { cookie: adminB } });
     // Like config, status, kernel and member roles of a foreign space: not found (spec 015 AC2), never an (empty) list.
     expect(res.statusCode, res.body).toBe(404);
+  });
+});
+
+/** Audit rows of one type for a tenant (owner connection: assertions only). */
+const auditRows = async (tenantId: string, type: string) =>
+  (await owner.withOwner((tx) => tx.query<{ actor: string; target: string; payload: string }>('select actor, target, payload from audit_events where tenant_id = $1 and type = $2 order by seq', [tenantId, type]))).rows.map((r) => ({
+    ...r,
+    payload: JSON.parse(r.payload) as { after?: Record<string, unknown> },
+  }));
+
+describe('REQ-AUD-001 登录审计（规格 016 AC5，真实数据库）', () => {
+  it('REQ-AUD-001 existing and unknown accounts get the same answer and exactly one auth.login-failed row each; success writes auth.login', async () => {
+    const before = (await auditRows(ids.A!, 'auth.login-failed')).length;
+    const wrong = await login(A.code, A.admin, 'wrong-password-x');
+    const unknown = await login(A.code, `nobody-${suffix}`, 'wrong-password-x');
+    expect([wrong.statusCode, wrong.json().message]).toEqual([unknown.statusCode, unknown.json().message]);
+    const rows = (await auditRows(ids.A!, 'auth.login-failed')).slice(before);
+    expect(rows.map((r) => [r.actor, r.target, r.payload.after])).toEqual([
+      ['system', ids.A, { method: 'password', reason: 'invalid-credentials', memberId: expect.any(String) }],
+      ['system', ids.A, { method: 'password', reason: 'invalid-credentials' }],
+    ]);
+    // No attempted login or password in the payload.
+    expect(JSON.stringify(rows)).not.toMatch(/nobody|wrong-password/);
+    // An unknown tenant has no chain to write into: same answer, no row anywhere.
+    expect((await login(`nowhere-${suffix}`, A.admin, A.password)).statusCode).toBe(401);
+    const loginsBefore = (await auditRows(ids.A!, 'auth.login')).length;
+    expect((await login(A.code, A.admin, A.password)).statusCode).toBe(200);
+    expect((await auditRows(ids.A!, 'auth.login')).slice(loginsBefore).map((r) => r.payload.after)).toEqual([{ method: 'password' }]);
+  });
+
+  it('REQ-AUD-001 an audit failure answers 503 for existing and unknown accounts alike, issues no session, and does not roll back the lockout', async () => {
+    const adminA = cookieOf(await login(A.code, A.admin, A.password));
+    const lockLogin = `lock-${suffix}`;
+    expect((await app.inject({ method: 'POST', url: '/api/admin/members', headers: { cookie: adminA }, payload: { login: lockLogin, displayName: '锁定', password: 'lock-password-1' } })).statusCode).toBe(201);
+    failing.add('auth.login-failed');
+    failing.add('auth.login');
+    try {
+      const answers = [];
+      for (let i = 0; i < 5; i++) answers.push((await login(A.code, lockLogin, 'wrong-password-x')).statusCode);
+      answers.push((await login(A.code, `nobody-${suffix}`, 'wrong-password-x')).statusCode);
+      expect(new Set(answers)).toEqual(new Set([503]));
+      // A correct password while auth.login cannot be written: no session.
+      const sessionsBefore = await owner.withOwner((tx) => tx.query('select 1 from web_sessions where tenant_id = $1', [ids.A]));
+      expect((await login(A.code, A.admin, A.password)).statusCode).toBe(503);
+      const sessionsAfter = await owner.withOwner((tx) => tx.query('select 1 from web_sessions where tenant_id = $1', [ids.A]));
+      expect(sessionsAfter.rowCount).toBe(sessionsBefore.rowCount);
+    } finally {
+      failing.clear();
+    }
+    // The five failures were counted and locked the account although none of them was audited.
+    const res = await login(A.code, lockLogin, 'lock-password-1');
+    expect(res.statusCode).toBe(401);
+    expect((await auditRows(ids.A!, 'auth.login-failed')).at(-1)!.payload.after).toMatchObject({ reason: 'locked' });
+  });
+
+  it('REQ-AUD-001 logout takes effect even when its audit row cannot be written (alert only)', async () => {
+    const cookie = cookieOf(await login(A.code, A.admin, A.password));
+    failing.add('auth.logout');
+    try {
+      expect((await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie } })).statusCode).toBe(204);
+    } finally {
+      failing.clear();
+    }
+    expect((await me(cookie)).statusCode).toBe(401);
+    expect(logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'audit.write-failed', auditType: 'auth.logout' }));
+    // With a working audit the logout is recorded.
+    const other = cookieOf(await login(A.code, A.admin, A.password));
+    const n = (await auditRows(ids.A!, 'auth.logout')).length;
+    await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie: other } });
+    expect(await auditRows(ids.A!, 'auth.logout')).toHaveLength(n + 1);
+  });
+
+  it('REQ-TEN-003 passwordLogin: false refuses the password of non-privileged members (like a wrong password); administrators keep it', async () => {
+    const adminC = await login(C.code, C.admin, C.password);
+    expect(adminC.statusCode).toBe(200);
+    const created = await app.inject({ method: 'POST', url: '/api/admin/members', headers: { cookie: cookieOf(adminC) }, payload: { login: 'nurse-c', displayName: '护士', password: 'nurse-password-1' } });
+    expect(created.statusCode).toBe(201);
+    const refused = await login(C.code, 'nurse-c', 'nurse-password-1');
+    const wrong = await login(C.code, 'nurse-c', 'not-the-password');
+    expect([refused.statusCode, refused.json().message]).toEqual([wrong.statusCode, wrong.json().message]);
+    expect(refused.cookies.some((c) => c.name === 'guling_session')).toBe(false);
+    expect((await auditRows(ids.C!, 'auth.login-failed')).map((r) => r.payload.after!.reason)).toEqual(['password-disabled', 'invalid-credentials']);
+    // Tenant A has no such setting: its members keep password login.
+    expect((await login(A.code, A.admin, A.password)).statusCode).toBe(200);
   });
 });
