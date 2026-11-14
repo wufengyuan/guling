@@ -1,0 +1,60 @@
+---
+spec: 017-purpose-scope-grants
+---
+
+# 任务
+
+- [ ] T001 ADR-0022 审查与接受；ADR-0016 末尾追加修订文本；路线图 4.2 原文按 ADR 修改（`docs/02-architecture/adr/`、`docs/06-roadmap/roadmap.md`；REQ-DP-002；验证：`pnpm docs:check`）
+- [ ] T000 迁移前在本机运行一次 `pnpm bench:pep`（默认与 `BENCH_SCENARIO=handles`），把基线 P50 / P95 与主机负载记入进展日志（NFR-PERF-002；验证：进展日志有记录）
+- [ ] T002 迁移 `0015_grants_break_glass.sql`：两张表（复合外键、枚举 `check`、等式约束与 STABLE 运算的迁移注释、`valid_grant_roles` 辅助函数、自批 / 自审约束、L3 注释）、索引、列级权限、RLS；`auth_tool_context` 按设计逐字重建；两个清扫函数；`pnpm db:docs`。先写隔离测试：
+  - 他租户行不可见；
+  - 应用角色对非授权列的 update 被拒；
+  - 特权角色、格式不符的角色、NULL 元素、空数组或超过 8 个元素、自批、自审、`expires_at` 与时长不符被约束拒绝；
+  - `auth_tool_context` 对到期授权与紧急访问不返回；
+  - 同租户跨空间、跨成员、跨会话与执行者会话互不影响。
+  - REQ-TEN-006/007、NFR-SEC-001；验证：`pnpm test:isolation`。
+- [ ] T003 OpenAPI 与 AsyncAPI：`internal.yaml` 十一个操作与 schema、`SpaceConfig` 两个新键与 409 `no-auditor`、`Session.breakGlass` / `breakGlassUsed`、`Me.spaces[]` 新字段、错误码登记；`server-internal.yaml` 的 `PepDecision.breakGlass`；`session-events.yaml` 两个事件与成员事件流 `todo.changed`；`pnpm gen:contracts`（REQ-TEN-005/006/007、REQ-APR-001；验证：`pnpm gen:contracts:check && pnpm lint:api`）
+- [ ] T004 策略数据与 PDP——测试先行：
+  - `access-policy.test.ts`：F0–F3 夹具 66 格矩阵（判定与原因）、字段裁剪表、前置规则与顺序、范围义务表、`checkPolicy` 失败用例、未登记策略；
+  - 再实现 `access-policy.ts`（自检、深冻结、`WeakSet` 登记），改 `tool-policy.ts`（查表、`identifyingArgs`、`scope` / `scopeRaised` / `policy` 输出、`createPdp` / `rulePdp`，不导出原始 `decide`）。
+  - REQ-TEN-005、REQ-DP-002、NFR-SEC-003；验证：`pnpm test`。
+- [ ] T005 工具总线——`tool-bus.test.ts` 新用例先行：
+  - PDP 抛错与输出越界的故障注入；
+  - research 的个体标识参数（原始病历号 / 证件号 / 手机号 / 床位 / 句柄）拒绝且不调连接器；
+  - research `tools/list`；`executeWrite` 以 `w.args` 复核；
+  - 未知 `defaultScope`、非法上限按 0；写不提升范围；审计载荷；
+  - PEP 范围一致性检查的故障注入（`scope: 'space'` 而无据提升 → 拒绝）。
+  - 再实现 `ToolContext` / `CallState` 新字段、PDP 注入与输出校验、claims 的 `scope` 取自判定、`tool.called` / `tool.write-*` / `pep.decision` 新字段、慢路径。
+  - `apps/data-plane/test/composition.test.ts`：组合根不注入 `pdp`。
+  - REQ-DP-002、REQ-TEN-005/006/007、NFR-SEC-003；验证：`pnpm test`。
+- [ ] T006 mcp-kit：导出唯一词表 `IDENTIFYING_PARAM_WORDS`（与规格 AC4 一致），规范化参数名子串命中而未声明 `handleParams` 即拒绝启动（`connector.test.ts` 先行，含 `wardName`、`patient_id`、`就诊号` 等用例；核对合成连接器参数名），README 写明声明义务与 `scope` 不得缓存（REQ-TEN-005；验证：`pnpm test`）
+- [ ] T007 core 租户、会话与配置：
+  - `spaceAccessOf`、`Principal.memberships` / `spaceGrants`；
+  - `authz.ts` 新动作与 RBAC 单测、`PRIVILEGED_SPACE_ROLES`；
+  - `SpaceConfig` 两个新键、开启须有审计员；`cap_set_by_self` 从近 24 小时 `space.config` 审计事件推导（测试：客户端 `putSpaceConfig` 写不进上限修改人 / 时间键）；
+  - `getMe` 字段；`CredentialStore.revokeForMemberSpace` 返回会话 id；`SessionService.closeSessions`；`closeRecord` 结束紧急访问；
+  - `putSpaceMember` 取代授权。
+  - REQ-TEN-004/006/007；验证：`pnpm test`。
+- [ ] T008 `SpaceGrantService`、`BreakGlassService`、`TodoSignals`——测试先行：
+  - `space-grants.test.ts`、`break-glass.test.ts`；
+  - 覆盖前置条件、审批人与审查人资格、非负责人 404、可授予角色、频率限制与 `limit-hit`、发起前结束过期与 `cap-lowered` 记录、清扫的 `cap-lowered`、发起时无在职审计员 409、`cap_set_by_self`、撤回审计的 `endReason`；
+  - 审计规则两类（授予 / 负责人收回失败即拒绝，例外路径一定生效）；清扫；推送对象。
+  - REQ-TEN-006/007、REQ-APR-001、REQ-AUD-001；验证：`pnpm test`。
+- [ ] T009 db 仓储与 server：
+  - `PgSpaceGrantStore`、`PgBreakGlassStore`（条件更新内复核负责人 / 审计员与非本人，时间只用 `now()`）、清扫源、`ToolContextSource` 映射新列；
+  - server 路由、错误码、清扫调度（60 秒）、`/api/me/todo-events`；
+  - 隔离测试：`space-grants.isolation.test.ts`、`break-glass.isolation.test.ts`、`todo-events.isolation.test.ts`，以及 `tool-bus.isolation.test.ts`、`space.isolation.test.ts`、`leak.isolation.test.ts` 扩展（错误响应与校验日志）。
+  - REQ-TEN-005/006/007、REQ-APR-001、NFR-SEC-001、NFR-SEC-003；验证：`pnpm test:isolation`。
+- [ ] T010 工作台与控制台：
+  - 默认用途与用途标签；
+  - 紧急访问按钮 / 对话框 / 横幅 / 结束时建议新建会话 / 曾使用标记 / 会话列表标记 / 时间线标签；
+  - 申请访问其他空间与我的申请；待办中心三类来源与 SSE 订阅；
+  - 控制台"访问授权"页、空间配置两个新开关、"紧急访问"页（按成员分组、标红、上限本人调整标记、审查人新任审计员标记、审计员审查与整会话审计）；
+  - 组件测试与 `event-types.test.ts`；`e2e/browser/break-glass.spec.ts`。
+  - REQ-TEN-004/005/006/007、REQ-APR-001；验证：`pnpm test`、`pnpm e2e`。
+- [ ] T011 基准：`e2e/bench/pep.bench.ts` 新增 `BENCH_SCENARIO=break-glass` 与同次运行 ≤ 3 ms 差值判据；三个场景复跑并记录（NFR-PERF-002；验证：`pnpm bench:pep`）
+- [ ] T012 收尾：
+  - 文档同步（设计"需要同步的文档"全部条目，含 research 写待办的发布说明）；
+  - 运行 `pnpm check`、`pnpm test:isolation`、`pnpm stack:up && pnpm stack:smoke`、`pnpm e2e`；
+  - 安全审查（含 `access-policy.ts` 与期望表）；
+  - 路线图状态与进展日志；提交（未改内核适配层，`pnpm test:contract` 不重跑并在提交说明写明）。
