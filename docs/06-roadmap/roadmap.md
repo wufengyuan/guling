@@ -61,7 +61,7 @@ status: approved (autonomous, 2026-11-13)
 | 3.3 ∥ | 实体句柄服务 | REQ-DP-004 | 映射加密、只在域内解析 | done |
 | 3.4 ∥ | 模型网关 + 规则版 EgressGuard、计量、全域内模式 | REQ-MOD-001/002/003, REQ-EGR-001/002/004 | 含真实标识的云端请求被拒 | done |
 | 3.5 ∥ | 输入防护规则版（工具结果与连接器工具元数据：标题、描述、参数结构；红队夹具含存储型注入面——合成连接器草稿字段回流到他人会话） | REQ-DP-005, NFR-SEC-004 | 样本拦截并审计 | done |
-| 3.6 ◆ | 隔离与红队套件 | NFR-SEC-001/002, NFR-PRIV-001/002 | 全部通过；tag `v0.3.0-mvp` | todo |
+| 3.6 ◆ | 隔离与红队套件（app 网络改 internal、开发端口经 dev-ports；edge / dev-ports 出站为 R21 剩余） | NFR-SEC-001/002, NFR-PRIV-001/002, REQ-EGR-001 | 全部通过；tag `v0.3.0-mvp` | doing |
 
 ## 阶段 4 · 生产安全与试点就绪
 
