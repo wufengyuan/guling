@@ -41,6 +41,15 @@ git diff --stat <升级前提交> HEAD -- packages/core apps
 
 输出必须为空，并写进提交说明。
 
+## 4.1 隔离与红队（NFR-SEC-001）
+
+```bash
+pnpm test:contract && pnpm test:isolation
+pnpm stack:up && pnpm stack:smoke
+```
+
+全部通过才能进入灰度；冒烟中外网探测若为"跳过"，须在有外网的环境补跑一次。
+
 ## 5 构建运行时镜像
 
 ```bash

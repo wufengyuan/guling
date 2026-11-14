@@ -1,19 +1,13 @@
 import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
+import { resolve as resolvePath } from 'node:path';
 import pg from 'pg';
+import { allContainersNoInternetCheck, edgeNotRelayCheck, logsNoSecretsCheck, networkTopologyCheck } from './network-checks.ts';
 
-export interface CheckResult {
-  name: string;
-  ok: boolean;
-  detail: string;
-}
+import type { Check, CheckContext, CheckResult } from './check-types.ts';
 
-export interface CheckContext {
-  /** Runs a command inside a compose service; returns { code, stdout }. */
-  exec(service: string, args: string[]): { code: number; stdout: string };
-}
-
-export type Check = (env: Record<string, string>, ctx: CheckContext) => Promise<CheckResult>;
+export type { Check, CheckContext, CheckResult } from './check-types.ts';
 
 const nodeEval = (code: string) => ['node', '-e', code];
 
@@ -490,6 +484,24 @@ async function readEvents(base: string, cookie: string, sessionId: string, until
  * and answer again.
  * Runs after the session and to-do checks closed their sessions, so exactly one instance is busy.
  */
+/** The pool's stability window (`stableMs`, 60 s) plus a margin. */
+const RECOVERY_STABLE_MS = 65_000;
+const RECOVERY_MARK = resolvePath(import.meta.dirname, '../../../deploy/compose/.generated/smoke-last-recovery-kill');
+function lastRecoveryKill(): number {
+  try {
+    return Number(readFileSync(RECOVERY_MARK, 'utf8')) || 0;
+  } catch {
+    return 0;
+  }
+}
+function markRecoveryKill(): void {
+  try {
+    writeFileSync(RECOVERY_MARK, String(Date.now()));
+  } catch {
+    // Best effort: without the mark, back-to-back runs may hit the crash-loop guard.
+  }
+}
+
 export const recoveryCheck: Check = async (env, ctx) => {
   const name = 'server + DSH：杀掉内核进程后会话原地恢复并继续对话';
   const base = `http://127.0.0.1:${env.EDGE_PORT}`;
@@ -508,6 +520,12 @@ export const recoveryCheck: Check = async (env, ctx) => {
       const busy = instances.filter((i) => i.status === 'ready' && i.activeSessions > 0);
       if (busy.length !== 1) return { name, ok: false, detail: `expected exactly one busy instance, found ${busy.length}` };
       const instanceId = busy[0]!.id;
+      // Spaces with the same model route share one pooled instance, and the pool gives up on an instance that crashes
+      // three times within a minute of becoming ready (crash-loop guard): wait out that window after the previous
+      // run's kill, so back-to-back smoke runs do not add up to it.
+      const sinceLast = Date.now() - lastRecoveryKill();
+      if (sinceLast < RECOVERY_STABLE_MS) await new Promise((r) => setTimeout(r, RECOVERY_STABLE_MS - sinceLast));
+      markRecoveryKill();
       const kill = ctx.exec('runtime-dsh', [
         ...nodeEval(
           "const fs=require('fs');const id=process.argv[1];let n=0;for(const p of fs.readdirSync('/proc')){if(!/^[0-9]+$/.test(p)||Number(p)===process.pid)continue;try{const a=fs.readFileSync('/proc/'+p+'/cmdline','utf8').split(String.fromCharCode(0));if(a.some(x=>x.includes('/'+id+'/'))){process.kill(Number(p),'SIGKILL');n++}}catch{}}console.log(n);process.exit(n>0?0:2)",
@@ -531,8 +549,12 @@ export const recoveryCheck: Check = async (env, ctx) => {
 
 export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck, kernelNetworkCheck, connectorHardeningCheck, synthConnectorCheck, egressNetworkCheck, egressCheck];
 
-/** Run after the other checks, in order: recovery needs the other sessions closed; the audit chain must include what they wrote. */
-export const FINAL_CHECKS: Check[] = [recoveryCheck, auditChainCheck];
+/**
+ * Run after the other checks, in order: recovery needs the other sessions closed; the audit chain must include what
+ * they wrote; the network checks start containers and exec into others (kept out of the concurrent batch); the log
+ * scan comes last so every credential the run produced has had the chance to leak.
+ */
+export const FINAL_CHECKS: Check[] = [recoveryCheck, auditChainCheck, networkTopologyCheck, allContainersNoInternetCheck, edgeNotRelayCheck, logsNoSecretsCheck];
 
 export async function runChecks(env: Record<string, string>, ctx: CheckContext, checks: Check[] = CHECKS, finalChecks: Check[] = FINAL_CHECKS): Promise<CheckResult[]> {
   const first = await Promise.all(checks.map((check) => check(env, ctx)));

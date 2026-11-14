@@ -304,6 +304,7 @@ paths:
               schema: { type: array, items: { $ref: '#/components/schemas/SpaceMemberInfo' } }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /api/admin/spaces/{spaceId}/members/{memberId}:
     put:
       operationId: putSpaceMember

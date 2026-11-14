@@ -4,46 +4,46 @@ spec: 015-isolation-redteam
 
 # 任务
 
-- [ ] T001 compose：
+- [x] T001 compose：
   - app 网络改为 internal；新增 `devports` 网络与 `dev-ports` 服务：`nginx:1.29-alpine`，挂载 `deploy/compose/dev-ports/nginx.conf`（只含 `stream`，固定目标，无 `resolver`）；
   - postgres、valkey、seaweedfs、openbao 去掉宿主端口；
   - edge 与 dev-ports 加固：`read_only`、tmpfs、`cap_drop ALL` 加最小能力；
   - 验证：`pnpm stack:up` 后本地测试仍能连库；基础设施模式手动验证一次。
-- [ ] T002 冒烟：
+- [x] T002 冒烟：
   - `CheckResult.skipped` 与输出、退出码；
   - `networkTopologyCheck`；
   - `allContainersNoInternetCheck`（`SMOKE_PROBE_TARGETS`、网关对照、剩余风险、跳过语义）；
   - `edgeNotRelayCheck`；
   - `logsNoSecretsCheck`（形态与部署密钥值；OpenBao 根令牌豁免；只报告容器名与形态名）。
-- [ ] T003 `space.isolation.test.ts`：
+- [x] T003 `space.isolation.test.ts`：
   - space_owner 对他空间的管理接口、会话、待办；
   - 普通成员对他空间的会话、事件、待办；
   - 同属两空间的成员。
-- [ ] T004 `tool-bus.isolation.test.ts`：
+- [x] T004 `tool-bus.isolation.test.ts`：
   - 跨空间：白名单与数据范围；
   - 跨租户：连接器所见租户、他租户句柄被拒；
   - 他人会话凭据只代表本人；
   - 过期内部令牌（数据平面 → server）；
   - 经审批写入路径的存储型注入（进程内合成连接器）。
-- [ ] T005 补充用例：
+- [x] T005 补充用例：
   - `auth.isolation.test.ts`：伪造、登出、他租户的 Cookie；
   - `console.isolation.test.ts`：审计查询；模型目录逐操作；
   - 数据平面 `internal.test.ts`：过期内部令牌（server → 数据平面）。
-- [ ] T006 `leak.isolation.test.ts`：
+- [x] T006 `leak.isolation.test.ts`：
   - 全链路收集秘密值；
   - 扫描模型请求、SSE、响应、审计行、三个进程的日志；
   - 形态兜底。
-- [ ] T007 `apps/model-gateway/test/redteam.isolation.test.ts`：
+- [x] T007 `apps/model-gateway/test/redteam.isolation.test.ts`：
   - 固定种子；
   - 范围内语料：类别 × 位置 × 变体 × 流式 / 非流式；放行 0，被拒有审计；
   - 对照组：含压紧负例，全部放行；
   - 范围外类别只报告；
   - 汇总行。
-- [ ] T008 盲测集：
+- [x] T008 盲测集：
   - 提交并在进展日志记录 SHA-256；
   - `injection-guard.test.ts` 分别报告两份文件的汇总数，不输出样本文本；
   - NFR.md 中 NFR-SEC-004 加注。
-- [ ] T009 收口：
+- [x] T009 收口：
   - 文档同步：按设计"需要同步的文档"，含升级手册步骤；
   - 运行 `pnpm check`、`pnpm test:contract`、`pnpm test:isolation`、冒烟（至少一次未跳过外网探测）、`pnpm e2e`；
   - 安全审查（含出域变体清单的独立补充）；

@@ -19,7 +19,9 @@ pnpm stack:smoke   # 冒烟：基础设施、运行时、经 edge 登录
 
 - 入口：<http://127.0.0.1:18080>（edge）。演示租户代码 `demo-hospital`，管理员 `admin`，密码见 `deploy/compose/.env` 中的 `DEMO_ADMIN_PASSWORD`。
 - 一次性服务 `migrate` 以数据库所有者身份执行迁移并初始化演示租户；`server` 只持有应用角色密码。
-- 本地开发模式：基础设施在 compose 中运行，应用在宿主机运行（`pnpm db:migrate`、`node apps/server/src/main.ts`，`COOKIE_SECURE=false`）。
+- 本地开发模式：基础设施在 compose 中运行，应用在宿主机运行：`pnpm stack:up postgres valkey seaweedfs openbao dev-ports`，然后 `pnpm db:migrate`、`node apps/server/src/main.ts`（`COOKIE_SECURE=false`）。
+- 网络（规格 015）：app 网络为 internal，容器没有外网；宿主的开发端口（`PG_PORT`、`VALKEY_PORT`、`S3_PORT`、`BAO_PORT`，只绑定 127.0.0.1）由 `dev-ports` 容器转发到固定地址的基础设施。dev-ports 只用于本地，不进入生产。
+- 冒烟的外网探测：在每个容器的网络命名空间内解析外部域名并连接 `SMOKE_PROBE_TARGETS`（逗号分隔的 `IP:端口`，默认 `223.5.5.5:53,1.1.1.1:443,114.114.114.114:53`）；模型网关是对照，宿主无外网时该项标为"跳过"（`–`），既不算通过也不算失败，退出码只看失败项。日志扫描在全部检查之后运行，OpenBao 开发模式打印的根令牌只在 openbao 容器日志中豁免。
 - Web 工作台开发：`pnpm --filter @guling/workbench dev`（Vite，`/api` 代理到本地 edge `http://127.0.0.1:18080`）；生产构建由 edge 镜像完成（`pnpm stack:up`）。
 - `pnpm stack:reset` 清空全部数据卷。
 

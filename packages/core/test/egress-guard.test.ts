@@ -134,3 +134,133 @@ describe('REQ-EGR-002 出域规则的书写变体（规格 013 安全审查 H1 /
     for (const t of ['订单号 1381234567890123', '2026-01-03 06:05:00', 'Na 137 139 141 143 K 3.2 3.5', '3fa85f64-5717-4562-b3fc-2c963f66afa6', '金额 1,381,234,567 元', '体重 138 1234']) expect(hits(t, []), t).toEqual([]);
   });
 });
+
+const args = (json: string) => scanRequest({ messages: [{ role: 'assistant', tool_calls: [{ function: { name: 'f', arguments: json } }] }] }, FORMATS).map((h) => h.rule);
+const rules = (text: string) => scanRequest({ messages: [{ role: 'user', content: text }] }, FORMATS).map((h) => h.rule).toSorted();
+
+describe('REQ-EGR-002 出域规则的书写变体（规格 015 红队发现，规格 013 修订）', () => {
+  const MOBILE = '13912345678';
+
+  it('invisible non-format characters between digits and letters (marks, fillers, a mark composed onto a letter)', () => {
+    for (const mark of ['͏', '️', 'ㅤ', '⠀', '̇']) {
+      expect(rules(`${ID.slice(0, 6)}${mark}${ID.slice(6)}`), JSON.stringify(mark)).toEqual(['cn-id']);
+      expect(rules(`${MOBILE.slice(0, 3)}${mark}${MOBILE.slice(3)}`), JSON.stringify(mark)).toEqual(['cn-mobile']);
+    }
+    expect(rules('SYṄ12345678')).toEqual(['synth-mrn']); // N + U+0307 composes to Ṅ under NFKC
+  });
+
+  it('a country prefix glued to the first group, or spelled out digit by digit', () => {
+    expect(rules('+86139 1234 5678')).toEqual(['cn-mobile']);
+    expect(rules('0086139-1234-5678')).toEqual(['cn-mobile']);
+    expect(rules(`+86 ${[...MOBILE].join(' ')}`)).toEqual(['cn-mobile']);
+    expect(rules([...`86${MOBILE}`].map((d) => `(${d})`).join(''))).toEqual(['cn-mobile']);
+  });
+
+  it('unusual layouts, wide gaps and separators: digits one by one, 4-4-4-4-2, 6-6-6, ~ and *, parenthesised digits', () => {
+    expect(rules([...ID].join(' '))).toEqual(['cn-id']);
+    expect(rules([ID.slice(0, 4), ID.slice(4, 8), ID.slice(8, 12), ID.slice(12, 16), ID.slice(16)].join(' '))).toEqual(['cn-id']);
+    expect(rules([ID.slice(0, 6), ID.slice(6, 12), ID.slice(12)].join('-'))).toEqual(['cn-id']);
+    expect(rules([MOBILE.slice(0, 3), MOBILE.slice(3, 7), MOBILE.slice(7)].join('     '))).toEqual(['cn-mobile']);
+    expect(rules([MOBILE.slice(0, 3), MOBILE.slice(3, 7), MOBILE.slice(7)].join('~'))).toEqual(['cn-mobile']);
+    expect(rules([MOBILE.slice(0, 3), MOBILE.slice(3, 7), MOBILE.slice(7)].join('*'))).toEqual(['cn-mobile']);
+    expect(rules('⑴⑶⑼⑴⑵⑶⑷⑸⑹⑺⑻')).toEqual(['cn-mobile']);
+    expect(rules('SYN 1234     5678')).toEqual(['synth-mrn']);
+  });
+
+  it('an ID whose check character X is written as its own group', () => {
+    const body = '11000019900101000';
+    let n = 0;
+    while (idCardCheckDigit(`${body.slice(0, 14)}${String(n).padStart(3, '0')}`) !== 'X') n++;
+    const idX = `${body.slice(0, 14)}${String(n).padStart(3, '0')}X`;
+    expect(rules([...idX].join(' '))).toEqual(['cn-id']);
+  });
+
+  it('whole-chain reading does not turn ordinary grouped numbers into identifiers', () => {
+    for (const t of ['2026-11-14 08:30:15', '检验单 2026 1114 0830 15', '金额 1,388.50 元', '电话 0571-8888 1234', '1 2 3 4 5', '床号 3 床 12 号'])
+      expect(rules(t), t).toEqual([]);
+  });
+});
+
+describe('REQ-EGR-002 出域规则：步骤 3.6 安全审查（H1 / H2 / M1 / M2）', () => {
+  const MOBILE = '13912345678';
+  const groups = (sep: string) => [MOBILE.slice(0, 3), MOBILE.slice(3, 7), MOBILE.slice(7)].join(sep);
+
+  it('H1: any punctuation, symbol or control character between groups is a separator', () => {
+    for (const sep of ['−', '。', '；', '=', '#', "'", '•', '・', '〜', '\\', '،', '\u0000', '\u0001', '\u0085', '￼'])
+      expect(rules(groups(sep)), JSON.stringify(sep)).toEqual(['cn-mobile']);
+    expect(rules('１３９；１２３４；５６７８')).toEqual(['cn-mobile']);
+    for (const t of ['SYN−12345678', 'SYN#12345678', 'SYN。1234。5678']) expect(rules(t), t).toEqual(['synth-mrn']);
+  });
+
+  it('H2: JSON text is scanned raw as well as parsed — duplicate keys, an 18-digit ID as a JSON number', () => {
+    expect(args(`{"p":"${MOBILE}","p":"ok"}`)).toEqual(['cn-mobile']);
+    expect(args(`{"id":${ID}}`)).toEqual(['cn-id']);
+    // Still counted once when both views see it.
+    expect(scanRequest({ content: `{"q":"${MOBILE}"}` }, [])).toEqual([{ rule: 'cn-mobile', count: 1 }]);
+  });
+
+  it('M1: identifiers next to other numbers, in any grouping, with an extension or a glued prefix', () => {
+    for (const t of [
+      `${MOBILE.slice(0, 5)} ${MOBILE.slice(5)}，2 次`,
+      `${MOBILE.slice(0, 4)}-${MOBILE.slice(4, 8)}-${MOBILE.slice(8)} / 2`,
+      `${MOBILE.slice(0, 4)} ${MOBILE.slice(4, 8)} ${MOBILE.slice(8)} 1390 0001 111`,
+      `+86 ${MOBILE.slice(0, 4)} ${MOBILE.slice(4, 8)} ${MOBILE.slice(8)} / 1`,
+      `${MOBILE}x123`,
+    ])
+      expect(rules(t), t).toContain('cn-mobile');
+    for (const t of [`3: ${ID.slice(0, 6)} ${ID.slice(6, 10)}.${ID.slice(10, 12)}.${ID.slice(12, 14)} ${ID.slice(14)}`, `${[ID.slice(0, 3), ID.slice(3, 6), ID.slice(6, 10), ID.slice(10, 14), ID.slice(14)].join(' ')}, 1`])
+      expect(rules(t), t).toContain('cn-id');
+  });
+
+  it('M2 / N4: private addresses and lists of small numbers are not identifiers; a public dotted form is read as digits', () => {
+    for (const t of ['192.168.100.10:8080', '服务地址 10.0.12.139:443，备用 172.16.0.1', '127.0.0.1:5432', '1 3 5 7 9 11 13 15', '第 1、3、5、7、9、11、13、15 条', '剂量 0.5 1 2 4 8 16 32 64'])
+      expect(rules(t), t).toEqual([]);
+    // Excluding public addresses would make every mobile number writable as one (N4): read as digits, flagged.
+    expect(rules('139.224.123.45')).toEqual(['cn-mobile']);
+    expect(rules('139.1.2.3:45678')).toEqual(['cn-mobile']);
+  });
+});
+
+describe('REQ-EGR-002 出域规则：步骤 3.6 安全复审（N1 / N2 / N3）', () => {
+  const MOBILE = '13912345678';
+  const idX = (() => {
+    for (let n = 0; ; n++) {
+      const body = `11010519900307${String(n).padStart(3, '0')}`;
+      if (idCardCheckDigit(body) === 'X') return `${body}X`;
+    }
+  })();
+
+  it('N1: an ID ending in X written straight before Chinese text', () => {
+    for (const t of [`身份证号${idX}的患者`, `${idX}号`, `${idX.toLowerCase()}的`, `${idX.slice(0, 6)} ${idX.slice(6, 14)} ${idX.slice(14)}的`]) expect(rules(t), t).toEqual(['cn-id']);
+    // An extension still ends the chain at the digits.
+    expect(rules(`${MOBILE}x123`)).toEqual(['cn-mobile']);
+  });
+
+  it('N3: one separator repeated over any number of groups (irregular group lengths)', () => {
+    for (const t of ['139-1-2-3-4-5-6-7-8', '13.91.23.45.67.8', '1-39-12-34-56-78', [...MOBILE].join('.'), [...MOBILE].join(' ')]) expect(rules(t), t).toEqual(['cn-mobile']);
+    // Rising groups longer than two digits are not a list (second re-review C1).
+    expect(rules('1-3-9-12-345-678')).toEqual(['cn-mobile']);
+    expect(rules('呼叫 1.3.9.12.345.678 即可')).toEqual(['cn-mobile']);
+    expect(rules(`${ID.slice(0, 1)}-${ID.slice(1, 3)}-${ID.slice(3, 6)}-${ID.slice(6, 9)}-${ID.slice(9)}`)).toEqual(['cn-id']);
+    expect(rules(`${ID.slice(0, 6)} ${ID.slice(6)}`)).toEqual(['cn-id']); // 6-12
+    // Irregular groups separated by whitespace read like a value list: out of scope (R20), not flagged.
+    expect(rules('13 91 23 45 67 8')).toEqual([]);
+    for (const t of [[...ID].join(' '), [ID.slice(0, 9), ID.slice(9)].join(' '), [ID.slice(0, 3), ID.slice(3, 6), ID.slice(6, 9), ID.slice(9, 12), ID.slice(12, 15), ID.slice(15)].join('-')])
+      expect(rules(t), t).toEqual(['cn-id']);
+  });
+
+  it('N2: dates, times, ranges, vitals, versions and JSON number arrays are not identifiers', () => {
+    for (const t of [
+      '14/11/2026 13:59:12',
+      '2026-11-14 13:59:12.389',
+      '14:30-16:45, 2024-5-12',
+      '135/85 78 36.5 98%',
+      '血压 135/85，心率 78，体温 36.5',
+      'v13.9.1234',
+      '[12, 150, 33, 7, 210, 98]',
+      '{"values":[139,1234,5678]}',
+      'K 4.1 Na 139 Cl 102 Glu 5.6',
+    ])
+      expect(rules(t), t).toEqual([]);
+  });
+});

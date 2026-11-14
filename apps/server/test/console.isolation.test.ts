@@ -265,3 +265,120 @@ describe('REQ-AUD-002 AC7 审计查询（真实数据库）', () => {
     await req('DELETE', `/api/sessions/${s.id}`, docCookie);
   });
 });
+
+const adminBCookie = async () => cookieOf(await login(B.admin, B.password, B.code));
+async function memberOfB(adminB: string, loginName: string, tenantRoles: string[] = []): Promise<{ id: string; cookie: string }> {
+  const m = (await req('POST', '/api/admin/members', adminB, { login: loginName, displayName: `${loginName} 乙`, password: 'member-password-1', tenantRoles })).json();
+  return { id: m.id as string, cookie: cookieOf(await login(loginName, 'member-password-1', B.code)) };
+}
+
+describe('NFR-SEC-001 跨租户：审计查询与模型目录（规格 015 AC1）', () => {
+  it("NFR-SEC-001 the auditor's audit query returns only its own tenant; filtering by the other tenant's session or target is empty", async () => {
+    const adminB = await adminBCookie();
+    const tenantA = (await req('GET', '/api/me', admin)).json().tenantId as string;
+    const tenantB = (await req('GET', '/api/me', adminB)).json().tenantId as string;
+    // Tenant B: a session with a to-do, so B has session-scoped audit rows of its own.
+    expect((await req('PUT', `/api/admin/spaces/${spaceB}/kernel`, adminB, { kernelVersion: '1.0.0' })).statusCode).toBe(200);
+    const docB = await memberOfB(adminB, 'aud-doc-b');
+    await req('PUT', `/api/admin/spaces/${spaceB}/members/${docB.id}`, adminB, { roles: ['member'] });
+    const sB = await req('POST', '/api/sessions', docB.cookie, { spaceId: spaceB, purpose: 'clinical' });
+    expect(sB.statusCode).toBe(201);
+    const sessionB = sB.json().id as string;
+    await req('POST', `/api/sessions/${sessionB}/messages`, docB.cookie, { text: '[[call:mcp__guling__ask_user {"question":"乙租户的问题"}]]' });
+    await expect.poll(async () => ((await req('GET', '/api/approvals', docB.cookie)).json() as unknown[]).length, { timeout: 8000 }).toBe(1);
+    await req('PUT', '/api/admin/models/b-audit-model', adminB, { backend: 'ollama', backendModel: 'qwen', egress: false });
+    // Positive control: tenant B's own auditor sees those rows.
+    const audB = await memberOfB(adminB, 'aud-b', ['auditor']);
+    const ownB = (await req('GET', `/api/admin/audit?sessionId=${sessionB}`, audB.cookie)).json() as { type: string }[];
+    expect(ownB.map((e) => e.type)).toEqual(expect.arrayContaining(['session.created', 'approval.requested']));
+    expect(((await req('GET', `/api/admin/audit?sessionId=${spaceB}`, audB.cookie)).json() as { target: string }[]).some((e) => e.target === spaceB)).toBe(true);
+
+    // Tenant A's auditor (created by the spec 007 case above, or here when run alone).
+    const loginAud = await login('auditor1', 'member-password-1');
+    const audA = loginAud.statusCode === 200 ? cookieOf(loginAud) : (await member('auditor1', ['auditor'])).cookie;
+    const foreignIds = new Set([tenantB, spaceB, sessionB, docB.id, audB.id]);
+    // Filtering by the other tenant's session id, or by its objects as the target (the sessionId filter matches the target): empty.
+    for (const id of [sessionB, spaceB]) {
+      const res = await req('GET', `/api/admin/audit?sessionId=${id}`, audA);
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual([]);
+    }
+    expect((await req('GET', `/api/admin/audit?actor=${docB.id}`, audA)).json()).toEqual([]);
+    // Unfiltered and type-filtered pages contain nothing of tenant B.
+    for (const q of ['limit=100', 'type=session.&limit=100', 'type=approval.&limit=100', 'type=model.&limit=100', 'type=space.&limit=100']) {
+      const page = (await req('GET', `/api/admin/audit?${q}`, audA)).json() as { actor: string; target: string; payload: string }[];
+      for (const e of page) {
+        expect(foreignIds.has(e.actor), q).toBe(false);
+        expect([...foreignIds].some((id) => e.target.includes(id)), q).toBe(false);
+        expect([...foreignIds].some((id) => e.payload.includes(id)), q).toBe(false);
+        expect(e.target).not.toBe('b-audit-model');
+      }
+    }
+    // Every row in the database behind A's answer belongs to tenant A (owner connection).
+    const seqs = ((await req('GET', '/api/admin/audit?limit=100', audA)).json() as { seq: number }[]).map((e) => e.seq);
+    expect(seqs.length).toBeGreaterThan(0);
+    const ownerDb = new Database(localDbConfig());
+    try {
+      const rows = (await ownerDb.withOwner((tx) => tx.query<{ tenant_id: string; seq: string }>('select tenant_id, seq from audit_events where seq = any($1::bigint[]) and tenant_id in ($2, $3)', [seqs, tenantA, tenantB]))).rows;
+      expect(rows.filter((r) => r.tenant_id === tenantA)).toHaveLength(seqs.length);
+    } finally {
+      await ownerDb.close();
+    }
+    await req('DELETE', `/api/sessions/${sessionB}`, docB.cookie);
+  });
+
+  it('NFR-SEC-001 model catalogue per operation: GET never lists, PUT never touches and DELETE never removes the other tenant entries', async () => {
+    const adminB = await adminBCookie();
+    const tenantA = (await req('GET', '/api/me', admin)).json().tenantId as string;
+    const tenantB = (await req('GET', '/api/me', adminB)).json().tenantId as string;
+    const shared = `shared-${suffix}`;
+    const bOnly = `b-only-${suffix}`;
+    expect((await req('PUT', `/api/admin/models/${shared}`, adminB, { backend: 'ollama', backendModel: 'b-original', egress: false })).statusCode).toBe(200);
+    expect((await req('PUT', `/api/admin/models/${bOnly}`, adminB, { backend: 'ollama', backendModel: 'b-only-model', egress: false })).statusCode).toBe(200);
+    const ownerDb = new Database(localDbConfig());
+    const rowsOf = async (name: string) =>
+      (await ownerDb.withOwner((tx) => tx.query<{ tenant_id: string; backend: string; backend_model: string; egress: boolean; key_ref: string | null }>('select tenant_id, backend, backend_model, egress, key_ref from model_catalog where name = $1 and tenant_id in ($2, $3) order by tenant_id', [name, tenantA, tenantB]))).rows;
+    try {
+      const bSharedBefore = (await rowsOf(shared)).find((r) => r.tenant_id === tenantB)!;
+      expect(bSharedBefore).toMatchObject({ backend: 'ollama', backend_model: 'b-original' });
+
+      // GET: neither of B's entries is listed to tenant A (admin or space owner).
+      const owner = await member(`mod-owner-${suffix}`);
+      await req('PUT', `/api/admin/spaces/${spaceA}/members/${owner.id}`, admin, { roles: ['space_owner'] });
+      const ownerCookie = cookieOf(await login(`mod-owner-${suffix}`, 'member-password-1'));
+      for (const cookie of [admin, ownerCookie]) {
+        const names = ((await req('GET', '/api/admin/models', cookie)).json() as { name: string }[]).map((m) => m.name);
+        expect(names).not.toContain(shared);
+        expect(names).not.toContain(bOnly);
+      }
+
+      // PUT on a name that exists only in B: creates A's own entry; B's entry is unchanged.
+      const created = await req('PUT', `/api/admin/models/${shared}`, admin, { backend: 'sim', backendModel: 'a-created', egress: false });
+      expect(created.statusCode).toBe(200);
+      expect(created.json()).toMatchObject({ name: shared, backend: 'sim', backendModel: 'a-created' });
+      let rows = await rowsOf(shared);
+      expect(rows.find((r) => r.tenant_id === tenantA)).toMatchObject({ backend: 'sim', backend_model: 'a-created' });
+      expect(rows.find((r) => r.tenant_id === tenantB)).toEqual(bSharedBefore);
+      // PUT again: changes A's entry only.
+      expect((await req('PUT', `/api/admin/models/${shared}`, admin, { backend: 'ollama', backendModel: 'a-changed', egress: false })).statusCode).toBe(200);
+      rows = await rowsOf(shared);
+      expect(rows).toHaveLength(2);
+      expect(rows.find((r) => r.tenant_id === tenantA)).toMatchObject({ backend: 'ollama', backend_model: 'a-changed' });
+      expect(rows.find((r) => r.tenant_id === tenantB)).toEqual(bSharedBefore);
+      // Each tenant lists only its own version.
+      expect(((await req('GET', '/api/admin/models', admin)).json() as { name: string; backendModel: string }[]).filter((m) => m.name === shared).map((m) => m.backendModel)).toEqual(['a-changed']);
+      expect(((await req('GET', '/api/admin/models', adminB)).json() as { name: string; backendModel: string }[]).filter((m) => m.name === shared).map((m) => m.backendModel)).toEqual(['b-original']);
+
+      // DELETE on a name that exists only in B: 404, and B's entry is still there.
+      expect((await req('DELETE', `/api/admin/models/${bOnly}`, admin)).statusCode).toBe(404);
+      expect(await rowsOf(bOnly)).toEqual([expect.objectContaining({ tenant_id: tenantB, backend_model: 'b-only-model' })]);
+      // DELETE on the shared name removes A's entry only.
+      expect((await req('DELETE', `/api/admin/models/${shared}`, admin)).statusCode).toBe(204);
+      expect(await rowsOf(shared)).toEqual([bSharedBefore]);
+      expect((await req('DELETE', `/api/admin/models/${shared}`, admin)).statusCode).toBe(404);
+      expect(await rowsOf(shared)).toEqual([bSharedBefore]);
+    } finally {
+      await ownerDb.close();
+    }
+  });
+});

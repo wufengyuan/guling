@@ -234,6 +234,8 @@ export class TenancyService {
 
   async listSpaceMembers(p: Principal, spaceId: string): Promise<SpaceMember[]> {
     authorize(p, 'space.members.read', { spaceId });
+    // Same as config, status, kernel and roles: another tenant's (or a missing) space is 404, not an empty list (spec 015).
+    if ((await this.repo.getSpace(p.tenantId, spaceId)) === undefined) throw new DomainError('not-found', '空间不存在');
     return this.repo.listSpaceMembers(p.tenantId, spaceId);
   }
 

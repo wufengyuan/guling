@@ -66,6 +66,19 @@ describe('REQ-DP-002 写执行内部接口（规格 010 AC4/AC6）', () => {
     expect(executed).not.toContain(other);
   });
 
+  it('NFR-SEC-002 refuses an expired internal token (server → data plane) over HTTP with 401 and executes nothing', async () => {
+    const id = crypto.randomUUID();
+    // Signed by the genuine server key, otherwise valid, but its exp lies 60 s in the past.
+    const issuedAt = Math.floor(Date.now() / 1000) - 120;
+    const expired = server.sign({ sub: 'guling-server', aud: 'guling-data-plane', typ: 'internal', jti: crypto.randomUUID(), approvalId: id, tenantId: T }, 60, issuedAt);
+    const res = await execute(id, expired);
+    expect(res.status).toBe(401);
+    expect(executed).not.toContain(id);
+    // Positive control: the same claims with a fresh lifetime are accepted.
+    expect((await execute(id, token(id))).status).toBe(200);
+    expect(executed).toContain(id);
+  });
+
   it('validates the body; health needs no token', async () => {
     const a = crypto.randomUUID();
     const b = crypto.randomUUID();

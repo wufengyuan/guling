@@ -32,8 +32,10 @@ writeGenerated(composeDir, env);
 switch (command) {
   case 'up': {
     const code = compose(['up', '-d', '--build', '--wait', '--remove-orphans', ...rest]);
-    // Bind-mounted edge config changes do not recreate the container: reload nginx explicitly.
-    if (code === 0) compose(['exec', '-T', 'edge', 'nginx', '-s', 'reload']);
+    // Bind-mounted edge config changes do not recreate the container: reload nginx explicitly — only when edge runs
+    // (infrastructure-only mode starts a subset of services, spec 015).
+    const edgeRunning = spawnSync('docker', composeArgs(['ps', '--status', 'running', '-q', 'edge']), { cwd: root, encoding: 'utf8' }).stdout?.trim();
+    if (code === 0 && edgeRunning) compose(['exec', '-T', 'edge', 'nginx', '-s', 'reload']);
     process.exit(code);
     break;
   }
@@ -56,9 +58,12 @@ switch (command) {
         return { code: r.status ?? 1, stdout: r.stdout ?? '' };
       },
     });
-    for (const r of results) console.log(`${r.ok ? '✔' : '✘'} ${r.name}  (${r.detail})`);
-    const failed = results.filter((r) => !r.ok).length;
-    console.log(failed === 0 ? `冒烟通过：${results.length} 项` : `冒烟失败：${failed}/${results.length} 项`);
+    for (const r of results) console.log(`${r.skipped === true ? '–' : r.ok ? '✔' : '✘'} ${r.name}  (${r.skipped === true ? `跳过：${r.detail}` : r.detail})`);
+    // Skipped is neither a pass nor a failure: the exit code follows the failures only (spec 015).
+    const failed = results.filter((r) => !r.ok && r.skipped !== true).length;
+    const skipped = results.filter((r) => r.skipped === true).length;
+    const tail = skipped > 0 ? `（跳过 ${skipped} 项）` : '';
+    console.log(failed === 0 ? `冒烟通过：${results.length - skipped} 项${tail}` : `冒烟失败：${failed}/${results.length} 项${tail}`);
     process.exit(failed === 0 ? 0 : 1);
     break;
   }

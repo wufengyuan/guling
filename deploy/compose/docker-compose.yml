@@ -4,10 +4,16 @@
 name: guling
 
 # 子网固定：server 只信任 edge 所在 app 网段转发的 X-Forwarded-For（TRUSTED_PROXIES）。
+# 外网出口（规格 015，R21）：只有 egress（模型网关）是有意的出口；edge 与 dev-ports 所在的 edge / devports 网络
+# 因 Docker 发布宿主端口而保留出站路由（剩余风险，4.6 关闭）；app、kernel、connectors 均为 internal。
 networks:
   edge: {}
-  # 固定地址（edge .10、server .20、data-plane .30，规格 010）在动态分配范围（ip_range）之外，避免撞车。
+  # 开发端口转发（规格 015）：只接 dev-ports。
+  devports: {}
+  # 固定地址（edge .10、server .20、data-plane .30、sim-model .50、model-gateway .60、postgres .70、valkey .71、
+  # seaweedfs .72、openbao .73、dev-ports .80）在动态分配范围（ip_range）之外，避免撞车。
   app:
+    internal: true # 规格 015：无外网出口
     ipam: { config: [{ subnet: 172.30.10.0/24, ip_range: 172.30.10.128/25 }] }
   kernel:
     internal: true # DSH 实例所在网络：没有任何外网出口
@@ -48,8 +54,8 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
-    ports: ["127.0.0.1:${PG_PORT:-15432}:5432"]
-    networks: [app]
+    networks:
+      app: { ipv4_address: 172.30.10.70 }
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U guling_owner -d guling"]
       interval: 3s
@@ -62,8 +68,8 @@ services:
     command: ["valkey-server", "--requirepass", "${VALKEY_PASSWORD:?run pnpm stack:up}", "--appendonly", "yes"]
     environment:
       REDISCLI_AUTH: ${VALKEY_PASSWORD}
-    ports: ["127.0.0.1:${VALKEY_PORT:-16379}:6379"]
-    networks: [app]
+    networks:
+      app: { ipv4_address: 172.30.10.71 }
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 3s
@@ -77,8 +83,8 @@ services:
     volumes:
       - seaweed:/data
       - ./.generated/s3.json:/etc/seaweedfs/s3.json:ro
-    ports: ["127.0.0.1:${S3_PORT:-18333}:8333"]
-    networks: [app]
+    networks:
+      app: { ipv4_address: 172.30.10.72 }
     healthcheck:
       # S3 网关比 master 晚启动几秒，所以直接探测 S3 端口
       test: ["CMD", "nc", "-z", "127.0.0.1", "8333"]
@@ -93,8 +99,8 @@ services:
     environment:
       BAO_DEV_ROOT_TOKEN_ID: ${BAO_ROOT_TOKEN:?run pnpm stack:up}
     cap_add: [IPC_LOCK]
-    ports: ["127.0.0.1:${BAO_PORT:-18200}:8200"]
-    networks: [app]
+    networks:
+      app: { ipv4_address: 172.30.10.73 }
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8200/v1/sys/health"]
       interval: 3s
@@ -102,7 +108,36 @@ services:
       retries: 30
     restart: unless-stopped
 
-  # 边缘网关：nginx + Web 工作台静态资源（规格 006，镜像内构建）；只反代 /api/
+  # 开发端口转发（规格 015）：宿主 127.0.0.1 的开发端口 → app 网络上的基础设施（固定目标）。不依赖 server，
+  # "基础设施在 compose、应用在宿主机"模式照常可用。保留出站路由（Docker 发布端口的前提，R21 剩余风险）。
+  dev-ports:
+    image: nginx:1.29-alpine
+    depends_on: [postgres, valkey, seaweedfs, openbao]
+    volumes:
+      - ./dev-ports/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "127.0.0.1:${PG_PORT:-15432}:5432"
+      - "127.0.0.1:${VALKEY_PORT:-16379}:6379"
+      - "127.0.0.1:${S3_PORT:-18333}:8333"
+      - "127.0.0.1:${BAO_PORT:-18200}:8200"
+    networks:
+      devports: {}
+      app: { ipv4_address: 172.30.10.80 }
+    read_only: true
+    tmpfs: ["/var/run:noexec,nosuid", "/var/cache/nginx:noexec,nosuid", "/tmp:noexec,nosuid"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    # Ports above 1024 and a stream-only config: only the switch from the root master to the nginx worker user.
+    cap_add: [SETUID, SETGID]
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "5432"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # 边缘网关：nginx + Web 工作台静态资源（规格 006，镜像内构建）；只反代 /api/。终结用户 HTTP（会话 Cookie、接口与
+  # SSE 内容）；保留出站路由（Docker 发布端口的前提，R21 剩余风险），只读根文件系统、最小能力。
   edge:
     build:
       context: ../..
@@ -114,6 +149,12 @@ services:
     networks:
       edge: {}
       app: { ipv4_address: 172.30.10.10 }
+    read_only: true
+    tmpfs: ["/var/run:noexec,nosuid", "/var/cache/nginx:noexec,nosuid", "/tmp:noexec,nosuid"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    # Port 80 and the switch to the nginx worker user; CHOWN for the http module's temporary directories.
+    cap_add: [CHOWN, SETUID, SETGID, NET_BIND_SERVICE]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
       interval: 3s
