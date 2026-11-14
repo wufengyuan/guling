@@ -148,3 +148,4 @@ adrs: [ADR-0018]
 - `pnpm test:isolation`：不新增（数据不入库；隔离由令牌与总线测试覆盖），全量复跑。
 - `pnpm stack:up && pnpm stack:smoke`：新增的合成连接器检查与 kernel 网络检查。
 - 不改内核适配层，不跑 `test:contract`；不改工作台，`pnpm e2e` 复跑确认无回归。
+- 2026-11-14（规格 014）：草稿 `note` 仍只存不返回——规则版输入防护不足以放行这类自由文本，4.4 本地分类模型上线后再议；`drug` / `dose` / `frequency` 回流时经输入防护（含跨字段拼接检测）。

@@ -133,6 +133,8 @@ adrs: [ADR-0020, ADR-0006, ADR-0009, ADR-0014, ADR-0016, ADR-0017]
   - 信息项：409 的 `details` 为字符串"名称（id）"（Error 结构的 `details` 是字符串数组），规格 AC6 据此理解；契约测试的占位进程只回报 `*_KEY` 变量。
 - 内核边界审查（通过：2 中 2 低，已修）：kernel-dsh 测试锁定 DSH 遇 403 的具体行为（恰好一次、以错误结束、无事件、同一会话再被拒）与"换凭据重启后模型端看到新凭据"；适配器 `plan()` 返回 `AdapterLaunchPlan`，运行时池丢弃适配器自带的 `instanceSecrets`；契约用例 d 检查工具端；路由键对账只忽略无效路由，其他错误中止本次对账。
 
+- 实现缺陷（步骤 3.5 冒烟发现，迁移 `0013_tenant_egress_lock.sql`）：`set_tenant_egress` 用 `for update` 锁租户行；同租户另一事务的审计触发器先取得审计咨询锁，随后 `audit_events` 对 `tenants` 的外键检查要该行的 KEY SHARE 锁，与 FOR UPDATE 冲突，而本函数接着写审计又在等那把咨询锁——死锁（40P01，表现为"审计暂不可用"）。改为 `for no key update`（只改非键列，与 KEY SHARE 兼容）。回归测试：`audit.isolation.test.ts`"审计并发"（旧锁级别下复现死锁）。`audit_events` 只引用 `tenants`，其余行锁（`spaces`、`model_catalog`）不构成此环。
+
 ## 被否决的更简单方案
 
 见 ADR-0020：LiteLLM、host 级静态密钥、runtime-host 派生凭据、按角色别名路由、默认允许出域（"默认混合"）。另：出域判定放在 data-plane（拦不住用户自己输入的标识，执行点必须在出口）；出域开关授予列级 update（`tenants` 无 RLS，任一持应用角色的服务都能改他租户）。

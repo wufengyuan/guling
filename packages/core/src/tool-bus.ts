@@ -5,6 +5,7 @@ import { spaceConfigOf, type SpaceConfigStore } from './console.ts';
 import { HANDLE_PATTERN, sha256Hex } from '@guling/crypto';
 import { CREDENTIAL_PATTERN, type CredentialContext, type CredentialService } from './credentials.ts';
 import type { HandleService } from './entity-handles.ts';
+import { inspectValue, type GuardOptions, type InjectionHit } from './injection-guard.ts';
 import { DomainError } from './errors.ts';
 import type { Purpose, SessionStore } from './sessions.ts';
 import type { TenancyService } from './tenancy.ts';
@@ -114,12 +115,20 @@ export interface DecisionEvents {
   emit(tenantId: string, sessionId: string, payload: PepDecisionPayload): Promise<void>;
 }
 
-/** Prompt-injection check of tool results before they reach the model (step 3.5; pass-through until then). */
+/**
+ * Prompt-injection check of tool results before they reach the model (spec 014): structured values are checked
+ * before serialisation, plain text as a string; matched fragments are replaced, hits counted per rule.
+ */
 export interface InputGuard {
-  inspect(text: string, context: { tenantId: string; sessionId: string; tool: string }): Promise<string>;
+  /** `tooLarge`: too many strings and keys to check — the result is refused. */
+  inspect(value: unknown): { value: unknown; hits: InjectionHit[]; tooLarge?: boolean };
 }
 
-export const passThroughGuard: InputGuard = { inspect: async (text) => text };
+/** The rule-based guard (spec 014). */
+export const createRuleInputGuard = (opts: GuardOptions = {}): InputGuard => ({ inspect: (value) => inspectValue(value, opts) });
+export const ruleInputGuard: InputGuard = createRuleInputGuard();
+/** Unit tests only: lets everything through. */
+export const passThroughGuard: InputGuard = { inspect: (value) => ({ value, hits: [] }) };
 
 export interface ToolCallResult {
   isError: boolean;
@@ -131,7 +140,9 @@ const MAX_RESULT = 2000;
 /** Spec 012 AC3: at most this many handles per result. */
 const MAX_HANDLES = 200;
 const HIDDEN_ERROR = '工具返回错误（详情已隐藏）';
-type Shaped = { text: string; redacted: number } | { refused: string };
+/** Spec 014: results above this size (characters, serialised) are refused before the injection check. */
+const MAX_INSPECTED = 64 * 1024;
+type Shaped = { text: string; redacted: number; injection: InjectionHit[] } | { refused: string };
 const declaresIds = (tool: ToolDescriptor) => Object.keys(tool.identifiers ?? {}).length > 0;
 const shortId = (id: string) => id.replace(/-/g, '').slice(0, 8);
 const fail = (text: string): ToolCallResult => ({ isError: true, text });
@@ -192,7 +203,8 @@ export class ToolBusService {
     this.connectors = deps.connectors;
     this.approvals = deps.approvals;
     this.events = deps.events;
-    this.guard = deps.guard ?? passThroughGuard;
+    // The rule-based guard by default (spec 014): a missing configuration must not mean "no check".
+    this.guard = deps.guard ?? ruleInputGuard;
     this.writes = deps.writes;
     this.audit = deps.audit;
     this.tx = deps.tx ?? directTransactor;
@@ -260,8 +272,9 @@ export class ToolBusService {
   }
 
   /** `tool.called`: one insert, committed in its own tenant transaction by the sink; throws on failure (fail closed). */
-  private async record(ctx: CredentialContext, after: PepDecisionPayload): Promise<void> {
-    await this.audit.record({ type: 'tool.called', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { ...after } });
+  private async record(ctx: CredentialContext, after: PepDecisionPayload, injection: InjectionHit[] = []): Promise<void> {
+    // Injection hits (spec 014 AC2): rule names and counts only, in the audit (the timeline event is unchanged).
+    await this.audit.record({ type: 'tool.called', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { ...after, ...(injection.length > 0 ? { injection } : {}) } });
   }
 
   private async recordQuietly(ctx: CredentialContext, after: PepDecisionPayload): Promise<void> {
@@ -395,6 +408,7 @@ export class ToolBusService {
   private async shape(state: CallState, tool: ToolDescriptor, d: Decision, result: ConnectorResult, resolved: Map<string, string>): Promise<Shaped> {
     let text: string;
     let redacted = 0;
+    let injection: InjectionHit[] = [];
     if (result.isError === true) {
       // Connector error text is free text: never shown when it may carry identifiers (the tool declares identifiers or
       // handle parameters, or a handle was resolved).
@@ -414,7 +428,13 @@ export class ToolBusService {
         }
       }
       if (this.handles?.echoes(r.value, resolved)) return this.echoRefusal(state, tool);
-      text = JSON.stringify(r.value);
+      // Spec 014: injection check on the structured value, before serialisation (escapes would hide matches);
+      // the size is bounded first so the check never runs over an unbounded input.
+      if (JSON.stringify(r.value).length > MAX_INSPECTED) return { refused: '结果过大' };
+      const g = this.guard.inspect(r.value);
+      if (g.tooLarge === true) return { refused: '结果过大' };
+      text = JSON.stringify(g.value);
+      injection = g.hits;
       redacted = r.redacted;
     } else if (declaresIds(tool) || d.decision === 'redact') {
       return { refused: '结果无法按字段裁剪' };
@@ -422,7 +442,14 @@ export class ToolBusService {
       if (this.handles?.echoes(result.text, resolved)) return this.echoRefusal(state, tool);
       text = result.text;
     }
-    return { text: await this.guard.inspect(text, { tenantId: state.ctx.tenantId, sessionId: state.ctx.sessionId, tool: tool.name }), redacted };
+    if (result.structured === undefined || result.isError === true) {
+      if (text.length > MAX_INSPECTED) return { refused: '结果过大' };
+      const g = this.guard.inspect(text);
+      text = String(g.value);
+      injection = g.hits;
+    }
+    if (injection.length > 0) this.log({ level: 'warn', event: 'input.injection', tenantId: state.ctx.tenantId, tool: tool.name, rules: injection.map((h) => h.rule) });
+    return { text, redacted, injection };
   }
 
   /** The connector echoed a resolved original: a contract breach or a probe. Refuse the whole result and alert. */
@@ -464,13 +491,20 @@ export class ToolBusService {
     } catch {
       return this.denied(state.ctx, tool.name, '工具暂不可用');
     }
-    const shaped = await this.shape(state, tool, d, result, call.resolved);
+    let shaped: Shaped;
+    try {
+      shaped = await this.shape(state, tool, d, result, call.resolved);
+    } catch (error) {
+      // Spec 014 AC6: the check itself failed — nothing unchecked reaches the model. Logged without any text.
+      this.log({ level: 'warn', event: 'input.check-failed', tenantId: state.ctx.tenantId, tool: tool.name, error: error instanceof Error ? error.name : 'unknown' });
+      return this.denied(state.ctx, tool.name, '服务暂不可用');
+    }
     // Refused before anything is returned (the read had no side effect): audited as a deny.
     if ('refused' in shaped) return this.denied(state.ctx, tool.name, shaped.refused);
     const payload: PepDecisionPayload = { tool: tool.name, decision: d.decision, reason: d.reason, ...(shaped.redacted > 0 ? { redacted: shaped.redacted } : {}) };
     // Audit after the (side-effect-free) read; when it fails the result is discarded (fail closed).
     try {
-      await this.record(state.ctx, payload);
+      await this.record(state.ctx, payload, shaped.injection);
     } catch {
       return fail('服务暂不可用');
     }
@@ -512,23 +546,30 @@ export class ToolBusService {
       return this.finishWrite(tenantId, w, 'unknown', '执行结果未知，请到业务系统核实', 'connector');
     }
     const hidden = result.structured === undefined && DATA_LEVELS.indexOf(tool!.level) > DATA_LEVELS.indexOf(d.allowedLevel);
-    const shaped = hidden ? undefined : await this.shape(state, tool!, { ...d, decision: 'allow' }, result, call.resolved);
+    let shaped: Shaped | undefined;
+    try {
+      shaped = hidden ? undefined : await this.shape(state, tool!, { ...d, decision: 'allow' }, result, call.resolved);
+    } catch (error) {
+      this.log({ level: 'warn', event: 'input.check-failed', tenantId, tool: tool!.name, error: error instanceof Error ? error.name : 'unknown' });
+      shaped = { refused: 'check-failed' };
+    }
     // Delivered as "已同意，执行未成功：<text>" for a failure, "已同意，执行结果：<text>" otherwise. The write has happened:
     // a refusal here only withholds the result text, it cannot undo anything.
     let text: string;
     if (shaped === undefined) text = result.isError === true ? '详情超出可见级别，未展示' : '执行完成（结果超出可见级别，未展示）';
     else if ('refused' in shaped) text = shaped.refused === '结果无法按字段裁剪' ? '执行完成（结果超出可见级别，未展示）' : '结果暂无法展示，请到业务系统核实';
     else text = truncate(shaped.text);
-    return this.finishWrite(tenantId, w, result.isError === true ? 'failed' : 'executed', text, 'done');
+    const injection = shaped !== undefined && !('refused' in shaped) ? shaped.injection : [];
+    return this.finishWrite(tenantId, w, result.isError === true ? 'failed' : 'executed', text, 'done', injection);
   }
 
-  private async finishWrite(tenantId: string, w: ToolWriteRecord, status: WriteOutcome['status'], text: string, stage: string): Promise<WriteOutcome> {
+  private async finishWrite(tenantId: string, w: ToolWriteRecord, status: WriteOutcome['status'], text: string, stage: string, injection: InjectionHit[] = []): Promise<WriteOutcome> {
     const type = status === 'executed' ? 'tool.write-executed' : 'tool.write-failed';
     await this.tx.inTenant(tenantId, async () => {
       const moved = await this.writes.transition(tenantId, w.approvalId, ['executing'], status, text);
       // A sweep already marked it unknown: keep the fact of execution in the chain anyway.
       if (!moved) this.log({ level: 'alert', event: 'tool.write-late', tenantId, approvalId: w.approvalId, status });
-      await auditOrAlert(this.audit, { type, tenantId, actor: 'system', target: w.approvalId, after: { sessionId: w.sessionId, status, stage } }, this.log);
+      await auditOrAlert(this.audit, { type, tenantId, actor: 'system', target: w.approvalId, after: { sessionId: w.sessionId, status, stage, ...(injection.length > 0 ? { injection } : {}) } }, this.log);
     });
     return { status, text };
   }

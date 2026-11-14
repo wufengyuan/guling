@@ -1,5 +1,5 @@
 // Tool directory (spec 010 AC1): the built-in ask_user plus every connector tool whose `_meta.guling` is valid.
-import { forbiddenTool, toolMetaProblem, type DataLevel, type ToolCatalog, type ToolDescriptor, type ToolKind } from '@guling/core';
+import { forbiddenTool, metadataProblem, type GuardOptions, toolMetaProblem, type DataLevel, type ToolCatalog, type ToolDescriptor, type ToolKind } from '@guling/core';
 import type { Ed25519TokenSigner } from '@guling/crypto';
 
 export interface CatalogEntry extends ToolDescriptor {
@@ -59,12 +59,14 @@ export class RegistryCatalog implements ToolCatalog {
   private readonly signer: Ed25519TokenSigner;
   private readonly rpc: Rpc;
   private readonly log: (e: Record<string, unknown>) => void;
+  private readonly guard: GuardOptions;
 
-  constructor(deps: { connectors: ConnectorRegistration[]; signer: Ed25519TokenSigner; rpc: Rpc; log?: (e: Record<string, unknown>) => void }) {
+  constructor(deps: { connectors: ConnectorRegistration[]; signer: Ed25519TokenSigner; rpc: Rpc; log?: (e: Record<string, unknown>) => void; guard?: GuardOptions }) {
     this.connectors = deps.connectors;
     this.signer = deps.signer;
     this.rpc = deps.rpc;
     this.log = deps.log ?? (() => undefined);
+    this.guard = deps.guard ?? {};
   }
 
   list(): CatalogEntry[] {
@@ -88,11 +90,15 @@ export class RegistryCatalog implements ToolCatalog {
         const result = (await this.rpc(c.url, token, 'tools/list')) as { tools?: { name: string; title?: string; description?: string; inputSchema?: Record<string, unknown>; _meta?: { guling?: unknown } }[] };
         for (const t of result.tools ?? []) {
           const meta = t._meta?.guling as { kind: ToolKind; level: DataLevel; fieldLevels?: Record<string, DataLevel>; identifiers?: Record<string, string>; handleParams?: Record<string, string> } | undefined;
-          const problem = typeof t.name !== 'string' || !TOOL_NAME.test(t.name)
+          let problem = typeof t.name !== 'string' || !TOOL_NAME.test(t.name)
             ? 'bad tool name'
             : (t.title !== undefined && (typeof t.title !== 'string' || t.title.length > 100)) || (t.description !== undefined && typeof t.description !== 'string')
               ? 'bad title or description'
               : forbiddenTool(t.name) || forbiddenTool(`${c.name}_${t.name}`) ? 'platform-forbidden tool' : toolMetaProblem(meta);
+          // Spec 014 AC3: titles, descriptions and schemas reach the model as they are — bounded, no instructions in them.
+          if (problem === undefined && ((t.description ?? '').length > 1000 || JSON.stringify(t.inputSchema ?? {}).length > 8 * 1024)) problem = 'metadata-too-large';
+          const injected = problem === undefined ? metadataProblem(t, this.guard) : undefined;
+          if (injected !== undefined) problem = `injection:${injected}`;
           if (problem !== undefined) {
             this.log({ level: 'warn', event: 'catalog.tool-skipped', connector: c.name, tool: t.name, problem });
             continue;

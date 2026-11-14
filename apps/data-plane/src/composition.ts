@@ -1,6 +1,6 @@
 // Composition root of the data plane (spec 010): core PEP + PostgreSQL stores + HTTP clients.
 import { createPublicKey } from 'node:crypto';
-import { CredentialService, HandleService, TenancyService, ToolBusService, WebSessionService, type AuditSink, type InputGuard } from '@guling/core';
+import { CredentialService, HandleService, TenancyService, ToolBusService, createRuleInputGuard, WebSessionService, type AuditSink, type InputGuard } from '@guling/core';
 import { Ed25519TokenSigner, HANDLE_SCHEME, HandleKeyring } from '@guling/crypto';
 import { Database, PgAuditSink, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgSessionStore, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
 import { RegistryCatalog, validateRegistrations, type ConnectorRegistration } from './catalog.ts';
@@ -25,6 +25,8 @@ export interface DataPlaneConfig {
   internal: { host: string; port: number };
   /** Entity-handle master key: exactly 32 bytes (spec 012, ADR-0019). */
   handleMasterKey: Uint8Array;
+  /** The deployment's own domains (INTERNAL_DOMAINS, spec 014): sending to them is not exfiltration. */
+  internalDomains?: string[];
 }
 
 /** `HANDLE_MASTER_KEY_FILE` content: 64 hex characters. Anything else refuses to start. */
@@ -57,7 +59,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   const tenancy = new TenancyService({ repo: new PgTenancyRepo(db), sessions: new WebSessionService(new PgWebSessionStore(db)), credentials, audit, tx: db });
   const signer = Ed25519TokenSigner.fromPem(DATA_PLANE_KID, config.signingKeyPem, publicOf(config.signingKeyPem));
   const serverVerifier = Ed25519TokenSigner.fromPem(SERVER_KID, undefined, config.serverPublicKeyPem);
-  const catalog = new RegistryCatalog({ connectors: validateRegistrations(config.connectors), signer, rpc: (url, token, method, params) => mcpRpc(url, token, method, params, 10_000), log });
+  const catalog = new RegistryCatalog({ connectors: validateRegistrations(config.connectors), signer, rpc: (url, token, method, params) => mcpRpc(url, token, method, params, 10_000), log, guard: { internalDomains: config.internalDomains ?? [] } });
   const gateway = new ServerGateway({ baseUrl: config.serverInternalUrl, signer });
   const keyring = new HandleKeyring(config.handleMasterKey);
   const handles = new HandleService({ keyring, store: new PgHandleStore(db), log });
@@ -76,7 +78,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     tx: db,
     log,
     handles,
-    ...(overrides.guard ? { guard: overrides.guard } : {}),
+    guard: overrides.guard ?? createRuleInputGuard({ internalDomains: config.internalDomains ?? [] }),
   });
   let listeners: Listening[] = [];
   return {

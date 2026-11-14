@@ -225,6 +225,8 @@ services:
       INTERNAL_HOST: 172.30.10.30
       INTERNAL_PORT: "8092"
       CONNECTORS: '[{"name":"synth","url":"http://172.30.30.40:9101/mcp"}]'
+      # Spec 014: the deployment's own domains (comma-separated); sending to them is not flagged as exfiltration.
+      INTERNAL_DOMAINS: ${INTERNAL_DOMAINS:-}
     secrets: [database_url_app, data_plane_signing_key, server_public_key, handle_master_key]
     depends_on:
       migrate: { condition: service_completed_successfully }

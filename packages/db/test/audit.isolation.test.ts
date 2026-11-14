@@ -122,3 +122,26 @@ describe('REQ-AUD-001 / NFR-SEC-005 审计哈希链', () => {
     expect(verifyAuditChain(t3, await reader.rows(t3))).toEqual({ ok: false, seq: 2, reason: 'hash-mismatch' });
   });
 });
+
+describe('审计并发：租户行锁不与审计咨询锁成环', () => {
+  it('set_tenant_egress and a concurrent audit write of the same tenant both commit (0013, no 40P01)', async () => {
+    const t = (await owner("insert into tenants (code, name) values ($1, $1) returning id", [`aud-l-${suffix}`])).rows[0]!.id as string;
+    const insert = "insert into audit_events (tenant_id, type, actor, target, payload, alg, prev_hash, hash) values ($1, 'test.lock', 'system', 'x', '{}', 'sha256', $2, $2)";
+    let locked!: () => void;
+    const rowLocked = new Promise<void>((r) => (locked = r));
+    const other = { done: false };
+    // A: lock the tenant row via the switch, then (after B holds the audit lock) write its own audit row.
+    const a = db.withTenant(t, async (tx) => {
+      await tx.query('select set_tenant_egress(true)');
+      locked();
+      const until = Date.now() + 300;
+      while (!other.done && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
+      await tx.query(insert, [t, '0'.repeat(64)]);
+    });
+    // B: takes the tenant audit lock in its trigger; its foreign-key check needs KEY SHARE on the tenant row.
+    const b = rowLocked.then(() => db.withTenant(t, (tx) => tx.query(insert, [t, '0'.repeat(64)]))).finally(() => (other.done = true));
+    await expect(Promise.all([a, b])).resolves.toBeDefined();
+    expect((await reader.rows(t)).map((r) => r.seq)).toEqual([1, 2]);
+    await db.withTenant(t, (tx) => tx.query('select set_tenant_egress(false)'));
+  });
+});

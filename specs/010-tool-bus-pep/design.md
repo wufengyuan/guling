@@ -240,6 +240,7 @@ redact(structured: unknown, tool, allowedLevel): { value: unknown; redacted: num
 6. **测试与基准位置**：基准在 `e2e/bench/pep.bench.ts`（需要 server 组合根建会话；server 包新增 exports `./composition`、`./bootstrap`）；端到端隔离测试在 `apps/server/test/tool-bus.isolation.test.ts`（server 测试以 devDependency 使用 data-plane 与 mcp-kit），内部接口用例并入其中，未单独建 `internal.isolation.test.ts`。
 7. **安全审查后的加固**：`redact` 只按自有、合法的声明查级别（原型链属性名如 `constructor` 曾可绕过裁剪），字面键含 `.` / `[]` 等字符时不借用已声明路径的级别；空间配置畸形时拒绝并审计；模型给的不合格式工具名在审计中记为 `<invalid>`；服务令牌有效期上限 300 秒并校验 `iat`、`fromPem` 校验密钥配对；写执行令牌绑定 `approvalId` 与 `tenantId`；目录收录校验名称、标题（≤ 100）与描述类型；写操作参数上限改为 8192 字符（数据库 jsonb 文本 ≤ 16384 兜底）；密钥目录 0700。data-plane 与 server 共用应用数据库角色登记为 R18（4.3 以 OpenBao 动态凭据与专用角色消除）。
 8. **连接器错误结果（规格 011）**：`shape` 遇连接器 `isError` 时不再按"无结构化结果"拒绝，而是按工具级别整体放行或屏蔽错误文本（"工具返回错误（详情超出可见级别，未展示）"），判定与审计照旧；`executeWrite` 中同类错误为 `failed` + "详情超出可见级别，未展示"（原先会落到"执行完成（结果超出可见级别，未展示）"，与失败状态矛盾）。mcp-kit 新增 `ToolFailure`（连接器声明的固定失败文本）。
+10. **输入防护（规格 014）**：`InputGuard` 端口签名改为 `inspect(value) → { value, hits }`（结构化值在序列化之前检测），默认实现为规则版 `ruleInputGuard`；`tool.called` 与写执行审计载荷增加 `injection`；结果超过 64 KiB 拒绝。
 9. **实体句柄（规格 012）**：`ToolDescriptor` 增加 `identifiers` / `handleParams`；`ToolBusService` 增加可选依赖 `HandleService`：读调用、转审批与写执行都在调用连接器（或创建待办）之前解析声明参数中的句柄；`shape` 在裁剪的同一遍历中换句柄并先写映射。
 
 ## 验证方式

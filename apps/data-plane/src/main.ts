@@ -3,6 +3,7 @@
 // address, the internal API on the app network address.
 import { readFileSync } from 'node:fs';
 import { localDbConfig } from '@guling/db/local';
+import { parseInternalDomains } from '@guling/core';
 import { composeDataPlane, parseHandleMasterKey } from './composition.ts';
 
 function secret(name: string): string | undefined {
@@ -34,6 +35,13 @@ function handleMasterKey(): Buffer {
 }
 
 const env = process.env;
+let internalDomains: string[];
+try {
+  internalDomains = parseInternalDomains(env.INTERNAL_DOMAINS);
+} catch (error) {
+  console.error(String(error));
+  process.exit(1);
+}
 const appUrl = secret('DATABASE_URL_APP');
 const log = (e: Record<string, unknown>) => console.log(JSON.stringify({ time: new Date().toISOString(), ...e }));
 const dp = composeDataPlane(
@@ -46,6 +54,7 @@ const dp = composeDataPlane(
     mcp: { host: env.MCP_HOST ?? '127.0.0.1', port: Number(env.MCP_PORT ?? 8091) },
     internal: { host: env.INTERNAL_HOST ?? '127.0.0.1', port: Number(env.INTERNAL_PORT ?? 8092) },
     handleMasterKey: handleMasterKey(),
+    internalDomains,
   },
   log,
 );

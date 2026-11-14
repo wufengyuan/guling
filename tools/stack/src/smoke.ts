@@ -287,8 +287,11 @@ export const synthConnectorCheck: Check = async (env) => {
     const cookie = await adminCookie(base, env);
     const json = { 'content-type': 'application/json', cookie };
     const me = (await (await fetch(`${base}/api/me`, { headers: { cookie } })).json()) as { member: { id: string } };
-    const space = (await (await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: json, body: JSON.stringify({ name: `冒烟连接器-${Date.now()}` }) })).json()) as { id: string };
-    await fetch(`${base}/api/admin/spaces/${space.id}/members/${me.member.id}`, { method: 'PUT', headers: json, body: JSON.stringify({ roles: ['member'] }) });
+    const spaceRes = await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: json, body: JSON.stringify({ name: `冒烟连接器-${Date.now()}` }) });
+    if (spaceRes.status !== 201) return { name, ok: false, detail: `space ${spaceRes.status} ${(await spaceRes.text()).slice(0, 160)}` };
+    const space = (await spaceRes.json()) as { id: string };
+    const joined = await fetch(`${base}/api/admin/spaces/${space.id}/members/${me.member.id}`, { method: 'PUT', headers: json, body: JSON.stringify({ roles: ['member'] }) });
+    if (joined.status >= 300) return { name, ok: false, detail: `member ${joined.status} ${(await joined.text()).slice(0, 160)}` };
     const current = (await (await fetch(`${base}/api/admin/spaces/${space.id}/config`, { headers: { cookie } })).json()) as { revision: number; config: Record<string, unknown> };
     const put = await fetch(`${base}/api/admin/spaces/${space.id}/config`, {
       method: 'PUT',
@@ -341,7 +344,8 @@ export const egressCheck: Check = async (env) => {
     const put = await fetch(`${base}/api/admin/models/cloud-sim`, { method: 'PUT', headers: json, body: JSON.stringify({ backend: 'openai-compatible', backendModel: 'sim-orchestrator', egress: true, keyRef: null, confirmEgress: true }) });
     if (put.status !== 200) return { name, ok: false, detail: `model ${put.status}` };
     const setEgress = (allowed: boolean) => fetch(`${base}/api/admin/tenant/egress`, { method: 'PUT', headers: json, body: JSON.stringify({ allowed }) });
-    if ((await setEgress(true)).status !== 200) return { name, ok: false, detail: 'egress switch' };
+    const switched = await setEgress(true);
+    if (switched.status !== 200) return { name, ok: false, detail: `egress switch ${switched.status} ${(await switched.text()).slice(0, 160)}` };
     const space = (await (await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: json, body: JSON.stringify({ name: `冒烟出域-${Date.now()}` }) })).json()) as { id: string };
     await fetch(`${base}/api/admin/spaces/${space.id}/members/${me.member.id}`, { method: 'PUT', headers: json, body: JSON.stringify({ roles: ['member'] }) });
     const current = (await (await fetch(`${base}/api/admin/spaces/${space.id}/config`, { headers: { cookie } })).json()) as { revision: number; config: Record<string, unknown> };

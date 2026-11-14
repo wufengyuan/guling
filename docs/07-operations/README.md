@@ -68,6 +68,7 @@ data-plane（`apps/data-plane`）环境变量：
 | `INTERNAL_HOST` / `INTERNAL_PORT` | 内部接口监听（默认 127.0.0.1:8092） | 只绑定 app 网络地址（compose 172.30.10.30） |
 | `HANDLE_MASTER_KEY_FILE` | 实体句柄主密钥文件：64 位小写十六进制（32 字节），只接受文件方式（规格 012） | 必填；格式不对拒绝启动；与库中已登记的指纹不一致（`handle.key-mismatch`）拒绝启动——说明用了另一把主密钥，旧句柄将全部无法解析，须找回原密钥，不得清空指纹表 |
 | `CONNECTORS` | JSON：`[{"name":"…","url":"…"}]`（compose 默认注册合成连接器 `synth`：`http://172.30.30.40:9101/mcp`） | 连接器名 `^[a-z][a-z0-9-]{1,30}$`，不得以 `guling` 开头、不得为 `ask`；URL 不得含凭据；不合规拒绝启动 |
+| `INTERNAL_DOMAINS` | 逗号分隔的本部署域内域名（含子域，如 `hospital.example`），工具结果里发往这些域名的说明不按"外发"处理（规格 014） | 至多 20 个合法域名，否则拒绝启动；默认空——院内邮箱 / 网址未登记时，含"发送到 …@院内域名"的结果会被当作疑似注入整串替换；IP 地址与 `.local` 等内部顶级域不会自动视为域内，须写域名 |
 
 model-gateway（`apps/model-gateway`，规格 013）环境变量：
 
