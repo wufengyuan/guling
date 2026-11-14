@@ -63,10 +63,10 @@ export class PgModelCatalogStore implements ModelCatalogStore {
     );
     return toModel(rows[0]!);
   }
-  async lockShared(tenantId: string, names: string[]): Promise<{ name: string; egress: boolean }[]> {
+  async lockShared(tenantId: string, names: string[]): Promise<{ name: string; egress: boolean; backend: ModelEntry['backend'] }[]> {
     if (names.length === 0) return [];
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<{ name: string; egress: boolean }>('select name, egress from model_catalog where name = any($1::text[]) for share', [names]),
+      tx.query<{ name: string; egress: boolean; backend: ModelEntry['backend'] }>('select name, egress, backend from model_catalog where name = any($1::text[]) for share', [names]),
     );
     return rows;
   }
@@ -74,14 +74,23 @@ export class PgModelCatalogStore implements ModelCatalogStore {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<ModelRow>(`select ${MODEL_COLS} from model_catalog where name = $1 for update`, [name]));
     return rows[0] && toModel(rows[0]);
   }
-  async referencedBy(tenantId: string, name: string): Promise<string[]> {
+  async referencedBy(tenantId: string, name: string): Promise<{ id: string; name: string }[]> {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<{ id: string }>("select id from spaces where config->'modelRoute'->>'orchestrator' = $1 or config->'modelRoute'->>'executor' = $1", [name]),
+      tx.query<{ id: string; name: string }>("select id, name from spaces where config->'modelRoute'->>'orchestrator' = $1 or config->'modelRoute'->>'executor' = $1 order by name", [name]),
     );
-    return rows.map((r) => r.id);
+    return rows;
   }
   async remove(tenantId: string, name: string): Promise<void> {
     await this.db.withTenant(tenantId, (tx) => tx.query('delete from model_catalog where name = $1', [name]));
+  }
+  async getEgress(tenantId: string): Promise<boolean> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ egress_allowed: boolean }>('select egress_allowed from tenants where id = $1', [tenantId]));
+    return rows[0]?.egress_allowed === true;
+  }
+  async setEgress(tenantId: string, allowed: boolean): Promise<boolean> {
+    // Only through the function: it changes the tenant of the current context (no column grant on tenants).
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ before: boolean }>('select set_tenant_egress($1) as before', [allowed]));
+    return rows[0]!.before;
   }
 }
 

@@ -52,7 +52,7 @@ beforeAll(async () => {
   const launcher: RuntimeLauncher = localTestLauncher(rootDir);
   const composed = composeServices(
     { appUrl: config.appUrl },
-    { hosts: { '1.0.0': 'local', '1.0.1': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, modelIds: ['sim-orchestrator'], workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), ...busRuntime(keys, ports), adapterFor: () => new FakeKernelAdapter() },
+    { hosts: { '1.0.0': 'local', '1.0.1': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), ...busRuntime(keys, ports), adapterFor: () => new FakeKernelAdapter() },
     () => undefined,
     launcher,
     {

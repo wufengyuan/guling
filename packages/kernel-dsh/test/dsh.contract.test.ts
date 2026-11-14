@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runContractSuite } from '@guling/kernel-contract';
-import { KernelProfile } from '@guling/kernel-port';
+import { KernelProfile, withInstanceSecrets } from '@guling/kernel-port';
 import { buildEnv, launchLocal, relaunchLocal } from '@guling/runtime-launcher';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { DIALECTS, DshAdapter, compilePatches, dialectFor } from '../src/index.ts';
@@ -16,7 +16,7 @@ const VERSION = process.env.KERNEL_CHECK_VERSION ?? productionVersion();
 const PROBE = process.env.KERNEL_CHECK_DIALECT;
 const binPath = process.env.KERNEL_CHECK_BIN ?? localDshBin();
 const dialect = PROBE ? DIALECTS.find((d) => d.id === PROBE)! : dialectFor(VERSION)!;
-const policy = launchPolicyFor(dialect.versionRange[0]!, binPath);
+const policy = { ...launchPolicyFor(dialect.versionRange[0]!, binPath), allowedInstanceSecrets: ['GULING_MODEL_KEY'] };
 const newAdapter = () => new DshAdapter({ version: VERSION, binPath, nodeCommand: process.execPath, ...(PROBE ? { probeDialect: PROBE } : {}) });
 
 runContractSuite(`dsh-${VERSION}`, async () => {
@@ -68,7 +68,7 @@ describe(`DSH ${VERSION} 安全基线`, () => {
     const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-skills-'));
     const adapter = newAdapter();
     const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
-    const channel = launchLocal(adapter.plan({ instanceId: 'skills-1', profile }), { rootDir, secrets: { GULING_MODEL_KEY: 'k' }, ...policy });
+    const channel = launchLocal(withInstanceSecrets(adapter.plan({ instanceId: 'skills-1', profile }), { GULING_MODEL_KEY: 'k' }), { rootDir, secrets: {}, ...policy });
     const driver = await adapter.connect(channel, profile);
     const ws = join(rootDir, 'ws', 'u');
     mkdirSync(ws, { recursive: true });
@@ -85,7 +85,7 @@ describe(`DSH ${VERSION} 安全基线`, () => {
     const adapter = newAdapter();
     const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
     const plan = adapter.plan({ instanceId: 'r16-1', profile });
-    const channel = launchLocal(plan, { rootDir, secrets: { GULING_MODEL_KEY: 'k' }, ...policy });
+    const channel = launchLocal(withInstanceSecrets(plan, { GULING_MODEL_KEY: 'k' }), { rootDir, secrets: {}, ...policy });
     const driver = await adapter.connect(channel, profile);
     const ws = join(rootDir, 'ws', 'u');
     mkdirSync(ws, { recursive: true });
@@ -97,10 +97,67 @@ describe(`DSH ${VERSION} 安全基线`, () => {
     // More conservative than a real restart: HOME and DSH_AGENTS_HOME still hold whatever the old process left.
     const root = join(rootDir, 'r16-1');
     const args = plan.args.map((a) => a.split('${INSTANCE_ROOT}').join(root));
-    const dump = execFileSync(plan.command, [...args, '--dump-config'], { cwd: join(root, plan.launchDir), env: buildEnv(plan, root, { GULING_MODEL_KEY: 'k' }, policy.allowedEnv) }).toString();
+    const dump = execFileSync(plan.command, [...args, '--dump-config'], { cwd: join(root, plan.launchDir), env: buildEnv(withInstanceSecrets(plan, { GULING_MODEL_KEY: 'k' }), root, {}, policy.allowedEnv, policy.allowedInstanceSecrets) }).toString();
     const blocks = dump.split(/\n(?=- id: )/);
     for (const row of dialect.disabledRows) {
       for (const b of blocks.filter((x) => x.startsWith(`- id: ${row}\n`))) expect(b, row).toMatch(/\n {2}disabled: true/);
     }
+  });
+});
+
+describe(`DSH ${VERSION} 模型凭据与模型端拒绝（规格 013，接触面清单）`, () => {
+  let sim: SimModelServer;
+  beforeAll(async () => {
+    sim = await startSimModel();
+  });
+  afterAll(async () => {
+    await sim.close();
+  });
+  const profileOf = () => KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
+  const sent = (marker: string, from: number) => sim.requests.slice(from).filter((r) => JSON.stringify(r.body).includes(marker));
+
+  it('REQ-MOD-001 模型端 403：恰好请求一次、prompt 以错误结束、无事件；同一会话之后仍被拒', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-refuse-'));
+    const adapter = newAdapter();
+    const profile = profileOf();
+    const channel = launchLocal(withInstanceSecrets(adapter.plan({ instanceId: 'refuse-1', profile }), { GULING_MODEL_KEY: 'k-refuse' }), { rootDir, secrets: {}, ...policy });
+    const driver = await adapter.connect(channel, profile);
+    const events: { type: string; sessionId?: string }[] = [];
+    driver.onEvent((e) => void events.push(e as never));
+    const ws = join(rootDir, 'ws', 'u');
+    mkdirSync(ws, { recursive: true });
+    const s = await driver.openSession({ workingDirectory: ws, toolMounts: [] });
+    const marker = `refused-${Date.now()}`;
+    const before = sim.requests.length;
+    await expect(driver.prompt(s.sessionId, `[[fail:403]] ${marker}`)).rejects.toThrow();
+    expect(sent(marker, before)).toHaveLength(1); // no retry
+    expect(events.filter((e) => e.sessionId === s.sessionId)).toEqual([]);
+    // The refused message stays in the history without a reply: the same session is refused again.
+    const again = sim.requests.length;
+    await expect(driver.prompt(s.sessionId, '[[say:again]]')).rejects.toThrow();
+    expect(sent(marker, again)).toHaveLength(1);
+    await driver.shutdown();
+  });
+
+  it('ADR-0020 原地重启换用新凭据后，模型端看到的是新凭据（保留的 DSH_HOME 中的状态不优先于环境变量）', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-cred-'));
+    const adapter = newAdapter();
+    const profile = profileOf();
+    const plan = adapter.plan({ instanceId: 'cred-1', profile });
+    const opts = { rootDir, secrets: {}, ...policy };
+    const first = launchLocal(withInstanceSecrets(plan, { GULING_MODEL_KEY: 'k-old' }), opts);
+    const d1 = await adapter.connect(first, profile);
+    const ws = join(rootDir, 'ws', 'u');
+    mkdirSync(ws, { recursive: true });
+    const s1 = await d1.openSession({ workingDirectory: ws, toolMounts: [] });
+    await d1.prompt(s1.sessionId, '[[say:cred-old]]');
+    expect(sent('cred-old', 0).at(-1)!.headers.authorization).toBe('Bearer k-old');
+    await first.kill(); // local kill keeps the instance directory (dsh-home included)
+    const second = relaunchLocal(withInstanceSecrets(plan, { GULING_MODEL_KEY: 'k-new' }), opts);
+    const d2 = await adapter.connect(second, profile);
+    const s2 = await d2.openSession({ workingDirectory: ws, toolMounts: [] });
+    await d2.prompt(s2.sessionId, '[[say:cred-new]]');
+    expect(sent('cred-new', 0).at(-1)!.headers.authorization).toBe('Bearer k-new');
+    await d2.shutdown();
   });
 });

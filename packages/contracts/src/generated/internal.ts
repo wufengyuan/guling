@@ -453,11 +453,32 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description 新增或修改模型目录条目（租户管理员）。密钥引用只接受 OpenBao 路径，不接受密钥本身。 */
+        /** @description 新增或修改模型目录条目（租户管理员）。密钥引用只接受 OpenBao 路径，不接受密钥本身。被空间引用的模型改为可能出域（标为出域，
+         *     或后端不是 sim / ollama）时返回 409，`code` 为 `egress-confirmation-required`，`details` 列出受影响空间（名称与 id）；带
+         *     `confirmEgress: true` 重发才保存，审计记录受影响空间（规格 013 AC6）。名称 `guling-default` 为平台保留（400）。
+         *      */
         put: operations["putModel"];
         post?: never;
         /** @description 删除模型目录条目（租户管理员）；被任一空间的模型路由引用时 409。 */
         delete: operations["deleteModel"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/tenant/egress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 本租户是否允许出域（租户管理员或任一空间负责人可读）。 */
+        get: operations["getTenantEgress"];
+        /** @description 开启或关闭本租户出域（租户管理员）。关闭时出域模型的请求改用本地模型（全域内模式）。修改写入审计 `tenant.egress-changed`。 */
+        put: operations["setTenantEgress"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -593,6 +614,12 @@ export interface components {
             egress: boolean;
             /** @description 本租户的 OpenBao 路径 openbao:kv/guling/<tenant_id>/models/<名称>（服务端核对 tenant_id）；null 表示不需要密钥 */
             keyRef?: string | null;
+            /** @description 确认被空间引用的模型改为可能出域（见 409 egress-confirmation-required） */
+            confirmEgress?: boolean;
+        };
+        TenantEgress: {
+            /** @description 是否允许出域（默认否） */
+            allowed: boolean;
         };
         ModelEntry: {
             name: components["schemas"]["ModelName"];
@@ -1621,6 +1648,7 @@ export interface operations {
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             503: components["responses"]["Error"];
         };
     };
@@ -1646,6 +1674,56 @@ export interface operations {
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getTenantEgress: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 出域开关 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantEgress"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    setTenantEgress: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TenantEgress"];
+            };
+        };
+        responses: {
+            /** @description 已保存 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantEgress"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             503: components["responses"]["Error"];
         };
     };

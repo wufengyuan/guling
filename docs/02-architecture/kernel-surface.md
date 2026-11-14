@@ -1,7 +1,7 @@
 ---
 status: approved (autonomous, 2026-11-13)
 dsh-version: 0.2.2-rc.1, 0.2.2-rc.2
-verified-by: experiments/src/v1-token.ts, v2-models.ts, v2b-executor.ts, v4-baseline.ts, v5-concurrency.ts, v6-resume.ts
+verified-by: experiments/src/v1-token.ts, v2-models.ts, v2b-executor.ts, v4-baseline.ts, v5-concurrency.ts, v6-resume.ts, packages/kernel-contract/src/suite.ts（规格 013 模型凭据与模型端拒绝）
 ---
 
 # DSH 接触面清单
@@ -14,7 +14,7 @@ verified-by: experiments/src/v1-token.ts, v2-models.ts, v2b-executor.ts, v4-base
 |---|---|---|---|---|
 | 1 | 启动器 `dsh --profile acp --patch <f>…`；`--dump-config` | 启动实例；契约测试检查最终组合（含 R16：在原地重启保留的 `DSH_HOME` 上检查） | 可用；`--patch` 为最后一层 | `launch.args`、`launch.flags` |
 | 2 | profile 组合：bundles `dsh-base` + `dsh-acp-app`，patch 条目 `- id: <行> [disabled] [config]` | 下发 provider、安全基线、preset | patch **整体替换**行 config；后续层可重新开启 | `providerLayer`、`securityLayer`、`disabledRows`、`forbiddenPackages` |
-| 3 | `llm-pi-ai` 行 `providers.<路由>`：`api: openai-completions`、`baseURL`、`apiKeyEnv`、`models[]` | 所有模型指向古灵模型网关 | 可用 | `providerLayer`、`modelBinding` |
+| 3 | `llm-pi-ai` 行 `providers.<路由>`：`api: openai-completions`、`baseURL`、`apiKeyEnv`、`models[]`；DSH 以 `Authorization: Bearer <apiKeyEnv 的值>` 调用；profile 的模型 id 原样作为请求的 `model`（即模型网关的路由键：目录虚拟名或 `guling-default`，规格 013） | 所有模型指向古灵模型网关 | 可用 | `providerLayer`、`modelBinding` |
 | 4 | `acp` 行 `provider`、`model` | 会话默认模型 | 可用（`agent-default-model` 在 ACP 下不生效） | `modelBinding` |
 | 5 | ACP 客户端协议（`@agentclientprotocol/sdk` 1.4.0）：`initialize`、`session/new`（cwd、`mcpServers[{type:'http',name,url,headers}]`）、`session/prompt`、`session/cancel`、`session/close`、`session/list`、`session/resume` | 驱动会话；`session/list` 兼作健康探针（每 10 秒、超时 5 秒，规格 003 AC2） | 全部可用 | `driver.mcpServer`、`driver.stopReasons`、`capabilities.healthCheck` |
 | 6 | `session/set_config_option`：配置项 `model`，值为 JSON 字符串 `["<provider>","<model>"]` | 按会话选择模型（orchestrator / executor） | 可用 | `driver.modelOption` |
@@ -22,7 +22,7 @@ verified-by: experiments/src/v1-token.ts, v2-models.ts, v2b-executor.ts, v4-base
 | 8 | `session/request_permission`（仅根 agent，选项 allow_once / reject_once） | 兜底：意外请求一律拒绝 | 空间实例未出现 | `driver.rejectOptionKinds` |
 | 9 | MCP 工具命名 `mcp__<serverName>__<tool>` | PEP 审计中把工具名映射回古灵工具 | 可用 | `toolName` |
 | 10 | `agent-instructions` 行：`maxBytes`、`projectRootMarkers`、`instructionFileCandidates`、`localInstructionFileCandidates`；首个 pre-step 读入一次 | 三级 AGENTS.md 偏好记忆 | 可用（标记 `.guling-root`） | `securityLayer`（`agent-instructions` 行） |
-| 11 | 环境变量：`DSH_HOME`、`DSH_AGENTS_HOME`、`DSH_TELEMETRY_DISABLED`、`NARB_DISABLE_NATIVE_CACHE`（原生插件就地加载，运行时 /tmp 保持 noexec）、`HOME`、模型密钥变量 | 实例隔离 | 可用 | `launch.env`、`launch.dirs` |
+| 11 | 环境变量：`DSH_HOME`、`DSH_AGENTS_HOME`、`DSH_TELEMETRY_DISABLED`、`NARB_DISABLE_NATIVE_CACHE`（原生插件就地加载，运行时 /tmp 保持 noexec）、`HOME`、模型密钥变量（步骤 3.4 起为实例绑定凭据，由 server 按实例铸造、经启动计划 `instanceSecrets` 注入，ADR-0020） | 实例隔离 | 可用 | `launch.env`、`launch.dirs`、`launch.secretEnv` |
 | 12 | 进程退出与 stdin EOF 关闭语义 | 实例生命周期 | stdin EOF → 有界关闭 | `launch` |
 | 13 | ACP `session/resume`（会话状态由 DSH 存于 `DSH_HOME`）；原地重启只保留 `dsh-home`，`HOME` 与 `DSH_AGENTS_HOME` 重建为空（实验 V6，ADR-0017） | 实例崩溃后原地恢复会话（规格 009） | 可用：保留 `dsh-home` 时恢复成功、历史延续、恢复时传入的 MCP 请求头生效；全新目录或未知会话 id 报错（rc.1 实测；rc.2 经 `kernel:check` 2026-11-14 契约测试通过） | `launch.stateDirs`、`driver.resumeSession`；契约测试"原地重启后恢复会话"与"20 个会话恢复率" |
 
@@ -52,3 +52,5 @@ DSH 自带 Web 界面与实例 token、SDK 驱动、DSH 进程内子 agent、内
 | DSH 原生插件加载器（传递依赖 `node-addon-native-custom-loader`，非 DSH 文档接口）先把 `.node` 复制到 `os.tmpdir()` 再 dlopen；`NARB_DISABLE_NATIVE_CACHE=1` 改为从包目录就地加载 | 运行时容器 `/tmp` 为 noexec 时实例启动即退出；方言设置该变量。升级时开关可能悄悄失效：kernel:check 与冒烟（`server + DSH` 检查）必须在 noexec `/tmp` 的运行时镜像中真实启动 DSH 复核 | 2.5 冒烟 |
 | ACP `initialize` 的 `agentInfo` 为 `deepseek-harness-acp` / `0.0.1`（桥自身版本，不是 DSH 版本） | 握手只校验 agent 名称；DSH 版本由运行时镜像与 kernel:check（`dsh --version`）保证 | 1.9 |
 | 原地重启保留 `dsh-home`：其中由 DSH 写入或被攻破的上一个进程写入的内容（如 `$DSH_HOME/AGENTS.md` 全局指令）成为下一个进程的启动输入；全局指令位置是进程策略，不能经行配置关闭 | 安全 patch 仍为最后一层；契约测试断言重启前后工具集与指令不变；kernel-dsh 测试对保留的 `DSH_HOME` 运行 `--dump-config` 断言禁用行仍禁用（R16） | 2.12 |
+| 模型端返回 403（模型网关拒绝出域等）时，DSH 只请求一次、不重试，ACP `prompt` 以错误结束、无回复事件；被拒的用户消息留在会话历史中（没有助手回复），同一会话之后每轮都会再次被拒 | server 记为回合失败；用户新建会话或管理员改路由 / 关闭出域；通用契约（尝试 ≤ 5、不正常结束）与 kernel-dsh 测试"模型端 403"（恰好 1 次、以错误结束、无事件、同一会话再被拒）锁定 | 3.4 契约测试 |
+| 模型凭据只经环境变量注入；`dsh-home` 跨原地重启保留，契约测试从模型端观察重启前后是同一实例凭据（不读写 DSH_HOME） | `$DSH_HOME/.credentials.yaml` 若被写入会优先于环境变量——kernel-dsh 测试"原地重启换用新凭据"断言模型端看到新凭据（凭据由实例 id 确定，同一凭据的断言发现不了这一点） | 3.4 契约测试 |

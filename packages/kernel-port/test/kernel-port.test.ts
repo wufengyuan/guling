@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HarnessEvent, KernelError, KernelProfile, LaunchPlan, isKernelError, missingCapabilities } from '../src/index.ts';
+import { HarnessEvent, KernelError, KernelProfile, LaunchPlan, isKernelError, missingCapabilities, withInstanceSecrets } from '../src/index.ts';
 
 describe('REQ-KER-001 内核契约', () => {
   it('rejects launch plans with absolute or escaping paths', () => {
@@ -35,6 +35,20 @@ describe('REQ-KER-001 内核契约', () => {
         healthCheck: false,
       }),
     ).toEqual(['perSessionModel']);
+  });
+
+  it('REQ-MOD-001 instance secrets must be named in secretEnv, never in env, with a narrow value alphabet (spec 013 AC2)', () => {
+    const base = { instanceId: 'i-test-1', command: 'node', args: [], env: { HOME: 'x' }, files: [], launchDir: 'l', secretEnv: ['GW_KEY'] };
+    expect(withInstanceSecrets(base, { GW_KEY: 'glm_i-test-1.abc_DEF-9' }).instanceSecrets).toEqual({ GW_KEY: 'glm_i-test-1.abc_DEF-9' });
+    expect(() => withInstanceSecrets(base, { OTHER: 'x' })).toThrow(/secretEnv/);
+    expect(() => withInstanceSecrets({ ...base, secretEnv: ['HOME'] }, { HOME: 'x' })).toThrow(/env/);
+    for (const bad of ['', 'a b', 'x\ny', 'x'.repeat(513), '${INSTANCE_ROOT}/x']) expect(() => withInstanceSecrets(base, { GW_KEY: bad })).toThrow();
+    // Errors never echo the value.
+    try {
+      withInstanceSecrets(base, { GW_KEY: 'secret value!' });
+    } catch (error) {
+      expect(String(error)).not.toContain('secret value!');
+    }
   });
 
   it('kernel errors carry a code and a Chinese message', () => {

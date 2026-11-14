@@ -1,0 +1,18 @@
+{
+  "name": "@guling/model-gateway",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "古灵模型网关：实例凭据、按目录路由、规则版出域判定、计量（规格 013，ADR-0020）",
+  "exports": {
+    ".": "./src/http.ts"
+  },
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@guling/core": "workspace:*",
+    "@guling/crypto": "workspace:*",
+    "@guling/db": "workspace:*"
+  }
+}

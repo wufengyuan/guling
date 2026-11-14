@@ -6,7 +6,8 @@ export interface ServerConfig {
   hosts: Record<string, string>;
   hostSecret: string;
   modelGatewayUrl: string;
-  modelIds: string[];
+  /** HMAC key for instance-bound model gateway credentials (spec 013): 32 bytes. */
+  modelTokenKey: Buffer;
   workspaceRoot: string;
   toolBusUrl: string;
   dataPlaneInternalUrl: string;
@@ -40,7 +41,7 @@ const MIN_TIMEOUT = 60;
 const MAX_TIMEOUT = 7 * 24 * 3600;
 
 /** Pure: environment (plus already-read secrets) in, configuration or the reason for refusing out. */
-export function validateConfig(env: Record<string, string | undefined>, secrets: { runtimeHostSecret?: string; serverSigningKey?: string; dataPlanePublicKey?: string } = {}): ConfigResult {
+export function validateConfig(env: Record<string, string | undefined>, secrets: { runtimeHostSecret?: string; serverSigningKey?: string; dataPlanePublicKey?: string; modelTokenKey?: string } = {}): ConfigResult {
   const production = env.NODE_ENV === 'production';
   const cookieSecure = env.COOKIE_SECURE !== 'false';
   if (!cookieSecure && production && env.GULING_ALLOW_INSECURE_COOKIE !== '1') {
@@ -60,8 +61,10 @@ export function validateConfig(env: Record<string, string | undefined>, secrets:
   const dataPlaneInternalUrl = env.DATA_PLANE_INTERNAL_URL;
   if (dataPlaneInternalUrl === undefined || !plainHttpUrl(dataPlaneInternalUrl, true)) return refuse('DATA_PLANE_INTERNAL_URL is required: a plain http(s) base URL');
   if (secrets.serverSigningKey === undefined || secrets.dataPlanePublicKey === undefined) return refuse('SERVER_SIGNING_KEY(_FILE) and DATA_PLANE_PUBLIC_KEY(_FILE) are required (internal service tokens, spec 010)');
+  // Instance-bound model credentials (spec 013, ADR-0020): the same key as the model gateway's.
+  if (secrets.modelTokenKey === undefined || !/^[0-9a-f]{64}$/.test(secrets.modelTokenKey)) return refuse('MODEL_TOKEN_KEY(_FILE) is required: 64 lowercase hex characters (instance-bound model credentials, spec 013)');
   if (production) {
-    // Until the model gateway (step 3.4) exists, production refuses the scripted model (fail closed, constitution 4).
+    // Production refuses pointing the kernels straight at the scripted model (fail closed, constitution 4).
     if (new URL(modelGatewayUrl).hostname === 'sim-model' && env.GULING_ALLOW_SIM_MODEL !== '1') {
       return refuse('MODEL_GATEWAY_URL points at sim-model, which is refused in production (set GULING_ALLOW_SIM_MODEL=1 only for the local compose stack)');
     }
@@ -84,7 +87,7 @@ export function validateConfig(env: Record<string, string | undefined>, secrets:
       hosts,
       hostSecret,
       modelGatewayUrl,
-      modelIds: list(env.MODEL_IDS ?? 'sim-orchestrator,sim-executor'),
+      modelTokenKey: Buffer.from(secrets.modelTokenKey, 'hex'),
       workspaceRoot: env.WORKSPACE_ROOT ?? '/data/ws',
       toolBusUrl,
       dataPlaneInternalUrl,

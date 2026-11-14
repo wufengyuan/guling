@@ -15,7 +15,7 @@ import {
   type KernelDescriptor,
   type KernelDriver,
   type KernelProfile,
-  type LaunchPlan,
+  type AdapterLaunchPlan,
   type OpenSessionRequest,
   type StdioChannel,
   type StopReason,
@@ -64,7 +64,13 @@ interface PersistedSession {
 }
 
 /** First stdout line of the placeholder process; empty after 3 s (in-memory test channels print nothing). */
-async function readStateLine(readable: ReadableStream<Uint8Array>): Promise<Record<string, PersistedSession>> {
+interface StateLine {
+  sessions: Record<string, PersistedSession>;
+  secrets: Record<string, string>;
+}
+
+async function readStateLine(readable: ReadableStream<Uint8Array>): Promise<StateLine> {
+  const empty: StateLine = { sessions: {}, secrets: {} };
   const reader = readable.getReader();
   const decoder = new TextDecoder();
   let text = '';
@@ -76,13 +82,13 @@ async function readStateLine(readable: ReadableStream<Uint8Array>): Promise<Reco
   try {
     while (!text.includes('\n')) {
       const chunk = await Promise.race([reader.read(), timeout]);
-      if (chunk === undefined || chunk.done) return {};
+      if (chunk === undefined || chunk.done) return empty;
       text += decoder.decode(chunk.value, { stream: true });
     }
-    const message = JSON.parse(text.slice(0, text.indexOf('\n'))) as { type?: string; sessions?: Record<string, PersistedSession> };
-    return message.type === 'state' ? (message.sessions ?? {}) : {};
+    const message = JSON.parse(text.slice(0, text.indexOf('\n'))) as { type?: string; sessions?: Record<string, PersistedSession>; secrets?: Record<string, string> };
+    return message.type === 'state' ? { sessions: message.sessions ?? {}, secrets: message.secrets ?? {} } : empty;
   } catch {
-    return {};
+    return empty;
   } finally {
     clearTimeout(timer);
     // Keep draining so the placeholder process never blocks on a full pipe.
@@ -106,13 +112,17 @@ class FakeDriver implements KernelDriver {
 
   /** Sessions the placeholder process reported from the instance directory at start (ADR-0017). */
   private readonly persisted: Promise<Record<string, PersistedSession>>;
+  /** The model credential from the process environment (spec 013), sent as the bearer to the model endpoint. */
+  private readonly modelKey: Promise<string | undefined>;
   private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
 
   constructor(profile: KernelProfile, channel: StdioChannel) {
     this.profile = profile;
     this.channel = channel;
     this.writer = channel.writable.getWriter();
-    this.persisted = readStateLine(channel.readable);
+    const state = readStateLine(channel.readable);
+    this.persisted = state.then((s) => s.sessions);
+    this.modelKey = state.then((s) => s.secrets[profile.modelGateway.apiKeyEnv]);
     void channel.exited.then(({ code, signal }) => this.onExit(code, signal));
   }
 
@@ -182,10 +192,11 @@ class FakeDriver implements KernelDriver {
       m.tools.map((t) => ({ type: 'function', function: { name: toolName(m.mount.name, t.name), description: t.description, parameters: t.inputSchema } })),
     );
     try {
+      const key = await this.modelKey;
       for (let step = 0; step < 16; step++) {
         const res = await fetch(`${this.profile.modelGateway.baseUrl}/chat/completions`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) },
           body: JSON.stringify({ model: s.model, messages: s.history, tools }),
           signal: abort.signal,
         });
@@ -296,7 +307,7 @@ export class FakeKernelAdapter implements KernelAdapter {
     return toolName(mount, tool);
   }
 
-  plan(request: InstanceRequest): LaunchPlan {
+  plan(request: InstanceRequest): AdapterLaunchPlan {
     // A placeholder process: the fake kernel runs in-process, but lifecycle still goes through the launcher.
     return {
       instanceId: request.instanceId,

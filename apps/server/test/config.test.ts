@@ -3,7 +3,7 @@ import { validateConfig } from '../src/config.ts';
 
 const secret = { runtimeHostSecret: 'x'.repeat(16) };
 
-const keys = { serverSigningKey: 'pem-s', dataPlanePublicKey: 'pem-d' };
+const keys = { serverSigningKey: 'pem-s', dataPlanePublicKey: 'pem-d', modelTokenKey: 'ab'.repeat(32) };
 const bus = { TOOL_BUS_URL: 'http://172.30.20.30:8091/mcp', DATA_PLANE_INTERNAL_URL: 'http://172.30.10.30:8092' };
 
 describe('REQ-APR-003 / NFR-SEC-002 启动配置守卫（规格 004 AC8、规格 010 AC7）', () => {
@@ -22,6 +22,8 @@ describe('REQ-APR-003 / NFR-SEC-002 启动配置守卫（规格 004 AC8、规格
     expect(validateConfig({ ...bus, HITL_URL: 'http://server:8080' }, keys)).toMatchObject({ ok: false, error: expect.stringContaining('HITL_URL') });
     expect(validateConfig({ ...bus, MODEL_GATEWAY_URL: '::' }, keys)).toMatchObject({ ok: false });
     expect(validateConfig(bus, keys)).toMatchObject({ ok: true });
+    // Spec 013 AC2: the instance credential key is required and must be 32 bytes of lowercase hex.
+    for (const modelTokenKey of [undefined, 'short', 'AB'.repeat(32)]) expect(validateConfig(bus, { ...keys, modelTokenKey })).toMatchObject({ ok: false, error: expect.stringContaining('MODEL_TOKEN_KEY') });
   });
 
   it('refuses approval timeouts outside 60 s – 7 days', () => {

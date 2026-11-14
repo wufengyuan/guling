@@ -59,7 +59,7 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
 
   app.setErrorHandler((error, request, reply) => {
     const traceId = request.id;
-    if (error instanceof DomainError) return reply.status(error.status).send({ code: error.code, message: error.message, traceId });
+    if (error instanceof DomainError) return reply.status(error.status).send({ code: error.publicCode, message: error.message, ...(error.details ? { details: error.details } : {}), traceId });
     const e = error as { validation?: unknown; statusCode?: number; code?: string; message: string };
     if (e.validation !== undefined) return reply.status(400).send({ code: 'invalid', message: '请求参数无效', details: [e.message], traceId });
     if (e.code === '23505') return reply.status(409).send({ code: 'conflict', message: '数据已存在', traceId });

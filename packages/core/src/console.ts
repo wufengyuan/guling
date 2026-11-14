@@ -45,12 +45,16 @@ export interface ModelCatalogStore {
   list(tenantId: string): Promise<ModelEntry[]>;
   upsert(tenantId: string, entry: Omit<ModelEntry, 'updatedAt'>, by: string): Promise<ModelEntry>;
   /** `select … for share` on the named rows; returns the rows that exist. */
-  lockShared(tenantId: string, names: string[]): Promise<{ name: string; egress: boolean }[]>;
+  lockShared(tenantId: string, names: string[]): Promise<{ name: string; egress: boolean; backend: ModelEntry['backend'] }[]>;
   /** `select … for update`; the locked row, undefined when the model does not exist. */
   lockForDelete(tenantId: string, name: string): Promise<ModelEntry | undefined>;
-  /** Ids of spaces whose modelRoute references the model. */
-  referencedBy(tenantId: string, name: string): Promise<string[]>;
+  /** Spaces whose modelRoute references the model. */
+  referencedBy(tenantId: string, name: string): Promise<{ id: string; name: string }[]>;
   remove(tenantId: string, name: string): Promise<void>;
+  /** Tenant egress switch (spec 013, REQ-EGR-004). */
+  getEgress(tenantId: string): Promise<boolean>;
+  /** Sets the switch; returns the previous value. */
+  setEgress(tenantId: string, allowed: boolean): Promise<boolean>;
 }
 
 export interface AuditFilter {
@@ -136,6 +140,12 @@ export function spaceConfigOf(raw: Record<string, unknown>): SpaceConfig {
   return normaliseConfig(raw);
 }
 
+/**
+ * The server does not know the gateway's backend declarations (spec 013): anything flagged egress, or any backend
+ * that is not one of the in-domain kinds, may leave the domain.
+ */
+const possiblyEgress = (m: { egress: boolean; backend: ModelEntry['backend'] }) => m.egress || (m.backend !== 'sim' && m.backend !== 'ollama');
+
 const changedKeys = (before: SpaceConfig, after: SpaceConfig): string[] =>
   (Object.keys(DEFAULT_SPACE_CONFIG) as (keyof SpaceConfig)[]).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
 
@@ -177,8 +187,9 @@ export class ConsoleService {
       const missing = refs.filter((n) => !found.some((m) => m.name === n));
       if (missing.length > 0) throw new DomainError('invalid', `模型目录中没有：${missing.join('、')}`);
       const before = normaliseConfig(row.raw);
-      // Newly routing a role to an egress model sends space data out of the domain: tenant admins only (M3).
-      const egress = new Set(found.filter((m) => m.egress).map((m) => m.name));
+      // Newly routing a role to a possibly-egress model may send space data out of the domain: tenant admins only
+      // (spec 007 M3; spec 013: "possibly" — the server does not know the gateway's backend declarations).
+      const egress = new Set(found.filter(possiblyEgress).map((m) => m.name));
       for (const role of ['orchestrator', 'executor'] as const) {
         const target = config.modelRoute[role];
         if (target !== undefined && target !== before.modelRoute[role] && egress.has(target)) authorize(p, 'model.manage');
@@ -190,6 +201,21 @@ export class ConsoleService {
     });
   }
 
+  /** Spec 013 AC5: whether the tenant lets requests leave the domain (default no: all-in-domain). */
+  async getEgress(p: Principal): Promise<boolean> {
+    authorize(p, 'model.list');
+    return this.models.getEgress(p.tenantId);
+  }
+
+  async setEgress(p: Principal, allowed: boolean): Promise<boolean> {
+    authorize(p, 'model.manage');
+    return this.tx.inTenant(p.tenantId, async () => {
+      const before = await this.models.setEgress(p.tenantId, allowed);
+      await this.audit.record({ type: 'tenant.egress-changed', tenantId: p.tenantId, actor: p.memberId, target: p.tenantId, before: { allowed: before }, after: { allowed } });
+      return allowed;
+    });
+  }
+
   async listModels(p: Principal): Promise<ModelEntry[]> {
     authorize(p, 'model.list');
     const all = await this.models.list(p.tenantId);
@@ -197,8 +223,10 @@ export class ConsoleService {
     return can(p, 'model.manage') ? all : all.map((m) => ({ ...m, keyRef: null }));
   }
 
-  async putModel(p: Principal, entry: Omit<ModelEntry, 'updatedAt'>): Promise<ModelEntry> {
+  async putModel(p: Principal, entry: Omit<ModelEntry, 'updatedAt'>, confirmEgress = false): Promise<ModelEntry> {
     authorize(p, 'model.manage');
+    // The platform default model name is the gateway's own (spec 013): a catalog entry would be shadowed by it.
+    if (entry.name === 'guling-default') throw new DomainError('invalid', '模型名 guling-default 为平台保留');
     // Semantic check first (clear 400); the database constraints stay as the second line.
     if ((entry.backend === 'sim' || entry.backend === 'ollama') && entry.egress) throw new DomainError('invalid', `${entry.backend} 后端在域内运行，不能标为出域`);
     if (entry.backend === 'deepseek' && !entry.egress) throw new DomainError('invalid', 'deepseek 后端是云端模型，必须标为出域');
@@ -209,8 +237,15 @@ export class ConsoleService {
       }
     }
     return this.tx.inTenant(p.tenantId, async () => {
+      // Spec 013 AC6: a routed model becoming possibly-egress takes the spaces using it along — confirm first.
+      const before = await this.models.lockForDelete(p.tenantId, entry.name);
+      let affected: { id: string; name: string }[] = [];
+      if (possiblyEgress(entry) && (before === undefined || !possiblyEgress(before))) affected = await this.models.referencedBy(p.tenantId, entry.name);
+      if (affected.length > 0 && !confirmEgress) {
+        throw new DomainError('conflict', '该模型改为可能出域后，以下空间的数据可能发往域外；确认后才会保存', { publicCode: 'egress-confirmation-required', details: affected.map((s) => `${s.name}（${s.id}）`) });
+      }
       const saved = await this.models.upsert(p.tenantId, entry, p.memberId);
-      await this.audit.record({ type: 'model.upserted', tenantId: p.tenantId, actor: p.memberId, target: entry.name, after: { backend: entry.backend, egress: entry.egress, keyRef: entry.keyRef } });
+      await this.audit.record({ type: 'model.upserted', tenantId: p.tenantId, actor: p.memberId, target: entry.name, after: { backend: entry.backend, egress: entry.egress, keyRef: entry.keyRef, ...(affected.length > 0 ? { affectedSpaces: affected.map((s) => s.id) } : {}) } });
       return saved;
     });
   }

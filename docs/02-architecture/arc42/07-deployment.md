@@ -11,14 +11,14 @@ status: approved (autonomous, 2026-11-13)
 | edge | 边缘网关（nginx / APISIX）、前端静态资源 | 仅对用户 |
 | app | server、data-plane、model-gateway、基础设施 | 无公网（目标态；compose 中 app 网络有出站 NAT，生产以 NetworkPolicy 收紧，4.6） |
 | connectors | 连接器、data-plane（只出站调用连接器，不在该地址监听） | **无任何出口**（internal）；连接器到不了 server、postgres 与 app 网络上的服务间流量（规格 011） |
-| kernel | runtime-host（DSH 实例）、server（只出站驱动 runtime-host，不在 kernel 地址上监听）、data-plane（只有 MCP 工具端口在 kernel 地址上监听）、model-gateway；步骤 3.4 之前另有 sim-model（脚本化模型） | **无任何出口**（internal） |
+| kernel | runtime-host（DSH 实例）、server（只出站驱动 runtime-host，不在 kernel 地址上监听）、data-plane（只有 MCP 工具端口在 kernel 地址上监听）、model-gateway（只有模型端口在 kernel 地址 172.30.20.40 上监听） | **无任何出口**（internal） |
 | egress | 仅 model-gateway | 本地推理资源、云端大模型 |
 
 这保证"整张图只有一条线跨出私有域"可以被网络层验证。
 
 ## 7.2 本地 / 单机：Docker Compose
 
-`deploy/compose/docker-compose.yml`。默认 core 配置：edge、server、migrate（一次性）、runtime-dsh（runtime-host + DSH）、postgres（pgvector）、valkey、seaweedfs、openbao；步骤 3.1 起加入 data-plane；步骤 3.2 起加入合成临床数据连接器 `connector-synthetic`（内部网络 `connectors`，172.30.30.40；data-plane 在该网络的地址为 172.30.30.30）；随阶段加入 model-gateway。阶段 3.4 之前，kernel 网络上的 `sim-model`（脚本化模型）充当模型后端。工作目录卷 `/data/ws`：server 读写、运行时只读。edge 镜像（`deploy/docker/edge.Dockerfile`）在构建时打包 Web 应用（工作台与管理控制台）静态资源，与 `/api` 同源；哈希命名的资源长缓存，`index.html` 不缓存。步骤 3.1 起 `guling` 工具挂载由 data-plane 提供（规格 010）：服务之间一律用固定地址（edge 172.30.10.10、server 172.30.10.20、data-plane 172.30.10.30 / 172.30.20.30，在 ipam `ip_range` 动态范围之外），每个监听端口只绑定一个网络的地址（ADR-0018，消除 R13）；server 与 data-plane 之间以 Ed25519 服务令牌认证，密钥由 `pnpm stack:up` 生成一次并保留。密钥以 compose secrets 文件挂载；实体句柄主密钥 `handle_master_key`（步骤 3.3，规格 012）只挂载给 data-plane，本地以 `deploy/compose/.env` 的 `HANDLE_MASTER_KEY` 为唯一备份（不存在才生成、永不覆盖）。可选 profile：`sso`（Keycloak）、`kb`（文档解析与知识入库）、`obs`（可观测）、`sandbox`（代码执行）。本地模型使用宿主机 Ollama，经 model-gateway 的 egress 网络访问。
+`deploy/compose/docker-compose.yml`。默认 core 配置：edge、server、migrate（一次性）、runtime-dsh（runtime-host + DSH）、postgres（pgvector）、valkey、seaweedfs、openbao；步骤 3.1 起加入 data-plane；步骤 3.4 起加入模型网关 `model-gateway`（kernel 172.30.20.40 监听；app 172.30.10.60 与 egress 只出站），脚本化模型 `sim-model` 改在 app 网络（172.30.10.50），作为网关的本地后端，kernel 网络访问不到它；共享的宿主模型密钥移除，模型凭据按实例铸造（`model_token_key` 只给 server 与网关，ADR-0020）。compose 的 app 网络仍有出站 NAT，"模型网关是唯一外网出口"在本地栈中只对 kernel 与 connectors 网络成立（R21，4.6 关闭）。步骤 3.2 起加入合成临床数据连接器 `connector-synthetic`（内部网络 `connectors`，172.30.30.40；data-plane 在该网络的地址为 172.30.30.30）。工作目录卷 `/data/ws`：server 读写、运行时只读。edge 镜像（`deploy/docker/edge.Dockerfile`）在构建时打包 Web 应用（工作台与管理控制台）静态资源，与 `/api` 同源；哈希命名的资源长缓存，`index.html` 不缓存。步骤 3.1 起 `guling` 工具挂载由 data-plane 提供（规格 010）：服务之间一律用固定地址（edge 172.30.10.10、server 172.30.10.20、data-plane 172.30.10.30 / 172.30.20.30，在 ipam `ip_range` 动态范围之外），每个监听端口只绑定一个网络的地址（ADR-0018，消除 R13）；server 与 data-plane 之间以 Ed25519 服务令牌认证，密钥由 `pnpm stack:up` 生成一次并保留。密钥以 compose secrets 文件挂载；实体句柄主密钥 `handle_master_key`（步骤 3.3，规格 012）只挂载给 data-plane，本地以 `deploy/compose/.env` 的 `HANDLE_MASTER_KEY` 为唯一备份（不存在才生成、永不覆盖）。可选 profile：`sso`（Keycloak）、`kb`（文档解析与知识入库）、`obs`（可观测）、`sandbox`（代码执行）。本地模型使用宿主机 Ollama，经 model-gateway 的 egress 网络访问。
 
 ## 7.3 Kubernetes
 

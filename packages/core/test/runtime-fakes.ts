@@ -52,6 +52,7 @@ export class MemoryLauncher implements RuntimeLauncher {
   async relaunch(_host: string, id: string, plan: LaunchPlan) {
     // Like runtime-host: a still-running process is stopped first.
     await this.channels.get(id)?.kill();
+    this.plans.push(plan);
     this.relaunches.push({ id, stateDirs: [...plan.stateDirs] });
     if (this.failRelaunches > 0) {
       this.failRelaunches--;
@@ -65,7 +66,10 @@ export class MemoryLauncher implements RuntimeLauncher {
     if (this.failList) throw new Error('runtime-host unreachable');
     return [...this.channels.keys()].filter((id) => !this.removed.includes(id));
   }
+  /** Every plan launched or relaunched, in order (spec 013: instance secrets must survive restarts). */
+  plans: LaunchPlan[] = [];
   async launch(_host: string, plan: LaunchPlan) {
+    this.plans.push(plan);
     if (this.failNext) {
       this.failNext = false;
       throw new Error('runtime-host down');

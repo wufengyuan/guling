@@ -135,6 +135,33 @@ describe('REQ-TEN-001 行级安全', () => {
     }
   });
 
+  it('spec 013 model_usage: per-tenant counters, invisible to other tenants; the gateway lookup only finds live instances', async () => {
+    const add = (tenantId: string) =>
+      db.withTenant(tenantId, (tx) =>
+        tx.query(
+          `insert into model_usage (tenant_id, day, model, backend, egress, outcome, requests, prompt_tokens) values ($1, current_date, 'guling-default', 'sim', false, 'ok', 1, 5)
+           on conflict (tenant_id, day, model, backend, egress, outcome) do update set requests = model_usage.requests + 1, prompt_tokens = model_usage.prompt_tokens + excluded.prompt_tokens`,
+          [tenantId],
+        ),
+      );
+    await add(T.b.id);
+    await add(T.b.id);
+    expect((await db.withTenant(T.b.id, (tx) => tx.query<{ requests: string }>('select requests from model_usage'))).rows).toEqual([{ requests: '2' }]);
+    expect((await db.withTenant(T.a.id, (tx) => tx.query('select 1 from model_usage'))).rows).toEqual([]);
+    await expect(db.withTenant(T.b.id, (tx) => tx.query('delete from model_usage'))).rejects.toThrow(/permission denied/);
+    const { instance } = await newSession('b');
+    const lookup = async () => (await db.withPlatform((tx) => tx.query<{ tenant_id: string; egress_allowed: boolean }>('select * from auth_model_instance($1)', [instance]))).rows;
+    expect(await lookup()).toEqual([{ tenant_id: T.b.id, egress_allowed: false }]);
+    await db.withTenant(T.b.id, (tx) => tx.query("update kernel_instances set status = 'stopped' where id = $1", [instance]));
+    expect(await lookup()).toEqual([]);
+    // The egress switch: only through the function, only the tenant of the current context.
+    await expect(db.withTenant(T.b.id, (tx) => tx.query('update tenants set egress_allowed = true where id = $1', [T.b.id]))).rejects.toThrow(/permission denied/);
+    expect((await db.withTenant(T.b.id, (tx) => tx.query<{ before: boolean }>('select set_tenant_egress(true) as before'))).rows[0]!.before).toBe(false);
+    const flags = (await db.withOwner((tx) => tx.query<{ id: string; egress_allowed: boolean }>('select id, egress_allowed from tenants where id = any($1)', [[T.a.id, T.b.id]]))).rows;
+    expect(Object.fromEntries(flags.map((f) => [f.id, f.egress_allowed]))).toEqual({ [T.a.id]: false, [T.b.id]: true });
+    await expect(db.withPlatform((tx) => tx.query('select set_tenant_egress(true)'))).rejects.toThrow(/tenant context/);
+  });
+
   it('every table with a tenant_id column has row-level security enabled and forced', async () => {
     const rows = await db.withOwner(async (tx) =>
       (
@@ -266,7 +293,7 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
           )
         ).rows,
     );
-    expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_tool_context', 'auth_web_session']);
+    expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_model_instance', 'auth_tool_context', 'auth_web_session']);
     const ops = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select p.proname, coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname like 'ops\\_%' group by p.proname")).rows);
     expect(ops).toHaveLength(4); // + ops_stale_tool_writes (spec 010)
     expect(ops.every((o) => o.pub === false)).toBe(true);

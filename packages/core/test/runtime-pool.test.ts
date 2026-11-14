@@ -8,14 +8,14 @@ const T2 = '22222222-2222-4222-8222-222222222222';
 const profile = KernelProfile.parse({ modelGateway: { baseUrl: 'http://gw/v1', apiKeyEnv: 'K', models: [{ id: 'm' }], defaultModel: 'm' } });
 const pools: RuntimePool[] = [];
 
-function setup(options = {}) {
+function setup(options = {}, instanceSecrets?: (id: string) => Record<string, string>) {
   const store = new MemoryInstances();
   const launcher = new MemoryLauncher();
   const kernels = new MemoryKernels();
   const failures: string[] = [];
   const recovery: string[] = [];
   const logs: Record<string, unknown>[] = [];
-  const pool = new RuntimePool({ store, launcher, kernels }, { maxSessionsPerInstance: 2, backoffMs: [10, 10, 10], healthTimeoutMs: 50, log: (e) => void logs.push(e), ...options });
+  const pool = new RuntimePool({ store, launcher, kernels, ...(instanceSecrets ? { instanceSecrets } : {}) }, { maxSessionsPerInstance: 2, backoffMs: [10, 10, 10], healthTimeoutMs: 50, log: (e) => void logs.push(e), ...options });
   pool.onInstanceFailure((_t, id) => void failures.push(id));
   pool.onInstanceRecovery({
     recovering: (_t, id) => void recovery.push(`recovering:${id}`),
@@ -54,6 +54,17 @@ describe('REQ-SES-001 运行时池路由', () => {
     const { pool } = setup();
     const [a, b] = await Promise.all([pool.acquire(T1, '1.0.0', profile), pool.acquire(T1, '1.0.0', profile)]);
     expect(a.instanceId).toBe(b.instanceId);
+  });
+
+  it('REQ-MOD-001 adds the per-instance secret to every plan; a failing secret source fails the instance (spec 013 AC2)', async () => {
+    const { pool, launcher } = setup({}, (id) => ({ K: `glm_${id}.mac` }));
+    const { instanceId } = await pool.acquire(T1, '1.0.0', profile);
+    expect(launcher.plans.at(-1)!.instanceSecrets).toEqual({ K: `glm_${instanceId}.mac` });
+    const broken = setup({}, () => {
+      throw new Error('no key');
+    });
+    await expect(broken.pool.acquire(T1, '1.0.0', profile)).rejects.toMatchObject({ status: 503 });
+    expect([...broken.store.rows.values()].map((r) => r.status)).toEqual(['failed']);
   });
 
   it('reports runtime-host failures as unavailable and records the instance as failed', async () => {

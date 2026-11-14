@@ -17,12 +17,17 @@ export interface LaunchPolicy {
   allowedFlags: string[];
   /** Env var names a plan may set. */
   allowedEnv: string[];
+  /**
+   * Secret names a plan may carry values for (`instanceSecrets`, ADR-0020), e.g. the instance-bound model gateway
+   * credential. Default none. These names never fall back to host secrets.
+   */
+  allowedInstanceSecrets?: string[];
 }
 
 export interface LocalLaunchOptions extends Partial<LaunchPolicy> {
   /** Parent directory of all instance roots. */
   rootDir: string;
-  /** Values for plan.secretEnv, held by the host (never transmitted in a plan). */
+  /** Values for plan.secretEnv held by the host (names not in `allowedInstanceSecrets`). */
   secrets: Record<string, string>;
   /** Grace period between SIGTERM and SIGKILL. */
   killGraceMs?: number;
@@ -58,13 +63,27 @@ export function checkArgs(args: string[], policy: Pick<LaunchPolicy, 'allowedEnt
 }
 
 /** Builds the child environment: empty except PATH, allow-listed plan env, and named host secrets. */
-export function buildEnv(plan: LaunchPlan, root: string, secrets: Record<string, string>, allowedEnv: string[] = DEFAULT_ALLOWED_ENV): Record<string, string> {
+export function buildEnv(plan: LaunchPlan, root: string, secrets: Record<string, string>, allowedEnv: string[] = DEFAULT_ALLOWED_ENV, allowedInstanceSecrets: string[] = []): Record<string, string> {
   const env: Record<string, string> = { PATH: process.env.PATH ?? '/usr/bin:/bin' };
   for (const [k, v] of Object.entries(plan.env)) {
     if (!allowedEnv.includes(k)) throw new KernelError('launch-failed', `env var not allowed: ${k}`);
     env[k] = substitute(v, root);
   }
+  // Instance secrets come from the plan, so the host decides which names they may use (errors name, never value).
+  const instance = plan.instanceSecrets ?? {};
+  for (const name of Object.keys(instance)) {
+    if (!allowedInstanceSecrets.includes(name)) throw new KernelError('launch-failed', `instance secret not allowed: ${name}`);
+    if (name === 'PATH' || allowedEnv.includes(name) || Object.hasOwn(plan.env, name)) throw new KernelError('launch-failed', `instance secret shadows an environment variable: ${name}`);
+    if (Object.hasOwn(secrets, name)) throw new KernelError('launch-failed', `instance secret shadows a host secret: ${name}`);
+  }
   for (const name of plan.secretEnv) {
+    if (allowedInstanceSecrets.includes(name)) {
+      // Never fall back to a host value: a stale shared key would silently replace the per-instance credential.
+      const value = instance[name];
+      if (value === undefined) throw new KernelError('launch-failed', `missing instance secret ${name}`);
+      env[name] = value;
+      continue;
+    }
     const value = secrets[name];
     if (value === undefined) throw new KernelError('launch-failed', `missing host secret ${name}`);
     env[name] = value;
@@ -80,7 +99,7 @@ function prepare(input: LaunchPlanInput, options: LocalLaunchOptions): { plan: L
   checkArgs(plan.args, { allowedEntries: options.allowedEntries ?? [], allowedFlags: options.allowedFlags ?? [] });
   const root = resolveInside(options.rootDir, plan.instanceId);
   const args = plan.args.map((a) => substitute(a, root));
-  const env = buildEnv(plan, root, options.secrets, options.allowedEnv);
+  const env = buildEnv(plan, root, options.secrets, options.allowedEnv, options.allowedInstanceSecrets);
   const launchDir = resolveInside(root, plan.launchDir);
   for (const file of plan.files) {
     const target = resolveInside(root, file.path);

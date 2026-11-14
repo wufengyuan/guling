@@ -8,6 +8,8 @@ import {
   ConsoleService,
   CredentialService,
   DEFAULT_APPROVAL_TIMEOUTS,
+  DEFAULT_MODEL,
+  DomainError,
   EventLog,
   InstructionService,
   LocalIdentityProvider,
@@ -18,6 +20,7 @@ import {
   WebSessionService,
   WorkspaceService,
   routeKeyOf,
+  spaceConfigOf,
   type ApprovalKind,
   type AuditSink,
   type KernelRegistry,
@@ -27,7 +30,7 @@ import {
   type WriteExecutor,
   type WriteOutcome,
 } from '@guling/core';
-import { Ed25519TokenSigner } from '@guling/crypto';
+import { Ed25519TokenSigner, mintModelToken } from '@guling/crypto';
 import {
   Database,
   PgApprovalStore,
@@ -89,7 +92,8 @@ export interface RuntimeConfig {
   hosts: Record<string, string>;
   hostSecret: string;
   modelGatewayUrl: string;
-  modelIds: string[];
+  /** HMAC key for instance-bound model gateway credentials (spec 013, ADR-0020). */
+  modelTokenKey: Uint8Array;
   workspaceRoot: string;
   /** The data plane's MCP endpoint, `http(s)://host[:port]/mcp` (spec 010); mounts are `${toolBusUrl}/i/<instance>`. */
   toolBusUrl: string;
@@ -148,6 +152,9 @@ export function remoteLauncher(secret: string): RuntimeLauncher {
   };
 }
 
+/** Catalog model names (migration 0007). */
+const MODEL_NAME = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+
 export const SERVER_KID = 'server';
 export const DATA_PLANE_KID = 'data-plane';
 
@@ -187,11 +194,23 @@ export function composeServices(
   const credentials = new CredentialService(new PgCredentialStore(db));
   const tenancy = new TenancyService({ repo: new PgTenancyRepo(db), sessions: webSessions, credentials, audit, tx });
   const kernels = dshRegistry(runtime, log);
-  const pool = new RuntimePool({ store: new PgInstanceStore(db), launcher, kernels }, { ...overrides.pool, log });
+  // Each instance gets its own model gateway credential, delivered in its launch plan (spec 013 AC2).
+  const pool = new RuntimePool(
+    { store: new PgInstanceStore(db), launcher, kernels, instanceSecrets: (id, p) => ({ [p.modelGateway.apiKeyEnv]: mintModelToken(runtime.modelTokenKey, id, p.modelGateway.models.map((m) => m.id)) }) },
+    { ...overrides.pool, log },
+  );
   const instructionStore = new PgInstructionStore(db);
-  const profile = KernelProfile.parse({
-    modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: runtime.modelIds.map((id) => ({ id, contextWindow: 131072 })), defaultModel: runtime.modelIds[0]! },
-  });
+  // Spec 013 AC3: the space's model route names (catalog names) are the model ids the kernel sends to the gateway.
+  const spaceConfigs = new PgSpaceConfigStore(db);
+  const profileFor = async (tenantId: string, spaceId: string) => {
+    const raw = await spaceConfigs.read(tenantId, spaceId);
+    const route = raw === undefined ? {} : spaceConfigOf(raw.raw).modelRoute;
+    const ids = [...new Set([route.orchestrator ?? DEFAULT_MODEL, route.executor].filter((n): n is string => n !== undefined))];
+    if (ids.some((id) => id !== DEFAULT_MODEL && !MODEL_NAME.test(id))) throw new DomainError('invalid', '空间的模型路由无效');
+    return KernelProfile.parse({
+      modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: ids.map((id) => ({ id, contextWindow: 131072 })), defaultModel: ids[0]! },
+    });
+  };
   const kernelVersionFor = async (tenantId: string, spaceId: string) => {
     const space = (await tenancy.spacesOf(tenantId)).find((s) => s.id === spaceId);
     return space?.kernelVersion ?? kernels.productionVersion();
@@ -209,7 +228,7 @@ export function composeServices(
     log,
     sweepSource: new PgSessionSweepSource(db),
     config: {
-      profileFor: async () => profile,
+      profileFor,
       kernelVersionFor,
       credentialHeader: CREDENTIAL_HEADER,
       toolBusUrl: runtime.toolBusUrl,
@@ -233,7 +252,17 @@ export function composeServices(
   });
   const reconcileTenantRoutes = async (tenantId: string) => {
     const spaces = (await tenancy.spacesOf(tenantId)).filter((s) => s.status === 'active');
-    const keys = new Set(spaces.map((s) => routeKeyOf(tenantId, s.kernelVersion ?? kernels.productionVersion(), profile)));
+    // Profiles are per space now (spec 013: the model route is part of the profile).
+    const keys = new Set<string>();
+    for (const s of spaces) {
+      // An invalid route only excludes that space; any other failure (a database hiccup) aborts this reconciliation
+      // instead of draining every instance of the tenant.
+      const p = await profileFor(tenantId, s.id).catch((error: unknown) => {
+        if (error instanceof DomainError && error.code === 'invalid') return undefined;
+        throw error;
+      });
+      if (p !== undefined) keys.add(routeKeyOf(tenantId, s.kernelVersion ?? kernels.productionVersion(), p));
+    }
     await pool.reconcileRoutes(tenantId, keys);
   };
   return {

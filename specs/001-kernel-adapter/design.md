@@ -80,3 +80,7 @@ runtime-host 内部接口写入 `docs/04-api/openapi/runtime-host.yaml`（步骤
 - `pnpm test:contract`：`packages/kernel-contract/test/fake.contract.test.ts`、`packages/kernel-dsh/test/dsh.contract.test.ts`。
 - `pnpm lint`：依赖规则。
 - `pnpm stack:up && pnpm stack:smoke`：运行时镜像健康检查与网络隔离检查（AC11）。
+
+## 修订记录
+
+- 2026-11-14（规格 013，ADR-0020）：启动计划不再是"不含任何密钥"——新增 `instanceSecrets`（实例绑定的模型网关凭据），名称须在 `secretEnv` 中且须在宿主允许的实例密钥名单内；适配器的 `plan()` 返回不含该字段的计划，由平台经 `withInstanceSecrets` 加入。

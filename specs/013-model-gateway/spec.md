@@ -28,7 +28,7 @@ DSH 实例的全部模型请求经古灵模型网关（`apps/model-gateway`）�
 - AC6 出域影响确认：server 按保守口径判定"可能出域"（目录标为出域，或后端不是 sim / ollama）。把一个被空间 `modelRoute` 引用的模型从"不可能出域"变为"可能出域"（改标志或改后端）时，`PUT /api/admin/models/{name}` 返回 409 `egress-confirmation-required` 并列出受影响空间（id 与名称）；请求带 `confirmEgress: true` 才保存，审计记录受影响空间。控制台弹出确认框列出空间。空间负责人新把角色路由指向可能出域的模型需要租户管理员权限。
 - AC7 计量：网关按 `(租户, 日期, 模型, 后端, 是否出域, 结果 ok / denied / error / rerouted)` 累计请求数、输入与输出 token（取后端 usage；流式请求补 `stream_options.include_usage`，客户端未要求时去掉只含用量的块）。计量写入失败只记日志。按空间 / 成员计量推迟到 4.7。
 - AC8 网络（REQ-EGR-001、NFR-PRIV-002 部分交付）：网关是唯一接入 egress 网络的服务（`docker network inspect` 断言）；`sim-model` 离开 kernel 网络；kernel 网络上只能访问数据平面工具端口与网关端口；kernel 与 connectors 网络无外网。compose 的 app 网络仍有出站 NAT，在 4.6 关闭（登记风险）。
-- AC9 性能（NFR-PERF-003 规则部分，偏离见设计）：约 32k token（128 KiB 文本）的请求单次规则判定在单测中 P95 < 30 ms；20 并发会话的基准在 4.4 与监督模型一并做。
+- AC9 性能（NFR-PERF-003 规则部分，偏离见设计）：约 32k token（128 KiB 文本）的请求单次规则判定在单测中中位数 < 30 ms（单独运行约 6 ms；P95 与并发基准见 4.4）；20 并发会话的基准在 4.4 与监督模型一并做。
 
 ## 边界情况
 

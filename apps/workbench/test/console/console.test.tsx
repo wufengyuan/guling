@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { Modal } from 'antd';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ConsoleApp from '../../src/console/ConsoleApp.tsx';
 import { AuditPage } from '../../src/console/AuditPage.tsx';
@@ -92,6 +93,51 @@ describe('REQ-MOD-002 AC5 模型目录', () => {
     await userEvent.click(screen.getByRole('button', { name: /删\s*除/ }));
     await userEvent.click(await screen.findByRole('button', { name: /确\s*定|OK/ }));
     expect(await screen.findByText('该模型正被空间的模型路由引用，请先修改这些空间的配置')).toBeTruthy();
+  });
+
+  it('REQ-EGR-004 the tenant egress switch shows the current value and saves a change (spec 013 AC5)', async () => {
+    let allowed = false;
+    const calls = mockApi({
+      'GET /api/admin/models': { body: [] },
+      'GET /api/admin/tenant/egress': () => ({ body: { allowed } }),
+      'PUT /api/admin/tenant/egress': (b) => ((allowed = (b as { allowed: boolean }).allowed), { body: { allowed } }),
+    });
+    renderWith(<ModelsPage canManage tenantId={me.tenantId} />);
+    const sw = await screen.findByTestId('egress-switch');
+    await waitFor(() => expect(sw.getAttribute('aria-checked')).toBe('false'));
+    await userEvent.click(sw);
+    await waitFor(() => expect(calls.some((c) => c.key === 'PUT /api/admin/tenant/egress' && (c.body as { allowed: boolean }).allowed)).toBe(true));
+    await waitFor(() => expect(screen.getByTestId('egress-switch').getAttribute('aria-checked')).toBe('true'));
+  });
+
+  it('REQ-EGR-004 saving a routed model that may now leave the domain asks first, listing the spaces (spec 013 AC6)', async () => {
+    const entry = { name: 'compat', backend: 'ollama', backendModel: 'q', egress: false, keyRef: null, updatedAt: '2026-11-14T00:00:00Z' };
+    const calls = mockApi({
+      'GET /api/admin/models': { body: [entry] },
+      'GET /api/admin/tenant/egress': { body: { allowed: false } },
+      'PUT /api/admin/models/compat': (b) =>
+        (b as { confirmEgress?: boolean }).confirmEgress
+          ? { body: { ...entry, backend: 'openai-compatible' } }
+          : { status: 409, body: { code: 'egress-confirmation-required', message: '该模型改为可能出域后，以下空间的数据可能发往域外；确认后才会保存', details: ['心内科（33333333-3333-4333-8333-333333333333）'], traceId: 't' } },
+    });
+    renderWith(<ModelsPage canManage tenantId={me.tenantId} />);
+    await userEvent.click(await screen.findByRole('button', { name: /修\s*改/ }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByText('ollama'));
+    await userEvent.click(await screen.findByTitle('openai-compatible'));
+    await userEvent.click(within(dialog).getByRole('button', { name: /保\s*存/ }));
+    expect(await screen.findByText(/心内科/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '确认保存' }));
+    await waitFor(() => expect(calls.filter((c) => c.key === 'PUT /api/admin/models/compat').map((c) => (c.body as { confirmEgress?: boolean }).confirmEgress)).toEqual([undefined, true]));
+    Modal.destroyAll(); // static confirm dialogs live outside the rendered tree
+  });
+
+  it('REQ-EGR-004 the switch is read-only for space owners', async () => {
+    mockApi({ 'GET /api/admin/models': { body: [] }, 'GET /api/admin/tenant/egress': { body: { allowed: true } } });
+    renderWith(<ModelsPage canManage={false} tenantId={me.tenantId} />);
+    const sw = await screen.findByTestId('egress-switch');
+    await waitFor(() => expect(sw.getAttribute('aria-checked')).toBe('true'));
+    expect(sw.hasAttribute('disabled') || sw.className.includes('disabled')).toBe(true);
   });
 });
 
@@ -253,7 +299,7 @@ describe('REQ-MOD-002 AC5 密钥引用', () => {
     await userEvent.type(screen.getByLabelText('虚拟名'), 'ds-chat');
     await userEvent.type(screen.getByLabelText('后端模型名'), 'deepseek-chat');
     await userEvent.type(screen.getByLabelText('密钥名称'), 'deepseek');
-    await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }));
     await waitFor(() => expect((calls.find((c) => c.key === 'PUT /api/admin/models/ds-chat')?.body as { keyRef: string } | undefined)?.keyRef).toBe(`openbao:kv/guling/${me.tenantId}/models/deepseek`));
   });
 });

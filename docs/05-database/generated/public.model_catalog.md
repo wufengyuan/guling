@@ -25,6 +25,7 @@
 | model_catalog_check                     | CHECK       | CHECK (((backend <> ALL (ARRAY['sim'::text, 'ollama'::text])) OR (NOT egress)))                              |
 | model_catalog_check1                    | CHECK       | CHECK (((backend <> 'deepseek'::text) OR egress))                                                            |
 | model_catalog_name_check                | CHECK       | CHECK ((name ~ '^[a-z0-9][a-z0-9._-]{1,63}$'::text))                                                         |
+| model_catalog_reserved_name             | CHECK       | CHECK ((name <> 'guling-default'::text))                                                                     |
 | model_catalog_tenant_id_fkey            | FOREIGN KEY | FOREIGN KEY (tenant_id) REFERENCES tenants(id)                                                               |
 | model_catalog_tenant_id_updated_by_fkey | FOREIGN KEY | FOREIGN KEY (tenant_id, updated_by) REFERENCES members(tenant_id, id)                                        |
 | model_catalog_pkey                      | PRIMARY KEY | PRIMARY KEY (tenant_id, name)                                                                                |

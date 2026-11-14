@@ -30,6 +30,7 @@ status: draft
 | 0009_tool_writes | tool_writes（工具总线写操作的执行阶段：参数、状态、结果；会话等字段经复合外键取自 approvals）与清扫函数 `ops_stale_tool_writes`（规格 010） |
 | 0010_tool_context | `auth_tool_context`：工具调用的单次上下文查询（与凭据查询同一闸门，另返回用途、空间角色与空间配置；PL/pgSQL 以缓存计划，NFR-PERF-002） |
 | 0011_entity_handles | `entity_handles`（实体句柄映射：句柄、命名空间、方案版本、原值的应用层 AES-256-GCM 密文；只增不改）、`handle_key_fingerprints` 与 `register_handle_key`（主密钥指纹登记与比对，规格 012） |
+| 0012_model_gateway | `tenants.egress_allowed`（出域开关，默认否；只能经 `set_tenant_egress` 修改当前租户）、`auth_model_instance`（网关按实例凭据查租户，实例须在运行）、`model_usage`（按租户 / 日期 / 模型 / 后端 / 是否出域 / 结果累计请求与 token）、`model_catalog` 保留名 `guling-default`（规格 013） |
 
 L3 自由文本列（会话标题、事件载荷）的列级加密随步骤 4.3（OpenBao 信封加密）落地；在此之前为明文存储，只有行级安全、应用角色列级授权与数据库网络隔离（只对 app 网段开放）作为补偿，登记为残余风险 R12（[11 风险](../02-architecture/arc42/11-risks.md)）。生产部署要求启用数据盘加密（见[运维文档](../07-operations/README.md#配置项)）。
 

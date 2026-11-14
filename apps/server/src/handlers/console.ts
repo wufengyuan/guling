@@ -11,10 +11,12 @@ export function consoleHandlers(deps: ServerDeps): Record<string, Handler> {
   return {
     getSpaceConfig: async (req) => c.getSpaceConfig(requireCtx(req).principal, (req.params as { spaceId: string }).spaceId),
     putSpaceConfig: async (req) => c.putSpaceConfig(requireCtx(req).principal, (req.params as { spaceId: string }).spaceId, req.body as { revision: number; config: SpaceConfig }),
+    getTenantEgress: async (req) => ({ allowed: await c.getEgress(requireCtx(req).principal) }),
+    setTenantEgress: async (req) => ({ allowed: await c.setEgress(requireCtx(req).principal, (req.body as { allowed: boolean }).allowed) }),
     listModels: async (req) => (await c.listModels(requireCtx(req).principal)).map(modelDto),
     putModel: async (req) => {
-      const body = req.body as { backend: ModelEntry['backend']; backendModel: string; egress: boolean; keyRef?: string | null };
-      return modelDto(await c.putModel(requireCtx(req).principal, { name: (req.params as { name: string }).name, backend: body.backend, backendModel: body.backendModel, egress: body.egress, keyRef: body.keyRef ?? null }));
+      const body = req.body as { backend: ModelEntry['backend']; backendModel: string; egress: boolean; keyRef?: string | null; confirmEgress?: boolean };
+      return modelDto(await c.putModel(requireCtx(req).principal, { name: (req.params as { name: string }).name, backend: body.backend, backendModel: body.backendModel, egress: body.egress, keyRef: body.keyRef ?? null }, body.confirmEgress === true));
     },
     async deleteModel(req: FastifyRequest, reply: FastifyReply) {
       await c.removeModel(requireCtx(req).principal, (req.params as { name: string }).name);

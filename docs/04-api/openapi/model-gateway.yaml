@@ -1,0 +1,93 @@
+openapi: 3.1.0
+info:
+  title: 古灵模型网关（供内核实例）
+  version: 0.1.0
+  description: |
+    OpenAI 兼容的模型入口（规格 013，ADR-0020）。只在 kernel 网络地址监听；内核实例以实例绑定的凭据
+    `glm_<实例 id>.<MAC>` 认证（随实例失效）。网关按租户模型目录路由，实际出域（后端声明 ∪ 目录标志）的请求
+    先过规则版出域判定，含真实标识即拒绝并审计。错误结构为 OpenAI 风格（arc42 8.9 的例外：内核的 OpenAI 兼容
+    客户端只认这种结构）。客户端请求头不转发给后端，后端的响应头与错误正文不回传。
+servers:
+  - url: http://172.30.20.40:8090
+security:
+  - modelCredential: []
+paths:
+  /healthz:
+    get:
+      operationId: getModelGatewayHealth
+      x-req: [REQ-MOD-001]
+      description: 存活检查，不需认证。
+      security: []
+      responses:
+        '200': { description: 存活, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean } } } } } }
+  /v1/models:
+    get:
+      operationId: listGatewayModels
+      x-req: [REQ-MOD-001, REQ-MOD-002]
+      description: 平台默认模型 `guling-default` 与本租户模型目录中的虚拟名。
+      responses:
+        '200':
+          description: 模型列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: { type: string, enum: [list] }
+                  data: { type: array, items: { type: object, required: [id], properties: { id: { type: string }, object: { type: string }, owned_by: { type: string } } } }
+        '401': { $ref: '#/components/responses/Error' }
+  /v1/chat/completions:
+    post:
+      operationId: createChatCompletion
+      x-req: [REQ-MOD-001, REQ-EGR-002, REQ-EGR-004, REQ-MOD-003]
+      description: |
+        OpenAI 兼容的对话补全（流式与非流式）。请求体 ≤ 4 MiB；`model` 为目录虚拟名或 `guling-default`，转发时改写为后端
+        模型名。流式请求由网关补 `stream_options.include_usage` 用于计量；客户端未要求时不转发只含用量的块。租户或全局
+        不允许出域时，实际出域的请求改投平台默认本地后端。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model]
+              additionalProperties: true
+              properties:
+                model: { type: string }
+                messages: { type: array, items: { type: object } }
+                stream: { type: boolean }
+      responses:
+        '200': { description: 后端的补全结果（流式为 text/event-stream） }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '405': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
+        '502': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    modelCredential: { type: http, scheme: bearer, description: '实例绑定的模型凭据 glm_<实例 id>.<MAC>（规格 013）' }
+  responses:
+    Error:
+      description: |
+        错误。`code`：`invalid_credential`（401）、`egress_denied` / `egress_check_failed`（403，前者附 `rules`）、
+        `model_not_found`（404）、`invalid_request`（400）、`request_too_large`（413）、`backend_error`（502）、
+        `key_unavailable` / `backend_unavailable`（503）、`internal_error`（500）。消息为中文固定文本，不回显请求内容。
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: object
+                required: [type, code, message]
+                properties:
+                  type: { type: string }
+                  code: { type: string }
+                  message: { type: string }
+                  rules: { type: array, items: { type: string }, description: 命中的出域规则名（只有规则名，不含命中文本） }

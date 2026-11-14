@@ -14,6 +14,7 @@ const checked = validateConfig(env, {
   runtimeHostSecret: readSecret('RUNTIME_HOST_SECRET'),
   ...(readSecret('SERVER_SIGNING_KEY') ? { serverSigningKey: readSecret('SERVER_SIGNING_KEY')! } : {}),
   ...(readSecret('DATA_PLANE_PUBLIC_KEY') ? { dataPlanePublicKey: readSecret('DATA_PLANE_PUBLIC_KEY')! } : {}),
+  ...(readSecret('MODEL_TOKEN_KEY') ? { modelTokenKey: readSecret('MODEL_TOKEN_KEY')! } : {}),
 });
 if (!checked.ok) {
   console.error(checked.error);
@@ -28,7 +29,7 @@ const { db, deps } = composeServices(
     hosts: config.hosts,
     hostSecret: config.hostSecret,
     modelGatewayUrl: config.modelGatewayUrl,
-    modelIds: config.modelIds,
+    modelTokenKey: config.modelTokenKey,
     workspaceRoot: config.workspaceRoot,
     approvalTimeouts: config.approvalTimeouts,
     toolBusUrl: config.toolBusUrl,

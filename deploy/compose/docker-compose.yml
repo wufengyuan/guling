@@ -29,7 +29,7 @@ secrets:
   data_plane_signing_key: { file: ./.generated/secrets/data_plane_signing_key }
   data_plane_public_key: { file: ./.generated/secrets/data_plane_public_key }
   handle_master_key: { file: ./.generated/secrets/handle_master_key } # 实体句柄主密钥（规格 012）：只挂载给 data-plane
-  GULING_MODEL_KEY: { file: ./.generated/secrets/host/GULING_MODEL_KEY }
+  model_token_key: { file: ./.generated/secrets/model_token_key } # 实例模型凭据的 HMAC 密钥（规格 013）：只给 server 与 model-gateway
 
 volumes:
   pgdata: {}
@@ -129,10 +129,10 @@ services:
     image: guling-dsh-runtime:${DSH_VERSION}-dev
     environment:
       RUNTIME_HOST_SECRET_FILE: /run/secrets/runtime_host_secret
-      HOST_SECRETS_DIR: /run/secrets/host
+      # 规格 013：模型凭据按实例由 server 铸造、随启动计划投递；宿主不再持有共享模型密钥，只允许这一个实例密钥名
+      ALLOWED_INSTANCE_SECRETS: GULING_MODEL_KEY
     secrets:
       - runtime_host_secret
-      - { source: GULING_MODEL_KEY, target: /run/secrets/host/GULING_MODEL_KEY }
     volumes:
       - dsh-instances:/var/lib/guling/instances
       - workspaces:/data/ws:ro
@@ -169,8 +169,8 @@ services:
       DATABASE_URL_APP_FILE: /run/secrets/database_url_app
       RUNTIME_HOST_SECRET_FILE: /run/secrets/runtime_host_secret
       RUNTIME_HOSTS: ${DSH_VERSION}=http://runtime-dsh:7070
-      MODEL_GATEWAY_URL: http://sim-model:18900/v1 # 步骤 3.4 改为模型网关
-      GULING_ALLOW_SIM_MODEL: "1" # 仅本地 compose：生产镜像默认拒绝脚本化模型
+      MODEL_GATEWAY_URL: http://172.30.20.40:8090/v1 # 模型网关（规格 013）：只在 kernel 网络地址监听
+      MODEL_TOKEN_KEY_FILE: /run/secrets/model_token_key
       WORKSPACE_ROOT: /data/ws
       # 规格 010：guling 工具挂载由 data-plane 提供；服务之间一律用固定地址（同在两个网络上的服务名可能解析到没有监听的地址）
       TOOL_BUS_URL: http://172.30.20.30:8091/mcp
@@ -185,13 +185,13 @@ services:
       PORT: "8080"
       INTERNAL_HOST: 172.30.10.20
       INTERNAL_PORT: "8081"
-    secrets: [database_url_app, runtime_host_secret, server_signing_key, data_plane_public_key]
+    secrets: [database_url_app, runtime_host_secret, server_signing_key, data_plane_public_key, model_token_key]
     volumes:
       - workspaces:/data/ws
     depends_on:
       migrate: { condition: service_completed_successfully }
       runtime-dsh: { condition: service_healthy }
-      sim-model: { condition: service_healthy }
+      model-gateway: { condition: service_healthy }
       data-plane: { condition: service_healthy }
     read_only: true
     tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
@@ -269,7 +269,43 @@ services:
       retries: 40
     restart: unless-stopped
 
-  # 临时模型后端（脚本化模型，kernel 网络）。步骤 3.4 由模型网关取代。
+  # 模型网关（规格 013，ADR-0020）：内核唯一的模型入口与唯一接入 egress 网络的服务。只在 kernel 网络地址监听；
+  # 经 app 网络访问 postgres 与本地后端，经 egress 网络访问云端后端。
+  model-gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/node-app.Dockerfile
+      args: { APP: "@guling/model-gateway", APP_DIR: apps/model-gateway }
+    image: guling-model-gateway:dev
+    environment:
+      DATABASE_URL_APP_FILE: /run/secrets/database_url_app
+      MODEL_TOKEN_KEY_FILE: /run/secrets/model_token_key
+      MODEL_GATEWAY_HOST: 172.30.20.40
+      MODEL_GATEWAY_PORT: "8090"
+      # 每个后端必须声明是否在域外（部署事实）。本地栈中"云端"（openai-compatible）也由脚本化模型扮演，但按出域处理、逐次检查。
+      BACKENDS: '{"sim":{"url":"http://172.30.10.50:18900/v1","egress":false},"openai-compatible":{"url":"http://172.30.10.50:18900/v1","egress":true}}'
+      DEFAULT_LOCAL: '{"backend":"sim","model":"sim-orchestrator"}'
+      IDENTIFIER_FORMATS: '[{"name":"synth-mrn","pattern":"SYN\\d{8}","ignoreCase":true}]'
+      GULING_ALLOW_SIM_MODEL: "1" # 仅本地 compose：生产环境拒绝脚本化模型后端
+    secrets: [database_url_app, model_token_key]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      sim-model: { condition: service_healthy }
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      kernel: { ipv4_address: 172.30.20.40 }
+      app: { ipv4_address: 172.30.10.60 }
+      egress: {}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://172.30.20.40:8090/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  # 脚本化模型（本地栈的模型后端）：只在 app 网络，经模型网关访问；kernel 网络访问不到它（规格 013）。
   sim-model:
     build:
       context: ../..
@@ -282,7 +318,8 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    networks: [kernel]
+    networks:
+      app: { ipv4_address: 172.30.10.50 }
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:18900/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 3s

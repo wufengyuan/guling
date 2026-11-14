@@ -3,6 +3,7 @@
 // (worst case: audit writes serialise per tenant). Measures credential check, context lookups, PDP and the audit
 // write; the connector answers in-process and its (zero) time is not counted. Exits non-zero when P95 ≥ 20 ms.
 // BENCH_SCENARIO=handles (spec 012 AC9): each result carries 10 identifiers (5 known, 5 new) and one handle is resolved.
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,7 +28,7 @@ const tools = await startToolServer();
 const config = localDbConfig();
 const TENANTS = Number(process.env.BENCH_TENANTS ?? 1);
 const rootDir = mkdtempSync(join(tmpdir(), 'guling-bench-'));
-const opts = (plan: { args: string[] }) => ({ rootDir, secrets: { GULING_MODEL_KEY: 'k' }, allowedEntries: [plan.args[0]!], allowedEnv: ['HOME'] });
+const opts = (plan: { args: string[] }) => ({ rootDir, secrets: {}, allowedEntries: [plan.args[0]!], allowedEnv: ['HOME'], allowedInstanceSecrets: ['GULING_MODEL_KEY'] });
 const launcher: RuntimeLauncher = {
   launch: async (_h, plan) => launchLocal(plan, opts(plan)),
   relaunch: async (_h, _id, plan) => relaunchLocal(plan, opts(plan)),
@@ -41,7 +42,7 @@ const { db, deps } = composeServices(
     hosts: { '1.0.0': 'local' },
     hostSecret: '',
     modelGatewayUrl: sim.url,
-    modelIds: ['sim-orchestrator'],
+    modelTokenKey: randomBytes(32),
     workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-bench-ws-')),
     toolBusUrl: tools.url,
     dataPlaneInternalUrl: 'http://127.0.0.1:9',

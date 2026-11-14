@@ -223,6 +223,18 @@ importers:
         specifier: workspace:*
         version: link:../../packages/mcp-kit
 
+  apps/model-gateway:
+    dependencies:
+      '@guling/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@guling/crypto':
+        specifier: workspace:*
+        version: link:../../packages/crypto
+      '@guling/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+
   apps/runtime-host:
     dependencies:
       '@guling/kernel-port':

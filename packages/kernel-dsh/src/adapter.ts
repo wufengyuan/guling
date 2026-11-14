@@ -1,4 +1,4 @@
-import { KernelError, type InstanceRequest, type KernelAdapter, type KernelCapabilities, type KernelDescriptor, type KernelDriver, type KernelProfile, type LaunchPlan, type StdioChannel } from '@guling/kernel-port';
+import { KernelError, type InstanceRequest, type KernelAdapter, type KernelCapabilities, type KernelDescriptor, type KernelDriver, type KernelProfile, type StdioChannel, type AdapterLaunchPlan } from '@guling/kernel-port';
 import { compilePatches } from './compile.ts';
 import { DIALECTS, dialectFor } from './dialects/index.ts';
 import type { DshDialect } from './dialects/types.ts';
@@ -41,7 +41,7 @@ export class DshAdapter implements KernelAdapter {
     return this.dialect.toolName(mount, tool);
   }
 
-  plan(request: InstanceRequest): LaunchPlan {
+  plan(request: InstanceRequest): AdapterLaunchPlan {
     const patches = compilePatches(this.dialect, request.profile);
     return {
       instanceId: request.instanceId,

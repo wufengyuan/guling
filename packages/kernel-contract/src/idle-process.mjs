@@ -10,7 +10,12 @@ try {
 } catch {
   sessions = {};
 }
-process.stdout.write(`${JSON.stringify({ type: 'state', sessions })}\n`);
+// Like a real kernel, the model credential comes from the environment (spec 013): report the injected secrets
+// (everything but the launcher's own variables) so the in-process driver can send them to the model endpoint.
+const own = new Set(['PATH', 'HOME', 'TMPDIR', 'LANG', 'TZ']);
+// Only *_KEY variables (the model credential), not the whole environment.
+const secrets = Object.fromEntries(Object.entries(process.env).filter(([k]) => !own.has(k) && /^[A-Z][A-Z0-9_]*_KEY$/.test(k)));
+process.stdout.write(`${JSON.stringify({ type: 'state', sessions, secrets })}\n`);
 let buffer = '';
 process.stdin.on('data', (chunk) => {
   buffer += chunk.toString();

@@ -42,8 +42,8 @@ server（`apps/server`）主要环境变量。密钥一律以 `<名称>_FILE` �
 | `DATABASE_URL_APP_FILE` | 应用角色连接串文件 | 必填 |
 | `RUNTIME_HOSTS` | `<内核版本>=<runtime-host 地址>`，逗号分隔；compose 取支持矩阵生产版本 | 必填 |
 | `RUNTIME_HOST_SECRET_FILE` | runtime-host 共享密钥文件 | 配置了 `RUNTIME_HOSTS` 时必填且至少 16 位，否则拒绝启动 |
-| `MODEL_GATEWAY_URL` | 模型网关地址（3.4 之前为 sim-model） | 生产拒绝 sim-model，除非 `GULING_ALLOW_SIM_MODEL=1`（只用于本地 compose） |
-| `MODEL_IDS` | 模型列表，首个为默认 | — |
+| `MODEL_GATEWAY_URL` | 模型网关地址（compose `http://172.30.20.40:8090/v1`）；空间的模型路由名即请求的模型名，未配置为 `guling-default` | 生产拒绝直接指向 sim-model |
+| `MODEL_TOKEN_KEY_FILE` | 实例模型凭据的 HMAC 密钥（64 位十六进制，与模型网关相同；规格 013） | 必填；轮换需要重启所有内核实例（凭据不含密钥版本）；4.3 迁入 OpenBao |
 | `WORKSPACE_ROOT` | 工作目录根（共享卷，server 读写、运行时只读） | — |
 | `TOOL_BUS_URL` | 数据平面 MCP 端点，`http(s)://<主机>[:端口]/mcp`；挂载地址为 `${TOOL_BUS_URL}/i/<实例>` | 必填；路径必须恰为 `/mcp`，不得含凭据、查询、片段 |
 | `DATA_PLANE_INTERNAL_URL` | 数据平面内部接口基础地址（写操作执行） | 必填 |
@@ -68,6 +68,20 @@ data-plane（`apps/data-plane`）环境变量：
 | `INTERNAL_HOST` / `INTERNAL_PORT` | 内部接口监听（默认 127.0.0.1:8092） | 只绑定 app 网络地址（compose 172.30.10.30） |
 | `HANDLE_MASTER_KEY_FILE` | 实体句柄主密钥文件：64 位小写十六进制（32 字节），只接受文件方式（规格 012） | 必填；格式不对拒绝启动；与库中已登记的指纹不一致（`handle.key-mismatch`）拒绝启动——说明用了另一把主密钥，旧句柄将全部无法解析，须找回原密钥，不得清空指纹表 |
 | `CONNECTORS` | JSON：`[{"name":"…","url":"…"}]`（compose 默认注册合成连接器 `synth`：`http://172.30.30.40:9101/mcp`） | 连接器名 `^[a-z][a-z0-9-]{1,30}$`，不得以 `guling` 开头、不得为 `ask`；URL 不得含凭据；不合规拒绝启动 |
+
+model-gateway（`apps/model-gateway`，规格 013）环境变量：
+
+| 变量 | 说明 | 生产要求 |
+|---|---|---|
+| `DATABASE_URL_APP_FILE` | 应用角色连接串文件（R18：4.3 改为专用角色） | 必填 |
+| `MODEL_TOKEN_KEY_FILE` | 与 server 相同的实例凭据密钥（只接受文件） | 必填，64 位十六进制 |
+| `MODEL_GATEWAY_HOST` / `MODEL_GATEWAY_PORT` | 监听（compose 172.30.20.40:8090，只绑定 kernel 网络地址） | 必须是 kernel 网络地址 |
+| `BACKENDS` | JSON：`{ "<后端>": { "url": "…/v1", "egress": true / false } }`；后端名为 sim / ollama / deepseek / openai-compatible | `egress` 必填，按后端的实际位置如实声明（它决定是否做出域检查）；生产使用 `sim` 须 `GULING_ALLOW_SIM_MODEL=1` |
+| `DEFAULT_LOCAL` | JSON：`{ "backend": "sim" / "ollama", "model": "…" }`，平台默认模型 `guling-default` 与全域内改投的目标 | 后端须声明 `egress: false` |
+| `IDENTIFIER_FORMATS` | JSON：`[{ "name": "…", "pattern": "…", "ignoreCase"? }]`，部署登记的标识格式（≤ 20 条） | 只登记简单格式（避免回溯，R20） |
+| `EGRESS_ENABLED` | `false` 时所有租户的出域请求改投本地（全域内版部署） | — |
+
+出域开关：租户默认不允许出域，租户管理员在控制台模型目录页开启。告警：`egress.denied`（出域请求含标识被拒，审计中有规则名）、`egress.check-failed`（判定异常，已拒绝）、`usage.write-failed`（计量写入失败，不影响请求）、`gateway.failed`。被拒的会话会持续被拒（含标识的消息留在上下文中），用户需新建会话。runtime-dsh 配 `ALLOWED_INSTANCE_SECRETS=GULING_MODEL_KEY`，不再持有共享模型密钥（`MODEL_GATEWAY_KEY` 已移除，`stack:up` 会删除旧的 `secrets/host` 目录）。
 
 合成临床连接器 `connector-synthetic`（`apps/connectors/synthetic-clinical`，规格 011）环境变量：`BUS_PUBLIC_KEY_FILE`（数据平面公钥，必填）、`BUS_KID`（默认 `data-plane`，须与数据平面签名密钥一致）、`HOST` / `PORT`（compose 172.30.30.40:9101，内部网络 `connectors`，无外网）。数据只含合成数据、按租户由种子派生；医嘱草稿只在进程内存，**重启即清空**。空间要使用它，在控制台空间配置的"按角色的工具白名单"中写入 `synth_<工具>`（如 `member: synth_patient_search, synth_lab_results`）；`defaultScope` 为 `own` 时成员只看到所在诊疗组的患者。
 

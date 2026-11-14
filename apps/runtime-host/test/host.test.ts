@@ -181,3 +181,45 @@ describe('REQ-KER-008 runtime-host', () => {
     expect(list.map((i) => i.instanceId)).not.toContain(id);
   });
 });
+
+describe('REQ-MOD-001 runtime-host 实例凭据（规格 013 AC2）', () => {
+  let host: RuntimeHost;
+  beforeAll(async () => {
+    host = await startRuntimeHost({
+      secret: SECRET,
+      secrets: {},
+      rootDir: mkdtempSync(join(tmpdir(), 'rh-inst-')),
+      allowedCommands: [process.execPath],
+      allowedEntries: [ENTRY],
+      allowedFlags: [],
+      allowedEnv: ['HOME'],
+      allowedInstanceSecrets: ['GULING_MODEL_KEY'],
+    });
+  });
+  afterAll(async () => host.close());
+
+  it('injects the plan\'s instance credential; the value never appears in responses', async () => {
+    const value = 'glm_rh-inst-1.MAC-value_123';
+    const res = await post(host.url, { ...echoPlan('rh-inst-1'), instanceSecrets: { GULING_MODEL_KEY: value } });
+    expect(res.status).toBe(201);
+    expect(await res.text()).not.toContain(value);
+    const listed = await (await fetch(`${host.url}/instances`, { headers: { authorization: `Bearer ${SECRET}` } })).text();
+    expect(listed).not.toContain(value);
+    const channel = await launchRemote({ baseUrl: host.url, secret: SECRET }, { ...echoPlan('rh-inst-2'), instanceSecrets: { GULING_MODEL_KEY: value } });
+    const reader = channel.readable.getReader();
+    const first = new TextDecoder().decode((await reader.read()).value);
+    expect(first).toContain(`key=${value}`);
+    await channel.kill();
+  });
+
+  it('refuses names the host does not allow and bad values, without echoing them', async () => {
+    const r1 = await post(host.url, { ...echoPlan('rh-inst-3', { secretEnv: ['NODE_OPTIONS'] }), instanceSecrets: { NODE_OPTIONS: '--import.evil-module' } });
+    expect(r1.status).toBe(422); // passes the plan schema, refused by the host's list
+    expect(await r1.text()).not.toContain('evil-module');
+    const r2 = await post(host.url, { ...echoPlan('rh-inst-4'), instanceSecrets: { GULING_MODEL_KEY: 'has space secret' } });
+    expect(r2.status).toBe(400);
+    expect(await r2.text()).not.toContain('has space secret');
+    // Without the instance value there is no fallback.
+    expect((await post(host.url, echoPlan('rh-inst-5'))).status).toBe(422);
+  });
+});

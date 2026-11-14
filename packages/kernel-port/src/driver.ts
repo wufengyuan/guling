@@ -1,6 +1,6 @@
 import type { KernelCapabilities, KernelDescriptor } from './capabilities.ts';
 import type { HarnessEvent } from './events.ts';
-import type { LaunchPlan, StdioChannel } from './launch.ts';
+import type { AdapterLaunchPlan, StdioChannel } from './launch.ts';
 import type { KernelProfile, ToolMount } from './profile.ts';
 
 export interface OpenSessionRequest {
@@ -48,7 +48,8 @@ export interface KernelAdapter {
   /** Model-facing name of a tool from a mounted tool server. */
   mountedToolName(mount: string, tool: string): string;
   /** Pure: compiles the profile into a launch plan executed by runtime-host. */
-  plan(request: InstanceRequest): LaunchPlan;
+  /** The adapter's plan; per-instance secrets are added by the platform (`withInstanceSecrets`, ADR-0020). */
+  plan(request: InstanceRequest): AdapterLaunchPlan;
   /** Wraps a running process's stdio into a driver; resolves after the protocol handshake. */
   connect(channel: StdioChannel, profile: KernelProfile): Promise<KernelDriver>;
 }

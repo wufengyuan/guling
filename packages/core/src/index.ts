@@ -67,3 +67,5 @@ export {
 export { DATA_LEVELS, allowedLevelFor, decide, redact, toolMetaProblem, type DataLevel, type Decision, type DecisionKind, type PolicyInput, type ToolDescriptor, type ToolKind } from './tool-policy.ts';
 export { GatewayRefusal, ToolBusService, passThroughGuard, type ApprovalGateway, type ConnectorClaims, type ConnectorInvoker, type ConnectorResult, type DecisionEvents, type InputGuard, type PepDecisionPayload, type ToolCallResult, type ToolCatalog, type ToolContext, type ToolContextSource, type ToolWriteRecord, type ToolWriteStatus, type ToolWriteStore, type ToolWriteSweepSource, type WriteExecutor, type WriteOutcome } from './tool-bus.ts';
 export { HandleService, type HandleCollector, type HandleRow, type HandleStore } from './entity-handles.ts';
+export { compileFormats, idCardCheckDigit, scanRequest, type EgressHit, type IdentifierFormat } from './egress-guard.ts';
+export { DEFAULT_MODEL, GatewayError, ModelGatewayService, type GatewayAuth, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type ResolvedRoute, type UsageOutcome, type UsageRow, type UsageSink } from './model-gateway.ts';

@@ -689,7 +689,10 @@ paths:
       operationId: putModel
       x-req: [REQ-MOD-002]
       tags: [admin]
-      description: 新增或修改模型目录条目（租户管理员）。密钥引用只接受 OpenBao 路径，不接受密钥本身。
+      description: |
+        新增或修改模型目录条目（租户管理员）。密钥引用只接受 OpenBao 路径，不接受密钥本身。被空间引用的模型改为可能出域（标为出域，
+        或后端不是 sim / ollama）时返回 409，`code` 为 `egress-confirmation-required`，`details` 列出受影响空间（名称与 id）；带
+        `confirmEgress: true` 重发才保存，审计记录受影响空间（规格 013 AC6）。名称 `guling-default` 为平台保留（400）。
       parameters:
         - $ref: '#/components/parameters/ModelName'
       requestBody:
@@ -706,6 +709,7 @@ paths:
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
     delete:
       operationId: deleteModel
@@ -720,6 +724,40 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/tenant/egress:
+    get:
+      operationId: getTenantEgress
+      x-req: [REQ-EGR-004]
+      tags: [admin]
+      description: 本租户是否允许出域（租户管理员或任一空间负责人可读）。
+      responses:
+        '200':
+          description: 出域开关
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TenantEgress' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: setTenantEgress
+      x-req: [REQ-EGR-004]
+      tags: [admin]
+      description: 开启或关闭本租户出域（租户管理员）。关闭时出域模型的请求改用本地模型（全域内模式）。修改写入审计 `tenant.egress-changed`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TenantEgress' }
+      responses:
+        '200':
+          description: 已保存
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TenantEgress' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
   /api/admin/kernels:
     get:
@@ -894,6 +932,13 @@ components:
           type: [string, 'null']
           description: 本租户的 OpenBao 路径 openbao:kv/guling/<tenant_id>/models/<名称>（服务端核对 tenant_id）；null 表示不需要密钥
           pattern: '^openbao:kv/guling/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/models/[a-z0-9-]{1,64}$'
+        confirmEgress: { type: boolean, description: 确认被空间引用的模型改为可能出域（见 409 egress-confirmation-required） }
+    TenantEgress:
+      type: object
+      additionalProperties: false
+      required: [allowed]
+      properties:
+        allowed: { type: boolean, description: 是否允许出域（默认否） }
     ModelEntry:
       type: object
       additionalProperties: false

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { launchLocal, relaunchLocal } from '@guling/runtime-launcher';
 import { FakeKernelAdapter, runContractSuite } from '../src/index.ts';
 
-const policy = (plan: { args: string[] }) => ({ allowedEntries: [plan.args[0]!], allowedEnv: ['HOME'] });
+const policy = (plan: { args: string[] }) => ({ allowedEntries: [plan.args[0]!], allowedEnv: ['HOME'], allowedInstanceSecrets: ['GULING_MODEL_KEY'] });
 
 runContractSuite('fake', async () => {
   const rootDir = mkdtempSync(join(tmpdir(), 'guling-fake-instances-'));

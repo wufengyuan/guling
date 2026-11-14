@@ -19,6 +19,9 @@ status: approved (autonomous, 2026-11-13)
 | 会话代理 | session proxy | 记录会话归属、按空间路由到实例、代替用户与 DSH 通信的古灵组件 |
 | 会话凭据（上下文令牌） | session credential / context token | 会话代理在建会话时生成的不透明随机凭据（前缀 `gls_`），作为工具总线挂载的请求头随每次工具调用到达 PEP；数据平面只存哈希，按凭据查出会话当前的租户、空间、用户、角色、用途、数据范围；模型看不到也改不了；会话关闭或吊销即失效（ADR-0010）；步骤 3.1 起由数据平面工具总线的 PEP 校验（此前由 server 的临时 `guling` 端点校验） |
 | runtime-host 密钥 | runtime host secret | server 访问 runtime-host 的共享密钥；另有每实例一次性 attach 令牌 |
+| 实例模型凭据 | instance model credential（`glm_`） | server 为每个内核实例铸造的模型网关凭据 `glm_<实例 id>.<MAC>`，经启动计划注入实例环境变量；网关据此识别租户，实例停止即失效（规格 013，ADR-0020） |
+| 实际出域 | effective egress | 模型请求是否离开私有域，按"网关后端声明为域外 或 目录标为出域"判定，不信任租户填写的一方（规格 013） |
+| 全域内模式 | all-in-domain | 租户（或整个部署）不允许出域：实际出域的模型请求改投本地默认模型；租户默认处于该模式（REQ-EGR-004） |
 | 服务令牌 | service token | 平台内服务之间使用的短期签名令牌，不进入内核 |
 | PEP | policy enforcement point | 策略执行点：每次工具调用判定允许 / 裁剪 / 拒绝 / 转审批 |
 | PDP | policy decision point | 策略决策点：给出判定结果与义务（裁剪字段、行过滤、审批） |

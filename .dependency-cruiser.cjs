@@ -63,6 +63,13 @@ module.exports = {
       },
     },
     {
+      name: 'model-gateway-boundaries',
+      comment: '模型网关只依赖领域、数据库与加密（规格 013）；不得引用 server、数据平面、连接器或内核',
+      severity: 'error',
+      from: { path: '^apps/model-gateway/src/' },
+      to: { pathNot: ['^apps/model-gateway/src/', '^packages/(core|db|crypto)/'], dependencyTypesNot: ['core'] },
+    },
+    {
       name: 'connectors-boundaries',
       comment: '连接器只依赖 mcp-kit、crypto 与 zod（规格 011）；不得引用领域、数据库、server、数据平面或内核',
       severity: 'error',

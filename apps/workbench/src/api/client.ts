@@ -12,11 +12,14 @@ export type Purpose = Session['purpose'];
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string, message: string) {
+  /** Safe-to-show details from the server (e.g. affected spaces). */
+  readonly details: string[];
+  constructor(status: number, code: string, message: string, details: string[] = []) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -40,8 +43,9 @@ export async function request<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path
   }
   if (res.status === 401 && !options.quiet401) onUnauthenticated();
   if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { code?: string; message?: string };
-    throw new ApiError(res.status, err.code ?? 'error', err.message ?? `请求失败（${res.status}）`);
+    const err = (await res.json().catch(() => ({}))) as { code?: string; message?: string; details?: unknown };
+    const details = Array.isArray(err.details) ? err.details.filter((d): d is string => typeof d === 'string') : [];
+    throw new ApiError(res.status, err.code ?? 'error', err.message ?? `请求失败（${res.status}）`, details);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;

@@ -104,6 +104,19 @@ export async function startSimModel(options: SimModelOptions = {}): Promise<SimM
           requests.push({ at: Date.now(), path, headers: req.headers, body });
           // Recorded for tests; bounded so a long-running compose service does not grow without limit.
           if (requests.length > 1000) requests.splice(0, requests.length - 1000);
+          // [[fail:403]] (or 401 / 429 / 500 / 503) in the last user message: answer with that HTTP error, like the
+          // model gateway refusing a request (spec 013 contract case e). The error body is fixed text.
+          // The current turn: user messages after the last assistant message (harnesses append reminder messages).
+          const turn: unknown[] = [];
+          for (const m of [...(body.messages ?? [])].toReversed()) {
+            if (m.role === 'assistant') break;
+            if (m.role === 'user') turn.push(m.content);
+          }
+          const fail = /\[\[fail:(401|403|429|500|503)\]\]/.exec(JSON.stringify(turn));
+          if (fail) {
+            json(res, Number(fail[1]), { error: { type: 'permission_error', code: 'sim_failure', message: 'sim-model scripted failure' } });
+            return;
+          }
           const reply = decide(body);
           const promptTokens = estimateTokens(body);
           if (body.stream) streamCompletion(res, body, reply, promptTokens);

@@ -4,9 +4,10 @@ import type { RuntimeLauncher } from '@guling/core';
 import type { LaunchPlan, StdioChannel } from '@guling/kernel-port';
 import { launchLocal, relaunchLocal } from '@guling/runtime-launcher';
 
-export function localTestLauncher(rootDir: string, secrets: Record<string, string> = { K: 'k', GULING_MODEL_KEY: 'k' }): RuntimeLauncher & { channels: Map<string, StdioChannel> } {
+export function localTestLauncher(rootDir: string, secrets: Record<string, string> = { K: 'k' }): RuntimeLauncher & { channels: Map<string, StdioChannel> } {
   const channels = new Map<string, StdioChannel>();
-  const options = (plan: LaunchPlan) => ({ rootDir, secrets, allowedEntries: [plan.args[0]!], allowedEnv: ['HOME'] });
+  // Like the compose runtime-host: the model credential comes per instance in the plan (spec 013), never from the host.
+  const options = (plan: LaunchPlan) => ({ rootDir, secrets, allowedEntries: [plan.args[0]!], allowedEnv: ['HOME'], allowedInstanceSecrets: ['GULING_MODEL_KEY'] });
   return {
     channels,
     async launch(_host, plan) {

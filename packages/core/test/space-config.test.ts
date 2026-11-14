@@ -29,11 +29,18 @@ function setup() {
       models.set(e.name, m);
       return m;
     },
-    lockShared: async (_t, names) => names.filter((n) => models.has(n)).map((n) => ({ name: n, egress: models.get(n)!.egress })),
+    lockShared: async (_t, names) => names.filter((n) => models.has(n)).map((n) => ({ name: n, egress: models.get(n)!.egress, backend: models.get(n)!.backend })),
     lockForDelete: async (_t, n) => models.get(n),
-    referencedBy: async (_t, n) => [...spaces.entries()].filter(([, s]) => JSON.stringify((s.raw as Partial<SpaceConfig>).modelRoute ?? {}).includes(`"${n}"`)).map(([id]) => id),
+    referencedBy: async (_t, n) => [...spaces.entries()].filter(([, s]) => JSON.stringify((s.raw as Partial<SpaceConfig>).modelRoute ?? {}).includes(`"${n}"`)).map(([id]) => ({ id, name: `空间-${id.slice(0, 4)}` })),
     remove: async (_t, n) => void models.delete(n),
+    getEgress: async () => egress.allowed,
+    setEgress: async (_t, allowed) => {
+      const before = egress.allowed;
+      egress.allowed = allowed;
+      return before;
+    },
   };
+  const egress = { allowed: false };
   const audits: AuditEvent[] = [];
   const searched: { limit: number }[] = [];
   let scans = 0;
@@ -174,7 +181,7 @@ describe('REQ-AUD-002 AC7 审计查询权限', () => {
       let calls = 0;
       const svc = new ConsoleService({
         configs: { lockForUpdate: async () => undefined, read: async () => undefined, write: async () => undefined },
-        models: { list: async () => [], upsert: async () => { throw new Error('unused'); }, lockShared: async () => [], lockForDelete: async () => undefined, referencedBy: async () => [], remove: async () => undefined },
+        models: { list: async () => [], upsert: async () => { throw new Error('unused'); }, lockShared: async () => [], lockForDelete: async () => undefined, referencedBy: async () => [], remove: async () => undefined, getEgress: async () => false, setEgress: async () => false },
         auditQuery: { search: async () => [], rows: () => (calls++ === 0 ? new Promise(() => undefined) : Promise.resolve([])) },
         audit: { record: () => undefined },
       });
@@ -200,5 +207,44 @@ describe('REQ-AUD-002 AC7 审计查询权限', () => {
     expect([admin, owner, auditor, member].map((p) => can(p, 'model.list'))).toEqual([true, true, false, false]);
     expect([admin, owner, auditor, member].map((p) => can(p, 'model.manage'))).toEqual([true, false, false, false]);
     expect([admin, owner, auditor, member].map((p) => can(p, 'space.config.read', { spaceId: S }))).toEqual([true, true, true, false]);
+  });
+});
+
+describe('REQ-EGR-004 全域内开关（规格 013 AC5）', () => {
+  it('defaults to no egress; only tenant admins change it, audited with before and after; the default model name is reserved', async () => {
+    const { svc, audits } = setup();
+    expect(await svc.getEgress(admin)).toBe(false);
+    await expect(svc.setEgress(member, true)).rejects.toMatchObject({ status: 403 });
+    expect(await svc.setEgress(admin, true)).toBe(true);
+    expect(await svc.getEgress(admin)).toBe(true);
+    expect(audits.at(-1)).toMatchObject({ type: 'tenant.egress-changed', actor: admin.memberId, before: { allowed: false }, after: { allowed: true } });
+    await expect(svc.putModel(admin, { name: 'guling-default', backend: 'sim', backendModel: 'x', egress: false, keyRef: null })).rejects.toMatchObject({ status: 400 });
+  });
+});
+
+describe('REQ-EGR-004 出域影响确认（规格 013 AC6）', () => {
+  it('a routed model becoming possibly-egress (flag or backend) needs confirmation; the audit names the spaces', async () => {
+    const { svc, audits, models } = setup();
+    await svc.putModel(admin, { name: 'local-x', backend: 'ollama', backendModel: 'q', egress: false, keyRef: null });
+    const v = await svc.getSpaceConfig(admin, S);
+    await svc.putSpaceConfig(admin, S, { revision: v.revision, config: cfg({ modelRoute: { orchestrator: 'local-x' } }) });
+    // Same in-domain backend kind: no confirmation needed.
+    await svc.putModel(admin, { name: 'local-x', backend: 'ollama', backendModel: 'q2', egress: false, keyRef: null });
+    // Backend changed to one the server cannot vouch for: possibly egress.
+    const err = await svc.putModel(admin, { name: 'local-x', backend: 'openai-compatible', backendModel: 'q', egress: false, keyRef: null }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 409, publicCode: 'egress-confirmation-required' });
+    expect((err as { details: string[] }).details).toEqual([expect.stringContaining(S)]);
+    expect(models.get('local-x')!.backend).toBe('ollama'); // not saved
+    await svc.putModel(admin, { name: 'local-x', backend: 'openai-compatible', backendModel: 'q', egress: false, keyRef: null }, true);
+    expect(audits.at(-1)).toMatchObject({ type: 'model.upserted', after: { affectedSpaces: [S] } });
+    // Already possibly egress: no further confirmation.
+    await svc.putModel(admin, { name: 'local-x', backend: 'openai-compatible', backendModel: 'q', egress: true, keyRef: null });
+  });
+
+  it('a space owner may not newly route to a possibly-egress model, even one flagged in-domain', async () => {
+    const { svc } = setup();
+    await svc.putModel(admin, { name: 'compat', backend: 'openai-compatible', backendModel: 'x', egress: false, keyRef: null });
+    const v = await svc.getSpaceConfig(owner, S);
+    await expect(svc.putSpaceConfig(owner, S, { revision: v.revision, config: cfg({ modelRoute: { orchestrator: 'compat' } }) })).rejects.toMatchObject({ status: 403 });
   });
 });

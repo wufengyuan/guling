@@ -137,8 +137,12 @@ export interface components {
             }[];
             launchDir: string;
             dirs?: string[];
-            /** @description 由宿主按名注入的密钥变量；值永不随计划传输 */
+            /** @description 由宿主按名注入的密钥变量；值来自宿主密钥，或（只限宿主允许的实例密钥名）计划的 instanceSecrets */
             secretEnv?: string[];
+            /** @description 实例密钥（规格 013，ADR-0020）：如实例绑定的模型网关凭据。名称须在 secretEnv 中、不得在 env 中，且须在宿主允许的实例密钥名单内（否则 422）；值只含 A–Z、a–z、0–9、点、下划线、连字符，≤ 512 字符。宿主不在响应、错误详情与日志中回显。 */
+            instanceSecrets?: {
+                [key: string]: string;
+            };
             /** @description 原地重启时保留的内核状态目录（单段路径、属于 dirs；ADR-0017）；宿主不读其内容 */
             stateDirs?: string[];
         };

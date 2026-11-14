@@ -1,6 +1,6 @@
 // Runtime pool (ADR-0003, spec 003 AC1–AC3, AC8, AC9b): space-config-keyed DSH instances behind runtime-host.
 import { createHash, randomBytes } from 'node:crypto';
-import type { HarnessEvent, KernelAdapter, KernelDriver, KernelProfile, LaunchPlan, StdioChannel } from '@guling/kernel-port';
+import { withInstanceSecrets, type HarnessEvent, type KernelAdapter, type KernelDriver, type KernelProfile, type LaunchPlan, type StdioChannel } from '@guling/kernel-port';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import { DomainError } from './errors.ts';
@@ -105,6 +105,7 @@ export function instanceIdOf(tenantId: string, routeKey: string): string {
 export class RuntimePool {
   private readonly store: InstanceStore;
   private readonly launcher: RuntimeLauncher;
+  private readonly instanceSecrets: ((instanceId: string, profile: KernelProfile) => Record<string, string>) | undefined;
   private readonly kernels: KernelRegistry;
   private readonly clock: Clock;
   private readonly max: number;
@@ -130,7 +131,18 @@ export class RuntimePool {
   private healthTimer: NodeJS.Timeout | undefined;
   private stopped = false;
 
-  constructor(deps: { store: InstanceStore; launcher: RuntimeLauncher; kernels: KernelRegistry; clock?: Clock }, options: PoolOptions = {}) {
+  constructor(
+    deps: {
+      store: InstanceStore;
+      launcher: RuntimeLauncher;
+      kernels: KernelRegistry;
+      clock?: Clock;
+      /** Per-instance secrets added to every plan (ADR-0020: the instance-bound model gateway credential). */
+      instanceSecrets?: (instanceId: string, profile: KernelProfile) => Record<string, string>;
+    },
+    options: PoolOptions = {},
+  ) {
+    this.instanceSecrets = deps.instanceSecrets;
     this.store = deps.store;
     this.launcher = deps.launcher;
     this.kernels = deps.kernels;
@@ -280,11 +292,14 @@ export class RuntimePool {
     const id = instanceIdOf(tenantId, routeKey);
     const record: InstanceRecord = { id, tenantId, routeKey, kernelVersion, dialect: binding.adapter.descriptor.dialect, host: binding.host, status: 'starting', activeSessions: 0, restarts };
     await this.store.insert(record);
-    const plan = binding.adapter.plan({ instanceId: id, profile });
+    let plan: LaunchPlan;
     let channel: StdioChannel;
     let driver: KernelDriver;
     this.launching.add(id);
     try {
+      // Only the platform sets instance secrets (ADR-0020): whatever an adapter put there is dropped.
+      const { instanceSecrets: _ignored, ...adapterPlan } = binding.adapter.plan({ instanceId: id, profile }) as LaunchPlan;
+      plan = withInstanceSecrets(adapterPlan, this.instanceSecrets?.(id, profile) ?? {});
       channel = await this.launcher.launch(binding.host, plan);
       driver = await binding.adapter.connect(channel, profile);
     } catch (error) {

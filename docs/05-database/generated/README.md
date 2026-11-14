@@ -4,7 +4,7 @@
 
 | Name                                                                | Columns | Comment | Type       |
 | ------------------------------------------------------------------- | ------- | ------- | ---------- |
-| [public.tenants](public.tenants.md)                                 | 5       |         | BASE TABLE |
+| [public.tenants](public.tenants.md)                                 | 6       |         | BASE TABLE |
 | [public.members](public.members.md)                                 | 11      |         | BASE TABLE |
 | [public.spaces](public.spaces.md)                                   | 7       |         | BASE TABLE |
 | [public.space_members](public.space_members.md)                     | 4       |         | BASE TABLE |
@@ -20,6 +20,7 @@
 | [public.tool_writes](public.tool_writes.md)                         | 9       |         | BASE TABLE |
 | [public.entity_handles](public.entity_handles.md)                   | 6       |         | BASE TABLE |
 | [public.handle_key_fingerprints](public.handle_key_fingerprints.md) | 3       |         | BASE TABLE |
+| [public.model_usage](public.model_usage.md)                         | 10      |         | BASE TABLE |
 
 ## Stored procedures and functions
 
@@ -190,6 +191,8 @@
 | public.ops_stale_tool_writes            | record           | p_status text, p_older_than_seconds integer, p_limit integer | FUNCTION |
 | public.auth_tool_context                | record           | p_credential_hash text                                       | FUNCTION |
 | public.register_handle_key              | bool             | p_scheme smallint, p_fingerprint text                        | FUNCTION |
+| public.set_tenant_egress                | bool             | p_allowed boolean                                            | FUNCTION |
+| public.auth_model_instance              | record           | p_instance_id text                                           | FUNCTION |
 
 ## Relations
 

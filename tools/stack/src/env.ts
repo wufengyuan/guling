@@ -1,9 +1,9 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /** Secrets generated once per machine and stored in deploy/compose/.env (gitignored). */
-const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET', 'MODEL_GATEWAY_KEY', 'DEMO_ADMIN_PASSWORD'] as const;
+const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET', 'DEMO_ADMIN_PASSWORD'] as const;
 
 const DEFAULTS: Record<string, string> = {
   PG_PORT: '15432',
@@ -44,6 +44,8 @@ export function ensureEnv(envPath: string, secret: () => string = randomSecret):
   // Entity-handle master key (spec 012): 32 bytes as hex, generated once and never overwritten — this file is its only
   // backup; a new key would make every existing handle unresolvable (the data plane refuses to start).
   merged.HANDLE_MASTER_KEY ??= randomBytes(32).toString('hex');
+  // Instance-bound model credentials (spec 013): HMAC key shared by the server and the model gateway.
+  merged.MODEL_TOKEN_KEY ??= randomBytes(32).toString('hex');
   const changed = Object.keys(merged).some((k) => current[k] !== merged[k]);
   if (changed) {
     mkdirSync(dirname(envPath), { recursive: true });
@@ -74,15 +76,17 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
   // bind mounts; the directory itself is 0700 (other host users cannot reach the files; the daemon mounts them as
   // root) and gitignored. Local development only: production uses OpenBao (step 4.3).
   const secrets = join(dir, 'secrets');
-  mkdirSync(join(secrets, 'host'), { recursive: true });
+  mkdirSync(secrets, { recursive: true });
+  // The shared host model key is gone (spec 013): remove a leftover copy.
+  rmSync(join(secrets, 'host'), { recursive: true, force: true });
   chmodSync(secrets, 0o700);
   const files: Record<string, string> = {
     database_url_app: `postgres://guling_app:${encodeURIComponent(env.PG_APP_PASSWORD!)}@postgres:5432/guling`,
     database_url_owner: `postgres://guling_owner:${encodeURIComponent(env.PG_OWNER_PASSWORD!)}@postgres:5432/guling`,
     demo_admin_password: env.DEMO_ADMIN_PASSWORD!,
     runtime_host_secret: env.RUNTIME_HOST_SECRET!,
-    'host/GULING_MODEL_KEY': env.MODEL_GATEWAY_KEY!,
     handle_master_key: env.HANDLE_MASTER_KEY!,
+    model_token_key: env.MODEL_TOKEN_KEY!,
   };
   for (const [name, value] of Object.entries(files)) {
     writeFileSync(join(secrets, name), value, { mode: 0o644 });

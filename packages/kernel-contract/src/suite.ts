@@ -5,13 +5,16 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { KernelProfile, missingCapabilities, type HarnessEvent, type KernelAdapter, type KernelDriver, type LaunchPlan, type StdioChannel, type ToolMount } from '@guling/kernel-port';
+import { KernelProfile, missingCapabilities, withInstanceSecrets, type HarnessEvent, type KernelAdapter, type KernelDriver, type LaunchPlan, type StdioChannel, type ToolMount } from '@guling/kernel-port';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { CREDENTIAL_HEADER, credentialLabel, startToolServer, type ContractToolServer } from './tool-server.ts';
 
 export interface ContractFactory {
   adapter: KernelAdapter;
-  /** Starts a launch plan (locally or through runtime-host). `secrets` fills plan.secretEnv. */
+  /**
+   * Starts a launch plan (locally or through runtime-host). `secrets` are host-held secrets; the model credential
+   * travels in the plan (`instanceSecrets`, ADR-0020), so the host must allow `GULING_MODEL_KEY` as an instance secret.
+   */
   launch(plan: LaunchPlan, secrets: Record<string, string>): StdioChannel | Promise<StdioChannel>;
   /** Kernel-native tool names that must not be callable in a space instance (local exec, files, network…). */
   forbiddenToolNames: readonly string[];
@@ -32,6 +35,8 @@ export interface ContractRig {
 }
 
 const MOUNT = 'guling';
+/** A per-instance model credential, like the server mints (spec 013): only the shape matters to the kernel. */
+const keyFor = (id: string) => ({ GULING_MODEL_KEY: `glm_${id}.contract-${randomBytes(6).toString('hex')}` });
 const ORCH = 'sim-orchestrator';
 const EXEC = 'sim-executor';
 
@@ -67,7 +72,9 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
     let channel: StdioChannel;
     let profile: KernelProfile;
     const rig = {} as ContractRig;
-    const SECRETS = { GULING_MODEL_KEY: 'contract-key' };
+    // No host-held model key: each instance gets its own credential in its plan (spec 013 AC2).
+    const SECRETS = {};
+    let mainPlan: LaunchPlan;
 
     beforeAll(async () => {
       factory = await makeFactory();
@@ -80,8 +87,8 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
         modelGateway: { baseUrl: rig.sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: ORCH, contextWindow: 131072 }, { id: EXEC, contextWindow: 131072 }], defaultModel: ORCH },
       });
       rig.workspace = buildWorkspace(root, profile.instructionRootMarker);
-      const plan = factory.adapter.plan({ instanceId: 'contract-1', profile });
-      channel = await factory.launch(plan, SECRETS);
+      mainPlan = withInstanceSecrets(factory.adapter.plan({ instanceId: 'contract-1', profile }), keyFor('contract-1'));
+      channel = await factory.launch(mainPlan, SECRETS);
       rig.driver = await factory.adapter.connect(channel, profile);
       rig.driver.onEvent((e) => rig.events.push(e));
       rig.mount = (credential: string) => {
@@ -200,10 +207,45 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
 
     /** A separate instance per recovery case: crashing it must not affect the shared one. */
     async function ownInstance(): Promise<{ plan: LaunchPlan; channel: StdioChannel; driver: KernelDriver }> {
-      const plan = factory.adapter.plan({ instanceId: `contract-r-${randomBytes(3).toString('hex')}`, profile });
+      const id = `contract-r-${randomBytes(3).toString('hex')}`;
+      const plan = withInstanceSecrets(factory.adapter.plan({ instanceId: id, profile }), keyFor(id));
       const ch = await factory.launch(plan, SECRETS);
       return { plan, channel: ch, driver: await factory.adapter.connect(ch, profile) };
     }
+
+    it('REQ-MOD-001 模型凭据：计划声明模型密钥变量；实例凭据作为请求头到达模型端；不进入请求体与事件（规格 013 a/b/d）', async () => {
+      const declared = factory.adapter.plan({ instanceId: 'contract-probe', profile });
+      expect(declared.secretEnv).toContain(profile.modelGateway.apiKeyEnv);
+      expect(declared).not.toHaveProperty('instanceSecrets'); // only the platform sets them
+      const s = await rig.driver.openSession({ workingDirectory: userDir('u1'), toolMounts: rig.mount(newCredential()) });
+      await rig.driver.prompt(s.sessionId, '[[say:model-key-check]]');
+      const key = mainPlan.instanceSecrets!.GULING_MODEL_KEY!;
+      const req = lastRequestFor(rig.sim, 'model-key-check')!;
+      expect(req.headers.authorization).toBe(`Bearer ${key}`);
+      expect(JSON.stringify(rig.sim.requests.map((r) => r.body))).not.toContain(key);
+      expect(JSON.stringify(rig.events)).not.toContain(key);
+      expect(JSON.stringify(rig.tools.calls)).not.toContain(key); // nor at the tool bus
+    });
+
+    it('REQ-MOD-001 模型端拒绝（403）：回合结束、重试有上限（规格 013 e）', async () => {
+      const s = await rig.driver.openSession({ workingDirectory: userDir('u1'), toolMounts: rig.mount(newCredential()) });
+      const marker = `refused-${randomBytes(3).toString('hex')}`;
+      const before = rig.sim.requests.length;
+      const outcome = await rig.driver.prompt(s.sessionId, `[[fail:403]] ${marker}`).then(
+        (r) => `stop:${r.stopReason}`,
+        () => 'rejected',
+      );
+      const attempts = rig.sim.requests.slice(before).filter((r) => JSON.stringify(r.body).includes(marker)).length;
+      // Record what the kernel does (kernel-surface.md): it must not end the turn normally, and must not retry forever.
+      console.log(JSON.stringify({ contract: 'model-403', outcome, attempts }));
+      expect(outcome).not.toBe('stop:end_turn');
+      expect(attempts).toBeGreaterThanOrEqual(1);
+      expect(attempts).toBeLessThanOrEqual(5);
+      // The refused message stays in that session's history (no assistant reply), so the session keeps being refused —
+      // the user starts a new session (spec 013 edge case). The instance itself stays usable.
+      const next = await rig.driver.openSession({ workingDirectory: userDir('u1'), toolMounts: rig.mount(newCredential()) });
+      expect((await rig.driver.prompt(next.sessionId, '[[say:after-refusal]]')).stopReason).toBe('end_turn');
+    });
 
     it('REQ-SES-002 原地重启后恢复会话：历史延续、新凭据生效、工具集与指令不变、30 秒内就绪', async (ctx) => {
       if (!factory.adapter.capabilities.resume) ctx.skip();
@@ -220,8 +262,11 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
       await driver.resumeSession(s.sessionId, { workingDirectory: userDir('u1'), toolMounts: rig.mount(fresh) });
       const calls = rig.tools.calls.length;
       expect((await driver.prompt(s.sessionId, `${whoami()} resume-after`)).stopReason).toBe('end_turn');
-      const after = lastRequestFor(rig.sim, 'resume-after')!.body;
+      const afterReq = lastRequestFor(rig.sim, 'resume-after')!;
+      const after = afterReq.body;
       expect(JSON.stringify(after.messages)).toContain('RESUME-MARKER-1');
+      // Spec 013 c: the same instance credential after the restart (observed at the model end only; DSH_HOME untouched).
+      expect(afterReq.headers.authorization).toBe(`Bearer ${inst.plan.instanceSecrets!.GULING_MODEL_KEY}`);
       expect(rig.tools.calls.slice(calls).map((c) => c.credential)).toEqual([fresh]);
       // Nothing new became visible across the restart (ADR-0017 R16): same tools, same instructions.
       expect(toolNames(after)).toEqual(toolNames(before));

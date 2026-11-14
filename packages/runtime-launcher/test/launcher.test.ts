@@ -25,6 +25,8 @@ const plan = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+const withSecrets = (instanceSecrets: Record<string, string>, extra: Record<string, unknown> = {}) => ({ ...plan({ secretEnv: Object.keys(instanceSecrets), ...extra }), instanceSecrets }) as never;
+
 function detailOf(fn: () => unknown): string | undefined {
   try {
     fn();
@@ -46,6 +48,17 @@ describe('REQ-KER-008 与内核无关的启动器', () => {
     expect(env).toEqual({ PATH: process.env.PATH, HOME: '/r/home', GW_KEY: 'k1' });
     expect(detailOf(() => buildEnv(plan() as never, '/r', {}))).toBe('missing host secret GW_KEY');
     expect(detailOf(() => buildEnv({ ...plan(), env: { NODE_OPTIONS: '--require x' } } as never, '/r', { GW_KEY: 'k' }))).toBe('env var not allowed: NODE_OPTIONS');
+  });
+
+  it('REQ-MOD-001 instance secrets: only names the host allows, never shadowing env or host secrets, no fallback (spec 013 AC2)', () => {
+    expect(buildEnv(withSecrets({ GW_KEY: 'glm_i-1.abc' }), '/r', {}, undefined, ['GW_KEY'])).toMatchObject({ GW_KEY: 'glm_i-1.abc' });
+    // Not on the host's list: refused (a plan could otherwise set NODE_OPTIONS, LD_PRELOAD…).
+    expect(detailOf(() => buildEnv(withSecrets({ NODE_OPTIONS: 'x' }), '/r', {}, undefined, ['GW_KEY']))).toBe('instance secret not allowed: NODE_OPTIONS');
+    expect(detailOf(() => buildEnv(withSecrets({ HOME: 'x' }), '/r', {}, undefined, ['HOME']))).toBe('instance secret shadows an environment variable: HOME');
+    expect(detailOf(() => buildEnv(withSecrets({ PATH: 'x' }), '/r', {}, undefined, ['PATH']))).toBe('instance secret shadows an environment variable: PATH');
+    expect(detailOf(() => buildEnv(withSecrets({ GW_KEY: 'x' }), '/r', { GW_KEY: 'host' }, undefined, ['GW_KEY']))).toBe('instance secret shadows a host secret: GW_KEY');
+    // A listed name never falls back to a (stale, shared) host secret.
+    expect(detailOf(() => buildEnv(plan() as never, '/r', { GW_KEY: 'shared' }, undefined, ['GW_KEY']))).toBe('missing instance secret GW_KEY');
   });
 
   it('only allows the configured entry script and flags (no -e, --require, --import, --inspect)', () => {

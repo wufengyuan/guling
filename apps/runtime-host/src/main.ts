@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Composition root of runtime-host. Configuration via environment (deploy/compose, Helm, runtime image ENV).
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEFAULT_ALLOWED_ENV } from '@guling/runtime-launcher';
 import { secretsFromEnv, startRuntimeHost } from './host.ts';
@@ -15,7 +15,7 @@ if (secret === undefined) {
 const list = (v: string | undefined) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const secrets = secretsFromEnv(env);
 // HOST_SECRETS_DIR: each file name is a secret name (e.g. GULING_MODEL_KEY), its content the value.
-if (env.HOST_SECRETS_DIR) for (const name of readdirSync(env.HOST_SECRETS_DIR)) if (/^[A-Z][A-Z0-9_]*$/.test(name)) secrets[name] = readFileSync(join(env.HOST_SECRETS_DIR, name), 'utf8').trim();
+if (env.HOST_SECRETS_DIR && existsSync(env.HOST_SECRETS_DIR)) for (const name of readdirSync(env.HOST_SECRETS_DIR)) if (/^[A-Z][A-Z0-9_]*$/.test(name)) secrets[name] = readFileSync(join(env.HOST_SECRETS_DIR, name), 'utf8').trim();
 // Drop secrets from this process's environment so nothing spawned later inherits them by accident.
 // Residual risk (documented in ADR-0014): /proc/<pid>/environ keeps the initial block for same-uid readers.
 delete env.RUNTIME_HOST_SECRET;
@@ -29,6 +29,8 @@ const host = await startRuntimeHost({
   allowedEntries: list(env.ALLOWED_ENTRIES),
   allowedFlags: list(env.ALLOWED_FLAGS),
   allowedEnv: [...DEFAULT_ALLOWED_ENV, ...list(env.ALLOWED_ENV)],
+  // Names a plan may carry per-instance values for (ADR-0020: the instance-bound model credential only).
+  allowedInstanceSecrets: list(env.ALLOWED_INSTANCE_SECRETS),
   maxInstances: Number(env.MAX_INSTANCES ?? 32),
   port: Number(env.PORT ?? 7070),
   host: env.HOST ?? '0.0.0.0',

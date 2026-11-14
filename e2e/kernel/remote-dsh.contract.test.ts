@@ -17,14 +17,16 @@ runContractSuite(`dsh-${VERSION} 经 runtime-host`, async () => {
   const binPath = localDshBin();
   host = await startRuntimeHost({
     secret: SECRET,
-    secrets: { GULING_MODEL_KEY: 'contract-key' },
+    // No host-held model key: the per-instance credential travels in the plan (spec 013, ADR-0020).
+    secrets: {},
     rootDir: mkdtempSync(join(tmpdir(), 'rh-dsh-')),
     ...launchPolicyFor(VERSION, binPath),
+    allowedInstanceSecrets: ['GULING_MODEL_KEY'],
   });
   const h = host;
   return {
     adapter: new DshAdapter({ version: VERSION, binPath, nodeCommand: process.execPath }),
-    // Secrets live on the host; the launch call never carries them.
+    // Host secrets live on the host; the plan carries only the instance credential (instanceSecrets).
     launch: (plan) => launchRemote({ baseUrl: h.url, secret: SECRET }, plan),
     forbiddenToolNames: dialectFor(VERSION)!.forbiddenToolNames,
     // A crash: end the host's child process in-process (the remote channel's kill() would DELETE the instance).

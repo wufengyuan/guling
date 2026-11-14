@@ -1,21 +1,54 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Typography } from 'antd';
+import { Button, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Typography, message } from 'antd';
 import { useState } from 'react';
 import { admin, type ModelEntry, type ModelInput } from '../api/admin.ts';
+import { ApiError } from '../api/client.ts';
 import { attempt } from './shared.tsx';
 
-/** Spec 007 AC5: the catalogue stores KMS references only; routing and egress take effect in step 3.4. */
+/** Spec 007 AC5 / spec 013: the catalogue routes the model gateway; KMS references only; tenant egress switch. */
 export function ModelsPage({ canManage, tenantId }: { canManage: boolean; tenantId: string }) {
   const keyPrefix = `openbao:kv/guling/${tenantId}/models/`;
   const qc = useQueryClient();
   const models = useQuery({ queryKey: ['admin', 'models'], queryFn: admin.models });
+  const egress = useQuery({ queryKey: ['admin', 'egress'], queryFn: admin.egress });
+  const toggleEgress = async (allowed: boolean) => {
+    if (await attempt(() => admin.setEgress(allowed))) void qc.invalidateQueries({ queryKey: ['admin', 'egress'] });
+  };
   const [editing, setEditing] = useState<ModelEntry | 'new'>();
   const refresh = () => void qc.invalidateQueries({ queryKey: ['admin', 'models'] });
+  const done = () => {
+    setEditing(undefined);
+    refresh();
+  };
   const save = async (v: { name: string; backend: ModelInput['backend']; backendModel: string; egress: boolean; keyRef?: string }) => {
-    const ok = await attempt(() => admin.putModel(v.name, { backend: v.backend, backendModel: v.backendModel, egress: v.egress, keyRef: v.keyRef ? keyPrefix + v.keyRef : null }));
-    if (ok) {
-      setEditing(undefined);
-      refresh();
+    const input: ModelInput = { backend: v.backend, backendModel: v.backendModel, egress: v.egress, keyRef: v.keyRef ? keyPrefix + v.keyRef : null };
+    try {
+      await admin.putModel(v.name, input);
+      done();
+    } catch (e) {
+      // Spec 013 AC6: the model is routed by spaces and may now leave the domain — list them and ask.
+      if (e instanceof ApiError && e.code === 'egress-confirmation-required') {
+        Modal.confirm({
+          title: '确认改为可能出域？',
+          content: (
+            <div>
+              <p>{e.message}</p>
+              <ul data-testid="affected-spaces">
+                {e.details.map((d) => (
+                  <li key={d}>{d}</li>
+                ))}
+              </ul>
+            </div>
+          ),
+          okText: '确认保存',
+          cancelText: '取消',
+          onOk: async () => {
+            if (await attempt(() => admin.putModel(v.name, { ...input, confirmEgress: true }))) done();
+          },
+        });
+        return;
+      }
+      void message.error(e instanceof ApiError ? e.message : String(e));
     }
   };
   const initial = editing === 'new' || editing === undefined ? { backend: 'ollama', egress: false } : { ...editing, keyRef: editing.keyRef?.startsWith(keyPrefix) ? editing.keyRef.slice(keyPrefix.length) : '' };
@@ -31,7 +64,17 @@ export function ModelsPage({ canManage, tenantId }: { canManage: boolean; tenant
           </Button>
         ) : null}
       </Space>
-      <p className="gl-meta">路由与出域在模型网关上线后（步骤 3.4）生效；密钥只填 OpenBao 中的路径，不要填写密钥本身。</p>
+      <Space style={{ marginBottom: 8 }}>
+        <Switch
+          data-testid="egress-switch"
+          checked={egress.data?.allowed === true}
+          disabled={!canManage || egress.data === undefined}
+          onChange={(v) => void toggleEgress(v)}
+        />
+        <span>允许本租户出域</span>
+        <span className="gl-meta">关闭时，标为出域的模型改用本地模型（全域内模式）；开启后，发往云端的请求仍会逐次检查，含证件号、手机号、病历号等真实标识即拒绝。</span>
+      </Space>
+      <p className="gl-meta">密钥只填 OpenBao 中的路径，不要填写密钥本身；带密钥引用的模型在密钥托管上线（步骤 4.3）前不可用。</p>
       <Table<ModelEntry>
         rowKey="name"
         size="small"

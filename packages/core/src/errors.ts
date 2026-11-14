@@ -6,10 +6,16 @@ const STATUS: Record<DomainErrorCode, number> = { unauthenticated: 401, forbidde
 export class DomainError extends Error {
   readonly code: DomainErrorCode;
   readonly status: number;
-  constructor(code: DomainErrorCode, message: string, options?: { cause?: unknown }) {
-    super(message, options);
+  /** A more specific error code for clients (registered in OpenAPI); defaults to `code`. */
+  readonly publicCode: string;
+  /** Safe-to-show details (e.g. the spaces a change affects). */
+  readonly details: string[] | undefined;
+  constructor(code: DomainErrorCode, message: string, options?: { cause?: unknown; publicCode?: string; details?: string[] }) {
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'DomainError';
     this.code = code;
     this.status = STATUS[code];
+    this.publicCode = options?.publicCode ?? code;
+    this.details = options?.details;
   }
 }

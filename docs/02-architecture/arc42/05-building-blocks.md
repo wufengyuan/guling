@@ -53,7 +53,7 @@ flowchart TB
 |---|---|---|---|
 | server | `apps/server` | 接入网关、会话代理、控制面 API、运行时池管理（模块化单体） | — |
 | data-plane | `apps/data-plane` | MCP 工具总线、PEP（规则 PDP，规格 010）、写操作执行；实体句柄（规格 012：结果标识换句柄、声明参数中的句柄解析、加密映射表）；输入防护（3.5）接入流水线挂接点 | 权限执行点，故障域与控制面分开；MCP 端口只在 kernel 网络、内部接口只在 app 网络（ADR-0018） |
-| model-gateway | `apps/model-gateway` | 模型网关 + 出域网关 | 唯一外网出口，单独卡网络策略 |
+| model-gateway | `apps/model-gateway` | 模型网关 + 出域网关（规格 013：实例绑定凭据、按目录路由、规则版出域判定、全域内模式、计量） | 唯一接入 egress 网络的服务，只在 kernel 网络地址监听；依赖规则 `model-gateway-boundaries`：只依赖 core、db、crypto |
 | runtime-host | `apps/runtime-host` + DSH | 在内核网络中托管 DSH 实例进程，转发其 stdio | 第三方内核，网络隔离 |
 | 连接器 | `apps/connectors/*` | 业务系统 / 数据湖的 MCP 服务；`synthetic-clinical`（`synth`）为只含合成数据的演示与测试连接器（规格 011） | 各自部署、各自凭据；依赖规则 `connectors-boundaries`：`src` 只依赖 mcp-kit、crypto、zod 与 Node 内置模块 |
 | 前端 | `apps/workbench`（2.9 起：React 19 + Vite + antd 6 + Ant Design X，只依赖 `contracts` 的类型，依赖规则 `workbench-only-contracts`）；管理控制台（2.10 起）并入同一 Web 应用的 `src/console/`（`React.lazy` 单独成包，偏离原 `apps/console` 规划，规格 007）、`apps/mobile`、`apps/embed-sdk` | 用户界面 | 静态资源（edge 镜像内构建） |

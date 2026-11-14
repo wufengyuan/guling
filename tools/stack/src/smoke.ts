@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { connect } from 'node:net';
 import pg from 'pg';
 
@@ -16,6 +17,18 @@ export type Check = (env: Record<string, string>, ctx: CheckContext) => Promise<
 
 const nodeEval = (code: string) => ['node', '-e', code];
 
+/**
+ * One admin login per smoke run: every check logging in on its own would hit the per-address login limit
+ * (spec 002) as the number of checks grows.
+ */
+let adminLogin: Promise<string> | undefined;
+function adminCookie(base: string, env: Record<string, string>): Promise<string> {
+  adminLogin ??= fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }) }).then(
+    (res) => (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '',
+  );
+  return adminLogin;
+}
+
 export const runtimeHealthCheck: Check = async (_env, ctx) => {
   const r = ctx.exec('runtime-dsh', nodeEval("fetch('http://127.0.0.1:7070/healthz').then(r=>r.json()).then(j=>{console.log(JSON.stringify(j));process.exit(j.ok?0:1)}).catch(()=>process.exit(1))"));
   return { name: 'runtime-dsh：健康检查', ok: r.code === 0, detail: r.stdout.trim() || `exit ${r.code}` };
@@ -32,11 +45,12 @@ export const runtimeNonRootCheck: Check = async (_env, ctx) => {
  * which resolves to its kernel address — and by its app address) and the data plane's internal API must not.
  */
 const blocked = (r: { code: number }) => r.code === 3;
+const ended = (t: string) => t.includes('event: turn.end') || t.includes('event: turn.failed');
 const turns = (t: string) => t.split('turn.end').length - 1;
 const unreachable = (v: unknown) => ['ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'timeout'].includes(String(v));
 
 export const kernelNetworkCheck: Check = async (_env, ctx) => {
-  const name = 'kernel 网络：只能访问 data-plane 工具端口，访问不到 server 与内部接口';
+  const name = 'kernel 网络：只能访问 data-plane 工具端口与模型网关，访问不到 server、内部接口与 sim-model';
   const probe = (url: string, method = 'GET') =>
     ctx.exec('runtime-dsh', nodeEval(`fetch(${JSON.stringify(url)},{method:${JSON.stringify(method)},signal:AbortSignal.timeout(3000)${method === 'POST' ? ",headers:{'content-type':'application/json'},body:'{}'" : ''}}).then(r=>{console.log('http:'+r.status);process.exit(0)}).catch(e=>{console.log('blocked:'+(e.cause?.code??e.name));process.exit(3)})`));
   const results = {
@@ -45,9 +59,19 @@ export const kernelNetworkCheck: Check = async (_env, ctx) => {
     serverInternal: probe('http://172.30.10.20:8081/healthz'),
     dataPlaneInternal: probe('http://172.30.10.30:8092/healthz'),
     connector: probe('http://172.30.30.40:9101/healthz'),
+    simModel: probe('http://172.30.10.50:18900/healthz'),
     toolBus: probe('http://172.30.20.30:8091/mcp/i/smoke-probe', 'POST'),
+    modelGateway: probe('http://172.30.20.40:8090/healthz'),
   };
-  const ok = blocked(results.serverByName) && blocked(results.serverApp) && blocked(results.serverInternal) && blocked(results.dataPlaneInternal) && blocked(results.connector) && results.toolBus.code === 0;
+  const ok =
+    blocked(results.serverByName) &&
+    blocked(results.serverApp) &&
+    blocked(results.serverInternal) &&
+    blocked(results.dataPlaneInternal) &&
+    blocked(results.connector) &&
+    blocked(results.simModel) &&
+    results.toolBus.code === 0 &&
+    results.modelGateway.code === 0;
   return { name, ok, detail: Object.entries(results).map(([k, r]) => `${k}=${r.stdout.trim()}`).join(', ') };
 };
 
@@ -141,8 +165,7 @@ export const consoleCheck: Check = async (env) => {
   const name = 'server：控制台读取空间配置与可用内核版本';
   try {
     const base = `http://127.0.0.1:${env.EDGE_PORT}`;
-    const res = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }) });
-    const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    const cookie = await adminCookie(base, env);
     const get = async (path: string) => {
       const r = await fetch(`${base}${path}`, { headers: { cookie } });
       if (r.status !== 200) throw new Error(`${path} → ${r.status}`);
@@ -186,8 +209,7 @@ export const sessionCheck: Check = async (env) => {
   const name = 'server + DSH：建会话、发消息、经事件流收到回复、关闭';
   const base = `http://127.0.0.1:${env.EDGE_PORT}`;
   try {
-    const res = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }) });
-    const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    const cookie = await adminCookie(base, env);
     const json = { 'content-type': 'application/json', cookie };
     const me = (await (await fetch(`${base}/api/me`, { headers: { cookie } })).json()) as { member: { id: string } };
     const space = (await (await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: json, body: JSON.stringify({ name: `冒烟-${Date.now()}` }) })).json()) as { id: string };
@@ -262,8 +284,7 @@ export const synthConnectorCheck: Check = async (env) => {
   const name = 'server + DSH：经工具总线调用合成临床连接器（裁剪、句柄与允许）';
   const base = `http://127.0.0.1:${env.EDGE_PORT}`;
   try {
-    const res = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }) });
-    const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    const cookie = await adminCookie(base, env);
     const json = { 'content-type': 'application/json', cookie };
     const me = (await (await fetch(`${base}/api/me`, { headers: { cookie } })).json()) as { member: { id: string } };
     const space = (await (await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: json, body: JSON.stringify({ name: `冒烟连接器-${Date.now()}` }) })).json()) as { id: string };
@@ -275,7 +296,9 @@ export const synthConnectorCheck: Check = async (env) => {
       body: JSON.stringify({ revision: current.revision, config: { ...current.config, toolAllowlist: { member: ['synth_patient_search', 'synth_lab_results'] }, defaultScope: 'space' } }),
     });
     if (put.status !== 200) return { name, ok: false, detail: `config ${put.status}` };
-    const session = (await (await fetch(`${base}/api/sessions`, { method: 'POST', headers: json, body: JSON.stringify({ spaceId: space.id, purpose: 'clinical' }), signal: AbortSignal.timeout(60000) })).json()) as { id: string };
+    const createdRes = await fetch(`${base}/api/sessions`, { method: 'POST', headers: json, body: JSON.stringify({ spaceId: space.id, purpose: 'clinical' }), signal: AbortSignal.timeout(60000) });
+    if (createdRes.status !== 201) return { name, ok: false, detail: `create ${createdRes.status} ${(await createdRes.text()).slice(0, 200)}` };
+    const session = (await createdRes.json()) as { id: string };
     const send = (text: string) => fetch(`${base}/api/sessions/${session.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text }) });
     await send('[[call:mcp__guling__synth_patient_search {}]]');
     // Spec 012: record numbers come back as handles; the handle is then used to ask for the same patient's labs.
@@ -295,13 +318,85 @@ export const synthConnectorCheck: Check = async (env) => {
   }
 };
 
+/** Spec 013 AC8 / R21: the model gateway is the only service attached to the egress network. */
+export const egressNetworkCheck: Check = async () => {
+  const name = 'egress 网络：只有模型网关接入';
+  const r = spawnSync('docker', ['network', 'inspect', 'guling_egress', '--format', '{{range .Containers}}{{.Name}} {{end}}'], { encoding: 'utf8' });
+  const members = (r.stdout ?? '').trim().split(/\s+/).filter(Boolean);
+  const ok = r.status === 0 && members.length === 1 && members[0]!.includes('model-gateway');
+  return { name, ok, detail: r.status === 0 ? members.join(',') : (r.stderr ?? '').trim().slice(0, 120) };
+};
+
+/**
+ * Spec 013 AC4/AC5 on real DSH: an egress model answers plain requests; a message with a (synthetic) record number
+ * never leaves — the turn fails and egress.denied is audited; with tenant egress off the same request goes local.
+ */
+export const egressCheck: Check = async (env) => {
+  const name = 'server + DSH + 模型网关：出域请求含病历号被拒并审计，关闭出域后改投本地';
+  const base = `http://127.0.0.1:${env.EDGE_PORT}`;
+  try {
+    const cookie = await adminCookie(base, env);
+    const json = { 'content-type': 'application/json', cookie };
+    const me = (await (await fetch(`${base}/api/me`, { headers: { cookie } })).json()) as { member: { id: string } };
+    const put = await fetch(`${base}/api/admin/models/cloud-sim`, { method: 'PUT', headers: json, body: JSON.stringify({ backend: 'openai-compatible', backendModel: 'sim-orchestrator', egress: true, keyRef: null, confirmEgress: true }) });
+    if (put.status !== 200) return { name, ok: false, detail: `model ${put.status}` };
+    const setEgress = (allowed: boolean) => fetch(`${base}/api/admin/tenant/egress`, { method: 'PUT', headers: json, body: JSON.stringify({ allowed }) });
+    if ((await setEgress(true)).status !== 200) return { name, ok: false, detail: 'egress switch' };
+    const space = (await (await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: json, body: JSON.stringify({ name: `冒烟出域-${Date.now()}` }) })).json()) as { id: string };
+    await fetch(`${base}/api/admin/spaces/${space.id}/members/${me.member.id}`, { method: 'PUT', headers: json, body: JSON.stringify({ roles: ['member'] }) });
+    const current = (await (await fetch(`${base}/api/admin/spaces/${space.id}/config`, { headers: { cookie } })).json()) as { revision: number; config: Record<string, unknown> };
+    const routed = await fetch(`${base}/api/admin/spaces/${space.id}/config`, { method: 'PUT', headers: json, body: JSON.stringify({ revision: current.revision, config: { ...current.config, modelRoute: { orchestrator: 'cloud-sim' } } }) });
+    if (routed.status !== 200) return { name, ok: false, detail: `route ${routed.status}` };
+    const opened: string[] = [];
+    const session = async () => {
+      const s = (await (await fetch(`${base}/api/sessions`, { method: 'POST', headers: json, body: JSON.stringify({ spaceId: space.id, purpose: 'clinical' }), signal: AbortSignal.timeout(60000) })).json()) as { id: string };
+      opened.push(s.id);
+      return s;
+    };
+    try {
+    const say = (id: string, text: string) => fetch(`${base}/api/sessions/${id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text }) });
+    // Only audit rows written by this run count (earlier runs leave theirs behind).
+    const auditsOf = async (type: string) => (await (await fetch(`${base}/api/admin/audit?type=${type}&limit=20`, { headers: { cookie } })).json()) as { seq: number; payload: string }[];
+    const since = Math.max(0, ...[...(await auditsOf('egress.allowed')), ...(await auditsOf('egress.denied'))].map((x) => x.seq));
+    const fresh = async (type: string) => (await auditsOf(type)).filter((x) => x.seq > since);
+    // 1. Egress allowed, nothing to find: the request leaves (to the scripted "cloud"), is audited and answered.
+    const a = await session();
+    await say(a.id, '[[say:出域放行]] 患者 C3-07 的血钾');
+    const first = await readEvents(base, cookie, a.id, ended, 60000);
+    if (!first.includes('event: message.delta') || !first.includes('event: turn.end')) return { name, ok: false, detail: `allowed: ${first.slice(-200)}` };
+    if ((await fresh('egress.allowed')).length === 0) return { name, ok: false, detail: 'no egress.allowed audit for the allowed request' };
+    // 2. A synthetic record number: refused at the gateway, the turn fails, egress.denied is audited.
+    const b = await session();
+    await say(b.id, '[[say:不应出现]] 病历号 SYN12345678 的血钾');
+    const second = await readEvents(base, cookie, b.id, ended, 60000);
+    // No assistant output at all (the user's own message echoes the text, so look at deltas only).
+    if (!second.includes('event: turn.failed') || second.includes('event: message.delta')) return { name, ok: false, detail: `denied: ${second.slice(-200)}` };
+    const audits = await fresh('egress.denied');
+    if (!audits.some((x) => x.payload.includes('synth-mrn'))) return { name, ok: false, detail: 'no egress.denied audit from this run' };
+    if (JSON.stringify(audits).includes('SYN12345678')) return { name, ok: false, detail: 'the audit holds the record number' };
+    // 3. Tenant egress off: the same request goes to the local model instead and is answered.
+    await setEgress(false);
+    const c = await session();
+    await say(c.id, '[[say:改投本地]] 病历号 SYN12345678 的血钾');
+    const third = await readEvents(base, cookie, c.id, ended, 60000);
+    const ok = third.includes('event: message.delta') && third.includes('event: turn.end');
+    return { name, ok, detail: ok ? 'allowed, denied (audited, no text), rerouted' : `rerouted: ${third.slice(-200)}` };
+    } finally {
+      // Close every session (the recovery check expects one busy instance) and leave egress at its default (off).
+      for (const id of opened) await fetch(`${base}/api/sessions/${id}`, { method: 'DELETE', headers: { cookie } });
+      await setEgress(false);
+    }
+  } catch (error) {
+    return { name, ok: false, detail: String(error) };
+  }
+};
+
 /** Real DSH: the model asks via ask_user, the member answers, the session continues (spec 004 AC9). */
 export const approvalCheck: Check = async (env) => {
   const name = 'server + DSH：ask_user 提问 → 待办 → 回答 → 会话继续';
   const base = `http://127.0.0.1:${env.EDGE_PORT}`;
   try {
-    const res = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }) });
-    const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    const cookie = await adminCookie(base, env);
     const json = { 'content-type': 'application/json', cookie };
     const me = (await (await fetch(`${base}/api/me`, { headers: { cookie } })).json()) as { member: { id: string } };
     const space = (await (await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: json, body: JSON.stringify({ name: `冒烟待办-${Date.now()}` }) })).json()) as { id: string };
@@ -395,8 +490,7 @@ export const recoveryCheck: Check = async (env, ctx) => {
   const name = 'server + DSH：杀掉内核进程后会话原地恢复并继续对话';
   const base = `http://127.0.0.1:${env.EDGE_PORT}`;
   try {
-    const res = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }) });
-    const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    const cookie = await adminCookie(base, env);
     const json = { 'content-type': 'application/json', cookie };
     const me = (await (await fetch(`${base}/api/me`, { headers: { cookie } })).json()) as { member: { id: string } };
     const space = (await (await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: json, body: JSON.stringify({ name: `冒烟恢复-${Date.now()}` }) })).json()) as { id: string };
@@ -431,7 +525,7 @@ export const recoveryCheck: Check = async (env, ctx) => {
   }
 };
 
-export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck, kernelNetworkCheck, connectorHardeningCheck, synthConnectorCheck];
+export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck, kernelNetworkCheck, connectorHardeningCheck, synthConnectorCheck, egressNetworkCheck, egressCheck];
 
 /** Run after the other checks, in order: recovery needs the other sessions closed; the audit chain must include what they wrote. */
 export const FINAL_CHECKS: Check[] = [recoveryCheck, auditChainCheck];
