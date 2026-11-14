@@ -80,6 +80,17 @@ function contextOf(claims: VerifiedClaims): CallerContext | undefined {
 
 const toolError = (text: string) => ({ isError: true, content: [{ type: 'text' as const, text }] });
 
+/**
+ * A failure the connector chooses to report (spec 011), e.g. "未找到患者". The text must be a fixed message: no
+ * arguments, upstream errors or personal data. The bus shows it only when the tool's level is visible to the session.
+ */
+export class ToolFailure extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ToolFailure';
+  }
+}
+
 function buildServer(def: ConnectorDefinition, claims: VerifiedClaims): McpServer {
   const server = new McpServer({ name: def.name, version: '0.1.0' });
   for (const t of def.tools) {
@@ -94,7 +105,8 @@ function buildServer(def: ConnectorDefinition, claims: VerifiedClaims): McpServe
           const out = await t.handler(args as never, context);
           if (typeof out === 'string') return { content: [{ type: 'text' as const, text: out }] };
           return { structuredContent: out as Record<string, unknown>, content: [{ type: 'text' as const, text: JSON.stringify(out) }] };
-        } catch {
+        } catch (error) {
+          if (error instanceof ToolFailure) return toolError(error.message.slice(0, 200));
           return toolError('工具执行失败'); // never echo internal errors to the kernel
         }
       },

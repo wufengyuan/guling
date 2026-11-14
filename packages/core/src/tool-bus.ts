@@ -375,7 +375,10 @@ export class ToolBusService {
   private async shape(state: CallState, tool: ToolDescriptor, d: Decision, result: ConnectorResult): Promise<{ text: string; redacted: number } | undefined> {
     let text: string;
     let redacted = 0;
-    if (result.structured !== undefined) {
+    if (result.isError === true) {
+      // Connector error text is free text: shown whole when the tool level is visible, otherwise withheld (spec 011).
+      text = DATA_LEVELS.indexOf(tool.level) <= DATA_LEVELS.indexOf(d.allowedLevel) ? result.text.slice(0, 200) : '工具返回错误（详情超出可见级别，未展示）';
+    } else if (result.structured !== undefined) {
       const r = redact(result.structured, tool, d.allowedLevel);
       text = JSON.stringify(r.value);
       redacted = r.redacted;
@@ -445,7 +448,8 @@ export class ToolBusService {
     }
     const hidden = result.structured === undefined && DATA_LEVELS.indexOf(tool!.level) > DATA_LEVELS.indexOf(d.allowedLevel);
     const shaped = hidden ? undefined : await this.shape(state, tool!, { ...d, decision: 'allow' }, result);
-    const text = shaped === undefined ? '执行完成（结果超出可见级别，未展示）' : truncate(shaped.text);
+    // Delivered as "已同意，执行未成功：<text>" for a failure, "已同意，执行结果：<text>" otherwise.
+    const text = shaped !== undefined ? truncate(shaped.text) : result.isError === true ? '详情超出可见级别，未展示' : '执行完成（结果超出可见级别，未展示）';
     return this.finishWrite(tenantId, w, result.isError === true ? 'failed' : 'executed', text, 'done');
   }
 

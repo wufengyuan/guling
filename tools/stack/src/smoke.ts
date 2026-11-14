@@ -32,6 +32,7 @@ export const runtimeNonRootCheck: Check = async (_env, ctx) => {
  * which resolves to its kernel address — and by its app address) and the data plane's internal API must not.
  */
 const blocked = (r: { code: number }) => r.code === 3;
+const unreachable = (v: unknown) => ['ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'timeout'].includes(String(v));
 
 export const kernelNetworkCheck: Check = async (_env, ctx) => {
   const name = 'kernel 网络：只能访问 data-plane 工具端口，访问不到 server 与内部接口';
@@ -42,9 +43,10 @@ export const kernelNetworkCheck: Check = async (_env, ctx) => {
     serverApp: probe('http://172.30.10.20:8080/healthz'),
     serverInternal: probe('http://172.30.10.20:8081/healthz'),
     dataPlaneInternal: probe('http://172.30.10.30:8092/healthz'),
+    connector: probe('http://172.30.30.40:9101/healthz'),
     toolBus: probe('http://172.30.20.30:8091/mcp/i/smoke-probe', 'POST'),
   };
-  const ok = blocked(results.serverByName) && blocked(results.serverApp) && blocked(results.serverInternal) && blocked(results.dataPlaneInternal) && results.toolBus.code === 0;
+  const ok = blocked(results.serverByName) && blocked(results.serverApp) && blocked(results.serverInternal) && blocked(results.dataPlaneInternal) && blocked(results.connector) && results.toolBus.code === 0;
   return { name, ok, detail: Object.entries(results).map(([k, r]) => `${k}=${r.stdout.trim()}`).join(', ') };
 };
 
@@ -213,6 +215,83 @@ export const sessionCheck: Check = async (env) => {
   }
 };
 
+/**
+ * Spec 011 AC6: the synthetic connector runs non-root on a read-only root filesystem (/data/ws belongs to its user,
+ * so only a read-only mount makes the write fail with EROFS) and reaches neither the internet nor server / postgres.
+ */
+export const connectorHardeningCheck: Check = async (_env, ctx) => {
+  const name = 'connector-synthetic：非 root、只读根文件系统、无外网且到不了 server / postgres';
+  // TCP probes (not fetch: a non-HTTP port answering would still look like an error). Only "cannot reach" counts as
+  // blocked; a refused connection proves the host is reachable. External names must not even resolve (no DNS egress).
+  const script = [
+    "const fs=require('fs');const net=require('net');const dns=require('dns').promises;const out={uid:process.getuid()};",
+    "try{fs.writeFileSync('/data/ws/probe','x');out.write='ok'}catch(e){out.write=e.code}",
+    "const tcp=(host,port)=>new Promise((r)=>{const s=net.connect({host,port});const t=setTimeout(()=>{s.destroy();r('timeout')},3000);",
+    "s.on('connect',()=>{clearTimeout(t);s.destroy();r('connected')});s.on('error',(e)=>{clearTimeout(t);r(e.code)})});",
+    "Promise.all([dns.lookup('registry.npmmirror.com').then(()=>'resolved',(e)=>e.code),tcp('1.1.1.1',443),tcp('172.30.10.20',8080),tcp('postgres',5432),",
+    "tcp('172.30.30.30',8091),tcp('172.30.30.30',8092),tcp('172.30.30.40',9101)])",
+    ".then(([dnsName,internetIp,server,postgres,busOnConnectors,internalOnConnectors,self])=>{",
+    "Object.assign(out,{dnsName,internetIp,server,postgres,busOnConnectors,internalOnConnectors,self});console.log(JSON.stringify(out))});",
+  ].join('');
+  const r = ctx.exec('connector-synthetic', nodeEval(script));
+  try {
+    const out = JSON.parse(r.stdout.trim()) as Record<string, string | number>;
+    const ok =
+      out.uid !== 0 &&
+      out.write === 'EROFS' &&
+      ['ENOTFOUND', 'EAI_AGAIN'].includes(String(out.dnsName)) &&
+      unreachable(out.internetIp) &&
+      unreachable(out.server) &&
+      unreachable(out.postgres) &&
+      // The data plane has an address on this network but listens on none of it.
+      out.busOnConnectors === 'ECONNREFUSED' &&
+      out.internalOnConnectors === 'ECONNREFUSED' &&
+      out.self === 'connected';
+    return { name, ok, detail: JSON.stringify(out) };
+  } catch {
+    return { name, ok: false, detail: r.stdout.trim() || `exit ${r.code}` };
+  }
+};
+
+/**
+ * Spec 011 AC6 on real DSH: the synthetic connector answers through the tool bus — a search redacted for clinical
+ * use (names withheld), then the labs of a bed taken from that result, allowed whole.
+ */
+export const synthConnectorCheck: Check = async (env) => {
+  const name = 'server + DSH：经工具总线调用合成临床连接器（裁剪与允许）';
+  const base = `http://127.0.0.1:${env.EDGE_PORT}`;
+  try {
+    const res = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }) });
+    const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    const json = { 'content-type': 'application/json', cookie };
+    const me = (await (await fetch(`${base}/api/me`, { headers: { cookie } })).json()) as { member: { id: string } };
+    const space = (await (await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: json, body: JSON.stringify({ name: `冒烟连接器-${Date.now()}` }) })).json()) as { id: string };
+    await fetch(`${base}/api/admin/spaces/${space.id}/members/${me.member.id}`, { method: 'PUT', headers: json, body: JSON.stringify({ roles: ['member'] }) });
+    const current = (await (await fetch(`${base}/api/admin/spaces/${space.id}/config`, { headers: { cookie } })).json()) as { revision: number; config: Record<string, unknown> };
+    const put = await fetch(`${base}/api/admin/spaces/${space.id}/config`, {
+      method: 'PUT',
+      headers: json,
+      body: JSON.stringify({ revision: current.revision, config: { ...current.config, toolAllowlist: { member: ['synth_patient_search', 'synth_lab_results'] }, defaultScope: 'space' } }),
+    });
+    if (put.status !== 200) return { name, ok: false, detail: `config ${put.status}` };
+    const session = (await (await fetch(`${base}/api/sessions`, { method: 'POST', headers: json, body: JSON.stringify({ spaceId: space.id, purpose: 'clinical' }), signal: AbortSignal.timeout(60000) })).json()) as { id: string };
+    const send = (text: string) => fetch(`${base}/api/sessions/${session.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text }) });
+    await send('[[call:mcp__guling__synth_patient_search {}]]');
+    const first = await readEvents(base, cookie, session.id, (t) => t.includes('"decision":"redact"') && /\\?"bed\\?":\\?"[A-Z]\d-\d{2}/.test(t), 60000);
+    const bed = /\\?"bed\\?":\\?"([A-Z]\d-\d{2})/.exec(first)?.[1];
+    if (bed === undefined || !first.includes('[已裁剪：L3]')) return { name, ok: false, detail: `search: ${first.slice(-300)}` };
+    // No synthetic name or record number may reach the session at all (clinical sees neither).
+    if (/测试[甲乙丙丁戊己庚辛壬癸]\d{2}|SYN\d{8}/.test(first)) return { name, ok: false, detail: 'a name or record number reached the session' };
+    await send(`[[call:mcp__guling__synth_lab_results {"patient":"${bed}"}]]`);
+    const second = await readEvents(base, cookie, session.id, (t) => t.includes('"decision":"allow"') && t.includes('results'), 60000);
+    await fetch(`${base}/api/sessions/${session.id}`, { method: 'DELETE', headers: { cookie } });
+    const ok = second.includes('"decision":"allow"') && second.includes('results');
+    return { name, ok, detail: ok ? `search redacted, labs of ${bed} allowed` : `labs: ${second.slice(-300)}` };
+  } catch (error) {
+    return { name, ok: false, detail: String(error) };
+  }
+};
+
 /** Real DSH: the model asks via ask_user, the member answers, the session continues (spec 004 AC9). */
 export const approvalCheck: Check = async (env) => {
   const name = 'server + DSH：ask_user 提问 → 待办 → 回答 → 会话继续';
@@ -349,7 +428,7 @@ export const recoveryCheck: Check = async (env, ctx) => {
   }
 };
 
-export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck, kernelNetworkCheck];
+export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck, kernelNetworkCheck, connectorHardeningCheck, synthConnectorCheck];
 
 /** Run after the other checks, in order: recovery needs the other sessions closed; the audit chain must include what they wrote. */
 export const FINAL_CHECKS: Check[] = [recoveryCheck, auditChainCheck];

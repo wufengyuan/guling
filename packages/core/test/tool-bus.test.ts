@@ -212,6 +212,15 @@ describe('NFR-SEC-003 失败即拒绝（故障注入，规格 010 AC2）', () =>
     expect(gatewayCalls.filter((c) => c.startsWith('withdraw'))).toHaveLength(1);
   });
 
+  it('a connector error is shown only when the tool level is visible; the decision is kept (spec 011)', async () => {
+    const s = await setup({ connector: async () => ({ isError: true, text: '未找到患者 张某' }) });
+    expect(await s.call('his_lab_query')).toEqual({ isError: true, text: '工具返回错误（详情超出可见级别，未展示）' });
+    expect(await s.call('his_ward_list')).toEqual({ isError: true, text: '未找到患者 张某' });
+    expect(called(s.audits).map((a) => a.decision)).toEqual(['redact', 'allow']);
+    const long = await setup({ connector: async () => ({ isError: true, text: '错'.repeat(500) }) });
+    expect((await long.call('his_ward_list')).text).toHaveLength(200); // capped at the bus too, not only in mcp-kit
+  });
+
   it('connector down → denied and audited; audit down after a read → the result is discarded', async () => {
     const broken = await setup({ connector: async () => Promise.reject(new Error('unreachable')) });
     expect(await broken.call('his_ward_list')).toEqual({ isError: true, text: '工具暂不可用' });
@@ -264,6 +273,13 @@ describe('REQ-DP-002 / REQ-APR-002 写操作执行（规格 010 AC4）', () => {
     starting.state.sessionStatus = 'starting'; // a starting session may list and read, but a write runs only when active
     expect((await starting.bus.executeWrite(T, starting.id)).text).toBe('执行前校验未通过，未执行');
     expect(starting.calls).toHaveLength(0);
+  });
+
+  it('a write error above the visible level is reported as failed without its details (spec 011)', async () => {
+    const s = await approved({ connector: async () => ({ isError: true, text: '张某的医嘱签署失败' }) }, 'order_sign');
+    expect(await s.bus.executeWrite(T, s.id)).toEqual({ status: 'failed', text: '详情超出可见级别，未展示' });
+    const v = await approved({ connector: async () => ({ isError: true, text: '该患者草稿过多' }) });
+    expect(await v.bus.executeWrite(T, v.id)).toEqual({ status: 'failed', text: '该患者草稿过多' });
   });
 
   it('an unstructured result above the visible level is not shown; a late finish after the sweep alerts but is still audited', async () => {

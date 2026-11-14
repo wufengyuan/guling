@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { createConnector, definitionProblems, type CallerContext } from '../src/index.ts';
+import { ToolFailure, createConnector, definitionProblems, type CallerContext } from '../src/index.ts';
 import { callToken, catalogToken, rpc, startTestConnector, testSigner } from '../src/testing.ts';
 
 const context: CallerContext = { tenantId: 't-1', spaceId: 's-1', memberId: 'm-1', sessionId: 'sess-1', purpose: 'clinical', scope: 'own' };
@@ -22,6 +22,7 @@ beforeAll(async () => {
         return { items: [{ item: code, value: 3.5 }] };
       },
     },
+    { name: 'not_found', title: '未找到', description: '声明的失败', kind: 'read', level: 'L2', inputSchema: {}, handler: () => { throw new ToolFailure(`未找到患者${'。'.repeat(300)}`); } },
     { name: 'boom', title: '出错', description: '总是出错', kind: 'read', level: 'L0', inputSchema: {}, handler: () => Promise.reject(new Error('internal db password=x')) },
   ]);
 });
@@ -59,6 +60,15 @@ describe('REQ-DP-008 mcp-kit 连接器模板（规格 010 AC5/AC6）', () => {
       testSigner().sign({ sub: 'data-plane', aud: 'lab', typ: 'connector', tool: 'lab_query', ...context }, 60),
     ];
     for (const token of bad) expect((await rpc(c.url, token, 'tools/list')).status).toBe(401);
+  });
+
+  it('a declared ToolFailure returns its fixed text (≤ 200 characters) as a tool error', async () => {
+    const r = await rpc(c.url, callToken(c.signer, 'lab', 'not_found', context), 'tools/call', { name: 'not_found', arguments: {} });
+    expect(r.body.result.isError).toBe(true);
+    expect(r.body.result.structuredContent).toBeUndefined();
+    const text = r.body.result.content[0].text as string;
+    expect(text.startsWith('未找到患者')).toBe(true);
+    expect(text.length).toBe(200);
   });
 
   it('tool errors never echo internal details', async () => {

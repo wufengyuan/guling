@@ -1,0 +1,22 @@
+{
+  "name": "@guling/connector-synthetic-clinical",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "合成临床数据连接器 synth：只含合成数据的类 HIS 连接器（规格 011）",
+  "exports": {
+    ".": "./src/tools.ts"
+  },
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@guling/crypto": "workspace:*",
+    "@guling/mcp-kit": "workspace:*",
+    "zod": "4.1.12"
+  },
+  "devDependencies": {
+    "@guling/core": "workspace:*",
+    "@guling/data-plane": "workspace:*"
+  }
+}

@@ -63,6 +63,30 @@ module.exports = {
       },
     },
     {
+      name: 'connectors-boundaries',
+      comment: '连接器只依赖 mcp-kit、crypto 与 zod（规格 011）；不得引用领域、数据库、server、数据平面或内核',
+      severity: 'error',
+      from: { path: '^apps/connectors/[^/]+/src/' },
+      to: {
+        pathNot: ['^apps/connectors/[^/]+/src/', '^packages/(mcp-kit|crypto)/', 'node_modules/zod/'],
+        dependencyTypesNot: ['core'],
+      },
+    },
+    {
+      name: 'connectors-no-test-helpers',
+      comment: '连接器运行代码不得引用 mcp-kit 测试桩（规格 011）',
+      severity: 'error',
+      from: { path: '^apps/connectors/[^/]+/src/' },
+      to: { path: '^packages/mcp-kit/src/testing\\.ts$' },
+    },
+    {
+      name: 'data-plane-test-exports',
+      comment: '数据平面的子路径导出（目录、调用器、rpc）只供连接器测试使用（规格 011）',
+      severity: 'error',
+      from: { pathNot: ['^apps/data-plane/', '^apps/connectors/[^/]+/test/'] },
+      to: { path: '^apps/data-plane/src/(catalog|connectors|rpc)\\.ts$' },
+    },
+    {
       name: 'mcp-kit-boundaries',
       comment: '连接器套件只依赖领域（声明校验）、加密、MCP SDK 与 zod（规格 010）',
       severity: 'error',

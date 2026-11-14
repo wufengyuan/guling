@@ -55,7 +55,7 @@ flowchart TB
 | data-plane | `apps/data-plane` | MCP 工具总线、PEP（规则 PDP，规格 010）、写操作执行；输入防护（3.5）、实体句柄服务（3.3）接入流水线挂接点 | 权限执行点，故障域与控制面分开；MCP 端口只在 kernel 网络、内部接口只在 app 网络（ADR-0018） |
 | model-gateway | `apps/model-gateway` | 模型网关 + 出域网关 | 唯一外网出口，单独卡网络策略 |
 | runtime-host | `apps/runtime-host` + DSH | 在内核网络中托管 DSH 实例进程，转发其 stdio | 第三方内核，网络隔离 |
-| 连接器 | `apps/connectors/*` | 业务系统 / 数据湖的 MCP 服务 | 各自部署、各自凭据 |
+| 连接器 | `apps/connectors/*` | 业务系统 / 数据湖的 MCP 服务；`synthetic-clinical`（`synth`）为只含合成数据的演示与测试连接器（规格 011） | 各自部署、各自凭据；依赖规则 `connectors-boundaries`：`src` 只依赖 mcp-kit、crypto、zod 与 Node 内置模块 |
 | 前端 | `apps/workbench`（2.9 起：React 19 + Vite + antd 6 + Ant Design X，只依赖 `contracts` 的类型，依赖规则 `workbench-only-contracts`）；管理控制台（2.10 起）并入同一 Web 应用的 `src/console/`（`React.lazy` 单独成包，偏离原 `apps/console` 规划，规格 007）、`apps/mobile`、`apps/embed-sdk` | 用户界面 | 静态资源（edge 镜像内构建） |
 | Python 服务 | `services/doc-parser`、`services/kb-ingest` | 文档解析、知识入库 | Python 生态 |
 | 沙箱服务 | `apps/sandbox-service` | 每会话一个代码执行沙箱 | 需要特权创建隔离环境 |

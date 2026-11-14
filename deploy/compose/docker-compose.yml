@@ -13,6 +13,10 @@ networks:
     internal: true # DSH 实例所在网络：没有任何外网出口
     ipam: { config: [{ subnet: 172.30.20.0/24, ip_range: 172.30.20.128/25 }] }
   egress: {}       # 只有 model-gateway 接入
+  # 连接器网络（规格 011）：只接 data-plane（.30，只出站）与连接器（合成连接器 .40）；无外网，也到不了 server / postgres。
+  connectors:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.30.0/24, ip_range: 172.30.30.128/25 }] }
 
 # 密钥以文件挂载（/run/secrets），不出现在容器环境变量与 docker inspect 中；文件由 pnpm stack:up 生成。
 secrets:
@@ -174,7 +178,7 @@ services:
       DATA_PLANE_PUBLIC_KEY_FILE: /run/secrets/data_plane_public_key
       COOKIE_SECURE: "false" # 本地 HTTP；生产经 TLS 终止后必须为 true（生产环境拒绝 false）
       GULING_ALLOW_INSECURE_COOKIE: "1"
-      TRUSTED_PROXIES: 172.30.10.10/32 # 只有 edge；连接器与 data-plane 也在 app 网络上，不能被当作可信代理
+      TRUSTED_PROXIES: 172.30.10.10/32 # 只有 edge；data-plane 也在 app 网络上，不能被当作可信代理（连接器在 connectors 网络）
       # /api 与内部接口只绑定 app 网络地址（R13）：kernel 网络上的实例访问 server 的 kernel 地址时没有监听
       HOST: 172.30.10.20
       PORT: "8080"
@@ -218,7 +222,7 @@ services:
       MCP_PORT: "8091"
       INTERNAL_HOST: 172.30.10.30
       INTERNAL_PORT: "8092"
-      CONNECTORS: "[]" # 合成临床数据连接器在步骤 3.2 注册
+      CONNECTORS: '[{"name":"synth","url":"http://172.30.30.40:9101/mcp"}]'
     secrets: [database_url_app, data_plane_signing_key, server_public_key]
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -228,8 +232,36 @@ services:
     networks:
       app: { ipv4_address: 172.30.10.30 }
       kernel: { ipv4_address: 172.30.20.30 }
+      connectors: { ipv4_address: 172.30.30.30 } # 只出站访问连接器，不在此地址监听
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://172.30.10.30:8092/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  # 合成临床数据连接器（规格 011）：只含合成数据；只在内部网络 connectors，无外网；只接受数据平面签发的服务令牌。
+  connector-synthetic:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/node-app.Dockerfile
+      args: { APP: "@guling/connector-synthetic-clinical", APP_DIR: apps/connectors/synthetic-clinical }
+    image: guling-connector-synthetic:dev
+    environment:
+      BUS_PUBLIC_KEY_FILE: /run/secrets/data_plane_public_key
+      BUS_KID: data-plane
+      HOST: 172.30.30.40
+      PORT: "9101"
+    secrets: [data_plane_public_key]
+    mem_limit: 256m
+    pids_limit: 128
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      connectors: { ipv4_address: 172.30.30.40 }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://172.30.30.40:9101/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 3s
       timeout: 3s
       retries: 40

@@ -38,10 +38,26 @@ status: approved (autonomous, 2026-11-14)
 - 每次调用逐次判定；结果：
   - 允许 / 已裁剪：文本为连接器结构化结果（已按路径裁剪超出级别的字段，替换为 `[已裁剪：Lx]`）的 JSON；
   - 拒绝：`isError: true`，文本为原因（如 `空间未对你的角色开放此工具`、`用途不允许访问该级别的数据`、`工具不存在或暂不可用`、`结果无法按字段裁剪`、`身份校验失败`、`服务暂不可用`）；
+  - 连接器返回错误（允许 / 已裁剪判定下）：`isError: true`；工具级别 ≤ 会话允许级别时文本为连接器的固定提示（如 `未找到患者`），否则为 `工具返回错误（详情超出可见级别，未展示）`（规格 011）；
   - 转审批（写工具）：结构化结果 `{ "status": "pending_approval", "approvalId": "<uuid>" }`，文本 `已提交审批（待办 <编号>）：用户同意后才会执行，执行结果会作为新消息发给你；在此之前不要假设已执行，可以先结束本轮。`
 - 写操作结果作为新消息进入会话，前缀 `[古灵待办 <编号>] `，正文为下列之一：
   - `已同意，执行结果：<裁剪后的结果文本>`；结果为非结构化且超出可见级别时为 `已同意，执行结果：执行完成（结果超出可见级别，未展示）`；
-  - `已同意，执行未成功：<原因>`，包括 `已同意，执行未成功：执行前校验未通过，未执行`（批准后会话已结束、成员已离开空间、白名单或用途已变化）；
+  - `已同意，执行未成功：<原因>`，包括 `已同意，执行未成功：执行前校验未通过，未执行`（批准后会话已结束、成员已离开空间、白名单或用途已变化）与 `已同意，执行未成功：详情超出可见级别，未展示`（连接器返回错误且工具级别超出可见级别）；
   - `已同意，执行结果未知，请到业务系统核实`（连接器调用中断或执行中崩溃，写入可能已发生；同一待办在执行超时后又被清扫时可能出现两次）；
   - `已同意，但未能执行（数据平面暂不可用），请稍后让 agent 重新发起` / `已同意，但未能执行，请稍后让 agent 重新发起`（确定未开始执行）；
   - `已拒绝` / `已超时（按拒绝处理）`。
+
+## 合成临床连接器 `synth`（规格 011）
+
+只含合成数据，compose 默认注册（`apps/connectors/synthetic-clinical`，详见其 README）。空间开放时在 `toolAllowlist` 写总线名。
+
+| 总线工具名 | 类型 / 级别 | 参数 | 结果（字段级别） |
+|---|---|---|---|
+| `synth_ward_census` | 读 / L1 | `ward?`（`C3` / `R2` / `E5`） | `{ wards: [{ code, name, beds, occupied }] }` |
+| `synth_patient_search` | 读 / L3 | `ward?`、`query?`（完整病历号或床位，不按姓名匹配；`research` 下忽略） | `{ total, patients[≤10]: { mrn, name, sex, age, ward, bed, admittedOn, diagnosis } }`；`mrn` / `name` L3，`bed` / `sex` / `age` / `admittedOn` / `diagnosis` L2，`ward` / `total` L1 |
+| `synth_lab_results` | 读 / L2 | `patient`（病历号或床位）、`item?` | `{ bed, results: [{ item, value, unit, range, flag, takenAt }] }` |
+| `synth_medication_orders` | 读 / L2 | `patient` | `{ bed, orders: [{ orderId, drug, dose, route, frequency, status, startedOn }] }`（含最近 5 条草稿） |
+| `synth_vital_signs` | 读 / L2 | `patient` | `{ bed, vitals: [{ takenAt, temperature, heartRate, bloodPressure, spo2 }] }` |
+| `synth_order_draft` | 写 / L2 | `patient`、`drug`（≤ 40）、`dose`（≤ 20）、`frequency`（≤ 20）、`note?`（≤ 200） | `{ draftId, bed, status: "draft" }` |
+
+参数不允许控制 / 格式字符、双引号与反斜杠；`order_draft` 的 `drug` / `dose` / `frequency` 只允许汉字、字母、数字、空格与 `. % / -`。连接器错误文本：`未找到患者`（范围外与不存在相同）、`写操作必须经审批执行`、`该患者草稿过多`、`草稿存储已满`。

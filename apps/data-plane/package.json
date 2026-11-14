@@ -5,7 +5,10 @@
   "type": "module",
   "description": "古灵数据平面：MCP 工具总线与 PEP（规格 010，ADR-0006 / ADR-0018）",
   "exports": {
-    ".": "./src/composition.ts"
+    ".": "./src/composition.ts",
+    "./catalog": "./src/catalog.ts",
+    "./connectors": "./src/connectors.ts",
+    "./rpc": "./src/rpc.ts"
   },
   "scripts": {
     "start": "node src/main.ts"
