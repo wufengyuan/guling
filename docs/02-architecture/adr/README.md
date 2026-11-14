@@ -24,3 +24,4 @@
 | [ADR-0020](0020-model-gateway.md) | 模型网关：实例绑定的模型凭据、按目录路由与网关内出域判定 | accepted |
 | [ADR-0021](0021-oidc-sso.md) | 单点登录：server 作为 OIDC 机密客户端（授权码 + PKCE），Keycloak 经 edge 同源暴露 | accepted |
 | [ADR-0022](0022-declarative-access-policy.md) | 访问策略：进程内 PDP + 版本化的声明式策略数据，暂不引入 OPA；临时授权与紧急访问作为 PDP 的数据库输入 | accepted |
+| [ADR-0023](0023-signed-checkpoints-worm-archive.md) | 审计签名检查点：专用归档进程按租户每日 Ed25519 签名（审计链头 + `session_events` 摘要）、隔离网络上的 S3 对象锁归档、离线可校验的审计取证包、按租户的会话保留期 | accepted |
