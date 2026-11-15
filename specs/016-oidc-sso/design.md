@@ -275,3 +275,7 @@ OpenAPI `internal.yaml`：
   - 状态密钥与主体密钥直接使用两个密钥文件（tasks 中的 HKDF 子密钥已被设计修订取代）；SSO 限流桶 120、每秒补 2。
   - OpenAPI 两个 SSO 路由的 `tenantCode` 补 `pattern`；格式不合法同样重定向（路由级错误处理）。
   - 本机 Docker Desktop 不能发布 `[::1]`：只发布 `127.0.0.1`，`localhost` 在本机先解析为 IPv4（Node fetch 与 Chromium 实测可达）。Compose v2.31.0 实测：不带 profile 的 `up --remove-orphans` 不删除运行中的 keycloak；不带 profile 的 `down` 会留下 keycloak 而删不掉 `sso` 网络——`stack:down` / `reset` / `ps` 改为 `--profile '*'`。realm 变化时以标签哈希强制重建 keycloak（`--import-realm` 会跳过已存在的 realm）。
+
+## 修订记录（规格 019，步骤 4.3a，2026-11-15）
+
+- AC8 配置：`OIDC_PROVIDERS[]` 增加 `clientSecretRef`（`platform:server/oidc/<租户代码>#clientSecret`，须指向本条目的租户），与 `clientSecretFile` 必须且只能有一个；`clientSecretFile` 只在文件后端下使用。状态密钥与主体密钥改从 `platform/server/oidc-keys` 读取（原值迁入，已绑定成员不受影响）。

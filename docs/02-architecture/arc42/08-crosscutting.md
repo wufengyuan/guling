@@ -86,7 +86,19 @@ PEP 对每次工具调用依次：验证实例凭据与令牌（签名、有效�
 
 模型密钥、连接器账号在 KMS（OpenBao）；DSH 实例与插件只拿短期凭据；对象记忆、句柄映射等按租户密钥信封加密。
 
-句柄密钥的过渡（ADR-0019，4.3 之前）：数据平面持有一个 32 字节主密钥（`HANDLE_MASTER_KEY_FILE`，只挂载给 data-plane），按租户以 HKDF-SHA256 派生 HMAC 句柄密钥与 AES-256-GCM 加密密钥；启动时比对主密钥指纹。HMAC 句柄密钥不能轮换（否则句柄全变），4.3 把它导入 OpenBao；残余风险 R19。
+句柄密钥（ADR-0019）：数据平面持有一个 32 字节主密钥，按租户以 HKDF-SHA256 派生 HMAC 句柄密钥与 AES-256-GCM 加密密钥；启动时比对主密钥指纹。HMAC 句柄密钥不能轮换（否则句柄全变）。步骤 4.3a 起主密钥原样存于 OpenBao `platform/data-plane/handles`（只有 data-plane 的策略可读，派生与指纹不变）；残余风险 R19。
+
+**密钥分布（步骤 4.3a，规格 019，ADR-0024）**——完整清单见[规格 019 设计"密钥清单"](../../../specs/019-openbao-secrets-db-roles/design.md#密钥清单全部43a-前后)：
+
+| 主体 | 认证 | 能读 / 能做 | 不能 |
+|---|---|---|---|
+| server | AppRole（172.30.10.20/32） | `platform/server/*`（服务令牌私钥、data-plane 公钥、运行时主机密钥、OIDC 密钥）、历史审计公钥；Transit `guling-model-token` 签名、两把签名密钥的公钥；新建租户 KEK（只 `aes256-gcm96`）；`guling-app` 口令 | 模型密钥、data-plane / archiver 密钥、检查点签名、任何 Transit 配置 |
+| data-plane | AppRole（.30/32） | `platform/data-plane/*`（服务令牌私钥、server 公钥、句柄主密钥）；`guling-dataplane` 口令 | 模型密钥、OIDC 密钥、任何 Transit |
+| 模型网关 | AppRole（.60/32） | `kv/guling/+/models/*`（只取 RLS 下本租户目录行的 `key_ref` 并校验前缀）；`guling-model-token` 公钥；`guling-gateway` 口令 | 签名、平台密钥 |
+| archiver | AppRole（.25/32） | `platform/archiver/*`（S3、服务令牌公钥、历史审计公钥）；Transit `guling-audit-checkpoint` 签名；`guling-archiver` 口令 | 模型密钥、模型凭据签名 |
+| 运维 | `guling-ops` 15 分钟令牌 | 轮换（Transit、静态角色、AppRole `secret_id`）、最低版本白名单、模型密钥写入与销毁、raft 快照 | 策略、挂载、角色定义（只在仪式中以根令牌修改） |
+
+服务对 OpenBao 的连接只信任 OpenBao 自身 CA（`node:https` 的 `ca` 选项，从不进入全局信任库）。OpenBao 封存、令牌被吊销或未初始化即退出；不可达超过 `SECRETS_MAX_STALENESS`（30–900 秒）亦退出。实例模型凭据为 Transit Ed25519 签名的 `glm3_`（网关只持公钥）；检查点由 Transit 签名，返回值先以公钥验证。本地 `deploy/compose/.env` 与 `.generated/` 是不挂载的仅本地明文托管副本。
 
 ## 8.9 错误处理
 

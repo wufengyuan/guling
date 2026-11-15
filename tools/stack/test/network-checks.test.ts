@@ -85,7 +85,7 @@ describe('NFR-PRIV-002 外网探测判定（规格 015 AC5）', () => {
 });
 
 describe('NFR-PRIV-002 dev-ports 不是通用中继（规格 015 AC5）', () => {
-  const fixed = 'stream {\n server { listen 5432; proxy_pass 172.30.10.70:5432; }\n server { listen 6379; proxy_pass 172.30.10.71:6379; }\n server { listen 8333; proxy_pass 172.30.50.10:8333; }\n server { listen 8200; proxy_pass 172.30.10.73:8200; }\n}';
+  const fixed = 'stream {\n server { listen 5432; proxy_pass 172.30.10.70:5432; }\n server { listen 6379; proxy_pass 172.30.10.71:6379; }\n server { listen 8333; proxy_pass 172.30.50.10:8333; }\n}';
   it('accepts the fixed targets only', () => {
     expect(devPortsProblems(fixed)).toEqual([]);
     expect(devPortsProblems(`# 无 resolver、无 http 块\n${fixed}`)).toEqual([]);
@@ -111,7 +111,7 @@ describe('NFR-SEC-002 日志凭据扫描（规格 015 AC3）', () => {
     expect(scanLog('server', 'token synthetic-bao-root', secrets)).toEqual(['密钥 BAO_ROOT_TOKEN']);
   });
 
-  it('collects the deployment secrets: env values and private keys (not public keys)', () => {
+  it('collects the deployment secrets: env values (retired ones too), private keys (not public keys), legacy files, OpenBao values', () => {
     const dir = mkdtempSync(join(tmpdir(), 'stack-secrets-'));
     writeFileSync(join(dir, 'server_signing_key'), '-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIsyntheticsyntheticsynthetic\n-----END PRIVATE KEY-----\n');
     writeFileSync(join(dir, 'server_public_key'), '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEApublicpublicpublic\n-----END PUBLIC KEY-----\n');
@@ -119,13 +119,13 @@ describe('NFR-SEC-002 日志凭据扫描（规格 015 AC3）', () => {
     // A missing private key fails rather than shrinking the set (review 3.6 L1).
     expect(() => deploymentSecrets(env, dir)).toThrow(/data_plane_signing_key/);
     writeFileSync(join(dir, 'data_plane_signing_key'), '-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIdataplanedataplanedataplane\n-----END PRIVATE KEY-----\n');
-    expect(() => deploymentSecrets(env, dir)).toThrow(/audit_signing_key/);
     archiverFiles(dir);
-    const list = deploymentSecrets(env, dir);
-    expect(list.map((s) => s.name).toSorted()).toEqual(['BAO_ROOT_TOKEN', 'HANDLE_MASTER_KEY', 'PG_APP_PASSWORD', 'archive_s3_secret_key', 'audit_signing_key', 'data_plane_signing_key', 'database_url_archiver', 'server_signing_key']);
-    expect(list.find((s) => s.name === 'database_url_archiver')!.value).toBe('synthetic-archiver-pass');
+    const list = deploymentSecrets(env, dir, [{ name: 'openbao root-token', value: 's.synthetic-root-token' }]);
+    expect(list.map((s) => s.name).toSorted()).toEqual(['BAO_ROOT_TOKEN', 'HANDLE_MASTER_KEY', 'PG_APP_PASSWORD', 'audit_signing_key', 'data_plane_signing_key', 'database_url_archiver (legacy)', 'openbao root-token', 'server_signing_key']);
+    expect(list.find((s) => s.name === 'database_url_archiver (legacy)')!.value).toBe('synthetic-archiver-pass');
     expect(list.find((s) => s.name === 'server_signing_key')!.value).toBe('MC4CAQAwBQYDK2VwBCIEIsyntheticsyntheticsynthetic');
-    expect(list.find((s) => s.name === 'BAO_ROOT_TOKEN')!.exemptIn).toEqual(['openbao']);
+    // Spec 019: no dev-mode exemption any more.
+    expect(list.find((s) => s.name === 'BAO_ROOT_TOKEN')!.exemptIn).toBeUndefined();
   });
 
   it('REQ-TEN-003 includes the SSO values of spec 016: client secret, state and subject keys, both demo passwords', () => {

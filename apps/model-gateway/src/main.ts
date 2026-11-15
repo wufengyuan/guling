@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Model gateway entry point (spec 013, ADR-0020). Listens on the kernel network address only; the only service on the
 // egress network. Every configuration error refuses to start.
-import { readFileSync } from 'node:fs';
-import { ModelGatewayService, compileFormats } from '@guling/core';
+import { MODEL_TOKEN_KEY, ModelGatewayService, ModelKeySource, compileFormats } from '@guling/core';
 import { Database, PgAuditSink, PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from '@guling/db';
+import { connectSecrets, RefreshingKeySet } from '@guling/secrets';
 import { listenGateway, type Backends } from './http.ts';
 
 const env = process.env;
@@ -12,11 +12,6 @@ function fail(message: string): never {
   console.error(message);
   process.exit(1);
 }
-const fromFile = (name: string) => {
-  const file = env[`${name}_FILE`];
-  if (file === undefined || file === '') fail(`${name}_FILE is required`);
-  return readFileSync(file, 'utf8').trim();
-};
 const json = (name: string, fallback?: string): unknown => {
   try {
     return JSON.parse(env[name] ?? fallback ?? '');
@@ -25,8 +20,18 @@ const json = (name: string, fallback?: string): unknown => {
   }
 };
 
-const keyHex = fromFile('MODEL_TOKEN_KEY');
-if (!/^[0-9a-f]{64}$/.test(keyHex)) fail('MODEL_TOKEN_KEY_FILE must contain 64 lowercase hex characters');
+// Spec 019: every secret comes from OpenBao (AppRole bound to this service's address); none is mounted as a file.
+const secrets = await connectSecrets(env, log);
+// guling-model-token public keys only (the gateway can verify, never sign), replaced as a whole every 60 s.
+const tokenKeys = new RefreshingKeySet(() => secrets.publicKeys(MODEL_TOKEN_KEY), { log });
+try {
+  await tokenKeys.start();
+} catch {
+  log({ level: 'fatal', event: 'secrets.unavailable', category: 'transit-keys' });
+  process.exit(1);
+}
+const databaseUrl = env.DATABASE_URL;
+if (databaseUrl === undefined || !/^postgres:\/\/guling_gateway@[^:/]+(:\d+)?\/guling$/.test(databaseUrl)) fail('DATABASE_URL must be postgres://guling_gateway@<host>[:port]/guling (no password: it comes from OpenBao)');
 const backends = json('BACKENDS') as Record<string, { url: string; egress: boolean }>;
 const production = env.NODE_ENV === 'production';
 for (const [name, b] of Object.entries(backends ?? {})) {
@@ -46,11 +51,19 @@ for (const [name, b] of Object.entries(backends ?? {})) {
 // Strict: only unset, "true" or "false" (a typo must not silently leave egress on, security review M3).
 if (env.EGRESS_ENABLED !== undefined && env.EGRESS_ENABLED !== 'true' && env.EGRESS_ENABLED !== 'false') fail('EGRESS_ENABLED must be true or false');
 const egressEnabled = env.EGRESS_ENABLED !== 'false';
-const db = new Database({ appUrl: fromFile('DATABASE_URL_APP') });
+const db = new Database({ appUrl: databaseUrl, password: () => secrets.current('guling-gateway'), onAuthFailure: () => secrets.refresh('guling-gateway') });
+try {
+  await db.platformQuery('select 1', []);
+} catch (error) {
+  log({ level: 'fatal', event: 'secrets.unavailable', category: 'database', code: (error as { code?: string }).code });
+  process.exit(1);
+}
 let svc: ModelGatewayService;
 try {
   svc = new ModelGatewayService({
-    tokenKey: Buffer.from(keyHex, 'hex'),
+    tokenKeys: (v) => tokenKeys.get(v),
+    refreshTokenKeys: () => tokenKeys.refreshEarly(),
+    modelKeys: new ModelKeySource({ read: (path) => secrets.read('kv', path, 'apiKey') }),
     instances: new PgModelInstanceAuth(db),
     routes: new PgModelRouteSource(db),
     usage: new PgUsageSink(db),

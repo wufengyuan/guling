@@ -1,5 +1,5 @@
 // Spec 016 AC9: the generated demo realm, setting by setting. Synthetic values only.
-import { mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -78,19 +78,19 @@ describe('REQ-TEN-003 演示 realm（规格 016 AC9）', () => {
     expect(() => buildRealm({ ...env, SSO_STRANGER_PASSWORD: '' })).toThrow(/SSO_STRANGER_PASSWORD/);
   });
 
-  it('REQ-TEN-003 writes the realm into a 0700 directory as a 0644 file and follows a port change on the next run', () => {
+  it('REQ-TEN-003 writes the realm into a 0700 directory as a 0600 file and follows a port change on the next run', () => {
     const dir = mkdtempSync(join(tmpdir(), 'stack-realm-'));
     writeKeycloakRealm(dir, env);
     const file = join(dir, 'keycloak', REALM_FILE);
     expect(statSync(join(dir, 'keycloak')).mode & 0o777).toBe(0o700);
-    expect(statSync(file).mode & 0o777).toBe(0o644);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
     writeKeycloakRealm(dir, { ...env, EDGE_PORT: '38080' });
     expect(readFileSync(file, 'utf8')).toContain('http://127.0.0.1:38080/api/auth/oidc/demo-hospital/callback');
   });
 });
 
 describe('REQ-TEN-003 SSO 密钥生成（规格 016）', () => {
-  it('NFR-SEC-002 generates the five SSO values once as distinct 64-hex strings and writes the server-only secret files', () => {
+  it('NFR-SEC-002 generates the five SSO values once as distinct 64-hex strings and keeps them in .env for the OpenBao seed (no server secret files)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'stack-sso-'));
     const first = ensureEnv(join(dir, '.env'));
     const values = SSO_HEX_KEYS.map((k) => first[k]!);
@@ -102,9 +102,8 @@ describe('REQ-TEN-003 SSO 密钥生成（规格 016）', () => {
 
     writeGenerated(dir, first);
     const secrets = join(dir, '.generated', 'secrets');
-    expect(readFileSync(join(secrets, 'oidc_client_secret'), 'utf8')).toBe(first.OIDC_DEMO_CLIENT_SECRET);
-    expect(readFileSync(join(secrets, 'oidc_state_key'), 'utf8')).toBe(first.OIDC_STATE_KEY);
-    expect(readFileSync(join(secrets, 'oidc_subject_key'), 'utf8')).toBe(first.OIDC_SUBJECT_KEY);
+    // Spec 019: the OIDC secrets are seeded into OpenBao (platform/server/oidc*) from .env; no file is written any more.
+    for (const f of ['oidc_client_secret', 'oidc_state_key', 'oidc_subject_key']) expect(existsSync(join(secrets, f)), f).toBe(false);
     const realmText = readFileSync(join(dir, '.generated', 'keycloak', REALM_FILE), 'utf8');
     expect(realmText).toContain(first.OIDC_DEMO_CLIENT_SECRET);
     expect(realmText).toContain(first.SSO_DEMO_PASSWORD);

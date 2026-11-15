@@ -22,12 +22,12 @@ export interface Listening {
 
 const errorType = (status: number) => (status === 401 ? 'authentication_error' : status === 403 ? 'permission_error' : status === 404 ? 'not_found_error' : status >= 500 ? 'server_error' : 'invalid_request_error');
 
-function sendError(res: ServerResponse, status: number, code: string, message: string, rules?: string[]): void {
+function sendError(res: ServerResponse, status: number, code: string, message: string, rules?: string[], reason?: string): void {
   if (res.headersSent) {
     res.end();
     return;
   }
-  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { type: errorType(status), code, message, ...(rules ? { rules } : {}) } }));
+  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { type: errorType(status), code, message, ...(rules ? { rules } : {}), ...(reason ? { reason } : {}) } }));
 }
 
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -97,6 +97,9 @@ export async function listenGateway(svc: ModelGatewayService, backends: Backends
       await svc.meter(auth, route, 'denied');
       throw error;
     }
+    // The provider key (spec 019 AC5) is read only now, after the egress decision; it travels only in the
+    // Authorization header to this catalog entry's backend and is never logged.
+    const apiKey = await svc.backendKey(auth, route);
     const stream = body.stream === true;
     const outgoing = { ...body, model: route.backendModel, ...(stream ? { stream_options: { ...(body.stream_options as object | undefined), include_usage: true } } : {}) };
     // Idle timeout, and the backend request ends when the client goes away (no generation billed for nobody).
@@ -111,9 +114,11 @@ export async function listenGateway(svc: ModelGatewayService, backends: Backends
     try {
       upstream = await fetch(`${backends[route.backend]!.url.replace(/\/+$/, '')}/chat/completions`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...(apiKey === undefined ? {} : { authorization: `Bearer ${apiKey}` }) },
         body: JSON.stringify(outgoing),
         signal: ctrl.signal,
+        // Never follow a backend redirect (spec 019 AC5, an existing defect fixed here): a 3xx would carry the key elsewhere.
+        redirect: 'error',
       });
     } catch {
       clearTimeout(idle);
@@ -178,7 +183,7 @@ export async function listenGateway(svc: ModelGatewayService, backends: Backends
       if (req.method !== 'POST') return sendError(res, 405, 'method_not_allowed', '方法不允许');
       await complete(req, res);
     })().catch((error: unknown) => {
-      if (error instanceof GatewayError) return sendError(res, error.status, error.code, error.message, error.rules);
+      if (error instanceof GatewayError) return sendError(res, error.status, error.code, error.message, error.rules, error.reason);
       // Only the error's name: messages can carry request or model text.
       log({ level: 'alert', event: 'gateway.failed', error: error instanceof Error ? error.name : 'unknown' });
       sendError(res, 500, 'internal_error', '内部错误');

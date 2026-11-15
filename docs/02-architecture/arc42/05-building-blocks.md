@@ -71,7 +71,8 @@ flowchart TB
 | `packages/core` | 领域层（租户、令牌、PDP 接口、运行时池、会话代理、审批、审计、记忆…） | kernel-port、contracts、crypto（不依赖 Web 框架） |
 | `packages/contracts` | 由 docs/04-api 生成的 TypeScript 类型（运行时校验直接用文档 Schema，ADR-0015） | — |
 | `packages/db` | 迁移、仓储、RLS | core |
-| `packages/crypto` | 签名、加密、哈希抽象（国际 / 国密） | — |
+| `packages/crypto` | 签名、加密、哈希抽象（国际 / 国密）；实例模型凭据 v3（`glm3_`，Ed25519，规格 019） | — |
+| `packages/secrets` | OpenBao 客户端（规格 019，ADR-0024）：AppRole 登录与续期、KV v2、Transit 签名与公钥集合、数据库静态角色口令、健康探测与失败即拒绝；文件后端（仅宿主机开发）。只由应用组合根与工具引用 | core（端口），只用 Node 内置模块 |
 | `packages/mcp-kit` | 连接器开发套件：模板与声明校验、服务令牌中间件、测试桩（规格 010） | core（声明校验与平台禁止清单）、crypto、MCP SDK、zod |
 | `packages/ui` | 前端共享组件 | React |
 | `tools/forensics` | 取证包离线校验工具 `src/verify.ts`：单文件，可单独复制到无古灵环境运行（规格 018） | 只有 `node:` 内置模块（依赖规则强制） |
@@ -130,7 +131,7 @@ flowchart TB
 
 | 构件 | 组件 | 用途 | 部署 |
 |---|---|---|---|
-| 密钥管理 KMS | OpenBao | 模型密钥、连接器账号、按租户信封加密（Transit） | compose `openbao` / Helm |
+| 密钥管理 KMS | OpenBao（生产形态：raft、TLS、Shamir；规格 019） | KV v2 两个挂载（`platform/` 平台密钥、`kv/` 租户模型密钥）；Transit（实例模型凭据与检查点签名、租户 KEK）；PKI（OpenBao 自身证书与 SeaweedFS gRPC 证书，独立签发者）；数据库引擎（四个服务角色的静态口令轮换）；按服务 AppRole（地址绑定） | compose `openbao` / Helm |
 | 关系库 | PostgreSQL 17 | 业务数据、RLS、任务队列（pg-boss） | compose `postgres` / 主从 |
 | 向量库 | pgvector（同库） | 知识库与记忆检索 | 同上 |
 | 对象存储 | SeaweedFS（S3 API），或客户已有 S3 兼容存储 | 附件、产物、沙箱文件；审计归档（步骤 4.5 起：对象锁 COMPLIANCE + 版本控制的归档桶 `guling-audit-archive`，只有 archiver 的限定身份可写） | compose `seaweedfs`（`chrislusf/seaweedfs:4.53` 按摘要锁定，只接 internal 网络 `archive`） |

@@ -64,15 +64,17 @@ adrs: [ADR-0024, ADR-0019, ADR-0020, ADR-0021, ADR-0023, ADR-0009]
 
 ### OpenBao 配置（`deploy/compose/openbao/config.hcl`、`config-bootstrap.hcl`，新文件）
 
-- **存储**：`storage "raft"`，`path = "/openbao/data"`（数据卷 `baodata`），`node_id = "bao-1"`。
-- **外部监听**：`listener "tcp"`，`address = "172.30.10.73:8200"`，`cluster_address = "172.30.10.73:8202"`，`tls_min_version = "tls13"`，证书 `/openbao/data/tls/server.pem` 与 `server-key.pem`（SAN 只有 IP `172.30.10.73`）。
+- **存储**：`storage "raft"`，`path = "/openbao/file"`（数据卷 `baodata`；T001：镜像中该目录属 `openbao` 用户，新命名卷继承属主，不需要 `CHOWN`），`node_id = "bao-1"`。
+- **外部监听**：`listener "tcp"`，`address = "172.30.10.73:8200"`，`cluster_address = "172.30.10.73:8202"`，`tls_min_version = "tls13"`，证书 `/openbao/file/tls/server.pem` 与 `server-key.pem`（SAN 只有 IP `172.30.10.73`）。
 - **容器内监听**：`listener "tcp"`，`address = "127.0.0.1:8201"`，`tls_disable = true`。
-- **其他**：`api_addr = "https://172.30.10.73:8200"`，`cluster_addr = "https://172.30.10.73:8202"`，`ui = false`，`disable_mlock = false`。
-- **审计设备**（引导第一项）：`file`，`file_path = "/openbao/audit/audit.log"`（数据卷 `baoaudit`），`hmac_accessor = true`。
-  - 轮转：`pnpm stack:up` 发现文件 ≥ 100 MiB 时改名为带时间戳的文件并向 OpenBao 发 SIGHUP。
+- **其他**：`api_addr = "https://172.30.10.73:8200"`，`cluster_addr = "https://172.30.10.73:8202"`，`ui = false`。不写 `disable_mlock`：OpenBao 2.4 已移除 mlock，`disable_mlock = false` 使启动失败（T001）；改为宿主关闭或加密交换分区（运维文档）。
+- **审计设备**（两份配置文件中的声明式 `audit "file" "file"` 块；OpenBao 2.4 拒绝经接口启用审计设备，T001）：`file_path = "/openbao/logs/audit.log"`（数据卷 `baoaudit`；镜像目录属 `openbao`），`hmac_accessor = true`。从第一次启动起即生效，早于初始化。
+  - 轮转：`pnpm stack:up` 发现文件 ≥ 100 MiB 时改名为带时间戳的文件并向 OpenBao 发 SIGHUP（T001：SIGHUP 后重新打开文件）。
+  - 不可写时（T001）：经认证的请求返回 500，而 `sys/health` 仍为 200。服务的 `lookup-self` 探测因此按"不可达"计入宽限期，超过上限退出（规格边界情况"审计设备磁盘满"）。
   - 保留：本地 186 天后删除；生产由运维转存到日志系统（4.7）。
 - **`config-bootstrap.hcl`**：只有容器内监听。外部监听的证书尚不存在时 OpenBao 不能以完整配置启动，因此首次使用此配置。
-- **健康检查**：`bao status -address=http://127.0.0.1:8201`（封存时退出码 2）。
+- **健康检查**：`bao status -address=http://127.0.0.1:8201`（封存或未初始化时退出码 2）。
+- **容器**：`cap_drop: [ALL]`，只补回 `SETUID`、`SETGID`（入口脚本以 `su-exec` 降为 `openbao` 用户）与 `KILL`（`dumb-init` 转发信号，T001），`SKIP_CHOWN=1`，只读根文件系统 + `/tmp` tmpfs（引导传递令牌的临时目录）。不需要 `IPC_LOCK`（T001）。
 - **网络**：dev-ports 不再转发 OpenBao（`DEV_PORTS_TARGETS` 删除该项）；宿主机只经 `docker compose exec` 访问容器内监听。
 
 ### 启动顺序（`pnpm stack:up`，`tools/stack/src/openbao.ts` 与 `cli.ts`）
@@ -87,15 +89,15 @@ adrs: [ADR-0024, ADR-0019, ADR-0020, ADR-0021, ADR-0023, ADR-0009]
    - `s3.json`；Keycloak realm；
    - 服务令牌密钥对（尚未迁移时）。
 3. 启动 postgres（`POSTGRES_PASSWORD_FILE`；初始化脚本只建扩展）至健康。
-4. 启动 openbao：外部证书不存在时用 `config-bootstrap.hcl`。
-5. 初始化（1/1）并保存解封密钥与根令牌；解封。
+4. 启动 openbao：外部证书不存在时用 `config-bootstrap.hcl`。审计设备已由配置声明，此后每个操作都有审计。
+5. 初始化（1/1）并保存解封密钥与根令牌；解封（`bao write sys/unseal -`，密钥以 JSON 经标准输入传入；`bao operator unseal` 没有终端时拒绝从标准输入读取，T001）。
    - 生产为 3/5，`-pgp-keys` 指定各保管人公钥、`-root-token-pgp-key` 指定仪式负责人公钥，OpenBao 只输出加密后的份额与根令牌。
    - 本步及之后所有 `docker compose exec openbao bao …`：令牌与秘密值只经标准输入（`bao login -` 后以容器内 tmpfs `/tmp/bao-token`（0600）传递令牌，用完即删）或 `<字段>=-` 传递，从不放入命令行参数或 `-e` 环境变量。
-6. 启用审计设备（此后的每个操作都有审计）。
+6. 确认审计设备在用（`bao audit list`）；不在用即停止。
 7. PKI：
    - 挂载 `pki/`（根 CA，ECDSA P-256，10 年，角色 `openbao-server` 只允许 IP SAN `172.30.10.73`）；
    - 挂载 `pki-seaweed/`（独立根，角色只允许通用名 `seaweedfs.internal`，90 天）；
-   - 签发 OpenBao 服务端证书并经 `docker compose exec` 写入 `baodata/tls/`；
+   - 签发 OpenBao 服务端证书并经 `docker compose exec -u openbao` 写入 `baodata` 卷的 `tls/`（私钥经标准输入）；
    - 导出 OpenBao CA 到 `.generated/secrets/openbao_ca`（公开）。
 8. 以完整配置重建 openbao 容器；重启后为封存状态，再次解封。
 9. 运行 migrate（固定地址 172.30.10.15）：迁移 0001–0018 与 bootstrap。迁移不设置任何口令。
@@ -159,7 +161,8 @@ adrs: [ADR-0024, ADR-0019, ADR-0020, ADR-0021, ADR-0023, ADR-0009]
 - **guling-server**：
   - read：`platform/data/server/*`、`platform/data/archiver/legacy-audit-keys`、`transit/keys/guling-model-token`、`transit/keys/guling-audit-checkpoint`、`database/static-creds/guling-app`；
   - update：`transit/sign/guling-model-token`；
-  - `transit/keys/+`：`capabilities = ["create"]`，`allowed_parameters = { "type" = ["aes256-gcm96"] }`，`denied_parameters = { "exportable" = [], "allow_plaintext_backup" = [], "deletion_allowed" = [] }`。
+  - `transit/keys/+`：`capabilities = ["update"]`，`allowed_parameters = { "type" = ["aes256-gcm96"] }`，`denied_parameters = { "exportable" = [], "allow_plaintext_backup" = [], "deletion_allowed" = [] }`（见下"`update` 的语义"）。
+  - 两个读路径 `transit/keys/guling-model-token`、`transit/keys/guling-audit-checkpoint` 是精确路径，优先于 `+`（T001：更具体的路径胜出、能力不合并），因此 server 对这两把密钥的写入被拒。
 - **guling-data-plane**：read `platform/data/data-plane/*`、`database/static-creds/guling-dataplane`。
 - **guling-model-gateway**：read `kv/data/guling/+/models/+`、`transit/keys/guling-model-token`、`database/static-creds/guling-gateway`。
 - **guling-archiver**：
@@ -174,7 +177,11 @@ adrs: [ADR-0024, ADR-0019, ADR-0020, ADR-0021, ADR-0023, ADR-0009]
   - `auth/approle/role/+/secret-id`、`auth/approle/role/+/secret-id-accessor/destroy`、`auth/token/accessors`（list，带 `sudo`）、`auth/token/lookup-accessor`、`auth/token/revoke-accessor`；
   - `sys/storage/raft/snapshot`（read）。
   - 没有 `sys/policies`、`sys/mounts`、`auth/approle/role/+`（角色定义）的写权限——这些只在仪式中以根令牌修改。
-- **`create` 的语义**（T001 实测并写入测试）：Transit 的 `keys/:name` 路径有存在性检查，对已存在的密钥发出的写请求按 `update` 判定，因此只有 `create` 的 server 不能改变已有密钥。若实测不成立，改为由运维命令在租户创建流程之外创建 KEK（server 只在 KEK 不存在时拒绝 4.3b 的写入）。
+- **`update` 的语义**（T001 实测，原设计的 `create` 不成立）：
+  - OpenBao 2.4.4 的 Transit `keys/:name` 没有存在性检查：只有 `create` 时连新建也被拒（403），新建需要 `update`。
+  - 对已存在密钥的 `POST keys/:name` 是空操作：返回 200 与密钥信息，密钥不变（实测 ed25519 的 `guling-model-token` 在以 `type=aes256-gcm96` 写入前后完全一致）。
+  - `allowed_parameters` 只列 `type`：其余任何参数（`derived`、`exportable`、`auto_rotate_period` 等）被拒；`+` 只匹配一段，`/config`、`/rotate`、`/trim` 不可达。
+  - 因此"server 不能改变已有密钥"仍成立，租户 KEK 的创建可以留在租户创建流程中且幂等；测试断言写入前后密钥信息相同。
 
 ### 客户端（`packages/secrets`，新工作区包）
 
@@ -249,7 +256,8 @@ adrs: [ADR-0024, ADR-0019, ADR-0020, ADR-0021, ADR-0023, ADR-0009]
   - **规范 base64url**：模型列表与签名两段解码后重新编码，须与原文逐字节相同（拒绝非零的末尾填充位与任何非规范写法），否则 `malformed`。
   - R11 不变：`glm3_` 仍是没有到期时间的持有者凭据。
   - v2 的 `mintModelToken` / `verifyModelToken` 与 `MODEL_TOKEN_KEY` 在同一次改动中删除。
-- **Transit 返回值**：`vault:v<N>:<base64>` 解析出版本与 64 字节签名，与 `node:crypto` 的 Ed25519 验签互通（T001 测试）。
+- **Transit 返回值**：`vault:v<N>:<base64>` 解析出版本与 64 字节签名，与 `node:crypto` 的 Ed25519 验签互通（T001 通过；公钥为 32 字节原始值的 base64，前置 SPKI 头 `302a300506032b6570032100` 后导入）。
+- **最低版本**（T001）：设置 `min_decryption_version = N` 后 `GET transit/keys/<名称>` 只列出 ≥ N 的版本，因此网关"整体替换"公钥集合即自然去掉已退役版本，不需要另行过滤；以低于 `min_encryption_version` 的 `key_version` 签名返回错误，默认以最新版本签名。
 - **退役**：`secrets:retire model-token --below N`：
   0. 只在运维 / 迁移窗口内执行：需要取出离线保管的数据库所有者凭据（已接受的运维代价，写入运维手册）；
   1. 以所有者连接执行 `select min(model_key_version) from ops_model_key_versions()`（security definer，跨租户只返回版本，迁移 0018 新增，只授予所有者）；
@@ -284,8 +292,12 @@ adrs: [ADR-0024, ADR-0019, ADR-0020, ADR-0021, ADR-0023, ADR-0009]
 - **compose**：
   - postgres：`POSTGRES_PASSWORD_FILE=/run/secrets/pg_owner_password`，删除 `POSTGRES_PASSWORD`、`GULING_APP_PASSWORD`；
   - migrate：固定地址 172.30.10.15；
-  - postgres、valkey、seaweedfs、openbao：`cap_drop: [NET_RAW]`（能做到时 `cap_drop: [ALL]` 并只补回必需能力：postgres 需要 `CHOWN`、`SETUID`、`SETGID`、`FOWNER`、`DAC_OVERRIDE` 由 T001 实测确认；openbao 需要 `IPC_LOCK`、`SETUID`、`SETGID`）。地址绑定与 `pg_hba` 来源限制以源地址不可伪造为前提（规格 AC16）；
-  - 初始化脚本 `01-roles.sh` 改名 `01-extensions.sh`，只建扩展。
+  - postgres、valkey、seaweedfs、openbao：`cap_drop: [ALL]` 并只补回必需能力（T001 实测）：
+    - postgres：`CHOWN`、`SETUID`、`SETGID`、`DAC_OVERRIDE`（新卷初始化与重启均通过；`FOWNER` 不需要，缺 `DAC_OVERRIDE` 即失败；`CHOWN` 只为存量卷属主修正保留）；
+    - openbao：`SETUID`、`SETGID`、`KILL`（`dumb-init` 向降权后的进程转发信号需要 `KILL`，否则 `docker stop` 只能等超时后强杀）；
+    - valkey：`SETUID`、`SETGID`、`KILL`（`tini` 转发信号）、`DAC_READ_SEARCH`（入口脚本遍历 `appendonlydir`）；seaweedfs 已是 `ALL`。
+    地址绑定与 `pg_hba` 来源限制以源地址不可伪造为前提（规格 AC16）；
+  - 初始化脚本 `01-roles.sh` 改名 `01-extensions.sh`：扩展，以及无口令、`NOLOGIN` 的 `guling_app` 占位（实现偏离：迁移 0001 起的授权需要该角色存在；属性由 0018 校正，口令只由 OpenBao 设置）。
 - **生产所有者凭据**：离线保管；只在迁移窗口以文件提供给 migrate，窗口结束即删除；运维文档写明。
 
 ### SeaweedFS 4.53：gRPC mTLS 与 JWT
@@ -366,7 +378,7 @@ T002 以语句清单测试为准：发现矩阵外的实际需要时回到本设
 | 对象 | `guling_app`（server） | `guling_dataplane` | `guling_gateway` | `guling_archiver`（0017） |
 |---|---|---|---|---|
 | `tenants` | 不变 | select (`id, code, status, egress_allowed`) | — | 不变 |
-| `members` | 不变 | select (`id, tenant_id, login, display_name, tenant_roles, platform_admin, status`)——不含 `password_hash` 与 SSO 列 | — | — |
+| `members` | 不变 | select (`id, tenant_id, login, display_name, tenant_roles, platform_admin, status, sso_enabled`)——不含 `password_hash` 与 SSO 绑定列（`idp_issuer`、`idp_subject_hmac`）；`sso_enabled` 为布尔标记（T002：`PgTenancyRepo.getMember` 读取） | — | — |
 | `spaces` | 不变 | select (`id, tenant_id, name, status, config, config_revision`) | — | — |
 | `space_members` | 不变 | select | — | — |
 | `space_grants` | 不变 | select（除 `reason` 外的全部列） | — | — |
@@ -374,8 +386,8 @@ T002 以语句清单测试为准：发现矩阵外的实际需要时回到本设
 | `sessions` | 不变 | select（除 `title` 外的全部列） | — | 不变 |
 | `approvals` | 不变 | select (`id, tenant_id, session_id, space_id, member_id, kind, status, decided_by, created_at, expires_at, decided_at`)——不含 `title / question / options / answer` | — | — |
 | `kernel_credentials` | 不变 | 只经 `auth_tool_context`（无直接授权；T002 确认） | — | — |
-| `kernel_instances` | 不变 + update (`model_key_version`) | — | — | — |
-| `tool_writes` | select（收回 insert / update；T002 确认 server 不写） | select、insert、update (`status, result, updated_at`)——`args` / `result` 是执行所需，例外保留 | — | — |
+| `kernel_instances` | 不变（0003 的表级 update 已覆盖新列） | — | — | — |
+| `tool_writes` | 不变（T002：server 在建审批时 insert、清扫时 update，见 `ApprovalService`） | select、update (`status, result, updated_at`)——`args` / `result` 是执行所需，例外保留；不 insert（T002） | — | — |
 | `entity_handles` | **收回全部** | select、insert | — | — |
 | `audit_events` | 不变 | select、insert | select、insert | 不变 |
 | `model_catalog` | 不变 | — | select | — |
@@ -383,9 +395,9 @@ T002 以语句清单测试为准：发现矩阵外的实际需要时回到本设
 | `auth_tool_context` | 收回 | execute | — | — |
 | `register_handle_key` | **收回** | execute | — | — |
 | `auth_model_instance` | 收回 | — | execute | — |
-| `auth_kernel_credential` | 不变 | 按 T002 | — | — |
+| `auth_kernel_credential` | 不变 | execute（T002：`CredentialService.verify`） | — | — |
 | `auth_login_lookup`、`auth_web_session` | 不变 | — | — | — |
-| `ops_stale_tool_writes` | 按 T002（清扫在哪个服务） | 按 T002 | — | — |
+| `ops_stale_tool_writes` | 不变（T002：清扫在 server） | — | — | — |
 | `ops_model_key_versions` | — | — | — | — |
 | 其余表与函数 | 不变 | — | — | 不变 |
 
@@ -465,7 +477,7 @@ T002 以语句清单测试为准：发现矩阵外的实际需要时回到本设
 
 ## 待决问题与阻断项
 
-1. **T001 实测**（不通过即修订设计）：
+1. **T001 实测**（已完成 2026-11-15：`node experiments/openbao-4.3a/run.ts`，65 项全部符合修订后的设计，记录 `experiments/results/openbao-4.3a.json`；结论已写入上文各节，摘要见下"T001 结论"）。原列项：
    - OpenBao 2.4.4：
      - `password_authentication=scram-sha-256`；
      - `skip_import_rotation` 的拒绝；
@@ -481,6 +493,17 @@ T002 以语句清单测试为准：发现矩阵外的实际需要时回到本设
    - Transit Ed25519 与 `node:crypto` 互通。
    - SeaweedFS 4.53：`security.toml` 键名、`allowed_commonNames` 与 JWT。
    - `pg` 8.16.3 的函数式口令与 `maxLifetimeSeconds`。
+   - **T001 结论**：
+     - OpenBao 2.4.4：mlock 已移除（配置不得含 `disable_mlock`，不需要 `IPC_LOCK`）；审计设备只能声明式配置；raft 两段式启动与重启后封存、解封均符合；`sys/health` 未初始化 501、封存 503、活跃 200（429 / 472 / 473 单节点不可复现，按文档归类）；TLS 1.2 客户端与不带 CA 的客户端均被拒；容器内监听从他容器不可达。
+     - 数据库引擎：`password_authentication=scram-sha-256` 可用，`rotate-root` 后校验值变更；创建静态角色即轮换；`skip_import_rotation` 在 2.4.4 中被静默忽略（写入成功、不保存、仍立即轮换）——引导仍拒绝该参数；`log_statement=all` 下日志中无明文口令；迁移式 `ALTER ROLE` 属性不改校验值；`guling_bao` 能自授予 `SET TRUE` 后 `SET ROLE`（如实等同），不能授予 `SUPERUSER` / `BYPASSRLS`、不能改所有者。
+     - AppRole：`secret_id_bound_cidrs` 与 `token_bound_cidrs` 在 Docker 网桥上按容器源地址生效（他址登录 400、用令牌 403）；`token_no_default_policy` 生效；登录令牌的 `meta.role_name` 可经 `lookup-accessor` 读到；`auth/token/accessors` 的 list 需要 `sudo`。
+     - Transit：见"`update` 的语义"与"最低版本"；`deletion_allowed=false` 时删除被拒。
+     - KV v2：`field=-` 从标准输入精确读取；`kv patch` 保留其他字段；`kv metadata delete` 后旧版本不可读。
+     - raft 快照：容器内 `bao operator raft snapshot save` 至 tmpfs；`restore -force` 到新节点后旧解封密钥与根令牌生效、数据一致，恢复后为封存状态。
+     - PKCS#11：该镜像构建禁用 PKCS#11 封装（"this build of OpenBao has PKCS#11 disabled"）——只写运维文档。
+     - PostgreSQL 17 镜像：`cap_drop: [ALL]` + `CHOWN`、`SETUID`、`SETGID`、`DAC_OVERRIDE` 可初始化与重启。
+     - SeaweedFS 4.53：`security.toml` 键名与 scaffold 一致；18333 对无证书、他签发者、非允许通用名的客户端均握手失败；volume 写入无 JWT 或签名错误 401、正确 HS256 `fid` 令牌 201；filer HTTP 写入与删除无 JWT 401；S3 建桶、写、读照常。master 的 HTTP `/dir/assign` 不返回 `auth` 字段（不影响 S3 路径）。
+     - `pg` 8.16.3：`password` 为异步函数时每个新连接调用一次；`maxLifetimeSeconds` 生效。
 2. **生产 Shamir 保管人与解封 SLA**：交由客户安全负责人确定，运维文档给出模板。
 3. **快照与解封份额的离线托管介质**：运维文档给出要求，介质由客户确定。
 
@@ -522,22 +545,22 @@ T002 以语句清单测试为准：发现矩阵外的实际需要时回到本设
 
 | AC | 测试（文件 · 名称前缀） |
 |---|---|
-| AC1 | `tools/stack/test/openbao.test.ts` · `REQ-OPS-004 引导幂等、不覆盖已有值、步骤顺序、任一步失败即停止`；冒烟 `openbaoCheck`（非开发模式、raft、已解封、TLS 1.3、容器内监听从外部不可达、审计设备在用）；冒烟 `openbaoAuditFailClosedCheck`（审计卷只读时请求被拒，仅本地破坏性步骤）；存量数据卷冒烟 |
+| AC1 | `tools/stack/test/openbao.test.ts` · `REQ-OPS-004 引导：秘密值只经标准输入`、`静态角色创建即轮换`、`播种清单`（不覆盖已有值）；幂等与步骤顺序（任一步失败即停止）由重复执行 `pnpm stack:up`（干净数据卷、已迁移数据卷、4.3a 之前的数据卷）验证；冒烟 `openbaoCheck`（非开发模式、raft、已解封、TLS 1.3、容器内监听从外部不可达、审计设备在用）；冒烟 `openbaoAuditFailClosedCheck`（审计卷只读时请求被拒，仅本地破坏性步骤）；存量数据卷冒烟 |
 | AC2 | `packages/secrets/test/approle.test.ts` · `REQ-OPS-004 续期、重新登录、访问器记录`；`packages/secrets/test/tls.test.ts` · `NFR-SEC-002 CA 只给 OpenBao 客户端`；`apps/model-gateway/test/tls-trust.test.ts` · `NFR-SEC-002 网关拒绝本地 CA 为外部主机签发的证书`；冒烟 `approleBindingCheck`（他容器用 data-plane 的 `secret_id` 登录被拒；令牌在他处使用被拒——地址绑定只能在真实网络上验证，因此是冒烟检查） |
-| AC3 | `test/isolation/openbao-policies.isolation.test.ts` · `REQ-OPS-004 策略矩阵`：逐主体逐路径允许 / 拒绝；Transit `config` / `trim` / `rotate` / `import` / `backup` / `restore` / `export` 对全部服务拒绝；server 创建 `guling-tenant-<id>` 成功、带 `exportable` / `allow_plaintext_backup` / `deletion_allowed` 被拒、对已有密钥（含 `guling-model-token`）写入被拒、`/config` 不可达；`guling-ops` 参数白名单；默认策略不在令牌上；KV 删除 / 销毁被拒 |
+| AC3 | `packages/secrets/test/openbao-policies.isolation.test.ts`（规格 020 调整的路径）· `REQ-OPS-004 策略矩阵`：逐主体逐路径允许 / 拒绝；Transit `config` / `trim` / `rotate` / `import` / `backup` / `restore` / `export` 对全部服务拒绝；server 创建 `guling-tenant-<id>` 成功、带 `exportable` / `allow_plaintext_backup` / `deletion_allowed` 或其他参数被拒、对已有密钥（含 `guling-model-token`）的写入不改变密钥、`/config` 不可达；`guling-ops` 参数白名单；默认策略不在令牌上；KV 删除 / 销毁被拒 |
 | AC4 | `tools/stack/test/compose-secrets.test.ts` · `REQ-OPS-004 服务不再挂载密钥文件（含 server 的 runtime_host_secret、archiver 的公钥文件）`；`tools/stack/test/env.test.ts` · `writeGenerated 不重写、保留已迁移项的本地托管副本`；`tools/stack/test/openbao.test.ts` · `KV 播种的值只经标准输入`；冒烟：句柄指纹不变、SSO 已绑定成员可登录 |
 | AC5 | `packages/core/test/model-gateway.test.ts` · `REQ-MOD-002 key_ref 只取自本租户目录行、前缀校验、缓存键、失败 503`；`tools/stack/test/secrets-cli.test.ts` · `model-key delete 后以 ?version=N 读不到旧版本`；`apps/model-gateway/test/redirect.test.ts` · `NFR-SEC-002 后端 3xx 不跟随、密钥不外发`；`apps/model-gateway/test/*.isolation.test.ts` · `NFR-SEC-002 模型密钥不进日志与响应`；冒烟 `modelKeyRefCheck` |
-| AC6 | `packages/crypto/test/model-token.test.ts` · `REQ-MOD-001 v3：篡改、未知版本、退役版本、模型列表；glm_ 前缀（含 MAC 有效者）401 legacy-token；非规范 base64url（末尾非零位、重编码不等）401 malformed`；`apps/model-gateway/test/key-set.test.ts` · `公钥集合每 60 秒整体替换`；`apps/server/test/instance-token.test.ts` · `NFR-SEC-003 Transit 签名失败即拒绝启动实例；写 model_key_version；对账重启无版本实例`；`tools/stack/test/secrets-cli.test.ts` · `retire 在有旧版本运行中实例时拒绝` |
+| AC6 | `packages/crypto/test/model-token.test.ts` · `REQ-MOD-001 v3：篡改、未知版本、退役版本、模型列表；glm_ 前缀（含 MAC 有效者）401 legacy-token；非规范 base64url（末尾非零位、重编码不等）401 malformed`；`packages/secrets/test/key-set.test.ts`（实现中调整的位置）· `公钥集合每 60 秒整体替换`；`apps/server/test/instance-token.test.ts` · `NFR-SEC-003 Transit 签名失败即拒绝启动实例；写 model_key_version；对账重启无版本实例`；`tools/stack/test/secrets-cli.test.ts` · `retire 在有旧版本运行中实例时拒绝` |
 | AC7 | `apps/server/test/archiver-transit.test.ts` · `NFR-SEC-005 Transit 检查点签名格式不变、返回值先验证、历史公钥可验证旧检查点、服务令牌公钥取自 peer-public-keys 且与审计公钥不同` |
-| AC8 | `packages/db/test/roles.isolation.test.ts` · `REQ-OPS-004`：静态角色轮换不中断请求；`.env` 旧口令与 archiver 旧口令失败；重跑迁移校验值不变；`guling_bao` 自授予后 `SET ROLE` 成功（如实断言等同）、不能授予 `SUPERUSER` / `BYPASSRLS`；`pg_auth_members` 与基线完全相同；pg_hba 来源限制（IPv4、IPv6、本地套接字非所有者）；语句日志无明文口令；`skip_import_rotation` 被引导拒绝；postgres 环境变量中无口令 |
+| AC8 | `packages/db/test/roles.isolation.test.ts` 与 `roles-openbao.isolation.test.ts` · `REQ-OPS-004`：静态角色轮换不中断请求；`.env` 旧口令与 archiver 旧口令失败；重跑迁移校验值不变；`guling_bao` 自授予后 `SET ROLE` 成功（如实断言等同）、不能授予 `SUPERUSER` / `BYPASSRLS`；`pg_auth_members` 与基线完全相同；pg_hba 来源限制（IPv4、IPv6、本地套接字非所有者）；语句日志无明文口令；`skip_import_rotation` 被引导拒绝；postgres 环境变量中无口令 |
 | AC9 | `packages/db/test/grants.isolation.test.ts` · `NFR-SEC-001 授权矩阵`：允许、拒绝、矩阵外无授权；data-plane 逐列读不到 L3 列（除 `tool_writes.args / result`）与 `password_hash`；各服务集成测试以各自角色运行 |
 | AC10 | `packages/secrets/test/fail-closed.test.ts` · `NFR-SEC-003`：200 / 429 / 473 正常；472 / 501 / 503 致命；未知非 200 状态码（如 418、500）、超时、TLS 失败按不可达计时；`lookup-self` 403 致命；`SECRETS_MAX_STALENESS` 越界拒绝启动；冒烟 `openbaoSealCheck`（封存 → 四个服务退出 → 解封 → 恢复） |
-| AC11 | 冒烟日志与 `docker inspect` 扫描（秘密集合含所有者口令、`secret_id`、解封密钥、根令牌、KV 值、JWT 密钥）；`tools/stack/test/cmdline-leak.test.ts` · `NFR-SEC-002 引导与 secrets:* 期间宿主 ps 与容器 /proc/*/cmdline、/proc/*/environ 中不出现秘密值`；`NFR-SEC-002` 隔离泄漏扫描 |
+| AC11 | 冒烟日志与 `docker inspect` 扫描（秘密集合含所有者口令、`secret_id`、解封密钥、根令牌、KV 值、JWT 密钥）；`packages/secrets/test/cmdline-leak.isolation.test.ts`（实现中调整的位置）· `NFR-SEC-002 引导与 secrets:* 期间宿主 ps 与容器 /proc/*/cmdline、/proc/*/environ 中不出现秘密值`；`NFR-SEC-002` 隔离泄漏扫描 |
 | AC12 | 冒烟 `seaweedGrpcMtlsCheck`（无证书、非允许通用名的 18333 连接被拒；不带 JWT 的 volume 写入被拒；不带 JWT 的 filer HTTP 写入与删除被拒）；`archiveCheck` 照常；`tools/stack/test/seaweed-security.test.ts` · 续期阈值 |
 | AC13 | `packages/secrets/test/file-backend.test.ts` · `NFR-SEC-003 文件后端：生产拒绝、非生产须显式开启、默认 openbao` |
 | AC16 | 冒烟 `capabilitiesCheck`：postgres、valkey、seaweedfs、openbao 的有效能力集不含 `NET_RAW` |
 | AC14 | `tools/stack/test/secrets-cli.test.ts`（每个命令；`approle` 轮换后旧令牌失效）；冒烟中执行一次 `secrets:rotate db-guling-gateway` 与 `model-token` 后请求照常 |
-| AC15 | `pnpm secrets:restore-drill`（本地，T011 执行并记录）；`tools/stack/test/snapshot.test.ts` · 快照命令输出与哈希 |
+| AC15 | `pnpm secrets:restore-drill`（本地，T011 执行并记录）；`tools/stack/test/secrets-cli.test.ts` › `REQ-OPS-004 快照（规格 019 AC15）` · 快照命令输出与哈希 |
 
 ## 验证方式
 
@@ -584,3 +607,47 @@ T002 以语句清单测试为准：发现矩阵外的实际需要时回到本设
   - 基础设施容器去掉 `NET_RAW`、SCRAM 无通道绑定记入 R17、R11 不变、R21 措辞；
   - 模型密钥删除销毁全部版本；v3 规范 base64url；公共拒绝片段只用于服务策略；filer 的 JWT 测试；
   - 网关读全部租户模型密钥的偏离已被协调者接受。
+- 2026-11-15 实现（步骤 4.3a）中的修订：
+  - **T001 实测**（`experiments/openbao-4.3a/`，65 项）：
+    - OpenBao 2.4 移除 mlock：删除 `disable_mlock`，容器不需要 `IPC_LOCK`，改为 `cap_drop: [ALL]` + `SETUID`、`SETGID`、`KILL`；valkey 为 `SETUID`、`SETGID`、`KILL`、`DAC_READ_SEARCH`；
+    - 审计设备改为配置文件中的声明式块（接口启用被拒），引导第 6 步改为确认在用；
+    - 存储路径 `/openbao/file`、审计路径 `/openbao/logs`（镜像目录属主为 `openbao`，命名卷继承）；
+    - server 的 `transit/keys/+` 由 `create` 改为 `update`（无存在性检查；对已有密钥为空操作）；
+    - 解封改为 `bao write sys/unseal -`（`operator unseal` 需要终端）；
+    - `min_decryption_version` 使公钥列表只含有效版本；postgres 能力集为 `CHOWN`、`SETUID`、`SETGID`、`DAC_OVERRIDE`；
+    - `skip_import_rotation` 在 2.4.4 中被忽略（引导仍拒绝）；PKCS#11 在该构建中不可用。
+  - **测试路径**：策略矩阵测试位于 `packages/secrets/test/openbao-policies.isolation.test.ts`（规格 020 调整）。
+  - **T002 方法**：语句清单改为按代码路径逐个仓储提取（data-plane、网关、archiver 的组合根实际构造的 `Pg*` 类与其 SQL），而不是在本地栈上开启 `log_statement=all`——后者会把参数值（含口令）写进共享栈的日志，执行被权限闸门以凭据泄漏风险拒绝。清单由隔离测试以各自角色运行、冒烟与 `pnpm e2e` 在新角色下验证。
+  - **授权矩阵（T002）**：data-plane 的 `members` 另读 `sso_enabled`；data-plane 不 insert `tool_writes`、另执行 `auth_kernel_credential`；server 的 `tool_writes` 与 `ops_stale_tool_writes` 不变（建审批与清扫在 server）；data-plane 的会话读取改用不含 `title` 的 `PgDataPlaneSessionReader`。
+  - **初始化脚本**保留无口令 `NOLOGIN` 的 `guling_app` 占位（0001 的授权需要它）。
+  - **本地测试连接**：`localDbConfig(role)` 以所有者经 dev-ports 连接并以 `options=-c role=<角色>` 切换（授权与 RLS 照常生效）；本地不再使用 `.env` 中的 `PG_APP_PASSWORD`。
+  - **实现偏离（T004–T011）**：
+    - `CheckpointSignerPort` 增加可选 `prepare()`、`sign` 可异步（Transit 签名前固定版本，`kid` 进入正文后再签）；`CheckpointStore.insert` 的构造回调可异步。
+    - 运行时池的 `instanceSecrets` 可异步并收到租户 id（Transit 签名、写 `model_key_version`）。"启动对账重启无版本实例"由既有的 `reconcileOnStartup` 满足：server 重启时移除全部存活实例（单 server，规格 009），无需按版本另行判断。
+    - 网关遇未知密钥版本时先做一次限频（每分钟一次）的提前刷新再判定，避免 `secrets:rotate model-token` 后新实例的首个请求 401。
+    - 连接池有口令函数时把连接串拆成显式字段（`pg` 会以解析结果覆盖口令函数）；连接串含口令即拒绝。
+    - `writeGenerated`：已迁移项的托管副本保留、不重写、不挂载（规格 AC4）；已失效的 `database_url_app`、`model_token_key` 删除（tasks T009"删除其文件"与规格的冲突按规格处理，只删除已失效项）；AppRole 文件与 OpenBao CA 先写空占位（compose 校验文件存在；空文件即服务拒绝启动）。
+    - `platform/archiver/legacy-audit-keys` 在从未有文件签名密钥的部署上写入标记 `none`（读取方视为空集）。archiver 的 S3 access key 仍为环境变量（非秘密标识），secret key 在 KV。
+    - `secrets:rotate audit-checkpoint` 自动重启 server 与 archiver（两者启动时载入公钥集合；新版本不在 archiver 启动时的公钥环中即拒绝签名——失败即拒绝）。
+    - 生产引导命令 `pnpm secrets:bootstrap`（外部 TLS、`sys/tools/random` 生成）未在本步实现，随 4.6 部署工具交付；本步实现本地引导与运维命令。
+    - `pnpm stack:up` 逐个构建镜像并对每个镜像重试 3 次（并行构建在本机网络上频繁取不到 pnpm）。
+    - AC8"语句日志无明文口令"：以 T001 实测（`log_statement=all` 下静态角色创建、轮换与 `guling_bao` 设置均不出现明文口令）为证据；不在共享本地栈上开启语句日志（会把参数值写入日志）。
+    - 冒烟 `modelKeyRefCheck`：以所有者插入合成实例行与两个目录项（`sim` 后端，一个指向演示密钥、一个指向不存在的密钥），以本地根令牌经 Transit 签发 `glm3_`，断言 200 与 503；请求头只发往目录项后端由 `redirect.test.ts` 断言（脚本化模型不校验请求头）。
+    - valkey 口令仍在其启动参数中（无应用使用 valkey，密钥清单已登记）；`docker inspect` 扫描对 valkey 自身豁免该值。
+  - **测试位置**：
+    - `roles.isolation.test.ts` 只含数据库内可断言的部分；依赖本地 OpenBao 的部分（轮换下 0 失败、旧口令失效、`pg_hba` 来源、postgres 环境变量）在 `packages/db/test/roles-openbao.isolation.test.ts`；
+    - AC11 的进程表 / `/proc` 并发采样为 `packages/secrets/test/cmdline-leak.isolation.test.ts`（需要本地栈，因此放在 isolation 项目而非 `tools/stack/test` 的单元测试）；
+    - 公钥集合整体替换的测试在 `packages/secrets/test/key-set.test.ts`（`RefreshingKeySet` 属于 `packages/secrets`，网关只是使用者）；
+    - 冒烟中调用同步子进程的检查（读取 OpenBao）移到顺序执行的后段，避免阻塞并发检查的计时器。
+  - `pnpm audit:verify --deep` 与取证校验的公钥包改为 `pnpm stack:up` 导出的公开文件 `.generated/audit-public-keys.pem`（Transit 各版本 + 历史公钥）。
+  - **首次干净数据卷运行的缺陷（已修复）**：渲染新的 `security.toml` 后重启 seaweedfs，归档桶就绪探测的加锁写入在 S3 网关恢复前超时并中止 `stack:up`（archiver 未启动，冒烟 5 项失败）。修复：重启后等待 seaweedfs 健康，就绪探测把超时与连接拒绝视为"尚未就绪"继续重试。
+- 2026-11-15 按实现审查修订：
+  - **安全审查 L1**：`platform/archiver/legacy-audit-keys` 增加 `fingerprints` 与 `cutoverAt`，由引导以根令牌写入一次（`guling-ops` 只读，删除 / 销毁 / 元数据拒绝）；server 与 archiver 只接受与钉住指纹一致的历史公钥（之后的增加即拒绝启动），历史公钥只验证 `cutoff` 早于切换时间的检查点（`CheckpointKeyring` 的 `RetiredKeys`）。开发中已写入、缺少这两个字段的条目由 `stack:up` 补钉一次。
+  - **安全审查 L2**：`transit/keys/guling-audit-checkpoint/config` 单独规则，只允许 `min_encryption_version`（`min_decryption_version` 拒绝）；模型凭据签名密钥的退役需要两个最低版本，不适用。
+  - **安全审查 L3**：`PgTenantLock` 的专用连接改经 `Database.appClient()`，同样在 28P01 时重读口令。
+  - **安全审查 I1**：`.generated/` 的目录一律 0700、文件一律 0600（含修正已有文件）。Docker Desktop 以容器用户呈现绑定挂载；Linux 主机上 compose `secrets` 须与容器用户 uid 一致——列入 4.6 生产部署。
+  - **安全审查 I2**：冒烟 `approleBindingCheck` 检查后以本地根令牌按访问器吊销其登录令牌（服务策略不放开 `revoke-self`，取更窄的做法）。
+  - **安全审查 I3（4.6 生产项）**：AppRole `secret_id_ttl: 0` 与不限使用次数是本地取舍；生产须由部署工具投递短期、限次的 `secret_id`（或改 Kubernetes 认证）。
+  - **风险编号**：本步新增风险为 R37–R41（R30 属规格 021、R35 属规格 023、R36 属规格 024）。
+
+  - **复验中的补充**：`pnpm stack:up --no-build`（复用已有镜像；本机容器内访问镜像源间歇失败时使用）；冒烟封存演练解封后改为等待四个服务恢复健康（不再以 `compose up --wait` 连带重跑一次性的 migrate）。

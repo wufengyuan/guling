@@ -4,9 +4,13 @@ import type { AckKind, SessionEventRow } from './checkpoint.ts';
 import type { ArchiveLeaf } from './format.ts';
 
 export interface CheckpointSignerPort {
+  /** Key id of the key the next `sign` uses (stable between `prepare` and `sign`). */
   readonly kid: string;
   readonly alg: 'Ed25519';
-  sign(bytes: Buffer): Buffer;
+  /** Spec 019: a Transit signer learns the current key version (and its kid) here, before each checkpoint. */
+  prepare?(): Promise<void>;
+  /** May be async (Transit, spec 019 AC7); the implementation verifies its own result before returning it. */
+  sign(bytes: Buffer): Buffer | Promise<Buffer>;
 }
 
 export interface CheckpointKeysPort {
@@ -85,7 +89,7 @@ export interface CheckpointStore {
    * One transaction: `make` receives the transaction's `now()` (the trigger forces `created_at` to it) and returns the
    * signed checkpoint and its leaves. Rejects on any trigger failure (nothing is written then).
    */
-  insert(tenantId: string, make: (createdAt: Date) => { checkpoint: NewCheckpoint; leaves: ArchiveLeaf[] }): Promise<StoredCheckpoint>;
+  insert(tenantId: string, make: (createdAt: Date) => { checkpoint: NewCheckpoint; leaves: ArchiveLeaf[] } | Promise<{ checkpoint: NewCheckpoint; leaves: ArchiveLeaf[] }>): Promise<StoredCheckpoint>;
   receipts(tenantId: string): Promise<Receipt[]>;
   addReceipt(tenantId: string, receipt: Receipt): Promise<void>;
   acks(tenantId: string): Promise<StoredAck[]>;

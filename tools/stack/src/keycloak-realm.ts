@@ -125,7 +125,7 @@ export function writeKeycloakRealm(generatedDir: string, env: Record<string, str
   const text = `${JSON.stringify(buildRealm(env), null, 2)}\n`;
   const file = join(dir, REALM_FILE);
   // In place (same inode): a single-file bind mount keeps seeing the current content.
-  writeFileSync(file, text, { mode: 0o644 });
-  chmodSync(file, 0o644);
+  writeFileSync(file, text, { mode: 0o600 });
+  chmodSync(file, 0o600);
   return text;
 }

@@ -1,7 +1,8 @@
 // Model gateway decisions (spec 013, ADR-0020): who is calling (instance-bound credential), where the request goes
 // (tenant catalog / platform default / all-in-domain reroute), whether it may leave (rule-based egress check, audited)
 // and what it cost (usage). HTTP and streaming live in apps/model-gateway.
-import { verifyModelToken } from '@guling/crypto';
+import type { KeyObject } from 'node:crypto';
+import { verifyModelTokenV3 } from '@guling/crypto';
 import type { AuditSink } from './audit.ts';
 import { scanRequest, type IdentifierFormat } from './egress-guard.ts';
 
@@ -31,6 +32,44 @@ export interface UsageRow {
   promptTokens: number;
   completionTokens: number;
 }
+/** Reads a tenant model-provider key (`kv/guling/<tenant>/models/<name>`, field `apiKey`); rejects on any failure. */
+export interface ModelKeyReader {
+  read(path: string): Promise<string>;
+}
+
+const KEY_REF = /^openbao:kv\/(guling\/([0-9a-f-]{36})\/models\/[a-z0-9-]{1,64})$/;
+
+/**
+ * Model keys cached per (tenant, path) for 5 minutes (spec 019 AC5). The path comes only from the tenant's own catalog
+ * row read under RLS and must name that tenant — a mismatch (an owner-tampered row) is refused before any read.
+ */
+export class ModelKeySource {
+  private readonly reader: ModelKeyReader;
+  private readonly ttlMs: number;
+  private readonly now: () => number;
+  private readonly cache = new Map<string, { key: string; at: number }>();
+  constructor(reader: ModelKeyReader, opts: { ttlMs?: number; now?: () => number } = {}) {
+    this.reader = reader;
+    this.ttlMs = opts.ttlMs ?? 5 * 60_000;
+    this.now = opts.now ?? Date.now;
+  }
+  /** The KV path for `keyRef` if it belongs to `tenantId`, else undefined. */
+  static pathFor(tenantId: string, keyRef: string): string | undefined {
+    const m = KEY_REF.exec(keyRef);
+    return m !== null && m[2] === tenantId ? m[1] : undefined;
+  }
+  async get(tenantId: string, keyRef: string): Promise<string> {
+    const path = ModelKeySource.pathFor(tenantId, keyRef);
+    if (path === undefined) throw new Error('key_ref does not belong to the tenant');
+    const id = `${tenantId}\0${path}`;
+    const hit = this.cache.get(id);
+    if (hit !== undefined && this.now() - hit.at < this.ttlMs) return hit.key;
+    const key = await this.reader.read(path);
+    this.cache.set(id, { key, at: this.now() });
+    return key;
+  }
+}
+
 export interface UsageSink {
   add(row: UsageRow): Promise<void>;
 }
@@ -47,6 +86,8 @@ export interface ResolvedRoute {
   backendModel: string;
   egress: boolean;
   rerouted: boolean;
+  /** The catalog row's key reference (validated for this tenant), resolved by `backendKey` right before the call. */
+  keyRef: string | null;
 }
 
 /** OpenAI-style error: `{ error: { type, code, message } }`. Messages are fixed text, never request content. */
@@ -54,12 +95,15 @@ export class GatewayError extends Error {
   readonly status: number;
   readonly code: string;
   readonly rules: string[] | undefined;
-  constructor(status: number, code: string, message: string, rules?: string[]) {
+  /** 401 only: `legacy-token` tells a pre-4.3a instance to restart (spec 019 AC6); other reasons stay in the log. */
+  readonly reason: string | undefined;
+  constructor(status: number, code: string, message: string, rules?: string[], reason?: string) {
     super(message);
     this.name = 'GatewayError';
     this.status = status;
     this.code = code;
     this.rules = rules;
+    this.reason = reason;
   }
 }
 
@@ -76,14 +120,19 @@ function unscannableParts(body: unknown): number {
   }
   return n;
 }
-const refuse = () => new GatewayError(401, 'invalid_credential', '模型凭据无效');
+const refuse = (reason?: string) => new GatewayError(401, 'invalid_credential', '模型凭据无效', undefined, reason);
 /** A token count from a backend's usage, or 0. */
 const tokens = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
 
 export class ModelGatewayService {
   private readonly deps: {
-    tokenKey: Uint8Array;
+    /** The current `guling-model-token` public key of a version (Transit set, replaced as a whole every 60 s). */
+    tokenKeys: (version: number) => KeyObject | undefined;
+    /** Rate-limited early refresh of the key set (at most once a minute): a version rotated in since the last refresh. */
+    refreshTokenKeys?: () => Promise<boolean>;
     instances: ModelInstanceAuth;
+    /** Tenant model keys by `key_ref` (OpenBao, spec 019 AC5). Without it, routes with a key_ref are unavailable. */
+    modelKeys?: ModelKeySource;
     routes: ModelRouteSource;
     usage: UsageSink;
     audit: AuditSink;
@@ -108,8 +157,13 @@ export class ModelGatewayService {
 
   async authorize(header: string | undefined): Promise<GatewayAuth> {
     if (header === undefined || !header.startsWith('Bearer ')) throw refuse();
-    const token = verifyModelToken(this.deps.tokenKey, header.slice(7));
-    if (token === undefined) throw refuse();
+    let token = verifyModelTokenV3(this.deps.tokenKeys, header.slice(7));
+    // A just-rotated key version (secrets:rotate model-token): refresh once, then decide.
+    if (!token.ok && token.reason === 'unknown-version' && this.deps.refreshTokenKeys !== undefined && (await this.deps.refreshTokenKeys())) token = verifyModelTokenV3(this.deps.tokenKeys, header.slice(7));
+    if (!token.ok) {
+      this.log({ level: 'warn', event: 'model.auth-refused', reason: token.reason });
+      throw refuse(token.reason === 'legacy-token' ? 'legacy-token' : undefined);
+    }
     const found = await this.deps.instances.lookup(token.instanceId);
     if (found === undefined) throw refuse();
     return { tenantId: found.tenantId, instanceId: token.instanceId, egressAllowed: found.egressAllowed, models: token.models };
@@ -121,7 +175,7 @@ export class ModelGatewayService {
   }
 
   async route(auth: GatewayAuth, model: string): Promise<ResolvedRoute> {
-    const local = (rerouted: boolean): ResolvedRoute => ({ model, backend: this.deps.defaultLocal.backend, backendModel: this.deps.defaultLocal.model, egress: false, rerouted });
+    const local = (rerouted: boolean): ResolvedRoute => ({ model, backend: this.deps.defaultLocal.backend, backendModel: this.deps.defaultLocal.model, egress: false, rerouted, keyRef: null });
     if (model === DEFAULT_MODEL) return local(false);
     // Only the models the instance's space routes to (security review M2): another model of the tenant's catalog —
     // say an egress model routed to another space — is refused.
@@ -137,9 +191,26 @@ export class ModelGatewayService {
     const egress = backend.egress || r.egress;
     // All-in-domain mode (REQ-EGR-004): nothing leaves; the request goes to the local default instead.
     if (egress && egressOff) return local(true);
-    // Key references are resolved through OpenBao from step 4.3: until then such models are unavailable.
-    if (r.keyRef !== null) throw new GatewayError(503, 'key_unavailable', '模型密钥暂不可用');
-    return { model, backend: r.backend, backendModel: r.backendModel, egress, rerouted: false };
+    // Key references resolve through OpenBao (spec 019 AC5): only a path naming this tenant, else unavailable.
+    if (r.keyRef !== null && (this.deps.modelKeys === undefined || ModelKeySource.pathFor(auth.tenantId, r.keyRef) === undefined)) throw this.keyUnavailable(auth, model);
+    return { model, backend: r.backend, backendModel: r.backendModel, egress, rerouted: false, keyRef: r.keyRef };
+  }
+
+  private keyUnavailable(auth: GatewayAuth, model: string): GatewayError {
+    // Tenant and catalog name only — never the path's secret nor anything read.
+    this.log({ level: 'alert', event: 'model.key-unavailable', tenantId: auth.tenantId, model });
+    return new GatewayError(503, 'key_unavailable', '模型密钥暂不可用');
+  }
+
+  /** The provider key for the route (undefined without a key_ref). Any failure is 503 key_unavailable. */
+  async backendKey(auth: GatewayAuth, route: ResolvedRoute): Promise<string | undefined> {
+    if (route.keyRef === null) return undefined;
+    try {
+      if (this.deps.modelKeys === undefined) throw new Error('no key source');
+      return await this.deps.modelKeys.get(auth.tenantId, route.keyRef);
+    } catch {
+      throw this.keyUnavailable(auth, route.model);
+    }
   }
 
   /** Egress routes only: refuse on any identifier; every decision is audited first (fail closed). */

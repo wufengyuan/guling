@@ -1,9 +1,13 @@
 // Spec 017 AC11–AC16 (REQ-TEN-007, NFR-SEC-001, REQ-AUD-001) against the compose PostgreSQL: break-glass access end to
 // end (server → data plane PEP → recording connector), database time, trigger, conditional review, report.
+import { localDbConfig } from '@guling/db/local';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sha256Hex } from '@guling/crypto';
-import { PgBreakGlassStore, PgToolContextSource } from '@guling/db';
+import { Database, PgBreakGlassStore, PgToolContextSource } from '@guling/db';
 import { accessStack, type AccessStack } from './access-stack.ts';
+
+// auth_tool_context belongs to the data plane's role (spec 019).
+const dataPlaneDb = new Database(localDbConfig('guling_dataplane'));
 
 let s: AccessStack;
 const REASON = '急诊抢救需要查看本科室全部患者，合成理由';
@@ -11,6 +15,7 @@ beforeAll(async () => {
   s = await accessStack('bg');
 });
 afterAll(async () => {
+  await dataPlaneDb.close();
   await s?.close();
 });
 
@@ -59,9 +64,9 @@ describe('REQ-TEN-007 紧急访问提升什么、不提升什么（规格 017 AC
     // Same member, other session: not raised. Executor credential of this session: not raised (database join).
     expect(await rows(s.cookies.x!, s2.id)).toMatchObject({ scope: 'own' });
     const executor = await s.deps.credentials.issue({ tenantId: s.tenantId, memberId: s.ids.x!, spaceId: s.A, sessionId: s1.id, instanceId: s1.instanceId, parentSessionId: s1.id });
-    expect((await new PgToolContextSource(s.db).lookup(sha256Hex(executor)))!.breakGlassId).toBeNull();
+    expect((await new PgToolContextSource(dataPlaneDb).lookup(sha256Hex(executor)))!.breakGlassId).toBeNull();
     const own = await s.deps.credentials.issue({ tenantId: s.tenantId, memberId: s.ids.x!, spaceId: s.A, sessionId: s1.id, instanceId: s1.instanceId, parentSessionId: null });
-    expect((await new PgToolContextSource(s.db).lookup(sha256Hex(own)))!).toMatchObject({ breakGlassId: bg.id, breakGlassMinutes: 30, regularMember: true, grantId: null });
+    expect((await new PgToolContextSource(dataPlaneDb).lookup(sha256Hex(own)))!).toMatchObject({ breakGlassId: bg.id, breakGlassMinutes: 30, regularMember: true, grantId: null });
 
     // AC14: expiry by database time restores own on the next call, without any sweep.
     await age(bg.id, 31);

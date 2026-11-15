@@ -11,7 +11,7 @@ const edPair = () => {
 const serverPair = edPair();
 const dataPlanePair = edPair();
 const auditPair = edPair();
-const keys = { serverSigningKey: serverPair.priv, dataPlanePublicKey: dataPlanePair.pub, modelTokenKey: 'ab'.repeat(32), auditPublicKeys: auditPair.pub };
+const keys = { serverSigningKey: serverPair.priv, dataPlanePublicKey: dataPlanePair.pub, auditPublicKeys: auditPair.pub };
 const bus = { TOOL_BUS_URL: 'http://172.30.20.30:8091/mcp', DATA_PLANE_INTERNAL_URL: 'http://172.30.10.30:8092' };
 
 describe('REQ-APR-003 / NFR-SEC-002 启动配置守卫（规格 004 AC8、规格 010 AC7）', () => {
@@ -30,8 +30,8 @@ describe('REQ-APR-003 / NFR-SEC-002 启动配置守卫（规格 004 AC8、规格
     expect(validateConfig({ ...bus, HITL_URL: 'http://server:8080' }, keys)).toMatchObject({ ok: false, error: expect.stringContaining('HITL_URL') });
     expect(validateConfig({ ...bus, MODEL_GATEWAY_URL: '::' }, keys)).toMatchObject({ ok: false });
     expect(validateConfig(bus, keys)).toMatchObject({ ok: true });
-    // Spec 013 AC2: the instance credential key is required and must be 32 bytes of lowercase hex.
-    for (const modelTokenKey of [undefined, 'short', 'AB'.repeat(32)]) expect(validateConfig(bus, { ...keys, modelTokenKey })).toMatchObject({ ok: false, error: expect.stringContaining('MODEL_TOKEN_KEY') });
+    // Spec 019 AC6: the HMAC instance-credential key is retired; a leftover setting stops the server.
+    for (const name of ['MODEL_TOKEN_KEY', 'MODEL_TOKEN_KEY_FILE']) expect(validateConfig({ ...bus, [name]: 'x' }, keys)).toMatchObject({ ok: false, error: expect.stringContaining('retired') });
   });
 
   it('refuses approval timeouts outside 60 s – 7 days', () => {
@@ -157,9 +157,9 @@ describe('REQ-TEN-003 / NFR-SEC-002 单点登录配置（规格 016 AC8）', () 
 
 describe('REQ-AUD-003 / NFR-SEC-005 审计公钥配置（规格 018 AC4）', () => {
   const env = { TOOL_BUS_URL: 'http://172.30.20.30:8091/mcp', DATA_PLANE_INTERNAL_URL: 'http://172.30.10.30:8092' };
-  it('requires the audit public keys as a file and accepts a valid bundle', () => {
+  it('requires the audit public keys (Transit + legacy bundle, spec 019) and accepts a valid bundle', () => {
     expect(validateConfig(env, keys).ok).toBe(true);
-    expect(validateConfig(env, { ...keys, auditPublicKeys: undefined })).toMatchObject({ ok: false, error: expect.stringContaining('AUDIT_PUBLIC_KEYS_FILE is required') });
+    expect(validateConfig(env, { ...keys, auditPublicKeys: undefined })).toMatchObject({ ok: false, error: expect.stringContaining('audit public keys are required') });
     expect(validateConfig({ ...env, AUDIT_PUBLIC_KEYS: auditPair.pub }, keys)).toMatchObject({ ok: false, error: expect.stringContaining('only accepted as a file') });
   });
   it('refuses empty bundles, duplicate kids and keys equal to the server or data-plane service-token key', () => {
@@ -183,3 +183,32 @@ describe('REQ-AUD-003 审计公钥缺失时拒绝启动（安全审查 L4）', (
     expect(auditKeyringFor({ ...runtime, audit: { publicKeysPem: auditPair.pub, maxLagDays: 3 } }, { NODE_ENV: 'production' }).fingerprints()).toHaveLength(1);
   });
 });
+
+const noFiles = () => {
+  throw new Error('ENOENT');
+};
+
+describe('REQ-TEN-003 / NFR-SEC-002 OIDC 密钥来自 OpenBao（规格 019 AC4，规格 016 AC8 修订）', () => {
+  const ref = 'platform:server/oidc/demo-hospital#clientSecret';
+  const prov = (over: Record<string, unknown> = {}) => ({ ...provider(), clientSecretFile: undefined, clientSecretRef: ref, ...over });
+  const fromBao = { ...keys, oidcStateKey: '1a'.repeat(32), oidcSubjectKey: '2b'.repeat(32), oidcClientSecrets: new Map([[ref, 'secret-from-openbao']]) };
+  const check = (providers: unknown[], secrets = fromBao) => validateConfig({ ...bus, OIDC_PROVIDERS: JSON.stringify(providers) }, secrets, noFiles);
+
+  it('accepts clientSecretRef and the keys from OpenBao without any file', () => {
+    const r = check([prov()]);
+    expect(r).toMatchObject({ ok: true, config: { oidc: { providers: [{ clientSecret: 'secret-from-openbao' }] } } });
+    if (r.ok) expect(r.config.oidc.stateKey?.toString('hex')).toBe('1a'.repeat(32));
+  });
+
+  it('needs exactly one of clientSecretRef and clientSecretFile; the reference must name the provider\'s own tenant', () => {
+    expect(check([prov({ clientSecretFile: '/run/secrets/a' })])).toMatchObject({ ok: false, error: expect.stringContaining('exactly one') });
+    expect(check([prov({ clientSecretRef: undefined })])).toMatchObject({ ok: false, error: expect.stringContaining('exactly one') });
+    expect(check([prov({ clientSecretRef: 'platform:server/oidc/other-hospital#clientSecret' })])).toMatchObject({ ok: false, error: expect.stringContaining('platform:server/oidc/demo-hospital#clientSecret') });
+    expect(check([prov({ clientSecretRef: 'kv:guling/x/models/y#apiKey' })])).toMatchObject({ ok: false });
+  });
+
+  it('a reference that could not be read refuses to start', () => {
+    expect(check([prov()], { ...fromBao, oidcClientSecrets: new Map() })).toMatchObject({ ok: false, error: expect.stringContaining('could not be read') });
+  });
+});
+

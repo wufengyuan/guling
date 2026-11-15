@@ -54,3 +54,10 @@ status: approved (autonomous, 2026-11-13)
 | 归档对象 | archive object | 写入 S3 对象锁（COMPLIANCE）归档桶的对象 `audit/v1/<租户>/<检查点序号>-<部分号>.ndjson`：检查点与签名、本期叶子列表、本期审计行，每部分 ≤ 16 MiB，字节由数据库行确定性生成；不含会话事件内容；另有公钥对象 `audit/v1/keys/<kid>.pem`（规格 018） |
 | 取证包 | forensic package（`.glpkg`） | 审计员为一段检查点区间导出的加密文件：明文头（scrypt 参数、盐、IV）+ AES-256-GCM 密文，内含清单、公钥、检查点、审计行（可附未签名尾部）；口令由浏览器生成、只显示一次；外部鉴定方用单文件校验工具与合规登记中的公钥指纹离线校验。本步只有审计范围（规格 018） |
 | 会话保留期 / 冷静期 | session retention / cooling period | 租户配置的会话数据保留天数（186–3650，null 为永不清理，默认 null），从会话首次结束或中断时起算，到期后会话内容被清理、审计与摘要保留；首次设置与每次缩短须过 7 天冷静期才生效，冷静期内该租户不清理任何会话（规格 018） |
+| AppRole | OpenBao AppRole | 服务向 OpenBao 认证的方式：`role_id` + `secret_id` 换取短期令牌；古灵中两者都绑定服务的固定地址（/32），令牌不带默认策略（规格 019） |
+| 解封 | unseal | OpenBao 启动或封存后处于封存状态，须以解封密钥份额（生产 3/5）解封才能读写；封存（`bao operator seal`）是应急总闸 |
+| 静态角色 | static role | OpenBao 数据库引擎管理的固定数据库角色：角色名不变，口令由 OpenBao 生成并定期轮换（生产 24 小时） |
+| Transit | OpenBao Transit | OpenBao 的"加解密 / 签名即服务"：密钥不出 OpenBao、带版本；古灵用于实例模型凭据与检查点签名（Ed25519）及租户 KEK |
+| KV v2 | OpenBao KV v2 | 带版本的键值密钥存储；古灵有 `platform/`（平台密钥）与 `kv/`（租户模型密钥）两个挂载 |
+| 托管副本 | custody copy | 本地开发环境 `deploy/compose/.env` 与 `.generated/` 中的明文密钥副本：仅本地、已忽略、不挂载给任何服务，是首次播种 OpenBao 的来源（规格 019 AC4） |
+

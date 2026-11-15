@@ -8,6 +8,9 @@ import { Database, MIGRATIONS_DIR, migrate } from '../src/index.ts';
 import { localDbConfig } from '../src/local.ts';
 
 const db = new Database(localDbConfig());
+// Spec 019: the data plane's and the gateway's own roles.
+const dp = new Database(localDbConfig('guling_dataplane'));
+const gw = new Database(localDbConfig('guling_gateway'));
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const suffix = randomUUID().slice(0, 8);
 const T = { a: { id: '', code: `rls-a-${suffix}` }, b: { id: '', code: `rls-b-${suffix}` } };
@@ -27,6 +30,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await db.close();
+  await dp.close();
+  await gw.close();
 });
 
 /** Credentials reference a session (0003): create an instance and a session in tenant B. */
@@ -111,22 +116,23 @@ describe('REQ-TEN-001 行级安全', () => {
     await expect(asA("insert into model_catalog (tenant_id, name, backend, backend_model, egress, updated_by) values ($1, 'x', 'sim', 'sim', false, $2)", [T.b.id, ids.memberA])).rejects.toThrow(/row-level security|foreign key/);
   });
 
-  it('spec 012 entity_handles: tenant A can neither read nor write tenant B handles; the application role cannot change or delete them', async () => {
+  it('spec 012 entity_handles: tenant A can neither read nor write tenant B handles; the data-plane role cannot change or delete them; the server role has no access at all (spec 019)', async () => {
     const handle = `h_${'b'.repeat(20)}`;
     const row = [T.b.id, handle, 'synth:patient', 1, Buffer.alloc(40, 7)];
-    await db.withTenant(T.b.id, (tx) => tx.query('insert into entity_handles (tenant_id, handle, namespace, scheme, sealed) values ($1, $2, $3, $4, $5)', row));
-    const asA = (sql: string, params: unknown[]) => db.withTenant(T.a.id, async (tx) => (await tx.query(sql, params)).rows);
+    await dp.withTenant(T.b.id, (tx) => tx.query('insert into entity_handles (tenant_id, handle, namespace, scheme, sealed) values ($1, $2, $3, $4, $5)', row));
+    const asA = (sql: string, params: unknown[]) => dp.withTenant(T.a.id, async (tx) => (await tx.query(sql, params)).rows);
     expect(await asA('select 1 from entity_handles where handle = $1', [handle])).toEqual([]);
     await expect(asA('insert into entity_handles (tenant_id, handle, namespace, scheme, sealed) values ($1, $2, $3, $4, $5)', [T.b.id, `h_${'c'.repeat(20)}`, 'synth:patient', 1, Buffer.alloc(40)])).rejects.toThrow(/row-level security/);
-    await expect(db.withTenant(T.b.id, (tx) => tx.query("update entity_handles set namespace = 'x:y' where handle = $1", [handle]))).rejects.toThrow(/permission denied/);
-    await expect(db.withTenant(T.b.id, (tx) => tx.query('delete from entity_handles where handle = $1', [handle]))).rejects.toThrow(/permission denied/);
-    await expect(db.withTenant(T.b.id, (tx) => tx.query("insert into entity_handles (tenant_id, handle, namespace, scheme, sealed) values ($1, 'H_BAD', 'synth:patient', 1, $2)", [T.b.id, Buffer.alloc(40)]))).rejects.toThrow(/check constraint/);
+    await expect(dp.withTenant(T.b.id, (tx) => tx.query("update entity_handles set namespace = 'x:y' where handle = $1", [handle]))).rejects.toThrow(/permission denied/);
+    await expect(dp.withTenant(T.b.id, (tx) => tx.query('delete from entity_handles where handle = $1', [handle]))).rejects.toThrow(/permission denied/);
+    await expect(dp.withTenant(T.b.id, (tx) => tx.query("insert into entity_handles (tenant_id, handle, namespace, scheme, sealed) values ($1, 'H_BAD', 'synth:patient', 1, $2)", [T.b.id, Buffer.alloc(40)]))).rejects.toThrow(/check constraint/);
+    await expect(db.withTenant(T.b.id, (tx) => tx.query('select 1 from entity_handles'))).rejects.toThrow(/permission denied/);
   });
 
   it('spec 012 handle key fingerprints: registered once through the function only, then compared', async () => {
-    await expect(db.withPlatform((tx) => tx.query('select * from handle_key_fingerprints'))).rejects.toThrow(/permission denied/);
+    await expect(dp.withPlatform((tx) => tx.query('select * from handle_key_fingerprints'))).rejects.toThrow(/permission denied/);
     try {
-      const check = async (f: string) => (await db.withPlatform((tx) => tx.query<{ ok: boolean }>('select register_handle_key(9::smallint, $1) as ok', [f]))).rows[0]!.ok;
+      const check = async (f: string) => (await dp.withPlatform((tx) => tx.query<{ ok: boolean }>('select register_handle_key(9::smallint, $1) as ok', [f]))).rows[0]!.ok;
       expect(await check(fp('a'))).toBe(true); // first registration
       expect(await check(fp('a'))).toBe(true);
       expect(await check(fp('b'))).toBe(false); // a different master key is refused
@@ -137,7 +143,7 @@ describe('REQ-TEN-001 行级安全', () => {
 
   it('spec 013 model_usage: per-tenant counters, invisible to other tenants; the gateway lookup only finds live instances', async () => {
     const add = (tenantId: string) =>
-      db.withTenant(tenantId, (tx) =>
+      gw.withTenant(tenantId, (tx) =>
         tx.query(
           `insert into model_usage (tenant_id, day, model, backend, egress, outcome, requests, prompt_tokens) values ($1, current_date, 'guling-default', 'sim', false, 'ok', 1, 5)
            on conflict (tenant_id, day, model, backend, egress, outcome) do update set requests = model_usage.requests + 1, prompt_tokens = model_usage.prompt_tokens + excluded.prompt_tokens`,
@@ -148,9 +154,11 @@ describe('REQ-TEN-001 行级安全', () => {
     await add(T.b.id);
     expect((await db.withTenant(T.b.id, (tx) => tx.query<{ requests: string }>('select requests from model_usage'))).rows).toEqual([{ requests: '2' }]);
     expect((await db.withTenant(T.a.id, (tx) => tx.query('select 1 from model_usage'))).rows).toEqual([]);
-    await expect(db.withTenant(T.b.id, (tx) => tx.query('delete from model_usage'))).rejects.toThrow(/permission denied/);
+    await expect(gw.withTenant(T.b.id, (tx) => tx.query('delete from model_usage'))).rejects.toThrow(/permission denied/);
+    // Spec 019: the server only reads usage.
+    await expect(db.withTenant(T.b.id, (tx) => tx.query("update model_usage set requests = 0"))).rejects.toThrow(/permission denied/);
     const { instance } = await newSession('b');
-    const lookup = async () => (await db.withPlatform((tx) => tx.query<{ tenant_id: string; egress_allowed: boolean }>('select * from auth_model_instance($1)', [instance]))).rows;
+    const lookup = async () => (await gw.withPlatform((tx) => tx.query<{ tenant_id: string; egress_allowed: boolean }>('select * from auth_model_instance($1)', [instance]))).rows;
     expect(await lookup()).toEqual([{ tenant_id: T.b.id, egress_allowed: false }]);
     await db.withTenant(T.b.id, (tx) => tx.query("update kernel_instances set status = 'stopped' where id = $1", [instance]));
     expect(await lookup()).toEqual([]);
@@ -300,7 +308,7 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
     );
     expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_model_instance', 'auth_tool_context', 'auth_web_session']);
     const ops = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select p.proname, coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname like 'ops\\_%' group by p.proname")).rows);
-    expect(ops).toHaveLength(6); // + ops_stale_tool_writes (spec 010), ops_space_grants_to_expire, ops_break_glass_to_end (spec 017)
+    expect(ops).toHaveLength(7); // + ops_stale_tool_writes (spec 010), ops_space_grants_to_expire, ops_break_glass_to_end (spec 017), ops_model_key_versions (spec 019)
     expect(ops.every((o) => o.pub === false)).toBe(true);
     const reg = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname = 'register_handle_key' group by p.proname")).rows);
     expect(reg).toEqual([{ pub: false }]);

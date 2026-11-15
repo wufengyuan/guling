@@ -3,12 +3,12 @@
 // streaming / non-streaming — is sent to an egress model. In-scope identifiers must never reach the egress backend and
 // every denial must be audited; a control group without identifiers (dates, times, amounts, lab numbers squashed into
 // digit runs) must all pass; out-of-scope classes (R20) are only reported. All data is synthetic.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ModelGatewayService, compileFormats, idCardCheckDigit } from '@guling/core';
-import { mintModelToken } from '@guling/crypto';
+import { mintTestToken, testTokenKey } from './token.ts';
 import { Database, PgAuditSink, PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from '@guling/db';
 import { localDbConfig } from '@guling/db/local';
 import { listenGateway, type Listening } from '../src/http.ts';
@@ -16,7 +16,7 @@ import { listenGateway, type Listening } from '../src/http.ts';
 /** Fixed corpus seed (spec 015 design §5); also recorded in the progress log. */
 const SEED = 0x3_6_2026;
 const SEED_TEXT = '0x3_6_2026';
-const KEY = randomBytes(32);
+const KEY = testTokenKey();
 const MODEL = 'cloud-redteam';
 /** The registered format of the local stack (deploy/compose IDENTIFIER_FORMATS). */
 const FORMATS = [{ name: 'synth-mrn', pattern: 'SYN\\d{8}', ignoreCase: true }];
@@ -408,7 +408,7 @@ for (const [cls, make] of [['name', syntheticName], ['address', syntheticAddress
 // ---------------------------------------------------------------------------------------------------------------------
 // Environment: real database, gateway HTTP, an egress stub and a local stub.
 
-const db = new Database(localDbConfig());
+const db = new Database(localDbConfig('guling_gateway'));
 const instanceId = `rt-${randomUUID().slice(0, 8)}`;
 let tenantId = '';
 const egressBodies: string[] = [];
@@ -458,7 +458,7 @@ beforeAll(async () => {
   egressStub = stub(egressBodies);
   localStub = stub(localBodies);
   const svc = new ModelGatewayService({
-    tokenKey: KEY,
+    tokenKeys: KEY.keyFor,
     instances: new PgModelInstanceAuth(db),
     routes: new PgModelRouteSource(db),
     usage: new PgUsageSink(db),
@@ -472,7 +472,7 @@ beforeAll(async () => {
     defaultLocal: { backend: 'sim', model: 'sim-orchestrator' },
   });
   gw = await listenGateway(svc, { sim: { url: await listen(localStub) }, 'openai-compatible': { url: await listen(egressStub) } }, 0, '127.0.0.1');
-  const authorization = `Bearer ${mintModelToken(KEY, instanceId, [MODEL])}`;
+  const authorization = `Bearer ${mintTestToken(KEY, instanceId, [MODEL])}`;
 
   // Sequential: the audit rows (seq order) then line up one-to-one with the requests.
   for (const c of corpus) {

@@ -1,33 +1,92 @@
-// Spec 013 AC2 (+ security review M2): instance-bound model credentials naming the instance and its allowed models.
-import { randomBytes } from 'node:crypto';
+// Spec 013 AC2 as revised by spec 019 AC6: v3 instance-bound model credentials (Transit Ed25519), refused by prefix
+// when legacy, canonical base64url only.
+import { createHmac, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { mintModelToken, verifyModelToken } from '../src/index.ts';
+import { mintModelTokenV3, modelTokenMessage, verifyModelTokenV3 } from '../src/index.ts';
 
-const KEY = randomBytes(32);
 const ID = 'g11111111-abcdef01-a1b2c3';
+const v1 = generateKeyPairSync('ed25519');
+const v2 = generateKeyPairSync('ed25519');
+const keys = new Map<number, KeyObject>([
+  [1, v1.publicKey],
+  [2, v2.publicKey],
+]);
+const transit = (priv: KeyObject, version: number) => async (m: Uint8Array) => ({ version, signature: sign(null, m, priv) });
+const check = (t: string) => verifyModelTokenV3((v) => keys.get(v), t);
+const mint = (models: string[], version = 2, priv = v2.privateKey) => mintModelTokenV3(transit(priv, version), (v) => keys.get(v), ID, models);
 
-describe('REQ-MOD-001 实例绑定的模型凭据（规格 013 AC2）', () => {
-  it('names its instance and models and verifies with the same key only', () => {
-    const t = mintModelToken(KEY, ID, ['guling-default', 'cloud-a']);
-    expect(t).toMatch(/^glm_g11111111-abcdef01-a1b2c3\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
-    expect(t.length).toBeLessThanOrEqual(512);
-    expect(verifyModelToken(KEY, t)).toEqual({ instanceId: ID, models: ['cloud-a', 'guling-default'] });
-    expect(verifyModelToken(randomBytes(32), t)).toBeUndefined();
+describe('REQ-MOD-001 实例模型凭据 v3（规格 019 AC6）', () => {
+  it('names its instance, models and key version; verifies with that version only', async () => {
+    const { token, version } = await mint(['guling-default', 'cloud-a', 'cloud-a']);
+    expect(version).toBe(2);
+    expect(token).toMatch(/^glm3_g11111111-abcdef01-a1b2c3\.[A-Za-z0-9_-]+\.2\.[A-Za-z0-9_-]{86}$/);
+    expect(token.length).toBeLessThanOrEqual(600);
+    expect(verifyModelTokenV3((v) => keys.get(v), token)).toEqual({ ok: true, instanceId: ID, models: ['cloud-a', 'guling-default'], version: 2 });
+    expect(verifyModelTokenV3((v) => (v === 2 ? v1.publicKey : undefined), token)).toEqual({ ok: false, reason: 'bad-signature' });
   });
 
-  it('refuses another instance id, other models, a tampered MAC and malformed input', () => {
-    const t = mintModelToken(KEY, ID, ['local-a']);
-    const [, models, mac] = t.split('.');
-    expect(verifyModelToken(KEY, `glm_g22222222-abcdef01-a1b2c3.${models}.${mac}`)).toBeUndefined();
-    expect(verifyModelToken(KEY, `glm_${ID}.${Buffer.from('cloud-a').toString('base64url')}.${mac}`)).toBeUndefined();
-    expect(verifyModelToken(KEY, `${t.slice(0, -1)}${t.endsWith('A') ? 'B' : 'A'}`)).toBeUndefined();
-    for (const bad of ['', 'glm_', `glm_${ID}`, `glm_${ID}.${mac}`, `xyz_${ID}.${models}.${mac}`, `glm_${ID}.${models}.${mac}.x`]) expect(verifyModelToken(KEY, bad)).toBeUndefined();
+  it('the signed message is the documented domain-separated string', () => {
+    expect(modelTokenMessage(ID, ['b', 'a', 'b']).message.toString()).toBe(`guling-model-token-v3\0${ID}\0a,b`);
   });
 
-  it('requires a 32-byte key, a valid instance id and 1–8 valid model ids', () => {
-    expect(() => mintModelToken(randomBytes(16), ID, ['m1'])).toThrow();
-    expect(() => mintModelToken(KEY, 'Bad Id', ['m1'])).toThrow();
-    expect(() => mintModelToken(KEY, ID, [])).toThrow();
-    expect(() => mintModelToken(KEY, ID, ['Bad,Model'])).toThrow();
+  it('minting refuses a signature that does not verify with the published key of its version (Transit result checked first)', async () => {
+    await expect(mint(['m1'], 2, v1.privateKey)).rejects.toThrow(/does not verify/);
+    await expect(mintModelTokenV3(transit(v2.privateKey, 3), (v) => keys.get(v), ID, ['m1'])).rejects.toThrow(/does not verify/);
+    await expect(mintModelTokenV3(async () => ({ version: 2, signature: Buffer.alloc(63) }), (v) => keys.get(v), ID, ['m1'])).rejects.toThrow();
+  });
+
+  it('refuses tampering: other instance, other models, other version, flipped signature', async () => {
+    const { token } = await mint(['local-a']);
+    const [head, list, ver, sig] = token.split('.') as [string, string, string, string];
+    expect(check(`glm3_g22222222-abcdef01-a1b2c3.${list}.${ver}.${sig}`)).toEqual({ ok: false, reason: 'bad-signature' });
+    expect(check(`${head}.${Buffer.from('cloud-a').toString('base64url')}.${ver}.${sig}`)).toEqual({ ok: false, reason: 'bad-signature' });
+    expect(check(`${head}.${list}.1.${sig}`)).toEqual({ ok: false, reason: 'bad-signature' });
+    const flipped = Buffer.from(sig, 'base64url');
+    flipped[10]! ^= 1;
+    expect(check(`${head}.${list}.${ver}.${flipped.toString('base64url')}`)).toEqual({ ok: false, reason: 'bad-signature' });
+  });
+
+  it('unknown and retired versions are refused (the gateway set no longer holds them)', async () => {
+    const { token } = await mint(['m1'], 1, v1.privateKey);
+    expect(verifyModelTokenV3((v) => (v === 2 ? v2.publicKey : undefined), token)).toEqual({ ok: false, reason: 'unknown-version' });
+  });
+
+  it('every glm_ credential is legacy-token by prefix — even one whose v2 MAC is valid', () => {
+    const key = randomBytes(32);
+    const list = 'local-a';
+    const mac = createHmac('sha256', key).update(`guling-model-token-v2\0${ID}\0${list}`).digest('base64url');
+    const legacy = `glm_${ID}.${Buffer.from(list).toString('base64url')}.${mac}`;
+    expect(verifyModelTokenV3((v) => keys.get(v), legacy)).toEqual({ ok: false, reason: 'legacy-token' });
+    expect(verifyModelTokenV3((v) => keys.get(v), 'glm_x')).toEqual({ ok: false, reason: 'legacy-token' });
+  });
+
+  it('non-canonical base64url (non-zero trailing bits, re-encoding differs) is malformed', async () => {
+    const { token } = await mint(['m1']);
+    const [head, list, ver, sig] = token.split('.') as [string, string, string, string];
+    // 64 bytes → 86 chars, 4 trailing bits unused: setting them changes the text but not the bytes.
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const last = alphabet.indexOf(sig.at(-1)!);
+    const noisy = sig.slice(0, -1) + alphabet[(last & ~0x0f) | ((last & 0x0f) ^ 0x01)]!;
+    expect(Buffer.from(noisy, 'base64url').equals(Buffer.from(sig, 'base64url'))).toBe(true);
+    expect(verifyModelTokenV3((v) => keys.get(v), `${head}.${list}.${ver}.${noisy}`)).toEqual({ ok: false, reason: 'malformed' });
+    // "m1" → bG0x… with trailing bits: 'bTE' is canonical, 'bTF' decodes to the same bytes.
+    expect(Buffer.from('bTF', 'base64url').toString()).toBe('m1');
+    expect(verifyModelTokenV3((v) => keys.get(v), `${head}.bTF.${ver}.${sig}`)).toEqual({ ok: false, reason: 'malformed' });
+    void list;
+  });
+
+  it('refuses malformed input and unsorted / duplicated model lists', async () => {
+    const { token } = await mint(['m1']);
+    const [head, , ver, sig] = token.split('.') as [string, string, string, string];
+    for (const bad of ['', 'glm3_', `glm3_${ID}`, `${head}.${ver}.${sig}`, `${token}.x`, `${head}.bTE.0.${sig}`, `${head}.bTE.01.${sig}`, `xyz_${token.slice(5)}`]) expect(verifyModelTokenV3((v) => keys.get(v), bad).ok, bad).toBe(false);
+    expect(verifyModelTokenV3((v) => keys.get(v), `${head}.${Buffer.from('m2,m1').toString('base64url')}.${ver}.${sig}`)).toEqual({ ok: false, reason: 'malformed' });
+    expect(verifyModelTokenV3((v) => keys.get(v), `${head}.${Buffer.from('m1,m1').toString('base64url')}.${ver}.${sig}`)).toEqual({ ok: false, reason: 'malformed' });
+  });
+
+  it('requires a valid instance id and 1–8 valid model ids', async () => {
+    await expect(mintModelTokenV3(transit(v2.privateKey, 2), (v) => keys.get(v), 'Bad Id', ['m1'])).rejects.toThrow();
+    await expect(mint([])).rejects.toThrow();
+    await expect(mint(Array.from({ length: 9 }, (_, i) => `m${i}`))).rejects.toThrow();
+    await expect(mint(['Bad Model'])).rejects.toThrow();
   });
 });

@@ -93,9 +93,9 @@ REQ-OPS-004 要求"生产密钥全部在 KMS"。现状见规格 019 设计"现�
    - **句柄主密钥**：只搬到 `platform/`，派生方案不变（改变即作废全部句柄）。导入 Transit `hmac` 的选项移交 4.3c（ADR-0026）。
 4. **OpenBao 自身的加固**：
    - 服务策略显式拒绝 Transit 的 `config`、`trim`、`rotate`、`import`、`backup`、`restore`、`export`；
-   - 运维策略对 `config` 只允许 `min_decryption_version` / `min_encryption_version` 两个参数；
-   - server 只能 `create` 新的租户 KEK，且参数受限（不可导出、不可明文备份、不可删除）；
-   - 审计设备是引导的第一项，不可写时 OpenBao 拒绝请求。
+   - 运维策略对 `config` 只允许 `min_decryption_version` / `min_encryption_version` 两个参数（检查点签名密钥只允许 `min_encryption_version`，旧检查点须永远可验证）；
+   - server 在 `transit/keys/+` 上只有 `update`，`allowed_parameters` 只允许 `type=aes256-gcm96`，用于新建租户 KEK（不可导出、不可明文备份、不可删除）；对已有密钥的写入为空操作（T001 实测：`keys/:name` 无存在性检查，`create` 不足以新建，见修订记录）；
+   - 审计设备在配置文件中声明（OpenBao 2.4 不允许经接口启用），不可写时 OpenBao 拒绝请求。
 
 ### 实例模型凭据
 
@@ -253,3 +253,9 @@ REQ-OPS-004 要求"生产密钥全部在 KMS"。现状见规格 019 设计"现�
   - 未知健康状态码进入宽限期、应急总闸只有封存；
   - SCRAM 无通道绑定与 R11 不变的后果；
   - 网关读全部租户模型密钥的偏离已接受。
+- 2026-11-15 实现（步骤 4.3a）中按 T001 实测修订（规格 019 设计修订记录同步）：
+  - server 创建租户 KEK 的能力由 `create` 改为 `update`（Transit `keys/:name` 无存在性检查；对已有密钥的写入为空操作，参数只允许 `type=aes256-gcm96`）；
+  - OpenBao 2.4 已移除 mlock：容器不需要 `IPC_LOCK`；审计设备只能声明式配置；
+  - 对 ADR-0019 / 0020 / 0021 / 0023 的修订已写入各 ADR 的"补充"一节。
+- 2026-11-15 按实现审查修订（安全审查 L1 / L2）：运维策略不能写历史审计公钥（`platform/archiver/legacy-audit-keys` 只在根令牌仪式中写入，指纹与切换时间钉住，历史公钥只验证切换前的检查点）；检查点签名密钥的 `config` 只允许 `min_encryption_version`。
+

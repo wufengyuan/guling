@@ -1,11 +1,26 @@
-// Archiver startup configuration (spec 018 design "archiver 入口"). Pure: environment and a file reader in, the
-// configuration or the reason for refusing out. Every refusal stops the process (fail closed).
-import { readFileSync } from 'node:fs';
-import { CheckpointKeyring, Ed25519CheckpointSigner } from '@guling/crypto';
+// Archiver startup configuration (spec 018 design "archiver 入口", spec 019 AC4 / AC7). Pure: environment and the secrets
+// already read from OpenBao in, the configuration or the reason for refusing out. Every refusal stops the process.
+import type { CheckpointSignerPort } from '@guling/core';
+import { CheckpointKeyring, Ed25519CheckpointSigner, type RetiredKeys } from '@guling/crypto';
+
+/** What the archiver reads from OpenBao (spec 019): no secret file is mounted any more. */
+export interface ArchiverSecrets {
+  /** Transit `guling-audit-checkpoint` versions + `platform/archiver/legacy-audit-keys` (PEM bundle). */
+  auditPublicKeys: string;
+  /** The legacy keys, valid only before the cutover (spec 019 security review L1). */
+  retired?: RetiredKeys;
+  /** `platform/archiver/peer-public-keys`: the service-token public keys the audit key must differ from. */
+  serverPublicKey: string;
+  dataPlanePublicKey: string;
+  /** `platform/archiver/s3` field `secretKey`. */
+  s3SecretKey: string;
+  /** OpenBao: the Transit signer (checked against the keyring at each checkpoint); file backend / tests: a local key. */
+  signer: { privatePem: string } | ((keyring: CheckpointKeyring) => CheckpointSignerPort);
+}
 
 export interface ArchiverConfig {
   databaseUrl: string;
-  signer: Ed25519CheckpointSigner;
+  signer: CheckpointSignerPort;
   keyring: CheckpointKeyring;
   publicKeysPem: Map<string, string>;
   s3: { endpoint: string; region: string; bucket: string; accessKey: string; secretKey: string };
@@ -18,7 +33,6 @@ export interface ArchiverConfig {
 }
 
 export type ArchiverConfigResult = { ok: true; config: ArchiverConfig } | { ok: false; error: string };
-type Reader = (path: string) => string;
 const refuse = (error: string): ArchiverConfigResult => ({ ok: false, error });
 
 const intIn = (raw: string | undefined, def: number, min: number, max: number): number | undefined => {
@@ -37,32 +51,33 @@ function pemByKid(bundle: string, ring: CheckpointKeyring): Map<string, string> 
   return out;
 }
 
-export function validateArchiverConfig(env: Record<string, string | undefined>, readFile: Reader = (p) => readFileSync(p, 'utf8')): ArchiverConfigResult {
-  for (const name of ['DATABASE_URL_ARCHIVER', 'AUDIT_SIGNING_KEY', 'ARCHIVE_S3_SECRET_KEY', 'AUDIT_PUBLIC_KEYS']) {
-    if (env[name] !== undefined) return refuse(`${name} is only accepted as a file (${name}_FILE)`);
-  }
-  const files: Record<string, string> = {};
-  for (const name of ['DATABASE_URL_ARCHIVER_FILE', 'AUDIT_SIGNING_KEY_FILE', 'AUDIT_PUBLIC_KEYS_FILE', 'SERVER_PUBLIC_KEY_FILE', 'DATA_PLANE_PUBLIC_KEY_FILE', 'ARCHIVE_S3_SECRET_KEY_FILE']) {
-    const path = env[name];
-    if (path === undefined) return refuse(`${name} is required`);
-    try {
-      files[name] = readFile(path);
-    } catch {
-      return refuse(`${name} is not readable`);
-    }
-    if (files[name]!.trim() === '') return refuse(`${name} is empty`);
+const RETIRED = ['DATABASE_URL_ARCHIVER', 'DATABASE_URL_ARCHIVER_FILE', 'AUDIT_SIGNING_KEY', 'AUDIT_SIGNING_KEY_FILE', 'ARCHIVE_S3_SECRET_KEY', 'ARCHIVE_S3_SECRET_KEY_FILE', 'AUDIT_PUBLIC_KEYS', 'AUDIT_PUBLIC_KEYS_FILE', 'SERVER_PUBLIC_KEY_FILE', 'DATA_PLANE_PUBLIC_KEY_FILE'];
+export const ARCHIVER_DATABASE_URL = /^postgres:\/\/guling_archiver@[^:/@]+(:\d+)?\/guling$/;
+
+export function validateArchiverConfig(env: Record<string, string | undefined>, secrets: ArchiverSecrets): ArchiverConfigResult {
+  // Spec 019 AC4: the spec 018 secret files are retired; a leftover setting is a configuration error.
+  for (const name of RETIRED) if (env[name] !== undefined) return refuse(`${name} is retired: the archiver reads its secrets from OpenBao (spec 019)`);
+  const databaseUrl = env.DATABASE_URL ?? '';
+  if (!ARCHIVER_DATABASE_URL.test(databaseUrl)) return refuse('DATABASE_URL must be postgres://guling_archiver@<host>[:port]/guling (no password: it comes from OpenBao)');
+  for (const [name, v] of [
+    ['audit public keys', secrets.auditPublicKeys],
+    ['server public key', secrets.serverPublicKey],
+    ['data-plane public key', secrets.dataPlanePublicKey],
+    ['S3 secret key', secrets.s3SecretKey],
+  ] as const) {
+    if (v.trim() === '') return refuse(`${name} is empty`);
   }
   // Spec 018 / 4.3b review: plaintext session payloads are archived only with an explicit non-production acknowledgement.
   const plain = env.GULING_ALLOW_PLAINTEXT_ARCHIVE;
   if (plain !== undefined && plain !== '1') return refuse('GULING_ALLOW_PLAINTEXT_ARCHIVE accepts only 1');
   // Honoured only when NODE_ENV is explicitly development or test: unset or anything else counts as production.
   if (plain === '1' && env.NODE_ENV !== 'development' && env.NODE_ENV !== 'test') return refuse('GULING_ALLOW_PLAINTEXT_ARCHIVE is refused in production (honoured only with NODE_ENV=development or test; backfill the encrypted payload first, step 4.3b)');
-  const forbidden = [files.SERVER_PUBLIC_KEY_FILE!, files.DATA_PLANE_PUBLIC_KEY_FILE!];
+  const forbidden = [secrets.serverPublicKey, secrets.dataPlanePublicKey];
   let keyring: CheckpointKeyring;
-  let signer: Ed25519CheckpointSigner;
+  let signer: CheckpointSignerPort;
   try {
-    keyring = CheckpointKeyring.fromPemBundle(files.AUDIT_PUBLIC_KEYS_FILE!, forbidden);
-    signer = Ed25519CheckpointSigner.fromPem(files.AUDIT_SIGNING_KEY_FILE!, keyring, forbidden);
+    keyring = CheckpointKeyring.fromPemBundle(secrets.auditPublicKeys, forbidden, secrets.retired);
+    signer = typeof secrets.signer === 'function' ? secrets.signer(keyring) : Ed25519CheckpointSigner.fromPem(secrets.signer.privatePem, keyring, forbidden);
   } catch (error) {
     return refuse(`audit signing key refused: ${(error as Error).message}`);
   }
@@ -92,11 +107,11 @@ export function validateArchiverConfig(env: Record<string, string | undefined>, 
   return {
     ok: true,
     config: {
-      databaseUrl: files.DATABASE_URL_ARCHIVER_FILE!.trim(),
+      databaseUrl,
       signer,
       keyring,
-      publicKeysPem: pemByKid(files.AUDIT_PUBLIC_KEYS_FILE!, keyring),
-      s3: { endpoint: endpoint.origin, region, bucket, accessKey, secretKey: files.ARCHIVE_S3_SECRET_KEY_FILE!.trim() },
+      publicKeysPem: pemByKid(secrets.auditPublicKeys, keyring),
+      s3: { endpoint: endpoint.origin, region, bucket, accessKey, secretKey: secrets.s3SecretKey.trim() },
       retentionDays,
       maxLagDays,
       intervalMinutes,

@@ -7,7 +7,7 @@ status: draft
 ## 原则
 
 - PostgreSQL 17 + pgvector；SQL 保持 PG 兼容子集（ADR-0007）。
-- 所有业务表带 `tenant_id uuid not null`，`enable` + `force row level security`，策略 `tenant_isolation`：`using` 与 `with check` 均为 `tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid`（未设置租户时匹配 0 行）；应用以非超级用户、非表所有者角色 `guling_app` 连接；每个事务 `set_config('app.tenant_id', …, true)`；只用参数化 SQL（ADR-0015）。
+- 所有业务表带 `tenant_id uuid not null`，`enable` + `force row level security`，策略 `tenant_isolation`：`using` 与 `with check` 均为 `tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid`（未设置租户时匹配 0 行）；各服务以各自的非超级用户、非表所有者角色连接（server `guling_app`、data-plane `guling_dataplane`、模型网关 `guling_gateway`、archiver `guling_archiver`，规格 019）；每个事务 `set_config('app.tenant_id', …, true)`；只用参数化 SQL（ADR-0015）。
 - 无租户上下文的查找（登录、Web 会话、内核凭据）与跨租户运维查询（server 启动对账 `ops_live_instances`、会话清扫 `ops_sessions_to_close`、待办超时清扫 `ops_approvals_to_expire`、写操作清扫 `ops_stale_tool_writes`、临时授权清扫 `ops_space_grants_to_expire`、紧急访问清扫 `ops_break_glass_to_end`）只能经 security definer 函数：固定 `search_path`、撤销 public 执行权限、只按哈希或精确键查找、只返回必要字段。
 - 平台级表（`tenants`）不带 RLS；应用角色只有列级写权限，只允许平台管理接口调用。平台管理员是 `members.platform_admin` 标记，只能由初始化命令设置。
 - 迁移为手写 SQL（`packages/db/migrations/NNNN_<名称>.sql`），只进不退；数据字典由 tbls 生成到 `generated/`。
@@ -34,16 +34,22 @@ status: draft
 | 0015_grants_break_glass | `space_grants`（跨空间临时授权：申请 / 审批 / 限时生效 / 结束；可授予角色经 `valid_grant_roles` 约束为格式与数量的允许规则并排除 `space_owner`、`developer`；自批、时长与到期不符被约束拒绝）、`break_glass`（紧急访问：复合外键对齐会话、空间、成员；自审约束；`break_glass_initiator_not_auditor` 触发器拒绝审计员发起）；`auth_tool_context` 重建（成员关系 ∪ 有效授权、有效紧急访问，仍一次查询）；`ops_space_grants_to_expire`、`ops_break_glass_to_end`、`break_glass_cap`（规格 017） |
 | 0016_session_access_sweep | `ops_sessions_to_close` 另返回成员已不能进入空间（无成员关系、无有效临时授权）的 starting / active 会话（规格 017 安全审查 L4） |
 | 0017_audit_archive | 角色 `guling_archiver`；`audit_checkpoints`（签名检查点：序号、截止、链头、摘要根、规范正文、签名；触发器在 `checkpoint:` 咨询锁下检查序号、`prev_hash`、截止递增与不晚于 `now()` + 5 分钟、`audit_head` 为该序号行哈希、`hash = sha256(body)`，强制 `created_at`）、`audit_checkpoint_leaves`（每会话每期一段 `(from_seq, to_seq]`；只能以事务级标记 `guling.checkpoint` 随本事务的检查点插入，`from_seq` 衔接；提交时的约束触发器复核叶子数、行数与 `collate "C"` 根）、`audit_archive_receipts`（每部分一条，`attempt` 为 0 或归档类确认的序号，主键含 `attempt`；前一检查点须已全部归档、部分按序）、`audit_break_acks`（`chain` / `session` / `archive` 三类确认，触发器分配租户内 `seq` 并核对断点、水位或检查点；只有所有者可插入）；四张表只追加（`append_only_guard`）。`tenants.session_retention_days` / `session_pending_retention_days` / `session_purge_not_before`、`tenant_effective_retention`、`set_tenant_session_retention`（授权 `guling_app`）、`sessions_to_purge` 与 `purge_session`（只授权 `guling_archiver`）；`members_admin_auditor_exclusive` 约束；`audit_payload_session`（leakproof 包装）与索引 `audit_events_target`、`audit_events_session`；`sessions.closed_at` 改由触发器 `sessions_closed_at` 独占写入；`session_events` 的 `created_at` 撤销应用写入、触发器 `session_events_stamp` 强制 `now()` 与序号 = 最大 + 1、守护触发器只放行 `purge_session` 内的删除、索引 `(tenant_id, created_at)`（规格 018） |
+| 0018_service_roles | 角色：`guling_app`（缺失则创建，已有只校正属性）、`guling_dataplane`、`guling_gateway`、`guling_bao`（`CREATEROLE`，对四个服务角色 `ADMIN OPTION`、`INHERIT FALSE`、`SET FALSE`），全部 `NOINHERIT`、不能绕过 RLS，迁移不设置任何口令；`kernel_instances.model_key_version`（L1）；`ops_model_key_versions()`（只有所有者执行）；data-plane 与模型网关的列级最小授权，server 收回句柄映射、`register_handle_key`、`auth_tool_context`、`auth_model_instance` 与 `model_usage` 写权限（规格 019） |
 
-L3 自由文本列（会话标题、事件载荷）的列级加密随步骤 4.3（OpenBao 信封加密）落地；在此之前为明文存储，只有行级安全、应用角色列级授权与数据库网络隔离（只对 app 网段开放）作为补偿，登记为残余风险 R12（[11 风险](../02-architecture/arc42/11-risks.md)）。生产部署要求启用数据盘加密（见[运维文档](../07-operations/README.md#配置项)）。
+L3 自由文本列（会话标题、事件载荷）的列级加密随步骤 4.3b（规格 020，OpenBao 信封加密）落地；在此之前为明文存储，只有行级安全、按服务的列级授权（data-plane 读不到除 `tool_writes.args / result` 外的 L3 列，步骤 4.3a）与数据库网络隔离（只对 app 网段开放、`pg_hba` 按来源）作为补偿，登记为残余风险 R12（[11 风险](../02-architecture/arc42/11-risks.md)）。生产部署要求启用数据盘加密（见[运维文档](../07-operations/README.md#配置项)）。
 
 ## 数据库角色
 
 | 角色 | 用途 | 权限要点 |
 |---|---|---|
-| `guling_owner`（所有者） | 迁移（`migrate`）、`pnpm audit:ack`、运维 | 表所有者；需 `BYPASSRLS` 或超级用户（见下）；凭据离线保管（R14） |
-| `guling_app` | server、data-plane、模型网关（R18；data-plane 与模型网关的专用角色见步骤 4.3a，规格 019） | 非超级用户、不能绕过 RLS；审计、检查点相关表只有 select（`audit_events` 另有 insert）；`session_events` 只能插入 `tenant_id, session_id, seq, type, payload`；`sessions.closed_at` 无更新权限；可执行 `set_tenant_session_retention` |
-| `guling_archiver`（迁移 0017） | archiver（规格 018） | `nologin` 创建（`pnpm stack:up` 在其尚无口令时以客户端 SCRAM 校验值设置一次登录口令；步骤 4.3a 改由 OpenBao 静态角色接管并轮换），非超级用户、不能绕过 RLS；对 `tenants`、`audit_events`、`session_events`、`sessions` 只读；对 `audit_checkpoints`、`audit_checkpoint_leaves`、`audit_archive_receipts` 有 select、insert；对 `audit_break_acks` 只读；只有它能执行 `sessions_to_purge`、`purge_session`；对任何表都没有 delete |
+| `guling_owner`（所有者） | 迁移（`migrate`，固定地址 172.30.10.15）、`pnpm audit:ack`、运维 | 表所有者；需 `BYPASSRLS` 或超级用户（见下）；`pg_hba` 只允许 migrate、容器内套接字与（仅本地）dev-ports；凭据离线保管，只在迁移窗口取出（R14、规格 019） |
+| `guling_app`（0001，0018 校正） | server | 非超级用户、不能绕过 RLS；审计、检查点相关表只有 select（`audit_events` 另有 insert）；`session_events` 只能插入 `tenant_id, session_id, seq, type, payload`；`sessions.closed_at` 无更新权限；可执行 `set_tenant_session_retention`；**不能**读写 `entity_handles`、执行 `register_handle_key` / `auth_tool_context` / `auth_model_instance`；`model_usage` 只读（规格 019） |
+| `guling_dataplane`（0018） | data-plane | 列级只读：`tenants`（`id, code, status, egress_allowed`）、`members`（不含 `password_hash` 与 SSO 绑定列）、`spaces`、`space_members`、`space_grants`（不含 `reason`）、`break_glass`（不含 `reason`、`review_note`）、`sessions`（不含 `title`）、`approvals`（不含 `title / question / options / answer`）；`tool_writes` select 与 update（`status, result, updated_at`）——`args` / `result` 是执行所需的例外；`entity_handles` select、insert；`audit_events` select、insert；执行 `auth_kernel_credential`、`auth_tool_context`、`register_handle_key` |
+| `guling_gateway`（0018） | 模型网关 | `model_catalog` 只读；`model_usage` select、insert、update（计数列）；`audit_events` select、insert；执行 `auth_model_instance` |
+| `guling_archiver`（0017，0018 校正） | archiver（规格 018） | 非超级用户、不能绕过 RLS；对 `tenants`、`audit_events`、`session_events`、`sessions` 只读；对 `audit_checkpoints`、`audit_checkpoint_leaves`、`audit_archive_receipts` 有 select、insert；对 `audit_break_acks` 只读；只有它能执行 `sessions_to_purge`、`purge_session`；对任何表都没有 delete |
+| `guling_bao`（0018） | OpenBao 数据库引擎的连接角色 | `CREATEROLE` + 对四个服务角色的 `ADMIN OPTION`（`INHERIT FALSE, SET FALSE`），没有任何表或函数权限；**权限上等同于全部服务角色**（可把服务角色授予自己后 `SET ROLE`、可改其口令）；只能从 OpenBao 地址连接，口令由引导以 SCRAM 校验值设置后立即 `rotate-root`，此后只有 OpenBao 知道；`pg_auth_members` 须与基线完全相同（隔离测试与冒烟） |
+
+**口令与认证**（规格 019）：四个服务角色是 OpenBao 静态角色，口令由 OpenBao 生成并轮换（生产 24 小时、本地 30 天），创建即轮换；迁移从不读取、设置或改写口令。`password_encryption = scram-sha-256`，OpenBao 以客户端计算的 SCRAM 校验值改口令（明文不进入语句与日志）。`pg_hba.conf`（`deploy/compose/postgres/pg_hba.conf`）按来源地址限制：每个服务角色只能从其固定地址连接，`guling_bao` 只能从 OpenBao 地址连接，其余本地套接字与 IPv4 / IPv6 来源一律拒绝；网络连接只允许 `scram-sha-256`。授权矩阵由 `packages/db/test/grants.isolation.test.ts` 逐列断言（矩阵外无授权），角色与基线由 `roles.isolation.test.ts` 断言。
 
 ## 会话保留期与删除
 

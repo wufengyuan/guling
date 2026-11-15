@@ -1,21 +1,54 @@
 #!/usr/bin/env node
 // Composition root of the server.
-import { localDbConfig } from '@guling/db/local';
+import { MODEL_TOKEN_KEY } from '@guling/core';
+import { connectSecrets, RefreshingKeySet, requiredSecret } from '@guling/secrets';
 import { buildApp } from './app.ts';
+import { auditPublicKeys, type AuditKeySet } from './audit-keys.ts';
 import { composeServices } from './composition.ts';
 import { buildInternalApp } from './internal.ts';
-import { validateConfig } from './config.ts';
-import { readSecret } from './secrets.ts';
+import { oidcSecretRefs, validateConfig } from './config.ts';
 
 const env = process.env;
-const appUrl = readSecret('DATABASE_URL_APP');
-const dbConfig = appUrl ? { appUrl } : localDbConfig();
+const bootLog = (e: Record<string, unknown>) => console.log(JSON.stringify({ time: new Date().toISOString(), service: 'server', ...e }));
+// Spec 019: AppRole bound to the server's address; every secret from OpenBao (`platform/server/*`, Transit), none mounted.
+for (const name of ['DATABASE_URL_APP', 'DATABASE_URL_APP_FILE', 'SERVER_SIGNING_KEY_FILE', 'DATA_PLANE_PUBLIC_KEY_FILE', 'RUNTIME_HOST_SECRET_FILE', 'AUDIT_PUBLIC_KEYS_FILE']) {
+  if (env[name] !== undefined) {
+    console.error(`${name} is retired: the server reads its secrets from OpenBao (spec 019)`);
+    process.exit(1);
+  }
+}
+const databaseUrl = env.DATABASE_URL ?? '';
+if (!/^postgres:\/\/guling_app@[^:/@]+(:\d+)?\/guling$/.test(databaseUrl)) {
+  console.error('DATABASE_URL must be postgres://guling_app@<host>[:port]/guling (no password: it comes from OpenBao)');
+  process.exit(1);
+}
+const secrets = await connectSecrets(env, bootLog);
+const platform = (path: string, field: string) => requiredSecret(secrets, 'platform', path, field, bootLog);
+const oidcClientSecrets = new Map<string, string>();
+for (const r of oidcSecretRefs(env)) oidcClientSecrets.set(r.ref, await platform(r.path, r.field));
+const withOidc = (env.OIDC_PROVIDERS ?? '').trim() !== '' && (env.OIDC_PROVIDERS ?? '').trim() !== '[]';
+let auditKeys: AuditKeySet;
+try {
+  auditKeys = await auditPublicKeys(secrets);
+} catch {
+  bootLog({ level: 'fatal', event: 'secrets.unavailable', category: 'audit-keys' });
+  process.exit(1);
+}
+// guling-model-token: the server signs through Transit and checks each result with the published key (spec 019 AC6).
+const modelTokenKeys = new RefreshingKeySet(() => secrets.publicKeys(MODEL_TOKEN_KEY), { log: bootLog });
+try {
+  await modelTokenKeys.start();
+} catch {
+  bootLog({ level: 'fatal', event: 'secrets.unavailable', category: 'transit-keys' });
+  process.exit(1);
+}
 const checked = validateConfig(env, {
-  runtimeHostSecret: readSecret('RUNTIME_HOST_SECRET'),
-  ...(readSecret('SERVER_SIGNING_KEY') ? { serverSigningKey: readSecret('SERVER_SIGNING_KEY')! } : {}),
-  ...(readSecret('DATA_PLANE_PUBLIC_KEY') ? { dataPlanePublicKey: readSecret('DATA_PLANE_PUBLIC_KEY')! } : {}),
-  ...(readSecret('MODEL_TOKEN_KEY') ? { modelTokenKey: readSecret('MODEL_TOKEN_KEY')! } : {}),
-  ...(process.env.AUDIT_PUBLIC_KEYS_FILE ? { auditPublicKeys: readSecret('AUDIT_PUBLIC_KEYS')! } : {}),
+  runtimeHostSecret: await platform('server/runtime-host', 'secret'),
+  serverSigningKey: await platform('server/service-token', 'privateKeyPem'),
+  dataPlanePublicKey: await platform('server/peer-keys', 'dataPlanePublicKeyPem'),
+  auditPublicKeys: auditKeys.bundle,
+  ...(withOidc ? { oidcStateKey: await platform('server/oidc-keys', 'stateKey'), oidcSubjectKey: await platform('server/oidc-keys', 'subjectKey') } : {}),
+  oidcClientSecrets,
 });
 if (!checked.ok) {
   console.error(checked.error);
@@ -25,12 +58,16 @@ const { config } = checked;
 
 let log: (o: Record<string, unknown>) => void = () => undefined;
 const { db, deps } = composeServices(
-  dbConfig,
+  { appUrl: databaseUrl, password: () => secrets.current('guling-app'), onAuthFailure: () => secrets.refresh('guling-app') },
   {
     hosts: config.hosts,
     hostSecret: config.hostSecret,
     modelGatewayUrl: config.modelGatewayUrl,
-    modelTokenKey: config.modelTokenKey,
+    modelTokens: {
+      sign: (message) => secrets.sign(MODEL_TOKEN_KEY, message),
+      publicKey: async (version) => modelTokenKeys.get(version) ?? (await modelTokenKeys.refresh(), modelTokenKeys.all().get(version)),
+    },
+    tenantKeys: { create: (tenantId) => secrets.createTenantKey(tenantId) },
     workspaceRoot: config.workspaceRoot,
     approvalTimeouts: config.approvalTimeouts,
     toolBusUrl: config.toolBusUrl,
@@ -38,7 +75,7 @@ const { db, deps } = composeServices(
     serverSigningKeyPem: config.serverSigningKeyPem,
     dataPlanePublicKeyPem: config.dataPlanePublicKeyPem,
     oidc: config.oidc,
-    audit: { publicKeysPem: config.auditPublicKeysPem, maxLagDays: config.auditMaxLagDays },
+    audit: { publicKeysPem: config.auditPublicKeysPem, maxLagDays: config.auditMaxLagDays, ...(auditKeys.retired ? { retired: auditKeys.retired } : {}) },
   },
   (o) => log(o),
 );

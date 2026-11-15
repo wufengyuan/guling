@@ -1,59 +1,51 @@
 #!/usr/bin/env node
 // Data plane entry point (spec 010). Listeners bind to one network each (ADR-0018): MCP on the kernel network
 // address, the internal API on the app network address.
-import { readFileSync } from 'node:fs';
-import { localDbConfig } from '@guling/db/local';
 import { parseInternalDomains } from '@guling/core';
+import { connectSecrets, requiredSecret } from '@guling/secrets';
 import { composeDataPlane, parseHandleMasterKey } from './composition.ts';
 
-function secret(name: string): string | undefined {
-  const file = process.env[`${name}_FILE`];
-  return file !== undefined ? readFileSync(file, 'utf8').trim() : process.env[name];
+const env = process.env;
+const log = (e: Record<string, unknown>) => console.log(JSON.stringify({ time: new Date().toISOString(), ...e }));
+function fail(message: string): never {
+  console.error(message);
+  process.exit(1);
 }
 function required(name: string): string {
-  const v = secret(name);
-  if (v === undefined || v === '') {
-    console.error(`${name} is required`);
-    process.exit(1);
-  }
+  const v = env[name];
+  if (v === undefined || v === '') fail(`${name} is required`);
   return v;
 }
 
-/** Only from a file (never an environment value): the master key must not show up in `docker inspect`. */
-function handleMasterKey(): Buffer {
-  const file = process.env.HANDLE_MASTER_KEY_FILE;
-  if (file === undefined || file === '') {
-    console.error('HANDLE_MASTER_KEY_FILE is required');
-    process.exit(1);
-  }
-  try {
-    return parseHandleMasterKey(readFileSync(file, 'utf8'));
-  } catch (error) {
-    console.error(String(error));
-    process.exit(1);
-  }
-}
-
-const env = process.env;
 let internalDomains: string[];
 try {
   internalDomains = parseInternalDomains(env.INTERNAL_DOMAINS);
 } catch (error) {
-  console.error(String(error));
-  process.exit(1);
+  fail(String(error));
 }
-const appUrl = secret('DATABASE_URL_APP');
-const log = (e: Record<string, unknown>) => console.log(JSON.stringify({ time: new Date().toISOString(), ...e }));
+// Spec 019: AppRole bound to the data plane's address; the service-token key, the server's public key and the handle
+// master key come from OpenBao (`platform/data-plane/*`), the database password from the static role guling-dataplane.
+const databaseUrl = env.DATABASE_URL ?? '';
+if (!/^postgres:\/\/guling_dataplane@[^:/@]+(:\d+)?\/guling$/.test(databaseUrl)) fail('DATABASE_URL must be postgres://guling_dataplane@<host>[:port]/guling (no password: it comes from OpenBao)');
+const secrets = await connectSecrets(env, log);
+const platform = (path: string, field: string) => requiredSecret(secrets, 'platform', path, field, log);
+let handleMasterKey: Buffer;
+try {
+  // The fingerprint check against the registered key is unchanged (ADR-0019): a different key refuses to start.
+  handleMasterKey = parseHandleMasterKey(await platform('data-plane/handles', 'masterKey'));
+} catch {
+  fail('handle master key in OpenBao is not 64 lowercase hex characters');
+}
 const dp = composeDataPlane(
   {
-    db: appUrl ? { appUrl } : localDbConfig(),
+    db: { appUrl: databaseUrl, password: () => secrets.current('guling-dataplane'), onAuthFailure: () => secrets.refresh('guling-dataplane') },
     serverInternalUrl: required('SERVER_INTERNAL_URL'),
     connectors: JSON.parse(env.CONNECTORS ?? '[]') as never,
-    signingKeyPem: required('DATA_PLANE_SIGNING_KEY'),
-    serverPublicKeyPem: required('SERVER_PUBLIC_KEY'),
+    signingKeyPem: await platform('data-plane/service-token', 'privateKeyPem'),
+    serverPublicKeyPem: await platform('data-plane/peer-keys', 'serverPublicKeyPem'),
     mcp: { host: env.MCP_HOST ?? '127.0.0.1', port: Number(env.MCP_PORT ?? 8091) },
     internal: { host: env.INTERNAL_HOST ?? '127.0.0.1', port: Number(env.INTERNAL_PORT ?? 8092) },
-    handleMasterKey: handleMasterKey(),
+    handleMasterKey,
     internalDomains,
   },
   log,

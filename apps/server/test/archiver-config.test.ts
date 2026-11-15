@@ -1,7 +1,7 @@
 // Spec 018 AC4 / AC5 (T008): the archiver's startup configuration and the plaintext gate (4.3b review item 3).
 import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { plaintextGate, validateArchiverConfig } from '../src/archive/config.ts';
+import { plaintextGate, validateArchiverConfig, type ArchiverSecrets } from '../src/archive/config.ts';
 
 const pair = () => {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -10,35 +10,23 @@ const pair = () => {
 const audit = pair();
 const server = pair();
 const dataPlane = pair();
-const files: Record<string, string> = {
-  '/s/db': 'postgres://guling_archiver:synthetic@postgres:5432/guling\n',
-  '/s/key': audit.priv,
-  '/s/pub': audit.pub,
-  '/s/server': server.pub,
-  '/s/dp': dataPlane.pub,
-  '/s/s3': 'synthetic-s3-secret\n',
-  '/s/empty': ' \n',
-  '/s/server-priv': server.priv,
-};
-const read = (p: string) => {
-  const v = files[p];
-  if (v === undefined) throw new Error('ENOENT');
-  return v;
-};
+const secrets = (over: Partial<ArchiverSecrets> = {}): ArchiverSecrets => ({
+  auditPublicKeys: audit.pub,
+  serverPublicKey: server.pub,
+  dataPlanePublicKey: dataPlane.pub,
+  s3SecretKey: 'synthetic-s3-secret\n',
+  signer: { privatePem: audit.priv },
+  ...over,
+});
 const env = {
-  DATABASE_URL_ARCHIVER_FILE: '/s/db',
-  AUDIT_SIGNING_KEY_FILE: '/s/key',
-  AUDIT_PUBLIC_KEYS_FILE: '/s/pub',
-  SERVER_PUBLIC_KEY_FILE: '/s/server',
-  DATA_PLANE_PUBLIC_KEY_FILE: '/s/dp',
-  ARCHIVE_S3_SECRET_KEY_FILE: '/s/s3',
+  DATABASE_URL: 'postgres://guling_archiver@172.30.10.70:5432/guling',
   ARCHIVE_S3_ACCESS_KEY: 'guling-archiver',
   ARCHIVE_S3_ENDPOINT: 'http://172.30.50.10:8333',
   GULING_ALLOW_INSECURE_S3: '1',
   GULING_ALLOW_PLAINTEXT_ARCHIVE: '1',
   NODE_ENV: 'development',
 } as Record<string, string | undefined>;
-const check = (overrides: Record<string, string | undefined>) => validateArchiverConfig({ ...env, ...overrides }, read);
+const check = (overrides: Record<string, string | undefined>, s: ArchiverSecrets = secrets()) => validateArchiverConfig({ ...env, ...overrides }, s);
 
 describe('REQ-AUD-003 / NFR-SEC-005 archiver 启动配置（规格 018 AC4、AC5）', () => {
   it('accepts the local compose configuration with defaults', () => {
@@ -47,16 +35,16 @@ describe('REQ-AUD-003 / NFR-SEC-005 archiver 启动配置（规格 018 AC4、AC5
     if (r.ok) expect([...r.config.publicKeysPem.keys()]).toEqual([r.config.signer.kid]);
   });
 
-  it('secrets only as files; missing, unreadable or empty files stop it', () => {
-    for (const name of ['DATABASE_URL_ARCHIVER', 'AUDIT_SIGNING_KEY', 'ARCHIVE_S3_SECRET_KEY', 'AUDIT_PUBLIC_KEYS']) expect(check({ [name]: 'inline' })).toMatchObject({ ok: false, error: expect.stringContaining('only accepted as a file') });
-    expect(check({ AUDIT_SIGNING_KEY_FILE: undefined })).toMatchObject({ ok: false, error: 'AUDIT_SIGNING_KEY_FILE is required' });
-    expect(check({ AUDIT_SIGNING_KEY_FILE: '/s/missing' })).toMatchObject({ ok: false, error: 'AUDIT_SIGNING_KEY_FILE is not readable' });
-    expect(check({ ARCHIVE_S3_SECRET_KEY_FILE: '/s/empty' })).toMatchObject({ ok: false, error: 'ARCHIVE_S3_SECRET_KEY_FILE is empty' });
+  it('spec 019: the spec 018 secret files are retired; the database URL carries no password; empty secrets stop it', () => {
+    for (const name of ['DATABASE_URL_ARCHIVER_FILE', 'AUDIT_SIGNING_KEY_FILE', 'ARCHIVE_S3_SECRET_KEY_FILE', 'AUDIT_PUBLIC_KEYS_FILE', 'SERVER_PUBLIC_KEY_FILE', 'DATA_PLANE_PUBLIC_KEY_FILE']) expect(check({ [name]: '/s/x' })).toMatchObject({ ok: false, error: expect.stringContaining('retired') });
+    expect(check({ DATABASE_URL: 'postgres://guling_archiver:synthetic@postgres:5432/guling' })).toMatchObject({ ok: false, error: expect.stringContaining('no password') });
+    expect(check({ DATABASE_URL: 'postgres://guling_app@postgres:5432/guling' }).ok).toBe(false);
+    expect(check({}, secrets({ s3SecretKey: ' \n' }))).toMatchObject({ ok: false, error: 'S3 secret key is empty' });
   });
 
   it('the signing key must pair with the bundle and differ from the server and data-plane service-token keys', () => {
-    expect(check({ AUDIT_PUBLIC_KEYS_FILE: '/s/dp' })).toMatchObject({ ok: false, error: expect.stringContaining('refused') });
-    expect(check({ AUDIT_SIGNING_KEY_FILE: '/s/server-priv', AUDIT_PUBLIC_KEYS_FILE: '/s/server' })).toMatchObject({ ok: false, error: expect.stringContaining('service-token') });
+    expect(check({}, secrets({ auditPublicKeys: dataPlane.pub }))).toMatchObject({ ok: false, error: expect.stringContaining('refused') });
+    expect(check({}, secrets({ signer: { privatePem: server.priv }, auditPublicKeys: server.pub }))).toMatchObject({ ok: false, error: expect.stringContaining('service-token') });
   });
 
   it('plain http needs GULING_ALLOW_INSECURE_S3=1; other values and URLs with credentials are refused', () => {

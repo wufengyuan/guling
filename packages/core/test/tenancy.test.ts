@@ -206,3 +206,28 @@ describe('REQ-TEN-006 正式成员关系取代临时授权（规格 017 AC10）'
     await expect(svc.putSpaceMember(admin, space.id, m.id, ['doctor'])).rejects.toMatchObject({ status: 503 });
   });
 });
+
+const make = (create: (id: string) => Promise<void>) => {
+  const repo = new MemoryTenancy();
+  const events: { type: string }[] = [];
+  const created: string[] = [];
+  const svc = new TenancyService({ repo, sessions: new WebSessionService(new MemoryWebSessionStore()), credentials: new CredentialService(new MemoryCredentialStore()), audit: { record: (e) => void events.push(e) }, tenantKeys: { create: async (id) => (created.push(id), create(id)) } });
+  return { svc, events, created };
+};
+
+
+describe('REQ-OPS-004 创建租户时创建租户 KEK（规格 019 AC3）', () => {
+  const platform: Principal = { tenantId: 't0', memberId: 'p', platformAdmin: true, tenantRoles: [], spaceRoles: new Map() };
+  it('creates guling-tenant-<id> for the new tenant id before the tenant row', async () => {
+    const { svc, created, events } = make(async () => undefined);
+    const t = await svc.createTenant(platform, 'kek-hospital', 'KEK');
+    expect(created).toEqual([t.id]);
+    expect(events.map((e) => e.type)).toEqual(['tenant.created']);
+  });
+
+  it('a failed key creation fails the tenant with 503 and writes nothing', async () => {
+    const { svc, events } = make(() => Promise.reject(new Error('sealed')));
+    await expect(svc.createTenant(platform, 'kek-fail', 'KEK')).rejects.toMatchObject({ status: 503 });
+    expect(events).toEqual([]);
+  });
+});

@@ -105,7 +105,7 @@ export function instanceIdOf(tenantId: string, routeKey: string): string {
 export class RuntimePool {
   private readonly store: InstanceStore;
   private readonly launcher: RuntimeLauncher;
-  private readonly instanceSecrets: ((instanceId: string, profile: KernelProfile) => Record<string, string>) | undefined;
+  private readonly instanceSecrets: ((instanceId: string, profile: KernelProfile, tenantId: string) => Record<string, string> | Promise<Record<string, string>>) | undefined;
   private readonly kernels: KernelRegistry;
   private readonly clock: Clock;
   private readonly max: number;
@@ -138,7 +138,8 @@ export class RuntimePool {
       kernels: KernelRegistry;
       clock?: Clock;
       /** Per-instance secrets added to every plan (ADR-0020: the instance-bound model gateway credential). */
-      instanceSecrets?: (instanceId: string, profile: KernelProfile) => Record<string, string>;
+      /** Per-instance secrets for the launch plan; may be async (spec 019: Transit-signed credentials). Throwing refuses the start. */
+      instanceSecrets?: (instanceId: string, profile: KernelProfile, tenantId: string) => Record<string, string> | Promise<Record<string, string>>;
     },
     options: PoolOptions = {},
   ) {
@@ -299,7 +300,7 @@ export class RuntimePool {
     try {
       // Only the platform sets instance secrets (ADR-0020): whatever an adapter put there is dropped.
       const { instanceSecrets: _ignored, ...adapterPlan } = binding.adapter.plan({ instanceId: id, profile }) as LaunchPlan;
-      plan = withInstanceSecrets(adapterPlan, this.instanceSecrets?.(id, profile) ?? {});
+      plan = withInstanceSecrets(adapterPlan, (await this.instanceSecrets?.(id, profile, tenantId)) ?? {});
       channel = await this.launcher.launch(binding.host, plan);
       driver = await binding.adapter.connect(channel, profile);
     } catch (error) {

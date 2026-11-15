@@ -63,9 +63,11 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: never;
     responses: {
-        /** @description 错误。`code`：`invalid_credential`（401）、`egress_denied` / `egress_check_failed`（403，前者附 `rules`）、
-         *     `model_not_found`（404）、`invalid_request`（400）、`request_too_large`（413）、`backend_error`（502）、
-         *     `key_unavailable` / `backend_unavailable`（503）、`internal_error`（500）。消息为中文固定文本，不回显请求内容。
+        /** @description 错误。`code`：`invalid_credential`（401；旧格式凭据 `glm_` 另附 `reason: legacy-token`，实例须重启以取得 `glm3_`）、
+         *     `egress_denied` / `egress_check_failed`（403，前者附 `rules`）、`model_not_found`（404）、`invalid_request`（400）、
+         *     `request_too_large`（413）、`backend_error`（502；后端重定向不跟随，也按此返回）、`key_unavailable`（503：模型密钥不可用——
+         *     OpenBao 中不存在、不可读或路径不属于本租户）/ `backend_unavailable`（503）、`internal_error`（500）。
+         *     消息为中文固定文本，不回显请求内容。
          *      */
         Error: {
             headers: {
@@ -79,6 +81,11 @@ export interface components {
                         message: string;
                         /** @description 命中的出域规则名（只有规则名，不含命中文本） */
                         rules?: string[];
+                        /**
+                         * @description 只用于 401：旧格式实例凭据（规格 019）
+                         * @enum {string}
+                         */
+                        reason?: "legacy-token";
                     };
                 };
             };

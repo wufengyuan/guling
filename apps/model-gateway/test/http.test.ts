@@ -1,14 +1,13 @@
 // Spec 013 AC1/AC4/AC6: the gateway's HTTP surface against a stub backend.
-import { randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ModelGatewayService, compileFormats, type AuditEvent, type UsageRow } from '@guling/core';
-import { mintModelToken } from '@guling/crypto';
+import { mintTestToken, testTokenKey } from './token.ts';
 import { BODY_LIMIT, listenGateway, type Listening } from '../src/http.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
-const KEY = randomBytes(32);
+const KEY = testTokenKey();
 const INSTANCE = 'g11111111-abcdef01-a1b2c3';
 const seen: Record<string, unknown>[] = [];
 const seenHeaders: Record<string, unknown>[] = [];
@@ -18,7 +17,7 @@ let failBackend = false;
 let garbage = false;
 let backend: Server;
 let gw: Listening;
-const auth = { authorization: `Bearer ${mintModelToken(KEY, INSTANCE, ['cloud-a'])}` };
+const auth = { authorization: `Bearer ${mintTestToken(KEY, INSTANCE, ['cloud-a'])}` };
 
 beforeAll(async () => {
   backend = createServer((req, res) => {
@@ -42,7 +41,7 @@ beforeAll(async () => {
   await new Promise<void>((r) => backend.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${(backend.address() as AddressInfo).port}/v1`;
   const svc = new ModelGatewayService({
-    tokenKey: KEY,
+    tokenKeys: KEY.keyFor,
     instances: { lookup: async (id) => (id === INSTANCE ? { tenantId: T, egressAllowed: true } : undefined) },
     routes: { get: async (_t, n) => (n === 'cloud-a' ? { backend: 'openai-compatible', backendModel: 'gpt-x', egress: true, keyRef: null } : undefined), list: async () => ['cloud-a'] },
     usage: { add: async (r) => void usage.push(r) },

@@ -104,7 +104,7 @@ export class PgTenantLock implements TenantLock {
     this.db = db;
   }
   async tryLock(tenantId: string): Promise<(() => Promise<void>) | undefined> {
-    const client = await this.db.app.connect();
+    const client = await this.db.appClient();
     try {
       const { rows } = await client.query<{ ok: boolean }>("select pg_try_advisory_lock(hashtextextended('archiver:' || $1::text, 0)) as ok", [tenantId]);
       if (rows[0]?.ok !== true) {
@@ -169,10 +169,10 @@ export class PgCheckpointStore implements CheckpointStore {
     );
     return new Map(rows.map((r) => [r.session_id, Number(r.w)]));
   }
-  async insert(tenantId: string, make: (createdAt: Date) => { checkpoint: NewCheckpoint; leaves: ArchiveLeaf[] }): Promise<StoredCheckpoint> {
+  async insert(tenantId: string, make: (createdAt: Date) => { checkpoint: NewCheckpoint; leaves: ArchiveLeaf[] } | Promise<{ checkpoint: NewCheckpoint; leaves: ArchiveLeaf[] }>): Promise<StoredCheckpoint> {
     const { rows } = await this.db.withTenant(tenantId, async (tx) => {
       const now = (await tx.query<{ now: Date }>('select now() as now')).rows[0]!.now;
-      const { checkpoint: c, leaves } = make(now);
+      const { checkpoint: c, leaves } = await make(now);
       await tx.query(
         `insert into audit_checkpoints (tenant_id, seq, cutoff, status, audit_seq, audit_head, events_root, events_leaves, events_rows, anomalies, prev_hash, body, hash, kid, signature, created_at)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now())`,

@@ -1,6 +1,6 @@
 // Wires PostgreSQL-backed services and the kernel runtime. Used by main.ts and isolation tests.
 // This file is a composition root: it may register kernel adapters (dependency rule apps-not-depend-on-kernel-dsh).
-import { createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
 import {
@@ -30,6 +30,7 @@ import {
   routeKeyOf,
   spaceConfigOf,
   type ApprovalKind,
+  type TenantKeyCreator,
   type AuditSink,
   type KernelRegistry,
   type OidcProvider,
@@ -40,7 +41,7 @@ import {
   type WriteExecutor,
   type WriteOutcome,
 } from '@guling/core';
-import { CheckpointKeyring, Ed25519TokenSigner, mintModelToken, sealPackage } from '@guling/crypto';
+import { CheckpointKeyring, Ed25519TokenSigner, mintModelTokenV3, sealPackage, type RetiredKeys } from '@guling/crypto';
 import {
   Database,
   PgAccessDirectory,
@@ -108,13 +109,29 @@ export const nodeWorkspaceFs: WorkspaceFs = {
   removeFile: (p) => rm(p, { force: true }),
 };
 
+/**
+ * The instance's launch secret (spec 019 AC6): a glm3_ credential signed by Transit and verified with the published key
+ * before use; its key version is recorded in `kernel_instances.model_key_version` (`secrets:retire` checks it). Signing
+ * failure or a result that does not verify throws: the instance does not start (session creation 503).
+ */
+export function instanceModelSecrets(tokens: RuntimeConfig['modelTokens'], store: { setModelKeyVersion(tenantId: string, id: string, version: number): Promise<void> }) {
+  return async (id: string, p: KernelProfile, tenantId: string): Promise<Record<string, string>> => {
+    const { token, version } = await mintModelTokenV3(tokens.sign, tokens.publicKey, id, p.modelGateway.models.map((m) => m.id));
+    await store.setModelKeyVersion(tenantId, id, version);
+    return { [p.modelGateway.apiKeyEnv]: token };
+  };
+}
+
 export interface RuntimeConfig {
   /** kernel version → runtime-host base URL */
   hosts: Record<string, string>;
   hostSecret: string;
   modelGatewayUrl: string;
-  /** HMAC key for instance-bound model gateway credentials (spec 013, ADR-0020). */
-  modelTokenKey: Uint8Array;
+  /**
+   * Instance-bound model gateway credentials v3 (spec 019 AC6): Transit signs (`guling-model-token`); the public key of
+   * the returned version verifies the result before the credential is handed out.
+   */
+  modelTokens: { sign: (message: Uint8Array) => Promise<{ version: number; signature: Uint8Array }>; publicKey: (version: number) => KeyObject | undefined | Promise<KeyObject | undefined> };
   workspaceRoot: string;
   /** The data plane's MCP endpoint, `http(s)://host[:port]/mcp` (spec 010); mounts are `${toolBusUrl}/i/<instance>`. */
   toolBusUrl: string;
@@ -125,10 +142,13 @@ export interface RuntimeConfig {
   /** Data plane's Ed25519 public key (PEM): verifies its internal tokens. */
   dataPlanePublicKeyPem: string;
   approvalTimeouts?: Partial<Record<ApprovalKind, number>>;
+  /** Spec 019: creates each new tenant's Transit KEK; absent only in tests that do not exercise tenant creation. */
+  tenantKeys?: TenantKeyCreator;
   /** Single sign-on (spec 016); absent = no providers, every SSO request is refused. */
   oidc?: OidcConfig;
   /** Audit checkpoint public keys and the archive lag threshold (spec 018); main.ts always passes them. */
-  audit?: { publicKeysPem: string; maxLagDays: number };
+  /** `retired`: the legacy (spec 018 file) keys, valid only for checkpoints before the cutover (spec 019). */
+  audit?: { publicKeysPem: string; maxLagDays: number; retired?: RetiredKeys };
   /** Override adapters (tests use the fake kernel). */
   adapterFor?: (version: string) => KernelAdapter;
   fs?: WorkspaceFs;
@@ -213,6 +233,7 @@ export function auditKeyringFor(runtime: Pick<RuntimeConfig, 'audit' | 'serverSi
   return CheckpointKeyring.fromPemBundle(
     runtime.audit?.publicKeysPem ?? generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString(),
     [createPublicKey(runtime.serverSigningKeyPem).export({ type: 'spki', format: 'pem' }).toString(), runtime.dataPlanePublicKeyPem],
+    runtime.audit?.retired,
   );
 }
 
@@ -233,7 +254,7 @@ export function composeServices(
   const tenancyRepo = new PgTenancyRepo(db);
   const grantStore = new PgSpaceGrantStore(db);
   // Membership supersedes an open grant or request in the same transaction (spec 017 AC10).
-  const tenancy = new TenancyService({ repo: tenancyRepo, sessions: webSessions, credentials, audit, tx, grants: grantStore });
+  const tenancy = new TenancyService({ repo: tenancyRepo, sessions: webSessions, credentials, audit, tx, grants: grantStore, ...(runtime.tenantKeys ? { tenantKeys: runtime.tenantKeys } : {}) });
   const tenants = new PgTenantDirectory(db);
   const oidcConfig = runtime.oidc ?? { providers: [], allowInsecure: false };
   const providers = new Map<string, OidcProvider>(
@@ -242,8 +263,14 @@ export function composeServices(
   const oidcKeys = oidcConfig.stateKey && oidcConfig.subjectKey ? { stateKey: oidcConfig.stateKey, subjectKey: oidcConfig.subjectKey } : undefined;
   const kernels = dshRegistry(runtime, log);
   // Each instance gets its own model gateway credential, delivered in its launch plan (spec 013 AC2).
+  const instanceStore = new PgInstanceStore(db);
   const pool = new RuntimePool(
-    { store: new PgInstanceStore(db), launcher, kernels, instanceSecrets: (id, p) => ({ [p.modelGateway.apiKeyEnv]: mintModelToken(runtime.modelTokenKey, id, p.modelGateway.models.map((m) => m.id)) }) },
+    {
+      store: instanceStore,
+      launcher,
+      kernels,
+      instanceSecrets: instanceModelSecrets(runtime.modelTokens, instanceStore),
+    },
     { ...overrides.pool, log },
   );
   const instructionStore = new PgInstructionStore(db);

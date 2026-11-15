@@ -3,7 +3,7 @@
 // ever skipped: an unlocked or unreachable archive fails the smoke.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import pg from 'pg';
@@ -13,7 +13,6 @@ import { ARCHIVE_BUCKET, auditFingerprints } from './env.ts';
 import { docker } from './network-checks.ts';
 
 const root = resolve(import.meta.dirname, '../../..');
-const secretsDir = resolve(root, 'deploy/compose/.generated/secrets');
 const ownerUrl = (env: Record<string, string>) => `postgres://guling_owner:${encodeURIComponent(env.PG_OWNER_PASSWORD ?? '')}@127.0.0.1:${env.PG_PORT ?? '15432'}/guling`;
 const tag = (xml: string, name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(xml)?.[1];
 
@@ -146,7 +145,7 @@ export function forensicCheckFor(adminCookie: (base: string, env: Record<string,
       const archiveDir = join(work, 'archive');
       mkdirSync(archiveDir);
       const objects = await downloadArchive(env, tenantId, archiveDir);
-      const r = spawnSync(process.execPath, [resolve(root, 'tools/forensics/src/verify.ts'), join(work, 'p.glpkg'), '--password-file', join(work, 'password'), '--trust', auditFingerprints(secretsDir).join(','), '--archive-dir', archiveDir, '--json'], { encoding: 'utf8', timeout: 120_000 });
+      const r = spawnSync(process.execPath, [resolve(root, 'tools/forensics/src/verify.ts'), join(work, 'p.glpkg'), '--password-file', join(work, 'password'), '--trust', auditFingerprints(readFileSync(resolve(root, 'deploy/compose/.generated/audit-public-keys.pem'), 'utf8')).join(','), '--archive-dir', archiveDir, '--json'], { encoding: 'utf8', timeout: 120_000 });
       const report = (() => {
         try {
           return JSON.parse(r.stdout) as { exitCode?: number; unsignedRows?: number; checkpoints?: { from?: number; to?: number } };

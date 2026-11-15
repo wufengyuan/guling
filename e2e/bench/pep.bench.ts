@@ -6,13 +6,13 @@
 // BENCH_SCENARIO=break-glass (spec 017 AC20): the session is in break-glass access and the member holds a valid grant in
 // another space; calls alternate with a plain session in the same run, and the run fails when the two P95 differ by
 // more than 3 ms (a criterion independent of host load) or either P95 ≥ 20 ms.
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HandleService, RateLimiter, ToolBusService, type ConnectorInvoker, type RuntimeLauncher, type ToolDescriptor } from '@guling/core';
+import { CredentialService, HandleService, RateLimiter, TenancyService, ToolBusService, WebSessionService, type ConnectorInvoker, type RuntimeLauncher, type ToolDescriptor } from '@guling/core';
 import { Ed25519TokenSigner, HandleKeyring } from '@guling/crypto';
-import { PgHandleStore, PgSessionStore, PgSpaceConfigStore, PgToolContextSource, PgToolWriteStore } from '@guling/db';
+import { Database, PgAuditSink, PgCredentialStore, PgDataPlaneSessionReader, PgHandleStore, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore } from '@guling/db';
 import { localDbConfig, localHandleMasterKey } from '@guling/db/local';
 import { FakeKernelAdapter, startToolServer } from '@guling/kernel-contract';
 import { launchLocal, relaunchLocal } from '@guling/runtime-launcher';
@@ -41,6 +41,7 @@ const launcher: RuntimeLauncher = {
   remove: async () => undefined,
   list: async () => [],
 };
+const benchModelKey = generateKeyPairSync('ed25519');
 const keys = { server: Ed25519TokenSigner.generate('server').exportPem(), dataPlane: Ed25519TokenSigner.generate('data-plane').exportPem() };
 const { db, deps } = composeServices(
   { appUrl: config.appUrl, maxConnections: 20 },
@@ -48,7 +49,7 @@ const { db, deps } = composeServices(
     hosts: { '1.0.0': 'local' },
     hostSecret: '',
     modelGatewayUrl: sim.url,
-    modelTokenKey: randomBytes(32),
+    modelTokens: { sign: async (m: Uint8Array) => ({ version: 1, signature: sign(null, m, benchModelKey.privateKey) }), publicKey: (v: number) => (v === 1 ? benchModelKey.publicKey : undefined) },
     workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-bench-ws-')),
     toolBusUrl: tools.url,
     dataPlaneInternalUrl: 'http://127.0.0.1:9',
@@ -95,7 +96,12 @@ for (let i = 0; i < TENANTS; i++) fixtures.push(await fixture());
 const { tenantId, p, space, session, credential } = fixtures[0]!;
 
 const HANDLES = process.env.BENCH_SCENARIO === 'handles';
-const handles = new HandleService({ keyring: new HandleKeyring(localHandleMasterKey()), store: new PgHandleStore(db) });
+// The PEP runs in the data plane under its own role (spec 019): guling_dataplane, as in production.
+const dpDb = new Database({ appUrl: localDbConfig('guling_dataplane').appUrl, maxConnections: 20 });
+const dpAudit = new PgAuditSink(dpDb);
+const dpCredentials = new CredentialService(new PgCredentialStore(dpDb));
+const dpTenancy = new TenancyService({ repo: new PgTenancyRepo(dpDb), sessions: new WebSessionService(new PgWebSessionStore(dpDb)), credentials: dpCredentials, audit: dpAudit, tx: dpDb });
+const handles = new HandleService({ keyring: new HandleKeyring(localHandleMasterKey()), store: new PgHandleStore(dpDb) });
 let fresh = 0;
 const known = Array.from({ length: 5 }, (_, i) => `SYNB${String(i).padStart(7, '0')}`);
 const connector: ConnectorInvoker = {
@@ -116,18 +122,18 @@ if (HANDLES) {
   }
 }
 const bus = new ToolBusService({
-  contexts: new PgToolContextSource(db),
-  credentials: deps.credentials,
-  tenancy: deps.tenancy,
-  sessions: new PgSessionStore(db),
-  configs: new PgSpaceConfigStore(db),
+  contexts: new PgToolContextSource(dpDb),
+  credentials: dpCredentials,
+  tenancy: dpTenancy,
+  sessions: new PgDataPlaneSessionReader(dpDb),
+  configs: new PgSpaceConfigStore(dpDb),
   catalog: { list: () => [], get: (n) => (n === 'bench_query' ? benchTool : undefined) },
   connectors: connector,
   approvals: { ask: async () => undefined, requestWrite: async () => undefined, withdraw: async () => undefined },
   events: { emit: async () => undefined },
-  writes: new PgToolWriteStore(db),
-  audit: deps.audit,
-  tx: db,
+  writes: new PgToolWriteStore(dpDb),
+  audit: dpAudit,
+  tx: dpDb,
   handles,
 });
 
@@ -182,11 +188,11 @@ const time = async (label: string, fn: () => Promise<unknown>) => {
 
 if (process.env.BENCH_PROFILE === '1') {
   console.log('sequential call p50', warm[250]!.toFixed(2), 'p95', warm[475]!.toFixed(2));
-  await time('credential', () => deps.credentials.verify(credential, session.instanceId));
-  await time('principal', () => deps.tenancy.principal(tenantId, p.memberId));
-  await time('session', () => new PgSessionStore(db).get(tenantId, session.id));
-  await time('config', () => new PgSpaceConfigStore(db).read(tenantId, space.id));
-  await time('audit', () => Promise.resolve(deps.audit.record({ type: 'tool.called', tenantId, actor: p.memberId, target: session.id, after: { tool: 'x', decision: 'allow', reason: 'bench' } })));
+  await time('credential', () => dpCredentials.verify(credential, session.instanceId));
+  await time('principal', () => dpTenancy.principal(tenantId, p.memberId));
+  await time('session', () => new PgDataPlaneSessionReader(dpDb).get(tenantId, session.id));
+  await time('config', () => new PgSpaceConfigStore(dpDb).read(tenantId, space.id));
+  await time('audit', () => Promise.resolve(dpAudit.record({ type: 'tool.called', tenantId, actor: p.memberId, target: session.id, after: { tool: 'x', decision: 'allow', reason: 'bench' } })));
   process.exit(0);
 }
 if (BREAK_GLASS) for (let i = 0; i < WARMUP; i++) await one(true);
@@ -224,6 +230,7 @@ for (const f of fixtures) {
 }
 await deps.runtime.pool.shutdown();
 await db.close();
+await dpDb.close();
 await sim.close();
 await tools.close();
 process.exit(ok ? 0 : 1);

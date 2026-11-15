@@ -2,20 +2,16 @@
 // pnpm stack:<command> — wraps docker compose for the local deployment (ADR-0009).
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { ensureArchiveBucket, ensureArchiverRole } from './archive-setup.ts';
-import { auditFingerprints, ensureEnv, writeGenerated } from './env.ts';
+import { ensureArchiveBucket } from './archive-setup.ts';
+import { auditFingerprints, ensureEnv, restrictGenerated, writeGenerated } from './env.ts';
+import { composeRunner } from './runner.ts';
+import { Bao, configureOpenBao, openbaoUp, pathsOf, rootToken } from './openbao.ts';
 import { REALM_FILE } from './keycloak-realm.ts';
 import { runChecks } from './smoke.ts';
 
-const root = resolve(import.meta.dirname, '../../..');
-const composeDir = resolve(root, 'deploy/compose');
-const envPath = resolve(composeDir, '.env');
-
-function composeArgs(args: string[]): string[] {
-  return ['compose', '-f', resolve(composeDir, 'docker-compose.yml'), '--env-file', envPath, ...args];
-}
+import { COMPOSE_DIR as composeDir, composeArgs, ENV_PATH as envPath, ROOT as root } from './compose.ts';
 
 function compose(args: string[]): number {
   const result = spawnSync('docker', composeArgs(args), {
@@ -38,27 +34,58 @@ process.env.KEYCLOAK_REALM_HASH = createHash('sha256').update(readFileSync(resol
 
 switch (command) {
   case 'up': {
-    // Spec 018: everything but the archiver first; then guling_archiver's password (once) and the object-lock bucket;
-    // then the archiver. A partial `up <services>` (infrastructure-only mode) skips the archive steps.
+    const noBuild = rest.includes('--no-build');
+    rest.splice(0, rest.length, ...rest.filter((a) => a !== '--no-build'));
+    // A partial `up <services>` (infrastructure-only mode, spec 015) starts just those services; the OpenBao bootstrap
+    // and the archive steps belong to the full start.
     const partial = rest.some((a) => !a.startsWith('-'));
-    let code = compose(['up', '-d', '--build', '--wait', '--remove-orphans', ...(partial ? [] : ['--scale', 'archiver=0']), ...rest]);
-    if (code === 0 && !partial) {
-      const secretsDir = resolve(composeDir, '.generated/secrets');
-      try {
-        await ensureArchiverRole(env, secretsDir);
-        await ensureArchiveBucket(env);
-      } catch (error) {
-        console.error(`归档准备失败：${(error as Error).message}`);
-        process.exit(1);
-      }
-      code = compose(['up', '-d', '--wait', 'archiver']);
-      console.log(`审计签名公钥指纹（登记到合规登记，取证包校验以此为准）：${auditFingerprints(secretsDir).join(', ')}`);
+    if (partial) {
+      process.exit(compose(['up', '-d', '--build', '--wait', ...rest]));
     }
-    // Bind-mounted edge config changes do not recreate the container: reload nginx explicitly — only when edge runs
-    // (infrastructure-only mode starts a subset of services, spec 015).
+    // Spec 019 design "启动顺序": every step stops the start on failure; application services start last.
+    const runner = composeRunner(root, composeArgs);
+    const paths = pathsOf(composeDir);
+    try {
+      // Image builds download pnpm from the registry; a flaky network fails one of the parallel builds now and then:
+      // retry (cached layers make it cheap) before giving up.
+      // One image at a time, with retries: the build fetches pnpm from the registry, which fails intermittently on some networks.
+      // `--no-build`: reuse the existing images (offline, or when only configuration changed).
+      for (const svc of noBuild ? [] : ['migrate', 'data-plane', 'model-gateway', 'connector-synthetic', 'sim-model', 'runtime-dsh', 'edge']) {
+        let built = false;
+        for (let i = 0; i < 8 && !built; i++) {
+          if (i > 0) await new Promise((r) => setTimeout(r, 15_000));
+          built = compose(['build', svc]) === 0;
+        }
+        if (!built) throw new Error(`镜像构建失败：${svc}`);
+      }
+      if (compose(['up', '-d', '--wait', 'postgres']) !== 0) throw new Error('postgres 未就绪');
+      await openbaoUp(runner, paths);
+      if (compose(['run', '--rm', '--no-deps', 'migrate']) !== 0) throw new Error('迁移失败');
+      const { seaweedRenewed } = configureOpenBao(runner, paths, { env, policyDir: resolve(composeDir, 'openbao/policies') });
+      let code = compose(['up', '-d', '--wait', '--remove-orphans', '--scale', 'archiver=0', ...rest]);
+      if (code !== 0) throw new Error('服务启动失败');
+      // New certificates / JWT keys (spec 019 AC12): restart, then wait until healthy again.
+      if (seaweedRenewed && (compose(['restart', 'seaweedfs']) !== 0 || compose(['up', '-d', '--wait', 'seaweedfs']) !== 0)) throw new Error('seaweedfs 重启失败');
+      await ensureArchiveBucket(env);
+      code = compose(['up', '-d', '--wait', 'archiver']);
+      if (code !== 0) throw new Error('archiver 启动失败');
+      const bao = new Bao(runner, rootToken(paths));
+      const bundle = bao.must(['read', '-format=json', 'transit/keys/guling-audit-checkpoint']).stdout;
+      const pems = Object.values((JSON.parse(bundle) as { data: { keys: Record<string, { public_key: string }> } }).data.keys).map((k) => `-----BEGIN PUBLIC KEY-----\n${Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(k.public_key, 'base64')]).toString('base64')}\n-----END PUBLIC KEY-----\n`);
+      const legacy = bao.kvGet('platform', 'archiver/legacy-audit-keys').publicKeysPem ?? 'none';
+      // Public: the bundle `pnpm audit:verify --deep` and the forensics tool check against (Transit versions + legacy).
+      writeFileSync(resolve(composeDir, '.generated/audit-public-keys.pem'), pems.join('') + (legacy === 'none' ? '' : `${legacy.trim()}\n`), { mode: 0o600 });
+      console.log(`审计签名公钥指纹（Transit guling-audit-checkpoint 各版本${legacy === 'none' ? '' : ' + 历史文件密钥'}；登记到合规登记）：${auditFingerprints(pems.join('') + (legacy === 'none' ? '' : legacy)).join(', ')}`);
+      restrictGenerated(resolve(composeDir, '.generated'));
+      if (existsSync(resolve(composeDir, '.generated/secrets/audit_signing_key'))) console.log('提示：.generated/secrets/audit_signing_key 是规格 018 的文件签名私钥，已不再使用；按运维文档"旧审计签名私钥的销毁"处理（本命令不自动删除）。');
+    } catch (error) {
+      console.error(`启动失败：${(error as Error).message}`);
+      process.exit(1);
+    }
+    // Bind-mounted edge config changes do not recreate the container: reload nginx explicitly.
     const edgeRunning = spawnSync('docker', composeArgs(['ps', '--status', 'running', '-q', 'edge']), { cwd: root, encoding: 'utf8' }).stdout?.trim();
-    if (code === 0 && edgeRunning) compose(['exec', '-T', 'edge', 'nginx', '-s', 'reload']);
-    process.exit(code);
+    if (edgeRunning) compose(['exec', '-T', 'edge', 'nginx', '-s', 'reload']);
+    process.exit(0);
     break;
   }
   // Every profile (spec 016): without it, down leaves a running keycloak behind and cannot remove the sso network

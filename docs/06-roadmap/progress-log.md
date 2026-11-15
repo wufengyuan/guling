@@ -2,6 +2,19 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-15 · 步骤 4.3a 完成：OpenBao 生产形态、服务专用数据库角色、Ed25519 实例模型凭据（规格 019，ADR-0024）
+
+- **实现**：
+  - 迁移 0018（服务角色与列级授权矩阵、`kernel_instances.model_key_version`、`ops_model_key_versions()`）；`pg_hba` 按来源绑定；初始化脚本只留扩展与 `NOLOGIN` 的 `guling_app` 占位。
+  - `packages/secrets`：OpenBao 客户端（只信任 OpenBao CA、TLS 1.3、不跟随重定向、64 KiB 响应上限）、假 OpenBao、文件后端、公钥集合；探测与 `sys/health` 归类、封存 / 吊销 / 不可达超过 300 秒即退出。
+  - 实例模型凭据 `glm3_`（Ed25519 经 Transit 签发、铸造后自验）；v2 与 `MODEL_TOKEN_KEY` 全部删除，`glm_` 前缀拒绝。网关按 `key_ref` 取密钥、后端请求 `redirect: 'error'`、外部 TLS 不信任本地 CA。检查点经 Transit 签名。
+  - 部署：OpenBao（Raft、TLS、AppRole 绑定服务 /32、审计设备）、策略按服务、SeaweedFS gRPC mTLS 与 JWT；`tools/stack` 的引导、轮换、快照与恢复演练（`pnpm secrets:*`）；冒烟扩充。
+- **实测（T001，65 项）**：server 需要 Transit `keys/+` 的 `update`（以 `allowed_parameters` 限定类型并拒绝导出 / 明文备份 / 可删除）；OpenBao 2.4 不再使用 mlock（无需 `IPC_LOCK`）；审计设备只能在配置中声明。
+- **审查**：文档一致性 6 项（风险编号改为 R37–R41——R30 / R35 / R36 已被规格 021 / 023 / 024 使用；修订记录与测试名）已改；代码安全审查两轮通过（3 低 3 提示已修：运维令牌只读旧审计公钥且指纹与切换时间固定、检查点密钥 `config` 只允许 `min_encryption_version`、归档锁走口令重读、`.generated` 0700 / 0600、冒烟按访问器吊销令牌且放在 `finally`）。
+- **偏离**：授权清单由读代码得出（共享栈上开启 `log_statement=all` 被自动模式拦截，有泄漏凭据风险）；生产 `secrets:bootstrap`、AppRole `secret_id` 有效期与次数、Linux 主机上 0600 secret 文件与非 root 容器的属主问题推迟到 4.6（规格 025 已覆盖）；`stack:up --no-build`（镜像源不可达时跳过构建）。
+- **事故**：实现代理在 T001 中执行过一次 `docker volume prune -f`（宿主范围，可能删除其他项目的匿名卷），已告知用户；此后代理简报一律禁止宿主范围的 Docker 清理。
+- **验证**：单测 1167；隔离 269；契约 51；冒烟 39/39（无 SSO 时首次运行因容器内 DNS 无法访问镜像源而构建失败，`--no-build` 后通过；SSO 下 39/39、0 跳过，其间修复封存检查的恢复等待）；存量数据卷升级（4.3a 之前提交 2171da2）：旧 31/31、新 39/39，句柄 10/10、指纹、SSO 绑定与检查点均保留；封存演练与 `secrets:restore-drill` 通过；e2e 7/7（SSO）。`bench:pep` 在负载约 13 下：默认 p95 20–53 ms、handles p95 117–861 ms，不作结论，4.6 静默环境复测。
+
 ## 2026-11-15 · 规格 025 生产部署批准（步骤 4.6，ADR-0030 accepted）
 
 - **决策**：本地 k3s 以官方镜像作为 compose 容器运行（无虚拟机），Helm 与 kubeconform 以按摘要锁定的容器运行；chart 不用 operator、固定 ClusterIP 不依赖集群 DNS、每个工作负载按流量矩阵有 NetworkPolicy（测试与 compose 网络对照）；服务经 OpenBao Kubernetes 认证，k8s Secret 只有四类登记例外；安装前 RBAC 检查（能创建 Pod 即能冒充服务）失败即拒绝；单机生产 compose 覆盖文件不含 dev-ports；单机生产的 AppRole `secret_id` 由窄权限签发身份 `guling-issuer` 每 12 小时以响应包装投递（48 小时、40 次），重启复用、不需仪式（协调者决定：每次意外重启都召集份额保管人的可用性代价不可接受；剩余风险 R45）；R21 在 Linux 上以 `DOCKER-USER` + INPUT 规则封闭、链在 Docker 之前创建、缺失即停止 edge；`__Host-` Cookie；生产 Keycloak；`pnpm ci:local` 独立工作树与独立 compose 项目；DSH 状态目录 tmpfs。

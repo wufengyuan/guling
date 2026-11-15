@@ -20,7 +20,7 @@ pnpm stack:smoke   # 冒烟：基础设施、运行时、经 edge 登录
 - 入口：<http://127.0.0.1:18080>（edge）。演示租户代码 `demo-hospital`，管理员 `admin`，密码见 `deploy/compose/.env` 中的 `DEMO_ADMIN_PASSWORD`。
 - 一次性服务 `migrate` 以数据库所有者身份执行迁移并初始化演示租户；`server` 只持有应用角色密码。
 - 本地开发模式：基础设施在 compose 中运行，应用在宿主机运行：`pnpm stack:up postgres valkey seaweedfs openbao dev-ports`，然后 `pnpm db:migrate`、`node apps/server/src/main.ts`（`COOKIE_SECURE=false`）。只启动部分服务时 `stack:up` 不设置 `guling_archiver` 口令、不创建归档桶、不启动 archiver。
-- 网络（规格 015）：app 网络为 internal，容器没有外网；宿主的开发端口（`PG_PORT`、`VALKEY_PORT`、`S3_PORT`、`BAO_PORT`，只绑定 127.0.0.1）由 `dev-ports` 容器转发到固定地址的基础设施。dev-ports 只用于本地，不进入生产。
+- 网络（规格 015）：app 网络为 internal，容器没有外网；宿主的开发端口（`PG_PORT`、`VALKEY_PORT`、`S3_PORT`，只绑定 127.0.0.1；步骤 4.3a 起不再转发 OpenBao）由 `dev-ports` 容器转发到固定地址的基础设施。dev-ports 只用于本地，不进入生产。
 - 冒烟的外网探测：在每个容器的网络命名空间内解析外部域名并连接 `SMOKE_PROBE_TARGETS`（逗号分隔的 `IP:端口`，默认 `223.5.5.5:53,1.1.1.1:443,114.114.114.114:53`）；模型网关是对照，宿主无外网时该项标为"跳过"（`–`），既不算通过也不算失败，退出码只看失败项。日志扫描在全部检查之后运行，OpenBao 开发模式打印的根令牌只在 openbao 容器日志中豁免。
 - Web 工作台开发：`pnpm --filter @guling/workbench dev`（Vite，`/api` 代理到本地 edge `http://127.0.0.1:18080`）；生产构建由 edge 镜像完成（`pnpm stack:up`）。
 - `pnpm stack:reset` 清空全部数据卷。
@@ -47,7 +47,7 @@ pnpm stack:smoke                     # SSO 登录检查不再跳过
 
 ## 审计
 
-- `pnpm audit:verify [--tenant <租户代码>] [--deep [--archive-dir <目录>]]`：复算各租户审计哈希链，完整时输出条数与链头，不一致时指出起始序号与原因，退出码 1；链为空或第一条不是 `tenant.created` 或 `tenant.bootstrapped` 时提示"链首可能被截断"。`--deep`（规格 018）见下文"签名检查点与 WORM 归档"。容器内：`docker compose exec server node /app/packages/db/src/audit-cli.ts`（使用 `DATABASE_URL_APP_FILE` 与 `AUDIT_PUBLIC_KEYS_FILE`）。
+- `pnpm audit:verify [--tenant <租户代码>] [--deep [--archive-dir <目录>]]`：复算各租户审计哈希链，完整时输出条数与链头，不一致时指出起始序号与原因，退出码 1；链为空或第一条不是 `tenant.created` 或 `tenant.bootstrapped` 时提示"链首可能被截断"。`--deep`（规格 018）见下文"签名检查点与 WORM 归档"。宿主上运行（本地以所有者经 dev-ports 切换到 `guling_app`；步骤 4.3a 起服务容器内不再有数据库连接串与公钥文件）。
 - 开发库提示：隔离测试会在临时租户上故意篡改审计链，并在测试结束时删除这些行；若测试中途被打断，残留租户会让不带参数的 `pnpm audit:verify` 返回 1，此时用 `--tenant` 校验目标租户或 `pnpm stack:reset`。生产库不运行隔离测试。
 - 监控要求：日志中 `level: alert` 且 `event: audit.write-failed` 表示一条例外路径的审计未写入（会话中断 / 关闭、待办超时 / 取消、内核权限请求被拒；4.1 起用户登出；4.2 起 `space-grant.withdrawn` / `space-grant.expired` / `space-grant.request-expired` / `break-glass.ended`，以及仍拒绝的 `break-glass.limit-hit` / `space-grant.limit-hit`），该事件不在链中（R14），须告警并人工补记；`credential.rejected` 的 `instance-mismatch` 同样告警。
 - 数据平面（规格 010）：`data-plane` 服务的 MCP 端口（`MCP_HOST:MCP_PORT`）只绑定 kernel 网络地址，内部接口（`INTERNAL_HOST:INTERNAL_PORT`）只绑定 app 网络地址。配置：`SERVER_INTERNAL_URL`、`DATA_PLANE_SIGNING_KEY_FILE`（data-plane 私钥）、`SERVER_PUBLIC_KEY_FILE`、`CONNECTORS`（JSON：`[{"name","url"}]`，连接器名不得以 `guling` 开头、不得为 `ask`）。server 新增必填 `TOOL_BUS_URL`（`http(s)://<主机>[:端口]/mcp`）、`DATA_PLANE_INTERNAL_URL`、`SERVER_SIGNING_KEY_FILE`、`DATA_PLANE_PUBLIC_KEY_FILE`，可选 `INTERNAL_HOST` / `INTERNAL_PORT`；`HITL_URL` 不再接受（出现即拒绝启动）。`TRUSTED_PROXIES` 只填 edge 的地址。告警：`internal.token-rejected`（内部接口令牌无效）、`credential.rejected`（`instance-mismatch` 为告警级）、`catalog.duplicate-name`（两个连接器工具重名，均不收录）、`tool.write-late` / `tool.write-dispatch-failed`（写操作执行状态需人工核实）、`approval.withdraw-failed`。
@@ -134,42 +134,88 @@ pnpm audit:ack --tenant <租户代码> --archive <序号> --objects-file <文件
 
 **会话保留期**：租户管理员在控制台租户设置页设置（186–3650 天或永不清理，默认永不清理）；首次设置与缩短 7 天后生效，审计员在"归档"区域可见待生效值与冷静期截止。**任一租户启用清理前，须取得法务对保留期的书面确认**（病历类数据的法定保存期限是否适用于古灵会话），作为上线前置条件并登记到[合规登记](../08-compliance/README.md)。清理只在 archiver 中、租户归档健康时进行，删除会话内容并写 `session.purged`；审计链、检查点与归档对象不删。内核侧会话副本不在清理范围内（R26）；没有诉讼保全（R27）。
 
+## 密钥管理（OpenBao，规格 019，ADR-0024）
+
+生产形态：raft 单节点（高可用随 8.3）、外部 TLS 1.3 监听 `172.30.10.73:8200`（证书由 OpenBao 自身 PKI 签发，90 天）、容器内监听 `127.0.0.1:8201`（只供引导与健康检查）、声明式文件审计设备（卷 `baoaudit`）。OpenBao 2.4 已移除 mlock：宿主须关闭或加密交换分区。该镜像构建未启用 PKCS#11 封装（T001），使用密码机解封须换用支持 PKCS#11 的构建（4.3c 评估）。
+
+**初始化与解封仪式（生产）**：
+- `bao operator init -key-shares=5 -key-threshold=3 -pgp-keys=<5 位保管人公钥> -root-token-pgp-key=<仪式负责人公钥>`：OpenBao 只输出以各保管人公钥加密的份额与根令牌；份额分人保管、与快照分开存放（介质与解封 SLA 由客户安全负责人确定，本文给出模板）。
+- 引导：生产引导命令（经外部 TLS 监听运行，平台密钥以 `sys/tools/random` 在 OpenBao 内生成，不经过宿主）随 4.6 的部署工具交付（本步只实现本地引导 `pnpm stack:up`，偏离记入规格 019 设计）；完成后吊销根令牌，需要时 `bao operator generate-root`。
+- 本地：`pnpm stack:up` 以 1/1 初始化，解封密钥与初始根令牌写入 `deploy/compose/.generated/openbao/`（0700 / 0600），重启后自动解封。
+- 令牌与秘密值传给 `docker compose exec` 时只经标准输入或容器内 tmpfs 文件，从不进入命令行参数或环境变量。
+
+**应急总闸只有封存**：发现入侵时执行 `docker compose exec openbao bao operator seal`（需运维令牌或根令牌）。server、data-plane、模型网关、archiver 在 10 秒内退出（`secrets.sealed`，`level: alert`），解封前起不来。**停止或删除 OpenBao 容器不是应急停止**：服务在 `SECRETS_MAX_STALENESS`（默认 300 秒）内继续使用已取得的值。
+
+**运维令牌**：本地由根令牌临时签发 15 分钟 `guling-ops` 令牌（`pnpm secrets:*` 自动完成）；生产由运维以自己的 OpenBao 身份登录。`guling-ops` 不能改策略、挂载与 AppRole 角色定义（只在仪式中以根令牌修改）。
+
+**轮换手册**（`pnpm secrets:*`）：
+
+| 对象 | 命令 | 说明 |
+|---|---|---|
+| 数据库静态角色口令 | `pnpm secrets:rotate db-guling-app`（`-dataplane` / `-gateway` / `-archiver`） | 立即轮换；已有连接不断开，新连接读新口令（认证失败重读一次）；周期轮换生产 24 小时、本地 30 天 |
+| 实例模型凭据签名密钥 | `pnpm secrets:rotate model-token` | Transit 新版本；新实例用新版本，旧实例照常 |
+| 退役旧模型凭据版本 | `pnpm secrets:retire model-token --below <N>` | 仍有运行中（starting / ready / draining）实例的 `model_key_version < N` 时拒绝；需要数据库所有者凭据，**只在运维 / 迁移窗口内取出离线所有者凭据后执行**；60 秒内网关不再接受旧版本 |
+| 检查点签名密钥 | `pnpm secrets:rotate audit-checkpoint`；`secrets:retire audit-checkpoint --below <N>` 只停止用旧版本签名 | 自动重启 server 与 archiver（启动时载入公钥集合）；旧公钥永久保留 |
+| AppRole `secret_id` | `pnpm secrets:rotate approle-server`（`-data-plane` / `-model-gateway` / `-archiver`） | 签发新 `secret_id` → 按访问器销毁旧的 → 吊销该角色已签发的全部令牌 → 重建该服务 |
+| 平台 KV 密钥 | `pnpm secrets:platform put <路径> <字段>`（标准输入），重启使用它的服务并确认后 `--destroy-old` | 实际上不可轮换：句柄主密钥（ADR-0019）、OIDC 主体密钥（换即全部 SSO 成员重新绑定） |
+| 模型提供方密钥 | `pnpm secrets:model-key put --tenant <代码> --name <名称>`（从标准输入读入）；`delete` 销毁全部版本 | 写入后在控制台模型目录登记 `key_ref: openbao:kv/guling/<租户 id>/models/<名称>`；网关最多 5 分钟后使用新值；以 OpenBao 审计为准记录操作 |
+| 证书 | `pnpm secrets:renew openbao | seaweedfs` | `pnpm stack:up` 在剩余不足 30 天时自动重签 |
+
+**快照、托管与恢复演练**：`pnpm secrets:snapshot --out <目录>` 执行 raft 快照并输出 SHA-256；快照与解封份额分开离线托管。`pnpm secrets:restore-drill`（仅本地）：快照 → 销毁 `baodata` → 新起 OpenBao 恢复快照 → 以原解封密钥解封 → 重签证书、重新配置 → 之后运行 `pnpm stack:smoke`（句柄与 SSO 绑定照常）。备份措辞：生产以 OpenBao 快照 + 离线托管为备份；本地 `.env` 为托管副本（R19）。
+
+**审计日志**：OpenBao 审计设备写 `baoaudit` 卷（值以 HMAC 记录）；`pnpm stack:up` 在文件 ≥ 100 MiB 时改名并 SIGHUP；本地保留 186 天，生产转存日志系统并保留 ≥ 186 天（NFR-CMP-002）。审计设备不可写时 OpenBao 拒绝请求（服务按"不可达"计入宽限期，超过上限退出）。
+
+**数据库所有者凭据**：生产离线保管，只在迁移窗口以文件提供给 migrate（固定地址 172.30.10.15），窗口结束即删除。`pg_hba` 只允许所有者从 migrate、容器内套接字与（仅本地）dev-ports 连接。
+
+**遗留文件的销毁（4.3a 之前的部署）**：升级后 `deploy/compose/.generated/secrets/` 中的 `audit_signing_key`（规格 018 的文件签名私钥，其公钥已迁入 `platform/archiver/legacy-audit-keys` 并永久保留）、`database_url_archiver`（已失效的 archiver 口令）不再挂载；确认 `pnpm stack:smoke` 通过、旧检查点可验证后，以安全删除工具删除（`pnpm stack:up` 只打印提示，不自动删除）。`database_url_app`、`model_token_key` 由 `stack:up` 自动删除（已失效）。`.env` 中的 `PG_APP_PASSWORD`、`MODEL_TOKEN_KEY`、`BAO_ROOT_TOKEN`、`GULING_TOKEN_SECRET` 已失效，可删除。
+
+**宿主机开发模式**：`pnpm stack:dev-secrets` 以本地运维令牌读取当前数据库口令写入 `.generated/dev-secrets/`（0700）；服务以 `SECRETS_BACKEND=file GULING_ALLOW_FILE_SECRETS=1 SECRETS_DIR=<目录>` 运行（目录布局见 `packages/secrets/src/file.ts`）。测试与基准以所有者经 dev-ports 连接后切换到各服务角色（`options=-c role=…`）。
+
 ## 配置项
 
-server（`apps/server`）主要环境变量。密钥一律以 `<名称>_FILE` 指向挂载文件，不放进环境变量值。
+四个 OpenBao 客户端（server、data-plane、模型网关、archiver，规格 019）共用：
 
 | 变量 | 说明 | 生产要求 |
 |---|---|---|
-| `DATABASE_URL_APP_FILE` | 应用角色连接串文件 | 必填 |
+| `OPENBAO_ADDR` | `https://<主机>:<端口>`（compose `https://172.30.10.73:8200`） | 必填，只接受 https |
+| `OPENBAO_CA_FILE` | OpenBao CA（公开）；只给 OpenBao 客户端自己的 TLS 连接，不进入全局信任库 | 必填 |
+| `OPENBAO_ROLE_ID_FILE` / `OPENBAO_SECRET_ID_FILE` | AppRole 引导文件（`secret_id` 与令牌都绑定本服务地址 /32） | 必填，只接受文件 |
+| `SECRETS_BACKEND` | `openbao`（默认）或 `file` | 生产不得为 `file`（拒绝启动） |
+| `GULING_ALLOW_FILE_SECRETS` | 文件后端的显式确认（只接受 1；仅宿主机开发） | 生产不得设置 |
+| `SECRETS_MAX_STALENESS` | OpenBao 不可达时沿用已取得值的上限秒数（默认 300） | 30–900，越界拒绝启动 |
+| `DATABASE_URL` | `postgres://<本服务角色>@<主机>:<端口>/guling`（不含口令：口令来自 OpenBao 静态角色） | 必填；含口令即拒绝启动 |
+
+已退役（出现即拒绝启动）：`DATABASE_URL_APP_FILE`、`MODEL_TOKEN_KEY(_FILE)`、`SERVER_SIGNING_KEY_FILE`、`DATA_PLANE_PUBLIC_KEY_FILE`、`RUNTIME_HOST_SECRET_FILE`（server）、`AUDIT_PUBLIC_KEYS_FILE`（server）、archiver 的 `DATABASE_URL_ARCHIVER_FILE`、`AUDIT_SIGNING_KEY_FILE`、`AUDIT_PUBLIC_KEYS_FILE`、`SERVER_PUBLIC_KEY_FILE`、`DATA_PLANE_PUBLIC_KEY_FILE`、`ARCHIVE_S3_SECRET_KEY_FILE`。告警：`secrets.sealed` / `secrets.revoked` / `secrets.uninitialized` / `secrets.stale`（`level: alert`，进程以 75 退出）、`secrets.unavailable`（启动时取不到，只含路径类别）、`model.key-unavailable`（只含租户与目录名）。
+
+server（`apps/server`）主要环境变量。服务令牌私钥、data-plane 公钥、运行时主机密钥、OIDC 密钥、审计公钥与实例模型凭据签名全部来自 OpenBao（`platform/server/*`、Transit）。
+
+| 变量 | 说明 | 生产要求 |
+|---|---|---|
 | `RUNTIME_HOSTS` | `<内核版本>=<runtime-host 地址>`，逗号分隔；compose 取支持矩阵生产版本 | 必填 |
-| `RUNTIME_HOST_SECRET_FILE` | runtime-host 共享密钥文件 | 配置了 `RUNTIME_HOSTS` 时必填且至少 16 位，否则拒绝启动 |
+| （OpenBao）`platform/server/runtime-host#secret` | runtime-host 共享密钥（runtime-dsh 仍以文件挂载：它不能访问 OpenBao） | 配置了 `RUNTIME_HOSTS` 时必须至少 16 位，否则拒绝启动 |
 | `MODEL_GATEWAY_URL` | 模型网关地址（compose `http://172.30.20.40:8090/v1`）；空间的模型路由名即请求的模型名，未配置为 `guling-default` | 生产拒绝直接指向 sim-model |
-| `MODEL_TOKEN_KEY_FILE` | 实例模型凭据的 HMAC 密钥（64 位十六进制，与模型网关相同；规格 013） | 必填；轮换需要重启所有内核实例（凭据不含密钥版本）；4.3 迁入 OpenBao |
 | `WORKSPACE_ROOT` | 工作目录根（共享卷，server 读写、运行时只读） | — |
 | `TOOL_BUS_URL` | 数据平面 MCP 端点，`http(s)://<主机>[:端口]/mcp`；挂载地址为 `${TOOL_BUS_URL}/i/<实例>` | 必填；路径必须恰为 `/mcp`，不得含凭据、查询、片段 |
 | `DATA_PLANE_INTERNAL_URL` | 数据平面内部接口基础地址（写操作执行） | 必填 |
-| `SERVER_SIGNING_KEY_FILE` | server 的 Ed25519 私钥（PEM），签发给数据平面的内部令牌 | 必填 |
-| `DATA_PLANE_PUBLIC_KEY_FILE` | 数据平面的 Ed25519 公钥（PEM），校验其内部令牌 | 必填 |
+| （OpenBao）`platform/server/service-token`、`platform/server/peer-keys` | server 的 Ed25519 私钥与数据平面公钥（内部令牌） | 必需 |
 | `HOST` / `PORT` | `/api` 监听地址与端口（默认 127.0.0.1:8080） | compose 中只绑定 app 网络地址 172.30.10.20 |
 | `INTERNAL_HOST` / `INTERNAL_PORT` | 内部接口监听（默认取 `HOST`、8081） | 只绑定 app 网络地址 |
 | `HITL_URL` | 已移除（步骤 3.1） | 出现即拒绝启动，提示改用 `TOOL_BUS_URL` |
 | `APPROVAL_TIMEOUT_QUESTION` / `APPROVAL_TIMEOUT_WRITE` | 待办超时秒数（默认 1800 / 86400） | 60–604800，越界拒绝启动 |
 | `COOKIE_SECURE` | Web 会话 Cookie 是否 Secure | 生产必须为 true，除非 `GULING_ALLOW_INSECURE_COOKIE=1`（只用于本地 HTTP） |
 | `TRUSTED_PROXIES` | 可信边缘代理（CIDR） | 只填 edge 的地址（compose 为 `172.30.10.10/32`）；连接器与数据平面同在 app 网络，不能被当作可信代理 |
-| `AUDIT_PUBLIC_KEYS_FILE` | 审计签名公钥包（一个或多个 Ed25519 SPKI PEM，含历史公钥；规格 018）：控制台增量校验与取证包 | 必填；缺失、为空、含非 Ed25519 公钥、`kid` 重复或与服务令牌公钥相同即拒绝启动；server 不持有签名私钥 |
+| （OpenBao）审计公钥 | Transit `guling-audit-checkpoint` 各版本 + `platform/archiver/legacy-audit-keys`：控制台增量校验与取证包 | 为空、`kid` 重复或与服务令牌公钥相同即拒绝启动；server 不能签名检查点 |
 | `AUDIT_ARCHIVE_MAX_LAG_DAYS` | 控制台"归档滞后"阈值（默认 3） | 1–30，与 archiver 相同 |
 
 data-plane（`apps/data-plane`）环境变量：
 
 | 变量 | 说明 | 生产要求 |
 |---|---|---|
-| `DATABASE_URL_APP_FILE` | 应用角色连接串文件（与 server 同一角色，R18） | 必填 |
 | `SERVER_INTERNAL_URL` | server 内部接口基础地址（`ask_user`、写操作待办、`pep.decision` 事件） | 必填 |
-| `DATA_PLANE_SIGNING_KEY_FILE` | 数据平面 Ed25519 私钥（PEM）：签发连接器、目录与内部令牌 | 必填 |
-| `SERVER_PUBLIC_KEY_FILE` | server 的 Ed25519 公钥（PEM） | 必填 |
+| （OpenBao）`platform/data-plane/service-token`、`platform/data-plane/peer-keys` | 数据平面 Ed25519 私钥（签发连接器、目录与内部令牌）与 server 公钥 | 必需；数据库角色 `guling_dataplane`（列级最小授权） |
 | `MCP_HOST` / `MCP_PORT` | MCP 监听（默认 127.0.0.1:8091） | 只绑定 kernel 网络地址（compose 172.30.20.30） |
 | `INTERNAL_HOST` / `INTERNAL_PORT` | 内部接口监听（默认 127.0.0.1:8092） | 只绑定 app 网络地址（compose 172.30.10.30） |
-| `HANDLE_MASTER_KEY_FILE` | 实体句柄主密钥文件：64 位小写十六进制（32 字节），只接受文件方式（规格 012） | 必填；格式不对拒绝启动；与库中已登记的指纹不一致（`handle.key-mismatch`）拒绝启动——说明用了另一把主密钥，旧句柄将全部无法解析，须找回原密钥，不得清空指纹表 |
+| （OpenBao）`platform/data-plane/handles#masterKey` | 实体句柄主密钥：64 位小写十六进制（32 字节，规格 012） | 必需；格式不对拒绝启动；与库中已登记的指纹不一致（`handle.key-mismatch`）拒绝启动——说明用了另一把主密钥，旧句柄将全部无法解析，须找回原密钥，不得清空指纹表 |
 | `CONNECTORS` | JSON：`[{"name":"…","url":"…"}]`（compose 默认注册合成连接器 `synth`：`http://172.30.30.40:9101/mcp`） | 连接器名 `^[a-z][a-z0-9-]{1,30}$`，不得以 `guling` 开头、不得为 `ask`；URL 不得含凭据；不合规拒绝启动 |
 | `INTERNAL_DOMAINS` | 逗号分隔的本部署域内域名（含子域，如 `hospital.example`），工具结果里发往这些域名的说明不按"外发"处理（规格 014） | 至多 20 个合法域名，否则拒绝启动；默认空——院内邮箱 / 网址未登记时，含"发送到 …@院内域名"的结果会被当作疑似注入整串替换；IP 地址与 `.local` 等内部顶级域不会自动视为域内，须写域名 |
 
@@ -177,8 +223,7 @@ model-gateway（`apps/model-gateway`，规格 013）环境变量：
 
 | 变量 | 说明 | 生产要求 |
 |---|---|---|
-| `DATABASE_URL_APP_FILE` | 应用角色连接串文件（R18：4.3 改为专用角色） | 必填 |
-| `MODEL_TOKEN_KEY_FILE` | 与 server 相同的实例凭据密钥（只接受文件） | 必填，64 位十六进制 |
+| （OpenBao）`guling-model-token` 公钥、`kv/guling/<租户>/models/*` | 实例凭据只验签不签名（公钥集合每 60 秒整体替换）；带 `key_ref` 的模型按引用读取提供方密钥 | 数据库角色 `guling_gateway`；对后端的请求不跟随重定向 |
 | `MODEL_GATEWAY_HOST` / `MODEL_GATEWAY_PORT` | 监听（compose 172.30.20.40:8090，只绑定 kernel 网络地址） | 必须是 kernel 网络地址 |
 | `BACKENDS` | JSON：`{ "<后端>": { "url": "…/v1", "egress": true / false } }`；后端名为 sim / ollama / deepseek / openai-compatible | `egress` 必填，按后端的实际位置如实声明（它决定是否做出域检查）；生产使用 `sim` 须 `GULING_ALLOW_SIM_MODEL=1` |
 | `DEFAULT_LOCAL` | JSON：`{ "backend": "sim" / "ollama", "model": "…" }`，平台默认模型 `guling-default` 与全域内改投的目标 | 后端须声明 `egress: false` |
@@ -187,17 +232,13 @@ model-gateway（`apps/model-gateway`，规格 013）环境变量：
 
 出域开关：租户默认不允许出域，租户管理员在控制台模型目录页开启。告警：`egress.denied`（出域请求含标识被拒，审计中有规则名）、`egress.check-failed`（判定异常，已拒绝）、`usage.write-failed`（计量写入失败，不影响请求）、`gateway.failed`。被拒的会话会持续被拒（含标识的消息留在上下文中），用户需新建会话。runtime-dsh 配 `ALLOWED_INSTANCE_SECRETS=GULING_MODEL_KEY`，不再持有共享模型密钥（`MODEL_GATEWAY_KEY` 已移除，`stack:up` 会删除旧的 `secrets/host` 目录）。
 
-archiver（`apps/server/src/archiver-main.ts`，规格 018）环境变量。密钥与连接串只接受文件（直接给值即拒绝启动）：
+archiver（`apps/server/src/archiver-main.ts`，规格 018）环境变量。步骤 4.3a 起签名经 Transit `guling-audit-checkpoint`，S3 密钥与服务令牌公钥来自 `platform/archiver/*`，数据库角色 `guling_archiver` 的口令来自 OpenBao：
 
 | 变量 | 说明 | 生产要求 |
 |---|---|---|
-| `DATABASE_URL_ARCHIVER_FILE` | `guling_archiver` 连接串文件 | 必填 |
-| `AUDIT_SIGNING_KEY_FILE` | 审计签名私钥（PKCS#8 PEM，Ed25519） | 必填；须与公钥包中某把公钥配对；只挂载给 archiver |
-| `AUDIT_PUBLIC_KEYS_FILE` | 审计公钥包（当前与历史公钥） | 必填 |
-| `SERVER_PUBLIC_KEY_FILE`、`DATA_PLANE_PUBLIC_KEY_FILE` | 服务令牌公钥，只用于"审计密钥不得与之相同"的检查 | 必填 |
 | `ARCHIVE_S3_ENDPOINT` | S3 基础地址（compose `http://172.30.50.10:8333`），不得含凭据、路径、查询 | 生产用 `https://`；`http://` 须 `GULING_ALLOW_INSECURE_S3=1`（取值不是 1 即拒绝启动） |
 | `ARCHIVE_S3_REGION` / `ARCHIVE_S3_BUCKET` | 默认 `us-east-1` / `guling-audit-archive` | — |
-| `ARCHIVE_S3_ACCESS_KEY` / `ARCHIVE_S3_SECRET_KEY_FILE` | archiver 专用 S3 身份（只限归档桶，无 Admin） | 必填 |
+| `ARCHIVE_S3_ACCESS_KEY` | archiver 专用 S3 身份（只限归档桶，无 Admin）；密钥在 `platform/archiver/s3#secretKey` | 必填 |
 | `AUDIT_ARCHIVE_RETENTION_DAYS` | 归档对象的对象锁保留天数（默认 186） | ≥ 186，否则拒绝启动 |
 | `AUDIT_ARCHIVE_MAX_LAG_DAYS` | 归档滞后阈值（默认 3），传给 `purge_session`（函数内再取不超过 30） | 1–30 |
 | `ARCHIVE_INTERVAL_MINUTES` | 常驻模式的轮间隔（默认 60） | 5–1440 |
@@ -206,10 +247,10 @@ archiver（`apps/server/src/archiver-main.ts`，规格 018）环境变量。密�
 
 合成临床连接器 `connector-synthetic`（`apps/connectors/synthetic-clinical`，规格 011）环境变量：`BUS_PUBLIC_KEY_FILE`（数据平面公钥，必填）、`BUS_KID`（默认 `data-plane`，须与数据平面签名密钥一致）、`HOST` / `PORT`（compose 172.30.30.40:9101，内部网络 `connectors`，无外网）。数据只含合成数据、按租户由种子派生；医嘱草稿只在进程内存，**重启即清空**。空间要使用它，在控制台空间配置的"按角色的工具白名单"中写入 `synth_<工具>`（如 `member: synth_patient_search, synth_lab_results`）；`defaultScope` 为 `own` 时成员只看到所在诊疗组的患者。
 
-**实体句柄主密钥必须备份**：丢失后所有句柄不可解析、映射表无法解密，同一患者会得到新句柄；泄露是永久性的（句柄密钥不能轮换，R19）。本地栈以 `deploy/compose/.env` 的 `HANDLE_MASTER_KEY` 为唯一备份（`stack:up` 不存在才生成、永不覆盖；`.generated` 被清理后由它重建）；`pnpm stack:reset` 清空数据卷时应一并删除该行。告警：`handle.collision`（句柄碰撞或映射行被篡改，已拒绝该次调用）；`handle.echo`（连接器在结果中回显了解析出的原值，已拒绝——连接器违约或探测）；`handle.store-failed`（映射表写入失败，已拒绝）。
+**实体句柄主密钥必须备份**：丢失后所有句柄不可解析、映射表无法解密，同一患者会得到新句柄；泄露是永久性的（句柄密钥不能轮换，R19）。步骤 4.3a 起生产以 OpenBao 快照 + 离线托管为备份；本地 `deploy/compose/.env` 的 `HANDLE_MASTER_KEY` 是托管副本与首次播种来源（`stack:up` 不存在才生成、永不覆盖）；`pnpm stack:reset` 清空数据卷时应一并删除该行。告警：`handle.collision`（句柄碰撞或映射行被篡改，已拒绝该次调用）；`handle.echo`（连接器在结果中回显了解析出的原值，已拒绝——连接器违约或探测）；`handle.store-failed`（映射表写入失败，已拒绝）。
 
-本地密钥文件（`deploy/compose/.generated/secrets/`，目录 0700，已忽略）只用于本地开发；生产经 OpenBao（步骤 4.3）。
+本地密钥文件（`deploy/compose/.generated/secrets/`，目录 0700，已忽略）只用于本地开发：步骤 4.3a 起服务只挂载其中的 AppRole 引导文件与 OpenBao CA，其余文件是不挂载的托管副本；生产平台密钥在 OpenBao 内生成。
 
 sim-model：`SIM_MODEL_DEBUG=1` 才开放 `/_sim/requests`（记录含提示词与密钥），只用于测试进程。
 
-数据存储：数据库数据盘须启用磁盘或卷加密（R12 的补偿措施，直到步骤 4.3 列级加密落地）。本地 compose 不加密，只能放合成数据。
+数据存储：数据库数据盘须启用磁盘或卷加密（R12 的补偿措施，直到步骤 4.3b 列级加密落地）。valkey 口令当前仍在其启动参数中（没有应用使用 valkey；接入应用时迁入 OpenBao）。本地 compose 不加密，只能放合成数据。

@@ -4,7 +4,9 @@
 # internal 网络 archive（.20）；seaweedfs 只接 archive（.10），dev-ports 在 archive 上（.80）只为宿主转发 S3 端口（仅本地开发）。
 # 单点登录演示（规格 016，profile sso）：COMPOSE_PROFILES=sso pnpm stack:up —— 另起 keycloak（只接 internal 网络 sso），
 # 经 edge 的独立源 http://localhost:${SSO_PORT:-18081} 暴露（路径白名单、去掉古灵 Cookie）；工作台仍为 http://127.0.0.1:${EDGE_PORT}。
-# 密钥由 pnpm stack:up 首次运行时随机生成到 deploy/compose/.env（不提交）。
+# 密钥（规格 019，ADR-0024）：OpenBao 为生产形态（raft、TLS、Shamir），server / data-plane / 模型网关 / archiver 只挂载地址绑定的
+# AppRole 引导文件与公开的 OpenBao CA，其余密钥与数据库口令全部从 OpenBao 取得。本地 deploy/compose/.env 与 .generated/ 是仅本地
+# 的明文托管副本（不挂载、已忽略），由 pnpm stack:up 首次运行时生成并播种进 OpenBao。
 name: guling
 
 # 子网固定：server 只信任 edge 所在 app 网段转发的 X-Forwarded-For（TRUSTED_PROXIES）。
@@ -38,27 +40,24 @@ networks:
     internal: true
     ipam: { config: [{ subnet: 172.30.50.0/24, ip_range: 172.30.50.128/25 }] }
 
-# 密钥以文件挂载（/run/secrets），不出现在容器环境变量与 docker inspect 中；文件由 pnpm stack:up 生成。
+# 文件挂载（/run/secrets），不出现在容器环境变量与 docker inspect 中；文件由 pnpm stack:up 生成。规格 019 之后只剩：所有者口令
+# （postgres 初始化与 migrate）、演示管理员口令、运行时主机密钥（runtime-dsh 不能访问 OpenBao）、公开的服务令牌公钥（连接器）、
+# 每个服务的 AppRole 引导文件（地址绑定）与 OpenBao CA（公开）。
 secrets:
-  database_url_app: { file: ./.generated/secrets/database_url_app }
+  pg_owner_password: { file: ./.generated/secrets/pg_owner_password }
   database_url_owner: { file: ./.generated/secrets/database_url_owner }
   demo_admin_password: { file: ./.generated/secrets/demo_admin_password }
   runtime_host_secret: { file: ./.generated/secrets/runtime_host_secret }
-  server_signing_key: { file: ./.generated/secrets/server_signing_key }
-  server_public_key: { file: ./.generated/secrets/server_public_key }
-  data_plane_signing_key: { file: ./.generated/secrets/data_plane_signing_key }
   data_plane_public_key: { file: ./.generated/secrets/data_plane_public_key }
-  handle_master_key: { file: ./.generated/secrets/handle_master_key } # 实体句柄主密钥（规格 012）：只挂载给 data-plane
-  model_token_key: { file: ./.generated/secrets/model_token_key } # 实例模型凭据的 HMAC 密钥（规格 013）：只给 server 与 model-gateway
-  # 规格 016：只挂载给 server。客户端密钥与演示 realm 中的相同；状态 Cookie 密钥可随时轮换；主体 HMAC 密钥实际上不可轮换。
-  oidc_client_secret: { file: ./.generated/secrets/oidc_client_secret }
-  oidc_state_key: { file: ./.generated/secrets/oidc_state_key }
-  oidc_subject_key: { file: ./.generated/secrets/oidc_subject_key }
-  # 规格 018：审计签名私钥、guling_archiver 连接串与 S3 密钥只挂载给 archiver；审计公钥给 server 与 archiver。
-  audit_signing_key: { file: ./.generated/secrets/audit_signing_key }
-  audit_public_keys: { file: ./.generated/secrets/audit_public_keys }
-  database_url_archiver: { file: ./.generated/secrets/database_url_archiver }
-  archive_s3_secret_key: { file: ./.generated/secrets/archive_s3_secret_key }
+  openbao_ca: { file: ./.generated/secrets/openbao_ca }
+  server_approle_role_id: { file: ./.generated/secrets/server_approle_role_id }
+  server_approle_secret_id: { file: ./.generated/secrets/server_approle_secret_id }
+  data_plane_approle_role_id: { file: ./.generated/secrets/data_plane_approle_role_id }
+  data_plane_approle_secret_id: { file: ./.generated/secrets/data_plane_approle_secret_id }
+  model_gateway_approle_role_id: { file: ./.generated/secrets/model_gateway_approle_role_id }
+  model_gateway_approle_secret_id: { file: ./.generated/secrets/model_gateway_approle_secret_id }
+  archiver_approle_role_id: { file: ./.generated/secrets/archiver_approle_role_id }
+  archiver_approle_secret_id: { file: ./.generated/secrets/archiver_approle_secret_id }
 
 volumes:
   pgdata: {}
@@ -66,18 +65,27 @@ volumes:
   seaweed-archive: {}
   dsh-instances: {}
   workspaces: {} # /data/ws：server 读写，运行时只读（规格 003 AC5）
+  baodata: {} # OpenBao raft 存储与 TLS 证书（规格 019）
+  baoaudit: {} # OpenBao 审计设备（值以 HMAC 记录，保留 ≥ 186 天）
 
 services:
   postgres:
     image: pgvector/pgvector:0.8.1-pg17
+    # 规格 019 AC8：所有者口令只经文件（不进环境变量）；pg_hba 按来源地址限制每个角色；SCRAM。
+    command: ["postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf", "-c", "password_encryption=scram-sha-256"]
     environment:
       POSTGRES_DB: guling
       POSTGRES_USER: guling_owner
-      POSTGRES_PASSWORD: ${PG_OWNER_PASSWORD:?run pnpm stack:up}
-      GULING_APP_PASSWORD: ${PG_APP_PASSWORD:?run pnpm stack:up}
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_owner_password
+    secrets: [pg_owner_password]
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
+      - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    # AC16：去掉 NET_RAW（不能在网桥上伪造源地址）；只补回入口脚本与降权所需能力（T001 实测）。
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
     networks:
       app: { ipv4_address: 172.30.10.70 }
     healthcheck:
@@ -92,6 +100,9 @@ services:
     command: ["valkey-server", "--requirepass", "${VALKEY_PASSWORD:?run pnpm stack:up}", "--appendonly", "yes"]
     environment:
       REDISCLI_AUTH: ${VALKEY_PASSWORD}
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL, DAC_READ_SEARCH] # T001：降权、tini 转发信号、入口脚本遍历 appendonlydir
+    security_opt: ["no-new-privileges:true"]
     networks:
       app: { ipv4_address: 172.30.10.71 }
     healthcheck:
@@ -110,6 +121,9 @@ services:
     volumes:
       - seaweed-archive:/data
       - ./.generated/s3.json:/etc/seaweedfs/s3.json:ro
+      # 规格 019 AC12：gRPC mTLS（专用签发者 pki-seaweed/、allowed_commonNames）与 volume / filer JWT；宿主文件例外。
+      - ./.generated/seaweedfs/security.toml:/etc/seaweedfs/security.toml:ro
+      - ./.generated/seaweedfs/tls:/etc/seaweedfs/tls:ro
     networks:
       archive: { ipv4_address: 172.30.50.10 }
     read_only: true
@@ -124,16 +138,28 @@ services:
       retries: 30
     restart: unless-stopped
 
+  # 密钥管理（规格 019，ADR-0024）：生产形态。首次启动用 config-bootstrap.hcl（只有容器内监听），pnpm stack:up 签发 TLS 证书后
+  # 以 config.hcl 重建（外部 TLS 1.3 监听 172.30.10.73:8200 + 容器内 127.0.0.1:8201）。重启后为封存状态：本地由 stack:up 解封，
+  # 生产人工解封。健康 = 已解封；依赖它的服务在解封前不启动。只接 app 网络，没有出站路由。
   openbao:
     image: openbao/openbao:2.4.4
-    command: ["server", "-dev", "-dev-listen-address=0.0.0.0:8200"]
+    command: ["bao", "server", "-config=/openbao/config/${BAO_CONFIG:-config.hcl}"]
     environment:
-      BAO_DEV_ROOT_TOKEN_ID: ${BAO_ROOT_TOKEN:?run pnpm stack:up}
-    cap_add: [IPC_LOCK]
+      SKIP_CHOWN: "1"
+    volumes:
+      - baodata:/openbao/file
+      - baoaudit:/openbao/logs
+      - ./openbao:/openbao/config:ro
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"] # 引导传递令牌的临时目录（只经标准输入写入，用完即删）
+    # T001：2.4 已移除 mlock，不需要 IPC_LOCK；入口脚本以 su-exec 降权（SETUID / SETGID），dumb-init 转发信号（KILL）。
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
+    security_opt: ["no-new-privileges:true"]
     networks:
       app: { ipv4_address: 172.30.10.73 }
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8200/v1/sys/health"]
+      test: ["CMD", "bao", "status", "-address=http://127.0.0.1:8201"]
       interval: 3s
       timeout: 3s
       retries: 30
@@ -143,14 +169,13 @@ services:
   # "基础设施在 compose、应用在宿主机"模式照常可用。保留出站路由（Docker 发布端口的前提，R21 剩余风险）。
   dev-ports:
     image: nginx:1.29-alpine
-    depends_on: [postgres, valkey, seaweedfs, openbao]
+    depends_on: [postgres, valkey, seaweedfs]
     volumes:
       - ./dev-ports/nginx.conf:/etc/nginx/nginx.conf:ro
     ports:
       - "127.0.0.1:${PG_PORT:-15432}:5432"
       - "127.0.0.1:${VALKEY_PORT:-16379}:6379"
       - "127.0.0.1:${S3_PORT:-18333}:8333"
-      - "127.0.0.1:${BAO_PORT:-18200}:8200"
     networks:
       devports: {}
       app: { ipv4_address: 172.30.10.80 }
@@ -241,24 +266,25 @@ services:
     secrets: [database_url_owner, demo_admin_password]
     depends_on:
       postgres: { condition: service_healthy }
-    networks: [app]
+    networks:
+      app: { ipv4_address: 172.30.10.15 } # 规格 019：所有者只能从此固定地址连接（pg_hba）
     restart: "no"
 
   server:
     image: guling-server:dev
     environment:
-      DATABASE_URL_APP_FILE: /run/secrets/database_url_app
-      RUNTIME_HOST_SECRET_FILE: /run/secrets/runtime_host_secret
+      # 规格 019：数据库口令、服务令牌私钥、运行时主机密钥、OIDC 密钥、审计公钥与实例模型凭据签名全部经 OpenBao
+      DATABASE_URL: postgres://guling_app@172.30.10.70:5432/guling
+      OPENBAO_ADDR: https://172.30.10.73:8200
+      OPENBAO_CA_FILE: /run/secrets/openbao_ca
+      OPENBAO_ROLE_ID_FILE: /run/secrets/server_approle_role_id
+      OPENBAO_SECRET_ID_FILE: /run/secrets/server_approle_secret_id
       RUNTIME_HOSTS: ${DSH_VERSION}=http://runtime-dsh:7070
       MODEL_GATEWAY_URL: http://172.30.20.40:8090/v1 # 模型网关（规格 013）：只在 kernel 网络地址监听
-      MODEL_TOKEN_KEY_FILE: /run/secrets/model_token_key
       WORKSPACE_ROOT: /data/ws
       # 规格 010：guling 工具挂载由 data-plane 提供；服务之间一律用固定地址（同在两个网络上的服务名可能解析到没有监听的地址）
       TOOL_BUS_URL: http://172.30.20.30:8091/mcp
       DATA_PLANE_INTERNAL_URL: http://172.30.10.30:8092
-      SERVER_SIGNING_KEY_FILE: /run/secrets/server_signing_key
-      DATA_PLANE_PUBLIC_KEY_FILE: /run/secrets/data_plane_public_key
-      AUDIT_PUBLIC_KEYS_FILE: /run/secrets/audit_public_keys # 规格 018：只有公钥（控制台校验与取证包）；签名私钥只在 archiver
       COOKIE_SECURE: "false" # 本地 HTTP；生产经 TLS 终止后必须为 true（生产环境拒绝 false）
       GULING_ALLOW_INSECURE_COOKIE: "1"
       TRUSTED_PROXIES: 172.30.10.10/32 # 只有 edge；data-plane 也在 app 网络上，不能被当作可信代理（连接器在 connectors 网络）
@@ -269,14 +295,13 @@ services:
       INTERNAL_PORT: "8081"
       # 规格 016：演示租户经演示 Keycloak 单点登录。始终设置：未启用 profile sso 时首次发现失败，SSO 一律重定向到错误码。
       # 发现走 sso 网络的固定地址（后端通道）；发行者与授权端点是浏览器看到的独立源 localhost:${SSO_PORT}；回调在工作台源。
-      OIDC_PROVIDERS: '[{"tenantCode":"${DEMO_TENANT_CODE:-demo-hospital}","issuer":"http://localhost:${SSO_PORT:-18081}/realms/guling-demo","discoveryUrl":"http://172.30.40.10:8080/realms/guling-demo/.well-known/openid-configuration","clientId":"guling","clientSecretFile":"/run/secrets/oidc_client_secret","loginClaim":"preferred_username","redirectUri":"http://127.0.0.1:${EDGE_PORT:-18080}/api/auth/oidc/${DEMO_TENANT_CODE:-demo-hospital}/callback"}]'
-      OIDC_STATE_KEY_FILE: /run/secrets/oidc_state_key
-      OIDC_SUBJECT_KEY_FILE: /run/secrets/oidc_subject_key
+      OIDC_PROVIDERS: '[{"tenantCode":"${DEMO_TENANT_CODE:-demo-hospital}","issuer":"http://localhost:${SSO_PORT:-18081}/realms/guling-demo","discoveryUrl":"http://172.30.40.10:8080/realms/guling-demo/.well-known/openid-configuration","clientId":"guling","clientSecretRef":"platform:server/oidc/${DEMO_TENANT_CODE:-demo-hospital}#clientSecret","loginClaim":"preferred_username","redirectUri":"http://127.0.0.1:${EDGE_PORT:-18080}/api/auth/oidc/${DEMO_TENANT_CODE:-demo-hospital}/callback"}]'
       GULING_ALLOW_INSECURE_OIDC: "1" # 仅本地：显式确认允许 http 的发行者、发现与回调地址（与 GULING_ALLOW_INSECURE_COOKIE 相同：未设置时任何环境都拒绝 http，取值不是 1 即拒绝启动）
-    secrets: [database_url_app, runtime_host_secret, server_signing_key, data_plane_public_key, model_token_key, oidc_client_secret, oidc_state_key, oidc_subject_key, audit_public_keys]
+    secrets: [openbao_ca, server_approle_role_id, server_approle_secret_id]
     volumes:
       - workspaces:/data/ws
     depends_on:
+      openbao: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
       runtime-dsh: { condition: service_healthy }
       model-gateway: { condition: service_healthy }
@@ -303,14 +328,14 @@ services:
     image: guling-server:dev
     command: ["node", "src/archiver-main.ts"]
     environment:
-      DATABASE_URL_ARCHIVER_FILE: /run/secrets/database_url_archiver
-      AUDIT_SIGNING_KEY_FILE: /run/secrets/audit_signing_key
-      AUDIT_PUBLIC_KEYS_FILE: /run/secrets/audit_public_keys
-      SERVER_PUBLIC_KEY_FILE: /run/secrets/server_public_key
-      DATA_PLANE_PUBLIC_KEY_FILE: /run/secrets/data_plane_public_key
+      # 规格 019：Transit 签名检查点；数据库口令、S3 密钥与服务令牌公钥来自 OpenBao（platform/archiver/*）
+      DATABASE_URL: postgres://guling_archiver@172.30.10.70:5432/guling
+      OPENBAO_ADDR: https://172.30.10.73:8200
+      OPENBAO_CA_FILE: /run/secrets/openbao_ca
+      OPENBAO_ROLE_ID_FILE: /run/secrets/archiver_approle_role_id
+      OPENBAO_SECRET_ID_FILE: /run/secrets/archiver_approle_secret_id
       ARCHIVE_S3_ENDPOINT: http://172.30.50.10:8333
       ARCHIVE_S3_ACCESS_KEY: ${ARCHIVE_S3_ACCESS_KEY:-guling-archiver}
-      ARCHIVE_S3_SECRET_KEY_FILE: /run/secrets/archive_s3_secret_key
       ARCHIVE_S3_BUCKET: guling-audit-archive
       ARCHIVE_INTERVAL_MINUTES: "60"
       GULING_ALLOW_INSECURE_S3: "1" # 仅本地：显式确认 http 的 S3 端点（internal 网络 archive；取值不是 1 即拒绝启动）
@@ -319,8 +344,9 @@ services:
       # （ARCHIVER_NODE_ENV=development、GULING_ALLOW_PLAINTEXT_ARCHIVE=1），生产部署不得设置它们。
       NODE_ENV: ${ARCHIVER_NODE_ENV:-production}
       GULING_ALLOW_PLAINTEXT_ARCHIVE: ${GULING_ALLOW_PLAINTEXT_ARCHIVE:-}
-    secrets: [database_url_archiver, audit_signing_key, audit_public_keys, server_public_key, data_plane_public_key, archive_s3_secret_key]
+    secrets: [openbao_ca, archiver_approle_role_id, archiver_approle_secret_id]
     depends_on:
+      openbao: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
       seaweedfs: { condition: service_healthy }
     read_only: true
@@ -347,11 +373,13 @@ services:
       args: { APP: "@guling/data-plane", APP_DIR: apps/data-plane }
     image: guling-data-plane:dev
     environment:
-      DATABASE_URL_APP_FILE: /run/secrets/database_url_app
+      # 规格 019：服务令牌私钥、server 公钥、句柄主密钥与数据库口令（guling_dataplane）来自 OpenBao
+      DATABASE_URL: postgres://guling_dataplane@172.30.10.70:5432/guling
+      OPENBAO_ADDR: https://172.30.10.73:8200
+      OPENBAO_CA_FILE: /run/secrets/openbao_ca
+      OPENBAO_ROLE_ID_FILE: /run/secrets/data_plane_approle_role_id
+      OPENBAO_SECRET_ID_FILE: /run/secrets/data_plane_approle_secret_id
       SERVER_INTERNAL_URL: http://172.30.10.20:8081
-      DATA_PLANE_SIGNING_KEY_FILE: /run/secrets/data_plane_signing_key
-      SERVER_PUBLIC_KEY_FILE: /run/secrets/server_public_key
-      HANDLE_MASTER_KEY_FILE: /run/secrets/handle_master_key
       MCP_HOST: 172.30.20.30
       MCP_PORT: "8091"
       INTERNAL_HOST: 172.30.10.30
@@ -359,8 +387,9 @@ services:
       CONNECTORS: '[{"name":"synth","url":"http://172.30.30.40:9101/mcp"}]'
       # Spec 014: the deployment's own domains (comma-separated); sending to them is not flagged as exfiltration.
       INTERNAL_DOMAINS: ${INTERNAL_DOMAINS:-}
-    secrets: [database_url_app, data_plane_signing_key, server_public_key, handle_master_key]
+    secrets: [openbao_ca, data_plane_approle_role_id, data_plane_approle_secret_id]
     depends_on:
+      openbao: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
     read_only: true
     cap_drop: [ALL]
@@ -412,8 +441,12 @@ services:
       args: { APP: "@guling/model-gateway", APP_DIR: apps/model-gateway }
     image: guling-model-gateway:dev
     environment:
-      DATABASE_URL_APP_FILE: /run/secrets/database_url_app
-      MODEL_TOKEN_KEY_FILE: /run/secrets/model_token_key
+      # 规格 019：只持 guling-model-token 公钥；模型提供方密钥按 key_ref 从 kv/ 读取；数据库口令（guling_gateway）来自 OpenBao
+      DATABASE_URL: postgres://guling_gateway@172.30.10.70:5432/guling
+      OPENBAO_ADDR: https://172.30.10.73:8200
+      OPENBAO_CA_FILE: /run/secrets/openbao_ca
+      OPENBAO_ROLE_ID_FILE: /run/secrets/model_gateway_approle_role_id
+      OPENBAO_SECRET_ID_FILE: /run/secrets/model_gateway_approle_secret_id
       MODEL_GATEWAY_HOST: 172.30.20.40
       MODEL_GATEWAY_PORT: "8090"
       # 每个后端必须声明是否在域外（部署事实）。本地栈中"云端"（openai-compatible）也由脚本化模型扮演，但按出域处理、逐次检查。
@@ -421,8 +454,9 @@ services:
       DEFAULT_LOCAL: '{"backend":"sim","model":"sim-orchestrator"}'
       IDENTIFIER_FORMATS: '[{"name":"synth-mrn","pattern":"SYN\\d{8}","ignoreCase":true}]'
       GULING_ALLOW_SIM_MODEL: "1" # 仅本地 compose：生产环境拒绝脚本化模型后端
-    secrets: [database_url_app, model_token_key]
+    secrets: [openbao_ca, model_gateway_approle_role_id, model_gateway_approle_secret_id]
     depends_on:
+      openbao: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
       sim-model: { condition: service_healthy }
     read_only: true

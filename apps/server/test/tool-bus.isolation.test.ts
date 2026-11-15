@@ -303,16 +303,18 @@ describe('REQ-DP-004 实体句柄（真实数据库，规格 012 AC2/AC4/AC6）'
     await send(cookie, s.id, `[[call:mcp__guling__his_patient_get {"patient":"${handle}"}]]`);
     await expect.poll(() => seen.findLast((c) => c.tool === 'patient_get')?.args, { timeout: 10_000 }).toEqual({ patient: 'SYN50000000' });
     // Another tenant cannot resolve it (RLS + tenant keys).
-    const svc = new HandleService({ keyring: new HandleKeyring(localHandleMasterKey()), store: new PgHandleStore(db) });
+    const dpDb = new Database(localDbConfig('guling_dataplane'));
+    const svc = new HandleService({ keyring: new HandleKeyring(localHandleMasterKey()), store: new PgHandleStore(dpDb) });
     const other = (await owner.withOwner((tx) => tx.query<{ id: string }>('select id from tenants where id <> $1 limit 1', [tenantId]))).rows[0]!.id;
     await expect(svc.resolveArgs(other, 'his', { patient: 'patient' }, { patient: handle })).rejects.toMatchObject({ message: '句柄无效' });
     expect((await svc.resolveArgs(tenantId, 'his', { patient: 'patient' }, { patient: handle })).args).toEqual({ patient: 'SYN50000000' });
+    await dpDb.close();
     await app.inject({ method: 'DELETE', url: `/api/sessions/${s.id}`, headers: { cookie } });
   });
 
   it('a data plane with another master key refuses to start (fingerprint mismatch)', async () => {
     const wrong = composeDataPlane({
-      db: { appUrl: localDbConfig().appUrl },
+      db: { appUrl: localDbConfig('guling_dataplane').appUrl },
       serverInternalUrl: 'http://127.0.0.1:1',
       connectors: [],
       signingKeyPem: keys.dataPlane.privatePem,

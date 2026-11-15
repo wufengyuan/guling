@@ -35,6 +35,10 @@ export class PgInstanceStore implements InstanceStore {
       ]),
     );
   }
+  /** The Transit key version of the instance's model credential (spec 019 AC6; `secrets:retire` checks it). */
+  async setModelKeyVersion(tenantId: string, id: string, version: number): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_instances set model_key_version = $2 where id = $1', [id, version]));
+  }
   async setStatus(tenantId: string, id: string, status: InstanceStatus): Promise<void> {
     await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_instances set status = $2, updated_at = now() where id = $1', [id, status]));
   }
@@ -106,6 +110,21 @@ const SESSION_BG_SELECT = `select ${SESSION_COLS.split(', ').map((c) => `ss.${c}
   exists (select 1 from break_glass u where u.tenant_id = ss.tenant_id and u.session_id = ss.id) as bg_used
   from sessions ss
   left join lateral (select b.id, b.expires_at from break_glass b where b.tenant_id = ss.tenant_id and b.session_id = ss.id and b.ended_at is null and b.expires_at > now() limit 1) bg on true`;
+
+/**
+ * The data plane's session read (spec 019 AC9): every column but the L3 title, which guling_dataplane cannot select.
+ * The tool bus needs status, purpose, member and break-glass state only.
+ */
+export class PgDataPlaneSessionReader implements Pick<SessionStore, 'get'> {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async get(tenantId: string, id: string): Promise<SessionRecord | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SessionRow>(`${SESSION_BG_SELECT.replace('ss.title', 'null::text as title')} where ss.id = $1`, [id]));
+    return rows[0] && toSession(rows[0]);
+  }
+}
 
 export class PgSessionStore implements SessionStore {
   private readonly db: Database;

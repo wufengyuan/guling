@@ -328,7 +328,8 @@ export class ArchiveService {
     const { status, breaks } = breaksAfter(prevBody?.breaks ?? [], detected, ackRefs);
     const history = historyAfter(prevBody?.history, seq, detected.length, ackRefs.length);
     const prevHash = prev?.hash ?? GENESIS_HASH;
-    const stored = await this.checkpoints.insert(tenantId, (createdAt) => {
+    await this.signer.prepare?.();
+    const stored = await this.checkpoints.insert(tenantId, async (createdAt) => {
       const body = checkpointBody({
         v: 1,
         kind: 'guling-audit-checkpoint',
@@ -345,7 +346,7 @@ export class ArchiveService {
         history,
         sig: { alg: 'Ed25519', kid: this.signer.kid },
       });
-      const signature = this.signer.sign(Buffer.from(body, 'utf8')).toString('base64url');
+      const signature = (await this.signer.sign(Buffer.from(body, 'utf8'))).toString('base64url');
       return {
         checkpoint: {
           seq,

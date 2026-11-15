@@ -1,0 +1,251 @@
+// OpenBao client for the services (spec 019, ADR-0024): AppRole login with renewal and re-login, KV v2 reads, Transit
+// sign / public keys / tenant KEK creation, database static-role credentials, and the health probe that turns a sealed,
+// revoked, uninitialised or long-unreachable OpenBao into a fatal stop (NFR-SEC-003: never keep going on a cache).
+import type { DbPassword, DbRole, SecretMount, SecretsFatalReason, SecretsHealth, SecretSource, TransitKeys, TransitSignature, TransitSigner } from '@guling/core';
+import { tenantKeyName } from '@guling/core';
+import { BaoTransportError, type Transport } from './transport.ts';
+
+export type Log = (e: Record<string, unknown>) => void;
+
+/** Why one read / sign failed. Only the category is ever logged, never a value. */
+export class SecretsUnavailableError extends Error {
+  readonly category: 'missing' | 'denied' | 'unavailable' | 'malformed';
+  constructor(category: SecretsUnavailableError['category'], what: string) {
+    super(`secret ${what}: ${category}`);
+    this.category = category;
+  }
+}
+
+export type HealthClass = 'ok' | 'unreachable' | { fatal: SecretsFatalReason };
+
+/**
+ * sys/health status → class (spec 019 AC10). 200 active, 429 standby and 473 performance standby are healthy; 472 (DR
+ * secondary), 501 (uninitialised) and 503 (sealed) are fatal; every other code — unknown non-200 included — and any
+ * network, timeout or TLS failure counts as unreachable, inside the bounded grace period.
+ */
+export function classifyHealth(status: number | 'error'): HealthClass {
+  if (status === 200 || status === 429 || status === 473) return 'ok';
+  if (status === 501) return { fatal: 'uninitialized' };
+  if (status === 503 || status === 472) return { fatal: 'sealed' };
+  return 'unreachable';
+}
+
+const PATH = /^[A-Za-z0-9][A-Za-z0-9_.\-/]{0,200}$/;
+const KEY = /^guling-[a-z0-9-]{1,80}$/;
+const DB_ROLES: readonly DbRole[] = ['guling-app', 'guling-dataplane', 'guling-gateway', 'guling-archiver'];
+
+export interface OpenBaoClientOptions {
+  transport: Transport;
+  roleId: string;
+  secretId: string;
+  maxStalenessMs: number;
+  probeIntervalMs?: number;
+  log?: Log;
+  now?: () => number;
+}
+
+interface Token {
+  value: string;
+  accessor: string;
+  loginTtl: number;
+}
+
+export class OpenBaoClient implements SecretSource, TransitSigner, TransitKeys, DbPassword, SecretsHealth {
+  private readonly t: Transport;
+  private readonly opts: OpenBaoClientOptions;
+  private readonly log: Log;
+  private readonly now: () => number;
+  private token: Token | undefined;
+  private lastOk = 0;
+  private fatal: SecretsFatalReason | undefined;
+  private readonly fatalCbs: ((r: SecretsFatalReason) => void)[] = [];
+  private probeTimer: NodeJS.Timeout | undefined;
+  private renewTimer: NodeJS.Timeout | undefined;
+  private readonly passwords = new Map<DbRole, string>();
+
+  constructor(opts: OpenBaoClientOptions) {
+    this.t = opts.transport;
+    this.opts = opts;
+    this.log = opts.log ?? (() => undefined);
+    this.now = opts.now ?? Date.now;
+  }
+
+  /** Logs in and requires one healthy probe; then probes every 10 s and renews the token. Throws when not healthy. */
+  async start(): Promise<void> {
+    await this.login();
+    const h = await this.probe();
+    if (h !== 'ok') {
+      this.stop();
+      throw new SecretsUnavailableError('unavailable', typeof h === 'object' ? `OpenBao ${h.fatal}` : 'OpenBao unreachable');
+    }
+    this.probeTimer = setInterval(() => void this.tick(), this.opts.probeIntervalMs ?? 10_000);
+    this.probeTimer.unref();
+  }
+
+  stop(): void {
+    if (this.probeTimer) clearInterval(this.probeTimer);
+    if (this.renewTimer) clearTimeout(this.renewTimer);
+    this.probeTimer = undefined;
+    this.renewTimer = undefined;
+  }
+
+  onFatal(cb: (reason: SecretsFatalReason) => void): void {
+    this.fatalCbs.push(cb);
+    if (this.fatal) cb(this.fatal);
+  }
+
+  /** The token accessor (not secret), for logs and tests. */
+  get accessor(): string | undefined {
+    return this.token?.accessor;
+  }
+
+  private die(reason: SecretsFatalReason): void {
+    if (this.fatal) return;
+    this.fatal = reason;
+    this.stop();
+    this.passwords.clear();
+    this.log({ level: 'alert', event: `secrets.${reason}` });
+    for (const cb of this.fatalCbs) cb(reason);
+  }
+
+  private async login(): Promise<void> {
+    let res;
+    try {
+      res = await this.t.request('POST', 'auth/approle/login', undefined, { role_id: this.opts.roleId, secret_id: this.opts.secretId });
+    } catch (error) {
+      throw new SecretsUnavailableError('unavailable', `login (${(error as BaoTransportError).category ?? 'network'})`);
+    }
+    const auth = (res.body as { auth?: { client_token?: string; accessor?: string; lease_duration?: number } } | undefined)?.auth;
+    if (res.status !== 200 || !auth?.client_token || !auth.accessor || !auth.lease_duration) throw new SecretsUnavailableError(res.status === 400 || res.status === 403 ? 'denied' : 'unavailable', `login (HTTP ${res.status})`);
+    this.token = { value: auth.client_token, accessor: auth.accessor, loginTtl: auth.lease_duration };
+    this.log({ event: 'secrets.login', accessor: auth.accessor, ttlSeconds: auth.lease_duration });
+    this.scheduleRenew(auth.lease_duration);
+  }
+
+  /** Renew at 2/3 of the remaining TTL (as OpenBao reports it, not the local clock). */
+  private scheduleRenew(ttlSeconds: number): void {
+    if (this.renewTimer) clearTimeout(this.renewTimer);
+    this.renewTimer = setTimeout(() => void this.renew(), Math.max(200, Math.floor((ttlSeconds * 1000 * 2) / 3)));
+    this.renewTimer.unref();
+  }
+
+  private async renew(): Promise<void> {
+    if (this.fatal || !this.token) return;
+    try {
+      const res = await this.t.request('POST', 'auth/token/renew-self', this.token.value, {});
+      if (res.status === 403) return this.die('revoked');
+      const lease = (res.body as { auth?: { lease_duration?: number } } | undefined)?.auth?.lease_duration;
+      if (res.status !== 200 || lease === undefined) throw new Error(`renew HTTP ${res.status}`);
+      // Near the token's max TTL OpenBao grants less than asked: log in again instead of riding it out.
+      if (lease < this.token.loginTtl / 2) {
+        this.log({ event: 'secrets.relogin', reason: 'max-ttl' });
+        await this.login();
+        return;
+      }
+      this.scheduleRenew(lease);
+    } catch (error) {
+      if (error instanceof SecretsUnavailableError && error.category === 'denied') return this.die('revoked');
+      this.log({ level: 'warn', event: 'secrets.renew-failed' });
+      this.renewTimer = setTimeout(() => void this.renew(), this.opts.probeIntervalMs ?? 10_000);
+      this.renewTimer.unref();
+    }
+  }
+
+  /** One health probe: sys/health, then lookup-self (403 = revoked). Updates the staleness clock. */
+  async probe(): Promise<HealthClass> {
+    let health: HealthClass;
+    try {
+      const res = await this.t.request('GET', 'sys/health', undefined);
+      health = classifyHealth(res.status);
+    } catch {
+      health = classifyHealth('error');
+    }
+    if (health === 'ok' && this.token) {
+      try {
+        const res = await this.t.request('GET', 'auth/token/lookup-self', this.token.value);
+        if (res.status === 403) health = { fatal: 'revoked' };
+        else if (res.status !== 200) health = 'unreachable';
+      } catch {
+        health = 'unreachable';
+      }
+    }
+    if (health === 'ok') this.lastOk = this.now();
+    return health;
+  }
+
+  private async tick(): Promise<void> {
+    if (this.fatal) return;
+    const h = await this.probe();
+    if (typeof h === 'object') return this.die(h.fatal);
+    if (h === 'unreachable') {
+      const staleMs = this.now() - this.lastOk;
+      this.log({ level: 'warn', event: 'secrets.unreachable', staleSeconds: Math.floor(staleMs / 1000) });
+      if (staleMs > this.opts.maxStalenessMs) this.die('stale');
+    }
+  }
+
+  private async call(method: 'GET' | 'POST', path: string, what: string, body?: unknown): Promise<Record<string, unknown>> {
+    if (this.fatal || !this.token) throw new SecretsUnavailableError('unavailable', what);
+    let res;
+    try {
+      res = await this.t.request(method, path, this.token.value, body);
+    } catch {
+      throw new SecretsUnavailableError('unavailable', what);
+    }
+    if (res.status === 404) throw new SecretsUnavailableError('missing', what);
+    if (res.status === 403) throw new SecretsUnavailableError('denied', what);
+    if (res.status !== 200 && res.status !== 204) throw new SecretsUnavailableError('unavailable', what);
+    return (res.body as { data?: Record<string, unknown> } | undefined)?.data ?? {};
+  }
+
+  async read(mount: SecretMount, path: string, field: string): Promise<string> {
+    if ((mount !== 'platform' && mount !== 'kv') || !PATH.test(path) || path.includes('..') || path.includes('//')) throw new SecretsUnavailableError('malformed', `${mount} path`);
+    const data = await this.call('GET', `${mount}/data/${path}`, `${mount}:${path.split('/')[0]}`);
+    const value = (data.data as Record<string, unknown> | undefined)?.[field];
+    if (typeof value !== 'string' || value === '') throw new SecretsUnavailableError('missing', `${mount}:${path.split('/')[0]}`);
+    return value;
+  }
+
+  async sign(key: string, data: Uint8Array, version?: number): Promise<TransitSignature> {
+    if (!KEY.test(key)) throw new SecretsUnavailableError('malformed', 'transit key');
+    const out = await this.call('POST', `transit/sign/${key}`, `transit:${key}`, { input: Buffer.from(data).toString('base64'), ...(version === undefined ? {} : { key_version: version }) });
+    const m = /^vault:v([1-9][0-9]{0,5}):([A-Za-z0-9+/]+={0,2})$/.exec(String(out.signature ?? ''));
+    const sig = m ? Buffer.from(m[2]!, 'base64') : Buffer.alloc(0);
+    if (!m || sig.length !== 64 || (version !== undefined && Number(m[1]) !== version)) throw new SecretsUnavailableError('malformed', `transit:${key}`);
+    return { version: Number(m[1]), signature: sig };
+  }
+
+  async publicKeys(key: string): Promise<Map<number, Uint8Array>> {
+    if (!KEY.test(key)) throw new SecretsUnavailableError('malformed', 'transit key');
+    const out = await this.call('GET', `transit/keys/${key}`, `transit:${key}`);
+    if (out.type !== 'ed25519') throw new SecretsUnavailableError('malformed', `transit:${key}`);
+    const min = typeof out.min_decryption_version === 'number' ? out.min_decryption_version : 1;
+    const keys = new Map<number, Uint8Array>();
+    for (const [v, k] of Object.entries((out.keys ?? {}) as Record<string, { public_key?: string }>)) {
+      const version = Number(v);
+      const raw = Buffer.from(k.public_key ?? '', 'base64');
+      if (!Number.isInteger(version) || version < min) continue;
+      if (raw.length !== 32) throw new SecretsUnavailableError('malformed', `transit:${key}`);
+      keys.set(version, raw);
+    }
+    if (keys.size === 0) throw new SecretsUnavailableError('missing', `transit:${key}`);
+    return keys;
+  }
+
+  async createTenantKey(tenantId: string): Promise<void> {
+    // The name is built and checked here (spec 019 AC3); the policy allows only type=aes256-gcm96.
+    await this.call('POST', `transit/keys/${tenantKeyName(tenantId)}`, 'transit:tenant-key', { type: 'aes256-gcm96' });
+  }
+
+  async current(role: DbRole): Promise<string> {
+    return this.passwords.get(role) ?? this.refresh(role);
+  }
+
+  async refresh(role: DbRole): Promise<string> {
+    if (!DB_ROLES.includes(role)) throw new SecretsUnavailableError('malformed', 'database role');
+    const data = await this.call('GET', `database/static-creds/${role}`, `database:${role}`);
+    if (typeof data.password !== 'string' || data.password === '') throw new SecretsUnavailableError('missing', `database:${role}`);
+    this.passwords.set(role, data.password);
+    return data.password;
+  }
+}

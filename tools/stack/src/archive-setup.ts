@@ -1,9 +1,8 @@
-// pnpm stack:up, spec 018: set guling_archiver's password once (client-side SCRAM verifier), create the object-lock
-// archive bucket with the Admin identity (local: default retention COMPLIANCE 1 day), and an Admin S3 helper for smoke.
+// pnpm stack:up, spec 018: create the object-lock archive bucket with the Admin identity (local: default retention
+// COMPLIANCE 1 day), and an Admin S3 helper for smoke. guling_archiver's password is an OpenBao static role (spec 019).
 import { createHash, randomBytes } from 'node:crypto';
-import { Database, setRolePasswordOnce } from '@guling/db';
 import { s3Date, signV4, uriEncode } from '../../../apps/server/src/archive/s3.ts';
-import { ARCHIVE_BUCKET, archiverPassword } from './env.ts';
+import { ARCHIVE_BUCKET } from './env.ts';
 
 export interface S3Reply {
   status: number;
@@ -53,21 +52,10 @@ export async function ensureArchiveBucket(env: Record<string, string>, log: (s: 
     log(`已创建对象锁归档桶 ${ARCHIVE_BUCKET}（版本控制、默认保留 COMPLIANCE 1 天，仅本地；生产按 ≥ 186 天配置）`);
   } else if (head.status !== 200) throw new Error(`HEAD bucket: HTTP ${head.status}`);
   for (let i = 0; i < 30; i++) {
-    const r = await lockedPut(env, `probe/ready-${randomBytes(6).toString('hex')}`, Buffer.from('guling lock readiness\n'), new Date(Date.now() + 86_400_000));
-    if (r.status === 200) return;
+    // Right after a (re)start the gateway may not answer yet: a timeout or a refused connection is just "not ready".
+    const r = await lockedPut(env, `probe/ready-${randomBytes(6).toString('hex')}`, Buffer.from('guling lock readiness\n'), new Date(Date.now() + 86_400_000)).catch(() => undefined);
+    if (r?.status === 200) return;
     await sleep(2000);
   }
   throw new Error('object lock not ready: locked PUT keeps failing');
-}
-
-/** guling_archiver's password from the secret file, set once while the role has none (verifier only). */
-export async function ensureArchiverRole(env: Record<string, string>, secretsDir: string, log: (s: string) => void = console.log): Promise<void> {
-  const ownerUrl = `postgres://guling_owner:${encodeURIComponent(env.PG_OWNER_PASSWORD!)}@127.0.0.1:${env.PG_PORT ?? '15432'}/guling`;
-  const db = new Database({ appUrl: ownerUrl, ownerUrl, maxConnections: 1 });
-  try {
-    const set = await db.withOwner((tx) => setRolePasswordOnce(tx, 'guling_archiver', archiverPassword(secretsDir)));
-    if (set) log('已为 guling_archiver 设置口令（客户端计算的 SCRAM-SHA-256 校验值，只设置一次）');
-  } finally {
-    await db.close();
-  }
 }

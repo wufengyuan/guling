@@ -183,3 +183,9 @@ adrs: [ADR-0019, ADR-0018]
 
 - research 的句柄参数不再解析：research 会话在声明的 `handleParams` 中带任何非空值（句柄、原始病历号、证件号、手机号、床位……）即被总线拒绝，连接器不被调用。
 - 声明义务扩大到所有能定位个人的参数（不只接受句柄的参数）；mcp-kit 以词表 `IDENTIFYING_PARAM_WORDS` 启发式检查未声明的标识类参数名并拒绝启动。
+
+## 修订记录（规格 019，步骤 4.3a，2026-11-15）
+
+- 主密钥来源：`HANDLE_MASTER_KEY_FILE` 改为 OpenBao `platform/data-plane/handles`（字段 `masterKey`，只有 data-plane 的策略可读）；派生、指纹与 `parseHandleMasterKey` 不变，存量部署原值迁入，指纹不变。
+- `entity_handles` 与 `register_handle_key` 只授予 `guling_dataplane`（迁移 0018）；server 的 `guling_app` 无权访问（R19 (e) 消除）。
+- 备份由"`.env` 唯一副本"改为 OpenBao raft 快照 + 解封份额离线托管；本地 `.env` 为不挂载的托管副本。

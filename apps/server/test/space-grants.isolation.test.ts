@@ -1,9 +1,13 @@
 // Spec 017 AC7–AC10 (REQ-TEN-006, NFR-SEC-001, NFR-SEC-003) against the compose PostgreSQL: temporary grants end to end
 // (server → data plane PEP → recording connector), database constraints, conditional updates, expiry by database time.
+import { localDbConfig } from '@guling/db/local';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sha256Hex } from '@guling/crypto';
-import { PgSpaceGrantStore, PgToolContextSource } from '@guling/db';
+import { Database, PgSpaceGrantStore, PgToolContextSource } from '@guling/db';
 import { accessStack, type AccessStack } from './access-stack.ts';
+
+// auth_tool_context belongs to the data plane's role (spec 019).
+const dataPlaneDb = new Database(localDbConfig('guling_dataplane'));
 
 let s: AccessStack;
 const REASON = '会诊需要查看心内科检验结果，合成理由';
@@ -11,6 +15,7 @@ beforeAll(async () => {
   s = await accessStack('grant');
 });
 afterAll(async () => {
+  await dataPlaneDb.close();
   await s?.close();
 });
 // Each test starts without open grants of its own (a failed test must not cascade).
@@ -123,7 +128,7 @@ describe('NFR-SEC-001 授权的效果与同租户隔离（规格 017 AC9）', ()
     expect((await s.req('POST', '/api/sessions', s.cookies.x!, { spaceId: s.B, purpose: 'clinical' })).statusCode).toBe(403);
     const inA = await s.session(s.cookies.x!, s.A);
     const credentialA = await s.deps.credentials.issue({ tenantId: s.tenantId, memberId: s.ids.x!, spaceId: s.A, sessionId: inA.id, instanceId: inA.instanceId, parentSessionId: null });
-    const lookup = new PgToolContextSource(s.db);
+    const lookup = new PgToolContextSource(dataPlaneDb);
     const beforeA = await lookup.lookup(sha256Hex(credentialA));
 
     const g = (await request(s.cookies.x!)).json();

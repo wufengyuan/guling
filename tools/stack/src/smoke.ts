@@ -7,6 +7,7 @@ import { SSO_DEMO_USER, SSO_STRANGER_USER } from './keycloak-realm.ts';
 import { archiveCheck, archiveProbeCheck, forensicCheckFor, seaweedPortsCheck } from './archive-checks.ts';
 import { allContainersNoInternetCheck, docker, edgeNotRelayCheck, logsNoSecretsCheck, networkTopologyCheck } from './network-checks.ts';
 import { keycloakRunning, ssoEdgeCheck, ssoLogin } from './sso-checks.ts';
+import { approleBindingCheck, authMembersCheck, capabilitiesCheck, modelKeyRefCheck, openbaoAuditFailClosedCheck, openbaoCheck, openbaoSealCheck, rotationCheck, seaweedGrpcMtlsCheck } from './openbao-checks.ts';
 
 import type { Check, CheckContext, CheckResult } from './check-types.ts';
 
@@ -90,7 +91,24 @@ async function httpCheck(name: string, url: string, accept: (status: number, bod
 }
 
 export const postgresCheck: Check = async (env) => {
-  const client = new pg.Client({ host: '127.0.0.1', port: Number(env.PG_PORT), user: 'guling_app', password: env.PG_APP_PASSWORD, database: 'guling' });
+  // Spec 019: guling_app's password is an OpenBao static role (read with the local root token); the retired .env value
+  // must fail (AC8).
+  let current: string;
+  try {
+    current = (await import('./openbao-checks.ts')).staticPassword('guling-app');
+  } catch (error) {
+    return { name: 'postgres：应用角色不能绕过 RLS', ok: false, detail: `OpenBao：${String(error)}` };
+  }
+  if (env.PG_APP_PASSWORD) {
+    const old = new pg.Client({ host: '127.0.0.1', port: Number(env.PG_PORT), user: 'guling_app', password: env.PG_APP_PASSWORD, database: 'guling' });
+    const refused = await old.connect().then(
+      () => false,
+      (e: { code?: string }) => e.code === '28P01',
+    );
+    await old.end().catch(() => undefined);
+    if (!refused) return { name: 'postgres：应用角色不能绕过 RLS', ok: false, detail: '.env 中退役的 PG_APP_PASSWORD 仍可登录' };
+  }
+  const client = new pg.Client({ host: '127.0.0.1', port: Number(env.PG_PORT), user: 'guling_app', password: current, database: 'guling' });
   try {
     await client.connect();
     const { rows } = await client.query<{ rolsuper: boolean; rolbypassrls: boolean }>('select rolsuper, rolbypassrls from pg_roles where rolname = current_user');
@@ -121,13 +139,6 @@ export const valkeyCheck: Check = (env) =>
       if (buffer.includes('+PONG')) done(buffer.startsWith('+OK'), buffer.trim().replace(/\r\n/g, ' '));
       else if (buffer.startsWith('-')) done(false, buffer.trim());
     });
-  });
-
-export const openbaoCheck: Check = (env) =>
-  httpCheck('openbao：已初始化且未封存', `http://127.0.0.1:${env.BAO_PORT}/v1/sys/health`, (status, body) => {
-    if (status !== 200) return false;
-    const health = JSON.parse(body) as { initialized?: boolean; sealed?: boolean };
-    return health.initialized === true && health.sealed === false;
   });
 
 export const s3Check: Check = (env) =>
@@ -457,7 +468,12 @@ export const mcpNotExposedCheck: Check = async (env) => {
 /** Spec 005: every tenant's audit chain verifies (run inside the server container, application role). */
 export const auditChainCheck: Check = async (env, ctx) => {
   // Only the demo tenant: isolation tests deliberately tamper with their own throw-away tenants' chains.
-  const r = ctx.exec('server', ['node', '/app/packages/db/src/audit-cli.ts', '--tenant', env.DEMO_TENANT_CODE ?? 'demo-hospital']);
+  // Spec 019: the server container holds no database URL any more; run the tool on the host (owner via dev-ports,
+  // switched to guling_app).
+  void ctx;
+  const root = resolvePath(import.meta.dirname, '../../..');
+  const x = spawnSync(process.execPath, [resolvePath(root, 'packages/db/src/audit-cli.ts'), '--tenant', env.DEMO_TENANT_CODE ?? 'demo-hospital'], { cwd: root, encoding: 'utf8', timeout: 120_000 });
+  const r = { code: x.status ?? 1, stdout: x.stdout ?? '' };
   const lines = r.stdout.trim().split('\n').filter(Boolean);
   // Non-empty: the session and approval checks above must have produced audit rows that now verify.
   const count = Number(/：(\d+) 条/.exec(lines[0] ?? '')?.[1] ?? 0);
@@ -602,14 +618,38 @@ export const ssoLoginCheck: Check = async (env) => {
   }
 };
 
-export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, postgresCheck, valkeyCheck, openbaoCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck, kernelNetworkCheck, connectorHardeningCheck, synthConnectorCheck, egressNetworkCheck, egressCheck, ssoLoginCheck];
+export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, valkeyCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck, kernelNetworkCheck, connectorHardeningCheck, synthConnectorCheck, egressNetworkCheck, egressCheck, ssoLoginCheck];
 
 /**
  * Run after the other checks, in order: recovery needs the other sessions closed; the audit chain must include what
  * they wrote; the network checks start containers and exec into others (kept out of the concurrent batch); the log
  * scan comes last so every credential the run produced has had the chance to leak.
  */
-export const FINAL_CHECKS: Check[] = [recoveryCheck, auditChainCheck, archiveProbeCheck, archiveCheck, forensicCheckFor(adminCookie), seaweedPortsCheck, networkTopologyCheck, allContainersNoInternetCheck, edgeNotRelayCheck, ssoEdgeCheck, logsNoSecretsCheck];
+export const FINAL_CHECKS: Check[] = [
+  recoveryCheck,
+  auditChainCheck,
+  archiveProbeCheck,
+  archiveCheck,
+  forensicCheckFor(adminCookie),
+  seaweedPortsCheck,
+  networkTopologyCheck,
+  allContainersNoInternetCheck,
+  edgeNotRelayCheck,
+  ssoEdgeCheck,
+  // Spec 019 (T011): sequential — they exec into containers synchronously (reading OpenBao), rotate keys or break things.
+  postgresCheck,
+  openbaoCheck,
+  approleBindingCheck,
+  modelKeyRefCheck,
+  rotationCheck,
+  seaweedGrpcMtlsCheck,
+  authMembersCheck,
+  capabilitiesCheck,
+  openbaoAuditFailClosedCheck,
+  logsNoSecretsCheck,
+  // Last: sealing stops the services; they are back (and healthy) when it returns.
+  openbaoSealCheck,
+];
 
 export async function runChecks(env: Record<string, string>, ctx: CheckContext, checks: Check[] = CHECKS, finalChecks: Check[] = FINAL_CHECKS): Promise<CheckResult[]> {
   const first = await Promise.all(checks.map((check) => check(env, ctx)));

@@ -58,7 +58,7 @@ module.exports = {
       from: { path: '^apps/data-plane/src/' },
       // Allowlist (spec 010 design): anything else — other workspace packages or third-party libraries — is refused.
       to: {
-        pathNot: ['^apps/data-plane/src/', '^packages/(core|db|crypto|contracts|mcp-kit)/', 'node_modules/@modelcontextprotocol/sdk/'],
+        pathNot: ['^apps/data-plane/src/', '^packages/(core|db|crypto|contracts|mcp-kit|secrets)/', 'node_modules/@modelcontextprotocol/sdk/'],
         dependencyTypesNot: ['core'],
       },
     },
@@ -67,7 +67,7 @@ module.exports = {
       comment: '模型网关只依赖领域、数据库与加密（规格 013）；不得引用 server、数据平面、连接器或内核',
       severity: 'error',
       from: { path: '^apps/model-gateway/src/' },
-      to: { pathNot: ['^apps/model-gateway/src/', '^packages/(core|db|crypto)/'], dependencyTypesNot: ['core'] },
+      to: { pathNot: ['^apps/model-gateway/src/', '^packages/(core|db|crypto|secrets)/'], dependencyTypesNot: ['core'] },
     },
     {
       name: 'connectors-boundaries',
@@ -106,6 +106,20 @@ module.exports = {
       severity: 'error',
       from: { path: '^tools/forensics/src/' },
       to: { dependencyTypesNot: ['core'] },
+    },
+    {
+      name: 'secrets-only-from-apps-and-tools',
+      comment: 'OpenBao 客户端只由应用（组合根）与工具引用；领域层只依赖 core 中的端口（规格 019）',
+      severity: 'error',
+      from: { pathNot: ['^apps/', '^tools/', '^packages/secrets/', '^e2e/'] },
+      to: { path: '^packages/secrets/' },
+    },
+    {
+      name: 'secrets-boundaries',
+      comment: 'packages/secrets 只依赖 core 的端口与 Node 内置模块，不引入第三方库（规格 019：所需接口不到十个）',
+      severity: 'error',
+      from: { path: '^packages/secrets/src/' },
+      to: { pathNot: ['^packages/secrets/src/', '^packages/core/'], dependencyTypesNot: ['core'] },
     },
     {
       name: 'no-circular',

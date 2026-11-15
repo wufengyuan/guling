@@ -33,8 +33,6 @@ export interface ServerConfig {
   hosts: Record<string, string>;
   hostSecret: string;
   modelGatewayUrl: string;
-  /** HMAC key for instance-bound model gateway credentials (spec 013): 32 bytes. */
-  modelTokenKey: Buffer;
   workspaceRoot: string;
   toolBusUrl: string;
   dataPlaneInternalUrl: string;
@@ -77,7 +75,9 @@ const ProviderSchema = z.strictObject({
   issuer: z.string().min(1).max(255),
   discoveryUrl: z.string().min(1).max(2048).optional(),
   clientId: z.string().min(1).max(255),
-  clientSecretFile: z.string().min(1),
+  // Spec 019: `platform:server/oidc/<tenantCode>#clientSecret` (OpenBao); the file form remains for the file backend only.
+  clientSecretFile: z.string().min(1).optional(),
+  clientSecretRef: z.string().min(1).max(200).optional(),
   loginClaim: z.enum(['preferred_username', 'email']),
   redirectUri: z.string().min(1).max(2048),
   passwordLogin: z.literal(false).optional(),
@@ -98,8 +98,37 @@ function oidcUrl(value: string, allowInsecure: boolean): URL | undefined {
 
 type Reader = (path: string) => string;
 
+const SECRET_REF = /^platform:(server\/oidc\/([a-z0-9][a-z0-9-]{1,62}))#(clientSecret)$/;
+
+/** The OpenBao references in OIDC_PROVIDERS (main reads them before validating); malformed input is left to validateConfig. */
+export function oidcSecretRefs(env: Record<string, string | undefined>): { ref: string; path: string; field: string }[] {
+  try {
+    const raw = JSON.parse(env.OIDC_PROVIDERS ?? '[]') as { clientSecretRef?: unknown }[];
+    if (!Array.isArray(raw)) return [];
+    return raw.flatMap((p) => {
+      const m = typeof p?.clientSecretRef === 'string' ? SECRET_REF.exec(p.clientSecretRef) : null;
+      return m ? [{ ref: p.clientSecretRef as string, path: m[1]!, field: m[3]! }] : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** Secrets the server reads from OpenBao (spec 019) or, with the file backend, from its files. */
+export interface ServerSecrets {
+  runtimeHostSecret?: string;
+  serverSigningKey?: string;
+  dataPlanePublicKey?: string;
+  auditPublicKeys?: string;
+  /** OIDC state-cookie and subject HMAC keys (`platform/server/oidc-keys`), 64 hex each. */
+  oidcStateKey?: string;
+  oidcSubjectKey?: string;
+  /** clientSecretRef → value, read by main before validation. */
+  oidcClientSecrets?: Map<string, string>;
+}
+
 /** Spec 016 AC8: every refusal stops the server; discovery itself is deferred to first use. */
-function validateOidc(env: Record<string, string | undefined>, cookieSecure: boolean, readFile: Reader): OidcConfig | string {
+function validateOidc(env: Record<string, string | undefined>, cookieSecure: boolean, readFile: Reader, secrets: ServerSecrets): OidcConfig | string {
   const allowInsecure = env.GULING_ALLOW_INSECURE_OIDC === '1';
   // With secure cookies the deployment has TLS: the browser-facing issuer and callback stay https, and the flag only
   // relaxes the internal discovery / back-channel URL (review L2).
@@ -129,13 +158,22 @@ function validateOidc(env: Record<string, string | undefined>, cookieSecure: boo
     if (discovery === undefined || !discovery.pathname.endsWith(WELL_KNOWN)) return `${where}.discoveryUrl must be the full https …${WELL_KNOWN} URL (http only with GULING_ALLOW_INSECURE_OIDC=1)`;
     const redirect = oidcUrl(p.redirectUri, allowInsecureFront);
     if (redirect === undefined || redirect.pathname !== `/api/auth/oidc/${p.tenantCode}/callback`) return `${where}.redirectUri must be <public origin>/api/auth/oidc/${p.tenantCode}/callback (https; http only with GULING_ALLOW_INSECURE_OIDC=1 and COOKIE_SECURE=false)`;
+    if ((p.clientSecretFile === undefined) === (p.clientSecretRef === undefined)) return `${where}: exactly one of clientSecretRef (OpenBao) and clientSecretFile (file backend) is required`;
     let clientSecret: string;
-    try {
-      clientSecret = readFile(p.clientSecretFile).trim();
-    } catch {
-      return `${where}.clientSecretFile is not readable`;
+    if (p.clientSecretRef !== undefined) {
+      const m = SECRET_REF.exec(p.clientSecretRef);
+      if (m === null || m[2] !== p.tenantCode) return `${where}.clientSecretRef must be platform:server/oidc/${p.tenantCode}#clientSecret`;
+      const v = secrets.oidcClientSecrets?.get(p.clientSecretRef);
+      if (v === undefined || v.trim() === '') return `${where}.clientSecretRef could not be read from OpenBao`;
+      clientSecret = v.trim();
+    } else {
+      try {
+        clientSecret = readFile(p.clientSecretFile!).trim();
+      } catch {
+        return `${where}.clientSecretFile is not readable`;
+      }
+      if (clientSecret === '') return `${where}.clientSecretFile is empty`;
     }
-    if (clientSecret === '') return `${where}.clientSecretFile is empty`;
     const clientKey = `${p.issuer}\n${p.clientId}`;
     if (seen.tenant.has(p.tenantCode)) return `OIDC_PROVIDERS: tenant ${p.tenantCode} is configured twice`;
     if (seen.issuer.has(p.issuer)) return `OIDC_PROVIDERS: issuer of ${p.tenantCode} is shared with another tenant`;
@@ -149,14 +187,16 @@ function validateOidc(env: Record<string, string | undefined>, cookieSecure: boo
   }
   if (providers.length === 0) return { providers, allowInsecure };
   const keys: Buffer[] = [];
-  for (const name of ['OIDC_STATE_KEY_FILE', 'OIDC_SUBJECT_KEY_FILE']) {
+  const fromStore = { OIDC_STATE_KEY_FILE: secrets.oidcStateKey, OIDC_SUBJECT_KEY_FILE: secrets.oidcSubjectKey };
+  for (const name of ['OIDC_STATE_KEY_FILE', 'OIDC_SUBJECT_KEY_FILE'] as const) {
     const file = env[name];
     let value: string;
     try {
-      if (file === undefined) throw new Error('missing');
-      value = readFile(file).trim();
+      if (fromStore[name] !== undefined) value = fromStore[name]!.trim();
+      else if (file === undefined) throw new Error('missing');
+      else value = readFile(file).trim();
     } catch {
-      return `${name} is required when OIDC_PROVIDERS is set (a readable file)`;
+      return `${name} is required when OIDC_PROVIDERS is set (OpenBao platform/server/oidc-keys, or a readable file with the file backend)`;
     }
     if (!/^[0-9a-f]{64}$/.test(value)) return `${name} must contain 64 lowercase hex characters (32 bytes)`;
     keys.push(Buffer.from(value, 'hex'));
@@ -171,7 +211,7 @@ const MAX_TIMEOUT = 7 * 24 * 3600;
 /** Pure: environment (plus already-read secrets) in, configuration or the reason for refusing out. */
 export function validateConfig(
   env: Record<string, string | undefined>,
-  secrets: { runtimeHostSecret?: string; serverSigningKey?: string; dataPlanePublicKey?: string; modelTokenKey?: string; auditPublicKeys?: string } = {},
+  secrets: ServerSecrets = {},
   readFile: Reader = (path) => readFileSync(path, 'utf8'),
 ): ConfigResult {
   const production = env.NODE_ENV === 'production';
@@ -193,8 +233,8 @@ export function validateConfig(
   const dataPlaneInternalUrl = env.DATA_PLANE_INTERNAL_URL;
   if (dataPlaneInternalUrl === undefined || !plainHttpUrl(dataPlaneInternalUrl, true)) return refuse('DATA_PLANE_INTERNAL_URL is required: a plain http(s) base URL');
   if (secrets.serverSigningKey === undefined || secrets.dataPlanePublicKey === undefined) return refuse('SERVER_SIGNING_KEY(_FILE) and DATA_PLANE_PUBLIC_KEY(_FILE) are required (internal service tokens, spec 010)');
-  // Instance-bound model credentials (spec 013, ADR-0020): the same key as the model gateway's.
-  if (secrets.modelTokenKey === undefined || !/^[0-9a-f]{64}$/.test(secrets.modelTokenKey)) return refuse('MODEL_TOKEN_KEY(_FILE) is required: 64 lowercase hex characters (instance-bound model credentials, spec 013)');
+  // Spec 019 AC6: instance credentials are Transit-signed (glm3_); the HMAC key is retired.
+  if (env.MODEL_TOKEN_KEY !== undefined || env.MODEL_TOKEN_KEY_FILE !== undefined) return refuse('MODEL_TOKEN_KEY is retired: instance model credentials are signed by OpenBao Transit (spec 019)');
   if (production) {
     // Production refuses pointing the kernels straight at the scripted model (fail closed, constitution 4).
     if (new URL(modelGatewayUrl).hostname === 'sim-model' && env.GULING_ALLOW_SIM_MODEL !== '1') {
@@ -212,17 +252,17 @@ export function validateConfig(
     if (!Number.isInteger(seconds) || seconds < MIN_TIMEOUT || seconds > MAX_TIMEOUT) return refuse(`${name} must be an integer between ${MIN_TIMEOUT} and ${MAX_TIMEOUT} seconds`);
     approvalTimeouts[kind] = seconds;
   }
-  const oidc = validateOidc(env, cookieSecure, readFile);
+  const oidc = validateOidc(env, cookieSecure, readFile, secrets);
   if (typeof oidc === 'string') return refuse(oidc);
   // Spec 018 AC4: the audit public keys only as a file; missing, empty, non-Ed25519, duplicate kid or equal to a
   // service-token public key stops the server.
   if (env.AUDIT_PUBLIC_KEYS !== undefined) return refuse('AUDIT_PUBLIC_KEYS is only accepted as a file (AUDIT_PUBLIC_KEYS_FILE)');
-  if (secrets.auditPublicKeys === undefined || secrets.auditPublicKeys.trim() === '') return refuse('AUDIT_PUBLIC_KEYS_FILE is required: one or more Ed25519 SPKI PEM public keys (spec 018)');
+  if (secrets.auditPublicKeys === undefined || secrets.auditPublicKeys.trim() === '') return refuse('audit public keys are required: Transit guling-audit-checkpoint + legacy bundle (spec 018 / 019)');
   try {
     const serverPublic = createPublicKey(secrets.serverSigningKey).export({ type: 'spki', format: 'pem' }).toString();
     CheckpointKeyring.fromPemBundle(secrets.auditPublicKeys, [serverPublic, secrets.dataPlanePublicKey]);
   } catch (error) {
-    return refuse(`AUDIT_PUBLIC_KEYS_FILE is refused: ${(error as Error).message}`);
+    return refuse(`audit public keys are refused: ${(error as Error).message}`);
   }
   const lag = env.AUDIT_ARCHIVE_MAX_LAG_DAYS === undefined ? 3 : Number(env.AUDIT_ARCHIVE_MAX_LAG_DAYS);
   if (!Number.isInteger(lag) || lag < 1 || lag > 30) return refuse('AUDIT_ARCHIVE_MAX_LAG_DAYS must be an integer between 1 and 30');
@@ -233,7 +273,6 @@ export function validateConfig(
       hosts,
       hostSecret,
       modelGatewayUrl,
-      modelTokenKey: Buffer.from(secrets.modelTokenKey, 'hex'),
       workspaceRoot: env.WORKSPACE_ROOT ?? '/data/ws',
       toolBusUrl,
       dataPlaneInternalUrl,

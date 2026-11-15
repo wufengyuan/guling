@@ -34,14 +34,25 @@ function forbiddenDers(forbidden: readonly string[]): Buffer[] {
   return forbidden.map((pem) => spkiDer(createPublicKey(pem)));
 }
 
+/**
+ * Keys retired at a cutover (spec 019: the spec 018 file key, replaced by Transit): they verify only checkpoints whose
+ * `cutoff` predates the cutover — a stolen old private key cannot sign new checkpoints that verify.
+ */
+export interface RetiredKeys {
+  kids: ReadonlySet<string>;
+  before: Date;
+}
+
 export class CheckpointKeyring implements CheckpointKeys {
   private readonly keys: Map<string, KeyObject>;
-  private constructor(keys: Map<string, KeyObject>) {
+  private readonly retired: RetiredKeys | undefined;
+  private constructor(keys: Map<string, KeyObject>, retired?: RetiredKeys) {
     this.keys = keys;
+    this.retired = retired;
   }
 
   /** One or more SPKI PEM blocks. Refuses an empty bundle, non-Ed25519 keys, duplicate kids and forbidden keys. */
-  static fromPemBundle(text: string, forbidden: readonly string[] = []): CheckpointKeyring {
+  static fromPemBundle(text: string, forbidden: readonly string[] = [], retired?: RetiredKeys): CheckpointKeyring {
     const blocks = pemBlocks(text);
     if (blocks.length === 0) throw new Error('audit public key bundle is empty');
     const banned = forbiddenDers(forbidden);
@@ -55,7 +66,19 @@ export class CheckpointKeyring implements CheckpointKeys {
       if (keys.has(kid)) throw new Error(`duplicate audit key id ${kid}`);
       keys.set(kid, key);
     }
-    return new CheckpointKeyring(keys);
+    if (retired !== undefined) for (const kid of retired.kids) if (!keys.has(kid)) throw new Error(`retired audit key ${kid} is not in the bundle`);
+    return new CheckpointKeyring(keys, retired);
+  }
+
+  /** A retired kid verifies only a checkpoint body whose `cutoff` is before the cutover. */
+  private allowedFor(kid: string, bytes: Buffer): boolean {
+    if (this.retired === undefined || !this.retired.kids.has(kid)) return true;
+    try {
+      const cutoff = new Date(String((JSON.parse(bytes.toString('utf8')) as { cutoff?: unknown }).cutoff));
+      return !Number.isNaN(cutoff.getTime()) && cutoff.getTime() < this.retired.before.getTime();
+    } catch {
+      return false;
+    }
   }
 
   has(kid: string): boolean {
@@ -64,7 +87,7 @@ export class CheckpointKeyring implements CheckpointKeys {
 
   verify(kid: string, bytes: Buffer, signature: Buffer): boolean {
     const key = this.keys.get(kid);
-    if (key === undefined || signature.length !== 64) return false;
+    if (key === undefined || signature.length !== 64 || !this.allowedFor(kid, bytes)) return false;
     try {
       return verify(null, bytes, key, signature);
     } catch {

@@ -10,3 +10,4 @@ experiments/results
 apps/workbench/dist
 **/.env
 **/.env.*
+.tmp

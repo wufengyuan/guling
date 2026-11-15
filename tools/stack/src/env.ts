@@ -1,10 +1,16 @@
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { writeKeycloakRealm } from './keycloak-realm.ts';
 
-/** Secrets generated once per machine and stored in deploy/compose/.env (gitignored). */
-const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY'] as const;
+/**
+ * Secrets generated once per machine and stored in deploy/compose/.env (gitignored): the local custody copy and the
+ * first seeding source of OpenBao (spec 019). Retired and never generated for a new .env: PG_APP_PASSWORD (guling_app is
+ * an OpenBao static role), MODEL_TOKEN_KEY (Transit Ed25519), BAO_ROOT_TOKEN (no dev mode), GULING_TOKEN_SECRET (unused).
+ * An existing .env keeps such values (they no longer work anywhere).
+ */
+const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY'] as const;
+export const RETIRED_ENV_KEYS = ['PG_APP_PASSWORD', 'MODEL_TOKEN_KEY', 'BAO_ROOT_TOKEN', 'GULING_TOKEN_SECRET'] as const;
 
 /** Spec 016: 64 hex characters each, generated once into .env and never overwritten. */
 export const SSO_HEX_KEYS = ['SSO_DEMO_PASSWORD', 'SSO_STRANGER_PASSWORD', 'OIDC_DEMO_CLIENT_SECRET', 'OIDC_STATE_KEY', 'OIDC_SUBJECT_KEY'] as const;
@@ -13,7 +19,6 @@ const DEFAULTS: Record<string, string> = {
   PG_PORT: '15432',
   VALKEY_PORT: '16379',
   S3_PORT: '18333',
-  BAO_PORT: '18200',
   EDGE_PORT: '18080',
   // Keycloak's own origin on edge (spec 016, profile sso): http://localhost:${SSO_PORT}.
   SSO_PORT: '18081',
@@ -56,8 +61,6 @@ export function ensureEnv(envPath: string, secret: () => string = randomSecret):
   // Entity-handle master key (spec 012): 32 bytes as hex, generated once and never overwritten — this file is its only
   // backup; a new key would make every existing handle unresolvable (the data plane refuses to start).
   merged.HANDLE_MASTER_KEY ??= randomBytes(32).toString('hex');
-  // Instance-bound model credentials (spec 013): HMAC key shared by the server and the model gateway.
-  merged.MODEL_TOKEN_KEY ??= randomBytes(32).toString('hex');
   // Spec 016 (profile sso): demo IdP passwords, the client secret, the state-cookie key and the subject HMAC key. The
   // subject key is effectively not rotatable (a new one means every SSO member re-binds): generated once, kept.
   for (const key of SSO_HEX_KEYS) merged[key] ??= randomBytes(32).toString('hex');
@@ -77,7 +80,7 @@ export function ensureEnv(envPath: string, secret: () => string = randomSecret):
 /** Writes config files that must embed secrets into deploy/compose/.generated (gitignored). */
 export function writeGenerated(composeDir: string, env: Record<string, string>): void {
   const dir = join(composeDir, '.generated');
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const s3 = {
     identities: [
       {
@@ -88,48 +91,73 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
       archiverIdentity(env),
     ],
   };
-  // Secret files mounted by compose (`secrets:`). 0644 so the non-root container user can read them on Linux
-  // bind mounts; the directory itself is 0700 (other host users cannot reach the files; the daemon mounts them as
-  // root) and gitignored. Local development only: production uses OpenBao (step 4.3).
+  // Secret files mounted by compose (`secrets:`): 0600 in 0700 directories (security review I1), gitignored. Spec 019: only what no OpenBao client can fetch is written here — the owner password (postgres init,
+  // migrate), the demo admin password, the runtime host secret (runtime-dsh has no route to OpenBao) and the public
+  // service-token keys. Files of migrated secrets that an earlier run wrote stay as local custody copies: never rewritten,
+  // never mounted. Retired files (no longer valid anywhere) are removed.
   const secrets = join(dir, 'secrets');
   mkdirSync(secrets, { recursive: true });
   // The shared host model key is gone (spec 013): remove a leftover copy.
   rmSync(join(secrets, 'host'), { recursive: true, force: true });
   chmodSync(secrets, 0o700);
+  for (const retired of RETIRED_FILES) rmSync(join(secrets, retired), { force: true });
   const files: Record<string, string> = {
-    database_url_app: `postgres://guling_app:${encodeURIComponent(env.PG_APP_PASSWORD!)}@postgres:5432/guling`,
+    pg_owner_password: env.PG_OWNER_PASSWORD!,
     database_url_owner: `postgres://guling_owner:${encodeURIComponent(env.PG_OWNER_PASSWORD!)}@postgres:5432/guling`,
     demo_admin_password: env.DEMO_ADMIN_PASSWORD!,
     runtime_host_secret: env.RUNTIME_HOST_SECRET!,
-    handle_master_key: env.HANDLE_MASTER_KEY!,
-    model_token_key: env.MODEL_TOKEN_KEY!,
-    // Spec 016: mounted into server only (OIDC_PROVIDERS clientSecretFile, OIDC_STATE_KEY_FILE, OIDC_SUBJECT_KEY_FILE).
-    oidc_client_secret: env.OIDC_DEMO_CLIENT_SECRET!,
-    oidc_state_key: env.OIDC_STATE_KEY!,
-    oidc_subject_key: env.OIDC_SUBJECT_KEY!,
-    // Spec 018: mounted into the archiver only.
-    archive_s3_secret_key: env.ARCHIVE_S3_SECRET_KEY!,
   };
   for (const [name, value] of Object.entries(files)) {
-    writeFileSync(join(secrets, name), value, { mode: 0o644 });
-    chmodSync(join(secrets, name), 0o644);
+    writeFileSync(join(secrets, name), value, { mode: 0o600 });
+    chmodSync(join(secrets, name), 0o600);
   }
-  // Ed25519 service-token keys (spec 010): generated once, kept across stack:up so running services agree.
+  // Ed25519 service-token keys (spec 010): generated once on a new machine as the seed of `platform/` (the private keys'
+  // only host copy, local custody), never rewritten. The public keys are public (the connector mounts one).
   for (const who of ['server', 'data_plane']) {
     const priv = join(secrets, `${who}_signing_key`);
-    if (existsSync(priv)) continue;
+    if (existsSync(priv)) {
+      if (!existsSync(join(secrets, `${who}_public_key`))) writeFileSync(join(secrets, `${who}_public_key`), createPublicKey(readFileSync(priv, 'utf8')).export({ type: 'spki', format: 'pem' }).toString(), { mode: 0o600 });
+      continue;
+    }
     const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-    writeFileSync(priv, privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), { mode: 0o644 });
-    writeFileSync(join(secrets, `${who}_public_key`), publicKey.export({ type: 'spki', format: 'pem' }).toString(), { mode: 0o644 });
+    writeFileSync(priv, privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), { mode: 0o600 });
+    writeFileSync(join(secrets, `${who}_public_key`), publicKey.export({ type: 'spki', format: 'pem' }).toString(), { mode: 0o600 });
   }
-  ensureAuditKeys(secrets);
-  ensureArchiverUrl(secrets);
+  // Compose validates every secret file: the AppRole bootstrap files and the OpenBao CA exist (empty until the OpenBao
+  // bootstrap writes them — an empty file means the service refuses to start).
+  for (const name of APPROLE_FILES) if (!existsSync(join(secrets, name))) writeFileSync(join(secrets, name), '', { mode: 0o600 });
+  // SeaweedFS (spec 019 AC12): the bootstrap renders security.toml and the gRPC certificates; placeholders keep the bind
+  // mounts valid before the first bootstrap (seaweedfs starts only after it).
+  const seaweed = join(dir, 'seaweedfs');
+  mkdirSync(join(seaweed, 'tls'), { recursive: true });
+  if (!existsSync(join(seaweed, 'security.toml'))) writeFileSync(join(seaweed, 'security.toml'), '', { mode: 0o600 });
   const s3Path = join(dir, 's3.json');
   writeFileSync(s3Path, JSON.stringify(s3, null, 2), { mode: 0o600 });
-  chmodSync(s3Path, 0o644); // read by the seaweedfs container user; directory is gitignored
+  chmodSync(s3Path, 0o600);
   // Spec 016: the demo realm follows .env on every run (ports, client secret, passwords).
   writeKeycloakRealm(dir, env);
+  restrictGenerated(dir);
 }
+
+/**
+ * `.generated/` holds local custody copies and bootstrap files (spec 019 security review I1): every directory 0700,
+ * every file 0600, existing ones included. Docker Desktop presents bind mounts to the container's user regardless of
+ * the host owner; on a Linux host, compose `secrets` then need the container user's uid (4.6 production deployment).
+ */
+export function restrictGenerated(dir: string): void {
+  if (!existsSync(dir)) return;
+  chmodSync(dir, 0o700);
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, entry.name);
+    if (entry.isDirectory()) restrictGenerated(p);
+    else if (entry.isFile()) chmodSync(p, 0o600);
+  }
+}
+
+/** Written by earlier versions, invalid since step 4.3a (guling_app password rotated by OpenBao; HMAC key retired). */
+export const RETIRED_FILES = ['database_url_app', 'model_token_key'];
+export const SERVICES = ['server', 'data_plane', 'model_gateway', 'archiver'] as const;
+export const APPROLE_FILES = ['openbao_ca', ...SERVICES.flatMap((s) => [`${s}_approle_role_id`, `${s}_approle_secret_id`])];
 
 export const ARCHIVE_BUCKET = 'guling-audit-archive';
 
@@ -146,35 +174,24 @@ export function archiverIdentity(env: Record<string, string>) {
   };
 }
 
-/** Audit checkpoint key pair (spec 018 AC12): generated once, never overwritten — the private key file is the only copy. */
-export function ensureAuditKeys(secrets: string): void {
-  const priv = join(secrets, 'audit_signing_key');
-  const pub = join(secrets, 'audit_public_keys');
-  if (existsSync(priv)) {
-    if (!existsSync(pub)) writeFileSync(pub, createPublicKey(readFileSync(priv, 'utf8')).export({ type: 'spki', format: 'pem' }).toString(), { mode: 0o644 });
-    return;
-  }
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  writeFileSync(priv, privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), { mode: 0o644 });
-  writeFileSync(pub, publicKey.export({ type: 'spki', format: 'pem' }).toString(), { mode: 0o644 });
-}
-
-/** SHA-256 fingerprints of the audit public keys (printed by stack:up, registered in the compliance register). */
-export function auditFingerprints(secrets: string): string[] {
-  const text = readFileSync(join(secrets, 'audit_public_keys'), 'utf8');
+/** SHA-256 fingerprints of a PEM bundle of audit public keys (printed by stack:up, registered in the compliance register). */
+export function auditFingerprints(text: string): string[] {
   return (text.match(/-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----/g) ?? []).map((pem) => createHash('sha256').update(createPublicKey(pem).export({ type: 'spki', format: 'der' })).digest('hex'));
 }
 
 /**
- * guling_archiver's connection string (spec 018): the password is generated once into this secret file only (no .env
- * key) and set in the database from a client-side SCRAM verifier while the role has none; never rewritten.
+ * The spec 018 file-based audit public keys (pre-4.3a volumes only): seeded into `platform/archiver/legacy-audit-keys`
+ * so old checkpoints stay verifiable. Undefined when the deployment never had them.
  */
-export function ensureArchiverUrl(secrets: string): void {
-  const file = join(secrets, 'database_url_archiver');
-  if (existsSync(file)) return;
-  writeFileSync(file, `postgres://guling_archiver:${randomBytes(24).toString('base64url')}@postgres:5432/guling`, { mode: 0o644 });
+export function legacyAuditPublicKeys(secrets: string): string | undefined {
+  const pub = join(secrets, 'audit_public_keys');
+  if (existsSync(pub)) return readFileSync(pub, 'utf8');
+  const priv = join(secrets, 'audit_signing_key');
+  return existsSync(priv) ? createPublicKey(readFileSync(priv, 'utf8')).export({ type: 'spki', format: 'pem' }).toString() : undefined;
 }
 
-export function archiverPassword(secrets: string): string {
-  return decodeURIComponent(new URL(readFileSync(join(secrets, 'database_url_archiver'), 'utf8').trim()).password);
+/** guling_archiver's spec 018 password (pre-4.3a volumes): only to prove it no longer works after the takeover (AC8). */
+export function legacyArchiverPassword(secrets: string): string | undefined {
+  const file = join(secrets, 'database_url_archiver');
+  return existsSync(file) ? decodeURIComponent(new URL(readFileSync(file, 'utf8').trim()).password) : undefined;
 }

@@ -1,17 +1,17 @@
 // Spec 013 AC2/AC3/AC7 against the compose PostgreSQL: the gateway's credential check, catalog routing and usage
 // are bound to the instance's tenant. Synthetic tenants only.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ModelGatewayService, compileFormats } from '@guling/core';
-import { mintModelToken } from '@guling/crypto';
+import { mintTestToken, testTokenKey } from './token.ts';
 import { Database, PgAuditSink, PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from '@guling/db';
 import { localDbConfig } from '@guling/db/local';
 import { listenGateway, type Listening } from '../src/http.ts';
 
-const KEY = randomBytes(32);
-const db = new Database(localDbConfig());
+const KEY = testTokenKey();
+const db = new Database(localDbConfig('guling_gateway'));
 const T = { a: '', b: '' };
 const inst = { a: `gw-a-${randomUUID().slice(0, 8)}`, b: `gw-b-${randomUUID().slice(0, 8)}` };
 let backend: Server;
@@ -34,7 +34,7 @@ beforeAll(async () => {
   await new Promise<void>((r) => backend.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${(backend.address() as AddressInfo).port}/v1`;
   const svc = new ModelGatewayService({
-    tokenKey: KEY,
+    tokenKeys: KEY.keyFor,
     instances: new PgModelInstanceAuth(db),
     routes: new PgModelRouteSource(db),
     usage: new PgUsageSink(db),
@@ -54,7 +54,7 @@ afterAll(async () => {
 const usageOf = async (tenant: string) => (await db.withTenant(tenant, (tx) => tx.query<{ model: string; requests: string }>('select model, requests from model_usage'))).rows;
 // Both catalog names in the credential: the catalog lookup itself must keep tenants apart.
 const call = (instance: string, model: string) =>
-  fetch(`${gw.url}/v1/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${mintModelToken(KEY, instance, ['only-a', 'only-b'])}`, 'content-type': 'application/json' }, body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }] }) });
+  fetch(`${gw.url}/v1/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${mintTestToken(KEY, instance, ['only-a', 'only-b'])}`, 'content-type': 'application/json' }, body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }] }) });
 
 describe('REQ-MOD-001 网关按实例凭据识别租户（规格 013，真实数据库）', () => {
   it('each instance reaches only its own tenant\'s catalog; usage is counted per tenant and invisible to the other', async () => {
@@ -66,7 +66,7 @@ describe('REQ-MOD-001 网关按实例凭据识别租户（规格 013，真实数
   });
 
   it('a stopped instance\'s credential and a credential for an unknown instance are refused (401)', async () => {
-    await db.withTenant(T.b, (tx) => tx.query("update kernel_instances set status = 'stopped' where id = $1", [inst.b]));
+    await db.withOwner((tx) => tx.query("update kernel_instances set status = 'stopped' where id = $1", [inst.b]));
     expect((await call(inst.b, 'only-b')).status).toBe(401);
     expect((await call('gw-nobody-1', 'guling-default')).status).toBe(401);
   });

@@ -51,12 +51,12 @@ roadmap-step: 4.3a（拟议，见 docs/06-roadmap/step-4.3-split.md）
 - AC1 OpenBao 生产形态与启动顺序（本地 compose）：
   - **形态**：
     - 不再以 `-dev` 启动；集成存储 raft（数据卷 `baodata`）；
-    - 无 UI；`cap_add: IPC_LOCK`；只接 app 网络（172.30.10.73）。
+    - 无 UI；`cap_drop: [ALL]`，只补回 `SETUID`、`SETGID`、`KILL`（OpenBao 2.4 已移除 mlock，不需要 `IPC_LOCK`，T001）；只接 app 网络（172.30.10.73）。
     - `cluster_addr = https://172.30.10.73:8202`，监听 `cluster_address = 172.30.10.73:8202`。
   - **两个监听**：
     1. `172.30.10.73:8200`，TLS 1.3，证书由 OpenBao 自身 PKI 签发；
     2. `127.0.0.1:8201`，不加密，只在容器内可达，供引导（`docker compose exec`）与健康检查。
-  - **审计设备**：文件审计设备写入数据卷 `baoaudit`（值以 HMAC 记录），是引导中第一个配置项。日志轮转由 `pnpm stack:up` 以"改名 + SIGHUP"执行（单个文件 ≥ 100 MiB 时）；保留不少于 186 天（NFR-CMP-002，运维文档）。审计设备不可写时 OpenBao 拒绝请求（失败即拒绝，冒烟验证）。
+  - **审计设备**：文件审计设备写入数据卷 `baoaudit`（值以 HMAC 记录），在配置文件中以声明式 `audit` 块定义（OpenBao 2.4 拒绝经接口启用审计设备，T001），因此从第一次启动起即生效。日志轮转由 `pnpm stack:up` 以"改名 + SIGHUP"执行（单个文件 ≥ 100 MiB 时）；保留不少于 186 天（NFR-CMP-002，运维文档）。审计设备不可写时 OpenBao 拒绝请求（失败即拒绝，冒烟验证）。
   - **初始化与解封**（仅本地）：未初始化时以 1 份密钥、阈值 1 初始化，解封密钥与初始根令牌写入 `deploy/compose/.generated/openbao/`（0700 / 0600），随后解封；已封存时自动解封。生产按运维文档的 3/5 仪式，以 `-pgp-keys` 让每份解封密钥只以对应保管人的公钥加密输出（初始根令牌同样以 `-root-token-pgp-key` 加密）。
   - **令牌与秘密值的传递**：根令牌、运维令牌与任何秘密值传给 `docker compose exec` 时只经标准输入或容器内 tmpfs 文件，从不出现在环境变量或命令行参数中（AC11 的进程表测试）。
   - **健康检查**：`bao status` 经容器内监听；封存即不健康，依赖它的服务不启动。
@@ -79,7 +79,7 @@ roadmap-step: 4.3a（拟议，见 docs/06-roadmap/step-4.3-split.md）
 
   | 主体 | 允许 | 不允许（示例） |
   |---|---|---|
-  | server | 读 `platform/data/server/*`、`platform/data/archiver/legacy-audit-keys`；`transit/sign/guling-model-token`；读 `transit/keys/guling-model-token`、`transit/keys/guling-audit-checkpoint`；在 `transit/keys/+` 上只能 `create`（新建 `guling-tenant-<租户 id>`，参数受限）；`database/static-creds/guling-app` | 任何租户的 `models/*`；data-plane 的密钥；`transit/sign/guling-audit-checkpoint`；已有 Transit 密钥的修改；其他数据库角色 |
+  | server | 读 `platform/data/server/*`、`platform/data/archiver/legacy-audit-keys`；`transit/sign/guling-model-token`；读 `transit/keys/guling-model-token`、`transit/keys/guling-audit-checkpoint`；在 `transit/keys/+` 上只有 `update`（新建 `guling-tenant-<租户 id>`，参数只允许 `type=aes256-gcm96`；对已有密钥的写入为空操作，T001）；`database/static-creds/guling-app` | 任何租户的 `models/*`；data-plane 的密钥；`transit/sign/guling-audit-checkpoint`；已有 Transit 密钥的修改；其他数据库角色 |
   | data-plane | 读 `platform/data/data-plane/*`；`database/static-creds/guling-dataplane` | 模型密钥；OIDC 密钥；任何 Transit 操作 |
   | model-gateway | 读 `kv/data/guling/+/models/*`；读 `transit/keys/guling-model-token`；`database/static-creds/guling-gateway` | `transit/sign/*`；平台 KV；其他数据库角色 |
   | archiver | 读 `platform/data/archiver/*`；`transit/sign/guling-audit-checkpoint`；读 `transit/keys/guling-audit-checkpoint`；`database/static-creds/guling-archiver` | 模型密钥；`transit/sign/guling-model-token` |
@@ -90,8 +90,8 @@ roadmap-step: 4.3a（拟议，见 docs/06-roadmap/step-4.3-split.md）
     - `database/rotate-*`；
     - Transit 的 `keys/*/config`、`keys/*/trim`、`keys/*/rotate`、`keys/*/import*`、`backup/*`、`restore/*`、`export/*`、`wrapping_key`。
   - **租户 KEK 的创建**（为 4.3b 预备，本步只创建、不使用）：server 在创建租户时创建 `transit/keys/guling-tenant-<租户 id>`。
-    - 策略为路径 `transit/keys/+`、能力只有 `create`；
-    - `allowed_parameters` 只允许 `type=aes256-gcm96`；
+    - 策略为路径 `transit/keys/+`、能力只有 `update`（T001：OpenBao 2.4.4 的 `keys/:name` 没有存在性检查，只有 `create` 时新建也被拒；对已存在密钥的写入不改变密钥，实测 `guling-model-token` 前后一致）；
+    - `allowed_parameters` 只允许 `type=aes256-gcm96`（其余任何参数被拒）；
     - `denied_parameters` 拒绝 `exportable`、`allow_plaintext_backup`、`deletion_allowed`；
     - 没有任何能到达 `/config` 的通配路径。
     - 测试：server 不能修改已有密钥（包括 `guling-model-token`）的配置、不能创建可导出密钥、不能 `rotate` / `config` / `trim`；名称不合格式的创建由 server 代码拒绝。
@@ -281,3 +281,18 @@ roadmap-step: 4.3a（拟议，见 docs/06-roadmap/step-4.3-split.md）
 - **Kubernetes 认证、OpenBao 高可用**：4.6、8.3。
 - **凭据绑定的行级安全**（消除 R18 剩余）：推迟，见设计。
 - **控制台写入模型密钥**。
+
+## 修订记录
+
+- 2026-11-15 批准（autonomous）。
+- 2026-11-15 实现中按 T001 实测修订（`experiments/openbao-4.3a/`，结果 `experiments/results/openbao-4.3a.json`）：
+  - AC1：OpenBao 2.4 已移除 mlock，配置不得含 `disable_mlock`，容器不再需要 `IPC_LOCK`；审计设备只能在配置文件中声明（接口启用被拒），从首次启动即生效。
+  - AC3：server 创建租户 KEK 的能力由 `create` 改为 `update`（`keys/:name` 无存在性检查；对已有密钥的写入为空操作）。
+  - AC3 / T012：策略矩阵测试位于 `packages/secrets/test/openbao-policies.isolation.test.ts`（规格 020 的路径调整：该位置落入 isolation 项目的 include；原 `test/isolation/` 不在任何 include 内）。
+- 2026-11-15 实现审查后补记（与设计修订记录一致）：
+  - AC4：生产"在 OpenBao 内生成平台密钥"的引导命令随 4.6 部署工具交付；本步实现本地引导（从本地托管副本播种）。
+  - AC8："初始化脚本只保留扩展"改为：扩展 + 无口令、`NOLOGIN` 的 `guling_app` 占位（迁移 0001 起的授权需要该角色存在；属性由 0018 校正，口令只由 OpenBao 设置）。
+  - AC8："语句日志中无明文口令"以 T001 实测为证据（`log_statement=all` 下静态角色创建、轮换与 `guling_bao` 设置），不在共享本地栈上开启语句日志。
+  - AC11：进程表与容器 `/proc` 并发采样的测试位于 `packages/secrets/test/cmdline-leak.isolation.test.ts`（需要本地栈）。
+  - 安全审查 L1 / L2：历史审计公钥钉住并只验证切换前的检查点；检查点签名密钥的运维配置只允许 `min_encryption_version`。
+

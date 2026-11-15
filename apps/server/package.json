@@ -18,6 +18,7 @@
     "@guling/core": "workspace:*",
     "@guling/crypto": "workspace:*",
     "@guling/db": "workspace:*",
+    "@guling/secrets": "workspace:*",
     "@guling/kernel-dsh": "workspace:*",
     "@guling/kernel-port": "workspace:*",
     "@guling/runtime-launcher": "workspace:*",

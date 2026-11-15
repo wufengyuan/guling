@@ -13,6 +13,7 @@
   "dependencies": {
     "@guling/core": "workspace:*",
     "@guling/crypto": "workspace:*",
-    "@guling/db": "workspace:*"
+    "@guling/db": "workspace:*",
+    "@guling/secrets": "workspace:*"
   }
 }

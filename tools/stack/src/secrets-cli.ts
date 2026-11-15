@@ -1,0 +1,277 @@
+#!/usr/bin/env node
+// pnpm secrets:* — OpenBao operations for the local stack (spec 019 AC14, AC15; operations manual). Every command uses a
+// 15-minute guling-ops token issued with the local root token (production: the operator's own OpenBao identity). Values
+// are read from stdin and passed on stdin; nothing prints a secret.
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { Bao, BaoError, configureOpenBao, ensureSeaweedSecurity, issueSecretId, openbaoUp, opsToken, ownerSql, pathsOf, rootToken, secretIdValid, status, unseal, APPROLES, DB_ROLES, type Paths, type Runner } from './openbao.ts';
+import { ensureEnv, SERVICES } from './env.ts';
+import { composeRunner } from './runner.ts';
+import { COMPOSE_DIR, composeArgs, ENV_PATH, ROOT } from './compose.ts';
+
+type Log = (s: string) => void;
+const TENANT_CODE = /^[a-z0-9][a-z0-9-]{1,62}$/;
+const MODEL_NAME = /^[a-z0-9-]{1,64}$/;
+const COMPOSE_SERVICE: Record<(typeof SERVICES)[number], string> = { server: 'server', data_plane: 'data-plane', model_gateway: 'model-gateway', archiver: 'archiver' };
+
+export function rotateDb(bao: Bao, role: string): void {
+  if (!(role in DB_ROLES)) throw new BaoError(`unknown database role ${role} (one of ${Object.keys(DB_ROLES).join(', ')})`);
+  bao.must(['write', '-f', `database/rotate-role/${role}`]);
+}
+
+export function rotateTransit(bao: Bao, key: 'guling-model-token' | 'guling-audit-checkpoint'): number {
+  bao.must(['write', '-f', `transit/keys/${key}/rotate`]);
+  return bao.json<{ data: { latest_version: number } }>(['read', `transit/keys/${key}`]).data.latest_version;
+}
+
+/** Lowest key version of running instances (owner, `ops_model_key_versions()`); null versions count as 0 (pre-4.3a). */
+export function runningModelKeyVersions(r: Runner): number[] {
+  return ownerSql(r, 'select coalesce(model_key_version, 0) from ops_model_key_versions();\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => /^\d+$/.test(l))
+    .map(Number);
+}
+
+/**
+ * `retire model-token --below N`: refused while a running instance uses a lower version; otherwise both minimum versions
+ * become N (the gateway's set drops the old keys within 60 s). `retire audit-checkpoint --below N` only stops signing with
+ * older versions: old checkpoints must stay verifiable forever.
+ */
+export function retire(bao: Bao, key: 'guling-model-token' | 'guling-audit-checkpoint', below: number, running: number[]): void {
+  if (!Number.isInteger(below) || below < 2) throw new BaoError('--below must be an integer ≥ 2');
+  const latest = bao.json<{ data: { latest_version: number } }>(['read', `transit/keys/${key}`]).data.latest_version;
+  if (below > latest) throw new BaoError(`--below ${below} is above the latest version ${latest}`);
+  if (key === 'guling-model-token') {
+    const old = running.filter((v) => v < below);
+    if (old.length > 0) throw new BaoError(`refused: ${old.length} running instance(s) still use a model-token version below ${below} (restart them first)`);
+    bao.write(`transit/keys/${key}/config`, { min_decryption_version: below, min_encryption_version: below });
+  } else {
+    bao.write(`transit/keys/${key}/config`, { min_encryption_version: below });
+  }
+}
+
+/**
+ * `rotate approle-<service>`: issue a new secret_id and write it, destroy the old one by accessor, revoke every token the
+ * role issued (by accessor, `meta.role_name`), then the caller recreates the service container.
+ */
+export function rotateAppRole(bao: Bao, p: Paths, svc: (typeof SERVICES)[number]): { revoked: number } {
+  const a = APPROLES[svc];
+  const file = resolve(p.secrets, `${svc}_approle_secret_id`);
+  const old = readFileSync(file, 'utf8').trim();
+  const fresh = issueSecretId(bao, a.role);
+  writeFileSync(file, fresh, { mode: 0o600 });
+  if (old !== '' && secretIdValid(bao, a.role, old)) {
+    const acc = bao.write<{ data: { secret_id_accessor: string } }>(`auth/approle/role/${a.role}/secret-id/lookup`, { secret_id: old }).data.secret_id_accessor;
+    bao.write(`auth/approle/role/${a.role}/secret-id-accessor/destroy`, { secret_id_accessor: acc });
+  }
+  let revoked = 0;
+  const accessors = bao.json<{ data: { keys: string[] } }>(['list', 'auth/token/accessors']).data.keys ?? [];
+  for (const acc of accessors) {
+    const meta = bao.run(['write', '-format=json', 'auth/token/lookup-accessor', '-'], JSON.stringify({ accessor: acc }));
+    if (meta.code !== 0) continue;
+    const role = (JSON.parse(meta.stdout) as { data?: { meta?: { role_name?: string } | null } }).data?.meta?.role_name;
+    if (role !== a.role) continue;
+    bao.write('auth/token/revoke-accessor', { accessor: acc });
+    revoked++;
+  }
+  return { revoked };
+}
+
+export function modelKeyPath(tenantId: string, name: string): string {
+  if (!/^[0-9a-f-]{36}$/.test(tenantId) || !MODEL_NAME.test(name)) throw new BaoError('invalid tenant id or model key name');
+  return `guling/${tenantId}/models/${name}`;
+}
+export function tenantIdOf(r: Runner, code: string): string {
+  if (!TENANT_CODE.test(code)) throw new BaoError('invalid tenant code');
+  const id = ownerSql(r, `select id from tenants where code = '${code}';\n`).trim();
+  if (!/^[0-9a-f-]{36}$/.test(id)) throw new BaoError(`tenant ${code} not found`);
+  return id;
+}
+/** `model-key put`: the key from stdin, passed on stdin (`apiKey=-`); prints the path, never the value. */
+export function putModelKey(bao: Bao, path: string, value: string): void {
+  const v = value.replace(/\r?\n$/, '');
+  if (v === '' || /\s/.test(v)) throw new BaoError('the model key from stdin is empty or contains whitespace');
+  bao.must(['kv', 'put', '-mount=kv', path, 'apiKey=-'], v);
+}
+/** `model-key delete`: deletes the KV metadata — every version is destroyed (no `?version=N` read afterwards). */
+export function deleteModelKey(bao: Bao, path: string): void {
+  bao.must(['kv', 'metadata', 'delete', '-mount=kv', path]);
+}
+
+/** `snapshot --out <dir>`: raft snapshot through the in-container listener; returns the file and its SHA-256. */
+export function snapshot(r: Runner, bao: Bao, outDir: string): { file: string; sha256: string; bytes: number } {
+  const name = `/tmp/snap-${randomBytes(4).toString('hex')}.bin`;
+  bao.must(['operator', 'raft', 'snapshot', 'save', name]);
+  const b64 = r.exec('openbao', ['sh', '-c', `base64 ${name}; rm -f ${name}`]);
+  if (b64.code !== 0) throw new BaoError('reading the snapshot failed');
+  const buf = Buffer.from(b64.stdout.replace(/\s+/g, ''), 'base64');
+  mkdirSync(outDir, { recursive: true, mode: 0o700 });
+  const file = resolve(outDir, `openbao-${new Date().toISOString().replace(/[:.]/g, '-')}.snap`);
+  writeFileSync(file, buf, { mode: 0o600 });
+  return { file, sha256: createHash('sha256').update(buf).digest('hex'), bytes: buf.length };
+}
+
+const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
+
+/**
+ * `restore-drill` (local only, AC15): snapshot → destroy baodata → a fresh OpenBao restores the snapshot → unseal with the
+ * kept key → full configuration again (the TLS certificate is a volume file, re-issued by the restored PKI).
+ */
+export async function restoreDrill(r: Runner, p: Paths, log: Log): Promise<{ sha256: string }> {
+  const bao = new Bao(r, opsToken(r, p));
+  const snap = snapshot(r, bao, resolve(p.openbao, 'drill'));
+  log(`1. 快照：${snap.bytes} 字节，SHA-256 ${snap.sha256}`);
+  r.compose(['rm', '-sf', 'openbao']);
+  const vol = `${r.project()}_baodata`;
+  if (r.docker(['volume', 'rm', vol]).code !== 0) throw new BaoError(`removing ${vol} failed`);
+  log(`2. 已销毁数据卷 ${vol}`);
+  process.env.BAO_CONFIG = 'config-bootstrap.hcl';
+  if (r.compose(['up', '-d', '--no-deps', 'openbao']) !== 0) throw new BaoError('fresh openbao did not start');
+  let s = undefined;
+  for (let i = 0; i < 120 && s === undefined; i++) {
+    s = status(r);
+    if (s === undefined) await sleep(500);
+  }
+  if (s === undefined) throw new BaoError('fresh openbao does not answer');
+  // A throwaway initialisation only to be allowed to restore; its key and token are kept in memory and die with it.
+  const init = JSON.parse(r.exec('openbao', ['bao', 'operator', 'init', '-address=http://127.0.0.1:8201', '-key-shares=1', '-key-threshold=1', '-format=json']).stdout) as { unseal_keys_b64: string[]; root_token: string };
+  new Bao(r, 'none').must(['write', '-format=json', 'sys/unseal', '-'], JSON.stringify({ key: init.unseal_keys_b64[0] }));
+  for (let i = 0; i < 60 && status(r)?.sealed !== false; i++) await sleep(500);
+  await sleep(2000);
+  const b64 = readFileSync(snap.file).toString('base64');
+  if (r.exec('openbao', ['sh', '-c', 'base64 -d > /tmp/restore.snap'], { input: b64 }).code !== 0) throw new BaoError('copying the snapshot failed');
+  new Bao(r, init.root_token).must(['operator', 'raft', 'snapshot', 'restore', '-force', '/tmp/restore.snap']);
+  r.exec('openbao', ['rm', '-f', '/tmp/restore.snap']);
+  for (let i = 0; i < 60 && status(r)?.sealed !== true; i++) await sleep(500);
+  unseal(r, p);
+  log('3. 新 OpenBao 已恢复快照并以原解封密钥解封');
+  await openbaoUp(r, p, log);
+  rootToken(p);
+  return { sha256: snap.sha256 };
+}
+
+/** `stack:dev-secrets`: current values for host-mode development, under .generated/dev-secrets (0700 / 0600). */
+export function devSecrets(bao: Bao, p: Paths): string[] {
+  const dir = resolve(p.composeDir, '.generated/dev-secrets');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const written: string[] = [];
+  for (const role of Object.keys(DB_ROLES)) {
+    const pw = bao.json<{ data: { password: string } }>(['read', `database/static-creds/${role}`]).data.password;
+    writeFileSync(resolve(dir, `database__${role}`), pw, { mode: 0o600 });
+    written.push(`database__${role}`);
+  }
+  return written;
+}
+
+async function stdin(): Promise<string> {
+  let s = '';
+  for await (const c of process.stdin) s += c;
+  return s;
+}
+
+async function main(): Promise<void> {
+  const composeDir = COMPOSE_DIR;
+  const envPath = ENV_PATH;
+  const r = composeRunner(ROOT, composeArgs);
+  const p = pathsOf(composeDir);
+  const [cmd = 'help', target = '', ...rest] = process.argv.slice(2);
+  const flag = (name: string) => {
+    const i = rest.indexOf(name);
+    return i >= 0 ? rest[i + 1] : undefined;
+  };
+  const ops = () => new Bao(r, opsToken(r, p));
+  switch (cmd) {
+    case 'rotate': {
+      if (target.startsWith('db-')) {
+        rotateDb(ops(), target.slice(3));
+        console.log(`已轮换数据库静态角色 ${target.slice(3)} 的口令（已有连接不断开；新连接取新口令）`);
+      } else if (target === 'model-token' || target === 'audit-checkpoint') {
+        const v = rotateTransit(ops(), `guling-${target}` as 'guling-model-token');
+        console.log(`guling-${target} 新版本 ${v}`);
+        if (target === 'audit-checkpoint') {
+          // The server and the archiver load the audit key set at start (spec 019 AC7): restart both.
+          r.compose(['restart', 'server', 'archiver']);
+        }
+      } else if (target.startsWith('approle-')) {
+        const svc = target.slice(8).replace(/-/g, '_') as (typeof SERVICES)[number];
+        if (!(svc in APPROLES)) throw new BaoError(`unknown service ${target.slice(8)}`);
+        const { revoked } = rotateAppRole(ops(), p, svc);
+        console.log(`已签发新 secret_id、销毁旧 secret_id、吊销 ${revoked} 个已签发令牌；重建 ${COMPOSE_SERVICE[svc]}`);
+        if (r.compose(['up', '-d', '--no-deps', '--force-recreate', '--wait', COMPOSE_SERVICE[svc]]) !== 0) throw new BaoError('recreating the service failed');
+      } else throw new BaoError('用法：secrets:rotate db-<角色> | model-token | audit-checkpoint | approle-<服务>');
+      break;
+    }
+    case 'retire': {
+      const below = Number(flag('--below'));
+      if (target !== 'model-token' && target !== 'audit-checkpoint') throw new BaoError('用法：secrets:retire model-token|audit-checkpoint --below <N>');
+      retire(ops(), `guling-${target}` as 'guling-model-token', below, target === 'model-token' ? runningModelKeyVersions(r) : []);
+      console.log(`guling-${target} 低于 ${below} 的版本已退役`);
+      break;
+    }
+    case 'model-key': {
+      const code = flag('--tenant');
+      const name = flag('--name');
+      if (code === undefined || name === undefined || (target !== 'put' && target !== 'delete')) throw new BaoError('用法：secrets:model-key put|delete --tenant <租户代码> --name <名称>（put 从标准输入读入）');
+      const path = modelKeyPath(tenantIdOf(r, code), name);
+      if (target === 'put') putModelKey(ops(), path, await stdin());
+      else deleteModelKey(ops(), path);
+      console.log(`${target === 'put' ? '已写入' : '已删除（全部版本）'} kv/${path}（key_ref：openbao:kv/${path}）`);
+      break;
+    }
+    case 'platform': {
+      const field = rest[0];
+      if (target === '' || field === undefined || !/^[a-z0-9/-]+$/.test(target) || !/^[A-Za-z][A-Za-z0-9_]*$/.test(field)) throw new BaoError('用法：secrets:platform put <路径> <字段>（标准输入）[--destroy-old]');
+      const bao = ops();
+      const value = (await stdin()).replace(/\r?\n$/, '');
+      if (value === '') throw new BaoError('empty value');
+      const exists = bao.kvExists('platform', target);
+      bao.must(['kv', exists ? 'patch' : 'put', '-mount=platform', target, `${field}=-`], value);
+      if (rest.includes('--destroy-old')) {
+        const meta = bao.json<{ data: { current_version: number } }>(['kv', 'metadata', 'get', '-mount=platform', target]).data.current_version;
+        if (meta > 1) bao.must(['kv', 'destroy', `-mount=platform`, `-versions=${Array.from({ length: meta - 1 }, (_, i) => i + 1).join(',')}`, target]);
+      }
+      console.log(`已写入 platform/${target}#${field}；重启使用它的服务后确认，再以 --destroy-old 销毁旧版本`);
+      break;
+    }
+    case 'snapshot': {
+      const out = flag('--out') ?? target;
+      if (out === '' || out === undefined) throw new BaoError('用法：secrets:snapshot --out <目录>');
+      const s = snapshot(r, ops(), resolve(out));
+      console.log(`快照 ${s.file}（${s.bytes} 字节）SHA-256 ${s.sha256}；按运维文档离线托管（与解封份额分开存放）`);
+      break;
+    }
+    case 'restore-drill': {
+      const { sha256 } = await restoreDrill(r, p, console.log);
+      const env = ensureEnv(envPath);
+      configureOpenBao(r, p, { env, policyDir: resolve(composeDir, 'openbao/policies'), log: console.log });
+      r.compose(['up', '-d', '--wait']);
+      console.log(`恢复演练完成（快照 ${sha256}）；接着运行 pnpm stack:smoke`);
+      break;
+    }
+    case 'renew': {
+      if (target === 'seaweedfs') {
+        ensureSeaweedSecurity(new Bao(r, rootToken(p)), p, console.log, true);
+        r.compose(['restart', 'seaweedfs']);
+      } else if (target === 'openbao') {
+        await openbaoUp(r, p, console.log);
+      } else throw new BaoError('用法：secrets:renew seaweedfs|openbao');
+      break;
+    }
+    case 'dev-secrets': {
+      const files = devSecrets(ops(), p);
+      console.log(`已写入 deploy/compose/.generated/dev-secrets/（0700）：${files.join(', ')}；宿主机开发以 SECRETS_BACKEND=file GULING_ALLOW_FILE_SECRETS=1 SECRETS_DIR=<该目录> 使用`);
+      break;
+    }
+    default:
+      console.log('用法：pnpm secrets:<rotate|retire|model-key|platform|snapshot|restore-drill|renew> …；pnpm stack:dev-secrets');
+  }
+}
+
+if (import.meta.main) {
+  main().catch((error: unknown) => {
+    console.error(`失败：${(error as Error).message}`);
+    process.exit(1);
+  });
+}

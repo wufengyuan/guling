@@ -2,7 +2,7 @@
 import { createPublicKey } from 'node:crypto';
 import { CredentialService, HandleService, TenancyService, ToolBusService, createRuleInputGuard, WebSessionService, type AuditSink, type InputGuard } from '@guling/core';
 import { Ed25519TokenSigner, HANDLE_SCHEME, HandleKeyring } from '@guling/crypto';
-import { Database, PgAuditSink, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgSessionStore, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
+import { Database, PgAuditSink, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgDataPlaneSessionReader, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
 import { RegistryCatalog, validateRegistrations, type ConnectorRegistration } from './catalog.ts';
 import { HttpConnectorInvoker } from './connectors.ts';
 import { listenInternal } from './internal.ts';
@@ -29,10 +29,10 @@ export interface DataPlaneConfig {
   internalDomains?: string[];
 }
 
-/** `HANDLE_MASTER_KEY_FILE` content: 64 hex characters. Anything else refuses to start. */
+/** The handle master key (`platform/data-plane/handles` field `masterKey`): 64 hex characters. Anything else refuses to start. */
 export function parseHandleMasterKey(text: string): Buffer {
   const hex = text.trim();
-  if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error('HANDLE_MASTER_KEY_FILE must contain 64 lowercase hex characters (32 bytes)');
+  if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error('the handle master key must be 64 lowercase hex characters (32 bytes)');
   return Buffer.from(hex, 'hex');
 }
 
@@ -67,7 +67,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     contexts: new PgToolContextSource(db),
     credentials,
     tenancy,
-    sessions: new PgSessionStore(db),
+    sessions: new PgDataPlaneSessionReader(db),
     configs: new PgSpaceConfigStore(db),
     catalog,
     connectors: new HttpConnectorInvoker({ catalog, signer }),

@@ -10,11 +10,7 @@ import { localDbConfig } from '../src/local.ts';
 export const cfg = localDbConfig();
 export const db = new Database(cfg);
 /** Same database, as guling_archiver (owner connection switched to the role at startup). */
-export const archiverDb = () => {
-  const url = new URL(cfg.ownerUrl!);
-  url.searchParams.set('options', '-c role=guling_archiver');
-  return new Database({ appUrl: url.toString(), maxConnections: 4 });
-};
+export const archiverDb = () => new Database({ appUrl: localDbConfig('guling_archiver').appUrl, maxConnections: 4 });
 
 export interface Fixture {
   tenantId: string;

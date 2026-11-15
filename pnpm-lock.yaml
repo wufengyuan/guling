@@ -212,6 +212,9 @@ importers:
       '@guling/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@guling/secrets':
+        specifier: workspace:*
+        version: link:../../packages/secrets
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(supports-color@10.2.2)(zod@4.6.7)
@@ -234,6 +237,9 @@ importers:
       '@guling/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@guling/secrets':
+        specifier: workspace:*
+        version: link:../../packages/secrets
 
   apps/runtime-host:
     dependencies:
@@ -277,6 +283,9 @@ importers:
       '@guling/runtime-launcher':
         specifier: workspace:*
         version: link:../../packages/runtime-launcher
+      '@guling/secrets':
+        specifier: workspace:*
+        version: link:../../packages/secrets
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(supports-color@10.2.2)(zod@4.1.12)
@@ -539,6 +548,12 @@ importers:
       '@types/ws':
         specifier: 8.18.1
         version: 8.18.1
+
+  packages/secrets:
+    dependencies:
+      '@guling/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/sim-model: {}
 

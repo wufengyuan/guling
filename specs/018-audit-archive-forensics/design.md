@@ -646,3 +646,8 @@ OpenAPI `docs/04-api/openapi/internal.yaml`（`x-req` 标注），之后 `pnpm g
   - L4：server 未配置审计公钥时只有 `NODE_ENV=test` 使用临时密钥，其他环境拒绝启动。
   - L5：校验工具对没有任何检查点的包返回 1（没有已签名的锚点），不再返回 4；规格 AC9 退出码 1 的说明同步。
   - R1（复审）：`purge_session` 在覆盖检查之前，若该会话有 `kind = 'session'` 的确认即返回 `acknowledged`、不删除（叶子从确认水位续出后，最大 `to_seq` 可能覆盖到最大序号，而水位之前的行从未签名）；`PurgeOutcome` 增加 `acknowledged`。
+- 2026-11-15 规格 019（步骤 4.3a）接管：
+  - 检查点签名改为 Transit `guling-audit-checkpoint`（`CheckpointSignerPort` 增加可选的 `prepare()`，`sign` 可异步；签名前固定版本、`kid` 计算不变，返回值先验证）；公钥集合 = Transit 各版本 + `platform/archiver/legacy-audit-keys`；Transit 新版本须重启 archiver 与 server 才进入公钥集合（`secrets:rotate audit-checkpoint` 自动重启）。
+  - archiver 不再挂载任何文件：`DATABASE_URL`（无口令）+ 静态角色 `guling-archiver`；S3 密钥与服务令牌公钥来自 `platform/archiver/*`；`pnpm stack:up` 不再设置 archiver 口令（创建静态角色时立即轮换，4.5 的口令即失效）。
+  - SeaweedFS 增加 gRPC mTLS（`pki-seaweed/`）与 volume / filer JWT。
+

@@ -21,3 +21,6 @@ __pycache__/
 
 # 本地预览配置（Claude 桌面应用）
 .claude/launch.json
+
+# 临时工作区（实验、git worktree）
+.tmp/

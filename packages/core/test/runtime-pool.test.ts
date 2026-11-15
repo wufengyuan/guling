@@ -8,7 +8,7 @@ const T2 = '22222222-2222-4222-8222-222222222222';
 const profile = KernelProfile.parse({ modelGateway: { baseUrl: 'http://gw/v1', apiKeyEnv: 'K', models: [{ id: 'm' }], defaultModel: 'm' } });
 const pools: RuntimePool[] = [];
 
-function setup(options = {}, instanceSecrets?: (id: string) => Record<string, string>) {
+function setup(options = {}, instanceSecrets?: (id: string, profile: unknown, tenantId: string) => Record<string, string> | Promise<Record<string, string>>) {
   const store = new MemoryInstances();
   const launcher = new MemoryLauncher();
   const kernels = new MemoryKernels();
@@ -63,6 +63,17 @@ describe('REQ-SES-001 运行时池路由', () => {
     const broken = setup({}, () => {
       throw new Error('no key');
     });
+    await expect(broken.pool.acquire(T1, '1.0.0', profile)).rejects.toMatchObject({ status: 503 });
+    expect([...broken.store.rows.values()].map((r) => r.status)).toEqual(['failed']);
+  });
+
+  it('REQ-MOD-001 async secrets (Transit, spec 019 AC6) receive the tenant; a rejection fails the instance with 503', async () => {
+    const seen: string[] = [];
+    const { pool, launcher } = setup({}, async (id, _p, tenantId) => (seen.push(tenantId), { K: `glm3_${id}` }));
+    const { instanceId } = await pool.acquire(T1, '1.0.0', profile);
+    expect(seen).toEqual([T1]);
+    expect(launcher.plans.at(-1)!.instanceSecrets).toEqual({ K: `glm3_${instanceId}` });
+    const broken = setup({}, () => Promise.reject(new Error('sealed')));
     await expect(broken.pool.acquire(T1, '1.0.0', profile)).rejects.toMatchObject({ status: 503 });
     expect([...broken.store.rows.values()].map((r) => r.status)).toEqual(['failed']);
   });

@@ -28,7 +28,7 @@ import { composeServices } from '../src/composition.ts';
 import type { ServerDeps } from '../src/context.ts';
 import { buildInternalApp } from '../src/internal.ts';
 import { localTestLauncher } from './local-launcher.ts';
-import { MODEL_TOKEN_KEY, busPorts, busRuntime, testKeys, type BusKeys } from './tool-bus-stack.ts';
+import { MODEL_TOKEN_PRIVATE, MODEL_TOKEN_PUBLIC, busPorts, busRuntime, testKeys, type BusKeys } from './tool-bus-stack.ts';
 
 // ---------------------------------------------------------------------------------------------------------------
 // Recording proxies: sit on every inter-service hop, keep the headers (where the credentials travel) and the bodies.
@@ -129,9 +129,9 @@ beforeAll(async () => {
   await bootstrap(config, { tenantCode: T.code, tenantName: '泄漏扫描租户', admin: T.admin, password: T.password });
 
   // Model gateway (spec 013): sim is the in-domain default; the same scripted model also plays the "cloud" backend.
-  gwDb = new Database({ appUrl: config.appUrl });
+  gwDb = new Database({ appUrl: localDbConfig('guling_gateway').appUrl });
   const svc = new ModelGatewayService({
-    tokenKey: MODEL_TOKEN_KEY,
+    tokenKeys: MODEL_TOKEN_PUBLIC,
     instances: new PgModelInstanceAuth(gwDb),
     routes: new PgModelRouteSource(gwDb),
     usage: new PgUsageSink(gwDb),
@@ -187,7 +187,7 @@ beforeAll(async () => {
 
   dp = composeDataPlane(
     {
-      db: { appUrl: config.appUrl },
+      db: { appUrl: localDbConfig('guling_dataplane').appUrl },
       serverInternalUrl: proxies.serverInternal.url,
       connectors: [{ name: CONNECTOR_NAME, url: `${proxies.connector.url}${new URL(connector.url).pathname}` }],
       signingKeyPem: keys.dataPlane.privatePem,
@@ -245,7 +245,7 @@ async function readSse(sessionId: string, cookie: string): Promise<string> {
 
 const SHAPES: [string, RegExp][] = [
   ['gls_ shape', /gls_[A-Za-z0-9_-]{16,}/],
-  ['glm_ shape', /glm_[A-Za-z0-9-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{16,}/],
+  ['glm_ shape', /glm3?_[A-Za-z0-9-]{4,}\.[A-Za-z0-9_-]{4,}\.(?:[0-9]{1,6}\.)?[A-Za-z0-9_-]{16,}/],
   ['JWT shape', /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/],
 ];
 
@@ -341,7 +341,8 @@ describe('NFR-SEC-002 全链路泄漏扫描（规格 015 AC3，真实数据库 +
     // Deployment keys (never travel at all): the body of each private key, and the raw keys in hex and base64.
     add('deployment key', pemBody(deploymentKeys.server.privatePem));
     add('deployment key', pemBody(deploymentKeys.dataPlane.privatePem));
-    for (const k of [MODEL_TOKEN_KEY, localHandleMasterKey()]) {
+    add('deployment key', pemBody(MODEL_TOKEN_PRIVATE.export({ type: 'pkcs8', format: 'pem' }).toString()));
+    for (const k of [localHandleMasterKey()]) {
       add('deployment key', k.toString('hex'));
       add('deployment key', k.toString('base64'));
     }
@@ -349,7 +350,7 @@ describe('NFR-SEC-002 全链路泄漏扫描（规格 015 AC3，真实数据库 +
     // The scan only means something if every kind was actually seen.
     for (const kind of kinds) expect(secrets.get(kind)?.size ?? 0, kind).toBeGreaterThan(0);
     expect([...secrets.get('gls_ session credential')!].every((v) => v.startsWith('gls_'))).toBe(true);
-    expect([...secrets.get('glm_ instance model credential')!].every((v) => v.startsWith('glm_'))).toBe(true);
+    expect([...secrets.get('glm_ instance model credential')!].every((v) => v.startsWith('glm3_'))).toBe(true);
     // Two spaces with different model routes: two instances, two model credentials.
     expect(secrets.get('glm_ instance model credential')!.size).toBeGreaterThanOrEqual(2);
 

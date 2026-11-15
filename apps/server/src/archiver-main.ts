@@ -6,8 +6,10 @@ import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { ArchiveService } from '@guling/core';
 import { Database, plaintextPayloadColumnExists, PgArchiveTenants, PgAuditRangeReader, PgCheckpointStore, PgRetentionStore, PgSessionEventSource, PgTenantLock } from '@guling/db';
+import { connectSecrets, requiredSecret } from '@guling/secrets';
 import { plaintextGate, validateArchiverConfig } from './archive/config.ts';
 import { S3ArchiveStore } from './archive/s3.ts';
+import { auditPublicKeys, type AuditKeySet, TransitCheckpointSigner } from './audit-keys.ts';
 
 const log = (event: Record<string, unknown>) => console.log(JSON.stringify({ time: new Date().toISOString(), service: 'archiver', ...event }));
 
@@ -23,7 +25,24 @@ if (args.cutoff !== undefined && (args.cutoff !== 'now' || args.once !== true)) 
   process.exit(2);
 }
 
-const checked = validateArchiverConfig(process.env);
+// Spec 019: AppRole bound to the archiver's address; every secret comes from OpenBao, nothing is mounted.
+const secrets = await connectSecrets(process.env, log);
+const platform = (path: string, field: string) => requiredSecret(secrets, 'platform', path, field, log);
+let auditKeys: AuditKeySet;
+try {
+  auditKeys = await auditPublicKeys(secrets);
+} catch {
+  log({ level: 'fatal', event: 'secrets.unavailable', category: 'audit-keys' });
+  process.exit(1);
+}
+const checked = validateArchiverConfig(process.env, {
+  auditPublicKeys: auditKeys.bundle,
+  ...(auditKeys.retired ? { retired: auditKeys.retired } : {}),
+  serverPublicKey: await platform('archiver/peer-public-keys', 'serverPublicKeyPem'),
+  dataPlanePublicKey: await platform('archiver/peer-public-keys', 'dataPlanePublicKeyPem'),
+  s3SecretKey: await platform('archiver/s3', 'secretKey'),
+  signer: (keyring) => new TransitCheckpointSigner(secrets, (kid) => keyring.has(kid)),
+});
 if (!checked.ok) {
   log({ level: 'fatal', event: 'archiver.config-refused', error: checked.error });
   process.exit(1);
@@ -37,7 +56,7 @@ if (args.probe === true) {
   process.exit(r.ok ? 0 : 1);
 }
 
-const db = new Database({ appUrl: config.databaseUrl, maxConnections: 4 });
+const db = new Database({ appUrl: config.databaseUrl, maxConnections: 4, password: () => secrets.current('guling-archiver'), onAuthFailure: () => secrets.refresh('guling-archiver') });
 const gate = plaintextGate(await plaintextPayloadColumnExists(db), config.allowPlaintext);
 if (!gate.ok) {
   log(gate.event);

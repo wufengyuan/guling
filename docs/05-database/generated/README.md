@@ -10,7 +10,7 @@
 | [public.space_members](public.space_members.md)                     | 4       |                                                                                                   | BASE TABLE |
 | [public.web_sessions](public.web_sessions.md)                       | 8       |                                                                                                   | BASE TABLE |
 | [public.kernel_credentials](public.kernel_credentials.md)           | 10      |                                                                                                   | BASE TABLE |
-| [public.kernel_instances](public.kernel_instances.md)               | 11      |                                                                                                   | BASE TABLE |
+| [public.kernel_instances](public.kernel_instances.md)               | 12      |                                                                                                   | BASE TABLE |
 | [public.sessions](public.sessions.md)                               | 14      |                                                                                                   | BASE TABLE |
 | [public.session_events](public.session_events.md)                   | 6       |                                                                                                   | BASE TABLE |
 | [public.instruction_texts](public.instruction_texts.md)             | 6       |                                                                                                   | BASE TABLE |
@@ -222,6 +222,7 @@
 | public.set_tenant_session_retention      | record           | p_days integer, p_actor uuid                                             | FUNCTION |
 | public.sessions_to_purge                 | uuid             | p_limit integer                                                          | FUNCTION |
 | public.purge_session                     | record           | p_session uuid, p_max_lag_days integer                                   | FUNCTION |
+| public.ops_model_key_versions            | int4             |                                                                          | FUNCTION |
 
 ## Relations
 

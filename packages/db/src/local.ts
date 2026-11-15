@@ -3,21 +3,38 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { DbConfig } from './pool.ts';
 
-export function localDbConfig(root = resolve(import.meta.dirname, '../../..')): DbConfig {
+/** The service roles (spec 019): each service connects as its own least-privilege role. */
+export type ServiceRole = 'guling_app' | 'guling_dataplane' | 'guling_gateway' | 'guling_archiver';
+
+/**
+ * Local tests, benchmarks and host-mode tools reach the compose database through dev-ports as the owner and switch to
+ * `role` at connection start (`options=-c role=…`): the role's grants and RLS apply, and no service password is needed
+ * — since step 4.3a those live only in OpenBao (static roles, rotated). Local only: pg_hba accepts the owner solely
+ * from migrate, dev-ports and the container socket; production services authenticate as their own role.
+ */
+export function localDbConfig(role: ServiceRole = 'guling_app', root = resolve(import.meta.dirname, '../../..')): DbConfig {
   if (process.env.DATABASE_URL_APP) return { appUrl: process.env.DATABASE_URL_APP, ...(process.env.DATABASE_URL_OWNER ? { ownerUrl: process.env.DATABASE_URL_OWNER } : {}) };
+  const env = localEnv(root);
+  const ownerUrl = `postgres://guling_owner:${encodeURIComponent(env.PG_OWNER_PASSWORD ?? '')}@127.0.0.1:${env.PG_PORT ?? '15432'}/guling`;
+  const appUrl = new URL(ownerUrl);
+  appUrl.searchParams.set('options', `-c role=${role}`);
+  return { appUrl: appUrl.toString(), ownerUrl };
+}
+
+function localEnv(root: string): Record<string, string> {
   const envFile = resolve(root, 'deploy/compose/.env');
   if (!existsSync(envFile)) throw new Error('deploy/compose/.env not found: run pnpm stack:up first');
-  const env = Object.fromEntries(
+  return Object.fromEntries(
     readFileSync(envFile, 'utf8')
       .split('\n')
       .filter((l) => l.includes('=') && !l.startsWith('#'))
       .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
   );
-  const port = env.PG_PORT ?? '15432';
-  return {
-    appUrl: `postgres://guling_app:${encodeURIComponent(env.PG_APP_PASSWORD ?? '')}@127.0.0.1:${port}/guling`,
-    ownerUrl: `postgres://guling_owner:${encodeURIComponent(env.PG_OWNER_PASSWORD ?? '')}@127.0.0.1:${port}/guling`,
-  };
+}
+
+/** A value of the local custody copy `.env` (tests that prove a retired value no longer works, spec 019 AC8). */
+export function localEnvValue(key: string, root = resolve(import.meta.dirname, '../../..')): string | undefined {
+  return localEnv(root)[key];
 }
 
 /**

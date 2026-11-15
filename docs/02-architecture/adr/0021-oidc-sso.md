@@ -109,3 +109,15 @@ server 作为 OIDC 机密客户端（授权码 + PKCE，`response_mode=query`）
 - 单测（假 IdP）：state / nonce / PKCE / RFC 9207 / 算法白名单 / 时钟容差 / 重复参数 / 租户混淆；成员映射、绑定、特权成员拒绝；审计失败即拒绝且绑定回滚；口令登录审计等量；日志不含授权码、`state`、声明。
 - 隔离测试：他租户发行者的令牌不能登录本租户；未开启 SSO、停用、特权成员被拒；数据库权限。
 - 冒烟（profile `sso`）：经 Keycloak 登录合成用户取得 `/api/me`；未开通用户被拒；edge 独立源只放行白名单路径且不转发古灵会话 Cookie。
+
+## 补充（2026-11-15，ADR-0024，步骤 4.3a）
+
+- OIDC 客户端密钥改由 `OIDC_PROVIDERS[].clientSecretRef`（格式 `platform:server/oidc/<租户代码>#clientSecret`，须指向本条目自己的租户）从 OpenBao 读取；`clientSecretFile` 只在文件后端（宿主机开发）下使用，两者必须且只能有一个。
+- 状态 Cookie 密钥与主体 HMAC 密钥改从 `platform/server/oidc-keys`（`stateKey`、`subjectKey`）读取；主体密钥原值迁入，已绑定成员不受影响（规格 019 AC4）。
+
+## 补充（2026-11-15，ADR-0030，步骤 4.6，规格 025）
+
+- 启用安全 Cookie（`COOKIE_SECURE=true`）时：会话 Cookie 名为 `__Host-guling_session`，OIDC 状态 Cookie 名为 `__Host-guling_oidc`。
+- 两种模式下，状态 Cookie 的路径都由"该租户的回调路径"改为 `/`：`__Host-` 前缀要求 `Path=/`、`Secure`、无 `Domain`。`HttpOnly`、`SameSite=Lax`、10 分钟有效与加密不变。
+- 安全模式下只读取带前缀的名称，不回退读取旧名；请求带旧名时，按其原路径以 `Max-Age=0` 清除（会话为 `/`，旧状态 Cookie 为该租户的回调路径）。
+- 理由：防止兄弟主机写入 Cookie（4.1 安全审查 L4）。代价：同一浏览器的两个并发登录中，后发起者覆盖先发起者，先发起者的回调因 `state` 不符被拒；状态 Cookie 在 10 分钟内随同源请求发送。安全模式部署升级后全部用户须重新登录一次。

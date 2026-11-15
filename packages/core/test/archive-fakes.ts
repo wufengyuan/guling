@@ -116,9 +116,9 @@ export class FakeDb {
       }
       return out;
     },
-    insert: async (t: string, make: (createdAt: Date) => { checkpoint: Omit<StoredCheckpoint, 'createdAt'>; leaves: ArchiveLeaf[] }) => {
+    insert: async (t: string, make: (createdAt: Date) => { checkpoint: Omit<StoredCheckpoint, 'createdAt'>; leaves: ArchiveLeaf[] } | Promise<{ checkpoint: Omit<StoredCheckpoint, 'createdAt'>; leaves: ArchiveLeaf[] }>) => {
       if (this.failInsert) throw new Error('synthetic insert failure');
-      const { checkpoint, leaves } = make(this.now);
+      const { checkpoint, leaves } = await make(this.now);
       const list = this.cps(t);
       const prev = list.at(-1);
       // The database trigger's checks.

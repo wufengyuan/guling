@@ -1,9 +1,10 @@
 // Spec 015 smoke checks: network topology (offline), per-container internet probe, edge / dev-ports not a relay,
 // and no credentials in any container log. Pure helpers are exported for unit tests.
 import { execFile } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Check, CheckResult } from './check-types.ts';
+import { openbaoSecretValues } from './openbao-checks.ts';
 
 const PROJECT = 'guling';
 /** Asynchronous: these checks run beside others whose timeouts a blocked event loop would trip. */
@@ -210,7 +211,8 @@ const parseJsonString = (out: string) => {
   }
 };
 
-export const DEV_PORTS_TARGETS = ['172.30.10.70:5432', '172.30.10.71:6379', '172.30.50.10:8333', '172.30.10.73:8200'];
+// Spec 019: OpenBao is no longer forwarded (the host reaches only its in-container listener through docker compose exec).
+export const DEV_PORTS_TARGETS = ['172.30.10.70:5432', '172.30.10.71:6379', '172.30.50.10:8333'];
 
 /** Every `proxy_pass` of the dev-ports config is a fixed target; no resolver. */
 export function devPortsProblems(raw: string): string[] {
@@ -272,26 +274,26 @@ export function scanLog(service: string, log: string, secrets: SecretValue[]): s
 /** The longest base64 line of a PEM private key: matching a whole PEM would miss a key logged on one line. */
 const pemBody = (pem: string) => pem.split('\n').filter((l) => !l.startsWith('-----')).toSorted((a, b) => b.length - a.length)[0] ?? '';
 
-export function deploymentSecrets(env: Record<string, string>, secretsDir: string): SecretValue[] {
-  const keys = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET', 'DEMO_ADMIN_PASSWORD', 'HANDLE_MASTER_KEY', 'MODEL_TOKEN_KEY', 'OIDC_DEMO_CLIENT_SECRET', 'OIDC_STATE_KEY', 'OIDC_SUBJECT_KEY', 'SSO_DEMO_PASSWORD', 'SSO_STRANGER_PASSWORD'];
-  const list: SecretValue[] = keys.filter((k) => env[k]).map((k) => ({ name: k, value: env[k]!, ...(k === 'BAO_ROOT_TOKEN' ? { exemptIn: ['openbao'] } : {}) }));
-  // Both private keys must be there (review 3.6 L1): a missing file must fail the check, not shrink the secret set.
+export function deploymentSecrets(env: Record<string, string>, secretsDir: string, fromOpenBao: { name: string; value: string }[] = []): SecretValue[] {
+  // .env (local custody copy), retired values included: they must never show up either (spec 019 AC11).
+  const keys = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET', 'DEMO_ADMIN_PASSWORD', 'HANDLE_MASTER_KEY', 'MODEL_TOKEN_KEY', 'OIDC_DEMO_CLIENT_SECRET', 'OIDC_STATE_KEY', 'OIDC_SUBJECT_KEY', 'SSO_DEMO_PASSWORD', 'SSO_STRANGER_PASSWORD', 'ARCHIVE_S3_SECRET_KEY'];
+  const list: SecretValue[] = keys.filter((k) => env[k]).map((k) => ({ name: k, value: env[k]! }));
+  // Both service-token private keys must be there (review 3.6 L1): a missing file must fail the check, not shrink the set.
   const files = readdirSync(secretsDir).filter((f) => f.endsWith('_signing_key'));
   for (const required of ['server_signing_key', 'data_plane_signing_key']) if (!files.includes(required)) throw new Error(`missing ${required}`);
   for (const f of files) list.push({ name: f, value: pemBody(readFileSync(resolve(secretsDir, f), 'utf8')) });
-  // Spec 018: the audit signing key (above, *_signing_key), the archiver's database password and its S3 secret.
-  if (!files.includes('audit_signing_key')) throw new Error('missing audit_signing_key');
-  const archiverUrl = readFileSync(resolve(secretsDir, 'database_url_archiver'), 'utf8').trim();
-  list.push({ name: 'database_url_archiver', value: decodeURIComponent(new URL(archiverUrl).password) });
-  list.push({ name: 'archive_s3_secret_key', value: readFileSync(resolve(secretsDir, 'archive_s3_secret_key'), 'utf8').trim() });
+  // Spec 018 leftovers on pre-4.3a volumes (custody copies awaiting destruction).
+  if (existsSync(resolve(secretsDir, 'database_url_archiver'))) list.push({ name: 'database_url_archiver (legacy)', value: decodeURIComponent(new URL(readFileSync(resolve(secretsDir, 'database_url_archiver'), 'utf8').trim()).password) });
+  // Spec 019 AC11: OpenBao — static-role passwords, KV values, secret_ids, unseal key, root token — and the SeaweedFS JWT keys (in KV).
+  for (const s of fromOpenBao) list.push(s);
   return list;
 }
 
 export const logsNoSecretsCheck: Check = async (env) => {
-  const name = 'NFR-SEC-002 全部容器日志不含凭据形态与部署密钥（OpenBao 开发模式根令牌豁免）';
+  const name = 'NFR-SEC-002 全部容器日志与 docker inspect 不含凭据形态与部署密钥（含 OpenBao 口令、secret_id、解封密钥、根令牌、KV 值）';
   let secrets: SecretValue[];
   try {
-    secrets = deploymentSecrets(env, resolve(import.meta.dirname, '../../../deploy/compose/.generated/secrets'));
+    secrets = deploymentSecrets(env, resolve(import.meta.dirname, '../../../deploy/compose/.generated/secrets'), await openbaoSecretValues());
   } catch (error) {
     return { name, ok: false, detail: `密钥集合不完整：${String(error)}` };
   }
@@ -305,6 +307,12 @@ export const logsNoSecretsCheck: Check = async (env) => {
     }
     const found = scanLog(serviceOf(c), r.stdout + r.stderr, secrets);
     if (found.length > 0) hits.push(`${serviceOf(c)}: ${found.join(',')}`);
+    // docker inspect (environment, command, labels): secret values only, never in configuration.
+    const inspected = await docker(['inspect', c]);
+    // valkey's own password is on its command line (unused by the applications; registered in the key list, moved
+    // into OpenBao when an application uses valkey — spec 019 design "密钥清单").
+    const inInspect = secrets.filter((s) => s.value.length >= 8 && !(s.name === 'VALKEY_PASSWORD' && serviceOf(c) === 'valkey') && inspected.stdout.includes(s.value)).map((s) => s.name);
+    if (inInspect.length > 0) hits.push(`${serviceOf(c)} inspect: ${inInspect.join(',')}`);
   }
-  return { name, ok: containers.length > 0 && secrets.length >= 20 && hits.length === 0, detail: hits.length > 0 ? hits.join('; ') : `${containers.length} 个容器、${secrets.length} 个密钥值，未命中` };
+  return { name, ok: containers.length > 0 && secrets.length >= 30 && hits.length === 0, detail: hits.length > 0 ? hits.join('; ') : `${containers.length} 个容器、${secrets.length} 个密钥值，未命中` };
 };

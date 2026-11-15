@@ -125,7 +125,7 @@ export interface paths {
         /** @description 平台管理员列出租户。 */
         get: operations["listTenants"];
         put?: never;
-        /** @description 平台管理员开通租户。 */
+        /** @description 平台管理员开通租户。同一流程中在 OpenBao Transit 创建该租户的密钥 `guling-tenant-<租户 id>`（规格 019，供 4.3b）；创建失败则租户不创建，返回 503。 */
         post: operations["createTenant"];
         delete?: never;
         options?: never;

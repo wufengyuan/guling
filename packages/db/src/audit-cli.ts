@@ -22,7 +22,8 @@ const fromFile = process.env.DATABASE_URL_APP_FILE ? readFileSync(process.env.DA
 const db = new Database(fromFile ? { appUrl: fromFile } : localDbConfig());
 
 function auditKeys(): CheckpointKeyring {
-  const file = process.env.AUDIT_PUBLIC_KEYS_FILE ?? resolve(import.meta.dirname, '../../../deploy/compose/.generated/secrets/audit_public_keys');
+  // Spec 019: `pnpm stack:up` exports the public bundle (Transit versions + legacy keys) to .generated/audit-public-keys.pem.
+  const file = process.env.AUDIT_PUBLIC_KEYS_FILE ?? resolve(import.meta.dirname, '../../../deploy/compose/.generated/audit-public-keys.pem');
   if (!existsSync(file)) throw new Error('--deep 需要审计公钥（AUDIT_PUBLIC_KEYS_FILE）');
   return CheckpointKeyring.fromPemBundle(readFileSync(file, 'utf8'));
 }

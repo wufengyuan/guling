@@ -183,3 +183,10 @@ adrs: [ADR-0020, ADR-0006, ADR-0009, ADR-0014, ADR-0016, ADR-0017]
 ## 验证方式
 
 `pnpm check`、`pnpm test:contract`（改了启动计划）、`pnpm test:isolation`、`pnpm stack:up && pnpm stack:smoke`、`pnpm e2e`。
+
+## 修订记录（规格 019，步骤 4.3a，2026-11-15）
+
+- 实例模型凭据改为 v3：`glm3_<实例 id>.<模型列表>.<密钥版本>.<Ed25519 签名>`，server 经 OpenBao Transit `guling-model-token` 签名并以公钥验证后写入启动计划，版本记入 `kernel_instances.model_key_version`；网关只持公钥集合（每 60 秒整体替换，遇未知版本提前刷新一次）。`glm_` 凭据按前缀一律 401（`reason: legacy-token`）；v2 校验与 `MODEL_TOKEN_KEY` 已删除。
+- 带 `key_ref` 的目录项可用：网关只取 RLS 下本租户目录行的 `key_ref`、校验路径前缀后从 OpenBao 读取（5 分钟缓存），失败 503 `key_unavailable` 并告警 `model.key-unavailable`。
+- 对后端的请求一律 `redirect: 'error'`（修复：原实现未设置，带密钥的请求可被重定向）。
+- 网关使用专用数据库角色 `guling_gateway`（迁移 0018）。

@@ -4,7 +4,7 @@ export { PRIVILEGED_SPACE_ROLES, SPACE_ADMIN_ROLES, TENANT_ROLES, authorize, can
 export { LOCK_MINUTES, LocalIdentityProvider, MAX_FAILED_LOGINS, RateLimiter, type AuthResult, type IdentityProvider, type LoginRecord, type LoginStore } from './identity.ts';
 export { SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, WebSessionService, type WebSession, type WebSessionRecord, type WebSessionStore } from './web-sessions.ts';
 export { CREDENTIAL_PATTERN, CredentialService, type CredentialCheck, type CredentialContext, type CredentialStore } from './credentials.ts';
-export { TenancyService, type GrantSupersession, type Member, type Space, type SpaceAccess, type SpaceMember, type Status, type Tenant, type TenancyRepo } from './tenancy.ts';
+export { TenancyService, type TenantKeyCreator, type GrantSupersession, type Member, type Space, type SpaceAccess, type SpaceMember, type Status, type Tenant, type TenancyRepo } from './tenancy.ts';
 export { InstructionService, ROOT_MARKER, SENSITIVE_PATTERNS, WorkspaceService, sensitiveFindings, type InstructionScope, type InstructionStore, type WorkspaceFs } from './workspace.ts';
 export {
   RuntimePool,
@@ -72,7 +72,7 @@ export { DATA_LEVELS, DECISION_KINDS, HANDLE_LEVEL, REASON, IDENTIFYING_PARAM_WO
 export { GatewayRefusal, ToolBusService, createRuleInputGuard, passThroughGuard, ruleInputGuard, type ApprovalGateway, type BreakGlassLookup, type ConnectorClaims, type ConnectorInvoker, type ConnectorResult, type DecisionEvents, type InputGuard, type PepDecisionPayload, type ToolCallResult, type ToolCatalog, type ToolContext, type ToolContextSource, type ToolWriteRecord, type ToolWriteStatus, type ToolWriteStore, type ToolWriteSweepSource, type WriteExecutor, type WriteOutcome } from './tool-bus.ts';
 export { HandleService, type HandleCollector, type HandleRow, type HandleStore } from './entity-handles.ts';
 export { compileFormats, idCardCheckDigit, scanRequest, type EgressHit, type IdentifierFormat } from './egress-guard.ts';
-export { DEFAULT_MODEL, GatewayError, ModelGatewayService, type GatewayAuth, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type ResolvedRoute, type UsageOutcome, type UsageRow, type UsageSink } from './model-gateway.ts';
+export { DEFAULT_MODEL, GatewayError, ModelGatewayService, ModelKeySource, type GatewayAuth, type ModelKeyReader, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type ResolvedRoute, type UsageOutcome, type UsageRow, type UsageSink } from './model-gateway.ts';
 export { INJECTION_PLACEHOLDER, INJECTION_RULES, MAX_INSPECTED_PARTS, inspectText, inspectValue, metadataProblem, parseInternalDomains, type GuardOptions, type InjectionHit } from './injection-guard.ts';
 export { AuthService, loginEvent, loginFailedEvent, type AuthServiceDeps, type LoginFailureReason, type LoginMethod, type LoginOutcome, type TenantDirectory } from './auth-service.ts';
 export {
@@ -181,3 +181,4 @@ export type {
 export { ArchiveService, DAY_MS, checkpointProblems, type ArchiveConfig, type ArchiveLog, type RoundResult, type TenantRound } from './archive/service.ts';
 export { CASE_REF, ForensicService, MAX_PACKAGE_PLAINTEXT, type ForensicExportRequest, type ForensicPackage, type ForensicReader, type ForensicSnapshot } from './archive/forensic.ts';
 export { ArchiveConsoleService, type ArchiveStatusStore, type AuditVerificationResult, type RetentionView, type VerifyMode, type VerifyReason } from './archive/console.ts';
+export { AUDIT_CHECKPOINT_KEY, MODEL_TOKEN_KEY, tenantKeyName, type DbPassword, type DbRole, type SecretMount, type SecretSource, type SecretsFatalReason, type SecretsHealth, type TransitKeys, type TransitSignature, type TransitSigner } from './secrets.ts';

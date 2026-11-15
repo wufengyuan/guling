@@ -1,15 +1,21 @@
 // Spec 013 AC2–AC6: the model gateway's decisions (no HTTP here).
-import { randomBytes } from 'node:crypto';
+import { createHmac, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { mintModelToken } from '@guling/crypto';
-import { DEFAULT_MODEL, GatewayError, ModelGatewayService, compileFormats, type AuditEvent, type ModelRoute, type UsageRow } from '../src/index.ts';
+import { modelTokenMessage } from '@guling/crypto';
+import { DEFAULT_MODEL, GatewayError, ModelGatewayService, ModelKeySource, compileFormats, type AuditEvent, type ModelRoute, type UsageRow } from '../src/index.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
-const KEY = randomBytes(32);
+const KEY = generateKeyPairSync('ed25519');
+const KEYS = new Map([[1, KEY.publicKey]]);
+/** A v3 credential signed with `priv` as key version `version` (what Transit would return). */
+function mintModelToken(priv: KeyObject, id: string, models: string[], version = 1): string {
+  const { list, message } = modelTokenMessage(id, models);
+  return `glm3_${id}.${Buffer.from(list).toString('base64url')}.${version}.${sign(null, message, priv).toString('base64url')}`;
+}
 const INSTANCE = 'g11111111-abcdef01-a1b2c3';
 const MODELS = ['guling-default', 'cloud-a', 'local-a', 'keyed', 'nowhere', 'disguised', 'missing'];
 
-function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boolean; usageFails?: boolean; egressEnabled?: boolean; routes?: Record<string, ModelRoute> } = {}) {
+function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boolean; usageFails?: boolean; egressEnabled?: boolean; routes?: Record<string, ModelRoute>; modelKeys?: ModelKeySource } = {}) {
   const audits: AuditEvent[] = [];
   const usage: UsageRow[] = [];
   const logs: Record<string, unknown>[] = [];
@@ -22,7 +28,8 @@ function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boo
     'disguised': { backend: 'openai-compatible', backendModel: 'gpt-x', egress: false, keyRef: null },
   };
   const svc = new ModelGatewayService({
-    tokenKey: KEY,
+    tokenKeys: (v) => KEYS.get(v),
+    ...(over.modelKeys ? { modelKeys: over.modelKeys } : {}),
     instances: { lookup: async (id) => (over.live === false || id !== INSTANCE ? undefined : { tenantId: T, egressAllowed: over.egressAllowed ?? true }) },
     routes: { get: async (_t, name) => routes[name], list: async () => Object.keys(routes) },
     usage: { add: async (row) => (over.usageFails ? Promise.reject(new Error('db down')) : void usage.push(row)) },
@@ -38,7 +45,7 @@ function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boo
     defaultLocal: { backend: 'sim', model: 'sim-orchestrator' },
     log: (e) => void logs.push(e),
   });
-  const bearer = `Bearer ${mintModelToken(KEY, INSTANCE, MODELS)}`;
+  const bearer = `Bearer ${mintModelToken(KEY.privateKey, INSTANCE, MODELS)}`;
   return { svc, audits, usage, logs, bearer };
 }
 
@@ -46,7 +53,7 @@ describe('REQ-MOD-001 实例凭据（规格 013 AC2）', () => {
   it('accepts a live instance\'s token; refuses missing, forged, foreign-key and stopped-instance tokens', async () => {
     const { svc, bearer } = setup();
     expect(await svc.authorize(bearer)).toEqual({ tenantId: T, instanceId: INSTANCE, egressAllowed: true, models: [...MODELS].toSorted() });
-    for (const h of [undefined, '', 'Bearer x', `Bearer ${mintModelToken(randomBytes(32), INSTANCE, MODELS)}`, `Basic ${mintModelToken(KEY, INSTANCE, MODELS)}`]) await expect(svc.authorize(h)).rejects.toMatchObject({ status: 401, code: 'invalid_credential' });
+    for (const h of [undefined, '', 'Bearer x', `Bearer ${mintModelToken(generateKeyPairSync('ed25519').privateKey, INSTANCE, MODELS)}`, `Basic ${mintModelToken(KEY.privateKey, INSTANCE, MODELS)}`]) await expect(svc.authorize(h)).rejects.toMatchObject({ status: 401, code: 'invalid_credential' });
     await expect(setup({ live: false }).svc.authorize(bearer)).rejects.toMatchObject({ status: 401 });
   });
 });
@@ -55,14 +62,14 @@ describe('REQ-MOD-001/002 路由（规格 013 AC3/AC5）', () => {
   it('routes catalog names, the platform default, and refuses unknown, keyed and unconfigured backends', async () => {
     const { svc, bearer } = setup();
     const auth = await svc.authorize(bearer);
-    expect(await svc.route(auth, DEFAULT_MODEL)).toEqual({ model: DEFAULT_MODEL, backend: 'sim', backendModel: 'sim-orchestrator', egress: false, rerouted: false });
-    expect(await svc.route(auth, 'cloud-a')).toEqual({ model: 'cloud-a', backend: 'openai-compatible', backendModel: 'gpt-x', egress: true, rerouted: false });
+    expect(await svc.route(auth, DEFAULT_MODEL)).toEqual({ model: DEFAULT_MODEL, backend: 'sim', backendModel: 'sim-orchestrator', egress: false, rerouted: false, keyRef: null });
+    expect(await svc.route(auth, 'cloud-a')).toEqual({ model: 'cloud-a', backend: 'openai-compatible', backendModel: 'gpt-x', egress: true, rerouted: false, keyRef: null });
     await expect(svc.route(auth, 'missing')).rejects.toMatchObject({ status: 404, code: 'model_not_found' });
     await expect(svc.route(auth, 'keyed')).rejects.toMatchObject({ status: 503, code: 'key_unavailable' });
     await expect(svc.route(auth, 'nowhere')).rejects.toMatchObject({ status: 503, code: 'backend_unavailable' });
     expect((await svc.listModels(auth)).toSorted()).toEqual([DEFAULT_MODEL, 'cloud-a', 'local-a', 'keyed', 'nowhere', 'disguised'].toSorted());
     // A catalog model not routed to this instance's space is refused, whatever it is (security review M2).
-    const narrow = await svc.authorize(`Bearer ${mintModelToken(KEY, INSTANCE, ['local-a'])}`);
+    const narrow = await svc.authorize(`Bearer ${mintModelToken(KEY.privateKey, INSTANCE, ['local-a'])}`);
     await expect(svc.route(narrow, 'cloud-a')).rejects.toMatchObject({ status: 403, code: 'model_not_allowed' });
     expect((await svc.route(narrow, DEFAULT_MODEL)).backend).toBe('sim'); // the platform default stays available
     expect(await svc.listModels(narrow)).toEqual([DEFAULT_MODEL, 'local-a']);
@@ -71,7 +78,7 @@ describe('REQ-MOD-001/002 路由（规格 013 AC3/AC5）', () => {
   it('all-in-domain: an egress model is rerouted to the local default when the tenant does not allow egress', async () => {
     const { svc, bearer } = setup({ egressAllowed: false });
     const auth = await svc.authorize(bearer);
-    expect(await svc.route(auth, 'cloud-a')).toEqual({ model: 'cloud-a', backend: 'sim', backendModel: 'sim-orchestrator', egress: false, rerouted: true });
+    expect(await svc.route(auth, 'cloud-a')).toEqual({ model: 'cloud-a', backend: 'sim', backendModel: 'sim-orchestrator', egress: false, rerouted: true, keyRef: null });
     expect((await svc.route(auth, 'disguised')).rerouted).toBe(true);
     expect((await svc.route(auth, 'nowhere')).rerouted).toBe(true); // catalog says egress, backend missing: still local
     const off = setup({ egressEnabled: false });
@@ -88,7 +95,7 @@ describe('REQ-MOD-001/002 路由（规格 013 AC3/AC5）', () => {
   });
 
   it('refuses a default model on an egress or unconfigured backend at construction', () => {
-    const base = { tokenKey: KEY, instances: { lookup: async () => undefined }, routes: { get: async () => undefined, list: async () => [] }, usage: { add: async () => undefined }, audit: { record: () => undefined }, formats: [] };
+    const base = { tokenKeys: (v: number) => KEYS.get(v), instances: { lookup: async () => undefined }, routes: { get: async () => undefined, list: async () => [] }, usage: { add: async () => undefined }, audit: { record: () => undefined }, formats: [] };
     expect(() => new ModelGatewayService({ ...base, backends: new Map([['sim', { egress: true }]]), defaultLocal: { backend: 'sim', model: 'x' } })).toThrow();
     expect(() => new ModelGatewayService({ ...base, backends: new Map([['openai-compatible', { egress: false }]]), defaultLocal: { backend: 'openai-compatible', model: 'x' } })).toThrow();
   });
@@ -139,3 +146,86 @@ describe('REQ-MOD-003 计量（规格 013 AC6）', () => {
     expect(down.logs).toContainEqual(expect.objectContaining({ event: 'usage.write-failed' }));
   });
 });
+
+describe('REQ-MOD-001 v3 凭据与退役格式（规格 019 AC6）', () => {
+  it('a legacy glm_ credential — even with a valid v2 MAC — is 401 with reason legacy-token', async () => {
+    const { svc, logs } = setup();
+    const k = randomBytes(32);
+    const list = MODELS.toSorted().join(',');
+    const legacy = `glm_${INSTANCE}.${Buffer.from(list).toString('base64url')}.${createHmac('sha256', k).update(`guling-model-token-v2\0${INSTANCE}\0${list}`).digest('base64url')}`;
+    await expect(svc.authorize(`Bearer ${legacy}`)).rejects.toMatchObject({ status: 401, code: 'invalid_credential', reason: 'legacy-token' });
+    expect(logs).toContainEqual(expect.objectContaining({ event: 'model.auth-refused', reason: 'legacy-token' }));
+  });
+
+  it('a version rotated in since the last refresh is accepted after one early refresh', async () => {
+    const v2 = generateKeyPairSync('ed25519');
+    let refreshed = 0;
+    const { svc } = setup();
+    (svc as unknown as { deps: { tokenKeys: (v: number) => KeyObject | undefined; refreshTokenKeys: () => Promise<boolean> } }).deps.refreshTokenKeys = async () => {
+      refreshed++;
+      KEYS.set(2, v2.publicKey);
+      return true;
+    };
+    await expect(svc.authorize(`Bearer ${mintModelToken(v2.privateKey, INSTANCE, MODELS, 2)}`)).resolves.toMatchObject({ instanceId: INSTANCE });
+    expect(refreshed).toBe(1);
+    KEYS.delete(2);
+  });
+
+  it('an unknown key version is 401 (no reason exposed)', async () => {
+    const { svc } = setup();
+    const err = await svc.authorize(`Bearer ${mintModelToken(KEY.privateKey, INSTANCE, MODELS, 2)}`).catch((e: GatewayError) => e);
+    expect(err).toMatchObject({ status: 401, code: 'invalid_credential', reason: undefined });
+  });
+});
+
+const routesWith = (keyRef: string) => ({ keyed: { backend: 'openai-compatible', backendModel: 'gpt-y', egress: true, keyRef } });
+
+describe('REQ-MOD-002 key_ref 只取自本租户目录行、前缀校验、缓存键、失败 503（规格 019 AC5）', () => {
+  const own = `openbao:kv/guling/${T}/models/vendor-a`;
+  const other = 'openbao:kv/guling/22222222-2222-4222-8222-222222222222/models/vendor-a';
+
+  it('reads the key of the tenant\'s own catalog row, caches it per (tenant, path) for 5 minutes', async () => {
+    let t = 0;
+    const reads: string[] = [];
+    const keys = new ModelKeySource({ read: async (p) => (reads.push(p), 'synthetic-provider-key') }, { now: () => t });
+    const { svc, bearer } = setup({ routes: routesWith(own), modelKeys: keys });
+    const auth = await svc.authorize(bearer);
+    const route = await svc.route(auth, 'keyed');
+    expect(route.keyRef).toBe(own);
+    expect(await svc.backendKey(auth, route)).toBe('synthetic-provider-key');
+    t = 4 * 60_000;
+    await svc.backendKey(auth, route);
+    expect(reads).toEqual([`guling/${T}/models/vendor-a`]);
+    t = 5 * 60_000 + 1;
+    await svc.backendKey(auth, route);
+    expect(reads).toHaveLength(2);
+  });
+
+  it('a key_ref naming another tenant (owner-tampered row) is 503 key_unavailable before any read', async () => {
+    const reads: string[] = [];
+    const { svc, bearer, logs } = setup({ routes: routesWith(other), modelKeys: new ModelKeySource({ read: async (p) => (reads.push(p), 'x') }) });
+    const auth = await svc.authorize(bearer);
+    await expect(svc.route(auth, 'keyed')).rejects.toMatchObject({ status: 503, code: 'key_unavailable' });
+    expect(reads).toEqual([]);
+    expect(logs).toContainEqual({ level: 'alert', event: 'model.key-unavailable', tenantId: T, model: 'keyed' });
+    expect(ModelKeySource.pathFor(T, `openbao:kv/guling/${T}/models/../x`)).toBeUndefined();
+    await expect(new ModelKeySource({ read: async () => 'x' }).get(T, other)).rejects.toThrow();
+  });
+
+  it('a failing read (missing path, missing field, refused, unreachable) is 503 and logs tenant and catalog name only', async () => {
+    const { svc, bearer, logs } = setup({ routes: routesWith(own), modelKeys: new ModelKeySource({ read: async () => Promise.reject(new Error('secret guling/x: missing')) }) });
+    const auth = await svc.authorize(bearer);
+    const route = await svc.route(auth, 'keyed');
+    await expect(svc.backendKey(auth, route)).rejects.toMatchObject({ status: 503, code: 'key_unavailable' });
+    expect(logs.filter((l) => l.event === 'model.key-unavailable')).toEqual([{ level: 'alert', event: 'model.key-unavailable', tenantId: T, model: 'keyed' }]);
+  });
+
+  it('without a key source a key_ref route is unavailable; routes without key_ref are unaffected', async () => {
+    const { svc, bearer } = setup({ routes: { ...routesWith(own), 'local-a': { backend: 'ollama', backendModel: 'q', egress: false, keyRef: null } } });
+    const auth = await svc.authorize(bearer);
+    await expect(svc.route(auth, 'keyed')).rejects.toMatchObject({ status: 503, code: 'key_unavailable' });
+    const local = await svc.route(auth, 'local-a');
+    expect(await svc.backendKey(auth, local)).toBeUndefined();
+  });
+});
+

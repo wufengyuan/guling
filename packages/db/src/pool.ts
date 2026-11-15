@@ -7,11 +7,25 @@ export interface DbConfig {
   /** Connection string of the owner role; used only for migrations and bootstrap. */
   ownerUrl?: string;
   maxConnections?: number;
+  /**
+   * Spec 019: the service role's current password, asked for every new connection (OpenBao static role, cached by the
+   * secrets client). When set, any password in `appUrl` is ignored.
+   */
+  password?: () => Promise<string>;
+  /** Called once when a new connection fails authentication (28P01, the password rotated): re-read, then retry once. */
+  onAuthFailure?: () => Promise<unknown>;
 }
 
 /** A client bound to one transaction. Repositories accept only this, never a raw pool. */
 export interface Tx {
   query<R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, values?: unknown[]): Promise<pg.QueryResult<R>>;
+}
+
+/** host / port / user / database of a `postgres://user@host:port/db` URL (no password: it comes from a function). */
+function urlFields(url: string): { host: string; port: number; user: string; database: string } {
+  const u = new URL(url);
+  if (u.password !== '') throw new Error('a database URL with a password source must not carry a password');
+  return { host: u.hostname, port: Number(u.port || 5432), user: decodeURIComponent(u.username), database: decodeURIComponent(u.pathname.slice(1)) };
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -31,14 +45,40 @@ export class Database {
   readonly app: pg.Pool;
   readonly owner: pg.Pool | undefined;
   private readonly ambient = new AsyncLocalStorage<Ambient>();
+  private readonly onAuthFailure: (() => Promise<unknown>) | undefined;
+
+  /**
+   * A dedicated application connection (session-level locks): goes through the same 28P01 re-read as transactions
+   * (spec 019 security review L3). The caller releases it.
+   */
+  appClient(): Promise<pg.PoolClient> {
+    return this.connect(this.app);
+  }
+
+  /** pool.connect(), retried once after a 28P01 when the password source can refresh (spec 019 AC8). */
+  private async connect(pool: pg.Pool): Promise<pg.PoolClient> {
+    try {
+      return await pool.connect();
+    } catch (error) {
+      if ((error as { code?: string }).code !== '28P01' || pool !== this.app || this.onAuthFailure === undefined) throw error;
+      await this.onAuthFailure();
+      return pool.connect();
+    }
+  }
 
   constructor(config: DbConfig) {
-    this.app = new pg.Pool({ connectionString: config.appUrl, max: config.maxConnections ?? 10 });
+    // Connections are recycled within an hour (spec 019): a rotated password never keeps an old session alive forever,
+    // and rotation itself does not drop existing connections.
+    const common = { max: config.maxConnections ?? 10, idleTimeoutMillis: 30_000, maxLifetimeSeconds: 3600 };
+    // pg merges a parsed connection string over the config (an absent password would replace the function): with a
+    // password source the URL is split into explicit fields instead.
+    this.app = new pg.Pool(config.password ? { ...urlFields(config.appUrl), password: config.password, ...common } : { connectionString: config.appUrl, ...common });
+    this.onAuthFailure = config.onAuthFailure;
     this.owner = config.ownerUrl ? new pg.Pool({ connectionString: config.ownerUrl, max: 2 }) : undefined;
   }
 
   private async transaction<T>(pool: pg.Pool, tenantId: string | undefined, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    const client = await pool.connect();
+    const client = await this.connect(pool);
     try {
       // The audit chain trigger reads the chain head after taking its lock: it needs READ COMMITTED (ADR-0016).
       // Begin and the tenant setting travel in one round trip (spec 010 AC9); the tenant id was checked against
@@ -133,7 +173,12 @@ export class Database {
    */
   async platformQuery<R extends pg.QueryResultRow>(sql: string, params: unknown[]): Promise<pg.QueryResult<R>> {
     if (this.ambient.getStore()?.open) throw new Error('platformQuery inside a tenant transaction');
-    return this.app.query<R>(sql, params);
+    const client = await this.connect(this.app);
+    try {
+      return await client.query<R>(sql, params);
+    } finally {
+      client.release();
+    }
   }
 
   /**
@@ -143,7 +188,7 @@ export class Database {
   async withTenantSnapshot<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
     if (!UUID.test(tenantId)) throw new Error('invalid tenant id');
     if (this.ambient.getStore()?.open) throw new Error('snapshot inside a tenant transaction');
-    const client = await this.app.connect();
+    const client = await this.connect(this.app);
     try {
       await client.query(`begin isolation level repeatable read read only; select set_config('app.tenant_id', '${tenantId}', true)`);
       const result = await fn(client);

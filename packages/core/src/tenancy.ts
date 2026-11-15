@@ -97,6 +97,11 @@ function assertSeparationOfDuties(roles: readonly string[]): void {
   if (roles.includes('tenant_admin') && roles.includes('auditor')) throw new DomainError('invalid', '租户管理员与审计员不能由同一成员兼任');
 }
 
+/** Creates the tenant's Transit key `guling-tenant-<id>` (spec 019; the OpenBao client builds and checks the name). */
+export interface TenantKeyCreator {
+  create(tenantId: string): Promise<void>;
+}
+
 export class TenancyService {
   private readonly repo: TenancyRepo;
   private readonly sessions: WebSessionService;
@@ -104,10 +109,12 @@ export class TenancyService {
   private readonly audit: AuditSink;
   private readonly tx: Transactor;
   private readonly grants: GrantSupersession | undefined;
+  private readonly tenantKeys: TenantKeyCreator | undefined;
   private readonly supersededListeners: ((tenantId: string, spaceId: string, memberId: string) => void)[] = [];
 
-  constructor(deps: { repo: TenancyRepo; sessions: WebSessionService; credentials: CredentialService; audit: AuditSink; tx?: Transactor; grants?: GrantSupersession }) {
+  constructor(deps: { repo: TenancyRepo; sessions: WebSessionService; credentials: CredentialService; audit: AuditSink; tx?: Transactor; grants?: GrantSupersession; tenantKeys?: TenantKeyCreator }) {
     this.grants = deps.grants;
+    this.tenantKeys = deps.tenantKeys;
     this.repo = deps.repo;
     this.sessions = deps.sessions;
     this.credentials = deps.credentials;
@@ -148,6 +155,15 @@ export class TenancyService {
   async createTenant(p: Principal, code: string, name: string): Promise<Tenant> {
     authorize(p, 'tenant.create');
     const id = crypto.randomUUID();
+    // Spec 019 AC3: the tenant's Transit KEK (for step 4.3b) is created first; failing it fails the tenant (503) and
+    // nothing is written. A KEK left behind by a later rollback is harmless (not exportable, unused, listed by ops).
+    if (this.tenantKeys !== undefined) {
+      try {
+        await this.tenantKeys.create(id);
+      } catch {
+        throw new DomainError('unavailable', '租户密钥创建失败，请稍后重试');
+      }
+    }
     // Business change and audit commit together (spec 005 AC4): no audit, no tenant.
     return this.tx.inTenant(id, async () => {
       const tenant = await this.repo.createTenant(id, code, name);
