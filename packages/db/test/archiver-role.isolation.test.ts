@@ -59,7 +59,9 @@ describe('REQ-AUD-003 / NFR-SEC-005 数据库角色（规格 018 AC4）', () => 
   });
 
   it('the plaintext gate sees session_events.payload through the catalogs, even for a role without any privilege on it (L3)', async () => {
-    expect(await plaintextPayloadColumnExists(adb)).toBe(true);
+    // Spec 020: after 0020 the column is gone; the gate must agree with the catalogs in both states.
+    const exists = (await db.withOwner((tx) => tx.query("select 1 from pg_attribute where attrelid = 'session_events'::regclass and attname = 'payload' and not attisdropped"))).rows.length;
+    expect(await plaintextPayloadColumnExists(adb)).toBe(exists === 1);
     const seen = await db.withOwner(async (tx) => {
       await tx.query('create role guling_test_noprivs nologin');
       await tx.query('set local role guling_test_noprivs');
@@ -70,11 +72,11 @@ describe('REQ-AUD-003 / NFR-SEC-005 数据库角色（规格 018 AC4）', () => 
       return { viaCatalog, viaInfoSchema };
     });
     // information_schema hides it (the gate would open); the catalog query does not.
-    expect(seen).toEqual({ viaCatalog: 1, viaInfoSchema: 0 });
+    expect(seen).toEqual({ viaCatalog: exists, viaInfoSchema: 0 });
   });
 
   it('guling_archiver reads only the tenant and session columns it needs (L2)', async () => {
-    await expect(adb.withTenant(A.tenantId, (tx) => tx.query('select title from sessions limit 1'))).rejects.toThrow(/permission denied/);
+    await expect(adb.withTenant(A.tenantId, (tx) => tx.query('select title_enc from sessions limit 1'))).rejects.toThrow(/permission denied/);
     await expect(adb.withPlatform((tx) => tx.query('select name from tenants limit 1'))).rejects.toThrow(/permission denied/);
     expect((await adb.withPlatform((tx) => tx.query('select id, code from tenants where id = $1', [A.tenantId]))).rows).toHaveLength(1);
   });

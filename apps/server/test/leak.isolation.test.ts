@@ -12,9 +12,10 @@ import { Writable } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { ModelGatewayService, RateLimiter, compileFormats, idCardCheckDigit } from '@guling/core';
-import { Ed25519TokenSigner } from '@guling/crypto';
+import { deriveKey, Ed25519TokenSigner, HANDLES_INFO, sessionColumnInfo, TENANT_COLUMN_INFO } from '@guling/crypto';
+import { FileDekWrapper } from '@guling/secrets';
 import { Database, PgAuditSink, PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from '@guling/db';
-import { localDbConfig, localHandleMasterKey } from '@guling/db/local';
+import { localDbConfig, localHandleMasterKey, localKekDir } from '@guling/db/local';
 import { composeDataPlane } from '@guling/data-plane';
 import { FakeKernelAdapter } from '@guling/kernel-contract';
 import { createConnector, type RunningConnector } from '@guling/mcp-kit';
@@ -346,7 +347,19 @@ describe('NFR-SEC-002 全链路泄漏扫描（规格 015 AC3，真实数据库 +
       add('deployment key', k.toString('hex'));
       add('deployment key', k.toString('base64'));
     }
-    const kinds = ['session cookie', 'password', 'gls_ session credential', 'glm_ instance model credential', 'connector token (signed by data plane)', 'internal token (signed by data plane → server)', 'write-execute token (signed by server → data plane)', 'deployment key'];
+    // Spec 020 AC16: every DEK of the tenant (both series) and its derived keys, unwrapped here with the test runner's
+    // file KEKs (the services use the same backend under NODE_ENV=test), in hex and base64.
+    const deks = (await owner.withOwner((tx) => tx.query<{ purpose: 'columns' | 'handles'; wrapped: string }>('select purpose, wrapped from tenant_data_keys where tenant_id = $1', [tenantId]))).rows;
+    expect(deks.map((d) => d.purpose).toSorted()).toEqual(expect.arrayContaining(['columns', 'handles']));
+    for (const d of deks) {
+      const key = await new FileDekWrapper(localKekDir(), d.purpose).unwrap(tenantId, d.wrapped);
+      const derived = [key, deriveKey(key, d.purpose === 'columns' ? TENANT_COLUMN_INFO : HANDLES_INFO), ...opened.map((id) => deriveKey(key, sessionColumnInfo(id)))];
+      for (const k of derived) {
+        add('DEK or derived key', k.export().toString('hex'));
+        add('DEK or derived key', k.export().toString('base64'));
+      }
+    }
+    const kinds = ['session cookie', 'password', 'gls_ session credential', 'glm_ instance model credential', 'connector token (signed by data plane)', 'internal token (signed by data plane → server)', 'write-execute token (signed by server → data plane)', 'deployment key', 'DEK or derived key'];
     // The scan only means something if every kind was actually seen.
     for (const kind of kinds) expect(secrets.get(kind)?.size ?? 0, kind).toBeGreaterThan(0);
     expect([...secrets.get('gls_ session credential')!].every((v) => v.startsWith('gls_'))).toBe(true);
@@ -411,7 +424,7 @@ describe('NFR-SEC-002 全链路泄漏扫描（规格 015 AC3，真实数据库 +
     ];
     // Positive control: the hop headers, where the credentials legitimately travel, must trip the scanner.
     const control = findings(JSON.stringify(Object.values(proxies).map((p) => p.tap.headers)));
-    expect(control.toSorted()).toEqual([...kinds.filter((k) => k !== 'session cookie' && k !== 'password' && k !== 'deployment key'), ...SHAPES.map(([shape]) => shape)].toSorted());
+    expect(control.toSorted()).toEqual([...kinds.filter((k) => k !== 'session cookie' && k !== 'password' && k !== 'deployment key' && k !== 'DEK or derived key'), ...SHAPES.map(([shape]) => shape)].toSorted());
     const leaks = haystacks.flatMap(([name, text]) => findings(text).map((what) => `${name}: ${what}`));
     const counts = Object.fromEntries([...secrets].map(([k, v]) => [k, v.size]));
     const sizes = Object.fromEntries(haystacks.map(([n, t]) => [n, t.length]));

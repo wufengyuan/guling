@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Data plane entry point (spec 010). Listeners bind to one network each (ADR-0018): MCP on the kernel network
 // address, the internal API on the app network address.
-import { parseInternalDomains } from '@guling/core';
+import { parseInternalDomains, startDekMaintenance } from '@guling/core';
+import { allTenantIds } from '@guling/db';
 import { connectSecrets, requiredSecret } from '@guling/secrets';
 import { composeDataPlane, parseHandleMasterKey } from './composition.ts';
 
@@ -47,11 +48,17 @@ const dp = composeDataPlane(
     internal: { host: env.INTERNAL_HOST ?? '127.0.0.1', port: Number(env.INTERNAL_PORT ?? 8092) },
     handleMasterKey,
     internalDomains,
+    envelope: { columns: secrets.dekWrapper('columns'), handles: secrets.dekWrapper('handles') },
   },
   log,
 );
+// Spec 020: handles DEK maintenance (the data plane is the only creator of that series), before listening.
+const stopDekMaintenance = await startDekMaintenance({ keyring: dp.handleKeys, tenants: () => allTenantIds(dp.db), log });
 const { mcp, internal } = await dp.start();
 log({ event: 'data-plane.ready', mcp: mcp.url, internal: internal.url, tools: dp.catalog.list().map((t) => t.name) });
-const shutdown = () => void dp.close().then(() => process.exit(0));
+const shutdown = () => {
+  stopDekMaintenance();
+  void dp.close().then(() => process.exit(0));
+};
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);

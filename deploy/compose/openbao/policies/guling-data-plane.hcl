@@ -38,3 +38,10 @@ path "database/creds/*" { capabilities = ["deny"] }
 
 path "platform/data/data-plane/*" { capabilities = ["read"] }
 path "database/static-creds/guling-dataplane" { capabilities = ["read"] }
+# Envelope encryption (spec 020): unwrap columns DEKs (tool_writes); create and unwrap handle DEKs (only the data plane);
+# key metadata (min_decryption_version) read-only — a glob with update would outrank the common /rotate deny (T001 O7b).
+path "transit/decrypt/guling-tenant-*" { capabilities = ["update"] }
+path "transit/datakey/plaintext/guling-handles-*" { capabilities = ["update"] }
+path "transit/decrypt/guling-handles-*" { capabilities = ["update"] }
+path "transit/keys/guling-tenant-*" { capabilities = ["read"] }
+path "transit/keys/guling-handles-*" { capabilities = ["read"] }

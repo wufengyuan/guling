@@ -7,10 +7,11 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { HandleService, RateLimiter } from '@guling/core';
+import { HandleService, RateLimiter, TenantKeyring } from '@guling/core';
 import { Ed25519TokenSigner, HandleKeyring } from '@guling/crypto';
-import { Database, PgHandleStore } from '@guling/db';
-import { localDbConfig, localHandleMasterKey } from '@guling/db/local';
+import { Database, PgDekStore, PgHandleStore } from '@guling/db';
+import { FileDekWrapper } from '@guling/secrets';
+import { localDbConfig, localHandleMasterKey, localKekDir } from '@guling/db/local';
 import { FakeKernelAdapter } from '@guling/kernel-contract';
 import { composeDataPlane } from '@guling/data-plane';
 import { createConnector, type CallerContext, type RunningConnector } from '@guling/mcp-kit';
@@ -295,16 +296,16 @@ describe('REQ-DP-004 实体句柄（真实数据库，规格 012 AC2/AC4/AC6）'
     const out = (await eventsOf(s.id)).find((e) => e.type === 'tool.update' && String(e.output ?? '').includes('patients'));
     const handle = JSON.parse(String(out!.output)).patients[0].mrn as string;
     expect(handle).toMatch(/^h_[a-z2-7]{20}$/);
-    const rows = (await owner.withOwner((tx) => tx.query<{ namespace: string; sealed: Buffer; scheme: number }>('select namespace, sealed, scheme from entity_handles where tenant_id = $1 and handle = $2', [tenantId, handle]))).rows;
+    const rows = (await owner.withOwner((tx) => tx.query<{ namespace: string; sealed_enc: Buffer; scheme: number }>('select namespace, sealed_enc, scheme from entity_handles where tenant_id = $1 and handle = $2', [tenantId, handle]))).rows;
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ namespace: 'his:patient', scheme: 1 });
-    expect(rows[0]!.sealed.toString('latin1')).not.toContain('SYN5000000');
+    expect(rows[0]!.sealed_enc.toString('latin1')).not.toContain('SYN5000000');
     // The handle as an argument: the connector receives the record number.
     await send(cookie, s.id, `[[call:mcp__guling__his_patient_get {"patient":"${handle}"}]]`);
     await expect.poll(() => seen.findLast((c) => c.tool === 'patient_get')?.args, { timeout: 10_000 }).toEqual({ patient: 'SYN50000000' });
     // Another tenant cannot resolve it (RLS + tenant keys).
     const dpDb = new Database(localDbConfig('guling_dataplane'));
-    const svc = new HandleService({ keyring: new HandleKeyring(localHandleMasterKey()), store: new PgHandleStore(dpDb) });
+    const svc = new HandleService({ keyring: new HandleKeyring(localHandleMasterKey()), deks: new TenantKeyring({ purpose: 'handles', store: new PgDekStore(dpDb), wrapper: new FileDekWrapper(localKekDir(), 'handles'), canCreate: true, checkTenantStatus: true }), store: new PgHandleStore(dpDb) });
     const other = (await owner.withOwner((tx) => tx.query<{ id: string }>('select id from tenants where id <> $1 limit 1', [tenantId]))).rows[0]!.id;
     await expect(svc.resolveArgs(other, 'his', { patient: 'patient' }, { patient: handle })).rejects.toMatchObject({ message: '句柄无效' });
     expect((await svc.resolveArgs(tenantId, 'his', { patient: 'patient' }, { patient: handle })).args).toEqual({ patient: 'SYN50000000' });

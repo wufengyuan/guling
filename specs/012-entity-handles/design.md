@@ -189,3 +189,10 @@ adrs: [ADR-0019, ADR-0018]
 - 主密钥来源：`HANDLE_MASTER_KEY_FILE` 改为 OpenBao `platform/data-plane/handles`（字段 `masterKey`，只有 data-plane 的策略可读）；派生、指纹与 `parseHandleMasterKey` 不变，存量部署原值迁入，指纹不变。
 - `entity_handles` 与 `register_handle_key` 只授予 `guling_dataplane`（迁移 0018）；server 的 `guling_app` 无权访问（R19 (e) 消除）。
 - 备份由"`.env` 唯一副本"改为 OpenBao raft 快照 + 解封份额离线托管；本地 `.env` 为不挂载的托管副本。
+
+## 修订记录（规格 020，步骤 4.3b，2026-11-15）
+
+- **映射原值的加密**：`entity_handles.sealed` 由主密钥 HKDF 派生的加密密钥改为每租户的**句柄 DEK 系列**（专用 Transit KEK `guling-handles-<id>`，`tenant_data_keys.purpose = 'handles'`；派生 `info = "guling-handles-v1/seal"`，附加数据的行键为 `<句柄>:<命名空间>`），存于新列 `sealed_enc`（L3、加密:是）；迁移 0020 删除 `sealed`。只有 data-plane 能创建与解包句柄 DEK；server 看不到句柄 DEK 行（限制性 RLS），也没有句柄 KEK 的任何 Transit 能力（ADR-0019 补充、ADR-0025）。
+- **每次解析重算 HMAC**：解析句柄时以 HMAC 句柄密钥重算句柄并与行比对，不符即拒绝并告警 `handle.integrity-failed`（日志只带租户与命名空间，不带句柄与原值）。HMAC 句柄密钥、句柄格式与主密钥指纹不变。
+- **旧方案只在回填子命令**：存量映射在 data-plane 身份下以一次性子命令 `apps/data-plane/src/backfill-handles.ts` 重加密（`backfill_entity_handles_sealed`，期望值为旧密文字节的 SHA-256，写前自检、重算 HMAC）；旧方案的解密 `LegacyHandleOpener`（`@guling/crypto/legacy-handles`）只允许该子命令与测试引用（依赖规则 `legacy-handle-opener-only-in-backfill`），4.3c 第一项任务删除。
+- **日志**：句柄回填自检失败与密钥环完整性告警只记命名空间，不记句柄值（4.3b 实现审查）；`handle.collision` 告警同样不含句柄值。

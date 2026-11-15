@@ -2,6 +2,8 @@
 // This file is a composition root: it may register kernel adapters (dependency rule apps-not-depend-on-kernel-dsh).
 import { createPublicKey, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
 import {
   ArchiveConsoleService,
@@ -24,6 +26,9 @@ import {
   SessionService,
   SpaceGrantService,
   TenancyService,
+  TenantKeyring,
+  type DekWrapper,
+  type TenantHmac,
   TodoNotifier,
   WebSessionService,
   WorkspaceService,
@@ -70,8 +75,11 @@ import {
   PgToolWriteStore,
   PgToolWriteSweepSource,
   PgWebSessionStore,
+  ColumnCrypto,
+  PgDekStore,
   type DbConfig,
 } from '@guling/db';
+import { FileDekWrapper, FileTenantHmac } from '@guling/secrets';
 import { DshAdapter, supportMatrix } from '@guling/kernel-dsh';
 import { launchRemote, listRemote, relaunchRemote } from '@guling/runtime-launcher';
 import type { OidcConfig } from './config.ts';
@@ -149,9 +157,22 @@ export interface RuntimeConfig {
   /** Audit checkpoint public keys and the archive lag threshold (spec 018); main.ts always passes them. */
   /** `retired`: the legacy (spec 018 file) keys, valid only for checkpoints before the cutover (spec 019). */
   audit?: { publicKeysPem: string; maxLagDays: number; retired?: RetiredKeys };
+  /**
+   * Spec 020: the columns DEK series' KEK (Transit guling-tenant-<id>) and the tenant HMAC. main.ts always passes them;
+   * absent only under the test runner (NODE_ENV=test), which gets the file backend in GULING_TEST_KEK_DIR.
+   */
+  envelope?: { columns: DekWrapper; hmac: TenantHmac };
   /** Override adapters (tests use the fake kernel). */
   adapterFor?: (version: string) => KernelAdapter;
   fs?: WorkspaceFs;
+}
+
+/** The envelope KEKs: main.ts passes Transit; only the test runner falls back to a stable local file backend. */
+export function envelopeFor(runtime: Pick<RuntimeConfig, 'envelope'>, env: Record<string, string | undefined> = process.env): { columns: DekWrapper; hmac: TenantHmac } {
+  if (runtime.envelope !== undefined) return runtime.envelope;
+  if (env.NODE_ENV !== 'test') throw new Error('envelope KEKs are required (Transit guling-tenant-<id>)');
+  const dir = env.GULING_TEST_KEK_DIR ?? join(tmpdir(), 'guling-test-kek');
+  return { columns: new FileDekWrapper(dir, 'columns'), hmac: new FileTenantHmac(dir) };
 }
 
 export function dshRegistry(config: RuntimeConfig, log: (event: Record<string, unknown>) => void = () => undefined): KernelRegistry {
@@ -224,6 +245,22 @@ export class DataPlaneWriteExecutor implements WriteExecutor {
   }
 }
 
+/** Spec 020 AC3: asks the data plane to create the tenant's handle DEK version 1 (only it can; H1). */
+export class DataPlaneHandleKeys {
+  private readonly baseUrl: string;
+  private readonly signer: Ed25519TokenSigner;
+  constructor(baseUrl: string, signer: Ed25519TokenSigner) {
+    this.baseUrl = baseUrl.replace(/\/+$/, '');
+    this.signer = signer;
+  }
+  async create(tenantId: string): Promise<{ version: number; created: boolean }> {
+    const token = this.signer.sign({ sub: 'guling-server', aud: 'guling-data-plane', typ: 'internal', jti: crypto.randomUUID(), tenantId }, 60);
+    const res = await fetch(`${this.baseUrl}/internal/v1/tenants/${tenantId}/handle-keys`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
+    if (res.status !== 200 && res.status !== 201) throw new Error(`data plane HTTP ${res.status}`);
+    return { version: ((await res.json()) as { version: number }).version, created: res.status === 201 };
+  }
+}
+
 /**
  * Spec 018: the server only verifies checkpoints (public keys); it never holds the signing key or S3 credentials. Without
  * configured keys only the test runner (NODE_ENV=test) gets a throw-away key; anything else refuses to start.
@@ -243,7 +280,7 @@ export function composeServices(
   log: (e: Record<string, unknown>) => void = () => undefined,
   launcher: RuntimeLauncher = remoteLauncher(runtime.hostSecret),
   overrides: { audit?: (db: Database) => AuditSink; pool?: Omit<PoolOptions, 'log'>; ssoMembers?: (db: Database) => SsoMemberStore } = {},
-): { db: Database; deps: ServerDeps; credentials: CredentialService } {
+): { db: Database; deps: ServerDeps; credentials: CredentialService; columnKeys: TenantKeyring } {
   if (overrides.ssoMembers !== undefined && process.env.NODE_ENV === 'production') throw new Error('ssoMembers is a test-only override');
   const db = new Database(config);
   // Every business change and its audit row commit together through the ambient transaction (ADR-0016).
@@ -252,7 +289,11 @@ export function composeServices(
   const webSessions = new WebSessionService(new PgWebSessionStore(db));
   const credentials = new CredentialService(new PgCredentialStore(db));
   const tenancyRepo = new PgTenancyRepo(db);
-  const grantStore = new PgSpaceGrantStore(db);
+  // Spec 020: the columns DEK series — the server creates versions (canCreate) and checks tenant status.
+  const envelope = envelopeFor(runtime);
+  const columnKeys = new TenantKeyring({ purpose: 'columns', store: new PgDekStore(db), wrapper: envelope.columns, canCreate: true, checkTenantStatus: true, log });
+  const columns = new ColumnCrypto(columnKeys, db);
+  const grantStore = new PgSpaceGrantStore(db, columns);
   // Membership supersedes an open grant or request in the same transaction (spec 017 AC10).
   const tenancy = new TenancyService({ repo: tenancyRepo, sessions: webSessions, credentials, audit, tx, grants: grantStore, ...(runtime.tenantKeys ? { tenantKeys: runtime.tenantKeys } : {}) });
   const tenants = new PgTenantDirectory(db);
@@ -289,7 +330,7 @@ export function composeServices(
     const space = (await tenancy.spacesOf(tenantId)).find((s) => s.id === spaceId);
     return space?.kernelVersion ?? kernels.productionVersion();
   };
-  const sessionStore = new PgSessionStore(db);
+  const sessionStore = new PgSessionStore(db, columns);
   const sessions = new SessionService({
     audit,
     tx,
@@ -299,7 +340,9 @@ export function composeServices(
     workspace: new WorkspaceService(runtime.workspaceRoot, runtime.fs ?? nodeWorkspaceFs, instructionStore),
     credentials,
     store: sessionStore,
-    events: new EventLog(new PgEventStore(db)),
+    events: new EventLog(new PgEventStore(db, columns), log),
+    // Spec 020 M6: a session starts and a message reaches the kernel only when the tenant's column DEK is usable.
+    cryptoGate: async (tenantId) => void (await columnKeys.prepare(tenantId, 64)),
     log,
     sweepSource: new PgSessionSweepSource(db),
     config: {
@@ -311,9 +354,15 @@ export function composeServices(
   });
   // Registered here, before main's reconcileOnStartup(): interrupted sessions also cancel their to-dos.
   const signer = Ed25519TokenSigner.fromPem(SERVER_KID, runtime.serverSigningKeyPem, createPublicKey(runtime.serverSigningKeyPem).export({ type: 'spki', format: 'pem' }).toString());
-  const writes = new PgToolWriteStore(db);
+  const writes = new PgToolWriteStore(db, columns);
+  // Spec 020 AC3: a new tenant gets its column DEK (server) and handle DEK (data plane) version 1; failures only alert.
+  const handleKeysClient = new DataPlaneHandleKeys(runtime.dataPlaneInternalUrl, signer);
+  tenancy.onTenantCreated(async (tenantId) => {
+    await columnKeys.ensureCurrent(tenantId).catch((error: unknown) => log({ level: 'alert', event: 'crypto.dek-create-failed', tenantId, purpose: 'columns', code: (error as { publicCode?: string }).publicCode ?? 'error' }));
+    await handleKeysClient.create(tenantId).catch((error: unknown) => log({ level: 'alert', event: 'crypto.dek-create-failed', tenantId, purpose: 'handles', error: String(error).slice(0, 200) }));
+  });
   const approvals = new ApprovalService({
-    store: new PgApprovalStore(db),
+    store: new PgApprovalStore(db, columns),
     sweepSource: new PgApprovalSweepSource(db),
     sessions,
     tenancy,
@@ -343,7 +392,7 @@ export function composeServices(
     log,
   });
   tenancy.onGrantsSuperseded((tenantId, spaceId, memberId) => void notifier.grantChanged(tenantId, spaceId, memberId));
-  const breakGlassStore = new PgBreakGlassStore(db);
+  const breakGlassStore = new PgBreakGlassStore(db, columns);
   const breakGlass = new BreakGlassService({
     store: breakGlassStore,
     sessions: sessionStore,
@@ -377,6 +426,7 @@ export function composeServices(
   return {
     db,
     credentials,
+    columnKeys,
     deps: {
       auth: new AuthService({
         identity: new LocalIdentityProvider(new PgLoginStore(db)),
@@ -397,7 +447,7 @@ export function composeServices(
       sessions,
       approvals,
       credentials,
-      instructions: new InstructionService(instructionStore, { audit, tx, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
+      instructions: new InstructionService(instructionStore, { audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
       audit,
       console: new ConsoleService({ configs: new PgSpaceConfigStore(db), models: new PgModelCatalogStore(db), auditQuery: new PgAuditQueryStore(db), audit, tx, auditors: directory }),
       runtime: { pool, reconcileTenantRoutes, kernels: () => ({ production: kernels.productionVersion(), versions: kernels.versions() }) },

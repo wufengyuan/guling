@@ -11,7 +11,7 @@ import { expect } from 'vitest';
 import { z } from 'zod';
 import { DomainError, RateLimiter, type AuditEvent } from '@guling/core';
 import { Ed25519TokenSigner } from '@guling/crypto';
-import { Database } from '@guling/db';
+import { ColumnCrypto, Database } from '@guling/db';
 import { localDbConfig } from '@guling/db/local';
 import { FakeKernelAdapter } from '@guling/kernel-contract';
 import { createConnector, type CallerContext, type RunningConnector } from '@guling/mcp-kit';
@@ -35,6 +35,8 @@ export interface AccessStack {
   deps: ServerDeps;
   db: Database;
   owner: Database;
+  /** The server's column helper (same keyring as the composed services). */
+  columns: ColumnCrypto;
   bus: Awaited<ReturnType<typeof startBus>>;
   tenantId: string;
   otherTenantId: string;
@@ -233,6 +235,7 @@ export async function accessStack(label: string, options: { heartbeatMs?: number
     deps,
     db,
     owner,
+    columns: new ColumnCrypto(composed.columnKeys, composed.db),
     bus,
     tenantId,
     otherTenantId,

@@ -25,10 +25,12 @@ export interface TransitKeys {
   publicKeys(key: string): Promise<Map<number, Uint8Array>>;
   /** Creates `guling-tenant-<tenantId>` (aes256-gcm96, not exportable) for step 4.3b; idempotent. */
   createTenantKey(tenantId: string): Promise<void>;
+  /** Creates `guling-handles-<tenantId>` (aes256-gcm96, not exportable; spec 020 handle DEKs); idempotent. */
+  createHandlesKey(tenantId: string): Promise<void>;
 }
 
 /** OpenBao static database roles (spec 019 AC8). */
-export type DbRole = 'guling-app' | 'guling-dataplane' | 'guling-gateway' | 'guling-archiver';
+export type DbRole = 'guling-app' | 'guling-dataplane' | 'guling-gateway' | 'guling-archiver' | 'guling-backfill';
 
 export interface DbPassword {
   /** The cached current password (read once, reused for new connections). */
@@ -54,4 +56,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export function tenantKeyName(tenantId: string): string {
   if (!UUID.test(tenantId)) throw new Error('tenant key: tenant id must be a lowercase UUID');
   return `guling-tenant-${tenantId}`;
+}
+
+/** `guling-handles-<lowercase uuid>` (spec 020: the handle-mapping KEK); the same check as tenantKeyName. */
+export function handlesKeyName(tenantId: string): string {
+  if (!UUID.test(tenantId)) throw new Error('handles key: tenant id must be a lowercase UUID');
+  return `guling-handles-${tenantId}`;
 }

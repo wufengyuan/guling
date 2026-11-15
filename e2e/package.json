@@ -12,6 +12,7 @@
     "@guling/kernel-dsh": "workspace:*",
     "@guling/runtime-host": "workspace:*",
     "@guling/runtime-launcher": "workspace:*",
+    "@guling/secrets": "workspace:*",
     "@guling/server": "workspace:*",
     "@guling/sim-model": "workspace:*",
     "@playwright/test": "1.65.0"

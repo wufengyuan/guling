@@ -22,6 +22,7 @@ function fakeTransit(opts: { lie?: boolean } = {}) {
     read: async (_m, path, field) => kv.get(path)?.[field] ?? Promise.reject(new Error('missing')),
     publicKeys: async () => new Map([...versions].map(([v, k]) => [v, raw(k.publicKey)])),
     createTenantKey: async () => undefined,
+    createHandlesKey: async () => undefined,
     sign: async (_key, data, version) => {
       const v = version ?? Math.max(...versions.keys());
       const signature = sign(null, data, versions.get(v)!.privateKey);

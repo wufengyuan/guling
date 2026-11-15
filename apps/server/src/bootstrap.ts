@@ -21,12 +21,13 @@ function arg(name: string): string | undefined {
  */
 export async function bootstrap(
   config: DbConfig,
-  input: { tenantCode: string; tenantName: string; admin: string; password: string; reset?: boolean; ssoMember?: string },
+  input: { tenantCode: string; tenantName: string; admin: string; password: string; reset?: boolean; ssoMember?: string; migrateTo?: string },
 ): Promise<{ tenantId: string; memberId: string; created: boolean; ssoMemberId?: string }> {
   if (input.ssoMember !== undefined && (!/^[A-Za-z0-9._@-]{2,64}$/.test(input.ssoMember) || input.ssoMember === input.admin)) throw new Error('the SSO demo member needs its own valid login');
   const db = new Database(config);
   try {
-    await migrate(db);
+    // Spec 020: an existing volume stops at 0019 (backfill window) until the backfill is done; then 0020.
+    await migrate(db, undefined, input.migrateTo);
     return await db.withOwner(async (tx) => {
       // Bootstrap and break-glass resets are the most privileged changes: they enter the audit chain too (spec 005),
       // in the same owner transaction.
@@ -97,7 +98,7 @@ if (import.meta.main) {
   }
   const ownerUrl = readSecret('DATABASE_URL_OWNER');
   const ssoMember = arg('sso-member') ?? process.env.DEMO_SSO_MEMBER;
-  const ids = await bootstrap(ownerUrl ? { appUrl: ownerUrl, ownerUrl } : localDbConfig(), { tenantCode, tenantName: arg('tenant-name') ?? tenantCode, admin, password, reset, ...(ssoMember ? { ssoMember } : {}) });
+  const ids = await bootstrap(ownerUrl ? { appUrl: ownerUrl, ownerUrl } : localDbConfig(), { tenantCode, tenantName: arg('tenant-name') ?? tenantCode, admin, password, reset, ...(ssoMember ? { ssoMember } : {}), ...(process.env.GULING_MIGRATE_TO ? { migrateTo: process.env.GULING_MIGRATE_TO } : {}) });
   console.log(ids.created || reset ? `租户 ${tenantCode} 管理员 ${admin} 已${reset ? '重置' : '创建'}。` : `租户 ${tenantCode} 与管理员 ${admin} 已存在，未做修改（如需重置请加 --reset）。`);
   if (!fromEnv && (ids.created || reset)) console.log(`初始密码（只显示一次）：${password}`);
   if (ssoMember) console.log(`单位账号登录演示成员 ${ssoMember} 已开通（无口令，已开启单位账号登录）。`);

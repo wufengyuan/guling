@@ -5,7 +5,7 @@
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { ArchiveService } from '@guling/core';
-import { Database, plaintextPayloadColumnExists, PgArchiveTenants, PgAuditRangeReader, PgCheckpointStore, PgRetentionStore, PgSessionEventSource, PgTenantLock } from '@guling/db';
+import { Database, plaintextPayloadColumnExists, PgArchiveTenants, PgAuditRangeReader, PgCheckpointStore, PgDekLedger, PgRetentionStore, PgSessionEventSource, PgTenantLock } from '@guling/db';
 import { connectSecrets, requiredSecret } from '@guling/secrets';
 import { plaintextGate, validateArchiverConfig } from './archive/config.ts';
 import { S3ArchiveStore } from './archive/s3.ts';
@@ -71,6 +71,7 @@ const service = new ArchiveService({
   checkpoints: new PgCheckpointStore(db),
   audit: new PgAuditRangeReader(db),
   events: new PgSessionEventSource(db),
+  deks: new PgDekLedger(db),
   retention: new PgRetentionStore(db),
   archive: s3,
   signer: config.signer,

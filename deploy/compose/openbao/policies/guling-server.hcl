@@ -43,11 +43,16 @@ path "transit/keys/guling-audit-checkpoint" { capabilities = ["read"] }
 path "transit/sign/guling-model-token" { capabilities = ["update"] }
 path "database/static-creds/guling-app" { capabilities = ["read"] }
 
-# Tenant KEK (step 4.3b): T001 — keys/:name has no existence check, so creation needs update; on an existing key the
-# write is a no-op. Only type=aes256-gcm96, nothing else; "+" never reaches /config, /rotate or /trim, and the two exact
-# read paths above win over "+" for the platform keys.
+# Tenant KEKs (spec 020, T001 O7/O8): creation of guling-tenant-<id> and guling-handles-<id> and metadata reads stay on
+# "+" — a single segment never reaches /rotate, /config or /trim. A "transit/keys/guling-*-*" glob must never appear here:
+# with update it outranks the common /rotate deny (measured: rotation allowed), with read only it shadows "+" creation.
 path "transit/keys/+" {
-  capabilities       = ["update"]
+  capabilities       = ["update", "read"]
   allowed_parameters = { "type" = ["aes256-gcm96"] }
   denied_parameters  = { "exportable" = [], "allow_plaintext_backup" = [], "deletion_allowed" = [] }
 }
+# Columns DEKs: create (datakey/plaintext), unwrap (decrypt) and the instruction-audit HMAC. Nothing on guling-handles-*
+# (H1: the server can never unwrap a handle DEK); never encrypt, rewrap or datakey/wrapped.
+path "transit/datakey/plaintext/guling-tenant-*" { capabilities = ["update"] }
+path "transit/decrypt/guling-tenant-*" { capabilities = ["update"] }
+path "transit/hmac/guling-tenant-*" { capabilities = ["update"] }

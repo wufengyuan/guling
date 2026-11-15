@@ -650,4 +650,11 @@ OpenAPI `docs/04-api/openapi/internal.yaml`（`x-req` 标注），之后 `pnpm g
   - 检查点签名改为 Transit `guling-audit-checkpoint`（`CheckpointSignerPort` 增加可选的 `prepare()`，`sign` 可异步；签名前固定版本、`kid` 计算不变，返回值先验证）；公钥集合 = Transit 各版本 + `platform/archiver/legacy-audit-keys`；Transit 新版本须重启 archiver 与 server 才进入公钥集合（`secrets:rotate audit-checkpoint` 自动重启）。
   - archiver 不再挂载任何文件：`DATABASE_URL`（无口令）+ 静态角色 `guling-archiver`；S3 密钥与服务令牌公钥来自 `platform/archiver/*`；`pnpm stack:up` 不再设置 archiver 口令（创建静态角色时立即轮换，4.5 的口令即失效）。
   - SeaweedFS 增加 gRPC mTLS（`pki-seaweed/`）与 volume / filer JWT。
-
+- 2026-11-15（规格 020，步骤 4.3b，明文闸门之外的修订）：
+  - **AC3 行哈希 v2**：`sessionEventHash(tenantId, sessionId, row)` 按行选择版本——密文行为 `guling-sessev-v2`，输入 `["guling-sessev-v2", tenantId, sessionId, seq, atMicros, type, base64(payload_enc)]`（RFC 4648 标准字母表、带填充、无换行，SQL 中去掉 `encode` 的换行）；明文行仍为 `guling-sessev-v1`。archiver 对 `session_events` 改为列级只读（含 `payload_enc`），`tenant_data_keys` 列级只读且不含 `wrapped`（迁移 0019）。
+  - **检查点 `v: 2`**：`keys`（版本号大于此前已记录最大版本的全部 DEK 行，首个 v2 检查点记录全部；每项 `{ alg, kcv, purpose, version }`）与必填的 `resolved`；只核对 `created_at < cutoff` 的 DEK 行。
+  - **DEK 断点**：`dek-mismatch` / `dek-missing` / `dek-gap` / `dek-unaudited`，按 `(purpose, version, reason)` 去重；以"恢复"或所有者的 `dek` 类确认（`audit_break_acks.kind = 'dek'`，`pnpm audit:ack --dek <columns|handles>:<版本>`）解决，计入 `history`。
+  - **`v` 单调**：`audit_checkpoints` 的触发器拒绝在 v2 之后插入 v1。
+  - **校验工具**（`tools/forensics`）：接受 v1 与 v2、`v` 不回退、`keys` 严格解析与按系列衔接、DEK 断点的 `resolved` 与 `history` 规则；报告增加 `failures`。已知答案向量增加 v2 一组（`packages/core/test/archive-kat.ts` 与 `tools/forensics/test/kat.json`），由 `packages/core/test/archive-checkpoint.test.ts` 与 `tools/forensics/test/verify.test.ts` 检查。
+  - **非生产的会话确认**：已被 v1 叶子覆盖、随后在非生产回填的行不会重新出段，`audit:ack --session` 无法按原文确认；这些会话在 `--deep` 与清理前重算中报告差异、永不清理（本地建议 `stack:reset`）。
+- 2026-11-15 注记（规格 032 草稿，ADR-0037）：下线并擦除的租户在保留期满后由 archiver 清除——检查点表增加 `final`（签名的规范文本随之增加该字段，检查点格式版本递增，校验工具同步）；archiver 先为该租户签发并归档最终检查点，再调用所有者授予 `guling_archiver` 的受控函数 `purge_erased_tenant`（前置在函数内核对，事务级标记下放行该租户的 `audit_events`、叶子、确认、会话与会话事件的删除）；`audit:verify --deep` 与取证工具对有最终检查点的租户报告"已封存并清除"；归档对象在对象锁到期后由 archiver 删除（archiver 的 S3 身份增加归档桶的 `DeleteObject` / `DeleteObjectVersion`）。本规格"保留不删"与"审计记录本身的保留期删除"两处以此为例外，实现随 5.3。

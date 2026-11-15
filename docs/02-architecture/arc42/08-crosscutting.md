@@ -40,7 +40,9 @@ PEP 对每次工具调用依次：验证实例凭据与令牌（签名、有效�
 | L2 | 敏感个人信息（诊断、检验、用药），已脱敏 | 脱敏视图 | 只以句柄与脱敏事实出域 |
 | L3 | 直接标识与高敏信息（姓名、证件号、联系方式、特殊病种） | 只在域内 executor 可见 | 不出域 |
 
-架构 v0.5 未定义各级内容（修正项），此定义需合规确认。用途 `research` 只能访问去标识视图。
+架构 v0.5 未定义各级内容（修正项），此定义需合规确认。
+
+静态加密（步骤 4.3b，规格 020，ADR-0025）：数据库中的 L3 自由文本列（`sessions.title`、`session_events.payload`、`approvals` 的标题 / 问题 / 候选答案 / 答复、`tool_writes` 的参数 / 结果、`space_grants.reason`、`break_glass` 的理由 / 审查说明）与句柄映射原值一律**加密:是**——`<列>_enc`（AES-256-GCM，`ver ‖ alg ‖ dekVersion ‖ nonce ‖ 密文 ‖ tag`，附加数据绑定租户 / 表 / 列 / 行键与密文头），迁移 0020 之后明文列不存在。审计链、指令文本与归档对象设计上不含 L3，不加密（无密钥离线可校验）。用途 `research` 只能访问去标识视图。
 
 数据保留（步骤 4.5，规格 018，ADR-0023）：
 
@@ -97,6 +99,16 @@ PEP 对每次工具调用依次：验证实例凭据与令牌（签名、有效�
 | 模型网关 | AppRole（.60/32） | `kv/guling/+/models/*`（只取 RLS 下本租户目录行的 `key_ref` 并校验前缀）；`guling-model-token` 公钥；`guling-gateway` 口令 | 签名、平台密钥 |
 | archiver | AppRole（.25/32） | `platform/archiver/*`（S3、服务令牌公钥、历史审计公钥）；Transit `guling-audit-checkpoint` 签名；`guling-archiver` 口令 | 模型密钥、模型凭据签名 |
 | 运维 | `guling-ops` 15 分钟令牌 | 轮换（Transit、静态角色、AppRole `secret_id`）、最低版本白名单、模型密钥写入与销毁、raft 快照 | 策略、挂载、角色定义（只在仪式中以根令牌修改） |
+
+**租户密钥与 DEK（步骤 4.3b，规格 020，ADR-0025）**：
+
+| 密钥 | 位置 | 生成 / 解包 | 用途 |
+|---|---|---|---|
+| `guling-tenant-<租户 id>`（Transit，不可导出） | OpenBao | server 生成列 DEK（`datakey/plaintext`）、计算指令 HMAC；server、data-plane 与窗口内的回填身份可解包 | 列 DEK 系列（`columns`）的 KEK |
+| `guling-handles-<租户 id>`（Transit，不可导出） | OpenBao | **只有 data-plane** 生成与解包（server 策略对它没有任何 `decrypt` / `datakey` / `hmac`） | 句柄 DEK 系列（`handles`）的 KEK |
+| 列 DEK / 句柄 DEK（版本化） | `tenant_data_keys`（包装形态，随备份） | 进程内以 `KeyObject` 缓存（≤ 1 小时，包装值哈希入键），从不写日志、不离开进程 | 只作 HKDF 输入：KCV、按租户 / 按会话的列密钥、句柄映射密钥 |
+
+DEK 只经 `dek_insert` 创建（函数自身写 `crypto.dek-created`），每版本至多 2^30 次加密与 90 天；检查点 v2 记录每个版本的完整 KCV，archiver 每轮与审计链核对（`dek-mismatch` / `dek-missing` / `dek-gap` / `dek-unaudited`）。轮换、重新包装、核验与退役见运维文档；删除租户的两个 KEK 即加密擦除（5.3）。
 
 服务对 OpenBao 的连接只信任 OpenBao 自身 CA（`node:https` 的 `ca` 选项，从不进入全局信任库）。OpenBao 封存、令牌被吊销或未初始化即退出；不可达超过 `SECRETS_MAX_STALENESS`（30–900 秒）亦退出。实例模型凭据为 Transit Ed25519 签名的 `glm3_`（网关只持公钥）；检查点由 Transit 签名，返回值先以公钥验证。本地 `deploy/compose/.env` 与 `.generated/` 是不挂载的仅本地明文托管副本。
 

@@ -36,6 +36,7 @@ const CHECKPOINT_KIND = 'guling-audit-checkpoint';
 const MAX_CHECKPOINT_BODY = 64 * 1024;
 const MAX_ANOMALIES = 500;
 const SESSEV_V1 = 'guling-sessev-v1';
+const SESSEV_V2 = 'guling-sessev-v2';
 const SESSEV_LEAF_V1 = 'guling-sessev-leaf-v1';
 const SESSEV_ROOT_V1 = 'guling-sessev-root-v1';
 
@@ -84,14 +85,22 @@ export function auditHash(tenantId: string, row: Omit<AuditRow, 'hash'>): string
   return sha256hex(['guling-audit-v1', row.alg, tenantId, String(row.seq), row.atMicros, row.type, row.actor, row.target, row.payload, row.prevHash].join('\n'));
 }
 
+/** Legacy rows: `payload::text`; encrypted rows (spec 020): the stored ciphertext as standard base64. */
 export interface SessionEventRow {
   seq: string;
   atMicros: string;
   type: string;
-  payloadText: string;
+  payloadText?: string | null;
+  payloadB64?: string | null;
 }
 
+/** v2 over the ciphertext when the row is encrypted, v1 otherwise (copy of core `sessionEventHash`). */
 export function sessionEventHash(tenantId: string, sessionId: string, row: SessionEventRow): string {
+  if (row.payloadB64 !== undefined && row.payloadB64 !== null) {
+    if (!BASE64.test(row.payloadB64)) throw new Error('payloadB64 is not standard base64');
+    return sha256hex(canonicalJson([SESSEV_V2, tenantId.toLowerCase(), sessionId.toLowerCase(), row.seq, row.atMicros, row.type, row.payloadB64]));
+  }
+  if (typeof row.payloadText !== 'string') throw new Error('session event row without payload');
   return sha256hex(canonicalJson([SESSEV_V1, tenantId.toLowerCase(), sessionId.toLowerCase(), row.seq, row.atMicros, row.type, row.payloadText]));
 }
 
@@ -118,17 +127,40 @@ export interface CheckpointBreak {
   detectedAt: number;
   auditSeq: number;
   reason: string;
+  /** DEK breaks (v2). */
+  dekPurpose?: 'columns' | 'handles';
+  dekVersion?: number;
 }
 
 export interface AckRef {
   ackId: string;
-  kind: 'chain' | 'session' | 'archive';
+  kind: 'chain' | 'session' | 'archive' | 'dek';
   checkpointSeq?: number;
   sessionId?: string;
   rebaseSeq?: number;
   rebaseHead?: string;
   watermark?: number;
+  dekPurpose?: 'columns' | 'handles';
+  dekVersion?: number;
+  alg?: 1 | 2 | null;
+  kcv?: string | null;
   hash: string;
+}
+
+export interface DekKeyRecord {
+  alg: 1 | 2;
+  kcv: string;
+  purpose: 'columns' | 'handles';
+  version: number;
+}
+
+export interface ResolvedBreak {
+  dekPurpose: 'columns' | 'handles';
+  dekVersion: number;
+  detectedAt: number;
+  how: 'restored' | 'ack';
+  reason: string;
+  ackId?: string;
 }
 
 export interface CheckpointHistory {
@@ -138,7 +170,7 @@ export interface CheckpointHistory {
 }
 
 export interface CheckpointBody {
-  v: 1;
+  v: 1 | 2;
   kind: string;
   tenantId: string;
   seq: number;
@@ -151,10 +183,16 @@ export interface CheckpointBody {
   breaks: CheckpointBreak[];
   acks: AckRef[];
   history: CheckpointHistory;
+  keys?: DekKeyRecord[];
+  resolved?: ResolvedBreak[];
   sig: { alg: 'Ed25519'; kid: string };
 }
 
 const BREAK_REASONS = ['head-mismatch', 'chain-mismatch', 'gap', 'signature', 'too-many-anomalies'];
+const DEK_BREAK_REASONS = ['dek-mismatch', 'dek-missing', 'dek-gap', 'dek-unaudited'];
+const isPurpose = (v: unknown): v is 'columns' | 'handles' => v === 'columns' || v === 'handles';
+const dekKey = (x: { dekPurpose?: string; dekVersion?: number; reason: string }) => `${x.dekPurpose}:${x.dekVersion}:${x.reason}`;
+const keyOrder = (a: { purpose: string; version: number }, b: { purpose: string; version: number }) => (a.purpose === b.purpose ? a.version - b.version : a.purpose < b.purpose ? -1 : 1);
 const isInt = (v: unknown, min = 0): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= min;
 const isObject = (o: unknown): o is Record<string, unknown> => o !== null && typeof o === 'object' && !Array.isArray(o);
 const keysExactly = (o: unknown, required: string[], optional: string[] = []): o is Record<string, unknown> => {
@@ -165,9 +203,13 @@ const keysExactly = (o: unknown, required: string[], optional: string[] = []): o
 const isHex64 = (v: unknown): v is string => typeof v === 'string' && HEX64.test(v);
 const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID.test(v);
 
-function validAck(a: unknown): boolean {
-  if (!keysExactly(a, ['ackId', 'kind', 'hash'], ['checkpointSeq', 'sessionId', 'rebaseSeq', 'rebaseHead', 'watermark'])) return false;
+function validAck(a: unknown, v: number): boolean {
+  if (!keysExactly(a, ['ackId', 'kind', 'hash'], ['checkpointSeq', 'sessionId', 'rebaseSeq', 'rebaseHead', 'watermark', 'dekPurpose', 'dekVersion', 'alg', 'kcv'])) return false;
   if (!isUuid(a.ackId) || !isHex64(a.hash)) return false;
+  if (a.kind === 'dek') {
+    return v >= 2 && keysExactly(a, ['ackId', 'kind', 'hash', 'dekPurpose', 'dekVersion', 'alg', 'kcv']) && isPurpose(a.dekPurpose) && isInt(a.dekVersion, 1) && ((a.alg === null && a.kcv === null) || ((a.alg === 1 || a.alg === 2) && isHex64(a.kcv)));
+  }
+  if (a.dekPurpose !== undefined || a.dekVersion !== undefined || a.alg !== undefined || a.kcv !== undefined) return false;
   if (a.kind === 'chain') return isInt(a.checkpointSeq, 1) && isInt(a.rebaseSeq) && isHex64(a.rebaseHead) && a.sessionId === undefined && a.watermark === undefined;
   if (a.kind === 'session') return isUuid(a.sessionId) && isInt(a.watermark) && a.checkpointSeq === undefined && a.rebaseSeq === undefined && a.rebaseHead === undefined;
   if (a.kind === 'archive') return isInt(a.checkpointSeq, 1) && a.sessionId === undefined && a.rebaseSeq === undefined && a.rebaseHead === undefined && a.watermark === undefined;
@@ -185,9 +227,12 @@ export function parseCheckpointBody(text: string): CheckpointBody | undefined {
   }
   if (canonicalJson(raw) !== text) return undefined;
   const top = ['v', 'kind', 'tenantId', 'seq', 'cutoff', 'createdAt', 'prevHash', 'audit', 'sessionEvents', 'status', 'breaks', 'acks', 'history', 'sig'];
-  if (!keysExactly(raw, top)) return undefined;
+  if (!isObject(raw)) return undefined;
+  const v = raw.v;
+  if (v !== 1 && v !== 2) return undefined;
+  if (!keysExactly(raw, v === 2 ? [...top, 'keys', 'resolved'] : top)) return undefined;
   const b = raw;
-  if (b.v !== 1 || b.kind !== CHECKPOINT_KIND) return undefined;
+  if (b.kind !== CHECKPOINT_KIND) return undefined;
   if (!isUuid(b.tenantId) || !isInt(b.seq, 1)) return undefined;
   if (typeof b.cutoff !== 'string' || !ISO_MS.test(b.cutoff) || typeof b.createdAt !== 'string' || !ISO_MS.test(b.createdAt)) return undefined;
   if (!isHex64(b.prevHash)) return undefined;
@@ -202,10 +247,31 @@ export function parseCheckpointBody(text: string): CheckpointBody | undefined {
   if (b.status !== 'ok' && b.status !== 'broken') return undefined;
   if (!Array.isArray(b.breaks)) return undefined;
   for (const x of b.breaks) {
-    if (!keysExactly(x, ['detectedAt', 'auditSeq', 'reason']) || !isInt(x.detectedAt, 1) || !isInt(x.auditSeq) || !BREAK_REASONS.includes(x.reason as string)) return undefined;
+    if (keysExactly(x, ['detectedAt', 'auditSeq', 'reason'])) {
+      if (!isInt(x.detectedAt, 1) || !isInt(x.auditSeq) || !BREAK_REASONS.includes(x.reason as string)) return undefined;
+    } else if (v === 2 && keysExactly(x, ['detectedAt', 'auditSeq', 'dekPurpose', 'dekVersion', 'reason'])) {
+      if (!isInt(x.detectedAt, 1) || !isInt(x.auditSeq) || !isPurpose(x.dekPurpose) || !isInt(x.dekVersion, 1) || !DEK_BREAK_REASONS.includes(x.reason as string)) return undefined;
+    } else return undefined;
   }
   if ((b.status === 'broken') !== (b.breaks.length > 0)) return undefined;
-  if (!Array.isArray(b.acks) || !b.acks.every(validAck)) return undefined;
+  if (!Array.isArray(b.acks) || !b.acks.every((a) => validAck(a, v))) return undefined;
+  if (v === 2) {
+    if (!Array.isArray(b.keys) || !Array.isArray(b.resolved)) return undefined;
+    let lastKey: DekKeyRecord | undefined;
+    for (const k of b.keys) {
+      if (!keysExactly(k, ['alg', 'kcv', 'purpose', 'version']) || (k.alg !== 1 && k.alg !== 2) || !isHex64(k.kcv) || !isPurpose(k.purpose) || !isInt(k.version, 1)) return undefined;
+      const rec = k as unknown as DekKeyRecord;
+      if (lastKey !== undefined && keyOrder(lastKey, rec) >= 0) return undefined;
+      lastKey = rec;
+    }
+    for (const r of b.resolved) {
+      const ack = keysExactly(r, ['dekPurpose', 'dekVersion', 'detectedAt', 'how', 'reason', 'ackId']);
+      if (!ack && !keysExactly(r, ['dekPurpose', 'dekVersion', 'detectedAt', 'how', 'reason'])) return undefined;
+      const rr = r as Record<string, unknown>;
+      if (!isPurpose(rr.dekPurpose) || !isInt(rr.dekVersion, 1) || !isInt(rr.detectedAt, 1) || !DEK_BREAK_REASONS.includes(rr.reason as string)) return undefined;
+      if (ack ? rr.how !== 'ack' || !isUuid(rr.ackId) : rr.how !== 'restored' || (rr.reason !== 'dek-mismatch' && rr.reason !== 'dek-missing')) return undefined;
+    }
+  }
   const h = b.history;
   if (!keysExactly(h, ['breaks', 'acks', 'lastAckCheckpoint']) || !isInt(h.breaks) || !isInt(h.acks) || !(h.lastAckCheckpoint === null || isInt(h.lastAckCheckpoint, 1))) return undefined;
   const sig = b.sig;
@@ -523,8 +589,13 @@ export interface Report {
   history: CheckpointHistory | null;
   historyCheckpoint: number | null;
   acks: (AckRef & { checkpoint: number })[];
+  /** Spec 020: every DEK version recorded in the package's v2 checkpoints, and DEK break resolutions. */
+  deks: (DekKeyRecord & { checkpoint: number })[];
+  dekResolutions: (ResolvedBreak & { checkpoint: number })[];
   broken: number[];
   untrusted: { seq: number; kid: string; fingerprint: string | null }[];
+  /** Every inconsistency found (at most 100; the text output names the first). */
+  failures: Failure[];
   archive: { compared: boolean; files?: number; matched?: number[]; missing?: number[]; newer?: number[]; ignored?: string[] };
   firstFailure?: Failure;
 }
@@ -547,8 +618,11 @@ export function emptyReport(exitCode: number, error?: string): Report {
     history: null,
     historyCheckpoint: null,
     acks: [],
+    deks: [],
+    dekResolutions: [],
     broken: [],
     untrusted: [],
+    failures: [],
     archive: { compared: false },
   };
 }
@@ -565,6 +639,7 @@ export function verifyPackage(pkg: ParsedPackage, trust: ReadonlySet<string>, ar
   let first: Failure | undefined;
   const fail = (record: string, seq: number | null, reason: string) => {
     first ??= { record, seq, reason };
+    if (report.failures.length < 100) report.failures.push({ record, seq, reason });
   };
 
   if (pkg.endRecords !== pkg.recordsBeforeEnd) fail('end', null, `end 记录声明 ${pkg.endRecords} 条，实际 ${pkg.recordsBeforeEnd} 条：包被截断或拼接`);
@@ -578,6 +653,7 @@ export function verifyPackage(pkg: ParsedPackage, trust: ReadonlySet<string>, ar
 
   // Checkpoints
   let prev: PackageCheckpoint | undefined;
+  const lastRecorded = new Map<string, number>();
   for (const cp of cps) {
     const b = cp.parsed;
     const fp = (msg: string) => fail('checkpoint', b.seq, msg);
@@ -618,9 +694,38 @@ export function verifyPackage(pkg: ParsedPackage, trust: ReadonlySet<string>, ar
       const gap = Date.parse(b.cutoff) - Date.parse(p.cutoff);
       if (gap > LATE_MS) report.cutoffGaps.push({ from: p.seq, to: b.seq, hours: hours(gap) });
     }
+    // Spec 020 AC12: v never goes back; DEK versions recorded per series follow on; resolutions match.
+    if (prev !== undefined && b.v < prev.parsed.v) fp(`检查点格式版本回退（上一个为 v${prev.parsed.v}）`);
+    if (b.v === 2) {
+      const keysNow = b.keys ?? [];
+      for (const purpose of ['columns', 'handles']) {
+        const mine = keysNow.filter((x) => x.purpose === purpose);
+        if (mine.length === 0) continue;
+        const before = lastRecorded.get(purpose);
+        if (before !== undefined && mine[0]!.version !== before + 1) fp(`${purpose} 系列记录的 DEK 版本不衔接（上一个记录到 ${before}，本期从 ${mine[0]!.version} 开始）`);
+        lastRecorded.set(purpose, mine.at(-1)!.version);
+      }
+      for (const x of keysNow) report.deks.push({ ...x, checkpoint: b.seq });
+      const resolved = b.resolved ?? [];
+      for (const r of resolved) report.dekResolutions.push({ ...r, checkpoint: b.seq });
+      for (const r of resolved) {
+        if (r.how === 'ack' && !b.acks.some((a) => a.kind === 'dek' && a.ackId === r.ackId && a.dekPurpose === r.dekPurpose && a.dekVersion === r.dekVersion)) fp(`DEK 断点 ${r.dekPurpose}:${r.dekVersion} 记为已确认，本期却没有对应的 dek 确认`);
+      }
+      if (prev !== undefined && prev.parsed.v === 2) {
+        const nowKeys = new Set(b.breaks.filter((x) => x.dekPurpose !== undefined).map(dekKey));
+        const gone = prev.parsed.breaks.filter((x) => x.dekPurpose !== undefined && !nowKeys.has(dekKey(x)));
+        const resolvedKeys = resolved.map(dekKey).toSorted();
+        if (JSON.stringify(gone.map(dekKey).toSorted()) !== JSON.stringify(resolvedKeys)) fp('消失的 DEK 断点与本期 resolved 不一致');
+        for (const x of b.breaks) {
+          if (x.dekPurpose === undefined || x.detectedAt === b.seq) continue;
+          const was = prev.parsed.breaks.find((y) => dekKey(y) === dekKey(x));
+          if (was === undefined || was.detectedAt !== x.detectedAt || was.auditSeq !== x.auditSeq) fp(`未解决的 DEK 断点 ${dekKey(x)} 没有原样重复`);
+        }
+      }
+    }
     if (b.status === 'broken') {
       report.broken.push(b.seq);
-      fp(`检查点状态为 broken（${b.breaks.map((x) => `审计行 #${x.auditSeq} ${x.reason}`).join('；')}）：区间跨越断点，即使之后已确认也不予通过`);
+      fp(`检查点状态为 broken（${b.breaks.map((x) => (x.dekPurpose === undefined ? `审计行 #${x.auditSeq} ${x.reason}` : `DEK ${x.dekPurpose}:${x.dekVersion} ${x.reason}`)).join('；')}）：区间跨越断点，即使之后已确认也不予通过`);
     }
     const late = Date.parse(b.createdAt) - Date.parse(b.cutoff);
     if (late > LATE_MS) report.lateSigned.push({ seq: b.seq, cutoff: b.cutoff, createdAt: b.createdAt, hours: hours(late) });
@@ -800,10 +905,23 @@ export function formatReport(r: Report): string {
   else {
     out.push(`⚠ 包内确认：${r.acks.length} 条`);
     for (const a of r.acks) {
-      const detail = a.kind === 'chain' ? `断点检查点 #${a.checkpointSeq}，重新起链于审计行 #${a.rebaseSeq}` : a.kind === 'session' ? `会话 ${a.sessionId}，水位 ${a.watermark}` : `归档检查点 #${a.checkpointSeq}`;
+      const detail =
+        a.kind === 'chain'
+          ? `断点检查点 #${a.checkpointSeq}，重新起链于审计行 #${a.rebaseSeq}`
+          : a.kind === 'session'
+            ? `会话 ${a.sessionId}，水位 ${a.watermark}`
+            : a.kind === 'dek'
+              ? `DEK ${a.dekPurpose}:${a.dekVersion} 基线改为 ${a.kcv === null || a.kcv === undefined ? '不存在' : `alg ${a.alg} KCV ${a.kcv}`}`
+              : `归档检查点 #${a.checkpointSeq}`;
       out.push(`  ⚠ 检查点 #${a.checkpoint} 记录确认 ${a.ackId}（${a.kind}：${detail}）`);
     }
   }
+  if (r.deks.length === 0) out.push('DEK 版本与 KCV：无（包内没有 v2 检查点记录的数据密钥）');
+  else {
+    out.push(`DEK 版本与 KCV：${r.deks.length} 个`);
+    for (const d of r.deks) out.push(`  ${d.purpose} v${d.version}  alg ${d.alg}  KCV ${d.kcv}  首次记录于检查点 #${d.checkpoint}`);
+  }
+  for (const x of r.dekResolutions) out.push(`  ⚠ 检查点 #${x.checkpoint} 解决 DEK 断点 ${x.dekPurpose}:${x.dekVersion} ${x.reason}（检测于 #${x.detectedAt}，${x.how === 'ack' ? `确认 ${x.ackId}` : '已恢复'}）`);
   for (const u of r.untrusted) out.push(`⚠ 未受信任：检查点 #${u.seq} 的公钥 kid ${u.kid}${u.fingerprint === null ? '（包内没有该公钥）' : `，指纹 ${u.fingerprint} 不在 --trust 中`}`);
   const a = r.archive;
   if (!a.compared) out.push('归档比对：未与归档副本比对，无法发现检查点表被截断');

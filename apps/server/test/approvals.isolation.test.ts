@@ -142,7 +142,7 @@ describe('REQ-APR-001/002 待办闭环（真实数据库 + 假内核 + server �
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask_user', arguments: { question: '离开空间后提问' } } }),
     });
     expect(await textOf(res)).toContain('身份校验失败');
-    expect(await db.withTenant(me.tenantId, async (tx) => (await tx.query("select 1 from approvals where question = '离开空间后提问'")).rows)).toEqual([]);
+    expect(await db.withTenant(me.tenantId, async (tx) => (await tx.query("select 1 from approvals where kind = 'question' and created_at > now() - interval '30 seconds' and member_id = $1", [m.id])).rows)).toEqual([]);
   });
 
   it('spec 010 AC7: the server has no /mcp endpoint any more (the data plane serves the guling mount)', async () => {
@@ -177,7 +177,7 @@ describe('REQ-APR-001/002 待办闭环（真实数据库 + 假内核 + server �
     // … and refused once the session is closed.
     await app.inject({ method: 'DELETE', url: `/api/sessions/${s.id}`, headers: { cookie } });
     expect(await textOf(await call(instanceId, genuine))).toContain('身份校验失败');
-    const created = await db.withTenant(me.tenantId, async (tx) => (await tx.query("select 1 from approvals where session_id = $1 and question = '伪造的问题'", [s.id])).rows);
+    const created = await db.withTenant(me.tenantId, async (tx) => (await tx.query('select 1 from approvals where session_id = $1', [s.id])).rows);
     expect(created).toHaveLength(1); // only the positive control
     expect((await fetch(`${base}/mcp/i/${instanceId}`)).status).toBe(405);
     // JSON-RPC batches are refused outright (one request must not fan out into many tool calls).

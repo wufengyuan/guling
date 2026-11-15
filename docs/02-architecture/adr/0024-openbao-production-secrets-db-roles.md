@@ -237,6 +237,20 @@ REQ-OPS-004 要求"生产密钥全部在 KMS"。现状见规格 019 设计"现�
   - `docker inspect` 与容器日志扫描包含新增的秘密值（所有者口令、AppRole `secret_id`、解封密钥、根令牌、KV 值）。
 - OpenBao 与依赖的功能实测（规格 019 T001）。
 
+## 补充（2026-11-15，ADR-0025）
+
+按 [ADR-0025](0025-tenant-envelope-encryption.md)（列级信封加密，步骤 4.3b，规格 020）修订：
+
+- **策略矩阵**：
+  - server 增加 `transit/datakey/plaintext/guling-tenant-*`、`transit/decrypt/guling-tenant-*`、`transit/hmac/guling-tenant-*`（update）；**保留** `transit/keys/+`，能力改为 `["update", "read"]`，仍带本 ADR 的 `allowed_parameters`（`type = aes256-gcm96`）与 `denied_parameters`（`exportable`、`allow_plaintext_backup`、`deletion_allowed`），用于创建 `guling-tenant-<id>` 与 `guling-handles-<id>` 并读取元数据。不得改为 `transit/keys/guling-*-*` 前缀通配：规格 020 T001 实测（O7），同一策略中更具体的通配优先、能力不合并，只读的前缀通配会遮住 `+` 的创建，带 `update` 的前缀通配又会压过公共拒绝片段中 `/rotate`、`/config`、`/trim` 的拒绝；
+  - server 对任何 `guling-handles-*` 没有 `decrypt` / `datakey` / `hmac`；
+  - data-plane 增加 `transit/decrypt/guling-tenant-*`、`transit/datakey/plaintext/guling-handles-*`、`transit/decrypt/guling-handles-*` 与两类 KEK 的元数据读取（只有 `read`）；
+  - `guling-ops` 增加两类 KEK 的 `rewrap`；
+  - 新增一次性 AppRole `guling-backfill`（地址绑定回填容器，`secret_id` 24 小时、3 次）：`transit/decrypt/guling-tenant-*`、`transit/keys/guling-tenant-*`（read）、`database/static-creds/guling-backfill`；只在回填窗口内存在。
+- **引导**：为每个租户另建句柄 KEK `guling-handles-<id>`（aes256-gcm96、不可导出、`deletion_allowed=false`）。
+- **数据库**：一次性角色 `guling_backfill`（常态 `NOLOGIN`，窗口外 `VALID UNTIL` 在过去，窗口内由 `ops_backfill_window` 设为截止时间）及其列级授权；`pg_auth_members` 基线在窗口内多一行（`guling_bao` 对它的 `ADMIN OPTION`）；`pg_hba` 只在窗口内有它的一行；`guling_dataplane` 在窗口内可执行句柄回填函数与 `backfill_audit`。迁移 0020 删除该角色（其他数据库仍持有其权限时保留为 `NOLOGIN` 并告警）。
+- **文件后端**：只在 `NODE_ENV` 明确为 `development` 或 `test` 且 `GULING_ALLOW_FILE_SECRETS=1` 时可用；`NODE_ENV` 未设置或为其他值一律视为生产并拒绝（取代"`NODE_ENV=production` 时拒绝"）。
+
 ## 修订记录
 
 - 2026-11-15 初稿（proposed）。
@@ -258,4 +272,4 @@ REQ-OPS-004 要求"生产密钥全部在 KMS"。现状见规格 019 设计"现�
   - OpenBao 2.4 已移除 mlock：容器不需要 `IPC_LOCK`；审计设备只能声明式配置；
   - 对 ADR-0019 / 0020 / 0021 / 0023 的修订已写入各 ADR 的"补充"一节。
 - 2026-11-15 按实现审查修订（安全审查 L1 / L2）：运维策略不能写历史审计公钥（`platform/archiver/legacy-audit-keys` 只在根令牌仪式中写入，指纹与切换时间钉住，历史公钥只验证切换前的检查点）；检查点签名密钥的 `config` 只允许 `min_encryption_version`。
-
+- 2026-11-15 写入 ADR-0025 的修订（"补充（2026-11-15，ADR-0025）"一节）；文件后端的条件改为 `NODE_ENV` 明确为 development / test。

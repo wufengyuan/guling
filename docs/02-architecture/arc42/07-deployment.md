@@ -51,3 +51,9 @@ Helm chart（`deploy/helm/guling`）：同样的部署单元（archiver 以 Cron
 | 标准版 | 大型医院、集团、委办局 | Kubernetes 多节点，model-gateway 独立节点 |
 | 全域内版 | 不允许云端调用 | 关闭出域网关，orchestrator 也用本地大模型 |
 | 多租户 SaaS | 后期 | 单独立项 |
+
+## 回填与迁移顺序（步骤 4.3b，规格 020）
+
+- 干净数据卷一次迁移到 0020。存量数据卷：`migrate --to 0019` → 只启动 server 与 data-plane（archiver 停止）→ data-plane 容器内的句柄子命令 → `pnpm crypto:backfill prepare / run / finish`（一次性身份 `guling_backfill` + AppRole `guling-backfill`，都绑定 172.30.10.16，`pg_hba` 行只在窗口内）→ 停止 → 0020 → 启动全部服务。本地 `pnpm stack:up` 自动执行；生产按运维手册的仪式执行。
+- compose 服务 `backfill`（profile `backfill`，server 镜像，只读根文件系统、去掉全部能力）只在窗口内运行。
+- archiver 的严格闸门：明文列存在时默认拒绝启动（`archive.backfill-pending`，`level: fatal`）；`GULING_ALLOW_PLAINTEXT_ARCHIVE=1` 只在 `NODE_ENV` 明确为 development / test 时生效。

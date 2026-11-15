@@ -131,15 +131,15 @@ describe('REQ-SES-009 purge_session 逐条件复核（规格 018 AC11）', () =>
     ['not-expired', async (_f: Fixture, s: string) => void (await tamper('sessions', ['sessions_closed_at'], "update sessions set closed_at = now() - interval '10 days' where id = $1", [s]))],
     ['retention-off', async (f: Fixture) => void (await owner('update tenants set session_retention_days = null, session_pending_retention_days = null where id = $1', [f.tenantId]))],
     ['cooling', async (f: Fixture) => void (await owner("update tenants set session_purge_not_before = now() + interval '1 day' where id = $1", [f.tenantId]))],
-    ['pending', async (f: Fixture, s: string) => void (await owner("insert into approvals (id, tenant_id, session_id, space_id, member_id, kind, title, question, expires_at) values ($1, $2, $3, $4, $5, 'question', '合成', '合成问题？', now() + interval '1 day')", [randomUUID(), f.tenantId, s, f.spaceId, f.memberId]))],
+    ['pending', async (f: Fixture, s: string) => void (await owner("insert into approvals (id, tenant_id, session_id, space_id, member_id, kind, title_enc, question_enc, options_enc, expires_at) values ($1, $2, $3, $4, $5, 'question', decode(repeat('01', 40), 'hex'), decode(repeat('01', 40), 'hex'), decode(repeat('01', 40), 'hex'), now() + interval '1 day')", [randomUUID(), f.tenantId, s, f.spaceId, f.memberId]))],
     ['pending', async (f: Fixture, s: string) => {
       const a = randomUUID();
-      await owner("insert into approvals (id, tenant_id, session_id, space_id, member_id, kind, title, question, status, expires_at) values ($1, $2, $3, $4, $5, 'write', '合成', '合成写入？', 'cancelled', now())", [a, f.tenantId, s, f.spaceId, f.memberId]);
-      await owner("insert into tool_writes (tenant_id, approval_id, connector, tool, args, status) values ($1, $2, 'synth', 'note_write', '{}', 'unknown')", [f.tenantId, a]);
+      await owner("insert into approvals (id, tenant_id, session_id, space_id, member_id, kind, title_enc, question_enc, options_enc, status, expires_at) values ($1, $2, $3, $4, $5, 'write', decode(repeat('01', 40), 'hex'), decode(repeat('01', 40), 'hex'), decode(repeat('01', 40), 'hex'), 'cancelled', now())", [a, f.tenantId, s, f.spaceId, f.memberId]);
+      await owner("insert into tool_writes (tenant_id, approval_id, connector, tool, args_enc, status) values ($1, $2, 'synth', 'note_write', decode(repeat('01', 40), 'hex'), 'unknown')", [f.tenantId, a]);
     }],
-    ['review-pending', async (f: Fixture, s: string) => void (await owner("insert into break_glass (tenant_id, session_id, space_id, member_id, reason, minutes, expires_at, started_at) values ($1, $2, $3, $4, '合成紧急访问理由，仅供测试', 10, now(), now() - interval '10 minutes')", [f.tenantId, s, f.spaceId, f.memberId]))],
-    ['review-pending', async (f: Fixture, s: string) => void (await owner("insert into break_glass (tenant_id, session_id, space_id, member_id, reason, minutes, expires_at, started_at, ended_at, end_reason) values ($1, $2, $3, $4, '合成紧急访问理由，仅供测试', 10, now(), now() - interval '10 minutes', now(), 'user')", [f.tenantId, s, f.spaceId, f.memberId]))],
-    ['not-covered', async (f: Fixture, s: string) => void (await owner("insert into session_events (tenant_id, session_id, seq, type, payload) values ($1, $2, 3, 'x', '{}')", [f.tenantId, s]))],
+    ['review-pending', async (f: Fixture, s: string) => void (await owner("insert into break_glass (id, tenant_id, session_id, space_id, member_id, reason_enc, minutes, expires_at, started_at) values (gen_random_uuid(), $1, $2, $3, $4, decode(repeat('01', 40), 'hex'), 10, now(), now() - interval '10 minutes')", [f.tenantId, s, f.spaceId, f.memberId]))],
+    ['review-pending', async (f: Fixture, s: string) => void (await owner("insert into break_glass (id, tenant_id, session_id, space_id, member_id, reason_enc, minutes, expires_at, started_at, ended_at, end_reason) values (gen_random_uuid(), $1, $2, $3, $4, decode(repeat('01', 40), 'hex'), 10, now(), now() - interval '10 minutes', now(), 'user')", [f.tenantId, s, f.spaceId, f.memberId]))],
+    ['not-covered', async (f: Fixture, s: string) => void (await owner("insert into session_events (tenant_id, session_id, seq, type, payload_enc) values ($1, $2, 3, 'x', decode(repeat('01', 40), 'hex'))", [f.tenantId, s]))],
   ])('refuses: %s', async (outcome, arrange) => {
     const f = await tenantWithRetention();
     const s = await expiredSession(f);
@@ -176,7 +176,7 @@ describe('REQ-SES-009 purge_session 逐条件复核（规格 018 AC11）', () =>
     await expect(adb.withPlatform((tx) => tx.query('select * from purge_session($1, 3)', [s]))).rejects.toThrow(/tenant context/);
     const reviewer = randomUUID();
     await owner("insert into members (id, tenant_id, login, display_name, tenant_roles) values ($1, $2, 'aud', '审计员（合成）', '{auditor}')", [reviewer, f.tenantId]);
-    await owner("insert into break_glass (tenant_id, session_id, space_id, member_id, reason, minutes, expires_at, started_at, ended_at, end_reason, review_status, reviewed_by, reviewed_at) values ($1, $2, $3, $4, '合成紧急访问理由，仅供测试', 10, now(), now() - interval '10 minutes', now(), 'user', 'appropriate', $5, now())", [f.tenantId, s, f.spaceId, f.memberId, reviewer]);
+    await owner("insert into break_glass (id, tenant_id, session_id, space_id, member_id, reason_enc, minutes, expires_at, started_at, ended_at, end_reason, review_status, reviewed_by, reviewed_at) values (gen_random_uuid(), $1, $2, $3, $4, decode(repeat('01', 40), 'hex'), 10, now(), now() - interval '10 minutes', now(), 'user', 'appropriate', $5, now())", [f.tenantId, s, f.spaceId, f.memberId, reviewer]);
     expect(await purge(f, s)).toMatchObject({ outcome: 'purged' });
     expect((await owner('select count(*)::int as n from break_glass where session_id = $1', [s])).rows[0]!.n).toBe(0);
   });
@@ -199,7 +199,7 @@ describe('REQ-SES-009 已确认的会话异常永不清理（安全审查 R1）'
     await addEvent(f, s);
     await back(s);
     await run();
-    await tamper('session_events', ['session_events_stamp'], "insert into session_events (tenant_id, session_id, seq, type, payload, created_at) values ($1, $2, 5, 'message.delta', '{}', now() - interval '3 minutes')", [f.tenantId, s]);
+    await tamper('session_events', ['session_events_stamp'], "insert into session_events (tenant_id, session_id, seq, type, payload_enc, created_at) values ($1, $2, 5, 'message.delta', decode(repeat('01', 40), 'hex'), now() - interval '3 minutes')", [f.tenantId, s]);
     await run();
     await registerAck(db, { tenantCode: f.code, target: { kind: 'session', sessionId: s }, code: 'manual-review', ticket: 'OPS-R1' });
     await addEvent(f, s);

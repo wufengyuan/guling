@@ -1,6 +1,6 @@
 // Known-answer vectors for the checkpoint digest (spec 018 AC3), synthetic data only. The standalone verifier's tests
 // read the same vectors from tools/forensics/test/kat.json; archive-checkpoint.test.ts asserts both agree.
-import { eventsRoot, leafHash, segmentHash, sessionEventHash, type SessionEventRow } from '../src/index.ts';
+import { checkpointBody, checkpointHash, eventsRoot, leafHash, segmentHash, sessionEventHash, type CheckpointBody, type SessionEventRow } from '../src/index.ts';
 
 export const KAT_INPUT = {
   tenantId: '00000000-0000-4000-8000-00000000c0de',
@@ -12,6 +12,38 @@ export const KAT_INPUT = {
   ] satisfies SessionEventRow[],
   /** A second leaf whose hex sorts before the first in byte order. */
   extraLeaves: ['0f'.repeat(32), 'ff'.repeat(32)],
+};
+
+/**
+ * Spec 020 AC12: v2 rows hash the stored ciphertext as standard base64 (synthetic bytes; padding on purpose, and long
+ * enough that a MIME encoder would wrap the line), and one v2 checkpoint body with keys, a DEK break and a resolution.
+ */
+export const KAT_V2_INPUT = {
+  rows: [
+    { seq: '3', atMicros: '1794787202000000', type: 'user.message', payloadB64: Buffer.from(Array.from({ length: 61 }, (_, i) => (i * 37 + 11) % 256)).toString('base64') },
+    { seq: '4', atMicros: '1794787203000000', type: 'message.delta', payloadB64: Buffer.from('合成密文字节（非真实）', 'utf8').toString('base64') },
+  ] satisfies SessionEventRow[],
+  body: {
+    v: 2,
+    kind: 'guling-audit-checkpoint',
+    tenantId: '00000000-0000-4000-8000-00000000c0de',
+    seq: 9,
+    cutoff: '2026-12-02T00:00:00.000Z',
+    createdAt: '2026-12-02T00:10:02.481Z',
+    prevHash: 'a1'.repeat(32),
+    audit: { alg: 'sha256', seq: 57, head: 'b2'.repeat(32) },
+    sessionEvents: { alg: 'sha256', leaves: 2, rows: 31, root: 'c3'.repeat(32), anomalies: [] },
+    status: 'broken',
+    breaks: [{ auditSeq: 57, dekPurpose: 'columns', dekVersion: 3, detectedAt: 9, reason: 'dek-unaudited' }],
+    acks: [{ ackId: '00000000-0000-4000-8000-0000000000ac', alg: 1, dekPurpose: 'columns', dekVersion: 1, hash: 'd4'.repeat(32), kcv: 'e5'.repeat(32), kind: 'dek' }],
+    history: { breaks: 2, acks: 1, lastAckCheckpoint: 9 },
+    keys: [
+      { alg: 1, kcv: '1f'.repeat(32), purpose: 'columns', version: 3 },
+      { alg: 1, kcv: '2e'.repeat(32), purpose: 'handles', version: 1 },
+    ],
+    resolved: [{ ackId: '00000000-0000-4000-8000-0000000000ac', dekPurpose: 'columns', dekVersion: 1, detectedAt: 8, how: 'ack', reason: 'dek-mismatch' }],
+    sig: { alg: 'Ed25519', kid: '0123456789abcdef' },
+  } satisfies CheckpointBody,
 };
 
 export function computeKat() {
@@ -26,5 +58,14 @@ export function computeKat() {
     leaf,
     root: eventsRoot([leaf, ...extraLeaves]),
     emptyRoot: eventsRoot([]),
+    v2: (() => {
+      const body = checkpointBody(KAT_V2_INPUT.body);
+      return {
+        input: KAT_V2_INPUT,
+        rowHashes: KAT_V2_INPUT.rows.map((r) => sessionEventHash(tenantId, sessionId, r)),
+        checkpointBody: body,
+        checkpointHash: checkpointHash(body),
+      };
+    })(),
   };
 }

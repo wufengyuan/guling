@@ -35,6 +35,22 @@ function VerifyResult({ v }: { v: AuditVerification }) {
  * Spec 007 AC7: auditors filter by type, actor, session and time; verification runs on demand.
  * Spec 018 AC7 / AC8: incremental or full verification, the archive area and the forensic export (auditors only).
  */
+/**
+ * Instruction changes show only that the content changed and its size (spec 020 AC13): the digest — the old `sha256`
+ * or the tenant `hmacSha256` — is never displayed.
+ */
+export function payloadText(type: string, payload: string): string {
+  if (type === 'instructions.updated') {
+    try {
+      const bytes = (JSON.parse(payload) as { after?: { bytes?: unknown } }).after?.bytes;
+      if (typeof bytes === 'number') return `内容已变更（${bytes} 字节）`;
+    } catch {
+      // fall through to the raw (truncated) text
+    }
+  }
+  return payload.length > 120 ? `${payload.slice(0, 120)}…` : payload;
+}
+
 export function AuditPage({ canExport = false, showRetention = false }: { canExport?: boolean; showRetention?: boolean }) {
   const [filter, setFilter] = useState<AuditQuery>({ limit: 50 });
   const [cursors, setCursors] = useState<number[]>([]);
@@ -119,7 +135,7 @@ export function AuditPage({ canExport = false, showRetention = false }: { canExp
                     { title: '类型', dataIndex: 'type', render: (t: string) => <span className="gl-mono">{t}</span> },
                     { title: '操作者', dataIndex: 'actor', render: nameOf },
                     { title: '对象', dataIndex: 'target', render: (t: string) => <span className="gl-mono">{t}</span> },
-                    { title: '载荷', dataIndex: 'payload', render: (p: string) => <span className="gl-mono">{p.length > 120 ? `${p.slice(0, 120)}…` : p}</span> },
+                    { title: '载荷', dataIndex: 'payload', render: (p: string, row: { type: string }) => <span className="gl-mono">{payloadText(row.type, p)}</span> },
                   ]}
                 />
                 <Space style={{ marginTop: 8 }}>

@@ -1,5 +1,7 @@
 // Spec 010: tool-bus write records (execution phase only; session fields come from approvals). Parameterised SQL.
 import type { Purpose, ToolContext, ToolContextSource, ToolWriteRecord, ToolWriteStatus, ToolWriteStore, ToolWriteSweepSource } from '@guling/core';
+import { COLUMNS, cryptoIntegrity, rowKeys } from '@guling/core';
+import type { ColumnCrypto } from './envelope.ts';
 import type { Database } from './pool.ts';
 
 interface Row {
@@ -7,9 +9,11 @@ interface Row {
   approval_id: string;
   connector: string;
   tool: string;
-  args: Record<string, unknown>;
+  args: Record<string, unknown> | null;
   status: ToolWriteStatus;
   result: string | null;
+  args_enc: Buffer | null;
+  result_enc: Buffer | null;
   session_id: string;
   member_id: string;
   space_id: string;
@@ -17,29 +21,63 @@ interface Row {
 
 export class PgToolWriteStore implements ToolWriteStore {
   private readonly db: Database;
-  constructor(db: Database) {
+  private readonly crypto: ColumnCrypto;
+  constructor(db: Database, crypto: ColumnCrypto) {
     this.db = db;
+    this.crypto = crypto;
   }
+  /** The stored to-do's session (L5): the sub-key comes from approvals.session_id, never from the caller. */
+  private async storedSession(tenantId: string, approvalId: string): Promise<string | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ session_id: string }>('select session_id from approvals where tenant_id = $1 and id = $2', [tenantId, approvalId]));
+    return rows[0]?.session_id;
+  }
+  /** Inserted by the server together with the to-do (same transaction): the approval row is already there. */
   async insert(tenantId: string, approvalId: string, w: { connector: string; tool: string; args: Record<string, unknown> }): Promise<void> {
+    const session = await this.storedSession(tenantId, approvalId);
+    if (session === undefined) throw cryptoIntegrity(new Error('tool_writes: no stored to-do'));
+    const enc = await this.crypto.seal1(tenantId, COLUMNS.writeArgs, rowKeys.approval(approvalId), session, w.args);
     await this.db.withTenant(tenantId, (tx) =>
-      tx.query('insert into tool_writes (tenant_id, approval_id, connector, tool, args) values ($1, $2, $3, $4, $5::jsonb)', [tenantId, approvalId, w.connector, w.tool, JSON.stringify(w.args)]),
+      tx.query('insert into tool_writes (tenant_id, approval_id, connector, tool, args_enc) values ($1, $2, $3, $4, $5)', [tenantId, approvalId, w.connector, w.tool, enc]),
     );
   }
   async get(tenantId: string, approvalId: string): Promise<ToolWriteRecord | undefined> {
+    await this.crypto.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<Row>(
-        `select w.tenant_id, w.approval_id, w.connector, w.tool, w.args, w.status, w.result, a.session_id, a.member_id, a.space_id
+        `select w.tenant_id, w.approval_id, w.connector, w.tool, ${this.crypto.plain('args', 'jsonb', 'w')}, w.status, ${this.crypto.plain('result', 'text', 'w')}, w.args_enc, w.result_enc,
+                a.session_id, a.member_id, a.space_id
          from tool_writes w join approvals a on a.tenant_id = w.tenant_id and a.id = w.approval_id
          where w.tenant_id = $2 and w.approval_id = $1`,
         [approvalId, tenantId],
       ),
     );
     const r = rows[0];
-    return r && { tenantId: r.tenant_id, approvalId: r.approval_id, connector: r.connector, tool: r.tool, args: r.args, status: r.status, result: r.result, sessionId: r.session_id, memberId: r.member_id, spaceId: r.space_id };
+    if (!r) return undefined;
+    const k = rowKeys.approval(r.approval_id);
+    const args = await this.crypto.open<Record<string, unknown>>(tenantId, COLUMNS.writeArgs, k, r.session_id, r.args_enc, r.args);
+    const result = await this.crypto.open<string>(tenantId, COLUMNS.writeResult, k, r.session_id, r.result_enc, r.result);
+    return { tenantId: r.tenant_id, approvalId: r.approval_id, connector: r.connector, tool: r.tool, args: args ?? {}, status: r.status, result, sessionId: r.session_id, memberId: r.member_id, spaceId: r.space_id };
   }
-  async transition(tenantId: string, approvalId: string, from: readonly ToolWriteStatus[], to: ToolWriteStatus, result?: string): Promise<boolean> {
+  /**
+   * The result is written once (M7): `result_enc` only when both result columns are still empty and a result is given
+   * (replaces `coalesce($4, result)`). `expectedSession`, when given (data plane), must equal the stored to-do's session.
+   */
+  async transition(tenantId: string, approvalId: string, from: readonly ToolWriteStatus[], to: ToolWriteStatus, result?: string, expectedSession?: string): Promise<boolean> {
+    await this.crypto.ready();
+    let enc: Buffer | null = null;
+    if (result !== undefined || expectedSession !== undefined) {
+      const session = await this.storedSession(tenantId, approvalId);
+      if (session === undefined) return false;
+      if (expectedSession !== undefined && expectedSession !== session) throw cryptoIntegrity(new Error('tool_writes: session mismatch'));
+      if (result !== undefined) enc = await this.crypto.seal1(tenantId, COLUMNS.writeResult, rowKeys.approval(approvalId), session, result);
+    }
+    const plainEmpty = this.crypto.legacy ? 'result is null and ' : '';
     const { rowCount } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query('update tool_writes set status = $3, result = coalesce($4, result), updated_at = now() where tenant_id = $5 and approval_id = $1 and status = any($2::text[])', [approvalId, [...from], to, result ?? null, tenantId]),
+      tx.query(
+        `update tool_writes set status = $3, result_enc = case when ${plainEmpty}result_enc is null and $4::bytea is not null then $4::bytea else result_enc end, updated_at = now()
+          where tenant_id = $5 and approval_id = $1 and status = any($2::text[])`,
+        [approvalId, [...from], to, enc, tenantId],
+      ),
     );
     return (rowCount ?? 0) > 0;
   }

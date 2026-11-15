@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Composition root of the server.
-import { MODEL_TOKEN_KEY } from '@guling/core';
+import { MODEL_TOKEN_KEY, startDekMaintenance } from '@guling/core';
+import { allTenantIds, backfillIdentityState } from '@guling/db';
 import { connectSecrets, RefreshingKeySet, requiredSecret } from '@guling/secrets';
 import { buildApp } from './app.ts';
 import { auditPublicKeys, type AuditKeySet } from './audit-keys.ts';
@@ -57,7 +58,7 @@ if (!checked.ok) {
 const { config } = checked;
 
 let log: (o: Record<string, unknown>) => void = () => undefined;
-const { db, deps } = composeServices(
+const { db, deps, columnKeys } = composeServices(
   { appUrl: databaseUrl, password: () => secrets.current('guling-app'), onAuthFailure: () => secrets.refresh('guling-app') },
   {
     hosts: config.hosts,
@@ -67,7 +68,14 @@ const { db, deps } = composeServices(
       sign: (message) => secrets.sign(MODEL_TOKEN_KEY, message),
       publicKey: async (version) => modelTokenKeys.get(version) ?? (await modelTokenKeys.refresh(), modelTokenKeys.all().get(version)),
     },
-    tenantKeys: { create: (tenantId) => secrets.createTenantKey(tenantId) },
+    // Spec 020: both KEKs of a new tenant (columns and handles); DEK version 1 follows on first use or maintenance.
+    tenantKeys: {
+      create: async (tenantId) => {
+        await secrets.createTenantKey(tenantId);
+        await secrets.createHandlesKey(tenantId);
+      },
+    },
+    envelope: { columns: secrets.dekWrapper('columns'), hmac: secrets.tenantHmac() },
     workspaceRoot: config.workspaceRoot,
     approvalTimeouts: config.approvalTimeouts,
     toolBusUrl: config.toolBusUrl,
@@ -84,6 +92,9 @@ const internal = await buildInternalApp(deps, { logLevel: env.LOG_LEVEL ?? 'info
 log = ({ level, ...o }) => (level === 'alert' ? app.log.error(o, 'alert') : app.log.info(o, 'event'));
 // Plain-http OIDC is a local-development concession (spec 016 AC8, review L2): visible in every startup log.
 if (config.oidc.allowInsecure) app.log.error({ event: 'oidc.insecure-http-allowed', level: 'alert' }, 'alert');
+// Spec 020: columns DEK maintenance (create ahead, verify re-wrapped rows, churn, backfill identity outside its window),
+// once before listening and every 10 minutes.
+const stopDekMaintenance = await startDekMaintenance({ keyring: columnKeys, tenants: () => allTenantIds(db), log: (o) => log(o), backfillIdentity: () => backfillIdentityState(db) });
 const orphans = await deps.runtime.pool.reconcileOnStartup();
 if (orphans > 0) app.log.warn({ orphans }, 'removed instances left by a previous server process');
 deps.runtime.pool.startHealthChecks();
@@ -106,6 +117,7 @@ const shutdown = () =>
     .then(() => deps.sessions.stopSweeper())
     .then(() => deps.approvals.stopSweeper())
     .then(() => clearInterval(accessSweeper))
+    .then(() => stopDekMaintenance())
     .then(() => deps.runtime.pool.shutdown())
     .then(() => db.close())
     .then(() => process.exit(0));

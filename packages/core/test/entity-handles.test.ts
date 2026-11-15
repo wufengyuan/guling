@@ -1,8 +1,10 @@
-// Spec 012 AC3/AC4/AC5: collecting handles, collision checks, resolving only declared parameters, backfill.
+// Spec 012 AC3/AC4/AC5 and spec 020 AC11: collecting handles, collision checks, resolving only declared parameters,
+// originals under the handles DEK series with the HMAC recomputed on every resolution.
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { HandleKeyring } from '@guling/crypto';
-import { HandleService, type HandleRow, type HandleStore } from '../src/index.ts';
+import { COLUMNS, HandleService, rowKeys, TenantKeyring, type HandleRow, type HandleStore } from '../src/index.ts';
+import { MemoryDekStore, MemoryDekWrapper } from './envelope-fakes.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
 const U = '22222222-2222-4222-8222-222222222222';
@@ -40,7 +42,8 @@ function setup() {
   const store = new MemoryHandles();
   const logs: Record<string, unknown>[] = [];
   const keyring = new HandleKeyring(randomBytes(32));
-  return { store, logs, keyring, svc: new HandleService({ keyring, store, log: (e) => void logs.push(e) }) };
+  const deks = new TenantKeyring({ purpose: 'handles', store: new MemoryDekStore(), wrapper: new MemoryDekWrapper('handles'), canCreate: true, checkTenantStatus: true });
+  return { store, logs, keyring, deks, svc: new HandleService({ keyring, deks, store, log: (e) => void logs.push(e) }) };
 }
 
 describe('REQ-DP-004 句柄收集与映射写入（规格 012 AC3）', () => {
@@ -62,18 +65,21 @@ describe('REQ-DP-004 句柄收集与映射写入（规格 012 AC3）', () => {
   });
 
   it('an existing row with another value, namespace or broken ciphertext is a collision: refused and alerted, value not logged', async () => {
-    const { svc, store, logs } = setup();
+    const { svc, store, logs, deks } = setup();
     const c = svc.collector(T, 'synth');
     const h = c.handle('patient', 'SYN00000001');
     await c.flush();
     const row = store.rows.get(`${T}:${h}`)!;
-    // Forge a row for the same handle with another value (what a collision would look like).
-    store.rows.set(`${T}:${h}`, { ...row, sealed: setup().keyring.forTenant(T).seal(h, 'synth:patient', 'SYN99999999') });
+    // Forge a row for the same handle with another value (what a collision would look like): valid ciphertext, wrong original.
+    store.rows.set(`${T}:${h}`, { ...row, sealedEnc: deks.seal(await deks.prepare(T, 1), COLUMNS.handleSealed, rowKeys.handle(h, 'synth:patient'), null, Buffer.from('SYN99999999')) });
     const d = svc.collector(T, 'synth');
     d.handle('patient', 'SYN00000001');
     await expect(d.flush()).rejects.toThrow();
-    expect(logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'handle.collision', handle: h }));
+    expect(logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'handle.collision', namespace: 'synth:patient', count: 1 }));
+    // Neither the value nor the handle itself appears in any log line (fixed with 4.3b, found while drafting spec 026).
     expect(JSON.stringify(logs)).not.toContain('SYN0000000');
+    expect(JSON.stringify(logs)).not.toContain(h);
+    expect(logs.every((l) => !('handle' in l))).toBe(true);
     store.rows.set(`${T}:${h}`, { ...row, namespace: 'synth:order' });
     const e = svc.collector(T, 'synth');
     e.handle('patient', 'SYN00000001');
@@ -131,10 +137,35 @@ describe('REQ-DP-004 句柄解析（规格 012 AC4）', () => {
     const { svc, store } = setup();
     const h = await withHandle(svc);
     const row = store.rows.get(`${T}:${h}`)!;
-    const sealed = Buffer.from(row.sealed);
-    sealed[sealed.length - 1]! ^= 1;
-    store.rows.set(`${T}:${h}`, { ...row, sealed });
+    const sealedEnc = Buffer.from(row.sealedEnc!);
+    sealedEnc[sealedEnc.length - 1]! ^= 1;
+    store.rows.set(`${T}:${h}`, { ...row, sealedEnc });
     await expect(svc.resolveArgs(T, 'synth', { patient: 'patient' }, { patient: h })).rejects.toMatchObject({ message: '句柄无效' });
+  });
+
+  it('REQ-OPS-004 a row not yet re-encrypted (sealed_enc NULL) is refused with handle-unavailable', async () => {
+    const { svc, store } = setup();
+    const h = await withHandle(svc);
+    store.rows.set(`${T}:${h}`, { ...store.rows.get(`${T}:${h}`)!, sealedEnc: null });
+    await expect(svc.resolveArgs(T, 'synth', { patient: 'patient' }, { patient: h })).rejects.toMatchObject({ publicCode: 'handle-unavailable' });
+  });
+
+  it('REQ-OPS-004 every resolution recomputes the HMAC: a valid ciphertext of another original is crypto-integrity and alerted', async () => {
+    const { svc, store, deks, logs } = setup();
+    const h = await withHandle(svc);
+    const row = store.rows.get(`${T}:${h}`)!;
+    store.rows.set(`${T}:${h}`, { ...row, sealedEnc: deks.seal(await deks.prepare(T, 1), COLUMNS.handleSealed, rowKeys.handle(h, row.namespace), null, Buffer.from('SYN77777777')) });
+    await expect(svc.resolveArgs(T, 'synth', { patient: 'patient' }, { patient: h })).rejects.toMatchObject({ publicCode: 'crypto-integrity' });
+    expect(logs).toContainEqual(expect.objectContaining({ event: 'handle.integrity-failed', namespace: 'synth:patient' }));
+    expect(JSON.stringify(logs)).not.toContain('SYN7');
+  });
+
+  it('REQ-OPS-004 originals longer than 1,071 bytes are refused before anything is written', async () => {
+    const { svc, store } = setup();
+    const c = svc.collector(T, 'synth');
+    c.handle('patient', 'x'.repeat(1072));
+    await expect(c.flush()).rejects.toMatchObject({ code: 'invalid' });
+    expect(store.saves).toBe(0);
   });
 });
 

@@ -1,4 +1,5 @@
-// Entity handle mappings (spec 012, migration 0011). Rows are only ever inserted; originals are sealed by the caller.
+// Entity handle mappings (spec 012, migration 0011; spec 020). Rows are only ever inserted; originals are encrypted by
+// the caller with the handles DEK series (sealed_enc). The legacy `sealed` column is read only by the backfill.
 import type { HandleRow, HandleStore } from '@guling/core';
 import type { Database } from './pool.ts';
 
@@ -6,7 +7,7 @@ interface Row {
   handle: string;
   namespace: string | null;
   scheme: number | null;
-  sealed: Buffer | null;
+  sealed_enc: Buffer | null;
   inserted: boolean;
 }
 
@@ -24,19 +25,19 @@ export class PgHandleStore implements HandleStore {
     const { rows: out } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<Row>(
         `with ins as (
-           insert into entity_handles (tenant_id, handle, namespace, scheme, sealed)
+           insert into entity_handles (tenant_id, handle, namespace, scheme, sealed_enc)
            select $1, h, n, s, b from unnest($2::text[], $3::text[], $4::smallint[], $5::bytea[]) as t(h, n, s, b)
            on conflict (tenant_id, handle) do nothing
            returning handle
          )
-         select handle, namespace, scheme, sealed, false as inserted from entity_handles where tenant_id = $1 and handle = any($2)
+         select handle, namespace, scheme, sealed_enc, false as inserted from entity_handles where tenant_id = $1 and handle = any($2)
          union all
          select handle, null, null, null, true from ins`,
-        [tenantId, rows.map((r) => r.handle), rows.map((r) => r.namespace), rows.map((r) => r.scheme), rows.map((r) => Buffer.from(r.sealed))],
+        [tenantId, rows.map((r) => r.handle), rows.map((r) => r.namespace), rows.map((r) => r.scheme), rows.map((r) => Buffer.from(r.sealedEnc!))],
       ),
     );
     return {
-      existing: out.filter((r) => !r.inserted).map((r) => ({ handle: r.handle, namespace: r.namespace!, scheme: r.scheme!, sealed: r.sealed! })),
+      existing: out.filter((r) => !r.inserted).map((r) => ({ handle: r.handle, namespace: r.namespace!, scheme: r.scheme!, sealedEnc: r.sealed_enc })),
       inserted: out.filter((r) => r.inserted).map((r) => r.handle),
     };
   }
@@ -44,9 +45,9 @@ export class PgHandleStore implements HandleStore {
   async load(tenantId: string, handles: string[]): Promise<HandleRow[]> {
     if (handles.length === 0) return [];
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<{ handle: string; namespace: string; scheme: number; sealed: Buffer }>('select handle, namespace, scheme, sealed from entity_handles where tenant_id = $1 and handle = any($2)', [tenantId, handles]),
+      tx.query<{ handle: string; namespace: string; scheme: number; sealed_enc: Buffer | null }>('select handle, namespace, scheme, sealed_enc from entity_handles where tenant_id = $1 and handle = any($2)', [tenantId, handles]),
     );
-    return rows;
+    return rows.map((r) => ({ handle: r.handle, namespace: r.namespace, scheme: r.scheme, sealedEnc: r.sealed_enc }));
   }
 }
 

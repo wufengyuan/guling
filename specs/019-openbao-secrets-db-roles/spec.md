@@ -229,7 +229,7 @@ roadmap-step: 4.3a（拟议，见 docs/06-roadmap/step-4.3-split.md）
 - AC13 文件后端与配置：
   - **默认后端**：`SECRETS_BACKEND` 默认 `openbao`。
   - **文件后端的条件**：
-    - `NODE_ENV=production` 时一律拒绝；
+    - `NODE_ENV` 不是明确的 `development` 或 `test` 时一律拒绝（未设置视为生产；规格 020 审查修订）；
     - 其他环境须同时设置 `GULING_ALLOW_FILE_SECRETS=1`（取值不是 1 即拒绝启动），生效时启动告警；
     - compose 不设置。
   - **宿主机开发模式**：`pnpm stack:dev-secrets` 以本地运维令牌读取当前数据库口令与所需密钥，写入 `.generated/dev-secrets/`（0700）。
@@ -295,4 +295,4 @@ roadmap-step: 4.3a（拟议，见 docs/06-roadmap/step-4.3-split.md）
   - AC8："语句日志中无明文口令"以 T001 实测为证据（`log_statement=all` 下静态角色创建、轮换与 `guling_bao` 设置），不在共享本地栈上开启语句日志。
   - AC11：进程表与容器 `/proc` 并发采样的测试位于 `packages/secrets/test/cmdline-leak.isolation.test.ts`（需要本地栈）。
   - 安全审查 L1 / L2：历史审计公钥钉住并只验证切换前的检查点；检查点签名密钥的运维配置只允许 `min_encryption_version`。
-
+- 2026-11-15 规格 020（步骤 4.3b）的连带修订：AC13 文件后端只在 `NODE_ENV` 明确为 development / test 时可用（未设置视为生产）；AC3 策略矩阵按规格 020 扩展（server 保留 `transit/keys/+`，增加列 DEK 的 `datakey` / `decrypt` / `hmac`；data-plane 的句柄 KEK 权限；`guling-ops` 的 `rewrap`；一次性 AppRole `guling-backfill`），详见设计修订记录。

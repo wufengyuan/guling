@@ -58,6 +58,9 @@ secrets:
   model_gateway_approle_secret_id: { file: ./.generated/secrets/model_gateway_approle_secret_id }
   archiver_approle_role_id: { file: ./.generated/secrets/archiver_approle_role_id }
   archiver_approle_secret_id: { file: ./.generated/secrets/archiver_approle_secret_id }
+  # 规格 020：只在回填窗口内存在（pnpm crypto:backfill prepare 写入，0400；finish / abort / 任何失败即删除）
+  backfill_approle_role_id: { file: ./.generated/secrets/backfill_approle_role_id }
+  backfill_approle_secret_id: { file: ./.generated/secrets/backfill_approle_secret_id }
 
 volumes:
   pgdata: {}
@@ -320,6 +323,31 @@ services:
       timeout: 3s
       retries: 40
     restart: unless-stopped
+
+  # 一次性业务列回填（规格 020 AC8、M3）：server 镜像换启动命令，只在回填窗口内由 pnpm crypto:backfill run 启动（profile backfill）。
+  # 身份 guling_backfill（窗口外 NOLOGIN）与 AppRole guling-backfill 都绑定固定地址 172.30.10.16；只挂载它的引导文件与 OpenBao CA。
+  # 没有句柄主密钥、没有句柄 KEK（M2）。NODE_ENV 默认按生产处理；--allow-covered 只在 development / test 下由命令行显式传入。
+  backfill:
+    image: guling-server:dev
+    profiles: [backfill]
+    command: ["node", "src/backfill-main.ts"]
+    environment:
+      DATABASE_URL: postgres://guling_backfill@172.30.10.70:5432/guling
+      OPENBAO_ADDR: https://172.30.10.73:8200
+      OPENBAO_CA_FILE: /run/secrets/openbao_ca
+      OPENBAO_ROLE_ID_FILE: /run/secrets/backfill_approle_role_id
+      OPENBAO_SECRET_ID_FILE: /run/secrets/backfill_approle_secret_id
+      NODE_ENV: ${BACKFILL_NODE_ENV:-production}
+    secrets: [openbao_ca, backfill_approle_role_id, backfill_approle_secret_id]
+    depends_on:
+      openbao: { condition: service_healthy }
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      app: { ipv4_address: 172.30.10.16 }
+    restart: "no"
 
   # 审计归档进程（规格 018，ADR-0023；ADR-0006 之外的第四类进程）：server 镜像换启动命令，不监听任何端口。以 guling_archiver
   # 角色（非超级用户、不能绕过 RLS）连接数据库；签名私钥、归档 S3 身份与该连接串只挂载给它。pnpm stack:up 在设置该角色口令与

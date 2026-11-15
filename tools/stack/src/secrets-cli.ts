@@ -5,9 +5,10 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { Bao, BaoError, configureOpenBao, ensureSeaweedSecurity, issueSecretId, openbaoUp, opsToken, ownerSql, pathsOf, rootToken, secretIdValid, status, unseal, APPROLES, DB_ROLES, type Paths, type Runner } from './openbao.ts';
+import { Bao, BaoError, configureOpenBao, ensureTenantKeys, ensureSeaweedSecurity, issueSecretId, openbaoUp, opsToken, ownerSql, pathsOf, rootToken, secretIdValid, status, unseal, APPROLES, DB_ROLES, type Paths, type Runner } from './openbao.ts';
 import { ensureEnv, SERVICES } from './env.ts';
 import { composeRunner } from './runner.ts';
+import { retireTenantKek } from './crypto-cli.ts';
 import { COMPOSE_DIR, composeArgs, ENV_PATH, ROOT } from './compose.ts';
 
 type Log = (s: string) => void;
@@ -200,11 +201,29 @@ async function main(): Promise<void> {
         const { revoked } = rotateAppRole(ops(), p, svc);
         console.log(`已签发新 secret_id、销毁旧 secret_id、吊销 ${revoked} 个已签发令牌；重建 ${COMPOSE_SERVICE[svc]}`);
         if (r.compose(['up', '-d', '--no-deps', '--force-recreate', '--wait', COMPOSE_SERVICE[svc]]) !== 0) throw new BaoError('recreating the service failed');
-      } else throw new BaoError('用法：secrets:rotate db-<角色> | model-token | audit-checkpoint | approle-<服务>');
+      } else if (target === 'tenant-kek') {
+        // Spec 020 AC14: a new version of the tenant's KEK; new DEKs are wrapped with it, old ones still unwrap.
+        const code = flag('--tenant') ?? '';
+        const purpose = flag('--purpose') ?? 'columns';
+        if (!/^[a-z0-9][a-z0-9-]{1,62}$/.test(code) || (purpose !== 'columns' && purpose !== 'handles')) throw new BaoError('用法：secrets:rotate tenant-kek --tenant <代码> [--purpose columns|handles]');
+        const id = ownerSql(r, `select id from tenants where code = '${code}';\n`).trim();
+        if (!/^[0-9a-f-]{36}$/.test(id)) throw new BaoError(`未找到租户：${code}`);
+        const key = `guling-${purpose === 'columns' ? 'tenant' : 'handles'}-${id}`;
+        ops().must(['write', '-f', `transit/keys/${key}/rotate`]);
+        console.log(`${key} 已轮换；随后执行 pnpm crypto:rewrap --tenant ${code} 与 pnpm crypto:verify-keys --tenant ${code} --wait`);
+      } else throw new BaoError('用法：secrets:rotate db-<角色> | model-token | audit-checkpoint | approle-<服务> | tenant-kek --tenant <代码> [--purpose …]');
       break;
     }
     case 'retire': {
       const below = Number(flag('--below'));
+      if (target === 'tenant-kek') {
+        const purpose = flag('--purpose');
+        if (purpose !== 'columns' && purpose !== 'handles') throw new BaoError('用法：secrets:retire tenant-kek --tenant <代码> --purpose columns|handles --below <N>');
+        const deps = { sql: (q: string) => ownerSql(r, q), bao: new Bao(r, rootToken(p)), paths: p, policyText: '', log: (l: string) => console.log(l) };
+        retireTenantKek(deps, ops(), flag('--tenant') ?? '', purpose, below);
+        console.log(`租户 KEK（${purpose}）低于 ${below} 的版本已退役（min_decryption_version = ${below}）；退役前须已做 OpenBao 快照`);
+        break;
+      }
       if (target !== 'model-token' && target !== 'audit-checkpoint') throw new BaoError('用法：secrets:retire model-token|audit-checkpoint --below <N>');
       retire(ops(), `guling-${target}` as 'guling-model-token', below, target === 'model-token' ? runningModelKeyVersions(r) : []);
       console.log(`guling-${target} 低于 ${below} 的版本已退役`);
@@ -235,6 +254,11 @@ async function main(): Promise<void> {
       console.log(`已写入 platform/${target}#${field}；重启使用它的服务后确认，再以 --destroy-old 销毁旧版本`);
       break;
     }
+    case 'tenant-keys': {
+      // Spec 020: tenants created by the bootstrap CLI (owner SQL) after stack:up get their two KEKs here.
+      console.log(`已确保 ${ensureTenantKeys(r, new Bao(r, rootToken(p)))} 个租户的列 KEK 与句柄 KEK`);
+      break;
+    }
     case 'snapshot': {
       const out = flag('--out') ?? target;
       if (out === '' || out === undefined) throw new BaoError('用法：secrets:snapshot --out <目录>');
@@ -261,7 +285,7 @@ async function main(): Promise<void> {
     }
     case 'dev-secrets': {
       const files = devSecrets(ops(), p);
-      console.log(`已写入 deploy/compose/.generated/dev-secrets/（0700）：${files.join(', ')}；宿主机开发以 SECRETS_BACKEND=file GULING_ALLOW_FILE_SECRETS=1 SECRETS_DIR=<该目录> 使用`);
+      console.log(`已写入 deploy/compose/.generated/dev-secrets/（0700）：${files.join(', ')}；宿主机开发以 NODE_ENV=development SECRETS_BACKEND=file GULING_ALLOW_FILE_SECRETS=1 SECRETS_DIR=<该目录> 使用`);
       break;
     }
     default:

@@ -290,3 +290,15 @@ REQ-AUD-003 要求每日根哈希签名并归档到 WORM 存储，导出的取�
 - **公钥集合**：Transit 各版本 + 历史公钥包（`platform/archiver/legacy-audit-keys`）。archiver 从 `platform/archiver/peer-public-keys` 取得服务令牌公钥，用于"审计公钥不得等于服务令牌公钥"的检查。
 - **数据库口令**：`guling_archiver` 口令由 OpenBao 静态角色轮换（接管时立即轮换）。
 - **格式**：检查点格式与 `kid` 计算不变。
+
+## 补充（2026-11-15，ADR-0025）
+
+按 [ADR-0025](0025-tenant-envelope-encryption.md)（列级信封加密，步骤 4.3b，规格 020）修订：
+
+- **会话事件行哈希 `guling-sessev-v2`**：输入为 `["guling-sessev-v2", tenantId, sessionId, seq, atMicros, type, base64(payload_enc)]`，base64 为 RFC 4648 标准字母表、带填充、无换行；用于加密后写入的行，archiver 与外部校验不需要任何密钥。`guling-sessev-v1` 只用于加密前（明文）的行。密文一经写入永不在原地重加密。
+- **检查点 `v: 2`**：
+  - `keys`：版本号大于此前任一检查点已记录最大版本的全部 DEK 行（首个 v2 检查点记录全部），每项 `{ alg, kcv, purpose, version }`，KCV 为 32 字节（64 位十六进制）；另有必填的 `resolved`；
+  - archiver 每轮把 `tenant_data_keys` 与已记录值核对：不符、缺失、不连续、无对应 `crypto.dek-created` 审计分别记 `breaks` 原因 `dek-mismatch` / `dek-missing` / `dek-gap` / `dek-unaudited`，按 `(purpose, version, reason)` 去重；以"恢复"或所有者的 `dek` 类确认（`audit_break_acks`，重新确立基线）解决，并记入签名正文；
+  - 数据库触发器禁止 `audit_checkpoints.v` 从 2 回到 1；校验工具（`tools/forensics`）接受 v1 与 v2，`v` 不得回退。
+- **生产闸门**：生产启用 archiver 之前，4.3b 回填须已完成；明文列仍存在时 archiver 只在 `NODE_ENV` 明确为 development / test 且 `GULING_ALLOW_PLAINTEXT_ARCHIVE=1` 时启动，否则以 `level: fatal` 拒绝（`archive.backfill-pending`）。
+- **非生产的确认路径**：已被 v1 叶子覆盖的会话事件在非生产回填后，以一次性、带工单号的会话确认（`audit:ack --session`）重置水位；生产不提供这条路径。

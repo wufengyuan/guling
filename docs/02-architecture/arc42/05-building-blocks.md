@@ -140,3 +140,10 @@ flowchart TB
 | 高可用与灾备 | PostgreSQL 主从 + 时间点恢复；对象存储多副本 | RPO / RTO（NFR-AVL-003） | 生产形态 |
 | 多环境 | dev / test / staging / prod | 见 [部署视图 7.5](07-deployment.md) | — |
 | 审计与可观测（横切） | 审计哈希链（`packages/core` 审计模块 + PostgreSQL 只追加表 + WORM 归档）；OpenTelemetry → VictoriaMetrics / VictoriaLogs / Jaeger / Grafana | 防篡改审计、取证包、监控面板、成本计量 | 审计随 server / data-plane；签名检查点与归档在 archiver（步骤 4.5）；可观测为 compose profile `obs` |
+
+## 列级信封加密（步骤 4.3b，规格 020）
+
+- `packages/crypto/src/column-cipher.ts`：列密文格式、HKDF 派生（KCV、按租户、按会话、句柄映射）、附加数据；纯函数，只用 `node:crypto`。`legacy-handles.ts`（旧句柄方案的解密）只允许被 data-plane 的回填子命令引用（dependency-cruiser 规则 `legacy-handle-opener-only-in-backfill`；4.3c 删除）。
+- `packages/core/src/envelope/`：列注册表 `columns.ts`（唯一来源）、`TenantKeyring`（每进程每系列一个：`prepare` 租约在业务事务之外、事务内同步 `seal`、`open` 校验 KCV 与 GCM）、维护任务、`BackfillService` 与句柄回填；端口 `DekStore`、`DekWrapper`、`TenantHmac`。
+- 适配器：`packages/db/src/envelope.ts`（`PgDekStore`、`ColumnCrypto`，`legacy` / `sealed` 模式）、`packages/db/src/backfill.ts`；`packages/secrets/src/transit-data-keys.ts`（Transit `datakey` / `decrypt` / `hmac`，返回值校验）与文件后端（只在宿主机开发与测试运行器）。
+- archiver：`DekLedger`（列级只读 `tenant_data_keys`、DEK 审计）供检查点 v2 的 DEK 核对；校验工具兼容 v1 / v2。

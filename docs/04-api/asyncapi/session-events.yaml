@@ -9,6 +9,9 @@ info:
     每条 `data` 除下列字段外还带 `at`（ISO 8601 记录时间，date-time）。
     `session.closed`、`session.interrupted` 之后服务端结束事件流；每 15 秒发送注释心跳 `: ping`，
     心跳时复核登录状态与空间权限，不再允许时服务端断开。
+    规格 020：载荷序列化后超过 1 MiB（UTF-8 字节）的事件以截断形式存储与推送：`{ truncated: true, bytes: <原字节数>, prefix: <序列化 JSON 的前 64 KiB，按码点边界截断> }`。
+    本轮某个事件因加密服务不可用而无法加密或写入时，服务端取消该轮、把会话置为中断，并推送一条不入库的 `session.interrupted`
+    （`seq` 为 0，`code` 为 `crypto-unavailable` 或 `crypto-integrity`）；事件绝不静默丢弃。
 channels:
   sessionEvents:
     address: /api/sessions/{sessionId}/events
@@ -80,7 +83,7 @@ components:
     usage: { name: usage, payload: { type: object, properties: { used: { type: number }, size: { type: number } } } }
     permissionRequested: { name: permission.requested, payload: { type: object, properties: { title: { type: string }, decision: { type: string, enum: [rejected, cancelled] } } } }
     kernelUnknown: { name: kernel.unknown, payload: { type: object, properties: { kind: { type: string }, raw: { description: 已脱敏的原始 update 本体（不含内核会话 id） } } } }
-    sessionInterrupted: { name: session.interrupted, payload: { type: object, properties: { reason: { type: string } } } }
+    sessionInterrupted: { name: session.interrupted, payload: { type: object, properties: { reason: { type: string }, code: { type: string, enum: [crypto-unavailable, crypto-integrity], description: 只在因加密失败中断本轮时出现（规格 020 M6；该条不入库） } } } }
     pepDecision:
       name: pep.decision
       summary: "工具总线 PEP 的判定（规格 010）；挂到同名工具调用上显示"

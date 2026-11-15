@@ -114,3 +114,10 @@ sequenceDiagram
 **取证包导出**：审计员（不兼任租户管理员、不是平台管理员）在控制台填写案件编号，浏览器生成口令 → `POST /api/admin/audit/forensic-packages` → server 在一个 `REPEATABLE READ READ ONLY` 事务中读取检查点与审计行、在内存中生成 NDJSON（上限 64 MiB）→ scrypt + AES-256-GCM 加密 → 写审计 `audit.forensic-exported`（含包 SHA-256）→ 审计提交后返回文件。鉴定方离线运行 `tools/forensics/src/verify.ts`，以合规登记中的指纹校验，可选 `--archive-dir` 与归档副本逐字节比对。
 
 **控制台链校验**：默认增量——全部检查点的序号与哈希衔接、最新检查点签名、最新链头仍在、从该链头起复算新行；`full` 为全量复算加以上检查。两种模式在链为空或第一条不是 `tenant.created` 或 `tenant.bootstrapped` 时提示"链首可能被截断"。
+
+## 加密列的写入与读取（步骤 4.3b，规格 020）
+
+1. 仓储在业务事务之外 `keyring.prepare(租户, n)`：当前 DEK 已解包、未退役、早于 `not_after`、KEK 版本不低于最低版本，额度经独立短事务 `dek_reserve` 预留；
+2. 事务内同步 `seal`（无 I/O），只写 `<列>_enc`；可变列（会话标题、答复、写操作结果、审查说明）只在明文与密文都为空时写入一次；
+3. 读取时按密文头的版本取 DEK（缓存未命中经 Transit 解包并核对 KCV），任一校验失败即 500 `crypto-integrity`，Transit 不可用即 503 `crypto-unavailable`，绝不改读明文、不返回部分结果；
+4. 会话事件：应用分配序号（行键 `<会话>:<序号>`）、加密后显式插入，冲突时重读并重新加密；新建会话与发消息之前检查列 DEK 可用；本轮事件无法加密或写入时取消该轮、会话中断并向客户端推送不入库的错误事件（`session.event-lost` 告警）。

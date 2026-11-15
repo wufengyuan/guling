@@ -387,6 +387,9 @@ importers:
       '@guling/runtime-launcher':
         specifier: workspace:*
         version: link:../packages/runtime-launcher
+      '@guling/secrets':
+        specifier: workspace:*
+        version: link:../packages/secrets
       '@guling/server':
         specifier: workspace:*
         version: link:../apps/server

@@ -152,6 +152,15 @@ export class TenancyService {
     return this.repo.listTenants();
   }
 
+  private readonly createdListeners: ((tenantId: string) => Promise<void>)[] = [];
+  /**
+   * Called after a tenant committed (spec 020: column DEK and handle DEK version 1). A listener failure never fails the
+   * creation: the DEK maintenance tasks create what is missing.
+   */
+  onTenantCreated(listener: (tenantId: string) => Promise<void>): void {
+    this.createdListeners.push(listener);
+  }
+
   async createTenant(p: Principal, code: string, name: string): Promise<Tenant> {
     authorize(p, 'tenant.create');
     const id = crypto.randomUUID();
@@ -165,11 +174,13 @@ export class TenancyService {
       }
     }
     // Business change and audit commit together (spec 005 AC4): no audit, no tenant.
-    return this.tx.inTenant(id, async () => {
+    const created = await this.tx.inTenant(id, async () => {
       const tenant = await this.repo.createTenant(id, code, name);
       await this.audit.record({ type: 'tenant.created', tenantId: tenant.id, actor: p.memberId, target: tenant.id, after: { code, name } });
       return tenant;
     });
+    for (const listener of this.createdListeners) await listener(created.id).catch(() => undefined);
+    return created;
   }
 
   async listMembers(p: Principal): Promise<Member[]> {

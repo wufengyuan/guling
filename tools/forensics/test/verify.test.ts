@@ -3,8 +3,8 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { auditHash, type AuditRow } from '@guling/core';
-import { checkNodeVersion, eventsRoot, leafHash, run, segmentHash, sessionEventHash } from '../src/verify.ts';
+import { auditHash, type AuditRow, type CheckpointBody } from '@guling/core';
+import { canonicalJson, checkNodeVersion, checkpointHash, eventsRoot, leafHash, parseCheckpointBody, run, segmentHash, sessionEventHash } from '../src/verify.ts';
 import { PASSWORD, TENANT, finalize, makeWorld, newSigner, packageRecords, resign, seal, signBody, variant, writeArchive, type Rec } from './build-package.ts';
 
 const TOOL = join(import.meta.dirname, '../src/verify.ts');
@@ -43,6 +43,10 @@ function verify(file: Buffer, options: { trust?: string; archiveDir?: string; js
   return exec(args);
 }
 
+const again = (o: Record<string, unknown>) => parseCheckpointBody(canonicalJson(o));
+const K = (purpose: 'columns' | 'handles', version: number, c = 'aa') => ({ alg: 1 as const, kcv: c.repeat(32), purpose, version });
+const v2 = (body: CheckpointBody, keys: ReturnType<typeof K>[], extra: Record<string, unknown> = {}) =>
+  Object.assign(body, { v: 2, keys, resolved: [], ...extra });
 const json = (r: Result) => JSON.parse(r.out) as Record<string, any>;
 
 // 3 daily checkpoints over rows 1..9 (3 per period), then 2 rows after the last cutoff.
@@ -68,6 +72,29 @@ describe('REQ-AUD-003 取证包校验工具：哈希规则（规格 018 AC3 / AC
     expect(leaf).toBe(kat.leaf);
     expect(eventsRoot([leaf, ...extraLeaves])).toBe(kat.root);
     expect(eventsRoot([])).toBe(kat.emptyRoot);
+  });
+
+  it('NFR-SEC-005 v2 vectors: guling-sessev-v2 row hashes over the base64 ciphertext (no line breaks), the v2 checkpoint body parses strictly', () => {
+    const kat = JSON.parse(readFileSync(join(import.meta.dirname, 'kat.json'), 'utf8')) as {
+      input: { tenantId: string; sessionId: string };
+      v2: { input: { rows: { seq: string; atMicros: string; type: string; payloadB64: string }[] }; rowHashes: string[]; checkpointBody: string; checkpointHash: string };
+    };
+    const { tenantId, sessionId } = kat.input;
+    expect(kat.v2.input.rows.map((r) => sessionEventHash(tenantId, sessionId, r))).toEqual(kat.v2.rowHashes);
+    expect(kat.v2.input.rows.every((r) => !r.payloadB64.includes('\n'))).toBe(true);
+    expect(() => sessionEventHash(tenantId, sessionId, { ...kat.v2.input.rows[0]!, payloadB64: `${kat.v2.input.rows[0]!.payloadB64.slice(0, 8)}\n${kat.v2.input.rows[0]!.payloadB64.slice(8)}` })).toThrow();
+    const body = parseCheckpointBody(kat.v2.checkpointBody);
+    expect(body?.v).toBe(2);
+    expect(checkpointHash(kat.v2.checkpointBody)).toBe(kat.v2.checkpointHash);
+    // Strict: unknown fields, v1 with keys, a dek ack in v1, keys out of order, a restored dek-gap are format errors.
+    const raw = JSON.parse(kat.v2.checkpointBody) as Record<string, unknown>;
+    expect(again({ ...raw, extra: 1 })).toBeUndefined();
+    expect(again({ ...raw, v: 1 })).toBeUndefined();
+    const { keys: _k, resolved: _r, ...v1Shape } = raw;
+    expect(again({ ...v1Shape, v: 1 })).toBeUndefined(); // the dek ack and DEK break are v2-only
+    expect(again({ ...raw, keys: [...(raw.keys as unknown[])].toReversed() })).toBeUndefined();
+    expect(again({ ...raw, resolved: [{ dekPurpose: 'columns', dekVersion: 2, detectedAt: 3, how: 'restored', reason: 'dek-gap' }] })).toBeUndefined();
+    expect(again({ ...raw, keys: [{ alg: 1, kcv: 'ab'.repeat(16), purpose: 'columns', version: 1 }] })).toBeUndefined(); // KCV must be 32 bytes
   });
 
   it('NFR-SEC-005 refuses Node below 24 (exit 2)', () => {
@@ -173,6 +200,70 @@ describe.concurrent('REQ-AUD-003 取证包校验工具（规格 018 AC9）', { t
     const r = await verify(seal(records));
     expect(r.code).toBe(1);
     expect(r.out).toContain('第一处不一致：checkpoint #3：累计历史 history 不符合累加规则');
+  });
+
+  // Spec 020 AC12: v1 → v2 in one package, keys per series, DEK breaks with resolved / history.
+
+  it('REQ-AUD-003 v1 then v2 passes and prints the DEK versions; v2 then v1 fails (v must not go back)', async () => {
+    const ok = makeWorld({ patch: (b) => void (b.seq >= 2 && v2(b, b.seq === 2 ? [K('columns', 1), K('handles', 1, 'bb')] : [K('columns', 2, 'cc')])) });
+    const r = await verify(seal(packageRecords(ok)), { trust: ok.signer.fingerprint });
+    expect(r.out).toContain('DEK 版本与 KCV：3 个');
+    expect(r.out).toContain(`columns v2  alg 1  KCV ${'cc'.repeat(32)}  首次记录于检查点 #3`);
+    expect(r.code).toBe(0);
+    const back = makeWorld({ patch: (b) => void (b.seq === 2 && v2(b, [K('columns', 1)])) });
+    const r2 = await verify(seal(packageRecords(back)), { trust: back.signer.fingerprint });
+    expect(r2.code).toBe(1);
+    expect(r2.out).toContain('第一处不一致：checkpoint #3：检查点格式版本回退（上一个为 v2）');
+  });
+
+  it('REQ-AUD-003 recorded DEK versions must follow on per series', async () => {
+    const w = makeWorld({ patch: (b) => void (b.seq >= 2 && v2(b, b.seq === 2 ? [K('columns', 1)] : [K('columns', 3)])) });
+    const r = await verify(seal(packageRecords(w)), { trust: w.signer.fingerprint });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('columns 系列记录的 DEK 版本不衔接（上一个记录到 1，本期从 3 开始）');
+  });
+
+  it('REQ-AUD-003 a DEK break repeats unchanged until resolved; a vanished break must be in resolved; ack resolutions need the dek ack', async () => {
+    const brk = { auditSeq: 6, dekPurpose: 'columns', dekVersion: 1, detectedAt: 2, reason: 'dek-mismatch' };
+    const ack = { ackId: '00000000-0000-4000-8000-0000000fac02', alg: 1, dekPurpose: 'columns', dekVersion: 1, hash: 'ef'.repeat(32), kcv: 'dd'.repeat(32), kind: 'dek' };
+    const good = makeWorld({
+      patch: (b) => {
+        if (b.seq === 1) v2(b, [K('columns', 1)]);
+        if (b.seq === 2) v2(b, [], { status: 'broken', breaks: [brk] });
+        if (b.seq === 3) v2(b, [], { acks: [ack], resolved: [{ ackId: ack.ackId, dekPurpose: 'columns', dekVersion: 1, detectedAt: 2, how: 'ack', reason: 'dek-mismatch' }] });
+      },
+    });
+    const r = await verify(seal(packageRecords(good)), { trust: good.signer.fingerprint });
+    expect(r.code).toBe(1); // the broken checkpoint #2 still fails the range
+    expect(r.out).toContain('第一处不一致：checkpoint #2：检查点状态为 broken（DEK columns:1 dek-mismatch）');
+    expect(r.out).toContain('解决 DEK 断点 columns:1 dek-mismatch（检测于 #2，确认 00000000-0000-4000-8000-0000000fac02）');
+    expect(r.out).toContain('累计历史（检查点 #3）：断点 ⚠ 1，确认 ⚠ 1');
+    const vanished = makeWorld({
+      patch: (b) => {
+        if (b.seq === 1) v2(b, [K('columns', 1)]);
+        if (b.seq === 2) v2(b, [], { status: 'broken', breaks: [brk] });
+        if (b.seq === 3) v2(b, []);
+      },
+    });
+    const reasons = async (w: ReturnType<typeof makeWorld>) => (json(await verify(seal(packageRecords(w)), { trust: w.signer.fingerprint, json: true })).failures as { seq: number; reason: string }[]).map((f) => `#${f.seq} ${f.reason}`);
+    expect(await reasons(good)).toEqual(['#2 检查点状态为 broken（DEK columns:1 dek-mismatch）：区间跨越断点，即使之后已确认也不予通过']);
+    expect(await reasons(vanished)).toContain('#3 消失的 DEK 断点与本期 resolved 不一致');
+    const noAck = makeWorld({
+      patch: (b) => {
+        if (b.seq === 1) v2(b, [K('columns', 1)]);
+        if (b.seq === 2) v2(b, [], { status: 'broken', breaks: [brk] });
+        if (b.seq === 3) v2(b, [], { resolved: [{ ackId: ack.ackId, dekPurpose: 'columns', dekVersion: 1, detectedAt: 2, how: 'ack', reason: 'dek-mismatch' }] });
+      },
+    });
+    expect(await reasons(noAck)).toContain('#3 DEK 断点 columns:1 记为已确认，本期却没有对应的 dek 确认');
+    const changed = makeWorld({
+      patch: (b) => {
+        if (b.seq === 1) v2(b, [K('columns', 1)]);
+        if (b.seq === 2) v2(b, [], { status: 'broken', breaks: [brk] });
+        if (b.seq === 3) v2(b, [], { status: 'broken', breaks: [{ ...brk, auditSeq: 9 }] });
+      },
+    });
+    expect(await reasons(changed)).toContain('#3 未解决的 DEK 断点 columns:1:dek-mismatch 没有原样重复');
   });
 
   it('REQ-AUD-003 a tampered audit row is located by type and seq', async () => {

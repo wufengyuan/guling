@@ -33,38 +33,38 @@
 <text text-anchor="start" x="379.66" y="-986.4" font-family="Arial" font-size="14.00">member_id </text>
 <text text-anchor="start" x="453.58" y="-986.4" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
 <polygon fill="none" stroke="black" points="372.66,-943.4 372.66,-974.2 645.61,-974.2 645.61,-943.4 372.66,-943.4"/>
-<text text-anchor="start" x="379.66" y="-955.6" font-family="Arial" font-size="14.00">reason </text>
-<text text-anchor="start" x="426.36" y="-955.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<text text-anchor="start" x="379.66" y="-955.6" font-family="Arial" font-size="14.00">minutes </text>
+<text text-anchor="start" x="432.57" y="-955.6" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
 <polygon fill="none" stroke="black" points="372.66,-912.6 372.66,-943.4 645.61,-943.4 645.61,-912.6 372.66,-912.6"/>
-<text text-anchor="start" x="379.66" y="-924.8" font-family="Arial" font-size="14.00">minutes </text>
-<text text-anchor="start" x="432.57" y="-924.8" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
+<text text-anchor="start" x="379.66" y="-924.8" font-family="Arial" font-size="14.00">cap_set_by_self </text>
+<text text-anchor="start" x="484.73" y="-924.8" font-family="Arial" font-size="14.00" fill="#666666">[boolean]</text>
 <polygon fill="none" stroke="black" points="372.66,-881.8 372.66,-912.6 645.61,-912.6 645.61,-881.8 372.66,-881.8"/>
-<text text-anchor="start" x="379.66" y="-894" font-family="Arial" font-size="14.00">cap_set_by_self </text>
-<text text-anchor="start" x="484.73" y="-894" font-family="Arial" font-size="14.00" fill="#666666">[boolean]</text>
+<text text-anchor="start" x="379.66" y="-894" font-family="Arial" font-size="14.00">started_at </text>
+<text text-anchor="start" x="445.81" y="-894" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
 <polygon fill="none" stroke="black" points="372.66,-851 372.66,-881.8 645.61,-881.8 645.61,-851 372.66,-851"/>
-<text text-anchor="start" x="379.66" y="-863.2" font-family="Arial" font-size="14.00">started_at </text>
-<text text-anchor="start" x="445.81" y="-863.2" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<text text-anchor="start" x="379.66" y="-863.2" font-family="Arial" font-size="14.00">expires_at </text>
+<text text-anchor="start" x="448.14" y="-863.2" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
 <polygon fill="none" stroke="black" points="372.66,-820.2 372.66,-851 645.61,-851 645.61,-820.2 372.66,-820.2"/>
-<text text-anchor="start" x="379.66" y="-832.4" font-family="Arial" font-size="14.00">expires_at </text>
-<text text-anchor="start" x="448.14" y="-832.4" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<text text-anchor="start" x="379.66" y="-832.4" font-family="Arial" font-size="14.00">ended_at </text>
+<text text-anchor="start" x="441.94" y="-832.4" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
 <polygon fill="none" stroke="black" points="372.66,-789.4 372.66,-820.2 645.61,-820.2 645.61,-789.4 372.66,-789.4"/>
-<text text-anchor="start" x="379.66" y="-801.6" font-family="Arial" font-size="14.00">ended_at </text>
-<text text-anchor="start" x="441.94" y="-801.6" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<text text-anchor="start" x="379.66" y="-801.6" font-family="Arial" font-size="14.00">end_reason </text>
+<text text-anchor="start" x="457.5" y="-801.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
 <polygon fill="none" stroke="black" points="372.66,-758.6 372.66,-789.4 645.61,-789.4 645.61,-758.6 372.66,-758.6"/>
-<text text-anchor="start" x="379.66" y="-770.8" font-family="Arial" font-size="14.00">end_reason </text>
-<text text-anchor="start" x="457.5" y="-770.8" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<text text-anchor="start" x="379.66" y="-770.8" font-family="Arial" font-size="14.00">review_status </text>
+<text text-anchor="start" x="469.14" y="-770.8" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
 <polygon fill="none" stroke="black" points="372.66,-727.8 372.66,-758.6 645.61,-758.6 645.61,-727.8 372.66,-727.8"/>
-<text text-anchor="start" x="379.66" y="-740" font-family="Arial" font-size="14.00">review_status </text>
-<text text-anchor="start" x="469.14" y="-740" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<text text-anchor="start" x="379.66" y="-740" font-family="Arial" font-size="14.00">reviewed_by </text>
+<text text-anchor="start" x="462.15" y="-740" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
 <polygon fill="none" stroke="black" points="372.66,-697 372.66,-727.8 645.61,-727.8 645.61,-697 372.66,-697"/>
-<text text-anchor="start" x="379.66" y="-709.2" font-family="Arial" font-size="14.00">reviewed_by </text>
-<text text-anchor="start" x="462.15" y="-709.2" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
+<text text-anchor="start" x="379.66" y="-709.2" font-family="Arial" font-size="14.00">reviewed_at </text>
+<text text-anchor="start" x="459.04" y="-709.2" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
 <polygon fill="none" stroke="black" points="372.66,-666.2 372.66,-697 645.61,-697 645.61,-666.2 372.66,-666.2"/>
-<text text-anchor="start" x="379.66" y="-678.4" font-family="Arial" font-size="14.00">reviewed_at </text>
-<text text-anchor="start" x="459.04" y="-678.4" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<text text-anchor="start" x="379.66" y="-678.4" font-family="Arial" font-size="14.00">reason_enc </text>
+<text text-anchor="start" x="456.72" y="-678.4" font-family="Arial" font-size="14.00" fill="#666666">[bytea]</text>
 <polygon fill="none" stroke="black" points="372.66,-635.4 372.66,-666.2 645.61,-666.2 645.61,-635.4 372.66,-635.4"/>
-<text text-anchor="start" x="379.66" y="-647.6" font-family="Arial" font-size="14.00">review_note </text>
-<text text-anchor="start" x="459.04" y="-647.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<text text-anchor="start" x="379.66" y="-647.6" font-family="Arial" font-size="14.00">review_note_enc </text>
+<text text-anchor="start" x="489.4" y="-647.6" font-family="Arial" font-size="14.00" fill="#666666">[bytea]</text>
 <polygon fill="none" stroke="black" stroke-width="3" points="371.16,-633.9 371.16,-1165.3 647.11,-1165.3 647.11,-633.9 371.16,-633.9"/>
 </g>
 <!-- public.members -->
@@ -205,20 +205,20 @@
 <text text-anchor="start" x="924.3" y="-209.4" font-family="Arial" font-size="14.00">status </text>
 <text text-anchor="start" x="965.54" y="-209.4" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
 <polygon fill="none" stroke="black" points="917.3,-166.4 917.3,-197.2 1170.98,-197.2 1170.98,-166.4 917.3,-166.4"/>
-<text text-anchor="start" x="924.3" y="-178.6" font-family="Arial" font-size="14.00">title </text>
-<text text-anchor="start" x="949.97" y="-178.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<text text-anchor="start" x="924.3" y="-178.6" font-family="Arial" font-size="14.00">created_at </text>
+<text text-anchor="start" x="994.34" y="-178.6" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
 <polygon fill="none" stroke="black" points="917.3,-135.6 917.3,-166.4 1170.98,-166.4 1170.98,-135.6 917.3,-135.6"/>
-<text text-anchor="start" x="924.3" y="-147.8" font-family="Arial" font-size="14.00">created_at </text>
-<text text-anchor="start" x="994.34" y="-147.8" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<text text-anchor="start" x="924.3" y="-147.8" font-family="Arial" font-size="14.00">updated_at </text>
+<text text-anchor="start" x="998.25" y="-147.8" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
 <polygon fill="none" stroke="black" points="917.3,-104.8 917.3,-135.6 1170.98,-135.6 1170.98,-104.8 917.3,-104.8"/>
-<text text-anchor="start" x="924.3" y="-117" font-family="Arial" font-size="14.00">updated_at </text>
-<text text-anchor="start" x="998.25" y="-117" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<text text-anchor="start" x="924.3" y="-117" font-family="Arial" font-size="14.00">expires_at </text>
+<text text-anchor="start" x="992.78" y="-117" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
 <polygon fill="none" stroke="black" points="917.3,-74 917.3,-104.8 1170.98,-104.8 1170.98,-74 917.3,-74"/>
-<text text-anchor="start" x="924.3" y="-86.2" font-family="Arial" font-size="14.00">expires_at </text>
-<text text-anchor="start" x="992.78" y="-86.2" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<text text-anchor="start" x="924.3" y="-86.2" font-family="Arial" font-size="14.00">closed_at </text>
+<text text-anchor="start" x="988.12" y="-86.2" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
 <polygon fill="none" stroke="black" points="917.3,-43.2 917.3,-74 1170.98,-74 1170.98,-43.2 917.3,-43.2"/>
-<text text-anchor="start" x="924.3" y="-55.4" font-family="Arial" font-size="14.00">closed_at </text>
-<text text-anchor="start" x="988.12" y="-55.4" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<text text-anchor="start" x="924.3" y="-55.4" font-family="Arial" font-size="14.00">title_enc </text>
+<text text-anchor="start" x="980.33" y="-55.4" font-family="Arial" font-size="14.00" fill="#666666">[bytea]</text>
 </g>
 <!-- public.break_glass&#45;&gt;public.sessions -->
 <g id="edge4" class="edge">

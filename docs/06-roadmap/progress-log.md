@@ -2,6 +2,15 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-15 · 步骤 4.3b 完成：列级信封加密（规格 020，ADR-0025）
+
+- **实现**：迁移 0019（`tenant_data_keys` / `tenant_data_key_wraps`、密文列与"至多一个非空"约束、`dek_insert` 自写审计、`dek_reserve`、回填函数与窗口、句柄独立 DEK 系列与 RLS）与 0020（删除明文列、`set not null`，存在其他库授权时 `guling_backfill` 保持 NOLOGIN 并告警）；`packages/crypto` 列加密（帧格式、AAD 绑定租户 / 表 / 列 / 行键与头、已知答案向量与 OpenSSL 交叉核对）；`packages/core/src/envelope`（密钥环 `prepare(n)` / 同步 `seal`、列登记、维护任务）、会话加密闸门与回合中断、data-plane 写闸门、检查点 `v: 2` 与 DEK 对账、回填服务；data-plane `handle-keys` 端点与句柄回填（只在 data-plane 身份内）；Transit 数据密钥包装；`pnpm crypto:*` 与残留演练；冒烟 `envelopeCheck`、`backfillIdentityCheck`、`openbaoPoliciesCheck`；校验工具支持 v1 / v2。
+- **审查**：文档一致性 9 项（ADR-0025 正文合并修订、ADR-0019 / 0023 / 0024 补充、规格 005 / 012 / 018 / 019 修订记录、拆分说明等）已改；代码安全审查三轮——第一轮 1 高（`eventLost` 解密标题失败时静默跳过中断，失败即放行）5 低，修复后复审发现 `abandonRecovery` 同类问题（中），均改为只读元数据查找并总是中断，真实数据库测试在旧代码上失败、新代码通过；低项：`wrapped` 全模式 CHECK 与 CLI 引号字面量、`VALID UNTIL` 由数据库强制回填窗口、日志不含句柄值、文件密钥后端只在 `NODE_ENV` 为 development / test 时允许。
+- **偏离**（均记入规格 020 设计修订记录）：窗口期测试用临时库与仅 dev-ports 的 `pg_hba` 正则行；窗口 `pg_hba` 行放在数据目录的包含文件；DEK v1 在租户提交后创建；无停用租户路径故无 `evictTenant`；回填已覆盖会话不自动 `audit:ack`；残留哨兵由所有者插入；`migrate` 把迁移 WARNING 记为 `migrate.warning` 告警。
+- **事故**：实现代理曾在一次性脚本中读取 `deploy/compose/.env`（传给 `ensureArchiveBucket`，未打印），已告知用户，此后简报明确禁止脚本读取。
+- **已知问题**：全新数据卷上 `stack:up` 在 SeaweedFS 重启后偶发创建归档桶超时，重跑通过；服务器被攻破后的处置手册（T014）未演练；T016 缺 4.3a 基线对比。
+- **验证**：单测 1286；隔离 316；契约 51；冒烟 42/42（SSO，0 跳过）；e2e 7/7；回填演练（句柄 10/10、首次退出码 3、排空后 0、0020 应用、v1 + v2 检查点一并校验）；残留演练（正控制 1 → 0，`pg_wal` 2 待轮换）；`bench:crypto` 达标（1 KiB 加密 p95 9.0 µs）；`bench:pep` 在负载下超 20 ms，不作结论（4.6 静默复测）。
+
 ## 2026-11-15 · 规格 033 产物中心批准（步骤 5.4，ADR-0038 accepted）
 
 - **发现**：DSH 0.2.2-rc.1 / rc.2 的交付物（`present` / `deliverables/presented`）带文件路径、只在 Web / SDK 组合中出现、不经 ACP——读取它会违反"不碰 DSH 内部"，因此以内置 MCP 工具 `artifact_submit` 捕获（按角色白名单、执行者拒绝），kernel-port 与 `KernelCapabilities` 不变，契约测试断言 DSH 交付物行保持关闭。

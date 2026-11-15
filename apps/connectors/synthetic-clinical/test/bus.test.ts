@@ -1,11 +1,12 @@
 // Spec 011 AC1/AC4/AC4b: the connector behind the real tool bus pieces (catalog intake, invoker, PEP).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { HandleService, ToolBusService, type AuditEvent, type HandleRow, type HandleStore, type Purpose } from '@guling/core';
+import { HandleService, TenantKeyring, ToolBusService, type AuditEvent, type HandleRow, type HandleStore, type Purpose } from '@guling/core';
 import { HandleKeyring } from '@guling/crypto';
 import { RegistryCatalog } from '@guling/data-plane/catalog';
 import { HttpConnectorInvoker } from '@guling/data-plane/connectors';
 import { mcpRpc } from '@guling/data-plane/rpc';
 import { startTestConnector } from '@guling/mcp-kit/testing';
+import { MemoryDekStore, MemoryDekWrapper } from '../../../../packages/core/test/envelope-fakes.ts';
 import { generate } from '../src/data.ts';
 import { DraftStore, synthTools } from '../src/tools.ts';
 
@@ -60,7 +61,11 @@ beforeAll(async () => {
     events: { emit: async () => undefined },
     writes: { insert: refuse, get: refuse, transition: refuse } as never,
     audit: { record: (e) => void audits.push(e) },
-    handles: new HandleService({ keyring: new HandleKeyring(crypto.getRandomValues(new Uint8Array(32))), store }),
+    handles: new HandleService({
+      keyring: new HandleKeyring(crypto.getRandomValues(new Uint8Array(32))),
+      deks: new TenantKeyring({ purpose: 'handles', store: new MemoryDekStore(), wrapper: new MemoryDekWrapper('handles'), canCreate: true, checkTenantStatus: true }),
+      store,
+    }),
   });
 });
 afterAll(async () => c.close());

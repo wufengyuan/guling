@@ -43,10 +43,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/internal/v1/tenants/{tenantId}/handle-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 为租户创建句柄 DEK 版本 1（规格 020 AC3）
+         * @description 租户创建流程中由 server 调用：句柄 DEK 系列只有 data-plane 能创建（Transit `datakey/plaintext/guling-handles-<租户 id>`），
+         *     server 对它没有任何解密能力（H1）。幂等：已有可用版本时返回 200，不新建。失败时 server 只告警，由 data-plane 的维护任务补建。
+         *
+         */
+        post: operations["createHandleKeys"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        HandleKeys: {
+            /** @description 当前句柄 DEK 版本 */
+            version: number;
+        };
         Error: {
             code: string;
             message: string;
@@ -134,6 +160,49 @@ export interface operations {
             409: components["responses"]["Error"];
             500: components["responses"]["Error"];
             503: components["responses"]["Error"];
+        };
+    };
+    createHandleKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenantId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已有可用版本（未新建） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandleKeys"];
+                };
+            };
+            /** @description 已创建 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandleKeys"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            /** @description 加密服务暂不可用（`crypto-unavailable`） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
 }

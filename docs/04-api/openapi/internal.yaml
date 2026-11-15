@@ -5,6 +5,10 @@ info:
   description: |
     工作台与管理控制台经 edge 访问的接口。认证：登录后服务端下发 HttpOnly Cookie `guling_session`。
     错误统一为 `Error`，`message` 为中文。Schema 只使用 JSON Schema draft-07 与 2020-12 的共同子集（ADR-0015）。
+
+    列级信封加密的错误码（规格 020 AC7）：读写 L3 加密列的接口（会话创建、发消息、会话列表与事件、待办、写操作、访问申请、紧急访问、
+    指令修改）在租户密钥不可用时返回 503 `crypto-unavailable`（"加密服务暂不可用，请稍后重试"；写入不执行，列表整体失败），
+    密文认证、KCV 或算法校验失败时返回 500 `crypto-integrity`（"数据完整性校验失败，已告警"）。两者都不返回部分结果，也不改读明文。
 servers:
   - url: /
 security:
@@ -418,6 +422,8 @@ paths:
             application/json:
               schema: { type: array, items: { $ref: '#/components/schemas/Session' } }
         '401': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
     post:
       operationId: createSession
       x-req: [REQ-SES-001, REQ-SES-005, REQ-SES-007]
@@ -445,6 +451,7 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
   /api/sessions/{sessionId}:
     get:
       operationId: getSession
@@ -463,6 +470,8 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
     delete:
       operationId: closeSession
       x-req: [REQ-SES-007]
@@ -506,6 +515,7 @@ paths:
         '409': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
   /api/sessions/{sessionId}/cancel:
     post:
       operationId: cancelSession
@@ -545,6 +555,8 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/instructions/{scope}/{scopeId}:
     get:
       operationId: getInstructions
@@ -583,6 +595,7 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
   /api/admin/instances:
     get:
       operationId: listInstances
@@ -656,6 +669,8 @@ paths:
               schema: { type: array, items: { $ref: '#/components/schemas/Approval' } }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/approvals/{approvalId}/decision:
     post:
       operationId: decideApproval
@@ -690,6 +705,7 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
   /api/admin/spaces/{spaceId}/config:
     get:
       operationId: getSpaceConfig
@@ -1042,6 +1058,8 @@ paths:
               schema: { type: array, items: { $ref: '#/components/schemas/SpaceGrant' } }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
     post:
       operationId: requestSpaceGrant
       x-req: [REQ-TEN-006]
@@ -1076,6 +1094,7 @@ paths:
         '409': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
   /api/space-grants/{grantId}/decision:
     post:
       operationId: decideSpaceGrant
@@ -1165,6 +1184,7 @@ paths:
         '409': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
     delete:
       operationId: endBreakGlass
       x-req: [REQ-TEN-007]

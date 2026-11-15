@@ -141,7 +141,7 @@ describe('REQ-TEN-007 紧急访问提升什么、不提升什么（规格 017 AC
 
   it('REQ-TEN-007 the database refuses a break-glass record started by an auditor (trigger), bypassing the application', async () => {
     const insert = s.db.withTenant(s.tenantId, (tx) =>
-      tx.query("insert into break_glass (tenant_id, session_id, space_id, member_id, reason, minutes, expires_at) values ($1, gen_random_uuid(), $2, $3, $4, 5, now() + interval '5 minutes')", [s.tenantId, s.A, s.ids.aud, REASON]),
+      tx.query("insert into break_glass (id, tenant_id, session_id, space_id, member_id, reason_enc, minutes, expires_at) values (gen_random_uuid(), $1, gen_random_uuid(), $2, $3, decode(repeat('01', 40), 'hex'), 5, now() + interval '5 minutes')", [s.tenantId, s.A, s.ids.aud]),
     );
     await expect(insert).rejects.toMatchObject({ message: expect.stringContaining('auditor') });
   });
@@ -155,7 +155,7 @@ describe('REQ-TEN-007 事后审查与报表（规格 017 AC16）', () => {
     const early = await s.req('POST', `/api/break-glass/${bg.id}/review`, s.cookies.aud!, { outcome: 'appropriate' });
     expect(early.statusCode).toBe(409); // still in progress
     await s.req('DELETE', `/api/sessions/${session.id}/break-glass`, s.cookies.y!);
-    const store = new PgBreakGlassStore(s.db);
+    const store = new PgBreakGlassStore(s.db, s.columns);
     expect(await store.review(s.tenantId, bg.id, s.ids.x!, 'appropriate', null)).toBe(false); // not an auditor
     expect(await store.review(s.tenantId, bg.id, s.ids.y!, 'appropriate', null)).toBe(false); // the initiator
     // An auditor who owns the record's space (security review L2): refused by the statement itself.

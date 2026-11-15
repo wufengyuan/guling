@@ -6,6 +6,7 @@ import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import type { CredentialService } from './credentials.ts';
 import { DomainError } from './errors.ts';
+import { EVENT_PAYLOAD_LIMIT } from './envelope/columns.ts';
 import type { KernelRegistry, RuntimePool } from './runtime-pool.ts';
 import type { TenancyService } from './tenancy.ts';
 import { sensitiveFindings, type WorkspaceService } from './workspace.ts';
@@ -72,14 +73,32 @@ export interface EventStore {
   after(tenantId: string, sessionId: string, seq: number, limit: number): Promise<StoredEvent[]>;
 }
 
+/** 64 KiB of the serialised payload is kept when a payload exceeds 1 MiB (spec 020 L9). */
+const TRUNCATED_PREFIX_BYTES = 65_536;
+
+/**
+ * Payloads over 1 MiB (UTF-8 bytes of JSON.stringify) are stored as `{ truncated, bytes, prefix }`, the prefix cut at a
+ * code point boundary (spec 020 L9, EVENT_PAYLOAD_LIMIT).
+ */
+export function boundedPayload(payload: Record<string, unknown>): { payload: Record<string, unknown>; truncatedFrom?: number } {
+  const json = JSON.stringify(payload);
+  const bytes = Buffer.byteLength(json, 'utf8');
+  if (bytes <= EVENT_PAYLOAD_LIMIT) return { payload };
+  let prefix = Buffer.from(json, 'utf8').subarray(0, TRUNCATED_PREFIX_BYTES).toString('utf8');
+  if (prefix.endsWith('\uFFFD')) prefix = prefix.slice(0, -1);
+  return { payload: { truncated: true, bytes, prefix }, truncatedFrom: bytes };
+}
+
 /** Persist-then-publish event log with in-process subscribers (single server replica, spec 003). */
 export class EventLog {
   private readonly store: EventStore;
+  private readonly log: (e: Record<string, unknown>) => void;
   private readonly subscribers = new Map<string, Set<(e: StoredEvent) => void>>();
   private readonly chains = new Map<string, Promise<unknown>>();
 
-  constructor(store: EventStore) {
+  constructor(store: EventStore, log: (e: Record<string, unknown>) => void = () => undefined) {
     this.store = store;
+    this.log = log;
   }
 
   /** Appends serially per session so sequence numbers stay gap-free and ordered. */
@@ -88,12 +107,22 @@ export class EventLog {
     const next = prev
       .catch(() => undefined)
       .then(async () => {
-        const event = await this.store.append(tenantId, sessionId, type, payload);
+        const bounded = boundedPayload(payload);
+        if (bounded.truncatedFrom !== undefined) {
+          // Session, type and size only — never content.
+          this.log({ level: type.startsWith('tool.') ? 'alert' : 'warn', event: 'session.event-truncated', sessionId, type, bytes: bounded.truncatedFrom });
+        }
+        const event = await this.store.append(tenantId, sessionId, type, bounded.payload);
         for (const fn of this.subscribers.get(sessionId) ?? []) fn(event);
         return event;
       });
     this.chains.set(sessionId, next);
     return next;
+  }
+
+  /** An event for the live subscribers only, never stored (spec 020 M6: the error after an event could not be stored). */
+  publishTransient(sessionId: string, event: StoredEvent): void {
+    for (const fn of this.subscribers.get(sessionId) ?? []) fn(event);
   }
 
   subscribe(sessionId: string, fn: (e: StoredEvent) => void): () => void {
@@ -109,9 +138,12 @@ export class EventLog {
   /** Drops per-session bookkeeping once the session is finished (subscribers stay until they disconnect). */
   forget(sessionId: string): void {
     const tail = this.chains.get(sessionId);
-    void tail?.finally(() => {
-      if (this.chains.get(sessionId) === tail) this.chains.delete(sessionId);
-    });
+    // A failed last append is already handled by its caller; this derived promise must not reject unhandled.
+    void tail
+      ?.finally(() => {
+        if (this.chains.get(sessionId) === tail) this.chains.delete(sessionId);
+      })
+      .catch(() => undefined);
   }
 
   after(tenantId: string, sessionId: string, seq: number, limit = 500): Promise<StoredEvent[]> {
@@ -170,6 +202,9 @@ export class SessionService {
   /** Sessions being resumed after an in-place instance restart (spec 009); `done` resolves with the outcome. */
   private readonly recovering = new Map<string, { instanceId: string; done: Promise<boolean>; settle: (ok: boolean) => void }>();
 
+  /** Spec 020 M6: before a session starts or a message reaches the kernel, the tenant's column keys must be usable. */
+  private readonly cryptoGate: ((tenantId: string) => Promise<void>) | undefined;
+
   constructor(deps: {
     pool: RuntimePool;
     kernels: KernelRegistry;
@@ -184,7 +219,10 @@ export class SessionService {
     sweepSource?: SessionSweepSource;
     audit: AuditSink;
     tx?: Transactor;
+    /** `keyring.prepare(tenant, 64)`: throws 503 crypto-unavailable when the column DEK cannot be used. */
+    cryptoGate?: (tenantId: string) => Promise<void>;
   }) {
+    this.cryptoGate = deps.cryptoGate;
     this.audit = deps.audit;
     this.tx = deps.tx ?? directTransactor;
     this.sweepSource = deps.sweepSource;
@@ -270,15 +308,20 @@ export class SessionService {
 
   /**
    * A recovery that cannot be completed: the session must not stay usable with its old credential. Revoke it
-   * (the database gate then refuses the kernel) and interrupt the session when its record can be read.
+   * (the database gate then refuses the kernel) and interrupt it. Fail-closed: the lookup is metadata only (never the
+   * full row, whose title decryption fails exactly when crypto is down), and the interrupt runs even when the lookup
+   * fails — its `starting` / `active` guard makes it safe to repeat.
    */
   private async abandonRecovery(tenantId: string, sessionId: string, reason: string): Promise<void> {
     this.log({ level: 'alert', event: 'session.recovery-abandoned', tenantId, sessionId, reason });
     await this.credentials.revokeSession(tenantId, sessionId).catch((error: unknown) => {
       this.log({ level: 'alert', event: 'credential.revoke-failed', tenantId, sessionId, error: String(error) });
     });
-    const s = await this.store.get(tenantId, sessionId).catch(() => undefined);
-    if (s?.status === 'active') await this.interruptSession(tenantId, s.instanceId, s, this.pool.driverOf(s.instanceId) !== undefined);
+    const instanceId = this.recovering.get(sessionId)?.instanceId;
+    if (instanceId !== undefined) {
+      const found = (await this.store.activeOnInstance(tenantId, instanceId).catch(() => [])).find((x) => x.id === sessionId);
+      await this.interruptSession(tenantId, instanceId, found ?? { id: sessionId, kernelSessionId: null }, this.pool.driverOf(instanceId) !== undefined);
+    }
     this.settleRecovery(sessionId, false);
   }
 
@@ -366,7 +409,7 @@ export class SessionService {
       this.holdEarly(key, event);
       return;
     }
-    await this.persistKernelEvent(target, event);
+    await this.persistKernelEvent(target, event, instanceId);
   }
 
   private holdEarly(key: string, event: HarnessEvent): void {
@@ -398,12 +441,28 @@ export class SessionService {
     await auditOrAlert(this.audit, { type: 'kernel.permission-rejected', tenantId: target.tenantId, actor: 'system', target: target.sessionId, after: { decision, suppressedBefore: w?.suppressed ?? 0 } }, this.log);
   }
 
-  private async persistKernelEvent(target: { tenantId: string; sessionId: string }, event: HarnessEvent): Promise<void> {
+  private async persistKernelEvent(target: { tenantId: string; sessionId: string }, event: HarnessEvent, instanceId: string): Promise<void> {
     if (event.type === 'permission.requested') await this.auditPermission(target, event.decision);
-    const { type, sessionId: _kernelId, ...payload } = event;
-    await this.events.append(target.tenantId, target.sessionId, type, payload as Record<string, unknown>).catch(() => {
-      this.log({ event: 'session.event-dropped', type, reason: 'persist-failed', sessionId: target.sessionId });
-    });
+    const { type, sessionId: kernelSessionId, ...payload } = event;
+    await this.events.append(target.tenantId, target.sessionId, type, payload as Record<string, unknown>).catch((error: unknown) => this.eventLost(target, { instanceId, kernelSessionId }, type, error));
+  }
+
+  /**
+   * Spec 020 M6: an event of the turn could not be encrypted or stored (after the store's retries). It is never dropped
+   * silently: the turn is cancelled, the session interrupted (reason crypto-unavailable), the client gets an error event
+   * (in memory only — it cannot be stored either), and `session.event-lost` alerts with session and type only.
+   *
+   * Fail-closed: everything needed comes from the in-memory kernel mapping, never from a lookup of the session row —
+   * reading the row decrypts its title, which fails for the very reason this runs. The kernel turn is cancelled first,
+   * unconditionally; the status guard of the interrupt (`starting` or `active` only) keeps it idempotent.
+   */
+  private async eventLost(target: { tenantId: string; sessionId: string }, kernel: { instanceId: string; kernelSessionId: string }, type: string, error: unknown): Promise<void> {
+    const reason = error instanceof DomainError && error.publicCode === 'crypto-integrity' ? 'crypto-integrity' : 'crypto-unavailable';
+    this.log({ level: 'alert', event: 'session.event-lost', tenantId: target.tenantId, sessionId: target.sessionId, type, reason });
+    const driver = this.pool.driverOf(kernel.instanceId);
+    if (driver) await driver.cancel(kernel.kernelSessionId).catch(() => undefined);
+    this.events.publishTransient(target.sessionId, { seq: 0, type: 'session.interrupted', payload: { reason: '加密服务暂不可用，本轮已中断，请稍后新建会话', code: reason }, at: this.clock.now().toISOString() });
+    await this.interruptSession(target.tenantId, kernel.instanceId, { id: target.sessionId, kernelSessionId: kernel.kernelSessionId }, driver !== undefined, reason);
   }
 
   private mapKernelSession(instanceId: string, kernelSessionId: string, target: { tenantId: string; sessionId: string }): Promise<void> {
@@ -411,7 +470,7 @@ export class SessionService {
     this.byKernelSession.set(key, target);
     const held = this.early.get(key);
     this.early.delete(key);
-    return (held?.events ?? []).reduce((chain, e) => chain.then(() => this.persistKernelEvent(target, e)), Promise.resolve());
+    return (held?.events ?? []).reduce((chain, e) => chain.then(() => this.persistKernelEvent(target, e, instanceId)), Promise.resolve());
   }
 
   private async interruptInstance(tenantId: string, instanceId: string): Promise<void> {
@@ -423,7 +482,7 @@ export class SessionService {
    * Interrupts one session (spec 003). When its instance still runs (spec 009: only this session failed to
    * resume), the kernel session is closed and the slot released as well.
    */
-  private async interruptSession(tenantId: string, instanceId: string, s: SessionRecord, instanceAlive: boolean): Promise<void> {
+  private async interruptSession(tenantId: string, instanceId: string, s: Pick<SessionRecord, 'id' | 'kernelSessionId'>, instanceAlive: boolean, reason?: 'crypto-unavailable' | 'crypto-integrity'): Promise<void> {
     // Revoke first: a credential must never outlive the session it was issued for. One failure must not stop
     // the others; the database gate (session must be active) still blocks a credential whose revoke failed.
     try {
@@ -432,7 +491,7 @@ export class SessionService {
       await this.credentials.revokeSession(tenantId, s.id);
       const transitioned = await this.tx.inTenant(tenantId, async () => {
         if (!(await this.store.setStatus(tenantId, s.id, 'interrupted', ['starting', 'active']))) return false;
-        await auditOrAlert(this.audit, { type: 'session.interrupted', tenantId, actor: 'system', target: s.id, after: { instanceId } }, this.log);
+        await auditOrAlert(this.audit, { type: 'session.interrupted', tenantId, actor: 'system', target: s.id, after: reason === undefined ? { instanceId } : { instanceId, reason } }, this.log);
         return true;
       });
       if (instanceAlive && transitioned) {
@@ -453,6 +512,7 @@ export class SessionService {
   async create(p: Principal, input: { spaceId: string; purpose: Purpose; preset?: string }): Promise<SessionRecord> {
     if (!PURPOSES.includes(input.purpose)) throw new DomainError('invalid', '用途不正确');
     await this.tenancy.assertCanEnterSpace(p, input.spaceId);
+    await this.cryptoGate?.(p.tenantId);
     const kernelVersion = await this.config.kernelVersionFor(p.tenantId, input.spaceId);
     const profile = await this.config.profileFor(p.tenantId, input.spaceId);
     const workingDirectory = await this.workspace.prepare(p.tenantId, input.spaceId, p.memberId, profile.instructionRootMarker).catch((error: unknown) => {
@@ -558,6 +618,8 @@ export class SessionService {
   /** Serial per-session queue (bounded). Returns the queue depth, or undefined when full. */
   private async enqueue(s: SessionRecord, text: string, origin: 'approval' | undefined): Promise<number | undefined> {
     const driver = this.driverFor(s);
+    // Spec 020 M6: no message reaches the kernel unless its events can be encrypted (503 crypto-unavailable).
+    await this.cryptoGate?.(s.tenantId);
     const q = this.queues.get(s.id) ?? { tail: Promise.resolve(), depth: 0 };
     if (q.depth >= (this.config.maxQueuedPrompts ?? 4)) return undefined;
     q.depth++;

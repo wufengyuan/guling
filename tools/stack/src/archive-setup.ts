@@ -43,9 +43,13 @@ export async function ensureArchiveBucket(env: Record<string, string>, log: (s: 
     await sleep(1000);
   }
   if (head === undefined || head.status >= 500) throw new Error('S3 gateway not answering');
-  if (head.status === 404) {
-    const created = await adminS3(env, 'PUT', `/${ARCHIVE_BUCKET}`, { headers: { 'x-amz-bucket-object-lock-enabled': 'true' } });
-    if (created.status !== 200) throw new Error(`create bucket: HTTP ${created.status}`);
+  // A first start whose lock-configuration request timed out leaves the bucket without its default retention: re-apply.
+  const configured = head.status === 200 && /<Mode>COMPLIANCE<\/Mode>/.test((await adminS3(env, 'GET', `/${ARCHIVE_BUCKET}`, { query: { 'object-lock': '' } }).catch(() => undefined))?.body.toString('utf8') ?? '');
+  if (head.status === 404 || (head.status === 200 && !configured)) {
+    if (head.status === 404) {
+      const created = await adminS3(env, 'PUT', `/${ARCHIVE_BUCKET}`, { headers: { 'x-amz-bucket-object-lock-enabled': 'true' } });
+      if (created.status !== 200) throw new Error(`create bucket: HTTP ${created.status}`);
+    }
     const xml = Buffer.from('<ObjectLockConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>COMPLIANCE</Mode><Days>1</Days></DefaultRetention></Rule></ObjectLockConfiguration>');
     const lock = await adminS3(env, 'PUT', `/${ARCHIVE_BUCKET}`, { query: { 'object-lock': '' }, body: xml, headers: { 'content-md5': createHash('md5').update(xml).digest('base64'), 'content-type': 'application/xml' } });
     if (lock.status !== 200) throw new Error(`object lock configuration: HTTP ${lock.status}`);

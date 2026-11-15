@@ -10,10 +10,11 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CredentialService, HandleService, RateLimiter, TenancyService, ToolBusService, WebSessionService, type ConnectorInvoker, type RuntimeLauncher, type ToolDescriptor } from '@guling/core';
+import { CredentialService, HandleService, TenantKeyring, RateLimiter, TenancyService, ToolBusService, WebSessionService, type ConnectorInvoker, type RuntimeLauncher, type ToolDescriptor } from '@guling/core';
 import { Ed25519TokenSigner, HandleKeyring } from '@guling/crypto';
-import { Database, PgAuditSink, PgCredentialStore, PgDataPlaneSessionReader, PgHandleStore, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore } from '@guling/db';
-import { localDbConfig, localHandleMasterKey } from '@guling/db/local';
+import { ColumnCrypto, Database, PgAuditSink, PgDekStore, PgCredentialStore, PgDataPlaneSessionReader, PgHandleStore, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore } from '@guling/db';
+import { localDbConfig, localHandleMasterKey, localKekDir } from '@guling/db/local';
+import { FileDekWrapper, FileTenantHmac } from '@guling/secrets';
 import { FakeKernelAdapter, startToolServer } from '@guling/kernel-contract';
 import { launchLocal, relaunchLocal } from '@guling/runtime-launcher';
 import { bootstrap } from '@guling/server/bootstrap';
@@ -48,6 +49,8 @@ const { db, deps } = composeServices(
   {
     hosts: { '1.0.0': 'local' },
     hostSecret: '',
+    // Spec 020: the bench's local file KEKs (the same directory as the data plane's keyrings below).
+    envelope: { columns: new FileDekWrapper(localKekDir(), 'columns'), hmac: new FileTenantHmac(localKekDir()) },
     modelGatewayUrl: sim.url,
     modelTokens: { sign: async (m: Uint8Array) => ({ version: 1, signature: sign(null, m, benchModelKey.privateKey) }), publicKey: (v: number) => (v === 1 ? benchModelKey.publicKey : undefined) },
     workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-bench-ws-')),
@@ -101,7 +104,10 @@ const dpDb = new Database({ appUrl: localDbConfig('guling_dataplane').appUrl, ma
 const dpAudit = new PgAuditSink(dpDb);
 const dpCredentials = new CredentialService(new PgCredentialStore(dpDb));
 const dpTenancy = new TenancyService({ repo: new PgTenancyRepo(dpDb), sessions: new WebSessionService(new PgWebSessionStore(dpDb)), credentials: dpCredentials, audit: dpAudit, tx: dpDb });
-const handles = new HandleService({ keyring: new HandleKeyring(localHandleMasterKey()), store: new PgHandleStore(dpDb) });
+const dekStore = new PgDekStore(dpDb);
+const handleKeys = new TenantKeyring({ purpose: 'handles', store: dekStore, wrapper: new FileDekWrapper(localKekDir(), 'handles'), canCreate: true, checkTenantStatus: true });
+const columnKeys = new TenantKeyring({ purpose: 'columns', store: dekStore, wrapper: new FileDekWrapper(localKekDir(), 'columns'), canCreate: false, checkTenantStatus: true });
+const handles = new HandleService({ keyring: new HandleKeyring(localHandleMasterKey()), deks: handleKeys, store: new PgHandleStore(dpDb) });
 let fresh = 0;
 const known = Array.from({ length: 5 }, (_, i) => `SYNB${String(i).padStart(7, '0')}`);
 const connector: ConnectorInvoker = {
@@ -131,7 +137,7 @@ const bus = new ToolBusService({
   connectors: connector,
   approvals: { ask: async () => undefined, requestWrite: async () => undefined, withdraw: async () => undefined },
   events: { emit: async () => undefined },
-  writes: new PgToolWriteStore(dpDb),
+  writes: new PgToolWriteStore(dpDb, new ColumnCrypto(columnKeys, dpDb)),
   audit: dpAudit,
   tx: dpDb,
   handles,

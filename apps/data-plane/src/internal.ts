@@ -8,6 +8,7 @@ import type { Listening } from './mcp.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const EXECUTE = /^\/internal\/v1\/writes\/([0-9a-f-]{36})\/execute$/;
+const HANDLE_KEYS = /^\/internal\/v1\/tenants\/([0-9a-f-]{36})\/handle-keys$/;
 
 const send = (res: ServerResponse, status: number, body?: unknown) => {
   if (body === undefined) res.writeHead(status).end();
@@ -40,13 +41,44 @@ export class OneTimeIds {
   }
 }
 
-export async function listenInternal(deps: { bus: ToolBusService; verifier: ServiceTokenSigner; log?: (e: Record<string, unknown>) => void }, port: number, host: string): Promise<Listening> {
+export interface HandleKeyCreator {
+  /** Spec 020 AC3: the handles series' current version, creating version 1 when there is none (idempotent). */
+  ensureCurrent(tenantId: string): Promise<{ version: number; created: boolean }>;
+}
+
+export async function listenInternal(
+  deps: { bus: ToolBusService; verifier: ServiceTokenSigner; handleKeys?: HandleKeyCreator; log?: (e: Record<string, unknown>) => void },
+  port: number,
+  host: string,
+): Promise<Listening> {
   const ids = new OneTimeIds();
   const log = deps.log ?? (() => undefined);
   const http: Server = createServer((req, res) => {
     void (async () => {
       const path = new URL(req.url ?? '/', 'http://dp').pathname;
       if (req.method === 'GET' && path === '/healthz') return send(res, 200, { ok: true });
+      const keys = HANDLE_KEYS.exec(path);
+      if (keys !== null && req.method === 'POST' && deps.handleKeys !== undefined) {
+        const tenantId = keys[1]!;
+        try {
+          const header = req.headers.authorization;
+          const c = deps.verifier.verify(header?.startsWith('Bearer ') ? header.slice(7) : '', { aud: 'guling-data-plane', sub: 'guling-server', typ: 'internal' });
+          if (c.tenantId !== tenantId || c.approvalId !== undefined) throw new Error('tenant mismatch');
+          if (!ids.use(c.jti)) throw new Error('replayed');
+        } catch {
+          log({ level: 'alert', event: 'internal.token-rejected', path: '/internal/v1/tenants/:tenantId/handle-keys' });
+          return send(res, 401, { code: 'unauthorized', message: '未认证' });
+        }
+        if (!UUID.test(tenantId)) return send(res, 400, { code: 'invalid', message: '请求参数无效' });
+        try {
+          const r = await deps.handleKeys.ensureCurrent(tenantId);
+          return send(res, r.created ? 201 : 200, { version: r.version });
+        } catch (error) {
+          if (error instanceof DomainError && error.status === 403) return send(res, 404, { code: 'not-found', message: '租户不存在或已停用' });
+          log({ level: 'alert', event: 'crypto.dek-create-failed', tenantId, purpose: 'handles', code: error instanceof DomainError ? error.publicCode : 'error' });
+          return send(res, 503, { code: 'crypto-unavailable', message: '加密服务暂不可用，请稍后重试' });
+        }
+      }
       const match = EXECUTE.exec(path);
       if (match === null || req.method !== 'POST') return send(res, 404, { code: 'not-found', message: '接口不存在' });
       const header = req.headers.authorization;
@@ -74,6 +106,7 @@ export async function listenInternal(deps: { bus: ToolBusService; verifier: Serv
         return send(res, 200, await deps.bus.executeWrite(body.tenantId, approvalId));
       } catch (error) {
         if (error instanceof DomainError && error.status === 409) return send(res, 409, { code: 'conflict', message: error.message });
+        if (error instanceof DomainError && error.publicCode === 'crypto-unavailable') return send(res, 503, { code: 'crypto-unavailable', message: error.message });
         log({ level: 'alert', event: 'write.execute-failed', approvalId, error: String(error) });
         return send(res, 503, { code: 'unavailable', message: '服务暂不可用' });
       }

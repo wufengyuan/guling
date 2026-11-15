@@ -80,3 +80,12 @@ REQ-DP-004 要求：真实 id ↔ `h_…` 句柄确定性映射（按租户密�
   - 备份为 OpenBao raft 快照 + 解封份额离线托管；本地 `.env` 为不挂载的仅本地托管副本。
 - `register_handle_key` 与 `entity_handles` 只授予 `guling_dataplane`，server 无权访问（R19 (e) 消除）。
 - "4.3 迁移与国密"一节中"把 v1 派生出的 HMAC 密钥导入 OpenBao"改为：主密钥原样迁入 KV（派生与指纹不变）；HMAC 密钥导入 Transit 的选项由 ADR-0026（4.3c）评估。
+
+## 补充（2026-11-15，ADR-0025）
+
+按 [ADR-0025](0025-tenant-envelope-encryption.md)（列级信封加密，步骤 4.3b，规格 020）修订：
+
+- **映射原值的加密**：`entity_handles.sealed` 不再以主密钥 HKDF 派生的加密密钥加密，改为每租户的**句柄 DEK 系列**（`tenant_data_keys.purpose = 'handles'`，以专用 Transit KEK `guling-handles-<id>` 包装；aes256-gcm96、不可导出、`deletion_allowed=false`），派生 `info = "guling-handles-v1/seal"`，附加数据绑定租户、表、列与行键 `<句柄>:<命名空间>`。只有 data-plane 能对该 KEK `datakey` / `decrypt` 并创建该系列 DEK；server 没有任何能力，数据库的限制性 RLS 使其看不到句柄 DEK 行。它不是租户的列 DEK。
+- **存量重加密**：在 data-plane 身份下以一次性子命令执行（`backfill_entity_handles_sealed`，期望值为旧密文字节的 SHA-256，只在回填窗口内授予 `guling_dataplane`）；旧方案的解密只存在于该子命令，4.3c 第一项任务删除。HKDF 派生的映射加密密钥随之退役。
+- **HMAC 句柄密钥不变**：句柄值、主密钥指纹与 `register_handle_key` 不变；每次解析与回填自检都以 HMAC 重算句柄，不符即拒绝（`handle.integrity-failed`，日志只带命名空间，不带句柄）。
+- **加密擦除**：删除租户时同时删除 `guling-tenant-<id>` 与 `guling-handles-<id>`（5.3）。

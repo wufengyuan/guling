@@ -1,6 +1,6 @@
 // Ports of the archiver (spec 018 design "领域"): PostgreSQL adapters in packages/db, the S3 adapter in apps/server.
 import type { AuditRow } from '../audit.ts';
-import type { AckKind, SessionEventRow } from './checkpoint.ts';
+import type { AckKind, DekAuditEvent, DekLedgerRow, DekPurposeName, SessionEventRow } from './checkpoint.ts';
 import type { ArchiveLeaf } from './format.ts';
 
 export interface CheckpointSignerPort {
@@ -55,6 +55,11 @@ export interface StoredAck {
   ticket: string;
   rebaseSeq: number | null;
   rebaseHead: string | null;
+  /** dek acknowledgements (spec 020): the version and its acknowledged alg / KCV (hex), null when absent. */
+  dekPurpose: DekPurposeName | null;
+  dekVersion: number | null;
+  dekAlg: 1 | 2 | null;
+  dekKcv: string | null;
   hash: string;
   createdAt: Date;
 }
@@ -90,6 +95,8 @@ export interface CheckpointStore {
    * signed checkpoint and its leaves. Rejects on any trigger failure (nothing is written then).
    */
   insert(tenantId: string, make: (createdAt: Date) => { checkpoint: NewCheckpoint; leaves: ArchiveLeaf[] } | Promise<{ checkpoint: NewCheckpoint; leaves: ArchiveLeaf[] }>): Promise<StoredCheckpoint>;
+  /** Every checkpoint body, ascending by seq (the DEK baseline is rebuilt from the v2 `keys` records each round). */
+  bodies(tenantId: string): Promise<string[]>;
   receipts(tenantId: string): Promise<Receipt[]>;
   addReceipt(tenantId: string, receipt: Receipt): Promise<void>;
   acks(tenantId: string): Promise<StoredAck[]>;
@@ -116,6 +123,14 @@ export interface SessionEventSource {
   stale(tenantId: string, before: Date): Promise<{ sessionId: string; seq: number }[]>;
   all(tenantId: string, sessionId: string): Promise<SessionEventRow[]>;
   session(tenantId: string, sessionId: string): Promise<{ createdAt: Date; closedAt: Date | null } | undefined>;
+}
+
+/** DEK reconciliation inputs (spec 020 AC12): the archiver's column-level view of tenant_data_keys and the DEK audits. */
+export interface DekLedger {
+  /** Rows created before the cutoff (their crypto.dek-created audit then lies within the checkpoint's head). */
+  rows(tenantId: string, before: Date): Promise<DekLedgerRow[]>;
+  /** crypto.dek-created / crypto.dek-rewrapped, ascending by audit seq (rewraps after the head included). */
+  audits(tenantId: string): Promise<DekAuditEvent[]>;
 }
 
 export type PurgeOutcome =

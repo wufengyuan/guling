@@ -4,5 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "description": "随机令牌、哈希、scrypt 密码、服务令牌（EdDSA；国密实现在步骤 4.3 接入同一接口）",
-  "exports": { ".": "./src/index.ts" }
+  "exports": {
+    ".": "./src/index.ts",
+    "./legacy-handles": "./src/legacy-handles.ts"
+  }
 }

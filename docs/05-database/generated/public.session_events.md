@@ -4,22 +4,23 @@
 
 ## Columns
 
-| Name       | Type                     | Default | Nullable | Children | Parents                               | Comment                                                                                         |
-| ---------- | ------------------------ | ------- | -------- | -------- | ------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| tenant_id  | uuid                     |         | false    |          | [public.sessions](public.sessions.md) | L1 加密:否 所属租户                                                                                    |
-| session_id | uuid                     |         | false    |          | [public.sessions](public.sessions.md) | L1 加密:否 会话                                                                                      |
-| seq        | bigint                   |         | false    |          |                                       | L1 加密:否 会话内单调序号（SSE 事件 id）                                                                      |
-| type       | text                     |         | false    |          |                                       | L1 加密:否 标准事件类型                                                                                  |
-| payload    | jsonb                    |         | false    |          |                                       | L3 加密:否 标准化事件载荷（含用户消息、模型回复与工具输出原文；凭据已脱敏；列级加密见步骤 4.3）                                            |
-| created_at | timestamp with time zone | now()   | false    |          |                                       | L1 加密:否 记录时间（触发器强制为数据库 now()，应用不可写入；参与检查点行哈希）                                                   |
+| Name        | Type                     | Default | Nullable | Children | Parents                               | Comment                                                                                                                        |
+| ----------- | ------------------------ | ------- | -------- | -------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| tenant_id   | uuid                     |         | false    |          | [public.sessions](public.sessions.md) | L1 加密:否 所属租户                                                                                                                   |
+| session_id  | uuid                     |         | false    |          | [public.sessions](public.sessions.md) | L1 加密:否 会话                                                                                                                     |
+| seq         | bigint                   |         | false    |          |                                       | L1 加密:否 会话内单调序号（SSE 事件 id）                                                                                                     |
+| type        | text                     |         | false    |          |                                       | L1 加密:否 标准事件类型                                                                                                                 |
+| created_at  | timestamp with time zone | now()   | false    |          |                                       | L1 加密:否 记录时间（触发器强制为数据库 now()，应用不可写入；参与检查点行哈希）                                                                                  |
+| payload_enc | bytea                    |         | false    |          |                                       | L3 加密:是 标准化事件载荷 JSON（必填；AES-256-GCM 信封加密，HKDF 派生的会话密钥，附加数据绑定租户 / 表 / 列 / 行键，规格 020）                                            |
 
 ## Constraints
 
-| Name                                     | Type        | Definition                                                             |
-| ---------------------------------------- | ----------- | ---------------------------------------------------------------------- |
-| session_events_seq_check                 | CHECK       | CHECK ((seq > 0))                                                      |
-| session_events_tenant_id_session_id_fkey | FOREIGN KEY | FOREIGN KEY (tenant_id, session_id) REFERENCES sessions(tenant_id, id) |
-| session_events_pkey                      | PRIMARY KEY | PRIMARY KEY (session_id, seq)                                          |
+| Name                                     | Type        | Definition                                                                              |
+| ---------------------------------------- | ----------- | --------------------------------------------------------------------------------------- |
+| session_events_payload_enc_length        | CHECK       | CHECK (((octet_length(payload_enc) >= 34) AND (octet_length(payload_enc) <= 16777266))) |
+| session_events_seq_check                 | CHECK       | CHECK ((seq > 0))                                                                       |
+| session_events_tenant_id_session_id_fkey | FOREIGN KEY | FOREIGN KEY (tenant_id, session_id) REFERENCES sessions(tenant_id, id)                  |
+| session_events_pkey                      | PRIMARY KEY | PRIMARY KEY (session_id, seq)                                                           |
 
 ## Indexes
 
@@ -32,9 +33,9 @@
 
 | Name                       | Definition                                                                                                                                    |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| session_events_no_truncate | CREATE TRIGGER session_events_no_truncate BEFORE TRUNCATE ON public.session_events FOR EACH STATEMENT EXECUTE FUNCTION session_events_guard() |
 | session_events_stamp       | CREATE TRIGGER session_events_stamp BEFORE INSERT ON public.session_events FOR EACH ROW EXECUTE FUNCTION session_events_stamp()               |
 | session_events_guard       | CREATE TRIGGER session_events_guard BEFORE DELETE OR UPDATE ON public.session_events FOR EACH ROW EXECUTE FUNCTION session_events_guard()     |
+| session_events_no_truncate | CREATE TRIGGER session_events_no_truncate BEFORE TRUNCATE ON public.session_events FOR EACH STATEMENT EXECUTE FUNCTION session_events_guard() |
 
 ## Relations
 

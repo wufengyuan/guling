@@ -144,6 +144,15 @@ export class Database {
     return next;
   }
 
+  /**
+   * A tenant transaction of its own on a separate connection, even inside an ambient tenant transaction (spec 020: DEK
+   * creation and quota reservations commit independently of the business transaction that needs them).
+   */
+  isolatedTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
+    if (!UUID.test(tenantId)) return Promise.reject(new Error('invalid tenant id'));
+    return this.transaction(this.app, tenantId, fn);
+  }
+
   /** Runs `fn` in a transaction scoped to one tenant: RLS only exposes that tenant's rows. */
   withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
     if (!UUID.test(tenantId)) return Promise.reject(new Error('invalid tenant id'));

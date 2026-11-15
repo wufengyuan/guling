@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile } from '@guling/kernel-port';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
-import { CredentialService, EventLog, RuntimePool, SessionService, WorkspaceService, type AuditEvent, type Principal, type TenancyService } from '../src/index.ts';
+import { CredentialService, cryptoUnavailable, EventLog, RuntimePool, SessionService, WorkspaceService, type AuditEvent, type Principal, type TenancyService } from '../src/index.ts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { MemoryCredentialStore } from './fakes.ts';
@@ -23,7 +23,7 @@ afterEach(async () => {
   for (const p of pools.splice(0)) await p.shutdown();
 });
 
-function setup(sweep: { tenantId: string; id: string; reason: 'expired' | 'access-ended' }[] = [], options: { resumable?: boolean; backoffMs?: number[]; gatewayUrl?: string; auditFails?: (type: string) => boolean } = {}) {
+function setup(sweep: { tenantId: string; id: string; reason: 'expired' | 'access-ended' }[] = [], options: { resumable?: boolean; backoffMs?: number[]; gatewayUrl?: string; auditFails?: (type: string) => boolean; cryptoGate?: (tenantId: string) => Promise<void>; logs?: Record<string, unknown>[] } = {}) {
   const launcher = new MemoryLauncher();
   const poolKernels = new MemoryKernels();
   poolKernels.adapter.resumable = options.resumable ?? true;
@@ -64,9 +64,48 @@ function setup(sweep: { tenantId: string; id: string; reason: 'expired' | 'acces
     },
     sweepSource: { toClose: async () => sweep },
     config: { profileFor: async () => profile, kernelVersionFor: async () => '1.0.0', credentialHeader: 'x-guling-session', maxQueuedPrompts: 2 },
+    ...(options.cryptoGate ? { cryptoGate: options.cryptoGate } : {}),
+    ...(options.logs ? { log: (e: Record<string, unknown>) => void options.logs!.push(e) } : {}),
   });
   return { svc, launcher, credStore, sessions, events, audits, pool, principals };
 }
+
+describe('NFR-SEC-003 会话入口与本轮中断（规格 020 AC7、M6）', () => {
+  it('no usable column DEK: creating a session and sending a message are refused (503) before the kernel sees anything', async () => {
+    let refuse = false;
+    const gate = async () => {
+      if (refuse) throw cryptoUnavailable(new Error('transit down'));
+    };
+    const { svc, events, launcher } = setup([], { cryptoGate: gate });
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    refuse = true;
+    const launched = launcher.channels.size;
+    await expect(svc.create(alice, { spaceId: SPACE, purpose: 'clinical' })).rejects.toMatchObject({ status: 503, publicCode: 'crypto-unavailable' });
+    expect(launcher.channels.size).toBe(launched);
+    const before = events.rows.length;
+    await expect(svc.prompt(alice, s.id, '[[say:不应出现]]')).rejects.toMatchObject({ status: 503, publicCode: 'crypto-unavailable' });
+    expect(events.rows.length).toBe(before);
+  });
+
+  it('an event of the turn that cannot be stored: turn cancelled, session interrupted (crypto-unavailable), error pushed, alerted — never dropped silently', async () => {
+    const logs: Record<string, unknown>[] = [];
+    const { svc, events, sessions, audits } = setup([], { logs });
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    const pushed: { type: string; payload: Record<string, unknown> }[] = [];
+    (svc as unknown as { events: EventLog }).events.subscribe(s.id, (e) => void pushed.push(e));
+    const append = events.append.bind(events);
+    events.append = async (t, sid, type, payload) => {
+      if (type === 'message.delta') throw cryptoUnavailable(new Error('transit down'));
+      return append(t, sid, type, payload);
+    };
+    await svc.prompt(alice, s.id, '[[say:合成回答]]');
+    await expect.poll(() => sessions.rows.get(s.id)?.status).toBe('interrupted');
+    expect(logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'session.event-lost', sessionId: s.id, type: 'message.delta', reason: 'crypto-unavailable' }));
+    expect(pushed.some((e) => e.type === 'session.interrupted' && e.payload.code === 'crypto-unavailable')).toBe(true);
+    expect(audits.find((a) => a.type === 'session.interrupted')?.after).toMatchObject({ reason: 'crypto-unavailable' });
+    expect(JSON.stringify(logs)).not.toContain('合成回答');
+  });
+});
 
 describe('REQ-SES-004 / REQ-SES-007 会话', () => {
   it('creates, prompts and records kernel events with gap-free sequence numbers', async () => {

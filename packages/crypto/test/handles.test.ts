@@ -1,7 +1,8 @@
 // Spec 012 AC2/AC6: deterministic, tenant- and namespace-bound handles; sealed values bound to their row.
-import { randomBytes } from 'node:crypto';
+import { createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { HANDLE_PATTERN, HANDLE_SCHEME, HandleKeyring } from '../src/index.ts';
+import { LegacyHandleOpener } from '../src/legacy-handles.ts';
 
 const A = '11111111-1111-4111-8111-11111111111a';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -38,33 +39,35 @@ describe('REQ-DP-004 句柄生成（规格 012 AC2）', () => {
   });
 });
 
-describe('REQ-DP-004 映射加密（规格 012 AC6）', () => {
-  it('seals and opens; the ciphertext differs every time and never contains the value', () => {
+describe('REQ-OPS-004 旧映射方案只留在回填子命令（规格 020 M2）', () => {
+  it('the main keyring has no sealing any more; handles are unchanged (same HKDF HMAC derivation)', () => {
     const a = ring.forTenant(A);
-    const h = a.handleOf('synth:patient', 'SYN04817263');
-    const s1 = a.seal(h, 'synth:patient', 'SYN04817263');
-    const s2 = a.seal(h, 'synth:patient', 'SYN04817263');
-    expect(Buffer.compare(s1, s2)).not.toBe(0);
-    expect(s1.toString('latin1')).not.toContain('SYN04817263');
-    expect(a.open(h, 'synth:patient', s1)).toBe('SYN04817263');
-    expect(s1[0]).toBe(1);
+    expect('seal' in a).toBe(false);
+    expect('open' in a).toBe(false);
+    // The pre-4.3b derivation, recomputed by hand: HMAC key = HKDF(master, salt = tenant, info = guling-handle-hmac-v1:<tenant>).
+    const mac = createHmac('sha256', Buffer.from(hkdfSync('sha256', KEY, Buffer.from(A), `guling-handle-hmac-v1:${A}`, 32))).update('synth:patient\0SYN04817263').digest();
+    const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
+    let bits = '';
+    for (const b of mac) bits += b.toString(2).padStart(8, '0');
+    const expected = `h_${Array.from({ length: 20 }, (_, i) => B32[parseInt(bits.slice(i * 5, i * 5 + 5), 2)]).join('')}`;
+    expect(a.handleOf('synth:patient', 'SYN04817263')).toBe(expected);
     expect(HANDLE_SCHEME).toBe(1);
   });
 
-  it('binds the ciphertext to tenant, handle and namespace: moving or tampering fails', () => {
+  it('LegacyHandleOpener opens old rows bound to tenant, handle and namespace; moving or tampering fails', () => {
+    const legacy = new LegacyHandleOpener(KEY);
     const a = ring.forTenant(A);
     const h = a.handleOf('synth:patient', 'SYN1');
     const other = a.handleOf('synth:patient', 'SYN2');
-    const sealed = a.seal(h, 'synth:patient', 'SYN1');
-    expect(() => a.open(other, 'synth:patient', sealed)).toThrow();
-    expect(() => a.open(h, 'his:patient', sealed)).toThrow();
-    expect(() => ring.forTenant(B).open(h, 'synth:patient', sealed)).toThrow();
+    const sealed = legacy.sealForTest(A, h, 'synth:patient', 'SYN1');
+    expect(sealed.toString('latin1')).not.toContain('SYN1');
+    expect(legacy.open(A, h, 'synth:patient', sealed)).toBe('SYN1');
+    expect(() => legacy.open(A, other, 'synth:patient', sealed)).toThrow();
+    expect(() => legacy.open(A, h, 'his:patient', sealed)).toThrow();
+    expect(() => legacy.open(B, h, 'synth:patient', sealed)).toThrow();
     const flipped = Buffer.from(sealed);
     flipped[flipped.length - 1]! ^= 1;
-    expect(() => a.open(h, 'synth:patient', flipped)).toThrow();
-    const version = Buffer.from(sealed);
-    version[0] = 2;
-    expect(() => a.open(h, 'synth:patient', version)).toThrow();
-    expect(() => a.open(h, 'synth:patient', Buffer.alloc(10))).toThrow();
+    expect(() => legacy.open(A, h, 'synth:patient', flipped)).toThrow();
+    expect(() => legacy.open(A, h, 'synth:patient', Buffer.alloc(10))).toThrow();
   });
 });

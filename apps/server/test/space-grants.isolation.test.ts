@@ -56,20 +56,20 @@ describe('REQ-TEN-006 数据库约束与列权限（规格 017 迁移 0015）', 
 
   it('REQ-TEN-006 constraints refuse privileged or malformed roles, self-approval, a window that does not match the duration', async () => {
     const insert = (cols: string, values: string) =>
-      s.db.withTenant(s.tenantId, (tx) => tx.query(`insert into space_grants (tenant_id, space_id, member_id, reason, duration_minutes, ${cols}) values ($1, $2, $3, $4, 60, ${values})`, [s.tenantId, s.B, s.ids.y, REASON]));
+      s.db.withTenant(s.tenantId, (tx) => tx.query(`insert into space_grants (id, tenant_id, space_id, member_id, reason_enc, duration_minutes, ${cols}) values (gen_random_uuid(), $1, $2, $3, decode(repeat('01', 40), 'hex'), 60, ${values})`, [s.tenantId, s.B, s.ids.y]));
     const approved = (roles: string, decidedBy = '$3', window = "now(), now() + interval '60 minutes'") => insert('status, roles, decided_by, decided_at, starts_at, expires_at', `'approved', ${roles}, ${decidedBy}, now(), ${window}`);
     for (const roles of ["'{space_owner}'", "'{developer}'", "'{Doctor}'", "array['nurse', null]::text[]", "'{}'"]) await expect(approved(roles, `'${s.ids.ob}'`), roles).rejects.toMatchObject({ code: '23514' });
     await expect(approved("'{nurse}'")).rejects.toMatchObject({ code: '23514' }); // decided_by = member_id
     await expect(approved("'{nurse}'", `'${s.ids.ob}'`, "now(), now() + interval '61 minutes'")).rejects.toMatchObject({ code: '23514' });
     await expect(insert('status', "'approved'")).rejects.toMatchObject({ code: '23514' });
-    await expect(s.db.withTenant(s.tenantId, (tx) => tx.query('insert into space_grants (tenant_id, space_id, member_id, reason, duration_minutes) values ($1, $2, $3, $4, 14)', [s.tenantId, s.B, s.ids.y, REASON]))).rejects.toMatchObject({ code: '23514' });
+    await expect(s.db.withTenant(s.tenantId, (tx) => tx.query("insert into space_grants (id, tenant_id, space_id, member_id, reason_enc, duration_minutes) values (gen_random_uuid(), $1, $2, $3, decode(repeat('01', 40), 'hex'), 14)", [s.tenantId, s.B, s.ids.y]))).rejects.toMatchObject({ code: '23514' });
   });
 
   it('REQ-TEN-006 the application role cannot update the reason, duration or member, cannot delete, and sees only its tenant', async () => {
     const r = await request(s.cookies.y!);
     expect(r.statusCode, r.body).toBe(201);
     const id = r.json().id as string;
-    for (const sql of ["update space_grants set reason = 'x'.repeat(20) where id = $1", 'update space_grants set duration_minutes = 4320 where id = $1', 'update space_grants set member_id = member_id where id = $1', 'delete from space_grants where id = $1']) {
+    for (const sql of ["update space_grants set reason_enc = decode(repeat('01', 40), 'hex') where id = $1", 'update space_grants set duration_minutes = 4320 where id = $1', 'update space_grants set member_id = member_id where id = $1', 'delete from space_grants where id = $1']) {
       await expect(s.db.withTenant(s.tenantId, (tx) => tx.query(sql.replace("'x'.repeat(20)", "'xxxxxxxxxxxxxxxxxxxx'"), [id]))).rejects.toMatchObject({ code: '42501' });
     }
     expect((await s.db.withTenant(s.otherTenantId, (tx) => tx.query('select 1 from space_grants where id = $1', [id]))).rows).toEqual([]);
@@ -110,7 +110,7 @@ describe('REQ-TEN-006 申请与审批（规格 017 AC7/AC8）', () => {
     expect(JSON.stringify(await s.audits('space-grant.requested'))).not.toContain(REASON);
     // The repository re-checks the owner inside the statement: a non-owner decider changes nothing.
     const g2 = (await request(s.cookies.y!)).json();
-    expect(await new PgSpaceGrantStore(s.db).decide(s.tenantId, g2.id, s.ids.oa!, 'approve', ['nurse'])).toBeUndefined();
+    expect(await new PgSpaceGrantStore(s.db, s.columns).decide(s.tenantId, g2.id, s.ids.oa!, 'approve', ['nurse'])).toBeUndefined();
     expect((await grantRow(g2.id)).status).toBe('pending');
     // Tenant admin: metadata only (no reason) in the managed view.
     const managed = (await s.req('GET', '/api/space-grants?view=managed', s.cookies.admin!)).json() as { id: string; reason: string | null }[];

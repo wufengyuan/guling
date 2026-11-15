@@ -172,8 +172,8 @@ adrs: [ADR-0025, ADR-0024, ADR-0023, ADR-0019, ADR-0016, ADR-0026]
 
 - **guling-server**：
   - `transit/datakey/plaintext/guling-tenant-*`、`transit/decrypt/guling-tenant-*`、`transit/hmac/guling-tenant-*`：`["update"]`；
-  - `transit/keys/guling-tenant-*`：`["create", "read"]`；`transit/keys/guling-handles-*`：`["create"]`；两者都带规格 019 的 `allowed_parameters` / `denied_parameters`；
-  - 删除规格 019 的 `transit/keys/+`：同一策略中更具体的路径优先、能力不合并，必须以这两条显式路径取代（T001 实测）；
+  - 保留规格 019 的 `transit/keys/+`，能力改为 `["update", "read"]`（带规格 019 的 `allowed_parameters` / `denied_parameters`），用于创建 `guling-tenant-<id>` 与 `guling-handles-<id>` 并读取租户 KEK 的元数据（T001 修订，见下）；
+  - **不得**为 server 加任何 `transit/keys/guling-*-*` 前缀通配：T001 实测（O7a）同一策略中更具体的通配优先、能力不合并，`transit/keys/guling-tenant-*` 会遮住 `transit/keys/+` 的创建；而带 `update` 的前缀通配又会匹配 `…/rotate`、`…/config`、`…/trim`，压过公共拒绝片段中的 `transit/keys/+/rotate` 等拒绝（O7b：轮换被放行）。`+` 只匹配一个路径段，到不了这些子路径（规格 019 已实测）；
   - **没有**任何 `guling-handles-*` 的 `decrypt` / `datakey` / `hmac`。
 - **guling-data-plane**：
   - `transit/decrypt/guling-tenant-*`：`["update"]`；
@@ -865,7 +865,36 @@ adrs: [ADR-0025, ADR-0024, ADR-0023, ADR-0019, ADR-0016, ADR-0026]
 
 ## 待决问题与阻断项
 
-1. **T001 实测**（不通过即修订设计）：
+1. **T001 实测**（不通过即修订设计）——**已完成（2026-11-15，`experiments/envelope-4.3b/run.ts`，结果 `experiments/results/envelope-4.3b.json`，24 项中 23 项符合；不符的 1 项已按下文修订设计）**：
+   - **Transit**：
+     - `datakey/plaintext` 返回 `plaintext`（32 字节）、`ciphertext`（`vault:v<N>:`）与 `key_version`；轮换后为新版本（O1）；
+     - `decrypt` 只返回 `plaintext`（O2）；`hmac` **只返回 `hmac`（`vault:v<N>:<32 字节 base64>`），没有 `key_version` 字段**，版本只能从前缀解析（O3，与本设计一致）；`rewrap` 返回 `ciphertext` 与 `key_version`（O4）；
+     - 只读令牌 `GET transit/keys/<aes 密钥>` 只有元数据，`keys` 为版本 → 创建时间，不含密钥材料（O5）；
+     - 本地栈延迟（容器内、50 次）：`datakey` 中位数 0.51 ms / P95 2.53 ms，`decrypt` 0.47 / 1.19 ms，`hmac` 0.50 / 0.89 ms（O6）；
+     - **策略优先级**（O7）：同一策略中 `transit/keys/guling-tenant-*`（read）与 `transit/keys/+`（update）并存时创建被拒（更具体的通配优先、能力不合并）；`transit/keys/guling-tenant-*`（update）压过 `transit/keys/+/rotate` 的拒绝，轮换被放行。因此 server 的创建权限保留在 `transit/keys/+`（见"OpenBao 策略增量"的修订），data-plane / 回填身份对 `transit/keys/guling-*-*` 只给 `read`；
+     - 前缀通配不跨名称：`guling-tenant-*` 不匹配 `guling-model-token`，`datakey/plaintext/guling-tenant-*` 不匹配 `guling-handles-*`（O7c）；
+     - 修订后的四份策略的 52 个允许 / 拒绝格全部符合（O8）；
+     - `min_decryption_version = N` 之后：`datakey` 与 `hmac` 用最新版本，低于 N 的 `decrypt` / `rewrap` / HMAC 校验被拒，元数据的 `keys` 中不再列出旧版本（O9）。因此退役后旧版本的指令 HMAC 也不可再校验（L8 剩余风险补充）；
+     - **AppRole 期限**（O10）：`secret_id_num_uses` 与令牌 `token_ttl` / `token_max_ttl` 严格生效（续期不能越过上限，到期即 403）；`token_no_default_policy` 生效。**`secret_id_ttl` 不在登录时检查**：过期的 `secret_id` 在约 43–65 秒内仍可登录，直到 OpenBao 的清理任务（约每分钟一次）删除它。修订：`secret_id_ttl` 只是上限的近似（实际 ≤ TTL + 约 60 秒），`finish` / `abort` 与失败路径**必须**按访问器显式销毁 `secret_id` 并删除 AppRole，不依赖到期；运维文档如实写明。
+   - **审计设备**（O11，L4）：`datakey` 的 `plaintext` / `ciphertext`、`decrypt` 的 `plaintext`、`hmac` 的 `input` 与输出在审计日志中均为 `hmac-sha256:…`，原值出现 0 次（阳性对照：请求路径出现 ≥ 100 次）。`key_version` 以原值记录（非敏感）。
+   - **PostgreSQL 17**：
+     - `BEFORE INSERT` 触发器先于 `on conflict do nothing` 的冲突判定执行（P1）；
+     - 限制性 RLS 策略按角色生效（P2）；
+     - 删除列即删除 `pg_statistic` 中该列的统计（P3）；
+     - 表级授权存在时列级 `revoke` 无效（P4，因此 0019 先收回表级再按列授予）；
+     - 已验证的 `check (… is not null)` 使 `SET NOT NULL` 不再扫描（P5，出现 "existing constraints … are sufficient to prove" 调试消息）；
+     - `VACUUM FULL` 后 `base` 中哨兵 0 次（阳性对照 ≥ 1），`pg_wal` 中仍有（P6，与"明文残留处置"一致）；
+     - `pg` 8.16.3 以 `Buffer` 返回 `bytea`（P7）；
+     - **0020 耗时**（P8，1,000 万行、2.4 GiB 的 `session_events` 形状表，一个事务）：明文计数 3.0 s、删除列 5 ms、`VALIDATE` 非空检查 4.9 s、`SET NOT NULL` 10 ms（不扫描）、`VALIDATE` 长度约束 5.3 s、`analyze` 3.3 s，合计约 16.5 s。运维估算按"每千万行约 17 秒（会话事件表）"线性外推，其他表行数少得多。
+   - **存量数据**（本地栈，0018 数据卷）：各明文列最大字节数为 `sessions.title` 45、`session_events.payload` 2,119（1,745 行）、`approvals.title` 30 / `question` 161 / `options` 29 / `answer` 12、`tool_writes.args` 131 / `result` 87、`space_grants.reason` 54、`break_glass.reason` 69 / `review_note` 48、`entity_handles.sealed` 40（57 行）。均远低于上限，没有超过 16 MiB 的行。
+   - **领域校验**（"缺则新增"三项）：
+     - `tool_writes.args`：`requestWrite` 已有 `JSON.stringify(args).length ≤ 8,192` 的检查，"参数须为对象"的运行时检查**缺失，新增**；
+     - `requestWrite` 生成的问题：**缺失 1–2000 字检查，新增**（超出即截断参数展示）；
+     - `HandleService` 原值 1–1,071 字节：**缺失，新增**。
+   - **地址**：172.30.10.16 未被 compose 占用（app 网络已用 .10/.15/.20/.25/.30/.50/.60/.70/.71/.73/.80）。
+   - **规格 018 的实际代码位置**（第 2 条）：行哈希 `sessionEventHash` 与 `checkpointBody` / `parseCheckpointBody` 在 `packages/core/src/archive/checkpoint.ts`；`PgSessionEventSource` 在 `packages/db/src/archive.ts`；`--deep` 在 `packages/db/src/audit-deep.ts`；确认在 `packages/db/src/audit-ack.ts`；校验工具 `tools/forensics/src/verify.ts`；已知答案向量 `packages/core/test/archive-kat.ts` 与 `tools/forensics/test/kat.json`；明文闸门已由 4.5 以严格形态实现（`apps/server/src/archiver-main.ts` 的 `plaintextGate` 与 `plaintextPayloadColumnExists`，`level: fatal`，compose 以 `ARCHIVER_NODE_ENV` 默认 `production`），4.3b 只需保持并补测试。
+
+   以下为起草时列出的待测项（保留原文以便对照）：
    - **OpenBao 2.4.4 Transit**：
      - `datakey/plaintext` 的返回格式与 `key_version`；
      - `decrypt` / `hmac` / `rewrap` 的返回格式与本地栈延迟；
@@ -946,7 +975,7 @@ adrs: [ADR-0025, ADR-0024, ADR-0023, ADR-0019, ADR-0016, ADR-0026]
 | AC9 | `packages/db/test/migrate-0020.isolation.test.ts` · `REQ-OPS-004 仍有明文时 0020 失败并列出计数；成功后明文列、回填函数与 guling_backfill 不存在；必填密文列 not null；守护触发器恢复；"已回答"约束重建`；`packages/db/test/migrate.test.ts` · `REQ-OPS-004 --to 只执行到指定版本`；`apps/server/test/archiver-config.test.ts` · `REQ-AUD-003 legacy 模式下 archiver 默认拒绝启动（level fatal）；NODE_ENV 未设置或为 production / staging 等其他值时，即使设置 GULING_ALLOW_PLAINTEXT_ARCHIVE=1 也拒绝；只有 development / test 加该变量时允许并告警` |
 | AC10 | `pnpm crypto:residue-drill`（T014 执行并记录：阳性对照 ≥ 1、回填后数据文件 0 次、`pg_wal` 次数如实记录）；`tools/stack/test/residue-drill.test.ts` · `REQ-OPS-004 阳性对照为 0 时演练判为无效` |
 | AC11 | `packages/core/test/entity-handles.test.ts` · `REQ-OPS-004 新映射以句柄 DEK 系列加密、每次解析重算 HMAC 不符即拒绝、未回填行拒绝解析、回填前后同一原值得同一句柄、指纹不变`；`apps/data-plane/test/backfill-handles.test.ts` · `REQ-OPS-004 子命令以旧方案解密、重算句柄、自检后写入、HMAC 不符即中止`；`packages/db/test/backfill.isolation.test.ts` · `NFR-SEC-001 backfill_entity_handles_sealed 只授予 guling_dataplane 且以旧密文哈希为期望值`；dependency-cruiser 规则（`LegacyHandleOpener` 只被回填子命令引用） |
-| AC12 | `packages/core/test/archive-kat.test.ts` · `NFR-SEC-005 guling-sessev-v2 已知答案向量、base64 无换行、v1 / v2 按行选择、v2 检查点正文`；`tools/forensics/test/verify.test.ts` · `REQ-AUD-003 v1 与 v2 检查点、v 不回退、keys 严格解析与按系列衔接、DEK 断点的 resolved 与 history 规则、dek 类确认、新 break 原因、与 core 的 KAT 相同`；`apps/server/test/archiver-dek.test.ts` · `NFR-SEC-005 首个 v2 检查点记录全部版本、此后只记新版本、dek-mismatch / dek-missing / dek-gap / dek-unaudited、断点去重与 auditSeq、恢复后 resolved restored、确认后 resolved ack 与基线更新、删除 KEK 后摘要与历史检查点可复算`；`packages/db/test/checkpoint-v.isolation.test.ts` · `NFR-SEC-005 v 从 2 回到 1 的插入被触发器拒绝`；`packages/db/test/audit-cli.isolation.test.ts`（规格 018 文件增补） · `NFR-SEC-005 --deep 对 v2 行复算一致；audit:ack --dek 写入 dek 类确认` |
+| AC12 | `packages/core/test/archive-checkpoint.test.ts`（经 `packages/core/test/archive-kat.ts` 计算，与 `tools/forensics/test/kat.json` 的 v2 一组逐项相等） · `REQ-AUD-003 known-answer vectors match the verifier's kat.json`；`tools/forensics/test/verify.test.ts` · `NFR-SEC-005 v2 vectors: guling-sessev-v2 row hashes over the base64 ciphertext (no line breaks), the v2 checkpoint body parses strictly`；`tools/forensics/test/verify.test.ts` · `REQ-AUD-003 v1 与 v2 检查点、v 不回退、keys 严格解析与按系列衔接、DEK 断点的 resolved 与 history 规则、dek 类确认、新 break 原因、与 core 的 KAT 相同`；`apps/server/test/archiver-dek.test.ts` · `NFR-SEC-005 首个 v2 检查点记录全部版本、此后只记新版本、dek-mismatch / dek-missing / dek-gap / dek-unaudited、断点去重与 auditSeq、恢复后 resolved restored、确认后 resolved ack 与基线更新、删除 KEK 后摘要与历史检查点可复算`；`packages/db/test/checkpoint-v.isolation.test.ts` · `NFR-SEC-005 v 从 2 回到 1 的插入被触发器拒绝`；`packages/db/test/audit-cli.isolation.test.ts`（规格 018 文件增补） · `NFR-SEC-005 --deep 对 v2 行复算一致；audit:ack --dek 写入 dek 类确认` |
 | AC13 | `packages/core/test/workspace.test.ts` · `REQ-OPS-004 instructions.updated 载荷为租户 HMAC 与 KEK 版本、无 sha256、Transit 失败 503 且内容与审计不变` |
 | AC14 | `tools/stack/test/crypto-cli.test.ts` · `REQ-OPS-004 rewrap 比较替换、旧包装写入历史表、并发改动时跳过；retire 在仍有旧 KEK 版本或未核验的行时拒绝；rotate-dek 退役当前版本；crypto:verify-keys 报告各系列核验进度、--wait 在全部核验后返回 0、超时返回非零`；`packages/core/test/keyring.test.ts` · `REQ-OPS-004 维护任务核验 verified_kek_version、KCV 不符不标记并告警、重新包装后重新解包`；`packages/db/test/dek.isolation.test.ts` · `NFR-SEC-001 服务角色不能修改 wrapped / kek_version / verified_kek_version、不能读写 tenant_data_key_wraps` |
 | AC15 | `pnpm bench:pep`（默认与 `BENCH_SCENARIO=handles`，与 4.3a 基线同机比较）；`pnpm bench:crypto`（`e2e/bench/crypto.bench.ts`，NFR-PERF-002 单次加解密、派生与 100 行解密）；`apps/server/test/session-list-perf.test.ts` · `NFR-PERF-002 100 行标题解密 ≤ 5 ms` |
@@ -1032,3 +1061,46 @@ adrs: [ADR-0025, ADR-0024, ADR-0023, ADR-0019, ADR-0016, ADR-0026]
     - N2：`dek_mark_verified` 信任调用方的可用性风险；
     - N3：`unknown` 写操作在 M1 剩余风险中的说明；
     - N4：data-plane 句柄回填执行权从 0019 持续到 0020，由 HMAC 重算限制。
+- 2026-11-15 T001 实测后修订（实现前）：
+  - **server 的 Transit 密钥路径**：保留 `transit/keys/+`（`["update", "read"]`）而不是改为 `transit/keys/guling-tenant-*` / `guling-handles-*` 显式通配——带 `update` 的前缀通配会压过公共拒绝片段，放行 `rotate`（O7b）；只带 `read` 的前缀通配又会遮住 `+` 的创建（O7a）。data-plane 与回填身份对 `transit/keys/guling-*-*` 只有 `read`。修订后的策略矩阵 52 格全部实测符合（O8）。
+  - **`secret_id_ttl` 不精确**（O10）：过期的 `secret_id` 直到 OpenBao 清理任务运行前仍可登录（实测多出约 40–60 秒）。`finish` / `abort` / 失败路径一律按访问器销毁 `secret_id` 并删除 AppRole；运维文档写明实际期限为"TTL + 约 1 分钟"。
+  - **HMAC 版本**：`hmac` 响应没有 `key_version` 字段，只能从 `vault:v<N>:` 前缀解析（本设计原文即如此）。`min_decryption_version` 提高后旧版本 HMAC 不可再校验，补入 L8 剩余风险。
+  - **领域校验**：`requestWrite` 的"参数须为对象"与问题 1–2000 字、`HandleService` 原值 1–1,071 字节三项缺失，随 T007 / T010 新增。
+- 2026-11-15 实现中的偏离（T002–T010 进行中，逐条记录）：
+  - **`tool_writes` 的写入者**：现有流程中写操作待办与 `tool_writes` 行由 server 在同一事务内插入（`ApprovalService.requestWrite`），data-plane 只领取、执行并写结果。因此 `args_enc` 由 server 加密写入（会话取自同事务内已插入的 `approvals.session_id`），`result_enc` 由 data-plane 写入；授权相应为 `guling_app` insert (`tenant_id, approval_id, connector, tool, args_enc, status, created_at, updated_at`)、两者 update (`result_enc`)，data-plane 无 insert。列注册表与"加密列清单"中 `tool_writes.args` 的写入者按此理解。
+  - **`prepare` 的位置**：仓储在每条语句之前调用 `ColumnCrypto.seal`（一次 `prepare(n)` + n 次同步 `seal`），而不是由领域服务在业务事务之外预先取得租约。仓储被环境事务包裹时（如待办与审计同事务），`DekStore` 的查询、`dek_reserve` 与 `dek_insert` 经 `Database.isolatedTenant` 使用独立连接与独立事务，不加入业务事务；缓存未命中时的 Transit 调用可能发生在业务事务打开期间（每租户每系列每小时至多一次）。`QuotaExceeded` 只在租约跨过 `not_after` 时出现，仓储重新 `prepare` 一次。
+  - **会话事件序号**：上一个序号缓存在 `PgEventStore`（`EventLog` 已按会话串行），冲突（`23505` / 0017 触发器）时清除缓存、重读最大值并以新 nonce 重试，至多 3 次。1 MiB 截断在 `EventLog.append`（`boundedPayload`）。
+  - **调用者身份**：`SECURITY DEFINER` 函数以 `guling_caller()` = `coalesce(nullif(current_setting('role'), 'none'), session_user)` 判断调用角色。生产中服务以自身角色登录（`role` 为 `none`）；本地测试与工具以所有者登录并在连接时 `SET ROLE`（`localDbConfig`），服务角色 `NOINHERIT` 且不是其他角色的成员，不能借 `SET ROLE` 扩大。
+  - **窗口外检查的数据来源**：新增所有者函数 `backfill_identity_state()`（授予 `guling_app`），返回 `guling_backfill` 能否登录、`pg_hba_file_rules` 中是否有其规则与窗口截止时间；读取失败按"状态未知"告警。
+  - **`ops_backfill_window('extend')`**：新截止 = `max(原截止, now()) + 24 小时`，超过开启后 7 天即拒绝。
+  - **模式检测**：查询 `pg_catalog.pg_attribute` 而非 `information_schema.columns`（后者只列出当前角色有权限的列，data-plane 对 `session_events` 没有任何权限）。`ColumnCrypto` 在首次使用时检测一次（0020 在服务停止时执行）。
+  - **`dek_reserve`**：data-plane 可为两个系列预留（它以 `columns` 系列写 `tool_writes.result_enc`）；`guling_app` 与 `guling_backfill` 只能 `columns`。
+  - ~~**租户创建**：server 的 `tenantKeys.create` 同步创建两个 KEK（失败按规格 019 拒绝创建租户）；列 DEK 与句柄 DEK 的版本 1 由首次写入的同步创建或维护任务（启动时与每 10 分钟）建立。data-plane 内部接口 `POST /internal/tenants/{tenantId}/handle-keys` 尚未实现（见 T008 剩余项）。~~（已被下方"实现中的偏离（续）"的"句柄 DEK 内部接口路径"与"租户创建流程"两条取代：接口已实现，路径为 `POST /internal/v1/tenants/{tenantId}/handle-keys`；版本 1 在租户事务提交之后由 `TenancyService.onTenantCreated` 创建）
+  - **测试运行器的 KEK**：`NODE_ENV=test` 且组合根未得到 Transit 时，server 与 data-plane 组合根改用文件后端（`GULING_TEST_KEK_DIR`，默认系统临时目录下 `guling-test-kek`），使同一机器上多次测试运行创建的 DEK 行可以互相解包；其他任何环境缺少 KEK 即拒绝启动。
+  - **旧句柄方案**：`LegacyHandleOpener` 位于 `packages/crypto/src/legacy-handles.ts`，以子路径 `@guling/crypto/legacy-handles` 导出（不进入包主入口）；dependency-cruiser 规则 `legacy-handle-opener-only-in-backfill` 只允许 `apps/data-plane/src/backfill-handles.ts` 与测试引用。
+  - **随 4.3b 修复（规格 026 起草时发现）**：`handle.collision` 告警日志不再含句柄值，只记租户、命名空间与计数；测试断言日志中既无原值也无句柄。
+  - **`pnpm db:docs`**：tbls 容器改以固定地址 172.30.10.15（迁移地址）连接，否则被规格 019 的 `pg_hba` 拒绝（4.3a 之后的既有问题）。
+- 2026-11-15 实现中的偏离（续，T003–T013）：
+  - **0019 阶段测试的数据库**：回填函数、`legacy` 读取、成对约束与 0020 本身只能在迁移 0019 之后、0020 之前验证，而开发库在 `pnpm stack:up` 之后处于 0020。`backfill`、`legacy-read`、`migrate-0020` 三个隔离测试改在临时库 `guling_t<8 位十六进制>` 中运行（`packages/db/test/scratch-db.ts`：建库、扩展、`migrate --to 0019`，结束即删除）；为此本地 `pg_hba.conf` 增加一行只允许所有者经 dev-ports 连接这类库名（正则，PG17）。生产配置不含该行。
+  - **`pg_hba` 窗口行**：本地 `pg_hba.conf` 只读挂载，`prepare` 不能编辑它；改为 `include_if_exists /var/lib/postgresql/data/guling_backfill_hba.conf`（数据目录内的文件，`prepare` 以所有者 `COPY … TO` 写入该行并 `pg_reload_conf()`，`finish` / `abort` 写入注释行并重载）。
+  - **0020 删除 `guling_backfill`**：角色是集群级的；`drop owned` 之后若另一个库（如未删除的临时库）仍有其权限，角色保留为 `NOLOGIN` 并告警，不使迁移失败。规格 019 的 `pg_auth_members` 基线测试在该角色存在时（0019–0020 之间）接受它对 `guling_bao` 的一行。
+  - **会话事件序号的重试**：用缓存序号插入而冲突（另一写入方刚追加）只表示缓存过期，重读后重试不计数；重读最大值之后的冲突计入"至多 3 次"，重试前随机退避（≤ 10 ms × 次数）。
+  - **测试名**：需要数据库与进程内 server 的 `crypto-fail-closed` 测试为 `apps/server/test/crypto-fail-closed.isolation.test.ts`；data-plane 的失败即拒绝（无可用列 DEK 拒绝写操作并告警）落在 `packages/core/test/tool-bus.test.ts`（`writeCryptoGate`）；`tool-writes-session` 的会话核对落在 `packages/db/test/write-once.isolation.test.ts`（data-plane 角色经 `PgToolWriteStore.transition` 传入不同会话即 `crypto-integrity`）。
+  - **data-plane 写操作的事前检查**：`ToolBusService.executeWrite` 在领取（approved → executing）之前调用 `writeCryptoGate`（data-plane 列密钥环 `prepare(租户, 1)`），失败即不执行、告警 `crypto.dek-unavailable`、内部接口 503 `crypto-unavailable`；避免连接器已执行而结果无法加密存储。
+  - **句柄 DEK 内部接口路径**：按既有内部接口前缀为 `POST /internal/v1/tenants/{tenantId}/handle-keys`（令牌带 `tenantId` claim 且不得带 `approvalId`，一次性 jti）。
+  - **租户创建流程**：DEK 行引用租户行，因此列 DEK 与句柄 DEK 版本 1 在租户事务提交之后由 `TenancyService.onTenantCreated` 监听者创建（`columnKeys.ensureCurrent`、data-plane 内部接口），失败只告警。
+  - **租户停用时 `evictTenant`**：现有代码没有停用租户的接口；状态变化由密钥环每 60 秒刷新发现并清除缓存（AC4 的"其他进程"路径）。接口加入时须同时调用 `evictTenant`。
+  - **检查点 DEK 核对的时间边界**：archiver 只核对 `created_at < cutoff` 的 DEK 行（其 `crypto.dek-created` 审计因同事务而落在本检查点的链头之内）；之后创建的行留待下一检查点。重新包装审计取全链（链头之后的也计入），避免截止后重新包装被误报为 `dek-unaudited`。
+  - **取证校验工具**：报告增加 `failures`（至多 100 条不一致，文本输出仍只列第一条），用于测试 DEK 断点规则在同一包中的多个检查点上的结论。
+  - **`audit:ack --session` 与已覆盖行的回填**：会话确认要求最新检查点把该会话列为异常；已被 v1 叶子覆盖、随后被回填的行不会被 archiver 重新出段，因此不会出现在检查点异常中，无法按原文自动确认。本地 `stack:up` 只提示（这些会话在 `--deep` 与清理前重算中报告差异、永不清理，建议 `stack:reset`），不自动执行 `audit:ack`。
+  - **残留演练的写入方式**：4.3b 的接口只写密文，哨兵须写在 4.3b 之前的数据卷上；`pnpm crypto:residue-drill seed` 以所有者在存量会话中插入一条明文事件作为哨兵（设计原文为"经接口"），其余步骤不变。
+  - **写操作参数上限**：领域校验为序列化后 ≤ 8,192 字（与 `server-internal.yaml` 一致），严于设计表中的 16,384。
+- 2026-11-15 实现审查修订（4.3b 安全与文档审查）：
+  - **`eventLost` 失败即拒绝**：轮次中途的事件无法加密存储时，不再读取会话行（读取会解密标题，在加密不可用时必然失败而放过中断），改用内存中的内核会话映射：先无条件取消内核轮次，再以 `starting` / `active` 为条件中断会话（`crypto-unavailable`）；`apps/server/test/crypto-fail-closed.isolation.test.ts` 以有标题的会话、冷 DEK 缓存与 Transit 拒绝验证。
+  - **`wrapped` 的完整格式**：`tenant_data_keys_wrapped` 改为完整的 `^vault:v[1-9][0-9]{0,5}:[A-Za-z0-9+/]+={0,2}$`；`crypto:rewrap` 等运维命令的 SQL 只用带引号的字面量（`sqlLiteral` / `sqlInt`），存储的与 Transit 返回的包装值先按同一格式校验。
+  - **窗口由数据库强制（M3）**：`ops_backfill_window` 在开启与延长时把 `guling_backfill` 的 `VALID UNTIL` 设为截止时间，关闭时移到过去；0019 创建角色时即为过去。
+  - **日志不含句柄**：句柄映射的完整性告警只记命名空间；句柄回填自检失败的错误只记命名空间。
+  - **文件后端**：只在 `NODE_ENV` 明确为 development / test 时可用（未设置视为生产；规格 019 AC13 修订）。
+  - **0020 的告警**：迁移工具把迁移中的 `WARNING` 记为 `level: alert`（`migrate.warning`），0020 保留 `guling_backfill` 时可见。
+  - **AC12 的测试位置**：不存在 `archive-kat.test.ts`；v2 已知答案向量由 `packages/core/test/archive-checkpoint.test.ts`（经 `archive-kat.ts` 计算并与 `kat.json` 比对）与 `tools/forensics/test/verify.test.ts` 检查（验收表已更正）。
+  - 上方"实现中的偏离"中"租户创建"一条已被"实现中的偏离（续）"的两条取代（已标注）。

@@ -5,7 +5,8 @@ info:
   description: |
     只在 app 网络地址监听（ADR-0018）。调用方 server 以服务令牌认证：Ed25519，`aud: guling-data-plane`、`sub: guling-server`、
     `typ: internal`，有效期 60 秒；令牌的 `jti` 只能使用一次（防重放，规格 010）；写执行令牌还须带 `approvalId` 与 `tenantId`
-    两个 claim，分别与路径和请求体一致（不一致：前者 401，后者 400）。实现为手写校验（node:http），
+    两个 claim，分别与路径和请求体一致（不一致：前者 401，后者 400）；句柄 DEK 令牌须带 `tenantId` claim 并与路径一致（不一致 401）。
+    实现为手写校验（node:http），
     `apps/data-plane/test/internal.test.ts` 按本文件比对状态码与响应结构。
 servers:
   - url: http://172.30.10.30:8092
@@ -52,6 +53,25 @@ paths:
         '409': { $ref: '#/components/responses/Error' }
         '500': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /internal/v1/tenants/{tenantId}/handle-keys:
+    post:
+      operationId: createHandleKeys
+      x-req: [REQ-OPS-004]
+      summary: 为租户创建句柄 DEK 版本 1（规格 020 AC3）
+      description: |
+        租户创建流程中由 server 调用：句柄 DEK 系列只有 data-plane 能创建（Transit `datakey/plaintext/guling-handles-<租户 id>`），
+        server 对它没有任何解密能力（H1）。幂等：已有可用版本时返回 200，不新建。失败时 server 只告警，由 data-plane 的维护任务补建。
+      parameters:
+        - { name: tenantId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: 已有可用版本（未新建）, content: { application/json: { schema: { $ref: '#/components/schemas/HandleKeys' } } } }
+        '201': { description: 已创建, content: { application/json: { schema: { $ref: '#/components/schemas/HandleKeys' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503':
+          description: 加密服务暂不可用（`crypto-unavailable`）
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
 components:
   securitySchemes:
     serviceToken: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -60,6 +80,12 @@ components:
       description: 错误
       content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
   schemas:
+    HandleKeys:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: { type: integer, minimum: 1, description: 当前句柄 DEK 版本 }
     Error:
       type: object
       required: [code, message]

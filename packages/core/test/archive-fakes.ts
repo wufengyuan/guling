@@ -12,6 +12,8 @@ import {
   type ArchiveLeaf,
   type ArchiveStore,
   type AuditRow,
+  type DekAuditEvent,
+  type DekLedgerRow,
   type ObjectHead,
   type ObjectVersion,
   type ProbeResult,
@@ -51,6 +53,9 @@ export class FakeDb {
   purgeOutcome: (sessionId: string) => PurgeOutcome = () => 'purged';
   purged: string[] = [];
   failInsert = false;
+  /** tenant_data_keys as the archiver sees it, and the DEK audits (spec 020 AC12). */
+  dekRows = new Map<string, DekLedgerRow[]>();
+  dekAudits = new Map<string, DekAuditEvent[]>();
 
   advance(ms: number): void {
     this.now = new Date(this.now.getTime() + ms);
@@ -82,9 +87,21 @@ export class FakeDb {
     return this.checkpoints.get(tenantId) ?? [];
   }
 
-  addAck(tenantId: string, ack: Omit<StoredAck, 'id' | 'seq' | 'hash' | 'createdAt' | 'code' | 'ticket'> & { code?: string; ticket?: string }): StoredAck {
+  /** A DEK row created through dek_insert (row + its crypto.dek-created audit). */
+  addDek(tenantId: string, row: DekLedgerRow, audited = true): void {
+    this.dekRows.set(tenantId, [...(this.dekRows.get(tenantId) ?? []), row]);
+    if (audited) {
+      const a = this.addAudit(tenantId, 'crypto.dek-created');
+      this.dekAudits.set(tenantId, [...(this.dekAudits.get(tenantId) ?? []), { type: 'crypto.dek-created', seq: a.seq, purpose: row.purpose, version: row.version, alg: row.alg, kcv: row.kcv, kekVersion: row.kekVersion }]);
+    }
+  }
+
+  addAck(
+    tenantId: string,
+    ack: Omit<StoredAck, 'id' | 'seq' | 'hash' | 'createdAt' | 'code' | 'ticket' | 'dekPurpose' | 'dekVersion' | 'dekAlg' | 'dekKcv'> & Partial<Pick<StoredAck, 'dekPurpose' | 'dekVersion' | 'dekAlg' | 'dekKcv'>> & { code?: string; ticket?: string },
+  ): StoredAck {
     const list = this.acksOf.get(tenantId) ?? [];
-    const full: StoredAck = { id: randomUUID(), seq: list.length + 1, hash: createHash('sha256').update(randomUUID()).digest('hex'), createdAt: this.now, code: 'restored-from-backup', ticket: 'OPS-1', ...ack };
+    const full: StoredAck = { id: randomUUID(), seq: list.length + 1, hash: createHash('sha256').update(randomUUID()).digest('hex'), createdAt: this.now, code: 'restored-from-backup', ticket: 'OPS-1', dekPurpose: null, dekVersion: null, dekAlg: null, dekKcv: null, ...ack };
     list.push(full);
     this.acksOf.set(tenantId, list);
     return full;
@@ -92,6 +109,10 @@ export class FakeDb {
 
   // ── ports ──
   tenantsPort = { list: async () => this.tenants };
+  deksPort = {
+    rows: async (t: string, _before: Date) => (this.dekRows.get(t) ?? []).map((r) => ({ ...r })),
+    audits: async (t: string) => this.dekAudits.get(t) ?? [],
+  };
   lockPort = {
     tryLock: async (tenantId: string) => {
       if (this.locks.has(tenantId)) return undefined;
@@ -136,6 +157,7 @@ export class FakeDb {
       this.leaves.set(t, [...(this.leaves.get(t) ?? []), ...leaves.map((l) => ({ ...l, checkpointSeq: checkpoint.seq }))]);
       return stored;
     },
+    bodies: async (t: string) => this.cps(t).map((c) => c.body),
     receipts: async (t: string) => this.receiptsOf.get(t) ?? [],
     addReceipt: async (t: string, r: Receipt) => void this.receiptsOf.set(t, [...(this.receiptsOf.get(t) ?? []), r]),
     acks: async (t: string) => this.acksOf.get(t) ?? [],
@@ -260,6 +282,7 @@ export function makeService(db: FakeDb, s3: FakeS3, opts: { config?: Partial<Arc
     checkpoints: db.checkpointPort,
     audit: db.auditPort,
     events: db.eventsPort,
+    deks: db.deksPort,
     retention: db.retentionPort,
     archive: s3,
     signer: keys.signer,

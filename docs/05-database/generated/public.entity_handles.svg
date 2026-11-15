@@ -30,11 +30,11 @@
 <text text-anchor="start" x="53.2" y="-120" font-family="Arial" font-size="14.00">scheme </text>
 <text text-anchor="start" x="106.11" y="-120" font-family="Arial" font-size="14.00" fill="#666666">[smallint]</text>
 <polygon fill="none" stroke="black" points="46.2,-77 46.2,-107.8 339.16,-107.8 339.16,-77 46.2,-77"/>
-<text text-anchor="start" x="53.2" y="-89.2" font-family="Arial" font-size="14.00">sealed </text>
-<text text-anchor="start" x="98.34" y="-89.2" font-family="Arial" font-size="14.00" fill="#666666">[bytea]</text>
+<text text-anchor="start" x="53.2" y="-89.2" font-family="Arial" font-size="14.00">created_at </text>
+<text text-anchor="start" x="123.25" y="-89.2" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
 <polygon fill="none" stroke="black" points="46.2,-46.2 46.2,-77 339.16,-77 339.16,-46.2 46.2,-46.2"/>
-<text text-anchor="start" x="53.2" y="-58.4" font-family="Arial" font-size="14.00">created_at </text>
-<text text-anchor="start" x="123.25" y="-58.4" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<text text-anchor="start" x="53.2" y="-58.4" font-family="Arial" font-size="14.00">sealed_enc </text>
+<text text-anchor="start" x="128.7" y="-58.4" font-family="Arial" font-size="14.00" fill="#666666">[bytea]</text>
 <polygon fill="none" stroke="black" stroke-width="3" points="44.7,-44.7 44.7,-268.1 340.66,-268.1 340.66,-44.7 44.7,-44.7"/>
 </g>
 </g>

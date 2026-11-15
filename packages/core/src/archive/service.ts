@@ -7,8 +7,11 @@ import {
   type AckRef,
   type CheckpointBody,
   type CheckpointBreak,
+  type DekKeyRecord,
   type SessionAnomaly,
   breaksAfter,
+  isDekBreak,
+  reconcileDeks,
   byteOrder,
   checkpointBody,
   checkpointHash,
@@ -33,6 +36,7 @@ import type {
   CheckpointKeysPort,
   CheckpointSignerPort,
   CheckpointStore,
+  DekLedger,
   ObjectHead,
   PurgeOutcome,
   Receipt,
@@ -127,6 +131,7 @@ export class ArchiveService {
   private readonly checkpoints: CheckpointStore;
   private readonly audit: AuditRangeReader;
   private readonly events: SessionEventSource;
+  private readonly deks: DekLedger;
   private readonly retention: RetentionStore;
   private readonly archive: ArchiveStore;
   private readonly signer: CheckpointSignerPort;
@@ -146,6 +151,7 @@ export class ArchiveService {
     checkpoints: CheckpointStore;
     audit: AuditRangeReader;
     events: SessionEventSource;
+    deks: DekLedger;
     retention: RetentionStore;
     archive: ArchiveStore;
     signer: CheckpointSignerPort;
@@ -160,6 +166,7 @@ export class ArchiveService {
     this.checkpoints = deps.checkpoints;
     this.audit = deps.audit;
     this.events = deps.events;
+    this.deks = deps.deks;
     this.retention = deps.retention;
     this.archive = deps.archive;
     this.signer = deps.signer;
@@ -325,13 +332,31 @@ export class ArchiveService {
       detected.push({ detectedAt: seq, auditSeq: head.seq, reason: 'too-many-anomalies' });
       digest.anomalies = digest.anomalies.slice(0, MAX_ANOMALIES);
     }
-    const { status, breaks } = breaksAfter(prevBody?.breaks ?? [], detected, ackRefs);
-    const history = historyAfter(prevBody?.history, seq, detected.length, ackRefs.length);
+    // Spec 020 AC12: DEK reconciliation in the same round (baseline from earlier v2 bodies and dek acknowledgements).
+    const recorded: { keys: DekKeyRecord[] }[] = [];
+    for (const text of await this.checkpoints.bodies(tenantId)) {
+      const b = parseCheckpointBody(text);
+      if (b?.v === 2 && b.keys !== undefined) recorded.push({ keys: b.keys });
+    }
+    const dek = reconcileDeks({
+      seq,
+      auditSeq: head.seq,
+      recorded,
+      acks: allAcks.filter((a) => a.kind === 'dek').map(ackRef),
+      newAckIds: new Set(newAcks.map((a) => a.id)),
+      previousBreaks: (prevBody?.breaks ?? []).filter(isDekBreak),
+      rows: await this.deks.rows(tenantId, cutoff),
+      audits: await this.deks.audits(tenantId),
+    });
+    const chain = breaksAfter((prevBody?.breaks ?? []).filter((b) => !isDekBreak(b)), detected, ackRefs);
+    const breaks = [...chain.breaks, ...dek.breaks];
+    const status = breaks.length > 0 ? 'broken' : 'ok';
+    const history = historyAfter(prevBody?.history, seq, detected.length + dek.detected.length, ackRefs.length);
     const prevHash = prev?.hash ?? GENESIS_HASH;
     await this.signer.prepare?.();
     const stored = await this.checkpoints.insert(tenantId, async (createdAt) => {
       const body = checkpointBody({
-        v: 1,
+        v: 2,
         kind: 'guling-audit-checkpoint',
         tenantId,
         seq,
@@ -344,6 +369,8 @@ export class ArchiveService {
         breaks,
         acks: ackRefs,
         history,
+        keys: dek.keys,
+        resolved: dek.resolved,
         sig: { alg: 'Ed25519', kid: this.signer.kid },
       });
       const signature = (await this.signer.sign(Buffer.from(body, 'utf8'))).toString('base64url');
@@ -367,6 +394,7 @@ export class ArchiveService {
         leaves: digest.leaves,
       };
     });
+    if (dek.detected.length > 0) alert('crypto.dek-mismatch', { tenantId, checkpointSeq: seq, breaks: dek.detected.map((d) => ({ purpose: d.dekPurpose, version: d.dekVersion, reason: d.reason })) });
     if (detected.length > 0) alert('audit.chain-broken', { tenantId, checkpointSeq: seq, breaks: detected.map((d) => ({ auditSeq: d.auditSeq, reason: d.reason })) });
     if (newAcks.length > 0) alert('audit.break-acked', { tenantId, checkpointSeq: seq, acks: newAcks.map((a) => ({ seq: a.seq, kind: a.kind, code: a.code, ticket: a.ticket })) });
     return stored;
@@ -691,5 +719,6 @@ function ackRef(a: StoredAck): AckRef {
   const ref: AckRef = { ackId: a.id, kind: a.kind, hash: a.hash };
   if (a.kind === 'chain') return { ...ref, checkpointSeq: a.checkpointSeq!, rebaseSeq: a.rebaseSeq!, rebaseHead: a.rebaseHead! };
   if (a.kind === 'session') return { ...ref, sessionId: a.sessionId!, watermark: a.watermark! };
+  if (a.kind === 'dek') return { ...ref, dekPurpose: a.dekPurpose!, dekVersion: a.dekVersion!, alg: a.dekAlg, kcv: a.dekKcv };
   return { ...ref, checkpointSeq: a.checkpointSeq! };
 }

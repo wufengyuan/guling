@@ -5,6 +5,9 @@ import type {
   AuditRangeReader,
   AuditRow,
   CheckpointStore,
+  DekAuditEvent,
+  DekLedger,
+  DekLedgerRow,
   NewCheckpoint,
   PurgeOutcome,
   Receipt,
@@ -84,8 +87,17 @@ const LEAF_COLS = 'checkpoint_seq::text, session_id::text, from_seq::text, to_se
 const toLeaf = (r: LeafDbRow): StoredLeaf => ({ checkpointSeq: Number(r.checkpoint_seq), sessionId: r.session_id, from: Number(r.from_seq), to: Number(r.to_seq), segmentHash: r.segment_hash, leaf: r.leaf });
 const stripSeq = ({ checkpointSeq: _c, ...leaf }: StoredLeaf): ArchiveLeaf => leaf;
 
-const EVENT_COLS = `seq::text, ${MICROS('created_at')} as at_us, type, payload::text as payload_text`;
-const toEvent = (r: { seq: string; at_us: string; type: string; payload_text: string }): SessionEventRow => ({ seq: r.seq, atMicros: r.at_us, type: r.type, payloadText: r.payload_text });
+/** Legacy rows (before 0020) carry `payload::text`; encrypted rows the ciphertext bytes (hashed as base64, AC12). */
+const eventCols = (legacy: boolean) => `seq::text, ${MICROS('created_at')} as at_us, type, ${legacy ? 'payload::text' : 'null::text'} as payload_text, payload_enc`;
+interface EventDbRow {
+  seq: string;
+  at_us: string;
+  type: string;
+  payload_text: string | null;
+  payload_enc: Buffer | null;
+}
+const toEvent = (r: EventDbRow): SessionEventRow =>
+  r.payload_enc !== null ? { seq: r.seq, atMicros: r.at_us, type: r.type, payloadB64: r.payload_enc.toString('base64') } : { seq: r.seq, atMicros: r.at_us, type: r.type, payloadText: r.payload_text };
 
 export class PgArchiveTenants implements ArchiveTenants {
   private readonly db: Database;
@@ -210,6 +222,46 @@ export class PgCheckpointStore implements CheckpointStore {
   async acks(tenantId: string): Promise<StoredAck[]> {
     return readAcks(this.db, tenantId);
   }
+  async bodies(tenantId: string): Promise<string[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ body: string }>('select body from audit_checkpoints order by audit_checkpoints.seq'));
+    return rows.map((r) => r.body);
+  }
+}
+
+/** The archiver's view of the DEK rows (column-level grant, no wrapped value) and the DEK audits (spec 020 AC12). */
+export class PgDekLedger implements DekLedger {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async rows(tenantId: string, before: Date): Promise<DekLedgerRow[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ purpose: 'columns' | 'handles'; version: number; alg: number; kcv: Buffer; kek_version: number }>('select purpose, version, alg, kcv, kek_version from tenant_data_keys where created_at < $1 order by purpose, version', [before]),
+    );
+    return rows.map((r) => ({ purpose: r.purpose, version: r.version, alg: r.alg as 1 | 2, kcv: r.kcv.toString('hex'), kekVersion: r.kek_version }));
+  }
+  async audits(tenantId: string): Promise<DekAuditEvent[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ seq: string; type: string; payload: string }>("select seq::text, type, payload from audit_events where type in ('crypto.dek-created', 'crypto.dek-rewrapped') order by seq"),
+    );
+    const out: DekAuditEvent[] = [];
+    for (const r of rows) {
+      let after: Record<string, unknown>;
+      try {
+        after = (JSON.parse(r.payload) as { after?: Record<string, unknown> }).after ?? {};
+      } catch {
+        continue; // unparseable: the row cannot vouch for anything (the version stays unaudited)
+      }
+      const purpose = after.purpose === 'columns' || after.purpose === 'handles' ? after.purpose : undefined;
+      if (purpose === undefined || typeof after.version !== 'number') continue;
+      if (r.type === 'crypto.dek-created' && typeof after.alg === 'number' && typeof after.kcv === 'string' && typeof after.kekVersion === 'number') {
+        out.push({ type: 'crypto.dek-created', seq: Number(r.seq), purpose, version: after.version, alg: after.alg, kcv: after.kcv, kekVersion: after.kekVersion });
+      } else if (r.type === 'crypto.dek-rewrapped' && typeof after.fromKek === 'number' && typeof after.toKek === 'number') {
+        out.push({ type: 'crypto.dek-rewrapped', seq: Number(r.seq), purpose, version: after.version, fromKek: after.fromKek, toKek: after.toKek });
+      }
+    }
+    return out;
+  }
 }
 
 const num = (v: string | null) => (v === null ? null : Number(v));
@@ -230,9 +282,33 @@ export async function readAcks(db: Database, tenantId: string): Promise<StoredAc
       rebase_head: string | null;
       hash: string;
       created_at: Date;
-    }>('select id::text, seq::text, kind, checkpoint_seq::text, session_id::text, watermark::text, objects, code, ticket, rebase_seq::text, rebase_head, hash, created_at from audit_break_acks order by audit_break_acks.seq'),
+      dek_purpose: 'columns' | 'handles' | null;
+      dek_version: number | null;
+      dek_alg: number | null;
+      dek_kcv: Buffer | null;
+    }>(
+      'select id::text, seq::text, kind, checkpoint_seq::text, session_id::text, watermark::text, objects, code, ticket, rebase_seq::text, rebase_head, hash, created_at, dek_purpose, dek_version, dek_alg, dek_kcv from audit_break_acks order by audit_break_acks.seq',
+    ),
   );
-  return rows.map((r) => ({ id: r.id, seq: Number(r.seq), kind: r.kind, checkpointSeq: num(r.checkpoint_seq), sessionId: r.session_id, watermark: num(r.watermark), objects: r.objects, code: r.code, ticket: r.ticket, rebaseSeq: num(r.rebase_seq), rebaseHead: r.rebase_head, hash: r.hash, createdAt: r.created_at }));
+  return rows.map((r) => ({
+    id: r.id,
+    seq: Number(r.seq),
+    kind: r.kind,
+    checkpointSeq: num(r.checkpoint_seq),
+    sessionId: r.session_id,
+    watermark: num(r.watermark),
+    objects: r.objects,
+    code: r.code,
+    ticket: r.ticket,
+    rebaseSeq: num(r.rebase_seq),
+    rebaseHead: r.rebase_head,
+    dekPurpose: r.dek_purpose,
+    dekVersion: r.dek_version,
+    dekAlg: r.dek_alg === null ? null : (r.dek_alg as 1 | 2),
+    dekKcv: r.dek_kcv === null ? null : r.dek_kcv.toString('hex'),
+    hash: r.hash,
+    createdAt: r.created_at,
+  }));
 }
 
 export class PgAuditRangeReader implements AuditRangeReader {
@@ -273,8 +349,17 @@ export class PgAuditRangeReader implements AuditRangeReader {
 
 export class PgSessionEventSource implements SessionEventSource {
   private readonly db: Database;
+  private legacy: Promise<boolean> | undefined;
   constructor(db: Database) {
     this.db = db;
+  }
+  /** Detected once per process (migration 0020 runs with every service stopped). */
+  private cols(): Promise<string> {
+    this.legacy ??= plaintextPayloadColumnExists(this.db).catch((error: unknown) => {
+      this.legacy = undefined;
+      throw error;
+    });
+    return this.legacy.then(eventCols);
   }
   async candidates(tenantId: string, since: Date | undefined, cutoff: Date): Promise<string[]> {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
@@ -283,8 +368,9 @@ export class PgSessionEventSource implements SessionEventSource {
     return rows.map((r) => r.session_id);
   }
   async rows(tenantId: string, sessionId: string, afterSeq: number, cutoff: Date): Promise<SessionEventRow[]> {
+    const cols = await this.cols();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<{ seq: string; at_us: string; type: string; payload_text: string }>(`select ${EVENT_COLS} from session_events where session_id = $1 and seq > $2 and created_at < $3 order by session_events.seq`, [sessionId, afterSeq, cutoff]),
+      tx.query<EventDbRow>(`select ${cols} from session_events where session_id = $1 and seq > $2 and created_at < $3 order by session_events.seq`, [sessionId, afterSeq, cutoff]),
     );
     return rows.map(toEvent);
   }
@@ -305,7 +391,8 @@ export class PgSessionEventSource implements SessionEventSource {
     return rows.map((r) => ({ sessionId: r.session_id, seq: Number(r.seq) }));
   }
   async all(tenantId: string, sessionId: string): Promise<SessionEventRow[]> {
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ seq: string; at_us: string; type: string; payload_text: string }>(`select ${EVENT_COLS} from session_events where session_id = $1 order by session_events.seq`, [sessionId]));
+    const cols = await this.cols();
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<EventDbRow>(`select ${cols} from session_events where session_id = $1 order by session_events.seq`, [sessionId]));
     return rows.map(toEvent);
   }
   async session(tenantId: string, sessionId: string): Promise<{ createdAt: Date; closedAt: Date | null } | undefined> {

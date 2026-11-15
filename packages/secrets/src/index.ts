@@ -2,16 +2,18 @@
 import type { DbPassword, SecretsHealth, SecretSource, TransitKeys, TransitSigner } from '@guling/core';
 import { parseSecretsConfig, SecretsConfigError, type SecretsConfig } from './config.ts';
 import { FileSecrets } from './file.ts';
-import { OpenBaoClient, type Log } from './openbao.ts';
+import { OpenBaoClient, type EnvelopeKeys, type Log } from './openbao.ts';
 import { httpsTransport } from './transport.ts';
 
 export { parseSecretsConfig, SecretsConfigError, type FileConfig, type OpenBaoConfig, type SecretsConfig } from './config.ts';
-export { FileSecrets } from './file.ts';
-export { classifyHealth, OpenBaoClient, SecretsUnavailableError, type HealthClass, type Log, type OpenBaoClientOptions } from './openbao.ts';
+export { FileDekWrapper, FileSecrets, FileTenantHmac } from './file.ts';
+export { classifyHealth, OpenBaoClient, SecretsUnavailableError, type EnvelopeKeys, type HealthClass, type Log, type OpenBaoClientOptions } from './openbao.ts';
+export { TransitDekWrapper, TransitTenantHmac, type TransitDataApi } from './transit-data-keys.ts';
 export { ed25519FromRaw, RefreshingKeySet, type KeySetOptions } from './key-set.ts';
 export { BaoTransportError, httpsTransport, type BaoResponse, type Transport } from './transport.ts';
 
-export type ServiceSecrets = SecretSource & TransitSigner & TransitKeys & DbPassword & SecretsHealth & { start(): Promise<void>; stop(): void; readonly backend: 'openbao' | 'file' };
+/** `dekWrapper(purpose)` / `tenantHmac()` (spec 020): one instance per series, memoised; Transit or the file backend. */
+export type ServiceSecrets = SecretSource & TransitSigner & TransitKeys & DbPassword & SecretsHealth & EnvelopeKeys & { start(): Promise<void>; stop(): void; readonly backend: 'openbao' | 'file' };
 
 export function createSecrets(config: SecretsConfig, log: Log = () => undefined): ServiceSecrets {
   if (config.backend === 'file') {

@@ -3,9 +3,10 @@
 // the documented exception) and no password hash; the server cannot touch the handle mappings.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Database, migrate } from '../src/index.ts';
+import { Database, envelopeMode, migrate } from '../src/index.ts';
 import { localDbConfig } from '../src/local.ts';
 import { columnsOf, diff, effectivePrivileges, expand, type Matrix } from './privileges.ts';
+import { seedTenant } from './envelope-fixtures.ts';
 
 const db = new Database(localDbConfig());
 const dataPlane = new Database({ appUrl: localDbConfig('guling_dataplane').appUrl, maxConnections: 2 });
@@ -13,7 +14,11 @@ const gateway = new Database({ appUrl: localDbConfig('guling_gateway').appUrl, m
 let columns: Map<string, string[]>;
 let tenantId = '';
 
-/** The design's matrix ("授权矩阵", as revised by T002) for the three roles whose grants are fully enumerated. */
+/**
+ * The design's matrix ("授权矩阵", as revised by T002) for the three roles whose grants are fully enumerated, revised by
+ * spec 020 (migration 0019): ciphertext columns, the DEK table, the handle backfill functions, the archiver's
+ * column-level read. Plaintext columns are matched by name and disappear with migration 0020.
+ */
 export const MATRIX: Record<'guling_dataplane' | 'guling_gateway' | 'guling_archiver', Matrix> = {
   guling_dataplane: {
     tables: {
@@ -21,15 +26,17 @@ export const MATRIX: Record<'guling_dataplane' | 'guling_gateway' | 'guling_arch
       members: { select: ['id', 'tenant_id', 'login', 'display_name', 'tenant_roles', 'platform_admin', 'status', 'sso_enabled'] },
       spaces: { select: ['id', 'tenant_id', 'name', 'status', 'config', 'config_revision'] },
       space_members: { select: '*' },
-      space_grants: { select: { except: ['reason'] } },
-      break_glass: { select: { except: ['reason', 'review_note'] } },
-      sessions: { select: { except: ['title'] } },
-      approvals: { select: { except: ['title', 'question', 'options', 'answer'] } },
-      tool_writes: { select: '*', update: ['status', 'result', 'updated_at'] },
-      entity_handles: { select: '*', insert: '*' },
+      space_grants: { select: { except: ['reason', 'reason_enc'] } },
+      break_glass: { select: { except: ['reason', 'review_note', 'reason_enc', 'review_note_enc'] } },
+      sessions: { select: { except: ['title', 'title_enc'] } },
+      approvals: { select: { except: ['title', 'question', 'options', 'answer', 'title_enc', 'question_enc', 'options_enc', 'answer_enc'] } },
+      tool_writes: { select: '*', update: ['status', 'result_enc', 'updated_at'] },
+      entity_handles: { select: '*', insert: ['tenant_id', 'handle', 'namespace', 'scheme', 'sealed_enc'] },
+      tenant_data_keys: { select: '*' },
       audit_events: { select: '*', insert: '*' },
     },
-    execute: ['auth_kernel_credential', 'auth_tool_context', 'register_handle_key'],
+    // backfill_entity_handles_sealed / backfill_audit exist from 0019 until 0020 (N4); filtered below once dropped.
+    execute: ['auth_kernel_credential', 'auth_tool_context', 'register_handle_key', 'dek_insert', 'dek_reserve', 'dek_mark_verified', 'backfill_entity_handles_sealed', 'backfill_audit'],
   },
   guling_gateway: {
     tables: {
@@ -39,13 +46,14 @@ export const MATRIX: Record<'guling_dataplane' | 'guling_gateway' | 'guling_arch
     },
     execute: ['auth_model_instance'],
   },
-  // Spec 018 (0017), unchanged by 0018.
+  // Spec 018 (0017), unchanged by 0018; spec 020 L6: column-level session_events, the DEK rows without `wrapped`.
   guling_archiver: {
     tables: {
       tenants: { select: ['id', 'code'] },
       sessions: { select: ['id', 'tenant_id', 'created_at', 'closed_at'] },
       audit_events: { select: '*' },
-      session_events: { select: '*' },
+      session_events: { select: ['tenant_id', 'session_id', 'seq', 'type', 'payload', 'payload_enc', 'created_at'] },
+      tenant_data_keys: { select: ['tenant_id', 'purpose', 'version', 'alg', 'kcv', 'kek_version', 'created_at'] },
       audit_checkpoints: { select: '*', insert: '*' },
       audit_checkpoint_leaves: { select: '*', insert: '*' },
       audit_break_acks: { select: '*' },
@@ -67,16 +75,49 @@ afterAll(async () => {
 describe('NFR-SEC-001 授权矩阵（规格 019 AC9）', () => {
   it.each(Object.keys(MATRIX) as (keyof typeof MATRIX)[])('%s holds exactly the matrix: nothing missing, nothing outside it', async (role) => {
     const actual = await effectivePrivileges(db, role);
-    expect(diff(actual, expand(MATRIX[role], columns))).toEqual({ extra: [], missing: [] });
+    const legacy = (await envelopeMode(db)) === 'legacy';
+    const m = MATRIX[role];
+    const matrix = { ...m, execute: m.execute.filter((f) => legacy || !f.startsWith('backfill_')) };
+    expect(diff(actual, expand(matrix, columns))).toEqual({ extra: [], missing: [] });
+  });
+
+  it('spec 020 AC6: ciphertext columns per service; no service role writes a non-null plaintext value', async () => {
+    const s = await seedTenant(db, 'grant-enc');
+    const sid = randomUUID();
+    const app = db;
+    await app.withTenant(s.tenantId, (tx) => tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose) values ($1, $2, $3, $4, $5, 'clinical')", [sid, s.tenantId, s.spaceId, s.memberId, s.instanceId]));
+    if ((await envelopeMode(db)) === 'legacy') {
+      const plain: [Database, string][] = [
+        [app, "update sessions set title = '合成' where id = $1"],
+        [app, "insert into session_events (tenant_id, session_id, seq, type, payload) values (current_setting('app.tenant_id')::uuid, $1, 1, 'x', '{}')"],
+        [app, "insert into approvals (id, tenant_id, session_id, space_id, member_id, kind, title, question, options, expires_at) select gen_random_uuid(), tenant_id, id, space_id, member_id, 'question', 't', 'q', '[]', now() from sessions where id = $1"],
+        [app, "update approvals set answer = 'x' where session_id = $1"],
+        [app, "update tool_writes set result = 'x' where tenant_id = current_setting('app.tenant_id')::uuid and $1::uuid is not null"],
+        [app, "update break_glass set review_note = 'x' where session_id = $1"],
+        [app, "insert into space_grants (id, tenant_id, space_id, member_id, reason, duration_minutes) select gen_random_uuid(), tenant_id, space_id, member_id, '合成理由，仅供测试', 60 from sessions where id = $1"],
+        [dataPlane, "update tool_writes set result = 'x' where tenant_id = current_setting('app.tenant_id')::uuid and $1::uuid is not null"],
+        [dataPlane, "insert into entity_handles (tenant_id, handle, namespace, scheme, sealed) values (current_setting('app.tenant_id')::uuid, 'h_' || replace($1::text, '-', ''), 'x', 1, decode(repeat('00', 40), 'hex'))"],
+      ];
+      for (const [d, sql] of plain) await expect(d.withTenant(s.tenantId, (tx) => tx.query(sql, [sid])), sql).rejects.toThrow(/permission denied/);
+    }
+    // The server writes ciphertext columns only; the gateway and the archiver none.
+    const app020 = await effectivePrivileges(db, 'guling_app');
+    for (const c of ['sessions.title_enc', 'approvals.answer_enc', 'tool_writes.result_enc', 'break_glass.review_note_enc']) expect(app020.has(`update:${c}`), c).toBe(true);
+    for (const c of ['session_events.payload_enc', 'approvals.title_enc', 'tool_writes.args_enc', 'space_grants.reason_enc', 'break_glass.reason_enc']) expect(app020.has(`insert:${c}`), c).toBe(true);
+    expect([...app020].filter((p) => p.includes('entity_handles') || p.includes('tenant_data_key_wraps'))).toEqual([]);
+    expect([...app020].filter((p) => /^(insert|update):tenant_data_keys/.test(p))).toEqual([]);
+    for (const role of ['guling_gateway', 'guling_archiver'] as const) expect([...(await effectivePrivileges(db, role))].filter((p) => p.endsWith('_enc') && !p.startsWith('select:session_events'))).toEqual([]);
   });
 
   it('data-plane reads none of the L3 free-text columns (except tool_writes.args / result) and no password hash', async () => {
-    const denied = ['sessions.title', 'approvals.title', 'approvals.question', 'approvals.options', 'approvals.answer', 'space_grants.reason', 'break_glass.reason', 'break_glass.review_note', 'members.password_hash', 'members.idp_subject_hmac', 'session_events.payload'];
+    // Spec 020: the ciphertext columns too; plaintext names only while they exist (until 0020).
+    const denied = ['sessions.title', 'approvals.title', 'approvals.question', 'approvals.options', 'approvals.answer', 'space_grants.reason', 'break_glass.reason', 'break_glass.review_note', 'members.password_hash', 'members.idp_subject_hmac', 'session_events.payload',
+      'sessions.title_enc', 'approvals.title_enc', 'approvals.question_enc', 'approvals.answer_enc', 'space_grants.reason_enc', 'break_glass.reason_enc', 'session_events.payload_enc'].filter((tc) => columns.get(tc.split('.')[0]!)?.includes(tc.split('.')[1]!));
     for (const tc of denied) {
       const [t, c] = tc.split('.') as [string, string];
       await expect(dataPlane.withTenant(tenantId, (tx) => tx.query(`select ${c} from ${t} limit 1`)), tc).rejects.toThrow(/permission denied/);
     }
-    for (const tc of ['tool_writes.args', 'tool_writes.result', 'sessions.status', 'break_glass.expires_at', 'space_grants.expires_at']) {
+    for (const tc of ['tool_writes.args_enc', 'tool_writes.result_enc', 'sessions.status', 'break_glass.expires_at', 'space_grants.expires_at']) {
       const [t, c] = tc.split('.') as [string, string];
       await expect(dataPlane.withTenant(tenantId, (tx) => tx.query(`select ${c} from ${t} limit 1`)), tc).resolves.toBeDefined();
     }

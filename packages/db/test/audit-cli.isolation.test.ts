@@ -35,7 +35,7 @@ describe('REQ-AUD-002 / REQ-AUD-003 audit:verify --deep（规格 018 AC7）', ()
 
   it('finds a rewritten covered session event', async () => {
     const { f, s } = await covered();
-    await tamper('session_events', ['session_events_guard'], "update session_events set payload = '{\"text\": \"改写\"}' where session_id = $1 and seq = 1", [s]);
+    await tamper('session_events', ['session_events_guard'], "update session_events set payload_enc = decode(repeat('02', 40), 'hex') where session_id = $1 and seq = 1", [s]);
     expect((await deepVerify(db, f.tenantId, k.keyring)).problems).toEqual([expect.stringContaining('does not recompute')]);
   });
 

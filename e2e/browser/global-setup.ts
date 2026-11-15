@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { BOOTSTRAP_SCRIPT, FIXTURE_FILE, ROOT, baseURL, type Account, type Fixture } from './paths.ts';
 
 const secret = () => `E2e-${randomBytes(12).toString('base64url')}`;
@@ -33,6 +33,8 @@ export default async function globalSetup(): Promise<void> {
     env: { ...process.env, E2E_ROOT_PASSWORD: rootPassword },
     stdio: 'pipe',
   });
+  // Spec 020: a tenant created by the bootstrap CLI needs its two Transit KEKs before anything is encrypted.
+  execFileSync(process.execPath, [resolve(ROOT, 'tools/stack/src/secrets-cli.ts'), 'tenant-keys'], { cwd: ROOT, stdio: 'pipe' });
 
   const root = (await api('POST', '/api/auth/login', '', { tenantCode, login: 'root', password: rootPassword })).cookie;
   const account = async (login: string, displayName: string, tenantRoles: string[]): Promise<Account & { id: string }> => {

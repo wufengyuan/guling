@@ -147,9 +147,9 @@ describe('NFR-SEC-003 失败即拒绝（假 OpenBao）', () => {
 
 describe('NFR-SEC-003 SECRETS_MAX_STALENESS', () => {
   it.each(['29', '901', '0', '-1', '300s', '1e3', ''])('%j is refused', (v) => {
-    expect(() => parseSecretsConfig({ SECRETS_MAX_STALENESS: v, SECRETS_BACKEND: 'file', GULING_ALLOW_FILE_SECRETS: '1', SECRETS_DIR: '/x' })).toThrow(SecretsConfigError);
+    expect(() => parseSecretsConfig({ SECRETS_MAX_STALENESS: v, SECRETS_BACKEND: 'file', GULING_ALLOW_FILE_SECRETS: '1', SECRETS_DIR: '/x', NODE_ENV: 'test' })).toThrow(SecretsConfigError);
   });
   it.each(['30', '300', '900'])('%s is accepted', (v) => {
-    expect(parseSecretsConfig({ SECRETS_MAX_STALENESS: v, SECRETS_BACKEND: 'file', GULING_ALLOW_FILE_SECRETS: '1', SECRETS_DIR: '/x' }).maxStalenessSeconds).toBe(Number(v));
+    expect(parseSecretsConfig({ SECRETS_MAX_STALENESS: v, SECRETS_BACKEND: 'file', GULING_ALLOW_FILE_SECRETS: '1', SECRETS_DIR: '/x', NODE_ENV: 'test' }).maxStalenessSeconds).toBe(Number(v));
   });
 });

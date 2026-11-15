@@ -1,7 +1,7 @@
 // Spec 018 AC1, AC3 (T002): checkpoint, leaf, receipt and acknowledgement tables and their triggers; session_events
 // hardening; the searchAudit session index; microseconds and payload::text agree with core.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { canonicalJson, eventsRoot, sessionEventHash } from '@guling/core';
+import { eventsRoot, sessionEventHash } from '@guling/core';
 import { FakeS3 } from '../../core/test/archive-fakes.ts';
 import { migrate, PgCheckpointStore, PgSessionEventSource, registerAck } from '../src/index.ts';
 import { addEvent, archiver, archiverDb, db, keys, newSession, newTenant, owner, tamper, type Fixture } from './archive-fixtures.ts';
@@ -96,24 +96,27 @@ describe('REQ-AUD-003 检查点表触发器（规格 018 AC1）', () => {
 
 describe('REQ-AUD-003 session_events 加固（规格 018 AC3）', () => {
   it('the application cannot write created_at; the database stamps now()', async () => {
-    await expect(db.withTenant(A.tenantId, (tx) => tx.query("insert into session_events (tenant_id, session_id, seq, type, payload, created_at) values ($1, $2, 3, 'x', '{}', '2001-01-01')", [A.tenantId, session]))).rejects.toThrow(/permission denied/);
-    const stamped = await owner("insert into session_events (tenant_id, session_id, seq, type, payload, created_at) values ($1, $2, 3, 'x', '{}', '2001-01-01') returning created_at > now() - interval '1 minute' as fresh", [A.tenantId, session]);
+    await expect(db.withTenant(A.tenantId, (tx) => tx.query("insert into session_events (tenant_id, session_id, seq, type, payload_enc, created_at) values ($1, $2, 3, 'x', decode(repeat('01', 40), 'hex'), '2001-01-01')", [A.tenantId, session]))).rejects.toThrow(/permission denied/);
+    const stamped = await owner("insert into session_events (tenant_id, session_id, seq, type, payload_enc, created_at) values ($1, $2, 3, 'x', decode(repeat('01', 40), 'hex'), '2001-01-01') returning created_at > now() - interval '1 minute' as fresh", [A.tenantId, session]);
     expect(stamped.rows[0]!.fresh).toBe(true);
   });
 
   it('seq must be the session maximum plus one', async () => {
-    await expect(db.withTenant(A.tenantId, (tx) => tx.query("insert into session_events (tenant_id, session_id, seq, type, payload) values ($1, $2, 9, 'x', '{}')", [A.tenantId, session]))).rejects.toThrow(/maximum plus one/);
+    await expect(db.withTenant(A.tenantId, (tx) => tx.query("insert into session_events (tenant_id, session_id, seq, type, payload_enc) values ($1, $2, 9, 'x', decode(repeat('01', 40), 'hex'))", [A.tenantId, session]))).rejects.toThrow(/maximum plus one/);
   });
 
-  it('microseconds and payload::text read by the adapter hash the same as core', async () => {
+  it('microseconds and the stored ciphertext (base64, guling-sessev-v2) read by the adapter hash the same as core', async () => {
     const rows = await new PgSessionEventSource(adb).all(A.tenantId, session);
-    expect(rows[0]!.payloadText).toBe('{"text": "合成问题"}');
+    const stored = (await owner('select payload_enc from session_events where session_id = $1 order by seq', [session])).rows[0]!.payload_enc as Buffer;
+    expect(rows[0]!.payloadB64).toBe(stored.toString('base64'));
+    expect(rows[0]!.payloadB64).not.toContain('\n');
+    expect(rows[0]!.payloadText).toBeUndefined();
     expect(rows[0]!.atMicros).toMatch(/^\d{16}$/);
     const leaf = (await new PgCheckpointStore(adb).leavesOf(A.tenantId, 1))[0]!;
     const { segmentOf } = await import('@guling/core');
     expect(segmentOf(A.tenantId, session, 0, rows.slice(0, 2)).leaf).toBe(leaf.leaf);
-    expect(sessionEventHash(A.tenantId, session, rows[0]!)).toMatch(/^[0-9a-f]{64}$/);
-    expect(canonicalJson(JSON.parse(rows[0]!.payloadText))).toBe('{"text":"合成问题"}');
+    expect(sessionEventHash(A.tenantId, session, rows[0]!)).toBe(sessionEventHash(A.tenantId, session, { ...rows[0]!, payloadB64: stored.toString('base64') }));
+    expect(JSON.parse((await latest(A)).body).v).toBe(2);
   });
 });
 
@@ -146,7 +149,7 @@ describe('REQ-AUD-003 会话异常确认后继续出段（安全审查 M1）', (
     await back(sid);
     await run();
     // A gap (seq 5 after 2), only possible for the owner with the sequence trigger off.
-    await tamper('session_events', ['session_events_stamp'], "insert into session_events (tenant_id, session_id, seq, type, payload, created_at) values ($1, $2, 5, 'message.delta', '{}', now() - interval '3 minutes')", [C.tenantId, sid]);
+    await tamper('session_events', ['session_events_stamp'], "insert into session_events (tenant_id, session_id, seq, type, payload_enc, created_at) values ($1, $2, 5, 'message.delta', decode(repeat('01', 40), 'hex'), now() - interval '3 minutes')", [C.tenantId, sid]);
     await run();
     const second = (await new PgCheckpointStore(adb).latest(C.tenantId, 1))[0]!;
     expect(second.seq).toBe(2);

@@ -1,8 +1,11 @@
 // Composition root of the data plane (spec 010): core PEP + PostgreSQL stores + HTTP clients.
 import { createPublicKey } from 'node:crypto';
-import { CredentialService, HandleService, TenancyService, ToolBusService, createRuleInputGuard, WebSessionService, type AuditSink, type InputGuard } from '@guling/core';
+import { CredentialService, HandleService, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, WebSessionService, type AuditSink, type DekWrapper, type InputGuard } from '@guling/core';
 import { Ed25519TokenSigner, HANDLE_SCHEME, HandleKeyring } from '@guling/crypto';
-import { Database, PgAuditSink, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgDataPlaneSessionReader, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
+import { ColumnCrypto, Database, PgAuditSink, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgDataPlaneSessionReader, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { FileDekWrapper } from '@guling/secrets';
 import { RegistryCatalog, validateRegistrations, type ConnectorRegistration } from './catalog.ts';
 import { HttpConnectorInvoker } from './connectors.ts';
 import { listenInternal } from './internal.ts';
@@ -27,6 +30,18 @@ export interface DataPlaneConfig {
   handleMasterKey: Uint8Array;
   /** The deployment's own domains (INTERNAL_DOMAINS, spec 014): sending to them is not exfiltration. */
   internalDomains?: string[];
+  /**
+   * Spec 020: the KEKs of the two DEK series the data plane uses — columns (unwrap only: tool_writes) and handles
+   * (create and unwrap). main.ts always passes Transit; only the test runner falls back to the file backend.
+   */
+  envelope?: { columns: DekWrapper; handles: DekWrapper };
+}
+
+function envelopeOf(config: DataPlaneConfig, env: Record<string, string | undefined> = process.env): { columns: DekWrapper; handles: DekWrapper } {
+  if (config.envelope !== undefined) return config.envelope;
+  if (env.NODE_ENV !== 'test') throw new Error('envelope KEKs are required (Transit guling-tenant-<id>, guling-handles-<id>)');
+  const dir = env.GULING_TEST_KEK_DIR ?? join(tmpdir(), 'guling-test-kek');
+  return { columns: new FileDekWrapper(dir, 'columns'), handles: new FileDekWrapper(dir, 'handles') };
 }
 
 /** The handle master key (`platform/data-plane/handles` field `masterKey`): 64 hex characters. Anything else refuses to start. */
@@ -62,7 +77,12 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   const catalog = new RegistryCatalog({ connectors: validateRegistrations(config.connectors), signer, rpc: (url, token, method, params) => mcpRpc(url, token, method, params, 10_000), log, guard: { internalDomains: config.internalDomains ?? [] } });
   const gateway = new ServerGateway({ baseUrl: config.serverInternalUrl, signer });
   const keyring = new HandleKeyring(config.handleMasterKey);
-  const handles = new HandleService({ keyring, store: new PgHandleStore(db), log });
+  // Spec 020: columns series — never created here (the server creates it); handles series — only the data plane.
+  const envelope = envelopeOf(config);
+  const dekStore = new PgDekStore(db);
+  const columnKeys = new TenantKeyring({ purpose: 'columns', store: dekStore, wrapper: envelope.columns, canCreate: false, checkTenantStatus: true, log });
+  const handleKeys = new TenantKeyring({ purpose: 'handles', store: dekStore, wrapper: envelope.handles, canCreate: true, checkTenantStatus: true, log });
+  const handles = new HandleService({ keyring, deks: handleKeys, store: new PgHandleStore(db), log });
   const bus = new ToolBusService({
     contexts: new PgToolContextSource(db),
     credentials,
@@ -73,7 +93,9 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     connectors: new HttpConnectorInvoker({ catalog, signer }),
     approvals: gateway,
     events: gateway,
-    writes: new PgToolWriteStore(db),
+    writes: new PgToolWriteStore(db, new ColumnCrypto(columnKeys, db)),
+    // Spec 020 AC7: no usable columns DEK (the data plane never creates one) → the approved write is refused, alerted.
+    writeCryptoGate: async (tenantId) => void (await columnKeys.prepare(tenantId, 1)),
     audit,
     tx: db,
     log,
@@ -87,6 +109,8 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   return {
     db,
     bus,
+    handleKeys,
+    columnKeys,
     catalog,
     signer,
     async start(): Promise<{ mcp: Listening; internal: Listening }> {
@@ -98,7 +122,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
       await catalog.refresh();
       catalog.start();
       const mcp = await listenMcp(bus, config.mcp.port, config.mcp.host);
-      const internal = await listenInternal({ bus, verifier: serverVerifier, log }, config.internal.port, config.internal.host);
+      const internal = await listenInternal({ bus, verifier: serverVerifier, handleKeys, log }, config.internal.port, config.internal.host);
       listeners = [mcp, internal];
       return { mcp, internal };
     },

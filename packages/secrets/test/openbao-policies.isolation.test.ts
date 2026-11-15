@@ -3,6 +3,8 @@
 // destroy. Path moved here from test/isolation/ by spec 020 (this location matches the isolation project's include).
 // Tokens are created with the local root token for each policy (address binding is the smoke check approleBindingCheck).
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { stackPaths, stackRunner } from '../../../tools/stack/src/compose.ts';
 import { Bao, ownerSql, rootToken } from '../../../tools/stack/src/openbao.ts';
@@ -12,6 +14,8 @@ const root = new Bao(runner, rootToken(stackPaths()));
 const tokens: Record<string, Bao> = {};
 let demo = '';
 const testTenant = randomUUID();
+const kekTenant = randomUUID();
+const createdHandles = randomUUID();
 const accessors: string[] = [];
 
 /** OpenBao stores a /32 as the bare address. */
@@ -29,17 +33,29 @@ function outcome(bao: Bao, args: string[], payload = ''): Outcome {
   if (/permission denied|Code: 403/.test(r.stderr)) return 'denied';
   return `other:${r.code}`;
 }
+const dk = (b: Bao, k: string) => write(b, `transit/datakey/plaintext/${k}`, { bits: 256 });
+const dec = (b: Bao, k: string, c: string) => write(b, `transit/decrypt/${k}`, { ciphertext: c });
+const hmac = (b: Bao, k: string) => write(b, `transit/hmac/${k}/sha2-256`, { input: 'aGk=' });
 const read = (bao: Bao, path: string) => outcome(bao, ['read', '-format=json', path]);
 const write = (bao: Bao, path: string, body: Record<string, unknown> = {}) => outcome(bao, ['write', '-format=json', path, '-'], JSON.stringify(body));
 
 beforeAll(() => {
   for (const p of ['guling-server', 'guling-data-plane', 'guling-model-gateway', 'guling-archiver', 'guling-ops']) tokens[p] = tokenFor(p);
   demo = ownerSql(runner, "select id from tenants where code = 'demo-hospital';\n").trim();
+  // guling-backfill exists only inside a backfill window (spec 020 M3): written here for the test, removed afterwards.
+  root.run(['policy', 'write', 'guling-backfill-policytest', '-'], readFileSync(resolve(import.meta.dirname, '../../../deploy/compose/openbao/policies/guling-backfill.hcl'), 'utf8'));
+  tokens['guling-backfill'] = tokenFor('guling-backfill-policytest');
+  for (const k of [`guling-tenant-${kekTenant}`, `guling-handles-${kekTenant}`]) root.write(`transit/keys/${k}`, { type: 'aes256-gcm96' });
 });
 afterAll(() => {
   for (const a of accessors) root.run(['write', '-format=json', 'auth/token/revoke-accessor', '-'], JSON.stringify({ accessor: a }));
   root.run(['write', '-format=json', `transit/keys/guling-tenant-${testTenant}/config`, '-'], JSON.stringify({ deletion_allowed: true }));
   root.run(['delete', `transit/keys/guling-tenant-${testTenant}`]);
+  for (const k of [`guling-tenant-${kekTenant}`, `guling-handles-${kekTenant}`, `guling-handles-${createdHandles}`]) {
+    root.run(['write', '-format=json', `transit/keys/${k}/config`, '-'], JSON.stringify({ deletion_allowed: true }));
+    root.run(['delete', `transit/keys/${k}`]);
+  }
+  root.run(['policy', 'delete', 'guling-backfill-policytest']);
   root.run(['kv', 'metadata', 'delete', '-mount=kv', `guling/${demo}/models/policy-test`]);
 });
 
@@ -164,5 +180,76 @@ describe('REQ-OPS-004 策略矩阵（规格 019 AC3）', () => {
       expect(r, role).toMatchObject({ token_no_default_policy: true, token_policies: [role], token_ttl: 3600, token_max_ttl: 86_400 });
       expect([one(r.secret_id_bound_cidrs), one(r.token_bound_cidrs)], role).toEqual([[ip], [ip]]);
     }
+  });
+});
+
+describe('REQ-OPS-004 租户 KEK 策略（规格 020 AC5）', () => {
+  const tk = `guling-tenant-${kekTenant}`;
+  const hk = `guling-handles-${kekTenant}`;
+  const wrapped = () => root.json<{ data: { ciphertext: string } }>(['write', '-format=json', `transit/datakey/wrapped/${tk}`, 'bits=256']).data.ciphertext;
+  const wrappedH = () => root.json<{ data: { ciphertext: string } }>(['write', '-format=json', `transit/datakey/wrapped/${hk}`, 'bits=256']).data.ciphertext;
+
+  it('server: tenant datakey / decrypt / hmac and key metadata allowed; encrypt / rewrap / datakey-wrapped refused', () => {
+    const s = tokens['guling-server']!;
+    expect(dk(s, tk)).toBe('allowed');
+    expect(dec(s, tk, wrapped())).toBe('allowed');
+    expect(hmac(s, tk)).toBe('allowed');
+    expect(read(s, `transit/keys/${tk}`)).toBe('allowed');
+    expect(write(s, `transit/encrypt/${tk}`, { plaintext: 'aGk=' })).toBe('denied');
+    expect(write(s, `transit/rewrap/${tk}`, { ciphertext: wrapped() })).toBe('denied');
+    expect(write(s, `transit/datakey/wrapped/${tk}`, { bits: 256 })).toBe('denied');
+    for (const sub of ['rotate', 'config', 'trim']) expect(write(s, `transit/keys/${tk}/${sub}`, sub === 'config' ? { min_decryption_version: 1 } : sub === 'trim' ? { min_available_version: 1 } : {}), sub).toBe('denied');
+  });
+
+  it('server: guling-handles-* datakey / decrypt / hmac refused (H1); it may only create the handles KEK', () => {
+    const s = tokens['guling-server']!;
+    expect(dk(s, hk)).toBe('denied');
+    expect(dec(s, hk, wrappedH())).toBe('denied');
+    expect(hmac(s, hk)).toBe('denied');
+    expect(write(s, `transit/keys/guling-handles-${createdHandles}`, { type: 'aes256-gcm96' })).toBe('allowed');
+    expect(write(s, `transit/keys/guling-handles-${randomUUID()}`, { type: 'aes256-gcm96', exportable: true })).toBe('denied');
+    expect(write(s, `transit/keys/${hk}/rotate`)).toBe('denied');
+  });
+
+  it('data-plane: handles datakey / decrypt and tenant decrypt allowed; tenant datakey / hmac, creation and rotation refused', () => {
+    const d = tokens['guling-data-plane']!;
+    expect(dk(d, hk)).toBe('allowed');
+    expect(dec(d, hk, wrappedH())).toBe('allowed');
+    expect(dec(d, tk, wrapped())).toBe('allowed');
+    expect(read(d, `transit/keys/${tk}`)).toBe('allowed');
+    expect(read(d, `transit/keys/${hk}`)).toBe('allowed');
+    expect(dk(d, tk)).toBe('denied');
+    expect(hmac(d, tk)).toBe('denied');
+    expect(write(d, `transit/keys/guling-handles-${randomUUID()}`, { type: 'aes256-gcm96' })).toBe('denied');
+    for (const k of [tk, hk]) expect(write(d, `transit/keys/${k}/rotate`), k).toBe('denied');
+    expect(write(d, `transit/rewrap/${hk}`, { ciphertext: wrappedH() })).toBe('denied');
+  });
+
+  it('gateway and archiver: no tenant KEK capability at all', () => {
+    for (const p of ['guling-model-gateway', 'guling-archiver']) {
+      const t = tokens[p]!;
+      expect(dk(t, tk), p).toBe('denied');
+      expect(dk(t, hk), p).toBe('denied');
+      expect(dec(t, tk, wrapped()), p).toBe('denied');
+      expect(dec(t, hk, wrappedH()), p).toBe('denied');
+      expect(hmac(t, tk), p).toBe('denied');
+    }
+  });
+
+  it('ops: rewrap on both prefixes; backfill: only tenant decrypt and metadata', () => {
+    expect(write(tokens['guling-ops']!, `transit/rewrap/${tk}`, { ciphertext: wrapped() })).toBe('allowed');
+    expect(write(tokens['guling-ops']!, `transit/rewrap/${hk}`, { ciphertext: wrappedH() })).toBe('allowed');
+    const b = tokens['guling-backfill']!;
+    expect(dec(b, tk, wrapped())).toBe('allowed');
+    expect(read(b, `transit/keys/${tk}`)).toBe('allowed');
+    expect(dec(b, hk, wrappedH())).toBe('denied');
+    expect(dk(b, tk)).toBe('denied');
+    expect(hmac(b, tk)).toBe('denied');
+    expect(write(b, `transit/rewrap/${tk}`, { ciphertext: wrapped() })).toBe('denied');
+  });
+
+  it('the guling-tenant-* glob does not match guling-model-token', () => {
+    expect(dk(tokens['guling-server']!, 'guling-model-token')).toBe('denied');
+    expect(dec(tokens['guling-data-plane']!, 'guling-model-token', 'vault:v1:AAAA')).toBe('denied');
   });
 });

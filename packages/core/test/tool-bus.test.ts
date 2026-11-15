@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  cryptoUnavailable,
   CredentialService,
   GatewayRefusal,
   ToolBusService,
@@ -20,7 +21,8 @@ import {
 } from '../src/index.ts';
 import { randomBytes } from 'node:crypto';
 import { HandleKeyring } from '@guling/crypto';
-import { HandleService, type HandleRow, type HandleStore } from '../src/index.ts';
+import { HandleService, TenantKeyring, type HandleRow, type HandleStore } from '../src/index.ts';
+import { MemoryDekStore, MemoryDekWrapper } from './envelope-fakes.ts';
 import { MemoryCredentialStore } from './fakes.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
@@ -60,7 +62,7 @@ class Writes implements ToolWriteStore {
   }
 }
 
-async function setup(over: { connector?: (tool: string, claims: ConnectorClaims, args: unknown) => Promise<ConnectorResult>; auditFails?: (e: AuditEvent) => boolean; handles?: HandleService | null; pdp?: Pdp } = {}) {
+async function setup(over: { connector?: (tool: string, claims: ConnectorClaims, args: unknown) => Promise<ConnectorResult>; auditFails?: (e: AuditEvent) => boolean; handles?: HandleService | null; pdp?: Pdp; writeCryptoGate?: (t: string) => Promise<void> } = {}) {
   const credStore = new MemoryCredentialStore();
   const credentials = new CredentialService(credStore);
   const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null });
@@ -127,6 +129,7 @@ async function setup(over: { connector?: (tool: string, claims: ConnectorClaims,
     log: (e) => void logs.push(e),
     ...(over.handles ? { handles: over.handles } : {}),
     ...(over.pdp ? { pdp: over.pdp } : {}),
+    ...(over.writeCryptoGate ? { writeCryptoGate: over.writeCryptoGate } : {}),
   });
   const call = (tool: string, args: Record<string, unknown> = {}) => bus.call(INSTANCE, credential, tool, args);
   return { bus, credential, credStore, call, audits, calls, gatewayCalls, writeInputs, events, logs, state, writes };
@@ -269,6 +272,15 @@ describe('REQ-DP-002 / REQ-APR-002 写操作执行（规格 010 AC4）', () => {
     await expect(s.bus.executeWrite(T, s.id)).rejects.toMatchObject({ status: 409 });
   });
 
+  it('NFR-SEC-003 spec 020 AC7: no usable columns DEK in the data plane → the write is refused before the claim (crypto-unavailable), alerted', async () => {
+    const s = await approved({ writeCryptoGate: () => Promise.reject(cryptoUnavailable(new Error('no current version'))) });
+    await expect(s.bus.executeWrite(T, s.id)).rejects.toMatchObject({ status: 503, publicCode: 'crypto-unavailable' });
+    expect((await s.writes.get(T, s.id))!.status).toBe('approved');
+    expect(s.calls.filter((c) => c.claims.approvalId === s.id)).toEqual([]);
+    expect(s.audits.some((a) => a.type === 'tool.write-started')).toBe(false);
+    expect(s.logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'crypto.dek-unavailable', approvalId: s.id }));
+  });
+
   it('no write-started audit, no write: the status stays approved', async () => {
     const s = await approved({ auditFails: (e) => e.type === 'tool.write-started' });
     await expect(s.bus.executeWrite(T, s.id)).rejects.toThrow();
@@ -387,7 +399,8 @@ class MemoryHandles implements HandleStore {
 }
 const handleSetup = () => {
   const store = new MemoryHandles();
-  return { store, handles: new HandleService({ keyring: new HandleKeyring(randomBytes(32)), store }) };
+  const deks = new TenantKeyring({ purpose: 'handles', store: new MemoryDekStore(), wrapper: new MemoryDekWrapper('handles'), canCreate: true, checkTenantStatus: true });
+  return { store, handles: new HandleService({ keyring: new HandleKeyring(randomBytes(32)), deks, store }) };
 };
 const patients = (n: number) => ({ structured: { items: Array.from({ length: n }, (_, i) => ({ mrn: `SYN${String(i).padStart(8, '0')}`, bed: `C3-${i}`, note: `第 ${i} 位` })) }, text: '' });
 const HANDLE = /h_[a-z2-7]{20}/;

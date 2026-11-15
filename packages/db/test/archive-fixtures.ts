@@ -4,7 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { CheckpointKeyring, Ed25519CheckpointSigner } from '@guling/crypto';
 import { ArchiveService, type ArchiveStore } from '@guling/core';
 import { generateKeyPairSync } from 'node:crypto';
-import { Database, PgArchiveTenants, PgAuditRangeReader, PgAuditSink, PgCheckpointStore, PgRetentionStore, PgSessionEventSource, PgTenantLock } from '../src/index.ts';
+import { COLUMNS, rowKeys } from '@guling/core';
+import { Database, PgArchiveTenants, PgAuditRangeReader, PgAuditSink, PgCheckpointStore, PgDekLedger, PgRetentionStore, PgSessionEventSource, PgTenantLock } from '../src/index.ts';
+import { sharedCrypto } from './envelope-fixtures.ts';
 import { localDbConfig } from '../src/local.ts';
 
 export const cfg = localDbConfig();
@@ -42,9 +44,16 @@ export async function newSession(f: Fixture): Promise<string> {
   return id;
 }
 
-/** The application's own append (PgEventStore): seq = max + 1, created_at by the database. */
+/** The application's own append (PgEventStore, spec 020): seq = max + 1 chosen by the writer, payload sealed, created_at by the database. */
 export async function addEvent(f: Fixture, sessionId: string, text = '合成事件'): Promise<void> {
-  await db.withTenant(f.tenantId, (tx) =>
+  const seq = Number((await db.withTenant(f.tenantId, (tx) => tx.query<{ n: string }>('select (coalesce(max(seq), 0) + 1)::text as n from session_events where session_id = $1', [sessionId]))).rows[0]!.n);
+  const enc = await sharedCrypto().app_cc.seal1(f.tenantId, COLUMNS.eventPayload, rowKeys.event(sessionId, seq), sessionId, { text });
+  await db.withTenant(f.tenantId, (tx) => tx.query("insert into session_events (tenant_id, session_id, seq, type, payload_enc) values ($1, $2, $3, 'message.delta', $4)", [f.tenantId, sessionId, seq, enc]));
+}
+
+/** A pre-4.3b row (plaintext payload, as on an old volume): the owner only — no service role may write plaintext any more. */
+export async function addLegacyEvent(f: Fixture, sessionId: string, text = '合成事件'): Promise<void> {
+  await db.withOwner((tx) =>
     tx.query("insert into session_events (tenant_id, session_id, seq, type, payload) select $1, $2, coalesce(max(seq), 0) + 1, 'message.delta', $3 from session_events where session_id = $2", [f.tenantId, sessionId, JSON.stringify({ text })]),
   );
 }
@@ -77,6 +86,7 @@ export function archiver(adb: Database, s3: ArchiveStore, tenantIds: string[], k
     checkpoints: new PgCheckpointStore(adb),
     audit: new PgAuditRangeReader(adb),
     events: new PgSessionEventSource(adb),
+    deks: new PgDekLedger(adb),
     retention: new PgRetentionStore(adb),
     archive: s3,
     signer: k.signer,

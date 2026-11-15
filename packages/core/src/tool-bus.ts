@@ -32,7 +32,8 @@ export interface ToolWriteStore {
   insert(tenantId: string, approvalId: string, w: { connector: string; tool: string; args: Record<string, unknown> }): Promise<void>;
   get(tenantId: string, approvalId: string): Promise<ToolWriteRecord | undefined>;
   /** Conditional update; false when the current status is not in `from`. */
-  transition(tenantId: string, approvalId: string, from: readonly ToolWriteStatus[], to: ToolWriteStatus, result?: string): Promise<boolean>;
+  /** `expectedSession` (spec 020 L5): the session the caller believes the write belongs to; a different stored one is refused. */
+  transition(tenantId: string, approvalId: string, from: readonly ToolWriteStatus[], to: ToolWriteStatus, result?: string, expectedSession?: string): Promise<boolean>;
 }
 
 export interface ToolWriteSweepSource {
@@ -209,6 +210,7 @@ export class ToolBusService {
   private readonly events: DecisionEvents;
   private readonly guard: InputGuard;
   private readonly writes: ToolWriteStore;
+  private readonly writeCryptoGate: ((tenantId: string) => Promise<void>) | undefined;
   private readonly audit: AuditSink;
   private readonly tx: Transactor;
   private readonly log: (event: Record<string, unknown>) => void;
@@ -229,6 +231,8 @@ export class ToolBusService {
     approvals: ApprovalGateway;
     events: DecisionEvents;
     writes: ToolWriteStore;
+    /** Spec 020 AC7: before an approved write is claimed, its result must be storable (columns DEK usable, data plane). */
+    writeCryptoGate?: (tenantId: string) => Promise<void>;
     audit: AuditSink;
     guard?: InputGuard;
     tx?: Transactor;
@@ -251,6 +255,7 @@ export class ToolBusService {
     // The rule-based guard by default (spec 014): a missing configuration must not mean "no check".
     this.guard = deps.guard ?? ruleInputGuard;
     this.writes = deps.writes;
+    this.writeCryptoGate = deps.writeCryptoGate;
     this.audit = deps.audit;
     this.tx = deps.tx ?? directTransactor;
     this.log = deps.log ?? (() => undefined);
@@ -679,6 +684,15 @@ export class ToolBusService {
       pre = undefined;
     }
     const basis: AuditBasis = pre === undefined ? { policy: ACCESS_POLICY.version } : this.basisOf(pre.state, pre.d);
+    // Fail closed before the claim: a write whose result could not be encrypted must not run (crypto-unavailable).
+    if (this.writeCryptoGate !== undefined) {
+      try {
+        await this.writeCryptoGate(tenantId);
+      } catch (error) {
+        this.log({ level: 'alert', event: 'crypto.dek-unavailable', tenantId, approvalId, purpose: 'columns' });
+        throw error;
+      }
+    }
     await this.tx.inTenant(tenantId, async () => {
       if (!(await this.writes.transition(tenantId, approvalId, ['approved'], 'executing'))) throw new DomainError('conflict', '该待办不可执行');
       await this.audit.record({ type: 'tool.write-started', tenantId, actor: 'system', target: approvalId, after: { sessionId: w.sessionId, connector: w.connector, tool: w.tool, ...basis } });
@@ -714,7 +728,7 @@ export class ToolBusService {
   private async finishWrite(tenantId: string, w: ToolWriteRecord, status: WriteOutcome['status'], text: string, stage: string, injection: InjectionHit[], basis: AuditBasis): Promise<WriteOutcome> {
     const type = status === 'executed' ? 'tool.write-executed' : 'tool.write-failed';
     await this.tx.inTenant(tenantId, async () => {
-      const moved = await this.writes.transition(tenantId, w.approvalId, ['executing'], status, text);
+      const moved = await this.writes.transition(tenantId, w.approvalId, ['executing'], status, text, w.sessionId);
       // A sweep already marked it unknown: keep the fact of execution in the chain anyway.
       if (!moved) this.log({ level: 'alert', event: 'tool.write-late', tenantId, approvalId: w.approvalId, status });
       await auditOrAlert(this.audit, { type, tenantId, actor: 'system', target: w.approvalId, after: { sessionId: w.sessionId, status, stage, ...basis, ...(injection.length > 0 ? { injection } : {}) } }, this.log);

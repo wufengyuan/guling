@@ -225,6 +225,15 @@ describe('REQ-OPS-004 创建租户时创建租户 KEK（规格 019 AC3）', () =
     expect(events.map((e) => e.type)).toEqual(['tenant.created']);
   });
 
+  it('spec 020 AC3: after the commit, the onTenantCreated listeners run (DEK version 1); their failure never fails the tenant', async () => {
+    const { svc } = make(async () => undefined);
+    const seen: string[] = [];
+    svc.onTenantCreated(async (id) => void seen.push(id));
+    svc.onTenantCreated(() => Promise.reject(new Error('transit unavailable')));
+    const t = await svc.createTenant(platform, 'kek-dek', 'DEK');
+    expect(seen).toEqual([t.id]);
+  });
+
   it('a failed key creation fails the tenant with 503 and writes nothing', async () => {
     const { svc, events } = make(() => Promise.reject(new Error('sealed')));
     await expect(svc.createTenant(platform, 'kek-fail', 'KEK')).rejects.toMatchObject({ status: 503 });

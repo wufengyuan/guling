@@ -17,6 +17,9 @@ path "transit/keys/guling-audit-checkpoint/config" {
   denied_parameters  = { "min_decryption_version" = [], "exportable" = [], "allow_plaintext_backup" = [], "deletion_allowed" = [] }
 }
 path "transit/keys/+" { capabilities = ["read"] }
+# pnpm crypto:rewrap (spec 020 M10): re-wrap DEKs under the latest KEK version; nobody else may rewrap.
+path "transit/rewrap/guling-tenant-*" { capabilities = ["update"] }
+path "transit/rewrap/guling-handles-*" { capabilities = ["update"] }
 
 path "kv/data/guling/+/models/+" { capabilities = ["create", "update", "read"] }
 path "kv/destroy/guling/+/models/+" { capabilities = ["update"] }

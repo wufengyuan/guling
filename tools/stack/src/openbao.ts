@@ -357,14 +357,27 @@ function seedKv(bao: Bao, src: SeedSource, p: Paths, log: (s: string) => void): 
   return seeded;
 }
 
-/** Step 13: Transit signing keys (Ed25519, not exportable, not deletable) and one KEK per existing tenant (4.3b). */
+/**
+ * Step 13: Transit signing keys (Ed25519, not exportable, not deletable) and two KEKs per existing tenant (spec 020):
+ * guling-tenant-<id> (columns DEKs, instruction HMAC) and guling-handles-<id> (handle DEKs, data plane only).
+ */
 function ensureTransit(r: Runner, bao: Bao): void {
   ensureMount(bao, 'transit', 'transit');
   for (const key of TRANSIT_SIGNING_KEYS) {
     if (!bao.exists(`transit/keys/${key}`)) bao.write(`transit/keys/${key}`, { type: 'ed25519', exportable: false });
     bao.write(`transit/keys/${key}/config`, { deletion_allowed: false });
   }
-  for (const id of tenantIds(r)) bao.write(`transit/keys/guling-tenant-${id}`, { type: 'aes256-gcm96' });
+  ensureTenantKeys(r, bao);
+}
+
+/** Both KEKs of every tenant (idempotent): also for tenants created by the bootstrap CLI after stack:up (spec 020). */
+export function ensureTenantKeys(r: Runner, bao: Bao): number {
+  const ids = tenantIds(r);
+  for (const id of ids) {
+    bao.write(`transit/keys/guling-tenant-${id}`, { type: 'aes256-gcm96' });
+    bao.write(`transit/keys/guling-handles-${id}`, { type: 'aes256-gcm96' });
+  }
+  return ids.length;
 }
 
 export function tenantIds(r: Runner): string[] {

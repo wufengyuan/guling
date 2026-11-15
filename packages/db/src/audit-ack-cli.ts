@@ -7,15 +7,15 @@ import { AckError, registerAck, type AckTarget } from './audit-ack.ts';
 import { localDbConfig } from './local.ts';
 import { Database } from './pool.ts';
 
-const USAGE = '用法：pnpm audit:ack --tenant <租户代码> (--checkpoint <序号> | --session <会话标识> | --archive <序号> --objects-file <文件>) --code <原因码> --ticket <工单号>';
+const USAGE = '用法：pnpm audit:ack --tenant <租户代码> (--checkpoint <序号> | --session <会话标识> | --archive <序号> --objects-file <文件> | --dek <columns|handles>:<版本>) --code <原因码> --ticket <工单号>';
 let values: Record<string, string | undefined>;
 try {
-  values = parseArgs({ options: { tenant: { type: 'string' }, checkpoint: { type: 'string' }, session: { type: 'string' }, archive: { type: 'string' }, 'objects-file': { type: 'string' }, code: { type: 'string' }, ticket: { type: 'string' } }, strict: true }).values;
+  values = parseArgs({ options: { tenant: { type: 'string' }, checkpoint: { type: 'string' }, session: { type: 'string' }, archive: { type: 'string' }, 'objects-file': { type: 'string' }, dek: { type: 'string' }, code: { type: 'string' }, ticket: { type: 'string' } }, strict: true }).values;
 } catch {
   console.error(USAGE);
   process.exit(2);
 }
-const targets = ['checkpoint', 'session', 'archive'].filter((k) => values[k] !== undefined);
+const targets = ['checkpoint', 'session', 'archive', 'dek'].filter((k) => values[k] !== undefined);
 const seqOf = (v: string | undefined) => (v !== undefined && /^[1-9]\d{0,17}$/.test(v) ? Number(v) : undefined);
 if (values.tenant === undefined || values.code === undefined || values.ticket === undefined || targets.length !== 1) {
   console.error(USAGE);
@@ -29,6 +29,13 @@ if (values.checkpoint !== undefined) {
     process.exit(2);
   }
   target = { kind: 'chain', checkpointSeq: seq };
+} else if (values.dek !== undefined) {
+  const m = /^(columns|handles):([1-9]\d{0,8})$/.exec(values.dek);
+  if (m === null) {
+    console.error(USAGE);
+    process.exit(2);
+  }
+  target = { kind: 'dek', purpose: m[1] as 'columns' | 'handles', version: Number(m[2]) };
 } else if (values.session !== undefined) target = { kind: 'session', sessionId: values.session.toLowerCase() };
 else {
   const seq = seqOf(values.archive);

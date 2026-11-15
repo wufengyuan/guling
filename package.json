@@ -31,6 +31,7 @@
     "secrets:snapshot": "node tools/stack/src/secrets-cli.ts snapshot",
     "secrets:restore-drill": "node tools/stack/src/secrets-cli.ts restore-drill",
     "secrets:renew": "node tools/stack/src/secrets-cli.ts renew",
+    "secrets:tenant-keys": "node tools/stack/src/secrets-cli.ts tenant-keys",
     "kernel:check": "node tools/kernel-upgrade-check/src/cli.ts",
     "kernel:watch": "node tools/kernel-upgrade-check/src/watch.ts",
     "db:migrate": "node packages/db/src/cli.ts",
@@ -43,7 +44,13 @@
     "gen:contracts:check": "node packages/contracts/src/gen.ts --check",
     "e2e:install": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.tools/ms-playwright pnpm --filter @guling/e2e exec playwright install chromium",
     "e2e": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.tools/ms-playwright pnpm --filter @guling/e2e exec playwright test -c browser/playwright.config.ts",
-    "bench:pep": "node e2e/bench/pep.bench.ts"
+    "bench:pep": "node e2e/bench/pep.bench.ts",
+    "bench:crypto": "node e2e/bench/crypto.bench.ts",
+    "crypto:backfill": "node tools/stack/src/crypto-cli.ts backfill",
+    "crypto:rewrap": "node tools/stack/src/crypto-cli.ts rewrap",
+    "crypto:verify-keys": "node tools/stack/src/crypto-cli.ts verify-keys",
+    "crypto:rotate-dek": "node tools/stack/src/crypto-cli.ts rotate-dek",
+    "crypto:residue-drill": "node tools/stack/src/residue-drill.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

@@ -1,5 +1,6 @@
 // Spec 017 repositories: temporary grants, break-glass access, to-do recipients, auditor directory. Every time is
 // produced by SQL now() (the application never passes one). Parameterised SQL only; tenant data under RLS.
+import { randomUUID } from 'node:crypto';
 import type {
   AuditEntryDto,
   AuditorDirectory,
@@ -17,6 +18,8 @@ import type {
   SpaceGrantStore,
   TodoRecipients,
 } from '@guling/core';
+import { COLUMNS, rowKeys } from '@guling/core';
+import type { ColumnCrypto } from './envelope.ts';
 import type { Database } from './pool.ts';
 
 interface GrantRow {
@@ -28,6 +31,7 @@ interface GrantRow {
   login: string;
   display_name: string;
   reason: string;
+  reason_enc?: Buffer | null;
   duration_minutes: number;
   status: SpaceGrantStatus;
   end_reason: SpaceGrantEndReason | null;
@@ -42,7 +46,7 @@ interface GrantRow {
   request_expired: boolean;
 }
 
-const GRANT_SELECT = `select g.id, g.tenant_id, g.space_id, s.name as space_name, g.member_id, m.login, m.display_name, g.reason, g.duration_minutes,
+const GRANT_SELECT_TEMPLATE = `select g.id, g.tenant_id, g.space_id, s.name as space_name, g.member_id, m.login, m.display_name, @REASON@, g.reason_enc, g.duration_minutes,
     g.status, g.end_reason, g.roles, g.requested_at, g.request_expires_at, g.decided_by, g.decided_at, g.starts_at, g.expires_at, g.ended_at,
     (g.status = 'pending' and g.request_expires_at <= now()) as request_expired
   from space_grants g
@@ -74,11 +78,22 @@ const toGrant = (r: GrantRow): SpaceGrantRecord => ({
 
 export class PgSpaceGrantStore implements SpaceGrantStore {
   private readonly db: Database;
-  constructor(db: Database) {
+  private readonly crypto: ColumnCrypto;
+  constructor(db: Database, crypto: ColumnCrypto) {
     this.db = db;
+    this.crypto = crypto;
+  }
+  private get select(): string {
+    return GRANT_SELECT_TEMPLATE.replace('@REASON@', this.crypto.plain('reason', 'text', 'g'));
+  }
+
+  /** Tenant-scoped key, row key = grant id; one failure fails the whole list (no partial results). */
+  private async toRecords(rows: GrantRow[]): Promise<SpaceGrantRecord[]> {
+    return Promise.all(rows.map(async (r) => toGrant({ ...r, reason: (await this.crypto.open<string>(r.tenant_id, COLUMNS.grantReason, rowKeys.id(r.id), null, r.reason_enc, r.reason)) ?? '' })));
   }
 
   async lockAndCountRecent(tenantId: string, spaceId: string, memberId: string): Promise<number> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, async (tx) => {
       // Held until the enclosing transaction ends: concurrent requests of one member for one space are serialised.
       await tx.query("select pg_advisory_xact_lock(hashtextextended('space-grant-request:' || $1 || ':' || $2 || ':' || $3, 0))", [tenantId, spaceId, memberId]);
@@ -88,12 +103,14 @@ export class PgSpaceGrantStore implements SpaceGrantStore {
   }
 
   async insert(tenantId: string, g: { spaceId: string; memberId: string; reason: string; durationMinutes: number }): Promise<SpaceGrantRecord | 'exists'> {
-    let id: string;
+    await this.crypto?.ready();
+    // The id is generated here (spec 020: it is the row key bound into the ciphertext).
+    const id = randomUUID();
+    const enc = await this.crypto.seal1(tenantId, COLUMNS.grantReason, rowKeys.id(id), null, g.reason);
     try {
-      const { rows } = await this.db.withTenant(tenantId, (tx) =>
-        tx.query<{ id: string }>('insert into space_grants (tenant_id, space_id, member_id, reason, duration_minutes) values ($1, $2, $3, $4, $5) returning id', [tenantId, g.spaceId, g.memberId, g.reason, g.durationMinutes]),
+      await this.db.withTenant(tenantId, (tx) =>
+        tx.query('insert into space_grants (id, tenant_id, space_id, member_id, reason_enc, duration_minutes) values ($1, $2, $3, $4, $5, $6)', [id, tenantId, g.spaceId, g.memberId, enc, g.durationMinutes]),
       );
-      id = rows[0]!.id;
     } catch (error) {
       if ((error as { code?: string }).code === '23505') return 'exists';
       throw error;
@@ -102,28 +119,32 @@ export class PgSpaceGrantStore implements SpaceGrantStore {
   }
 
   async get(tenantId: string, id: string): Promise<SpaceGrantRecord | undefined> {
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<GrantRow>(`${GRANT_SELECT} where g.id = $1`, [id]));
-    return rows[0] && toGrant(rows[0]);
+    await this.crypto?.ready();
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<GrantRow>(`${this.select} where g.id = $1`, [id]));
+    return rows[0] && (await this.toRecords([rows[0]]))[0];
   }
 
   async listForMember(tenantId: string, memberId: string, status?: SpaceGrantStatus): Promise<SpaceGrantRecord[]> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<GrantRow>(`${GRANT_SELECT} where g.member_id = $1 and ($2::text is null or g.status = $2) order by g.requested_at desc limit 200`, [memberId, status ?? null]),
+      tx.query<GrantRow>(`${this.select} where g.member_id = $1 and ($2::text is null or g.status = $2) order by g.requested_at desc limit 200`, [memberId, status ?? null]),
     );
-    return rows.map(toGrant);
+    return this.toRecords(rows);
   }
 
   async listManaged(tenantId: string, spaceIds: readonly string[] | 'all', status?: SpaceGrantStatus): Promise<SpaceGrantRecord[]> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<GrantRow>(`${GRANT_SELECT} where ($1::uuid[] is null or g.space_id = any($1::uuid[])) and ($2::text is null or g.status = $2) order by g.requested_at desc limit 200`, [
+      tx.query<GrantRow>(`${this.select} where ($1::uuid[] is null or g.space_id = any($1::uuid[])) and ($2::text is null or g.status = $2) order by g.requested_at desc limit 200`, [
         spaceIds === 'all' ? null : [...spaceIds],
         status ?? null,
       ]),
     );
-    return rows.map(toGrant);
+    return this.toRecords(rows);
   }
 
   async decide(tenantId: string, id: string, deciderId: string, action: 'approve' | 'reject', roles: readonly string[] | null): Promise<SpaceGrantRecord | undefined> {
+    await this.crypto?.ready();
     const { rowCount } = await this.db.withTenant(tenantId, (tx) =>
       tx.query(
         `update space_grants g set
@@ -145,6 +166,7 @@ export class PgSpaceGrantStore implements SpaceGrantStore {
   }
 
   async end(tenantId: string, id: string, from: readonly SpaceGrantStatus[], endReason: SpaceGrantEndReason, endedBy: string | null): Promise<{ memberId: string; spaceId: string } | undefined> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<{ member_id: string; space_id: string }>(
         `update space_grants set status = 'ended', end_reason = $4, ended_at = now(), ended_by = $5
@@ -159,6 +181,7 @@ export class PgSpaceGrantStore implements SpaceGrantStore {
   }
 
   async endActiveFor(tenantId: string, spaceId: string, memberId: string, endReason: 'superseded', endedBy: string): Promise<{ id: string }[]> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<{ id: string }>(
         `update space_grants set status = 'ended', end_reason = $4, ended_at = now(), ended_by = $5
@@ -170,6 +193,7 @@ export class PgSpaceGrantStore implements SpaceGrantStore {
   }
 
   async grantableSpaces(tenantId: string, memberId: string): Promise<{ id: string; name: string }[]> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<{ id: string; name: string }>(
         `select s.id, s.name from spaces s
@@ -213,6 +237,8 @@ interface BreakGlassRow {
   reviewed_by: string | null;
   reviewed_at: Date | null;
   review_note: string | null;
+  reason_enc?: Buffer | null;
+  review_note_enc?: Buffer | null;
   active: boolean;
 }
 interface ReportRow extends BreakGlassRow {
@@ -224,8 +250,8 @@ interface ReportRow extends BreakGlassRow {
   limit_hits: number;
 }
 
-const BG_COLS = `bg.id, bg.tenant_id, bg.session_id, bg.space_id, bg.member_id, bg.reason, bg.minutes, bg.cap_set_by_self, bg.started_at, bg.expires_at,
-  bg.ended_at, bg.end_reason, bg.review_status, bg.reviewed_by, bg.reviewed_at, bg.review_note, (bg.ended_at is null and bg.expires_at > now()) as active`;
+const BG_COLS_TEMPLATE = `bg.id, bg.tenant_id, bg.session_id, bg.space_id, bg.member_id, @REASON@, bg.reason_enc, bg.minutes, bg.cap_set_by_self, bg.started_at, bg.expires_at,
+  bg.ended_at, bg.end_reason, bg.review_status, bg.reviewed_by, bg.reviewed_at, @NOTE@, bg.review_note_enc, (bg.ended_at is null and bg.expires_at > now()) as active`;
 
 const toBreakGlass = (r: BreakGlassRow): BreakGlassRecord => ({
   id: r.id,
@@ -253,7 +279,7 @@ const RECENT_AUDITOR_MS = 7 * 24 * 3600_000;
  * Report rows (spec 017 AC16): the reviewer's most recent auditor grant comes from the `member.created` /
  * `member.tenant-roles` audit events; counts are over the last 24 hours (database time).
  */
-const REPORT_SELECT = `select ${BG_COLS}, s.name as space_name, m.login, m.display_name, ra.since as reviewer_since, rc.n as recent_count, lh.n as limit_hits
+const REPORT_SELECT_TEMPLATE = `select @BG_COLS@, s.name as space_name, m.login, m.display_name, ra.since as reviewer_since, rc.n as recent_count, lh.n as limit_hits
   from break_glass bg
   join spaces s on s.tenant_id = bg.tenant_id and s.id = bg.space_id
   join members m on m.tenant_id = bg.tenant_id and m.id = bg.member_id
@@ -284,16 +310,44 @@ const toReport = (r: ReportRow): BreakGlassReportRow => ({
 
 export class PgBreakGlassStore implements BreakGlassStore {
   private readonly db: Database;
-  constructor(db: Database) {
+  private readonly crypto: ColumnCrypto | undefined;
+  /** `crypto` is absent in the data plane, which never reads or writes the reason columns (grants, spec 019 AC9). */
+  constructor(db: Database, crypto?: ColumnCrypto) {
     this.db = db;
+    this.crypto = crypto;
+  }
+  private get cols(): string {
+    const c = this.crypto;
+    return BG_COLS_TEMPLATE.replace('@REASON@', c ? c.plain('reason', 'text', 'bg') : 'null::text as reason').replace('@NOTE@', c ? c.plain('review_note', 'text', 'bg') : 'null::text as review_note');
+  }
+  private get reportSelect(): string {
+    return REPORT_SELECT_TEMPLATE.replace('@BG_COLS@', this.cols);
+  }
+
+  private need(): ColumnCrypto {
+    if (this.crypto === undefined) throw new Error('break glass: no column crypto in this process');
+    return this.crypto;
+  }
+
+  /** Session-scoped keys, row key = break-glass id. */
+  private async fill<R extends BreakGlassRow>(r: R): Promise<R> {
+    const c = this.need();
+    const k = rowKeys.id(r.id);
+    const [reason, note] = await Promise.all([
+      c.open<string>(r.tenant_id, COLUMNS.breakGlassReason, k, r.session_id, r.reason_enc, r.reason),
+      c.open<string>(r.tenant_id, COLUMNS.breakGlassReview, k, r.session_id, r.review_note_enc, r.review_note),
+    ]);
+    return { ...r, reason: reason ?? '', review_note: note };
   }
 
   async lockMembership(tenantId: string, spaceId: string, memberId: string): Promise<boolean> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query('select 1 from space_members where tenant_id = $1 and space_id = $2 and member_id = $3 for update', [tenantId, spaceId, memberId]));
     return rows.length > 0;
   }
 
   async endStale(tenantId: string, sessionId: string, cap: number): Promise<{ id: string; reason: BreakGlassEndReason }[]> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<{ id: string; end_reason: BreakGlassEndReason }>(
         `update break_glass set ended_at = now(),
@@ -308,6 +362,7 @@ export class PgBreakGlassStore implements BreakGlassStore {
   }
 
   async countRecent(tenantId: string, memberId: string, spaceId: string): Promise<number> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<{ n: number }>("select count(*)::int as n from break_glass where tenant_id = $1 and member_id = $2 and space_id = $3 and started_at > now() - interval '24 hours'", [tenantId, memberId, spaceId]),
     );
@@ -315,6 +370,7 @@ export class PgBreakGlassStore implements BreakGlassStore {
   }
 
   async capSetBySelf(tenantId: string, spaceId: string, memberId: string): Promise<boolean> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<{ yes: boolean }>(
         `select exists (select 1 from audit_events e
@@ -327,17 +383,21 @@ export class PgBreakGlassStore implements BreakGlassStore {
   }
 
   async insert(tenantId: string, r: { sessionId: string; spaceId: string; memberId: string; reason: string; minutes: number; capSetBySelf: boolean }): Promise<{ id: string; expiresAt: Date }> {
+    await this.crypto?.ready();
+    const id = randomUUID();
+    const enc = await this.need().seal1(tenantId, COLUMNS.breakGlassReason, rowKeys.id(id), r.sessionId, r.reason);
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<{ id: string; expires_at: Date }>(
-        `insert into break_glass (tenant_id, session_id, space_id, member_id, reason, minutes, cap_set_by_self, expires_at)
-         values ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(mins => $6)) returning id, expires_at`,
-        [tenantId, r.sessionId, r.spaceId, r.memberId, r.reason, r.minutes, r.capSetBySelf],
+        `insert into break_glass (id, tenant_id, session_id, space_id, member_id, reason_enc, minutes, cap_set_by_self, expires_at)
+         values ($8, $1, $2, $3, $4, $5, $6, $7, now() + make_interval(mins => $6)) returning id, expires_at`,
+        [tenantId, r.sessionId, r.spaceId, r.memberId, enc, r.minutes, r.capSetBySelf, id],
       ),
     );
     return { id: rows[0]!.id, expiresAt: rows[0]!.expires_at };
   }
 
   async activeFor(tenantId: string, sessionId: string): Promise<{ id: string; minutes: number; elapsedSeconds: number } | undefined> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<{ id: string; minutes: number; elapsed: number }>(
         'select id, minutes, extract(epoch from now() - started_at)::float8 as elapsed from break_glass where tenant_id = $1 and session_id = $2 and ended_at is null and expires_at > now() limit 1',
@@ -349,6 +409,7 @@ export class PgBreakGlassStore implements BreakGlassStore {
   }
 
   async endForSession(tenantId: string, sessionId: string, reason: BreakGlassEndReason): Promise<{ id: string; reason: BreakGlassEndReason } | undefined> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<{ id: string; end_reason: BreakGlassEndReason }>(
         `update break_glass set ended_at = now(), end_reason = case when expires_at <= now() then 'expired' else $3 end
@@ -360,6 +421,7 @@ export class PgBreakGlassStore implements BreakGlassStore {
   }
 
   async endIfDue(tenantId: string, id: string): Promise<{ sessionId: string; reason: BreakGlassEndReason } | undefined> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<{ session_id: string; end_reason: BreakGlassEndReason }>(
         `update break_glass bg set ended_at = now(),
@@ -381,42 +443,55 @@ export class PgBreakGlassStore implements BreakGlassStore {
   }
 
   async get(tenantId: string, id: string): Promise<BreakGlassRecord | undefined> {
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<BreakGlassRow>(`select ${BG_COLS} from break_glass bg where bg.tenant_id = $1 and bg.id = $2`, [tenantId, id]));
-    return rows[0] && toBreakGlass(rows[0]);
+    await this.crypto?.ready();
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<BreakGlassRow>(`select ${this.cols} from break_glass bg where bg.tenant_id = $1 and bg.id = $2`, [tenantId, id]));
+    return rows[0] && toBreakGlass(await this.fill(rows[0]));
   }
 
   async list(tenantId: string, f: BreakGlassListFilter): Promise<BreakGlassReportRow[]> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<ReportRow>(
-        `${REPORT_SELECT}
+        `${this.reportSelect}
           where bg.tenant_id = $1 and ($2::uuid[] is null or bg.space_id = any($2::uuid[])) and ($3 = 'all' or bg.review_status = 'pending')
             and ($4::timestamptz is null or bg.started_at < $4)
           order by bg.started_at desc limit $5`,
         [tenantId, f.spaceIds === 'all' ? null : [...f.spaceIds], f.review, f.before ?? null, f.limit],
       ),
     );
-    return rows.map(toReport);
+    return Promise.all(rows.map(async (r) => toReport(await this.fill(r))));
   }
 
   async report(tenantId: string, id: string): Promise<BreakGlassReportRow | undefined> {
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<ReportRow>(`${REPORT_SELECT} where bg.tenant_id = $1 and bg.id = $2`, [tenantId, id]));
-    return rows[0] && toReport(rows[0]);
+    await this.crypto?.ready();
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<ReportRow>(`${this.reportSelect} where bg.tenant_id = $1 and bg.id = $2`, [tenantId, id]));
+    return rows[0] && toReport(await this.fill(rows[0]));
   }
 
+  /** The note is written once (M7): only while neither its plaintext nor its ciphertext is set. */
   async review(tenantId: string, id: string, reviewerId: string, outcome: ReviewOutcome, note: string | null): Promise<boolean> {
+    await this.crypto?.ready();
+    let enc: Buffer | null = null;
+    if (note !== null) {
+      const { rows: s } = await this.db.withTenant(tenantId, (tx) => tx.query<{ session_id: string }>('select session_id from break_glass where tenant_id = $1 and id = $2', [tenantId, id]));
+      if (s[0] === undefined) return false;
+      enc = await this.need().seal1(tenantId, COLUMNS.breakGlassReview, rowKeys.id(id), s[0].session_id, note);
+    }
+    const noteEmpty = this.need().legacy ? ' and bg.review_note is null' : '';
     const { rowCount } = await this.db.withTenant(tenantId, (tx) =>
       tx.query(
-        `update break_glass bg set review_status = $4, reviewed_by = $3, reviewed_at = now(), review_note = $5
-          where bg.tenant_id = $1 and bg.id = $2 and bg.review_status = 'pending' and bg.ended_at is not null and bg.member_id <> $3
+        `update break_glass bg set review_status = $4, reviewed_by = $3, reviewed_at = now(), review_note_enc = $5
+          where bg.tenant_id = $1 and bg.id = $2 and bg.review_status = 'pending' and bg.ended_at is not null and bg.member_id <> $3 and bg.review_note_enc is null${noteEmpty}
             and exists (select 1 from members r where r.tenant_id = bg.tenant_id and r.id = $3 and r.status = 'active' and 'auditor' = any(r.tenant_roles))
             and not exists (select 1 from space_members o where o.tenant_id = bg.tenant_id and o.space_id = bg.space_id and o.member_id = $3 and 'space_owner' = any(o.roles))`,
-        [tenantId, id, reviewerId, outcome, note],
+        [tenantId, id, reviewerId, outcome, enc],
       ),
     );
     return (rowCount ?? 0) > 0;
   }
 
   async sessionAudit(tenantId: string, id: string): Promise<AuditEntryDto[]> {
+    await this.crypto?.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<{ seq: string; created_at: Date; type: string; actor: string; target: string; payload: string }>(
         `with s as (

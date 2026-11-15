@@ -8,7 +8,12 @@ export const ACK_CODE = /^[a-z][a-z0-9-]{2,40}$/;
 export const ACK_TICKET = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-export type AckTarget = { kind: 'chain'; checkpointSeq: number } | { kind: 'session'; sessionId: string } | { kind: 'archive'; checkpointSeq: number; objects: { key: string; versionId: string }[] };
+export type AckTarget =
+  | { kind: 'chain'; checkpointSeq: number }
+  | { kind: 'session'; sessionId: string }
+  | { kind: 'archive'; checkpointSeq: number; objects: { key: string; versionId: string }[] }
+  /** Spec 020: re-establishes the DEK baseline of one version as the table holds it now (or "absent"). */
+  | { kind: 'dek'; purpose: 'columns' | 'handles'; version: number };
 
 export interface AckRequest {
   tenantCode: string;
@@ -39,7 +44,14 @@ export async function registerAck(db: Database, req: AckRequest): Promise<AckRes
     const fields: Record<string, unknown> = { v: 1, kind: 'guling-break-ack', ackId: id, tenantId: tid, ackKind: req.target.kind, code: req.code, ticket: req.ticket };
     const t = req.target;
     let row: { checkpointSeq: number | null; sessionId: string | null; watermark: number | null; objects: string | null; rebaseSeq: number | null; rebaseHead: string | null };
-    if (t.kind === 'chain') {
+    let dek: { purpose: string; version: number; alg: number | null; kcv: Buffer | null } | null = null;
+    if (t.kind === 'dek') {
+      if ((t.purpose !== 'columns' && t.purpose !== 'handles') || !Number.isSafeInteger(t.version) || t.version < 1) throw new AckError('DEK 版本格式不符：<columns|handles>:<正整数>');
+      const cur = (await tx.query<{ alg: number; kcv: Buffer }>('select alg, kcv from tenant_data_keys where tenant_id = $1 and purpose = $2 and version = $3', [tid, t.purpose, t.version])).rows[0];
+      dek = { purpose: t.purpose, version: t.version, alg: cur?.alg ?? null, kcv: cur?.kcv ?? null };
+      row = { checkpointSeq: null, sessionId: null, watermark: null, objects: null, rebaseSeq: null, rebaseHead: null };
+      Object.assign(fields, { dekPurpose: t.purpose, dekVersion: t.version, alg: dek.alg, kcv: dek.kcv === null ? null : dek.kcv.toString('hex') });
+    } else if (t.kind === 'chain') {
       // The current chain head is the new anchor; hold the audit lock so no row slips in between.
       await tx.query("select pg_advisory_xact_lock(hashtextextended('audit:' || $1::text, 0))", [tid]);
       const head = (await tx.query<{ seq: string; hash: string }>('select seq::text, hash from audit_events where tenant_id = $1 order by audit_events.seq desc limit 1', [tid])).rows[0];
@@ -63,11 +75,19 @@ export async function registerAck(db: Database, req: AckRequest): Promise<AckRes
     const body = canonicalJson(fields);
     const hash = createHash('sha256').update(body, 'utf8').digest('hex');
     const inserted = await tx.query<{ seq: string }>(
-      `insert into audit_break_acks (tenant_id, id, seq, kind, checkpoint_seq, session_id, watermark, objects, code, ticket, rebase_seq, rebase_head, body, hash)
-       values ($1, $2, 0, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13) returning seq::text`,
-      [tid, id, t.kind, row.checkpointSeq, row.sessionId, row.watermark, row.objects, req.code, req.ticket, row.rebaseSeq, row.rebaseHead, body, hash],
+      `insert into audit_break_acks (tenant_id, id, seq, kind, checkpoint_seq, session_id, watermark, objects, code, ticket, rebase_seq, rebase_head, body, hash, dek_purpose, dek_version, dek_alg, dek_kcv)
+       values ($1, $2, 0, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) returning seq::text`,
+      [tid, id, t.kind, row.checkpointSeq, row.sessionId, row.watermark, row.objects, req.code, req.ticket, row.rebaseSeq, row.rebaseHead, body, hash, dek?.purpose ?? null, dek?.version ?? null, dek?.alg ?? null, dek?.kcv ?? null],
     );
-    const after = { kind: t.kind, code: req.code, ticket: req.ticket, ackHash: hash, ...(row.checkpointSeq !== null ? { checkpointSeq: row.checkpointSeq } : {}), ...(row.sessionId !== null ? { sessionId: row.sessionId } : {}) };
+    const after = {
+      kind: t.kind,
+      code: req.code,
+      ticket: req.ticket,
+      ackHash: hash,
+      ...(row.checkpointSeq !== null ? { checkpointSeq: row.checkpointSeq } : {}),
+      ...(row.sessionId !== null ? { sessionId: row.sessionId } : {}),
+      ...(dek !== null ? { dekPurpose: dek.purpose, dekVersion: dek.version } : {}),
+    };
     await tx.query("insert into audit_events (tenant_id, type, actor, target, payload) values ($1, 'audit.break-acked', 'system', $2, $3)", [tid, id, canonicalJson({ after })]);
     return { id, seq: Number(inserted.rows[0]!.seq), hash };
   });

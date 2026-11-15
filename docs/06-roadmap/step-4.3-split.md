@@ -11,7 +11,7 @@ status: draft
 | 子步骤 | 规格 | 内容 | 硬前置 | 主要决策 |
 |---|---|---|---|---|
 | 4.3a | [019](../../specs/019-openbao-secrets-db-roles/spec.md)（已批准） | OpenBao 生产形态；按服务认证与策略；平台密钥迁入 KV；快照与恢复演练；实例模型凭据改非对称签名（Transit）；检查点签名改 Transit；数据库静态角色口令轮换、SCRAM、所有者限来源；data-plane / 网关专用列级最小授权角色；SeaweedFS 4.53 gRPC mTLS 与 JWT；为每个租户创建 KEK | 4.2、4.5（规格 018，迁移 0017） | [ADR-0024](../02-architecture/adr/0024-openbao-production-secrets-db-roles.md) |
-| 4.3b | [020](../../specs/020-envelope-encryption/spec.md)（已批准） | 列级信封加密（R12 全部列）、DEK 生命周期、回填（加固）、句柄映射重加密（独立的句柄 KEK `guling-handles-<id>` 与句柄 DEK 系列，在 data-plane 身份下执行，server 不可解）、`guling-sessev-v2` 与检查点 `v: 2`、指令哈希改租户 HMAC | 4.3a | [ADR-0025](../02-architecture/adr/0025-tenant-envelope-encryption.md) |
+| 4.3b | [020](../../specs/020-envelope-encryption/spec.md)（已批准，已实现，待提交） | 列级信封加密（R12 全部列）、DEK 生命周期、回填（加固）、句柄映射重加密（独立的句柄 KEK `guling-handles-<id>` 与句柄 DEK 系列，在 data-plane 身份下执行，server 不可解）、`guling-sessev-v2` 与检查点 `v: 2`、指令哈希改租户 HMAC | 4.3a | [ADR-0025](../02-architecture/adr/0025-tenant-envelope-encryption.md) |
 | 4.3c | [021](../../specs/021-national-crypto-mode/spec.md)（草案，审查中） | 国密模式 `GULING_CRYPTO=sm`：算法套件、SM2 实现、国标向量、各用途切换、单向切换与过渡、审计链 SM3、句柄方案 2、句柄 HMAC 密钥导入 Transit 的评估、密码机端口 | 4.3a、4.3b | [ADR-0026](../02-architecture/adr/0026-national-crypto-mode.md) |
 
 ## 各子步骤的完成标准
@@ -22,15 +22,17 @@ status: draft
   - 封存演练（封存即退出、解封即恢复）与恢复演练（快照 → 销毁 → 恢复 → 冒烟）通过；
   - 从干净数据卷与 4.3a 之前的数据卷各一次 `pnpm stack:up && pnpm stack:smoke` 通过；
   - 带 `key_ref` 的模型经网关可用。
-- **4.3b**：
+- **4.3b**（已实现）：
   - 库中 R12 全部列的明文为 0（隔离测试以所有者读取）；
+  - 两个 DEK 系列（`columns` 与句柄专用的 `handles`）；
   - `guling-sessev-v2` 已知答案向量与校验工具一致；
   - 回填可中断续跑并已完成；**此后才可在生产启用 4.5 的 archiver**；
-  - 冒烟通过。
+  - 冒烟通过，含窗口外回填身份检查 `backfillIdentityCheck`；残留演练 `pnpm crypto:residue-drill`。
 - **4.3c**：
   - `GULING_CRYPTO=sm` 下全套单元、契约、隔离测试与冒烟通过（即路线图 4.3 原完成标准）；
   - 国标向量与 OpenSSL 互操作测试通过；
-  - 切换单向性与过渡期测试通过。
+  - 切换单向性与过渡期测试通过；
+  - 删除 `LegacyHandleOpener` 与句柄回填子命令（第一项任务，规格 020）；会话范围取证包须等到有密钥承诺的密文格式 `ver = 2`。
 
 ## 与路线图的偏离（4.3a，ADR-0024 与规格 019 同样记录）
 
@@ -75,3 +77,4 @@ status: draft
 - 2026-11-15 复审后：规格 019 批准、ADR-0024 接受；偏离第 3 项（网关读全部租户模型密钥）已被接受；ADR-0025、ADR-0026 仍为 proposed（已按复审修订）。
 - 2026-11-15 规格 020 草案已起草（审查中）：4.3b 的句柄映射重加密改用独立的句柄 KEK `guling-handles-<id>` 与句柄 DEK 系列，只有 data-plane 能创建与解包，回填在 data-plane 身份下执行；推迟项归属相应修改。
 - 2026-11-15 状态更新：规格 020 已批准、ADR-0025 已接受；规格 021（4.3c）草案已起草并按安全审查与文档审查修订（审查中），ADR-0026 仍为 proposed，正文已按规格 021 修订。
+- 2026-11-15 步骤 4.3b 已实现（规格 020，迁移 0019 / 0020，待提交）：实现审查的修订已完成——轮次中途事件无法加密时失败即中断、`wrapped` 完整格式约束、回填窗口由 `VALID UNTIL` 在数据库内强制、日志不含句柄、文件后端只在 development / test；ADR-0025 修订文本并入正文，对 ADR-0019 / 0023 / 0024 的修订已写入各 ADR。4.3c 的完成标准增加删除 `LegacyHandleOpener` 与句柄回填子命令、会话范围取证包需要密钥承诺的 `ver = 2`。

@@ -16,7 +16,7 @@ import {
   type StoredAck,
   type StoredCheckpoint,
 } from '@guling/core';
-import { AUDIT_COLS, CHECKPOINT_COLS, MICROS, readAcks, toAuditRow, toCheckpoint } from './archive.ts';
+import { AUDIT_COLS, CHECKPOINT_COLS, PgSessionEventSource, readAcks, toAuditRow, toCheckpoint } from './archive.ts';
 import type { Database } from './pool.ts';
 
 export interface ChainSummary {
@@ -108,10 +108,10 @@ export async function deepVerify(db: Database, tenantId: string, keys: Checkpoin
   // Sessions: recompute segments of every session that still has rows; leaves without rows need a session.purged audit.
   const cutoffs = new Map(cps.map((c) => [c.seq, c.cutoff]));
   const sessions = [...new Set(leaves.map((l) => l.sessionId))];
+  const events = new PgSessionEventSource(db);
   for (const sessionId of sessions) {
-    const rows = (await db.withTenant(tenantId, (tx) =>
-      tx.query<{ seq: string; at_us: string; type: string; payload_text: string }>(`select seq::text, ${MICROS('created_at')} as at_us, type, payload::text as payload_text from session_events where session_id = $1 order by session_events.seq`, [sessionId]),
-    )).rows.map((r) => ({ seq: r.seq, atMicros: r.at_us, type: r.type, payloadText: r.payload_text }));
+    // The archiver's own reader (v1 / v2 row hash chosen per row; spec 020 AC12): the same function as the pre-purge recompute.
+    const rows = await events.all(tenantId, sessionId);
     if (rows.length === 0) {
       const purged = (await db.withTenant(tenantId, (tx) => tx.query("select 1 from audit_events where type = 'session.purged' and target = $1 limit 1", [sessionId]))).rows.length > 0;
       if (!purged) problems.push(`会话 ${sessionId}：叶子有、行无，且没有 session.purged 审计（疑似篡改）`);

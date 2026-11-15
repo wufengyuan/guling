@@ -7,9 +7,10 @@ import { SSO_DEMO_USER, SSO_STRANGER_USER } from './keycloak-realm.ts';
 import { archiveCheck, archiveProbeCheck, forensicCheckFor, seaweedPortsCheck } from './archive-checks.ts';
 import { allContainersNoInternetCheck, docker, edgeNotRelayCheck, logsNoSecretsCheck, networkTopologyCheck } from './network-checks.ts';
 import { keycloakRunning, ssoEdgeCheck, ssoLogin } from './sso-checks.ts';
-import { approleBindingCheck, authMembersCheck, capabilitiesCheck, modelKeyRefCheck, openbaoAuditFailClosedCheck, openbaoCheck, openbaoSealCheck, rotationCheck, seaweedGrpcMtlsCheck } from './openbao-checks.ts';
+import { approleBindingCheck, authMembersCheck, openbaoPoliciesCheck, capabilitiesCheck, modelKeyRefCheck, openbaoAuditFailClosedCheck, openbaoCheck, openbaoSealCheck, rotationCheck, seaweedGrpcMtlsCheck } from './openbao-checks.ts';
 
 import type { Check, CheckContext, CheckResult } from './check-types.ts';
+import { backfillIdentityCheck, envelopeCheck } from './envelope-checks.ts';
 
 export type { Check, CheckContext, CheckResult } from './check-types.ts';
 
@@ -630,6 +631,8 @@ export const FINAL_CHECKS: Check[] = [
   auditChainCheck,
   archiveProbeCheck,
   archiveCheck,
+  envelopeCheck,
+  backfillIdentityCheck,
   forensicCheckFor(adminCookie),
   seaweedPortsCheck,
   networkTopologyCheck,
@@ -640,6 +643,7 @@ export const FINAL_CHECKS: Check[] = [
   postgresCheck,
   openbaoCheck,
   approleBindingCheck,
+  openbaoPoliciesCheck,
   modelKeyRefCheck,
   rotationCheck,
   seaweedGrpcMtlsCheck,

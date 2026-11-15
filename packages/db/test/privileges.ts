@@ -69,18 +69,35 @@ export async function effectivePrivileges(db: Database, role: string): Promise<S
   return out;
 }
 
+/** Plaintext columns migration 0020 drops (spec 020): a matrix may name them; absent afterwards, they are skipped. */
+export const DROPPED_BY_0020 = new Set([
+  'sessions.title',
+  'session_events.payload',
+  'approvals.title',
+  'approvals.question',
+  'approvals.options',
+  'approvals.answer',
+  'tool_writes.args',
+  'tool_writes.result',
+  'space_grants.reason',
+  'break_glass.reason',
+  'break_glass.review_note',
+  'entity_handles.sealed',
+]);
+
 export function expand(matrix: Matrix, columns: Map<string, string[]>): Set<string> {
   const out = new Set<string>();
   const pick = (table: string, spec: ColumnSpec): string[] => {
     const all = columns.get(table);
     if (all === undefined) throw new Error(`unknown table ${table}`);
+    const known = (c: string) => all.includes(c) || DROPPED_BY_0020.has(`${table}.${c}`);
     if (spec === '*') return all;
     if ('except' in spec) {
-      for (const c of spec.except) if (!all.includes(c)) throw new Error(`unknown column ${table}.${c}`);
+      for (const c of spec.except) if (!known(c)) throw new Error(`unknown column ${table}.${c}`);
       return all.filter((c) => !spec.except.includes(c));
     }
-    for (const c of spec) if (!all.includes(c)) throw new Error(`unknown column ${table}.${c}`);
-    return [...spec];
+    for (const c of spec) if (!known(c)) throw new Error(`unknown column ${table}.${c}`);
+    return spec.filter((c) => all.includes(c));
   };
   for (const [table, spec] of Object.entries(matrix.tables)) {
     for (const priv of ['select', 'insert', 'update'] as const) {

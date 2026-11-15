@@ -147,11 +147,15 @@ export class ApprovalService {
   async requestWrite(context: CredentialContext, input: { connector: string; tool: string; title: string; args: Record<string, unknown> }, approvalId: string): Promise<ApprovalRecord> {
     if (this.writes === undefined) throw new DomainError('unavailable', '写操作审批未启用');
     const writes = this.writes;
+    // Spec 020 domain checks replacing the constraints migration 0020 drops: an object, ≤ 8 KiB serialised (the old
+    // jsonb text limit was 16,384 characters).
+    if (input.args === null || typeof input.args !== 'object' || Array.isArray(input.args)) throw new DomainError('invalid', '写操作参数必须是对象');
     const json = JSON.stringify(input.args);
-    // 8 KiB: the jsonb text form (checked ≤ 16384 by the table) adds a space per separator, so it stays below.
     if (json.length > 8192) throw new DomainError('invalid', '写操作参数过大');
     const shown = json.length > 1500 ? `${json.slice(0, 1500)}…` : json;
-    const question = `工具：${input.title}\n参数：${shown}`;
+    // The question stays within 1–2000 characters (old column check): an over-long tool title cuts the shown parameters.
+    let question = `工具：${input.title}\n参数：${shown}`;
+    if (question.length > MAX_TEXT) question = `${question.slice(0, MAX_TEXT - 1)}…`;
     return this.create(context, { kind: 'write', title: `写操作：${input.title}`.slice(0, 40), question, options: [] }, approvalId, (id) =>
       writes.insert(context.tenantId, id, { connector: input.connector, tool: input.tool, args: input.args }),
     );

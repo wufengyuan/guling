@@ -1,7 +1,7 @@
 // Per-user workspace directories and the three-level AGENTS.md chain (spec 003 AC5, ADR-0014).
-import { createHash } from 'node:crypto';
 import { authorize, type Principal } from './authz.ts';
 import { DomainError } from './errors.ts';
+import { cryptoUnavailable, type TenantHmac } from './envelope/ports.ts';
 import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
 
 export type InstructionScope = 'tenant' | 'space' | 'member';
@@ -49,9 +49,12 @@ export class InstructionService {
   private readonly audit: AuditSink;
   private readonly tx: Transactor;
   private readonly spaceInTenant: ((tenantId: string, spaceId: string) => Promise<boolean>) | undefined;
-  constructor(store: InstructionStore, options: { audit: AuditSink; tx?: Transactor; spaceInTenant?: (tenantId: string, spaceId: string) => Promise<boolean> }) {
+  private readonly hmac: TenantHmac;
+  /** `hmac` (spec 020 AC13): the tenant columns KEK's Transit HMAC for the audit digest — never a keyless SHA-256. */
+  constructor(store: InstructionStore, options: { audit: AuditSink; hmac: TenantHmac; tx?: Transactor; spaceInTenant?: (tenantId: string, spaceId: string) => Promise<boolean> }) {
     this.store = store;
     this.audit = options.audit;
+    this.hmac = options.hmac;
     this.tx = options.tx ?? directTransactor;
     this.spaceInTenant = options.spaceInTenant;
   }
@@ -87,11 +90,18 @@ export class InstructionService {
     if (Buffer.byteLength(content, 'utf8') > MAX_BYTES) throw new DomainError('invalid', '内容超过 16 KB');
     const findings = sensitiveFindings(content);
     if (findings.length > 0) throw new DomainError('invalid', `内容疑似包含敏感信息（${findings.join('、')}），偏好与约定不能包含个人信息`);
-    // Tenant and space texts reach every member's model context: changes are audited (content by hash only),
-    // in the same transaction as the change (spec 005 AC4).
+    // Tenant and space texts reach every member's model context: changes are audited (content by a keyed MAC only),
+    // in the same transaction as the change (spec 005 AC4). The MAC is computed before the transaction (spec 020 AC13):
+    // a Transit failure is 503 crypto-unavailable with neither content nor audit changed.
+    let mac: { mac: Buffer; kekVersion: number };
+    try {
+      mac = await this.hmac.hmac(p.tenantId, Buffer.from(content, 'utf8'));
+    } catch (error) {
+      throw cryptoUnavailable(error);
+    }
     await this.tx.inTenant(p.tenantId, async () => {
       await this.store.put(p.tenantId, scope, scopeId, content, p.memberId);
-      await this.audit.record({ type: 'instructions.updated', tenantId: p.tenantId, actor: p.memberId, target: `${scope}:${scopeId}`, after: { sha256: createHash('sha256').update(content).digest('hex'), bytes: Buffer.byteLength(content, 'utf8') } });
+      await this.audit.record({ type: 'instructions.updated', tenantId: p.tenantId, actor: p.memberId, target: `${scope}:${scopeId}`, after: { hmacSha256: mac.mac.toString('base64'), kekVersion: mac.kekVersion, bytes: Buffer.byteLength(content, 'utf8') } });
     });
   }
 }

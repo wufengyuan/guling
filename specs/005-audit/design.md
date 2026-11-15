@@ -131,3 +131,7 @@ internal.yaml：createTenant、createMember、setMemberStatus、setMemberTenantR
   - 引导脚本：创建租户与管理员写 `tenant.bootstrapped` / `member.bootstrapped`，应急重置写 `member.break-glass-reset`（同一所有者事务）。
   - 冒烟的链校验在其他检查之后运行，要求条数大于 0；`audit:verify` 输出完整链头哈希与中文原因。
 
+## 修订记录（规格 020，步骤 4.3b，2026-11-15）
+
+- **指令审计载荷**（AC6 修订）：`instructions.updated` 不再记指令文本的 SHA-256，改为租户 KEK 自带的 HMAC 密钥（Transit `transit/hmac/guling-tenant-<id>`）计算的 HMAC：载荷 `after` 为 `{ hmacSha256, kekVersion, bytes }`（base64 MAC、HMAC 的 KEK 版本、UTF-8 字节数），不含原文。HMAC 在业务事务之前取得，Transit 不可用即 503 `crypto-unavailable`，内容与审计都不变（`apps/server/test/crypto-fail-closed.isolation.test.ts`、`packages/core/test/workspace.test.ts`）。剩余风险见规格 020 设计 L8（`min_decryption_version` 提高后旧版本 HMAC 不可再校验）。
+- **服务角色不能直接写 `crypto.*` 与 `data.reencrypted`**：`audit_events` 的守护触发器拒绝；这两类审计只由所有者函数（`dek_insert`、`ops_dek_rewrap`、`ops_dek_retire_current`、`ops_backfill_window`、`backfill_audit`）在同一事务写入。审计链格式不变，`audit_events` 不加密（ADR-0016、ADR-0025）。

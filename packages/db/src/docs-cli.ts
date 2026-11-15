@@ -22,7 +22,7 @@ writeFileSync(
 const dsn = `postgres://guling_owner:${encodeURIComponent(env.PG_OWNER_PASSWORD ?? '')}@postgres:5432/guling?sslmode=disable`;
 const r = spawnSync(
   'docker',
-  ['run', '--rm', '--network', 'guling_app', '-v', `${out}:/work`, '-w', '/work', '-e', `TBLS_DSN=${dsn}`, '-e', 'TBLS_DOC_PATH=/work', 'ghcr.io/k1low/tbls:v1.85.0', 'doc', '--config', '/work/.tbls.yml', '--rm-dist'],
+  ['run', '--rm', '--network', 'guling_app', '--ip', '172.30.10.15', '-v', `${out}:/work`, '-w', '/work', '-e', `TBLS_DSN=${dsn}`, '-e', 'TBLS_DOC_PATH=/work', 'ghcr.io/k1low/tbls:v1.85.0', 'doc', '--config', '/work/.tbls.yml', '--rm-dist'],
   { stdio: ['ignore', 'inherit', 'inherit'] },
 );
 if (r.status !== 0) process.exit(r.status ?? 1);

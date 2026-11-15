@@ -23,8 +23,8 @@ export class SecretsConfigError extends Error {}
 const readTrim = (file: string) => readFileSync(file, 'utf8').trim();
 
 /**
- * SECRETS_BACKEND defaults to `openbao`. The file backend is refused when NODE_ENV=production and otherwise needs
- * GULING_ALLOW_FILE_SECRETS=1 exactly. SECRETS_MAX_STALENESS must be an integer in 30–900 (default 300).
+ * SECRETS_BACKEND defaults to `openbao`. The file backend is allowed only when NODE_ENV is exactly `development` or
+ * `test` (unset, empty or anything else counts as production) and GULING_ALLOW_FILE_SECRETS=1 exactly. SECRETS_MAX_STALENESS must be an integer in 30–900 (default 300).
  */
 export function parseSecretsConfig(env: Record<string, string | undefined>, read: (file: string) => string = readTrim): SecretsConfig {
   const rawStale = env.SECRETS_MAX_STALENESS ?? '300';
@@ -32,7 +32,7 @@ export function parseSecretsConfig(env: Record<string, string | undefined>, read
   const maxStalenessSeconds = Number(rawStale);
   const backend = env.SECRETS_BACKEND ?? 'openbao';
   if (backend === 'file') {
-    if (env.NODE_ENV === 'production') throw new SecretsConfigError('SECRETS_BACKEND=file is refused in production');
+    if (env.NODE_ENV !== 'development' && env.NODE_ENV !== 'test') throw new SecretsConfigError('SECRETS_BACKEND=file needs NODE_ENV=development or test (unset counts as production)');
     if (env.GULING_ALLOW_FILE_SECRETS !== '1') throw new SecretsConfigError('SECRETS_BACKEND=file needs GULING_ALLOW_FILE_SECRETS=1 (local development only)');
     if (!env.SECRETS_DIR) throw new SecretsConfigError('SECRETS_DIR is required with SECRETS_BACKEND=file');
     return { backend: 'file', dir: env.SECRETS_DIR, maxStalenessSeconds };

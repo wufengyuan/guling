@@ -1,4 +1,5 @@
-// Spec 019 AC13 (NFR-SEC-003): the file backend is refused in production, needs GULING_ALLOW_FILE_SECRETS=1 elsewhere;
+// Spec 019 AC13 (NFR-SEC-003): the file backend only with NODE_ENV exactly development / test (unset = production) and
+// GULING_ALLOW_FILE_SECRETS=1;
 // the default backend is OpenBao, over https only.
 import { generateKeyPairSync, verify } from 'node:crypto';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -8,23 +9,24 @@ import { describe, expect, it } from 'vitest';
 import { ed25519FromRaw, FileSecrets, parseSecretsConfig, SecretsConfigError } from '../src/index.ts';
 
 const files = (f: string) => (f === 'ca' ? '-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----' : 'v');
-const fileEnv = { SECRETS_BACKEND: 'file', GULING_ALLOW_FILE_SECRETS: '1', SECRETS_DIR: '/tmp/x' };
+const fileEnv = { SECRETS_BACKEND: 'file', GULING_ALLOW_FILE_SECRETS: '1', SECRETS_DIR: '/tmp/x', NODE_ENV: 'development' };
 
 describe('NFR-SEC-003 文件后端：生产拒绝、非生产须显式开启、默认 openbao（规格 019 AC13）', () => {
   it('defaults to openbao and requires its settings', () => {
     expect(() => parseSecretsConfig({})).toThrow(/OPENBAO_ADDR is required/);
   });
 
-  it('refuses the file backend in production even when allowed', () => {
-    expect(() => parseSecretsConfig({ ...fileEnv, NODE_ENV: 'production' })).toThrow(SecretsConfigError);
+  it.each([undefined, '', 'production', 'Development', 'dev', 'staging', ' test'])('refuses the file backend unless NODE_ENV is exactly development / test (NODE_ENV %j counts as production)', (v) => {
+    const { NODE_ENV: _drop, ...rest } = fileEnv;
+    expect(() => parseSecretsConfig({ ...rest, ...(v === undefined ? {} : { NODE_ENV: v }) })).toThrow(/NODE_ENV=development or test/);
   });
 
   it.each([undefined, '0', 'true', 'yes', ' 1'])('refuses the file backend when GULING_ALLOW_FILE_SECRETS is %j', (v) => {
-    expect(() => parseSecretsConfig({ SECRETS_BACKEND: 'file', SECRETS_DIR: '/tmp/x', ...(v === undefined ? {} : { GULING_ALLOW_FILE_SECRETS: v }) })).toThrow(SecretsConfigError);
+    expect(() => parseSecretsConfig({ SECRETS_BACKEND: 'file', SECRETS_DIR: '/tmp/x', NODE_ENV: 'development', ...(v === undefined ? {} : { GULING_ALLOW_FILE_SECRETS: v }) })).toThrow(SecretsConfigError);
   });
 
-  it('accepts the file backend outside production with the explicit flag', () => {
-    expect(parseSecretsConfig(fileEnv)).toEqual({ backend: 'file', dir: '/tmp/x', maxStalenessSeconds: 300 });
+  it.each(['development', 'test'])('accepts the file backend with NODE_ENV=%s and the explicit flag', (v) => {
+    expect(parseSecretsConfig({ ...fileEnv, NODE_ENV: v })).toEqual({ backend: 'file', dir: '/tmp/x', maxStalenessSeconds: 300 });
   });
 
   it('refuses unknown backends and non-https OpenBao addresses', () => {

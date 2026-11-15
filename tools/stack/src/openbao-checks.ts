@@ -202,6 +202,56 @@ export const authMembersCheck: Check = async () => {
   }
 };
 
+/**
+ * Spec 020 AC5 (H1): each tenant's two KEKs exist, and the policies give the server the columns KEK operations but
+ * nothing on guling-handles-*, the data plane the handles operations but no columns datakey, the gateway and the
+ * archiver nothing. Short-lived child tokens with exactly one policy, revoked by accessor afterwards.
+ */
+const allow = (c: string[]) => c.includes('update');
+const deny = (c: string[]) => c.length === 1 && c[0] === 'deny';
+
+export const openbaoPoliciesCheck: Check = async () => {
+  const name = 'openbao：租户 KEK 策略（server 不能解开 guling-handles-*，data-plane 不能为列系列生成 DEK，网关与 archiver 无租户 KEK 操作）';
+  const bao = root();
+  const accessors: string[] = [];
+  try {
+    const tenant = ownerSql(runner(), "select id from tenants order by created_at limit 1;\n").trim();
+    if (!/^[0-9a-f-]{36}$/.test(tenant)) return { name, ok: false, detail: '没有租户' };
+    const keys = (['tenant', 'handles'] as const).map((k) => bao.run(['read', '-format=json', `transit/keys/guling-${k}-${tenant}`]).code === 0);
+    const caps = (policy: string, paths: string[]): string[][] => {
+      const t = JSON.parse(bao.must(['token', 'create', '-format=json', `-policy=${policy}`, '-no-default-policy', '-ttl=2m', '-orphan']).stdout) as { auth: { client_token: string; accessor: string } };
+      accessors.push(t.auth.accessor);
+      // sys/capabilities with the token in the request body (stdin), never on a command line.
+      return paths.map((p) => {
+        const r = bao.write<{ data?: Record<string, string[]> }>('sys/capabilities', { token: t.auth.client_token, paths: [p] });
+        return [...(r.data?.[p] ?? r.data?.capabilities ?? ['none'])].toSorted();
+      });
+    };
+    const T = `guling-tenant-${tenant}`;
+    const H = `guling-handles-${tenant}`;
+    const [sDk, sDe, sHm, sHdk, sHde, sHhm, sEnc, sRew] = caps('guling-server', [`transit/datakey/plaintext/${T}`, `transit/decrypt/${T}`, `transit/hmac/${T}`, `transit/datakey/plaintext/${H}`, `transit/decrypt/${H}`, `transit/hmac/${H}`, `transit/encrypt/${T}`, `transit/rewrap/${T}`]);
+    const [dHdk, dHde, dDe, dDk, dHm] = caps('guling-data-plane', [`transit/datakey/plaintext/${H}`, `transit/decrypt/${H}`, `transit/decrypt/${T}`, `transit/datakey/plaintext/${T}`, `transit/hmac/${T}`]);
+    const others = [...caps('guling-model-gateway', [`transit/decrypt/${T}`, `transit/datakey/plaintext/${H}`]), ...caps('guling-archiver', [`transit/decrypt/${T}`, `transit/decrypt/${H}`])];
+    const result = {
+      keks: keys.every(Boolean),
+      server: allow(sDk!) && allow(sDe!) && allow(sHm!) && [sHdk!, sHde!, sHhm!, sEnc!, sRew!].every(deny),
+      dataPlane: allow(dHdk!) && allow(dHde!) && allow(dDe!) && deny(dDk!) && deny(dHm!),
+      gatewayArchiver: others.every(deny),
+    };
+    return { name, ok: Object.values(result).every(Boolean), detail: JSON.stringify(result) };
+  } catch (error) {
+    return fail(name, error);
+  } finally {
+    for (const accessor of accessors) {
+      try {
+        bao.write('auth/token/revoke-accessor', { accessor });
+      } catch {
+        // expires with its 2-minute TTL
+      }
+    }
+  }
+};
+
 /** AC16: infrastructure containers have no NET_RAW in their effective capability set. */
 export const capabilitiesCheck: Check = async () => {
   const name = '基础设施容器的有效能力集不含 NET_RAW（规格 019 AC16）';

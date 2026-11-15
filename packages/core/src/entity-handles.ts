@@ -1,14 +1,23 @@
-// Entity handles in the PEP (spec 012, ADR-0019): results carry handles instead of real identifiers; declared
-// parameters carrying handles are resolved before the connector is called. Only the data plane holds the keyring.
+// Entity handles in the PEP (spec 012, ADR-0019; spec 020): results carry handles instead of real identifiers; declared
+// parameters carrying handles are resolved before the connector is called. Only the data plane holds the keyrings: the
+// HMAC handle keyring (platform master key) and the handles DEK series (KEK guling-handles-<id>, data plane only). Every
+// resolution decrypts and recomputes the HMAC handle (M1 (a)); a row not yet re-encrypted is refused.
 import { HANDLE_PATTERN, HANDLE_SCHEME, type HandleKeyring } from '@guling/crypto';
+import { COLUMNS, rowKeys } from './envelope/columns.ts';
+import type { TenantKeyring } from './envelope/keyring.ts';
+import { cryptoIntegrity, isCryptoError } from './envelope/ports.ts';
 import { DomainError } from './errors.ts';
 
 export interface HandleRow {
   handle: string;
   namespace: string;
   scheme: number;
-  sealed: Uint8Array;
+  /** The original under the handles DEK series; null for a pre-4.3b row not yet re-encrypted (resolution refuses it). */
+  sealedEnc: Uint8Array | null;
 }
+
+/** Originals are 1–1,071 bytes (the old mapping limit 1,100 minus its 29-byte overhead; spec 020 domain check). */
+export const MAX_ORIGINAL_BYTES = 1071;
 
 export interface HandleStore {
   /** Inserts new rows; returns the rows that existed before this statement and the handles it inserted. */
@@ -26,31 +35,58 @@ export interface HandleCollector {
 /** Originals shorter than this are not checked for echoes (would hit unrelated short numbers). */
 const MIN_BACKFILL = 4;
 const invalid = () => new DomainError('forbidden', '句柄无效');
+const unavailable = () => new DomainError('forbidden', '句柄暂不可用（映射尚未迁移），请稍后再试', { publicCode: 'handle-unavailable' });
 
 export class HandleService {
   private readonly keyring: HandleKeyring;
+  private readonly deks: TenantKeyring;
   private readonly store: HandleStore;
   private readonly log: (e: Record<string, unknown>) => void;
 
-  constructor(deps: { keyring: HandleKeyring; store: HandleStore; log?: (e: Record<string, unknown>) => void }) {
+  constructor(deps: { keyring: HandleKeyring; deks: TenantKeyring; store: HandleStore; log?: (e: Record<string, unknown>) => void }) {
+    if (deps.deks.purpose !== 'handles') throw new Error('HandleService needs the handles DEK series');
     this.keyring = deps.keyring;
+    this.deks = deps.deks;
     this.store = deps.store;
     this.log = deps.log ?? (() => undefined);
+  }
+
+  /** Decrypts a mapping row and checks it against its handle (HMAC recomputed); the original or a thrown refusal. */
+  private async original(tenantId: string, row: HandleRow): Promise<string> {
+    if (row.sealedEnc === null) throw unavailable();
+    let raw: string;
+    try {
+      raw = (await this.deks.open(tenantId, COLUMNS.handleSealed, rowKeys.handle(row.handle, row.namespace), null, row.sealedEnc)).toString('utf8');
+    } catch (error) {
+      if (isCryptoError(error) && error.publicCode === 'crypto-unavailable') throw error;
+      throw invalid();
+    }
+    if (this.keyring.forTenant(tenantId).handleOf(row.namespace, raw) !== row.handle) {
+      this.log({ level: 'alert', event: 'handle.integrity-failed', tenantId, namespace: row.namespace });
+      throw cryptoIntegrity(new Error('handle mapping does not match its handle'));
+    }
+    return raw;
   }
 
   collector(tenantId: string, connector: string): HandleCollector {
     const keys = this.keyring.forTenant(tenantId);
     const pending = new Map<string, { namespace: string; raw: string }>();
+    // Never the handle value in a log line (fixed with 4.3b, found while drafting spec 026): namespace and count only.
     let collided: string | undefined;
+    let tooLong = false;
     const store = this.store;
     const log = this.log;
+    const deks = this.deks;
+    const original = (row: HandleRow) => this.original(tenantId, row);
     return {
       handle(type: string, raw: string): string {
         const namespace = `${connector}:${type}`;
+        const bytes = Buffer.byteLength(raw, 'utf8');
+        if (bytes === 0 || bytes > MAX_ORIGINAL_BYTES) tooLong = true;
         const handle = keys.handleOf(namespace, raw);
         const seen = pending.get(handle);
         // Two values, one handle within one result: a collision; refused at flush, before anything is written.
-        if (seen !== undefined && (seen.namespace !== namespace || seen.raw !== raw)) collided ??= handle;
+        if (seen !== undefined && (seen.namespace !== namespace || seen.raw !== raw)) collided ??= namespace;
         else pending.set(handle, { namespace, raw });
         return handle;
       },
@@ -59,11 +95,21 @@ export class HandleService {
       },
       async flush(): Promise<void> {
         if (collided !== undefined) {
-          log({ level: 'alert', event: 'handle.collision', tenantId, handle: collided });
+          log({ level: 'alert', event: 'handle.collision', tenantId, namespace: collided, count: 1 });
           throw new Error('handle collision');
         }
+        if (tooLong) throw new DomainError('invalid', '标识长度超出范围');
         if (pending.size === 0) return;
-        const rows: HandleRow[] = [...pending].map(([handle, p]) => ({ handle, namespace: p.namespace, scheme: HANDLE_SCHEME, sealed: keys.seal(handle, p.namespace, p.raw) }));
+        const entries = [...pending];
+        const seal = (lease: Awaited<ReturnType<TenantKeyring['prepare']>>) =>
+          entries.map(([handle, p]): HandleRow => ({ handle, namespace: p.namespace, scheme: HANDLE_SCHEME, sealedEnc: deks.seal(lease, COLUMNS.handleSealed, rowKeys.handle(handle, p.namespace), null, Buffer.from(p.raw, 'utf8')) }));
+        let rows: HandleRow[];
+        try {
+          rows = seal(await deks.prepare(tenantId, entries.length));
+        } catch (error) {
+          if (!(error instanceof Error) || error.name !== 'QuotaExceeded') throw error;
+          rows = seal(await deks.prepare(tenantId, entries.length));
+        }
         const { existing, inserted } = await store.save(tenantId, rows);
         const done = new Set(inserted);
         const found = new Map(existing.map((r) => [r.handle, r]));
@@ -75,12 +121,14 @@ export class HandleService {
           const row = found.get(handle);
           let same = false;
           try {
-            same = row !== undefined && row.scheme === HANDLE_SCHEME && row.namespace === p.namespace && keys.open(handle, p.namespace, row.sealed) === p.raw;
-          } catch {
+            same = row !== undefined && row.scheme === HANDLE_SCHEME && row.namespace === p.namespace && (await original(row)) === p.raw;
+          } catch (error) {
+            // Not yet re-encrypted or Transit down: refuse the result without calling it a collision.
+            if (error instanceof DomainError && (error.publicCode === 'handle-unavailable' || error.publicCode === 'crypto-unavailable')) throw error;
             same = false;
           }
           if (!same) {
-            log({ level: 'alert', event: 'handle.collision', tenantId, handle });
+            log({ level: 'alert', event: 'handle.collision', tenantId, namespace: p.namespace, count: 1 });
             throw new Error('handle collision or unreadable mapping');
           }
         }
@@ -96,7 +144,6 @@ export class HandleService {
     const wanted = Object.entries(handleParams ?? {}).filter(([param]) => Object.hasOwn(args, param) && typeof args[param] === 'string' && HANDLE_PATTERN.test(args[param]));
     const resolved = new Map<string, string>();
     if (wanted.length === 0) return { args, resolved };
-    const keys = this.keyring.forTenant(tenantId);
     const rows = new Map((await this.store.load(tenantId, wanted.map(([p]) => args[p] as string))).map((r) => [r.handle, r]));
     const out: Record<string, unknown> = { ...args };
     for (const [param, type] of wanted) {
@@ -104,12 +151,7 @@ export class HandleService {
       const namespace = `${connector}:${type}`;
       const row = rows.get(handle);
       if (row === undefined || row.scheme !== HANDLE_SCHEME || row.namespace !== namespace) throw invalid();
-      let raw: string;
-      try {
-        raw = keys.open(handle, namespace, row.sealed);
-      } catch {
-        throw invalid();
-      }
+      const raw = await this.original(tenantId, row);
       out[param] = raw;
       resolved.set(raw, handle);
     }

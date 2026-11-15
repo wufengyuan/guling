@@ -171,6 +171,64 @@ pnpm audit:ack --tenant <租户代码> --archive <序号> --objects-file <文件
 
 **宿主机开发模式**：`pnpm stack:dev-secrets` 以本地运维令牌读取当前数据库口令写入 `.generated/dev-secrets/`（0700）；服务以 `SECRETS_BACKEND=file GULING_ALLOW_FILE_SECRETS=1 SECRETS_DIR=<目录>` 运行（目录布局见 `packages/secrets/src/file.ts`）。测试与基准以所有者经 dev-ports 连接后切换到各服务角色（`options=-c role=…`）。
 
+## 列级信封加密（规格 020，步骤 4.3b，ADR-0025）
+
+### 命令
+
+| 命令 | 作用 |
+|---|---|
+| `pnpm crypto:backfill status [--pending]` | 剩余明文行数（按列）；`--pending` 按租户列出未结束的待办与写操作**计数**（不含内容）；回填身份的状态 |
+| `pnpm crypto:backfill prepare --until <时间> --ticket <工单号>` | 开启回填窗口（≤ 24 小时）：每个租户写审计 `crypto.backfill-window`、`guling_backfill` 改为 `LOGIN`、`pg_hba` 包含文件写入该角色一行并重载、写策略与 AppRole `guling-backfill`（地址 172.30.10.16/32，`secret_id_ttl 24h`、`secret_id_num_uses 3`、`token_ttl 1h`、`token_max_ttl 24h`）、数据库引擎 `allowed_roles` 加入静态角色（创建即轮换）、引导文件 0400；任一步失败即全部撤销并删除文件 |
+| `pnpm crypto:backfill prepare --extend --ticket <工单号>` | 每次延长 24 小时并签发新 `secret_id`（旧的按访问器销毁），累计不超过开启后 7 天；到达上限须 `finish`（或 `abort`）后重新 `prepare` |
+| `pnpm crypto:backfill run` | 以一次性身份运行回填容器；退出码 0 完成、1 错误或自检失败（同时销毁 `secret_id`）、2 参数或环境不允许、3 仍有未结束的待办或写操作（系统保持回填窗口模式：server、data-plane 运行，archiver 停止） |
+| `pnpm crypto:backfill finish --ticket …` / `abort --ticket …` | 撤销身份：移出 `allowed_roles`、删除静态角色、AppRole（含全部 `secret_id`）与策略、删除引导文件、`NOLOGIN`、清空 `pg_hba` 行并重载、关闭窗口（每个租户写审计）。`finish` 在任何明文行剩余时拒绝 |
+| `docker compose exec data-plane node src/backfill-handles.ts` | 句柄映射回填（data-plane 身份，先于业务列）：旧方案解密 → 重算 HMAC 句柄核对 → 句柄 DEK 加密 → 自检 → 写入；任何不符即中止 |
+| `pnpm secrets:rotate tenant-kek --tenant <代码> [--purpose columns\|handles]` | 租户 KEK 新版本；之后新建的 DEK 以新版本包装 |
+| `pnpm crypto:rewrap --tenant <代码> \| --all [--purpose …]` | 运维令牌 Transit `rewrap`，所有者经 `ops_dek_rewrap` 比较并替换，旧包装写入 `tenant_data_key_wraps`，审计 `crypto.dek-rewrapped` |
+| `pnpm crypto:verify-keys --tenant <代码> \| --all [--wait]` | 各系列已被服务核验（解包并核对 KCV）的行数；`--wait` 等到全部完成（超时非零） |
+| `pnpm secrets:retire tenant-kek --tenant <代码> --purpose … --below <N>` | 仍有 `kek_version < N` 或未核验的行即拒绝；否则 `min_decryption_version = N`。**退役前先做一次 OpenBao 快照** |
+| `pnpm crypto:rotate-dek --tenant <代码> [--purpose …]` | 退役当前 DEK 版本；写入方随后创建新版本 |
+| `pnpm crypto:residue-drill seed \| verify` | 本地明文残留演练（阳性对照、`VACUUM FULL` 后数据文件 0 次、`pg_wal` 次数如实记录） |
+
+`secret_id_ttl` 并不精确（过期后到 OpenBao 清理任务运行前仍可登录，实测约 40–60 秒），因此 `finish` / `abort` / 失败路径一律按访问器销毁 `secret_id`；身份的实际期限按"TTL + 约 1 分钟"计。
+
+### 生产回填仪式（存量数据卷）
+
+1. **先排空**：`pnpm crypto:backfill status --pending`，通知租户管理员处理未结束的待办；未结束的写操作到达终态或由既有清扫对账为 `unknown`。
+2. 停止 archiver；`migrate --to 0019`；只启动 server 与 data-plane（维护任务为每个租户建好两个系列的 DEK）。
+3. 句柄子命令；`crypto:backfill prepare`（根令牌与离线所有者凭据）→ `run`（退出码 3：排空后重跑）→ `finish`。
+4. 停止 server 与 data-plane；迁移 0020（停机，见下）；启动全部服务；明文残留处置。
+5. 已被 v1 叶子覆盖的会话事件在生产中**一律拒绝**回填；`--allow-covered` 只在 `NODE_ENV` 明确为 development / test、`GULING_ALLOW_COVERED_BACKFILL=1` 且给出 `--ticket` 时生效（非生产数据卷，这些会话随后不能被清理）。
+
+**0020 的停机**：计数扫描、8 个必填密文列的 `VALIDATE`、长度约束的 `VALIDATE` 与 `analyze` 各为一次全表扫描，停机时间与表大小成正比；按规格 020 T001 在合成大表上的测量估算（见规格 020 设计"待决问题"第 1 条的实测记录），先在预生产以同等数据量演练。
+
+### server 被攻破后的处置手册
+
+1. 封存或吊销 server 的 AppRole，重建主机；
+2. 对每个租户：`secrets:rotate tenant-kek` → `crypto:rewrap` → `crypto:verify-keys --wait` → OpenBao 快照 → `secrets:retire tenant-kek --below <新版本>` → `crypto:rotate-dek`；
+3. 检查最新检查点中的 `dek-unaudited` 断点；
+4. 如实记录：攻击期间 server 能解包的列 DEK 所加密的历史数据不可补救；句柄系列不受影响（server 对句柄 KEK 没有解密能力）。
+
+### 明文残留处置与记录
+
+回填完成、0020 执行后：对 `sessions`、`session_events`、`approvals`、`tool_writes`、`space_grants`、`break_glass`、`entity_handles` 执行 `VACUUM FULL`（大表可用 `pg_repack`）；`CHECKPOINT`；`select pg_switch_wal()`。另须覆盖：流复制备库（同样重写或从 0020 之后的基础备份重建）、PITR 基础备份与归档 WAL（按保留期销毁）、文件系统释放的块（依赖数据盘加密，否则覆写空闲空间）、语句与慢查询日志（`log_statement`、`log_min_duration_statement`、`auto_explain` 的历史输出）。登记模板：执行人、日期、最后一份含明文的备份与 WAL 的到期日；此前 R12 记为"新数据与在线数据已消除"。
+
+**快照时机**：新建租户、KEK 轮换与重新包装之后尽快做 OpenBao 快照；退役 KEK 版本之前必须快照（恢复到更早的快照会使之后创建的 KEK 不可用）。
+
+### 告警
+
+| 告警 | 含义与处置 |
+|---|---|
+| `crypto.unavailable` | Transit 拒绝或不可达且缓存未命中：读写 503，排查 OpenBao |
+| `crypto.dek-unavailable` | 没有可用 DEK 版本（data-plane 不创建列 DEK：检查 server 的维护任务） |
+| `crypto.integrity-failed`、`handle.integrity-failed` | 密文认证、KCV、算法或句柄 HMAC 不符：按安全事件处理（只含租户、表、列、行键与原因码） |
+| `crypto.dek-mismatch` | 检查点 DEK 核对发现断点（替换、缺失、版本缺口、无审计的新版本）；核实后以 `pnpm audit:ack --dek <purpose>:<版本>` 重新确立基线 |
+| `crypto.dek-create-failed`、`crypto.dek-churn` | DEK 创建失败（维护任务每 10 分钟重试）；24 小时内同系列新建超过 3 个版本 |
+| `crypto.backfill-identity-outside-window` | 窗口外可登录的 `guling_backfill` 或其 `pg_hba` 行：立即 `abort` 并调查 |
+| `archive.backfill-pending` | 明文列仍存在，archiver 拒绝启动（`GULING_ALLOW_PLAINTEXT_ARCHIVE` 只在 development / test 生效） |
+| `session.event-truncated` | 会话事件载荷超过 1 MiB 被截断（工具事件为 alert） |
+| `session.event-lost` | 本轮某个事件无法加密或写入：本轮已取消、会话已中断 |
+
 ## 配置项
 
 四个 OpenBao 客户端（server、data-plane、模型网关、archiver，规格 019）共用：

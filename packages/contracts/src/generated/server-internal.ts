@@ -34,6 +34,7 @@ export interface paths {
          * 创建待办（向用户提问，或写操作审批）
          * @description `approvalId` 由 data-plane 预先生成，作为幂等键：同一 `approvalId` 已存在时直接返回该待办（规格 010）。
          *     `write` 类在同一事务中保存写操作参数（`tool_writes`）并写审计。
+         *     规格 020：标题、问题、候选答案与写操作参数以租户列 DEK 加密后入库；租户密钥不可用时返回 503 `crypto-unavailable`，什么也不写。
          *
          */
         post: operations["createApproval"];

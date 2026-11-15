@@ -180,7 +180,7 @@ roadmap-step: 4.3b（见 docs/06-roadmap/step-4.3-split.md）
 
   | 主体 | 增加 / 修改 | 仍不允许（示例） |
   |---|---|---|
-  | server | `transit/datakey/plaintext/guling-tenant-*`、`transit/decrypt/guling-tenant-*`、`transit/hmac/guling-tenant-*`（update）；`transit/keys/guling-tenant-*`（create、read）与 `transit/keys/guling-handles-*`（create），取代规格 019 的 `transit/keys/+` | **任何 `guling-handles-*` 的 `decrypt` / `datakey` / `hmac`**；`transit/encrypt/*`；`transit/rewrap/*`；`transit/datakey/wrapped/*` |
+  | server | `transit/datakey/plaintext/guling-tenant-*`、`transit/decrypt/guling-tenant-*`、`transit/hmac/guling-tenant-*`（update）；保留规格 019 的 `transit/keys/+`，能力改为 `update`、`read`（带 `allowed_parameters` / `denied_parameters`），用于创建 `guling-tenant-<id>` 与 `guling-handles-<id>` 并读取元数据（设计 T001 O7 修订：不改为 `transit/keys/guling-*-*` 前缀通配） | **任何 `guling-handles-*` 的 `decrypt` / `datakey` / `hmac`**；`transit/encrypt/*`；`transit/rewrap/*`；`transit/datakey/wrapped/*` |
   | data-plane | `transit/decrypt/guling-tenant-*`；`transit/datakey/plaintext/guling-handles-*`、`transit/decrypt/guling-handles-*`；`transit/keys/guling-tenant-*`、`transit/keys/guling-handles-*`（read） | `guling-tenant-*` 的 `datakey`；`hmac`；`encrypt`；`rewrap` |
   | model-gateway、archiver | 无 | 任何 `guling-tenant-*` / `guling-handles-*` 操作 |
   | `guling-ops` | `transit/rewrap/guling-tenant-*`、`transit/rewrap/guling-handles-*`（update） | `decrypt`、`datakey`、`hmac` |

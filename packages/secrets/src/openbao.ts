@@ -1,8 +1,9 @@
 // OpenBao client for the services (spec 019, ADR-0024): AppRole login with renewal and re-login, KV v2 reads, Transit
 // sign / public keys / tenant KEK creation, database static-role credentials, and the health probe that turns a sealed,
 // revoked, uninitialised or long-unreachable OpenBao into a fatal stop (NFR-SEC-003: never keep going on a cache).
-import type { DbPassword, DbRole, SecretMount, SecretsFatalReason, SecretsHealth, SecretSource, TransitKeys, TransitSignature, TransitSigner } from '@guling/core';
-import { tenantKeyName } from '@guling/core';
+import type { DbPassword, DbRole, DekPurpose, DekWrapper, SecretMount, SecretsFatalReason, SecretsHealth, SecretSource, TenantHmac, TransitKeys, TransitSignature, TransitSigner } from '@guling/core';
+import { handlesKeyName, tenantKeyName } from '@guling/core';
+import { TransitDekWrapper, TransitTenantHmac, type TransitDataApi } from './transit-data-keys.ts';
 import { BaoTransportError, type Transport } from './transport.ts';
 
 export type Log = (e: Record<string, unknown>) => void;
@@ -32,7 +33,17 @@ export function classifyHealth(status: number | 'error'): HealthClass {
 
 const PATH = /^[A-Za-z0-9][A-Za-z0-9_.\-/]{0,200}$/;
 const KEY = /^guling-[a-z0-9-]{1,80}$/;
-const DB_ROLES: readonly DbRole[] = ['guling-app', 'guling-dataplane', 'guling-gateway', 'guling-archiver'];
+const DB_ROLES: readonly DbRole[] = ['guling-app', 'guling-dataplane', 'guling-gateway', 'guling-archiver', 'guling-backfill'];
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+/** The only paths transitData reaches (spec 020): data keys, decrypt, hmac and key metadata of the two tenant KEKs. */
+const DATA_POST = new RegExp(`^transit/(?:(?:datakey/plaintext|decrypt)/guling-(?:tenant|handles)-${UUID}|hmac/guling-tenant-${UUID}/sha2-256)$`);
+const DATA_GET = new RegExp(`^transit/keys/guling-(?:tenant|handles)-${UUID}$`);
+
+/** Envelope-encryption keys of a secret backend (spec 020): one DekWrapper per series, the columns-KEK HMAC. */
+export interface EnvelopeKeys {
+  dekWrapper(purpose: DekPurpose): DekWrapper;
+  tenantHmac(): TenantHmac;
+}
 
 export interface OpenBaoClientOptions {
   transport: Transport;
@@ -50,7 +61,7 @@ interface Token {
   loginTtl: number;
 }
 
-export class OpenBaoClient implements SecretSource, TransitSigner, TransitKeys, DbPassword, SecretsHealth {
+export class OpenBaoClient implements SecretSource, TransitSigner, TransitKeys, DbPassword, SecretsHealth, TransitDataApi, EnvelopeKeys {
   private readonly t: Transport;
   private readonly opts: OpenBaoClientOptions;
   private readonly log: Log;
@@ -62,6 +73,8 @@ export class OpenBaoClient implements SecretSource, TransitSigner, TransitKeys, 
   private probeTimer: NodeJS.Timeout | undefined;
   private renewTimer: NodeJS.Timeout | undefined;
   private readonly passwords = new Map<DbRole, string>();
+  private readonly wrappers = new Map<DekPurpose, DekWrapper>();
+  private hmacImpl: TenantHmac | undefined;
 
   constructor(opts: OpenBaoClientOptions) {
     this.t = opts.transport;
@@ -235,6 +248,33 @@ export class OpenBaoClient implements SecretSource, TransitSigner, TransitKeys, 
   async createTenantKey(tenantId: string): Promise<void> {
     // The name is built and checked here (spec 019 AC3); the policy allows only type=aes256-gcm96.
     await this.call('POST', `transit/keys/${tenantKeyName(tenantId)}`, 'transit:tenant-key', { type: 'aes256-gcm96' });
+  }
+
+  async createHandlesKey(tenantId: string): Promise<void> {
+    // Spec 020: created by the server through transit/keys/+ (same parameter limits as the tenant KEK).
+    await this.call('POST', `transit/keys/${handlesKeyName(tenantId)}`, 'transit:handles-key', { type: 'aes256-gcm96' });
+  }
+
+  /**
+   * Spec 020 data-key calls for TransitDekWrapper / TransitTenantHmac: only datakey/plaintext, decrypt and hmac (POST)
+   * and key metadata (GET) of guling-tenant-<uuid> / guling-handles-<uuid>; anything else is refused locally. The error
+   * names the operation only (no tenant id, no value).
+   */
+  async transitData(method: 'GET' | 'POST', path: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const ok = method === 'POST' ? DATA_POST.test(path) : DATA_GET.test(path);
+    const what = `transit:${path.split('/').slice(1, path.startsWith('transit/datakey/') ? 3 : 2).join('/')}`;
+    if (!ok) throw new SecretsUnavailableError('malformed', what);
+    return this.call(method, path, what, body);
+  }
+
+  dekWrapper(purpose: DekPurpose): DekWrapper {
+    let w = this.wrappers.get(purpose);
+    if (!w) this.wrappers.set(purpose, (w = new TransitDekWrapper(this, purpose)));
+    return w;
+  }
+
+  tenantHmac(): TenantHmac {
+    return (this.hmacImpl ??= new TransitTenantHmac(this));
   }
 
   async current(role: DbRole): Promise<string> {

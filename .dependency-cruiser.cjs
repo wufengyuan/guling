@@ -2,6 +2,13 @@
 module.exports = {
   forbidden: [
     {
+      name: 'legacy-handle-opener-only-in-backfill',
+      comment: '旧句柄方案解密只被一次性回填子命令引用（规格 020 M2；步骤 4.3c 删除）',
+      severity: 'error',
+      from: { pathNot: ['^apps/data-plane/src/backfill-handles\\.ts$', '^packages/crypto/src/legacy-handles\\.ts$', '/test/'] },
+      to: { path: '^packages/crypto/src/legacy-handles\\.ts$' },
+    },
+    {
       name: 'kernel-isolation',
       comment: '只有 packages/kernel-dsh 可以依赖 DSH 包',
       severity: 'error',

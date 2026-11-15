@@ -10,6 +10,7 @@ import { composeRunner } from './runner.ts';
 import { Bao, configureOpenBao, openbaoUp, pathsOf, rootToken } from './openbao.ts';
 import { REALM_FILE } from './keycloak-realm.ts';
 import { runChecks } from './smoke.ts';
+import { PendingBackfill, upgradePlaintextVolume } from './upgrade.ts';
 
 import { COMPOSE_DIR as composeDir, composeArgs, ENV_PATH as envPath, ROOT as root } from './compose.ts';
 
@@ -60,8 +61,11 @@ switch (command) {
       }
       if (compose(['up', '-d', '--wait', 'postgres']) !== 0) throw new Error('postgres 未就绪');
       await openbaoUp(runner, paths);
-      if (compose(['run', '--rm', '--no-deps', 'migrate']) !== 0) throw new Error('迁移失败');
+      // Spec 020 AC9: up to 0019 first; an existing volume with plaintext goes through the backfill before 0020.
+      if (compose(['run', '--rm', '--no-deps', '-e', 'GULING_MIGRATE_TO=0019', 'migrate']) !== 0) throw new Error('迁移失败（至 0019）');
       const { seaweedRenewed } = configureOpenBao(runner, paths, { env, policyDir: resolve(composeDir, 'openbao/policies') });
+      upgradePlaintextVolume(runner, paths, compose);
+      if (compose(['run', '--rm', '--no-deps', 'migrate']) !== 0) throw new Error('迁移失败');
       let code = compose(['up', '-d', '--wait', '--remove-orphans', '--scale', 'archiver=0', ...rest]);
       if (code !== 0) throw new Error('服务启动失败');
       // New certificates / JWT keys (spec 019 AC12): restart, then wait until healthy again.
@@ -80,7 +84,7 @@ switch (command) {
       if (existsSync(resolve(composeDir, '.generated/secrets/audit_signing_key'))) console.log('提示：.generated/secrets/audit_signing_key 是规格 018 的文件签名私钥，已不再使用；按运维文档"旧审计签名私钥的销毁"处理（本命令不自动删除）。');
     } catch (error) {
       console.error(`启动失败：${(error as Error).message}`);
-      process.exit(1);
+      process.exit(error instanceof PendingBackfill ? 3 : 1);
     }
     // Bind-mounted edge config changes do not recreate the container: reload nginx explicitly.
     const edgeRunning = spawnSync('docker', composeArgs(['ps', '--status', 'running', '-q', 'edge']), { cwd: root, encoding: 'utf8' }).stdout?.trim();

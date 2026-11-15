@@ -19,7 +19,7 @@ export {
   type PoolOptions,
   type RuntimeLauncher,
 } from './runtime-pool.ts';
-export { EventLog, SessionService, type EventStore, type Purpose, type SessionBreakGlass, type SessionConfig, type SessionRecord, type SessionStatus, type SessionStore, type SessionSweepSource, type StoredEvent } from './sessions.ts';
+export { boundedPayload, EventLog, SessionService, type EventStore, type Purpose, type SessionBreakGlass, type SessionConfig, type SessionRecord, type SessionStatus, type SessionStore, type SessionSweepSource, type StoredEvent } from './sessions.ts';
 export {
   APPROVAL_STATUSES,
   ApprovalService,
@@ -70,7 +70,7 @@ export {
 export { ACCESS_POLICY, POLICY_PURPOSES, checkPolicy, isChecked, type AccessPolicy, type PurposeRule } from './access-policy.ts';
 export { DATA_LEVELS, DECISION_KINDS, HANDLE_LEVEL, REASON, IDENTIFYING_PARAM_WORDS, createPdp, identifyingArgsOf, normaliseParamName, redact, undeclaredIdentifyingParamNames, rulePdp, toolMetaProblem, type DataLevel, type Decision, type DecisionKind, type Pdp, type PolicyInput, type Scope, type ToolDescriptor, type ToolKind } from './tool-policy.ts';
 export { GatewayRefusal, ToolBusService, createRuleInputGuard, passThroughGuard, ruleInputGuard, type ApprovalGateway, type BreakGlassLookup, type ConnectorClaims, type ConnectorInvoker, type ConnectorResult, type DecisionEvents, type InputGuard, type PepDecisionPayload, type ToolCallResult, type ToolCatalog, type ToolContext, type ToolContextSource, type ToolWriteRecord, type ToolWriteStatus, type ToolWriteStore, type ToolWriteSweepSource, type WriteExecutor, type WriteOutcome } from './tool-bus.ts';
-export { HandleService, type HandleCollector, type HandleRow, type HandleStore } from './entity-handles.ts';
+export { HandleService, MAX_ORIGINAL_BYTES, type HandleCollector, type HandleRow, type HandleStore } from './entity-handles.ts';
 export { compileFormats, idCardCheckDigit, scanRequest, type EgressHit, type IdentifierFormat } from './egress-guard.ts';
 export { DEFAULT_MODEL, GatewayError, ModelGatewayService, ModelKeySource, type GatewayAuth, type ModelKeyReader, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type ResolvedRoute, type UsageOutcome, type UsageRow, type UsageSink } from './model-gateway.ts';
 export { INJECTION_PLACEHOLDER, INJECTION_RULES, MAX_INSPECTED_PARTS, inspectText, inspectValue, metadataProblem, parseInternalDomains, type GuardOptions, type InjectionHit } from './injection-guard.ts';
@@ -147,6 +147,19 @@ export {
   segmentOf,
   sessionEventHash,
   sessionSegmentProblem,
+  reconcileDeks,
+  compareKeys,
+  isDekBreak,
+  DEK_BREAK_REASONS,
+  SESSEV_V2,
+  type ChainBreak,
+  type DekBreak,
+  type DekBreakReason,
+  type DekKeyRecord,
+  type DekLedgerRow,
+  type DekAuditEvent,
+  type DekReconciliation,
+  type ResolvedBreak,
   type AckKind,
   type AckRef,
   type BreakReason,
@@ -165,6 +178,7 @@ export type {
   CheckpointKeysPort,
   CheckpointSignerPort,
   CheckpointStore,
+  DekLedger,
   NewCheckpoint,
   ObjectHead,
   ObjectVersion,
@@ -181,4 +195,5 @@ export type {
 export { ArchiveService, DAY_MS, checkpointProblems, type ArchiveConfig, type ArchiveLog, type RoundResult, type TenantRound } from './archive/service.ts';
 export { CASE_REF, ForensicService, MAX_PACKAGE_PLAINTEXT, type ForensicExportRequest, type ForensicPackage, type ForensicReader, type ForensicSnapshot } from './archive/forensic.ts';
 export { ArchiveConsoleService, type ArchiveStatusStore, type AuditVerificationResult, type RetentionView, type VerifyMode, type VerifyReason } from './archive/console.ts';
-export { AUDIT_CHECKPOINT_KEY, MODEL_TOKEN_KEY, tenantKeyName, type DbPassword, type DbRole, type SecretMount, type SecretSource, type SecretsFatalReason, type SecretsHealth, type TransitKeys, type TransitSignature, type TransitSigner } from './secrets.ts';
+export { AUDIT_CHECKPOINT_KEY, MODEL_TOKEN_KEY, handlesKeyName, tenantKeyName, type DbPassword, type DbRole, type SecretMount, type SecretSource, type SecretsFatalReason, type SecretsHealth, type TransitKeys, type TransitSignature, type TransitSigner } from './secrets.ts';
+export * from './envelope/index.ts';

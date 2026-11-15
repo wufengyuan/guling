@@ -208,7 +208,7 @@ adrs: [ADR-0024, ADR-0019, ADR-0020, ADR-0021, ADR-0023, ADR-0009]
 - **配置校验**：
   - `SECRETS_BACKEND` 默认 `openbao`；
   - `SECRETS_MAX_STALENESS` 必须是 30–900 之间的整数，否则拒绝启动；
-  - `NODE_ENV=production` 时 `file` 一律拒绝；其他环境另需 `GULING_ALLOW_FILE_SECRETS=1`。
+  - `NODE_ENV` 不是明确的 `development` 或 `test` 时 `file` 一律拒绝（未设置视为生产）；另需 `GULING_ALLOW_FILE_SECRETS=1`（规格 020 审查修订）。
 - **致命处理**：组合根注册的 `onFatal` 记 `level: alert` 日志后 `process.exit(75)`。不尝试优雅排空：拿不准就停。
 - **缓存**：
   - 启动读取的密钥常驻内存；
@@ -557,7 +557,7 @@ T002 以语句清单测试为准：发现矩阵外的实际需要时回到本设
 | AC10 | `packages/secrets/test/fail-closed.test.ts` · `NFR-SEC-003`：200 / 429 / 473 正常；472 / 501 / 503 致命；未知非 200 状态码（如 418、500）、超时、TLS 失败按不可达计时；`lookup-self` 403 致命；`SECRETS_MAX_STALENESS` 越界拒绝启动；冒烟 `openbaoSealCheck`（封存 → 四个服务退出 → 解封 → 恢复） |
 | AC11 | 冒烟日志与 `docker inspect` 扫描（秘密集合含所有者口令、`secret_id`、解封密钥、根令牌、KV 值、JWT 密钥）；`packages/secrets/test/cmdline-leak.isolation.test.ts`（实现中调整的位置）· `NFR-SEC-002 引导与 secrets:* 期间宿主 ps 与容器 /proc/*/cmdline、/proc/*/environ 中不出现秘密值`；`NFR-SEC-002` 隔离泄漏扫描 |
 | AC12 | 冒烟 `seaweedGrpcMtlsCheck`（无证书、非允许通用名的 18333 连接被拒；不带 JWT 的 volume 写入被拒；不带 JWT 的 filer HTTP 写入与删除被拒）；`archiveCheck` 照常；`tools/stack/test/seaweed-security.test.ts` · 续期阈值 |
-| AC13 | `packages/secrets/test/file-backend.test.ts` · `NFR-SEC-003 文件后端：生产拒绝、非生产须显式开启、默认 openbao` |
+| AC13 | `packages/secrets/test/file-backend.test.ts` · `NFR-SEC-003 文件后端：生产拒绝、非生产须显式开启、默认 openbao`（`NODE_ENV` 须明确为 development / test） |
 | AC16 | 冒烟 `capabilitiesCheck`：postgres、valkey、seaweedfs、openbao 的有效能力集不含 `NET_RAW` |
 | AC14 | `tools/stack/test/secrets-cli.test.ts`（每个命令；`approle` 轮换后旧令牌失效）；冒烟中执行一次 `secrets:rotate db-guling-gateway` 与 `model-token` 后请求照常 |
 | AC15 | `pnpm secrets:restore-drill`（本地，T011 执行并记录）；`tools/stack/test/secrets-cli.test.ts` › `REQ-OPS-004 快照（规格 019 AC15）` · 快照命令输出与哈希 |
@@ -657,3 +657,11 @@ T002 以语句清单测试为准：发现矩阵外的实际需要时回到本设
   - **引导与播种清单**：本地合成数据源口令（`synthetic-demo1`、`synthetic-demo2` 各三个角色）由 `stack:up` 生成、经标准输入播种；泄漏扫描覆盖这些口令；新运维命令 `pnpm secrets:lake-source`（`guling-ops` 的 `platform/data/*` 写权限已覆盖，不改运维策略）。
   - **授权矩阵**：新表 `connector_usage`（迁移 0026）只授予 `guling_dataplane`（select、insert、update `calls` / `narrow`、delete）。
   - **compose secret 例外**：`lake-synthetic` 的 `/run/secrets`（所有者与六个角色口令，仅 profile `dev`）登记到 `compose-secrets.test.ts`。
+- 2026-11-15 规格 020（步骤 4.3b）的连带修订：
+  - **策略增量**：server 增加 `transit/datakey/plaintext|decrypt|hmac/guling-tenant-*`；**保留** `transit/keys/+`，能力改为 `["update", "read"]`（仍带本设计的 `allowed_parameters` / `denied_parameters`），用于创建 `guling-tenant-<id>` 与 `guling-handles-<id>` 并读取元数据——不改为 `transit/keys/guling-*-*` 前缀通配（规格 020 T001 O7：只读前缀通配遮住 `+` 的创建，带 `update` 的前缀通配压过 `/rotate` 拒绝）；server 对 `guling-handles-*` 没有 `decrypt` / `datakey` / `hmac`。data-plane 增加 `transit/decrypt/guling-tenant-*`、`transit/datakey/plaintext|decrypt/guling-handles-*` 与两类 KEK 的元数据读取；`guling-ops` 增加两类 KEK 的 `rewrap`；新增一次性 AppRole `guling-backfill`。
+  - **引导**：为每个已有租户另建句柄 KEK `guling-handles-<id>`；新租户由 server 创建两个 KEK。
+  - **`pg_hba` 窗口行**：`include_if_exists /var/lib/postgresql/data/guling_backfill_hba.conf`，只在回填窗口内含 `guling_backfill` 从 172.30.10.16 连接的一行。
+  - **`pg_auth_members` 基线**：0019 至 0020 之间多一行（`guling_bao` 对 `guling_backfill` 的 `ADMIN OPTION`）。
+  - **授权矩阵**：服务角色只写密文列（`*_enc`），明文列在 0019 之后只读、0020 删除；`tenant_data_keys` 的限制性 RLS 与列级授权；archiver 对 `session_events` 与 `tenant_data_keys` 列级只读（`grants.isolation.test.ts`）。
+  - **文件后端（AC13 修订）**：只在 `NODE_ENV` 明确为 `development` 或 `test` 且 `GULING_ALLOW_FILE_SECRETS=1` 时可用；`NODE_ENV` 未设置或为其他值一律视为生产并拒绝（取代"`NODE_ENV=production` 时拒绝"；`packages/secrets/test/file-backend.test.ts`）。
+- 2026-11-15 注记（规格 032 草稿，ADR-0037 对 ADR-0024 的修订）：授权矩阵增加——`guling_archiver`：`purge_erased_tenant(uuid)` 的 execute（受控函数，前置在函数内核对）；archiver 的 S3 身份：归档桶的 `DeleteObject` / `DeleteObjectVersion`（只用于已清除租户、对象锁到期的对象）；`guling_app`、`guling_dataplane`：`memory_claim_next` / `member_erase`、`handle_erase` / `handle_expire` / `memory_touch` 等（规格 032 设计"数据改动"）。OpenBao 策略矩阵增加——`guling-ops` 对 `platform/{data,destroy,delete,metadata,undelete}/server/kek-sm/*`、`…/server/hmac-sm/*`、`…/data-plane/kek-sm/*` 逐条显式拒绝（同一策略内首个通配最靠后的规则优先，不能用 `+` 合写）；新策略 `guling-erased-tenants` 附加到 server 与 data-plane。实现随 5.3。

@@ -4,7 +4,7 @@ import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Database, MIGRATIONS_DIR, migrate } from '../src/index.ts';
+import { Database, envelopeMode, MIGRATIONS_DIR, migrate } from '../src/index.ts';
 import { localDbConfig } from '../src/local.ts';
 
 const db = new Database(localDbConfig());
@@ -74,7 +74,7 @@ describe('REQ-TEN-001 行级安全', () => {
   it('spec 003 tables: tenant A can neither read nor write tenant B rows', async () => {
     const { session, instance } = await newSession('b');
     await db.withTenant(T.b.id, async (tx) => {
-      await tx.query("insert into session_events (tenant_id, session_id, seq, type, payload) values ($1, $2, 1, 'user.message', '{}')", [T.b.id, session]);
+      await tx.query("insert into session_events (tenant_id, session_id, seq, type, payload_enc) values ($1, $2, 1, 'user.message', decode(repeat('01', 40), 'hex'))", [T.b.id, session]);
       await tx.query("insert into instruction_texts (tenant_id, scope, scope_id, content, updated_by) values ($1, 'space', $2, 'b', $3)", [T.b.id, ids.spaceB, ids.memberB]);
     });
     const asA = (sql: string, params: unknown[]) => db.withTenant(T.a.id, async (tx) => (await tx.query(sql, params)).rows);
@@ -84,24 +84,24 @@ describe('REQ-TEN-001 行级安全', () => {
     expect(await asA('select 1 from instruction_texts where scope_id = $1', [ids.spaceB])).toEqual([]);
     expect(await asA("update sessions set status = 'closed' where id = $1 returning id", [session])).toEqual([]);
     expect(await asA("update kernel_instances set status = 'stopped' where id = $1 returning id", [instance])).toEqual([]);
-    await expect(asA("insert into session_events (tenant_id, session_id, seq, type, payload) values ($1, $2, 2, 'x', '{}')", [T.b.id, session])).rejects.toThrow(/row-level security/);
+    await expect(asA("insert into session_events (tenant_id, session_id, seq, type, payload_enc) values ($1, $2, 2, 'x', decode(repeat('01', 40), 'hex'))", [T.b.id, session])).rejects.toThrow(/row-level security/);
     await expect(asA("insert into instruction_texts (tenant_id, scope, scope_id, content, updated_by) values ($1, 'tenant', $1, 'x', $2)", [T.b.id, ids.memberA])).rejects.toThrow(/row-level security/);
     // Tenant A's own row cannot point at tenant B's session (composite foreign key).
-    await expect(asA("insert into session_events (tenant_id, session_id, seq, type, payload) values ($1, $2, 99, 'x', '{}')", [T.a.id, session])).rejects.toThrow(/foreign key/);
+    await expect(asA("insert into session_events (tenant_id, session_id, seq, type, payload_enc) values ($1, $2, 99, 'x', decode(repeat('01', 40), 'hex'))", [T.a.id, session])).rejects.toThrow(/foreign key/);
   });
 
   it('spec 004 approvals: tenant A can neither read nor write tenant B to-dos; the expiry sweep crosses tenants', async () => {
     const { session } = await newSession('b');
     const id = randomUUID();
     await db.withTenant(T.b.id, (tx) =>
-      tx.query("insert into approvals (id, tenant_id, session_id, space_id, member_id, kind, title, question, expires_at) values ($1, $2, $3, $4, $5, 'question', 'q', 'q?', now() - interval '1 second')", [id, T.b.id, session, ids.spaceB, ids.memberB]),
+      tx.query("insert into approvals (id, tenant_id, session_id, space_id, member_id, kind, title_enc, question_enc, options_enc, expires_at) values ($1, $2, $3, $4, $5, 'question', decode(repeat('01', 40), 'hex'), decode(repeat('01', 40), 'hex'), decode(repeat('01', 40), 'hex'), now() - interval '1 second')", [id, T.b.id, session, ids.spaceB, ids.memberB]),
     );
     const asA = (sql: string, params: unknown[]) => db.withTenant(T.a.id, async (tx) => (await tx.query(sql, params)).rows);
     expect(await asA('select 1 from approvals where id = $1', [id])).toEqual([]);
     expect(await asA("update approvals set status = 'answered' where id = $1 returning id", [id])).toEqual([]);
-    await expect(asA("insert into approvals (id, tenant_id, session_id, space_id, member_id, kind, title, question, expires_at) values ($1, $2, $3, $4, $5, 'question', 'q', 'q?', now())", [randomUUID(), T.b.id, session, ids.spaceB, ids.memberB])).rejects.toThrow(/row-level security/);
+    await expect(asA("insert into approvals (id, tenant_id, session_id, space_id, member_id, kind, title_enc, question_enc, options_enc, expires_at) values ($1, $2, $3, $4, $5, 'question', decode(repeat('01', 40), 'hex'), decode(repeat('01', 40), 'hex'), decode(repeat('01', 40), 'hex'), now())", [randomUUID(), T.b.id, session, ids.spaceB, ids.memberB])).rejects.toThrow(/row-level security/);
     // The application role cannot rewrite the question (column grants).
-    await expect(db.withTenant(T.b.id, (tx) => tx.query("update approvals set question = 'x' where id = $1", [id]))).rejects.toThrow(/permission denied/);
+    await expect(db.withTenant(T.b.id, (tx) => tx.query("update approvals set question_enc = decode(repeat('01', 40), 'hex') where id = $1", [id]))).rejects.toThrow(/permission denied/);
     const due = await db.withPlatform(async (tx) => (await tx.query<{ id: string; tenant_id: string }>('select tenant_id, id from ops_approvals_to_expire(1000)')).rows);
     expect(due).toContainEqual({ tenant_id: T.b.id, id });
     await db.withTenant(T.b.id, (tx) => tx.query("update approvals set status = 'expired', decided_at = now() where id = $1", [id]));
@@ -119,13 +119,13 @@ describe('REQ-TEN-001 行级安全', () => {
   it('spec 012 entity_handles: tenant A can neither read nor write tenant B handles; the data-plane role cannot change or delete them; the server role has no access at all (spec 019)', async () => {
     const handle = `h_${'b'.repeat(20)}`;
     const row = [T.b.id, handle, 'synth:patient', 1, Buffer.alloc(40, 7)];
-    await dp.withTenant(T.b.id, (tx) => tx.query('insert into entity_handles (tenant_id, handle, namespace, scheme, sealed) values ($1, $2, $3, $4, $5)', row));
+    await dp.withTenant(T.b.id, (tx) => tx.query('insert into entity_handles (tenant_id, handle, namespace, scheme, sealed_enc) values ($1, $2, $3, $4, $5)', row));
     const asA = (sql: string, params: unknown[]) => dp.withTenant(T.a.id, async (tx) => (await tx.query(sql, params)).rows);
     expect(await asA('select 1 from entity_handles where handle = $1', [handle])).toEqual([]);
-    await expect(asA('insert into entity_handles (tenant_id, handle, namespace, scheme, sealed) values ($1, $2, $3, $4, $5)', [T.b.id, `h_${'c'.repeat(20)}`, 'synth:patient', 1, Buffer.alloc(40)])).rejects.toThrow(/row-level security/);
+    await expect(asA('insert into entity_handles (tenant_id, handle, namespace, scheme, sealed_enc) values ($1, $2, $3, $4, $5)', [T.b.id, `h_${'c'.repeat(20)}`, 'synth:patient', 1, Buffer.alloc(40)])).rejects.toThrow(/row-level security/);
     await expect(dp.withTenant(T.b.id, (tx) => tx.query("update entity_handles set namespace = 'x:y' where handle = $1", [handle]))).rejects.toThrow(/permission denied/);
     await expect(dp.withTenant(T.b.id, (tx) => tx.query('delete from entity_handles where handle = $1', [handle]))).rejects.toThrow(/permission denied/);
-    await expect(dp.withTenant(T.b.id, (tx) => tx.query("insert into entity_handles (tenant_id, handle, namespace, scheme, sealed) values ($1, 'H_BAD', 'synth:patient', 1, $2)", [T.b.id, Buffer.alloc(40)]))).rejects.toThrow(/check constraint/);
+    await expect(dp.withTenant(T.b.id, (tx) => tx.query("insert into entity_handles (tenant_id, handle, namespace, scheme, sealed_enc) values ($1, 'H_BAD', 'synth:patient', 1, $2)", [T.b.id, Buffer.alloc(40)]))).rejects.toThrow(/check constraint/);
     await expect(db.withTenant(T.b.id, (tx) => tx.query('select 1 from entity_handles'))).rejects.toThrow(/permission denied/);
   });
 
@@ -308,7 +308,10 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
     );
     expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_model_instance', 'auth_tool_context', 'auth_web_session']);
     const ops = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select p.proname, coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname like 'ops\\_%' group by p.proname")).rows);
-    expect(ops).toHaveLength(7); // + ops_stale_tool_writes (spec 010), ops_space_grants_to_expire, ops_break_glass_to_end (spec 017), ops_model_key_versions (spec 019)
+    // + ops_stale_tool_writes (spec 010), ops_space_grants_to_expire, ops_break_glass_to_end (spec 017), ops_model_key_versions (spec 019),
+    // ops_dek_rewrap, ops_dek_retire_current (spec 020); ops_crypto_plaintext_counts, ops_crypto_pending_counts and
+    // ops_backfill_window only during the backfill window (0019 → 0020).
+    expect(ops).toHaveLength((await envelopeMode(db)) === 'legacy' ? 12 : 9);
     expect(ops.every((o) => o.pub === false)).toBe(true);
     const reg = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname = 'register_handle_key' group by p.proname")).rows);
     expect(reg).toEqual([{ pub: false }]);
