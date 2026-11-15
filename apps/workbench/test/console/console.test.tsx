@@ -23,7 +23,7 @@ describe('REQ-CH-002 AC1 控制台入口与菜单', () => {
   it('shows menus by role: tenant admin, space owner, auditor', () => {
     mockApi({ 'GET /api/admin/members': { body: [] }, 'GET /api/admin/spaces': { body: [] }, 'GET /api/admin/kernels': { body: { production: 'v', versions: ['v'] } }, 'GET /api/admin/audit?limit=50': { body: [] }, 'GET /api/break-glass?review=pending&limit=200': { body: [] } });
     const { unmount } = renderWith(<ConsoleApp me={withRoles(['tenant_admin']) as never} />);
-    expect(menuLabels()).toEqual(['成员', '空间', '访问授权', '模型目录', '内核实例']);
+    expect(menuLabels()).toEqual(['成员', '空间', '访问授权', '模型目录', '内核实例', '租户设置']);
     unmount();
     const owner = renderWith(<ConsoleApp me={withRoles([], [{ id: SPACE, name: '心内科', roles: ['space_owner'] }]) as never} />);
     expect(menuLabels()).toEqual(['我负责的空间', '访问授权', '模型目录', '紧急访问']);

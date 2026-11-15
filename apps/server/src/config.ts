@@ -1,7 +1,9 @@
 // Startup configuration and its guards (fail closed: a refused configuration stops the server).
+import { createPublicKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { DEFAULT_APPROVAL_TIMEOUTS, type ApprovalKind } from '@guling/core';
+import { CheckpointKeyring } from '@guling/crypto';
 
 /** One tenant's IdP (spec 016 AC8). The client secret is read from its file at startup. */
 export interface OidcProviderConfig {
@@ -41,6 +43,10 @@ export interface ServerConfig {
   trustedProxies: string[];
   approvalTimeouts: Record<ApprovalKind, number>;
   oidc: OidcConfig;
+  /** Audit checkpoint public keys (spec 018 AC4): SPKI PEM bundle; never equal to a service-token key. */
+  auditPublicKeysPem: string;
+  /** AUDIT_ARCHIVE_MAX_LAG_DAYS (1–30, default 3): "归档滞后" in the console. */
+  auditMaxLagDays: number;
 }
 
 export type ConfigResult = { ok: true; config: ServerConfig } | { ok: false; error: string };
@@ -165,7 +171,7 @@ const MAX_TIMEOUT = 7 * 24 * 3600;
 /** Pure: environment (plus already-read secrets) in, configuration or the reason for refusing out. */
 export function validateConfig(
   env: Record<string, string | undefined>,
-  secrets: { runtimeHostSecret?: string; serverSigningKey?: string; dataPlanePublicKey?: string; modelTokenKey?: string } = {},
+  secrets: { runtimeHostSecret?: string; serverSigningKey?: string; dataPlanePublicKey?: string; modelTokenKey?: string; auditPublicKeys?: string } = {},
   readFile: Reader = (path) => readFileSync(path, 'utf8'),
 ): ConfigResult {
   const production = env.NODE_ENV === 'production';
@@ -208,6 +214,18 @@ export function validateConfig(
   }
   const oidc = validateOidc(env, cookieSecure, readFile);
   if (typeof oidc === 'string') return refuse(oidc);
+  // Spec 018 AC4: the audit public keys only as a file; missing, empty, non-Ed25519, duplicate kid or equal to a
+  // service-token public key stops the server.
+  if (env.AUDIT_PUBLIC_KEYS !== undefined) return refuse('AUDIT_PUBLIC_KEYS is only accepted as a file (AUDIT_PUBLIC_KEYS_FILE)');
+  if (secrets.auditPublicKeys === undefined || secrets.auditPublicKeys.trim() === '') return refuse('AUDIT_PUBLIC_KEYS_FILE is required: one or more Ed25519 SPKI PEM public keys (spec 018)');
+  try {
+    const serverPublic = createPublicKey(secrets.serverSigningKey).export({ type: 'spki', format: 'pem' }).toString();
+    CheckpointKeyring.fromPemBundle(secrets.auditPublicKeys, [serverPublic, secrets.dataPlanePublicKey]);
+  } catch (error) {
+    return refuse(`AUDIT_PUBLIC_KEYS_FILE is refused: ${(error as Error).message}`);
+  }
+  const lag = env.AUDIT_ARCHIVE_MAX_LAG_DAYS === undefined ? 3 : Number(env.AUDIT_ARCHIVE_MAX_LAG_DAYS);
+  if (!Number.isInteger(lag) || lag < 1 || lag > 30) return refuse('AUDIT_ARCHIVE_MAX_LAG_DAYS must be an integer between 1 and 30');
   return {
     ok: true,
     config: {
@@ -224,6 +242,8 @@ export function validateConfig(
       trustedProxies: list(env.TRUSTED_PROXIES),
       approvalTimeouts,
       oidc,
+      auditPublicKeysPem: secrets.auditPublicKeys,
+      auditMaxLagDays: lag,
     },
   };
 }

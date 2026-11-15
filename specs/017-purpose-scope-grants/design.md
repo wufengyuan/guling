@@ -464,6 +464,8 @@ adrs: [ADR-0022, ADR-0016, ADR-0018, ADR-0010, ADR-0019]
 
 权限：`select, insert`，以及 `update (ended_at, end_reason, review_status, reviewed_by, reviewed_at, review_note)`；无 `delete`。
 
+删除（规格 018 补注，迁移 0017）：应用角色仍无 `delete`。会话保留期到期时，`break_glass` 行由 `guling_archiver` 专用的 security definer 函数 `purge_session` 随会话一并删除，前提是该会话的紧急访问都已结束且已审查（进行中或 `review_status = 'pending'` 时拒绝，原因码 `review-pending`）；删除计数写入 `session.purged` 审计。
+
 **函数**（模板沿用 0002 / 0014：`security definer`、固定 `search_path`、对象带 schema、`revoke … from public`、只授权 `guling_app`）：
 
 - `auth_tool_context`：`drop function` 后重建（返回类型变化），仍为 PL/pgSQL。新增返回列：

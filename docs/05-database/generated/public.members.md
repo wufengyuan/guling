@@ -23,20 +23,21 @@
 
 ## Constraints
 
-| Name                           | Type        | Definition                                                                                    |
-| ------------------------------ | ----------- | --------------------------------------------------------------------------------------------- |
-| members_display_name_check     | CHECK       | CHECK (((length(display_name) >= 1) AND (length(display_name) <= 100)))                       |
-| members_idp_issuer_check       | CHECK       | CHECK (((idp_issuer IS NULL) OR ((length(idp_issuer) >= 1) AND (length(idp_issuer) <= 255)))) |
-| members_idp_pair               | CHECK       | CHECK (((idp_issuer IS NULL) = (idp_subject_hmac IS NULL)))                                   |
-| members_idp_subject_hmac_check | CHECK       | CHECK (((idp_subject_hmac IS NULL) OR (idp_subject_hmac ~ '^[0-9a-f]{64}$'::text)))           |
-| members_login_check            | CHECK       | CHECK ((login ~ '^[A-Za-z0-9._@-]{2,64}$'::text))                                             |
-| members_status_check           | CHECK       | CHECK ((status = ANY (ARRAY['active'::text, 'disabled'::text])))                              |
-| members_tenant_roles_check     | CHECK       | CHECK ((tenant_roles <@ ARRAY['tenant_admin'::text, 'auditor'::text]))                        |
-| members_tenant_id_fkey         | FOREIGN KEY | FOREIGN KEY (tenant_id) REFERENCES tenants(id)                                                |
-| members_pkey                   | PRIMARY KEY | PRIMARY KEY (id)                                                                              |
-| members_tenant_id_login_key    | UNIQUE      | UNIQUE (tenant_id, login)                                                                     |
-| members_tenant_id_id_key       | UNIQUE      | UNIQUE (tenant_id, id)                                                                        |
-| members_idp_unique             | UNIQUE      | UNIQUE (tenant_id, idp_issuer, idp_subject_hmac)                                              |
+| Name                            | Type        | Definition                                                                                             |
+| ------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------ |
+| members_admin_auditor_exclusive | CHECK       | CHECK ((NOT (('tenant_admin'::text = ANY (tenant_roles)) AND ('auditor'::text = ANY (tenant_roles))))) |
+| members_display_name_check      | CHECK       | CHECK (((length(display_name) >= 1) AND (length(display_name) <= 100)))                                |
+| members_idp_issuer_check        | CHECK       | CHECK (((idp_issuer IS NULL) OR ((length(idp_issuer) >= 1) AND (length(idp_issuer) <= 255))))          |
+| members_idp_pair                | CHECK       | CHECK (((idp_issuer IS NULL) = (idp_subject_hmac IS NULL)))                                            |
+| members_idp_subject_hmac_check  | CHECK       | CHECK (((idp_subject_hmac IS NULL) OR (idp_subject_hmac ~ '^[0-9a-f]{64}$'::text)))                    |
+| members_login_check             | CHECK       | CHECK ((login ~ '^[A-Za-z0-9._@-]{2,64}$'::text))                                                      |
+| members_status_check            | CHECK       | CHECK ((status = ANY (ARRAY['active'::text, 'disabled'::text])))                                       |
+| members_tenant_roles_check      | CHECK       | CHECK ((tenant_roles <@ ARRAY['tenant_admin'::text, 'auditor'::text]))                                 |
+| members_tenant_id_fkey          | FOREIGN KEY | FOREIGN KEY (tenant_id) REFERENCES tenants(id)                                                         |
+| members_pkey                    | PRIMARY KEY | PRIMARY KEY (id)                                                                                       |
+| members_tenant_id_login_key     | UNIQUE      | UNIQUE (tenant_id, login)                                                                              |
+| members_tenant_id_id_key        | UNIQUE      | UNIQUE (tenant_id, id)                                                                                 |
+| members_idp_unique              | UNIQUE      | UNIQUE (tenant_id, idp_issuer, idp_subject_hmac)                                                       |
 
 ## Indexes
 

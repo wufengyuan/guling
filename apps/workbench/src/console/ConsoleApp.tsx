@@ -10,8 +10,9 @@ import { InstancesPage } from './InstancesPage.tsx';
 import { MembersPage } from './MembersPage.tsx';
 import { ModelsPage } from './ModelsPage.tsx';
 import { SpacesPage } from './SpacesPage.tsx';
+import { TenantSettingsPage } from './TenantSettingsPage.tsx';
 
-type Page = 'members' | 'spaces' | 'grants' | 'models' | 'instances' | 'audit' | 'break-glass';
+type Page = 'members' | 'spaces' | 'grants' | 'models' | 'instances' | 'tenant' | 'audit' | 'break-glass';
 
 /** Spec 007 AC1: menu by role (display only — the server decides every request). Loaded lazily. */
 export default function ConsoleApp({ me }: { me: Me }) {
@@ -27,6 +28,7 @@ export default function ConsoleApp({ me }: { me: Me }) {
     ...(access.admin || owner ? [{ key: 'grants' as const, label: '访问授权' }] : []),
     ...(access.admin || owner ? [{ key: 'models' as const, label: '模型目录' }] : []),
     ...(access.admin ? [{ key: 'instances' as const, label: '内核实例' }] : []),
+    ...(access.admin ? [{ key: 'tenant' as const, label: '租户设置' }] : []),
     ...(access.auditor ? [{ key: 'audit' as const, label: '审计' }] : []),
     ...(reviewer || owner
       ? [
@@ -58,7 +60,8 @@ export default function ConsoleApp({ me }: { me: Me }) {
         {page === 'spaces' ? <SpacesPage isAdmin={access.admin} ownedSpaces={access.ownedSpaces} /> : null}
         {page === 'models' ? <ModelsPage canManage={access.admin} tenantId={me.tenantId} /> : null}
         {page === 'instances' ? <InstancesPage /> : null}
-        {page === 'audit' ? <AuditPage /> : null}
+        {page === 'tenant' ? <TenantSettingsPage canEdit={access.retentionEditor} /> : null}
+        {page === 'audit' ? <AuditPage canExport={access.exporter} showRetention={access.retentionReader} /> : null}
         {page === 'grants' ? <GrantsPage /> : null}
         {page === 'break-glass' ? <BreakGlassPage canReview={reviewer} /> : null}
       </Layout.Content>

@@ -101,6 +101,13 @@ module.exports = {
       to: { path: ['^apps/', '^packages/(?!mcp-kit/|core/|crypto/)', 'node_modules/(?!@modelcontextprotocol/|zod/)'] },
     },
     {
+      name: 'forensics-node-only',
+      comment: '取证包校验工具是可单独复制运行的单文件，只能引用 node: 内置模块（规格 018 AC9）',
+      severity: 'error',
+      from: { path: '^tools/forensics/src/' },
+      to: { dependencyTypesNot: ['core'] },
+    },
+    {
       name: 'no-circular',
       severity: 'error',
       from: {},

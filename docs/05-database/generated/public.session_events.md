@@ -11,7 +11,7 @@
 | seq        | bigint                   |         | false    |          |                                       | L1 加密:否 会话内单调序号（SSE 事件 id）                                                                      |
 | type       | text                     |         | false    |          |                                       | L1 加密:否 标准事件类型                                                                                  |
 | payload    | jsonb                    |         | false    |          |                                       | L3 加密:否 标准化事件载荷（含用户消息、模型回复与工具输出原文；凭据已脱敏；列级加密见步骤 4.3）                                            |
-| created_at | timestamp with time zone | now()   | false    |          |                                       | L1 加密:否 记录时间                                                                                    |
+| created_at | timestamp with time zone | now()   | false    |          |                                       | L1 加密:否 记录时间（触发器强制为数据库 now()，应用不可写入；参与检查点行哈希）                                                   |
 
 ## Constraints
 
@@ -23,9 +23,18 @@
 
 ## Indexes
 
-| Name                | Definition                                                                                     |
-| ------------------- | ---------------------------------------------------------------------------------------------- |
-| session_events_pkey | CREATE UNIQUE INDEX session_events_pkey ON public.session_events USING btree (session_id, seq) |
+| Name                   | Definition                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------ |
+| session_events_pkey    | CREATE UNIQUE INDEX session_events_pkey ON public.session_events USING btree (session_id, seq)   |
+| session_events_created | CREATE INDEX session_events_created ON public.session_events USING btree (tenant_id, created_at) |
+
+## Triggers
+
+| Name                       | Definition                                                                                                                                    |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| session_events_no_truncate | CREATE TRIGGER session_events_no_truncate BEFORE TRUNCATE ON public.session_events FOR EACH STATEMENT EXECUTE FUNCTION session_events_guard() |
+| session_events_stamp       | CREATE TRIGGER session_events_stamp BEFORE INSERT ON public.session_events FOR EACH ROW EXECUTE FUNCTION session_events_stamp()               |
+| session_events_guard       | CREATE TRIGGER session_events_guard BEFORE DELETE OR UPDATE ON public.session_events FOR EACH ROW EXECUTE FUNCTION session_events_guard()     |
 
 ## Relations
 

@@ -73,7 +73,7 @@ status: approved (autonomous, 2026-11-13)
 | 4.3b ∥ | 列级信封加密（R12 全部列）、DEK 生命周期、回填加固、句柄映射重加密、`guling-sessev-v2` 与检查点 `v: 2`（规格 020，ADR-0025；生产 4.5 之前的硬前置） | REQ-OPS-004 | R12 全部列以密文存储、回填与校验通过（见拆分说明） | todo |
 | 4.3c | 国密模式 `GULING_CRYPTO=sm`：SM2 / SM3 / SM4 套件、国标向量、单向切换与过渡、审计链 SM3、句柄方案 2（规格 021，ADR-0026） | REQ-OPS-004, NFR-CMP-001 | 国密模式全套测试通过 | todo |
 | 4.4 ∥ | 本地模型监督与注入防护、增量检查与缓存；准标识关联风险（R19 (b)）；NFR-PERF-003 20 并发会话基准（含规则部分）；出域规则对抗输入的耗时（3.6 安全复审 C3：128 KiB 对抗输入约 84 ms、4 MiB 约 3.1 s 同步阻塞——按组预计算长度、限制每条链的窗口工作量、超阈值移入 worker，加 4 MiB 对抗耗时测试）；模型网关后端按名称配置（域内 OpenAI 兼容推理与云端 OpenAI 兼容后端并存） | REQ-EGR-003, REQ-DP-005, NFR-SEC-004, NFR-PERF-003 | 达到 NFR-PERF-003 | todo |
-| 4.5 ∥ | WORM 归档、根哈希签名（含 `session_events` 每日摘要，消除 R14 的主要部分）、取证包、会话保留期 | REQ-AUD-003, REQ-SES-009 | 取证包可独立校验 | doing |
+| 4.5 ∥ | WORM 归档、根哈希签名（含 `session_events` 每日摘要，消除 R14 的主要部分）、取证包、会话保留期 | REQ-AUD-003, REQ-SES-009 | 取证包可独立校验 | done |
 | 4.6 | Helm chart、NetworkPolicy、k3s；关闭 edge / dev-ports 出站（Linux ingress 网络关闭 masquerade 并实测、Kubernetes NetworkPolicy 只放行入站，R21）；单机生产 compose 覆盖文件（不含 dev-ports）；古灵会话 Cookie 与 OIDC 状态 Cookie 改用 `__Host-` 前缀（防兄弟主机写入，4.1 安全审查 L4）；生产 Keycloak（TLS、持久数据库）；CI 运行隔离套件与冒烟（隔离套件用独立数据库，不与运行中的本地栈共用） | REQ-OPS-002, REQ-EGR-001, NFR-SEC-001 | 模板 + schema 校验；网络测试；在无干扰环境复测 `pnpm bench:pep` 默认与 `BENCH_SCENARIO=handles` 两个场景（NFR-PERF-002；注意 3.6 起宿主到数据库多一跳 dev-ports 转发） | todo |
 | 4.7 ∥ | 可观测（profile `obs`）、成本报表；按空间 / 成员计量（先做内核侧实验：模型请求能否带会话信息） | REQ-OPS-005, REQ-MOD-003 | REQ-OPS-005 验收标准逐条验证 | todo |
 | 4.8 | 数据湖 MCP（L0–L3 视图） | REQ-DP-007 | 判定正确 | todo |

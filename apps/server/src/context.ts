@@ -3,6 +3,8 @@ import type { FastifyRequest } from 'fastify';
 import type { ServiceTokenSigner } from '@guling/crypto';
 import {
   DomainError,
+  type ArchiveConsoleService,
+  type ForensicService,
   type ApprovalService,
   type AuthService,
   type BreakGlassService,
@@ -60,6 +62,11 @@ export interface ServerDeps {
     todo: InProcessTodoHub;
     /** Stored space configuration (members cannot read it through the console; getMe exposes a few keys). */
     spaceConfig(tenantId: string, spaceId: string): Promise<Record<string, unknown> | undefined>;
+  };
+  /** Signed checkpoints, archive status, retention and forensic packages (spec 018). */
+  archive: {
+    console: ArchiveConsoleService;
+    forensic: ForensicService;
   };
 }
 

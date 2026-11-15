@@ -1,6 +1,6 @@
 // Admin console endpoints (spec 007). Structure is validated by the OpenAPI schemas; semantics live in core.
-import type { FastifyReply, FastifyRequest } from 'fastify';
-import { authorize, type ModelEntry, type SpaceConfig } from '@guling/core';
+import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
+import { authorize, type ForensicExportRequest, type ModelEntry, type SpaceConfig, type VerifyMode } from '@guling/core';
 import { requireCtx, type ServerDeps } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 
@@ -38,6 +38,31 @@ export function consoleHandlers(deps: ServerDeps): Record<string, Handler> {
         ...(q.limit !== undefined ? { limit: q.limit } : {}),
       });
     },
-    verifyAudit: async (req) => c.verifyAudit(requireCtx(req).principal),
+    verifyAudit: async (req) => deps.archive.console.verifyAudit(requireCtx(req).principal, (req.body as { mode?: VerifyMode } | undefined)?.mode ?? 'incremental'),
+    getAuditArchive: async (req) => {
+      const q = req.query as { before?: number; limit?: number };
+      return deps.archive.console.archiveStatus(requireCtx(req).principal, q.before, q.limit ?? 20);
+    },
+    async exportForensicPackage(req: FastifyRequest, reply: FastifyReply) {
+      const pkg = await deps.archive.forensic.export(requireCtx(req).principal, req.body as ForensicExportRequest);
+      const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+      return reply
+        .status(200)
+        .header('content-type', 'application/octet-stream')
+        .header('content-disposition', `attachment; filename="guling-forensic-${pkg.tenantCode}-${stamp}.glpkg"`)
+        .header('x-guling-package-sha256', pkg.sha256)
+        .send(pkg.bytes);
+    },
+    getTenantRetention: async (req) => deps.archive.console.getRetention(requireCtx(req).principal),
+    setTenantRetention: async (req) => deps.archive.console.setRetention(requireCtx(req).principal, (req.body as { sessionRetentionDays: number | null }).sessionRetentionDays),
   };
+}
+
+/**
+ * Spec 018 AC8: a schema error on the export body is answered with a fixed message — never the submitted values (the
+ * package password).
+ */
+export function forensicErrorHandler(error: FastifyError, request: FastifyRequest, reply: FastifyReply): unknown {
+  if ((error as { validation?: unknown }).validation !== undefined) return reply.status(400).send({ code: 'invalid', message: '导出参数无效（检查点区间、案件编号或口令格式）', traceId: request.id });
+  throw error;
 }

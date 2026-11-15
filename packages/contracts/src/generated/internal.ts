@@ -589,8 +589,77 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 复算本租户审计链（审计员、平台管理员）。本步全量校验；4.5 起增量。 */
+        /** @description 校验本租户审计链（审计员、平台管理员）。`mode` 默认 `incremental`（规格 018 AC7）：全部检查点的序号、`prevHash` 与重算的
+         *     `sha256(body)` 衔接（只读检查点表），最新检查点的签名（server 配置的审计公钥）与链头仍在，再从该链头起复算新行；`full`
+         *     另做全量复算。原因码增加 `checkpoint-signature`（签名或正文与哈希不符）、`checkpoint-link`（序号或 prevHash 断开）、
+         *     `checkpoint-anchor`（链头行已不在或被改写）、`checkpoint-broken`（最新检查点有未处置的断点）。两种模式都在链为空或第一条
+         *     不是 `tenant.created` / `tenant.bootstrapped` 时给出 `truncationHint`（链首可能被截断）。`unsignedRows` 为最新检查点之后的未签名行数。
+         *      */
         post: operations["verifyAudit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/audit/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 签名检查点与 WORM 归档状态（审计员、平台管理员；规格 018 AC7）。状态均由数据库推得：最新检查点与最新已归档检查点、滞后天数
+         *     与是否超过阈值、最新检查点状态与未处置断点；审计公钥指纹（与合规登记比对）；待生效的会话保留期缩短；检查点按序号倒序分页
+         *     （`before` 为严格小于的序号游标，每页 ≤ 100）。
+         *      */
+        get: operations["getAuditArchive"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/audit/forensic-packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 导出审计范围的取证包（规格 018 AC8）：只有本租户审计员（且不是租户管理员、不是平台管理员）可导出，其他人 403。包中只有审计
+         *     记录（L2，实体只以句柄出现），不含会话事件与句柄解析结果。在一个 `REPEATABLE READ READ ONLY` 事务中读取，明文超过 64 MiB 时
+         *     413，错误码 `package-too-large`（请缩小检查点区间）。先写审计 `audit.forensic-exported`（含包的 SHA-256），审计写入失败即
+         *     503 且不返回包。`password` 由控制台在浏览器生成（26 个 base32 字符，只显示一次），服务端不保存、不记录，校验错误不回显其值。
+         *     检查点区间不存在或倒置 400。限流：每成员每小时 10 次；每租户同时 1 个、全局同时 2 个导出，超出 429（错误码
+         *     `export-in-progress`）。导出不因归档滞后或断链而拒绝。
+         *      */
+        post: operations["exportForensicPackage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/tenant/retention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 本租户会话保留期（租户管理员、审计员；规格 018 AC10）。`sessionRetentionDays` 为当前生效值（null 为永不清理，默认）；待生效的缩短值与冷静期截止 `purgeNotBefore`（无时为 null）。 */
+        get: operations["getTenantRetention"];
+        /** @description 设置会话保留期（租户管理员；186–3650 天或 null）。从 null 首次设为天数视同缩短：缩短时新值待生效、冷静期 7 天，冷静期内该租户
+         *     不清理任何会话；延长（含改回 null）立即生效、不改变已有冷静期。写入与审计 `tenant.retention-changed` 在数据库函数内同事务完成，
+         *     审计失败即 503 且不生效。启用清理前须取得法务对保留期的书面确认（运维文档）。
+         *      */
+        put: operations["setTenantRetention"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -896,13 +965,107 @@ export interface components {
             /** @description 原文 JSON 文本 */
             payload: string;
         };
+        AuditVerifyRequest: {
+            /**
+             * @default incremental
+             * @enum {string}
+             */
+            mode: "incremental" | "full";
+        };
         AuditVerification: {
             ok: boolean;
+            /** @enum {string} */
+            mode?: "incremental" | "full";
+            /** @description 本次复算的行数 */
             count?: number;
             head?: string;
             seq?: number;
             /** @enum {string} */
-            reason?: "gap" | "prev-mismatch" | "hash-mismatch" | "unknown-alg";
+            reason?: "gap" | "prev-mismatch" | "hash-mismatch" | "unknown-alg" | "checkpoint-signature" | "checkpoint-link" | "checkpoint-anchor" | "checkpoint-broken";
+            checkpoint?: {
+                seq: number;
+                /** Format: date-time */
+                cutoff: string;
+                /** @enum {string} */
+                status: "ok" | "broken";
+                /** @enum {string} */
+                signature: "ok";
+            } | null;
+            /** @description 最新检查点之后、尚未签名的审计行数 */
+            unsignedRows?: number;
+            /** @description 链为空或第一条不是 tenant.created 或 tenant.bootstrapped：链首可能被截断 */
+            truncationHint?: boolean;
+        };
+        CheckpointRef: {
+            seq: number;
+            /** Format: date-time */
+            cutoff: string;
+        };
+        CheckpointSummary: {
+            seq: number;
+            /** Format: date-time */
+            cutoff: string;
+            /** @enum {string} */
+            status: "ok" | "broken";
+            auditSeq: number;
+            auditHead: string;
+            leaves: number;
+            rows: number;
+            anomalies: number;
+            hash: string;
+            kid: string;
+            archived: boolean;
+            /** @description createdAt − cutoff（秒）；超过 26 小时为迟签 */
+            signingDelaySeconds: number;
+        };
+        AuditArchive: {
+            latest: components["schemas"]["CheckpointRef"] | null;
+            latestArchived: components["schemas"]["CheckpointRef"] | null;
+            /** @description 最新已归档检查点截止时间距今的天数；尚无检查点为 null */
+            lagDays: number | null;
+            /** @description 超过 AUDIT_ARCHIVE_MAX_LAG_DAYS（"归档滞后"） */
+            lagging: boolean;
+            maxLagDays: number;
+            /** @enum {string} */
+            status: "ok" | "broken" | "none";
+            breaks: {
+                detectedAt: number;
+                auditSeq: number;
+                reason: string;
+            }[];
+            fingerprints: {
+                kid: string;
+                fingerprint: string;
+            }[];
+            retentionPending: {
+                pendingDays: number | null;
+                purgeNotBefore: string | null;
+            };
+            checkpoints: components["schemas"]["CheckpointSummary"][];
+            nextBefore: number | null;
+        };
+        ForensicExportRequest: {
+            /** @description 起点检查点（不含其前的行）；0 为创世，默认 0 */
+            fromCheckpoint?: number;
+            /** @description 终点检查点，默认最新 */
+            toCheckpoint?: number;
+            /** @description 附上最新检查点之后的未签名行；未给 toCheckpoint 时默认 true */
+            includeUnsignedTail?: boolean;
+            /** @description 案件或工单编号（不得填写个人信息） */
+            caseRef: string;
+            /** @description 浏览器生成的包口令（只显示一次；服务端不保存、不记录） */
+            password: string;
+        };
+        TenantRetention: {
+            /** @description 当前生效的保留天数；null 为永不清理 */
+            sessionRetentionDays: number | null;
+            /** @description 待生效的缩短值 */
+            pendingDays: number | null;
+            /** @description 冷静期截止 */
+            purgeNotBefore: string | null;
+        };
+        TenantRetentionUpdate: {
+            sessionRetentionDays: number | null;
         };
         Session: {
             id: components["schemas"]["Id"];
@@ -2212,7 +2375,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AuditVerifyRequest"];
+            };
+        };
         responses: {
             /** @description 校验结果 */
             200: {
@@ -2223,8 +2390,118 @@ export interface operations {
                     "application/json": components["schemas"]["AuditVerification"];
                 };
             };
+            400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getAuditArchive: {
+        parameters: {
+            query?: {
+                before?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 归档状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditArchive"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    exportForensicPackage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForensicExportRequest"];
+            };
+        };
+        responses: {
+            /** @description 取证包（`.glpkg`），文件名 `guling-forensic-<租户代码>-<时间>.glpkg` */
+            200: {
+                headers: {
+                    /** @description 包文件的 SHA-256（十六进制），与审计 `audit.forensic-exported` 中的一致 */
+                    "X-Guling-Package-Sha256"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getTenantRetention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 会话保留期 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantRetention"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    setTenantRetention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TenantRetentionUpdate"];
+            };
+        };
+        responses: {
+            /** @description 已保存 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantRetention"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     streamTodoEvents: {

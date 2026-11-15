@@ -23,3 +23,7 @@ related: [NFR-PRIV-001, NFR-SEC-001]
 
 ## 验证方式
 依赖规则；compose 网络测试：runtime 容器无法访问外网与数据源。
+
+## 补充（2026-11-15，ADR-0023）
+
+增加第四类独立进程 **archiver**（步骤 4.5，规格 018）：沿用 server 镜像、换启动命令（`node src/archiver-main.ts`），负责签名检查点、WORM 归档、对账与会话保留期清理。独立的理由与前三类相同——把签名私钥、归档写凭据、专用数据库角色 `guling_archiver` 与清理权限放在面向用户的进程之外，并能在网络层验证：它不监听任何端口，只接 app（数据库）与新的 internal 网络 `archive`（对象存储），无外网。网络分区随之增加 `archive`；对象存储 SeaweedFS 移出 app 网络。

@@ -1,18 +1,53 @@
-import { useQuery } from '@tanstack/react-query';
-import { Alert, Button, DatePicker, Form, Input, Space, Table, Typography } from 'antd';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { Alert, Button, DatePicker, Form, Input, Radio, Space, Table, Tabs, Typography } from 'antd';
 import { useState } from 'react';
-import { admin, type AuditEntry, type AuditQuery, type AuditVerification } from '../api/admin.ts';
+import { admin, type AuditEntry, type AuditQuery, type AuditVerification, type VerifyMode } from '../api/admin.ts';
+import { formatDateTime } from '../components/time.ts';
+import { ArchiveAlerts, ArchivePanel, reasonText } from './ArchivePanel.tsx';
 import { attempt } from './shared.tsx';
 
-const REASON: Record<string, string> = { gap: '序号缺失', 'prev-mismatch': '前序哈希不符', 'hash-mismatch': '哈希不符', 'unknown-alg': '未知算法' };
+const ARCHIVE_PAGE = 20;
+const MODE_TEXT: Record<string, string> = { incremental: '增量校验', full: '全量复算' };
 
-/** Spec 007 AC7: auditors filter by type, actor, session and time; verification runs on demand. */
-export function AuditPage() {
+function VerifyResult({ v }: { v: AuditVerification }) {
+  const cp = v.checkpoint;
+  const details = [
+    v.mode ? MODE_TEXT[v.mode] : undefined,
+    cp ? `最新检查点 #${cp.seq}（截止 ${formatDateTime(cp.cutoff)}，${cp.status === 'ok' ? '正常' : '存在断点'}，签名有效）` : v.ok ? '尚无检查点' : undefined,
+    v.unsignedRows === undefined ? undefined : `未签名 ${v.unsignedRows} 条`,
+  ].filter((d): d is string => d !== undefined);
+  const title = v.ok
+    ? `审计链完整：${v.count ?? 0} 条，链头 ${v.head ?? '—'}`
+    : v.reason?.startsWith('checkpoint-')
+      ? `检查点校验未通过（${reasonText(v.reason)}）${v.seq === undefined ? '' : `，位置 ${v.seq}`}`
+      : `审计链在第 ${v.seq ?? '—'} 条起不一致（${reasonText(v.reason)}）`;
+  return (
+    <>
+      <Alert type={v.ok ? 'success' : 'error'} showIcon title={title} description={details.length > 0 ? details.join('；') : undefined} style={{ marginBottom: 12 }} data-testid="verify-result" />
+      {v.truncationHint ? (
+        <Alert type="warning" showIcon title="链首可能被截断：审计链为空，或第一条不是租户创建记录" style={{ marginBottom: 12 }} data-testid="truncation-hint" />
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * Spec 007 AC7: auditors filter by type, actor, session and time; verification runs on demand.
+ * Spec 018 AC7 / AC8: incremental or full verification, the archive area and the forensic export (auditors only).
+ */
+export function AuditPage({ canExport = false, showRetention = false }: { canExport?: boolean; showRetention?: boolean }) {
   const [filter, setFilter] = useState<AuditQuery>({ limit: 50 });
   const [cursors, setCursors] = useState<number[]>([]);
   const [verification, setVerification] = useState<AuditVerification>();
+  const [mode, setMode] = useState<VerifyMode>('incremental');
   const members = useQuery({ queryKey: ['admin', 'members'], queryFn: admin.members, retry: false });
   const entries = useQuery({ queryKey: ['admin', 'audit', filter], queryFn: () => admin.audit(filter) });
+  const archive = useInfiniteQuery({
+    queryKey: ['admin', 'audit', 'archive'],
+    queryFn: ({ pageParam }) => admin.auditArchive(pageParam, ARCHIVE_PAGE),
+    initialPageParam: undefined as number | undefined,
+    getNextPageParam: (last) => last.nextBefore ?? undefined,
+  });
   const nameOf = (actor: string) => (actor === 'system' ? '系统' : (members.data?.find((m) => m.id === actor)?.displayName ?? actor.slice(0, 8)));
   const search = (v: { type?: string; actor?: string; sessionId?: string; range?: [{ toISOString(): string }, { toISOString(): string }] }) => {
     setCursors([]);
@@ -31,74 +66,93 @@ export function AuditPage() {
         <Typography.Title level={4} className="gl-serif" style={{ margin: 0 }}>
           审计
         </Typography.Title>
-        <Button size="small" onClick={() => void attempt(admin.verifyAudit).then((r) => r && setVerification(r))}>
+        <Radio.Group
+          aria-label="校验方式"
+          size="small"
+          optionType="button"
+          value={mode}
+          onChange={(e) => setMode(e.target.value as VerifyMode)}
+          options={[
+            { value: 'incremental', label: '增量' },
+            { value: 'full', label: '全量' },
+          ]}
+        />
+        <Button size="small" onClick={() => void attempt(() => admin.verifyAudit(mode)).then((r) => r && setVerification(r))}>
           校验审计链
         </Button>
       </Space>
-      {verification ? (
-        verification.ok ? (
-          <Alert type="success" showIcon title={`审计链完整：${verification.count} 条，链头 ${verification.head}`} style={{ marginBottom: 12 }} data-testid="verify-result" />
-        ) : (
-          <Alert type="error" showIcon title={`审计链在第 ${verification.seq} 条起不一致（${REASON[verification.reason ?? ''] ?? verification.reason}）`} style={{ marginBottom: 12 }} data-testid="verify-result" />
-        )
-      ) : null}
-      <Form layout="inline" onFinish={(v) => search(v as never)} style={{ marginBottom: 12, rowGap: 8 }}>
-        <Form.Item name="type" label="类型前缀">
-          <Input placeholder="如 approval." allowClear />
-        </Form.Item>
-        <Form.Item name="actor" label="操作者">
-          <Input placeholder="成员标识或 system" allowClear />
-        </Form.Item>
-        <Form.Item name="sessionId" label="会话">
-          <Input placeholder="会话标识" allowClear />
-        </Form.Item>
-        <Form.Item name="range" label="时间">
-          <DatePicker.RangePicker showTime />
-        </Form.Item>
-        <Button type="primary" htmlType="submit">
-          查询
-        </Button>
-      </Form>
-      <Table<AuditEntry>
-        rowKey="seq"
-        size="small"
-        loading={entries.isLoading}
-        dataSource={rows}
-        pagination={false}
-        columns={[
-          { title: '序号', dataIndex: 'seq', width: 80 },
-          { title: '时间', dataIndex: 'at', render: (at: string) => new Date(at).toLocaleString('zh-CN', { hour12: false }) },
-          { title: '类型', dataIndex: 'type', render: (t: string) => <span className="gl-mono">{t}</span> },
-          { title: '操作者', dataIndex: 'actor', render: nameOf },
-          { title: '对象', dataIndex: 'target', render: (t: string) => <span className="gl-mono">{t}</span> },
-          { title: '载荷', dataIndex: 'payload', render: (p: string) => <span className="gl-mono">{p.length > 120 ? `${p.slice(0, 120)}…` : p}</span> },
+      {verification ? <VerifyResult v={verification} /> : null}
+      <ArchiveAlerts archive={archive.data?.pages[0]} />
+      <Tabs
+        items={[
+          {
+            key: 'records',
+            label: '审计记录',
+            children: (
+              <>
+                <Form layout="inline" onFinish={(v) => search(v as never)} style={{ marginBottom: 12, rowGap: 8 }}>
+                  <Form.Item name="type" label="类型前缀">
+                    <Input placeholder="如 approval." allowClear />
+                  </Form.Item>
+                  <Form.Item name="actor" label="操作者">
+                    <Input placeholder="成员标识或 system" allowClear />
+                  </Form.Item>
+                  <Form.Item name="sessionId" label="会话">
+                    <Input placeholder="会话标识" allowClear />
+                  </Form.Item>
+                  <Form.Item name="range" label="时间">
+                    <DatePicker.RangePicker showTime />
+                  </Form.Item>
+                  <Button type="primary" htmlType="submit">
+                    查询
+                  </Button>
+                </Form>
+                <Table<AuditEntry>
+                  rowKey="seq"
+                  size="small"
+                  loading={entries.isLoading}
+                  dataSource={rows}
+                  pagination={false}
+                  columns={[
+                    { title: '序号', dataIndex: 'seq', width: 80 },
+                    { title: '时间', dataIndex: 'at', render: formatDateTime },
+                    { title: '类型', dataIndex: 'type', render: (t: string) => <span className="gl-mono">{t}</span> },
+                    { title: '操作者', dataIndex: 'actor', render: nameOf },
+                    { title: '对象', dataIndex: 'target', render: (t: string) => <span className="gl-mono">{t}</span> },
+                    { title: '载荷', dataIndex: 'payload', render: (p: string) => <span className="gl-mono">{p.length > 120 ? `${p.slice(0, 120)}…` : p}</span> },
+                  ]}
+                />
+                <Space style={{ marginTop: 8 }}>
+                  <Button
+                    size="small"
+                    disabled={cursors.length === 0}
+                    onClick={() => {
+                      const prev = cursors.slice(0, -1);
+                      setCursors(prev);
+                      const { before: _b, ...rest } = filter;
+                      setFilter(prev.length > 0 ? { ...rest, before: prev.at(-1)! } : rest);
+                    }}
+                  >
+                    上一页
+                  </Button>
+                  <Button
+                    size="small"
+                    disabled={rows.length < (filter.limit ?? 50)}
+                    onClick={() => {
+                      const last = rows.at(-1)!.seq;
+                      setCursors([...cursors, last]);
+                      setFilter({ ...filter, before: last });
+                    }}
+                  >
+                    下一页
+                  </Button>
+                </Space>
+              </>
+            ),
+          },
+          { key: 'archive', label: '归档', children: <ArchivePanel query={archive} canExport={canExport} showRetention={showRetention} /> },
         ]}
       />
-      <Space style={{ marginTop: 8 }}>
-        <Button
-          size="small"
-          disabled={cursors.length === 0}
-          onClick={() => {
-            const prev = cursors.slice(0, -1);
-            setCursors(prev);
-            const { before: _b, ...rest } = filter;
-            setFilter(prev.length > 0 ? { ...rest, before: prev.at(-1)! } : rest);
-          }}
-        >
-          上一页
-        </Button>
-        <Button
-          size="small"
-          disabled={rows.length < (filter.limit ?? 50)}
-          onClick={() => {
-            const last = rows.at(-1)!.seq;
-            setCursors([...cursors, last]);
-            setFilter({ ...filter, before: last });
-          }}
-        >
-          下一页
-        </Button>
-      </Space>
     </div>
   );
 }

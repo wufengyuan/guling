@@ -33,9 +33,11 @@
 
 ## Indexes
 
-| Name              | Definition                                                                                |
-| ----------------- | ----------------------------------------------------------------------------------------- |
-| audit_events_pkey | CREATE UNIQUE INDEX audit_events_pkey ON public.audit_events USING btree (tenant_id, seq) |
+| Name                 | Definition                                                                                                       |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| audit_events_pkey    | CREATE UNIQUE INDEX audit_events_pkey ON public.audit_events USING btree (tenant_id, seq)                        |
+| audit_events_target  | CREATE INDEX audit_events_target ON public.audit_events USING btree (tenant_id, target)                          |
+| audit_events_session | CREATE INDEX audit_events_session ON public.audit_events USING btree (tenant_id, audit_payload_session(payload)) |
 
 ## Triggers
 

@@ -7,7 +7,7 @@ import { SESSION_COOKIE, type ServerDeps, type ServerOptions } from './context.t
 import { adminHandlers } from './handlers/admin.ts';
 import { accessHandlers } from './handlers/access.ts';
 import { approvalHandlers } from './handlers/approvals.ts';
-import { consoleHandlers } from './handlers/console.ts';
+import { consoleHandlers, forensicErrorHandler } from './handlers/console.ts';
 import { authHandlers } from './handlers/auth.ts';
 import { oidcErrorHandler, oidcHandlers } from './handlers/oidc.ts';
 import { sessionHandlers } from './handlers/sessions.ts';
@@ -109,7 +109,7 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
     { ...authHandlers(deps, options), ...oidcHandlers(deps, options), ...adminHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...consoleHandlers(deps), ...accessHandlers(deps, options.sseHeartbeatMs) },
     authenticate,
     // No automatic HEAD routes on the SSO endpoints (review L5): a HEAD must not start a login or spend a code.
-    { getOidcStart: { errorHandler: oidcErrorHandler, exposeHeadRoute: false }, oidcCallback: { errorHandler: oidcErrorHandler, exposeHeadRoute: false } },
+    { getOidcStart: { errorHandler: oidcErrorHandler, exposeHeadRoute: false }, oidcCallback: { errorHandler: oidcErrorHandler, exposeHeadRoute: false }, exportForensicPackage: { errorHandler: forensicErrorHandler } },
   );
   app.get('/healthz', async () => ({ ok: true }));
   return app;

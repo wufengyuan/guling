@@ -1,5 +1,7 @@
 # 古灵本地 / 单机部署（ADR-0009）。网络分区见 docs/02-architecture/arc42/07-deployment.md。
 # 启动：pnpm stack:up   冒烟：pnpm stack:smoke   清空：pnpm stack:reset
+# 审计归档（规格 018，ADR-0023）：archiver（无监听，每小时签名检查点、写对象锁归档、对账、保留期清理）只接 app（.25，数据库）与
+# internal 网络 archive（.20）；seaweedfs 只接 archive（.10），dev-ports 在 archive 上（.80）只为宿主转发 S3 端口（仅本地开发）。
 # 单点登录演示（规格 016，profile sso）：COMPOSE_PROFILES=sso pnpm stack:up —— 另起 keycloak（只接 internal 网络 sso），
 # 经 edge 的独立源 http://localhost:${SSO_PORT:-18081} 暴露（路径白名单、去掉古灵 Cookie）；工作台仍为 http://127.0.0.1:${EDGE_PORT}。
 # 密钥由 pnpm stack:up 首次运行时随机生成到 deploy/compose/.env（不提交）。
@@ -13,7 +15,7 @@ networks:
   # 开发端口转发（规格 015）：只接 dev-ports。
   devports: {}
   # 固定地址（edge .10、server .20、data-plane .30、sim-model .50、model-gateway .60、postgres .70、valkey .71、
-  # seaweedfs .72、openbao .73、dev-ports .80）在动态分配范围（ip_range）之外，避免撞车。
+  # openbao .73、dev-ports .80、archiver .25；seaweedfs 已移到 archive 网络）在动态分配范围（ip_range）之外，避免撞车。
   app:
     internal: true # 规格 015：无外网出口
     ipam: { config: [{ subnet: 172.30.10.0/24, ip_range: 172.30.10.128/25 }] }
@@ -30,6 +32,11 @@ networks:
   sso:
     internal: true
     ipam: { config: [{ subnet: 172.30.40.0/24, ip_range: 172.30.40.128/25 }] }
+  # 归档网络（规格 018）：seaweedfs（.10）、archiver（.20）、dev-ports（.80，只转发 S3 端口到宿主）。无外网；app 网络上的 server、
+  # data-plane、模型网关接触不到对象存储（含 filer / master / volume 等可绕过对象锁的侧门）。
+  archive:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.50.0/24, ip_range: 172.30.50.128/25 }] }
 
 # 密钥以文件挂载（/run/secrets），不出现在容器环境变量与 docker inspect 中；文件由 pnpm stack:up 生成。
 secrets:
@@ -47,10 +54,16 @@ secrets:
   oidc_client_secret: { file: ./.generated/secrets/oidc_client_secret }
   oidc_state_key: { file: ./.generated/secrets/oidc_state_key }
   oidc_subject_key: { file: ./.generated/secrets/oidc_subject_key }
+  # 规格 018：审计签名私钥、guling_archiver 连接串与 S3 密钥只挂载给 archiver；审计公钥给 server 与 archiver。
+  audit_signing_key: { file: ./.generated/secrets/audit_signing_key }
+  audit_public_keys: { file: ./.generated/secrets/audit_public_keys }
+  database_url_archiver: { file: ./.generated/secrets/database_url_archiver }
+  archive_s3_secret_key: { file: ./.generated/secrets/archive_s3_secret_key }
 
 volumes:
   pgdata: {}
-  seaweed: {}
+  # 规格 018：以 1000:1000 运行，原 root 属主的 seaweed 卷不再使用（新卷名即重建）；旧卷可 docker volume rm guling_seaweed。
+  seaweed-archive: {}
   dsh-instances: {}
   workspaces: {} # /data/ws：server 读写，运行时只读（规格 003 AC5）
 
@@ -88,17 +101,24 @@ services:
       retries: 30
     restart: unless-stopped
 
+  # WORM 归档存储（规格 018，T001：4.53 通过全部对象锁探针，按摘要锁定）。master / volume / filer 只绑定 127.0.0.1，只有 S3 网关
+  # 绑定 0.0.0.0；18333（S3 gRPC IAM 缓存端口）无法关闭、与 8333 同绑定，由只含 archiver 与 dev-ports 的 internal 网络约束（冒烟例外）。
   seaweedfs:
-    image: chrislusf/seaweedfs:3.99
-    command: ["server", "-dir=/data", "-s3", "-s3.config=/etc/seaweedfs/s3.json", "-master.volumeSizeLimitMB=256", "-volume.max=8"]
+    image: chrislusf/seaweedfs:4.53@sha256:ccad23e18639c8b98cee17e7100b95830a06077b56d8e5b006d6dcf8ec5e94a0
+    command: ["server", "-dir=/data", "-s3", "-s3.config=/etc/seaweedfs/s3.json", "-s3.allowDeleteBucketNotEmpty=false", "-s3.autoCreateBucket=false", "-s3.iam=false", "-s3.port.iceberg=0", "-s3.port.lance=0", "-ip=127.0.0.1", "-ip.bind=127.0.0.1", "-s3.ip.bind=0.0.0.0", "-master.volumeSizeLimitMB=256", "-volume.max=8"]
+    user: "1000:1000"
     volumes:
-      - seaweed:/data
+      - seaweed-archive:/data
       - ./.generated/s3.json:/etc/seaweedfs/s3.json:ro
     networks:
-      app: { ipv4_address: 172.30.10.72 }
+      archive: { ipv4_address: 172.30.50.10 }
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     healthcheck:
-      # S3 网关比 master 晚启动几秒，所以直接探测 S3 端口
-      test: ["CMD", "nc", "-z", "127.0.0.1", "8333"]
+      # A real HTTP answer from the S3 gateway (object-lock readiness is probed by stack:up and the archiver with retries).
+      test: ["CMD-SHELL", "wget -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -q 'HTTP/1.1 403'"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -134,6 +154,7 @@ services:
     networks:
       devports: {}
       app: { ipv4_address: 172.30.10.80 }
+      archive: { ipv4_address: 172.30.50.80 } # 只为宿主转发 S3 端口（规格 018；仅本地开发，生产拓扑不含 dev-ports）
     read_only: true
     tmpfs: ["/var/run:noexec,nosuid", "/var/cache/nginx:noexec,nosuid", "/tmp:noexec,nosuid"]
     security_opt: ["no-new-privileges:true"]
@@ -237,6 +258,7 @@ services:
       DATA_PLANE_INTERNAL_URL: http://172.30.10.30:8092
       SERVER_SIGNING_KEY_FILE: /run/secrets/server_signing_key
       DATA_PLANE_PUBLIC_KEY_FILE: /run/secrets/data_plane_public_key
+      AUDIT_PUBLIC_KEYS_FILE: /run/secrets/audit_public_keys # 规格 018：只有公钥（控制台校验与取证包）；签名私钥只在 archiver
       COOKIE_SECURE: "false" # 本地 HTTP；生产经 TLS 终止后必须为 true（生产环境拒绝 false）
       GULING_ALLOW_INSECURE_COOKIE: "1"
       TRUSTED_PROXIES: 172.30.10.10/32 # 只有 edge；data-plane 也在 app 网络上，不能被当作可信代理（连接器在 connectors 网络）
@@ -251,7 +273,7 @@ services:
       OIDC_STATE_KEY_FILE: /run/secrets/oidc_state_key
       OIDC_SUBJECT_KEY_FILE: /run/secrets/oidc_subject_key
       GULING_ALLOW_INSECURE_OIDC: "1" # 仅本地：显式确认允许 http 的发行者、发现与回调地址（与 GULING_ALLOW_INSECURE_COOKIE 相同：未设置时任何环境都拒绝 http，取值不是 1 即拒绝启动）
-    secrets: [database_url_app, runtime_host_secret, server_signing_key, data_plane_public_key, model_token_key, oidc_client_secret, oidc_state_key, oidc_subject_key]
+    secrets: [database_url_app, runtime_host_secret, server_signing_key, data_plane_public_key, model_token_key, oidc_client_secret, oidc_state_key, oidc_subject_key, audit_public_keys]
     volumes:
       - workspaces:/data/ws
     depends_on:
@@ -272,6 +294,49 @@ services:
       interval: 3s
       timeout: 3s
       retries: 40
+    restart: unless-stopped
+
+  # 审计归档进程（规格 018，ADR-0023；ADR-0006 之外的第四类进程）：server 镜像换启动命令，不监听任何端口。以 guling_archiver
+  # 角色（非超级用户、不能绕过 RLS）连接数据库；签名私钥、归档 S3 身份与该连接串只挂载给它。pnpm stack:up 在设置该角色口令与
+  # 创建对象锁归档桶之后才启动它。健康检查：心跳文件在两轮间隔内更新。
+  archiver:
+    image: guling-server:dev
+    command: ["node", "src/archiver-main.ts"]
+    environment:
+      DATABASE_URL_ARCHIVER_FILE: /run/secrets/database_url_archiver
+      AUDIT_SIGNING_KEY_FILE: /run/secrets/audit_signing_key
+      AUDIT_PUBLIC_KEYS_FILE: /run/secrets/audit_public_keys
+      SERVER_PUBLIC_KEY_FILE: /run/secrets/server_public_key
+      DATA_PLANE_PUBLIC_KEY_FILE: /run/secrets/data_plane_public_key
+      ARCHIVE_S3_ENDPOINT: http://172.30.50.10:8333
+      ARCHIVE_S3_ACCESS_KEY: ${ARCHIVE_S3_ACCESS_KEY:-guling-archiver}
+      ARCHIVE_S3_SECRET_KEY_FILE: /run/secrets/archive_s3_secret_key
+      ARCHIVE_S3_BUCKET: guling-audit-archive
+      ARCHIVE_INTERVAL_MINUTES: "60"
+      GULING_ALLOW_INSECURE_S3: "1" # 仅本地：显式确认 http 的 S3 端点（internal 网络 archive；取值不是 1 即拒绝启动）
+      # 明文闸门（规格 018 修订）：session_events.payload 仍为明文列时 archiver 默认拒绝启动。只有 NODE_ENV 明确为 development / test
+      # 且 GULING_ALLOW_PLAINTEXT_ARCHIVE=1 时放行；compose 默认按生产处理。本地开发由 pnpm stack:up 把这两个值写入 .env
+      # （ARCHIVER_NODE_ENV=development、GULING_ALLOW_PLAINTEXT_ARCHIVE=1），生产部署不得设置它们。
+      NODE_ENV: ${ARCHIVER_NODE_ENV:-production}
+      GULING_ALLOW_PLAINTEXT_ARCHIVE: ${GULING_ALLOW_PLAINTEXT_ARCHIVE:-}
+    secrets: [database_url_archiver, audit_signing_key, audit_public_keys, server_public_key, data_plane_public_key, archive_s3_secret_key]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      seaweedfs: { condition: service_healthy }
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    networks:
+      app: { ipv4_address: 172.30.10.25 }
+      archive: { ipv4_address: 172.30.50.20 }
+    healthcheck:
+      test: ["CMD", "node", "-e", "const s=require('fs').statSync('/tmp/guling-archiver-heartbeat');process.exit(Date.now()-s.mtimeMs<2*60*60*1000?0:1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 120
+      start_period: 30s
     restart: unless-stopped
 
   # 数据平面（规格 010，ADR-0018）：MCP 工具总线 + PEP。MCP 端口只绑定 kernel 网络地址，内部接口只绑定 app 网络地址。

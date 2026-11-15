@@ -9,3 +9,8 @@ export { PgHandleKeyRegistry, PgHandleStore } from './entity-handles.ts';
 export { PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from './model-gateway.ts';
 export { PgSsoMemberStore, PgTenantDirectory } from './sso.ts';
 export { PgAccessDirectory, PgBreakGlassStore, PgBreakGlassSweepSource, PgGrantSweepSource, PgSpaceGrantStore } from './access.ts';
+export { MICROS, PAYLOAD_COLUMN_SQL, plaintextPayloadColumnExists, PgArchiveTenants, PgAuditRangeReader, PgCheckpointStore, PgRetentionStore, PgSessionEventSource, PgTenantLock, readAcks } from './archive.ts';
+export { roleWithoutPassword, scramVerifier, setRolePasswordOnce } from './role-password.ts';
+export { ACK_CODE, ACK_TICKET, AckError, registerAck, type AckRequest, type AckResult, type AckTarget } from './audit-ack.ts';
+export { deepVerify, truncationHint, verifyChainStreaming, type ChainSummary, type DeepReport } from './audit-deep.ts';
+export { PgArchiveStatusStore, PgForensicReader } from './archive-console.ts';

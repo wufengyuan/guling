@@ -49,3 +49,8 @@ status: approved (autonomous, 2026-11-13)
 | 紧急访问 | break-glass | 声明理由后，在限定时间内把本会话读操作的数据范围由"本人负责"提升为"全空间"；只读，不提升数据级别与写；结束后由审计员审查整个会话（规格 017） |
 | 临时授权 | temporary space grant | 跨空间限时访问：申请 → 目标空间负责人审批（授予业务角色）→ 按数据库时间到期自动失效，全程审计（规格 017） |
 | 受控写回 | controlled write-back | 写业务系统：草稿 → 审批 → 执行 → 快照 → 可回滚 |
+| 检查点 | audit checkpoint | archiver 为每个租户每个 UTC 日生成的签名记录：截止时的审计链头（序号 + 哈希）、本期 `session_events` 摘要根与会话异常、状态（`ok` / `broken`）、断点与确认、累计历史；规范 JSON，Ed25519 签名，以 `prevHash` 成链；存于只追加的 `audit_checkpoints` 并归档到 WORM（规格 018，ADR-0023） |
+| 断点确认 | break acknowledgement | 数据库所有者以 `pnpm audit:ack` 登记的只追加记录，处置断链（`--checkpoint`）、会话异常（`--session`）或归档不一致（`--archive`），同事务写审计 `audit.break-acked`；下一检查点纳入后恢复，但异常检查点仍在 WORM 中，跨越它的取证包校验仍返回非零（规格 018） |
+| 归档对象 | archive object | 写入 S3 对象锁（COMPLIANCE）归档桶的对象 `audit/v1/<租户>/<检查点序号>-<部分号>.ndjson`：检查点与签名、本期叶子列表、本期审计行，每部分 ≤ 16 MiB，字节由数据库行确定性生成；不含会话事件内容；另有公钥对象 `audit/v1/keys/<kid>.pem`（规格 018） |
+| 取证包 | forensic package（`.glpkg`） | 审计员为一段检查点区间导出的加密文件：明文头（scrypt 参数、盐、IV）+ AES-256-GCM 密文，内含清单、公钥、检查点、审计行（可附未签名尾部）；口令由浏览器生成、只显示一次；外部鉴定方用单文件校验工具与合规登记中的公钥指纹离线校验。本步只有审计范围（规格 018） |
+| 会话保留期 / 冷静期 | session retention / cooling period | 租户配置的会话数据保留天数（186–3650，null 为永不清理，默认 null），从会话首次结束或中断时起算，到期后会话内容被清理、审计与摘要保留；首次设置与每次缩短须过 7 天冷静期才生效，冷静期内该租户不清理任何会话（规格 018） |

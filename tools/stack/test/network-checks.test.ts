@@ -5,11 +5,18 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { containerNetworkProblems, deploymentSecrets, devPortsProblems, judgeProbes, parseProbe, parseTargets, scanLog, serviceOf, topologyProblems, type NetworkInfo } from '../src/network-checks.ts';
 
+/** Spec 018: the audit signing key, the archiver's connection string and its S3 secret. */
+const archiverFiles = (dir: string) => {
+  writeFileSync(join(dir, 'audit_signing_key'), '-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIauditauditauditaudit\n-----END PRIVATE KEY-----\n');
+  writeFileSync(join(dir, 'database_url_archiver'), 'postgres://guling_archiver:synthetic-archiver-pass@postgres:5432/guling');
+  writeFileSync(join(dir, 'archive_s3_secret_key'), 'synthetic-archive-s3-secret');
+};
 const good: NetworkInfo[] = [
   { name: 'guling_app', internal: true, members: ['guling-server-1', 'guling-postgres-1'] },
   { name: 'guling_kernel', internal: true, members: ['guling-runtime-dsh-1'] },
   { name: 'guling_connectors', internal: true, members: [] },
   { name: 'guling_sso', internal: true, members: ['guling-edge-1', 'guling-server-1', 'guling-keycloak-1'] },
+  { name: 'guling_archive', internal: true, members: ['guling-seaweedfs-1', 'guling-archiver-1', 'guling-dev-ports-1'] },
   { name: 'guling_edge', internal: false, members: ['guling-edge-1'] },
   { name: 'guling_egress', internal: false, members: ['guling-model-gateway-1'] },
   { name: 'guling_devports', internal: false, members: ['guling-dev-ports-1'] },
@@ -78,7 +85,7 @@ describe('NFR-PRIV-002 外网探测判定（规格 015 AC5）', () => {
 });
 
 describe('NFR-PRIV-002 dev-ports 不是通用中继（规格 015 AC5）', () => {
-  const fixed = 'stream {\n server { listen 5432; proxy_pass 172.30.10.70:5432; }\n server { listen 6379; proxy_pass 172.30.10.71:6379; }\n server { listen 8333; proxy_pass 172.30.10.72:8333; }\n server { listen 8200; proxy_pass 172.30.10.73:8200; }\n}';
+  const fixed = 'stream {\n server { listen 5432; proxy_pass 172.30.10.70:5432; }\n server { listen 6379; proxy_pass 172.30.10.71:6379; }\n server { listen 8333; proxy_pass 172.30.50.10:8333; }\n server { listen 8200; proxy_pass 172.30.10.73:8200; }\n}';
   it('accepts the fixed targets only', () => {
     expect(devPortsProblems(fixed)).toEqual([]);
     expect(devPortsProblems(`# 无 resolver、无 http 块\n${fixed}`)).toEqual([]);
@@ -112,8 +119,11 @@ describe('NFR-SEC-002 日志凭据扫描（规格 015 AC3）', () => {
     // A missing private key fails rather than shrinking the set (review 3.6 L1).
     expect(() => deploymentSecrets(env, dir)).toThrow(/data_plane_signing_key/);
     writeFileSync(join(dir, 'data_plane_signing_key'), '-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIdataplanedataplanedataplane\n-----END PRIVATE KEY-----\n');
+    expect(() => deploymentSecrets(env, dir)).toThrow(/audit_signing_key/);
+    archiverFiles(dir);
     const list = deploymentSecrets(env, dir);
-    expect(list.map((s) => s.name).toSorted()).toEqual(['BAO_ROOT_TOKEN', 'HANDLE_MASTER_KEY', 'PG_APP_PASSWORD', 'data_plane_signing_key', 'server_signing_key']);
+    expect(list.map((s) => s.name).toSorted()).toEqual(['BAO_ROOT_TOKEN', 'HANDLE_MASTER_KEY', 'PG_APP_PASSWORD', 'archive_s3_secret_key', 'audit_signing_key', 'data_plane_signing_key', 'database_url_archiver', 'server_signing_key']);
+    expect(list.find((s) => s.name === 'database_url_archiver')!.value).toBe('synthetic-archiver-pass');
     expect(list.find((s) => s.name === 'server_signing_key')!.value).toBe('MC4CAQAwBQYDK2VwBCIEIsyntheticsyntheticsynthetic');
     expect(list.find((s) => s.name === 'BAO_ROOT_TOKEN')!.exemptIn).toEqual(['openbao']);
   });
@@ -121,6 +131,7 @@ describe('NFR-SEC-002 日志凭据扫描（规格 015 AC3）', () => {
   it('REQ-TEN-003 includes the SSO values of spec 016: client secret, state and subject keys, both demo passwords', () => {
     const dir = mkdtempSync(join(tmpdir(), 'stack-secrets-'));
     for (const f of ['server_signing_key', 'data_plane_signing_key']) writeFileSync(join(dir, f), `-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIE${f}synthetic\n-----END PRIVATE KEY-----\n`);
+    archiverFiles(dir);
     const sso = { OIDC_DEMO_CLIENT_SECRET: '1'.repeat(64), OIDC_STATE_KEY: '2'.repeat(64), OIDC_SUBJECT_KEY: '3'.repeat(64), SSO_DEMO_PASSWORD: '4'.repeat(64), SSO_STRANGER_PASSWORD: '5'.repeat(64) };
     const names = deploymentSecrets(sso, dir).map((s) => s.name);
     expect(names).toEqual(expect.arrayContaining(Object.keys(sso)));
@@ -132,5 +143,15 @@ describe('NFR-SEC-002 日志凭据扫描（规格 015 AC3）', () => {
     expect(containerNetworkProblems([{ service: 'keycloak', networkMode: 'guling_sso', networks: ['guling_sso', 'guling_app'] }])).toEqual(['keycloak 接入了 guling_app']);
     expect(containerNetworkProblems([{ service: 'data-plane', networkMode: 'guling_app', networks: ['guling_app', 'guling_sso'] }])).toEqual(['data-plane 接入了 guling_sso']);
     expect(topologyProblems(good.map((n) => (n.name === 'guling_sso' ? { ...n, internal: false } : n)))).toEqual(expect.arrayContaining(['guling_sso 不是 internal']));
+  });
+});
+
+describe('REQ-AUD-003 归档网络（规格 018 AC12）', () => {
+  it('archive is internal; seaweedfs only on archive, the archiver on app and archive, dev-ports also on archive', () => {
+    expect(topologyProblems(good)).toEqual([]);
+    expect(topologyProblems(good.filter((n) => n.name !== 'guling_archive'))).toContain('guling_archive 不存在');
+    expect(containerNetworkProblems([{ service: 'seaweedfs', networkMode: 'guling_archive', networks: ['guling_archive'] }, { service: 'archiver', networkMode: 'guling_app', networks: ['guling_app', 'guling_archive'] }, { service: 'dev-ports', networkMode: 'guling_devports', networks: ['guling_devports', 'guling_app', 'guling_archive'] }])).toEqual([]);
+    expect(containerNetworkProblems([{ service: 'seaweedfs', networkMode: 'guling_archive', networks: ['guling_archive', 'guling_app'] }])).toEqual(['seaweedfs 接入了 guling_app']);
+    expect(containerNetworkProblems([{ service: 'server', networkMode: 'guling_app', networks: ['guling_app', 'guling_archive'] }])).toEqual(['server 接入了 guling_archive']);
   });
 });

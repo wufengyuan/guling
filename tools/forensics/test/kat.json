@@ -1,0 +1,32 @@
+{
+  "input": {
+    "tenantId": "00000000-0000-4000-8000-00000000c0de",
+    "sessionId": "0000AAAA-0000-4000-8000-00000000BEEF",
+    "rows": [
+      {
+        "seq": "1",
+        "atMicros": "1794787200123456",
+        "type": "user.message",
+        "payloadText": "{\"text\": \"合成问题\"}"
+      },
+      {
+        "seq": "2",
+        "atMicros": "1794787201000001",
+        "type": "message.delta",
+        "payloadText": "{\"text\": \"合成回答\", \"final\": true}"
+      }
+    ],
+    "extraLeaves": [
+      "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ]
+  },
+  "rowHashes": [
+    "b43ace309548eb9da684dbbba95f974165b1ebb34970891a2a15f36f76db69be",
+    "70e76ba84688bfd235764b7dbe987aaf4224264c23b6638872577f7a4e323ed7"
+  ],
+  "segmentHash": "888f91482a1798d5c933a739e90c7536e52a8e04dd49150725ebdf0c87799038",
+  "leaf": "10fe1a006ab74ec62b34545f208373dd54fb7eb6f7b1d58c470891175263e28b",
+  "root": "648a7314e3883a1e1d6fa7f8b887590a69bdcf11c572b05ade3d0d00b6cb8255",
+  "emptyRoot": "6dafb2c75cdd8ad38534d78b2f432423af5eecf0a21bd806cb3afed50e8df623"
+}

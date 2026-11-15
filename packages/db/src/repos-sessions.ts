@@ -135,7 +135,7 @@ export class PgSessionStore implements SessionStore {
   async setStatus(tenantId: string, id: string, status: SessionStatus, from?: SessionStatus[]): Promise<boolean> {
     const { rowCount } = await this.db.withTenant(tenantId, (tx) =>
       tx.query(
-        "update sessions set status = $2, updated_at = now(), closed_at = case when $2 = 'closed' then now() else closed_at end where id = $1 and ($3::text[] is null or status = any($3::text[]))",
+        "update sessions set status = $2, updated_at = now() where id = $1 and ($3::text[] is null or status = any($3::text[]))",
         [id, status, from ?? null],
       ),
     );

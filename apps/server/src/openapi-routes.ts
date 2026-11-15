@@ -99,6 +99,10 @@ export function registerOpenApi(
       // Route-level onRequest (spec 016 AC7): authentication runs before the body is read, parsed and validated, so an
       // unauthenticated request with a malformed body is 401. Global onRequest hooks (cookies, same-origin guard) run first.
       ...(op.requiresAuth ? { onRequest: async (request: FastifyRequest) => authenticate(request) } : {}),
+      // An optional JSON body (spec 018 verifyAudit): no body at all is validated as an empty object.
+      ...(op.operation.requestBody !== undefined && (op.operation.requestBody as { required?: boolean }).required !== true
+        ? { preValidation: async (request: FastifyRequest) => void (request.body ??= {}) }
+        : {}),
       ...(extras[op.operation.operationId]?.errorHandler ? { errorHandler: extras[op.operation.operationId]!.errorHandler } : {}),
       ...(extras[op.operation.operationId]?.exposeHeadRoute === false ? { exposeHeadRoute: false } : {}),
       handler,

@@ -4,6 +4,7 @@ import { connect } from 'node:net';
 import { resolve as resolvePath } from 'node:path';
 import pg from 'pg';
 import { SSO_DEMO_USER, SSO_STRANGER_USER } from './keycloak-realm.ts';
+import { archiveCheck, archiveProbeCheck, forensicCheckFor, seaweedPortsCheck } from './archive-checks.ts';
 import { allContainersNoInternetCheck, docker, edgeNotRelayCheck, logsNoSecretsCheck, networkTopologyCheck } from './network-checks.ts';
 import { keycloakRunning, ssoEdgeCheck, ssoLogin } from './sso-checks.ts';
 
@@ -167,8 +168,13 @@ export const consoleCheck: Check = async (env) => {
       if (r.status !== 200) throw new Error(`${path} → ${r.status}`);
       return r.json() as Promise<unknown>;
     };
-    const spaces = (await get('/api/admin/spaces')) as { id: string }[];
-    if (spaces.length === 0) throw new Error('演示租户没有空间');
+    let spaces = (await get('/api/admin/spaces')) as { id: string }[];
+    // A fresh stack has no space yet (other checks create theirs concurrently): create one rather than race them.
+    if (spaces.length === 0) {
+      const created = await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ name: `冒烟控制台-${Date.now()}` }) });
+      if (created.status !== 201 && created.status !== 200) throw new Error(`创建空间 → ${created.status}`);
+      spaces = [(await created.json()) as { id: string }];
+    }
     const kernels = (await get('/api/admin/kernels')) as { production: string; versions: string[] };
     const config = (await get(`/api/admin/spaces/${spaces[0]!.id}/config`)) as { revision?: number };
     const ok = kernels.versions.includes(kernels.production) && typeof config.revision === 'number';
@@ -603,7 +609,7 @@ export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessio
  * they wrote; the network checks start containers and exec into others (kept out of the concurrent batch); the log
  * scan comes last so every credential the run produced has had the chance to leak.
  */
-export const FINAL_CHECKS: Check[] = [recoveryCheck, auditChainCheck, networkTopologyCheck, allContainersNoInternetCheck, edgeNotRelayCheck, ssoEdgeCheck, logsNoSecretsCheck];
+export const FINAL_CHECKS: Check[] = [recoveryCheck, auditChainCheck, archiveProbeCheck, archiveCheck, forensicCheckFor(adminCookie), seaweedPortsCheck, networkTopologyCheck, allContainersNoInternetCheck, edgeNotRelayCheck, ssoEdgeCheck, logsNoSecretsCheck];
 
 export async function runChecks(env: Record<string, string>, ctx: CheckContext, checks: Check[] = CHECKS, finalChecks: Check[] = FINAL_CHECKS): Promise<CheckResult[]> {
   const first = await Promise.all(checks.map((check) => check(env, ctx)));

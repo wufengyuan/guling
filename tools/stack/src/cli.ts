@@ -4,7 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { ensureEnv, writeGenerated } from './env.ts';
+import { ensureArchiveBucket, ensureArchiverRole } from './archive-setup.ts';
+import { auditFingerprints, ensureEnv, writeGenerated } from './env.ts';
 import { REALM_FILE } from './keycloak-realm.ts';
 import { runChecks } from './smoke.ts';
 
@@ -37,7 +38,22 @@ process.env.KEYCLOAK_REALM_HASH = createHash('sha256').update(readFileSync(resol
 
 switch (command) {
   case 'up': {
-    const code = compose(['up', '-d', '--build', '--wait', '--remove-orphans', ...rest]);
+    // Spec 018: everything but the archiver first; then guling_archiver's password (once) and the object-lock bucket;
+    // then the archiver. A partial `up <services>` (infrastructure-only mode) skips the archive steps.
+    const partial = rest.some((a) => !a.startsWith('-'));
+    let code = compose(['up', '-d', '--build', '--wait', '--remove-orphans', ...(partial ? [] : ['--scale', 'archiver=0']), ...rest]);
+    if (code === 0 && !partial) {
+      const secretsDir = resolve(composeDir, '.generated/secrets');
+      try {
+        await ensureArchiverRole(env, secretsDir);
+        await ensureArchiveBucket(env);
+      } catch (error) {
+        console.error(`归档准备失败：${(error as Error).message}`);
+        process.exit(1);
+      }
+      code = compose(['up', '-d', '--wait', 'archiver']);
+      console.log(`审计签名公钥指纹（登记到合规登记，取证包校验以此为准）：${auditFingerprints(secretsDir).join(', ')}`);
+    }
     // Bind-mounted edge config changes do not recreate the container: reload nginx explicitly — only when edge runs
     // (infrastructure-only mode starts a subset of services, spec 015).
     const edgeRunning = spawnSync('docker', composeArgs(['ps', '--status', 'running', '-q', 'edge']), { cwd: root, encoding: 'utf8' }).stdout?.trim();

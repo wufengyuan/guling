@@ -111,7 +111,8 @@ export class PgAuditQueryStore implements AuditQueryStore {
     // starts_with, not LIKE: type names contain '_' which LIKE treats as a wildcard.
     if (f.type !== undefined) add((n) => `starts_with(type, ${n})`, f.type);
     if (f.actor !== undefined) add((n) => `actor = ${n}`, f.actor);
-    if (f.sessionId !== undefined) add((n) => `(target = ${n} or (payload::jsonb -> 'after' ->> 'sessionId') = ${n})`, f.sessionId);
+    // Spec 018 (2.10 deferral): both arms match an index (audit_events_target / audit_events_session) → BitmapOr.
+    if (f.sessionId !== undefined) add((n) => `(target = ${n} or audit_payload_session(payload) = ${n})`, f.sessionId);
     if (f.from !== undefined) add((n) => `created_at >= ${n}`, f.from);
     if (f.to !== undefined) add((n) => `created_at < ${n}`, f.to);
     if (f.before !== undefined) add((n) => `seq < ${n}`, f.before);

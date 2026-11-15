@@ -54,6 +54,7 @@ flowchart TB
 | server | `apps/server` | 接入网关、会话代理、控制面 API、运行时池管理（模块化单体） | — |
 | data-plane | `apps/data-plane` | MCP 工具总线、PEP（规则 PDP，规格 010）、写操作执行；实体句柄（规格 012：结果标识换句柄、声明参数中的句柄解析、加密映射表）；输入防护规则版（规格 014：工具结果与连接器工具元数据检测，命中整串替换并审计） | 权限执行点，故障域与控制面分开；MCP 端口只在 kernel 网络、内部接口只在 app 网络（ADR-0018） |
 | model-gateway | `apps/model-gateway` | 模型网关 + 出域网关（规格 013：实例绑定凭据、按目录路由、规则版出域判定、全域内模式、计量） | 唯一接入 egress 网络的服务，只在 kernel 网络地址监听；依赖规则 `model-gateway-boundaries`：只依赖 core、db、crypto |
+| archiver（步骤 4.5，规格 018，ADR-0023） | `apps/server/src/archiver-main.ts`（server 镜像，换启动命令） | 每轮逐租户：签名检查点（审计链头 + `session_events` 摘要）、写入 S3 对象锁归档、对账、会话保留期清理；`--once [--cutoff now]` 供冒烟与将来的 CronJob，`--probe` 只跑 WORM 探针 | 签名私钥、归档写凭据、`guling_archiver` 连接串与清理权限不进入面向用户的进程；不监听任何端口；只接 app 与 internal 网络 `archive`（ADR-0006 之外的第四类进程） |
 | runtime-host | `apps/runtime-host` + DSH | 在内核网络中托管 DSH 实例进程，转发其 stdio | 第三方内核，网络隔离 |
 | 连接器 | `apps/connectors/*` | 业务系统 / 数据湖的 MCP 服务；`synthetic-clinical`（`synth`）为只含合成数据的演示与测试连接器（规格 011） | 各自部署、各自凭据；依赖规则 `connectors-boundaries`：`src` 只依赖 mcp-kit、crypto、zod 与 Node 内置模块 |
 | 前端 | `apps/workbench`（2.9 起：React 19 + Vite + antd 6 + Ant Design X，只依赖 `contracts` 的类型，依赖规则 `workbench-only-contracts`）；管理控制台（2.10 起）并入同一 Web 应用的 `src/console/`（`React.lazy` 单独成包，偏离原 `apps/console` 规划，规格 007）、`apps/mobile`、`apps/embed-sdk` | 用户界面 | 静态资源（edge 镜像内构建） |
@@ -73,6 +74,7 @@ flowchart TB
 | `packages/crypto` | 签名、加密、哈希抽象（国际 / 国密） | — |
 | `packages/mcp-kit` | 连接器开发套件：模板与声明校验、服务令牌中间件、测试桩（规格 010） | core（声明校验与平台禁止清单）、crypto、MCP SDK、zod |
 | `packages/ui` | 前端共享组件 | React |
+| `tools/forensics` | 取证包离线校验工具 `src/verify.ts`：单文件，可单独复制到无古灵环境运行（规格 018） | 只有 `node:` 内置模块（依赖规则强制） |
 | `e2e`（测试包） | 跨部署单元的测试：`e2e/kernel` 远程 DSH 契约与平台禁止工具覆盖各方言；`e2e/browser` 本地栈上的 Playwright 端到端（规格 008，经浏览器与 HTTP 接触系统，不 import 业务包）；`e2e/bench` PEP 性能基准（规格 010，`pnpm bench:pep`，真实数据库） | Playwright、各内核包（仅 `e2e/kernel`）；server 组合根与 bootstrap、db、core、runtime-launcher、kernel-contract、sim-model、data-plane、mcp-kit（仅 `e2e/bench`） |
 
 依赖规则由 `.dependency-cruiser.cjs` 强制（ADR-0004、ADR-0006）。
@@ -116,6 +118,14 @@ flowchart TB
 - `packages/core/src/access-policy.ts`：版本化的声明式策略数据 `ACCESS_POLICY`（用途 × 级别 × 写规则 × 个体标识参数规则 × 可否紧急访问），加载时自检、深冻结、登记；`tool-policy.ts` 的 `rulePdp` / `createPdp` 按表求值并输出数据范围义务与策略版本。
 - `SpaceGrantService`（`space-grants.ts`）：临时授权的申请、审批、收回、取代与清扫；`BreakGlassService`（`break-glass.ts`）：紧急访问的发起、结束、清扫、事后审查与报表；`TodoSignals` / `TodoNotifier`（`todo-signals.ts`）：成员级待办信号（server 进程内订阅表，`/api/me/todo-events`）。
 
+步骤 4.5 新增构件（规格 018，ADR-0023）：
+
+- `packages/core/src/archive/`：`checkpoint.ts`（纯函数：会话事件行哈希、段、叶子、根、检查点规范文本与严格解析、断点与累计历史）；`format.ts`（归档对象的确定性记录与分部分）；`ports.ts`（检查点存储、审计区间读取、会话事件来源、归档存储、保留期、租户锁等端口）；`ArchiveService`（`service.ts`，archiver 的一轮：增量校验 → 补齐检查点 → 归档 → 对账 → 健康时清理）；`ForensicService`（`forensic.ts`，审计范围取证包：快照读取、加密、先审计后交付）；`console.ts`（归档状态、增量 / 全量校验、保留期设置）。
+- `packages/crypto`：`Ed25519CheckpointSigner`、`CheckpointKeyring`（审计签名与公钥包，拒绝与服务令牌公钥相同的密钥）；取证包封装（scrypt + AES-256-GCM）。
+- `packages/db`：检查点、审计区间、会话事件、保留期与租户锁的 PostgreSQL 适配器（archiver 以 `guling_archiver` 连接）；`pnpm audit:ack`（`audit-ack-cli.ts`，所有者连接登记断点 / 会话异常 / 归档不一致的确认）；`pnpm audit:verify --deep`（`audit-cli.ts`）。
+- `apps/server/src/archive/`：`config.ts`（archiver 启动配置，任一不符即拒绝启动）、`s3.ts`（以 `node:crypto` 实现 SigV4 的最小 S3 客户端，`redirect: 'error'`，不引入 AWS SDK）。
+- 工作台控制台：审计页"归档"区域（`ArchivePanel`）、取证包导出对话框（浏览器生成口令）、租户设置页的会话保留期。
+
 ## 5.5 基础设施与横切构件
 
 | 构件 | 组件 | 用途 | 部署 |
@@ -123,9 +133,9 @@ flowchart TB
 | 密钥管理 KMS | OpenBao | 模型密钥、连接器账号、按租户信封加密（Transit） | compose `openbao` / Helm |
 | 关系库 | PostgreSQL 17 | 业务数据、RLS、任务队列（pg-boss） | compose `postgres` / 主从 |
 | 向量库 | pgvector（同库） | 知识库与记忆检索 | 同上 |
-| 对象存储 | SeaweedFS（S3 API），或客户已有 S3 兼容存储 | 附件、产物、沙箱文件、审计归档 | compose `seaweedfs` |
+| 对象存储 | SeaweedFS（S3 API），或客户已有 S3 兼容存储 | 附件、产物、沙箱文件；审计归档（步骤 4.5 起：对象锁 COMPLIANCE + 版本控制的归档桶 `guling-audit-archive`，只有 archiver 的限定身份可写） | compose `seaweedfs`（`chrislusf/seaweedfs:4.53` 按摘要锁定，只接 internal 网络 `archive`） |
 | 缓存与发布订阅 | Valkey | SSE 多副本扇出、限流 | compose `valkey` |
 | 消息与任务 | pg-boss（PostgreSQL 内）；规模大时 NATS JetStream | 定时任务、入库任务；审批超时与会话清扫在单副本阶段为 server 进程内每分钟清扫（不新增组件），多副本（7.1）时迁到 pg-boss 或数据库咨询锁 | 随 server |
 | 高可用与灾备 | PostgreSQL 主从 + 时间点恢复；对象存储多副本 | RPO / RTO（NFR-AVL-003） | 生产形态 |
 | 多环境 | dev / test / staging / prod | 见 [部署视图 7.5](07-deployment.md) | — |
-| 审计与可观测（横切） | 审计哈希链（`packages/core` 审计模块 + PostgreSQL 只追加表 + WORM 归档）；OpenTelemetry → VictoriaMetrics / VictoriaLogs / Jaeger / Grafana | 防篡改审计、取证包、监控面板、成本计量 | 审计随 server / data-plane；可观测为 compose profile `obs` |
+| 审计与可观测（横切） | 审计哈希链（`packages/core` 审计模块 + PostgreSQL 只追加表 + WORM 归档）；OpenTelemetry → VictoriaMetrics / VictoriaLogs / Jaeger / Grafana | 防篡改审计、取证包、监控面板、成本计量 | 审计随 server / data-plane；签名检查点与归档在 archiver（步骤 4.5）；可观测为 compose profile `obs` |

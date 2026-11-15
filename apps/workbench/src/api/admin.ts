@@ -1,5 +1,5 @@
 // Admin console endpoints (spec 007). The server is the only authority; the console only reflects its answers.
-import { request, type Schemas } from './client.ts';
+import { request, requestBinary, type Schemas } from './client.ts';
 
 export type Member = Schemas['Member'];
 export type Space = Schemas['Space'];
@@ -12,6 +12,11 @@ export type Instance = Schemas['Instance'];
 export type AuditEntry = Schemas['AuditEntry'];
 export type AuditVerification = Schemas['AuditVerification'];
 export type KernelVersions = Schemas['KernelVersions'];
+export type AuditArchive = Schemas['AuditArchive'];
+export type CheckpointSummary = Schemas['CheckpointSummary'];
+export type ForensicExportRequest = Schemas['ForensicExportRequest'];
+export type TenantRetention = Schemas['TenantRetention'];
+export type VerifyMode = Schemas['AuditVerifyRequest']['mode'];
 
 export interface AuditQuery {
   type?: string;
@@ -56,7 +61,13 @@ export const admin = {
   instances: () => request<Instance[]>('GET', '/api/admin/instances'),
   restartInstance: (id: string) => request<void>('POST', `/api/admin/instances/${enc(id)}/restart`),
   audit: (q: AuditQuery) => request<AuditEntry[]>('GET', `/api/admin/audit${qs(q)}`),
-  verifyAudit: () => request<AuditVerification>('POST', '/api/admin/audit/verify'),
+  verifyAudit: (mode: VerifyMode = 'incremental') => request<AuditVerification>('POST', '/api/admin/audit/verify', { mode }),
+  // Spec 018 AC7 / AC8 / AC10.
+  auditArchive: (before?: number, limit = 20) => request<AuditArchive>('GET', `/api/admin/audit/archive${qs({ before, limit })}`),
+  // The package password travels only in this request body: never in a URL, a log or browser storage.
+  exportForensicPackage: (input: ForensicExportRequest) => requestBinary('/api/admin/audit/forensic-packages', input),
+  retention: () => request<TenantRetention>('GET', '/api/admin/tenant/retention'),
+  setRetention: (sessionRetentionDays: number | null) => request<TenantRetention>('PUT', '/api/admin/tenant/retention', { sessionRetentionDays }),
 };
 
 /** Menu visibility only — the server decides (spec 007 AC1). */
@@ -64,7 +75,23 @@ export function consoleAccess(me: Schemas['Me']) {
   const isAdmin = me.member.platformAdmin || me.member.tenantRoles.includes('tenant_admin');
   const ownedSpaces = me.spaces.filter((s) => s.roles.includes('space_owner'));
   const auditor = me.member.platformAdmin || me.member.tenantRoles.includes('auditor');
-  return { admin: isAdmin, ownedSpaces, auditor, any: isAdmin || ownedSpaces.length > 0 || auditor };
+  // Spec 018 AC8: only a tenant auditor who is neither a tenant admin nor a platform admin may export.
+  const exporter = me.member.tenantRoles.includes('auditor') && !me.member.tenantRoles.includes('tenant_admin') && !me.member.platformAdmin;
+  // Spec 018 AC10: tenant admins set the retention; auditors read it.
+  const retentionEditor = me.member.tenantRoles.includes('tenant_admin');
+  const retentionReader = me.member.tenantRoles.includes('auditor');
+  return { admin: isAdmin, ownedSpaces, auditor, exporter, retentionEditor, retentionReader, any: isAdmin || ownedSpaces.length > 0 || auditor };
+}
+
+/**
+ * Forensic package password (spec 018 AC8): 26 base32 characters from `crypto.getRandomValues`. 32 divides 256, so
+ * `byte & 31` is unbiased. Generated per export, shown once, never stored or logged.
+ */
+export function forensicPassword(): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let out = '';
+  for (const b of crypto.getRandomValues(new Uint8Array(26))) out += alphabet[b & 31];
+  return out;
 }
 
 /** Browser-generated initial password, shown once (spec 007 AC2). */

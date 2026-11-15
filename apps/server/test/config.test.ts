@@ -1,9 +1,17 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { validateConfig } from '../src/config.ts';
 
 const secret = { runtimeHostSecret: 'x'.repeat(16) };
 
-const keys = { serverSigningKey: 'pem-s', dataPlanePublicKey: 'pem-d', modelTokenKey: 'ab'.repeat(32) };
+const edPair = () => {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  return { priv: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), pub: publicKey.export({ type: 'spki', format: 'pem' }).toString() };
+};
+const serverPair = edPair();
+const dataPlanePair = edPair();
+const auditPair = edPair();
+const keys = { serverSigningKey: serverPair.priv, dataPlanePublicKey: dataPlanePair.pub, modelTokenKey: 'ab'.repeat(32), auditPublicKeys: auditPair.pub };
 const bus = { TOOL_BUS_URL: 'http://172.30.20.30:8091/mcp', DATA_PLANE_INTERNAL_URL: 'http://172.30.10.30:8092' };
 
 describe('REQ-APR-003 / NFR-SEC-002 启动配置守卫（规格 004 AC8、规格 010 AC7）', () => {
@@ -144,5 +152,34 @@ describe('REQ-TEN-003 / NFR-SEC-002 单点登录配置（规格 016 AC8）', () 
     expect(check([provider()], { ...withKeys, OIDC_SUBJECT_KEY_FILE: '/run/secrets/state' })).toMatchObject({ ok: false, error: expect.stringContaining('different') });
     // Never as plain environment variables.
     expect(check([provider()], { ...withKeys, OIDC_STATE_KEY: '1a'.repeat(32) })).toMatchObject({ ok: false, error: expect.stringContaining('only accepted as a file') });
+  });
+});
+
+describe('REQ-AUD-003 / NFR-SEC-005 审计公钥配置（规格 018 AC4）', () => {
+  const env = { TOOL_BUS_URL: 'http://172.30.20.30:8091/mcp', DATA_PLANE_INTERNAL_URL: 'http://172.30.10.30:8092' };
+  it('requires the audit public keys as a file and accepts a valid bundle', () => {
+    expect(validateConfig(env, keys).ok).toBe(true);
+    expect(validateConfig(env, { ...keys, auditPublicKeys: undefined })).toMatchObject({ ok: false, error: expect.stringContaining('AUDIT_PUBLIC_KEYS_FILE is required') });
+    expect(validateConfig({ ...env, AUDIT_PUBLIC_KEYS: auditPair.pub }, keys)).toMatchObject({ ok: false, error: expect.stringContaining('only accepted as a file') });
+  });
+  it('refuses empty bundles, duplicate kids and keys equal to the server or data-plane service-token key', () => {
+    for (const bundle of ['  ', `${auditPair.pub}${auditPair.pub}`, serverPair.pub, `${auditPair.pub}${dataPlanePair.pub}`]) {
+      expect(validateConfig(env, { ...keys, auditPublicKeys: bundle }).ok).toBe(false);
+    }
+  });
+  it('AUDIT_ARCHIVE_MAX_LAG_DAYS is 1–30, default 3', () => {
+    expect(validateConfig(env, keys)).toMatchObject({ ok: true, config: { auditMaxLagDays: 3 } });
+    expect(validateConfig({ ...env, AUDIT_ARCHIVE_MAX_LAG_DAYS: '31' }, keys).ok).toBe(false);
+    expect(validateConfig({ ...env, AUDIT_ARCHIVE_MAX_LAG_DAYS: '0' }, keys).ok).toBe(false);
+  });
+});
+
+describe('REQ-AUD-003 审计公钥缺失时拒绝启动（安全审查 L4）', () => {
+  it('only the test runner gets a throw-away audit key; development and production refuse', async () => {
+    const { auditKeyringFor } = await import('../src/composition.ts');
+    const runtime = { serverSigningKeyPem: serverPair.priv, dataPlanePublicKeyPem: dataPlanePair.pub };
+    for (const NODE_ENV of [undefined, 'development', 'production']) expect(() => auditKeyringFor(runtime, { NODE_ENV })).toThrow(/audit public keys are required/);
+    expect(auditKeyringFor(runtime, { NODE_ENV: 'test' }).fingerprints()).toHaveLength(1);
+    expect(auditKeyringFor({ ...runtime, audit: { publicKeysPem: auditPair.pub, maxLagDays: 3 } }, { NODE_ENV: 'production' }).fingerprints()).toHaveLength(1);
   });
 });

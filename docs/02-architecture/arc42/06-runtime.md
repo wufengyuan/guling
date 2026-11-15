@@ -94,3 +94,23 @@ sequenceDiagram
 ## 6.7 代码执行
 
 空间实例不挂 DSH 本地 bash / 文件 / run_code（其本地沙箱只限写不限读，多用户共享实例时能读到别人的目录）。改挂 MCP 工具 `code_run`、`file_upload`、`file_download`：执行服务按令牌中的会话 id 把代码送进该会话自己的沙箱；沙箱首次使用时创建、闲置休眠、会话结束销毁；默认断网，只放通工具总线和内部软件源；文件存对象存储。
+
+## 6.8 签名检查点、归档、取证包与会话清理（规格 018，ADR-0023）
+
+**archiver 一轮**（常驻时启动即跑一轮，此后每 `ARCHIVE_INTERVAL_MINUTES`，默认 60 分钟；上一轮未结束不叠加）：
+
+1. WORM 探针（结果缓存 1 小时）：桶对象锁为 COMPLIANCE、版本控制开启；加锁写入探针对象后按版本删除、缩短保留期、删除桶都须被拒。失败：本轮不归档、不清理（检查点照常签名入库），告警 `audit.worm-probe-failed`。
+2. 逐租户，持会话级咨询锁 `archiver:<租户>`（取不到即跳过，两个 archiver 不会同时处理同一租户）：
+   1. 读最新检查点，重算 `sha256(body)` 并验签；发现新的确认即告警 `audit.break-acked`。
+   2. 增量校验：上一检查点记录的链头仍在且哈希一致，新增审计行从链头起复算一致、序号连续。
+   3. 补齐检查点：数据库 `now()` 超过某个 UTC 零点 10 分钟即为该截止时间生成（`--once --cutoff now` 生成截止为 `now() − 1 分钟` 的即时检查点）。在只读事务内短暂取 `audit:` 咨询锁读链头并校验截止边界；按每会话水位计算本期段、叶子与根（会话异常 `session-stale` / `session-gap` 只影响该会话）；签名后在一个事务内插入检查点与叶子（触发器检查序号、`prev_hash`、截止递增、链头与根）。校验不符时仍签名，生成 `status: broken` 的异常检查点并告警 `audit.chain-broken`。
+   4. 按序号归档尚无完整回执的检查点：每部分 PUT 前 HEAD（键已存在时只"采纳"恰为一个版本且校验和、锁模式、保留截止都一致的对象，否则 `audit.archive-mismatch`、停止该租户），以 COMPLIANCE 保留期与 `x-amz-checksum-sha256` PUT，PUT 后 HEAD 核对，写回执；写入尚未归档的公钥对象。
+   5. 对账：列出该租户全部对象版本，核对最大序号、下一序号的键不存在、每个键只有一个版本、每个有回执对象的 `versionId` 与 ETag，以及最新检查点各部分的校验和；读回新归档检查点的叶子与数据库逐一比对。
+   6. 健康（最新检查点无未处置断点，探针、对账、叶子比对通过）时清理：`sessions_to_purge` 取候选（每轮每租户至多 500 个）→ 跳过有会话类确认的会话 → 重算该会话全部段与叶子、窗口内检查点的根 → `purge_session`（函数内复核全部条件、删除、写 `session.purged`，同一事务）。
+3. 写心跳文件；清除保留期已过的探针版本。
+
+**断点与确认**：异常检查点照常签名归档，此后每期都带着未处置的断点（`status` 保持 `broken`，清理停止）。数据库所有者执行 `pnpm audit:ack`（`--checkpoint` / `--session` / `--archive`）登记只追加的确认并同事务写审计 `audit.break-acked`；下一检查点把确认纳入 `acks`、累计 `history`，无其他断点时恢复 `ok`。异常检查点仍在 WORM 中，校验工具对跨越它的区间仍返回 1。
+
+**取证包导出**：审计员（不兼任租户管理员、不是平台管理员）在控制台填写案件编号，浏览器生成口令 → `POST /api/admin/audit/forensic-packages` → server 在一个 `REPEATABLE READ READ ONLY` 事务中读取检查点与审计行、在内存中生成 NDJSON（上限 64 MiB）→ scrypt + AES-256-GCM 加密 → 写审计 `audit.forensic-exported`（含包 SHA-256）→ 审计提交后返回文件。鉴定方离线运行 `tools/forensics/src/verify.ts`，以合规登记中的指纹校验，可选 `--archive-dir` 与归档副本逐字节比对。
+
+**控制台链校验**：默认增量——全部检查点的序号与哈希衔接、最新检查点签名、最新链头仍在、从该链头起复算新行；`full` 为全量复算加以上检查。两种模式在链为空或第一条不是 `tenant.created` 或 `tenant.bootstrapped` 时提示"链首可能被截断"。

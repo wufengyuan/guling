@@ -30,7 +30,7 @@ export const OUTBOUND_NETWORKS: Record<string, string[]> = {
   [`${PROJECT}_egress`]: ['model-gateway'],
   [`${PROJECT}_devports`]: ['dev-ports'],
 };
-export const INTERNAL_NETWORKS = [`${PROJECT}_app`, `${PROJECT}_kernel`, `${PROJECT}_connectors`, `${PROJECT}_sso`];
+export const INTERNAL_NETWORKS = [`${PROJECT}_app`, `${PROJECT}_kernel`, `${PROJECT}_connectors`, `${PROJECT}_sso`, `${PROJECT}_archive`];
 
 /** `guling-model-gateway-1` → `model-gateway`. */
 export const serviceOf = (container: string) => container.replace(new RegExp(`^${PROJECT}-`), '').replace(/-\d+$/, '');
@@ -68,7 +68,7 @@ async function listNetworks(): Promise<NetworkInfo[]> {
 /** Networks each service may join (security review 3.6 M4): exited containers (migrate) and unlabelled networks too. */
 export const SERVICE_NETWORKS: Record<string, string[]> = {
   edge: ['app', 'edge', 'sso'],
-  'dev-ports': ['app', 'devports'],
+  'dev-ports': ['app', 'devports', 'archive'],
   'model-gateway': ['app', 'egress', 'kernel'],
   server: ['app', 'kernel', 'sso'],
   'data-plane': ['app', 'connectors', 'kernel'],
@@ -78,7 +78,9 @@ export const SERVICE_NETWORKS: Record<string, string[]> = {
   'sim-model': ['app'],
   postgres: ['app'],
   valkey: ['app'],
-  seaweedfs: ['app'],
+  // Spec 018: object storage only on the internal archive network; the archiver reaches the database and the archive.
+  seaweedfs: ['archive'],
+  archiver: ['app', 'archive'],
   openbao: ['app'],
   // Spec 016 (profile sso): the demo IdP, on the internal sso network only.
   keycloak: ['sso'],
@@ -115,7 +117,7 @@ async function listContainerNetworks(): Promise<ContainerNetworks[]> {
 }
 
 export const networkTopologyCheck: Check = async () => {
-  const name = 'NFR-PRIV-002 网络拓扑：app / kernel / connectors / sso 为 internal，出站网络只有白名单成员，每个容器只接入其允许的网络';
+  const name = 'NFR-PRIV-002 网络拓扑：app / kernel / connectors / sso / archive 为 internal，出站网络只有白名单成员，每个容器只接入其允许的网络';
   const [networks, containers] = await Promise.all([listNetworks(), listContainerNetworks()]);
   const problems = [...topologyProblems(networks), ...containerNetworkProblems(containers)];
   if (containers.length === 0) problems.push('没有容器');
@@ -208,7 +210,7 @@ const parseJsonString = (out: string) => {
   }
 };
 
-const DEV_PORTS_TARGETS = ['172.30.10.70:5432', '172.30.10.71:6379', '172.30.10.72:8333', '172.30.10.73:8200'];
+export const DEV_PORTS_TARGETS = ['172.30.10.70:5432', '172.30.10.71:6379', '172.30.50.10:8333', '172.30.10.73:8200'];
 
 /** Every `proxy_pass` of the dev-ports config is a fixed target; no resolver. */
 export function devPortsProblems(raw: string): string[] {
@@ -277,6 +279,11 @@ export function deploymentSecrets(env: Record<string, string>, secretsDir: strin
   const files = readdirSync(secretsDir).filter((f) => f.endsWith('_signing_key'));
   for (const required of ['server_signing_key', 'data_plane_signing_key']) if (!files.includes(required)) throw new Error(`missing ${required}`);
   for (const f of files) list.push({ name: f, value: pemBody(readFileSync(resolve(secretsDir, f), 'utf8')) });
+  // Spec 018: the audit signing key (above, *_signing_key), the archiver's database password and its S3 secret.
+  if (!files.includes('audit_signing_key')) throw new Error('missing audit_signing_key');
+  const archiverUrl = readFileSync(resolve(secretsDir, 'database_url_archiver'), 'utf8').trim();
+  list.push({ name: 'database_url_archiver', value: decodeURIComponent(new URL(archiverUrl).password) });
+  list.push({ name: 'archive_s3_secret_key', value: readFileSync(resolve(secretsDir, 'archive_s3_secret_key'), 'utf8').trim() });
   return list;
 }
 
@@ -299,5 +306,5 @@ export const logsNoSecretsCheck: Check = async (env) => {
     const found = scanLog(serviceOf(c), r.stdout + r.stderr, secrets);
     if (found.length > 0) hits.push(`${serviceOf(c)}: ${found.join(',')}`);
   }
-  return { name, ok: containers.length > 0 && secrets.length >= 17 && hits.length === 0, detail: hits.length > 0 ? hits.join('; ') : `${containers.length} 个容器、${secrets.length} 个密钥值，未命中` };
+  return { name, ok: containers.length > 0 && secrets.length >= 20 && hits.length === 0, detail: hits.length > 0 ? hits.join('; ') : `${containers.length} 个容器、${secrets.length} 个密钥值，未命中` };
 };

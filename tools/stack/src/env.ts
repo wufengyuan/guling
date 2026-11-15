@@ -1,10 +1,10 @@
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { writeKeycloakRealm } from './keycloak-realm.ts';
 
 /** Secrets generated once per machine and stored in deploy/compose/.env (gitignored). */
-const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET', 'DEMO_ADMIN_PASSWORD'] as const;
+const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY'] as const;
 
 /** Spec 016: 64 hex characters each, generated once into .env and never overwritten. */
 export const SSO_HEX_KEYS = ['SSO_DEMO_PASSWORD', 'SSO_STRANGER_PASSWORD', 'OIDC_DEMO_CLIENT_SECRET', 'OIDC_STATE_KEY', 'OIDC_SUBJECT_KEY'] as const;
@@ -18,7 +18,13 @@ const DEFAULTS: Record<string, string> = {
   // Keycloak's own origin on edge (spec 016, profile sso): http://localhost:${SSO_PORT}.
   SSO_PORT: '18081',
   S3_ACCESS_KEY: 'guling-local',
+  // Spec 018: the archiver's own S3 identity (archive bucket only, no Admin).
+  ARCHIVE_S3_ACCESS_KEY: 'guling-archiver',
   DEMO_TENANT_CODE: 'demo-hospital',
+  // Spec 018 plaintext gate: the local stack acknowledges plaintext session payloads for the archiver (compose defaults
+  // to production and an empty flag, i.e. refuse). Added to an existing .env that lacks them, like every default.
+  ARCHIVER_NODE_ENV: 'development',
+  GULING_ALLOW_PLAINTEXT_ARCHIVE: '1',
 };
 
 export function parseEnv(text: string): Record<string, string> {
@@ -79,6 +85,7 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
         credentials: [{ accessKey: env.S3_ACCESS_KEY, secretKey: env.S3_SECRET_KEY }],
         actions: ['Admin', 'Read', 'Write', 'List', 'Tagging'],
       },
+      archiverIdentity(env),
     ],
   };
   // Secret files mounted by compose (`secrets:`). 0644 so the non-root container user can read them on Linux
@@ -100,6 +107,8 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     oidc_client_secret: env.OIDC_DEMO_CLIENT_SECRET!,
     oidc_state_key: env.OIDC_STATE_KEY!,
     oidc_subject_key: env.OIDC_SUBJECT_KEY!,
+    // Spec 018: mounted into the archiver only.
+    archive_s3_secret_key: env.ARCHIVE_S3_SECRET_KEY!,
   };
   for (const [name, value] of Object.entries(files)) {
     writeFileSync(join(secrets, name), value, { mode: 0o644 });
@@ -113,9 +122,59 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     writeFileSync(priv, privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), { mode: 0o644 });
     writeFileSync(join(secrets, `${who}_public_key`), publicKey.export({ type: 'spki', format: 'pem' }).toString(), { mode: 0o644 });
   }
+  ensureAuditKeys(secrets);
+  ensureArchiverUrl(secrets);
   const s3Path = join(dir, 's3.json');
   writeFileSync(s3Path, JSON.stringify(s3, null, 2), { mode: 0o600 });
   chmodSync(s3Path, 0o644); // read by the seaweedfs container user; directory is gitignored
   // Spec 016: the demo realm follows .env on every run (ports, client secret, passwords).
   writeKeycloakRealm(dir, env);
+}
+
+export const ARCHIVE_BUCKET = 'guling-audit-archive';
+
+/**
+ * Spec 018 T001: the archiver's identity reads, writes and lists the archive bucket only, plus the three object-lock
+ * actions a locked PUT and the probe need. Even so it can neither shorten a retention, delete a version, delete the
+ * bucket nor suspend versioning (measured on 4.53). No Admin.
+ */
+export function archiverIdentity(env: Record<string, string>) {
+  return {
+    name: 'guling-archiver',
+    credentials: [{ accessKey: env.ARCHIVE_S3_ACCESS_KEY ?? 'guling-archiver', secretKey: env.ARCHIVE_S3_SECRET_KEY }],
+    actions: ['Read', 'Write', 'List', 'PutObjectRetention', 'GetObjectRetention', 'GetBucketObjectLockConfiguration'].map((a) => `${a}:${ARCHIVE_BUCKET}`),
+  };
+}
+
+/** Audit checkpoint key pair (spec 018 AC12): generated once, never overwritten — the private key file is the only copy. */
+export function ensureAuditKeys(secrets: string): void {
+  const priv = join(secrets, 'audit_signing_key');
+  const pub = join(secrets, 'audit_public_keys');
+  if (existsSync(priv)) {
+    if (!existsSync(pub)) writeFileSync(pub, createPublicKey(readFileSync(priv, 'utf8')).export({ type: 'spki', format: 'pem' }).toString(), { mode: 0o644 });
+    return;
+  }
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  writeFileSync(priv, privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), { mode: 0o644 });
+  writeFileSync(pub, publicKey.export({ type: 'spki', format: 'pem' }).toString(), { mode: 0o644 });
+}
+
+/** SHA-256 fingerprints of the audit public keys (printed by stack:up, registered in the compliance register). */
+export function auditFingerprints(secrets: string): string[] {
+  const text = readFileSync(join(secrets, 'audit_public_keys'), 'utf8');
+  return (text.match(/-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----/g) ?? []).map((pem) => createHash('sha256').update(createPublicKey(pem).export({ type: 'spki', format: 'der' })).digest('hex'));
+}
+
+/**
+ * guling_archiver's connection string (spec 018): the password is generated once into this secret file only (no .env
+ * key) and set in the database from a client-side SCRAM verifier while the role has none; never rewritten.
+ */
+export function ensureArchiverUrl(secrets: string): void {
+  const file = join(secrets, 'database_url_archiver');
+  if (existsSync(file)) return;
+  writeFileSync(file, `postgres://guling_archiver:${randomBytes(24).toString('base64url')}@postgres:5432/guling`, { mode: 0o644 });
+}
+
+export function archiverPassword(secrets: string): string {
+  return decodeURIComponent(new URL(readFileSync(join(secrets, 'database_url_archiver'), 'utf8').trim()).password);
 }

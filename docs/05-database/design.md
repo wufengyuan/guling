@@ -33,8 +33,24 @@ status: draft
 | 0012_model_gateway | `tenants.egress_allowed`（出域开关，默认否；只能经 `set_tenant_egress` 修改当前租户）、`auth_model_instance`（网关按实例凭据查租户，实例须在运行）、`model_usage`（按租户 / 日期 / 模型 / 后端 / 是否出域 / 结果累计请求与 token）、`model_catalog` 保留名 `guling-default`（规格 013） |
 | 0015_grants_break_glass | `space_grants`（跨空间临时授权：申请 / 审批 / 限时生效 / 结束；可授予角色经 `valid_grant_roles` 约束为格式与数量的允许规则并排除 `space_owner`、`developer`；自批、时长与到期不符被约束拒绝）、`break_glass`（紧急访问：复合外键对齐会话、空间、成员；自审约束；`break_glass_initiator_not_auditor` 触发器拒绝审计员发起）；`auth_tool_context` 重建（成员关系 ∪ 有效授权、有效紧急访问，仍一次查询）；`ops_space_grants_to_expire`、`ops_break_glass_to_end`、`break_glass_cap`（规格 017） |
 | 0016_session_access_sweep | `ops_sessions_to_close` 另返回成员已不能进入空间（无成员关系、无有效临时授权）的 starting / active 会话（规格 017 安全审查 L4） |
+| 0017_audit_archive | 角色 `guling_archiver`；`audit_checkpoints`（签名检查点：序号、截止、链头、摘要根、规范正文、签名；触发器在 `checkpoint:` 咨询锁下检查序号、`prev_hash`、截止递增与不晚于 `now()` + 5 分钟、`audit_head` 为该序号行哈希、`hash = sha256(body)`，强制 `created_at`）、`audit_checkpoint_leaves`（每会话每期一段 `(from_seq, to_seq]`；只能以事务级标记 `guling.checkpoint` 随本事务的检查点插入，`from_seq` 衔接；提交时的约束触发器复核叶子数、行数与 `collate "C"` 根）、`audit_archive_receipts`（每部分一条，`attempt` 为 0 或归档类确认的序号，主键含 `attempt`；前一检查点须已全部归档、部分按序）、`audit_break_acks`（`chain` / `session` / `archive` 三类确认，触发器分配租户内 `seq` 并核对断点、水位或检查点；只有所有者可插入）；四张表只追加（`append_only_guard`）。`tenants.session_retention_days` / `session_pending_retention_days` / `session_purge_not_before`、`tenant_effective_retention`、`set_tenant_session_retention`（授权 `guling_app`）、`sessions_to_purge` 与 `purge_session`（只授权 `guling_archiver`）；`members_admin_auditor_exclusive` 约束；`audit_payload_session`（leakproof 包装）与索引 `audit_events_target`、`audit_events_session`；`sessions.closed_at` 改由触发器 `sessions_closed_at` 独占写入；`session_events` 的 `created_at` 撤销应用写入、触发器 `session_events_stamp` 强制 `now()` 与序号 = 最大 + 1、守护触发器只放行 `purge_session` 内的删除、索引 `(tenant_id, created_at)`（规格 018） |
 
 L3 自由文本列（会话标题、事件载荷）的列级加密随步骤 4.3（OpenBao 信封加密）落地；在此之前为明文存储，只有行级安全、应用角色列级授权与数据库网络隔离（只对 app 网段开放）作为补偿，登记为残余风险 R12（[11 风险](../02-architecture/arc42/11-risks.md)）。生产部署要求启用数据盘加密（见[运维文档](../07-operations/README.md#配置项)）。
+
+## 数据库角色
+
+| 角色 | 用途 | 权限要点 |
+|---|---|---|
+| `guling_owner`（所有者） | 迁移（`migrate`）、`pnpm audit:ack`、运维 | 表所有者；需 `BYPASSRLS` 或超级用户（见下）；凭据离线保管（R14） |
+| `guling_app` | server、data-plane、模型网关（R18；data-plane 与模型网关的专用角色见步骤 4.3a，规格 019） | 非超级用户、不能绕过 RLS；审计、检查点相关表只有 select（`audit_events` 另有 insert）；`session_events` 只能插入 `tenant_id, session_id, seq, type, payload`；`sessions.closed_at` 无更新权限；可执行 `set_tenant_session_retention` |
+| `guling_archiver`（迁移 0017） | archiver（规格 018） | `nologin` 创建（`pnpm stack:up` 在其尚无口令时以客户端 SCRAM 校验值设置一次登录口令；步骤 4.3a 改由 OpenBao 静态角色接管并轮换），非超级用户、不能绕过 RLS；对 `tenants`、`audit_events`、`session_events`、`sessions` 只读；对 `audit_checkpoints`、`audit_checkpoint_leaves`、`audit_archive_receipts` 有 select、insert；对 `audit_break_acks` 只读；只有它能执行 `sessions_to_purge`、`purge_session`；对任何表都没有 delete |
+
+## 会话保留期与删除
+
+- `tenants.session_retention_days`：186–3650 或 null（默认，永不清理）。只经 `set_tenant_session_retention(p_days, p_actor)` 写入：首次设置与缩短写入待生效值并设冷静期 `session_purge_not_before = greatest(现有, now() + 7 天)`；延长与改回 null 立即生效、不改冷静期；函数内写审计 `tenant.retention-changed`。生效值由 `tenant_effective_retention` 按需计算（冷静期已过且有待生效值时取待生效值），不另起作业改列。
+- 起算点为 `sessions.closed_at`：状态首次进入 `closed` / `interrupted` 时由触发器设为 `now()`，此后不变；迁移前已中断、`closed_at` 为空的会话永远不是候选。
+- `purge_session(p_session, p_max_lag_days)` 在当前租户上下文内复核：已结束且过保留期、不在冷静期、无待处理审批与未终结写操作、无进行中或待审查的紧急访问、全部事件被叶子覆盖、覆盖叶子之后第一个截止时间 ≥ `closed_at` 的检查点已全部归档（归档按序，已归档检查点构成前缀）、最新已归档检查点不滞后（≤ 30 天）、最新检查点不是 `broken`；之后依次删除 `tool_writes`、`approvals`、`break_glass`、`kernel_credentials`、`session_events`、`sessions`（每条按 `tenant_id` 过滤），同事务写 `session.purged`。不满足即返回原因码、不删除。archiver 另对有会话类确认的会话不调用清理。
+- 永不删除：`audit_events`、检查点、叶子、确认、归档回执（均只追加）；`entity_handles` 映射随 5.3。
 
 字段明细见自动生成的 [数据字典](generated/README.md)（`pnpm db:docs`）。
 

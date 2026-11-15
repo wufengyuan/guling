@@ -28,6 +28,7 @@
     "db:migrate": "node packages/db/src/cli.ts",
     "db:docs": "node packages/db/src/docs-cli.ts",
     "audit:verify": "node packages/db/src/audit-cli.ts",
+    "audit:ack": "node packages/db/src/audit-ack-cli.ts",
     "lint:api": "node tools/docs-gate/src/api-lint.ts",
     "gen:contracts": "node packages/contracts/src/gen.ts",
     "guling:bootstrap": "node apps/server/src/bootstrap.ts",

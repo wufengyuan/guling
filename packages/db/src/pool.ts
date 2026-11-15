@@ -136,6 +136,27 @@ export class Database {
     return this.app.query<R>(sql, params);
   }
 
+  /**
+   * One `REPEATABLE READ READ ONLY` transaction for a tenant (spec 018 AC8: a forensic package reads one consistent
+   * snapshot). Never joins an ambient transaction.
+   */
+  async withTenantSnapshot<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
+    if (!UUID.test(tenantId)) throw new Error('invalid tenant id');
+    if (this.ambient.getStore()?.open) throw new Error('snapshot inside a tenant transaction');
+    const client = await this.app.connect();
+    try {
+      await client.query(`begin isolation level repeatable read read only; select set_config('app.tenant_id', '${tenantId}', true)`);
+      const result = await fn(client);
+      await client.query('commit');
+      return result;
+    } catch (error) {
+      await client.query('rollback').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   /** Owner connection (migrations, bootstrap). Bypasses RLS: never use from request handling. */
   withOwner<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
     if (this.owner === undefined) return Promise.reject(new Error('owner connection not configured'));

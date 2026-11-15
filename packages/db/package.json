@@ -10,7 +10,8 @@
   },
   "dependencies": {
     "pg": "8.16.3",
-    "@guling/core": "workspace:*"
+    "@guling/core": "workspace:*",
+    "@guling/crypto": "workspace:*"
   },
   "devDependencies": {
     "@types/pg": "8.15.5"

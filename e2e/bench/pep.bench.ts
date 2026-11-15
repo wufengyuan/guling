@@ -6,7 +6,7 @@
 // BENCH_SCENARIO=break-glass (spec 017 AC20): the session is in break-glass access and the member holds a valid grant in
 // another space; calls alternate with a plain session in the same run, and the run fails when the two P95 differ by
 // more than 3 ms (a criterion independent of host load) or either P95 ≥ 20 ms.
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -55,6 +55,8 @@ const { db, deps } = composeServices(
     serverSigningKeyPem: keys.server.privatePem!,
     dataPlanePublicKeyPem: keys.dataPlane.publicPem,
     adapterFor: () => new FakeKernelAdapter(),
+    // Spec 018: a throw-away audit public key (the benchmark never verifies checkpoints).
+    audit: { publicKeysPem: generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString(), maxLagDays: 3 },
   },
   () => undefined,
   launcher,

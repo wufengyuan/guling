@@ -41,6 +41,9 @@ export type Action =
   | 'space.members.read'
   | 'space.members.manage'
   | 'audit.read'
+  | 'audit.export'
+  | 'tenant.retention.read'
+  | 'tenant.retention.write'
   | 'model.list'
   | 'model.manage'
   | 'space.config.read'
@@ -100,6 +103,13 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
       return isTenantAdmin(p) || ownsSpace(p, r.spaceId) || p.tenantRoles.includes('auditor');
     case 'audit.read':
       return p.tenantRoles.includes('auditor') || p.platformAdmin;
+    case 'audit.export':
+      // Spec 018 AC8: the tenant's own auditor only — never a tenant admin or platform admin (also a database constraint).
+      return isAuditor(p) && !p.tenantRoles.includes('tenant_admin') && !p.platformAdmin;
+    case 'tenant.retention.read':
+      return isTenantAdmin(p) || isAuditor(p);
+    case 'tenant.retention.write':
+      return isTenantAdmin(p);
     case 'model.list':
       // Space owners pick models for their spaces' routes.
       return isTenantAdmin(p) || [...p.spaceRoles.values()].some((roles) => roles.includes('space_owner'));

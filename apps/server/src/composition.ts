@@ -1,10 +1,12 @@
 // Wires PostgreSQL-backed services and the kernel runtime. Used by main.ts and isolation tests.
 // This file is a composition root: it may register kernel adapters (dependency rule apps-not-depend-on-kernel-dsh).
-import { createPublicKey } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
 import {
+  ArchiveConsoleService,
   ApprovalService,
+  ForensicService,
   AuthService,
   BreakGlassService,
   ConsoleService,
@@ -38,10 +40,12 @@ import {
   type WriteExecutor,
   type WriteOutcome,
 } from '@guling/core';
-import { Ed25519TokenSigner, mintModelToken } from '@guling/crypto';
+import { CheckpointKeyring, Ed25519TokenSigner, mintModelToken, sealPackage } from '@guling/crypto';
 import {
   Database,
   PgAccessDirectory,
+  PgArchiveStatusStore,
+  PgForensicReader,
   PgApprovalStore,
   PgBreakGlassStore,
   PgBreakGlassSweepSource,
@@ -123,6 +127,8 @@ export interface RuntimeConfig {
   approvalTimeouts?: Partial<Record<ApprovalKind, number>>;
   /** Single sign-on (spec 016); absent = no providers, every SSO request is refused. */
   oidc?: OidcConfig;
+  /** Audit checkpoint public keys and the archive lag threshold (spec 018); main.ts always passes them. */
+  audit?: { publicKeysPem: string; maxLagDays: number };
   /** Override adapters (tests use the fake kernel). */
   adapterFor?: (version: string) => KernelAdapter;
   fs?: WorkspaceFs;
@@ -196,6 +202,18 @@ export class DataPlaneWriteExecutor implements WriteExecutor {
     if (res.status !== 200) throw new Error(`data plane HTTP ${res.status}`);
     return (await res.json()) as WriteOutcome;
   }
+}
+
+/**
+ * Spec 018: the server only verifies checkpoints (public keys); it never holds the signing key or S3 credentials. Without
+ * configured keys only the test runner (NODE_ENV=test) gets a throw-away key; anything else refuses to start.
+ */
+export function auditKeyringFor(runtime: Pick<RuntimeConfig, 'audit' | 'serverSigningKeyPem' | 'dataPlanePublicKeyPem'>, env: Record<string, string | undefined> = process.env): CheckpointKeyring {
+  if (runtime.audit === undefined && env.NODE_ENV !== 'test') throw new Error('audit public keys are required (AUDIT_PUBLIC_KEYS_FILE)');
+  return CheckpointKeyring.fromPemBundle(
+    runtime.audit?.publicKeysPem ?? generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+    [createPublicKey(runtime.serverSigningKeyPem).export({ type: 'spki', format: 'pem' }).toString(), runtime.dataPlanePublicKeyPem],
+  );
 }
 
 export function composeServices(
@@ -328,6 +346,7 @@ export function composeServices(
     }
     await pool.reconcileRoutes(tenantId, keys);
   };
+  const auditKeys = auditKeyringFor(runtime);
   return {
     db,
     credentials,
@@ -357,6 +376,11 @@ export function composeServices(
       runtime: { pool, reconcileTenantRoutes, kernels: () => ({ production: kernels.productionVersion(), versions: kernels.versions() }) },
       internalVerifier: Ed25519TokenSigner.fromPem(DATA_PLANE_KID, undefined, runtime.dataPlanePublicKeyPem),
       access: { grants, breakGlass, todo, spaceConfig: async (tenantId, spaceId) => (await spaceConfigs.read(tenantId, spaceId))?.raw },
+      archive: {
+        console: new ArchiveConsoleService({ store: new PgArchiveStatusStore(db), keys: auditKeys, maxLagDays: runtime.audit?.maxLagDays ?? 3 }),
+        // Spec 018 AC8: 10 exports per member per hour.
+        forensic: new ForensicService({ reader: new PgForensicReader(db), keys: auditKeys, seal: sealPackage, audit, tx, limiter: new RateLimiter(10, 10 / 3600) }),
+      },
     },
   };
 }

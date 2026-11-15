@@ -2,6 +2,21 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-15 · 步骤 4.5 完成：签名检查点、WORM 归档、取证包、会话保留期（规格 018，ADR-0023）
+
+- **实现**：
+  - 迁移 0017（`guling_archiver` 角色与列级授权、检查点 / 叶子 / 归档回执 / 断点确认四表、追加型触发器、`purge_session` 等定义者函数、管理员与审计员互斥、会话筛选索引、`closed_at` 由数据库独占写入、`session_events` 禁止改删）；OpenAPI 新增 5 个操作。
+  - core：检查点规范文本与已知答案向量、`ArchiveService`（按租户每日 Ed25519 签名审计链头与 `session_events` 摘要、按序归档、对账、清理）、`ForensicService`、`ArchiveConsoleService`；crypto：签名密钥环与取证包封装。
+  - server：SigV4 S3 客户端、archiver 进程（`--probe` 只跑 WORM 探针）、控制台归档区域、取证包导出（仅审计员）、保留期设置（186–3650 天、缩短 7 天冷却）。
+  - `tools/forensics/src/verify.ts` 离线校验工具（只用 `node:` 内置模块；退出码 0 通过、1 失败或无签名锚点、2 格式错误、3 公钥不受信、4 通过但含未签名尾部）；`pnpm audit:ack`、`pnpm audit:verify --deep`。
+  - 部署：SeaweedFS 4.53 对象锁 COMPLIANCE 于 internal `archive` 网络；`stack:up` 两阶段（设置 archiver 口令与归档桶后再启动 archiver）；冒烟新增 4 项（WORM 探针、归档、取证包经工具校验、SeaweedFS 端口）。
+  - 明文闸门：`session_events.payload` 明文列存在时 archiver 拒绝启动，`GULING_ALLOW_PLAINTEXT_ARCHIVE=1` 只在 `NODE_ENV` 显式为 `development` / `test` 时生效；compose 默认按生产处理，本地 `.env` 由 `tools/stack` 写入开发取值。
+- **审查**：文档一致性 3 条（`tenant.bootstrapped` 作为合法链首、测试文件名、异常上限 500 / 叶子每记录 3000）已改；代码安全审查两轮——第一轮 1 中（会话确认后叶子守护与核心规则不一致，检查点永久停止）5 低（compose 硬编码闸门绕过、archiver 列级授权、闸门改查 `pg_attribute`、随机审计密钥只限 `NODE_ENV=test`、无检查点的包退出码 1）；修复 M1 后复审发现 R1 中（已确认会话可被数据库清理）——`purge_session` 对有会话确认的会话返回 `acknowledged`，真实数据库测试覆盖。
+- **偏离**（均记入规格 018 设计修订记录）：异常上限 500（1000 放不进 64 KiB）；确认 `seq` 与回执 `attempt` 列；`--archive` 需 `--objects-file`；有会话确认的会话永不清理；RLS 下会话索引用 leakproof 包装；对账只对最新检查点做校验和、更早对象核对版本号与 ETag。
+- **其他修复**：冒烟 `consoleCheck` 在全新环境无空间时自建空间（原先与并发检查竞态）。
+- **观察**：宿主负载约 20 时，出域检查 30 ms 中位数与注入检查计时测试在全量运行中偶发超限，单独运行通过；未放宽阈值，4.6 静默环境复测（与 `bench:pep` 一并）。开发库为修改 0017 两次 `stack:reset`（本地合成数据）。
+- **验证**：单测 1027（全量一次全部通过；另一次仅出域计时超限，单独 27/27）；隔离 234；契约 51；全新环境首次冒烟 31/31（归档检查未跳过，含取证包经离线工具校验）；e2e 7。
+
 ## 2026-11-15 · 规格 020 列级信封加密批准（步骤 4.3b，ADR-0025 accepted）
 
 - **审查**：文档审查三轮（11 条 → 5 条 → 批准）；安全审查两轮（1 高 10 中 13 低 → 通过，另 4 条低已并入）。

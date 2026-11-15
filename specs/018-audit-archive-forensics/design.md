@@ -76,7 +76,7 @@ adrs: [ADR-0023, ADR-0016, ADR-0006, ADR-0022]
 
   审计记录的是"已生成并交付的包的哈希"。
 - **`ConsoleService`**：
-  - `verifyAudit(p, mode)`：增量 / 全量；两种模式都在链为空或第一条不是 `tenant.created` 时给出"链首可能被截断"提示（`pnpm audit:verify` 同样）；
+  - `verifyAudit(p, mode)`：增量 / 全量；两种模式都在链为空或第一条不是 `tenant.created` 或 `tenant.bootstrapped` 时给出"链首可能被截断"提示（`pnpm audit:verify` 同样）；
   - `archiveStatus(p, before?)`；
   - `getRetention` / `setRetention`：走 `set_tenant_session_retention`，审计在函数内写。
 - **授权**：
@@ -177,7 +177,7 @@ server 新增 `AUDIT_PUBLIC_KEYS_FILE`（必填，新 secret `audit_public_keys`
 一行一条记录：
 
 1. 每部分首行为定宽的 `{"t":"archive-part","checkpointSeq":"<10 位>","part":"<3 位>","parts":"<3 位>"}`，第 0 部分随后为 `checkpoint`；
-2. `leaves`（该期全部叶子，字节序升序，每条 `leaves` 记录至多 10000 个叶子）；
+2. `leaves`（该期全部叶子，字节序升序，每条 `leaves` 记录至多 3000 个叶子）；
 3. 若干 `audit`（`(上一 audit.seq, audit.seq]`，按序号升序）。
 
 **确定性切分规则**：
@@ -282,7 +282,7 @@ server 新增 `AUDIT_PUBLIC_KEYS_FILE`（必填，新 secret `audit_public_keys`
 ### 已交付的推迟项
 
 - 2.10 推迟：`searchAudit` 会话筛选的索引（迁移 0017，见"既有表的改动"）。
-- 2.8 推迟：空链 / 首条不是 `tenant.created` 的截断提示，在增量与全量校验（控制台与 `pnpm audit:verify`）中都给出。检查点的链头锚定已覆盖大部分截断情形，该提示补充覆盖首个检查点之前的部分。
+- 2.8 推迟：空链 / 首条不是 `tenant.created` 或 `tenant.bootstrapped` 的截断提示，在增量与全量校验（控制台与 `pnpm audit:verify`）中都给出。检查点的链头锚定已覆盖大部分截断情形，该提示补充覆盖首个检查点之前的部分。
 
 ## 接口改动
 
@@ -569,13 +569,13 @@ OpenAPI `docs/04-api/openapi/internal.yaml`（`x-req` 标注），之后 `pnpm g
 
 | AC | 测试 |
 |---|---|
-| AC1、AC3 | `packages/core/test/archive-checkpoint.test.ts`：<br>- 规范文本与字段；<br>- 已知答案向量（行哈希、叶子、根、空根、字节序排序、大写会话标识被规范为小写）；<br>- 补齐顺序与空日；<br>- 即时检查点截止时间递增；<br>- 截止边界（最后一行早于截止、下一行不早于截止）；<br>- 水位：迟到提交的行进入下一期、不重复；<br>- `session-stale`、`session-gap` 只记入该会话异常且该会话不出叶子；<br>- 异常超过 1000 项转 `broken`；<br>- 幂等（假存储模拟唯一冲突）；<br>- 未处置的会话异常每期重复、`--session` 确认后水位重置并在 `acks` 中出现；<br>- `history` 累加 |
+| AC1、AC3 | `packages/core/test/archive-checkpoint.test.ts`：<br>- 规范文本与字段；<br>- 已知答案向量（行哈希、叶子、根、空根、字节序排序、大写会话标识被规范为小写）；<br>- 补齐顺序与空日；<br>- 即时检查点截止时间递增；<br>- 截止边界（最后一行早于截止、下一行不早于截止）；<br>- 水位：迟到提交的行进入下一期、不重复；<br>- `session-stale`、`session-gap` 只记入该会话异常且该会话不出叶子；<br>- 异常超过 500 项转 `broken`；<br>- 幂等（假存储模拟唯一冲突）；<br>- 未处置的会话异常每期重复、`--session` 确认后水位重置并在 `acks` 中出现；<br>- `history` 累加 |
 | AC1、AC3（数据库） | `packages/db/test/archive.isolation.test.ts`：<br>- 检查点触发器：序号、`prev_hash`、截止时间递增、未来截止被拒、`hash`、`created_at` 被强制；<br>- 叶子只能为本事务插入的检查点添加（事务级标记），并经 `Transactor.inTenant`（保存点内）插入检查点与叶子成功、另一事务追加叶子被拒；`from_seq` 衔接；<br>- `audit_events` 会话筛选索引被 `searchAudit` 查询使用（`explain`）；<br>- 提交时根校验（`collate "C"`）；<br>- 四张表拒绝改删与 TRUNCATE、全部 `force row level security`、他租户 0 行；<br>- `session_events.created_at` 不可由应用写入、被强制为 `now()`；`seq` 不是最大加 1 即被拒；<br>- 微秒时间与 `payload::text` 取值与 core 计算一致 |
-| AC2 | `archive-checkpoint.test.ts`：<br>- 链头被改、签名被改、`body` 与 `hash` 不符、`prevHash` 断开、新行复算不符时，生成 `broken` 检查点并归档、告警 `audit.chain-broken`，其他租户照常；<br>- 此后每期带断点；<br>- 确认后恢复 `ok` 并以新链头为起点；`history` 保留断点与确认计数；<br>- 发现新确认时记 `level: alert`。<br>`packages/db/test/audit-ack.isolation.test.ts`：<br>- 只有所有者可插入确认；`chain` 只能指向 `broken` 检查点；按 `kind` 的必填约束；格式约束；<br>- 三种确认都同事务写入 `audit.break-acked`，审计失败则确认回滚。<br>`audit-cli.isolation.test.ts`：空链与首条非 `tenant.created` 的截断提示 |
+| AC2 | `archive-checkpoint.test.ts`：<br>- 链头被改、签名被改、`body` 与 `hash` 不符、`prevHash` 断开、新行复算不符时，生成 `broken` 检查点并归档、告警 `audit.chain-broken`，其他租户照常；<br>- 此后每期带断点；<br>- 确认后恢复 `ok` 并以新链头为起点；`history` 保留断点与确认计数；<br>- 发现新确认时记 `level: alert`。<br>`packages/db/test/audit-ack.isolation.test.ts`：<br>- 只有所有者可插入确认；`chain` 只能指向 `broken` 检查点；按 `kind` 的必填约束；格式约束；<br>- 三种确认都同事务写入 `audit.break-acked`，审计失败则确认回滚。<br>`audit-cli.isolation.test.ts`：空链与首条非 `tenant.created` 或 `tenant.bootstrapped` 的截断提示 |
 | AC4 | `packages/db/test/archiver-role.isolation.test.ts`：<br>- `guling_app` 插入三张表、执行 `purge_session` / `sessions_to_purge` 一律被拒；<br>- `guling_archiver` 不能绕过 RLS、无 delete 权限。<br>`packages/crypto/test/checkpoint-signer.test.ts`：非 Ed25519、私钥与公钥包不配对、重复 `kid`、禁止的服务令牌公钥、`kid` 与指纹。<br>`apps/server/test/config.test.ts`、`apps/server/test/archiver-config.test.ts`：<br>- 文件形式、缺失拒绝启动；<br>- 审计公钥与 server / data-plane 服务令牌公钥相同则拒绝；<br>- `http://` 需显式确认；<br>- 保留天数下限 186；滞后上限 30 |
 | AC5 | `apps/server/test/archive-s3.test.ts`：<br>- SigV4 以 AWS 文档示例为向量；`redirect: 'error'`；<br>- 进程内假 S3 断言对象锁头、校验和、对象键与分部分（单期 40 MiB 审计行时内存峰值不超过 2 个部分，大小测试）；<br>- PUT 前键已存在即停止且不覆盖；<br>- PUT 后 HEAD 模式或保留截止不符不写回执；<br>- 探针各项任一失败即不归档不清理；<br>- 对账：最大序号、校验和、`versionId`、下一键存在、多版本任一不符即告警并停止清理；<br>- 叶子比对不符告警；<br>- 公钥对象按未归档的 `kid` 写入；<br>- 过期探针版本清除；<br>- 两个 `runOnce` 并发（咨询锁）只产生一个版本；<br>- PUT 后崩溃（无回执）重跑时采纳；键存在但版本多于一个、校验和或保留截止不符时为不一致；<br>- 确定性：同一检查点两次生成的部分逐字节相同；<br>- 保留期已过的对象缺失不算不一致；<br>- 归档类确认后以重发键写入并恢复，原版本仍被报告。<br>冒烟 `archiveProbeCheck`、`archiveCheck`（真实 SeaweedFS，含 Admin 正向对照） |
 | AC6 | `archive-checkpoint.test.ts`：<br>- 签名、归档失败告警并重试；<br>- 滞后超过阈值时告警；<br>- 审计写入与会话不受影响；<br>- 日志中不含行内容与密钥 |
-| AC7 | `apps/server/test/audit-archive.test.ts`：<br>- `getAuditArchive` 权限（审计员、平台管理员 200，租户管理员 403）；<br>- 待生效的保留期缩短对审计员可见；<br>- 增量校验的各原因码（含 `checkpoint-broken`、`body` 与 `hash` 不符）；<br>- `full` 模式；`unsignedRows`。<br>`packages/db/test/audit-cli.isolation.test.ts`：`--deep` 发现改写的已覆盖会话事件、无 `session.purged` 的整会话删除、事后添加的叶子（所有者禁用触发器后）、根与叶子数不符、段时间越界、检查点签名不符。<br>`apps/workbench/test/console/AuditPage.test.tsx`：归档区域、断点、指纹显示、待生效缩短 |
+| AC7 | `apps/server/test/audit-archive.isolation.test.ts`：<br>- `getAuditArchive` 权限（审计员、平台管理员 200，租户管理员 403）；<br>- 待生效的保留期缩短对审计员可见；<br>- 增量校验的各原因码（含 `checkpoint-broken`、`body` 与 `hash` 不符）；<br>- `full` 模式；`unsignedRows`。<br>`packages/db/test/audit-cli.isolation.test.ts`：`--deep` 发现改写的已覆盖会话事件、无 `session.purged` 的整会话删除、事后添加的叶子（所有者禁用触发器后）、根与叶子数不符、段时间越界、检查点签名不符。<br>`apps/workbench/test/console/AuditPage.test.tsx`：归档区域、断点、指纹显示、待生效缩短 |
 | AC8 | `apps/server/test/forensic-export.isolation.test.ts`（真实数据库）：<br>- 只有审计员可导出（租户管理员、平台管理员、成员 403）；<br>- 数据库拒绝同时持有 `tenant_admin` 与 `auditor`；<br>- 区间倒置 400；超限 413；限流与并发 429；<br>- 审计失败 503 且不返回包；<br>- 审计含包哈希且与响应头、文件一致；<br>- 导出期间并发写入不影响包的一致性（`REPEATABLE READ`）；<br>- 口令不出现在日志、审计与错误响应中；<br>- 包中不含会话事件与句柄解析结果。<br>`apps/workbench/test/console/ForensicExportDialog.test.tsx`：口令由 `crypto.getRandomValues` 生成、只显示一次、格式 |
 | AC9 | `tools/forensics/test/verify.test.ts`：<br>- 已知答案向量与 core 一致；<br>- 合法包且无尾部退出码 0（边界证据行不导致 4），含真实未签名尾部退出码 4；边界证据 `prevHash` 或时间不符退出码 1；<br>- `history` 总是打印、非零标出；确认后的 `broken` 检查点仍使跨越它的区间返回 1；<br>- 以下情况分别得到对应退出码与定位：篡改任一审计行 / 检查点正文、删中间检查点、截断文件、错口令、未信任指纹、换公钥重签、`end` 记录数不符、重复 `kid`、非规范正文、改动 scrypt 参数、超长行、未知记录类型、会话范围记录类型、跨越 `broken` 检查点、截止边界不符；<br>- 迟签检查点被标注；<br>- `--archive-dir`：正文逐字节不同、同一序号多个正文、归档中有更新的检查点；不给该参数时的提示；<br>- 把工具文件单独复制到临时目录以子进程运行；Node 版本检查。<br>端到端：`apps/server/test/forensic-roundtrip.isolation.test.ts` 以表所有者改写 / 删除 / 截断已覆盖的审计行，工具定位到对应检查点；截断检查点表时只有配合 `--archive-dir` 才失败（NFR-SEC-005） |
 | AC10 | `apps/server/test/retention.isolation.test.ts`：<br>- 权限；默认 null；范围 186–3650；<br>- 首次设置视同缩短、缩短设冷静期、延长与改回 null 立即生效且不改冷静期；<br>- 审计 `tenant.retention-changed` 由函数写入；审计失败 503 不生效；<br>- 应用角色不能直接更新三列 |
@@ -625,3 +625,24 @@ OpenAPI `docs/04-api/openapi/internal.yaml`（`x-req` 标注），之后 `pnpm g
   - 去掉"动态凭据"措辞（4.3a 采用静态角色口令轮换，ADR-0024）。
   - SeaweedFS 版本统一为 4.53。
   - 本规格（步骤 4.5）是步骤 4.3a 的硬前置。
+- 2026-11-15：明文闸门（4.3b 审查第 3 条，按安全审查默认拒绝）——`session_events.payload` 明文列存在时 archiver 拒绝启动（`level: fatal`、`archive.backfill-pending`），除非显式设置非生产确认 `GULING_ALLOW_PLAINTEXT_ARCHIVE=1`；该变量只在 `NODE_ENV` 明确为 `development` 或 `test` 时生效（未设置或其他取值按生产处理，拒绝启动；规格 020 安全审查），取值不是 1 也拒绝启动；本地 compose 的 archiver 同时设置 `NODE_ENV=development` 与该变量（带注释）。测试：`apps/server/test/archiver-config.test.ts`。
+- 2026-11-15（实现中的偏离）：
+  - **确认序号与重发**：`audit_break_acks` 增加触发器分配的租户内序号 `seq`（从 1 连续），归档重发键为 `<seq>-<part>-r<确认序号>.ndjson`；`audit_archive_receipts` 增加 `attempt`（0 为首次归档，否则为归档类确认的序号），主键为 `(tenant_id, checkpoint_seq, part, attempt)`。
+  - **`pnpm audit:ack --archive`** 另需 `--objects-file`（JSON 数组 `[{ key, versionId }]`，取自 `audit.archive-mismatch` 告警）：所有者命令不持有 S3 凭据，不能自己列出版本。
+  - **`--session` 确认**只接受最新检查点列为异常的会话；有会话类确认的会话永不清理（清理前检查计为 `acknowledged`）——取更严格的读法。
+  - **会话异常上限**为每个检查点 500 项（不是 1000）：1000 项放不进 64 KiB 规范文本；超过 500 即 `broken`（`too-many-anomalies`）。
+  - **`leaves` 归档记录**每条至多 3000 个叶子（不是 10000），使单条记录 ≤ 约 700 KiB。
+  - **对账**：经 ListObjectVersions 核对每个有回执对象的 `versionId` 与 ETag；SHA-256 校验和（HEAD）只核对最新检查点的各部分。
+  - **会话筛选索引**：jsonb 运算符不是 leakproof，在 RLS 下不能成为索引条件；改为 leakproof 包装函数 `audit_payload_session(payload)` 上的表达式索引，筛选成为 `audit_events_target` 与 `audit_events_session` 的 BitmapOr（无超级用户时函数不带 leakproof 创建，索引仍在、计划较粗）。
+  - **archiver 进程**：命令为 `node src/archiver-main.ts`（镜像工作目录 `apps/server`），另有 `--probe`（只跑 WORM 探针，供冒烟）；`pnpm stack:up` 分两阶段：先启动除 archiver 外的服务，再设置 `guling_archiver` 口令（客户端 SCRAM 校验值，只在该角色尚无口令时）并创建归档桶，最后启动 archiver。SeaweedFS 数据卷改名 `seaweed-archive`（以 1000:1000 运行，需要新卷）。
+  - **明文闸门**：见上一条修订记录（同日）。
+  - **截断提示的链首**：除 `tenant.created` 外也接受 `tenant.bootstrapped`（由 bootstrap 命令写入，规格 005）为合法的第一条，二者都不提示"链首可能被截断"。
+  - **清理覆盖条件**：要求最新的完整归档检查点序号 ≥ "覆盖叶子之后、截止时间 ≥ `closed_at` 的第一个检查点"（归档按序进行，已归档检查点构成前缀）。
+- 2026-11-15（代码安全审查修复）：
+  - M1：叶子触发器的期望起点改为 `greatest(该会话叶子的最大 to_seq, 该会话 session 类确认的水位)`，与 archiver 的水位规则一致（`audit:ack --session` 之后的新事件不再使检查点事务永久回滚）；假存储同样执行该规则，隔离测试覆盖"异常 → 确认 → 新事件 → 下一检查点成功、叶子从水位起"。
+  - L1：compose 的 archiver 不再写死放行：`NODE_ENV: ${ARCHIVER_NODE_ENV:-production}`、`GULING_ALLOW_PLAINTEXT_ARCHIVE: ${GULING_ALLOW_PLAINTEXT_ARCHIVE:-}`（默认拒绝）；本地 `pnpm stack:up` 把 `ARCHIVER_NODE_ENV=development` 与 `GULING_ALLOW_PLAINTEXT_ARCHIVE=1` 写入 `.env`（已有 `.env` 缺少时补上，显式取值保留）。
+  - L2：`guling_archiver` 对 `tenants` 只有 `(id, code)`、对 `sessions` 只有 `(id, tenant_id, created_at, closed_at)` 的列级 select；`audit_events`、`session_events` 仍为整表读取（哈希需要全部列）。
+  - L3：明文闸门经 `pg_catalog`（`pg_attribute` / `pg_class`）判断 `session_events.payload` 是否存在，不用 `information_schema`（后者对无权限的列不可见）。
+  - L4：server 未配置审计公钥时只有 `NODE_ENV=test` 使用临时密钥，其他环境拒绝启动。
+  - L5：校验工具对没有任何检查点的包返回 1（没有已签名的锚点），不再返回 4；规格 AC9 退出码 1 的说明同步。
+  - R1（复审）：`purge_session` 在覆盖检查之前，若该会话有 `kind = 'session'` 的确认即返回 `acknowledged`、不删除（叶子从确认水位续出后，最大 `to_seq` 可能覆盖到最大序号，而水位之前的行从未签名）；`PurgeOutcome` 增加 `acknowledged`。

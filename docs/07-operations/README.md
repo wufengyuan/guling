@@ -19,7 +19,7 @@ pnpm stack:smoke   # 冒烟：基础设施、运行时、经 edge 登录
 
 - 入口：<http://127.0.0.1:18080>（edge）。演示租户代码 `demo-hospital`，管理员 `admin`，密码见 `deploy/compose/.env` 中的 `DEMO_ADMIN_PASSWORD`。
 - 一次性服务 `migrate` 以数据库所有者身份执行迁移并初始化演示租户；`server` 只持有应用角色密码。
-- 本地开发模式：基础设施在 compose 中运行，应用在宿主机运行：`pnpm stack:up postgres valkey seaweedfs openbao dev-ports`，然后 `pnpm db:migrate`、`node apps/server/src/main.ts`（`COOKIE_SECURE=false`）。
+- 本地开发模式：基础设施在 compose 中运行，应用在宿主机运行：`pnpm stack:up postgres valkey seaweedfs openbao dev-ports`，然后 `pnpm db:migrate`、`node apps/server/src/main.ts`（`COOKIE_SECURE=false`）。只启动部分服务时 `stack:up` 不设置 `guling_archiver` 口令、不创建归档桶、不启动 archiver。
 - 网络（规格 015）：app 网络为 internal，容器没有外网；宿主的开发端口（`PG_PORT`、`VALKEY_PORT`、`S3_PORT`、`BAO_PORT`，只绑定 127.0.0.1）由 `dev-ports` 容器转发到固定地址的基础设施。dev-ports 只用于本地，不进入生产。
 - 冒烟的外网探测：在每个容器的网络命名空间内解析外部域名并连接 `SMOKE_PROBE_TARGETS`（逗号分隔的 `IP:端口`，默认 `223.5.5.5:53,1.1.1.1:443,114.114.114.114:53`）；模型网关是对照，宿主无外网时该项标为"跳过"（`–`），既不算通过也不算失败，退出码只看失败项。日志扫描在全部检查之后运行，OpenBao 开发模式打印的根令牌只在 openbao 容器日志中豁免。
 - Web 工作台开发：`pnpm --filter @guling/workbench dev`（Vite，`/api` 代理到本地 edge `http://127.0.0.1:18080`）；生产构建由 edge 镜像完成（`pnpm stack:up`）。
@@ -47,7 +47,7 @@ pnpm stack:smoke                     # SSO 登录检查不再跳过
 
 ## 审计
 
-- `pnpm audit:verify [--tenant <租户代码>]`：复算各租户审计哈希链，完整时输出条数与链头，不一致时指出起始序号与原因，退出码 1。容器内：`docker compose exec server node /app/packages/db/src/audit-cli.ts`（使用 `DATABASE_URL_APP_FILE`）。
+- `pnpm audit:verify [--tenant <租户代码>] [--deep [--archive-dir <目录>]]`：复算各租户审计哈希链，完整时输出条数与链头，不一致时指出起始序号与原因，退出码 1；链为空或第一条不是 `tenant.created` 或 `tenant.bootstrapped` 时提示"链首可能被截断"。`--deep`（规格 018）见下文"签名检查点与 WORM 归档"。容器内：`docker compose exec server node /app/packages/db/src/audit-cli.ts`（使用 `DATABASE_URL_APP_FILE` 与 `AUDIT_PUBLIC_KEYS_FILE`）。
 - 开发库提示：隔离测试会在临时租户上故意篡改审计链，并在测试结束时删除这些行；若测试中途被打断，残留租户会让不带参数的 `pnpm audit:verify` 返回 1，此时用 `--tenant` 校验目标租户或 `pnpm stack:reset`。生产库不运行隔离测试。
 - 监控要求：日志中 `level: alert` 且 `event: audit.write-failed` 表示一条例外路径的审计未写入（会话中断 / 关闭、待办超时 / 取消、内核权限请求被拒；4.1 起用户登出；4.2 起 `space-grant.withdrawn` / `space-grant.expired` / `space-grant.request-expired` / `break-glass.ended`，以及仍拒绝的 `break-glass.limit-hit` / `space-grant.limit-hit`），该事件不在链中（R14），须告警并人工补记；`credential.rejected` 的 `instance-mismatch` 同样告警。
 - 数据平面（规格 010）：`data-plane` 服务的 MCP 端口（`MCP_HOST:MCP_PORT`）只绑定 kernel 网络地址，内部接口（`INTERNAL_HOST:INTERNAL_PORT`）只绑定 app 网络地址。配置：`SERVER_INTERNAL_URL`、`DATA_PLANE_SIGNING_KEY_FILE`（data-plane 私钥）、`SERVER_PUBLIC_KEY_FILE`、`CONNECTORS`（JSON：`[{"name","url"}]`，连接器名不得以 `guling` 开头、不得为 `ask`）。server 新增必填 `TOOL_BUS_URL`（`http(s)://<主机>[:端口]/mcp`）、`DATA_PLANE_INTERNAL_URL`、`SERVER_SIGNING_KEY_FILE`、`DATA_PLANE_PUBLIC_KEY_FILE`，可选 `INTERNAL_HOST` / `INTERNAL_PORT`；`HITL_URL` 不再接受（出现即拒绝启动）。`TRUSTED_PROXIES` 只填 edge 的地址。告警：`internal.token-rejected`（内部接口令牌无效）、`credential.rejected`（`instance-mismatch` 为告警级）、`catalog.duplicate-name`（两个连接器工具重名，均不收录）、`tool.write-late` / `tool.write-dispatch-failed`（写操作执行状态需人工核实）、`approval.withdraw-failed`。
@@ -62,6 +62,77 @@ pnpm stack:smoke                     # SSO 登录检查不再跳过
   - **发布说明（research 写待办）**：本版本起 research 会话的写工具一律拒绝（规格 010 AC3 收紧）。部署时仍待处理的 research 写操作待办，同意后执行前复核改判拒绝，按"执行前校验未通过，未执行"投递回会话，不会执行；可提前通知相关用户拒绝这些待办。research 会话在声明的个体标识参数中带任何值也会被拒绝。
 - 部署约束（规格 009）：一组 runtime-host 只能由一个 server 实例使用——server 启动时会删除这些 host 上的全部内核实例（server 重启后不存在仍被使用的实例）。蓝绿切换或扩容时不得让两个 server 共用 host，否则会互删实例、中断会话；多副本按归属删除在阶段 8 高可用中处理。
 - 运行时告警（规格 009）：`instance.recover-gave-up`（实例原地重启 3 次失败或连续崩溃 3 次，已停止实例并中断其上会话，需排查内核或运行时容器）；`instance.remove-failed`（删除实例失败，进程可能仍在运行并持有模型密钥；之后每轮健康检查自动重试，成功时记 `instance.removed-after-retry`）；`instance.host-unreachable`（server 启动时无法列出某 runtime-host 的实例，之后重试）。`instance.recovered` 为信息日志，含恢复耗时。
+
+### 签名检查点与 WORM 归档（规格 018，步骤 4.5，ADR-0023）
+
+- **archiver**：compose 服务 `archiver`（server 镜像，工作目录 `apps/server`，命令 `node src/archiver-main.ts`）。常驻时启动即跑一轮，此后每 `ARCHIVE_INTERVAL_MINUTES` 一轮：为每个租户补齐每日检查点（UTC 日结束为截止，过截止 10 分钟后生成）→ 归档 → 对账 → 租户健康时清理到期会话。不监听端口；健康检查为心跳文件（`/tmp/guling-archiver-heartbeat`）在两轮间隔内更新。手工命令：
+  - `docker compose exec archiver node src/archiver-main.ts --once`：跑一轮后退出，0 无告警、1 有告警；`--once --cutoff now` 另生成截止为数据库 `now()` 减 1 分钟的即时检查点（取证前缩小未签名窗口）；
+  - `docker compose exec archiver node src/archiver-main.ts --probe`：只跑 WORM 探针。
+  - 生产（4.6）以 Kubernetes CronJob 调用 `--once`。同一租户由会话级咨询锁保护，两个 archiver 并发不会重复写入。
+- **启动闸门**（任一不符即拒绝启动，`archiver.config-refused`）：密钥与连接串只接受文件；签名私钥须为 Ed25519 且其公钥在公钥包中；审计公钥不得等于 server 或 data-plane 的服务令牌公钥；`http://` 端点须 `GULING_ALLOW_INSECURE_S3=1`；保留天数不小于 186。**明文闸门**：`session_events.payload`（明文列）仍存在时拒绝启动（`level: fatal`、`archive.backfill-pending`），除非 `GULING_ALLOW_PLAINTEXT_ARCHIVE=1` 且 `NODE_ENV` 明确为 `development` 或 `test`（未设置或其他取值按生产处理，取值不是 1 也拒绝）；本地 compose 的 archiver 默认按生产处理（`NODE_ENV: ${ARCHIVER_NODE_ENV:-production}`、标志默认为空），本地由 `pnpm stack:up` 在 `.env` 中写入 `ARCHIVER_NODE_ENV=development` 与 `GULING_ALLOW_PLAINTEXT_ARCHIVE=1`。生产须先完成 4.3b 的加密回填。
+- **数据库角色 `guling_archiver`**：迁移 0017 以 `nologin` 创建（非超级用户、不能绕过 RLS）；只有它能写检查点、叶子、归档回执三张表并执行 `sessions_to_purge` / `purge_session`。本地由 `pnpm stack:up` 在迁移之后、该角色尚无口令时生成口令，只写入 secret 文件 `database_url_archiver`（不写 `.env`），以客户端计算的 SCRAM-SHA-256 校验值设置一次（明文不发送给数据库、不进日志），此后不改写；步骤 4.3a（规格 019）改由 OpenBao 静态角色接管并立即轮换。server 不持有该连接串。
+- **审计签名密钥**：
+  - 生成：`pnpm stack:up` 首次生成 Ed25519 密钥对到 `deploy/compose/.generated/secrets/audit_signing_key`（PKCS#8 PEM，只挂载给 archiver）与 `audit_public_keys`（公钥包，挂载给 server 与 archiver）；不存在才生成、永不覆盖。
+  - **备份**：私钥文件是唯一副本，须离线备份；丢失后无法以同一 `kid` 继续签名，只能换新密钥（历史检查点仍可用公钥校验）。
+  - **指纹登记**：`stack:up` 打印公钥指纹（SPKI DER 的 SHA-256，`kid` 为其前 16 个字符）；部署时登记到[合规登记](../08-compliance/README.md)，外部校验一律以登记的指纹为准，从不取自取证包或系统界面。控制台审计页"归档"区域显示指纹供核对。
+  - **轮换**：先把新公钥加入 server 与 archiver 的 `audit_public_keys` 并登记新指纹，再换私钥；旧公钥永久保留在公钥包中（检查点按 `kid` 选公钥）。审计密钥不得与服务令牌密钥相同（两端都拒绝启动）。4.3a 起签名改由 OpenBao Transit。
+- **归档桶**：
+  - 本地由 `pnpm stack:up` 以 Admin 身份创建 `guling-audit-archive`：建桶时开启对象锁（`x-amz-bucket-object-lock-enabled: true`，同时开启版本控制），默认保留 COMPLIANCE 1 天（仅本地）。对象锁只能在建桶时开启。
+  - 生产：同样在建桶时开启对象锁与版本控制，默认保留模式 COMPLIANCE、天数 ≥ 186；archiver 对每个对象另以 `AUDIT_ARCHIVE_RETENTION_DAYS`（默认 186，不得小于 186）写入 COMPLIANCE 保留截止。禁止删除非空桶。
+  - archiver 的 S3 身份只限归档桶：Read、Write、List 与 `PutObjectRetention`、`GetObjectRetention`、`GetBucketObjectLockConfiguration`（实测仍不能缩短保留期、删除版本、删除桶或暂停版本控制）；没有 Admin。
+  - 本地 SeaweedFS：`chrislusf/seaweedfs:4.53`（按摘要锁定），只接 internal 网络 `archive`，只有 S3 网关（8333）对网络开放；数据卷 `seaweed-archive`（以 1000:1000 运行；旧卷 `guling_seaweed` 不再使用，可 `docker volume rm guling_seaweed`）。
+  - **生产存储建议**：SeaweedFS 的对象锁只在 S3 网关中检查，filer / master / volume、`weed shell` 与宿主卷文件都能绕过，宿主 root 或能拨动时钟者可让保留期提前到期（R24）。生产优先使用客户已有、经第三方验证的对象锁存储（如 MinIO、Ceph RGW），或另做离线 / 异地副本；适配器只依赖 S3 API，改 `ARCHIVE_S3_ENDPOINT` 即可。归档对象最高 L2、未加密，存储数据盘须加密。
+- **离线锚定（建议）**：把每日检查点哈希（控制台"归档"区域或 `audit_checkpoints.hash`）抄送到客户已有的、与本系统不同管理员的系统中（如院内公文、另一管理域的日志）。系统本身不做外部锚定（不新增出域通道）。
+- **dev-ports 只用于本地**：dev-ports 在 archive 网络上（172.30.50.80）只为宿主转发 S3 端口，供 `stack:up` 建桶与冒烟下载归档；生产拓扑不含 dev-ports。
+
+**告警**（日志 `level: alert`，下一轮自动重试；日志不含行内容与密钥）：
+
+| 事件 | 含义 | 处置 |
+|---|---|---|
+| `audit.checkpoint-failed` | 生成或写入检查点失败 | 查数据库连接、`guling_archiver` 口令、签名密钥；连续失败会导致归档滞后 |
+| `audit.archive-failed` | 归档写入失败（S3 不可达、PUT 后 HEAD 的锁模式 / 保留截止 / 校验和不符，此时不写回执） | 查 SeaweedFS 与归档桶配置；下一轮重试 |
+| `audit.worm-probe-failed` | 对象锁探针未通过（`step` 指出哪一步）：本轮不归档、不清理，检查点照常签名入库 | 核对桶的对象锁（COMPLIANCE）与版本控制、存储版本；不得以关闭探针绕过 |
+| `audit.archive-mismatch` | 归档与数据库不一致（键已存在且不能采纳、多版本、`versionId` / ETag / 校验和不符、对象缺失、桶中有比数据库更新的检查点、叶子比对不符）：**该租户停止归档与清理**，绝不覆盖 | 按可能的篡改、回滚或检查点表截断调查（R25）；查明后以 `pnpm audit:ack --archive` 登记，archiver 以重发键写入重新生成的字节后恢复 |
+| `audit.chain-broken` | 签名前增量校验发现断链（`head-mismatch` / `chain-mismatch` / `gap` / `signature` / `too-many-anomalies`）：已签名并归档 `broken` 检查点，此后每期携带，清理停止 | 以 `pnpm audit:verify --deep` 定位，按篡改或从备份恢复调查；查明后 `pnpm audit:ack --checkpoint` |
+| `audit.archive-lagging` | 最新已归档检查点的截止时间落后超过 `AUDIT_ARCHIVE_MAX_LAG_DAYS`：控制台显示"归档滞后"，`purge_session` 拒绝清理 | 先处理导致滞后的上述告警 |
+| `audit.break-acked` | archiver 发现新的确认 | 核对每条确认都有对应工单（登记者是数据库所有者，即 R14 的攻击者） |
+| `session.purge-failed` | `purge_session` 异常，整体回滚（未删除、无审计） | 查数据库日志；下一轮重试 |
+| `session.purge-mismatch` | 清理前重算该会话的段与叶子或窗口内检查点的根不符，未清理 | 按篡改调查（`pnpm audit:verify --deep`） |
+| `session.purge-stalled` | 会话连续 7 天因 `pending`（待办或未终结写操作，含 `unknown`）、`review-pending`（紧急访问未结束或未审查）或 `not-covered` 不能清理（archiver 进程内计时，重启后重新计时） | 处理待办、核实 `unknown` 写操作、完成紧急访问审查；`not-covered` 多为会话异常未处置 |
+| `archive.backfill-pending` | （`level: fatal`）明文载荷列仍在，archiver 拒绝启动 | 完成 4.3b 回填；本地开发见上"明文闸门" |
+
+其他：`session.purge-skipped`（信息，每轮按原因码汇总未清理数，`acknowledged` 为有会话类确认的会话）、`archive.round`（每轮摘要）、`archive.plaintext-acknowledged`（警告，明文闸门被显式放行）。
+
+**断点确认 `pnpm audit:ack`**（只用所有者连接：`DATABASE_URL_OWNER_FILE`，本地取 `.env` 的所有者口令；应用与 archiver 角色无写权限）：
+
+```bash
+pnpm audit:ack --tenant <租户代码> --checkpoint <序号> --code <原因码> --ticket <工单号>   # 断点：被确认的 broken 检查点，命令读取当前链头作为重新锚定点
+pnpm audit:ack --tenant <租户代码> --session <会话标识> --code <原因码> --ticket <工单号>   # 会话异常：只接受最新检查点列为异常的会话，水位重置为其当前最大序号
+pnpm audit:ack --tenant <租户代码> --archive <序号> --objects-file <文件> --code <原因码> --ticket <工单号>   # 归档不一致
+```
+
+- 原因码 `^[a-z][a-z0-9-]{2,40}$`（如 `restored-from-backup`、`false-positive`），工单号 `^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$`，不接受自由文本。
+- `--objects-file`：JSON 数组 `[{ "key": …, "versionId": … }]`，列出告警所指的对象键与所见版本（所有者命令不持有 S3 凭据，版本号由存储管理员列出对象版本取得）；对账此后接受这些键与版本，archiver 以重发键 `<seq>-<part>-r<确认序号>.ndjson` 写入重新生成的字节。原版本与新版本都留在 WORM 中。
+- 每条确认同事务写审计 `audit.break-acked`；下一检查点把它纳入 `acks` 并累加 `history`，无其他断点时恢复 `ok`。可见性：控制台"归档"区域、`pnpm audit:verify --deep` 与取证包校验工具都报告全部确认与累计历史；异常检查点仍在 WORM 中，跨越它的取证包校验仍返回非零。
+- 有会话类确认的会话**永不清理**（其事件未全部被叶子覆盖）。
+
+**深度校验 `pnpm audit:verify --deep [--tenant <租户代码>] [--archive-dir <目录>]`**（需要 `AUDIT_PUBLIC_KEYS_FILE`，本地默认取 `.generated/secrets/audit_public_keys`）：在全量复算之外校验全部检查点的签名、衔接与链头；由数据库叶子重算每个检查点的根与叶子数；对未清理会话重算全部段与叶子并检查段时间规则；报告"叶子有、行无"而没有 `session.purged` 审计的会话（篡改）；报告全部确认与累计历史。给出 `--archive-dir` 时与归档的叶子列表比对，否则提示"未与归档副本比对"。建议定期运行（只改写已覆盖会话事件的篡改要到这里或清理前重算才被发现，R14）。
+
+**取证包导出与校验**：
+
+- 导出：本租户审计员（不兼任租户管理员、不是平台管理员）在控制台审计页"导出取证包"，选检查点区间（默认创世到最新并附未签名尾部），填写案件编号（不得含个人信息）。口令由浏览器生成、只显示一次，服务端不保存。包 ≤ 64 MiB（超过 413，缩小区间）；每成员每小时 10 次、每租户同时 1 个、全局 2 个。导出写审计 `audit.forensic-exported`（含包 SHA-256，与响应头 `X-Guling-Package-Sha256` 一致），审计失败即 503 不返回包。取证前可先运行 `--once --cutoff now` 缩小未签名部分。
+- 交付：**口令与包分开传递**（不同渠道、不同时间）；包离开系统后的保管由审计员负责。同时交付校验工具 `tools/forensics/src/verify.ts`（单文件，只依赖 Node ≥ 24 内置模块，可单独复制）及其 SHA-256（随版本写入发布说明），鉴定方核对工具哈希后使用。
+- 校验：
+
+  ```bash
+  node verify.ts <包文件> --password-file <口令文件> --trust <指纹>[,<指纹>…] [--archive-dir <目录>] [--json]
+  ```
+
+  - `--trust` 的指纹**只取自合规登记**，不取自包内或系统界面。
+  - `--archive-dir`：从归档桶下载的该租户全部对象（含全部版本），文件名为 `<seq>-<part>[-r<n>].<versionId>.ndjson`（键名末段在 `.ndjson` 前插入版本号；冒烟 `forensicCheck` 的下载方式可作参考）。工具逐字节比对包内检查点与归档，报告归档中更新的检查点与同一序号的多个正文。不给该参数时无法发现检查点表被截断（R25），工具如实提示。
+  - 退出码：0 通过；1 不一致（输出第一处）或区间跨越 `broken` 检查点（即使已确认）；2 无法解密、格式错误或 Node 版本不符；3 有检查点的公钥未被信任；4 通过但含未签名尾部。迟签（签名延迟超过 26 小时）、截止间隔超过 26 小时与累计历史总是列出。
+
+**会话保留期**：租户管理员在控制台租户设置页设置（186–3650 天或永不清理，默认永不清理）；首次设置与缩短 7 天后生效，审计员在"归档"区域可见待生效值与冷静期截止。**任一租户启用清理前，须取得法务对保留期的书面确认**（病历类数据的法定保存期限是否适用于古灵会话），作为上线前置条件并登记到[合规登记](../08-compliance/README.md)。清理只在 archiver 中、租户归档健康时进行，删除会话内容并写 `session.purged`；审计链、检查点与归档对象不删。内核侧会话副本不在清理范围内（R26）；没有诉讼保全（R27）。
 
 ## 配置项
 
@@ -85,6 +156,8 @@ server（`apps/server`）主要环境变量。密钥一律以 `<名称>_FILE` �
 | `APPROVAL_TIMEOUT_QUESTION` / `APPROVAL_TIMEOUT_WRITE` | 待办超时秒数（默认 1800 / 86400） | 60–604800，越界拒绝启动 |
 | `COOKIE_SECURE` | Web 会话 Cookie 是否 Secure | 生产必须为 true，除非 `GULING_ALLOW_INSECURE_COOKIE=1`（只用于本地 HTTP） |
 | `TRUSTED_PROXIES` | 可信边缘代理（CIDR） | 只填 edge 的地址（compose 为 `172.30.10.10/32`）；连接器与数据平面同在 app 网络，不能被当作可信代理 |
+| `AUDIT_PUBLIC_KEYS_FILE` | 审计签名公钥包（一个或多个 Ed25519 SPKI PEM，含历史公钥；规格 018）：控制台增量校验与取证包 | 必填；缺失、为空、含非 Ed25519 公钥、`kid` 重复或与服务令牌公钥相同即拒绝启动；server 不持有签名私钥 |
+| `AUDIT_ARCHIVE_MAX_LAG_DAYS` | 控制台"归档滞后"阈值（默认 3） | 1–30，与 archiver 相同 |
 
 data-plane（`apps/data-plane`）环境变量：
 
@@ -113,6 +186,23 @@ model-gateway（`apps/model-gateway`，规格 013）环境变量：
 | `EGRESS_ENABLED` | `false` 时所有租户的出域请求改投本地（全域内版部署） | — |
 
 出域开关：租户默认不允许出域，租户管理员在控制台模型目录页开启。告警：`egress.denied`（出域请求含标识被拒，审计中有规则名）、`egress.check-failed`（判定异常，已拒绝）、`usage.write-failed`（计量写入失败，不影响请求）、`gateway.failed`。被拒的会话会持续被拒（含标识的消息留在上下文中），用户需新建会话。runtime-dsh 配 `ALLOWED_INSTANCE_SECRETS=GULING_MODEL_KEY`，不再持有共享模型密钥（`MODEL_GATEWAY_KEY` 已移除，`stack:up` 会删除旧的 `secrets/host` 目录）。
+
+archiver（`apps/server/src/archiver-main.ts`，规格 018）环境变量。密钥与连接串只接受文件（直接给值即拒绝启动）：
+
+| 变量 | 说明 | 生产要求 |
+|---|---|---|
+| `DATABASE_URL_ARCHIVER_FILE` | `guling_archiver` 连接串文件 | 必填 |
+| `AUDIT_SIGNING_KEY_FILE` | 审计签名私钥（PKCS#8 PEM，Ed25519） | 必填；须与公钥包中某把公钥配对；只挂载给 archiver |
+| `AUDIT_PUBLIC_KEYS_FILE` | 审计公钥包（当前与历史公钥） | 必填 |
+| `SERVER_PUBLIC_KEY_FILE`、`DATA_PLANE_PUBLIC_KEY_FILE` | 服务令牌公钥，只用于"审计密钥不得与之相同"的检查 | 必填 |
+| `ARCHIVE_S3_ENDPOINT` | S3 基础地址（compose `http://172.30.50.10:8333`），不得含凭据、路径、查询 | 生产用 `https://`；`http://` 须 `GULING_ALLOW_INSECURE_S3=1`（取值不是 1 即拒绝启动） |
+| `ARCHIVE_S3_REGION` / `ARCHIVE_S3_BUCKET` | 默认 `us-east-1` / `guling-audit-archive` | — |
+| `ARCHIVE_S3_ACCESS_KEY` / `ARCHIVE_S3_SECRET_KEY_FILE` | archiver 专用 S3 身份（只限归档桶，无 Admin） | 必填 |
+| `AUDIT_ARCHIVE_RETENTION_DAYS` | 归档对象的对象锁保留天数（默认 186） | ≥ 186，否则拒绝启动 |
+| `AUDIT_ARCHIVE_MAX_LAG_DAYS` | 归档滞后阈值（默认 3），传给 `purge_session`（函数内再取不超过 30） | 1–30 |
+| `ARCHIVE_INTERVAL_MINUTES` | 常驻模式的轮间隔（默认 60） | 5–1440 |
+| `ARCHIVE_HEARTBEAT_FILE` | 心跳文件（默认 `/tmp/guling-archiver-heartbeat`） | 放在 tmpfs |
+| `GULING_ALLOW_PLAINTEXT_ARCHIVE` | 明文闸门的非生产确认（只接受 1） | 生产不得设置；只在 `NODE_ENV` 为 `development` / `test` 时生效 |
 
 合成临床连接器 `connector-synthetic`（`apps/connectors/synthetic-clinical`，规格 011）环境变量：`BUS_PUBLIC_KEY_FILE`（数据平面公钥，必填）、`BUS_KID`（默认 `data-plane`，须与数据平面签名密钥一致）、`HOST` / `PORT`（compose 172.30.30.40:9101，内部网络 `connectors`，无外网）。数据只含合成数据、按租户由种子派生；医嘱草稿只在进程内存，**重启即清空**。空间要使用它，在控制台空间配置的"按角色的工具白名单"中写入 `synth_<工具>`（如 `member: synth_patient_search, synth_lab_results`）；`defaultScope` 为 `own` 时成员只看到所在诊疗组的患者。
 

@@ -1,0 +1,11 @@
+{
+  "name": "@guling/forensics",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "审计取证包独立校验工具（规格 018 AC9）：src/verify.ts 单文件，只引用 node: 内置模块，可单独复制运行",
+  "devDependencies": {
+    "@guling/core": "workspace:*",
+    "@guling/crypto": "workspace:*"
+  }
+}
