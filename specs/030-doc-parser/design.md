@@ -575,3 +575,4 @@ services/doc-parser/
 - 2026-11-15 注记（规格 031，步骤 5.2，草稿）：
   - 规格 AC22 第 1 条"server、运行时与其他进程不向内核或模型提供片段文本"中的"模型"指**生成模型**（会话编排与执行模型）；域内的嵌入与重排模型经模型网关接收片段文本，属于入库与检索的必要步骤（网关只调用 `egress: false` 且地址在域内的后端，规格 031 AC3、R60）。
   - 5.2 的读取方式：data-plane 只读 `doc_blobs` 中 `kind = index` 的知识索引块（限制性 RLS 策略），不读 `source` / `parsed`；删除事务增加"删除 `index` 块、递增 `kb_shards.generation`"，解析完成事务把 `kb_status` 置为 `pending`（规格 031 设计第 4、9 节）。
+- 2026-11-15 注记（规格 033，步骤 5.4，草稿）：server 的复核令牌 `typ: doc-review` 同时用于产物复核——`/internal/review` 的 server 请求体形态的 `purpose` 由 `document` 扩为 `document | artifact`（契约以本设计"接口改动"中的 `oneOf` 写法登记）；`artifact` 复核不读也不写复核缓存、截止 30 s、与文档复核同属低优先级类；令牌只在 `/internal/review` 上有效、`tenantId` 一致性与按 `sub` 选择公钥的规则不变（ADR-0038 对 ADR-0027 / ADR-0035 的修订）。

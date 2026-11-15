@@ -802,3 +802,7 @@ attribute(auth, body, headers):
   - **告警目录**（第 5.1 节，data-plane）：`lake.source-disabled`（C）、`pep.aggregate-violation`（C）、`lake.source-role-invalid`（C），规则由目录生成，不另写。
   - **手写指标规则**：只有 `lake-narrow-burst`（W，`increase(guling_lake_narrow_bursts_total[10m]) > 0`）；对应的日志事件 `lake.narrow-burst`（字段 `tenantId`、`memberId`、`count`）不进告警目录，避免重复告警。连接器仍不导出遥测。
   - 哨兵测试流量增加一次 `lake` 调用。
+- 2026-11-15 注记（规格 033，步骤 5.4，草稿；合入时写入第 4、5.1 节）：
+  - **server 指标名白名单**增加 `guling_artifact_ops_total{op,outcome}`（`op`：`submit` / `request` / `approve` / `reject` / `retract` / `delete` / `view` / `expire`；`outcome`：`ok` / `denied` / `invalid` / `limit` / `unavailable` / `error`）与 `guling_artifacts_bytes`（无标签）。
+  - **告警目录**（第 5.1 节，server）：`artifact.view-burst`（W）——同一成员 10 分钟内产物详情读取超过 100 次时 server 记一条日志事件（字段 `tenantId`、`memberId`、`count`，每成员每窗口至多一条），规则由目录生成；三个字段进入 server 日志字段白名单。日志不含产物标题、内容、句柄与内容杂凑。
+  - 测试：规格 033 的 `REQ-OPS-005 产物指标与日志不含标题内容与句柄`、`REQ-OPS-005 详情读取突增时记 artifact.view-burst`（`apps/server/test/artifacts-metrics.test.ts`），以及本规格告警目录测试的增补。
