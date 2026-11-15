@@ -37,3 +37,4 @@
 | [ADR-0033](0033-internal-transport-encryption.md) | 服务间传输加密：OpenBao `pki-internal/` 签发（无 IP SAN、B / C 类可吊销）、按名称身份授权的 TLS 1.3（两端都能出示客户端证书时为 mTLS，DSH 发起与第三方组件为服务端认证加应用层认证）、数据库客户端证书叠加 SCRAM、网桥 / `cni0` 抓包与覆盖判定；多节点须 `wireguard-native` | accepted |
 | [ADR-0034](0034-pilot-security-acceptance.md) | 试点安全验收：内部自动化验收套件加独立代理执行的人工清单与证据包；盲测集加密存放、只由框架在一次性栈上运行并一次性设门槛（Wilson 区间）；用户签署以签名为准；ZAP / k6 / Trivy 以按摘要锁定的容器运行，SSE 类性能指标用 Node 基准 | accepted |
 | [ADR-0035](0035-doc-parser-sandbox-and-encrypted-blobs.md) | 文档解析：docling + RapidOCR 的自建离线镜像，作为内部网络 `docparse` 上唯一监听者的无出口沙箱容器（每作业子进程、清场、定期换新），由 server 编排并经 mTLS 调用（多租户生产须 gVisor 或每租户解析器池）；原文与解析结果以租户 `columns` DEK 加密存平台数据库；L3 文档不句柄化、按有效级别只在域内 | accepted |
+| [ADR-0036](0036-knowledge-base-encrypted-index-in-memory-search.md) | 知识库：每文档的加密索引块（`doc_blobs` 种类 `index`，租户 `columns` DEK）存平台数据库，data-plane 按空间在内存中做字二元组 BM25 + 精确向量 + RRF + 域内重排的混合检索，知识库不使用 tsvector / pgvector；L3 片段只给执行模型在域内的执行者（只以方式 C 封装）；嵌入与重排只经网关调用域内后端 | accepted |

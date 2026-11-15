@@ -555,3 +555,7 @@ valkey-server --port 0 --tls-port 6379 --tls-cert-file /etc/guling/tls/valkey/tl
   - **M4**：多节点须 `wireguard-native`，schema 与安装前检查强制；节点读取 Secret 的说明（第 18 节）；
   - **低项**：仪式令牌改为 `guling-cert-renew`；退路转发只到固定上游、只绑定回环、列入清单，runtime-host 角色加 `client_flag`；数据库 URL 拒绝 `ssl*` 参数；`pg_hba` 静态测试。
 - 2026-11-15 按安全复审（通过，以 T001 第 2、3、5、9 项为条件）修订：N1 postgres 的 CRL 作用于全部客户端证书——每日刷新定时器、`tls.crl-stale`（剩余 ≤ 3 天）、CRL 重建宽限改 5 天；N2（协调者决定）edge 与 runtime-host 证书由只能签发这两个角色的 `guling-cert-auto` 每 10 天自动换新，仪式只用于 90 天证书、吊销与策略变更，剩余风险 R51 (i)，8.5 复查；N3 更正 ADR-0033 中 ADR-0014 修订文本的信任说明。
+- 2026-11-15 注记（规格 031，步骤 5.2，草稿）：合入时更新第 2 节连接清单——
+  - 第 9 行描述改为"data-plane → 网关内部接口（复核、知识库嵌入与重排）"，客户端认证"data-plane 证书；服务令牌 `typ: review`（`/internal/review`）、`typ: kb`（`/internal/embed`、`/internal/rerank`）"；
+  - 第 32 行（规格 030 增补）描述改为"server → 网关内部接口（文档复核、知识库嵌入）"，客户端认证"server 证书；服务令牌 `typ: doc-review`（`/internal/review`）、`typ: kb`（只 `/internal/embed`）"；
+  - 新增第 33 行"模型网关 → 域内嵌入 / 重排 / 监督后端（profile `kb` 与 4.4）"：目标 `tls-server-auth`（R-3P：推理服务不验证客户端证书），生产后端条目必须为 `https` 且带 `caFile`（规格 022 的收紧注记），地址钉住照常；认证为后端条目的 `auth`；本地栈宿主 Ollama 为明文 HTTP，只在非生产允许，记为本地例外（规格 031 R60）。`pnpm tls:capture` 在生产形态的验证中覆盖该行（后端为域内容器时）。
