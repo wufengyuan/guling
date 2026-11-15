@@ -281,3 +281,12 @@ REQ-AUD-003 要求每日根哈希签名并归档到 WORM 存储，导出的取�
   - `--once` 生成检查点并归档；
   - SeaweedFS 的非 S3 端口从每个对端都不可达；
   - 导出的取证包经校验工具通过。
+
+## 补充（2026-11-15，ADR-0024）
+
+步骤 4.3a（规格 019）起：
+
+- **签名密钥**：检查点签名私钥由文件（`AUDIT_SIGNING_KEY_FILE`）改为 Transit `guling-audit-checkpoint`（ed25519，不可导出），签名返回值先以公钥验证。
+- **公钥集合**：Transit 各版本 + 历史公钥包（`platform/archiver/legacy-audit-keys`）。archiver 从 `platform/archiver/peer-public-keys` 取得服务令牌公钥，用于"审计公钥不得等于服务令牌公钥"的检查。
+- **数据库口令**：`guling_archiver` 口令由 OpenBao 静态角色轮换（接管时立即轮换）。
+- **格式**：检查点格式与 `kid` 计算不变。

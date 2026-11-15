@@ -70,3 +70,13 @@ REQ-DP-004 要求：真实 id ↔ `h_…` 句柄确定性映射（按租户密�
 - 隔离测试（真实数据库）：映射表密文不含明文、他租户句柄不可解析、RLS、指纹函数。
 - 冒烟：真实 DSH 经总线拿到句柄并用句柄继续查询，事件流中不出现病历号。
 - 基准：带句柄的调用 P95 < 20 ms。
+
+## 补充（2026-11-15，ADR-0024）
+
+步骤 4.3a（规格 019）起：
+
+- "租户密钥"一节中"本地以 `deploy/compose/.env` 为唯一备份源"改为：
+  - 句柄主密钥存于 OpenBao `platform/data-plane/handles`，只有 data-plane 的策略可读；
+  - 备份为 OpenBao raft 快照 + 解封份额离线托管；本地 `.env` 为不挂载的仅本地托管副本。
+- `register_handle_key` 与 `entity_handles` 只授予 `guling_dataplane`，server 无权访问（R19 (e) 消除）。
+- "4.3 迁移与国密"一节中"把 v1 派生出的 HMAC 密钥导入 OpenBao"改为：主密钥原样迁入 KV（派生与指纹不变）；HMAC 密钥导入 Transit 的选项由 ADR-0026（4.3c）评估。
