@@ -2,6 +2,13 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-15 · 规格 034 代码执行沙箱批准（步骤 5.5，ADR-0039 accepted）
+
+- **决策**：每次 `code_run` 一个新的 gVisor（runsc，经签名 apt 源校验）沙箱，运行在 `apps/sandbox-service` 副本容器内；沙箱只有回环网络，副本各在独立的无出口网络（172.30.90.0/24、172.30.91.0/24），只有 server 经 mTLS 调用（规格 028 第 34、35 行）；完全离线（无工具总线、无包源）；每会话一个工作区、运行间不保留解释器状态；文件以租户 DEK 加密存于 PostgreSQL；沙箱数据级别 ≤ min(L2, 用途上限)，执行者不能使用，L3 不进沙箱；`code_run` / `file_download` 结果不登记披露；下载只允许白名单类型，CSV / XLSX 在沙箱中清除公式与外部链接。
+- **逃逸面**：副本容器以自定义 seccomp 白名单运行（拒绝 `bpf`、`perf_event_open`、`keyctl`、`userfaultfd`、`io_uring_*`、模块与 kexec，`set*id` 参数限 {0, 65534}）；生产必须启用用户命名空间，否则拒绝 `profile: sandbox`；副本按租户固定、换租户即重启；每个沙箱必须有 cgroup 内存 / 进程 / CPU 上限，否则拒绝；监督进程在独立 PID 与网络命名空间中（k8s 用 sidecar、不挂 hostPath，`chart:check` 强制），只观察、按 cgroup inode 识别副本，回收只在外部观察到重启时计入；Docker Engine ≥ 26.0 / 25.0.5。
+- **需求偏离**：REQ-SBX-001 修订（每次执行新沙箱、完全离线、文件存 PostgreSQL 而非对象存储）。
+- **审查**：文档审查两轮（5 项 → 批准）；安全审查四轮（1 严重 1 高 4 中 4 低 → 监督容器新问题 1 高 2 中 → 1 中 1 低 → 通过）。迁移预计 0031，风险 R68–R73。
+
 ## 2026-11-15 · 步骤 4.3b 完成：列级信封加密（规格 020，ADR-0025）
 
 - **实现**：迁移 0019（`tenant_data_keys` / `tenant_data_key_wraps`、密文列与"至多一个非空"约束、`dek_insert` 自写审计、`dek_reserve`、回填函数与窗口、句柄独立 DEK 系列与 RLS）与 0020（删除明文列、`set not null`，存在其他库授权时 `guling_backfill` 保持 NOLOGIN 并告警）；`packages/crypto` 列加密（帧格式、AAD 绑定租户 / 表 / 列 / 行键与头、已知答案向量与 OpenSSL 交叉核对）；`packages/core/src/envelope`（密钥环 `prepare(n)` / 同步 `seal`、列登记、维护任务）、会话加密闸门与回合中断、data-plane 写闸门、检查点 `v: 2` 与 DEK 对账、回填服务；data-plane `handle-keys` 端点与句柄回填（只在 data-plane 身份内）；Transit 数据密钥包装；`pnpm crypto:*` 与残留演练；冒烟 `envelopeCheck`、`backfillIdentityCheck`、`openbaoPoliciesCheck`；校验工具支持 v1 / v2。

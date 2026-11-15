@@ -500,3 +500,4 @@ Ollama 宿主进程，`qwen2.5:7b` Q4，`format: json`、`temperature 0`、`num_
 - 2026-11-15 注记（规格 031，步骤 5.2，草稿）：
   - 内部监听（第 7 节）增加 `POST /internal/embed` 与 `POST /internal/rerank`，配置 `KB_EMBEDDER` / `KB_RERANKER`（引用的后端须存在、`egress: false`、通过第 1 节的启动地址校验，连接时钉住 DNS；任何情况下不改投其他后端）；令牌 `typ: kb`（`sub: data-plane` 两个接口，`sub: server` 只有嵌入），独立的并发与优先级，不挤占监督复核。定义见规格 031 设计第 8 节。
   - **收紧（合入时写入第 1 节）**：生产中被 `KB_EMBEDDER`、`KB_RERANKER` 或 `SUPERVISOR` 引用的 `egress: false` 后端必须为 `https` 且配置 `caFile`（只信任该文件中的 CA，不用系统信任库），否则网关拒绝启动；对应规格 028 连接清单新增的第 33 行。本地栈的宿主 Ollama（`http://host.docker.internal:11434`）只在非生产允许。
+- 2026-11-15 注记（规格 034，步骤 5.5）：复核接口 `/internal/review` 的 server 请求体形态 `purpose` 由 `document | artifact` 扩为 `document | artifact | sandbox-file`（沙箱工作区的用户上传文件）：只经 server 的 `typ: doc-review` 令牌、只用域内监督后端、不读写复核缓存、截止 30 s、低优先级类、单次 ≤ 2,000,000 码点（分批），返回的 `identifiers` 非空即把文件判为 L3 并拒绝接收；复核不可用即拒绝上传。沙箱代码输出按普通工具结果经 data-plane 的 AC6 注入复核，不新增形态。
