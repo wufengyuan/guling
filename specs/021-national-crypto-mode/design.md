@@ -61,6 +61,8 @@ adrs: [ADR-0026, ADR-0016, ADR-0019, ADR-0020, ADR-0021, ADR-0023, ADR-0024, ADR
 | PKCE `S256` | `oidc-login.ts` | SHA-256 | **例外（协议）** | RFC 7636 |
 | 数据库 SCRAM 验证子 | `db/role-password.ts` | PBKDF2-SHA256 / HMAC-SHA256 | **例外（协议）** | PostgreSQL |
 | 出域复核与规则缓存键、提供方来源键、别名锚点（规格 022 增补，2026-11-15） | `core/review-cache.ts`、`core/egress-alias.ts` | SHA-256 | SM3 | 经 `CryptoSuite.hash`；只在网关内存，不持久化 |
+| 遥测中的句柄摘要前缀（规格 026 增补，2026-11-15） | `core/entity-handles.ts`（`handle.collision` 日志） | SHA-256 | SM3 | 经 `CryptoSuite.hash`；只取前 8 个十六进制字符 |
+| V7 实验结果中请求头值的前缀（规格 026 增补，2026-11-15） | `experiments/src/v7-model-attribution.ts` | SHA-256 | **例外（非密码用途）** | 实验数据，只为比较是否相同 |
 
 ### MAC 与 HMAC
 
@@ -72,6 +74,7 @@ adrs: [ADR-0026, ADR-0016, ADR-0019, ADR-0020, ADR-0021, ADR-0023, ADR-0024, ADR
 | 指令内容 HMAC | `workspace.ts`（规格 020） | Transit HMAC（租户 KEK） | HMAC-SM3（**独立的**指令 HMAC 密钥，只给 server） | AC9 |
 | `aead2` 的认证部分 | `aead2.ts` | — | HMAC-SM3 | |
 | 出域句柄别名（规格 022 增补，2026-11-15） | `core/egress-alias.ts` | HMAC-SHA256 | HMAC-SM3 | 进程内随机别名密钥，不落盘；经 `CryptoSuite.hmac` |
+| 会话工作目录别名（规格 026 增补，2026-11-15，AC17） | `core/workspace.ts` | HMAC-SHA256 | HMAC-SM3 | 部署密钥 `platform/server/workspace-alias`；经 `CryptoSuite.hmac`；只在 V7 证实工作目录进入模型请求时实施 |
 
 ### 认证加密
 
@@ -609,3 +612,7 @@ export function suiteFromEnv(env: NodeJS.ProcessEnv): CryptoSuite; // throws on 
   - **KV 条目表**：增加 `model-gateway/peer-public-keys` 与 `model-gateway/backends/<名称>`。两者都落在已有策略行 `model-gateway | platform/data/model-gateway/* | read` 之内；该行由 4.3c 与 4.4 中先合入者在 4.3a 之后加入，并由加入方补策略矩阵测试。
   - **测试名**（AC4）：`NFR-CMP-001 原语清单：出域复核缓存键`、`NFR-CMP-001 原语清单：出域句柄别名`、`NFR-CMP-001 原语清单：复核接口服务令牌`，位于规格 022 的 `review-cache.test.ts`、`egress-alias.test.ts`、`apps/model-gateway/test/internal.test.ts`。
   - **合入顺序**：4.4 先于本规格合入时，按本规格 `CryptoSuite` 接口提供 intl 实现（`hash`、`hmac`、`serviceTokens`），本规格合入时替换为完整实现。
+- 2026-11-15 增补（规格 026，步骤 4.7，文档审查第 3 项）：
+  - **原语清单**：杂凑表增加遥测句柄摘要前缀与 V7 实验数据（例外）；MAC 表增加会话工作目录别名。
+  - **测试名**（AC4）：`NFR-CMP-001 原语清单：遥测句柄摘要`、`NFR-CMP-001 原语清单：工作目录别名`，位于规格 026 的 `entity-handles.test.ts` 与 `workspace.test.ts`。
+  - **合入顺序**：规格 026 先于本规格合入时，按本规格 `CryptoSuite` 接口提供 intl 实现，与规格 022 的约定相同。

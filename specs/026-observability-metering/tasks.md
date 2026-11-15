@@ -1,0 +1,113 @@
+---
+spec: 026-observability-metering
+---
+
+# 任务
+
+**前置条件**：
+
+- 规格与设计已批准，ADR-0031 已改为 accepted（实验结论写入之后），其"对既有 ADR 的修订"已写入 ADR-0020、ADR-0024、ADR-0030。
+- **T001 是闸门**：版本锁定与实验结论完成之前，不开始任何代码任务，不首次使用任何新的第三方组件。
+- 代码任务在 4.3b 合入之后开始（4.3a 已提交）。T009 在 4.4 之后，T013 在 4.6 之后（设计第 9 节）。
+- 测试先行：先写"验收标准 → 测试"中的测试，确认失败，再实现。
+- 不执行任何宿主范围的 Docker 清理；临时资源以 `guling-obs-` 前缀命名，只删除这些资源；草稿文件只放在 `.tmp/`。
+
+- [ ] T001 闸门：实验、锁定与核对（设计"待决问题"全部条目）：
+  - V7：`experiments/src/v7-model-attribution.ts`（Q1–Q7），对 rc.1 与 rc.2 各运行一次，结果写 `experiments/results/v7-model-attribution.json`。只观察模型端，不读写 DSH_HOME。
+  - 锁定全部镜像摘要、Grafana 插件版本与 SHA-256、`@opentelemetry/*` 精确版本，写回设计第 1 节；建立或扩展锁定测试 `tools/chart-check/test/pinning.test.ts`。
+  - Collector 组件能力、OTLP 命名、只读根、`vmalert-tool`、`pg_stat_activity`、SDK 用法、地址、Grafana 13 账户机制、句柄格式。
+  - 结论写回设计、ADR-0031"实验结论"、`experiments/README.md`；R48 的状态。
+  - （REQ-MOD-003、REQ-OPS-005、NFR-SEC-006；验证：实验退出码与结果文件、`pnpm check`）
+- [ ] T002 接口：
+  - `internal.yaml`：报表与价格接口、错误码；
+  - `runtime-host.yaml`：`/v1/status` 的进程指标；
+  - 各 YAML 登记 `traceparent`；mcp 文档登记 `Server-Timing`；
+  - 然后运行 `pnpm gen:contracts`。
+  - （REQ-OPS-005、REQ-MOD-003；验证：`pnpm lint:api && pnpm gen:contracts:check`）
+- [ ] T003 迁移 0025（设计"数据改动"），然后运行 `pnpm db:docs`。先写隔离测试：价格、计量清理、三个归属函数（含 `multi-space`）、审计表不变、服务角色矩阵。（REQ-MOD-003、NFR-SEC-005；验证：`pnpm test:isolation`、`pnpm docs:check`）
+- [ ] T004 `packages/telemetry`：
+  - 字段白名单（`fields.ts`）、错误规约、清洗（全部凭据前缀、句柄两种方案、工作目录路径）、属性白名单；
+  - 无 `recordException`；空实现；导出队列；
+  - 告警目录。
+  - `packages/core` 增加 `MetricsPort`；依赖规则：`@opentelemetry/*` 只在本包。
+  - 测试：`init`、`export`、`fields`、`errors`、`scrub`、`attributes`、`alert-catalog`、`backpressure`。
+  - （REQ-OPS-005、NFR-SEC-002、NFR-PRIV-001；验证：`pnpm check`）
+- [ ] T005 规则：
+  - 生成器 `pnpm obs:rules`；`thresholds.yml`（全部选择器限定 `guling_ingress` 与 `service`）；
+  - 测试含"不可信来源不触发"；
+  - `pnpm obs:rules-test`；`obs:rules:check` 加入 `pnpm check`。
+  - （REQ-OPS-005；验证：`pnpm obs:rules-test && pnpm check`）
+- [ ] T006 服务接入与日志整改：
+  - server：span、`turn_trace`、`traceparent` 注入、审计序号属性、错误结构的 `traceId`、runtime-host 指标代发、运行时池与连接池指标；pino 序列化器去掉 `remoteAddress`、`remotePort`、`host`、`url`。
+  - data-plane：回合链路、PEP 计数、依据 `Server-Timing` 代生成 `connector.tool`（连接器名取自 `CONNECTORS`）。
+  - archiver：`archive.round`、心跳、`flush`。
+  - `packages/mcp-kit`：`Server-Timing`。
+  - `packages/db`：`connectionTimeoutMillis` 与连接池指标。
+  - `AuditSink.record` 返回 `seq`。
+  - `handle.collision` 改记经 `CryptoSuite.hash` 的前缀。
+  - **改写约 40 处 `error: String(error)` / `errorText(error)` 调用点**为 `error.type` 与 `error.code`；静态测试 `no-error-string` 禁止新增。
+  - 全部日志改经 `logger`。
+  - 测试：`turn-trace`、`server-timing`、`audit`、`errors`、`request-log`、`runtime-host-metrics`、`reveal-span`、`runtime-pool`、`pool`、`entity-handles`、`no-error-string`。
+  - （REQ-OPS-005、NFR-SEC-002、NFR-PRIV-001；验证：`pnpm check && pnpm test:isolation`）
+- [ ] T007 内核能力：
+  - kernel-port 增加 `modelAttribution`；方言按 T001 声明；假内核声明 `request-field`；
+  - 契约用例；server 写入实例记录；接触面清单第 14 行；`docs/07-operations/dsh-upgrade.md` 增加复核项；
+  - 提交前由 kernel-boundary-reviewer 审查。
+  - （REQ-MOD-003、REQ-KER-001；验证：`pnpm test:contract`、`pnpm kernel:check 0.2.2-rc.2`）
+- [ ] T008 计量领域逻辑：
+  - 归属算法（三种能力、伪造、`none` 时的单一空间规则、超时）；
+  - `UsageRow` 的空间、成员、时区；费用计算与报表；清理。
+  - 测试：`model-attribution`、`usage-report`、`model-gateway`。
+  - （REQ-MOD-003；验证：`pnpm test`）
+- [ ] T009 网关（4.4 之后）：
+  - 归属在出域判定之后、别名改写之前；
+  - 经 app 接收端导出；GenAI 指标与 span；
+  - 不向后端转发遥测头。
+  - 测试：`attribution.isolation`、`telemetry`、`attribution.bench`。
+  - （REQ-MOD-003、REQ-OPS-005、NFR-PERF-001；验证：`pnpm test:isolation`）
+- [ ] T010 工作目录别名（只在 V7 Q3 成立时实施，AC17）：
+  - `workspace.prepare` 改为别名路径；`sessions.workspace_alias`；
+  - `platform/server/workspace-alias` 播种与生产引导条目；旧目录清理；
+  - 规格 021 原语清单增补的测试。
+  - 测试：`workspace`、`egress-uuid.isolation`、冒烟 `egressUuidCheck`。
+  - 不成立时：R48 记"已核实不存在"，契约测试断言工作目录不进入模型请求。
+  - （NFR-PRIV-001、NFR-CMP-001；验证：`pnpm test:isolation`、`pnpm stack:smoke`）
+- [ ] T011 报表接口与控制台：
+  - 报表、价格（审计失败即拒绝）、授权、查询审计、计量清理；
+  - "用量与费用"页与"单价"标签页；
+  - 审计页"查看链路"（平台管理员）。
+  - 测试：`usage-api`、`usage-authz.isolation`、`model-prices`、组件测试、`e2e/browser/usage.spec.ts`。
+  - （REQ-OPS-005、REQ-MOD-003、NFR-SEC-001、NFR-SEC-003；验证：`pnpm check && pnpm test:isolation && pnpm e2e`）
+- [ ] T012 本地 compose profile `obs`：
+  - 七个组件与 `alert-sink`；网络 `obs`、`obs-ui`、`alerting`、`alert-out`；Collector 在 172.30.10.90；
+  - 每服务接收端与令牌（OpenBao 播种、渲染策略 `guling-render-collector` / `guling-render-alertmanager`）；
+  - edge 第三个监听；`guling-grafana` 镜像、数据源锁定、日志写文件；`pnpm obs:grafana-user`；
+  - `pnpm obs:render`（接收方校验、保留期、清洗正则）；生产未启用即拒绝。
+  - 测试：`obs-compose`、`collector-config`、`forgery`、`render`、`templates`、`grafana-user`、OpenBao 策略隔离测试扩展。
+  - （REQ-OPS-005、NFR-PRIV-002、NFR-SEC-001、REQ-OPS-004；验证：`COMPOSE_PROFILES=obs pnpm stack:up`、`pnpm test:isolation`）
+- [ ] T013 生产形态（4.6 之后）：
+  - Helm `obs` 与 NetworkPolicy；生产覆盖文件；
+  - `egress-lock.sh` 的 `gl-alert` 与检查；宿主告警文件与 logrotate；
+  - CronJob 与宿主任务的心跳；R21 测量增加 `gl-alert`；规格 025 的告警文件路径。
+  - 测试：`obs-netpol`、`prod-override` 扩展、`k8s:smoke` 的 obs 部分。
+  - （REQ-OPS-005、NFR-PRIV-002；验证：`pnpm chart:check`、`pnpm stack:r21-measure`、`pnpm k8s:smoke`）
+- [ ] T014 冒烟：`obsResourceCheck`、`obsExportCheck`、`obsTraceCheck`、`obsSentinelCheck`（含上游错误原文与容器标准输出）、`obsNetworkCheck`、`alertDeliveryCheck`（含静默）、`baoAuditShippingCheck`、`egressUuidCheck`。不启用 `obs` 的冒烟照常通过。（验证：`pnpm stack:smoke`，启用与不启用 `obs` 各一次）
+- [ ] T015 性能：以遥测开、关各运行一次 `pnpm bench:pep`，并运行网关路径提取基准。（NFR-PERF-002、NFR-PERF-001）
+- [ ] T016 完成：
+  - 运行全部检查：`pnpm check`、`pnpm test:contract`、`pnpm test:isolation`、`pnpm obs:rules-test`、`COMPOSE_PROFILES=obs pnpm stack:up && pnpm stack:smoke`、`pnpm e2e`。
+  - 审查：docs-consistency-reviewer、security-reviewer、kernel-boundary-reviewer。
+  - 更新：
+    - 设计"需要同步的文档"全部条目；
+    - 规格 021 第 10 节的增补；
+    - 路线图（4.7 状态与台账移出项）；
+    - 进展日志（V7 结论、REQ-OPS-005 第 1 条的部分交付、V7 = `none` 时 REQ-MOD-003 的成员级偏离，以及跳过的检查与原因）。
+
+## 修订记录
+
+- 2026-11-15 初稿。
+- 2026-11-15 按审查修订：
+  - T001 成为锁定闸门；
+  - 新增 T010（工作目录别名）；
+  - T006 增加错误原文改写与请求日志整改；
+  - T012 增加按服务的接收端、渲染策略与 Grafana 账户；
+  - 任务重新编号。
