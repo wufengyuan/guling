@@ -80,6 +80,9 @@ interface SessionRow {
   title: string | null;
   created_at: Date;
   expires_at: Date;
+  bg_id?: string | null;
+  bg_expires_at?: Date | null;
+  bg_used?: boolean;
 }
 const SESSION_COLS = 'id, tenant_id, space_id, member_id, instance_id, kernel_session_id, purpose, preset, status, title, created_at, expires_at';
 const toSession = (r: SessionRow): SessionRecord => ({
@@ -95,7 +98,14 @@ const toSession = (r: SessionRow): SessionRecord => ({
   title: r.title,
   createdAt: r.created_at,
   expiresAt: r.expires_at,
+  ...(r.bg_used === undefined ? {} : { breakGlass: r.bg_id ? { id: r.bg_id, expiresAt: r.bg_expires_at! } : null, breakGlassUsed: r.bg_used === true }),
 });
+/** Session columns plus its break-glass state (spec 017 AC15), for the reads that build the Session DTO. */
+const SESSION_BG_SELECT = `select ${SESSION_COLS.split(', ').map((c) => `ss.${c}`).join(', ')},
+  bg.id as bg_id, bg.expires_at as bg_expires_at,
+  exists (select 1 from break_glass u where u.tenant_id = ss.tenant_id and u.session_id = ss.id) as bg_used
+  from sessions ss
+  left join lateral (select b.id, b.expires_at from break_glass b where b.tenant_id = ss.tenant_id and b.session_id = ss.id and b.ended_at is null and b.expires_at > now() limit 1) bg on true`;
 
 export class PgSessionStore implements SessionStore {
   private readonly db: Database;
@@ -135,11 +145,11 @@ export class PgSessionStore implements SessionStore {
     await this.db.withTenant(tenantId, (tx) => tx.query('update sessions set title = $2 where id = $1 and title is null', [id, title]));
   }
   async get(tenantId: string, id: string): Promise<SessionRecord | undefined> {
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SessionRow>(`select ${SESSION_COLS} from sessions where id = $1`, [id]));
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SessionRow>(`${SESSION_BG_SELECT} where ss.id = $1`, [id]));
     return rows[0] && toSession(rows[0]);
   }
   async listByMember(tenantId: string, memberId: string): Promise<SessionRecord[]> {
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SessionRow>(`select ${SESSION_COLS} from sessions where member_id = $1 order by created_at desc limit 100`, [memberId]));
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SessionRow>(`${SESSION_BG_SELECT} where ss.member_id = $1 order by ss.created_at desc limit 100`, [memberId]));
     return rows.map(toSession);
   }
   async activeOnInstance(tenantId: string, instanceId: string): Promise<SessionRecord[]> {

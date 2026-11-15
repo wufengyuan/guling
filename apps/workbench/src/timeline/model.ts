@@ -18,6 +18,16 @@ export interface PepView {
   decision: 'allow' | 'redact' | 'deny' | 'needs_approval';
   reason: string;
   redacted?: number;
+  /** Spec 017 AC15: the data scope of this call was raised by break-glass. */
+  breakGlass?: boolean;
+}
+
+/** Spec 017 AC15: break-glass start / end, shown in the record in event order. */
+export interface Mark {
+  seq: number;
+  kind: 'break-glass.started' | 'break-glass.ended';
+  text: string;
+  at: string;
 }
 
 export interface TurnApproval {
@@ -56,8 +66,14 @@ export interface Timeline {
   turns: Turn[];
   notices: { seq: number; type: string; text: string; at: string }[];
   hidden: { seq: number; type: string; at: string }[];
+  /** Break-glass marks; rendered between turns by `seq`. */
+  marks: Mark[];
+  /** Break-glass state from the latest event: undefined = no event seen (use the session record). */
+  breakGlass: { id: string; expiresAt: string } | null | undefined;
   ended: boolean;
 }
+
+const BREAK_GLASS_END: Record<string, string> = { user: '已手动结束', expired: '已到期', 'session-closed': '会话已关闭', disabled: '空间已关闭紧急访问', 'cap-lowered': '时长上限已调低' };
 
 const newTurn = (seq: number, prompt: string, fromApproval: boolean, at: string): Turn => ({
   seq,
@@ -77,7 +93,7 @@ const toolMatches = (kernelName: string, busTool: string) => kernelName === busT
 
 /** Pure: events must be ordered by seq (the stream guarantees it). */
 export function reduceEvents(events: readonly SessionEvent[]): Timeline {
-  const t: Timeline = { turns: [], notices: [], hidden: [], ended: false };
+  const t: Timeline = { turns: [], notices: [], hidden: [], marks: [], breakGlass: undefined, ended: false };
   const current = (): Turn | undefined => t.turns.find((x) => !x.done) ?? t.turns.at(-1);
   const byApproval = new Map<string, Turn>();
   for (const e of events) {
@@ -114,7 +130,7 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
       case 'pep.decision': {
         const turn = current();
         if (turn === undefined) break;
-        const pep: PepView = { decision: e.decision, reason: e.reason, ...(e.redacted !== undefined ? { redacted: e.redacted } : {}) };
+        const pep: PepView = { decision: e.decision, reason: e.reason, ...(e.redacted !== undefined ? { redacted: e.redacted } : {}), ...(e.breakGlass === true ? { breakGlass: true } : {}) };
         const target = [...turn.tools.values()].toReversed().find((tc) => tc.pep === undefined && toolMatches(tc.name, e.tool));
         if (target !== undefined) target.pep = pep;
         else turn.steps.push({ kind: 'pep', tool: e.tool, pep, at: e.at });
@@ -185,6 +201,15 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
         break;
       case 'kernel.unknown':
         t.hidden.push({ seq: e.seq, type: e.kind ? `kernel.unknown（${e.kind}）` : 'kernel.unknown', at: e.at });
+        break;
+      // Spec 017 AC15: marks in the record; the latest one drives the banner.
+      case 'break-glass.started':
+        t.marks.push({ seq: e.seq, kind: e.type, text: '开始紧急访问', at: e.at });
+        t.breakGlass = { id: e.breakGlassId, expiresAt: e.expiresAt };
+        break;
+      case 'break-glass.ended':
+        t.marks.push({ seq: e.seq, kind: e.type, text: `结束紧急访问（${BREAK_GLASS_END[e.reason] ?? e.reason}）`, at: e.at });
+        if (t.breakGlass?.id === e.breakGlassId || t.breakGlass === undefined) t.breakGlass = null;
         break;
       default: {
         // Exhaustive: a type added to EVENT_TYPES without a case here fails the type check.

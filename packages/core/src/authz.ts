@@ -5,14 +5,25 @@ export const TENANT_ROLES = ['tenant_admin', 'auditor'] as const;
 export type TenantRole = (typeof TENANT_ROLES)[number];
 /** Built-in space roles; any other label is a business role tag (doctor, nurse…) without admin rights. */
 export const SPACE_ADMIN_ROLES = ['space_owner'] as const;
+/** Space roles a temporary grant can never carry (spec 017 AC8; also a database constraint). */
+export const PRIVILEGED_SPACE_ROLES: readonly string[] = ['space_owner', 'developer'];
+
+export interface SpaceGrantRef {
+  grantId: string;
+  expiresAt: Date;
+}
 
 export interface Principal {
   tenantId: string;
   memberId: string;
   platformAdmin: boolean;
   tenantRoles: readonly string[];
-  /** spaceId → roles in that space. */
+  /** spaceId → effective roles in that space: member roles ∪ roles of a valid temporary grant (spec 017). */
   spaceRoles: ReadonlyMap<string, readonly string[]>;
+  /** Spaces with a `space_members` row (regular membership). Absent = unknown: nothing that needs it is allowed. */
+  memberships?: ReadonlySet<string>;
+  /** spaceId → valid temporary grant (by database time). */
+  spaceGrants?: ReadonlyMap<string, SpaceGrantRef>;
 }
 
 export type Action =
@@ -37,19 +48,33 @@ export type Action =
   | 'instance.restart'
   | 'space.kernel'
   | 'instructions.tenant.write'
-  | 'instructions.space.write';
+  | 'instructions.space.write'
+  | 'space-grant.decide'
+  | 'space-grant.revoke-any'
+  | 'space-grant.read-reason'
+  | 'break-glass.list'
+  | 'break-glass.review'
+  | 'break-glass.read-reason';
 
 export interface Resource {
   spaceId?: string;
   /** Tenant roles being granted (member.tenant-roles). */
   grantTenantRoles?: readonly string[];
+  /** The member who requested a grant / started a break-glass access (…read-reason). */
+  ownerMemberId?: string;
 }
 
 /** Platform or tenant administrators: never SSO members (spec 016), keep their password under `passwordLogin: false`. */
 export const isPrivileged = (m: { platformAdmin: boolean; tenantRoles: readonly string[] }): boolean => m.platformAdmin || m.tenantRoles.includes('tenant_admin');
 
 const isTenantAdmin = (p: Principal) => p.platformAdmin || p.tenantRoles.includes('tenant_admin');
-const ownsSpace = (p: Principal, spaceId: string | undefined) => spaceId !== undefined && (p.spaceRoles.get(spaceId) ?? []).includes('space_owner');
+/**
+ * space_owner comes from regular membership only: a grant can never carry it (database constraint), and when the
+ * principal says which spaces are regular memberships, a space outside them is never "owned" (defence in depth).
+ */
+const ownsSpace = (p: Principal, spaceId: string | undefined) =>
+  spaceId !== undefined && (p.memberships === undefined || p.memberships.has(spaceId)) && (p.spaceRoles.get(spaceId) ?? []).includes('space_owner');
+const isAuditor = (p: Principal) => p.tenantRoles.includes('auditor');
 
 export function can(p: Principal, action: Action, r: Resource = {}): boolean {
   switch (action) {
@@ -89,6 +114,18 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
       return isTenantAdmin(p);
     case 'instructions.space.write':
       return isTenantAdmin(p) || ownsSpace(p, r.spaceId);
+    case 'space-grant.decide':
+      return ownsSpace(p, r.spaceId);
+    case 'space-grant.revoke-any':
+      return isTenantAdmin(p) || ownsSpace(p, r.spaceId);
+    case 'space-grant.read-reason':
+      return (r.ownerMemberId !== undefined && r.ownerMemberId === p.memberId) || ownsSpace(p, r.spaceId);
+    case 'break-glass.list':
+      return isAuditor(p) || ownsSpace(p, r.spaceId);
+    case 'break-glass.review':
+      return isAuditor(p);
+    case 'break-glass.read-reason':
+      return isAuditor(p) || (r.ownerMemberId !== undefined && r.ownerMemberId === p.memberId);
   }
 }
 

@@ -115,3 +115,47 @@ describe('REQ-DP-002 PEP 判定挂到工具调用（规格 010 AC8）', () => {
   });
 });
 
+
+describe('REQ-TEN-007 规格 017 AC15 紧急访问在时间线中', () => {
+  it('records start and end as marks in event order and tracks the current break-glass', () => {
+    seq = 0;
+    const t = reduceEvents([
+      ev({ type: 'user.message', text: '查本空间患者' }),
+      ev({ type: 'break-glass.started', breakGlassId: 'b1', expiresAt: '2026-11-13T00:30:00Z' }),
+    ]);
+    expect(t.marks.map((m) => [m.kind, m.text])).toEqual([['break-glass.started', '开始紧急访问']]);
+    expect(t.breakGlass).toEqual({ id: 'b1', expiresAt: '2026-11-13T00:30:00Z' });
+    expect(t.hidden).toEqual([]); // no longer a hidden placeholder
+
+    const ended = reduceEvents([
+      ev({ type: 'break-glass.started', breakGlassId: 'b2', expiresAt: 'x' }),
+      ev({ type: 'break-glass.ended', breakGlassId: 'b2', reason: 'expired' }),
+    ]);
+    expect(ended.marks.map((m) => m.text)).toEqual(['开始紧急访问', '结束紧急访问（已到期）']);
+    expect(ended.breakGlass).toBeNull();
+  });
+
+  it('without break-glass events the state is unknown (the session record decides); a stale end does not end a newer one', () => {
+    seq = 0;
+    expect(reduceEvents([ev({ type: 'user.message', text: 'x' })]).breakGlass).toBeUndefined();
+    const t = reduceEvents([
+      ev({ type: 'break-glass.started', breakGlassId: 'new', expiresAt: 'y' }),
+      ev({ type: 'break-glass.ended', breakGlassId: 'old', reason: 'session-closed' }),
+    ]);
+    expect(t.breakGlass).toEqual({ id: 'new', expiresAt: 'y' });
+  });
+
+  it('a decision whose scope was raised carries breakGlass; others do not', () => {
+    seq = 0;
+    const t = reduceEvents([
+      ev({ type: 'user.message', text: 'x' }),
+      ev({ type: 'tool.call', toolCallId: 'c1', title: 'mcp__guling__patient_list', toolName: 'mcp__guling__patient_list', status: 'pending' }),
+      ev({ type: 'pep.decision', tool: 'patient_list', decision: 'allow', reason: '允许', breakGlass: true }),
+      ev({ type: 'tool.call', toolCallId: 'c2', title: 'mcp__guling__order_draft', toolName: 'mcp__guling__order_draft', status: 'pending' }),
+      ev({ type: 'pep.decision', tool: 'order_draft', decision: 'needs_approval', reason: '写操作需要用户确认' }),
+    ]);
+    const tools = t.turns[0]!.tools;
+    expect(tools.get('c1')!.pep).toEqual({ decision: 'allow', reason: '允许', breakGlass: true });
+    expect(tools.get('c2')!.pep).toEqual({ decision: 'needs_approval', reason: '写操作需要用户确认' });
+  });
+});

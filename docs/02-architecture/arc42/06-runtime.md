@@ -47,6 +47,11 @@ sequenceDiagram
 4. 超时按拒绝投递；会话结束时 pending 待办取消；会话从不挂起。
 5. 内核自带的权限请求（ACP `request_permission`）在空间实例中不应出现，一旦出现即拒绝并记录，不进入待办。
 
+## 6.3b 临时授权与紧急访问（规格 017）
+
+- **临时授权**：成员在工作台申请（`POST /api/space-grants`，目标空间须开启 `grantRequestsAllowed`）→ 审计 `space-grant.requested`，`todo.changed` 推给目标空间负责人与申请人 → 负责人批准并授予业务角色（条件更新语句内复核负责人身份与申请人非成员，生效时间取数据库时间）→ 被授权人在 `GET /api/me` 中看到该空间、可建会话；每次工具调用 `auth_tool_context` 把成员角色与有效授权角色合并（仍一次查询）→ 到期后下一次请求即被拒绝；每 60 秒的清扫把授权置为结束、吊销被授权人在该空间的会话凭据，只关闭被吊销的会话。
+- **紧急访问**：本人在 clinical 会话中声明理由与时长（`POST /api/sessions/{id}/break-glass`）→ 同一事务：锁成员行、结束过期记录、频率检查、插入、会话事件 `break-glass.started`、审计 → 之后本会话**读工具**的 PDP 范围义务为 `space`（`breakGlassId` 记入审计，时间线判定带"紧急访问"标签），写操作仍按 `defaultScope` 转审批 → 到期 / 上限调低 / 用户结束 / 会话关闭即恢复（按数据库时间，不等清扫）→ 清扫写 `break-glass.ended` → 记录进入待审查，`todo.changed` 推给审计员 → 审计员按整会话审计审查（`POST /api/break-glass/{id}/review`）。
+
 ## 6.3a 单位账号登录（规格 016）
 
 1. 用户在登录页填写租户代码，点"单位账号登录" → `GET /api/auth/oidc/{租户}/start`：server 生成 `state`、`nonce`、PKCE，写加密状态 Cookie，302 到 IdP（Keycloak，经 edge 的独立源）。

@@ -16,6 +16,16 @@ describe('REQ-TEN-001 接口由 OpenAPI 文档驱动（ADR-0015）', () => {
     await app.close();
   });
 
+  it('REQ-TEN-005 a session purpose cannot be changed: no operation writes a purpose except creating a session (spec 017 AC1)', () => {
+    const doc = loadOpenApi('internal');
+    const writers = operations(doc).filter((op) => {
+      const body = JSON.stringify(deref(doc, op.operation.requestBody ?? {}));
+      return op.method !== 'get' && /"purpose"/.test(body);
+    });
+    expect(writers.map((op) => op.operation.operationId)).toEqual(['createSession']);
+    expect(operations(doc).filter((op) => op.path.startsWith('/api/sessions/{sessionId}') && (op.method === 'put' || op.method === 'patch'))).toEqual([]);
+  });
+
   it('fails fast when a handler is missing or extra', () => {
     const doc = loadOpenApi('internal');
     expect(() => registerOpenApi(Fastify(), doc, { extraOne: async () => 1 }, async () => undefined)).toThrow(/missing=.*extra=extraOne/);

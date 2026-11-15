@@ -476,7 +476,10 @@ export interface paths {
         };
         /** @description 空间配置与版本号；内核版本只读返回（保留键，经 setSpaceKernel 修改）。租户管理员、该空间负责人、审计员（只读）。 */
         get: operations["getSpaceConfig"];
-        /** @description 保存空间配置，须携带当前版本号；版本已变化 409；模型路由引用的虚拟名须存在于模型目录（否则 400）。保存不改变内核版本。租户管理员或该空间负责人。 */
+        /** @description 保存空间配置，须携带当前版本号；版本已变化 409；模型路由引用的虚拟名须存在于模型目录（否则 400）。保存不改变内核版本。租户管理员或该空间负责人。
+         *     `breakGlassMaxMinutes` 大于 0 而租户内没有状态正常的审计员时 409，错误码 `no-auditor`（规格 017 AC11）。
+         *     上限的修改人与时间由 `space.config` 审计事件推导，请求体不能携带（未知键 400）。
+         *      */
         put: operations["putSpaceConfig"];
         post?: never;
         delete?: never;
@@ -594,6 +597,190 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/todo-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 成员级 Server-Sent Events（规格 017 AC17）：只推送信号 `todo.changed`（`data` 为 `{ "kind": "space-grant" | "break-glass-review" }`，
+         *     不含名称、理由与标识），工作台据此重新拉取对应列表。每 15 秒注释心跳 `: ping` 并复核登录状态，失效即断开；
+         *     同一成员连接数上限 5（超出时最早的连接被断开）。推送失败不影响业务，列表接口是事实来源。载荷见 AsyncAPI `todoEvents`。
+         *      */
+        get: operations["streamTodoEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/space-grants/spaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 可申请临时授权的空间：本租户的活动空间中，`grantRequestsAllowed` 为真、有状态正常的负责人（不是本人）、且本人不是成员的空间（规格 017 AC7）。 */
+        get: operations["listGrantableSpaces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/space-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description `view=mine`：本人的申请与授权；`view=managed`：本人负责的空间收到的申请与授权（租户管理员看到全部空间，只见元数据，`reason` 为 null）。
+         *     `status` 过滤（缺省全部），最近 200 条。理由只返回给申请人与目标空间负责人（规格 017 AC19）。
+         *     `grantableRoles` 只出现在负责人视图的 `pending` 项中。
+         *      */
+        get: operations["listSpaceGrants"];
+        put?: never;
+        /** @description 申请临时进入另一个空间（规格 017 AC7）。目标空间不存在、已停用、不属于本租户或未开启 `grantRequestsAllowed` 时一律 404（不泄露空间是否存在）。
+         *     错误码：400 `reason-has-identifier`（理由疑似含身份证号、手机号、病历号；响应不回显内容）；409 `already-member`（已是该空间成员）、
+         *     `grant-exists`（已有待处理或生效中的授权）、`grant-no-owner`（该空间没有可处理申请的负责人）；
+         *     429 `grant-rate-limited`（同一成员对同一空间 24 小时内至多申请 5 次，超限写告警审计 `space-grant.limit-hit`）；审计写入失败 503 且不留申请。
+         *     申请自提交起 24 小时（数据库时间）未处理即过期。
+         *      */
+        post: operations["requestSpaceGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/space-grants/{grantId}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 目标空间负责人处理申请（规格 017 AC8）。其他任何人（含租户管理员）及他租户的授权一律 404；处理人不能是申请人。
+         *     批准须给出 1–8 个角色，且都在可授予角色中（目标空间当前工具白名单的角色键，去掉 space_owner、developer），否则 400。
+         *     只有 pending 且未过期的可处理；并发或重复处理、已过期、申请人已成为该空间成员 409。生效时间为批准时的数据库时间，
+         *     到期时间 = 生效时间 + 申请时长（不能修改）。审计写入失败 503 且不生效。
+         *      */
+        post: operations["decideSpaceGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/space-grants/{grantId}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 结束授权（规格 017 AC10）。申请人本人：pending → 撤回、approved → 放弃，一定生效（审计失败只告警）。
+         *     目标空间负责人或租户管理员：approved → 收回，审计写入失败 503 且授权仍有效（由请求方重试）。
+         *     结束生效授权时吊销被授权人在该空间的会话凭据并关闭对应会话。其他人及他租户的授权 404；已结束（或不能由调用者结束的状态）409。
+         *      */
+        post: operations["revokeSpaceGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{sessionId}/break-glass": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 发起紧急访问（规格 017 AC12）：在限定时间内把本会话读操作的数据范围由 own 提升为 space；不提升写、数据级别、出域、白名单。
+         *     他人会话 404；会话不是 active 409。错误码：400 `reason-has-identifier`（不回显内容）或时长超出上限；
+         *     403 `break-glass-disabled`（空间未开启）、`break-glass-purpose`（用途不允许）、`break-glass-grant-only`（仅靠临时授权进入，或在该空间有有效授权）、
+         *     `break-glass-executor`（执行者会话）；409 `break-glass-active`（已在进行）、`break-glass-not-needed`（空间默认范围已是 space）、
+         *     `break-glass-auditor`（发起人持有审计员角色）、`no-auditor`（租户内没有可审查的审计员）；
+         *     429 `break-glass-rate-limited`（同一成员在同一空间 24 小时内至多 3 次，超限写告警审计）；审计写入失败 503 且不生效。
+         *      */
+        post: operations["startBreakGlass"];
+        /** @description 结束本会话进行中的紧急访问（幂等：没有进行中的也返回 204；一定生效，审计失败只告警）。他人会话 404。 */
+        delete: operations["endBreakGlass"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/break-glass": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 紧急访问报表（规格 017 AC16）。审计员：全租户，含理由与审查说明；空间负责人：只看本人负责的空间，只见元数据（`reason`、`reviewNote` 为 null）；
+         *     其他人 403。`review=pending`（缺省）只列待审查的记录（含进行中），`all` 列全部；`spaceId` 不在负责人自己负责的空间中 403；
+         *     `before` 为严格早于的开始时间游标。按开始时间倒序。
+         *      */
+        get: operations["listBreakGlass"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/break-glass/{breakGlassId}/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 审查用：该会话从首次紧急访问开始直至会话结束的全部工具调用审计（`tool.called`、`tool.write-*`）。只有审计员（他人 403）；不存在或他租户 404。 */
+        get: operations["getBreakGlassAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/break-glass/{breakGlassId}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 审计员审查一次已结束的紧急访问（审查对象是整个会话）。非审计员与发起人本人 403；不存在或他租户 404；进行中或已审查 409；
+         *     说明命中标识规则 400 `reason-has-identifier`（不回显内容）；审计写入失败 503 且不生效。
+         *      */
+        post: operations["reviewBreakGlass"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -659,6 +846,10 @@ export interface components {
             defaultScope: "own" | "space";
             /** @enum {string} */
             defaultPurpose: "clinical" | "qc_audit" | "research";
+            /** @description 紧急访问时长上限（分钟，缺省 0）；0 = 本空间不允许紧急访问。大于 0 时租户内须有状态正常的审计员（规格 017 AC11） */
+            breakGlassMaxMinutes?: number;
+            /** @description 是否允许其他空间成员申请临时授权（缺省否；关闭时本空间不出现在可申请列表中，申请一律 404） */
+            grantRequestsAllowed?: boolean;
         };
         SpaceConfigVersion: {
             revision: number;
@@ -726,6 +917,10 @@ export interface components {
             createdAt: string;
             /** Format: date-time */
             expiresAt: string;
+            /** @description 进行中的紧急访问（规格 017 AC15）；没有时为 null */
+            breakGlass: components["schemas"]["BreakGlass"] | null;
+            /** @description 本会话是否曾使用紧急访问（紧急访问期间取得的数据仍在模型上下文中，R23） */
+            breakGlassUsed: boolean;
         };
         /** @enum {string} */
         ApprovalStatus: "pending" | "answered" | "approved" | "rejected" | "expired" | "cancelled";
@@ -766,8 +961,93 @@ export interface components {
             spaces: {
                 id: components["schemas"]["Id"];
                 name: string;
+                /** @description 空间成员角色 ∪ 有效临时授权角色 */
                 roles: string[];
+                /**
+                 * @description 空间配置的默认用途（新建会话时默认选中，规格 017 AC1）
+                 * @enum {string}
+                 */
+                defaultPurpose: "clinical" | "qc_audit" | "research";
+                /** @description 空间配置的默认数据范围（own / space；其他值表示配置异常，工具调用会被拒绝） */
+                defaultScope: string;
+                /** @description 紧急访问时长上限（归一化后；0 = 本空间不允许紧急访问） */
+                breakGlassMaxMinutes: number;
+                /** @description 仅靠临时授权进入该空间时为授权到期时间，否则为 null */
+                grantExpiresAt: string | null;
             }[];
+        };
+        /** @description 理由（L3 自由文本；不要填写患者姓名、证件号等标识） */
+        AccessReason: string;
+        GrantRoles: string[];
+        /** @enum {string} */
+        SpaceGrantStatus: "pending" | "approved" | "rejected" | "ended";
+        SpaceGrant: {
+            id: components["schemas"]["Id"];
+            spaceId: components["schemas"]["Id"];
+            spaceName: string;
+            memberId: components["schemas"]["Id"];
+            memberLogin: string;
+            memberDisplayName: string;
+            /** @description 只返回给申请人与目标空间负责人；其他人为 null */
+            reason: string | null;
+            durationMinutes: number;
+            status: components["schemas"]["SpaceGrantStatus"];
+            endReason: ("withdrawn" | "relinquished" | "revoked" | "expired" | "request-expired" | "superseded") | null;
+            roles: string[] | null;
+            /** @description 可授予的角色（只出现在负责人视图的 pending 项中） */
+            grantableRoles?: string[];
+            /** Format: date-time */
+            requestedAt: string;
+            /** Format: date-time */
+            requestExpiresAt: string;
+            decidedAt: string | null;
+            startsAt: string | null;
+            expiresAt: string | null;
+            endedAt: string | null;
+        };
+        BreakGlass: {
+            id: components["schemas"]["Id"];
+            sessionId: components["schemas"]["Id"];
+            /** Format: date-time */
+            expiresAt: string;
+        };
+        BreakGlassReport: {
+            id: components["schemas"]["Id"];
+            sessionId: components["schemas"]["Id"];
+            spaceId: components["schemas"]["Id"];
+            spaceName: string;
+            memberId: components["schemas"]["Id"];
+            memberLogin: string;
+            memberDisplayName: string;
+            /** @description 只返回给审计员（与发起人）；空间负责人为 null */
+            reason: string | null;
+            /** @description 只返回给审计员（与发起人）；空间负责人为 null */
+            reviewNote: string | null;
+            minutes: number;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            expiresAt: string;
+            endedAt: string | null;
+            endReason: ("user" | "expired" | "session-closed" | "disabled" | "cap-lowered") | null;
+            /** @description 进行中（未结束且按数据库时间未到期） */
+            active: boolean;
+            /** @enum {string} */
+            reviewStatus: "pending" | "appropriate" | "inappropriate";
+            reviewedBy: components["schemas"]["Id"] | null;
+            reviewedAt: string | null;
+            /** @description 已结束且未审查（报表标红） */
+            overdue: boolean;
+            /** @description 发起前 24 小时内上限由发起人本人修改（由 space.config 审计事件推导） */
+            capSetBySelf: boolean;
+            /** @description 审查人最近一次获得审计员角色的时间 */
+            reviewerAuditorSince: string | null;
+            /** @description 审查时距获得审计员角色不超过 7 天 */
+            reviewerRecentAuditor: boolean;
+            /** @description 该成员在该空间 24 小时内的紧急访问次数 */
+            recentCount: number;
+            /** @description 该成员在该空间 24 小时内的超限次数（break-glass.limit-hit） */
+            limitHits: number;
         };
     };
     responses: {
@@ -788,6 +1068,8 @@ export interface components {
         Scope: "tenant" | "space" | "member";
         ScopeId: components["schemas"]["Id"];
         ModelName: components["schemas"]["ModelName"];
+        GrantId: components["schemas"]["Id"];
+        BreakGlassId: components["schemas"]["Id"];
     };
     requestBodies: never;
     headers: never;
@@ -1943,6 +2225,318 @@ export interface operations {
             };
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+        };
+    };
+    streamTodoEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description text/event-stream */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            401: components["responses"]["Error"];
+        };
+    };
+    listGrantableSpaces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 空间（id、名称） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: components["schemas"]["Id"];
+                        name: string;
+                    }[];
+                };
+            };
+            401: components["responses"]["Error"];
+        };
+    };
+    listSpaceGrants: {
+        parameters: {
+            query: {
+                view: "mine" | "managed";
+                status?: components["schemas"]["SpaceGrantStatus"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 授权列表（最近 200 条） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceGrant"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+        };
+    };
+    requestSpaceGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    spaceId: components["schemas"]["Id"];
+                    reason: components["schemas"]["AccessReason"];
+                    /** @description 授权时长（分钟，15 分钟至 72 小时） */
+                    durationMinutes: number;
+                };
+            };
+        };
+        responses: {
+            /** @description 已提交 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceGrant"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    decideSpaceGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                grantId: components["parameters"]["GrantId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    action: "approve" | "reject";
+                    roles?: components["schemas"]["GrantRoles"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已处理 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceGrant"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    revokeSpaceGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                grantId: components["parameters"]["GrantId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已结束 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    startBreakGlass: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reason: components["schemas"]["AccessReason"];
+                    /** @description 时长（分钟），不超过空间上限 */
+                    minutes: number;
+                };
+            };
+        };
+        responses: {
+            /** @description 已开始 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BreakGlass"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    endBreakGlass: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已结束 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    listBreakGlass: {
+        parameters: {
+            query?: {
+                review?: "pending" | "all";
+                spaceId?: components["schemas"]["Id"];
+                before?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 紧急访问记录 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BreakGlassReport"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    getBreakGlassAudit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                breakGlassId: components["parameters"]["BreakGlassId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 审计记录（按序号升序，至多 1000 条） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditEntry"][];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    reviewBreakGlass: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                breakGlassId: components["parameters"]["BreakGlassId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    outcome: "appropriate" | "inappropriate";
+                    note?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 已审查 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BreakGlassReport"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
 }

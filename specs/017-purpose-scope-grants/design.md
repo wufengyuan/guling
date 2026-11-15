@@ -662,3 +662,20 @@ adrs: [ADR-0022, ADR-0016, ADR-0018, ADR-0010, ADR-0019]
   - 文档同步清单补齐（PRD-approval-audit、规格 004 / 012、数据库设计、术语表、arc42 05 第 109 行、R18、research 写的理由与发布说明）。
 - 2026-11-14（协调方补充）：持有租户 `auditor` 角色的成员不能发起紧急访问（409 `break-glass-auditor`，应用层 + 插入触发器），职责分离，消除"唯一审计员自行发起即无人审查"的缺口。
 - 2026-11-14（复审：文档审查批准、安全审查通过，以下实现注记已写入）：清扫与 `endStale` 以 `cap-lowered` 结束超过当前上限的紧急访问；角色约束改用逐元素检查的 `valid_grant_roles` 辅助函数；PEP 增加范围一致性检查；`cap_set_by_self` 从 `space.config` 审计事件推导，不设保留键；mcp-kit 唯一标识参数词表（子串匹配）；报表显示审查人获得审计员角色的时间并标记 ≤ 7 天；范围伪代码改用 `input.scope.space`；迁移前基准基线；STABLE CHECK 的迁移注释；裁剪表标识列须传句柄回调；`space-grant.withdrawn` 带 `endReason`；发起时复核仍有在职审计员。
+- 2026-11-14（实现注记，后端）：
+  - `executeWrite` 先复核再领取：复核结果（范围、策略版本、授权）要写进与领取同事务的 `tool.write-started`；复核失败仍领取并以"执行前校验未通过"结束（与原先同一出口）。
+  - `ops_break_glass_to_end` 另结束会话已不在进行中（如已中断）的紧急访问（`session-closed`），比设计更早进入待审查。
+  - `listBreakGlass` 的 `review` 缺省 `pending`；`BreakGlassReport` 增加 `active`（未结束且按数据库时间未到期，供报表标橙）；`Session.breakGlass` 复用 `BreakGlass` schema（含 `sessionId`）。
+  - `putSpaceConfig`：上限大于 0 的每次保存都复核在职审计员（不只在调高时）；`SpaceConfig` 两个新键不写 OpenAPI `default`（生成类型保持可选），缺省值由服务端补齐。
+  - `ownsSpace` 在主体带有正式成员集合时要求该空间为正式成员（授权角色不可能含 `space_owner`，纵深防御）。
+  - `break-glass-executor`：古灵会话从不是执行者会话，接口层的该分支只作纵深；执行者凭据由 `auth_tool_context` 的 `c.parent_session_id is null` 与 PDP 双重排除（隔离测试覆盖）。
+  - AC19 泄漏断言放在 `space-grants.isolation.test.ts` / `break-glass.isolation.test.ts`（捕获 server 日志流与审计链），`getMe` 新字段断言在 `auth.isolation.test.ts` 与 `space-grants.isolation.test.ts`；`leak.isolation.test.ts`、`space.isolation.test.ts` 未改。
+  - 清扫在 server 以独立的 60 秒定时器运行（与待办清扫同周期）。
+- 2026-11-15（安全代码审查 6 项低风险，已修复并各有测试）：
+  - L1：PEP 输出校验另查——写工具的判定只能是 `deny` / `needs_approval`；范围提升要求正式成员且无授权；`allowedLevel` 不高于该用途的 `maxLevel`（未知用途只能拒绝）。
+  - L2：本身是该空间负责人（`space_owner`）的审计员不能审查该空间的紧急访问（403；审查语句内 `not exists` 复核）——负责人可调整上限，审查即自查。
+  - L3：用户结束与会话关闭结束时，审计与会话事件记录存储返回的实际结束原因（已到期的记为 `expired`）。
+  - L4：会话清扫（迁移 0016 `ops_sessions_to_close`）另关闭成员已不能进入空间（无成员关系、无有效授权）的 starting / active 会话。
+  - L5：同一成员对同一空间 24 小时（数据库时间）内至多申请 5 次，按成员 × 空间事务级咨询锁串行；超限 429 `grant-rate-limited` 并以 `auditOrAlert` 写 `space-grant.limit-hit`。
+  - L6：数据平面收录工具目录时同样以 `IDENTIFYING_PARAM_WORDS`（词表移入 core，mcp-kit 再导出）检查未声明的标识类顶层参数，命中不收录。
+

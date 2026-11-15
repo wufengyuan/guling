@@ -126,6 +126,27 @@ describe('REQ-TEN-004 AC4 空间配置（真实数据库）', () => {
   });
 });
 
+describe('REQ-TEN-007 紧急访问上限与临时授权开关（规格 017 AC11）', () => {
+  it('REQ-TEN-007 the client cannot write who changed the cap: unknown keys 400, nothing stored; the two keys round-trip', async () => {
+    const v = (await req('GET', `/api/admin/spaces/${spaceA}/config`, admin)).json();
+    expect(v.config).toMatchObject({ breakGlassMaxMinutes: 0, grantRequestsAllowed: false });
+    for (const forged of [{ breakGlassCapChangedBy: crypto.randomUUID() }, { breakGlassCapChangedAt: '2026-11-14T00:00:00Z' }]) {
+      expect((await req('PUT', `/api/admin/spaces/${spaceA}/config`, admin, { revision: v.revision, config: { ...v.config, ...forged } })).statusCode).toBe(400);
+    }
+    for (const bad of [-1, 241, 1.5, 'x']) expect((await req('PUT', `/api/admin/spaces/${spaceA}/config`, admin, { revision: v.revision, config: { ...v.config, breakGlassMaxMinutes: bad } })).statusCode).toBe(400);
+    const tenantA = (await req('GET', '/api/me', admin)).json().tenantId as string;
+    const stored = (await db.withTenant(tenantA, (tx) => tx.query<{ config: Record<string, unknown> }>('select config from spaces where id = $1', [spaceA]))).rows[0]!.config;
+    expect(Object.keys(stored)).not.toContain('breakGlassCapChangedBy');
+    expect(Object.keys(stored)).not.toContain('breakGlassCapChangedAt');
+    await member('auditor-cap', ['auditor']);
+    const saved = await req('PUT', `/api/admin/spaces/${spaceA}/config`, admin, { revision: v.revision, config: { ...v.config, breakGlassMaxMinutes: 30, grantRequestsAllowed: true } });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().config).toMatchObject({ breakGlassMaxMinutes: 30, grantRequestsAllowed: true });
+    const reset = await req('PUT', `/api/admin/spaces/${spaceA}/config`, admin, { revision: saved.json().revision, config: { ...v.config } });
+    expect(reset.statusCode).toBe(200);
+  });
+});
+
 describe('REQ-MOD-002 AC5 模型目录（真实数据库）', () => {
   it('stores KMS paths only, keeps egress consistent with the backend, and refuses deleting referenced models', async () => {
     const put = (name: string, body: Record<string, unknown>) => req('PUT', `/api/admin/models/${name}`, admin, body);

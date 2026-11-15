@@ -117,6 +117,17 @@ beforeAll(async () => {
         handler: (args, context) => (seen.push({ tool: 'ref_note', args, context }), { saved: true }),
       },
       { name: 'hidden_tool', title: '未开放', description: '未在白名单中', kind: 'read', level: 'L0', inputSchema: {}, handler: () => 'x' },
+      {
+        // Spec 017 AC4: an L1 read research can see, with a declared identifying parameter.
+        name: 'ward_count',
+        title: '病区人数',
+        description: '可按患者过滤的统计',
+        kind: 'read',
+        level: 'L1',
+        handleParams: { patient: 'patient' },
+        inputSchema: { patient: z.string().optional() },
+        handler: (args, context) => (seen.push({ tool: 'ward_count', args, context }), { total: 2 }),
+      },
     ],
   }).listen();
   // The README example connector, unchanged (spec 010 AC5).
@@ -143,7 +154,7 @@ beforeAll(async () => {
     await app.inject({ method: 'PUT', url: `/api/admin/spaces/${spaceId}/members/${m.id}`, headers: { cookie: admin }, payload: { roles: ['member'] } });
   }
   const v = (await app.inject({ method: 'GET', url: `/api/admin/spaces/${spaceId}/config`, headers: { cookie: admin } })).json();
-  const put = await app.inject({ method: 'PUT', url: `/api/admin/spaces/${spaceId}/config`, headers: { cookie: admin }, payload: { revision: v.revision, config: { ...v.config, toolAllowlist: { member: ['his_bed_list', 'his_order_note', 'ward_bed_list', 'his_patient_find', 'his_patient_get', 'his_ref_note'] }, defaultScope: 'own' } } });
+  const put = await app.inject({ method: 'PUT', url: `/api/admin/spaces/${spaceId}/config`, headers: { cookie: admin }, payload: { revision: v.revision, config: { ...v.config, toolAllowlist: { member: ['his_bed_list', 'his_order_note', 'ward_bed_list', 'his_patient_find', 'his_patient_get', 'his_ref_note', 'his_ward_count'] }, defaultScope: 'own' } } });
   expect(put.statusCode).toBe(200);
 });
 afterAll(async () => {
@@ -228,6 +239,23 @@ describe('REQ-DP-001/002 工具总线端到端（真实数据库 + 假内核 + �
     });
     expect(JSON.stringify(await direct.json())).toContain('空间未对你的角色开放此工具');
     expect(await toolAudits(s.id)).toEqual([expect.objectContaining({ tool: 'his_hidden_tool', decision: 'deny' })]);
+  });
+
+  it('REQ-TEN-005 the connector receives the session purpose; research with any identifying argument is denied before the connector (spec 017)', async () => {
+    const { cookie, s } = await sessionOf('dr-x');
+    await send(cookie, s.id, '[[call:mcp__guling__his_bed_list {}]]');
+    await expect.poll(() => seen.findLast((c) => c.context.sessionId === s.id)?.context.purpose, { timeout: 10_000 }).toBe('clinical');
+    const research = (await app.inject({ method: 'POST', url: '/api/sessions', headers: { cookie }, payload: { spaceId, purpose: 'research' } })).json();
+    await send(cookie, research.id, '[[call:mcp__guling__his_bed_list {}]]');
+    await expect.poll(() => seen.findLast((c) => c.context.sessionId === research.id)?.context.purpose, { timeout: 10_000 }).toBe('research');
+    const before = seen.filter((c) => c.context.sessionId === research.id).length;
+    for (const patient of ['5-01', 'SYN00000001', `h_${'a'.repeat(20)}`]) {
+      await send(cookie, research.id, `[[call:mcp__guling__his_ward_count ${JSON.stringify({ patient })}]]`);
+    }
+    await expect.poll(async () => (await toolAudits(research.id)).filter((a) => a.tool === 'his_ward_count').length, { timeout: 15_000 }).toBe(3);
+    expect((await toolAudits(research.id)).filter((a) => a.tool === 'his_ward_count').every((a) => a.decision === 'deny' && a.reason === '该用途不能按个体标识查询')).toBe(true);
+    expect(seen.filter((c) => c.context.sessionId === research.id).length).toBe(before);
+    for (const id of [s.id, research.id]) await app.inject({ method: 'DELETE', url: `/api/sessions/${id}`, headers: { cookie } });
   });
 
   it('REQ-APR-001/002 a write needs approval: pending → approve → executed once with the approval id → result delivered', async () => {

@@ -1,1 +1,1 @@
-export { CONNECTOR_NAME, TOOL_NAME, ToolFailure, createConnector, definitionProblems, type CallerContext, type ConnectorDefinition, type ConnectorTool, type RunningConnector } from './connector.ts';
+export { CONNECTOR_NAME, IDENTIFYING_PARAM_WORDS, TOOL_NAME, ToolFailure, createConnector, definitionProblems, normaliseParamName, undeclaredIdentifyingParams, type CallerContext, type ConnectorDefinition, type ConnectorTool, type RunningConnector } from './connector.ts';

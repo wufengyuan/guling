@@ -49,9 +49,17 @@ pnpm stack:smoke                     # SSO 登录检查不再跳过
 
 - `pnpm audit:verify [--tenant <租户代码>]`：复算各租户审计哈希链，完整时输出条数与链头，不一致时指出起始序号与原因，退出码 1。容器内：`docker compose exec server node /app/packages/db/src/audit-cli.ts`（使用 `DATABASE_URL_APP_FILE`）。
 - 开发库提示：隔离测试会在临时租户上故意篡改审计链，并在测试结束时删除这些行；若测试中途被打断，残留租户会让不带参数的 `pnpm audit:verify` 返回 1，此时用 `--tenant` 校验目标租户或 `pnpm stack:reset`。生产库不运行隔离测试。
-- 监控要求：日志中 `level: alert` 且 `event: audit.write-failed` 表示一条例外路径的审计未写入（会话中断 / 关闭、待办超时 / 取消、内核权限请求被拒），该事件不在链中（R14），须告警并人工补记；`credential.rejected` 的 `instance-mismatch` 同样告警。
+- 监控要求：日志中 `level: alert` 且 `event: audit.write-failed` 表示一条例外路径的审计未写入（会话中断 / 关闭、待办超时 / 取消、内核权限请求被拒；4.1 起用户登出；4.2 起 `space-grant.withdrawn` / `space-grant.expired` / `space-grant.request-expired` / `break-glass.ended`，以及仍拒绝的 `break-glass.limit-hit` / `space-grant.limit-hit`），该事件不在链中（R14），须告警并人工补记；`credential.rejected` 的 `instance-mismatch` 同样告警。
 - 数据平面（规格 010）：`data-plane` 服务的 MCP 端口（`MCP_HOST:MCP_PORT`）只绑定 kernel 网络地址，内部接口（`INTERNAL_HOST:INTERNAL_PORT`）只绑定 app 网络地址。配置：`SERVER_INTERNAL_URL`、`DATA_PLANE_SIGNING_KEY_FILE`（data-plane 私钥）、`SERVER_PUBLIC_KEY_FILE`、`CONNECTORS`（JSON：`[{"name","url"}]`，连接器名不得以 `guling` 开头、不得为 `ask`）。server 新增必填 `TOOL_BUS_URL`（`http(s)://<主机>[:端口]/mcp`）、`DATA_PLANE_INTERNAL_URL`、`SERVER_SIGNING_KEY_FILE`、`DATA_PLANE_PUBLIC_KEY_FILE`，可选 `INTERNAL_HOST` / `INTERNAL_PORT`；`HITL_URL` 不再接受（出现即拒绝启动）。`TRUSTED_PROXIES` 只填 edge 的地址。告警：`internal.token-rejected`（内部接口令牌无效）、`credential.rejected`（`instance-mismatch` 为告警级）、`catalog.duplicate-name`（两个连接器工具重名，均不收录）、`tool.write-late` / `tool.write-dispatch-failed`（写操作执行状态需人工核实）、`approval.withdraw-failed`。
-- 性能基准：`pnpm bench:pep`（NFR-PERF-002；真实数据库、单租户、500 次 / 秒，P95 ≥ 20 ms 以非零退出；`BENCH_TENANTS=n` 多租户、`BENCH_PROFILE=1|rate` 分解耗时）。
+- 性能基准：`pnpm bench:pep`（NFR-PERF-002；真实数据库、单租户、500 次 / 秒，P95 ≥ 20 ms 以非零退出；`BENCH_TENANTS=n` 多租户、`BENCH_PROFILE=1|rate` 分解耗时；`BENCH_SCENARIO=handles` 句柄场景；`BENCH_SCENARIO=break-glass` 紧急访问 + 他空间有效授权的会话与普通会话在同一次运行中交替调用，两者 P95 相差 > 3 ms 也以非零退出，规格 017）。
+- 临时授权与紧急访问（规格 017，步骤 4.2）：
+  - 空间配置 `grantRequestsAllowed`（缺省否）：开启后其他空间成员才能申请临时授权并在可申请列表中看到该空间（敏感科室保持关闭）；`breakGlassMaxMinutes`（0–240，缺省 0 = 不允许紧急访问）：大于 0 时租户内须有状态正常的审计员（否则 409 `no-auditor`）——**租户内没有在职审计员时，空间配置只能以上限 0 保存**（含只改其他键的保存）。**建议每个租户至少两名审计员**：审计员不能发起紧急访问、发起人不能审查自己的记录，一名审计员离职或停用时紧急访问记录会一直标红。
+  - 审查职责：事后审查只由审计员进行（控制台"紧急访问"页，按整会话审计）；空间负责人只见元数据；同时是该空间负责人的审计员不能审查该空间的记录。
+  - 申请频率：同一成员对同一空间 24 小时内至多申请 5 次临时授权，超限 429 并写告警审计 `space-grant.limit-hit`。
+  - 会话清扫另关闭成员已不能进入空间（无成员关系、无有效授权）的会话。
+  - 清扫：server 每 60 秒结束到期授权（吊销被授权人在该空间的会话凭据并关闭对应会话）、超时申请（24 小时）与到期 / 被调低上限 / 被关闭的紧急访问。访问本身按数据库时间即时失效，清扫失败只影响状态显示与会话关闭（告警 `space-grant.sweep-failed`、`break-glass.sweep-failed`，下一轮重试）。
+  - 其他告警：`pep.pdp-invalid`（PDP 输出越界或范围无据提升，按拒绝处理）、`break-glass.end-failed`（会话关闭时结束紧急访问失败，由清扫补结束）。
+  - **发布说明（research 写待办）**：本版本起 research 会话的写工具一律拒绝（规格 010 AC3 收紧）。部署时仍待处理的 research 写操作待办，同意后执行前复核改判拒绝，按"执行前校验未通过，未执行"投递回会话，不会执行；可提前通知相关用户拒绝这些待办。research 会话在声明的个体标识参数中带任何值也会被拒绝。
 - 部署约束（规格 009）：一组 runtime-host 只能由一个 server 实例使用——server 启动时会删除这些 host 上的全部内核实例（server 重启后不存在仍被使用的实例）。蓝绿切换或扩容时不得让两个 server 共用 host，否则会互删实例、中断会话；多副本按归属删除在阶段 8 高可用中处理。
 - 运行时告警（规格 009）：`instance.recover-gave-up`（实例原地重启 3 次失败或连续崩溃 3 次，已停止实例并中断其上会话，需排查内核或运行时容器）；`instance.remove-failed`（删除实例失败，进程可能仍在运行并持有模型密钥；之后每轮健康检查自动重试，成功时记 `instance.removed-after-retry`）；`instance.host-unreachable`（server 启动时无法列出某 runtime-host 的实例，之后重试）。`instance.recovered` 为信息日志，含恢复耗时。
 

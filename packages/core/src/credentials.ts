@@ -17,6 +17,11 @@ export interface CredentialStore {
   revoke(tenantId: string, hash: string): Promise<void>;
   revokeSession(tenantId: string, sessionId: string): Promise<void>;
   revokeAllForMember(tenantId: string, memberId: string): Promise<void>;
+  /**
+   * Revokes the member's unrevoked credentials in one space (spec 017: a grant ended); returns the (root) session ids
+   * whose credentials this call revoked, so the caller closes exactly those sessions.
+   */
+  revokeForMemberSpace(tenantId: string, memberId: string, spaceId: string): Promise<string[]>;
 }
 
 export type CredentialCheck = { ok: true; context: CredentialContext } | { ok: false; reason: 'malformed' | 'unknown' | 'instance-mismatch' | 'error' };
@@ -69,5 +74,9 @@ export class CredentialService {
 
   revokeAllForMember(tenantId: string, memberId: string): Promise<void> {
     return this.store.revokeAllForMember(tenantId, memberId);
+  }
+
+  revokeForMemberSpace(tenantId: string, memberId: string, spaceId: string): Promise<string[]> {
+    return this.store.revokeForMemberSpace(tenantId, memberId, spaceId);
   }
 }

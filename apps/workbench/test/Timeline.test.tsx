@@ -51,3 +51,36 @@ describe('REQ-CH-001 AC6 执行时间线', () => {
     expect(screen.getByText('内核权限请求已拒绝')).toBeTruthy();
   });
 });
+
+describe('REQ-TEN-007 规格 017 AC15 时间线标签', () => {
+  it('shows start / end marks between turns and a red "紧急访问" tag on raised decisions only', () => {
+    seq = 0;
+    render(
+      <Conversation
+        session={session() as never}
+        selectedTool={undefined}
+        onSelectTool={() => undefined}
+        events={[
+          ev({ type: 'user.message', text: '第一问' }),
+          ev({ type: 'turn.end', stopReason: 'end_turn' }),
+          ev({ type: 'break-glass.started', breakGlassId: 'b1', expiresAt: '2026-11-13T00:30:00Z' }),
+          ev({ type: 'user.message', text: '第二问' }),
+          ev({ type: 'tool.call', toolCallId: 'c1', title: 'mcp__guling__patient_list', toolName: 'mcp__guling__patient_list', status: 'completed' }),
+          ev({ type: 'pep.decision', tool: 'patient_list', decision: 'allow', reason: '允许', breakGlass: true }),
+          ev({ type: 'tool.call', toolCallId: 'c2', title: 'mcp__guling__lab_results', toolName: 'mcp__guling__lab_results', status: 'completed' }),
+          ev({ type: 'pep.decision', tool: 'lab_results', decision: 'allow', reason: '允许' }),
+          ev({ type: 'turn.end', stopReason: 'end_turn' }),
+          ev({ type: 'break-glass.ended', breakGlassId: 'b1', reason: 'user' }),
+        ]}
+      />,
+    );
+    const marks = screen.getAllByTestId('break-glass-mark').map((m) => m.textContent);
+    expect(marks).toEqual([expect.stringContaining('开始紧急访问'), expect.stringContaining('结束紧急访问（已手动结束）')]);
+    // Order in the record: turn 1, start mark, turn 2, end mark.
+    const record = screen.getByTestId('conversation');
+    const order = [...record.querySelectorAll('[data-testid="turn"], [data-testid="break-glass-mark"]')].map((n) => (n.getAttribute('data-testid') === 'turn' ? 'turn' : 'mark'));
+    expect(order).toEqual(['turn', 'mark', 'turn', 'mark']);
+    expect(screen.getAllByTestId('pep-break-glass')).toHaveLength(1);
+    expect(screen.getByTestId('pep-break-glass').closest('[role="button"]')!.textContent).toContain('patient_list');
+  });
+});

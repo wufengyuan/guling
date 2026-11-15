@@ -7,6 +7,12 @@ export type Session = Schemas['Session'];
 export type Approval = Schemas['Approval'];
 export type ApprovalStatus = Schemas['ApprovalStatus'];
 export type Purpose = Session['purpose'];
+export type MySpace = Me['spaces'][number];
+export type SpaceGrant = Schemas['SpaceGrant'];
+export type SpaceGrantStatus = Schemas['SpaceGrantStatus'];
+export type BreakGlass = Schemas['BreakGlass'];
+export type BreakGlassReport = Schemas['BreakGlassReport'];
+export type AuditEntry = Schemas['AuditEntry'];
 
 /** Error as returned by the server: Chinese `message`, safe to show. */
 export class ApiError extends Error {
@@ -51,6 +57,8 @@ export async function request<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path
   return (await res.json()) as T;
 }
 
+const enc = encodeURIComponent;
+
 export const api = {
   login: (tenantCode: string, login: string, password: string) => request<Me>('POST', '/api/auth/login', { tenantCode, login, password }, { quiet401: true }),
   logout: () => request<void>('POST', '/api/auth/logout'),
@@ -65,4 +73,17 @@ export const api = {
   approvals: (status: ApprovalStatus = 'pending') => request<Approval[]>('GET', `/api/approvals?status=${status}`),
   decide: (id: string, action: 'answer' | 'reject' | 'approve', text?: string) =>
     request<Approval>('POST', `/api/approvals/${id}/decision`, action === 'answer' ? { action, text } : { action }),
+  // Spec 017. Reasons and review notes are L3 free text: they travel only in request bodies, never in a URL or a log.
+  grantableSpaces: () => request<{ id: string; name: string }[]>('GET', '/api/space-grants/spaces'),
+  spaceGrants: (view: 'mine' | 'managed', status?: SpaceGrantStatus) => request<SpaceGrant[]>('GET', `/api/space-grants?view=${view}${status ? `&status=${status}` : ''}`),
+  requestGrant: (spaceId: string, reason: string, durationMinutes: number) => request<SpaceGrant>('POST', '/api/space-grants', { spaceId, reason, durationMinutes }),
+  decideGrant: (id: string, action: 'approve' | 'reject', roles?: string[]) =>
+    request<SpaceGrant>('POST', `/api/space-grants/${enc(id)}/decision`, action === 'approve' ? { action, roles } : { action }),
+  revokeGrant: (id: string) => request<void>('POST', `/api/space-grants/${enc(id)}/revoke`),
+  startBreakGlass: (sessionId: string, reason: string, minutes: number) => request<BreakGlass>('POST', `/api/sessions/${enc(sessionId)}/break-glass`, { reason, minutes }),
+  endBreakGlass: (sessionId: string) => request<void>('DELETE', `/api/sessions/${enc(sessionId)}/break-glass`),
+  breakGlassList: (review: 'pending' | 'all', limit = 200) => request<BreakGlassReport[]>('GET', `/api/break-glass?review=${review}&limit=${limit}`),
+  breakGlassAudit: (id: string) => request<AuditEntry[]>('GET', `/api/break-glass/${enc(id)}/audit`),
+  reviewBreakGlass: (id: string, outcome: 'appropriate' | 'inappropriate', note?: string) =>
+    request<BreakGlassReport>('POST', `/api/break-glass/${enc(id)}/review`, note ? { outcome, note } : { outcome }),
 };

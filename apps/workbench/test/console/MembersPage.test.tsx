@@ -1,9 +1,12 @@
 import { screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { PointerEventsCheckLevel, userEvent as ue } from '@testing-library/user-event';
 import { Modal } from 'antd';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MembersPage } from '../../src/console/MembersPage.tsx';
 import { me, mockApi, renderWith } from '../helpers.tsx';
+
+// antd keeps `pointer-events: none` while a modal animates; on a loaded machine that outlasts the click.
+const userEvent = ue.setup({ pointerEventsCheck: PointerEventsCheckLevel.Never });
 
 afterEach(() => {
   Modal.destroyAll(); // static confirm dialogs live outside the rendered tree

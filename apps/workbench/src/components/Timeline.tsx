@@ -2,7 +2,7 @@ import { Think } from '@ant-design/x';
 import { Tag } from 'antd';
 import { useState } from 'react';
 import { zh } from '../i18n/zh.ts';
-import type { PepView, Timeline as TimelineModel, ToolCall, Turn } from '../timeline/model.ts';
+import type { Mark, PepView, Timeline as TimelineModel, ToolCall, Turn } from '../timeline/model.ts';
 
 const TOOL_COLOR: Record<string, string> = { pending: 'default', in_progress: 'processing', completed: 'success', failed: 'error' };
 const clock = (iso: string) => (Number.isFinite(Date.parse(iso)) ? new Date(iso).toLocaleTimeString('zh-CN', { hour12: false }) : '');
@@ -20,6 +20,11 @@ function PepTag({ pep }: { pep: PepView }) {
   return (
     <span data-testid="pep">
       <Tag color={PEP_COLOR[pep.decision]}>{label}</Tag>
+      {pep.breakGlass ? (
+        <Tag color="red" data-testid="pep-break-glass">
+          {zh.breakGlass.tag}
+        </Tag>
+      ) : null}
       {pep.decision === 'allow' ? null : <span className="gl-meta">{pep.reason}</span>}
     </span>
   );
@@ -120,6 +125,17 @@ export function HiddenEvents({ timeline, show }: { timeline: TimelineModel; show
           <span className="gl-mono">#{h.seq}</span> {h.type} <span>{h.at}</span>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** Spec 017 AC15: "开始 / 结束紧急访问" in the record. */
+export function MarkView({ mark }: { mark: Mark }) {
+  return (
+    <div className={`gl-mark${mark.kind === 'break-glass.started' ? ' is-start' : ''}`} data-testid="break-glass-mark">
+      <Tag color="red">{zh.breakGlass.tag}</Tag>
+      <span>{mark.text}</span>
+      <span className="gl-meta">{clock(mark.at)}</span>
     </div>
   );
 }

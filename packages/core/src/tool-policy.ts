@@ -1,6 +1,7 @@
-// Rule PDP of the tool bus (spec 010, ADR-0018). Pure functions: the PEP orchestration lives in tool-bus.ts.
+// Rule PDP of the tool bus (spec 010, ADR-0018; data-driven since spec 017, ADR-0022). Pure functions: the PEP
+// orchestration lives in tool-bus.ts; the policy data in access-policy.ts.
+import { ACCESS_POLICY, isChecked, type AccessPolicy, type PurposeRule } from './access-policy.ts';
 import { forbiddenTool } from './console.ts';
-import type { Purpose } from './sessions.ts';
 
 export const DATA_LEVELS = ['L0', 'L1', 'L2', 'L3'] as const;
 export type DataLevel = (typeof DATA_LEVELS)[number];
@@ -25,51 +26,123 @@ export interface ToolDescriptor {
   handleParams?: Record<string, string>;
 }
 
+export type DecisionKind = 'allow' | 'redact' | 'deny' | 'needs_approval';
+export const DECISION_KINDS: readonly DecisionKind[] = ['allow', 'redact', 'deny', 'needs_approval'];
+export type Scope = 'own' | 'space';
+
+/** Inputs of one decision (spec 017 design). Values read from the database arrive untyped and are checked here. */
 export interface PolicyInput {
   tool: ToolDescriptor;
-  spaceRoles: readonly string[];
+  /** Effective roles in the space: member roles ∪ roles of a valid grant. */
+  roles: readonly string[];
   toolAllowlist: Record<string, string[]>;
-  purpose: Purpose;
+  /** From the database, taken as a string: an unknown purpose is denied. */
+  purpose: string;
   /** Executor session (credential with a parent session, ADR-0012). */
   executor: boolean;
+  /** A declared `handleParams` key carries a non-empty value (null, undefined and '' are empty); false for tools/list. */
+  identifyingArgs: boolean;
+  scope: {
+    /** The space's `defaultScope` as stored: anything but own / space is denied. */
+    space: string;
+    /** This session has a break-glass record that has not ended. */
+    breakGlass: boolean;
+    /** Computed by the database. */
+    breakGlassElapsedSeconds: number;
+    /** Requested duration. */
+    breakGlassMinutes: number;
+    /** Current `breakGlassMaxMinutes`, already normalised (anything but an integer 0–240 is 0). */
+    breakGlassCap: number;
+    /** The member has a `space_members` row in the space. */
+    regularMember: boolean;
+    /** A valid grant exists for the space. */
+    viaGrant: boolean;
+  };
 }
 
-export type DecisionKind = 'allow' | 'redact' | 'deny' | 'needs_approval';
 export interface Decision {
   decision: DecisionKind;
   reason: string;
   allowedLevel: DataLevel;
+  /** Data scope obligation for the connector token. */
+  scope: Scope;
+  /** The scope was raised from own to space by break-glass access. */
+  scopeRaised: boolean;
+  /** Version of the policy the decision was taken under. */
+  policy: number;
 }
+
+/** Synchronous, pure decision port (ADR-0022); a future Wasm evaluator can implement it. */
+export type Pdp = (input: PolicyInput) => Decision;
 
 const rank = (l: DataLevel) => DATA_LEVELS.indexOf(l);
 const isLevel = (l: unknown): l is DataLevel => (DATA_LEVELS as readonly unknown[]).includes(l);
 const max = (a: DataLevel, b: DataLevel): DataLevel => (rank(a) >= rank(b) ? a : b);
 
-/** L3 is never open to the kernel in this step (only to in-domain executors, step 4.10). */
-export function allowedLevelFor(purpose: Purpose): DataLevel {
-  return purpose === 'research' ? 'L1' : 'L2';
+export const REASON = {
+  builtin: '平台内置工具',
+  executor: '执行者会话尚未开放数据工具',
+  forbidden: '平台禁止开放此工具',
+  allowlist: '空间未对你的角色开放此工具',
+  unavailable: '服务暂不可用',
+  identifying: '该用途不能按个体标识查询',
+  level: '用途不允许访问该级别的数据',
+  write: '该用途不允许写操作',
+  approval: '写操作需要用户确认',
+  allow: '允许',
+  redact: '超出可见级别的字段已裁剪',
+} as const;
+
+/** Whether a call carries a non-empty value in any declared identifying parameter (spec 017 AC4 rule 6). */
+export function identifyingArgsOf(tool: ToolDescriptor, args: Record<string, unknown>): boolean {
+  return Object.keys(tool.handleParams ?? {}).some((p) => Object.hasOwn(args, p) && args[p] !== null && args[p] !== undefined && args[p] !== '');
 }
 
-/** Deny rules first, then approval, then allow / redact (spec 010 AC3). */
-export function decide(input: PolicyInput): Decision {
-  const allowedLevel = allowedLevelFor(input.purpose);
-  const deny = (reason: string): Decision => ({ decision: 'deny', reason, allowedLevel });
+/** Rules before the matrix, then level, write, read (spec 017 AC2/AC4/AC5). Not exported: only via `createPdp`. */
+function decide(input: PolicyInput, policy: AccessPolicy): Decision {
+  if (!isChecked(policy)) throw new Error('access policy not registered');
+  const purposes = policy.purposes as Record<string, PurposeRule>;
+  const rule = typeof input.purpose === 'string' && Object.hasOwn(purposes, input.purpose) ? purposes[input.purpose]! : undefined;
+  // Before the purpose is known the level is the most restrictive one (it is only informative on a deny).
+  const allowedLevel: DataLevel = rule?.maxLevel ?? 'L0';
+  const space = input.scope.space === 'own' || input.scope.space === 'space' ? input.scope.space : 'own';
+  const out = (decision: DecisionKind, reason: string, scope: Scope = space, scopeRaised = false): Decision => ({ decision, reason, allowedLevel, scope, scopeRaised, policy: policy.version });
   const t = input.tool;
-  if (t.connector === null) return { decision: 'allow', reason: '平台内置工具', allowedLevel };
-  if (input.executor) return deny('执行者会话尚未开放数据工具');
-  if (forbiddenTool(t.name) || forbiddenTool(t.tool)) return deny('平台禁止开放此工具');
-  if (!input.spaceRoles.some((role) => (input.toolAllowlist[role] ?? []).includes(t.name))) return deny('空间未对你的角色开放此工具');
+  if (t.connector === null) return out('allow', REASON.builtin);
+  if (input.executor) return out('deny', REASON.executor);
+  if (forbiddenTool(t.name) || forbiddenTool(t.tool)) return out('deny', REASON.forbidden);
+  if (!input.roles.some((role) => (input.toolAllowlist[role] ?? []).includes(t.name))) return out('deny', REASON.allowlist);
+  if (rule === undefined || (input.scope.space !== 'own' && input.scope.space !== 'space')) return out('deny', REASON.unavailable);
+  if (input.identifyingArgs && rule.handleArgs === 'deny') return out('deny', REASON.identifying);
   let redacting = false;
-  if (rank(t.level) > rank(allowedLevel)) {
+  if (rank(t.level) > rank(rule.maxLevel)) {
     // Identifier fields become handles, visible at L2 (spec 012).
-    const idsAllowed = Object.keys(t.identifiers ?? {}).length > 0 && rank(HANDLE_LEVEL) <= rank(allowedLevel);
-    const someFieldAllowed = idsAllowed || Object.values(t.fieldLevels ?? {}).some((l) => isLevel(l) && rank(l) <= rank(allowedLevel));
-    if (!someFieldAllowed) return deny('用途不允许访问该级别的数据');
+    const idsAllowed = Object.keys(t.identifiers ?? {}).length > 0 && rank(HANDLE_LEVEL) <= rank(rule.maxLevel);
+    const someFieldAllowed = idsAllowed || Object.values(t.fieldLevels ?? {}).some((l) => isLevel(l) && rank(l) <= rank(rule.maxLevel));
+    if (!someFieldAllowed) return out('deny', REASON.level);
     redacting = true;
   }
-  if (t.kind === 'write') return { decision: 'needs_approval', reason: '写操作需要用户确认', allowedLevel };
-  return redacting ? { decision: 'redact', reason: '超出可见级别的字段已裁剪', allowedLevel } : { decision: 'allow', reason: '允许', allowedLevel };
+  // Writes never raise the scope (spec 017 AC13).
+  if (t.kind === 'write') return rule.write === 'deny' ? out('deny', REASON.write) : out('needs_approval', REASON.approval);
+  const s = input.scope;
+  const raise =
+    s.breakGlass && rule.breakGlass && s.regularMember && !s.viaGrant && !input.executor &&
+    Number.isFinite(s.breakGlassCap) && s.breakGlassCap > 0 &&
+    Number.isFinite(s.breakGlassElapsedSeconds) && Number.isFinite(s.breakGlassMinutes) &&
+    s.breakGlassElapsedSeconds < 60 * Math.min(s.breakGlassMinutes, s.breakGlassCap);
+  const scope: Scope = raise ? 'space' : space;
+  const scopeRaised = raise && space === 'own';
+  return redacting ? out('redact', REASON.redact, scope, scopeRaised) : out('allow', REASON.allow, scope, scopeRaised);
 }
+
+/** A PDP bound to a registered policy; an unregistered policy throws here and on every evaluation. */
+export function createPdp(policy: AccessPolicy): Pdp {
+  if (!isChecked(policy)) throw new Error('access policy not registered');
+  return (input) => decide(input, policy);
+}
+
+/** The production PDP (the data plane's composition root injects nothing else). */
+export const rulePdp: Pdp = createPdp(ACCESS_POLICY);
 
 /**
  * Replaces every leaf whose level exceeds `allowed`. A leaf's level is the highest level of the paths covering it
@@ -153,3 +226,21 @@ export function toolMetaProblem(meta: unknown): string | undefined {
   }
   return undefined;
 }
+
+/**
+ * Words that suggest a parameter can locate a person (spec 017 AC4; the one list, shared by mcp-kit and the data plane's
+ * catalog intake). Heuristic only: connectors must declare every identifying parameter in `handleParams` regardless.
+ * Only top-level parameter names are checked.
+ */
+export const IDENTIFYING_PARAM_WORDS: readonly string[] = [
+  'patient', 'mrn', 'name', '姓名', 'bed', '床', 'visit', 'encounter', 'admission', '就诊', 'card', 'idcard', 'identity', 'phone', 'mobile', '身份证', '手机', '病历', '住院号',
+];
+
+/** Lower case without `_`, `-`, `.` and whitespace (`id_card` → `idcard`, `Patient-ID` → `patientid`). */
+export const normaliseParamName = (name: string): string => name.toLowerCase().replace(/[_\-.\s]/g, '');
+
+/** Top-level parameter names that contain an identifying word but are not declared in `handleParams`. */
+export function undeclaredIdentifyingParamNames(names: readonly string[], handleParams: Record<string, string> | undefined): string[] {
+  return names.filter((p) => !Object.hasOwn(handleParams ?? {}, p) && IDENTIFYING_PARAM_WORDS.some((w) => normaliseParamName(p).includes(w)));
+}
+

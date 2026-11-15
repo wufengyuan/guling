@@ -50,6 +50,12 @@ if (orphans > 0) app.log.warn({ orphans }, 'removed instances left by a previous
 deps.runtime.pool.startHealthChecks();
 deps.sessions.startSweeper();
 deps.approvals.startSweeper();
+// Spec 017: grant expiry and break-glass ends every 60 s (access already ends by database time; this only tidies up).
+const accessSweeper = setInterval(() => {
+  void deps.access.grants.sweep().catch((error: unknown) => log({ level: 'alert', event: 'space-grant.sweep-failed', error: String(error) }));
+  void deps.access.breakGlass.sweep().catch((error: unknown) => log({ level: 'alert', event: 'break-glass.sweep-failed', error: String(error) }));
+}, 60_000);
+accessSweeper.unref();
 // Both listeners bind to the app network address only (ADR-0018, R13): kernel-network peers find nothing here.
 await app.listen({ port: Number(env.PORT ?? 8080), host: env.HOST ?? '127.0.0.1' });
 await internal.listen({ port: Number(env.INTERNAL_PORT ?? 8081), host: env.INTERNAL_HOST ?? env.HOST ?? '127.0.0.1' });
@@ -60,6 +66,7 @@ const shutdown = () =>
     .then(() => internal.close())
     .then(() => deps.sessions.stopSweeper())
     .then(() => deps.approvals.stopSweeper())
+    .then(() => clearInterval(accessSweeper))
     .then(() => deps.runtime.pool.shutdown())
     .then(() => db.close())
     .then(() => process.exit(0));

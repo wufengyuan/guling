@@ -1,43 +1,75 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Empty, Layout, Select, Space, Tabs, message } from 'antd';
+import { Badge, Button, Empty, Layout, Select, Space, Tabs, Tag, message } from 'antd';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { consoleAccess } from '../api/admin.ts';
-import { ApiError, api, type Me } from '../api/client.ts';
+import { ApiError, api, type Me, type Session } from '../api/client.ts';
 import { ApprovalList } from '../components/ApprovalList.tsx';
+import { useBreakGlass } from '../components/BreakGlass.tsx';
+import { SpaceGrantDialog } from '../components/SpaceGrantDialog.tsx';
+import { formatUntil, useNow } from '../components/time.ts';
 import { ConnectionBadge } from '../components/ConnectionBadge.tsx';
 import { Conversation } from '../components/Conversation.tsx';
 import { EvidencePanel } from '../components/EvidencePanel.tsx';
 import { NewSessionDialog } from '../components/NewSessionDialog.tsx';
 import { SessionList } from '../components/SessionList.tsx';
-import { TERMINAL_EVENTS, type SessionEvent } from '../events/types.ts';
+import { useTodoEvents } from '../events/todoStream.ts';
+import { TERMINAL_EVENTS, type SessionEvent, type TodoKind } from '../events/types.ts';
 import { useSessionEvents } from '../events/useSessionEvents.ts';
 import { zh } from '../i18n/zh.ts';
 import { reduceEvents } from '../timeline/model.ts';
 
+/** Stands in while no session is selected: hooks run unconditionally, nothing is rendered for it. */
+const PLACEHOLDER_SESSION = { id: '', spaceId: '', purpose: 'clinical', status: 'closed', title: null, createdAt: '', expiresAt: '', breakGlass: null, breakGlassUsed: false } as const satisfies Session;
+
 // Spec 007: the console is a separate bundle; ordinary members never download it.
 const ConsoleApp = lazy(() => import('../console/ConsoleApp.tsx'));
 
-export function Workbench({ me, onLogout }: { me: Me; onLogout(): void }) {
-  const [view, setView] = useState<'workbench' | 'console'>(location.hash.startsWith('#/console') ? 'console' : 'workbench');
-  const canManage = consoleAccess(me).any;
-  const switchView = (v: 'workbench' | 'console') => {
-    setView(v);
-    history.replaceState(null, '', v === 'console' ? '#/console' : '#/');
-  };
+export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): void }) {
   const qc = useQueryClient();
+  // Spec 017: spaces change while signed in (a grant approved, expired or revoked; a cap changed) — refetched on signals.
+  const meQuery = useQuery({ queryKey: ['me'], queryFn: () => api.me(), initialData: initialMe, staleTime: 60_000 });
+  const me = meQuery.data;
+  const [view, setView] = useState<'workbench' | 'console'>(location.hash.startsWith('#/console') ? 'console' : 'workbench');
+  const access = consoleAccess(me);
+  const canManage = access.any;
+  const switchView = (v: 'workbench' | 'console', page?: string) => {
+    setView(v);
+    history.replaceState(null, '', v === 'console' ? `#/console${page ? `/${page}` : ''}` : '#/');
+  };
   const [spaceId, setSpaceId] = useState<string | undefined>(me.currentSpaceId ?? me.spaces[0]?.id);
   const [sessionId, setSessionId] = useState<string>();
   const [creating, setCreating] = useState(false);
+  const [requesting, setRequesting] = useState(false);
   const [selectedTool, setSelectedTool] = useState<string>();
   const [tab, setTab] = useState('todos');
+  const now = useNow(30_000);
 
   const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.sessions });
   // AC8: refresh every 30 s, on window focus, and on to-do events of the open session.
   const approvals = useQuery({ queryKey: ['approvals'], queryFn: () => api.approvals('pending'), refetchInterval: 30_000, refetchOnWindowFocus: true });
+  // Spec 017 AC17: grant requests (space owners) and break-glass reviews (auditors), same 30 s fallback polling.
+  const ownedSpaceIds = useMemo(() => new Set(access.ownedSpaces.map((s) => s.id)), [access.ownedSpaces]);
+  const isAuditor = me.member.tenantRoles.includes('auditor');
+  const grantTodos = useQuery({ queryKey: ['space-grants', 'managed', 'pending'], queryFn: () => api.spaceGrants('managed', 'pending'), enabled: ownedSpaceIds.size > 0, refetchInterval: 30_000, refetchOnWindowFocus: true });
+  const reviewTodos = useQuery({ queryKey: ['break-glass', 'pending'], queryFn: () => api.breakGlassList('pending'), enabled: isAuditor, refetchInterval: 30_000, refetchOnWindowFocus: true });
+  const grants = (grantTodos.data ?? []).filter((g) => g.status === 'pending' && ownedSpaceIds.has(g.spaceId));
+  const reviews = (reviewTodos.data ?? []).filter((r) => r.overdue);
+  const refreshGrants = useCallback(() => {
+    void qc.invalidateQueries({ queryKey: ['space-grants'] });
+    void qc.invalidateQueries({ queryKey: ['me'] });
+  }, [qc]);
+  const onTodo = useCallback(
+    (kind: TodoKind) => {
+      if (kind === 'space-grant') refreshGrants();
+      else void qc.invalidateQueries({ queryKey: ['break-glass'] });
+    },
+    [qc, refreshGrants],
+  );
+  useTodoEvents(onTodo);
   const onEvent = useCallback(
     (e: SessionEvent) => {
       if (e.type === 'approval.requested' || e.type === 'approval.resolved' || TERMINAL_EVENTS.has(e.type)) void qc.invalidateQueries({ queryKey: ['approvals'] });
-      if (e.type === 'user.message' || TERMINAL_EVENTS.has(e.type)) void qc.invalidateQueries({ queryKey: ['sessions'] });
+      if (e.type === 'user.message' || e.type === 'break-glass.started' || e.type === 'break-glass.ended' || TERMINAL_EVENTS.has(e.type)) void qc.invalidateQueries({ queryKey: ['sessions'] });
     },
     [qc],
   );
@@ -54,6 +86,48 @@ export function Workbench({ me, onLogout }: { me: Me; onLogout(): void }) {
   const session = sessions.data?.find((s) => s.id === sessionId);
   const timeline = useMemo(() => reduceEvents(stream.events), [stream.events]);
   const tool = selectedTool === undefined ? undefined : timeline.turns.find((t) => t.tools.has(selectedTool))?.tools.get(selectedTool);
+  const currentSpace = me.spaces.find((s) => s.id === spaceId);
+  const breakGlass = useBreakGlass({
+    session: session ?? PLACEHOLDER_SESSION,
+    space: me.spaces.find((s) => s.id === session?.spaceId),
+    // The latest event wins; before any event arrives, the session record.
+    current: timeline.breakGlass !== undefined ? timeline.breakGlass : (session?.breakGlass ?? null),
+    used: (session?.breakGlassUsed ?? false) || timeline.marks.length > 0,
+    epoch: timeline.marks.length,
+    onChanged: () => void qc.invalidateQueries({ queryKey: ['sessions'] }),
+    onNewSession: () => setCreating(true),
+  });
+  const todoCount = (approvals.data?.length ?? 0) + grants.length + reviews.length;
+  const todoPanel = (
+    <Layout.Sider width={340} style={{ padding: '0 12px', overflow: 'auto', borderLeft: '1px solid var(--rule)' }}>
+      <Tabs
+        activeKey={tab}
+        onChange={setTab}
+        items={[
+          { key: 'evidence', label: zh.evidence, children: <EvidencePanel tool={tool} /> },
+          {
+            key: 'todos',
+            label: (
+              <Badge count={todoCount} size="small" offset={[8, 0]} color="var(--cinnabar)">
+                {zh.todos}
+              </Badge>
+            ),
+            children: (
+              <ApprovalList
+                approvals={approvals.data ?? []}
+                sessions={sessions.data ?? []}
+                onChanged={() => void approvals.refetch()}
+                grants={grants}
+                onGrantsChanged={refreshGrants}
+                reviews={reviews}
+                onOpenReview={() => switchView('console', 'break-glass')}
+              />
+            ),
+          },
+        ]}
+      />
+    </Layout.Sider>
+  );
 
   const switchSpace = async (id: string) => {
     try {
@@ -97,11 +171,19 @@ export function Workbench({ me, onLogout }: { me: Me; onLogout(): void }) {
             data-testid="space-select"
             value={spaceId}
             style={{ minWidth: 180 }}
-            options={me.spaces.map((s) => ({ value: s.id, label: s.name }))}
+            options={me.spaces.map((s) => ({ value: s.id, label: s.grantExpiresAt ? `${s.name}（${zh.grant.temporary(formatUntil(s.grantExpiresAt, now))}）` : s.name }))}
             onChange={(v) => void switchSpace(v)}
             aria-label={zh.space}
           />
         ) : null}
+        {currentSpace?.grantExpiresAt ? (
+          <Tag color="gold" data-testid="grant-expiry">
+            {zh.grant.temporary(formatUntil(currentSpace.grantExpiresAt, now))}
+          </Tag>
+        ) : null}
+        <Button size="small" onClick={() => setRequesting(true)}>
+          {zh.grant.request}
+        </Button>
         {canManage ? (
           <Button size="small" onClick={() => switchView(view === 'console' ? 'workbench' : 'console')}>
             {view === 'console' ? '返回工作台' : '管理'}
@@ -118,10 +200,14 @@ export function Workbench({ me, onLogout }: { me: Me; onLogout(): void }) {
             <ConsoleApp me={me} />
           </Suspense>
         </Layout.Content>
-      ) : me.spaces.length === 0 || spaceId === undefined ? (
-        <Layout.Content style={{ display: 'grid', placeItems: 'center' }}>
-          <Empty description={zh.noSpace} />
-        </Layout.Content>
+      ) : me.spaces.length === 0 || spaceId === undefined || currentSpace === undefined ? (
+        // Auditors and owners may have no space of their own: the to-do centre stays reachable.
+        <Layout>
+          <Layout.Content style={{ display: 'grid', placeItems: 'center' }}>
+            <Empty description={zh.noSpace} />
+          </Layout.Content>
+          {todoPanel}
+        </Layout>
       ) : (
         <Layout>
           <Layout.Sider width={280} style={{ padding: 12, overflow: 'auto', borderRight: '1px solid var(--rule)' }}>
@@ -147,10 +233,16 @@ export function Workbench({ me, onLogout }: { me: Me; onLogout(): void }) {
           <Layout.Content style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
             {session ? (
               <>
-                <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--rule)', display: 'flex', justifyContent: 'space-between' }}>
+                <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--rule)', display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span className="gl-serif">{session.title ?? zh.untitled}</span>
+                  <Tag data-testid="session-header-purpose">
+                    {zh.purposeLabel}：{zh.purpose[session.purpose]}
+                  </Tag>
+                  <span style={{ flex: 1 }} />
+                  {breakGlass.actions}
                   <ConnectionBadge status={stream.status} ended={stream.ended} onReconnect={stream.reconnect} />
                 </div>
+                {breakGlass.banner}
                 <div style={{ flex: 1, minHeight: 0 }}>
                   <Conversation
                     session={session}
@@ -169,36 +261,23 @@ export function Workbench({ me, onLogout }: { me: Me; onLogout(): void }) {
               </div>
             )}
           </Layout.Content>
-          <Layout.Sider width={340} style={{ padding: '0 12px', overflow: 'auto', borderLeft: '1px solid var(--rule)' }}>
-            <Tabs
-              activeKey={tab}
-              onChange={setTab}
-              items={[
-                { key: 'evidence', label: zh.evidence, children: <EvidencePanel tool={tool} /> },
-                {
-                  key: 'todos',
-                  label: (
-                    <Badge count={approvals.data?.length ?? 0} size="small" offset={[8, 0]} color="var(--cinnabar)">
-                      {zh.todos}
-                    </Badge>
-                  ),
-                  children: <ApprovalList approvals={approvals.data ?? []} sessions={sessions.data ?? []} onChanged={() => void approvals.refetch()} />,
-                },
-              ]}
-            />
-          </Layout.Sider>
+          {todoPanel}
         </Layout>
       )}
-      <NewSessionDialog
-        open={creating}
-        spaceId={spaceId ?? ''}
-        onCancel={() => setCreating(false)}
-        onCreated={(s) => {
-          setCreating(false);
-          void qc.invalidateQueries({ queryKey: ['sessions'] });
-          setSessionId(s.id);
-        }}
-      />
+      {creating ? (
+        <NewSessionDialog
+          open
+          spaceId={spaceId ?? ''}
+          defaultPurpose={currentSpace?.defaultPurpose ?? 'clinical'}
+          onCancel={() => setCreating(false)}
+          onCreated={(s) => {
+            setCreating(false);
+            void qc.invalidateQueries({ queryKey: ['sessions'] });
+            setSessionId(s.id);
+          }}
+        />
+      ) : null}
+      <SpaceGrantDialog open={requesting} onClose={() => setRequesting(false)} onChanged={refreshGrants} />
     </Layout>
   );
 }

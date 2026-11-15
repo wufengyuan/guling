@@ -1,7 +1,8 @@
 // Tool bus PEP (spec 010, ADR-0018): every tool call is decided, audited and — for connector reads — redacted
 // here. Transport (MCP) and the HTTP clients to connectors and the server stay in apps/data-plane.
+import { ACCESS_POLICY } from './access-policy.ts';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
-import { spaceConfigOf, type SpaceConfigStore } from './console.ts';
+import { breakGlassCapOf, spaceConfigOf, type SpaceConfigStore } from './console.ts';
 import { HANDLE_PATTERN, sha256Hex } from '@guling/crypto';
 import { CREDENTIAL_PATTERN, type CredentialContext, type CredentialService } from './credentials.ts';
 import type { HandleService } from './entity-handles.ts';
@@ -9,7 +10,7 @@ import { inspectValue, type GuardOptions, type InjectionHit } from './injection-
 import { DomainError } from './errors.ts';
 import type { Purpose, SessionStore } from './sessions.ts';
 import type { TenancyService } from './tenancy.ts';
-import { DATA_LEVELS, decide, redact, type Decision, type DecisionKind, type ToolDescriptor } from './tool-policy.ts';
+import { DATA_LEVELS, DECISION_KINDS, identifyingArgsOf, REASON, redact, rulePdp, type Decision, type DecisionKind, type Pdp, type ToolDescriptor } from './tool-policy.ts';
 
 export type ToolWriteStatus = 'awaiting' | 'approved' | 'executing' | 'executed' | 'failed' | 'unknown' | 'void';
 
@@ -52,8 +53,23 @@ export interface WriteExecutor {
 export interface ToolContext {
   ctx: CredentialContext;
   purpose: Purpose;
+  /** Effective roles: space member roles ∪ roles of a valid grant (spec 017). */
   spaceRoles: string[];
   config: Record<string, unknown>;
+  /** Has a `space_members` row (spec 017); absent = false (no break-glass raise). */
+  regularMember?: boolean;
+  /** Valid grant for the space, or null. */
+  grantId?: string | null;
+  /** Break-glass record of this (non-executor) session that has neither ended nor expired, or null. */
+  breakGlassId?: string | null;
+  breakGlassMinutes?: number | null;
+  /** Computed by the database. */
+  breakGlassElapsedSeconds?: number | null;
+}
+
+/** Active break-glass access of a session (slow path, spec 017); elapsed seconds computed by the database. */
+export interface BreakGlassLookup {
+  activeFor(tenantId: string, sessionId: string): Promise<{ id: string; minutes: number; elapsedSeconds: number } | undefined>;
 }
 
 export interface ToolContextSource {
@@ -109,6 +125,16 @@ export interface PepDecisionPayload {
   reason: string;
   redacted?: number;
   approvalId?: string;
+  /** Only when the read's scope was raised by break-glass access (spec 017 AC5). */
+  breakGlass?: true;
+}
+
+/** Audit-only fields of `tool.called` / `tool.write-*` (spec 017 AC5): never on the timeline event. */
+interface AuditBasis {
+  scope?: 'own' | 'space';
+  policy: number;
+  grantId?: string;
+  breakGlassId?: string;
 }
 
 export interface DecisionEvents {
@@ -150,11 +176,24 @@ const truncate = (text: string) => (text.length > MAX_RESULT ? `${text.slice(0, 
 
 interface CallState {
   ctx: CredentialContext;
+  /** Effective roles (member ∪ grant). */
   spaceRoles: readonly string[];
   toolAllowlist: Record<string, string[]>;
-  purpose: Purpose;
-  scope: 'own' | 'space';
+  /** From the database: an unknown value is denied by the PDP. */
+  purpose: string;
+  /** The space's `defaultScope` as stored (the PDP denies anything but own / space). */
+  defaultScope: string;
+  /** Normalised `breakGlassMaxMinutes` (0 unless an integer 0–240). */
+  breakGlassCap: number;
+  regularMember: boolean;
+  grantId: string | null;
+  breakGlassId: string | null;
+  breakGlassMinutes: number | null;
+  breakGlassElapsedSeconds: number | null;
 }
+
+const UNAVAILABLE_DECISION = (): Decision => ({ decision: 'deny', reason: REASON.unavailable, allowedLevel: 'L0', scope: 'own', scopeRaised: false, policy: ACCESS_POLICY.version });
+const rankOf = (l: unknown) => (DATA_LEVELS as readonly unknown[]).indexOf(l);
 
 /** Any bus tool name (`<connector>_<tool>` ≤ 80 characters, or a built-in). */
 const BUS_TOOL_NAME = /^[a-z][a-z0-9_-]{0,95}$/;
@@ -175,6 +214,8 @@ export class ToolBusService {
   private readonly log: (event: Record<string, unknown>) => void;
   private readonly contexts: ToolContextSource | undefined;
   private readonly handles: HandleService | undefined;
+  private readonly pdp: Pdp;
+  private readonly breakGlass: BreakGlassLookup | undefined;
 
   constructor(deps: {
     /** One-round-trip context lookup (production); without it the services below are queried one by one. */
@@ -194,6 +235,10 @@ export class ToolBusService {
     log?: (event: Record<string, unknown>) => void;
     /** Entity handles (spec 012); without it identifiers are redacted at L3 and handles in parameters refused. */
     handles?: HandleService;
+    /** Fault-injection tests only: production never passes it (the rule PDP over ACCESS_POLICY, ADR-0022). */
+    pdp?: Pdp;
+    /** Slow path's break-glass lookup (spec 017); without it the scope is never raised there. */
+    breakGlass?: BreakGlassLookup;
   }) {
     this.credentials = deps.credentials;
     this.tenancy = deps.tenancy;
@@ -211,6 +256,8 @@ export class ToolBusService {
     this.log = deps.log ?? (() => undefined);
     this.contexts = deps.contexts;
     this.handles = deps.handles;
+    this.pdp = deps.pdp ?? rulePdp;
+    this.breakGlass = deps.breakGlass;
   }
 
   /**
@@ -243,7 +290,24 @@ export class ToolBusService {
       this.log({ level: 'alert', event: 'pep.config-invalid', tenantId: found.ctx.tenantId, spaceId: found.ctx.spaceId });
       return { ctx: found.ctx, invalid: true };
     }
-    return { ctx: found.ctx, state: { ctx: found.ctx, spaceRoles: found.spaceRoles, toolAllowlist: config.toolAllowlist, purpose: found.purpose, scope: config.defaultScope } };
+    const executor = found.ctx.parentSessionId !== null;
+    const bg = executor ? null : (found.breakGlassId ?? null);
+    return {
+      ctx: found.ctx,
+      state: {
+        ctx: found.ctx,
+        spaceRoles: found.spaceRoles,
+        toolAllowlist: config.toolAllowlist,
+        purpose: String(found.purpose),
+        defaultScope: String(config.defaultScope),
+        breakGlassCap: breakGlassCapOf(found.config),
+        regularMember: found.regularMember === true,
+        grantId: found.grantId ?? null,
+        breakGlassId: bg,
+        breakGlassMinutes: bg === null ? null : (found.breakGlassMinutes ?? null),
+        breakGlassElapsedSeconds: bg === null ? null : (found.breakGlassElapsedSeconds ?? null),
+      },
+    };
   }
 
   /** Verified context or undefined (rejections are logged, never the credential itself). */
@@ -264,21 +328,93 @@ export class ToolBusService {
     const raw = await this.configs.read(ctx.tenantId, ctx.spaceId);
     if (raw === undefined) throw new DomainError('not-found', '空间不存在');
     const config = spaceConfigOf(raw.raw);
-    return { ctx, spaceRoles: principal.spaceRoles.get(ctx.spaceId) ?? [], toolAllowlist: config.toolAllowlist, purpose: session.purpose, scope: config.defaultScope };
+    // Break-glass applies to the session itself only, never to executor sessions (spec 017 AC13).
+    const bg = ctx.parentSessionId === null && this.breakGlass !== undefined ? await this.breakGlass.activeFor(ctx.tenantId, ctx.sessionId) : undefined;
+    return {
+      ctx,
+      spaceRoles: principal.spaceRoles.get(ctx.spaceId) ?? [],
+      toolAllowlist: config.toolAllowlist,
+      purpose: String(session.purpose),
+      defaultScope: String(config.defaultScope),
+      breakGlassCap: breakGlassCapOf(raw.raw),
+      regularMember: principal.memberships?.has(ctx.spaceId) === true,
+      grantId: principal.spaceGrants?.get(ctx.spaceId)?.grantId ?? null,
+      breakGlassId: bg?.id ?? null,
+      breakGlassMinutes: bg?.minutes ?? null,
+      breakGlassElapsedSeconds: bg?.elapsedSeconds ?? null,
+    };
   }
 
-  private decideFor(state: CallState, tool: ToolDescriptor): Decision {
-    return decide({ tool, spaceRoles: state.spaceRoles, toolAllowlist: state.toolAllowlist, purpose: state.purpose, executor: state.ctx.parentSessionId !== null });
+  /** PDP, then validation of its output (spec 017 AC6): anything out of range is a deny ("服务暂不可用"). */
+  private decideFor(state: CallState, tool: ToolDescriptor, args: Record<string, unknown> | undefined): Decision {
+    const executor = state.ctx.parentSessionId !== null;
+    const d = this.pdp({
+      tool,
+      roles: state.spaceRoles,
+      toolAllowlist: state.toolAllowlist,
+      purpose: state.purpose,
+      executor,
+      identifyingArgs: args === undefined ? false : identifyingArgsOf(tool, args),
+      scope: {
+        space: state.defaultScope,
+        breakGlass: state.breakGlassId !== null,
+        breakGlassElapsedSeconds: state.breakGlassElapsedSeconds ?? Number.POSITIVE_INFINITY,
+        breakGlassMinutes: state.breakGlassMinutes ?? 0,
+        breakGlassCap: state.breakGlassCap,
+        regularMember: state.regularMember,
+        viaGrant: state.grantId !== null,
+      },
+    });
+    const problem = this.decisionProblem(state, tool, d, executor);
+    if (problem === undefined) return d;
+    this.log({ level: 'alert', event: 'pep.pdp-invalid', tenantId: state.ctx.tenantId, tool: tool.name, problem });
+    return UNAVAILABLE_DECISION();
+  }
+
+  private decisionProblem(state: CallState, tool: ToolDescriptor, d: Decision, executor: boolean): string | undefined {
+    if (d === null || typeof d !== 'object') return 'not-an-object';
+    if (!DECISION_KINDS.includes(d.decision)) return 'decision';
+    if (d.scope !== 'own' && d.scope !== 'space') return 'scope';
+    const level = rankOf(d.allowedLevel);
+    if (level < 0 || level > rankOf(ACCESS_POLICY.kernelMaxLevel)) return 'allowed-level';
+    if (d.policy !== ACCESS_POLICY.version) return 'policy-version';
+    if (typeof d.scopeRaised !== 'boolean') return 'scope-raised';
+    if (typeof d.reason !== 'string') return 'reason';
+    const read = d.decision === 'allow' || d.decision === 'redact';
+    // A write is never let through as a read (it would skip approval).
+    if (tool.connector !== null && tool.kind === 'write' && d.decision !== 'deny' && d.decision !== 'needs_approval') return 'write-not-gated';
+    // The allowed level never exceeds the purpose's maximum; an unknown purpose may only be denied.
+    const purposes = ACCESS_POLICY.purposes as Record<string, { maxLevel: string }>;
+    const rule = Object.hasOwn(purposes, state.purpose) ? purposes[state.purpose] : undefined;
+    if (rule === undefined ? d.decision !== 'deny' && tool.connector !== null : level > rankOf(rule.maxLevel)) return 'allowed-level-above-purpose';
+    // Consistency: a scope wider than the space's default needs a break-glass basis (spec 017 design).
+    if (d.scope === 'space' && state.defaultScope !== 'space' && !(read && state.breakGlassId !== null && !executor && d.scopeRaised)) return 'scope-unfounded';
+    if (d.scopeRaised && (d.scope !== 'space' || state.breakGlassId === null || executor || !read)) return 'scope-raised-unfounded';
+    // Break-glass only for regular members without a grant in the space.
+    if ((d.scopeRaised || (d.scope === 'space' && state.defaultScope !== 'space')) && !(state.regularMember && state.grantId === null)) return 'scope-raised-not-regular';
+    return undefined;
+  }
+
+  /** Audit-only basis of a decision (spec 017 AC5): scope, policy version, grant; break-glass only when raised. */
+  private basisOf(state: CallState, d: Decision): AuditBasis {
+    return {
+      scope: d.scope,
+      policy: d.policy,
+      ...(state.grantId !== null ? { grantId: state.grantId } : {}),
+      ...(d.scopeRaised && state.breakGlassId !== null ? { breakGlassId: state.breakGlassId } : {}),
+    };
   }
 
   /** `tool.called`: one insert, committed in its own tenant transaction by the sink; throws on failure (fail closed). */
-  private async record(ctx: CredentialContext, after: PepDecisionPayload, injection: InjectionHit[] = []): Promise<void> {
+  private async record(ctx: CredentialContext, after: PepDecisionPayload, injection: InjectionHit[] = [], basis: AuditBasis = { policy: ACCESS_POLICY.version }): Promise<void> {
     // Injection hits (spec 014 AC2): rule names and counts only, in the audit (the timeline event is unchanged).
-    await this.audit.record({ type: 'tool.called', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { ...after, ...(injection.length > 0 ? { injection } : {}) } });
+    // The break-glass marker lives in the audit as breakGlassId (basis), not as the timeline flag.
+    const { breakGlass: _flag, ...rest } = after;
+    await this.audit.record({ type: 'tool.called', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { ...rest, ...basis, ...(injection.length > 0 ? { injection } : {}) } });
   }
 
-  private async recordQuietly(ctx: CredentialContext, after: PepDecisionPayload): Promise<void> {
-    await this.record(ctx, after).catch((error: unknown) => this.log({ level: 'alert', event: 'audit.write-failed', type: 'tool.called', tenantId: ctx.tenantId, error: String(error) }));
+  private async recordQuietly(ctx: CredentialContext, after: PepDecisionPayload, basis?: AuditBasis): Promise<void> {
+    await this.record(ctx, after, [], basis).catch((error: unknown) => this.log({ level: 'alert', event: 'audit.write-failed', type: 'tool.called', tenantId: ctx.tenantId, error: String(error) }));
   }
 
   private emit(ctx: CredentialContext, payload: PepDecisionPayload): void {
@@ -291,7 +427,8 @@ export class ToolBusService {
     if (r === undefined || r.invalid) return [];
     try {
       const state = r.state ?? (await this.stateOf(r.ctx));
-      return this.catalog.list().filter((t) => this.decideFor(state, t).decision !== 'deny');
+      // No arguments here: the identifying-parameter rule does not apply, every call is decided again (spec 017 AC4).
+      return this.catalog.list().filter((t) => this.decideFor(state, t, undefined).decision !== 'deny');
     } catch {
       return [];
     }
@@ -328,18 +465,18 @@ export class ToolBusService {
     }
     const tool = this.catalog.get(toolName);
     if (tool === undefined) return this.denied(ctx, toolName, '工具不存在或暂不可用');
-    const d = this.decideFor(state, tool);
-    if (d.decision === 'deny') return this.denied(ctx, toolName, d.reason);
+    const d = this.decideFor(state, tool, args);
+    if (d.decision === 'deny') return this.denied(ctx, toolName, d.reason, this.basisOf(state, d));
     if (d.decision === 'needs_approval') return this.toApproval(state, tool, args, d);
     if (tool.connector === null) return this.askUser(ctx, args);
     return this.read(state, tool, args, d);
   }
 
   /** Decision known before any action: audit first (fail closed), then answer. */
-  private async denied(ctx: CredentialContext, tool: string, reason: string): Promise<ToolCallResult> {
+  private async denied(ctx: CredentialContext, tool: string, reason: string, basis?: AuditBasis): Promise<ToolCallResult> {
     const payload: PepDecisionPayload = { tool, decision: 'deny', reason };
     try {
-      await this.record(ctx, payload);
+      await this.record(ctx, payload, [], basis);
     } catch {
       return fail('服务暂不可用');
     }
@@ -351,10 +488,10 @@ export class ToolBusService {
    * Audit first, then the server (idempotent on the pre-generated approval id, one retry). When the server cannot
    * be reached the call is denied, audited again, and the possibly created to-do is withdrawn.
    */
-  private async viaServer(ctx: CredentialContext, tool: string, decision: DecisionKind, reason: string, send: (approvalId: string) => Promise<void>): Promise<{ approvalId: string } | ToolCallResult> {
+  private async viaServer(ctx: CredentialContext, tool: string, decision: DecisionKind, reason: string, send: (approvalId: string) => Promise<void>, basis?: AuditBasis): Promise<{ approvalId: string } | ToolCallResult> {
     const approvalId = crypto.randomUUID();
     try {
-      await this.record(ctx, { tool, decision, reason, approvalId });
+      await this.record(ctx, { tool, decision, reason, approvalId }, [], basis);
     } catch {
       return fail('服务暂不可用');
     }
@@ -366,7 +503,7 @@ export class ToolBusService {
     } catch (error) {
       const refusal = error instanceof GatewayRefusal ? error : undefined;
       const text = refusal === undefined ? '服务暂不可用' : refusal.status === 400 ? '参数不正确' : refusal.status === 429 ? refusal.message : '身份校验失败';
-      await this.recordQuietly(ctx, { tool, decision: 'deny', reason: text, approvalId });
+      await this.recordQuietly(ctx, { tool, decision: 'deny', reason: text, approvalId }, basis);
       if (refusal === undefined) await this.approvals.withdraw(ctx.tenantId, approvalId).catch(() => this.log({ level: 'alert', event: 'approval.withdraw-failed', tenantId: ctx.tenantId, approvalId }));
       return fail(text);
     }
@@ -384,13 +521,19 @@ export class ToolBusService {
 
   private async toApproval(state: CallState, tool: ToolDescriptor, args: Record<string, unknown>, d: Decision): Promise<ToolCallResult> {
     // An invalid handle creates no to-do; the to-do keeps the handle form (resolved again at execution).
+    const basis = this.basisOf(state, d);
     try {
       await this.resolveHandles(state, tool, args);
     } catch (error) {
-      return this.denied(state.ctx, tool.name, this.handleRefusal(error));
+      return this.denied(state.ctx, tool.name, this.handleRefusal(error), basis);
     }
-    const r = await this.viaServer(state.ctx, tool.name, 'needs_approval', d.reason, (id) =>
-      this.approvals.requestWrite(id, state.ctx, { connector: tool.connector!, tool: tool.tool, title: tool.title, args }),
+    const r = await this.viaServer(
+      state.ctx,
+      tool.name,
+      'needs_approval',
+      d.reason,
+      (id) => this.approvals.requestWrite(id, state.ctx, { connector: tool.connector!, tool: tool.tool, title: tool.title, args }),
+      basis,
     );
     if ('isError' in r) return r;
     return {
@@ -473,23 +616,25 @@ export class ToolBusService {
   }
 
 
-  private claimsOf(state: CallState, tool: ToolDescriptor, approvalId?: string): ConnectorClaims {
+  /** The scope comes from the decision only (spec 017 AC5); the purpose was accepted by the PDP. */
+  private claimsOf(state: CallState, tool: ToolDescriptor, d: Decision, approvalId?: string): ConnectorClaims {
     const c = state.ctx;
-    return { tenantId: c.tenantId, spaceId: c.spaceId, memberId: c.memberId, sessionId: c.sessionId, purpose: state.purpose, scope: state.scope, tool: tool.name, ...(approvalId ? { approvalId } : {}) };
+    return { tenantId: c.tenantId, spaceId: c.spaceId, memberId: c.memberId, sessionId: c.sessionId, purpose: state.purpose as Purpose, scope: d.scope, tool: tool.name, ...(approvalId ? { approvalId } : {}) };
   }
 
   private async read(state: CallState, tool: ToolDescriptor, args: Record<string, unknown>, d: Decision): Promise<ToolCallResult> {
+    const basis = this.basisOf(state, d);
     let call: { args: Record<string, unknown>; resolved: Map<string, string> };
     try {
       call = await this.resolveHandles(state, tool, args);
     } catch (error) {
-      return this.denied(state.ctx, tool.name, this.handleRefusal(error));
+      return this.denied(state.ctx, tool.name, this.handleRefusal(error), basis);
     }
     let result: ConnectorResult;
     try {
-      result = await this.connectors.call(tool.connector!, tool.tool, call.args, this.claimsOf(state, tool));
+      result = await this.connectors.call(tool.connector!, tool.tool, call.args, this.claimsOf(state, tool, d));
     } catch {
-      return this.denied(state.ctx, tool.name, '工具暂不可用');
+      return this.denied(state.ctx, tool.name, '工具暂不可用', basis);
     }
     let shaped: Shaped;
     try {
@@ -497,14 +642,14 @@ export class ToolBusService {
     } catch (error) {
       // Spec 014 AC6: the check itself failed — nothing unchecked reaches the model. Logged without any text.
       this.log({ level: 'warn', event: 'input.check-failed', tenantId: state.ctx.tenantId, tool: tool.name, error: error instanceof Error ? error.name : 'unknown' });
-      return this.denied(state.ctx, tool.name, '服务暂不可用');
+      return this.denied(state.ctx, tool.name, '服务暂不可用', basis);
     }
     // Refused before anything is returned (the read had no side effect): audited as a deny.
-    if ('refused' in shaped) return this.denied(state.ctx, tool.name, shaped.refused);
-    const payload: PepDecisionPayload = { tool: tool.name, decision: d.decision, reason: d.reason, ...(shaped.redacted > 0 ? { redacted: shaped.redacted } : {}) };
+    if ('refused' in shaped) return this.denied(state.ctx, tool.name, shaped.refused, basis);
+    const payload: PepDecisionPayload = { tool: tool.name, decision: d.decision, reason: d.reason, ...(shaped.redacted > 0 ? { redacted: shaped.redacted } : {}), ...(d.scopeRaised ? { breakGlass: true as const } : {}) };
     // Audit after the (side-effect-free) read; when it fails the result is discarded (fail closed).
     try {
-      await this.record(state.ctx, payload, shaped.injection);
+      await this.record(state.ctx, payload, shaped.injection, basis);
     } catch {
       return fail('服务暂不可用');
     }
@@ -519,31 +664,34 @@ export class ToolBusService {
   async executeWrite(tenantId: string, approvalId: string): Promise<WriteOutcome> {
     const w = await this.writes.get(tenantId, approvalId);
     if (w === undefined) throw new DomainError('conflict', '该待办不可执行');
-    await this.tx.inTenant(tenantId, async () => {
-      if (!(await this.writes.transition(tenantId, approvalId, ['approved'], 'executing'))) throw new DomainError('conflict', '该待办不可执行');
-      await this.audit.record({ type: 'tool.write-started', tenantId, actor: 'system', target: approvalId, after: { sessionId: w.sessionId, connector: w.connector, tool: w.tool } });
-    });
     const ctx: CredentialContext = { tenantId, memberId: w.memberId, spaceId: w.spaceId, sessionId: w.sessionId, instanceId: '', parentSessionId: null };
     const tool = this.catalog.get(`${w.connector}_${w.tool}`);
-    let state: CallState;
-    let d: Decision;
-    let call: { args: Record<string, unknown>; resolved: Map<string, string> };
+    // Re-check with the stored arguments (identifying-parameter rule included, spec 017 AC4) before the claim, so the
+    // claim's audit row can carry the decision's scope and policy; a failed re-check still claims and fails the write.
+    let pre: { state: CallState; d: Decision; call: { args: Record<string, unknown>; resolved: Map<string, string> } } | undefined;
     try {
       if (tool === undefined) throw new Error('tool unavailable');
-      state = await this.stateOf(ctx, false);
-      d = this.decideFor(state, tool);
+      const state = await this.stateOf(ctx, false);
+      const d = this.decideFor(state, tool, w.args);
       if (d.decision !== 'needs_approval') throw new Error(d.reason);
-      call = await this.resolveHandles(state, tool, w.args);
+      pre = { state, d, call: await this.resolveHandles(state, tool, w.args) };
     } catch {
-      // Withdrawing the execution: exception path, the status is written whatever the audit does.
-      return this.finishWrite(tenantId, w, 'failed', '执行前校验未通过，未执行', 'precheck');
+      pre = undefined;
     }
+    const basis: AuditBasis = pre === undefined ? { policy: ACCESS_POLICY.version } : this.basisOf(pre.state, pre.d);
+    await this.tx.inTenant(tenantId, async () => {
+      if (!(await this.writes.transition(tenantId, approvalId, ['approved'], 'executing'))) throw new DomainError('conflict', '该待办不可执行');
+      await this.audit.record({ type: 'tool.write-started', tenantId, actor: 'system', target: approvalId, after: { sessionId: w.sessionId, connector: w.connector, tool: w.tool, ...basis } });
+    });
+    // Withdrawing the execution: exception path, the status is written whatever the audit does.
+    if (pre === undefined) return this.finishWrite(tenantId, w, 'failed', '执行前校验未通过，未执行', 'precheck', [], basis);
+    const { state, d, call } = pre;
     let result: ConnectorResult;
     try {
-      result = await this.connectors.call(w.connector, w.tool, call.args, this.claimsOf(state, tool!, approvalId));
+      result = await this.connectors.call(w.connector, w.tool, call.args, this.claimsOf(state, tool!, d, approvalId));
     } catch {
       // Unreachable, timeout or broken response: the write may or may not have happened.
-      return this.finishWrite(tenantId, w, 'unknown', '执行结果未知，请到业务系统核实', 'connector');
+      return this.finishWrite(tenantId, w, 'unknown', '执行结果未知，请到业务系统核实', 'connector', [], basis);
     }
     const hidden = result.structured === undefined && DATA_LEVELS.indexOf(tool!.level) > DATA_LEVELS.indexOf(d.allowedLevel);
     let shaped: Shaped | undefined;
@@ -560,16 +708,16 @@ export class ToolBusService {
     else if ('refused' in shaped) text = shaped.refused === '结果无法按字段裁剪' ? '执行完成（结果超出可见级别，未展示）' : '结果暂无法展示，请到业务系统核实';
     else text = truncate(shaped.text);
     const injection = shaped !== undefined && !('refused' in shaped) ? shaped.injection : [];
-    return this.finishWrite(tenantId, w, result.isError === true ? 'failed' : 'executed', text, 'done', injection);
+    return this.finishWrite(tenantId, w, result.isError === true ? 'failed' : 'executed', text, 'done', injection, basis);
   }
 
-  private async finishWrite(tenantId: string, w: ToolWriteRecord, status: WriteOutcome['status'], text: string, stage: string, injection: InjectionHit[] = []): Promise<WriteOutcome> {
+  private async finishWrite(tenantId: string, w: ToolWriteRecord, status: WriteOutcome['status'], text: string, stage: string, injection: InjectionHit[], basis: AuditBasis): Promise<WriteOutcome> {
     const type = status === 'executed' ? 'tool.write-executed' : 'tool.write-failed';
     await this.tx.inTenant(tenantId, async () => {
       const moved = await this.writes.transition(tenantId, w.approvalId, ['executing'], status, text);
       // A sweep already marked it unknown: keep the fact of execution in the chain anyway.
       if (!moved) this.log({ level: 'alert', event: 'tool.write-late', tenantId, approvalId: w.approvalId, status });
-      await auditOrAlert(this.audit, { type, tenantId, actor: 'system', target: w.approvalId, after: { sessionId: w.sessionId, status, stage, ...(injection.length > 0 ? { injection } : {}) } }, this.log);
+      await auditOrAlert(this.audit, { type, tenantId, actor: 'system', target: w.approvalId, after: { sessionId: w.sessionId, status, stage, ...basis, ...(injection.length > 0 ? { injection } : {}) } }, this.log);
     });
     return { status, text };
   }

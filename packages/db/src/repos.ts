@@ -7,6 +7,7 @@ import type {
   LoginStore,
   Member,
   Space,
+  SpaceAccess,
   SpaceMember,
   Status,
   TenancyRepo,
@@ -144,6 +145,15 @@ export class PgCredentialStore implements CredentialStore {
   async revokeAllForMember(tenantId: string, memberId: string): Promise<void> {
     await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_credentials set revoked_at = now() where member_id = $1 and revoked_at is null', [memberId]));
   }
+  async revokeForMemberSpace(tenantId: string, memberId: string, spaceId: string): Promise<string[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ session_id: string; parent_session_id: string | null }>(
+        'update kernel_credentials set revoked_at = now() where member_id = $1 and space_id = $2 and revoked_at is null returning session_id, parent_session_id',
+        [memberId, spaceId],
+      ),
+    );
+    return [...new Set(rows.map((r) => r.parent_session_id ?? r.session_id))];
+  }
 }
 
 export class PgTenancyRepo implements TenancyRepo {
@@ -223,9 +233,26 @@ export class PgTenancyRepo implements TenancyRepo {
     );
     return rows[0] && toSpace(rows[0]);
   }
-  async spaceRolesOf(tenantId: string, memberId: string): Promise<Map<string, string[]>> {
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ space_id: string; roles: string[] }>('select space_id, roles from space_members where member_id = $1', [memberId]));
-    return new Map(rows.map((r) => [r.space_id, r.roles]));
+  /** Member roles ∪ roles of valid grants (database time); one round trip (spec 017). */
+  async spaceAccessOf(tenantId: string, memberId: string): Promise<SpaceAccess> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ space_id: string; roles: string[]; member: boolean; grant_id: string | null; expires_at: Date | null }>(
+        `select space_id, roles, true as member, null::uuid as grant_id, null::timestamptz as expires_at from space_members where member_id = $1
+         union all
+         select space_id, roles, false, id, expires_at from space_grants
+          where member_id = $1 and status = 'approved' and starts_at <= now() and expires_at > now()`,
+        [memberId],
+      ),
+    );
+    const roles = new Map<string, string[]>();
+    const memberships = new Set<string>();
+    const grants = new Map<string, { grantId: string; expiresAt: Date }>();
+    for (const r of rows) {
+      roles.set(r.space_id, [...new Set([...(roles.get(r.space_id) ?? []), ...r.roles])]);
+      if (r.member) memberships.add(r.space_id);
+      else if (r.grant_id !== null && r.expires_at !== null) grants.set(r.space_id, { grantId: r.grant_id, expiresAt: r.expires_at });
+    }
+    return { roles, memberships, grants };
   }
   async listSpaceMembers(tenantId: string, spaceId: string): Promise<SpaceMember[]> {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>

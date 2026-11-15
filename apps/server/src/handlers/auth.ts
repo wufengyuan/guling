@@ -1,14 +1,31 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { DomainError, type Member, type Principal } from '@guling/core';
+import { DomainError, breakGlassCapOf, type Member, type Principal } from '@guling/core';
 import { SESSION_COOKIE, requireCtx, type ServerDeps, type ServerOptions } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 
 export const memberDto = (m: Member) => ({ id: m.id, login: m.login, displayName: m.displayName, tenantRoles: m.tenantRoles, platformAdmin: m.platformAdmin, status: m.status, ssoEnabled: m.ssoEnabled });
 
+const PURPOSES = ['clinical', 'qc_audit', 'research'];
+
+/** Spec 017 AC1: members cannot read the space configuration; the workbench needs these keys. */
+async function spaceItem(deps: ServerDeps, p: Principal, s: { id: string; name: string; roles: string[] }) {
+  const raw = (await deps.access.spaceConfig(p.tenantId, s.id)) ?? {};
+  const grant = p.memberships?.has(s.id) === true ? undefined : p.spaceGrants?.get(s.id);
+  return {
+    id: s.id,
+    name: s.name,
+    roles: s.roles,
+    defaultPurpose: typeof raw.defaultPurpose === 'string' && PURPOSES.includes(raw.defaultPurpose) ? raw.defaultPurpose : 'clinical',
+    defaultScope: raw.defaultScope === undefined ? 'own' : String(raw.defaultScope),
+    breakGlassMaxMinutes: breakGlassCapOf(raw),
+    grantExpiresAt: grant === undefined ? null : grant.expiresAt.toISOString(),
+  };
+}
+
 async function meOf(deps: ServerDeps, p: Principal & { member: Member }, currentSpaceId: string | null) {
   const spaces = await deps.tenancy.mySpaces(p);
   const current = currentSpaceId !== null && spaces.some((s) => s.id === currentSpaceId) ? currentSpaceId : null;
-  return { member: memberDto(p.member), tenantId: p.tenantId, currentSpaceId: current, spaces: spaces.map((s) => ({ id: s.id, name: s.name, roles: s.roles })) };
+  return { member: memberDto(p.member), tenantId: p.tenantId, currentSpaceId: current, spaces: await Promise.all(spaces.map((s) => spaceItem(deps, p, s))) };
 }
 
 export function authHandlers(deps: ServerDeps, options: ServerOptions): Record<string, Handler> {

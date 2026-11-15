@@ -48,6 +48,7 @@ export function stubDeps(): ServerDeps {
     instructions: {} as never,
     audit,
     runtime: {} as never,
+    access: {} as never,
     // Refuses every token (the internal listener's tests only check that authentication runs first).
     internalVerifier: {
       verify: () => {

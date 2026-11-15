@@ -1,7 +1,7 @@
 // Tenancy model and use cases (REQ-TEN-001/002/004, spec 002 AC4–AC6).
 import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { hashPassword } from '@guling/crypto';
-import { authorize, isPrivileged, type Principal } from './authz.ts';
+import { authorize, isPrivileged, type Principal, type SpaceGrantRef } from './authz.ts';
 import type { CredentialService } from './credentials.ts';
 import { DomainError } from './errors.ts';
 import type { WebSessionService } from './web-sessions.ts';
@@ -68,9 +68,24 @@ export interface TenancyRepo {
   createSpace(tenantId: string, name: string): Promise<Space>;
   setSpaceStatus(tenantId: string, spaceId: string, status: Status): Promise<Space | undefined>;
   setSpaceKernel(tenantId: string, spaceId: string, kernelVersion: string): Promise<Space | undefined>;
-  spaceRolesOf(tenantId: string, memberId: string): Promise<Map<string, string[]>>;
+  /**
+   * Spaces the member can use (spec 017): `roles` = member roles ∪ roles of valid grants (by database time),
+   * `memberships` = spaces with a `space_members` row, `grants` = valid grants by space.
+   */
+  spaceAccessOf(tenantId: string, memberId: string): Promise<SpaceAccess>;
   listSpaceMembers(tenantId: string, spaceId: string): Promise<SpaceMember[]>;
   putSpaceMember(tenantId: string, spaceId: string, memberId: string, roles: string[]): Promise<SpaceMember>;
+}
+
+export interface SpaceAccess {
+  roles: Map<string, string[]>;
+  memberships: Set<string>;
+  grants: Map<string, SpaceGrantRef>;
+}
+
+/** Ends a member's open grant or request for a space inside the caller's transaction (spec 017 AC10 supersession). */
+export interface GrantSupersession {
+  endActiveFor(tenantId: string, spaceId: string, memberId: string, endReason: 'superseded', endedBy: string): Promise<{ id: string }[]>;
 }
 
 export type { AuditSink } from './audit.ts';
@@ -88,8 +103,11 @@ export class TenancyService {
   private readonly credentials: CredentialService;
   private readonly audit: AuditSink;
   private readonly tx: Transactor;
+  private readonly grants: GrantSupersession | undefined;
+  private readonly supersededListeners: ((tenantId: string, spaceId: string, memberId: string) => void)[] = [];
 
-  constructor(deps: { repo: TenancyRepo; sessions: WebSessionService; credentials: CredentialService; audit: AuditSink; tx?: Transactor }) {
+  constructor(deps: { repo: TenancyRepo; sessions: WebSessionService; credentials: CredentialService; audit: AuditSink; tx?: Transactor; grants?: GrantSupersession }) {
+    this.grants = deps.grants;
     this.repo = deps.repo;
     this.sessions = deps.sessions;
     this.credentials = deps.credentials;
@@ -101,7 +119,13 @@ export class TenancyService {
   async principal(tenantId: string, memberId: string): Promise<Principal & { member: Member }> {
     const member = await this.repo.getMember(tenantId, memberId);
     if (member === undefined || member.status !== 'active') throw new DomainError('unauthenticated', '请重新登录');
-    return { tenantId, memberId, platformAdmin: member.platformAdmin, tenantRoles: member.tenantRoles, spaceRoles: await this.repo.spaceRolesOf(tenantId, memberId), member };
+    const access = await this.repo.spaceAccessOf(tenantId, memberId);
+    return { tenantId, memberId, platformAdmin: member.platformAdmin, tenantRoles: member.tenantRoles, spaceRoles: access.roles, memberships: access.memberships, spaceGrants: access.grants, member };
+  }
+
+  /** Called after a membership superseded a grant or request (to-do signals, spec 017 AC17). */
+  onGrantsSuperseded(listener: (tenantId: string, spaceId: string, memberId: string) => void): void {
+    this.supersededListeners.push(listener);
   }
 
   /** Spaces the member belongs to (active only), with their roles. */
@@ -294,6 +318,13 @@ export class TenancyService {
       if ((await this.repo.getMember(p.tenantId, memberId)) === undefined) throw new DomainError('not-found', '成员不存在');
       const result = await this.repo.putSpaceMember(p.tenantId, spaceId, memberId, roles);
       await this.audit.record({ type: 'space.member-roles', tenantId: p.tenantId, actor: p.memberId, target: `${spaceId}/${memberId}`, after: roles });
+      // Spec 017 AC10: membership supersedes an open grant or request, in this transaction (general rule: an audit
+      // failure rolls everything back). Credentials are not revoked: access is now carried by the membership.
+      const ended = this.grants === undefined ? [] : await this.grants.endActiveFor(p.tenantId, spaceId, memberId, 'superseded', p.memberId);
+      for (const g of ended) await this.audit.record({ type: 'space-grant.superseded', tenantId: p.tenantId, actor: p.memberId, target: g.id, after: { spaceId, memberId, endReason: 'superseded' } });
+      return { result, superseded: ended.length > 0 };
+    }).then(({ result, superseded }) => {
+      if (superseded) for (const l of this.supersededListeners) l(p.tenantId, spaceId, memberId);
       return result;
     });
   }

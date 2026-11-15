@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Drawer, Form, Input, Radio, Select, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Drawer, Form, Input, InputNumber, Radio, Select, Space, Switch, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { ApiError } from '../api/client.ts';
 import { admin, type Space as SpaceDto, type SpaceConfig } from '../api/admin.ts';
@@ -11,11 +11,13 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
   const current = useQuery({ queryKey: ['admin', 'config', spaceId], queryFn: () => admin.spaceConfig(spaceId) });
   const models = useQuery({ queryKey: ['admin', 'models'], queryFn: admin.models, enabled: canWrite });
   const [conflict, setConflict] = useState(false);
+  // Spec 017 AC11: enabling break-glass needs an active auditor (409 `no-auditor`), shown with the server's message.
+  const [refused, setRefused] = useState<string>();
   if (current.isError) return <Alert type="error" showIcon title={current.error instanceof ApiError ? current.error.message : String(current.error)} data-testid="config-error" />;
   if (!current.data) return null;
   const { revision, kernelVersion, config } = current.data;
   const modelOptions = [{ value: '', label: '（未设置）' }, ...(models.data ?? []).map((m) => ({ value: m.name, label: `${m.name}（${m.backend}${m.egress ? '，出域' : ''}）` }))];
-  const save = async (v: { presets: string; orchestrator?: string; executor?: string; toolAllowlist: string; defaultScope: 'own' | 'space'; defaultPurpose: SpaceConfig['defaultPurpose'] }) => {
+  const save = async (v: { presets: string; orchestrator?: string; executor?: string; toolAllowlist: string; defaultScope: 'own' | 'space'; defaultPurpose: SpaceConfig['defaultPurpose']; breakGlassMaxMinutes?: number | null; grantRequestsAllowed?: boolean }) => {
     const toolAllowlist: Record<string, string[]> = {};
     const bad: string[] = [];
     for (const line of (v.toolAllowlist ?? '').split('\n')) {
@@ -39,14 +41,18 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
       toolAllowlist,
       defaultScope: v.defaultScope,
       defaultPurpose: v.defaultPurpose,
+      breakGlassMaxMinutes: v.breakGlassMaxMinutes ?? 0,
+      grantRequestsAllowed: v.grantRequestsAllowed === true,
     };
     setConflict(false);
+    setRefused(undefined);
     try {
       await admin.putSpaceConfig(spaceId, revision, next);
       void qc.invalidateQueries({ queryKey: ['admin', 'config', spaceId] });
       void qc.invalidateQueries({ queryKey: ['admin', 'spaces'] });
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) setConflict(true);
+      if (e instanceof ApiError && e.status === 409 && e.code === 'no-auditor') setRefused(e.message);
+      else if (e instanceof ApiError && e.status === 409) setConflict(true);
       else await attempt(() => Promise.reject(e));
     }
   };
@@ -68,6 +74,7 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
           style={{ marginBottom: 12 }}
         />
       ) : null}
+      {refused ? <Alert type="error" showIcon closable title={refused} onClose={() => setRefused(undefined)} style={{ marginBottom: 12 }} data-testid="config-refused" /> : null}
       <Form
         key={revision}
         layout="vertical"
@@ -81,6 +88,8 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
             .join('\n'),
           defaultScope: config.defaultScope,
           defaultPurpose: config.defaultPurpose,
+          breakGlassMaxMinutes: config.breakGlassMaxMinutes ?? 0,
+          grantRequestsAllowed: config.grantRequestsAllowed ?? false,
         }}
         onFinish={(v) => void save(v as never)}
       >
@@ -103,6 +112,12 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
         </Form.Item>
         <Form.Item label="默认用途" name="defaultPurpose">
           <Radio.Group options={[{ label: '临床诊疗', value: 'clinical' }, { label: '质控审计', value: 'qc_audit' }, { label: '科研', value: 'research' }]} />
+        </Form.Item>
+        <Form.Item label="允许其他空间成员申请临时授权" name="grantRequestsAllowed" valuePropName="checked" extra="关闭时本空间不出现在可申请列表中，申请一律不受理">
+          <Switch aria-label="允许其他空间成员申请临时授权" />
+        </Form.Item>
+        <Form.Item label="紧急访问时长上限（分钟，0–240；0 表示不允许）" name="breakGlassMaxMinutes" extra="大于 0 时租户内须有状态正常的审计员；调低即时生效">
+          <InputNumber min={0} max={240} precision={0} />
         </Form.Item>
         {canWrite ? (
           <Button type="primary" htmlType="submit">

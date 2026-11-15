@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ConsoleService, DEFAULT_SPACE_CONFIG, can, type AuditEvent, type ModelCatalogStore, type ModelEntry, type Principal, type SpaceConfig, type SpaceConfigStore } from '../src/index.ts';
+import { ConsoleService, DEFAULT_SPACE_CONFIG, breakGlassCapOf, can, type AuditEvent, type ModelCatalogStore, type ModelEntry, type Principal, type SpaceConfig, type SpaceConfigStore } from '../src/index.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
 const S = '33333333-3333-4333-8333-333333333333';
@@ -8,7 +8,7 @@ const owner: Principal = { ...admin, tenantRoles: [], spaceRoles: new Map([[S, [
 const auditor: Principal = { ...admin, tenantRoles: ['auditor'] };
 const member: Principal = { ...admin, tenantRoles: [], spaceRoles: new Map([[S, ['member']]]) };
 
-function setup() {
+function setup(auditorCount = 1) {
   const spaces = new Map<string, { raw: Record<string, unknown>; revision: number }>([[S, { raw: { kernelVersion: '0.2.2-rc.2' }, revision: 3 }]]);
   const models = new Map<string, ModelEntry>([
     ['ds-chat', { name: 'ds-chat', backend: 'deepseek', backendModel: 'deepseek-chat', egress: true, keyRef: `openbao:kv/guling/${T}/models/deepseek`, updatedAt: new Date() }],
@@ -52,6 +52,7 @@ function setup() {
       rows: async () => (scans++, await new Promise((r) => setTimeout(r, 5)), []),
     },
     audit: { record: (e) => void audits.push(e) },
+    auditors: { countActiveAuditors: async () => auditorCount },
   });
   return { svc, spaces, models, audits, searched, scans: () => scans };
 }
@@ -246,5 +247,34 @@ describe('REQ-EGR-004 出域影响确认（规格 013 AC6）', () => {
     await svc.putModel(admin, { name: 'compat', backend: 'openai-compatible', backendModel: 'x', egress: false, keyRef: null });
     const v = await svc.getSpaceConfig(owner, S);
     await expect(svc.putSpaceConfig(owner, S, { revision: v.revision, config: cfg({ modelRoute: { orchestrator: 'compat' } }) })).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('REQ-TEN-007 紧急访问上限与临时授权开关（规格 017 AC11）', () => {
+  it('REQ-TEN-007 the two new keys default to 0 / false, are normalised and audited as changed keys', async () => {
+    const { svc, audits } = setup();
+    expect((await svc.getSpaceConfig(admin, S)).config).toMatchObject({ breakGlassMaxMinutes: 0, grantRequestsAllowed: false });
+    const saved = await svc.putSpaceConfig(owner, S, { revision: 3, config: cfg({ breakGlassMaxMinutes: 30, grantRequestsAllowed: true }) });
+    expect(saved.config).toMatchObject({ breakGlassMaxMinutes: 30, grantRequestsAllowed: true });
+    expect(audits.at(-1)).toMatchObject({ type: 'space.config', actor: owner.memberId, after: { changedKeys: ['breakGlassMaxMinutes', 'grantRequestsAllowed'] } });
+  });
+
+  it('REQ-TEN-007 a cap above 0 needs an active auditor in the tenant (409 no-auditor); 0 never does', async () => {
+    const { svc } = setup(0);
+    await expect(svc.putSpaceConfig(owner, S, { revision: 3, config: cfg({ breakGlassMaxMinutes: 30 }) })).rejects.toMatchObject({ status: 409, publicCode: 'no-auditor' });
+    expect((await svc.putSpaceConfig(owner, S, { revision: 3, config: cfg({ breakGlassMaxMinutes: 0 }) })).revision).toBe(4);
+  });
+
+  it('REQ-TEN-007 unknown keys (e.g. a forged "cap changed by") never reach the stored config', async () => {
+    const { svc, spaces } = setup();
+    await svc.putSpaceConfig(owner, S, { revision: 3, config: { ...cfg({ breakGlassMaxMinutes: 10 }), breakGlassCapChangedBy: 'someone', breakGlassCapChangedAt: '2026-01-01' } as unknown as SpaceConfig });
+    expect(Object.keys(spaces.get(S)!.raw)).not.toContain('breakGlassCapChangedBy');
+    expect(Object.keys(spaces.get(S)!.raw)).not.toContain('breakGlassCapChangedAt');
+  });
+
+  it('REQ-TEN-007 an invalid stored cap reads as 0', async () => {
+    for (const bad of [-1, 1.5, '60', 999, null]) expect(breakGlassCapOf({ breakGlassMaxMinutes: bad })).toBe(0);
+    expect(breakGlassCapOf({ breakGlassMaxMinutes: 240 })).toBe(240);
+    expect(breakGlassCapOf({})).toBe(0);
   });
 });

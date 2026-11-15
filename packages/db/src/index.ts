@@ -8,3 +8,4 @@ export { PgToolContextSource, PgToolWriteStore, PgToolWriteSweepSource } from '.
 export { PgHandleKeyRegistry, PgHandleStore } from './entity-handles.ts';
 export { PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from './model-gateway.ts';
 export { PgSsoMemberStore, PgTenantDirectory } from './sso.ts';
+export { PgAccessDirectory, PgBreakGlassStore, PgBreakGlassSweepSource, PgGrantSweepSource, PgSpaceGrantStore } from './access.ts';

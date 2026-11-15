@@ -3,6 +3,9 @@
 // (worst case: audit writes serialise per tenant). Measures credential check, context lookups, PDP and the audit
 // write; the connector answers in-process and its (zero) time is not counted. Exits non-zero when P95 ≥ 20 ms.
 // BENCH_SCENARIO=handles (spec 012 AC9): each result carries 10 identifiers (5 known, 5 new) and one handle is resolved.
+// BENCH_SCENARIO=break-glass (spec 017 AC20): the session is in break-glass access and the member holds a valid grant in
+// another space; calls alternate with a plain session in the same run, and the run fails when the two P95 differ by
+// more than 3 ms (a criterion independent of host load) or either P95 ≥ 20 ms.
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +24,9 @@ const RATE = 500;
 const WARMUP = 500;
 const CALLS = 5000;
 const LIMIT_MS = 20;
+const MAX_DIFF_MS = 3;
+const SCENARIO = process.env.BENCH_SCENARIO ?? 'plain';
+const BREAK_GLASS = SCENARIO === 'break-glass';
 
 const sim = await startSimModel();
 // The fake kernel mounts the tool bus at session creation; any MCP endpoint will do for the benchmark fixture.
@@ -64,11 +70,23 @@ async function fixture() {
   const space = await deps.tenancy.createSpace(rootP, '基准空间');
   await deps.tenancy.putSpaceMember(rootP, space.id, rootP.memberId, ['member']);
   await deps.tenancy.setSpaceKernel(rootP, space.id, '1.0.0');
-  await db.withTenant(tenantId, (tx) => tx.query('update spaces set config = config || $2::jsonb where id = $1', [space.id, JSON.stringify({ toolAllowlist: { member: ['bench_query'] } })]));
+  await db.withTenant(tenantId, (tx) => tx.query('update spaces set config = config || $2::jsonb where id = $1', [space.id, JSON.stringify({ toolAllowlist: { member: ['bench_query'] }, defaultScope: 'own', breakGlassMaxMinutes: 60 })]));
   const p = await deps.tenancy.principal(tenantId, rootP.memberId);
   const session = await deps.sessions.create(p, { spaceId: space.id, purpose: 'clinical' });
   const credential = await deps.credentials.issue({ tenantId, memberId: p.memberId, spaceId: space.id, sessionId: session.id, instanceId: session.instanceId, parentSessionId: null });
-  return { tenantId, p, space, session, credential };
+  if (!BREAK_GLASS) return { tenantId, p, space, session, credential };
+  // Spec 017: a second session of the same member in break-glass access, and a valid grant in another space.
+  await deps.tenancy.createMember(rootP, { login: 'bench-auditor', displayName: '基准审计员', password: 'bench-password-1', tenantRoles: ['auditor'] });
+  const owner = await deps.tenancy.createMember(rootP, { login: 'bench-owner', displayName: '基准负责人', password: 'bench-password-1' });
+  const other = await deps.tenancy.createSpace(rootP, '基准空间乙');
+  await deps.tenancy.putSpaceMember(rootP, other.id, owner.id, ['space_owner']);
+  await db.withTenant(tenantId, (tx) => tx.query('update spaces set config = config || $2::jsonb where id = $1', [other.id, JSON.stringify({ toolAllowlist: { nurse: ['bench_query'] }, grantRequestsAllowed: true })]));
+  const grant = await deps.access.grants.request(await deps.tenancy.principal(tenantId, rootP.memberId), { spaceId: other.id, reason: '基准测试用的合成理由', durationMinutes: 60 });
+  await deps.access.grants.decide(await deps.tenancy.principal(tenantId, owner.id), grant.id, { action: 'approve', roles: ['nurse'] });
+  const bgSession = await deps.sessions.create(p, { spaceId: space.id, purpose: 'clinical' });
+  const bgCredential = await deps.credentials.issue({ tenantId, memberId: p.memberId, spaceId: space.id, sessionId: bgSession.id, instanceId: bgSession.instanceId, parentSessionId: null });
+  await deps.access.breakGlass.start(await deps.tenancy.principal(tenantId, rootP.memberId), bgSession.id, { reason: '基准测试用的合成理由', minutes: 60 });
+  return { tenantId, p, space, session, credential, bg: { session: bgSession, credential: bgCredential } };
 }
 const fixtures: Awaited<ReturnType<typeof fixture>>[] = [];
 for (let i = 0; i < TENANTS; i++) fixtures.push(await fixture());
@@ -112,10 +130,13 @@ const bus = new ToolBusService({
 });
 
 let turn = 0;
-async function one(): Promise<number> {
-  const f = fixtures[turn++ % fixtures.length]!;
+let bgTurn = 0;
+/** In the break-glass scenario odd calls go to the break-glass session (same run, alternating). */
+async function one(breakGlass = false): Promise<number> {
+  const f = fixtures[(breakGlass ? bgTurn++ : turn++) % fixtures.length]!;
+  const target = breakGlass ? f.bg! : f;
   const t0 = performance.now();
-  const r = await bus.call(f.session.instanceId, f.credential, 'bench_query', HANDLES ? { patient: args[f.tenantId]! } : {});
+  const r = await bus.call(target.session.instanceId, target.credential, 'bench_query', HANDLES ? { patient: args[f.tenantId]! } : {});
   if (r.isError) throw new Error(`call failed: ${r.text}`);
   return performance.now() - t0;
 }
@@ -166,24 +187,41 @@ if (process.env.BENCH_PROFILE === '1') {
   await time('audit', () => Promise.resolve(deps.audit.record({ type: 'tool.called', tenantId, actor: p.memberId, target: session.id, after: { tool: 'x', decision: 'allow', reason: 'bench' } })));
   process.exit(0);
 }
+if (BREAK_GLASS) for (let i = 0; i < WARMUP; i++) await one(true);
 const samples: number[] = [];
+const bgSamples: number[] = [];
 const started = performance.now();
 const pending: Promise<void>[] = [];
 for (let i = 0; i < CALLS; i++) {
   const due = started + (i * 1000) / RATE;
   const wait = due - performance.now();
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  pending.push(one().then((ms) => void samples.push(ms)));
+  const breakGlass = BREAK_GLASS && i % 2 === 1;
+  pending.push(one(breakGlass).then((ms) => void (breakGlass ? bgSamples : samples).push(ms)));
 }
 await Promise.all(pending);
 const elapsed = (performance.now() - started) / 1000;
-samples.sort((a, b) => a - b);
-const pct = (q: number) => samples[Math.min(samples.length - 1, Math.floor(q * samples.length))]!;
-const result = { calls: samples.length, seconds: Number(elapsed.toFixed(2)), rate: Math.round(samples.length / elapsed), p50: Number(pct(0.5).toFixed(2)), p95: Number(pct(0.95).toFixed(2)), p99: Number(pct(0.99).toFixed(2)), max: Number(samples.at(-1)!.toFixed(2)) };
-console.log(JSON.stringify({ benchmark: 'pep', scenario: HANDLES ? 'handles' : 'plain', tenants: TENANTS, ...result, limitP95Ms: LIMIT_MS }));
-for (const f of fixtures) await deps.sessions.close(f.p, f.session.id);
+const stats = (xs: number[]) => {
+  xs.sort((a, b) => a - b);
+  const pct = (q: number) => xs[Math.min(xs.length - 1, Math.floor(q * xs.length))]!;
+  return { calls: xs.length, p50: Number(pct(0.5).toFixed(2)), p95: Number(pct(0.95).toFixed(2)), p99: Number(pct(0.99).toFixed(2)), max: Number(xs.at(-1)!.toFixed(2)) };
+};
+const result = { seconds: Number(elapsed.toFixed(2)), rate: Math.round((samples.length + bgSamples.length) / elapsed), ...stats(samples) };
+let ok = result.p95 < LIMIT_MS;
+if (BREAK_GLASS) {
+  const bg = stats(bgSamples);
+  const diff = Number(Math.abs(bg.p95 - result.p95).toFixed(2));
+  ok = ok && bg.p95 < LIMIT_MS && diff <= MAX_DIFF_MS;
+  console.log(JSON.stringify({ benchmark: 'pep', scenario: SCENARIO, tenants: TENANTS, ...result, breakGlass: bg, p95DiffMs: diff, limitP95Ms: LIMIT_MS, maxDiffMs: MAX_DIFF_MS }));
+} else {
+  console.log(JSON.stringify({ benchmark: 'pep', scenario: HANDLES ? 'handles' : 'plain', tenants: TENANTS, ...result, limitP95Ms: LIMIT_MS }));
+}
+for (const f of fixtures) {
+  await deps.sessions.close(f.p, f.session.id);
+  if (f.bg) await deps.sessions.close(f.p, f.bg.session.id);
+}
 await deps.runtime.pool.shutdown();
 await db.close();
 await sim.close();
 await tools.close();
-process.exit(result.p95 < LIMIT_MS ? 0 : 1);
+process.exit(ok ? 0 : 1);

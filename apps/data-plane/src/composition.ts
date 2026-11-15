@@ -2,7 +2,7 @@
 import { createPublicKey } from 'node:crypto';
 import { CredentialService, HandleService, TenancyService, ToolBusService, createRuleInputGuard, WebSessionService, type AuditSink, type InputGuard } from '@guling/core';
 import { Ed25519TokenSigner, HANDLE_SCHEME, HandleKeyring } from '@guling/crypto';
-import { Database, PgAuditSink, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgSessionStore, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
+import { Database, PgAuditSink, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgSessionStore, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
 import { RegistryCatalog, validateRegistrations, type ConnectorRegistration } from './catalog.ts';
 import { HttpConnectorInvoker } from './connectors.ts';
 import { listenInternal } from './internal.ts';
@@ -79,6 +79,9 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     log,
     handles,
     guard: overrides.guard ?? createRuleInputGuard({ internalDomains: config.internalDomains ?? [] }),
+    // Slow path (write execution) only; tool calls get break-glass from auth_tool_context. No `pdp` here: production
+    // uses the rule PDP over ACCESS_POLICY (ADR-0022; composition.test.ts asserts it).
+    breakGlass: new PgBreakGlassStore(db),
   });
   let listeners: Listening[] = [];
   return {

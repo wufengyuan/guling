@@ -1,5 +1,5 @@
 // Tool directory (spec 010 AC1): the built-in ask_user plus every connector tool whose `_meta.guling` is valid.
-import { forbiddenTool, metadataProblem, type GuardOptions, toolMetaProblem, type DataLevel, type ToolCatalog, type ToolDescriptor, type ToolKind } from '@guling/core';
+import { forbiddenTool, metadataProblem, undeclaredIdentifyingParamNames, type GuardOptions, toolMetaProblem, type DataLevel, type ToolCatalog, type ToolDescriptor, type ToolKind } from '@guling/core';
 import type { Ed25519TokenSigner } from '@guling/crypto';
 
 export interface CatalogEntry extends ToolDescriptor {
@@ -97,6 +97,14 @@ export class RegistryCatalog implements ToolCatalog {
               : forbiddenTool(t.name) || forbiddenTool(`${c.name}_${t.name}`) ? 'platform-forbidden tool' : toolMetaProblem(meta);
           // Spec 014 AC3: titles, descriptions and schemas reach the model as they are — bounded, no instructions in them.
           if (problem === undefined && ((t.description ?? '').length > 1000 || JSON.stringify(t.inputSchema ?? {}).length > 8 * 1024)) problem = 'metadata-too-large';
+          // Spec 017 AC4 (heuristic, top-level parameters only): an identifying-looking parameter must be declared, or research
+          // calls carrying it could not be refused.
+          if (problem === undefined) {
+            const props = (t.inputSchema as { properties?: unknown } | undefined)?.properties;
+            const names = props !== null && typeof props === 'object' && !Array.isArray(props) ? Object.keys(props) : [];
+            const undeclared = undeclaredIdentifyingParamNames(names, meta!.handleParams);
+            if (undeclared.length > 0) problem = `undeclared identifying parameter ${undeclared.join(',').slice(0, 100)}`;
+          }
           const injected = problem === undefined ? metadataProblem(t, this.guard) : undefined;
           if (injected !== undefined) problem = `injection:${injected}`;
           if (problem !== undefined) {

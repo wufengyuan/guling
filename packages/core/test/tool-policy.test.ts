@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { decide, forbiddenTool, redact, toolMetaProblem, type PolicyInput, type ToolDescriptor } from '../src/index.ts';
+import { rulePdp as decide, forbiddenTool, redact, toolMetaProblem, type PolicyInput, type ToolDescriptor } from '../src/index.ts';
 
 const tool = (over: Partial<ToolDescriptor> = {}): ToolDescriptor => ({ name: 'his_lab_query', connector: 'his', tool: 'lab_query', title: '检验查询', kind: 'read', level: 'L2', ...over });
 const input = (over: Partial<PolicyInput> = {}): PolicyInput => ({
   tool: tool(),
-  spaceRoles: ['member', 'doctor'],
+  roles: ['member', 'doctor'],
   toolAllowlist: { doctor: ['his_lab_query', 'his_order_draft'] },
   purpose: 'clinical',
   executor: false,
+  identifyingArgs: false,
+  scope: { space: 'own', breakGlass: false, breakGlassElapsedSeconds: 0, breakGlassMinutes: 0, breakGlassCap: 0, regularMember: true, viaGrant: false },
   ...over,
 });
 
@@ -18,7 +20,7 @@ describe('REQ-DP-002 / REQ-DP-003 规则 PDP（规格 010 AC3）', () => {
 
   it('a connector tool needs a role in the space whose allowlist names it; no configuration means deny', () => {
     expect(decide(input()).decision).toBe('allow');
-    expect(decide(input({ spaceRoles: ['member'] }))).toMatchObject({ decision: 'deny', reason: expect.stringContaining('未对你的角色开放') });
+    expect(decide(input({ roles: ['member'] }))).toMatchObject({ decision: 'deny', reason: expect.stringContaining('未对你的角色开放') });
     expect(decide(input({ toolAllowlist: {} })).decision).toBe('deny');
   });
 
@@ -51,7 +53,7 @@ describe('REQ-DP-002 / REQ-DP-003 规则 PDP（规格 010 AC3）', () => {
 
   it('write tools need approval (after every deny rule)', () => {
     expect(decide(input({ tool: tool({ name: 'his_order_draft', tool: 'order_draft', kind: 'write' }) })).decision).toBe('needs_approval');
-    expect(decide(input({ tool: tool({ name: 'his_order_draft', tool: 'order_draft', kind: 'write' }), spaceRoles: ['member'] })).decision).toBe('deny');
+    expect(decide(input({ tool: tool({ name: 'his_order_draft', tool: 'order_draft', kind: 'write' }), roles: ['member'] })).decision).toBe('deny');
   });
 });
 

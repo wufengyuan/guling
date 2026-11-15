@@ -13,6 +13,10 @@ import {
   type ToolWriteRecord,
   type ToolWriteStatus,
   type ToolWriteStore,
+  type Pdp,
+  type ToolContext,
+  type Decision,
+  rulePdp,
 } from '../src/index.ts';
 import { randomBytes } from 'node:crypto';
 import { HandleKeyring } from '@guling/crypto';
@@ -56,7 +60,7 @@ class Writes implements ToolWriteStore {
   }
 }
 
-async function setup(over: { connector?: (tool: string, claims: ConnectorClaims, args: unknown) => Promise<ConnectorResult>; auditFails?: (e: AuditEvent) => boolean; handles?: HandleService | null } = {}) {
+async function setup(over: { connector?: (tool: string, claims: ConnectorClaims, args: unknown) => Promise<ConnectorResult>; auditFails?: (e: AuditEvent) => boolean; handles?: HandleService | null; pdp?: Pdp } = {}) {
   const credStore = new MemoryCredentialStore();
   const credentials = new CredentialService(credStore);
   const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null });
@@ -122,6 +126,7 @@ async function setup(over: { connector?: (tool: string, claims: ConnectorClaims,
     },
     log: (e) => void logs.push(e),
     ...(over.handles ? { handles: over.handles } : {}),
+    ...(over.pdp ? { pdp: over.pdp } : {}),
   });
   const call = (tool: string, args: Record<string, unknown> = {}) => bus.call(INSTANCE, credential, tool, args);
   return { bus, credential, credStore, call, audits, calls, gatewayCalls, writeInputs, events, logs, state, writes };
@@ -135,7 +140,7 @@ describe('REQ-DP-002 PEP 流水线（规格 010 AC2）', () => {
     const r = await call('his_ward_list', { q: 1 });
     expect(r).toEqual({ isError: false, text: '{"wards":["3 病区"]}' });
     expect(calls[0]!.claims).toEqual({ tenantId: T, spaceId: SPACE, memberId: MEMBER, sessionId: SESSION, purpose: 'clinical', scope: 'own', tool: 'his_ward_list' });
-    expect(called(audits)).toEqual([{ tool: 'his_ward_list', decision: 'allow', reason: '允许' }]);
+    expect(called(audits)).toEqual([{ tool: 'his_ward_list', decision: 'allow', reason: '允许', scope: 'own', policy: 1 }]);
     expect(audits[0]).toMatchObject({ actor: MEMBER, target: SESSION });
     expect(events).toEqual([{ tool: 'his_ward_list', decision: 'allow', reason: '允许' }]);
   });
@@ -163,7 +168,7 @@ describe('REQ-DP-002 PEP 流水线（规格 010 AC2）', () => {
     const id = (r.structured as { approvalId: string }).approvalId;
     expect(r.structured).toEqual({ status: 'pending_approval', approvalId: id });
     expect(r.text).toContain('已提交审批');
-    expect(called(audits)).toEqual([{ tool: 'his_order_draft', decision: 'needs_approval', reason: '写操作需要用户确认', approvalId: id }]);
+    expect(called(audits)).toEqual([{ tool: 'his_order_draft', decision: 'needs_approval', reason: '写操作需要用户确认', approvalId: id, scope: 'own', policy: 1 }]);
     expect(gatewayCalls).toEqual([`write:${id}`]);
     expect(calls).toEqual([]); // never executed before approval
   });
@@ -353,8 +358,8 @@ describe('NFR-PERF-002 单次上下文查询（规格 010 AC9）', () => {
     config = { toolAllowlist: { doctor: ['his_ward_list'] } };
     await bus.call(INSTANCE, credential, '张某 身份证 110…'.repeat(20), {});
     expect(audits.slice(1).map((a) => a.after)).toEqual([
-      { tool: 'his_ward_list', decision: 'deny', reason: '服务暂不可用' },
-      { tool: '<invalid>', decision: 'deny', reason: '工具不存在或暂不可用' },
+      { tool: 'his_ward_list', decision: 'deny', reason: '服务暂不可用', policy: 1 },
+      { tool: '<invalid>', decision: 'deny', reason: '工具不存在或暂不可用', policy: 1 },
     ]);
   });
 });
@@ -578,5 +583,256 @@ describe('REQ-DP-005 输入防护经总线（规格 014 AC1/AC2/AC6）', () => {
     expect(called(s.audits).at(-1)).toMatchObject({ decision: 'deny', reason: '服务暂不可用' });
     // Review L1: the failure is logged for operators — tool and error name only.
     expect(s.logs).toContainEqual({ level: 'warn', event: 'input.check-failed', tenantId: T, tool: 'his_lab_query', error: 'Error' });
+  });
+});
+
+// ── Spec 017: PDP port, output validation, identifying parameters, scope obligation ─────────────────────────────
+
+const T17: ToolDescriptor[] = [
+  ...tools,
+  { name: 'his_ward_stats', connector: 'his', tool: 'ward_stats', title: '病区统计', kind: 'read', level: 'L1', handleParams: { patient: 'patient', bed: 'bed', idcard: 'person', mobile: 'person' } },
+  { name: 'his_id_only', connector: 'his', tool: 'id_only', title: '仅标识', kind: 'read', level: 'L2', identifiers: { mrn: 'patient' } },
+  { name: 'his_note_save', connector: 'his', tool: 'note_save', title: '统计回写', kind: 'write', level: 'L1' },
+];
+const ALL17 = T17.filter((t) => t.connector !== null).map((t) => t.name);
+
+/** A bus on the one-lookup path; every field of the context can be set. */
+async function bus17(o: { purpose?: string; config?: Record<string, unknown>; ctx?: Partial<ToolContext>; parent?: string | null; pdp?: Pdp; auditFails?: (e: AuditEvent) => boolean } = {}) {
+  const credentials = new CredentialService(new MemoryCredentialStore());
+  const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: o.parent ?? null });
+  const audits: AuditEvent[] = [];
+  const claims: ConnectorClaims[] = [];
+  const events: Record<string, unknown>[] = [];
+  const logs: Record<string, unknown>[] = [];
+  const config = { toolAllowlist: { doctor: ALL17 }, defaultScope: 'own', breakGlassMaxMinutes: 60, ...o.config };
+  const bus = new ToolBusService({
+    contexts: {
+      lookup: async () => ({
+        ctx: { tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: o.parent ?? null },
+        purpose: (o.purpose ?? 'clinical') as never,
+        spaceRoles: ['doctor'],
+        config,
+        regularMember: true,
+        grantId: null,
+        breakGlassId: null,
+        breakGlassMinutes: null,
+        breakGlassElapsedSeconds: null,
+        ...o.ctx,
+      }),
+    },
+    credentials,
+    tenancy: {} as never,
+    sessions: { get: () => Promise.reject(new Error('unused')) },
+    configs: { read: () => Promise.reject(new Error('unused')) },
+    catalog: { list: () => T17, get: (n) => T17.find((t) => t.name === n) },
+    connectors: {
+      call: async (_c, _t, _a, c) => {
+        claims.push(c);
+        return { structured: { total: 3 }, text: '' };
+      },
+    },
+    approvals: { ask: async () => undefined, requestWrite: async () => undefined, withdraw: async () => undefined },
+    events: { emit: async (_t, _s, p) => void events.push(p as never) },
+    writes: new Writes(),
+    audit: {
+      record: (e) => {
+        if (o.auditFails?.(e)) throw new Error('audit down');
+        audits.push(e);
+      },
+    },
+    log: (e) => void logs.push(e),
+    ...(o.pdp ? { pdp: o.pdp } : {}),
+  });
+  const call = (tool: string, args: Record<string, unknown> = {}) => bus.call(INSTANCE, credential, tool, args);
+  return { bus, credential, call, audits, claims, events, logs };
+}
+
+const BG = { breakGlassId: '99999999-9999-4999-8999-999999999999', breakGlassMinutes: 30, breakGlassElapsedSeconds: 10 };
+
+describe('REQ-TEN-005 research 的个体标识参数（规格 017 AC4）', () => {
+  const values: [string, Record<string, unknown>][] = [
+    ['原始病历号', { patient: 'SYN00000001' }],
+    ['合成证件号', { idcard: '11010519900307001X' }],
+    ['合成手机号', { mobile: '13800000000' }],
+    ['床位', { bed: 'C3-01' }],
+    ['句柄', { patient: `h_${'a'.repeat(20)}` }],
+    ['数字', { patient: 42 }],
+  ];
+  for (const [label, args] of values) {
+    it(`research: any non-empty value in a declared identifying parameter is denied before the connector (${label})`, async () => {
+      const b = await bus17({ purpose: 'research' });
+      expect(await b.call('his_ward_stats', args)).toEqual({ isError: true, text: '该用途不能按个体标识查询' });
+      expect(b.claims).toEqual([]);
+      expect(called(b.audits)).toEqual([{ tool: 'his_ward_stats', decision: 'deny', reason: '该用途不能按个体标识查询', scope: 'own', policy: 1 }]);
+    });
+  }
+
+  it('research: empty values (null, undefined, empty string) and undeclared parameters do not trigger the rule', async () => {
+    const b = await bus17({ purpose: 'research' });
+    expect((await b.call('his_ward_stats', { patient: null, bed: '', mobile: undefined, ward: '3 病区' })).isError).toBe(false);
+    expect(b.claims).toHaveLength(1);
+  });
+
+  it('clinical: identifying parameters are allowed (handled as before)', async () => {
+    const b = await bus17();
+    expect((await b.call('his_ward_stats', { bed: 'C3-01' })).isError).toBe(false);
+  });
+
+  it('research: a tool declaring identifiers but no field ≤ L1 is denied; tools/list hides write tools', async () => {
+    const b = await bus17({ purpose: 'research' });
+    expect(await b.call('his_id_only')).toEqual({ isError: true, text: '用途不允许访问该级别的数据' });
+    const listed = (await b.bus.visibleTools(INSTANCE, b.credential)).map((t) => t.name);
+    expect(listed).toContain('his_ward_stats'); // no arguments on tools/list: the identifying rule does not apply there
+    expect(listed.some((n) => T17.find((t) => t.name === n)!.kind === 'write')).toBe(false);
+    expect(await b.call('his_note_save')).toEqual({ isError: true, text: '该用途不允许写操作' });
+  });
+
+  it('executeWrite re-checks with the stored arguments (identifying parameters included)', async () => {
+    const seen: boolean[] = [];
+    const pdp: Pdp = (input) => {
+      seen.push(input.identifyingArgs);
+      return rulePdp(input);
+    };
+    const s = await setup({ pdp });
+    const r = await s.call('his_order_create', { patient: 'SYN1' });
+    const id = (r.structured as { approvalId: string }).approvalId;
+    await s.writes.insert(T, id, { connector: 'his', tool: 'order_create', args: { patient: 'SYN1' } });
+    await s.writes.transition(T, id, ['awaiting'], 'approved');
+    seen.length = 0;
+    await s.bus.executeWrite(T, id);
+    expect(seen).toEqual([true]);
+  });
+});
+
+describe('REQ-TEN-006 / REQ-TEN-007 数据范围义务与审计载荷（规格 017 AC5）', () => {
+  it('claims carry the decision scope; the audit carries scope, policy and the grant; no break-glass marker without a raise', async () => {
+    const b = await bus17({ ctx: { grantId: '77777777-7777-4777-8777-777777777777', regularMember: false } });
+    await b.call('his_ward_list');
+    expect(b.claims[0]!.scope).toBe('own');
+    expect(called(b.audits)[0]).toEqual({ tool: 'his_ward_list', decision: 'allow', reason: '允许', scope: 'own', policy: 1, grantId: '77777777-7777-4777-8777-777777777777' });
+    expect(b.events[0]).not.toHaveProperty('breakGlass');
+  });
+
+  it('break-glass raises a read to space: claims space, audit breakGlassId, timeline breakGlass: true', async () => {
+    const b = await bus17({ ctx: BG });
+    await b.call('his_ward_list');
+    expect(b.claims[0]!.scope).toBe('space');
+    expect(called(b.audits)[0]).toMatchObject({ scope: 'space', policy: 1, breakGlassId: BG.breakGlassId });
+    expect(b.events[0]).toEqual({ tool: 'his_ward_list', decision: 'allow', reason: '允许', breakGlass: true });
+  });
+
+  it('writes are never raised: to-do audit at own scope without breakGlassId', async () => {
+    const b = await bus17({ ctx: BG });
+    await b.call('his_order_draft', { drug: 'x' });
+    const a = called(b.audits)[0]!;
+    expect(a).toMatchObject({ decision: 'needs_approval', scope: 'own', policy: 1 });
+    expect(a).not.toHaveProperty('breakGlassId');
+    expect(b.events[0]).not.toHaveProperty('breakGlass');
+  });
+
+  it('no raise: executor credential, grant-only member, past min(duration, cap), cap 0, space default already space', async () => {
+    for (const o of [
+      { parent: '88888888-8888-4888-8888-888888888888', ctx: BG },
+      { ctx: { ...BG, regularMember: false, grantId: '77777777-7777-4777-8777-777777777777' } },
+      { ctx: { ...BG, breakGlassElapsedSeconds: 30 * 60 } },
+      { ctx: { ...BG, breakGlassMinutes: 120, breakGlassElapsedSeconds: 60 * 60 }, config: { breakGlassMaxMinutes: 60 } },
+      { ctx: BG, config: { breakGlassMaxMinutes: 0 } },
+    ]) {
+      const b = await bus17(o);
+      await b.call('his_ward_list');
+      expect(b.claims.every((c) => c.scope === 'own')).toBe(true);
+      expect(called(b.audits)[0]).not.toHaveProperty('breakGlassId');
+    }
+    const s = await bus17({ ctx: BG, config: { defaultScope: 'space' } });
+    await s.call('his_ward_list');
+    expect(s.claims[0]!.scope).toBe('space');
+    expect(called(s.audits)[0]).not.toHaveProperty('breakGlassId'); // not raised: the default already is space
+  });
+
+  it('an invalid breakGlassMaxMinutes counts as 0 (-1, 1.5, "60", 999, null)', async () => {
+    for (const cap of [-1, 1.5, '60', 999, null]) {
+      const b = await bus17({ ctx: BG, config: { breakGlassMaxMinutes: cap } });
+      await b.call('his_ward_list');
+      expect(b.claims[0]!.scope).toBe('own');
+    }
+  });
+
+  it('an unknown defaultScope or purpose denies with 服务暂不可用 (connector not called)', async () => {
+    for (const o of [{ config: { defaultScope: 'all' } }, { config: { defaultScope: null } }, { purpose: 'marketing' }]) {
+      const b = await bus17(o);
+      expect(await b.call('his_ward_list')).toEqual({ isError: true, text: '服务暂不可用' });
+      expect(b.claims).toEqual([]);
+      expect(called(b.audits)[0]).toMatchObject({ decision: 'deny', reason: '服务暂不可用' });
+    }
+  });
+});
+
+const base = (input: Parameters<Pdp>[0]): Decision => rulePdp(input);
+
+describe('NFR-SEC-003 PDP 故障注入与输出校验（规格 017 AC6）', () => {
+
+  it('a throwing PDP → deny, audited, connector not called; tools/list empty', async () => {
+    const b = await bus17({ pdp: () => { throw new Error('pdp bug'); } });
+    expect(await b.call('his_ward_list')).toEqual({ isError: true, text: '服务暂不可用' });
+    expect(b.claims).toEqual([]);
+    expect(called(b.audits)[0]).toMatchObject({ decision: 'deny', reason: '服务暂不可用' });
+    expect(await b.bus.visibleTools(INSTANCE, b.credential)).toEqual([]);
+  });
+
+  const outOfRange: [string, (d: Decision) => Decision][] = [
+    ['unknown decision', (d) => ({ ...d, decision: 'maybe' as never })],
+    ['unknown scope', (d) => ({ ...d, scope: 'tenant' as never })],
+    ['allowedLevel L3', (d) => ({ ...d, allowedLevel: 'L3' })],
+    ['allowedLevel unknown', (d) => ({ ...d, allowedLevel: 'L9' as never })],
+    ['policy version mismatch', (d) => ({ ...d, policy: 2 })],
+  ];
+  for (const [label, mutate] of outOfRange) {
+    it(`PDP output out of range (${label}) → deny audited with an alert`, async () => {
+      const b = await bus17({ pdp: (i) => mutate(base(i)) });
+      expect(await b.call('his_ward_list')).toEqual({ isError: true, text: '服务暂不可用' });
+      expect(b.claims).toEqual([]);
+      expect(called(b.audits)[0]).toMatchObject({ decision: 'deny', reason: '服务暂不可用' });
+      expect(b.logs.some((l) => l.event === 'pep.pdp-invalid' && l.level === 'alert')).toBe(true);
+    });
+  }
+
+  const unfounded: [string, Parameters<typeof bus17>[0], string][] = [
+    ['no break-glass', {}, 'his_ward_list'],
+    ['write decision', { ctx: BG }, 'his_order_draft'],
+    ['executor session', { ctx: BG, parent: '88888888-8888-4888-8888-888888888888' }, 'his_ward_list'],
+    ['scopeRaised false', { ctx: BG }, 'his_ward_list'],
+  ];
+  for (const [label, o, tool] of unfounded) {
+    it(`consistency: a PDP returning scope space without a founded raise is refused (${label})`, async () => {
+      const raisedFlag = label !== 'scopeRaised false';
+      const b = await bus17({ ...o, pdp: (i) => ({ ...base(i), decision: i.tool.kind === 'write' ? 'needs_approval' : 'allow', scope: 'space', scopeRaised: raisedFlag }) });
+      expect(await b.call(tool, {})).toEqual({ isError: true, text: '服务暂不可用' });
+      expect(b.claims).toEqual([]);
+      expect(called(b.audits)[0]).toMatchObject({ decision: 'deny', reason: '服务暂不可用' });
+    });
+  }
+
+  const inconsistent: [string, Parameters<typeof bus17>[0], string, (d: Decision) => Decision][] = [
+    ['a write let through as allow', {}, 'his_order_draft', (d) => ({ ...d, decision: 'allow' })],
+    ['a write let through as redact', {}, 'his_order_draft', (d) => ({ ...d, decision: 'redact' })],
+    ['a raise for a grant-only member', { ctx: { ...BG, regularMember: false, grantId: '77777777-7777-4777-8777-777777777777' } }, 'his_ward_list', (d) => ({ ...d, scope: 'space', scopeRaised: true })],
+    ['a raise for a member who also holds a grant', { ctx: { ...BG, grantId: '77777777-7777-4777-8777-777777777777' } }, 'his_ward_list', (d) => ({ ...d, scope: 'space', scopeRaised: true })],
+    ['allowedLevel above the purpose maximum (research L2)', { purpose: 'research' }, 'his_ward_list', (d) => ({ ...d, allowedLevel: 'L2' })],
+    ['an unknown purpose not denied', { purpose: 'marketing' }, 'his_ward_list', (d) => ({ ...d, decision: 'allow' })],
+  ];
+  for (const [label, o, tool, mutate] of inconsistent) {
+    it(`NFR-SEC-003 PDP output inconsistent with the call (${label}) → deny audited with an alert`, async () => {
+      const b = await bus17({ ...o, pdp: (i) => mutate(base(i)) });
+      expect(await b.call(tool, {})).toEqual({ isError: true, text: '服务暂不可用' });
+      expect(b.claims).toEqual([]);
+      expect(called(b.audits)[0]).toMatchObject({ decision: 'deny', reason: '服务暂不可用' });
+      expect(b.logs.some((l) => l.event === 'pep.pdp-invalid' && l.level === 'alert')).toBe(true);
+    });
+  }
+
+  it('the production PDP passes the same validation (control)', async () => {
+    const b = await bus17({ ctx: BG, pdp: base });
+    expect((await b.call('his_ward_list')).isError).toBe(false);
+    expect(b.claims[0]!.scope).toBe('space');
   });
 });

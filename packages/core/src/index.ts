@@ -1,10 +1,10 @@
 export { DomainError, type DomainErrorCode } from './errors.ts';
 export { systemClock, type Clock } from './clock.ts';
-export { SPACE_ADMIN_ROLES, TENANT_ROLES, authorize, can, isPrivileged, type Action, type Principal, type Resource, type TenantRole } from './authz.ts';
+export { PRIVILEGED_SPACE_ROLES, SPACE_ADMIN_ROLES, TENANT_ROLES, authorize, can, isPrivileged, type Action, type Principal, type Resource, type SpaceGrantRef, type TenantRole } from './authz.ts';
 export { LOCK_MINUTES, LocalIdentityProvider, MAX_FAILED_LOGINS, RateLimiter, type AuthResult, type IdentityProvider, type LoginRecord, type LoginStore } from './identity.ts';
 export { SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, WebSessionService, type WebSession, type WebSessionRecord, type WebSessionStore } from './web-sessions.ts';
 export { CREDENTIAL_PATTERN, CredentialService, type CredentialCheck, type CredentialContext, type CredentialStore } from './credentials.ts';
-export { TenancyService, type Member, type Space, type SpaceMember, type Status, type Tenant, type TenancyRepo } from './tenancy.ts';
+export { TenancyService, type GrantSupersession, type Member, type Space, type SpaceAccess, type SpaceMember, type Status, type Tenant, type TenancyRepo } from './tenancy.ts';
 export { InstructionService, ROOT_MARKER, SENSITIVE_PATTERNS, WorkspaceService, sensitiveFindings, type InstructionScope, type InstructionStore, type WorkspaceFs } from './workspace.ts';
 export {
   RuntimePool,
@@ -19,7 +19,7 @@ export {
   type PoolOptions,
   type RuntimeLauncher,
 } from './runtime-pool.ts';
-export { EventLog, SessionService, type EventStore, type Purpose, type SessionConfig, type SessionRecord, type SessionStatus, type SessionStore, type SessionSweepSource, type StoredEvent } from './sessions.ts';
+export { EventLog, SessionService, type EventStore, type Purpose, type SessionBreakGlass, type SessionConfig, type SessionRecord, type SessionStatus, type SessionStore, type SessionSweepSource, type StoredEvent } from './sessions.ts';
 export {
   APPROVAL_STATUSES,
   ApprovalService,
@@ -49,8 +49,11 @@ export {
   type Transactor,
 } from './audit.ts';
 export {
+  BREAK_GLASS_MAX_MINUTES,
   ConsoleService,
   DEFAULT_SPACE_CONFIG,
+  breakGlassCapOf,
+  type AuditorDirectory,
   spaceConfigOf,
   PLATFORM_FORBIDDEN_TOOLS,
   forbiddenTool,
@@ -64,8 +67,9 @@ export {
   type SpaceConfigStore,
   type SpaceConfigVersion,
 } from './console.ts';
-export { DATA_LEVELS, allowedLevelFor, decide, redact, toolMetaProblem, type DataLevel, type Decision, type DecisionKind, type PolicyInput, type ToolDescriptor, type ToolKind } from './tool-policy.ts';
-export { GatewayRefusal, ToolBusService, createRuleInputGuard, passThroughGuard, ruleInputGuard, type ApprovalGateway, type ConnectorClaims, type ConnectorInvoker, type ConnectorResult, type DecisionEvents, type InputGuard, type PepDecisionPayload, type ToolCallResult, type ToolCatalog, type ToolContext, type ToolContextSource, type ToolWriteRecord, type ToolWriteStatus, type ToolWriteStore, type ToolWriteSweepSource, type WriteExecutor, type WriteOutcome } from './tool-bus.ts';
+export { ACCESS_POLICY, POLICY_PURPOSES, checkPolicy, isChecked, type AccessPolicy, type PurposeRule } from './access-policy.ts';
+export { DATA_LEVELS, DECISION_KINDS, HANDLE_LEVEL, REASON, IDENTIFYING_PARAM_WORDS, createPdp, identifyingArgsOf, normaliseParamName, redact, undeclaredIdentifyingParamNames, rulePdp, toolMetaProblem, type DataLevel, type Decision, type DecisionKind, type Pdp, type PolicyInput, type Scope, type ToolDescriptor, type ToolKind } from './tool-policy.ts';
+export { GatewayRefusal, ToolBusService, createRuleInputGuard, passThroughGuard, ruleInputGuard, type ApprovalGateway, type BreakGlassLookup, type ConnectorClaims, type ConnectorInvoker, type ConnectorResult, type DecisionEvents, type InputGuard, type PepDecisionPayload, type ToolCallResult, type ToolCatalog, type ToolContext, type ToolContextSource, type ToolWriteRecord, type ToolWriteStatus, type ToolWriteStore, type ToolWriteSweepSource, type WriteExecutor, type WriteOutcome } from './tool-bus.ts';
 export { HandleService, type HandleCollector, type HandleRow, type HandleStore } from './entity-handles.ts';
 export { compileFormats, idCardCheckDigit, scanRequest, type EgressHit, type IdentifierFormat } from './egress-guard.ts';
 export { DEFAULT_MODEL, GatewayError, ModelGatewayService, type GatewayAuth, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type ResolvedRoute, type UsageOutcome, type UsageRow, type UsageSink } from './model-gateway.ts';
@@ -90,3 +94,33 @@ export {
   type SsoMemberRecord,
   type SsoMemberStore,
 } from './oidc-login.ts';
+export {
+  GRANT_MAX_MINUTES,
+  GRANT_REQUEST_DAILY_LIMIT,
+  GRANT_MIN_MINUTES,
+  MAX_GRANT_ROLES,
+  SPACE_GRANT_STATUSES,
+  SpaceGrantService,
+  checkFreeText,
+  grantableRolesOf,
+  type GrantSweepSource,
+  type SpaceGrantEndReason,
+  type SpaceGrantRecord,
+  type SpaceGrantStatus,
+  type SpaceGrantStore,
+  type SpaceGrantView,
+} from './space-grants.ts';
+export {
+  BREAK_GLASS_DAILY_LIMIT,
+  BreakGlassService,
+  type BreakGlassEndReason,
+  type BreakGlassListFilter,
+  type BreakGlassRecord,
+  type BreakGlassReport,
+  type BreakGlassReportRow,
+  type BreakGlassStore,
+  type BreakGlassSweepSource,
+  type ReviewOutcome,
+  type ReviewStatus,
+} from './break-glass.ts';
+export { InProcessTodoHub, MAX_TODO_STREAMS_PER_MEMBER, TodoNotifier, type TodoKind, type TodoRecipients, type TodoSignals } from './todo-signals.ts';

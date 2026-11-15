@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { ZodRawShape, z } from 'zod';
-import { forbiddenTool, toolMetaProblem, type DataLevel, type ToolKind } from '@guling/core';
+import { IDENTIFYING_PARAM_WORDS, forbiddenTool, normaliseParamName, toolMetaProblem, undeclaredIdentifyingParamNames, type DataLevel, type ToolKind } from '@guling/core';
 import { TokenError, type ServiceTokenSigner, type VerifiedClaims } from '@guling/crypto';
 
 /** Who is calling: taken only from the verified service token (never from tool arguments). */
@@ -50,6 +50,14 @@ export interface ConnectorDefinition {
 export const CONNECTOR_NAME = /^[a-z][a-z0-9-]{1,30}$/;
 export const TOOL_NAME = /^[a-z][a-z0-9_]{0,47}$/;
 const TOKEN_SUBJECT = 'data-plane';
+
+/** The shared word list and normalisation live in core (also used at the data plane's catalog intake). */
+export { IDENTIFYING_PARAM_WORDS, normaliseParamName };
+
+/** Parameters whose normalised name contains an identifying word but that are not declared in `handleParams`. */
+export function undeclaredIdentifyingParams(t: Pick<ConnectorTool, 'inputSchema' | 'handleParams'>): string[] {
+  return undeclaredIdentifyingParamNames(Object.keys(t.inputSchema), t.handleParams);
+}
 const BODY_LIMIT = 64 * 1024;
 
 /** Problems with a definition, or [] (also checked by the bus at intake; failing early helps developers). */
@@ -65,6 +73,8 @@ export function definitionProblems(def: Pick<ConnectorDefinition, 'name' | 'tool
     const problem = toolMetaProblem(metaOf(t));
     if (problem !== undefined) out.push(`${t.name}: ${problem}`);
     for (const param of Object.keys(t.handleParams ?? {})) if (!Object.hasOwn(t.inputSchema, param)) out.push(`${t.name}: handle parameter ${param} is not in the input schema`);
+    // Spec 017 AC4: research calls with any value in an identifying parameter are denied by the bus — only if declared.
+    for (const param of undeclaredIdentifyingParams(t)) out.push(`${t.name}: parameter ${param} looks identifying; declare it in handleParams (or rename it)`);
   }
   return out;
 }

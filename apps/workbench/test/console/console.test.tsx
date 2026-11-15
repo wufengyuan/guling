@@ -15,21 +15,21 @@ import { admin } from '../../src/api/admin.ts';
 import { SPACE, SPACE2, me, mockApi, renderWith } from '../helpers.tsx';
 
 afterEach(() => vi.unstubAllGlobals());
-const withRoles = (tenantRoles: string[], spaces = me.spaces, platformAdmin = false) => ({ ...me, member: { ...me.member, tenantRoles, platformAdmin }, spaces });
+const withRoles = (tenantRoles: string[], spaces: { id: string; name: string; roles: string[] }[] = me.spaces, platformAdmin = false) => ({ ...me, member: { ...me.member, tenantRoles, platformAdmin }, spaces });
 const config = { presets: [], modelRoute: {}, toolAllowlist: {}, defaultScope: 'own', defaultPurpose: 'clinical' };
 const menuLabels = () => within(screen.getByRole('menu', { name: '管理菜单' })).getAllByRole('menuitem').map((i) => i.textContent);
 
 describe('REQ-CH-002 AC1 控制台入口与菜单', () => {
   it('shows menus by role: tenant admin, space owner, auditor', () => {
-    mockApi({ 'GET /api/admin/members': { body: [] }, 'GET /api/admin/spaces': { body: [] }, 'GET /api/admin/kernels': { body: { production: 'v', versions: ['v'] } }, 'GET /api/admin/audit?limit=50': { body: [] } });
+    mockApi({ 'GET /api/admin/members': { body: [] }, 'GET /api/admin/spaces': { body: [] }, 'GET /api/admin/kernels': { body: { production: 'v', versions: ['v'] } }, 'GET /api/admin/audit?limit=50': { body: [] }, 'GET /api/break-glass?review=pending&limit=200': { body: [] } });
     const { unmount } = renderWith(<ConsoleApp me={withRoles(['tenant_admin']) as never} />);
-    expect(menuLabels()).toEqual(['成员', '空间', '模型目录', '内核实例']);
+    expect(menuLabels()).toEqual(['成员', '空间', '访问授权', '模型目录', '内核实例']);
     unmount();
     const owner = renderWith(<ConsoleApp me={withRoles([], [{ id: SPACE, name: '心内科', roles: ['space_owner'] }]) as never} />);
-    expect(menuLabels()).toEqual(['我负责的空间', '模型目录']);
+    expect(menuLabels()).toEqual(['我负责的空间', '访问授权', '模型目录', '紧急访问']);
     owner.unmount();
     renderWith(<ConsoleApp me={withRoles(['auditor'], []) as never} />);
-    expect(menuLabels()).toEqual(['审计']);
+    expect(menuLabels()).toEqual(['审计', '紧急访问']);
   });
 
   it('members without any management right see no console', () => {

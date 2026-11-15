@@ -178,3 +178,8 @@ adrs: [ADR-0019, ADR-0018]
 ## 验证方式
 
 `pnpm check`、`pnpm test:isolation`、`pnpm stack:up && pnpm stack:smoke`、`pnpm bench:pep`（默认与 `handles` 两个场景）、`pnpm e2e`。不改内核适配层，不跑 `test:contract`。
+
+## 修订记录（规格 017，2026-11-14）
+
+- research 的句柄参数不再解析：research 会话在声明的 `handleParams` 中带任何非空值（句柄、原始病历号、证件号、手机号、床位……）即被总线拒绝，连接器不被调用。
+- 声明义务扩大到所有能定位个人的参数（不只接受句柄的参数）；mcp-kit 以词表 `IDENTIFYING_PARAM_WORDS` 启发式检查未声明的标识类参数名并拒绝启动。

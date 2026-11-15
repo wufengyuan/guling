@@ -56,3 +56,12 @@ body {
 @keyframes gl-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @keyframes gl-pulse { 50% { box-shadow: 0 0 0 4px rgba(23, 63, 58, 0.15); } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+
+/* Spec 017: break-glass — red, impossible to miss. */
+.gl-break-glass { background: #a8071a; color: #fff; padding: 8px 16px; display: flex; align-items: center; gap: 12px; font-weight: 600; letter-spacing: 0.04em; }
+.gl-break-glass .gl-countdown { font-family: var(--mono); font-size: 15px; }
+.gl-mark { display: flex; gap: 8px; align-items: baseline; margin: 4px 0 14px 24px; color: #a8071a; font-size: 13px; }
+.gl-mark.is-start { font-weight: 600; }
+.gl-session-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #cf1322; margin-right: 6px; box-shadow: 0 0 0 3px rgba(207, 19, 34, 0.18); }
+.gl-row-overdue > td { background: #fff1f0 !important; }
+.gl-row-active > td { background: #fff7e6 !important; }

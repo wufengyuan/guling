@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ToolFailure, createConnector, definitionProblems, type CallerContext } from '../src/index.ts';
+import { IDENTIFYING_PARAM_WORDS, ToolFailure, normaliseParamName, createConnector, definitionProblems, type CallerContext } from '../src/index.ts';
 import { callToken, catalogToken, rpc, startTestConnector, testSigner } from '../src/testing.ts';
 
 const context: CallerContext = { tenantId: 't-1', spaceId: 's-1', memberId: 'm-1', sessionId: 'sess-1', purpose: 'clinical', scope: 'own' };
@@ -99,5 +99,22 @@ describe('REQ-DP-008 mcp-kit 连接器模板（规格 010 AC5/AC6）', () => {
     expect(definitionProblems({ name: 'lab', tools: [{ ...tool, name: 'read' }] }).join()).toMatch(/reserved/);
     expect(definitionProblems({ name: 'lab', tools: [{ ...tool, name: 'q', fieldLevels: { name: 'L3' } }] }).join()).toMatch(/above/);
     expect(() => createConnector({ name: 'lab', verifier: c.signer, tools: [{ ...tool, name: 'Bad-Name' }] })).toThrow();
+  });
+  it('REQ-TEN-005 refuses undeclared identifying parameters (spec 017 AC4 heuristic, shared word list)', () => {
+    expect(IDENTIFYING_PARAM_WORDS).toEqual(['patient', 'mrn', 'name', '姓名', 'bed', '床', 'visit', 'encounter', 'admission', '就诊', 'card', 'idcard', 'identity', 'phone', 'mobile', '身份证', '手机', '病历', '住院号']);
+    const tool = { name: 'q', title: 't', description: 'd', kind: 'read' as const, level: 'L1' as const, handler: () => '' };
+    // Declarable names: declaring them in handleParams is enough.
+    for (const param of ['patient_id', 'PatientID', 'wardName', 'id_card', 'visitNo', 'mobile', 'mrn', 'bedNo', 'encounter']) {
+      expect(definitionProblems({ name: 'lab', tools: [{ ...tool, inputSchema: { [param]: z.string() } }] }).join(), param).toMatch(/looks identifying/);
+      expect(definitionProblems({ name: 'lab', tools: [{ ...tool, level: 'L2' as const, handleParams: { [param]: 'patient' }, inputSchema: { [param]: z.string() } }] }), param).toEqual([]);
+    }
+    // Names that cannot be handle parameters (non-ASCII, separators) must be renamed.
+    for (const param of ['bed-no', '就诊号', '手机号码', '身份证', 'admission.date']) {
+      expect(definitionProblems({ name: 'lab', tools: [{ ...tool, inputSchema: { [param]: z.string() } }] }).join(), param).toMatch(/looks identifying/);
+    }
+    for (const param of ['ward', 'query', 'item', 'drug', 'dose', 'frequency', 'note', 'code', 'sessionId']) {
+      expect(definitionProblems({ name: 'lab', tools: [{ ...tool, inputSchema: { [param]: z.string() } }] }), param).toEqual([]);
+    }
+    expect(normaliseParamName('Id_Card-No. x')).toBe('idcardnox');
   });
 });

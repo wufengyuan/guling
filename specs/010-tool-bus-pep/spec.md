@@ -59,3 +59,4 @@ roadmap-step: 3.1
 ## 修订记录
 
 - 2026-11-14（规格 012）：AC1 目录同时收录 `_meta.guling.identifiers` / `handleParams`；AC3 裁剪时标识字段优先、换为句柄（按 L2），声明了标识的工具不走"级别允许即原样返回"的捷径；边界"非结构化结果原样返回"不适用于声明了标识的工具（改为拒绝），其错误文本一律隐藏。
+- 2026-11-14（规格 017，ADR-0022）：AC3 两处收紧——research 的写工具由 needs_approval 改为 deny；research 在工具声明的个体标识参数（`handleParams`）中带任何非空值即 deny（连接器不被调用）。用途 × 级别的对应改为版本化策略表 `ACCESS_POLICY`，数据范围改由 PDP 作为义务输出（连接器令牌的 `scope` 取自判定，紧急访问期间读为 `space`）；`executeWrite` 以待办保存的参数复核。

@@ -14,6 +14,9 @@ export const sessionDto = (s: SessionRecord) => ({
   title: s.title,
   createdAt: s.createdAt.toISOString(),
   expiresAt: s.expiresAt.toISOString(),
+  // Spec 017 AC15: the break-glass banner and the "used break-glass" mark.
+  breakGlass: s.breakGlass ? { id: s.breakGlass.id, sessionId: s.id, expiresAt: s.breakGlass.expiresAt.toISOString() } : null,
+  breakGlassUsed: s.breakGlassUsed === true,
 });
 
 type P = { sessionId: string; scope: InstructionScope; scopeId: string; instanceId: string; spaceId: string };

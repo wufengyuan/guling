@@ -1,6 +1,10 @@
 // jsdom gaps that antd relies on.
-import { afterEach } from 'vitest';
-import { cleanup } from '@testing-library/react';
+import { afterEach, vi } from 'vitest';
+import { cleanup, configure } from '@testing-library/react';
+
+// The web project runs many jsdom files in parallel: give async queries and tests room on a loaded machine.
+configure({ asyncUtilTimeout: 4000 });
+vi.setConfig({ testTimeout: 20_000 });
 
 afterEach(() => cleanup());
 

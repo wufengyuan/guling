@@ -132,10 +132,15 @@ describe('REQ-DP-002 经总线的分级效果（规格 011 AC4）', () => {
     expect(typeof search.total).toBe('number');
     for (const row of search.patients) for (const [k, v] of Object.entries(row)) expect(k === 'ward' ? v : String(v)).toMatch(k === 'ward' ? /^(C3|R2|E5)$/ : /^\[已裁剪：L[23]\]$/);
     for (const tool of ['lab_results', 'medication_orders', 'vital_signs', 'order_draft']) {
-      expect(await call(tool, { patient: patients[0]!.bed, drug: '药', dose: '1', frequency: 'qd' })).toMatchObject({ isError: true, text: '用途不允许访问该级别的数据' });
+      // Spec 017 AC4: the identifying-parameter rule comes before the level rule; without the argument, the level denies.
+      expect(await call(tool, { patient: patients[0]!.bed, drug: '药', dose: '1', frequency: 'qd' })).toMatchObject({ isError: true, text: '该用途不能按个体标识查询' });
+      expect(await call(tool, { drug: '药', dose: '1', frequency: 'qd' })).toMatchObject({ isError: true, text: '用途不允许访问该级别的数据' });
     }
-    // A connector error on a tool declaring identifiers is always withheld (spec 012 AC5).
-    expect(await call('patient_search', { ward: 'C3', query: 'x'.repeat(30) })).toEqual({ isError: true, text: '工具返回错误（详情已隐藏）' });
+    // Spec 017 AC4: research may not query by an individual identifier — any value in `query` is denied by the bus
+    // before the connector is called (raw record number, bed or handle alike).
+    for (const query of ['x'.repeat(30), patients[0]!.bed, patients[0]!.mrn]) {
+      expect(await call('patient_search', { ward: 'C3', query })).toEqual({ isError: true, text: '该用途不能按个体标识查询' });
+    }
     // Research: record numbers would be handles, but handles are L2 — redacted.
     expect(JSON.parse((await call('patient_search')).text).patients[0].mrn).toBe('[已裁剪：L2]');
   });

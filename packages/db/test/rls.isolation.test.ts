@@ -241,7 +241,11 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
     // expires_at is not writable by the application role; the owner ages the row.
     await db.withOwner((tx) => tx.query("update sessions set expires_at = now() - interval '1 second' where id = $1", [expired.session]));
     const sweepIds = async () => new Map((await db.withPlatform(async (tx) => (await tx.query<{ id: string; reason: string }>('select id, reason from ops_sessions_to_close(1000)')).rows)).map((r) => [r.id, r.reason]));
+    // Spec 017 review L4: a session whose member has neither membership nor a valid grant is due as well.
     let found = await sweepIds();
+    expect(found.get(healthy.session)).toBe('access-ended');
+    await db.withOwner((tx) => tx.query("insert into space_members (tenant_id, space_id, member_id, roles) values ($1, $2, $3, '{member}') on conflict do nothing", [T.b.id, ids.spaceB, ids.memberB]));
+    found = await sweepIds();
     expect(found.get(expired.session)).toBe('expired');
     expect(found.has(healthy.session)).toBe(false);
     await db.withTenant(T.b.id, (tx) => tx.query("update members set status = 'disabled' where id = $1", [ids.memberB]));
@@ -251,6 +255,7 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
     for (const [t, s] of [[T.a.id, expired.session], [T.b.id, ofDisabled.session], [T.b.id, healthy.session]] as const) {
       await db.withTenant(t, (tx) => tx.query("update sessions set status = 'closed' where id = $1", [s]));
     }
+    await db.withOwner((tx) => tx.query('delete from space_members where space_id = $1 and member_id = $2', [ids.spaceB, ids.memberB]));
   });
 
   it('expired kernel credentials are rejected', async () => {
@@ -295,7 +300,7 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
     );
     expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_model_instance', 'auth_tool_context', 'auth_web_session']);
     const ops = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select p.proname, coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname like 'ops\\_%' group by p.proname")).rows);
-    expect(ops).toHaveLength(4); // + ops_stale_tool_writes (spec 010)
+    expect(ops).toHaveLength(6); // + ops_stale_tool_writes (spec 010), ops_space_grants_to_expire, ops_break_glass_to_end (spec 017)
     expect(ops.every((o) => o.pub === false)).toBe(true);
     const reg = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname = 'register_handle_key' group by p.proname")).rows);
     expect(reg).toEqual([{ pub: false }]);

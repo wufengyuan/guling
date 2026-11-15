@@ -33,10 +33,22 @@ channels:
       sessionClosed: { $ref: '#/components/messages/sessionClosed' }
       approvalRequested: { $ref: '#/components/messages/approvalRequested' }
       approvalResolved: { $ref: '#/components/messages/approvalResolved' }
+      breakGlassStarted: { $ref: '#/components/messages/breakGlassStarted' }
+      breakGlassEnded: { $ref: '#/components/messages/breakGlassEnded' }
+  todoEvents:
+    address: /api/me/todo-events
+    description: |
+      成员级事件流（规格 017 AC17）：只推送信号 `todo.changed`，工作台据此重新拉取对应列表；不带 `id`，不续传。
+      每 15 秒注释心跳 `: ping` 并复核登录状态，失效即断开。推送失败不影响业务（列表接口是事实来源，30 秒拉取兜底）。
+    messages:
+      todoChanged: { $ref: '#/components/messages/todoChanged' }
 operations:
   receiveSessionEvents:
     action: receive
     channel: { $ref: '#/channels/sessionEvents' }
+  receiveTodoEvents:
+    action: receive
+    channel: { $ref: '#/channels/todoEvents' }
 components:
   messages:
     sessionStarted: { name: session.started, payload: { type: object, properties: { purpose: { type: string } } } }
@@ -81,6 +93,7 @@ components:
           reason: { type: string }
           redacted: { type: integer, description: 被裁剪的字段数 }
           approvalId: { type: string, format: uuid }
+          breakGlass: { type: boolean, description: 本次读工具的数据范围因紧急访问被提升（规格 017；只在提升时出现，界面显示红色"紧急访问"标签） }
     sessionRecovering: { name: session.recovering, summary: "内核实例异常，正在原地重启并恢复会话（规格 009）；非终止事件", payload: { type: object, properties: { reason: { type: string } } } }
     sessionRecovered: { name: session.recovered, summary: "会话已恢复；崩溃时进行中的一轮未完成（规格 009）；非终止事件", payload: { type: object, properties: { reason: { type: string } } } }
     sessionClosed: { name: session.closed, payload: { type: object, properties: { reason: { type: string } } } }
@@ -106,3 +119,29 @@ components:
           status: { type: string, enum: [answered, approved, rejected, expired], description: '会话结束时的取消只写审计，不产生本事件' }
           answer: { type: string }
           delivered: { type: boolean, description: '结果是否已排入会话（会话已结束或队列已满时为 false）。投递成功时，带 `origin: approval` 的 `user.message` 排在本事件之前' }
+    breakGlassStarted:
+      name: break-glass.started
+      summary: "紧急访问开始（规格 017）；本会话读工具的数据范围在到期前提升为全空间"
+      payload:
+        type: object
+        required: [breakGlassId, expiresAt]
+        properties:
+          breakGlassId: { type: string, format: uuid }
+          expiresAt: { type: string, format: date-time }
+    breakGlassEnded:
+      name: break-glass.ended
+      summary: "紧急访问结束（规格 017）；界面提示新建会话（紧急访问期间取得的数据仍在本会话中）"
+      payload:
+        type: object
+        required: [breakGlassId, reason]
+        properties:
+          breakGlassId: { type: string, format: uuid }
+          reason: { type: string, enum: [user, expired, session-closed, disabled, cap-lowered] }
+    todoChanged:
+      name: todo.changed
+      summary: "待办中心某类来源有变化（规格 017 AC17）；只是信号，不含名称、理由与标识"
+      payload:
+        type: object
+        required: [kind]
+        properties:
+          kind: { type: string, enum: [space-grant, break-glass-review] }

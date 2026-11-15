@@ -11,9 +11,27 @@ export interface SpaceConfig {
   toolAllowlist: Record<string, string[]>;
   defaultScope: 'own' | 'space';
   defaultPurpose: Purpose;
+  /** Break-glass duration cap in minutes (spec 017 AC11); 0 = not allowed in this space. */
+  breakGlassMaxMinutes: number;
+  /** Whether members of other spaces may request a temporary grant (spec 017 AC7); default no. */
+  grantRequestsAllowed: boolean;
 }
 
-export const DEFAULT_SPACE_CONFIG: SpaceConfig = { presets: [], modelRoute: {}, toolAllowlist: {}, defaultScope: 'own', defaultPurpose: 'clinical' };
+export const DEFAULT_SPACE_CONFIG: SpaceConfig = { presets: [], modelRoute: {}, toolAllowlist: {}, defaultScope: 'own', defaultPurpose: 'clinical', breakGlassMaxMinutes: 0, grantRequestsAllowed: false };
+
+/** Upper bound of `breakGlassMaxMinutes` (spec 017 AC11). */
+export const BREAK_GLASS_MAX_MINUTES = 240;
+
+/** Normalised break-glass cap of a stored config: anything but an integer 0–240 counts as 0 (spec 017 AC6). */
+export function breakGlassCapOf(raw: Record<string, unknown>): number {
+  const v = raw.breakGlassMaxMinutes;
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= BREAK_GLASS_MAX_MINUTES ? v : 0;
+}
+
+/** Counts active members holding the tenant auditor role (spec 017: break-glass needs a reviewer). */
+export interface AuditorDirectory {
+  countActiveAuditors(tenantId: string, excludingMemberId?: string): Promise<number>;
+}
 
 /** Reserved key inside `spaces.config`: written only by setSpaceKernel. */
 const RESERVED = ['kernelVersion'] as const;
@@ -132,7 +150,15 @@ function normaliseConfig(raw: Record<string, unknown>): SpaceConfig {
     if (!isStringArray(tools)) throw new DomainError('invalid', '工具白名单的值必须是工具名列表');
     toolAllowlist[role] = [...tools];
   }
-  return { presets: isStringArray(c.presets) ? [...c.presets] : [], modelRoute, toolAllowlist, defaultScope: c.defaultScope, defaultPurpose: c.defaultPurpose };
+  return {
+    presets: isStringArray(c.presets) ? [...c.presets] : [],
+    modelRoute,
+    toolAllowlist,
+    defaultScope: c.defaultScope,
+    defaultPurpose: c.defaultPurpose,
+    breakGlassMaxMinutes: breakGlassCapOf(c),
+    grantRequestsAllowed: c.grantRequestsAllowed === true,
+  };
 }
 
 /** The stored configuration with defaults filled in (tool bus PEP, spec 010). */
@@ -155,8 +181,10 @@ export class ConsoleService {
   private readonly auditQuery: AuditQueryStore;
   private readonly audit: AuditSink;
   private readonly tx: Transactor;
+  private readonly auditors: AuditorDirectory | undefined;
 
-  constructor(deps: { configs: SpaceConfigStore; models: ModelCatalogStore; auditQuery: AuditQueryStore; audit: AuditSink; tx?: Transactor }) {
+  constructor(deps: { configs: SpaceConfigStore; models: ModelCatalogStore; auditQuery: AuditQueryStore; audit: AuditSink; tx?: Transactor; auditors?: AuditorDirectory }) {
+    this.auditors = deps.auditors;
     this.configs = deps.configs;
     this.models = deps.models;
     this.auditQuery = deps.auditQuery;
@@ -180,6 +208,10 @@ export class ConsoleService {
       if (row.revision !== input.revision) throw new DomainError('conflict', '配置已被他人修改，请刷新后重试');
       // Rebuild from known keys only: nothing else (reserved keys included) reaches the stored config.
       const config: SpaceConfig = normaliseConfig(input.config as unknown as Record<string, unknown>);
+      // Spec 017 AC11: nobody could review break-glass access without an auditor (no directory = none known).
+      if (config.breakGlassMaxMinutes > 0 && (this.auditors === undefined || (await this.auditors.countActiveAuditors(p.tenantId)) < 1)) {
+        throw new DomainError('conflict', '租户内没有状态正常的审计员，不能开启紧急访问', { publicCode: 'no-auditor' });
+      }
       const banned = Object.values(config.toolAllowlist).flat().filter(forbiddenTool);
       if (banned.length > 0) throw new DomainError('invalid', `平台禁止在空间中开放这些工具：${[...new Set(banned)].join('、')}`);
       const refs = [...new Set([config.modelRoute.orchestrator, config.modelRoute.executor].filter((n): n is string => n !== undefined))];

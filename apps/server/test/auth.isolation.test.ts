@@ -134,7 +134,8 @@ describe('REQ-TEN-001 / REQ-TEN-002 租户隔离与权限（真实数据库）',
     // The doctor sees their space, cannot administer, cannot enter other spaces.
     const docCookie = cookieOf(await login(A.code, 'dr-li', 'doctor-password-1'));
     const me = await app.inject({ method: 'GET', url: '/api/me', headers: { cookie: docCookie } });
-    expect(me.json().spaces).toEqual([{ id: spaceId, name: '心内科', roles: ['member', 'doctor'] }]);
+    // Spec 017 AC1: the space's default purpose and scope, break-glass cap and grant expiry come with each space.
+    expect(me.json().spaces).toEqual([{ id: spaceId, name: '心内科', roles: ['member', 'doctor'], defaultPurpose: 'clinical', defaultScope: 'own', breakGlassMaxMinutes: 0, grantExpiresAt: null }]);
     expect((await app.inject({ method: 'PUT', url: '/api/me/space', headers: { cookie: docCookie }, payload: { spaceId } })).statusCode).toBe(204);
     const forbidden = await app.inject({ method: 'POST', url: '/api/admin/spaces', headers: { cookie: docCookie }, payload: { name: 'x' } });
     expect([forbidden.statusCode, forbidden.json().message]).toEqual([403, '没有权限执行该操作']);

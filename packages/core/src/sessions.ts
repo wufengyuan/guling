@@ -26,6 +26,18 @@ export interface SessionRecord {
   title: string | null;
   createdAt: Date;
   expiresAt: Date;
+  /** Break-glass access in progress (spec 017 AC15); filled by stores that know it. */
+  breakGlass?: { id: string; expiresAt: Date } | null;
+  /** The session ever used break-glass access. */
+  breakGlassUsed?: boolean;
+}
+
+/** Break-glass hooks of session closing (spec 017 AC14), attached after construction (no construction cycle). */
+export interface SessionBreakGlass {
+  /** Inside the close transaction (ADR-0016 exception path): ends the open record; returns its id. */
+  endForSession(tenantId: string, sessionId: string): Promise<{ id: string; reason: string } | undefined>;
+  /** After commit, before the session's terminal event. */
+  ended(tenantId: string, sessionId: string, ended: { id: string; reason: string }): Promise<void>;
 }
 
 export interface SessionStore {
@@ -40,7 +52,10 @@ export interface SessionStore {
   activeOnInstance(tenantId: string, instanceId: string): Promise<SessionRecord[]>;
 }
 
-/** Cross-tenant list of active sessions that must close (expired, or member/space/tenant no longer active). */
+/**
+ * Cross-tenant list of starting or active sessions that must close (expired; member, space or tenant no longer active;
+ * or the member can no longer enter the space: no membership and no valid grant, spec 017).
+ */
 export interface SessionSweepSource {
   toClose(limit: number): Promise<{ tenantId: string; id: string; reason: 'expired' | 'access-ended' }[]>;
 }
@@ -151,6 +166,7 @@ export class SessionService {
   private sweeper: ReturnType<typeof setInterval> | undefined;
   private readonly permissionWindows = new Map<string, { since: number; suppressed: number }>();
   private readonly endedListeners: ((tenantId: string, sessionId: string) => Promise<void> | void)[] = [];
+  private breakGlass: SessionBreakGlass | undefined;
   /** Sessions being resumed after an in-place instance restart (spec 009); `done` resolves with the outcome. */
   private readonly recovering = new Map<string, { instanceId: string; done: Promise<boolean>; settle: (ok: boolean) => void }>();
 
@@ -188,6 +204,11 @@ export class SessionService {
       recovering: (tenantId, instanceId) => this.onRecovering(tenantId, instanceId),
       recovered: (tenantId, instanceId, driver) => this.onRecovered(tenantId, instanceId, driver),
     });
+  }
+
+  /** Spec 017: closing a session ends its break-glass access in the same transaction. */
+  attachBreakGlass(hooks: SessionBreakGlass): void {
+    this.breakGlass = hooks;
   }
 
   /** Whether the session is being resumed after an in-place instance restart. */
@@ -591,12 +612,23 @@ export class SessionService {
     // Only the caller that actually moves the row to closed releases the slot (concurrent closes, expiry).
     // Revoke first, in its own transaction (it must not be rolled back with a failed status write).
     await this.credentials.revokeSession(s.tenantId, s.id);
+    let breakGlassEnded: { id: string; reason: string } | undefined;
     const transitioned = await this.tx.inTenant(s.tenantId, async () => {
       if (!(await this.store.setStatus(s.tenantId, s.id, 'closed', [s.status]))) return false;
       await auditOrAlert(this.audit, { type: 'session.closed', tenantId: s.tenantId, actor, target: s.id, after: { reason } }, this.log);
+      // Spec 017 AC14: break-glass ends with the session (exception path). A failure here must not keep the session
+      // open: it is alerted and the sweep ends the record (the session is no longer active).
+      if (this.breakGlass !== undefined) {
+        try {
+          breakGlassEnded = await this.breakGlass.endForSession(s.tenantId, s.id);
+        } catch (error) {
+          this.log({ level: 'alert', event: 'break-glass.end-failed', tenantId: s.tenantId, sessionId: s.id, error: String(error) });
+        }
+      }
       return true;
     });
     if (!transitioned) return;
+    if (breakGlassEnded !== undefined) await this.breakGlass?.ended(s.tenantId, s.id, breakGlassEnded).catch(() => undefined);
     const driver = this.pool.driverOf(s.instanceId);
     if (driver && s.kernelSessionId && s.status === 'active') await driver.closeSession(s.kernelSessionId).catch(() => undefined);
     if (s.kernelSessionId) this.byKernelSession.delete(mapKey(s.instanceId, s.kernelSessionId));
@@ -609,6 +641,26 @@ export class SessionService {
   }
 
   /**
+   * Closes exactly these sessions (spec 017: the ones whose credentials a grant's end just revoked); later sessions are
+   * untouched. Each close takes effect on its own; failures are alerted. Returns how many were closed.
+   */
+  async closeSessions(tenantId: string, sessionIds: readonly string[], reason: 'grant-ended'): Promise<number> {
+    const text = reason === 'grant-ended' ? '临时授权已结束，会话已关闭' : '会话已关闭';
+    let closed = 0;
+    for (const id of new Set(sessionIds)) {
+      try {
+        const s = await this.store.get(tenantId, id);
+        if (s === undefined || (s.status !== 'active' && s.status !== 'starting')) continue;
+        await this.closeRecord(s, text, 'system');
+        closed++;
+      } catch (error) {
+        this.log({ level: 'alert', event: 'session.close-failed', tenantId, sessionId: id, error: String(error) });
+      }
+    }
+    return closed;
+  }
+
+  /**
    * Closes active sessions that expired or whose member, space or tenant is no longer active (spec 003 AC4b):
    * frees their instance slots so drained instances can stop. Returns how many were closed.
    */
@@ -618,8 +670,9 @@ export class SessionService {
     for (const item of await this.sweepSource.toClose(limit)) {
       try {
         const s = await this.store.get(item.tenantId, item.id);
-        if (s === undefined || s.status !== 'active') continue;
-        await this.closeRecord(s, item.reason === 'expired' ? '会话已到期，请新建会话' : '账号或空间已停用，会话已关闭', 'system');
+        // Starting sessions too (spec 017 review L4): a member who lost access must not keep a session being opened.
+        if (s === undefined || (s.status !== 'active' && s.status !== 'starting')) continue;
+        await this.closeRecord(s, item.reason === 'expired' ? '会话已到期，请新建会话' : '账号或空间已停用、或已无权进入该空间，会话已关闭', 'system');
         closed++;
       } catch (error) {
         this.log({ level: 'alert', event: 'session.sweep-failed', tenantId: item.tenantId, sessionId: item.id, error: String(error) });

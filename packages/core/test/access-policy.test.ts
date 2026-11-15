@@ -1,0 +1,230 @@
+// Spec 017 AC2–AC6 (REQ-TEN-005, REQ-DP-002, NFR-SEC-003): the declarative access policy, cell by cell.
+// The expectation table below is written independently of access-policy.ts; any change to either needs a security
+// review (arc42 8.3) and a version bump on both sides.
+import { describe, expect, it } from 'vitest';
+import * as core from '../src/index.ts';
+import { ACCESS_POLICY, checkPolicy, createPdp, isChecked, redact, rulePdp, type AccessPolicy, type DataLevel, type PolicyInput, type ToolDescriptor } from '../src/index.ts';
+
+/** Policy version the expectation table describes. */
+const EXPECTED_POLICY_VERSION = 1;
+
+const R = { ALLOW: '允许', REDACT: '超出可见级别的字段已裁剪', APPROVAL: '写操作需要用户确认', LEVEL: '用途不允许访问该级别的数据', WRITE: '该用途不允许写操作' };
+type Shape = 'F0' | 'F1' | 'F2' | 'F3';
+const SHAPES: Record<Shape, Partial<ToolDescriptor>> = {
+  F0: {},
+  F1: { fieldLevels: { total: 'L1' } },
+  F2: { fieldLevels: { detail: 'L2' } },
+  F3: { identifiers: { id: 'patient' } },
+};
+/** Shapes per tool level: a field level is never above the tool level. */
+const DECLARATIONS: [DataLevel, Shape][] = [
+  ['L0', 'F0'],
+  ['L1', 'F0'], ['L1', 'F1'],
+  ['L2', 'F0'], ['L2', 'F1'], ['L2', 'F2'], ['L2', 'F3'],
+  ['L3', 'F0'], ['L3', 'F1'], ['L3', 'F2'], ['L3', 'F3'],
+];
+
+type Cell = [decision: string, reason: string];
+const allow: Cell = ['allow', R.ALLOW];
+const redacted: Cell = ['redact', R.REDACT];
+const approval: Cell = ['needs_approval', R.APPROVAL];
+const level: Cell = ['deny', R.LEVEL];
+const noWrite: Cell = ['deny', R.WRITE];
+
+/** clinical and qc_audit share the rules (each tested on its own). key `${level}·${shape}` → [read, write]. */
+const L2_PURPOSE: Record<string, [Cell, Cell]> = {
+  'L0·F0': [allow, approval],
+  'L1·F0': [allow, approval], 'L1·F1': [allow, approval],
+  'L2·F0': [allow, approval], 'L2·F1': [allow, approval], 'L2·F2': [allow, approval], 'L2·F3': [allow, approval],
+  'L3·F0': [level, level],
+  'L3·F1': [redacted, approval], 'L3·F2': [redacted, approval], 'L3·F3': [redacted, approval],
+};
+const RESEARCH: Record<string, [Cell, Cell]> = {
+  'L0·F0': [allow, noWrite],
+  'L1·F0': [allow, noWrite], 'L1·F1': [allow, noWrite],
+  'L2·F0': [level, level], 'L2·F1': [redacted, noWrite], 'L2·F2': [level, level], 'L2·F3': [level, level],
+  'L3·F0': [level, level], 'L3·F1': [redacted, noWrite], 'L3·F2': [level, level], 'L3·F3': [level, level],
+};
+const EXPECTED: Record<'clinical' | 'qc_audit' | 'research', Record<string, [Cell, Cell]>> = { clinical: L2_PURPOSE, qc_audit: L2_PURPOSE, research: RESEARCH };
+
+const tool = (over: Partial<ToolDescriptor> = {}): ToolDescriptor => ({ name: 'his_q', connector: 'his', tool: 'q', title: 'q', kind: 'read', level: 'L1', ...over });
+const scope = (over: Partial<PolicyInput['scope']> = {}): PolicyInput['scope'] => ({ space: 'own', breakGlass: false, breakGlassElapsedSeconds: 0, breakGlassMinutes: 0, breakGlassCap: 0, regularMember: true, viaGrant: false, ...over });
+const input = (over: Partial<PolicyInput> = {}): PolicyInput => ({ tool: tool(), roles: ['doctor'], toolAllowlist: { doctor: ['his_q'] }, purpose: 'clinical', executor: false, identifyingArgs: false, scope: scope(), ...over });
+
+describe('REQ-TEN-005 用途 × 级别 × 类别矩阵全覆盖（规格 017 AC2）', () => {
+  it('the expectation table describes the current policy version', () => {
+    expect(ACCESS_POLICY.version).toBe(EXPECTED_POLICY_VERSION);
+  });
+
+  let cells = 0;
+  for (const purpose of ['clinical', 'qc_audit', 'research'] as const) {
+    for (const [lvl, shape] of DECLARATIONS) {
+      for (const kind of ['read', 'write'] as const) {
+        const [decision, reason] = EXPECTED[purpose][`${lvl}·${shape}`]![kind === 'read' ? 0 : 1];
+        cells++;
+        it(`REQ-TEN-005 ${purpose} · ${lvl} · ${shape} · ${kind} → ${decision}`, () => {
+          const d = rulePdp(input({ purpose, tool: tool({ level: lvl, kind, ...SHAPES[shape] }) }));
+          expect([d.decision, d.reason]).toEqual([decision, reason]);
+          expect(d.allowedLevel).toBe(purpose === 'research' ? 'L1' : 'L2');
+          expect(d.policy).toBe(EXPECTED_POLICY_VERSION);
+        });
+      }
+    }
+  }
+  it('enumerates exactly 66 cells', () => expect(cells).toBe(66));
+
+  it('L3 is never open to the kernel: no purpose allows above kernelMaxLevel, which is at most L2', () => {
+    expect(ACCESS_POLICY.kernelMaxLevel).toBe('L2');
+    for (const rule of Object.values(ACCESS_POLICY.purposes)) expect(['L0', 'L1', 'L2']).toContain(rule.maxLevel);
+  });
+});
+
+// The identifier column needs the handle callback: without it identifiers are redacted at L3 and the L2 handle rule is untested.
+const handle = (type: string, raw: string) => `h_${type}_${raw.length}`;
+
+describe('REQ-TEN-005 字段裁剪表（规格 017 AC3）', () => {
+  const t = tool({ level: 'L3', fieldLevels: { a: 'L0', b: 'L1', c: 'L2', d: 'L3' }, identifiers: { e: 'patient' } });
+  const value = { a: 'va', b: 'vb', c: 'vc', d: 'vd', e: 'SYN00000001' };
+  const table: Record<'clinical' | 'qc_audit' | 'research', Record<string, string>> = {
+    clinical: { a: 'va', b: 'vb', c: 'vc', d: '[已裁剪：L3]', e: 'h_patient_11' },
+    qc_audit: { a: 'va', b: 'vb', c: 'vc', d: '[已裁剪：L3]', e: 'h_patient_11' },
+    research: { a: 'va', b: 'vb', c: '[已裁剪：L2]', d: '[已裁剪：L3]', e: '[已裁剪：L2]' },
+  };
+  for (const purpose of ['clinical', 'qc_audit', 'research'] as const) {
+    it(`REQ-TEN-005 ${purpose}`, () => {
+      const allowed = ACCESS_POLICY.purposes[purpose].maxLevel;
+      expect(redact(value, t, allowed, handle).value).toEqual(table[purpose]);
+    });
+  }
+});
+
+describe('REQ-TEN-005 矩阵之前的规则与顺序（规格 017 AC4）', () => {
+  const builtin = tool({ name: 'ask_user', connector: null, tool: 'ask_user', level: 'L0' });
+
+  it('1. platform built-in tools are allowed for every purpose, before everything else', () => {
+    for (const purpose of ['clinical', 'qc_audit', 'research', 'unknown']) expect(rulePdp(input({ purpose, tool: builtin, executor: true, toolAllowlist: {}, scope: scope({ space: 'bogus' }) })).decision).toBe('allow');
+  });
+
+  it('2. executor sessions are denied connector tools (before the forbidden list)', () => {
+    expect(rulePdp(input({ executor: true, tool: tool({ name: 'x_bash', connector: 'x', tool: 'bash' }) })).reason).toBe('执行者会话尚未开放数据工具');
+  });
+
+  it('3. the platform-forbidden list (before the allowlist)', () => {
+    expect(rulePdp(input({ tool: tool({ name: 'x_bash', connector: 'x', tool: 'bash' }), toolAllowlist: {} })).reason).toBe('平台禁止开放此工具');
+  });
+
+  it('4. effective roles must be on the allowlist (before purpose and scope checks)', () => {
+    expect(rulePdp(input({ roles: ['nurse'], purpose: 'unknown' })).reason).toBe('空间未对你的角色开放此工具');
+    // Grant roles are part of the effective roles.
+    expect(rulePdp(input({ roles: ['member', 'doctor'] })).decision).toBe('allow');
+  });
+
+  it('5. unknown purpose or defaultScope → 服务暂不可用 (own keys only)', () => {
+    for (const purpose of ['unknown', 'constructor', '__proto__', 'toString']) expect(rulePdp(input({ purpose })).reason).toBe('服务暂不可用');
+    for (const space of ['all', '', 'OWN', 'null']) expect(rulePdp(input({ scope: scope({ space }) })).reason).toBe('服务暂不可用');
+  });
+
+  it('6. research: identifying arguments are denied before the level rule; clinical and qc_audit are not affected', () => {
+    expect(rulePdp(input({ purpose: 'research', identifyingArgs: true, tool: tool({ level: 'L3' }) })).reason).toBe('该用途不能按个体标识查询');
+    expect(rulePdp(input({ purpose: 'clinical', identifyingArgs: true })).decision).toBe('allow');
+    expect(rulePdp(input({ purpose: 'qc_audit', identifyingArgs: true })).decision).toBe('allow');
+  });
+
+  it('identifyingArgsOf: any non-empty value in a declared parameter; null, undefined and empty string are empty', () => {
+    const t = tool({ handleParams: { patient: 'patient' } });
+    expect(core.identifyingArgsOf(t, { patient: 'SYN1' })).toBe(true);
+    expect(core.identifyingArgsOf(t, { patient: 0 })).toBe(true);
+    expect(core.identifyingArgsOf(t, { patient: false })).toBe(true);
+    expect(core.identifyingArgsOf(t, { patient: null, other: 'SYN1' })).toBe(false);
+    expect(core.identifyingArgsOf(t, { patient: '' })).toBe(false);
+    expect(core.identifyingArgsOf(t, {})).toBe(false);
+    expect(core.identifyingArgsOf(tool(), { patient: 'SYN1' })).toBe(false);
+  });
+});
+
+describe('REQ-TEN-006 / REQ-TEN-007 数据范围义务表（规格 017 AC5）', () => {
+  const bg = (over: Partial<PolicyInput['scope']> = {}) => scope({ breakGlass: true, breakGlassMinutes: 30, breakGlassCap: 60, breakGlassElapsedSeconds: 0, ...over });
+  const cases: [string, Partial<PolicyInput>, 'own' | 'space', boolean][] = [
+    ['read, default own', {}, 'own', false],
+    ['read, default space', { scope: scope({ space: 'space' }) }, 'space', false],
+    ['read, break-glass, clinical, regular member', { scope: bg() }, 'space', true],
+    ['read, break-glass, default already space', { scope: bg({ space: 'space' }) }, 'space', false],
+    ['write, break-glass', { tool: tool({ kind: 'write' }), scope: bg() }, 'own', false],
+    ['write, default space', { tool: tool({ kind: 'write' }), scope: scope({ space: 'space' }) }, 'space', false],
+    ['read, break-glass, qc_audit', { purpose: 'qc_audit', scope: bg() }, 'own', false],
+    ['read, break-glass, research', { purpose: 'research', scope: bg() }, 'own', false],
+    ['read, break-glass, not a regular member', { scope: bg({ regularMember: false }) }, 'own', false],
+    ['read, break-glass, with a grant', { scope: bg({ viaGrant: true }) }, 'own', false],
+    ['read, break-glass, cap 0', { scope: bg({ breakGlassCap: 0 }) }, 'own', false],
+    ['read, break-glass, elapsed just below the duration', { scope: bg({ breakGlassElapsedSeconds: 30 * 60 - 0.001 }) }, 'space', true],
+    ['read, break-glass, elapsed equals the duration', { scope: bg({ breakGlassElapsedSeconds: 30 * 60 }) }, 'own', false],
+    ['read, break-glass, cap lowered below the elapsed time', { scope: bg({ breakGlassCap: 10, breakGlassElapsedSeconds: 10 * 60 }) }, 'own', false],
+    ['read, break-glass, cap lowered but not yet reached', { scope: bg({ breakGlassCap: 10, breakGlassElapsedSeconds: 10 * 60 - 1 }) }, 'space', true],
+    ['read, break-glass, elapsed not a number', { scope: bg({ breakGlassElapsedSeconds: Number.NaN }) }, 'own', false],
+    ['read, no break-glass record', { scope: scope({ breakGlassMinutes: 30, breakGlassCap: 60 }) }, 'own', false],
+  ];
+  for (const [label, over, expected, raised] of cases) {
+    it(`REQ-TEN-007 ${label} → ${expected}${raised ? ' (raised)' : ''}`, () => {
+      const d = rulePdp(input(over));
+      expect([d.scope, d.scopeRaised]).toEqual([expected, raised]);
+    });
+  }
+
+  it('an executor never raises (it is denied connector tools anyway)', () => {
+    const d = rulePdp(input({ executor: true, scope: bg() }));
+    expect([d.decision, d.scope, d.scopeRaised]).toEqual(['deny', 'own', false]);
+  });
+});
+
+const valid = (): AccessPolicy => structuredClone({ version: 1, kernelMaxLevel: 'L2', purposes: { clinical: { maxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: true }, qc_audit: { maxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: false }, research: { maxLevel: 'L1', write: 'deny', handleArgs: 'deny', breakGlass: false } } }) as AccessPolicy;
+
+describe('NFR-SEC-003 策略自检、冻结与登记（规格 017 AC6）', () => {
+  const broken: [string, (p: any) => void][] = [
+    ['missing purpose', (p) => delete p.purposes.research],
+    ['extra purpose', (p) => (p.purposes.marketing = p.purposes.research)],
+    ['inherited purpose only', (p) => (p.purposes = Object.assign(Object.create({ research: p.purposes.research }), { clinical: p.purposes.clinical, qc_audit: p.purposes.qc_audit }))],
+    ['unknown level', (p) => (p.purposes.clinical.maxLevel = 'L5')],
+    ['maxLevel above kernelMaxLevel', (p) => (p.purposes.research.maxLevel = 'L3')],
+    ['kernelMaxLevel above L2', (p) => { p.kernelMaxLevel = 'L3'; }],
+    ['unknown kernelMaxLevel', (p) => { p.kernelMaxLevel = 'L9'; }],
+    ['unknown write rule', (p) => (p.purposes.clinical.write = 'allow')],
+    ['unknown handleArgs rule', (p) => (p.purposes.research.handleArgs = 'maybe')],
+    ['breakGlass not boolean', (p) => (p.purposes.clinical.breakGlass = 'yes')],
+    ['extra rule key', (p) => (p.purposes.clinical.scope = 'space')],
+    ['version zero', (p) => (p.version = 0)],
+    ['version not an integer', (p) => (p.version = 1.5)],
+    ['extra top-level key', (p) => (p.override = true)],
+  ];
+  for (const [label, mutate] of broken) {
+    it(`NFR-SEC-003 checkPolicy refuses: ${label}`, () => {
+      const p = valid();
+      mutate(p);
+      expect(() => checkPolicy(p)).toThrow(/invalid access policy/);
+      expect(isChecked(p)).toBe(false);
+    });
+  }
+
+  it('NFR-SEC-003 the policy is deep-frozen and registered', () => {
+    expect(isChecked(ACCESS_POLICY)).toBe(true);
+    expect(Object.isFrozen(ACCESS_POLICY)).toBe(true);
+    expect(Object.isFrozen(ACCESS_POLICY.purposes)).toBe(true);
+    expect(Object.isFrozen(ACCESS_POLICY.purposes.research)).toBe(true);
+    expect(() => {
+      (ACCESS_POLICY.purposes.research as { maxLevel: string }).maxLevel = 'L2';
+    }).toThrow(TypeError);
+  });
+
+  it('NFR-SEC-003 an unregistered policy cannot be evaluated (a structurally equal copy is not registered)', () => {
+    expect(() => createPdp(structuredClone(ACCESS_POLICY))).toThrow(/not registered/);
+    expect(() => createPdp({ ...ACCESS_POLICY })).toThrow(/not registered/);
+    const own = checkPolicy(valid());
+    expect(createPdp(own)(input()).decision).toBe('allow');
+  });
+
+  it('NFR-SEC-003 the raw decide function is not exported; only rulePdp and createPdp', () => {
+    expect('decide' in core).toBe(false);
+    expect('allowedLevelFor' in core).toBe(false);
+    expect(typeof core.rulePdp).toBe('function');
+    expect(typeof core.createPdp).toBe('function');
+  });
+});

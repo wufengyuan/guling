@@ -6,19 +6,23 @@ import { KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/
 import {
   ApprovalService,
   AuthService,
+  BreakGlassService,
   ConsoleService,
   CredentialService,
   DEFAULT_APPROVAL_TIMEOUTS,
   DEFAULT_MODEL,
   DomainError,
   EventLog,
+  InProcessTodoHub,
   InstructionService,
   LocalIdentityProvider,
   OidcLoginService,
   RateLimiter,
   RuntimePool,
   SessionService,
+  SpaceGrantService,
   TenancyService,
+  TodoNotifier,
   WebSessionService,
   WorkspaceService,
   routeKeyOf,
@@ -37,7 +41,12 @@ import {
 import { Ed25519TokenSigner, mintModelToken } from '@guling/crypto';
 import {
   Database,
+  PgAccessDirectory,
   PgApprovalStore,
+  PgBreakGlassStore,
+  PgBreakGlassSweepSource,
+  PgGrantSweepSource,
+  PgSpaceGrantStore,
   PgAuditQueryStore,
   PgModelCatalogStore,
   PgSpaceConfigStore,
@@ -204,7 +213,9 @@ export function composeServices(
   const webSessions = new WebSessionService(new PgWebSessionStore(db));
   const credentials = new CredentialService(new PgCredentialStore(db));
   const tenancyRepo = new PgTenancyRepo(db);
-  const tenancy = new TenancyService({ repo: tenancyRepo, sessions: webSessions, credentials, audit, tx });
+  const grantStore = new PgSpaceGrantStore(db);
+  // Membership supersedes an open grant or request in the same transaction (spec 017 AC10).
+  const tenancy = new TenancyService({ repo: tenancyRepo, sessions: webSessions, credentials, audit, tx, grants: grantStore });
   const tenants = new PgTenantDirectory(db);
   const oidcConfig = runtime.oidc ?? { providers: [], allowInsecure: false };
   const providers = new Map<string, OidcProvider>(
@@ -233,6 +244,7 @@ export function composeServices(
     const space = (await tenancy.spacesOf(tenantId)).find((s) => s.id === spaceId);
     return space?.kernelVersion ?? kernels.productionVersion();
   };
+  const sessionStore = new PgSessionStore(db);
   const sessions = new SessionService({
     audit,
     tx,
@@ -241,7 +253,7 @@ export function composeServices(
     tenancy,
     workspace: new WorkspaceService(runtime.workspaceRoot, runtime.fs ?? nodeWorkspaceFs, instructionStore),
     credentials,
-    store: new PgSessionStore(db),
+    store: sessionStore,
     events: new EventLog(new PgEventStore(db)),
     log,
     sweepSource: new PgSessionSweepSource(db),
@@ -268,6 +280,39 @@ export function composeServices(
     writeSweepSource: new PgToolWriteSweepSource(db),
     executor: new DataPlaneWriteExecutor(runtime.dataPlaneInternalUrl, signer),
   });
+  // Spec 017: temporary grants, break-glass access, to-do signals (single replica, in-process).
+  const directory = new PgAccessDirectory(db);
+  const todo = new InProcessTodoHub();
+  const notifier = new TodoNotifier({ signals: todo, recipients: directory, log });
+  const grants = new SpaceGrantService({
+    store: grantStore,
+    spaces: tenancyRepo,
+    configs: spaceConfigs,
+    credentials,
+    sessions,
+    owners: directory,
+    notifier,
+    sweepSource: new PgGrantSweepSource(db),
+    audit,
+    tx,
+    log,
+  });
+  tenancy.onGrantsSuperseded((tenantId, spaceId, memberId) => void notifier.grantChanged(tenantId, spaceId, memberId));
+  const breakGlassStore = new PgBreakGlassStore(db);
+  const breakGlass = new BreakGlassService({
+    store: breakGlassStore,
+    sessions: sessionStore,
+    events: sessions.events,
+    tenancy,
+    configs: spaceConfigs,
+    auditors: directory,
+    notifier,
+    sweepSource: new PgBreakGlassSweepSource(db),
+    audit,
+    tx,
+    log,
+  });
+  sessions.attachBreakGlass(breakGlass);
   const reconcileTenantRoutes = async (tenantId: string) => {
     const spaces = (await tenancy.spacesOf(tenantId)).filter((s) => s.status === 'active');
     // Profiles are per space now (spec 013: the model route is part of the profile).
@@ -308,9 +353,10 @@ export function composeServices(
       credentials,
       instructions: new InstructionService(instructionStore, { audit, tx, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
       audit,
-      console: new ConsoleService({ configs: new PgSpaceConfigStore(db), models: new PgModelCatalogStore(db), auditQuery: new PgAuditQueryStore(db), audit, tx }),
+      console: new ConsoleService({ configs: new PgSpaceConfigStore(db), models: new PgModelCatalogStore(db), auditQuery: new PgAuditQueryStore(db), audit, tx, auditors: directory }),
       runtime: { pool, reconcileTenantRoutes, kernels: () => ({ production: kernels.productionVersion(), versions: kernels.versions() }) },
       internalVerifier: Ed25519TokenSigner.fromPem(DATA_PLANE_KID, undefined, runtime.dataPlanePublicKeyPem),
+      access: { grants, breakGlass, todo, spaceConfig: async (tenantId, spaceId) => (await spaceConfigs.read(tenantId, spaceId))?.raw },
     },
   };
 }

@@ -21,6 +21,8 @@ export const EVENT_TYPES = [
   'session.closed',
   'approval.requested',
   'approval.resolved',
+  'break-glass.started',
+  'break-glass.ended',
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];
@@ -41,14 +43,21 @@ export interface Payloads {
   usage: { used?: number; size?: number };
   'permission.requested': { title?: string; decision?: 'rejected' | 'cancelled' };
   'kernel.unknown': { kind?: string; raw?: unknown };
-  'pep.decision': { tool: string; decision: 'allow' | 'redact' | 'deny' | 'needs_approval'; reason: string; redacted?: number; approvalId?: string };
+  'pep.decision': { tool: string; decision: 'allow' | 'redact' | 'deny' | 'needs_approval'; reason: string; redacted?: number; approvalId?: string; breakGlass?: boolean };
   'session.interrupted': { reason?: string };
   'session.recovering': { reason?: string };
   'session.recovered': { reason?: string };
   'session.closed': { reason?: string };
   'approval.requested': { approvalId: string; kind: 'question' | 'write'; title: string; question: string; options?: string[]; expiresAt: string };
   'approval.resolved': { approvalId: string; status: ApprovalOutcome; answer?: string; delivered: boolean };
+  'break-glass.started': { breakGlassId: string; expiresAt: string };
+  'break-glass.ended': { breakGlassId: string; reason: 'user' | 'expired' | 'session-closed' | 'disabled' | 'cap-lowered' };
 }
 
 /** One event as received over SSE: `seq` is the SSE id; every payload carries `at`. */
 export type SessionEvent = { [K in EventType]: { seq: number; type: K; at: string } & Payloads[K] }[EventType];
+
+// Member-level to-do stream (spec 017 AC17, AsyncAPI channel `todoEvents`): a signal to refetch, nothing more.
+export const TODO_EVENT_TYPES = ['todo.changed'] as const;
+export const TODO_KINDS = ['space-grant', 'break-glass-review'] as const;
+export type TodoKind = (typeof TODO_KINDS)[number];

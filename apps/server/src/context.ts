@@ -5,6 +5,9 @@ import {
   DomainError,
   type ApprovalService,
   type AuthService,
+  type BreakGlassService,
+  type InProcessTodoHub,
+  type SpaceGrantService,
   type ConsoleService,
   type AuditSink,
   type CredentialService,
@@ -50,6 +53,14 @@ export interface ServerDeps {
   };
   /** Verifies the data plane's internal service tokens (spec 010, ADR-0018). */
   internalVerifier: ServiceTokenSigner;
+  /** Temporary grants, break-glass access and to-do signals (spec 017). */
+  access: {
+    grants: SpaceGrantService;
+    breakGlass: BreakGlassService;
+    todo: InProcessTodoHub;
+    /** Stored space configuration (members cannot read it through the console; getMe exposes a few keys). */
+    spaceConfig(tenantId: string, spaceId: string): Promise<Record<string, unknown> | undefined>;
+  };
 }
 
 export interface ServerOptions {

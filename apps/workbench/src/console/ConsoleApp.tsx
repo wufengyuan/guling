@@ -1,24 +1,45 @@
-import { Empty, Layout, Menu } from 'antd';
-import { useState } from 'react';
-import type { Me } from '../api/client.ts';
+import { useQuery } from '@tanstack/react-query';
+import { Badge, Empty, Layout, Menu } from 'antd';
+import { useState, type ReactNode } from 'react';
+import { api, type Me } from '../api/client.ts';
 import { consoleAccess } from '../api/admin.ts';
 import { AuditPage } from './AuditPage.tsx';
+import { BreakGlassPage } from './BreakGlassPage.tsx';
+import { GrantsPage } from './GrantsPage.tsx';
 import { InstancesPage } from './InstancesPage.tsx';
 import { MembersPage } from './MembersPage.tsx';
 import { ModelsPage } from './ModelsPage.tsx';
 import { SpacesPage } from './SpacesPage.tsx';
 
-type Page = 'members' | 'spaces' | 'models' | 'instances' | 'audit';
+type Page = 'members' | 'spaces' | 'grants' | 'models' | 'instances' | 'audit' | 'break-glass';
 
 /** Spec 007 AC1: menu by role (display only — the server decides every request). Loaded lazily. */
 export default function ConsoleApp({ me }: { me: Me }) {
   const access = consoleAccess(me);
-  const items: { key: Page; label: string }[] = [
+  // Spec 017 AC16: break-glass reviews are for tenant auditors; owners see their spaces' records read-only.
+  const reviewer = me.member.tenantRoles.includes('auditor');
+  const owner = access.ownedSpaces.length > 0;
+  const pending = useQuery({ queryKey: ['break-glass', 'pending'], queryFn: () => api.breakGlassList('pending'), enabled: reviewer });
+  const overdue = (pending.data ?? []).filter((r) => r.overdue).length;
+  const items: { key: Page; label: ReactNode }[] = [
     ...(access.admin ? [{ key: 'members' as const, label: '成员' }] : []),
-    ...(access.admin || access.ownedSpaces.length > 0 ? [{ key: 'spaces' as const, label: access.admin ? '空间' : '我负责的空间' }] : []),
-    ...(access.admin || access.ownedSpaces.length > 0 ? [{ key: 'models' as const, label: '模型目录' }] : []),
+    ...(access.admin || owner ? [{ key: 'spaces' as const, label: access.admin ? '空间' : '我负责的空间' }] : []),
+    ...(access.admin || owner ? [{ key: 'grants' as const, label: '访问授权' }] : []),
+    ...(access.admin || owner ? [{ key: 'models' as const, label: '模型目录' }] : []),
     ...(access.admin ? [{ key: 'instances' as const, label: '内核实例' }] : []),
     ...(access.auditor ? [{ key: 'audit' as const, label: '审计' }] : []),
+    ...(reviewer || owner
+      ? [
+          {
+            key: 'break-glass' as const,
+            label: (
+              <Badge count={overdue} size="small" offset={[10, 0]} data-testid="break-glass-menu-count">
+                紧急访问
+              </Badge>
+            ),
+          },
+        ]
+      : []),
   ];
   const fromHash = location.hash.replace(/^#\/console\/?/, '') as Page;
   const [page, setPage] = useState<Page | undefined>(items.some((i) => i.key === fromHash) ? fromHash : items[0]?.key);
@@ -38,6 +59,8 @@ export default function ConsoleApp({ me }: { me: Me }) {
         {page === 'models' ? <ModelsPage canManage={access.admin} tenantId={me.tenantId} /> : null}
         {page === 'instances' ? <InstancesPage /> : null}
         {page === 'audit' ? <AuditPage /> : null}
+        {page === 'grants' ? <GrantsPage /> : null}
+        {page === 'break-glass' ? <BreakGlassPage canReview={reviewer} /> : null}
       </Layout.Content>
     </Layout>
   );

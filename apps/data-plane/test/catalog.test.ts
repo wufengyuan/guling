@@ -5,6 +5,8 @@ import { RegistryCatalog, validateRegistrations } from '../src/catalog.ts';
 const signer = Ed25519TokenSigner.generate('data-plane');
 const tool = (name: string, guling: unknown, extra: Record<string, unknown> = {}) => ({ name, title: name, description: 'd', inputSchema: { type: 'object' }, _meta: { guling }, ...extra });
 
+const schema = (props: Record<string, unknown>) => ({ inputSchema: { type: 'object', properties: props } });
+
 function catalogWith(lists: Record<string, unknown[] | Error>) {
   const tokens: { url: string; claims: unknown }[] = [];
   const logs: Record<string, unknown>[] = [];
@@ -59,6 +61,20 @@ describe('REQ-DP-001 工具目录（规格 010 AC1）', () => {
     await catalog.refresh();
     expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'his_find']);
     expect(catalog.get('his_find')).toMatchObject({ identifiers: { 'items[].mrn': 'patient' }, handleParams: { patient: 'patient' } });
+  });
+
+  it('REQ-TEN-005 tools with an undeclared identifying-looking top-level parameter are skipped at intake (spec 017 AC4)', async () => {
+    const { catalog, logs } = catalogWith({
+      his: [
+        tool('by_patient', { kind: 'read', level: 'L1' }, schema({ patient_id: { type: 'string' } })),
+        tool('by_bed', { kind: 'read', level: 'L1' }, schema({ bedNo: { type: 'string' } })),
+        tool('declared', { kind: 'read', level: 'L2', handleParams: { patient_id: 'patient' } }, schema({ patient_id: { type: 'string' } })),
+        tool('plain', { kind: 'read', level: 'L1' }, schema({ ward: { type: 'string' }, item: { type: 'string' } })),
+      ],
+    });
+    await catalog.refresh();
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'his_declared', 'his_plain']);
+    expect(logs.filter((l) => l.event === 'catalog.tool-skipped' && String(l.problem).startsWith('undeclared identifying parameter'))).toHaveLength(2);
   });
 
   it('REQ-DP-005 tools whose title, description or schema carry instructions are not listed (spec 014 AC3)', async () => {

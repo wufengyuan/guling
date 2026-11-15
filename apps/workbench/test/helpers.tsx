@@ -30,7 +30,9 @@ export class FakeEventSource {
   static CONNECTING = 0;
   static OPEN = 1;
   static CLOSED = 2;
+  /** The latest session stream; the member-level to-do stream (spec 017) is kept apart in `todo`. */
   static last: FakeEventSource | undefined;
+  static todo: FakeEventSource | undefined;
   readyState = 1;
   listeners = new Map<string, (e: Event) => void>();
   onopen: (() => void) | null = null;
@@ -38,7 +40,8 @@ export class FakeEventSource {
   url: string;
   constructor(url: string) {
     this.url = url;
-    FakeEventSource.last = this;
+    if (url === '/api/me/todo-events') FakeEventSource.todo = this;
+    else FakeEventSource.last = this;
   }
   addEventListener(type: string, fn: (e: Event) => void) {
     this.listeners.set(type, fn);
@@ -63,8 +66,8 @@ export const me = {
   tenantId: '11111111-1111-4111-8111-111111111111',
   currentSpaceId: SPACE,
   spaces: [
-    { id: SPACE, name: '心内科', roles: ['member'] },
-    { id: SPACE2, name: '神经内科', roles: ['member'] },
+    { id: SPACE, name: '心内科', roles: ['member'], defaultPurpose: 'clinical', defaultScope: 'own', breakGlassMaxMinutes: 0, grantExpiresAt: null },
+    { id: SPACE2, name: '神经内科', roles: ['member'], defaultPurpose: 'clinical', defaultScope: 'own', breakGlassMaxMinutes: 0, grantExpiresAt: null },
   ],
 };
 export const session = (over: Record<string, unknown> = {}) => ({
@@ -76,6 +79,8 @@ export const session = (over: Record<string, unknown> = {}) => ({
   title: null,
   createdAt: '2026-11-13T00:00:00Z',
   expiresAt: '2026-11-20T00:00:00Z',
+  breakGlass: null,
+  breakGlassUsed: false,
   ...over,
 });
 export const approval = (over: Record<string, unknown> = {}) => ({
@@ -94,3 +99,54 @@ export const approval = (over: Record<string, unknown> = {}) => ({
   decidedAt: null,
   ...over,
 });
+
+// Spec 017 fixtures (synthetic).
+export const grant = (over: Record<string, unknown> = {}) => ({
+  id: '88888888-8888-4888-8888-888888888888',
+  spaceId: SPACE,
+  spaceName: '心内科',
+  memberId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  memberLogin: 'wang',
+  memberDisplayName: '王医生',
+  reason: '会诊需要查看心内科的检验结果',
+  durationMinutes: 240,
+  status: 'pending',
+  endReason: null,
+  roles: null,
+  grantableRoles: ['member', 'consultant'],
+  requestedAt: '2026-11-15T00:00:00Z',
+  requestExpiresAt: new Date(Date.now() + 23 * 3600_000).toISOString(),
+  decidedAt: null,
+  startsAt: null,
+  expiresAt: null,
+  endedAt: null,
+  ...over,
+});
+export const report = (over: Record<string, unknown> = {}) => ({
+  id: '99999999-9999-4999-8999-999999999999',
+  sessionId: '55555555-5555-4555-8555-555555555555',
+  spaceId: SPACE,
+  spaceName: '心内科',
+  memberId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+  memberLogin: 'zhao',
+  memberDisplayName: '赵医生',
+  reason: '急诊抢救，查看全病区检验',
+  reviewNote: null,
+  minutes: 30,
+  startedAt: '2026-11-15T00:00:00Z',
+  expiresAt: '2026-11-15T00:30:00Z',
+  endedAt: '2026-11-15T00:20:00Z',
+  endReason: 'user',
+  active: false,
+  reviewStatus: 'pending',
+  reviewedBy: null,
+  reviewedAt: null,
+  overdue: true,
+  capSetBySelf: false,
+  reviewerAuditorSince: null,
+  reviewerRecentAuditor: false,
+  recentCount: 1,
+  limitHits: 0,
+  ...over,
+});
+

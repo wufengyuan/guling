@@ -56,6 +56,7 @@ related: [REQ-DP-001, REQ-DP-002, REQ-DP-003, REQ-DP-008, REQ-TEN-006, REQ-APR-0
   - 残余风险 R17：服务令牌在 app 网络上明文传输、有效期内可重放（写执行接口要求一次性 `jti`，其余接口不要求）；不可信的连接器也在 app 网络上（注：步骤 3.2 起 compose 中的连接器改在内部网络 `connectors`，只与 data-plane 相连，见规格 011；data-plane ↔ server 的令牌仍在 app 网络上明文传输）。4.6 以 mTLS / NetworkPolicy 消除。
 
 - 注（步骤 3.3，规格 012 / ADR-0019）：句柄化与字段裁剪在同一遍历中完成；调用连接器之前先解析声明参数中的句柄。
+- 注（步骤 4.2，规格 017 / ADR-0022）：PDP 成为同步函数端口（`ToolBusService` 的 `pdp` 选项只供故障注入测试，生产组合根不注入，使用 `rulePdp`）；策略为版本化的声明式数据 `ACCESS_POLICY`；PDP 输出判定、允许级别、数据范围义务与策略版本，PEP 校验输出取值与范围一致性，越界即拒绝；连接器服务令牌的 `scope` 取自判定；`auth_tool_context`（迁移 0015 重建）合并有效临时授权与紧急访问，仍为一次查询。
 
 ## 验证方式
 

@@ -129,6 +129,8 @@ export interface components {
             reason: string;
             redacted?: number;
             approvalId?: components["schemas"]["Id"];
+            /** @description 本次读工具的数据范围因紧急访问被提升（规格 017；只在提升时出现） */
+            breakGlass?: boolean;
         };
     };
     responses: {

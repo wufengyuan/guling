@@ -33,10 +33,10 @@ class MemoryTenancy implements TenancyRepo {
   async createSpace(tenantId: string, name: string) { const s: Space = { id: `s-${this.spaces.size + 1}`, tenantId, name, status: 'active', configRevision: 1 }; this.spaces.set(s.id, s); return s; }
   async setSpaceStatus(_t: string, id: string, status: 'active' | 'disabled') { const s = this.spaces.get(id); if (s) s.status = status; return s; }
   async setSpaceKernel(_t: string, id: string, v: string) { const s = this.spaces.get(id); if (s) s.kernelVersion = v; return s; }
-  async spaceRolesOf(_t: string, memberId: string) {
-    const out = new Map<string, string[]>();
-    for (const [k, v] of this.roles) { const [s, m] = k.split('/'); if (m === memberId) out.set(s!, v); }
-    return out;
+  async spaceAccessOf(_t: string, memberId: string) {
+    const roles = new Map<string, string[]>();
+    for (const [k, v] of this.roles) { const [s, m] = k.split('/'); if (m === memberId) roles.set(s!, v); }
+    return { roles, memberships: new Set(roles.keys()), grants: new Map() };
   }
   async listSpaceMembers(_t: string, spaceId: string) { return [...this.roles].filter(([k]) => k.startsWith(`${spaceId}/`)).map(([k, roles]) => ({ spaceId, memberId: k.split('/')[1]!, roles })); }
   async putSpaceMember(_t: string, spaceId: string, memberId: string, roles: string[]) { this.roles.set(`${spaceId}/${memberId}`, roles); return { spaceId, memberId, roles }; }
@@ -162,5 +162,47 @@ describe('REQ-TEN-003 成员单点登录开关（规格 016 AC6）', () => {
     await svc.setMemberSso(admin, a.id, true);
     await svc.setMemberTenantRoles(admin, a.id, ['auditor']);
     expect(repo.members.get(a.id)!.ssoEnabled).toBe(true);
+  });
+});
+
+describe('REQ-TEN-006 正式成员关系取代临时授权（规格 017 AC10）', () => {
+  it('REQ-TEN-006 putSpaceMember ends the open grant in the same transaction and audits space-grant.superseded; credentials stay', async () => {
+    const repo = new MemoryTenancy();
+    const events: AuditEvent[] = [];
+    const ended: string[] = [];
+    const notified: string[] = [];
+    const credStore = new MemoryCredentialStore();
+    const svc = new TenancyService({
+      repo,
+      sessions: new WebSessionService(new MemoryWebSessionStore()),
+      credentials: new CredentialService(credStore),
+      audit: { record: (e) => void events.push(e) },
+      grants: { endActiveFor: async (_t, s, m) => (ended.push(`${s}/${m}`), [{ id: 'g-1' }]) },
+    });
+    svc.onGrantsSuperseded((_t, s, m) => void notified.push(`${s}/${m}`));
+    const admin: Principal = { tenantId: 't1', memberId: 'admin', platformAdmin: false, tenantRoles: ['tenant_admin'], spaceRoles: new Map() };
+    const space = await svc.createSpace(admin, 'cardio');
+    const m = await svc.createMember(admin, { login: 'bob', displayName: 'Bob' });
+    const cred = await new CredentialService(credStore).issue({ tenantId: 't1', memberId: m.id, spaceId: space.id, sessionId: 'x', instanceId: 'i', parentSessionId: null });
+    await svc.putSpaceMember(admin, space.id, m.id, ['doctor']);
+    expect(ended).toEqual([`${space.id}/${m.id}`]);
+    expect(events.at(-1)).toMatchObject({ type: 'space-grant.superseded', actor: 'admin', target: 'g-1', after: { endReason: 'superseded' } });
+    expect(notified).toEqual([`${space.id}/${m.id}`]);
+    expect((await new CredentialService(credStore).verify(cred, 'i')).ok).toBe(true);
+  });
+
+  it('REQ-TEN-006 an audit failure of the supersession fails the whole change (general rule)', async () => {
+    const repo = new MemoryTenancy();
+    const svc = new TenancyService({
+      repo,
+      sessions: new WebSessionService(new MemoryWebSessionStore()),
+      credentials: new CredentialService(new MemoryCredentialStore()),
+      audit: { record: (e) => { if (e.type === 'space-grant.superseded') throw new DomainError('unavailable', '审计暂不可用'); } },
+      grants: { endActiveFor: async () => [{ id: 'g-1' }] },
+    });
+    const admin: Principal = { tenantId: 't1', memberId: 'admin', platformAdmin: false, tenantRoles: ['tenant_admin'], spaceRoles: new Map() };
+    const space = await svc.createSpace(admin, 'cardio');
+    const m = await svc.createMember(admin, { login: 'bob', displayName: 'Bob' });
+    await expect(svc.putSpaceMember(admin, space.id, m.id, ['doctor'])).rejects.toMatchObject({ status: 503 });
   });
 });

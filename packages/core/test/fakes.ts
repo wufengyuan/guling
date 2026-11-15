@@ -24,6 +24,16 @@ export class MemoryCredentialStore implements CredentialStore {
   async revokeAllForMember(_t: string, memberId: string) {
     for (const r of this.rows.values()) if (r.memberId === memberId) r.revoked = true;
   }
+  async revokeForMemberSpace(_t: string, memberId: string, spaceId: string) {
+    const out = new Set<string>();
+    for (const r of this.rows.values()) {
+      if (r.memberId === memberId && r.spaceId === spaceId && !r.revoked) {
+        r.revoked = true;
+        out.add(r.parentSessionId ?? r.sessionId);
+      }
+    }
+    return [...out];
+  }
 }
 
 export class MemoryWebSessionStore implements WebSessionStore {
