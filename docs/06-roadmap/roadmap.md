@@ -69,9 +69,11 @@ status: approved (autonomous, 2026-11-13)
 |---|---|---|---|---|
 | 4.1 ∥ | Keycloak SSO（profile `sso`）、IdP 适配器、登录审计；认证改在请求体解析之前（`onRequest`）——未认证的畸形请求当前得 400 而非 401（3.6 安全审查 L4） | REQ-TEN-003 | SSO 登录全流程 | done |
 | 4.2 | 用途、数据级别、范围、临时授权、紧急访问；PDP 策略数据化（版本化的用途 × 级别 × 类别矩阵，ADR-0022；OPA 暂不引入） | REQ-TEN-005/006/007, REQ-DP-002 | 用途 × 级别矩阵全覆盖 | done |
-| 4.3 ∥ | OpenBao、信封加密（含 `sessions.title`、`session_events.payload`、`approvals` 自由文本列与 `tool_writes.args` / `result` 的列级加密，消除 R12）、非对称令牌、国密模式；OpenBao 动态数据库凭据与 data-plane 专用最小授权角色（消除 R18）；实体句柄密钥迁入 OpenBao、国密方案版本 2（新租户 HMAC-SM3 + SM4，存量租户句柄函数不变作为 NFR-CMP-001 显式例外，交密评确认），缓解 R19；模型网关按 `key_ref` 从 OpenBao 读模型密钥（按租户前缀授权）、`MODEL_TOKEN_KEY` 迁入 OpenBao、网关专用数据库角色 | REQ-OPS-004, NFR-CMP-001 | 国密模式全套测试通过 | todo |
+| 4.3a ∥ | OpenBao 生产形态（按服务认证与策略、平台密钥迁入 KV、快照与恢复演练）、实例模型凭据改 Ed25519 非对称签名（`MODEL_TOKEN_KEY` 退役）、审计检查点经 Transit 签名、服务专用数据库角色（轮换的固定角色，缩小 R18）、SeaweedFS gRPC mTLS 与 JWT（规格 019，ADR-0024；拆分见 `step-4.3-split.md`，偏离：固定角色轮换代替动态凭据、网关可读全部租户模型密钥） | REQ-OPS-004, REQ-MOD-001/002, NFR-SEC-001/002/003/005 | 不再挂载业务密钥文件；策略与列级授权矩阵隔离测试通过；封存与恢复演练通过 | todo |
+| 4.3b ∥ | 列级信封加密（R12 全部列）、DEK 生命周期、回填加固、句柄映射重加密、`guling-sessev-v2` 与检查点 `v: 2`（规格 020，ADR-0025；生产 4.5 之前的硬前置） | REQ-OPS-004 | R12 全部列以密文存储、回填与校验通过（见拆分说明） | todo |
+| 4.3c | 国密模式 `GULING_CRYPTO=sm`：SM2 / SM3 / SM4 套件、国标向量、单向切换与过渡、审计链 SM3、句柄方案 2（规格 021，ADR-0026） | REQ-OPS-004, NFR-CMP-001 | 国密模式全套测试通过 | todo |
 | 4.4 ∥ | 本地模型监督与注入防护、增量检查与缓存；准标识关联风险（R19 (b)）；NFR-PERF-003 20 并发会话基准（含规则部分）；出域规则对抗输入的耗时（3.6 安全复审 C3：128 KiB 对抗输入约 84 ms、4 MiB 约 3.1 s 同步阻塞——按组预计算长度、限制每条链的窗口工作量、超阈值移入 worker，加 4 MiB 对抗耗时测试）；模型网关后端按名称配置（域内 OpenAI 兼容推理与云端 OpenAI 兼容后端并存） | REQ-EGR-003, REQ-DP-005, NFR-SEC-004, NFR-PERF-003 | 达到 NFR-PERF-003 | todo |
-| 4.5 ∥ | WORM 归档、根哈希签名（含 `session_events` 每日摘要，消除 R14 的主要部分）、取证包、会话保留期 | REQ-AUD-003, REQ-SES-009 | 取证包可独立校验 | todo |
+| 4.5 ∥ | WORM 归档、根哈希签名（含 `session_events` 每日摘要，消除 R14 的主要部分）、取证包、会话保留期 | REQ-AUD-003, REQ-SES-009 | 取证包可独立校验 | doing |
 | 4.6 | Helm chart、NetworkPolicy、k3s；关闭 edge / dev-ports 出站（Linux ingress 网络关闭 masquerade 并实测、Kubernetes NetworkPolicy 只放行入站，R21）；单机生产 compose 覆盖文件（不含 dev-ports）；古灵会话 Cookie 与 OIDC 状态 Cookie 改用 `__Host-` 前缀（防兄弟主机写入，4.1 安全审查 L4）；生产 Keycloak（TLS、持久数据库）；CI 运行隔离套件与冒烟（隔离套件用独立数据库，不与运行中的本地栈共用） | REQ-OPS-002, REQ-EGR-001, NFR-SEC-001 | 模板 + schema 校验；网络测试；在无干扰环境复测 `pnpm bench:pep` 默认与 `BENCH_SCENARIO=handles` 两个场景（NFR-PERF-002；注意 3.6 起宿主到数据库多一跳 dev-ports 转发） | todo |
 | 4.7 ∥ | 可观测（profile `obs`）、成本报表；按空间 / 成员计量（先做内核侧实验：模型请求能否带会话信息） | REQ-OPS-005, REQ-MOD-003 | REQ-OPS-005 验收标准逐条验证 | todo |
 | 4.8 | 数据湖 MCP（L0–L3 视图） | REQ-DP-007 | 判定正确 | todo |
