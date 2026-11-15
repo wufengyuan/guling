@@ -11,7 +11,7 @@ status: draft
 | 子步骤 | 规格 | 内容 | 硬前置 | 主要决策 |
 |---|---|---|---|---|
 | 4.3a | [019](../../specs/019-openbao-secrets-db-roles/spec.md)（已批准） | OpenBao 生产形态；按服务认证与策略；平台密钥迁入 KV；快照与恢复演练；实例模型凭据改非对称签名（Transit）；检查点签名改 Transit；数据库静态角色口令轮换、SCRAM、所有者限来源；data-plane / 网关专用列级最小授权角色；SeaweedFS 4.53 gRPC mTLS 与 JWT；为每个租户创建 KEK | 4.2、4.5（规格 018，迁移 0017） | [ADR-0024](../02-architecture/adr/0024-openbao-production-secrets-db-roles.md) |
-| 4.3b | 020（待起草） | 列级信封加密（R12 全部列）、DEK 生命周期、回填（加固）、句柄映射重加密、`guling-sessev-v2` 与检查点 `v: 2`、指令哈希改租户 HMAC | 4.3a | [ADR-0025](../02-architecture/adr/0025-tenant-envelope-encryption.md) |
+| 4.3b | [020](../../specs/020-envelope-encryption/spec.md)（草案，审查中） | 列级信封加密（R12 全部列）、DEK 生命周期、回填（加固）、句柄映射重加密（独立的句柄 KEK `guling-handles-<id>` 与句柄 DEK 系列，在 data-plane 身份下执行，server 不可解）、`guling-sessev-v2` 与检查点 `v: 2`、指令哈希改租户 HMAC | 4.3a | [ADR-0025](../02-architecture/adr/0025-tenant-envelope-encryption.md) |
 | 4.3c | 021（待起草） | 国密模式 `GULING_CRYPTO=sm`：算法套件、SM2 实现、国标向量、各用途切换、单向切换与过渡、审计链 SM3、句柄方案 2、句柄 HMAC 密钥导入 Transit 的评估、密码机端口 | 4.3a、4.3b | [ADR-0026](../02-architecture/adr/0026-national-crypto-mode.md) |
 
 ## 各子步骤的完成标准
@@ -43,7 +43,7 @@ status: draft
 | 来源 | 条目 | 归属 |
 |---|---|---|
 | 规格 012 / ADR-0019 / R19 | 句柄主密钥迁入 OpenBao；server 不能读写映射表与指纹函数（R19 (e)）；备份改为快照 + 离线托管 | 4.3a |
-| 同上 | 映射表重加密（租户 DEK） | 4.3b |
+| 同上 | 映射表重加密（句柄专用 KEK 与 DEK 系列，data-plane 身份） | 4.3b |
 | 同上 | 国密方案 2、存量租户例外；HMAC 密钥导入 Transit 的选项 | 4.3c |
 | 规格 013 / ADR-0020 | 按 `key_ref` 从 OpenBao 读模型密钥；`MODEL_TOKEN_KEY` 退役（Transit 非对称签名）；网关专用数据库角色；后端请求禁止重定向（现有缺陷） | 4.3a |
 | 规格 016 | OIDC 客户端密钥、状态密钥、主体密钥迁入 OpenBao | 4.3a |
@@ -73,3 +73,4 @@ status: draft
   - 4.3b 回填作为生产 4.5 的闸门；
   - 推迟项归属补充（快照、KCV、句柄 HMAC 导入、网关重定向）。
 - 2026-11-15 复审后：规格 019 批准、ADR-0024 接受；偏离第 3 项（网关读全部租户模型密钥）已被接受；ADR-0025、ADR-0026 仍为 proposed（已按复审修订）。
+- 2026-11-15 规格 020 草案已起草（审查中）：4.3b 的句柄映射重加密改用独立的句柄 KEK `guling-handles-<id>` 与句柄 DEK 系列，只有 data-plane 能创建与解包，回填在 data-plane 身份下执行；推迟项归属相应修改。

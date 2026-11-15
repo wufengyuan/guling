@@ -1,8 +1,8 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-15
 related: [REQ-OPS-004, REQ-AUD-003, NFR-SEC-005, NFR-CMP-001, ADR-0016, ADR-0019, ADR-0023, ADR-0024, ADR-0026]
-amends: [ADR-0023, ADR-0019]
+amends: [ADR-0023, ADR-0019, ADR-0024]
 ---
 
 # ADR-0025 列级信封加密：每租户一个 Transit KEK、版本化的租户 DEK、绑定租户 / 表 / 列 / 行与密文头的附加数据，会话事件摘要改对密文计算
@@ -228,3 +228,94 @@ REQ-OPS-004 要求"按租户信封加密"。
   - **回填**：回填函数只授予一次性角色 `guling_backfill`，随明文列删除一起撤销；服务角色不能执行的测试；明文残留（死元组、WAL、旧备份）的处置程序。
   - **密钥使用**：可变列回滚限制；重新包装只由运维执行；租户停用与擦除时缓存失效；KEK 名称只由认证上下文构造；附加数据的规范形式；server 提前创建下一 DEK 版本，data-plane 无可用版本即拒绝。
   - **后果**：会话范围取证包只交出会话子密钥；泄露的 DEK 不可补救；加密擦除需要根令牌仪式。
+- 2026-11-15 按规格 020（[spec](../../../specs/020-envelope-encryption/spec.md) / [design](../../../specs/020-envelope-encryption/design.md)）起草时的修订（仍为 proposed；接受时并入正文）。修订文本如下：
+  - **DEK 版本与"提前创建"**："提前创建下一版本"改为：server 在当前版本预留达到预算的 80% 或启用满 80 天时创建下一版本，**新版本插入即成为当前版本**；`tenant_data_keys` 的插入触发器把更低版本的 `retired_at` 置为当前时间，当前版本即唯一 `retired_at` 为空的版本。版本号由触发器要求连续（小于等于现有最大值的插入交给 `on conflict do nothing`）。server 的维护任务覆盖全部租户（含已停用租户，供回填使用）；server 与 data-plane 的密钥环对非 `active` 租户拒绝加解密。
+  - **额度块**：65,536 改为 **4,096**（版本切换与进程重启作废的额度更少；预留往返仍可忽略）。预留只经 `security definer` 函数 `dek_reserve(版本)`，在独立短事务中执行、从不加入业务事务；版本已退役或已过 `not_after`（触发器设为 `created_at + 90 天`）即返回空。进程发现更高版本即作废旧版本剩余额度。
+  - **DEK 创建的审计**：DEK 行与审计 `crypto.dek-created`（版本、`alg`、KEK 版本、KCV）同一单独提交的事务，审计失败即不创建。
+  - **缓存失效**：每租户的当前版本与租户状态每 60 秒刷新一次；执行停用的 server 进程立即清除，其他进程 60 秒内失效。缓存每进程至多 10,000 项。
+  - **附加数据**：域字符串 `"guling-col-v1"` 与其后四个字段一样带 `u16 大端长度` 前缀；列名为逻辑名（明文列名，不是 `_enc`）。
+  - **会话子密钥的范围**：`sessions.title`、`session_events.payload`、`approvals` 四列、`tool_writes` 两列（会话取自 `approvals.session_id`）、`break_glass` 两列；`space_grants.reason` 与 `entity_handles.sealed` 直接用 DEK。
+  - **行键**："应用生成（uuid v7）"改为"应用以 `crypto.randomUUID()` 生成（v4，与现有代码一致）"；`sessions`、`space_grants`、`break_glass` 的 `id` 去掉数据库默认值。`session_events.seq` 冲突时重读最大值并**重新加密**（新 nonce）后重试，至多 3 次。
+  - **列约束**：密文列统一为 `octet_length between 34 and 50 + <明文上限字节>`（`alg 1` 与 `alg 2` 共用，4.3c 不改约束）；新写入的会话事件载荷上限 1 MiB（超出以占位载荷代替），约束上限 16 MiB 以容纳存量。
+  - **解密权限**：server 另有 Transit `hmac`（指令哈希）；回填窗口内另有一次性身份 `guling-backfill`（只有 `decrypt` 与句柄主密钥读取）。
+  - **回填身份**："口令由 OpenBao 静态角色提供"补充为：同时有一次性 AppRole `guling-backfill`（地址绑定回填容器），二者与策略由 `crypto:backfill prepare` 建立、`finish` 删除（生产在根令牌仪式中执行），迁移 0020 删除数据库角色与函数。回填函数按列各一个（共 12 个），`entity_handles` 的期望值为旧密文字节的 SHA-256。
+  - **删除明文列**：迁移 0019 收回服务角色对明文列的全部写权限（读权限留到 0020）；服务启动时检测明文列是否存在（`legacy` 模式双读）；0020 以 `ops_crypto_plaintext_counts()` 为零为前提，并须在停止 server、data-plane、archiver 后执行。迁移工具增加 `--to <版本>`。
+  - **硬性闸门的实现**：`NODE_ENV=production` 时 archiver 检测到明文列仍存在即拒绝启动（`archive.backfill-pending`）；生产回填遇到已被 v1 叶子覆盖的行即停止，"非生产以 `audit:ack --session` 重置水位"只在显式 `--allow-covered --ticket` 时可用。
+  - **检查点 `keys`**："本期新建的 DEK 版本"改为"版本号大于此前任一检查点已记录最大版本的全部 DEK 行（首个 v2 检查点记录全部）"，每项 `{ alg, kcv, version }`；archiver 每轮把 DEK 表与已记录值核对，不符、缺失、不连续分别记 `breaks` 原因 `dek-mismatch` / `dek-missing` / `dek-gap`。校验工具接受 v1 与 v2，`v` 不得回退。
+  - **`guling-sessev-v2` 的 base64**：RFC 4648 标准字母表、带填充、无换行（SQL 中计算须去掉 `encode` 插入的换行）。
+  - **指令哈希**：审计载荷为 `{ hmacSha256, kekVersion, bytes }`，HMAC 在业务事务之前取得，失败即拒绝修改。
+  - **重新包装**：`wrapped` / `kek_version` 只经所有者函数 `ops_dek_rewrap`（比较并替换、同事务审计 `crypto.dek-rewrapped`）修改；运维令牌只有 `rewrap`。KEK 退役（`min_decryption_version`）在没有更低 KEK 版本的 DEK 行时才允许，且须先快照。
+  - **新增后果**：密钥丢失即数据丢失（OpenBao 快照早于租户创建或 KEK 轮换）；密文长度泄露明文长度；回填窗口内的一次性身份可解包全部租户 DEK 并读取句柄主密钥。
+- 2026-11-15 按规格 020 的文档审查与安全审查修订（仍为 proposed；接受时与上一条一并并入正文；本条与上一条冲突处以本条为准）。修订文本如下：
+  - **句柄映射的专用层级**（取代上一条及正文中"句柄映射改用租户 DEK"）：
+    - 每租户另有 Transit KEK `guling-handles-<id>`（aes256-gcm96、不可导出、`deletion_allowed=false`，server 只能创建）与独立的句柄 DEK 系列（`tenant_data_keys.purpose = 'handles'`）；
+    - 只有 data-plane 对它有 `datakey` / `decrypt`，并自行创建句柄 DEK；server 没有任何能力，且数据库中的限制性 RLS 策略使 server 看不到句柄 DEK 行；
+    - 加密擦除删除两个 KEK。
+    - 存量映射的重加密在 data-plane 身份下以一次性子命令执行，旧方案的解密只存在于该子命令（4.3c 第一项任务删除）；
+    - 每次解析与回填自检都重算 HMAC 句柄，不符即拒绝。
+    - 读写矩阵中 `entity_handles.sealed` 一行的说明改为"句柄 DEK 系列，server 不可解"。
+  - **派生**（取代正文"会话子密钥"与"非会话列直接用 DEK"）：DEK 从不直接使用，一律以 HKDF-SHA256（salt 为 32 个零字节）派生：
+    - KCV：`info = "guling-dek-v1/kcv"`；
+    - 按租户的列：`info = "guling-col-v1/tenant"`；
+    - 按会话的列：`info = "guling-col-v1/session/<会话 id>"`；
+    - 句柄映射：`info = "guling-handles-v1/seal"`。
+  - **KCV**：完整 32 字节（取代 HMAC-SHA256 前 8 字节），检查点中为 64 位十六进制。主要用途改为发现数据库所有者替换包装行或从被改动的备份恢复；新 DEK 行另须与审计链中一致的 `crypto.dek-created` 对应，否则检查点记 `dek-unaudited`。
+  - **检查点 `v: 2`**：
+    - `keys` 每项 `{ alg, kcv, purpose, version }`；另有必填的 `resolved`；
+    - DEK 断点（`dek-mismatch` / `dek-missing` / `dek-gap` / `dek-unaudited`）按 `(purpose, version, reason)` 去重；以"恢复"或所有者的 `dek` 类确认（重新确立基线）解决，并记入签名正文；
+    - 数据库触发器禁止 `v` 从 2 回到 1。
+  - **密钥承诺**："会话范围取证包只交出会话子密钥"增加约束：须等到有密钥承诺的密文格式 `ver = 2` 之后才能发布（AES-GCM 不承诺密钥）；已存储的值保持 `ver = 1`。
+  - **额度与事务**：
+    - `prepare(租户, n)` 在业务事务之前一次预留整个事务所需的额度，事务内的加密同步、无 I/O；额度不足即回滚并在事务外重试；
+    - `dek_reserve` 返回空即刷新并以最新版本重试一次，退役版本只刷新、不创建；
+    - 创建以所观察到的版本加 1 为条件；一天内新建版本过多即告警；每次加密前本地检查 `not_after`。
+  - **KEK 退役与重新包装**：
+    - 旧的包装值写入历史表 `tenant_data_key_wraps`；
+    - 服务以新 KEK 版本解包并核对 KCV 后记录 `verified_kek_version`；`retire` 只在全部行已重新包装并核验后允许；
+    - 密钥环不用 `kek_version` 低于 KEK 最低解密版本的 DEK 加密；
+    - 运维文档增加 server 被攻破后的处置（KEK 轮换 → 重新包装 → 核验 → 退役 → 新 DEK 版本）。
+  - **可变列**（取代正文"可变列的回滚限制"中的"可以回滚为某个旧密文"）：可变列只写一次（每条写入路径以明文与密文都为空为条件），因此有写权限者只能把它回滚为空。
+  - **一次性回填身份**：
+    - 数据库角色常态为 `NOLOGIN`，只在已声明的窗口内可登录；
+    - AppRole 的 `secret_id` 24 小时、3 次，令牌最长 24 小时；引导文件 0400、失败即删除；
+    - 窗口外存在即告警，冒烟失败；
+    - 回填审计只经限定的函数写入；未结束的待办与写操作不回填。
+    - 回填身份可以为其处理的行写入任意内容的合法密文，记为窗口内的剩余风险。
+  - **闸门默认严格**：明文列存在时，archiver 只在 `NODE_ENV` 为 development / test 且 `GULING_ALLOW_PLAINTEXT_ARCHIVE=1` 时启动；已被检查点覆盖的会话事件只在同样条件、`GULING_ALLOW_COVERED_BACKFILL=1` 与工单号下回填（回填函数自身也拒绝）；`NODE_ENV` 未设置视为生产。回填窗口内只运行 server 与 data-plane。
+  - **范围**："数据库所有者、备份与数据盘拿到的是密文"限定为数据库、数据库备份与数据库数据盘；DSH 运行时状态目录仍为明文（剩余风险，4.6）。
+  - **补遗**（上一条遗漏的条目）：
+    1. `tenant_data_keys` 的守护触发器：不可变字段、`reserved` 只增、拒绝 DELETE / TRUNCATE；
+    2. 解密失败时绝不改读明文列，列表中任一行失败即整个请求失败；
+    3. `tool_writes` 的子密钥以该待办**已存储**的 `approvals.session_id` 为会话来源，与工具上下文不符即拒绝。
+  - **补遗（文档审查指出上一条遗漏的三项）**：
+    1. **回填函数改名**：正文的 `reencrypt_<表>(行键, 期望明文的 SHA-256, 密文)` 改为每个加密列一个 `backfill_<表>_<列>(行键…, 期望值的 SHA-256, 密文)`，共 12 个。返回 `done` / `already` / `changed` / `not-terminal` / `covered` / `missing`。`backfill_entity_handles_sealed` 只在窗口内授予 `guling_dataplane`，其余只授予 `guling_backfill`；迁移 0020 全部删除。
+    2. **成对约束**：
+       - 规格 020 初稿曾对必填列使用"明文列与密文列恰有一个非空"；
+       - 现与设计一致：全部列在 0019 以 `NOT VALID` 加 `check (<列> is null or <列>_enc is null)`（至多一个非空）；
+       - 必填列密文的存在由 0020 的 `NOT VALID` → `VALIDATE` → `SET NOT NULL` 保证；
+       - 成对约束随明文列在 0020 删除。
+    3. **60 秒规则**（取代正文"data-plane 每次取上下文时校验租户状态"）：
+       - 每个进程对每个租户、每个 DEK 系列，每 60 秒刷新一次当前版本、KEK 最低解密版本与租户状态；
+       - 租户非 `active` 即清除该租户全部缓存项并拒绝加解密；发现更高版本即改用新版本并作废旧额度；
+       - 执行停用的 server 进程立即清除，其他进程最迟 60 秒失效；
+       - 缓存项本身最长 1 小时；OpenBao 不可达时另受 ADR-0024 的 `SECRETS_MAX_STALENESS`（30–900 秒）约束，超过即退出并清空。
+  - **对 ADR-0024 的修订**（`amends` 增加 ADR-0024；本 ADR 接受时写入 ADR-0024）：
+    - 策略矩阵：
+      - server 增加 `transit/datakey/plaintext|decrypt|hmac/guling-tenant-*`，并以 `transit/keys/guling-tenant-*`（create、read）与 `transit/keys/guling-handles-*`（create）取代 `transit/keys/+`；
+      - data-plane 增加 `transit/decrypt/guling-tenant-*`、`transit/datakey/plaintext|decrypt/guling-handles-*` 与两类 KEK 的元数据读取；
+      - `guling-ops` 增加两类 KEK 的 `rewrap`；
+      - 新增一次性 AppRole `guling-backfill`（`transit/decrypt/guling-tenant-*`、`transit/keys/guling-tenant-*` 读取、`database/static-creds/guling-backfill`）。
+    - 引导为每个租户另建 `guling-handles-<id>`。
+    - 数据库：一次性角色 `guling_backfill`（常态 `NOLOGIN`）及其列级授权；`pg_auth_members` 基线在窗口内多一行（`guling_bao` 对它的 `ADMIN OPTION`）；`pg_hba` 只在窗口内有它的一行；`guling_dataplane` 在窗口内可执行句柄回填函数与 `backfill_audit`。
+  - **句柄格式的数字**：方案 1 的固定开销为 29 字节（格式 1 + nonce 12 + tag 16），原值上限为 1,071 字节。
+  - **撤回**：
+    - 上一条（"按规格 020 起草时的修订"）的"解密权限"中"回填窗口内另有一次性身份 `guling-backfill`（只有 `decrypt` 与句柄主密钥读取）"，改为"只有 `transit/decrypt/guling-tenant-*` 与该 KEK 的元数据读取，**没有句柄主密钥与句柄 KEK**"；
+    - 同一条"新增后果"中"回填窗口内的一次性身份可解包全部租户 DEK 并读取句柄主密钥"，改为"可解包全部租户的**列** DEK"。
+    - 句柄映射的回填在 data-plane 身份下执行（见上）。
+  - **DEK 创建的审计**（规格 020 复审 N1）：
+    - DEK 行只经 `security definer` 函数 `dek_insert` 创建，`crypto.dek-created` 由该函数在同一事务写入；
+    - 服务角色对 `tenant_data_keys` 没有直接 INSERT；
+    - `audit_events` 的守护触发器拒绝服务角色直接写入 `crypto.*` 与 `data.reencrypted`；
+    - 因此 `dek-unaudited` 能发现绕过函数插入的行。
+  - **未结束的待办与写操作**：回填以退出码 3 结束并保持回填窗口；排空后重跑；窗口每次延长 24 小时、上限 7 天，开关都写审计。
+  - **闸门**：archiver 的拒绝为 `level: fatal`；`NODE_ENV` 须明确为 development / test，compose archiver 设 `NODE_ENV=development`。
