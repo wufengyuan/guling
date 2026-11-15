@@ -17,8 +17,8 @@ adrs: [ADR-0023, ADR-0016, ADR-0006, ADR-0022]
 | 会话关联表 | `approvals`（外键到 `sessions`，L3 自由文本）、`tool_writes`（外键到 `approvals`，L3）、`kernel_credentials`（外键到 `sessions`，NOT VALID）；规格 017 迁移 0015 的 `break_glass`（复合外键到 `sessions`，L3 理由与审查说明）；`entity_handles` 按租户、不按会话 | 清理时删除前四者；句柄映射不动 |
 | 会话到期与清扫 | `sessions.expires_at`（凭据最长 7 天）。`SessionService.sweep`（`packages/core/src/sessions.ts`，`ops_sessions_to_close`，每 60 秒）只关闭会话。`closed_at` 由 `PgSessionStore.setStatus` 在关闭时写入（应用角色有该列 update 权限），中断时不写 | 保留期从 `closed_at` 起算，改由触发器独占写入 |
 | 数据库角色 | `deploy/compose/postgres/init/01-roles.sh` 只建 `guling_app`；server、data-plane、模型网关共用（R18） | 新增 `guling_archiver` |
-| 对象存储 | compose `seaweedfs`（`chrislusf/seaweedfs:3.99`，`server -s3`，172.30.10.72，接 app 网络，无加固）。`tools/stack/src/env.ts` 生成 `s3.json`（只有一个 Admin 身份）。dev-ports 转发宿主 `127.0.0.1:${S3_PORT}`。尚无应用使用 | 移到 internal 网络 `archive`；归档桶（对象锁）；archiver 专用身份 |
-| OpenBao | compose `openbao`（2.4.4，`-dev`，根令牌），尚无应用使用 | 本步不用；4.3 Transit 签名与动态数据库凭据 |
+| 对象存储 | compose `seaweedfs`（原 `chrislusf/seaweedfs:3.99`，T001 后改为 4.53，见修订记录；`server -s3`，172.30.10.72，接 app 网络，无加固）。`tools/stack/src/env.ts` 生成 `s3.json`（只有一个 Admin 身份）。dev-ports 转发宿主 `127.0.0.1:${S3_PORT}`。尚无应用使用 | 移到 internal 网络 `archive`；归档桶（对象锁）；archiver 专用身份 |
+| OpenBao | compose `openbao`（2.4.4，`-dev`，根令牌），尚无应用使用 | 本步不用；4.3a（规格 019）接管：Transit 签名、`guling_archiver` 改为 OpenBao 静态角色并立即轮换口令 |
 | 签名 | `packages/crypto/src/service-token.ts` `Ed25519TokenSigner`：`fromPem` 校验密钥对一致、算法由校验方固定、`kid`。`pnpm stack:up` 生成一次 server 与 data-plane 的 Ed25519 PEM 到 `.generated/secrets` | 新的检查点签名类沿用同样的加载与校验做法 |
 | 网络检查 | `tools/stack/src/network-checks.ts`：`INTERNAL_NETWORKS`、`SERVICE_NETWORKS`、`DEV_PORTS_TARGETS`、逐容器外网探测（规格 015） | 加入 `archive` 网络、archiver，dev-ports 的 S3 目标改到 archive 网络地址 |
 | 定时任务 | server 内 `setInterval` 清扫器（会话、待办、写操作），`unref`，停止时清除 | 不用于签名（见 ADR-0023 调度） |
@@ -258,18 +258,17 @@ server 新增 `AUDIT_PUBLIC_KEYS_FILE`（必填，新 secret `audit_public_keys`
   - `DEV_PORTS_TARGETS` 中 S3 目标改为 `172.30.50.10:8333`。
 - **compose `archiver`**：`image: guling-server:dev`，`command: ["node", "apps/server/src/archiver-main.ts"]`，`read_only`，`tmpfs: /tmp`，`cap_drop: [ALL]`，`no-new-privileges`，`mem_limit: 256m`。
 - **SeaweedFS**：
-  - 实现第一步（T001）在本地验证 3.99 能否通过探针：能则保留；不能则试锁定的 4.x 标签。都不能则停止，先修订 ADR-0023。
+  - 版本：`chrislusf/seaweedfs:4.53`（按摘要锁定；T001 实测 3.99 不合格、4.53 通过，见修订记录）。
   - 启动参数加 `-s3.allowDeleteBucketNotEmpty=false`（以所选版本的实际参数名为准）。
   - 加 `cap_drop: [ALL]`（按 T001 结果补回必需能力并记录）、`no-new-privileges`，能做到时用只读根文件系统。
   - T001 同时确认 `x-amz-checksum-sha256`、`If-None-Match`、`ListObjectVersions`、`PutObjectRetention` 的支持情况。
 - **数据库角色**：
-  - 迁移以 `do` 块幂等创建 `guling_archiver`（`nologin`、`nosuperuser`、`nocreatedb`、`nocreaterole`、`nobypassrls`）并授权；
-  - migrate 服务新增 secret `archiver_db_password`（`ARCHIVER_DB_PASSWORD_FILE`）。迁移命令（所有者连接）读取后，在客户端计算 SCRAM-SHA-256 校验值（`SCRAM-SHA-256$4096:<盐>$<StoredKey>:<ServerKey>`），执行 `alter role guling_archiver login password '<校验值>'`：口令明文不发给数据库、不进日志与 `pg_stat_statements`，也不写入迁移文件；
-  - `01-roles.sh` 同步，供全新数据卷使用；`guling_app` 在 `01-roles.sh` 中仍以明文口令创建，记为同样改法的后续项；
-  - 4.3 改为 OpenBao 动态凭据。
+  - 迁移以 `do` 块幂等创建 `guling_archiver`（`nologin`、`nosuperuser`、`nocreatedb`、`nocreaterole`、`nobypassrls`）并授权。迁移不设置、也不改写任何口令（迁移命令不读取口令文件）。
+  - 口令只设置一次：`pnpm stack:up` 在迁移完成后，若 `guling_archiver` 尚无口令（`pg_authid.rolpassword is null`），随机生成口令，只写入 secret 文件 `database_url_archiver`（不写 `.env`），在客户端计算 SCRAM-SHA-256 校验值（`SCRAM-SHA-256$4096:<盐>$<StoredKey>:<ServerKey>`），以所有者连接执行一次 `alter role guling_archiver login password '<校验值>'`。之后任何命令都不改写它：口令明文不发给数据库、不进日志与 `pg_stat_statements`，也不写入迁移文件。
+  - 步骤 4.3a（规格 019）接管：`guling_archiver` 成为 OpenBao 静态角色，配置时立即轮换（禁止 `skip_import_rotation`），此后 `database_url_archiver` 文件退役。
 - **`tools/stack`**：
   - 生成 `audit_signing_key` / `audit_public_keys`：不存在才生成，永不覆盖；私钥文件即唯一副本，运维文档提示备份。
-  - 生成 `PG_ARCHIVER_PASSWORD` 与 `database_url_archiver`。
+  - `guling_archiver` 口令与 `database_url_archiver` 按上一节只生成、设置一次（无 `.env` 键）。
   - `s3.json` 增加身份 `guling-archiver`（`Read:guling-audit-archive`、`Write:guling-audit-archive`、`List:guling-audit-archive`），密钥写入 `.env` 的 `ARCHIVE_S3_SECRET_KEY` 与 secrets 文件。
   - `up` 后经 dev-ports 以 Admin 身份创建归档桶：`x-amz-bucket-object-lock-enabled: true`、版本控制、默认保留 COMPLIANCE 1 天（本地；生产由运维按 ≥ 186 天配置）。
   - 打印审计公钥指纹。
@@ -282,7 +281,7 @@ server 新增 `AUDIT_PUBLIC_KEYS_FILE`（必填，新 secret `audit_public_keys`
 
 ### 已交付的推迟项
 
-- 2.10 推迟：`searchAudit` 会话筛选的索引（迁移 0016，见"既有表的改动"）。
+- 2.10 推迟：`searchAudit` 会话筛选的索引（迁移 0017，见"既有表的改动"）。
 - 2.8 推迟：空链 / 首条不是 `tenant.created` 的截断提示，在增量与全量校验（控制台与 `pnpm audit:verify`）中都给出。检查点的链头锚定已覆盖大部分截断情形，该提示补充覆盖首个检查点之前的部分。
 
 ## 接口改动
@@ -302,7 +301,7 @@ OpenAPI `docs/04-api/openapi/internal.yaml`（`x-req` 标注），之后 `pnpm g
 
 ## 数据改动
 
-迁移 `0016_audit_archive.sql`（在规格 017 的 `0015_grants_break_glass.sql` 之后；4.2 先于 4.5 合入），之后 `pnpm db:docs`。每张新表都 `enable row level security` 与 `force row level security`，策略同其他业务表（`tenant_isolation`）。
+迁移 `0017_audit_archive.sql`（在步骤 4.2 的 `0015_grants_break_glass.sql`、`0016_session_access_sweep.sql` 之后；4.2 已合入），之后 `pnpm db:docs`。每张新表都 `enable row level security` 与 `force row level security`，策略同其他业务表（`tenant_isolation`）。
 
 ### 角色与授权
 
@@ -525,7 +524,7 @@ OpenAPI `docs/04-api/openapi/internal.yaml`（`x-req` 标注），之后 `pnpm g
 - 4.10 的执行者子会话（ADR-0012）上线时，须重新审视 `purge_session`：父子会话的清理顺序与覆盖条件。
 - 4.3 对 `session_events.payload` 列级加密后，行哈希改为对存储的密文计算（版本 `guling-sessev-v2`），还是对明文计算，在 4.3 设计中决定。
 - 8.2 openGauss 适配：须确认其 jsonb 文本输出与 PostgreSQL 逐字节相同，否则行哈希不可复现（届时以版本字段区分）。
-- SeaweedFS 3.99 是否通过探针未核实（T001）；不通过且无可用 4.x 时改用 MinIO，需修订 ADR-0023。
+- ~~SeaweedFS 3.99 是否通过探针未核实~~：T001 已决——3.99 不合格，锁定 4.53（见修订记录）。
 
 ## 需要同步的文档
 
@@ -543,7 +542,7 @@ OpenAPI `docs/04-api/openapi/internal.yaml`（`x-req` 标注），之后 `pnpm g
 - **ADR-0006**：补充说明 ADR-0023 增加第四类独立进程（archiver）。
 - **ADR-0016**：补充说明 R14 主要部分由 ADR-0023 消除，剩余窗口。
 - **路线图**（不改状态）：
-  - 4.3 的推迟项：Transit 签名、SM2 / SM3、payload 加密后的行哈希版本、archiver 动态数据库凭据；
+  - 4.3 的推迟项：Transit 签名、SM2 / SM3、payload 加密后的行哈希版本、archiver 数据库口令交由 OpenBao 静态角色轮换；
   - 4.6：archiver 的 CronJob 形态、运行时池回收约束实例存活时间低于最短会话保留期。
 - **数据库**：`docs/05-database/design.md` 迁移表、角色清单（`guling_archiver`）、保留期说明；`pnpm db:docs` 生成的数据字典。
 - **PRD**：
@@ -614,3 +613,15 @@ OpenAPI `docs/04-api/openapi/internal.yaml`（`x-req` 标注），之后 `pnpm g
   - 叶子触发器改用事务级标记（保存点安全）；`audit:ack --session` 处置会话异常；
   - 交付 2.8 / 2.10 推迟项（会话筛选索引、截断提示）；
   - migrate 取得 `ARCHIVER_DB_PASSWORD_FILE`；先撤销表级 insert 再列级授权；保留期操作者由调用方传入记为剩余风险；`purge_session` 拒绝 `chain-broken`；历史中断会话不是候选；186 天为产品选择。
+- 2026-11-14（T001 实测）：`chrislusf/seaweedfs:3.99` 不合格（默认可删除已加锁的桶；忽略 `If-None-Match: *`；不校验 `x-amz-checksum-sha256`）；`chrislusf/seaweedfs:4.53`（`sha256:ccad23e18639c8b98cee17e7100b95830a06077b56d8e5b006d6dcf8ec5e94a0`）11 项全部通过（含加固后与重启后复测），ADR-0023 不需修订，MinIO 未启用。部署：
+  - 启动参数 `server -dir=/data -s3 -s3.config=… -s3.allowDeleteBucketNotEmpty=false -s3.autoCreateBucket=false -s3.iam=false -s3.port.iceberg=0 -s3.port.lance=0 -ip=127.0.0.1 -ip.bind=127.0.0.1 -s3.ip.bind=0.0.0.0`；
+  - `user: "1000:1000"`、`cap_drop: [ALL]`、`no-new-privileges`、只读根文件系统 + tmpfs `/tmp`，不需补回能力；`seaweed` 卷须重建（原卷属主为 root）。
+  - 18333（S3 gRPC IAM 缓存端口）无法关闭、与 8333 同绑定：`seaweedPortsCheck` 把它列为例外，由仅含 archiver（与 dev-ports）的 internal `archive` 网络约束；gRPC mTLS（`security.toml`）未验证，列入 4.3。
+  - 就绪：日志"S3 API Server started"早于对象锁就绪（重启后首个加锁 PUT 曾返回 500）——健康检查与 archiver 以真实 S3 请求（带重试）判断就绪，不用 `nc -z`。
+  - archiver 身份除 Read / Write / List 外需要 `PutObjectRetention`、`GetObjectRetention`、`GetBucketObjectLockConfiguration`；即使如此仍不能缩短保留期、删除版本、删除桶或暂停版本控制（实测）。
+- 2026-11-15（步骤 4.3 文档审查的连带修订）：
+  - 迁移改名 `0017_audit_archive.sql`（4.2 已占用 0015、0016）；规格 019 的迁移为 `0018_service_roles.sql`。
+  - 去掉迁移时的 `alter role guling_archiver … password`、secret `archiver_db_password` / `ARCHIVER_DB_PASSWORD_FILE` 与 `.env` 键 `PG_ARCHIVER_PASSWORD`。4.3a 之前，口令只在首次由 `pnpm stack:up` 以客户端计算的 SCRAM 校验值设置一次、此后不改写；4.3a 以 OpenBao 静态角色接管并立即轮换。
+  - 去掉"动态凭据"措辞（4.3a 采用静态角色口令轮换，ADR-0024）。
+  - SeaweedFS 版本统一为 4.53。
+  - 本规格（步骤 4.5）是步骤 4.3a 的硬前置。

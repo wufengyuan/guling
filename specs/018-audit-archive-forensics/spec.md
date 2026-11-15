@@ -228,17 +228,17 @@ roadmap-step: 4.5
   - **网络**：新增 internal 网络 `archive`（172.30.50.0/24），成员为 seaweedfs（.10）、archiver（.20）、dev-ports（.80，只转发 S3 端口到宿主）。SeaweedFS 移出 app 网络。
   - **SeaweedFS**：
     - 以 `cap_drop: [ALL]`、`no-new-privileges` 加固，能做到时用只读根文件系统（数据卷与 tmpfs 除外）；
-    - 锁定能通过 AC5 探针的版本，以启动参数关闭 `allowDeleteBucketNotEmpty`；
+    - 锁定能通过 AC5 探针的版本（T001 结论：`chrislusf/seaweedfs:4.53`，按摘要锁定），以启动参数关闭 `allowDeleteBucketNotEmpty`；
     - 若没有锁定版本能通过 T001，停止实现并先修订 ADR-0023（候选：锁定版本的 MinIO）。
   - **archiver 服务**：
     - server 镜像，命令为 archiver 入口；接 app（固定地址 172.30.10.25，访问数据库）与 archive；
     - 不监听端口；只读根文件系统、`cap_drop: [ALL]`、`no-new-privileges`；
     - secrets：`database_url_archiver`、`audit_signing_key`、`audit_public_keys`、`server_public_key`、`data_plane_public_key`、`archive_s3_secret_key`；
-    - 依赖 migrate 完成与 seaweedfs 健康（migrate 服务新增 secret `archiver_db_password`，即 `ARCHIVER_DB_PASSWORD_FILE`）；
+    - 依赖 migrate 完成与 seaweedfs 健康；
     - 健康检查：tmpfs 中的心跳文件在 2 轮间隔内更新。
   - **server**：新增 secret `audit_public_keys`。
   - **`pnpm stack:up`**：
-    - 首次生成审计签名密钥对（不存在才生成、永不覆盖）与 `guling_archiver` 口令。口令以客户端计算的 SCRAM-SHA-256 校验值设置，明文不发送给数据库（`guling_app` 的 `01-roles.sh` 记为同样改法的后续项）；
+    - 首次生成审计签名密钥对（不存在才生成、永不覆盖）与 `guling_archiver` 口令。口令只在该角色尚无口令时设置一次，以客户端计算的 SCRAM-SHA-256 校验值设置，明文不发送给数据库，此后不改写；4.3a（规格 019）以 OpenBao 静态角色接管并立即轮换；
     - 生成 archiver 的 S3 身份（只对归档桶有 Read / Write / List）；
     - 经 Admin 身份创建开启对象锁与版本控制的归档桶，默认保留 COMPLIANCE 1 天（本地）；
     - 打印审计公钥指纹。
@@ -270,7 +270,7 @@ roadmap-step: 4.5
 - **外部锚定**（RFC 3161 可信时间戳、异地或第三方发布）：会新增出域通道；运维文档建议把每日检查点哈希抄送到另一管理域。
 - **每小时或更短周期的检查点**：格式已支持任意截止时间，只差调度配置。
 - **签名私钥进入 OpenBao Transit、国密 SM2 / SM3 签名与哈希、`session_events.payload` 列级加密后的行哈希版本**：随 4.3（格式以 `sig.alg`、`kid` 与版本字符串区分，校验工具同步增加）。
-- **archiver 改用 OpenBao 动态数据库凭据**：随 4.3。
+- **archiver 数据库口令交由 OpenBao 静态角色轮换**：随 4.3a（规格 019）。
 - **归档对象加密**（SSE 或信封加密）：本步归档对象最高 L2，依赖生产数据盘加密；随 4.3 评估。
 - **按接收方公钥加密取证包**。
 - **诉讼保全**（对单个会话暂停保留期清理）与清理前双人确认。
