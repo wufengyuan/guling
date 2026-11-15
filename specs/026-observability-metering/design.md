@@ -797,3 +797,8 @@ attribute(auth, body, headers):
   - **N1**：按实例归属空间时，计入在监督截止时间内结束的会话；没有会话支撑即未归属；增加迟到请求的测试。
   - **N2**：R46 写明由 server 代发的 runtime-host 指标在 DSH 所在容器内产生，可被被攻破的 DSH 伪造。
 - 2026-11-15 按文档复审修订：别名路径修订 ADR-0014（ADR-0031 `amends`）；同步清单增加规格 003 AC5、规格 001、REQ-SES-005 注与路线图 4.7 完成标准的措辞。
+- 2026-11-15 增补（规格 027，步骤 4.8；先合入者负责实现）：
+  - **data-plane 指标名白名单**增加 `guling_lake_queries_total{tool,outcome}`、`guling_lake_query_duration_seconds{tool}`（依据连接器 `Server-Timing`）、`guling_lake_cells_suppressed_total{tool}`、`guling_lake_narrow_bursts_total`、`guling_pep_aggregate_violations_total{connector}`；标签值为枚举或 `CONNECTORS` / 目录中的精确名称。
+  - **告警目录**（第 5.1 节，data-plane）：`lake.source-disabled`（C）、`pep.aggregate-violation`（C）、`lake.source-role-invalid`（C），规则由目录生成，不另写。
+  - **手写指标规则**：只有 `lake-narrow-burst`（W，`increase(guling_lake_narrow_bursts_total[10m]) > 0`）；对应的日志事件 `lake.narrow-burst`（字段 `tenantId`、`memberId`、`count`）不进告警目录，避免重复告警。连接器仍不导出遥测。
+  - 哨兵测试流量增加一次 `lake` 调用。

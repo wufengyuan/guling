@@ -63,6 +63,7 @@ adrs: [ADR-0026, ADR-0016, ADR-0019, ADR-0020, ADR-0021, ADR-0023, ADR-0024, ADR
 | 出域复核与规则缓存键、提供方来源键、别名锚点（规格 022 增补，2026-11-15） | `core/review-cache.ts`、`core/egress-alias.ts` | SHA-256 | SM3 | 经 `CryptoSuite.hash`；只在网关内存，不持久化 |
 | 遥测中的句柄摘要前缀（规格 026 增补，2026-11-15） | `core/entity-handles.ts`（`handle.collision` 日志） | SHA-256 | SM3 | 经 `CryptoSuite.hash`；只取前 8 个十六进制字符 |
 | V7 实验结果中请求头值的前缀（规格 026 增补，2026-11-15） | `experiments/src/v7-model-attribution.ts` | SHA-256 | **例外（非密码用途）** | 实验数据，只为比较是否相同 |
+| 合成数据湖的诊疗组分配（规格 027 增补，2026-11-15） | `connectors/data-lake`（`synthetic-team` 范围模式） | SHA-256 | **例外（非密码用途）** | 只用于合成数据源；与合成连接器的种子相同性质 |
 
 ### MAC 与 HMAC
 
@@ -113,6 +114,7 @@ adrs: [ADR-0026, ADR-0016, ADR-0019, ADR-0020, ADR-0021, ADR-0023, ADR-0024, ADR
 |---|---|---|
 | 随机数 | Node / OpenSSL 默认 DRBG（AES-256-CTR-DRBG） | 软件 CSPRNG；接入密码机后可改由其提供 |
 | 浏览器 ↔ edge、服务之间、出域 | TLS；服务之间明文（R17） | 国密 TLS / TLCP 在 4.6 / 8.2 |
+| 连接器 → 数据湖（规格 027 增补，2026-11-15） | TLS 1.3 下限，校验主机名；合成数据源在本地内部网络中不加密 | 与平台 TLS 下限一致；国密 TLS / TLCP 随 8.2 |
 | OpenBao | 封印与存储 AES-GCM、Shamir、TLS、AppRole；`intl` 时期的 Transit 密钥 | 第三方组件内部；Transit 不支持国密 |
 | PostgreSQL | SCRAM-SHA-256 | 协议 |
 | Keycloak | ID 令牌 RS256 | 外部 IdP |
@@ -616,3 +618,6 @@ export function suiteFromEnv(env: NodeJS.ProcessEnv): CryptoSuite; // throws on 
   - **原语清单**：杂凑表增加遥测句柄摘要前缀与 V7 实验数据（例外）；MAC 表增加会话工作目录别名。
   - **测试名**（AC4）：`NFR-CMP-001 原语清单：遥测句柄摘要`、`NFR-CMP-001 原语清单：工作目录别名`，位于规格 026 的 `entity-handles.test.ts` 与 `workspace.test.ts`。
   - **合入顺序**：规格 026 先于本规格合入时，按本规格 `CryptoSuite` 接口提供 intl 实现，与规格 022 的约定相同。
+- 2026-11-15 增补（规格 027，步骤 4.8，安全与文档审查）：
+  - **原语清单**：杂凑表增加"合成数据湖的诊疗组分配"（例外，非密码用途，只用于合成数据源）；"随机数、TLS 与外部组件"表增加"连接器 → 数据湖 TLS"（TLS 1.3 下限，与平台一致；国密 TLS 随 8.2）。合成数据湖的假名不使用杂凑（种子化排列），不登记。
+  - **测试名**：`NFR-CMP-001 原语清单：数据湖诊疗组分配为非密码例外`，位于规格 027 的 `compile.test.ts`。

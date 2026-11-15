@@ -651,3 +651,9 @@ T002 以语句清单测试为准：发现矩阵外的实际需要时回到本设
   - **风险编号**：本步新增风险为 R37–R41（R30 属规格 021、R35 属规格 023、R36 属规格 024）。
 
   - **复验中的补充**：`pnpm stack:up --no-build`（复用已有镜像；本机容器内访问镜像源间歇失败时使用）；冒烟封存演练解封后改为等待四个服务恢复健康（不再以 `compose up --wait` 连带重跑一次性的 migrate）。
+- 2026-11-15 增补（规格 027，步骤 4.8，ADR-0032 修订 ADR-0024；规格 027 实现时写入正文，本条不改变 4.3a 已交付的内容）：
+  - **OpenBao 专用监听**：增加 `listener "tcp"`，`address = "172.30.71.73:8200"`、`tls_min_version = "tls13"`，位于新内部网络 `connsecrets`（成员只有 `openbao` 与 `connector-lake` `.20`）；PKI 角色 `openbao-server` 的允许 IP SAN 增加 `172.30.71.73`，服务器证书 SAN 同步增加。
+  - **AppRole 与策略** `connector-lake`：`token_bound_cidrs` / `secret_id_bound_cidrs` 为 `172.30.71.20/32`，`token_no_default_policy`；只读 `platform/data/connector-lake/sources/*`，继承公共片段对 `platform/metadata/*`、`delete`、`destroy` 的显式拒绝；`openbao-policies.isolation.test.ts` 增加一行。
+  - **引导与播种清单**：本地合成数据源口令（`synthetic-demo1`、`synthetic-demo2` 各三个角色）由 `stack:up` 生成、经标准输入播种；泄漏扫描覆盖这些口令；新运维命令 `pnpm secrets:lake-source`（`guling-ops` 的 `platform/data/*` 写权限已覆盖，不改运维策略）。
+  - **授权矩阵**：新表 `connector_usage`（迁移 0026）只授予 `guling_dataplane`（select、insert、update `calls` / `narrow`、delete）。
+  - **compose secret 例外**：`lake-synthetic` 的 `/run/secrets`（所有者与六个角色口令，仅 profile `dev`）登记到 `compose-secrets.test.ts`。

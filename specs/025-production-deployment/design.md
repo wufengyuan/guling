@@ -1002,3 +1002,8 @@ export const LEGACY_COOKIES = ['guling_session', 'guling_oidc', '__Secure-guling
     - 低项：`X-Forwarded-For` 的节点伪造；Keycloak 只信 edge 的转发头，edge 拒绝未知 SNI / Host；交换分区改为失败即拒绝的前置检查；`ci:local --with-k3s` 使用自己的 k3s 项目。
 - 2026-11-15 H2 按协调者决定再修订：取消"一次一用 + 每次启动经仪式投递"（意外重启须召集份额保管人，可用性不可接受）。改为窄权限签发身份 `guling-issuer`（只能签发带包装的服务 `secret_id`，绑定 172.30.10.17/32，`secret_id` 以 root 0400 存于宿主）；服务 `secret_id` 24 小时、20 次，按日由定时器投递到宿主 tmpfs，在容器内解包，重启复用；审计核对签发是否在定时窗口内；新增剩余风险 R45。周期令牌的偏离一并撤销，令牌参数沿用规格 019（第 9 节）。
 - 2026-11-15（安全复审通过后，协调者）：低 1——服务 `secret_id` 改为 48 小时、40 次、每 12 小时投递；低 2——签发告警以固定计划为准并须送出宿主；低 3——JWT 退路的 600 秒窗口若被采用即记入风险登记。
+- 2026-11-15 增补（规格 027，步骤 4.8，ADR-0032 修订 ADR-0030；先合入者负责实现）：
+  - **values**：`connectors[]` 中 `lake` 条目增加 `config`（`sources`、`tenants`、`catalog`，以 ConfigMap 渲染，不含口令）、`serviceAccount` 与 OpenBao Kubernetes 认证角色 `connector-lake`；副本固定 1；`statistical: true` 与 `l0Tools: ['icd_lookup']` 按连接器名强制（values 不能关闭或扩充）；4.10 起 `domain: in-domain`。
+  - **schema**：拒绝 `sources[].synthetic: true` 与 `tenants[].tenant: "*"`（`ci/invalid/` 各一个负例）；非合成数据源必须给出 TLS CA 与 `servername`。
+  - **流量矩阵**：增加 `connector-lake → openbao:8203`（专用监听，TLS，SAN 为 OpenBao 的固定 ClusterIP）与 `connector-lake → connectors[].egress`（数据湖地址）；其他连接器到 OpenBao 不通，`connector-lake` 不能访问 `openbao:8200`。
+  - **单机生产 compose**：不含 `lake-synthetic`；`connector-lake` 不设置 `LAKE_ALLOW_SYNTHETIC`。

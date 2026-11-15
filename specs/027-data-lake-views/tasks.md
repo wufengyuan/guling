@@ -1,0 +1,84 @@
+---
+status: approved (autonomous, 2026-11-15)
+spec: 027-data-lake-views
+---
+
+# 任务
+
+前置与顺序（规格"顺序与前置"）：
+
+- 本规格、设计与 ADR-0032 须先批准。
+- **连接器、目录与数据湖替身**（T003–T007）可在批准后开始。
+- **总线、mcp-kit、data-plane 与迁移**（T001、T002、T008）只在 4.3b（规格 020）合入后开始。若 4.4 / 4.11 / 4.10 已先合入，在其版本上实现。
+- **执行者与披露列**（T011、T012）分别在 4.10、4.11 合入后进行（路线图 4.10 / 4.11 行已注明）。
+- **迁移编号**：`0026`；若已被占用，取下一个空闲编号。
+- 每项任务先写失败的测试，再实现；测试名以需求编号开头（见设计"验收标准 → 测试"）。草稿只放在 `.tmp/`；测试数据只用合成数据。
+
+- [ ] T001 总线测试（先写，失败）。
+  - `packages/core/test/tool-policy.test.ts`：`aggregate` 收录校验（`grid` 结构与参数引用、键名不重复、读工具、与 `identifiers` / `handleParams` 互斥、`minCell` / `base` 范围、**`minCell % base === 0`**、上限）；`revision` 格式；统计型连接器的 L1 工具缺 `aggregate` 不收录；统计型连接器的 L0 工具不在 `l0Tools` 中不收录（`REQ-DP-002 统计型连接器只收录部署清单中的 L0 工具`）。
+  - `packages/core/test/tool-bus.test.ts`：设计"聚合复核表"逐行（含格数、重复组合、取值域、月份越界、多余键）；`sourceRole` 缺失与越级；令牌 `level`；`tool.called` 的 `revision`、`connectorError`、`level`、`sourceRole`、`aggregate`。
+  - `packages/core/test/statistical-budget.test.ts`：成员与租户上限、过窄暂停只作用于聚合工具、计数失败即拒绝、`<连接器>-narrow` 计数。
+  - `packages/mcp-kit/test/connector.test.ts`：`level` 必需；错误码与 `sourceRole` 元数据；`definitionProblems` 校验 `aggregate` / `revision`。
+  - REQ-DP-002、REQ-AUD-001、REQ-TEN-005、NFR-SEC-003。验证：`pnpm test`（预期失败）。
+- [ ] T002 迁移与总线实现。
+  - `packages/db/migrations/0026_connector_usage.sql`（设计"数据改动"：逐列标注级别与是否加密、RLS、只授予 `guling_dataplane`）；`pnpm db:docs`；规格 019 授权矩阵测试增加一行。
+  - `tool-policy.ts`、`tool-bus.ts`、`statistical-budget.ts`（新）、`apps/data-plane/src/catalog.ts`（`statistical`、收录）、`connectors.ts`（错误码、`sourceRole`）、data-plane 组合根（计数存储）、mcp-kit。`synth` 不改行为。
+  - `packages/db/test/connector-usage.isolation.test.ts`（RLS、`guling_app` 无权限、只有 data-plane 可读写）。
+  - 修改 `docs/04-api/mcp/guling-tools.md` 与 `packages/mcp-kit/README.md`。
+  - 验证：`pnpm test`；`pnpm test:isolation`；`pnpm bench:pep` 默认与新场景 `BENCH_SCENARIO=statistical` P95 < 20 ms。
+- [ ] T003 连接器包与目录自检。
+  - 新包 `apps/connectors/data-lake`：依赖锁定精确版本（`pg` 8.16.3）；`.dependency-cruiser.cjs` 只对该包另允许 `pg`、`@guling/secrets`。
+  - `test/catalog.test.ts`（先写）：每条检查的负例（类别下限、视图规则、过滤与排序列不高于服务级别且非 `special` / `free_text` / 非标识 `identity`、维度取值域、`topCode` 必需、`minCell % base === 0`、格表上限）与合成目录通过；`toolMeta`（含 `grid`）与 `expectedGrants` 的输出。
+  - 实现 `src/catalog.ts`；`catalog/synthetic.json`。
+  - REQ-DP-007、NFR-SEC-003。验证：`pnpm test`；`pnpm lint`。
+- [ ] T004 模板编译、统计披露控制与小时预算。
+  - `test/compile.test.ts`：SQL 快照（L1 / L2 / L3）、投影、范围条件、注入形态只作为参数值、月份区间 > 12 被拒、截顶平均、全集查询。
+  - `test/sdc.test.ts`：设计"统计披露控制表"（完整格表、0 人格、互补、取整、总数、截顶）。`test/budget.test.ts`：会话与成员上限、过窄暂停、LRU。
+  - 实现 `src/compile.ts`、`src/sdc.ts`、`src/budget.ts`。
+  - REQ-DP-007、REQ-TEN-005、REQ-TEN-006、NFR-PRIV-001。验证：`pnpm test`。
+- [ ] T005 驱动、授权自检、绑定与凭据。
+  - `test/driver.test.ts`：事务内 `SET LOCAL` 与读回核对、不符即不执行、超时销毁、错误映射、非合成数据源缺 TLS 1.3 即不启用。
+  - `test/grants.test.ts`：每个 `problem` 码（含 `membership`、`database`、`extension`）；数据源初始停用、首次通过后启用、失败后停用与恢复。
+  - `test/bindings.test.ts`：通配与合成只在 `LAKE_ALLOW_SYNTHETIC=1` 时允许；非合成数据源只能 `none` 且独占；`space-only` / `synthetic-team` 只限合成。
+  - `test/main.test.ts`：假 OpenBao（专用地址）取口令、失败即停用、环境变量与文件中无口令。
+  - 实现 `src/driver.ts`、`src/grants.ts`、`src/bindings.ts`、`src/main.ts`。
+  - REQ-OPS-004、REQ-TEN-006、NFR-SEC-003。验证：`pnpm test`。
+- [ ] T006 工具与"判定正确"期望表（根会话）。
+  - `test/decision-matrix.expected.ts`（与实现分开，须安全审查）与 `test/decision-matrix.test.ts`：根会话部分、范围列、`rowScope` 列；断言判定、原因、`level`、`scope`、`sourceRole`、投影、可见字段、句柄命名空间、连接器是否被调用、`tools/list`。
+  - `test/bus.test.ts`：`RegistryCatalog`（`lake` 为统计型）收录全部 5 个模板，无跳过。`test/tools.test.ts`：参数校验文本不含输入、角色选择与 L3 降级、结果 ≤ 2000 字。
+  - 实现 `src/tools.ts`。
+  - REQ-DP-007、REQ-DP-001、REQ-DP-008、REQ-DP-002、REQ-DP-004、REQ-TEN-005 / 006 / 007、NFR-SEC-001。验证：`pnpm test`。
+- [ ] T007 合成数据湖。
+  - `deploy/compose/lake/init/`：`00-zones.sql`（撤销 `PUBLIC`）、`10-seed.sql`（假名为种子化排列）、`20-views.sql`、`30-roles.sh`（每个数据集独立三个角色、无成员关系、列级授权按 `expectedGrants`，测试比对两者）、`pg_hba.conf`。
+  - `test/synthetic-data.isolation.test.ts`：两次初始化相同；数据集不相交；姓名"测试"开头、病历号 `SYN\d{8}`；无身份证号、手机号模式（复用出域规则）；聚合模板在合成数据上有 ≥ 10 的格；未安装 `dblink` / `postgres_fdw` / `file_fdw`。
+  - REQ-DP-007、NFR-PRIV-001。验证：`pnpm stack:up` 后 `pnpm test:isolation`。
+- [ ] T008 部署、OpenBao 与工具。
+  - compose：`lake-synthetic`、`connector-lake`（profile `dev`，副本 1，`LAKE_ALLOW_SYNTHETIC=1`）、网络 `lake`、`connsecrets`；`dev-ports` 转发数据湖端口（仅本地）；data-plane `CONNECTORS` 增加 `{ name: 'lake', statistical: true, l0Tools: ['icd_lookup'] }`（4.10 已合入时另加 `domain: 'in-domain'`）。
+  - **T001 核实项**：OpenBao 2.4 能否按监听限制可访问的路径（专用监听不应暴露 `sys/unseal`、`sys/init`、`sys/generate-root`）；结论写入规格 027 设计 R50 与规格 019 设计修订记录；不能限制时，审计设备对这些端点的调用告警。
+  - OpenBao：`connsecrets` 上的专用监听与证书（PKI 角色允许 SAN 加 `172.30.71.73`）；策略与 AppRole `connector-lake`（绑定 `172.30.71.20/32`）；`tools/stack` 引导与播种清单增加合成数据源口令；泄漏扫描（`cmdline-leak.isolation.test.ts` 与冒烟）覆盖数据湖口令；`packages/secrets/test/openbao-policies.isolation.test.ts` 增加 `connector-lake` 一行（只能读自己的前缀、不能读其他服务路径、不能经 app 网络监听认证）；新命令 `pnpm secrets:lake-source put|show-version <数据源>`。
+  - `tools/stack/test/compose-secrets.test.ts`：登记 `lake-synthetic` 的 `/run/secrets` 例外（所有者与六个角色口令，仅 profile `dev`）。
+  - vitest：isolation 项目增加 `apps/connectors/*/test/**/*.isolation.test.ts`。
+  - Helm（若 4.6 已合入；否则写入规格 025 的实现清单）：`connectors[]` 的 `lake` 配置、ConfigMap（`LAKE_SOURCES`、`LAKE_TENANTS`、目录文件）、服务账号与 Kubernetes 认证角色、OpenBao 专用端口 `8203` 与 NetworkPolicy、副本 1、`statistical` 按名称强制；values schema 拒绝 `synthetic: true` 与 `*`，`ci/invalid/` 补负例。
+  - 验证：`pnpm stack:up`；`pnpm check`；4.6 已合入时 `pnpm chart:check`。
+- [ ] T009 隔离测试。
+  - `test/lake.isolation.test.ts`：规格 AC14 第 1–8 组。
+  - REQ-DP-007、REQ-TEN-006、NFR-SEC-001、NFR-SEC-003。验证：`pnpm test:isolation`。
+- [ ] T010 冒烟。
+  - `lakeBusCheck`（research 完整格表、clinical 行级句柄、反向断言无合成姓名与病历号）；`lakeNetworkCheck`（kernel、合成连接器到不了数据湖与专用监听；`connector-lake` 到不了外网、平台数据库、server、OpenBao app 网络监听）；`lakeHardeningCheck`（非 root、只读根文件系统、无口令文件与口令环境变量）；`lakeSecretsCheck`。
+  - 验证：`pnpm stack:up && pnpm stack:smoke`。
+- [ ] T011 披露列（4.11 合入后）。
+  - 期望表增加披露断言；`handle_disclosures` 隔离测试覆盖 `lake:` 命名空间与显示复核。
+  - REQ-DP-004。验证：`pnpm test`；`pnpm test:isolation`。
+- [ ] T012 执行者列（4.10 合入后）。
+  - `CONNECTORS` 中 `lake` 为 `domain: in-domain`；期望表增加执行者部分；规格 024 的期望表增加 `lake_*` 行；冒烟增加域内执行者调用 `lake_discharge_notes`。
+  - REQ-DP-002、REQ-DP-007。验证：`pnpm test`；`pnpm test:isolation`；`pnpm stack:smoke`。
+- [ ] T013 遥测与告警（与 4.7 先合入者协调）。
+  - `apps/data-plane/test/lake-telemetry.test.ts`：依据错误码、`Server-Timing` 与调用上下文生成设计"遥测"表中的指标与事件；`guling_lake_narrow_bursts_total` 每成员每 10 分钟至多加一。
+  - 规格 026 的 data-plane 指标名白名单、事件清单与 vmalert 规则（`lake-narrow-burst`、`lake-source-disabled`、`pep-aggregate-violation`）；哨兵测试流量含一次 `lake` 调用。
+  - REQ-OPS-005。验证：4.7 已合入时 `pnpm stack:up --profile obs && pnpm stack:smoke`；否则单测。
+- [ ] T014 文档同步与收口。
+  - 设计"需要同步的文档"逐项完成；ADR-0032 改 accepted 并把修订文本写入 ADR-0018 / 0024 / 0030，ADR-0031 补充。
+  - 完成的定义：`pnpm check`、`pnpm test:isolation`、`pnpm stack:up && pnpm stack:smoke`、`pnpm bench:pep`；`pnpm test:contract` 复跑。
+  - 更新路线图 4.8 状态与进展日志（含未完成的 T011 / T012 与原因）。
+
+修订记录：2026-11-15 按复审收尾——`l0Tools` 测试、OpenBao 专用监听端点限制的核实项。
