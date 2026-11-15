@@ -60,6 +60,7 @@ adrs: [ADR-0026, ADR-0016, ADR-0019, ADR-0020, ADR-0021, ADR-0023, ADR-0024, ADR
 | S3 校验和、`content-md5`、SigV4 | `server/archive/s3.ts`、`archive/service.ts`；`audit_archive_receipts.checksum_sha256` | SHA-256 / MD5 / HMAC-SHA256 | **例外（协议）** | 归档完整性由 SM2 检查点保证 |
 | PKCE `S256` | `oidc-login.ts` | SHA-256 | **例外（协议）** | RFC 7636 |
 | 数据库 SCRAM 验证子 | `db/role-password.ts` | PBKDF2-SHA256 / HMAC-SHA256 | **例外（协议）** | PostgreSQL |
+| 出域复核与规则缓存键、提供方来源键、别名锚点（规格 022 增补，2026-11-15） | `core/review-cache.ts`、`core/egress-alias.ts` | SHA-256 | SM3 | 经 `CryptoSuite.hash`；只在网关内存，不持久化 |
 
 ### MAC 与 HMAC
 
@@ -70,6 +71,7 @@ adrs: [ADR-0026, ADR-0016, ADR-0019, ADR-0020, ADR-0021, ADR-0023, ADR-0024, ADR
 | OIDC 主体绑定 | `oidc-login.ts` | HMAC-SHA256 | HMAC-SM3（`idp_subject_alg`） | 存量绑定到下次登录前为例外 |
 | 指令内容 HMAC | `workspace.ts`（规格 020） | Transit HMAC（租户 KEK） | HMAC-SM3（**独立的**指令 HMAC 密钥，只给 server） | AC9 |
 | `aead2` 的认证部分 | `aead2.ts` | — | HMAC-SM3 | |
+| 出域句柄别名（规格 022 增补，2026-11-15） | `core/egress-alias.ts` | HMAC-SHA256 | HMAC-SM3 | 进程内随机别名密钥，不落盘；经 `CryptoSuite.hmac` |
 
 ### 认证加密
 
@@ -87,6 +89,7 @@ adrs: [ADR-0026, ADR-0016, ADR-0019, ADR-0020, ADR-0021, ADR-0023, ADR-0024, ADR
 | 服务令牌 | EdDSA | `SM2SM3` | `platform/server/service-token-sm2`、`platform/data-plane/service-token-sm2` |
 | 实例模型凭据 | Transit Ed25519（`glm3_`） | SM2（`glm4_`） | `platform/server/model-token-sm2/{state, v<N>}` |
 | 审计检查点 | Transit Ed25519 | SM2 | `platform/archiver/checkpoint-sm2/{state, v<N>}` |
+| 复核接口服务令牌（`typ: review`，数据平面 → 网关）（规格 022 增补，2026-11-15） | EdDSA | `SM2SM3` | 沿用 `platform/data-plane/service-token-sm2`；网关的公钥来自 `platform/model-gateway/peer-public-keys` 的 `ed25519` / `sm2` 字段 |
 
 切换后旧算法：Transit 中两把 Ed25519 密钥只保留公钥读取（签名能力由 `sm` 策略集收回）；Ed25519 服务令牌私钥以 KV `destroy` 销毁（AC12）。
 
@@ -322,6 +325,8 @@ export function suiteFromEnv(env: NodeJS.ProcessEnv): CryptoSuite; // throws on 
     | `archiver/peer-public-keys`（规格 019 已有） | 增加 server 与 data-plane 的 SM2 服务令牌公钥 | — | — | update（archiver read） |
     | server 与 data-plane 已存放对端 Ed25519 公钥的条目（规格 019） | 增加 `sm2` 字段 | read | read | update |
     | `model-gateway/model-token-sm2-public`（**新子树**） | 模型凭据 SM2 公钥集合 | — | — | create、update（网关 read） |
+    | `model-gateway/peer-public-keys`（规格 022 增补，2026-11-15） | 数据平面服务令牌公钥（`ed25519`、`sm2` 字段） | — | — | create、update（网关 read） |
+    | `model-gateway/backends/<名称>`（规格 022 增补，2026-11-15） | 平台后端密钥 `api_key` | — | — | create、update（网关 read） |
 
   - **策略增量**（写入 ADR-0024 的修订）。规格 019 T001 实测：更具体的路径胜出、能力不合并，因此每条新模式都写出该主体需要的**全部**能力，不依赖 `platform/data/server/*` 等宽模式：
 
@@ -599,3 +604,8 @@ export function suiteFromEnv(env: NodeJS.ProcessEnv): CryptoSuite; // throws on 
   - **N2 切换锁定**：从 `pg_roles` 枚举全部非所有者登录角色（含 `guling_backfill`，不含 `guling_bao`），记录名单，只恢复被改动的角色（测试）。
   - **N3 轮换**：`v<N+1>` 已存在即视为篡改，中止并告警（测试）。
   - **N4 接口**：`provider` 与 `softKek` 只返回给平台管理员（测试）。
+- 2026-11-15 增补（规格 022，步骤 4.4，文档审查 D2 / D3）：
+  - **原语清单**：杂凑表增加出域复核缓存键（含提供方来源键与别名锚点）；MAC 表增加出域句柄别名；签名表增加复核接口服务令牌（`typ: review`）。
+  - **KV 条目表**：增加 `model-gateway/peer-public-keys` 与 `model-gateway/backends/<名称>`。两者都落在已有策略行 `model-gateway | platform/data/model-gateway/* | read` 之内；该行由 4.3c 与 4.4 中先合入者在 4.3a 之后加入，并由加入方补策略矩阵测试。
+  - **测试名**（AC4）：`NFR-CMP-001 原语清单：出域复核缓存键`、`NFR-CMP-001 原语清单：出域句柄别名`、`NFR-CMP-001 原语清单：复核接口服务令牌`，位于规格 022 的 `review-cache.test.ts`、`egress-alias.test.ts`、`apps/model-gateway/test/internal.test.ts`。
+  - **合入顺序**：4.4 先于本规格合入时，按本规格 `CryptoSuite` 接口提供 intl 实现（`hash`、`hmac`、`serviceTokens`），本规格合入时替换为完整实现。

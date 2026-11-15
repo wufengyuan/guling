@@ -28,3 +28,4 @@
 | [ADR-0024](0024-openbao-production-secrets-db-roles.md) | OpenBao 生产形态：按服务 AppRole（来源地址绑定）、KV v2 存放启动密钥、Transit 只做带版本的低频签名、数据库静态角色口令轮换与按服务的最小授权角色 | accepted |
 | [ADR-0025](0025-tenant-envelope-encryption.md) | 列级信封加密：每租户一个 Transit KEK、版本化的租户 DEK、绑定租户 / 表 / 列 / 行与密文头的附加数据，会话事件摘要改对密文计算 | accepted |
 | [ADR-0026](0026-national-crypto-mode.md) | 国密模式：部署级、单向切换的算法套件 `GULING_CRYPTO=sm`；SM3 / SM4 用 Node 内置实现，SM2 在 `@noble/curves` 之上自行实现并以国标示例校验，SM4 密钥包装经密码机端口 | accepted |
+| [ADR-0027](0027-supervisor-via-gateway-and-egress-aliases.md) | 本地监督模型经模型网关集中调用（app 网络复核接口、公平队列、哨兵、域内地址钉住）、按作用域的内容寻址增量缓存、出域句柄按会话改写为别名并出站复查 | accepted |

@@ -1,0 +1,101 @@
+---
+status: approved (autonomous, 2026-11-15)
+spec: 022-local-supervisor-egress
+---
+
+# 任务
+
+前置与顺序（规格"顺序与前置"）：
+
+- 本规格、设计与 ADR-0027 已批准。
+- **可与 4.3b / 4.3c 并行**：T001、T002（不含密钥）、T004–T008、T011。
+- **只在 4.3a（规格 019）合入后开始**：T003、T009，以及 T010 中涉及令牌、密钥的部分。
+  - 本步不挂载任何密钥或公钥文件。
+  - OpenBao 策略行 `model-gateway | platform/data/model-gateway/* | read` 已列在规格 021 中，由 4.3c 与 4.4 中先合入者在 4.3a 之后加入。
+- **只在 4.3b（规格 020）合入后开始**：T012（基准租户经正常的租户创建流程建立）。
+- **`CryptoSuite`**：
+  - 4.3c 未合入时，T005 / T008 / T009 按规格 021 的接口提供 intl 实现（`hash`、`hmac`、`serviceTokens`）；
+  - 4.3c 合入后改用其完整实现，并以 `GULING_CRYPTO=sm` 重跑本规格的测试。
+
+每项任务先写失败的测试，再实现；测试名以需求编号开头（见设计"验收标准 → 测试"）。草稿与原型只放在 `.tmp/`。不得打开 `packages/core/test/fixtures/injection/blind/*`。
+
+- [ ] T001 实测与定稿。
+  - 真实 DSH 经网关时：工具结果文本是否原样出现在下一次请求的 `tool` 消息中，助手消息（内容与工具调用参数）是否原样回放。只通过 sim-model 记录的请求体观察。
+  - compose 中网关能否访问宿主 Ollama；`host.docker.internal` 的解析结果是否落在私有网段。
+  - Ollama 的 OpenAI 兼容端点是否支持 `response_format: json_object`。
+  - `node:http(s)` 自定义 `lookup` 的钉住行为：一个主机名解析出多个地址时，连接只使用校验过的地址。
+  - 结论写入进展日志与 DSH 接触面清单的观察项。
+  - 验证：进展日志条目。
+- [ ] T002 模型后端按名称配置。
+  - 接口：改 `internal.yaml` 与 `model-gateway.yaml`，新建 `model-gateway-internal.yaml`，运行 `pnpm gen:contracts`。
+  - 数据：迁移 `00NN_model_backend_names.sql`，运行 `pnpm db:docs`。
+  - 实现：`parseModelBackends`、`backend-address.ts`（域内地址与 DNS 钉住）、网关改用 `node:http(s)`、server 与控制台。
+  - 需求：REQ-MOD-001 / REQ-MOD-002。
+  - 验证：设计表中 AC1 的各项测试。
+- [ ] T003（4.3a 之后）后端密钥与对端公钥。
+  - `auth: none | tenant | platform`。
+  - `tools/stack` 的 OpenBao 引导写入 `platform/model-gateway/peer-public-keys`（字段 `ed25519`；4.3c 之后另有 `sm2`）。
+  - 运维命令 `pnpm secrets:peer-keys model-gateway` 在轮换数据平面密钥时更新该条目。
+  - 引导在安装时生成 `platform/model-gateway/canary-seed`（N1）；在它就绪之前，T006 的单测用测试种子。
+  - 若 4.3c 尚未加入策略行 `platform/data/model-gateway/*`（read），由本任务加入，并补策略矩阵测试。
+  - 验证：
+    - `backend-auth.test.ts`；
+    - `tools/stack/test/secrets-cli.test.ts` · `REQ-MOD-002 peer-public-keys 写入与轮换`；
+    - `test/isolation/openbao-policies.isolation.test.ts` · `REQ-MOD-002 网关可读 platform/data/model-gateway/*、不可读其他平台子树`；
+    - 泄漏扫描覆盖新变量。
+- [ ] T004 出域规则改为线性扫描，并加入 worker 池（AC9，REQ-EGR-002）。
+  - 先写测试：对抗语料生成器，以及 B1 / B2 / B5 单测。当前代码下 B5 应因 `RangeError` 失败、B2 应超时。
+  - 再实现：线性扫描、候选窗口与数字映射记忆、`scan-pool.ts`（队列上限、故障处理）。
+  - 验证：
+    - `egress-guard.test.ts`：规格 013 / 015 的回归全部通过；
+    - `scan-pool.test.ts`；
+    - `redteam.isolation.test.ts`。
+- [ ] T005 复核单元与分作用域缓存（AC5）。
+  - 抽出 `walkStrings`；实现 `reviewUnits`（原文视图、单字符合并）与 `ScopedCache`；规则判定改为增量。
+  - 杂凑经 `CryptoSuite.hash`。
+  - 验证：
+    - `review-units.test.ts`；
+    - `review-cache.test.ts`，含 `NFR-CMP-001 原语清单：出域复核缓存键`；
+    - 规则的增量与全量结果相等的性质测试。
+- [ ] T006 监督客户端、公平队列与脚本化监督（AC3）。
+  - 实现 `supervisor.ts`、`supervisor-canaries.ts`（模板 + 部署种子，每次调用生成）、`supervisor-client.ts`，以及 sim-model 的监督模式。
+  - `SUPERVISOR` 配置校验：后端必须在域内；生产环境拒绝 sim。
+  - 验证：`supervisor.test.ts`、`supervisor-queue.test.ts`。
+- [ ] T007 出域复核与提供方来源（AC4、AC5）。
+  - `checkEgress` 按新顺序执行；`originCache` 只记录出域成功的回复，按后端区分，只豁免参与杂凑的单元；审计载荷；`egress_review_failed`；任何异常即拒绝；计时钩子。
+  - 验证：`model-gateway.test.ts`；隔离测试（审计、作用域隔离）。
+- [ ] T008 句柄别名（AC8）。
+  - 实现 `egress-alias.ts`（锚点含实例；改写、出站复查、流式还原、异常即中止），并接入网关。
+  - HMAC 与杂凑经 `CryptoSuite`。
+  - 验证：
+    - `egress-alias.test.ts`，逐个切点；含 `NFR-CMP-001 原语清单：出域句柄别名`；
+    - `alias.isolation.test.ts`；
+    - 契约测试：真实 DSH 收到的工具调用句柄可被数据平面解析。
+- [ ] T009（4.3a 之后）复核接口与数据平面接入（AC6）。
+  - 网关：`internal.ts`——只在 app 网络监听，kernel 监听返回 404；服务令牌经 `CryptoSuite.serviceTokens` 校验；公钥来自 `peer-public-keys`；校验截止时间头。
+  - 数据平面：`InputGuard` 改为异步（带 `spaceId`、`instanceId`）；新增 `createSupervisedInputGuard`、`ReviewClient`；`shape` 与目录接入；失败路径。
+  - 验证：
+    - `internal.test.ts`，含 `NFR-CMP-001 原语清单：复核接口服务令牌`；
+    - `tool-bus.test.ts`、`catalog.test.ts`；
+    - 合成连接器的红队夹具。
+- [ ] T010 compose 与冒烟。
+  - 配置：`model-backends.json`、`IN_DOMAIN_HOSTS`、网关与数据平面的新增配置、`GULING_SUPERVISOR=ollama`。令牌与密钥部分在 4.3a 之后完成。
+  - 冒烟新增 4 项检查。
+  - 验证：`pnpm stack:up && pnpm stack:smoke`。
+- [ ] T011 检出基准（AC7）。
+  - 新增出域标识样本集（合成），以及针对监督模型本身的注入样本。
+  - 实现 `pnpm bench:supervisor`：真实模型，记录量化方式。
+  - 运行顺序：先用 `--print-hashes` 打印盲测集的 SHA-256 并记入进展日志，再运行 `--blind`。
+  - 验证：命令的退出码，以及进展日志中的数值。
+- [ ] T012（4.3b 之后）NFR-PERF-003 基准（AC10）。
+  - 实现 `e2e/bench/egress.bench.ts` 与 `pnpm bench:egress`（含 `cold` / `adversarial` 变体）。
+  - 结论须使用真实的本地监督模型；每次运行的摘要（含模型与量化方式）写入进展日志。
+  - 验证：命令给出的结论。结论为"容量所限"时，按规格 AC11 的退出判据处理。
+- [ ] T013 文档同步。
+  - 按设计"需要同步的文档"执行，包括 NFR-SEC-004 注记的改写与风险表。
+  - ADR-0027 接受时，把"对既有 ADR 的修订"写入 ADR-0019、ADR-0020、ADR-0024。
+  - 验证：`pnpm docs:check`。
+- [ ] T014 收口。
+  - 运行完成的定义中的全部检查：`pnpm check`、`pnpm test:contract`、`pnpm test:isolation`、`pnpm stack:up && pnpm stack:smoke`。4.3c 已合入时，另以 `GULING_CRYPTO=sm` 各跑一次。
+  - 送安全、内核边界、文档一致性三项审查。
+  - 更新路线图与进展日志。
