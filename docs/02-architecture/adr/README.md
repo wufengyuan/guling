@@ -31,3 +31,4 @@
 | [ADR-0027](0027-supervisor-via-gateway-and-egress-aliases.md) | 本地监督模型经模型网关集中调用（app 网络复核接口、公平队列、哨兵、域内地址钉住）、按作用域的内容寻址增量缓存、出域句柄按会话改写为别名并出站复查 | accepted |
 | [ADR-0028](0028-handle-reveal-by-disclosure.md) | 句柄解析显示：数据平面按本会话的披露记录与当前权限授权、先审计后返回，明文只经 server 中转到浏览器且不落盘；访问策略增加用途规则 `reveal` | accepted |
 | [ADR-0029](0029-executor-sessions-l3-domain-gating.md) | 执行者会话：异步委派与按父会话路由的结果封装（结构化结果 / 带标记的自由文本）、按执行模型路由决定 L3 上限（策略 `executorMaxLevel` / `domainMaxLevel`）、L3 值带标记并由出域网关拒绝、"全域内"退化 | accepted |
+| [ADR-0030](0030-kubernetes-and-single-host-production.md) | 生产部署形态：不带 operator 的 Helm chart、固定 ClusterIP 与 NetworkPolicy 分区（不依赖 DNS）、OpenBao Kubernetes 认证与初始化容器渲染、k3s 以容器在本机验证、单机生产 compose 以 `DOCKER-USER` 与 `INPUT` 规则封闭 edge 出站；4.12 之前只允许单节点 | accepted |

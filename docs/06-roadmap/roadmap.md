@@ -74,12 +74,13 @@ status: approved (autonomous, 2026-11-13)
 | 4.3c | 国密模式 `GULING_CRYPTO=sm`：SM2 / SM3 / SM4 套件、国标向量、单向切换与过渡、审计链 SM3、句柄方案 2（规格 021，ADR-0026） | REQ-OPS-004, NFR-CMP-001 | 国密模式全套测试通过 | todo |
 | 4.4 ∥ | 本地模型监督与注入防护、增量检查与缓存；准标识关联风险（R19 (b)）；NFR-PERF-003 20 并发会话基准（含规则部分）；出域规则对抗输入的耗时（3.6 安全复审 C3：128 KiB 对抗输入约 84 ms、4 MiB 约 3.1 s 同步阻塞——按组预计算长度、限制每条链的窗口工作量、超阈值移入 worker，加 4 MiB 对抗耗时测试）；模型网关后端按名称配置（域内 OpenAI 兼容推理与云端 OpenAI 兼容后端并存） | REQ-EGR-003, REQ-DP-005, NFR-SEC-004, NFR-PERF-003 | 达到 NFR-PERF-003 | todo |
 | 4.5 ∥ | WORM 归档、根哈希签名（含 `session_events` 每日摘要，消除 R14 的主要部分）、取证包、会话保留期 | REQ-AUD-003, REQ-SES-009 | 取证包可独立校验 | done |
-| 4.6 | Helm chart、NetworkPolicy、k3s；关闭 edge / dev-ports 出站（Linux ingress 网络关闭 masquerade 并实测、Kubernetes NetworkPolicy 只放行入站，R21）；单机生产 compose 覆盖文件（不含 dev-ports）；古灵会话 Cookie 与 OIDC 状态 Cookie 改用 `__Host-` 前缀（防兄弟主机写入，4.1 安全审查 L4）；生产 Keycloak（TLS、持久数据库）；CI 运行隔离套件与冒烟（隔离套件用独立数据库，不与运行中的本地栈共用） | REQ-OPS-002, REQ-EGR-001, NFR-SEC-001 | 模板 + schema 校验；网络测试；在无干扰环境复测 `pnpm bench:pep` 默认与 `BENCH_SCENARIO=handles` 两个场景（NFR-PERF-002；注意 3.6 起宿主到数据库多一跳 dev-ports 转发） | todo |
+| 4.6 | Helm chart、NetworkPolicy、k3s；关闭 edge / dev-ports 出站（Linux ingress 网络关闭 masquerade 并实测、Kubernetes NetworkPolicy 只放行入站，R21）；单机生产 compose 覆盖文件（不含 dev-ports）；古灵会话 Cookie 与 OIDC 状态 Cookie 改用 `__Host-` 前缀（防兄弟主机写入，4.1 安全审查 L4）；生产 Keycloak（TLS、持久数据库）；生产 OpenBao 引导 `pnpm secrets:bootstrap`（经 OpenBao 容器内执行、`sys/tools/random` 在 OpenBao 内生成平台密钥、AppRole `secret_id` 有效期与使用次数，4.3a 推迟项）；CI 运行隔离套件与冒烟（隔离套件用独立数据库，不与运行中的本地栈共用）；范围与推迟项台账见规格 025 | REQ-OPS-002, REQ-EGR-001, NFR-SEC-001 | 模板 + schema 校验；网络测试；在无干扰环境复测 `pnpm bench:pep` 默认与 `BENCH_SCENARIO=handles`、`break-glass` 三个场景（NFR-PERF-002；注意 3.6 起宿主到数据库多一跳 dev-ports 转发） | todo |
 | 4.7 ∥ | 可观测（profile `obs`）、成本报表；按空间 / 成员计量（先做内核侧实验：模型请求能否带会话信息） | REQ-OPS-005, REQ-MOD-003 | REQ-OPS-005 验收标准逐条验证 | todo |
 | 4.8 | 数据湖 MCP（L0–L3 视图） | REQ-DP-007 | 判定正确 | todo |
 | 4.10 ∥ | 执行者会话（ADR-0012）：令牌由父会话派生、L3 只对域内执行者开放、时间线展示子 agent（规格 010 推迟项） | REQ-KER-003, REQ-DP-002 | 执行者会话隔离测试；L3 只在域内模型可见 | todo |
 | 4.11 ∥ | 句柄解析显示：域内用户按数据权限在工作台与写操作待办中看到句柄对应的真实值（解析经数据平面、全程审计、不进入内核与模型），消除 R19 的盲批问题 | REQ-DP-004 | 写操作待办显示患者真实标识；无权限者只见句柄；解析写审计 | todo |
-| 4.9 ◆ | 安全验收：红队全量、ZAP 基线、k6、恢复演练 | NFR-SEC-006, NFR-PERF-* | tag `v0.4.0-pilot-ready` | todo |
+| 4.12 ∥ | 服务间与数据库传输加密（规格 025 推迟项，R17）：服务之间 mTLS（server ↔ data-plane、data-plane → 连接器、data-plane → 网关复核接口、server → runtime-host，取代运行时主机共享密钥）；数据库连接 TLS 1.3、SCRAM 通道绑定与客户端证书（CN = 角色名，恢复 Kubernetes 中按角色的来源绑定，R41）；重新评估 OpenBao 的 TLS 客户端证书认证（ADR-0024）。**任何使用真实数据的试点的硬前置**；合入前 chart 只允许单节点或 CNI 加密（规格 025） | NFR-SEC-007, REQ-OPS-004 | 抓包测试通过：服务之间与到数据库的连接中无明文（NFR-SEC-007） | todo |
+| 4.9 ◆ | 安全验收：红队全量、ZAP 基线、k6、恢复演练；试点 Linux 主机复测 R21 出站封闭（规格 025）；生产推理硬件选型（规格 022）；4.6 未取得静默窗口时的 `bench:pep` 复测 | NFR-SEC-006, NFR-PERF-* | tag `v0.4.0-pilot-ready`；使用真实数据的试点另须 4.12 已完成（NFR-SEC-007） | todo |
 
 ## 阶段 5 · 知识、记忆、执行、产物
 
@@ -105,7 +106,7 @@ status: approved (autonomous, 2026-11-13)
 
 | 步骤 | 内容 | REQ | 完成标准 | 状态 |
 |---|---|---|---|---|
-| 7.1 | 自动扩缩、合用实例、配额与限流；按模型分实例（REQ-KER-003 的退化形态：内核不能按会话选模型、且空间路由含可能出域模型时，为执行者另起域内实例；规格 024 推迟）；多副本 data-plane 的执行者会话粘滞（规格 024 台账纪元） | REQ-SES-001 | 配额生效 | todo |
+| 7.1 | 自动扩缩、合用实例、配额与限流；按模型分实例（REQ-KER-003 的退化形态：内核不能按会话选模型、且空间路由含可能出域模型时，为执行者另起域内实例；规格 024 推迟）；多副本 data-plane 的执行者会话粘滞（规格 024 台账纪元）；每实例一个 Pod（R11、R16、ADR-0014 工作目录可读；按实例的网络身份校验，规格 004；规格 025 推迟项）；多副本（server 待办推送扇出、句柄显示预算、监督缓存与别名密钥，规格 017 / 022 / 023）与 valkey 扇出；按租户的网关实例（R38） | REQ-SES-001, REQ-KER-003, NFR-SEC-001 | 配额生效 | todo |
 | 7.2 ∥ | 内嵌 SDK | REQ-CH-003 | 伪造上下文被拒 | todo |
 | 7.3 ∥ | 开放 API 与 SDK | REQ-CH-004 | SDK 由 OpenAPI 生成 | todo |
 | 7.4 ∥ | IM 适配 | REQ-CH-005 | 模拟服务端验签通过 | todo |
@@ -118,7 +119,7 @@ status: approved (autonomous, 2026-11-13)
 | 步骤 | 内容 | REQ | 完成标准 | 状态 |
 |---|---|---|---|---|
 | 8.1 | 离线安装包 | REQ-OPS-003 | 无外网安装成功 | todo |
-| 8.2 | 信创适配矩阵 | REQ-OPS-007, NFR-OPS-002 | 每项有验证记录 | todo |
-| 8.3 | 高可用与灾备演练 | REQ-OPS-006, NFR-AVL-001/003 | 达到 RPO / RTO | todo |
+| 8.2 | 信创适配矩阵；国密 TLS / TLCP（规格 021、025 推迟项） | REQ-OPS-007, NFR-OPS-002 | 每项有验证记录 | todo |
+| 8.3 | 高可用与灾备演练（含 OpenBao、PostgreSQL 主从与时间点恢复、Keycloak 高可用，规格 025 推迟项） | REQ-OPS-006, NFR-AVL-001/003 | 达到 RPO / RTO | todo |
 | 8.4 | 合规材料 | NFR-CMP-* | 待法务复核 | todo |
 | 8.5 | 运维手册、应急预案、升级手册定稿 | — | 按手册可独立部署、升级、回滚 | todo |

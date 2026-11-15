@@ -36,6 +36,12 @@ related: [REQ-KER-005, REQ-SES-005, NFR-PRIV-002]
 ## 验证方式
 `experiments/src/v4-baseline.ts`；kernel-contract 中的"不安全能力不可开启"与"工具白名单"用例。
 
+## 补充（2026-11-15，ADR-0030，步骤 4.6，规格 025）
+
+- "根治"一条改为：每实例一个 Pod 的启动器推迟到步骤 7.1（NFR-SEC-001）。
+- 步骤 4.6 的 Kubernetes 形态为每个 DSH 版本一个运行时 StatefulSet。同容器同 uid 的残余风险（R11）在 compose 与 Kubernetes 中都保留，试点约束为一套部署一个租户。
+- 缓解：运行时状态目录改为内存型（tmpfs / 内存型 `emptyDir`）；运行时池按年龄回收实例（≤ 180 天）。
+
 ## 修订记录
 
 - 2026-11-13（规格 003 冒烟后，autonomous）：进程环境增加 `NARB_DISABLE_NATIVE_CACHE=1`。原因：DSH 的原生插件加载器默认把 `.node` 复制到 `os.tmpdir()` 再加载，运行时容器的 `/tmp` 为 noexec，实例启动即退出；该变量让插件从只读镜像就地加载，`/tmp` 继续保持 noexec（对安全是收紧而非放宽）。运行时镜像 `ALLOWED_ENV` 同步加入，单测 `runtime-images.test.ts` 保证镜像白名单覆盖方言环境变量。决策本身不变。

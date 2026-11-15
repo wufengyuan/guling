@@ -31,6 +31,12 @@ status: approved (autonomous, 2026-11-13)
 - **指标**：依赖扫描无未处理的高危 / 严重漏洞；DAST 基线无高危。
 - **测量方法**：Trivy、OWASP ZAP 基线（阶段 4.9）。
 
+### NFR-SEC-007 服务之间与到数据库的传输加密
+- **指标**：域内服务之间的每一条连接（server ↔ data-plane、data-plane → 连接器、data-plane → 模型网关复核接口、server → runtime-host、服务 → OpenBao、archiver → 对象存储）都使用 TLS 1.3 双向认证（mTLS）；到数据库的每一条连接都使用 TLS 1.3 加客户端证书（CN = 数据库角色名）与 SCRAM-SHA-256-PLUS 通道绑定。在 app、kernel、connectors、sso、archive 各分区（Kubernetes 中为各 Pod 网络命名空间）抓包并跑完一遍冒烟流量后，捕获中明文 HTTP 请求行、明文 PostgreSQL 协议报文与注入的哨兵值出现次数为 0；不带有效客户端证书或证书 CN 与角色不符的连接 100% 被拒。
+- **测量方法**：抓包测试（在各容器 / Pod 的网络命名空间中运行 tcpdump，冒烟流量中携带合成哨兵值，扫描捕获文件）；客户端证书负例的隔离测试。命令由步骤 4.12 的规格给出。
+- **适用范围**：compose（本地与单机生产）与 Kubernetes 两种形态的全部域内连接；浏览器 ↔ edge 的 TLS 与模型网关 → 外部后端的 TLS 不在本条范围（各自已有要求）；国密 TLCP 见 8.2。
+- **来源**：架构（R17、R41，规格 025 推迟项）；合规（传输保密性）。
+
 ## 隐私（PRIV）
 
 ### NFR-PRIV-001 真实标识不出域
