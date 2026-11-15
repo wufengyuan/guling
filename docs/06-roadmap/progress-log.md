@@ -2,6 +2,12 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-15 · 规格 028 服务间传输加密批准（步骤 4.12，ADR-0033 accepted）
+
+- **决策**：OpenBao `pki-internal/` 作为内部 CA；客户端一律按名称连接（compose `extra_hosts`、k8s `hostAliases`，不依赖 DNS），证书不带 IP SAN；能出示客户端证书的两端用 mTLS，DSH、OpenBao、Keycloak、可观测内部等一端不能出示的连接用服务端认证 TLS + 既有应用层认证（逐条列明理由）；PostgreSQL `hostssl` + SCRAM（可用时通道绑定）+ `clientcert=verify-full`，`guling_bao` 在 k8s 必须带客户端证书；server → runtime-host 改 mTLS、退役共享密钥、runtime-host 日志经 server 转发；B / C 类证书可吊销（CRL，过期即拒绝，每日刷新），edge 与 runtime-host 证书 ≤ 30 天、由只能签发这两类证书的窄权限主机身份每 10 天自动续期（剩余风险 R51）；多节点必须使用 flannel `wireguard-native`，之后解除单节点限制。
+- **NFR-SEC-007 修订（协调者决定）**：域内无明文、TLS 1.3、两端都支持时用 mTLS，其余列明的例外用服务端认证 TLS + 应用层认证；抓包测试须覆盖清单每一行并扫描监听端口。
+- **审查**：文档审查两轮（5 项 → 批准）；安全审查两轮（1 高 4 中 4 低 → 通过，附 T001 核实条件与 3 条低已写入）。
+
 ## 2026-11-15 · 规格 027 数据湖分级视图批准（步骤 4.8，ADR-0032 accepted）
 
 - **决策**：只读 PostgreSQL 数据湖（本地 `lake-synthetic` 容器、两套确定性合成数据，无新依赖）；连接器令牌带 `level` 声明、按级别使用不同的湖库角色并每 10 分钟复核列授权；只允许参数化模板；科研只得聚合——完整网格（零与 1–9 同为空值）、小格抑制 k = 10、取整到 5（`minCell % base == 0`）、补集也须达到 `minCell`、按日成员 / 租户上限（迁移 0026 `connector_usage`）、总线按 `aggregate.grid` 复核格数、维度值与键；过滤与排序列不得高于服务级别；真实数据源只允许 `none` 范围（空间到病区的绑定在 7.7）；统计连接器的 L0 工具只限部署白名单；湖库凭据经 OpenBao 在 `connsecrets` 网络上的专用监听获取（修订 ADR-0024 / ADR-0030）；连接器不发遥测，由 data-plane 推导。
