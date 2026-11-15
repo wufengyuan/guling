@@ -36,3 +36,4 @@
 | [ADR-0032](0032-data-lake-connector-graded-roles-templates.md) | 数据湖连接器：PostgreSQL 协议的分级只读角色（按判定的允许级别选择、授权自检）、声明式视图目录与参数化查询模板、统计披露控制由连接器执行并由总线按 `statistical` / `aggregate` 复核与每日上限、口令经 OpenBao 专用监听 | accepted |
 | [ADR-0033](0033-internal-transport-encryption.md) | 服务间传输加密：OpenBao `pki-internal/` 签发（无 IP SAN、B / C 类可吊销）、按名称身份授权的 TLS 1.3（两端都能出示客户端证书时为 mTLS，DSH 发起与第三方组件为服务端认证加应用层认证）、数据库客户端证书叠加 SCRAM、网桥 / `cni0` 抓包与覆盖判定；多节点须 `wireguard-native` | accepted |
 | [ADR-0034](0034-pilot-security-acceptance.md) | 试点安全验收：内部自动化验收套件加独立代理执行的人工清单与证据包；盲测集加密存放、只由框架在一次性栈上运行并一次性设门槛（Wilson 区间）；用户签署以签名为准；ZAP / k6 / Trivy 以按摘要锁定的容器运行，SSE 类性能指标用 Node 基准 | accepted |
+| [ADR-0035](0035-doc-parser-sandbox-and-encrypted-blobs.md) | 文档解析：docling + RapidOCR 的自建离线镜像，作为内部网络 `docparse` 上唯一监听者的无出口沙箱容器（每作业子进程、清场、定期换新），由 server 编排并经 mTLS 调用（多租户生产须 gVisor 或每租户解析器池）；原文与解析结果以租户 `columns` DEK 加密存平台数据库；L3 文档不句柄化、按有效级别只在域内 | accepted |

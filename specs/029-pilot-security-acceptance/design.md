@@ -618,3 +618,4 @@ docs/08-compliance/pilot-acceptance.md      （提交）
   - 第 15、17 节：用户签署清单与规格 AC14 一致（含 R18、R27、R35、R44、R47）；用户签署只认登记公钥的签名（H5、文档 4）。
   - 验证方式：AC3、AC6、AC11、AC12、AC14 的具名用例（文档 6）；NFR 修订已写入（文档 1）。
 - 2026-11-15（复审通过后，协调者）：读取拒绝规则改为 `seal` 的前置条件；`.tmp/blind-authoring/` 加入"不得读取"清单，覆写删除尽力而为记入剩余风险；指纹确认原文记入进展日志；第 555 行改为临时 `pg_dump` 演练。NFR-SEC-004 注补"4.9 验收新写的盲测集除外"。
+- 2026-11-15 注记（规格 030，步骤 5.1，草稿）：`v0.4.0-pilot-ready` 不含 profile `kb`。启用 profile `kb` 的试点须先把规格 030 的攻击样本集（`services/doc-parser/benchmark/attacks/`，规格 030 AC12）加入本规格的红队清单并通过，且 4.12（规格 028）已完成；使用真实文档时另须规格 030 AC5 的多租户隔离方式（`single-tenant`、`gvisor` 或 `per-tenant`）在试点主机上验证。
