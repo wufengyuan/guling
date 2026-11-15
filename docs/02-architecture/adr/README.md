@@ -35,3 +35,4 @@
 | [ADR-0031](0031-observability-alerting-model-attribution.md) | 可观测与计量：每服务认证的单一 Collector 只在 app 网络接收，写入域内的 VictoriaMetrics / VictoriaLogs / Jaeger；告警经 Alertmanager 只外发到登记的域内接收方；模型请求按内核声明的载体归属，工作目录改用别名 | accepted |
 | [ADR-0032](0032-data-lake-connector-graded-roles-templates.md) | 数据湖连接器：PostgreSQL 协议的分级只读角色（按判定的允许级别选择、授权自检）、声明式视图目录与参数化查询模板、统计披露控制由连接器执行并由总线按 `statistical` / `aggregate` 复核与每日上限、口令经 OpenBao 专用监听 | accepted |
 | [ADR-0033](0033-internal-transport-encryption.md) | 服务间传输加密：OpenBao `pki-internal/` 签发（无 IP SAN、B / C 类可吊销）、按名称身份授权的 TLS 1.3（两端都能出示客户端证书时为 mTLS，DSH 发起与第三方组件为服务端认证加应用层认证）、数据库客户端证书叠加 SCRAM、网桥 / `cni0` 抓包与覆盖判定；多节点须 `wireguard-native` | accepted |
+| [ADR-0034](0034-pilot-security-acceptance.md) | 试点安全验收：内部自动化验收套件加独立代理执行的人工清单与证据包；盲测集加密存放、只由框架在一次性栈上运行并一次性设门槛（Wilson 区间）；用户签署以签名为准；ZAP / k6 / Trivy 以按摘要锁定的容器运行，SSE 类性能指标用 Node 基准 | accepted |
