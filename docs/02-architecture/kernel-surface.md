@@ -58,8 +58,8 @@ DSH 自带 Web 界面与实例 token、SDK 驱动、DSH 进程内子 agent、内
 ## 待同步（注记）
 
 - 2026-11-16（规格 036，步骤 6.2；ADR-0041 接受且 E1 通过后写入上表）：
-  - #10：古灵用途增加"会话级 preset 说明层（第四级 AGENTS.md）"；方言字段增加新能力 `instructionBudgetBytes` 的来源：与安全层 `agent-instructions.maxBytes` 为同一常量；
+  - #10：古灵用途增加"preset 会话的 server 合并说明文件（成员目录的同级目录，平台文本收尾；E1 否决了第四级布局）"；方言增加 `instructionPrecedenceNotice` 与 `instructionDropOrder` 的期望值，由 kernel-dsh 契约用例锁定；方言字段增加新能力 `instructionBudgetBytes` 的来源：与安全层 `agent-instructions.maxBytes` 为同一常量；
   - #6：古灵用途增加"打开根会话时按 preset 选择编排模型"（`openSession({ model })`，与执行者共用 `driver.modelOption`）；
   - #2：去掉"preset"（preset 不再产生 patch 层，kernel-dsh 删除预留的 preset 层）；
   - `perSessionModel` 目前在 `REQUIRED_CAPABILITIES` 中，因此规格 036 的 `preset-route-unsupported` 分支今天不可达（规格 024 AC1 计划移出该能力）；
-  - 已知行为表补记 E1 的结论：四级读入顺序、超预算行为、`resume` 是否重读 AGENTS.md。
+  - 已知行为表补记 E1 的结论（DSH 0.2.2-rc.1 实测）：各级合成一条消息、从宽到窄，引导语"More specific instructions take precedence over broader ones"；超预算时整份丢弃最宽一级（先租户）；会话进行中与 `resume` 时重读 AGENTS.md 并告知变化或删除；指令开销 563 字节（四级别名路径）。
