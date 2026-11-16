@@ -47,9 +47,9 @@ amends: [ADR-0003, ADR-0009, ADR-0013, ADR-0014, ADR-0017, ADR-0018, ADR-0020, A
    - 常驻进程或常驻沙箱：上一次调用或上一位用户的输入会留在内存中。否决；
    - **每次调用一个新沙箱**（选定）：调用之间、会话之间没有任何状态。
 4. **运行器的权限**：
-   - `runsc` 需要的能力不可避免。与规格 034 相同，运行器容器以 `cap_drop: [ALL]` 起步，只加回 `SYS_ADMIN`、`SETUID`、`SETGID`、`SYS_CHROOT`、`SETPCAP`、`SETFCAP`（最小集合由 E1 确认）。
-   - 外层用定制 seccomp 允许清单（显式拒绝项与规格 034 C1 相同），并设 `no-new-privileges`、只读根文件系统。
-   - 生产形态必须启用用户命名空间（`userns-remap`），使这些能力只作用于命名空间内的资源，宿主上不出现 root。
+   - `runsc` 需要的能力不可避免。运行器容器以 `cap_drop: [ALL]` 起步，只加回 `SYS_ADMIN`、`SETUID`、`SETGID`、`SYS_CHROOT` 4 项（E1 实测的最小集合；规格 034 起草时的 `SETPCAP`、`SETFCAP` 是 `runsc do` 所需，`runsc run` 不需要）。
+   - 外层用定制 seccomp 允许清单（显式拒绝项与规格 034 C1 相同；另允许 `pivot_root`，`ptrace` 只按参数允许 systrap 需要的 7 种请求），并设 `no-new-privileges`、只读根文件系统。
+   - 生产形态必须启用用户命名空间（`userns-remap`），预期使这些能力只作用于命名空间内的资源，宿主上不出现 root；这在 Linux 主机上尚未实测，由规格 038 的 T001b 验证，此前生产类别运行容器停用。
    - 插件代码只在沙箱内以 uid 65534、无能力运行，接触不到运行器进程、能力与文件。
 5. **插件的能力**：
    - 与运维部署的连接器相同（写、标识、句柄、上游网络）：每一项都需要单独的 ADR。否决；
@@ -61,6 +61,12 @@ amends: [ADR-0003, ADR-0009, ADR-0013, ADR-0014, ADR-0017, ADR-0018, ADR-0020, A
    - 与空间实例共用宿主。否决；
    - **每个内核版本一个非生产运行时宿主 `runtime-dsh-np`，只接入 `kernel-np`，按租户固定**（选定）；
    - 每实例一个 Pod：属 7.1。
+8. **控制密钥的交付**（E1 (c) 不成立后补充）：
+   - 坚持"属主 uid 0、权限 0400"：compose 文件 secret 忽略 `uid` / `gid` / `mode`，以绑定挂载照搬宿主文件，Docker Desktop 上属主还随访问者变化。做不到；
+   - `environment` 来源的 secret：与只读根文件系统冲突。否决；
+   - 运行器从 OpenBao 拉取：需要另一份引导凭据，交付问题相同。否决；
+   - 给运行器加 `DAC_READ_SEARCH` / `DAC_OVERRIDE`：扩大运行器权限。否决；
+   - **缺省严格检查，compose 显式只检查文件形态，机密性由结构保证**（选定）：以 `O_NOFOLLOW` 打开并对同一描述符 `fstat`（普通文件、组与其他人不可写、32 B–4 KiB）；缺省另要求 uid 0、0400，compose 显式选择只查形态，chart 禁止该模式；所有 compose 形态中文件为 0444、容器内任何 uid 可读，机密性靠不含 `/run/secrets` 的专用沙箱根、容器内只有 init、运行器与 `runsc` 进程、每容器一份密钥；宿主侧文件由 `stack:up` 在 0700 目录中生成；Kubernetes 投射卷的符号链接以 `subPath` 或"解析后须在挂载内"处理，随 4.6 交接。
 
 ## 决策
 
@@ -79,13 +85,15 @@ amends: [ADR-0003, ADR-0009, ADR-0013, ADR-0014, ADR-0017, ADR-0018, ADR-0020, A
 
 - **类别与数量**：`trial` 与 `production` 两类，compose 默认各 2 个。
 - **容器设置**：
-  - 能力：`cap_drop: [ALL]`，只加回 `SYS_ADMIN`、`SETUID`、`SETGID`、`SYS_CHROOT`、`SETPCAP`、`SETFCAP`；
-  - 定制 seccomp、`no-new-privileges`、只读根文件系统；
-  - 生产形态必须启用用户命名空间；
+  - 能力：`cap_drop: [ALL]`，只加回 `SYS_ADMIN`、`SETUID`、`SETGID`、`SYS_CHROOT` 4 项；
+  - 定制 seccomp（允许 `pivot_root`；`ptrace` 只按参数允许 7 种请求）、`no-new-privileges`、只读根文件系统。Docker Desktop 守护进程默认不加 seccomp，因此运行器启动时自检 `Seccomp: 2`、`NoNewPrivs: 1`、能力掩码恰为 4 项，并以金丝雀确认加载的是定制清单，任一不符即不可用；冒烟另断言 `Seccomp: 2`、`security_opt` 引用定制清单与 `PTRACE_POKEDATA` 被拒；
+  - cgroup：`cgroup: private`，运行器启动时把自身移入叶子 cgroup 并为每沙箱 cgroup 启用控制器，并确认不能放宽自身上限（`nsdelegate` 或写入被拒），做不到即该运行容器不可用；外部监督进程另核对运行容器的 cgroup 上限等于配置值；
+  - 生产形态必须启用用户命名空间，且宿主 Yama `ptrace_scope` 恰为 1（安装前检查读宿主 `/proc/sys/kernel/yama/ptrace_scope`，缺失即不满足）；本机开发形态没有 Yama，残余风险见规格 038 R102；
+  - **生产类别在 T001b 之前停用**：生产形态（`userns-remap` 下的 cgroup 委派、0444 密钥的可读性、`ptrace_scope = 1` 下的 systrap、`CLONE_NEWUSER` 过滤、最小化 seccomp）在 Linux 主机上未实测，以上生产结论都是预期，由规格 038 的 T001b 验证；此前生产类别运行容器不分配（失败即拒绝），试跑类别与本机开发形态不受影响；
   - `runsc` 二进制按 `gvisor.lock.json` 下载，并校验发布签名与摘要（同规格 034）；
   - 每个容器独占一个 internal 网络，网络上只有它自己监听。
 - **运行器**（受信代码，容器内 root）：
-  - 控制密钥文件的属主须为 uid 0、权限须为 0400，否则拒绝启动；
+  - 控制密钥文件以 `open(O_RDONLY|O_NOFOLLOW|O_NONBLOCK)` 打开，对同一描述符 `fstat`：普通文件、`(mode & 0o022) === 0`、大小 32 B–4 KiB，否则以码 78 拒绝启动；从同一描述符只读取一次入内存。缺省严格模式另要求 uid 0、0400；compose 显式只检查形态（compose 文件 secret 无法可靠呈现属主与权限位，E1 (c)），chart 禁止该模式。所有 compose 形态中文件为 0444，容器内任何 uid 可读，机密性只靠结构（专用沙箱根、容器内只有 init、运行器与 `runsc` 进程、每容器一份密钥）；宿主侧文件由 `stack:up` 生成在 `deploy/compose/.generated/plugin-runner/`（0700 目录、0444 文件）。Kubernetes 投射的 Secret 条目是符号链接，以 `subPath` 挂载或解析后须位于挂载内再严格检查，随 4.6 交接；
   - 实现控制接口（只供 server）与 MCP 接口（只供 data-plane）；
   - 自行校验服务令牌：`aud` 为插件 uuid，并绑定运行容器 id 与源码包杂凑；
   - **按租户固定**：每次启动只接受一次 `load`（同时固定租户）；回收或换租户时退出，由 `restart: always` 换成全新容器。
@@ -98,19 +106,22 @@ amends: [ADR-0003, ADR-0009, ADR-0013, ADR-0014, ADR-0017, ADR-0018, ADR-0020, A
   - 非生产运行时宿主同样配一个监督进程，用于确认换租户时的重启。
 - **沙箱**（每次 `tools/list` / `tools/call` 一个）：
   - 运行器生成 OCI 规格并执行 `runsc --network=none run`；
-  - 根文件系统只读；源码包只读挂载；`/tmp` 与 `/dev/shm` 不可写；
+  - 根文件系统是镜像内专用的只读沙箱根（不含 `/run/secrets`、运行器代码与卷），不是运行器的根文件系统；源码包只读挂载到预建的 `/plugin`；`/tmp` 与 `/dev/shm` 显式挂只读 tmpfs（不写时 `runsc` 会自动挂可写的 `/tmp`）；OCI 规格不设 `oomScoreAdj`（运行器没有 `DAC_OVERRIDE`，设了沙箱无法启动），改由 util-linux 的 `choom -n 1000 -- runsc …` 调高（不经 shell，写入失败即中止调用）并由子进程继承；
   - 进程以 uid 65534、无能力运行，经 stdin / stdout 交换一个 JSON 请求与一个响应；
-  - 每个沙箱一个 cgroup（内存、pids、CPU）；
-  - 结束后执行 `runsc kill` → `runsc delete --force` 并删除 cgroup，再核对没有残留；有残留即拒绝下一次调用并退出。
+  - 每个沙箱一个 cgroup（内存 256 MiB、pids 64、CPU 1 核）；
+  - 每次调用之前与之后都核对没有残留；结束后执行 `runsc kill` → `runsc delete --force` 并删除 cgroup。有残留即拒绝下一次调用，以降到 uid 65534 的辅助进程清除残留进程，然后退出。
   - 沙箱内的纵深防御（不是主要边界）：
     - `node --permission`、`--disallow-code-generation-from-strings`；
-    - `module.registerHooks` 拒绝危险模块与 `data:` / 远程导入；
-    - 导入插件代码之前删除 `process.getBuiltinModule` 与 `process.binding`。
+    - `module.registerHooks` 对所有导入方生效：内置模块只放行允许清单（`buffer`、`crypto`、`util`、`url`、`events`、`string_decoder`、`timers`、`path`、`assert`），包只放行 `@guling/mcp-kit/plugin`（只导出 `defineConnector` / `ToolFailure`，只依赖 `zod`）与 `zod`，拒绝 `data:` / 远程导入；
+    - 导入插件代码之前删除 `process.getBuiltinModule`、`process.binding` 与 `globalThis.WebAssembly`。
+  - 冷启动：镜像构建时以 Node 自带的 `module.stripTypeScriptTypes` 擦除沙箱引导与插件入口的类型，并生成只读的 Node 编译缓存；不引入打包工具。目标为 E3 在完整栈、每沙箱 1 核、宿主空闲时 p95 ≤ 1.5 s，宿主负载下的超出只记录，v1 不阻断。
   - 沙箱看不到令牌、密钥与网络。
 - **前提不满足即停用**：以下任一情况，插件功能停用（503 `plugins-unavailable`），不降级运行：
   - `runsc` 校验或自检失败；
   - 每沙箱 cgroup 不可用；
-  - 生产形态没有启用用户命名空间：停用**全部**插件运行容器，包括试跑（同规格 034）。判定依据是安装前检查，不读运行器的自报值；
+  - 生产形态没有启用用户命名空间，或 Yama `ptrace_scope` 不为 1：停用**全部**插件运行容器，包括试跑（同规格 034）。判定依据是安装前检查，不读运行器的自报值；
+  - 运行器的运行时加固自检（seccomp、`no-new-privileges`、能力、金丝雀）失败；
+  - T001b 通过之前的生产类别运行容器；
   - 监督进程不可用（只停用对应的运行容器）。
 
 ### 目录与调用
@@ -168,9 +179,9 @@ amends: [ADR-0003, ADR-0009, ADR-0013, ADR-0014, ADR-0017, ADR-0018, ADR-0020, A
   - 试跑实例与空间实例的故障域分开；
   - 不新增 DSH 接触面或第三方依赖；新增应用 `apps/plugin-runner` 复用 mcp-kit 与规格 034 的 OCI / `runsc` 做法。
 - **负面 / 代价**：
-  - 运行器容器持有 `runsc` 所需的 6 项能力，安全性依赖定制 seccomp 与（生产）用户命名空间；失陷的运行器由外部监督进程发现（R95）；
+  - 运行器容器持有 `runsc` 所需的 4 项能力，安全性依赖定制 seccomp 与（生产）用户命名空间；失陷的运行器由外部监督进程发现（R95）；所有 compose 形态（含单机生产）中控制密钥文件为 0444，逃逸到运行容器即可读到本容器的密钥，机密性只靠结构；本机开发形态没有 Yama，`ptrace` 的请求过滤挡不住附加同 uid 进程（R95、R102）；生产形态在 T001b 之前停用；
   - 每个运行容器多一个监督容器与一份密钥；每次调用多一次监督核对，每个运行容器的调用串行；
-  - 每次调用多一次沙箱启动的时延（E1 测量）；
+  - 每次调用多一次沙箱启动的时延（E1：宿主空闲时 p95 0.54 s，宿主负载下最高 2.66 s）；
   - 运行容器池是静态的；按租户固定使多租户并发试跑互相排队；
   - 插件只能是自包含的只读工具；
   - "≤ L2、只读"是声明，靠运行时检查与人工审核兜底（R98）；
@@ -198,14 +209,16 @@ amends: [ADR-0003, ADR-0009, ADR-0013, ADR-0014, ADR-0017, ADR-0018, ADR-0020, A
 
 - **单测**：
   - 运行时池：按类别解析且不回退、冷却、按宿主单飞、非生产宿主按租户固定与换租户重启；
-  - 插件运行器：密钥文件校验、单次加载与租户固定、每次调用一个沙箱、残留核对、令牌绑定、OCI 规格（无网络、只读、uid 65534、cgroup）、沙箱内的钩子与 `process` 清理；
+  - 插件运行器：密钥文件的打开与 `fstat` 校验（严格与形态两种模式）、运行时加固自检、cgroup 委派、seccomp 清单内容（7 种 `ptrace` 请求只按参数允许）、单次加载与租户固定、每次调用一个沙箱、残留核对、令牌绑定、OCI 规格（无网络、只读、uid 65534、cgroup）、沙箱内的钩子与 `process` 清理；
   - 监督进程：`Verdict` 只来自外部观察；回收、换租户与每次调用后的核对只认监督结果；
   - data-plane：插件目录、参数与结果检查、RPC 上限、移出确认。
 - **隔离测试**：
   - 草稿可见性、作用范围、试跑写不执行；
   - 两个租户（演示租户与 e2e 租户）交替使用插件与试跑时，运行容器与非生产宿主在换租户时重启。
 - **冒烟**：
-  - 插件运行容器的能力、seccomp 与零出站；
+  - 插件运行容器的能力恰为 4 项、运行器 `Seccomp: 2` 且 `security_opt` 引用定制清单、`PTRACE_POKEDATA` 被拒、零出站；
+- **镜像检查**：`pnpm plugin-runner:image:check`（沙箱根清单、编译缓存、Sentry 继承 `oom_score_adj`、金丝雀）；
+- **生产形态**：规格 038 T001b（Linux 主机，阻断生产类别）；
   - `runsc` 自检；
   - `kernel-np` 只放通两个服务。
 - **故障注入**：`pnpm stack:fault`（规格 038 AC12）。
@@ -242,3 +255,12 @@ amends: [ADR-0003, ADR-0009, ADR-0013, ADR-0014, ADR-0017, ADR-0018, ADR-0020, A
   - 采用规格 034 的外部监督进程（compose 形态 A，Kubernetes 形态 B 边车）；重启、残留、实例标识与租户固定的解除只认监督进程的观察；
   - 每个运行容器与每个监督进程各一份密钥；
   - 生产形态缺少用户命名空间时停用全部插件，包括试跑。
+- 2026-11-16 按规格 038 T001（E1）实测修订（协调者决定）：
+  - 运行器能力 6 项改为 4 项（`SYS_ADMIN`、`SETUID`、`SETGID`、`SYS_CHROOT`）；
+  - 控制密钥：E1 (c) 不成立（compose 文件 secret 无法呈现 uid 0、0400），改为 `lstat` 形态检查，机密性由专用沙箱根保证，宿主文件由 `stack:up` 在 0700 目录中生成为 0444；Kubernetes Secret 卷仍严格检查；"考虑过的方案"第 8 项；
+  - 定制 seccomp 增加 `pivot_root`、`ptrace` 按参数只允许 7 种请求；冒烟断言 `Seccomp: 2`；生产要求 Yama `ptrace_scope ≥ 1`；开发形态残余风险 R102；
+  - 专用只读沙箱根、预建 `/plugin`、不设 `oomScoreAdj`、`/tmp` 与 `/dev/shm` 显式只读；cgroup 委派；每沙箱 256 MiB / pids 64 / 1 核；调用前后残留核对与降权清除；
+  - 钩子对所有导入方生效，内置模块改为允许清单，新增 `@guling/mcp-kit/plugin` 入口，删除 `WebAssembly`；
+  - 冷启动：构建时擦除类型与只读编译缓存，不引入打包工具；p95 ≤ 1.5 s 为 E3 在宿主空闲时的目标。
+- 2026-11-16 按复审（文档：修复后批准；安全：修复后通过）修订，协调者决定：控制密钥改为 `O_NOFOLLOW` 打开并 `fstat` 同一描述符、缺省严格、compose 只查形态、chart 禁止形态模式，Kubernetes 投射卷符号链接交接 4.6；0444 在所有 compose 形态中可被容器内读取，机密性只靠结构；运行器运行时加固自检（seccomp、NNP、能力掩码、金丝雀）；cgroup 委派须确认不能放宽自身上限，监督进程核对运行容器上限；Yama 改为恰为 1；生产形态结论改为"预期，由 T001b 验证"，T001b 之前生产类别停用；增加镜像检查。
+- 2026-11-16 修订已复审通过（autonomous, 2026-11-16）；`oom_score_adj` 由 util-linux `choom` 设置；`PLUGIN_PRODUCTION_CLASS`（T001b 之前停用生产类别）属本 ADR 范围。

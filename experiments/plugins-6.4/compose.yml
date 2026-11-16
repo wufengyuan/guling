@@ -1,0 +1,71 @@
+# Spec 038 T001 / E1 experiment stack (NOT product). Project name is fixed so only project resources are touched.
+# Env: SECCOMP_PROFILE (absolute path), CONTROL_KEY_FILE (synthetic key under guling/.tmp/plugins-probe).
+name: guling-plugins-probe
+
+services:
+  runner:
+    image: guling-plugins-probe-runner:dev
+    user: "0:0"
+    init: true
+    cap_drop: [ALL]
+    cap_add: [SYS_ADMIN, SETUID, SETGID, SYS_CHROOT, SETPCAP, SETFCAP]
+    security_opt: ["no-new-privileges:true", "seccomp=${SECCOMP_PROFILE:?}"]
+    read_only: true
+    cgroup: private
+    cgroup_parent: guling-plugins-probe-r1.slice
+    tmpfs:
+      - /run/plugin:size=32m,mode=0755,nosuid,nodev
+      - /tmp:size=4m,mode=0755,noexec,nosuid,nodev
+    volumes:
+      - calls:/run/plugin-calls
+      - runsc:/run/plugin-runsc
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: 1
+    pids_limit: 256
+    secrets: [control_key]
+    networks: [rnet]
+    restart: always
+    environment:
+      SBX_CPU_QUOTA: ${SBX_CPU_QUOTA:-100000}  # E1 calibration: 1 core per sandbox (0.5 core gives p95 > 1.5 s)
+    command: ["node", "/opt/exp/runner.ts"]
+
+  sup:
+    image: guling-plugins-probe-runner:dev
+    user: "10002:10002"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    depends_on: [runner]
+    volumes:
+      - { type: bind, source: /sys/fs/cgroup/guling-plugins-probe-r1.slice, target: /obs/slice, read_only: true }
+      - calls:/obs/calls:ro
+      - runsc:/obs/runsc:ro
+    mem_limit: 128m
+    pids_limit: 32
+    networks: [snet]
+    restart: always
+    command: ["node", "/opt/exp/supervisor.ts"]
+
+  driver:
+    image: guling-plugins-probe-runner:dev
+    user: "10003:10003"
+    cap_drop: [ALL]
+    read_only: true
+    profiles: [driver]
+    networks: [rnet, snet]
+    command: ["node", "/opt/exp/drive.ts"]
+
+volumes:
+  calls:
+    driver_opts: { type: tmpfs, device: tmpfs, o: "size=32m,uid=0,gid=10002,mode=0750,nosuid,nodev,noexec" }
+  runsc:
+    driver_opts: { type: tmpfs, device: tmpfs, o: "size=32m,uid=0,gid=10002,mode=0750,nosuid,nodev,noexec" }
+
+secrets:
+  control_key:
+    file: ${CONTROL_KEY_FILE:?}
+
+networks:
+  rnet: { internal: true }
+  snet: { internal: true }

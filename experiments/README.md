@@ -14,6 +14,7 @@
 | 4.3b | `envelope-4.3b/run.ts` | Transit 数据密钥 / HMAC / rewrap / 元数据、策略路径优先级与候选策略矩阵、`min_decryption_version`、AppRole 期限、审计设备不记原值、限制性 RLS、已验证 CHECK 免扫描、残留与 `VACUUM FULL`、1000 万行上的 0020 耗时（规格 020 T001） | 24 项中 23 项符合；`secret_id_ttl` 到期后仍可登录约 45 秒（由周期清理执行，不在登录时检查）（`results/envelope-4.3b.json`） |
 | V6 | `src/v6-resume.ts` | 进程重启后 `session/resume` 能否恢复会话（步骤 2.12） | 保留 `dsh-home` 原地重启后恢复成功、历史延续、工具收到新凭据；全新目录与未知会话 id 失败（ADR-0017）。只在 rc.1 实测，rc.2 由契约测试覆盖 |
 | 6.2 T001 | `presets-6.2/*.ts` | 第四级 AGENTS.md（preset 层）的读入顺序、预算与截断、`resume`、本地模型冲突样本；`pr1` 误报与检出；试跑实例隔离；计量归属与执行者工作目录（规格 036 T001） | E1 不通过：内核引导语声明"更具体的优先"且 preset 层在最后，冲突样本中 preset 胜出 54.2%（合并渲染后 27.1%）；超预算时先丢弃租户级；`resume` 与运行中都会重读已改写的 AGENTS.md。E2 误报 0/40、检出 27/30。E3–E5 通过。结论写入规格 036 设计第 13.1 节与 ADR-0041（结果在 `.tmp/presets/`，不进仓库） |
+| 6.4 T001 | `plugins-6.4/run.sh`（`runner.ts`、`supervisor.ts`、`drive.ts`、`sandbox/*`、`gen-seccomp.ts`、`compose.yml`） | 插件运行容器内调用 `runsc`（规格 034 形态 A）：最小能力、定制 seccomp、每沙箱 cgroup、无网络、每次调用一个沙箱的时延；compose secrets 的属主与权限；`/tmp`、`/dev/shm` 与 uid 65534 残留；`--permission` + `registerHooks`；外部监督进程形态 A（规格 038 T001 E1） | (a)(b)(d)(f) 成立，但需修订：最小能力为 4 项，seccomp 需增加 `pivot_root` 与按参数过滤的 `ptrace`，沙箱根须为专用目录；(c) 不成立（compose 文件 secret 的属主不可靠）；每次调用 p95 0.54–2.66 s（1 核，随宿主负载变化）。结论写入规格 038 设计第 11 节"T001 实测"（结果在 `.tmp/plugins-probe/`，不进仓库） |
 
 运行：`node experiments/src/v1-token.ts`（自动启动脚本化模型、桩 MCP 与 DSH，无需 API key）。
 

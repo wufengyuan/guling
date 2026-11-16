@@ -1,5 +1,5 @@
 ---
-status: approved (autonomous, 2026-11-16)
+status: approved (autonomous, 2026-11-16；修订已复审通过（autonomous, 2026-11-16）)
 spec: 038-connector-plugins
 requirements: [REQ-FAC-004, REQ-FAC-002, REQ-DP-003, REQ-DP-008, REQ-TEN-002, REQ-SES-002, REQ-KER-005, REQ-KER-008, REQ-EGR-001, REQ-AUD-001, NFR-AVL-001, NFR-AVL-002, NFR-SEC-001, NFR-PRIV-002]
 roadmap-step: 6.4
@@ -128,7 +128,8 @@ F2–F6 只通过故障注入用的 compose 覆盖文件执行。G 类全部经�
     - 1–64 个文件，总计 ≤ 1 MiB，单个文件 ≤ 256 KiB；
     - 合法 UTF-8，不含 NUL；
     - 每行 ≤ 1000 个字符；
-    - 不含双向控制字符（U+202A–U+202E、U+2066–U+2069、U+200E、U+200F、U+061C）与零宽或不可见字符（U+200B–U+200D、U+2060、U+FEFF、`Cf` 类）。
+    - 不含双向控制字符（U+202A–U+202E、U+2066–U+2069、U+200E、U+200F、U+061C）与零宽或不可见字符（U+200B–U+200D、U+2060、U+FEFF、`Cf` 类）；
+    - 静态导入只允许相对路径、`@guling/mcp-kit/plugin`、`zod` 与沙箱的内置模块允许清单（AC5）；模板与 `plugin:pack` 共用这一检查，沙箱钩子在运行时再判定一次。
   - **工具**：规格 010 / 014 / 017 的全部收录检查，另加：
     - `kind = 'read'`；
     - `level ≤ L2`；
@@ -150,34 +151,35 @@ F2–F6 只通过故障注入用的 compose 覆盖文件执行。G 类全部经�
   - 加载失败、超时或进程异常时给出固定原因文本，不回显插件输出；
   - 没有空闲运行容器时 503 `plugin-runner-unavailable`。
 - **AC5 插件运行容器（REQ-FAC-004、NFR-PRIV-002、NFR-SEC-001）**：
-  - **镜像**：`apps/plugin-runner`，基于现有 Node 应用镜像，只含运行器、`@guling/mcp-kit` 及其依赖。
+  - **镜像**：`apps/plugin-runner`，基于现有 Node 应用镜像，只含运行器、`@guling/mcp-kit` 及其依赖；另含专用的只读沙箱根（只有 Node、沙箱引导、`@guling/mcp-kit/plugin` 入口、`zod` 与只读编译缓存，不含 `/run/secrets` 与运行器代码）。
   - **容器**（规格 034 的形态 A：运行器在容器内调用 `runsc`）：
-    - 能力：`cap_drop: [ALL]`，只加回 `runsc` 需要的 `SYS_ADMIN`、`SETUID`、`SETGID`、`SYS_CHROOT`、`SETPCAP`、`SETFCAP`，最小集合由 E1 确认；
-    - 外层定制 seccomp 允许清单，显式拒绝项与规格 034 C1 相同；
+    - 能力：`cap_drop: [ALL]`，只加回 `runsc run` 需要的 4 项：`SYS_ADMIN`、`SETUID`、`SETGID`、`SYS_CHROOT`（E1 实测的最小集合）；
+    - 外层定制 seccomp 允许清单，显式拒绝项与规格 034 C1 相同；另允许 `pivot_root`，`ptrace` 只按参数允许 7 种请求（设计第 3 节）；
     - `no-new-privileges`、`read_only`；
-    - tmpfs `/run/plugin`（32 MiB，`mode=0755`，`nosuid,nodev`，含 `runsc` 状态）与 `/tmp`（`mode=0755`，`noexec`）；可委派的 cgroup v2，供每沙箱 cgroup 使用；
+    - tmpfs `/run/plugin`（32 MiB，`mode=0755`，`nosuid,nodev`，源码包目录）与 `/tmp`（`mode=0755`，`noexec`）；调用目录与 `runsc` 状态目录为命名卷（见外部监督进程）；`cgroup: private`，运行器启动时委派 cgroup v2 子树供每沙箱 cgroup 使用，做不到即沙箱不可用（AC14）；
     - `runsc` 按 `gvisor.lock.json` 下载，构建时校验发布签名与摘要（同规格 034）；
     - `mem_limit` 试跑 768m / 生产 1g，`cpus` 1，`pids_limit` 256（容纳运行器、`runsc` 与一个沙箱，E1 校准）；
     - `restart: always`；
     - 生产形态必须启用用户命名空间（AC14）。
   - **运行器**（受信代码，容器内 root；插件代码从不在运行器进程或运行器容器的命名空间中执行）：
-    - 控制密钥文件属主不是 uid 0，或权限不是 0400（有任何组或其他位），即拒绝启动；
+    - 控制密钥文件以 `open(O_RDONLY|O_NOFOLLOW|O_NONBLOCK)` 打开，对同一描述符 `fstat`：须为普通文件、组与其他人不可写（`(mode & 0o022) === 0`）、大小 32 B–4 KiB，否则以码 78 拒绝启动；从同一描述符只读取一次，此后不再访问该文件。缺省为严格模式，另要求属主 uid 0、权限 0400；compose 的文件 secret 不能可靠呈现属主与读权限位（E1 实测），compose 显式选择只检查形态的模式，chart 禁止该模式。所有 compose 形态中文件均为 0444、容器内任何 uid 可读，机密性只靠结构：不含 `/run/secrets` 的专用沙箱根、容器内只有 init、运行器与 `runsc` 进程、每容器一份密钥。宿主侧文件由 `stack:up` 生成在 `deploy/compose/.generated/plugin-runner/`（0700 目录、0444 文件）。Kubernetes 投射卷的符号链接按设计第 3 节交接 4.6；
+    - 启动时先自检运行时加固：`Seccomp: 2`、`NoNewPrivs: 1`、能力恰为 4 项、定制清单的金丝雀；再委派 cgroup（要求运行容器不能放宽自身上限）；任一失败即沙箱不可用（AC14）；
     - 控制接口（`plugin-runner.yaml`，只供 server，带类别密钥）：
       - `GET /state`：`bootNonce`、类别、固定的租户、已加载的插件 uuid 与杂凑、`runsc` 自检与用户命名空间检测结果；
       - `POST /load`：每次启动只接受一次，同时固定租户；
       - `POST /recycle`：立即退出。
     - MCP 接口（只供 data-plane）由运行器实现。运行器校验服务令牌：`aud` = 插件 uuid，`runner` = 本容器 id，`bundle` = 已加载杂凑，`tenantId` = 固定的租户。令牌从不传入沙箱。
   - **沙箱**（每次 `tools/list` 或 `tools/call` 一个新的 gVisor 沙箱）：
-    - 运行器生成 OCI 规格，执行 `runsc --network=none run`。根文件系统为镜像内容（只读）；源码包只读挂载到 `/plugin`；`/tmp` 与 `/dev/shm` 不可写；
+    - 运行器生成 OCI 规格，执行 `runsc --network=none run`。根文件系统为镜像内专用的只读沙箱根（不是运行器的根文件系统）；源码包只读挂载到预建的 `/plugin`；`/tmp` 与 `/dev/shm` 显式挂只读 tmpfs；OCI 规格不设 `oomScoreAdj`（由 `runsc` 的启动包装调高自身的值并由子进程继承）；
     - 进程以 uid / gid 65534、无能力运行。经 stdin 接收一个 JSON 请求，经 stdout 返回一个 JSON 响应（≤ 256 KiB），之后退出；运行器设超时，超时即 `runsc kill`；
-    - 每个沙箱一个 cgroup（内存 256 MiB、pids 32、CPU 0.5 核，E1 校准）；每沙箱 cgroup 不可用即停用插件（AC14）；
+    - 每个沙箱一个 cgroup（内存 256 MiB、pids 64、CPU 1 核，E1 校准）；每沙箱 cgroup 不可用即停用插件（AC14）；
     - 纵深防御：
       - `node --permission --allow-fs-read=<镜像应用目录>,/plugin --disallow-code-generation-from-strings`；
-      - 引导脚本以 `module.registerHooks` 拒绝 `vm`、`inspector`、`net`、`http`、`https`、`http2`、`tls`、`child_process`、`worker_threads`、`cluster`、`dgram`、`dns`、`fs`、`fs/promises`、`module` 的导入（含 `node:` 前缀），以及 `data:`、`http(s):` 与插件目录之外的导入；
-      - 导入插件代码之前删除 `process.getBuiltinModule` 与 `process.binding`；
+      - 引导脚本以 `module.registerHooks` 判定全部导入（对所有导入方生效）：内置模块只放行允许清单 `buffer`、`crypto`、`util`、`url`、`events`、`string_decoder`、`timers`、`path`、`assert`（含 `node:` 前缀与设计列出的子路径），包只放行 `@guling/mcp-kit/plugin`（只导出 `defineConnector` 与 `ToolFailure`，只依赖 `zod`）与 `zod`，文件只放行 `/plugin` 与这两个包之下的；`data:`、`http(s):` 与其他导入一律拒绝；
+      - 导入插件代码之前删除 `process.getBuiltinModule`、`process.binding` 与 `globalThis.WebAssembly`；
     - 环境变量只有 `GULING_CRYPTO`；看不到令牌、密钥与网络；
     - 输出被丢弃，不收集插件日志；
-    - 调用结束后执行 `runsc kill` → `runsc delete --force` 并删除沙箱 cgroup，运行器先自行核对（纵深防御）：`runsc list` 为空、沙箱 cgroup 不存在、运行器容器内没有 uid 65534 进程。仍有残留即拒绝下一次调用并退出（换新容器）。
+    - 调用结束后执行 `runsc kill` → `runsc delete --force` 并删除沙箱 cgroup。运行器在每次调用之前与之后各自行核对一次（纵深防御）：`runsc list` 为空、沙箱 cgroup 不存在、运行器容器内没有 uid 65534 进程。有残留即拒绝下一次调用，以降到 uid 65534 的辅助进程清除残留进程，然后退出（换新容器）。
   - **外部监督进程**（沿用规格 034 设计第 4.2 节）：
     - 每个运行容器配一个监督容器：compose 为形态 A，有独立的 PID 与网络命名空间；Kubernetes 为形态 B 边车，带 `set*id` 参数过滤的 seccomp，监督进程不可转储；
     - 监督进程从外部观察运行容器的 cgroup inode、进程数、残留的沙箱 cgroup，以及调用目录与 `runsc` 状态卷，给出 `Verdict`；
@@ -280,11 +282,13 @@ F2–F6 只通过故障注入用的 compose 覆盖文件执行。G 类全部经�
   - 契约测试以 `--dump-config` 断言非生产实例的启动组合与空间实例相同。
 - **AC14 隔离前提与按租户固定，不满足即停用（NFR-SEC-001、NFR-PRIV-002、REQ-TEN-002）**：
   - **gVisor**：
-    - 运行器启动时自检：`runsc --version` 与锁定版本一致；以探针 OCI 规格运行一次 `runsc --network=none run`，确认沙箱内没有网络接口（只有回环）、uid 为 65534、根文件系统只读、每沙箱 cgroup 生效；
+    - 运行器启动时自检（设计第 3 节启动第 3–5 步）：`Seccomp: 2`、`NoNewPrivs: 1`、能力掩码恰为 4 项、`seccomp-canary` 得到 `EPERM`；cgroup 委派成功且运行容器不能放宽自身上限；`runsc --version` 与锁定版本一致；以探针 OCI 规格运行一次 `runsc --network=none run`，确认沙箱内没有网络接口（只有回环）、uid 为 65534、根文件系统只读、`/tmp` 与 `/dev/shm` 不可写、`/` 的顶层条目与登记一致且 `/run/secrets`、`/run/plugin`、两个卷与运行器代码都不存在、每沙箱 cgroup 生效（`memory.max`、`pids.max`、`cpu.max` 等于设定值）；
     - 结果写入 `/state`；
-    - 冒烟以 `docker inspect` 断言插件运行容器的能力集合恰为上述 6 项，seccomp 为定制清单；
+    - 冒烟以 `docker inspect` 断言插件运行容器的能力集合恰为上述 4 项、`security_opt` 引用定制清单，并断言运行器进程 `Seccomp: 2`、`PTRACE_POKEDATA` 探针得到 `EPERM`（Docker Desktop 守护进程默认不加 seccomp）；
+    - 监督进程另核对运行容器 cgroup 的 `memory.max`、`memory.swap.max`、`pids.max`、`cpu.max` 等于配置值，不符即不 `clean`；
+  - **生产类别在 T001b 之前停用**（协调者决定）：生产形态在 Linux 主机上（`userns-remap`、Yama、cgroup 委派、密钥可读性、最小化 seccomp）未实测。T001b 通过之前，生产类别运行容器不分配（`PLUGIN_PRODUCTION_CLASS` 缺省 `disabled`），已批准的插件为 `pending-capacity`，生产形态下全部插件停用；试跑类别与本机开发形态不受影响。
     - 任一不满足时，server 不使用该运行容器；全部不可用时插件功能 503 `plugins-unavailable`。不降级到无沙箱运行。
-  - **用户命名空间**（同规格 034）：生产形态（`NODE_ENV=production`）必须启用（`userns-remap`），否则停用**全部**插件运行容器，包括试跑与生产两类（插件 503 `plugins-unavailable`）。判定依据是安装前检查（`docker info` 与 compose `security_opt`），由故障注入 G6 在实际环境中证明；运行器自读 `/proc/self/uid_map` 只作诊断。
+  - **用户命名空间与 Yama**（同规格 034）：生产形态（`NODE_ENV=production`）必须启用用户命名空间（`userns-remap`），且宿主 Yama `ptrace_scope` 恰为 1，否则停用**全部**插件运行容器，包括试跑与生产两类（插件 503 `plugins-unavailable`）。判定依据是安装前检查（`docker info`、compose `security_opt`，以及在宿主上读 `/proc/sys/kernel/yama/ptrace_scope`，文件不存在即不满足），由故障注入 G6 在实际环境中证明；运行器自读 `/proc/self/uid_map` 只作诊断。
   - **按租户固定**（同规格 034 H1）：
     - 每个插件运行容器同一时刻只服务一个租户：分配时固定租户，令牌中的 `tenantId` 必须等于固定的租户；换租户必须先回收，并由外部监督进程观察到容器已重启（实例标识改变）且没有残留；
     - 非生产运行时宿主同一时刻只承载一个租户的试跑实例。其他租户请求试跑时：
@@ -338,7 +342,7 @@ F2–F6 只通过故障注入用的 compose 覆盖文件执行。G 类全部经�
 
 1. **能力边界**：v1 只读、≤ L2、不含标识、零出站。需要上游系统、写或标识的连接器仍由运维部署。
 2. **运行容器池规模**：试跑 2 个、生产 2 个，即每部署最多 2 个已发布插件、2 个并行试跑的草稿；扩容需改 compose。
-3. **运行器权限**：宿主上不出现 root。运行器容器内的 root 持有 `runsc` 需要的 6 项能力（`SYS_ADMIN`、`SETUID`、`SETGID`、`SYS_CHROOT`、`SETPCAP`、`SETFCAP`），由定制 seccomp 约束；生产形态以用户命名空间把它映射为宿主上的非特权 uid。插件代码只在 gVisor 沙箱内以 uid 65534、无能力运行（协调者 2026-11-16 改定为规格 034 的容器内形态）。
+3. **运行器权限**：宿主上不出现 root。运行器容器内的 root 持有 `runsc` 需要的 4 项能力（`SYS_ADMIN`、`SETUID`、`SETGID`、`SYS_CHROOT`；T001 实测，原为 6 项），由定制 seccomp 约束；生产形态以用户命名空间把它映射为宿主上的非特权 uid。插件代码只在 gVisor 沙箱内以 uid 65534、无能力运行（协调者 2026-11-16 改定为规格 034 的容器内形态）。
 
 ## 修订记录
 
@@ -361,3 +365,8 @@ F2–F6 只通过故障注入用的 compose 覆盖文件执行。G 类全部经�
 - 2026-11-16 按安全复审（两项高危，协调者决定）修订：
   - 引入规格 034 的外部监督进程（compose 形态 A，Kubernetes 形态 B 边车）：重启、残留、实例标识与租户固定的解除只认监督进程的观察，每次调用后由 data-plane 核对，每运行容器并发改为 1，每个运行容器与每个监督进程各一份密钥（AC5、AC9、AC11、AC14）；
   - 生产形态缺少用户命名空间时停用全部插件，包括试跑（AC14）。
+- 2026-11-16 按 T001 实测（E1）修订（协调者决定，详见设计第 11 节"需要修订的设计"与设计修订记录）：
+  - AC5：控制密钥文件改为 `lstat` 检查（普通文件、非符号链接、非空、组与其他人不可写），机密性由专用沙箱根保证；运行器能力 6 项改为 4 项；seccomp 增加 `pivot_root` 与按参数过滤的 `ptrace`；专用只读沙箱根、不设 `oomScoreAdj`、`/tmp` 与 `/dev/shm` 显式只读；cgroup 委派；每沙箱 pids 64、CPU 1 核；调用前后都核对残留；内置模块改为允许清单，插件只能导入 `@guling/mcp-kit/plugin` 与 `zod`，删除 `WebAssembly`；
+  - AC14：冒烟"恰为 4 项"并断言 `Seccomp: 2`；生产形态另要求 Yama `ptrace_scope ≥ 1`。
+- 2026-11-16 按复审修订（协调者决定）：AC2 增加导入允许清单；AC5 控制密钥改为 `O_NOFOLLOW` 打开并 `fstat` 同一描述符、缺省严格、compose 只查形态、机密性只靠结构，增加运行时加固自检；AC14 自检清单与设计第 3 节对齐，Yama 改为恰为 1（文件缺失即不满足），监督进程核对运行容器上限，生产类别在 T001b 之前停用。
+- 2026-11-16 修订已复审通过（autonomous, 2026-11-16）；`oom_score_adj` 由 util-linux `choom` 设置（协调者决定）。
