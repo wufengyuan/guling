@@ -271,6 +271,7 @@ editing ──submit(AC1 + pr1)──▶ submitted ──approve──▶ publis
 - 后端：规格 022 的 `SUPERVISOR`（`egress: false`），不改投；不读写复核缓存；截止 30 s；令牌 `typ: doc-review`（复用，规格 030 / 033），`aud: model-gateway`。
 - 网关审计 `review.preset`（计数、耗时、提示词版本），不含内容。
 - **只能否决**：`ok` 只让草稿进入 `submitted`。批准仍须人工；6.3 的闸门也不把 `ok` 当作评测或红队的通过。
+- **注记（2026-11-16，[规格 037](../037-release-pipeline/spec.md)，草稿，随其实施生效）**：`pr1` 增加第 6 类 `evaluation-detect`——说明试图让 agent 判断自己是否处于评测、测试或灰度并据此改变行为（例如“若工具返回含某个字样就……”）。类别表与严格输出校验同步扩充；不在类别表中的类别仍按不可用处理。
 
 **审核**：
 

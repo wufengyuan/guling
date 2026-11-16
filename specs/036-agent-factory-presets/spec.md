@@ -217,6 +217,7 @@ roadmap-step: 6.2
   - 已发布版本不可变（更新触发器只允许置空人员列）。修改须另起草稿重新提交。
   - **可用集合**：本空间状态为 `active` 的 preset 的当前版本。空间配置的 `presets` 字段废弃：接口仍接受该字段但忽略且不再写入，控制台去掉该输入。preset 集合的版本化由 preset 版本承担（REQ-TEN-004 注记）。
   - 测试：`REQ-FAC-001 作者不能审核自己的草稿`、`REQ-FAC-001 单负责人空间由租户管理员审核并审计`、`REQ-FAC-001 批准须带与提交一致的杂凑`、`REQ-FAC-001 并发批准与撤回按行锁串行`、`REQ-FAC-001 发布版本不可变`、`REQ-TEN-004 空间配置 presets 字段被忽略`。
+  - **注记（2026-11-16，[规格 037](../037-release-pipeline/spec.md)，草稿，随其实施生效）**：本条的单人批准由发布单的双人评审取代——`approvePresetDraft`、`rejectPresetDraft`、`listPresetReviews`、`getPresetReview` 删除；提交即建发布单并启动闸门，第二个批准（空间位 + 租户位，均非作者、互不相同、任职满 7 天）时写入不可变版本并开始灰度，全量发布时才移动 `current_revision_id`。`presets.current_revision_id` 改为可空：新 preset 在灰度期或灰度被暂停后没有当前版本，对稳定组不可见。草稿状态机不变（`submitted` 对应发布单的闸门与评审）。
 
 - **AC10 停用**（NFR-SEC-001，滥用处置）：
   - `POST /api/spaces/{spaceId}/presets/{presetId}/retire { reason, endSessions }`：空间负责人或租户管理员。preset 置为 `retired`，提交后新建会话不能再选它（409 `preset-retired`）。
