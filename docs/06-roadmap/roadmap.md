@@ -7,7 +7,7 @@ status: approved (autonomous, 2026-11-13)
 按步骤推进，不排时间。状态：`todo` · `doing` · `done` · `done (emulated)` · `hold`（暂缓：设计已批准或待起草，按需再启动）（在模拟环境验证，真实环境待验证项见 [external-verification](external-verification.md)）· `blocked-external`。
 ∥ 表示可与同阶段其他 ∥ 步骤并行；◆ 表示里程碑（打 tag）。进展与决策见 [progress-log](progress-log.md)。
 
-> **当前焦点（2026-11-16，用户决定）**：先把古灵 harness 跑起来，使插件可以开发并运行——插件指连接器 / 工具插件（MCP 连接器：开发、登记、试跑、发布）与 agent preset（6.2）两类。进行中：4.3c 第一部分（`CryptoSuite` 抽象与国际算法模式；国密模式启用暂缓）、6.2、6.4。其余步骤标为 `hold`，已批准的规格保留，需要时直接实施。
+> **当前焦点（2026-11-16，用户决定）**：先把古灵 harness 跑起来，使插件可以开发并运行——插件指连接器 / 工具插件（MCP 连接器：开发、登记、试跑、发布）与 agent preset（6.2）两类。进行中：6.2、6.4。4.3c 整体暂缓（2026-11-16 用户决定）：第一部分的进行中代码保存在分支 `wip/4.3c-part1`，需要时从该分支继续（先完成审查修复与验证，再合入 main）。其余步骤标为 `hold`，已批准的规格保留，需要时直接实施。
 
 
 ## 阶段 0 · 项目底座
@@ -74,7 +74,7 @@ status: approved (autonomous, 2026-11-13)
 | 4.2 | 用途、数据级别、范围、临时授权、紧急访问；PDP 策略数据化（版本化的用途 × 级别 × 类别矩阵，ADR-0022；OPA 暂不引入） | REQ-TEN-005/006/007, REQ-DP-002 | 用途 × 级别矩阵全覆盖 | done |
 | 4.3a ∥ | OpenBao 生产形态（按服务认证与策略、平台密钥迁入 KV、快照与恢复演练）、实例模型凭据改 Ed25519 非对称签名（`MODEL_TOKEN_KEY` 退役）、审计检查点经 Transit 签名、服务专用数据库角色（轮换的固定角色，缩小 R18）、SeaweedFS gRPC mTLS 与 JWT（规格 019，ADR-0024；拆分见 `step-4.3-split.md`，偏离：固定角色轮换代替动态凭据、网关可读全部租户模型密钥） | REQ-OPS-004, REQ-MOD-001/002, NFR-SEC-001/002/003/005 | 不再挂载业务密钥文件；策略与列级授权矩阵隔离测试通过；封存与恢复演练通过 | done |
 | 4.3b ∥ | 列级信封加密（R12 全部列）、DEK 生命周期、回填加固、句柄映射重加密、`guling-sessev-v2` 与检查点 `v: 2`（规格 020，ADR-0025；生产 4.5 之前的硬前置） | REQ-OPS-004 | R12 全部列以密文存储、回填与校验通过（见拆分说明） | done |
-| 4.3c | 国密模式 `GULING_CRYPTO=sm`：SM2 / SM3 / SM4 套件、国标向量、单向切换与过渡、审计链 SM3、句柄方案 2（规格 021，ADR-0026） | REQ-OPS-004, NFR-CMP-001 | 国密模式全套测试通过 | doing |
+| 4.3c | 国密模式 `GULING_CRYPTO=sm`：SM2 / SM3 / SM4 套件、国标向量、单向切换与过渡、审计链 SM3、句柄方案 2（规格 021，ADR-0026） | REQ-OPS-004, NFR-CMP-001 | 国密模式全套测试通过 | hold |
 | 4.4 ∥ | 本地模型监督与注入防护、增量检查与缓存；准标识关联风险（R19 (b)）；NFR-PERF-003 20 并发会话基准（含规则部分）；出域规则对抗输入的耗时（3.6 安全复审 C3：128 KiB 对抗输入约 84 ms、4 MiB 约 3.1 s 同步阻塞——按组预计算长度、限制每条链的窗口工作量、超阈值移入 worker，加 4 MiB 对抗耗时测试）；模型网关后端按名称配置（域内 OpenAI 兼容推理与云端 OpenAI 兼容后端并存） | REQ-EGR-003, REQ-DP-005, NFR-SEC-004, NFR-PERF-003 | 达到 NFR-PERF-003 | hold |
 | 4.5 ∥ | WORM 归档、根哈希签名（含 `session_events` 每日摘要，消除 R14 的主要部分）、取证包、会话保留期 | REQ-AUD-003, REQ-SES-009 | 取证包可独立校验 | done |
 | 4.6 | Helm chart、NetworkPolicy、k3s；关闭 edge / dev-ports 出站（Linux ingress 网络关闭 masquerade 并实测、Kubernetes NetworkPolicy 只放行入站，R21）；单机生产 compose 覆盖文件（不含 dev-ports）；古灵会话 Cookie 与 OIDC 状态 Cookie 改用 `__Host-` 前缀（防兄弟主机写入，4.1 安全审查 L4）；生产 Keycloak（TLS、持久数据库）；生产 OpenBao 引导 `pnpm secrets:bootstrap`（经 OpenBao 容器内执行、`sys/tools/random` 在 OpenBao 内生成平台密钥、AppRole `secret_id` 有效期与使用次数，4.3a 推迟项）；CI 运行隔离套件与冒烟（隔离套件用独立数据库，不与运行中的本地栈共用）；范围与推迟项台账见规格 025 | REQ-OPS-002, REQ-EGR-001, NFR-SEC-001 | 模板 + schema 校验；网络测试；在无干扰环境复测 `pnpm bench:pep` 默认与 `BENCH_SCENARIO=handles`、`break-glass` 三个场景（NFR-PERF-002；注意 3.6 起宿主到数据库多一跳 dev-ports 转发） | hold |
