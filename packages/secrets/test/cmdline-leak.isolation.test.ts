@@ -2,7 +2,7 @@
 // process table nor any process of the OpenBao container (/proc/*/cmdline, /proc/*/environ) shows a secret value or the
 // token. Concurrent sampling against the local stack; synthetic values only.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -21,13 +21,29 @@ afterAll(() => {
  * the test blocks in synchronous docker calls); returns everything it saw.
  */
 function sampler(container: string): { stop(): Promise<string> } {
-  const out = join(mkdtempSync(join(tmpdir(), 'guling-leak-')), 'samples');
-  const proc = spawn('sh', ['-c', `while :; do ps -eo args; docker exec ${container} sh -c 'for f in /proc/[0-9]*; do tr "\\0" " " < $f/cmdline 2>/dev/null; echo; tr "\\0" "\\n" < $f/environ 2>/dev/null; done'; done > ${out} 2>/dev/null`], { stdio: 'ignore' });
+  const dir = mkdtempSync(join(tmpdir(), 'guling-leak-'));
+  const out = join(dir, 'samples');
+  // The loop exits on its own once the test process is gone (`kill -0 $parent`), so an aborted or timed-out run never
+  // leaves it sampling forever; it runs in its own process group so stop() can end the loop and any docker exec in flight.
+  const loop = `parent=${process.pid}; while kill -0 $parent 2>/dev/null; do ps -eo args; docker exec ${container} sh -c 'for f in /proc/[0-9]*; do tr "\\0" " " < $f/cmdline 2>/dev/null; echo; tr "\\0" "\\n" < $f/environ 2>/dev/null; done'; done > ${out} 2>/dev/null`;
+  const proc = spawn('sh', ['-c', loop], { stdio: 'ignore', detached: true });
+  const kill = (): void => {
+    try {
+      if (proc.pid !== undefined) process.kill(-proc.pid, 'SIGTERM');
+    } catch {
+      // already gone
+    }
+  };
+  process.once('exit', kill);
   return {
     async stop() {
-      proc.kill('SIGTERM');
+      kill();
       await new Promise((r) => setTimeout(r, 300));
-      return readFileSync(out, 'utf8');
+      try {
+        return readFileSync(out, 'utf8');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     },
   };
 }
@@ -37,13 +53,17 @@ describe('NFR-SEC-002 引导与 secrets:* 期间宿主 ps 与容器 /proc 中不
     const value = `synthetic-${randomBytes(24).toString('hex')}`;
     const token = opsToken(runner, stackPaths(), '5m');
     const s = sampler(`${runner.project()}-openbao-1`);
-    await new Promise((r) => setTimeout(r, 500));
-    const ops = new Bao(runner, token);
-    for (let i = 0; i < 15; i++) {
-      ops.kvPutFields('platform', path, { secret: value });
-      expect(ops.kvGet('platform', path).secret).toBe(value);
+    let seen: string;
+    try {
+      await new Promise((r) => setTimeout(r, 500));
+      const ops = new Bao(runner, token);
+      for (let i = 0; i < 15; i++) {
+        ops.kvPutFields('platform', path, { secret: value });
+        expect(ops.kvGet('platform', path).secret).toBe(value);
+      }
+    } finally {
+      seen = await s.stop();
     }
-    const seen = await s.stop();
     expect(seen.length).toBeGreaterThan(1000);
     // The sampler did overlap the writes: it saw the bao processes themselves (whose arguments end in `secret=-`).
     expect(seen).toContain('secret=-');
