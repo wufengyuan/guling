@@ -681,3 +681,7 @@ adrs: [ADR-0022, ADR-0016, ADR-0018, ADR-0010, ADR-0019]
   - L5：同一成员对同一空间 24 小时（数据库时间）内至多申请 5 次，按成员 × 空间事务级咨询锁串行；超限 429 `grant-rate-limited` 并以 `auditOrAlert` 写 `space-grant.limit-hit`。
   - L6：数据平面收录工具目录时同样以 `IDENTIFYING_PARAM_WORDS`（词表移入 core，mcp-kit 再导出）检查未声明的标识类顶层参数，命中不收录。
 
+- 2026-11-16 注记（规格 036，步骤 6.2）：
+  - 工具总线在 PDP 判定之后，对使用 preset 的会话拒绝不在 `preset_tools` 中的工具，原因代码 `preset`。该原因由工具总线产生，不是 PDP 的输出：本规格的 PDP 输出校验（原因集合）不变，会话事件 `tool.decision` 与审计的原因枚举增加 `preset`，并带 `pdpDecision`；
+  - 新动作 `preset.author`（本空间正式成员关系中的 `developer` / `space_owner`，临时授权不带这两个角色，与本规格 AC8 一致）；成员失去该角色或离开空间的事务中，关闭其在该空间的草稿试跑会话（与"只关闭本事务吊销的会话"同一模式）；
+  - 试跑会话不能发起紧急访问（409 `break-glass-not-allowed`）。

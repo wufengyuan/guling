@@ -54,3 +54,12 @@ DSH 自带 Web 界面与实例 token、SDK 驱动、DSH 进程内子 agent、内
 | 原地重启保留 `dsh-home`：其中由 DSH 写入或被攻破的上一个进程写入的内容（如 `$DSH_HOME/AGENTS.md` 全局指令）成为下一个进程的启动输入；全局指令位置是进程策略，不能经行配置关闭 | 安全 patch 仍为最后一层；契约测试断言重启前后工具集与指令不变；kernel-dsh 测试对保留的 `DSH_HOME` 运行 `--dump-config` 断言禁用行仍禁用（R16） | 2.12 |
 | 模型端返回 403（模型网关拒绝出域等）时，DSH 只请求一次、不重试，ACP `prompt` 以错误结束、无回复事件；被拒的用户消息留在会话历史中（没有助手回复），同一会话之后每轮都会再次被拒 | server 记为回合失败；用户新建会话或管理员改路由 / 关闭出域；通用契约（尝试 ≤ 5、不正常结束）与 kernel-dsh 测试"模型端 403"（恰好 1 次、以错误结束、无事件、同一会话再被拒）锁定 | 3.4 契约测试 |
 | 模型凭据只经环境变量注入；`dsh-home` 跨原地重启保留，契约测试从模型端观察重启前后是同一实例凭据（不读写 DSH_HOME） | `$DSH_HOME/.credentials.yaml` 若被写入会优先于环境变量——kernel-dsh 测试"原地重启换用新凭据"断言模型端看到新凭据（凭据由实例 id 确定，同一凭据的断言发现不了这一点） | 3.4 契约测试 |
+
+## 待同步（注记）
+
+- 2026-11-16（规格 036，步骤 6.2；ADR-0041 接受且 E1 通过后写入上表）：
+  - #10：古灵用途增加"会话级 preset 说明层（第四级 AGENTS.md）"；方言字段增加新能力 `instructionBudgetBytes` 的来源：与安全层 `agent-instructions.maxBytes` 为同一常量；
+  - #6：古灵用途增加"打开根会话时按 preset 选择编排模型"（`openSession({ model })`，与执行者共用 `driver.modelOption`）；
+  - #2：去掉"preset"（preset 不再产生 patch 层，kernel-dsh 删除预留的 preset 层）；
+  - `perSessionModel` 目前在 `REQUIRED_CAPABILITIES` 中，因此规格 036 的 `preset-route-unsupported` 分支今天不可达（规格 024 AC1 计划移出该能力）；
+  - 已知行为表补记 E1 的结论：四级读入顺序、超预算行为、`resume` 是否重读 AGENTS.md。
