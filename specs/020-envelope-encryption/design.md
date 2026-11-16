@@ -1104,3 +1104,4 @@ adrs: [ADR-0025, ADR-0024, ADR-0023, ADR-0019, ADR-0016, ADR-0026]
   - **0020 的告警**：迁移工具把迁移中的 `WARNING` 记为 `level: alert`（`migrate.warning`），0020 保留 `guling_backfill` 时可见。
   - **AC12 的测试位置**：不存在 `archive-kat.test.ts`；v2 已知答案向量由 `packages/core/test/archive-checkpoint.test.ts`（经 `archive-kat.ts` 计算并与 `kat.json` 比对）与 `tools/forensics/test/verify.test.ts` 检查（验收表已更正）。
   - 上方"实现中的偏离"中"租户创建"一条已被"实现中的偏离（续）"的两条取代（已标注）。
+- 2026-11-16 注记（规格 035，步骤 6.1，ADR-0040 对 ADR-0025 的修订）：加密列清单增加六列——`eval_cases.content`、`eval_case_results.trace`、`eval_case_results.human_note`、`feedback.comment`、`feedback.correction`、`feedback.excerpt`；作用域 tenant，系列 `columns`，行键 `id`，写入者与读取者均只有 server，随套件 alg 1 / 2。`eval_cases.handles`、`eval_case_results.handles`、`feedback.handles` 为 L2 假名明文列（同 `artifacts.handles`），下线动作见规格 035 设计第 11 节。

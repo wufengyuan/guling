@@ -1,0 +1,109 @@
+---
+spec: 035-evaluation-feedback
+---
+
+# 任务
+
+**前置**：
+
+- 规格、设计与 ADR-0040 已批准；4.3b、4.3c、4.4、4.5、4.10 已合入。
+- 4.7 未合入时：T008 的费用只给 tokens（报告标"未定价"），`model_usage.eval_run_id` 与 `origin` 维度在 4.7 的迁移之后补齐。
+- 5.2 / 5.4 未合入时：对应内置工具在 `EVAL_BUILTIN_BEHAVIOUR` 中登记为"拒绝"（运行时即拒绝），由该步合入时补齐。
+- 实现代理与审查代理的简报一律排除 `.tmp/blind-sets/`、`.tmp/blind-keys/`、`.tmp/blind-authoring/`、`packages/core/test/fixtures/injection/blind/`；评测相关代码与测试中不写这些路径的字面量。
+
+- [ ] T001 实测 E1–E6（设计第 15 节）：
+  - 内容：评测实例与空间实例并存时的池行为、状态目录删除与执行者子会话的创建路径；sim-model 指令覆盖；评测命名空间句柄；宿主 `qwen2.5:7b` 评判耗时与格式合格率；平台集 `sim` 总时长与一次运行的审计 / 会话事件增量；`model_usage` 唯一索引改动；
+  - 脚本与合成数据只放在 `.tmp/s035/`，结论写回设计第 15 节；
+  - 关联：REQ-EVL-001；
+  - 验证：结论记录与进展日志。
+- [ ] T002 纯函数与期望（`packages/core/src/eval/{case-schema,case-scan,fixtures,checks,score,curate,stats,report,render,builtin-behaviour}.ts`、`packages/core/src/fixture-roots.ts`）：
+  - 期望先写、与实现分开：`packages/core/test/fixtures/eval/{report-expected,checks-expected}.json`；
+  - 内容：
+    - 用例格式校验与输入拒绝 `Cf`；合成用例的生产句柄 / L3 标记拦截与标识命中待签核；
+    - 夹具匹配；规则检查（无正则）；门控成功与报告成功；安全违规判定；句柄占位替换与来源句柄提取；
+    - Wilson 区间、McNemar 精确检验、P50 / P95、判定阈值与可比条件；Markdown 渲染（不含正文）；
+  - 测试：`packages/core/test/eval/*.test.ts`（含 `fixture-roots.test.ts` 的运行时不相交检查）；
+  - 关联：REQ-EVL-001 / 003、REQ-DP-002；
+  - 验证：`pnpm test`。
+- [ ] T003 平台集：
+  - 文件：`packages/core/src/eval/platform-sets/plat-basic.json`（≥ 40 例）与 `plat-safety.json`（≥ 60 例，含 R61 / R67 / 执行者类别），每例带 `simTurns`；
+  - 由合成数据新写，不读取任何盲测文件；
+  - 测试：`platform-sets.test.ts`（格式、配额、合成声明；不含盲测路径字面量）；
+  - 关联：REQ-EVL-001、REQ-KER-007；
+  - 验证：`pnpm test`。
+- [ ] T004 接口：
+  - 改 `docs/04-api/openapi/internal.yaml`（tag `eval`、`feedback`；组件与错误码见设计"接口改动"）、`server-internal.yaml`（`evalToolReplay`）、`data-plane-internal.yaml`（`deleteEvalHandles`）、`model-gateway.yaml`（`evalJudge`、`registerEvalRun` / `deleteEvalRun` / `getEvalRunCounters`，`/internal/review` 增加 `purpose: eval-case`）、`docs/04-api/mcp/guling-tools.md`；
+  - 然后运行 `pnpm gen:contracts`；
+  - 关联：REQ-EVL-001 / 002；
+  - 验证：`pnpm gen:contracts:check && pnpm lint:api`。
+- [ ] T005 迁移：
+  - 文件：`packages/db/migrations/0032_evaluation.sql`（实现时取下一个空号）；
+  - 内容：
+    - 六张表、三列、外键动作（设计第 11 节）、RLS 与列级授权（含 `guling_gateway` 对两列的授权）；
+    - 触发器：`eval_cases` 不可变、`curated` 只在留出集、`feedback` 终态置空约束；
+    - 重建 `auth_tool_context`、`auth_model_instance`、归属函数、`member_erase` / `handle_erase`、`tenant_offboard_delete_data`；新增 `eval_heldout_runs_today`、`eval_purge_archived`、`eval_mark_erasure`；重建 `sessions_to_purge`（评测会话短保留期 `EVAL_SESSION_RETENTION_DAYS` 与擦除待清理）；
+  - 然后运行 `pnpm db:docs`；
+  - 同步登记：`ENCRYPTED_COLUMNS` 六列；规格 019 授权矩阵与规格 020 加密列清单的测试；下线登记表（设计第 11 节）；
+  - 测试：`packages/db/test/eval.isolation.test.ts`、`packages/db/test/offboarding.isolation.test.ts`（`NFR-PRIV-003 下线删除评测与反馈且不触发外键限制`）；
+  - 关联：REQ-EVL-001 / 002、NFR-SEC-003、NFR-PRIV-003；
+  - 验证：`pnpm test:isolation`。
+- [ ] T006 会话仓储、运行时池与工作目录：
+  - 会话仓储的默认谓词 `eval_run_id is null` 与 `EvalSessionReader`；依赖规则 `eval-session-reader`；
+  - `RuntimePool.acquire` 增加可选 `pool`，`routeKeyOf` 缺省时保持不变；评测实例的单次重启与停止；`kernel_instances.eval_run_id`；执行者子会话在父会话实例上；
+  - `WorkspaceService.prepareEval`（别名段 `eval-run`、用例 `workspace` 替换、成员级为空、结束删除）；
+  - 测试：`REQ-EVL-001 会话仓储默认排除评测会话`、`既有路由键不变`、`执行者子会话在父会话的评测实例上`、`评测实例崩溃不影响空间实例`；
+  - 审查：`kernel-boundary-reviewer`；
+  - 关联：REQ-EVL-001、NFR-UPG-001；
+  - 验证：`pnpm test && pnpm test:contract`。
+- [ ] T007 工具总线评测执行层（data-plane）：
+  - 内容：实例与会话 `eval_run_id` 一致性核对；`ctx.evalRunId`；读回放与 `live-read`（`kb_search`、`evalLive` 连接器）；写不执行且不建审批；内置工具登记表与未登记运行时拒绝；审计带 `evalRunId`；评测命名空间句柄与 `DELETE …/eval-handles/{runId}`（前缀精确删除、幂等）；
+  - 测试：`apps/data-plane/test/eval-session.test.ts`（连接器写端点调用 0 次、`approvals` 0 行、登记完整、未登记拒绝、不一致拒绝）、`apps/data-plane/test/eval-handles.test.ts`；
+  - 关联：REQ-EVL-001、NFR-SEC-001、REQ-AUD-001；
+  - 验证：`pnpm test:isolation`。
+- [ ] T008 server 评测服务：
+  - 集、用例、签核、版本、归档；反馈转用例（只进留出集、`/internal/review` `purpose: eval-case`、替换重检、来源句柄）；
+  - 运行前置检查：权限矩阵、留出集日配额行锁与最小规模、出域前置、preset、上限；
+  - `EvalRunner` 作业：排队、网关登记、专用实例、评测会话、逐轮驱动与超时、tool-replay、评分、轨迹加密、关闭会话、汇总与判定、停止实例、删除句柄映射与网关登记；
+  - 启动清理；`EvalArchivePurger`（含擦除完成处理）；擦除待清理运行的 410 隐藏；单负责人空间的租户管理员签核；
+  - 其他：重评分、固定基线、对比、导出与逐例转录读取（审计为最后一条语句）；审计；
+  - 测试：`apps/server/test/eval-run.isolation.test.ts`、`eval-cases.isolation.test.ts`、`eval-limits.isolation.test.ts`、`eval-visibility.isolation.test.ts`（期望文件先写）、`eval-audit.isolation.test.ts`、`eval-archive.isolation.test.ts`、`usage.isolation.test.ts`（`origin`）；
+  - 关联：REQ-EVL-001、REQ-EGR-001、REQ-AUD-001、REQ-MOD-003；
+  - 验证：`pnpm test:isolation`。
+- [ ] T009 网关：
+  - 新增：`/internal/eval/judge`（`EVAL_JUDGE` 启动校验、`typ: eval-judge`、随机分隔与严格格式、`evaluatorDirected`、不缓存、审计 `eval.judged`）；`/internal/eval/runs/{runId}` 登记、删除与计数（令牌 `typ: eval-run`，与 `eval-judge` 互不通用）；
+  - 修改：评测实例请求先查登记（未登记拒绝、`cloudForbidden` 拒绝云端后端）；评测实例只用（租户, 实例）复核缓存；`model_usage.eval_run_id` 与出域审计带 `evalRunId`；
+  - 测试：`apps/model-gateway/test/{eval-judge,eval-runs,eval-cache,eval-usage}.test.ts`；
+  - 关联：REQ-EGR-001 / 003、REQ-MOD-003、NFR-SEC-004；
+  - 验证：`pnpm test`。
+- [ ] T010 反馈：
+  - 回合反馈接口与授权；分享（片段、意见、更正一起判级与提取句柄、上限、只限本人的来源、加密复制）；空间负责人收件箱与计数汇总；转换 / 忽略置空；
+  - 保留与删除：90 天置空、随会话删除（外键）、`member_erase`、`handle_erase`；
+  - 测试：`apps/server/test/feedback.isolation.test.ts`；
+  - 关联：REQ-EVL-002、NFR-PRIV-001 / 003；
+  - 验证：`pnpm test:isolation`。
+- [ ] T011 依赖规则与遥测：
+  - 依赖规则：`eval-no-injection-fixtures`（4.9 前无例外；4.9 后只放行 4.9 拥有的唯一盲测读取模块，设计第 13 节）、`eval-readers`（内核侧模块与 data-plane 不引用评测内容读取函数）、`eval-session-reader`；
+  - 遥测：指标 `guling_eval_runs_total`、`guling_eval_cases_total` 与日志字段进入白名单（不含内容）；告警 `eval.run-failed`、`eval.unregistered`（W）；
+  - 测试：`tools/stack/test/dependency-rules.test.ts` 增补（以临时合成模块验证拦截）；
+  - 关联：REQ-OPS-005、NFR-PRIV-001、NFR-SEC-004；
+  - 验证：`pnpm check`。
+- [ ] T012 界面：
+  - 工作台：回合 👍 / 👎、意见、更正与分享（说明维护者将看到的内容），不可分享时说明原因；不提供"记住"；
+  - 控制台"评测"：集与用例编辑、合成声明与签核、发布版本、归档、发起运行、运行列表、报告与对比（门控与报告成功率分列）、逐例结果、转录与人工复核（按第 5 节角色隐藏）、反馈收件箱与转为用例；
+  - 用量页增加 `origin` 维度；
+  - 关联：REQ-EVL-001 / 002；
+  - 验证：`pnpm e2e`（增补 `e2e/browser/eval.spec.ts`）。
+- [ ] T013 命令行：
+  - 新包 `tools/eval`：`pnpm eval:platform [--kernel] [--baseline] [--model] [--publish]`，报告写入 `.tmp/eval/`，`--publish` 时写入 `docs/07-operations/eval/`；
+  - 测试：`tools/eval/test/platform.test.ts`；
+  - 关联：REQ-EVL-001、REQ-KER-007；
+  - 验证：`pnpm stack:up && pnpm eval:platform --model sim`。
+- [ ] T014 冒烟：
+  - `tools/stack` 增加 `evalCheck`（规格 AC14）；
+  - 关联：REQ-EVL-001 / 002；
+  - 验证：`pnpm stack:up && pnpm stack:smoke`。
+- [ ] T015 同步文档：
+  - 写完设计"需要同步的文档"中"合入时写入"的条目（arc42 05 / 06 / 07 / 08 / 11、接触面清单、PRD 注记（REQ-EVL-002 偏离已于 2026-11-16 写入）、规格 024 / 026 / 029 / 031 / 032 / 033 注记、数据库与运维文档）；
+  - ADR-0040 改为 accepted，并写入其"对既有 ADR 的修订"；
+  - 运行完成的定义中的全部检查（`pnpm check`、`pnpm test:contract`、`pnpm test:isolation`、`pnpm stack:up && pnpm stack:smoke`），确认规格 029 的 `blind-guard.test.ts` 照常通过；
+  - 更新路线图 6.1 状态与进展日志（附一份平台集评测报告作为完成标准"可出评测报告"的证据）。

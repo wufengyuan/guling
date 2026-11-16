@@ -171,3 +171,7 @@ adrs: [ADR-0017, ADR-0009, ADR-0010, ADR-0011, ADR-0014, ADR-0016]
 ## 验证方式
 
 `pnpm check`、`pnpm test:contract`、`pnpm test:isolation`、`pnpm stack:up && pnpm stack:smoke`、`pnpm e2e`。
+
+## 修订记录
+
+- 2026-11-16 注记（规格 035，步骤 6.1，ADR-0040 对 ADR-0003 / 0017 的修订）：路由键增加可选维度 `pool`（缺省空串时不变）；`pool = 'eval:<runId>'` 的评测实例只尝试一次原地重启，失败即该评测运行失败，运行结束时停止并删除状态目录；空间实例的恢复不受影响。

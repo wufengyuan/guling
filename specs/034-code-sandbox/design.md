@@ -556,3 +556,4 @@ server 清扫：会话非 active → 删除工作区；工作区 7 天无活动 
   - N2：重启只在外部观察到的 `replicaInstance` 改变时生效，否则副本移出池并告警（`recycle-unobserved`）；E13 验证。
   - N3：下载改为类型允许清单（`txt`、`md`、`py`、`json`、`csv` / `tsv` 中和、`xlsx` 中和、`png`），扩展名与内容须同时符合，其余 415；RT-SBX-18。
 - 2026-11-15 按安全复审（NEW-1、NEW-2）修订：Kubernetes 一律采用形态 B（Pod UID 随重建改变、监督进程无 API 权限，无法维护只挂载单个 Pod cgroup 目录的 `hostPath`），命名空间中不渲染任何 `hostPath`，`chart:check` 以测试禁止宽于单个 Pod cgroup 目录的挂载与 `/var/lib/kubelet/pods`、`kubepods.slice` 及其上级；形态 A 只用于 compose，实例标识只用 cgroup 目录 inode、进程数只用 `cgroup.procs` 行数；监督进程不再有任何能力与写权限，重启改为副本 `POST /v1/exit` + 运行时重启策略，监督进程只观察，副本不退出或 inode 未变即移出池（失败即拒绝）；E13 相应改写。
+- 2026-11-16 注记（规格 035，步骤 6.1，ADR-0040 对 ADR-0039 的补充）：评测会话中 `code_run` / `file_upload` / `file_download` 的行为由工具总线的评测登记表决定——一律拒绝"评测中不可用"（`tool-unavailable`），不启动沙箱；代码执行的评测待后续规格另定。
