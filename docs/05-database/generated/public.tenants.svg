@@ -144,54 +144,57 @@
 <!-- public.kernel_instances -->
 <g id="node4" class="node">
 <title>public.kernel_instances</title>
-<polygon fill="#efefef" stroke="none" points="759.01,-961.8 759.01,-997.4 1066.94,-997.4 1066.94,-961.8 759.01,-961.8"/>
-<polygon fill="none" stroke="black" points="759.01,-961.8 759.01,-997.4 1066.94,-997.4 1066.94,-961.8 759.01,-961.8"/>
-<text text-anchor="start" x="766.01" y="-975.2" font-family="Arial Bold" font-size="18.00">public.kernel_instances</text>
-<text text-anchor="start" x="935.45" y="-975.2" font-family="Arial" font-size="14.00">    </text>
-<text text-anchor="start" x="966.57" y="-975.2" font-family="Arial" font-size="14.00" fill="#666666">[BASE TABLE]</text>
-<polygon fill="none" stroke="black" points="759.01,-931 759.01,-961.8 1066.94,-961.8 1066.94,-931 759.01,-931"/>
-<text text-anchor="start" x="766.01" y="-943.2" font-family="Arial" font-size="14.00">id </text>
-<text text-anchor="start" x="780.79" y="-943.2" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="759.01,-900.2 759.01,-931 1066.94,-931 1066.94,-900.2 759.01,-900.2"/>
-<text text-anchor="start" x="766.01" y="-912.4" font-family="Arial" font-size="14.00">tenant_id </text>
-<text text-anchor="start" x="827.5" y="-912.4" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
-<polygon fill="none" stroke="black" points="759.01,-869.4 759.01,-900.2 1066.94,-900.2 1066.94,-869.4 759.01,-869.4"/>
-<text text-anchor="start" x="766.01" y="-881.6" font-family="Arial" font-size="14.00">route_key </text>
-<text text-anchor="start" x="831.38" y="-881.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="759.01,-838.6 759.01,-869.4 1066.94,-869.4 1066.94,-838.6 759.01,-838.6"/>
-<text text-anchor="start" x="766.01" y="-850.8" font-family="Arial" font-size="14.00">kernel_version </text>
-<text text-anchor="start" x="860.95" y="-850.8" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="759.01,-807.8 759.01,-838.6 1066.94,-838.6 1066.94,-807.8 759.01,-807.8"/>
-<text text-anchor="start" x="766.01" y="-820" font-family="Arial" font-size="14.00">dialect </text>
-<text text-anchor="start" x="810.37" y="-820" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="759.01,-777 759.01,-807.8 1066.94,-807.8 1066.94,-777 759.01,-777"/>
-<text text-anchor="start" x="766.01" y="-789.2" font-family="Arial" font-size="14.00">host </text>
-<text text-anchor="start" x="796.36" y="-789.2" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="759.01,-746.2 759.01,-777 1066.94,-777 1066.94,-746.2 759.01,-746.2"/>
-<text text-anchor="start" x="766.01" y="-758.4" font-family="Arial" font-size="14.00">status </text>
-<text text-anchor="start" x="807.25" y="-758.4" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="759.01,-715.4 759.01,-746.2 1066.94,-746.2 1066.94,-715.4 759.01,-715.4"/>
-<text text-anchor="start" x="766.01" y="-727.6" font-family="Arial" font-size="14.00">active_sessions </text>
-<text text-anchor="start" x="868.73" y="-727.6" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
-<polygon fill="none" stroke="black" points="759.01,-684.6 759.01,-715.4 1066.94,-715.4 1066.94,-684.6 759.01,-684.6"/>
-<text text-anchor="start" x="766.01" y="-696.8" font-family="Arial" font-size="14.00">restarts </text>
-<text text-anchor="start" x="816.57" y="-696.8" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
-<polygon fill="none" stroke="black" points="759.01,-653.8 759.01,-684.6 1066.94,-684.6 1066.94,-653.8 759.01,-653.8"/>
-<text text-anchor="start" x="766.01" y="-666" font-family="Arial" font-size="14.00">started_at </text>
-<text text-anchor="start" x="832.16" y="-666" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
-<polygon fill="none" stroke="black" points="759.01,-623 759.01,-653.8 1066.94,-653.8 1066.94,-623 759.01,-623"/>
-<text text-anchor="start" x="766.01" y="-635.2" font-family="Arial" font-size="14.00">updated_at </text>
-<text text-anchor="start" x="839.97" y="-635.2" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
-<polygon fill="none" stroke="black" points="759.01,-592.2 759.01,-623 1066.94,-623 1066.94,-592.2 759.01,-592.2"/>
-<text text-anchor="start" x="766.01" y="-604.4" font-family="Arial" font-size="14.00">model_key_version </text>
-<text text-anchor="start" x="890.52" y="-604.4" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
+<polygon fill="#efefef" stroke="none" points="759.01,-977.2 759.01,-1012.8 1066.94,-1012.8 1066.94,-977.2 759.01,-977.2"/>
+<polygon fill="none" stroke="black" points="759.01,-977.2 759.01,-1012.8 1066.94,-1012.8 1066.94,-977.2 759.01,-977.2"/>
+<text text-anchor="start" x="766.01" y="-990.6" font-family="Arial Bold" font-size="18.00">public.kernel_instances</text>
+<text text-anchor="start" x="935.45" y="-990.6" font-family="Arial" font-size="14.00">    </text>
+<text text-anchor="start" x="966.57" y="-990.6" font-family="Arial" font-size="14.00" fill="#666666">[BASE TABLE]</text>
+<polygon fill="none" stroke="black" points="759.01,-946.4 759.01,-977.2 1066.94,-977.2 1066.94,-946.4 759.01,-946.4"/>
+<text text-anchor="start" x="766.01" y="-958.6" font-family="Arial" font-size="14.00">id </text>
+<text text-anchor="start" x="780.79" y="-958.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="759.01,-915.6 759.01,-946.4 1066.94,-946.4 1066.94,-915.6 759.01,-915.6"/>
+<text text-anchor="start" x="766.01" y="-927.8" font-family="Arial" font-size="14.00">tenant_id </text>
+<text text-anchor="start" x="827.5" y="-927.8" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
+<polygon fill="none" stroke="black" points="759.01,-884.8 759.01,-915.6 1066.94,-915.6 1066.94,-884.8 759.01,-884.8"/>
+<text text-anchor="start" x="766.01" y="-897" font-family="Arial" font-size="14.00">route_key </text>
+<text text-anchor="start" x="831.38" y="-897" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="759.01,-854 759.01,-884.8 1066.94,-884.8 1066.94,-854 759.01,-854"/>
+<text text-anchor="start" x="766.01" y="-866.2" font-family="Arial" font-size="14.00">kernel_version </text>
+<text text-anchor="start" x="860.95" y="-866.2" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="759.01,-823.2 759.01,-854 1066.94,-854 1066.94,-823.2 759.01,-823.2"/>
+<text text-anchor="start" x="766.01" y="-835.4" font-family="Arial" font-size="14.00">dialect </text>
+<text text-anchor="start" x="810.37" y="-835.4" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="759.01,-792.4 759.01,-823.2 1066.94,-823.2 1066.94,-792.4 759.01,-792.4"/>
+<text text-anchor="start" x="766.01" y="-804.6" font-family="Arial" font-size="14.00">host </text>
+<text text-anchor="start" x="796.36" y="-804.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="759.01,-761.6 759.01,-792.4 1066.94,-792.4 1066.94,-761.6 759.01,-761.6"/>
+<text text-anchor="start" x="766.01" y="-773.8" font-family="Arial" font-size="14.00">status </text>
+<text text-anchor="start" x="807.25" y="-773.8" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="759.01,-730.8 759.01,-761.6 1066.94,-761.6 1066.94,-730.8 759.01,-730.8"/>
+<text text-anchor="start" x="766.01" y="-743" font-family="Arial" font-size="14.00">active_sessions </text>
+<text text-anchor="start" x="868.73" y="-743" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
+<polygon fill="none" stroke="black" points="759.01,-700 759.01,-730.8 1066.94,-730.8 1066.94,-700 759.01,-700"/>
+<text text-anchor="start" x="766.01" y="-712.2" font-family="Arial" font-size="14.00">restarts </text>
+<text text-anchor="start" x="816.57" y="-712.2" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
+<polygon fill="none" stroke="black" points="759.01,-669.2 759.01,-700 1066.94,-700 1066.94,-669.2 759.01,-669.2"/>
+<text text-anchor="start" x="766.01" y="-681.4" font-family="Arial" font-size="14.00">started_at </text>
+<text text-anchor="start" x="832.16" y="-681.4" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<polygon fill="none" stroke="black" points="759.01,-638.4 759.01,-669.2 1066.94,-669.2 1066.94,-638.4 759.01,-638.4"/>
+<text text-anchor="start" x="766.01" y="-650.6" font-family="Arial" font-size="14.00">updated_at </text>
+<text text-anchor="start" x="839.97" y="-650.6" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<polygon fill="none" stroke="black" points="759.01,-607.6 759.01,-638.4 1066.94,-638.4 1066.94,-607.6 759.01,-607.6"/>
+<text text-anchor="start" x="766.01" y="-619.8" font-family="Arial" font-size="14.00">model_key_version </text>
+<text text-anchor="start" x="890.52" y="-619.8" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
+<polygon fill="none" stroke="black" points="759.01,-576.8 759.01,-607.6 1066.94,-607.6 1066.94,-576.8 759.01,-576.8"/>
+<text text-anchor="start" x="766.01" y="-589" font-family="Arial" font-size="14.00">trial </text>
+<text text-anchor="start" x="792.46" y="-589" font-family="Arial" font-size="14.00" fill="#666666">[boolean]</text>
 </g>
 <!-- public.kernel_instances&#45;&gt;public.tenants -->
 <g id="edge3" class="edge">
 <title>public.kernel_instances:tenant_id&#45;&gt;public.tenants:id</title>
-<path fill="none" stroke="black" d="M1078.28,-914.16C1165.36,-888.17 1050.47,-517.18 1118.98,-441.2 1213.82,-336.01 1600.63,-308 1742.27,-308"/>
-<polygon fill="black" stroke="black" points="1078.18,-914.18 1067.65,-911.1 1072.89,-914.91 1068.6,-915.51 1068.6,-915.51 1068.6,-915.51 1072.89,-914.91 1068.89,-920.01 1078.18,-914.18"/>
-<text text-anchor="start" x="1074.94" y="-925.6" font-family="Arial" font-size="10.00">FOREIGN KEY (tenant_id) REFERENCES tenants(id)</text>
+<path fill="none" stroke="black" d="M1078.06,-929.68C1168.87,-904.24 1048.26,-519.9 1118.98,-441.2 1213.64,-335.85 1600.63,-308 1742.27,-308"/>
+<polygon fill="black" stroke="black" points="1078.19,-929.66 1067.69,-926.49 1072.9,-930.35 1068.61,-930.91 1068.61,-930.91 1068.61,-930.91 1072.9,-930.35 1068.86,-935.42 1078.19,-929.66"/>
+<text text-anchor="start" x="1074.94" y="-941" font-family="Arial" font-size="10.00">FOREIGN KEY (tenant_id) REFERENCES tenants(id)</text>
 </g>
 <!-- public.instruction_texts -->
 <g id="node5" class="node">

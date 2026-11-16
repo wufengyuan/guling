@@ -340,3 +340,48 @@ describe('规格 009 安全审查（L1、L2）', () => {
     expect(launcher.removed).not.toContain(a.instanceId);
   });
 });
+
+describe('REQ-FAC-002 试跑池（ADR-0043，规格 036 AC6）', () => {
+  it('REQ-FAC-002 试跑池上限与空闲停止', async () => {
+    const { pool, store, launcher } = setup({ trialMaxInstances: 2, trialIdleMs: 0, maxSessionsPerInstance: 1 });
+    const space = await pool.acquire(T1, '1.0.0', profile);
+    const t1 = await pool.acquire(T1, '1.0.0', profile, 'trial');
+    // Never a space instance, marked trial, keyed apart from the space route (the default pool keeps its key).
+    expect(t1.instanceId).not.toBe(space.instanceId);
+    expect(store.rows.get(t1.instanceId)!.trial).toBe(true);
+    expect(store.rows.get(space.instanceId)!.trial).toBe(false);
+    expect(store.rows.get(t1.instanceId)!.routeKey).not.toBe(store.rows.get(space.instanceId)!.routeKey);
+    const t2 = await pool.acquire(T2, '1.0.0', profile, 'trial');
+    // Two trial instances live: a third is refused (503 trial-unavailable), no fallback to a space instance.
+    await expect(pool.acquire(T1, '1.0.0', profile, 'trial')).rejects.toMatchObject({ status: 503, publicCode: 'trial-unavailable' });
+    // Idle: released trial instances stop and their directory (state included) is removed; space instances stay.
+    await pool.release(T1, t1.instanceId);
+    await pool.release(T1, space.instanceId);
+    expect(await pool.stopIdleTrials()).toBe(1);
+    expect(launcher.removed).toContain(t1.instanceId);
+    expect(launcher.removed).not.toContain(space.instanceId);
+    expect(store.rows.get(t2.instanceId)!.status).toBe('ready');
+  });
+
+  it('REQ-FAC-002 试跑实例崩溃不影响空间实例，且不做路由重启（冷却）', async () => {
+    const { pool, launcher, store, failures, kernels } = setup({ trialCooldownMs: 60_000 });
+    kernels.adapter.resumable = false;
+    const space = await pool.acquire(T1, '1.0.0', profile);
+    const trial = await pool.acquire(T1, '1.0.0', profile, 'trial');
+    launcher.channels.get(trial.instanceId)!.crash();
+    await expect.poll(() => failures).toEqual([trial.instanceId]);
+    await new Promise((r) => setTimeout(r, 60));
+    // No restarted trial instance; the space instance keeps running.
+    expect([...store.rows.values()].filter((r) => r.trial === true && r.status === 'ready')).toEqual([]);
+    expect(store.rows.get(space.instanceId)!.status).toBe('ready');
+    expect(pool.driverOf(space.instanceId)).toBeDefined();
+    await expect(pool.acquire(T1, '1.0.0', profile, 'trial')).rejects.toMatchObject({ publicCode: 'trial-unavailable' });
+  });
+
+  it('route reconciliation never drains trial instances (they stop when idle)', async () => {
+    const { pool, store } = setup();
+    const trial = await pool.acquire(T1, '1.0.0', profile, 'trial');
+    await pool.reconcileRoutes(T1, new Set());
+    expect(store.rows.get(trial.instanceId)!.status).toBe('ready');
+  });
+});

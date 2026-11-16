@@ -12,6 +12,7 @@ import { Conversation } from '../components/Conversation.tsx';
 import { EvidencePanel } from '../components/EvidencePanel.tsx';
 import { NewSessionDialog } from '../components/NewSessionDialog.tsx';
 import { SessionList } from '../components/SessionList.tsx';
+import { FactoryPage } from '../factory/FactoryPage.tsx';
 import { useTodoEvents } from '../events/todoStream.ts';
 import { TERMINAL_EVENTS, type SessionEvent, type TodoKind } from '../events/types.ts';
 import { useSessionEvents } from '../events/useSessionEvents.ts';
@@ -19,7 +20,7 @@ import { zh } from '../i18n/zh.ts';
 import { reduceEvents } from '../timeline/model.ts';
 
 /** Stands in while no session is selected: hooks run unconditionally, nothing is rendered for it. */
-const PLACEHOLDER_SESSION = { id: '', spaceId: '', purpose: 'clinical', status: 'closed', title: null, createdAt: '', expiresAt: '', breakGlass: null, breakGlassUsed: false } as const satisfies Session;
+const PLACEHOLDER_SESSION = { id: '', spaceId: '', purpose: 'clinical', status: 'closed', title: null, createdAt: '', expiresAt: '', breakGlass: null, breakGlassUsed: false, presetTitle: null, presetRevision: null, trial: false } as const satisfies Session;
 
 // Spec 007: the console is a separate bundle; ordinary members never download it.
 const ConsoleApp = lazy(() => import('../console/ConsoleApp.tsx'));
@@ -29,12 +30,12 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   // Spec 017: spaces change while signed in (a grant approved, expired or revoked; a cap changed) — refetched on signals.
   const meQuery = useQuery({ queryKey: ['me'], queryFn: () => api.me(), initialData: initialMe, staleTime: 60_000 });
   const me = meQuery.data;
-  const [view, setView] = useState<'workbench' | 'console'>(location.hash.startsWith('#/console') ? 'console' : 'workbench');
+  const [view, setView] = useState<'workbench' | 'console' | 'factory'>(location.hash.startsWith('#/console') ? 'console' : location.hash.startsWith('#/factory') ? 'factory' : 'workbench');
   const access = consoleAccess(me);
   const canManage = access.any;
-  const switchView = (v: 'workbench' | 'console', page?: string) => {
+  const switchView = (v: 'workbench' | 'console' | 'factory', page?: string) => {
     setView(v);
-    history.replaceState(null, '', v === 'console' ? `#/console${page ? `/${page}` : ''}` : '#/');
+    history.replaceState(null, '', v === 'console' ? `#/console${page ? `/${page}` : ''}` : v === 'factory' ? '#/factory' : '#/');
   };
   const [spaceId, setSpaceId] = useState<string | undefined>(me.currentSpaceId ?? me.spaces[0]?.id);
   const [sessionId, setSessionId] = useState<string>();
@@ -184,6 +185,12 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
         <Button size="small" onClick={() => setRequesting(true)}>
           {zh.grant.request}
         </Button>
+        {/* Spec 036: the Agent factory, for developers and owners of the current space (regular membership). */}
+        {currentSpace && currentSpace.grantExpiresAt === null && currentSpace.roles.some((r) => r === 'developer' || r === 'space_owner') ? (
+          <Button size="small" onClick={() => switchView(view === 'factory' ? 'workbench' : 'factory')}>
+            {view === 'factory' ? '返回工作台' : 'Agent 工厂'}
+          </Button>
+        ) : null}
         {canManage ? (
           <Button size="small" onClick={() => switchView(view === 'console' ? 'workbench' : 'console')}>
             {view === 'console' ? '返回工作台' : '管理'}
@@ -199,6 +206,18 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
           <Suspense fallback={null}>
             <ConsoleApp me={me} />
           </Suspense>
+        </Layout.Content>
+      ) : view === 'factory' && spaceId !== undefined && currentSpace !== undefined ? (
+        <Layout.Content style={{ minHeight: 0 }}>
+          <FactoryPage
+            spaceId={spaceId}
+            defaultPurpose={currentSpace.defaultPurpose}
+            onTrial={(s) => {
+              void qc.invalidateQueries({ queryKey: ['sessions'] });
+              switchView('workbench');
+              setSessionId(s.id);
+            }}
+          />
         </Layout.Content>
       ) : me.spaces.length === 0 || spaceId === undefined || currentSpace === undefined ? (
         // Auditors and owners may have no space of their own: the to-do centre stays reachable.
@@ -235,6 +254,12 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
               <>
                 <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--rule)', display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span className="gl-serif">{session.title ?? zh.untitled}</span>
+                  {/* Spec 036 AC11: the agent (preset) and version; a trial session is marked as such. */}
+                  {session.presetTitle ? (
+                    <Tag color={session.trial ? 'orange' : 'geekblue'} data-testid="session-header-preset">
+                      {session.trial ? zh.preset.trialHeader(session.presetTitle) : zh.preset.revisionLabel(session.presetTitle, session.presetRevision)}
+                    </Tag>
+                  ) : null}
                   <Tag data-testid="session-header-purpose">
                     {zh.purposeLabel}：{zh.purpose[session.purpose]}
                   </Tag>

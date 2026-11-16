@@ -86,7 +86,7 @@ flowchart TB
 
 | 接口 | DSH 侧 | 古灵侧 |
 |---|---|---|
-| 1 配置 | profile / patch：agent、子 agent、可用工具、模型选择 | Agent 工厂生成 preset → 方言编译为 patch；不改 DSH 自带配置 |
+| 1 配置 | profile / patch：agent、子 agent、可用工具、模型选择 | Agent 工厂的 preset 按会话映射（server 合并渲染的说明文件、工具总线收窄、`openSession({ model })`），不产生 patch（规格 036，ADR-0041）；不改 DSH 自带配置 |
 | 2 工具 | MCP 客户端 | 数据湖、知识库、业务系统、实体句柄、记忆、代码执行全部做成 MCP；数据权限在 MCP 侧判定 |
 | 3 模型 | OpenAI 兼容 provider | 只指向古灵模型网关，DSH 不持有任何厂商密钥 |
 | 4 驱动 | SDK / ACP / Web RPC | 会话代理建会话、发消息、读事件、应答审批（协议选择见 ADR-0011） |
@@ -101,7 +101,7 @@ flowchart TB
 | 模型接入 | 数据平面 | OpenAI 兼容 provider | 模型注册、模型网关、密钥托管、出域规则与监督 agent | provider |
 | 插件管理 | 控制面 | plugin-manager、profile / patch | 插件仓库、签名与版本、按租户 / 空间分发、上下线 | patch |
 | 连接器管理 | 控制面 + 数据平面 | MCP 客户端 | 业务系统只读适配器，统一注册成 MCP | MCP |
-| 插件权限 | 控制面 | preset 级工具集合 | 角色 × 空间工具白名单写进 preset，PEP 再校验 | patch、PEP |
+| 插件权限 | 控制面 | preset 级工具集合 | 会话的 preset 工具快照：`tools/list` 按会话收窄，PDP 之后由工具总线拒绝未启用的工具（原因 `preset`） | PEP |
 | 人员权限（含数据权限） | 控制面 | 无（只有匿名安装 id） | 租户与空间、SSO、RBAC、ABAC（用途、范围、级别）、紧急访问与事后审查 | 网关、令牌、PEP |
 | 知识库管理 | 数据平面 | 技能目录 | 入库、切分、向量与全文索引、版本与出处、按空间可见 | MCP |
 | 应用调用 | 接入层 | Web RPC、SDK、ACP | 会话代理、应用 API、标准化事件流 | SDK / ACP |
@@ -111,7 +111,7 @@ flowchart TB
 | 上下文与记忆 | 控制面 + 数据平面 | 会话存储（按工作目录分组）、上下文压缩、AGENTS.md 指令链 | 记忆服务（四个范围）、抽取与确认、MCP 记忆工具 | cwd、AGENTS.md、MCP |
 | 审批与人工确认 | 控制面 | 提问工具、权限审批（需外部应答者） | 待办中心、审批流、写回确认、临时授权审批、紧急访问事后审查；处理结果作为新消息投递回会话（ADR-0013） | MCP `ask_user`（`guling` 挂载）+ 会话消息投递 |
 | 评测与反馈 | 控制面 | 无 | 评测集、回归、红队、反馈，接入发布闸门与升级流水线 | 驱动、事件 |
-| 用户自建 agent | 控制面 | preset、persona、skill、子 agent | Agent 工厂：配置 → patch → 试跑 → 闸门 → 评审 → 发布 | patch |
+| 用户自建 agent | 控制面 | preset、persona、skill、子 agent | Agent 工厂：草稿（作者独享）→ 试跑（试跑池，写不执行）→ 提交 → 非作者审核 → 发布不可变版本 → 停用（6.2）；闸门、双人评审与灰度属 6.3 | 会话级映射 |
 | 审计 | 横切 | 会话事件日志 | 汇聚权限决策、出域判定、监督结论，哈希链 WORM | 事件 |
 
 步骤 4.2 新增构件（规格 017，ADR-0022）：

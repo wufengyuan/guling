@@ -10,8 +10,8 @@
 | [public.space_members](public.space_members.md)                     | 4       |                                                                                                                                           | BASE TABLE |
 | [public.web_sessions](public.web_sessions.md)                       | 8       |                                                                                                                                           | BASE TABLE |
 | [public.kernel_credentials](public.kernel_credentials.md)           | 10      |                                                                                                                                           | BASE TABLE |
-| [public.kernel_instances](public.kernel_instances.md)               | 12      |                                                                                                                                           | BASE TABLE |
-| [public.sessions](public.sessions.md)                               | 14      |                                                                                                                                           | BASE TABLE |
+| [public.kernel_instances](public.kernel_instances.md)               | 13      |                                                                                                                                           | BASE TABLE |
+| [public.sessions](public.sessions.md)                               | 20      |                                                                                                                                           | BASE TABLE |
 | [public.session_events](public.session_events.md)                   | 6       |                                                                                                                                           | BASE TABLE |
 | [public.instruction_texts](public.instruction_texts.md)             | 6       |                                                                                                                                           | BASE TABLE |
 | [public.approvals](public.approvals.md)                             | 15      |                                                                                                                                           | BASE TABLE |
@@ -29,6 +29,9 @@
 | [public.audit_archive_receipts](public.audit_archive_receipts.md)   | 11      | 归档回执（规格 018）：每个检查点每部分一条（归档类确认后的重发另起 attempt），只追加                                                                                          | BASE TABLE |
 | [public.tenant_data_keys](public.tenant_data_keys.md)               | 12      | 租户数据密钥（规格 020，ADR-0025）：columns 系列以 guling-tenant-<id> 包装，handles 系列以 guling-handles-<id> 包装；只经 dek_insert 创建                             | BASE TABLE |
 | [public.tenant_data_key_wraps](public.tenant_data_key_wraps.md)     | 6       | 重新包装的历史（规格 020 M10）：退役旧 KEK 版本之前可据此恢复；只由 ops_dek_rewrap 写入，只追加                                                                            | BASE TABLE |
+| [public.presets](public.presets.md)                                 | 12      |                                                                                                                                           | BASE TABLE |
+| [public.preset_revisions](public.preset_revisions.md)               | 18      |                                                                                                                                           | BASE TABLE |
+| [public.preset_drafts](public.preset_drafts.md)                     | 22      |                                                                                                                                           | BASE TABLE |
 
 ## Stored procedures and functions
 
@@ -205,7 +208,6 @@
 | public.set_member_sso                    | record           | p_member uuid, p_enabled boolean                                                                      | FUNCTION |
 | public.valid_grant_roles                 | bool             | p_roles text[]                                                                                        | FUNCTION |
 | public.break_glass_initiator_not_auditor | trigger          |                                                                                                       | FUNCTION |
-| public.auth_tool_context                 | record           | p_credential_hash text                                                                                | FUNCTION |
 | public.ops_space_grants_to_expire        | record           | p_limit integer                                                                                       | FUNCTION |
 | public.break_glass_cap                   | int4             | p_config jsonb                                                                                        | FUNCTION |
 | public.ops_break_glass_to_end            | record           | p_limit integer                                                                                       | FUNCTION |
@@ -238,6 +240,12 @@
 | public.ops_dek_rewrap                    | bool             | p_tenant uuid, p_purpose text, p_version integer, p_old text, p_new text, p_new_kek_version integer   | FUNCTION |
 | public.ops_dek_retire_current            | int4             | p_tenant uuid, p_purpose text                                                                         | FUNCTION |
 | public.backfill_identity_state           | record           |                                                                                                       | FUNCTION |
+| public.preset_revisions_immutable        | trigger          |                                                                                                       | FUNCTION |
+| public.presets_guard                     | trigger          |                                                                                                       | FUNCTION |
+| public.preset_drafts_guard               | trigger          |                                                                                                       | FUNCTION |
+| public.sessions_preset_snapshot          | trigger          |                                                                                                       | FUNCTION |
+| public.auth_tool_context                 | record           | p_credential_hash text                                                                                | FUNCTION |
+| public.preset_sweep_tenants              | uuid             |                                                                                                       | FUNCTION |
 
 ## Relations
 

@@ -154,6 +154,8 @@ export class BreakGlassService implements SessionBreakGlass {
     // Guling sessions are never executor sessions (executors only exist as credentials with a parent session);
     // auth_tool_context additionally never raises the scope for a credential with a parent session.
     if ((s as { parentSessionId?: string | null }).parentSessionId) throw new DomainError('forbidden', '执行者会话不能发起紧急访问', { publicCode: 'break-glass-executor' });
+    // Spec 036 AC6: a draft trial session never raises its scope.
+    if (s.presetKind === 'draft') throw new DomainError('conflict', '试跑会话不能发起紧急访问', { publicCode: 'break-glass-not-allowed' });
     await this.tenancy.assertCanEnterSpace(p, s.spaceId);
     if (p.memberships?.has(s.spaceId) !== true || p.spaceGrants?.has(s.spaceId) !== false) {
       throw new DomainError('forbidden', '只有该空间的正式成员（且在该空间没有临时授权）可以发起紧急访问', { publicCode: 'break-glass-grant-only' });

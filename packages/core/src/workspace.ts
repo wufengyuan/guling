@@ -3,6 +3,7 @@ import { authorize, type Principal } from './authz.ts';
 import { DomainError } from './errors.ts';
 import { cryptoUnavailable, type TenantHmac } from './envelope/ports.ts';
 import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
+import { PRESET_DIR_PATTERN, presetDirName, presetFileHash, renderPresetSessionFile } from './presets/render.ts';
 
 export type InstructionScope = 'tenant' | 'space' | 'member';
 
@@ -16,6 +17,14 @@ export interface WorkspaceFs {
   ensureDir(path: string): Promise<void>;
   writeFile(path: string, content: string): Promise<void>;
   removeFile(path: string): Promise<void>;
+  /** Spec 036: undefined when missing. */
+  readFile(path: string): Promise<string | undefined>;
+  /** Spec 036: temporary file in the same directory + rename (never a half-written file). */
+  writeFileAtomic(path: string, content: string): Promise<void>;
+  /** Spec 036: entry names (directories only) and their modification time; [] when missing. */
+  listDirs(path: string): Promise<{ name: string; mtimeMs: number }[]>;
+  /** Spec 036: recursive removal. */
+  removeDir(path: string): Promise<void>;
 }
 
 /**
@@ -106,15 +115,135 @@ export class InstructionService {
   }
 }
 
+/** Spec 036 AC5: the preset part of a merged instruction file (title, label and the author's text). */
+export interface PresetLayer {
+  title: string;
+  label: string;
+  instructions: string;
+}
+
+/** Default margin under the kernel's instruction budget (spec 036 AC5; T001 E1(c) measured 563 bytes of kernel overhead). */
+export const PRESET_BUDGET_MARGIN_BYTES = 4096;
+
 export class WorkspaceService {
   private readonly root: string;
   private readonly fs: WorkspaceFs;
   private readonly store: InstructionStore;
+  private readonly marginBytes: number;
+  private readonly log: (event: Record<string, unknown>) => void;
 
-  constructor(root: string, fs: WorkspaceFs, store: InstructionStore) {
+  constructor(root: string, fs: WorkspaceFs, store: InstructionStore, options: { presetBudgetMarginBytes?: number; log?: (event: Record<string, unknown>) => void } = {}) {
     this.root = root.replace(/\/+$/, '');
     this.fs = fs;
     this.store = store;
+    this.marginBytes = options.presetBudgetMarginBytes ?? PRESET_BUDGET_MARGIN_BYTES;
+    if (!Number.isInteger(this.marginBytes) || this.marginBytes < 1024 || this.marginBytes > 16384) throw new Error('PRESET_BUDGET_MARGIN_BYTES must be an integer 1024–16384');
+    this.log = options.log ?? (() => undefined);
+  }
+
+  private assertIds(rootMarker: string, ...ids: string[]): void {
+    if (!/^\.[A-Za-z0-9._-]{1,64}$/.test(rootMarker)) throw new DomainError('invalid', '根标记格式不正确');
+    for (const id of ids) if (!UUID.test(id)) throw new DomainError('invalid', '标识格式不正确');
+  }
+
+  /** The three instruction texts, re-checked at render time (spec 003 AC5: refuse a level that now trips a rule). */
+  private async texts(tenantId: string, spaceId: string, memberId: string): Promise<Record<InstructionScope, string>> {
+    const out = {} as Record<InstructionScope, string>;
+    for (const [scope, scopeId] of [['tenant', tenantId], ['space', spaceId], ['member', memberId]] as const) {
+      const content = (await this.store.get(tenantId, scope, scopeId)) ?? '';
+      const findings = sensitiveFindings(content);
+      if (findings.length > 0) {
+        const who = scope === 'member' ? '请先修改' : `请联系${scope === 'tenant' ? '租户' : '空间'}管理员修改`;
+        throw new DomainError('invalid', `${SCOPE_NAMES[scope]}的偏好与约定疑似包含敏感信息（${findings.join('、')}），${who}后再新建会话`);
+      }
+      out[scope] = content;
+    }
+    return out;
+  }
+
+  /** Tenant and space levels of the chain (shared by member and preset sessions). */
+  private async writeUpperLevels(tenantId: string, spaceId: string, texts: Record<InstructionScope, string>, rootMarker: string): Promise<void> {
+    await this.fs.ensureDir(`${this.root}/${tenantId}/${spaceId}`);
+    await this.fs.writeFile(`${this.root}/${tenantId}/${rootMarker}`, '');
+    for (const [dir, content] of [[`${this.root}/${tenantId}`, texts.tenant], [`${this.root}/${tenantId}/${spaceId}`, texts.space]] as const) {
+      if (content.trim() === '') await this.fs.removeFile(`${dir}/AGENTS.md`);
+      else await this.fs.writeFile(`${dir}/AGENTS.md`, content);
+    }
+  }
+
+  private renderPreset(texts: Record<InstructionScope, string>, preset: PresetLayer): { content: string; hash: Buffer } {
+    const content = renderPresetSessionFile({ member: texts.member, title: preset.title, label: preset.label, instructions: preset.instructions, space: texts.space, tenant: texts.tenant });
+    return { content, hash: presetFileHash(content) };
+  }
+
+  /** Absolute directory of a preset session (sibling of the member directory), from the session's own columns. */
+  presetDir(tenantId: string, spaceId: string, memberId: string, hash: Buffer): string {
+    return `${this.root}/${tenantId}/${spaceId}/${presetDirName(memberId, hash)}`;
+  }
+
+  /**
+   * Spec 036 AC4 / AC5: renders the ONE merged AGENTS.md of a preset session into `<member>~p<h>` (content addressed,
+   * written atomically, never rewritten) and checks the chain total (tenant + space + merged file, the restatement counting
+   * the upper texts twice) against the kernel budget minus the margin — 409 `preset-instructions-over-budget`, nothing
+   * truncated. `budgetBytes` undefined: the kernel declares none (the caller refuses earlier).
+   */
+  async preparePresetSession(tenantId: string, spaceId: string, memberId: string, preset: PresetLayer, budgetBytes: number | undefined, rootMarker: string = ROOT_MARKER): Promise<{ workingDirectory: string; hash: Buffer }> {
+    this.assertIds(rootMarker, tenantId, spaceId, memberId);
+    if (budgetBytes === undefined) throw new DomainError('conflict', '当前内核不支持 agent 说明，无法使用该 preset', { publicCode: 'preset-instructions-unsupported' });
+    const texts = await this.texts(tenantId, spaceId, memberId);
+    const { content, hash } = this.renderPreset(texts, preset);
+    const total = Buffer.byteLength(texts.tenant, 'utf8') + Buffer.byteLength(texts.space, 'utf8') + Buffer.byteLength(content, 'utf8');
+    if (total > budgetBytes - this.marginBytes) {
+      this.log({ level: 'warn', event: 'preset.over-budget', tenantId, spaceId, bytes: total, budget: budgetBytes });
+      throw new DomainError('conflict', '说明总长超过内核上限，请精简 preset 或空间 / 租户说明', { publicCode: 'preset-instructions-over-budget' });
+    }
+    await this.writeUpperLevels(tenantId, spaceId, texts, rootMarker);
+    const dir = this.presetDir(tenantId, spaceId, memberId, hash);
+    const existing = await this.fs.readFile(`${dir}/AGENTS.md`);
+    if (existing !== undefined) {
+      if (presetFileHash(existing).equals(hash)) return { workingDirectory: dir, hash };
+      this.log({ level: 'alert', event: 'preset.layer-mismatch', tenantId, spaceId });
+      throw new DomainError('conflict', 'preset 说明文件与预期不一致，已告警，请稍后再试', { publicCode: 'preset-content-blocked' });
+    }
+    await this.fs.ensureDir(dir);
+    await this.fs.writeFileAtomic(`${dir}/AGENTS.md`, content);
+    return { workingDirectory: dir, hash };
+  }
+
+  /**
+   * In-place recovery (spec 009, spec 036 AC5): the file under (member, preset_hash) must match the hash. Missing → render
+   * again from the source and the CURRENT texts, rewritten only when that yields the same hash. Returns the directory, or
+   * undefined when the session cannot be recovered ("preset 或空间说明已变化").
+   */
+  async recoverPresetSession(tenantId: string, spaceId: string, memberId: string, hash: Buffer, source: (() => Promise<PresetLayer | undefined>), rootMarker: string = ROOT_MARKER): Promise<string | undefined> {
+    this.assertIds(rootMarker, tenantId, spaceId, memberId);
+    const dir = this.presetDir(tenantId, spaceId, memberId, hash);
+    const existing = await this.fs.readFile(`${dir}/AGENTS.md`);
+    const texts = await this.texts(tenantId, spaceId, memberId);
+    await this.writeUpperLevels(tenantId, spaceId, texts, rootMarker);
+    if (existing !== undefined) return presetFileHash(existing).equals(hash) ? dir : undefined;
+    const layer = await source();
+    if (layer === undefined) return undefined;
+    const rendered = this.renderPreset(texts, layer);
+    if (!rendered.hash.equals(hash)) return undefined;
+    await this.fs.ensureDir(dir);
+    await this.fs.writeFileAtomic(`${dir}/AGENTS.md`, rendered.content);
+    return dir;
+  }
+
+  /**
+   * Spec 036 AC5 cleanup: removes `<member>~p*` directories of a space that no live session uses (keyed by member and
+   * hash, never by workspace_alias), skipping directories modified within `minAgeMs`. Returns how many were removed.
+   */
+  async cleanupPresetDirs(tenantId: string, spaceId: string, inUse: ReadonlySet<string>, now: number, minAgeMs = 10 * 60_000): Promise<number> {
+    if (!UUID.test(tenantId) || !UUID.test(spaceId)) return 0;
+    let removed = 0;
+    for (const entry of await this.fs.listDirs(`${this.root}/${tenantId}/${spaceId}`)) {
+      if (!PRESET_DIR_PATTERN.test(entry.name) || inUse.has(entry.name) || now - entry.mtimeMs < minAgeMs) continue;
+      await this.fs.removeDir(`${this.root}/${tenantId}/${spaceId}/${entry.name}`);
+      removed++;
+    }
+    return removed;
   }
 
   /** Prepares /root/<tenant>/<space>/<member> with the AGENTS.md chain; returns the absolute working directory. */

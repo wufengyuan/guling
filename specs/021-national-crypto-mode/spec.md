@@ -184,3 +184,5 @@ roadmap-step: 4.3c（见 docs/06-roadmap/step-4.3-split.md）
   - **中、低**：统一 `alg-switched` 规则措辞；校验工具 SM2 的无穷远点、加点特例、SPKI 与 base64url 规范性；切换过程中 `NOLOGIN` 与过程内复查连接；网关 60 秒复读；`pgcrypto` 专用模式。
   - **文档**：KV 路径改在规格 019 已有子树中且不读 metadata；新接口 `GET /api/admin/crypto` 与控制台改动；口令改为按前缀分派、成功登录后重算；硬前置列出六个被修订的 ADR。
 - 2026-11-15 按复审修订：口令在按前缀选择之外，`scrypt$` 情形另跑一次伪 PBKDF2-SM3 以均衡时间（N1）；切换从 `pg_roles` 枚举并锁定全部非所有者登录角色、只恢复被改动的（N2）；轮换遇到已存在的版本路径即中止告警（N3）；`provider` / `softKek` 只返回给平台管理员（N4）；OpenBao 策略写出完整能力（见设计）。
+
+- 注记（2026-11-16，[规格 036](../036-agent-factory-presets/spec.md) 实施，步骤 6.2）：规格 036 的内容杂凑与说明文件杂凑暂用 `node:crypto` SHA-256（main 尚无 `CryptoSuite`）；4.3c 合入时迁到 `CryptoSuite.hash`（国密模式 SM3）。`pr1` 的 `doc-review` 用途 `preset` 随 4.4 恢复登记。

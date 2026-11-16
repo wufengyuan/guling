@@ -2,9 +2,11 @@
 // repositories read pre-4.3b plaintext rows and new ciphertext rows; when ciphertext is present it is decrypted or the
 // read fails — never a fallback to the plaintext column; legacy plaintext in a write-once column is never overwritten;
 // "at most one of plaintext and ciphertext" holds for new writes.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ColumnCrypto, envelopeMode, PgApprovalStore, PgBreakGlassStore, PgEventStore, PgSessionStore, PgToolWriteStore, type Database } from '../src/index.ts';
+import { ColumnCrypto, envelopeMode, MIGRATIONS_DIR, PgApprovalStore, PgBreakGlassStore, PgEventStore, PgSessionStore, PgToolWriteStore, type Database } from '../src/index.ts';
 import { keyringFor, seedTenant, type Seed } from './envelope-fixtures.ts';
 import { scratchDb, type ScratchDb } from './scratch-db.ts';
 
@@ -16,6 +18,9 @@ const asOwner = (sql: string, params: unknown[] = []) => x.owner.withOwner((tx) 
 
 beforeAll(async () => {
   x = await scratchDb('0019');
+  // The repositories read the spec 036 session columns (migration 0021, independent of 0020): apply it on top of the
+  // backfill window so current code can run against a legacy-mode schema.
+  await x.owner.withOwner((tx) => tx.query(readFileSync(join(MIGRATIONS_DIR, '0021_presets.sql'), 'utf8')));
   app = x.as('guling_app');
   cc = new ColumnCrypto(keyringFor(app), app);
   A = await seedTenant(x.owner, 'legacy');

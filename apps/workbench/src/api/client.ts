@@ -13,6 +13,12 @@ export type SpaceGrantStatus = Schemas['SpaceGrantStatus'];
 export type BreakGlass = Schemas['BreakGlass'];
 export type BreakGlassReport = Schemas['BreakGlassReport'];
 export type AuditEntry = Schemas['AuditEntry'];
+export type PresetSummary = Schemas['PresetSummary'];
+export type PresetContent = Schemas['PresetContent'];
+export type PresetDraft = Schemas['PresetDraft'];
+export type PresetCheckIssue = Schemas['PresetCheckIssue'];
+export type PresetReview = Schemas['PresetReview'];
+export type PresetRevision = Schemas['PresetRevision'];
 
 /** Error as returned by the server: Chinese `message`, safe to show. */
 export class ApiError extends Error {
@@ -86,7 +92,22 @@ export const api = {
   setSpace: (spaceId: string) => request<void>('PUT', '/api/me/space', { spaceId }),
   sessions: () => request<Session[]>('GET', '/api/sessions'),
   session: (id: string) => request<Session>('GET', `/api/sessions/${id}`),
-  createSession: (spaceId: string, purpose: Purpose) => request<Session>('POST', '/api/sessions', { spaceId, purpose }),
+  /** Spec 036: a published preset by name (absent = default) or the caller's own draft (a trial session). */
+  createSession: (spaceId: string, purpose: Purpose, preset: { preset?: string; presetDraftId?: string } = {}) => request<Session>('POST', '/api/sessions', { spaceId, purpose, ...preset }),
+  spacePresets: (spaceId: string) => request<PresetSummary[]>('GET', `/api/spaces/${enc(spaceId)}/presets`),
+  presetDrafts: (spaceId?: string) => request<PresetDraft[]>('GET', `/api/me/preset-drafts${spaceId ? `?spaceId=${enc(spaceId)}` : ''}`),
+  createPresetDraft: (body: { spaceId: string; name?: string; presetId?: string; content: PresetContent }) => request<PresetDraft>('POST', '/api/me/preset-drafts', body),
+  replacePresetDraft: (id: string, content: PresetContent) => request<PresetDraft>('PUT', `/api/me/preset-drafts/${enc(id)}`, { content }),
+  deletePresetDraft: (id: string) => request<void>('DELETE', `/api/me/preset-drafts/${enc(id)}`),
+  checkPresetDraft: (id: string) => request<PresetCheckIssue[]>('POST', `/api/me/preset-drafts/${enc(id)}/check`),
+  submitPresetDraft: (id: string, contentHash: string) => request<PresetDraft>('POST', `/api/me/preset-drafts/${enc(id)}/submit`, { contentHash }),
+  withdrawPresetDraft: (id: string) => request<PresetDraft>('POST', `/api/me/preset-drafts/${enc(id)}/withdraw`),
+  presetReviews: (spaceId: string) => request<PresetReview[]>('GET', `/api/spaces/${enc(spaceId)}/preset-reviews`),
+  presetReview: (spaceId: string, draftId: string) => request<PresetReview>('GET', `/api/spaces/${enc(spaceId)}/preset-reviews/${enc(draftId)}`),
+  approvePreset: (spaceId: string, draftId: string, contentHash: string) => request<PresetRevision>('POST', `/api/spaces/${enc(spaceId)}/preset-reviews/${enc(draftId)}/approve`, { contentHash }),
+  rejectPreset: (spaceId: string, draftId: string, note: string) => request<void>('POST', `/api/spaces/${enc(spaceId)}/preset-reviews/${enc(draftId)}/reject`, { note }),
+  presetRevisions: (spaceId: string, presetId: string) => request<PresetRevision[]>('GET', `/api/spaces/${enc(spaceId)}/presets/${enc(presetId)}/revisions`),
+  retirePreset: (spaceId: string, presetId: string, reason: string, endSessions: boolean) => request<{ closed: number }>('POST', `/api/spaces/${enc(spaceId)}/presets/${enc(presetId)}/retire`, { reason, endSessions }),
   closeSession: (id: string) => request<void>('DELETE', `/api/sessions/${id}`),
   send: (id: string, text: string) => request<{ queued: number }>('POST', `/api/sessions/${id}/messages`, { text }),
   cancel: (id: string) => request<void>('POST', `/api/sessions/${id}/cancel`),

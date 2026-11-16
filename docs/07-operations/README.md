@@ -229,6 +229,14 @@ pnpm audit:ack --tenant <租户代码> --archive <序号> --objects-file <文件
 | `session.event-truncated` | 会话事件载荷超过 1 MiB 被截断（工具事件为 alert） |
 | `session.event-lost` | 本轮某个事件无法加密或写入：本轮已取消、会话已中断 |
 
+## Agent 工厂（preset，规格 036，步骤 6.2）
+
+- **说明不是安全边界**（R99）：工具、数据访问、出域与写操作都在模型之外控制；安全上必需的规则不要只写在租户 / 空间说明或 preset 说明里。
+- **启用 Agent 工厂前的检查**（T015，发布任务）：在生产部署使用的编排模型上重跑 E1(f) 的 C2 条件（`experiments/presets-6.2/e1f-conflicts.ts`，只用合成样本；模型不出域时才在宿主运行，云端模型须经出域网关且由租户管理员批准），记录 preset 胜出率并写入 R99；比例明显高于 27.1% 时由租户管理员决定是否在该部署启用。
+- **停用 preset 与结束会话**：控制台"Agent 审核"→ 已发布的 agent → 填写原因、勾选"同时结束使用中的会话"→ 停用（`POST /api/spaces/{spaceId}/presets/{presetId}/retire`）。提交后立即关闭使用它的会话；server 清扫器每 60 秒（启动时先跑一次）兜底关闭 `end_sessions_requested` 的 preset 的会话。停用不可撤销，重新上线须以新草稿提交审核。
+- **试跑池**：生产缺省关闭（`TRIAL_MAX_INSTANCES=0`），6.4 交付非生产宿主后再启用。草稿 preset 的试跑会话只在 `kernel_instances.trial = true` 的实例上运行（参数见"配置项"）；实例空闲即停止并删除其目录。非生产运行时宿主 `runtime-dsh-np` 随步骤 6.4（规格 038）交付，在此之前试跑实例与空间实例在同一 runtime-host 中（不同实例、不同路由键）。
+- **告警**：`preset.over-budget`（链上说明超过内核预算减余量：精简空间 / 租户说明或 preset）、`preset.render-blocked`（已发布说明未通过当前规则：停用或另发版本）、`preset.layer-mismatch`（同级目录中的说明文件与杂凑不符：检查工作目录卷）、`preset.retire-sweep-failed`、`tool.identity-mismatch`（实例与会话种类不一致：按实例失陷处置）。
+
 ## 配置项
 
 四个 OpenBao 客户端（server、data-plane、模型网关、archiver，规格 019）共用：
@@ -264,6 +272,8 @@ server（`apps/server`）主要环境变量。服务令牌私钥、data-plane �
 | `TRUSTED_PROXIES` | 可信边缘代理（CIDR） | 只填 edge 的地址（compose 为 `172.30.10.10/32`）；连接器与数据平面同在 app 网络，不能被当作可信代理 |
 | （OpenBao）审计公钥 | Transit `guling-audit-checkpoint` 各版本 + `platform/archiver/legacy-audit-keys`：控制台增量校验与取证包 | 为空、`kid` 重复或与服务令牌公钥相同即拒绝启动；server 不能签名检查点 |
 | `AUDIT_ARCHIVE_MAX_LAG_DAYS` | 控制台"归档滞后"阈值（默认 3） | 1–30，与 archiver 相同 |
+| `TRIAL_MAX_INSTANCES` / `TRIAL_IDLE_MINUTES` / `TRIAL_SESSION_TTL_HOURS` | 试跑池（ADR-0043，规格 036 草稿 preset 试跑）：同时存活的试跑实例数（**缺省 0：试跑一律 503 `trial-unavailable`**，因为 6.4 之前没有非生产运行时宿主，试跑实例会与空间实例共用生产 runtime-host；只有本地开发 compose 设为 2，只用合成数据；全部租户共享此上限）、空闲停止并删除状态目录的分钟数（默认 5）、试跑会话有效期（默认 24 小时） | 0–16 / 1–120 / 1–168，越界拒绝启动 |
+| `PRESET_BUDGET_MARGIN_BYTES` | preset 会话链上说明合计相对内核指令预算的余量（默认 4096；E1 实测内核开销 563 字节） | 1024–16384，越界拒绝启动 |
 
 data-plane（`apps/data-plane`）环境变量：
 

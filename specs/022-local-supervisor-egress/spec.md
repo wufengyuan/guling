@@ -330,3 +330,5 @@ roadmap-step: 4.4
   - N1：哨兵每次调用由模板生成，部署专属种子存于 OpenBao，仓库内不再有静态哨兵池；
   - N2：工具调用参数的原文视图，只在杂凑与提供方返回的原文一致时免复核；
   - N3：复核接口校验 `instanceId` 属于 `tenantId`，不符返回 400。
+
+- 注记（2026-11-16，[规格 036](../036-agent-factory-presets/spec.md) 实施，步骤 6.2）：4.4 恢复时，`/internal/review` 增加 `purpose: preset`（规格 036 的 `pr1`，只能否决）。

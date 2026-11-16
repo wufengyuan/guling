@@ -111,6 +111,7 @@ export class TenancyService {
   private readonly grants: GrantSupersession | undefined;
   private readonly tenantKeys: TenantKeyCreator | undefined;
   private readonly supersededListeners: ((tenantId: string, spaceId: string, memberId: string) => void)[] = [];
+  private readonly rolesListeners: ((tenantId: string, spaceId: string, memberId: string, roles: readonly string[]) => Promise<void> | void)[] = [];
 
   constructor(deps: { repo: TenancyRepo; sessions: WebSessionService; credentials: CredentialService; audit: AuditSink; tx?: Transactor; grants?: GrantSupersession; tenantKeys?: TenantKeyCreator }) {
     this.grants = deps.grants;
@@ -128,6 +129,11 @@ export class TenancyService {
     if (member === undefined || member.status !== 'active') throw new DomainError('unauthenticated', '请重新登录');
     const access = await this.repo.spaceAccessOf(tenantId, memberId);
     return { tenantId, memberId, platformAdmin: member.platformAdmin, tenantRoles: member.tenantRoles, spaceRoles: access.roles, memberships: access.memberships, spaceGrants: access.grants, member };
+  }
+
+  /** Spec 036 AC6: after a member's space roles changed (post-commit); a lost author role ends their trial sessions. */
+  onSpaceRolesChanged(listener: (tenantId: string, spaceId: string, memberId: string, roles: readonly string[]) => Promise<void> | void): void {
+    this.rolesListeners.push(listener);
   }
 
   /** Called after a membership superseded a grant or request (to-do signals, spec 017 AC17). */
@@ -350,8 +356,16 @@ export class TenancyService {
       const ended = this.grants === undefined ? [] : await this.grants.endActiveFor(p.tenantId, spaceId, memberId, 'superseded', p.memberId);
       for (const g of ended) await this.audit.record({ type: 'space-grant.superseded', tenantId: p.tenantId, actor: p.memberId, target: g.id, after: { spaceId, memberId, endReason: 'superseded' } });
       return { result, superseded: ended.length > 0 };
-    }).then(({ result, superseded }) => {
+    }).then(async ({ result, superseded }) => {
       if (superseded) for (const l of this.supersededListeners) l(p.tenantId, spaceId, memberId);
+      for (const l of this.rolesListeners) {
+        // Failures must not undo the committed change: the tool bus re-checks the role on every call and a sweeper catches up.
+        try {
+          await l(p.tenantId, spaceId, memberId, roles);
+        } catch {
+          // reported by the listener itself
+        }
+      }
       return result;
     });
   }

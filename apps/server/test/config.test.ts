@@ -212,3 +212,15 @@ describe('REQ-TEN-003 / NFR-SEC-002 OIDC 密钥来自 OpenBao（规格 019 AC4�
   });
 });
 
+
+describe('REQ-FAC-002 试跑池缺省关闭（规格 036 安全审查 M2）', () => {
+  const env = { NODE_ENV: 'production', COOKIE_SECURE: 'false', GULING_ALLOW_INSECURE_COOKIE: '1', GULING_ALLOW_SIM_MODEL: '1', RUNTIME_HOSTS: '0.2.2-rc.1=http://runtime-dsh:7070', ...bus };
+  it('TRIAL_MAX_INSTANCES defaults to 0 (trials 503 until 6.4); only an explicit value enables them; out of range refuses', () => {
+    const d = validateConfig(env, { ...secret, ...keys });
+    expect(d.ok && d.config.presets).toMatchObject({ trialMaxInstances: 0, trialIdleMinutes: 5, trialSessionTtlHours: 24, budgetMarginBytes: 4096 });
+    const on = validateConfig({ ...env, TRIAL_MAX_INSTANCES: '2' }, { ...secret, ...keys });
+    expect(on.ok && on.config.presets.trialMaxInstances).toBe(2);
+    expect(validateConfig({ ...env, TRIAL_MAX_INSTANCES: '17' }, { ...secret, ...keys }).ok).toBe(false);
+    expect(validateConfig({ ...env, PRESET_BUDGET_MARGIN_BYTES: '512' }, { ...secret, ...keys }).ok).toBe(false);
+  });
+});

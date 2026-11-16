@@ -17,7 +17,7 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
   if (!current.data) return null;
   const { revision, kernelVersion, config } = current.data;
   const modelOptions = [{ value: '', label: '（未设置）' }, ...(models.data ?? []).map((m) => ({ value: m.name, label: `${m.name}（${m.backend}${m.egress ? '，出域' : ''}）` }))];
-  const save = async (v: { presets: string; orchestrator?: string; executor?: string; toolAllowlist: string; defaultScope: 'own' | 'space'; defaultPurpose: SpaceConfig['defaultPurpose']; breakGlassMaxMinutes?: number | null; grantRequestsAllowed?: boolean }) => {
+  const save = async (v: { orchestrator?: string; executor?: string; toolAllowlist: string; defaultScope: 'own' | 'space'; defaultPurpose: SpaceConfig['defaultPurpose']; breakGlassMaxMinutes?: number | null; grantRequestsAllowed?: boolean }) => {
     const toolAllowlist: Record<string, string[]> = {};
     const bad: string[] = [];
     for (const line of (v.toolAllowlist ?? '').split('\n')) {
@@ -36,7 +36,6 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
       return;
     }
     const next: SpaceConfig = {
-      presets: (v.presets ?? '').split(',').map((p) => p.trim()).filter(Boolean),
       modelRoute: { ...(v.orchestrator ? { orchestrator: v.orchestrator } : {}), ...(v.executor ? { executor: v.executor } : {}) },
       toolAllowlist,
       defaultScope: v.defaultScope,
@@ -80,7 +79,6 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
         layout="vertical"
         disabled={!canWrite}
         initialValues={{
-          presets: config.presets.join(', '),
           orchestrator: config.modelRoute.orchestrator ?? '',
           executor: config.modelRoute.executor ?? '',
           toolAllowlist: Object.entries(config.toolAllowlist)
@@ -93,9 +91,6 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
         }}
         onFinish={(v) => void save(v as never)}
       >
-        <Form.Item label="可用 preset（逗号分隔；步骤 6.2 生效）" name="presets">
-          <Input />
-        </Form.Item>
         <Space>
           <Form.Item label="编排模型" name="orchestrator">
             <Select style={{ minWidth: 200 }} options={modelOptions} />

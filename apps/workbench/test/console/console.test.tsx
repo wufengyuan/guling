@@ -23,10 +23,10 @@ describe('REQ-CH-002 AC1 控制台入口与菜单', () => {
   it('shows menus by role: tenant admin, space owner, auditor', () => {
     mockApi({ 'GET /api/admin/members': { body: [] }, 'GET /api/admin/spaces': { body: [] }, 'GET /api/admin/kernels': { body: { production: 'v', versions: ['v'] } }, 'GET /api/admin/audit?limit=50': { body: [] }, 'GET /api/break-glass?review=pending&limit=200': { body: [] } });
     const { unmount } = renderWith(<ConsoleApp me={withRoles(['tenant_admin']) as never} />);
-    expect(menuLabels()).toEqual(['成员', '空间', '访问授权', '模型目录', '内核实例', '租户设置']);
+    expect(menuLabels()).toEqual(['成员', '空间', '访问授权', '模型目录', 'Agent 审核', '内核实例', '租户设置']);
     unmount();
     const owner = renderWith(<ConsoleApp me={withRoles([], [{ id: SPACE, name: '心内科', roles: ['space_owner'] }]) as never} />);
-    expect(menuLabels()).toEqual(['我负责的空间', '访问授权', '模型目录', '紧急访问']);
+    expect(menuLabels()).toEqual(['我负责的空间', '访问授权', '模型目录', 'Agent 审核', '紧急访问']);
     owner.unmount();
     renderWith(<ConsoleApp me={withRoles(['auditor'], []) as never} />);
     expect(menuLabels()).toEqual(['审计', '紧急访问']);
@@ -71,11 +71,12 @@ describe('REQ-TEN-004 AC4 空间配置', () => {
     });
     renderWith(<SpaceConfigForm spaceId={SPACE} canWrite />);
     expect(await screen.findByText(/配置版本 7；内核版本 0.2.2-rc.2/)).toBeTruthy();
-    await userEvent.type(screen.getByLabelText(/可用 preset/), 'soap, brief');
+    // Spec 036 AC9: the deprecated preset list is no longer an input and never sent.
+    expect(screen.queryByLabelText(/可用 preset/)).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: '保存配置' }));
-    const put = calls.find((c) => c.key === `PUT /api/admin/spaces/${SPACE}/config`)!.body as { revision: number; config: { presets: string[] } };
+    const put = calls.find((c) => c.key === `PUT /api/admin/spaces/${SPACE}/config`)!.body as { revision: number; config: Record<string, unknown> };
     expect(put.revision).toBe(7);
-    expect(put.config.presets).toEqual(['soap', 'brief']);
+    expect(put.config).not.toHaveProperty('presets');
     expect(put.config).not.toHaveProperty('kernelVersion');
     expect(await screen.findByText('配置已被他人修改，请刷新后重试')).toBeTruthy();
   });

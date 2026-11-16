@@ -18,6 +18,7 @@
 | started_at        | timestamp with time zone | now()            | false    |                                       |                                     | L1 加密:否 启动时间                                                                                   |
 | updated_at        | timestamp with time zone | now()            | false    |                                       |                                     | L1 加密:否 最近更新时间                                                                                 |
 | model_key_version | integer                  |                  | true     |                                       |                                     | L1 加密:否 实例模型凭据所用的 Transit 签名密钥版本（规格 019；为空表示 4.3a 之前启动、须重启）                                    |
+| trial             | boolean                  | false            | false    |                                       |                                     | L0 加密:否 试跑池实例（pool = trial，只承载试跑会话；ADR-0043）                                                   |
 
 ## Constraints
 

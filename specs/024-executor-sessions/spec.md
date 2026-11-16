@@ -496,3 +496,5 @@ roadmap-step: 4.10
     - `markServed` 同事务复核 `running`；
     - 封装异常即 `refused/unavailable`；
     - server 读库判定根会话。
+
+- 注记（2026-11-16，[规格 036](../036-agent-factory-presets/spec.md) 实施，步骤 6.2）：4.10 恢复时：执行者工作目录为父会话的成员目录（不读 preset 说明），继承父会话的 `preset_tools`，执行模型取 preset 的 `routes.executor`（规格 036 AC12）。

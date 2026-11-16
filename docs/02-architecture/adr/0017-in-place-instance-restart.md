@@ -52,3 +52,7 @@ related: [REQ-SES-002, NFR-AVL-002, ADR-0009, ADR-0010, ADR-0011, ADR-0014, ADR-
 - `packages/kernel-dsh/test/dsh.contract.test.ts`：保留的 `DSH_HOME` 上 `--dump-config` 禁用行仍为禁用。
 - 单测：`packages/runtime-launcher/test/launcher.test.ts`、`apps/runtime-host/test/host.test.ts`、`packages/core/test/runtime-pool.test.ts`、`packages/core/test/sessions.test.ts`。
 - 隔离测试：`apps/server/test/recovery.isolation.test.ts`。冒烟：`recoveryCheck`。
+
+## 补充（2026-11-16，ADR-0041，规格 036，步骤 6.2 实施）
+
+- 本 ADR 按 [ADR-0041](0041-agent-factory-per-session-presets.md)"对既有 ADR 的修订"中 ADR-0017 一条修订，随规格 036 实施生效；推迟到所属步骤恢复时生效的部分除外。

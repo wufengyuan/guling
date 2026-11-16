@@ -17,6 +17,10 @@ export const sessionDto = (s: SessionRecord) => ({
   // Spec 017 AC15: the break-glass banner and the "used break-glass" mark.
   breakGlass: s.breakGlass ? { id: s.breakGlass.id, sessionId: s.id, expiresAt: s.breakGlass.expiresAt.toISOString() } : null,
   breakGlassUsed: s.breakGlassUsed === true,
+  // Spec 036 AC11: joined at read; a deleted draft shows as such. The row stores no title.
+  presetTitle: s.presetKind === 'draft' ? (s.presetTitle ?? '已删除的草稿') : (s.presetTitle ?? null),
+  presetRevision: s.presetRevision ?? null,
+  trial: s.presetKind === 'draft',
 });
 
 type P = { sessionId: string; scope: InstructionScope; scopeId: string; instanceId: string; spaceId: string };
@@ -33,7 +37,7 @@ export function sessionHandlers(deps: ServerDeps, heartbeatMs = HEARTBEAT_MS): R
   return {
     listSessions: async (req) => (await svc.list(requireCtx(req).principal)).map(sessionDto),
     async createSession(req: FastifyRequest, reply: FastifyReply) {
-      const body = req.body as { spaceId: string; purpose: Purpose; preset?: string };
+      const body = req.body as { spaceId: string; purpose: Purpose; preset?: string; presetDraftId?: string };
       return reply.status(201).send(sessionDto(await svc.create(requireCtx(req).principal, body)));
     },
     getSession: async (req) => sessionDto(await svc.get(requireCtx(req).principal, (req.params as P).sessionId)),

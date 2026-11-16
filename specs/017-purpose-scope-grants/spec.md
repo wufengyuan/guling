@@ -283,3 +283,5 @@ roadmap-step: 4.2
 - 连接器协议变化：服务令牌仍只声明 `scope: own | space`，不声明授权或紧急访问。
 - 理由与审查说明的列级加密（随 4.3，R12 扩展）。
 - server 多副本之间的待办推送扇出（单副本进程内推送；多副本随 4.6 另定，30 秒拉取兜底）。
+
+- 注记（2026-11-16，[规格 036](../036-agent-factory-presets/spec.md) 实施，步骤 6.2）：会话事件与审计的原因增加工具总线产生的 `preset`（PDP 输出校验不变）；成员失去 developer / space_owner 时关闭其试跑会话；试跑会话不能发起紧急访问（409 `break-glass-not-allowed`）。

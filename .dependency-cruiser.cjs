@@ -43,6 +43,13 @@ module.exports = {
       to: { path: '^packages/kernel-dsh/' },
     },
     {
+      name: 'presets-no-kernel-dsh',
+      comment: 'preset 只按 KernelCapabilities 分支，不引用 kernel-dsh、方言或运行时启动器（规格 036，NFR-UPG-001）',
+      severity: 'error',
+      from: { path: ['^packages/core/src/presets/', '^apps/server/src/handlers/presets\\.ts$'] },
+      to: { path: ['^packages/kernel-dsh/', '^packages/runtime-launcher/', 'node_modules/@deepseek-ai/'] },
+    },
+    {
       name: 'runtime-host-kernel-agnostic',
       comment: 'runtime-host 只执行启动计划，不得引用 kernel-dsh 或任何 DSH 包（ADR-0009）',
       severity: 'error',

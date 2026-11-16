@@ -29,6 +29,11 @@ export function SessionList(props: { sessions: Session[]; spaceId: string; selec
           <div className="gl-meta" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Tag color={TAG[s.status]}>{zh.status[s.status]}</Tag>
             <Tag data-testid="session-purpose">{zh.purpose[s.purpose]}</Tag>
+            {s.trial ? (
+              <Tag color="orange" data-testid="session-trial">
+                {zh.preset.trialTag}
+              </Tag>
+            ) : null}
             <span>{new Date(s.createdAt).toLocaleString('zh-CN', { hour12: false })}</span>
             {s.status === 'active' || s.status === 'starting' ? (
               <Popconfirm title={zh.close} onConfirm={() => props.onClose(s.id)} onPopupClick={(e) => e.stopPropagation()}>

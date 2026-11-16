@@ -1,27 +1,56 @@
-import { Alert, Form, Modal, Radio, Select } from 'antd';
+import { useQuery } from '@tanstack/react-query';
+import { Alert, Collapse, Form, Modal, Radio, Select, Space, Tag, Typography } from 'antd';
 import { useState } from 'react';
-import { ApiError, api, type Purpose, type Session } from '../api/client.ts';
+import { ApiError, api, type PresetSummary, type Purpose, type Session } from '../api/client.ts';
 import { zh } from '../i18n/zh.ts';
 
+/** Model tag: in-domain or possibly leaving the domain (spec 036 AC11). */
+function ModelTags({ p }: { p: PresetSummary }) {
+  const models = [p.routes.orchestrator, ...(p.routes.executor ? [p.routes.executor] : [])];
+  return (
+    <Space size={4} wrap>
+      {models.map((m) => (
+        <Tag key={m.name} color={m.egress ? 'orange' : 'green'}>
+          {m.name} · {m.egress ? zh.preset.mayEgress : zh.preset.inDomain}
+        </Tag>
+      ))}
+    </Space>
+  );
+}
+
 /**
- * AC4 + spec 017 AC1: purpose defaults to the space's configured `defaultPurpose` and stays required; preset only
- * "default" and not sent (step 6.2). Mount it per opening so the default follows the current space.
+ * AC4 + spec 017 AC1: purpose defaults to the space's configured `defaultPurpose` and stays required. Spec 036 AC11: the
+ * space's published presets are listed after "默认" (unavailable ones greyed out with the reason); the selected one shows
+ * its description, models and full instructions as plain text. "默认" sends no preset. Mount it per opening so the
+ * default follows the current space.
  */
 export function NewSessionDialog(props: { open: boolean; spaceId: string; defaultPurpose: Purpose; onCreated(s: Session): void; onCancel(): void }) {
   const [purpose, setPurpose] = useState<Purpose>(props.defaultPurpose);
+  const [preset, setPreset] = useState('default');
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const presets = useQuery({ queryKey: ['space-presets', props.spaceId], queryFn: () => api.spacePresets(props.spaceId), retry: false });
+  const list = presets.data ?? [];
+  const selected = list.find((p) => p.name === preset);
   const submit = async () => {
     setBusy(true);
     setError(undefined);
     try {
-      props.onCreated(await api.createSession(props.spaceId, purpose));
+      props.onCreated(await api.createSession(props.spaceId, purpose, preset === 'default' ? {} : { preset }));
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   };
+  const options = presets.isError
+    ? [{ value: 'default', label: zh.presetDefault }]
+    : (list.length > 0 ? list : [{ name: 'default', title: zh.presetDefault, revision: null, available: true } as PresetSummary]).map((p) => ({
+        value: p.name,
+        label: p.name === 'default' ? zh.presetDefault : zh.preset.option(p.title, p.revision ?? null),
+        disabled: !p.available,
+        title: p.available ? undefined : zh.preset.unavailable[p.unavailableReason ?? ''],
+      }));
   return (
     <Modal open={props.open} title={<span className="gl-serif">{zh.newSession}</span>} okText={zh.create} cancelText={zh.cancel} confirmLoading={busy} onOk={() => void submit()} onCancel={props.onCancel} destroyOnHidden>
       <Form layout="vertical">
@@ -34,9 +63,33 @@ export function NewSessionDialog(props: { open: boolean; spaceId: string; defaul
             ))}
           </Radio.Group>
         </Form.Item>
-        <Form.Item label="Preset">
-          <Select value="default" options={[{ value: 'default', label: zh.presetDefault }]} disabled />
+        <Form.Item label={zh.preset.label}>
+          <Select aria-label={zh.preset.label} data-testid="preset-select" value={preset} onChange={setPreset} options={options} />
         </Form.Item>
+        {presets.isError ? <Alert type="warning" showIcon title={zh.preset.listUnavailable} data-testid="preset-list-failed" /> : null}
+        {selected && selected.name !== 'default' ? (
+          <div data-testid="preset-details">
+            {selected.description ? <Typography.Paragraph style={{ marginBottom: 6 }}>{selected.description}</Typography.Paragraph> : null}
+            <ModelTags p={selected} />
+            {!selected.available ? <Alert type="info" showIcon style={{ marginTop: 6 }} title={zh.preset.unavailable[selected.unavailableReason ?? '']} /> : null}
+            <Collapse
+              size="small"
+              style={{ marginTop: 8 }}
+              items={[
+                {
+                  key: 'instructions',
+                  label: zh.preset.viewInstructions,
+                  // Plain text only (arc42 8.7a): never rendered as Markdown or HTML.
+                  children: (
+                    <pre data-testid="preset-instructions" style={{ whiteSpace: 'pre-wrap', margin: 0, fontFamily: 'inherit' }}>
+                      {selected.instructions}
+                    </pre>
+                  ),
+                },
+              ]}
+            />
+          </div>
+        ) : null}
       </Form>
       {error ? <Alert type="error" showIcon title={error} /> : null}
     </Modal>

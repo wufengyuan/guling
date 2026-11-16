@@ -80,7 +80,7 @@ afterAll(async () => {
   await sim?.close();
 });
 
-const cfg = (over: Record<string, unknown> = {}) => ({ presets: [], modelRoute: {}, toolAllowlist: {}, defaultScope: 'own', defaultPurpose: 'clinical', ...over });
+const cfg = (over: Record<string, unknown> = {}) => ({ modelRoute: {}, toolAllowlist: {}, defaultScope: 'own', defaultPurpose: 'clinical', ...over });
 
 describe('REQ-TEN-004 AC4 空间配置（真实数据库）', () => {
   it('versioned saves keep the kernel version; stale revisions 409; other tenants 404; owners only their space; auditors read only', async () => {
@@ -90,10 +90,10 @@ describe('REQ-TEN-004 AC4 空间配置（真实数据库）', () => {
     // Switching the kernel is a configuration change too: an editor holding the old revision must refresh.
     expect(v0.revision).toBe(before.revision + 1);
     expect(v0).toMatchObject({ kernelVersion: '1.0.1', config: cfg() });
-    const saved = await req('PUT', `/api/admin/spaces/${spaceA}/config`, admin, { revision: v0.revision, config: cfg({ presets: ['soap'] }) });
+    const saved = await req('PUT', `/api/admin/spaces/${spaceA}/config`, admin, { revision: v0.revision, config: cfg({ presets: ['soap'], defaultPurpose: 'research' }) });
     expect(saved.statusCode).toBe(200);
     expect(saved.json()).toMatchObject({ revision: v0.revision + 1, kernelVersion: '1.0.1' });
-    expect((await req('GET', `/api/admin/spaces/${spaceA}/config`, admin)).json()).toMatchObject({ kernelVersion: '1.0.1', config: { presets: ['soap'] } });
+    expect((await req('GET', `/api/admin/spaces/${spaceA}/config`, admin)).json()).toMatchObject({ kernelVersion: '1.0.1', config: { defaultPurpose: 'research' } });
     expect((await req('PUT', `/api/admin/spaces/${spaceA}/config`, admin, { revision: v0.revision, config: cfg() })).statusCode).toBe(409);
     // Reserved key and unknown keys are refused by the schema.
     expect((await req('PUT', `/api/admin/spaces/${spaceA}/config`, admin, { revision: v0.revision + 1, config: { ...cfg(), kernelVersion: '1.0.0' } })).statusCode).toBe(400);

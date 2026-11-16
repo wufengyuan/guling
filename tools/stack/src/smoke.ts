@@ -11,6 +11,7 @@ import { approleBindingCheck, authMembersCheck, openbaoPoliciesCheck, capabiliti
 
 import type { Check, CheckContext, CheckResult } from './check-types.ts';
 import { backfillIdentityCheck, envelopeCheck } from './envelope-checks.ts';
+import { presetCheckFor } from './preset-checks.ts';
 
 export type { Check, CheckContext, CheckResult } from './check-types.ts';
 
@@ -619,7 +620,10 @@ export const ssoLoginCheck: Check = async (env) => {
   }
 };
 
-export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, mcpNotExposedCheck, valkeyCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck, kernelNetworkCheck, connectorHardeningCheck, synthConnectorCheck, egressNetworkCheck, egressCheck, ssoLoginCheck];
+/** Spec 036 AC15. */
+export const presetCheck: Check = presetCheckFor(adminCookie);
+
+export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessionCheck, approvalCheck, presetCheck, mcpNotExposedCheck, valkeyCheck, s3Check, edgeCheck, runtimeHealthCheck, runtimeNonRootCheck, runtimeNoEgressCheck, kernelNetworkCheck, connectorHardeningCheck, synthConnectorCheck, egressNetworkCheck, egressCheck, ssoLoginCheck];
 
 /**
  * Run after the other checks, in order: recovery needs the other sessions closed; the audit chain must include what

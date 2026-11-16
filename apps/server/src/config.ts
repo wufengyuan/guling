@@ -45,6 +45,8 @@ export interface ServerConfig {
   auditPublicKeysPem: string;
   /** AUDIT_ARCHIVE_MAX_LAG_DAYS (1–30, default 3): "归档滞后" in the console. */
   auditMaxLagDays: number;
+  /** ADR-0043 / spec 038 trial pool and spec 036 budget margin (validated at startup). */
+  presets: { trialMaxInstances: number; trialIdleMinutes: number; trialSessionTtlHours: number; budgetMarginBytes: number };
 }
 
 export type ConfigResult = { ok: true; config: ServerConfig } | { ok: false; error: string };
@@ -266,6 +268,23 @@ export function validateConfig(
   }
   const lag = env.AUDIT_ARCHIVE_MAX_LAG_DAYS === undefined ? 3 : Number(env.AUDIT_ARCHIVE_MAX_LAG_DAYS);
   if (!Number.isInteger(lag) || lag < 1 || lag > 30) return refuse('AUDIT_ARCHIVE_MAX_LAG_DAYS must be an integer between 1 and 30');
+  // ADR-0043 trial pool and the spec 036 instruction budget margin (1,024–16,384). Fail closed (security review M2):
+  // TRIAL_MAX_INSTANCES defaults to 0 — trial sessions are 503 trial-unavailable — because until step 6.4 brings the
+  // non-production runtime host, trial instances would share the production runtime host. Only the local dev compose
+  // sets it (synthetic data).
+  const presets = { trialMaxInstances: 0, trialIdleMinutes: 5, trialSessionTtlHours: 24, budgetMarginBytes: 4096 };
+  for (const [key, name, min, max] of [
+    ['trialMaxInstances', 'TRIAL_MAX_INSTANCES', 0, 16],
+    ['trialIdleMinutes', 'TRIAL_IDLE_MINUTES', 1, 120],
+    ['trialSessionTtlHours', 'TRIAL_SESSION_TTL_HOURS', 1, 168],
+    ['budgetMarginBytes', 'PRESET_BUDGET_MARGIN_BYTES', 1024, 16384],
+  ] as const) {
+    const raw = env[name];
+    if (raw === undefined) continue;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < min || n > max) return refuse(`${name} must be an integer between ${min} and ${max}`);
+    presets[key] = n;
+  }
   return {
     ok: true,
     config: {
@@ -283,6 +302,7 @@ export function validateConfig(
       oidc,
       auditPublicKeysPem: secrets.auditPublicKeys,
       auditMaxLagDays: lag,
+      presets,
     },
   };
 }

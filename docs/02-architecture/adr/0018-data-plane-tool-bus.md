@@ -61,3 +61,7 @@ related: [REQ-DP-001, REQ-DP-002, REQ-DP-003, REQ-DP-008, REQ-TEN-006, REQ-APR-0
 ## 验证方式
 
 PEP 每种判定的单测与故障注入（凭据、PDP、审计、server 不可用即拒绝）；隔离测试：跨会话、跨租户、白名单外工具、研究用途访问 L2；冒烟：runtime-dsh 容器访问 server `/api` 与 data-plane 内部端口失败；基准测试 NFR-PERF-002。
+
+## 补充（2026-11-16，ADR-0041，规格 036，步骤 6.2 实施）
+
+- 本 ADR 按 [ADR-0041](0041-agent-factory-per-session-presets.md)"对既有 ADR 的修订"中 ADR-0018 一条修订，随规格 036 实施生效；推迟到所属步骤恢复时生效的部分除外。

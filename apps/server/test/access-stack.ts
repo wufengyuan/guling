@@ -56,6 +56,10 @@ export interface AccessStack {
   audits(type: string): Promise<{ actor: string; target: string; after: Record<string, unknown> }[]>;
   eventsOf(sessionId: string): Promise<(Record<string, unknown> & { type: string })[]>;
   sha(text: string): string;
+  /** The scripted model (spec 036: what reached the model). */
+  sim: SimModelServer;
+  /** Kills an instance's process, keeping its directory (a crash; the pool recovers it in place). */
+  crash(instanceId: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -118,11 +122,12 @@ export async function accessStack(label: string, options: { heartbeatMs?: number
   }).listen();
   const logs: string[] = [];
   const failAudit = new Set<string>();
+  const launcher = localTestLauncher(mkdtempSync(join(tmpdir(), 'guling-access-instances-')));
   const composed = composeServices(
     { appUrl: config.appUrl },
     { hosts: { '1.0.0': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), ...busRuntime(keys, ports), adapterFor: () => new FakeKernelAdapter() },
     (o) => void logs.push(JSON.stringify(o)),
-    localTestLauncher(mkdtempSync(join(tmpdir(), 'guling-access-instances-'))),
+    launcher,
     {
       audit: (db) => {
         const real = databaseAuditSink(db, (o) => void logs.push(JSON.stringify(o)));
@@ -255,6 +260,8 @@ export async function accessStack(label: string, options: { heartbeatMs?: number
     audits,
     eventsOf,
     sha: (text) => createHash('sha256').update(text).digest('hex'),
+    sim,
+    crash: async (instanceId) => void (await launcher.channels.get(instanceId)?.kill()),
     async close() {
       await bus.close();
       await app.close();

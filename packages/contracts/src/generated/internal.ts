@@ -281,7 +281,13 @@ export interface paths {
         /** @description 列出本人的会话（最近 100 个）。（只列出当前仍可进入的空间中的会话） */
         get: operations["listSessions"];
         put?: never;
-        /** @description 在当前空间新建会话；按空间配置路由到内核实例。运行时不可用时返回 503。 */
+        /** @description 在当前空间新建会话；按空间配置路由到内核实例。运行时不可用时返回 503。
+         *     preset（规格 036 AC11 / AC6）：`preset` 为已发布 preset 名称（缺省或 `default` 为默认），`presetDraftId` 为本人草稿（试跑会话，只在试跑池实例上，写操作不执行），
+         *     二者同时出现 400。已发布 preset：不存在 409 `preset-not-found`、已停用 409 `preset-retired`、模型已不合格 409 `preset-route-unavailable`、
+         *     内核不支持按会话模型 409 `preset-route-unsupported`、内核未声明指令预算 409 `preset-instructions-unsupported`、链上说明合计超过预算减余量
+         *     409 `preset-instructions-over-budget`、说明在渲染时未通过检查 409 `preset-content-blocked`。草稿：不是本人在该空间的草稿或已不持有作者角色 404
+         *     `preset-not-found`，草稿检查不通过 400（同草稿接口），同时进行的试跑会话 ≤ 2 个（429 `preset-trial-limit`），试跑池不可用 503 `trial-unavailable`。
+         *      */
         post: operations["createSession"];
         delete?: never;
         options?: never;
@@ -783,7 +789,7 @@ export interface paths {
          *     他人会话 404；会话不是 active 409。错误码：400 `reason-has-identifier`（不回显内容）或时长超出上限；
          *     403 `break-glass-disabled`（空间未开启）、`break-glass-purpose`（用途不允许）、`break-glass-grant-only`（仅靠临时授权进入，或在该空间有有效授权）、
          *     `break-glass-executor`（执行者会话）；409 `break-glass-active`（已在进行）、`break-glass-not-needed`（空间默认范围已是 space）、
-         *     `break-glass-auditor`（发起人持有审计员角色）、`no-auditor`（租户内没有可审查的审计员）；
+         *     `break-glass-auditor`（发起人持有审计员角色）、`no-auditor`（租户内没有可审查的审计员）；`break-glass-not-allowed`（试跑会话不能发起紧急访问，规格 036 AC6）；
          *     429 `break-glass-rate-limited`（同一成员在同一空间 24 小时内至多 3 次，超限写告警审计）；审计写入失败 503 且不生效。
          *      */
         post: operations["startBreakGlass"];
@@ -850,6 +856,247 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/preset-drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 本人的 preset 草稿（规格 036 AC2）；只返回本人的草稿，从不含他人草稿。可按空间过滤。 */
+        get: operations["listMyPresetDrafts"];
+        put?: never;
+        /** @description 新建草稿（规格 036 AC1 / AC2）：本空间正式成员关系中的 `developer` 或 `space_owner`（临时授权不带这两个角色），否则 403。
+         *     新 preset 带 `name`（不占用名称，批准时查重），修订已发布 preset 带 `presetId`（二者恰一）；`presetId` 不在本空间或已停用 404 `preset-not-found` / 409 `preset-retired`。
+         *     内容按 AC1 检查：400 `preset-content-invalid`（文本检查，中文原因与处数，不回显命中内容）、`preset-tools-not-allowed`（工具不在空间白名单并集内）、
+         *     `preset-route-not-allowed`（模型按角色判定不合格，或空间未配置执行模型时设了执行模型）；每位作者每空间草稿 ≤ 10 个，超出 409 `preset-limit`。审计写入失败 503。
+         *      */
+        post: operations["createPresetDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/preset-drafts/{draftId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 本人草稿详情。他人（含空间负责人、租户管理员、平台管理员）一律 404 `preset-not-found`，与不存在无法区分。 */
+        get: operations["getPresetDraft"];
+        /** @description 修改本人草稿的内容（只在 `editing` 时；`submitted` 时 409 `preset-draft-locked`，`published` 时 409）。检查与错误码同新建；他人 404。已开的试跑会话继续使用快照。 */
+        put: operations["replacePresetDraft"];
+        post?: never;
+        /** @description 删除本人草稿（`published` 草稿 409）；同一事务把该草稿的活动试跑会话置为待关闭，提交后关闭并吊销凭据。他人 404。 */
+        delete: operations["deletePresetDraft"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/preset-drafts/{draftId}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 对本人草稿重新执行 AC1 的全部检查，只返回问题列表，不改状态。他人 404。 */
+        post: operations["checkPresetDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/preset-drafts/{draftId}/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 提交审核（规格 036 AC8）：`contentHash` 须与当前草稿一致，否则 409 `preset-hash-mismatch`；只有 `editing` 可提交（409 `preset-draft-locked`）。
+         *     依次执行 AC1 的全部检查（400 同新建，含"面向复核器的指令"词表）、修订对象仍为 `active`（409 `preset-retired`）。本步不经监督复核（`pr1` 推迟到 4.4 恢复，R100）。
+         *     每位作者每日 ≤ 20 次，超出 429 `preset-limit`。他人 404。审计写入失败 503。
+         *      */
+        post: operations["submitPresetDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/preset-drafts/{draftId}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 撤回已提交的本人草稿，回到 `editing`；不是 `submitted` 时 409。他人 404。 */
+        post: operations["withdrawPresetDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/preset-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 待审核的草稿（只列 `submitted`、作者不是本人）。审核人：该空间的在职 `space_owner`（正式成员关系）；本空间除作者外没有在职 `space_owner` 时
+         *     由租户管理员审核（审核人不得是作者）。不合格 404 `preset-not-found`。
+         *      */
+        get: operations["listPresetReviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/preset-reviews/{draftId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 审核详情：说明全文、工具、模型（后端是否可能出域）、与当前版本的差异基准、自动检查结论，并列当前的空间与租户说明（说明不是安全边界，R99）。审核人不合格 404。 */
+        get: operations["getPresetReview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/preset-reviews/{draftId}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 批准并发布（规格 036 AC9）：一个事务中锁定草稿行与 preset 行后复核——状态为 `submitted`（409）、`contentHash` 与提交时一致（409 `preset-hash-mismatch`）、
+         *     审核人仍合格（404）、作者仍是本空间 `developer` / `space_owner`（409）、AC1 检查（400 同新建）、新名称未被占用（409 `preset-name-taken`）、
+         *     本空间活动 preset ≤ 20（409 `preset-limit`）、修订对象仍为 `active`（409 `preset-retired`）。通过后写入不可变版本并指向它；审计失败即回滚（503）。
+         *      */
+        post: operations["approvePresetDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/preset-reviews/{draftId}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 退回草稿（回到 `editing`，带意见；意见经 AC1 文本检查，400 `preset-content-invalid`；只对作者与审核人可见）。不是 `submitted` 时 409；审核人不合格 404。 */
+        post: operations["rejectPresetDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/presets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 新建会话可选的 preset（规格 036 AC11）：首项为"默认"（`name: default`），其后为本空间 `active` preset 的当前版本，含说明全文。
+         *     不含草稿与已停用的 preset。`available` 按内核能力与模型规则计算（不可用时给出原因）。能进入该空间的成员可用，否则 403。
+         *      */
+        get: operations["listSpacePresets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/presets/{presetId}/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description preset 的全部版本（含已停用 preset 的版本与全文）。本空间 `developer` / `space_owner`、租户管理员与审计员可读，否则 404。 */
+        get: operations["listPresetRevisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/presets/{presetId}/revisions/{revisionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 一个发布版本（权限同版本列表）。 */
+        get: operations["getPresetRevision"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/presets/{presetId}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 停用 preset（规格 036 AC10）：空间负责人或租户管理员，否则 404。停用后新建会话不能再选它（409 `preset-retired`），不能重新启用。
+         *     `endSessions: true` 时立即关闭使用该 preset 任一版本的全部活动会话（吊销凭据，会话事件"该 agent（preset）已被停用，本会话已结束"）；
+         *     server 清扫器兜底，接口幂等（对已停用的 preset 再次调用只是置位）。`reason` 经文本检查（400 `preset-content-invalid`）。审计写入失败 503。
+         *      */
+        post: operations["retirePreset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -901,9 +1148,128 @@ export interface components {
             login: string;
             displayName: string;
         };
+        /** @description preset 名称（不得为 default；空间内唯一，只在批准时占用） */
+        PresetName: string;
+        /** @description preset 内容杂凑（SHA-256，规范 JSON） */
+        ContentHash: string;
+        PresetRoutes: {
+            orchestrator?: components["schemas"]["PresetModelName"];
+            executor?: components["schemas"]["PresetModelName"];
+        };
+        /** @description 模型目录虚拟名或 guling-default */
+        PresetModelName: string;
+        /** @description preset 内容（规格 036 AC1）。结构中没有、也不接受 patch、行配置、不安全能力、MCP 挂载、插件代码或任何策略开关。 */
+        PresetContent: {
+            title: string;
+            description: string;
+            /** @description 角色说明（≤ 8192 UTF-8 字节；只能影响模型的表述与选择，不是安全边界，R99） */
+            instructions: string;
+            tools: string[];
+            routes: components["schemas"]["PresetRoutes"];
+        };
+        /** @enum {string} */
+        PresetDraftStatus: "editing" | "submitted" | "published";
+        PresetDraft: {
+            id: components["schemas"]["Id"];
+            spaceId: components["schemas"]["Id"];
+            /** @description 修订的已发布 preset；新 preset 为 null */
+            presetId: components["schemas"]["Id"] | null;
+            name: components["schemas"]["PresetName"] | null;
+            content: components["schemas"]["PresetContent"];
+            contentHash: components["schemas"]["ContentHash"];
+            status: components["schemas"]["PresetDraftStatus"];
+            /** @description 退回意见（只对作者与审核人可见） */
+            reviewNote: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            submittedAt: string | null;
+        };
+        PresetCheckIssue: {
+            /** @enum {string} */
+            code: "preset-content-invalid" | "preset-tools-not-allowed" | "preset-route-not-allowed";
+            field: string;
+            /** @description 中文原因与处数，不回显命中内容 */
+            message: string;
+        };
+        PresetModel: {
+            name: string;
+            /** @description 是否可能出域（目录标为出域，或后端不是 sim / ollama） */
+            egress: boolean;
+        };
+        PresetSummary: {
+            /** @description default 或已发布 preset 名称 */
+            name: string;
+            /** @description 默认为 null */
+            presetId: components["schemas"]["Id"] | null;
+            title: string;
+            description: string;
+            revision: number | null;
+            publishedAt: string | null;
+            routes: {
+                orchestrator: components["schemas"]["PresetModel"];
+                executor?: components["schemas"]["PresetModel"];
+            };
+            tools: string[];
+            /** @description 说明全文（纯文本展示） */
+            instructions: string;
+            available: boolean;
+            /** @enum {string} */
+            unavailableReason?: "route-unsupported" | "route-unavailable" | "instructions-unsupported";
+        };
+        PresetRevision: {
+            id: components["schemas"]["Id"];
+            presetId: components["schemas"]["Id"];
+            name: components["schemas"]["PresetName"];
+            revision: number;
+            /**
+             * @description preset 当前状态
+             * @enum {string}
+             */
+            status: "active" | "retired";
+            content: components["schemas"]["PresetContent"];
+            contentHash: components["schemas"]["ContentHash"];
+            /** @description 由租户管理员兜底审核 */
+            approvalFallback: boolean;
+            /** Format: date-time */
+            publishedAt: string;
+            /** @description 已不在空间白名单中的工具数（运行时自动收窄，不自动停用） */
+            toolsNotAllowed: number;
+        };
+        PresetReview: {
+            draftId: components["schemas"]["Id"];
+            spaceId: components["schemas"]["Id"];
+            /** @enum {string} */
+            kind: "new" | "revision";
+            name: components["schemas"]["PresetName"] | null;
+            title: string;
+            /** Format: date-time */
+            submittedAt: string;
+            /** @description 审核人为兜底的租户管理员 */
+            fallback: boolean;
+            /** @description 详情才有 */
+            content?: components["schemas"]["PresetContent"];
+            /** @description 详情才有（提交时的杂凑，批准须带它） */
+            contentHash?: components["schemas"]["ContentHash"];
+            /** @description 详情才有：所用模型与出域属性 */
+            models?: components["schemas"]["PresetModel"][];
+            /** @description 详情才有：以当前规则重新检查的结论 */
+            issues?: components["schemas"]["PresetCheckIssue"][];
+            /** @description 详情才有：当前发布版本（差异基准；新 preset 为 null） */
+            current?: components["schemas"]["PresetContent"] | null;
+            /** @description 详情才有：当前空间说明（并列显示） */
+            spaceInstructions?: string;
+            /** @description 详情才有：当前租户说明（并列显示） */
+            tenantInstructions?: string;
+        };
         ModelName: string;
         SpaceConfig: {
-            presets: string[];
+            /**
+             * @deprecated
+             * @description 已废弃：被忽略，可用 preset 以已发布的 preset 为准（规格 036）
+             */
+            presets?: string[];
             modelRoute: {
                 orchestrator?: components["schemas"]["ModelName"];
                 executor?: components["schemas"]["ModelName"];
@@ -1084,6 +1450,12 @@ export interface components {
             breakGlass: components["schemas"]["BreakGlass"] | null;
             /** @description 本会话是否曾使用紧急访问（紧急访问期间取得的数据仍在模型上下文中，R23） */
             breakGlassUsed: boolean;
+            /** @description 所用 preset 的标题（读取时联查：发布版本取版本表，草稿只在作者本人读取时取草稿表，已删除为"已删除的草稿"）；默认为 null */
+            presetTitle: string | null;
+            /** @description 绑定的发布版本号；草稿试跑与默认为 null */
+            presetRevision: number | null;
+            /** @description 草稿试跑会话（仅作者可见，写操作不执行） */
+            trial: boolean;
         };
         /** @enum {string} */
         ApprovalStatus: "pending" | "answered" | "approved" | "rejected" | "expired" | "cancelled";
@@ -1105,6 +1477,12 @@ export interface components {
             /** Format: date-time */
             expiresAt: string;
             decidedAt: string | null;
+            /** @description 发起该待办的会话所用的 agent（preset）与版本（规格 036 AC11）；默认会话为 null */
+            agent?: null | {
+                title: string;
+                revision: number | null;
+                trial: boolean;
+            };
         };
         Instructions: {
             content: string;
@@ -1116,6 +1494,8 @@ export interface components {
             /** @enum {string} */
             status: "starting" | "ready" | "draining" | "failed" | "stopped";
             activeSessions: number;
+            /** @description 试跑池实例（ADR-0043，规格 036：只承载草稿试跑会话） */
+            trial?: boolean;
         };
         Me: {
             member: components["schemas"]["Member"];
@@ -1232,6 +1612,8 @@ export interface components {
         ScopeId: components["schemas"]["Id"];
         ModelName: components["schemas"]["ModelName"];
         GrantId: components["schemas"]["Id"];
+        DraftId: components["schemas"]["Id"];
+        PresetId: components["schemas"]["Id"];
         BreakGlassId: components["schemas"]["Id"];
     };
     requestBodies: never;
@@ -1774,7 +2156,9 @@ export interface operations {
                     spaceId: components["schemas"]["Id"];
                     /** @enum {string} */
                     purpose: "clinical" | "qc_audit" | "research";
+                    /** @description 已发布 preset 名称；缺省或 default 为默认（与 presetDraftId 互斥） */
                     preset?: string;
+                    presetDraftId?: components["schemas"]["Id"];
                 };
             };
         };
@@ -1791,6 +2175,9 @@ export interface operations {
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            429: components["responses"]["Error"];
             500: components["responses"]["Error"];
             503: components["responses"]["Error"];
         };
@@ -2829,6 +3216,474 @@ export interface operations {
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listMyPresetDrafts: {
+        parameters: {
+            query?: {
+                spaceId?: components["schemas"]["Id"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 草稿列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetDraft"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    createPresetDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    spaceId: components["schemas"]["Id"];
+                    presetId?: components["schemas"]["Id"];
+                    name?: components["schemas"]["PresetName"];
+                    content: components["schemas"]["PresetContent"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已创建 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetDraft"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getPresetDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draftId: components["parameters"]["DraftId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 草稿 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetDraft"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    replacePresetDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draftId: components["parameters"]["DraftId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    content: components["schemas"]["PresetContent"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已修改 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetDraft"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    deletePresetDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draftId: components["parameters"]["DraftId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已删除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    checkPresetDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draftId: components["parameters"]["DraftId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 问题列表（空即通过） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetCheckIssue"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    submitPresetDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draftId: components["parameters"]["DraftId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    contentHash: components["schemas"]["ContentHash"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已提交 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetDraft"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    withdrawPresetDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draftId: components["parameters"]["DraftId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已撤回 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetDraft"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listPresetReviews: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 审核列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetReview"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getPresetReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                draftId: components["parameters"]["DraftId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 审核详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetReview"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    approvePresetDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                draftId: components["parameters"]["DraftId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    contentHash: components["schemas"]["ContentHash"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已发布的版本 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetRevision"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    rejectPresetDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                draftId: components["parameters"]["DraftId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    note: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 已退回 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listSpacePresets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description preset 列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetSummary"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listPresetRevisions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                presetId: components["parameters"]["PresetId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 版本列表（新到旧） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetRevision"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getPresetRevision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                presetId: components["parameters"]["PresetId"];
+                revisionId: components["schemas"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 版本 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetRevision"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    retirePreset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                presetId: components["parameters"]["PresetId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reason: string;
+                    endSessions: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description 已停用 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description 本次立即关闭的会话数 */
+                        closed: number;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
             503: components["responses"]["Error"];
         };
     };

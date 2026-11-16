@@ -1,11 +1,11 @@
 export { DomainError, type DomainErrorCode } from './errors.ts';
 export { systemClock, type Clock } from './clock.ts';
-export { PRIVILEGED_SPACE_ROLES, SPACE_ADMIN_ROLES, TENANT_ROLES, authorize, can, isPrivileged, type Action, type Principal, type Resource, type SpaceGrantRef, type TenantRole } from './authz.ts';
+export { PRIVILEGED_SPACE_ROLES, SPACE_ADMIN_ROLES, TENANT_ROLES, authorize, can, holdsPresetAuthor, isPrivileged, type Action, type Principal, type Resource, type SpaceGrantRef, type TenantRole } from './authz.ts';
 export { LOCK_MINUTES, LocalIdentityProvider, MAX_FAILED_LOGINS, RateLimiter, type AuthResult, type IdentityProvider, type LoginRecord, type LoginStore } from './identity.ts';
 export { SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, WebSessionService, type WebSession, type WebSessionRecord, type WebSessionStore } from './web-sessions.ts';
 export { CREDENTIAL_PATTERN, CredentialService, type CredentialCheck, type CredentialContext, type CredentialStore } from './credentials.ts';
 export { TenancyService, type TenantKeyCreator, type GrantSupersession, type Member, type Space, type SpaceAccess, type SpaceMember, type Status, type Tenant, type TenancyRepo } from './tenancy.ts';
-export { InstructionService, ROOT_MARKER, SENSITIVE_PATTERNS, WorkspaceService, sensitiveFindings, type InstructionScope, type InstructionStore, type WorkspaceFs } from './workspace.ts';
+export { InstructionService, PRESET_BUDGET_MARGIN_BYTES, ROOT_MARKER, SENSITIVE_PATTERNS, WorkspaceService, sensitiveFindings, type InstructionScope, type InstructionStore, type PresetLayer, type WorkspaceFs } from './workspace.ts';
 export {
   RuntimePool,
   instanceIdOf,
@@ -197,3 +197,4 @@ export { CASE_REF, ForensicService, MAX_PACKAGE_PLAINTEXT, type ForensicExportRe
 export { ArchiveConsoleService, type ArchiveStatusStore, type AuditVerificationResult, type RetentionView, type VerifyMode, type VerifyReason } from './archive/console.ts';
 export { AUDIT_CHECKPOINT_KEY, MODEL_TOKEN_KEY, handlesKeyName, tenantKeyName, type DbPassword, type DbRole, type SecretMount, type SecretSource, type SecretsFatalReason, type SecretsHealth, type TransitKeys, type TransitSignature, type TransitSigner } from './secrets.ts';
 export * from './envelope/index.ts';
+export * from './presets/index.ts';

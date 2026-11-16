@@ -31,7 +31,7 @@ describe('REQ-OPS-004 迁移 0020（规格 020 AC9）', () => {
     const x = await open();
     const s = await seedTenant(x.owner, 'm20ok');
     const alerts: Record<string, unknown>[] = [];
-    expect(await x.migrateTo(undefined, (e) => alerts.push(e))).toEqual(['0020_drop_plaintext.sql']);
+    expect(await x.migrateTo('0020', (e) => alerts.push(e))).toEqual(['0020_drop_plaintext.sql']);
     const cols = (await q(x, "select attrelid::regclass::text || '.' || attname as c, attnotnull from pg_attribute where attrelid in ('sessions'::regclass, 'session_events'::regclass, 'approvals'::regclass, 'tool_writes'::regclass, 'space_grants'::regclass, 'break_glass'::regclass, 'entity_handles'::regclass) and attnum > 0 and not attisdropped")).rows as { c: string; attnotnull: boolean }[];
     const names = new Set(cols.map((c) => c.c));
     for (const plain of ['sessions.title', 'session_events.payload', 'approvals.title', 'approvals.question', 'approvals.options', 'approvals.answer', 'tool_writes.args', 'tool_writes.result', 'space_grants.reason', 'break_glass.reason', 'break_glass.review_note', 'entity_handles.sealed']) expect(names.has(plain), plain).toBe(false);

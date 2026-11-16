@@ -17,6 +17,7 @@ export const approvalDto = (a: ApprovalRecord) => ({
   createdAt: a.createdAt.toISOString(),
   expiresAt: a.expiresAt.toISOString(),
   decidedAt: a.decidedAt?.toISOString() ?? null,
+  ...(a.agent !== undefined ? { agent: a.agent } : {}),
 });
 
 export function approvalHandlers(deps: ServerDeps): Record<string, Handler> {

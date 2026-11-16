@@ -16,3 +16,4 @@ export { deepVerify, truncationHint, verifyChainStreaming, type ChainSummary, ty
 export { PgArchiveStatusStore, PgForensicReader } from './archive-console.ts';
 export { allTenantIds, backfillIdentityState, ColumnCrypto, envelopeMode, PgDekStore, type EnvelopeMode, type SealItem } from './envelope.ts';
 export { PgBackfillSource, PgHandleBackfillSource, type LegacyHandleRow } from './backfill.ts';
+export { PgPresetStore } from './presets.ts';

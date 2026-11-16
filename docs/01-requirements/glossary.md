@@ -14,7 +14,7 @@ status: approved (autonomous, 2026-11-13)
 | 角色 | role | 成员在空间中的身份，如医生、护士、信息科、空间负责人、审计员 |
 | 实例 | instance | 用一份 DSH 代码启动的一个进程，独占 DSH_HOME、profile 组合与端口 |
 | 运行时池 | runtime pool | 实例集合 + 古灵的池管理（归属、健康、负载、版本） |
-| 试跑实例 | trial instance | 带未评审插件代码的临时实例，坏了直接销毁 |
+| 试跑实例 | trial instance | 试跑池（`pool = trial`、`kernel_instances.trial`）中的实例，只承载试跑会话：草稿 preset 的试跑（6.2，不带插件代码，与空间实例同一启动基线）与带未评审插件代码的试跑（6.4）；空闲即停止并删除，坏了直接销毁 |
 | 会话 | session | 用户在一个空间里与 agent 的一次连续交互；固定在创建它的实例上 |
 | 会话代理 | session proxy | 记录会话归属、按空间路由到实例、代替用户与 DSH 通信的古灵组件 |
 | 会话凭据（上下文令牌） | session credential / context token | 会话代理在建会话时生成的不透明随机凭据（前缀 `gls_`），作为工具总线挂载的请求头随每次工具调用到达 PEP；数据平面只存哈希，按凭据查出会话当前的租户、空间、用户、角色、用途、数据范围；模型看不到也改不了；会话关闭或吊销即失效（ADR-0010）；步骤 3.1 起由数据平面工具总线的 PEP 校验（此前由 server 的临时 `guling` 端点校验） |
@@ -39,8 +39,8 @@ status: approved (autonomous, 2026-11-13)
 | 数据级别 | L0–L3 | L0 公开、L1 内部、L2 敏感已脱敏、L3 直接标识与高敏（见数据分级规范） |
 | orchestrator | — | 负责意图与编排的主 agent，可使用云端模型，只见句柄与脱敏事实 |
 | executor | — | 在域内取数和处理的子 agent，使用本地模型 |
-| preset | — | agent 配置（提示词、工具、模型、知识库）；草稿 preset 只允许作者使用 |
-| patch | — | DSH profile 的配置叠加层；古灵把 preset 编译成 patch |
+| preset | — | 会话的属性（规格 036）：角色说明（server 合并渲染进一个 AGENTS.md，平台文本收尾，不是安全边界）、工具收窄（只能收紧）、按会话模型；知识库即勾选 `kb_search`；草稿只允许作者使用，发布须非作者审核 |
+| patch | — | DSH profile 的配置叠加层；古灵只下发 provider 与安全层，preset 不产生 patch（规格 036） |
 | 方言 | dialect | kernel-dsh 中描述某个 DSH 版本差异的唯一文件 |
 | 能力表 | KernelCapabilities | 内核适配器声明的能力；业务按能力分支，不按版本号 |
 | 偏好类记忆 | preference memory | 租户 / 空间 / 用户三级的偏好与约定，不含敏感数据，渲染为 AGENTS.md |

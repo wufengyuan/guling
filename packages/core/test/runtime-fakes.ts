@@ -214,14 +214,34 @@ export class MemoryInstructions implements InstructionStore {
 export class MemoryFs implements WorkspaceFs {
   dirs = new Set<string>();
   files = new Map<string, string>();
+  /** Directory modification times (spec 036 cleanup); defaults to "now" when created. */
+  mtimes = new Map<string, number>();
+  atomicWrites = 0;
   async ensureDir(p: string) {
     this.dirs.add(p);
+    if (!this.mtimes.has(p)) this.mtimes.set(p, Date.now());
   }
   async writeFile(p: string, c: string) {
     this.files.set(p, c);
   }
   async removeFile(p: string) {
     this.files.delete(p);
+  }
+  async readFile(p: string) {
+    return this.files.get(p);
+  }
+  async writeFileAtomic(p: string, c: string) {
+    this.atomicWrites++;
+    this.files.set(p, c);
+  }
+  async listDirs(p: string) {
+    const prefix = `${p.replace(/\/+$/, '')}/`;
+    const names = new Set([...this.dirs].filter((d) => d.startsWith(prefix)).map((d) => d.slice(prefix.length).split('/')[0]!).filter((n) => n !== ''));
+    return [...names].map((name) => ({ name, mtimeMs: this.mtimes.get(`${prefix}${name}`) ?? Date.now() }));
+  }
+  async removeDir(p: string) {
+    for (const d of this.dirs) if (d === p || d.startsWith(`${p}/`)) this.dirs.delete(d);
+    for (const f of this.files.keys()) if (f.startsWith(`${p}/`)) this.files.delete(f);
   }
 }
 

@@ -288,20 +288,33 @@ class FakeDriver implements KernelDriver {
   }
 }
 
+export interface FakeKernelOptions {
+  /** Declared AGENTS.md chain budget (spec 036); `null` declares none (the capability is optional). Default 65,536. */
+  instructionBudgetBytes?: number | null;
+  /** Override for capability-branch tests (spec 036 4.5); default true. */
+  perSessionModel?: boolean;
+}
+
 export class FakeKernelAdapter implements KernelAdapter {
   readonly descriptor: KernelDescriptor = { kind: 'fake', version: '1.0.0', dialect: 'fake-1' };
-  readonly capabilities: KernelCapabilities = {
-    perSessionWorkingDirectory: true,
-    contextPropagation: 'session-tool-headers',
-    perSessionModel: true,
-    cancel: true,
-    resume: true,
-    externalPermissionRequests: false,
-    subagentsInheritSessionTools: false,
-    instructionFiles: true,
-    healthCheck: true,
-  };
+  readonly capabilities: KernelCapabilities;
   readonly nativeTools: readonly string[] = [];
+
+  constructor(options: FakeKernelOptions = {}) {
+    const budget = options.instructionBudgetBytes === undefined ? 65_536 : options.instructionBudgetBytes;
+    this.capabilities = {
+      perSessionWorkingDirectory: true,
+      contextPropagation: 'session-tool-headers',
+      perSessionModel: options.perSessionModel ?? true,
+      cancel: true,
+      resume: true,
+      externalPermissionRequests: false,
+      subagentsInheritSessionTools: false,
+      instructionFiles: true,
+      healthCheck: true,
+      ...(budget === null ? {} : { instructionBudgetBytes: budget }),
+    };
+  }
 
   mountedToolName(mount: string, tool: string): string {
     return toolName(mount, tool);

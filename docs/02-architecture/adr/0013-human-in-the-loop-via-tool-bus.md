@@ -27,3 +27,7 @@ related: [REQ-APR-001, REQ-APR-002, REQ-APR-003, REQ-KER-004]
 
 ## 验证方式
 阶段 2.7 审批测试；阶段 3 写操作端到端用例。
+
+## 补充（2026-11-16，ADR-0041，规格 036，步骤 6.2 实施）
+
+- 本 ADR 按 [ADR-0041](0041-agent-factory-per-session-presets.md)"对既有 ADR 的修订"中 ADR-0013 一条修订，随规格 036 实施生效；推迟到所属步骤恢复时生效的部分除外。

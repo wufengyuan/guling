@@ -285,6 +285,8 @@ services:
       RUNTIME_HOSTS: ${DSH_VERSION}=http://runtime-dsh:7070
       MODEL_GATEWAY_URL: http://172.30.20.40:8090/v1 # 模型网关（规格 013）：只在 kernel 网络地址监听
       WORKSPACE_ROOT: /data/ws
+      # dev only, synthetic data; trials share the runtime host until 6.4 (ADR-0043). 生产缺省 0（试跑 503 trial-unavailable）
+      TRIAL_MAX_INSTANCES: "2"
       # 规格 010：guling 工具挂载由 data-plane 提供；服务之间一律用固定地址（同在两个网络上的服务名可能解析到没有监听的地址）
       TOOL_BUS_URL: http://172.30.20.30:8091/mcp
       DATA_PLANE_INTERNAL_URL: http://172.30.10.30:8092

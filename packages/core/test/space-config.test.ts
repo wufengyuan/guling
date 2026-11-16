@@ -71,7 +71,15 @@ describe('REQ-TEN-004 AC4 空间配置', () => {
     const saved = await svc.putSpaceConfig(owner, S, { revision: 3, config: cfg({ presets: ['soap'], modelRoute: { orchestrator: 'local-qwen' } }) });
     expect(saved).toMatchObject({ revision: 4, kernelVersion: '0.2.2-rc.2' });
     expect(spaces.get(S)!.raw.kernelVersion).toBe('0.2.2-rc.2');
-    expect(audits).toEqual([{ type: 'space.config', tenantId: T, actor: owner.memberId, target: S, before: { revision: 3 }, after: { revision: 4, changedKeys: ['presets', 'modelRoute'] } }]);
+    expect(audits).toEqual([{ type: 'space.config', tenantId: T, actor: owner.memberId, target: S, before: { revision: 3 }, after: { revision: 4, changedKeys: ['modelRoute'] } }]);
+  });
+
+  it('REQ-TEN-004 空间配置 presets 字段被忽略（规格 036 AC9：可用集合以已发布的 preset 为准）', async () => {
+    const { svc, spaces } = setup();
+    const saved = await svc.putSpaceConfig(owner, S, { revision: 3, config: cfg({ presets: ['soap', 'ward'] }) });
+    expect(saved.config).not.toHaveProperty('presets');
+    expect(spaces.get(S)!.raw).not.toHaveProperty('presets');
+    expect((await svc.getSpaceConfig(owner, S)).config).not.toHaveProperty('presets');
   });
 
   it('a stale revision is a conflict (409); an unknown model is invalid (400); members and auditors cannot write', async () => {

@@ -125,7 +125,7 @@ T001 的 E1 否决了"成员目录下的第四级"布局（第 13.1 节）。现
   - 不存在 → 同目录临时文件 + `rename` 原子写入；
   - 存在但杂凑不同 → 告警 `preset.layer-mismatch` 并拒绝建会话（不应发生）。
   - 合并文件从不原地改写：DSH 在会话进行中与 `resume` 时都会重读，并把变化或删除告诉模型（E1(d)）。
-- **上级文件的变化**：租户 / 空间说明在会话进行中被修改时，链上的两个文件照常由 `WorkspaceService` 改写，DSH 会把新内容带入；合并文件中的重申仍是建会话时的版本。界面在说明修改页提示"进行中的 preset 会话保留建会话时的重申"。
+- **上级文件的变化**：租户 / 空间说明在会话进行中被修改时，链上的两个文件照常由 `WorkspaceService` 改写，DSH 会把新内容带入；合并文件中的重申仍是建会话时的版本。（工作台没有说明修改页；运维文档说明进行中的 preset 会话保留建会话时的重申。）
 - **恢复**（规格 009，ADR-0017 修订）：`resume` 前由（租户, 空间, 成员, `preset_hash`）算出目录，核对文件杂凑。文件缺失时，以来源（`preset_revision_id` 的版本或 `preset_draft_id` 的草稿）与**当前**的三级说明重新渲染；得到同一杂凑才重写，否则会话中断（"preset 或空间说明已变化，请新建会话"）。不读 `workspace_alias`。
 - **清理**：server 维护任务（每 10 分钟）列出各空间目录下的 `*~p*` 目录，删除同时满足以下条件的目录：没有活动会话（`status in ('starting','active','interrupted')`）的（租户, 空间, 成员, `preset_hash`）对应它；修改时间早于 10 分钟。
 - **计量匹配**（E4，4.7 恢复时）：规格 026 的匹配器须把第三段为 `<aM>~p[0-9a-f]{32}` 的路径归属到该成员，并按 `sessions.preset_hash` 区分会话；`sessions.workspace_alias` 的格式约束同步放宽为"`<aM>` 或 `<aM>~p<32 位十六进制>`"。4.7 暂停期间没有匹配器，不阻塞本步。
@@ -595,10 +595,10 @@ editing ──submit(AC1 + 规则)──▶ submitted ──approve──▶ pub
 | R81 | 作者可控的说明是面向多名成员的持久指令通道：恶意或疏忽的作者可在语义层面引导成员（催促同意、误导性建议、过度收集），规则与监督无法发现细微的误导 | preset 只能收紧，平台控制不依赖说明；（4.4 恢复后）`pr1` 五类否决；非作者的负责人审核；说明全文对成员公开；会话与审计记录版本与杂凑；按 preset 的反馈统计；停用并结束会话；6.3 加评测闸门、双人评审与灰度 | 6.2；6.3 |
 | R82 | 监督复核可被探测绕过：作者可反复改写直到 `pr1` 不报；本地模型的分类能力有限（同 R22） | `pr1` 只能否决、不能放行；每日 20 次上限并逐次审计；人工审核；E2 记录误报与检出率；6.3 的红队用例 | 4.4 恢复时（E2 已测）；6.3 |
 | R83 | 内核的指令语义（已实测，E1）：DSH 声明"更具体的说明优先"、从宽到窄合成一条消息、超预算时整份丢弃最宽一级、会话中与 `resume` 时重读并告知变化；这些行为可能随 DSH 升级改变 | server 合并渲染（平台文本收尾、上级规则重申）；建会话时按 `instructionBudgetBytes` 减余量检查链上合计，不截断；合并文件内容寻址、从不原地改写；kernel-dsh 契约用例锁定引导语与丢弃顺序，升级改变即 CI 失败 | 6.2（E1 已测）；升级 |
-| R84 | 试跑：(a) 作者以真实数据和自己声明的用途做测试，用途与"测试"性质不符；(b) 同一试跑池实例上不同作者的草稿共享进程（同 R11）；(c) 未审核的说明在作者本人的会话中可能诱导作者 | (a) 试跑审计带 `trial: true`，界面建议用评测回放或合成空间；(b) 试跑池在按租户固定的非生产宿主上（ADR-0043，R92），空闲即停止，每实例一个 Pod 属 7.1；(c) 写操作不执行、不建待办 | 6.2；7.1 |
+| R84 | 试跑：(a) 作者以真实数据和自己声明的用途做测试，用途与"测试"性质不符；(b) 同一试跑池实例上不同作者的草稿共享进程（同 R11）；(c) 未审核的说明在作者本人的会话中可能诱导作者 | (a) 试跑审计带 `trial: true`，界面建议用评测回放或合成空间；(b) 试跑池在按租户固定的非生产宿主上（ADR-0043，R92），空闲即停止，每实例一个 Pod 属 7.1；(c) 写操作不执行、不建待办 ；(d) **6.4 之前**：生产缺省 `TRIAL_MAX_INSTANCES=0`（试跑 503），只有本地开发 compose 启用试跑（合成数据），共享上限为已接受的过渡状态 | 6.2；6.4；7.1 |
 | R85 | 产物导入为说明后，来源产物被撤回或删除，副本仍在草稿与已发布版本中（R66 的延续） | 只允许已发布、无注入标记、≤ L1 的产物；导入后照常检查与复核；来源状态在审核页与详情中显示；负责人可停用 | 5.4 恢复时（AC3 推迟期间不存在） |
 | R86 | 实例与容量：preset 路由扩大空间 profile 的模型列表，发布或停用改变路由键而产生新实例；试跑池另占实例 | 列表排序去重；只有路由变化才改变路由键；旧实例随会话结束回收；试跑实例上限与空闲停止；容量规划写入运维文档 | 6.2；7.1 |
-| R99 | 说明层的优先级不能由布局保证（E1(f) 实测）：server 合并渲染、平台文本收尾之后，域内模型在冲突样本中仍有 27.1% 按 preset 说明压过空间 / 租户的软性规则（租户级冲突尤甚）；更大的或云端模型的比例未测 | **说明不是安全边界**：工具访问（PEP / PDP 与工具总线）、出域（EgressGuard 与网关）、写操作（审批）都在模型之外强制执行；安全上必需的规则不得只写在说明里（租户 / 空间说明的编辑页提示此点）；发布前由非作者的负责人人工审核说明全文，审核页并列显示当前的空间与租户说明；说明全文对成员公开；停用并结束会话 ；**发布任务**：在生产编排模型上启用 preset 之前重跑 E1(f) C2，结果记入本行与运维手册（T015） | 6.2（T015）；6.3（评测闸门） |
+| R99 | 说明层的优先级不能由布局保证（E1(f) 实测）：server 合并渲染、平台文本收尾之后，域内模型在冲突样本中仍有 27.1% 按 preset 说明压过空间 / 租户的软性规则（租户级冲突尤甚）；更大的或云端模型的比例未测 | **说明不是安全边界**：工具访问（PEP / PDP 与工具总线）、出域（EgressGuard 与网关）、写操作（审批）都在模型之外强制执行；安全上必需的规则不得只写在说明里（审核页与运维文档提示此点；工作台没有租户 / 空间说明的编辑页）；发布前由非作者的负责人人工审核说明全文，审核页并列显示当前的空间与租户说明；说明全文对成员公开；停用并结束会话 ；**发布任务**：在生产编排模型上启用 preset 之前重跑 E1(f) C2，结果记入本行与运维手册（T015） | 6.2（T015）；6.3（评测闸门） |
 | R100 | 发布前没有自动的语义复核：4.4 暂停期间不接入 `pr1`，只有确定性规则（含"面向复核器的指令"）与一位非作者负责人的人工审核；人工审核可能疲劳或漏看 | 规则检查；审核页并列显示与当前版本的差异和空间 / 租户说明；说明全文对成员公开；按 preset 的停用与结束会话；4.4 恢复时以"只能否决"接入 `pr1`；6.3 的双人评审与评测闸门 | 6.2；4.4；6.3 |
 | R101 | 5.3（删除权与下线）暂停期间，preset 数据不在删除权与下线的覆盖范围内：被删除成员的草稿与其在版本中的人员 id 保留；租户下线时 preset 表不在登记表中 | 草稿与版本只含经文本检查的 L1 文本（无标识、无句柄）；"5.3 恢复时登记"清单（第 12 节）与规格 032 注记；5.3 恢复时由完整性测试强制补齐 | 5.3 |
 
@@ -644,19 +644,19 @@ editing ──submit(AC1 + 规则)──▶ submitted ──approve──▶ pub
 
 | AC | 测试 |
 |---|---|
-| AC1 | `packages/core/test/presets/model.test.ts` · `REQ-FAC-001 preset 字段校验与上限`、`REQ-DP-003 preset 工具必须在空间白名单并集内`、`REQ-EGR-001 preset 模型按角色判定，云端模型不能换到空间保持域内的角色`、`REQ-KER-003 空间未配置执行模型时 preset 不能启用委派`、`REQ-KER-005 preset 结构不接受 patch 与不安全能力`（含零宽字符拆分的标识与句柄）；`apps/server/test/presets-routes.isolation.test.ts` · 同两条模型 / 委派测试在保存、建会话、试跑、评测四个入口各一格；`packages/core/test/presets/text-check.test.ts` · `NFR-SEC-004 preset 文本检查拒绝标记、同形字符、句柄与标识`（含零宽字符拆分） |
-| AC2 | `apps/server/test/presets-visibility.isolation.test.ts` · `REQ-FAC-002 草稿对他人不可见`（期望文件先写，覆盖第 10 节每一行与每个角色，含平台管理员与临时授权成员）、`NFR-SEC-001 他租户与他空间不能读取 preset、版本与草稿` |
+| AC1 | `packages/core/test/presets/model.test.ts` · `REQ-FAC-001 preset 字段校验与上限`、`REQ-DP-003 preset 工具必须在空间白名单并集内`、`REQ-EGR-001 preset 模型按角色判定，云端模型不能换到空间保持域内的角色`、`REQ-KER-003 空间未配置执行模型时 preset 不能启用委派`、`REQ-KER-005 preset 结构不接受 patch 与不安全能力`（含零宽字符拆分的标识与句柄）；`apps/server/test/presets.isolation.test.ts`（"AC1 模型与委派在各入口按角色判定"） · 同两条模型 / 委派测试在保存、建会话、试跑、评测四个入口各一格；`packages/core/test/presets/text-check.test.ts` · `NFR-SEC-004 preset 文本检查拒绝标记、同形字符、句柄与标识`（含零宽字符拆分） |
+| AC2 | `apps/server/test/presets.isolation.test.ts` · `REQ-FAC-002 草稿对他人不可见`（期望文件先写，覆盖第 10 节每一行与每个角色，含平台管理员与临时授权成员）、`NFR-SEC-001 他租户与他空间不能读取 preset、版本与草稿` |
 | AC3 | **推迟（5.4）**：恢复时 `apps/server/test/presets-template.isolation.test.ts` · `REQ-ART-001 只有已发布、无注入标记且 ≤ L1 的产物可导入为说明`、`REQ-ART-001 导入的条件与正文来自同一次读取`、`REQ-DP-005 导入的产物文本经指令通道检查`；`REQ-ART-001 审核页把导入文本标为模型生成` |
-| AC4 | `packages/kernel-contract/src/suite.ts` · `REQ-KER-009 preset 加入运行中的实例且不影响已有会话`（假内核 + 真实 DSH）；`packages/kernel-dsh/test/compile.test.ts` · `REQ-KER-005 启动组合与 preset 无关`；`packages/core/test/tool-bus.test.ts` · `REQ-DP-003 preset 收窄 tools/list 且在 PDP 之后拒绝未启用的工具`（断言 PDP 输入不变）；`packages/core/test/presets/capabilities.test.ts` · `NFR-UPG-001 preset 只按能力分支`；依赖规则 `presets-no-kernel-dsh` 自测（`tools/stack/test/dependency-rules.test.ts`）；`packages/kernel-dsh/test/instructions.contract.test.ts`（真实 DSH）· `REQ-KER-009 DSH 指令消息的优先级引导语与从宽到窄的顺序`、`REQ-KER-009 DSH 超预算时先整份丢弃最宽一级` |
-| AC5 | `packages/core/test/workspace.test.ts` · `REQ-SES-005 preset 会话的说明文件为 server 合并渲染且平台文本收尾`、`REQ-SES-005 链上合计超过预算减余量即拒绝建会话`、`REQ-SES-005 preset 说明与个人说明都去掉行首井号`、`REQ-SES-005 平台文本声明以当前的租户与空间规则为准`、`REQ-SES-005 preset 目录内容寻址且恢复时核对杂凑`、`REQ-SES-005 preset 目录清理跳过新建目录且不依赖 workspace_alias` |
-| AC6 | `apps/data-plane/test/trial-session.test.ts` · `NFR-SEC-001 试跑实例与会话种类不一致即拒绝`、`REQ-FAC-002 试跑会话写不执行且无待办`（含写类工具判为允许一格）、`REQ-FAC-002 试跑会话内置工具登记完整`、`REQ-FAC-002 试跑按作者本人权限取数`；`apps/server/test/trial.isolation.test.ts` · `REQ-FAC-002 试跑会话只在试跑实例上`、`REQ-FAC-002 草稿与空间不符或作者失去角色时试跑 404`、`REQ-FAC-002 作者失去角色后试跑会话被关闭`、`REQ-FAC-002 会话行不保存草稿标题`、`REQ-FAC-002 试跑实例崩溃不影响空间实例`、`REQ-FAC-002 试跑会话不进记忆抽取与反馈`、`REQ-FAC-002 删除草稿关闭其试跑会话`；`packages/core/test/runtime-pool.test.ts` · `REQ-FAC-002 试跑池上限与空闲停止` |
+| AC4 | `packages/kernel-contract/src/suite.ts` · `REQ-KER-009 preset 加入运行中的实例且不影响已有会话`（假内核 + 真实 DSH）；`packages/kernel-dsh/test/compile.test.ts` · `REQ-KER-005 启动组合与 preset 无关`；`packages/core/test/tool-bus.test.ts` · `REQ-DP-003 preset 收窄 tools/list 且在 PDP 之后拒绝未启用的工具`（断言 PDP 输入不变）；`packages/core/test/presets/capabilities.test.ts` · `NFR-UPG-001 preset 只按能力分支`；依赖规则 `presets-no-kernel-dsh` 自测（`tools/stack/test/dependency-rules.test.ts`，以及 `packages/core/test/presets/capabilities.test.ts` 的源码检查）；`packages/kernel-dsh/test/instructions.contract.test.ts`（真实 DSH）· `REQ-KER-009 DSH 指令消息的优先级引导语与从宽到窄的顺序`、`REQ-KER-009 DSH 超预算时先整份丢弃最宽一级` |
+| AC5 | `packages/core/test/workspace.test.ts`（`describe` "REQ-SES-005 preset 会话的说明文件"）· `REQ-SES-005 preset 会话的说明文件为 server 合并渲染且平台文本收尾`、`REQ-SES-005 链上合计超过预算减余量即拒绝建会话`、`REQ-SES-005 preset 说明与个人说明都去掉行首井号`、`REQ-SES-005 平台文本声明以当前的租户与空间规则为准`、`REQ-SES-005 preset 目录内容寻址且恢复时核对杂凑`、`REQ-SES-005 preset 目录清理跳过新建目录且不依赖 workspace_alias` |
+| AC6 | `apps/data-plane/test/trial-session.test.ts` · `NFR-SEC-001 试跑实例与会话种类不一致即拒绝`、`REQ-FAC-002 试跑会话写不执行且无待办`（含写类工具判为允许一格）、`REQ-FAC-002 试跑会话内置工具登记完整`、`REQ-FAC-002 试跑按作者本人权限取数`；`apps/server/test/presets.isolation.test.ts`（"AC6 草稿试跑"；试跑实例崩溃见 `packages/core/test/runtime-pool.test.ts`；记忆抽取与反馈随 5.3 / 6.1） · `REQ-FAC-002 试跑会话只在试跑实例上`、`REQ-FAC-002 草稿与空间不符或作者失去角色时试跑 404`、`REQ-FAC-002 作者失去角色后试跑会话被关闭`、`REQ-FAC-002 会话行不保存草稿标题`、`REQ-FAC-002 试跑实例崩溃不影响空间实例`、`REQ-FAC-002 试跑会话不进记忆抽取与反馈`、`REQ-FAC-002 删除草稿关闭其试跑会话`；`packages/core/test/runtime-pool.test.ts` · `REQ-FAC-002 试跑池上限与空闲停止`、`REQ-FAC-002 试跑实例崩溃不影响空间实例，且不做路由重启（冷却）`；`apps/data-plane/test/trial-session.test.ts` 另含"作者失去角色后每次调用都是身份校验失败"；`apps/server/test/presets.isolation.test.ts` 另含 `REQ-FAC-002 原地恢复时不恢复作者已失去角色的试跑会话（安全审查 L7）` |
 | AC7 | **推迟（6.1）**：恢复时 `apps/server/test/eval-run.isolation.test.ts` · `REQ-EVL-001 评测被测对象可为发布版本或本人草稿`、`REQ-FAC-002 草稿评测运行对他人不可见`、`REQ-FAC-002 草稿与空间不符或作者失去角色时评测 404` |
-| AC8 | `apps/server/test/presets-submit.isolation.test.ts` · `NFR-SEC-004 面向复核器的指令被拒绝`、`REQ-FAC-003 提交不经监督复核，批准只靠人工审核`；`pr1` 的测试（`NFR-SEC-004 监督复核否决的说明不能提交` 等）推迟到 4.4 恢复 |
-| AC9 | `apps/server/test/presets-review.isolation.test.ts` · `REQ-FAC-001 作者不能审核自己的草稿`、`REQ-FAC-001 单负责人空间由租户管理员审核并审计`、`REQ-FAC-001 批准须带与提交一致的杂凑`、`REQ-FAC-001 并发批准与撤回按行锁串行`、`REQ-FAC-001 发布版本不可变`、`REQ-TEN-004 空间配置 presets 字段被忽略` |
-| AC10 | `apps/server/test/presets-retire.isolation.test.ts` · `NFR-SEC-001 停用后不能再建会话`、`NFR-SEC-001 停用并结束使用中的会话`、`NFR-SEC-001 停用与建会话并发时不激活会话`、`NFR-SEC-001 停用后 server 崩溃，清扫器仍关闭会话` |
-| AC11 | `apps/workbench/test/NewSessionDialog.test.tsx` · `REQ-CH-001 新建会话对话框列出空间 preset`（含置灰与列表失败）；`apps/workbench/test/approvals.test.tsx` · `REQ-CH-001 preset 会话的待办卡片显示 agent 与版本`；`apps/server/test/sessions-preset.isolation.test.ts` · `REQ-SES-007 会话绑定建会话时的发布版本`、`REQ-SES-007 列表不含草稿与已停用 preset` |
+| AC8 | `apps/server/test/presets.isolation.test.ts` · `NFR-SEC-004 面向复核器的指令被拒绝`、`REQ-FAC-003 提交不经监督复核，批准只靠人工审核`；`pr1` 的测试（`NFR-SEC-004 监督复核否决的说明不能提交` 等）推迟到 4.4 恢复 |
+| AC9 | `apps/server/test/presets.isolation.test.ts` · `REQ-FAC-001 作者不能审核自己的草稿`、`REQ-FAC-001 单负责人空间由租户管理员审核并审计`、`REQ-FAC-001 批准须带与提交一致的杂凑`、`REQ-FAC-001 并发批准与撤回按行锁串行`、`REQ-FAC-001 发布版本不可变`、`REQ-TEN-004 空间配置 presets 字段被忽略` |
+| AC10 | `apps/server/test/presets.isolation.test.ts` · `NFR-SEC-001 停用后不能再建会话`、`NFR-SEC-001 停用并结束使用中的会话`、`NFR-SEC-001 停用与建会话并发时不激活会话`、`NFR-SEC-001 停用后 server 崩溃，清扫器仍关闭会话` |
+| AC11 | `apps/workbench/test/NewSessionDialog.test.tsx` · `REQ-CH-001 新建会话对话框列出空间 preset`（含置灰与列表失败）；`apps/workbench/test/approvals.test.tsx` · `REQ-CH-001 preset 会话的待办卡片显示 agent 与版本`；`apps/server/test/presets.isolation.test.ts` · `REQ-SES-007 会话绑定建会话时的发布版本`、`REQ-SES-007 列表不含草稿与已停用 preset` |
 | AC12 | **推迟（4.10）**：恢复时 `apps/server/test/executors-preset.isolation.test.ts` · `REQ-KER-003 执行者不读入 preset 说明`、`REQ-KER-003 执行者继承 preset 工具收窄并使用 preset 执行模型` |
-| AC13 | `apps/server/test/presets-audit.isolation.test.ts` · `NFR-SEC-003 preset 操作的审计失败即拒绝`、`REQ-AUD-001 preset 审计不含说明正文` |
+| AC13 | `apps/server/test/presets.isolation.test.ts` · `NFR-SEC-003 preset 操作的审计失败即拒绝`、`REQ-AUD-001 preset 审计不含说明正文` |
 | AC14 | `packages/db/test/presets.isolation.test.ts` · `REQ-FAC-001 发布版本不可变触发器拒绝更新内容列`、`REQ-FAC-002 会话 preset 快照不可改`、`NFR-SEC-001 end_sessions_requested 只能由假变真`；成员删除与下线的测试推迟到 5.3 恢复 |
 | AC15 | 冒烟 `presetCheck`；`e2e/browser/presets.spec.ts` |
 
@@ -698,3 +698,23 @@ editing ──submit(AC1 + 规则)──▶ submitted ──approve──▶ pub
   - 个人说明去掉行首 `#`；平台文本以当前的租户与空间规则为准（第 4.1 节）；
   - 发布任务与运维检查：生产编排模型上重跑 E1(f) C2（R99、同步清单）；
   - 状态回到 draft。
+- 2026-11-16 实施（T002–T012，实现代理）中的偏离，均按"最保守"处理并记录：
+  - **杂凑**：main 尚无 `CryptoSuite`（4.3c 暂停，代码在分支 `wip/4.3c-part1`），内容杂凑与说明文件杂凑暂用 `node:crypto` SHA-256；4.3c 合入时改为 `CryptoSuite.hash`（国密模式 SM3），渲染器版本随之递增（新目录，不改写旧文件）。
+  - **迁移编号**：`0021_presets.sql`（main 上的下一个空号；4.3c 分支的 0021 合入时须改号）。
+  - **试跑底座**：本规格先于 038 实施，按 ADR-0043 交付最小共享底座——`pool` 路由维度（缺省池路由键不变）、`kernel_instances.trial`、实例 ⇔ 会话种类核对（`auth_tool_context` 返回实例 `trial`）、写不执行、`TRIAL_MAX_INSTANCES` / `TRIAL_IDLE_MINUTES` / `TRIAL_SESSION_TTL_HOURS`、放弃后不做路由重启并冷却、每次调用复核作者角色。**非生产运行时宿主** `runtime-dsh-np`、`kernel-np`、按租户固定与 `POST /host/recycle` 留给 6.4（规格 038 T007 / T010）：在此之前试跑实例与空间实例在同一 runtime-host 中（不同实例、不同路由键）。
+  - **作者失去角色**：`TenancyService.putSpaceMember` 提交后的钩子关闭其试跑会话（不是同一事务内列入待关闭）；每次工具调用复核与 60 秒清扫器兜底不变。
+  - **接口**：AC3 / AC7 推迟，`importPresetTemplate` 与 `EvalSubject` 的改动未加入；新增 `PresetSummary.presetId`（停用需要）、`Instance.trial`（冒烟核对试跑实例）、`PepDecision.pdpDecision` 与事件 `pep.decision` 的同名字段。租户管理员在有其他负责人的空间调用 `listPresetReviews` 得到空列表（不是 404）；调用者不能进入空间时建会话先得 403（先于草稿查找，不泄露草稿是否存在）。
+  - **数据**：`presets.retire_reason`（经文本检查的停用原因）代替 `retire_reason_code`；`preset_drafts.preset_id` 外键为 `on delete set null (preset_id)`，"新建或修订恰选其一"由服务层保证（检查约束只禁止二者同时出现）。`preset.retired` 审计不含 `closed` / `failed` 计数（关闭在提交后进行，每个会话另有带 `code: preset-retired` 的 `session.closed`）。
+  - **工作台**：开发者读不到空间白名单与模型目录（无对应接口），Agent 工厂的工具与模型为自由输入，由"检查"与保存时的服务端校验把关；工作台没有租户 / 空间说明的编辑页，"安全规则不要只写在说明里"的提示放在审核页与运维文档。
+  - **测试**：AC2 / AC6 / AC8–AC11 / AC13 的 server 隔离测试合并在 `apps/server/test/presets.isolation.test.ts`；"试跑实例崩溃不影响空间实例"在 `packages/core/test/runtime-pool.test.ts`；"试跑会话不进记忆抽取与反馈"随 5.3 / 6.1 恢复（功能尚不存在）；冒烟以脚本化模型的 `[[say:…]]` 指令验证 preset 说明到达真实 DSH 的模型请求，平台收尾段由隔离测试（假内核）与单测验证。测试与实现按模块交替编写，未做"全部先红"的单独一轮。
+- 2026-11-16 按实施后的审查修订（安全：有条件通过；文档：修正后通过；内核边界：通过）：
+  - **M1**：`stripLeadingHashes` 去掉行首空白与 `#` / `＃` 交错序列中的全部井号（`# # x`、`#\t# x`、` ＃ # x`），并把只由 `=` 或 `-` 组成的 setext 下划线改为全角字符；`checkPresetText` 拒绝 U+2028 / U+2029。
+  - **M2（协调者决定，失败即拒绝）**：6.4 之前没有非生产运行时宿主，试跑实例会与空间实例共用生产 runtime-host，因此 server 的 `TRIAL_MAX_INSTANCES` 缺省为 **0**（试跑一律 503 `trial-unavailable`）；只有本地开发 compose 显式设为 2（只用合成数据），冒烟与端到端照常。R84 / R92 记录此过渡状态；T011 的"非生产宿主"部分推迟到 6.4。
+  - **L1**：批准时另断言 `presetContentHash(草稿内容) === submitted_hash`；`preset_drafts_guard` 拒绝 `submitted` 状态下的内容修改。
+  - **L2**：组合唯一键与外键保证同一租户内：`presets.current_revision_id` 指向本 preset 的版本；版本的 `space_id` 与其 preset 一致；`sessions.preset_revision_id` 属于会话所在空间；`preset_drafts.preset_id` 属于草稿所在空间（迁移 0021 原地修改，未提交）。
+  - **L3**：草稿删除后的试跑会话由提交后的关闭处理，清扫器另兜底关闭 `preset_kind = 'draft' and preset_draft_id is null` 的活动会话（"提交后关闭 + 清扫器兜底"）；命名测试 `REQ-FAC-002 删除草稿关闭其试跑会话`。
+  - **L4**：试跑池上限 `TRIAL_MAX_INSTANCES` 为全部租户共享，作为已接受的过渡状态，直到 6.4 交付按租户固定的非生产宿主。
+  - **L5**：试跑数上限的检查与会话行插入在同一事务中，以每成员的 `pg_advisory_xact_lock` 串行；新 preset 名称的唯一键冲突（23505）映射为 409 `preset-name-taken`。
+  - **L6**：`auth_tool_context` 从根会话（`coalesce(parent_session_id, session_id)`）取 `preset_kind` / `preset_tools`，执行者凭据（4.10 恢复后）继承父会话的收窄。
+  - **L7**：原地恢复时，作者已失去角色的试跑会话、以及 `end_sessions_requested` 的 preset 的会话直接关闭（`trial-author-lost` / `preset-retired`），不重新签发凭据；命名测试 `REQ-FAC-002 原地恢复时不恢复作者已失去角色的试跑会话（安全审查 L7）`。
+  - 文档：R84、R99 与本设计对齐（提示在审核页与运维文档，工作台没有说明编辑页）；"验收标准 → 测试"表改为实际文件。

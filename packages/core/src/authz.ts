@@ -57,7 +57,10 @@ export type Action =
   | 'space-grant.read-reason'
   | 'break-glass.list'
   | 'break-glass.review'
-  | 'break-glass.read-reason';
+  | 'break-glass.read-reason'
+  | 'preset.author'
+  | 'preset.retire'
+  | 'preset.history';
 
 export interface Resource {
   spaceId?: string;
@@ -78,6 +81,12 @@ const isTenantAdmin = (p: Principal) => p.platformAdmin || p.tenantRoles.include
 const ownsSpace = (p: Principal, spaceId: string | undefined) =>
   spaceId !== undefined && (p.memberships === undefined || p.memberships.has(spaceId)) && (p.spaceRoles.get(spaceId) ?? []).includes('space_owner');
 const isAuditor = (p: Principal) => p.tenantRoles.includes('auditor');
+/**
+ * Spec 036: developer or space_owner from REGULAR membership only (a grant never carries either; when memberships are
+ * unknown, nothing that needs them is allowed).
+ */
+export const holdsPresetAuthor = (p: Principal, spaceId: string | undefined): boolean =>
+  spaceId !== undefined && p.memberships !== undefined && p.memberships.has(spaceId) && (p.spaceRoles.get(spaceId) ?? []).some((r) => r === 'developer' || r === 'space_owner');
 
 export function can(p: Principal, action: Action, r: Resource = {}): boolean {
   switch (action) {
@@ -136,6 +145,13 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
       return isAuditor(p);
     case 'break-glass.read-reason':
       return isAuditor(p) || (r.ownerMemberId !== undefined && r.ownerMemberId === p.memberId);
+    case 'preset.author':
+      return holdsPresetAuthor(p, r.spaceId);
+    case 'preset.retire':
+      // Spec 036 section 10: the tenant admin role, never the platform role.
+      return p.tenantRoles.includes('tenant_admin') || ownsSpace(p, r.spaceId);
+    case 'preset.history':
+      return holdsPresetAuthor(p, r.spaceId) || p.tenantRoles.includes('tenant_admin') || isAuditor(p);
   }
 }
 

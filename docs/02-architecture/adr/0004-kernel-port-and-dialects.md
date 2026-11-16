@@ -27,3 +27,7 @@ DSH 处于 pre-1.0 快速迭代期。业务代码若直接调用 DSH 协议，�
 
 ## 验证方式
 `pnpm kernel:check <版本>`；升级提交中 `git diff --stat packages/core apps` 为空（NFR-UPG-001）。
+
+## 补充（2026-11-16，ADR-0041，规格 036，步骤 6.2 实施）
+
+- 本 ADR 按 [ADR-0041](0041-agent-factory-per-session-presets.md)"对既有 ADR 的修订"中 ADR-0004 一条修订，随规格 036 实施生效；推迟到所属步骤恢复时生效的部分除外。

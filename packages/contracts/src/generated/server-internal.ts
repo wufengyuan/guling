@@ -132,6 +132,11 @@ export interface components {
             approvalId?: components["schemas"]["Id"];
             /** @description 本次读工具的数据范围因紧急访问被提升（规格 017；只在提升时出现） */
             breakGlass?: boolean;
+            /**
+             * @description 工具总线在 PDP 之后改判时 PDP 的原判定（规格 036：preset 未启用的工具、试跑会话的写操作；只在改判时出现）
+             * @enum {string}
+             */
+            pdpDecision?: "allow" | "redact" | "deny" | "needs_approval";
         };
     };
     responses: {

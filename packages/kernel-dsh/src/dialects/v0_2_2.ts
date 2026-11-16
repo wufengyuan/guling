@@ -51,8 +51,12 @@ function normalize(n: RawNotification): HarnessEvent[] {
 
 const PROVIDER_ROUTE = 'guling';
 const INSTRUCTIONS_ROW = 'agent-instructions';
-/** Patches replace a row's whole config: start from the row's shipped defaults. */
-const INSTRUCTIONS_DEFAULTS = { maxBytes: 65536 };
+/**
+ * Patches replace a row's whole config: start from the row's shipped defaults. `maxBytes` is also the kernel's
+ * instruction budget capability (spec 036: one constant, asserted equal by tests).
+ */
+export const INSTRUCTIONS_MAX_BYTES = 65536;
+const INSTRUCTIONS_DEFAULTS = { maxBytes: INSTRUCTIONS_MAX_BYTES };
 
 const DISABLED_ROWS = [
   'tool-bash',
@@ -134,7 +138,12 @@ export const v0_2_2: DshDialect = {
     subagentsInheritSessionTools: false,
     instructionFiles: true,
     healthCheck: true,
+    instructionBudgetBytes: INSTRUCTIONS_MAX_BYTES,
   },
+  // Spec 036 T001 E1(a) / (c): DSH merges the chain into one message widest first with this notice, and drops whole
+  // levels broadest first when over budget. Pinned by instructions.contract.test.ts.
+  instructionPrecedenceNotice: 'More specific instructions take precedence over broader ones. They do not override system, developer, or direct user instructions.',
+  instructionDropOrder: 'broadest-first',
   launch: {
     imageBinPath: '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js',
     args: (patchPaths) => ['--profile', 'acp', ...patchPaths.flatMap((p) => ['--patch', `\${INSTANCE_ROOT}/${p}`])],

@@ -1,12 +1,14 @@
 // Session proxy (spec 003 AC4–AC7): ownership, per-session queue, credentials, kernel event persistence.
 import type { HarnessEvent, KernelDriver, KernelProfile, ToolMount } from '@guling/kernel-port';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
-import { authorize, type Principal } from './authz.ts';
+import { authorize, holdsPresetAuthor, type Principal } from './authz.ts';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import type { CredentialService } from './credentials.ts';
 import { DomainError } from './errors.ts';
 import { EVENT_PAYLOAD_LIMIT } from './envelope/columns.ts';
+import { assertPresetSupported } from './presets/capabilities.ts';
+import type { PresetRoutes, PresetSessionPlan, PresetSessionResolver } from './presets/types.ts';
 import type { KernelRegistry, RuntimePool } from './runtime-pool.ts';
 import type { TenancyService } from './tenancy.ts';
 import { sensitiveFindings, type WorkspaceService } from './workspace.ts';
@@ -31,7 +33,26 @@ export interface SessionRecord {
   breakGlass?: { id: string; expiresAt: Date } | null;
   /** The session ever used break-glass access. */
   breakGlassUsed?: boolean;
+  /** Spec 036 snapshot (immutable after insert): null for default sessions. */
+  presetKind?: 'published' | 'draft' | null;
+  presetRevisionId?: string | null;
+  presetDraftId?: string | null;
+  presetHash?: Buffer | null;
+  presetTools?: string[] | null;
+  presetRoutes?: PresetRoutes | null;
+  /** Joined at read: the revision's title, or the author's draft title (sessions are readable by their owner only). */
+  presetTitle?: string | null;
+  presetRevision?: number | null;
 }
+
+/** Why the platform closes a session on its own (closeSessions); the code reaches the audit row. */
+export type SystemCloseReason = 'grant-ended' | 'preset-retired' | 'trial-author-lost' | 'draft-deleted';
+const SYSTEM_CLOSE_TEXT: Record<SystemCloseReason, string> = {
+  'grant-ended': '临时授权已结束，会话已关闭',
+  'preset-retired': '该 agent（preset）已被停用，本会话已结束',
+  'trial-author-lost': '你已不是本空间的开发者或负责人，试跑会话已结束',
+  'draft-deleted': '草稿已删除，试跑会话已结束',
+};
 
 /** Break-glass hooks of session closing (spec 017 AC14), attached after construction (no construction cycle). */
 export interface SessionBreakGlass {
@@ -42,7 +63,8 @@ export interface SessionBreakGlass {
 }
 
 export interface SessionStore {
-  insert(r: Omit<SessionRecord, 'createdAt' | 'expiresAt' | 'kernelSessionId' | 'status' | 'title'>): Promise<SessionRecord>;
+  /** `expiresAt` overrides the default lifetime (trial sessions, ADR-0043 TRIAL_SESSION_TTL_HOURS). */
+  insert(r: Omit<SessionRecord, 'createdAt' | 'expiresAt' | 'kernelSessionId' | 'status' | 'title'> & { expiresAt?: Date }): Promise<SessionRecord>;
   /** starting → active only; false when the session left starting meanwhile (e.g. interrupted). */
   activate(tenantId: string, id: string, kernelSessionId: string): Promise<boolean>;
   /** Sets the status; with `from`, only when the current status is one of them. Returns whether a row changed. */
@@ -152,14 +174,19 @@ export class EventLog {
 }
 
 export interface SessionConfig {
-  /** Builds the kernel profile for a space (model gateway, models…). */
-  profileFor(tenantId: string, spaceId: string): Promise<KernelProfile>;
+  /**
+   * Builds the kernel profile for a space (model gateway, models…): the space routes ∪ the routes of the space's active
+   * presets, plus `extraRoutes` (a trial draft's routes, spec 036 4.4).
+   */
+  profileFor(tenantId: string, spaceId: string, extraRoutes?: readonly string[]): Promise<KernelProfile>;
   /** Space kernel version (defaults to the support matrix production version). */
   kernelVersionFor(tenantId: string, spaceId: string): Promise<string>;
   /** The data plane's tool bus endpoint mounted into every session (spec 010); none in core unit tests. */
   toolBusUrl?: string;
   credentialHeader: string;
   maxQueuedPrompts?: number;
+  /** ADR-0043 TRIAL_SESSION_TTL_HOURS (default 24): lifetime of a draft trial session. */
+  trialSessionTtlHours?: number;
 }
 
 const PURPOSES: Purpose[] = ['clinical', 'qc_audit', 'research'];
@@ -199,6 +226,7 @@ export class SessionService {
   private readonly permissionWindows = new Map<string, { since: number; suppressed: number }>();
   private readonly endedListeners: ((tenantId: string, sessionId: string) => Promise<void> | void)[] = [];
   private breakGlass: SessionBreakGlass | undefined;
+  private presets: PresetSessionResolver | undefined;
   /** Sessions being resumed after an in-place instance restart (spec 009); `done` resolves with the outcome. */
   private readonly recovering = new Map<string, { instanceId: string; done: Promise<boolean>; settle: (ok: boolean) => void }>();
 
@@ -247,6 +275,11 @@ export class SessionService {
   /** Spec 017: closing a session ends its break-glass access in the same transaction. */
   attachBreakGlass(hooks: SessionBreakGlass): void {
     this.breakGlass = hooks;
+  }
+
+  /** Spec 036: preset resolution for new sessions and recovery (the preset service closes sessions through this one). */
+  attachPresets(resolver: PresetSessionResolver): void {
+    this.presets = resolver;
   }
 
   /** Whether the session is being resumed after an in-place instance restart. */
@@ -338,11 +371,16 @@ export class SessionService {
 
   private async resumeAll(tenantId: string, instanceId: string, driver: KernelDriver): Promise<void> {
     for (const s of await this.store.activeOnInstance(tenantId, instanceId)) {
-      let ok = false;
+      let ok: boolean | SystemCloseReason = false;
       try {
         ok = await this.resumeOne(s, driver);
       } catch (error) {
         this.log({ level: 'warn', event: 'session.resume-failed', tenantId, sessionId: s.id, error: String(error) });
+      }
+      if (typeof ok === 'string') {
+        await this.closeSessions(tenantId, [s.id], ok);
+        this.settleRecovery(s.id, false);
+        continue;
       }
       if (!ok) await this.interruptSession(tenantId, instanceId, s, true);
       this.settleRecovery(s.id, ok);
@@ -359,16 +397,33 @@ export class SessionService {
    * Spec 009 AC2: re-check the principal → revoke the old credential → issue a new one → resume with it → audit
    * together with the "still active" check (granting access: no ADR-0016 exception, an audit failure throws).
    */
-  private async resumeOne(s: SessionRecord, driver: KernelDriver): Promise<boolean> {
+  private async resumeOne(s: SessionRecord, driver: KernelDriver): Promise<boolean | SystemCloseReason> {
     if (s.kernelSessionId === null) return false;
     const p = await this.tenancy.principal(s.tenantId, s.memberId);
     await this.tenancy.assertCanEnterSpace(p, s.spaceId);
+    // Security review L7: never resume a trial session whose author lost the role, nor a session of a preset retired
+    // with endSessions — close it instead (the sweeper would close it anyway; resuming would reissue a credential first).
+    if (s.presetKind === 'draft' && !holdsPresetAuthor(p, s.spaceId)) return 'trial-author-lost';
+    if (s.presetKind === 'published' && s.presetRevisionId && this.presets !== undefined && (await this.presets.endRequested(s.tenantId, s.presetRevisionId))) return 'preset-retired';
     await this.credentials.revokeSession(s.tenantId, s.id);
     const profile = await this.config.profileFor(s.tenantId, s.spaceId);
-    const workingDirectory = await this.workspace.prepare(s.tenantId, s.spaceId, s.memberId, profile.instructionRootMarker).catch((error: unknown) => {
-      if (error instanceof DomainError && error.code === 'invalid') this.log({ level: 'alert', event: 'instructions.render-refused', tenantId: s.tenantId, spaceId: s.spaceId });
-      throw error;
-    });
+    let workingDirectory: string;
+    if (s.presetKind !== null && s.presetKind !== undefined) {
+      // Spec 036 AC5: the merged file under (member, preset_hash) must match; a missing one is re-rendered only when it
+      // yields the same hash. Otherwise "preset 或空间说明已变化": the session is interrupted.
+      const presets = this.presets;
+      const dir = s.presetHash && presets ? await this.workspace.recoverPresetSession(s.tenantId, s.spaceId, s.memberId, s.presetHash, () => presets.layerFor({ tenantId: s.tenantId, memberId: s.memberId, presetRevisionId: s.presetRevisionId ?? null, presetDraftId: s.presetDraftId ?? null }), profile.instructionRootMarker) : undefined;
+      if (dir === undefined) {
+        this.log({ level: 'warn', event: 'preset.recover-mismatch', tenantId: s.tenantId, sessionId: s.id });
+        return false;
+      }
+      workingDirectory = dir;
+    } else {
+      workingDirectory = await this.workspace.prepare(s.tenantId, s.spaceId, s.memberId, profile.instructionRootMarker).catch((error: unknown) => {
+        if (error instanceof DomainError && error.code === 'invalid') this.log({ level: 'alert', event: 'instructions.render-refused', tenantId: s.tenantId, spaceId: s.spaceId });
+        throw error;
+      });
+    }
     const credential = await this.credentials.issue({ tenantId: s.tenantId, memberId: s.memberId, spaceId: s.spaceId, sessionId: s.id, instanceId: s.instanceId, parentSessionId: null });
     await driver.resumeSession(s.kernelSessionId, { workingDirectory, toolMounts: this.mountsFor(s.instanceId, credential) });
     await this.tx.inTenant(s.tenantId, async () => {
@@ -509,37 +564,79 @@ export class SessionService {
     }
   }
 
-  async create(p: Principal, input: { spaceId: string; purpose: Purpose; preset?: string }): Promise<SessionRecord> {
+  async create(p: Principal, input: { spaceId: string; purpose: Purpose; preset?: string; presetDraftId?: string }): Promise<SessionRecord> {
     if (!PURPOSES.includes(input.purpose)) throw new DomainError('invalid', '用途不正确');
+    if (input.presetDraftId !== undefined && input.preset !== undefined && input.preset !== 'default') throw new DomainError('invalid', 'preset 与草稿只能选其一');
     await this.tenancy.assertCanEnterSpace(p, input.spaceId);
     await this.cryptoGate?.(p.tenantId);
+    if (input.presetDraftId !== undefined && this.presets === undefined) throw new DomainError('not-found', 'preset 不存在', { publicCode: 'preset-not-found' });
+    // Spec 036 AC11 / AC6: a published preset binds its current revision, a draft its content (author only, trial pool).
+    const plan: PresetSessionPlan | undefined = this.presets === undefined ? undefined : await this.presets.resolveForSession(p, input.spaceId, input);
     const kernelVersion = await this.config.kernelVersionFor(p.tenantId, input.spaceId);
-    const profile = await this.config.profileFor(p.tenantId, input.spaceId);
-    const workingDirectory = await this.workspace.prepare(p.tenantId, input.spaceId, p.memberId, profile.instructionRootMarker).catch((error: unknown) => {
-      // A tenant or space text that now trips a rule blocks every member of that scope: make it visible to ops.
-      if (error instanceof DomainError && error.code === 'invalid') this.log({ level: 'alert', event: 'instructions.render-refused', tenantId: p.tenantId, spaceId: input.spaceId });
-      throw error;
-    });
-    const { instanceId, driver } = await this.pool.acquire(p.tenantId, kernelVersion, profile);
+    const draftRoutes = plan?.kind === 'draft' ? [plan.content.routes.orchestrator, plan.content.routes.executor].filter((r): r is string => r !== undefined) : [];
+    const profile = await this.config.profileFor(p.tenantId, input.spaceId, draftRoutes);
+    let workingDirectory: string;
+    let presetHash: Buffer | undefined;
+    let model: string | undefined;
+    if (plan !== undefined) {
+      // Capabilities only, never a kernel version (NFR-UPG-001): instruction budget and per-session model.
+      const caps = this.kernels.resolve(kernelVersion)?.adapter.capabilities;
+      if (caps === undefined) throw new DomainError('unavailable', '内核运行时暂不可用，请稍后再试');
+      assertPresetSupported(caps, profile.modelGateway.defaultModel, plan.content.routes);
+      const prepared = await this.workspace.preparePresetSession(p.tenantId, input.spaceId, p.memberId, plan.layer, caps.instructionBudgetBytes, profile.instructionRootMarker).catch((error: unknown) => {
+        if (error instanceof DomainError && error.code === 'invalid') this.log({ level: 'alert', event: 'instructions.render-refused', tenantId: p.tenantId, spaceId: input.spaceId });
+        throw error;
+      });
+      workingDirectory = prepared.workingDirectory;
+      presetHash = prepared.hash;
+      const orchestrator = plan.content.routes.orchestrator;
+      if (orchestrator !== undefined && orchestrator !== profile.modelGateway.defaultModel) model = orchestrator;
+    } else {
+      workingDirectory = await this.workspace.prepare(p.tenantId, input.spaceId, p.memberId, profile.instructionRootMarker).catch((error: unknown) => {
+        // A tenant or space text that now trips a rule blocks every member of that scope: make it visible to ops.
+        if (error instanceof DomainError && error.code === 'invalid') this.log({ level: 'alert', event: 'instructions.render-refused', tenantId: p.tenantId, spaceId: input.spaceId });
+        throw error;
+      });
+    }
+    // ADR-0043: draft trial sessions run on trial-pool instances only.
+    const { instanceId, driver } = await this.pool.acquire(p.tenantId, kernelVersion, profile, plan?.kind === 'draft' ? 'trial' : '');
     let record: SessionRecord | undefined;
     let kernelSessionId: string | undefined;
     try {
-      record = await this.store.insert({ id: crypto.randomUUID(), tenantId: p.tenantId, spaceId: input.spaceId, memberId: p.memberId, instanceId, purpose: input.purpose, preset: input.preset ?? null });
+      const snapshot =
+        plan === undefined
+          ? { preset: this.presets === undefined ? (input.preset ?? null) : null, presetKind: null }
+          : {
+              preset: plan.kind === 'published' ? plan.name! : null,
+              presetKind: plan.kind,
+              presetRevisionId: plan.revisionId ?? null,
+              presetDraftId: plan.draftId ?? null,
+              presetHash: presetHash!,
+              presetTools: plan.content.tools,
+              presetRoutes: plan.content.routes,
+              ...(plan.kind === 'draft' ? { expiresAt: new Date(this.clock.now().getTime() + (this.config.trialSessionTtlHours ?? 24) * 3_600_000) } : {}),
+            };
+      const row = { id: crypto.randomUUID(), tenantId: p.tenantId, spaceId: input.spaceId, memberId: p.memberId, instanceId, purpose: input.purpose, ...snapshot };
+      // A trial session's limit check and its insert are serialised per member (security review L5).
+      record = plan?.kind === 'draft' ? await this.tx.inTenant(p.tenantId, async () => (await this.presets!.assertTrialCapacity(p.tenantId, p.memberId), this.store.insert(row))) : await this.store.insert(row);
       const credential = await this.credentials.issue({ tenantId: p.tenantId, memberId: p.memberId, spaceId: input.spaceId, sessionId: record.id, instanceId, parentSessionId: null });
       // The instance id in the URL is written here, never chosen by the model; the tool service checks it against
       // the instance the credential is bound to.
       const toolMounts = this.mountsFor(instanceId, credential);
-      kernelSessionId = (await driver.openSession({ workingDirectory, toolMounts })).sessionId;
+      kernelSessionId = (await driver.openSession({ workingDirectory, toolMounts, ...(model !== undefined ? { model } : {}) })).sessionId;
       const sessionId = record.id;
       const openedKernelSession = kernelSessionId;
+      const presetAudit = plan === undefined ? {} : { preset: { kind: plan.kind, ...(plan.name ? { name: plan.name } : {}), ...(plan.revision ? { revision: plan.revision } : {}), ...(plan.draftId ? { draftId: plan.draftId } : {}), hash: presetHash!.toString('hex') } };
       // Activation and its audit commit together (spec 005 AC4): no audit, no session (cleanup below).
       await this.tx.inTenant(p.tenantId, async () => {
         if (!(await this.store.activate(p.tenantId, sessionId, openedKernelSession))) throw new DomainError('unavailable', '内核实例异常，会话创建失败，请稍后再试');
-        await this.audit.record({ type: 'session.created', tenantId: p.tenantId, actor: p.memberId, target: sessionId, after: { spaceId: input.spaceId, purpose: input.purpose } });
+        // Spec 036 AC10: serialised with retirement (for share vs for update): a retired preset never activates a session.
+        if (plan?.kind === 'published') await this.presets!.assertActiveForShare(p.tenantId, plan.presetId!);
+        await this.audit.record({ type: 'session.created', tenantId: p.tenantId, actor: p.memberId, target: sessionId, after: { spaceId: input.spaceId, purpose: input.purpose, ...presetAudit } });
       });
       await this.events.append(p.tenantId, record.id, 'session.started', { purpose: input.purpose });
       await this.mapKernelSession(instanceId, kernelSessionId, { tenantId: p.tenantId, sessionId: record.id });
-      return { ...record, kernelSessionId, status: 'active' };
+      return { ...record, kernelSessionId, status: 'active', ...(plan === undefined ? {} : { presetTitle: plan.content.title, presetRevision: plan.revision ?? null }) };
     } catch (error) {
       // Leave nothing half-created: close the kernel session, revoke the credential, free the slot.
       if (kernelSessionId) await driver.closeSession(kernelSessionId).catch(() => undefined);
@@ -669,7 +766,7 @@ export class SessionService {
     await this.closeRecord(s, '会话已关闭', p.memberId);
   }
 
-  private async closeRecord(s: SessionRecord, reason: string, actor: string): Promise<void> {
+  private async closeRecord(s: SessionRecord, reason: string, actor: string, code?: SystemCloseReason): Promise<void> {
     // Always takes effect (ADR-0016 exception): revoke + status commit; the audit rides in a savepoint.
     // Only the caller that actually moves the row to closed releases the slot (concurrent closes, expiry).
     // Revoke first, in its own transaction (it must not be rolled back with a failed status write).
@@ -677,7 +774,7 @@ export class SessionService {
     let breakGlassEnded: { id: string; reason: string } | undefined;
     const transitioned = await this.tx.inTenant(s.tenantId, async () => {
       if (!(await this.store.setStatus(s.tenantId, s.id, 'closed', [s.status]))) return false;
-      await auditOrAlert(this.audit, { type: 'session.closed', tenantId: s.tenantId, actor, target: s.id, after: { reason } }, this.log);
+      await auditOrAlert(this.audit, { type: 'session.closed', tenantId: s.tenantId, actor, target: s.id, after: code === undefined ? { reason } : { reason, code } }, this.log);
       // Spec 017 AC14: break-glass ends with the session (exception path). A failure here must not keep the session
       // open: it is alerted and the sweep ends the record (the session is no longer active).
       if (this.breakGlass !== undefined) {
@@ -706,14 +803,14 @@ export class SessionService {
    * Closes exactly these sessions (spec 017: the ones whose credentials a grant's end just revoked); later sessions are
    * untouched. Each close takes effect on its own; failures are alerted. Returns how many were closed.
    */
-  async closeSessions(tenantId: string, sessionIds: readonly string[], reason: 'grant-ended'): Promise<number> {
-    const text = reason === 'grant-ended' ? '临时授权已结束，会话已关闭' : '会话已关闭';
+  async closeSessions(tenantId: string, sessionIds: readonly string[], reason: SystemCloseReason): Promise<number> {
+    const text = SYSTEM_CLOSE_TEXT[reason];
     let closed = 0;
     for (const id of new Set(sessionIds)) {
       try {
         const s = await this.store.get(tenantId, id);
         if (s === undefined || (s.status !== 'active' && s.status !== 'starting')) continue;
-        await this.closeRecord(s, text, 'system');
+        await this.closeRecord(s, text, 'system', reason === 'grant-ended' ? undefined : reason);
         closed++;
       } catch (error) {
         this.log({ level: 'alert', event: 'session.close-failed', tenantId, sessionId: id, error: String(error) });

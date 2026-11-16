@@ -43,7 +43,10 @@ describe(`DSH ${VERSION} 安全基线`, () => {
     const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
     const root = mkdtempSync(join(tmpdir(), 'guling-dsh-dump-'));
     const reEnable = dialect.disabledRows.map((id) => ({ id, disabled: false }));
-    const files = compilePatches(dialect, profile, [reEnable]);
+    // An earlier layer that tries to re-enable every disabled row, between provider and security (the compiler has no
+    // such layer any more, spec 036; the security layer must still win over anything placed before it).
+    const [provider, security] = compilePatches(dialect, profile);
+    const files = [provider!, { name: 'patches/01-reenable.json', content: JSON.stringify(reEnable) }, { ...security!, name: 'patches/02-security.json' }];
     mkdirSync(join(root, 'patches'), { recursive: true });
     mkdirSync(join(root, 'launch'), { recursive: true });
     for (const f of files) writeFileSync(join(root, f.name), f.content);

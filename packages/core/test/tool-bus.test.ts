@@ -341,7 +341,7 @@ describe('NFR-PERF-002 单次上下文查询（规格 010 AC9）', () => {
       contexts: {
         lookup: async (hash) => {
           lookups.push(hash);
-          return found ? { ctx: { tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null }, purpose: 'clinical', spaceRoles: ['doctor'], config: config as never } : undefined;
+          return found ? { ctx: { tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null }, purpose: 'clinical', spaceRoles: ['doctor'], config: config as never, instanceTrial: false } : undefined;
         },
       },
       credentials,
@@ -630,6 +630,7 @@ async function bus17(o: { purpose?: string; config?: Record<string, unknown>; ct
         breakGlassId: null,
         breakGlassMinutes: null,
         breakGlassElapsedSeconds: null,
+        instanceTrial: false,
         ...o.ctx,
       }),
     },
@@ -847,5 +848,30 @@ describe('NFR-SEC-003 PDP 故障注入与输出校验（规格 017 AC6）', () =
     const b = await bus17({ ctx: BG, pdp: base });
     expect((await b.call('his_ward_list')).isError).toBe(false);
     expect(b.claims[0]!.scope).toBe('space');
+  });
+});
+
+describe('REQ-DP-003 preset 收窄（规格 036 AC4）', () => {
+  it('REQ-DP-003 preset 收窄 tools/list 且在 PDP 之后拒绝未启用的工具', async () => {
+    const inputs: unknown[] = [];
+    const pdp: Pdp = (input) => {
+      inputs.push(input.toolAllowlist);
+      return rulePdp(input);
+    };
+    const b = await bus17({ ctx: { presetKind: 'published', presetTools: ['his_ward_stats'] }, pdp });
+    const listed = (await b.bus.visibleTools(INSTANCE, b.credential)).map((t) => t.name);
+    expect(listed).toContain('his_ward_stats');
+    expect(listed).toContain('ask_user'); // platform tools are not governed by the allowlist, so not by a preset
+    expect(listed).not.toContain('his_id_only');
+    expect(await b.call('his_id_only')).toEqual({ isError: true, text: '本 agent 未启用此工具' });
+    expect(b.claims).toEqual([]);
+    // The PDP saw the space's own allowlist (its input is unchanged); the bus refused afterwards and says so.
+    expect(inputs.every((i) => JSON.stringify(i) === JSON.stringify({ doctor: ALL17 }))).toBe(true);
+    expect(called(b.audits).at(-1)).toMatchObject({ tool: 'his_id_only', decision: 'deny', reason: '本 agent 未启用此工具', pdpDecision: 'allow' });
+    expect(b.events.at(-1)).toMatchObject({ reason: '本 agent 未启用此工具', pdpDecision: 'allow' });
+    expect((await b.call('his_ward_stats')).isError).toBe(false);
+    // A PDP deny stays the PDP's deny (no preset reason over it).
+    const c = await bus17({ ctx: { presetKind: 'published', presetTools: ['his_ward_stats'], spaceRoles: ['nurse'] } });
+    expect((await c.call('his_ward_stats')).text).not.toBe('本 agent 未启用此工具');
   });
 });

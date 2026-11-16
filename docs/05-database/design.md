@@ -37,6 +37,17 @@ status: draft
 | 0018_service_roles | 角色：`guling_app`（缺失则创建，已有只校正属性）、`guling_dataplane`、`guling_gateway`、`guling_bao`（`CREATEROLE`，对四个服务角色 `ADMIN OPTION`、`INHERIT FALSE`、`SET FALSE`），全部 `NOINHERIT`、不能绕过 RLS，迁移不设置任何口令；`kernel_instances.model_key_version`（L1）；`ops_model_key_versions()`（只有所有者执行）；data-plane 与模型网关的列级最小授权，server 收回句柄映射、`register_handle_key`、`auth_tool_context`、`auth_model_instance` 与 `model_usage` 写权限（规格 019） |
 | 0019_envelope_encryption | 列级信封加密（规格 020，ADR-0025）：`tenant_data_keys`（两个 DEK 系列 `columns` / `handles`，版本连续、新版本退役旧版本、只经 `dek_insert` 创建并由函数自身写 `crypto.dek-created`，`reserved` 只经 `dek_reserve`；限制性 RLS 使 `guling_app` 与 `guling_backfill` 看不到 `handles` 行）、`tenant_data_key_wraps`（重新包装的历史）、`crypto_backfill_window`（回填窗口，平台元数据）；R12 十二列各加 `<列>_enc bytea`（L3 加密:是，长度约束 `NOT VALID`）、明文列改可空且服务角色不能再写入非空明文、成对约束；`sessions` / `space_grants` / `break_glass` 的 `id` 去掉默认值；回填函数（`backfill_<表>_<列>`、`backfill_audit`、`ops_backfill_window`、`ops_crypto_plaintext_counts` / `ops_crypto_pending_counts`）；`audit_break_acks` 的 `dek` 类与 `audit_checkpoints` 的 `v` 单调触发器；`crypto.*` / `data.reencrypted` 审计只经所有者函数写入；一次性角色 `guling_backfill`（`NOLOGIN`、`VALID UNTIL` 在过去，窗口内 `LOGIN` 且 `VALID UNTIL` 为截止时间）；`tenant_data_keys.wrapped` 须为完整的 Transit 格式（CHECK） |
 | 0020_drop_plaintext | 明文为零后执行：删除 12 个明文列、回填函数、窗口表与 `guling_backfill`（`drop owned` 之后若同一集群的其他数据库仍持有该角色的权限，则保留为 `NOLOGIN` 并告警：迁移输出 `WARNING`，迁移工具记为 `level: alert` 的 `migrate.warning`）；8 个必填密文列 `NOT NULL`（`NOT VALID` → `VALIDATE` → `SET NOT NULL`）；验证长度约束；`session_events` 守护恢复为拒绝一切 UPDATE；以 `answer_enc` 重建"已回答"约束（规格 020 AC9） |
+| 0021_presets | Agent 工厂 preset（规格 036，ADR-0041）：`presets`（空间内命名系列；`active` → `retired` 单向，`end_sessions_requested` 只能由假变真且只在停用时为真；`current_revision_id` 可延迟外键）、`preset_revisions`（不可变：更新只允许置空人员列，拒绝删除；审核人 ≠ 作者）、`preset_drafts`（作者独享，`published` 只读）；`sessions.preset_kind / preset_revision_id / preset_draft_id / preset_hash / preset_tools / preset_routes`（快照，插入后不可改，草稿删除时只置空 `preset_draft_id`；不存草稿标题）；`kernel_instances.trial`（L0，ADR-0043 试跑池，规格 036 先于 038 实施因此由本迁移创建）；重建 `auth_tool_context`（另返回 `preset_kind`、`preset_tools`、实例 `trial`、成员是否仍持有 developer / space_owner）；`preset_sweep_tenants()`（只返回租户 id，清扫器再逐租户在 RLS 下查询）。全部新文本列 L1、不加密（经指令通道检查后渲染进 AGENTS.md）。删除权与下线的登记推迟到 5.3 恢复（R101） |
+
+### preset 的外键（规格 036 设计第 12 节）
+
+| 外键 | 动作 |
+|---|---|
+| `sessions.preset_revision_id → preset_revisions` | restrict（会话存在时保留其版本） |
+| `sessions.preset_draft_id → preset_drafts` | set null（只置空该列） |
+| `preset_revisions.preset_id → presets` | restrict |
+| `presets.current_revision_id → preset_revisions` | 可延迟（建 preset 与首个版本同一事务） |
+| `preset_drafts.preset_id`、`preset_drafts.published_revision_id` | set null（只置空该列） |
 
 L3 自由文本列（会话标题、事件载荷）的列级加密随步骤 4.3b（规格 020，OpenBao 信封加密）落地；在此之前为明文存储，只有行级安全、按服务的列级授权（data-plane 读不到除 `tool_writes.args / result` 外的 L3 列，步骤 4.3a）与数据库网络隔离（只对 app 网段开放、`pg_hba` 按来源）作为补偿，登记为残余风险 R12（[11 风险](../02-architecture/arc42/11-risks.md)）。生产部署要求启用数据盘加密（见[运维文档](../07-operations/README.md#配置项)）。
 

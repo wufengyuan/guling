@@ -22,6 +22,12 @@ function ApprovalCard({ a, now, onDone }: { a: Approval; now: number; onDone(): 
   return (
     <div className="gl-todo" data-testid="todo">
       <div className="gl-by">{zh.byAgent}</div>
+      {/* Spec 036 AC11: which agent asks, before a write is approved. Plain text. */}
+      {a.agent ? (
+        <div className="gl-meta" data-testid="todo-agent">
+          {a.agent.trial ? zh.preset.todoTrial(a.agent.title) : zh.preset.todoAgent(a.agent.title, a.agent.revision)}
+        </div>
+      ) : null}
       <div style={{ whiteSpace: 'pre-wrap', margin: '4px 0' }}>{a.question}</div>
       {a.sensitiveHint ? <Alert type="warning" showIcon title={zh.sensitive} style={{ marginBottom: 8 }} data-testid="sensitive" /> : null}
       {a.kind === 'write' ? (

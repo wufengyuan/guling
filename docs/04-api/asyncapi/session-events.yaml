@@ -97,6 +97,7 @@ components:
           redacted: { type: integer, description: 被裁剪的字段数 }
           approvalId: { type: string, format: uuid }
           breakGlass: { type: boolean, description: 本次读工具的数据范围因紧急访问被提升（规格 017；只在提升时出现，界面显示红色"紧急访问"标签） }
+          pdpDecision: { type: string, enum: [allow, redact, deny, needs_approval], description: 工具总线在 PDP 之后改判时 PDP 的原判定（规格 036：原因"本 agent 未启用此工具"或"试跑会话不执行写操作，未创建待办"；只在改判时出现） }
     sessionRecovering: { name: session.recovering, summary: "内核实例异常，正在原地重启并恢复会话（规格 009）；非终止事件", payload: { type: object, properties: { reason: { type: string } } } }
     sessionRecovered: { name: session.recovered, summary: "会话已恢复；崩溃时进行中的一轮未完成（规格 009）；非终止事件", payload: { type: object, properties: { reason: { type: string } } } }
     sessionClosed: { name: session.closed, payload: { type: object, properties: { reason: { type: string } } } }

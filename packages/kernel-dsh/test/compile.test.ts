@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { KernelProfile } from '@guling/kernel-port';
-import { DshAdapter, compilePatches, dialectFor } from '../src/index.ts';
+import { DIALECTS, DshAdapter, compilePatches, dialectFor } from '../src/index.ts';
 
 const profile = KernelProfile.parse({
   modelGateway: { baseUrl: 'http://model-gateway:8080/v1', apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'orch', contextWindow: 131072 }, { id: 'exec' }], defaultModel: 'orch' },
@@ -9,8 +9,8 @@ const dialect = dialectFor('0.2.2-rc.1')!;
 
 describe('REQ-KER-005 DSH profile 编译', () => {
   it('puts the security layer last and disables every unsafe row there', () => {
-    const files = compilePatches(dialect, profile, [[{ id: 'tool-bash', disabled: false }]]);
-    expect(files.map((f) => f.name)).toEqual(['patches/00-provider.json', 'patches/01-preset.json', 'patches/02-security.json']);
+    const files = compilePatches(dialect, profile);
+    expect(files.map((f) => f.name)).toEqual(['patches/00-provider.json', 'patches/01-security.json']);
     const security = JSON.parse(files.at(-1)!.content) as { id: string; disabled?: boolean }[];
     for (const row of ['tool-bash', 'tool-fs', 'tool-web', 'web-fetch-http', 'tool-skill', 'skill-filesystem', 'tool-subagent', 'tool-workflow', 'tool-plugin-manager', 'session-log-deepseek']) {
       expect(security).toContainEqual({ id: row, disabled: true });
@@ -36,6 +36,35 @@ describe('REQ-KER-005 DSH profile 编译', () => {
       },
       { id: 'acp', config: { provider: 'guling', model: 'orch' } },
     ]);
+  });
+});
+
+describe('REQ-KER-005 / REQ-KER-009 preset 不产生 patch（规格 036 AC4）', () => {
+  it('REQ-KER-005 启动组合与 preset 无关', () => {
+    // A space profile, and the same space with two published presets' routes added to its model list (spec 036 4.4).
+    const withPresets = KernelProfile.parse({ ...profile, modelGateway: { ...profile.modelGateway, models: [...profile.modelGateway.models, { id: 'preset-a' }, { id: 'preset-b' }] } });
+    for (const d of DIALECTS) {
+      const a = compilePatches(d, profile);
+      const b = compilePatches(d, withPresets);
+      expect(a.map((f) => f.name), d.id).toEqual(b.map((f) => f.name));
+      // The security layer is the last patch and identical: only the provider layer's model list differs.
+      expect(a.at(-1)!.name, d.id).toMatch(/-security\.json$/);
+      expect(a.at(-1)!.content, d.id).toBe(b.at(-1)!.content);
+      expect(a[0]!.content, d.id).not.toBe(b[0]!.content);
+      const plan = (p: KernelProfile) => new DshAdapter({ version: d.versionRange[0]! }).plan({ instanceId: 'space-a-1', profile: p });
+      expect({ ...plan(profile), files: [] }, d.id).toEqual({ ...plan(withPresets), files: [] });
+    }
+    // The compiler has no preset parameter at all (no patch path for presets).
+    expect(compilePatches.length).toBe(2);
+  });
+
+  it('REQ-KER-009 方言的指令预算等于安全层 agent-instructions.maxBytes（同一常量）', () => {
+    for (const d of DIALECTS) {
+      const security = JSON.parse(compilePatches(d, profile).at(-1)!.content) as { id: string; config?: { maxBytes?: number } }[];
+      expect(d.capabilities.instructionBudgetBytes, d.id).toBe(security.find((e) => e.id === 'agent-instructions')?.config?.maxBytes);
+      expect(d.instructionDropOrder, d.id).toBe('broadest-first');
+      expect(d.instructionPrecedenceNotice, d.id).toContain('More specific instructions take precedence over broader ones');
+    }
   });
 });
 

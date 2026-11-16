@@ -33,6 +33,11 @@ export const KernelCapabilities = z.object({
   instructionFiles: z.boolean(),
   /** The driver implements `healthCheck()` (a cheap round trip that detects hung kernels). */
   healthCheck: z.boolean(),
+  /**
+   * Total bytes of the AGENTS.md chain the kernel reads (all levels, before its own labels). Absent = unknown: the
+   * platform refuses sessions that need a server-rendered instruction file (spec 036 preset sessions).
+   */
+  instructionBudgetBytes: z.number().int().positive().optional(),
 });
 export type KernelCapabilities = z.infer<typeof KernelCapabilities>;
 

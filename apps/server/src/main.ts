@@ -78,6 +78,7 @@ const { db, deps, columnKeys } = composeServices(
     envelope: { columns: secrets.dekWrapper('columns'), hmac: secrets.tenantHmac() },
     workspaceRoot: config.workspaceRoot,
     approvalTimeouts: config.approvalTimeouts,
+    presets: config.presets,
     toolBusUrl: config.toolBusUrl,
     dataPlaneInternalUrl: config.dataPlaneInternalUrl,
     serverSigningKeyPem: config.serverSigningKeyPem,
@@ -98,6 +99,9 @@ const stopDekMaintenance = await startDekMaintenance({ keyring: columnKeys, tena
 const orphans = await deps.runtime.pool.reconcileOnStartup();
 if (orphans > 0) app.log.warn({ orphans }, 'removed instances left by a previous server process');
 deps.runtime.pool.startHealthChecks();
+// Spec 036 AC10 (M3): the preset sweeper runs once before the server accepts requests, then every 60 s.
+await deps.presets.sweep().catch((error: unknown) => log({ level: 'alert', event: 'preset.retire-sweep-failed', error: String(error).slice(0, 200) }));
+deps.presets.startSweeper();
 deps.sessions.startSweeper();
 deps.approvals.startSweeper();
 // Spec 017: grant expiry and break-glass ends every 60 s (access already ends by database time; this only tidies up).

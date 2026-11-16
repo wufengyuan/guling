@@ -41,7 +41,7 @@ describe('REQ-TEN-006 REQ-TEN-007 规格 017 AC7 / AC11 空间配置', () => {
     await waitFor(() => expect(calls.some((c) => c.key === `PUT /api/admin/spaces/${SPACE}/config`)).toBe(true));
     const put = calls.find((c) => c.key === `PUT /api/admin/spaces/${SPACE}/config`)!.body as { config: Record<string, unknown> };
     expect(put.config).toMatchObject({ breakGlassMaxMinutes: 60, grantRequestsAllowed: true });
-    expect(Object.keys(put.config).toSorted()).toEqual(['breakGlassMaxMinutes', 'defaultPurpose', 'defaultScope', 'grantRequestsAllowed', 'modelRoute', 'presets', 'toolAllowlist']);
+    expect(Object.keys(put.config).toSorted()).toEqual(['breakGlassMaxMinutes', 'defaultPurpose', 'defaultScope', 'grantRequestsAllowed', 'modelRoute', 'toolAllowlist']);
     expect((await screen.findByTestId('config-refused')).textContent).toContain('租户内没有状态正常的审计员，不能开启紧急访问');
     expect(screen.queryByText('配置已被他人修改，请刷新后重试')).toBeNull(); // not mistaken for a stale revision
   });

@@ -10,6 +10,7 @@ import { approvalHandlers } from './handlers/approvals.ts';
 import { consoleHandlers, forensicErrorHandler } from './handlers/console.ts';
 import { authHandlers } from './handlers/auth.ts';
 import { oidcErrorHandler, oidcHandlers } from './handlers/oidc.ts';
+import { presetHandlers } from './handlers/presets.ts';
 import { sessionHandlers } from './handlers/sessions.ts';
 import { registerOpenApi } from './openapi-routes.ts';
 
@@ -106,7 +107,7 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
   registerOpenApi(
     app,
     loadOpenApi('internal'),
-    { ...authHandlers(deps, options), ...oidcHandlers(deps, options), ...adminHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...consoleHandlers(deps), ...accessHandlers(deps, options.sseHeartbeatMs) },
+    { ...authHandlers(deps, options), ...oidcHandlers(deps, options), ...adminHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...consoleHandlers(deps), ...accessHandlers(deps, options.sseHeartbeatMs), ...presetHandlers(deps) },
     authenticate,
     // No automatic HEAD routes on the SSO endpoints (review L5): a HEAD must not start a login or spend a code.
     { getOidcStart: { errorHandler: oidcErrorHandler, exposeHeadRoute: false }, oidcCallback: { errorHandler: oidcErrorHandler, exposeHeadRoute: false }, exportForensicPackage: { errorHandler: forensicErrorHandler } },

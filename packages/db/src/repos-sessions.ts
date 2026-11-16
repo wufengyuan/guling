@@ -14,8 +14,9 @@ interface InstanceRow {
   status: InstanceStatus;
   active_sessions: number;
   restarts: number;
+  trial: boolean;
 }
-const toInstance = (r: InstanceRow): InstanceRecord => ({ id: r.id, tenantId: r.tenant_id, routeKey: r.route_key, kernelVersion: r.kernel_version, dialect: r.dialect, host: r.host, status: r.status, activeSessions: r.active_sessions, restarts: r.restarts });
+const toInstance = (r: InstanceRow): InstanceRecord => ({ id: r.id, tenantId: r.tenant_id, routeKey: r.route_key, kernelVersion: r.kernel_version, dialect: r.dialect, host: r.host, status: r.status, activeSessions: r.active_sessions, restarts: r.restarts, trial: r.trial });
 
 export class PgInstanceStore implements InstanceStore {
   private readonly db: Database;
@@ -24,7 +25,7 @@ export class PgInstanceStore implements InstanceStore {
   }
   async insert(r: InstanceRecord): Promise<void> {
     await this.db.withTenant(r.tenantId, (tx) =>
-      tx.query('insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, status, active_sessions, restarts) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [
+      tx.query('insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, status, active_sessions, restarts, trial) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [
         r.id,
         r.tenantId,
         r.routeKey,
@@ -34,6 +35,7 @@ export class PgInstanceStore implements InstanceStore {
         r.status,
         r.activeSessions,
         r.restarts,
+        r.trial === true,
       ]),
     );
   }
@@ -90,8 +92,16 @@ interface SessionRow {
   bg_id?: string | null;
   bg_expires_at?: Date | null;
   bg_used?: boolean;
+  preset_kind: 'published' | 'draft' | null;
+  preset_revision_id: string | null;
+  preset_draft_id: string | null;
+  preset_hash: Buffer | null;
+  preset_tools: string[] | null;
+  preset_routes: { orchestrator?: string; executor?: string } | null;
+  preset_title?: string | null;
+  preset_revision?: number | null;
 }
-const SESSION_COLS = 'id, tenant_id, space_id, member_id, instance_id, kernel_session_id, purpose, preset, status, title, title_enc, created_at, expires_at';
+const SESSION_COLS = 'id, tenant_id, space_id, member_id, instance_id, kernel_session_id, purpose, preset, status, title, title_enc, created_at, expires_at, preset_kind, preset_revision_id, preset_draft_id, preset_hash, preset_tools, preset_routes';
 const toSession = (r: SessionRow): SessionRecord => ({
   id: r.id,
   tenantId: r.tenant_id,
@@ -105,6 +115,13 @@ const toSession = (r: SessionRow): SessionRecord => ({
   title: r.title,
   createdAt: r.created_at,
   expiresAt: r.expires_at,
+  presetKind: r.preset_kind,
+  presetRevisionId: r.preset_revision_id,
+  presetDraftId: r.preset_draft_id,
+  presetHash: r.preset_hash,
+  presetTools: r.preset_tools,
+  presetRoutes: r.preset_routes,
+  ...(r.preset_title === undefined ? {} : { presetTitle: r.preset_title ?? null, presetRevision: r.preset_revision ?? null }),
   ...(r.bg_used === undefined ? {} : { breakGlass: r.bg_id ? { id: r.bg_id, expiresAt: r.bg_expires_at! } : null, breakGlassUsed: r.bg_used === true }),
 });
 /** Session columns plus its break-glass state (spec 017 AC15), for the reads that build the Session DTO. */
@@ -139,26 +156,48 @@ export class PgSessionStore implements SessionStore {
   private cols(alias?: string): string {
     return SESSION_COLS.split(', ').map((c) => (c === 'title' ? this.crypto.plain('title', 'text', alias) : alias ? `${alias}.${c}` : c)).join(', ');
   }
+  /**
+   * Spec 036 AC11: the preset title is joined at read — the revision's, or the draft's when the session's member is its
+   * author (sessions are only ever read by their owner; the row stores no title).
+   */
   private select(): string {
-    return SESSION_BG_SELECT.replace(SESSION_COLS.split(', ').map((c) => `ss.${c}`).join(', '), this.cols('ss'));
+    return SESSION_BG_SELECT.replace(SESSION_COLS.split(', ').map((c) => `ss.${c}`).join(', '), this.cols('ss')).replace(
+      '\n  from sessions ss\n',
+      `, coalesce(pr.title, pd.title) as preset_title, pr.revision as preset_revision
+  from sessions ss
+  left join preset_revisions pr on pr.tenant_id = ss.tenant_id and pr.id = ss.preset_revision_id
+  left join preset_drafts pd on pd.tenant_id = ss.tenant_id and pd.id = ss.preset_draft_id and pd.author_id = ss.member_id
+`,
+    );
   }
   /** Decrypts the title (session-scoped key, row key = session id); a decryption failure fails the whole read. */
   private async toRecord(r: SessionRow): Promise<SessionRecord> {
     const title = await this.crypto.open<string>(r.tenant_id, COLUMNS.sessionTitle, rowKeys.id(r.id), r.id, r.title_enc, r.title);
     return toSession({ ...r, title });
   }
-  async insert(r: Omit<SessionRecord, 'createdAt' | 'expiresAt' | 'kernelSessionId' | 'status' | 'title'>): Promise<SessionRecord> {
+  async insert(r: Omit<SessionRecord, 'createdAt' | 'expiresAt' | 'kernelSessionId' | 'status' | 'title'> & { expiresAt?: Date }): Promise<SessionRecord> {
     await this.crypto.ready();
     const { rows } = await this.db.withTenant(r.tenantId, (tx) =>
-      tx.query<SessionRow>(`insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, preset) values ($1,$2,$3,$4,$5,$6,$7) returning ${this.cols()}`, [
-        r.id,
-        r.tenantId,
-        r.spaceId,
-        r.memberId,
-        r.instanceId,
-        r.purpose,
-        r.preset,
-      ]),
+      tx.query<SessionRow>(
+        `insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, preset, preset_kind, preset_revision_id, preset_draft_id, preset_hash, preset_tools, preset_routes, expires_at)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, coalesce($14::timestamptz, now() + interval '7 days')) returning ${this.cols()}`,
+        [
+          r.id,
+          r.tenantId,
+          r.spaceId,
+          r.memberId,
+          r.instanceId,
+          r.purpose,
+          r.preset,
+          r.presetKind ?? null,
+          r.presetRevisionId ?? null,
+          r.presetDraftId ?? null,
+          r.presetHash ?? null,
+          r.presetTools ?? null,
+          r.presetRoutes === undefined || r.presetRoutes === null ? null : JSON.stringify(r.presetRoutes),
+          r.expiresAt ?? null,
+        ],
+      ),
     );
     return toSession(rows[0]!);
   }
@@ -308,7 +347,18 @@ interface ApprovalRow {
   created_at: Date;
   expires_at: Date;
   decided_at: Date | null;
+  agent?: { title: string; revision: number | null; trial: boolean } | null;
 }
+
+/**
+ * Spec 036 AC11: the originating session's agent and version, so a member sees which agent asks before approving. The
+ * draft title is joined only for the session's own member (its author); approvals are listed for that member only.
+ */
+const APPROVAL_AGENT = `(select json_build_object('title', coalesce(pr.title, pd.title, '已删除的草稿'), 'revision', pr.revision, 'trial', s.preset_kind = 'draft')
+    from sessions s
+    left join preset_revisions pr on pr.tenant_id = s.tenant_id and pr.id = s.preset_revision_id
+    left join preset_drafts pd on pd.tenant_id = s.tenant_id and pd.id = s.preset_draft_id and pd.author_id = s.member_id
+   where s.tenant_id = approvals.tenant_id and s.id = approvals.session_id and s.preset_kind is not null) as agent`;
 
 export class PgApprovalStore implements ApprovalStore {
   private readonly db: Database;
@@ -380,9 +430,9 @@ export class PgApprovalStore implements ApprovalStore {
   async listByMember(tenantId: string, memberId: string, status: ApprovalStatus, limit: number): Promise<ApprovalRecord[]> {
     await this.crypto.ready();
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<ApprovalRow>(`select ${this.cols} from approvals where member_id = $1 and status = $2 order by created_at desc limit $3`, [memberId, status, limit]),
+      tx.query<ApprovalRow>(`select ${this.cols}, ${APPROVAL_AGENT} from approvals where member_id = $1 and status = $2 order by created_at desc limit $3`, [memberId, status, limit]),
     );
-    return Promise.all(rows.map((r) => this.toRecord(r)));
+    return Promise.all(rows.map(async (r) => ({ ...(await this.toRecord(r)), agent: r.agent ?? null })));
   }
   /** The answer is written once (M7): only while neither its plaintext nor its ciphertext is set. */
   async resolve(tenantId: string, id: string, status: ApprovalStatus, decidedBy: string | null, answer: string | null, beforeDeadline = false): Promise<ApprovalRecord | undefined> {

@@ -49,6 +49,7 @@ beforeAll(async () => {
         purpose,
         spaceRoles: ['member'],
         config: { toolAllowlist: { member: TOOLS }, defaultScope: 'space' },
+        instanceTrial: false,
       }),
     },
     credentials: { verify: refuse } as never,

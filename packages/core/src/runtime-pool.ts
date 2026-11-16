@@ -17,7 +17,12 @@ export interface InstanceRecord {
   status: InstanceStatus;
   activeSessions: number;
   restarts: number;
+  /** Trial-pool instance (ADR-0043): hosts trial sessions only. Absent = false. */
+  trial?: boolean;
 }
+
+/** Routing dimension (ADR-0043): '' = space instances, 'trial' = the trial pool. */
+export type InstancePool = '' | 'trial';
 
 export interface InstanceStore {
   insert(record: InstanceRecord): Promise<void>;
@@ -71,6 +76,12 @@ export interface PoolOptions {
   /** A crash sooner than this after the instance became ready counts towards the crash streak. */
   stableMs?: number;
   log?: (event: Record<string, unknown>) => void;
+  /** ADR-0043 / spec 038: live trial-pool instances at most (TRIAL_MAX_INSTANCES, default 2). */
+  trialMaxInstances?: number;
+  /** A trial instance without sessions this long is stopped and its directory (state included) removed (default 5 min). */
+  trialIdleMs?: number;
+  /** After a trial instance is given up, its route is not restarted and refuses new sessions this long (default 5 min). */
+  trialCooldownMs?: number;
 }
 
 interface Live {
@@ -90,12 +101,15 @@ interface Live {
   crashStreak: number;
   readySince: number;
   drainRequested: boolean;
+  /** Since when the instance has had no session (trial idle stop). */
+  idleSince: number;
 }
 
 const MAX_CRASH_STREAK = 3;
 
-export function routeKeyOf(tenantId: string, kernelVersion: string, profile: KernelProfile): string {
-  return createHash('sha256').update(JSON.stringify([tenantId, kernelVersion, profile])).digest('hex');
+/** The pool is part of the key; the default pool keeps the key unchanged (spec 038 design 6). */
+export function routeKeyOf(tenantId: string, kernelVersion: string, profile: KernelProfile, pool: InstancePool = ''): string {
+  return createHash('sha256').update(JSON.stringify(pool === '' ? [tenantId, kernelVersion, profile] : [tenantId, kernelVersion, profile, pool])).digest('hex');
 }
 
 export function instanceIdOf(tenantId: string, routeKey: string): string {
@@ -130,6 +144,11 @@ export class RuntimePool {
   private readonly eventListeners: ((instanceId: string, event: HarnessEvent) => void)[] = [];
   private healthTimer: NodeJS.Timeout | undefined;
   private stopped = false;
+  private readonly trialMax: number;
+  private readonly trialIdleMs: number;
+  private readonly trialCooldownMs: number;
+  /** Trial routes given up: route key → until (ms). */
+  private readonly cooldowns = new Map<string, number>();
 
   constructor(
     deps: {
@@ -156,6 +175,9 @@ export class RuntimePool {
     this.relaunchTimeoutMs = options.relaunchTimeoutMs ?? 20_000;
     this.stableMs = options.stableMs ?? 60_000;
     this.log = options.log ?? (() => undefined);
+    this.trialMax = options.trialMaxInstances ?? 2;
+    this.trialIdleMs = options.trialIdleMs ?? 5 * 60_000;
+    this.trialCooldownMs = options.trialCooldownMs ?? 5 * 60_000;
   }
 
   /** The process may still run (and hold the model key): never silent; retried on later health rounds. */
@@ -265,13 +287,21 @@ export class RuntimePool {
    * Reserves one session slot on a ready instance for (tenant, kernel version, profile); starts one if none has
    * room. Instances are never shared across tenants (the tenant is part of the route key and of the record).
    */
-  async acquire(tenantId: string, kernelVersion: string, profile: KernelProfile): Promise<{ instanceId: string; driver: KernelDriver }> {
-    const routeKey = routeKeyOf(tenantId, kernelVersion, profile);
+  async acquire(tenantId: string, kernelVersion: string, profile: KernelProfile, pool: InstancePool = ''): Promise<{ instanceId: string; driver: KernelDriver }> {
+    const routeKey = routeKeyOf(tenantId, kernelVersion, profile, pool);
+    const trial = pool === 'trial';
     return this.withRouteLock(routeKey, async () => {
       const candidates = [...this.live.values()]
-        .filter((l) => l.record.tenantId === tenantId && l.record.routeKey === routeKey && l.record.status === 'ready' && l.record.activeSessions < this.max)
+        .filter((l) => l.record.tenantId === tenantId && l.record.routeKey === routeKey && l.record.status === 'ready' && l.record.activeSessions < this.max && (l.record.trial === true) === trial)
         .toSorted((a, b) => a.record.activeSessions - b.record.activeSessions);
-      const chosen = candidates[0] ?? (await this.start(tenantId, kernelVersion, routeKey, profile, 0));
+      if (candidates[0] === undefined && trial) {
+        // ADR-0043: bounded trial pool, no fallback to space instances; a given-up trial route cools down.
+        const until = this.cooldowns.get(routeKey);
+        const cooling = until !== undefined && until > this.clock.now().getTime();
+        const running = [...this.live.values()].filter((l) => l.record.trial === true).length;
+        if (cooling || running >= this.trialMax) throw new DomainError('unavailable', '试跑实例暂不可用，请稍后再试', { publicCode: 'trial-unavailable' });
+      }
+      const chosen = candidates[0] ?? (await this.start(tenantId, kernelVersion, routeKey, profile, 0, trial));
       chosen.record.activeSessions++;
       await this.store.setSessions(tenantId, chosen.record.id, chosen.record.activeSessions);
       return { instanceId: chosen.record.id, driver: chosen.driver };
@@ -283,15 +313,16 @@ export class RuntimePool {
     const l = this.live.get(instanceId);
     if (l === undefined || l.record.tenantId !== tenantId) return;
     l.record.activeSessions = Math.max(0, l.record.activeSessions - 1);
+    if (l.record.activeSessions === 0) l.idleSince = this.clock.now().getTime();
     await this.store.setSessions(tenantId, instanceId, l.record.activeSessions);
     if (l.record.status === 'draining' && l.record.activeSessions === 0 && l.recovering === undefined) await this.stop(l, 'stopped');
   }
 
-  private async start(tenantId: string, kernelVersion: string, routeKey: string, profile: KernelProfile, restarts: number): Promise<Live> {
+  private async start(tenantId: string, kernelVersion: string, routeKey: string, profile: KernelProfile, restarts: number, trial = false): Promise<Live> {
     const binding = this.kernels.resolve(kernelVersion);
     if (binding === undefined) throw new DomainError('invalid', `内核版本 ${kernelVersion} 不可用`);
     const id = instanceIdOf(tenantId, routeKey);
-    const record: InstanceRecord = { id, tenantId, routeKey, kernelVersion, dialect: binding.adapter.descriptor.dialect, host: binding.host, status: 'starting', activeSessions: 0, restarts };
+    const record: InstanceRecord = { id, tenantId, routeKey, kernelVersion, dialect: binding.adapter.descriptor.dialect, host: binding.host, status: 'starting', activeSessions: 0, restarts, trial };
     await this.store.insert(record);
     let plan: LaunchPlan;
     let channel: StdioChannel;
@@ -323,6 +354,7 @@ export class RuntimePool {
       crashStreak: 0,
       readySince: this.clock.now().getTime(),
       drainRequested: false,
+      idleSince: this.clock.now().getTime(),
     };
     this.live.set(id, live);
     this.launching.delete(id);
@@ -435,6 +467,7 @@ export class RuntimePool {
   private async giveUp(l: Live, reason: string): Promise<void> {
     if (!this.live.has(l.record.id)) return; // shutdown already stopped it
     this.log({ level: 'alert', event: 'instance.recover-gave-up', tenantId: l.record.tenantId, instanceId: l.record.id, reason });
+    if (l.record.trial === true) this.cooldowns.set(l.record.routeKey, this.clock.now().getTime() + this.trialCooldownMs);
     await this.stop(l, 'failed');
     await this.notifyFailure(l.record.tenantId, l.record.id);
   }
@@ -455,7 +488,9 @@ export class RuntimePool {
     this.log({ event: 'instance.failed', tenantId: l.record.tenantId, instanceId: l.record.id, reason });
     await this.stop(l, 'failed');
     await this.notifyFailure(l.record.tenantId, l.record.id);
-    if (hadSessions && !this.stopped) void this.restartRoute(l, 0);
+    // ADR-0043: a failed trial instance is not restarted; its route cools down.
+    if (l.record.trial === true) this.cooldowns.set(l.record.routeKey, this.clock.now().getTime() + this.trialCooldownMs);
+    else if (hadSessions && !this.stopped) void this.restartRoute(l, 0);
   }
 
   private async restartRoute(l: Live, attempt: number): Promise<void> {
@@ -484,6 +519,7 @@ export class RuntimePool {
 
   private async checkHealthRound(): Promise<void> {
     await this.retryPending();
+    await this.stopIdleTrials();
     await Promise.all(
       [...this.live.values()].map(async (l) => {
         const binding = this.kernels.resolve(l.record.kernelVersion);
@@ -516,6 +552,19 @@ export class RuntimePool {
     );
   }
 
+  /** ADR-0043: trial instances idle for trialIdleMs are stopped; removal deletes the instance directory, state included. */
+  async stopIdleTrials(): Promise<number> {
+    const now = this.clock.now().getTime();
+    let stopped = 0;
+    for (const l of Array.from(this.live.values())) {
+      if (l.record.trial !== true || l.record.activeSessions > 0 || l.recovering !== undefined || l.record.status !== 'ready' || now - l.idleSince < this.trialIdleMs) continue;
+      this.log({ event: 'instance.trial-idle-stopped', tenantId: l.record.tenantId, instanceId: l.record.id });
+      await this.stop(l, 'stopped');
+      stopped++;
+    }
+    return stopped;
+  }
+
   startHealthChecks(): void {
     this.healthTimer ??= setInterval(() => void this.checkHealth(), this.healthIntervalMs);
     this.healthTimer.unref();
@@ -540,7 +589,8 @@ export class RuntimePool {
   /** Drains ready instances of a tenant whose route key no space maps to any more (config or kernel change). */
   async reconcileRoutes(tenantId: string, liveRouteKeys: ReadonlySet<string>): Promise<void> {
     for (const l of Array.from(this.live.values())) {
-      if (l.record.tenantId === tenantId && l.record.status === 'ready' && !liveRouteKeys.has(l.record.routeKey)) await this.drain(tenantId, l.record.id);
+      // Trial instances are keyed by draft routes and the pool, not by a space profile: they stop when idle instead.
+      if (l.record.tenantId === tenantId && l.record.status === 'ready' && l.record.trial !== true && !liveRouteKeys.has(l.record.routeKey)) await this.drain(tenantId, l.record.id);
     }
   }
 

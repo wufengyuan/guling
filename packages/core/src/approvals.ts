@@ -30,9 +30,11 @@ export interface ApprovalRecord {
   createdAt: Date;
   expiresAt: Date;
   decidedAt: Date | null;
+  /** Spec 036 AC11: the agent (preset) of the originating session, joined at read; null for default sessions. */
+  agent?: { title: string; revision: number | null; trial: boolean } | null;
 }
 
-export type NewApproval = Omit<ApprovalRecord, 'status' | 'answer' | 'decidedBy' | 'createdAt' | 'decidedAt'>;
+export type NewApproval = Omit<ApprovalRecord, 'status' | 'answer' | 'decidedBy' | 'createdAt' | 'decidedAt' | 'agent'>;
 
 export interface ApprovalStore {
   /**

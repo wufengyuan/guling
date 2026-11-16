@@ -1,7 +1,7 @@
 // Wires PostgreSQL-backed services and the kernel runtime. Used by main.ts and isolation tests.
 // This file is a composition root: it may register kernel adapters (dependency rule apps-not-depend-on-kernel-dsh).
-import { createPublicKey, generateKeyPairSync, type KeyObject } from 'node:crypto';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { createPublicKey, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto';
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
@@ -21,6 +21,7 @@ import {
   InstructionService,
   LocalIdentityProvider,
   OidcLoginService,
+  PresetService,
   RateLimiter,
   RuntimePool,
   SessionService,
@@ -77,6 +78,7 @@ import {
   PgWebSessionStore,
   ColumnCrypto,
   PgDekStore,
+  PgPresetStore,
   type DbConfig,
 } from '@guling/db';
 import { FileDekWrapper, FileTenantHmac } from '@guling/secrets';
@@ -115,6 +117,28 @@ export const nodeWorkspaceFs: WorkspaceFs = {
   ensureDir: async (p) => void (await mkdir(p, { recursive: true, mode: 0o755 })),
   writeFile: (p, c) => writeFile(p, c, { mode: 0o644 }),
   removeFile: (p) => rm(p, { force: true }),
+  readFile: async (p) => {
+    try {
+      return await readFile(p, 'utf8');
+    } catch (error) {
+      if ((error as { code?: string }).code === 'ENOENT') return undefined;
+      throw error;
+    }
+  },
+  // Spec 036 AC5: temporary file in the same directory, then rename — a reader never sees a half-written file.
+  writeFileAtomic: async (p, c) => {
+    const tmp = `${p}.${randomBytes(6).toString('hex')}.tmp`;
+    await writeFile(tmp, c, { mode: 0o644, flag: 'wx' });
+    await rename(tmp, p);
+  },
+  listDirs: async (p) => {
+    const entries = await readdir(p, { withFileTypes: true }).catch((error: unknown) => {
+      if ((error as { code?: string }).code === 'ENOENT') return [];
+      throw error;
+    });
+    return Promise.all(entries.filter((e) => e.isDirectory()).map(async (e) => ({ name: e.name, mtimeMs: (await stat(join(p, e.name))).mtimeMs })));
+  },
+  removeDir: (p) => rm(p, { recursive: true, force: true }),
 };
 
 /**
@@ -164,6 +188,8 @@ export interface RuntimeConfig {
   envelope?: { columns: DekWrapper; hmac: TenantHmac };
   /** Override adapters (tests use the fake kernel). */
   adapterFor?: (version: string) => KernelAdapter;
+  /** Spec 036 / ADR-0043: trial pool limits and the preset budget margin (defaults when absent). */
+  presets?: { trialMaxInstances?: number; trialIdleMinutes?: number; trialSessionTtlHours?: number; budgetMarginBytes?: number };
   fs?: WorkspaceFs;
 }
 
@@ -312,18 +338,32 @@ export function composeServices(
       kernels,
       instanceSecrets: instanceModelSecrets(runtime.modelTokens, instanceStore),
     },
-    { ...overrides.pool, log },
+    {
+      ...(runtime.presets?.trialMaxInstances !== undefined ? { trialMaxInstances: runtime.presets.trialMaxInstances } : {}),
+      ...(runtime.presets?.trialIdleMinutes !== undefined ? { trialIdleMs: runtime.presets.trialIdleMinutes * 60_000 } : {}),
+      ...overrides.pool,
+      log,
+    },
   );
   const instructionStore = new PgInstructionStore(db);
   // Spec 013 AC3: the space's model route names (catalog names) are the model ids the kernel sends to the gateway.
   const spaceConfigs = new PgSpaceConfigStore(db);
-  const profileFor = async (tenantId: string, spaceId: string) => {
+  const presetStore = new PgPresetStore(db);
+  /**
+   * Spec 036 4.4: the space routes, then the sorted, de-duplicated routes of the space's active presets and any extra
+   * (trial draft) routes; the default model stays the space orchestrator. Publishing or retiring a preset with new
+   * routes changes the route key (new sessions go to a new instance, R86).
+   */
+  const profileFor = async (tenantId: string, spaceId: string, extraRoutes: readonly string[] = []) => {
     const raw = await spaceConfigs.read(tenantId, spaceId);
     const route = raw === undefined ? {} : spaceConfigOf(raw.raw).modelRoute;
-    const ids = [...new Set([route.orchestrator ?? DEFAULT_MODEL, route.executor].filter((n): n is string => n !== undefined))];
+    const orchestrator = route.orchestrator ?? DEFAULT_MODEL;
+    const presetRoutes = await presetStore.activeRevisions(tenantId, spaceId).then((rs) => rs.flatMap((r) => [r.content.routes.orchestrator, r.content.routes.executor]));
+    const rest = [...new Set([route.executor, ...presetRoutes, ...extraRoutes].filter((n): n is string => n !== undefined && n !== orchestrator))].toSorted();
+    const ids = [orchestrator, ...rest];
     if (ids.some((id) => id !== DEFAULT_MODEL && !MODEL_NAME.test(id))) throw new DomainError('invalid', '空间的模型路由无效');
     return KernelProfile.parse({
-      modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: ids.map((id) => ({ id, contextWindow: 131072 })), defaultModel: ids[0]! },
+      modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: ids.map((id) => ({ id, contextWindow: 131072 })), defaultModel: orchestrator },
     });
   };
   const kernelVersionFor = async (tenantId: string, spaceId: string) => {
@@ -331,13 +371,14 @@ export function composeServices(
     return space?.kernelVersion ?? kernels.productionVersion();
   };
   const sessionStore = new PgSessionStore(db, columns);
+  const workspace = new WorkspaceService(runtime.workspaceRoot, runtime.fs ?? nodeWorkspaceFs, instructionStore, { log, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) });
   const sessions = new SessionService({
     audit,
     tx,
     pool,
     kernels,
     tenancy,
-    workspace: new WorkspaceService(runtime.workspaceRoot, runtime.fs ?? nodeWorkspaceFs, instructionStore),
+    workspace,
     credentials,
     store: sessionStore,
     events: new EventLog(new PgEventStore(db, columns), log),
@@ -350,8 +391,26 @@ export function composeServices(
       kernelVersionFor,
       credentialHeader: CREDENTIAL_HEADER,
       toolBusUrl: runtime.toolBusUrl,
+      ...(runtime.presets?.trialSessionTtlHours !== undefined ? { trialSessionTtlHours: runtime.presets.trialSessionTtlHours } : {}),
     },
   });
+  // Spec 036: presets. Session creation resolves them; the preset service closes sessions through the session service.
+  const presets = new PresetService({
+    store: presetStore,
+    configs: spaceConfigs,
+    models: new PgModelCatalogStore(db),
+    instructions: instructionStore,
+    tenancy,
+    audit,
+    tx,
+    log,
+    capabilitiesFor: async (tenantId, spaceId) => kernels.resolve(await kernelVersionFor(tenantId, spaceId))?.adapter.capabilities,
+  });
+  sessions.attachPresets(presets);
+  presets.attach(sessions, workspace);
+  tenancy.onSpaceRolesChanged((tenantId, spaceId, memberId, roles) =>
+    presets.onSpaceRolesChanged(tenantId, spaceId, memberId, roles).catch((error: unknown) => log({ level: 'alert', event: 'preset.trial-close-failed', tenantId, error: String(error).slice(0, 200) })),
+  );
   // Registered here, before main's reconcileOnStartup(): interrupted sessions also cancel their to-dos.
   const signer = Ed25519TokenSigner.fromPem(SERVER_KID, runtime.serverSigningKeyPem, createPublicKey(runtime.serverSigningKeyPem).export({ type: 'spki', format: 'pem' }).toString());
   const writes = new PgToolWriteStore(db, columns);
@@ -445,6 +504,7 @@ export function composeServices(
       webSessions,
       tenancy,
       sessions,
+      presets,
       approvals,
       credentials,
       instructions: new InstructionService(instructionStore, { audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),

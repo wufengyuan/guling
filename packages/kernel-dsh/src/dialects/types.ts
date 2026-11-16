@@ -50,6 +50,14 @@ export interface DshDialect {
   providerLayer(profile: KernelProfile): PatchEntry[];
   /** Security layer (ADR-0014): always the LAST patch. */
   securityLayer(profile: KernelProfile): PatchEntry[];
+  /**
+   * Expected kernel behaviour of the AGENTS.md chain, pinned by contract tests (spec 036 AC4, R83). Business code never
+   * branches on these: a DSH upgrade that changes either fails kernel:check, and the preset render layout and budget
+   * margin must be reviewed.
+   */
+  instructionPrecedenceNotice: string;
+  /** Over budget, the kernel drops whole levels starting from the broadest (tenant) one. */
+  instructionDropOrder: 'broadest-first';
   /** Rows disabled by the security layer. */
   disabledRows: readonly string[];
   /** Rows reviewed and deliberately left enabled (kernel:check stops flagging them as new). */

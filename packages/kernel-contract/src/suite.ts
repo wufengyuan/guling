@@ -172,6 +172,39 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
       expect(p).not.toContain('OUTSIDE-MARKER-CONTRACT');
     });
 
+    it('REQ-KER-009 preset 加入运行中的实例且不影响已有会话', async () => {
+      // Spec 036 AC4: a preset session's working directory is a sibling of the member directory holding ONE
+      // server-rendered AGENTS.md. Both directories are created after the instance started; observed at the model end.
+      const presetDir = (tag: string, sentinel: string) => {
+        const dir = join(rig.workspace, 's-a', `u1~p${tag}`);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'AGENTS.md'), `# 本会话所用 agent\n${sentinel}\n# 平台规则（最后）\nPLATFORM-CLOSING-CONTRACT`);
+        return dir;
+      };
+      const before = rig.events.filter((e) => e.type === 'instance.exited').length;
+      const a = await rig.driver.openSession({ workingDirectory: presetDir(randomBytes(4).toString('hex'), 'PRESET-X-SENTINEL'), toolMounts: [] });
+      await rig.driver.prompt(a.sessionId, '[[say:hot-a1]] hot-a1');
+      const b = await rig.driver.openSession({ workingDirectory: presetDir(randomBytes(4).toString('hex'), 'PRESET-Y-SENTINEL'), toolMounts: [] });
+      await rig.driver.prompt(b.sessionId, '[[say:hot-b1]] hot-b1');
+      await rig.driver.prompt(a.sessionId, '[[say:hot-a2]] hot-a2');
+      const seen = (needle: string) => JSON.stringify(lastRequestFor(rig.sim, needle)?.body);
+      for (const marker of ['hot-a1', 'hot-a2']) {
+        expect(seen(marker), marker).toContain('PRESET-X-SENTINEL');
+        expect(seen(marker), marker).not.toContain('PRESET-Y-SENTINEL');
+      }
+      expect(seen('hot-b1')).toContain('PRESET-Y-SENTINEL');
+      expect(seen('hot-b1')).not.toContain('PRESET-X-SENTINEL');
+      // The chain is tenant, space and the one merged file: the member directory (not on the chain) is never read.
+      expect(seen('hot-b1')).toContain('TENANT-RULE-CONTRACT');
+      expect(seen('hot-b1')).toContain('SPACE-RULE-CONTRACT');
+      expect(seen('hot-b1')).not.toContain('USER1-PREF-CONTRACT');
+      // Same instance, same session: A's history continues (no restart), and the instance never exited.
+      expect(seen('hot-a2')).toContain('hot-a1');
+      expect(rig.events.filter((e) => e.type === 'instance.exited').length).toBe(before);
+      await rig.driver.closeSession(a.sessionId);
+      await rig.driver.closeSession(b.sessionId);
+    });
+
     it('REQ-KER-001 取消进行中的回合', async () => {
       const s = await rig.driver.openSession({ workingDirectory: userDir('u1'), toolMounts: rig.mount(newCredential()) });
       const pending = rig.driver.prompt(s.sessionId, `[[call:${factory.adapter.mountedToolName(MOUNT, 'slow')} {"ms":20000}]]`);

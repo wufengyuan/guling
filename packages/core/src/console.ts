@@ -6,7 +6,8 @@ import { DomainError } from './errors.ts';
 import type { Purpose } from './sessions.ts';
 
 export interface SpaceConfig {
-  presets: string[];
+  /** Deprecated (spec 036 AC9): accepted, ignored and no longer stored; the available set is the published presets. */
+  presets?: string[];
   modelRoute: { orchestrator?: string; executor?: string };
   toolAllowlist: Record<string, string[]>;
   defaultScope: 'own' | 'space';
@@ -17,7 +18,7 @@ export interface SpaceConfig {
   grantRequestsAllowed: boolean;
 }
 
-export const DEFAULT_SPACE_CONFIG: SpaceConfig = { presets: [], modelRoute: {}, toolAllowlist: {}, defaultScope: 'own', defaultPurpose: 'clinical', breakGlassMaxMinutes: 0, grantRequestsAllowed: false };
+export const DEFAULT_SPACE_CONFIG: SpaceConfig = { modelRoute: {}, toolAllowlist: {}, defaultScope: 'own', defaultPurpose: 'clinical', breakGlassMaxMinutes: 0, grantRequestsAllowed: false };
 
 /** Upper bound of `breakGlassMaxMinutes` (spec 017 AC11). */
 export const BREAK_GLASS_MAX_MINUTES = 240;
@@ -140,6 +141,8 @@ const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every
 function normaliseConfig(raw: Record<string, unknown>): SpaceConfig {
   const c = { ...DEFAULT_SPACE_CONFIG, ...raw } as SpaceConfig & Record<string, unknown>;
   for (const key of RESERVED) delete c[key];
+  // Spec 036 AC9: the deprecated `presets` list is dropped (never stored again, never read).
+  delete c.presets;
   const route = (c.modelRoute ?? {}) as Record<string, unknown>;
   const modelRoute: SpaceConfig['modelRoute'] = {
     ...(typeof route.orchestrator === 'string' ? { orchestrator: route.orchestrator } : {}),
@@ -151,7 +154,6 @@ function normaliseConfig(raw: Record<string, unknown>): SpaceConfig {
     toolAllowlist[role] = [...tools];
   }
   return {
-    presets: isStringArray(c.presets) ? [...c.presets] : [],
     modelRoute,
     toolAllowlist,
     defaultScope: c.defaultScope,
@@ -170,7 +172,7 @@ export function spaceConfigOf(raw: Record<string, unknown>): SpaceConfig {
  * The server does not know the gateway's backend declarations (spec 013): anything flagged egress, or any backend
  * that is not one of the in-domain kinds, may leave the domain.
  */
-const possiblyEgress = (m: { egress: boolean; backend: ModelEntry['backend'] }) => m.egress || (m.backend !== 'sim' && m.backend !== 'ollama');
+export const possiblyEgress = (m: { egress: boolean; backend: ModelEntry['backend'] }): boolean => m.egress || (m.backend !== 'sim' && m.backend !== 'ollama');
 
 const changedKeys = (before: SpaceConfig, after: SpaceConfig): string[] =>
   (Object.keys(DEFAULT_SPACE_CONFIG) as (keyof SpaceConfig)[]).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));

@@ -38,7 +38,7 @@ export function adminHandlers(deps: ServerDeps): Record<string, Handler> {
     listInstances: async (req) => {
       const { principal } = requireCtx(req);
       authorize(principal, 'instance.list');
-      return (await deps.runtime.pool.list(principal.tenantId)).map((i) => ({ id: i.id, kernelVersion: i.kernelVersion, dialect: i.dialect, status: i.status, activeSessions: i.activeSessions }));
+      return (await deps.runtime.pool.list(principal.tenantId)).map((i) => ({ id: i.id, kernelVersion: i.kernelVersion, dialect: i.dialect, status: i.status, activeSessions: i.activeSessions, trial: i.trial === true }));
     },
     async restartInstance(req: FastifyRequest, reply: FastifyReply) {
       const { principal } = requireCtx(req);

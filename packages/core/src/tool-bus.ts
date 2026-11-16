@@ -8,6 +8,7 @@ import { CREDENTIAL_PATTERN, type CredentialContext, type CredentialService } fr
 import type { HandleService } from './entity-handles.ts';
 import { inspectValue, type GuardOptions, type InjectionHit } from './injection-guard.ts';
 import { DomainError } from './errors.ts';
+import { TRIAL_BUILTIN_REFUSED_TEXT, TRIAL_WRITE_SKIPPED_TEXT, trialActionOf } from './presets/trial-builtin-behaviour.ts';
 import type { Purpose, SessionStore } from './sessions.ts';
 import type { TenancyService } from './tenancy.ts';
 import { DATA_LEVELS, DECISION_KINDS, identifyingArgsOf, REASON, redact, rulePdp, type Decision, type DecisionKind, type Pdp, type ToolDescriptor } from './tool-policy.ts';
@@ -66,6 +67,13 @@ export interface ToolContext {
   breakGlassMinutes?: number | null;
   /** Computed by the database. */
   breakGlassElapsedSeconds?: number | null;
+  /** Spec 036: the session's preset kind and tool snapshot (null = no narrowing). */
+  presetKind?: 'published' | 'draft' | null;
+  presetTools?: string[] | null;
+  /** ADR-0043: the credential's instance is a trial-pool instance. Absent = unknown (a trial session is refused). */
+  instanceTrial?: boolean;
+  /** The session member still holds developer / space_owner through space_members (trial sessions re-check it). */
+  presetAuthor?: boolean;
 }
 
 /** Active break-glass access of a session (slow path, spec 017); elapsed seconds computed by the database. */
@@ -128,6 +136,8 @@ export interface PepDecisionPayload {
   approvalId?: string;
   /** Only when the read's scope was raised by break-glass access (spec 017 AC5). */
   breakGlass?: true;
+  /** Spec 036: the PDP's own decision when the tool bus overrode it (reason `preset` or a skipped trial write). */
+  pdpDecision?: DecisionKind;
 }
 
 /** Audit-only fields of `tool.called` / `tool.write-*` (spec 017 AC5): never on the timeline event. */
@@ -136,6 +146,8 @@ interface AuditBasis {
   policy: number;
   grantId?: string;
   breakGlassId?: string;
+  /** Spec 036 AC13: tool audit of a draft trial session. */
+  trial?: true;
 }
 
 export interface DecisionEvents {
@@ -191,7 +203,14 @@ interface CallState {
   breakGlassId: string | null;
   breakGlassMinutes: number | null;
   breakGlassElapsedSeconds: number | null;
+  /** Spec 036 AC4: preset tool snapshot; null = no narrowing. Never part of the PDP input. */
+  presetTools: readonly string[] | null;
+  /** Draft-preset trial session (ADR-0043 trial session). */
+  trial: boolean;
 }
+
+/** Text of the tool bus's own refusal after the PDP (spec 036 AC4, reason `preset`). */
+export const PRESET_TOOL_REFUSED_TEXT = '本 agent 未启用此工具';
 
 const UNAVAILABLE_DECISION = (): Decision => ({ decision: 'deny', reason: REASON.unavailable, allowedLevel: 'L0', scope: 'own', scopeRaised: false, policy: ACCESS_POLICY.version });
 const rankOf = (l: unknown) => (DATA_LEVELS as readonly unknown[]).indexOf(l);
@@ -269,7 +288,7 @@ export class ToolBusService {
    * Verified context (and, with a context source, the whole call state) or undefined. Rejections are logged,
    * never the credential itself. No caching: revocation takes effect on the next call.
    */
-  private async resolve(credential: string | undefined, instanceId: string): Promise<{ ctx: CredentialContext; state?: CallState; invalid?: true } | undefined> {
+  private async resolve(credential: string | undefined, instanceId: string): Promise<{ ctx: CredentialContext; state?: CallState; invalid?: true; mismatch?: 'trial' | 'author' } | undefined> {
     if (this.contexts === undefined) {
       const ctx = await this.verify(credential, instanceId);
       return ctx === undefined ? undefined : { ctx };
@@ -297,6 +316,11 @@ export class ToolBusService {
     }
     const executor = found.ctx.parentSessionId !== null;
     const bg = executor ? null : (found.breakGlassId ?? null);
+    // ADR-0043 / spec 036 AC6, after the credential check and before the PDP: trial instances host trial sessions only,
+    // and trial sessions run on trial instances only; the trial author must still hold the role on every call.
+    const trial = found.presetKind === 'draft';
+    if (found.instanceTrial !== trial) return { ctx: found.ctx, mismatch: 'trial' };
+    if (trial && found.presetAuthor !== true) return { ctx: found.ctx, mismatch: 'author' };
     return {
       ctx: found.ctx,
       state: {
@@ -311,6 +335,8 @@ export class ToolBusService {
         breakGlassId: bg,
         breakGlassMinutes: bg === null ? null : (found.breakGlassMinutes ?? null),
         breakGlassElapsedSeconds: bg === null ? null : (found.breakGlassElapsedSeconds ?? null),
+        presetTools: found.presetTools ?? null,
+        trial,
       },
     };
   }
@@ -335,6 +361,9 @@ export class ToolBusService {
     const config = spaceConfigOf(raw.raw);
     // Break-glass applies to the session itself only, never to executor sessions (spec 017 AC13).
     const bg = ctx.parentSessionId === null && this.breakGlass !== undefined ? await this.breakGlass.activeFor(ctx.tenantId, ctx.sessionId) : undefined;
+    // The slow path cannot see the instance kind: a trial session is refused here (fail closed, spec 036 AC6).
+    const trial = session.presetKind === 'draft';
+    if (trial) throw new DomainError('unauthenticated', '身份校验失败');
     return {
       ctx,
       spaceRoles: principal.spaceRoles.get(ctx.spaceId) ?? [],
@@ -347,6 +376,8 @@ export class ToolBusService {
       breakGlassId: bg?.id ?? null,
       breakGlassMinutes: bg?.minutes ?? null,
       breakGlassElapsedSeconds: bg?.elapsedSeconds ?? null,
+      presetTools: session.presetTools ?? null,
+      trial,
     };
   }
 
@@ -407,6 +438,7 @@ export class ToolBusService {
       policy: d.policy,
       ...(state.grantId !== null ? { grantId: state.grantId } : {}),
       ...(d.scopeRaised && state.breakGlassId !== null ? { breakGlassId: state.breakGlassId } : {}),
+      ...(state.trial ? { trial: true as const } : {}),
     };
   }
 
@@ -429,11 +461,12 @@ export class ToolBusService {
   /** Tools the session may see (tools/list): the deny rules only; every call is still decided again. */
   async visibleTools(instanceId: string, credential: string | undefined): Promise<ToolDescriptor[]> {
     const r = await this.resolve(credential, instanceId);
-    if (r === undefined || r.invalid) return [];
+    if (r === undefined || r.invalid || r.mismatch) return [];
     try {
       const state = r.state ?? (await this.stateOf(r.ctx));
       // No arguments here: the identifying-parameter rule does not apply, every call is decided again (spec 017 AC4).
-      return this.catalog.list().filter((t) => this.decideFor(state, t, undefined).decision !== 'deny');
+      // Spec 036 AC4: a preset narrows the list (platform tools aside); the PDP input stays the space allowlist.
+      return this.catalog.list().filter((t) => this.decideFor(state, t, undefined).decision !== 'deny' && this.presetAllows(state, t) && !(state.trial && trialActionOf(t, 'allow') === 'refuse-builtin'));
     } catch {
       return [];
     }
@@ -449,6 +482,16 @@ export class ToolBusService {
     if (r.invalid) {
       await this.recordQuietly(ctx, { tool: toolName, decision: 'deny', reason: '服务暂不可用' });
       return fail('服务暂不可用');
+    }
+    if (r.mismatch === 'trial') {
+      // ADR-0043: instance kind and session kind disagree — a compromised or misrouted instance. Alerted and audited.
+      this.log({ level: 'alert', event: 'tool.identity-mismatch', tenantId: ctx.tenantId, instanceId, kind: 'trial' });
+      await auditOrAlert(this.audit, { type: 'tool.identity-mismatch', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { kind: 'trial', tool: toolName } }, this.log);
+      return fail('身份校验失败');
+    }
+    if (r.mismatch === 'author') {
+      await this.recordQuietly(ctx, { tool: toolName, decision: 'deny', reason: '身份校验失败' }, { policy: ACCESS_POLICY.version, trial: true });
+      return fail('身份校验失败');
     }
     try {
       return await this.decideAndAct(ctx, toolName, args, r.state);
@@ -472,14 +515,39 @@ export class ToolBusService {
     if (tool === undefined) return this.denied(ctx, toolName, '工具不存在或暂不可用');
     const d = this.decideFor(state, tool, args);
     if (d.decision === 'deny') return this.denied(ctx, toolName, d.reason, this.basisOf(state, d));
+    // Spec 036 AC4: after the PDP (its input and function unchanged), the tool bus refuses tools the preset did not enable.
+    if (!this.presetAllows(state, tool)) return this.denied(ctx, toolName, PRESET_TOOL_REFUSED_TEXT, this.basisOf(state, d), d.decision);
+    if (state.trial) {
+      // ADR-0043 / spec 036 AC6: trial sessions never write (no approval, no handle resolution, no connector call).
+      const action = trialActionOf(tool, d.decision);
+      if (action === 'refuse-builtin') return this.denied(ctx, toolName, TRIAL_BUILTIN_REFUSED_TEXT, this.basisOf(state, d), d.decision);
+      if (action === 'skip-write') return this.skipTrialWrite(state, tool, d);
+    }
     if (d.decision === 'needs_approval') return this.toApproval(state, tool, args, d);
     if (tool.connector === null) return this.askUser(ctx, args);
     return this.read(state, tool, args, d);
   }
 
+  /** Platform tools (connector null) are not governed by the allowlist, so not by a preset either. */
+  private presetAllows(state: CallState, tool: ToolDescriptor): boolean {
+    return state.presetTools === null || tool.connector === null || state.presetTools.includes(tool.name);
+  }
+
+  /** `tool.write-skipped-trial` (tool, category, decision; never arguments), then the fixed answer. Audit failure refuses. */
+  private async skipTrialWrite(state: CallState, tool: ToolDescriptor, d: Decision): Promise<ToolCallResult> {
+    const ctx = state.ctx;
+    try {
+      await this.audit.record({ type: 'tool.write-skipped-trial', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { sessionId: ctx.sessionId, tool: tool.name, kind: tool.kind, decision: d.decision, trial: true } });
+    } catch {
+      return fail('服务暂不可用');
+    }
+    this.emit(ctx, { tool: tool.name, decision: 'deny', reason: TRIAL_WRITE_SKIPPED_TEXT, pdpDecision: d.decision });
+    return { isError: false, text: TRIAL_WRITE_SKIPPED_TEXT };
+  }
+
   /** Decision known before any action: audit first (fail closed), then answer. */
-  private async denied(ctx: CredentialContext, tool: string, reason: string, basis?: AuditBasis): Promise<ToolCallResult> {
-    const payload: PepDecisionPayload = { tool, decision: 'deny', reason };
+  private async denied(ctx: CredentialContext, tool: string, reason: string, basis?: AuditBasis, pdpDecision?: DecisionKind): Promise<ToolCallResult> {
+    const payload: PepDecisionPayload = { tool, decision: 'deny', reason, ...(pdpDecision !== undefined ? { pdpDecision } : {}) };
     try {
       await this.record(ctx, payload, [], basis);
     } catch {

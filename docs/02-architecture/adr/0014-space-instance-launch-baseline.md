@@ -45,3 +45,7 @@ related: [REQ-KER-005, REQ-SES-005, NFR-PRIV-002]
 ## 修订记录
 
 - 2026-11-13（规格 003 冒烟后，autonomous）：进程环境增加 `NARB_DISABLE_NATIVE_CACHE=1`。原因：DSH 的原生插件加载器默认把 `.node` 复制到 `os.tmpdir()` 再加载，运行时容器的 `/tmp` 为 noexec，实例启动即退出；该变量让插件从只读镜像就地加载，`/tmp` 继续保持 noexec（对安全是收紧而非放宽）。运行时镜像 `ALLOWED_ENV` 同步加入，单测 `runtime-images.test.ts` 保证镜像白名单覆盖方言环境变量。决策本身不变。
+
+## 补充（2026-11-16，ADR-0041，规格 036，步骤 6.2 实施）
+
+- 本 ADR 按 [ADR-0041](0041-agent-factory-per-session-presets.md)"对既有 ADR 的修订"中 ADR-0014 一条修订，随规格 036 实施生效；推迟到所属步骤恢复时生效的部分除外。

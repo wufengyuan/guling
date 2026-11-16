@@ -118,9 +118,14 @@ export class PgToolContextSource implements ToolContextSource {
       break_glass_id: string | null;
       break_glass_minutes: number | null;
       break_glass_elapsed_s: number | null;
+      preset_kind: 'published' | 'draft' | null;
+      preset_tools: string[] | null;
+      instance_trial: boolean;
+      preset_author: boolean;
     }>(
       `select tenant_id, member_id, space_id, session_id, instance_id, parent_session_id, purpose, space_roles, config,
-              regular_member, grant_id, break_glass_id, break_glass_minutes, break_glass_elapsed_s
+              regular_member, grant_id, break_glass_id, break_glass_minutes, break_glass_elapsed_s,
+              preset_kind, preset_tools, instance_trial, preset_author
          from auth_tool_context($1)`,
       [credentialHash],
     );
@@ -136,6 +141,10 @@ export class PgToolContextSource implements ToolContextSource {
       breakGlassId: r.break_glass_id,
       breakGlassMinutes: r.break_glass_minutes,
       breakGlassElapsedSeconds: r.break_glass_elapsed_s === null ? null : Number(r.break_glass_elapsed_s),
+      presetKind: r.preset_kind,
+      presetTools: r.preset_tools,
+      instanceTrial: r.instance_trial === true,
+      presetAuthor: r.preset_author === true,
     };
   }
 }
