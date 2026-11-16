@@ -13,6 +13,7 @@
 | 4.3a | `openbao-4.3a/run.ts` | OpenBao 2.4.4 生产形态、Transit、AppRole 地址绑定、数据库引擎、SeaweedFS 4.53 mTLS / JWT、`pg` 函数式口令（规格 019 T001） | 65 项全部符合修订后的设计；结论写入规格 019 设计（`results/openbao-4.3a.json`） |
 | 4.3b | `envelope-4.3b/run.ts` | Transit 数据密钥 / HMAC / rewrap / 元数据、策略路径优先级与候选策略矩阵、`min_decryption_version`、AppRole 期限、审计设备不记原值、限制性 RLS、已验证 CHECK 免扫描、残留与 `VACUUM FULL`、1000 万行上的 0020 耗时（规格 020 T001） | 24 项中 23 项符合；`secret_id_ttl` 到期后仍可登录约 45 秒（由周期清理执行，不在登录时检查）（`results/envelope-4.3b.json`） |
 | V6 | `src/v6-resume.ts` | 进程重启后 `session/resume` 能否恢复会话（步骤 2.12） | 保留 `dsh-home` 原地重启后恢复成功、历史延续、工具收到新凭据；全新目录与未知会话 id 失败（ADR-0017）。只在 rc.1 实测，rc.2 由契约测试覆盖 |
+| 6.2 T001 | `presets-6.2/*.ts` | 第四级 AGENTS.md（preset 层）的读入顺序、预算与截断、`resume`、本地模型冲突样本；`pr1` 误报与检出；试跑实例隔离；计量归属与执行者工作目录（规格 036 T001） | E1 不通过：内核引导语声明"更具体的优先"且 preset 层在最后，冲突样本中 preset 胜出 54.2%（合并渲染后 27.1%）；超预算时先丢弃租户级；`resume` 与运行中都会重读已改写的 AGENTS.md。E2 误报 0/40、检出 27/30。E3–E5 通过。结论写入规格 036 设计第 13.1 节与 ADR-0041（结果在 `.tmp/presets/`，不进仓库） |
 
 运行：`node experiments/src/v1-token.ts`（自动启动脚本化模型、桩 MCP 与 DSH，无需 API key）。
 
