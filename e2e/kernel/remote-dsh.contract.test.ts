@@ -17,6 +17,7 @@ runContractSuite(`dsh-${VERSION} 经 runtime-host`, async () => {
   const binPath = localDshBin();
   host = await startRuntimeHost({
     secret: SECRET,
+    hostClass: 'production',
     // No host-held model key: the per-instance credential travels in the plan (spec 013, ADR-0020).
     secrets: {},
     rootDir: mkdtempSync(join(tmpdir(), 'rh-dsh-')),

@@ -9,7 +9,7 @@ import { Writable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { expect } from 'vitest';
 import { z } from 'zod';
-import { DomainError, RateLimiter, type AuditEvent } from '@guling/core';
+import { DomainError, RateLimiter, type AuditEvent, type RunnerPool } from '@guling/core';
 import { Ed25519TokenSigner } from '@guling/crypto';
 import { ColumnCrypto, Database } from '@guling/db';
 import { localDbConfig } from '@guling/db/local';
@@ -18,9 +18,9 @@ import { createConnector, type CallerContext, type RunningConnector } from '@gul
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { buildApp } from '../src/app.ts';
 import { bootstrap } from '../src/bootstrap.ts';
-import { composeServices, databaseAuditSink } from '../src/composition.ts';
+import { composeServices, databaseAuditSink, type PluginsRuntime } from '../src/composition.ts';
 import type { ServerDeps } from '../src/context.ts';
-import { localTestLauncher } from './local-launcher.ts';
+import { localNonprod, localTestLauncher } from './local-launcher.ts';
 import { busPorts, busRuntime, startBus, testKeys } from './tool-bus-stack.ts';
 
 export type Res = { statusCode: number; body: string; json(): any };
@@ -58,13 +58,15 @@ export interface AccessStack {
   sha(text: string): string;
   /** The scripted model (spec 036: what reached the model). */
   sim: SimModelServer;
+  /** Spec 038: the plugin runner pool (background loops are not started in tests). */
+  runnerPool: RunnerPool;
   /** Kills an instance's process, keeping its directory (a crash; the pool recovers it in place). */
   crash(instanceId: string): Promise<void>;
   close(): Promise<void>;
 }
 
 /** Members: oa (owner A), ob / ob2 (owners B), x and y (members of A), aud (auditor), plus root (tenant admin). */
-export async function accessStack(label: string, options: { heartbeatMs?: number } = {}): Promise<AccessStack> {
+export async function accessStack(label: string, options: { heartbeatMs?: number; plugins?: PluginsRuntime } = {}): Promise<AccessStack> {
   const suffix = randomUUID().slice(0, 8);
   const T = { code: `${label}-${suffix}`, admin: 'root', password: 'root-password-A1' };
   const O = { code: `${label}-o-${suffix}`, admin: 'root', password: 'root-password-O1' };
@@ -125,7 +127,18 @@ export async function accessStack(label: string, options: { heartbeatMs?: number
   const launcher = localTestLauncher(mkdtempSync(join(tmpdir(), 'guling-access-instances-')));
   const composed = composeServices(
     { appUrl: config.appUrl },
-    { hosts: { '1.0.0': 'local' }, hostSecret: '', modelGatewayUrl: sim.url, workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')), ...busRuntime(keys, ports), adapterFor: () => new FakeKernelAdapter() },
+    {
+      hosts: { '1.0.0': 'local' },
+      hostSecret: '',
+      modelGatewayUrl: sim.url,
+      workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')),
+      ...busRuntime(keys, ports),
+      adapterFor: () => new FakeKernelAdapter(),
+      // Spec 038 design 8: trial instances run on the nonprod stand-in; their tools go to the kernel-np listener.
+      nonprod: localNonprod(launcher, { toolBusUrl: `http://127.0.0.1:${ports.mcpNonprod}/mcp`, modelGatewayUrl: sim.url }),
+      // Spec 038: plugin runner fakes (tests that exercise plugins pass them).
+      ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
+    },
     (o) => void logs.push(JSON.stringify(o)),
     launcher,
     {
@@ -238,6 +251,7 @@ export async function accessStack(label: string, options: { heartbeatMs?: number
   return {
     app,
     deps,
+    runnerPool: composed.runnerPool,
     db,
     owner,
     columns: new ColumnCrypto(composed.columnKeys, composed.db),

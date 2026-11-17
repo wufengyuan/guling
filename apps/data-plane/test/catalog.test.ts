@@ -131,4 +131,19 @@ describe('REQ-DP-001 工具目录（规格 010 AC1）', () => {
     expect(() => validateRegistrations([{ name: 'ab', url: 'http://x/mcp' }, { name: 'ab', url: 'http://y/mcp' }])).toThrow(/duplicate/);
     expect(validateRegistrations([{ name: 'his', url: 'http://his:9000/mcp' }])).toEqual([{ name: 'his', url: 'http://his:9000/mcp' }]);
   });
+
+  it('REQ-DP-003 CONNECTORS 中 p- 前缀被拒绝', () => {
+    // `p-` names belong to plugins (spec 038 AC2): an operator connector must never shadow one.
+    expect(() => validateRegistrations([{ name: 'p-bmi', url: 'http://x/mcp' }])).toThrow(/plugin namespace/);
+    expect(() => validateRegistrations([{ name: 'his', url: 'http://his/mcp' }, { name: 'p-x', url: 'http://x/mcp' }])).toThrow(/p-x/);
+    expect(validateRegistrations([{ name: 'pacs', url: 'http://pacs/mcp' }, { name: 'p2', url: 'http://p2/mcp' }])).toHaveLength(2);
+  });
+});
+
+describe('NFR-SEC-001 日志中插件字符串被截断并去掉控制字符', () => {
+  it('logSafe strips control, bidi and zero-width characters and cuts to 64 characters', async () => {
+    const { logSafe } = await import('../src/catalog.ts');
+    expect(logSafe('tool\n{"level":"alert"}‮​\u0007')).toBe('tool{"level":"alert"}');
+    expect(logSafe('x'.repeat(100))).toBe(`${'x'.repeat(64)}…`);
+  });
 });

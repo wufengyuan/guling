@@ -56,3 +56,7 @@ related: [REQ-SES-002, NFR-AVL-002, ADR-0009, ADR-0010, ADR-0011, ADR-0014, ADR-
 ## 补充（2026-11-16，ADR-0041，规格 036，步骤 6.2 实施）
 
 - 本 ADR 按 [ADR-0041](0041-agent-factory-per-session-presets.md)"对既有 ADR 的修订"中 ADR-0017 一条修订，随规格 036 实施生效；推迟到所属步骤恢复时生效的部分除外。
+
+## 修订（ADR-0043，规格 038，2026-11-16）
+
+- 试跑实例放弃恢复后不做路由重启并进入冷却（`NONPROD_CRASH_COOLDOWN_MINUTES`）；健康检查按宿主单飞，挂起的非生产宿主不推迟生产健康检查；远程启动有超时（`RUNTIME_LAUNCH_TIMEOUT_MS`）。

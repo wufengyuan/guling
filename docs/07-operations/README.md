@@ -234,8 +234,24 @@ pnpm audit:ack --tenant <租户代码> --archive <序号> --objects-file <文件
 - **说明不是安全边界**（R99）：工具、数据访问、出域与写操作都在模型之外控制；安全上必需的规则不要只写在租户 / 空间说明或 preset 说明里。
 - **启用 Agent 工厂前的检查**（T015，发布任务）：在生产部署使用的编排模型上重跑 E1(f) 的 C2 条件（`experiments/presets-6.2/e1f-conflicts.ts`，只用合成样本；模型不出域时才在宿主运行，云端模型须经出域网关且由租户管理员批准），记录 preset 胜出率并写入 R99；比例明显高于 27.1% 时由租户管理员决定是否在该部署启用。
 - **停用 preset 与结束会话**：控制台"Agent 审核"→ 已发布的 agent → 填写原因、勾选"同时结束使用中的会话"→ 停用（`POST /api/spaces/{spaceId}/presets/{presetId}/retire`）。提交后立即关闭使用它的会话；server 清扫器每 60 秒（启动时先跑一次）兜底关闭 `end_sessions_requested` 的 preset 的会话。停用不可撤销，重新上线须以新草稿提交审核。
-- **试跑池**：生产缺省关闭（`TRIAL_MAX_INSTANCES=0`），6.4 交付非生产宿主后再启用。草稿 preset 的试跑会话只在 `kernel_instances.trial = true` 的实例上运行（参数见"配置项"）；实例空闲即停止并删除其目录。非生产运行时宿主 `runtime-dsh-np` 随步骤 6.4（规格 038）交付，在此之前试跑实例与空间实例在同一 runtime-host 中（不同实例、不同路由键）。
+- **试跑池**：试跑会话只在非生产运行时宿主 `runtime-dsh-np` 的实例（`kernel_instances.trial = true`）上运行，见下节"连接器插件"；没有配置非生产宿主时试跑一律 503 `trial-unavailable`。实例空闲即停止并删除其目录。
 - **告警**：`preset.over-budget`（链上说明超过内核预算减余量：精简空间 / 租户说明或 preset）、`preset.render-blocked`（已发布说明未通过当前规则：停用或另发版本）、`preset.layer-mismatch`（同级目录中的说明文件与杂凑不符：检查工作目录卷）、`preset.retire-sweep-failed`、`tool.identity-mismatch`（实例与会话种类不一致：按实例失陷处置）。
+
+## 连接器插件与非生产运行时宿主（规格 038，步骤 6.4）
+
+- **开发者路径**：`pnpm plugin:new <名称>` → 编写 → `pnpm plugin:try <目录> <工具> '<JSON 参数>'` → `pnpm plugin:pack <目录>` → 工作台"Agent 工厂 → 插件"上传 `.gplugin.json` → 检查 → 开始试跑 → 声明并提交；控制台"插件"由非作者的空间负责人审阅全部源码后批准（空间没有其他在职负责人时由租户管理员兜底，审核人从不是作者）。批准后在角色白名单中写入 `<插件名>_<工具名>`，成员会话才能调用。
+- **生产类别**：`PLUGIN_PRODUCTION_CLASS` 缺省 `disabled`，T001b（Linux 主机上 `userns-remap`、Yama `ptrace_scope = 1` 的实测）通过前不启用；已批准插件在控制台显示"等待上线"（`production-class-disabled`）。生产形态（`NODE_ENV=production`）要求安装前检查确认 `userns-remap` 与 `ptrace_scope = 1` 后设置 `PLUGIN_HOST_PRECONDITIONS=verified`，否则全部插件停用（含试跑）。本地 compose 以 `GULING_ALLOW_DEV_PLUGIN_HOST=1` 显式接受开发形态（R102，只承载合成数据，每次启动告警 `plugin.dev-host-allowed`）。
+- **runsc 与镜像**：`runsc` 由运行器镜像内置（签名 apt 仓库、锁定指纹与 `.deb` 的 SHA-512，见 `apps/plugin-runner/image/gvisor.lock.json`），宿主不需要安装；`pnpm plugin-runner:image:check` 以真实 `runsc` 运行镜像测试（沙箱根清单、只读编译缓存、`choom` 的 `oom_score_adj`、`seccomp-canary`），升级 gVisor 与发布前运行。
+- **嵌套 cgroup 委派**：运行容器 `cgroup: private`，运行器启动时把 `/sys/fs/cgroup` 重新挂载为可写、把自身移入叶子 `runner/` 并为每次调用建子 cgroup；做不到即 `/state.sandbox = 'unavailable'`，`stack:up` 打印原因，插件停用。Docker Desktop 的 cgroup2 没有 `nsdelegate`：试跑运行容器以 `RUNNER_CGROUP_ROOT_LIMITS=supervised` 运行，容器上限由监督进程 `limitsMatch` 在每次调用后核对（R102）；生产运行容器始终 `strict`。
+- **控制密钥**：`stack:up` 在 `deploy/compose/.generated/plugin-runner/` 生成每个运行容器一份控制密钥与每个监督进程一份密钥（目录 0700、属主为执行者，文件 0444；不符即拒绝继续），并播种到 OpenBao（`platform/server/plugin-runner/<id>`、`platform/server/plugin-supervisor/<id>`、`platform/data-plane/plugin-supervisor/<id>`）。compose 的文件 secret 不能保证 uid 0、0400（E1 (c)），运行器以 `RUNNER_KEY_CHECK=shape` 检查形态；Kubernetes 缺省 `strict`（4.6）。机密性靠结构：沙箱根不含 `/run/secrets`（R95、R102）。
+- **`stack:reset`**：删除栈之后，用运行器镜像的一次性容器 `rmdir` 本项目遗留的空 slice（`guling-plugin-{t1,t2,p1,p2}.slice`、`guling-runtime-np.slice`），不处理其他前缀。
+- **监督进程与处置**：`plugin.runner-anomaly`（原因 `residue`、`instance-changed`、`recycle-unobserved`、`evict-unconfirmed`、`supervisor-unreachable`）表示运行容器未按预期重启或有残留：该运行容器移出池，直到运维检查容器与监督进程日志、重启 server（启动时回收全部试跑分配）为止。监督进程不可达即该运行容器不可用；全部不可用时插件 503 `plugins-unavailable`。
+- **非生产宿主按租户固定**：其他租户的试跑在宿主仍有实例时 503 `trial-unavailable`；宿主空闲时 server 调 `POST /host/recycle`，由 `runtime-dsh-np-sup` 观察到实例改变且只剩基线进程后才换租户（R92）。
+- **容量**：试跑运行容器 2 × 768m、非生产宿主 2g；`stack:up` 在 Docker 内存低于各项上限之和时告警（R93）。
+- **暂停与停用**：生产插件 10 分钟内重新加载 ≥ 3 次自动暂停（`plugin.suspended`，原因 `reload-limit`），控制台"插件"可重新启用；停用即移出目录、回收运行容器并关闭绑定它的试跑会话。
+- **误入真实数据**（R97）：停用该插件（版本不可变）；由平台管理员按事件流程在数据库中清除相应草稿与版本行，审计中只有杂凑与长度。
+- **故障注入**：`pnpm stack:fault`（约 15 分钟，会重启容器；不放进冒烟）。
+- **新环境变量**：server `PLUGINS_ENABLED`、`PLUGIN_RUNNERS`、`PLUGIN_SUPERVISORS`、`PLUGIN_SUPERVISOR_GID`、`PLUGIN_PRODUCTION_CLASS`、`PLUGIN_TRIAL_IDLE_MINUTES`、`PLUGIN_HOST_PRECONDITIONS`、`GULING_ALLOW_DEV_PLUGIN_HOST`、`RUNTIME_HOSTS_NONPROD`、`MODEL_GATEWAY_URL_NONPROD`、`TOOL_BUS_URL_NONPROD`、`RUNTIME_HOST_SUPERVISOR_NONPROD`、`RUNTIME_LAUNCH_TIMEOUT_MS`、`NONPROD_CRASH_COOLDOWN_MINUTES`；data-plane `MCP_HOST_NP`、`PLUGIN_RUNNERS`、`PLUGIN_SUPERVISORS`；模型网关 `MODEL_GATEWAY_HOST_NP`；runtime-host `HOST_CLASS`（必填）、`INSTANCE_MAX_RSS_MB`、`INSTANCE_MAX_STDOUT_BYTES_PER_SEC`；运行器 `RUNNER_CLASS`、`RUNNER_ID`、`RUNNER_KEY_CHECK`、`RUNNER_CGROUP_ROOT_LIMITS`；监督进程 `SUP_MODE`、`SUP_BASELINE`、`SUP_EXPECT_*`。
 
 ## 配置项
 
@@ -272,7 +288,7 @@ server（`apps/server`）主要环境变量。服务令牌私钥、data-plane �
 | `TRUSTED_PROXIES` | 可信边缘代理（CIDR） | 只填 edge 的地址（compose 为 `172.30.10.10/32`）；连接器与数据平面同在 app 网络，不能被当作可信代理 |
 | （OpenBao）审计公钥 | Transit `guling-audit-checkpoint` 各版本 + `platform/archiver/legacy-audit-keys`：控制台增量校验与取证包 | 为空、`kid` 重复或与服务令牌公钥相同即拒绝启动；server 不能签名检查点 |
 | `AUDIT_ARCHIVE_MAX_LAG_DAYS` | 控制台"归档滞后"阈值（默认 3） | 1–30，与 archiver 相同 |
-| `TRIAL_MAX_INSTANCES` / `TRIAL_IDLE_MINUTES` / `TRIAL_SESSION_TTL_HOURS` | 试跑池（ADR-0043，规格 036 草稿 preset 试跑）：同时存活的试跑实例数（**缺省 0：试跑一律 503 `trial-unavailable`**，因为 6.4 之前没有非生产运行时宿主，试跑实例会与空间实例共用生产 runtime-host；只有本地开发 compose 设为 2，只用合成数据；全部租户共享此上限）、空闲停止并删除状态目录的分钟数（默认 5）、试跑会话有效期（默认 24 小时） | 0–16 / 1–120 / 1–168，越界拒绝启动 |
+| `TRIAL_MAX_INSTANCES` / `TRIAL_IDLE_MINUTES` / `TRIAL_SESSION_TTL_HOURS` | 试跑池（ADR-0043；草稿 preset 与草稿插件的试跑）：同时存活的试跑实例数（配置了非生产运行时宿主 `RUNTIME_HOSTS_NONPROD` 时缺省 2，只约束该宿主；没有非生产宿主时为 0，试跑一律 503 `trial-unavailable`，从不回退到生产宿主）、空闲停止并删除状态目录的分钟数（默认 5）、试跑会话有效期（默认 24 小时） | 0–16 / 1–120 / 1–168，越界拒绝启动 |
 | `PRESET_BUDGET_MARGIN_BYTES` | preset 会话链上说明合计相对内核指令预算的余量（默认 4096；E1 实测内核开销 563 字节） | 1024–16384，越界拒绝启动 |
 
 data-plane（`apps/data-plane`）环境变量：

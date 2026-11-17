@@ -215,12 +215,84 @@ describe('REQ-TEN-003 / NFR-SEC-002 OIDC 密钥来自 OpenBao（规格 019 AC4�
 
 describe('REQ-FAC-002 试跑池缺省关闭（规格 036 安全审查 M2）', () => {
   const env = { NODE_ENV: 'production', COOKIE_SECURE: 'false', GULING_ALLOW_INSECURE_COOKIE: '1', GULING_ALLOW_SIM_MODEL: '1', RUNTIME_HOSTS: '0.2.2-rc.1=http://runtime-dsh:7070', ...bus };
-  it('TRIAL_MAX_INSTANCES defaults to 0 (trials 503 until 6.4); only an explicit value enables them; out of range refuses', () => {
+  it('TRIAL_MAX_INSTANCES defaults to 0 without a nonprod host (trials 503); only an explicit value changes it; out of range refuses', () => {
     const d = validateConfig(env, { ...secret, ...keys });
     expect(d.ok && d.config.presets).toMatchObject({ trialMaxInstances: 0, trialIdleMinutes: 5, trialSessionTtlHours: 24, budgetMarginBytes: 4096 });
+    expect(d.ok && d.config.nonprod).toBeUndefined();
     const on = validateConfig({ ...env, TRIAL_MAX_INSTANCES: '2' }, { ...secret, ...keys });
     expect(on.ok && on.config.presets.trialMaxInstances).toBe(2);
     expect(validateConfig({ ...env, TRIAL_MAX_INSTANCES: '17' }, { ...secret, ...keys }).ok).toBe(false);
     expect(validateConfig({ ...env, PRESET_BUDGET_MARGIN_BYTES: '512' }, { ...secret, ...keys }).ok).toBe(false);
+  });
+});
+
+describe('REQ-FAC-004 非生产宿主与运行容器配置检查', () => {
+  const env = { NODE_ENV: 'production', COOKIE_SECURE: 'false', GULING_ALLOW_INSECURE_COOKIE: '1', GULING_ALLOW_SIM_MODEL: '1', RUNTIME_HOSTS: '0.2.2-rc.1=http://runtime-dsh:7070', MODEL_GATEWAY_URL: 'http://172.30.20.40:8090/v1', ...bus };
+  const np = {
+    RUNTIME_HOSTS_NONPROD: '0.2.2-rc.1=http://runtime-dsh-np:7070',
+    MODEL_GATEWAY_URL_NONPROD: 'http://172.30.21.40:8090/v1',
+    TOOL_BUS_URL_NONPROD: 'http://172.30.21.30:8091/mcp',
+    RUNTIME_HOST_SUPERVISOR_NONPROD: 'http://172.30.120.10:7172',
+  };
+  const npSecrets = { ...secret, ...keys, runtimeHostSecretNonprod: 'n'.repeat(16), nonprodSupervisorKey: 's'.repeat(16) };
+  const check = (over: Record<string, string | undefined> = {}, secretsOver: Record<string, string | undefined> = {}) => validateConfig({ ...env, ...np, ...over }, { ...npSecrets, ...secretsOver });
+
+  it('REQ-FAC-004 非生产宿主与运行容器配置检查', () => {
+    // Accepted: nonprod host, kernel-np listeners, supervisor; TRIAL_MAX_INSTANCES then defaults to 2 (design 6).
+    const ok = check();
+    expect(ok).toMatchObject({
+      ok: true,
+      config: {
+        presets: { trialMaxInstances: 2 },
+        launchTimeoutMs: 60_000,
+        nonprodCrashCooldownMinutes: 5,
+        nonprod: { hosts: { '0.2.2-rc.1': 'http://runtime-dsh-np:7070' }, hostSecret: 'n'.repeat(16), modelGatewayUrl: np.MODEL_GATEWAY_URL_NONPROD, toolBusUrl: np.TOOL_BUS_URL_NONPROD, supervisor: { url: np.RUNTIME_HOST_SUPERVISOR_NONPROD, key: 's'.repeat(16) } },
+      },
+    });
+    expect(check({ TRIAL_MAX_INSTANCES: '1' })).toMatchObject({ ok: true, config: { presets: { trialMaxInstances: 1 } } });
+    // Addresses disjoint from the production hosts; versions a subset of the production versions.
+    expect(check({ RUNTIME_HOSTS_NONPROD: '0.2.2-rc.1=http://runtime-dsh:7070' })).toMatchObject({ ok: false, error: expect.stringContaining('disjoint') });
+    expect(check({ RUNTIME_HOSTS_NONPROD: '0.2.2-rc.9=http://runtime-dsh-np:7070' })).toMatchObject({ ok: false, error: expect.stringContaining('subset') });
+    expect(check({ RUNTIME_HOSTS_NONPROD: '0.2.2-rc.1=http://runtime-dsh-np:7070/x' })).toMatchObject({ ok: false });
+    // Secrets: present, long enough, different from each other; never from the environment.
+    expect(check({}, { runtimeHostSecretNonprod: undefined })).toMatchObject({ ok: false, error: expect.stringContaining('runtime-host-np') });
+    expect(check({}, { runtimeHostSecretNonprod: 'short' })).toMatchObject({ ok: false });
+    expect(check({}, { runtimeHostSecretNonprod: 'x'.repeat(16) })).toMatchObject({ ok: false, error: expect.stringContaining('differ') });
+    expect(check({ RUNTIME_HOST_SECRET_NONPROD: 'y'.repeat(16) })).toMatchObject({ ok: false, error: expect.stringContaining('OpenBao') });
+    expect(check({}, { nonprodSupervisorKey: undefined })).toMatchObject({ ok: false, error: expect.stringContaining('plugin-supervisor/runtime-dsh-np') });
+    expect(check({}, { nonprodSupervisorKey: 'n'.repeat(16) })).toMatchObject({ ok: false, error: expect.stringContaining('differ') });
+    // The kernel-np listeners are required and differ from the production listeners.
+    expect(check({ MODEL_GATEWAY_URL_NONPROD: undefined })).toMatchObject({ ok: false, error: expect.stringContaining('MODEL_GATEWAY_URL_NONPROD') });
+    expect(check({ MODEL_GATEWAY_URL_NONPROD: env.MODEL_GATEWAY_URL })).toMatchObject({ ok: false, error: expect.stringContaining('different listener') });
+    expect(check({ TOOL_BUS_URL_NONPROD: undefined })).toMatchObject({ ok: false, error: expect.stringContaining('TOOL_BUS_URL_NONPROD') });
+    expect(check({ TOOL_BUS_URL_NONPROD: 'http://172.30.21.30:8091/x' })).toMatchObject({ ok: false });
+    expect(check({ TOOL_BUS_URL_NONPROD: bus.TOOL_BUS_URL })).toMatchObject({ ok: false, error: expect.stringContaining('different listener') });
+    expect(check({ RUNTIME_HOST_SUPERVISOR_NONPROD: undefined })).toMatchObject({ ok: false, error: expect.stringContaining('RUNTIME_HOST_SUPERVISOR_NONPROD') });
+    expect(check({ RUNTIME_HOST_SUPERVISOR_NONPROD: 'http://runtime-dsh-np:7070' })).toMatchObject({ ok: false });
+    // Nonprod settings without a nonprod host are a configuration error, not silently ignored.
+    expect(validateConfig({ ...env, MODEL_GATEWAY_URL_NONPROD: np.MODEL_GATEWAY_URL_NONPROD }, { ...secret, ...keys })).toMatchObject({ ok: false, error: expect.stringContaining('RUNTIME_HOSTS_NONPROD') });
+    // Launch timeout and crash cooldown.
+    expect(check({ RUNTIME_LAUNCH_TIMEOUT_MS: '30000', NONPROD_CRASH_COOLDOWN_MINUTES: '10' })).toMatchObject({ ok: true, config: { launchTimeoutMs: 30_000, nonprodCrashCooldownMinutes: 10 } });
+    for (const bad of [{ RUNTIME_LAUNCH_TIMEOUT_MS: '100' }, { RUNTIME_LAUNCH_TIMEOUT_MS: 'x' }, { NONPROD_CRASH_COOLDOWN_MINUTES: '0' }, { NONPROD_CRASH_COOLDOWN_MINUTES: '121' }]) expect(check(bad)).toMatchObject({ ok: false });
+    // Plugin runner containers (PLUGIN_RUNNERS / PLUGIN_SUPERVISORS, spec 038 design 4).
+    const runners = [
+      { id: 'plugin-runner-t1', class: 'trial', control: 'http://172.30.110.10:7171', mcp: 'http://172.30.110.10:8080/mcp' },
+      { id: 'plugin-runner-t2', class: 'trial', control: 'http://172.30.111.10:7171', mcp: 'http://172.30.111.10:8080/mcp' },
+    ];
+    const sups = [
+      { runnerId: 'plugin-runner-t1', url: 'http://172.30.120.10:9444' },
+      { runnerId: 'plugin-runner-t2', url: 'http://172.30.121.10:9444' },
+    ];
+    const pe = { PLUGINS_ENABLED: '1', PLUGIN_RUNNERS: JSON.stringify(runners), PLUGIN_SUPERVISORS: JSON.stringify(sups), PLUGIN_SUPERVISOR_GID: '10002' };
+    const pk = { pluginRunnerKeys: { 'plugin-runner-t1': 'a'.repeat(32), 'plugin-runner-t2': 'b'.repeat(32) }, pluginSupervisorKeys: { 'plugin-runner-t1': 'c'.repeat(32), 'plugin-runner-t2': 'd'.repeat(32) } };
+    const pcheck = (over: Record<string, string | undefined>, k = pk) => validateConfig({ ...env, ...np, ...pe, ...over }, { ...secret, ...keys, ...k, runtimeHostSecretNonprod: 'n'.repeat(16), nonprodSupervisorKey: 's'.repeat(16) });
+    expect(pcheck({})).toMatchObject({ ok: true, config: { plugins: { productionClass: 'disabled', trialIdleMinutes: 5 } } });
+    expect(pcheck({ PLUGIN_RUNNERS: JSON.stringify([runners[0], { ...runners[1], id: 'plugin-runner-t1' }]) })).toMatchObject({ ok: false, error: expect.stringContaining('duplicate') });
+    expect(pcheck({ PLUGIN_RUNNERS: JSON.stringify([runners[0], { ...runners[1], control: runners[0]!.control }]) })).toMatchObject({ ok: false, error: expect.stringContaining('address') });
+    expect(pcheck({ PLUGIN_SUPERVISORS: JSON.stringify([sups[0]]) })).toMatchObject({ ok: false });
+    expect(pcheck({ PLUGIN_SUPERVISOR_GID: '65534' })).toMatchObject({ ok: false, error: expect.stringContaining('65534') });
+    expect(pcheck({}, { ...pk, pluginRunnerKeys: { ...pk.pluginRunnerKeys, 'plugin-runner-t2': 'short' } })).toMatchObject({ ok: false, error: expect.stringContaining('16') });
+    expect(pcheck({}, { ...pk, pluginSupervisorKeys: { ...pk.pluginSupervisorKeys, 'plugin-runner-t2': 'a'.repeat(32) } })).toMatchObject({ ok: false, error: expect.stringContaining('different') });
+    expect(validateConfig({ ...env, PLUGIN_RUNNERS: '[]' }, { ...secret, ...keys })).toMatchObject({ ok: false, error: expect.stringContaining('PLUGINS_ENABLED') });
   });
 });

@@ -105,3 +105,7 @@ amends: [ADR-0014, ADR-0021]
 - `pnpm stack:r21-measure` → `experiments/results/r21-linux.json`。
 - `tools/stack/test/prod-override.test.ts`；`pnpm stack:smoke --prod`。
 - 详见规格 025。
+
+## 修订（ADR-0043，规格 038，2026-11-16）
+
+- 新服务与网络的 Helm / NetworkPolicy / 单机生产形态交接给 4.6：插件运行容器在 Kubernetes 中的形态、监督进程的形态 B 边车（`set*id` 参数过滤的 seccomp、不可转储）与 `hostPath` 规则沿用规格 034 第 4.2 节；单机生产要求 `userns-remap`；chart 禁止 `RUNNER_KEY_CHECK=shape` 与 `GULING_ALLOW_DEV_PLUGIN_HOST`。

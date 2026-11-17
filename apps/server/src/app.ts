@@ -11,6 +11,7 @@ import { consoleHandlers, forensicErrorHandler } from './handlers/console.ts';
 import { authHandlers } from './handlers/auth.ts';
 import { oidcErrorHandler, oidcHandlers } from './handlers/oidc.ts';
 import { presetHandlers } from './handlers/presets.ts';
+import { pluginHandlers } from './handlers/plugins.ts';
 import { sessionHandlers } from './handlers/sessions.ts';
 import { registerOpenApi } from './openapi-routes.ts';
 
@@ -44,6 +45,9 @@ function sameOrigin(origin: string, host: string | undefined): boolean {
     return false;
   }
 }
+
+/** `putPluginDraft` request body limit: 1.5 MiB (internal.yaml; the database bounds the stored bundle the same way). */
+export const PLUGIN_DRAFT_BODY_LIMIT = 1_572_864;
 
 export async function buildApp(deps: ServerDeps, options: ServerOptions): Promise<FastifyInstance> {
   const app = Fastify({
@@ -107,10 +111,16 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
   registerOpenApi(
     app,
     loadOpenApi('internal'),
-    { ...authHandlers(deps, options), ...oidcHandlers(deps, options), ...adminHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...consoleHandlers(deps), ...accessHandlers(deps, options.sseHeartbeatMs), ...presetHandlers(deps) },
+    { ...authHandlers(deps, options), ...oidcHandlers(deps, options), ...adminHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...consoleHandlers(deps), ...accessHandlers(deps, options.sseHeartbeatMs), ...presetHandlers(deps), ...pluginHandlers(deps) },
     authenticate,
     // No automatic HEAD routes on the SSO endpoints (review L5): a HEAD must not start a login or spend a code.
-    { getOidcStart: { errorHandler: oidcErrorHandler, exposeHeadRoute: false }, oidcCallback: { errorHandler: oidcErrorHandler, exposeHeadRoute: false }, exportForensicPackage: { errorHandler: forensicErrorHandler } },
+    {
+      getOidcStart: { errorHandler: oidcErrorHandler, exposeHeadRoute: false },
+      oidcCallback: { errorHandler: oidcErrorHandler, exposeHeadRoute: false },
+      exportForensicPackage: { errorHandler: forensicErrorHandler },
+      // Spec 038 (independent review I3): a source bundle (≤ 1 MiB of text) plus JSON escaping and the envelope.
+      putPluginDraft: { bodyLimit: PLUGIN_DRAFT_BODY_LIMIT },
+    },
   );
   app.get('/healthz', async () => ({ ok: true }));
   return app;

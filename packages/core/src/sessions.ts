@@ -10,6 +10,7 @@ import { EVENT_PAYLOAD_LIMIT } from './envelope/columns.ts';
 import { assertPresetSupported } from './presets/capabilities.ts';
 import type { PresetRoutes, PresetSessionPlan, PresetSessionResolver } from './presets/types.ts';
 import type { KernelRegistry, RuntimePool } from './runtime-pool.ts';
+import type { PluginDraftBinding, PluginSessionResolver } from './plugins/types.ts';
 import type { TenancyService } from './tenancy.ts';
 import { sensitiveFindings, type WorkspaceService } from './workspace.ts';
 
@@ -43,15 +44,18 @@ export interface SessionRecord {
   /** Joined at read: the revision's title, or the author's draft title (sessions are readable by their owner only). */
   presetTitle?: string | null;
   presetRevision?: number | null;
+  /** Spec 038 snapshot (immutable after insert): the bound plugin drafts; non-null = plugin trial session. */
+  pluginDrafts?: PluginDraftBinding[] | null;
 }
 
 /** Why the platform closes a session on its own (closeSessions); the code reaches the audit row. */
-export type SystemCloseReason = 'grant-ended' | 'preset-retired' | 'trial-author-lost' | 'draft-deleted';
+export type SystemCloseReason = 'grant-ended' | 'preset-retired' | 'trial-author-lost' | 'draft-deleted' | 'plugin-retired';
 const SYSTEM_CLOSE_TEXT: Record<SystemCloseReason, string> = {
   'grant-ended': '临时授权已结束，会话已关闭',
   'preset-retired': '该 agent（preset）已被停用，本会话已结束',
   'trial-author-lost': '你已不是本空间的开发者或负责人，试跑会话已结束',
   'draft-deleted': '草稿已删除，试跑会话已结束',
+  'plugin-retired': '插件已停用，试跑会话已结束',
 };
 
 /** Break-glass hooks of session closing (spec 017 AC14), attached after construction (no construction cycle). */
@@ -183,6 +187,8 @@ export interface SessionConfig {
   kernelVersionFor(tenantId: string, spaceId: string): Promise<string>;
   /** The data plane's tool bus endpoint mounted into every session (spec 010); none in core unit tests. */
   toolBusUrl?: string;
+  /** Spec 038 design 8: the data plane's kernel-np listener, mounted for sessions on nonprod (trial) instances. */
+  toolBusUrlNonprod?: string;
   credentialHeader: string;
   maxQueuedPrompts?: number;
   /** ADR-0043 TRIAL_SESSION_TTL_HOURS (default 24): lifetime of a draft trial session. */
@@ -227,6 +233,7 @@ export class SessionService {
   private readonly endedListeners: ((tenantId: string, sessionId: string) => Promise<void> | void)[] = [];
   private breakGlass: SessionBreakGlass | undefined;
   private presets: PresetSessionResolver | undefined;
+  private plugins: PluginSessionResolver | undefined;
   /** Sessions being resumed after an in-place instance restart (spec 009); `done` resolves with the outcome. */
   private readonly recovering = new Map<string, { instanceId: string; done: Promise<boolean>; settle: (ok: boolean) => void }>();
 
@@ -280,6 +287,11 @@ export class SessionService {
   /** Spec 036: preset resolution for new sessions and recovery (the preset service closes sessions through this one). */
   attachPresets(resolver: PresetSessionResolver): void {
     this.presets = resolver;
+  }
+
+  /** Spec 038: plugin drafts for trial sessions (attached after construction, no cycle). */
+  attachPlugins(resolver: PluginSessionResolver): void {
+    this.plugins = resolver;
   }
 
   /** Whether the session is being resumed after an in-place instance restart. */
@@ -403,7 +415,7 @@ export class SessionService {
     await this.tenancy.assertCanEnterSpace(p, s.spaceId);
     // Security review L7: never resume a trial session whose author lost the role, nor a session of a preset retired
     // with endSessions — close it instead (the sweeper would close it anyway; resuming would reissue a credential first).
-    if (s.presetKind === 'draft' && !holdsPresetAuthor(p, s.spaceId)) return 'trial-author-lost';
+    if ((s.presetKind === 'draft' || (s.pluginDrafts ?? null) !== null) && !holdsPresetAuthor(p, s.spaceId)) return 'trial-author-lost';
     if (s.presetKind === 'published' && s.presetRevisionId && this.presets !== undefined && (await this.presets.endRequested(s.tenantId, s.presetRevisionId))) return 'preset-retired';
     await this.credentials.revokeSession(s.tenantId, s.id);
     const profile = await this.config.profileFor(s.tenantId, s.spaceId);
@@ -438,8 +450,12 @@ export class SessionService {
   /** Tool mounts carrying the session credential (the instance id in the URL is ours, never the model's). */
   private mountsFor(instanceId: string, credential: string): ToolMount[] {
     const headers = { [this.config.credentialHeader]: credential };
+    // Spec 038 design 8: an instance on a nonprod host reaches only the data plane's kernel-np listener (whose listener
+    // class check refuses space instances, and vice versa). Without that address, a trial session gets no tools.
+    const nonprod = this.pool.instanceClassOf(instanceId) === 'nonprod';
+    const base = nonprod ? this.config.toolBusUrlNonprod : this.config.toolBusUrl;
     // The data plane's tool bus (spec 010): `${TOOL_BUS_URL}/i/<instance>`; the instance id is ours, never the model's.
-    return this.config.toolBusUrl ? [{ name: 'guling', url: `${this.config.toolBusUrl.replace(/\/+$/, '')}/i/${instanceId}`, headers }] : [];
+    return base ? [{ name: 'guling', url: `${base.replace(/\/+$/, '')}/i/${instanceId}`, headers }] : [];
   }
 
   /**
@@ -564,14 +580,21 @@ export class SessionService {
     }
   }
 
-  async create(p: Principal, input: { spaceId: string; purpose: Purpose; preset?: string; presetDraftId?: string }): Promise<SessionRecord> {
+  async create(p: Principal, input: { spaceId: string; purpose: Purpose; preset?: string; presetDraftId?: string; pluginDraftIds?: string[] }): Promise<SessionRecord> {
     if (!PURPOSES.includes(input.purpose)) throw new DomainError('invalid', '用途不正确');
     if (input.presetDraftId !== undefined && input.preset !== undefined && input.preset !== 'default') throw new DomainError('invalid', 'preset 与草稿只能选其一');
+    // Spec 038: plugin drafts make a trial session; never combined with a published preset (trial pool only).
+    const pluginTrial = input.pluginDraftIds !== undefined && input.pluginDraftIds.length > 0;
+    if (pluginTrial && input.preset !== undefined && input.preset !== 'default') throw new DomainError('invalid', '草稿插件只能与默认或草稿 preset 一起试跑');
     await this.tenancy.assertCanEnterSpace(p, input.spaceId);
     await this.cryptoGate?.(p.tenantId);
     if (input.presetDraftId !== undefined && this.presets === undefined) throw new DomainError('not-found', 'preset 不存在', { publicCode: 'preset-not-found' });
+    if (pluginTrial && this.plugins === undefined) throw new DomainError('unavailable', '插件功能暂不可用', { publicCode: 'plugins-unavailable' });
     // Spec 036 AC11 / AC6: a published preset binds its current revision, a draft its content (author only, trial pool).
     const plan: PresetSessionPlan | undefined = this.presets === undefined ? undefined : await this.presets.resolveForSession(p, input.spaceId, input);
+    // Spec 038 design 6: the author's checked drafts, each loaded on its own trial runner (author only).
+    const pluginDrafts: PluginDraftBinding[] | null = pluginTrial ? await this.plugins!.resolveTrial(p, input.spaceId, input.pluginDraftIds!) : null;
+    const trial = plan?.kind === 'draft' || pluginDrafts !== null;
     const kernelVersion = await this.config.kernelVersionFor(p.tenantId, input.spaceId);
     const draftRoutes = plan?.kind === 'draft' ? [plan.content.routes.orchestrator, plan.content.routes.executor].filter((r): r is string => r !== undefined) : [];
     const profile = await this.config.profileFor(p.tenantId, input.spaceId, draftRoutes);
@@ -599,13 +622,14 @@ export class SessionService {
       });
     }
     // ADR-0043: draft trial sessions run on trial-pool instances only.
-    const { instanceId, driver } = await this.pool.acquire(p.tenantId, kernelVersion, profile, plan?.kind === 'draft' ? 'trial' : '');
+    const { instanceId, driver } = await this.pool.acquire(p.tenantId, kernelVersion, profile, trial ? 'trial' : '');
     let record: SessionRecord | undefined;
     let kernelSessionId: string | undefined;
     try {
+      const trialExpiry = trial ? { expiresAt: new Date(this.clock.now().getTime() + (this.config.trialSessionTtlHours ?? 24) * 3_600_000) } : {};
       const snapshot =
         plan === undefined
-          ? { preset: this.presets === undefined ? (input.preset ?? null) : null, presetKind: null }
+          ? { preset: this.presets === undefined ? (input.preset ?? null) : null, presetKind: null, ...trialExpiry }
           : {
               preset: plan.kind === 'published' ? plan.name! : null,
               presetKind: plan.kind,
@@ -614,11 +638,13 @@ export class SessionService {
               presetHash: presetHash!,
               presetTools: plan.content.tools,
               presetRoutes: plan.content.routes,
-              ...(plan.kind === 'draft' ? { expiresAt: new Date(this.clock.now().getTime() + (this.config.trialSessionTtlHours ?? 24) * 3_600_000) } : {}),
+              ...trialExpiry,
             };
-      const row = { id: crypto.randomUUID(), tenantId: p.tenantId, spaceId: input.spaceId, memberId: p.memberId, instanceId, purpose: input.purpose, ...snapshot };
+      const row = { id: crypto.randomUUID(), tenantId: p.tenantId, spaceId: input.spaceId, memberId: p.memberId, instanceId, purpose: input.purpose, ...snapshot, ...(pluginDrafts !== null ? { pluginDrafts } : {}) };
       // A trial session's limit check and its insert are serialised per member (security review L5).
-      record = plan?.kind === 'draft' ? await this.tx.inTenant(p.tenantId, async () => (await this.presets!.assertTrialCapacity(p.tenantId, p.memberId), this.store.insert(row))) : await this.store.insert(row);
+      // Security review L3: the per-member trial limit is never skipped (it lives in the preset service).
+      if (trial && this.presets === undefined) throw new DomainError('unavailable', '试跑实例暂不可用，请稍后再试', { publicCode: 'trial-unavailable' });
+      record = trial ? await this.tx.inTenant(p.tenantId, async () => (await this.presets!.assertTrialCapacity(p.tenantId, p.memberId), this.store.insert(row))) : await this.store.insert(row);
       const credential = await this.credentials.issue({ tenantId: p.tenantId, memberId: p.memberId, spaceId: input.spaceId, sessionId: record.id, instanceId, parentSessionId: null });
       // The instance id in the URL is written here, never chosen by the model; the tool service checks it against
       // the instance the credential is bound to.
@@ -632,7 +658,10 @@ export class SessionService {
         if (!(await this.store.activate(p.tenantId, sessionId, openedKernelSession))) throw new DomainError('unavailable', '内核实例异常，会话创建失败，请稍后再试');
         // Spec 036 AC10: serialised with retirement (for share vs for update): a retired preset never activates a session.
         if (plan?.kind === 'published') await this.presets!.assertActiveForShare(p.tenantId, plan.presetId!);
-        await this.audit.record({ type: 'session.created', tenantId: p.tenantId, actor: p.memberId, target: sessionId, after: { spaceId: input.spaceId, purpose: input.purpose, ...presetAudit } });
+        // Spec 038 design 6 step 5: each bound draft still has the bound hash (`for share`).
+        if (pluginDrafts !== null) await this.plugins!.assertDraftsForShare(p.tenantId, pluginDrafts);
+        const pluginAudit = pluginDrafts === null ? {} : { pluginDrafts: pluginDrafts.map((b) => ({ pluginId: b.pluginId, draftId: b.draftId, bundleHash: b.bundleHash, runnerId: b.runnerId })) };
+        await this.audit.record({ type: 'session.created', tenantId: p.tenantId, actor: p.memberId, target: sessionId, after: { spaceId: input.spaceId, purpose: input.purpose, ...presetAudit, ...pluginAudit } });
       });
       await this.events.append(p.tenantId, record.id, 'session.started', { purpose: input.purpose });
       await this.mapKernelSession(instanceId, kernelSessionId, { tenantId: p.tenantId, sessionId: record.id });

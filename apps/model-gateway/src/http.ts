@@ -3,6 +3,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { GatewayError, type GatewayAuth, type ModelGatewayService, type ResolvedRoute } from '@guling/core';
+import type { ListenerGuard } from './listener-class.ts';
 
 export const BODY_LIMIT = 4 * 1024 * 1024;
 /** No byte from the backend for this long ends the request (idle, not total: long answers stream for minutes). */
@@ -86,9 +87,28 @@ async function pipeStream(upstream: Response, res: ServerResponse, dropUsageOnly
   return usage;
 }
 
-export async function listenGateway(svc: ModelGatewayService, backends: Backends, port: number, host: string, log: (e: Record<string, unknown>) => void = () => undefined): Promise<Listening> {
+/**
+ * `guard` (spec 038 design 8): the listener's class — after the credential check, an instance of the other class is
+ * refused as an invalid credential, and nonprod instances get at most 8 concurrent requests.
+ */
+export async function listenGateway(svc: ModelGatewayService, backends: Backends, port: number, host: string, log: (e: Record<string, unknown>) => void = () => undefined, opts: { guard?: ListenerGuard } = {}): Promise<Listening> {
+  const authorize = async (req: IncomingMessage): Promise<GatewayAuth> => {
+    const auth = await svc.authorize(req.headers.authorization);
+    await opts.guard?.check(auth);
+    return auth;
+  };
   const complete = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const auth: GatewayAuth = await svc.authorize(req.headers.authorization);
+    const release = (await opts.guard?.admit(auth)) ?? (() => undefined);
+    res.once('close', release);
+    try {
+      await completeAuthorized(auth, req, res);
+    } finally {
+      // The slot is held until the response ends (streams included) or the client goes away.
+      if (res.writableEnded) release();
+    }
+  };
+  const completeAuthorized = async (auth: GatewayAuth, req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const body = await readJson(req);
     const route: ResolvedRoute = await svc.route(auth, body.model as string);
     try {
@@ -176,7 +196,7 @@ export async function listenGateway(svc: ModelGatewayService, backends: Backends
       if (path !== '/v1/models' && path !== '/v1/chat/completions') return sendError(res, 404, 'not_found', '接口不存在');
       if (path === '/v1/models') {
         if (req.method !== 'GET') return sendError(res, 405, 'method_not_allowed', '方法不允许');
-        const auth = await svc.authorize(req.headers.authorization);
+        const auth = await authorize(req);
         const data = (await svc.listModels(auth)).map((id) => ({ id, object: 'model', owned_by: 'guling' }));
         return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ object: 'list', data }));
       }

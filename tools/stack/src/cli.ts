@@ -10,6 +10,8 @@ import { composeRunner } from './runner.ts';
 import { Bao, configureOpenBao, openbaoUp, pathsOf, rootToken } from './openbao.ts';
 import { REALM_FILE } from './keycloak-realm.ts';
 import { runChecks } from './smoke.ts';
+import { ensurePluginRunnerKeys, keyDirOf, KeyDirError } from './plugin-runner-keys.ts';
+import { capacityWarning, cleanupSlices, waitRunnerSelfChecks } from './plugin-stack.ts';
 import { PendingBackfill, upgradePlaintextVolume } from './upgrade.ts';
 
 import { COMPOSE_DIR as composeDir, composeArgs, ENV_PATH as envPath, ROOT as root } from './compose.ts';
@@ -28,6 +30,16 @@ const env = ensureEnv(envPath);
 const matrix = JSON.parse(readFileSync(resolve(root, 'packages/kernel-dsh/support-matrix.json'), 'utf8')) as { production: string };
 process.env.DSH_VERSION = matrix.production;
 writeGenerated(composeDir, env);
+// Spec 038 T010: per-runner control keys and per-supervisor keys (0700 directory, 0444 files); wrong permissions stop here.
+try {
+  ensurePluginRunnerKeys(composeDir);
+} catch (error) {
+  if (error instanceof KeyDirError) {
+    console.error(`插件运行容器密钥目录不符合要求：${error.message}`);
+    process.exit(1);
+  }
+  throw error;
+}
 // Spec 016: a changed demo realm recreates keycloak (label guling.realm-hash), whose fresh database imports it again.
 process.env.KEYCLOAK_REALM_HASH = createHash('sha256').update(readFileSync(resolve(composeDir, '.generated/keycloak', REALM_FILE))).digest('hex').slice(0, 16);
 // The sso profile (Keycloak) is enabled with COMPOSE_PROFILES=sso pnpm stack:up: compose reads COMPOSE_PROFILES from
@@ -51,7 +63,7 @@ switch (command) {
       // retry (cached layers make it cheap) before giving up.
       // One image at a time, with retries: the build fetches pnpm from the registry, which fails intermittently on some networks.
       // `--no-build`: reuse the existing images (offline, or when only configuration changed).
-      for (const svc of noBuild ? [] : ['migrate', 'data-plane', 'model-gateway', 'connector-synthetic', 'sim-model', 'runtime-dsh', 'edge']) {
+      for (const svc of noBuild ? [] : ['migrate', 'data-plane', 'model-gateway', 'connector-synthetic', 'sim-model', 'runtime-dsh', 'edge', 'plugin-runner-t1']) {
         let built = false;
         for (let i = 0; i < 8 && !built; i++) {
           if (i > 0) await new Promise((r) => setTimeout(r, 15_000));
@@ -59,6 +71,9 @@ switch (command) {
         }
         if (!built) throw new Error(`镜像构建失败：${svc}`);
       }
+      // Spec 038: Docker's memory must hold the runtime hosts and the plugin runners (warning only; R93).
+      const capacity = capacityWarning();
+      if (capacity !== undefined) console.warn(capacity);
       if (compose(['up', '-d', '--wait', 'postgres']) !== 0) throw new Error('postgres 未就绪');
       await openbaoUp(runner, paths);
       // Spec 020 AC9: up to 0019 first; an existing volume with plaintext goes through the backfill before 0020.
@@ -81,6 +96,8 @@ switch (command) {
       writeFileSync(resolve(composeDir, '.generated/audit-public-keys.pem'), pems.join('') + (legacy === 'none' ? '' : `${legacy.trim()}\n`), { mode: 0o600 });
       console.log(`审计签名公钥指纹（Transit guling-audit-checkpoint 各版本${legacy === 'none' ? '' : ' + 历史文件密钥'}；登记到合规登记）：${auditFingerprints(pems.join('') + (legacy === 'none' ? '' : legacy)).join(', ')}`);
       restrictGenerated(resolve(composeDir, '.generated'));
+      // Spec 038 T010: the runners' runsc self-check (per-sandbox cgroup included); plugins stay disabled when it fails.
+      for (const line of await waitRunnerSelfChecks(keyDirOf(composeDir))) console.log(line);
       if (existsSync(resolve(composeDir, '.generated/secrets/audit_signing_key'))) console.log('提示：.generated/secrets/audit_signing_key 是规格 018 的文件签名私钥，已不再使用；按运维文档"旧审计签名私钥的销毁"处理（本命令不自动删除）。');
     } catch (error) {
       console.error(`启动失败：${(error as Error).message}`);
@@ -98,9 +115,14 @@ switch (command) {
   case 'down':
     process.exit(compose(['--profile', '*', 'down', ...rest]));
     break;
-  case 'reset':
-    process.exit(compose(['--profile', '*', 'down', '-v', '--remove-orphans', ...rest]));
+  case 'reset': {
+    const code = compose(['--profile', '*', 'down', '-v', '--remove-orphans', ...rest]);
+    // Spec 038 T010: the per-container cgroup slices outlive the stack (in the Docker Desktop VM): remove this
+    // project's empty ones only (rmdir; never another prefix).
+    for (const line of cleanupSlices()) console.log(line);
+    process.exit(code);
     break;
+  }
   case 'logs':
     process.exit(compose(['logs', '-f', '--tail=100', ...rest]));
     break;
@@ -123,6 +145,14 @@ switch (command) {
     process.exit(failed === 0 ? 0 : 1);
     break;
   }
+  // Spec 038 T012: fault injection (minutes; restarts containers). `--runs N` repeats it (E2: consistent conclusions).
+  case 'fault': {
+    const i = rest.indexOf('--runs');
+    const runs = i === -1 ? 1 : Number(rest[i + 1] ?? '1');
+    const { runFault } = await import('./fault.ts');
+    process.exit(await runFault(env, Number.isInteger(runs) && runs > 0 ? runs : 1));
+    break;
+  }
   default:
-    console.log('用法：pnpm stack:<up|down|reset|logs|ps|smoke>');
+    console.log('用法：pnpm stack:<up|down|reset|logs|ps|smoke|fault>');
 }

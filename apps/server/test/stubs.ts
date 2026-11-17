@@ -43,6 +43,7 @@ export function stubDeps(): ServerDeps {
     tenancy,
     sessions: {} as never,
     presets: {} as never,
+    plugins: {} as never,
     approvals: {} as never,
     console: {} as never,
     credentials: {} as never,

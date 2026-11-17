@@ -1,0 +1,10 @@
+{
+  "name": "@guling/plugin-tools",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "pnpm plugin:new / plugin:try / plugin:pack：连接器插件的本机开发命令（规格 038 AC1，REQ-DP-008）",
+  "dependencies": {
+    "@guling/mcp-kit": "workspace:*"
+  }
+}

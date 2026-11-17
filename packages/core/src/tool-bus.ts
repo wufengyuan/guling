@@ -8,6 +8,7 @@ import { CREDENTIAL_PATTERN, type CredentialContext, type CredentialService } fr
 import type { HandleService } from './entity-handles.ts';
 import { inspectValue, type GuardOptions, type InjectionHit } from './injection-guard.ts';
 import { DomainError } from './errors.ts';
+import type { PluginDraftBinding } from './plugins/types.ts';
 import { TRIAL_BUILTIN_REFUSED_TEXT, TRIAL_WRITE_SKIPPED_TEXT, trialActionOf } from './presets/trial-builtin-behaviour.ts';
 import type { Purpose, SessionStore } from './sessions.ts';
 import type { TenancyService } from './tenancy.ts';
@@ -74,6 +75,8 @@ export interface ToolContext {
   instanceTrial?: boolean;
   /** The session member still holds developer / space_owner through space_members (trial sessions re-check it). */
   presetAuthor?: boolean;
+  /** Spec 038: the root session's bound plugin drafts (non-null = plugin trial session). */
+  pluginDrafts?: PluginDraftBinding[] | null;
 }
 
 /** Active break-glass access of a session (slow path, spec 017); elapsed seconds computed by the database. */
@@ -109,7 +112,23 @@ export interface ConnectorResult {
 }
 
 export interface ConnectorInvoker {
-  call(connector: string, tool: string, args: Record<string, unknown>, claims: ConnectorClaims): Promise<ConnectorResult>;
+  /** `descriptor` is the catalog entry (plugin tools are routed by it, spec 038). */
+  call(connector: string, tool: string, args: Record<string, unknown>, claims: ConnectorClaims, descriptor?: ToolDescriptor): Promise<ConnectorResult>;
+}
+
+/** A refusal with a fixed, user-safe text (spec 038 plugin errors); anything else maps to "工具暂不可用". */
+export class ToolCallRefusal extends Error {
+  readonly text: string;
+  constructor(text: string) {
+    super(text);
+    this.name = 'ToolCallRefusal';
+    this.text = text;
+  }
+}
+
+/** Spec 038 design 5: plugin tools in scope of a session (published in its space; drafts it binds). */
+export interface PluginToolSource {
+  entries(scope: { tenantId: string; spaceId: string; pluginDrafts: readonly PluginDraftBinding[] | null }): ToolDescriptor[];
 }
 
 /** Errors the server's internal API answers with a client status (400, 403, 429) — mapped to tool errors. */
@@ -205,8 +224,10 @@ interface CallState {
   breakGlassElapsedSeconds: number | null;
   /** Spec 036 AC4: preset tool snapshot; null = no narrowing. Never part of the PDP input. */
   presetTools: readonly string[] | null;
-  /** Draft-preset trial session (ADR-0043 trial session). */
+  /** Draft-preset or plugin-draft trial session (ADR-0043 trial session). */
   trial: boolean;
+  /** Spec 038: bound plugin drafts (trial session) or null. */
+  pluginDrafts: readonly PluginDraftBinding[] | null;
 }
 
 /** Text of the tool bus's own refusal after the PDP (spec 036 AC4, reason `preset`). */
@@ -214,6 +235,13 @@ export const PRESET_TOOL_REFUSED_TEXT = '本 agent 未启用此工具';
 
 const UNAVAILABLE_DECISION = (): Decision => ({ decision: 'deny', reason: REASON.unavailable, allowedLevel: 'L0', scope: 'own', scopeRaised: false, policy: ACCESS_POLICY.version });
 const rankOf = (l: unknown) => (DATA_LEVELS as readonly unknown[]).indexOf(l);
+
+/** The allowlist with `tool` added for each of the member's roles (a trial session's bound draft tool). */
+function withBoundTool(allowlist: Record<string, string[]>, roles: readonly string[], tool: string): Record<string, string[]> {
+  const out: Record<string, string[]> = { ...allowlist };
+  for (const r of roles) out[r] = [...(allowlist[r] ?? []), tool];
+  return out;
+}
 
 /** Any bus tool name (`<connector>_<tool>` ≤ 80 characters, or a built-in). */
 const BUS_TOOL_NAME = /^[a-z][a-z0-9_-]{0,95}$/;
@@ -237,6 +265,7 @@ export class ToolBusService {
   private readonly handles: HandleService | undefined;
   private readonly pdp: Pdp;
   private readonly breakGlass: BreakGlassLookup | undefined;
+  private readonly plugins: PluginToolSource | undefined;
 
   constructor(deps: {
     /** One-round-trip context lookup (production); without it the services below are queried one by one. */
@@ -262,6 +291,8 @@ export class ToolBusService {
     pdp?: Pdp;
     /** Slow path's break-glass lookup (spec 017); without it the scope is never raised there. */
     breakGlass?: BreakGlassLookup;
+    /** Spec 038: plugin tools (published in the space; bound drafts in trial sessions). */
+    plugins?: PluginToolSource;
   }) {
     this.credentials = deps.credentials;
     this.tenancy = deps.tenancy;
@@ -282,6 +313,7 @@ export class ToolBusService {
     this.handles = deps.handles;
     this.pdp = deps.pdp ?? rulePdp;
     this.breakGlass = deps.breakGlass;
+    this.plugins = deps.plugins;
   }
 
   /**
@@ -318,7 +350,8 @@ export class ToolBusService {
     const bg = executor ? null : (found.breakGlassId ?? null);
     // ADR-0043 / spec 036 AC6, after the credential check and before the PDP: trial instances host trial sessions only,
     // and trial sessions run on trial instances only; the trial author must still hold the role on every call.
-    const trial = found.presetKind === 'draft';
+    const pluginDrafts = Array.isArray(found.pluginDrafts) && found.pluginDrafts.length > 0 ? found.pluginDrafts : null;
+    const trial = found.presetKind === 'draft' || pluginDrafts !== null;
     if (found.instanceTrial !== trial) return { ctx: found.ctx, mismatch: 'trial' };
     if (trial && found.presetAuthor !== true) return { ctx: found.ctx, mismatch: 'author' };
     return {
@@ -337,6 +370,7 @@ export class ToolBusService {
         breakGlassElapsedSeconds: bg === null ? null : (found.breakGlassElapsedSeconds ?? null),
         presetTools: found.presetTools ?? null,
         trial,
+        pluginDrafts,
       },
     };
   }
@@ -362,7 +396,7 @@ export class ToolBusService {
     // Break-glass applies to the session itself only, never to executor sessions (spec 017 AC13).
     const bg = ctx.parentSessionId === null && this.breakGlass !== undefined ? await this.breakGlass.activeFor(ctx.tenantId, ctx.sessionId) : undefined;
     // The slow path cannot see the instance kind: a trial session is refused here (fail closed, spec 036 AC6).
-    const trial = session.presetKind === 'draft';
+    const trial = session.presetKind === 'draft' || (session.pluginDrafts ?? null) !== null;
     if (trial) throw new DomainError('unauthenticated', '身份校验失败');
     return {
       ctx,
@@ -378,6 +412,7 @@ export class ToolBusService {
       breakGlassElapsedSeconds: bg?.elapsedSeconds ?? null,
       presetTools: session.presetTools ?? null,
       trial,
+      pluginDrafts: null,
     };
   }
 
@@ -387,7 +422,8 @@ export class ToolBusService {
     const d = this.pdp({
       tool,
       roles: state.spaceRoles,
-      toolAllowlist: state.toolAllowlist,
+      // Spec 038 design 5: a trial session's role allowlist = the space allowlist ∪ the bound draft tools.
+      toolAllowlist: tool.plugin?.trial === true ? withBoundTool(state.toolAllowlist, state.spaceRoles, tool.name) : state.toolAllowlist,
       purpose: state.purpose,
       executor,
       identifyingArgs: args === undefined ? false : identifyingArgsOf(tool, args),
@@ -466,7 +502,7 @@ export class ToolBusService {
       const state = r.state ?? (await this.stateOf(r.ctx));
       // No arguments here: the identifying-parameter rule does not apply, every call is decided again (spec 017 AC4).
       // Spec 036 AC4: a preset narrows the list (platform tools aside); the PDP input stays the space allowlist.
-      return this.catalog.list().filter((t) => this.decideFor(state, t, undefined).decision !== 'deny' && this.presetAllows(state, t) && !(state.trial && trialActionOf(t, 'allow') === 'refuse-builtin'));
+      return this.toolsFor(state).filter((t) => this.decideFor(state, t, undefined).decision !== 'deny' && this.presetAllows(state, t) && !(state.trial && trialActionOf(t, 'allow') === 'refuse-builtin'));
     } catch {
       return [];
     }
@@ -511,7 +547,7 @@ export class ToolBusService {
       await this.recordQuietly(ctx, { tool: toolName, decision: 'deny', reason: refused ? '身份校验失败' : '服务暂不可用' });
       return fail(refused ? '身份校验失败' : '服务暂不可用');
     }
-    const tool = this.catalog.get(toolName);
+    const tool = this.toolFor(state, toolName);
     if (tool === undefined) return this.denied(ctx, toolName, '工具不存在或暂不可用');
     const d = this.decideFor(state, tool, args);
     if (d.decision === 'deny') return this.denied(ctx, toolName, d.reason, this.basisOf(state, d));
@@ -530,7 +566,26 @@ export class ToolBusService {
 
   /** Platform tools (connector null) are not governed by the allowlist, so not by a preset either. */
   private presetAllows(state: CallState, tool: ToolDescriptor): boolean {
-    return state.presetTools === null || tool.connector === null || state.presetTools.includes(tool.name);
+    // A bound draft plugin is the point of the trial: a draft preset does not narrow it away.
+    return state.presetTools === null || tool.connector === null || tool.plugin?.trial === true || state.presetTools.includes(tool.name);
+  }
+
+  /** Operator catalog ∪ the session's plugin entries (spec 038 design 5); a name clash keeps the operator entry. */
+  private toolsFor(state: CallState): ToolDescriptor[] {
+    const base = this.catalog.list();
+    if (this.plugins === undefined) return base;
+    const names = new Set(base.map((t) => t.name));
+    const entries = this.plugins.entries({ tenantId: state.ctx.tenantId, spaceId: state.ctx.spaceId, pluginDrafts: state.pluginDrafts }).filter((t) => !names.has(t.name));
+    // Security review L2: a bound draft shadows the published version of the same plugin (never two entries per name).
+    const drafts = new Set(entries.filter((t) => t.plugin?.trial === true).map((t) => t.name));
+    return [...base, ...entries.filter((t) => t.plugin?.trial === true || !drafts.has(t.name))];
+  }
+
+  private toolFor(state: CallState, name: string): ToolDescriptor | undefined {
+    const base = this.catalog.get(name);
+    if (base !== undefined || this.plugins === undefined) return base;
+    const matching = this.plugins.entries({ tenantId: state.ctx.tenantId, spaceId: state.ctx.spaceId, pluginDrafts: state.pluginDrafts }).filter((t) => t.name === name);
+    return matching.find((t) => t.plugin?.trial === true) ?? matching[0];
   }
 
   /** `tool.write-skipped-trial` (tool, category, decision; never arguments), then the fixed answer. Audit failure refuses. */
@@ -705,9 +760,9 @@ export class ToolBusService {
     }
     let result: ConnectorResult;
     try {
-      result = await this.connectors.call(tool.connector!, tool.tool, call.args, this.claimsOf(state, tool, d));
-    } catch {
-      return this.denied(state.ctx, tool.name, '工具暂不可用', basis);
+      result = await this.connectors.call(tool.connector!, tool.tool, call.args, this.claimsOf(state, tool, d), tool);
+    } catch (error) {
+      return this.denied(state.ctx, tool.name, error instanceof ToolCallRefusal ? error.text : '工具暂不可用', basis);
     }
     let shaped: Shaped;
     try {

@@ -1,0 +1,19 @@
+{
+  "$comment": "规格 038 设计第 7 节的授权表（每一格）。值：HTTP 状态码；\"contains\" = 200 且列表含该插件；\"empty\" = 200 且不含；\"metadata\" = 200 且不含源码。403 只出现在调用者不能进入该空间的格子（进入空间的检查先于插件查找，同样不暴露插件是否存在）；租户管理员与审计员读已发布插件不需要进入空间。平台管理员即 bootstrap 的 root（同时是租户管理员），租户管理员另有一个只持 tenant_admin 的成员；临时授权成员以 nurse 角色进入空间。",
+  "roles": ["author", "otherDeveloper", "spaceOwner", "tenantAdmin", "member", "grantee", "auditor", "platformAdmin"],
+  "rows": [
+    { "op": "createPlugin", "expect": { "author": 201, "otherDeveloper": 201, "spaceOwner": 201, "tenantAdmin": 403, "member": 403, "grantee": 403, "auditor": 403, "platformAdmin": 403 } },
+    { "op": "listBeforePublish", "expect": { "author": "contains", "otherDeveloper": "empty", "spaceOwner": "empty", "tenantAdmin": "empty", "member": "empty", "grantee": "empty", "auditor": "empty", "platformAdmin": "empty" } },
+    { "op": "readDraft", "expect": { "author": 200, "otherDeveloper": 404, "spaceOwner": 404, "tenantAdmin": 403, "member": 404, "grantee": 404, "auditor": 403, "platformAdmin": 403 } },
+    { "op": "uploadDraft", "expect": { "author": 200, "otherDeveloper": 404, "spaceOwner": 404, "tenantAdmin": 403, "member": 404, "grantee": 404, "auditor": 403, "platformAdmin": 403 } },
+    { "op": "checkDraft", "expect": { "author": 200, "otherDeveloper": 404, "spaceOwner": 404, "tenantAdmin": 403, "member": 404, "grantee": 404, "auditor": 403, "platformAdmin": 403 } },
+    { "op": "trialSession", "expect": { "author": 201, "otherDeveloper": 404, "spaceOwner": 404, "tenantAdmin": 403, "member": 404, "grantee": 404, "auditor": 403, "platformAdmin": 403 } },
+    { "op": "submitDraft", "expect": { "author": 200, "otherDeveloper": 404, "spaceOwner": 404, "tenantAdmin": 403, "member": 404, "grantee": 404, "auditor": 403, "platformAdmin": 403 } },
+    { "op": "listReviews", "expect": { "author": 404, "otherDeveloper": 404, "spaceOwner": "contains", "tenantAdmin": "empty", "member": 404, "grantee": 404, "auditor": 403, "platformAdmin": "empty" } },
+    { "op": "getReview", "expect": { "author": 404, "otherDeveloper": 404, "spaceOwner": 200, "tenantAdmin": 404, "member": 404, "grantee": 404, "auditor": 404, "platformAdmin": 404 } },
+    { "op": "approve", "expect": { "author": 404, "otherDeveloper": 404, "spaceOwner": 200, "tenantAdmin": 404, "member": 404, "grantee": 404, "auditor": 404, "platformAdmin": 404 } },
+    { "op": "listAfterPublish", "expect": { "author": "contains", "otherDeveloper": "contains", "spaceOwner": "contains", "tenantAdmin": "contains", "member": "empty", "grantee": "empty", "auditor": "contains", "platformAdmin": "contains" } },
+    { "op": "readVersion", "expect": { "author": 200, "otherDeveloper": 200, "spaceOwner": 200, "tenantAdmin": 200, "member": 404, "grantee": 404, "auditor": "metadata", "platformAdmin": 200 } },
+    { "op": "retire", "expect": { "author": 404, "otherDeveloper": 404, "spaceOwner": 200, "tenantAdmin": 200, "member": 404, "grantee": 404, "auditor": 404, "platformAdmin": 200 } }
+  ]
+}

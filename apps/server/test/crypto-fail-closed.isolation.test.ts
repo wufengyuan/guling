@@ -71,7 +71,7 @@ beforeAll(async () => {
       hostSecret: '',
       modelGatewayUrl: sim.url,
       workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')),
-      ...busRuntime(testKeys(), { mcp: 1, dataPlaneInternal: 1, serverInternal: 1 }),
+      ...busRuntime(testKeys(), { mcp: 1, mcpNonprod: 1, dataPlaneInternal: 1, serverInternal: 1 }),
       toolBusUrl: tools.url,
       adapterFor: () => new FakeKernelAdapter(),
       envelope: { columns, hmac },

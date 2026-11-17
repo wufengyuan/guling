@@ -13,6 +13,7 @@ import { EvidencePanel } from '../components/EvidencePanel.tsx';
 import { NewSessionDialog } from '../components/NewSessionDialog.tsx';
 import { SessionList } from '../components/SessionList.tsx';
 import { FactoryPage } from '../factory/FactoryPage.tsx';
+import { PluginsTab } from '../factory/PluginsTab.tsx';
 import { useTodoEvents } from '../events/todoStream.ts';
 import { TERMINAL_EVENTS, type SessionEvent, type TodoKind } from '../events/types.ts';
 import { useSessionEvents } from '../events/useSessionEvents.ts';
@@ -209,14 +210,41 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
         </Layout.Content>
       ) : view === 'factory' && spaceId !== undefined && currentSpace !== undefined ? (
         <Layout.Content style={{ minHeight: 0 }}>
-          <FactoryPage
-            spaceId={spaceId}
-            defaultPurpose={currentSpace.defaultPurpose}
-            onTrial={(s) => {
-              void qc.invalidateQueries({ queryKey: ['sessions'] });
-              switchView('workbench');
-              setSessionId(s.id);
-            }}
+          {/* Spec 038: connector plugins next to presets in the Agent factory. */}
+          <Tabs
+            style={{ padding: '0 16px' }}
+            items={[
+              {
+                key: 'presets',
+                label: 'Agent',
+                children: (
+                  <FactoryPage
+                    spaceId={spaceId}
+                    defaultPurpose={currentSpace.defaultPurpose}
+                    onTrial={(s) => {
+                      void qc.invalidateQueries({ queryKey: ['sessions'] });
+                      switchView('workbench');
+                      setSessionId(s.id);
+                    }}
+                  />
+                ),
+              },
+              {
+                key: 'plugins',
+                label: <span data-testid="factory-plugins-tab">插件</span>,
+                children: (
+                  <PluginsTab
+                    spaceId={spaceId}
+                    defaultPurpose={currentSpace.defaultPurpose}
+                    onTrial={(s) => {
+                      void qc.invalidateQueries({ queryKey: ['sessions'] });
+                      switchView('workbench');
+                      setSessionId(s.id);
+                    }}
+                  />
+                ),
+              },
+            ]}
           />
         </Layout.Content>
       ) : me.spaces.length === 0 || spaceId === undefined || currentSpace === undefined ? (

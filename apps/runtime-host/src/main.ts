@@ -3,9 +3,46 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEFAULT_ALLOWED_ENV } from '@guling/runtime-launcher';
-import { secretsFromEnv, startRuntimeHost } from './host.ts';
+import { parseHostClass, secretsFromEnv, startRuntimeHost, type HostClass } from './host.ts';
 
 const env = process.env;
+// Spec 038 design 8: HOST_CLASS is required (production | nonprod); anything else refuses to start.
+let hostClass: HostClass;
+try {
+  hostClass = parseHostClass(env.HOST_CLASS);
+} catch (error) {
+  console.error((error as Error).message);
+  process.exit(1);
+}
+const optionalInt = (name: string, fallback: number | undefined, min: number, max: number): number | undefined => {
+  const raw = env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    console.error(`${name} must be an integer between ${min} and ${max}`);
+    process.exit(1);
+  }
+  return n;
+};
+const nonprod = hostClass === 'nonprod';
+// E1 (g): kernels get oom_score_adj 1000 so a cgroup OOM kills a kernel, never the host. Linux only; elsewhere
+// (non-container development) the setting is skipped with a warning — a nonprod host refuses to start without it.
+const oomAvailable = existsSync('/proc/self/oom_score_adj');
+const childOomScoreAdj = optionalInt('CHILD_OOM_SCORE_ADJ', oomAvailable ? 1000 : undefined, 0, 1000);
+if (childOomScoreAdj !== undefined && !oomAvailable) {
+  console.error('CHILD_OOM_SCORE_ADJ needs /proc/self/oom_score_adj (Linux)');
+  process.exit(1);
+}
+if (childOomScoreAdj === undefined) {
+  if (nonprod) {
+    console.error('HOST_CLASS=nonprod needs /proc (oom_score_adj and per-instance memory limits): run it in its container');
+    process.exit(1);
+  }
+  console.log(JSON.stringify({ level: 'warn', msg: 'oom_score_adj of kernels unchanged (no /proc)' }));
+}
+// Nonprod per-instance limits (spec 038 design 8): resident memory of the kernel process tree and stdout rate.
+const maxRssMb = optionalInt('INSTANCE_MAX_RSS_MB', nonprod ? 768 : undefined, 64, 65536);
+const maxStdoutBytesPerSec = optionalInt('INSTANCE_MAX_STDOUT_BYTES_PER_SEC', nonprod ? 1024 * 1024 : undefined, 4096, 1024 * 1024 * 1024);
 // Secrets from files (compose / Kubernetes secrets) are preferred; env vars remain for local development.
 const secret = env.RUNTIME_HOST_SECRET_FILE ? readFileSync(env.RUNTIME_HOST_SECRET_FILE, 'utf8').trim() : env.RUNTIME_HOST_SECRET;
 if (secret === undefined) {
@@ -34,8 +71,14 @@ const host = await startRuntimeHost({
   maxInstances: Number(env.MAX_INSTANCES ?? 32),
   port: Number(env.PORT ?? 7070),
   host: env.HOST ?? '0.0.0.0',
+  hostClass,
+  ...(childOomScoreAdj === undefined ? {} : { childOomScoreAdj }),
+  ...(maxRssMb === undefined ? {} : { maxRssBytes: maxRssMb * 1024 * 1024 }),
+  ...(maxStdoutBytesPerSec === undefined ? {} : { maxStdoutBytesPerSec }),
+  // POST /host/recycle (nonprod only): exit after the response; the container's restart policy starts a fresh host.
+  onRecycle: () => void host.close().finally(() => process.exit(0)),
 });
-console.log(JSON.stringify({ msg: 'runtime-host listening', port: host.port }));
+console.log(JSON.stringify({ msg: 'runtime-host listening', port: host.port, hostClass, bootNonce: host.bootNonce }));
 
 const shutdown = () => void host.close().then(() => process.exit(0));
 process.on('SIGTERM', shutdown);

@@ -7,8 +7,14 @@ info:
     `glm_<实例 id>.<MAC>` 认证（随实例失效）。网关按租户模型目录路由，实际出域（后端声明 ∪ 目录标志）的请求
     先过规则版出域判定，含真实标识即拒绝并审计。错误结构为 OpenAI 风格（arc42 8.9 的例外：内核的 OpenAI 兼容
     客户端只认这种结构）。客户端请求头不转发给后端，后端的响应头与错误正文不回传。
+    监听类别（ADR-0043，规格 038 AC7）：网关在 `kernel` 与 `kernel-np` 上各有一个监听器；凭据所属实例的类别（`kernel_instances.trial`）
+    与监听类别不一致时，按凭据无效处理（401 `invalid_credential`）并告警。非生产实例（试跑池）每实例并发 ≤ `NONPROD_INFLIGHT_PER_INSTANCE`（8），
+    超出 429 `instance-busy`；空间实例不受此上限影响。
 servers:
   - url: http://172.30.20.40:8090
+    description: kernel 监听器（空间实例）
+  - url: http://172.30.21.40:8090
+    description: kernel-np 监听器（试跑池实例）
 security:
   - modelCredential: []
 paths:
@@ -65,6 +71,7 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '405': { $ref: '#/components/responses/Error' }
         '413': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
         '500': { $ref: '#/components/responses/Error' }
         '502': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
@@ -74,7 +81,8 @@ components:
   responses:
     Error:
       description: |
-        错误。`code`：`invalid_credential`（401；旧格式凭据 `glm_` 另附 `reason: legacy-token`，实例须重启以取得 `glm3_`）、
+        错误。`code`：`invalid_credential`（401；旧格式凭据 `glm_` 另附 `reason: legacy-token`，实例须重启以取得 `glm3_`；
+        监听类别与实例类别不一致也是此码，不另附原因）、`instance-busy`（429：非生产实例的并发超过上限）、
         `egress_denied` / `egress_check_failed`（403，前者附 `rules`）、`model_not_found`（404）、`invalid_request`（400）、
         `request_too_large`（413）、`backend_error`（502；后端重定向不跟随，也按此返回）、`key_unavailable`（503：模型密钥不可用——
         OpenBao 中不存在、不可读或路径不属于本租户）/ `backend_unavailable`（503）、`internal_error`（500）。

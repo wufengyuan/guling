@@ -246,3 +246,4 @@ redact(structured: unknown, tool, allowedLevel): { value: unknown; redacted: num
 ## 验证方式
 
 `pnpm check`、`pnpm test:isolation`、`pnpm test:contract`、`pnpm bench:pep`、`pnpm stack:up && pnpm stack:smoke`、`pnpm e2e`。
+- 2026-11-16 注记（规格 038 / 步骤 6.4）：插件目录（`PluginCatalog`）与运维连接器目录分开刷新；`mcpRpc` 对所有连接器禁止重定向并按流限制字节数（4 MiB，插件 256 KiB / 目录 128 KiB）；`catalog.tool-skipped` 等日志中的连接器字符串去掉控制字符并截断到 64 个字符（`logSafe`）；`CONNECTORS` 拒绝 `p-` 前缀。

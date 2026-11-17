@@ -30,7 +30,8 @@ spec: 038-connector-plugins
   - 全部成立后修订设计，把 `PLUGIN_PRODUCTION_CLASS` 的缺省改为 `enabled`；任一不成立，生产类别保持停用并报告协调者；
   - 只用合成数据；脚本放 `experiments/plugins-6.4/`，输出放 `.tmp/`；
   - REQ-FAC-004、NFR-SEC-001；验证：脚本输出与结论记录。
-- [ ] T002 接口 YAML：
+- [x] T002 接口 YAML：
+  - 状态：完成（2026-11-16）：全部接口 YAML 与 `pnpm gen:contracts`；偏离见设计修订记录"实施"第 4、5 项，审查修订后 `RunnerState.rootLimits`。
   - `internal.yaml`：tag `plugins` 的全部操作、`createSession.pluginDraftIds`、`Session.pluginDrafts` / `trial`、`Instance.pool`、组件与错误码；
   - 新建 `plugin-runner.yaml`（含 MCP 端点的令牌声明）；
   - `data-plane-internal.yaml`：`refreshPluginCatalog`、`evictPluginRunner`；
@@ -39,7 +40,8 @@ spec: 038-connector-plugins
   - `docs/04-api/mcp/guling-tools.md`：插件工具一节；
   - 运行 `pnpm gen:contracts`；
   - REQ-FAC-004、REQ-DP-003；验证：`pnpm gen:contracts:check && pnpm lint:api`。
-- [ ] T003 迁移 `packages/db/migrations/0035_plugins.sql`（实现时取下一个空号）：
+- [x] T003 迁移 `packages/db/migrations/0035_plugins.sql`（实现时取下一个空号）：
+  - 状态：完成（2026-11-16），编号 0022：四张表、触发器、`sessions.plugin_drafts`、`plugin_runner_claim` / `plugin_catalog_assignments` / `plugin_sweep_tenants` / `plugin_runner_mark_anomalous`、重建 `auth_tool_context` 与 `auth_model_instance`；`member_erase` 与下线登记表属暂停的 5.3（迁移头部写明恢复时的登记），`kernel_instances.trial` 由 0021 交付。
   - 表：`plugins`、`plugin_drafts`、`plugin_versions`（不可变触发器）、`plugin_runner_assignments`；
   - 列：`sessions.plugin_drafts`（扩展快照触发器）；`plugin_versions` 的批准人 ≠ 作者检查；
   - 试跑底座的 `kernel_instances.trial`（规格 036 尚未交付时由本规格交付，按 ADR-0043）；
@@ -47,11 +49,13 @@ spec: 038-connector-plugins
   - 下线登记表；
   - 运行 `pnpm db:docs`；
   - NFR-SEC-001、NFR-PRIV-003；验证：`pnpm docs:check`、`packages/db/test/plugins.isolation.test.ts`。
-- [ ] T004 先写测试：
+- [x] T004 先写测试：
+  - 状态：完成（2026-11-16）：`plugin-visibility.json` 与命名测试已写。如实记录：测试与实现在同一轮中编写，并非全部先红后绿。
   - `apps/server/test/fixtures/plugin-visibility.json`（设计第 7 节授权表的每一格）；
   - 设计"验证方式"中 AC1–AC11、AC13 的命名测试全部先红；
   - REQ-FAC-004；验证：`pnpm test`、`pnpm test:isolation` 的失败项与清单一致。
-- [ ] T005 core 与开发套件：
+- [x] T005 core 与开发套件：
+  - 状态：完成（2026-11-16）：PluginService / RunnerPool 端口与状态机在 `packages/core/src/plugins/`，`authz.ts` 四个新动作。
   - `packages/core/src/plugins/rules.ts`：从 data-plane 抽出 `toolIntakeProblem`（行为不变，原有用例保持通过），以及 `pluginToolProblem`、`pluginBundleProblems`（只允许 `.ts`、行长、双向与零宽字符）、`bundleHash`、`manifestHash`、`bundleAdvisories`、`pluginArgsProblem`、`pluginResultProblem`（复用规格 032 的标识规则函数）；
   - `packages/core/src/plugins/` 中的 `PluginService` / `RunnerPool` 端口与状态机；
   - `authz.ts` 新动作；
@@ -60,7 +64,8 @@ spec: 038-connector-plugins
   - `tools/plugin`：`plugin:new` / `plugin:try` / `plugin:pack`；`pnpm-workspace.yaml` 加入 `plugins/*`，`.gitignore` 加入 `plugins/`；
   - 依赖规则：`plugins-no-kernel-dsh`，以及 `apps/plugin-runner` 只能依赖 mcp-kit / core / crypto；
   - REQ-DP-008、REQ-DP-003；验证：`pnpm test`、`pnpm lint`。
-- [ ] T006 插件运行器 `apps/plugin-runner`：
+- [x] T006 插件运行器 `apps/plugin-runner`：
+  - 状态：完成（2026-11-16）：`pnpm plugin-runner:image:check` 在本机 Docker Desktop 上以真实 `runsc` 通过；Docker Desktop 的 cgroup 委派按设计修订"实施"第 6 项与审查 M2 处理。
   - 运行器、控制接口与运行器自己实现的 MCP 接口（令牌 `aud` = 插件 uuid，绑定运行容器与杂凑）；
   - 控制密钥文件：`open(O_RDONLY|O_NOFOLLOW|O_NONBLOCK)`，对同一描述符 `fstat`（普通文件、`(mode & 0o022) === 0`、32 B–4 KiB，否则码 78），从同一描述符只读一次入内存；`RUNNER_KEY_CHECK` 缺省 `strict`（另要求 uid 0、0400），`shape` 只供 compose；测试：过短密钥、符号链接、组可写被拒，0444 普通文件在 `shape` 下通过，缺省 `strict`；
   - 运行时加固自检（`src/hardening.ts`）：`/proc/self/status` 的 `Seccomp: 2`、`NoNewPrivs: 1`、`CapEff` / `CapBnd` 恰为 `00000000002400c0`，`seccomp-canary` 得到 `EPERM`；任一不符即 `sandbox = 'unavailable'`；测试 `runner.test.ts` · `NFR-SEC-001 seccomp/NNP/能力集合不符即 sandbox 为 unavailable`；
@@ -77,14 +82,16 @@ spec: 038-connector-plugins
   - 定制 seccomp 清单 `deploy/compose/seccomp/plugin-runner.json`（与 T010 一起提交）；
   - 镜像检查脚本 `pnpm plugin-runner:image:check`：构建镜像，以真实 `runsc` 运行 `apps/plugin-runner/test/image/*.test.ts`（`sandbox-image.test.ts` 沙箱根清单与只读编译缓存、`oom.test.ts` · `REQ-FAC-004 Sentry 与 gofer 继承 choom 设置的 oom_score_adj 1000`、`canary.test.ts`）；
   - REQ-FAC-004、NFR-SEC-001；验证：`pnpm test`（`apps/plugin-runner/test/{runner,oci,sandbox,seccomp-profile,supervisor}.test.ts`）、`pnpm plugin-runner:image:check`；`security-reviewer`。
-- [ ] T007 试跑底座与非生产宿主（规格 036 尚未交付试跑底座时，本任务按其设计第 5 节交付）：
+- [x] T007 试跑底座与非生产宿主（规格 036 尚未交付试跑底座时，本任务按其设计第 5 节交付）：
+  - 状态：完成（2026-11-16）：试跑池移到 `runtime-dsh-np`（按租户固定、监督确认重启、`POST /host/recycle`）；R84、R92、配置注释与规格 036 注记已更新。
   - 运行时池：`pool` 维度，`HostClass` 与按类别解析（不回退），按宿主单飞的健康检查，远程启动超时，试跑的放弃与冷却，事件类别；
   - runtime-host：`HOST_CLASS`、`oom_score_adj`、常驻内存与输出速率上限；
   - server：非生产配置与启动检查、按类别的 profile 与工具挂载；非生产宿主按租户固定（有实例时其他租户 503，空闲时 `POST /host/recycle` 后换租户）；
   - runtime-host：`/healthz.bootNonce` 与 `POST /host/recycle`（只在 `nonprod`）；
   - 试跑底座：`pool` 维度、试跑实例 ⇔ 试跑会话核对、写不执行、`TRIAL_*`、作者复核（ADR-0043）；
   - REQ-FAC-004、REQ-SES-002；验证：`pnpm test`、`pnpm test:contract`；`kernel-boundary-reviewer`。
-- [ ] T008 server 插件服务：
+- [x] T008 server 插件服务：
+  - 状态：完成（2026-11-16）。
   - 草稿上传与检查、提交 / 撤回 / 审核 / 批准（行锁复核、杂凑重算、审计同事务）、停用 / 重新启用 / 删除；
   - `RunnerPool`：分配、加载、移出目录并等待确认后回收、状态轮询、空闲回收、生产对账与暂停、启动回收；
   - 启用前提（AC14）：`runsc` 自检（含每沙箱 cgroup）、监督进程可用、生产用户命名空间（缺少即停用全部插件，含试跑），任一不满足即 503 `plugins-unavailable`；
@@ -93,7 +100,8 @@ spec: 038-connector-plugins
   - `SessionService.create` 支持 `pluginDraftIds`（激活事务 `for share` 复核）；
   - 作者失去角色时关闭试跑会话并回收运行容器；
   - REQ-FAC-004、REQ-FAC-002、REQ-AUD-001；验证：`pnpm test:isolation`（`plugins.isolation.test.ts`）。
-- [ ] T009 data-plane 与 model-gateway：
+- [x] T009 data-plane 与 model-gateway：
+  - 状态：完成（2026-11-16）；调用后监督异常经 `plugin_runner_mark_anomalous` 持久标记（审查 M1），不另设通知 server 的接口。
   - 收紧 `apps/data-plane/src/rpc.ts` 的 `mcpRpc`：`redirect: 'error'`，按流读取并限制字节数（所有连接器，含 `initialize` 与 `tools/list`）；
   - `catalog.ts` 写日志前对插件或连接器提供的字符串去掉控制字符并截断（`logSafe`）；
   - `PluginCatalog`（作用范围、规则、清单杂凑核对、并行刷新）、`refreshPluginCatalog` 与 `evictPluginRunner`；
@@ -102,7 +110,8 @@ spec: 038-connector-plugins
   - `CONNECTORS` 拒绝 `p-` 前缀；
   - `kernel-np` 监听器与监听类别核对（data-plane 与网关）；网关的非生产并发上限；
   - REQ-DP-003、NFR-SEC-001、NFR-AVL-001；验证：`pnpm test`、`pnpm test:isolation`；`security-reviewer`。
-- [ ] T010 compose 与 `tools/stack`：
+- [x] T010 compose 与 `tools/stack`：
+  - 状态：完成（2026-11-16）：生产运行容器 p1 / p2 在 profile `plugins-production`（T001b 之前不启动），试跑 t1 / t2 与非生产宿主默认启动；`stack:reset` 的 slice 清理以一次性容器 `rmdir`。
   - 服务：`runtime-dsh-np`、`plugin-runner-t1/t2/p1/p2`（4 项能力、定制 seccomp、`cgroup: private`、独有的 `cgroup_parent` slice 与两个命名卷（`uid=0,gid=<监督 gid>,mode=0750`）、profile `plugins`；不使用 Docker 级 `runtime: runsc`）；
   - `stack:up` 为每个运行容器生成控制密钥文件：`deploy/compose/.generated/plugin-runner/`（0700 目录、属主为执行者，`<id>.key` 0444），以 compose 文件 secret 交付并设 `RUNNER_KEY_CHECK=shape`，播种到 OpenBao；目录不是 0700、属主不是执行者或任一文件组 / 其他人可写时拒绝继续；测试 `tools/stack/test/plugin-runner-keys.test.ts` · `NFR-SEC-001 密钥目录权限不符即拒绝`、`NFR-SEC-001 密钥目录被 .gitignore 忽略`；
   - server 配置 `PLUGIN_PRODUCTION_CLASS` 缺省 `disabled`（T001b 之前不启用生产类别），监督进程 gid 不为 65534 的启动检查；
@@ -115,7 +124,8 @@ spec: 038-connector-plugins
   - `stack:up` 容量检查；
   - 网络检查（拓扑、可达性）与冒烟 `runtimeClassesCheck` / `runnerLimitsCheck`（`docker inspect` 断言能力集合恰为 4 项、`security_opt` 引用定制清单；运行器进程 `Seccomp: 2`；`seccomp-canary` 的 `PTRACE_POKEDATA` 探针得到 `EPERM`；运行器 `/state.sandbox = 'gvisor'`；监督进程能只读列出两个卷且 gid 不是 65534）；
   - REQ-FAC-004、NFR-PRIV-002；验证：`pnpm stack:up && pnpm stack:smoke`。
-- [ ] T011 工作台：
+- [x] T011 工作台：
+  - 状态：完成（2026-11-16）：端到端用例在生产类别停用期间止于批准与"等待上线"（设计修订"实施"第 13 项）。
   - Agent 工厂的"插件"标签：新建、上传、检查结果、开始试跑、提交与声明；
   - 新建会话对话框的草稿插件选择；
   - 审核列表与审核页（源码纯文本、清单、检查、提示项、差异）；
@@ -123,12 +133,16 @@ spec: 038-connector-plugins
   - 浏览器端到端 `e2e/browser/plugins.spec.ts`：以 `p-bmi` 走完上传 → 检查 → 试跑 → 提交 → 批准 → 写入白名单 → 成员会话调用；
   - REQ-FAC-004、REQ-CH-001；验证：`pnpm test`（workbench）、`pnpm e2e`。
 - [ ] T012 故障注入：
+  - 状态：部分（2026-11-17 复验）：`stack:fault` 实现 G1–G8、F1、F2 与 P1–P5；未实现宿主内故障脚本与 `docker-compose.fault.yml`、G9、生产会话中的 G8、真实栈上的 H1、P6 / P7（见设计修订记录）。
+    - **E2 达成（只覆盖已实现的项）**：第一次 `--runs 3` 第 3 轮因回收与运行器自行重启的竞态，两个试跑运行容器先后被判 `recycle-unobserved` 移出池（真实缺陷，设计第 11 节"E2 复验"）；修复 `RunnerPool.restartObserved`（未送达且实例未变时重发回收请求，已送达不重发）并加先红后绿的单元测试，重建 server 镜像后确认运行三轮 36/36、结论一致（`.tmp/fault/2026-11-17T03-07-55.994Z.json`）。允许的一次确认运行已用掉。
+    - **E3**：插件调用时延已测（镜像检查 `latency.test.ts`：2026-11-16 宿主负载 11–17 时 p95 1109 ms；2026-11-17 负载 7.5–7.9 时 p50 392 ms、p95 505 ms），满足 p95 ≤ 1.5 s；满速负载下的生产 p95 与资源占用（E3 第一部分）未测。
   - `tools/stack/src/fault.ts`、`tools/stack/fault/host/*`、`tools/stack/fault/p-fault/`、`deploy/compose/docker-compose.fault.yml`，以及 `stack:fault` 脚本；
   - F1–F7、G1–G9 与 H1 换租户（演示租户与 e2e 租户先后试跑）；
   - 连续 3 次结论一致（E2，由 T001 移入）；
   - E3（由 T001 移入）：满速负载下的生产 p95 与资源占用；插件调用时延在完整栈、每沙箱 1 核、宿主空闲时 p95 ≤ 1.5 s，宿主负载下的超出只记录、v1 不阻断；空闲条件下仍超出时向协调者报告并按设计第 3 节另行提出打包方案；
   - REQ-FAC-004、NFR-AVL-002；验证：`pnpm stack:fault`。
-- [ ] T013 文档同步：
+- [x] T013 文档同步：
+  - 状态：完成（2026-11-16）：ADR 修订段、PRD 注记、术语表、arc42 05 / 07 / 08 / 11、规格 009 / 010 / 011 / 034 / 036 注记、接触面清单、运维手册、CLAUDE.md、路线图；ADR-0043 补实施修订。
   - ADR-0043 改为 accepted（按 E1 闸门），并写入被修订的 ADR-0003 / 0009 / 0013 / 0014 / 0017 / 0018 / 0020 / 0024 / 0030 / 0033；
   - PRD 注记（REQ-FAC-004、REQ-DP-008、REQ-DP-003、总览"不做"）、术语表；
   - arc42 05 / 07 / 08 / 11（R92–R98、R102、R11 措辞）；
@@ -137,11 +151,15 @@ spec: 038-connector-plugins
   - mcp-kit README、运维手册、CLAUDE.md 常用命令；
   - 路线图 6.4 的内容与 REQ 列（`REQ-FAC-004, REQ-DP-003, REQ-DP-008`）；
   - 验证：`pnpm docs:check`；`docs-consistency-reviewer`。
-- [ ] T014 审查：
+- [x] T014 审查：
+  - 状态：完成（2026-11-16）：安全审查有条件通过（M1、M2、L1–L3 已修复，L4 交 4.6、L5 在 T001b 之前完成）；内核边界审查通过（低项已修复）；文档一致性审查的 4 项必须修改已处理。
+  - 2026-11-17：独立安全审查（有条件通过）的 M1、M2、L1–L5、I1、I3、I4 已修复并逐项核对有测试（设计修订记录 2026-11-17 两条）；修复后的代码未再送独立审查复核。
   - `security-reviewer`：插件威胁模型、gVisor 与 seccomp、运行器与令牌、参数与结果检查、移出确认、网络、白名单输入、RLS 与定义者函数、故障脚本只在覆盖文件中；
   - `kernel-boundary-reviewer`：T007；
   - 处理全部意见。
 - [ ] T015 运行完成的定义中的全部检查：`pnpm check`、`pnpm test:contract`、`pnpm test:isolation`、`pnpm stack:up && pnpm stack:smoke`、`pnpm stack:fault`、`pnpm e2e`。然后更新路线图 6.4 状态与进展日志。
+  - 状态：部分（2026-11-16）：`pnpm stack:reset` + `stack:up`（首次遇 S3 桶超时，`--no-build` 重跑通过）+ `stack:smoke` 45 项通过（跳过 1 项 SSO）；`pnpm e2e` 7 通过、2 跳过（SSO）；`pnpm test:contract` 58/58；`pnpm plugin-runner:image:check` 6/6；`pnpm test:isolation` 356/363 → 修复后失败的 3 个文件单独重跑全部通过（未再完整重跑）；`pnpm check` 中单元测试在宿主负载下有 3 个计时用例失败（单独重跑通过），其余步骤通过；`stack:fault` 未达成（见 T012）。之后的代码改动（审查修复后的运行器残留核对、回收等待、无健康检查的 compose）部分未在完整栈上复验，路线图 6.4 保持 `doing`。
+  - 状态（2026-11-17 复验，未勾选）：独立审查修复 M1、M2、L1–L5、I1、I3、I4 逐项核对都在代码中并有测试；补 L2（`apps/server/test/read-bounded.test.ts`、`apps/data-plane/test/supervisor-client.test.ts`）与 I1（`apps/plugin-runner/test/selfcheck.test.ts`）的单元测试；修复 E2 发现的回收竞态（见 T012），以去掉 `# syntax=` 行的 Dockerfile 副本（Docker Hub 不可达，其余内容相同）重建 `guling-server:dev` 后 `stack:up --no-build`。在修复后的栈上：`stack:smoke` 45 通过、跳过 1（SSO；修复前第一次 1 项失败，原因是被中止的 `stack:fault` 遗留的活跃会话，清理后通过）；`pnpm e2e` 7 通过、2 跳过（SSO）；`pnpm test:isolation` 365/365；`pnpm test:contract` 58/58；`stack:fault --runs 3` 36/36 一致。`pnpm plugin-runner:image:check` 6/6：Docker Hub 不可达，以 `--no-build` 在 09:58 构建的镜像上运行（该镜像与栈中运行的一致，之后运行器源码未改）。`pnpm check`：lint（排除另一会话未跟踪的 `experiments/dsh-plugins/`）、依赖边界、类型检查、`gen:contracts:check`、`lint:api` 通过；单元测试两次完整运行各有 2 / 4 个与 6.4 无关的计时或 TLS 用例在宿主负载 24–51 下失败（每次不同，单独重跑全部通过）；`docs:check` 有 19 项失败，全部是另一会话于 10:55 之后新增的需求编号（`REQ-PLG-*` 等）尚无路线图步骤引用，与规格 038 无关。路线图与进展日志由协调者更新。
 
 ## 修订记录
 
@@ -153,3 +171,4 @@ spec: 038-connector-plugins
 - 2026-11-16 按 T001（E1）实测修订（设计第 11 节"需要修订的设计"1–10），修订待复审：T001 状态改为"E1 完成，E2 / E3 移到 T012"；T005 增加 `@guling/mcp-kit/plugin` 入口与导入允许清单检查；T006 改为 `lstat` 密钥检查、cgroup 委派、钩子允许清单与删除 `WebAssembly`、调用前后残留核对与降权清除、专用沙箱根与编译缓存、不设 `oomScoreAdj`、监督卷权限与 `null-netns`；T010 改为 4 项能力、`cgroup: private`、`stack:up` 生成密钥文件、`stack:reset` 清理 slice、冒烟断言 `Seccomp: 2`；T012 承接 E2、E3；T013 增加 R102。
 - 2026-11-16 按复审（文档：修复后批准；安全：修复后通过）修订：新增 T001b（Linux 主机生产形态实测，阻断生产类别）；T005 增加导入允许清单的命名测试；T006 改为 `O_NOFOLLOW` + `fstat` 的密钥读取与严格 / 形态两种模式、运行时加固自检、cgroup `nsdelegate` 判定、全进程残留扫描与受限的清除辅助进程、每次调用目录与文件权限、`choom` / `seccomp-canary`、seccomp 清单单元测试、`limitsMatch` 与 `null-netns` 反例、镜像检查 `pnpm plugin-runner:image:check`、合成插件预热编译缓存；T010 增加密钥目录路径与权限校验、`PLUGIN_PRODUCTION_CLASS` 缺省停用、冒烟 `PTRACE_POKEDATA` 探针与监督 gid 检查。
 - 2026-11-16 协调者决定：`oom_score_adj` 改用 util-linux `choom`；修订已复审通过（autonomous, 2026-11-16）。
+- 2026-11-17 复验：T012、T014、T015 状态更新；E2 达成（修复回收竞态后三轮一致），E3 时延复测；T012 其余项与 E3 第一部分仍未完成。

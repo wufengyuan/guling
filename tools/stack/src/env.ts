@@ -9,7 +9,8 @@ import { writeKeycloakRealm } from './keycloak-realm.ts';
  * an OpenBao static role), MODEL_TOKEN_KEY (Transit Ed25519), BAO_ROOT_TOKEN (no dev mode), GULING_TOKEN_SECRET (unused).
  * An existing .env keeps such values (they no longer work anywhere).
  */
-const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY'] as const;
+// RUNTIME_HOST_SECRET_NP: the non-production runtime host (spec 038 design 8), different from RUNTIME_HOST_SECRET.
+const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY'] as const;
 export const RETIRED_ENV_KEYS = ['PG_APP_PASSWORD', 'MODEL_TOKEN_KEY', 'BAO_ROOT_TOKEN', 'GULING_TOKEN_SECRET'] as const;
 
 /** Spec 016: 64 hex characters each, generated once into .env and never overwritten. */
@@ -106,6 +107,7 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     database_url_owner: `postgres://guling_owner:${encodeURIComponent(env.PG_OWNER_PASSWORD!)}@postgres:5432/guling`,
     demo_admin_password: env.DEMO_ADMIN_PASSWORD!,
     runtime_host_secret: env.RUNTIME_HOST_SECRET!,
+    runtime_host_secret_np: env.RUNTIME_HOST_SECRET_NP!,
   };
   for (const [name, value] of Object.entries(files)) {
     writeFileSync(join(secrets, name), value, { mode: 0o600 });
@@ -149,6 +151,8 @@ export function restrictGenerated(dir: string): void {
   chmodSync(dir, 0o700);
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, entry.name);
+    // Spec 038: plugin runner keys have their own rule (0700 directory, 0444 files; plugin-runner-keys.ts).
+    if (entry.isDirectory() && entry.name === 'plugin-runner' && p.endsWith(join('.generated', 'plugin-runner'))) continue;
     if (entry.isDirectory()) restrictGenerated(p);
     else if (entry.isFile()) chmodSync(p, 0o600);
   }

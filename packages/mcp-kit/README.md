@@ -40,6 +40,28 @@
 
 更完整的例子见 [`apps/connectors/synthetic-clinical`](../../apps/connectors/synthetic-clinical)（6 个工具、数据范围、写操作草稿）。
 
+## 编写插件（规格 038）
+
+插件是空间内由开发者编写的连接器：名称 `p-<slug>`，以源码包形式上传，由平台在 gVisor 沙箱中运行（无网络、无文件系统、uid 65534、每次调用一个新沙箱）。与运维部署的连接器相比：
+
+- **只从插件入口导入**：`import { defineConnector, ToolFailure } from '@guling/mcp-kit/plugin'`（只依赖 `zod`，不含 HTTP 服务）。除此之外只能导入 `zod`（含子路径）、本插件 `src/` 下的 `.ts` 文件，以及内置模块允许清单 `buffer`、`crypto`、`util`、`util/types`、`url`、`events`、`string_decoder`、`timers`、`timers/promises`、`path`、`path/posix`、`assert`、`assert/strict`（可带 `node:` 前缀）。`pnpm plugin:pack` 与平台检查对其他导入给出问题项，沙箱钩子在运行时再拒绝一次。
+- **入口**：`src/main.ts` 默认导出 `defineConnector({ name, tools })` 的结果，`name` 与插件名一致。`defineConnector` 只是纯定义；运维连接器也可以用它，再交给 `createConnector({ ...定义, verifier })`。
+- **工具**：只读（`kind: 'read'`）、级别 ≤ L2、不得声明 `identifiers` / `handleParams`（因此看起来像标识的参数名无法通过检查）、每个插件 ≤ 16 个；其余与上文的收录检查相同。处理函数的第二个参数只有 `purpose` 与 `scope`。
+- **源码包**：只有 `src/**/*.ts`（路径只含小写字母、数字、`_`、`-`），1–64 个文件，总计 ≤ 1 MiB、单个 ≤ 256 KiB；每行 ≤ 1000 个字符；不含双向控制字符与零宽字符。动态 `import(`、`eval(`、`Function(`、`process.`、`globalThis`、长 base64 与 ≥ 2 KiB 的字符串或数组字面量列为提示项，由审核人查看。
+- **参数与结果**：参数序列化后 ≤ 16 KiB 且不得含句柄形态的值；结果命中标识规则（证件号、手机号、病历号等）即整体拦截。只用合成数据。
+
+命令：
+
+```
+pnpm plugin:new <slug>                                    # 生成 plugins/p-<slug>/（工作区成员，git 忽略），随后 pnpm install
+pnpm plugin:try plugins/p-<slug> <工具> '<JSON 参数>' [--purpose clinical|qc_audit|research] [--scope own|space]
+pnpm plugin:pack plugins/p-<slug>                         # 检查 + 该目录的 vitest run → p-<slug>-<杂凑前 8 位>.gplugin.json
+```
+
+`plugin:try` 在本机子进程中以与沙箱相同的标准输入输出协议调用一次（本机不启用 gVisor 与钩子），依次执行源码包规则、收录检查与插件规则、参数检查、结果检查，再按用途裁剪并经输入防护后展示模型能看到的内容。程序接口在 `@guling/mcp-kit/dev`（`tryTool`、`checkPlugin`、`packPlugin`）。
+
+模板见 [`template/`](template/)，示例插件见 [`examples/plugin-bmi/`](examples/plugin-bmi/)（`p-bmi`，按合成参考表计算 BMI 分级，L0）。
+
 ## 测试
 
 ```ts

@@ -87,8 +87,8 @@ amends: [ADR-0003, ADR-0009, ADR-0013, ADR-0014, ADR-0017, ADR-0018, ADR-0020, A
 - **容器设置**：
   - 能力：`cap_drop: [ALL]`，只加回 `SYS_ADMIN`、`SETUID`、`SETGID`、`SYS_CHROOT` 4 项；
   - 定制 seccomp（允许 `pivot_root`；`ptrace` 只按参数允许 7 种请求）、`no-new-privileges`、只读根文件系统。Docker Desktop 守护进程默认不加 seccomp，因此运行器启动时自检 `Seccomp: 2`、`NoNewPrivs: 1`、能力掩码恰为 4 项，并以金丝雀确认加载的是定制清单，任一不符即不可用；冒烟另断言 `Seccomp: 2`、`security_opt` 引用定制清单与 `PTRACE_POKEDATA` 被拒；
-  - cgroup：`cgroup: private`，运行器启动时把自身移入叶子 cgroup 并为每沙箱 cgroup 启用控制器，并确认不能放宽自身上限（`nsdelegate` 或写入被拒），做不到即该运行容器不可用；外部监督进程另核对运行容器的 cgroup 上限等于配置值；
-  - 生产形态必须启用用户命名空间，且宿主 Yama `ptrace_scope` 恰为 1（安装前检查读宿主 `/proc/sys/kernel/yama/ptrace_scope`，缺失即不满足）；本机开发形态没有 Yama，残余风险见规格 038 R102；
+  - cgroup：`cgroup: private`，运行器启动时把自身移入叶子 cgroup 并为每沙箱 cgroup 启用控制器，并确认不能放宽自身上限（`nsdelegate` 或写入被拒），做不到即该运行容器不可用；外部监督进程另核对运行容器的 cgroup 上限等于配置值； 例外（2026-11-16 实施修订）：本机开发形态（Docker Desktop，cgroup2 没有 `nsdelegate`）的试跑类别可设 `RUNNER_CGROUP_ROOT_LIMITS=supervised`：运行器在 `/state.rootLimits` 如实报告，server 只在 `GULING_ALLOW_DEV_PLUGIN_HOST=1` 时使用，容器上限由监督进程在每次调用后核对 `limitsMatch`（时点核对，R102 (5)）；生产类别始终 `strict`。
+  - 生产形态必须启用用户命名空间，且宿主 Yama `ptrace_scope` 恰为 1（安装前检查读宿主 `/proc/sys/kernel/yama/ptrace_scope`，缺失即不满足）；本机开发形态没有 Yama，残余风险见规格 038 R102； 安装前检查的结果以 `PLUGIN_HOST_PRECONDITIONS=verified` 交给 server；`NODE_ENV=production` 没有它即全部插件停用。本机 compose（同为 `NODE_ENV=production`）以显式的 `GULING_ALLOW_DEV_PLUGIN_HOST=1` 接受开发形态（每次启动告警；与生产类别同时启用即拒绝启动；4.6 的 chart 禁止它）。
   - **生产类别在 T001b 之前停用**：生产形态（`userns-remap` 下的 cgroup 委派、0444 密钥的可读性、`ptrace_scope = 1` 下的 systrap、`CLONE_NEWUSER` 过滤、最小化 seccomp）在 Linux 主机上未实测，以上生产结论都是预期，由规格 038 的 T001b 验证；此前生产类别运行容器不分配（失败即拒绝），试跑类别与本机开发形态不受影响；
   - `runsc` 二进制按 `gvisor.lock.json` 下载，并校验发布签名与摘要（同规格 034）；
   - 每个容器独占一个 internal 网络，网络上只有它自己监听。
@@ -264,3 +264,5 @@ amends: [ADR-0003, ADR-0009, ADR-0013, ADR-0014, ADR-0017, ADR-0018, ADR-0020, A
   - 冷启动：构建时擦除类型与只读编译缓存，不引入打包工具；p95 ≤ 1.5 s 为 E3 在宿主空闲时的目标。
 - 2026-11-16 按复审（文档：修复后批准；安全：修复后通过）修订，协调者决定：控制密钥改为 `O_NOFOLLOW` 打开并 `fstat` 同一描述符、缺省严格、compose 只查形态、chart 禁止形态模式，Kubernetes 投射卷符号链接交接 4.6；0444 在所有 compose 形态中可被容器内读取，机密性只靠结构；运行器运行时加固自检（seccomp、NNP、能力掩码、金丝雀）；cgroup 委派须确认不能放宽自身上限，监督进程核对运行容器上限；Yama 改为恰为 1；生产形态结论改为"预期，由 T001b 验证"，T001b 之前生产类别停用；增加镜像检查。
 - 2026-11-16 修订已复审通过（autonomous, 2026-11-16）；`oom_score_adj` 由 util-linux `choom` 设置；`PLUGIN_PRODUCTION_CLASS`（T001b 之前停用生产类别）属本 ADR 范围。
+- 2026-11-16 实施修订（规格 038 设计修订记录"实施"第 6、7 项与审查修订 M2）：开发形态的 `RUNNER_CGROUP_ROOT_LIMITS=supervised`（只限试跑类别，`/state.rootLimits` 报告，server 只在 `GULING_ALLOW_DEV_PLUGIN_HOST=1` 时使用）与生产形态安装前检查结果的交付方式（`PLUGIN_HOST_PRECONDITIONS=verified`）；两者都只放宽本机开发形态（只承载合成数据，R102），生产形态与生产类别不变。
+- 2026-11-17 按独立安全审查修订：宿主前提检查与 `NODE_ENV` 无关；`shape` 密钥检查与 `supervised` 上限只在显式接受的开发形态（`GULING_ALLOW_DEV_PLUGIN_HOST=1`）中使用，且不在 `userns-remap` 宿主上；server 只能单副本（非生产宿主的租户固定与运行容器隔离名单在进程内存中）；4.6 的 `chart:check` 必须拒绝 `GULING_ALLOW_DEV_PLUGIN_HOST`、`RUNNER_KEY_CHECK=shape` 并要求 server 单副本。每位作者同时最多占用一个试跑运行容器。

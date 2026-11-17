@@ -158,8 +158,8 @@ describe('REQ-TEN-001 行级安全', () => {
     // Spec 019: the server only reads usage.
     await expect(db.withTenant(T.b.id, (tx) => tx.query("update model_usage set requests = 0"))).rejects.toThrow(/permission denied/);
     const { instance } = await newSession('b');
-    const lookup = async () => (await gw.withPlatform((tx) => tx.query<{ tenant_id: string; egress_allowed: boolean }>('select * from auth_model_instance($1)', [instance]))).rows;
-    expect(await lookup()).toEqual([{ tenant_id: T.b.id, egress_allowed: false }]);
+    const lookup = async () => (await gw.withPlatform((tx) => tx.query<{ tenant_id: string; egress_allowed: boolean; trial: boolean }>('select * from auth_model_instance($1)', [instance]))).rows;
+    expect(await lookup()).toEqual([{ tenant_id: T.b.id, egress_allowed: false, trial: false }]);
     await db.withTenant(T.b.id, (tx) => tx.query("update kernel_instances set status = 'stopped' where id = $1", [instance]));
     expect(await lookup()).toEqual([]);
     // The egress switch: only through the function, only the tenant of the current context.

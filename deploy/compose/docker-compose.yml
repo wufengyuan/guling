@@ -39,6 +39,39 @@ networks:
   archive:
     internal: true
     ipam: { config: [{ subnet: 172.30.50.0/24, ip_range: 172.30.50.128/25 }] }
+  # 规格 038 设计第 9 节：试跑实例网络（非生产运行时宿主 .20、模型网关 .40、data-plane .30；server 只出站）。无外网。
+  kernel-np:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.21.0/24, ip_range: 172.30.21.128/25 }] }
+  # 每个插件运行容器独占一个内部网络（运行容器 .10；data-plane 与 server 只出站）：零出站、彼此不可达。
+  plugin-t1:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.110.0/24, ip_range: 172.30.110.128/25 }] }
+  plugin-t2:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.111.0/24, ip_range: 172.30.111.128/25 }] }
+  plugin-p1:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.112.0/24, ip_range: 172.30.112.128/25 }] }
+  plugin-p2:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.113.0/24, ip_range: 172.30.113.128/25 }] }
+  # 外部监督进程（规格 038 第 3a 节，形态 A）：各自一个内部网络（监督 .10），server 与 data-plane 只出站；被监督的容器不在其上。
+  plugin-t1-sup:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.120.0/24, ip_range: 172.30.120.128/25 }] }
+  plugin-t2-sup:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.121.0/24, ip_range: 172.30.121.128/25 }] }
+  plugin-p1-sup:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.122.0/24, ip_range: 172.30.122.128/25 }] }
+  plugin-p2-sup:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.123.0/24, ip_range: 172.30.123.128/25 }] }
+  runtime-dsh-np-sup:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.124.0/24, ip_range: 172.30.124.128/25 }] }
 
 # 文件挂载（/run/secrets），不出现在容器环境变量与 docker inspect 中；文件由 pnpm stack:up 生成。规格 019 之后只剩：所有者口令
 # （postgres 初始化与 migrate）、演示管理员口令、运行时主机密钥（runtime-dsh 不能访问 OpenBao）、公开的服务令牌公钥（连接器）、
@@ -48,6 +81,18 @@ secrets:
   database_url_owner: { file: ./.generated/secrets/database_url_owner }
   demo_admin_password: { file: ./.generated/secrets/demo_admin_password }
   runtime_host_secret: { file: ./.generated/secrets/runtime_host_secret }
+  runtime_host_secret_np: { file: ./.generated/secrets/runtime_host_secret_np }
+  # 规格 038：每个插件运行容器一份控制密钥、每个监督进程一份密钥（stack:up 生成：目录 0700、文件 0444；compose 的文件 secret
+  # 忽略 uid / gid / mode，运行器以 RUNNER_KEY_CHECK=shape 只做形态检查，E1 (c)）。
+  plugin_runner_t1_key: { file: ./.generated/plugin-runner/plugin-runner-t1.key }
+  plugin_runner_t2_key: { file: ./.generated/plugin-runner/plugin-runner-t2.key }
+  plugin_runner_p1_key: { file: ./.generated/plugin-runner/plugin-runner-p1.key }
+  plugin_runner_p2_key: { file: ./.generated/plugin-runner/plugin-runner-p2.key }
+  plugin_runner_t1_sup_key: { file: ./.generated/plugin-runner/plugin-runner-t1-sup.key }
+  plugin_runner_t2_sup_key: { file: ./.generated/plugin-runner/plugin-runner-t2-sup.key }
+  plugin_runner_p1_sup_key: { file: ./.generated/plugin-runner/plugin-runner-p1-sup.key }
+  plugin_runner_p2_sup_key: { file: ./.generated/plugin-runner/plugin-runner-p2-sup.key }
+  runtime_dsh_np_sup_key: { file: ./.generated/plugin-runner/runtime-dsh-np-sup.key }
   data_plane_public_key: { file: ./.generated/secrets/data_plane_public_key }
   openbao_ca: { file: ./.generated/secrets/openbao_ca }
   server_approle_role_id: { file: ./.generated/secrets/server_approle_role_id }
@@ -67,9 +112,69 @@ volumes:
   # 规格 018：以 1000:1000 运行，原 root 属主的 seaweed 卷不再使用（新卷名即重建）；旧卷可 docker volume rm guling_seaweed。
   seaweed-archive: {}
   dsh-instances: {}
+  dsh-instances-np: {} # 规格 038：非生产运行时宿主自己的实例目录（与空间实例分开）
+  # 规格 038 第 3a 节：每个运行容器的调用目录与 runsc 状态目录（tmpfs 命名卷；root 读写，监督进程经 gid 10002 只读列出）
+  plugin-t1-calls: { driver_opts: { type: tmpfs, device: tmpfs, o: "size=32m,uid=0,gid=10002,mode=0750,nosuid,nodev,noexec" } }
+  plugin-t1-runsc: { driver_opts: { type: tmpfs, device: tmpfs, o: "size=32m,uid=0,gid=10002,mode=0750,nosuid,nodev,noexec" } }
+  plugin-t2-calls: { driver_opts: { type: tmpfs, device: tmpfs, o: "size=32m,uid=0,gid=10002,mode=0750,nosuid,nodev,noexec" } }
+  plugin-t2-runsc: { driver_opts: { type: tmpfs, device: tmpfs, o: "size=32m,uid=0,gid=10002,mode=0750,nosuid,nodev,noexec" } }
+  plugin-p1-calls: { driver_opts: { type: tmpfs, device: tmpfs, o: "size=32m,uid=0,gid=10002,mode=0750,nosuid,nodev,noexec" } }
+  plugin-p1-runsc: { driver_opts: { type: tmpfs, device: tmpfs, o: "size=32m,uid=0,gid=10002,mode=0750,nosuid,nodev,noexec" } }
+  plugin-p2-calls: { driver_opts: { type: tmpfs, device: tmpfs, o: "size=32m,uid=0,gid=10002,mode=0750,nosuid,nodev,noexec" } }
+  plugin-p2-runsc: { driver_opts: { type: tmpfs, device: tmpfs, o: "size=32m,uid=0,gid=10002,mode=0750,nosuid,nodev,noexec" } }
   workspaces: {} # /data/ws：server 读写，运行时只读（规格 003 AC5）
   baodata: {} # OpenBao raft 存储与 TLS 证书（规格 019）
   baoaudit: {} # OpenBao 审计设备（值以 HMAC 记录，保留 ≥ 186 天）
+
+# 规格 038：插件运行容器（受信运行器 + 每次调用一个 runsc 沙箱）与外部监督进程的公共部分。不使用 Docker 级 runtime: runsc。
+x-plugin-runner: &plugin-runner
+  build:
+    context: ../..
+    dockerfile: apps/plugin-runner/image/Dockerfile
+  image: guling-plugin-runner:dev
+  user: "0:0"
+  init: true # 容器 init 为 PID 1，运行器为其子进程（监督进程的基线 2）
+  cap_drop: [ALL]
+  cap_add: [SYS_ADMIN, SETUID, SETGID, SYS_CHROOT] # E1：runsc run 的最小能力集合
+  security_opt: ["no-new-privileges:true", "seccomp=./seccomp/plugin-runner.json"]
+  read_only: true
+  cgroup: private
+  tmpfs:
+    - /run/plugin:size=32m,mode=0755,nosuid,nodev
+    - /tmp:size=4m,mode=0755,noexec,nosuid,nodev
+  mem_limit: 768m
+  memswap_limit: 768m
+  cpus: 1
+  pids_limit: 256
+  restart: always
+  # No healthcheck and no `docker exec` while calls may run: any extra process in the container is residue (design 3
+  # "清场": only init and the runner) and makes the runner exit; stack:up asks /state from the server container.
+
+x-plugin-supervisor: &plugin-supervisor
+  image: guling-plugin-runner:dev
+  user: "10002:10002" # 不是 root，gid 不是 65534（沙箱的 gid）
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  mem_limit: 128m
+  pids_limit: 32
+  command: ["node", "src/supervisor-main.ts"]
+  restart: always
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://'+process.env.LISTEN_HOST+':9444/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+    interval: 3s
+    timeout: 3s
+    retries: 40
+
+x-plugin-supervisor-env: &plugin-supervisor-env
+  SUP_MODE: plugin
+  RUNNER_KEY_CHECK: shape
+  SUP_KEY_FILE: /run/secrets/supervisor_key
+  # 运行容器的上限（monitor limitsMatch）：768m、swap 0、pids 256、1 核
+  SUP_EXPECT_MEMORY_MAX: "805306368"
+  SUP_EXPECT_SWAP_MAX: "0"
+  SUP_EXPECT_PIDS_MAX: "256"
+  SUP_EXPECT_CPU_MAX: "100000 100000"
 
 services:
   postgres:
@@ -238,6 +343,7 @@ services:
       RUNTIME_HOST_SECRET_FILE: /run/secrets/runtime_host_secret
       # 规格 013：模型凭据按实例由 server 铸造、随启动计划投递；宿主不再持有共享模型密钥，只允许这一个实例密钥名
       ALLOWED_INSTANCE_SECRETS: GULING_MODEL_KEY
+      HOST_CLASS: production # 规格 038 设计第 8 节：生产宿主（空间实例）
     secrets:
       - runtime_host_secret
     volumes:
@@ -252,6 +358,202 @@ services:
     cpus: 4
     networks: [kernel]
     restart: unless-stopped
+
+  # 规格 038 设计第 8 节：非生产运行时宿主（试跑池），同一镜像、同一启动基线；只接 kernel-np；按租户固定，
+  # POST /host/recycle 后由重启策略拉起，runtime-dsh-np-sup 观察 cgroup inode 确认。server 不以 depends_on 等待它。
+  runtime-dsh-np:
+    image: guling-dsh-runtime:${DSH_VERSION}-dev
+    environment:
+      RUNTIME_HOST_SECRET_FILE: /run/secrets/runtime_host_secret_np
+      ALLOWED_INSTANCE_SECRETS: GULING_MODEL_KEY
+      HOST_CLASS: nonprod
+      MAX_INSTANCES: "2"
+      HOST: 172.30.21.20
+    secrets:
+      - { source: runtime_host_secret_np, target: runtime_host_secret_np }
+    volumes:
+      - dsh-instances-np:/var/lib/guling/instances
+      - workspaces:/data/ws:ro
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=256m"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cgroup_parent: guling-runtime-np.slice
+    pids_limit: 256
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 2
+    cpu_shares: 256
+    networks:
+      kernel-np: { ipv4_address: 172.30.21.20 }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://172.30.21.20:7070/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: always
+
+  runtime-dsh-np-sup:
+    <<: *plugin-supervisor
+    depends_on: [runtime-dsh-np]
+    environment:
+      SUP_MODE: host
+      SUP_BASELINE: "1" # 只有 runtime-host（PID 1）
+      RUNNER_KEY_CHECK: shape
+      SUP_KEY_FILE: /run/secrets/supervisor_key
+      SUP_EXPECT_MEMORY_MAX: "2147483648"
+      SUP_EXPECT_SWAP_MAX: "0"
+      SUP_EXPECT_PIDS_MAX: "256"
+      SUP_EXPECT_CPU_MAX: "200000 100000"
+      LISTEN_HOST: 172.30.124.10
+    volumes:
+      - { type: bind, source: /sys/fs/cgroup/guling-runtime-np.slice, target: /obs/slice, read_only: true }
+    secrets:
+      - { source: runtime_dsh_np_sup_key, target: supervisor_key }
+    networks:
+      runtime-dsh-np-sup: { ipv4_address: 172.30.124.10 }
+
+  plugin-runner-t1:
+    <<: *plugin-runner
+    cgroup_parent: guling-plugin-t1.slice
+    environment:
+      RUNNER_CLASS: trial
+      RUNNER_ID: plugin-runner-t1
+      RUNNER_KEY_CHECK: shape # compose 的文件 secret 不能保证 uid 0、0400（E1 (c)）；Kubernetes 缺省 strict
+      RUNNER_CGROUP_ROOT_LIMITS: supervised # Docker Desktop 的 cgroup2 没有 nsdelegate：上限由监督进程 limitsMatch 核对（R102）
+      LISTEN_HOST: 172.30.110.10
+      BUS_KID: data-plane
+    volumes:
+      - plugin-t1-calls:/run/plugin/calls
+      - plugin-t1-runsc:/run/plugin/runsc
+    secrets:
+      - { source: plugin_runner_t1_key, target: control_key }
+      - { source: data_plane_public_key, target: bus_public_key }
+    networks:
+      plugin-t1: { ipv4_address: 172.30.110.10 }
+
+  plugin-runner-t1-sup:
+    <<: *plugin-supervisor
+    depends_on: [plugin-runner-t1]
+    environment:
+      <<: *plugin-supervisor-env
+      LISTEN_HOST: 172.30.120.10
+    volumes:
+      - { type: bind, source: /sys/fs/cgroup/guling-plugin-t1.slice, target: /obs/slice, read_only: true }
+      - plugin-t1-calls:/obs/calls:ro
+      - plugin-t1-runsc:/obs/runsc:ro
+    secrets:
+      - { source: plugin_runner_t1_sup_key, target: supervisor_key }
+    networks:
+      plugin-t1-sup: { ipv4_address: 172.30.120.10 }
+
+  plugin-runner-t2:
+    <<: *plugin-runner
+    cgroup_parent: guling-plugin-t2.slice
+    environment:
+      RUNNER_CLASS: trial
+      RUNNER_ID: plugin-runner-t2
+      RUNNER_KEY_CHECK: shape # compose 的文件 secret 不能保证 uid 0、0400（E1 (c)）；Kubernetes 缺省 strict
+      RUNNER_CGROUP_ROOT_LIMITS: supervised # Docker Desktop 的 cgroup2 没有 nsdelegate：上限由监督进程 limitsMatch 核对（R102）
+      LISTEN_HOST: 172.30.111.10
+      BUS_KID: data-plane
+    volumes:
+      - plugin-t2-calls:/run/plugin/calls
+      - plugin-t2-runsc:/run/plugin/runsc
+    secrets:
+      - { source: plugin_runner_t2_key, target: control_key }
+      - { source: data_plane_public_key, target: bus_public_key }
+    networks:
+      plugin-t2: { ipv4_address: 172.30.111.10 }
+
+  plugin-runner-t2-sup:
+    <<: *plugin-supervisor
+    depends_on: [plugin-runner-t2]
+    environment:
+      <<: *plugin-supervisor-env
+      LISTEN_HOST: 172.30.121.10
+    volumes:
+      - { type: bind, source: /sys/fs/cgroup/guling-plugin-t2.slice, target: /obs/slice, read_only: true }
+      - plugin-t2-calls:/obs/calls:ro
+      - plugin-t2-runsc:/obs/runsc:ro
+    secrets:
+      - { source: plugin_runner_t2_sup_key, target: supervisor_key }
+    networks:
+      plugin-t2-sup: { ipv4_address: 172.30.121.10 }
+
+  plugin-runner-p1:
+    <<: *plugin-runner
+    profiles: [plugins-production]
+    cgroup_parent: guling-plugin-p1.slice
+    environment:
+      RUNNER_CLASS: production
+      RUNNER_ID: plugin-runner-p1
+      # 生产类别不用 shape（独立安全审查 M2）：缺省 strict 要求 uid 0、0400，compose 的文件 secret 做不到，因此该 profile 在
+      # T001b 与 4.6 的交付方式确定之前不能使用（运行器以码 78 退出）。
+      RUNNER_CGROUP_ROOT_LIMITS: strict
+      LISTEN_HOST: 172.30.112.10
+      BUS_KID: data-plane
+    volumes:
+      - plugin-p1-calls:/run/plugin/calls
+      - plugin-p1-runsc:/run/plugin/runsc
+    secrets:
+      - { source: plugin_runner_p1_key, target: control_key }
+      - { source: data_plane_public_key, target: bus_public_key }
+    networks:
+      plugin-p1: { ipv4_address: 172.30.112.10 }
+
+  plugin-runner-p1-sup:
+    <<: *plugin-supervisor
+    profiles: [plugins-production]
+    depends_on: [plugin-runner-p1]
+    environment:
+      <<: *plugin-supervisor-env
+      LISTEN_HOST: 172.30.122.10
+    volumes:
+      - { type: bind, source: /sys/fs/cgroup/guling-plugin-p1.slice, target: /obs/slice, read_only: true }
+      - plugin-p1-calls:/obs/calls:ro
+      - plugin-p1-runsc:/obs/runsc:ro
+    secrets:
+      - { source: plugin_runner_p1_sup_key, target: supervisor_key }
+    networks:
+      plugin-p1-sup: { ipv4_address: 172.30.122.10 }
+
+  plugin-runner-p2:
+    <<: *plugin-runner
+    profiles: [plugins-production]
+    cgroup_parent: guling-plugin-p2.slice
+    environment:
+      RUNNER_CLASS: production
+      RUNNER_ID: plugin-runner-p2
+      # 生产类别不用 shape（独立安全审查 M2）：缺省 strict 要求 uid 0、0400，compose 的文件 secret 做不到，因此该 profile 在
+      # T001b 与 4.6 的交付方式确定之前不能使用（运行器以码 78 退出）。
+      RUNNER_CGROUP_ROOT_LIMITS: strict
+      LISTEN_HOST: 172.30.113.10
+      BUS_KID: data-plane
+    volumes:
+      - plugin-p2-calls:/run/plugin/calls
+      - plugin-p2-runsc:/run/plugin/runsc
+    secrets:
+      - { source: plugin_runner_p2_key, target: control_key }
+      - { source: data_plane_public_key, target: bus_public_key }
+    networks:
+      plugin-p2: { ipv4_address: 172.30.113.10 }
+
+  plugin-runner-p2-sup:
+    <<: *plugin-supervisor
+    profiles: [plugins-production]
+    depends_on: [plugin-runner-p2]
+    environment:
+      <<: *plugin-supervisor-env
+      LISTEN_HOST: 172.30.123.10
+    volumes:
+      - { type: bind, source: /sys/fs/cgroup/guling-plugin-p2.slice, target: /obs/slice, read_only: true }
+      - plugin-p2-calls:/obs/calls:ro
+      - plugin-p2-runsc:/obs/runsc:ro
+    secrets:
+      - { source: plugin_runner_p2_sup_key, target: supervisor_key }
+    networks:
+      plugin-p2-sup: { ipv4_address: 172.30.123.10 }
 
   # 一次性：以所有者连接执行迁移并初始化演示租户与管理员（规格 002 AC5b）；server 不持有所有者密码
   migrate:
@@ -285,8 +587,19 @@ services:
       RUNTIME_HOSTS: ${DSH_VERSION}=http://runtime-dsh:7070
       MODEL_GATEWAY_URL: http://172.30.20.40:8090/v1 # 模型网关（规格 013）：只在 kernel 网络地址监听
       WORKSPACE_ROOT: /data/ws
-      # dev only, synthetic data; trials share the runtime host until 6.4 (ADR-0043). 生产缺省 0（试跑 503 trial-unavailable）
-      TRIAL_MAX_INSTANCES: "2"
+      # 规格 038 设计第 8 节：试跑实例只在非生产运行时宿主上（按租户固定，监督进程确认重启）；不回退到生产宿主
+      RUNTIME_HOSTS_NONPROD: ${DSH_VERSION}=http://172.30.21.20:7070
+      MODEL_GATEWAY_URL_NONPROD: http://172.30.21.40:8090/v1
+      TOOL_BUS_URL_NONPROD: http://172.30.21.30:8091/mcp
+      RUNTIME_HOST_SUPERVISOR_NONPROD: http://172.30.124.10:9444
+      # 规格 038 设计第 4 节：插件运行容器与各自的监督进程（密钥经 OpenBao）。生产类别在 T001b 之前停用（缺省 disabled）。
+      PLUGINS_ENABLED: "1"
+      PLUGIN_RUNNERS: '[{"id":"plugin-runner-t1","class":"trial","control":"http://172.30.110.10:7171","mcp":"http://172.30.110.10:8080/mcp"},{"id":"plugin-runner-t2","class":"trial","control":"http://172.30.111.10:7171","mcp":"http://172.30.111.10:8080/mcp"}]'
+      PLUGIN_SUPERVISORS: '[{"runnerId":"plugin-runner-t1","url":"http://172.30.120.10:9444"},{"runnerId":"plugin-runner-t2","url":"http://172.30.121.10:9444"}]'
+      PLUGIN_SUPERVISOR_GID: "10002"
+      PLUGIN_PRODUCTION_CLASS: disabled
+      # 仅本地开发形态（Docker Desktop：没有 Yama 与 userns-remap，R102）：只承载合成数据，每次启动都告警
+      GULING_ALLOW_DEV_PLUGIN_HOST: "1"
       # 规格 010：guling 工具挂载由 data-plane 提供；服务之间一律用固定地址（同在两个网络上的服务名可能解析到没有监听的地址）
       TOOL_BUS_URL: http://172.30.20.30:8091/mcp
       DATA_PLANE_INTERNAL_URL: http://172.30.10.30:8092
@@ -319,6 +632,13 @@ services:
       app: { ipv4_address: 172.30.10.20 }
       kernel: {} # 只为出站访问 runtime-host；不在 kernel 地址上监听
       sso: {} # 规格 016：只出站访问 keycloak（后端通道）；不在 sso 地址上监听
+      # 规格 038：只出站（非生产宿主、插件运行容器的控制接口、监督进程）；不在这些地址上监听
+      kernel-np: {}
+      plugin-t1: {}
+      plugin-t2: {}
+      plugin-t1-sup: {}
+      plugin-t2-sup: {}
+      runtime-dsh-np-sup: {}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://172.30.10.20:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 3s
@@ -415,6 +735,10 @@ services:
       INTERNAL_HOST: 172.30.10.30
       INTERNAL_PORT: "8092"
       CONNECTORS: '[{"name":"synth","url":"http://172.30.30.40:9101/mcp"}]'
+      # 规格 038：kernel-np 上的第二个 MCP 监听器（试跑实例，监听类别核对）；插件运行容器与监督进程（密钥经 OpenBao）
+      MCP_HOST_NP: 172.30.21.30
+      PLUGIN_RUNNERS: '[{"id":"plugin-runner-t1","mcp":"http://172.30.110.10:8080/mcp"},{"id":"plugin-runner-t2","mcp":"http://172.30.111.10:8080/mcp"}]'
+      PLUGIN_SUPERVISORS: '[{"runnerId":"plugin-runner-t1","url":"http://172.30.120.10:9444"},{"runnerId":"plugin-runner-t2","url":"http://172.30.121.10:9444"}]'
       # Spec 014: the deployment's own domains (comma-separated); sending to them is not flagged as exfiltration.
       INTERNAL_DOMAINS: ${INTERNAL_DOMAINS:-}
     secrets: [openbao_ca, data_plane_approle_role_id, data_plane_approle_secret_id]
@@ -428,6 +752,12 @@ services:
       app: { ipv4_address: 172.30.10.30 }
       kernel: { ipv4_address: 172.30.20.30 }
       connectors: { ipv4_address: 172.30.30.30 } # 只出站访问连接器，不在此地址监听
+      kernel-np: { ipv4_address: 172.30.21.30 }
+      # 规格 038：只出站访问插件运行容器的 MCP 接口与监督进程
+      plugin-t1: {}
+      plugin-t2: {}
+      plugin-t1-sup: {}
+      plugin-t2-sup: {}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://172.30.10.30:8092/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 3s
@@ -479,6 +809,7 @@ services:
       OPENBAO_SECRET_ID_FILE: /run/secrets/model_gateway_approle_secret_id
       MODEL_GATEWAY_HOST: 172.30.20.40
       MODEL_GATEWAY_PORT: "8090"
+      MODEL_GATEWAY_HOST_NP: 172.30.21.40 # 规格 038：kernel-np 监听器（试跑实例；监听类别核对、并发上限 8）
       # 每个后端必须声明是否在域外（部署事实）。本地栈中"云端"（openai-compatible）也由脚本化模型扮演，但按出域处理、逐次检查。
       BACKENDS: '{"sim":{"url":"http://172.30.10.50:18900/v1","egress":false},"openai-compatible":{"url":"http://172.30.10.50:18900/v1","egress":true}}'
       DEFAULT_LOCAL: '{"backend":"sim","model":"sim-orchestrator"}'
@@ -494,6 +825,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     networks:
       kernel: { ipv4_address: 172.30.20.40 }
+      kernel-np: { ipv4_address: 172.30.21.40 }
       app: { ipv4_address: 172.30.10.60 }
       egress: {}
     healthcheck:

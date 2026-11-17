@@ -1,0 +1,84 @@
+openapi: 3.1.0
+info:
+  title: 古灵外部监督进程（plugin-supervisor）
+  version: 0.1.0
+  description: |
+    外部监督进程（规格 038 设计第 3a 节，沿用规格 034 设计第 4.2、4.4 节的形态 A），与规格 034 的监督接口同形。每个插件运行容器配一个
+    （`plugin-runner-<id>-sup`），非生产运行时宿主配一个（`runtime-dsh-np-sup`）。监督容器有自己的 PID 与网络命名空间，只接入自己的内部网络
+    （`plugin-<id>-sup` / `runtime-dsh-np-sup`）；被监督的容器不在该网络上。uid 10002、无能力，只读观察，不重启。
+
+    重启、残留、实例标识与租户固定的解除，一律以这里的 `Verdict` 为准，从不采用被监督者自报的值（`bootNonce`、`/state`）。
+    调用方：server（加载前、回收与换绑、状态轮询、非生产宿主换租户）与 data-plane（每次插件调用之后，只对插件运行容器）。
+    除 `/healthz` 外须带本监督进程自己的密钥 `Authorization: Bearer <监督密钥>`（每个监督进程一份，OpenBao `platform/server/plugin-supervisor/<id>`）。
+    接口只读。监督进程不可用或不可达时，被监督者视为不可用（不能核对即不分配、不调用）。
+servers:
+  - url: http://plugin-runner-t1-sup:9444
+security:
+  - supervisorKey: []
+paths:
+  /healthz:
+    get:
+      operationId: getSupervisorHealth
+      x-req: [REQ-FAC-004]
+      description: 存活检查，不需认证，只返回 `{ ok }`。
+      security: []
+      responses:
+        '200':
+          description: 存活
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: false, required: [ok], properties: { ok: { type: boolean } } }
+  /v1/verify:
+    get:
+      operationId: verify
+      x-req: [REQ-FAC-004, REQ-TEN-002, NFR-SEC-001]
+      summary: 从外部观察被监督容器，给出 Verdict
+      description: |
+        插件运行容器：
+        - `processCount`：运行容器 cgroup 子树各级 `cgroup.procs` 的行数之和（递归），基线 2（init 与运行器，位于叶子 `runner/`）；
+        - `residualCgroups`：残留的沙箱 cgroup（`guling-plugin/<callId>`）数；
+        - `callsDirEmpty`：调用卷为空；
+        - `runscStateEmpty`：`runsc` 状态卷为空，唯一例外是顶层、名称恰为 `null-netns`、`lstat` 为 0 字节普通文件的条目；
+        - `limitsMatch`：运行容器 cgroup 的 `memory.max`、`memory.swap.max`、`pids.max`、`cpu.max` 等于登记的配置值；
+        - `clean` = 以上全部满足（进程数等于基线、无残留 cgroup、两个卷为空、上限一致）。
+
+        非生产运行时宿主（`runtime-dsh-np-sup`）：同一结构。`processCount` 的基线为 1（只有 runtime-host）；`residualCgroups` 恒为 0；
+        没有调用卷与 `runsc` 状态卷，`callsDirEmpty` 与 `runscStateEmpty` 恒为 true（不适用）；`clean` 表示只有基线进程且上限一致。
+
+        `runnerInstance` 为被监督容器 cgroup 目录的 inode 号（十进制字符串），容器重启后必变。观察失败（slice 不存在、读不到）时 503，调用方按不可用处理。
+      responses:
+        '200':
+          description: 观察结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Verdict' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    supervisorKey: { type: http, scheme: bearer, description: 本监督进程自己的密钥（每个监督进程一份，与控制密钥不同） }
+  responses:
+    Error:
+      description: 错误。`code`：`unauthorized`（401）、`observe-failed`（503）。`message` 为中文固定文本。
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, message]
+            properties:
+              code: { type: string, enum: [unauthorized, observe-failed] }
+              message: { type: string }
+  schemas:
+    Verdict:
+      type: object
+      additionalProperties: false
+      required: [clean, processCount, residualCgroups, callsDirEmpty, runscStateEmpty, limitsMatch, runnerInstance, observedAt]
+      properties:
+        clean: { type: boolean, description: 进程数等于基线、无残留 cgroup、两个卷为空（或不适用）、上限一致 }
+        processCount: { type: integer, minimum: 0 }
+        residualCgroups: { type: integer, minimum: 0 }
+        callsDirEmpty: { type: boolean }
+        runscStateEmpty: { type: boolean }
+        limitsMatch: { type: boolean }
+        runnerInstance: { type: string, pattern: '^[0-9]{1,20}$', description: 被监督容器 cgroup 目录的 inode 号 }
+        observedAt: { type: string, format: date-time }

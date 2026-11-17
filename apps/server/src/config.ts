@@ -47,6 +47,52 @@ export interface ServerConfig {
   auditMaxLagDays: number;
   /** ADR-0043 / spec 038 trial pool and spec 036 budget margin (validated at startup). */
   presets: { trialMaxInstances: number; trialIdleMinutes: number; trialSessionTtlHours: number; budgetMarginBytes: number };
+  /** RUNTIME_LAUNCH_TIMEOUT_MS (5 s – 5 min, default 60 s): bound on one remote launch + connect (spec 038 design 8). */
+  launchTimeoutMs: number;
+  /** NONPROD_CRASH_COOLDOWN_MINUTES (1–120, default 5): a given-up trial route refuses new sessions this long. */
+  nonprodCrashCooldownMinutes: number;
+  /** The non-production runtime host (spec 038 design 8, ADR-0043); absent = trial sessions are 503 trial-unavailable. */
+  nonprod?: NonprodHostConfig;
+  /** Connector plugins (spec 038 design 4); absent = plugin features answer 503 plugins-unavailable. */
+  plugins?: PluginsConfig;
+}
+
+export interface PluginRunnerEntry {
+  id: string;
+  class: 'trial' | 'production';
+  /** Control API base URL (:7171). */
+  control: string;
+  /** MCP endpoint (:8080/mcp), for the data plane. */
+  mcp: string;
+}
+
+export interface PluginsConfig {
+  runners: PluginRunnerEntry[];
+  /** runnerId → supervisor base URL and key. */
+  supervisors: { runnerId: string; url: string; key: string }[];
+  /** runnerId → control key (OpenBao platform/server/plugin-runner/<id>). */
+  controlKeys: Record<string, string>;
+  /** PLUGIN_PRODUCTION_CLASS (default disabled until T001b, design 4). */
+  productionClass: 'enabled' | 'disabled';
+  /** PLUGIN_TRIAL_IDLE_MINUTES (1–120, default 5). */
+  trialIdleMinutes: number;
+  /** Host gate (any NODE_ENV): the install check verified userns-remap and Yama ptrace_scope = 1 (PLUGIN_HOST_PRECONDITIONS). */
+  production: { hostVerified: boolean };
+  /** GULING_ALLOW_DEV_PLUGIN_HOST=1: the local development form (R102), alerted at every start. */
+  devHost: boolean;
+}
+
+export interface NonprodHostConfig {
+  /** kernel version → nonprod runtime-host base URL (a subset of the production versions). */
+  hosts: Record<string, string>;
+  /** RUNTIME_HOST_SECRET_NONPROD (OpenBao `platform/server/runtime-host-np`), different from the production secret. */
+  hostSecret: string;
+  /** The model gateway's kernel-np listener. */
+  modelGatewayUrl: string;
+  /** The data plane's kernel-np MCP listener (`…/mcp`). */
+  toolBusUrl: string;
+  /** `runtime-dsh-np-sup` (`GET /v1/verify`) and its own key (`platform/server/plugin-supervisor/runtime-dsh-np`). */
+  supervisor: { url: string; key: string };
 }
 
 export type ConfigResult = { ok: true; config: ServerConfig } | { ok: false; error: string };
@@ -119,6 +165,13 @@ export function oidcSecretRefs(env: Record<string, string | undefined>): { ref: 
 /** Secrets the server reads from OpenBao (spec 019) or, with the file backend, from its files. */
 export interface ServerSecrets {
   runtimeHostSecret?: string;
+  /** `platform/server/runtime-host-np` (read only when RUNTIME_HOSTS_NONPROD is set). */
+  runtimeHostSecretNonprod?: string;
+  /** `platform/server/plugin-supervisor/runtime-dsh-np` (read only when RUNTIME_HOSTS_NONPROD is set). */
+  nonprodSupervisorKey?: string;
+  /** Spec 038: `platform/server/plugin-runner/<id>` and `platform/server/plugin-supervisor/<id>` per configured runner. */
+  pluginRunnerKeys?: Record<string, string>;
+  pluginSupervisorKeys?: Record<string, string>;
   serverSigningKey?: string;
   dataPlanePublicKey?: string;
   auditPublicKeys?: string;
@@ -207,6 +260,140 @@ function validateOidc(env: Record<string, string | undefined>, cookieSecure: boo
   return { providers, stateKey: keys[0]!, subjectKey: keys[1]!, allowInsecure };
 }
 
+/** RUNTIME_HOSTS syntax: `<version>=<url>,…`. */
+const hostsOf = (v: string | undefined) => Object.fromEntries(list(v).map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)]));
+
+const originOf = (value: string) => {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Spec 038 design 8 startup checks (R94: a configuration error must not mix the classes): nonprod hosts are plain URLs
+ * whose addresses are disjoint from the production hosts, their versions a subset of the production versions, the host
+ * secret differs from the production one, the gateway and tool-bus addresses are the kernel-np listeners (different
+ * from the production ones), and the host's supervisor is configured with a key of its own.
+ */
+function validateNonprod(env: Record<string, string | undefined>, hosts: Record<string, string>, hostSecret: string, production: { modelGatewayUrl: string; toolBusUrl: string }, secrets: ServerSecrets): NonprodHostConfig | undefined | string {
+  const names = ['RUNTIME_HOST_SECRET_NONPROD', 'MODEL_GATEWAY_URL_NONPROD', 'TOOL_BUS_URL_NONPROD', 'RUNTIME_HOST_SUPERVISOR_NONPROD'];
+  if (env.RUNTIME_HOST_SECRET_NONPROD !== undefined) return 'RUNTIME_HOST_SECRET_NONPROD is read from OpenBao (platform/server/runtime-host-np), not from the environment';
+  if (env.RUNTIME_HOSTS_NONPROD === undefined || env.RUNTIME_HOSTS_NONPROD.trim() === '') {
+    const stray = names.slice(1).find((n) => env[n] !== undefined);
+    return stray === undefined ? undefined : `${stray} is set but RUNTIME_HOSTS_NONPROD is not`;
+  }
+  const np = hostsOf(env.RUNTIME_HOSTS_NONPROD);
+  const productionOrigins = new Set(Object.values(hosts).map(originOf));
+  for (const [version, url] of Object.entries(np)) {
+    if (version === '' || !plainHttpUrl(url, true)) return `RUNTIME_HOSTS_NONPROD: ${version || '(empty version)'} needs a plain http(s) base URL`;
+    if (!(version in hosts)) return `RUNTIME_HOSTS_NONPROD: version ${version} is not in RUNTIME_HOSTS (the nonprod versions must be a subset)`;
+    if (productionOrigins.has(originOf(url))) return `RUNTIME_HOSTS_NONPROD: ${url} is also a production runtime host (the addresses must be disjoint)`;
+  }
+  // One nonprod host: its single supervisor (runtime-dsh-np-sup) observes exactly that container (R92).
+  if (new Set(Object.values(np).map(originOf)).size !== 1) return 'RUNTIME_HOSTS_NONPROD must name exactly one runtime host (runtime-dsh-np-sup observes one container)';
+  const npSecret = secrets.runtimeHostSecretNonprod ?? '';
+  if (npSecret.length < 16) return 'RUNTIME_HOSTS_NONPROD is set but the nonprod host secret (OpenBao platform/server/runtime-host-np) is missing or shorter than 16 characters';
+  if (npSecret === hostSecret) return 'the nonprod runtime host secret must differ from RUNTIME_HOST_SECRET';
+  const modelGatewayUrl = env.MODEL_GATEWAY_URL_NONPROD;
+  if (modelGatewayUrl === undefined || !plainHttpUrl(modelGatewayUrl)) return 'MODEL_GATEWAY_URL_NONPROD is required with RUNTIME_HOSTS_NONPROD: the gateway\'s kernel-np listener, a plain http(s) URL';
+  if (originOf(modelGatewayUrl) === originOf(production.modelGatewayUrl)) return 'MODEL_GATEWAY_URL_NONPROD must be a different listener than MODEL_GATEWAY_URL';
+  const toolBusUrl = env.TOOL_BUS_URL_NONPROD;
+  if (toolBusUrl === undefined || !plainHttpUrl(toolBusUrl) || new URL(toolBusUrl).pathname !== '/mcp') return 'TOOL_BUS_URL_NONPROD is required with RUNTIME_HOSTS_NONPROD: http(s)://<host>[:port]/mcp (the data plane\'s kernel-np listener)';
+  if (originOf(toolBusUrl) === originOf(production.toolBusUrl)) return 'TOOL_BUS_URL_NONPROD must be a different listener than TOOL_BUS_URL';
+  const supervisorUrl = env.RUNTIME_HOST_SUPERVISOR_NONPROD;
+  if (supervisorUrl === undefined || !plainHttpUrl(supervisorUrl, true)) return 'RUNTIME_HOST_SUPERVISOR_NONPROD is required with RUNTIME_HOSTS_NONPROD: the base URL of runtime-dsh-np-sup';
+  const supervisorKey = secrets.nonprodSupervisorKey ?? '';
+  if (supervisorKey.length < 16) return 'the supervisor key of runtime-dsh-np (OpenBao platform/server/plugin-supervisor/runtime-dsh-np) is missing or shorter than 16 characters';
+  if (supervisorKey === hostSecret || supervisorKey === npSecret) return 'the supervisor key of runtime-dsh-np must differ from both runtime host secrets';
+  if ([...productionOrigins, ...Object.values(np).map(originOf)].includes(originOf(supervisorUrl))) return 'RUNTIME_HOST_SUPERVISOR_NONPROD must not be a runtime host address';
+  return { hosts: np, hostSecret: npSecret, modelGatewayUrl, toolBusUrl, supervisor: { url: supervisorUrl, key: supervisorKey } };
+}
+
+const RUNNER_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+/** Ids in PLUGIN_RUNNERS (main reads their keys before validation); malformed input yields [] and fails validation. */
+export function pluginRunnerIds(env: Record<string, string | undefined>): string[] {
+  try {
+    const entries = JSON.parse(env.PLUGIN_RUNNERS ?? '[]') as { id?: unknown }[];
+    return Array.isArray(entries) ? entries.map((r) => String(r.id)).filter((id) => RUNNER_ID.test(id)) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Spec 038 design 4 startup checks: ids unique, every address distinct, every runner has a supervisor, each key at
+ * least 16 characters and all keys pairwise different; the supervisor gid is never 65534 (the sandbox gid, review L5).
+ */
+function validatePlugins(env: Record<string, string | undefined>, secrets: ServerSecrets): PluginsConfig | undefined | string {
+  if (env.PLUGINS_ENABLED !== '1') {
+    return env.PLUGIN_RUNNERS !== undefined && env.PLUGIN_RUNNERS.trim() !== '' ? 'PLUGIN_RUNNERS is set but PLUGINS_ENABLED is not 1' : undefined;
+  }
+  let runners: PluginRunnerEntry[];
+  let sups: { runnerId: string; url: string }[];
+  try {
+    runners = JSON.parse(env.PLUGIN_RUNNERS ?? '') as PluginRunnerEntry[];
+    sups = JSON.parse(env.PLUGIN_SUPERVISORS ?? '') as { runnerId: string; url: string }[];
+  } catch {
+    return 'PLUGIN_RUNNERS and PLUGIN_SUPERVISORS must be JSON arrays';
+  }
+  if (!Array.isArray(runners) || runners.length === 0 || !Array.isArray(sups)) return 'PLUGIN_RUNNERS must be a non-empty JSON array';
+  const ids = new Set<string>();
+  const addresses = new Set<string>();
+  const address = (u: string) => {
+    if (addresses.has(u)) return false;
+    addresses.add(u);
+    return true;
+  };
+  for (const r of runners) {
+    if (typeof r.id !== 'string' || !RUNNER_ID.test(r.id) || ids.has(r.id)) return `PLUGIN_RUNNERS: invalid or duplicate id ${String(r.id)}`;
+    ids.add(r.id);
+    if (r.class !== 'trial' && r.class !== 'production') return `PLUGIN_RUNNERS: ${r.id} class must be trial or production`;
+    if (typeof r.control !== 'string' || !plainHttpUrl(r.control, true)) return `PLUGIN_RUNNERS: ${r.id} control must be a plain http(s) base URL`;
+    if (typeof r.mcp !== 'string' || !plainHttpUrl(r.mcp) || new URL(r.mcp).pathname !== '/mcp') return `PLUGIN_RUNNERS: ${r.id} mcp must be http(s)://<host>[:port]/mcp`;
+    if (!address(r.control) || !address(r.mcp)) return `PLUGIN_RUNNERS: ${r.id} reuses an address`;
+  }
+  const supervisors: { runnerId: string; url: string; key: string }[] = [];
+  for (const id of ids) {
+    const matching = sups.filter((x) => x?.runnerId === id);
+    if (matching.length !== 1) return `PLUGIN_SUPERVISORS: runner ${id} needs exactly one supervisor`;
+    const url = String(matching[0]!.url);
+    if (!plainHttpUrl(url, true) || !address(url)) return `PLUGIN_SUPERVISORS: ${id} needs its own plain http(s) base URL`;
+    supervisors.push({ runnerId: id, url, key: secrets.pluginSupervisorKeys?.[id] ?? '' });
+  }
+  if (sups.length !== ids.size) return 'PLUGIN_SUPERVISORS names a runner that is not in PLUGIN_RUNNERS';
+  const controlKeys: Record<string, string> = {};
+  const seen = new Set<string>();
+  for (const id of ids) {
+    const control = secrets.pluginRunnerKeys?.[id] ?? '';
+    const sup = supervisors.find((x) => x.runnerId === id)!.key;
+    if (control.length < 16) return `the control key of plugin runner ${id} (OpenBao platform/server/plugin-runner/${id}) is missing or shorter than 16 characters`;
+    if (sup.length < 16) return `the key of supervisor ${id} (OpenBao platform/server/plugin-supervisor/${id}) is missing or shorter than 16 characters`;
+    for (const k of [control, sup]) {
+      if (seen.has(k)) return 'plugin runner and supervisor keys must all be different';
+      seen.add(k);
+    }
+    controlKeys[id] = control;
+  }
+  const productionClass = env.PLUGIN_PRODUCTION_CLASS ?? 'disabled';
+  if (productionClass !== 'enabled' && productionClass !== 'disabled') return 'PLUGIN_PRODUCTION_CLASS must be enabled or disabled';
+  const gid = env.PLUGIN_SUPERVISOR_GID;
+  if (gid === undefined || !/^\d+$/.test(gid) || Number(gid) === 65534 || Number(gid) === 0) return 'PLUGIN_SUPERVISOR_GID must be the supervisors\' gid (not 0, not 65534: the sandbox gid)';
+  const idle = Number(env.PLUGIN_TRIAL_IDLE_MINUTES ?? '5');
+  if (!Number.isInteger(idle) || idle < 1 || idle > 120) return 'PLUGIN_TRIAL_IDLE_MINUTES must be an integer between 1 and 120';
+  // Production form (AC14): the install check verified userns-remap and Yama ptrace_scope = 1 (PLUGIN_HOST_PRECONDITIONS=
+  // verified); otherwise every plugin runner is unused, trial included. The local compose (Docker Desktop: no Yama, no
+  // userns-remap, R102) runs with NODE_ENV=production too: GULING_ALLOW_DEV_PLUGIN_HOST=1 accepts that development form,
+  // only with the production class disabled (synthetic data only; alerted at every start, like insecure OIDC).
+  const devHost = env.GULING_ALLOW_DEV_PLUGIN_HOST === '1';
+  if (devHost && productionClass === 'enabled') return 'GULING_ALLOW_DEV_PLUGIN_HOST=1 is refused with PLUGIN_PRODUCTION_CLASS=enabled';
+  // Security review M1 (independent): the host gate applies whatever NODE_ENV says (an unset NODE_ENV must not skip it).
+  const production = { hostVerified: env.PLUGIN_HOST_PRECONDITIONS === 'verified' || devHost };
+  return { runners, supervisors, controlKeys, productionClass, trialIdleMinutes: idle, devHost, production };
+}
+
 const MIN_TIMEOUT = 60;
 const MAX_TIMEOUT = 7 * 24 * 3600;
 
@@ -222,7 +409,7 @@ export function validateConfig(
     return refuse('COOKIE_SECURE=false is refused in production (set GULING_ALLOW_INSECURE_COOKIE=1 only for local HTTP development)');
   }
   // RUNTIME_HOSTS=0.2.2-rc.1=http://runtime-dsh:7070,0.2.2-rc.2=http://runtime-dsh-next:7070
-  const hosts = Object.fromEntries(list(env.RUNTIME_HOSTS).map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)]));
+  const hosts = hostsOf(env.RUNTIME_HOSTS);
   const hostSecret = secrets.runtimeHostSecret ?? '';
   if (Object.keys(hosts).length > 0 && hostSecret.length < 16) return refuse('RUNTIME_HOSTS is set but RUNTIME_HOST_SECRET(_FILE) is missing or shorter than 16 characters');
   const modelGatewayUrl = env.MODEL_GATEWAY_URL ?? 'http://sim-model:18900/v1';
@@ -268,11 +455,13 @@ export function validateConfig(
   }
   const lag = env.AUDIT_ARCHIVE_MAX_LAG_DAYS === undefined ? 3 : Number(env.AUDIT_ARCHIVE_MAX_LAG_DAYS);
   if (!Number.isInteger(lag) || lag < 1 || lag > 30) return refuse('AUDIT_ARCHIVE_MAX_LAG_DAYS must be an integer between 1 and 30');
-  // ADR-0043 trial pool and the spec 036 instruction budget margin (1,024–16,384). Fail closed (security review M2):
-  // TRIAL_MAX_INSTANCES defaults to 0 — trial sessions are 503 trial-unavailable — because until step 6.4 brings the
-  // non-production runtime host, trial instances would share the production runtime host. Only the local dev compose
-  // sets it (synthetic data).
-  const presets = { trialMaxInstances: 0, trialIdleMinutes: 5, trialSessionTtlHours: 24, budgetMarginBytes: 4096 };
+  const nonprod = validateNonprod(env, hosts, hostSecret, { modelGatewayUrl, toolBusUrl }, secrets);
+  if (typeof nonprod === 'string') return refuse(nonprod);
+  // ADR-0043 trial pool and the spec 036 instruction budget margin (1,024–16,384). Trial instances run only on the
+  // non-production runtime host (spec 038 design 6 and 8): with RUNTIME_HOSTS_NONPROD, TRIAL_MAX_INSTANCES defaults to
+  // 2; without it the default stays 0 and, whatever the value, trial sessions are 503 trial-unavailable (the pool never
+  // falls back to a production host — fail closed, spec 036 security review M2).
+  const presets = { trialMaxInstances: nonprod === undefined ? 0 : 2, trialIdleMinutes: 5, trialSessionTtlHours: 24, budgetMarginBytes: 4096 };
   for (const [key, name, min, max] of [
     ['trialMaxInstances', 'TRIAL_MAX_INSTANCES', 0, 16],
     ['trialIdleMinutes', 'TRIAL_IDLE_MINUTES', 1, 120],
@@ -284,6 +473,19 @@ export function validateConfig(
     const n = Number(raw);
     if (!Number.isInteger(n) || n < min || n > max) return refuse(`${name} must be an integer between ${min} and ${max}`);
     presets[key] = n;
+  }
+  const plugins = validatePlugins(env, secrets);
+  if (typeof plugins === 'string') return refuse(plugins);
+  const timing = { launchTimeoutMs: 60_000, nonprodCrashCooldownMinutes: 5 };
+  for (const [key, name, min, max] of [
+    ['launchTimeoutMs', 'RUNTIME_LAUNCH_TIMEOUT_MS', 5_000, 300_000],
+    ['nonprodCrashCooldownMinutes', 'NONPROD_CRASH_COOLDOWN_MINUTES', 1, 120],
+  ] as const) {
+    const raw = env[name];
+    if (raw === undefined) continue;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < min || n > max) return refuse(`${name} must be an integer between ${min} and ${max}`);
+    timing[key] = n;
   }
   return {
     ok: true,
@@ -303,6 +505,9 @@ export function validateConfig(
       auditPublicKeysPem: secrets.auditPublicKeys,
       auditMaxLagDays: lag,
       presets,
+      ...timing,
+      ...(nonprod === undefined ? {} : { nonprod }),
+      ...(plugins === undefined ? {} : { plugins }),
     },
   };
 }

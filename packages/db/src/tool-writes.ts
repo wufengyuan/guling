@@ -1,5 +1,5 @@
 // Spec 010: tool-bus write records (execution phase only; session fields come from approvals). Parameterised SQL.
-import type { Purpose, ToolContext, ToolContextSource, ToolWriteRecord, ToolWriteStatus, ToolWriteStore, ToolWriteSweepSource } from '@guling/core';
+import type { PluginDraftBinding, Purpose, ToolContext, ToolContextSource, ToolWriteRecord, ToolWriteStatus, ToolWriteStore, ToolWriteSweepSource } from '@guling/core';
 import { COLUMNS, cryptoIntegrity, rowKeys } from '@guling/core';
 import type { ColumnCrypto } from './envelope.ts';
 import type { Database } from './pool.ts';
@@ -122,10 +122,11 @@ export class PgToolContextSource implements ToolContextSource {
       preset_tools: string[] | null;
       instance_trial: boolean;
       preset_author: boolean;
+      plugin_drafts: PluginDraftBinding[] | null;
     }>(
       `select tenant_id, member_id, space_id, session_id, instance_id, parent_session_id, purpose, space_roles, config,
               regular_member, grant_id, break_glass_id, break_glass_minutes, break_glass_elapsed_s,
-              preset_kind, preset_tools, instance_trial, preset_author
+              preset_kind, preset_tools, instance_trial, preset_author, plugin_drafts
          from auth_tool_context($1)`,
       [credentialHash],
     );
@@ -145,6 +146,7 @@ export class PgToolContextSource implements ToolContextSource {
       presetTools: r.preset_tools,
       instanceTrial: r.instance_trial === true,
       presetAuthor: r.preset_author === true,
+      pluginDrafts: r.plugin_drafts,
     };
   }
 }

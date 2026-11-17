@@ -2,6 +2,24 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-17 · 步骤 6.4 完成：独立安全审查修复与复验（规格 038）
+
+- **独立安全审查**（不依赖实施方自审，有条件通过）：M1 宿主前提检查不再只在 `NODE_ENV=production` 时生效；M2 运行器在 `/state` 报告 `keyCheck`，服务器在非开发宿主上拒绝 `shape`，宿主报告 `userns: remapped` 时拒绝开发覆盖，`plugins-production` 的 p1 / p2 不再用 `shape`；L1 调用失败时先做监督核对再写审计；L2 服务器与数据平面读取响应改为流式限长；L3 `plugin_runner_mark_anomalous` 拒绝空实例并只更新 `ready`；L4 "单个 server 副本"写入 ADR-0043 与设计（交 4.6 `chart:check`）；L5 每名作者同时最多占用 1 个试跑运行器；I1 写入探针覆盖编译缓存与 `/dev`；I3 插件上传路由上限 1.5 MiB；I4 删除插件先回收试跑运行器。均有测试。
+- **E2 达成**：第一次复验发现真实缺陷——运行器自行重启后、控制端口尚未监听时，回收请求静默失败，运行器被隔离且直到 server 重启才恢复（此前 G2 / G3 的偶发失败同源）。修复：`RunnerPool.restartObserved` 在请求未送达且监督仍看到旧实例时重发，已送达的请求不重复（新测试修复前失败、修复后通过，不变量未放宽）。确认运行 `stack:fault --runs 3` 三轮各 36/36、结论一致，F1 / F2 分别在 22 s / 16 s 内恢复，生产宿主未重启。回收重发的改动由协调者人工复核，未另做独立审查。
+- **验证**：`stack:smoke` 45 通过（SSO 跳过 1）；`pnpm e2e` 7 通过（SSO 跳过 2）；`pnpm test:isolation` 365/365；`pnpm test:contract` 58/58；`pnpm plugin-runner:image:check` 6/6；E3 p50 392 ms、p95 505 ms（40 次，负载约 7.5）。
+- **未完全验证**：Docker Hub 不可达，只重建了 server 镜像（含本次修复），其余镜像为当日上午构建；`pnpm check` 中单元测试在主机负载 24–51 时有 2–4 项计时 / TLS 测试失败（每次不同、单独运行通过），lint 与 docs-gate 的报错来自同时起草的新方向文档（随下一提交解决）。
+- **暂缓**：T012 中 G9、生产会话中的 G8、真实栈上的 H1、P6 / P7、宿主内故障脚本与 E3 的满载部分；T001b（Linux 主机上的生产类别）。
+
+## 2026-11-16 · 步骤 6.4 实施（规格 038，T002–T014；T012 / T015 部分）：连接器插件与非生产运行时宿主
+
+- **实现**：接口 YAML（tag `plugins`、`plugin-runner.yaml`、`plugin-supervisor.yaml` 等）；迁移 0022（插件、草稿、不可变版本、运行容器分配、会话草稿快照、定义者函数）；`packages/core/src/plugins/`（规则、PluginService、RunnerPool）与工具总线的插件条目；mcp-kit 插件入口 `@guling/mcp-kit/plugin`、模板、示例 `plugin-bmi` 与 `pnpm plugin:new/try/pack`；`apps/plugin-runner`（运行器、每次调用一个 `runsc` 沙箱、钩子、残留核对、外部监督进程、镜像与 `pnpm plugin-runner:image:check`）；试跑池移到按租户固定的 `runtime-dsh-np`（`kernel-np`、`POST /host/recycle`、监督确认）；data-plane 插件目录与调用（RPC 收紧、`logSafe`、调用后监督 `verify`）；网关与 data-plane 的 `kernel-np` 监听类别核对；compose / `tools/stack`（密钥生成、OpenBao 播种、冒烟、slice 清理、`stack:fault`）；工作台 Agent 工厂"插件"标签、新建会话选择草稿插件、控制台"插件"审核与上线状态。
+- **偏离（协调者决定）**：没有 `CryptoSuite`（`node:crypto`）；迁移编号 0022；生产类别 `PLUGIN_PRODUCTION_CLASS=disabled`（T001b 之前），已批准插件显示"等待上线"。其余偏离写在设计修订记录（Docker Desktop 的 cgroup 委派以 `supervised` 运行并由 `/state.rootLimits` 报告、开发形态 `GULING_ALLOW_DEV_PLUGIN_HOST=1`、监督接口 503、p1 / p2 在 profile `plugins-production`、运行容器不设健康检查、故障注入以进程崩溃代替 `docker kill` 等）。
+- **审查**：安全审查有条件通过（M1 调用后异常持久化、M2 `rootLimits` 门控及 L1–L3 已修复；L4 交 4.6、L5 在 T001b 前完成）；内核边界审查通过（低项已修复）；文档一致性审查的 4 项必须修改与 5 项建议已处理。
+- **验证**：`stack:reset` → `stack:up`（S3 桶超时一次，`--no-build` 重跑通过）→ `stack:smoke` 45 项通过（跳过 SSO 1 项）；`pnpm e2e` 7 通过、2 跳过（SSO），含插件上传 → 检查 → gVisor 试跑调用 → 提交 → 非作者批准；`pnpm test:contract` 58/58；`pnpm plugin-runner:image:check` 6/6；`pnpm test:isolation` 首轮 356/363，失败的 3 个文件修复后单独重跑全部通过；`pnpm lint`、`typecheck`、`docs:check`、`gen:contracts:check`、`lint:api` 通过；单元测试 1450/1452（2 个计时用例在宿主负载约 27 时失败，单独重跑通过）。
+- **E3**：镜像检查中 `p-bmi` 每次调用（新沙箱 + 两次残留核对 + 清场 + 监督 `verify`）40 次：p50 512 ms、p95 1109 ms、最大 1473 ms，宿主负载 11–17；满足 p95 ≤ 1.5 s，不需要打包方案。资源占用与满速负载未测。
+- **E2 未达成**：`stack:fault --runs 3` 34/36，G2、G3 各有一轮判为未拦截（P1 / P5 仍成立，回复文本当时未记录）；之后的 server 改动（回收等待 90 秒）因 Docker Desktop 严重降级（构建上下文传输 3138 秒、宿主负载约 79）未部署。T012 的宿主内故障脚本、G9、真实栈 H1、P6 / P7 未实现。
+- **阻塞 / 待办**：Docker 恢复后重建镜像，重跑 `stack:up && stack:smoke`、`pnpm e2e`、完整 `pnpm test:isolation` 与 `stack:fault --runs 3`；T001b（Linux 主机）。路线图 6.4 保持 `doing`。
+
 ## 2026-11-16 · 步骤 6.2 完成：agent 工厂与 preset（规格 036）
 
 - **实现**：preset 草稿、审核、发布与停用（作者不得审核自己的草稿）；新建会话选择 preset，服务端为每个 preset 会话合并一个 AGENTS.md（个人说明 → preset → 空间 / 租户规则复述 → 平台文本最后）；工具总线按 preset 收窄、试跑会话跳过写类工具；迁移 0021（RLS、不可变触发器、同空间复合外键、重建 `auth_tool_context`）；内核能力 `instructionBudgetBytes` 与方言的优先级措辞 / 丢弃顺序（契约测试固定）；工作台 Agent 工厂页与控制台 Agent 审核页。

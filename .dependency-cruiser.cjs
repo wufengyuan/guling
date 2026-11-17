@@ -115,6 +115,47 @@ module.exports = {
       to: { path: ['^apps/', '^packages/(?!mcp-kit/|core/|crypto/)', 'node_modules/(?!@modelcontextprotocol/|zod/)'] },
     },
     {
+      name: 'mcp-kit-plugin-entry-only-zod',
+      comment: '插件入口 @guling/mcp-kit/plugin 在沙箱内加载：只依赖 zod，不导入任何内置模块或其他文件（规格 038 第 2 节）',
+      severity: 'error',
+      from: { path: '^packages/mcp-kit/src/plugin\\.ts$' },
+      to: { pathNot: 'node_modules/zod/' },
+    },
+    {
+      name: 'plugins-no-kernel-dsh',
+      comment: '插件代码（plugins/、mcp-kit 模板与示例插件）不得引用内核适配器或 DSH（规格 038，REQ-KER-005）',
+      severity: 'error',
+      from: { path: ['^plugins/', '^packages/mcp-kit/(template|examples/plugin-bmi)/'] },
+      to: { path: ['^packages/kernel-dsh/', 'node_modules/@deepseek-ai/', '^@deepseek-ai/'] },
+    },
+    {
+      name: 'plugins-only-plugin-entry',
+      comment: '插件源码只导入 @guling/mcp-kit/plugin、zod 与自身文件（内置模块的允许清单由 pluginBundleProblems 与沙箱钩子判定；规格 038 AC2）',
+      severity: 'error',
+      from: { path: ['^plugins/[^/]+/src/', '^packages/mcp-kit/(template|examples/plugin-bmi)/src/'] },
+      to: {
+        pathNot: ['^plugins/', '^packages/mcp-kit/(template|examples/plugin-bmi)/src/', '^packages/mcp-kit/src/plugin\\.ts$', 'node_modules/zod/', '^@guling/mcp-kit/plugin$', '^zod(/|$)'],
+        dependencyTypesNot: ['core'],
+      },
+    },
+    {
+      name: 'plugin-runner-boundaries',
+      comment: '插件运行器只依赖 mcp-kit、领域、加密与接口类型（及 zod 与内置模块）；不得引用 server、数据平面、数据库、内核或运行时（规格 038 第 3 节）',
+      severity: 'error',
+      from: { path: '^apps/plugin-runner/(src|sandbox)/' },
+      to: {
+        pathNot: ['^apps/plugin-runner/(src|sandbox)/', '^packages/(mcp-kit|core|crypto|contracts)/', 'node_modules/zod/'],
+        dependencyTypesNot: ['core'],
+      },
+    },
+    {
+      name: 'plugin-runner-sandbox-imports',
+      comment: '沙箱内的导入图只有两个包：插件入口与 zod（child.ts 不导入 packages/core；规格 038 第 3 节）',
+      severity: 'error',
+      from: { path: '^apps/plugin-runner/sandbox/' },
+      to: { pathNot: ['^apps/plugin-runner/sandbox/', '^packages/mcp-kit/src/plugin\\.ts$', 'node_modules/zod/'], dependencyTypesNot: ['core'] },
+    },
+    {
       name: 'forensics-node-only',
       comment: '取证包校验工具是可单独复制运行的单文件，只能引用 node: 内置模块（规格 018 AC9）',
       severity: 'error',

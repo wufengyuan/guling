@@ -21,6 +21,8 @@ beforeAll(async () => {
   // The repositories read the spec 036 session columns (migration 0021, independent of 0020): apply it on top of the
   // backfill window so current code can run against a legacy-mode schema.
   await x.owner.withOwner((tx) => tx.query(readFileSync(join(MIGRATIONS_DIR, '0021_presets.sql'), 'utf8')));
+  // … and the spec 038 session column (migration 0022, also independent of 0020).
+  await x.owner.withOwner((tx) => tx.query(readFileSync(join(MIGRATIONS_DIR, '0022_plugins.sql'), 'utf8')));
   app = x.as('guling_app');
   cc = new ColumnCrypto(keyringFor(app), app);
   A = await seedTenant(x.owner, 'legacy');

@@ -31,7 +31,10 @@ export const OUTBOUND_NETWORKS: Record<string, string[]> = {
   [`${PROJECT}_egress`]: ['model-gateway'],
   [`${PROJECT}_devports`]: ['dev-ports'],
 };
-export const INTERNAL_NETWORKS = [`${PROJECT}_app`, `${PROJECT}_kernel`, `${PROJECT}_connectors`, `${PROJECT}_sso`, `${PROJECT}_archive`];
+// Spec 038 design 9: kernel-np, one network per plugin runner and one per supervisor (all internal). The production
+// runners' networks (plugin-p1 / p2 and their -sup) exist only with the plugins-production profile.
+export const PLUGIN_NETWORKS = ['kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup'];
+export const INTERNAL_NETWORKS = [`${PROJECT}_app`, `${PROJECT}_kernel`, `${PROJECT}_connectors`, `${PROJECT}_sso`, `${PROJECT}_archive`, ...PLUGIN_NETWORKS.map((n) => `${PROJECT}_${n}`)];
 
 /** `guling-model-gateway-1` → `model-gateway`. */
 export const serviceOf = (container: string) => container.replace(new RegExp(`^${PROJECT}-`), '').replace(/-\d+$/, '');
@@ -70,10 +73,21 @@ async function listNetworks(): Promise<NetworkInfo[]> {
 export const SERVICE_NETWORKS: Record<string, string[]> = {
   edge: ['app', 'edge', 'sso'],
   'dev-ports': ['app', 'devports', 'archive'],
-  'model-gateway': ['app', 'egress', 'kernel'],
-  server: ['app', 'kernel', 'sso'],
-  'data-plane': ['app', 'connectors', 'kernel'],
+  'model-gateway': ['app', 'egress', 'kernel', 'kernel-np'],
+  server: ['app', 'kernel', 'sso', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup'],
+  'data-plane': ['app', 'connectors', 'kernel', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup'],
   'runtime-dsh': ['kernel'],
+  // Spec 038: the nonprod host only on kernel-np; each runner and each supervisor only on its own network.
+  'runtime-dsh-np': ['kernel-np'],
+  'runtime-dsh-np-sup': ['runtime-dsh-np-sup'],
+  'plugin-runner-t1': ['plugin-t1'],
+  'plugin-runner-t2': ['plugin-t2'],
+  'plugin-runner-p1': ['plugin-p1'],
+  'plugin-runner-p2': ['plugin-p2'],
+  'plugin-runner-t1-sup': ['plugin-t1-sup'],
+  'plugin-runner-t2-sup': ['plugin-t2-sup'],
+  'plugin-runner-p1-sup': ['plugin-p1-sup'],
+  'plugin-runner-p2-sup': ['plugin-p2-sup'],
   'connector-synthetic': ['connectors'],
   migrate: ['app'],
   'sim-model': ['app'],

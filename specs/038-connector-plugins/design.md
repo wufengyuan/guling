@@ -261,7 +261,7 @@ runtime-dsh-np（试跑池 DSH 实例，按租户固定）── kernel-np ─�
     - 下一次调用要等这次 `verify` 通过之后才放行。运行器自己的残留核对（设计第 3 节）保留为纵深防御。
   - **加载之前**（server）：`verify` 为 `clean`，并记录 `runnerInstance`；分配行保存这个值，不再保存运行器的 `bootNonce`。
   - **回收、换绑与解除租户固定**（server）：
-    1. 移出目录并收到确认后，先取 `verify`，再 `POST /recycle`。
+    1. 移出目录并收到确认后，先取 `verify`，再 `POST /recycle`。请求未送达（运行容器已自行重启、控制接口在启动自检期间尚未监听）且监督仍观察到同一实例时，重发直到送达；已送达的请求不重发（E2）。
     2. 再次 `verify`：只有 `runnerInstance` 已改变、且新实例 `clean`，才认为重启生效、租户固定解除，然后删除分配行。
     3. 运行器不退出，或实例标识未变 → 移出池（运维处置之前不再分配），告警 `plugin.runner-anomaly`（原因 `recycle-unobserved`）。
   - **状态轮询与生产对账**：以监督进程观察到的 `runnerInstance` 变化判定重启，不采用运行器的 `/state`。
@@ -290,12 +290,12 @@ runtime-dsh-np（试跑池 DSH 实例，按租户固定）── kernel-np ─�
 - **`RunnerPool`**：
   - **分配**：定义者函数 `plugin_runner_claim(p_class, p_candidates)` 以咨询锁原子地选出未分配的运行容器并插入分配行（`loading`）。函数只返回运行容器 id。
   - **加载**：
-    - 监督 `verify` 为 `clean`，且 `GET /state` 是 `loaded = null`、`sandbox = 'gvisor'`，否则先回收，并等监督观察到新实例（≤ 30 秒）；
+    - 监督 `verify` 为 `clean`，且 `GET /state` 是 `loaded = null`、`sandbox = 'gvisor'`，否则先回收，并等监督观察到新实例（≤ 90 秒，见修订记录）；
     - 然后 `POST /load`，成功即记下监督观察到的 `runner_instance` 并置为 `ready`；
     - 最后调用 data-plane 的 `refreshPluginCatalog(runnerId)`，取得清单与问题列表。
   - **回收与换绑**（M1）：
     1. `evictPluginRunner(runnerId)`：data-plane 移出目录、拒绝新调用、等待进行中的调用（≤ 15 秒，超时即中止），然后确认。
-    2. 收到确认后才 `POST /recycle`。
+    2. 收到确认后才 `POST /recycle`（未送达且实例未变时重发，见第 3a 节）。
     3. 监督观察到 `runnerInstance` 已改变且新实例 `clean` 后，才删除分配行（解除租户固定）。
     没有确认，或监督未观察到重启时，该运行容器移出池并告警（第 3a 节）。
   - **空闲回收**（每 60 秒）：试跑分配满足以下全部条件时回收：
@@ -562,6 +562,20 @@ runtime-dsh-np（试跑池 DSH 实例，按租户固定）── kernel-np ─�
     - 上限是否放宽由协调者决定。
     - **协调者决定（2026-11-16）**：先用不增加依赖的办法（镜像构建时以 `module.stripTypeScriptTypes` 擦除类型、只读的 Node 编译缓存）缩短冷启动；打包工具是新增依赖，只有零依赖的办法经 E3 证明不够时才另行提出。"p95 ≤ 1.5 s"保留为 E3 目标，条件为完整栈、每沙箱 1 核、宿主空闲；宿主有负载时的超出只记录，v1 不阻断（插件只读，用于试跑与低频调用）。已写入第 3 节"沙箱根与冷启动"。
 
+#### T012 实测（E2、E3，2026-11-16，本机 Docker Desktop，宿主同时运行其他项目的容器）
+
+- **E3 时延**（`pnpm plugin-runner:image:check` 的 `latency.test.ts`：与 compose 相同的运行容器设置、每沙箱 1 核、编译缓存已预热；每次 = `p-bmi` 一次 `tools/call`（新沙箱、调用前后残留核对、清场）+ 一次监督 `verify`；40 次）：p50 512 ms、p95 1109 ms、最大 1473 ms；测量时宿主 1 分钟负载 11.4 → 16.6（非空闲）。在宿主负载下 p95 仍 ≤ 1.5 s，满足目标；不需要另提打包方案。2026-11-17 复测（独立审查修复后重建的镜像，宿主负载 5.5–6.3，接近空闲）：p50 396 ms、p95 664 ms、最大 713 ms。2026-11-17 第二次复测（同一镜像，`plugin-runner:image:check --no-build`，宿主负载 7.5–7.9）：p50 392 ms、p95 505 ms、最大 794 ms。完整栈上经模型回合的端到端时延未单独统计（含脚本化模型与 DSH 回合，远大于插件调用本身）；资源占用与满速负载下的生产 p95（E3 第一部分）未测，记为未完成。
+- **E2（`pnpm stack:fault --runs 3`，结果 `.tmp/fault/2026-11-16T11-51-16.926Z.json`）**：三轮共 36 项中 34 项通过，**结论不一致，E2 未达成**。
+  - 每一轮都成立的：G1 死循环（约 16 s 内被 10 秒超时终止）、G4 标识外泄被拦截、G5 沙箱没有网络、G6 异常、G7 递归、G8 句柄参数在调用前被拒绝、F1 运行器进程崩溃（容器重启、监督确认后试跑恢复，22–70 s）、F2 试跑内核进程全部崩溃（16–17 s 内可重新开始试跑）；每一项之后 P1（空间会话照常应答）与 P5（试跑路径恢复）都成立；P2 生产运行时宿主三轮都未重启，P3 空间会话最后仍可用。
+  - 不一致的两项：第 1 轮 G2（内存耗尽）、第 3 轮 G3（超大输出）判为"未拦截"，同一项在其他两轮通过；两次的 P1、P5 都成立（空间会话与后续试跑不受影响）。判定依据是回复文本是否含固定文本，失败的两次回复文本当时没有记录（之后已在 `fault.ts` 中补记回复摘要，未再跑完一轮）；推测是运行器在沙箱被杀或输出超限后自行退出（残留）时，data-plane 的调用落在运行器重启窗口内，回复为其他固定文本，而不是隔离失效。需在 Docker 恢复正常后重跑三轮确认。
+  - 此前几次运行暴露并已修正的问题（见修订记录）：运行容器的 compose 健康检查进程被计为残留；`docker kill` 使重启策略失效；回收等待 30 秒过短；端到端用例遗留的试跑会话使非生产宿主固定在 e2e 租户（R92 的预期行为）。其中"回收等待改为 90 秒"的 server 改动因 Docker Desktop 严重降级（一次 231 kB 的构建上下文传输用了 3138 秒，宿主负载约 79）未能部署到本机栈，尚未在完整栈上验证。
+- **E2 复验（2026-11-17，独立审查修复与"回收等待 90 秒"均已部署）**：
+  - 第一次 `--runs 3`（`.tmp/6.4/v/fault1.log`）：第 1、2 轮 12/12 通过；第 3 轮 G1–G8 通过后，F1 的试跑会话一直得到 503 `plugins-unavailable`，运行至超时前由验证者中止（第 3 轮 F1、F2 未完成）。server 日志显示两个试跑运行容器先后因 `recycle-unobserved` 被移出池，各发生在运行器自行重启（F1 的 SIGKILL 与前一项故障后的重启）之后恰好 90 秒。
+  - **原因（真实缺陷，不是预期的 503）**：运行器自行重启后，监督进程已经观察到新实例（cgroup inode 已变），而运行器还在启动自检、控制接口尚未监听。此时 server 的回收以"监督当前观察到的实例"为要被替换的实例，`POST /recycle` 因连接被拒而失败（此前被当作"已死的运行器会自行重启"而忽略），运行器随后在同一实例上就绪、不会再重启，90 秒后判为未观察到重启而移出池。被移出池的运行容器在 server 重启之前不再分配（L4，状态在进程内存中），两个都被移出即全部试跑 503。此前几次 E2 中 G2 / G3 / G4 偶发的"工具不存在或暂不可用"与同一机制一致（一个运行容器被移出池，重试的试跑会话落在另一个上或仍不可用）。
+  - **修复**（`packages/core/src/plugins/runner-pool.ts` 的 `restartObserved`）：回收请求未送达、且监督仍观察到同一实例时重发，直到送达；已送达的请求不重发，接受请求却不重启的运行器仍在超时后移出池（失败即拒绝不变）。测试 `packages/core/test/plugins/runner-pool.test.ts` · `NFR-SEC-001 运行器已自行重启、控制接口尚未监听时，回收重发直到监督观察到新实例（E2）`（先红后绿）。不变量 P4 / P5 不放宽。
+  - 确认运行（修复后重建 server 镜像，`.tmp/fault/2026-11-17T03-07-55.994Z.json`）：**三轮 36/36 通过，结论一致，E2 达成**。G1 约 14–17 s 被超时终止；F1 每轮 22 s 恢复，F2 每轮 16 s；G5 在第 2、3 轮因前一项故障后的重启按脚本新开试跑会话后通过（`retried-after-recycle`，预期行为）；运行期间 server 没有 `plugin.runner-anomaly` / `recycle-unobserved`；P2 三轮都未重启。
+  - E2 只覆盖已实现的 G1–G8、F1、F2 与 P1–P5；G9、生产会话中的 G8、真实栈上的 H1、P6 / P7 与宿主内故障脚本仍未实现（T012 部分）。
+
 ## 接口改动
 
 - **`docs/04-api/openapi/internal.yaml`**（tag `plugins`；`x-req` 为 REQ-FAC-004、REQ-DP-003、REQ-DP-008）：
@@ -607,13 +621,14 @@ runtime-dsh-np（试跑池 DSH 实例，按租户固定）── kernel-np ─�
   - "插件繁忙，请稍后再试"；
   - "插件返回内容过大"；
   - "插件参数不能包含句柄"；
+  - "插件参数过大"（参数序列化后超过 16 KiB）；
   - "插件返回了不允许的内容，已拦截"；
   - "插件暂不可用，请重新开始试跑"。
 - 运行 `pnpm gen:contracts`。
 
 ## 数据改动
 
-迁移 `packages/db/migrations/0035_plugins.sql`（实现时取下一个空号），随后运行 `pnpm db:docs`。全部表带 `tenant_id`，RLS enable + force；只授予 `guling_app`。data-plane 只经定义者函数读取。
+迁移 `packages/db/migrations/0022_plugins.sql`（起草时预计 0035，实施时取下一个空号 0022），随后运行 `pnpm db:docs`。全部表带 `tenant_id`，RLS enable + force；只授予 `guling_app`。data-plane 只经定义者函数读取。
 
 | 对象 | 说明 | 级别 / 加密 |
 |---|---|---|
@@ -623,7 +638,7 @@ runtime-dsh-np（试跑池 DSH 实例，按租户固定）── kernel-np ─�
 | `plugin_runner_assignments (runner_id primary key, tenant_id, class, plugin_id, draft_id null, version_id null, author_id null, bundle_hash, runner_instance text null, status, reloads, reload_window_start, assigned_at, last_used_at)` | `status in ('loading','ready','restarted','evicting')` | L1 加密:否 |
 | `sessions.plugin_drafts jsonb null` | `[{ draftId, bundleHash, runnerId }]`，写入后不可修改 | L1 加密:否 |
 | `kernel_instances.trial boolean not null default false` | 试跑底座；规格 036 已交付时跳过 | L0 加密:否 |
-| 函数 | `plugin_runner_claim`、`plugin_catalog_assignments`（授予 data-plane 角色）；重建 `auth_tool_context`（`plugin_drafts`、实例 `trial`）、`member_erase`；下线登记表（四张表均为 `delete`） | — |
+| 函数 | `plugin_runner_claim`（另带插件、草稿 / 版本、作者与杂凑）、`plugin_sweep_tenants`（server 后台循环）、`plugin_catalog_assignments` 与 `plugin_runner_mark_anomalous`（授予 data-plane 角色）；重建 `auth_tool_context`（`plugin_drafts`）与 `auth_model_instance`（`trial`，授予网关角色）；`member_erase` 与下线登记表属暂停的 5.3，迁移头部写明恢复时的登记内容 | — |
 
 ## 审计
 
@@ -698,14 +713,14 @@ runtime-dsh-np（试跑池 DSH 实例，按租户固定）── kernel-np ─�
 
 | 编号 | 风险 | 缓解 | 跟进 |
 |---|---|---|---|
-| R92 | 非生产宿主内部同容器同 uid：同一租户内不同作者的试跑 DSH 实例可互读凭据与状态目录、挂载的工作目录（只读）与非生产宿主密钥 | 不能触达生产宿主；按租户固定，换租户须等实例全部停止并重启宿主，因此影响限于同一租户；实例凭据可吊销；上限与空闲停止；冷却；其他租户在宿主被占用时得到 503 | 7.1 |
+| R92 | 非生产宿主内部同容器同 uid：同一租户内不同作者的试跑 DSH 实例可互读凭据与状态目录、挂载的工作目录（只读）与非生产宿主密钥；非生产宿主与空间实例同一基线，只读挂载了含全部租户工作目录的卷 `workspaces`，DSH 逃逸后可读其他租户的工作目录（内核边界审查） | 不能触达生产宿主；按租户固定，换租户须等实例全部停止并重启宿主，因此凭据与状态目录的影响限于同一租户；实例凭据可吊销；上限与空闲停止；冷却；其他租户在宿主被占用时得到 503；DSH 的文件与 bash 工具保持禁用；收窄工作目录挂载随 7.1 | 7.1 |
 | R93 | 共同故障域：server、data-plane、model-gateway、PostgreSQL、宿主机总内存；运行容器池静态（每部署 2 个已发布插件、2 个并行试跑） | 各项上限；`stack:up` 容量检查；E3；`pending-capacity` 可见 | 7.1 |
 | R94 | 配置错误导致类别混用 | 启动检查；宿主与运行器报告类别并核对；监听类别核对；不回退；冒烟拓扑与 `docker inspect` | — |
 | R95 | 运行器容器持有 `runsc` 需要的 4 项能力（含 `SYS_ADMIN`）；开发形态（本机 Docker Desktop）中这些能力属于宿主 VM 内的 root；gVisor 或 `runsc` 的漏洞可能导致沙箱逃逸并取得运行器的能力 | 插件代码不在运行器进程中；定制 seccomp 拒绝高风险系统调用；`no-new-privileges`、只读根；生产形态要求用户命名空间，否则全部插件停用；外部监督进程（规格 034 形态 A）确认重启、残留与租户解除，失陷的运行器无法伪报；按租户固定；零网络；`runsc` 签名校验与版本锁定，随安全公告更新。另：所有 compose 形态（含单机生产）中控制密钥文件为 0444，逃逸到运行容器即可读到本容器的控制密钥（只能控制本容器：加载与回收，回收由监督进程确认）；生产形态的 `userns-remap`、cgroup 委派与 systrap 在 T001b 之前未实测，生产类别保持停用 | 运维手册；T001b |
 | R96 | 已批准插件的语义风险：计算错误、误导、输出中的注入、时间炸弹；发布前没有监督否决（4.4 暂停，规格 036 的 `pr1` 同样推迟） | 非作者审核全部源码与提示项；版本不可变、杂凑与清单核对；输入防护；级别 ≤ L2；停用与暂停；按插件的工具审计 | 4.4、6.3 恢复后加入复核与闸门 |
 | R97 | 真实数据进入插件：开发者写进源码包（以 L1 明文入库），或成员在参数中输入敏感文本 | 声明与审核；模板只放合成数据；零出站、不收日志、每次调用后进程退出；参数句柄拒绝；结果的标识规则检查；误入时由平台管理员按运维手册清除 | 运维手册 |
 | R98 | "只读、≤ L2、不含标识"是插件自己的声明，无法从代码上验证：插件可能返回超出声明级别的内容（例如回显成员输入的敏感文本，或返回不符合标识规则形态的个人信息） | 结果的标识规则检查（形态之外的个人信息查不出）；参数句柄拒绝；级别裁剪按声明级别；插件拿不到真实数据源（零出站、无句柄解析），能返回的只有源码中的内容与本次参数；人工审核；试跑只对作者本人 | 若引入上游访问，必须先有结果级别的运行时判定 |
-| R102 | 插件运行容器在开发形态与 compose 形态下的残余：（1）本机 Docker Desktop 没有 Yama，定制 seccomp 允许的 `ptrace`（7 种请求）只受运行器自身 PID 命名空间与内核 uid / 能力检查约束。请求类型过滤只限制 `ptrace` 能做什么，不能阻止附加并劫持一个可附加的同 uid 进程，例如逃逸到运行容器中的 uid 65534 进程附加同 uid 的 Sentry；（2）守护进程默认 seccomp 为 `unconfined`，定制清单漏配时不会退回默认清单；（3）在所有 compose 形态（含 Linux 主机与单机生产）中，控制密钥文件为 0444，运行容器内任何 uid 都能读取；Docker Desktop 上文件 secret 的属主还随访问者变化；（4）没有用户命名空间（同 R95） | 运行器没有 `CAP_SYS_PTRACE`，不能附加其他 uid 的进程（真正的控制是内核的 uid 与能力检查）；每个运行容器并发为 1，同一时刻只有一个沙箱的 Sentry；`ptrace` 只按参数允许 7 种请求；运行器启动时自检 `Seccomp: 2`、`NoNewPrivs`、能力掩码与金丝雀，冒烟再断言 `Seccomp: 2`、`security_opt` 与 `PTRACE_POKEDATA` 被拒；控制密钥的机密性靠结构：专用沙箱根（不含 `/run/secrets`，自检核对顶层清单）、运行容器中只有 init、运行器与 `runsc` 进程、密钥每容器一份且只授权本容器的控制接口；开发形态只承载合成数据；生产形态的安装前检查要求 `userns-remap` 与 Yama `ptrace_scope` 恰为 1，T001b 之前生产类别停用 | 运维手册（开发形态说明）；T001b；4.12（控制接口改 mTLS 后密钥文件退出） |
+| R102 | 插件运行容器在开发形态与 compose 形态下的残余：（1）本机 Docker Desktop 没有 Yama，定制 seccomp 允许的 `ptrace`（7 种请求）只受运行器自身 PID 命名空间与内核 uid / 能力检查约束。请求类型过滤只限制 `ptrace` 能做什么，不能阻止附加并劫持一个可附加的同 uid 进程，例如逃逸到运行容器中的 uid 65534 进程附加同 uid 的 Sentry；（2）守护进程默认 seccomp 为 `unconfined`，定制清单漏配时不会退回默认清单；（3）在所有 compose 形态（含 Linux 主机与单机生产）中，控制密钥文件为 0444，运行容器内任何 uid 都能读取；Docker Desktop 上文件 secret 的属主还随访问者变化；（4）没有用户命名空间（同 R95）；（5）LinuxKit 的 cgroup2 没有 `nsdelegate`，运行器重新挂载后能改写自身容器的上限（试跑类别以 `RUNNER_CGROUP_ROOT_LIMITS=supervised` 运行） | 运行器没有 `CAP_SYS_PTRACE`，不能附加其他 uid 的进程（真正的控制是内核的 uid 与能力检查）；每个运行容器并发为 1，同一时刻只有一个沙箱的 Sentry；`ptrace` 只按参数允许 7 种请求；运行器启动时自检 `Seccomp: 2`、`NoNewPrivs`、能力掩码与金丝雀，冒烟再断言 `Seccomp: 2`、`security_opt` 与 `PTRACE_POKEDATA` 被拒；控制密钥的机密性靠结构：专用沙箱根（不含 `/run/secrets`，自检核对顶层清单）、运行容器中只有 init、运行器与 `runsc` 进程、密钥每容器一份且只授权本容器的控制接口；开发形态只承载合成数据；生产形态的安装前检查要求 `userns-remap` 与 Yama `ptrace_scope` 恰为 1，T001b 之前生产类别停用；（5）运行器在 `/state.rootLimits` 报告 `supervised`，server 只在 `GULING_ALLOW_DEV_PLUGIN_HOST=1` 时使用；监督进程在每次调用后核对 `limitsMatch`，不符即持久标记并回收（调用后的时点核对） | 运维手册（开发形态说明）；T001b；4.12（控制接口改 mTLS 后密钥文件退出） |
 
 ## 需要同步的文档
 
@@ -767,7 +782,7 @@ runtime-dsh-np（试跑池 DSH 实例，按租户固定）── kernel-np ─�
 | AC8 | `packages/core/test/runtime-pool.test.ts` · `REQ-SES-002 试跑实例放弃后不做路由重启并进入冷却`、`NFR-AVL-001 挂起的非生产宿主不推迟生产健康检查`、`REQ-SES-002 远程启动超时`；`packages/core/test/plugins/runner-pool.test.ts` · `REQ-FAC-004 生产插件 10 分钟内重载 3 次即暂停` |
 | AC9 | `apps/data-plane/test/rpc.test.ts` · `NFR-SEC-001 连接器 RPC 不跟随重定向且按流限制字节数`（含 `initialize` 与 `tools/list`）；`apps/data-plane/test/plugin-invoker.test.ts` · `NFR-AVL-001 插件调用超时与并发上限`、`NFR-PRIV-002 参数含句柄形态即拒绝`、`NFR-PRIV-002 结果命中标识规则或含令牌即拦截`、`NFR-AVL-001 运维连接器不受插件上限影响`；`apps/data-plane/test/catalog.test.ts` · `NFR-SEC-001 日志中插件字符串被截断并去掉控制字符`；`apps/model-gateway/test/nonprod-inflight.test.ts` · `NFR-AVL-001 非生产实例并发超限 429` |
 | AC10 | `apps/server/test/plugins.isolation.test.ts` · `REQ-FAC-004 非作者的空间负责人批准后上线`、`REQ-FAC-004 兜底审核人为作者时拒绝`、`REQ-FAC-004 批准杂凑不一致即拒绝`、`REQ-FAC-004 清单杂凑不一致不收录`、`REQ-DP-003 已发布插件只在所属空间可见且须写入白名单`、`REQ-AUD-001 批准审计失败即回滚`；`packages/db/test/plugins.isolation.test.ts` · `NFR-SEC-001 插件表 RLS、版本不可变、批准人不等于作者` |
-| AC11 | `packages/core/test/plugins/runner-pool.test.ts` · `NFR-SEC-001 回收与换绑前先移出目录并等待确认`、`REQ-FAC-004 试跑运行容器空闲回收`、`NFR-SEC-001 回收只在监督观察到实例变化且 clean 后生效`、`NFR-SEC-001 运行器自报的 bootNonce 不作判定`、`REQ-FAC-004 server 启动回收全部试跑运行容器`；`apps/data-plane/test/plugin-catalog.test.ts` · `NFR-SEC-001 移出后拒绝新调用并在进行中调用结束后确认`；`apps/data-plane/test/plugin-invoker.test.ts` · `NFR-SEC-001 每次调用后监督 verify 不通过即移出目录` |
+| AC11 | `packages/core/test/plugins/runner-pool.test.ts` · `NFR-SEC-001 回收与换绑前先移出目录并等待确认`、`REQ-FAC-004 试跑运行容器空闲回收`、`NFR-SEC-001 回收只在监督观察到实例变化且 clean 后生效`、`NFR-SEC-001 运行器自报的 bootNonce 不作判定`、`NFR-SEC-001 运行器已自行重启、控制接口尚未监听时，回收重发直到监督观察到新实例（E2）`、`REQ-FAC-004 server 启动回收全部试跑运行容器`；`apps/data-plane/test/plugin-catalog.test.ts` · `NFR-SEC-001 移出后拒绝新调用并在进行中调用结束后确认`；`apps/data-plane/test/plugin-invoker.test.ts` · `NFR-SEC-001 每次调用后监督 verify 不通过即移出目录` |
 | AC12 | `pnpm stack:fault` · `REQ-FAC-004 插件与试跑故障不影响空间实例（F1 终止）` … `（G9 标识与句柄拦截）` |
 | AC13 | `packages/kernel-dsh/test/dsh.contract.test.ts` · `REQ-KER-005 非生产 profile 的启动组合与空间实例相同`；`packages/core/test/plugins/rules.test.ts` · `REQ-KER-005 源码包不能携带入口、技能或挂载字段` |
 | AC14 | `apps/server/test/plugins-preconditions.test.ts` · `NFR-SEC-001 runsc 自检失败即停用插件`、`NFR-SEC-001 生产形态无用户命名空间、Yama ptrace_scope 不为 1 或文件缺失即停用全部插件（含试跑）`、`NFR-SEC-001 PLUGIN_PRODUCTION_CLASS 缺省 disabled 时不分配生产类别运行容器`、`NFR-SEC-001 监督进程不可用即不使用该运行容器`；`packages/core/test/plugins/runner-pool.test.ts` · `REQ-TEN-002 插件运行容器按租户固定，换租户先重启且由监督确认`；`packages/core/test/runtime-pool.test.ts` · `REQ-TEN-002 非生产宿主按租户固定，有实例时其他租户 503，空闲时重启并经监督确认后换租户`；`apps/runtime-host/test/host.test.ts` · `REQ-TEN-002 host/recycle 只在无实例时退出`；`apps/plugin-runner/test/supervisor.test.ts` · `NFR-SEC-001 Verdict 以 cgroup inode、进程数、残留 cgroup 与卷判定`、`NFR-SEC-001 进程数按子树递归计数，基线为 2`、`NFR-SEC-001 runsc 状态卷只放过顶层 0 字节普通文件 null-netns`、`NFR-SEC-001 null-netns 非 0 字节、为符号链接、为目录、位于子目录或名称不同都算残留`、`NFR-SEC-001 运行容器 cgroup 上限与配置不符即不 clean`；`apps/server/test/plugins.isolation.test.ts` · `REQ-TEN-002 演示租户与 e2e 租户先后试跑与使用插件`；冒烟 · `NFR-SEC-001 runsc 自检通过且每沙箱 cgroup 生效`、`NFR-SEC-001 监督进程能只读列出两个卷`、`NFR-SEC-001 监督容器与运行容器分处不同 PID 与网络命名空间`；`pnpm stack:fault` · H1 换租户 |
@@ -831,3 +846,40 @@ runtime-dsh-np（试跑池 DSH 实例，按租户固定）── kernel-np ─�
   - 自检探针核对沙箱根顶层清单（L8）；编译缓存以合成示例插件、相同参数预热（L9、D10）；
   - 第 11 节注明 4 项能力来自实验 `caps` 步骤，实验文件仍列 6 项（L11）；AC2 增加导入允许清单的命名测试（D5）；被否决方案第 18、19 项；旧修订记录补注（D8）。
 - 2026-11-16 协调者决定（复审 L7、宪章第 5 条）：`oom_score_adj` 改用 util-linux 的 `choom -n 1000 -- runsc …`（不经 shell，写入失败即非零退出、调用中止），自写的 C 程序 `oom-exec` 列为被否决方案；`seccomp-canary` 是唯一的构建阶段 C 程序，不进沙箱根；`PLUGIN_PRODUCTION_CLASS` 在 ADR-0043 范围内，不另立 ADR。修订已复审通过（autonomous, 2026-11-16）。
+- 2026-11-16 实施（T002–T011、T013 部分；步骤 6.4）记录的偏离（协调者已决定的 1–3 项，其余为实施中的决定，均失败即拒绝或只收紧）：
+  1. **没有 `CryptoSuite`**（4.3c 暂停在分支 `wip/4.3c-part1`）：`bundleHash`、`manifestHash` 直接用 `node:crypto` 的 SHA-256；4.3c 合入时统一迁移。
+  2. **迁移编号 0022**（不是 0035）：`packages/db/migrations/0022_plugins.sql`。`member_erase` 与下线登记表属暂停的 5.3，尚不存在：迁移头部写明 5.3 恢复时要登记的内容（四张表 `delete`、人员列置空），在此之前的缺口同规格 036 的 R101（源码包只含合成或参考数据，R97）。`kernel_instances.trial` 已由 0021 交付。
+  3. **试跑底座的宿主**：试跑池从生产 runtime-host 移到 `runtime-dsh-np`（`kernel-np`，按租户固定，`runtime-dsh-np-sup` 确认重启）。`TRIAL_MAX_INSTANCES` 在配置了非生产宿主时缺省 2，未配置时为 0 且试跑一律 503 `trial-unavailable`（不回退）。R84、R92 与规格 036 的过渡说明相应更新。
+  4. **函数与接口的细节**：`plugin_runner_claim` 另带插件、草稿 / 版本、作者与杂凑参数（写分配行所需）；新增 `plugin_sweep_tenants()`（后台循环在 RLS 下看不到其他租户，同 `preset_sweep_tenants` 的做法）；重建 `auth_model_instance` 增加 `trial`（网关的监听类别核对需要实例类别，只授予 `guling_gateway`）。接口另有 409 `plugin-published`（删除发布过的插件）、审核路径以插件 id 为键、`createSession` 同时带已发布 preset 与 `pluginDraftIds` 时 400、检查状态含 `checking`。
+  5. **监督接口的线上形式**：`residualCgroups` 为数量；观察失败（没有实例、读不到 slice）返回 503，调用方按不可用处理（原实现返回 200 + `clean: false`）。端口 9444。
+  6. **Docker Desktop 上的 cgroup 委派**：LinuxKit 的 cgroup2 挂载没有 `nsdelegate`，重新挂载后写命名空间根的 `memory.max` 不会得到 `EPERM`，按第 3 节启动第 4 步运行器只能停用。实施为 `RUNNER_CGROUP_ROOT_LIMITS`：缺省 `strict`（按设计停用）；`supervised` 只允许试跑类别，此时运行容器自身上限的唯一控制是监督进程每次调用后的 `limitsMatch`（失陷的运行器放宽上限会在下一次 `verify` 时被发现并移出目录）。生产类别始终 `strict`。本机 compose 的 t1 / t2 设 `supervised`；登记进 R102（开发形态残余）。
+  7. **生产形态的安装前检查结果**：server 以 `PLUGIN_HOST_PRECONDITIONS=verified`（安装前检查确认 `userns-remap` 与 Yama `ptrace_scope = 1` 后写入）判定；`NODE_ENV=production` 且没有它时全部插件停用（含试跑）。本机 compose 同样是 `NODE_ENV=production`，以显式的 `GULING_ALLOW_DEV_PLUGIN_HOST=1` 接受开发形态（每次启动告警 `plugin.dev-host-allowed`；与 `PLUGIN_PRODUCTION_CLASS=enabled` 同时出现即拒绝启动），同 `GULING_ALLOW_INSECURE_COOKIE` 的做法。新增配置 `PLUGINS_ENABLED=1`、`PLUGIN_SUPERVISOR_GID`（启动检查不得为 0 或 65534）。
+  8. **compose profile**：试跑运行容器 t1 / t2、它们的监督进程、`runtime-dsh-np` 与 `runtime-dsh-np-sup` 不设 profile（本机开发要能走完整条路径）；生产运行容器 p1 / p2 及其监督进程放在 profile `plugins-production`（T001b 之前生产类别停用，不启动）。slice 名为 `guling-plugin-<t1|t2|p1|p2>.slice` 与 `guling-runtime-np.slice`。
+  9. **调用后监督异常**：data-plane 没有通知 server 的新接口；它把该运行容器移出自己的目录，直到分配行上监督观察到的实例改变；server 的 10 秒状态轮询（同样以监督为准）发现不 `clean` 或实例改变即回收。
+  10. **生产重载计数**：分配行在回收时删除，计数保存在 server 进程内（按租户、插件，10 分钟窗口）；server 重启即重新开始计数。
+  11. **runtime-host 的非生产补充**：非生产宿主启动时清空自己的实例目录；`INSTANCE_MAX_RSS_MB` 缺省 768、`INSTANCE_MAX_STDOUT_BYTES_PER_SEC` 缺省 1 MiB。
+  12. **沙箱 node 参数**：另加 `--allow-fs-write=/opt/app/compile-cache`：Node 的权限模型在缓存目录不可写时完全不使用 `NODE_COMPILE_CACHE`；该目录在只读沙箱根上，真实写入仍为 `EROFS`，插件也取不到 `fs`（钩子）。
+  13. **端到端用例**：生产类别停用期间，已发布插件不能在成员会话中调用；`e2e/browser/plugins.spec.ts` 覆盖上传 → 检查 → 试跑（试跑会话中真实调用 gVisor 沙箱）→ 提交 → 非作者负责人批准，并断言控制台显示"等待上线"与原因。写入白名单与成员会话调用由 data-plane 单元测试（`plugin-catalog.test.ts`）覆盖，T001b 之后补入端到端。
+  14. **测试位置**：`REQ-FAC-002 不同作者不共用运行容器` 同时在 `runner-pool.test.ts` 与 `plugins.isolation.test.ts`；`REQ-FAC-004 清单杂凑不一致不收录`、`REQ-DP-003 已发布插件只在所属空间可见且须写入白名单` 在 `apps/data-plane/test/plugin-catalog.test.ts`（收录判定在 data-plane）。
+- 2026-11-16 按实施后的审查修订（安全审查：有条件通过，M1 / M2 与 L1–L3 已修复；内核边界审查：通过，低项已修复）：
+  - **M1**：调用后监督 `verify` 不通过不再只由 data-plane 在内存中拦截：新增定义者函数 `plugin_runner_mark_anomalous(runner_id, instance)`（只授予 `guling_dataplane`，只把该实例上的分配置为 `restarted`），server 的状态轮询对 `restarted` 一律按回收流程处理（运行器事后"恢复干净"也不会被重新使用）；data-plane 的拦截只在分配行上监督观察到的实例改变后才解除（`refreshPluginCatalog` 不再无条件解除）。上一条第 9 项相应修订。
+  - **M2**：运行器在 `/state.rootLimits` 报告 `strict` / `supervised`；server 只在 `GULING_ALLOW_DEV_PLUGIN_HOST=1` 时使用 `supervised` 的运行容器（`RunnerPool.allowSupervisedRootLimits`），否则该运行容器不可用。R102 (5) 改写为"调用后的时点核对"。
+  - **L1**：移出只认 `200 { evicted: true }`（data-plane 未启用插件目录时也返回确认）。**L2**：试跑会话绑定的草稿与同名已发布插件同时可见时，只保留草稿条目。**L3**：试跑会话的按成员上限不再因缺少 preset 服务而跳过（没有即拒绝）。L4（`chart:check` 拒绝 `GULING_ALLOW_DEV_PLUGIN_HOST` 与 `RUNNER_KEY_CHECK=shape`）随 4.6 交接；L5（生产重载计数持久化）在 T001b 之前完成。
+  - 内核边界低项：契约用例断言每个禁用行恰好出现一次并清理临时目录；runtime-host 注释改正；R92 补记非生产宿主只读挂载全部租户的工作目录卷（收窄随 7.1）。
+- 2026-11-16 按文档一致性审查修订：数据改动表改为 0022 并列出实际的函数；接口改动补"插件参数过大"；风险表 R92、R102 (5) 与 arc42 对齐；冒烟名称以 `tools/stack/src/plugin-checks.ts` 的 `runtimeClassesCheck`、`runnerLimitsCheck`、`runnerNetworkCheck` 为准（验证方式表中的冒烟名称是这三项的组成部分）。
+  - **T012 未完成（部分）**：`pnpm stack:fault`（`tools/stack/src/fault.ts`）实现了 G1–G8（死循环、内存耗尽、超大输出、标识外泄、网络、异常、递归、句柄参数，均在试跑会话中）、F1（终止两个试跑运行容器）、F2（终止非生产运行时宿主）与不变量 P1–P5（空间会话始终应答、生产运行时宿主未重启、故障被固定文本拦截、试跑路径恢复）。尚未实现：`tools/stack/fault/host/*` 与 `docker-compose.fault.yml`（宿主内故障改为 `docker kill` 注入）、G9 与生产会话中的 G8（生产类别在 T001b 之前停用，已发布插件不能在成员会话中调用）、H1 换租户（由 `apps/server/test/plugins.isolation.test.ts` · `REQ-TEN-002 演示租户与 e2e 租户先后试跑与使用插件` 以假运行容器覆盖，真实栈上的 H1 待补）、P6 / P7。第 10 节、AC12 与 AC14 中这些项在补齐之前不视为已验证；路线图 6.4 保持 `doing`。
+- 2026-11-16 T012 运行中发现并修正（`pnpm stack:fault`）：
+  - 运行器调用后的残留核对在宿主负载下偶尔把刚删除的沙箱仍在退出的进程（`runsc` / gofer / Sentry）记为残留，运行器随即退出（失败即拒绝，但使插件检查与试跑间歇失败）。调用后核对改为最多约 1 秒内重查 5 次，仍在即残留（调用前核对不放宽；监督进程的调用后 `verify` 不变）。
+  - 回收时运行容器已在自行重启（残留、崩溃）而监督进程暂时观察不到时，回收以分配行记录的实例为"要被替换的实例"，仍须观察到新实例且 `clean` 才解除租户固定；此前会把运行容器误判为监督不可达并移出池。
+  - 端到端用例结束时关闭作者的试跑会话：非生产宿主按租户固定（R92），留下的试跑会话会在其有效期内阻止其他租户试跑（`stack:fault` 等待最多 8 分钟后报告）。
+  - 运行容器不设 compose `healthcheck`，`stack:up` 也不再 `docker exec` 进运行容器：健康检查在容器内周期性启动的 `node` 进程会被运行器的残留核对（容器内只允许 init 与运行器）与监督进程的进程数基线（2）计为残留，使运行器间歇退出。`stack:up` 改为从 server 容器（在每个运行容器的网络上）以标准输入传入密钥查询 `/state`；冒烟 `runnerLimitsCheck` 仍进入运行容器核对，只在没有插件调用时运行。
+  - 故障注入以进程崩溃代替 `docker kill`：`docker kill` 算手动停止，重启策略不再生效。F1 在运行容器内 SIGKILL 运行器（容器 init 的唯一子进程），F2 在非生产宿主内 SIGKILL 全部 DSH 进程（`kill -1` 不影响 PID 1 的 runtime-host）。
+  - 回收等待监督观察到新实例的上限由 30 秒改为 90 秒：运行器崩溃后 Docker 的重启退避加上运行器启动自检（`runsc` 探针沙箱）在宿主负载下会超过 30 秒，超时即移出池（运维处置之前不再分配），过短会把正常重启误判为异常。
+- 2026-11-17 按独立安全审查修订（有条件通过，无高危）：
+  - **M1**：宿主前提检查不再只在 `NODE_ENV=production` 时生效：`PLUGIN_HOST_PRECONDITIONS=verified` 或 `GULING_ALLOW_DEV_PLUGIN_HOST=1` 之外一律停用全部插件（未设 `NODE_ENV` 也一样）。
+  - **M2**：运行器在 `/state.keyCheck` 报告 `strict` / `shape`；server 只在 `GULING_ALLOW_DEV_PLUGIN_HOST=1` 时使用 `shape` 的运行容器，且有运行容器报告 `userns: remapped` 时不接受开发形态。profile `plugins-production` 的 p1 / p2 不再设 `RUNNER_KEY_CHECK=shape`（在 T001b 与 4.6 的交付方式确定前不能使用）。**交接 4.6**：`chart:check` 必须拒绝 `GULING_ALLOW_DEV_PLUGIN_HOST` 与 `RUNNER_KEY_CHECK=shape`。
+  - **L1**：调用后的监督 `verify` 与持久异常标记在审计之前、`finally` 中执行，审计失败不能跳过它们。**L2**：server 与 data-plane 读取运行器、监督进程与 data-plane 的响应一律按流限长，不先读全再检查。**L3**：`plugin_runner_mark_anomalous` 对空实例返回 false，只标记 `ready` 且实例一致的分配。
+  - **L4（已知约束）**：非生产宿主的租户固定与运行容器的隔离名单（quarantine）在 server 进程内存中，因此 server 只能单副本运行；server 重启即重新开始（启动时回收全部试跑分配，非生产宿主的固定未知即先回收）。**交接 4.6**：`chart:check` 要求 server 副本数为 1，直到这两项状态改为数据库持久化。
+  - **L5**：每位作者同时最多占用一个试跑运行容器（在 `plugin_runner_claim` 的咨询锁内判定）。已知限制：一个试跑会话绑定多个草稿插件时，第二个起会得到 503 `plugin-runner-unavailable`；按租户的公平上限尚未实现。
+  - **I1**：运行器自检探针另核对 `/dev` 与 `/opt/app/compile-cache` 不可写。**I3**：`putPluginDraft` 路由请求体上限 1.5 MiB（其他路由仍 1,000,000 字节），edge 同一路径 `client_max_body_size 1536k`。**I4**：删除插件先关闭试跑会话并回收其运行容器，回收未确认即 503，不强行删除分配。
+- 2026-11-17 复验（T012 / T015）：上述修复逐项核对均已在代码中并有测试；补充单元测试 `apps/server/test/read-bounded.test.ts`、`apps/data-plane/test/supervisor-client.test.ts`（L2 按流限长）与 `apps/plugin-runner/test/selfcheck.test.ts`（I1 探针写检查）。E2 复验发现回收与运行器自行重启的竞态（第 11 节"E2 复验"）：回收请求未送达且实例未变时重发，已送达不重发（第 3a 节第 1 步、第 4 节"回收与换绑"第 2 步）；修复后 `stack:fault --runs 3` 三轮 36/36 一致，E2 达成。加载前等待新实例的上限措辞改为 90 秒（与上文"回收等待"一致）。

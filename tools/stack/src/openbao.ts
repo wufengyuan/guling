@@ -7,6 +7,7 @@
 // in memory and written to 0600 files; nothing here prints a secret value.
 import { createHash, createPublicKey, randomBytes, X509Certificate } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { controlKeyFile, PLUGIN_RUNNER_IDS, SUPERVISED_IDS, supervisorKeyFile } from './plugin-runner-keys.ts';
 import { join } from 'node:path';
 import { scramVerifier } from '@guling/db';
 import { legacyAuditPublicKeys, SERVICES } from './env.ts';
@@ -291,6 +292,16 @@ export interface SeedSource {
   demoTenantId: string | undefined;
 }
 
+/** Spec 038: the plugin runner and supervisor keys stack:up generated (plugin-runner-keys.ts), read when seeding. */
+function pluginKeySeeds(dir: string): { mount: 'platform'; path: string; fields: () => Record<string, string> }[] {
+  const read = (name: string) => () => ({ secret: readFileSync(join(dir, name), 'utf8').trim() });
+  return [
+    ...PLUGIN_RUNNER_IDS.map((id) => ({ mount: 'platform' as const, path: `server/plugin-runner/${id}`, fields: read(controlKeyFile(id)) })),
+    ...SUPERVISED_IDS.map((id) => ({ mount: 'platform' as const, path: `server/plugin-supervisor/${id}`, fields: read(supervisorKeyFile(id)) })),
+    ...PLUGIN_RUNNER_IDS.map((id) => ({ mount: 'platform' as const, path: `data-plane/plugin-supervisor/${id}`, fields: read(supervisorKeyFile(id)) })),
+  ];
+}
+
 /** The platform secrets and their local seed values (spec 019 design "密钥清单"). */
 export function platformSeeds(src: SeedSource): { mount: 'platform' | 'kv'; path: string; fields: () => Record<string, string> }[] {
   const file = (name: string) => () => readFileSync(join(src.secretsDir, name), 'utf8').trim();
@@ -304,6 +315,10 @@ export function platformSeeds(src: SeedSource): { mount: 'platform' | 'kv'; path
     { mount: 'platform', path: 'server/service-token', fields: () => ({ privateKeyPem: file('server_signing_key')() }) },
     { mount: 'platform', path: 'server/peer-keys', fields: () => ({ dataPlanePublicKeyPem: file('data_plane_public_key')() }) },
     { mount: 'platform', path: 'server/runtime-host', fields: () => ({ secret: env('RUNTIME_HOST_SECRET') }) },
+    // Spec 038 design 8: the nonprod runtime host's own secret.
+    { mount: 'platform', path: 'server/runtime-host-np', fields: () => ({ secret: env('RUNTIME_HOST_SECRET_NP') }) },
+    // Spec 038 design 3a / 4: one control key per plugin runner, one key per supervisor (server and data plane copies).
+    ...pluginKeySeeds(join(src.secretsDir, '..', 'plugin-runner')),
     { mount: 'platform', path: 'server/oidc-keys', fields: () => ({ stateKey: env('OIDC_STATE_KEY'), subjectKey: env('OIDC_SUBJECT_KEY') }) },
     { mount: 'platform', path: `server/oidc/${code}`, fields: () => ({ clientSecret: env('OIDC_DEMO_CLIENT_SECRET') }) },
     { mount: 'platform', path: 'data-plane/service-token', fields: () => ({ privateKeyPem: file('data_plane_signing_key')() }) },

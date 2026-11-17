@@ -72,6 +72,59 @@ paths:
         '503':
           description: 加密服务暂不可用（`crypto-unavailable`）
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  /internal/plugins/refresh:
+    post:
+      operationId: refreshPluginCatalog
+      x-req: [REQ-DP-003, REQ-FAC-004]
+      summary: 立即刷新一个插件运行容器的目录条目（规格 038 设计第 5 节）
+      description: |
+        server 在加载成功后调用。data-plane 经 `plugin_catalog_assignments()` 读取该运行容器的分配，以 `typ: catalog` 令牌执行 `initialize` 与 `tools/list`
+        （5 秒、128 KiB 上限，禁止重定向），按收录检查与插件规则检查每个工具并计算清单杂凑。生产分配的清单杂凑与期望值不同即不收录
+        （告警 `plugin.manifest-mismatch`，`collected: false`）。返回清单与问题，不含任何调用数据。
+        没有该运行容器的有效分配 404；运行容器不可达、超时或超限 503 `plugin-runner-unavailable`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [runnerId], properties: { runnerId: { $ref: '#/components/schemas/RunnerId' } } }
+      responses:
+        '200':
+          description: 已刷新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PluginCatalogRefresh' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /internal/plugins/evict:
+    post:
+      operationId: evictPluginRunner
+      x-req: [REQ-FAC-004, NFR-SEC-001]
+      summary: 把一个插件运行容器移出目录并确认（回收与换绑之前，规格 038 AC11）
+      description: |
+        1. 把该运行容器标为 `evicting`，此后的调用一律返回"插件暂不可用"；
+        2. 等待它的进行中调用归零（≤ 15 秒），超时即中止这些调用（`aborted` 为中止数）；
+        3. 删除目录条目并确认。幂等：目录中没有该运行容器时直接确认（`aborted: 0`）。server 只有收到确认才回收运行容器。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [runnerId], properties: { runnerId: { $ref: '#/components/schemas/RunnerId' } } }
+      responses:
+        '200':
+          description: 已移出
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [evicted, aborted]
+                properties:
+                  evicted: { type: boolean, enum: [true] }
+                  aborted: { type: integer, minimum: 0, description: 超时被中止的进行中调用数 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     serviceToken: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -80,6 +133,39 @@ components:
       description: 错误
       content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
   schemas:
+    RunnerId: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,62}$', description: 插件运行容器 id（如 plugin-runner-t1） }
+    PluginCatalogRefresh:
+      type: object
+      additionalProperties: false
+      required: [runnerId, collected, manifest, manifestHash, problems]
+      properties:
+        runnerId: { $ref: '#/components/schemas/RunnerId' }
+        collected: { type: boolean, description: 已收录进目录（生产分配的清单杂凑不一致时为 false） }
+        manifest:
+          type: array
+          description: 工具清单（同 internal.yaml 的 PluginToolManifest；含未通过检查的工具，问题见 problems）
+          items:
+            type: object
+            required: [name, busName, title, description, kind, level, inputSchema]
+            properties:
+              name: { type: string }
+              busName: { type: string }
+              title: { type: string }
+              description: { type: string }
+              kind: { type: string }
+              level: { type: string }
+              inputSchema: { type: object }
+              outputSchema: { type: object }
+        manifestHash: { type: string, pattern: '^[0-9a-f]{64}$', description: 清单杂凑（SHA-256，规范 JSON） }
+        problems:
+          type: array
+          items:
+            type: object
+            required: [code, message]
+            properties:
+              code: { type: string }
+              tool: { type: string }
+              message: { type: string, description: 中文原因（固定文本） }
     HandleKeys:
       type: object
       additionalProperties: false

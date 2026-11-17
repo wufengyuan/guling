@@ -31,3 +31,7 @@ related: [REQ-APR-001, REQ-APR-002, REQ-APR-003, REQ-KER-004]
 ## 补充（2026-11-16，ADR-0041，规格 036，步骤 6.2 实施）
 
 - 本 ADR 按 [ADR-0041](0041-agent-factory-per-session-presets.md)"对既有 ADR 的修订"中 ADR-0013 一条修订，随规格 036 实施生效；推迟到所属步骤恢复时生效的部分除外。
+
+## 修订（ADR-0043，规格 038，2026-11-16）
+
+- 试跑会话（草稿 preset 或草稿插件）中的写工具在 PDP 判定之后不执行、不建审批，审计 `tool.write-skipped-trial`。

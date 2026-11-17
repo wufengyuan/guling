@@ -1,7 +1,7 @@
 // In-memory ports and a controllable fake kernel channel for runtime-pool and session tests.
 import type { KernelAdapter, KernelDriver, KernelProfile, LaunchPlan, StdioChannel } from '@guling/kernel-port';
 import { FakeKernelAdapter } from '@guling/kernel-contract';
-import type { ApprovalRecord, ApprovalStatus, ApprovalStore, ToolWriteRecord, ToolWriteStatus, ToolWriteStore, EventStore, InstanceRecord, InstanceStore, NewApproval, InstructionScope, InstructionStore, KernelRegistry, RuntimeLauncher, SessionRecord, SessionStore, StoredEvent, WorkspaceFs } from '../src/index.ts';
+import type { ApprovalRecord, ApprovalStatus, ApprovalStore, ToolWriteRecord, ToolWriteStatus, ToolWriteStore, EventStore, InstanceRecord, InstanceStore, NewApproval, InstructionScope, InstructionStore, HostClass, KernelRegistry, RuntimeLauncher, SessionRecord, SessionStore, StoredEvent, WorkspaceFs } from '../src/index.ts';
 
 /**
  * In-memory kernel channel. With a `disk`, it plays the fake kernel's placeholder process (ADR-0017): it reports the
@@ -118,14 +118,23 @@ export class HangableAdapter implements KernelAdapter {
 
 export class MemoryKernels implements KernelRegistry {
   adapter = new HangableAdapter();
-  resolve(v: string) {
-    return v === '1.0.0' || v === '2.0.0' ? { adapter: this.adapter as KernelAdapter, host: `http://rh-${v}` } : undefined;
+  /** Adapter of the nonprod hosts (ADR-0043 trial pool); defaults to `adapter`, set to hang either class alone. */
+  nonprodAdapter: HangableAdapter | undefined;
+  /** false: no nonprod host is configured (trial sessions are unavailable, never placed on a production host). */
+  nonprod = true;
+  resolve(v: string, hostClass: HostClass = 'production') {
+    if (v !== '1.0.0' && v !== '2.0.0') return undefined;
+    if (hostClass === 'production') return { adapter: this.adapter as KernelAdapter, host: `http://rh-${v}` };
+    return this.nonprod ? { adapter: (this.nonprodAdapter ?? this.adapter) as KernelAdapter, host: `http://rh-np-${v}`, modelGatewayUrl: 'http://gw-np/v1' } : undefined;
   }
   productionVersion() {
     return '1.0.0';
   }
   versions() {
     return ['1.0.0', '2.0.0'];
+  }
+  hosts() {
+    return this.versions().flatMap((v) => [{ host: `http://rh-${v}`, hostClass: 'production' as const }, ...(this.nonprod ? [{ host: `http://rh-np-${v}`, hostClass: 'nonprod' as const }] : [])]);
   }
 }
 

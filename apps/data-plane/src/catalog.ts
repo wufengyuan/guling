@@ -1,5 +1,5 @@
 // Tool directory (spec 010 AC1): the built-in ask_user plus every connector tool whose `_meta.guling` is valid.
-import { forbiddenTool, metadataProblem, undeclaredIdentifyingParamNames, type GuardOptions, toolMetaProblem, type DataLevel, type ToolCatalog, type ToolDescriptor, type ToolKind } from '@guling/core';
+import { toolIntakeProblem, type DataLevel, type GuardOptions, type ListedTool, type ToolCatalog, type ToolDescriptor, type ToolKind } from '@guling/core';
 import type { Ed25519TokenSigner } from '@guling/crypto';
 
 export interface CatalogEntry extends ToolDescriptor {
@@ -13,7 +13,6 @@ export interface ConnectorRegistration {
 }
 
 export const CONNECTOR_NAME = /^[a-z][a-z0-9-]{1,30}$/;
-const TOOL_NAME = /^[a-z][a-z0-9_]{0,47}$/;
 const RESERVED = (name: string) => name.startsWith('guling') || name === 'ask';
 
 export const ASK_USER: CatalogEntry = {
@@ -42,12 +41,24 @@ export function validateRegistrations(list: unknown): ConnectorRegistration[] {
   return list.map((c: { name?: unknown; url?: unknown }) => {
     const name = String(c.name);
     if (!CONNECTOR_NAME.test(name) || RESERVED(name)) throw new Error(`connector name not allowed: ${name}`);
+    // `p-` is the plugin namespace (spec 038 AC2): an operator-deployed connector can never take a plugin's name.
+    if (name.startsWith('p-')) throw new Error(`connector name not allowed (plugin namespace p-): ${name}`);
     if (seen.has(name)) throw new Error(`duplicate connector: ${name}`);
     seen.add(name);
     const url = new URL(String(c.url));
     if (!['http:', 'https:'].includes(url.protocol) || url.username !== '' || url.password !== '' || url.search !== '') throw new Error(`connector url not allowed: ${name}`);
     return { name, url: url.toString() };
   });
+}
+
+/**
+ * Spec 038 design 5: strings that a connector or plugin chose (tool names, problem texts) are logged without control
+ * characters and cut to 64 characters, so a hostile manifest cannot forge or flood log lines.
+ */
+export function logSafe(value: unknown, max = 64): string {
+  // eslint-disable-next-line no-control-regex
+  const text = String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '');
+  return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
 type Rpc = (url: string, token: string, method: string, params?: Record<string, unknown>) => Promise<unknown>;
@@ -87,28 +98,12 @@ export class RegistryCatalog implements ToolCatalog {
     for (const c of this.connectors) {
       try {
         const token = this.signer.sign({ sub: 'data-plane', aud: c.name, typ: 'catalog' }, 60);
-        const result = (await this.rpc(c.url, token, 'tools/list')) as { tools?: { name: string; title?: string; description?: string; inputSchema?: Record<string, unknown>; _meta?: { guling?: unknown } }[] };
+        const result = (await this.rpc(c.url, token, 'tools/list')) as { tools?: ListedTool[] };
         for (const t of result.tools ?? []) {
           const meta = t._meta?.guling as { kind: ToolKind; level: DataLevel; fieldLevels?: Record<string, DataLevel>; identifiers?: Record<string, string>; handleParams?: Record<string, string> } | undefined;
-          let problem = typeof t.name !== 'string' || !TOOL_NAME.test(t.name)
-            ? 'bad tool name'
-            : (t.title !== undefined && (typeof t.title !== 'string' || t.title.length > 100)) || (t.description !== undefined && typeof t.description !== 'string')
-              ? 'bad title or description'
-              : forbiddenTool(t.name) || forbiddenTool(`${c.name}_${t.name}`) ? 'platform-forbidden tool' : toolMetaProblem(meta);
-          // Spec 014 AC3: titles, descriptions and schemas reach the model as they are — bounded, no instructions in them.
-          if (problem === undefined && ((t.description ?? '').length > 1000 || JSON.stringify(t.inputSchema ?? {}).length > 8 * 1024)) problem = 'metadata-too-large';
-          // Spec 017 AC4 (heuristic, top-level parameters only): an identifying-looking parameter must be declared, or research
-          // calls carrying it could not be refused.
-          if (problem === undefined) {
-            const props = (t.inputSchema as { properties?: unknown } | undefined)?.properties;
-            const names = props !== null && typeof props === 'object' && !Array.isArray(props) ? Object.keys(props) : [];
-            const undeclared = undeclaredIdentifyingParamNames(names, meta!.handleParams);
-            if (undeclared.length > 0) problem = `undeclared identifying parameter ${undeclared.join(',').slice(0, 100)}`;
-          }
-          const injected = problem === undefined ? metadataProblem(t, this.guard) : undefined;
-          if (injected !== undefined) problem = `injection:${injected}`;
+          const problem = toolIntakeProblem(c.name, t, this.guard);
           if (problem !== undefined) {
-            this.log({ level: 'warn', event: 'catalog.tool-skipped', connector: c.name, tool: t.name, problem });
+            this.log({ level: 'warn', event: 'catalog.tool-skipped', connector: c.name, tool: logSafe(t.name), problem: logSafe(problem) });
             continue;
           }
           found.push({
@@ -126,7 +121,7 @@ export class RegistryCatalog implements ToolCatalog {
           });
         }
       } catch (error) {
-        this.log({ level: 'warn', event: 'catalog.connector-unavailable', connector: c.name, error: String(error) });
+        this.log({ level: 'warn', event: 'catalog.connector-unavailable', connector: c.name, error: logSafe(error, 200) });
       }
     }
     // Two entries resolving to one bus name: keep neither (never guess which one the model meant).

@@ -1,16 +1,55 @@
 // Runtime host: executes LaunchPlans and relays stdio over authenticated WebSockets (ADR-0009).
 // Kernel-agnostic by design: it never interprets plan contents beyond the launcher's policy checks.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { rmSync } from 'node:fs';
+import { readdirSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { KernelError, LaunchPlan, type StdioChannel } from '@guling/kernel-port';
 import { launchLocal, relaunchLocal, resolveInside, type LaunchPolicy } from '@guling/runtime-launcher';
+import { ProcFs } from './procfs.ts';
+
+/**
+ * Spec 038 design 8: every runtime-host declares its class (`/healthz.class`, checked by the smoke test). The classes
+ * are kept apart by separate host secrets, distinct addresses (server startup checks) and the listener-class checks.
+ */
+export type HostClass = 'production' | 'nonprod';
+
+/** HOST_CLASS is required: a missing or unknown value refuses to start (fail closed). */
+export function parseHostClass(value: string | undefined): HostClass {
+  if (value === 'production' || value === 'nonprod') return value;
+  throw new Error('HOST_CLASS is required: production or nonprod');
+}
+
+/** Why the host stopped an instance (`Exit.limit`). */
+export type ExitLimit = 'memory' | 'stdout-rate' | 'output-buffer';
+export interface Exit {
+  code: number | null;
+  signal: string | null;
+  limit?: ExitLimit;
+}
 
 export interface HostConfig extends LaunchPolicy {
   secret: string;
+  hostClass: HostClass;
+  /**
+   * `oom_score_adj` of every kernel process (spec 038 design 8, E1 (g)): the host raises its own value right before the
+   * synchronous spawn, so the child inherits it, and restores its own right after. A cgroup OOM then kills a kernel, not
+   * the host. A failed write refuses the launch. Absent: unchanged (non-Linux development).
+   */
+  childOomScoreAdj?: number;
+  /** Per-instance resident memory cap (VmRSS of the kernel process tree), checked every `rssCheckMs`. */
+  maxRssBytes?: number;
+  rssCheckMs?: number;
+  /** Per-instance stdout rate cap (bytes per second, averaged over a burst of `stdoutBurstSeconds`, default 8). */
+  maxStdoutBytesPerSec?: number;
+  stdoutBurstSeconds?: number;
+  /** `POST /host/recycle` accepted (nonprod only): called after the response is sent; main exits the process. */
+  onRecycle?: () => void;
+  /** Process information (default `/proc`; tests pass a fake). */
+  proc?: Pick<ProcFs, 'childrenOf' | 'treeRssBytes' | 'readSelf' | 'writeSelf'>;
+  log?: (e: Record<string, unknown>) => void;
   rootDir: string;
   /** Host-held secrets injected by name (plan.secretEnv). */
   secrets: Record<string, string>;
@@ -32,7 +71,14 @@ interface Instance {
   channel: StdioChannel;
   startedAt: string;
   attachTokenHash: Buffer;
-  exit?: { code: number | null; signal: string | null };
+  exit?: Exit;
+  /** Set when the host stops the instance for exceeding a limit; carried into its exit. */
+  limit?: ExitLimit;
+  /** Kernel process id (only when per-instance limits are monitored). */
+  pid?: number;
+  /** stdout rate bucket. */
+  tokens: number;
+  refilledAt: number;
   socket?: WebSocket;
   buffer: Uint8Array[];
   buffered: number;
@@ -44,6 +90,9 @@ interface Instance {
 export interface RuntimeHost {
   url: string;
   port: number;
+  hostClass: HostClass;
+  /** Random per process start; diagnostics only — restarts are judged by the external supervisor (spec 038 3a). */
+  bootNonce: string;
   instances: Map<string, Instance>;
   close(): Promise<void>;
 }
@@ -93,11 +142,48 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost> {
   if (config.secret.length < 16) throw new Error('RUNTIME_HOST_SECRET must be at least 16 characters');
+  const hostClass = parseHostClass(config.hostClass);
+  const log = config.log ?? ((e: Record<string, unknown>) => console.log(JSON.stringify(e)));
+  const bootNonce = randomBytes(16).toString('hex');
   const instances = new Map<string, Instance>();
   const maxInstances = config.maxInstances ?? 32;
   const maxBuffered = config.maxBufferedBytes ?? 4 * 1024 * 1024;
   const highWater = config.sendHighWaterBytes ?? 1024 * 1024;
   const running = () => [...instances.values()].filter((i) => i.exit === undefined).length;
+  const proc = config.proc ?? new ProcFs('/proc');
+  const monitorRss = config.maxRssBytes !== undefined;
+  const rate = config.maxStdoutBytesPerSec;
+  const burst = rate === undefined ? 0 : rate * (config.stdoutBurstSeconds ?? 8);
+  let recycling = false;
+
+  // A nonprod host serves one tenant at a time (R92): whatever a previous tenant's instances left in the instance root
+  // is removed before this process serves anyone.
+  if (hostClass === 'nonprod') {
+    let entries: string[] = [];
+    try {
+      entries = readdirSync(config.rootDir);
+    } catch {
+      // no instance root yet
+    }
+    for (const entry of entries) rmSync(join(config.rootDir, entry), { recursive: true, force: true });
+  }
+
+  const stopForLimit = async (inst: Instance, limit: ExitLimit) => {
+    if (inst.exit !== undefined || inst.limit !== undefined) return;
+    inst.limit = limit;
+    log({ msg: 'instance limit exceeded', instanceId: inst.id, limit, hostClass });
+    await inst.channel.kill();
+  };
+
+  /** Token bucket over stdout bytes: a kernel flooding its output is stopped (`limit: 'stdout-rate'`). */
+  const withinRate = (inst: Instance, bytes: number): boolean => {
+    if (rate === undefined) return true;
+    const now = Date.now();
+    inst.tokens = Math.min(burst, inst.tokens + ((now - inst.refilledAt) * rate) / 1000);
+    inst.refilledAt = now;
+    inst.tokens -= bytes;
+    return inst.tokens >= 0;
+  };
 
   const pumpOutput = async (inst: Instance) => {
     const reader = inst.channel.readable.getReader();
@@ -106,15 +192,69 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
       while (inst.socket !== undefined && inst.socket.bufferedAmount > highWater) await sleep(10);
       const { value, done } = await reader.read().catch(() => ({ value: undefined, done: true as const }));
       if (done || value === undefined) return;
+      if (!withinRate(inst, value.length)) {
+        await stopForLimit(inst, 'stdout-rate');
+        return;
+      }
       if (inst.socket?.readyState === 1) inst.socket.send(value);
       else {
         inst.buffer.push(value);
         inst.buffered += value.length;
         // Never let an unattended kernel grow memory without bound.
-        if (inst.buffered > maxBuffered) await inst.channel.kill();
+        if (inst.buffered > maxBuffered) await stopForLimit(inst, 'output-buffer');
       }
     }
   };
+
+  /**
+   * Starts a kernel process: with `childOomScoreAdj`, the host's own value is raised around the synchronous spawn (the
+   * child inherits it) and restored after; with per-instance memory limits, the new child's pid is the one process that
+   * appeared among the host's children across the spawn (spawn forks synchronously; JavaScript is single-threaded).
+   */
+  const spawnKernel = (start: () => StdioChannel): { channel: StdioChannel; pid?: number } => {
+    const before = monitorRss ? new Set(proc.childrenOf(process.pid)) : undefined;
+    const adj = config.childOomScoreAdj;
+    let original: string | undefined;
+    if (adj !== undefined) {
+      try {
+        original = proc.readSelf('oom_score_adj').trim();
+        proc.writeSelf('oom_score_adj', String(adj));
+      } catch {
+        throw new KernelError('launch-failed', 'oom_score_adj could not be set');
+      }
+    }
+    let channel: StdioChannel;
+    try {
+      channel = start();
+    } finally {
+      if (original !== undefined) {
+        try {
+          proc.writeSelf('oom_score_adj', original);
+        } catch {
+          log({ level: 'alert', msg: 'oom_score_adj of the host could not be restored', hostClass });
+        }
+      }
+    }
+    if (before === undefined) return { channel };
+    const fresh = proc.childrenOf(process.pid).filter((pid) => !before.has(pid));
+    if (fresh.length !== 1) {
+      // Cannot attribute the process: refuse to run it unmonitored (constitution 4).
+      void channel.kill();
+      throw new KernelError('launch-failed', 'kernel process could not be identified for its memory limit');
+    }
+    return { channel, pid: fresh[0]! };
+  };
+
+  // Resident memory of each kernel's process tree (VmRSS, read-only process information).
+  const rssTimer = monitorRss
+    ? setInterval(() => {
+        for (const inst of instances.values()) {
+          if (inst.exit !== undefined || inst.pid === undefined) continue;
+          if (proc.treeRssBytes(inst.pid) > config.maxRssBytes!) void stopForLimit(inst, 'memory');
+        }
+      }, config.rssCheckMs ?? 2_000)
+    : undefined;
+  rssTimer?.unref();
 
   /**
    * Restart and delete of one instance run one at a time (spec 009 review M1): otherwise a delete could remove the
@@ -143,7 +283,8 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
 
   /** Registers a started process as the (new) record of its instance id. A fresh object per start: the previous
    * process's exit callback only ever touches its own record. */
-  const track = (plan: LaunchPlan, channel: StdioChannel): { inst: Instance; attachToken: string } => {
+  const track = (plan: LaunchPlan, started: { channel: StdioChannel; pid?: number }): { inst: Instance; attachToken: string } => {
+    const { channel } = started;
     const attachToken = randomBytes(32).toString('base64url');
     const inst: Instance = {
       id: plan.instanceId,
@@ -155,13 +296,16 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
       buffered: 0,
       writer: channel.writable.getWriter(),
       writes: Promise.resolve(),
+      ...(started.pid === undefined ? {} : { pid: started.pid }),
+      tokens: burst,
+      refilledAt: Date.now(),
     };
     instances.set(inst.id, inst);
     void channel.exited.then((exit) => {
-      inst.exit = exit;
+      inst.exit = { code: exit.code, signal: exit.signal, ...(inst.limit === undefined ? {} : { limit: inst.limit }) };
       // Exit status only: kernel stderr is never kept (it may carry sensitive data).
-      console.log(JSON.stringify({ msg: 'instance exited', instanceId: inst.id, code: exit.code, signal: exit.signal, uptimeMs: Date.now() - Date.parse(inst.startedAt) }));
-      inst.socket?.close(4000, JSON.stringify(exit));
+      log({ msg: 'instance exited', instanceId: inst.id, code: exit.code, signal: exit.signal, ...(inst.limit === undefined ? {} : { limit: inst.limit }), uptimeMs: Date.now() - Date.parse(inst.startedAt) });
+      inst.socket?.close(4000, JSON.stringify(inst.exit));
     });
     void pumpOutput(inst);
     return { inst, attachToken };
@@ -170,8 +314,21 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
   const http: Server = createServer((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? '/', 'http://host');
-      if (req.method === 'GET' && url.pathname === '/healthz') return send(res, 200, { ok: true });
+      // Class and boot nonce only (the nonce is diagnostics; restarts are judged by the external supervisor).
+      if (req.method === 'GET' && url.pathname === '/healthz') return send(res, 200, { ok: true, class: hostClass, bootNonce });
       if (!authorized(req.headers.authorization, config.secret)) return send(res, 401, { code: 'unauthorized', message: '未认证' });
+
+      // Spec 038 design 8 (R92): a nonprod host with no instance exits so its restart policy starts a fresh process; the
+      // server pins the next tenant only after the supervisor observes the new instance. Production hosts: 404.
+      if (url.pathname === '/host/recycle' && hostClass === 'nonprod') {
+        if (req.method !== 'POST') return send(res, 405, { code: 'method-not-allowed', message: '方法不允许' });
+        if (instances.size > 0) return send(res, 409, { code: 'instances-running', message: '宿主上仍有实例' });
+        recycling = true;
+        log({ msg: 'host recycling', hostClass, bootNonce });
+        res.once('finish', () => setImmediate(() => (config.onRecycle ?? (() => process.exit(0)))()));
+        return send(res, 202, { recycling: true });
+      }
+      if (recycling) return send(res, 503, { code: 'recycling', message: '宿主正在重启' });
 
       if (req.method === 'POST' && url.pathname === '/instances') {
         const parsed = LaunchPlan.safeParse(await readJson(req).catch(() => undefined));
@@ -181,7 +338,7 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
         if (running() >= maxInstances) return send(res, 429, { code: 'capacity', message: '实例数已达上限' });
         let started: { inst: Instance; attachToken: string };
         try {
-          started = track(plan, launchLocal(plan, config));
+          started = track(plan, spawnKernel(() => launchLocal(plan, config)));
         } catch (error) {
           const detail = error instanceof KernelError ? error.detail : 'internal error';
           return send(res, 422, { code: 'launch-failed', message: '实例启动失败', details: [detail ?? ''] });
@@ -206,7 +363,7 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
         if (running() >= maxInstances) return send(res, 429, { code: 'capacity', message: '实例数已达上限' });
         let started: { inst: Instance; attachToken: string };
         try {
-          started = track(old.plan, relaunchLocal(old.plan, config));
+          started = track(old.plan, spawnKernel(() => relaunchLocal(old.plan, config)));
         } catch (error) {
           const detail = error instanceof KernelError ? error.detail : 'internal error';
           return send(res, 422, { code: 'launch-failed', message: '实例重启失败', details: [detail ?? ''] });
@@ -266,8 +423,11 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
   return {
     url: `http://${config.host === '0.0.0.0' ? '127.0.0.1' : (config.host ?? '127.0.0.1')}:${port}`,
     port,
+    hostClass,
+    bootNonce,
     instances,
     async close() {
+      if (rssTimer !== undefined) clearInterval(rssTimer);
       await Promise.all([...instances.values()].map((i) => i.channel.kill()));
       wss.close();
       http.closeAllConnections();

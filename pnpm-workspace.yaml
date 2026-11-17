@@ -5,6 +5,7 @@ packages:
   - tools/*
   - e2e
   - experiments
+  - plugins/*
 
 # Supply-chain guard: only install versions published at least 3 days ago,
 # except the DSH kernel, which we track at the "latest" dist-tag on purpose.

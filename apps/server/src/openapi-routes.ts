@@ -76,6 +76,8 @@ export interface RouteExtras {
   errorHandler?: (error: FastifyError, request: FastifyRequest, reply: FastifyReply) => unknown;
   /** False: no automatic HEAD route for a GET operation. */
   exposeHeadRoute?: boolean;
+  /** Route-specific request body limit in bytes (default: the app's). */
+  bodyLimit?: number;
 }
 
 export function registerOpenApi(
@@ -105,6 +107,7 @@ export function registerOpenApi(
         : {}),
       ...(extras[op.operation.operationId]?.errorHandler ? { errorHandler: extras[op.operation.operationId]!.errorHandler } : {}),
       ...(extras[op.operation.operationId]?.exposeHeadRoute === false ? { exposeHeadRoute: false } : {}),
+      ...(extras[op.operation.operationId]?.bodyLimit !== undefined ? { bodyLimit: extras[op.operation.operationId]!.bodyLimit } : {}),
       handler,
     });
   }

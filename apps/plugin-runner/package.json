@@ -1,0 +1,17 @@
+{
+  "name": "@guling/plugin-runner",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "插件运行容器：受信运行器，每次调用一个新的 gVisor 沙箱；外部监督进程为同一镜像的另一入口（规格 038，ADR-0043）",
+  "scripts": {
+    "start": "node src/main.ts",
+    "supervisor": "node src/supervisor-main.ts"
+  },
+  "dependencies": {
+    "@guling/core": "workspace:*",
+    "@guling/crypto": "workspace:*",
+    "@guling/mcp-kit": "workspace:*",
+    "zod": "4.1.12"
+  }
+}

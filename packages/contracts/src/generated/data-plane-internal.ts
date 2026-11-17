@@ -65,10 +65,83 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/internal/plugins/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 立即刷新一个插件运行容器的目录条目（规格 038 设计第 5 节）
+         * @description server 在加载成功后调用。data-plane 经 `plugin_catalog_assignments()` 读取该运行容器的分配，以 `typ: catalog` 令牌执行 `initialize` 与 `tools/list`
+         *     （5 秒、128 KiB 上限，禁止重定向），按收录检查与插件规则检查每个工具并计算清单杂凑。生产分配的清单杂凑与期望值不同即不收录
+         *     （告警 `plugin.manifest-mismatch`，`collected: false`）。返回清单与问题，不含任何调用数据。
+         *     没有该运行容器的有效分配 404；运行容器不可达、超时或超限 503 `plugin-runner-unavailable`。
+         *
+         */
+        post: operations["refreshPluginCatalog"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/plugins/evict": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 把一个插件运行容器移出目录并确认（回收与换绑之前，规格 038 AC11）
+         * @description 1. 把该运行容器标为 `evicting`，此后的调用一律返回"插件暂不可用"；
+         *     2. 等待它的进行中调用归零（≤ 15 秒），超时即中止这些调用（`aborted` 为中止数）；
+         *     3. 删除目录条目并确认。幂等：目录中没有该运行容器时直接确认（`aborted: 0`）。server 只有收到确认才回收运行容器。
+         *
+         */
+        post: operations["evictPluginRunner"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description 插件运行容器 id（如 plugin-runner-t1） */
+        RunnerId: string;
+        PluginCatalogRefresh: {
+            runnerId: components["schemas"]["RunnerId"];
+            /** @description 已收录进目录（生产分配的清单杂凑不一致时为 false） */
+            collected: boolean;
+            /** @description 工具清单（同 internal.yaml 的 PluginToolManifest；含未通过检查的工具，问题见 problems） */
+            manifest: {
+                name: string;
+                busName: string;
+                title: string;
+                description: string;
+                kind: string;
+                level: string;
+                inputSchema: Record<string, never>;
+                outputSchema?: Record<string, never>;
+            }[];
+            /** @description 清单杂凑（SHA-256，规范 JSON） */
+            manifestHash: string;
+            problems: {
+                code: string;
+                tool?: string;
+                /** @description 中文原因（固定文本） */
+                message: string;
+            }[];
+        };
         HandleKeys: {
             /** @description 当前句柄 DEK 版本 */
             version: number;
@@ -203,6 +276,69 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+        };
+    };
+    refreshPluginCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    runnerId: components["schemas"]["RunnerId"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已刷新 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginCatalogRefresh"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    evictPluginRunner: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    runnerId: components["schemas"]["RunnerId"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已移出 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        evicted: true;
+                        /** @description 超时被中止的进行中调用数 */
+                        aborted: number;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
         };
     };
 }

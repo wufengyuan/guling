@@ -22,6 +22,10 @@ import {
   LocalIdentityProvider,
   OidcLoginService,
   PresetService,
+  PluginService,
+  RunnerPool,
+  type PluginCatalogControl,
+  type RunnerControl,
   RateLimiter,
   RuntimePool,
   SessionService,
@@ -38,7 +42,9 @@ import {
   type ApprovalKind,
   type TenantKeyCreator,
   type AuditSink,
+  type HostClass,
   type KernelRegistry,
+  type SupervisorClient,
   type OidcProvider,
   type SsoMemberStore,
   type PoolOptions,
@@ -79,6 +85,8 @@ import {
   ColumnCrypto,
   PgDekStore,
   PgPresetStore,
+  PgAssignmentStore,
+  PgPluginStore,
   type DbConfig,
 } from '@guling/db';
 import { FileDekWrapper, FileTenantHmac } from '@guling/secrets';
@@ -87,6 +95,7 @@ import { launchRemote, listRemote, relaunchRemote } from '@guling/runtime-launch
 import type { OidcConfig } from './config.ts';
 import type { ServerDeps } from './context.ts';
 import { OpenIdClientAdapter } from './oidc-client.ts';
+import { DataPlanePluginCatalog, HttpRunnerControl } from './plugins.ts';
 
 export { CREDENTIAL_HEADER } from './context.ts';
 import { CREDENTIAL_HEADER } from './context.ts';
@@ -190,7 +199,42 @@ export interface RuntimeConfig {
   adapterFor?: (version: string) => KernelAdapter;
   /** Spec 036 / ADR-0043: trial pool limits and the preset budget margin (defaults when absent). */
   presets?: { trialMaxInstances?: number; trialIdleMinutes?: number; trialSessionTtlHours?: number; budgetMarginBytes?: number };
+  /** RUNTIME_LAUNCH_TIMEOUT_MS and NONPROD_CRASH_COOLDOWN_MINUTES (spec 038 design 8; pool defaults when absent). */
+  launchTimeoutMs?: number;
+  nonprodCrashCooldownMinutes?: number;
+  /**
+   * The non-production runtime host (spec 038 design 8, ADR-0043): trial instances run only there. Absent = no trial
+   * (503 trial-unavailable), never a fallback to a production host.
+   */
+  nonprod?: NonprodRuntime;
   fs?: WorkspaceFs;
+  /** Connector plugins (spec 038 design 4); absent = no runners (plugin features 503 plugins-unavailable). */
+  plugins?: PluginsRuntime;
+}
+
+export interface PluginsRuntime {
+  runners: { id: string; class: 'trial' | 'production'; control: string; key: string }[];
+  supervisors: ReadonlyMap<string, SupervisorClient>;
+  productionClass: 'enabled' | 'disabled';
+  trialIdleMinutes: number;
+  production?: { hostVerified: boolean };
+  /** GULING_ALLOW_DEV_PLUGIN_HOST=1: runners with supervisor-only root limits may be used (review M2). */
+  devHost?: boolean;
+  /** Tests replace the HTTP adapters. */
+  control?: RunnerControl;
+  catalog?: PluginCatalogControl;
+}
+
+export interface NonprodRuntime {
+  /** kernel version → nonprod runtime-host base URL. */
+  hosts: Record<string, string>;
+  hostSecret: string;
+  /** Model gateway kernel-np listener: the only launch-plan difference from production (REQ-KER-005). */
+  modelGatewayUrl: string;
+  /** Data plane kernel-np MCP listener. */
+  toolBusUrl: string;
+  /** `runtime-dsh-np-sup`: confirms host restarts before the tenant pin changes (R92). */
+  supervisor: SupervisorClient;
 }
 
 /** The envelope KEKs: main.ts passes Transit; only the test runner falls back to a stable local file backend. */
@@ -206,10 +250,12 @@ export function dshRegistry(config: RuntimeConfig, log: (event: Record<string, u
   const matrix = supportMatrix();
   const supported = new Set(matrix.versions.map((v) => v.version));
   const adapters = new Map<string, KernelAdapter>();
+  const usable = (v: string) => supported.has(v) || config.adapterFor !== undefined;
   return {
-    resolve(version) {
-      const host = config.hosts[version];
-      if (host === undefined || !(supported.has(version) || config.adapterFor)) return undefined;
+    resolve(version, hostClass: HostClass = 'production') {
+      // No fallback between classes (ADR-0043): a version without a nonprod host has no nonprod binding.
+      const host = hostClass === 'nonprod' ? config.nonprod?.hosts[version] : config.hosts[version];
+      if (host === undefined || !usable(version)) return undefined;
       let adapter = adapters.get(version);
       if (adapter === undefined) {
         const candidate = config.adapterFor ? config.adapterFor(version) : new DshAdapter({ version });
@@ -222,24 +268,42 @@ export function dshRegistry(config: RuntimeConfig, log: (event: Record<string, u
         adapter = candidate;
         adapters.set(version, adapter);
       }
-      return { adapter, host };
+      // Same adapter (same launch policy and patches) for both classes; only the gateway address differs.
+      return hostClass === 'nonprod' ? { adapter, host, modelGatewayUrl: config.nonprod!.modelGatewayUrl } : { adapter, host };
     },
     productionVersion: () => matrix.production,
-    versions: () => Object.keys(config.hosts).filter((v) => supported.has(v) || config.adapterFor !== undefined),
+    versions: () => Object.keys(config.hosts).filter(usable),
+    hosts: () => [
+      ...Object.entries(config.hosts).filter(([v]) => usable(v)).map(([, host]) => ({ host, hostClass: 'production' as const })),
+      ...Object.entries(config.nonprod?.hosts ?? {}).filter(([v]) => usable(v)).map(([, host]) => ({ host, hostClass: 'nonprod' as const })),
+    ],
   };
 }
 
-export function remoteLauncher(secret: string): RuntimeLauncher {
+/**
+ * runtime-host client. Each host class has its own secret (spec 038 design 8): nonprod hosts get the nonprod secret,
+ * every other host the production one — a nonprod host never sees the production secret.
+ */
+export function remoteLauncher(secret: string, nonprod?: { hosts: Iterable<string>; secret: string }): RuntimeLauncher {
+  const nonprodHosts = new Set(nonprod?.hosts ?? []);
+  const secretOf = (host: string) => (nonprodHosts.has(host) ? nonprod!.secret : secret);
   return {
-    launch: (host, plan) => launchRemote({ baseUrl: host, secret }, plan),
+    launch: (host, plan) => launchRemote({ baseUrl: host, secret: secretOf(host) }, plan),
     // runtime-host reuses the plan it validated at creation (spec 009); ours is not sent.
-    relaunch: (host, instanceId) => relaunchRemote({ baseUrl: host, secret }, instanceId),
-    list: (host) => listRemote({ baseUrl: host, secret }),
+    relaunch: (host, instanceId) => relaunchRemote({ baseUrl: host, secret: secretOf(host) }, instanceId),
+    list: (host) => listRemote({ baseUrl: host, secret: secretOf(host) }),
     async remove(host, instanceId) {
       // Bounded: a hung runtime-host must not stall health rounds (the removal is retried later).
-      const res = await fetch(`${host}/instances/${encodeURIComponent(instanceId)}`, { method: 'DELETE', headers: { authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(30_000) });
+      const res = await fetch(`${host}/instances/${encodeURIComponent(instanceId)}`, { method: 'DELETE', headers: { authorization: `Bearer ${secretOf(host)}` }, signal: AbortSignal.timeout(30_000) });
       // 404: already gone. Anything else means the process may still run (and hold the model key).
       if (!res.ok && res.status !== 404) throw new Error(`runtime-host DELETE ${instanceId}: HTTP ${res.status}`);
+    },
+    async recycle(host) {
+      // Only nonprod hosts accept it (404 elsewhere); 409 instances-running while any instance runs.
+      if (!nonprodHosts.has(host)) throw new Error('recycle is only for nonprod runtime hosts');
+      const res = await fetch(`${host}/host/recycle`, { method: 'POST', headers: { authorization: `Bearer ${secretOf(host)}` }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+      await res.body?.cancel();
+      if (res.status !== 202) throw new Error(`runtime-host recycle: HTTP ${res.status}`);
     },
   };
 }
@@ -304,9 +368,9 @@ export function composeServices(
   config: DbConfig,
   runtime: RuntimeConfig,
   log: (e: Record<string, unknown>) => void = () => undefined,
-  launcher: RuntimeLauncher = remoteLauncher(runtime.hostSecret),
+  launcher: RuntimeLauncher = remoteLauncher(runtime.hostSecret, runtime.nonprod && { hosts: Object.values(runtime.nonprod.hosts), secret: runtime.nonprod.hostSecret }),
   overrides: { audit?: (db: Database) => AuditSink; pool?: Omit<PoolOptions, 'log'>; ssoMembers?: (db: Database) => SsoMemberStore } = {},
-): { db: Database; deps: ServerDeps; credentials: CredentialService; columnKeys: TenantKeyring } {
+): { db: Database; deps: ServerDeps; credentials: CredentialService; columnKeys: TenantKeyring; runnerPool: RunnerPool } {
   if (overrides.ssoMembers !== undefined && process.env.NODE_ENV === 'production') throw new Error('ssoMembers is a test-only override');
   const db = new Database(config);
   // Every business change and its audit row commit together through the ambient transaction (ADR-0016).
@@ -337,10 +401,14 @@ export function composeServices(
       launcher,
       kernels,
       instanceSecrets: instanceModelSecrets(runtime.modelTokens, instanceStore),
+      // R92: every nonprod host is watched by runtime-dsh-np-sup (one nonprod host per deployment in v1).
+      supervisors: new Map(Object.values(runtime.nonprod?.hosts ?? {}).map((host) => [host, runtime.nonprod!.supervisor])),
     },
     {
       ...(runtime.presets?.trialMaxInstances !== undefined ? { trialMaxInstances: runtime.presets.trialMaxInstances } : {}),
       ...(runtime.presets?.trialIdleMinutes !== undefined ? { trialIdleMs: runtime.presets.trialIdleMinutes * 60_000 } : {}),
+      ...(runtime.launchTimeoutMs !== undefined ? { launchTimeoutMs: runtime.launchTimeoutMs } : {}),
+      ...(runtime.nonprodCrashCooldownMinutes !== undefined ? { trialCooldownMs: runtime.nonprodCrashCooldownMinutes * 60_000 } : {}),
       ...overrides.pool,
       log,
     },
@@ -391,6 +459,7 @@ export function composeServices(
       kernelVersionFor,
       credentialHeader: CREDENTIAL_HEADER,
       toolBusUrl: runtime.toolBusUrl,
+      ...(runtime.nonprod === undefined ? {} : { toolBusUrlNonprod: runtime.nonprod.toolBusUrl }),
       ...(runtime.presets?.trialSessionTtlHours !== undefined ? { trialSessionTtlHours: runtime.presets.trialSessionTtlHours } : {}),
     },
   });
@@ -408,8 +477,52 @@ export function composeServices(
   });
   sessions.attachPresets(presets);
   presets.attach(sessions, workspace);
+  // Spec 038: connector plugins. Without configured runners the pool has none (every check / trial 503).
+  const pluginStore = new PgPluginStore(db);
+  const assignmentStore = new PgAssignmentStore(db);
+  const pluginSigner = Ed25519TokenSigner.fromPem(SERVER_KID, runtime.serverSigningKeyPem, createPublicKey(runtime.serverSigningKeyPem).export({ type: 'spki', format: 'pem' }).toString());
+  let pluginService: PluginService | undefined;
+  const runnerPool = new RunnerPool({
+    runners: (runtime.plugins?.runners ?? []).map((r) => ({ id: r.id, class: r.class })),
+    supervisors: runtime.plugins?.supervisors ?? new Map(),
+    control: runtime.plugins?.control ?? new HttpRunnerControl(new Map((runtime.plugins?.runners ?? []).map((r) => [r.id, { url: r.control, key: r.key }]))),
+    catalog: runtime.plugins?.catalog ?? new DataPlanePluginCatalog(runtime.dataPlaneInternalUrl, pluginSigner),
+    assignments: assignmentStore,
+    productionClass: runtime.plugins?.productionClass ?? 'disabled',
+    ...(runtime.plugins?.production === undefined ? {} : { production: runtime.plugins.production }),
+    allowSupervisedRootLimits: runtime.plugins?.devHost === true,
+    trialIdleMs: (runtime.plugins?.trialIdleMinutes ?? 5) * 60_000,
+    bundleOf: async (tenantId, a) => {
+      const plugin = await pluginStore.getPlugin(tenantId, a.pluginId);
+      if (plugin === undefined) return undefined;
+      if (a.versionId !== null) {
+        const v = await pluginStore.getVersion(tenantId, a.versionId);
+        return v === undefined ? undefined : { name: plugin.name, bundle: v.bundle };
+      }
+      const d = a.draftId === null ? undefined : await pluginStore.getDraftById(tenantId, a.draftId);
+      return d?.bundle === null || d === undefined ? undefined : { name: plugin.name, bundle: d.bundle };
+    },
+    suspend: (tenantId, pluginId, reason) => pluginService!.suspend(tenantId, pluginId, reason),
+    log,
+  });
+  pluginService = new PluginService({
+    store: pluginStore,
+    runners: runnerPool,
+    tenancy,
+    audit,
+    tx,
+    log,
+    productionClass: runtime.plugins?.productionClass ?? 'disabled',
+    onlineOf: async (tenantId, pluginId, versionId) => (await assignmentStore.list(tenantId)).some((a) => a.class === 'production' && a.pluginId === pluginId && a.versionId === versionId && a.status === 'ready'),
+  });
+  const plugins = pluginService;
+  sessions.attachPlugins(plugins);
+  plugins.attach(sessions);
   tenancy.onSpaceRolesChanged((tenantId, spaceId, memberId, roles) =>
     presets.onSpaceRolesChanged(tenantId, spaceId, memberId, roles).catch((error: unknown) => log({ level: 'alert', event: 'preset.trial-close-failed', tenantId, error: String(error).slice(0, 200) })),
+  );
+  tenancy.onSpaceRolesChanged((tenantId, spaceId, memberId, roles) =>
+    plugins.onSpaceRolesChanged(tenantId, spaceId, memberId, roles).catch((error: unknown) => log({ level: 'alert', event: 'plugin.trial-close-failed', tenantId, error: String(error).slice(0, 200) })),
   );
   // Registered here, before main's reconcileOnStartup(): interrupted sessions also cancel their to-dos.
   const signer = Ed25519TokenSigner.fromPem(SERVER_KID, runtime.serverSigningKeyPem, createPublicKey(runtime.serverSigningKeyPem).export({ type: 'spki', format: 'pem' }).toString());
@@ -486,6 +599,7 @@ export function composeServices(
     db,
     credentials,
     columnKeys,
+    runnerPool,
     deps: {
       auth: new AuthService({
         identity: new LocalIdentityProvider(new PgLoginStore(db)),
@@ -505,6 +619,7 @@ export function composeServices(
       tenancy,
       sessions,
       presets,
+      plugins,
       approvals,
       credentials,
       instructions: new InstructionService(instructionStore, { audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),

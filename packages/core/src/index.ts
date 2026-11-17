@@ -8,8 +8,11 @@ export { TenancyService, type TenantKeyCreator, type GrantSupersession, type Mem
 export { InstructionService, PRESET_BUDGET_MARGIN_BYTES, ROOT_MARKER, SENSITIVE_PATTERNS, WorkspaceService, sensitiveFindings, type InstructionScope, type InstructionStore, type PresetLayer, type WorkspaceFs } from './workspace.ts';
 export {
   RuntimePool,
+  hostClassOf,
   instanceIdOf,
   routeKeyOf,
+  type HostClass,
+  type InstancePool,
   type InstanceFailureListener,
   type InstanceRecord,
   type InstanceStatus,
@@ -19,6 +22,7 @@ export {
   type PoolOptions,
   type RuntimeLauncher,
 } from './runtime-pool.ts';
+export { parseVerdict, type SupervisorClient, type Verdict } from './supervisor.ts';
 export { boundedPayload, EventLog, SessionService, type EventStore, type Purpose, type SessionBreakGlass, type SessionConfig, type SessionRecord, type SessionStatus, type SessionStore, type SessionSweepSource, type StoredEvent } from './sessions.ts';
 export {
   APPROVAL_STATUSES,
@@ -68,8 +72,8 @@ export {
   type SpaceConfigVersion,
 } from './console.ts';
 export { ACCESS_POLICY, POLICY_PURPOSES, checkPolicy, isChecked, type AccessPolicy, type PurposeRule } from './access-policy.ts';
-export { DATA_LEVELS, DECISION_KINDS, HANDLE_LEVEL, REASON, IDENTIFYING_PARAM_WORDS, createPdp, identifyingArgsOf, normaliseParamName, redact, undeclaredIdentifyingParamNames, rulePdp, toolMetaProblem, type DataLevel, type Decision, type DecisionKind, type Pdp, type PolicyInput, type Scope, type ToolDescriptor, type ToolKind } from './tool-policy.ts';
-export { GatewayRefusal, ToolBusService, createRuleInputGuard, passThroughGuard, ruleInputGuard, type ApprovalGateway, type BreakGlassLookup, type ConnectorClaims, type ConnectorInvoker, type ConnectorResult, type DecisionEvents, type InputGuard, type PepDecisionPayload, type ToolCallResult, type ToolCatalog, type ToolContext, type ToolContextSource, type ToolWriteRecord, type ToolWriteStatus, type ToolWriteStore, type ToolWriteSweepSource, type WriteExecutor, type WriteOutcome } from './tool-bus.ts';
+export { DATA_LEVELS, DECISION_KINDS, HANDLE_LEVEL, REASON, IDENTIFYING_PARAM_WORDS, createPdp, identifyingArgsOf, normaliseParamName, redact, undeclaredIdentifyingParamNames, rulePdp, toolMetaProblem, type DataLevel, type Decision, type DecisionKind, type Pdp, type PolicyInput, type Scope, type PluginToolRef, type ToolDescriptor, type ToolKind } from './tool-policy.ts';
+export { GatewayRefusal, ToolBusService, ToolCallRefusal, type PluginToolSource, createRuleInputGuard, passThroughGuard, ruleInputGuard, type ApprovalGateway, type BreakGlassLookup, type ConnectorClaims, type ConnectorInvoker, type ConnectorResult, type DecisionEvents, type InputGuard, type PepDecisionPayload, type ToolCallResult, type ToolCatalog, type ToolContext, type ToolContextSource, type ToolWriteRecord, type ToolWriteStatus, type ToolWriteStore, type ToolWriteSweepSource, type WriteExecutor, type WriteOutcome } from './tool-bus.ts';
 export { HandleService, MAX_ORIGINAL_BYTES, type HandleCollector, type HandleRow, type HandleStore } from './entity-handles.ts';
 export { compileFormats, idCardCheckDigit, scanRequest, type EgressHit, type IdentifierFormat } from './egress-guard.ts';
 export { DEFAULT_MODEL, GatewayError, ModelGatewayService, ModelKeySource, type GatewayAuth, type ModelKeyReader, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type ResolvedRoute, type UsageOutcome, type UsageRow, type UsageSink } from './model-gateway.ts';
@@ -198,3 +202,7 @@ export { ArchiveConsoleService, type ArchiveStatusStore, type AuditVerificationR
 export { AUDIT_CHECKPOINT_KEY, MODEL_TOKEN_KEY, handlesKeyName, tenantKeyName, type DbPassword, type DbRole, type SecretMount, type SecretSource, type SecretsFatalReason, type SecretsHealth, type TransitKeys, type TransitSignature, type TransitSigner } from './secrets.ts';
 export * from './envelope/index.ts';
 export * from './presets/index.ts';
+export * from './plugins/rules.ts';
+export * from './plugins/types.ts';
+export * from './plugins/runner-pool.ts';
+export * from './plugins/service.ts';

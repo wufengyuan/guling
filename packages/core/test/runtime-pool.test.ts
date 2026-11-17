@@ -1,28 +1,74 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { KernelProfile } from '@guling/kernel-port';
-import { RuntimePool } from '../src/index.ts';
+import { RuntimePool, hostClassOf, type Clock, type SupervisorClient, type Verdict } from '../src/index.ts';
 import { HangableAdapter, MemoryInstances, MemoryKernels, MemoryLauncher, TestChannel as TestChannelFor } from './runtime-fakes.ts';
+
+/** Fake `runtime-dsh-np-sup`: the host instance id changes on every observed restart. */
+class FakeSupervisor implements SupervisorClient {
+  instance = 1;
+  clean = true;
+  /** The recycle request is accepted but the host never restarts (exit not observed). */
+  ignoreRecycle = false;
+  hang = false;
+  calls = 0;
+  async verify(): Promise<Verdict> {
+    this.calls++;
+    if (this.hang) return new Promise<Verdict>(() => undefined);
+    return { clean: this.clean, processCount: this.clean ? 1 : 2, residualCgroups: 0, callsDirEmpty: true, runscStateEmpty: true, limitsMatch: true, runnerInstance: String(this.instance), observedAt: new Date().toISOString() };
+  }
+}
+
+/** Launcher whose nonprod hosts accept `POST /host/recycle` (restart observed by their supervisor). */
+class RecyclingLauncher extends MemoryLauncher {
+  recycles: string[] = [];
+  supervisors = new Map<string, FakeSupervisor>();
+  async recycle(host: string) {
+    this.recycles.push(host);
+    // runtime-host refuses with 409 while instances run; the pool must never ask then.
+    const running = (await this.list()).filter((id) => this.hostOf.get(id) === host);
+    if (running.length > 0) throw new Error('409 instances-running');
+    const sup = this.supervisors.get(host)!;
+    if (!sup.ignoreRecycle) sup.instance++;
+  }
+  hostOf = new Map<string, string>();
+  override async launch(host: string, plan: Parameters<MemoryLauncher['launch']>[1]) {
+    this.hostOf.set(plan.instanceId, host);
+    return super.launch(host, plan);
+  }
+}
+
+class ManualClock implements Clock {
+  t = Date.now();
+  now() {
+    return new Date(this.t);
+  }
+}
 
 const T1 = '11111111-1111-4111-8111-111111111111';
 const T2 = '22222222-2222-4222-8222-222222222222';
 const profile = KernelProfile.parse({ modelGateway: { baseUrl: 'http://gw/v1', apiKeyEnv: 'K', models: [{ id: 'm' }], defaultModel: 'm' } });
 const pools: RuntimePool[] = [];
 
-function setup(options = {}, instanceSecrets?: (id: string, profile: unknown, tenantId: string) => Record<string, string> | Promise<Record<string, string>>) {
+function setup(options = {}, instanceSecrets?: (id: string, profile: { modelGateway: { baseUrl: string } }, tenantId: string) => Record<string, string> | Promise<Record<string, string>>, clock?: Clock) {
   const store = new MemoryInstances();
-  const launcher = new MemoryLauncher();
+  const launcher = new RecyclingLauncher();
   const kernels = new MemoryKernels();
+  const supervisors = new Map<string, FakeSupervisor>(kernels.hosts().filter((h) => h.hostClass === 'nonprod').map((h) => [h.host, new FakeSupervisor()]));
+  launcher.supervisors = supervisors;
   const failures: string[] = [];
   const recovery: string[] = [];
   const logs: Record<string, unknown>[] = [];
-  const pool = new RuntimePool({ store, launcher, kernels, ...(instanceSecrets ? { instanceSecrets } : {}) }, { maxSessionsPerInstance: 2, backoffMs: [10, 10, 10], healthTimeoutMs: 50, log: (e) => void logs.push(e), ...options });
+  const pool = new RuntimePool(
+    { store, launcher, kernels, supervisors, ...(instanceSecrets ? { instanceSecrets } : {}), ...(clock ? { clock } : {}) },
+    { maxSessionsPerInstance: 2, backoffMs: [10, 10, 10], healthTimeoutMs: 50, recyclePollMs: 5, recycleTimeoutMs: 200, log: (e) => void logs.push(e), ...options },
+  );
   pool.onInstanceFailure((_t, id) => void failures.push(id));
   pool.onInstanceRecovery({
     recovering: (_t, id) => void recovery.push(`recovering:${id}`),
     recovered: (_t, id, driver) => void recovery.push(`recovered:${id}:${driver === pool.driverOf(id) ? 'current' : 'stale'}`),
   });
   pools.push(pool);
-  return { pool, store, launcher, kernels, failures, recovery, logs };
+  return { pool, store, launcher, kernels, failures, recovery, logs, supervisors, np: supervisors.get('http://rh-np-1.0.0')! };
 }
 afterEach(async () => {
   for (const p of pools.splice(0)) await p.shutdown();
@@ -351,7 +397,9 @@ describe('REQ-FAC-002 试跑池（ADR-0043，规格 036 AC6）', () => {
     expect(store.rows.get(t1.instanceId)!.trial).toBe(true);
     expect(store.rows.get(space.instanceId)!.trial).toBe(false);
     expect(store.rows.get(t1.instanceId)!.routeKey).not.toBe(store.rows.get(space.instanceId)!.routeKey);
-    const t2 = await pool.acquire(T2, '1.0.0', profile, 'trial');
+    // Spec 038 R92: the nonprod host is pinned to one tenant, so the second trial instance is the same tenant's.
+    const t2 = await pool.acquire(T1, '1.0.0', profile, 'trial');
+    expect(t2.instanceId).not.toBe(t1.instanceId);
     // Two trial instances live: a third is refused (503 trial-unavailable), no fallback to a space instance.
     await expect(pool.acquire(T1, '1.0.0', profile, 'trial')).rejects.toMatchObject({ status: 503, publicCode: 'trial-unavailable' });
     // Idle: released trial instances stop and their directory (state included) is removed; space instances stay.
@@ -365,7 +413,7 @@ describe('REQ-FAC-002 试跑池（ADR-0043，规格 036 AC6）', () => {
 
   it('REQ-FAC-002 试跑实例崩溃不影响空间实例，且不做路由重启（冷却）', async () => {
     const { pool, launcher, store, failures, kernels } = setup({ trialCooldownMs: 60_000 });
-    kernels.adapter.resumable = false;
+    kernels.adapter.resumable = false; // both classes share it unless a test sets nonprodAdapter
     const space = await pool.acquire(T1, '1.0.0', profile);
     const trial = await pool.acquire(T1, '1.0.0', profile, 'trial');
     launcher.channels.get(trial.instanceId)!.crash();
@@ -383,5 +431,183 @@ describe('REQ-FAC-002 试跑池（ADR-0043，规格 036 AC6）', () => {
     const trial = await pool.acquire(T1, '1.0.0', profile, 'trial');
     await pool.reconcileRoutes(T1, new Set());
     expect(store.rows.get(trial.instanceId)!.status).toBe('ready');
+  });
+});
+
+describe('REQ-FAC-004 / REQ-SES-002 / REQ-TEN-002 非生产宿主（规格 038 设计第 8 节）', () => {
+  it('REQ-FAC-004 试跑池只在非生产宿主上启动，不回退', async () => {
+    const seen: { id: string; baseUrl: string }[] = [];
+    const { pool, store, launcher, kernels, logs } = setup({}, (id, p) => (seen.push({ id, baseUrl: p.modelGateway.baseUrl }), { K: 'k' }));
+    expect([hostClassOf('trial'), hostClassOf(''), hostClassOf('release:r1')]).toEqual(['nonprod', 'production', 'production']);
+    expect(() => hostClassOf('other')).toThrow();
+    const space = await pool.acquire(T1, '1.0.0', profile);
+    const trial = await pool.acquire(T1, '1.0.0', profile, 'trial');
+    expect(store.rows.get(space.instanceId)).toMatchObject({ host: 'http://rh-1.0.0', trial: false });
+    expect(store.rows.get(trial.instanceId)).toMatchObject({ host: 'http://rh-np-1.0.0', trial: true });
+    expect(launcher.hostOf.get(trial.instanceId)).toBe('http://rh-np-1.0.0');
+    // Only the model gateway address differs: the nonprod instance talks to the kernel-np listener.
+    expect(seen).toEqual([
+      { id: space.instanceId, baseUrl: 'http://gw/v1' },
+      { id: trial.instanceId, baseUrl: 'http://gw-np/v1' },
+    ]);
+    expect(pool.instanceClassOf(trial.instanceId)).toBe('nonprod');
+    expect(pool.instanceClassOf(space.instanceId)).toBe('production');
+    // Events carry the instance class.
+    expect(logs.filter((e) => e.event === 'instance.ready').map((e) => e.instanceClass)).toEqual(['production', 'nonprod']);
+    // No nonprod host configured: trial is unavailable and nothing starts on the production host (no fallback).
+    const bare = setup();
+    bare.kernels.nonprod = false;
+    await expect(bare.pool.acquire(T1, '1.0.0', profile, 'trial')).rejects.toMatchObject({ status: 503, publicCode: 'trial-unavailable' });
+    expect(bare.launcher.plans).toHaveLength(0);
+    expect(bare.store.rows.size).toBe(0);
+    // A nonprod host without a supervisor hosts no trial either (its tenant pin cannot be verified).
+    const unsupervised = setup();
+    unsupervised.supervisors.clear();
+    await expect(unsupervised.pool.acquire(T1, '1.0.0', profile, 'trial')).rejects.toMatchObject({ publicCode: 'trial-unavailable' });
+    expect(unsupervised.logs.find((e) => e.event === 'runtime.nonprod-unsupervised')).toMatchObject({ level: 'alert' });
+    expect(kernels.resolve('1.0.0', 'nonprod')!.host).not.toBe(kernels.resolve('1.0.0')!.host);
+  });
+
+  it('REQ-SES-002 试跑实例放弃后不做路由重启并进入冷却', async () => {
+    const clock = new ManualClock();
+    const { pool, launcher, store, failures, logs, kernels } = setup({ trialCooldownMs: 60_000 }, undefined, clock);
+    kernels.nonprodAdapter = new HangableAdapter(); // in-place recovery (resumable) on the nonprod host
+    const space = await pool.acquire(T1, '1.0.0', profile);
+    const trial = await pool.acquire(T1, '1.0.0', profile, 'trial');
+    const launches = launcher.plans.length;
+    launcher.failRelaunches = 3;
+    launcher.channels.get(trial.instanceId)!.crash();
+    await expect.poll(() => failures).toEqual([trial.instanceId]);
+    expect(logs.find((e) => e.event === 'instance.recover-gave-up')).toMatchObject({ level: 'alert', instanceClass: 'nonprod', reason: 'relaunch-failed' });
+    await new Promise((r) => setTimeout(r, 60));
+    // Given up: no route restart (no new launch, no new trial instance); the space instance is untouched.
+    expect(launcher.plans.length - launches).toBe(3); // the three in-place relaunch attempts only
+    expect([...store.rows.values()].filter((r) => r.trial === true && r.status !== 'failed')).toEqual([]);
+    expect(store.rows.get(space.instanceId)!.status).toBe('ready');
+    // The route cools down (NONPROD_CRASH_COOLDOWN_MINUTES); afterwards trial sessions start again.
+    await expect(pool.acquire(T1, '1.0.0', profile, 'trial')).rejects.toMatchObject({ status: 503, publicCode: 'trial-unavailable' });
+    clock.t += 59_000;
+    await expect(pool.acquire(T1, '1.0.0', profile, 'trial')).rejects.toMatchObject({ publicCode: 'trial-unavailable' });
+    clock.t += 2_000;
+    const again = await pool.acquire(T1, '1.0.0', profile, 'trial');
+    expect(again.instanceId).not.toBe(trial.instanceId);
+  });
+
+  it('NFR-AVL-001 挂起的非生产宿主不推迟生产健康检查', async () => {
+    const { pool, launcher, logs, np } = setup({ healthFailuresBeforeKill: 100 });
+    const space = await pool.acquire(T1, '1.0.0', profile);
+    const trial = await pool.acquire(T1, '1.0.0', profile, 'trial');
+    // Count production health checks.
+    const driver = pool.driverOf(space.instanceId)!;
+    const original = driver.healthCheck!.bind(driver);
+    let checks = 0;
+    driver.healthCheck = (ms: number) => (checks++, original(ms));
+    // The nonprod runtime-host hangs: its first removal fails, every later call never answers; its supervisor hangs too.
+    let npRemoves = 0;
+    let unblock!: () => void;
+    const blocked = new Promise<void>((r) => (unblock = r));
+    const realRemove = launcher.remove.bind(launcher);
+    launcher.remove = async (host, id) => {
+      if (!host.includes('rh-np')) return realRemove(host, id);
+      npRemoves++;
+      if (npRemoves === 1) throw new Error('runtime-host hung');
+      await blocked;
+      return realRemove(host, id);
+    };
+    await pool.release(T1, trial.instanceId);
+    await pool.drain(T1, trial.instanceId); // stop → removal fails → pending on the nonprod host
+    // Nonprod removal failures are warned, not alerted, until they persist for 10 minutes.
+    expect(logs.find((e) => e.event === 'instance.remove-failed')).toMatchObject({ level: 'warn', instanceClass: 'nonprod' });
+    np.hang = true;
+    const round1 = pool.checkHealth();
+    await expect.poll(() => checks, { timeout: 2000 }).toBeGreaterThanOrEqual(1);
+    const round2 = pool.checkHealth(); // the nonprod lane is still in flight: skipped, production runs again
+    await expect.poll(() => checks, { timeout: 2000 }).toBeGreaterThanOrEqual(2);
+    await round2;
+    expect(npRemoves).toBe(2); // single flight per host: the hung retry is not repeated
+    unblock();
+    await round1;
+    expect(launcher.removed).toContain(trial.instanceId);
+  });
+
+  it('NFR-AVL-001 非生产的 instance.remove-failed 持续 10 分钟才告警', async () => {
+    const clock = new ManualClock();
+    const { pool, launcher, logs } = setup({}, undefined, clock);
+    const trial = await pool.acquire(T1, '1.0.0', profile, 'trial');
+    launcher.failRemoves = 100;
+    await pool.release(T1, trial.instanceId);
+    await pool.drain(T1, trial.instanceId);
+    await pool.checkHealth();
+    expect(logs.filter((e) => e.event === 'instance.remove-failed' && e.level === 'alert')).toEqual([]);
+    clock.t += 10 * 60_000;
+    await pool.checkHealth();
+    await pool.checkHealth();
+    expect(logs.filter((e) => e.event === 'instance.remove-failed' && e.level === 'alert')).toHaveLength(1);
+    launcher.failRemoves = 0;
+  });
+
+  it('REQ-SES-002 远程启动超时', async () => {
+    const { pool, launcher, store, logs } = setup({ launchTimeoutMs: 50 });
+    const late: TestChannelFor[] = [];
+    const real = launcher.launch.bind(launcher);
+    launcher.launch = async (host, plan) => {
+      const c = await real(host, plan);
+      late.push(c);
+      await new Promise((r) => setTimeout(r, 200)); // runtime-host answers after the deadline
+      return c;
+    };
+    const started = Date.now();
+    await expect(pool.acquire(T1, '1.0.0', profile)).rejects.toMatchObject({ status: 503 });
+    expect(Date.now() - started).toBeLessThan(1000);
+    const [row] = [...store.rows.values()];
+    expect(row!.status).toBe('failed');
+    expect(launcher.removed).toContain(row!.id);
+    expect(logs.find((e) => e.event === 'instance.start-failed')).toMatchObject({ instanceClass: 'production', error: expect.stringContaining('launch timeout') });
+    // The channel that arrives after the deadline is closed, never used.
+    await expect.poll(async () => Promise.race([late[0]!.exited.then(() => 'closed'), new Promise((r) => setTimeout(() => r('open'), 10))]), { timeout: 2000 }).toBe('closed');
+    expect(pool.driverOf(row!.id)).toBeUndefined();
+  });
+
+  it('REQ-TEN-002 非生产宿主按租户固定，有实例时其他租户 503，空闲时重启并经监督确认后换租户', async () => {
+    const { pool, launcher, np, failures, logs } = setup({ trialIdleMs: 0 });
+    const HOST = 'http://rh-np-1.0.0';
+    // Unknown pin (fresh server): the host is recycled and pinned only after the supervisor sees a new, clean instance.
+    const a = await pool.acquire(T1, '1.0.0', profile, 'trial');
+    expect(launcher.recycles).toEqual([HOST]);
+    expect(pool.pinOf(HOST)).toEqual({ tenantId: T1, instance: '2' });
+    // Same tenant, another trial instance: no recycle.
+    const other = KernelProfile.parse({ modelGateway: { ...profile.modelGateway, models: [{ id: 'm' }, { id: 'n' }] } });
+    const a2 = await pool.acquire(T1, '1.0.0', other, 'trial');
+    expect(a2.instanceId).not.toBe(a.instanceId);
+    expect(launcher.recycles).toHaveLength(1);
+    // Another tenant while instances run: 503, nothing recycled.
+    await expect(pool.acquire(T2, '1.0.0', profile, 'trial')).rejects.toMatchObject({ status: 503, publicCode: 'trial-unavailable' });
+    expect(launcher.recycles).toHaveLength(1);
+    // Host idle: recycle, supervisor observes a new instance id with only baseline processes, then the new tenant.
+    await pool.release(T1, a.instanceId);
+    await pool.release(T1, a2.instanceId);
+    expect(await pool.stopIdleTrials()).toBe(2);
+    const b = await pool.acquire(T2, '1.0.0', profile, 'trial');
+    expect(launcher.recycles).toHaveLength(2);
+    expect(pool.pinOf(HOST)).toEqual({ tenantId: T2, instance: '3' });
+    expect(b.instanceId).not.toBe(a.instanceId);
+    // The supervisor observes a host restart while instances run: every instance on the host is failed, the pin dropped.
+    np.instance = 99;
+    await pool.checkHealth();
+    expect(failures).toContain(b.instanceId);
+    expect(pool.pinOf(HOST)).toBeUndefined();
+    expect(logs.find((e) => e.event === 'runtime.nonprod-host-restarted')).toMatchObject({ level: 'alert', instances: 1 });
+    // A recycle the supervisor never observes (host did not restart) refuses; so does a restart with leftover processes.
+    np.ignoreRecycle = true;
+    await expect(pool.acquire(T1, '1.0.0', profile, 'trial')).rejects.toMatchObject({ publicCode: 'trial-unavailable' });
+    expect(logs.find((e) => e.event === 'runtime.nonprod-recycle-unobserved')).toMatchObject({ level: 'alert' });
+    expect(pool.pinOf(HOST)).toBeUndefined();
+    np.ignoreRecycle = false;
+    np.clean = false;
+    await expect(pool.acquire(T1, '1.0.0', profile, 'trial')).rejects.toMatchObject({ publicCode: 'trial-unavailable' });
+    expect(pool.pinOf(HOST)).toBeUndefined();
+    np.clean = true;
+    await pool.acquire(T1, '1.0.0', profile, 'trial');
+    expect(pool.pinOf(HOST)?.tenantId).toBe(T1);
   });
 });

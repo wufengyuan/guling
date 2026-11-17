@@ -18,7 +18,7 @@ import {
   type Principal,
   type RateLimiter,
   type RuntimePool,
-  type PresetService, SessionService,
+  type PluginService, type PresetService, SessionService,
   type TenancyService,
   type WebSession,
   type WebSessionService,
@@ -43,6 +43,8 @@ export interface ServerDeps {
   sessions: SessionService;
   /** Agent factory presets (spec 036). */
   presets: PresetService;
+  /** Connector plugins (spec 038). */
+  plugins: PluginService;
   approvals: ApprovalService;
   console: ConsoleService;
   credentials: CredentialService;

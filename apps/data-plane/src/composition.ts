@@ -2,13 +2,17 @@
 import { createPublicKey } from 'node:crypto';
 import { CredentialService, HandleService, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, WebSessionService, type AuditSink, type DekWrapper, type InputGuard } from '@guling/core';
 import { Ed25519TokenSigner, HANDLE_SCHEME, HandleKeyring } from '@guling/crypto';
-import { ColumnCrypto, Database, PgAuditSink, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgDataPlaneSessionReader, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
+import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgDataPlaneSessionReader, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileDekWrapper } from '@guling/secrets';
 import { RegistryCatalog, validateRegistrations, type ConnectorRegistration } from './catalog.ts';
 import { HttpConnectorInvoker } from './connectors.ts';
+import { PluginCatalog } from './plugin-catalog.ts';
+import { PluginInvoker, routingInvoker } from './plugin-invoker.ts';
+import { HttpSupervisorClient } from './supervisor-client.ts';
 import { listenInternal } from './internal.ts';
+import { listenerContexts, type ListenerClass } from './listener-class.ts';
 import { listenMcp, type Listening } from './mcp.ts';
 import { mcpRpc } from './rpc.ts';
 import { ServerGateway } from './server-gateway.ts';
@@ -25,6 +29,8 @@ export interface DataPlaneConfig {
   /** Public key of the server (verifies the server's internal tokens). */
   serverPublicKeyPem: string;
   mcp: { host: string; port: number };
+  /** Spec 038 design 8: the kernel-np MCP listener (trial instances); absent = none (trial tool calls fail closed). */
+  mcpNonprod?: { host: string; port: number };
   internal: { host: string; port: number };
   /** Entity-handle master key: exactly 32 bytes (spec 012, ADR-0019). */
   handleMasterKey: Uint8Array;
@@ -35,6 +41,11 @@ export interface DataPlaneConfig {
    * (create and unwrap). main.ts always passes Transit; only the test runner falls back to the file backend.
    */
   envelope?: { columns: DekWrapper; handles: DekWrapper };
+  /**
+   * Spec 038 design 5: plugin runners (MCP endpoint on their own plugin-* network) and each runner's supervisor
+   * (url + key). Absent = no plugin tools (fail closed).
+   */
+  plugins?: { runners: { id: string; mcp: string }[]; supervisors: { runnerId: string; url: string; key: string }[] };
 }
 
 function envelopeOf(config: DataPlaneConfig, env: Record<string, string | undefined> = process.env): { columns: DekWrapper; handles: DekWrapper } {
@@ -83,14 +94,38 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   const columnKeys = new TenantKeyring({ purpose: 'columns', store: dekStore, wrapper: envelope.columns, canCreate: false, checkTenantStatus: true, log });
   const handleKeys = new TenantKeyring({ purpose: 'handles', store: dekStore, wrapper: envelope.handles, canCreate: true, checkTenantStatus: true, log });
   const handles = new HandleService({ keyring, deks: handleKeys, store: new PgHandleStore(db), log });
-  const bus = new ToolBusService({
-    contexts: new PgToolContextSource(db),
+  // Spec 038 design 5: plugin catalog and invoker (only with configured runners).
+  const runnerUrls = new Map((config.plugins?.runners ?? []).map((r) => [r.id, r.mcp]));
+  const catalogSource = new PgPluginCatalogSource(db);
+  const pluginCatalog = config.plugins === undefined ? undefined : new PluginCatalog({
+    source: () => catalogSource.assignments(),
+    markAnomalous: (runnerId, instance) => catalogSource.markAnomalous(runnerId, instance),
+    runnerUrl: (id) => runnerUrls.get(id),
+    signer,
+    rpc: (url, token, method, params, timeoutMs, limit) => mcpRpc(url, token, method, params, timeoutMs, limit),
+    guard: { internalDomains: config.internalDomains ?? [] },
+    log,
+  });
+  const pluginInvoker = pluginCatalog === undefined ? undefined : new PluginInvoker({
+    catalog: pluginCatalog,
+    signer,
+    rpc: (url, token, method, params, timeoutMs, limit, abort) => mcpRpc(url, token, method, params, timeoutMs, limit, abort),
+    supervisors: new Map((config.plugins?.supervisors ?? []).map((s) => [s.runnerId, new HttpSupervisorClient(s.url, s.key)])),
+    audit,
+    log,
+  });
+  const connectorInvoker = routingInvoker(new HttpConnectorInvoker({ catalog, signer }), pluginInvoker);
+  // One bus per MCP listener, identical but for the listener class its context source enforces (spec 038 design 8).
+  const contexts = new PgToolContextSource(db);
+  const busFor = (listener: ListenerClass) => new ToolBusService({
+    contexts: listenerContexts(contexts, listener, audit, log),
     credentials,
     tenancy,
     sessions: new PgDataPlaneSessionReader(db),
     configs: new PgSpaceConfigStore(db),
     catalog,
-    connectors: new HttpConnectorInvoker({ catalog, signer }),
+    connectors: connectorInvoker,
+    ...(pluginCatalog === undefined ? {} : { plugins: pluginCatalog }),
     approvals: gateway,
     events: gateway,
     writes: new PgToolWriteStore(db, new ColumnCrypto(columnKeys, db)),
@@ -105,6 +140,8 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     // uses the rule PDP over ACCESS_POLICY (ADR-0022; composition.test.ts asserts it).
     breakGlass: new PgBreakGlassStore(db),
   });
+  const bus = busFor('production');
+  const busNonprod = config.mcpNonprod === undefined ? undefined : busFor('nonprod');
   let listeners: Listening[] = [];
   return {
     db,
@@ -112,8 +149,9 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     handleKeys,
     columnKeys,
     catalog,
+    pluginCatalog,
     signer,
-    async start(): Promise<{ mcp: Listening; internal: Listening }> {
+    async start(): Promise<{ mcp: Listening; mcpNonprod?: Listening; internal: Listening }> {
       // A master key other than the registered one would make every existing handle unresolvable: refuse to start.
       if (!(await new PgHandleKeyRegistry(db).check(HANDLE_SCHEME, keyring.fingerprint()))) {
         log({ level: 'fatal', event: 'handle.key-mismatch' });
@@ -121,13 +159,19 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
       }
       await catalog.refresh();
       catalog.start();
+      if (pluginCatalog !== undefined) {
+        await pluginCatalog.refresh();
+        pluginCatalog.start();
+      }
       const mcp = await listenMcp(bus, config.mcp.port, config.mcp.host);
-      const internal = await listenInternal({ bus, verifier: serverVerifier, handleKeys, log }, config.internal.port, config.internal.host);
-      listeners = [mcp, internal];
-      return { mcp, internal };
+      const mcpNonprod = busNonprod === undefined ? undefined : await listenMcp(busNonprod, config.mcpNonprod!.port, config.mcpNonprod!.host);
+      const internal = await listenInternal({ bus, verifier: serverVerifier, handleKeys, log, ...(pluginCatalog === undefined ? {} : { plugins: pluginCatalog }) }, config.internal.port, config.internal.host);
+      listeners = [mcp, ...(mcpNonprod === undefined ? [] : [mcpNonprod]), internal];
+      return { mcp, ...(mcpNonprod === undefined ? {} : { mcpNonprod }), internal };
     },
     async close(): Promise<void> {
       catalog.stop();
+      pluginCatalog?.stop();
       for (const l of listeners) await l.close();
       await db.close();
     },

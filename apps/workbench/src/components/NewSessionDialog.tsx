@@ -30,13 +30,17 @@ export function NewSessionDialog(props: { open: boolean; spaceId: string; defaul
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const presets = useQuery({ queryKey: ['space-presets', props.spaceId], queryFn: () => api.spacePresets(props.spaceId), retry: false });
+  // Spec 038 AC6: the author's checked draft plugins can be bound (trial session, at most 3).
+  const plugins = useQuery({ queryKey: ['plugins', props.spaceId], queryFn: () => api.plugins(props.spaceId), retry: false });
+  const draftPlugins = (plugins.data ?? []).filter((p) => p.mine && p.status !== 'retired');
+  const [pluginIds, setPluginIds] = useState<string[]>([]);
   const list = presets.data ?? [];
   const selected = list.find((p) => p.name === preset);
   const submit = async () => {
     setBusy(true);
     setError(undefined);
     try {
-      props.onCreated(await api.createSession(props.spaceId, purpose, preset === 'default' ? {} : { preset }));
+      props.onCreated(await api.createSession(props.spaceId, purpose, { ...(preset === 'default' ? {} : { preset }), ...(pluginIds.length > 0 ? { pluginDraftIds: pluginIds } : {}) }));
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
@@ -66,6 +70,19 @@ export function NewSessionDialog(props: { open: boolean; spaceId: string; defaul
         <Form.Item label={zh.preset.label}>
           <Select aria-label={zh.preset.label} data-testid="preset-select" value={preset} onChange={setPreset} options={options} />
         </Form.Item>
+        {draftPlugins.length > 0 ? (
+          <Form.Item label="试跑草稿插件（试跑会话：写操作不执行）">
+            <Select
+              mode="multiple"
+              maxCount={3}
+              aria-label="试跑草稿插件"
+              data-testid="plugin-draft-select"
+              value={pluginIds}
+              onChange={setPluginIds}
+              options={draftPlugins.map((p) => ({ value: p.id, label: `${p.name}（草稿）` }))}
+            />
+          </Form.Item>
+        ) : null}
         {presets.isError ? <Alert type="warning" showIcon title={zh.preset.listUnavailable} data-testid="preset-list-failed" /> : null}
         {selected && selected.name !== 'default' ? (
           <div data-testid="preset-details">

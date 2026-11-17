@@ -6,6 +6,8 @@
   "description": "连接器开发套件：MCP 服务模板、服务令牌校验中间件、测试桩（规格 010，REQ-DP-008）",
   "exports": {
     ".": "./src/index.ts",
+    "./plugin": "./src/plugin.ts",
+    "./dev": "./src/dev.ts",
     "./testing": "./src/testing.ts",
     "./examples/hello-connector": "./examples/hello-connector.ts"
   },

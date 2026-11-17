@@ -1,7 +1,7 @@
 // Contract suite against the real DSH kernel (REQ-KER-006, AC9) plus DSH-specific baseline checks (AC5).
 // kernel:check runs this file against a candidate DSH via KERNEL_CHECK_* variables.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -104,6 +104,52 @@ describe(`DSH ${VERSION} 安全基线`, () => {
     const blocks = dump.split(/\n(?=- id: )/);
     for (const row of dialect.disabledRows) {
       for (const b of blocks.filter((x) => x.startsWith(`- id: ${row}\n`))) expect(b, row).toMatch(/\n {2}disabled: true/);
+    }
+  });
+});
+
+/** The final composition DSH computes for a plan, without starting it (the plan's own files, arguments and env). */
+const dumpOf = (plan: ReturnType<DshAdapter['plan']>, label: string) => {
+  const root = mkdtempSync(join(tmpdir(), `guling-dsh-np-${label}-`));
+  const full = withInstanceSecrets(plan, { GULING_MODEL_KEY: 'k' });
+  for (const dir of [...(full.dirs ?? []), full.launchDir]) mkdirSync(join(root, dir), { recursive: true });
+  for (const f of full.files) {
+    mkdirSync(join(root, f.path, '..'), { recursive: true });
+    writeFileSync(join(root, f.path), f.content);
+  }
+  const args = full.args.map((a) => a.split('${INSTANCE_ROOT}').join(root));
+  try {
+    return execFileSync(full.command, [...args, '--dump-config'], { cwd: join(root, full.launchDir), env: buildEnv(full as never, root, {}, policy.allowedEnv, policy.allowedInstanceSecrets) })
+      .toString()
+      .split(root)
+      .join('<root>');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+};
+
+describe(`DSH ${VERSION} 非生产宿主（规格 038 设计第 8 节，ADR-0043）`, () => {
+  it('REQ-KER-005 非生产 profile 的启动组合与空间实例相同', () => {
+    const adapter = newAdapter();
+    const models = [{ id: 'sim-orchestrator', contextWindow: 131072 }];
+    const space = KernelProfile.parse({ modelGateway: { baseUrl: 'http://172.30.20.40:8090/v1', apiKeyEnv: 'GULING_MODEL_KEY', models, defaultModel: 'sim-orchestrator' } });
+    // RuntimePool.start on a nonprod host: the same profile with the gateway's kernel-np listener.
+    const nonprod = { ...space, modelGateway: { ...space.modelGateway, baseUrl: 'http://172.30.21.40:8090/v1' } };
+    const a = adapter.plan({ instanceId: 'np-same-1', profile: space });
+    const b = adapter.plan({ instanceId: 'np-same-1', profile: nonprod });
+    // Same command, arguments, environment names, directories and file set; only the gateway address differs.
+    expect(JSON.stringify(b).split('172.30.21.40').join('172.30.20.40')).toBe(JSON.stringify(a));
+    const dumpA = dumpOf(a, 'space');
+    const dumpB = dumpOf(b, 'trial');
+    expect(dumpB).toContain('172.30.21.40');
+    expect(dumpB.split('172.30.21.40').join('172.30.20.40')).toBe(dumpA);
+    // And the composition keeps every disabled row disabled (same security baseline as space instances).
+    const blocks = dumpB.split(/\n(?=- id: )/);
+    for (const row of dialect.disabledRows) {
+      const found = blocks.filter((x) => x.startsWith(`- id: ${row}\n`));
+      // Every disabled row must actually appear once (a missing row would otherwise pass silently).
+      expect(found, row).toHaveLength(1);
+      expect(found[0], row).toMatch(/\n {2}disabled: true/);
     }
   });
 });

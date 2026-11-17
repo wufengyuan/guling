@@ -5,10 +5,12 @@ import type { AddressInfo } from 'node:net';
 import { DomainError, type ToolBusService } from '@guling/core';
 import type { ServiceTokenSigner, VerifiedClaims } from '@guling/crypto';
 import type { Listening } from './mcp.ts';
+import type { PluginCatalog } from './plugin-catalog.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const EXECUTE = /^\/internal\/v1\/writes\/([0-9a-f-]{36})\/execute$/;
 const HANDLE_KEYS = /^\/internal\/v1\/tenants\/([0-9a-f-]{36})\/handle-keys$/;
+const RUNNER_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 const send = (res: ServerResponse, status: number, body?: unknown) => {
   if (body === undefined) res.writeHead(status).end();
@@ -47,7 +49,7 @@ export interface HandleKeyCreator {
 }
 
 export async function listenInternal(
-  deps: { bus: ToolBusService; verifier: ServiceTokenSigner; handleKeys?: HandleKeyCreator; log?: (e: Record<string, unknown>) => void },
+  deps: { bus: ToolBusService; verifier: ServiceTokenSigner; handleKeys?: HandleKeyCreator; log?: (e: Record<string, unknown>) => void; plugins?: PluginCatalog },
   port: number,
   host: string,
 ): Promise<Listening> {
@@ -77,6 +79,31 @@ export async function listenInternal(
           if (error instanceof DomainError && error.status === 403) return send(res, 404, { code: 'not-found', message: '租户不存在或已停用' });
           log({ level: 'alert', event: 'crypto.dek-create-failed', tenantId, purpose: 'handles', code: error instanceof DomainError ? error.publicCode : 'error' });
           return send(res, 503, { code: 'crypto-unavailable', message: '加密服务暂不可用，请稍后重试' });
+        }
+      }
+      // Spec 038 design 5: the server's catalog refresh after a load, and the eviction it waits for before a recycle.
+      if (req.method === 'POST' && (path === '/internal/plugins/refresh' || path === '/internal/plugins/evict')) {
+        let runnerId: string;
+        try {
+          const header = req.headers.authorization;
+          const c = deps.verifier.verify(header?.startsWith('Bearer ') ? header.slice(7) : '', { aud: 'guling-data-plane', sub: 'guling-server', typ: 'internal' });
+          if (!ids.use(c.jti)) throw new Error('replayed');
+          const body = (await readJson(req)) as { runnerId?: unknown };
+          if (typeof body.runnerId !== 'string' || !RUNNER_ID.test(body.runnerId) || Object.keys(body).length !== 1 || c.runnerId !== body.runnerId) throw new Error('runner mismatch');
+          runnerId = body.runnerId;
+        } catch {
+          log({ level: 'alert', event: 'internal.token-rejected', path });
+          return send(res, 401, { code: 'unauthorized', message: '未认证' });
+        }
+        // Without a plugin catalog nothing can be served: eviction is trivially confirmed (review L1); refresh is 404.
+        if (path === '/internal/plugins/evict') return send(res, 200, deps.plugins === undefined ? { evicted: true, aborted: 0 } : await deps.plugins.evict(runnerId));
+        if (deps.plugins === undefined) return send(res, 404, { code: 'not-found', message: '插件功能未启用' });
+        try {
+          const r = await deps.plugins.refreshRunner(runnerId);
+          if (r === undefined) return send(res, 404, { code: 'not-found', message: '该运行容器没有有效分配' });
+          return send(res, 200, r);
+        } catch {
+          return send(res, 503, { code: 'plugin-runner-unavailable', message: '插件运行容器暂不可用' });
         }
       }
       const match = EXECUTE.exec(path);

@@ -56,6 +56,9 @@ flowchart TB
 | model-gateway | `apps/model-gateway` | 模型网关 + 出域网关（规格 013：实例绑定凭据、按目录路由、规则版出域判定、全域内模式、计量） | 唯一接入 egress 网络的服务，只在 kernel 网络地址监听；依赖规则 `model-gateway-boundaries`：只依赖 core、db、crypto |
 | archiver（步骤 4.5，规格 018，ADR-0023） | `apps/server/src/archiver-main.ts`（server 镜像，换启动命令） | 每轮逐租户：签名检查点（审计链头 + `session_events` 摘要）、写入 S3 对象锁归档、对账、会话保留期清理；`--once [--cutoff now]` 供冒烟与将来的 CronJob，`--probe` 只跑 WORM 探针 | 签名私钥、归档写凭据、`guling_archiver` 连接串与清理权限不进入面向用户的进程；不监听任何端口；只接 app 与 internal 网络 `archive`（ADR-0006 之外的第四类进程） |
 | runtime-host | `apps/runtime-host` + DSH | 在内核网络中托管 DSH 实例进程，转发其 stdio | 第三方内核，网络隔离 |
+| 非生产运行时宿主（步骤 6.4，规格 038） | `apps/runtime-host`（`HOST_CLASS=nonprod`）+ DSH | 试跑池实例（`kernel-np`）；按租户固定，`POST /host/recycle` 后由重启策略拉起 | 试跑故障不影响空间实例（ADR-0043） |
+| 插件运行容器（步骤 6.4，规格 038） | `apps/plugin-runner`（`src/main.ts`） | 受信运行器：控制接口、按租户固定、令牌校验的 MCP 接口；每次调用经 `choom` 启动一个新的 `runsc --network=none` 沙箱执行插件代码，调用前后核对残留 | 插件代码不可信（gVisor 沙箱、4 项能力 + 定制 seccomp） |
+| 外部监督进程（步骤 6.4，规格 038） | `apps/plugin-runner`（`src/supervisor-main.ts`，同一镜像） | 从容器外观察运行容器与非生产宿主（cgroup inode、进程数、残留 cgroup、卷、上限）并给出 `Verdict` | 失陷的运行器不能伪报重启与残留 |
 | 连接器 | `apps/connectors/*` | 业务系统 / 数据湖的 MCP 服务；`synthetic-clinical`（`synth`）为只含合成数据的演示与测试连接器（规格 011） | 各自部署、各自凭据；依赖规则 `connectors-boundaries`：`src` 只依赖 mcp-kit、crypto、zod 与 Node 内置模块 |
 | 前端 | `apps/workbench`（2.9 起：React 19 + Vite + antd 6 + Ant Design X，只依赖 `contracts` 的类型，依赖规则 `workbench-only-contracts`）；管理控制台（2.10 起）并入同一 Web 应用的 `src/console/`（`React.lazy` 单独成包，偏离原 `apps/console` 规划，规格 007）、`apps/mobile`、`apps/embed-sdk` | 用户界面 | 静态资源（edge 镜像内构建） |
 | Python 服务 | `services/doc-parser`、`services/kb-ingest` | 文档解析、知识入库 | Python 生态 |
@@ -73,7 +76,7 @@ flowchart TB
 | `packages/db` | 迁移、仓储、RLS | core |
 | `packages/crypto` | 签名、加密、哈希抽象（国际 / 国密）；实例模型凭据 v3（`glm3_`，Ed25519，规格 019） | — |
 | `packages/secrets` | OpenBao 客户端（规格 019，ADR-0024）：AppRole 登录与续期、KV v2、Transit 签名与公钥集合、数据库静态角色口令、健康探测与失败即拒绝；文件后端（仅宿主机开发）。只由应用组合根与工具引用 | core（端口），只用 Node 内置模块 |
-| `packages/mcp-kit` | 连接器开发套件：模板与声明校验、服务令牌中间件、测试桩（规格 010） | core（声明校验与平台禁止清单）、crypto、MCP SDK、zod |
+| `packages/mcp-kit` | 连接器开发套件：模板与声明校验、服务令牌中间件、测试桩（规格 010）；插件入口 `@guling/mcp-kit/plugin`（只导出 `defineConnector` / `ToolFailure`，只依赖 zod）、`mcp-kit/dev` 的 `tryTool`、插件模板与示例 `plugin-bmi`（规格 038） | core（声明校验与平台禁止清单）、crypto、MCP SDK、zod |
 | `packages/ui` | 前端共享组件 | React |
 | `tools/forensics` | 取证包离线校验工具 `src/verify.ts`：单文件，可单独复制到无古灵环境运行（规格 018） | 只有 `node:` 内置模块（依赖规则强制） |
 | `e2e`（测试包） | 跨部署单元的测试：`e2e/kernel` 远程 DSH 契约与平台禁止工具覆盖各方言；`e2e/browser` 本地栈上的 Playwright 端到端（规格 008，经浏览器与 HTTP 接触系统，不 import 业务包）；`e2e/bench` PEP 性能基准（规格 010，`pnpm bench:pep`，真实数据库） | Playwright、各内核包（仅 `e2e/kernel`）；server 组合根与 bootstrap、db、core、runtime-launcher、kernel-contract、sim-model、data-plane、mcp-kit（仅 `e2e/bench`） |

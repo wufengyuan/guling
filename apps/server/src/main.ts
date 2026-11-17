@@ -7,7 +7,8 @@ import { buildApp } from './app.ts';
 import { auditPublicKeys, type AuditKeySet } from './audit-keys.ts';
 import { composeServices } from './composition.ts';
 import { buildInternalApp } from './internal.ts';
-import { oidcSecretRefs, validateConfig } from './config.ts';
+import { oidcSecretRefs, pluginRunnerIds, validateConfig } from './config.ts';
+import { HttpSupervisorClient } from './supervisor-client.ts';
 
 const env = process.env;
 const bootLog = (e: Record<string, unknown>) => console.log(JSON.stringify({ time: new Date().toISOString(), service: 'server', ...e }));
@@ -43,11 +44,23 @@ try {
   bootLog({ level: 'fatal', event: 'secrets.unavailable', category: 'transit-keys' });
   process.exit(1);
 }
+// Spec 038 design 8: the nonprod runtime host's secret and its supervisor's key, only when that host is configured.
+const withNonprod = (env.RUNTIME_HOSTS_NONPROD ?? '').trim() !== '';
+// Spec 038 design 4: one control key per runner and one key per supervisor (OpenBao), read only with plugins enabled.
+const pluginIds = env.PLUGINS_ENABLED === '1' ? pluginRunnerIds(env) : [];
+const pluginRunnerKeys: Record<string, string> = {};
+const pluginSupervisorKeys: Record<string, string> = {};
+for (const id of pluginIds) {
+  pluginRunnerKeys[id] = await platform(`server/plugin-runner/${id}`, 'secret');
+  pluginSupervisorKeys[id] = await platform(`server/plugin-supervisor/${id}`, 'secret');
+}
 const checked = validateConfig(env, {
   runtimeHostSecret: await platform('server/runtime-host', 'secret'),
+  ...(withNonprod ? { runtimeHostSecretNonprod: await platform('server/runtime-host-np', 'secret'), nonprodSupervisorKey: await platform('server/plugin-supervisor/runtime-dsh-np', 'secret') } : {}),
   serverSigningKey: await platform('server/service-token', 'privateKeyPem'),
   dataPlanePublicKey: await platform('server/peer-keys', 'dataPlanePublicKeyPem'),
   auditPublicKeys: auditKeys.bundle,
+  ...(pluginIds.length > 0 ? { pluginRunnerKeys, pluginSupervisorKeys } : {}),
   ...(withOidc ? { oidcStateKey: await platform('server/oidc-keys', 'stateKey'), oidcSubjectKey: await platform('server/oidc-keys', 'subjectKey') } : {}),
   oidcClientSecrets,
 });
@@ -58,7 +71,7 @@ if (!checked.ok) {
 const { config } = checked;
 
 let log: (o: Record<string, unknown>) => void = () => undefined;
-const { db, deps, columnKeys } = composeServices(
+const { db, deps, columnKeys, runnerPool } = composeServices(
   { appUrl: databaseUrl, password: () => secrets.current('guling-app'), onAuthFailure: () => secrets.refresh('guling-app') },
   {
     hosts: config.hosts,
@@ -79,11 +92,37 @@ const { db, deps, columnKeys } = composeServices(
     workspaceRoot: config.workspaceRoot,
     approvalTimeouts: config.approvalTimeouts,
     presets: config.presets,
+    launchTimeoutMs: config.launchTimeoutMs,
+    nonprodCrashCooldownMinutes: config.nonprodCrashCooldownMinutes,
+    // Trial instances run only on the nonprod host (ADR-0043); without it they are 503 trial-unavailable.
+    ...(config.nonprod === undefined
+      ? {}
+      : {
+          nonprod: {
+            hosts: config.nonprod.hosts,
+            hostSecret: config.nonprod.hostSecret,
+            modelGatewayUrl: config.nonprod.modelGatewayUrl,
+            toolBusUrl: config.nonprod.toolBusUrl,
+            supervisor: new HttpSupervisorClient(config.nonprod.supervisor.url, config.nonprod.supervisor.key),
+          },
+        }),
     toolBusUrl: config.toolBusUrl,
     dataPlaneInternalUrl: config.dataPlaneInternalUrl,
     serverSigningKeyPem: config.serverSigningKeyPem,
     dataPlanePublicKeyPem: config.dataPlanePublicKeyPem,
     oidc: config.oidc,
+    ...(config.plugins === undefined
+      ? {}
+      : {
+          plugins: {
+            runners: config.plugins.runners.map((r) => ({ id: r.id, class: r.class, control: r.control, key: config.plugins!.controlKeys[r.id]! })),
+            supervisors: new Map(config.plugins.supervisors.map((x) => [x.runnerId, new HttpSupervisorClient(x.url, x.key)])),
+            productionClass: config.plugins.productionClass,
+            trialIdleMinutes: config.plugins.trialIdleMinutes,
+            production: config.plugins.production,
+            devHost: config.plugins.devHost,
+          },
+        }),
     audit: { publicKeysPem: config.auditPublicKeysPem, maxLagDays: config.auditMaxLagDays, ...(auditKeys.retired ? { retired: auditKeys.retired } : {}) },
   },
   (o) => log(o),
@@ -93,6 +132,8 @@ const internal = await buildInternalApp(deps, { logLevel: env.LOG_LEVEL ?? 'info
 log = ({ level, ...o }) => (level === 'alert' ? app.log.error(o, 'alert') : app.log.info(o, 'event'));
 // Plain-http OIDC is a local-development concession (spec 016 AC8, review L2): visible in every startup log.
 if (config.oidc.allowInsecure) app.log.error({ event: 'oidc.insecure-http-allowed', level: 'alert' }, 'alert');
+// Spec 038 R102: the plugin runners run in the development form (no userns-remap / Yama): visible in every startup log.
+if (config.plugins?.devHost === true) app.log.error({ event: 'plugin.dev-host-allowed', level: 'alert' }, 'alert');
 // Spec 020: columns DEK maintenance (create ahead, verify re-wrapped rows, churn, backfill identity outside its window),
 // once before listening and every 10 minutes.
 const stopDekMaintenance = await startDekMaintenance({ keyring: columnKeys, tenants: () => allTenantIds(db), log: (o) => log(o), backfillIdentity: () => backfillIdentityState(db) });
@@ -102,6 +143,12 @@ deps.runtime.pool.startHealthChecks();
 // Spec 036 AC10 (M3): the preset sweeper runs once before the server accepts requests, then every 60 s.
 await deps.presets.sweep().catch((error: unknown) => log({ level: 'alert', event: 'preset.retire-sweep-failed', error: String(error).slice(0, 200) }));
 deps.presets.startSweeper();
+// Spec 038 design 4: every trial runner assignment from before this process is recycled (supervisor-confirmed),
+// in the background so an unreachable runner never blocks the start; then idle / poll / reconcile loops.
+if (config.plugins !== undefined) {
+  void runnerPool.recycleAllTrial().catch((error: unknown) => log({ level: 'alert', event: 'plugin.startup-recycle-failed', error: String(error).slice(0, 200) }));
+  runnerPool.start();
+}
 deps.sessions.startSweeper();
 deps.approvals.startSweeper();
 // Spec 017: grant expiry and break-glass ends every 60 s (access already ends by database time; this only tidies up).
@@ -120,6 +167,7 @@ const shutdown = () =>
     .then(() => internal.close())
     .then(() => deps.sessions.stopSweeper())
     .then(() => deps.approvals.stopSweeper())
+    .then(() => runnerPool.stop())
     .then(() => clearInterval(accessSweeper))
     .then(() => stopDekMaintenance())
     .then(() => deps.runtime.pool.shutdown())

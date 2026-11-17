@@ -24,6 +24,21 @@ export interface ToolDescriptor {
   identifiers?: Record<string, string>;
   /** Top-level parameters accepting handles → entity type; only these are resolved (spec 012). */
   handleParams?: Record<string, string>;
+  /** Spec 038: a plugin tool — which runner serves it and what it binds (never part of the PDP input). */
+  plugin?: PluginToolRef;
+}
+
+/** Where a plugin tool runs (spec 038 design 5): one assignment of a tenant-pinned runner. */
+export interface PluginToolRef {
+  pluginId: string;
+  runnerId: string;
+  tenantId: string;
+  spaceId: string;
+  bundleHash: string;
+  /** Trial entry: visible only to sessions binding this draft; otherwise the published version. */
+  trial: boolean;
+  draftId?: string;
+  versionId?: string;
 }
 
 export type DecisionKind = 'allow' | 'redact' | 'deny' | 'needs_approval';

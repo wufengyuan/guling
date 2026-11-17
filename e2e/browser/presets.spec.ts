@@ -91,6 +91,9 @@ test('REQ-FAC-001 / REQ-FAC-002 Agent 工厂：草稿 → 试跑 → 提交 → 
   await memberInput.press('Enter');
   await expect(member.getByTestId('reply').first()).toContainText('收到');
 
+  // The nonprod host is pinned to one tenant while trial instances run (R92): close the author's trial session so
+  // other tenants (stack:fault, another e2e tenant) are not blocked for the session's lifetime.
+  for (const x of (await (await page.request.get('/api/sessions')).json()) as { id: string; status: string; trial?: boolean }[]) if (x.trial === true && x.status === 'active') await page.request.delete(`/api/sessions/${x.id}`);
   await memberContext.close();
   await reviewerContext.close();
   expect(memberViolations, 'CSP 违规').toEqual([]);

@@ -1,0 +1,201 @@
+openapi: 3.1.0
+info:
+  title: 古灵插件运行容器（plugin-runner）
+  version: 0.1.0
+  description: |
+    插件运行容器（规格 038 设计第 3 节，ADR-0043）。受信的运行器在容器内调用 `runsc`，为每次 `tools/list` / `tools/call` 启动一个新的
+    无网络 gVisor 沙箱。每个运行容器独占一个 internal 网络（`plugin-t1` / `plugin-t2` / `plugin-p1` / `plugin-p2`），只有它自己监听；
+    server 与 data-plane 只出站。
+
+    两个监听：
+    - 控制接口 `:7171`（只供 server）：`/healthz`、`/state`、`/load`、`/recycle`。除 `/healthz` 外须带本运行容器自己的控制密钥
+      `Authorization: Bearer <控制密钥>`（每个运行容器一份，OpenBao `platform/server/plugin-runner/<id>`；运行器启动时从密钥文件只读取一次）。
+    - MCP 接口 `:8080`（只供 data-plane）：`POST /mcp`（MCP Streamable HTTP，无状态，JSON 响应）。
+
+    运行器自报的 `bootNonce` 与 `/state` 只作诊断：重启、残留、实例标识与租户固定的解除只认外部监督进程的 `Verdict`（`plugin-supervisor.yaml`）。
+    错误统一为 `{ code, message }`，`message` 为中文固定文本，从不回显插件输出、源码或令牌。
+servers:
+  - url: http://plugin-runner-t1:7171
+    description: 控制接口（server）
+  - url: http://plugin-runner-t1:8080
+    description: MCP 接口（data-plane）
+security:
+  - controlKey: []
+paths:
+  /healthz:
+    get:
+      operationId: getRunnerHealth
+      x-req: [REQ-FAC-004]
+      description: 存活检查（控制接口），不需认证，只返回 `{ ok }`。
+      security: []
+      responses:
+        '200':
+          description: 存活
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: false, required: [ok], properties: { ok: { type: boolean } } }
+  /state:
+    get:
+      operationId: getRunnerState
+      x-req: [REQ-FAC-004, NFR-SEC-001]
+      description: 运行器状态（只作诊断与启用前提判定；重启判定以监督进程为准）。
+      responses:
+        '200':
+          description: 状态
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunnerState' }
+        '401': { $ref: '#/components/responses/Error' }
+  /load:
+    post:
+      operationId: loadPlugin
+      x-req: [REQ-FAC-004, REQ-TEN-002]
+      summary: 加载源码包并固定租户（每次启动只接受一次）
+      description: |
+        校验杂凑与源码包规则，固定租户与插件 uuid，把源码写到 `/run/plugin/src`（只读），以一次 `list` 沙箱验证可加载（≤ 20 秒）并把清单缓存在内存中。
+        已加载 409 `already-loaded`；源码包不合规则或杂凑不符 400 `bundle-invalid`；沙箱不可用（`/state.sandbox` 不是 `gvisor`）503 `not-ready`；
+        加载失败或超时 422 `load-failed`（固定原因，随后运行器退出，由 `restart: always` 换成新容器）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoadRequest' }
+      responses:
+        '200':
+          description: 已加载
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [bootNonce, ready]
+                properties:
+                  bootNonce: { type: string, description: 本次启动的随机值（只作诊断） }
+                  ready: { type: boolean, enum: [true] }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /recycle:
+    post:
+      operationId: recycleRunner
+      x-req: [REQ-FAC-004, REQ-TEN-002]
+      summary: 回收（立即退出）
+      description: |
+        返回后运行器以非零码退出，容器由 `restart: always` 换成新的（tmpfs 与两个卷清空，租户解除固定）。是否生效由监督进程观察到实例标识改变且 `clean` 确认。
+        server 只在 data-plane 的 `evictPluginRunner` 确认之后调用。
+      responses:
+        '202':
+          description: 即将退出
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: false, required: [recycling], properties: { recycling: { type: boolean, enum: [true] } } }
+        '401': { $ref: '#/components/responses/Error' }
+  /mcp:
+    post:
+      operationId: pluginMcp
+      x-req: [REQ-FAC-004, REQ-DP-003, NFR-SEC-001]
+      summary: MCP Streamable HTTP（`initialize`、`tools/list`、`tools/call`；监听 :8080，只供 data-plane）
+      security:
+        - serviceToken: []
+      description: |
+        令牌（`Authorization: Bearer`）：Ed25519 服务令牌，由 data-plane 签发，有效期 60 秒，运行器以总线公钥校验：
+        - `aud` = 已加载插件的 uuid，`sub` = `data-plane`；
+        - `runner` = 本运行容器 id（`RUNNER_ID`），`bundle` = 已加载源码包杂凑，`tenantId` = 固定的租户；
+        - `typ` 为 `catalog`（`initialize` / `tools/list`）或 `connector`（`tools/call`，另带绑定的工具名，须与请求一致）。
+        任一不符 401。令牌从不进入沙箱的输入、环境或文件。
+
+        请求体 ≤ 32 KiB（超出 413），单个 JSON-RPC 请求，不支持批量。`initialize` / `tools/list` 返回加载时的清单，不含任何调用数据。
+        `tools/call` 每次新建一个沙箱（stdout ≤ 256 KiB，10 秒超时），调用前与调用后各核对一次残留；有残留或未加载时 503 `not-ready`。
+        插件失败以 MCP 工具结果 `isError: true` 返回固定文本。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [jsonrpc, method]
+              properties:
+                jsonrpc: { type: string, enum: ['2.0'] }
+                id: { oneOf: [{ type: string }, { type: integer }] }
+                method: { type: string, enum: [initialize, notifications/initialized, tools/list, tools/call] }
+                params: { type: object }
+      responses:
+        '200':
+          description: JSON-RPC 响应
+          content:
+            application/json:
+              schema: { type: object }
+        '202': { description: 通知已接受（无响应体） }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    controlKey: { type: http, scheme: bearer, description: 本运行容器自己的控制密钥（每个运行容器一份，≥ 32 字节） }
+    serviceToken: { type: http, scheme: bearer, bearerFormat: JWT, description: data-plane 签发的 Ed25519 服务令牌（aud = 插件 uuid） }
+  responses:
+    Error:
+      description: |
+        错误。`code`：`unauthorized`（401）、`already-loaded`（409）、`bundle-invalid`（400）、`load-failed`（422）、`not-ready`（503）、
+        `too-large`（413）、`bad-request`（400）。`message` 为中文固定文本。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, enum: [unauthorized, already-loaded, bundle-invalid, load-failed, not-ready, too-large, bad-request] }
+        message: { type: string, description: 中文固定文本 }
+    RunnerState:
+      type: object
+      additionalProperties: false
+      required: [runnerId, class, bootNonce, sandbox, userns, tenantId, loaded, rootLimits, keyCheck]
+      properties:
+        runnerId: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,62}$' }
+        keyCheck: { type: string, enum: [strict, shape], description: 控制密钥文件的检查模式（RUNNER_KEY_CHECK）：strict（uid 0、0400）；shape（只检查形态，compose 开发形态）；server 只在 GULING_ALLOW_DEV_PLUGIN_HOST=1 时使用 shape 的运行容器 }
+        rootLimits: { type: string, enum: [strict, supervised], description: 运行容器 cgroup 上限的保护方式：strict（nsdelegate 或改写得 EPERM）；supervised（只由监督进程 limitsMatch 核对，只允许试跑类别的开发形态；server 只在 GULING_ALLOW_DEV_PLUGIN_HOST=1 时使用这样的运行容器） }
+        class: { type: string, enum: [trial, production] }
+        bootNonce: { type: string, description: 本次启动的随机值（只作诊断，不作重启判定） }
+        sandbox: { type: string, enum: [gvisor, unavailable], description: 运行时加固自检、cgroup 委派与 runsc 自检全部通过为 gvisor，否则 unavailable（不再接受 load） }
+        sandboxReason: { type: string, description: 不可用时的固定原因代码（如 hardening、cgroup、runsc-version、probe） }
+        userns: { type: string, enum: [remapped, host, unknown], description: /proc/self/uid_map 的读数（只作诊断；判定依据是安装前检查） }
+        tenantId: { oneOf: [{ type: string, format: uuid }, { type: 'null' }], description: 固定的租户（未加载为 null） }
+        loaded:
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [pluginId, pluginName, bundleHash]
+              properties:
+                pluginId: { type: string, format: uuid }
+                pluginName: { type: string, pattern: '^p-[a-z][a-z0-9-]{1,28}$' }
+                bundleHash: { type: string, pattern: '^[0-9a-f]{64}$' }
+    LoadRequest:
+      type: object
+      additionalProperties: false
+      required: [tenantId, pluginId, pluginName, bundle, bundleHash]
+      properties:
+        tenantId: { type: string, format: uuid }
+        pluginId: { type: string, format: uuid, description: 插件 uuid（MCP 令牌的 aud） }
+        pluginName: { type: string, pattern: '^p-[a-z][a-z0-9-]{1,28}$' }
+        bundle:
+          type: object
+          additionalProperties: false
+          description: 源码包（同 internal.yaml 的 PluginBundle）
+          required: [format, name, files]
+          properties:
+            format: { type: integer, enum: [1] }
+            name: { type: string, pattern: '^p-[a-z][a-z0-9-]{1,28}$' }
+            files:
+              type: object
+              minProperties: 1
+              maxProperties: 64
+              propertyNames: { pattern: '^src/[a-z0-9_-]+(/[a-z0-9_-]+)*\.ts$', maxLength: 200 }
+              additionalProperties: { type: string, maxLength: 262144 }
+        bundleHash: { type: string, pattern: '^[0-9a-f]{64}$' }

@@ -1,0 +1,14 @@
+{
+  "name": "p-template",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "古灵连接器插件（由 pnpm plugin:new 生成；只用合成数据）",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@guling/mcp-kit": "workspace:*",
+    "zod": "4.1.12"
+  }
+}

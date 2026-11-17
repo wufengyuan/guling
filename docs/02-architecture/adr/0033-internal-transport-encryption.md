@@ -148,3 +148,7 @@ amends: [ADR-0014, ADR-0018, ADR-0020, ADR-0024, ADR-0030, ADR-0031]
 - 2026-11-15 按安全复审修订：edge 与 runtime-host 证书改由 `guling-cert-auto` 自动续期；ADR-0014 修订文本更正——内部 CA 为全部身份签发，防护来自 DSH 按固定名称校验。
 - 2026-11-15 按安全审查修订：按名称身份与 `allow_ip_sans=false`（四）；B / C 类吊销与 CRL、`guling-cert-renew`（三、三之二）；覆盖判定与监听扫描（八）；多节点须 `wireguard-native`（九，ADR-0030 修订文本相应改写）。
 - 2026-11-15 按文档审查修订：增加"对既有 ADR 的修订"（ADR-0014 / 0018 / 0020 / 0024 / 0030 / 0031 的引用文本），`amends` 同步；runtime-host 日志改由 server 经 mTLS 拉取。
+
+## 修订（ADR-0043，规格 038，2026-11-16）
+
+- 新增的三类明文连接（server → 插件运行容器控制接口、data-plane → 运行器 MCP、server / data-plane → 监督进程）交接给 4.12（改为 mTLS 后控制密钥文件退出）。

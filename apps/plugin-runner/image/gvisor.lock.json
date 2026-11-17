@@ -1,0 +1,32 @@
+{
+  "comment": "gVisor runsc for the plugin runner image (spec 038 design 3 \"runsc 的供应链\"; spec 034 design 5). Installed from the signed apt repository: the key file gvisor-archive-key.asc must have exactly this fingerprint (compared on 2026-11-16 between https://gvisor.dev/archive.key and keyserver.ubuntu.com), apt verifies the InRelease signature and package hashes, and the build compares the .deb SHA-512 with the value below. Upgrades change this file only and are reviewed.",
+  "version": "release-20261102.0",
+  "package": "runsc",
+  "packageVersion": "20261102.0",
+  "repository": {
+    "url": "https://storage.googleapis.com/gvisor/releases",
+    "suite": "20261102",
+    "component": "main",
+    "keyFile": "gvisor-archive-key.asc",
+    "keyFingerprint": "6F1DF85E3A71C24918E727D56FC6D554E32BD943"
+  },
+  "debs": {
+    "arm64": {
+      "url": "https://storage.googleapis.com/gvisor/releases/pool/20261102.0/binary-arm64/runsc.deb",
+      "size": 71685962,
+      "sha512": "2031b265d6e092d128bcdb116dc75e50797623ac15cd374e89334a0030bdd6774cc35078eca8b294f898b47bfa245bd7b01a48799e8e64089aaad9a4857298f0"
+    },
+    "amd64": {
+      "url": "https://storage.googleapis.com/gvisor/releases/pool/20261102.0/binary-amd64/runsc.deb",
+      "size": 77938940,
+      "sha512": "3017aa3fed850e460c7a4d04cdc52c0e8e51b662a94e3503bd98b95d296936025c924b1560af0f20082016bce197992b170a16dc9bfd293225441d1e49234366"
+    }
+  },
+  "releaseTarballs": {
+    "comment": "Same release as spec 034 E1 / spec 038 E1 (integrity only, not used by the build).",
+    "aarch64": {
+      "url": "https://storage.googleapis.com/gvisor/releases/release/20261102.0/aarch64/gvisor.tar.bz2",
+      "sha512": "574b5775b4417618f63c8506e6bb237e370df85722832a5d0c3831382155e55e59d4cfa993a1e9bbe1b1cf04346ffd48b20aaa879c6ed9a52c680f762fd19980"
+    }
+  }
+}

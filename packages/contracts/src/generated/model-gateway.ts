@@ -63,7 +63,8 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: never;
     responses: {
-        /** @description 错误。`code`：`invalid_credential`（401；旧格式凭据 `glm_` 另附 `reason: legacy-token`，实例须重启以取得 `glm3_`）、
+        /** @description 错误。`code`：`invalid_credential`（401；旧格式凭据 `glm_` 另附 `reason: legacy-token`，实例须重启以取得 `glm3_`；
+         *     监听类别与实例类别不一致也是此码，不另附原因）、`instance-busy`（429：非生产实例的并发超过上限）、
          *     `egress_denied` / `egress_check_failed`（403，前者附 `rules`）、`model_not_found`（404）、`invalid_request`（400）、
          *     `request_too_large`（413）、`backend_error`（502；后端重定向不跟随，也按此返回）、`key_unavailable`（503：模型密钥不可用——
          *     OpenBao 中不存在、不可读或路径不属于本租户）/ `backend_unavailable`（503）、`internal_error`（500）。
@@ -181,6 +182,7 @@ export interface operations {
             404: components["responses"]["Error"];
             405: components["responses"]["Error"];
             413: components["responses"]["Error"];
+            429: components["responses"]["Error"];
             500: components["responses"]["Error"];
             502: components["responses"]["Error"];
             503: components["responses"]["Error"];

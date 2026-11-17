@@ -10,10 +10,11 @@ import { InstancesPage } from './InstancesPage.tsx';
 import { MembersPage } from './MembersPage.tsx';
 import { ModelsPage } from './ModelsPage.tsx';
 import { PresetsPage } from './PresetsPage.tsx';
+import { PluginsPage } from './PluginsPage.tsx';
 import { SpacesPage } from './SpacesPage.tsx';
 import { TenantSettingsPage } from './TenantSettingsPage.tsx';
 
-type Page = 'members' | 'spaces' | 'grants' | 'models' | 'presets' | 'instances' | 'tenant' | 'audit' | 'break-glass';
+type Page = 'members' | 'spaces' | 'grants' | 'models' | 'presets' | 'plugins' | 'instances' | 'tenant' | 'audit' | 'break-glass';
 
 /** Spec 007 AC1: menu by role (display only — the server decides every request). Loaded lazily. */
 export default function ConsoleApp({ me }: { me: Me }) {
@@ -30,6 +31,7 @@ export default function ConsoleApp({ me }: { me: Me }) {
     ...(access.admin || owner ? [{ key: 'models' as const, label: '模型目录' }] : []),
     // Spec 036: review and retire agents (presets).
     ...(access.admin || owner ? [{ key: 'presets' as const, label: 'Agent 审核' }] : []),
+    ...(access.admin || owner ? [{ key: 'plugins' as const, label: '插件' }] : []),
     ...(access.admin ? [{ key: 'instances' as const, label: '内核实例' }] : []),
     ...(access.admin ? [{ key: 'tenant' as const, label: '租户设置' }] : []),
     ...(access.auditor ? [{ key: 'audit' as const, label: '审计' }] : []),
@@ -63,6 +65,7 @@ export default function ConsoleApp({ me }: { me: Me }) {
         {page === 'spaces' ? <SpacesPage isAdmin={access.admin} ownedSpaces={access.ownedSpaces} /> : null}
         {page === 'models' ? <ModelsPage canManage={access.admin} tenantId={me.tenantId} /> : null}
         {page === 'presets' ? <PresetsPage isAdmin={access.admin} ownedSpaces={access.ownedSpaces} /> : null}
+        {page === 'plugins' ? <PluginsPage isAdmin={access.admin} ownedSpaces={access.ownedSpaces} /> : null}
         {page === 'instances' ? <InstancesPage /> : null}
         {page === 'tenant' ? <TenantSettingsPage canEdit={access.retentionEditor} /> : null}
         {page === 'audit' ? <AuditPage canExport={access.exporter} showRetention={access.retentionReader} /> : null}

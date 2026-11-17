@@ -24,3 +24,6 @@ __pycache__/
 
 # 临时工作区（实验、git worktree）
 .tmp/
+
+# 开发者本机的插件工作目录（pnpm plugin:new 生成；规格 038）
+/plugins/

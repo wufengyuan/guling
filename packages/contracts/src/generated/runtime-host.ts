@@ -11,10 +11,32 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 存活检查，不需认证，不暴露实例信息。 */
+        /** @description 存活检查，不需认证，不暴露实例信息。`class` 由 server 核对（与配置的宿主类别不一致即不使用）；`bootNonce` 每次启动随机生成，只作诊断（重启判定以监督进程为准）。 */
         get: operations["getHealth"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/host/recycle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 回收非生产宿主（换租户前，规格 038 AC14）
+         * @description 只在 `HOST_CLASS=nonprod` 时启用，否则 404。没有运行中的实例时返回 202，随后宿主进程退出，由重启策略拉起；有实例时 409 `instances-running`。
+         *     是否已重启、是否只剩基线进程，由 `runtime-dsh-np-sup` 的 `Verdict`（实例标识改变且 `clean`）确认，server 之后才为新租户启动实例。
+         *
+         */
+        post: operations["recycleHost"];
         delete?: never;
         options?: never;
         head?: never;
@@ -120,6 +142,11 @@ export interface components {
         Exit: {
             code: number | null;
             signal: string | null;
+            /**
+             * @description 因宿主上限被终止时的上限名（非生产宿主：`rss` 常驻内存超过 `INSTANCE_MAX_RSS_MIB`，`stdout-rate` 输出速率超过 `INSTANCE_MAX_STDOUT_KIBPS`）；其他退出为 null 或不出现
+             * @enum {string|null}
+             */
+            limit?: "rss" | "stdout-rate" | null;
         };
         /** @description 与 packages/kernel-port 的 LaunchPlan 一致；路径相对实例根目录，`${INSTANCE_ROOT}` 由宿主替换。 */
         LaunchPlan: {
@@ -183,9 +210,38 @@ export interface operations {
                     "application/json": {
                         ok: boolean;
                         instances: number;
+                        /** @enum {string} */
+                        class: "production" | "nonprod";
+                        bootNonce: string;
                     };
                 };
             };
+        };
+    };
+    recycleHost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 即将退出 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        recycling: true;
+                    };
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
         };
     };
     listInstances: {

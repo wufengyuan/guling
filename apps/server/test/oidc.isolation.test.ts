@@ -90,7 +90,7 @@ beforeAll(async () => {
       hostSecret: '',
       modelGatewayUrl: sim.url,
       workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')),
-      ...busRuntime(testKeys(), { mcp: 1, dataPlaneInternal: 1, serverInternal: 1 }),
+      ...busRuntime(testKeys(), { mcp: 1, mcpNonprod: 1, dataPlaneInternal: 1, serverInternal: 1 }),
       toolBusUrl: tools.url,
       adapterFor: () => new FakeKernelAdapter(),
       oidc: { providers: [provider(A, 'preferred_username'), provider(B, 'email')], stateKey: randomBytes(32), subjectKey: randomBytes(32), allowInsecure: true },

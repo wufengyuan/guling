@@ -37,6 +37,30 @@ try {
 } catch {
   fail('handle master key in OpenBao is not 64 lowercase hex characters');
 }
+const mcpHostNp = env.MCP_HOST_NP;
+if (mcpHostNp !== undefined && (mcpHostNp === '' || mcpHostNp === (env.MCP_HOST ?? '127.0.0.1'))) fail('MCP_HOST_NP must be the kernel-np address, different from MCP_HOST');
+// Spec 038 design 5: PLUGIN_RUNNERS [{ id, mcp }] and PLUGIN_SUPERVISORS [{ runnerId, url }]; each supervisor's key
+// comes from OpenBao (platform/data-plane/plugin-supervisor/<runnerId>). Absent = no plugin tools.
+let plugins: { runners: { id: string; mcp: string }[]; supervisors: { runnerId: string; url: string; key: string }[] } | undefined;
+if (env.PLUGIN_RUNNERS !== undefined && env.PLUGIN_RUNNERS !== '') {
+  const runners = JSON.parse(env.PLUGIN_RUNNERS) as { id: string; mcp: string }[];
+  const sups = JSON.parse(env.PLUGIN_SUPERVISORS ?? '[]') as { runnerId: string; url: string }[];
+  const ids = new Set<string>();
+  for (const r of runners) {
+    if (typeof r.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(r.id) || ids.has(r.id)) fail(`PLUGIN_RUNNERS: invalid or duplicate id ${String(r.id)}`);
+    ids.add(r.id);
+    if (!/^http:\/\/[^/@]+\/mcp$/.test(String(r.mcp))) fail(`PLUGIN_RUNNERS: invalid mcp url for ${r.id}`);
+    if (!sups.some((s) => s.runnerId === r.id)) fail(`PLUGIN_SUPERVISORS: no supervisor for ${r.id}`);
+  }
+  const supervisors = [];
+  for (const s of sups) {
+    if (!ids.has(s.runnerId)) fail(`PLUGIN_SUPERVISORS: unknown runner ${s.runnerId}`);
+    const key = await platform(`data-plane/plugin-supervisor/${s.runnerId}`, 'secret');
+    if (key.length < 16) fail(`supervisor key for ${s.runnerId} is too short`);
+    supervisors.push({ runnerId: s.runnerId, url: s.url, key });
+  }
+  plugins = { runners, supervisors };
+}
 const dp = composeDataPlane(
   {
     db: { appUrl: databaseUrl, password: () => secrets.current('guling-dataplane'), onAuthFailure: () => secrets.refresh('guling-dataplane') },
@@ -45,17 +69,20 @@ const dp = composeDataPlane(
     signingKeyPem: await platform('data-plane/service-token', 'privateKeyPem'),
     serverPublicKeyPem: await platform('data-plane/peer-keys', 'serverPublicKeyPem'),
     mcp: { host: env.MCP_HOST ?? '127.0.0.1', port: Number(env.MCP_PORT ?? 8091) },
+    // Spec 038 design 8 / 9: the kernel-np listener (trial instances), same port, bound to the kernel-np address.
+    ...(mcpHostNp === undefined ? {} : { mcpNonprod: { host: mcpHostNp, port: Number(env.MCP_PORT ?? 8091) } }),
     internal: { host: env.INTERNAL_HOST ?? '127.0.0.1', port: Number(env.INTERNAL_PORT ?? 8092) },
     handleMasterKey,
     internalDomains,
     envelope: { columns: secrets.dekWrapper('columns'), handles: secrets.dekWrapper('handles') },
+    ...(plugins === undefined ? {} : { plugins }),
   },
   log,
 );
 // Spec 020: handles DEK maintenance (the data plane is the only creator of that series), before listening.
 const stopDekMaintenance = await startDekMaintenance({ keyring: dp.handleKeys, tenants: () => allTenantIds(dp.db), log });
-const { mcp, internal } = await dp.start();
-log({ event: 'data-plane.ready', mcp: mcp.url, internal: internal.url, tools: dp.catalog.list().map((t) => t.name) });
+const { mcp, mcpNonprod, internal } = await dp.start();
+log({ event: 'data-plane.ready', mcp: mcp.url, ...(mcpNonprod === undefined ? {} : { mcpNonprod: mcpNonprod.url }), internal: internal.url, tools: dp.catalog.list().map((t) => t.name) });
 const shutdown = () => {
   stopDekMaintenance();
   void dp.close().then(() => process.exit(0));

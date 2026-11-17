@@ -287,6 +287,10 @@ export interface paths {
          *     内核不支持按会话模型 409 `preset-route-unsupported`、内核未声明指令预算 409 `preset-instructions-unsupported`、链上说明合计超过预算减余量
          *     409 `preset-instructions-over-budget`、说明在渲染时未通过检查 409 `preset-content-blocked`。草稿：不是本人在该空间的草稿或已不持有作者角色 404
          *     `preset-not-found`，草稿检查不通过 400（同草稿接口），同时进行的试跑会话 ≤ 2 个（429 `preset-trial-limit`），试跑池不可用 503 `trial-unavailable`。
+         *     草稿插件（规格 038 AC6）：`pluginDraftIds`（1–3 个插件 id，取各插件的草稿）使会话成为试跑会话（`pool = trial`，非生产宿主，写操作不执行）；
+         *     每个草稿须属于该空间、调用者是作者且仍持有作者角色（否则 404 `plugin-not-found`），检查 `passed` 且杂凑等于当前源码包（否则 409 `plugin-check-required`）；
+         *     插件已停用 409 `plugin-retired`；没有空闲运行容器 503 `plugin-runner-unavailable`；插件功能停用 503 `plugins-unavailable`；
+         *     非生产宿主不可用或正为其他租户服务 503 `trial-unavailable`。可与 `presetDraftId` 同时使用，不能与已发布 `preset` 同时使用（400）。
          *      */
         post: operations["createSession"];
         delete?: never;
@@ -1097,6 +1101,276 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/spaces/{spaceId}/plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 本空间的插件（规格 038）。本空间 `developer` / `space_owner`（正式成员关系）、租户管理员与审计员（只有元数据）可读，否则 404 `plugin-not-found`。
+         *     每项带上线状态 `serving`：生产类别停用时已批准的插件为 `pending-capacity`（原因 `production-class-disabled`），没有空闲生产运行容器为
+         *     `pending-capacity`（`no-free-runner`），重载过多为 `suspended`（`reload-limit`），隔离前提不满足为 `unavailable`（`plugins-unavailable`）。
+         *      */
+        get: operations["listPlugins"];
+        put?: never;
+        /** @description 新建插件与它的空草稿（规格 038 AC3）：本空间正式成员关系中的 `developer` 或 `space_owner`（`plugin.author`；临时授权不带此角色），否则 404。
+         *     名称 `p-<slug>`（400 `plugin-name-invalid`），租户内唯一（409 `plugin-name-taken`）；每位作者每空间 ≤ 5 个（409 `plugin-limit`）。审计写入失败 503。
+         *      */
+        post: operations["createPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/plugins/{pluginId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 插件详情（权限同列表）。 */
+        get: operations["getPlugin"];
+        put?: never;
+        post?: never;
+        /** @description 删除从未发布的插件及其草稿（只限作者，他人 404）；同一事务把绑定该草稿的试跑会话置为待关闭，并按回收流程回收其运行容器（先移出目录）。
+         *     曾发布的插件不能删除（409 `plugin-published`，只能停用）；草稿已提交时 409 `plugin-draft-locked`。审计写入失败 503。
+         *      */
+        delete: operations["deletePlugin"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/plugins/{pluginId}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 停用插件（规格 038 AC10）：本空间 `space_owner` 或租户管理员（不得是作者；否则 404）。先移出目录并回收运行容器，绑定其草稿的试跑会话置为待关闭；
+         *     收回访问一定生效，审计以保存点写入，失败即告警（ADR-0016 的例外）。已停用时幂等。
+         *      */
+        post: operations["retirePlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/plugins/{pluginId}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 重新启用已暂停（`suspended`）或已停用（`retired`）的插件（权限同停用）：状态回到 `active`，清零重载计数，由对账循环重新上线。
+         *     已是 `active` 时幂等。审计写入失败 503。
+         *      */
+        post: operations["resumePlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/plugins/{pluginId}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 已发布版本（新到旧，不含源码）。作者、本空间 `developer` / `space_owner`、租户管理员可读，审计员只见元数据，否则 404。 */
+        get: operations["listPluginVersions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/plugins/{pluginId}/versions/{versionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 一个已发布版本，含源码包全文（权限同版本列表；审计员不含源码）。 */
+        get: operations["getPluginVersion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/plugins/{pluginId}/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 本人插件的草稿（含源码包与检查结果）。他人（含空间负责人、租户管理员、平台管理员）一律 404 `plugin-not-found`；审核人经审核接口读取已提交的草稿。 */
+        get: operations["getPluginDraft"];
+        /** @description 上传源码包（`pnpm plugin:pack` 生成的 `*.gplugin.json` 内容），替换草稿的源码包并把检查状态重置为 `unchecked`（规格 038 AC3）。
+         *     请求体 ≤ 1.5 MiB（超出 413）。源码包按插件规则检查（400 `plugin-bundle-invalid`，`details` 为问题代码与位置；`name` 与插件不一致同此）。
+         *     草稿已提交时 409 `plugin-draft-locked`；插件已停用 409 `plugin-retired`。只限作者，他人 404。已开的试跑会话继续使用快照中的杂凑。审计写入失败 503。
+         *      */
+        put: operations["putPluginDraft"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/plugins/{pluginId}/draft/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 检查当前源码包（规格 038 AC4，同步，≤ 60 秒）：取一个空闲的试跑运行容器加载草稿，data-plane 列出工具并按插件规则检查；
+         *     结果（清单、清单杂凑、问题、提示项）与源码包杂凑一起写回草稿，同一事务写审计。加载失败、超时或进程异常时状态为 `failed`，原因为固定文本，
+         *     不回显插件输出。还没有源码包 409 `plugin-check-required`；草稿已提交 409 `plugin-draft-locked`；没有空闲运行容器 503 `plugin-runner-unavailable`；
+         *     插件功能停用 503 `plugins-unavailable`。只限作者，他人 404。
+         *      */
+        post: operations["checkPluginDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/plugins/{pluginId}/draft/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 提交审核（规格 038 AC10）：`bundleHash` 须等于当前源码包（409 `plugin-hash-mismatch`），检查 `passed` 且针对该杂凑（409 `plugin-check-required`），
+         *     `syntheticOnly` 必须为 true（作者声明只含合成或参考数据）。只有 `editing` 可提交（409 `plugin-draft-locked`）；插件已停用 409 `plugin-retired`。
+         *     只限作者，他人 404。审计写入失败 503。
+         *      */
+        post: operations["submitPluginDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/plugins/{pluginId}/draft/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 撤回已提交的草稿，回到 `editing`；不是 `submitted` 时 409 `plugin-draft-locked`。只限作者，他人 404。审计写入失败 503。 */
+        post: operations["withdrawPluginDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/plugin-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 待审核的插件草稿（只列 `submitted`、作者不是本人）。审核人：本空间非作者的在职 `space_owner`（正式成员关系）；本空间只有一名负责人且他就是作者时，
+         *     由租户管理员审核（`fallback: true`，审核人不得是作者）。不合格 404 `plugin-not-found`。
+         *      */
+        get: operations["listPluginReviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/plugin-reviews/{pluginId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 审核详情（规格 038 AC10）：全部源码（纯文本，界面以 `\u` 转义显示不可见字符）、工具清单、检查结果与提示项、当前发布版本的源码包（逐文件差异的基准）、
+         *     作者的合成数据声明。审核人不合格或不是 `submitted` 时 404。
+         *      */
+        get: operations["getPluginReview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/plugin-reviews/{pluginId}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 批准并发布（规格 038 设计第 7 节）：一个事务中锁定草稿行与插件行后复核——状态为 `submitted`（409 `plugin-draft-locked`）、`bundleHash` 等于请求值与检查所针对的杂凑
+         *     （409 `plugin-hash-mismatch`）、检查 `passed`（409 `plugin-check-required`）、审核人仍合格且不是作者（404）、作者仍持有作者角色（409）、插件未停用
+         *     （409 `plugin-retired`）。写入不可变版本（以写入行重算杂凑，不等即回滚）、更新当前版本指针，草稿回到 `editing`；审计失败即整体回滚（503）。
+         *     上线由对账循环完成（见 `Plugin.serving`）。
+         *      */
+        post: operations["approvePluginDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spaces/{spaceId}/plugin-reviews/{pluginId}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 退回草稿（回到 `editing`，带意见 ≤ 500 字，只对作者与审核人可见）。不是 `submitted` 时 409 `plugin-draft-locked`；审核人不合格 404。审计写入失败 503。 */
+        post: operations["rejectPluginDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1262,6 +1536,169 @@ export interface components {
             spaceInstructions?: string;
             /** @description 详情才有：当前租户说明（并列显示） */
             tenantInstructions?: string;
+        };
+        /** @description 插件名称 p-<slug>（租户内唯一） */
+        PluginName: string;
+        /** @description 源码包或清单杂凑（SHA-256，规范 JSON，十六进制） */
+        PluginHash: string;
+        /** @description 源码包（`*.gplugin.json`，`pnpm plugin:pack` 生成；规格 038 AC2）。只有 `src/**\/*.ts`，必须有 `src/main.ts`；1–64 个文件，总计 ≤ 1 MiB，单个文件 ≤ 256 KiB；
+         *     合法 UTF-8、不含 NUL、每行 ≤ 1000 个字符、不含双向控制字符与零宽或不可见字符；静态导入只允许相对路径、`@guling/mcp-kit/plugin`、`zod` 与内置模块允许清单。
+         *     Schema 只约束形态，其余规则由服务端检查（400 `plugin-bundle-invalid`）。没有入口脚本、技能、挂载或任何 DSH 配置字段（REQ-KER-005）。
+         *      */
+        PluginBundle: {
+            /** @enum {integer} */
+            format: 1;
+            name: components["schemas"]["PluginName"];
+            files: {
+                [key: string]: string;
+            };
+        };
+        /** @description 插件的一个工具声明（加载时由沙箱内 `tools/list` 得出；只读、≤ L2、无标识与句柄参数） */
+        PluginToolManifest: {
+            /** @description 工具名 */
+            name: string;
+            /** @description 工具总线名 `<插件名>_<工具名>`（写入角色白名单时使用） */
+            busName: string;
+            title: string;
+            description: string;
+            /** @enum {string} */
+            kind: "read";
+            /** @enum {string} */
+            level: "L0" | "L1" | "L2";
+            /** @description 参数的 JSON Schema */
+            inputSchema: Record<string, never>;
+            /** @description 结构化结果的 JSON Schema（可选） */
+            outputSchema?: Record<string, never>;
+        };
+        PluginProblem: {
+            /** @description 固定问题代码（如 tool-not-read-only、level-too-high、identifiers-declared、too-many-tools、load-failed、load-timeout） */
+            code: string;
+            /** @description 涉及的工具名（若有） */
+            tool?: string;
+            /** @description 中文原因（固定文本，不回显插件输出） */
+            message: string;
+        };
+        PluginAdvisory: {
+            /** @description 提示项代码（dynamic-import、eval、function-constructor、process、global-this、base64-blob、data-block） */
+            code: string;
+            file: string;
+            line: number;
+            message: string;
+        };
+        /** @description 草稿最近一次检查（规格 038 AC4）；只有 `passed` 且 `bundleHash` 等于当前源码包时才能试跑或提交 */
+        PluginCheck: {
+            /** @enum {string} */
+            status: "unchecked" | "checking" | "passed" | "failed";
+            /** @description 检查所针对的源码包杂凑 */
+            bundleHash: components["schemas"]["PluginHash"] | null;
+            /** @description 检查所针对的杂凑等于当前源码包 */
+            current?: boolean;
+            manifest: components["schemas"]["PluginToolManifest"][];
+            manifestHash: components["schemas"]["PluginHash"] | null;
+            problems: components["schemas"]["PluginProblem"][];
+            advisories: components["schemas"]["PluginAdvisory"][];
+            checkedAt: string | null;
+        };
+        /** @description 已发布插件的上线状态（控制台"插件"页）：`online` 已在生产运行容器上收录；`pending-capacity` 等待上线（原因 `production-class-disabled`：生产类别运行容器
+         *     在 T001b 之前停用；`no-free-runner`：没有空闲的生产运行容器）；`suspended` 已暂停（原因 `reload-limit`：10 分钟内重载 ≥ 3 次）；`retired` 已停用；
+         *     `unpublished` 从未发布；`unavailable` 插件功能停用（原因 `plugins-unavailable`）。
+         *      */
+        PluginServing: {
+            /** @enum {string} */
+            state: "online" | "pending-capacity" | "suspended" | "retired" | "unpublished" | "unavailable";
+            reason: ("production-class-disabled" | "no-free-runner" | "reload-limit" | "plugins-unavailable") | null;
+        };
+        Plugin: {
+            id: components["schemas"]["Id"];
+            spaceId: components["schemas"]["Id"];
+            name: components["schemas"]["PluginName"];
+            title: string;
+            description: string;
+            /** @enum {string} */
+            status: "active" | "suspended" | "retired";
+            suspendedReason?: string | null;
+            currentVersion: null | {
+                id: components["schemas"]["Id"];
+                version: number;
+                /** Format: date-time */
+                approvedAt: string;
+            };
+            serving: components["schemas"]["PluginServing"];
+            /** @description 调用者是作者 */
+            mine: boolean;
+            /**
+             * @description 只对作者返回
+             * @enum {string}
+             */
+            draftState?: "editing" | "submitted";
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        PluginDraft: {
+            id: components["schemas"]["Id"];
+            pluginId: components["schemas"]["Id"];
+            /** @enum {string} */
+            state: "editing" | "submitted";
+            /** @description 当前源码包（尚未上传为 null） */
+            bundle: components["schemas"]["PluginBundle"] | null;
+            bundleHash: components["schemas"]["PluginHash"] | null;
+            /** @description 文件数 */
+            files: number;
+            /** @description 源码总字节数 */
+            bytes: number;
+            check: components["schemas"]["PluginCheck"];
+            syntheticOnly: boolean;
+            /** @description 退回意见 */
+            reviewNote: string | null;
+            submittedAt: string | null;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        PluginVersion: {
+            id: components["schemas"]["Id"];
+            pluginId: components["schemas"]["Id"];
+            name: components["schemas"]["PluginName"];
+            version: number;
+            bundleHash: components["schemas"]["PluginHash"];
+            manifest: components["schemas"]["PluginToolManifest"][];
+            manifestHash: components["schemas"]["PluginHash"];
+            /** @description 由租户管理员兜底审核 */
+            fallback: boolean;
+            /** Format: date-time */
+            approvedAt: string;
+            /** @description 只在 getPluginVersion 中返回（审计员不含） */
+            bundle?: components["schemas"]["PluginBundle"];
+        };
+        PluginReview: {
+            pluginId: components["schemas"]["Id"];
+            draftId: components["schemas"]["Id"];
+            spaceId: components["schemas"]["Id"];
+            name: components["schemas"]["PluginName"];
+            title: string;
+            /**
+             * @description 首次发布或更新已发布插件
+             * @enum {string}
+             */
+            kind: "new" | "update";
+            /** @description 提交时的杂凑（批准须带它） */
+            bundleHash: components["schemas"]["PluginHash"];
+            /** @description 作者的合成数据声明 */
+            syntheticOnly: boolean;
+            /** Format: date-time */
+            submittedAt: string;
+            /** @description 审核人为兜底的租户管理员 */
+            fallback: boolean;
+            /** @description 详情才有：全部源码 */
+            bundle?: components["schemas"]["PluginBundle"];
+            /** @description 详情才有：清单、问题与提示项 */
+            check?: components["schemas"]["PluginCheck"];
+            /** @description 详情才有：当前发布版本（差异基准；首次发布为 null） */
+            current?: null | {
+                version: number;
+                bundle: components["schemas"]["PluginBundle"];
+            };
         };
         ModelName: string;
         SpaceConfig: {
@@ -1454,8 +1891,14 @@ export interface components {
             presetTitle: string | null;
             /** @description 绑定的发布版本号；草稿试跑与默认为 null */
             presetRevision: number | null;
-            /** @description 草稿试跑会话（仅作者可见，写操作不执行） */
+            /** @description 试跑会话（绑定草稿 preset 或草稿插件；仅作者可见，在试跑池实例上，写操作不执行） */
             trial: boolean;
+            /** @description 试跑会话绑定的草稿插件（建会话时的快照，不可修改；规格 038 AC6）；不是插件试跑会话时没有此字段 */
+            pluginDrafts?: {
+                pluginId: components["schemas"]["Id"];
+                name: components["schemas"]["PluginName"];
+                bundleHash: components["schemas"]["PluginHash"];
+            }[];
         };
         /** @enum {string} */
         ApprovalStatus: "pending" | "answered" | "approved" | "rejected" | "expired" | "cancelled";
@@ -1496,6 +1939,11 @@ export interface components {
             activeSessions: number;
             /** @description 试跑池实例（ADR-0043，规格 036：只承载草稿试跑会话） */
             trial?: boolean;
+            /**
+             * @description 实例池（ADR-0043）：production 为空间实例；trial 为试跑池（非生产宿主）；release 留给发布流水线（6.3，暂未使用）
+             * @enum {string}
+             */
+            pool?: "production" | "release" | "trial";
         };
         Me: {
             member: components["schemas"]["Member"];
@@ -1615,6 +2063,8 @@ export interface components {
         DraftId: components["schemas"]["Id"];
         PresetId: components["schemas"]["Id"];
         BreakGlassId: components["schemas"]["Id"];
+        PluginId: components["schemas"]["Id"];
+        VersionId: components["schemas"]["Id"];
     };
     requestBodies: never;
     headers: never;
@@ -2159,6 +2609,8 @@ export interface operations {
                     /** @description 已发布 preset 名称；缺省或 default 为默认（与 presetDraftId 互斥） */
                     preset?: string;
                     presetDraftId?: components["schemas"]["Id"];
+                    /** @description 试跑的草稿插件（插件 id；规格 038 AC6） */
+                    pluginDraftIds?: components["schemas"]["Id"][];
                 };
             };
         };
@@ -3684,6 +4136,502 @@ export interface operations {
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listPlugins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 插件列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Plugin"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    createPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    name: components["schemas"]["PluginName"];
+                    title: string;
+                    description?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 已创建 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Plugin"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 插件 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Plugin"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    deletePlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已删除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    retirePlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已停用 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Plugin"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    resumePlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已重新启用 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Plugin"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listPluginVersions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 版本列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginVersion"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getPluginVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                pluginId: components["parameters"]["PluginId"];
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 版本 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginVersion"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getPluginDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 草稿 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginDraft"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    putPluginDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    bundle: components["schemas"]["PluginBundle"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已上传 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginDraft"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    checkPluginDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 检查已完成（结论见 `check.status`） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginDraft"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    submitPluginDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    bundleHash: components["schemas"]["PluginHash"];
+                    /** @enum {boolean} */
+                    syntheticOnly: true;
+                };
+            };
+        };
+        responses: {
+            /** @description 已提交 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginDraft"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    withdrawPluginDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已撤回 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginDraft"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listPluginReviews: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 审核列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginReview"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getPluginReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 审核详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginReview"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    approvePluginDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    bundleHash: components["schemas"]["PluginHash"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已发布的版本 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginVersion"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    rejectPluginDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: components["parameters"]["SpaceId"];
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    note: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 已退回 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             503: components["responses"]["Error"];
         };
     };

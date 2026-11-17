@@ -12,6 +12,7 @@ import { approleBindingCheck, authMembersCheck, openbaoPoliciesCheck, capabiliti
 import type { Check, CheckContext, CheckResult } from './check-types.ts';
 import { backfillIdentityCheck, envelopeCheck } from './envelope-checks.ts';
 import { presetCheckFor } from './preset-checks.ts';
+import { runnerLimitsCheck, runnerNetworkCheck, runtimeClassesCheck } from './plugin-checks.ts';
 
 export type { Check, CheckContext, CheckResult } from './check-types.ts';
 
@@ -631,6 +632,9 @@ export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessio
  * scan comes last so every credential the run produced has had the chance to leak.
  */
 export const FINAL_CHECKS: Check[] = [
+  runtimeClassesCheck,
+  runnerLimitsCheck,
+  runnerNetworkCheck,
   recoveryCheck,
   auditChainCheck,
   archiveProbeCheck,

@@ -273,3 +273,7 @@ REQ-OPS-004 要求"生产密钥全部在 KMS"。现状见规格 019 设计"现�
   - 对 ADR-0019 / 0020 / 0021 / 0023 的修订已写入各 ADR 的"补充"一节。
 - 2026-11-15 按实现审查修订（安全审查 L1 / L2）：运维策略不能写历史审计公钥（`platform/archiver/legacy-audit-keys` 只在根令牌仪式中写入，指纹与切换时间钉住，历史公钥只验证切换前的检查点）；检查点签名密钥的 `config` 只允许 `min_encryption_version`。
 - 2026-11-15 写入 ADR-0025 的修订（"补充（2026-11-15，ADR-0025）"一节）；文件后端的条件改为 `NODE_ENV` 明确为 development / test。
+
+## 修订（ADR-0043，规格 038，2026-11-16）
+
+- 新平台密钥：`platform/server/runtime-host-np`、每个插件运行容器 `platform/server/plugin-runner/<id>`、每个监督进程 `platform/server/plugin-supervisor/<id>`（data-plane 副本 `platform/data-plane/plugin-supervisor/<id>`）；由 `stack:up` 生成并播种，读取策略沿用 `platform/data/server/*` 与 `platform/data/data-plane/*`；轮换为替换文件、重新播种并重启对应容器。

@@ -7,6 +7,9 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import type { ZodRawShape, z } from 'zod';
 import { IDENTIFYING_PARAM_WORDS, forbiddenTool, normaliseParamName, toolMetaProblem, undeclaredIdentifyingParamNames, type DataLevel, type ToolKind } from '@guling/core';
 import { TokenError, type ServiceTokenSigner, type VerifiedClaims } from '@guling/crypto';
+import { ToolFailure, type DefinedConnector } from './plugin.ts';
+
+export { ToolFailure };
 
 /** Who is calling: taken only from the verified service token (never from tool arguments). */
 export interface CallerContext {
@@ -44,7 +47,8 @@ export interface ConnectorDefinition {
   name: string;
   /** Verifies tokens signed by the tool bus (public key only). */
   verifier: ServiceTokenSigner;
-  tools: ConnectorTool[];
+  /** Written inline or taken from `defineConnector(...)`: `createConnector({ ...defineConnector(def), verifier })`. */
+  tools: readonly ConnectorTool[];
 }
 
 export const CONNECTOR_NAME = /^[a-z][a-z0-9-]{1,30}$/;
@@ -106,17 +110,6 @@ function contextOf(claims: VerifiedClaims): CallerContext | undefined {
 
 const toolError = (text: string) => ({ isError: true, content: [{ type: 'text' as const, text }] });
 
-/**
- * A failure the connector chooses to report (spec 011), e.g. "未找到患者". The text must be a fixed message: no
- * arguments, upstream errors or personal data. The bus shows it only when the tool's level is visible to the session.
- */
-export class ToolFailure extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ToolFailure';
-  }
-}
-
 function buildServer(def: ConnectorDefinition, claims: VerifiedClaims): McpServer {
   const server = new McpServer({ name: def.name, version: '0.1.0' });
   for (const t of def.tools) {
@@ -162,7 +155,10 @@ export interface RunningConnector {
   close(): Promise<void>;
 }
 
-export function createConnector(def: ConnectorDefinition): { listen(port?: number, host?: string): Promise<RunningConnector> } {
+// Overloads keep contextual typing for inline handlers (a union parameter would lose it).
+export function createConnector(def: ConnectorDefinition): { listen(port?: number, host?: string): Promise<RunningConnector> };
+export function createConnector(def: DefinedConnector & { verifier: ServiceTokenSigner }): { listen(port?: number, host?: string): Promise<RunningConnector> };
+export function createConnector(def: ConnectorDefinition | (DefinedConnector & { verifier: ServiceTokenSigner })): { listen(port?: number, host?: string): Promise<RunningConnector> } {
   const problems = definitionProblems(def);
   if (problems.length > 0) throw new Error(`invalid connector ${def.name}: ${problems.join('; ')}`);
   const http: Server = createServer((req, res) => {

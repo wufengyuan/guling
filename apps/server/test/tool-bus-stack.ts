@@ -15,6 +15,8 @@ export interface BusKeys {
 }
 export interface BusPorts {
   mcp: number;
+  /** Spec 038 design 8: the data plane's kernel-np MCP listener (trial instances). */
+  mcpNonprod: number;
   dataPlaneInternal: number;
   serverInternal: number;
 }
@@ -33,7 +35,7 @@ export async function freePort(): Promise<number> {
   return port;
 }
 
-export const busPorts = async (): Promise<BusPorts> => ({ mcp: await freePort(), dataPlaneInternal: await freePort(), serverInternal: await freePort() });
+export const busPorts = async (): Promise<BusPorts> => ({ mcp: await freePort(), mcpNonprod: await freePort(), dataPlaneInternal: await freePort(), serverInternal: await freePort() });
 
 /** The RuntimeConfig fields that point the server at the bus. */
 /**
@@ -66,6 +68,7 @@ export async function startBus(deps: ServerDeps, keys: BusKeys, ports: BusPorts,
     signingKeyPem: keys.dataPlane.privatePem,
     serverPublicKeyPem: keys.server.publicPem,
     mcp: { host: '127.0.0.1', port: ports.mcp },
+    mcpNonprod: { host: '127.0.0.1', port: ports.mcpNonprod },
     internal: { host: '127.0.0.1', port: ports.dataPlaneInternal },
     // The compose database has the local stack's key fingerprint registered: use the same key (spec 012).
     handleMasterKey: localHandleMasterKey(),

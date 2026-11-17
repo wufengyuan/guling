@@ -718,3 +718,4 @@ editing ──submit(AC1 + 规则)──▶ submitted ──approve──▶ pub
   - **L6**：`auth_tool_context` 从根会话（`coalesce(parent_session_id, session_id)`）取 `preset_kind` / `preset_tools`，执行者凭据（4.10 恢复后）继承父会话的收窄。
   - **L7**：原地恢复时，作者已失去角色的试跑会话、以及 `end_sessions_requested` 的 preset 的会话直接关闭（`trial-author-lost` / `preset-retired`），不重新签发凭据；命名测试 `REQ-FAC-002 原地恢复时不恢复作者已失去角色的试跑会话（安全审查 L7）`。
   - 文档：R84、R99 与本设计对齐（提示在审核页与运维文档，工作台没有说明编辑页）；"验收标准 → 测试"表改为实际文件。
+- 2026-11-16 注记（步骤 6.4，规格 038 T007 / T010 交付）：非生产运行时宿主 `runtime-dsh-np`（`kernel-np`、按租户固定、`POST /host/recycle`、外部监督进程 `runtime-dsh-np-sup` 确认重启）已交付；试跑池只在该宿主上启动，不回退到生产宿主。上文 M2、L4 与 R84 (d) 的过渡状态结束：配置了非生产宿主时 `TRIAL_MAX_INSTANCES` 缺省 2（只约束该宿主），未配置时为 0 且试跑一律 503 `trial-unavailable`；本地开发 compose 不再显式设置 `TRIAL_MAX_INSTANCES`。

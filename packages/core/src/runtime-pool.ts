@@ -4,6 +4,7 @@ import { withInstanceSecrets, type HarnessEvent, type KernelAdapter, type Kernel
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import { DomainError } from './errors.ts';
+import type { SupervisorClient } from './supervisor.ts';
 
 export type InstanceStatus = 'starting' | 'ready' | 'draining' | 'failed' | 'stopped';
 
@@ -24,6 +25,22 @@ export interface InstanceRecord {
 /** Routing dimension (ADR-0043): '' = space instances, 'trial' = the trial pool. */
 export type InstancePool = '' | 'trial';
 
+/** Runtime host class (ADR-0043 "非生产运行时宿主"): trial instances run only on non-production hosts. */
+export type HostClass = 'production' | 'nonprod';
+
+/** `trial` → nonprod; `''` and `release:<id>` → production; anything else is refused (never a silent default). */
+export function hostClassOf(pool: string): HostClass {
+  if (pool === 'trial') return 'nonprod';
+  if (pool === '' || /^release:[0-9a-z-]{1,64}$/.test(pool)) return 'production';
+  throw new DomainError('invalid', '实例池无效');
+}
+
+const classOfRecord = (r: Pick<InstanceRecord, 'trial'>): HostClass => (r.trial === true ? 'nonprod' : 'production');
+const trialUnavailable = () => new DomainError('unavailable', '试跑实例暂不可用，请稍后再试', { publicCode: 'trial-unavailable' });
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref());
+/** NFR-AVL-001: a nonprod `instance.remove-failed` is raised to an alert only after it persists this long. */
+const NONPROD_REMOVE_ALERT_MS = 10 * 60_000;
+
 export interface InstanceStore {
   insert(record: InstanceRecord): Promise<void>;
   setStatus(tenantId: string, id: string, status: InstanceStatus): Promise<void>;
@@ -42,18 +59,30 @@ export interface RuntimeLauncher {
   relaunch(host: string, instanceId: string, plan: LaunchPlan): Promise<StdioChannel>;
   /** Instance ids the host currently knows (startup reconciliation). */
   list(host: string): Promise<string[]>;
+  /**
+   * Non-production hosts only (`POST /host/recycle`, spec 038 design 8): the host process exits so its restart policy
+   * starts a fresh one. Rejects when the host refuses (409 instances-running, 404 on production hosts) or is unreachable.
+   */
+  recycle?(host: string): Promise<void>;
 }
 
 export interface KernelBinding {
   adapter: KernelAdapter;
   host: string;
+  /**
+   * The model gateway address instances on this host use (kernel-np listener for nonprod hosts). Absent: the profile's
+   * own address (production). Only the address differs between the two classes (REQ-KER-005).
+   */
+  modelGatewayUrl?: string;
 }
 
 export interface KernelRegistry {
-  /** Supported, configured kernel versions only. */
-  resolve(kernelVersion: string): KernelBinding | undefined;
+  /** Supported, configured kernel versions only, on a host of the class (default production). Never falls back. */
+  resolve(kernelVersion: string, hostClass?: HostClass): KernelBinding | undefined;
   productionVersion(): string;
   versions(): string[];
+  /** Every configured runtime host with its class (startup sweep, health lanes). */
+  hosts(): { host: string; hostClass: HostClass }[];
 }
 
 /** Notified when an instance fails, so sessions on it can be interrupted (credentials revoked). */
@@ -80,8 +109,16 @@ export interface PoolOptions {
   trialMaxInstances?: number;
   /** A trial instance without sessions this long is stopped and its directory (state included) removed (default 5 min). */
   trialIdleMs?: number;
-  /** After a trial instance is given up, its route is not restarted and refuses new sessions this long (default 5 min). */
+  /**
+   * After a trial instance is given up, its route is not restarted and refuses new sessions this long
+   * (NONPROD_CRASH_COOLDOWN_MINUTES, default 5 min).
+   */
   trialCooldownMs?: number;
+  /** Bound on one remote launch + connect (RUNTIME_LAUNCH_TIMEOUT_MS, default 60 s). */
+  launchTimeoutMs?: number;
+  /** How long to wait for the supervisor to observe a recycled nonprod host (default 30 s) and how often to ask. */
+  recycleTimeoutMs?: number;
+  recyclePollMs?: number;
 }
 
 interface Live {
@@ -134,13 +171,20 @@ export class RuntimePool {
   private readonly recoveryListeners: InstanceRecoveryListener[] = [];
   private readonly relaunchTimeoutMs: number;
   private readonly stableMs: number;
-  /** Removals that failed: retried every health round. */
-  private readonly pendingRemovals = new Map<string, { tenantId: string; host: string }>();
-  /** Hosts whose startup sweep could not list instances: retried every health round. */
+  /** Removals that failed: retried in their host's health lane. Nonprod failures alert only after 10 minutes. */
+  private readonly pendingRemovals = new Map<string, { tenantId: string; host: string; instanceClass: HostClass; since: number; alerted: boolean }>();
+  /** Hosts whose startup sweep could not list instances: retried in their host's health lane. */
   private readonly pendingSweeps = new Set<string>();
   /** Instances launched but not yet registered as live: a host sweep must spare them. */
   private readonly launching = new Set<string>();
-  private checking = false;
+  /** Per-host single flight (NFR-AVL-001): a hung host's lane never delays another host's health checks. */
+  private readonly checkingHosts = new Set<string>();
+  private readonly supervisors: ReadonlyMap<string, SupervisorClient>;
+  /** R92: the tenant each nonprod host is pinned to, with the supervisor-observed instance id of the host. */
+  private readonly pins = new Map<string, { tenantId: string; instance: string }>();
+  private readonly launchTimeoutMs: number;
+  private readonly recycleTimeoutMs: number;
+  private readonly recyclePollMs: number;
   private readonly eventListeners: ((instanceId: string, event: HarnessEvent) => void)[] = [];
   private healthTimer: NodeJS.Timeout | undefined;
   private stopped = false;
@@ -159,9 +203,12 @@ export class RuntimePool {
       /** Per-instance secrets added to every plan (ADR-0020: the instance-bound model gateway credential). */
       /** Per-instance secrets for the launch plan; may be async (spec 019: Transit-signed credentials). Throwing refuses the start. */
       instanceSecrets?: (instanceId: string, profile: KernelProfile, tenantId: string) => Record<string, string> | Promise<Record<string, string>>;
+      /** External supervisor of each nonprod host (spec 038 design 3a). A nonprod host without one hosts no trial. */
+      supervisors?: ReadonlyMap<string, SupervisorClient>;
     },
     options: PoolOptions = {},
   ) {
+    this.supervisors = deps.supervisors ?? new Map();
     this.instanceSecrets = deps.instanceSecrets;
     this.store = deps.store;
     this.launcher = deps.launcher;
@@ -178,25 +225,41 @@ export class RuntimePool {
     this.trialMax = options.trialMaxInstances ?? 2;
     this.trialIdleMs = options.trialIdleMs ?? 5 * 60_000;
     this.trialCooldownMs = options.trialCooldownMs ?? 5 * 60_000;
+    this.launchTimeoutMs = options.launchTimeoutMs ?? 60_000;
+    this.recycleTimeoutMs = options.recycleTimeoutMs ?? 30_000;
+    this.recyclePollMs = options.recyclePollMs ?? 500;
   }
 
-  /** The process may still run (and hold the model key): never silent; retried on later health rounds. */
-  private removeFailed(tenantId: string, instanceId: string, host: string, error: unknown): void {
-    this.log({ level: 'alert', event: 'instance.remove-failed', tenantId, instanceId, error: String(error) });
-    this.pendingRemovals.set(instanceId, { tenantId, host });
+  private hostClassOfHost(host: string): HostClass {
+    return this.kernels.hosts().find((h) => h.host === host)?.hostClass ?? 'production';
   }
 
-  private async retryPending(): Promise<void> {
+  /**
+   * The process may still run (and hold the model key): never silent; retried in the host's lane. Production alerts at
+   * once; a nonprod host (trial instances, synthetic data) is warned and raised to an alert after 10 minutes.
+   */
+  private removeFailed(tenantId: string, instanceId: string, host: string, error: unknown, instanceClass: HostClass = this.hostClassOfHost(host)): void {
+    const nonprod = instanceClass === 'nonprod';
+    this.log({ level: nonprod ? 'warn' : 'alert', event: 'instance.remove-failed', tenantId, instanceId, instanceClass, error: String(error) });
+    if (!this.pendingRemovals.has(instanceId)) this.pendingRemovals.set(instanceId, { tenantId, host, instanceClass, since: this.clock.now().getTime(), alerted: !nonprod });
+  }
+
+  private async retryPending(host: string): Promise<void> {
     for (const [instanceId, p] of Array.from(this.pendingRemovals)) {
+      if (p.host !== host) continue;
       try {
         await this.launcher.remove(p.host, instanceId);
         this.pendingRemovals.delete(instanceId);
-        this.log({ event: 'instance.removed-after-retry', tenantId: p.tenantId, instanceId });
-      } catch {
-        // stays pending; the first failure already alerted
+        this.log({ event: 'instance.removed-after-retry', tenantId: p.tenantId, instanceId, instanceClass: p.instanceClass });
+      } catch (error) {
+        // Stays pending; production alerted on the first failure, nonprod once it has lasted 10 minutes.
+        if (!p.alerted && this.clock.now().getTime() - p.since >= NONPROD_REMOVE_ALERT_MS) {
+          p.alerted = true;
+          this.log({ level: 'alert', event: 'instance.remove-failed', tenantId: p.tenantId, instanceId, instanceClass: p.instanceClass, persistedMs: this.clock.now().getTime() - p.since, error: String(error) });
+        }
       }
     }
-    for (const host of Array.from(this.pendingSweeps)) if (await this.sweepHost(host)) this.pendingSweeps.delete(host);
+    if (this.pendingSweeps.has(host) && (await this.sweepHost(host))) this.pendingSweeps.delete(host);
   }
 
   /** Removes every instance a host runs that this process does not use. False when the host is unreachable. */
@@ -288,24 +351,122 @@ export class RuntimePool {
    * room. Instances are never shared across tenants (the tenant is part of the route key and of the record).
    */
   async acquire(tenantId: string, kernelVersion: string, profile: KernelProfile, pool: InstancePool = ''): Promise<{ instanceId: string; driver: KernelDriver }> {
+    const hostClass = hostClassOf(pool);
     const routeKey = routeKeyOf(tenantId, kernelVersion, profile, pool);
-    const trial = pool === 'trial';
+    const trial = hostClass === 'nonprod';
     return this.withRouteLock(routeKey, async () => {
       const candidates = [...this.live.values()]
         .filter((l) => l.record.tenantId === tenantId && l.record.routeKey === routeKey && l.record.status === 'ready' && l.record.activeSessions < this.max && (l.record.trial === true) === trial)
         .toSorted((a, b) => a.record.activeSessions - b.record.activeSessions);
-      if (candidates[0] === undefined && trial) {
-        // ADR-0043: bounded trial pool, no fallback to space instances; a given-up trial route cools down.
-        const until = this.cooldowns.get(routeKey);
-        const cooling = until !== undefined && until > this.clock.now().getTime();
-        const running = [...this.live.values()].filter((l) => l.record.trial === true).length;
-        if (cooling || running >= this.trialMax) throw new DomainError('unavailable', '试跑实例暂不可用，请稍后再试', { publicCode: 'trial-unavailable' });
+      let chosen = candidates[0];
+      if (chosen === undefined && trial) {
+        // ADR-0043: trial instances run only on a nonprod host — no host of that class means no trial (never a fallback
+        // to a production host or a space instance).
+        const binding = this.kernels.resolve(kernelVersion, 'nonprod');
+        if (binding === undefined) throw trialUnavailable();
+        // One start at a time per nonprod host: the tenant pin (R92) and the capacity check see every instance on it.
+        chosen = await this.withRouteLock(`host:${binding.host}`, async () => {
+          // Bounded trial pool; a given-up trial route cools down.
+          const now = this.clock.now().getTime();
+          const until = this.cooldowns.get(routeKey);
+          if (until !== undefined && until <= now) this.cooldowns.delete(routeKey);
+          const cooling = until !== undefined && until > now;
+          const running = [...this.live.values()].filter((l) => l.record.trial === true).length;
+          if (cooling || running >= this.trialMax) throw trialUnavailable();
+          await this.ensurePinned(binding.host, tenantId);
+          return this.start(tenantId, kernelVersion, routeKey, profile, 0, true);
+        });
       }
-      const chosen = candidates[0] ?? (await this.start(tenantId, kernelVersion, routeKey, profile, 0, trial));
+      chosen ??= await this.start(tenantId, kernelVersion, routeKey, profile, 0, false);
       chosen.record.activeSessions++;
       await this.store.setSessions(tenantId, chosen.record.id, chosen.record.activeSessions);
       return { instanceId: chosen.record.id, driver: chosen.driver };
     });
+  }
+
+  /** R92: the tenant a nonprod host is pinned to and its supervisor-observed instance id (diagnostics, tests). */
+  pinOf(host: string): { tenantId: string; instance: string } | undefined {
+    const pin = this.pins.get(host);
+    return pin === undefined ? undefined : { ...pin };
+  }
+
+  /** The class of a live instance's host (tool mounts and profiles are chosen per class). */
+  instanceClassOf(instanceId: string): HostClass | undefined {
+    const l = this.live.get(instanceId);
+    return l === undefined ? undefined : classOfRecord(l.record);
+  }
+
+  private onHost(host: string): Live[] {
+    return [...this.live.values()].filter((l) => l.record.host === host);
+  }
+
+  private async verifyBounded(supervisor: SupervisorClient): Promise<Awaited<ReturnType<SupervisorClient['verify']>>> {
+    return this.withTimeout(supervisor.verify(), this.healthTimeoutMs, 'supervisor timeout');
+  }
+
+  /**
+   * R92 (spec 038 design 8): a nonprod host serves one tenant at a time. Same tenant and the supervisor still sees the
+   * pinned host instance → go on. Another tenant (or an unknown pin, e.g. after a server restart) while instances run →
+   * 503 trial-unavailable. Host idle → `POST /host/recycle`, then pin only once the supervisor observes a new instance
+   * id with nothing but the baseline processes. Anything unverifiable refuses (constitution 4).
+   */
+  private async ensurePinned(host: string, tenantId: string): Promise<void> {
+    const supervisor = this.supervisors.get(host);
+    if (supervisor === undefined) {
+      this.log({ level: 'alert', event: 'runtime.nonprod-unsupervised', host, instanceClass: 'nonprod' });
+      throw trialUnavailable();
+    }
+    const pin = this.pins.get(host);
+    if (pin !== undefined && pin.tenantId === tenantId) {
+      let observed: string;
+      try {
+        observed = (await this.verifyBounded(supervisor)).runnerInstance;
+      } catch (error) {
+        this.log({ level: 'warn', event: 'runtime.supervisor-unavailable', host, instanceClass: 'nonprod', error: String(error) });
+        throw trialUnavailable();
+      }
+      if (observed === pin.instance) return;
+      await this.hostRestarted(host, observed);
+    } else if (this.onHost(host).length > 0) {
+      throw trialUnavailable();
+    }
+    await this.recycleAndPin(host, tenantId, supervisor);
+  }
+
+  private async recycleAndPin(host: string, tenantId: string, supervisor: SupervisorClient): Promise<void> {
+    if (this.launcher.recycle === undefined) throw trialUnavailable();
+    this.pins.delete(host);
+    let before: string;
+    try {
+      before = (await this.verifyBounded(supervisor)).runnerInstance;
+      await this.launcher.recycle(host);
+    } catch (error) {
+      this.log({ level: 'alert', event: 'runtime.nonprod-recycle-failed', host, instanceClass: 'nonprod', error: String(error) });
+      throw trialUnavailable();
+    }
+    const deadline = Date.now() + this.recycleTimeoutMs;
+    while (Date.now() < deadline) {
+      await sleep(this.recyclePollMs);
+      const v = await this.verifyBounded(supervisor).catch(() => undefined); // the host is restarting: keep asking
+      if (v !== undefined && v.runnerInstance !== before && v.clean) {
+        // The new process may not be listening yet: pin only once the host answers (the supervisor's clean verdict
+        // already proved it runs nothing but the baseline).
+        if ((await this.launcher.list(host).then(() => true, () => false)) === false) continue;
+        this.pins.set(host, { tenantId, instance: v.runnerInstance });
+        this.log({ event: 'runtime.nonprod-pinned', host, tenantId, instanceClass: 'nonprod' });
+        return;
+      }
+    }
+    this.log({ level: 'alert', event: 'runtime.nonprod-recycle-unobserved', host, instanceClass: 'nonprod' });
+    throw trialUnavailable();
+  }
+
+  /** The supervisor saw a new host instance under a pin: every instance on the host is treated as failed. */
+  private async hostRestarted(host: string, observed: string): Promise<void> {
+    this.pins.delete(host);
+    const affected = this.onHost(host);
+    this.log({ level: affected.length > 0 ? 'alert' : 'warn', event: 'runtime.nonprod-host-restarted', host, instanceClass: 'nonprod', instances: affected.length, observed });
+    for (const l of affected) await this.fail(l, 'host-restarted');
   }
 
   /** Returns a slot; a draining instance with no sessions left is stopped. */
@@ -318,9 +479,15 @@ export class RuntimePool {
     if (l.record.status === 'draining' && l.record.activeSessions === 0 && l.recovering === undefined) await this.stop(l, 'stopped');
   }
 
-  private async start(tenantId: string, kernelVersion: string, routeKey: string, profile: KernelProfile, restarts: number, trial = false): Promise<Live> {
-    const binding = this.kernels.resolve(kernelVersion);
-    if (binding === undefined) throw new DomainError('invalid', `内核版本 ${kernelVersion} 不可用`);
+  private async start(tenantId: string, kernelVersion: string, routeKey: string, requested: KernelProfile, restarts: number, trial = false): Promise<Live> {
+    const instanceClass: HostClass = trial ? 'nonprod' : 'production';
+    const binding = this.kernels.resolve(kernelVersion, instanceClass);
+    if (binding === undefined) {
+      if (trial) throw trialUnavailable();
+      throw new DomainError('invalid', `内核版本 ${kernelVersion} 不可用`);
+    }
+    // REQ-KER-005: the two classes differ only in the model gateway address (kernel-np listener for nonprod).
+    const profile: KernelProfile = binding.modelGatewayUrl === undefined ? requested : { ...requested, modelGateway: { ...requested.modelGateway, baseUrl: binding.modelGatewayUrl } };
     const id = instanceIdOf(tenantId, routeKey);
     const record: InstanceRecord = { id, tenantId, routeKey, kernelVersion, dialect: binding.adapter.descriptor.dialect, host: binding.host, status: 'starting', activeSessions: 0, restarts, trial };
     await this.store.insert(record);
@@ -332,13 +499,28 @@ export class RuntimePool {
       // Only the platform sets instance secrets (ADR-0020): whatever an adapter put there is dropped.
       const { instanceSecrets: _ignored, ...adapterPlan } = binding.adapter.plan({ instanceId: id, profile }) as LaunchPlan;
       plan = withInstanceSecrets(adapterPlan, (await this.instanceSecrets?.(id, profile, tenantId)) ?? {});
-      channel = await this.launcher.launch(binding.host, plan);
-      driver = await binding.adapter.connect(channel, profile);
+      const launchPlan = plan;
+      // RUNTIME_LAUNCH_TIMEOUT_MS bounds launch + connect: a hung host must not hold the route (and the session) forever.
+      // A channel that arrives after the deadline is closed; the host-side instance is removed below.
+      ({ channel, driver } = await this.withTimeout(
+        (async () => {
+          const ch = await this.launcher.launch(binding.host, launchPlan);
+          try {
+            return { channel: ch, driver: await binding.adapter.connect(ch, profile) };
+          } catch (error) {
+            await ch.kill().catch(() => undefined);
+            throw error;
+          }
+        })(),
+        this.launchTimeoutMs,
+        'launch timeout',
+        (late) => void late.driver.shutdown().catch(() => undefined).then(() => late.channel.kill().catch(() => undefined)),
+      ));
     } catch (error) {
       this.launching.delete(id);
       await this.store.setStatus(tenantId, id, 'failed');
-      await this.launcher.remove(binding.host, id).catch((e: unknown) => this.removeFailed(tenantId, id, binding.host, e));
-      this.log({ event: 'instance.start-failed', tenantId, instanceId: id, error: String(error) });
+      await this.launcher.remove(binding.host, id).catch((e: unknown) => this.removeFailed(tenantId, id, binding.host, e, instanceClass));
+      this.log({ event: 'instance.start-failed', tenantId, instanceId: id, instanceClass, error: String(error) });
       throw new DomainError('unavailable', '内核运行时暂不可用，请稍后再试');
     }
     const live: Live = {
@@ -361,7 +543,7 @@ export class RuntimePool {
     this.attach(live, driver, channel);
     record.status = 'ready';
     await this.store.setStatus(tenantId, id, 'ready');
-    this.log({ event: 'instance.ready', tenantId, instanceId: id, kernelVersion });
+    this.log({ event: 'instance.ready', tenantId, instanceId: id, kernelVersion, instanceClass });
     return live;
   }
 
@@ -400,7 +582,7 @@ export class RuntimePool {
     l.generation++;
     l.unsubscribe();
     l.unsubscribe = () => undefined;
-    this.log({ event: 'instance.crashed', tenantId: l.record.tenantId, instanceId: l.record.id, reason, crashStreak: l.crashStreak });
+    this.log({ event: 'instance.crashed', tenantId: l.record.tenantId, instanceId: l.record.id, instanceClass: classOfRecord(l.record), reason, crashStreak: l.crashStreak });
     if (l.crashStreak >= MAX_CRASH_STREAK || this.stopped) {
       void this.giveUp(l, this.stopped ? 'shutdown' : 'crash-loop');
       return;
@@ -433,7 +615,7 @@ export class RuntimePool {
         if (this.stopped || !this.live.has(id)) {
           // Shut down meanwhile: do not resurrect it (no ready status, no session resume).
           await driver.shutdown().catch(() => undefined);
-          await this.launcher.remove(host, id).catch((e: unknown) => this.removeFailed(tenantId, id, host, e));
+          await this.launcher.remove(host, id).catch((e: unknown) => this.removeFailed(tenantId, id, host, e, classOfRecord(l.record)));
           return false;
         }
         this.attach(l, driver, channel);
@@ -441,32 +623,44 @@ export class RuntimePool {
         l.readySince = this.clock.now().getTime();
         l.record.status = l.drainRequested ? 'draining' : 'ready';
         await this.store.setStatus(tenantId, id, l.record.status).catch(() => undefined);
-        this.log({ event: 'instance.recovered', tenantId, instanceId: id, attempt: attempt + 1, ms: l.readySince - started });
+        this.log({ event: 'instance.recovered', tenantId, instanceId: id, instanceClass: classOfRecord(l.record), attempt: attempt + 1, ms: l.readySince - started });
         return true;
       } catch (error) {
-        this.log({ event: 'instance.relaunch-failed', tenantId, instanceId: id, attempt: attempt + 1, error: String(error) });
+        this.log({ event: 'instance.relaunch-failed', tenantId, instanceId: id, instanceClass: classOfRecord(l.record), attempt: attempt + 1, error: String(error) });
       }
     }
     return false;
   }
 
-  private async bounded<T>(work: Promise<T>): Promise<T> {
+  private bounded<T>(work: Promise<T>): Promise<T> {
+    return this.withTimeout(work, this.relaunchTimeoutMs, 'relaunch timeout');
+  }
+
+  /** Rejects after `ms`; a result that arrives later is handed to `onLate` (to be closed), never used. */
+  private async withTimeout<T>(work: Promise<T>, ms: number, message: string, onLate?: (late: T) => void): Promise<T> {
     let timer: NodeJS.Timeout | undefined;
+    let timedOut = false;
     try {
       return await Promise.race([
         work,
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('relaunch timeout')), this.relaunchTimeoutMs);
+          timer = setTimeout(() => {
+            timedOut = true;
+            reject(new Error(message));
+          }, ms);
         }),
       ]);
     } finally {
       clearTimeout(timer);
+      if (timedOut) void work.then((late) => onLate?.(late), () => undefined);
     }
   }
 
   private async giveUp(l: Live, reason: string): Promise<void> {
     if (!this.live.has(l.record.id)) return; // shutdown already stopped it
-    this.log({ level: 'alert', event: 'instance.recover-gave-up', tenantId: l.record.tenantId, instanceId: l.record.id, reason });
+    this.log({ level: 'alert', event: 'instance.recover-gave-up', tenantId: l.record.tenantId, instanceId: l.record.id, instanceClass: classOfRecord(l.record), reason });
+    // ADR-0043: a given-up trial instance is never restarted on its route (giving up never restarts the route); the
+    // route cools down (NONPROD_CRASH_COOLDOWN_MINUTES).
     if (l.record.trial === true) this.cooldowns.set(l.record.routeKey, this.clock.now().getTime() + this.trialCooldownMs);
     await this.stop(l, 'failed');
     await this.notifyFailure(l.record.tenantId, l.record.id);
@@ -478,14 +672,14 @@ export class RuntimePool {
     l.record.status = status;
     await this.store.setStatus(l.record.tenantId, l.record.id, status).catch(() => undefined);
     await l.driver.shutdown().catch(() => undefined);
-    await this.launcher.remove(l.record.host, l.record.id).catch((e: unknown) => this.removeFailed(l.record.tenantId, l.record.id, l.record.host, e));
+    await this.launcher.remove(l.record.host, l.record.id).catch((e: unknown) => this.removeFailed(l.record.tenantId, l.record.id, l.record.host, e, classOfRecord(l.record)));
   }
 
   /** Marks the instance failed, interrupts its sessions, and restarts the route with backoff. */
   private async fail(l: Live, reason: string): Promise<void> {
     if (!this.live.has(l.record.id) || l.record.status === 'failed') return;
     const hadSessions = l.record.activeSessions > 0 || l.record.status === 'ready';
-    this.log({ event: 'instance.failed', tenantId: l.record.tenantId, instanceId: l.record.id, reason });
+    this.log({ event: 'instance.failed', tenantId: l.record.tenantId, instanceId: l.record.id, instanceClass: classOfRecord(l.record), reason });
     await this.stop(l, 'failed');
     await this.notifyFailure(l.record.tenantId, l.record.id);
     // ADR-0043: a failed trial instance is not restarted; its route cools down.
@@ -495,7 +689,7 @@ export class RuntimePool {
 
   private async restartRoute(l: Live, attempt: number): Promise<void> {
     if (attempt >= this.backoffMs.length || this.stopped) {
-      this.log({ event: 'instance.restart-gave-up', tenantId: l.record.tenantId, routeKey: l.record.routeKey, level: 'alert' });
+      this.log({ event: 'instance.restart-gave-up', tenantId: l.record.tenantId, routeKey: l.record.routeKey, instanceClass: classOfRecord(l.record), level: 'alert' });
       return;
     }
     await new Promise((r) => setTimeout(r, this.backoffMs[attempt]).unref());
@@ -506,33 +700,60 @@ export class RuntimePool {
     }
   }
 
-  /** One health round: hung kernels (healthFailuresBeforeKill consecutive failures) are killed. */
+  /**
+   * One health round: hung kernels (healthFailuresBeforeKill consecutive failures) are killed. Each host has its own
+   * single-flight lane (pending removals and sweeps of that host, the nonprod supervisor check, idle trial stops, then
+   * the health checks of its instances): a hung host — typically the nonprod one — only stalls its own lane, never the
+   * production health checks (NFR-AVL-001). Lanes still running from an earlier round are skipped, not awaited.
+   */
   async checkHealth(): Promise<void> {
-    if (this.checking) return; // a slow round (hung runtime-host) must not pile up behind itself
-    this.checking = true;
+    const hosts = new Set<string>([
+      ...[...this.live.values()].map((l) => l.record.host),
+      ...[...this.pendingRemovals.values()].map((p) => p.host),
+      ...this.pendingSweeps,
+      ...this.pins.keys(),
+    ]);
+    await Promise.all([...hosts].map((host) => this.hostLane(host)));
+  }
+
+  private async hostLane(host: string): Promise<void> {
+    if (this.checkingHosts.has(host)) return;
+    this.checkingHosts.add(host);
     try {
-      await this.checkHealthRound();
+      await this.retryPending(host);
+      await this.checkPin(host);
+      await this.stopIdleTrials(host);
+      await this.checkInstances(host);
+    } catch (error) {
+      this.log({ level: 'alert', event: 'runtime.health-lane-failed', host, error: String(error) });
     } finally {
-      this.checking = false;
+      this.checkingHosts.delete(host);
     }
   }
 
-  private async checkHealthRound(): Promise<void> {
-    await this.retryPending();
-    await this.stopIdleTrials();
+  /** R92: under a pin, the supervisor must still observe the same host instance; otherwise every instance failed. */
+  private async checkPin(host: string): Promise<void> {
+    const pin = this.pins.get(host);
+    const supervisor = this.supervisors.get(host);
+    if (pin === undefined || supervisor === undefined) return;
+    let observed: string;
+    try {
+      observed = (await this.verifyBounded(supervisor)).runnerInstance;
+    } catch (error) {
+      this.log({ level: 'warn', event: 'runtime.supervisor-unavailable', host, instanceClass: 'nonprod', error: String(error) });
+      return;
+    }
+    if (observed !== pin.instance) await this.hostRestarted(host, observed);
+  }
+
+  private async checkInstances(host: string): Promise<void> {
     await Promise.all(
-      [...this.live.values()].map(async (l) => {
-        const binding = this.kernels.resolve(l.record.kernelVersion);
+      this.onHost(host).map(async (l) => {
+        const binding = this.kernels.resolve(l.record.kernelVersion, classOfRecord(l.record));
         if (l.record.status !== 'ready' || !binding?.adapter.capabilities.healthCheck || l.driver.healthCheck === undefined) return;
-        let timer: NodeJS.Timeout | undefined;
         try {
           // The pool enforces the timeout itself: a hung driver must not hang the health check.
-          await Promise.race([
-            l.driver.healthCheck(this.healthTimeoutMs),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error('health check timeout')), this.healthTimeoutMs);
-            }),
-          ]);
+          await this.withTimeout(l.driver.healthCheck(this.healthTimeoutMs), this.healthTimeoutMs, 'health check timeout');
           l.healthFailures = 0;
         } catch {
           l.healthFailures++;
@@ -545,20 +766,19 @@ export class RuntimePool {
               await this.fail(l, 'health-check');
             }
           }
-        } finally {
-          clearTimeout(timer);
         }
       }),
     );
   }
 
   /** ADR-0043: trial instances idle for trialIdleMs are stopped; removal deletes the instance directory, state included. */
-  async stopIdleTrials(): Promise<number> {
+  async stopIdleTrials(host?: string): Promise<number> {
     const now = this.clock.now().getTime();
     let stopped = 0;
     for (const l of Array.from(this.live.values())) {
+      if (host !== undefined && l.record.host !== host) continue;
       if (l.record.trial !== true || l.record.activeSessions > 0 || l.recovering !== undefined || l.record.status !== 'ready' || now - l.idleSince < this.trialIdleMs) continue;
-      this.log({ event: 'instance.trial-idle-stopped', tenantId: l.record.tenantId, instanceId: l.record.id });
+      this.log({ event: 'instance.trial-idle-stopped', tenantId: l.record.tenantId, instanceId: l.record.id, instanceClass: 'nonprod' });
       await this.stop(l, 'stopped');
       stopped++;
     }
@@ -607,8 +827,11 @@ export class RuntimePool {
     }
     // No instance survives a server restart (single server, spec 009 AC6): remove whatever the hosts still run,
     // including instances whose earlier removal failed. Unreachable hosts are swept on later health rounds.
-    const hosts = new Set(this.kernels.versions().map((v) => this.kernels.resolve(v)?.host).filter((h): h is string => h !== undefined));
-    for (const host of hosts) if (!(await this.sweepHost(host))) this.pendingSweeps.add(host);
+    // Both classes; the nonprod pins are unknown after a restart, so its next tenant first recycles the host (R92).
+    const hosts = new Set(this.kernels.hosts().map((h) => h.host));
+    await Promise.all([...hosts].map(async (host) => {
+      if (!(await this.sweepHost(host))) this.pendingSweeps.add(host);
+    }));
     return orphans.length;
   }
 
@@ -620,7 +843,7 @@ export class RuntimePool {
     this.stopped = true;
     if (this.healthTimer) clearInterval(this.healthTimer);
     for (const l of Array.from(this.live.values())) await this.stop(l, 'stopped'); // copy: stop() mutates the map
-    await this.retryPending();
+    await Promise.all([...new Set([...this.pendingRemovals.values()].map((p) => p.host))].map((host) => this.retryPending(host)));
   }
 
   /** For tests and diagnostics. */

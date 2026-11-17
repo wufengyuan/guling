@@ -148,3 +148,22 @@ describe('REQ-FAC-002 试跑按作者本人权限取数', () => {
     expect(strip(trial.audits)).toEqual(strip(normal.audits));
   });
 });
+
+// Spec 038 AC6: a plugin-draft trial session (no preset) is a trial session too.
+const BINDING = { pluginId: '55555555-5555-4555-8555-555555555555', draftId: '66666666-6666-4666-8666-666666666666', name: 'p-bmi', bundleHash: 'a'.repeat(64), runnerId: 'plugin-runner-t1' };
+
+describe('REQ-FAC-002 试跑会话中的写工具不执行且无待办', () => {
+  it('a plugin-draft trial session skips writes like a preset trial: no to-do, no connector call, audited', async () => {
+    const s = await setup({ ctx: { presetKind: null, presetTools: null, pluginDrafts: [BINDING] } });
+    expect(await s.call('synth_order_draft', { text: '合成医嘱' })).toEqual({ isError: false, text: '试跑会话不执行写操作，未创建待办' });
+    expect(s.approvals).toEqual([]);
+    expect(s.connectorCalls).toEqual([]);
+    expect(s.audits.map((a) => a.type)).toContain('tool.write-skipped-trial');
+  });
+
+  it('NFR-SEC-001 试跑实例与会话种类不一致即拒绝: a plugin-draft session on a space instance', async () => {
+    const s = await setup({ ctx: { presetKind: null, presetTools: null, pluginDrafts: [BINDING], instanceTrial: false } });
+    expect(await s.call('synth_lab_results')).toEqual({ isError: true, text: '身份校验失败' });
+    expect(s.audits.map((a) => a.type)).toEqual(['tool.identity-mismatch']);
+  });
+});

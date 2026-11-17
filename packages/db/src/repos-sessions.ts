@@ -1,5 +1,5 @@
 // PostgreSQL implementations of the runtime/session ports (spec 003). RLS applies to every tenant-scoped call.
-import type { ApprovalRecord, ApprovalStatus, ApprovalStore, ApprovalSweepSource, EventStore, InstanceRecord, InstanceStatus, InstanceStore, InstructionScope, InstructionStore, NewApproval, SessionRecord, SessionStatus, SessionStore, SessionSweepSource, StoredEvent } from '@guling/core';
+import type { ApprovalRecord, ApprovalStatus, ApprovalStore, ApprovalSweepSource, EventStore, InstanceRecord, InstanceStatus, InstanceStore, InstructionScope, InstructionStore, NewApproval, PluginDraftBinding, SessionRecord, SessionStatus, SessionStore, SessionSweepSource, StoredEvent } from '@guling/core';
 import { COLUMNS, rowKeys } from '@guling/core';
 import type { ColumnCrypto } from './envelope.ts';
 import type { Database } from './pool.ts';
@@ -98,10 +98,11 @@ interface SessionRow {
   preset_hash: Buffer | null;
   preset_tools: string[] | null;
   preset_routes: { orchestrator?: string; executor?: string } | null;
+  plugin_drafts: PluginDraftBinding[] | null;
   preset_title?: string | null;
   preset_revision?: number | null;
 }
-const SESSION_COLS = 'id, tenant_id, space_id, member_id, instance_id, kernel_session_id, purpose, preset, status, title, title_enc, created_at, expires_at, preset_kind, preset_revision_id, preset_draft_id, preset_hash, preset_tools, preset_routes';
+const SESSION_COLS = 'id, tenant_id, space_id, member_id, instance_id, kernel_session_id, purpose, preset, status, title, title_enc, created_at, expires_at, preset_kind, preset_revision_id, preset_draft_id, preset_hash, preset_tools, preset_routes, plugin_drafts';
 const toSession = (r: SessionRow): SessionRecord => ({
   id: r.id,
   tenantId: r.tenant_id,
@@ -121,6 +122,7 @@ const toSession = (r: SessionRow): SessionRecord => ({
   presetHash: r.preset_hash,
   presetTools: r.preset_tools,
   presetRoutes: r.preset_routes,
+  pluginDrafts: r.plugin_drafts,
   ...(r.preset_title === undefined ? {} : { presetTitle: r.preset_title ?? null, presetRevision: r.preset_revision ?? null }),
   ...(r.bg_used === undefined ? {} : { breakGlass: r.bg_id ? { id: r.bg_id, expiresAt: r.bg_expires_at! } : null, breakGlassUsed: r.bg_used === true }),
 });
@@ -179,8 +181,8 @@ export class PgSessionStore implements SessionStore {
     await this.crypto.ready();
     const { rows } = await this.db.withTenant(r.tenantId, (tx) =>
       tx.query<SessionRow>(
-        `insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, preset, preset_kind, preset_revision_id, preset_draft_id, preset_hash, preset_tools, preset_routes, expires_at)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, coalesce($14::timestamptz, now() + interval '7 days')) returning ${this.cols()}`,
+        `insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, preset, preset_kind, preset_revision_id, preset_draft_id, preset_hash, preset_tools, preset_routes, expires_at, plugin_drafts)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, coalesce($14::timestamptz, now() + interval '7 days'), $15::jsonb) returning ${this.cols()}`,
         [
           r.id,
           r.tenantId,
@@ -196,6 +198,7 @@ export class PgSessionStore implements SessionStore {
           r.presetTools ?? null,
           r.presetRoutes === undefined || r.presetRoutes === null ? null : JSON.stringify(r.presetRoutes),
           r.expiresAt ?? null,
+          r.pluginDrafts === undefined || r.pluginDrafts === null ? null : JSON.stringify(r.pluginDrafts),
         ],
       ),
     );

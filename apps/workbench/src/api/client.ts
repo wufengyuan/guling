@@ -19,6 +19,12 @@ export type PresetDraft = Schemas['PresetDraft'];
 export type PresetCheckIssue = Schemas['PresetCheckIssue'];
 export type PresetReview = Schemas['PresetReview'];
 export type PresetRevision = Schemas['PresetRevision'];
+export type Plugin = Schemas['Plugin'];
+export type PluginDraft = Schemas['PluginDraft'];
+export type PluginBundle = Schemas['PluginBundle'];
+export type PluginVersion = Schemas['PluginVersion'];
+export type PluginReview = Schemas['PluginReview'];
+export type PluginCheck = Schemas['PluginCheck'];
 
 /** Error as returned by the server: Chinese `message`, safe to show. */
 export class ApiError extends Error {
@@ -93,7 +99,23 @@ export const api = {
   sessions: () => request<Session[]>('GET', '/api/sessions'),
   session: (id: string) => request<Session>('GET', `/api/sessions/${id}`),
   /** Spec 036: a published preset by name (absent = default) or the caller's own draft (a trial session). */
-  createSession: (spaceId: string, purpose: Purpose, preset: { preset?: string; presetDraftId?: string } = {}) => request<Session>('POST', '/api/sessions', { spaceId, purpose, ...preset }),
+  createSession: (spaceId: string, purpose: Purpose, preset: { preset?: string; presetDraftId?: string; pluginDraftIds?: string[] } = {}) => request<Session>('POST', '/api/sessions', { spaceId, purpose, ...preset }),
+  // Spec 038: connector plugins.
+  plugins: (spaceId: string) => request<Plugin[]>('GET', `/api/spaces/${enc(spaceId)}/plugins`),
+  createPlugin: (spaceId: string, body: { name: string; title: string; description?: string }) => request<Plugin>('POST', `/api/spaces/${enc(spaceId)}/plugins`, body),
+  deletePlugin: (spaceId: string, id: string) => request<void>('DELETE', `/api/spaces/${enc(spaceId)}/plugins/${enc(id)}`),
+  retirePlugin: (spaceId: string, id: string) => request<Plugin>('POST', `/api/spaces/${enc(spaceId)}/plugins/${enc(id)}/retire`),
+  resumePlugin: (spaceId: string, id: string) => request<Plugin>('POST', `/api/spaces/${enc(spaceId)}/plugins/${enc(id)}/resume`),
+  pluginVersions: (spaceId: string, id: string) => request<PluginVersion[]>('GET', `/api/spaces/${enc(spaceId)}/plugins/${enc(id)}/versions`),
+  pluginDraft: (spaceId: string, id: string) => request<PluginDraft>('GET', `/api/spaces/${enc(spaceId)}/plugins/${enc(id)}/draft`),
+  putPluginDraft: (spaceId: string, id: string, bundle: PluginBundle) => request<PluginDraft>('PUT', `/api/spaces/${enc(spaceId)}/plugins/${enc(id)}/draft`, { bundle }),
+  checkPluginDraft: (spaceId: string, id: string) => request<PluginDraft>('POST', `/api/spaces/${enc(spaceId)}/plugins/${enc(id)}/draft/check`),
+  submitPluginDraft: (spaceId: string, id: string, bundleHash: string) => request<PluginDraft>('POST', `/api/spaces/${enc(spaceId)}/plugins/${enc(id)}/draft/submit`, { bundleHash, syntheticOnly: true }),
+  withdrawPluginDraft: (spaceId: string, id: string) => request<PluginDraft>('POST', `/api/spaces/${enc(spaceId)}/plugins/${enc(id)}/draft/withdraw`),
+  pluginReviews: (spaceId: string) => request<PluginReview[]>('GET', `/api/spaces/${enc(spaceId)}/plugin-reviews`),
+  pluginReview: (spaceId: string, id: string) => request<PluginReview>('GET', `/api/spaces/${enc(spaceId)}/plugin-reviews/${enc(id)}`),
+  approvePlugin: (spaceId: string, id: string, bundleHash: string) => request<PluginVersion>('POST', `/api/spaces/${enc(spaceId)}/plugin-reviews/${enc(id)}/approve`, { bundleHash }),
+  rejectPlugin: (spaceId: string, id: string, note: string) => request<void>('POST', `/api/spaces/${enc(spaceId)}/plugin-reviews/${enc(id)}/reject`, { note }),
   spacePresets: (spaceId: string) => request<PresetSummary[]>('GET', `/api/spaces/${enc(spaceId)}/presets`),
   presetDrafts: (spaceId?: string) => request<PresetDraft[]>('GET', `/api/me/preset-drafts${spaceId ? `?spaceId=${enc(spaceId)}` : ''}`),
   createPresetDraft: (body: { spaceId: string; name?: string; presetId?: string; content: PresetContent }) => request<PresetDraft>('POST', '/api/me/preset-drafts', body),

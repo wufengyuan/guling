@@ -60,7 +60,11 @@ export type Action =
   | 'break-glass.read-reason'
   | 'preset.author'
   | 'preset.retire'
-  | 'preset.history';
+  | 'preset.history'
+  | 'plugin.author'
+  | 'plugin.review'
+  | 'plugin.view'
+  | 'plugin.operate';
 
 export interface Resource {
   spaceId?: string;
@@ -152,6 +156,18 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
       return p.tenantRoles.includes('tenant_admin') || ownsSpace(p, r.spaceId);
     case 'preset.history':
       return holdsPresetAuthor(p, r.spaceId) || p.tenantRoles.includes('tenant_admin') || isAuditor(p);
+    // Spec 038 design 7: the same author role as presets (developer / space_owner through regular membership).
+    case 'plugin.author':
+      return holdsPresetAuthor(p, r.spaceId);
+    // Review: a regular space owner (the service also refuses the author; the tenant-admin fallback is decided there).
+    case 'plugin.review':
+      return ownsSpace(p, r.spaceId);
+    // Published versions: author-role holders, the space owner, tenant admins; auditors get metadata only.
+    case 'plugin.view':
+      return holdsPresetAuthor(p, r.spaceId) || ownsSpace(p, r.spaceId) || p.tenantRoles.includes('tenant_admin') || isAuditor(p);
+    // Retire / resume: the space owner or the tenant admin role (never the platform role alone).
+    case 'plugin.operate':
+      return p.tenantRoles.includes('tenant_admin') || ownsSpace(p, r.spaceId);
   }
 }
 

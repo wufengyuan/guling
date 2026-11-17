@@ -22,3 +22,7 @@ related: [NFR-OPS-001]
 
 ## 验证方式
 `pnpm stack:up && pnpm stack:smoke`；网络隔离测试。
+
+## 修订（ADR-0043，规格 038，2026-11-16）
+
+- 新增服务 `runtime-dsh-np`、`plugin-runner-t1/t2`（生产 `p1/p2` 在 profile `plugins-production`）、各自的外部监督容器 `*-sup`；新增 internal 网络 `kernel-np`、`plugin-t1/t2/p1/p2`、`plugin-*-sup`、`runtime-dsh-np-sup`（arc42 07）。

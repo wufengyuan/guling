@@ -50,7 +50,12 @@
     "crypto:rewrap": "node tools/stack/src/crypto-cli.ts rewrap",
     "crypto:verify-keys": "node tools/stack/src/crypto-cli.ts verify-keys",
     "crypto:rotate-dek": "node tools/stack/src/crypto-cli.ts rotate-dek",
-    "crypto:residue-drill": "node tools/stack/src/residue-drill.ts"
+    "crypto:residue-drill": "node tools/stack/src/residue-drill.ts",
+    "plugin:new": "node tools/plugin/src/cli.ts new",
+    "plugin:try": "node tools/plugin/src/cli.ts try",
+    "plugin:pack": "node tools/plugin/src/cli.ts pack",
+    "plugin-runner:image:check": "node apps/plugin-runner/image/check.ts",
+    "stack:fault": "node tools/stack/src/cli.ts fault"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

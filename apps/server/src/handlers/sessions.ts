@@ -20,7 +20,9 @@ export const sessionDto = (s: SessionRecord) => ({
   // Spec 036 AC11: joined at read; a deleted draft shows as such. The row stores no title.
   presetTitle: s.presetKind === 'draft' ? (s.presetTitle ?? '已删除的草稿') : (s.presetTitle ?? null),
   presetRevision: s.presetRevision ?? null,
-  trial: s.presetKind === 'draft',
+  trial: s.presetKind === 'draft' || (s.pluginDrafts ?? null) !== null,
+  // Spec 038 AC6: the bound plugin drafts (snapshot); absent for other sessions.
+  ...((s.pluginDrafts ?? null) !== null ? { pluginDrafts: s.pluginDrafts!.map((b) => ({ pluginId: b.pluginId, name: b.name, bundleHash: b.bundleHash })) } : {}),
 });
 
 type P = { sessionId: string; scope: InstructionScope; scopeId: string; instanceId: string; spaceId: string };
@@ -37,7 +39,7 @@ export function sessionHandlers(deps: ServerDeps, heartbeatMs = HEARTBEAT_MS): R
   return {
     listSessions: async (req) => (await svc.list(requireCtx(req).principal)).map(sessionDto),
     async createSession(req: FastifyRequest, reply: FastifyReply) {
-      const body = req.body as { spaceId: string; purpose: Purpose; preset?: string; presetDraftId?: string };
+      const body = req.body as { spaceId: string; purpose: Purpose; preset?: string; presetDraftId?: string; pluginDraftIds?: string[] };
       return reply.status(201).send(sessionDto(await svc.create(requireCtx(req).principal, body)));
     },
     getSession: async (req) => sessionDto(await svc.get(requireCtx(req).principal, (req.params as P).sessionId)),

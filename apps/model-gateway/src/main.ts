@@ -4,7 +4,8 @@
 import { MODEL_TOKEN_KEY, ModelGatewayService, ModelKeySource, compileFormats } from '@guling/core';
 import { Database, PgAuditSink, PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from '@guling/db';
 import { connectSecrets, RefreshingKeySet } from '@guling/secrets';
-import { listenGateway, type Backends } from './http.ts';
+import { listenGateway, type Backends, type Listening } from './http.ts';
+import { ListenerGuard, PgInstanceClassSource } from './listener-class.ts';
 
 const env = process.env;
 const log = (e: Record<string, unknown>) => console.log(JSON.stringify({ time: new Date().toISOString(), ...e }));
@@ -77,8 +78,15 @@ try {
 } catch (error) {
   fail(String(error));
 }
-const listening = await listenGateway(svc, backends as Backends, Number(env.MODEL_GATEWAY_PORT ?? 8090), env.MODEL_GATEWAY_HOST ?? '127.0.0.1', log);
-log({ event: 'model-gateway.ready', url: listening.url, backends: Object.keys(backends) });
-const shutdown = () => void listening.close().then(() => db.close()).then(() => process.exit(0));
+// Spec 038 design 8 / 9: one listener per kernel network, bound by address (kernel .40 and kernel-np .40, same port).
+// Each checks that the calling instance's class (kernel_instances.trial) matches its own.
+const classes = new PgInstanceClassSource(db);
+const port = Number(env.MODEL_GATEWAY_PORT ?? 8090);
+const npHost = env.MODEL_GATEWAY_HOST_NP;
+if (npHost !== undefined && (npHost === '' || npHost === (env.MODEL_GATEWAY_HOST ?? '127.0.0.1'))) fail('MODEL_GATEWAY_HOST_NP must be the kernel-np address, different from MODEL_GATEWAY_HOST');
+const listeners: Listening[] = [await listenGateway(svc, backends as Backends, port, env.MODEL_GATEWAY_HOST ?? '127.0.0.1', log, { guard: new ListenerGuard('production', classes, { log }) })];
+if (npHost !== undefined) listeners.push(await listenGateway(svc, backends as Backends, port, npHost, log, { guard: new ListenerGuard('nonprod', classes, { log }) }));
+log({ event: 'model-gateway.ready', urls: listeners.map((l) => l.url), backends: Object.keys(backends) });
+const shutdown = () => void Promise.all(listeners.map((l) => l.close())).then(() => db.close()).then(() => process.exit(0));
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);

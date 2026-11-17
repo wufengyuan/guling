@@ -4,6 +4,8 @@ info:
   version: 0.1.0
   description: |
     运行时宿主在无外网出口的 kernel 网络中执行内核启动计划，并经 WebSocket 中继内核进程的 stdio（ADR-0009）。
+    宿主类别 `HOST_CLASS`（必填）：`production`（`runtime-dsh`，空间实例）或 `nonprod`（`runtime-dsh-np`，只接入 `kernel-np`，承载试跑池实例，
+    同一时刻只服务一个租户；ADR-0043，规格 038 AC7）。两类宿主的启动策略逐项相同。
     仅供 server（运行时池）调用。除 /healthz 外均需 `Authorization: Bearer <RUNTIME_HOST_SECRET>`。
     stdio 帧可能包含会话凭据：宿主不记录帧内容。
 servers:
@@ -14,15 +16,39 @@ paths:
   /healthz:
     get:
       operationId: getHealth
-      description: 存活检查，不需认证，不暴露实例信息。
-      x-req: [REQ-KER-008]
+      description: 存活检查，不需认证，不暴露实例信息。`class` 由 server 核对（与配置的宿主类别不一致即不使用）；`bootNonce` 每次启动随机生成，只作诊断（重启判定以监督进程为准）。
+      x-req: [REQ-KER-008, REQ-FAC-004]
       security: []
       responses:
         '200':
           description: 存活
           content:
             application/json:
-              schema: { type: object, properties: { ok: { type: boolean }, instances: { type: integer } }, required: [ok, instances] }
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  instances: { type: integer }
+                  class: { type: string, enum: [production, nonprod] }
+                  bootNonce: { type: string }
+                required: [ok, instances, class, bootNonce]
+  /host/recycle:
+    post:
+      operationId: recycleHost
+      x-req: [REQ-TEN-002, REQ-FAC-004]
+      summary: 回收非生产宿主（换租户前，规格 038 AC14）
+      description: |
+        只在 `HOST_CLASS=nonprod` 时启用，否则 404。没有运行中的实例时返回 202，随后宿主进程退出，由重启策略拉起；有实例时 409 `instances-running`。
+        是否已重启、是否只剩基线进程，由 `runtime-dsh-np-sup` 的 `Verdict`（实例标识改变且 `clean`）确认，server 之后才为新租户启动实例。
+      responses:
+        '202':
+          description: 即将退出
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: false, required: [recycling], properties: { recycling: { type: boolean, enum: [true] } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
   /instances:
     post:
       operationId: createInstance
@@ -134,6 +160,10 @@ components:
       properties:
         code: { type: [integer, 'null'] }
         signal: { type: [string, 'null'] }
+        limit:
+          type: [string, 'null']
+          enum: [rss, stdout-rate, null]
+          description: 因宿主上限被终止时的上限名（非生产宿主：`rss` 常驻内存超过 `INSTANCE_MAX_RSS_MIB`，`stdout-rate` 输出速率超过 `INSTANCE_MAX_STDOUT_KIBPS`）；其他退出为 null 或不出现
       required: [code, signal]
     LaunchPlan:
       description: 与 packages/kernel-port 的 LaunchPlan 一致；路径相对实例根目录，`${INSTANCE_ROOT}` 由宿主替换。
