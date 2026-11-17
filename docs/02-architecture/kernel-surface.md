@@ -1,12 +1,14 @@
 ---
 status: approved (autonomous, 2026-11-13)
 dsh-version: 0.2.2-rc.1, 0.2.2-rc.2
-verified-by: experiments/src/v1-token.ts, v2-models.ts, v2b-executor.ts, v4-baseline.ts, v5-concurrency.ts, v6-resume.ts, packages/kernel-contract/src/suite.ts（规格 013 模型凭据与模型端拒绝；规格 036 "REQ-KER-009 preset 加入运行中的实例且不影响已有会话"）, packages/kernel-dsh/test/instructions.contract.test.ts（规格 036：优先级引导语与从宽到窄的顺序、超预算丢弃最宽一级、启动组合与 preset 无关）, experiments/presets-6.2/（规格 036 T001 E1–E5）
+verified-by: experiments/src/v1-token.ts, v2-models.ts, v2b-executor.ts, v4-baseline.ts, v5-concurrency.ts, v6-resume.ts, packages/kernel-contract/src/suite.ts（规格 013 模型凭据与模型端拒绝；规格 036 "REQ-KER-009 preset 加入运行中的实例且不影响已有会话"）, packages/kernel-dsh/test/instructions.contract.test.ts（规格 036：优先级引导语与从宽到窄的顺序、超预算丢弃最宽一级、启动组合与 preset 无关）, experiments/presets-6.2/（规格 036 T001 E1–E5）, experiments/dsh-plugins/run.ts（插件调研 P1–P6）, experiments/px-gates/（PX-E1–E8、E12–E15：e1.ts、e1b.ts、e2.ts、e3.ts、e4.ts、e5to8.ts、e5b.ts、e5c.ts、e12.ts、e13.ts、e14.ts、e15.ts、compat.ts）, experiments/px-gates-b/（PX-E8 数据样例、E9–E11 与中继 mTLS：e9.ts、e10.ts、e11.ts、e11i.ts、mtls.ts）
 ---
 
 # DSH 接触面清单
 
 古灵对 DSH 的全部依赖点。每次 DSH 升级必须对照本表检查；新增依赖点必须先登记。表中"方言字段"指 `packages/kernel-dsh/src/dialects/<版本>.ts` 中承载该差异的位置。
+
+#14–#21 随 ADR-0044–0047 接受（2026-11-17，开发阶段）登记，"实测"一栏来自实验闸门 PX-E1–PX-E15（开发形态：Docker Desktop、gVisor、0.2.2-rc.1）；对应的方言字段与能力在步骤 9.1 / 9.2 实施时落地，Linux / 生产形态的复测见 ADR-0044"生产与 Linux 前提"。
 
 ## 依赖的接触面
 
@@ -16,17 +18,27 @@ verified-by: experiments/src/v1-token.ts, v2-models.ts, v2b-executor.ts, v4-base
 | 2 | profile 组合：bundles `dsh-base` + `dsh-acp-app`，patch 条目 `- id: <行> [disabled] [config]` | 下发 provider、安全基线（preset 不产生 patch，规格 036） | patch **整体替换**行 config；后续层可重新开启 | `providerLayer`、`securityLayer`、`disabledRows`、`forbiddenPackages` |
 | 3 | `llm-pi-ai` 行 `providers.<路由>`：`api: openai-completions`、`baseURL`、`apiKeyEnv`、`models[]`；DSH 以 `Authorization: Bearer <apiKeyEnv 的值>` 调用；profile 的模型 id 原样作为请求的 `model`（即模型网关的路由键：目录虚拟名或 `guling-default`，规格 013） | 所有模型指向古灵模型网关 | 可用 | `providerLayer`、`modelBinding` |
 | 4 | `acp` 行 `provider`、`model` | 会话默认模型 | 可用（`agent-default-model` 在 ACP 下不生效） | `modelBinding` |
-| 5 | ACP 客户端协议（`@agentclientprotocol/sdk` 1.4.0）：`initialize`、`session/new`（cwd、`mcpServers[{type:'http',name,url,headers}]`）、`session/prompt`、`session/cancel`、`session/close`、`session/list`、`session/resume` | 驱动会话；`session/list` 兼作健康探针（每 10 秒、超时 5 秒，规格 003 AC2） | 全部可用 | `driver.mcpServer`、`driver.stopReasons`、`capabilities.healthCheck` |
+| 5 | ACP 客户端协议（`@agentclientprotocol/sdk` 1.4.0）：`initialize`、`session/new`（cwd、`mcpServers[{type:'http',name,url,headers}]`）、`session/prompt`、`session/cancel`、`session/close`、`session/list`、`session/resume` | 驱动会话；`session/list` 兼作健康探针（每 10 秒、超时 5 秒，规格 003 AC2）；`initialize` 的 `clientCapabilities` 保持为空（不提供文件与终端的客户端能力，ADR-0044，契约测试锁定） | 全部可用 | `driver.mcpServer`、`driver.stopReasons`、`capabilities.healthCheck` |
 | 6 | `session/set_config_option`：配置项 `model`，值为 JSON 字符串 `["<provider>","<model>"]` | 按会话选择模型（orchestrator / executor）；打开根会话时按 preset 选择编排模型（`openSession({ model })`，规格 036） | 可用 | `driver.modelOption` |
 | 7 | `session/update` 通知（`agent_message_chunk`、`agent_thought_chunk`、`tool_call`、`tool_call_update`、配置变更、上下文用量） | 时间线、审计（未识别的类型以 `kernel.unknown` 保留 update 本体，不含内核会话 id） | 可用 | `normalizeEvent` |
-| 8 | `session/request_permission`（仅根 agent，选项 allow_once / reject_once） | 兜底：意外请求一律拒绝 | 空间实例未出现 | `driver.rejectOptionKinds` |
+| 8 | `session/request_permission`（仅根 agent，选项 allow_once / reject_once） | 共享实例（执行者池、评测、试跑池）：兜底，意外请求一律拒绝；个人实例与创作实例见 #18 | 空间实例未出现 | `driver.rejectOptionKinds` |
 | 9 | MCP 工具命名 `mcp__<serverName>__<tool>` | PEP 审计中把工具名映射回古灵工具 | 可用 | `toolName` |
 | 10 | `agent-instructions` 行：`maxBytes`、`projectRootMarkers`、`instructionFileCandidates`、`localInstructionFileCandidates`；首个 pre-step 读入一次 | 三级 AGENTS.md 偏好记忆；preset 会话的 server 合并说明文件（成员目录的同级目录 `<member>~p<h>`，平台文本收尾；规格 036） | 可用（标记 `.guling-root`）；各级合成一条消息、从宽到窄，引导语声明更具体的优先；超预算整份丢弃最宽一级；会话中与 `resume` 时重读并告知变化（规格 036 E1） | `securityLayer`（`agent-instructions` 行）；`capabilities.instructionBudgetBytes`（与 `maxBytes` 同一常量）；`instructionPrecedenceNotice`、`instructionDropOrder`（契约用例 `instructions.contract.test.ts` 锁定） |
 | 11 | 环境变量：`DSH_HOME`、`DSH_AGENTS_HOME`、`DSH_TELEMETRY_DISABLED`、`NARB_DISABLE_NATIVE_CACHE`（原生插件就地加载，运行时 /tmp 保持 noexec）、`HOME`、模型密钥变量（步骤 3.4 起为实例绑定凭据，由 server 按实例铸造、经启动计划 `instanceSecrets` 注入，ADR-0020） | 实例隔离 | 可用 | `launch.env`、`launch.dirs`、`launch.secretEnv` |
 | 12 | 进程退出与 stdin EOF 关闭语义 | 实例生命周期 | stdin EOF → 有界关闭 | `launch` |
 | 13 | ACP `session/resume`（会话状态由 DSH 存于 `DSH_HOME`）；原地重启只保留 `dsh-home`，`HOME` 与 `DSH_AGENTS_HOME` 重建为空（实验 V6，ADR-0017） | 实例崩溃后原地恢复会话（规格 009） | 可用：保留 `dsh-home` 时恢复成功、历史延续、恢复时传入的 MCP 请求头生效；全新目录或未知会话 id 报错（rc.1 实测；rc.2 经 `kernel:check` 2026-11-14 契约测试通过） | `launch.stateDirs`、`driver.resumeSession`；契约测试"原地重启后恢复会话"与"20 个会话恢复率" |
+| 14 | `dsh plugin --profile acp add <包名>@<版本> \| remove <包名>`，固定带 `--registry=<内部包源视图>` 与 `--ignore-scripts`（PATH 上须有 pnpm） | 只在准备沙箱中、对只属于单个个人 / 创作实例且由古灵新建的 profile 目录与 `DSH_HOME` 安装或卸载插件，由 DSH 自己写入（ADR-0045）；来源只是内部包源中按完整性值固定的包（ADR-0047）；任一命令失败即丢弃该 profile 从空重新准备 | 可用（PX-E4，pnpm 12.11.2）：首次 1.2 s、缓存命中 0.85 s、`remove` 0.7 s；pnpm 12 忽略 `npm_config_registry`，必须传 `--registry`；不带 `--ignore-scripts` 时含构建脚本的包使整次安装失败并使之后对该 profile 的全部 `add` / `remove` 失败；失败不恢复 `package.json`；`--fetch-retries` 不能透传（改在准备沙箱 HOME 的 pnpm 配置中设定，未实测） | 能力 `profilePreparation: 'dsh-plugin-cli' \| 'none'`；命令行由方言提供（依赖规则：只有 `packages/kernel-dsh` 与运行时宿主的准备入口可出现 `dsh plugin`） |
+| 15 | `dsh --dump-config` 的完整行清单：每段带 `# == <组合包>` 归属，可得到（行 id、所属包、启用状态） | 准备后的一致性检查（不是安全检查）：在一次性空 `DSH_HOME` / HOME、profile 逐项只读挂载、无网络的沙箱中运行，与期望清单（内核基础行 + 各归档入库参考准备的行 + 古灵 `--patch` 层）比较，不一致或命令失败即重建（ADR-0045）；入库参考准备记录行清单与 MCP 服务器定义（ADR-0047） | 可用（PX-E4 复测、PX-E11 参考准备）；安装 / 卸载前后差异恰为该包的行；`!!js` 在此求值，因此从不在实例中或可写 profile 上运行 | `launch.flags`（同 #1） |
+| 16 | profile 在 `DSH_HOME` 之外准备，逐项只读挂载到 `$DSH_HOME/profiles/acp/`：`package.json`、`cordis.patch.yml`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`node_modules`；另以只读的空 patch（`[]`）占住 `$DSH_HOME/cordis.patch.yml` | 插件运行时不能改写已安装的组合与补丁（ADR-0045 残留处理） | 部分成立（PX-E12）：DSH 只从 `$DSH_HOME/profiles/<名>` 读取 profile 且每次启动重写 `cordis.yml`，整个目录只读即启动失败；逐项只读挂载可启动、会话可恢复，插件写这些条目得 EROFS；`cordis.yml` 与 `compatibility.json` 保持可写（由重建清除）；home patch 中的 `!!js` 会在下次启动执行 | 能力 `externalProfileDir: 'per-entry' \| 'none'`；`launch.dirs` |
+| 17 | 个人与创作能力集（ADR-0045 能力表）：重新开启 `tool-bash`、`tool-pwsh`、`tool-jobs`、`tool-fs`、`tool-fs-search`、`tool-working-directory`、`tool-workflow`、`workflow-ptc`、`ptc-runtime`、`skill-filesystem`、`tool-skill`、`tool-subagent`、`tool-subagent-fork`、`tool-subagent-control`（rc.2 另有 `agent-team`、`tool-agent-team`）、`tool-goal`；联网行、DeepSeek 官方外联行、`tool-cordis`、`dsh-experimental-plugin-market-bundle` 不加入；`tool-plugin-manager` 个人实例禁用、创作实例显式 `disabled: false`；创作实例以 `customSkillDirs` 挂上 Creator 随包 skill（`agent-experience`、`cordis-plugin-development`、`editing-cordis-compositions`、`cordis-composition-reference`）；空间关闭"本地工具"时恰好禁用前 9 行 | 个人实例"与 DSH 一样"的本地文件、终端、skill、子 agent、工作流；对话中创作插件（REQ-PLG-005）。**没有 Creator 预设** | PX-E1 / E5：终端工具在缺省 `workspace-write` 下需要沙箱根中的 bubblewrap（gVisor 内可用）；PX-E7 不成立：ACP 不提供预设选择（`session/new` 只有 `model` 配置项、没有 modes），`cordis` 预设不可选，`tool-cordis` 插入后模型不可见，基础组合包把 `tool-plugin-manager` 设为禁用 | 方言 `personalLayer`；能力 `personalComposition`；契约测试以 `--dump-config` 锁定个人与创作组合 |
+| 18 | ACP `session/request_permission` 的内容（个人与创作实例）：请求本身只带 `toolCallId` 与选项；工具名与参数（命令、`file_path`、`plugin_manager` 的 `target`）在此前同一 `toolCallId` 的 `tool_call` 更新的 `rawInput` 中；DSH 缺省 `workspace-write` + `ask` | 先过古灵自动规则（恰好一个同 id `tool_call`、冻结参数，否则拒绝），再按 DSH 缺省交给成员，回合阻塞等待（REQ-APR-005，ADR-0045）；卡片标"由实例报告"；子 agent 的请求由 DSH 固定为拒绝 | PX-E5：工作区内写与任意位置读不询问；工作区外写先被拒并提示可升级，模型带 `sandbox_permissions` 重试才询问（`allow_once` / `reject_once`）；`plugin_manager install_bundle` 同样以升级询问；拒绝即不执行 | 能力 `permissionForwarding`；`driver.rejectOptionKinds` |
+| 19 | skill 的来源与清单：skill 根为插件 `customSkillDirs`、项目根（最近的 `.git`）的 `.agents/skills` 与 `.dsh/skills`、`$DSH_HOME/skills`、`$DSH_AGENTS_HOME/skills`；DSH 另读 `$DSH_HOME/AGENTS.md`、`$DSH_AGENTS_HOME/AGENTS.md` 与启动目录 `.env` | 工作台 `/` 菜单由准备沙箱中的工作区与 profile 索引得到（不跟随链接，PX-E15）；`DSH_HOME` / HOME 重建与工作区所有层级隔离的清单（ADR-0045） | PX-E6 不成立：DSH 不经 ACP 报告 skill（没有 `available_commands_update`），只出现在发给模型的 `<available_skills>` 中；PX-E12 以 strace 列出读取清单（`.tmp/px-gates/e12-cwd-reads.txt`） | 方言列出 skill 根与项目根标记（字段在步骤 9.2 规格中确定） |
+| 20 | 按行 id 停用组合包插入的行（`- id: <行> disabled: true`，在古灵最后一层 `--patch`），以同名的会话级 HTTP MCP 替代被停用的 MCP 行（扩展 #2、#5） | 按成员停用插件的行；数据插件的数据 MCP 服务器经数据网关挂载，模型可见工具名不变（ADR-0046） | PX-E8：停用后其工具消失；同名会话级 MCP 的工具名仍为 `mcp__<名>__*`；进程内子 agent 的模型请求不含会话 MCP 工具（V2） | `disabledRows`、`driver.mcpServer` |
+| 21 | DSH 在 gVisor 长驻沙箱中运行（`runsc --network=none --host-uds=open`，沙箱 stdio 承载 ACP）：模型与 MCP 的 URL 指向沙箱回环转发器（扩展 #3、#11）；启动目录为工作区、`DSH_HOME` 与 HOME 之外的只读空目录 | 个人实例、创作实例与准备沙箱（ADR-0044） | PX-E1：可用；重启到首个会话 P95 4.41–4.52 s、空闲常驻 168–180 MiB（开发形态）；沙箱根须带 bubblewrap 与 pnpm | `launch.*`、`providerLayer` |
 
 ## 安全基线禁用的行（ADR-0014）
+
+只适用于共享实例（执行者池、评测、试跑池）；个人实例与创作实例的组合见 #17（ADR-0044 / ADR-0045）。
 
 `tool-bash`、`tool-pwsh`、`tool-jobs`、`tool-fs`、`tool-fs-search`、`tool-working-directory`、`tool-workflow`、`workflow-ptc`、`ptc-runtime`、`tool-web`、`web`、`web-search-deepseek`、`web-deepseek-api`、`web-fetch-http`、`tool-skill`、`skill-filesystem`、`tool-subagent`、`tool-subagent-fork`、`tool-subagent-control`、`tool-goal`、`llm-deepseek`、`llm-deepseek-account`、`deepseek-account`、`session-log-deepseek`、`plugin-package-inventory-deepseek`、`tool-plugin-manager`。
 
@@ -38,17 +50,24 @@ verified-by: experiments/src/v1-token.ts, v2-models.ts, v2b-executor.ts, v4-base
 
 DSH 自带 Web 界面与实例 token、SDK 驱动、DSH 进程内子 agent、内置定时（`dsh-schedule`，ACP 组合中不存在）、跨会话引用（`dsh-session-reference`，ACP 组合中不存在）、本地执行与文件工具、DSH 插件 API（不再需要上下文插件，见 ADR-0010）、DSH_HOME 内文件的直接读写、会话文件格式。
 
+加注（ADR-0045，2026-11-17 接受）：
+
+- "DSH 进程内子 agent""本地执行与文件工具""DSH 插件 API""DSH_HOME 内文件的直接读写"四项改为**只在共享实例中不碰**；个人实例与创作实例按 ADR-0045 与上表 #14–#21。
+- 古灵代码在任何实例中都不打开、读取、写入或解析 `DSH_HOME` 下的文件；唯一例外是运行时宿主在准备沙箱中对单实例、由古灵创建的 profile 目录或 `DSH_HOME` 调用 #14、#15 的文档化命令行，由 DSH 自己写入；删除整个目录（重建、实例销毁、保留期清理、擦除）不算读写其内容。
+- "DSH 插件 API"在个人实例中的含义是由 DSH 自己的加载器加载第三方插件；古灵自身仍不编写、不加载上下文插件，也不调用插件 API。
+- "DSH 自带 Web 界面与实例 token""SDK 驱动""会话文件格式"不变；内置定时与跨会话引用在 ACP 组合中仍不存在。
+
 ## 已知行为（升级时复核）
 
 | 行为 | 影响 | 来源 |
 |---|---|---|
 | DSH 会把 `<system-reminder>` 等上下文作为额外 user 消息追加在用户提示之后 | 模型网关、注入检测按"整回合"处理 | V1 |
 | DSH 进程内子 agent 不继承会话挂载的 MCP | 执行者由古灵托管（ADR-0012） | V2 |
-| macOS 上本地写工具可写出工作区且不请求审批 | 本地文件工具必须禁用 | V4 |
+| macOS 上本地写工具可写出工作区且不请求审批 | 共享实例中本地文件工具必须禁用；个人实例中在 gVisor 沙箱内以 DSH 缺省 `workspace-write`（bubblewrap 后端）开启（#17） | V4；PX-E1 / E5 |
 | 未配置标记时 AGENTS.md 向上读到含 `.git` 的目录 | 必须配置 `projectRootMarkers` | V4 |
 | 启动目录 `.env`、`$DSH_HOME/.credentials.yaml` 会被读取 | 空启动目录；只用环境变量注入凭据 | 包文档 |
 | npm 页面 README 与安装版本不一致 | 一律以安装版本与实测为准 | V1 |
-| 0.2.2-rc.2 新增 `agent-team`、`tool-agent-team`（团队模式任务板，依赖子 agent） | 方言 `dsh-0.2.2-rc.2` 禁用 | 1.10 |
+| 0.2.2-rc.2 新增 `agent-team`、`tool-agent-team`（团队模式任务板，依赖子 agent） | 方言 `dsh-0.2.2-rc.2` 在共享实例中禁用；个人与创作实例开启（#17） | 1.10 |
 | DSH 原生插件加载器（传递依赖 `node-addon-native-custom-loader`，非 DSH 文档接口）先把 `.node` 复制到 `os.tmpdir()` 再 dlopen；`NARB_DISABLE_NATIVE_CACHE=1` 改为从包目录就地加载 | 运行时容器 `/tmp` 为 noexec 时实例启动即退出；方言设置该变量。升级时开关可能悄悄失效：kernel:check 与冒烟（`server + DSH` 检查）必须在 noexec `/tmp` 的运行时镜像中真实启动 DSH 复核 | 2.5 冒烟 |
 | ACP `initialize` 的 `agentInfo` 为 `deepseek-harness-acp` / `0.0.1`（桥自身版本，不是 DSH 版本） | 握手只校验 agent 名称；DSH 版本由运行时镜像与 kernel:check（`dsh --version`）保证 | 1.9 |
 | 原地重启保留 `dsh-home`：其中由 DSH 写入或被攻破的上一个进程写入的内容（如 `$DSH_HOME/AGENTS.md` 全局指令）成为下一个进程的启动输入；全局指令位置是进程策略，不能经行配置关闭 | 安全 patch 仍为最后一层；契约测试断言重启前后工具集与指令不变；kernel-dsh 测试对保留的 `DSH_HOME` 运行 `--dump-config` 断言禁用行仍禁用（R16） | 2.12 |
@@ -57,6 +76,9 @@ DSH 自带 Web 界面与实例 token、SDK 驱动、DSH 进程内子 agent、内
 | AGENTS.md 链合成一条 user 角色消息，从宽到窄（租户 → 空间 → 最深一级），附引导语"More specific instructions take precedence over broader ones. They do not override system, developer, or direct user instructions."；超出 `maxBytes` 时**整份丢弃最宽的一级**（先租户），只有最深一级单独超预算时才截断它；会话进行中与 `resume` 时都会重读并告知变化或删除；四级别名路径的引导语与路径标注开销 563 字节 | preset 不再作为第四级，而由 server 合并渲染进成员目录同级目录的一个文件（平台文本收尾、重申空间 / 租户规则）；建会话时链上合计 > `instructionBudgetBytes − PRESET_BUDGET_MARGIN_BYTES`（4,096）即 409；合并文件内容寻址、从不原地改写；说明层优先级仍不可靠（R83、R99） | 规格 036 T001 E1（`experiments/presets-6.2/`）；`packages/kernel-dsh/test/instructions.contract.test.ts` 锁定引导语、顺序与丢弃顺序（方言 `instructionPrecedenceNotice` / `instructionDropOrder`） |
 | `perSessionModel` 仍在 `REQUIRED_CAPABILITIES` 中（规格 024 AC1 计划移出） | 规格 036 的 `preset-route-unsupported` 分支今天不可达，只由假内核单测覆盖；移出该能力后生效 | `packages/kernel-port/src/capabilities.ts`；`packages/core/test/presets/capabilities.test.ts` |
 | 非生产运行时宿主 `runtime-dsh-np`（规格 038）使用与空间实例完全相同的启动基线（同一镜像、同一 `ALLOWED_*` 白名单、同一 profile 编译），启动计划只有模型网关地址不同 | 不新增 DSH 接触面；契约用例 `REQ-KER-005 非生产 profile 的启动组合与空间实例相同` 与冒烟 `runtimeClassesCheck` 锁定 | 规格 038 T007 |
+| stdio MCP 行中相对的 `command` / `args` / `cwd` 按 DSH 进程的工作目录解析，与包位置、会话 cwd 无关；可移植的 stdio 行须用 `!!js` 的 `createRequire(baseUrl)` | 数据插件的数据 MCP 服务器按数据声明中的启动定义启动，从不求值组合包中的行（ADR-0046） | PX-E9 |
+| 装进 profile 的组合包能在运行时解析 `import '@deepseek-ai/dsh-tools'` | 兼容性样例集按此编写；与早期调研 P1 / P2 的结论不同 | PX 兼容样例（`experiments/px-gates/compat.ts`） |
+| 失败的 `dsh plugin add` 不恢复 profile 的 `package.json`，留下未选中的依赖；pnpm 对 500 与完整性失败各重试约 140 s | 任一准备命令失败即丢弃 profile 从空重新准备；重试次数在准备沙箱 HOME 的 pnpm 配置中设定 | PX-E4、PX-E11 |
 
 ## 待同步（注记）
 
@@ -65,12 +87,4 @@ DSH 自带 Web 界面与实例 token、SDK 驱动、DSH 进程内子 agent、内
   - #6：古灵用途增加"打开根会话时按 preset 选择编排模型"（`openSession({ model })`，与执行者共用 `driver.modelOption`）；
   - #2：去掉"preset"（preset 不再产生 patch 层，kernel-dsh 删除预留的 preset 层）；
   - 已知行为表补记 E1 的结论（DSH 0.2.2-rc.1 实测）：各级合成一条消息、从宽到窄，引导语"More specific instructions take precedence over broader ones"；超预算时整份丢弃最宽一级（先租户）；会话进行中与 `resume` 时重读 AGENTS.md 并告知变化或删除；指令开销 563 字节（四级别名路径）。
-- 2026-11-17（ADR-0044–0047，均为 proposed，接受时写入正表）：新方向"多用户 DSH + 完整插件兼容"将新增以下接触面，接受前由实验闸门 PX-E1–PX-E15 实测：
-  - `dsh plugin --profile acp add|remove <来源>`（只对单实例的 profile 目录或 `DSH_HOME`、在准备沙箱中、来源只来自内部包源视图）与在无网络准备沙箱中以 `dsh --dump-config` 比较完整行清单（一致性检查，不是安全检查）（ADR-0045）；
-  - 若 PX-E12 成立：DSH 从 `DSH_HOME` 之外读取 profile 的方式（只读挂载）；
-  - 个人实例与创作实例的能力集：重新开启本地执行与文件工具（`tool-bash`、`tool-pwsh`、`tool-jobs`、`tool-fs`、`tool-fs-search`、`tool-working-directory`）、工作流（`tool-workflow`、`workflow-ptc`、`ptc-runtime`）、skill（`skill-filesystem`、`tool-skill`）、DSH 进程内子 agent（`tool-subagent`、`tool-subagent-fork`、`tool-subagent-control`，以及 rc.2 的 `agent-team`、`tool-agent-team`）与 `tool-goal`；创作实例另加 `tool-plugin-manager`、`tool-cordis` 与 Creator 预设；方言字段 `personalLayer`（ADR-0045）；
-  - ACP `session/request_permission` 的内容（工具名与参数）由古灵解析并按 DSH 缺省转交成员（ADR-0045，在个人实例中推翻 #8 的"一律拒绝"）；`initialize` 的 `clientCapabilities` 保持为空；
-  - 按行 id 停用组合包插入的行，并以同名的会话级 HTTP MCP 挂载数据网关（ADR-0046，扩展 #5）；进程内子 agent 不继承会话 MCP（V2）在个人实例中成为用户可见的差异；
-  - skill 清单的获取方式（若经 ACP 报告，PX-E6）；
-  - DSH 在 gVisor 长驻沙箱中运行、模型与 MCP 的 URL 指向沙箱回环（ADR-0044，扩展 #3、#11）。
-  - "明确不碰"中的"DSH 进程内子 agent""本地执行与文件工具""DSH 插件 API""DSH_HOME 内文件的直接读写"四项将按 ADR-0045 改为"只在共享实例中不碰"；古灵代码仍不读写 `DSH_HOME` 内任何文件，唯一例外是运行时宿主在准备沙箱中调用上述文档化命令行，由 DSH 自己写入。
+- 2026-11-17（ADR-0044–0047 接受，开发阶段）：原"待同步"注记列出的新接触面已按实验闸门结论写入正表 #14–#21、#5、#8 与"明确不碰"的加注。与原草稿清单的差别：没有 Creator 预设与 `tool-cordis`（PX-E7 不成立）；外部 profile 为逐项只读挂载（PX-E12 部分成立，能力 `externalProfileDir: 'per-entry'`）；skill 清单不经 ACP 报告，改为准备沙箱中索引（PX-E6 不成立）。

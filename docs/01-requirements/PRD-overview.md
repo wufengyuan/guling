@@ -8,7 +8,7 @@ status: approved (autonomous, 2026-11-13)
 
 让医院、企业、政务等组织在数据不出域的前提下，安全地使用多智能体完成日常业务、质控审计、分析研究，并把好用的 agent 与产物沉淀为组织资产。
 
-## 产品方向（2026-11-17，用户决定；相关需求与 ADR 为草稿）
+## 产品方向（2026-11-17，用户决定；相关需求已批准、ADR-0044–0047 已接受，开发阶段）
 
 古灵是"带医疗数据的多用户 DSH"：用户看到的、用到的与 DeepSeek Harness 一样（工作台、插件、skill、在对话中创作插件），为 DSH 开发的插件原样可用；古灵只补上 DSH 没有的部分——多用户、数据接入（经数据插件与数据网关），以及由此需要的权限、审计与数据控制。需求见 [PRD-plugins](PRD-plugins.md) 与各 PRD 中标为 draft 的条目，架构见 ADR-0044 至 ADR-0047（proposed）。
 
@@ -34,7 +34,7 @@ status: approved (autonomous, 2026-11-13)
 | 知识库与记忆 | [PRD-knowledge-memory](PRD-knowledge-memory.md) | KB、MEM |
 | 审批与审计 | [PRD-approval-audit](PRD-approval-audit.md) | APR、AUD |
 | Agent 工厂、产物、评测 | [PRD-agent-factory](PRD-agent-factory.md) | FAC、ART、EVL |
-| DSH 插件、市场与创作（草稿） | [PRD-plugins](PRD-plugins.md) | PLG |
+| DSH 插件、市场与创作 | [PRD-plugins](PRD-plugins.md) | PLG |
 | 接入渠道 | [PRD-channel](PRD-channel.md) | CH |
 | 部署与运维 | [PRD-ops](PRD-ops.md) | OPS |
 | 非功能需求 | [NFR](NFR.md) | NFR-* |
@@ -43,4 +43,4 @@ status: approved (autonomous, 2026-11-13)
 
 插件市场与跨租户共享（空间内的连接器插件开发、试跑与发布见规格 038）、多租户 SaaS、计费（合在配额与成本计量中）。
 
-- 修订注记（2026-11-17，草稿，随 ADR-0047 接受生效）："插件市场"移出"不做"：平台市场与租户市场见 REQ-PLG-002。跨租户共享只限经平台审核的插件包本身，租户的数据、数据源登记与安装配置从不跨租户。
+- 修订注记（2026-11-17，ADR-0047 已接受，本注记生效；实现见阶段 9）："插件市场"移出"不做"：平台市场与租户市场见 REQ-PLG-002。跨租户共享只限经平台审核的插件包本身，租户的数据、数据源登记与安装配置从不跨租户。

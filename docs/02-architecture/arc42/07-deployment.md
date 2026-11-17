@@ -34,6 +34,14 @@ status: approved (autonomous, 2026-11-13)
 - 每个运行容器与 `runtime-dsh-np` 各配一个外部监督容器（`*-sup`），只读绑定被监督容器的 slice（与运行容器的两个卷）。
 - gVisor 前提：Docker 守护进程的 cgroup v2；生产形态还要求 `userns-remap` 与 Yama `ptrace_scope = 1`（安装前检查，缺少即全部插件停用）。
 
+### 个人实例、数据插件与内部包源（ADR-0044–0047，2026-11-17 接受，阶段 9 实施，尚未部署）
+
+- 个人运行时宿主 `runtime-dsh-p-*`（生产类）与 `runtime-dsh-pn-*`（非生产类，创作实例）：固定数量、按租户固定，容器设置同插件运行容器加 `CHOWN`、`DAC_OVERRIDE`（只给 `runsc`），各配外部监督进程；个人实例的沙箱无网络，不接入任何 compose 网络，只经宿主内的中继以 mTLS 到模型网关、data-plane（数据网关）与 `package-source`。
+- 执行者池使用现有的共享运行时宿主 `runtime-dsh` 与 `kernel` 网络。
+- `data-plugin-host-*`：按租户固定，是唯一接入该租户数据源网络的组件；数据源网络的宿主侧出站规则只放通平台允许清单内钉住的地址（Linux 上验证）；data-plane → 运行器为 mTLS。
+- `package-source`：只读，只经运行时宿主的中继可达，不接入 `kernel` 网络。
+- 开发阶段只用 compose（Docker Desktop）；生产形态（Linux 用户命名空间加 Yama，或 Kubernetes 每实例一个 Pod 加 gVisor RuntimeClass）、持久磁盘配额与实例卷静态加密是 ADR-0044"生产与 Linux 前提"，试点前选定并实测。
+
 ## 7.3 Kubernetes
 
 Helm chart（`deploy/helm/guling`）：同样的部署单元（archiver 以 CronJob 调用 `--once`，ADR-0023）；runtime-host 以每实例一个 Pod 运行，DSH_HOME 用持久卷；NetworkPolicy 实现 7.1 的分区；数据库主从由客户方案或 CloudNativePG 提供。

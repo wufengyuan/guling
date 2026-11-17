@@ -1,0 +1,11 @@
+{
+  "name": "@guling-exp/build-script-bundle",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Synthetic bundle whose install script must not run during profile preparation (PX-E4).",
+  "type": "module",
+  "exports": { ".": "./index.js", "./package.json": "./package.json" },
+  "files": ["index.js", "cordis.patch.yml"],
+  "scripts": { "install": "node -e \"require('fs').writeFileSync(process.env.HOME + '/BUILD-SCRIPT-RAN', String(Date.now()))\"" },
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

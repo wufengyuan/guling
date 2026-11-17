@@ -277,3 +277,8 @@ REQ-OPS-004 要求"生产密钥全部在 KMS"。现状见规格 019 设计"现�
 ## 修订（ADR-0043，规格 038，2026-11-16）
 
 - 新平台密钥：`platform/server/runtime-host-np`、每个插件运行容器 `platform/server/plugin-runner/<id>`、每个监督进程 `platform/server/plugin-supervisor/<id>`（data-plane 副本 `platform/data-plane/plugin-supervisor/<id>`）；由 `stack:up` 生成并播种，读取策略沿用 `platform/data/server/*` 与 `platform/data/data-plane/*`；轮换为替换文件、重新播种并重启对应容器。
+
+## 修订（ADR-0046，2026-11-17，开发阶段接受）
+
+- 按 [ADR-0046](0046-data-plugins-and-data-gateway.md)"对既有 ADR 的修订"写入。原决策正文保留供追溯；新决策随步骤 9.6 实施落地，落地前现有实现的行为不变。Linux / 生产形态的前提见上述 ADR 的"前提"一节。
+- ADR-0046：新增每个数据插件安装的数据源凭据路径（按租户，由运维写入，控制台只存引用）与每个数据插件运行器及其监督进程的平台密钥。

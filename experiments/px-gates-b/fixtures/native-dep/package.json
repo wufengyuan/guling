@@ -1,0 +1,9 @@
+{
+  "name": "@guling-exp/native-dep",
+  "version": "1.0.0",
+  "description": "Synthetic dependency with an install script (PX-E11 approved builds). Writes a marker and tries the network.",
+  "license": "UNLICENSED",
+  "files": ["build.cjs", "index.cjs"],
+  "main": "index.cjs",
+  "scripts": { "install": "node build.cjs" }
+}

@@ -27,8 +27,8 @@ DSH 是第三方运行时内核：原样使用、锁定版本、随官方升级�
 - **表结构**：先写 `packages/db/migrations` 下的 SQL 迁移，再运行 `pnpm db:docs`；每个新字段在迁移注释里标注数据级别（L0–L3）与是否加密。
 - **多租户**：所有业务表带 `tenant_id` 并启用 RLS；查询只经仓储层，不得绕过。
 - **内核**：只有 `packages/kernel-dsh` 可以引用 `@deepseek-ai/*`。其他代码按 `KernelCapabilities` 分支，不按 DSH 版本号分支；版本差异只写在 `packages/kernel-dsh/src/dialects/`。
-- **不碰 DSH 内部**：不读写 DSH_HOME 中的文件，不解析 DSH 会话文件，不使用 DSH 自带 Web 界面与实例 token，不修改 DSH 源码。
-- **空间实例安全**：不得开启本地 bash / 文件 / run_code 工具、跨会话引用、DSH 内置定时任务。
+- **不碰 DSH 内部**：古灵代码不打开、读取、写入或解析 `DSH_HOME` 下的任何文件（包括会话文件、profile 的 `package.json`、`cordis.patch.yml`、锁文件、`.credentials.yaml`），不使用 DSH 自带 Web 界面与实例 token，不修改 DSH 源码。**例外（ADR-0045）**：对一个只属于单个个人实例或创作实例、由古灵创建的 profile 目录或 `DSH_HOME`，运行时宿主可以在准备沙箱中调用 DSH 文档化的命令行 `dsh plugin --profile acp add|remove <来源>`（来源只能是内部包源中按完整性值固定的包）与 `dsh --dump-config`，由 DSH 自己写入；删除整个目录（重建、实例销毁、保留期清理、擦除）不算读写其内容。
+- **实例安全**：**共享实例**（执行者池、评测、试跑池）不得开启本地 bash / 文件 / run_code 工具、进程内子 agent、跨会话引用、DSH 内置定时任务，也不得加载第三方插件。**个人实例与创作实例**按 ADR-0045 的能力集开启本地执行与文件工具、进程内子 agent（含 `agent-team` 行）与工作流，只在 ADR-0044 的沙箱与网络边界内运行。
 - **出域**：发往域外模型的请求必须经过 `apps/model-gateway` 的 EgressGuard。
 - **敏感数据**：真实患者 / 客户信息不得出现在代码、日志、测试数据、快照、AGENTS.md、提交信息中；只用合成数据。
 - **失败即拒绝**：PEP、令牌、出域、审计相关逻辑不确定时返回拒绝；审计写入失败则拒绝该次操作。

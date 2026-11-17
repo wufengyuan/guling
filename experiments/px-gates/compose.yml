@@ -1,0 +1,42 @@
+# PX gates experiment stack (NOT product). Fixed project name: only guling-px* resources are created and removed.
+# Host container settings follow the spec 038 plugin-runner form (4 capabilities, custom seccomp, no-new-privileges,
+# read-only root, private cgroup namespace), ADR-0044 "运行时宿主与沙箱".
+name: guling-px
+
+services:
+  host:
+    image: guling-px-host:dev
+    user: "0:0"
+    init: true
+    cap_drop: [ALL]
+    # PX-E1 finding: writable bind mounts (DSH_HOME, workspace) need CHOWN + DAC_OVERRIDE for the gofer (caps-bisect-*.txt)
+    cap_add: [SYS_ADMIN, SETUID, SETGID, SYS_CHROOT, CHOWN, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true", "seccomp=../../apps/plugin-runner/image/seccomp-plugin-runner.json"]
+    read_only: true
+    cgroup: private
+    tmpfs:
+      - /run/px:size=64m,mode=0700
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    volumes:
+      - pxdata:/var/lib/px
+      - ./host:/opt/pxhost:ro
+      - ./sandbox:/opt/pxsbx:ro
+      - ./fixtures:/opt/fixtures:ro
+      - ../dsh-plugins/fixtures/probe-bundle:/opt/fixtures-probe:ro
+    environment:
+      HOST_ID: px-host-1
+      TENANT: t1
+      CONN_MAX: "16"
+    mem_limit: ${PX_MEM:-3g}
+    memswap_limit: ${PX_MEM:-3g}
+    cpus: ${PX_CPUS:-4}
+    pids_limit: 4096
+    ports: ["127.0.0.1:17700:7700", "127.0.0.1:17701:7701"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks: [pxctl]
+
+volumes:
+  pxdata: {}
+
+networks:
+  pxctl: {}

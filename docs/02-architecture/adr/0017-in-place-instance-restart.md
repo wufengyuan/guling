@@ -60,3 +60,9 @@ related: [REQ-SES-002, NFR-AVL-002, ADR-0009, ADR-0010, ADR-0011, ADR-0014, ADR-
 ## 修订（ADR-0043，规格 038，2026-11-16）
 
 - 试跑实例放弃恢复后不做路由重启并进入冷却（`NONPROD_CRASH_COOLDOWN_MINUTES`）；健康检查按宿主单飞，挂起的非生产宿主不推迟生产健康检查；远程启动有超时（`RUNTIME_LAUNCH_TIMEOUT_MS`）。
+
+## 修订（ADR-0044 / ADR-0045，2026-11-17，开发阶段接受）
+
+- 按 [ADR-0044](0044-personal-instances-gvisor-network-boundary.md)、[ADR-0045](0045-personal-instance-capabilities-and-profile-preparation.md)"对既有 ADR 的修订"写入。原决策正文保留供追溯；新决策随步骤 9.1、9.2 实施落地，落地前现有实现的行为不变。Linux / 生产形态的前提见上述 ADR 的"前提"一节。
+- ADR-0044：个人实例的 `DSH_HOME` 跨空闲停止保留，例外见下条。
+- ADR-0045：可执行组合包以任何方式离开有效插件集，或准备时 `--dump-config` 发现漂移，即删除并重建该实例的 `DSH_HOME` 与 HOME，在所有层级隔离工作区中的项目配置（含 `.git/hooks` 与 `.git/config` 中可执行的键），该实例的会话不能再恢复；profile 在 `DSH_HOME` 之外准备、逐项只读挂载。删除整个目录不算读写其内容。

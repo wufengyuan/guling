@@ -266,3 +266,10 @@ amends: [ADR-0003, ADR-0009, ADR-0013, ADR-0014, ADR-0017, ADR-0018, ADR-0020, A
 - 2026-11-16 修订已复审通过（autonomous, 2026-11-16）；`oom_score_adj` 由 util-linux `choom` 设置；`PLUGIN_PRODUCTION_CLASS`（T001b 之前停用生产类别）属本 ADR 范围。
 - 2026-11-16 实施修订（规格 038 设计修订记录"实施"第 6、7 项与审查修订 M2）：开发形态的 `RUNNER_CGROUP_ROOT_LIMITS=supervised`（只限试跑类别，`/state.rootLimits` 报告，server 只在 `GULING_ALLOW_DEV_PLUGIN_HOST=1` 时使用）与生产形态安装前检查结果的交付方式（`PLUGIN_HOST_PRECONDITIONS=verified`）；两者都只放宽本机开发形态（只承载合成数据，R102），生产形态与生产类别不变。
 - 2026-11-17 按独立安全审查修订：宿主前提检查与 `NODE_ENV` 无关；`shape` 密钥检查与 `supervised` 上限只在显式接受的开发形态（`GULING_ALLOW_DEV_PLUGIN_HOST=1`）中使用，且不在 `userns-remap` 宿主上；server 只能单副本（非生产宿主的租户固定与运行容器隔离名单在进程内存中）；4.6 的 `chart:check` 必须拒绝 `GULING_ALLOW_DEV_PLUGIN_HOST`、`RUNNER_KEY_CHECK=shape` 并要求 server 单副本。每位作者同时最多占用一个试跑运行容器。
+
+## 修订（ADR-0044 / ADR-0045 / ADR-0047，2026-11-17，开发阶段接受）
+
+- 按 [ADR-0044](0044-personal-instances-gvisor-network-boundary.md)、[ADR-0045](0045-personal-instance-capabilities-and-profile-preparation.md)、[ADR-0047](0047-plugin-markets-review-install-scope-supply-chain.md)"对既有 ADR 的修订"写入。原决策正文保留供追溯；新决策随步骤 9.3、9.5 实施落地，落地前现有实现的行为不变。Linux / 生产形态的前提见上述 ADR 的"前提"一节。
+- ADR-0044：试跑池继续承载连接器插件与草稿 preset 的试跑（ADR-0014 基线，不加载 DSH 插件）；DSH 插件的创作与试用在创作实例中，运行于非生产个人宿主 `runtime-dsh-pn-*`，沿用 `hostClassOf` 不回退规则。
+- ADR-0045：创作实例的组合 = 个人能力集 + 显式开启的 `tool-plugin-manager` + Creator 随包 skill（PX-E7：没有 Creator 预设与 `tool-cordis`）；规格 038 的连接器插件试跑不变。
+- ADR-0047：本 ADR 的草稿 → 试跑 → 非作者审核 → 发布流程被插件市场复用；连接器插件（`.gplugin.json`）本身不变，暂不进入市场。

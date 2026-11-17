@@ -35,3 +35,8 @@ related: [REQ-APR-001, REQ-APR-002, REQ-APR-003, REQ-KER-004]
 ## 修订（ADR-0043，规格 038，2026-11-16）
 
 - 试跑会话（草稿 preset 或草稿插件）中的写工具在 PDP 判定之后不执行、不建审批，审计 `tool.write-skipped-trial`。
+
+## 修订（ADR-0045，2026-11-17，开发阶段接受）
+
+- 按 [ADR-0045](0045-personal-instance-capabilities-and-profile-preparation.md)"对既有 ADR 的修订"写入。原决策正文保留供追溯；新决策随步骤 9.2、9.5 实施落地，落地前现有实现的行为不变。Linux / 生产形态的前提见上述 ADR 的"前提"一节。
+- ADR-0045：个人实例与创作实例中，DSH 原生的 `session/request_permission` 不再一律拒绝：先过古灵的自动规则（要求恰好一个此前同 `toolCallId` 的 `tool_call` 并冻结其参数），再按 DSH 缺省交给成员，回合阻塞等待应答，超时与会话结束按拒绝（REQ-APR-005）；个人实例中 `plugin_manager` 一律拒绝，创作实例中对 DSH 一律答拒绝，只把"安装作者工作区内的本地目录"作为安装请求交给作者确认。工具总线上 MCP 写工具的审批仍按本 ADR 异步处理；共享实例保持一律拒绝。

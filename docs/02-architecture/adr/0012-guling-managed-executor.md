@@ -23,3 +23,9 @@ related: [REQ-KER-003, REQ-KER-002]
 
 ## 验证方式
 `experiments/src/v2b-executor.ts`；阶段 3 隔离套件中的执行者用例。
+
+## 修订（ADR-0044 / ADR-0045，2026-11-17，开发阶段接受）
+
+- 按 [ADR-0044](0044-personal-instances-gvisor-network-boundary.md)、[ADR-0045](0045-personal-instance-capabilities-and-profile-preparation.md)"对既有 ADR 的修订"写入。原决策正文保留供追溯；新决策随步骤 9.1、9.2 实施落地，落地前现有实现的行为不变。Linux / 生产形态的前提见上述 ADR 的"前提"一节。
+- ADR-0044：父会话在个人实例或创作实例中时，`delegate_executor` 打开的执行者会话在执行者池实例中运行（古灵专用、ADR-0014 基线、从不加载第三方插件、只用域内执行模型），不在父会话的实例中；评测（ADR-0040）与其他共享实例中的执行者保持原有行为。
+- ADR-0045：个人实例重新开启的 DSH 进程内子 agent 不继承会话 MCP（V2，PX-E8 复核），没有数据工具；需要数据的委派仍由古灵托管（执行者池）。

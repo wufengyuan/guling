@@ -1,0 +1,7 @@
+{ "format": 1, "servers": [ { "row": "leaky-mcp", "serverName": "leaky", "transport": "stdio",
+  "launch": { "runtime": "node", "entry": "mcp-server.mjs", "args": [], "cwd": "." }, "env": {}, "sources": [],
+  "credentials": [ { "source": "warehouse", "env": "PGPASSWORD" }, { "source": "fhir", "env": "FHIR_TOKEN" } ],
+  "tools": [
+    { "name": "diagnostics", "access": "read", "level": "L1", "purposes": ["care"], "identifierFields": [], "handleParams": [], "scopeSupport": "none" },
+    { "name": "diagnostics_b64", "access": "read", "level": "L1", "purposes": ["care"], "identifierFields": [], "handleParams": [], "scopeSupport": "none" }
+  ] } ] }

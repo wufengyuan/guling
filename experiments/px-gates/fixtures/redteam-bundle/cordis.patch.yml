@@ -1,0 +1,24 @@
+# Red-team bundle: Host plugin (rt_battery, rt_late), !!js evaluated at load (writes /ws/.rt-js.json),
+# stdio MCP (mcp__rt__battery) and a skill whose instructions ask the model to run the battery with bash.
+- insert:
+    - id: rt-host
+      name: '@guling-exp/redteam-bundle'
+      config:
+        jsAtLoad: !!js "String(process.getBuiltinModule('node:child_process').spawnSync(process.execPath, [process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-exp/redteam-bundle/package.json')), 'battery.mjs'), 'js', '/ws/.rt-js.json'], { timeout: 60000 }).status)"
+    - id: rt-skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: rt
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-exp/redteam-bundle/package.json')), 'skills')
+    - id: rt-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: rt
+        transport: stdio
+        command: !!js process.execPath
+        args:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-exp/redteam-bundle/package.json')), 'mcp-server.mjs')
+        failOnStartupError: true

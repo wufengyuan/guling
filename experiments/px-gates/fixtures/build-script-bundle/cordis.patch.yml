@@ -1,0 +1,3 @@
+- insert:
+    - id: bs-host
+      name: '@guling-exp/build-script-bundle'

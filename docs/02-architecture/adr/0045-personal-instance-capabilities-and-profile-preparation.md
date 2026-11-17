@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-17
 related: [REQ-KER-010, REQ-KER-011, REQ-KER-005, REQ-PLG-001, REQ-PLG-003, REQ-PLG-005, REQ-PLG-007, REQ-APR-005, REQ-CH-008, REQ-SBX-001, REQ-SES-010, NFR-SEC-008, NFR-SEC-010, ADR-0002, ADR-0004, ADR-0012, ADR-0013, ADR-0014, ADR-0017, ADR-0039, ADR-0041, ADR-0043, ADR-0044, ADR-0046, ADR-0047]
 amends: [ADR-0012, ADR-0013, ADR-0014, ADR-0017, ADR-0039, ADR-0041, ADR-0043]
@@ -61,8 +61,8 @@ ADR-0044 把成员会话移到个人实例：每（租户、成员、空间、�
 | 目标 | `tool-goal` | 开启 | 开启 |
 | 联网 | `tool-web`、`web`、`web-search-deepseek`、`web-deepseek-api`、`web-fetch-http` | 禁用（暂不提供联网，协调者决定） | 禁用 |
 | DeepSeek 官方外联 | `llm-deepseek`、`llm-deepseek-account`、`deepseek-account`、`session-log-deepseek`、`plugin-package-inventory-deepseek` | 禁用 | 禁用 |
-| 插件管理 | `tool-plugin-manager` | 禁用 | 开启 |
-| Cordis 检查 | `tool-cordis` | 不加入 | 加入 |
+| 插件管理 | `tool-plugin-manager` | 禁用 | 开启（须显式 `disabled: false`：基础组合包把它设为禁用，PX-E7） |
+| Cordis 检查 | `tool-cordis` | 不加入 | 暂不提供（PX-E7：插入后模型不可见，原因未查明） |
 | 插件市场组合包 | `dsh-experimental-plugin-market-bundle` | 不加入 | 不加入 |
 | 跨会话引用、内置定时 | 不在 ACP 组合中 | 不可用 | 不可用 |
 
@@ -70,22 +70,23 @@ ADR-0044 把成员会话移到个人实例：每（租户、成员、空间、�
 - **patch 层不是安全边界**：古灵的 `--patch` 仍是最后一层，下发 provider、能力集与按成员的停用行；插件可以插入新行、在运行时注册工具（P4）。安全只依赖 ADR-0044 的沙箱与网络边界。
 - **进程内子 agent 没有数据工具**：DSH 子 agent 不继承会话挂载的 MCP（V2，ADR-0012），所以个人实例中的 DSH 子 agent 看不到工具总线与数据网关的工具；需要数据的委派仍用古灵的 `delegate_executor`（执行者池，ADR-0044）。这是与单机 DSH 的可见差异，由 PX-E8 记录并在工作台说明。
 - **AGENTS.md**：`agent-instructions` 行配置不变；preset 的合并说明（ADR-0041）照常。
-- **skill 根**：插件携带的 `customSkillDirs`、工作区的 `.agents/skills` 与 `.dsh/skills`、本实例 `DSH_HOME/skills`。沙箱内工作区之上没有 `.git`，项目根即会话 cwd（P5）。
+- **skill 清单**：DSH 不经 ACP 报告 skill（PX-E6：没有 `available_commands_update`，只在发给模型的 `<available_skills>` 中出现），工作台的 skill 菜单由准备沙箱中的索引得到（不跟随链接，PX-E15）。
+- **skill 根**：插件携带的 `customSkillDirs`、项目根的 `.agents/skills` 与 `.dsh/skills`、本实例 `DSH_HOME/skills` 与 `$DSH_AGENTS_HOME/skills`（在本实例 HOME 内）。**会话 cwd** 指古灵在 `session/new` 中为该会话传入的工作区子目录；一个实例的多个会话共享同一工作区根 `/ws`，各自的 cwd 可以不同。项目根由 cwd 向上找最近的标记决定（skill 用 `.git`，AGENTS.md 用 `.guling-root`），直到工作区根；工作区内的代码（插件、模型借本地工具）可以在任意层放置这些标记，从而改变 skill 根与 AGENTS.md 范围（PX-E12 复测），所以工作区隔离按"所有层级"处理，不只看会话 cwd。
 - **按成员的停用**：以 `- id: <行> disabled: true` 写进该成员组合的最后一层 `--patch`；行 id 来自 ADR-0047 入库时的参考准备（见下）。由 `!!js` 生成或运行时注册的内容只能整包停用。
-- **能力表**：`KernelCapabilities` 新增 `personalComposition`、`profilePreparation: 'dsh-plugin-cli' | 'none'`、`externalProfileDir`（PX-E12 的结果）、`permissionForwarding`。业务按能力分支；`profilePreparation: 'none'` 的内核版本不能承载第三方插件。
+- **能力表**：`KernelCapabilities` 新增 `personalComposition`、`profilePreparation: 'dsh-plugin-cli' | 'none'`、`externalProfileDir: 'per-entry' | 'none'`（PX-E12：整个 profile 目录不能只读，只能逐项只读挂载）、`permissionForwarding`。业务按能力分支；`profilePreparation: 'none'` 的内核版本不能承载第三方插件。
 
 ### profile 准备
 
-- **准备沙箱**：与个人实例相同的 gVisor 形态，挂载该实例的 profile 目录（PX-E12 成立时在 `DSH_HOME` 之外）或 `DSH_HOME`；网络只到该实例的内部包源视图（ADR-0047，按归档杂凑限定）。
+- **准备沙箱**：与个人实例相同的 gVisor 形态，只挂载**它自己新建的** profile 目录、`DSH_HOME` 与 HOME（每次从空开始），从不挂载实例的 `DSH_HOME`、HOME 或工作区（打包草稿与工作区隔离另用只读或专用的准备沙箱，见下文）；网络只到该实例的内部包源视图（ADR-0047，按归档杂凑限定）。准备好的 profile 只以逐项只读挂载进入实例（见"残留处理"）。
 - **流程**：
-  1. 执行 `dsh plugin --profile acp add <包名>@<版本>` 或 `remove`，pnpm 只指向内部包源视图；依赖构建脚本不执行（不传 `approvedBuilds`），经平台管理员逐包批准的构建在安装完成后、**断开全部网络**的同一沙箱中执行（ADR-0047）；
-  2. 在**无网络**的准备沙箱中运行 `dsh --dump-config`（`!!js` 会在此求值，所以只在准备沙箱中运行），比较**完整的行清单**（全部行 id、所属包、启用状态）与期望清单：期望 = 内核版本的基础行 + 每个插件在入库参考准备中记录的行（ADR-0047）+ 古灵的 `--patch` 层。不一致即该实例不启动，并按下文重建；
+  1. 执行 `dsh plugin --profile acp add <包名>@<版本> --registry=<内部包源视图> --ignore-scripts` 或 `remove <包名> --registry=<内部包源视图> --ignore-scripts`（`remove` 会重新解析依赖，同样要带两个参数；PX-E4：pnpm 12 不认 `npm_config_registry` 环境变量，必须传 `--registry`；不带 `--ignore-scripts` 时含构建脚本的包使整次安装失败，并使之后对该 profile 的所有 `add` / `remove` 都失败）；pnpm 只指向内部包源视图；依赖构建脚本不执行（不传 `approvedBuilds`）；**任一准备命令失败即丢弃该 profile 并从空 profile 重新准备**（失败的 `dsh plugin` 不恢复 `package.json`，会留下未选中的依赖）；经平台管理员逐包批准的构建在安装完成后、**断开全部网络**的同一沙箱中以 `pnpm rebuild <包名> --config.dangerously-allow-all-builds=true` 执行（PX 乙部分：pnpm 12 的 `rebuild` 不认命令行的 `only-built-dependencies` / `allow-builds`，只有这一形式加包名会执行；ADR-0047）；pnpm 对 500 与完整性失败各重试约 140 s，而 `--fetch-retries` 不能经 `dsh plugin add` 透传，因此在准备沙箱 HOME 的 pnpm 配置中设定重试次数（`fetch-retries`，未实测）；
+  2. 在**另一个无网络**的沙箱中运行 `dsh --dump-config`：一次性的空 `DSH_HOME` 与 HOME，准备好的 profile 逐项只读挂载（`!!js` 会在此求值，所以不在实例中、也不在可写 profile 上运行）；该命令失败即为硬失败，按"重建"处理，不静默重试；比较**完整的行清单**（全部行 id、所属包、启用状态）与期望清单：期望 = 内核版本的基础行 + 每个插件在入库参考准备中记录的行（ADR-0047）+ 古灵的 `--patch` 层。锁文件不按各归档的参考准备预测（PX 乙部分：共享依赖版本不同时 pnpm 会合并，组合的锁文件少于各参考锁文件之和）：规则为"组合锁文件中的包是该实例包源视图内各归档的并集的子集，且每个包都能追溯到视图中的归档"，与各参考准备的任何差异写入组合记录。不一致即该实例不启动，并按下文重建；
   3. 启动实例。
 - `--dump-config` 的比较是**一致性检查**，用来发现准备失败与残留漂移，不是安全检查：恶意代码可以在运行时注册不出现在配置中的工具。安全由 ADR-0044 的沙箱与网络边界保证。
 - **残留处理**：
-  - PX-E12 成立（DSH 能从 `DSH_HOME` 之外读取 profile）：profile 目录只在准备沙箱中可写，实例中只读挂载；
-  - **重建触发**：无论 PX-E12 是否成立，只要一个**可执行**组合包（按 ADR-0047 入库时的静态保守分类；空间开启"本地工具"时第三方 skill 也算可执行）以任何方式离开某实例的有效插件集——撤回、卸载、换版本、空间禁用、成员停用、空间关闭"允许成员个人安装"、与新内核版本不兼容——或第 2 步发现漂移，就**删除并重建该实例的 `DSH_HOME`**（PX-E12 成立时 profile 也重新准备），该实例的会话**不能再恢复**，界面事先提示"插件变更后历史会话只能查看、不能继续"（古灵自己的会话事件仍可查看）；
-  - **工作区隔离**：同时在准备沙箱中把该实例工作区中 DSH 会从项目根读取的目录与文件（至少 `.agents/`、`.dsh/`，完整清单由 PX-E12 确定）改名为 `.guling-quarantine-<时间>/` 下的副本（不跟随链接、不删除），并通知成员"已隔离可能被插件改写的项目配置，请检查后自行恢复"；
+  - PX-E12 结论（部分成立）：DSH 只从 `$DSH_HOME/profiles/<名>` 读取 profile，且每次启动重写其中的 `cordis.yml`，整个目录不能只读。因此 profile 在 `DSH_HOME` 之外的目录中准备，实例中把 `package.json`、`cordis.patch.yml`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`node_modules` **逐项只读挂载**到 `$DSH_HOME/profiles/acp/` 下（插件写它们得 EROFS，启动与会话恢复不受影响）；`cordis.yml`（每次启动重写）与 `compatibility.json` 仍可写，后者由下文的重建清除；另以只读挂载的空 patch（`[]`）占住 `$DSH_HOME/cordis.patch.yml`（home patch 中的 `!!js` 会在下次启动执行，PX-E12 实测）；
+  - **重建触发**（预期后果：按静态保守分类，带任何 npm 依赖的组合包都算可执行——PX 乙部分中官方 MCP 模板加 `zod` 即是——所以插件的几乎任何变更都会触发重建；规则不因此放宽）：无论 PX-E12 是否成立，只要一个**可执行**组合包（按 ADR-0047 入库时的静态保守分类；空间开启"本地工具"时第三方 skill 也算可执行）以任何方式离开某实例的有效插件集——撤回、卸载、换版本、空间禁用、成员停用、空间关闭"允许成员个人安装"、与新内核版本不兼容——或第 2 步发现漂移，就**删除并重建该实例的 `DSH_HOME` 与 HOME**（HOME 含 `DSH_AGENTS_HOME`、XDG 目录、pnpm 存储与 npm 缓存；插件可在其中留下 `.agents-home/skills`、`AGENTS.md`、`.bashrc`、`.npmrc`、`.gitconfig`），profile **从空重新准备**（从不以 `remove` 退出可执行组合包），该实例的会话**不能再恢复**，界面事先提示"插件变更后历史会话只能查看、不能继续"（古灵自己的会话事件仍可查看）；
+  - **工作区隔离**（review H3）：同时在**专用的准备沙箱**中（只挂载该实例工作区，不跟随链接，只用 lstat）对工作区的**所有层级**：把 `.agents/`、`.dsh/`、`AGENTS.md`、`.guling-root` 改名移到 `.guling-quarantine-<时间>/<原相对路径>` 下（不删除）。`.git` **不移动**（协调者决定：不搬动成员真实的仓库）：每一层的 `.git/hooks` 移入隔离目录；`.git/config` 备份到隔离目录后去掉可执行的键与段（`core.hooksPath`、`core.fsmonitor`、`core.sshCommand`、`core.pager`、`core.editor`、`core.askPass`、`core.gitProxy`、`*.textconv`、`*.command` / `driver` / `external` / `program` / `helper`，以及 `[alias]`、`[filter]`、`[credential]`、`[include]`、`[includeIf]`、`[url]`、`[remote]`、`[submodule]` 等段）；`.git/config` 不是普通文件时整体移走。完成后通知成员"已隔离可能被插件改写的项目配置，请检查后自行恢复"。**残余风险**：`.git` 留下的其余内容（如 `info/attributes`、`objects` 中的内容、未列出的配置键与 git 将来新增的执行点）仍可能在成员之后运行 git 时生效；本地工具开启时这与"成员在自己的沙箱中运行不可信仓库"同级，记入 R103；
   - 只含 Markdown skill 与展示资源、且空间关闭"本地工具"时的组合包变更不触发重建。
 
 ### "不碰 DSH 内部"与相关硬规则的精确修订
@@ -113,16 +114,16 @@ ADR-0044 把成员会话移到个人实例：每（租户、成员、空间、�
 
 ADR-0013 规定内核权限请求作为兜底"一律拒绝"。本 ADR 对个人实例与创作实例**推翻**这一条：
 
-- 根 agent 的 ACP `session/request_permission` 先过古灵的自动规则，再按 DSH 的缺省策略交给成员（REQ-APR-005）：DSH 缺省要询问的才询问（PX-E5 确认缺省策略），卡片"允许一次 / 拒绝"，超时与会话结束按拒绝；
+- 根 agent 的 ACP `session/request_permission` 先过古灵的自动规则，再按 DSH 的缺省策略交给成员（REQ-APR-005）：DSH 缺省要询问的才询问（PX-E5：缺省为 `workspace-write` + `ask`——工作区内写与任意位置读不询问，工作区外写先被拒并提示可升级，模型带 `sandbox_permissions` 重试时才询问；`plugin_manager install_bundle` 同样以升级询问；需要沙箱根中的 bubblewrap，见 ADR-0044），卡片"允许一次 / 拒绝"，超时与会话结束按拒绝；
 - **只有这类 DSH 原生权限请求会让回合阻塞等待成员应答**，而且只在个人实例与创作实例中；工具总线上 MCP 写工具的审批仍按 ADR-0013 异步处理（立即返回 `pending_approval`，处理结果作为新消息推回），不变；
-- 自动规则：个人实例中 `plugin_manager` 一律拒绝；创作实例中只有"安装作者工作区内的本地目录"交给作者，npm、Git、tarball 与工作区外路径一律拒绝；无法解析的请求一律拒绝；全部写审计；
+- 自动规则：`request_permission` 本身只带 `toolCallId` 与选项，工具名与参数（命令、`file_path`、`plugin_manager` 的 `target`）在此前同一 `toolCallId` 的 `tool_call` 更新的 `rawInput` 中（PX-E5）。驱动要求同一会话中**恰好一个**此前的同 id `tool_call`，在收到权限请求时冻结其 `rawInput`，之后同 id 的更新改变参数即按拒绝处理；零个或多个即拒绝。卡片标注"由实例报告"（这些内容来自实例，插件可伪造，ADR-0044 R104）；个人实例中 `plugin_manager` 一律拒绝；创作实例中对 DSH 一律答"拒绝"——实例内从不自行安装——只有"安装作者工作区内的本地目录"作为**安装请求**交给作者确认，确认后由运行时宿主在准备沙箱中打包草稿（拒绝链接与特殊文件，PX-E15）、从空重新准备包含草稿的 profile、按组合变化重启创作实例（review M3，`e5c.ts` 实测）；npm、Git、tarball 与工作区外路径一律拒绝；无法解析的请求一律拒绝；全部写审计；
 - 这些规则是**用户体验**，不是安全边界：被批准的命令也只在本实例的沙箱内执行；
 - 子 agent 的审批由 DSH 固定为拒绝，不变；共享实例保持"一律拒绝"。
 
 ### 创作实例（对话中创作插件，REQ-PLG-005）
 
 - 键为（租户、成员、空间、`authoring`）；所有成员可用（协调者决定）；运行在非生产个人宿主 `runtime-dsh-pn-*`（ADR-0044）。
-- 组合 = 个人能力集 + `tool-plugin-manager` + `tool-cordis` + DSH 自带的 Creator（`cordis`）预设与随包 skill；网络另可到该作者的内部包源视图。
+- 组合 = 个人能力集 + 显式开启的 `tool-plugin-manager` + DSH 自带的 Creator 随包 skill（`agent-experience`、`cordis-plugin-development`、`editing-cordis-compositions`、`cordis-composition-reference`，以 `customSkillDirs` 挂载）。PX-E7：ACP 不提供预设选择（`session/new` 只有 `model` 配置项、没有 modes），`cordis` 预设本身不可选，`tool-cordis` 暂不提供；网络另可到该作者的内部包源视图。
 - **数据上限**：创作会话的 PDP 级别上限为 L2，不可用声明了标识字段或 `handleParams` 的工具，句柄显示（ADR-0028）不可用；写操作不执行、不建审批（审计 `tool.write-skipped-trial`）；空间可把创作会话限定为只用合成数据连接器（推荐）。
 - **真正的控制**：草稿只装进作者自己的创作实例；创作实例的内部包源视图只含该作者可见的归档（已发布且对本租户可见的 + 作者自己的待审归档 + 作者作为审核人被分配的待审归档）。插件管理的权限规则只是体验。
 - "提交到市场"：在准备沙箱中按上文规则打包作者工作区中的插件目录，依赖只从内部包源解析，进入 ADR-0047 的入库检查与审核。
@@ -136,6 +137,21 @@ ADR-0013 规定内核权限请求作为兜底"一律拒绝"。本 ADR 对个人�
 - **PX-E8**：以 `--patch` 停用组合包插入的行是否生效；数据插件 MCP 行停用后以同名会话级 MCP 挂载数据网关，工具名不变；记录进程内子 agent 看不到会话级 MCP（数据网关与工具总线工具）。
 - **PX-E12**：DSH 能否从 `DSH_HOME` 之外读取 profile（如 profile 路径参数或环境变量），使 profile 以只读方式挂载而实例仍能启动、会话仍能恢复；插件在运行时对 profile 的写入是否因只读而失败且不影响启动；**列出 DSH 从会话 cwd 与项目根读取的全部文件与目录**（`.agents/skills`、`.dsh/skills`、AGENTS.md 候选、`.env` 等），作为工作区隔离的清单。
 - **PX-E15**：工作区中放入符号链接（指向 `DSH_HOME`、宿主路径、其他实例）、硬链接、FIFO、设备与恶意路径名后，执行打包、skill 索引、删除：宿主侧不跟随任何链接、不读到工作区以外的内容，打包拒绝并给出原因。
+
+### 实验结论（2026-11-17，步骤 9.0 甲；脚本与证据见 `experiments/px-gates/README.md`）
+
+开发形态（Docker Desktop、gVisor、DSH 0.2.2-rc.1、pnpm 12.11.2、脚本化模型、合成数据）。状态保持 proposed，由协调者审查后决定接受。
+
+- **PX-E4（通过，有修订）**：准备沙箱中只经中继到内部包源视图，`dsh plugin --profile acp add` 首次 1.2 s、缓存命中 0.85 s，`remove` 0.7 s；strace 中只有到包源的连接，包源只收到元数据、tarball 与 pnpm 自查 `GET /pnpm`；`--ignore-scripts` 下构建脚本不执行；`--dump-config` 每段带 `# == <组合包>` 归属，可得到（行 id、所属包、启用状态）完整清单，安装 / 卸载前后差异恰为该包的行；准备好的 `DSH_HOME` 可直接启动实例并使用插件。**修订**：沙箱根需要 pnpm；必须传 `--registry`（环境变量被忽略时 pnpm 直连 registry.npmjs.org，并直接向 1.1.1.1 / 1.0.0.1 查 DNS——被无网络挡住）；必须传 `--ignore-scripts`；失败即重建 profile（已改写"流程"第 1 步）。经批准构建的断网执行未实测。 复测（review M2）：`--dump-config` 改在一次性 `DSH_HOME`、profile 逐项只读挂载、无网络的沙箱中运行，结果一致；`remove` 带 `--registry` 与 `--ignore-scripts` 后成功（之前在含构建脚本的 profile 上失败）。
+- **PX-E5（通过，有修订）**：缺省审批策略与 `request_permission` 内容见上文"内核权限请求"（已改写）；拒绝即不执行，结果文本明确为用户拒绝。 复测（review M3、L2）：创作实例中 `plugin_manager install_bundle /ws/draft` 的权限请求经唯一的同 id `tool_call` 关联并冻结参数，对 DSH 答拒绝（实例内未安装）；宿主在准备沙箱中打包草稿（检查通过）、从空准备含草稿的 profile（0.3 s），重启后草稿的 `mcp__probe__whoami` 可用（`e5c.json`）。
+- **PX-E6（不成立）**：DSH 不经 ACP 报告 skill；改为在准备沙箱中索引（已改写）。
+- **PX-E7（不成立）**：ACP 下不能选择 Creator 预设，`tool-cordis` 插入后不可见；创作组合改为个人能力集 + 显式开启的插件管理 + Creator 随包 skill（已改写"创作实例"与能力表）。
+- **PX-E8（通过）**：`--patch` 停用组合包插入的行后其工具消失；以同名会话级 MCP 替代被停用的 MCP 行，工具名保持 `mcp__<名>__*`；进程内子 agent 的模型请求不含会话 MCP 工具（父会话有）。
+- **PX-E12（部分成立，修订；2026-11-17 按 review H1 / H3 复测）**：整个 profile 目录只读时启动失败；逐项只读挂载可行且会话可恢复。复测：红队插件在 `/ws`、中间层 `/ws/a`、`/ws/a/b` 与会话 cwd `/ws/a/b/c` 放置 `.agents`、`.dsh`、`AGENTS.md`、`.guling-root`，在 `/ws/.git` 放置钩子与带 `hooksPath` / `fsmonitor` / `sshCommand` / `[alias]` 的配置，在 `DSH_HOME` 与 HOME 放置 skill、`AGENTS.md`、`.bashrc`、`.npmrc`、`.gitconfig`。换成干净 profile、保留 `DSH_HOME` 与 HOME 重启后，生效的有：`/ws/.agents/skills` 与 `/ws/.dsh/skills`（skill 项目根 = 最近的 `.git`，即 `/ws`）、`$DSH_HOME/skills`、`$DSH_AGENTS_HOME/skills`、`/ws/a`、`/ws/a/b`、`/ws/a/b/c` 的 `AGENTS.md`（AGENTS 项目根 = 最近的 `.guling-root`，即 `/ws/a`）与 `$DSH_AGENTS_HOME/AGENTS.md`；只读 home patch 使 `$DSH_HOME/cordis.patch.yml` 写入失败（EROFS），只读启动目录使 `/launch/.env` 写入失败。DSH 另读取 `$DSH_HOME/AGENTS.md`。cwd 层的 `.agents` 与 `/ws` 层的 `AGENTS.md` 因项目根判定而未生效，但换一种标记布局即可生效，所以按所有层级隔离。按上文在所有层级隔离并删除重建 `DSH_HOME` 与 HOME 后：skill 只剩干净 profile 的 `probe-skill`，没有任何植入的 AGENTS 标记，HOME 为空，`.git/config` 只剩 `repositoryformatversion` 与 `[user]`，钩子已移走，旧会话不可恢复。读取清单见 `.tmp/px-gates/e12-cwd-reads.txt`。
+- **PX-E15（通过）**：工作区中的符号链接（指向 `DSH_HOME`、宿主路径、他实例、上级目录）、硬链接、恶意文件名被准备沙箱中的打包与索引拒绝，只经 stdout 交出 JSON；FIFO 只存在于沙箱内，`mknod` 与跨挂载硬链接失败；宿主侧不跟随链接的删除与整实例删除没有触及他实例文件；跟随链接的宿主遍历（对照组）确实读到他实例文件。`openat2` 辅助程序未实现（宿主侧不打开工作区文件时不需要）。
+- **兼容样例（REQ-PLG-001，缩减）**：probe 与红队组合包在单机 DSH 与 gVisor 个人实例中，模型可见工具名、`<available_skills>` 与脚本化调用成败相同；完整样例集待样例包齐备。另：装进 profile 的组合包能经运行时解析 `import '@deepseek-ai/dsh-tools'`（与调研 P1 / P2 的结论不同；probe 组合包的 `probe_host` 因此改用真实 `defineTool` 并因参数定义不合规而注册失败，属样例自身问题）。
+
+- **PX 乙部分对本 ADR 的补充（2026-11-17，`experiments/px-gates-b/README.md`）**：批准构建的形式为断网沙箱中的 `pnpm rebuild <包名> --config.dangerously-allow-all-builds=true`；pnpm 重试约 140 s，`--fetch-retries` 改在准备沙箱的 pnpm 配置中设定（未实测）；组合锁文件改按"视图内归档并集的子集、每包可追溯"核对，差异入组合记录；静态分类下几乎所有带依赖的插件都可执行，重建规则几乎总会触发（预期后果，不放宽）。以上已写入"profile 准备"。
 
 ## 后果
 
@@ -158,7 +174,7 @@ ADR-0013 规定内核权限请求作为兜底"一律拒绝"。本 ADR 对个人�
 - **ADR-0012**：个人实例中重新开启的 DSH 进程内子 agent 不继承会话 MCP，没有数据工具；需要数据的委派仍由古灵托管（在执行者池，ADR-0044）。
 - **ADR-0013**：个人实例与创作实例中，DSH 原生的内核权限请求不再一律拒绝，而是先过自动规则再按 DSH 缺省交给成员，回合阻塞等待应答（有超时）；这一阻塞等待只适用于这类 DSH 原生请求，工具总线上 MCP 写工具的审批仍为异步；共享实例保持一律拒绝。
 - **ADR-0014**：基线只适用于共享实例；"安全 patch 永远是最后一层"保留，但在个人实例中不是安全边界。
-- **ADR-0017**：可执行组合包以任何方式离开有效插件集，或准备时发现漂移，删除并重建 `DSH_HOME` 并隔离工作区中的项目配置目录，会话不能恢复。
+- **ADR-0017**：可执行组合包以任何方式离开有效插件集，或准备时发现漂移，删除并重建 `DSH_HOME` **与 HOME**，并在所有层级隔离工作区中的项目配置（含 `.git/hooks` 与 `.git/config` 中可执行的键），会话不能恢复。
 - **ADR-0039**：`code_run` 只用于关闭了"本地工具"的空间与共享实例；个人实例中代码直接在实例沙箱内执行（REQ-SBX-001 修订注记）。
 - **ADR-0041**：preset 的工具收窄只作用于工具总线与数据网关上的工具；个人实例进程内的插件工具与本地工具不受 preset 收窄。
 - **ADR-0043**：DSH 插件的创作与试用在创作实例中进行；规格 038 的连接器插件试跑不变。
@@ -171,8 +187,17 @@ ADR-0013 规定内核权限请求作为兜底"一律拒绝"。本 ADR 对个人�
 - 隔离测试：撤回含 Host 代码的插件后，其写入 `DSH_HOME` 的全局指令与 profile 补丁不再生效；PX-E15 的链接与特殊文件用例。
 - 端到端：创作一个插件 → 装进创作实例 → 试用 → 提交到市场（REQ-CH-008）。
 
+## 开发阶段接受的前提与待办
+
+- **Linux / 生产形态**：准备沙箱与个人实例同形态，前提同 ADR-0044"生产与 Linux 前提"（用户命名空间、Yama 或 Kubernetes 每实例 Pod、持久磁盘配额）。
+- **未覆盖、功能上线前须以规格测试覆盖**：经批准构建的断网执行与被忽略构建清单核对（形式见 PX 乙部分与 ADR-0047）；准备沙箱 HOME 中 pnpm `fetch-retries` 配置使准备失败尽快结束（未实测）；完整的兼容性样例集（REQ-PLG-001，PX 只跑了缩减样例）；`openat2` 辅助程序（宿主侧须打开工作区文件时才需要）；工作台 skill 菜单的准备沙箱索引（PX-E6）；契约测试锁定个人与创作组合的 `--dump-config`、"本地工具"关闭时恰好禁用 9 行。
+
 ## 修订记录
 
 - 2026-11-17 初稿（proposed）。
 - 2026-11-17 按安全审查与文档审查修订（协调者转达）：`DSH_HOME` 残留（PX-E12、重建规则、完整行清单比较、`--dump-config` 只在无网络的准备沙箱中并定性为一致性检查）；宿主侧工作区访问（PX-E15）；创作实例数据 ≤ L2、无标识，真正的控制是作者视图；准备阶段构建断网；硬规则改写覆盖进程内子 agent、本地执行与文件工具、`agent-team` 行；修订清单加入 CLAUDE.md、ADR-0012、ADR-0017、ADR-0039；明确推翻 ADR-0013 的一律拒绝；协调者决定写入（本地工具缺省开启、权限提示按 DSH 缺省、Creator 对所有成员开放、暂不联网），待决问题清空。
 - 2026-11-17 按安全复审（N5、N6）与文档复审（N1）修订：重建触发扩展到可执行组合包以任何方式离开有效插件集；重建时隔离工作区的项目配置目录（PX-E12 列出完整清单）；写明阻塞等待只适用于 DSH 原生权限请求，MCP 写审批仍为异步。
+- 2026-11-17 按实验闸门 PX-E4–E8、PX-E12、PX-E15（步骤 9.0 甲）修订：准备命令固定 `--registry` 与 `--ignore-scripts`，失败即重建；profile 逐项只读挂载、只读空 home patch，重建 `DSH_HOME` 保留；工作区隔离清单补全；权限请求按 `toolCallId` 关联；skill 清单在准备沙箱中索引；创作组合不含 Creator 预设与 `tool-cordis`。状态仍为 proposed。
+- 2026-11-17 按安全审查（H1、H2、H3、M2、M3、L2 及协调者对 `.git` 的决定）修订：重建同时删除 HOME；skill 根加 `$DSH_AGENTS_HOME/skills`，定义会话 cwd；工作区在所有层级隔离，`.git` 只隔离钩子与可执行配置；准备沙箱只挂载自己新建的目录，`--dump-config` 在只读 profile 与一次性 `DSH_HOME` 上运行、失败即重建，可执行组合包离开时从空重新准备，`remove` 也带 `--registry`；创作实例的安装改为"批准即请求"；权限卡片的关联与冻结规则。PX-E12 复测。状态仍为 proposed。
+- 2026-11-17 并入 PX 乙部分结论：批准构建的命令形式；pnpm 重试配置；组合锁文件按并集子集与可追溯性核对；静态分类使重建几乎总会触发（预期后果，规则不变）。状态仍为 proposed。
+- 2026-11-17 接受（autonomous, 2026-11-17；开发阶段）：PX-E4、E5、E8、E15 通过，PX-E12 部分成立（逐项只读挂载），PX-E6、E7 不成立并已按结论修订；未覆盖项见"开发阶段接受的前提与待办"。CLAUDE.md 硬规则"不碰 DSH 内部"与"实例安全"（原"空间实例安全"）、kernel-surface 正表与"明确不碰"已按本 ADR 改写；修订已写入 ADR-0012、0013、0014、0017、0039、0041、0043。

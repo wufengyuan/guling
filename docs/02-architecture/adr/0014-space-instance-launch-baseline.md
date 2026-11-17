@@ -53,3 +53,9 @@ related: [REQ-KER-005, REQ-SES-005, NFR-PRIV-002]
 ## 修订（ADR-0043，规格 038，2026-11-16）
 
 - 非生产运行时宿主使用与空间实例相同的启动基线（同一镜像、同一白名单与 profile 编译，契约用例锁定）；同容器同 uid 的残余风险范围限于同一租户（R92）。
+
+## 修订（ADR-0044 / ADR-0045，2026-11-17，开发阶段接受）
+
+- 按 [ADR-0044](0044-personal-instances-gvisor-network-boundary.md)、[ADR-0045](0045-personal-instance-capabilities-and-profile-preparation.md)"对既有 ADR 的修订"写入。原决策正文保留供追溯；新决策随步骤 9.1、9.2 实施落地，落地前现有实现的行为不变。Linux / 生产形态的前提见上述 ADR 的"前提"一节。
+- ADR-0044：启动基线只适用于共享实例（执行者池、评测、试跑池）；个人实例的组合见 ADR-0045；工作目录树增加用途一级。
+- ADR-0045：个人实例与创作实例按其能力集（方言 `personalLayer`）重新开启本地文件与终端、工作流、skill、进程内子 agent（含 `agent-team` 行）与 `tool-goal`，联网与 DeepSeek 官方外联行仍禁用；"安全 patch 永远是最后一层"保留，但在个人实例中不是安全边界，安全只依赖 ADR-0044 的沙箱与网络边界。

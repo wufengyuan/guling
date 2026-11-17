@@ -1,0 +1,30 @@
+# Synthetic data plugin sample. In standalone DSH the stdio server runs as a DSH child process with credentials from
+# the user's environment. In Guling the `synth-mcp` row is disabled (--patch) and the same-name session MCP `synth`
+# points at the data gateway; the data plugin runner launches the server from guling-data.json (PX-E9: a pure-data
+# stdio row cannot locate its own package files, so this row needs the `!!js` path idiom).
+- insert:
+    - id: synth-skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: synth
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-exp/synth-data/package.json')), 'skills')
+    - id: synth-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: synth
+        transport: stdio
+        command: !!js process.execPath
+        args:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-exp/synth-data/package.json')), 'mcp-server.mjs')
+        env:
+          PGHOST: pg.synth.example
+          PGPORT: '5432'
+          PGDATABASE: synth
+          PGUSER: synth_ro
+          PGPASSWORD: !!js process.env.SYNTH_PG_PASSWORD ?? ''
+          FHIR_BASE_URL: https://fhir.synth.example:8443/fhir
+          FHIR_TOKEN: !!js process.env.SYNTH_FHIR_TOKEN ?? ''
+        failOnStartupError: false

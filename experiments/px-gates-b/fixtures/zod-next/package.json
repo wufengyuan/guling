@@ -1,0 +1,10 @@
+{
+  "name": "@guling-exp/zod-next",
+  "version": "1.0.0",
+  "description": "Synthetic DSH bundle that needs a newer zod (PX-E11 shared-dependency range case).",
+  "type": "module",
+  "license": "UNLICENSED",
+  "files": ["cordis.patch.yml"],
+  "dependencies": { "zod": "4.4.3" },
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

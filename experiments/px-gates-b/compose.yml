@@ -1,0 +1,84 @@
+# PX gates part B stack (NOT product). Fixed project name: only guling-pxb* resources are created and removed.
+# host      = part A runtime host prototype (pxhost.ts, unchanged) + the data-plugin host extension (host/main.ts:
+#             data source pinning, always-denied ranges, TCP relays, a fake DNS server for rebinding cases).
+# pg / fhir = synthetic data sources on the tenant's data source network `dsnet` (synthetic data only).
+# decoy     = a host on dsnet that is NOT in the allowlist.
+# valkey    = stands for a Guling service on a service network (`svcnet`, always denied) and is the shared nonce cache
+#             of the mTLS / replay experiment.
+name: guling-pxb
+
+services:
+  host:
+    image: guling-pxb-dphost:dev
+    user: "0:0"
+    init: true
+    cap_drop: [ALL]
+    cap_add: [SYS_ADMIN, SETUID, SETGID, SYS_CHROOT, CHOWN, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true", "seccomp=../../apps/plugin-runner/image/seccomp-plugin-runner.json"]
+    read_only: true
+    cgroup: private
+    tmpfs:
+      - /run/px:size=64m,mode=0700
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    volumes:
+      - pxbdata:/var/lib/px
+      - ../px-gates/host:/opt/pxhost:ro
+      - ../px-gates/sandbox:/opt/pxsbx:ro
+      - ./host:/opt/pxbhost:ro
+      - ./sandbox:/opt/pxbsbx:ro
+      - ./fixtures:/opt/fixtures:ro
+      - ../../packages/core/src/egress-guard.ts:/opt/core/egress-guard.ts:ro
+      - ../../node_modules/.pnpm/yaml@2.8.1/node_modules/yaml:/opt/yaml:ro
+      - ../../.tmp/px-gates-b/certs:/opt/certs:ro
+      - ../../.tmp/px-gates-b/archives:/opt/archives:ro
+    environment:
+      HOST_ID: pxb-host-1
+      TENANT: t1
+      CONN_MAX: "16"
+      # ADR-0046 always-denied: every Guling compose network (the guling project's and this project's service and
+      # control networks), the host's own data-network address; loopback, link-local, multicast, unspecified are fixed.
+      PXB_DENY_CIDRS: "172.30.0.0/16,172.20.0.0/16,172.22.0.0/16,172.23.0.0/16,10.213.2.0/24,10.213.3.0/24,10.213.1.2/32"
+    mem_limit: 3g
+    memswap_limit: 3g
+    cpus: 4
+    pids_limit: 4096
+    ports: ["127.0.0.1:17800:7700", "127.0.0.1:17801:7701", "127.0.0.1:17810:7710"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks:
+      pxbctl: { ipv4_address: 10.213.3.2 }
+      dsnet: { ipv4_address: 10.213.1.2 }
+      svcnet: { ipv4_address: 10.213.2.2 }
+  pg:
+    image: pgvector/pgvector:0.8.1-pg17
+    environment:
+      POSTGRES_PASSWORD: ${PXB_PG_ADMIN_PASSWORD:?run.sh sets it}
+      PXB_RO_PASSWORD: ${PXB_RO_PASSWORD:?run.sh sets it}
+    volumes: ["./fixtures/synth-sources/pg-init.sh:/docker-entrypoint-initdb.d/pg-init.sh:ro"]
+    tmpfs: ["/var/lib/postgresql/data:size=256m"]
+    networks: { dsnet: { ipv4_address: 10.213.1.10 } }
+  fhir:
+    image: node:24.12-bookworm-slim
+    command: ["node", "/srv/fhir-server.mjs"]
+    environment:
+      FHIR_TOKEN: ${PXB_FHIR_TOKEN:?run.sh sets it}
+    volumes:
+      - ./fixtures/synth-sources/fhir-server.mjs:/srv/fhir-server.mjs:ro
+      - ../../.tmp/px-gates-b/certs:/certs:ro
+    networks: { dsnet: { ipv4_address: 10.213.1.20 } }
+  decoy:
+    image: node:24.12-bookworm-slim
+    command: ["node", "-e", "require('net').createServer((s)=>s.end('DECOY-NOT-ALLOWLISTED\\n')).listen(7000)"]
+    networks: { dsnet: { ipv4_address: 10.213.1.30 } }
+  valkey:
+    image: valkey/valkey:8.1-alpine
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    ports: ["127.0.0.1:17820:6379"]
+    networks: { svcnet: { ipv4_address: 10.213.2.10 } }
+
+volumes:
+  pxbdata: {}
+
+networks:
+  pxbctl: { ipam: { config: [{ subnet: 10.213.3.0/24 }] } }
+  dsnet: { ipam: { config: [{ subnet: 10.213.1.0/24 }] } }
+  svcnet: { ipam: { config: [{ subnet: 10.213.2.0/24 }] } }

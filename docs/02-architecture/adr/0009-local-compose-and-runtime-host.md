@@ -26,3 +26,11 @@ related: [NFR-OPS-001]
 ## 修订（ADR-0043，规格 038，2026-11-16）
 
 - 新增服务 `runtime-dsh-np`、`plugin-runner-t1/t2`（生产 `p1/p2` 在 profile `plugins-production`）、各自的外部监督容器 `*-sup`；新增 internal 网络 `kernel-np`、`plugin-t1/t2/p1/p2`、`plugin-*-sup`、`runtime-dsh-np-sup`（arc42 07）。
+
+## 修订（ADR-0044 / ADR-0046 / ADR-0047，2026-11-17，开发阶段接受）
+
+- 按 [ADR-0044](0044-personal-instances-gvisor-network-boundary.md)、[ADR-0046](0046-data-plugins-and-data-gateway.md)、[ADR-0047](0047-plugin-markets-review-install-scope-supply-chain.md)"对既有 ADR 的修订"写入。原决策正文保留供追溯；新决策随步骤 9.1、9.3、9.6 实施落地，落地前现有实现的行为不变。Linux / 生产形态的前提见上述 ADR 的"前提"一节。
+- ADR-0044：新增个人运行时宿主 `runtime-dsh-p-*`（生产类）与 `runtime-dsh-pn-*`（非生产类，承载创作实例），按租户固定、容器内 `runsc` 长驻沙箱、`CHOWN` / `DAC_OVERRIDE` 只给 `runsc`、外部监督进程；按实例每上游一个 Unix 套接字的中继（到上游为 mTLS）；个人实例的沙箱无网络，不接入任何 compose 网络。
+- ADR-0046：新增数据插件运行器 `data-plugin-host-*`（按租户固定、容器内 `runsc`、外部监督进程）与每租户的数据源网络；运行器是唯一接入数据源网络的组件。
+- ADR-0047：新增只读内部包源 `package-source`，只经运行时宿主的中继可达，不接入 kernel 网络。
+- 开发阶段只用 compose（Docker Desktop）；生产形态（Linux 用户命名空间加 Yama，或 Kubernetes 每实例一个 Pod）与按租户数据源网络的宿主出站规则是 ADR-0044 / ADR-0046 记录的前提。

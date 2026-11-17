@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "servers": [
+    {
+      "row": "synth-mcp",
+      "serverName": "synth",
+      "transport": "stdio",
+      "launch": { "runtime": "node", "entry": "mcp-server.mjs", "args": [], "cwd": "." },
+      "env": { "PGHOST": "pg.synth.example", "PGPORT": "5432", "PGDATABASE": "synth", "PGUSER": "synth_ro", "FHIR_BASE_URL": "https://fhir.synth.example:8443/fhir" },
+      "sources": [
+        { "name": "warehouse", "protocol": "postgresql", "host": "pg.synth.example", "port": 5432 },
+        { "name": "fhir", "protocol": "https", "host": "fhir.synth.example", "port": 8443 }
+      ],
+      "credentials": [ { "source": "warehouse", "env": "PGPASSWORD" }, { "source": "fhir", "env": "FHIR_TOKEN" } ],
+      "tools": [
+        { "name": "count_by_ward", "access": "read", "level": "L1", "purposes": ["care", "research"], "identifierFields": [], "handleParams": [], "scopeSupport": "none" },
+        { "name": "query_patients", "access": "read", "level": "L2", "purposes": ["care"], "identifierFields": [{ "path": "rows[].patient_id", "entity": "patient" }], "handleParams": [], "scopeSupport": "none" },
+        { "name": "get_observations", "access": "read", "level": "L2", "purposes": ["care"], "identifierFields": [{ "path": "entry[].resource.subject.reference", "entity": "patient", "prefix": "Patient/" }], "handleParams": [{ "param": "patient", "entity": "patient" }], "scopeSupport": "none" },
+        { "name": "export_cohort", "access": "read", "level": "L3", "purposes": ["care", "research"], "identifierFields": [{ "path": "rows[].patient_id", "entity": "patient" }], "handleParams": [], "scopeSupport": "none" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "@guling-exp/needs-build",
+  "version": "1.0.0",
+  "description": "Synthetic DSH bundle depending on a package with a build script (PX-E11).",
+  "type": "module",
+  "license": "UNLICENSED",
+  "files": ["cordis.patch.yml"],
+  "dependencies": { "@guling-exp/native-dep": "1.0.0" },
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}
