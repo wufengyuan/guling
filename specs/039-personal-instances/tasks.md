@@ -1,0 +1,161 @@
+---
+status: approved (autonomous, 2026-11-17)
+spec: 039-personal-instances
+---
+
+# 任务
+
+## 前置
+
+- 规格 039 的 spec 与 design 已批准；ADR-0044、ADR-0045 已接受（开发阶段）。
+- 不依赖暂停的步骤：4.3c、4.10、4.12、5.3、6.1、阶段 7–8。
+- 执行者范围已由协调者决定（规格"决定"第 1 条）。
+
+## 实现代理的简报
+
+- 不读取 `deploy/compose/.env`。
+- 不执行宿主级 Docker 清理，只操作 `guling` 项目的容器、卷与 slice。
+- 临时文件放 `.tmp/`。
+- 测试与夹具只用合成数据。
+- 原型目录 `experiments/px-gates*` 只读参考，产品代码不引用它们。
+
+## 任务
+
+- [ ] **T001** 实测（设计 R113、第 3.2 节与第 11 节）：
+  - 在 `experiments/px-gates` 的宿主容器中验证 `--file-access-mounts=shared`：宿主在运行中写入只读绑定目录的新文件，以及用 `rename` 替换的文件，沙箱能否读到；
+  - 用 strace 得到个人宿主相对 `plugin-runner.json` 需要增加的系统调用；
+  - 测量数据 tmpfs 的页计入哪个 cgroup（启动器、沙箱，还是容器根），据此确定 `mem_limit` 与 `HOST_DATA_BUDGET_MIB`；
+  - 验证 `setpriv` 以非 root、无能力启动宿主进程后，宿主进程仍能监听自己的 Unix 套接字与中继套接字；
+  - 验证 Node `child_process` 的 IPC 通道能把 socketpair 的一端（`runsc` 的 stdio）交给降权后的宿主进程，且 runsc 在 socketpair 作为 stdio 时正常运行（N1）。
+  - 结论写入设计"实测"一节；不成立的项按风险表的备选方案修订设计，并重新评审。
+  - 关联：REQ-SES-010；验证：脚本输出与结论记录。
+- [ ] **T002** 接口 YAML（设计"接口改动"），改完运行 `pnpm gen:contracts`。
+  - 关联：REQ-SES-010、REQ-EGR-005；验证：`pnpm gen:contracts:check && pnpm lint:api`。
+- [ ] **T003** 迁移 `0023_personal_instances.sql`，迁移注释标注级别与加密，改完运行 `pnpm db:docs`。先写 `packages/db/test/personal-instances.isolation.test.ts`，覆盖：
+  - 部分唯一索引：同键已有 `ready` 或 `draining` 的行时，插入第二行失败；`stopped` 的行不阻挡；
+  - 身份列（`instance_class`、`member_id`、`space_id`、`purpose`、`host_id`）不可修改；
+  - `personal_host_release` 把原租户的实例标为 `stopped`、`data_retained = false`，会话标为 `interrupted`，删除登记，且只授予 `guling_app`；个人实例四元组与 `host_id` 的检查；
+  - 执行者放置触发器：插入、改 `instance_id`、实例行缺失三格；
+  - `runtime_host_pins` 的 RLS；登记函数不接管另一租户的有效固定；
+  - `auth_tool_context` 的 `turn_active`：30 分钟后为假；
+  - 全部新函数固定 `search_path`、对 public 撤销执行，按设计授予（授权矩阵测试）；
+  - `personal_instance_counts` 拒绝不属于当前租户的参数。
+  - 关联：REQ-SES-010、NFR-SEC-008、REQ-TEN-001；验证：`pnpm test:isolation -- packages/db/test/personal-instances`、`pnpm docs:check`。
+- [ ] **T004** 抽出 `packages/gvisor`：
+  - 移入 `apps/plugin-runner/src/{runsc-args,cgroup,hardening,residue,selfcheck}.ts`，期望掩码与父 cgroup 改为参数；plugin-runner 改为从新包导入，行为不变；
+  - 新增 `personalOciSpec` 与内核探测（用户命名空间、Yama、`nsdelegate`）；
+  - 在 `.dependency-cruiser.cjs` 中加入本包的规则；
+  - 先写 `test/personal-oci.test.ts`。
+  - 关联：NFR-SEC-008；验证：`pnpm lint`、`pnpm test -- packages/gvisor apps/plugin-runner`、`pnpm plugin-runner:image:check`。
+- [ ] **T005** `packages/relay-stamp`：
+  - 先写 `test/stamp.test.ts`、`test/verify.test.ts`（AC5 的全部拒绝原因）与 `test/valkey.test.ts`。后者用假 RESP 服务器覆盖：OK、`$-1`、错误回复、错类型、多余字节、超时后迟到回复（不得被交给后续请求）、断线（全部未完成请求以 503 失败）；
+  - 再实现；
+  - 在 `.dependency-cruiser.cjs` 中加入本包的规则。
+  - 关联：REQ-EGR-005；验证：`pnpm lint`、`pnpm test -- packages/relay-stamp`。
+- [ ] **T006** 核心领域（`personal-instances.ts`、`runtime-pool.ts`）：
+  - 先写测试，覆盖设计"验证方式"AC1、AC3（驱逐）、AC6（策略）、AC7、AC10 的 core 部分：
+    - `involvesPatientData` 的完整判定表；
+    - `coalesce(last_turn_ended_at, started_at)`；
+    - 名额与宿主容量的加锁；
+    - 冷启动复用停止的实例行与宿主；
+    - 回收优先选择没有保留数据的宿主；
+    - LRU 驱逐。
+  - 再实现。
+  - 关联：REQ-SES-010、REQ-EGR-005；验证：`pnpm test -- packages/core`。
+- [ ] **T007** 启动器与个人宿主（`apps/runtime-host`）：
+  - 先写 `test/launcher.test.ts` 与 `test/personal-host.test.ts`，覆盖：
+    - 类型化请求、多余字段拒绝；
+    - OCI 由启动器生成；
+    - 路径逐级 `lstat`；
+    - 宿主进程退出时清场并以码 70 退出；
+    - 启动器不在宿主可写目录内创建、`chown`、`chmod` 或递归删除：`up/` 预置为符号链接、`up/` 内放置符号链接与非空内容时，启动器的建立与删除都不触及链接目标（N1）；
+    - stdio 以描述符交付，文件系统上没有 stdio 路径；
+    - 密钥由启动器读取、经继承通道交付（N6）；
+    - 以新参数重启重新执行 `create` 的全部核对（N4）；
+    - 只在宿主为空时接受固定；
+    - 数据预算与 `statfs`；
+    - 说明文件路径须属于本实例的空间与成员；
+    - 内核探测与 `PERSONAL_FORM` 只能降低形态；
+    - 自检。
+  - 再实现 `src/launcher/`（含 fsops）、`src/personal/`、`sandbox/forwarder.ts`，并在 `.dependency-cruiser.cjs` 中加入 relay 与 launcher 互不依赖的规则。
+  - 关联：REQ-SES-010、NFR-SEC-008、REQ-TEN-001；验证：`pnpm lint`、`pnpm test -- apps/runtime-host`。
+- [ ] **T008** 中继：
+  - 先写 `test/relay-parse.test.ts`（PX-E13 的 24 个样本，另加 `Upgrade`、`Expect`，以及查询串、百分号编码、点段）与 `test/relay.test.ts`（AC4 全部用例，含逐跳头、`Host`、阈值告警）；
+  - 再由原型改写实现。
+  - 关联：REQ-EGR-005；验证：`pnpm test -- apps/runtime-host/test/relay`。
+- [ ] **T009** 镜像：
+  - `runtime/dsh-<版本>/Dockerfile` 增加 `personal` 与 `redteam` 目标（uid 10010 用户、`setpriv`、pnpm 与 bubblewrap 固定、无 setuid 断言）；
+  - 生成 `deploy/compose/seccomp/runtime-personal.json`；
+  - 新增 `pnpm runtime-personal:image:check`，在真实 runsc 上运行 AC2 / AC3 的镜像用例。
+  - 关联：NFR-SEC-008、REQ-SES-010；验证：`pnpm runtime-personal:image:check`。
+- [ ] **T010** 模型网关：
+  - 先写 `apps/model-gateway/test/personal-listener.isolation.test.ts`，覆盖：
+    - 标注核对，含 SAN、原始请求目标与实例行 `host_id`；
+    - 宿主清单不一致即启动失败；
+    - 跨副本重放；Valkey 停止即 503；
+    - 只限域内改投。
+  - 再实现。
+  - 关联：REQ-EGR-005、REQ-EGR-004、NFR-SEC-001；验证：`pnpm test:isolation -- apps/model-gateway`。
+- [ ] **T011** 数据平面与工具总线：
+  - 先写 `personal-listener.isolation.test.ts` 与 `personal-tool-bus.isolation.test.ts`，覆盖：
+    - 标注核对；
+    - 回合门控三项与"回合外 `tools/list` 放行"；
+    - 回合外 MCP `GET` 与 `DELETE` 放行、带请求体即拒且不携带工具结果（N8）；
+    - ≤ L2；
+    - 执行者放置（PEP）；
+    - `delegate_executor` 不在列表中，调用即被拒；
+    - `egress-flag-stale` 三格。
+  - 再实现，包括 `GET /internal/v1/spaces/{spaceId}/data-profile`。
+  - 关联：REQ-EGR-005、NFR-SEC-008、NFR-SEC-001；验证：`pnpm test:isolation -- apps/data-plane`。
+- [ ] **T012** server：
+  - 先写 `personal-instances.isolation.test.ts`（AC1、AC9 回合部分、AC10、AC11、AC16）、`instructions.test.ts` 与 `config.test.ts` 的新用例（每宿主密钥不重复、`PERSONAL_ALLOW_DEV_FORM`、宿主清单）；
+  - 再实现以下内容：
+    - 个人会话路径；
+    - 回合标记与 `clear_all_turn_markers`；
+    - 空闲循环；
+    - 固定与登记，`personal_host_release`，固定竞争 409 时重选一次、仍失败即 429（N5）；
+    - 驱逐；
+    - 保留期清理删除实例数据；
+    - 管理、成员与租户设置接口；
+    - 组合根。
+  - 关联：REQ-SES-010、REQ-SES-002、REQ-SES-009、REQ-TEN-002、REQ-AUD-001；验证：`pnpm test:isolation -- apps/server`、`pnpm test -- apps/server`。
+- [ ] **T013** 内核契约与事件：
+  - 假内核与真实 DSH 上的 `REQ-KER-005 ACP initialize 的 clientCapabilities 为空`；
+  - `packages/kernel-dsh/test/normalize.fuzz.test.ts`（固定种子，不新增依赖）；
+  - `REQ-SES-010 DSH 在回合门控下正常建会话、恢复与关闭`（真实 DSH 经个人监听的门控，N8）。
+  - 关联：REQ-KER-005、NFR-SEC-008；验证：`pnpm test:contract`、`pnpm test -- packages/kernel-dsh`。
+- [ ] **T014** compose 与 `tools/stack`：
+  - 网络 `kernel-p1`、`kernel-p2`，宿主与监督进程，网关、数据平面与 server 的改动；
+  - Valkey 的 `noeviction` 与 ACL；
+  - `isolation` profile 的 `runtime-dsh-prt` 与网络 `kernel-prt`（N3）；
+  - 宿主密钥与 mTLS 私钥以 root 0400 的 secret 挂载；
+  - 在 `deploy/compose/.generated/personal-tls/` 生成证书与 `personal-hosts.json`；
+  - 每宿主的密钥播种到 OpenBao；
+  - 冒烟 `personalHostCheck`（含宿主进程读不到密钥文件）、`personalNetworkProbe`（网关只开放 8093、数据平面只开放 8094、server 不开放端口、其他个人宿主不可达）、`valkeyStampAcl`、`personalHostManifest`（缺省与 `isolation` 两个 profile 下清单与 `RUNTIME_HOSTS_PERSONAL` 一致）。
+  - 关联：REQ-EGR-005、NFR-SEC-008；验证：`pnpm stack:reset && pnpm stack:up && pnpm stack:smoke`。
+- [ ] **T015** 红队与 PX-E14 用例：
+  - 探针改写到 `apps/runtime-host/test/redteam/`；
+  - 写 `e2e/personal/redteam.isolation.test.ts`（NFR-SEC-008 用例 1–6、8，审查 C1（从 prt 与 p1 分别对其他每个个人宿主）/ H1 / H2 / H4，`safe-rm` 不跟随链接）与 `e2e/personal/px-e14.isolation.test.ts`（用例 1 的网关层端到端）；
+  - `tools/docs-gate` 增加检查：红队文件中以名称引用的测试必须在仓库中存在。
+  - 关联：NFR-SEC-008；验证：`pnpm stack:up --profile isolation && pnpm test:isolation`、`pnpm docs:check`。
+- [ ] **T016** 工作台 e2e 与基准：
+  - `e2e/browser/personal-instance.spec.ts`；
+  - `pnpm bench:personal`，结果写入设计"实测"。
+  - 关联：REQ-SES-010、NFR-PERF-006；验证：`pnpm e2e`、`pnpm bench:personal`。
+- [ ] **T017** 文档同步：
+  - kernel-surface、arc42 第 5、7 章、运维文档；
+  - 在规格 023 与 024 中注明迁移编号顺延（0023 已被占用，恢复时取下一个空号）；
+  - 在规格 024 中注明 4.10 须使用 `executor` 类别、交付执行者池、接入封装策略，并补 PX-E14 用例 2 的端到端测试；
+  - 确认 CLAUDE.md 常用命令中已有 `pnpm bench:personal` 与 `pnpm runtime-personal:image:check`。
+  - 关联：—；验证：`pnpm docs:check`。
+- [ ] **T018** 运行完成的定义中的全部检查：
+  - `pnpm check`、`pnpm test:contract`、`pnpm test:isolation`（含 `isolation` profile）；
+  - `pnpm runtime-personal:image:check`、`pnpm plugin-runner:image:check`；
+  - `pnpm stack:up && pnpm stack:smoke`、`pnpm e2e`；
+  - 安全、内核边界与文档一致性三项审查；
+  - 更新路线图 9.1 状态与进展日志，跳过的检查写明原因与风险。
+  - 关联：全部；验证：上述命令。
+
+## 修订记录
+
+- 2026-11-17 初稿；按文档审查与安全审查修订；按安全复审 N1–N8 修订（T001、T003、T007、T011–T015）。批准（autonomous, 2026-11-17）。
