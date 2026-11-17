@@ -1,0 +1,25 @@
+# One bundle, three kinds of content: Host plugin code, a skill directory, and a stdio MCP server.
+- insert:
+    - id: probe-host
+      name: '@guling-exp/probe-bundle'
+      config:
+        marker: !!js process.env.PROBE_MARKER ?? ''
+    - id: probe-skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: probe
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-exp/probe-bundle/package.json')), 'skills')
+    - id: probe-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: probe
+        transport: stdio
+        command: !!js process.execPath
+        args:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-exp/probe-bundle/package.json')), 'mcp-server.mjs')
+        env:
+          PROBE_FROM_CONFIG: 'set-in-bundle-patch'
+        failOnStartupError: true

@@ -28,6 +28,8 @@ status: approved (autonomous, 2026-11-13)
 
 - 注记（2026-11-16，规格 036 实施）：preset 没有 patch 通路，kernel-dsh 删除了预留的 preset 层，启动组合与 preset 无关（契约测试锁定）。
 
+- **修订注记（2026-11-17，草稿，随 ADR-0044 / ADR-0045 接受生效）**：本条的安全基线只适用于共享实例（执行者池、评测、试跑池，见 REQ-SES-001 修订注记），它们不加载第三方插件。个人实例与创作实例改按 REQ-KER-010：本地文件与终端、skill、进程内子 agent（含 `agent-team` 行）、工作流重新开启，安全不再依赖 patch 层，而依赖 gVisor 沙箱、网络边界与网关（ADR-0044）。跨会话引用与内置定时任务在所有实例中都不可用。
+
 ### REQ-KER-006 契约测试与支持矩阵
 - **优先级**：P0 · **步骤**：1.8、1.10
 - **验收标准**：契约套件对假内核与支持矩阵中每个 DSH 版本运行；新版本全绿才进入支持矩阵。
@@ -45,3 +47,32 @@ status: approved (autonomous, 2026-11-13)
 - **验收标准**：草稿 preset 能加入运行中的空间实例而不影响已有会话；不支持时退化为试跑实例。
 
 - 注记（2026-11-16，规格 036 实施）：以按会话映射满足——草稿与新版本加入运行中的实例、不重启、不影响已有会话（kernel-contract 用例）；草稿按策略只放在试跑池实例上。
+
+### REQ-KER-010 个人实例的能力集
+
+- **状态**：draft
+- **优先级**：P0
+- **来源**：用户决定（2026-11-17，"与 DSH 一样"）；协调者决定（本地工具缺省开启、暂不联网）；ADR-0045
+- **用户故事**：作为成员，我希望在个人实例中使用与 DSH 相同的本地文件、终端、skill、子 agent 与工作流，以便像单机 DSH 一样完成工作。
+- **验收标准**：
+  1. 个人实例的启动组合开启：`tool-bash`、`tool-pwsh`、`tool-jobs`、`tool-fs`、`tool-fs-search`、`tool-working-directory`、`tool-workflow`、`workflow-ptc`、`ptc-runtime`、`tool-skill`、`skill-filesystem`、`tool-subagent`、`tool-subagent-fork`、`tool-subagent-control`、`tool-goal`，以及方言列出的 `agent-team`、`tool-agent-team`（0.2.2-rc.2 起）。契约测试以 `--dump-config` 断言。
+  2. 以下行保持禁用，契约测试断言：`tool-web`、`web`、`web-search-deepseek`、`web-deepseek-api`、`web-fetch-http`、`llm-deepseek`、`llm-deepseek-account`、`deepseek-account`、`session-log-deepseek`、`plugin-package-inventory-deepseek`、`tool-plugin-manager`（创作实例除外）；插件市场组合包不加入。
+  3. 空间配置提供"本地工具"开关，缺省开启。关闭时该空间的个人实例恰好禁用 `tool-bash`、`tool-pwsh`、`tool-jobs`、`tool-fs`、`tool-fs-search`、`tool-working-directory`、`tool-workflow`、`workflow-ptc`、`ptc-runtime` 这 9 行（契约测试断言），代码执行改用 `code_run`（REQ-SBX-001）；开关变化按 REQ-SES-010 第 5 条生效。
+  4. patch 层不是安全边界：契约测试另断言"插件重新开启被禁用的联网行后，个人实例仍连不到允许上游以外的地址"（NFR-SEC-008）。
+  5. 驱动的 ACP `initialize` 中 `clientCapabilities` 为空（契约测试断言）。
+  6. 业务代码按 `KernelCapabilities` 新增的能力（`personalComposition`、`profilePreparation`、`externalProfileDir`、`permissionForwarding`）分支，不按 DSH 版本号分支。
+- **实现步骤**：待排期（路线图由协调者新增）
+
+### REQ-KER-011 profile 只经 DSH 文档化接口准备
+
+- **状态**：draft
+- **优先级**：P0
+- **来源**：ADR-0045（对"不碰 DSH 内部"规则的精确修订）
+- **用户故事**：作为平台运维，我希望插件只经 DSH 自己的命令行装进实例，古灵不读写 DSH 的内部文件，以便 DSH 升级时古灵不因内部格式变化而失效。
+- **验收标准**：
+  1. 插件的安装与卸载只经 `dsh plugin --profile acp add|remove <来源>` 在准备沙箱中完成，来源只能是内部包源视图中按完整性值固定的包（REQ-PLG-006）；由 DSH 自己写入。
+  2. 古灵的其余配置只经启动参数 `--patch` 与环境变量下发。
+  3. 古灵代码从不打开、读取、写入或解析 `DSH_HOME` 下的任何文件；删除整个目录（重建、实例销毁、保留期清理、擦除）不在此限，且删除不跟随链接。依赖规则与审查清单锁定：只有 `packages/kernel-dsh` 与运行时宿主的准备入口可以调用 `dsh plugin`。
+  4. 准备后在**无网络**的准备沙箱中运行 `dsh --dump-config`，比较完整行清单（行 id、所属包、启用状态）与期望清单（ADR-0045），不一致即重建 `DSH_HOME` 后重新准备，仍不一致即该实例不启动并给出中文原因。这一比较是一致性检查，不是安全检查。
+  5. 宿主侧不直接读取工作区：打包与索引在准备沙箱中进行；打包拒绝链接与特殊文件（PX-E15）。
+- **实现步骤**：待排期（路线图由协调者新增）

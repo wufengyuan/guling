@@ -14,9 +14,12 @@ status: approved (autonomous, 2026-11-13)
 | 角色 | role | 成员在空间中的身份，如医生、护士、信息科、空间负责人、审计员 |
 | 实例 | instance | 用一份 DSH 代码启动的一个进程，独占 DSH_HOME、profile 组合与端口 |
 | 运行时池 | runtime pool | 实例集合 + 古灵的池管理（归属、健康、负载、版本） |
-| 试跑实例 | trial instance | 试跑池（`pool = trial`、`kernel_instances.trial`）中的实例，只承载试跑会话：草稿 preset 的试跑（6.2，不带插件代码，与空间实例同一启动基线）与带未评审插件代码的试跑（6.4）；空闲即停止并删除，坏了直接销毁 |
+| 试跑实例 | trial instance | 试跑池（`pool = trial`、`kernel_instances.trial`）中的实例，只承载试跑会话：草稿 preset 的试跑（6.2，不带插件代码，与空间实例同一启动基线）与绑定草稿插件的试跑（6.4）；只在按租户固定的非生产运行时宿主 `runtime-dsh-np`（`kernel-np`）上运行，不回退到生产宿主；空闲即停止并删除，坏了直接销毁 |
+| 连接器插件（规格 038 中简称"插件"） | connector plugin | 开发者在空间内提交、经非作者负责人审核发布的连接器（名称 `p-<slug>`），只提供只读、≤ L2、不含标识的工具；代码在插件运行容器的 gVisor 沙箱中执行（规格 038） |
+| 源码包 | source bundle | 插件的发布单位 `.gplugin.json`（`pnpm plugin:pack` 生成）：`{ format: 1, name, files }`，只含 `src/**/*.ts`；按杂凑（SHA-256）检查、审核与发布，版本不可变 |
+| 插件运行容器 | plugin runner container | 受信的运行器容器（`plugin-runner-*`），按租户固定、每次调用启动一个新的无网络 gVisor 沙箱执行插件代码；重启、残留与租户解除只以外部监督进程的观察为准 |
 | 会话 | session | 用户在一个空间里与 agent 的一次连续交互；固定在创建它的实例上 |
-| 会话代理 | session proxy | 记录会话归属、按空间路由到实例、代替用户与 DSH 通信的古灵组件 |
+| 会话代理 | session proxy | 记录会话归属、按空间路由到实例、代替用户与 DSH 通信的古灵组件。（草稿，ADR-0044）成员交互会话的路由键将改为（租户、成员、空间、用途）+ 组合哈希，路由到个人实例；共享实例仍按原方式路由 |
 | 会话凭据（上下文令牌） | session credential / context token | 会话代理在建会话时生成的不透明随机凭据（前缀 `gls_`），作为工具总线挂载的请求头随每次工具调用到达 PEP；数据平面只存哈希，按凭据查出会话当前的租户、空间、用户、角色、用途、数据范围；模型看不到也改不了；会话关闭或吊销即失效（ADR-0010）；步骤 3.1 起由数据平面工具总线的 PEP 校验（此前由 server 的临时 `guling` 端点校验） |
 | runtime-host 密钥 | runtime host secret | server 访问 runtime-host 的共享密钥；另有每实例一次性 attach 令牌 |
 | 实例模型凭据 | instance model credential（`glm_`） | server 为每个内核实例铸造的模型网关凭据 `glm_<实例 id>.<MAC>`，经启动计划注入实例环境变量；网关据此识别租户，实例停止即失效（规格 013，ADR-0020） |
@@ -60,4 +63,32 @@ status: approved (autonomous, 2026-11-13)
 | Transit | OpenBao Transit | OpenBao 的"加解密 / 签名即服务"：密钥不出 OpenBao、带版本；古灵用于实例模型凭据与检查点签名（Ed25519）及租户 KEK |
 | KV v2 | OpenBao KV v2 | 带版本的键值密钥存储；古灵有 `platform/`（平台密钥）与 `kv/`（租户模型密钥）两个挂载 |
 | 托管副本 | custody copy | 本地开发环境 `deploy/compose/.env` 与 `.generated/` 中的明文密钥副本：仅本地、已忽略、不挂载给任何服务，是首次播种 OpenBao 的来源（规格 019 AC4） |
-
+| 插件（泛称） | plugin | 有歧义的词：2026-11-17 之后的文档中，单说"插件"指 DSH 插件；规格 038 及其实现中的"插件"指连接器插件。新文档一律写全称 |
+| DSH 插件（组合包） | DSH plugin / bundle | （草稿，ADR-0044–0047）DSH 的插件：一个 npm 包，`package.json` 声明 `dsh.bundle`（Cordis 补丁），可携带 Host 插件代码、`!!js` 表达式、MCP 服务器、skill、agent 预设、浏览器模块与原生依赖。在古灵中只在个人实例与创作实例中运行（数据 MCP 服务器除外，见"数据插件运行器"） |
+| Host 插件代码 | host plugin code | DSH 插件中在 DSH 主进程内执行的 Node 代码，与 DSH 同进程同权限 |
+| 可执行的第三方内容 | executable third-party content | （草稿，ADR-0044 / 0047）入库时只按归档内容静态、保守地判定：补丁中有 `!!js`、含 JS 或原生文件、有 `bin` 条目、有 stdio MCP 行、skill 目录下有非 Markdown 文件，任一即是，拿不准即是；从不取自 `--dump-config`。空间开启"本地工具"时第三方 skill 也算。决定出域限制与 `DSH_HOME` 重建 |
+| skill | skill | DSH 的说明包：`<名称>/SKILL.md`（frontmatter 含 `name`、`description`）及可选的脚本与资源；模型经 `skill` 工具加载，用户以 `/名称` 调用 |
+| 个人实例 | personal instance | （草稿，ADR-0044）每（租户、成员、空间、用途）一个 DSH 进程，以组合哈希区分组合，在按租户固定的个人运行时宿主 `runtime-dsh-p-*` 中以 gVisor 长驻沙箱运行，没有网络，只经中继到达古灵网关；成员的交互会话只在本人的个人实例上运行 |
+| 创作实例 | authoring instance | （草稿，ADR-0045）键为（租户、成员、空间、`authoring`）的实例，运行在非生产个人宿主 `runtime-dsh-pn-*`，另启用 `plugin_manager`、`tool-cordis` 与 Creator 预设；数据 ≤ L2、不含标识、写不执行 |
+| 执行者池 | executor pool | （草稿，ADR-0044）只运行执行者会话的共享实例，键为（租户、内核版本、执行模型路由），使用 ADR-0014 基线、从不加载第三方插件、只用域内执行模型；L3 值只交给其中的会话 |
+| 共享实例 | shared instance | 多个会话（可能属于不同成员）共用的 DSH 进程，使用 ADR-0014 的安全基线、不加载第三方插件；ADR-0044 之后只有执行者池、评测实例与试跑池（连接器插件试跑、草稿 preset 试跑） |
+| 出域限制标志 | in-domain-only flag | （草稿，ADR-0044）在涉及患者数据的空间（任何数据源或允许级别超出 L0 合成或公开数据）中，个人实例的有效插件集含可执行的第三方内容时，该实例的模型凭据只能使用域内模型；标志过期时工具总线与数据网关以 `egress-flag-stale` 拒绝 ≥ L2 与带标识的工具 |
+| 中继 | instance relay | （草稿，ADR-0044）沙箱外、运行时宿主内的受信 HTTP 转发：每实例每上游一个 Unix 套接字，只转发到固定上游的允许方法与路径，经 mTLS 到上游 |
+| 中继标注 | relay stamp | （草稿，ADR-0044）中继附加在每个请求上的签名声明：实例、租户、方法、路径、请求体或凭据摘要、随机数、签发时间（有效期 ≤ 30 s）；以宿主密钥签名，宿主每次按租户重新固定时轮换 |
+| 准备沙箱 | preparation sandbox | （草稿，ADR-0045）与个人实例同形态的 gVisor 沙箱，只用于 `dsh plugin add\|remove`、`dsh --dump-config`、打包与索引；网络只到内部包源视图，`--dump-config` 与批准的构建在断网后执行 |
+| profile 准备 | profile preparation | （草稿，ADR-0045）在准备沙箱中经 `dsh plugin --profile acp add\|remove` 安装或卸载插件，并以 `--dump-config` 的完整行清单做一致性核对；古灵代码不读写 `DSH_HOME` 内文件 |
+| `DSH_HOME` 重建 | DSH_HOME rebuild | （草稿，ADR-0045）含可执行内容的组合包被撤回、卸载或换版本，或准备时发现漂移时，删除并重新创建实例的 `DSH_HOME`；该实例的会话不能再恢复 |
+| 有效插件集 | effective plugin set | （草稿，ADR-0047）某成员在某空间中生效的插件及版本：租户安装 ∪ 空间安装 ∪ 本人个人安装 − 空间禁用 − 本人停用 − 不兼容版本 |
+| 安装范围 | install scope | 插件安装的作用范围：个人（缺省允许）、空间、租户；数据插件只能装到租户 |
+| 平台市场 / 租户市场 | platform market / tenant market | （草稿，ADR-0047）平台市场由平台管理员审核，条目须租户管理员逐条开放才可见；租户市场由本租户的租户管理员审核，其他租户不可见 |
+| 插件归档 | plugin archive | （草稿，ADR-0047）市场的发布单位：插件包与全部传递依赖的 npm 包文件、锁文件与清单，按 SHA-256 内容寻址，存于平台数据库，版本不可变 |
+| 参考准备 | reference preparation | （草稿，ADR-0047）入库时在全新的无网络准备沙箱中为每个受支持内核版本安装归档并记录完整行清单、MCP 服务器定义与可执行内容 |
+| 内部包源 / 包源视图 | package source / view（`package-source`） | （草稿，ADR-0047）只读的域内 npm 注册表接口，没有上游与写接口；每个请求只看到中继标注给出的一组归档杂凑中的包（视图），租户取自标注；待审归档只在作者与审核人视图中 |
+| 数据插件 | data plugin | （草稿，ADR-0046）封装受治理数据、带数据声明 `guling-data.json` 的 DSH 插件；提供方声明逐工具定级，租户管理员确认（只能收紧）；只有租户管理员能安装 |
+| 数据源允许清单 | data source allowlist | （草稿，ADR-0046）平台运营方按租户维护的数据源主机名 / CIDR 与端口；租户登记的数据源须在其中，解析后钉住地址，古灵服务网段、回环、链路本地与元数据地址永远拒绝 |
+| 数据插件运行器 | data plugin host | （草稿，ADR-0046）按租户固定的容器，为每（租户、安装、版本）以长驻 gVisor 沙箱托管数据 MCP 服务器，持有数据源凭据，只经中继连到钉住的数据源地址 |
+| 数据网关 | data gateway | （草稿，ADR-0046）对登记数据源的唯一访问路径：工具总线的扩展，按会话以与原服务器同名的 MCP 挂载数据插件；只在进行中的回合内接受调用，逐次执行凭据与标注核对、白名单、PDP、句柄、裁剪、输入防护与审计 |
+| 实验闸门 PX-E1–PX-E15 | — | （草稿）ADR-0044–0047 接受前必须完成的实验，编号前缀 `PX-`，与规格内的 E1 等编号区分 |
+| 数据 MCP 服务器 | data MCP server | （草稿，ADR-0046）数据插件中由数据声明列出、经租户管理员确认的 MCP 服务器；不在个人实例中运行，而由数据插件运行器托管，经数据网关以同名服务器按会话挂载 |
+| 本地工具（空间开关） | local tools switch | （草稿，ADR-0045）空间配置项，缺省开启；关闭时该空间的个人实例禁用 `tool-bash`、`tool-pwsh`、`tool-jobs`、`tool-fs`、`tool-fs-search`、`tool-working-directory`、`tool-workflow`、`workflow-ptc`、`ptc-runtime` 9 行，代码执行改用 `code_run` |
+| 安全撤回 | security withdrawal | （草稿，ADR-0047）市场维护者撤回版本时的一种选项：包含该版本的个人实例与数据插件运行器沙箱在 5 分钟内停止，会话标记中断；可执行版本的受影响实例重建 `DSH_HOME` |
