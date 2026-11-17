@@ -194,4 +194,4 @@ function lstatOrUndefined(path: string) {
   }
 }
 
-export { launchRemote, listRemote, relaunchRemote, type RemoteHost } from './remote.ts';
+export { attachRemote, launchRemote, listRemote, relaunchRemote, type RemoteHost } from './remote.ts';

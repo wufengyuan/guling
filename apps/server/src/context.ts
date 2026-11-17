@@ -1,6 +1,7 @@
 // Shared request context and server types (kept separate from app.ts to avoid import cycles).
 import type { FastifyRequest } from 'fastify';
 import type { ServiceTokenSigner } from '@guling/crypto';
+import type { PgPersonalStore } from '@guling/db';
 import {
   DomainError,
   type ArchiveConsoleService,
@@ -56,6 +57,15 @@ export interface ServerDeps {
     reconcileTenantRoutes(tenantId: string): Promise<void>;
     /** Kernel versions offered for spaces: support matrix ∩ configured runtime hosts (spec 007 AC6). */
     kernels(): { production: string; versions: string[] };
+    /** Spec 039: the personal side (absent without personal hosts). */
+    personal?: {
+      store: Pick<PgPersonalStore, 'list' | 'settings' | 'setSettings'>;
+      defaults: { tenantMax: number };
+      /** Server start: every tenant's turn markers belong to processes that no longer exist (design 9). */
+      clearTurnMarkers(): Promise<number>;
+      /** Every 60 s: idle stops, pending compositions, and retention cleanup of instance data (design 2, 9). */
+      maintain(): Promise<void>;
+    };
   };
   /** Verifies the data plane's internal service tokens (spec 010, ADR-0018). */
   internalVerifier: ServiceTokenSigner;

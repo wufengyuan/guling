@@ -13,6 +13,7 @@ import type { Check, CheckContext, CheckResult } from './check-types.ts';
 import { backfillIdentityCheck, envelopeCheck } from './envelope-checks.ts';
 import { presetCheckFor } from './preset-checks.ts';
 import { runnerLimitsCheck, runnerNetworkCheck, runtimeClassesCheck } from './plugin-checks.ts';
+import { personalHostCheck, personalHostManifest, personalNetworkProbe, valkeyStampAcl } from './personal-checks.ts';
 
 export type { Check, CheckContext, CheckResult } from './check-types.ts';
 
@@ -24,9 +25,17 @@ const nodeEval = (code: string) => ['node', '-e', code];
  */
 let adminLogin: Promise<string> | undefined;
 function adminCookie(base: string, env: Record<string, string>): Promise<string> {
-  adminLogin ??= fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }) }).then(
-    (res) => (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '',
-  );
+  adminLogin ??= fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'admin', password: env.DEMO_ADMIN_PASSWORD }) })
+    .then((res) => (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '')
+    .then(async (cookie) => {
+      // Spec 039: every check opens sessions in its own space, i.e. one personal instance per check for the same member;
+      // the demo tenant's member limit (3) is raised for the run, and a small data quota keeps the hosts' budgets roomy.
+      await fetch(`${base}/api/admin/tenant/personal-instances`, { method: 'PUT', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ tenantMax: 24, memberMax: 20, idleMinutes: 30, diskQuotaMiB: 256 }) }).catch(() => undefined);
+      // Instances of earlier runs still run until their idle time: stop them (data kept) so this run has host capacity.
+      const listed = (await (await fetch(`${base}/api/admin/instances`, { headers: { cookie } })).json().catch(() => ({ instances: [] }))) as { instances?: { id: string; status: string; instanceClass?: string }[] };
+      for (const i of (listed.instances ?? []).filter((x) => x.instanceClass === 'personal' && x.status === 'ready')) await fetch(`${base}/api/admin/instances/${i.id}/stop`, { method: 'POST', headers: { cookie } }).catch(() => undefined);
+      return cookie;
+    });
   return adminLogin;
 }
 
@@ -543,29 +552,27 @@ export const recoveryCheck: Check = async (env, ctx) => {
       await fetch(`${base}/api/sessions/${session.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: '[[say:恢复前回复]] SMOKE-RECOVERY-MARKER' }) });
       const first = await readEvents(base, cookie, session.id, (t) => t.includes('event: turn.end'), 60000);
       if (!first.includes('恢复前回复')) return { name, ok: false, detail: `no first reply: ${first.slice(0, 200)}` };
-      const instances = (await (await fetch(`${base}/api/admin/instances`, { headers: { cookie } })).json()) as { id: string; status: string; activeSessions: number }[];
-      const busy = instances.filter((i) => i.status === 'ready' && i.activeSessions > 0);
-      if (busy.length !== 1) return { name, ok: false, detail: `expected exactly one busy instance, found ${busy.length}` };
+      // Spec 039: the session runs on the member's personal instance of this space (a gVisor sandbox on a personal host).
+      const listed = (await (await fetch(`${base}/api/admin/instances`, { headers: { cookie } })).json()) as { instances: { id: string; status: string; activeSessions: number; spaceId: string | null; hostId: string | null }[] };
+      const busy = listed.instances.filter((i) => i.status === 'ready' && i.activeSessions > 0 && i.spaceId === space.id);
+      if (busy.length !== 1 || busy[0]!.hostId === null) return { name, ok: false, detail: `expected exactly one busy personal instance in the space, found ${busy.length}` };
       const instanceId = busy[0]!.id;
+      const hostService = busy[0]!.hostId!;
       // Spaces with the same model route share one pooled instance, and the pool gives up on an instance that crashes
       // three times within a minute of becoming ready (crash-loop guard): wait out that window after the previous
       // run's kill, so back-to-back smoke runs do not add up to it.
       const sinceLast = Date.now() - lastRecoveryKill();
       if (sinceLast < RECOVERY_STABLE_MS) await new Promise((r) => setTimeout(r, RECOVERY_STABLE_MS - sinceLast));
       markRecoveryKill();
-      const kill = ctx.exec('runtime-dsh', [
-        ...nodeEval(
-          "const fs=require('fs');const id=process.argv[1];let n=0;for(const p of fs.readdirSync('/proc')){if(!/^[0-9]+$/.test(p)||Number(p)===process.pid)continue;try{const a=fs.readFileSync('/proc/'+p+'/cmdline','utf8').split(String.fromCharCode(0));if(a.some(x=>x.includes('/'+id+'/'))){process.kill(Number(p),'SIGKILL');n++}}catch{}}console.log(n);process.exit(n>0?0:2)",
-        ),
-        instanceId,
-      ]);
+      // The whole sandbox dies (runsc kill, as the launcher's state root sees it); the pool restarts it in place.
+      const kill = ctx.exec(hostService, ['runsc', '--root=/run/rh/runsc', 'kill', instanceId, 'KILL']);
       if (kill.code !== 0) return { name, ok: false, detail: `kill ${instanceId}: exit ${kill.code} ${kill.stdout.trim()}` };
       const recovered = await readEvents(base, cookie, session.id, (t) => t.includes('event: session.recovered') || t.includes('event: session.interrupted'), 60000);
       if (!recovered.includes('event: session.recovered')) return { name, ok: false, detail: `not recovered: ${recovered.slice(-300)}` };
       await fetch(`${base}/api/sessions/${session.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: '[[say:恢复后回复]]' }) });
       const after = await readEvents(base, cookie, session.id, (t) => t.includes('恢复后回复') && t.split('event: turn.end').length > 2, 60000);
       const ok = after.includes('恢复后回复');
-      return { name, ok, detail: ok ? `instance ${instanceId}: killed ${kill.stdout.trim()} process(es), session recovered and replied` : `no reply after recovery: ${after.slice(-300)}` };
+      return { name, ok, detail: ok ? `personal instance ${instanceId} on ${hostService}: sandbox killed, session recovered and replied` : `no reply after recovery: ${after.slice(-300)}` };
     } finally {
       await fetch(`${base}/api/sessions/${session.id}`, { method: 'DELETE', headers: { cookie } }).catch(() => undefined);
     }
@@ -633,6 +640,11 @@ export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessio
  */
 export const FINAL_CHECKS: Check[] = [
   runtimeClassesCheck,
+  // Spec 039 (T014, AC13).
+  personalHostCheck,
+  personalNetworkProbe,
+  valkeyStampAcl,
+  personalHostManifest,
   runnerLimitsCheck,
   runnerNetworkCheck,
   recoveryCheck,

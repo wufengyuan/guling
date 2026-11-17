@@ -2,7 +2,7 @@
 import { createPublicKey } from 'node:crypto';
 import { CredentialService, HandleService, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, WebSessionService, type AuditSink, type DekWrapper, type InputGuard } from '@guling/core';
 import { Ed25519TokenSigner, HANDLE_SCHEME, HandleKeyring } from '@guling/crypto';
-import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgDataPlaneSessionReader, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
+import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgDataPlaneSessionReader, PgHostRegistry, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileDekWrapper } from '@guling/secrets';
@@ -13,7 +13,8 @@ import { PluginInvoker, routingInvoker } from './plugin-invoker.ts';
 import { HttpSupervisorClient } from './supervisor-client.ts';
 import { listenInternal } from './internal.ts';
 import { listenerContexts, type ListenerClass } from './listener-class.ts';
-import { listenMcp, type Listening } from './mcp.ts';
+import { listenMcp, listenMcpPersonal, type Listening } from './mcp.ts';
+import { CachedHostRegistry, ValkeyNonceStore, type PersonalListenerConfig } from '@guling/relay-stamp';
 import { mcpRpc } from './rpc.ts';
 import { ServerGateway } from './server-gateway.ts';
 
@@ -31,6 +32,8 @@ export interface DataPlaneConfig {
   mcp: { host: string; port: number };
   /** Spec 038 design 8: the kernel-np MCP listener (trial instances); absent = none (trial tool calls fail closed). */
   mcpNonprod?: { host: string; port: number };
+  /** Spec 039 design 8: personal listeners (mTLS + relay stamps + turn gate), one per personal network address. */
+  mcpPersonal?: PersonalListenerConfig;
   internal: { host: string; port: number };
   /** Entity-handle master key: exactly 32 bytes (spec 012, ADR-0019). */
   handleMasterKey: Uint8Array;
@@ -117,8 +120,9 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   const connectorInvoker = routingInvoker(new HttpConnectorInvoker({ catalog, signer }), pluginInvoker);
   // One bus per MCP listener, identical but for the listener class its context source enforces (spec 038 design 8).
   const contexts = new PgToolContextSource(db);
-  const busFor = (listener: ListenerClass) => new ToolBusService({
-    contexts: listenerContexts(contexts, listener, audit, log),
+  const contextsFor = (listener: ListenerClass) => listenerContexts(contexts, listener, audit, log);
+  const busFor = (listener: ListenerClass, scoped = contextsFor(listener)) => new ToolBusService({
+    contexts: scoped,
     credentials,
     tenancy,
     sessions: new PgDataPlaneSessionReader(db),
@@ -142,6 +146,8 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   });
   const bus = busFor('production');
   const busNonprod = config.mcpNonprod === undefined ? undefined : busFor('nonprod');
+  const personalContexts = contextsFor('personal');
+  const busPersonal = config.mcpPersonal === undefined ? undefined : busFor('personal', personalContexts);
   let listeners: Listening[] = [];
   return {
     db,
@@ -166,7 +172,14 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
       const mcp = await listenMcp(bus, config.mcp.port, config.mcp.host);
       const mcpNonprod = busNonprod === undefined ? undefined : await listenMcp(busNonprod, config.mcpNonprod!.port, config.mcpNonprod!.host);
       const internal = await listenInternal({ bus, verifier: serverVerifier, handleKeys, log, ...(pluginCatalog === undefined ? {} : { plugins: pluginCatalog }) }, config.internal.port, config.internal.host);
-      listeners = [mcp, ...(mcpNonprod === undefined ? [] : [mcpNonprod]), internal];
+      const personal: Listening[] = [];
+      if (busPersonal !== undefined) {
+        const p = config.mcpPersonal!;
+        const registry = new CachedHostRegistry(new PgHostRegistry(db));
+        const nonces = new ValkeyNonceStore(p.valkey);
+        for (const host of p.bind) personal.push(await listenMcpPersonal(busPersonal, { host, port: p.port, tls: p.tls, hosts: p.hosts, contexts: personalContexts, registry, nonces, audit, log }));
+      }
+      listeners = [mcp, ...(mcpNonprod === undefined ? [] : [mcpNonprod]), ...personal, internal];
       return { mcp, ...(mcpNonprod === undefined ? {} : { mcpNonprod }), internal };
     },
     async close(): Promise<void> {

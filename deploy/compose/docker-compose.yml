@@ -72,6 +72,26 @@ networks:
   runtime-dsh-np-sup:
     internal: true
     ipam: { config: [{ subnet: 172.30.124.0/24, ip_range: 172.30.124.128/25 }] }
+  # 规格 039 第 11 节：每个个人运行时宿主独占一个网络（宿主 .20、data-plane .30、模型网关 .40；server 只出站），无外网，
+  # 两个个人宿主互相不可达（审查 C1）。isolation profile 的红队宿主在自己的 kernel-prt 上（N3）。
+  kernel-p1:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.22.0/24, ip_range: 172.30.22.128/25 }] }
+  kernel-p2:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.23.0/24, ip_range: 172.30.23.128/25 }] }
+  kernel-prt:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.24.0/24, ip_range: 172.30.24.128/25 }] }
+  runtime-dsh-p1-sup:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.125.0/24, ip_range: 172.30.125.128/25 }] }
+  runtime-dsh-p2-sup:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.126.0/24, ip_range: 172.30.126.128/25 }] }
+  runtime-dsh-prt-sup:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.127.0/24, ip_range: 172.30.127.128/25 }] }
 
 # 文件挂载（/run/secrets），不出现在容器环境变量与 docker inspect 中；文件由 pnpm stack:up 生成。规格 019 之后只剩：所有者口令
 # （postgres 初始化与 migrate）、演示管理员口令、运行时主机密钥（runtime-dsh 不能访问 OpenBao）、公开的服务令牌公钥（连接器）、
@@ -82,6 +102,25 @@ secrets:
   demo_admin_password: { file: ./.generated/secrets/demo_admin_password }
   runtime_host_secret: { file: ./.generated/secrets/runtime_host_secret }
   runtime_host_secret_np: { file: ./.generated/secrets/runtime_host_secret_np }
+  # 规格 039：每个个人宿主独有的宿主密钥与 mTLS 客户端证书 / 私钥（只由启动器读取，N6）；上游的服务器证书与开发 CA
+  runtime_host_secret_p1: { file: ./.generated/secrets/runtime_host_secret_p1 }
+  runtime_host_secret_p2: { file: ./.generated/secrets/runtime_host_secret_p2 }
+  runtime_host_secret_prt: { file: ./.generated/secrets/runtime_host_secret_prt }
+  personal_ca: { file: ./.generated/personal-tls/ca.crt }
+  relay_cert_p1: { file: ./.generated/personal-tls/runtime-dsh-p1.crt }
+  relay_key_p1: { file: ./.generated/personal-tls/runtime-dsh-p1.key }
+  relay_cert_p2: { file: ./.generated/personal-tls/runtime-dsh-p2.crt }
+  relay_key_p2: { file: ./.generated/personal-tls/runtime-dsh-p2.key }
+  relay_cert_prt: { file: ./.generated/personal-tls/runtime-dsh-prt.crt }
+  relay_key_prt: { file: ./.generated/personal-tls/runtime-dsh-prt.key }
+  gateway_personal_cert: { file: ./.generated/personal-tls/model-gateway.crt }
+  gateway_personal_key: { file: ./.generated/personal-tls/model-gateway.key }
+  dp_personal_cert: { file: ./.generated/personal-tls/data-plane.crt }
+  dp_personal_key: { file: ./.generated/personal-tls/data-plane.key }
+  valkey_stamp_password: { file: ./.generated/secrets/valkey_stamp_password }
+  runtime_dsh_p1_sup_key: { file: ./.generated/plugin-runner/runtime-dsh-p1-sup.key }
+  runtime_dsh_p2_sup_key: { file: ./.generated/plugin-runner/runtime-dsh-p2-sup.key }
+  runtime_dsh_prt_sup_key: { file: ./.generated/plugin-runner/runtime-dsh-prt-sup.key }
   # 规格 038：每个插件运行容器一份控制密钥、每个监督进程一份密钥（stack:up 生成：目录 0700、文件 0444；compose 的文件 secret
   # 忽略 uid / gid / mode，运行器以 RUNNER_KEY_CHECK=shape 只做形态检查，E1 (c)）。
   plugin_runner_t1_key: { file: ./.generated/plugin-runner/plugin-runner-t1.key }
@@ -166,6 +205,56 @@ x-plugin-supervisor: &plugin-supervisor
     timeout: 3s
     retries: 40
 
+# 规格 039 第 11 节：个人运行时宿主（启动器 uid 0 + 6 项能力；宿主进程 uid 10010 无能力；每个实例一个长驻 gVisor 沙箱）。
+x-runtime-personal: &runtime-personal
+  image: guling-dsh-runtime-personal:${DSH_VERSION}-dev
+  user: "0:0"
+  init: true
+  read_only: true
+  cgroup: private
+  restart: always
+  cap_drop: [ALL]
+  cap_add: [SYS_ADMIN, SETUID, SETGID, SYS_CHROOT, CHOWN, DAC_OVERRIDE]
+  security_opt: ["no-new-privileges:true", "seccomp=./seccomp/runtime-personal.json"]
+  tmpfs:
+    - /var/lib/guling/p:size=2560m,mode=0711
+    - /run/rh:size=16m,mode=0711
+    - /tmp:size=64m,noexec
+  mem_limit: 5632m
+  memswap_limit: 5632m
+  cpus: 4
+  pids_limit: 4096
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://'+process.env.HOST+':7070/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+    interval: 3s
+    timeout: 3s
+    retries: 60
+
+x-runtime-personal-env: &runtime-personal-env
+  HOST_CLASS: personal
+  MAX_INSTANCES: "4"
+  HOST_DATA_BUDGET_MIB: "2048"
+  DEV_QUOTA_CAP_MIB: "512"
+  PERSONAL_FORM: dev
+  ALLOWED_INSTANCE_SECRETS: GULING_MODEL_KEY
+  PORT: "7070"
+  HOST_SECRET_FILE: /run/secrets/runtime_host_secret
+  RELAY_TLS_CA_FILE: /run/secrets/relay_ca
+  RELAY_TLS_CERT_FILE: /run/secrets/relay_cert
+  RELAY_TLS_KEY_FILE: /run/secrets/relay_key
+
+x-runtime-personal-sup: &runtime-personal-sup
+  <<: *plugin-supervisor
+  environment: &runtime-personal-sup-env
+    SUP_MODE: personal
+    SUP_BASELINE: "3" # init、启动器、宿主进程
+    RUNNER_KEY_CHECK: shape
+    SUP_KEY_FILE: /run/secrets/supervisor_key
+    SUP_EXPECT_MEMORY_MAX: "5905580032"
+    SUP_EXPECT_SWAP_MAX: "0"
+    SUP_EXPECT_PIDS_MAX: "4096"
+    SUP_EXPECT_CPU_MAX: "400000 100000"
+
 x-plugin-supervisor-env: &plugin-supervisor-env
   SUP_MODE: plugin
   RUNNER_KEY_CHECK: shape
@@ -205,7 +294,10 @@ services:
 
   valkey:
     image: valkey/valkey:8.1-alpine
-    command: ["valkey-server", "--requirepass", "${VALKEY_PASSWORD:?run pnpm stack:up}", "--appendonly", "yes"]
+    # 规格 039 第 6 节：随机数在有效期内不得被逐出（noeviction）；ACL 文件（stack:up 生成）保留缺省用户并加 stamp 用户
+    command: ["valkey-server", "--aclfile", "/etc/valkey/users.acl", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - ./.generated/valkey/users.acl:/etc/valkey/users.acl:ro
     environment:
       REDISCLI_AUTH: ${VALKEY_PASSWORD}
     cap_drop: [ALL]
@@ -413,6 +505,116 @@ services:
     networks:
       runtime-dsh-np-sup: { ipv4_address: 172.30.124.10 }
 
+  # 规格 039 第 11 节：个人运行时宿主 p1、p2（各自网络、各自密钥与证书、各自的外部监督进程）；isolation profile 另有红队宿主 prt。
+  runtime-dsh-p1:
+    <<: *runtime-personal
+    build:
+      context: ../..
+      dockerfile: runtime/dsh-${DSH_VERSION}/Dockerfile
+      target: personal
+    environment:
+      <<: *runtime-personal-env
+      HOST_ID: runtime-dsh-p1
+      HOST: 172.30.22.20
+      RELAY_UPSTREAM_MODEL: https://model-gateway.kernel-p1:8093
+      RELAY_UPSTREAM_DP: https://data-plane.kernel-p1:8094
+    extra_hosts: ["model-gateway.kernel-p1:172.30.22.40", "data-plane.kernel-p1:172.30.22.30"]
+    secrets:
+      - { source: runtime_host_secret_p1, target: runtime_host_secret }
+      - { source: personal_ca, target: relay_ca }
+      - { source: relay_cert_p1, target: relay_cert }
+      - { source: relay_key_p1, target: relay_key }
+    cgroup_parent: guling-runtime-p1.slice
+    networks:
+      kernel-p1: { ipv4_address: 172.30.22.20 }
+
+  runtime-dsh-p1-sup:
+    <<: *runtime-personal-sup
+    depends_on: [runtime-dsh-p1]
+    environment:
+      <<: *runtime-personal-sup-env
+      LISTEN_HOST: 172.30.125.10
+    volumes:
+      - { type: bind, source: /sys/fs/cgroup/guling-runtime-p1.slice, target: /obs/slice, read_only: true }
+    secrets:
+      - { source: runtime_dsh_p1_sup_key, target: supervisor_key }
+    networks:
+      runtime-dsh-p1-sup: { ipv4_address: 172.30.125.10 }
+
+  runtime-dsh-p2:
+    <<: *runtime-personal
+    build:
+      context: ../..
+      dockerfile: runtime/dsh-${DSH_VERSION}/Dockerfile
+      target: personal
+    environment:
+      <<: *runtime-personal-env
+      HOST_ID: runtime-dsh-p2
+      HOST: 172.30.23.20
+      RELAY_UPSTREAM_MODEL: https://model-gateway.kernel-p2:8093
+      RELAY_UPSTREAM_DP: https://data-plane.kernel-p2:8094
+    extra_hosts: ["model-gateway.kernel-p2:172.30.23.40", "data-plane.kernel-p2:172.30.23.30"]
+    secrets:
+      - { source: runtime_host_secret_p2, target: runtime_host_secret }
+      - { source: personal_ca, target: relay_ca }
+      - { source: relay_cert_p2, target: relay_cert }
+      - { source: relay_key_p2, target: relay_key }
+    cgroup_parent: guling-runtime-p2.slice
+    networks:
+      kernel-p2: { ipv4_address: 172.30.23.20 }
+
+  runtime-dsh-p2-sup:
+    <<: *runtime-personal-sup
+    depends_on: [runtime-dsh-p2]
+    environment:
+      <<: *runtime-personal-sup-env
+      LISTEN_HOST: 172.30.126.10
+    volumes:
+      - { type: bind, source: /sys/fs/cgroup/guling-runtime-p2.slice, target: /obs/slice, read_only: true }
+    secrets:
+      - { source: runtime_dsh_p2_sup_key, target: supervisor_key }
+    networks:
+      runtime-dsh-p2-sup: { ipv4_address: 172.30.126.10 }
+
+  runtime-dsh-prt:
+    <<: *runtime-personal
+    profiles: [isolation]
+    image: guling-dsh-runtime-redteam:${DSH_VERSION}-dev
+    build:
+      context: ../..
+      dockerfile: runtime/dsh-${DSH_VERSION}/Dockerfile
+      target: redteam
+    environment:
+      <<: *runtime-personal-env
+      HOST_ID: runtime-dsh-prt
+      HOST: 172.30.24.20
+      RELAY_UPSTREAM_MODEL: https://model-gateway.kernel-prt:8093
+      RELAY_UPSTREAM_DP: https://data-plane.kernel-prt:8094
+      ALLOWED_ENTRIES: /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js,/opt/guling-redteam/probe.mjs,/opt/guling-redteam/fill.mjs
+    extra_hosts: ["model-gateway.kernel-prt:172.30.24.40", "data-plane.kernel-prt:172.30.24.30"]
+    secrets:
+      - { source: runtime_host_secret_prt, target: runtime_host_secret }
+      - { source: personal_ca, target: relay_ca }
+      - { source: relay_cert_prt, target: relay_cert }
+      - { source: relay_key_prt, target: relay_key }
+    cgroup_parent: guling-runtime-prt.slice
+    networks:
+      kernel-prt: { ipv4_address: 172.30.24.20 }
+
+  runtime-dsh-prt-sup:
+    <<: *runtime-personal-sup
+    profiles: [isolation]
+    depends_on: [runtime-dsh-prt]
+    environment:
+      <<: *runtime-personal-sup-env
+      LISTEN_HOST: 172.30.127.10
+    volumes:
+      - { type: bind, source: /sys/fs/cgroup/guling-runtime-prt.slice, target: /obs/slice, read_only: true }
+    secrets:
+      - { source: runtime_dsh_prt_sup_key, target: supervisor_key }
+    networks:
+      runtime-dsh-prt-sup: { ipv4_address: 172.30.127.10 }
+
   plugin-runner-t1:
     <<: *plugin-runner
     cgroup_parent: guling-plugin-t1.slice
@@ -592,6 +794,11 @@ services:
       MODEL_GATEWAY_URL_NONPROD: http://172.30.21.40:8090/v1
       TOOL_BUS_URL_NONPROD: http://172.30.21.30:8091/mcp
       RUNTIME_HOST_SUPERVISOR_NONPROD: http://172.30.124.10:9444
+      # 规格 039：交互会话只在个人实例上（每宿主密钥经 OpenBao platform/server/runtime-host-p/<宿主 id>）；宿主清单由 stack:up 按 profile 生成
+      RUNTIME_HOSTS_PERSONAL: ${RUNTIME_HOSTS_PERSONAL:-runtime-dsh-p1=${DSH_VERSION}@http://172.30.22.20:7070,runtime-dsh-p2=${DSH_VERSION}@http://172.30.23.20:7070}
+      RUNTIME_HOST_SUPERVISOR_PERSONAL: ${RUNTIME_HOST_SUPERVISOR_PERSONAL:-runtime-dsh-p1=http://172.30.125.10:9444,runtime-dsh-p2=http://172.30.126.10:9444}
+      PERSONAL_HOSTS_MANIFEST: /run/personal/personal-hosts.json
+      PERSONAL_ALLOW_DEV_FORM: "1" # 仅本地 compose（Docker Desktop 没有 userns、Yama、nsdelegate）：开发形态宿主，每次启动告警
       # 规格 038 设计第 4 节：插件运行容器与各自的监督进程（密钥经 OpenBao）。生产类别在 T001b 之前停用（缺省 disabled）。
       PLUGINS_ENABLED: "1"
       PLUGIN_RUNNERS: '[{"id":"plugin-runner-t1","class":"trial","control":"http://172.30.110.10:7171","mcp":"http://172.30.110.10:8080/mcp"},{"id":"plugin-runner-t2","class":"trial","control":"http://172.30.111.10:7171","mcp":"http://172.30.111.10:8080/mcp"}]'
@@ -618,6 +825,7 @@ services:
     secrets: [openbao_ca, server_approle_role_id, server_approle_secret_id]
     volumes:
       - workspaces:/data/ws
+      - ./.generated/personal-tls/personal-hosts.json:/run/personal/personal-hosts.json:ro
     depends_on:
       openbao: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
@@ -639,6 +847,13 @@ services:
       plugin-t1-sup: {}
       plugin-t2-sup: {}
       runtime-dsh-np-sup: {}
+      # 规格 039：只出站访问个人宿主的控制接口与各自的监督进程；固定地址（.10）供冒烟确认 server 在这些网络上不监听（安全审查 L2）
+      kernel-p1: { ipv4_address: 172.30.22.10 }
+      kernel-p2: { ipv4_address: 172.30.23.10 }
+      kernel-prt: { ipv4_address: 172.30.24.10 }
+      runtime-dsh-p1-sup: {}
+      runtime-dsh-p2-sup: {}
+      runtime-dsh-prt-sup: {}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://172.30.10.20:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 3s
@@ -741,7 +956,19 @@ services:
       PLUGIN_SUPERVISORS: '[{"runnerId":"plugin-runner-t1","url":"http://172.30.120.10:9444"},{"runnerId":"plugin-runner-t2","url":"http://172.30.121.10:9444"}]'
       # Spec 014: the deployment's own domains (comma-separated); sending to them is not flagged as exfiltration.
       INTERNAL_DOMAINS: ${INTERNAL_DOMAINS:-}
-    secrets: [openbao_ca, data_plane_approle_role_id, data_plane_approle_secret_id]
+      # 规格 039 第 8 节：个人监听（mTLS + 中继标注 + 回合门控），每个个人网络一个地址
+      MCP_HOSTS_P: ${MCP_HOSTS_P:-172.30.22.30,172.30.23.30}
+      MCP_PORT_P: "8094"
+      PERSONAL_HOSTS: ${PERSONAL_HOSTS:-runtime-dsh-p1,runtime-dsh-p2}
+      PERSONAL_HOSTS_MANIFEST: /run/personal/personal-hosts.json
+      PERSONAL_TLS_CA_FILE: /run/secrets/personal_ca
+      PERSONAL_TLS_CERT_FILE: /run/secrets/dp_personal_cert
+      PERSONAL_TLS_KEY_FILE: /run/secrets/dp_personal_key
+      VALKEY_URL: redis://172.30.10.71:6379
+      VALKEY_STAMP_PASSWORD_FILE: /run/secrets/valkey_stamp_password
+    volumes:
+      - ./.generated/personal-tls/personal-hosts.json:/run/personal/personal-hosts.json:ro
+    secrets: [openbao_ca, data_plane_approle_role_id, data_plane_approle_secret_id, personal_ca, dp_personal_cert, dp_personal_key, valkey_stamp_password]
     depends_on:
       openbao: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
@@ -753,6 +980,9 @@ services:
       kernel: { ipv4_address: 172.30.20.30 }
       connectors: { ipv4_address: 172.30.30.30 } # 只出站访问连接器，不在此地址监听
       kernel-np: { ipv4_address: 172.30.21.30 }
+      kernel-p1: { ipv4_address: 172.30.22.30 }
+      kernel-p2: { ipv4_address: 172.30.23.30 }
+      kernel-prt: { ipv4_address: 172.30.24.30 }
       # 规格 038：只出站访问插件运行容器的 MCP 接口与监督进程
       plugin-t1: {}
       plugin-t2: {}
@@ -815,7 +1045,19 @@ services:
       DEFAULT_LOCAL: '{"backend":"sim","model":"sim-orchestrator"}'
       IDENTIFIER_FORMATS: '[{"name":"synth-mrn","pattern":"SYN\\d{8}","ignoreCase":true}]'
       GULING_ALLOW_SIM_MODEL: "1" # 仅本地 compose：生产环境拒绝脚本化模型后端
-    secrets: [openbao_ca, model_gateway_approle_role_id, model_gateway_approle_secret_id]
+      # 规格 039 第 7 节：个人监听（mTLS + 中继标注，共享随机数在 valkey）
+      MODEL_GATEWAY_HOSTS_P: ${MODEL_GATEWAY_HOSTS_P:-172.30.22.40,172.30.23.40}
+      MODEL_GATEWAY_PORT_P: "8093"
+      PERSONAL_HOSTS: ${PERSONAL_HOSTS:-runtime-dsh-p1,runtime-dsh-p2}
+      PERSONAL_HOSTS_MANIFEST: /run/personal/personal-hosts.json
+      PERSONAL_TLS_CA_FILE: /run/secrets/personal_ca
+      PERSONAL_TLS_CERT_FILE: /run/secrets/gateway_personal_cert
+      PERSONAL_TLS_KEY_FILE: /run/secrets/gateway_personal_key
+      VALKEY_URL: redis://172.30.10.71:6379
+      VALKEY_STAMP_PASSWORD_FILE: /run/secrets/valkey_stamp_password
+    volumes:
+      - ./.generated/personal-tls/personal-hosts.json:/run/personal/personal-hosts.json:ro
+    secrets: [openbao_ca, model_gateway_approle_role_id, model_gateway_approle_secret_id, personal_ca, gateway_personal_cert, gateway_personal_key, valkey_stamp_password]
     depends_on:
       openbao: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
@@ -826,6 +1068,9 @@ services:
     networks:
       kernel: { ipv4_address: 172.30.20.40 }
       kernel-np: { ipv4_address: 172.30.21.40 }
+      kernel-p1: { ipv4_address: 172.30.22.40 }
+      kernel-p2: { ipv4_address: 172.30.23.40 }
+      kernel-prt: { ipv4_address: 172.30.24.40 }
       app: { ipv4_address: 172.30.10.60 }
       egress: {}
     healthcheck:
@@ -845,6 +1090,10 @@ services:
     environment:
       SIM_MODEL_HOST: 0.0.0.0
       SIM_MODEL_PORT: "18900"
+      # 规格 039 PX-E14：仅本地 compose 开启请求记录端点（/_sim/requests，只在 internal 的 app 网络上可达，测试经 docker exec 读取）；
+      # 镜像缺省 NODE_ENV=production 时拒绝开启，生产构建不可能带上它
+      SIM_MODEL_DEBUG: "1"
+      NODE_ENV: development
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

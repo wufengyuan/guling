@@ -6,6 +6,9 @@ info:
     运行时宿主在无外网出口的 kernel 网络中执行内核启动计划，并经 WebSocket 中继内核进程的 stdio（ADR-0009）。
     宿主类别 `HOST_CLASS`（必填）：`production`（`runtime-dsh`，空间实例）或 `nonprod`（`runtime-dsh-np`，只接入 `kernel-np`，承载试跑池实例，
     同一时刻只服务一个租户；ADR-0043，规格 038 AC7）。两类宿主的启动策略逐项相同。
+    `personal`（`runtime-dsh-p1`、`runtime-dsh-p2`，规格 039，ADR-0044）：按租户固定的个人运行时宿主。每个个人实例是一个长驻 gVisor 沙箱，
+    由容器内的启动器（uid 0）根据类型化的 `PersonalLaunch` 自行生成 OCI 规格；宿主进程（uid 10010，无能力）提供本接口与中继。
+    个人宿主只接受 `PersonalLaunch`，旧的 `LaunchPlan` 一律 400 `launch-invalid`；每个个人宿主有自己独有的 `RUNTIME_HOST_SECRET`。
     仅供 server（运行时池）调用。除 /healthz 外均需 `Authorization: Bearer <RUNTIME_HOST_SECRET>`。
     stdio 帧可能包含会话凭据：宿主不记录帧内容。
 servers:
@@ -29,16 +32,32 @@ paths:
                 properties:
                   ok: { type: boolean }
                   instances: { type: integer }
-                  class: { type: string, enum: [production, nonprod] }
+                  class: { type: string, enum: [production, nonprod, personal] }
                   bootNonce: { type: string }
+                  pinnedTenant: { type: [string, 'null'], format: uuid, description: 只有 `personal` 且请求带宿主密钥时返回：本次启动固定的租户（未认证的请求不披露） }
+                  stampKeyId: { type: string, description: 只有 `personal` 且请求带宿主密钥时返回：本次启动生成的标注密钥 id }
+                  stampPublicKey: { type: string, description: 只有 `personal` 且请求带宿主密钥时返回：标注公钥（SPKI PEM）。server 以 `POST /host/pin` 的响应登记公钥，不以本接口登记 }
+                  sandbox: { type: string, enum: [available, unavailable], description: 只有 `personal`：启动器与宿主进程的自检结果；`unavailable` 时不接新实例 }
+                  form: { type: string, enum: [dev, production], description: 只有 `personal`：由启动器的内核探测得到，环境变量只能降低 }
+                  checks:
+                    type: object
+                    description: 只有 `personal`
+                    properties: { userns: { type: boolean }, yama: { type: boolean }, nsdelegate: { type: boolean } }
+                    required: [userns, yama, nsdelegate]
+                  draining: { type: boolean, description: 只有 `personal`：停止后核对到残留，宿主不再接新实例并请求回收 }
+                  dataBudget:
+                    type: object
+                    description: 只有 `personal`：全部已挂载数据 tmpfs（运行中与保留的）的配额合计
+                    properties: { usedMiB: { type: integer }, totalMiB: { type: integer } }
+                    required: [usedMiB, totalMiB]
                 required: [ok, instances, class, bootNonce]
   /host/recycle:
     post:
       operationId: recycleHost
       x-req: [REQ-TEN-002, REQ-FAC-004]
-      summary: 回收非生产宿主（换租户前，规格 038 AC14）
+      summary: 回收非生产宿主或个人宿主（换租户前，规格 038 AC14、规格 039 第 3.6 节）
       description: |
-        只在 `HOST_CLASS=nonprod` 时启用，否则 404。没有运行中的实例时返回 202，随后宿主进程退出，由重启策略拉起；有实例时 409 `instances-running`。
+        只在 `HOST_CLASS=nonprod` 或 `personal` 时启用，否则 404。个人宿主上有运行中实例或保留数据时 409 `instances-running`。没有运行中的实例时返回 202，随后宿主进程退出，由重启策略拉起；有实例时 409 `instances-running`。
         是否已重启、是否只剩基线进程，由 `runtime-dsh-np-sup` 的 `Verdict`（实例标识改变且 `clean`）确认，server 之后才为新租户启动实例。
       responses:
         '202':
@@ -49,17 +68,47 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
-  /instances:
+  /host/pin:
     post:
-      operationId: createInstance
-      x-req: [REQ-KER-008]
-      summary: 按启动计划拉起内核实例
-      description: 宿主按启动策略（命令、入口脚本、参数、环境变量白名单）校验计划后启动进程；返回一次性 attach 令牌，只在本响应中出现。
+      operationId: pinHost
+      x-req: [REQ-TEN-001, REQ-SES-010]
+      summary: 把个人宿主固定给一个租户（规格 039 第 3.6 节）
+      description: |
+        只在 `HOST_CLASS=personal` 时启用，否则 404。每次启动只接受一次，且只在宿主为空（没有运行中实例、也没有保留数据）时接受。
+        已固定 409 `already-pinned`；宿主不空 409 `host-not-empty`。响应带本次启动的标注密钥 id；公钥由 `GET /healthz` 读取。
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/LaunchPlan' }
+            schema: { type: object, additionalProperties: false, required: [tenantId], properties: { tenantId: { type: string, format: uuid } } }
+      responses:
+        '200':
+          description: 已固定
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: false, required: [tenantId, stampKeyId, stampPublicKey], properties: { tenantId: { type: string, format: uuid }, stampKeyId: { type: string }, stampPublicKey: { type: string, description: 本次启动的标注公钥（SPKI PEM）；server 从这一已认证的响应登记 } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /instances:
+    post:
+      operationId: createInstance
+      x-req: [REQ-KER-008, REQ-SES-010]
+      summary: 按启动计划拉起内核实例
+      description: |
+        宿主按启动策略（命令、入口脚本、参数、环境变量白名单）校验计划后启动进程；返回一次性 attach 令牌，只在本响应中出现。
+        个人宿主（`personal`）只接受 `PersonalLaunch`：宿主进程起中继后请启动器 `create` 与 `start`。错误码：400 `launch-invalid`，
+        409 `host-pinned-elsewhere`（租户不是固定租户或尚未固定），503 `sandbox-unavailable`（自检不符或宿主在排空），
+        507 `data-budget-exceeded`（宿主数据预算不足，由 server 驱逐保留数据后重试）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - { $ref: '#/components/schemas/LaunchPlan' }
+                - { $ref: '#/components/schemas/PersonalLaunch' }
       responses:
         '201':
           description: 已启动
@@ -71,6 +120,8 @@ paths:
         '409': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+        '507': { $ref: '#/components/responses/Error' }
     get:
       operationId: listInstances
       description: 列出实例及其退出状态、是否已连接。
@@ -89,6 +140,10 @@ paths:
                     startedAt: { type: string, format: date-time }
                     exit: { oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/Exit' }] }
                     attached: { type: boolean }
+                    memoryCurrentBytes: { type: integer, description: 只有 `personal`：沙箱 cgroup 的 memory.current }
+                    dataUsedBytes: { type: integer, description: 只有 `personal`：数据 tmpfs 的 statfs 已用字节（不遍历目录树） }
+                    relayRefused: { type: object, additionalProperties: { type: integer }, description: 只有 `personal`：中继按原因的拒绝计数 }
+                    dataRetained: { type: boolean, description: 只有 `personal`：沙箱已停止、数据保留 }
                   required: [instanceId, startedAt, exit, attached]
         '401': { $ref: '#/components/responses/Error' }
   /instances/{instanceId}:
@@ -96,24 +151,38 @@ paths:
       operationId: deleteInstance
       x-req: [REQ-KER-008]
       summary: 终止并移除实例
-      description: 先关闭 stdin，宽限后 SIGTERM / SIGKILL，并删除实例目录。
+      description: |
+        先关闭 stdin，宽限后 SIGTERM / SIGKILL，并删除实例目录。个人宿主：关闭中继后请启动器 `stop`（`runsc kill` + `delete`，删除 cgroup）；
+        `keepData=1` 保留数据 tmpfs（空闲停止），否则以 uid 65534 的 fsops `safe-rm` 后卸载。
+        `onlyIfRetained=1`（只有 `personal`，不能与 `keepData=1` 同用）：只删除已停止实例的保留数据；实例正在运行时 409 `instance-running` 且不做任何改动（回收宿主前的清除用它）。
       parameters:
         - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
+        - { name: keepData, in: query, required: false, schema: { type: string, enum: ['0', '1'] }, description: 只有 `personal` }
+        - { name: onlyIfRetained, in: query, required: false, schema: { type: string, enum: ['1'] }, description: 只有 `personal`；实例运行时拒绝 }
       responses:
         '204': { description: 已终止 }
+        '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
   /instances/{instanceId}/restart:
     post:
       operationId: restartInstance
       x-req: [REQ-SES-002]
       summary: 原地重启实例（ADR-0017）
       description: |
-        使用创建时已校验并保存的启动计划，不接受请求体。进程仍在运行时先终止（关闭 stdin，宽限后 SIGTERM / SIGKILL）；
+        个人宿主：请求体可选 `PersonalLaunch`（组合变化时以新参数重启）；以新参数重启等于 `stop(keepData)` 后以同一 id 再执行一次 `create`，
+        全部核对重新执行；数据保留。没有请求体时用原参数。
+        其他宿主：使用创建时已校验并保存的启动计划，不接受请求体。进程仍在运行时先终止（关闭 stdin，宽限后 SIGTERM / SIGKILL）；
         旧连接以关闭码 4002 关闭；删除实例根下除 `stateDirs` 以外的全部内容并按计划重建，再启动进程。
         状态目录顶层是符号链接或非目录时拒绝（422）；不存在时创建为空目录。返回新的一次性 attach 令牌，实例 id 不变。
       parameters:
         - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PersonalLaunch' }
       responses:
         '201':
           description: 已重启
@@ -122,8 +191,34 @@ paths:
               schema: { type: object, properties: { instanceId: { type: string }, startedAt: { type: string, format: date-time }, attachToken: { type: string, description: 一次性 attach 令牌 } }, required: [instanceId, startedAt, attachToken] }
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+        '507': { $ref: '#/components/responses/Error' }
+  /instances/{instanceId}/instructions:
+    put:
+      operationId: putInstanceInstructions
+      x-req: [REQ-SES-010]
+      summary: 写入个人实例的说明文件（规格 039 第 3.4 节）
+      description: |
+        只在 `HOST_CLASS=personal` 时启用。宿主转给启动器，启动器以临时文件加 rename 原子写入（0444），沙箱经只读挂载立即可见。
+        路径中的租户、空间、成员必须等于该实例 `create` 时的值；允许的路径只有 `.guling-root`、`AGENTS.md`、`<空间>/AGENTS.md`、
+        `<空间>/<成员>/AGENTS.md`、`<空间>/<成员>~p<32 位十六进制>/AGENTS.md`（相对 `<租户>/`）；每文件 ≤ 64 KiB，每次 ≤ 16 个文件。
+        不符即 400 `instruction-path-invalid`。
+      parameters:
+        - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [files], properties: { files: { $ref: '#/components/schemas/InstructionFiles' } } }
+      responses:
+        '204': { description: 已写入 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /instances/{instanceId}/stdio:
     get:
       operationId: attachStdio
@@ -183,3 +278,63 @@ components:
           additionalProperties: { type: string, pattern: '^[A-Za-z0-9._-]{1,512}$' }
         stateDirs: { type: array, items: { type: string }, description: 原地重启时保留的内核状态目录（单段路径、属于 dirs；ADR-0017）；宿主不读其内容 }
       required: [instanceId, command, args, env, files, launchDir]
+    InstructionFiles:
+      type: array
+      maxItems: 16
+      items:
+        type: object
+        additionalProperties: false
+        required: [path, content]
+        properties:
+          path: { type: string, maxLength: 256, description: 相对实例说明根目录（以租户 id 开头） }
+          content: { type: string, maxLength: 65536 }
+    PersonalLaunch:
+      description: |
+        个人实例的类型化启动参数（规格 039 第 3.1、3.5 节）。宿主进程不提供 OCI 规格、路径或命令行；启动器据此自行生成 OCI，
+        并对照自己的允许清单核对 `exec.entry`、`exec.args`、`exec.env` 的键与 `instanceSecrets` 的键。多余字段即 400 `launch-invalid`。
+      type: object
+      additionalProperties: false
+      required: [instanceId, kernelVersion, tenantId, spaceId, memberId, purpose, quotaMiB, limits, exec, dirs, stateDirs, launchDir, instanceSecrets, files, profileFiles]
+      properties:
+        instanceId: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' }
+        kernelVersion: { type: string }
+        tenantId: { type: string, format: uuid }
+        spaceId: { type: string, format: uuid }
+        memberId: { type: string, format: uuid }
+        purpose: { type: string, enum: [clinical, qc_audit, research] }
+        quotaMiB: { type: integer, minimum: 64, maximum: 65536, description: 开发形态由启动器截到 `DEV_QUOTA_CAP_MIB` }
+        limits:
+          type: object
+          additionalProperties: false
+          required: [memoryMiB, pids, cpus]
+          properties:
+            memoryMiB: { type: integer, minimum: 128, maximum: 768 }
+            pids: { type: integer, minimum: 16, maximum: 512 }
+            cpus: { type: number, minimum: 0.25, maximum: 2 }
+        exec:
+          type: object
+          additionalProperties: false
+          required: [entry, args, env]
+          properties:
+            entry: { type: string, description: 须在启动器的 `ALLOWED_ENTRIES` 中 }
+            args: { type: array, maxItems: 64, items: { type: string, maxLength: 1024 }, description: 每个参数须匹配启动器的 `ALLOWED_FLAGS` }
+            env: { type: object, additionalProperties: { type: string, maxLength: 4096 }, description: '变量名须在 ALLOWED_ENV 中；值中的 ${INSTANCE_ROOT} 替换为 /inst' }
+        dirs: { type: array, maxItems: 3, uniqueItems: true, items: { type: string, enum: [home, dsh-home, agents-home] }, description: 内核启动计划的目录（启动器的固定允许清单），各自挂到 /inst/<名称> }
+        stateDirs: { type: array, maxItems: 3, uniqueItems: true, items: { type: string, enum: [home, dsh-home, agents-home] }, description: 重启时保留的目录（须为 dirs 的子集，ADR-0017）；其余目录在重启时清空 }
+        launchDir: { type: string, enum: [launch], description: 启动目录（只读挂载，沙箱工作目录） }
+        instanceSecrets:
+          type: object
+          description: 名称须在 `ALLOWED_INSTANCE_SECRETS` 中；宿主不回显
+          additionalProperties: { type: string, pattern: '^[A-Za-z0-9._-]{1,512}$' }
+        files: { $ref: '#/components/schemas/InstructionFiles' }
+        profileFiles:
+          type: array
+          maxItems: 8
+          description: 内核启动计划的 profile 文件（如 patch），启动器写入实例的 profile 目录（0444），只读挂到 /inst/profile；参数只能以 ${INSTANCE_ROOT}/profile/<name> 引用它们
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, content]
+            properties:
+              name: { type: string, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' }
+              content: { type: string, maxLength: 65536 }

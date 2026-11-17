@@ -129,11 +129,11 @@ describe('REQ-SES-004 / REQ-SES-007 会话（真实数据库 + 假内核）', ()
     expect((await app.inject({ method: 'GET', url: '/api/admin/instances', headers: { cookie: b } })).statusCode).toBe(403);
     const list = await app.inject({ method: 'GET', url: '/api/admin/instances', headers: { cookie: adminCookie } });
     expect(list.statusCode).toBe(200);
-    const ready = list.json().find((i: { status: string }) => i.status === 'ready') as { id: string };
+    const ready = list.json().instances.find((i: { status: string }) => i.status === 'ready') as { id: string };
     expect(ready).toBeDefined();
     expect((await app.inject({ method: 'POST', url: `/api/admin/instances/${ready.id}/restart`, headers: { cookie: b } })).statusCode).toBe(403);
     expect((await app.inject({ method: 'POST', url: `/api/admin/instances/${ready.id}/restart`, headers: { cookie: adminCookie } })).statusCode).toBe(204);
-    const after = (await app.inject({ method: 'GET', url: '/api/admin/instances', headers: { cookie: adminCookie } })).json() as { id: string; status: string }[];
+    const after = (await app.inject({ method: 'GET', url: '/api/admin/instances', headers: { cookie: adminCookie } })).json().instances as { id: string; status: string }[];
     expect(['draining', 'stopped']).toContain(after.find((i) => i.id === ready.id)?.status);
   });
 
@@ -147,7 +147,7 @@ describe('REQ-SES-004 / REQ-SES-007 会话（真实数据库 + 假内核）', ()
     const tenantA = (await app.inject({ method: 'GET', url: '/api/me', headers: { cookie: adminCookie } })).json().tenantId as string;
     const instancesA = await deps.runtime.pool.list(tenantA);
     expect(instancesA.length).toBeGreaterThan(0);
-    const listB = (await app.inject({ method: 'GET', url: '/api/admin/instances', headers: { cookie: bAdmin } })).json() as { id: string }[];
+    const listB = (await app.inject({ method: 'GET', url: '/api/admin/instances', headers: { cookie: bAdmin } })).json().instances as { id: string }[];
     expect(listB.filter((i) => instancesA.some((x) => x.id === i.id))).toEqual([]);
     expect((await app.inject({ method: 'POST', url: `/api/admin/instances/${instancesA[0]!.id}/restart`, headers: { cookie: bAdmin } })).statusCode).toBe(404);
     expect((await app.inject({ method: 'PUT', url: `/api/admin/spaces/${spaceId}/kernel`, headers: { cookie: bAdmin }, payload: { kernelVersion: '1.0.1' } })).statusCode).toBeOneOf([403, 404]);

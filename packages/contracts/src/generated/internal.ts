@@ -291,6 +291,8 @@ export interface paths {
          *     每个草稿须属于该空间、调用者是作者且仍持有作者角色（否则 404 `plugin-not-found`），检查 `passed` 且杂凑等于当前源码包（否则 409 `plugin-check-required`）；
          *     插件已停用 409 `plugin-retired`；没有空闲运行容器 503 `plugin-runner-unavailable`；插件功能停用 503 `plugins-unavailable`；
          *     非生产宿主不可用或正为其他租户服务 503 `trial-unavailable`。可与 `presetDraftId` 同时使用，不能与已发布 `preset` 同时使用（400）。
+         *     个人实例（规格 039 AC1、AC10）：非试跑会话一律在本成员、本空间、本用途的个人实例上，不回退到共享实例。超出每成员或每租户名额 429
+         *     `personal-instance-limit`，宿主容量不足 429 `personal-capacity`，没有可用个人宿主 503 `personal-unavailable`，冷启动超时 503 `personal-start-timeout`。
          *      */
         post: operations["createSession"];
         delete?: never;
@@ -396,7 +398,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 租户管理员查看本租户内核实例。 */
+        /** @description 租户管理员查看本租户内核实例；个人实例另带成员、空间、用途、组合哈希前缀、内存与磁盘用量（规格 039 AC11），并附名额摘要（只有拒绝计数，不含排队）。 */
         get: operations["listInstances"];
         put?: never;
         post?: never;
@@ -415,8 +417,83 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 重启即排空：将实例置为 draining，新会话按需进入新实例，存量会话结束后回收；写入审计。 */
+        /** @description 共享实例：重启即排空，将实例置为 draining，新会话按需进入新实例，存量会话结束后回收；写入审计。
+         *     个人实例（规格 039 AC11）：停止后以当前组合重启、保留数据，进行中的回合被取消，会话按 ADR-0017 恢复；审计 `instance.restarted`（`by: admin`），审计失败即 503 且不重启。
+         *      */
         post: operations["restartInstance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/instances/{instanceId}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 租户管理员停止本租户的个人实例（规格 039 AC11）：进行中的回合被取消，数据保留；审计 `instance.stopped`（`by: admin`），审计失败即 503 且不停止。非个人实例 404。
+         *      */
+        post: operations["stopInstance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/instances": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 成员本人的个人实例（规格 039 AC11）。 */
+        get: operations["listMyInstances"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/instances/{instanceId}/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 成员立即重启本人的个人实例（规格 039 AC11）：进行中的回合被取消，以当前组合启动、保留数据；审计 `instance.restarted`（`by: member`），审计失败即 503。不是本人的实例 404。
+         *      */
+        post: operations["restartMyInstance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/tenant/personal-instances": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 本租户个人实例设置（只有租户管理员；规格 039 AC16）。`tenantMax` 与 `diskQuotaMiB` 为 null 时取平台缺省。 */
+        get: operations["getTenantPersonalSettings"];
+        /** @description 修改个人实例设置（只有租户管理员）。范围：`tenantMax` 1–1000 或 null，`memberMax` 1–20，`idleMinutes` 5–240，`diskQuotaMiB` 256–65536 或 null；
+         *     越界 400 `personal-settings-invalid`。审计 `tenant.personal-settings-changed`（新旧值），审计失败即 503 且不生效。新值对之后启动的实例生效。
+         *      */
+        put: operations["setTenantPersonalSettings"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1893,6 +1970,10 @@ export interface components {
             presetRevision: number | null;
             /** @description 试跑会话（绑定草稿 preset 或草稿插件；仅作者可见，在试跑池实例上，写操作不执行） */
             trial: boolean;
+            /** @description 会话所在实例的类别（规格 039）；尚未绑定实例为 null */
+            instanceClass?: ("space" | "trial" | "personal") | null;
+            /** @description 会话所在实例只使用域内模型（规格 039 AC7；界面文案"本会话只使用域内模型（已安装的插件含可执行代码）"） */
+            domainOnly?: boolean;
             /** @description 试跑会话绑定的草稿插件（建会话时的快照，不可修改；规格 038 AC6）；不是插件试跑会话时没有此字段 */
             pluginDrafts?: {
                 pluginId: components["schemas"]["Id"];
@@ -1944,6 +2025,29 @@ export interface components {
              * @enum {string}
              */
             pool?: "production" | "release" | "trial";
+            /**
+             * @description 实例类别（规格 039；executor 预留）
+             * @enum {string}
+             */
+            instanceClass?: "space" | "trial" | "personal" | "executor";
+            memberId?: components["schemas"]["Id"] | null;
+            spaceId?: components["schemas"]["Id"] | null;
+            purpose?: ("clinical" | "qc_audit" | "research") | null;
+            /** @description 组合哈希前 12 位 */
+            compositionHash?: string | null;
+            pendingComposition?: boolean;
+            domainOnly?: boolean;
+            memoryBytes?: number | null;
+            dataUsedBytes?: number | null;
+            hostId?: string | null;
+            dataRetained?: boolean;
+            startedAt?: string | null;
+        };
+        PersonalSettings: {
+            tenantMax: number | null;
+            memberMax: number;
+            idleMinutes: number;
+            diskQuotaMiB: number | null;
         };
         Me: {
             member: components["schemas"]["Member"];
@@ -2851,7 +2955,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Instance"][];
+                    "application/json": {
+                        instances: components["schemas"]["Instance"][];
+                        personalQuota: {
+                            running: number;
+                            tenantMax: number;
+                            memberMax: number;
+                            /** @description 按原因（`personal-instance-limit`、`personal-capacity`）的拒绝计数 */
+                            refused: {
+                                [key: string]: number;
+                            };
+                        };
+                    };
                 };
             };
             401: components["responses"]["Error"];
@@ -2869,7 +2984,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 已排空 */
+            /** @description 已排空或已重启 */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -2879,6 +2994,124 @@ export interface operations {
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    stopInstance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已停止 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listMyInstances: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 实例 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Instance"][];
+                };
+            };
+            401: components["responses"]["Error"];
+        };
+    };
+    restartMyInstance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已重启 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getTenantPersonalSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 设置 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalSettings"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    setTenantPersonalSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PersonalSettings"];
+            };
+        };
+        responses: {
+            /** @description 已保存 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalSettings"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             503: components["responses"]["Error"];
         };
     };

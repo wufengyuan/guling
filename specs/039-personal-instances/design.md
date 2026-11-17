@@ -65,7 +65,7 @@ runtime-dsh-pN 容器
 
 - `InstancePool` 扩为 `'' | 'trial' | 'personal'`。`hostClassOf('personal')` 为宿主类别 `personal`，不同类别之间不回退。
 - 新方法 `acquirePersonal({ tenantId, memberId, spaceId, purpose, kernelVersion, profile, domainOnly, executableContent })`：
-  1. 在事务中以 `select … for update` 锁住租户行（`tenants`）。
+  1. 在事务中以 `select … for no key update` 锁住租户行（`tenants`；实施修订：`for update` 与 `runtime_host_pin` 对 `tenants` 的外键锁互相等待会死锁）。
   2. 查找同键、状态为 `starting / ready / draining` 的实例：
      - 组合相同即复用；
      - 组合不同即标记 `pending_composition`，本次会话仍进入旧组合的实例。
@@ -94,7 +94,8 @@ runtime-dsh-pN 容器
 
 - `pending_composition` 的实例在没有回合时由空闲循环立即重启：调用 `POST /instances/{id}/restart`，带新的类型化参数，保留数据。以新参数重启等于 `stop(keepData)` 之后以**同一 id** 再执行一次 `create`，`create` 的全部核对（固定租户、类型化参数、允许清单、配额截断、宿主预算、说明路径归属）都重新执行，不沿用旧参数的核对结果（N4）。
 - 成员（`/api/me/instances/{id}/restart`）与租户管理员（`/api/admin/instances/{id}/restart`）也可以立即重启。
-- 重启后，server 按 ADR-0017 恢复实例上的会话（轮换凭据、审计 `session.recovered`）。
+- 重启后，server 按 ADR-0017 恢复实例上的会话（轮换凭据、审计 `session.recovered`），实例的启动计划换成待生效的计划。
+- **内核版本变化不原地重启**（内核复审）：待生效组合的内核版本与实例不同时，实例停止并删除保留数据（含 DSH_HOME，保守做法），会话中断；下一次会话经 `startPersonal` 在运行新版本的宿主上重新放置。键上的运行实例没有会话时，取会话的请求当场这样做。`reserve` 只复用以同一内核版本运行、且宿主仍服务该版本的已停止实例。
 
 ### 3. 个人运行时宿主（`apps/runtime-host`，`HOST_CLASS=personal`）
 
@@ -186,7 +187,7 @@ runtime-dsh-pN 容器
   | 目标 | 源 | 方式 |
   |---|---|---|
   | `/inst/dsh-home`、`/inst/home`、`/inst/agents-home` | `data/…` | 读写 bind，`nosuid,nodev` |
-  | `/data/ws/<tenant>` | `instr/<tenant>` | 只读 bind |
+  | `/data/ws` | `instr/`（其中只有 `<tenant>/`；T001 修订） | 只读 bind |
   | `/data/ws/<tenant>/<space>/<member>/<purpose>` | `data/ws` | 读写 bind（嵌套） |
   | `/inst/launch` | `launch/` | 只读 bind |
   | `/run/up` | `up/` | 只读 bind |
@@ -200,7 +201,7 @@ runtime-dsh-pN 容器
 - 共享卷 `workspaces` **不挂进**个人宿主。
 - server 照旧用 `WorkspaceService` 渲染并检查三级说明与 preset 合并说明。对个人实例，`WorkspaceFs` 的实现 `HostInstructionFs` 把写入收集为 `{ path, content }` 列表：启动时随 `create`，新建 preset 会话时经 `PUT /instances/{id}/instructions` 交给宿主，再由宿主转给启动器。
 - **启动器的路径规则**（L2），`T`、`S`、`M` 必须等于该实例 `create` 时的租户、空间与成员：
-  - 允许的路径只有：`.guling-root`、`AGENTS.md`、`S/AGENTS.md`、`S/M/AGENTS.md`、`S/M~p<16 位十六进制>/AGENTS.md`；
+  - 允许的路径只有：`.guling-root`、`AGENTS.md`、`S/AGENTS.md`、`S/M/AGENTS.md`、`S/M~p<32 位十六进制>/AGENTS.md`（实施修订：与已有的 preset 目录名一致，原文 16 位有误）；
   - 每个文件 ≤ 64 KiB，每次 ≤ 16 个文件。
   - 以临时文件加 `rename` 原子写入，文件 0444。
 - **工作目录**：
@@ -302,7 +303,7 @@ runtime-dsh-pN 容器
 - **compose 中的 Valkey**：
   - `--maxmemory-policy noeviction`；
   - ACL 用户 `stamp`：`on >{密码} ~stamp:* -@all +set +ping +auth`；
-  - 缺省用户保持现状，只给已有的使用方（目前没有应用使用）。
+  - 缺省用户没有任何键与频道，只有 `ping`、`info`（健康检查）；应用不使用它（安全审查 L3、复审 NL4）。
 
 ### 7. 模型网关（`apps/model-gateway`、`packages/core/src/model-gateway.ts`）
 
@@ -374,7 +375,7 @@ runtime-dsh-pN 容器
   - `security_opt: [no-new-privileges:true, seccomp=./seccomp/runtime-personal.json]`（同一生成器产出，增量由 T001 确定）；
   - `cgroup_parent: guling-runtime-p1.slice`（p2 对应 `-p2`）；
   - `tmpfs`：`/var/lib/guling/p`（`size=2560m,mode=0711`）、`/run/rh`（`size=16m,mode=0711`）、`/tmp`（`size=64m,noexec`）；
-  - `mem_limit` 按 T001 的计费结论设定（初值 4g）、cpus 4、pids 4096；
+  - `mem_limit` 按 T001 的计费结论设定（5632m，见"实测"）、cpus 4、pids 4096；
   - `environment`：`HOST_CLASS: personal`、`HOST_ID`、`MAX_INSTANCES: 4`、`HOST_DATA_BUDGET_MIB: 2048`、`DEV_QUOTA_CAP_MIB: 512`、`PERSONAL_FORM: dev`、`ALLOWED_INSTANCE_SECRETS: GULING_MODEL_KEY`；
   - `secrets`：本宿主独有的宿主密钥、mTLS 客户端证书与私钥，以 root 0400 挂载，只由启动器读取，经继承的 IPC 通道交给宿主进程（N6）。
 - **新服务** `runtime-dsh-p1-sup`、`runtime-dsh-p2-sup`：同 `runtime-dsh-np-sup`。
@@ -474,8 +475,10 @@ runtime-dsh-pN 容器
 | `runtime_host_pins (host_id text primary key, tenant_id uuid not null references tenants, host_class text not null check (host_class in ('personal')), stamp_public_key text not null, stamp_key_id text not null, supervisor_instance text not null, pinned_at timestamptz not null default now())` | 宿主 id 格式同上；公钥 SPKI PEM ≤ 512 字节；RLS enable + force，策略按 `app.tenant_id`；写入只经定义者函数 | L1 加密:否 |
 | 触发器函数 `kernel_credentials_executor_placement()` | `security definer`，`set search_path = pg_catalog, public`。在 `before insert or update of instance_id, parent_session_id` 时触发：`parent_session_id` 非空，且实例行缺失或类别为 `personal`，即抛 `executor-in-personal-instance` | — |
 | `runtime_host_pin(p_host text, p_tenant uuid, p_class text, p_public_key text, p_key_id text, p_supervisor_instance text)` | 定义者函数，授予 `guling_app`。登记中已有另一租户且 `supervisor_instance` 相同即抛错（不接管） | — |
-| `runtime_host_unpin(p_host text)` | 定义者函数，授予 `guling_app` | — |
-| `personal_host_release(p_host text)` | 定义者函数，授予 `guling_app`；把原固定租户在该宿主上的个人实例标为 `stopped`、`data_retained = false`，会话标为 `interrupted`，删除登记；返回受影响的实例数 | — |
+| `personal_host_drop(p_host text, p_event text, p_expected_tenant uuid, p_expected_supervisor text, p_refuse_live boolean)` | 定义者函数，不授予任何角色（只由下面两个函数调用）：在宿主咨询锁下核对登记仍是调用方观察到的（租户与监督实例，null = 无登记），否则 `pin-changed`；`p_refuse_live` 时宿主上有 `starting / ready / draining` 的实例即 `host-busy`；随后把该宿主上的个人实例标为 `stopped`、`data_retained = false`，会话标为 `interrupted`，删除登记并审计 | — |
+| `runtime_host_unpin(p_host text, p_expected_tenant uuid, p_expected_supervisor text)` | 定义者函数，授予 `guling_app`；宿主重启后调用（安全审查 M1 / L6：只有登记仍是观察到的那一个才注销） | — |
+| `personal_host_release(p_host text, p_expected_tenant uuid, p_expected_supervisor text)` | 定义者函数，授予 `guling_app`；server 先在宿主上删除原租户的保留数据并确认宿主为空（安全审查 H1），再调用；有运行中实例或登记已变化即拒绝；返回受影响的实例数 | — |
+| `set_tenant_personal_settings(p_tenant_max integer, p_member_max integer, p_idle_minutes integer, p_disk_quota_mib integer, p_actor uuid)` | 定义者函数，授予 `guling_app`；只限当前租户、只限在职租户管理员，范围校验（越界 `22023`），同一事务写审计 `tenant.personal-settings-changed`（新旧值） | — |
 | `auth_stamp_host(p_host text)` | 返回 `tenant_id, host_class, stamp_public_key, stamp_key_id`；授予网关与数据平面角色 | — |
 | `clear_all_turn_markers()` | 定义者函数，授予 `guling_app`；清除全部租户会话的回合标记 | — |
 | `personal_capacity_overview()` | 定义者函数，授予 `guling_app`；按宿主返回固定租户、运行数、保留数（不含成员信息），供宿主选择使用 | — |
@@ -596,20 +599,21 @@ R103 的补充与 R109–R113 已写入 `docs/02-architecture/arc42/11-risks.md`
 |---|---|
 | AC1 | `packages/core/test/personal-instances.test.ts` · `REQ-SES-010 路由键只含租户成员空间用途`、`REQ-SES-010 组合哈希随内核版本、profile、只限域内标志变化`；`packages/core/test/runtime-pool.test.ts` · `REQ-SES-010 交互会话只在个人实例上且不回退`、`REQ-SES-010 组合变化在空闲后重启且不中断回合`、`REQ-SES-010 冷启动复用停止的实例行与保留数据的宿主`、`REQ-SES-010 存量共享实例会话运行到关闭后排空`、`REQ-SES-001 试跑会话仍在试跑池`；`apps/server/test/personal-instances.isolation.test.ts` · `REQ-SES-010 不同成员与同一成员不同用途永不共用实例`、`REQ-SES-010 同键只有一个 starting、ready 或 draining 的实例` |
 | AC2 | `apps/runtime-host/test/launcher.test.ts` · `NFR-SEC-008 启动器只接受固定形式的类型化请求，自行生成 OCI 规格`、`NFR-SEC-008 挂载目标解析不跟随符号链接`、`NFR-SEC-008 宿主进程退出时启动器停止全部沙箱、卸载并以非零码退出`、`NFR-SEC-008 启动器不在宿主可写目录内创建、chown、chmod 或递归删除`（`up/` 预置为指向他处的符号链接、`up/` 内放置符号链接与非空内容）、`NFR-SEC-008 stdio 以描述符交给宿主进程，文件系统上没有 stdio 路径`、`REQ-SES-010 以新参数重启重新执行 create 的全部核对`、`REQ-TEN-001 一次启动只接受一次固定且只在宿主为空时接受`；`apps/runtime-host/test/personal-host.test.ts` · `NFR-SEC-008 自检不符即不接新实例`；`packages/core/test/runtime-pool.test.ts` · `REQ-TEN-001 个人宿主按租户固定，换租户先回收并轮换标注密钥`；`packages/db/test/personal-instances.isolation.test.ts` · `REQ-TEN-001 固定登记不能接管另一租户的有效固定`；`apps/server/test/config.test.ts` · `NFR-SEC-001 个人宿主密钥各不相同，配置重复即启动失败`；`pnpm runtime-personal:image:check` · `NFR-SEC-008 宿主进程以非 root uid 运行且没有任何能力`、`NFR-SEC-008 宿主进程不能读写 runsc 状态、cgroup 与实例数据` |
-| AC3 | `packages/gvisor/test/personal-oci.test.ts` · `REQ-SES-010 OCI 规格无网络、只读根、uid 65534、能力为空、挂载清单固定`、`REQ-SES-010 启动目录只读且在工作区与 DSH_HOME 之外`；`apps/runtime-host/test/launcher.test.ts` · `REQ-SES-010 宿主数据预算超出即拒绝挂载`、`REQ-SES-010 磁盘用量来自 statfs`；`packages/core/test/runtime-pool.test.ts` · `REQ-SES-010 宿主数据预算超出即拒绝挂载，保留数据按 LRU 驱逐且会话标记中断`；`pnpm runtime-personal:image:check` · `REQ-SES-010 磁盘配额对 DSH_HOME、HOME 与工作区合计生效`、`NFR-SEC-008 沙箱根无 setuid 文件且不含宿主代码与密钥`、`REQ-SES-002 停止后无 runsc 状态与 cgroup 残留`；`packages/kernel-contract/test/fake.contract.test.ts`、`packages/kernel-dsh/test/dsh.contract.test.ts` · `REQ-KER-005 ACP initialize 的 clientCapabilities 为空`；`packages/kernel-dsh/test/normalize.fuzz.test.ts` · `NFR-SEC-008 事件归一化器模糊测试`（以固定种子的伪随机生成器，不新增依赖）；`apps/runtime-host/test/launcher.test.ts` · `REQ-SES-010 说明文件只能写本实例空间与成员的路径` |
+| AC3 | `packages/gvisor/test/personal-oci.test.ts` · `REQ-SES-010 OCI 规格无网络、只读根、uid 65534、能力为空、挂载清单固定`、`REQ-SES-010 启动目录只读且在工作区与 DSH_HOME 之外`；`apps/runtime-host/test/launcher.test.ts` · `REQ-SES-010 宿主数据预算超出即拒绝挂载`、`REQ-SES-010 磁盘用量来自 statfs`；`packages/core/test/runtime-pool.test.ts` · `REQ-SES-010 宿主数据预算超出即拒绝挂载，保留数据按 LRU 驱逐且会话标记中断`；`pnpm runtime-personal:image:check` · `REQ-SES-010 磁盘配额对 DSH_HOME、HOME 与工作区合计生效`、`NFR-SEC-008 沙箱根无 setuid 文件且不含宿主代码与密钥`、`REQ-SES-002 停止后无 runsc 状态与 cgroup 残留`；`packages/kernel-contract/src/suite.ts`（由 `packages/kernel-contract/test/fake.contract.test.ts` 与 `packages/kernel-dsh/test/dsh.contract.test.ts` 运行）· `REQ-KER-005 ACP initialize 的 clientCapabilities 为空`；`packages/kernel-dsh/test/normalize.fuzz.test.ts` · `NFR-SEC-008 事件归一化器模糊测试`（以固定种子的伪随机生成器，不新增依赖）；`apps/runtime-host/test/launcher.test.ts` · `REQ-SES-010 说明文件只能写本实例空间与成员的路径` |
 | AC4 | `apps/runtime-host/test/relay-parse.test.ts` · `REQ-EGR-005 中继拒绝含糊报文且不转发`、`REQ-EGR-005 路径须完全相等，查询串、百分号编码与点段被拒`；`apps/runtime-host/test/relay.test.ts` · `REQ-EGR-005 中继删除伪造的标注、转发与逐跳头并保留会话凭据头`、`REQ-EGR-005 Host 设为上游名称`、`REQ-EGR-005 凭据头按上游固定`、`REQ-EGR-005 流水线上每个请求各自带标注，越权的后续请求被拒`、`REQ-EGR-005 每实例连接上限`、`REQ-EGR-005 中继到上游 mTLS 的五种错误配置均不转发`、`REQ-EGR-005 中继到上游复用连接`、`REQ-EGR-005 拒绝按原因计数、日志不含请求内容、达到阈值即告警` |
-| AC5 | `packages/relay-stamp/test/verify.test.ts` · `REQ-EGR-005 缺失、伪造、过期、篡改与重放的标注被拒`、`REQ-EGR-005 他实例与他租户宿主签名被拒`、`REQ-EGR-005 标注宿主须等于 TLS 客户端 SAN 与实例行宿主`、`REQ-EGR-005 原始请求目标与标注路径须完全相等`；`packages/relay-stamp/test/valkey.test.ts` · `REQ-EGR-005 随机数存储不可用、超时、迟到回复与协议错误即 503`（假 RESP 服务器：延迟回复、错类型、多余字节、断线）；`apps/model-gateway/test/personal-listener.isolation.test.ts`、`apps/data-plane/test/personal-listener.isolation.test.ts` · `REQ-EGR-005 跨副本重放被共享随机数拒绝`、`REQ-EGR-005 登记宿主列表与配置不一致即启动失败`、`NFR-SEC-001 个人凭据只在个人监听上有效`、`NFR-SEC-008 以他实例凭据调用被拒` |
+| AC5 | `packages/relay-stamp/test/verify.test.ts` · `REQ-EGR-005 缺失、伪造、过期、篡改与重放的标注被拒`、`REQ-EGR-005 他实例与他租户宿主签名被拒`、`REQ-EGR-005 标注宿主须等于 TLS 客户端 SAN 与实例行宿主`、`REQ-EGR-005 原始请求目标与标注路径须完全相等`；`packages/relay-stamp/test/valkey.test.ts` · `REQ-EGR-005 随机数存储不可用、超时、迟到回复与协议错误即 503`（假 RESP 服务器：延迟回复、错类型、多余字节、断线）；`apps/model-gateway/test/personal-listener.isolation.test.ts`、`apps/data-plane/test/personal-listener.isolation.test.ts` · `REQ-EGR-005 跨副本重放被共享随机数拒绝`、`REQ-EGR-005 登记宿主列表与配置不一致即启动失败`、`NFR-SEC-008 以他实例凭据调用被拒`；`apps/model-gateway/test/personal-listener.isolation.test.ts`、`apps/data-plane/test/personal-tool-bus.isolation.test.ts` · `NFR-SEC-001 个人凭据只在个人监听上有效` |
 | AC6 | `apps/data-plane/test/personal-tool-bus.isolation.test.ts` · `NFR-SEC-008 个人实例会话从不取得 L3 值`、`NFR-SEC-008 个人实例会话没有 delegate_executor`；`packages/db/test/personal-instances.isolation.test.ts` 与上一文件 · `NFR-SEC-008 执行者凭据不能绑定个人实例`（插入、改 `instance_id`、实例行缺失、PEP）；`packages/core/test/personal-instances.test.ts` · `NFR-SEC-008 个人实例父会话的执行者结果只用结构化结果，标志打开也不返回自由文本`；`e2e/personal/px-e14.isolation.test.ts` · `NFR-SEC-008 预置的 L3 值从不出现在个人实例的模型请求中`（完整栈：合成 L3 夹具工具 + sim-model 记录请求） |
 | AC7 | `packages/core/test/personal-instances.test.ts` · `REQ-EGR-005 涉及患者数据且含可执行内容时只限域内`（规格 AC7 的判定表）、`REQ-EGR-005 只限域内标志计入组合哈希`；`apps/model-gateway/test/personal-listener.isolation.test.ts` · `REQ-EGR-005 只限域内实例的模型请求全部改投域内后端` |
 | AC8 | `apps/data-plane/test/personal-tool-bus.isolation.test.ts` · `NFR-SEC-008 运行中加入患者数据源或可执行插件后高级别与带标识的工具以 egress-flag-stale 被拒`（空间加数据源、可执行来源变真、来源抛错三格） |
-| AC9 | `apps/data-plane/test/personal-tool-bus.isolation.test.ts` · `NFR-SEC-008 回合内的批量请求被拒`、`NFR-SEC-008 回合外的未知方法被拒`、`NFR-SEC-008 只有会话 X 在回合中时以会话 Y 的凭据调用 tools/call 被拒`、`NFR-SEC-008 回合外 tools/call 被拒而 tools/list 放行`、`NFR-SEC-008 回合外 MCP GET 与 DELETE 放行、带请求体即拒且不携带工具结果`；`packages/kernel-dsh/test/dsh.contract.test.ts` · `REQ-SES-010 DSH 在回合门控下正常建会话、恢复与关闭`；`apps/server/test/personal-instances.isolation.test.ts` · `REQ-SES-010 回合超过最长时长即取消`、`REQ-SES-010 回合标记写入失败即不开始回合`、`REQ-SES-010 server 启动清除全部租户的回合标记` |
-| AC10 | `packages/core/test/runtime-pool.test.ts` · `REQ-SES-010 冷启动超时返回 503`、`REQ-SES-010 有进行中回合的实例不被空闲回收`、`REQ-SES-010 从未有回合的实例按启动时间回收`、`REQ-SES-010 每成员与每租户名额超出即 429 且不挤占`、`REQ-SES-010 宿主容量不足即 429 personal-capacity`、`REQ-SES-010 回收优先选择没有保留数据的宿主`、`REQ-SES-010 没有个人宿主即 503 不回退`、`REQ-SES-010 固定竞争 409 时重选一次，仍失败即 429`；`apps/server/test/personal-instances.isolation.test.ts` · `REQ-SES-010 空闲达到时长即停止且会话可恢复`、`REQ-SES-010 并发建会话不超出名额与宿主容量`、`REQ-SES-009 保留期清理删除实例数据` |
+| AC9 | `apps/data-plane/test/personal-listener.isolation.test.ts` · `NFR-SEC-008 回合内的批量请求被拒`、`NFR-SEC-008 回合外的未知方法被拒`、`NFR-SEC-008 回合外 MCP GET 与 DELETE 放行、带请求体即拒且不携带工具结果`；`apps/data-plane/test/personal-tool-bus.isolation.test.ts` · `NFR-SEC-008 只有会话 X 在回合中时以会话 Y 的凭据调用 tools/call 被拒`、`NFR-SEC-008 回合外 tools/call 被拒而 tools/list 放行`；`packages/kernel-dsh/test/dsh.contract.test.ts` · `REQ-SES-010 DSH 在回合门控下正常建会话、恢复与关闭`；`apps/server/test/personal-instances.isolation.test.ts` · `REQ-SES-010 回合超过最长时长即取消`、`REQ-SES-010 回合标记写入失败即不开始回合`、`REQ-SES-010 server 启动清除全部租户的回合标记` |
+| AC10 | `packages/core/test/personal-instances.test.ts` · `REQ-SES-010 从未有回合的实例按启动时间回收`、`REQ-SES-010 回收优先选择没有保留数据的宿主`；`packages/core/test/runtime-pool.test.ts` · `REQ-SES-010 冷启动超时返回 503`、`REQ-SES-010 有进行中回合的实例不被空闲回收`、`REQ-SES-010 每成员与每租户名额超出即 429 且不挤占`、`REQ-SES-010 宿主容量不足即 429 personal-capacity`、`REQ-SES-010 没有个人宿主即 503 不回退`、`REQ-SES-010 固定竞争 409 时重选一次，仍失败即 429`；`apps/server/test/personal-instances.isolation.test.ts` · `REQ-SES-010 空闲达到时长即停止且会话可恢复`、`REQ-SES-010 并发建会话不超出名额与宿主容量`、`REQ-SES-009 保留期清理删除实例数据` |
 | AC11 | `apps/server/test/personal-instances.isolation.test.ts` · `REQ-TEN-002 管理员只能看到并停止本租户的个人实例`、`REQ-TEN-002 成员只能重启本人的实例`、`REQ-SES-010 管理员重启个人实例保留数据并使用当前组合`、`REQ-AUD-001 停止与重启的审计失败即拒绝` |
 | AC12 | `e2e/personal/redteam.isolation.test.ts`（需要 `pnpm stack:up --profile isolation`；红队宿主缺失即失败）· `NFR-SEC-008 用例 1 读不到他人与他用途实例的文件`（带阳性对照）、`… 用例 2 读不到宿主与中继的密钥`、`… 用例 3 只能到达允许的上游`、`… 用例 4 不能建宿主可见套接字`、`… 用例 5 走私、伪造与重放全部被拒`、`… 用例 6 他实例凭据被拒`、`… 用例 8 回合外调用被拒`、`NFR-SEC-008 审查 C1 个人宿主之间控制端口不可达`（从 prt 与 p1 分别对其他每个个人宿主）、`NFR-SEC-008 审查 H1 宿主进程上下文不能触及实例数据、runsc 状态与 cgroup`、`NFR-SEC-008 审查 H2 宿主控制接口不能让启动器运行非标准沙箱`、`NFR-SEC-008 审查 H4 随机数存储回复延迟或错乱时重放不被接受`、`NFR-SEC-008 实例删除不跟随工作区中的符号链接`；用例 7 / 7a、PX-E14 用例 1–4 与回合门控三项由 AC6–AC9 的测试承担，以测试名引用，`tools/docs-gate` 的新检查确认被引用的测试名存在 |
 | AC13 | `tools/stack/src/smoke.ts` · `personalHostCheck`（含宿主进程读不到密钥文件）、`personalNetworkProbe`（只开放 8093 / 8094）、`valkeyStampAcl`、`personalHostManifest`（两个 profile 下清单与 `RUNTIME_HOSTS_PERSONAL` 一致）；`e2e/browser/personal-instance.spec.ts` · `REQ-SES-010 成员会话在个人实例中完成对话` |
 | AC14 | `tools/stack/src/bench-personal.ts`（`pnpm bench:personal`），结果写入"实测" |
 | AC15 | `apps/server/test/config.test.ts` · `NFR-SEC-008 未设置允许开发形态时开发形态宿主不被使用`、`REQ-SES-010 个人宿主配置检查`；`apps/runtime-host/test/launcher.test.ts` · `NFR-SEC-008 环境变量不能把宿主形态升为 production` |
 | AC16 | `apps/server/test/personal-instances.isolation.test.ts` · `REQ-TEN-002 只有租户管理员能读写个人实例设置`、`REQ-SES-010 个人实例设置的范围校验`、`REQ-AUD-001 个人实例设置修改写审计，失败即拒绝` |
+| 审查修订 | `packages/core/test/runtime-pool.test.ts` · `REQ-TEN-001 为他租户回收宿主前先删除原租户的保留数据，宿主确认清空后才释放登记（安全审查 H1）`、`REQ-TEN-001 过期固定只在宿主确认重启时注销，其他 409 不注销（安全审查 M2）`；`apps/runtime-host/test/launcher.test.ts` · `REQ-SES-010 启动器只建允许清单中的目录，重启只保留状态目录（内核审查 2、3）`、`NFR-SEC-008 沙箱 cgroup 上限与请求不符即停止沙箱并排空（安全审查 M3）`；`apps/server/test/instructions.test.ts`（个人实例说明文件经宿主写入，4 项）；`apps/server/test/personal-instances.isolation.test.ts` · `REQ-SES-010 实例列表带宿主报告的内存与磁盘用量`；`apps/data-plane/test/personal-tool-bus.isolation.test.ts` · `the data plane gate and the DSH contract test use the same outside-turn methods` |
 
 **依赖边界**：`.dependency-cruiser.cjs` 增加以下规则（T004、T005）：
 
@@ -628,10 +632,32 @@ R103 的补充与 R109–R113 已写入 `docs/02-architecture/arc42/11-risks.md`
 
 ## 实测
 
-实施时填写：
+### T001（2026-11-17，Docker Desktop linuxkit 6.10，arm64，gVisor `release-20261102.0`）
 
-- T001：`--file-access-mounts=shared` 是否生效、seccomp 增量、tmpfs 页计入哪个 cgroup；
-- AC14 的基准结果。
+脚本在 `.tmp/p039/t001/`（不进仓库；`launcher.ts`、`host.ts`、`sbx.mjs`、`run.sh`）。实验镜像 `guling-p039-t001:dev` 只由本地镜像组成（`guling-plugin-runner:dev` 的 runsc、`guling-dsh-runtime:0.2.2-rc.1-dev` 作沙箱根）。容器形态同第 11 节：6 项能力、`no-new-privileges`、只读根、`cgroup: private`、`seccomp=plugin-runner.json`、`/var/lib/guling/p` 与 `/run/rh` 为 tmpfs。
+
+| 项 | 结果 | 结论 |
+|---|---|---|
+| `--file-access-mounts=shared`（R113） | 沙箱运行中，启动器写入只读绑定目录的新文件、以临时文件加 `rename` 替换的 `AGENTS.md`、新建的 `S/M~p<h>/AGENTS.md` 都立即可读；沙箱写说明目录得 `EACCES`，写工作区成功，写启动目录得 `EACCES` | **成立**，R113 的备选方案不需要 |
+| 说明目录的挂载点 | 按第 3.3 节把 `instr/<tenant>` 挂到 `/data/ws/<tenant>` 时 runsc 启动失败：只读根中不存在 `/data/ws/<tenant>`，gofer 无法创建挂载点 | **修订**：改为把 `instr/` 整体只读挂到 `/data/ws`（其中只有本租户一个目录），工作区挂到 `/data/ws/T/S/M/P`，挂载点目录由启动器在 `instr/T/S/M/P` 预建。沙箱可见内容不变 |
+| seccomp 增量 | 镜像中没有 strace，且不为实验联网安装。改为在缺省拒绝的 `plugin-runner.json` 下完整执行启动器流程：cgroup 委派、tmpfs 挂载与卸载、`setpriv` 降权、`fchown` / `fchmod`、SCM_RIGHTS 传递描述符、`runsc run / kill / delete`，除 runsc 自身容忍的 `io_uring_setup`（明确拒绝项）外没有任何失败 | **增量为空**。`runtime-personal.json` 由同一生成器以 6 项能力生成（与 `plugin-runner.json` 的差异只来自能力条件） |
+| tmpfs 页计入 | 沙箱写入 120 MiB：沙箱 cgroup `shmem` +240 MiB（gofer 写 tmpfs 的页加 Sentry 页缓存）；启动器写入 40 MiB：计入启动器所在的 `launcher` 叶子；沙箱停止（保留数据）后，其 tmpfs 页转到父 cgroup `guling-personal`；卸载后归零 | 运行中实例的数据计入沙箱的 768 MiB（开发配额 512 MiB 在其内）；保留数据计入容器。容器 `mem_limit` = `MAX_INSTANCES` × 768 + `HOST_DATA_BUDGET_MIB` + 512 = **5632 MiB**（初值 4g 不够） |
+| 降权宿主进程 | `setpriv --reuid=10010 … --no-new-privs` 后：uid / gid 10010，CapEff / CapPrm / CapInh / CapAmb 全零，`NoNewPrivs 1`，`Seccomp 2`；能监听自己目录中的套接字与 `up/model.sock`（0666，沙箱内可连）；读 runsc 状态、写 cgroup、读实例数据、读 root 0400 的密钥文件均 `EACCES` | 成立。**偏差**：`CapBnd` 无法清空（启动器没有 `CAP_SETPCAP`，`--bounding-set=-all` 不生效），仍为容器的 6 项。uid 非 0 且 NNP，边界集不能被获得，可接受；AC2 的"五个能力集为空"改为"有效、许可、可继承、环境四个集为空，边界集不超过容器的 6 项" |
+| 属主变更顺序 | 先 `chown` 再 `chmod` 得 `EPERM`（启动器没有 `CAP_FOWNER`） | 启动器对 `up/` 与 `/run/rh/host` 一律先 `fchmod` 再 `fchown` |
+| stdio 以描述符交付（N1） | runsc 以 Node `stdio: 'pipe'`（libuv socketpair）运行正常；`subprocess.send(msg, child.stdin)` 与 `child.stdout` 两个句柄经 IPC 交给降权宿主进程，宿主进程收到 `Socket`，双向读写正常；文件系统上的套接字只有启动器私有目录中的 runsc 控制套接字、宿主自己的套接字与 `up/` | 成立。stdin 与 stdout 是两对 socketpair（不是一对），stderr 留在启动器（只作日志） |
+| 内核探测 | `/proc/self/uid_map` 为恒等映射（无用户命名空间）、`/proc/sys/kernel/yama/ptrace_scope` 不存在、cgroup2 挂载无 `nsdelegate` | 开发机形态恒为 `dev` |
+
+### AC14 基准（2026-11-17，`pnpm bench:personal`，Docker Desktop linuxkit、arm64，开发形态，栈同时运行全部服务）
+
+| 指标 | 结果 | 目标 |
+|---|---|---|
+| 冷启动（`DSH_HOME` 已存在：管理员停止并保留数据后，同键新建会话到会话可用），6 次 | P50 3029 ms，P95 3372 ms | P95 ≤ 5 s |
+| 首次启动（新实例行、建目录、宿主已固定） | 3187 ms | — |
+| 运行中实例上再建会话 | P50 96 ms，P95 127 ms | — |
+| 空闲、1 个会话时沙箱 cgroup 的 `memory.current` | 181 MiB | ≤ 400 MiB |
+| 中继额外时延 | 未单独测量（从栈外不可分离）；参考 PX 乙部分逐请求新建连接时 P50 2.1 ms，产品改为连接复用 | — |
+
+结论：开发机上两项目标都满足；Linux / 生产形态复测随 ADR-0044"生产与 Linux 前提"。
 
 ## 修订记录
 
@@ -650,3 +676,13 @@ R103 的补充与 R109–R113 已写入 `docs/02-architecture/arc42/11-risks.md`
   - 证书移到 `.generated/personal-tls/`；
   - 风险写入 arc42。
 - 2026-11-17 按安全复审 N1–N8 修订：stdio 以 SCM_RIGHTS 交付、启动器不在宿主可写目录内操作（N1）；`up/` 权限说明（N2）；红队宿主独立网络 `kernel-prt`、端口探测与清单一致（N3）；以新参数重启重新执行 `create`（N4）；`personal_host_release` 与固定竞争（N5）；密钥由启动器读取后经继承通道交付（N6）；`host_id` 不可变（N7）；MCP `GET` / `DELETE` 的处理（N8）。批准（autonomous, 2026-11-17）。
+- 2026-11-17 T001 实测后修订（实施）：说明目录整体挂到 `/data/ws`；seccomp 增量为空；容器 `mem_limit` 5632 MiB；宿主进程边界集不能清空（四个能力集为空）；先 `fchmod` 后 `fchown`；stdio 为两对 socketpair。逐项见"实测"。
+- 2026-11-17 实施中修订：`PersonalLaunch` 增加 `profileFiles[]`（内核启动计划写入的 patch 文件；启动器写入 `<实例>/profile/`，只读挂到 `/inst/profile`，参数中的 `${INSTANCE_ROOT}/<文件>` 由 core 改写为 `${INSTANCE_ROOT}/profile/<文件>`），原设计没有放置它们的位置。实施进度见 tasks.md"实施状态"。
+- 2026-11-17 实施中修订（第二个实施代理）：说明文件中 preset 目录为 `S/M~p<32 位十六进制>`（与已有 `presetDirName` 一致）；profile 文件名展平（`patches/x` → `patches-x`）；监督进程新增 `SUP_MODE: personal`（宿主容器内有启动器委派的 `launcher/` 与 `guling-personal/`，基线 3 个进程）；启动器读取密钥后以空的 root 0700 tmpfs 覆盖密钥目录（compose 文件 secret 不能保证 root 0400）；runsc 自检只核对版本，探针形态由 `runtime-personal:image:check` 覆盖；中继对携带另一上游凭据头的请求直接 400；保留期清理不删除实例行（应用角色无删除权限），只删数据并置 `data_retained = false`；回合标记写入失败表现为该轮 `turn.failed`；未配置个人宿主时测试运行器沿用共享实例；同一进程内对同一宿主的固定流程串行，宿主重启后的过期固定在首次启动冲突时注销重选；DSH 0.2.2 的 `server/discover` 被回合门控拒绝后回退到 `initialize`（契约测试锁定）。基准结果见"实测"AC14。
+- 2026-11-17 按三项审查修订（实施）：
+  - 安全 H1：为他租户回收宿主前，server 列出宿主上的实例（有运行中的即放弃），逐个以 `keepData=0` 删除原租户的保留数据并确认宿主为空，之后才调用 `personal_host_release`；M1：`personal_host_release` / `runtime_host_unpin` 带"观察到的登记"（租户与监督实例），在宿主咨询锁下核对，`release` 另在宿主有运行中实例时拒绝；保留数据复用在宿主咨询锁下决定、且要求登记仍固定于本租户（咨询锁先于行锁，与 `personal_host_drop` 同序）。M2：只有宿主返回 `host-pinned-elsewhere` 且已认证的宿主状态确认重启（固定租户不同或监督实例变化）时才注销过期登记并重选；`exists` 等其他 409 各自映射，不注销。M3：`gvisor.binaries.json`（与 `gvisor.lock.json` 并列）记录 .deb 中 runsc 与 `gvisor-bin/*` 的逐文件 SHA-512（arm64 已记录；amd64 首次构建时补记并审查），插件运行器与个人宿主镜像构建时、启动器每次启动时核对，不信任 `GVISOR_IMAGE`；每次 `start` 后启动器读取沙箱 cgroup 的 `memory.max`、`memory.swap.max`、`pids.max`、`cpu.max` 与请求比较，不符即停止沙箱并排空宿主。L1：标注公钥以已认证的 `POST /host/pin` 响应登记，未认证的 `/healthz` 不再返回固定租户与标注密钥。L2：server 在各 `kernel-pN` 上有固定地址 `.10`，冒烟探测该地址。L3：Valkey 缺省用户 `-@dangerous -config -flushall -flushdb`。L4：回合标记清除重试 3 次，仍失败即吊销会话凭据并中断会话；数据库判定空闲时回合标记只在 30 分钟内有效；`clear_all_turn_markers` 只适用于单个 server 进程，多副本前须重新设计（随 7.1）。L5：红队宿主在清单中标为 `placement: false`，不进入 `RUNTIME_HOSTS_PERSONAL`。
+  - 内核边界：`Live.plan` 保留真实的启动计划；`PersonalLaunch` 增加 `dirs`、`stateDirs`、`launchDir`，启动器只接受固定允许清单（`home`、`dsh-home`、`agents-home`、`launch`），OCI 挂载与沙箱工作目录由它们派生，重启（含保留数据后冷启动）时只保留 `stateDirs` 与工作区，其余目录清空（ADR-0017）；每个 profile 文件必须恰好被一个参数引用，否则 `launch-invalid`；镜像检查与启动器测试夹具不再写死 DSH 的入口与环境变量名；回合门控允许清单由 core `PERSONAL_OUTSIDE_TURN_METHODS` 提供，契约测试用的清单（kernel-contract）由等值测试锁定。可选项（假内核记录 initialize）未做。
+  - 文档：补记此前未写入的实施偏差——`exec.entry` 对照 `ALLOWED_COMMANDS`、`args[0]` 对照 `ALLOWED_ENTRIES`；空内容的 `AGENTS.md` 表示删除；服务器 EKU 的客户端证书在 TLS 握手即被拒；租户行锁 `for no key update`；冒烟在开始时调高演示租户名额、停止遗留实例，恢复检查改为 `runsc kill` 个人实例沙箱。PX-E14 用例 1 的完整栈测试经脚本化模型的请求记录端点观察（只在 compose 开启 `SIM_MODEL_DEBUG=1`，镜像缺省 `NODE_ENV=production` 时拒绝开启）。
+- 2026-11-17 按内核边界复审与安全复审修订：
+  - 内核（合并条件）：待生效组合换了内核版本时不原地重启——停止实例、删除保留数据，在运行新版本的宿主上经 `startPersonal` 重新放置（2.1）；同版本重启后 `Live.plan` 换成待生效的计划；`reserve` 的保留数据复用要求实例的内核版本相同且宿主在该版本的宿主清单中（`ReserveRequest.versionHosts`）。
+  - 安全 NL1：宿主 `DELETE /instances/{id}` 增加 `onlyIfRetained=1`，实例运行时 409 `instance-running` 且不做改动；回收前的清除只用它（`PersonalHosts.removeRetained`）。NL2：启动器在沙箱 cgroup 上限核对通过之后才把 stdio 交给宿主进程，核对失败 `start` 返回 `sandbox-unavailable`。NL3：清除之后登记释放失败时，已删除的实例在原租户下记为数据已清除（`evicted`：不再保留、会话中断、审计）。NL4：Valkey 缺省用户没有任何键与频道，只有 `ping`、`info`。NL5：脚本化模型的请求记录只在 `NODE_ENV` 为 `development` 或 `test` 时可开启。

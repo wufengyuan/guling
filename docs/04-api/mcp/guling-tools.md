@@ -116,3 +116,14 @@ status: approved (autonomous, 2026-11-14)
 | 试跑会话绑定的运行容器已重启（外部监督进程观察到实例标识改变） | `插件暂不可用，请重新开始试跑` | `tool.plugin-unavailable` |
 
 插件自身以 `ToolFailure` 返回的错误按连接器错误处理（上文"连接器工具"一节）：工具级别 ≤ 会话允许级别时文本为插件的固定提示，否则为 `工具返回错误（详情超出可见级别，未展示）`。
+
+## 个人实例（规格 039，ADR-0044）
+
+- 个人实例经中继到数据平面的个人监听（mTLS + `X-Guling-Stamp`），MCP 路径只有 `POST|GET|DELETE /mcp/i/<本实例 id>`。
+- **回合门控**：凭据属于个人实例时，按凭据所属会话判定。回合外只接受 `initialize`、`notifications/initialized`、`tools/list`、`ping`；回合内另加 `tools/call`。
+  JSON-RPC 批量请求一律 400 `batch-refused`，不是 JSON-RPC 请求 400，其他方法 409 `method-refused`。HTTP `GET`（SSE）与 `DELETE` 回合内外都放行，带请求体即 400。
+  回合外的 `tools/call` 被拒，固定文本"当前不在对话回合中，工具调用被拒绝"（`outside-turn`）。
+- **级别上限**：个人实例会话按 ≤ L2 判定（代码常量，不随访问策略变化），L3 工具与字段一律拒绝或裁剪（`personal-max-level`）。
+- **`egress-flag-stale`**：每次 `tools/call` 按当前空间配置与插件集重新计算"只限域内"；应为真而实例不是时，级别 ≥ L2、声明 `identifiers` 或 `handleParams` 的工具被拒，
+  固定文本"插件或空间数据源已变化，请重启实例后再使用该工具"。
+- **执行者**：4.10 之前个人实例会话没有 `delegate_executor`，`tools/list` 不列出，`tools/call` 调用它返回未知工具；执行者凭据不能绑定个人实例（`executor-in-personal-instance`）。

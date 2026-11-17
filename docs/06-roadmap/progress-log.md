@@ -2,6 +2,20 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-17 · 步骤 9.1 实施（规格 039）：个人实例、个人宿主与中继，待三项审查
+
+- **实现**：`packages/gvisor`（由 plugin-runner 移出并加个人实例 OCI、内核探测）、`packages/relay-stamp`（标注、核对、Valkey 随机数、宿主清单、开发 CA）；`apps/runtime-host` 的启动器（uid 0，6 项能力，类型化 IPC，自行生成 OCI，不在宿主可写目录内操作）、宿主进程（uid 10010，无能力）、中继与沙箱转发器；模型网关与数据平面的个人监听（mTLS + 标注 + 共享随机数；数据平面另有传输层回合门控）；core 的个人实例池、会话个人路径、回合标记、工具总线的 ≤ L2 / 执行者放置 / `egress-flag-stale` / 服务层回合门控；server 的个人宿主客户端、配置检查、管理员与成员接口、租户设置、空闲与保留期循环；compose 的 `runtime-dsh-p1/p2`（+监督）、isolation profile 的 `runtime-dsh-prt`、`kernel-p1/p2/prt` 网络、Valkey `noeviction` 与 ACL；冒烟 4 项新检查；红队套件与 docs-gate 引用检查。
+- **验证**：`pnpm check` 通过（1535 个单元测试）；`pnpm test:contract` 62/62；`pnpm test:isolation` 425/425（含红队 12 项，真实 gVisor）；`pnpm stack:smoke` 49 通过 / 1 跳过（sso）；`pnpm e2e` 8 通过 / 2 跳过（sso）；`pnpm runtime-personal:image:check` 7/7；`pnpm plugin-runner:image:check` 6/6；`pnpm bench:personal` 冷启动 P95 3372 ms、空闲内存 181 MiB（目标 5 s / 400 MiB）。
+- **偏离计划**：Docker Hub 不可达，镜像以去掉 `# syntax` 行的 Dockerfile 副本构建（`.tmp/p039/build-images.sh`），栈以 `--no-build` 启动；监督进程新增 `SUP_MODE: personal`；preset 目录名为 32 位十六进制（设计原文有误）；保留期清理不删除实例行；未配置个人宿主时测试运行器仍用共享实例；DSH 0.2.2 在 `initialize` 前发 `server/discover`，门控拒绝后 DSH 回退，记入接触面清单。其余见规格 039 tasks.md"实施状态"与设计修订记录。
+- **未完成**：安全、内核边界与文档一致性三项审查（本轮按协调者要求不使用辅助代理）；`e2e/personal/px-e14.isolation.test.ts`（完整栈的 sim-model 没有请求记录端点）；`instructions.test.ts` 新用例与回合超时 / 标记写入失败两项 server 测试。9.1 保持 doing。
+
+## 2026-11-17 · 步骤 9.1 完成：个人实例（规格 039）
+
+- **实现**：个人宿主 `runtime-dsh-p1` / `p2`（`HOST_CLASS=personal`，每宿主独立密钥与网络）与红队宿主 `runtime-dsh-prt`（不参与分配）；受信启动器（唯一持有 6 项能力，由类型化参数生成 OCI 规格，stdio 经 SCM_RIGHTS 传递，资源上限读回核对通过后才交出 stdio）；宿主进程 uid 10010 无能力；中继（逐请求签名标注、mTLS、Valkey 共享 nonce、精确路径白名单）；模型网关与数据平面的个人监听；回合门控（按会话白名单）、≤ L2 上限、`egress-flag-stale`、执行者凭据不进个人实例；闲置回收、名额与宿主预算；`packages/gvisor`、`packages/relay-stamp`；迁移 0023；gVisor 二进制按 SHA-512 固定（仅 arm64，amd64 构建按设计拒绝）。
+- **审查**：内核边界（目录布局改由方言启动计划给出；内核版本变化时不原地重启而是换宿主重新放置）、安全（回收前先在宿主上清除保留数据再释放；释放 / 解除固定在宿主咨询锁下核对预期固定；只在 `host-pinned-elsewhere` 且经认证健康检查确认后解除固定；runsc 哈希与 cgroup 读回；印章公钥取自认证的固定响应；Valkey 缺省用户收紧）与文档一致性审查及复审全部通过。
+- **偏离**：DSH 0.2.2 在 `initialize` 之前发送 `server/discover`，回合门控拒绝后 DSH 回退，写入契约测试与 kernel-surface；保留期清理保留实例行（应用角色无删除权）；开发形态内存盘数据在宿主重启时丢失（R109）；模拟模型新增仅开发环境可开的请求记录端点（PX-E14 用例 1）。
+- **验证**：`pnpm check`（单元 1547/1547）；`pnpm test:contract` 62/62；`pnpm test:isolation` 430/430（含红队与 PX-E14）；`COMPOSE_PROFILES=isolation` 下 `stack:smoke` 49 通过 1 跳过；`pnpm e2e` 8 通过 2 跳过；`runtime-personal:image:check` 7/7；`plugin-runner:image:check` 6/6；`bench:personal` 冷启动 p95 2622 ms（目标 5000）、闲置 177 MiB（目标 400）。Docker Hub 不可达，镜像以去掉 `# syntax` 行的 Dockerfile 副本构建（`.tmp/p039/build-images.sh`）。
+
 ## 2026-11-17 · 规格 039 个人实例批准（步骤 9.1）
 
 - **范围**：成员会话按（租户、成员、空间、用途）进入 gVisor 长驻沙箱中的个人实例；受信启动器（只有它持有 6 项能力、由类型化参数自行生成 OCI 规格）、宿主进程以 uid 10010 无能力运行；中继（逐请求签名标注、mTLS、Valkey 共享 nonce、路径白名单）；模型网关与数据平面新增只收 mTLS 的个人监听；只限域内标志与 `egress-flag-stale`；回合门控在工具总线按会话执行（白名单）；闲置回收、名额上限、内存盘配额与宿主预算；迁移 0023；红队用例纳入 `pnpm test:isolation`。

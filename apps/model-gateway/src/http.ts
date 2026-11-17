@@ -31,7 +31,7 @@ function sendError(res: ServerResponse, status: number, code: string, message: s
   res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { type: errorType(status), code, message, ...(rules ? { rules } : {}), ...(reason ? { reason } : {}) } }));
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+export async function readRaw(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -39,9 +39,17 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
     if (size > BODY_LIMIT) throw new GatewayError(413, 'request_too_large', '请求过大');
     chunks.push(chunk as Buffer);
   }
+  return Buffer.concat(chunks);
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return parseCompletionBody(await readRaw(req));
+}
+
+export function parseCompletionBody(raw: Buffer): Record<string, unknown> {
   let body: unknown;
   try {
-    body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    body = JSON.parse(raw.toString('utf8'));
   } catch {
     throw new GatewayError(400, 'invalid_request', '请求体不是合法的 JSON');
   }
@@ -91,26 +99,15 @@ async function pipeStream(upstream: Response, res: ServerResponse, dropUsageOnly
  * `guard` (spec 038 design 8): the listener's class — after the credential check, an instance of the other class is
  * refused as an invalid credential, and nonprod instances get at most 8 concurrent requests.
  */
-export async function listenGateway(svc: ModelGatewayService, backends: Backends, port: number, host: string, log: (e: Record<string, unknown>) => void = () => undefined, opts: { guard?: ListenerGuard } = {}): Promise<Listening> {
-  const authorize = async (req: IncomingMessage): Promise<GatewayAuth> => {
-    const auth = await svc.authorize(req.headers.authorization);
-    await opts.guard?.check(auth);
-    return auth;
+/** The two OpenAI-compatible operations once the caller is authorized (shared by every listener). */
+export function gatewayHandlers(svc: ModelGatewayService, backends: Backends) {
+  const models = async (auth: GatewayAuth, res: ServerResponse): Promise<void> => {
+    const data = (await svc.listModels(auth)).map((id) => ({ id, object: 'model', owned_by: 'guling' }));
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ object: 'list', data }));
   };
-  const complete = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    const auth: GatewayAuth = await svc.authorize(req.headers.authorization);
-    const release = (await opts.guard?.admit(auth)) ?? (() => undefined);
-    res.once('close', release);
-    try {
-      await completeAuthorized(auth, req, res);
-    } finally {
-      // The slot is held until the response ends (streams included) or the client goes away.
-      if (res.writableEnded) release();
-    }
-  };
-  const completeAuthorized = async (auth: GatewayAuth, req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    const body = await readJson(req);
+  const completeAuthorized = async (auth: GatewayAuth, body: Record<string, unknown>, res: ServerResponse): Promise<void> => {
     const route: ResolvedRoute = await svc.route(auth, body.model as string);
+    if (route.reroutedReason !== undefined) res.setHeader('x-guling-rerouted', route.reroutedReason);
     try {
       await svc.checkEgress(auth, route, body);
     } catch (error) {
@@ -188,6 +185,34 @@ export async function listenGateway(svc: ModelGatewayService, backends: Backends
     await svc.meter(auth, route, 'ok', json.usage);
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(json));
   };
+  return { models, complete: completeAuthorized };
+}
+
+export function sendGatewayError(res: ServerResponse, error: unknown, log: (e: Record<string, unknown>) => void): void {
+  if (error instanceof GatewayError) return sendError(res, error.status, error.code, error.message, error.rules, error.reason);
+  // Only the error's name: messages can carry request or model text.
+  log({ level: 'alert', event: 'gateway.failed', error: error instanceof Error ? error.name : 'unknown' });
+  sendError(res, 500, 'internal_error', '内部错误');
+}
+
+export async function listenGateway(svc: ModelGatewayService, backends: Backends, port: number, host: string, log: (e: Record<string, unknown>) => void = () => undefined, opts: { guard?: ListenerGuard } = {}): Promise<Listening> {
+  const handlers = gatewayHandlers(svc, backends);
+  const authorize = async (req: IncomingMessage): Promise<GatewayAuth> => {
+    const auth = await svc.authorize(req.headers.authorization);
+    await opts.guard?.check(auth);
+    return auth;
+  };
+  const complete = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const auth: GatewayAuth = await svc.authorize(req.headers.authorization);
+    const release = (await opts.guard?.admit(auth)) ?? (() => undefined);
+    res.once('close', release);
+    try {
+      await handlers.complete(auth, await readJson(req), res);
+    } finally {
+      // The slot is held until the response ends (streams included) or the client goes away.
+      if (res.writableEnded) release();
+    }
+  };
 
   const http: Server = createServer((req, res) => {
     void (async () => {
@@ -196,18 +221,11 @@ export async function listenGateway(svc: ModelGatewayService, backends: Backends
       if (path !== '/v1/models' && path !== '/v1/chat/completions') return sendError(res, 404, 'not_found', '接口不存在');
       if (path === '/v1/models') {
         if (req.method !== 'GET') return sendError(res, 405, 'method_not_allowed', '方法不允许');
-        const auth = await authorize(req);
-        const data = (await svc.listModels(auth)).map((id) => ({ id, object: 'model', owned_by: 'guling' }));
-        return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ object: 'list', data }));
+        return handlers.models(await authorize(req), res);
       }
       if (req.method !== 'POST') return sendError(res, 405, 'method_not_allowed', '方法不允许');
       await complete(req, res);
-    })().catch((error: unknown) => {
-      if (error instanceof GatewayError) return sendError(res, error.status, error.code, error.message, error.rules, error.reason);
-      // Only the error's name: messages can carry request or model text.
-      log({ level: 'alert', event: 'gateway.failed', error: error instanceof Error ? error.name : 'unknown' });
-      sendError(res, 500, 'internal_error', '内部错误');
-    });
+    })().catch((error: unknown) => sendGatewayError(res, error, log));
   });
   await new Promise<void>((resolve) => http.listen(port, host, resolve));
   const actual = (http.address() as AddressInfo).port;

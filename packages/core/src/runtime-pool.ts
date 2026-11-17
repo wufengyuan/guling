@@ -5,6 +5,10 @@ import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import { DomainError } from './errors.ts';
 import type { SupervisorClient } from './supervisor.ts';
+import {
+  chooseHosts, compositionHash, evictionCandidate, isIdle, PersonalHostError, personalRouteKey,
+  type ExecutableContentSource, type InstanceClass, type InstructionFile, type PersonalHosts, type PersonalHostState, type PersonalKey, type PersonalLaunchSpec, type PersonalStore,
+} from './personal-instances.ts';
 
 export type InstanceStatus = 'starting' | 'ready' | 'draining' | 'failed' | 'stopped';
 
@@ -20,24 +24,41 @@ export interface InstanceRecord {
   restarts: number;
   /** Trial-pool instance (ADR-0043): hosts trial sessions only. Absent = false. */
   trial?: boolean;
+  /** Spec 039: absent = 'space' (or 'trial' when `trial`). */
+  instanceClass?: InstanceClass;
+  /** Personal instances: the personal host id (also in `host`). */
+  hostId?: string;
+  personal?: PersonalKey;
+  compositionHash?: Buffer;
+  domainOnly?: boolean;
+  pendingComposition?: boolean;
+  dataRetained?: boolean;
+  startedAt?: Date;
 }
 
-/** Routing dimension (ADR-0043): '' = space instances, 'trial' = the trial pool. */
-export type InstancePool = '' | 'trial';
+/** Routing dimension (ADR-0043): '' = space instances, 'trial' = the trial pool, 'personal' = personal instances (spec 039). */
+export type InstancePool = '' | 'trial' | 'personal';
 
-/** Runtime host class (ADR-0043 "非生产运行时宿主"): trial instances run only on non-production hosts. */
-export type HostClass = 'production' | 'nonprod';
+/** Runtime host class (ADR-0043 "非生产运行时宿主"): trial instances run only on non-production hosts; personal instances only on personal hosts. */
+export type HostClass = 'production' | 'nonprod' | 'personal';
 
-/** `trial` → nonprod; `''` and `release:<id>` → production; anything else is refused (never a silent default). */
+/** `trial` → nonprod; `personal` → personal; `''` and `release:<id>` → production; anything else is refused (never a silent default). */
 export function hostClassOf(pool: string): HostClass {
   if (pool === 'trial') return 'nonprod';
+  if (pool === 'personal') return 'personal';
   if (pool === '' || /^release:[0-9a-z-]{1,64}$/.test(pool)) return 'production';
   throw new DomainError('invalid', '实例池无效');
 }
 
-const classOfRecord = (r: Pick<InstanceRecord, 'trial'>): HostClass => (r.trial === true ? 'nonprod' : 'production');
+const classOfRecord = (r: Pick<InstanceRecord, 'trial' | 'instanceClass'>): HostClass => (r.instanceClass === 'personal' ? 'personal' : r.trial === true ? 'nonprod' : 'production');
 const trialUnavailable = () => new DomainError('unavailable', '试跑实例暂不可用，请稍后再试', { publicCode: 'trial-unavailable' });
+export const personalUnavailable = () => new DomainError('unavailable', '个人实例暂不可用，请稍后再试', { publicCode: 'personal-unavailable' });
+export const personalCapacity = () => new DomainError('rate-limited', '个人实例宿主容量不足，请稍后再试', { publicCode: 'personal-capacity' });
+export const personalLimit = () => new DomainError('rate-limited', '已达到个人实例名额上限，请关闭不用的会话后再试', { publicCode: 'personal-instance-limit' });
+const personalStartTimeout = () => new DomainError('unavailable', '个人实例启动超时，请稍后再试', { publicCode: 'personal-start-timeout' });
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref());
+/** Profile files land flat in the personal launcher's profile directory (`patches/00-x.json` → `patches-00-x.json`). */
+const flat = (path: string) => path.replaceAll('/', '-');
 /** NFR-AVL-001: a nonprod `instance.remove-failed` is raised to an alert only after it persists this long. */
 const NONPROD_REMOVE_ALERT_MS = 10 * 60_000;
 
@@ -119,6 +140,30 @@ export interface PoolOptions {
   /** How long to wait for the supervisor to observe a recycled nonprod host (default 30 s) and how often to ask. */
   recycleTimeoutMs?: number;
   recyclePollMs?: number;
+  /** Spec 039: bound on a personal cold start (PERSONAL_START_TIMEOUT_MS, default 30 s). */
+  personalStartTimeoutMs?: number;
+  /** PERSONAL_TENANT_MAX_DEFAULT (default 8). */
+  personalTenantMaxDefault?: number;
+  /** PERSONAL_DISK_QUOTA_MIB_DEFAULT (default 2048). */
+  personalDiskQuotaDefaultMiB?: number;
+  /** PERSONAL_ALLOW_DEV_FORM=1: development-form hosts may be used (dev compose only, AC15). */
+  personalAllowDevForm?: boolean;
+  /** Instances per personal host (the host's MAX_INSTANCES, default 4). */
+  personalHostCapacity?: number;
+  /** Per-sandbox limits (design 3.3). */
+  personalLimits?: { memoryMiB: number; pids: number; cpus: number };
+  /** The model gateway as the sandbox sees it (its loopback forwarder, default http://127.0.0.1:18080/v1; tests override). */
+  personalModelGatewayUrl?: string;
+}
+
+/** Input of `acquirePersonal` (design 2). */
+export interface PersonalAcquire extends PersonalKey {
+  kernelVersion: string;
+  profile: KernelProfile;
+  domainOnly: boolean;
+  executableContent: boolean;
+  /** Instruction files (HostInstructionFs): sent with `create`, or to a running instance through `instructions`. */
+  files: InstructionFile[];
 }
 
 interface Live {
@@ -140,6 +185,8 @@ interface Live {
   drainRequested: boolean;
   /** Since when the instance has had no session (trial idle stop). */
   idleSince: number;
+  /** Personal instances: the typed launch parameters of the current composition, and of a pending one. */
+  personal?: { spec: PersonalLaunchSpec; pending?: { spec: PersonalLaunchSpec; plan: LaunchPlan; kernelVersion: string; profile: KernelProfile; hash: Buffer; domainOnly: boolean; executableContent: boolean } };
 }
 
 const MAX_CRASH_STREAK = 3;
@@ -193,6 +240,14 @@ export class RuntimePool {
   private readonly trialCooldownMs: number;
   /** Trial routes given up: route key → until (ms). */
   private readonly cooldowns = new Map<string, number>();
+  private readonly personalHosts: PersonalHosts | undefined;
+  private readonly personalModelUrl: string;
+  private readonly personalStore: PersonalStore | undefined;
+  private readonly personalOpts: Required<Pick<PoolOptions, 'personalStartTimeoutMs' | 'personalTenantMaxDefault' | 'personalDiskQuotaDefaultMiB' | 'personalAllowDevForm' | 'personalHostCapacity' | 'personalLimits'>>;
+  /** Personal host pins as registered (host id → tenant and supervisor-observed host instance). */
+  private readonly personalPins = new Map<string, { tenantId: string; instance: string }>();
+  /** Refusal counters by reason (admin quota summary; no queueing in 9.1). */
+  private readonly refusals = new Map<string, Map<string, number>>();
 
   constructor(
     deps: {
@@ -205,6 +260,10 @@ export class RuntimePool {
       instanceSecrets?: (instanceId: string, profile: KernelProfile, tenantId: string) => Record<string, string> | Promise<Record<string, string>>;
       /** External supervisor of each nonprod host (spec 038 design 3a). A nonprod host without one hosts no trial. */
       supervisors?: ReadonlyMap<string, SupervisorClient>;
+      /** Spec 039: personal hosts and the personal side of the instance store. Absent: no personal instances (503). */
+      personalHosts?: PersonalHosts;
+      personalStore?: PersonalStore;
+      executableContent?: ExecutableContentSource;
     },
     options: PoolOptions = {},
   ) {
@@ -228,6 +287,27 @@ export class RuntimePool {
     this.launchTimeoutMs = options.launchTimeoutMs ?? 60_000;
     this.recycleTimeoutMs = options.recycleTimeoutMs ?? 30_000;
     this.recyclePollMs = options.recyclePollMs ?? 500;
+    this.personalHosts = deps.personalHosts;
+    this.personalModelUrl = options.personalModelGatewayUrl ?? 'http://127.0.0.1:18080/v1';
+    this.personalStore = deps.personalStore;
+    this.personalOpts = {
+      personalStartTimeoutMs: options.personalStartTimeoutMs ?? 30_000,
+      personalTenantMaxDefault: options.personalTenantMaxDefault ?? 8,
+      personalDiskQuotaDefaultMiB: options.personalDiskQuotaDefaultMiB ?? 2048,
+      personalAllowDevForm: options.personalAllowDevForm ?? false,
+      personalHostCapacity: options.personalHostCapacity ?? 4,
+      personalLimits: options.personalLimits ?? { memoryMiB: 768, pids: 512, cpus: 2 },
+    };
+  }
+
+  private isPersonalHost(host: string): boolean {
+    return this.personalHosts?.hosts().some((h) => h.hostId === host) ?? false;
+  }
+
+  /** Host-side removal for any class (personal hosts keep data only when asked). */
+  private async removeOnHost(host: string, instanceId: string, keepData = false): Promise<void> {
+    if (this.isPersonalHost(host)) return this.personalHosts!.remove(host, instanceId, keepData);
+    return this.launcher.remove(host, instanceId);
   }
 
   private hostClassOfHost(host: string): HostClass {
@@ -248,7 +328,7 @@ export class RuntimePool {
     for (const [instanceId, p] of Array.from(this.pendingRemovals)) {
       if (p.host !== host) continue;
       try {
-        await this.launcher.remove(p.host, instanceId);
+        await this.removeOnHost(p.host, instanceId);
         this.pendingRemovals.delete(instanceId);
         this.log({ event: 'instance.removed-after-retry', tenantId: p.tenantId, instanceId, instanceClass: p.instanceClass });
       } catch (error) {
@@ -264,6 +344,7 @@ export class RuntimePool {
 
   /** Removes every instance a host runs that this process does not use. False when the host is unreachable. */
   private async sweepHost(host: string): Promise<boolean> {
+    if (this.isPersonalHost(host)) return this.sweepPersonalHost(host);
     let ids: string[];
     try {
       ids = await this.launcher.list(host);
@@ -382,6 +463,517 @@ export class RuntimePool {
       await this.store.setSessions(tenantId, chosen.record.id, chosen.record.activeSessions);
       return { instanceId: chosen.record.id, driver: chosen.driver };
     });
+  }
+
+  // ── Personal instances (spec 039 design 2, 3.6) ──────────────────────────────────────────────────────────────
+
+  /** Refusal counters by reason for a tenant (admin quota summary). */
+  personalRefusals(tenantId: string): Record<string, number> {
+    return Object.fromEntries(this.refusals.get(tenantId) ?? []);
+  }
+
+  private refuse(tenantId: string, error: DomainError): DomainError {
+    const m = this.refusals.get(tenantId) ?? new Map<string, number>();
+    m.set(error.publicCode, (m.get(error.publicCode) ?? 0) + 1);
+    this.refusals.set(tenantId, m);
+    this.log({ event: 'instance.refused', tenantId, reason: error.publicCode, instanceClass: 'personal' });
+    return error;
+  }
+
+  /** Memory and data usage of a tenant's personal instances as their hosts report them (admin and member views). */
+  async personalUsage(tenantId: string): Promise<Map<string, { memoryCurrentBytes?: number; dataUsedBytes?: number }>> {
+    const out = new Map<string, { memoryCurrentBytes?: number; dataUsedBytes?: number }>();
+    if (this.personalHosts === undefined) return out;
+    const hosts = [...this.personalPins.entries()].filter(([, p]) => p.tenantId === tenantId).map(([h]) => h);
+    for (const h of hosts) {
+      const list = await this.withTimeout(this.personalHosts.list(h), this.healthTimeoutMs, 'list timeout').catch(() => []);
+      for (const i of list) out.set(i.instanceId, { ...(i.memoryCurrentBytes === undefined ? {} : { memoryCurrentBytes: i.memoryCurrentBytes }), ...(i.dataUsedBytes === undefined ? {} : { dataUsedBytes: i.dataUsedBytes }) });
+    }
+    return out;
+  }
+
+  /** Live personal instances of a tenant (admin and member views). */
+  personalLive(tenantId: string): InstanceRecord[] {
+    return [...this.live.values()].filter((l) => l.record.tenantId === tenantId && l.record.instanceClass === 'personal').map((l) => ({ ...l.record }));
+  }
+
+  /**
+   * One session slot on the personal instance of (tenant, member, space, purpose) (design 2). A running instance of
+   * the key is reused (a changed composition is only marked pending); otherwise a stopped instance with retained data
+   * is restarted on its host, or a new one is placed under the quota and capacity locks. Never falls back to a shared
+   * or trial instance.
+   */
+  async acquirePersonal(a: PersonalAcquire): Promise<{ instanceId: string; driver: KernelDriver; started: boolean }> {
+    if (this.personalHosts === undefined || this.personalStore === undefined || this.personalHosts.hosts().length === 0) throw this.refuse(a.tenantId, personalUnavailable());
+    const routeKey = personalRouteKey(a);
+    const hash = compositionHash({ kernelVersion: a.kernelVersion, profile: a.profile, capabilityPolicy: 'baseline', plugins: [], domainOnly: a.domainOnly, executableContent: a.executableContent });
+    return this.withRouteLock(routeKey, async () => {
+      const running = [...this.live.values()].find((l) => l.record.tenantId === a.tenantId && l.record.routeKey === routeKey && l.record.instanceClass === 'personal' && l.record.status !== 'failed' && l.record.status !== 'stopped');
+      if (running !== undefined) {
+        if (running.recovering !== undefined && !(await this.whenRecovered(running.record.id, this.personalOpts.personalStartTimeoutMs))) throw personalStartTimeout();
+        if (running.record.kernelVersion !== a.kernelVersion && running.record.activeSessions === 0 && running.recovering === undefined) {
+          // Kernel review: another kernel version is never restarted in place. Without sessions the instance stops now,
+          // its retained kernel home is dropped (conservative), and the key is placed again on a host of the new version.
+          this.log({ event: 'instance.version-replaced', tenantId: a.tenantId, instanceId: running.record.id, from: running.record.kernelVersion, to: a.kernelVersion });
+          await this.stop(running, 'stopped', false);
+          await this.notifyFailure(a.tenantId, running.record.id);
+        } else {
+          if (!running.record.compositionHash?.equals(hash)) {
+            // Design 2.1: never changed in place; restarted with the new composition once idle (another kernel version:
+            // stopped with its data dropped and placed again, see restartPersonal).
+            running.record.pendingComposition = true;
+            const { plan, ...parts } = await this.personalSpecParts(a, running.record.id);
+            running.personal!.pending = { spec: { ...running.personal!.spec, ...parts, kernelVersion: a.kernelVersion }, plan, kernelVersion: a.kernelVersion, profile: this.personalProfile(a.profile), hash, domainOnly: a.domainOnly, executableContent: a.executableContent };
+            await this.personalStore!.setPendingComposition(a.tenantId, running.record.id, true);
+          }
+          if (a.files.length > 0) await this.personalHosts!.instructions(running.record.host, running.record.id, a.files).catch((e: unknown) => {
+            throw new DomainError('unavailable', '个人实例暂不可用，请稍后再试', { publicCode: 'personal-unavailable', cause: e });
+          });
+          running.record.activeSessions++;
+          await this.store.setSessions(a.tenantId, running.record.id, running.record.activeSessions);
+          return { instanceId: running.record.id, driver: running.driver, started: false };
+        }
+      }
+      const live = await this.startPersonal(a, routeKey, hash);
+      live.record.activeSessions++;
+      await this.store.setSessions(a.tenantId, live.record.id, live.record.activeSessions);
+      return { instanceId: live.record.id, driver: live.driver, started: true };
+    });
+  }
+
+  /** The profile of a personal instance: the model gateway is the sandbox's loopback forwarder (design 9). */
+  private personalProfile(profile: KernelProfile): KernelProfile {
+    return { ...profile, modelGateway: { ...profile.modelGateway, baseUrl: this.personalModelUrl } };
+  }
+
+  /** Usable personal hosts for a kernel version: healthy, sandbox available, not draining, form accepted (AC15). */
+  private async personalHostStates(kernelVersion: string, tenantId: string): Promise<PersonalHostState[]> {
+    const overview = new Map((await this.personalStore!.overview()).map((o) => [o.hostId, o]));
+    const hosts = this.personalHosts!.hosts().filter((h) => h.kernelVersion === kernelVersion);
+    return Promise.all(
+      hosts.map(async (h): Promise<PersonalHostState> => {
+        const o = overview.get(h.hostId);
+        let usable = false;
+        try {
+          const health = await this.withTimeout(this.personalHosts!.health(h.hostId), this.healthTimeoutMs, 'health timeout');
+          const formOk = (health.form === 'production' && health.checks.userns && health.checks.yama && health.checks.nsdelegate) || this.personalOpts.personalAllowDevForm;
+          usable = health.sandbox === 'available' && !health.draining && formOk;
+        } catch (error) {
+          this.log({ level: 'warn', event: 'runtime.personal-host-unavailable', host: h.hostId, tenantId, error: String(error) });
+        }
+        return { hostId: h.hostId, usable, pinnedTenant: o?.pinnedTenant ?? null, running: o?.running ?? 0, retained: o?.retained ?? 0, capacity: this.personalOpts.personalHostCapacity };
+      }),
+    );
+  }
+
+  private async startPersonal(a: PersonalAcquire, routeKey: string, hash: Buffer): Promise<Live> {
+    const binding = this.kernels.resolve(a.kernelVersion, 'personal');
+    if (binding === undefined) throw this.refuse(a.tenantId, personalUnavailable());
+    const exclude = new Set<string>();
+    // Design 3.6 (N5): a lost pin race re-selects once; a second loss is 429 personal-capacity.
+    for (let round = 0; round < 2; round++) {
+      const states = await this.personalHostStates(a.kernelVersion, a.tenantId);
+      if (!states.some((s) => s.usable)) throw this.refuse(a.tenantId, personalUnavailable());
+      const request = {
+        key: { tenantId: a.tenantId, memberId: a.memberId, spaceId: a.spaceId, purpose: a.purpose },
+        kernelVersion: a.kernelVersion,
+        routeKey,
+        dialect: binding.adapter.descriptor.dialect,
+        compositionHash: hash,
+        domainOnly: a.domainOnly,
+        executableContent: a.executableContent,
+        hosts: chooseHosts(states, a.tenantId, exclude).map((c) => ({ hostId: c.hostId, capacity: this.personalOpts.personalHostCapacity })),
+        versionHosts: this.personalHosts!.hosts().filter((h) => h.kernelVersion === a.kernelVersion).map((h) => h.hostId),
+        exclude,
+        tenantMaxDefault: this.personalOpts.personalTenantMaxDefault,
+        diskQuotaDefaultMiB: this.personalOpts.personalDiskQuotaDefaultMiB,
+      };
+      let res;
+      try {
+        res = await this.personalStore!.reserve(request);
+        if (res.kind === 'needs-pin') {
+          await this.pinPersonalHost(res.hostId, a.tenantId, res.recycle);
+          res = await this.personalStore!.reserve(request);
+          if (res.kind === 'needs-pin') throw new PersonalHostError('conflict', 'pin lost');
+        }
+      } catch (error) {
+        if (error instanceof PersonalHostError && error.code === 'conflict') {
+          this.log({ level: 'warn', event: 'runtime.personal-pin-conflict', tenantId: a.tenantId, round });
+          if (res?.kind === 'needs-pin') exclude.add(res.hostId);
+          continue;
+        }
+        if (error instanceof DomainError) throw this.refuse(a.tenantId, error);
+        throw error;
+      }
+      try {
+        return await this.launchPersonal(a, routeKey, hash, binding, res.instanceId, res.hostId, res.quotaMiB);
+      } catch (error) {
+        // Security review M2: only `host-pinned-elsewhere`, and only when the authenticated host state confirms that the
+        // host restarted (another or no pinned tenant, or a new supervisor-observed host instance), is the registration
+        // dropped (guarded by the expected pin) and the placement repeated. Anything else is refused.
+        if (!(error instanceof PersonalHostError && error.reason === 'host-pinned-elsewhere')) throw error instanceof DomainError ? error : this.refuse(a.tenantId, personalUnavailable());
+        const reg = (await this.personalStore!.overview()).find((o) => o.hostId === res.hostId);
+        const now = await this.personalHosts!.health(res.hostId).catch(() => undefined);
+        const sup = await this.verifyPersonal(res.hostId).catch(() => undefined);
+        const restarted = now !== undefined && sup !== undefined && (now.pinnedTenant !== a.tenantId || (reg?.supervisorInstance !== null && reg?.supervisorInstance !== undefined && sup.instance !== reg.supervisorInstance));
+        if (!restarted || reg === undefined) throw this.refuse(a.tenantId, personalUnavailable());
+        this.log({ level: 'warn', event: 'runtime.personal-pin-stale', host: res.hostId, tenantId: a.tenantId, round });
+        this.personalPins.delete(res.hostId);
+        try {
+          await this.personalStore!.unpin(res.hostId, reg.pinnedTenant, reg.supervisorInstance);
+        } catch (e) {
+          // A concurrent request already dropped (or replaced) the registration: place again on the current state.
+          if (!String(e).includes('pin-changed')) {
+            this.log({ level: 'alert', event: 'runtime.personal-unpin-failed', host: res.hostId, error: String(e) });
+            throw this.refuse(a.tenantId, personalUnavailable());
+          }
+        }
+      }
+    }
+    throw this.refuse(a.tenantId, personalCapacity());
+  }
+
+  /** Exec parts of the typed launch from the adapter's plan (`${INSTANCE_ROOT}/<file>` → `${INSTANCE_ROOT}/profile/<file>`). */
+  private async personalSpecParts(a: PersonalAcquire, instanceId: string): Promise<Pick<PersonalLaunchSpec, 'exec' | 'instanceSecrets' | 'profileFiles' | 'files' | 'dirs' | 'stateDirs' | 'launchDir'> & { plan: LaunchPlan }> {
+    const binding = this.kernels.resolve(a.kernelVersion, 'personal');
+    if (binding === undefined) throw personalUnavailable();
+    const profile = this.personalProfile(a.profile);
+    const { instanceSecrets: _ignored, ...adapterPlan } = binding.adapter.plan({ instanceId, profile }) as LaunchPlan;
+    const plan = withInstanceSecrets(adapterPlan, (await this.instanceSecrets?.(instanceId, profile, a.tenantId)) ?? {});
+    if (plan.launchDir !== 'launch') throw new DomainError('invalid', '内核启动计划与个人宿主不兼容');
+    const names = new Map(plan.files.map((f) => [`\${INSTANCE_ROOT}/${f.path}`, `\${INSTANCE_ROOT}/profile/${flat(f.path)}`]));
+    // Kernel review 3: every plan file is referenced by exactly one argument (the launcher checks the same).
+    for (const ref of names.keys()) if (plan.args.filter((x) => x === ref).length !== 1) throw new DomainError('invalid', '内核启动计划与个人宿主不兼容');
+    const secrets: Record<string, string> = {};
+    for (const name of plan.secretEnv) {
+      const v = plan.instanceSecrets?.[name];
+      if (v === undefined) throw new DomainError('invalid', '个人实例缺少实例密钥');
+      secrets[name] = v;
+    }
+    return {
+      exec: { entry: plan.command, args: plan.args.map((x) => names.get(x) ?? x), env: { ...plan.env } },
+      instanceSecrets: secrets,
+      profileFiles: plan.files.map((f) => ({ name: flat(f.path), content: f.content })),
+      files: a.files,
+      dirs: [...(plan.dirs ?? [])],
+      stateDirs: [...(plan.stateDirs ?? [])],
+      launchDir: plan.launchDir,
+      plan,
+    };
+  }
+
+  private async launchPersonal(a: PersonalAcquire, routeKey: string, hash: Buffer, binding: KernelBinding, id: string, hostId: string, quotaMiB: number): Promise<Live> {
+    const profile = this.personalProfile(a.profile);
+    const record: InstanceRecord = {
+      id, tenantId: a.tenantId, routeKey, kernelVersion: a.kernelVersion, dialect: binding.adapter.descriptor.dialect, host: hostId, status: 'starting', activeSessions: 0, restarts: 0,
+      instanceClass: 'personal', hostId, personal: { tenantId: a.tenantId, memberId: a.memberId, spaceId: a.spaceId, purpose: a.purpose }, compositionHash: hash, domainOnly: a.domainOnly, pendingComposition: false, startedAt: this.clock.now(),
+    };
+    let spec: PersonalLaunchSpec;
+    let livePlan: LaunchPlan;
+    let channel: StdioChannel | undefined;
+    let driver: KernelDriver;
+    this.launching.add(id);
+    try {
+      const { plan, ...parts } = await this.personalSpecParts(a, id);
+      livePlan = plan;
+      spec = { instanceId: id, kernelVersion: a.kernelVersion, tenantId: a.tenantId, spaceId: a.spaceId, memberId: a.memberId, purpose: a.purpose, quotaMiB, limits: { ...this.personalOpts.personalLimits }, ...parts };
+      const launchSpec = spec;
+      ({ channel, driver } = await this.withTimeout(
+        (async () => {
+          const ch = await this.launchWithEviction(a.tenantId, hostId, launchSpec);
+          try {
+            return { channel: ch, driver: await binding.adapter.connect(ch, profile) };
+          } catch (error) {
+            await ch.kill().catch(() => undefined);
+            throw error;
+          }
+        })(),
+        this.personalOpts.personalStartTimeoutMs,
+        'personal start timeout',
+        (late) => void late.driver.shutdown().catch(() => undefined).then(() => late.channel.kill().catch(() => undefined)),
+      ));
+    } catch (error) {
+      this.launching.delete(id);
+      await this.store.setStatus(a.tenantId, id, 'failed').catch(() => undefined);
+      await this.personalHosts!.remove(hostId, id, false).catch((e: unknown) => this.removeFailed(a.tenantId, id, hostId, e, 'personal'));
+      await this.personalStore!.markStopped(a.tenantId, id, false).catch(() => undefined);
+      this.log({ event: 'instance.start-failed', tenantId: a.tenantId, instanceId: id, instanceClass: 'personal', error: String(error) });
+      if (error instanceof PersonalHostError && error.reason === 'host-pinned-elsewhere') throw error;
+      if (error instanceof DomainError) throw this.refuse(a.tenantId, error);
+      if (String(error).includes('personal start timeout')) throw this.refuse(a.tenantId, personalStartTimeout());
+      throw this.refuse(a.tenantId, personalUnavailable());
+    }
+    const live: Live = { record, driver, channel, profile, healthFailures: 0, adapter: binding.adapter, plan: livePlan!, generation: 0, unsubscribe: () => undefined, crashStreak: 0, readySince: this.clock.now().getTime(), drainRequested: false, idleSince: this.clock.now().getTime(), personal: { spec } };
+    this.live.set(id, live);
+    this.launching.delete(id);
+    this.attach(live, driver, channel);
+    record.status = 'ready';
+    await this.store.setStatus(a.tenantId, id, 'ready');
+    this.log({ event: 'instance.started', tenantId: a.tenantId, instanceId: id, instanceClass: 'personal', purpose: a.purpose, compositionHash: hash.toString('hex').slice(0, 12), domainOnly: a.domainOnly, hostId });
+    return live;
+  }
+
+  /**
+   * Design 2 "宿主预算驱逐": a 507 evicts the same tenant's least recently used retained instance on the host, then
+   * retries once; still short → 429 personal-capacity.
+   */
+  private async launchWithEviction(tenantId: string, hostId: string, spec: PersonalLaunchSpec): Promise<StdioChannel> {
+    try {
+      return await this.personalHosts!.launch(hostId, spec);
+    } catch (error) {
+      if (!(error instanceof PersonalHostError) || error.code !== 'budget') throw error;
+    }
+    const rows = (await this.personalStore!.retainedOnHost(tenantId, hostId)).filter((r) => r.id !== spec.instanceId);
+    const victim = evictionCandidate(rows.map((r) => ({ ...r, tenantId, hostId, dataRetained: true, status: 'stopped' })), tenantId, hostId);
+    if (victim === undefined) throw personalCapacity();
+    await this.personalHosts!.remove(hostId, victim.id, false);
+    await this.personalStore!.evicted(tenantId, victim.id);
+    this.log({ level: 'warn', event: 'instance.data-evicted', tenantId, instanceId: victim.id, hostId, instanceClass: 'personal' });
+    try {
+      return await this.personalHosts!.launch(hostId, spec);
+    } catch (error) {
+      if (error instanceof PersonalHostError && error.code === 'budget') throw personalCapacity();
+      throw error;
+    }
+  }
+
+  /**
+   * Design 3.6: recycle when needed (after releasing the previous tenant's data on the host), wait for the
+   * supervisor to observe a new, clean host instance, pin, then register the pin and the stamp key. A 409 anywhere is
+   * a lost race (PersonalHostError conflict); anything unverifiable refuses.
+   */
+  private pinPersonalHost(hostId: string, tenantId: string, recycle: boolean): Promise<void> {
+    // One pin flow per host at a time in this process: concurrent cold starts of one tenant (different keys) must not
+    // recycle the host a sibling request has just pinned for the same tenant.
+    return this.withRouteLock(`pin:${hostId}`, async () => {
+      const pinned = this.personalPins.get(hostId);
+      if (pinned?.tenantId === tenantId) {
+        const h = await this.personalHosts!.health(hostId).catch(() => undefined);
+        if (h?.pinnedTenant === tenantId) return;
+      }
+      await this.pinPersonalHostLocked(hostId, tenantId, recycle);
+    });
+  }
+
+  private async pinPersonalHostLocked(hostId: string, tenantId: string, recycle: boolean): Promise<void> {
+    const hosts = this.personalHosts!;
+    let observed: { instance: string; clean: boolean };
+    try {
+      observed = await this.withTimeout(hosts.supervisor(hostId), this.healthTimeoutMs, 'supervisor timeout');
+    } catch (error) {
+      this.log({ level: 'warn', event: 'runtime.supervisor-unavailable', host: hostId, instanceClass: 'personal', error: String(error) });
+      throw personalUnavailable();
+    }
+    let health = await hosts.health(hostId);
+    if (recycle || health.pinnedTenant !== null || health.instances > 0) {
+      this.personalPins.delete(hostId);
+      // Security review H1: the previous tenant's retained data is removed on the host first (never a running instance),
+      // the host must confirm it holds nothing, and only then is the registration released (M1: guarded in the database).
+      const entries = await hosts.list(hostId);
+      if (entries.some((e) => !e.dataRetained)) throw new PersonalHostError('conflict', 'host runs instances');
+      const prior = (await this.personalStore!.overview()).find((o) => o.hostId === hostId);
+      const wiped: string[] = [];
+      // NL1: the host itself refuses to delete an instance that runs (409), so a race with a start never kills it.
+      try {
+        for (const e of entries) {
+          await hosts.removeRetained(hostId, e.instanceId);
+          wiped.push(e.instanceId);
+        }
+        if ((await hosts.list(hostId)).length > 0) throw personalUnavailable();
+        await this.personalStore!.release(hostId, prior?.pinnedTenant ?? null, prior?.supervisorInstance ?? null);
+      } catch (error) {
+        // NL3: data already deleted on the host is no longer retained for the tenant it belonged to (audited, sessions interrupted).
+        if (prior?.pinnedTenant != null) for (const id of wiped) await this.personalStore!.evicted(prior.pinnedTenant, id).catch((e: unknown) => this.log({ level: 'alert', event: 'instance.personal-mark-failed', tenantId: prior.pinnedTenant, instanceId: id, error: String(e) }));
+        this.log({ level: 'warn', event: 'runtime.personal-release-refused', host: hostId, error: String(error).slice(0, 200) });
+        if (error instanceof DomainError) throw error;
+        throw new PersonalHostError('conflict', 'release refused');
+      }
+      const before = observed.instance;
+      try {
+        await hosts.recycle(hostId);
+      } catch (error) {
+        if (error instanceof PersonalHostError && error.code === 'conflict') throw error;
+        this.log({ level: 'alert', event: 'runtime.personal-recycle-failed', host: hostId, error: String(error) });
+        throw personalUnavailable();
+      }
+      const deadline = Date.now() + this.recycleTimeoutMs;
+      for (;;) {
+        if (Date.now() > deadline) {
+          this.log({ level: 'alert', event: 'runtime.personal-recycle-unobserved', host: hostId });
+          throw personalUnavailable();
+        }
+        await sleep(this.recyclePollMs);
+        const v = await this.verifyPersonal(hostId).catch(() => undefined);
+        if (v === undefined || v.instance === before || !v.clean) continue;
+        const h = await hosts.health(hostId).catch(() => undefined);
+        if (h === undefined || h.pinnedTenant !== null || h.instances > 0) continue;
+        observed = v;
+        health = h;
+        break;
+      }
+    }
+    // Security review L1: the stamp key comes from the authenticated pin response.
+    const pinned = await hosts.pin(hostId, tenantId); // 409 → PersonalHostError conflict
+    try {
+      await this.personalStore!.registerPin(hostId, tenantId, pinned.stampPublicKey, pinned.stampKeyId, observed.instance);
+    } catch (error) {
+      if (String(error).includes('host-pinned-elsewhere') || String(error).includes('host-not-released')) throw new PersonalHostError('conflict', 'pin registered elsewhere');
+      throw error;
+    }
+    this.personalPins.set(hostId, { tenantId, instance: observed.instance });
+    this.log({ event: 'runtime.host-pinned', host: hostId, tenantId, instanceClass: 'personal', stampKeyId: pinned.stampKeyId });
+  }
+
+  private verifyPersonal(hostId: string): Promise<{ instance: string; clean: boolean }> {
+    return this.withTimeout(this.personalHosts!.supervisor(hostId), this.healthTimeoutMs, 'supervisor timeout');
+  }
+
+  /** Design 3.6 step 4: a new host instance under a pin means the host restarted — its instances and data are gone. */
+  private async checkPersonalPin(host: string): Promise<void> {
+    const pin = this.personalPins.get(host);
+    if (pin === undefined) return;
+    let observed: string;
+    try {
+      observed = (await this.verifyPersonal(host)).instance;
+    } catch (error) {
+      this.log({ level: 'warn', event: 'runtime.supervisor-unavailable', host, instanceClass: 'personal', error: String(error) });
+      return;
+    }
+    if (observed === pin.instance) return;
+    this.personalPins.delete(host);
+    const affected = this.onHost(host);
+    this.log({ level: affected.length > 0 ? 'alert' : 'warn', event: 'runtime.personal-host-restarted', host, instances: affected.length });
+    await this.personalStore!.unpin(host, pin.tenantId, pin.instance).catch((e: unknown) => this.log({ level: 'alert', event: 'runtime.personal-unpin-failed', host, error: String(e) }));
+    for (const l of affected) {
+      this.live.delete(l.record.id);
+      l.unsubscribe();
+      await l.driver.shutdown().catch(() => undefined);
+      await this.notifyFailure(l.record.tenantId, l.record.id);
+    }
+  }
+
+  private async sweepPersonalHost(host: string): Promise<boolean> {
+    let ids: { instanceId: string; dataRetained: boolean }[];
+    try {
+      ids = await this.personalHosts!.list(host);
+    } catch (error) {
+      return (this.log({ level: 'alert', event: 'instance.host-unreachable', host, error: String(error) }), false);
+    }
+    // Running sandboxes this process does not drive are stopped with their data kept; retained data stays.
+    for (const i of ids) if (!i.dataRetained && !this.live.has(i.instanceId) && !this.launching.has(i.instanceId)) await this.personalHosts!.remove(host, i.instanceId, true).catch((e: unknown) => this.removeFailed('', i.instanceId, host, e, 'personal'));
+    return true;
+  }
+
+  /**
+   * Idle loop (design 2, every 60 s): instances whose sessions have no turn and that have been idle for the tenant's
+   * time are stopped with their data kept; a pending composition restarts as soon as no turn runs (design 2.1).
+   * Re-checked against the database right before acting.
+   */
+  async stopIdlePersonal(audit?: (tenantId: string, instanceId: string, event: 'instance.idle-stopped' | 'instance.restarted') => Promise<void>): Promise<number> {
+    let n = 0;
+    for (const l of Array.from(this.live.values())) {
+      if (l.record.instanceClass !== 'personal' || l.record.status !== 'ready' || l.recovering !== undefined) continue;
+      const state = await this.personalStore!.idleState(l.record.tenantId, l.record.id).catch(() => undefined);
+      if (state === undefined || state.anyTurnActive) continue;
+      if (l.personal?.pending !== undefined) {
+        await this.restartPersonal(l.record.tenantId, l.record.id, 'composition').catch((e: unknown) => this.log({ level: 'warn', event: 'instance.restart-failed', tenantId: l.record.tenantId, instanceId: l.record.id, error: String(e) }));
+        continue;
+      }
+      if (!isIdle(state, state.idleMinutes, this.clock.now())) continue;
+      try {
+        await audit?.(l.record.tenantId, l.record.id, 'instance.idle-stopped');
+      } catch (error) {
+        // Design "审计": a failed idle-stop audit keeps the instance running and alerts.
+        this.log({ level: 'alert', event: 'instance.idle-stop-audit-failed', tenantId: l.record.tenantId, instanceId: l.record.id, error: String(error) });
+        continue;
+      }
+      await this.stop(l, 'stopped', true);
+      await this.notifyFailure(l.record.tenantId, l.record.id);
+      n++;
+    }
+    return n;
+  }
+
+  /** Admin stop (AC11): the sandbox stops, data kept; sessions on it are interrupted by the failure listeners. */
+  async stopPersonal(tenantId: string, instanceId: string): Promise<void> {
+    const l = this.live.get(instanceId);
+    if (l === undefined || l.record.tenantId !== tenantId || l.record.instanceClass !== 'personal') throw new DomainError('not-found', '实例不存在');
+    await this.stop(l, 'stopped', true);
+    await this.notifyFailure(tenantId, instanceId);
+  }
+
+  /**
+   * Restart with the current (or pending) composition, data kept (design 2.1, AC11). The host re-runs every `create`
+   * check (N4). Sessions are resumed by the recovery listeners (ADR-0017).
+   */
+  async restartPersonal(tenantId: string, instanceId: string, _by: 'composition' | 'admin' | 'member'): Promise<void> {
+    const l = this.live.get(instanceId);
+    if (l === undefined || l.record.tenantId !== tenantId || l.record.instanceClass !== 'personal' || l.personal === undefined) throw new DomainError('not-found', '实例不存在');
+    if (l.recovering !== undefined) return;
+    const pending = l.personal.pending;
+    if (pending !== undefined && pending.kernelVersion !== l.record.kernelVersion) {
+      // Kernel review: another kernel version is never restarted in place. The instance stops with its kernel home
+      // dropped (conservative); the next session places the key again on a host of the new version (startPersonal).
+      this.log({ event: 'instance.version-replaced', tenantId, instanceId, from: l.record.kernelVersion, to: pending.kernelVersion });
+      await this.stop(l, 'stopped', false);
+      await this.notifyFailure(tenantId, instanceId);
+      return;
+    }
+    const spec = pending?.spec ?? l.personal.spec;
+    l.generation++;
+    l.unsubscribe();
+    l.unsubscribe = () => undefined;
+    const phase = (async () => {
+      l.record.status = 'starting';
+      await this.store.setStatus(tenantId, instanceId, 'starting').catch(() => undefined);
+      await this.notifyRecovery('recovering', l);
+      await l.driver.shutdown().catch(() => undefined);
+      try {
+        const channel = await this.bounded(this.personalHosts!.restart(l.record.host, instanceId, spec));
+        const profile = pending?.profile ?? l.profile;
+        const driver = await this.bounded(l.adapter.connect(channel, profile));
+        this.attach(l, driver, channel);
+        l.profile = profile;
+        if (pending !== undefined) l.plan = pending.plan;
+        l.personal = { spec };
+        if (pending !== undefined) {
+          l.record.compositionHash = pending.hash;
+          l.record.domainOnly = pending.domainOnly;
+          await this.personalStore!.setComposition(tenantId, instanceId, pending.hash, pending.domainOnly, pending.executableContent);
+        }
+        l.record.pendingComposition = false;
+        l.readySince = this.clock.now().getTime();
+        l.record.status = 'ready';
+        await this.store.setStatus(tenantId, instanceId, 'ready').catch(() => undefined);
+        return true;
+      } catch (error) {
+        this.log({ level: 'alert', event: 'instance.restart-failed', tenantId, instanceId, instanceClass: 'personal', error: String(error) });
+        return false;
+      }
+    })();
+    l.recovering = phase;
+    const ok = await phase;
+    l.recovering = undefined;
+    if (!ok) return this.giveUp(l, 'restart-failed');
+    await this.notifyRecovery('recovered', l);
+  }
+
+  /** Instruction files for a running personal instance (session recovery, design 3.4). */
+  async pushPersonalInstructions(tenantId: string, instanceId: string, files: InstructionFile[]): Promise<void> {
+    const l = this.live.get(instanceId);
+    if (l === undefined || l.record.tenantId !== tenantId || l.record.instanceClass !== 'personal') throw personalUnavailable();
+    if (files.length > 0) await this.personalHosts!.instructions(l.record.host, instanceId, files);
+  }
+
+  /** Whether personal instances are configured (interactive sessions use them; never a fallback, design 2). */
+  personalEnabled(): boolean {
+    return this.personalHosts !== undefined && this.personalStore !== undefined && this.personalHosts.hosts().length > 0;
+  }
+
+  /** Retention cleanup (REQ-SES-009): an instance without any session row left loses its data and its row. */
+  async removePersonalData(tenantId: string, instanceId: string, hostId: string): Promise<void> {
+    if (this.live.has(instanceId)) return;
+    await this.personalHosts!.remove(hostId, instanceId, false);
   }
 
   /** R92: the tenant a nonprod host is pinned to and its supervisor-observed instance id (diagnostics, tests). */
@@ -610,12 +1202,12 @@ export class RuntimePool {
       await new Promise((r) => setTimeout(r, this.backoffMs[attempt]).unref());
       if (this.stopped || !this.live.has(id)) return false;
       try {
-        const channel = await this.bounded(this.launcher.relaunch(host, id, l.plan));
+        const channel = await this.bounded(l.personal !== undefined ? this.personalHosts!.restart(host, id, undefined) : this.launcher.relaunch(host, id, l.plan));
         const driver = await this.bounded(l.adapter.connect(channel, l.profile));
         if (this.stopped || !this.live.has(id)) {
           // Shut down meanwhile: do not resurrect it (no ready status, no session resume).
           await driver.shutdown().catch(() => undefined);
-          await this.launcher.remove(host, id).catch((e: unknown) => this.removeFailed(tenantId, id, host, e, classOfRecord(l.record)));
+          await this.removeOnHost(host, id).catch((e: unknown) => this.removeFailed(tenantId, id, host, e, classOfRecord(l.record)));
           return false;
         }
         this.attach(l, driver, channel);
@@ -666,12 +1258,23 @@ export class RuntimePool {
     await this.notifyFailure(l.record.tenantId, l.record.id);
   }
 
-  private async stop(l: Live, status: 'stopped' | 'failed'): Promise<void> {
+  private async stop(l: Live, status: 'stopped' | 'failed', keepData = false): Promise<void> {
     this.live.delete(l.record.id);
     l.unsubscribe();
     l.record.status = status;
     await this.store.setStatus(l.record.tenantId, l.record.id, status).catch(() => undefined);
     await l.driver.shutdown().catch(() => undefined);
+    if (l.record.instanceClass === 'personal') {
+      // Personal instances keep their data on idle stops (design 2); a failed instance's data is not kept.
+      const keep = keepData && status === 'stopped';
+      let removed = true;
+      await this.personalHosts!.remove(l.record.host, l.record.id, keep).catch((e: unknown) => {
+        removed = false;
+        this.removeFailed(l.record.tenantId, l.record.id, l.record.host, e, 'personal');
+      });
+      await this.personalStore!.markStopped(l.record.tenantId, l.record.id, keep && removed).catch((e: unknown) => this.log({ level: 'alert', event: 'instance.personal-mark-failed', tenantId: l.record.tenantId, instanceId: l.record.id, error: String(e) }));
+      return;
+    }
     await this.launcher.remove(l.record.host, l.record.id).catch((e: unknown) => this.removeFailed(l.record.tenantId, l.record.id, l.record.host, e, classOfRecord(l.record)));
   }
 
@@ -684,7 +1287,8 @@ export class RuntimePool {
     await this.notifyFailure(l.record.tenantId, l.record.id);
     // ADR-0043: a failed trial instance is not restarted; its route cools down.
     if (l.record.trial === true) this.cooldowns.set(l.record.routeKey, this.clock.now().getTime() + this.trialCooldownMs);
-    else if (hadSessions && !this.stopped) void this.restartRoute(l, 0);
+    // Personal instances start on demand (the next session cold-starts the key); they are never restarted here.
+    else if (hadSessions && !this.stopped && l.record.instanceClass !== 'personal') void this.restartRoute(l, 0);
   }
 
   private async restartRoute(l: Live, attempt: number): Promise<void> {
@@ -712,6 +1316,7 @@ export class RuntimePool {
       ...[...this.pendingRemovals.values()].map((p) => p.host),
       ...this.pendingSweeps,
       ...this.pins.keys(),
+      ...this.personalPins.keys(),
     ]);
     await Promise.all([...hosts].map((host) => this.hostLane(host)));
   }
@@ -722,6 +1327,7 @@ export class RuntimePool {
     try {
       await this.retryPending(host);
       await this.checkPin(host);
+      await this.checkPersonalPin(host);
       await this.stopIdleTrials(host);
       await this.checkInstances(host);
     } catch (error) {
@@ -819,7 +1425,14 @@ export class RuntimePool {
    * considers live is an orphan. Remove it and report it failed so its sessions are interrupted.
    */
   async reconcileOnStartup(): Promise<number> {
-    const orphans = await this.store.liveAcrossTenants();
+    const orphans = (await this.store.liveAcrossTenants()).filter((o) => !this.isPersonalHost(o.host));
+    // Personal instances: the sandbox is stopped with its data kept (a later session cold-starts the key and resumes),
+    // sessions on it are interrupted like any other orphan.
+    for (const o of this.personalStore === undefined ? [] : await this.personalStore.liveAcrossTenants()) {
+      await this.personalHosts!.remove(o.hostId, o.id, true).catch((e: unknown) => this.removeFailed(o.tenantId, o.id, o.hostId, e, 'personal'));
+      await this.personalStore!.markStopped(o.tenantId, o.id, true).catch(() => undefined);
+      await this.notifyFailure(o.tenantId, o.id);
+    }
     for (const o of orphans) {
       await this.launcher.remove(o.host, o.id).catch((e: unknown) => this.removeFailed(o.tenantId, o.id, o.host, e));
       await this.store.setStatus(o.tenantId, o.id, 'failed');
@@ -828,7 +1441,7 @@ export class RuntimePool {
     // No instance survives a server restart (single server, spec 009 AC6): remove whatever the hosts still run,
     // including instances whose earlier removal failed. Unreachable hosts are swept on later health rounds.
     // Both classes; the nonprod pins are unknown after a restart, so its next tenant first recycles the host (R92).
-    const hosts = new Set(this.kernels.hosts().map((h) => h.host));
+    const hosts = new Set(this.kernels.hosts().map((h) => h.host).filter((h) => !this.isPersonalHost(h)));
     await Promise.all([...hosts].map(async (host) => {
       if (!(await this.sweepHost(host))) this.pendingSweeps.add(host);
     }));

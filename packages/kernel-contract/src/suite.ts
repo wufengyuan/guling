@@ -66,6 +66,25 @@ const lastRequestFor = (sim: SimModelServer, needle: string) => sim.requests.toR
 
 const toolNames = (body: { tools?: { function: { name: string } }[] }) => (body.tools ?? []).map((t) => t.function.name).toSorted();
 
+/** Records everything written to the kernel's stdin (spec 039 AC3: the ACP initialize we send). */
+function tapWrites(channel: StdioChannel, sent: Uint8Array[]): StdioChannel {
+  const writer = channel.writable.getWriter();
+  return {
+    ...channel,
+    readable: channel.readable,
+    exited: channel.exited,
+    kill: () => channel.kill(),
+    writable: new WritableStream<Uint8Array>({
+      write: (chunk) => {
+        sent.push(chunk);
+        return writer.write(chunk);
+      },
+      close: () => writer.close(),
+      abort: (reason) => writer.abort(reason),
+    }),
+  };
+}
+
 export function runContractSuite(name: string, makeFactory: () => Promise<ContractFactory>): void {
   describe(`内核契约：${name}`, () => {
     let factory: ContractFactory;
@@ -75,6 +94,7 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
     // No host-held model key: each instance gets its own credential in its plan (spec 013 AC2).
     const SECRETS = {};
     let mainPlan: LaunchPlan;
+    const sent: Uint8Array[] = [];
 
     beforeAll(async () => {
       factory = await makeFactory();
@@ -88,7 +108,7 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
       });
       rig.workspace = buildWorkspace(root, profile.instructionRootMarker);
       mainPlan = withInstanceSecrets(factory.adapter.plan({ instanceId: 'contract-1', profile }), keyFor('contract-1'));
-      channel = await factory.launch(mainPlan, SECRETS);
+      channel = tapWrites(await factory.launch(mainPlan, SECRETS), sent);
       rig.driver = await factory.adapter.connect(channel, profile);
       rig.driver.onEvent((e) => rig.events.push(e));
       rig.mount = (credential: string) => {
@@ -105,6 +125,23 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
 
     const whoami = () => `[[call:${factory.adapter.mountedToolName(MOUNT, 'whoami')} {}]]`;
     const userDir = (u: string) => join(rig.workspace, 's-a', u);
+
+    it('REQ-KER-005 ACP initialize 的 clientCapabilities 为空', () => {
+      // Spec 039 AC3: the client never offers file system or terminal access to the kernel (a personal instance's
+      // sandbox must not get host-side capabilities through ACP).
+      const messages = Buffer.concat(sent).toString('utf8').split('\n').filter((l) => l.trim() !== '').map((l) => {
+        try {
+          return JSON.parse(l) as { method?: string; params?: { clientCapabilities?: unknown } };
+        } catch {
+          return {};
+        }
+      });
+      const init = messages.find((m) => m.method === 'initialize');
+      // The in-process fake kernel has no ACP stream: nothing is offered at all.
+      if (factory.adapter.descriptor.kind === 'fake') expect(init).toBeUndefined();
+      else expect(init?.params?.clientCapabilities).toEqual({});
+      for (const m of messages) expect(JSON.stringify(m.params ?? {})).not.toMatch(/"(fs|terminal)"\s*:/);
+    });
 
     it('REQ-KER-001 适配器能力满足平台最低要求', () => {
       expect(missingCapabilities(factory.adapter.capabilities)).toEqual([]);

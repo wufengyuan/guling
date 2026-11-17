@@ -1,0 +1,10 @@
+{
+  "name": "@guling/gvisor",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "gVisor（runsc）纯模块：固定的 runsc 参数、cgroup 委派、加固自检、残留核对、runsc 自检与个人实例 OCI 生成（规格 038 移入，规格 039）",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

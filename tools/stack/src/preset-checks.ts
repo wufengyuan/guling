@@ -54,7 +54,7 @@ export function presetCheckFor(adminCookie: (base: string, env: Record<string, s
       const trial = await call('POST', '/api/sessions', devCookie, { spaceId: space.id, purpose: 'clinical', presetDraftId: draft.id });
       if (trial.status !== 201) return { name, ok: false, detail: `trial ${trial.status} ${await trial.text()}` };
       const trialSession = (await trial.json()) as { id: string; trial: boolean };
-      const instances = (await (await call('GET', '/api/admin/instances', admin)).json()) as { trial: boolean; status: string }[];
+      const instances = ((await (await call('GET', '/api/admin/instances', admin)).json()) as { instances: { trial: boolean; status: string }[] }).instances;
       if (!trialSession.trial || !instances.some((i) => i.trial && i.status === 'ready')) return { name, ok: false, detail: 'no trial-pool instance for the trial session' };
       if ((await call('DELETE', `/api/sessions/${trialSession.id}`, devCookie)).status !== 204) return { name, ok: false, detail: 'trial session not closed' };
       // Submit, then the tenant admin reviews (fallback: the space has no owner besides the author).

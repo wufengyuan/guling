@@ -52,7 +52,7 @@ function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boo
 describe('REQ-MOD-001 实例凭据（规格 013 AC2）', () => {
   it('accepts a live instance\'s token; refuses missing, forged, foreign-key and stopped-instance tokens', async () => {
     const { svc, bearer } = setup();
-    expect(await svc.authorize(bearer)).toEqual({ tenantId: T, instanceId: INSTANCE, egressAllowed: true, models: [...MODELS].toSorted() });
+    expect(await svc.authorize(bearer)).toEqual({ tenantId: T, instanceId: INSTANCE, egressAllowed: true, models: [...MODELS].toSorted(), instanceClass: 'space', domainOnly: false, hostId: null });
     for (const h of [undefined, '', 'Bearer x', `Bearer ${mintModelToken(generateKeyPairSync('ed25519').privateKey, INSTANCE, MODELS)}`, `Basic ${mintModelToken(KEY.privateKey, INSTANCE, MODELS)}`]) await expect(svc.authorize(h)).rejects.toMatchObject({ status: 401, code: 'invalid_credential' });
     await expect(setup({ live: false }).svc.authorize(bearer)).rejects.toMatchObject({ status: 401 });
   });

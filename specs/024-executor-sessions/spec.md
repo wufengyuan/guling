@@ -498,3 +498,5 @@ roadmap-step: 4.10
     - server 读库判定根会话。
 
 - 注记（2026-11-16，[规格 036](../036-agent-factory-presets/spec.md) 实施，步骤 6.2）：4.10 恢复时：执行者工作目录为父会话的成员目录（不读 preset 说明），继承父会话的 `preset_tools`，执行模型取 preset 的 `routes.executor`（规格 036 AC12）。
+
+- 2026-11-17（规格 039 实施）：迁移编号 `0024` 恢复时顺延（`0023` 已被个人实例占用，规格 023 也顺延）。4.10 恢复时：执行者实例须使用 `kernel_instances.instance_class = 'executor'`（0023 已预留该值），执行者会话只在执行者池（共享运行时宿主），从不在个人实例中（触发器 `kernel_credentials_executor_placement` 与数据平面的 `executor-in-personal-instance` 已就位）；个人实例父会话的结果只用结构化方式（`allowedExecutorReturnModes('personal', …)` 返回 `['C']`）；`delegate_executor` 接入时须接上放置约束与封装策略，并补 PX-E14 用例 2 的端到端测试。

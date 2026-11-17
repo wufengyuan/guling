@@ -296,3 +296,40 @@ describe('REQ-FAC-004 非生产宿主与运行容器配置检查', () => {
     expect(validateConfig({ ...env, PLUGIN_RUNNERS: '[]' }, { ...secret, ...keys })).toMatchObject({ ok: false, error: expect.stringContaining('PLUGINS_ENABLED') });
   });
 });
+
+describe('REQ-SES-010 个人宿主配置（规格 039 第 9 节）', () => {
+  const manifest = JSON.stringify({ v: 1, hosts: [{ id: 'runtime-dsh-p1', network: 'kernel-p1' }, { id: 'runtime-dsh-p2', network: 'kernel-p2' }] });
+  const env = {
+    ...bus,
+    RUNTIME_HOSTS: '0.2.2-rc.1=http://runtime-dsh:7070',
+    RUNTIME_HOSTS_PERSONAL: 'runtime-dsh-p1=0.2.2-rc.1@http://172.30.22.20:7070,runtime-dsh-p2=0.2.2-rc.1@http://172.30.23.20:7070',
+    RUNTIME_HOST_SUPERVISOR_PERSONAL: 'runtime-dsh-p1=http://172.30.125.10:7272,runtime-dsh-p2=http://172.30.126.10:7272',
+    PERSONAL_HOSTS_MANIFEST: '/m.json',
+  };
+  const personalSecrets = { personalHostSecrets: { 'runtime-dsh-p1': 'p1'.repeat(8), 'runtime-dsh-p2': 'p2'.repeat(8) }, personalSupervisorKeys: { 'runtime-dsh-p1': 's1'.repeat(8), 'runtime-dsh-p2': 's2'.repeat(8) } };
+  const check = (over: Record<string, string | undefined> = {}, sec: Record<string, unknown> = {}, file = manifest) => validateConfig({ ...env, ...over }, { ...secret, ...keys, ...personalSecrets, ...sec } as never, () => file);
+
+  it('REQ-SES-010 个人宿主配置检查', () => {
+    expect(check()).toMatchObject({ ok: true, config: { personal: { hosts: [{ hostId: 'runtime-dsh-p1', kernelVersion: '0.2.2-rc.1' }, { hostId: 'runtime-dsh-p2' }], startTimeoutMs: 30_000, tenantMaxDefault: 8, diskQuotaDefaultMiB: 2048, allowDevForm: false } } });
+    expect(check({ RUNTIME_HOSTS_PERSONAL: 'runtime-dsh-p1=0.2.2-rc.1@http://runtime-dsh:7070' })).toMatchObject({ ok: false, error: expect.stringContaining('disjoint') });
+    expect(check({}, {}, JSON.stringify({ v: 1, hosts: [{ id: 'runtime-dsh-p1', network: 'kernel-p1' }] }))).toMatchObject({ ok: false, error: expect.stringContaining('manifest') });
+    expect(check({ PERSONAL_HOSTS_MANIFEST: undefined })).toMatchObject({ ok: false, error: expect.stringContaining('PERSONAL_HOSTS_MANIFEST') });
+    expect(check({ RUNTIME_HOST_SUPERVISOR_PERSONAL: 'runtime-dsh-p1=http://172.30.125.10:7272' })).toMatchObject({ ok: false, error: expect.stringContaining('supervisor') });
+    expect(check({ PERSONAL_START_TIMEOUT_MS: '1000' })).toMatchObject({ ok: false });
+    expect(check({ RUNTIME_HOST_SECRET_PERSONAL_runtime_dsh_p1: 'x' })).toMatchObject({ ok: false, error: expect.stringContaining('OpenBao') });
+    const none = check({ RUNTIME_HOSTS_PERSONAL: undefined, RUNTIME_HOST_SUPERVISOR_PERSONAL: undefined });
+    expect(none.ok && none.config.personal).toBe(undefined);
+  });
+
+  it('NFR-SEC-001 个人宿主密钥各不相同，配置重复即启动失败', () => {
+    expect(check({}, { personalHostSecrets: { 'runtime-dsh-p1': 'same-secret-0123456', 'runtime-dsh-p2': 'same-secret-0123456' } })).toMatchObject({ ok: false, error: expect.stringContaining('secret of its own') });
+    expect(check({}, { personalHostSecrets: { 'runtime-dsh-p1': 'x'.repeat(16), 'runtime-dsh-p2': 'p2'.repeat(8) } })).toMatchObject({ ok: false, error: expect.stringContaining('secret of its own') });
+    expect(check({}, { personalHostSecrets: { 'runtime-dsh-p1': 'short', 'runtime-dsh-p2': 'p2'.repeat(8) } })).toMatchObject({ ok: false });
+  });
+
+  it('NFR-SEC-008 未设置允许开发形态时开发形态宿主不被使用', () => {
+    expect(check({ PERSONAL_ALLOW_DEV_FORM: '1' })).toMatchObject({ ok: true, config: { personal: { allowDevForm: true } } });
+    for (const v of ['0', 'true', 'yes']) expect(check({ PERSONAL_ALLOW_DEV_FORM: v })).toMatchObject({ ok: false, error: expect.stringContaining('PERSONAL_ALLOW_DEV_FORM') });
+    // The pool side (a dev-form host is not usable without the flag) is in packages/core/test/runtime-pool.test.ts.
+  });
+});

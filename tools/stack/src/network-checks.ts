@@ -34,7 +34,9 @@ export const OUTBOUND_NETWORKS: Record<string, string[]> = {
 // Spec 038 design 9: kernel-np, one network per plugin runner and one per supervisor (all internal). The production
 // runners' networks (plugin-p1 / p2 and their -sup) exist only with the plugins-production profile.
 export const PLUGIN_NETWORKS = ['kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup'];
-export const INTERNAL_NETWORKS = [`${PROJECT}_app`, `${PROJECT}_kernel`, `${PROJECT}_connectors`, `${PROJECT}_sso`, `${PROJECT}_archive`, ...PLUGIN_NETWORKS.map((n) => `${PROJECT}_${n}`)];
+// Spec 039 design 11: one network per personal host and per its supervisor (the red-team prt under profile isolation).
+export const PERSONAL_NETWORKS = ['kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup'];
+export const INTERNAL_NETWORKS = [`${PROJECT}_app`, `${PROJECT}_kernel`, `${PROJECT}_connectors`, `${PROJECT}_sso`, `${PROJECT}_archive`, ...PLUGIN_NETWORKS.map((n) => `${PROJECT}_${n}`), ...PERSONAL_NETWORKS.map((n) => `${PROJECT}_${n}`)];
 
 /** `guling-model-gateway-1` → `model-gateway`. */
 export const serviceOf = (container: string) => container.replace(new RegExp(`^${PROJECT}-`), '').replace(/-\d+$/, '');
@@ -73,13 +75,19 @@ async function listNetworks(): Promise<NetworkInfo[]> {
 export const SERVICE_NETWORKS: Record<string, string[]> = {
   edge: ['app', 'edge', 'sso'],
   'dev-ports': ['app', 'devports', 'archive'],
-  'model-gateway': ['app', 'egress', 'kernel', 'kernel-np'],
-  server: ['app', 'kernel', 'sso', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup'],
-  'data-plane': ['app', 'connectors', 'kernel', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup'],
+  'model-gateway': ['app', 'egress', 'kernel', 'kernel-np', 'kernel-p1', 'kernel-p2', 'kernel-prt'],
+  server: ['app', 'kernel', 'sso', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup'],
+  'data-plane': ['app', 'connectors', 'kernel', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt'],
   'runtime-dsh': ['kernel'],
   // Spec 038: the nonprod host only on kernel-np; each runner and each supervisor only on its own network.
   'runtime-dsh-np': ['kernel-np'],
   'runtime-dsh-np-sup': ['runtime-dsh-np-sup'],
+  'runtime-dsh-p1': ['kernel-p1'],
+  'runtime-dsh-p2': ['kernel-p2'],
+  'runtime-dsh-prt': ['kernel-prt'],
+  'runtime-dsh-p1-sup': ['runtime-dsh-p1-sup'],
+  'runtime-dsh-p2-sup': ['runtime-dsh-p2-sup'],
+  'runtime-dsh-prt-sup': ['runtime-dsh-prt-sup'],
   'plugin-runner-t1': ['plugin-t1'],
   'plugin-runner-t2': ['plugin-t2'],
   'plugin-runner-p1': ['plugin-p1'],
@@ -290,7 +298,7 @@ const pemBody = (pem: string) => pem.split('\n').filter((l) => !l.startsWith('--
 
 export function deploymentSecrets(env: Record<string, string>, secretsDir: string, fromOpenBao: { name: string; value: string }[] = []): SecretValue[] {
   // .env (local custody copy), retired values included: they must never show up either (spec 019 AC11).
-  const keys = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET', 'DEMO_ADMIN_PASSWORD', 'HANDLE_MASTER_KEY', 'MODEL_TOKEN_KEY', 'OIDC_DEMO_CLIENT_SECRET', 'OIDC_STATE_KEY', 'OIDC_SUBJECT_KEY', 'SSO_DEMO_PASSWORD', 'SSO_STRANGER_PASSWORD', 'ARCHIVE_S3_SECRET_KEY'];
+  const keys = ['PG_OWNER_PASSWORD', 'PG_APP_PASSWORD', 'VALKEY_PASSWORD', 'BAO_ROOT_TOKEN', 'S3_SECRET_KEY', 'GULING_TOKEN_SECRET', 'RUNTIME_HOST_SECRET', 'DEMO_ADMIN_PASSWORD', 'HANDLE_MASTER_KEY', 'MODEL_TOKEN_KEY', 'OIDC_DEMO_CLIENT_SECRET', 'OIDC_STATE_KEY', 'OIDC_SUBJECT_KEY', 'SSO_DEMO_PASSWORD', 'SSO_STRANGER_PASSWORD', 'ARCHIVE_S3_SECRET_KEY', 'RUNTIME_HOST_SECRET_NP', 'RUNTIME_HOST_SECRET_P1', 'RUNTIME_HOST_SECRET_P2', 'RUNTIME_HOST_SECRET_PRT', 'VALKEY_STAMP_PASSWORD'];
   const list: SecretValue[] = keys.filter((k) => env[k]).map((k) => ({ name: k, value: env[k]! }));
   // Both service-token private keys must be there (review 3.6 L1): a missing file must fail the check, not shrink the set.
   const files = readdirSync(secretsDir).filter((f) => f.endsWith('_signing_key'));

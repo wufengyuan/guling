@@ -37,6 +37,10 @@ import {
   TodoNotifier,
   WebSessionService,
   WorkspaceService,
+  HostInstructionFs,
+  NoThirdPartyContent,
+  PERSONAL_WORKSPACE_ROOT,
+  type PersonalHosts,
   routeKeyOf,
   spaceConfigOf,
   type ApprovalKind,
@@ -87,6 +91,9 @@ import {
   PgPresetStore,
   PgAssignmentStore,
   PgPluginStore,
+  PgPersonalStore,
+  PgTurnMarkers,
+  allTenantIds,
   type DbConfig,
 } from '@guling/db';
 import { FileDekWrapper, FileTenantHmac } from '@guling/secrets';
@@ -95,6 +102,7 @@ import { launchRemote, listRemote, relaunchRemote } from '@guling/runtime-launch
 import type { OidcConfig } from './config.ts';
 import type { ServerDeps } from './context.ts';
 import { OpenIdClientAdapter } from './oidc-client.ts';
+import { HttpPersonalHosts, type PersonalHostEntry } from './personal-hosts.ts';
 import { DataPlanePluginCatalog, HttpRunnerControl } from './plugins.ts';
 
 export { CREDENTIAL_HEADER } from './context.ts';
@@ -210,6 +218,27 @@ export interface RuntimeConfig {
   fs?: WorkspaceFs;
   /** Connector plugins (spec 038 design 4); absent = no runners (plugin features 503 plugins-unavailable). */
   plugins?: PluginsRuntime;
+  /** Personal runtime hosts (spec 039); absent = 503 personal-unavailable (the test runner keeps shared instances). */
+  personal?: PersonalRuntime;
+}
+
+export interface PersonalRuntime {
+  hosts: PersonalHostEntry[];
+  startTimeoutMs: number;
+  tenantMaxDefault: number;
+  diskQuotaDefaultMiB: number;
+  allowDevForm: boolean;
+  /** Tests replace the HTTP client and the sandbox's loopback forwarders (no sandbox in the test runner). */
+  client?: PersonalHosts;
+  loopback?: { modelGatewayUrl: string; toolBusUrl: string };
+}
+
+/** `GET /internal/v1/spaces/{id}/data-profile` (spec 039 design 8); any failure counts as "involves patient data". */
+async function dataProfileInvolves(baseUrl: string, signer: Ed25519TokenSigner, tenantId: string, spaceId: string): Promise<boolean> {
+  const token = signer.sign({ sub: 'guling-server', aud: 'guling-data-plane', typ: 'internal', jti: crypto.randomUUID(), tenantId }, 60);
+  const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/internal/v1/spaces/${spaceId}/data-profile`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) });
+  if (res.status !== 200) return true;
+  return ((await res.json()) as { involvesPatientData?: unknown }).involvesPatientData !== false;
 }
 
 export interface PluginsRuntime {
@@ -253,8 +282,9 @@ export function dshRegistry(config: RuntimeConfig, log: (event: Record<string, u
   const usable = (v: string) => supported.has(v) || config.adapterFor !== undefined;
   return {
     resolve(version, hostClass: HostClass = 'production') {
-      // No fallback between classes (ADR-0043): a version without a nonprod host has no nonprod binding.
-      const host = hostClass === 'nonprod' ? config.nonprod?.hosts[version] : config.hosts[version];
+      // No fallback between classes (ADR-0043): a version without a nonprod host has no nonprod binding; a personal
+      // binding needs a personal host of that version (spec 039).
+      const host = hostClass === 'nonprod' ? config.nonprod?.hosts[version] : hostClass === 'personal' ? config.personal?.hosts.find((h) => h.kernelVersion === version)?.hostId : config.hosts[version];
       if (host === undefined || !usable(version)) return undefined;
       let adapter = adapters.get(version);
       if (adapter === undefined) {
@@ -395,6 +425,8 @@ export function composeServices(
   const kernels = dshRegistry(runtime, log);
   // Each instance gets its own model gateway credential, delivered in its launch plan (spec 013 AC2).
   const instanceStore = new PgInstanceStore(db);
+  const personalStore = runtime.personal === undefined ? undefined : new PgPersonalStore(db);
+  const personalHosts = runtime.personal === undefined ? undefined : (runtime.personal.client ?? new HttpPersonalHosts(runtime.personal.hosts));
   const pool = new RuntimePool(
     {
       store: instanceStore,
@@ -403,8 +435,12 @@ export function composeServices(
       instanceSecrets: instanceModelSecrets(runtime.modelTokens, instanceStore),
       // R92: every nonprod host is watched by runtime-dsh-np-sup (one nonprod host per deployment in v1).
       supervisors: new Map(Object.values(runtime.nonprod?.hosts ?? {}).map((host) => [host, runtime.nonprod!.supervisor])),
+      ...(personalHosts === undefined || personalStore === undefined ? {} : { personalHosts, personalStore, executableContent: new NoThirdPartyContent() }),
     },
     {
+      ...(runtime.personal === undefined
+        ? {}
+        : { ...(runtime.personal.loopback === undefined ? {} : { personalModelGatewayUrl: runtime.personal.loopback.modelGatewayUrl }), personalStartTimeoutMs: runtime.personal.startTimeoutMs, personalTenantMaxDefault: runtime.personal.tenantMaxDefault, personalDiskQuotaDefaultMiB: runtime.personal.diskQuotaDefaultMiB, personalAllowDevForm: runtime.personal.allowDevForm }),
       ...(runtime.presets?.trialMaxInstances !== undefined ? { trialMaxInstances: runtime.presets.trialMaxInstances } : {}),
       ...(runtime.presets?.trialIdleMinutes !== undefined ? { trialIdleMs: runtime.presets.trialIdleMinutes * 60_000 } : {}),
       ...(runtime.launchTimeoutMs !== undefined ? { launchTimeoutMs: runtime.launchTimeoutMs } : {}),
@@ -461,6 +497,21 @@ export function composeServices(
       toolBusUrl: runtime.toolBusUrl,
       ...(runtime.nonprod === undefined ? {} : { toolBusUrlNonprod: runtime.nonprod.toolBusUrl }),
       ...(runtime.presets?.trialSessionTtlHours !== undefined ? { trialSessionTtlHours: runtime.presets.trialSessionTtlHours } : {}),
+      // Spec 039: interactive sessions on personal instances; none configured → 503 (the test runner keeps shared ones).
+      ...(runtime.personal !== undefined
+        ? {
+            personal: {
+              workspace: () => {
+                const fs = new HostInstructionFs(PERSONAL_WORKSPACE_ROOT);
+                return { fs, workspace: new WorkspaceService(PERSONAL_WORKSPACE_ROOT, fs, instructionStore, { log, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) }) };
+              },
+              executable: new NoThirdPartyContent(),
+              involvesPatientData: (tenantId: string, spaceId: string) => dataProfileInvolves(runtime.dataPlaneInternalUrl, signer, tenantId, spaceId),
+              turns: new PgTurnMarkers(db),
+              toolBusUrl: runtime.personal.loopback?.toolBusUrl ?? 'http://127.0.0.1:18081/mcp',
+            },
+          }
+        : process.env.NODE_ENV === 'test' ? {} : { personal: 'unavailable' as const }),
     },
   });
   // Spec 036: presets. Session creation resolves them; the preset service closes sessions through the session service.
@@ -625,7 +676,35 @@ export function composeServices(
       instructions: new InstructionService(instructionStore, { audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
       audit,
       console: new ConsoleService({ configs: new PgSpaceConfigStore(db), models: new PgModelCatalogStore(db), auditQuery: new PgAuditQueryStore(db), audit, tx, auditors: directory }),
-      runtime: { pool, reconcileTenantRoutes, kernels: () => ({ production: kernels.productionVersion(), versions: kernels.versions() }) },
+      runtime: {
+        pool,
+        reconcileTenantRoutes,
+        kernels: () => ({ production: kernels.productionVersion(), versions: kernels.versions() }),
+        ...(personalStore === undefined
+          ? {}
+          : {
+              personal: {
+                store: personalStore,
+                defaults: { tenantMax: runtime.personal!.tenantMaxDefault },
+                clearTurnMarkers: () => new PgTurnMarkers(db).clearAll(),
+                maintain: async () => {
+                  // Design "审计": the idle-stop audit first; a failure keeps the instance running (and alerts).
+                  await pool.stopIdlePersonal(async (tenantId, instanceId, event) => audit.record({ type: event, tenantId, actor: 'system', target: instanceId, after: { instanceId, class: 'personal', by: 'system' } }));
+                  // REQ-SES-009: an instance whose last session row was deleted loses its data and its row.
+                  for (const tenantId of await allTenantIds(db)) {
+                    for (const o of await personalStore.withoutSessions(tenantId)) {
+                      try {
+                        await pool.removePersonalData(tenantId, o.id, o.hostId);
+                        await personalStore.remove(tenantId, o.id);
+                      } catch (error) {
+                        log({ level: 'warn', event: 'instance.retention-cleanup-failed', tenantId, instanceId: o.id, error: String(error).slice(0, 200) });
+                      }
+                    }
+                  }
+                },
+              },
+            }),
+      },
       internalVerifier: Ed25519TokenSigner.fromPem(DATA_PLANE_KID, undefined, runtime.dataPlanePublicKeyPem),
       access: { grants, breakGlass, todo, spaceConfig: async (tenantId, spaceId) => (await spaceConfigs.read(tenantId, spaceId))?.raw },
       archive: {

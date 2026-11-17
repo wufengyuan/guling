@@ -2,10 +2,12 @@
 // Model gateway entry point (spec 013, ADR-0020). Listens on the kernel network address only; the only service on the
 // egress network. Every configuration error refuses to start.
 import { MODEL_TOKEN_KEY, ModelGatewayService, ModelKeySource, compileFormats } from '@guling/core';
-import { Database, PgAuditSink, PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from '@guling/db';
+import { Database, PgAuditSink, PgHostRegistry, PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from '@guling/db';
+import { CachedHostRegistry, personalListenerConfig, ValkeyNonceStore, type PersonalListenerConfig } from '@guling/relay-stamp';
 import { connectSecrets, RefreshingKeySet } from '@guling/secrets';
 import { listenGateway, type Backends, type Listening } from './http.ts';
 import { ListenerGuard, PgInstanceClassSource } from './listener-class.ts';
+import { listenPersonal } from './personal.ts';
 
 const env = process.env;
 const log = (e: Record<string, unknown>) => console.log(JSON.stringify({ time: new Date().toISOString(), ...e }));
@@ -21,6 +23,13 @@ const json = (name: string, fallback?: string): unknown => {
   }
 };
 
+// Spec 039 design 7: personal listeners (mTLS + relay stamps). Checked before anything else starts.
+let personal: PersonalListenerConfig | undefined;
+try {
+  personal = personalListenerConfig(env, 'MODEL_GATEWAY_HOSTS_P', 'MODEL_GATEWAY_PORT_P', 8093);
+} catch (error) {
+  fail(String((error as Error).message));
+}
 // Spec 019: every secret comes from OpenBao (AppRole bound to this service's address); none is mounted as a file.
 const secrets = await connectSecrets(env, log);
 // guling-model-token public keys only (the gateway can verify, never sign), replaced as a whole every 60 s.
@@ -86,6 +95,12 @@ const npHost = env.MODEL_GATEWAY_HOST_NP;
 if (npHost !== undefined && (npHost === '' || npHost === (env.MODEL_GATEWAY_HOST ?? '127.0.0.1'))) fail('MODEL_GATEWAY_HOST_NP must be the kernel-np address, different from MODEL_GATEWAY_HOST');
 const listeners: Listening[] = [await listenGateway(svc, backends as Backends, port, env.MODEL_GATEWAY_HOST ?? '127.0.0.1', log, { guard: new ListenerGuard('production', classes, { log }) })];
 if (npHost !== undefined) listeners.push(await listenGateway(svc, backends as Backends, port, npHost, log, { guard: new ListenerGuard('nonprod', classes, { log }) }));
+if (personal !== undefined) {
+  const registry = new CachedHostRegistry(new PgHostRegistry(db));
+  const nonces = new ValkeyNonceStore(personal.valkey);
+  const guard = new ListenerGuard('personal', classes, { log });
+  for (const host of personal.bind) listeners.push(await listenPersonal(svc, backends as Backends, { host, port: personal.port, tls: personal.tls, hosts: personal.hosts, registry, nonces, audit: new PgAuditSink(db), guard, log }));
+}
 log({ event: 'model-gateway.ready', urls: listeners.map((l) => l.url), backends: Object.keys(backends) });
 const shutdown = () => void Promise.all(listeners.map((l) => l.close())).then(() => db.close()).then(() => process.exit(0));
 process.on('SIGTERM', shutdown);

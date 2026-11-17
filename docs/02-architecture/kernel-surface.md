@@ -79,6 +79,9 @@ DSH 自带 Web 界面与实例 token、SDK 驱动、DSH 进程内子 agent、内
 | stdio MCP 行中相对的 `command` / `args` / `cwd` 按 DSH 进程的工作目录解析，与包位置、会话 cwd 无关；可移植的 stdio 行须用 `!!js` 的 `createRequire(baseUrl)` | 数据插件的数据 MCP 服务器按数据声明中的启动定义启动，从不求值组合包中的行（ADR-0046） | PX-E9 |
 | 装进 profile 的组合包能在运行时解析 `import '@deepseek-ai/dsh-tools'` | 兼容性样例集按此编写；与早期调研 P1 / P2 的结论不同 | PX 兼容样例（`experiments/px-gates/compat.ts`） |
 | 失败的 `dsh plugin add` 不恢复 profile 的 `package.json`，留下未选中的依赖；pnpm 对 500 与完整性失败各重试约 140 s | 任一准备命令失败即丢弃 profile 从空重新准备；重试次数在准备沙箱 HOME 的 pnpm 配置中设定 | PX-E4、PX-E11 |
+| 个人实例（规格 039，步骤 9.1）：DSH 由沙箱内的转发器 `/opt/guling/forwarder.ts` 以 `GULING_EXEC` 启动（启动器根据类型化参数生成，入口与参数对照与空间实例相同的 `ALLOWED_*`）；`${INSTANCE_ROOT}` 映射为 `/inst`，方言的 `launch` 段与 ADR-0014 基线 patch 不变，patch 文件写入 `/inst/profile`（只读）；模型网关与工具总线经回环转发器 `127.0.0.1:18080` / `18081` 到中继 | 不新增 DSH 接触面；契约用例 `REQ-KER-005 ACP initialize 的 clientCapabilities 为空` 与 `REQ-SES-010 DSH 在回合门控下正常建会话、恢复与关闭`、镜像检查 `pnpm runtime-personal:image:check` 锁定 | 规格 039 T007、T013 |
+| 个人宿主的启动器只建、只挂载方言 `launch` 段中的目录名 `home`、`dsh-home`、`agents-home` 与启动目录 `launch`（`PersonalLaunch.dirs` / `stateDirs` / `launchDir`，固定允许清单）；重启时只保留 `stateDirs`（今天为 `dsh-home`） | 升级时复核：方言的 `dirs`、`stateDirs`、`launchDir` 若改名或新增，须同步启动器允许清单（`apps/runtime-host/src/launcher-protocol.ts`）与沙箱根中预建的挂载点，否则个人实例启动被拒（`launch-invalid`）；`pnpm runtime-personal:image:check` 与红队套件会暴露 | 规格 039 内核边界审查 2 |
+| DSH 0.2.2 的 MCP 客户端在 `initialize` 之前先发 `server/discover`；个人监听的回合门控不在允许清单中放行它（409），DSH 随即回退到 `initialize`，会话、工具调用、恢复与关闭不受影响 | 升级时复核：若某版本不再回退，须在门控允许清单中显式加入该方法并经安全审查 | 规格 039 T013 |
 
 ## 待同步（注记）
 

@@ -7,7 +7,8 @@
     "pg": "8.16.3",
     "@guling/db": "workspace:*",
     "@guling/core": "workspace:*",
-    "@guling/crypto": "workspace:*"
+    "@guling/crypto": "workspace:*",
+    "@guling/relay-stamp": "workspace:*"
   },
   "devDependencies": {
     "@types/pg": "8.15.5"

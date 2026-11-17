@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EXPECTED_SANDBOX_CGROUP, SANDBOX_NODE_ARGS, SANDBOX_ROOTFS, ociSpec } from '../src/oci.ts';
-import { CHOOM_PATH, RUNSC_PATH, deleteArgs, killArgs, listArgs, runCommand, runscGlobalFlags } from '../src/runsc-args.ts';
+import { CHOOM_PATH, RUNSC_PATH, deleteArgs, killArgs, listArgs, runCommand, runscGlobalFlags } from '@guling/gvisor';
 
 const ID = 'c0123456789abcdef';
 type Mount = { destination: string; type: string; source: string; options?: string[] };

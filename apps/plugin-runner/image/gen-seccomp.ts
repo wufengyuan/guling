@@ -18,6 +18,8 @@ export const MOBY_PROFILE = {
 
 /** Capabilities the runner keeps (design 3: E1 found these 4 to be the minimum for `runsc run`). */
 export const RUNNER_CAPS = ['CAP_SYS_ADMIN', 'CAP_SETUID', 'CAP_SETGID', 'CAP_SYS_CHROOT'] as const;
+/** Spec 039 design 11: the personal host launcher keeps 6 (T001: no syscall beyond the runner's set is needed). */
+export const LAUNCHER_CAPS = [...RUNNER_CAPS, 'CAP_CHOWN', 'CAP_DAC_OVERRIDE'] as const;
 
 /** Spec 034 design 4.1 (C1) explicit deny list. `ptrace` is the documented exception, allowed only per request. */
 export const EXPLICIT_DENY = [
@@ -65,8 +67,7 @@ export interface SeccompProfile {
   syscalls: SeccompRule[];
 }
 
-export function generateProfile(moby: { archMap: unknown; syscalls: MobyRule[] }): SeccompProfile {
-  const caps: readonly string[] = RUNNER_CAPS;
+export function generateProfile(moby: { archMap: unknown; syscalls: MobyRule[] }, caps: readonly string[] = RUNNER_CAPS): SeccompProfile {
   const deny = new Set<string>(EXPLICIT_DENY);
   const rules: SeccompRule[] = [];
   for (const r of moby.syscalls) {
@@ -98,6 +99,8 @@ export const render = (profile: SeccompProfile) => `${JSON.stringify(profile, nu
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '../../..');
 export const PROFILE_PATHS = [join(HERE, 'seccomp-plugin-runner.json'), join(ROOT, 'deploy/compose/seccomp/plugin-runner.json')];
+/** Spec 039 T009: the personal host profile, same generator with the launcher's 6 capabilities. */
+export const PERSONAL_PROFILE_PATH = join(ROOT, 'deploy/compose/seccomp/runtime-personal.json');
 
 async function mobyProfile(): Promise<string> {
   const cache = join(ROOT, '.tmp/plugin-runner/moby-seccomp-default.json');
@@ -115,17 +118,20 @@ async function mobyProfile(): Promise<string> {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const out = render(generateProfile(JSON.parse(await mobyProfile()) as { archMap: unknown; syscalls: MobyRule[] }));
+  const moby = JSON.parse(await mobyProfile()) as { archMap: unknown; syscalls: MobyRule[] };
+  const out = render(generateProfile(moby));
+  const personal = render(generateProfile(moby, LAUNCHER_CAPS));
+  const targets: [string, string][] = [...PROFILE_PATHS.map((p): [string, string] => [p, out]), [PERSONAL_PROFILE_PATH, personal]];
   if (process.argv.includes('--check')) {
-    const stale = PROFILE_PATHS.filter((p) => !existsSync(p) || readFileSync(p, 'utf8') !== out);
+    const stale = targets.filter(([p, text]) => !existsSync(p) || readFileSync(p, 'utf8') !== text).map(([p]) => p);
     if (stale.length > 0) {
       console.error(`seccomp profile out of date: ${stale.join(', ')} (run node apps/plugin-runner/image/gen-seccomp.ts)`);
       process.exit(1);
     }
   } else {
-    for (const p of PROFILE_PATHS) {
+    for (const [p, text] of targets) {
       mkdirSync(dirname(p), { recursive: true });
-      writeFileSync(p, out);
+      writeFileSync(p, text);
     }
   }
   const allowed = new Set(JSON.parse(out).syscalls.filter((r: SeccompRule) => r.action === 'SCMP_ACT_ALLOW').flatMap((r: SeccompRule) => r.names));

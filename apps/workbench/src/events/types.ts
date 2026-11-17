@@ -4,6 +4,7 @@
 
 export const EVENT_TYPES = [
   'session.started',
+  'session.domain-only',
   'user.message',
   'message.delta',
   'thought.delta',
@@ -33,6 +34,7 @@ type ApprovalOutcome = 'answered' | 'approved' | 'rejected' | 'expired';
 
 export interface Payloads {
   'session.started': { purpose?: string };
+  'session.domain-only': { domainOnly: boolean };
   'user.message': { text: string; origin?: 'approval' };
   'message.delta': { text: string };
   'thought.delta': { text: string };

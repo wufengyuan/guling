@@ -10,17 +10,17 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Ed25519TokenSigner } from '@guling/crypto';
-import { CGROUP_ROOT, SANDBOX_PARENT, delegateCgroups, parseRootLimitsMode } from './cgroup.ts';
+import { CGROUP_ROOT, SANDBOX_PARENT, delegateCgroups, parseRootLimitsMode } from '@guling/gvisor';
 import { createControlServer } from './control.ts';
-import { checkHardening } from './hardening.ts';
+import { checkHardening } from '@guling/gvisor';
 import { EXIT_CONFIG, KeyFileError, parseKeyCheckMode, readKeyFile } from './keyfile.ts';
 import { createMcpServer } from './mcp.ts';
 import { LIMIT_FILES } from './supervisor.ts';
 import { EXPECTED_SANDBOX_CGROUP } from './oci.ts';
 import { Runner, type RunnerClass } from './runner.ts';
-import { listArgs, RUNSC_PATH } from './runsc-args.ts';
+import { listArgs, RUNSC_PATH } from '@guling/gvisor';
 import { SandboxRunner } from './sandbox.ts';
-import { runscSelfCheck } from './selfcheck.ts';
+import { runscSelfCheck } from '@guling/gvisor';
 import { startupSandboxStatus } from './startup.ts';
 
 const env = process.env;
@@ -170,6 +170,7 @@ async function selfCheck(): Promise<{ ok: boolean; problems: string[] }> {
     runscVersion: async () => (await runsc(['--version'])).stdout,
     lockedVersion: manifest.gvisorVersion,
     expectedRoot: manifest.topLevel,
+    expectedCgroup: EXPECTED_SANDBOX_CGROUP,
     run: (request, options) => sandbox.run(request, options),
     readSandboxCgroup,
   });

@@ -1,0 +1,13 @@
+{
+  "comment": "SHA-512 of every extracted file (runsc and gvisor-bin/*), per architecture, recorded from the signature- and SHA-512-verified .deb (spec 039 security review M3). The plugin runner's gvisor stage, the personal host image stage and the personal launcher at start compare against these; an architecture without an entry fails closed (amd64: record on the first amd64 build, review the diff).",
+  "arm64": [
+    "627552b5368d51a576c4a571fc2a6584524bf700c9c094a9d7103fef32125b1b8c04327cf8779238608ccd16e569ef1671d16ec353fb1b18d9d76560352cf803  gvisor-bin/checkpointgofer",
+    "6a7a82e9c566eb7e5dd1181fc2eede3016b7fadc1ae0dcbb6654818902485a60f31e655cfba484bde0c87383df7e898ff7c60102d8b728176fe77b1cc2af86ba  gvisor-bin/gvisor-proc-umounter",
+    "8c17c3e4a2875d1c91a2639442f621089129ccd059e76587778f3116f701040b6093928bda3f0474b3e337495db32a299efd2504550231ac121b9398ad5b79f3  gvisor-bin/gvisor-sentry-prewarmer",
+    "509e31aee5388e8874010e11ea2919b9197f8e12d2836c493c1438249ac3eb1ab22999957dd62863acc3f96547d7001ff099df20f0d4a0152ab093e7b21a855a  gvisor-bin/gvisor_sentry",
+    "f778f0d838baf73f33377c64a1358991b3711af07fe60f7f0ec02bfcf7c9b4011e71b9596633be24991798fa26ec16f526bea0f250ff0786f38cb7a45451cfc4  gvisor-bin/runsc-fd-parking",
+    "c845bc785f459d56649986d5e692be764fdb1ffa540a44c4ac334a645d277ce17fd3a7cfd81434e82fd1101a12624b28e63b91dac9802f71b77d3cbfaa9546e7  gvisor-bin/runsc-metric-server",
+    "d289a5801a88b2c4e94c9b1259f3fc9c957abc56126ad2125426bc358d47fa34fd90ed1bf43e6437e40dace4f210f39473eff96a6f7633b19b6994d4669f0288  runsc"
+  ],
+  "version": "release-20261102.0"
+}

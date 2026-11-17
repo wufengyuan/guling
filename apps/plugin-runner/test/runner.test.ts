@@ -9,14 +9,14 @@ import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { bundleHash } from '@guling/core';
 import { Ed25519TokenSigner } from '@guling/crypto';
-import { delegateCgroups, parseRootLimitsMode, type CgroupOps } from '../src/cgroup.ts';
+import { delegateCgroups, parseRootLimitsMode, type CgroupOps } from '@guling/gvisor';
 import { createControlServer } from '../src/control.ts';
-import { checkHardening, RUNNER_CAP_MASK } from '../src/hardening.ts';
+import { checkHardening, RUNNER_CAP_MASK } from '@guling/gvisor';
 import { EXIT_CONFIG, KEY_OPEN_FLAGS, KeyFileError, parseKeyCheckMode, readKeyFile, type KeyFs } from '../src/keyfile.ts';
 import { createMcpServer, verifyRunnerToken } from '../src/mcp.ts';
-import { checkResidue, HELPER_WAIT_MS, KILL_HELPER_SOURCE, runKillHelper } from '../src/residue.ts';
+import { checkResidue, HELPER_WAIT_MS, KILL_HELPER_SOURCE, runKillHelper } from '@guling/gvisor';
 import { Runner } from '../src/runner.ts';
-import { CHOOM_PATH, RUNSC_PATH } from '../src/runsc-args.ts';
+import { CHOOM_PATH, RUNSC_PATH } from '@guling/gvisor';
 import { CALL_TIMEOUT_MS, OUTPUT_LIMIT_BYTES, SandboxRunner, type SandboxDeps } from '../src/sandbox.ts';
 import { startupSandboxStatus } from '../src/startup.ts';
 

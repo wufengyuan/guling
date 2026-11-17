@@ -55,6 +55,8 @@
     "plugin:try": "node tools/plugin/src/cli.ts try",
     "plugin:pack": "node tools/plugin/src/cli.ts pack",
     "plugin-runner:image:check": "node apps/plugin-runner/image/check.ts",
+    "runtime-personal:image:check": "node apps/runtime-host/image/check.ts",
+    "bench:personal": "node tools/stack/src/bench-personal.ts",
     "stack:fault": "node tools/stack/src/cli.ts fault"
   },
   "devDependencies": {

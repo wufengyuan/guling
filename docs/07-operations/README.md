@@ -237,6 +237,18 @@ pnpm audit:ack --tenant <租户代码> --archive <序号> --objects-file <文件
 - **试跑池**：试跑会话只在非生产运行时宿主 `runtime-dsh-np` 的实例（`kernel_instances.trial = true`）上运行，见下节"连接器插件"；没有配置非生产宿主时试跑一律 503 `trial-unavailable`。实例空闲即停止并删除其目录。
 - **告警**：`preset.over-budget`（链上说明超过内核预算减余量：精简空间 / 租户说明或 preset）、`preset.render-blocked`（已发布说明未通过当前规则：停用或另发版本）、`preset.layer-mismatch`（同级目录中的说明文件与杂凑不符：检查工作目录卷）、`preset.retire-sweep-failed`、`tool.identity-mismatch`（实例与会话种类不一致：按实例失陷处置）。
 
+## 个人实例与个人运行时宿主（规格 039，步骤 9.1）
+
+- **形态**：交互会话一律在本成员、本空间、本用途的个人实例上（每个实例一个长驻 gVisor 沙箱，`runtime-dsh-p1` / `p2`），没有个人宿主时 503 `personal-unavailable`，不回退到共享实例。试跑会话仍在非生产宿主。本地 compose 以 `PERSONAL_ALLOW_DEV_FORM=1` 接受开发形态（Docker Desktop 没有用户命名空间、Yama 与 `nsdelegate`，每次启动告警 `personal.dev-form-allowed`）；生产形态的前提见 ADR-0044"生产与 Linux 前提"。
+- **租户设置**：控制台（或 `PUT /api/admin/tenant/personal-instances`）设置每租户上限（缺省 `PERSONAL_TENANT_MAX_DEFAULT` 8）、每成员上限（3）、空闲停止分钟（30）与数据配额（缺省 `PERSONAL_DISK_QUOTA_MIB_DEFAULT` 2048，开发形态由宿主截到 512）。修改写审计 `tenant.personal-settings-changed`。
+- **空闲与保留数据**：每 60 s 空闲循环停止没有回合、空闲达时长的实例（数据保留在宿主的 tmpfs，下次同键会话冷启动复用）；组合变化的实例在没有回合时以新参数重启。宿主数据预算（`HOST_DATA_BUDGET_MIB`）不足时按 LRU 驱逐同租户的保留数据（审计 `instance.data-evicted`，会话中断）。会话行全部被保留期清理删除后，实例数据随之删除。宿主重启、为他租户回收都会丢失其上的保留数据（R109）。
+- **固定与回收**：宿主按租户固定（`runtime_host_pins`），换租户必须先回收（`POST /host/recycle`，宿主进程退出、容器以码 70 重启、监督进程确认新实例且干净），每次启动都轮换标注密钥。回收前 `personal_host_release` 把原租户实例标为停止、数据不保留。
+- **证书与密钥**：开发 CA 与宿主 / 上游证书在 `deploy/compose/.generated/personal-tls/`（有效期 1 年，删除该目录后 `pnpm stack:up` 重新生成即轮换）；每个宿主的密钥（`.env` 本地保管副本，播种到 OpenBao `platform/server/runtime-host-p/<宿主 id>`）只由启动器读取，读取后以空 tmpfs 覆盖密钥目录。Valkey 的 `stamp` 用户（`VALKEY_STAMP_PASSWORD`）只能 `SET stamp:*`；Valkey 重启会丢失随机数（R110：生产须开启持久化或按宿主固定上游副本）。
+- **新增环境变量**：`RUNTIME_HOSTS_PERSONAL`、`RUNTIME_HOST_SUPERVISOR_PERSONAL`、`PERSONAL_HOSTS_MANIFEST`、`PERSONAL_START_TIMEOUT_MS`、`PERSONAL_TENANT_MAX_DEFAULT`、`PERSONAL_DISK_QUOTA_MIB_DEFAULT`、`PERSONAL_ALLOW_DEV_FORM`（server）；`MODEL_GATEWAY_HOSTS_P`、`MODEL_GATEWAY_PORT_P`、`MCP_HOSTS_P`、`MCP_PORT_P`、`PERSONAL_HOSTS`、`PERSONAL_TLS_{CA,CERT,KEY}_FILE`、`VALKEY_URL`、`VALKEY_STAMP_PASSWORD[_FILE]`（模型网关、数据平面）；个人宿主容器的变量。缺省值、范围与启动失败行为见下文"配置项"。
+- **多副本**：启动时的 `clear_all_turn_markers` 清除全部租户的回合标记，只适用于单个 server 进程；运行多个 server 副本之前必须重新设计（随 7.1）。
+- **检查**：`pnpm runtime-personal:image:check`（真实 runsc 上的宿主与沙箱镜像检查）、冒烟 `personalHostCheck` / `personalNetworkProbe` / `valkeyStampAcl` / `personalHostManifest`、红队 `pnpm test:isolation`（需 `COMPOSE_PROFILES=isolation pnpm stack:up`，见 `e2e/personal/redteam.isolation.test.ts`）、基准 `pnpm bench:personal`。
+- **告警**：`relay.refusal-alert`（单实例 1 分钟内拒绝 ≥ 20 次或走私类原因）、`model.stamp-rejected` / `tool.stamp-rejected`、`runtime.personal-host-restarted`、`launcher.residue`（宿主转入排空）、`instance.idle-stop-audit-failed`。
+
 ## 连接器插件与非生产运行时宿主（规格 038，步骤 6.4）
 
 - **开发者路径**：`pnpm plugin:new <名称>` → 编写 → `pnpm plugin:try <目录> <工具> '<JSON 参数>'` → `pnpm plugin:pack <目录>` → 工作台"Agent 工厂 → 插件"上传 `.gplugin.json` → 检查 → 开始试跑 → 声明并提交；控制台"插件"由非作者的空间负责人审阅全部源码后批准（空间没有其他在职负责人时由租户管理员兜底，审核人从不是作者）。批准后在角色白名单中写入 `<插件名>_<工具名>`，成员会话才能调用。
@@ -290,6 +302,12 @@ server（`apps/server`）主要环境变量。服务令牌私钥、data-plane �
 | `AUDIT_ARCHIVE_MAX_LAG_DAYS` | 控制台"归档滞后"阈值（默认 3） | 1–30，与 archiver 相同 |
 | `TRIAL_MAX_INSTANCES` / `TRIAL_IDLE_MINUTES` / `TRIAL_SESSION_TTL_HOURS` | 试跑池（ADR-0043；草稿 preset 与草稿插件的试跑）：同时存活的试跑实例数（配置了非生产运行时宿主 `RUNTIME_HOSTS_NONPROD` 时缺省 2，只约束该宿主；没有非生产宿主时为 0，试跑一律 503 `trial-unavailable`，从不回退到生产宿主）、空闲停止并删除状态目录的分钟数（默认 5）、试跑会话有效期（默认 24 小时） | 0–16 / 1–120 / 1–168，越界拒绝启动 |
 | `PRESET_BUDGET_MARGIN_BYTES` | preset 会话链上说明合计相对内核指令预算的余量（默认 4096；E1 实测内核开销 563 字节） | 1024–16384，越界拒绝启动 |
+| `RUNTIME_HOSTS_PERSONAL` / `RUNTIME_HOST_SUPERVISOR_PERSONAL` | server：个人宿主 `<宿主 id>=<版本>@<url>,…` 与各自的监督进程 `<宿主 id>=<url>,…`（规格 039；compose 缺省 p1、p2，红队宿主不放置） | 每个宿主都须有监督进程与 OpenBao 中的独有密钥 `platform/server/runtime-host-p/<宿主 id>`（≥ 16 字符，任意两个宿主或与其他宿主类别相同即拒绝启动）；地址须与 `RUNTIME_HOSTS`、`RUNTIME_HOSTS_NONPROD` 不重叠；不设置时交互会话一律 503 `personal-unavailable` |
+| `PERSONAL_HOSTS_MANIFEST` | server、模型网关、数据平面：`personal-hosts.json`（`stack:up` 按 profile 生成） | 有个人宿主时必填；server 的宿主列表须等于清单中可放置的宿主，网关与数据平面的 `PERSONAL_HOSTS` 须等于清单全部宿主，不一致即拒绝启动 |
+| `PERSONAL_START_TIMEOUT_MS` / `PERSONAL_TENANT_MAX_DEFAULT` / `PERSONAL_DISK_QUOTA_MIB_DEFAULT` | 冷启动上限（默认 30000）、租户未设置时的个人实例上限（默认 8）、数据配额（默认 2048 MiB，开发形态由宿主截到 512） | 5000–120000 / 1–1000 / 256–65536，越界拒绝启动 |
+| `PERSONAL_ALLOW_DEV_FORM` | 允许使用开发形态的个人宿主（只在本地 compose 设为 `1`，每次启动告警 `personal.dev-form-allowed`） | 只接受 `1` 或不设，其他值拒绝启动；生产不设置 |
+| `MODEL_GATEWAY_HOSTS_P` / `MODEL_GATEWAY_PORT_P`、`MCP_HOSTS_P` / `MCP_PORT_P` | 模型网关与数据平面的个人监听地址（每个个人网络一个）与端口（8093 / 8094） | 不设即不开个人监听；设置后 `PERSONAL_HOSTS`、`PERSONAL_HOSTS_MANIFEST`、`PERSONAL_TLS_{CA,CERT,KEY}_FILE`、`VALKEY_URL`（`redis://<主机>:<端口>`）与 `VALKEY_STAMP_PASSWORD[_FILE]` 缺一即拒绝启动 |
+| （个人宿主容器）`HOST_ID`、`MAX_INSTANCES`（4）、`HOST_DATA_BUDGET_MIB`（2048）、`DEV_QUOTA_CAP_MIB`（512）、`PERSONAL_FORM`、`RELAY_UPSTREAM_MODEL` / `RELAY_UPSTREAM_DP`、`RELAY_CONN_MAX`（16）、`HOST_SECRET_FILE`、`RELAY_TLS_{CA,CERT,KEY}_FILE` | 启动器与宿主进程（规格 039 第 3 节） | `HOST_ID` 格式不符即拒绝启动；密钥文件不可读即拒绝启动；`PERSONAL_FORM` 只能降低形态；自检、cgroup 委派或 gVisor 二进制核对不符时宿主报告 `sandbox: unavailable`、不接新实例 |
 
 data-plane（`apps/data-plane`）环境变量：
 
@@ -335,6 +353,6 @@ archiver（`apps/server/src/archiver-main.ts`，规格 018）环境变量。步�
 
 本地密钥文件（`deploy/compose/.generated/secrets/`，目录 0700，已忽略）只用于本地开发：步骤 4.3a 起服务只挂载其中的 AppRole 引导文件与 OpenBao CA，其余文件是不挂载的托管副本；生产平台密钥在 OpenBao 内生成。
 
-sim-model：`SIM_MODEL_DEBUG=1` 才开放 `/_sim/requests`（记录含提示词与密钥），只用于测试进程。
+sim-model：`SIM_MODEL_DEBUG=1` 才开放 `/_sim/requests`（记录含提示词与密钥），只用于测试进程；`NODE_ENV` 不是 `development` 或 `test` 时拒绝启动。
 
 数据存储：数据库数据盘须启用磁盘或卷加密（R12 的补偿措施，直到步骤 4.3b 列级加密落地）。valkey 口令当前仍在其启动参数中（没有应用使用 valkey；接入应用时迁入 OpenBao）。本地 compose 不加密，只能放合成数据。

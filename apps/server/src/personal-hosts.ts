@@ -1,0 +1,129 @@
+// HTTP client of the personal runtime hosts (spec 039 design 3.5, `docs/04-api/openapi/runtime-host.yaml`). Each host has
+// its own secret (no two equal, config.ts) and its own external supervisor. Typed launch parameters only; errors map to
+// PersonalHostError codes the pool understands (507 budget, 409 conflict, 503 unavailable, 400 invalid).
+import { PersonalHostError, type InstructionFile, type PersonalHostHealth, type PersonalHostInfo, type PersonalHosts, type PersonalLaunchSpec, type SupervisorClient } from '@guling/core';
+import type { StdioChannel } from '@guling/kernel-port';
+import { attachRemote } from '@guling/runtime-launcher';
+
+export interface PersonalHostEntry {
+  hostId: string;
+  kernelVersion: string;
+  url: string;
+  secret: string;
+  supervisor: SupervisorClient;
+}
+
+const codeOf = (status: number) => (status === 507 ? 'budget' : status === 409 ? 'conflict' : status === 404 ? 'not-found' : status === 400 ? 'invalid' : 'unavailable');
+
+export class HttpPersonalHosts implements PersonalHosts {
+  private readonly entries: Map<string, PersonalHostEntry>;
+  constructor(entries: readonly PersonalHostEntry[]) {
+    this.entries = new Map(entries.map((e) => [e.hostId, e]));
+  }
+  private entry(hostId: string): PersonalHostEntry {
+    const e = this.entries.get(hostId);
+    if (e === undefined) throw new PersonalHostError('unavailable', 'unknown personal host');
+    return e;
+  }
+  private async call(hostId: string, method: string, path: string, body?: unknown, timeoutMs = 30_000): Promise<Response> {
+    const e = this.entry(hostId);
+    return fetch(`${e.url}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${e.secret}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  }
+  private async fail(res: Response, what: string): Promise<never> {
+    const body = (await res.json().catch(() => ({}))) as { code?: string };
+    const reason = typeof body.code === 'string' ? body.code : undefined;
+    // Security review M2: a 409 keeps the host's own code; `exists` (the instance id is in use) is not a lost race.
+    const code = res.status === 409 && reason === 'exists' ? 'unavailable' : codeOf(res.status);
+    throw new PersonalHostError(code, `${what}: HTTP ${res.status} ${reason ?? ''}`.trim(), reason);
+  }
+
+  hosts(): PersonalHostInfo[] {
+    return [...this.entries.values()].map((e) => ({ hostId: e.hostId, kernelVersion: e.kernelVersion }));
+  }
+
+  async health(hostId: string): Promise<PersonalHostHealth> {
+    // Authenticated: only then does the host report its pinned tenant (security review L1).
+    const e = this.entry(hostId);
+    const res = await fetch(`${e.url}/healthz`, { headers: { authorization: `Bearer ${e.secret}` }, redirect: 'error', signal: AbortSignal.timeout(5_000) });
+    if (res.status !== 200) return this.fail(res, 'healthz');
+    const h = (await res.json()) as Record<string, unknown>;
+    if (h.class !== 'personal') throw new PersonalHostError('unavailable', 'host is not of class personal');
+    const checks = (h.checks ?? {}) as Record<string, unknown>;
+    return {
+      sandbox: h.sandbox === 'available' ? 'available' : 'unavailable',
+      form: h.form === 'production' ? 'production' : 'dev',
+      checks: { userns: checks.userns === true, yama: checks.yama === true, nsdelegate: checks.nsdelegate === true },
+      draining: h.draining !== false,
+      pinnedTenant: typeof h.pinnedTenant === 'string' ? h.pinnedTenant : null,
+      ...(typeof h.stampKeyId === 'string' ? { stampKeyId: h.stampKeyId } : {}),
+      ...(typeof h.stampPublicKey === 'string' ? { stampPublicKey: h.stampPublicKey } : {}),
+      instances: typeof h.instances === 'number' ? h.instances : Number.POSITIVE_INFINITY,
+    };
+  }
+
+  async pin(hostId: string, tenantId: string): Promise<{ stampKeyId: string; stampPublicKey: string }> {
+    const res = await this.call(hostId, 'POST', '/host/pin', { tenantId }, 10_000);
+    if (res.status !== 200) return this.fail(res, 'pin');
+    const body = (await res.json()) as { tenantId?: unknown; stampKeyId?: unknown; stampPublicKey?: unknown };
+    if (body.tenantId !== tenantId || typeof body.stampKeyId !== 'string' || typeof body.stampPublicKey !== 'string') throw new PersonalHostError('unavailable', 'pin: malformed response');
+    return { stampKeyId: body.stampKeyId, stampPublicKey: body.stampPublicKey };
+  }
+
+  async recycle(hostId: string): Promise<void> {
+    const res = await this.call(hostId, 'POST', '/host/recycle', undefined, 10_000);
+    if (res.status !== 202) return this.fail(res, 'recycle');
+    await res.body?.cancel();
+  }
+
+  private async attach(hostId: string, instanceId: string, res: Response): Promise<StdioChannel> {
+    if (res.status !== 201) return this.fail(res, 'launch');
+    const e = this.entry(hostId);
+    return attachRemote({ baseUrl: e.url, secret: e.secret }, instanceId, res, { killQuery: '?keepData=1' });
+  }
+
+  async launch(hostId: string, spec: PersonalLaunchSpec): Promise<StdioChannel> {
+    return this.attach(hostId, spec.instanceId, await this.call(hostId, 'POST', '/instances', spec, 60_000));
+  }
+
+  async restart(hostId: string, instanceId: string, spec: PersonalLaunchSpec | undefined): Promise<StdioChannel> {
+    return this.attach(hostId, instanceId, await this.call(hostId, 'POST', `/instances/${encodeURIComponent(instanceId)}/restart`, spec, 60_000));
+  }
+
+  async remove(hostId: string, instanceId: string, keepData: boolean): Promise<void> {
+    const res = await this.call(hostId, 'DELETE', `/instances/${encodeURIComponent(instanceId)}?keepData=${keepData ? '1' : '0'}`);
+    if (!res.ok && res.status !== 404) return this.fail(res, 'remove');
+    await res.body?.cancel();
+  }
+
+  async removeRetained(hostId: string, instanceId: string): Promise<void> {
+    const res = await this.call(hostId, 'DELETE', `/instances/${encodeURIComponent(instanceId)}?keepData=0&onlyIfRetained=1`);
+    if (!res.ok && res.status !== 404) return this.fail(res, 'remove');
+    await res.body?.cancel();
+  }
+
+  async instructions(hostId: string, instanceId: string, files: InstructionFile[]): Promise<void> {
+    const res = await this.call(hostId, 'PUT', `/instances/${encodeURIComponent(instanceId)}/instructions`, { files });
+    if (res.status !== 204) return this.fail(res, 'instructions');
+    await res.body?.cancel();
+  }
+
+  async supervisor(hostId: string): Promise<{ instance: string; clean: boolean }> {
+    const v = await this.entry(hostId).supervisor.verify();
+    return { instance: v.runnerInstance, clean: v.clean };
+  }
+
+  async list(hostId: string): Promise<{ instanceId: string; dataRetained: boolean; memoryCurrentBytes?: number; dataUsedBytes?: number }[]> {
+    const res = await this.call(hostId, 'GET', '/instances', undefined, 10_000);
+    if (res.status !== 200) return this.fail(res, 'list');
+    return ((await res.json()) as { instanceId: string; dataRetained?: boolean; memoryCurrentBytes?: number; dataUsedBytes?: number }[]).map((i) => ({
+      instanceId: i.instanceId, dataRetained: i.dataRetained === true,
+      ...(i.memoryCurrentBytes === undefined ? {} : { memoryCurrentBytes: i.memoryCurrentBytes }), ...(i.dataUsedBytes === undefined ? {} : { dataUsedBytes: i.dataUsedBytes }),
+    }));
+  }
+}

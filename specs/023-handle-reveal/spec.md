@@ -356,3 +356,5 @@ roadmap-step: 4.11
 - 2026-11-15 安全复审：
   - AC2 改为严格方案：解析过任何输入句柄的调用与写执行结果都不登记披露（H1 残余）；
   - AC9 增加按令牌租户的预检限流（低）。
+
+- 2026-11-17（规格 039 实施）：迁移编号 `0023` 已被 `0023_personal_instances.sql` 占用；本规格恢复时取下一个空闲编号，并在 `auth_tool_context` 的重建中保留 0023 新增的列（`instance_class`、`host_id`、`domain_only`、`turn_active`）。

@@ -3,6 +3,7 @@
 // address, the internal API on the app network address.
 import { parseInternalDomains, startDekMaintenance } from '@guling/core';
 import { allTenantIds } from '@guling/db';
+import { personalListenerConfig, type PersonalListenerConfig } from '@guling/relay-stamp';
 import { connectSecrets, requiredSecret } from '@guling/secrets';
 import { composeDataPlane, parseHandleMasterKey } from './composition.ts';
 
@@ -18,6 +19,13 @@ function required(name: string): string {
   return v;
 }
 
+// Spec 039 design 8: personal MCP listeners; any missing or inconsistent item refuses to start.
+let mcpPersonal: PersonalListenerConfig | undefined;
+try {
+  mcpPersonal = personalListenerConfig(env, 'MCP_HOSTS_P', 'MCP_PORT_P', 8094);
+} catch (error) {
+  fail(String((error as Error).message));
+}
 let internalDomains: string[];
 try {
   internalDomains = parseInternalDomains(env.INTERNAL_DOMAINS);
@@ -76,6 +84,7 @@ const dp = composeDataPlane(
     internalDomains,
     envelope: { columns: secrets.dekWrapper('columns'), handles: secrets.dekWrapper('handles') },
     ...(plugins === undefined ? {} : { plugins }),
+    ...(mcpPersonal === undefined ? {} : { mcpPersonal }),
   },
   log,
 );

@@ -1,0 +1,10 @@
+{
+  "name": "@guling/relay-stamp",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "中继标注：格式、Ed25519 签名、上游核对与共享随机数存储（最小 RESP 客户端）（规格 039 第 6 节，ADR-0044）",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

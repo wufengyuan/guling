@@ -50,6 +50,40 @@ module.exports = {
       to: { path: ['^packages/kernel-dsh/', '^packages/runtime-launcher/', 'node_modules/@deepseek-ai/'] },
     },
     {
+      name: 'gvisor-pure',
+      comment: 'packages/gvisor 是纯模块：只依赖 Node 内置模块（规格 039 T004）',
+      severity: 'error',
+      from: { path: '^packages/gvisor/src/' },
+      to: { pathNot: ['^packages/gvisor/src/'], dependencyTypesNot: ['core'] },
+    },
+    {
+      name: 'relay-stamp-pure',
+      comment: 'packages/relay-stamp 只依赖 Node 内置模块（规格 039 T005：签名用 node:crypto，Valkey 客户端仓库内自写）',
+      severity: 'error',
+      from: { path: '^packages/relay-stamp/src/' },
+      to: { pathNot: ['^packages/relay-stamp/src/'], dependencyTypesNot: ['core'] },
+    },
+    {
+      name: 'runtime-host-not-plugin-runner',
+      comment: 'runtime-host 不依赖 plugin-runner；共用的 gVisor 模块在 packages/gvisor（规格 039）',
+      severity: 'error',
+      from: { path: '^apps/runtime-host/' },
+      to: { path: '^apps/plugin-runner/' },
+    },
+    {
+      name: 'relay-launcher-separate',
+      comment: '中继（宿主进程）与启动器互不依赖，只经 IPC 协议通信（规格 039 设计"依赖边界"）',
+      severity: 'error',
+      from: { path: '^apps/runtime-host/src/relay/' },
+      to: { path: '^apps/runtime-host/src/launcher/' },
+    },
+    {
+      name: 'launcher-relay-separate',
+      severity: 'error',
+      from: { path: '^apps/runtime-host/src/launcher/' },
+      to: { path: '^apps/runtime-host/src/(relay|personal)/' },
+    },
+    {
       name: 'runtime-host-kernel-agnostic',
       comment: 'runtime-host 只执行启动计划，不得引用 kernel-dsh 或任何 DSH 包（ADR-0009）',
       severity: 'error',
@@ -72,16 +106,17 @@ module.exports = {
       from: { path: '^apps/data-plane/src/' },
       // Allowlist (spec 010 design): anything else — other workspace packages or third-party libraries — is refused.
       to: {
-        pathNot: ['^apps/data-plane/src/', '^packages/(core|db|crypto|contracts|mcp-kit|secrets)/', 'node_modules/@modelcontextprotocol/sdk/'],
+        // relay-stamp: personal listener stamps and nonces (spec 039 design 6).
+        pathNot: ['^apps/data-plane/src/', '^packages/(core|db|crypto|contracts|mcp-kit|secrets|relay-stamp)/', 'node_modules/@modelcontextprotocol/sdk/'],
         dependencyTypesNot: ['core'],
       },
     },
     {
       name: 'model-gateway-boundaries',
-      comment: '模型网关只依赖领域、数据库与加密（规格 013）；不得引用 server、数据平面、连接器或内核',
+      comment: '模型网关只依赖领域、数据库、加密与中继标注（规格 013、039）；不得引用 server、数据平面、连接器或内核',
       severity: 'error',
       from: { path: '^apps/model-gateway/src/' },
-      to: { pathNot: ['^apps/model-gateway/src/', '^packages/(core|db|crypto|secrets)/'], dependencyTypesNot: ['core'] },
+      to: { pathNot: ['^apps/model-gateway/src/', '^packages/(core|db|crypto|secrets|relay-stamp)/'], dependencyTypesNot: ['core'] },
     },
     {
       name: 'connectors-boundaries',
@@ -144,7 +179,7 @@ module.exports = {
       severity: 'error',
       from: { path: '^apps/plugin-runner/(src|sandbox)/' },
       to: {
-        pathNot: ['^apps/plugin-runner/(src|sandbox)/', '^packages/(mcp-kit|core|crypto|contracts)/', 'node_modules/zod/'],
+        pathNot: ['^apps/plugin-runner/(src|sandbox)/', '^packages/(mcp-kit|core|crypto|contracts|gvisor)/', 'node_modules/zod/'],
         dependencyTypesNot: ['core'],
       },
     },

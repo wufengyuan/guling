@@ -31,12 +31,34 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * 回收非生产宿主（换租户前，规格 038 AC14）
-         * @description 只在 `HOST_CLASS=nonprod` 时启用，否则 404。没有运行中的实例时返回 202，随后宿主进程退出，由重启策略拉起；有实例时 409 `instances-running`。
+         * 回收非生产宿主或个人宿主（换租户前，规格 038 AC14、规格 039 第 3.6 节）
+         * @description 只在 `HOST_CLASS=nonprod` 或 `personal` 时启用，否则 404。个人宿主上有运行中实例或保留数据时 409 `instances-running`。没有运行中的实例时返回 202，随后宿主进程退出，由重启策略拉起；有实例时 409 `instances-running`。
          *     是否已重启、是否只剩基线进程，由 `runtime-dsh-np-sup` 的 `Verdict`（实例标识改变且 `clean`）确认，server 之后才为新租户启动实例。
          *
          */
         post: operations["recycleHost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/host/pin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 把个人宿主固定给一个租户（规格 039 第 3.6 节）
+         * @description 只在 `HOST_CLASS=personal` 时启用，否则 404。每次启动只接受一次，且只在宿主为空（没有运行中实例、也没有保留数据）时接受。
+         *     已固定 409 `already-pinned`；宿主不空 409 `host-not-empty`。响应带本次启动的标注密钥 id；公钥由 `GET /healthz` 读取。
+         *
+         */
+        post: operations["pinHost"];
         delete?: never;
         options?: never;
         head?: never;
@@ -56,6 +78,10 @@ export interface paths {
         /**
          * 按启动计划拉起内核实例
          * @description 宿主按启动策略（命令、入口脚本、参数、环境变量白名单）校验计划后启动进程；返回一次性 attach 令牌，只在本响应中出现。
+         *     个人宿主（`personal`）只接受 `PersonalLaunch`：宿主进程起中继后请启动器 `create` 与 `start`。错误码：400 `launch-invalid`，
+         *     409 `host-pinned-elsewhere`（租户不是固定租户或尚未固定），503 `sandbox-unavailable`（自检不符或宿主在排空），
+         *     507 `data-budget-exceeded`（宿主数据预算不足，由 server 驱逐保留数据后重试）。
+         *
          */
         post: operations["createInstance"];
         delete?: never;
@@ -76,7 +102,10 @@ export interface paths {
         post?: never;
         /**
          * 终止并移除实例
-         * @description 先关闭 stdin，宽限后 SIGTERM / SIGKILL，并删除实例目录。
+         * @description 先关闭 stdin，宽限后 SIGTERM / SIGKILL，并删除实例目录。个人宿主：关闭中继后请启动器 `stop`（`runsc kill` + `delete`，删除 cgroup）；
+         *     `keepData=1` 保留数据 tmpfs（空闲停止），否则以 uid 65534 的 fsops `safe-rm` 后卸载。
+         *     `onlyIfRetained=1`（只有 `personal`，不能与 `keepData=1` 同用）：只删除已停止实例的保留数据；实例正在运行时 409 `instance-running` 且不做任何改动（回收宿主前的清除用它）。
+         *
          */
         delete: operations["deleteInstance"];
         options?: never;
@@ -95,12 +124,38 @@ export interface paths {
         put?: never;
         /**
          * 原地重启实例（ADR-0017）
-         * @description 使用创建时已校验并保存的启动计划，不接受请求体。进程仍在运行时先终止（关闭 stdin，宽限后 SIGTERM / SIGKILL）；
+         * @description 个人宿主：请求体可选 `PersonalLaunch`（组合变化时以新参数重启）；以新参数重启等于 `stop(keepData)` 后以同一 id 再执行一次 `create`，
+         *     全部核对重新执行；数据保留。没有请求体时用原参数。
+         *     其他宿主：使用创建时已校验并保存的启动计划，不接受请求体。进程仍在运行时先终止（关闭 stdin，宽限后 SIGTERM / SIGKILL）；
          *     旧连接以关闭码 4002 关闭；删除实例根下除 `stateDirs` 以外的全部内容并按计划重建，再启动进程。
          *     状态目录顶层是符号链接或非目录时拒绝（422）；不存在时创建为空目录。返回新的一次性 attach 令牌，实例 id 不变。
          *
          */
         post: operations["restartInstance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/instances/{instanceId}/instructions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * 写入个人实例的说明文件（规格 039 第 3.4 节）
+         * @description 只在 `HOST_CLASS=personal` 时启用。宿主转给启动器，启动器以临时文件加 rename 原子写入（0444），沙箱经只读挂载立即可见。
+         *     路径中的租户、空间、成员必须等于该实例 `create` 时的值；允许的路径只有 `.guling-root`、`AGENTS.md`、`<空间>/AGENTS.md`、
+         *     `<空间>/<成员>/AGENTS.md`、`<空间>/<成员>~p<32 位十六进制>/AGENTS.md`（相对 `<租户>/`）；每文件 ≤ 64 KiB，每次 ≤ 16 个文件。
+         *     不符即 400 `instruction-path-invalid`。
+         *
+         */
+        put: operations["putInstanceInstructions"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -173,6 +228,62 @@ export interface components {
             /** @description 原地重启时保留的内核状态目录（单段路径、属于 dirs；ADR-0017）；宿主不读其内容 */
             stateDirs?: string[];
         };
+        InstructionFiles: {
+            /** @description 相对实例说明根目录（以租户 id 开头） */
+            path: string;
+            content: string;
+        }[];
+        /** @description 个人实例的类型化启动参数（规格 039 第 3.1、3.5 节）。宿主进程不提供 OCI 规格、路径或命令行；启动器据此自行生成 OCI，
+         *     并对照自己的允许清单核对 `exec.entry`、`exec.args`、`exec.env` 的键与 `instanceSecrets` 的键。多余字段即 400 `launch-invalid`。
+         *      */
+        PersonalLaunch: {
+            instanceId: string;
+            kernelVersion: string;
+            /** Format: uuid */
+            tenantId: string;
+            /** Format: uuid */
+            spaceId: string;
+            /** Format: uuid */
+            memberId: string;
+            /** @enum {string} */
+            purpose: "clinical" | "qc_audit" | "research";
+            /** @description 开发形态由启动器截到 `DEV_QUOTA_CAP_MIB` */
+            quotaMiB: number;
+            limits: {
+                memoryMiB: number;
+                pids: number;
+                cpus: number;
+            };
+            exec: {
+                /** @description 须在启动器的 `ALLOWED_ENTRIES` 中 */
+                entry: string;
+                /** @description 每个参数须匹配启动器的 `ALLOWED_FLAGS` */
+                args: string[];
+                /** @description 变量名须在 ALLOWED_ENV 中；值中的 ${INSTANCE_ROOT} 替换为 /inst */
+                env: {
+                    [key: string]: string;
+                };
+            };
+            /** @description 内核启动计划的目录（启动器的固定允许清单），各自挂到 /inst/<名称> */
+            dirs: ("home" | "dsh-home" | "agents-home")[];
+            /** @description 重启时保留的目录（须为 dirs 的子集，ADR-0017）；其余目录在重启时清空 */
+            stateDirs: ("home" | "dsh-home" | "agents-home")[];
+            /**
+             * @description 启动目录（只读挂载，沙箱工作目录）
+             * @enum {string}
+             */
+            launchDir: "launch";
+            /** @description 名称须在 `ALLOWED_INSTANCE_SECRETS` 中；宿主不回显 */
+            instanceSecrets: {
+                [key: string]: string;
+            };
+            files: components["schemas"]["InstructionFiles"];
+            /** @description 内核启动计划的 profile 文件（如 patch），启动器写入实例的 profile 目录（0444），只读挂到 /inst/profile；参数只能以 ${INSTANCE_ROOT}/profile/<name> 引用它们 */
+            profileFiles: {
+                name: string;
+                content: string;
+            }[];
+        };
     };
     responses: {
         /** @description 错误 */
@@ -211,8 +322,40 @@ export interface operations {
                         ok: boolean;
                         instances: number;
                         /** @enum {string} */
-                        class: "production" | "nonprod";
+                        class: "production" | "nonprod" | "personal";
                         bootNonce: string;
+                        /**
+                         * Format: uuid
+                         * @description 只有 `personal` 且请求带宿主密钥时返回：本次启动固定的租户（未认证的请求不披露）
+                         */
+                        pinnedTenant?: string | null;
+                        /** @description 只有 `personal` 且请求带宿主密钥时返回：本次启动生成的标注密钥 id */
+                        stampKeyId?: string;
+                        /** @description 只有 `personal` 且请求带宿主密钥时返回：标注公钥（SPKI PEM）。server 以 `POST /host/pin` 的响应登记公钥，不以本接口登记 */
+                        stampPublicKey?: string;
+                        /**
+                         * @description 只有 `personal`：启动器与宿主进程的自检结果；`unavailable` 时不接新实例
+                         * @enum {string}
+                         */
+                        sandbox?: "available" | "unavailable";
+                        /**
+                         * @description 只有 `personal`：由启动器的内核探测得到，环境变量只能降低
+                         * @enum {string}
+                         */
+                        form?: "dev" | "production";
+                        /** @description 只有 `personal` */
+                        checks?: {
+                            userns: boolean;
+                            yama: boolean;
+                            nsdelegate: boolean;
+                        };
+                        /** @description 只有 `personal`：停止后核对到残留，宿主不再接新实例并请求回收 */
+                        draining?: boolean;
+                        /** @description 只有 `personal`：全部已挂载数据 tmpfs（运行中与保留的）的配额合计 */
+                        dataBudget?: {
+                            usedMiB: number;
+                            totalMiB: number;
+                        };
                     };
                 };
             };
@@ -244,6 +387,43 @@ export interface operations {
             409: components["responses"]["Error"];
         };
     };
+    pinHost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    tenantId: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 已固定 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        tenantId: string;
+                        stampKeyId: string;
+                        /** @description 本次启动的标注公钥（SPKI PEM）；server 从这一已认证的响应登记 */
+                        stampPublicKey: string;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
     listInstances: {
         parameters: {
             query?: never;
@@ -265,6 +445,16 @@ export interface operations {
                         startedAt: string;
                         exit: null | components["schemas"]["Exit"];
                         attached: boolean;
+                        /** @description 只有 `personal`：沙箱 cgroup 的 memory.current */
+                        memoryCurrentBytes?: number;
+                        /** @description 只有 `personal`：数据 tmpfs 的 statfs 已用字节（不遍历目录树） */
+                        dataUsedBytes?: number;
+                        /** @description 只有 `personal`：中继按原因的拒绝计数 */
+                        relayRefused?: {
+                            [key: string]: number;
+                        };
+                        /** @description 只有 `personal`：沙箱已停止、数据保留 */
+                        dataRetained?: boolean;
                     }[];
                 };
             };
@@ -280,7 +470,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LaunchPlan"];
+                "application/json": components["schemas"]["LaunchPlan"] | components["schemas"]["PersonalLaunch"];
             };
         };
         responses: {
@@ -304,11 +494,18 @@ export interface operations {
             409: components["responses"]["Error"];
             422: components["responses"]["Error"];
             429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+            507: components["responses"]["Error"];
         };
     };
     deleteInstance: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 只有 `personal` */
+                keepData?: "0" | "1";
+                /** @description 只有 `personal`；实例运行时拒绝 */
+                onlyIfRetained?: "1";
+            };
             header?: never;
             path: {
                 instanceId: string;
@@ -324,8 +521,10 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
         };
     };
     restartInstance: {
@@ -337,7 +536,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PersonalLaunch"];
+            };
+        };
         responses: {
             /** @description 已重启 */
             201: {
@@ -354,10 +557,43 @@ export interface operations {
                     };
                 };
             };
+            400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             422: components["responses"]["Error"];
             429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+            507: components["responses"]["Error"];
+        };
+    };
+    putInstanceInstructions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    files: components["schemas"]["InstructionFiles"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已写入 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
         };
     };
     attachStdio: {

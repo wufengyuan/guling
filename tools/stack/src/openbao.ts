@@ -317,6 +317,10 @@ export function platformSeeds(src: SeedSource): { mount: 'platform' | 'kv'; path
     { mount: 'platform', path: 'server/runtime-host', fields: () => ({ secret: env('RUNTIME_HOST_SECRET') }) },
     // Spec 038 design 8: the nonprod runtime host's own secret.
     { mount: 'platform', path: 'server/runtime-host-np', fields: () => ({ secret: env('RUNTIME_HOST_SECRET_NP') }) },
+    // Spec 039: one secret per personal host.
+    { mount: 'platform', path: 'server/runtime-host-p/runtime-dsh-p1', fields: () => ({ secret: env('RUNTIME_HOST_SECRET_P1') }) },
+    { mount: 'platform', path: 'server/runtime-host-p/runtime-dsh-p2', fields: () => ({ secret: env('RUNTIME_HOST_SECRET_P2') }) },
+    { mount: 'platform', path: 'server/runtime-host-p/runtime-dsh-prt', fields: () => ({ secret: env('RUNTIME_HOST_SECRET_PRT') }) },
     // Spec 038 design 3a / 4: one control key per plugin runner, one key per supervisor (server and data plane copies).
     ...pluginKeySeeds(join(src.secretsDir, '..', 'plugin-runner')),
     { mount: 'platform', path: 'server/oidc-keys', fields: () => ({ stateKey: env('OIDC_STATE_KEY'), subjectKey: env('OIDC_SUBJECT_KEY') }) },

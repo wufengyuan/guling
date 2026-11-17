@@ -7,7 +7,7 @@ import { buildApp } from './app.ts';
 import { auditPublicKeys, type AuditKeySet } from './audit-keys.ts';
 import { composeServices } from './composition.ts';
 import { buildInternalApp } from './internal.ts';
-import { oidcSecretRefs, pluginRunnerIds, validateConfig } from './config.ts';
+import { oidcSecretRefs, personalHostsOf, pluginRunnerIds, validateConfig } from './config.ts';
 import { HttpSupervisorClient } from './supervisor-client.ts';
 
 const env = process.env;
@@ -46,6 +46,8 @@ try {
 }
 // Spec 038 design 8: the nonprod runtime host's secret and its supervisor's key, only when that host is configured.
 const withNonprod = (env.RUNTIME_HOSTS_NONPROD ?? '').trim() !== '';
+// Spec 039 design 9: one secret and one supervisor key per personal host.
+const personalHostIds = personalHostsOf(env.RUNTIME_HOSTS_PERSONAL).map((h) => h.hostId).filter((id) => /^[a-z0-9][a-z0-9-]{2,62}$/.test(id));
 // Spec 038 design 4: one control key per runner and one key per supervisor (OpenBao), read only with plugins enabled.
 const pluginIds = env.PLUGINS_ENABLED === '1' ? pluginRunnerIds(env) : [];
 const pluginRunnerKeys: Record<string, string> = {};
@@ -56,6 +58,12 @@ for (const id of pluginIds) {
 }
 const checked = validateConfig(env, {
   runtimeHostSecret: await platform('server/runtime-host', 'secret'),
+  ...(personalHostIds.length > 0
+    ? {
+        personalHostSecrets: Object.fromEntries(await Promise.all(personalHostIds.map(async (id) => [id, await platform(`server/runtime-host-p/${id}`, 'secret')] as const))),
+        personalSupervisorKeys: Object.fromEntries(await Promise.all(personalHostIds.map(async (id) => [id, await platform(`server/plugin-supervisor/${id}`, 'secret')] as const))),
+      }
+    : {}),
   ...(withNonprod ? { runtimeHostSecretNonprod: await platform('server/runtime-host-np', 'secret'), nonprodSupervisorKey: await platform('server/plugin-supervisor/runtime-dsh-np', 'secret') } : {}),
   serverSigningKey: await platform('server/service-token', 'privateKeyPem'),
   dataPlanePublicKey: await platform('server/peer-keys', 'dataPlanePublicKeyPem'),
@@ -106,6 +114,17 @@ const { db, deps, columnKeys, runnerPool } = composeServices(
             supervisor: new HttpSupervisorClient(config.nonprod.supervisor.url, config.nonprod.supervisor.key),
           },
         }),
+    ...(config.personal === undefined
+      ? {}
+      : {
+          personal: {
+            hosts: config.personal.hosts.map((h) => ({ hostId: h.hostId, kernelVersion: h.kernelVersion, url: h.url.replace(/\/+$/, ''), secret: h.secret, supervisor: new HttpSupervisorClient(h.supervisor.url, h.supervisor.key) })),
+            startTimeoutMs: config.personal.startTimeoutMs,
+            tenantMaxDefault: config.personal.tenantMaxDefault,
+            diskQuotaDefaultMiB: config.personal.diskQuotaDefaultMiB,
+            allowDevForm: config.personal.allowDevForm,
+          },
+        }),
     toolBusUrl: config.toolBusUrl,
     dataPlaneInternalUrl: config.dataPlaneInternalUrl,
     serverSigningKeyPem: config.serverSigningKeyPem,
@@ -137,6 +156,10 @@ if (config.plugins?.devHost === true) app.log.error({ event: 'plugin.dev-host-al
 // Spec 020: columns DEK maintenance (create ahead, verify re-wrapped rows, churn, backfill identity outside its window),
 // once before listening and every 10 minutes.
 const stopDekMaintenance = await startDekMaintenance({ keyring: columnKeys, tenants: () => allTenantIds(db), log: (o) => log(o), backfillIdentity: () => backfillIdentityState(db) });
+// Spec 039 design 9: turn markers of a previous process are cleared before anything runs.
+if (deps.runtime.personal !== undefined) log({ event: 'session.turn-markers-cleared', count: await deps.runtime.personal.clearTurnMarkers() });
+// Development-form personal hosts (PERSONAL_ALLOW_DEV_FORM=1, AC15): visible in every startup log.
+if (config.personal?.allowDevForm === true) app.log.error({ event: 'personal.dev-form-allowed', level: 'alert' }, 'alert');
 const orphans = await deps.runtime.pool.reconcileOnStartup();
 if (orphans > 0) app.log.warn({ orphans }, 'removed instances left by a previous server process');
 deps.runtime.pool.startHealthChecks();
@@ -157,6 +180,11 @@ const accessSweeper = setInterval(() => {
   void deps.access.breakGlass.sweep().catch((error: unknown) => log({ level: 'alert', event: 'break-glass.sweep-failed', error: String(error) }));
 }, 60_000);
 accessSweeper.unref();
+// Spec 039: idle stops, pending compositions and retention cleanup of personal instances every 60 s.
+const personalLoop = deps.runtime.personal === undefined ? undefined : setInterval(() => {
+  void deps.runtime.personal!.maintain().catch((error: unknown) => log({ level: 'alert', event: 'personal.maintenance-failed', error: String(error).slice(0, 200) }));
+}, 60_000);
+personalLoop?.unref();
 // Both listeners bind to the app network address only (ADR-0018, R13): kernel-network peers find nothing here.
 await app.listen({ port: Number(env.PORT ?? 8080), host: env.HOST ?? '127.0.0.1' });
 await internal.listen({ port: Number(env.INTERNAL_PORT ?? 8081), host: env.INTERNAL_HOST ?? env.HOST ?? '127.0.0.1' });

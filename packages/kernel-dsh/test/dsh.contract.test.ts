@@ -5,7 +5,9 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { runContractSuite } from '@guling/kernel-contract';
+import { createServer as createHttpServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { runContractSuite, startToolServer, TURN_GATE_OUTSIDE_METHODS } from '@guling/kernel-contract';
 import { KernelProfile, withInstanceSecrets } from '@guling/kernel-port';
 import { buildEnv, launchLocal, relaunchLocal } from '@guling/runtime-launcher';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
@@ -208,5 +210,78 @@ describe(`DSH ${VERSION} 模型凭据与模型端拒绝（规格 013，接触面
     await d2.prompt(s2.sessionId, '[[say:cred-new]]');
     expect(sent('cred-new', 0).at(-1)!.headers.authorization).toBe('Bearer k-new');
     await d2.shutdown();
+  });
+  it('REQ-SES-010 DSH 在回合门控下正常建会话、恢复与关闭', async () => {
+    // Spec 039 design 8 (N8): the data plane's transport gate in front of the tool bus — a batch is refused, outside a
+    // turn only initialize / notifications/initialized / tools/list / ping pass, GET and DELETE pass without a body.
+    const tools = await startToolServer();
+    const OUTSIDE = new Set(TURN_GATE_OUTSIDE_METHODS);
+    let inTurn = false;
+    const refused: string[] = [];
+    const gate = createHttpServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        void (async () => {
+          const body = Buffer.concat(chunks);
+          if (req.method === 'GET' || req.method === 'DELETE') {
+            if (body.length > 0) return void (refused.push(`${req.method}+body`), res.writeHead(400).end());
+          } else {
+            let msg: unknown;
+            try {
+              msg = JSON.parse(body.toString('utf8'));
+            } catch {
+              return void (refused.push('not-json'), res.writeHead(400).end());
+            }
+            if (Array.isArray(msg)) return void (refused.push('batch'), res.writeHead(400).end());
+            const method = (msg as { method?: unknown }).method;
+            if (typeof method !== 'string' || (!OUTSIDE.has(method) && !(inTurn && method === 'tools/call'))) return void (refused.push(String(method)), res.writeHead(409).end());
+          }
+          const headers: Record<string, string> = {};
+          for (const h of ['content-type', 'accept', 'x-guling-session', 'mcp-session-id', 'mcp-protocol-version']) if (typeof req.headers[h] === 'string') headers[h] = req.headers[h];
+          const r = await fetch(tools.url, { method: req.method ?? 'POST', headers, ...(body.length > 0 ? { body } : {}) });
+          res.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'application/json' });
+          res.end(Buffer.from(await r.arrayBuffer()));
+        })().catch(() => {
+          if (!res.headersSent) res.writeHead(502).end();
+          else res.destroy();
+        });
+      });
+    });
+    await new Promise<void>((r) => gate.listen(0, '127.0.0.1', r));
+    const gateUrl = `http://127.0.0.1:${(gate.address() as AddressInfo).port}/mcp`;
+    const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-gate-'));
+    const adapter = newAdapter();
+    const profile = profileOf();
+    const plan = withInstanceSecrets(adapter.plan({ instanceId: 'gate-1', profile }), { GULING_MODEL_KEY: 'k-gate' });
+    const opts = { rootDir, secrets: {}, ...policy };
+    const ws = join(rootDir, 'ws', 'u');
+    mkdirSync(ws, { recursive: true });
+    const mounts = [{ name: 'guling', url: gateUrl, headers: { 'x-guling-session': `gls_${'g'.repeat(43)}` } }];
+    try {
+      const first = launchLocal(plan, opts);
+      const d1 = await adapter.connect(first, profile);
+      // Outside a turn: the session opens (initialize, tools/list).
+      const s = await d1.openSession({ workingDirectory: ws, toolMounts: mounts });
+      inTurn = true;
+      const r = await d1.prompt(s.sessionId, `[[call:${adapter.mountedToolName('guling', 'whoami')} {}]]`);
+      inTurn = false;
+      expect(r.stopReason).toBe('end_turn');
+      expect(tools.calls.length).toBe(1);
+      // Recovery (ADR-0017): the instance restarts with its DSH_HOME and the session resumes outside a turn.
+      await first.kill();
+      const second = relaunchLocal(plan, opts);
+      const d2 = await adapter.connect(second, profile);
+      await d2.resumeSession(s.sessionId, { workingDirectory: ws, toolMounts: mounts });
+      await d2.closeSession(s.sessionId);
+      await d2.shutdown();
+      // DSH 0.2.2 probes `server/discover` before `initialize`; the gate refuses it (409, not in the allowlist) and DSH
+      // falls back to `initialize` (finding recorded in the design's measurements). Nothing else is ever refused.
+      expect(refused.filter((m) => m !== 'server/discover')).toEqual([]);
+    } finally {
+      await new Promise((r) => gate.close(r));
+      await tools.close();
+      rmSync(rootDir, { recursive: true, force: true });
+    }
   });
 });

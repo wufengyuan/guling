@@ -3,10 +3,10 @@
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import type { ChildProcess } from 'node:child_process';
-import { SANDBOX_PARENT } from './cgroup.ts';
+import { SANDBOX_PARENT } from '@guling/gvisor';
 import { ociSpec } from './oci.ts';
-import { checkResidue, runKillHelper, settledResidue, type Residue, type ResidueProbe, type SpawnFn } from './residue.ts';
-import { deleteArgs, killArgs, runCommand } from './runsc-args.ts';
+import { checkResidue, runKillHelper, settledResidue, type Residue, type ResidueProbe, type SpawnFn } from '@guling/gvisor';
+import { deleteArgs, killArgs, runCommand } from '@guling/gvisor';
 
 export const CALL_TIMEOUT_MS = 10_000;
 export const LOAD_TIMEOUT_MS = 20_000;

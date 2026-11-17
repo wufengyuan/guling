@@ -5,7 +5,7 @@
 import { GatewayError, type GatewayAuth } from '@guling/core';
 import type { Database } from '@guling/db';
 
-export type ListenerClass = 'production' | 'nonprod';
+export type ListenerClass = 'production' | 'nonprod' | 'personal';
 
 /** `kernel_instances.trial` of a live instance; undefined when unknown (refused). */
 export interface InstanceClassSource {
@@ -57,8 +57,9 @@ export class ListenerGuard {
 
   /** After `authorize`: refuses (401, alert) unless the instance class equals the listener class. */
   async check(auth: GatewayAuth): Promise<ListenerClass> {
-    const trial = await this.trialOf(auth.instanceId);
-    const instanceClass: ListenerClass | undefined = trial === undefined ? undefined : trial ? 'nonprod' : 'production';
+    // Spec 039: a personal instance's credential is valid only on the personal listener, and nothing else is valid there.
+    const trial = auth.instanceClass === 'personal' ? undefined : await this.trialOf(auth.instanceId);
+    const instanceClass: ListenerClass | undefined = auth.instanceClass === 'personal' ? 'personal' : trial === undefined ? undefined : trial ? 'nonprod' : 'production';
     if (instanceClass !== this.listener) {
       this.log({ level: 'alert', event: 'model.listener-mismatch', tenantId: auth.tenantId, instanceId: auth.instanceId, listener: this.listener, instanceClass: instanceClass ?? 'unknown' });
       throw new GatewayError(401, 'invalid_credential', '模型凭据无效');

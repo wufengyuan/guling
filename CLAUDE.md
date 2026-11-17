@@ -76,8 +76,8 @@ pnpm plugin:try <目录> <工具> <JSON 参数>   # 本机按总线规则试调�
 pnpm plugin:pack <目录>    # 检查、运行插件测试并写出 .gplugin.json 源码包
 pnpm plugin-runner:image:check   # 构建插件运行器镜像，以真实 runsc 运行镜像测试
 pnpm stack:fault           # 故障注入（插件与试跑故障不影响空间实例；约 15 分钟）
-pnpm runtime-personal:image:check   # 构建个人宿主镜像，以真实 runsc 运行镜像测试（规格 039，实现后可用）
-pnpm bench:personal        # 个人实例冷启动与常驻内存基准（NFR-PERF-006，需已 stack:up；规格 039，实现后可用）
+pnpm runtime-personal:image:check   # 构建个人宿主镜像，以真实 runsc 运行镜像测试（规格 039）
+pnpm bench:personal        # 个人实例冷启动与常驻内存基准（NFR-PERF-006，需已 stack:up；规格 039）
 ```
 
 ## 代码约定

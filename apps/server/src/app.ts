@@ -5,6 +5,7 @@ import { loadOpenApi } from '@guling/contracts/openapi';
 import { DomainError } from '@guling/core';
 import { SESSION_COOKIE, type ServerDeps, type ServerOptions } from './context.ts';
 import { adminHandlers } from './handlers/admin.ts';
+import { personalHandlers } from './handlers/personal.ts';
 import { accessHandlers } from './handlers/access.ts';
 import { approvalHandlers } from './handlers/approvals.ts';
 import { consoleHandlers, forensicErrorHandler } from './handlers/console.ts';
@@ -111,7 +112,7 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
   registerOpenApi(
     app,
     loadOpenApi('internal'),
-    { ...authHandlers(deps, options), ...oidcHandlers(deps, options), ...adminHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...consoleHandlers(deps), ...accessHandlers(deps, options.sseHeartbeatMs), ...presetHandlers(deps), ...pluginHandlers(deps) },
+    { ...authHandlers(deps, options), ...oidcHandlers(deps, options), ...adminHandlers(deps), ...personalHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...consoleHandlers(deps), ...accessHandlers(deps, options.sseHeartbeatMs), ...presetHandlers(deps), ...pluginHandlers(deps) },
     authenticate,
     // No automatic HEAD routes on the SSO endpoints (review L5): a HEAD must not start a login or spend a code.
     {

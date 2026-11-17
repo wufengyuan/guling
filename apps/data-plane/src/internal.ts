@@ -10,6 +10,7 @@ import type { PluginCatalog } from './plugin-catalog.ts';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const EXECUTE = /^\/internal\/v1\/writes\/([0-9a-f-]{36})\/execute$/;
 const HANDLE_KEYS = /^\/internal\/v1\/tenants\/([0-9a-f-]{36})\/handle-keys$/;
+const DATA_PROFILE = /^\/internal\/v1\/spaces\/([0-9a-f-]{36})\/data-profile$/;
 const RUNNER_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 const send = (res: ServerResponse, status: number, body?: unknown) => {
@@ -59,6 +60,27 @@ export async function listenInternal(
     void (async () => {
       const path = new URL(req.url ?? '/', 'http://dp').pathname;
       if (req.method === 'GET' && path === '/healthz') return send(res, 200, { ok: true });
+      // Spec 039 design 8: whether a space involves patient data (the server asks only with executable content).
+      const profile = DATA_PROFILE.exec(path);
+      if (req.method === 'GET' && profile !== null) {
+        const header = req.headers.authorization;
+        let tenantId: string;
+        try {
+          const c = deps.verifier.verify(header?.startsWith('Bearer ') ? header.slice(7) : '', { aud: 'guling-data-plane', sub: 'guling-server', typ: 'internal' });
+          if (c.approvalId !== undefined || !UUID.test(String(c.tenantId))) throw new Error('claims');
+          tenantId = String(c.tenantId);
+        } catch {
+          log({ level: 'alert', event: 'internal.token-rejected', path: '/internal/v1/spaces/:spaceId/data-profile' });
+          return send(res, 401, { code: 'unauthenticated', message: '未认证' });
+        }
+        if (!UUID.test(profile[1]!)) return send(res, 404, { code: 'not-found', message: '空间不存在' });
+        try {
+          return send(res, 200, await deps.bus.spaceDataProfile(tenantId, profile[1]!));
+        } catch (error) {
+          if (error instanceof DomainError && error.status === 404) return send(res, 404, { code: 'not-found', message: '空间不存在' });
+          return send(res, 503, { code: 'unavailable', message: '服务暂不可用' });
+        }
+      }
       const keys = HANDLE_KEYS.exec(path);
       if (keys !== null && req.method === 'POST' && deps.handleKeys !== undefined) {
         const tenantId = keys[1]!;

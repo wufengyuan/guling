@@ -1,7 +1,8 @@
+import { PersonalHostError } from '../src/personal-instances.ts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { KernelProfile } from '@guling/kernel-port';
-import { RuntimePool, hostClassOf, type Clock, type SupervisorClient, type Verdict } from '../src/index.ts';
-import { HangableAdapter, MemoryInstances, MemoryKernels, MemoryLauncher, TestChannel as TestChannelFor } from './runtime-fakes.ts';
+import { RuntimePool, hostClassOf, type Clock, type PersonalAcquire, type SupervisorClient, type Verdict } from '../src/index.ts';
+import { HangableAdapter, MemoryInstances, MemoryKernels, MemoryLauncher, MemoryPersonalHosts, MemoryPersonalStore, TestChannel as TestChannelFor } from './runtime-fakes.ts';
 
 /** Fake `runtime-dsh-np-sup`: the host instance id changes on every observed restart. */
 class FakeSupervisor implements SupervisorClient {
@@ -609,5 +610,325 @@ describe('REQ-FAC-004 / REQ-SES-002 / REQ-TEN-002 非生产宿主（规格 038 �
     np.clean = true;
     await pool.acquire(T1, '1.0.0', profile, 'trial');
     expect(pool.pinOf(HOST)?.tenantId).toBe(T1);
+  });
+});
+
+// ── Spec 039: personal instances ─────────────────────────────────────────────────────────────────────────────
+const M1 = '33333333-3333-4333-8333-333333333333';
+const M2 = '44444444-4444-4444-8444-444444444444';
+const S1 = '55555555-5555-4555-8555-555555555555';
+
+function personalSetup(options: Record<string, unknown> = {}, hosts?: Record<string, string>, budgetMiB?: number) {
+  const store = new MemoryInstances();
+  const launcher = new RecyclingLauncher();
+  const kernels = new MemoryKernels();
+  const personalHosts = new MemoryPersonalHosts(hosts, budgetMiB);
+  const personalStore = new MemoryPersonalStore(store);
+  const supervisors = new Map<string, FakeSupervisor>(kernels.hosts().filter((h) => h.hostClass === 'nonprod').map((h) => [h.host, new FakeSupervisor()]));
+  launcher.supervisors = supervisors;
+  const failures: string[] = [];
+  const recovery: string[] = [];
+  const logs: Record<string, unknown>[] = [];
+  const pool = new RuntimePool(
+    { store, launcher, kernels, supervisors, personalHosts, personalStore, instanceSecrets: () => ({ K: 'synthetic-key' }) },
+    { maxSessionsPerInstance: 28, backoffMs: [10, 10, 10], healthTimeoutMs: 200, recyclePollMs: 5, recycleTimeoutMs: 500, personalAllowDevForm: true, log: (e) => void logs.push(e), ...options },
+  );
+  pool.onInstanceFailure((_t, id) => void failures.push(id));
+  pool.onInstanceRecovery({ recovering: (_t, id) => void recovery.push(`recovering:${id}`), recovered: (_t, id) => void recovery.push(`recovered:${id}`) });
+  pools.push(pool);
+  return { pool, store, launcher, personalHosts, personalStore, failures, recovery, logs };
+}
+const req = (o: Partial<PersonalAcquire> = {}): PersonalAcquire => ({ tenantId: T1, memberId: M1, spaceId: S1, purpose: 'clinical', kernelVersion: '1.0.0', profile, domainOnly: false, executableContent: false, files: [], ...o });
+
+describe('REQ-SES-010 个人实例（规格 039）', () => {
+  it('REQ-SES-010 交互会话只在个人实例上且不回退', async () => {
+    const { pool, launcher, personalHosts } = personalSetup();
+    const a = await pool.acquirePersonal(req());
+    expect(a.started).toBe(true);
+    expect(launcher.plans).toHaveLength(0); // never a shared or trial host
+    const spec = personalHosts.launches[0]!;
+    expect(spec).toMatchObject({ instanceId: a.instanceId, tenantId: T1, memberId: M1, spaceId: S1, purpose: 'clinical', instanceSecrets: { K: 'synthetic-key' } });
+    // ${INSTANCE_ROOT}/<plan file> is rewritten under profile/ (the sandbox mounts plan files read-only there).
+    for (const f of spec.profileFiles) expect(spec.exec.args).not.toContain(`\${INSTANCE_ROOT}/${f.name}`);
+    // No personal host at all → 503, never a fallback.
+    const none = personalSetup({}, {});
+    await expect(none.pool.acquirePersonal(req())).rejects.toMatchObject({ publicCode: 'personal-unavailable' });
+    expect(none.launcher.plans).toHaveLength(0);
+  });
+
+  it('REQ-SES-010 没有个人宿主即 503 不回退', async () => {
+    const { pool, personalHosts, launcher } = personalSetup();
+    for (const h of personalHosts.state.values()) h.down = true;
+    await expect(pool.acquirePersonal(req())).rejects.toMatchObject({ publicCode: 'personal-unavailable' });
+    expect(launcher.plans).toHaveLength(0);
+  });
+
+  it('REQ-SES-010 不同成员与同一成员不同用途永不共用实例', async () => {
+    const { pool } = personalSetup();
+    const a = await pool.acquirePersonal(req());
+    const a2 = await pool.acquirePersonal(req());
+    const b = await pool.acquirePersonal(req({ memberId: M2 }));
+    const c = await pool.acquirePersonal(req({ purpose: 'research' }));
+    expect(a2.instanceId).toBe(a.instanceId);
+    expect(new Set([a.instanceId, b.instanceId, c.instanceId]).size).toBe(3);
+  });
+
+  it('REQ-TEN-001 个人宿主按租户固定，换租户先回收并轮换标注密钥', async () => {
+    const { pool, personalHosts, personalStore } = personalSetup({}, { 'runtime-dsh-p1': '1.0.0' });
+    const a = await pool.acquirePersonal(req());
+    const keyBefore = personalHosts.state.get('runtime-dsh-p1')!.keyId;
+    expect(personalStore.pins.get('runtime-dsh-p1')?.tenantId).toBe(T1);
+    // T2 cannot use the host while T1 runs there.
+    await expect(pool.acquirePersonal(req({ tenantId: T2 }))).rejects.toMatchObject({ publicCode: 'personal-capacity' });
+    await pool.stopPersonal(T1, a.instanceId);
+    await pool.acquirePersonal(req({ tenantId: T2 }));
+    expect(personalStore.events).toEqual(['pinned:runtime-dsh-p1:' + T1, 'released:runtime-dsh-p1', 'pinned:runtime-dsh-p1:' + T2]);
+    expect(personalHosts.state.get('runtime-dsh-p1')!.keyId).not.toBe(keyBefore);
+  });
+
+  it('REQ-TEN-001 为他租户回收宿主前先删除原租户的保留数据，宿主确认清空后才释放登记（安全审查 H1）', async () => {
+    const { pool, personalHosts, personalStore } = personalSetup({}, { 'runtime-dsh-p1': '1.0.0' });
+    const a = await pool.acquirePersonal(req());
+    personalHosts.disks.get(a.instanceId)!.marker = 'A-only';
+    await pool.stopPersonal(T1, a.instanceId); // A keeps its data on the only host
+    expect(personalHosts.state.get('runtime-dsh-p1')!.retained.has(a.instanceId)).toBe(true);
+    await pool.acquirePersonal(req({ tenantId: T2 })); // B is forced onto the same host
+    expect(personalHosts.removals).toContainEqual({ id: a.instanceId, keepData: false });
+    expect(personalHosts.disks.has(a.instanceId)).toBe(false);
+    expect(personalHosts.state.get('runtime-dsh-p1')!.pinned).toBe(T2);
+    expect(personalStore.events).toEqual(['pinned:runtime-dsh-p1:' + T1, 'released:runtime-dsh-p1', 'pinned:runtime-dsh-p1:' + T2]);
+    expect(personalStore.rows.get(a.instanceId)).toMatchObject({ dataRetained: false });
+  });
+
+  it('REQ-TEN-001 回收清除只删保留数据；登记释放失败时被清除的数据不再记为保留（安全复审 NL1、NL3）', async () => {
+    const { pool, personalHosts, personalStore } = personalSetup({}, { 'runtime-dsh-p1': '1.0.0' });
+    const a = await pool.acquirePersonal(req());
+    await pool.stopPersonal(T1, a.instanceId);
+    // The wipe goes through the retained-only delete (NL1).
+    const retainedOnly: string[] = [];
+    const realRetained = personalHosts.removeRetained.bind(personalHosts);
+    personalHosts.removeRetained = async (h, id) => {
+      retainedOnly.push(id);
+      return realRetained(h, id);
+    };
+    const realRelease = personalStore.release.bind(personalStore);
+    personalStore.release = async () => {
+      throw new Error('pin-changed');
+    };
+    await expect(pool.acquirePersonal(req({ tenantId: T2 }))).rejects.toMatchObject({ publicCode: 'personal-capacity' });
+    expect(retainedOnly).toEqual([a.instanceId]);
+    expect(personalHosts.disks.has(a.instanceId)).toBe(false);
+    expect(personalStore.rows.get(a.instanceId)).toMatchObject({ dataRetained: false });
+    expect(personalStore.events).toContain(`evicted:${a.instanceId}`);
+    expect(personalStore.pins.get('runtime-dsh-p1')?.tenantId).toBe(T1);
+    personalStore.release = realRelease;
+    // A running instance is refused by the host (409) and never deleted.
+    const b = await pool.acquirePersonal(req({ purpose: 'research' }));
+    await expect(personalHosts.removeRetained('runtime-dsh-p1', b.instanceId)).rejects.toMatchObject({ code: 'conflict' });
+    expect(personalHosts.state.get('runtime-dsh-p1')!.running.has(b.instanceId)).toBe(true);
+  });
+
+  it('REQ-TEN-001 过期固定只在宿主确认重启时注销，其他 409 不注销（安全审查 M2）', async () => {
+    const { pool, personalHosts, personalStore } = personalSetup({}, { 'runtime-dsh-p1': '1.0.0' });
+    const a = await pool.acquirePersonal(req());
+    await pool.stopPersonal(T1, a.instanceId);
+    const h = personalHosts.state.get('runtime-dsh-p1')!;
+    // The host claims another pin but its authenticated state still shows this tenant and the same instance: refused.
+    const realLaunch = personalHosts.launch.bind(personalHosts);
+    personalHosts.launch = async () => {
+      throw new PersonalHostError('conflict', '409 host-pinned-elsewhere', 'host-pinned-elsewhere');
+    };
+    await expect(pool.acquirePersonal(req({ purpose: 'research' }))).rejects.toMatchObject({ publicCode: 'personal-unavailable' });
+    expect(personalStore.events.filter((e) => e.startsWith('unpinned'))).toEqual([]);
+    // `exists` is never treated as a stale pin.
+    personalHosts.launch = async () => {
+      throw new PersonalHostError('unavailable', '409 exists', 'exists');
+    };
+    await expect(pool.acquirePersonal(req({ purpose: 'research' }))).rejects.toMatchObject({ publicCode: 'personal-unavailable' });
+    expect(personalStore.events.filter((e) => e.startsWith('unpinned'))).toEqual([]);
+    // The host really restarted (no pin, new instance): the registration is dropped and the placement repeated.
+    personalHosts.launch = realLaunch;
+    h.pinned = null;
+    h.retained.clear();
+    h.instance++;
+    const b = await pool.acquirePersonal(req({ purpose: 'research' }));
+    expect(b.started).toBe(true);
+    expect(personalStore.events).toContain('unpinned:runtime-dsh-p1');
+    expect(h.pinned).toBe(T1);
+  });
+
+  it('REQ-SES-010 冷启动复用停止的实例行与保留数据的宿主', async () => {
+    const { pool, personalHosts, personalStore } = personalSetup();
+    const a = await pool.acquirePersonal(req());
+    const hostId = personalStore.rows.get(a.instanceId)!.hostId;
+    personalStore.rows.get(a.instanceId)!.startedAt = new Date(0);
+    expect(await pool.stopIdlePersonal()).toBe(1);
+    expect(personalHosts.removals.at(-1)).toEqual({ id: a.instanceId, keepData: true });
+    expect(personalStore.rows.get(a.instanceId)!.dataRetained).toBe(true);
+    const again = await pool.acquirePersonal(req());
+    expect(again.instanceId).toBe(a.instanceId);
+    expect(personalStore.rows.get(again.instanceId)!.hostId).toBe(hostId);
+  });
+
+  it('REQ-SES-010 有进行中回合的实例不被空闲回收', async () => {
+    const { pool, personalStore } = personalSetup();
+    const a = await pool.acquirePersonal(req());
+    personalStore.rows.get(a.instanceId)!.startedAt = new Date(0);
+    personalStore.turns.add(a.instanceId);
+    expect(await pool.stopIdlePersonal()).toBe(0);
+    personalStore.turns.clear();
+    personalStore.rows.get(a.instanceId)!.lastTurnEndedAt = new Date();
+    expect(await pool.stopIdlePersonal()).toBe(0);
+  });
+
+  it('REQ-SES-010 组合变化在空闲后重启且不中断回合', async () => {
+    const { pool, personalHosts, personalStore, recovery } = personalSetup();
+    const a = await pool.acquirePersonal(req());
+    personalStore.turns.add(a.instanceId);
+    const b = await pool.acquirePersonal(req({ domainOnly: true }));
+    expect(b.instanceId).toBe(a.instanceId); // the session still enters the old composition
+    expect(personalStore.rows.get(a.instanceId)!.pending).toBe(true);
+    await pool.stopIdlePersonal();
+    expect(personalHosts.restarts).toHaveLength(0); // a turn runs: not restarted
+    personalStore.turns.clear();
+    await pool.stopIdlePersonal();
+    expect(personalHosts.restarts).toHaveLength(1);
+    expect(personalHosts.restarts[0]!.spec).toBeDefined(); // the new typed launch: the host re-runs create's checks (N4)
+    expect(personalStore.rows.get(a.instanceId)!.pending).toBe(false);
+    expect(recovery).toEqual([`recovering:${a.instanceId}`, `recovered:${a.instanceId}`]);
+  });
+
+  it('REQ-SES-010 运行中换内核版本不原地重启，丢弃保留数据并在新版本宿主上重新放置（内核复审）', async () => {
+    const hosts = { 'runtime-dsh-p1': '1.0.0', 'runtime-dsh-p2': '2.0.0' };
+    // An open session: the new version is pending, then the idle loop stops (data dropped) instead of restarting.
+    const s1 = personalSetup({}, hosts);
+    const a = await s1.pool.acquirePersonal(req());
+    expect(s1.personalStore.rows.get(a.instanceId)!.hostId).toBe('runtime-dsh-p1');
+    const same = await s1.pool.acquirePersonal(req({ kernelVersion: '2.0.0' }));
+    expect(same.instanceId).toBe(a.instanceId);
+    await s1.pool.stopIdlePersonal();
+    expect(s1.personalHosts.restarts).toHaveLength(0);
+    expect(s1.personalHosts.removals).toContainEqual({ id: a.instanceId, keepData: false });
+    const next = await s1.pool.acquirePersonal(req({ kernelVersion: '2.0.0' }));
+    expect(next.started).toBe(true);
+    expect(next.instanceId).not.toBe(a.instanceId);
+    expect(s1.personalStore.rows.get(next.instanceId)!.hostId).toBe('runtime-dsh-p2');
+    // No session left on the running instance: replaced at once, never restarted in place.
+    const s2 = personalSetup({}, hosts);
+    const b = await s2.pool.acquirePersonal(req());
+    await s2.pool.release(T1, b.instanceId);
+    const c = await s2.pool.acquirePersonal(req({ kernelVersion: '2.0.0' }));
+    expect(c.started).toBe(true);
+    expect(c.instanceId).not.toBe(b.instanceId);
+    expect(s2.personalHosts.restarts).toHaveLength(0);
+    expect(s2.personalHosts.removals).toContainEqual({ id: b.instanceId, keepData: false });
+    expect(s2.personalStore.rows.get(b.instanceId)).toMatchObject({ dataRetained: false });
+    expect(s2.personalStore.rows.get(c.instanceId)!.hostId).toBe('runtime-dsh-p2');
+  });
+
+  it('REQ-SES-010 停止且保留数据的旧版本实例不被新版本复用（内核复审）', async () => {
+    const { pool, personalHosts, personalStore } = personalSetup({}, { 'runtime-dsh-p1': '1.0.0', 'runtime-dsh-p2': '2.0.0' });
+    const a = await pool.acquirePersonal(req());
+    await pool.stopPersonal(T1, a.instanceId);
+    expect(personalStore.rows.get(a.instanceId)!.dataRetained).toBe(true);
+    const b = await pool.acquirePersonal(req({ kernelVersion: '2.0.0' }));
+    expect(b.instanceId).not.toBe(a.instanceId);
+    expect(personalStore.rows.get(b.instanceId)!.hostId).toBe('runtime-dsh-p2');
+    expect(personalHosts.restarts).toHaveLength(0);
+  });
+
+  it('REQ-SES-010 同版本组合变化重启后实例的启动计划更新为待生效计划（内核复审）', async () => {
+    const { pool, personalStore } = personalSetup();
+    const a = await pool.acquirePersonal(req());
+    const planOf = (id: string) => (pool as unknown as { live: Map<string, { plan: unknown; personal?: { pending?: { plan: unknown } } }> }).live.get(id);
+    const before = planOf(a.instanceId)!.plan;
+    await pool.acquirePersonal(req({ domainOnly: true }));
+    expect(personalStore.rows.get(a.instanceId)!.pending).toBe(true);
+    const pendingPlan = planOf(a.instanceId)!.personal!.pending!.plan;
+    expect(pendingPlan).toBeDefined();
+    await pool.stopIdlePersonal();
+    expect(planOf(a.instanceId)!.plan).toBe(pendingPlan);
+    expect(planOf(a.instanceId)!.plan).not.toBe(before);
+  });
+
+  it('REQ-SES-010 以新参数重启重新执行 create 的全部核对', async () => {
+    const { pool, personalHosts } = personalSetup();
+    const a = await pool.acquirePersonal(req());
+    await pool.restartPersonal(T1, a.instanceId, 'admin');
+    expect(personalHosts.restarts.at(-1)).toMatchObject({ id: a.instanceId, spec: { instanceId: a.instanceId, tenantId: T1, memberId: M1 } });
+    await expect(pool.restartPersonal(T2, a.instanceId, 'admin')).rejects.toMatchObject({ code: 'not-found' });
+  });
+
+  it('REQ-SES-010 每成员与每租户名额超出即 429 且不挤占', async () => {
+    const { pool, personalStore, personalHosts } = personalSetup({ personalHostCapacity: 10 });
+    personalStore.settings.memberMax = 2;
+    await pool.acquirePersonal(req());
+    await pool.acquirePersonal(req({ purpose: 'research' }));
+    await expect(pool.acquirePersonal(req({ purpose: 'qc_audit' }))).rejects.toMatchObject({ publicCode: 'personal-instance-limit' });
+    personalStore.settings.memberMax = 20;
+    personalStore.settings.tenantMax = 3;
+    await pool.acquirePersonal(req({ memberId: M2 }));
+    await expect(pool.acquirePersonal(req({ memberId: M2, purpose: 'research' }))).rejects.toMatchObject({ publicCode: 'personal-instance-limit' });
+    expect(personalHosts.removals).toHaveLength(0); // nothing running was stopped
+    expect(pool.personalRefusals(T1)).toEqual({ 'personal-instance-limit': 2 });
+  });
+
+  it('REQ-SES-010 宿主容量不足即 429 personal-capacity', async () => {
+    const { pool } = personalSetup({ personalHostCapacity: 1 }, { 'runtime-dsh-p1': '1.0.0' });
+    await pool.acquirePersonal(req());
+    await expect(pool.acquirePersonal(req({ memberId: M2 }))).rejects.toMatchObject({ publicCode: 'personal-capacity', status: 429 });
+  });
+
+  it('REQ-SES-010 固定竞争 409 时重选一次，仍失败即 429', async () => {
+    const one = personalSetup();
+    one.personalHosts.pinConflicts = 1;
+    const a = await one.pool.acquirePersonal(req());
+    expect(one.personalStore.rows.get(a.instanceId)!.hostId).toBe('runtime-dsh-p2');
+    const two = personalSetup();
+    two.personalHosts.pinConflicts = 2;
+    await expect(two.pool.acquirePersonal(req())).rejects.toMatchObject({ publicCode: 'personal-capacity' });
+  });
+
+  it('REQ-SES-010 冷启动超时返回 503', async () => {
+    const { pool, personalHosts } = personalSetup({ personalStartTimeoutMs: 50 });
+    personalHosts.hang = true;
+    await expect(pool.acquirePersonal(req())).rejects.toMatchObject({ publicCode: 'personal-start-timeout', status: 503 });
+  });
+
+  it('REQ-SES-010 宿主数据预算超出即拒绝挂载，保留数据按 LRU 驱逐且会话标记中断', async () => {
+    const { pool, personalStore, personalHosts } = personalSetup({}, { 'runtime-dsh-p1': '1.0.0' }, 1024);
+    const a = await pool.acquirePersonal(req());
+    const b = await pool.acquirePersonal(req({ purpose: 'research' }));
+    for (const id of [a.instanceId, b.instanceId]) personalStore.rows.get(id)!.startedAt = new Date(0);
+    await pool.stopIdlePersonal();
+    personalStore.rows.get(b.instanceId)!.updatedAt = new Date(Date.now() + 1000);
+    // A third instance does not fit the 1024 MiB budget beside two retained 512 MiB instances: the oldest goes.
+    await pool.acquirePersonal(req({ purpose: 'qc_audit' }));
+    expect(personalStore.events).toContain(`evicted:${a.instanceId}`);
+    expect(personalHosts.removals).toContainEqual({ id: a.instanceId, keepData: false });
+    expect(personalStore.rows.get(b.instanceId)!.dataRetained).toBe(true);
+  });
+
+  it('NFR-SEC-008 未设置允许开发形态时开发形态宿主不被使用', async () => {
+    const { pool, personalHosts } = personalSetup({ personalAllowDevForm: false });
+    await expect(pool.acquirePersonal(req())).rejects.toMatchObject({ publicCode: 'personal-unavailable' });
+    for (const h of personalHosts.state.values()) h.form = 'production';
+    await expect(pool.acquirePersonal(req())).resolves.toMatchObject({ started: true });
+  });
+
+  it('REQ-SES-010 存量共享实例会话运行到关闭后排空', async () => {
+    const { pool, store } = personalSetup();
+    const shared = await pool.acquire(T1, '1.0.0', profile);
+    await pool.reconcileRoutes(T1, new Set());
+    expect(store.rows.get(shared.instanceId)!.status).toBe('draining');
+    await pool.release(T1, shared.instanceId);
+    expect(store.rows.get(shared.instanceId)!.status).toBe('stopped');
+  });
+
+  it('REQ-SES-001 试跑会话仍在试跑池', async () => {
+    const { pool, launcher, personalHosts } = personalSetup();
+    await pool.acquire(T1, '1.0.0', profile, 'trial');
+    expect(launcher.plans).toHaveLength(1);
+    expect(personalHosts.launches).toHaveLength(0);
   });
 });

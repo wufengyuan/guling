@@ -30,11 +30,19 @@ export async function listRemote(host: RemoteHost): Promise<string[]> {
 const authOf = (host: RemoteHost) => ({ authorization: `Bearer ${host.secret}` });
 
 async function attach(host: RemoteHost, instanceId: string, res: Response): Promise<StdioChannel> {
-  const auth = authOf(host);
   if (res.status !== 201) {
     const body = (await res.json().catch(() => ({}))) as { details?: string[] };
     throw new KernelError('launch-failed', `runtime-host HTTP ${res.status} ${(body.details ?? []).join('; ')}`);
   }
+  return attachRemote(host, instanceId, res);
+}
+
+/**
+ * Attaches the stdio WebSocket of a created (201) instance. `killQuery` is appended to the DELETE that `kill()` sends:
+ * a personal host keeps the instance's data with `keepData=1` (spec 039: the pool removes data explicitly).
+ */
+export async function attachRemote(host: RemoteHost, instanceId: string, res: Response, opts: { killQuery?: string } = {}): Promise<StdioChannel> {
+  const auth = authOf(host);
   const { attachToken } = (await res.json()) as { attachToken: string };
   const plan = { instanceId };
   const ws = new WebSocket(`${host.baseUrl.replace(/^http/, 'ws')}/instances/${instanceId}/stdio`, { headers: { ...auth, 'x-attach-token': attachToken } });
@@ -76,7 +84,7 @@ async function attach(host: RemoteHost, instanceId: string, res: Response): Prom
     writable,
     exited,
     async kill() {
-      await fetch(`${host.baseUrl}/instances/${plan.instanceId}`, { method: 'DELETE', headers: auth }).catch(() => undefined);
+      await fetch(`${host.baseUrl}/instances/${plan.instanceId}${opts.killQuery ?? ''}`, { method: 'DELETE', headers: auth, signal: AbortSignal.timeout(30_000) }).catch(() => undefined);
       await Promise.race([exited, new Promise((r) => setTimeout(r, 15000).unref())]);
     },
   };

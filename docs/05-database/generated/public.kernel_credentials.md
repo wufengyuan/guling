@@ -34,6 +34,12 @@
 | kernel_credentials_member  | CREATE INDEX kernel_credentials_member ON public.kernel_credentials USING btree (tenant_id, member_id)   |
 | kernel_credentials_session | CREATE INDEX kernel_credentials_session ON public.kernel_credentials USING btree (tenant_id, session_id) |
 
+## Triggers
+
+| Name                                  | Definition                                                                                                                                                                                                        |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| kernel_credentials_executor_placement | CREATE TRIGGER kernel_credentials_executor_placement BEFORE INSERT OR UPDATE OF instance_id, parent_session_id ON public.kernel_credentials FOR EACH ROW EXECUTE FUNCTION kernel_credentials_executor_placement() |
+
 ## Relations
 
 ![er](public.kernel_credentials.svg)

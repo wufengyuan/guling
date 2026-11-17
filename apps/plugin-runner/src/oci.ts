@@ -1,8 +1,8 @@
 // OCI runtime spec for one plugin sandbox (spec 038 design 3 "OCI 规格", T001 revision 4/6). Content is locked by
 // oci.test.ts. No network namespace content, dedicated read-only sandbox root, uid 65534, no capabilities,
 // per-sandbox cgroup, explicit read-only tmpfs on /tmp and /dev/shm, no oomScoreAdj (choom sets it instead).
-import { SANDBOX_PARENT } from './cgroup.ts';
-import { assertCallId } from './runsc-args.ts';
+import { SANDBOX_PARENT } from '@guling/gvisor';
+import { assertCallId } from '@guling/gvisor';
 
 export const SANDBOX_ROOTFS = '/opt/plugin-sandbox/rootfs';
 export const SANDBOX_UID = 65534;

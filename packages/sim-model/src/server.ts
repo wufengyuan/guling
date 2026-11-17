@@ -117,6 +117,10 @@ export async function startSimModel(options: SimModelOptions = {}): Promise<SimM
             json(res, Number(fail[1]), { error: { type: 'permission_error', code: 'sim_failure', message: 'sim-model scripted failure' } });
             return;
           }
+          // [[wait:ms]] (≤ 60 s) in the current turn: answer late (spec 039: a turn that outlives its time limit).
+          const wait = /\[\[wait:(\d{1,5})\]\]/.exec(JSON.stringify(turn));
+          if (wait) await new Promise((r) => setTimeout(r, Math.min(60_000, Number(wait[1]))));
+          if (res.destroyed) return;
           const reply = decide(body);
           const promptTokens = estimateTokens(body);
           if (body.stream) streamCompletion(res, body, reply, promptTokens);

@@ -144,7 +144,7 @@ describe('REQ-MOD-002 AC5 模型目录', () => {
 
 describe('REQ-CH-002 AC6 内核实例', () => {
   it('restarts (drains) a ready instance', async () => {
-    const calls = mockApi({ 'GET /api/admin/instances': { body: [{ id: 'g1-abc', kernelVersion: '0.2.2-rc.1', dialect: 'dsh-0.2.2', status: 'ready', activeSessions: 2 }] }, 'POST /api/admin/instances/g1-abc/restart': { status: 204 } });
+    const calls = mockApi({ 'GET /api/admin/instances': { body: { instances: [{ id: 'g1-abc', kernelVersion: '0.2.2-rc.1', dialect: 'dsh-0.2.2', status: 'ready', activeSessions: 2 }], personalQuota: { running: 0, tenantMax: 8, memberMax: 3, refused: {} } } }, 'POST /api/admin/instances/g1-abc/restart': { status: 204 } });
     renderWith(<InstancesPage />);
     expect(await screen.findByText('就绪')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: /重\s*启/ }));

@@ -17,11 +17,13 @@
     "@guling/core": "workspace:*",
     "@guling/crypto": "workspace:*",
     "@guling/db": "workspace:*",
+    "@guling/relay-stamp": "workspace:*",
     "@guling/secrets": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2"
   },
   "devDependencies": {
     "@guling/contracts": "workspace:*",
-    "@guling/mcp-kit": "workspace:*"
+    "@guling/mcp-kit": "workspace:*",
+    "@guling/kernel-contract": "workspace:*"
   }
 }

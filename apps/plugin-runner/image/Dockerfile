@@ -24,6 +24,11 @@ RUN set -eu; \
   dpkg-deb -x "$deb" /out; \
   mkdir -p /gv; install -m 0755 /out/usr/bin/runsc /gv/runsc; cp -a /out/usr/bin/gvisor-bin /gv/gvisor-bin; \
   /gv/runsc --version | head -n 1 | grep -qx "runsc version $(lock 'l.version')"
+# Spec 039 security review M3: every extracted file equals its recorded SHA-512 (personal hosts re-check them).
+COPY apps/plugin-runner/image/gvisor.binaries.json /lock/
+RUN set -eu; \
+  node -e "const l=require('/lock/gvisor.binaries.json');const b=l[process.argv[1]];if(!b){console.error('no recorded gVisor binaries for '+process.argv[1]);process.exit(1)}console.log(b.join('\\n'))" "${TARGETARCH}" > /tmp/sums; \
+  cd /gv && sha512sum -c --strict --quiet /tmp/sums && [ "$(find runsc gvisor-bin -type f | wc -l)" -eq "$(wc -l < /tmp/sums)" ]
 
 FROM ${NODE_IMAGE} AS canary
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*

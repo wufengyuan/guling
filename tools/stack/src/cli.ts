@@ -11,6 +11,7 @@ import { Bao, configureOpenBao, openbaoUp, pathsOf, rootToken } from './openbao.
 import { REALM_FILE } from './keycloak-realm.ts';
 import { runChecks } from './smoke.ts';
 import { ensurePluginRunnerKeys, keyDirOf, KeyDirError } from './plugin-runner-keys.ts';
+import { ensurePersonalTls, personalComposeEnv, personalHostsFor, writeValkeyAcl } from './personal-tls.ts';
 import { capacityWarning, cleanupSlices, waitRunnerSelfChecks } from './plugin-stack.ts';
 import { PendingBackfill, upgradePlaintextVolume } from './upgrade.ts';
 
@@ -40,6 +41,12 @@ try {
   }
   throw error;
 }
+// Spec 039: development CA, host certificates, the Valkey ACL and the personal host manifest; the host list follows the
+// compose profiles (the `isolation` profile adds the red-team host prt, N3) and reaches compose through this environment.
+const personalHosts = personalHostsFor(process.env.COMPOSE_PROFILES ?? '');
+ensurePersonalTls(composeDir, personalHosts);
+writeValkeyAcl(composeDir, env);
+Object.assign(process.env, personalComposeEnv(personalHosts, matrix.production));
 // Spec 016: a changed demo realm recreates keycloak (label guling.realm-hash), whose fresh database imports it again.
 process.env.KEYCLOAK_REALM_HASH = createHash('sha256').update(readFileSync(resolve(composeDir, '.generated/keycloak', REALM_FILE))).digest('hex').slice(0, 16);
 // The sso profile (Keycloak) is enabled with COMPOSE_PROFILES=sso pnpm stack:up: compose reads COMPOSE_PROFILES from
@@ -63,7 +70,7 @@ switch (command) {
       // retry (cached layers make it cheap) before giving up.
       // One image at a time, with retries: the build fetches pnpm from the registry, which fails intermittently on some networks.
       // `--no-build`: reuse the existing images (offline, or when only configuration changed).
-      for (const svc of noBuild ? [] : ['migrate', 'data-plane', 'model-gateway', 'connector-synthetic', 'sim-model', 'runtime-dsh', 'edge', 'plugin-runner-t1']) {
+      for (const svc of noBuild ? [] : ['migrate', 'data-plane', 'model-gateway', 'connector-synthetic', 'sim-model', 'runtime-dsh', 'edge', 'plugin-runner-t1', ...personalHosts.map((h) => h.id)]) {
         let built = false;
         for (let i = 0; i < 8 && !built; i++) {
           if (i > 0) await new Promise((r) => setTimeout(r, 15_000));

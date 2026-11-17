@@ -123,10 +123,14 @@ export class PgToolContextSource implements ToolContextSource {
       instance_trial: boolean;
       preset_author: boolean;
       plugin_drafts: PluginDraftBinding[] | null;
+      instance_class: string;
+      host_id: string | null;
+      domain_only: boolean;
+      turn_active: boolean;
     }>(
       `select tenant_id, member_id, space_id, session_id, instance_id, parent_session_id, purpose, space_roles, config,
               regular_member, grant_id, break_glass_id, break_glass_minutes, break_glass_elapsed_s,
-              preset_kind, preset_tools, instance_trial, preset_author, plugin_drafts
+              preset_kind, preset_tools, instance_trial, preset_author, plugin_drafts, instance_class, host_id, domain_only, turn_active
          from auth_tool_context($1)`,
       [credentialHash],
     );
@@ -147,6 +151,10 @@ export class PgToolContextSource implements ToolContextSource {
       instanceTrial: r.instance_trial === true,
       presetAuthor: r.preset_author === true,
       pluginDrafts: r.plugin_drafts,
+      instanceClass: r.instance_class,
+      hostId: r.host_id,
+      domainOnly: r.domain_only === true,
+      turnActive: r.turn_active === true,
     };
   }
 }

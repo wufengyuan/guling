@@ -34,6 +34,7 @@ channels:
       sessionRecovering: { $ref: '#/components/messages/sessionRecovering' }
       sessionRecovered: { $ref: '#/components/messages/sessionRecovered' }
       sessionClosed: { $ref: '#/components/messages/sessionClosed' }
+      sessionDomainOnly: { $ref: '#/components/messages/sessionDomainOnly' }
       approvalRequested: { $ref: '#/components/messages/approvalRequested' }
       approvalResolved: { $ref: '#/components/messages/approvalResolved' }
       breakGlassStarted: { $ref: '#/components/messages/breakGlassStarted' }
@@ -54,6 +55,7 @@ operations:
     channel: { $ref: '#/channels/todoEvents' }
 components:
   messages:
+    sessionDomainOnly: { name: session.domain-only, summary: 会话所在的个人实例只使用域内模型（规格 039 AC7）, payload: { type: object, required: [domainOnly], properties: { domainOnly: { type: boolean } } } }
     sessionStarted: { name: session.started, payload: { type: object, properties: { purpose: { type: string } } } }
     userMessage: { name: user.message, payload: { type: object, required: [text], properties: { text: { type: string }, origin: { type: string, enum: [approval], description: 由待办处理结果投递（规格 004）；缺省为用户直接发送 } } } }
     messageDelta: { name: message.delta, payload: { type: object, required: [text], properties: { text: { type: string } } } }

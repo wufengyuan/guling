@@ -5,7 +5,11 @@ import type { AddressInfo } from 'node:net';
 import { Server as McpServer } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import type { ToolBusService } from '@guling/core';
+import { createServer as createHttpsServer } from 'node:https';
+import type { TLSSocket } from 'node:tls';
+import { auditOrAlert, CREDENTIAL_PATTERN, PERSONAL_OUTSIDE_TURN_METHODS, type AuditSink, type ToolBusService, type ToolContextSource } from '@guling/core';
+import { sha256Hex } from '@guling/crypto';
+import { clientHostOf, STAMP_HEADER, verifyStamp, type HostRegistry, type NonceStore } from '@guling/relay-stamp';
 import type { CatalogEntry } from './catalog.ts';
 
 export const CREDENTIAL_HEADER = 'x-guling-session';
@@ -16,7 +20,7 @@ const send = (res: ServerResponse, status: number, body: unknown, headers: Recor
   res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(body));
 };
 
-async function readBody(req: IncomingMessage): Promise<unknown> {
+async function readRaw(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -24,7 +28,11 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
     if (size > BODY_LIMIT) throw new Error('body too large');
     chunks.push(chunk as Buffer);
   }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  return Buffer.concat(chunks);
+}
+
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  return JSON.parse((await readRaw(req)).toString('utf8'));
 }
 
 function buildServer(bus: ToolBusService, instanceId: string, credential: string | undefined): McpServer {
@@ -82,6 +90,105 @@ export async function listenMcp(bus: ToolBusService, port: number, host: string)
     close: () => new Promise<void>((resolve) => {
       http.closeAllConnections();
       http.close(() => resolve());
+    }),
+  };
+}
+
+// ── Personal listener (spec 039 design 8, AC9) ─────────────────────────────────────────────────────────────────────
+
+/** JSON-RPC methods a personal instance may send outside a turn; inside a turn `tools/call` is added. */
+export const OUTSIDE_TURN_METHODS: ReadonlySet<string> = new Set(PERSONAL_OUTSIDE_TURN_METHODS);
+
+export interface PersonalMcpOptions {
+  host: string;
+  port: number;
+  tls: { ca: string; cert: string; key: string };
+  hosts: ReadonlySet<string>;
+  /** The personal listener's context source (the same one the bus uses). */
+  contexts: ToolContextSource;
+  registry: HostRegistry;
+  nonces: NonceStore;
+  audit: AuditSink;
+  log: (e: Record<string, unknown>) => void;
+  now?: () => number;
+}
+
+/**
+ * Transport-level turn gate (design 8): a batch is 400 `batch-refused`; anything that is not one JSON-RPC message is 400;
+ * a method outside the allowlist is 409 `method-refused`. `GET` (SSE) and `DELETE` pass in and out of a turn without a
+ * body (N8): the stateless transport never carries a tool result on them. The service layer re-checks `turnActive`.
+ */
+export function transportGate(method: string, raw: Buffer, turnActive: boolean): { status: number; code: string } | { body: unknown } {
+  if (method === 'GET' || method === 'DELETE') return raw.length > 0 ? { status: 400, code: 'body-refused' } : { body: undefined };
+  let body: unknown;
+  try {
+    body = JSON.parse(raw.toString('utf8'));
+  } catch {
+    return { status: 400, code: 'invalid' };
+  }
+  if (Array.isArray(body)) return { status: 400, code: 'batch-refused' };
+  const m = body as { jsonrpc?: unknown; method?: unknown } | null;
+  if (m === null || typeof m !== 'object' || m.jsonrpc !== '2.0' || typeof m.method !== 'string') return { status: 400, code: 'invalid' };
+  if (!OUTSIDE_TURN_METHODS.has(m.method) && !(turnActive && m.method === 'tools/call')) return { status: 409, code: 'method-refused' };
+  return { body };
+}
+
+export async function listenMcpPersonal(bus: ToolBusService, o: PersonalMcpOptions): Promise<Listening> {
+  const now = o.now ?? Date.now;
+  const server = createHttpsServer({ ca: o.tls.ca, cert: o.tls.cert, key: o.tls.key, requestCert: true, rejectUnauthorized: true, minVersion: 'TLSv1.3' }, (req: IncomingMessage, res: ServerResponse) => {
+    void (async () => {
+      const clientHost = clientHostOf(req.socket as TLSSocket, o.hosts);
+      if (clientHost === undefined) return send(res, 403, { code: 'stamp-host-mismatch', message: '客户端证书不属于个人宿主' });
+      // Raw target, never normalised.
+      const match = INSTANCE.exec(req.url ?? '');
+      if (match === null) return send(res, 404, { code: 'not-found', message: '接口不存在' });
+      const method = req.method ?? '';
+      if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') return send(res, 405, { code: 'invalid', message: '方法不允许' });
+      let raw: Buffer;
+      try {
+        raw = await readRaw(req);
+      } catch {
+        return send(res, 400, { code: 'invalid', message: '请求体无效' });
+      }
+      const header = req.headers[CREDENTIAL_HEADER];
+      const credential = Array.isArray(header) ? undefined : header;
+      const found = credential !== undefined && CREDENTIAL_PATTERN.test(credential) ? await o.contexts.lookup(sha256Hex(credential)).catch(() => undefined) : undefined;
+      if (found === undefined || found.ctx.instanceId !== match[1]) return send(res, 401, { code: 'unauthenticated', message: '身份校验失败' });
+      const stamp = req.headers[STAMP_HEADER];
+      const verdict = await verifyStamp(Array.isArray(stamp) ? undefined : stamp, {
+        credential: { tenantId: found.ctx.tenantId, instanceId: found.ctx.instanceId, hostId: found.hostId ?? null },
+        method, rawTarget: req.url ?? '', body: raw, tlsClientHost: clientHost, now: now(),
+      }, { hosts: o.registry, nonces: o.nonces });
+      if (!verdict.ok) {
+        o.log({ level: 'warn', event: 'tool.stamp-rejected', tenantId: found.ctx.tenantId, instanceId: found.ctx.instanceId, hostId: clientHost, code: verdict.code, reason: verdict.reason });
+        await auditOrAlert(o.audit, { type: 'tool.stamp-rejected', tenantId: found.ctx.tenantId, actor: found.ctx.memberId, target: found.ctx.sessionId, after: { reason: verdict.code, hostId: clientHost, instanceId: found.ctx.instanceId } }, o.log);
+        return send(res, verdict.status, { code: verdict.code, message: verdict.status === 503 ? '标注核对暂不可用' : '请求标注无效' });
+      }
+      const gate = transportGate(method, raw, found.turnActive === true);
+      if ('status' in gate) {
+        o.log({ event: 'tool.transport-refused', tenantId: found.ctx.tenantId, instanceId: found.ctx.instanceId, code: gate.code });
+        return send(res, gate.status, { code: gate.code, message: gate.status === 409 ? '当前不在对话回合中，工具调用被拒绝' : '请求无效' });
+      }
+      const mcp = buildServer(bus, match[1]!, credential);
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      res.on('close', () => {
+        void transport.close();
+        void mcp.close();
+      });
+      await mcp.connect(transport);
+      await transport.handleRequest(req, res, gate.body);
+    })().catch(() => {
+      if (!res.headersSent) send(res, 500, { code: 'internal', message: '内部错误' });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(o.port, o.host, resolve));
+  const actual = (server.address() as AddressInfo).port;
+  return {
+    url: `https://${o.host}:${actual}/mcp`,
+    port: actual,
+    close: () => new Promise<void>((resolve) => {
+      server.closeAllConnections();
+      server.close(() => resolve());
     }),
   };
 }

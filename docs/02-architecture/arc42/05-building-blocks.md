@@ -132,7 +132,12 @@ flowchart TB
 
 ## 5.4a 个人实例与插件体系（ADR-0044–0047，2026-11-17 接受，阶段 9 实施）
 
-尚未实现；构件的代码位置在步骤 9.1–9.7 的规格中确定。
+步骤 9.1（规格 039）已实现个人实例、个人宿主与中继；其余构件的代码位置在步骤 9.2–9.7 的规格中确定。9.1 的代码位置：
+
+- 启动器 `apps/runtime-host/src/launcher/`（uid 0，6 项能力；类型化 IPC 请求、OCI 生成、tmpfs、cgroup、fsops），宿主进程 `apps/runtime-host/src/personal/`（uid 10010，无能力；控制接口、标注私钥、stdio），中继 `apps/runtime-host/src/relay/`，沙箱内转发器 `apps/runtime-host/sandbox/forwarder.ts`；启动器与中继互不依赖（`.dependency-cruiser.cjs`）。
+- 纯模块 `packages/gvisor`（runsc 参数、cgroup 委派、加固自检、残留、个人实例 OCI、内核探测）与 `packages/relay-stamp`（标注、核对、Valkey 随机数存储、宿主清单、开发 CA、个人监听配置）。
+- 领域：`packages/core/src/personal-instances.ts`（类别、路由键、组合哈希、患者数据判定、宿主选择、空闲规则）、`RuntimePool.acquirePersonal` 等、`SessionService` 的个人路径与回合标记、`ToolBusService` 的回合门控 / ≤ L2 / 执行者放置 / `egress-flag-stale`；数据库侧 `packages/db/src/personal.ts`。
+- 上游：模型网关 `apps/model-gateway/src/personal.ts`，数据平面 `apps/data-plane/src/mcp.ts` 的 `listenMcpPersonal` 与 `GET /internal/v1/spaces/{id}/data-profile`；server `apps/server/src/personal-hosts.ts` 与 `handlers/personal.ts`。
 
 | 构件 | 所在部署单元 | 职责 | 依据 |
 |---|---|---|---|

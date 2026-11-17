@@ -27,6 +27,22 @@ export function runscGlobalFlags(stateRoot: string): string[] {
   ];
 }
 
+/**
+ * Global flags for personal instance sandboxes (spec 039 design 3.3): the plugin-runner set with `--host-uds=open`
+ * (the relay sockets are bind-mounted into the sandbox) and `--file-access-mounts=shared` (T001: instruction files
+ * written by the launcher into a read-only bind mount become visible to the running sandbox). Exact order locked by
+ * `packages/gvisor/test/personal-oci.test.ts`.
+ */
+export function personalRunscGlobalFlags(stateRoot: string): string[] {
+  return runscGlobalFlags(stateRoot).map((f) => (f === '--host-uds=none' ? '--host-uds=open' : f)).flatMap((f) => (f === '--file-access=exclusive' ? [f, '--file-access-mounts=shared'] : [f]));
+}
+
+const INSTANCE_ID = /^[a-z0-9][a-z0-9-]{2,62}$/;
+
+export function assertInstanceId(id: string): void {
+  if (!INSTANCE_ID.test(id)) throw new Error('invalid instance id');
+}
+
 const CALL_ID = /^c[0-9a-f]{16}$/;
 
 export function assertCallId(id: string): void {

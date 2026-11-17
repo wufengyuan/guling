@@ -11,6 +11,7 @@
   "dependencies": {
     "@guling/core": "workspace:*",
     "@guling/crypto": "workspace:*",
+    "@guling/gvisor": "workspace:*",
     "@guling/mcp-kit": "workspace:*",
     "zod": "4.1.12"
   }

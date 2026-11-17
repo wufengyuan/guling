@@ -110,7 +110,7 @@ export function directSandboxScript(options: { probe?: boolean; extraEnv?: strin
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync } from 'node:fs';
 import { ociSpec } from '/app/apps/plugin-runner/src/oci.ts';
-import { runCommand, killArgs, deleteArgs, RUNSC_PATH } from '/app/apps/plugin-runner/src/runsc-args.ts';
+import { runCommand, killArgs, deleteArgs, RUNSC_PATH } from '/app/packages/gvisor/src/runsc-args.ts';
 const id = 'c' + Math.floor(Math.random() * 2 ** 52).toString(16).padStart(16, '0').slice(-16);
 const dir = '/run/plugin/calls/' + id;
 mkdirSync(dir, { mode: 0o700 });

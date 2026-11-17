@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { authorize, type Space, type Status } from '@guling/core';
+import type { Space, Status } from '@guling/core';
 import { requireCtx, type ServerDeps } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 import { memberDto } from './auth.ts';
@@ -35,11 +35,6 @@ export function adminHandlers(deps: ServerDeps): Record<string, Handler> {
       return spaceDto(space);
     },
     listSpaceMembers: async (req) => t.listSpaceMembers(requireCtx(req).principal, (req.params as Params).spaceId),
-    listInstances: async (req) => {
-      const { principal } = requireCtx(req);
-      authorize(principal, 'instance.list');
-      return (await deps.runtime.pool.list(principal.tenantId)).map((i) => ({ id: i.id, kernelVersion: i.kernelVersion, dialect: i.dialect, status: i.status, activeSessions: i.activeSessions, trial: i.trial === true }));
-    },
     async restartInstance(req: FastifyRequest, reply: FastifyReply) {
       const { principal } = requireCtx(req);
       await deps.sessions.restartInstance(principal, (req.params as Params).instanceId);

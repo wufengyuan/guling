@@ -159,7 +159,7 @@ describe('REQ-TEN-001 行级安全', () => {
     await expect(db.withTenant(T.b.id, (tx) => tx.query("update model_usage set requests = 0"))).rejects.toThrow(/permission denied/);
     const { instance } = await newSession('b');
     const lookup = async () => (await gw.withPlatform((tx) => tx.query<{ tenant_id: string; egress_allowed: boolean; trial: boolean }>('select * from auth_model_instance($1)', [instance]))).rows;
-    expect(await lookup()).toEqual([{ tenant_id: T.b.id, egress_allowed: false, trial: false }]);
+    expect(await lookup()).toEqual([{ tenant_id: T.b.id, egress_allowed: false, trial: false, instance_class: 'space', domain_only: false, host_id: null }]);
     await db.withTenant(T.b.id, (tx) => tx.query("update kernel_instances set status = 'stopped' where id = $1", [instance]));
     expect(await lookup()).toEqual([]);
     // The egress switch: only through the function, only the tenant of the current context.
@@ -306,7 +306,7 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
           )
         ).rows,
     );
-    expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_model_instance', 'auth_tool_context', 'auth_web_session']);
+    expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_model_instance', 'auth_stamp_host', 'auth_tool_context', 'auth_web_session']);
     const ops = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select p.proname, coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname like 'ops\\_%' group by p.proname")).rows);
     // + ops_stale_tool_writes (spec 010), ops_space_grants_to_expire, ops_break_glass_to_end (spec 017), ops_model_key_versions (spec 019),
     // ops_dek_rewrap, ops_dek_retire_current (spec 020); ops_crypto_plaintext_counts, ops_crypto_pending_counts and

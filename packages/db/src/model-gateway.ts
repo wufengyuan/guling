@@ -1,5 +1,5 @@
 // Model gateway stores (spec 013, migration 0012).
-import type { ModelInstanceAuth, ModelRoute, ModelRouteSource, UsageRow, UsageSink } from '@guling/core';
+import type { InstanceFacts, ModelInstanceAuth, ModelRoute, ModelRouteSource, UsageRow, UsageSink } from '@guling/core';
 import type { Database } from './pool.ts';
 
 export class PgModelInstanceAuth implements ModelInstanceAuth {
@@ -7,10 +7,13 @@ export class PgModelInstanceAuth implements ModelInstanceAuth {
   constructor(db: Database) {
     this.db = db;
   }
-  async lookup(instanceId: string): Promise<{ tenantId: string; egressAllowed: boolean } | undefined> {
-    const { rows } = await this.db.platformQuery<{ tenant_id: string; egress_allowed: boolean }>('select tenant_id, egress_allowed from auth_model_instance($1)', [instanceId]);
+  async lookup(instanceId: string): Promise<InstanceFacts | undefined> {
+    const { rows } = await this.db.platformQuery<{ tenant_id: string; egress_allowed: boolean; instance_class: string; domain_only: boolean; host_id: string | null }>(
+      'select tenant_id, egress_allowed, instance_class, domain_only, host_id from auth_model_instance($1)',
+      [instanceId],
+    );
     const r = rows[0];
-    return r && { tenantId: r.tenant_id, egressAllowed: r.egress_allowed };
+    return r && { tenantId: r.tenant_id, egressAllowed: r.egress_allowed, instanceClass: r.instance_class, domainOnly: r.domain_only, hostId: r.host_id };
   }
 }
 

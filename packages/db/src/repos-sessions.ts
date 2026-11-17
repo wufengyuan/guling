@@ -25,7 +25,8 @@ export class PgInstanceStore implements InstanceStore {
   }
   async insert(r: InstanceRecord): Promise<void> {
     await this.db.withTenant(r.tenantId, (tx) =>
-      tx.query('insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, status, active_sessions, restarts, trial) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [
+      // Migration 0023: `trial = (instance_class = 'trial')`; personal rows are inserted by PgPersonalStore only.
+      tx.query("insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, status, active_sessions, restarts, trial, instance_class) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $10 then 'trial' else 'space' end)", [
         r.id,
         r.tenantId,
         r.routeKey,

@@ -212,6 +212,9 @@ importers:
       '@guling/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@guling/relay-stamp':
+        specifier: workspace:*
+        version: link:../../packages/relay-stamp
       '@guling/secrets':
         specifier: workspace:*
         version: link:../../packages/secrets
@@ -222,6 +225,9 @@ importers:
       '@guling/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@guling/kernel-contract':
+        specifier: workspace:*
+        version: link:../../packages/kernel-contract
       '@guling/mcp-kit':
         specifier: workspace:*
         version: link:../../packages/mcp-kit
@@ -237,6 +243,9 @@ importers:
       '@guling/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@guling/relay-stamp':
+        specifier: workspace:*
+        version: link:../../packages/relay-stamp
       '@guling/secrets':
         specifier: workspace:*
         version: link:../../packages/secrets
@@ -249,6 +258,9 @@ importers:
       '@guling/crypto':
         specifier: workspace:*
         version: link:../../packages/crypto
+      '@guling/gvisor':
+        specifier: workspace:*
+        version: link:../../packages/gvisor
       '@guling/mcp-kit':
         specifier: workspace:*
         version: link:../../packages/mcp-kit
@@ -258,9 +270,15 @@ importers:
 
   apps/runtime-host:
     dependencies:
+      '@guling/gvisor':
+        specifier: workspace:*
+        version: link:../../packages/gvisor
       '@guling/kernel-port':
         specifier: workspace:*
         version: link:../../packages/kernel-port
+      '@guling/relay-stamp':
+        specifier: workspace:*
+        version: link:../../packages/relay-stamp
       '@guling/runtime-launcher':
         specifier: workspace:*
         version: link:../../packages/runtime-launcher
@@ -295,6 +313,9 @@ importers:
       '@guling/kernel-port':
         specifier: workspace:*
         version: link:../../packages/kernel-port
+      '@guling/relay-stamp':
+        specifier: workspace:*
+        version: link:../../packages/relay-stamp
       '@guling/runtime-launcher':
         specifier: workspace:*
         version: link:../../packages/runtime-launcher
@@ -492,6 +513,8 @@ importers:
         specifier: 8.15.5
         version: 8.15.5
 
+  packages/gvisor: {}
+
   packages/kernel-contract:
     dependencies:
       '@guling/kernel-port':
@@ -553,6 +576,8 @@ importers:
       zod:
         specifier: 4.1.12
         version: 4.1.12
+
+  packages/relay-stamp: {}
 
   packages/runtime-launcher:
     dependencies:
@@ -619,6 +644,9 @@ importers:
       '@guling/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@guling/relay-stamp':
+        specifier: workspace:*
+        version: link:../../packages/relay-stamp
       pg:
         specifier: 8.16.3
         version: 8.16.3

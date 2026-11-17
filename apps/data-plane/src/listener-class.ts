@@ -5,7 +5,7 @@
 // `tool.identity-mismatch { kind: 'listener' }`.
 import { auditOrAlert, type AuditSink, type ToolContext, type ToolContextSource } from '@guling/core';
 
-export type ListenerClass = 'production' | 'nonprod';
+export type ListenerClass = 'production' | 'nonprod' | 'personal';
 
 /**
  * Wraps the bus's context source for one listener: a context of the other class (or of unknown class) is treated as
@@ -16,7 +16,8 @@ export function listenerContexts(inner: ToolContextSource, listener: ListenerCla
     async lookup(credentialHash: string): Promise<ToolContext | undefined> {
       const found = await inner.lookup(credentialHash);
       if (found === undefined) return undefined;
-      const instanceClass: ListenerClass | undefined = found.instanceTrial === true ? 'nonprod' : found.instanceTrial === false ? 'production' : undefined;
+      // Spec 039: personal credentials only on the personal listener, and only personal credentials there.
+      const instanceClass: ListenerClass | undefined = found.instanceClass === 'personal' ? 'personal' : found.instanceTrial === true ? 'nonprod' : found.instanceTrial === false ? 'production' : undefined;
       if (instanceClass === listener) return found;
       const { ctx } = found;
       log({ level: 'alert', event: 'tool.identity-mismatch', kind: 'listener', tenantId: ctx.tenantId, instanceId: ctx.instanceId, listener, instanceClass: instanceClass ?? 'unknown' });

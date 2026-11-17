@@ -112,6 +112,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/internal/v1/spaces/{spaceId}/data-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 空间是否涉及患者数据（规格 039 AC7，ADR-0044"出域限制"）
+         * @description 按当前空间配置、访问策略与可达工具计算 `involvesPatientData`（纯函数 `involvesPatientData`，信息不可得时为真）。
+         *     服务令牌须带 `tenantId` claim，空间须属于该租户（否则 404）。server 只在可执行内容为真时调用，失败即视为涉及患者数据。
+         *
+         */
+        get: operations["getSpaceDataProfile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -339,6 +361,34 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+        };
+    };
+    getSpaceDataProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spaceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 判定结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        involvesPatientData: boolean;
+                        reasons: ("data-source" | "purpose-level" | "tool-level" | "tool-identifiers" | "tool-handle-params" | "unavailable")[];
+                    };
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
 }

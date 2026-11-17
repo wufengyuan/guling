@@ -14,9 +14,21 @@ export interface ModelRoute {
   egress: boolean;
   keyRef: string | null;
 }
+/** What the gateway learns about a live instance (`auth_model_instance`; spec 039 adds class, domain-only and host). */
+export interface InstanceFacts {
+  tenantId: string;
+  egressAllowed: boolean;
+  /** 'space' | 'trial' | 'personal' | 'executor' (absent: 'space'). */
+  instanceClass?: string;
+  /** Spec 039 AC7: every request of the instance goes to the in-domain default. */
+  domainOnly?: boolean;
+  /** Personal instances: `kernel_instances.host_id`. */
+  hostId?: string | null;
+}
+
 export interface ModelInstanceAuth {
   /** A live instance (starting / ready / draining) of an active tenant, or undefined. */
-  lookup(instanceId: string): Promise<{ tenantId: string; egressAllowed: boolean } | undefined>;
+  lookup(instanceId: string): Promise<InstanceFacts | undefined>;
 }
 export interface ModelRouteSource {
   get(tenantId: string, name: string): Promise<ModelRoute | undefined>;
@@ -79,6 +91,10 @@ export interface GatewayAuth {
   egressAllowed: boolean;
   /** Model ids of the instance's profile (from the credential): the only names it may request. */
   models: string[];
+  /** Spec 039: absent on older call sites = 'space', false, null. */
+  instanceClass?: string;
+  domainOnly?: boolean;
+  hostId?: string | null;
 }
 export interface ResolvedRoute {
   model: string;
@@ -86,6 +102,8 @@ export interface ResolvedRoute {
   backendModel: string;
   egress: boolean;
   rerouted: boolean;
+  /** Spec 039 AC7: set when the instance is domain-only (response header `X-Guling-Rerouted: domain-only`). */
+  reroutedReason?: 'domain-only';
   /** The catalog row's key reference (validated for this tenant), resolved by `backendKey` right before the call. */
   keyRef: string | null;
 }
@@ -166,7 +184,7 @@ export class ModelGatewayService {
     }
     const found = await this.deps.instances.lookup(token.instanceId);
     if (found === undefined) throw refuse();
-    return { tenantId: found.tenantId, instanceId: token.instanceId, egressAllowed: found.egressAllowed, models: token.models };
+    return { tenantId: found.tenantId, instanceId: token.instanceId, egressAllowed: found.egressAllowed, models: token.models, instanceClass: found.instanceClass ?? 'space', domainOnly: found.domainOnly === true, hostId: found.hostId ?? null };
   }
 
   async listModels(auth: GatewayAuth): Promise<string[]> {
@@ -177,6 +195,18 @@ export class ModelGatewayService {
   async route(auth: GatewayAuth, model: string): Promise<ResolvedRoute> {
     const local = (rerouted: boolean): ResolvedRoute => ({ model, backend: this.deps.defaultLocal.backend, backendModel: this.deps.defaultLocal.model, egress: false, rerouted, keyRef: null });
     if (model === DEFAULT_MODEL) return local(false);
+    // Spec 039 AC7: a domain-only instance (patient data + executable content) never leaves the domain, whatever it
+    // asks for. Audited before the request goes on (ADR-0016: an audit failure refuses).
+    if (auth.domainOnly === true) {
+      if (!auth.models.includes(model)) throw new GatewayError(403, 'model_not_allowed', '该模型未分配给本空间');
+      try {
+        await this.deps.audit.record({ type: 'egress.rerouted', tenantId: auth.tenantId, actor: 'system', target: auth.instanceId, after: { instanceId: auth.instanceId, model, reason: 'domain-only' } });
+      } catch {
+        this.log({ level: 'alert', event: 'egress.check-failed', tenantId: auth.tenantId, instanceId: auth.instanceId });
+        throw new GatewayError(503, 'audit_unavailable', '审计暂不可用，已拒绝');
+      }
+      return { ...local(true), reroutedReason: 'domain-only' };
+    }
     // Only the models the instance's space routes to (security review M2): another model of the tenant's catalog —
     // say an egress model routed to another space — is refused.
     if (!auth.models.includes(model)) throw new GatewayError(403, 'model_not_allowed', '该模型未分配给本空间');

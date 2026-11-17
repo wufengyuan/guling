@@ -6,6 +6,7 @@ import { findBrokenLinks } from './links.ts';
 import { listFiles } from './files.ts';
 import { checkAdrIndex, checkTrace } from './trace.ts';
 import { unclassifiedColumns } from './migrations.ts';
+import { missingTestRefs } from './test-refs.ts';
 import { loadMigrations, migrationsHash } from '@guling/db';
 import { parse as parseYaml } from 'yaml';
 
@@ -52,6 +53,11 @@ for (const file of listFiles(resolve(root, 'docs/04-api'), ['.yaml', '.yml'])) {
     errors.push(`接口文档 ${file.replace(root + '/', '')} 不是合法 YAML：${(error as Error).message.split('\n')[0]}`);
   }
 }
+
+// 6. Spec 039 T015: tests a red-team file references by name exist.
+const testFiles = ['apps', 'packages', 'e2e', 'tools'].flatMap((d) => listFiles(resolve(root, d), ['.ts'])).filter((f) => f.endsWith('.test.ts') && !f.includes('/node_modules/'));
+const redteam = testFiles.filter((f) => f.includes('/e2e/personal/'));
+errors.push(...missingTestRefs(redteam.map((f) => ({ file: f.replace(root + '/', ''), source: readFileSync(f, 'utf8') })), testFiles.map((f) => readFileSync(f, 'utf8'))));
 
 for (const e of errors) console.error(e);
 if (errors.length > 0) {

@@ -1,6 +1,7 @@
 // In-memory ports and a controllable fake kernel channel for runtime-pool and session tests.
 import type { KernelAdapter, KernelDriver, KernelProfile, LaunchPlan, StdioChannel } from '@guling/kernel-port';
 import { FakeKernelAdapter } from '@guling/kernel-contract';
+import { personalLimit, PersonalHostError, type PersonalHostHealth, type PersonalHosts, type PersonalLaunchSpec, type PersonalStore, type ReserveRequest, type ReserveResult, type InstructionFile } from '../src/index.ts';
 import type { ApprovalRecord, ApprovalStatus, ApprovalStore, ToolWriteRecord, ToolWriteStatus, ToolWriteStore, EventStore, InstanceRecord, InstanceStore, NewApproval, InstructionScope, InstructionStore, HostClass, KernelRegistry, RuntimeLauncher, SessionRecord, SessionStore, StoredEvent, WorkspaceFs } from '../src/index.ts';
 
 /**
@@ -124,6 +125,7 @@ export class MemoryKernels implements KernelRegistry {
   nonprod = true;
   resolve(v: string, hostClass: HostClass = 'production') {
     if (v !== '1.0.0' && v !== '2.0.0') return undefined;
+    if (hostClass === 'personal') return { adapter: this.adapter as KernelAdapter, host: 'personal' };
     if (hostClass === 'production') return { adapter: this.adapter as KernelAdapter, host: `http://rh-${v}` };
     return this.nonprod ? { adapter: (this.nonprodAdapter ?? this.adapter) as KernelAdapter, host: `http://rh-np-${v}`, modelGatewayUrl: 'http://gw-np/v1' } : undefined;
   }
@@ -322,3 +324,208 @@ export class MemoryToolWrites implements ToolWriteStore {
   }
 }
 
+
+/** In-memory personal hosts (spec 039): pin / recycle / launch with a data budget, observed by a fake supervisor. */
+export class MemoryPersonalHosts implements PersonalHosts {
+  state = new Map<string, { kernelVersion: string; pinned: string | null; instance: number; keyId: string; running: Map<string, TestChannel>; retained: Set<string>; budgetMiB: number; usedMiB: Map<string, number>; down: boolean; form: 'dev' | 'production' }>();
+  launches: PersonalLaunchSpec[] = [];
+  restarts: { id: string; spec: PersonalLaunchSpec | undefined }[] = [];
+  removals: { id: string; keepData: boolean }[] = [];
+  instructionWrites: { id: string; files: InstructionFile[] }[] = [];
+  disks = new Map<string, Record<string, unknown>>();
+  /** Every pin request that should lose a race (409). */
+  pinConflicts = 0;
+  hang = false;
+  constructor(hosts: Record<string, string> = { 'runtime-dsh-p1': '1.0.0', 'runtime-dsh-p2': '1.0.0' }, budgetMiB = 4096) {
+    for (const [id, v] of Object.entries(hosts)) this.state.set(id, { kernelVersion: v, pinned: null, instance: 1, keyId: `kid-${id}-1`, running: new Map(), retained: new Set(), budgetMiB, usedMiB: new Map(), down: false, form: 'dev' });
+  }
+  private h(id: string) {
+    const h = this.state.get(id);
+    if (h === undefined || h.down) throw new PersonalHostError('unavailable', 'host down');
+    return h;
+  }
+  hosts() {
+    return [...this.state].map(([hostId, h]) => ({ hostId, kernelVersion: h.kernelVersion }));
+  }
+  async health(id: string): Promise<PersonalHostHealth> {
+    const h = this.h(id);
+    return { sandbox: 'available', form: h.form, checks: { userns: h.form === 'production', yama: h.form === 'production', nsdelegate: h.form === 'production' }, draining: false, pinnedTenant: h.pinned, stampKeyId: h.keyId, stampPublicKey: `pem-${h.keyId}`, instances: h.running.size + h.retained.size };
+  }
+  async pin(id: string, tenantId: string) {
+    const h = this.h(id);
+    if (this.pinConflicts > 0) {
+      this.pinConflicts--;
+      throw new PersonalHostError('conflict', '409 already-pinned', 'already-pinned');
+    }
+    if (h.pinned !== null) throw new PersonalHostError('conflict', '409 already-pinned', 'already-pinned');
+    if (h.running.size + h.retained.size > 0) throw new PersonalHostError('conflict', '409 host-not-empty', 'host-not-empty');
+    h.pinned = tenantId;
+    return { stampKeyId: h.keyId, stampPublicKey: `pem-${h.keyId}` };
+  }
+  async recycle(id: string) {
+    const h = this.h(id);
+    // Like the real host: refused while anything runs or any data is kept (the pool wipes retained data first).
+    if (h.running.size + h.retained.size > 0) throw new PersonalHostError('conflict', '409 instances-running', 'instances-running');
+    h.usedMiB.clear();
+    h.pinned = null;
+    h.instance++;
+    h.keyId = `kid-${id}-${h.instance}`;
+  }
+  async launch(id: string, spec: PersonalLaunchSpec) {
+    const h = this.h(id);
+    if (this.hang) return new Promise<never>(() => undefined);
+    if (h.pinned !== spec.tenantId) throw new PersonalHostError('conflict', '409 host-pinned-elsewhere', 'host-pinned-elsewhere');
+    this.launches.push(spec);
+    const already = h.usedMiB.get(spec.instanceId) ?? 0;
+    const used = [...h.usedMiB.values()].reduce((a, b) => a + b, 0) - already;
+    if (used + spec.quotaMiB > h.budgetMiB) throw new PersonalHostError('budget', '507 data-budget-exceeded');
+    h.usedMiB.set(spec.instanceId, spec.quotaMiB);
+    h.retained.delete(spec.instanceId);
+    const disk = this.disks.get(spec.instanceId) ?? {};
+    this.disks.set(spec.instanceId, disk);
+    const c = new TestChannel(disk);
+    h.running.set(spec.instanceId, c);
+    return c;
+  }
+  async restart(id: string, instanceId: string, spec: PersonalLaunchSpec | undefined) {
+    const h = this.h(id);
+    this.restarts.push({ id: instanceId, spec });
+    await h.running.get(instanceId)?.kill();
+    const c = new TestChannel(this.disks.get(instanceId) ?? {});
+    h.running.set(instanceId, c);
+    return c;
+  }
+  async remove(id: string, instanceId: string, keepData: boolean) {
+    const h = this.h(id);
+    this.removals.push({ id: instanceId, keepData });
+    await h.running.get(instanceId)?.kill();
+    h.running.delete(instanceId);
+    if (keepData) h.retained.add(instanceId);
+    else {
+      h.retained.delete(instanceId);
+      h.usedMiB.delete(instanceId);
+      this.disks.delete(instanceId);
+    }
+  }
+  async removeRetained(id: string, instanceId: string) {
+    if (this.h(id).running.has(instanceId)) throw new PersonalHostError('conflict', '409 instance-running', 'instance-running');
+    await this.remove(id, instanceId, false);
+  }
+  async instructions(_id: string, instanceId: string, files: InstructionFile[]) {
+    this.instructionWrites.push({ id: instanceId, files });
+  }
+  async supervisor(id: string) {
+    return { instance: String(this.h(id).instance), clean: true };
+  }
+  async list(id: string) {
+    const h = this.h(id);
+    return [...[...h.running.keys()].map((instanceId) => ({ instanceId, dataRetained: false })), ...[...h.retained].map((instanceId) => ({ instanceId, dataRetained: true }))];
+  }
+}
+
+interface PRow { id: string; tenantId: string; memberId: string; spaceId: string; purpose: string; hostId: string; status: string; dataRetained: boolean; updatedAt: Date; hash: Buffer; pending: boolean; startedAt: Date; lastTurnEndedAt: Date | null }
+
+/** In-memory stand-in for the PostgreSQL personal store (quota, reuse of stopped rows, pins). */
+export class MemoryPersonalStore implements PersonalStore {
+  rows = new Map<string, PRow>();
+  pins = new Map<string, { tenantId: string; supervisorInstance: string; keyId: string }>();
+  settings = { tenantMax: 8, memberMax: 3, idleMinutes: 30, diskQuotaMiB: 512 };
+  turns = new Set<string>();
+  events: string[] = [];
+  seq = 0;
+  private readonly instances: MemoryInstances;
+  constructor(instances: MemoryInstances) {
+    this.instances = instances;
+  }
+  private live = (r: PRow) => ['starting', 'ready', 'draining'].includes(this.instances.rows.get(r.id)?.status ?? r.status);
+  async reserve(q: ReserveRequest): Promise<ReserveResult> {
+    const k = q.key;
+    const same = [...this.rows.values()].filter((r) => r.tenantId === k.tenantId && r.memberId === k.memberId && r.spaceId === k.spaceId && r.purpose === k.purpose);
+    const retained = same.find((r) => !this.live(r) && r.dataRetained && this.pins.get(r.hostId)?.tenantId === k.tenantId && this.instances.rows.get(r.id)?.kernelVersion === q.kernelVersion && q.versionHosts.includes(r.hostId));
+    const settings = { ...this.settings };
+    if (retained) {
+      retained.status = 'starting';
+      this.instances.rows.set(retained.id, { id: retained.id, tenantId: k.tenantId, routeKey: q.routeKey, kernelVersion: q.kernelVersion, dialect: q.dialect, host: retained.hostId, status: 'starting', activeSessions: 0, restarts: 0 });
+      return { kind: 'reserved', instanceId: retained.id, hostId: retained.hostId, reused: true, quotaMiB: settings.diskQuotaMiB, settings };
+    }
+    const running = [...this.rows.values()].filter((r) => r.tenantId === k.tenantId && this.live(r));
+    if (running.filter((r) => r.memberId === k.memberId).length >= settings.memberMax || running.length >= settings.tenantMax) throw personalLimit();
+    const hosts = q.hosts.filter((h) => !q.exclude.has(h.hostId));
+    const host = hosts[0];
+    if (host === undefined) throw new PersonalHostError('conflict', 'no host');
+    if (this.pins.get(host.hostId)?.tenantId !== k.tenantId) return { kind: 'needs-pin', hostId: host.hostId, recycle: this.pins.has(host.hostId) };
+    const id = `pi-${(++this.seq).toString().padStart(4, '0')}`;
+    this.rows.set(id, { id, tenantId: k.tenantId, memberId: k.memberId, spaceId: k.spaceId, purpose: k.purpose, hostId: host.hostId, status: 'starting', dataRetained: false, updatedAt: new Date(), hash: q.compositionHash, pending: false, startedAt: new Date(), lastTurnEndedAt: null });
+    this.instances.rows.set(id, { id, tenantId: k.tenantId, routeKey: q.routeKey, kernelVersion: q.kernelVersion, dialect: q.dialect, host: host.hostId, status: 'starting', activeSessions: 0, restarts: 0 });
+    return { kind: 'reserved', instanceId: id, hostId: host.hostId, reused: false, quotaMiB: settings.diskQuotaMiB, settings };
+  }
+  async overview() {
+    const hosts = new Set([...this.pins.keys(), ...[...this.rows.values()].map((r) => r.hostId)]);
+    return [...hosts].map((hostId) => ({ hostId, pinnedTenant: this.pins.get(hostId)?.tenantId ?? null, supervisorInstance: this.pins.get(hostId)?.supervisorInstance ?? null, running: [...this.rows.values()].filter((r) => r.hostId === hostId && this.live(r)).length, retained: [...this.rows.values()].filter((r) => r.hostId === hostId && !this.live(r) && r.dataRetained).length }));
+  }
+  async registerPin(hostId: string, tenantId: string, _pem: string, keyId: string, supervisorInstance: string) {
+    const cur = this.pins.get(hostId);
+    if (cur && cur.tenantId !== tenantId && cur.supervisorInstance === supervisorInstance) throw new Error('host-pinned-elsewhere');
+    this.pins.set(hostId, { tenantId, supervisorInstance, keyId });
+    this.events.push(`pinned:${hostId}:${tenantId}`);
+  }
+  private drop(hostId: string) {
+    let n = 0;
+    for (const r of this.rows.values()) if (r.hostId === hostId && (this.live(r) || r.dataRetained)) {
+      r.status = 'stopped';
+      r.dataRetained = false;
+      this.instances.rows.get(r.id)!.status = 'stopped';
+      n++;
+    }
+    this.pins.delete(hostId);
+    return n;
+  }
+  private expect(hostId: string, tenant: string | null, sup: string | null) {
+    const cur = this.pins.get(hostId);
+    if ((cur?.tenantId ?? null) !== tenant || (cur?.supervisorInstance ?? null) !== sup) throw new Error('pin-changed');
+  }
+  async release(hostId: string, tenant: string | null, sup: string | null) {
+    this.expect(hostId, tenant, sup);
+    if ([...this.rows.values()].some((r) => r.hostId === hostId && this.live(r))) throw new Error('host-busy');
+    this.events.push(`released:${hostId}`);
+    return this.drop(hostId);
+  }
+  async unpin(hostId: string, tenant: string | null, sup: string | null) {
+    this.expect(hostId, tenant, sup);
+    this.events.push(`unpinned:${hostId}`);
+    return this.drop(hostId);
+  }
+  async markStopped(_t: string, id: string, retained: boolean) {
+    const r = this.rows.get(id);
+    if (r) {
+      r.status = 'stopped';
+      r.dataRetained = retained;
+      r.updatedAt = new Date();
+    }
+    const i = this.instances.rows.get(id);
+    if (i) i.status = 'stopped';
+  }
+  async setPendingComposition(_t: string, id: string, pending: boolean) {
+    this.rows.get(id)!.pending = pending;
+  }
+  async setComposition(_t: string, id: string, hash: Buffer) {
+    const r = this.rows.get(id)!;
+    r.hash = hash;
+    r.pending = false;
+  }
+  async idleState(_t: string, id: string) {
+    const r = this.rows.get(id);
+    if (!r) return undefined;
+    return { idleMinutes: this.settings.idleMinutes, lastTurnEndedAt: r.lastTurnEndedAt, startedAt: r.startedAt, anyTurnActive: this.turns.has(id) };
+  }
+  async retainedOnHost(t: string, hostId: string) {
+    return [...this.rows.values()].filter((r) => r.tenantId === t && r.hostId === hostId && r.dataRetained && !this.live(r)).toSorted((a, b) => a.updatedAt.getTime() - b.updatedAt.getTime()).map((r) => ({ id: r.id, updatedAt: r.updatedAt }));
+  }
+  async evicted(_t: string, id: string) {
+    this.rows.get(id)!.dataRetained = false;
+    this.events.push(`evicted:${id}`);
+  }
+  async liveAcrossTenants() {
+    return [...this.rows.values()].filter((r) => this.live(r)).map((r) => ({ tenantId: r.tenantId, id: r.id, hostId: r.hostId }));
+  }
+}

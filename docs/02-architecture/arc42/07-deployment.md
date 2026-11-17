@@ -18,6 +18,7 @@ status: approved (autonomous, 2026-11-13)
 | sso（规格 016） | keycloak（172.30.40.10，只在 profile `sso` 启用时运行）、edge（入站转发到 keycloak 的白名单路径）、server（只出站：发现、令牌、JWKS 的后端通道，不在该地址监听） | **无任何出口**（internal）；keycloak 接触不到 app 网络上的数据库、缓存、OpenBao 与内部接口 |
 | kernel-np（规格 038） | 非生产运行时宿主 `runtime-dsh-np`（172.30.21.20，试跑实例）、model-gateway（.40，第二个监听器）、data-plane（.30，第二个 MCP 监听器）、server（只出站） | **无任何出口**（internal）；网关与 data-plane 核对监听类别与实例类别 |
 | plugin-t1 / plugin-t2 / plugin-p1 / plugin-p2（规格 038） | 各一个插件运行容器（172.30.110–113.10，控制接口 7171、MCP 8080）；server 与 data-plane 只出站 | **无任何出口**；运行容器彼此不可达，也到不了 connectors；每次调用的 gVisor 沙箱 `--network=none` |
+| kernel-p1 / kernel-p2 / kernel-prt（规格 039） | 个人运行时宿主（.20）、model-gateway（.40，个人监听 8093，mTLS）、data-plane（.30，个人监听 8094，mTLS）、server（只出站） | **无任何出口**（internal）；每个个人宿主一个网络，彼此不可达；个人实例的沙箱本身无网络，只经宿主内的中继 |
 | plugin-*-sup / runtime-dsh-np-sup（规格 038） | 外部监督进程（172.30.120–124.10:9444，独立 PID 与网络命名空间，uid 10002）；server（与 data-plane，只对插件运行容器）只出站 | **无任何出口**；被监督的容器不在其上 |
 
 这保证"整张图只有一条线跨出私有域"可以被网络层验证。
@@ -34,7 +35,13 @@ status: approved (autonomous, 2026-11-13)
 - 每个运行容器与 `runtime-dsh-np` 各配一个外部监督容器（`*-sup`），只读绑定被监督容器的 slice（与运行容器的两个卷）。
 - gVisor 前提：Docker 守护进程的 cgroup v2；生产形态还要求 `userns-remap` 与 Yama `ptrace_scope = 1`（安装前检查，缺少即全部插件停用）。
 
-### 个人实例、数据插件与内部包源（ADR-0044–0047，2026-11-17 接受，阶段 9 实施，尚未部署）
+### 个人运行时宿主（规格 039，步骤 9.1，已在 compose 中部署）
+
+- `runtime-dsh-p1`（`kernel-p1`，172.30.22.20）、`runtime-dsh-p2`（`kernel-p2`，172.30.23.20），isolation profile 另有红队宿主 `runtime-dsh-prt`（`kernel-prt`，172.30.24.20，`redteam` 镜像）。每个宿主独占一个 internal 网络（模型网关 .40 的 8093 个人监听、data-plane .30 的 8094 个人监听、server 只出站），彼此不可达；各有独立宿主密钥、mTLS 客户端证书与外部监督进程（`runtime-dsh-p*-sup`，`SUP_MODE: personal`）。
+- 镜像 `guling-dsh-runtime-personal`（运行时 Dockerfile 的 `personal` 目标）：`user 0:0`（启动器）、`init`、只读根、`cgroup: private`、`cap_drop: [ALL]` 加回 `SYS_ADMIN`、`SETUID`、`SETGID`、`SYS_CHROOT`、`CHOWN`、`DAC_OVERRIDE`，定制 seccomp `deploy/compose/seccomp/runtime-personal.json`，tmpfs `/var/lib/guling/p` 2560m、`/run/rh` 16m，5632m / 4 核 / 4096 pids；宿主进程经 `setpriv` 以 uid 10010、无能力、`no-new-privileges` 运行。
+- 开发 CA、证书、宿主清单 `personal-hosts.json` 与 Valkey ACL 由 `pnpm stack:up` 生成在 `deploy/compose/.generated/`（`personal-tls/`、`valkey/`）；Valkey 设 `noeviction`，`stamp` 用户只能 `SET stamp:*` 与 `PING`。
+
+### 个人实例、数据插件与内部包源（ADR-0044–0047，2026-11-17 接受，阶段 9 实施，9.2 起尚未部署）
 
 - 个人运行时宿主 `runtime-dsh-p-*`（生产类）与 `runtime-dsh-pn-*`（非生产类，创作实例）：固定数量、按租户固定，容器设置同插件运行容器加 `CHOWN`、`DAC_OVERRIDE`（只给 `runsc`），各配外部监督进程；个人实例的沙箱无网络，不接入任何 compose 网络，只经宿主内的中继以 mTLS 到模型网关、data-plane（数据网关）与 `package-source`。
 - 执行者池使用现有的共享运行时宿主 `runtime-dsh` 与 `kernel` 网络。

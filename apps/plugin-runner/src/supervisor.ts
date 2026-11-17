@@ -8,10 +8,12 @@
 //             `null-netns` is tolerated in the runsc state volume).
 //   host    – `runtime-dsh-np` (design 3a "非生产运行时宿主"): baseline = runtime-host processes only, no child
 //             cgroups, no volumes.
+//   personal – a personal runtime host (spec 039): the launcher delegates `launcher/` (launcher + host process) and
+//             `guling-personal/` (one cgroup per sandbox); clean = baseline processes and no sandbox cgroup.
 import { lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type SupervisorMode = 'plugin' | 'host';
+export type SupervisorMode = 'plugin' | 'host' | 'personal';
 
 export interface CgroupLimits {
   'memory.max': string;
@@ -48,6 +50,7 @@ export interface Verdict {
 
 export const SANDBOX_PARENT = 'guling-plugin';
 export const RUNNER_LEAF = 'runner';
+const LAYOUT: Partial<Record<SupervisorMode, { leaf: string; parent: string }>> = { plugin: { leaf: RUNNER_LEAF, parent: SANDBOX_PARENT }, personal: { leaf: 'launcher', parent: 'guling-personal' } };
 export const NULL_NETNS = 'null-netns';
 
 const lines = (path: string) => readFileSync(path, 'utf8').split('\n').filter((l) => l.trim() !== '').length;
@@ -64,12 +67,9 @@ export function residualCgroups(containerDir: string, mode: SupervisorMode): str
   const out: string[] = [];
   for (const d of readdirSync(containerDir, { withFileTypes: true })) {
     if (!d.isDirectory()) continue;
-    if (mode === 'plugin' && d.name === RUNNER_LEAF) {
-      for (const k of readdirSync(join(containerDir, d.name), { withFileTypes: true })) if (k.isDirectory()) out.push(`${RUNNER_LEAF}/${k.name}`);
-      continue;
-    }
-    if (mode === 'plugin' && d.name === SANDBOX_PARENT) {
-      for (const k of readdirSync(join(containerDir, d.name), { withFileTypes: true })) if (k.isDirectory()) out.push(`${SANDBOX_PARENT}/${k.name}`);
+    const layout = LAYOUT[mode];
+    if (layout !== undefined && (d.name === layout.leaf || d.name === layout.parent)) {
+      for (const k of readdirSync(join(containerDir, d.name), { withFileTypes: true })) if (k.isDirectory()) out.push(`${d.name}/${k.name}`);
       continue;
     }
     out.push(d.name);
@@ -124,8 +124,8 @@ export function verify(config: SupervisorConfig, now = new Date()): Verdict {
   const processCount = attempt(() => countProcesses(containerDir), -1);
   const residual = attempt(() => residualCgroups(containerDir, config.mode), ['<unreadable>']);
   const limitsOk = attempt(() => limitsMatch(containerDir, config.limits), false);
-  const callsDirEmpty = config.mode === 'host' ? true : config.callsDir !== undefined && attempt(() => dirEmpty(config.callsDir!), false);
-  const runscStateEmpty = config.mode === 'host' ? true : config.runscDir !== undefined && attempt(() => runscStateClean(config.runscDir!), false);
+  const callsDirEmpty = config.mode !== 'plugin' ? true : config.callsDir !== undefined && attempt(() => dirEmpty(config.callsDir!), false);
+  const runscStateEmpty = config.mode !== 'plugin' ? true : config.runscDir !== undefined && attempt(() => runscStateClean(config.runscDir!), false);
   const clean = runnerInstance !== null && processCount === config.baseline && residual.length === 0 && callsDirEmpty && runscStateEmpty && limitsOk;
   return { clean, processCount, residualCgroups: residual, callsDirEmpty, runscStateEmpty, limitsMatch: limitsOk, runnerInstance, observedAt };
 }
@@ -137,7 +137,7 @@ export class SupervisorConfigError extends Error {
 /** From the environment; anything missing or malformed is a configuration error (exit 78). */
 export function supervisorConfigFromEnv(env: Record<string, string | undefined>): SupervisorConfig {
   const mode = env.SUP_MODE ?? 'plugin';
-  if (mode !== 'plugin' && mode !== 'host') throw new SupervisorConfigError('SUP_MODE must be plugin or host');
+  if (mode !== 'plugin' && mode !== 'host' && mode !== 'personal') throw new SupervisorConfigError('SUP_MODE must be plugin, host or personal');
   const need = (name: string) => {
     const v = env[name];
     if (v === undefined || v.trim() === '') throw new SupervisorConfigError(`${name} is required`);

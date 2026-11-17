@@ -46,7 +46,16 @@ export function hasNsDelegate(mountInfo: string, root = CGROUP_ROOT): boolean {
 
 const errCode = (error: unknown) => (error as NodeJS.ErrnoException).code ?? 'error';
 
-export function delegateCgroups(ops: CgroupOps, root = CGROUP_ROOT, mode: RootLimitsMode = 'strict'): DelegationResult {
+export interface DelegationLayout {
+  /** Parent of the per-sandbox cgroups (`guling-plugin`, `guling-personal`). */
+  parent: string;
+  /** Leaf every existing process moves into (`runner`, `launcher`). */
+  leaf: string;
+}
+
+export const PLUGIN_LAYOUT: DelegationLayout = { parent: SANDBOX_PARENT, leaf: RUNNER_LEAF };
+
+export function delegateCgroups(ops: CgroupOps, root = CGROUP_ROOT, mode: RootLimitsMode = 'strict', layout: DelegationLayout = PLUGIN_LAYOUT): DelegationResult {
   let rootLimitsWritable = false;
   try {
     ops.remountReadWrite(root);
@@ -70,17 +79,17 @@ export function delegateCgroups(ops: CgroupOps, root = CGROUP_ROOT, mode: RootLi
     }
   }
   try {
-    ops.mkdir(`${root}/${RUNNER_LEAF}`);
+    ops.mkdir(`${root}/${layout.leaf}`);
     // cgroup v2 "no internal processes": every process leaves the root before controllers are enabled below it.
     for (const pid of ops.readFile(`${root}/cgroup.procs`).split('\n').map((s) => s.trim()).filter(Boolean)) {
-      ops.writeFile(`${root}/${RUNNER_LEAF}/cgroup.procs`, pid);
+      ops.writeFile(`${root}/${layout.leaf}/cgroup.procs`, pid);
     }
     if (ops.readFile(`${root}/cgroup.procs`).trim() !== '') return { ok: false, reason: 'processes left in the namespace root' };
     const enable = CONTROLLERS.map((c) => `+${c}`).join(' ');
     ops.writeFile(`${root}/cgroup.subtree_control`, enable);
-    ops.mkdir(`${root}/${SANDBOX_PARENT}`);
-    ops.writeFile(`${root}/${SANDBOX_PARENT}/cgroup.subtree_control`, enable);
-    for (const dir of [root, `${root}/${SANDBOX_PARENT}`]) {
+    ops.mkdir(`${root}/${layout.parent}`);
+    ops.writeFile(`${root}/${layout.parent}/cgroup.subtree_control`, enable);
+    for (const dir of [root, `${root}/${layout.parent}`]) {
       const enabled = ops.readFile(`${dir}/cgroup.subtree_control`).trim().split(/\s+/);
       if (!CONTROLLERS.every((c) => enabled.includes(c))) return { ok: false, reason: `controllers not enabled in ${dir}` };
     }

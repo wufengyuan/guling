@@ -9,6 +9,7 @@ import type { HandleService } from './entity-handles.ts';
 import { inspectValue, type GuardOptions, type InjectionHit } from './injection-guard.ts';
 import { DomainError } from './errors.ts';
 import type { PluginDraftBinding } from './plugins/types.ts';
+import { domainOnlyRequired, involvesPatientData, NoThirdPartyContent, PERSONAL_MAX_LEVEL, staleFlagBlocks, type DataLevel, type ExecutableContentSource } from './personal-instances.ts';
 import { TRIAL_BUILTIN_REFUSED_TEXT, TRIAL_WRITE_SKIPPED_TEXT, trialActionOf } from './presets/trial-builtin-behaviour.ts';
 import type { Purpose, SessionStore } from './sessions.ts';
 import type { TenancyService } from './tenancy.ts';
@@ -77,6 +78,14 @@ export interface ToolContext {
   presetAuthor?: boolean;
   /** Spec 038: the root session's bound plugin drafts (non-null = plugin trial session). */
   pluginDrafts?: PluginDraftBinding[] | null;
+  /** Spec 039: `kernel_instances.instance_class` of the credential's instance (absent = unknown, never personal). */
+  instanceClass?: string;
+  /** Spec 039: `kernel_instances.host_id` (stamp verification on the personal listener). */
+  hostId?: string | null;
+  /** Spec 039: the instance runs domain-only. */
+  domainOnly?: boolean;
+  /** Spec 039: the session has a turn marker younger than 30 minutes (`auth_tool_context.turn_active`). */
+  turnActive?: boolean;
 }
 
 /** Active break-glass access of a session (slow path, spec 017); elapsed seconds computed by the database. */
@@ -228,7 +237,13 @@ interface CallState {
   trial: boolean;
   /** Spec 038: bound plugin drafts (trial session) or null. */
   pluginDrafts: readonly PluginDraftBinding[] | null;
+  /** Spec 039: the credential's instance is a personal instance (turn gate, ≤ L2, egress-flag-stale). */
+  personal?: { turnActive: boolean; domainOnly: boolean };
 }
+
+/** Spec 039 fixed refusal texts (docs/04-api/mcp/guling-tools.md "个人实例"). */
+export const OUTSIDE_TURN_TEXT = '当前不在对话回合中，工具调用被拒绝';
+export const EGRESS_FLAG_STALE_TEXT = '插件或空间数据源已变化，请重启实例后再使用该工具';
 
 /** Text of the tool bus's own refusal after the PDP (spec 036 AC4, reason `preset`). */
 export const PRESET_TOOL_REFUSED_TEXT = '本 agent 未启用此工具';
@@ -266,6 +281,7 @@ export class ToolBusService {
   private readonly pdp: Pdp;
   private readonly breakGlass: BreakGlassLookup | undefined;
   private readonly plugins: PluginToolSource | undefined;
+  private readonly executable: ExecutableContentSource;
 
   constructor(deps: {
     /** One-round-trip context lookup (production); without it the services below are queried one by one. */
@@ -293,6 +309,8 @@ export class ToolBusService {
     breakGlass?: BreakGlassLookup;
     /** Spec 038: plugin tools (published in the space; bound drafts in trial sessions). */
     plugins?: PluginToolSource;
+    /** Spec 039 (ADR-0047): executable content of a personal key; 9.1 has none (NoThirdPartyContent). */
+    executable?: ExecutableContentSource;
   }) {
     this.credentials = deps.credentials;
     this.tenancy = deps.tenancy;
@@ -314,13 +332,14 @@ export class ToolBusService {
     this.pdp = deps.pdp ?? rulePdp;
     this.breakGlass = deps.breakGlass;
     this.plugins = deps.plugins;
+    this.executable = deps.executable ?? new NoThirdPartyContent();
   }
 
   /**
    * Verified context (and, with a context source, the whole call state) or undefined. Rejections are logged,
    * never the credential itself. No caching: revocation takes effect on the next call.
    */
-  private async resolve(credential: string | undefined, instanceId: string): Promise<{ ctx: CredentialContext; state?: CallState; invalid?: true; mismatch?: 'trial' | 'author' } | undefined> {
+  private async resolve(credential: string | undefined, instanceId: string): Promise<{ ctx: CredentialContext; state?: CallState; invalid?: true; mismatch?: 'trial' | 'author' | 'executor' } | undefined> {
     if (this.contexts === undefined) {
       const ctx = await this.verify(credential, instanceId);
       return ctx === undefined ? undefined : { ctx };
@@ -353,6 +372,9 @@ export class ToolBusService {
     const pluginDrafts = Array.isArray(found.pluginDrafts) && found.pluginDrafts.length > 0 ? found.pluginDrafts : null;
     const trial = found.presetKind === 'draft' || pluginDrafts !== null;
     if (found.instanceTrial !== trial) return { ctx: found.ctx, mismatch: 'trial' };
+    // Spec 039 AC6 (ADR-0044 revising ADR-0029): an executor session never runs in a personal instance.
+    const personal = found.instanceClass === 'personal';
+    if (personal && executor) return { ctx: found.ctx, mismatch: 'executor' };
     if (trial && found.presetAuthor !== true) return { ctx: found.ctx, mismatch: 'author' };
     return {
       ctx: found.ctx,
@@ -371,6 +393,7 @@ export class ToolBusService {
         presetTools: found.presetTools ?? null,
         trial,
         pluginDrafts,
+        ...(personal ? { personal: { turnActive: found.turnActive === true, domainOnly: found.domainOnly === true } } : {}),
       },
     };
   }
@@ -525,6 +548,12 @@ export class ToolBusService {
       await auditOrAlert(this.audit, { type: 'tool.identity-mismatch', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { kind: 'trial', tool: toolName } }, this.log);
       return fail('身份校验失败');
     }
+    if (r.mismatch === 'executor') {
+      this.log({ level: 'alert', event: 'tool.denied', reason: 'executor-in-personal-instance', tenantId: ctx.tenantId, instanceId });
+      return this.personalDenied(ctx, toolName, 'executor-in-personal-instance', '身份校验失败');
+    }
+    // Spec 039 AC9: the service-layer turn gate is authoritative (the MCP transport gate is only a first filter).
+    if (r.state?.personal !== undefined && !r.state.personal.turnActive) return this.personalDenied(ctx, toolName, 'outside-turn', OUTSIDE_TURN_TEXT);
     if (r.mismatch === 'author') {
       await this.recordQuietly(ctx, { tool: toolName, decision: 'deny', reason: '身份校验失败' }, { policy: ACCESS_POLICY.version, trial: true });
       return fail('身份校验失败');
@@ -549,7 +578,8 @@ export class ToolBusService {
     }
     const tool = this.toolFor(state, toolName);
     if (tool === undefined) return this.denied(ctx, toolName, '工具不存在或暂不可用');
-    const d = this.decideFor(state, tool, args);
+    if (state.personal !== undefined && (await this.egressFlagStale(state, tool))) return this.personalDenied(ctx, toolName, 'egress-flag-stale', EGRESS_FLAG_STALE_TEXT);
+    const d = this.personalCap(state, this.decideFor(state, tool, args));
     if (d.decision === 'deny') return this.denied(ctx, toolName, d.reason, this.basisOf(state, d));
     // Spec 036 AC4: after the PDP (its input and function unchanged), the tool bus refuses tools the preset did not enable.
     if (!this.presetAllows(state, tool)) return this.denied(ctx, toolName, PRESET_TOOL_REFUSED_TEXT, this.basisOf(state, d), d.decision);
@@ -562,6 +592,65 @@ export class ToolBusService {
     if (d.decision === 'needs_approval') return this.toApproval(state, tool, args, d);
     if (tool.connector === null) return this.askUser(ctx, args);
     return this.read(state, tool, args, d);
+  }
+
+  /** Spec 039: `tool.denied` with a reason (audit first, fail closed), then the fixed text. */
+  private async personalDenied(ctx: CredentialContext, tool: string, reason: 'outside-turn' | 'egress-flag-stale' | 'executor-in-personal-instance', text: string): Promise<ToolCallResult> {
+    try {
+      await this.audit.record({ type: 'tool.denied', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { tool, decision: 'deny', reason } });
+    } catch {
+      return fail('服务暂不可用');
+    }
+    this.emit(ctx, { tool, decision: 'deny', reason: text });
+    return fail(text);
+  }
+
+  /** Spec 039 design 8: a personal instance session is judged at most L2 (min(purpose rule, L2)). */
+  private personalCap(state: CallState, d: Decision): Decision {
+    if (state.personal === undefined || rankOf(d.allowedLevel) <= rankOf(PERSONAL_MAX_LEVEL)) return d;
+    this.log({ event: 'tool.level-capped', reason: 'personal-max-level', tenantId: state.ctx.tenantId });
+    return { ...d, allowedLevel: PERSONAL_MAX_LEVEL };
+  }
+
+  /**
+   * Spec 039 design 8 / AC8: before the PDP, a personal instance that should be domain-only but runs without the flag
+   * (a data source or executable content appeared since it started) is refused high-level and identifying tools.
+   * Any input that cannot be obtained counts as "domain-only required".
+   */
+  private async egressFlagStale(state: CallState, tool: ToolDescriptor): Promise<boolean> {
+    if (state.personal === undefined || state.personal.domainOnly) return false;
+    if (!staleFlagBlocks({ level: tool.level, identifiers: Object.keys(tool.identifiers ?? {}), handleParams: Object.keys(tool.handleParams ?? {}) })) return false;
+    let required = true;
+    try {
+      const { involved } = this.dataProfileOf(state);
+      const executable = await this.executable.executable(state.ctx.tenantId, state.ctx.memberId, state.ctx.spaceId, state.purpose as Purpose);
+      required = domainOnlyRequired(involved, executable);
+    } catch {
+      required = true;
+    }
+    return required;
+  }
+
+  /** ADR-0044 "涉及患者数据" of the space as the bus sees it (reachable tools, their connectors, purpose levels). */
+  private dataProfileOf(state: CallState): ReturnType<typeof involvesPatientData> {
+    const allowed = new Set(Object.values(state.toolAllowlist).flat());
+    const reachable = this.toolsFor(state).filter((t) => t.connector === null || allowed.has(t.name));
+    const purposes = ACCESS_POLICY.purposes as Record<string, { maxLevel: string }>;
+    return involvesPatientData({
+      boundDataSources: [...new Set(reachable.map((t) => t.connector).filter((c): c is string => c !== null))],
+      purposeMaxLevels: Object.values(purposes).map((p) => p.maxLevel as DataLevel),
+      tools: reachable.map((t) => ({ level: t.level, identifiers: Object.keys(t.identifiers ?? {}), handleParams: Object.keys(t.handleParams ?? {}) })),
+    });
+  }
+
+  /** `GET /internal/v1/spaces/{spaceId}/data-profile` (spec 039 design 8): the server asks only with executable content. */
+  async spaceDataProfile(tenantId: string, spaceId: string): Promise<{ involvesPatientData: boolean; reasons: string[] }> {
+    const raw = await this.configs.read(tenantId, spaceId);
+    if (raw === undefined) throw new DomainError('not-found', '空间不存在');
+    const config = spaceConfigOf(raw.raw);
+    const state = { ctx: { tenantId, memberId: '', spaceId, sessionId: '', instanceId: '', parentSessionId: null }, toolAllowlist: config.toolAllowlist, pluginDrafts: null } as unknown as CallState;
+    const r = this.dataProfileOf(state);
+    return { involvesPatientData: r.involved, reasons: r.reasons };
   }
 
   /** Platform tools (connector null) are not governed by the allowlist, so not by a preset either. */

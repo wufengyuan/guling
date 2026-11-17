@@ -188,6 +188,10 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
         if (turn) Object.assign(turn, { done: true, failed: e.message ?? '本轮处理失败' });
         break;
       }
+      // Spec 039 AC7: the personal instance only uses in-domain models.
+      case 'session.domain-only':
+        if (e.domainOnly) t.notices.push({ seq: e.seq, type: e.type, text: '本会话只使用域内模型（已安装的插件含可执行代码）', at: e.at });
+        break;
       // Spec 009 AC7: an in-place instance restart is a notice, not an end — the input stays usable.
       case 'session.recovering':
       case 'session.recovered':

@@ -30,7 +30,9 @@ describe('REQ-OPS-004 服务不再挂载密钥文件（规格 019 AC4）', () =>
     ['model-gateway', 'model_gateway'],
     ['archiver', 'archiver'],
   ])('%s mounts only its AppRole files and the OpenBao CA, and reaches OpenBao over TLS', (name, prefix) => {
-    expect(secretsOf(name).toSorted()).toEqual(['openbao_ca', `${prefix}_approle_role_id`, `${prefix}_approle_secret_id`].toSorted());
+    // Spec 039 design 7 / 8: the personal listeners' TLS material and the Valkey stamp password are files (design "配置").
+    const personal: Record<string, string[]> = { 'data-plane': ['personal_ca', 'dp_personal_cert', 'dp_personal_key', 'valkey_stamp_password'], 'model-gateway': ['personal_ca', 'gateway_personal_cert', 'gateway_personal_key', 'valkey_stamp_password'] };
+    expect(secretsOf(name).toSorted()).toEqual(['openbao_ca', `${prefix}_approle_role_id`, `${prefix}_approle_secret_id`, ...(personal[name] ?? [])].toSorted());
     const s = service(name);
     expect(s).toContain('OPENBAO_ADDR: https://172.30.10.73:8200');
     expect(s).not.toMatch(/SECRETS_BACKEND|GULING_ALLOW_FILE_SECRETS|NODE_EXTRA_CA_CERTS/);

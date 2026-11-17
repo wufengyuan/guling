@@ -10,7 +10,8 @@ import { writeKeycloakRealm } from './keycloak-realm.ts';
  * An existing .env keeps such values (they no longer work anywhere).
  */
 // RUNTIME_HOST_SECRET_NP: the non-production runtime host (spec 038 design 8), different from RUNTIME_HOST_SECRET.
-const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY'] as const;
+// Spec 039: one secret per personal host (p1, p2, the red-team prt) and the Valkey `stamp` user's password.
+const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY', 'RUNTIME_HOST_SECRET_P1', 'RUNTIME_HOST_SECRET_P2', 'RUNTIME_HOST_SECRET_PRT', 'VALKEY_STAMP_PASSWORD'] as const;
 export const RETIRED_ENV_KEYS = ['PG_APP_PASSWORD', 'MODEL_TOKEN_KEY', 'BAO_ROOT_TOKEN', 'GULING_TOKEN_SECRET'] as const;
 
 /** Spec 016: 64 hex characters each, generated once into .env and never overwritten. */
@@ -108,6 +109,10 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     demo_admin_password: env.DEMO_ADMIN_PASSWORD!,
     runtime_host_secret: env.RUNTIME_HOST_SECRET!,
     runtime_host_secret_np: env.RUNTIME_HOST_SECRET_NP!,
+    runtime_host_secret_p1: env.RUNTIME_HOST_SECRET_P1!,
+    runtime_host_secret_p2: env.RUNTIME_HOST_SECRET_P2!,
+    runtime_host_secret_prt: env.RUNTIME_HOST_SECRET_PRT!,
+    valkey_stamp_password: env.VALKEY_STAMP_PASSWORD!,
   };
   for (const [name, value] of Object.entries(files)) {
     writeFileSync(join(secrets, name), value, { mode: 0o600 });

@@ -58,8 +58,9 @@ export const admin = {
   deleteModel: (name: string) => request<void>('DELETE', `/api/admin/models/${enc(name)}`),
   egress: () => request<{ allowed: boolean }>('GET', '/api/admin/tenant/egress'),
   setEgress: (allowed: boolean) => request<{ allowed: boolean }>('PUT', '/api/admin/tenant/egress', { allowed }),
-  instances: () => request<Instance[]>('GET', '/api/admin/instances'),
+  instances: () => request<{ instances: Instance[]; personalQuota: { running: number; tenantMax: number; memberMax: number; refused: Record<string, number> } }>('GET', '/api/admin/instances'),
   restartInstance: (id: string) => request<void>('POST', `/api/admin/instances/${enc(id)}/restart`),
+  stopInstance: (id: string) => request<void>('POST', `/api/admin/instances/${enc(id)}/stop`),
   audit: (q: AuditQuery) => request<AuditEntry[]>('GET', `/api/admin/audit${qs(q)}`),
   verifyAudit: (mode: VerifyMode = 'incremental') => request<AuditVerification>('POST', '/api/admin/audit/verify', { mode }),
   // Spec 018 AC7 / AC8 / AC10.

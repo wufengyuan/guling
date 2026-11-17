@@ -13,6 +13,24 @@ import type { KernelRegistry, RuntimePool } from './runtime-pool.ts';
 import type { PluginDraftBinding, PluginSessionResolver } from './plugins/types.ts';
 import type { TenancyService } from './tenancy.ts';
 import { sensitiveFindings, type WorkspaceService } from './workspace.ts';
+import type { HostInstructionFs } from './host-instruction-fs.ts';
+import type { ExecutableContentSource, InstructionFile } from './personal-instances.ts';
+
+/** Spec 039 design 9: interactive sessions on personal instances. */
+export interface PersonalSessionConfig {
+  /** A WorkspaceService over a fresh HostInstructionFs rooted at /data/ws (collects the instruction files). */
+  workspace(): { workspace: WorkspaceService; fs: HostInstructionFs };
+  executable: ExecutableContentSource;
+  /** `GET /internal/v1/spaces/{id}/data-profile` (asked only with executable content); any failure counts as involved. */
+  involvesPatientData?(tenantId: string, spaceId: string): Promise<boolean>;
+  turns: { begin(tenantId: string, sessionId: string): Promise<void>; end(tenantId: string, sessionId: string, instanceId: string): Promise<void> };
+  /** 30 minutes (design 9). */
+  turnTimeoutMs?: number;
+  /** Delay between attempts to clear a turn marker (tests shorten it). */
+  turnRetryMs?: number;
+  /** The sandbox's loopback forwarder to the data plane: `http://127.0.0.1:18081/mcp`. */
+  toolBusUrl: string;
+}
 
 export type Purpose = 'clinical' | 'qc_audit' | 'research';
 export type SessionStatus = 'starting' | 'active' | 'interrupted' | 'closed';
@@ -193,6 +211,11 @@ export interface SessionConfig {
   maxQueuedPrompts?: number;
   /** ADR-0043 TRIAL_SESSION_TTL_HOURS (default 24): lifetime of a draft trial session. */
   trialSessionTtlHours?: number;
+  /**
+   * Spec 039: interactive (non-trial) sessions run on personal instances. 'unavailable': none configured — 503
+   * personal-unavailable, never a shared instance. Absent (test runner only): the shared space instances.
+   */
+  personal?: PersonalSessionConfig | 'unavailable';
 }
 
 const PURPOSES: Purpose[] = ['clinical', 'qc_audit', 'research'];
@@ -420,22 +443,27 @@ export class SessionService {
     await this.credentials.revokeSession(s.tenantId, s.id);
     const profile = await this.config.profileFor(s.tenantId, s.spaceId);
     let workingDirectory: string;
+    const personalCfg = typeof this.config.personal === 'object' && this.pool.instanceClassOf(s.instanceId) === 'personal' ? this.config.personal : undefined;
+    const personalWs = personalCfg?.workspace();
+    const workspaceSvc = personalWs?.workspace ?? this.workspace;
     if (s.presetKind !== null && s.presetKind !== undefined) {
       // Spec 036 AC5: the merged file under (member, preset_hash) must match; a missing one is re-rendered only when it
       // yields the same hash. Otherwise "preset 或空间说明已变化": the session is interrupted.
       const presets = this.presets;
-      const dir = s.presetHash && presets ? await this.workspace.recoverPresetSession(s.tenantId, s.spaceId, s.memberId, s.presetHash, () => presets.layerFor({ tenantId: s.tenantId, memberId: s.memberId, presetRevisionId: s.presetRevisionId ?? null, presetDraftId: s.presetDraftId ?? null }), profile.instructionRootMarker) : undefined;
+      const dir = s.presetHash && presets ? await workspaceSvc.recoverPresetSession(s.tenantId, s.spaceId, s.memberId, s.presetHash, () => presets.layerFor({ tenantId: s.tenantId, memberId: s.memberId, presetRevisionId: s.presetRevisionId ?? null, presetDraftId: s.presetDraftId ?? null }), profile.instructionRootMarker) : undefined;
       if (dir === undefined) {
         this.log({ level: 'warn', event: 'preset.recover-mismatch', tenantId: s.tenantId, sessionId: s.id });
         return false;
       }
       workingDirectory = dir;
     } else {
-      workingDirectory = await this.workspace.prepare(s.tenantId, s.spaceId, s.memberId, profile.instructionRootMarker).catch((error: unknown) => {
+      workingDirectory = await workspaceSvc.prepare(s.tenantId, s.spaceId, s.memberId, profile.instructionRootMarker).catch((error: unknown) => {
         if (error instanceof DomainError && error.code === 'invalid') this.log({ level: 'alert', event: 'instructions.render-refused', tenantId: s.tenantId, spaceId: s.spaceId });
         throw error;
       });
+      if (personalCfg !== undefined) workingDirectory = `${workingDirectory}/${s.purpose}`;
     }
+    if (personalWs !== undefined) await this.pool.pushPersonalInstructions(s.tenantId, s.instanceId, personalWs.fs.files());
     const credential = await this.credentials.issue({ tenantId: s.tenantId, memberId: s.memberId, spaceId: s.spaceId, sessionId: s.id, instanceId: s.instanceId, parentSessionId: null });
     await driver.resumeSession(s.kernelSessionId, { workingDirectory, toolMounts: this.mountsFor(s.instanceId, credential) });
     await this.tx.inTenant(s.tenantId, async () => {
@@ -452,8 +480,10 @@ export class SessionService {
     const headers = { [this.config.credentialHeader]: credential };
     // Spec 038 design 8: an instance on a nonprod host reaches only the data plane's kernel-np listener (whose listener
     // class check refuses space instances, and vice versa). Without that address, a trial session gets no tools.
-    const nonprod = this.pool.instanceClassOf(instanceId) === 'nonprod';
-    const base = nonprod ? this.config.toolBusUrlNonprod : this.config.toolBusUrl;
+    const instanceClass = this.pool.instanceClassOf(instanceId);
+    const personal = typeof this.config.personal === 'object' ? this.config.personal : undefined;
+    // Spec 039 design 9: a personal instance reaches the data plane only through its sandbox's loopback forwarder.
+    const base = instanceClass === 'nonprod' ? this.config.toolBusUrlNonprod : instanceClass === 'personal' ? personal?.toolBusUrl : this.config.toolBusUrl;
     // The data plane's tool bus (spec 010): `${TOOL_BUS_URL}/i/<instance>`; the instance id is ours, never the model's.
     return base ? [{ name: 'guling', url: `${base.replace(/\/+$/, '')}/i/${instanceId}`, headers }] : [];
   }
@@ -601,12 +631,17 @@ export class SessionService {
     let workingDirectory: string;
     let presetHash: Buffer | undefined;
     let model: string | undefined;
+    const personalCfg = trial ? undefined : this.config.personal;
+    if (personalCfg === 'unavailable') throw new DomainError('unavailable', '个人实例暂不可用，请稍后再试', { publicCode: 'personal-unavailable' });
+    // Spec 039 design 3.4: personal instances get their instruction files through the host (no shared volume).
+    const personalWs = personalCfg?.workspace();
+    const workspace = personalWs?.workspace ?? this.workspace;
     if (plan !== undefined) {
       // Capabilities only, never a kernel version (NFR-UPG-001): instruction budget and per-session model.
       const caps = this.kernels.resolve(kernelVersion)?.adapter.capabilities;
       if (caps === undefined) throw new DomainError('unavailable', '内核运行时暂不可用，请稍后再试');
       assertPresetSupported(caps, profile.modelGateway.defaultModel, plan.content.routes);
-      const prepared = await this.workspace.preparePresetSession(p.tenantId, input.spaceId, p.memberId, plan.layer, caps.instructionBudgetBytes, profile.instructionRootMarker).catch((error: unknown) => {
+      const prepared = await workspace.preparePresetSession(p.tenantId, input.spaceId, p.memberId, plan.layer, caps.instructionBudgetBytes, profile.instructionRootMarker).catch((error: unknown) => {
         if (error instanceof DomainError && error.code === 'invalid') this.log({ level: 'alert', event: 'instructions.render-refused', tenantId: p.tenantId, spaceId: input.spaceId });
         throw error;
       });
@@ -615,14 +650,18 @@ export class SessionService {
       const orchestrator = plan.content.routes.orchestrator;
       if (orchestrator !== undefined && orchestrator !== profile.modelGateway.defaultModel) model = orchestrator;
     } else {
-      workingDirectory = await this.workspace.prepare(p.tenantId, input.spaceId, p.memberId, profile.instructionRootMarker).catch((error: unknown) => {
+      workingDirectory = await workspace.prepare(p.tenantId, input.spaceId, p.memberId, profile.instructionRootMarker).catch((error: unknown) => {
         // A tenant or space text that now trips a rule blocks every member of that scope: make it visible to ops.
         if (error instanceof DomainError && error.code === 'invalid') this.log({ level: 'alert', event: 'instructions.render-refused', tenantId: p.tenantId, spaceId: input.spaceId });
         throw error;
       });
+      // A personal instance's workspace is per purpose (design 3.4): /data/ws/T/S/M/<purpose>.
+      if (personalCfg !== undefined) workingDirectory = `${workingDirectory}/${input.purpose}`;
     }
-    // ADR-0043: draft trial sessions run on trial-pool instances only.
-    const { instanceId, driver } = await this.pool.acquire(p.tenantId, kernelVersion, profile, trial ? 'trial' : '');
+    // ADR-0043: draft trial sessions run on trial-pool instances only; spec 039: every other session on a personal one.
+    const { instanceId, driver } = personalCfg !== undefined
+      ? await this.acquirePersonal(personalCfg, p, input.spaceId, input.purpose, kernelVersion, profile, personalWs!.fs.files())
+      : await this.pool.acquire(p.tenantId, kernelVersion, profile, trial ? 'trial' : '');
     let record: SessionRecord | undefined;
     let kernelSessionId: string | undefined;
     try {
@@ -664,6 +703,8 @@ export class SessionService {
         await this.audit.record({ type: 'session.created', tenantId: p.tenantId, actor: p.memberId, target: sessionId, after: { spaceId: input.spaceId, purpose: input.purpose, ...presetAudit, ...pluginAudit } });
       });
       await this.events.append(p.tenantId, record.id, 'session.started', { purpose: input.purpose });
+      // Spec 039 AC7: the member sees that this session only uses in-domain models.
+      if (personalCfg !== undefined && this.pool.personalLive(p.tenantId).find((r) => r.id === instanceId)?.domainOnly === true) await this.events.append(p.tenantId, record.id, 'session.domain-only', { domainOnly: true });
       await this.mapKernelSession(instanceId, kernelSessionId, { tenantId: p.tenantId, sessionId: record.id });
       return { ...record, kernelSessionId, status: 'active', ...(plan === undefined ? {} : { presetTitle: plan.content.title, presetRevision: plan.revision ?? null }) };
     } catch (error) {
@@ -679,6 +720,20 @@ export class SessionService {
       await this.pool.release(p.tenantId, instanceId);
       throw error instanceof DomainError ? error : new DomainError('unavailable', '会话创建失败，请稍后再试');
     }
+  }
+
+  /** Spec 039 design 2 / 8: the domain-only flag (patient data ∧ executable content), then the personal pool. */
+  private async acquirePersonal(cfg: PersonalSessionConfig, p: Principal, spaceId: string, purpose: Purpose, kernelVersion: string, profile: KernelProfile, files: InstructionFile[]) {
+    let executableContent = true;
+    try {
+      executableContent = await cfg.executable.executable(p.tenantId, p.memberId, spaceId, purpose);
+    } catch {
+      executableContent = true;
+    }
+    let involved = true;
+    if (executableContent) involved = (await cfg.involvesPatientData?.(p.tenantId, spaceId).catch(() => true)) ?? true;
+    const domainOnly = executableContent && involved;
+    return this.pool.acquirePersonal({ tenantId: p.tenantId, memberId: p.memberId, spaceId, purpose, kernelVersion, profile, domainOnly, executableContent, files });
   }
 
   /**
@@ -759,7 +814,7 @@ export class SessionService {
     if (s.title === null && origin === undefined) await this.store.setTitle(s.tenantId, s.id, titleFrom(text)).catch(() => undefined);
     q.tail = q.tail
       .catch(() => undefined)
-      .then(() => driver.prompt(s.kernelSessionId!, text))
+      .then(() => this.runTurn(s, driver, text))
       .catch(async () => {
         await this.events.append(s.tenantId, s.id, 'turn.failed', { message: '本轮处理失败' }).catch(() => undefined);
       })
@@ -767,6 +822,57 @@ export class SessionService {
         q.depth--;
       });
     return q.depth;
+  }
+
+  /**
+   * One kernel turn. On a personal instance (spec 039 design 9) the session's turn marker is written first (a failed
+   * write does not start the turn), the turn is bounded to 30 minutes (cancelled, audited `session.turn-timeout`) and the
+   * marker is cleared at the end together with the instance's `last_turn_ended_at`.
+   */
+  private async runTurn(s: SessionRecord, driver: KernelDriver, text: string): Promise<void> {
+    const cfg = typeof this.config.personal === 'object' && this.pool.instanceClassOf(s.instanceId) === 'personal' ? this.config.personal : undefined;
+    if (cfg === undefined) {
+      await driver.prompt(s.kernelSessionId!, text);
+      return;
+    }
+    try {
+      await cfg.turns.begin(s.tenantId, s.id);
+    } catch (error) {
+      this.log({ level: 'alert', event: 'session.turn-marker-failed', tenantId: s.tenantId, sessionId: s.id });
+      throw error;
+    }
+    const timer = setTimeout(() => {
+      void driver.cancel(s.kernelSessionId!).catch(() => undefined);
+      void auditOrAlert(this.audit, { type: 'session.turn-timeout', tenantId: s.tenantId, actor: 'system', target: s.id, after: { sessionId: s.id } }, this.log);
+    }, cfg.turnTimeoutMs ?? 30 * 60_000);
+    timer.unref?.();
+    try {
+      await driver.prompt(s.kernelSessionId!, text);
+    } finally {
+      clearTimeout(timer);
+      await this.endTurn(cfg, s);
+    }
+  }
+
+  /**
+   * Security review L4: the marker is cleared with retries; if it still cannot be cleared the session fails closed — its
+   * credential is revoked and it is interrupted, so a stale marker can never open the tool gate for a later turn (the
+   * database also bounds a marker to 30 minutes). Note: `clear_all_turn_markers` at start assumes one server process;
+   * running several server replicas requires revisiting it (markers per process, roadmap 7.1).
+   */
+  private async endTurn(cfg: PersonalSessionConfig, s: SessionRecord): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await cfg.turns.end(s.tenantId, s.id, s.instanceId);
+        return;
+      } catch {
+        await new Promise((r) => setTimeout(r, cfg.turnRetryMs ?? 200 * (attempt + 1)));
+      }
+    }
+    this.log({ level: 'alert', event: 'session.turn-marker-clear-failed', tenantId: s.tenantId, sessionId: s.id });
+    await this.credentials.revokeSession(s.tenantId, s.id).catch(() => undefined);
+    await this.store.setStatus(s.tenantId, s.id, 'interrupted').catch(() => undefined);
+    await this.events.append(s.tenantId, s.id, 'session.interrupted', { reason: '会话状态无法保存，已中断，请新建会话' }).catch(() => undefined);
   }
 
   /** Called after a session closed (incl. sweep) or was interrupted; its terminal event is already written. */
@@ -888,8 +994,35 @@ export class SessionService {
   async restartInstance(p: Principal, instanceId: string): Promise<void> {
     authorize(p, 'instance.restart');
     if (!this.pool.owns(p.tenantId, instanceId)) throw new DomainError('not-found', '实例不存在');
+    // Spec 039 AC11: a personal instance restarts with the current composition, data kept (audit first, fail closed).
+    if (this.pool.instanceClassOf(instanceId) === 'personal') return this.restartPersonal(p, instanceId, 'admin');
     await this.audit.record({ type: 'instance.restart-requested', tenantId: p.tenantId, actor: p.memberId, target: instanceId });
     await this.pool.drain(p.tenantId, instanceId);
+  }
+
+  /** Spec 039 AC11: an administrator stops a personal instance of the tenant (data kept; audit first, fail closed). */
+  async stopPersonalInstance(p: Principal, instanceId: string): Promise<void> {
+    authorize(p, 'instance.restart');
+    if (!this.pool.owns(p.tenantId, instanceId) || this.pool.instanceClassOf(instanceId) !== 'personal') throw new DomainError('not-found', '实例不存在');
+    try {
+      await this.audit.record({ type: 'instance.stopped', tenantId: p.tenantId, actor: p.memberId, target: instanceId, after: { instanceId, class: 'personal', by: 'admin' } });
+    } catch {
+      throw new DomainError('unavailable', '审计暂不可用，实例未停止');
+    }
+    await this.pool.stopPersonal(p.tenantId, instanceId);
+  }
+
+  /** Spec 039 AC11: a member restarts their own personal instance; an administrator any of the tenant's. */
+  async restartPersonal(p: Principal, instanceId: string, by: 'admin' | 'member'): Promise<void> {
+    const own = this.pool.personalLive(p.tenantId).find((r) => r.id === instanceId);
+    if (own === undefined || (by === 'member' && own.personal?.memberId !== p.memberId)) throw new DomainError('not-found', '实例不存在');
+    if (by === 'admin') authorize(p, 'instance.restart');
+    try {
+      await this.audit.record({ type: 'instance.restarted', tenantId: p.tenantId, actor: p.memberId, target: instanceId, after: { instanceId, class: 'personal', purpose: own.personal?.purpose, compositionHash: own.compositionHash?.toString('hex').slice(0, 12), domainOnly: own.domainOnly === true, hostId: own.hostId, by } });
+    } catch {
+      throw new DomainError('unavailable', '审计暂不可用，实例未重启');
+    }
+    await this.pool.restartPersonal(p.tenantId, instanceId, by);
   }
 
   /** Admin: kernel version per space (gray upgrade entry, spec 003 AC8). */

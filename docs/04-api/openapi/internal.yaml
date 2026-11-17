@@ -448,6 +448,8 @@ paths:
         每个草稿须属于该空间、调用者是作者且仍持有作者角色（否则 404 `plugin-not-found`），检查 `passed` 且杂凑等于当前源码包（否则 409 `plugin-check-required`）；
         插件已停用 409 `plugin-retired`；没有空闲运行容器 503 `plugin-runner-unavailable`；插件功能停用 503 `plugins-unavailable`；
         非生产宿主不可用或正为其他租户服务 503 `trial-unavailable`。可与 `presetDraftId` 同时使用，不能与已发布 `preset` 同时使用（400）。
+        个人实例（规格 039 AC1、AC10）：非试跑会话一律在本成员、本空间、本用途的个人实例上，不回退到共享实例。超出每成员或每租户名额 429
+        `personal-instance-limit`，宿主容量不足 429 `personal-capacity`，没有可用个人宿主 503 `personal-unavailable`，冷启动超时 503 `personal-start-timeout`。
       requestBody:
         required: true
         content:
@@ -623,15 +625,28 @@ paths:
   /api/admin/instances:
     get:
       operationId: listInstances
-      x-req: [REQ-SES-008]
+      x-req: [REQ-SES-008, REQ-SES-010]
       tags: [admin]
-      description: 租户管理员查看本租户内核实例。
+      description: 租户管理员查看本租户内核实例；个人实例另带成员、空间、用途、组合哈希前缀、内存与磁盘用量（规格 039 AC11），并附名额摘要（只有拒绝计数，不含排队）。
       responses:
         '200':
           description: 实例
           content:
             application/json:
-              schema: { type: array, items: { $ref: '#/components/schemas/Instance' } }
+              schema:
+                type: object
+                additionalProperties: false
+                required: [instances, personalQuota]
+                properties:
+                  instances: { type: array, items: { $ref: '#/components/schemas/Instance' } }
+                  personalQuota:
+                    type: object
+                    required: [running, tenantMax, memberMax, refused]
+                    properties:
+                      running: { type: integer }
+                      tenantMax: { type: integer }
+                      memberMax: { type: integer }
+                      refused: { type: object, additionalProperties: { type: integer }, description: 按原因（`personal-instance-limit`、`personal-capacity`）的拒绝计数 }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
   /api/admin/instances/{instanceId}/restart:
@@ -639,14 +654,84 @@ paths:
       operationId: restartInstance
       x-req: [REQ-SES-008]
       tags: [admin]
-      description: 重启即排空：将实例置为 draining，新会话按需进入新实例，存量会话结束后回收；写入审计。
+      description: |
+        共享实例：重启即排空，将实例置为 draining，新会话按需进入新实例，存量会话结束后回收；写入审计。
+        个人实例（规格 039 AC11）：停止后以当前组合重启、保留数据，进行中的回合被取消，会话按 ADR-0017 恢复；审计 `instance.restarted`（`by: admin`），审计失败即 503 且不重启。
       parameters:
         - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
       responses:
-        '204': { description: 已排空 }
+        '204': { description: 已排空或已重启 }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/instances/{instanceId}/stop:
+    post:
+      operationId: stopInstance
+      x-req: [REQ-SES-010, REQ-TEN-002, REQ-AUD-001]
+      tags: [admin]
+      description: |
+        租户管理员停止本租户的个人实例（规格 039 AC11）：进行中的回合被取消，数据保留；审计 `instance.stopped`（`by: admin`），审计失败即 503 且不停止。非个人实例 404。
+      parameters:
+        - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
+      responses:
+        '204': { description: 已停止 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/instances:
+    get:
+      operationId: listMyInstances
+      x-req: [REQ-SES-010]
+      tags: [sessions]
+      description: 成员本人的个人实例（规格 039 AC11）。
+      responses:
+        '200':
+          description: 实例
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Instance' } }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/me/instances/{instanceId}/restart:
+    post:
+      operationId: restartMyInstance
+      x-req: [REQ-SES-010, REQ-AUD-001]
+      tags: [sessions]
+      description: |
+        成员立即重启本人的个人实例（规格 039 AC11）：进行中的回合被取消，以当前组合启动、保留数据；审计 `instance.restarted`（`by: member`），审计失败即 503。不是本人的实例 404。
+      parameters:
+        - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
+      responses:
+        '204': { description: 已重启 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/tenant/personal-instances:
+    get:
+      operationId: getTenantPersonalSettings
+      x-req: [REQ-SES-010, REQ-TEN-002]
+      tags: [admin]
+      description: 本租户个人实例设置（只有租户管理员；规格 039 AC16）。`tenantMax` 与 `diskQuotaMiB` 为 null 时取平台缺省。
+      responses:
+        '200': { description: 设置, content: { application/json: { schema: { $ref: '#/components/schemas/PersonalSettings' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: setTenantPersonalSettings
+      x-req: [REQ-SES-010, REQ-TEN-002, REQ-AUD-001]
+      tags: [admin]
+      description: |
+        修改个人实例设置（只有租户管理员）。范围：`tenantMax` 1–1000 或 null，`memberMax` 1–20，`idleMinutes` 5–240，`diskQuotaMiB` 256–65536 或 null；
+        越界 400 `personal-settings-invalid`。审计 `tenant.personal-settings-changed`（新旧值），审计失败即 503 且不生效。新值对之后启动的实例生效。
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/PersonalSettings' } } }
+      responses:
+        '200': { description: 已保存, content: { application/json: { schema: { $ref: '#/components/schemas/PersonalSettings' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
   /api/admin/spaces/{spaceId}/kernel:
     put:
@@ -2609,6 +2694,8 @@ components:
         presetTitle: { oneOf: [{ type: string }, { type: 'null' }], description: 所用 preset 的标题（读取时联查：发布版本取版本表，草稿只在作者本人读取时取草稿表，已删除为"已删除的草稿"）；默认为 null }
         presetRevision: { oneOf: [{ type: integer, minimum: 1 }, { type: 'null' }], description: 绑定的发布版本号；草稿试跑与默认为 null }
         trial: { type: boolean, description: 试跑会话（绑定草稿 preset 或草稿插件；仅作者可见，在试跑池实例上，写操作不执行） }
+        instanceClass: { oneOf: [{ type: string, enum: [space, trial, personal] }, { type: 'null' }], description: 会话所在实例的类别（规格 039）；尚未绑定实例为 null }
+        domainOnly: { type: boolean, description: 会话所在实例只使用域内模型（规格 039 AC7；界面文案"本会话只使用域内模型（已安装的插件含可执行代码）"） }
         pluginDrafts:
           type: array
           maxItems: 3
@@ -2665,6 +2752,27 @@ components:
         activeSessions: { type: integer }
         trial: { type: boolean, description: 试跑池实例（ADR-0043，规格 036：只承载草稿试跑会话） }
         pool: { type: string, enum: [production, release, trial], description: 实例池（ADR-0043）：production 为空间实例；trial 为试跑池（非生产宿主）；release 留给发布流水线（6.3，暂未使用） }
+        instanceClass: { type: string, enum: [space, trial, personal, executor], description: 实例类别（规格 039；executor 预留） }
+        memberId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+        spaceId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+        purpose: { oneOf: [{ type: string, enum: [clinical, qc_audit, research] }, { type: 'null' }] }
+        compositionHash: { oneOf: [{ type: string, pattern: '^[0-9a-f]{12}$' }, { type: 'null' }], description: 组合哈希前 12 位 }
+        pendingComposition: { type: boolean }
+        domainOnly: { type: boolean }
+        memoryBytes: { oneOf: [{ type: integer }, { type: 'null' }] }
+        dataUsedBytes: { oneOf: [{ type: integer }, { type: 'null' }] }
+        hostId: { oneOf: [{ type: string }, { type: 'null' }] }
+        dataRetained: { type: boolean }
+        startedAt: { oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
+    PersonalSettings:
+      type: object
+      additionalProperties: false
+      required: [tenantMax, memberMax, idleMinutes, diskQuotaMiB]
+      properties:
+        tenantMax: { oneOf: [{ type: integer, minimum: 1, maximum: 1000 }, { type: 'null' }] }
+        memberMax: { type: integer, minimum: 1, maximum: 20 }
+        idleMinutes: { type: integer, minimum: 5, maximum: 240 }
+        diskQuotaMiB: { oneOf: [{ type: integer, minimum: 256, maximum: 65536 }, { type: 'null' }] }
     Me:
       type: object
       required: [member, tenantId, currentSpaceId, spaces]

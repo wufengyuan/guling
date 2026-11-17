@@ -14,6 +14,7 @@
     "@guling/core": "workspace:*",
     "@guling/crypto": "workspace:*",
     "@guling/db": "workspace:*",
+    "@guling/relay-stamp": "workspace:*",
     "@guling/secrets": "workspace:*"
   }
 }
