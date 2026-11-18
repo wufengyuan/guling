@@ -14,6 +14,7 @@ import { ensurePluginRunnerKeys, keyDirOf, KeyDirError } from './plugin-runner-k
 import { ensurePersonalTls, personalComposeEnv, personalHostsFor, writeValkeyAcl } from './personal-tls.ts';
 import { capacityWarning, cleanupSlices, waitRunnerSelfChecks } from './plugin-stack.ts';
 import { PendingBackfill, upgradePlaintextVolume } from './upgrade.ts';
+import { ensurePluginFixtures, setPkgsrcPassword } from './plugin-fixtures.ts';
 
 import { COMPOSE_DIR as composeDir, composeArgs, ENV_PATH as envPath, ROOT as root } from './compose.ts';
 
@@ -47,6 +48,8 @@ const personalHosts = personalHostsFor(process.env.COMPOSE_PROFILES ?? '');
 ensurePersonalTls(composeDir, personalHosts);
 writeValkeyAcl(composeDir, env);
 Object.assign(process.env, personalComposeEnv(personalHosts, matrix.production));
+// Spec 040 T016: the fixture archives must match the committed manifest; the assignments file exists (empty by default).
+if (command === 'up') ensurePluginFixtures(root, composeDir);
 // Spec 016: a changed demo realm recreates keycloak (label guling.realm-hash), whose fresh database imports it again.
 process.env.KEYCLOAK_REALM_HASH = createHash('sha256').update(readFileSync(resolve(composeDir, '.generated/keycloak', REALM_FILE))).digest('hex').slice(0, 16);
 // The sso profile (Keycloak) is enabled with COMPOSE_PROFILES=sso pnpm stack:up: compose reads COMPOSE_PROFILES from
@@ -70,7 +73,7 @@ switch (command) {
       // retry (cached layers make it cheap) before giving up.
       // One image at a time, with retries: the build fetches pnpm from the registry, which fails intermittently on some networks.
       // `--no-build`: reuse the existing images (offline, or when only configuration changed).
-      for (const svc of noBuild ? [] : ['migrate', 'data-plane', 'model-gateway', 'connector-synthetic', 'sim-model', 'runtime-dsh', 'edge', 'plugin-runner-t1', ...personalHosts.map((h) => h.id)]) {
+      for (const svc of noBuild ? [] : ['migrate', 'data-plane', 'model-gateway', 'connector-synthetic', 'sim-model', 'runtime-dsh', 'edge', 'plugin-runner-t1', 'package-source', ...personalHosts.map((h) => h.id)]) {
         let built = false;
         for (let i = 0; i < 8 && !built; i++) {
           if (i > 0) await new Promise((r) => setTimeout(r, 15_000));
@@ -88,6 +91,8 @@ switch (command) {
       const { seaweedRenewed } = configureOpenBao(runner, paths, { env, policyDir: resolve(composeDir, 'openbao/policies') });
       upgradePlaintextVolume(runner, paths, compose);
       if (compose(['run', '--rm', '--no-deps', 'migrate']) !== 0) throw new Error('迁移失败');
+      // Spec 040 design 5.1: guling_pkgsrc (migration 0024) gets its password from a client-computed SCRAM verifier.
+      setPkgsrcPassword(runner, env);
       let code = compose(['up', '-d', '--wait', '--remove-orphans', '--scale', 'archiver=0', ...rest]);
       if (code !== 0) throw new Error('服务启动失败');
       // New certificates / JWT keys (spec 019 AC12): restart, then wait until healthy again.

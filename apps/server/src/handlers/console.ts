@@ -9,7 +9,14 @@ const modelDto = (m: ModelEntry) => ({ name: m.name, backend: m.backend, backend
 export function consoleHandlers(deps: ServerDeps): Record<string, Handler> {
   const c = deps.console;
   return {
-    getSpaceConfig: async (req) => c.getSpaceConfig(requireCtx(req).principal, (req.params as { spaceId: string }).spaceId),
+    getSpaceConfig: async (req) => {
+      const { principal } = requireCtx(req);
+      const spaceId = (req.params as { spaceId: string }).spaceId;
+      const v = await c.getSpaceConfig(principal, spaceId);
+      // Spec 040 AC2: with local tools off the console shows how many members' instances carry executable plugins.
+      const n = await deps.runtime.personal?.executablePluginMembers?.(principal.tenantId, spaceId).catch(() => undefined);
+      return n === undefined ? v : { ...v, executablePluginMembers: n };
+    },
     putSpaceConfig: async (req) => c.putSpaceConfig(requireCtx(req).principal, (req.params as { spaceId: string }).spaceId, req.body as { revision: number; config: SpaceConfig }),
     getTenantEgress: async (req) => ({ allowed: await c.getEgress(requireCtx(req).principal) }),
     setTenantEgress: async (req) => ({ allowed: await c.setEgress(requireCtx(req).principal, (req.body as { allowed: boolean }).allowed) }),

@@ -1,0 +1,10 @@
+{
+  "name": "@guling-fixture/engines-mismatch",
+  "version": "1.0.0",
+  "description": "Synthetic failure-path fixture (spec 040 AC5): requires an engine version no supported kernel has.",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json" },
+  "files": ["cordis.patch.yml"],
+  "engines": { "dsh": ">=99.0.0", "node": ">=99.0.0" },
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

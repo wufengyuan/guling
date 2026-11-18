@@ -6,6 +6,15 @@
 export const PURPOSES = ['clinical', 'qc_audit', 'research'] as const;
 export type Purpose = (typeof PURPOSES)[number];
 
+/** Spec 040: identity and quota of an instance whose data the launcher allocates at its first preparation. */
+export interface PrepAllocation {
+  tenantId: string;
+  spaceId: string;
+  memberId: string;
+  purpose: Purpose;
+  quotaMiB: number;
+}
+
 export interface CreateParams {
   id: string;
   tenantId: string;
@@ -22,6 +31,23 @@ export interface CreateParams {
   instanceSecrets: Record<string, string>;
   files: { path: string; content: string }[];
   profileFiles: { name: string; content: string }[];
+  /** Spec 040 AC6: the profile generation mounted entry by entry (personal compositions). */
+  profile?: ProfileMountParams;
+  /** Spec 040 AC15: preset instruction hashes of the composition (32 hex). */
+  presets?: string[];
+}
+
+export interface ProfileMountParams {
+  generation: number;
+  profileDir: string;
+  entries: { name: string; kind: 'file' | 'dir' }[];
+  present: string[];
+  homePatch: string;
+}
+
+export interface PrepExec {
+  entry: string;
+  args: string[];
 }
 
 /** Kernel review 2: the only data directories and launch directory names the launcher creates and mounts. */
@@ -35,6 +61,12 @@ export type LauncherRequest =
   | { rid: number; op: 'restart'; id: string; params?: CreateParams }
   | { rid: number; op: 'instructions'; id: string; files: { path: string; content: string }[] }
   | { rid: number; op: 'pin'; tenantId: string }
+  | { rid: number; op: 'prepare-setup'; id: string; generation: number; pnpmRc: Record<string, number>; allocation: PrepAllocation }
+  | { rid: number; op: 'prepare'; id: string; generation: number; runs: PrepExec[]; env: Record<string, string> }
+  | { rid: number; op: 'verify'; id: string; generation: number; exec: PrepExec; profileFiles: { name: string; content: string }[]; profile: ProfileMountParams }
+  | { rid: number; op: 'rebuild'; id: string }
+  | { rid: number; op: 'workspace'; id: string; wsop: 'quarantine' | 'index-skills' | 'export' | 'reset'; cwd?: string }
+  | { rid: number; op: 'drop-generations'; id: string; keep: number }
   | { rid: number; op: 'stats' | 'list' | 'residue' | 'health' };
 
 export type LauncherErrorCode =
@@ -47,6 +79,14 @@ export type LauncherErrorCode =
   | 'instruction-path-invalid'
   | 'not-found'
   | 'exists'
+  | 'instance-running'
+  | 'generation-missing'
+  | 'generation-mounted'
+  | 'generation-not-prepared'
+  | 'mount-type-mismatch'
+  | 'verify-timeout'
+  | 'workspace-op-failed'
+  | 'workspace-ops-busy'
   | 'capacity'
   | 'internal';
 
@@ -134,8 +174,34 @@ export function parseInstructionFiles(v: unknown): { path: string; content: stri
   });
 }
 
+const ENTRY_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+const PRESET_HASH = /^[0-9a-f]{32}$/;
+const PKG_ARG = /^[A-Za-z0-9@%._/:=+-]{1,256}$/;
+
+export function parseProfileMount(v: unknown): ProfileMountParams {
+  const o = exactKeys(v, ['generation', 'profileDir', 'entries', 'present', 'homePatch'], [], 'profile');
+  if (!Array.isArray(o.entries) || o.entries.length > 16 || !Array.isArray(o.present) || o.present.length > 16) return invalid('profile entries');
+  const entries = (o.entries as unknown[]).map((e) => {
+    const x = exactKeys(e, ['name', 'kind'], [], 'profile entry');
+    if (x.kind !== 'file' && x.kind !== 'dir') invalid('profile entry kind');
+    return { name: str(x.name, ENTRY_NAME, 64, 'profile entry name'), kind: x.kind as 'file' | 'dir' };
+  });
+  const present = (o.present as unknown[]).map((n) => str(n, ENTRY_NAME, 64, 'profile present'));
+  if (!present.every((n) => entries.some((e) => e.name === n))) invalid('profile present');
+  return { generation: int(o.generation, 1, 1_000_000, 'profile generation'), profileDir: str(o.profileDir, /^[a-z0-9-]+(\/[a-z0-9-]+)?$/, 64, 'profileDir'), entries, present, homePatch: str(o.homePatch, ENTRY_NAME, 64, 'homePatch') };
+}
+
+// Verify arguments may reference the instance's profile files (`${INSTANCE_ROOT}/profile/<name>`); the launcher then
+// checks the exact shape (checkVerifyExec).
+const VERIFY_ARG = /^(\$\{INSTANCE_ROOT\})?[A-Za-z0-9@%._/:=+-]{1,240}$/;
+const parseExec = (v: unknown, what: string, arg: RegExp = PKG_ARG): PrepExec => {
+  const o = exactKeys(v, ['entry', 'args'], [], what);
+  if (!Array.isArray(o.args) || o.args.length > 64) invalid(`${what}.args`);
+  return { entry: str(o.entry, undefined, 256, `${what}.entry`), args: (o.args as unknown[]).map((a) => str(a, arg, 256, `${what}.args`)) };
+};
+
 export function parseCreateParams(v: unknown): CreateParams {
-  const o = exactKeys(v, ['id', 'tenantId', 'spaceId', 'memberId', 'purpose', 'quotaMiB', 'limits', 'exec', 'dirs', 'stateDirs', 'launchDir', 'instanceSecrets', 'files', 'profileFiles'], [], 'params');
+  const o = exactKeys(v, ['id', 'tenantId', 'spaceId', 'memberId', 'purpose', 'quotaMiB', 'limits', 'exec', 'dirs', 'stateDirs', 'launchDir', 'instanceSecrets', 'files', 'profileFiles'], ['profile', 'presets'], 'params');
   const names = (x: unknown, what: string): string[] => {
     if (!Array.isArray(x) || x.length > ALLOWED_DATA_DIRS.length || new Set(x).size !== x.length) return invalid(what);
     return x.map((n) => {
@@ -174,6 +240,11 @@ export function parseCreateParams(v: unknown): CreateParams {
       const p = exactKeys(f, ['name', 'content'], [], 'profileFile');
       return { name: str(p.name, PROFILE_FILE, 64, 'profileFile name'), content: str(p.content, undefined, 65_536, 'profileFile content') };
     }),
+    ...(o.profile === undefined ? {} : { profile: parseProfileMount(o.profile) }),
+    ...(o.presets === undefined ? {} : { presets: (() => {
+      if (!Array.isArray(o.presets) || o.presets.length > 20 || new Set(o.presets).size !== o.presets.length) return invalid('presets');
+      return (o.presets as unknown[]).map((h) => str(h, PRESET_HASH, 32, 'preset'));
+    })() }),
   };
 }
 
@@ -205,6 +276,50 @@ export function parseLauncherRequest(v: unknown): LauncherRequest {
     }
     case 'pin':
       return { rid, op: 'pin', tenantId: str(exactKeys(v, ['rid', 'op', 'tenantId']).tenantId, UUID, 36, 'tenantId') };
+    case 'prepare-setup': {
+      const o = exactKeys(v, ['rid', 'op', 'id', 'generation', 'pnpmRc', 'allocation']);
+      const al = isObj(o.allocation) ? exactKeys(o.allocation, ['tenantId', 'spaceId', 'memberId', 'purpose', 'quotaMiB'], [], 'allocation') : invalid('allocation');
+      if (typeof al.purpose !== 'string' || !(PURPOSES as readonly string[]).includes(al.purpose)) invalid('allocation purpose');
+      const allocation: PrepAllocation = { tenantId: str(al.tenantId, UUID, 36, 'tenantId'), spaceId: str(al.spaceId, UUID, 36, 'spaceId'), memberId: str(al.memberId, UUID, 36, 'memberId'), purpose: al.purpose as Purpose, quotaMiB: int(al.quotaMiB, 64, 65_536, 'quotaMiB') };
+      if (!isObj(o.pnpmRc) || Object.keys(o.pnpmRc).length > 8) invalid('pnpmRc');
+      const rc: Record<string, number> = {};
+      for (const [k, val] of Object.entries(o.pnpmRc as Record<string, unknown>)) {
+        if (!['fetchRetries', 'fetchRetryMintimeout', 'fetchRetryMaxtimeout', 'fetchTimeout'].includes(k)) invalid(`pnpmRc ${k}`);
+        rc[k] = int(val, 0, 600_000, `pnpmRc ${k}`);
+      }
+      return { rid, op: 'prepare-setup', id: str(o.id, INSTANCE_ID, 63, 'id'), generation: int(o.generation, 1, 1_000_000, 'generation'), pnpmRc: rc, allocation };
+    }
+    case 'prepare': {
+      const o = exactKeys(v, ['rid', 'op', 'id', 'generation', 'runs', 'env']);
+      if (!Array.isArray(o.runs) || o.runs.length === 0 || o.runs.length > 64) invalid('runs');
+      return { rid, op: 'prepare', id: str(o.id, INSTANCE_ID, 63, 'id'), generation: int(o.generation, 1, 1_000_000, 'generation'), runs: (o.runs as unknown[]).map((r) => parseExec(r, 'run')), env: record(o.env, /^[A-Za-z][A-Za-z0-9_]{0,63}$/, undefined, 4096, 32, 'env') };
+    }
+    case 'verify': {
+      const o = exactKeys(v, ['rid', 'op', 'id', 'generation', 'exec', 'profileFiles', 'profile']);
+      if (!Array.isArray(o.profileFiles) || o.profileFiles.length > 8) invalid('profileFiles');
+      return {
+        rid, op: 'verify', id: str(o.id, INSTANCE_ID, 63, 'id'), generation: int(o.generation, 1, 1_000_000, 'generation'), exec: parseExec(o.exec, 'exec', VERIFY_ARG),
+        profileFiles: (o.profileFiles as unknown[]).map((f) => {
+          const p = exactKeys(f, ['name', 'content'], [], 'profileFile');
+          return { name: str(p.name, PROFILE_FILE, 64, 'profileFile name'), content: str(p.content, undefined, 65_536, 'profileFile content') };
+        }),
+        profile: parseProfileMount(o.profile),
+      };
+    }
+    case 'rebuild':
+      return { rid, op: 'rebuild', id: str(exactKeys(v, ['rid', 'op', 'id']).id, INSTANCE_ID, 63, 'id') };
+    case 'workspace': {
+      const o = exactKeys(v, ['rid', 'op', 'id', 'wsop'], ['cwd']);
+      if (!['quarantine', 'index-skills', 'export', 'reset'].includes(o.wsop as string)) invalid('wsop');
+      if (o.cwd !== undefined && o.wsop !== 'index-skills') invalid('cwd');
+      const cwd = o.cwd === undefined ? undefined : str(o.cwd, /^(\/data\/ws\/|\/presets\/)[A-Za-z0-9._/~-]{0,900}$/, 1024, 'cwd');
+      if (cwd !== undefined && cwd.split('/').some((x) => x === '..' || x === '.')) invalid('cwd');
+      return { rid, op: 'workspace', id: str(o.id, INSTANCE_ID, 63, 'id'), wsop: o.wsop as 'quarantine', ...(cwd === undefined ? {} : { cwd }) };
+    }
+    case 'drop-generations': {
+      const o = exactKeys(v, ['rid', 'op', 'id', 'keep']);
+      return { rid, op: 'drop-generations', id: str(o.id, INSTANCE_ID, 63, 'id'), keep: int(o.keep, 1, 1_000_000, 'keep') };
+    }
     case 'stats':
     case 'list':
     case 'residue':

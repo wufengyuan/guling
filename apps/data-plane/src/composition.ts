@@ -1,6 +1,7 @@
 // Composition root of the data plane (spec 010): core PEP + PostgreSQL stores + HTTP clients.
 import { createPublicKey } from 'node:crypto';
-import { CredentialService, HandleService, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, WebSessionService, type AuditSink, type DekWrapper, type InputGuard } from '@guling/core';
+import { CredentialService, FixturePluginSet, HandleService, localToolsOf, PluginSetExecutable, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, WebSessionService, type AuditSink, type DekWrapper, type InputGuard } from '@guling/core';
+import { readFileSync, statSync } from 'node:fs';
 import { Ed25519TokenSigner, HANDLE_SCHEME, HandleKeyring } from '@guling/crypto';
 import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgDataPlaneSessionReader, PgHostRegistry, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
 import { tmpdir } from 'node:os';
@@ -34,6 +35,8 @@ export interface DataPlaneConfig {
   mcpNonprod?: { host: string; port: number };
   /** Spec 039 design 8: personal listeners (mTLS + relay stamps + turn gate), one per personal network address. */
   mcpPersonal?: PersonalListenerConfig;
+  /** Spec 040 AC13 / AC20: the fixture plugin set (development only) behind `egress-flag-stale`. */
+  pluginFixtures?: { assignmentsPath: string; manifestPath: string };
   internal: { host: string; port: number };
   /** Entity-handle master key: exactly 32 bytes (spec 012, ADR-0019). */
   handleMasterKey: Uint8Array;
@@ -121,7 +124,15 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   // One bus per MCP listener, identical but for the listener class its context source enforces (spec 038 design 8).
   const contexts = new PgToolContextSource(db);
   const contextsFor = (listener: ListenerClass) => listenerContexts(contexts, listener, audit, log);
+  const spaceConfigs = new PgSpaceConfigStore(db);
+  // Spec 040 AC13: the effective plugin set decides `egress-flag-stale` (a source error counts as executable).
+  const executable = config.pluginFixtures === undefined ? undefined : new PluginSetExecutable({
+    source: new FixturePluginSet({ assignmentsPath: config.pluginFixtures.assignmentsPath, manifestPath: config.pluginFixtures.manifestPath, files: { read: (p) => readFileSync(p, 'utf8'), mtime: (p) => statSync(p).mtimeMs } }),
+    localTools: async (tenantId, spaceId) => localToolsOf((await spaceConfigs.read(tenantId, spaceId))?.raw ?? {}),
+    // No sticky part here: the instance's own `executable_since_rebuild` comes with the tool context (auth_tool_context).
+  });
   const busFor = (listener: ListenerClass, scoped = contextsFor(listener)) => new ToolBusService({
+    ...(executable === undefined ? {} : { executable }),
     contexts: scoped,
     credentials,
     tenancy,

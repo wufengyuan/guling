@@ -66,6 +66,17 @@ export interface PersonalHostsConfig {
   diskQuotaDefaultMiB: number;
   /** PERSONAL_ALLOW_DEV_FORM=1 (dev compose only, AC15): development-form hosts may be used. */
   allowDevForm: boolean;
+  /** Spec 040: PERSONAL_PREPARE_TIMEOUT_MS (30–600 s, default 120 s). */
+  prepareTimeoutMs: number;
+  /** APPROVAL_TIMEOUT_KERNEL_PERMISSION_S (60–3600, default 600). */
+  kernelPermissionTimeoutS: number;
+  /** SKILL_INDEX_CACHE_S (5–300, default 30). */
+  skillIndexCacheS: number;
+  /**
+   * Spec 040 AC20: the fixture plugin set, only with PLUGIN_FIXTURES_ENABLED=1 and PERSONAL_ALLOW_DEV_FORM=1 (development
+   * form); configured otherwise → refuse to start.
+   */
+  pluginFixtures?: { assignmentsPath: string; manifestPath: string };
 }
 
 export interface PluginRunnerEntry {
@@ -461,11 +472,14 @@ function validatePersonal(env: Record<string, string | undefined>, hosts: Record
   } catch {
     return 'PERSONAL_HOSTS_MANIFEST is unreadable';
   }
-  const ranged = { startTimeoutMs: 30_000, tenantMaxDefault: 8, diskQuotaDefaultMiB: 2048 };
+  const ranged = { startTimeoutMs: 30_000, tenantMaxDefault: 8, diskQuotaDefaultMiB: 2048, prepareTimeoutMs: 120_000, kernelPermissionTimeoutS: 600, skillIndexCacheS: 30 };
   for (const [key, name, min, max] of [
     ['startTimeoutMs', 'PERSONAL_START_TIMEOUT_MS', 5_000, 120_000],
     ['tenantMaxDefault', 'PERSONAL_TENANT_MAX_DEFAULT', 1, 1000],
     ['diskQuotaDefaultMiB', 'PERSONAL_DISK_QUOTA_MIB_DEFAULT', 256, 65536],
+    ['prepareTimeoutMs', 'PERSONAL_PREPARE_TIMEOUT_MS', 30_000, 600_000],
+    ['kernelPermissionTimeoutS', 'APPROVAL_TIMEOUT_KERNEL_PERMISSION_S', 60, 3600],
+    ['skillIndexCacheS', 'SKILL_INDEX_CACHE_S', 5, 300],
   ] as const) {
     const raw = env[name];
     if (raw === undefined) continue;
@@ -473,7 +487,26 @@ function validatePersonal(env: Record<string, string | undefined>, hosts: Record
     if (!Number.isInteger(n) || n < min || n > max) return `${name} must be an integer between ${min} and ${max}`;
     ranged[key] = n;
   }
-  return { hosts: out, ...ranged, allowDevForm: env.PERSONAL_ALLOW_DEV_FORM === '1' };
+  const fixtures = pluginFixturesOf(env);
+  if (typeof fixtures === 'string') return fixtures;
+  return { hosts: out, ...ranged, allowDevForm: env.PERSONAL_ALLOW_DEV_FORM === '1', ...(fixtures === undefined ? {} : { pluginFixtures: fixtures }) };
+}
+
+/** Spec 040 AC20: fixtures are development / test only; any partial or production configuration refuses to start. */
+export function pluginFixturesOf(env: Record<string, string | undefined>): { assignmentsPath: string; manifestPath: string } | undefined | string {
+  const configured = env.PLUGIN_FIXTURE_ASSIGNMENTS_FILE !== undefined || env.PLUGIN_FIXTURES_ENABLED !== undefined;
+  if (!configured) return undefined;
+  if (env.PLUGIN_FIXTURES_ENABLED !== '1') return 'PLUGIN_FIXTURES_ENABLED accepts only 1';
+  // Implementation deviation (design revision record): the compose server runs with NODE_ENV=production; the development
+  // form flag is the gate (production-form hosts additionally refuse a non-empty set, AC20). Any other NODE_ENV than
+  // production / development / test is refused.
+  if (env.NODE_ENV !== undefined && !['production', 'development', 'test'].includes(env.NODE_ENV)) return 'NODE_ENV must be production, development or test';
+  if (env.PERSONAL_ALLOW_DEV_FORM !== '1') return 'the fixture plugin set needs PERSONAL_ALLOW_DEV_FORM=1 (development form only)';
+  // Security review M2: a production build never carries fixtures. Under NODE_ENV=production a separate development-build
+  // marker is required (set only by the development compose file; never in a production deployment).
+  if (env.NODE_ENV === 'production' && env.GULING_DEV_BUILD !== '1') return 'the fixture plugin set needs GULING_DEV_BUILD=1 under NODE_ENV=production (development build only)';
+  if (env.PLUGIN_FIXTURE_ASSIGNMENTS_FILE === undefined || env.PLUGIN_FIXTURE_MANIFEST === undefined) return 'PLUGIN_FIXTURE_ASSIGNMENTS_FILE and PLUGIN_FIXTURE_MANIFEST are required with PLUGIN_FIXTURES_ENABLED=1';
+  return { assignmentsPath: env.PLUGIN_FIXTURE_ASSIGNMENTS_FILE, manifestPath: env.PLUGIN_FIXTURE_MANIFEST };
 }
 
 const MIN_TIMEOUT = 60;

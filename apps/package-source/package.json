@@ -1,0 +1,19 @@
+{
+  "name": "@guling/package-source",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "古灵内部包源（ADR-0047，规格 040）：只读、视图由准备记录授权；9.2 只有夹具存储",
+  "exports": {
+    ".": "./src/server.ts"
+  },
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@guling/core": "workspace:*",
+    "@guling/db": "workspace:*",
+    "@guling/relay-stamp": "workspace:*",
+    "@guling/secrets": "workspace:*"
+  }
+}

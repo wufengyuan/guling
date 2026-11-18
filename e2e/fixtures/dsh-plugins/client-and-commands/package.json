@@ -1,0 +1,11 @@
+{
+  "name": "@guling-fixture/client-and-commands",
+  "version": "1.0.0",
+  "description": "Synthetic compatibility fixture (spec 040 AC16): a dsh.client browser module, dsh-commands and a Host tool.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { ".": "./index.js", "./client": "./client.js", "./package.json": "./package.json" },
+  "files": ["index.js", "client.js", "commands", "cordis.patch.yml"],
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" }, "client": "./client.js" },
+  "dsh-commands": { "fixture-hello": "./commands/fixture-hello.md" }
+}

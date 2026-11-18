@@ -18,6 +18,8 @@ export const approvalDto = (a: ApprovalRecord) => ({
   expiresAt: a.expiresAt.toISOString(),
   decidedAt: a.decidedAt?.toISOString() ?? null,
   ...(a.agent !== undefined ? { agent: a.agent } : {}),
+  // Spec 040 AC10: a native permission request reported by the instance (the card says so).
+  ...(a.kind === 'kernel-permission' ? { reportedBy: 'instance' as const, toolName: a.title } : {}),
 });
 
 export function approvalHandlers(deps: ServerDeps): Record<string, Handler> {
@@ -28,7 +30,7 @@ export function approvalHandlers(deps: ServerDeps): Record<string, Handler> {
       return (await deps.approvals.list(requireCtx(req).principal, status as ApprovalStatus)).map(approvalDto);
     },
     decideApproval: async (req: FastifyRequest) => {
-      const body = req.body as { action: 'answer' | 'reject' | 'approve'; text?: string };
+      const body = req.body as { action: 'answer' | 'reject' | 'approve' | 'allow-once'; text?: string };
       return approvalDto(await deps.approvals.decide(requireCtx(req).principal, (req.params as { approvalId: string }).approvalId, body));
     },
   };

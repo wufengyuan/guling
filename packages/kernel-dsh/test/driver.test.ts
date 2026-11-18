@@ -52,7 +52,7 @@ describe('DSH ACP 驱动', () => {
     await driver.openSession({ workingDirectory: '/ws/u1', toolMounts: [] });
     expect(await driver.prompt('s1', 'x')).toEqual({ stopReason: 'end_turn' });
     expect(dsh.permissionAnswers).toEqual([{ outcome: { outcome: 'selected', optionId: 'r' } }]);
-    expect(events).toContainEqual({ type: 'permission.requested', sessionId: 's1', title: 'write [REDACTED]', decision: 'rejected' });
+    expect(events).toContainEqual({ type: 'permission.requested', sessionId: 's1', title: 'write [REDACTED]', decision: 'rejected', toolCallId: 't1' });
   });
 
   it('REQ-SES-006 keeps unknown notifications as kernel.unknown with credentials redacted', async () => {

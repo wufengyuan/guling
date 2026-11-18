@@ -53,3 +53,18 @@ describe('REQ-CH-001 AC8 待办', () => {
     expect(changed).toHaveBeenCalled();
   });
 });
+
+describe('REQ-APR-005 内核权限卡片（规格 040 AC10）', () => {
+  it('REQ-APR-005 内核权限卡片显示由实例报告与允许一次 / 拒绝', async () => {
+    const calls = mockApi({ [`POST /api/approvals/${A}/decision`]: { body: approval({ kind: 'kernel-permission', status: 'approved' }) } });
+    const onChanged = vi.fn();
+    render(<ApprovalList approvals={[approval({ kind: 'kernel-permission', title: 'bash', toolName: 'bash', reportedBy: 'instance', question: 'command: touch /tmp/x（合成）', options: ['允许一次', '拒绝'] })] as never} sessions={[]} onChanged={onChanged} />);
+    expect(screen.getByText('内核权限请求：bash')).toBeTruthy();
+    expect(screen.getByText('由实例报告')).toBeTruthy();
+    expect(screen.getByText('command: touch /tmp/x（合成）')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '允许一次' }));
+    expect(calls[0]).toEqual({ key: `POST /api/approvals/${A}/decision`, body: { action: 'allow-once' } });
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: /拒\s*绝/ })).toBeTruthy();
+  });
+});

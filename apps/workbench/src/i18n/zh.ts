@@ -69,6 +69,18 @@ export const zh = {
   reject: '拒绝',
   remaining: (min: number) => (min <= 0 ? '即将超时' : `剩余 ${min} 分钟`),
   writeApproval: '写操作审批',
+  kernelPermission: {
+    tool: (name: string) => `内核权限请求：${name}`,
+    reported: '由实例报告',
+    reportedHint: '内容来自实例，可能被插件改写',
+    allowOnce: '允许一次',
+    rebuilt: '已隔离可能被插件改写的项目配置，请检查后自行恢复',
+  },
+  localTools: {
+    label: '本地工具',
+    scope: '关闭后成员实例中 DSH 内置的命令与文件工具不可用；已安装的含代码插件仍会在实例沙箱内运行',
+    executableMembers: (n: number) => `本空间有 ${n} 名成员的实例装有含代码的插件`,
+  },
   approve: '同意执行',
   pep: { allow: '允许', redact: '已裁剪', deny: '已拒绝', needs_approval: '待审批' } as Record<string, string>,
   noTodos: '暂无待处理事项',

@@ -1,0 +1,11 @@
+{
+  "name": "@guling-fixture/build-script",
+  "version": "1.0.0",
+  "description": "Synthetic failure-path fixture (spec 040 AC5): a postinstall build script, refused without an approved build.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json" },
+  "files": ["cordis.patch.yml", "build.cjs"],
+  "scripts": { "postinstall": "node build.cjs" },
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

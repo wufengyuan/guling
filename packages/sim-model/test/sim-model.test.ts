@@ -103,4 +103,12 @@ describe('sim-model 嵌套指令', () => {
       { type: 'say', name: '好', args: '' },
     ]);
   });
+
+  it('answers introspection directives about the request (spec 040 compatibility harness)', () => {
+    const offered = [{ type: 'function' as const, function: { name: 'b_tool' } }, { type: 'function' as const, function: { name: 'a_tool' } }];
+    expect(decide({ model: 'm', tools: offered, messages: [{ role: 'user', content: '[[say:@tools]]' }] })).toEqual({ kind: 'text', text: 'TOOLS:["a_tool","b_tool"]' });
+    const messages = [{ role: 'system' as const, content: 'SECTION-X here' }, { role: 'user' as const, content: '[[say:@has:SECTION-X]]' }];
+    expect(decide({ model: 'm', messages })).toEqual({ kind: 'text', text: 'HAS:SECTION-X:yes' });
+    expect(decide({ model: 'm', messages: [{ role: 'user', content: '[[say:@has:ABSENT-Y]]' }] })).toEqual({ kind: 'text', text: 'HAS:ABSENT-Y:no' });
+  });
 });

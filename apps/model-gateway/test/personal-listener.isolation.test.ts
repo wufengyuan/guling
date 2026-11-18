@@ -8,12 +8,12 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ModelGatewayService, compileFormats } from '@guling/core';
-import { Database, PgAuditSink, PgHostRegistry, PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from '@guling/db';
+import { Database, PgAuditSink, PgHostRegistry, PgModelInstanceAuth, PgModelRouteSource, PgTurnWindow, PgUsageSink } from '@guling/db';
 import { localDbConfig } from '@guling/db/local';
 import { CachedHostRegistry, devPki, newStampKey, personalListenerConfig, signStamp, STAMP_HEADER, ValkeyNonceStore, type DevPki, type NonceStore, type StampKey } from '@guling/relay-stamp';
 import { listenGateway, type Listening } from '../src/http.ts';
 import { ListenerGuard, PgInstanceClassSource } from '../src/listener-class.ts';
-import { listenPersonal } from '../src/personal.ts';
+import { listenPersonal, OutsideTurnAudit } from '../src/personal.ts';
 import { mintTestToken, testTokenKey } from './token.ts';
 
 const KEY = testTokenKey();
@@ -39,6 +39,8 @@ let personalUrl = '';
 let replicaUrl = '';
 let downUrl = '';
 let spaceUrl = '';
+let gatedUrl = '';
+let brokenUrl = '';
 
 const backend = (which: 'local' | 'cloud') => createServer((req, res) => {
   hits[which]++;
@@ -99,12 +101,17 @@ beforeAll(async () => {
   const classes = new PgInstanceClassSource(db);
   const registry = new CachedHostRegistry(new PgHostRegistry(db));
   const shared = new SharedNonces();
-  const common = { port: 0, tls: { ca: pki.ca, ...certs.server! }, hosts: new Set([H1, H2]), registry, audit: new PgAuditSink(db), guard: new ListenerGuard('personal', classes), log: () => undefined };
+  // Spec 039 cases run with an open turn window; spec 040 AC14 cases use the database window (gated) below.
+  const common = { port: 0, tls: { ca: pki.ca, ...certs.server! }, hosts: new Set([H1, H2]), registry, audit: new PgAuditSink(db), guard: new ListenerGuard('personal', classes), log: (e: unknown) => { if (process.env.GW_DEBUG) console.error('GWLOG', e); }, turns: { open: async () => true } };
   const p1 = await listenPersonal(svc, backends, { ...common, host: '127.0.0.1', nonces: shared });
   const p2 = await listenPersonal(svc, backends, { ...common, host: '127.0.0.1', nonces: shared });
   const down = await listenPersonal(svc, backends, { ...common, host: '127.0.0.1', nonces: new ValkeyNonceStore({ host: '127.0.0.1', port: 1, user: 'stamp', password: 'x', timeoutMs: 100 }) });
   const space = await listenGateway(svc, backends, 0, '127.0.0.1', () => undefined, { guard: new ListenerGuard('production', classes) });
-  listeners.push(p1, p2, down, space);
+  const gated = await listenPersonal(svc, backends, { ...common, host: '127.0.0.1', nonces: shared, turns: new PgTurnWindow(db, 30, 0) });
+  const broken = await listenPersonal(svc, backends, { ...common, host: '127.0.0.1', nonces: shared, turns: { open: async () => { throw new Error('database down'); } } });
+  listeners.push(p1, p2, down, space, gated, broken);
+  gatedUrl = gated.url;
+  brokenUrl = broken.url;
   personalUrl = p1.url;
   replicaUrl = p2.url;
   downUrl = down.url;
@@ -205,7 +212,7 @@ describe('REQ-EGR-005 模型网关个人监听（规格 039 AC5、AC7，真实�
 
   it('NFR-SEC-001 个人凭据只在个人监听上有效', async () => {
     const onSpace = await fetch(`${spaceUrl}/v1/models`, { headers: { authorization: `Bearer ${mintTestToken(KEY, inst.pa, ['cloud'])}` } });
-    expect(onSpace.status).toBe(401);
+    expect(onSpace.status, await onSpace.clone().text()).toBe(401);
     // A space instance's credential with a valid stamp on the personal listener.
     expect((await send({ instance: inst.sp, method: 'GET' })).status).toBe(401);
   });
@@ -227,5 +234,66 @@ describe('REQ-EGR-005 模型网关个人监听（规格 039 AC5、AC7，真实�
     expect(hits.cloud).toBe(before.cloud + 1);
     const audit = await owner.withOwner((tx) => tx.query<{ payload: string }>("select payload from audit_events where tenant_id = $1 and type = 'egress.rerouted' and target = $2", [T.a, inst.pd]));
     expect(audit.rows.map((x) => (JSON.parse(x.payload) as { after: { reason: string } }).after)[0]).toMatchObject({ reason: 'domain-only' });
+  });
+});
+
+describe('NFR-SEC-008 模型请求的回合门控（规格 040 AC14，真实数据库）', () => {
+  let session = '';
+  beforeAll(async () => {
+    session = randomUUID();
+    await app.withTenant(T.a, (tx) => tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, status) values ($1, $2, $3, $4, $5, 'clinical', 'active')", [session, T.a, T.space, T.member, inst.pa]));
+  });
+  const reset = () => owner.withOwner(async (tx) => {
+    await tx.query('update sessions set turn_id = null, turn_started_at = null where id = $1', [session]);
+    await tx.query('update kernel_instances set last_turn_ended_at = null where id = $1', [inst.pa]);
+  });
+
+  it('NFR-SEC-008 用例 8a 回合外的模型请求被拒而模型列表放行', async () => {
+    await reset();
+    const r = await send({ base: gatedUrl, instance: inst.pa });
+    expect(r.status).toBe(409);
+    expect(code(r)).toBe('outside-turn');
+    expect((await send({ base: gatedUrl, instance: inst.pa, method: 'GET' })).status).toBe(200);
+    await app.withTenant(T.a, (tx) => tx.query('update sessions set turn_id = gen_random_uuid(), turn_started_at = now() where id = $1', [session]));
+    expect((await send({ base: gatedUrl, instance: inst.pa })).status).toBe(200);
+    const audits = await owner.withOwner((tx) => tx.query("select 1 from audit_events where tenant_id = $1 and type = 'model.outside-turn'", [T.a]));
+    expect(audits.rowCount).toBeGreaterThanOrEqual(1);
+  });
+
+  it('NFR-SEC-008 回合结束后宽限期内放行、之后被拒', async () => {
+    await reset();
+    await owner.withOwner((tx) => tx.query("update kernel_instances set last_turn_ended_at = now() - interval '10 seconds' where id = $1", [inst.pa]));
+    expect((await send({ base: gatedUrl, instance: inst.pa })).status).toBe(200);
+    await owner.withOwner((tx) => tx.query("update kernel_instances set last_turn_ended_at = now() - interval '31 seconds' where id = $1", [inst.pa]));
+    expect(code(await send({ base: gatedUrl, instance: inst.pa }))).toBe('outside-turn');
+  });
+
+  it('NFR-SEC-008 回合标记超过 120 秒未刷新即视为不在回合中', async () => {
+    await reset();
+    await app.withTenant(T.a, (tx) => tx.query('update sessions set turn_id = gen_random_uuid(), turn_started_at = now() where id = $1', [session]));
+    await owner.withOwner((tx) => tx.query("update sessions set turn_seen_at = now() - interval '121 seconds' where id = $1", [session]));
+    expect(code(await send({ base: gatedUrl, instance: inst.pa }))).toBe('outside-turn');
+    await reset();
+  });
+
+  it('NFR-SEC-008 个人监听上未列出的方法与路径一律拒绝；回合状态不可用即 503', async () => {
+    for (const [method, path, status] of [['GET', '/v1/embeddings', 404], ['POST', '/v1/embeddings', 404], ['DELETE', '/v1/models', 405], ['PUT', '/v1/chat/completions', 405], ['GET', '/v1/chat/completions', 405], ['POST', '/healthz', 404]] as const) {
+      expect((await send({ base: gatedUrl, instance: inst.pa, method, path })).status, `${method} ${path}`).toBe(status);
+    }
+    expect(code(await send({ base: brokenUrl, instance: inst.pa }))).toBe('turn-state-unavailable');
+  });
+
+  it('NFR-SEC-008 回合外审计按实例每分钟一条，被抑制次数由定时任务补写', async () => {
+    const rows: { instanceId: string; suppressed: number }[] = [];
+    let t = 1_000_000;
+    const a = new OutsideTurnAudit({ record: (e) => void rows.push(e.after as never) }, () => undefined, () => t);
+    for (let i = 0; i < 5; i++) await a.record('t', 'i-1');
+    await a.record('t', 'i-2');
+    expect(rows).toEqual([{ instanceId: 'i-1', suppressed: 0 }, { instanceId: 'i-2', suppressed: 0 }]);
+    await a.flush();
+    expect(rows.at(-1)).toEqual({ instanceId: 'i-1', suppressed: 4 });
+    t += 61_000;
+    await a.record('t', 'i-1');
+    expect(rows.at(-1)).toEqual({ instanceId: 'i-1', suppressed: 0 });
   });
 });

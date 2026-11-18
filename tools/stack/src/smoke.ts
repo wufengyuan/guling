@@ -13,7 +13,7 @@ import type { Check, CheckContext, CheckResult } from './check-types.ts';
 import { backfillIdentityCheck, envelopeCheck } from './envelope-checks.ts';
 import { presetCheckFor } from './preset-checks.ts';
 import { runnerLimitsCheck, runnerNetworkCheck, runtimeClassesCheck } from './plugin-checks.ts';
-import { personalHostCheck, personalHostManifest, personalNetworkProbe, valkeyStampAcl } from './personal-checks.ts';
+import { packageSourceProbe, personalHostCheck, personalHostManifest, personalNetworkProbe, pluginFixturesGuard, valkeyStampAcl } from './personal-checks.ts';
 
 export type { Check, CheckContext, CheckResult } from './check-types.ts';
 
@@ -230,6 +230,32 @@ export const loginCheck: Check = async (env) => {
 };
 
 /** Real DSH end to end: space → session → message → SSE reply → close (spec 003 AC10). */
+/**
+ * Spec 040 AC19: a fresh personal instance runs the personal composition — the preparation pipeline (bootstrap, verify
+ * against the dialect's base rows) succeeded and the instance interface reports the policy and the profile generation.
+ */
+export const personalCompositionCheck: Check = async (env) => {
+  const name = 'REQ-KER-010 新个人实例的核对通过，实例接口报告 capabilityPolicy: personal 与 profile 代';
+  const base = `http://127.0.0.1:${env.EDGE_PORT}`;
+  try {
+    const cookie = await adminCookie(base, env);
+    const json = { 'content-type': 'application/json', cookie };
+    const me = (await (await fetch(`${base}/api/me`, { headers: { cookie } })).json()) as { member: { id: string } };
+    const space = (await (await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: json, body: JSON.stringify({ name: `冒烟组合-${Date.now()}` }) })).json()) as { id: string };
+    await fetch(`${base}/api/admin/spaces/${space.id}/members/${me.member.id}`, { method: 'PUT', headers: json, body: JSON.stringify({ roles: ['member'] }) });
+    const created = await fetch(`${base}/api/sessions`, { method: 'POST', headers: json, body: JSON.stringify({ spaceId: space.id, purpose: 'research' }), signal: AbortSignal.timeout(150_000) });
+    if (created.status !== 201) return { name, ok: false, detail: `create ${created.status} ${(await created.text()).slice(0, 200)}` };
+    const session = (await created.json()) as { id: string };
+    const mine = (await (await fetch(`${base}/api/me/instances`, { headers: { cookie } })).json()) as { spaceId: string; capabilityPolicy?: string; profileGeneration?: number | null; lastPreparation?: { outcome: string; durationMs: number | null } | null }[];
+    const inst = mine.find((i) => i.spaceId === space.id);
+    await fetch(`${base}/api/sessions/${session.id}`, { method: 'DELETE', headers: { cookie } });
+    const ok = inst?.capabilityPolicy === 'personal' && (inst.profileGeneration ?? 0) >= 1 && inst.lastPreparation?.outcome === 'ok';
+    return { name, ok, detail: ok ? `capabilityPolicy personal, generation ${inst!.profileGeneration}, preparation ${inst!.lastPreparation!.durationMs} ms` : `instance: ${JSON.stringify(inst).slice(0, 300)}` };
+  } catch (error) {
+    return { name, ok: false, detail: String(error) };
+  }
+};
+
 export const sessionCheck: Check = async (env) => {
   const name = 'server + DSH：建会话、发消息、经事件流收到回复、关闭';
   const base = `http://127.0.0.1:${env.EDGE_PORT}`;
@@ -645,6 +671,10 @@ export const FINAL_CHECKS: Check[] = [
   personalNetworkProbe,
   valkeyStampAcl,
   personalHostManifest,
+  // Spec 040 (T016, AC19).
+  packageSourceProbe,
+  pluginFixturesGuard,
+  personalCompositionCheck,
   runnerLimitsCheck,
   runnerNetworkCheck,
   recoveryCheck,

@@ -9,9 +9,9 @@ import type { AddressInfo, Socket } from 'node:net';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { newStampKey, type StampKey } from '@guling/relay-stamp';
-import { LauncherError, parseCreateParams, parseInstructionFiles, type CreateParams, type LauncherErrorCode } from '../launcher-protocol.ts';
+import { LauncherError, parseCreateParams, parseInstructionFiles, parseProfileMount, type CreateParams, type LauncherErrorCode } from '../launcher-protocol.ts';
 import { InstanceRelays, type UpstreamTarget } from '../relay/relay.ts';
-import { DP_UPSTREAM, MODEL_UPSTREAM } from '../relay/upstreams.ts';
+import { DP_UPSTREAM, MODEL_UPSTREAM, PKG_UPSTREAM } from '../relay/upstreams.ts';
 import type { InitEvent, LauncherLink, SandboxStdio } from './link.ts';
 
 export interface PersonalHostConfig {
@@ -19,7 +19,7 @@ export interface PersonalHostConfig {
   init: InitEvent;
   /** `/var/lib/guling/p` (the host reads nothing there; it only creates its sockets in each `up/`). */
   root: string;
-  upstreams: { model: { url: string; servername?: string }; dp: { url: string; servername?: string } };
+  upstreams: { model: { url: string; servername?: string }; dp: { url: string; servername?: string }; pkg?: { url: string; servername?: string } };
   port?: number;
   host?: string;
   log?: (e: Record<string, unknown>) => void;
@@ -81,6 +81,8 @@ async function readBody(req: IncomingMessage, limit = 2_000_000): Promise<unknow
 const STATUS: Record<LauncherErrorCode, number> = {
   'launch-invalid': 400, 'instruction-path-invalid': 400, 'host-pinned-elsewhere': 409, 'already-pinned': 409, 'host-not-empty': 409, exists: 409,
   'sandbox-unavailable': 503, 'data-budget-exceeded': 507, capacity: 429, 'not-found': 404, internal: 500,
+  'instance-running': 409, 'generation-missing': 409, 'generation-mounted': 409, 'generation-not-prepared': 409, 'mount-type-mismatch': 422,
+  'verify-timeout': 422, 'workspace-op-failed': 422, 'workspace-ops-busy': 429,
 };
 const MESSAGES: Partial<Record<LauncherErrorCode, string>> = {
   'launch-invalid': '启动参数无效', 'instruction-path-invalid': '说明文件路径无效', 'host-pinned-elsewhere': '宿主未固定给该租户', 'already-pinned': '宿主已固定',
@@ -238,7 +240,7 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
           };
         }));
       }
-      const m = /^\/instances\/([a-z0-9][a-z0-9-]{2,62})(\/restart|\/instructions)?$/.exec(url.pathname);
+      const m = /^\/instances\/([a-z0-9][a-z0-9-]{2,62})(\/restart|\/instructions|\/prepare|\/verify|\/rebuild|\/workspace-ops|\/drop-generations)?$/.exec(url.pathname);
       if (m === null) return send(res, 404, { code: 'not-found', message: '接口不存在' });
       const id = m[1]!;
       if (req.method === 'DELETE' && m[2] === undefined) {
@@ -271,6 +273,52 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
           if (params !== undefined) inst.params = params;
           return send(res, 201, { instanceId: id, startedAt: inst.startedAt, attachToken: newToken(inst) });
         });
+      }
+      // ── Spec 040 design 4.6 ──
+      if (req.method === 'POST' && m[2] === '/prepare') {
+        const body = (await readBody(req)) as Record<string, unknown> | undefined;
+        const keys = Object.keys(body ?? {}).toSorted().join(',');
+        if (body === undefined || keys !== 'allocation,env,generation,pnpmRc,runs,view' || !Array.isArray(body.view) || !Array.isArray(body.runs)) return send(res, 400, { code: 'launch-invalid', message: '请求无效' });
+        if (cfg.upstreams.pkg === undefined) return send(res, 503, { code: 'sandbox-unavailable', message: '包源上游未配置' });
+        const generation = body.generation as number;
+        return serial(id, async () => {
+          if (pinnedTenant === null) throw new LauncherError('host-pinned-elsewhere', 'not pinned');
+          await link.prepareSetup(id, generation, body.pnpmRc as Record<string, number>, { tenantId: pinnedTenant, ...(body.allocation as object) } as never);
+          const served: { name: string; version: string }[] = [];
+          // The preparation's own relay: pkg only, the view and generation signed into every stamp; closed afterwards.
+          const relays = new InstanceRelays({ hostId: init.hostId, tenantId: pinnedTenant, instanceId: id, upDir: join(cfg.root, id, 'upp'), key: stampKey, upstreams: [target(PKG_UPSTREAM, cfg.upstreams.pkg!)], log, view: { vw: [...(body.view as string[])], gen: generation }, onServed: (p) => void served.push(p) });
+          await relays.start();
+          try {
+            const r = await link.prepare(id, generation, body.runs as never, body.env as Record<string, string>);
+            const result = { exit: r.exit, ms: r.ms, served, present: r.present, report: r.report.slice(-4096) };
+            return send(res, r.exit === 0 ? 200 : 422, r.exit === 0 ? result : { code: 'prepare-failed', message: '插件准备失败', details: [JSON.stringify(result)] });
+          } finally {
+            await relays.close();
+          }
+        });
+      }
+      if (req.method === 'POST' && m[2] === '/verify') {
+        const body = (await readBody(req)) as Record<string, unknown> | undefined;
+        if (body === undefined || Object.keys(body).toSorted().join(',') !== 'exec,generation,profile,profileFiles') return send(res, 400, { code: 'launch-invalid', message: '请求无效' });
+        const profile = parseProfileMount(body.profile);
+        return serial(id, async () => send(res, 200, await link.verify(id, body.generation as number, body.exec as never, body.profileFiles as never, profile)));
+      }
+      if (req.method === 'POST' && m[2] === '/rebuild') return serial(id, async () => (await link.rebuild(id), send(res, 204)));
+      if (req.method === 'POST' && m[2] === '/drop-generations') {
+        const body = (await readBody(req)) as Record<string, unknown> | undefined;
+        if (body === undefined || Object.keys(body).join(',') !== 'keep') return send(res, 400, { code: 'launch-invalid', message: '请求无效' });
+        return serial(id, async () => (await link.dropGenerations(id, body.keep as number), send(res, 204)));
+      }
+      if (req.method === 'POST' && m[2] === '/workspace-ops') {
+        const body = (await readBody(req)) as Record<string, unknown> | undefined;
+        if (body === undefined || !Object.keys(body).every((k) => k === 'op' || k === 'cwd') || typeof body.op !== 'string') return send(res, 400, { code: 'launch-invalid', message: '请求无效' });
+        const r = await link.workspace(id, body.op as 'quarantine', body.cwd as string | undefined);
+        if (body.op === 'export') {
+          const tar = Buffer.from(String((r as { tarBase64?: string }).tarBase64 ?? ''), 'base64');
+          res.writeHead(200, { 'content-type': 'application/x-tar', 'content-length': tar.length });
+          return void res.end(tar);
+        }
+        return send(res, 200, r);
       }
       if (req.method === 'PUT' && m[2] === '/instructions') {
         const body = (await readBody(req)) as Record<string, unknown> | undefined;

@@ -1,4 +1,6 @@
-import type { HarnessEvent, KernelProfile } from '@guling/kernel-port';
+import type { HarnessEvent, InstanceComposition, KernelProfile } from '@guling/kernel-port';
+import { parseDumpConfig } from '../dump-config.ts';
+import { BASE_ROWS_V0_2_2 } from './base-rows-v0_2_2.ts';
 import { redact, redactText } from '../redact.ts';
 import type { DshDialect, PatchEntry, RawNotification } from './types.ts';
 
@@ -87,6 +89,61 @@ const DISABLED_ROWS = [
   'tool-plugin-manager',
 ] as const;
 
+/** ADR-0045 capability table, "个人实例" column (spec 040 AC1). */
+const PERSONAL_ROWS = [
+  'tool-bash',
+  'tool-pwsh',
+  'tool-jobs',
+  'tool-fs',
+  'tool-fs-search',
+  'tool-working-directory',
+  'tool-workflow',
+  'workflow-ptc',
+  'ptc-runtime',
+  'skill-filesystem',
+  'tool-skill',
+  'tool-subagent',
+  'tool-subagent-fork',
+  'tool-subagent-control',
+  'tool-goal',
+] as const;
+/** The nine built-in command and file tool rows the space switch "本地工具" turns off (spec 040 AC2). */
+const LOCAL_TOOL_ROWS = ['tool-bash', 'tool-pwsh', 'tool-jobs', 'tool-fs', 'tool-fs-search', 'tool-working-directory', 'tool-workflow', 'workflow-ptc', 'ptc-runtime'] as const;
+/** Network, DeepSeek outbound and plugin management stay disabled in personal instances. */
+const PERSONAL_DISABLED_ROWS = [
+  'tool-web',
+  'web',
+  'web-search-deepseek',
+  'web-deepseek-api',
+  'web-fetch-http',
+  'llm-deepseek',
+  'llm-deepseek-account',
+  'deepseek-account',
+  'session-log-deepseek',
+  'plugin-package-inventory-deepseek',
+  'tool-plugin-manager',
+] as const;
+
+function instructionsEntry(profile: KernelProfile): PatchEntry {
+  return {
+    id: INSTRUCTIONS_ROW,
+    config: {
+      ...INSTRUCTIONS_DEFAULTS,
+      projectRootMarkers: [profile.instructionRootMarker],
+      instructionFileCandidates: ['AGENTS.md'],
+      localInstructionFileCandidates: [],
+    },
+  };
+}
+
+/** The personal layer for a row set (shared by later dialects that add rows). */
+export function personalLayerFor(rows: readonly string[], disabledRows: readonly string[], localToolRows: readonly string[]) {
+  return (profile: KernelProfile, composition: InstanceComposition): PatchEntry[] => {
+    const off = new Set<string>([...disabledRows, ...(composition.policy === 'personal-no-local-tools' ? localToolRows : []), ...composition.memberDisabledRows]);
+    return [...rows.filter((id) => !off.has(id)).map((id) => ({ id, disabled: false })), ...[...off].map((id) => ({ id, disabled: true })), instructionsEntry(profile)];
+  };
+}
+
 function providerLayer(profile: KernelProfile): PatchEntry[] {
   const gw = profile.modelGateway;
   return [
@@ -109,19 +166,12 @@ function providerLayer(profile: KernelProfile): PatchEntry[] {
 }
 
 function securityLayer(profile: KernelProfile): PatchEntry[] {
-  return [
-    ...DISABLED_ROWS.map((id) => ({ id, disabled: true })),
-    {
-      id: INSTRUCTIONS_ROW,
-      config: {
-        ...INSTRUCTIONS_DEFAULTS,
-        projectRootMarkers: [profile.instructionRootMarker],
-        instructionFileCandidates: ['AGENTS.md'],
-        localInstructionFileCandidates: [],
-      },
-    },
-  ];
+  return [...DISABLED_ROWS.map((id) => ({ id, disabled: true })), instructionsEntry(profile)];
 }
+
+const REGISTRY = /^http:\/\/127\.0\.0\.1:18082\/$/;
+const PKG_SPEC = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*@\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+const PROFILE_DIR = 'profiles/acp';
 
 export const v0_2_2: DshDialect = {
   id: 'dsh-0.2.2',
@@ -129,6 +179,10 @@ export const v0_2_2: DshDialect = {
   acpSdkVersion: '1.4.0',
   acpAgentName: 'deepseek-harness-acp',
   capabilities: {
+    personalComposition: true,
+    profilePreparation: 'dsh-plugin-cli',
+    externalProfileDir: 'per-entry',
+    permissionForwarding: true,
     perSessionWorkingDirectory: true,
     contextPropagation: 'session-tool-headers',
     perSessionModel: true,
@@ -165,6 +219,48 @@ export const v0_2_2: DshDialect = {
   providerLayer,
   securityLayer,
   disabledRows: DISABLED_ROWS,
+  personalRows: PERSONAL_ROWS,
+  localToolRows: LOCAL_TOOL_ROWS,
+  personalDisabledRows: PERSONAL_DISABLED_ROWS,
+  personalStateDirs: ['dsh-home', 'home', 'agents-home'],
+  personalLayer: personalLayerFor(PERSONAL_ROWS, PERSONAL_DISABLED_ROWS, LOCAL_TOOL_ROWS),
+  profilePreparation: {
+    // ADR-0045 / PX-E4: only `add`, pinned registry, never lifecycle scripts. The launcher re-checks this exact shape.
+    addArgs: (spec, registryUrl) => {
+      if (!PKG_SPEC.test(spec) || !REGISTRY.test(registryUrl)) throw new Error('profile preparation: package spec or registry not allowed');
+      return ['plugin', '--profile', 'acp', 'add', spec, `--registry=${registryUrl}`, '--ignore-scripts'];
+    },
+    // T001 E9: `--dump-config` on a writable empty DSH_HOME initialises profiles/acp (package.json, cordis.patch.yml,
+    // pnpm-workspace.yaml, plus cordis.yml which DSH rewrites at every start).
+    bootstrapArgs: ['--profile', 'acp', '--dump-config'],
+    verifyArgs: (patchPaths) => ['--profile', 'acp', ...patchPaths.flatMap((p) => ['--patch', p]), '--dump-config'],
+    layout: {
+      profileDir: PROFILE_DIR,
+      readOnlyEntries: [
+        { name: 'package.json', kind: 'file' },
+        { name: 'cordis.patch.yml', kind: 'file' },
+        { name: 'pnpm-lock.yaml', kind: 'file' },
+        { name: 'pnpm-workspace.yaml', kind: 'file' },
+        { name: 'node_modules', kind: 'dir' },
+      ],
+      emptyProfileEntries: ['package.json', 'cordis.patch.yml', 'pnpm-workspace.yaml'],
+      homePatch: 'cordis.patch.yml',
+    },
+    skillRoots: { dshHome: 'skills', agentsHome: 'skills' },
+    parseRowList: parseDumpConfig,
+    // PX-E12 (strace of a DSH start): project roots, instruction files and package-manager hooks it reads in a workspace.
+    workspace: {
+      quarantineNames: ['.agents', '.dsh', 'AGENTS.md', '.guling-root', '.npmrc', '.pnpmfile.cjs', '.yarnrc.yml', '.envrc'],
+      projectSkillDirs: [{ path: ['.agents', 'skills'] }, { path: ['.dsh', 'skills'], flatMarkdown: true }, { path: ['.dsh', 'skills'] }],
+    },
+    baseRows: BASE_ROWS_V0_2_2,
+  },
+  permission: {
+    allowOptionKinds: ['allow_once'],
+    pluginManagerTools: ['plugin_manager'],
+    // DSH's tool_call title is the tool name for built-in tools (T001 E8: `bash`, `write`); MCP tools are `mcp__<server>__<tool>`.
+    toolName: (toolCall) => (typeof toolCall.title === 'string' && /^[A-Za-z0-9_.:-]{1,96}$/.test(toolCall.title) ? toolCall.title : ''),
+  },
   reviewedRows: [],
   forbiddenPackages: ['@deepseek-ai/dsh-schedule', '@deepseek-ai/dsh-session-reference', '@deepseek-ai/dsh-tool-ask-user'],
   toolAllowlist: ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource', 'todo_write', 'get_goal', 'create_goal', 'update_goal'],
@@ -178,3 +274,6 @@ export const v0_2_2: DshDialect = {
   toolName: (mount, tool) => `mcp__${mount}__${tool}`,
   normalizeEvent: normalize,
 };
+
+/** Row list parser for this dialect's `--dump-config` output. */
+export const parseRowList = parseDumpConfig;

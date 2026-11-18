@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { KernelProfile, missingCapabilities, withInstanceSecrets, type HarnessEvent, type KernelAdapter, type KernelDriver, type LaunchPlan, type StdioChannel, type ToolMount } from '@guling/kernel-port';
+import { KernelProfile, missingCapabilities, withInstanceSecrets, type HarnessEvent, type PermissionHandler, type KernelAdapter, type KernelDriver, type LaunchPlan, type StdioChannel, type ToolMount } from '@guling/kernel-port';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { CREDENTIAL_HEADER, credentialLabel, startToolServer, type ContractToolServer } from './tool-server.ts';
 
@@ -22,6 +22,12 @@ export interface ContractFactory {
   crash(instanceId: string, channel: StdioChannel): Promise<void>;
   /** In-place restart keeping the plan's stateDirs (ADR-0017). */
   relaunch(plan: LaunchPlan, secrets: Record<string, string>): StdioChannel | Promise<StdioChannel>;
+  /**
+   * Spec 040 (kernel review L4): a native action of a personal-composition instance that asks the platform for
+   * permission first — the prompt that makes the kernel attempt it, and whether it took effect. Absent: the adapter
+   * has no permission forwarding (those cases check only the refusal of personal compositions).
+   */
+  nativePermission?: { prompt(target: string): string; done(target: string): boolean; newTarget(): string };
 }
 
 export interface ContractRig {
@@ -377,6 +383,70 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
       await channel.kill();
       await expect(pending).rejects.toThrow();
       await expect.poll(() => rig.events.some((e) => e.type === 'instance.exited'), { timeout: 10000 }).toBe(true);
+    });
+
+    // ── Spec 040 (kernel review L4): personal compositions and native permission requests, through the port only ──
+    it('REQ-KER-010 未声明个人组合能力的适配器拒绝个人组合的启动计划', () => {
+      const plan = () => factory.adapter.plan({ instanceId: 'contract-personal-plan', profile, composition: { policy: 'personal', memberDisabledRows: [] } });
+      if (factory.adapter.capabilities.personalComposition) expect(plan).not.toThrow();
+      else expect(plan).toThrow();
+    });
+
+    describe('REQ-APR-005 原生权限请求经平台处理器（规格 040 AC10）', () => {
+      let inst: { driver: KernelDriver; channel: StdioChannel } | undefined;
+      let sessionId = '';
+      beforeAll(async () => {
+        if (!factory.adapter.capabilities.permissionForwarding || factory.nativePermission === undefined) return;
+        const plan = withInstanceSecrets(factory.adapter.plan({ instanceId: 'contract-perm', profile, composition: { policy: 'personal', memberDisabledRows: [] } }), keyFor('contract-perm'));
+        const ch = await factory.launch(plan, SECRETS);
+        inst = { driver: await factory.adapter.connect(ch, profile), channel: ch };
+        sessionId = (await inst.driver.openSession({ workingDirectory: userDir('u1'), toolMounts: [] })).sessionId;
+      });
+      afterAll(async () => {
+        await inst?.driver.shutdown().catch(() => undefined);
+      });
+      const attempt = async (handler: PermissionHandler | undefined) => {
+        const h = factory.nativePermission!;
+        const target = h.newTarget();
+        inst!.driver.setPermissionHandler!(handler);
+        await inst!.driver.prompt(sessionId, h.prompt(target));
+        return h.done(target);
+      };
+
+      it('REQ-APR-005 没有处理器或处理器抛错即拒绝', async (ctx) => {
+        if (inst === undefined) ctx.skip();
+        expect(await attempt(undefined)).toBe(false);
+        expect(await attempt(async () => { throw new Error('handler down'); })).toBe(false);
+      });
+
+      it('REQ-APR-005 允许一次只执行这一次', async (ctx) => {
+        if (inst === undefined) ctx.skip();
+        let asked = 0;
+        expect(await attempt(async () => (asked++, 'allow-once'))).toBe(true);
+        expect(asked).toBe(1);
+        expect(await attempt(async () => (asked++, 'reject'))).toBe(false);
+        expect(asked).toBe(2);
+      });
+
+      it('REQ-APR-005 会话关闭时中止待应答的请求且不执行', async (ctx) => {
+        if (inst === undefined) ctx.skip();
+        const h = factory.nativePermission!;
+        const target = h.newTarget();
+        const s = (await inst!.driver.openSession({ workingDirectory: userDir('u1'), toolMounts: [] })).sessionId;
+        let aborted = false;
+        let asked!: () => void;
+        const askedP = new Promise<void>((r) => (asked = r));
+        inst!.driver.setPermissionHandler!((_r, signal) => new Promise((resolve) => {
+          asked();
+          signal.addEventListener('abort', () => { aborted = true; resolve('allow-once'); });
+        }));
+        const running = inst!.driver.prompt(s, h.prompt(target)).catch(() => undefined);
+        await askedP;
+        await inst!.driver.closeSession(s);
+        await running;
+        expect(aborted).toBe(true);
+        expect(h.done(target)).toBe(false);
+      });
     });
   });
 }

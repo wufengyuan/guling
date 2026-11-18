@@ -23,6 +23,8 @@ export interface ValkeyOptions {
   timeoutMs?: number;
   maxBackoffMs?: number;
   clock?: () => number;
+  /** Key prefix of the nonces (`stamp` for the gateway and data plane; the package source uses `pkgstamp`, its own ACL user). */
+  keyPrefix?: 'stamp' | 'pkgstamp';
 }
 
 type Reply = 'ok' | 'nil' | 'pong';
@@ -53,12 +55,12 @@ export class ValkeyNonceStore implements NonceStore {
   private closed = false;
 
   constructor(options: ValkeyOptions) {
-    this.o = { timeoutMs: 200, maxBackoffMs: 2_000, clock: Date.now, ...options };
+    this.o = { timeoutMs: 200, maxBackoffMs: 2_000, clock: Date.now, keyPrefix: 'stamp', ...options };
   }
 
   async claim(host: string, nonce: string): Promise<boolean> {
     if (!HOST.test(host) || !NONCE.test(nonce)) throw new NonceStoreUnavailable('invalid nonce key');
-    const r = await this.send(['SET', `stamp:${host}:${nonce}`, '1', 'NX', 'PX', String(NONCE_TTL_MS)], ['ok', 'nil']);
+    const r = await this.send(['SET', `${this.o.keyPrefix}:${host}:${nonce}`, '1', 'NX', 'PX', String(NONCE_TTL_MS)], ['ok', 'nil']);
     return r === 'ok';
   }
 

@@ -4,13 +4,15 @@ import type { Database } from './pool.ts';
 
 export class PgModelInstanceAuth implements ModelInstanceAuth {
   private readonly db: Database;
-  constructor(db: Database) {
+  private readonly graceSeconds: number;
+  constructor(db: Database, graceSeconds = 30) {
     this.db = db;
+    this.graceSeconds = graceSeconds;
   }
   async lookup(instanceId: string): Promise<InstanceFacts | undefined> {
     const { rows } = await this.db.platformQuery<{ tenant_id: string; egress_allowed: boolean; instance_class: string; domain_only: boolean; host_id: string | null }>(
-      'select tenant_id, egress_allowed, instance_class, domain_only, host_id from auth_model_instance($1)',
-      [instanceId],
+      'select tenant_id, egress_allowed, instance_class, domain_only, host_id from auth_model_instance($1, $2)',
+      [instanceId, this.graceSeconds],
     );
     const r = rows[0];
     return r && { tenantId: r.tenant_id, egressAllowed: r.egress_allowed, instanceClass: r.instance_class, domainOnly: r.domain_only, hostId: r.host_id };
@@ -53,5 +55,31 @@ export class PgUsageSink implements UsageSink {
         [u.tenantId, u.model, u.backend, u.egress, u.outcome, u.promptTokens, u.completionTokens],
       ),
     );
+  }
+}
+
+/**
+ * Spec 040 AC14: the instance's model turn window (`auth_model_instance(…).turn_window_open`), cached ≤ 1 s. Throws when
+ * the database is unavailable (the listener answers 503).
+ */
+export class PgTurnWindow {
+  private readonly db: Database;
+  private readonly graceSeconds: number;
+  private readonly cache = new Map<string, { at: number; open: boolean }>();
+  private readonly ttlMs: number;
+  constructor(db: Database, graceSeconds: number, ttlMs = 1_000) {
+    if (!Number.isInteger(graceSeconds) || graceSeconds < 0 || graceSeconds > 300) throw new Error('MODEL_TURN_GRACE_SECONDS must be 0–300');
+    this.db = db;
+    this.graceSeconds = graceSeconds;
+    this.ttlMs = Math.min(ttlMs, 1_000);
+  }
+  async open(instanceId: string): Promise<boolean> {
+    const hit = this.cache.get(instanceId);
+    if (hit && Date.now() - hit.at < this.ttlMs) return hit.open;
+    const { rows } = await this.db.platformQuery<{ turn_window_open: boolean }>('select turn_window_open from auth_model_instance($1, $2)', [instanceId, this.graceSeconds]);
+    const open = rows[0]?.turn_window_open === true;
+    this.cache.set(instanceId, { at: Date.now(), open });
+    if (this.cache.size > 10_000) this.cache.clear();
+    return open;
   }
 }

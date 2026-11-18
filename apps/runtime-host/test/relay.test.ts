@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { createPublicKey, verify } from 'node:crypto';
 import { newStampKey, parseStamp, sha256Hex } from '@guling/relay-stamp';
 import { InstanceRelays } from '../src/relay/relay.ts';
-import { DP_UPSTREAM, MODEL_UPSTREAM } from '../src/relay/upstreams.ts';
+import { DP_UPSTREAM, MODEL_UPSTREAM, PKG_UPSTREAM } from '../src/relay/upstreams.ts';
 import { HOST_ID, INST, makePki, raw, SERVERNAME, startRelay, startUpstream, TENANT, TMP_ROOT, type Pki, type RelayRig, type Upstream } from './relay-fixture.ts';
 
 const KEY = 'glm_synthetic-model-key';
@@ -169,5 +169,62 @@ describe('REQ-EGR-005 个人实例中继（规格 039 AC4）', () => {
     } finally {
       await r.close();
     }
+  });
+});
+
+describe('REQ-EGR-005 pkg 中继（规格 040 AC4）', () => {
+  let dir: string;
+  let pki: Pki;
+  let up: Upstream;
+  let rig: RelayRig;
+  const served: { name: string; version: string }[] = [];
+  const view = { vw: ['a'.repeat(64)], gen: 2 };
+  beforeAll(async () => {
+    mkdirSync(TMP_ROOT, { recursive: true });
+    dir = mkdtempSync(join(TMP_ROOT, 'relay-pkg-'));
+    pki = makePki(dir);
+    up = await startUpstream({ ca: pki.ca, ...pki.issue('pkgsrc', 'package-source.kernel-p1', 'serverAuth') });
+    rig = await startRelay({ dir, upstreamUrl: up.url, ca: pki.ca, client: pki.issue('host', HOST_ID, 'clientAuth'), servername: 'package-source.kernel-p1', rules: [PKG_UPSTREAM], extra: { view, onServed: (p) => served.push(p) } });
+  });
+  afterAll(async () => {
+    await rig?.close();
+    await up?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const pkg = () => join(rig.upDir, 'pkg.sock');
+
+  it('REQ-EGR-005 pkg 上游只放行注册表形式的 GET 且不转发凭据头', async () => {
+    const before = up.received.length;
+    const ok = await raw(pkg(), 'GET /@guling-fixture%2Fhost-tool HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+    expect(ok.statuses).toEqual([200]);
+    const got = up.received.slice(before);
+    expect(got).toHaveLength(1);
+    const claims = parseStamp(String(got[0]!.headers['x-guling-stamp']))!.claims;
+    expect(claims).toMatchObject({ inst: INST, m: 'GET', p: '/@guling-fixture%2Fhost-tool', vw: view.vw, gen: 2 });
+    const cases: Record<string, [string, number]> = {
+      auth: ['GET /zod HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer x\r\n\r\n', 400],
+      session: ['GET /zod HTTP/1.1\r\nHost: x\r\nx-guling-session: gls_x\r\n\r\n', 400],
+      body: ['GET /zod HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}', 413],
+      emptyBodyHeader: ['GET /zod HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n', 400],
+      post: ['POST /zod HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n', 403],
+      baseName: ['GET /zod/-/other-1.0.0.tgz HTTP/1.1\r\nHost: x\r\n\r\n', 403],
+      percent: ['GET /z%6fd HTTP/1.1\r\nHost: x\r\n\r\n', 400],
+      query: ['GET /zod?x=1 HTTP/1.1\r\nHost: x\r\n\r\n', 400],
+    };
+    const after = up.received.length;
+    for (const [name, [req, status]] of Object.entries(cases)) expect((await raw(pkg(), req)).statuses, name).toEqual([status]);
+    expect(up.received.length).toBe(after);
+  });
+
+  it('REQ-EGR-005 中继记录取得的包文件（200 响应）', async () => {
+    served.length = 0;
+    await raw(pkg(), 'GET /@guling-fixture/host-tool/-/host-tool-1.0.0.tgz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+    await raw(pkg(), 'GET /zod HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+    expect(served).toEqual([{ name: '@guling-fixture/host-tool', version: '1.0.0' }]);
+    expect(rig.logs.filter((l) => l.relay === 'pkg' && l.decision === 'forwarded').map((l) => l.pathTemplate)).toContain('/{package}/-/{file}');
+  });
+
+  it('REQ-EGR-005 pkg 中继必须带视图', () => {
+    expect(() => new InstanceRelays({ hostId: HOST_ID, tenantId: TENANT, instanceId: INST, upDir: dir, key: newStampKey(), upstreams: [{ rule: PKG_UPSTREAM, url: new URL(up.url), servername: 'x', agent: new Agent() }], log: () => undefined })).toThrow(/view/);
   });
 });

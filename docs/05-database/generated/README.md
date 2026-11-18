@@ -10,11 +10,11 @@
 | [public.space_members](public.space_members.md)                         | 4       |                                                                                                                                           | BASE TABLE |
 | [public.web_sessions](public.web_sessions.md)                           | 8       |                                                                                                                                           | BASE TABLE |
 | [public.kernel_credentials](public.kernel_credentials.md)               | 10      |                                                                                                                                           | BASE TABLE |
-| [public.kernel_instances](public.kernel_instances.md)                   | 25      |                                                                                                                                           | BASE TABLE |
-| [public.sessions](public.sessions.md)                                   | 23      |                                                                                                                                           | BASE TABLE |
+| [public.kernel_instances](public.kernel_instances.md)                   | 28      |                                                                                                                                           | BASE TABLE |
+| [public.sessions](public.sessions.md)                                   | 24      |                                                                                                                                           | BASE TABLE |
 | [public.session_events](public.session_events.md)                       | 6       |                                                                                                                                           | BASE TABLE |
 | [public.instruction_texts](public.instruction_texts.md)                 | 6       |                                                                                                                                           | BASE TABLE |
-| [public.approvals](public.approvals.md)                                 | 15      |                                                                                                                                           | BASE TABLE |
+| [public.approvals](public.approvals.md)                                 | 17      |                                                                                                                                           | BASE TABLE |
 | [public.audit_events](public.audit_events.md)                           | 10      |                                                                                                                                           | BASE TABLE |
 | [public.model_catalog](public.model_catalog.md)                         | 8       |                                                                                                                                           | BASE TABLE |
 | [public.tool_writes](public.tool_writes.md)                             | 9       |                                                                                                                                           | BASE TABLE |
@@ -37,6 +37,7 @@
 | [public.plugin_drafts](public.plugin_drafts.md)                         | 18      |                                                                                                                                           | BASE TABLE |
 | [public.plugin_runner_assignments](public.plugin_runner_assignments.md) | 14      |                                                                                                                                           | BASE TABLE |
 | [public.runtime_host_pins](public.runtime_host_pins.md)                 | 7       |                                                                                                                                           | BASE TABLE |
+| [public.profile_preparations](public.profile_preparations.md)           | 21      |                                                                                                                                           | BASE TABLE |
 
 ## Stored procedures and functions
 
@@ -268,7 +269,11 @@
 | public.personal_capacity_overview            | record           |                                                                                                                                | FUNCTION |
 | public.auth_stamp_host                       | record           | p_host text                                                                                                                    | FUNCTION |
 | public.kernel_credentials_executor_placement | trigger          |                                                                                                                                | FUNCTION |
-| public.auth_model_instance                   | record           | p_instance_id text                                                                                                             | FUNCTION |
+| public.sessions_turn_seen_sync               | trigger          |                                                                                                                                | FUNCTION |
+| public.profile_preparations_outcome_guard    | trigger          |                                                                                                                                | FUNCTION |
+| public.ops_kernel_permissions_overdue        | record           | p_limit integer                                                                                                                | FUNCTION |
+| public.auth_pkg_instance                     | record           | p_instance_id text, p_host text, p_generation integer                                                                          | FUNCTION |
+| public.auth_model_instance                   | record           | p_instance_id text, p_grace_seconds integer                                                                                    | FUNCTION |
 | public.auth_tool_context                     | record           | p_credential_hash text                                                                                                         | FUNCTION |
 
 ## Relations

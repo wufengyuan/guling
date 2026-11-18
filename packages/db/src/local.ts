@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import type { DbConfig } from './pool.ts';
 
 /** The service roles (spec 019): each service connects as its own least-privilege role. */
-export type ServiceRole = 'guling_app' | 'guling_dataplane' | 'guling_gateway' | 'guling_archiver';
+export type ServiceRole = 'guling_app' | 'guling_dataplane' | 'guling_gateway' | 'guling_archiver' | 'guling_pkgsrc';
 
 /**
  * Local tests, benchmarks and host-mode tools reach the compose database through dev-ports as the owner and switch to

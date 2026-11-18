@@ -139,6 +139,12 @@ flowchart TB
 - 领域：`packages/core/src/personal-instances.ts`（类别、路由键、组合哈希、患者数据判定、宿主选择、空闲规则）、`RuntimePool.acquirePersonal` 等、`SessionService` 的个人路径与回合标记、`ToolBusService` 的回合门控 / ≤ L2 / 执行者放置 / `egress-flag-stale`；数据库侧 `packages/db/src/personal.ts`。
 - 上游：模型网关 `apps/model-gateway/src/personal.ts`，数据平面 `apps/data-plane/src/mcp.ts` 的 `listenMcpPersonal` 与 `GET /internal/v1/spaces/{id}/data-profile`；server `apps/server/src/personal-hosts.ts` 与 `handlers/personal.ts`。
 
+步骤 9.2（规格 040）新增的代码位置：
+
+- 内部包源 `apps/package-source`（只读 npm 注册表接口；按中继标注的 `vw` 视图与 `auth_pkg_instance` 授权；开发阶段只有夹具存储 `FixtureArchiveStore`）；标注的 `pkg` 目标与 `vw` / `gen` 声明在 `packages/relay-stamp`，中继的 `pkg` 上游在 `apps/runtime-host/src/relay/`。
+- 启动器新操作（`prepare-setup`、`prepare`、`verify`、`rebuild`、`workspace`、`drop-generations`）与准备 / 核对 / 工作区沙箱（`packages/gvisor` 的 `auxiliaryOciSpec`）；沙箱脚本 `apps/runtime-host/sandbox/prep-runner.ts`（执行方言给出的 `dsh plugin add` / bootstrap）与 `sandbox/wsops.ts`（隔离、skill 索引、导出、重置）。
+- 领域：`packages/core/src/dsh-plugins/`（归档格式与分类、有效插件集 `NoPlugins` / `FixturePluginSet`、准备规划与 `PreparationPipeline`）、`kernel-permissions.ts`（DSH 原生权限请求的自动规则与成员决定）；方言的个人层、准备命令与 `--dump-config` 解析在 `packages/kernel-dsh`；夹具与参考准备工具在 `tools/plugin-fixtures`。
+
 | 构件 | 所在部署单元 | 职责 | 依据 |
 |---|---|---|---|
 | 个人实例 / 创作实例 | 个人运行时宿主 `runtime-dsh-p-*` / `runtime-dsh-pn-*`（运行时宿主的新类别） | 每（租户、成员、空间、用途）一个 DSH 进程，在容器内 `runsc --network=none --host-uds=open` 长驻沙箱中运行，加载成员的有效插件集；创作实例（`authoring`）在非生产宿主 | ADR-0044、ADR-0045 |

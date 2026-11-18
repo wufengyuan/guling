@@ -1,7 +1,7 @@
 // Host-process side of the launcher IPC channel (spec 039 design 3.1). Requests carry a numeric rid; `start` and
 // `restart` responses are preceded by two `stdio` events whose handles are the sandbox's stdin and stdout sockets.
 import type { Socket } from 'node:net';
-import { LauncherError, type InstanceStat, type LauncherErrorCode, type LauncherEvent, type LauncherHealth, type CreateParams } from '../launcher-protocol.ts';
+import { LauncherError, type InstanceStat, type LauncherErrorCode, type LauncherEvent, type LauncherHealth, type CreateParams, type PrepExec, type PrepAllocation, type ProfileMountParams } from '../launcher-protocol.ts';
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; stdin?: Socket; stdout?: Socket };
 export type InitEvent = Extract<LauncherEvent, { ev: 'init' }>;
@@ -102,5 +102,24 @@ export class LauncherLink {
   }
   stats(): Promise<InstanceStat[]> {
     return this.request({ op: 'stats' });
+  }
+  // Spec 040
+  prepareSetup(id: string, generation: number, pnpmRc: Record<string, number>, allocation: PrepAllocation): Promise<void> {
+    return this.request({ op: 'prepare-setup', id, generation, pnpmRc, allocation });
+  }
+  prepare(id: string, generation: number, runs: PrepExec[], env: Record<string, string>): Promise<{ exit: number; ms: number; present: string[]; report: string }> {
+    return this.request({ op: 'prepare', id, generation, runs, env });
+  }
+  verify(id: string, generation: number, exec: PrepExec, profileFiles: { name: string; content: string }[], profile: ProfileMountParams): Promise<{ code: number; stdout: string; ms: number }> {
+    return this.request({ op: 'verify', id, generation, exec, profileFiles, profile });
+  }
+  rebuild(id: string): Promise<void> {
+    return this.request({ op: 'rebuild', id });
+  }
+  workspace(id: string, wsop: 'quarantine' | 'index-skills' | 'export' | 'reset', cwd?: string): Promise<Record<string, unknown>> {
+    return this.request({ op: 'workspace', id, wsop, ...(cwd === undefined ? {} : { cwd }) });
+  }
+  dropGenerations(id: string, keep: number): Promise<void> {
+    return this.request({ op: 'drop-generations', id, keep });
   }
 }

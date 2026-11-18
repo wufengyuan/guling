@@ -22,7 +22,7 @@ export function ensureDirChain(root: string, segments: readonly string[], mode =
   if (r === undefined || !r.isDirectory() || r.isSymbolicLink()) throw new LauncherError('internal', 'launcher root is not a directory');
   let current = root;
   for (const s of segments) {
-    if (!SEGMENT.test(s) || s === '.' || s === '..') throw new LauncherError('launch-invalid', 'invalid path segment');
+    if ((!SEGMENT.test(s) && s !== '.guling-presets') || s === '.' || s === '..') throw new LauncherError('launch-invalid', 'invalid path segment');
     current = join(current, s);
     const st = lstatOrUndefined(current);
     if (st === undefined) mkdirSync(current, { mode });
@@ -47,6 +47,9 @@ export interface InstanceIdentity {
   tenantId: string;
   spaceId: string;
   memberId: string;
+  /** Spec 040 AC15: preset instruction directories `S/M/.guling-presets/<purpose>-<h>/` for the composition's presets. */
+  purpose?: string;
+  presets?: readonly string[];
 }
 
 const PRESET_DIR = /^~p[0-9a-f]{32}$/;
@@ -67,6 +70,11 @@ export function instructionTarget(path: string, id: InstanceIdentity): { dirs: s
   if (rest.length === 3 && rest[0] === id.spaceId && rest[2] === 'AGENTS.md') {
     const m = rest[1]!;
     if (m === id.memberId || (m.startsWith(id.memberId) && PRESET_DIR.test(m.slice(id.memberId.length)))) return { dirs: [t, id.spaceId, m], name: 'AGENTS.md' };
+  }
+  if (rest.length === 5 && rest[0] === id.spaceId && rest[1] === id.memberId && rest[2] === '.guling-presets' && rest[4] === 'AGENTS.md' && id.purpose !== undefined) {
+    const d = rest[3]!;
+    const h = d.startsWith(`${id.purpose}-`) ? d.slice(id.purpose.length + 1) : '';
+    if (/^[0-9a-f]{32}$/.test(h) && (id.presets ?? []).includes(h)) return { dirs: [t, id.spaceId, id.memberId, '.guling-presets', d], name: 'AGENTS.md' };
   }
   throw bad();
 }

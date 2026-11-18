@@ -2,6 +2,7 @@
 // This file is a composition root: it may register kernel adapters (dependency rule apps-not-depend-on-kernel-dsh).
 import { createPublicKey, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
@@ -39,6 +40,14 @@ import {
   WorkspaceService,
   HostInstructionFs,
   NoThirdPartyContent,
+  FixturePluginSet,
+  KernelPermissionService,
+  NoPlugins,
+  PluginSetExecutable,
+  PreparationPipeline,
+  localToolsOf,
+  needsRebuild,
+  type EffectivePluginSetSource,
   PERSONAL_WORKSPACE_ROOT,
   type PersonalHosts,
   routeKeyOf,
@@ -73,6 +82,7 @@ import {
   PgSpaceConfigStore,
   PgAuditSink,
   PgApprovalSweepSource,
+  PgKernelPermissionOverdueSource,
   PgCredentialStore,
   PgEventStore,
   PgInstanceStore,
@@ -93,6 +103,7 @@ import {
   PgPluginStore,
   PgPersonalStore,
   PgTurnMarkers,
+  PgPreparationStore,
   allTenantIds,
   type DbConfig,
 } from '@guling/db';
@@ -231,6 +242,11 @@ export interface PersonalRuntime {
   /** Tests replace the HTTP client and the sandbox's loopback forwarders (no sandbox in the test runner). */
   client?: PersonalHosts;
   loopback?: { modelGatewayUrl: string; toolBusUrl: string };
+  /** Spec 040 */
+  prepareTimeoutMs?: number;
+  kernelPermissionTimeoutS?: number;
+  skillIndexCacheS?: number;
+  pluginFixtures?: { assignmentsPath: string; manifestPath: string };
 }
 
 /** `GET /internal/v1/spaces/{id}/data-profile` (spec 039 design 8); any failure counts as "involves patient data". */
@@ -427,6 +443,17 @@ export function composeServices(
   const instanceStore = new PgInstanceStore(db);
   const personalStore = runtime.personal === undefined ? undefined : new PgPersonalStore(db);
   const personalHosts = runtime.personal === undefined ? undefined : (runtime.personal.client ?? new HttpPersonalHosts(runtime.personal.hosts));
+  // Spec 040: profile preparation, the effective plugin set (production: none; fixtures only in the development form, AC20).
+  const preparationStore = runtime.personal === undefined ? undefined : new PgPreparationStore(db);
+  const fixtures = runtime.personal?.pluginFixtures;
+  const pluginSet: EffectivePluginSetSource = fixtures === undefined ? new NoPlugins() : new FixturePluginSet({ assignmentsPath: fixtures.assignmentsPath, manifestPath: fixtures.manifestPath, files: { read: (f) => readFileSync(f, 'utf8'), mtime: (f) => statSync(f).mtimeMs } });
+  const spaceConfigsForPlugins = new PgSpaceConfigStore(db);
+  const localToolsFor = async (tenantId: string, spaceId: string) => localToolsOf((await spaceConfigsForPlugins.read(tenantId, spaceId))?.raw ?? {});
+  const pluginExecutable = preparationStore === undefined ? new NoThirdPartyContent() : new PluginSetExecutable({ source: pluginSet, localTools: localToolsFor, sticky: (t, m, sp, pu) => preparationStore.stickyForKey(t, m, sp, pu) });
+  // Assigned below once the session service exists (the pipeline is built first).
+  // oxlint-disable-next-line unicorn/consistent-function-scoping
+  let onRebuilt: (tenantId: string, instanceId: string, info: { reason: string; quarantine: { dir: string | null } | null; sessions: string[] }) => Promise<void> = async () => undefined;
+  const preparation = personalHosts === undefined || preparationStore === undefined ? undefined : new PreparationPipeline({ hosts: personalHosts, store: preparationStore, audit, clock: { now: () => new Date() }, log, onRebuilt: (t, i, info) => onRebuilt(t, i, info) });
   const pool = new RuntimePool(
     {
       store: instanceStore,
@@ -435,12 +462,12 @@ export function composeServices(
       instanceSecrets: instanceModelSecrets(runtime.modelTokens, instanceStore),
       // R92: every nonprod host is watched by runtime-dsh-np-sup (one nonprod host per deployment in v1).
       supervisors: new Map(Object.values(runtime.nonprod?.hosts ?? {}).map((host) => [host, runtime.nonprod!.supervisor])),
-      ...(personalHosts === undefined || personalStore === undefined ? {} : { personalHosts, personalStore, executableContent: new NoThirdPartyContent() }),
+      ...(personalHosts === undefined || personalStore === undefined ? {} : { personalHosts, personalStore, executableContent: pluginExecutable, ...(preparation === undefined ? {} : { preparation }) }),
     },
     {
       ...(runtime.personal === undefined
         ? {}
-        : { ...(runtime.personal.loopback === undefined ? {} : { personalModelGatewayUrl: runtime.personal.loopback.modelGatewayUrl }), personalStartTimeoutMs: runtime.personal.startTimeoutMs, personalTenantMaxDefault: runtime.personal.tenantMaxDefault, personalDiskQuotaDefaultMiB: runtime.personal.diskQuotaDefaultMiB, personalAllowDevForm: runtime.personal.allowDevForm }),
+        : { ...(runtime.personal.loopback === undefined ? {} : { personalModelGatewayUrl: runtime.personal.loopback.modelGatewayUrl }), personalStartTimeoutMs: runtime.personal.startTimeoutMs, personalPrepareTimeoutMs: runtime.personal.prepareTimeoutMs ?? 120_000, personalTenantMaxDefault: runtime.personal.tenantMaxDefault, personalDiskQuotaDefaultMiB: runtime.personal.diskQuotaDefaultMiB, personalAllowDevForm: runtime.personal.allowDevForm, ...(fixtures === undefined ? {} : { personalPluginsOnHost: async (hostId: string) => runtime.personal!.allowDevForm && (await personalHosts!.health(hostId)).form === 'dev' }) }),
       ...(runtime.presets?.trialMaxInstances !== undefined ? { trialMaxInstances: runtime.presets.trialMaxInstances } : {}),
       ...(runtime.presets?.trialIdleMinutes !== undefined ? { trialIdleMs: runtime.presets.trialIdleMinutes * 60_000 } : {}),
       ...(runtime.launchTimeoutMs !== undefined ? { launchTimeoutMs: runtime.launchTimeoutMs } : {}),
@@ -476,7 +503,7 @@ export function composeServices(
   };
   const sessionStore = new PgSessionStore(db, columns);
   const workspace = new WorkspaceService(runtime.workspaceRoot, runtime.fs ?? nodeWorkspaceFs, instructionStore, { log, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) });
-  const sessions = new SessionService({
+  const sessions: SessionService = new SessionService({
     audit,
     tx,
     pool,
@@ -505,9 +532,12 @@ export function composeServices(
                 const fs = new HostInstructionFs(PERSONAL_WORKSPACE_ROOT);
                 return { fs, workspace: new WorkspaceService(PERSONAL_WORKSPACE_ROOT, fs, instructionStore, { log, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) }) };
               },
-              executable: new NoThirdPartyContent(),
+              executable: pluginExecutable,
               involvesPatientData: (tenantId: string, spaceId: string) => dataProfileInvolves(runtime.dataPlaneInternalUrl, signer, tenantId, spaceId),
               turns: new PgTurnMarkers(db),
+              plugins: pluginSet,
+              localTools: localToolsFor,
+              kernelPermissions: { handle: (target, request, tools, signal) => kernelPermissions.handle(target, request, tools, signal) },
               toolBusUrl: runtime.personal.loopback?.toolBusUrl ?? 'http://127.0.0.1:18081/mcp',
             },
           }
@@ -584,8 +614,9 @@ export function composeServices(
     await columnKeys.ensureCurrent(tenantId).catch((error: unknown) => log({ level: 'alert', event: 'crypto.dek-create-failed', tenantId, purpose: 'columns', code: (error as { publicCode?: string }).publicCode ?? 'error' }));
     await handleKeysClient.create(tenantId).catch((error: unknown) => log({ level: 'alert', event: 'crypto.dek-create-failed', tenantId, purpose: 'handles', error: String(error).slice(0, 200) }));
   });
+  const approvalStore = new PgApprovalStore(db, columns);
   const approvals = new ApprovalService({
-    store: new PgApprovalStore(db, columns),
+    store: approvalStore,
     sweepSource: new PgApprovalSweepSource(db),
     sessions,
     tenancy,
@@ -596,7 +627,17 @@ export function composeServices(
     writes,
     writeSweepSource: new PgToolWriteSweepSource(db),
     executor: new DataPlaneWriteExecutor(runtime.dataPlaneInternalUrl, signer),
+    kernelPermissions: { decide: (record, memberId, action) => kernelPermissions.decide(record, memberId, action) },
   });
+  // Spec 040 AC10: native permission requests of personal instances become `kernel-permission` to-dos.
+  const kernelPermissions: KernelPermissionService = new KernelPermissionService({ store: approvalStore, audit, tx, timeoutSeconds: runtime.personal?.kernelPermissionTimeoutS ?? 600, overdueSource: new PgKernelPermissionOverdueSource(db), appendEvent: (t, sid, type, payload) => sessions.events.append(t, sid, type, payload), log });
+  // Spec 040 AC7: sessions of a rebuilt instance are interrupted; their event streams say why and where the quarantine is.
+  onRebuilt = async (tenantId, _instanceId, info) => {
+    for (const sid of info.sessions) {
+      await sessions.events.append(tenantId, sid, 'instance.rebuilt', { reason: info.reason, quarantineDir: info.quarantine?.dir ?? null, message: '已隔离可能被插件改写的项目配置，请检查后自行恢复' }).catch(() => undefined);
+      await sessions.events.append(tenantId, sid, 'session.interrupted', { reason: '实例已重建，本会话不能再继续，请新建会话' }).catch(() => undefined);
+    }
+  };
   // Spec 017: temporary grants, break-glass access, to-do signals (single replica, in-process).
   const directory = new PgAccessDirectory(db);
   const todo = new InProcessTodoHub();
@@ -672,6 +713,7 @@ export function composeServices(
       presets,
       plugins,
       approvals,
+      kernelPermissions,
       credentials,
       instructions: new InstructionService(instructionStore, { audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
       audit,
@@ -687,6 +729,31 @@ export function composeServices(
                 store: personalStore,
                 defaults: { tenantMax: runtime.personal!.tenantMaxDefault },
                 clearTurnMarkers: () => new PgTurnMarkers(db).clearAll(),
+                skillCacheMs: (runtime.personal!.skillIndexCacheS ?? 30) * 1000,
+                lastPreparation: async (tenantId: string, instanceId: string) => {
+                  const r = await preparationStore!.latest(tenantId, instanceId);
+                  return r && { at: r.startedAt, outcome: r.outcome, failureCode: r.failureCode, durationMs: r.durationMs, rebuilt: r.rebuilt, rebuildReason: r.rebuildReason, quarantineDir: r.quarantine?.dir ?? null };
+                },
+                // Spec 040 AC7: a pending composition that drops a sticky-executable archive rebuilds the instance's homes.
+                pendingRebuild: async (tenantId: string, instanceId: string) => {
+                  const pending = pool.pendingAcquire(instanceId);
+                  if (pending === undefined) return false;
+                  const prev = await preparationStore!.latestOk(tenantId, instanceId);
+                  return needsRebuild(prev, { plugins: (pending.plugins ?? []).map((r) => ({ sha256: r.sha256 })), kernelVersion: pending.kernelVersion }) !== undefined;
+                },
+                // Spec 040 AC2: members of the space whose effective set (any purpose) holds an executable archive now.
+                executablePluginMembers: async (tenantId: string, spaceId: string) => {
+                  if (fixtures === undefined) return 0;
+                  const members = (await db.withTenant(tenantId, (t) => t.query<{ member_id: string }>('select member_id from space_members where space_id = $1', [spaceId]))).rows.map((r) => r.member_id);
+                  const local = await localToolsFor(tenantId, spaceId);
+                  let n = 0;
+                  for (const m of members) {
+                    let any = false;
+                    for (const purpose of ['clinical', 'qc_audit', 'research'] as const) any ||= (await pluginSet.resolve(tenantId, m, spaceId, purpose)).some((r) => r.executableStatic || (local && r.hasSkills));
+                    if (any) n++;
+                  }
+                  return n;
+                },
                 maintain: async () => {
                   // Design "审计": the idle-stop audit first; a failure keeps the instance running (and alerts).
                   await pool.stopIdlePersonal(async (tenantId, instanceId, event) => audit.record({ type: event, tenantId, actor: 'system', target: instanceId, after: { instanceId, class: 'personal', by: 'system' } }));

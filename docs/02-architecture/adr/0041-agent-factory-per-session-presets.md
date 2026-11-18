@@ -167,3 +167,7 @@ amends: [ADR-0003, ADR-0004, ADR-0012, ADR-0013, ADR-0014, ADR-0017, ADR-0018, A
 - 按 [ADR-0044](0044-personal-instances-gvisor-network-boundary.md)、[ADR-0045](0045-personal-instance-capabilities-and-profile-preparation.md)"对既有 ADR 的修订"写入。原决策正文保留供追溯；新决策随步骤 9.1、9.2 实施落地，落地前现有实现的行为不变。Linux / 生产形态的前提见上述 ADR 的"前提"一节。
 - ADR-0044：草稿 preset 的试跑继续在试跑池共享实例中，看不到成员的 DSH 插件；已发布 preset 的会话在个人实例中。
 - ADR-0045：preset 的工具收窄只作用于工具总线与数据网关上的工具；个人实例进程内的插件工具与本地工具不受 preset 收窄。
+
+## 修订注记（规格 040，2026-11-18）
+
+- 个人实例中的已发布 preset：说明位于启动器所有、对沙箱只读的 `<租户>/<空间>/<成员>/.guling-presets/<用途>-<h>/AGENTS.md`（`h` 为 preset 内容哈希），不含个人说明层；该会话的工作目录为其下读写的 `work/`（实例数据 `presets/<h>` 嵌套挂载），因此 DSH 的说明链为租户、空间、成员与 preset 四级（规格 040 T001 E4）。只有当前组合中的 preset 有说明目录与 `work` 挂载点。

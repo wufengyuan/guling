@@ -352,6 +352,8 @@ interface ApprovalRow {
   expires_at: Date;
   decided_at: Date | null;
   agent?: { title: string; revision: number | null; trial: boolean } | null;
+  kernel_tool_call_id?: string | null;
+  kernel_input_sha256?: Buffer | null;
 }
 
 /**
@@ -374,7 +376,7 @@ export class PgApprovalStore implements ApprovalStore {
   private get cols(): string {
     const p = (c: string, t: 'text' | 'jsonb') => this.crypto.plain(c, t);
     return `id, tenant_id, session_id, space_id, member_id, kind, ${p('title', 'text')}, ${p('question', 'text')}, ${p('options', 'jsonb')}, status, ${p('answer', 'text')},
-      title_enc, question_enc, options_enc, answer_enc, decided_by, created_at, expires_at, decided_at`;
+      title_enc, question_enc, options_enc, answer_enc, decided_by, created_at, expires_at, decided_at, kernel_tool_call_id, kernel_input_sha256`;
   }
   /** Session-scoped key, row key = approval id; any failure fails the read (no placeholders, no plaintext fallback). */
   private async toRecord(r: ApprovalRow): Promise<ApprovalRecord> {
@@ -401,6 +403,7 @@ export class PgApprovalStore implements ApprovalStore {
       createdAt: r.created_at,
       expiresAt: r.expires_at,
       decidedAt: r.decided_at,
+      ...(r.kind === 'kernel-permission' ? { kernelToolCallId: r.kernel_tool_call_id ?? null, kernelInputSha256: r.kernel_input_sha256 ?? null } : {}),
     };
   }
   async insert(a: NewApproval, maxPending: number): Promise<ApprovalRecord | 'limit' | 'session-ended'> {
@@ -418,8 +421,8 @@ export class PgApprovalStore implements ApprovalStore {
       const { rows: counted } = await tx.query<{ n: number }>("select count(*)::int as n from approvals where session_id = $1 and status = 'pending'", [a.sessionId]);
       if (counted[0]!.n >= maxPending) return 'limit' as const;
       const { rows } = await tx.query<ApprovalRow>(
-        `insert into approvals (id, tenant_id, session_id, space_id, member_id, kind, title_enc, question_enc, options_enc, expires_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning ${this.cols}`,
-        [a.id, a.tenantId, a.sessionId, a.spaceId, a.memberId, a.kind, title, question, options, a.expiresAt],
+        `insert into approvals (id, tenant_id, session_id, space_id, member_id, kind, title_enc, question_enc, options_enc, expires_at, kernel_tool_call_id, kernel_input_sha256) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning ${this.cols}`,
+        [a.id, a.tenantId, a.sessionId, a.spaceId, a.memberId, a.kind, title, question, options, a.expiresAt, a.kernelToolCallId ?? null, a.kernelInputSha256 ?? null],
       );
       return rows[0]!;
     });
@@ -462,6 +465,18 @@ export class PgApprovalStore implements ApprovalStore {
       tx.query<ApprovalRow>(`update approvals set status = 'cancelled', decided_at = now() where session_id = $1 and status = 'pending' returning ${this.cols}`, [sessionId]),
     );
     return Promise.all(rows.map((r) => this.toRecord(r)));
+  }
+}
+
+/** Security re-review N2: overdue `kernel-permission` rows across tenants (platform context, identifiers only). */
+export class PgKernelPermissionOverdueSource {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async overdue(limit: number): Promise<{ tenantId: string; id: string }[]> {
+    const { rows } = await this.db.withPlatform((tx) => tx.query<{ tenant_id: string; id: string }>('select tenant_id, id from ops_kernel_permissions_overdue($1)', [limit]));
+    return rows.map((r) => ({ tenantId: r.tenant_id, id: r.id }));
   }
 }
 

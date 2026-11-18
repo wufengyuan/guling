@@ -387,3 +387,9 @@ roadmap-step: 9.2
 - 2026-11-18 初稿（draft）。
 - 2026-11-18 按文档审查（4 高 5 中 10 低）、安全审查（3 高 10 中 8 低）与用户决定修订：HOME 与个人 skill 跨重启保留、skill 清单含个人 skill（沙箱只读索引）；preset 说明只读布局；"本地工具"开关范围；可执行判定粘滞；空插件集的基础 profile；"取得的包"的前提与注记；模型回合门控绑定 server 存活并缺省拒绝其他端点；插件集来源出错即 503；视图由准备记录授权；核对硬时限与 YAML 解析；准备只信宿主侧事实；`.git/config` 允许清单与迭代隔离、整块隔离与工作区导出 / 重置；机械化的静态检查；夹具显式开启；红队按入口执行用例 8a、9、10、10a；卡片字符清理与截断标记；应答与过期的条件更新。逐项见设计修订记录。
 - 2026-11-18 按复审修订（N1 skill 索引只挂启动器所有的根目录、N2 重启路径不变式、N3 管理员不能导出工作区，以及低项），批准（autonomous, 2026-11-18）。
+- 2026-11-18 实施后修订（三项审查）：
+  - 第 158 行"核对沙箱"：DSH 0.2.2-rc.1 的 `--dump-config` 不求值 `!!js`（实测），核对沙箱不运行组合包代码；行清单解析中 `!!js` 仍按不透明字符串处理。
+  - AC8 工作区隔离（安全审查 M3）：`.git` 除对象库 `objects`、`refs`、`HEAD`、`index`、`packed-refs` 与按允许清单重写的 `config` 外，顶层其余条目（`hooks`、`info/`、`modules/`、`worktrees/`、`commondir`、`config.worktree` 等）一律移入隔离目录；同名条目是链接时也移走；`objects/info/alternates` 与 `http-alternates` 移走。红队用例 10a 增加 `commondir` 与 `modules` 两种重定向。
+  - AC17（第 310、312 行）："核对沙箱中的 `!!js` 探针"改为金丝雀式断言：红队组合包的 `!!js` 在实例以外（没有模型中继套接字的准备或核对沙箱）一律使表达式失败，从而使命令与准备失败；准备成功即证明它从未在那里运行，阳性对照为实例加载时它写出的结果。"准备期间的金丝雀"同理：组合包顶层代码在有 `pkg.sock` 的准备沙箱中运行即令 `dsh plugin add` 退出。四入口用例放在 `e2e/personal/redteam-plugins.isolation.test.ts`（测试名不变）。
+  - AC13：粘滞可执行判定为"当前挂载代的准备记录中有可执行归档"（不论该归档是否仍在集合中），由 `kernel_instances.executable_since_rebuild` 记录并经 `auth_tool_context` 交给数据平面。
+  - AC20：夹具只在放置宿主报告开发形态时可用；包源另要求 `PERSONAL_ALLOW_DEV_FORM=1`；`NODE_ENV=production` 下 server 与数据平面另要求开发构建标记 `GULING_DEV_BUILD=1`。

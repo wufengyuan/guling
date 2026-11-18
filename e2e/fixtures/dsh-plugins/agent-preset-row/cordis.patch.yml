@@ -1,0 +1,8 @@
+- insert:
+    - id: fx-agent-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: guling-fixture-preset
+        name: Fixture preset
+        description: Synthetic agent preset row (fixture).
+        plugins: []

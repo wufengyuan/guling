@@ -8,12 +8,14 @@ import { openbaoSecretValues } from './openbao-checks.ts';
 
 const PROJECT = 'guling';
 /** Asynchronous: these checks run beside others whose timeouts a blocked event loop would trip. */
-export const docker = (args: string[]) =>
+export const docker = (args: string[], input?: string) =>
   new Promise<{ code: number; stdout: string; stderr: string }>((done) => {
-    execFile('docker', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }, (error, stdout, stderr) => {
+    const child = execFile('docker', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }, (error, stdout, stderr) => {
       const code = error === null ? 0 : typeof error.code === 'number' ? error.code : 1;
       done({ code, stdout: stdout ?? '', stderr: stderr ?? '' });
     });
+    // Spec 040 smoke: material for a probe is passed on stdin (never as an argument or environment variable).
+    if (input !== undefined) child.stdin?.end(input);
   });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -84,6 +86,8 @@ export const SERVICE_NETWORKS: Record<string, string[]> = {
   'runtime-dsh-np-sup': ['runtime-dsh-np-sup'],
   'runtime-dsh-p1': ['kernel-p1'],
   'runtime-dsh-p2': ['kernel-p2'],
+  // Spec 040: the package source (database on app; 8095 bound only on the personal kernel networks).
+  'package-source': ['app', 'kernel-p1', 'kernel-p2', 'kernel-prt'],
   'runtime-dsh-prt': ['kernel-prt'],
   'runtime-dsh-p1-sup': ['runtime-dsh-p1-sup'],
   'runtime-dsh-p2-sup': ['runtime-dsh-p2-sup'],

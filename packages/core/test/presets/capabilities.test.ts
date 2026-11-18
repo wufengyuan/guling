@@ -15,6 +15,10 @@ const caps = (over: Partial<KernelCapabilities> = {}): KernelCapabilities => ({
   instructionFiles: true,
   healthCheck: true,
   instructionBudgetBytes: 65536,
+  personalComposition: false,
+  profilePreparation: 'none',
+  externalProfileDir: 'none',
+  permissionForwarding: false,
   ...over,
 });
 

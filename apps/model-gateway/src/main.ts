@@ -2,7 +2,7 @@
 // Model gateway entry point (spec 013, ADR-0020). Listens on the kernel network address only; the only service on the
 // egress network. Every configuration error refuses to start.
 import { MODEL_TOKEN_KEY, ModelGatewayService, ModelKeySource, compileFormats } from '@guling/core';
-import { Database, PgAuditSink, PgHostRegistry, PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from '@guling/db';
+import { Database, PgAuditSink, PgHostRegistry, PgModelInstanceAuth, PgModelRouteSource, PgTurnWindow, PgUsageSink } from '@guling/db';
 import { CachedHostRegistry, personalListenerConfig, ValkeyNonceStore, type PersonalListenerConfig } from '@guling/relay-stamp';
 import { connectSecrets, RefreshingKeySet } from '@guling/secrets';
 import { listenGateway, type Backends, type Listening } from './http.ts';
@@ -61,6 +61,9 @@ for (const [name, b] of Object.entries(backends ?? {})) {
 // Strict: only unset, "true" or "false" (a typo must not silently leave egress on, security review M3).
 if (env.EGRESS_ENABLED !== undefined && env.EGRESS_ENABLED !== 'true' && env.EGRESS_ENABLED !== 'false') fail('EGRESS_ENABLED must be true or false');
 const egressEnabled = env.EGRESS_ENABLED !== 'false';
+// Spec 040 AC14: MODEL_TURN_GRACE_SECONDS (0–300, default 30; T001 E1).
+const grace = Number(env.MODEL_TURN_GRACE_SECONDS ?? 30);
+if (!Number.isInteger(grace) || grace < 0 || grace > 300) fail('MODEL_TURN_GRACE_SECONDS must be an integer 0–300');
 const db = new Database({ appUrl: databaseUrl, password: () => secrets.current('guling-gateway'), onAuthFailure: () => secrets.refresh('guling-gateway') });
 try {
   await db.platformQuery('select 1', []);
@@ -74,7 +77,7 @@ try {
     tokenKeys: (v) => tokenKeys.get(v),
     refreshTokenKeys: () => tokenKeys.refreshEarly(),
     modelKeys: new ModelKeySource({ read: (path) => secrets.read('kv', path, 'apiKey') }),
-    instances: new PgModelInstanceAuth(db),
+    instances: new PgModelInstanceAuth(db, grace),
     routes: new PgModelRouteSource(db),
     usage: new PgUsageSink(db),
     audit: new PgAuditSink(db),
@@ -99,7 +102,8 @@ if (personal !== undefined) {
   const registry = new CachedHostRegistry(new PgHostRegistry(db));
   const nonces = new ValkeyNonceStore(personal.valkey);
   const guard = new ListenerGuard('personal', classes, { log });
-  for (const host of personal.bind) listeners.push(await listenPersonal(svc, backends as Backends, { host, port: personal.port, tls: personal.tls, hosts: personal.hosts, registry, nonces, audit: new PgAuditSink(db), guard, log }));
+  const turns = new PgTurnWindow(db, grace);
+  for (const host of personal.bind) listeners.push(await listenPersonal(svc, backends as Backends, { host, port: personal.port, tls: personal.tls, hosts: personal.hosts, registry, nonces, audit: new PgAuditSink(db), guard, log, turns }));
 }
 log({ event: 'model-gateway.ready', urls: listeners.map((l) => l.url), backends: Object.keys(backends) });
 const shutdown = () => void Promise.all(listeners.map((l) => l.close())).then(() => db.close()).then(() => process.exit(0));

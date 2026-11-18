@@ -1,13 +1,13 @@
 // Test fixture of the personal host launcher: a real directory tree under .tmp, fake privileged operations (mount,
 // chown, runsc) that record what they were asked to do, and an echo process standing in for a sandbox.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Socket } from 'node:net';
 import type { KernelChecks } from '@guling/gvisor';
 import type { CreateParams, LauncherEvent } from '../src/launcher-protocol.ts';
-import { emptyDir, mkdirs, safeRemove } from '../src/launcher/fsops.ts';
-import { Launcher, type LauncherConfig, type LauncherSys } from '../src/launcher/launcher.ts';
+import { emptyDir, mkdirs, placeholders, pnpmrc, safeRemove } from '../src/launcher/fsops.ts';
+import { Launcher, type LauncherConfig, type LauncherSys, type PrepShape } from '../src/launcher/launcher.ts';
 import { TMP_ROOT } from './relay-fixture.ts';
 
 export const T = '11111111-1111-4111-8111-111111111111';
@@ -56,7 +56,21 @@ export interface Rig {
   procs: Map<string, ChildProcess>;
   residue: { list: string[]; cgroups: Set<string> };
   cgroupValues: Map<string, Record<string, string>>;
+  /** Spec 040: what auxiliary sandboxes do (the OCI spec they were given is passed in). */
+  aux: { run: (id: string, spec: Record<string, unknown>) => Promise<{ code: number | null; stdout: Buffer; timedOut: boolean; overflow?: boolean }>; specs: { id: string; spec: Record<string, unknown> }[] };
 }
+
+/** Spec 040: the fixed shapes of a synthetic kernel's preparation commands (the launcher is kernel-agnostic). */
+export const SHAPE: PrepShape = {
+  profileDir: 'profiles/acp',
+  entries: [{ name: 'package.json', kind: 'file' }, { name: 'cordis.patch.yml', kind: 'file' }, { name: 'pnpm-lock.yaml', kind: 'file' }, { name: 'pnpm-workspace.yaml', kind: 'file' }, { name: 'node_modules', kind: 'dir' }],
+  homePatch: 'cordis.patch.yml',
+  add: ['plugin', '--profile', 'acp', 'add', '{pkg}', '--registry=http://127.0.0.1:18082/', '--ignore-scripts'],
+  bootstrap: ['--profile', 'acp', '--dump-config'],
+  verify: ['--profile', 'acp', '{patches}', '--dump-config'],
+  patchFlag: '--patch',
+  extraEnv: ['npm_config_update_notifier'],
+};
 
 export function launcherRig(o: Partial<Omit<LauncherConfig, 'sys' | 'emit' | 'log'>> & { emit?: LauncherConfig['emit'] } = {}): Rig {
   mkdirSync(TMP_ROOT, { recursive: true });
@@ -70,6 +84,7 @@ export function launcherRig(o: Partial<Omit<LauncherConfig, 'sys' | 'emit' | 'lo
   const residue = { list: [] as string[], cgroups: new Set<string>() };
   const cgroupValues = new Map<string, Record<string, string>>();
   const events: Rig['events'] = [];
+  const aux: Rig['aux'] = { run: async () => ({ code: 0, stdout: Buffer.from('{}'), timedOut: false }), specs: [] };
   const sys: LauncherSys = {
     mountTmpfs: (target) => void calls.mounts.push(target),
     umount: (target) => void calls.umounts.push(target),
@@ -82,7 +97,14 @@ export function launcherRig(o: Partial<Omit<LauncherConfig, 'sys' | 'emit' | 'lo
       calls.fsops.push({ op, path, uid });
       if (op === 'mkdirs') mkdirs(path, (arg ?? '').split(','));
       else if (op === 'empty') emptyDir(path);
+      else if (op === 'placeholders') placeholders(path, JSON.parse(arg ?? '{}'));
+      else if (op === 'pnpmrc') pnpmrc(path, JSON.parse(arg ?? '{}'));
       else safeRemove(path);
+    },
+    runAux: async (id, bundleDir) => {
+      const spec = JSON.parse(readFileSync(join(bundleDir, 'config.json'), 'utf8')) as Record<string, unknown>;
+      aux.specs.push({ id, spec });
+      return aux.run(id, spec);
     },
     spawnSandbox: (id) => {
       const p = spawn(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)'], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -108,7 +130,8 @@ export function launcherRig(o: Partial<Omit<LauncherConfig, 'sys' | 'emit' | 'lo
     emit: o.emit ?? ((event, handle) => void events.push({ event, ...(handle === undefined ? {} : { handle }) })),
     stopWaitMs: 1_000,
     cgroupWait: { attempts: 5, intervalMs: 10 },
+    prep: SHAPE,
     ...o,
   });
-  return { dir, root, bundles, launcher, calls, events, procs, residue, cgroupValues };
+  return { dir, root, bundles, launcher, calls, events, procs, residue, cgroupValues, aux };
 }

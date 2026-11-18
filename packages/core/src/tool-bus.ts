@@ -86,6 +86,8 @@ export interface ToolContext {
   domainOnly?: boolean;
   /** Spec 039: the session has a turn marker younger than 30 minutes (`auth_tool_context.turn_active`). */
   turnActive?: boolean;
+  /** Spec 040 AC13: the mounted generation had executable content (sticky since the last rebuild; `kernel_instances`). */
+  executableSinceRebuild?: boolean;
 }
 
 /** Active break-glass access of a session (slow path, spec 017); elapsed seconds computed by the database. */
@@ -238,7 +240,7 @@ interface CallState {
   /** Spec 038: bound plugin drafts (trial session) or null. */
   pluginDrafts: readonly PluginDraftBinding[] | null;
   /** Spec 039: the credential's instance is a personal instance (turn gate, ≤ L2, egress-flag-stale). */
-  personal?: { turnActive: boolean; domainOnly: boolean };
+  personal?: { turnActive: boolean; domainOnly: boolean; executableSinceRebuild: boolean };
 }
 
 /** Spec 039 fixed refusal texts (docs/04-api/mcp/guling-tools.md "个人实例"). */
@@ -393,7 +395,7 @@ export class ToolBusService {
         presetTools: found.presetTools ?? null,
         trial,
         pluginDrafts,
-        ...(personal ? { personal: { turnActive: found.turnActive === true, domainOnly: found.domainOnly === true } } : {}),
+        ...(personal ? { personal: { turnActive: found.turnActive === true, domainOnly: found.domainOnly === true, executableSinceRebuild: found.executableSinceRebuild === true } } : {}),
       },
     };
   }
@@ -623,7 +625,8 @@ export class ToolBusService {
     let required = true;
     try {
       const { involved } = this.dataProfileOf(state);
-      const executable = await this.executable.executable(state.ctx.tenantId, state.ctx.memberId, state.ctx.spaceId, state.purpose as Purpose);
+      // The instance's own fact (sticky since its last rebuild) or what the effective set holds now.
+      const executable = state.personal.executableSinceRebuild || (await this.executable.executable(state.ctx.tenantId, state.ctx.memberId, state.ctx.spaceId, state.purpose as Purpose));
       required = domainOnlyRequired(involved, executable);
     } catch {
       required = true;

@@ -7,8 +7,8 @@ import type { ChildProcess } from 'node:child_process';
 import { lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Socket } from 'node:net';
-import { expectedPersonalCgroup, personalOciSpec, type HostForm, type KernelChecks } from '@guling/gvisor';
-import { ALLOWED_LAUNCH_DIRS, LauncherError, type CreateParams, type InstanceStat, type LauncherEvent, type LauncherHealth, type LauncherRequest, type LauncherResponse } from '../launcher-protocol.ts';
+import { auxiliaryOciSpec, expectedPersonalCgroup, personalOciSpec, PREP_RUNNER_PATH, SANDBOX_NODE, WSOPS_PATH, workspacePath, type AuxiliaryKind, type HostForm, type KernelChecks } from '@guling/gvisor';
+import { ALLOWED_DATA_DIRS, ALLOWED_LAUNCH_DIRS, LauncherError, type CreateParams, type InstanceStat, type LauncherEvent, type LauncherHealth, type LauncherRequest, type LauncherResponse, type PrepAllocation, type PrepExec, type ProfileMountParams } from '../launcher-protocol.ts';
 import { safeRemove } from './fsops.ts';
 import { ensureDirChain, instructionTarget } from './paths.ts';
 
@@ -24,7 +24,10 @@ export interface LauncherSys {
   /** Opens `path` with O_DIRECTORY | O_NOFOLLOW and changes the directory itself: fchmod, then fchown (T001 order). */
   chownDir(path: string, uid: number, mode: number): void;
   /** Runs `fsops.ts <op> <path> [arg]` as `uid` with an empty environment and no inherited descriptors. */
-  fsops(op: 'mkdirs' | 'safe-rm' | 'empty', path: string, arg: string | undefined, uid: number): Promise<void>;
+  fsops(op: 'mkdirs' | 'safe-rm' | 'empty' | 'placeholders' | 'pnpmrc', path: string, arg: string | undefined, uid: number): Promise<void>;
+  /** Spec 040: runs an auxiliary sandbox to completion (stdout collected up to `maxStdout`, killed after `timeoutMs`). */
+  /** `overflow`: the output exceeded `maxStdout` (the sandbox was killed); counted as a failure by the launcher. */
+  runAux(id: string, bundleDir: string, timeoutMs: number, maxStdout: number): Promise<{ code: number | null; stdout: Buffer; timedOut: boolean; overflow?: boolean }>;
   /** `runsc run --bundle=<dir> <id>` with stdin / stdout pipes (socketpairs). */
   spawnSandbox(id: string, bundleDir: string): ChildProcess;
   runsc(args: 'kill' | 'delete', id: string): Promise<void>;
@@ -67,15 +70,68 @@ export interface LauncherConfig {
   stopWaitMs?: number;
   /** How long a started sandbox's cgroup limits are awaited (default 50 × 100 ms). */
   cgroupWait?: { attempts: number; intervalMs: number };
+  /** Spec 040: the fixed shapes of preparation and verify commands (from the dialect, set by the runtime image). */
+  prep?: PrepShape;
+  /** Kernel review M1: what this image's kernel reads from a workspace (`WSOPS_SHAPE`, from the dialect), handed to wsops. */
+  wsopsShape?: string;
+  /** Concurrent workspace sandboxes per host (WORKSPACE_OPS_MAX, default 2). */
+  workspaceOpsMax?: number;
+  /** Verify hard limit (60 s). */
+  verifyTimeoutMs?: number;
+}
+
+/** Fixed command shapes (spec 040 design 4.2). `{pkg}` is the one variable argument of `add`; `{patches}` the patch pairs. */
+export interface PrepShape {
+  profileDir: string;
+  entries: { name: string; kind: 'file' | 'dir' }[];
+  homePatch: string;
+  add: string[];
+  bootstrap: string[];
+  verify: string[];
+  patchFlag: string;
+  /** Environment keys the preparation sandbox may get (besides the plan's launch env). */
+  extraEnv: string[];
+}
+
+const PKG_SPEC = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*@\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+
+/** Spec 040 design 4.2: a preparation run is exactly the `add` shape with a package spec, or exactly the bootstrap command. */
+export function checkPrepRun(run: PrepExec, shape: PrepShape, policy: ExecPolicy): void {
+  if (!policy.allowedEntries.includes(run.entry)) throw bad('preparation entry');
+  const a = run.args;
+  if (a.length === shape.bootstrap.length && a.every((x, i) => x === shape.bootstrap[i])) return;
+  if (a.length !== shape.add.length) throw bad('preparation arguments');
+  for (let i = 0; i < a.length; i++) {
+    if (shape.add[i] === '{pkg}') {
+      if (!PKG_SPEC.test(a[i]!)) throw bad('package spec');
+    } else if (a[i] !== shape.add[i]) throw bad('preparation arguments');
+  }
+}
+
+/** Verify: exactly the verify shape with one `--patch <profile file>` pair per profile file, in order. */
+export function checkVerifyExec(exec: PrepExec, shape: PrepShape, profileFiles: readonly { name: string }[], policy: ExecPolicy): void {
+  if (!policy.allowedEntries.includes(exec.entry)) throw bad('verify entry');
+  const patches = profileFiles.flatMap((f) => [shape.patchFlag, `${INSTANCE_ROOT_TOKEN}/profile/${f.name}`]);
+  const want = shape.verify.flatMap((x) => (x === '{patches}' ? patches : [x]));
+  if (exec.args.length !== want.length || exec.args.some((x, i) => x !== want[i])) throw bad('verify arguments');
 }
 
 interface Inst {
-  params: CreateParams;
+  /** Identity fixed at allocation (first prepare-setup or create); `params` exists after the first create. */
+  ident: { tenantId: string; spaceId: string; memberId: string; purpose: string };
+  params?: CreateParams;
+  /** Environment of the last preparation (the verify sandbox of a not yet created instance uses it). */
+  prepEnv?: Record<string, string>;
   quotaMiB: number;
   mounted: boolean;
   proc?: ChildProcess;
   gen: number;
   dataRetained: boolean;
+  /** Spec 040: the profile generation mounted by the running (or last) sandbox, and the one just prepared. */
+  mountedGen?: number;
+  preparedGen?: number;
+  /** Prepared (exit 0) but not yet verified: start-eligible only after a verify of it exits 0 (security review L3). */
+  unverifiedGen?: number;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -166,8 +222,9 @@ export class Launcher {
           const inst = this.instances.get(req.id);
           if (inst === undefined) throw new LauncherError('not-found', 'no such instance');
           const p = req.params ?? inst.params;
+          if (p === undefined) throw new LauncherError('launch-invalid', 'restart of an instance never created needs parameters');
           // N4: a restart with new parameters is stop(keepData) + create with the same id; every create check re-runs.
-          if (p.id !== req.id || p.tenantId !== inst.params.tenantId || p.spaceId !== inst.params.spaceId || p.memberId !== inst.params.memberId || p.purpose !== inst.params.purpose) {
+          if (p.id !== req.id || p.tenantId !== inst.ident.tenantId || p.spaceId !== inst.ident.spaceId || p.memberId !== inst.ident.memberId || p.purpose !== inst.ident.purpose) {
             throw new LauncherError('launch-invalid', 'identity of an instance cannot change');
           }
           await this.stop(req.id, true);
@@ -177,7 +234,7 @@ export class Launcher {
       case 'instructions':
         return this.serial(req.id, async () => {
           const inst = this.instances.get(req.id);
-          if (inst === undefined) throw new LauncherError('not-found', 'no such instance');
+          if (inst?.params === undefined) throw new LauncherError('not-found', 'no such instance');
           this.writeInstructions(inst.params, req.files);
           return undefined;
         });
@@ -190,7 +247,294 @@ export class Launcher {
         return this.stats();
       case 'residue':
         return this.residue();
+      case 'prepare-setup':
+        return this.serial(req.id, () => this.prepareSetup(req.id, req.generation, req.pnpmRc, req.allocation));
+      case 'prepare':
+        return this.serial(req.id, () => this.prepare(req.id, req.generation, req.runs, req.env));
+      case 'verify':
+        return this.serial(req.id, () => this.verify(req.id, req.generation, req.exec, req.profileFiles, req.profile));
+      case 'rebuild':
+        return this.serial(req.id, () => this.rebuild(req.id));
+      case 'workspace':
+        // index-skills and export run next to a running instance (read-only); the others are serialised with it.
+        return req.wsop === 'index-skills' || req.wsop === 'export' ? this.workspace(req.id, req.wsop, req.cwd) : this.serial(req.id, () => this.workspace(req.id, req.wsop, req.cwd));
+      case 'drop-generations':
+        return this.serial(req.id, () => this.dropGenerations(req.id, req.keep));
     }
+  }
+
+  // ── Spec 040: profile preparation, verification, rebuild and workspace operations ────────────────────────────────
+
+  private stoppedInstance(id: string): Inst {
+    const inst = this.instances.get(id);
+    if (inst === undefined || !inst.mounted) throw new LauncherError('not-found', 'no such instance');
+    if (inst.proc !== undefined) throw new LauncherError('instance-running', 'instance running');
+    return inst;
+  }
+
+  private shape(): PrepShape {
+    if (this.cfg.prep === undefined) throw new LauncherError('sandbox-unavailable', 'profile preparation not configured');
+    return this.cfg.prep;
+  }
+
+  private auxId(id: string, kind: AuxiliaryKind): string {
+    const aux = `${id}-${kind[0]}x`;
+    if (aux.length > 63) throw new LauncherError('launch-invalid', 'instance id too long for auxiliary sandboxes');
+    return aux;
+  }
+
+  private async runAuxSandbox(id: string, kind: AuxiliaryKind, spec: Record<string, unknown>, timeoutMs: number, maxStdout: number) {
+    const aux = this.auxId(id, kind);
+    const bundle = ensureDirChain(this.cfg.bundles, [aux], 0o700);
+    const config = join(bundle, 'config.json');
+    if (exists(config)) unlinkSync(config);
+    writeFileSync(config, JSON.stringify(spec), { mode: 0o400, flag: 'wx' });
+    try {
+      const r = await this.cfg.sys.runAux(aux, bundle, timeoutMs, maxStdout);
+      // Security review L2: truncated output never passes as a result (a cut-off row list or tar is a failure).
+      return r.overflow === true ? { ...r, code: r.code === 0 || r.code === null ? 1 : r.code } : r;
+    } finally {
+      await this.cfg.sys.runsc('kill', aux).catch(() => undefined);
+      await this.cfg.sys.runsc('delete', aux).catch(() => undefined);
+      try {
+        this.cfg.sys.removeCgroup(aux);
+      } catch {
+        // absent
+      }
+      safeRemove(bundle);
+    }
+  }
+
+  /** Launcher-owned read-only sources of empty placeholders and of the empty home patch (`[]`). */
+  private fixedDir(id: string): string {
+    const fixed = ensureDirChain(this.cfg.root, [id, 'fixed']);
+    const f = join(fixed, 'empty-file');
+    if (!exists(f)) writeFileSync(f, '', { mode: 0o444, flag: 'wx' });
+    const p = join(fixed, 'empty-patch.yml');
+    if (!exists(p)) writeFileSync(p, '[]\n', { mode: 0o444, flag: 'wx' });
+    ensureDirChain(this.cfg.root, [id, 'fixed', 'empty-dir'], 0o555);
+    return fixed;
+  }
+
+  /** The source of each profile entry of a generation: lstat level by level; a link or a wrong type is a mismatch. */
+  private profileSources(id: string, profile: ProfileMountParams): { name: string; source: string }[] {
+    const data = join(this.dir(id), 'data');
+    const genDir = join(data, 'prep', `g${profile.generation}`, 'dsh-home', ...profile.profileDir.split('/'));
+    const fixed = this.fixedDir(id);
+    const realChain = (() => {
+      let cur = join(data, 'prep', `g${profile.generation}`);
+      const st = (() => {
+        try {
+          return lstatSync(cur);
+        } catch {
+          return undefined;
+        }
+      })();
+      if (st === undefined) throw new LauncherError('generation-missing', 'profile generation missing');
+      if (st.isSymbolicLink() || !st.isDirectory()) throw new LauncherError('mount-type-mismatch', 'generation directory');
+      for (const s of ['dsh-home', ...profile.profileDir.split('/')]) {
+        cur = join(cur, s);
+        let x;
+        try {
+          x = lstatSync(cur);
+        } catch {
+          return false;
+        }
+        if (x.isSymbolicLink() || !x.isDirectory()) throw new LauncherError('mount-type-mismatch', 'profile directory');
+      }
+      return true;
+    })();
+    return profile.entries.map((e) => {
+      let st;
+      try {
+        st = realChain ? lstatSync(join(genDir, e.name)) : undefined;
+      } catch {
+        st = undefined;
+      }
+      if (st === undefined) {
+        if (profile.present.includes(e.name)) throw new LauncherError('mount-type-mismatch', `profile entry ${e.name} missing`);
+        return { name: e.name, source: e.kind === 'dir' ? join(fixed, 'empty-dir') : join(fixed, 'empty-file') };
+      }
+      if (st.isSymbolicLink() || (e.kind === 'dir' ? !st.isDirectory() : !st.isFile())) throw new LauncherError('mount-type-mismatch', `profile entry ${e.name}`);
+      return { name: e.name, source: join(genDir, e.name) };
+    });
+  }
+
+  private checkPrepEnv(env: Record<string, string>): void {
+    const shape = this.shape();
+    for (const [k, v] of Object.entries(env)) {
+      if (!this.cfg.policy.allowedEnv.includes(k) && !shape.extraEnv.includes(k)) throw bad(`env ${k}`);
+      if (v.includes(INSTANCE_ROOT_TOKEN) && !ALLOWED_DATA_DIRS.some((d) => v === `${INSTANCE_ROOT_TOKEN}/${d}`)) throw bad('env path');
+    }
+  }
+
+  async prepareSetup(id: string, generation: number, pnpmRc: Record<string, number>, allocation: PrepAllocation): Promise<undefined> {
+    // First start prepares before it creates: allocate the instance data under the same rules as create.
+    if (this.instances.get(id)?.mounted !== true) this.allocate(id, allocation);
+    const inst = this.stoppedInstance(id);
+    const n = inst.ident;
+    if (n.tenantId !== allocation.tenantId || n.spaceId !== allocation.spaceId || n.memberId !== allocation.memberId || n.purpose !== allocation.purpose) throw new LauncherError('launch-invalid', 'identity of an instance cannot change');
+    if (generation === inst.mountedGen) throw new LauncherError('generation-mounted', 'generation is mounted');
+    this.shape();
+    const data = join(this.dir(id), 'data');
+    // A fresh generation every time (design 5.3 premise 1): new homes, a new pnpm store, a new profile.
+    await this.cfg.sys.fsops('mkdirs', data, 'prep', SANDBOX_UID);
+    await this.cfg.sys.fsops('safe-rm', join(data, 'prep', `g${generation}`), undefined, SANDBOX_UID);
+    await this.cfg.sys.fsops('mkdirs', join(data, 'prep'), `g${generation}`, SANDBOX_UID);
+    await this.cfg.sys.fsops('mkdirs', join(data, 'prep', `g${generation}`), 'dsh-home,home,agents-home', SANDBOX_UID);
+    await this.cfg.sys.fsops('pnpmrc', join(data, 'prep', `g${generation}`, 'home'), JSON.stringify(pnpmRc), SANDBOX_UID);
+    // The host process opens pkg.sock here (its own `upp/`, same rules as `up/`).
+    this.prepareUp(this.dir(id), 'upp');
+    if (inst.preparedGen === generation) inst.preparedGen = undefined;
+    if (inst.unverifiedGen === generation) inst.unverifiedGen = undefined;
+    return undefined;
+  }
+
+  async prepare(id: string, generation: number, runs: PrepExec[], env: Record<string, string>): Promise<{ exit: number; ms: number; present: string[]; report: string }> {
+    const inst = this.stoppedInstance(id);
+    if (generation === inst.mountedGen) throw new LauncherError('generation-mounted', 'generation is mounted');
+    const shape = this.shape();
+    for (const r of runs) checkPrepRun(r, shape, this.cfg.policy);
+    inst.prepEnv = undefined;
+    this.checkPrepEnv(env);
+    inst.prepEnv = { ...env };
+    const dir = this.dir(id);
+    const gen = join(dir, 'data', 'prep', `g${generation}`);
+    if (!exists(gen)) throw new LauncherError('generation-missing', 'prepare-setup first');
+    const node = this.cfg.policy.allowedCommands[0] ?? SANDBOX_NODE;
+    const spec = auxiliaryOciSpec({
+      id: this.auxId(id, 'prepare'), kind: 'prepare', rootfs: this.cfg.rootfs,
+      homes: (['dsh-home', 'home', 'agents-home'] as const).map((name) => ({ name, source: join(gen, name) })),
+      readOnly: [{ source: join(dir, 'launch'), destination: '/inst/launch' }],
+      upDir: join(dir, 'upp'),
+      env: { ...env, GULING_PREP: JSON.stringify({ runs: runs.map((r) => ({ entry: node, args: [r.entry, ...r.args].map((a) => a.split(INSTANCE_ROOT_TOKEN).join('/inst')) })) }) },
+      args: [SANDBOX_NODE, PREP_RUNNER_PATH], cwd: '/inst/launch',
+    });
+    ensureDirChain(this.cfg.root, [id, 'launch']);
+    const t0 = Date.now();
+    const r = await this.runAuxSandbox(id, 'prepare', spec, runs.length * 120_000 + 30_000, 64 * 1024);
+    const ms = Date.now() - t0;
+    // Host-side facts: exit status and which entries exist (lstat only, nothing is read).
+    let present: string[] = [];
+    try {
+      present = this.profileSources(id, { generation, profileDir: shape.profileDir, entries: shape.entries, present: [], homePatch: shape.homePatch }).filter((e) => !e.source.includes(`${join(dir, 'fixed')}`)).map((e) => e.name);
+    } catch {
+      present = [];
+    }
+    const exit = r.timedOut ? 124 : (r.code ?? 1);
+    if (exit === 0) inst.unverifiedGen = generation;
+    this.cfg.log({ event: 'launcher.prepared', inst: id, generation, exit, ms });
+    return { exit, ms, present, report: r.stdout.toString('utf8').slice(-4096) };
+  }
+
+  async verify(id: string, generation: number, exec: PrepExec, profileFiles: { name: string; content: string }[], profile: ProfileMountParams): Promise<{ code: number; stdout: string; ms: number }> {
+    const inst = this.instances.get(id);
+    if (inst === undefined || !inst.mounted) throw new LauncherError('not-found', 'no such instance');
+    if (profile.generation !== generation) throw bad('profile generation');
+    const shape = this.shape();
+    checkVerifyExec(exec, shape, profileFiles, this.cfg.policy);
+    const dir = this.dir(id);
+    const data = join(dir, 'data');
+    const sources = this.profileSources(id, profile);
+    // A throwaway DSH_HOME / HOME with the generation mounted entry by entry, read-only; no socket, no secret.
+    const vroot = join(data, 'prep', `g${generation}`, 'verify');
+    await this.cfg.sys.fsops('safe-rm', vroot, undefined, SANDBOX_UID);
+    await this.cfg.sys.fsops('mkdirs', join(data, 'prep', `g${generation}`), 'verify', SANDBOX_UID);
+    await this.cfg.sys.fsops('mkdirs', vroot, 'dsh-home,home,agents-home', SANDBOX_UID);
+    await this.cfg.sys.fsops('placeholders', join(vroot, 'dsh-home'), JSON.stringify({ profileDir: profile.profileDir, entries: profile.entries, homePatch: profile.homePatch }), SANDBOX_UID);
+    safeRemove(join(dir, 'vprofile'));
+    const vprofile = ensureDirChain(this.cfg.root, [id, 'vprofile']);
+    for (const f of profileFiles) writeFileSync(join(vprofile, f.name), f.content, { mode: 0o444, flag: 'wx' });
+    ensureDirChain(this.cfg.root, [id, 'launch']);
+    const fixed = this.fixedDir(id);
+    const pd = `/inst/dsh-home/${profile.profileDir}`;
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(inst.params?.exec.env ?? inst.prepEnv ?? {})) env[k] = v;
+    const spec = auxiliaryOciSpec({
+      id: this.auxId(id, 'verify'), kind: 'verify', rootfs: this.cfg.rootfs,
+      homes: (['dsh-home', 'home', 'agents-home'] as const).map((name) => ({ name, source: join(vroot, name) })),
+      readOnly: [
+        ...sources.map((s) => ({ source: s.source, destination: `${pd}/${s.name}` })),
+        { source: join(fixed, 'empty-patch.yml'), destination: `/inst/dsh-home/${profile.homePatch}` },
+        { source: vprofile, destination: '/inst/profile' },
+        { source: join(dir, 'launch'), destination: '/inst/launch' },
+      ],
+      env, args: [SANDBOX_NODE, exec.entry, ...exec.args.map((a) => a.split(INSTANCE_ROOT_TOKEN).join('/inst'))], cwd: '/inst/launch',
+    });
+    const t0 = Date.now();
+    try {
+      const r = await this.runAuxSandbox(id, 'verify', spec, this.cfg.verifyTimeoutMs ?? 60_000, 1024 * 1024);
+      if (r.timedOut) throw new LauncherError('verify-timeout', 'verify exceeded its time limit');
+      // Security review L3: a freshly prepared generation becomes start-eligible only through a verify that exited 0.
+      if (r.code === 0 && inst.unverifiedGen === generation) {
+        inst.preparedGen = generation;
+        inst.unverifiedGen = undefined;
+      }
+      return { code: r.code ?? 1, stdout: r.stdout.toString('utf8'), ms: Date.now() - t0 };
+    } finally {
+      await this.cfg.sys.fsops('safe-rm', vroot, undefined, SANDBOX_UID).catch(() => undefined);
+      safeRemove(vprofile);
+    }
+  }
+
+  async rebuild(id: string): Promise<undefined> {
+    this.stoppedInstance(id);
+    const data = join(this.dir(id), 'data');
+    for (const d of ['dsh-home', 'home', 'agents-home']) await this.cfg.sys.fsops('safe-rm', join(data, d), undefined, SANDBOX_UID);
+    await this.cfg.sys.fsops('mkdirs', data, 'dsh-home,home,agents-home', SANDBOX_UID);
+    this.cfg.log({ event: 'launcher.rebuilt', inst: id });
+    return undefined;
+  }
+
+  private workspaceRunning = 0;
+  private readonly workspaceBusy = new Set<string>();
+
+  async workspace(id: string, op: 'quarantine' | 'index-skills' | 'export' | 'reset', cwd?: string): Promise<Record<string, unknown> | { tarBase64: string }> {
+    const inst = this.instances.get(id);
+    if (inst === undefined || !inst.mounted) throw new LauncherError('not-found', 'no such instance');
+    if ((op === 'quarantine' || op === 'reset') && inst.proc !== undefined) throw new LauncherError('instance-running', 'instance running');
+    if (this.workspaceBusy.has(id) || this.workspaceRunning >= (this.cfg.workspaceOpsMax ?? 2)) throw new LauncherError('workspace-ops-busy', 'workspace operations busy');
+    this.workspaceBusy.add(id);
+    this.workspaceRunning++;
+    try {
+      const dir = this.dir(id);
+      const data = join(dir, 'data');
+      await this.cfg.sys.fsops('mkdirs', data, 'ws,presets', SANDBOX_UID);
+      const ro = op === 'index-skills' || op === 'export';
+      const roots = op === 'index-skills' ? [{ source: join(data, 'dsh-home'), destination: '/roots/dsh-home' }, { source: join(data, 'agents-home'), destination: '/roots/agents-home' }] : [];
+      const spaces = [{ source: join(data, 'ws'), destination: '/ws' }, { source: join(data, 'presets'), destination: '/presets' }];
+      const spec = auxiliaryOciSpec({
+        id: this.auxId(id, 'workspace'), kind: 'workspace', rootfs: this.cfg.rootfs,
+        readOnly: [...(ro ? spaces : []), ...roots], readWrite: ro ? [] : spaces,
+        env: this.cfg.wsopsShape === undefined ? {} : { WSOPS_SHAPE: this.cfg.wsopsShape }, args: [SANDBOX_NODE, WSOPS_PATH, op, ...(cwd === undefined ? [] : [cwd])], cwd: '/',
+      });
+      const r = await this.runAuxSandbox(id, 'workspace', spec, 120_000, op === 'export' ? 64 * 1024 * 1024 : 1024 * 1024);
+      if (r.timedOut || r.code !== 0) throw new LauncherError('workspace-op-failed', `workspace ${op} failed`);
+      if (op === 'export') return { tarBase64: r.stdout.toString('base64') };
+      try {
+        const parsed = JSON.parse(r.stdout.toString('utf8')) as unknown;
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('shape');
+        return parsed as Record<string, unknown>;
+      } catch {
+        throw new LauncherError('workspace-op-failed', 'unparsable workspace result');
+      }
+    } finally {
+      this.workspaceBusy.delete(id);
+      this.workspaceRunning--;
+    }
+  }
+
+  async dropGenerations(id: string, keep: number): Promise<undefined> {
+    const inst = this.instances.get(id);
+    if (inst === undefined || !inst.mounted) throw new LauncherError('not-found', 'no such instance');
+    if (inst.proc !== undefined && inst.mountedGen !== keep) throw new LauncherError('generation-mounted', 'keep must be the mounted generation');
+    const prep = join(this.dir(id), 'data', 'prep');
+    if (!exists(prep)) return undefined;
+    for (const name of readdirSync(prep)) {
+      if (!/^g\d+$/.test(name) || name === `g${keep}` || name === `g${inst.mountedGen ?? -1}`) continue;
+      await this.cfg.sys.fsops('safe-rm', join(prep, name), undefined, SANDBOX_UID);
+    }
+    return undefined;
   }
 
   health(): LauncherHealth {
@@ -223,37 +567,77 @@ export class Launcher {
     return join(this.cfg.root, id);
   }
 
+  /**
+   * Allocate (or re-mount) an instance's data tmpfs: sandbox health, pinned tenant, instance limit, data budget and the
+   * development quota cap — the checks of create, shared with the first preparation (spec 040: prepare before create).
+   */
+  private allocate(id: string, a: PrepAllocation): Inst {
+    if (!this.cfg.sandboxOk || this.draining) throw new LauncherError('sandbox-unavailable', 'sandbox unavailable');
+    if (this.pinnedTenant === null || a.tenantId !== this.pinnedTenant) throw new LauncherError('host-pinned-elsewhere', 'tenant is not the pinned tenant');
+    const existing = this.instances.get(id);
+    if (existing !== undefined) {
+      const e = existing.ident;
+      if (e.tenantId !== a.tenantId || e.spaceId !== a.spaceId || e.memberId !== a.memberId || e.purpose !== a.purpose) throw new LauncherError('launch-invalid', 'identity of an instance cannot change');
+    } else if ([...this.instances.values()].filter((i) => !i.dataRetained).length >= this.cfg.maxInstances) throw new LauncherError('capacity', 'instance limit reached');
+    const quotaMiB = this.cfg.form === 'dev' ? Math.min(a.quotaMiB, this.cfg.devQuotaCapMiB) : a.quotaMiB;
+    if (this.usedMiB() + quotaMiB > this.cfg.budgetMiB) throw new LauncherError('data-budget-exceeded', 'host data budget exceeded');
+    ensureDirChain(this.cfg.root, [id], 0o711);
+    const data = ensureDirChain(this.cfg.root, [id, 'data'], 0o700);
+    const inst: Inst = existing ?? { ident: { tenantId: a.tenantId, spaceId: a.spaceId, memberId: a.memberId, purpose: a.purpose }, quotaMiB, mounted: false, gen: 0, dataRetained: false };
+    this.cfg.sys.mountTmpfs(data, quotaMiB);
+    inst.mounted = true;
+    inst.quotaMiB = quotaMiB;
+    this.instances.set(id, inst);
+    return inst;
+  }
+
   async create(p: CreateParams): Promise<{ quotaMiB: number; dataRetained: boolean }> {
     checkExec(p, this.cfg.policy);
     if (!this.cfg.sandboxOk || this.draining) throw new LauncherError('sandbox-unavailable', 'sandbox unavailable');
     if (this.pinnedTenant === null || p.tenantId !== this.pinnedTenant) throw new LauncherError('host-pinned-elsewhere', 'tenant is not the pinned tenant');
     const existing = this.instances.get(p.id);
-    if (existing !== undefined) {
-      if (existing.proc !== undefined) throw new LauncherError('exists', 'instance running');
-      const e = existing.params;
-      if (e.tenantId !== p.tenantId || e.spaceId !== p.spaceId || e.memberId !== p.memberId || e.purpose !== p.purpose) throw new LauncherError('launch-invalid', 'identity of an instance cannot change');
-    } else if ([...this.instances.values()].filter((i) => !i.dataRetained).length >= this.cfg.maxInstances) throw new LauncherError('capacity', 'instance limit reached');
-    const quotaMiB = this.cfg.form === 'dev' ? Math.min(p.quotaMiB, this.cfg.devQuotaCapMiB) : p.quotaMiB;
-    if (existing?.mounted !== true && this.usedMiB() + quotaMiB > this.cfg.budgetMiB) throw new LauncherError('data-budget-exceeded', 'host data budget exceeded');
+    if (existing?.proc !== undefined) throw new LauncherError('exists', 'instance running');
+    const fresh = existing?.mounted !== true;
+    const inst = fresh ? this.allocate(p.id, p) : existing;
+    const e = inst.ident;
+    if (e.tenantId !== p.tenantId || e.spaceId !== p.spaceId || e.memberId !== p.memberId || e.purpose !== p.purpose) throw new LauncherError('launch-invalid', 'identity of an instance cannot change');
     const dir = ensureDirChain(this.cfg.root, [p.id], 0o711);
-    const data = ensureDirChain(this.cfg.root, [p.id, 'data'], 0o700);
-    const inst: Inst = existing ?? { params: p, quotaMiB, mounted: false, gen: 0, dataRetained: false };
-    if (!inst.mounted) {
-      this.cfg.sys.mountTmpfs(data, quotaMiB);
-      inst.mounted = true;
-      inst.quotaMiB = quotaMiB;
-      this.instances.set(p.id, inst);
+    const data = join(dir, 'data');
+    if (inst.params === undefined) {
+      // First create (possibly after the first preparation allocated the data).
       await this.cfg.sys.fsops('mkdirs', data, [...p.dirs, WORKSPACE_DIR].join(','), SANDBOX_UID);
     } else {
       // ADR-0017: only the plan's state directories (and the workspace) survive a restart; the others start empty.
       await this.cfg.sys.fsops('mkdirs', data, [...p.dirs, WORKSPACE_DIR].join(','), SANDBOX_UID);
       for (const d of p.dirs.filter((x) => !p.stateDirs.includes(x))) await this.cfg.sys.fsops('empty', join(data, d), undefined, SANDBOX_UID);
     }
+    // Spec 040 design 3.4 invariant: only the mounted generation or the one this instance just prepared may start.
+    let profileMounts: { source: string; destination: string }[] = [];
+    if (p.profile !== undefined) {
+      if (p.profile.generation !== inst.mountedGen && p.profile.generation !== inst.preparedGen) throw new LauncherError('generation-not-prepared', 'generation not prepared');
+      const sources = this.profileSources(p.id, p.profile);
+      // Every start rebuilds profiles/acp: empty mount points only, nothing read (CLAUDE.md exception, AC6).
+      try {
+        await this.cfg.sys.fsops('placeholders', join(data, 'dsh-home'), JSON.stringify({ profileDir: p.profile.profileDir, entries: p.profile.entries, homePatch: p.profile.homePatch }), SANDBOX_UID);
+      } catch {
+        throw new LauncherError('mount-type-mismatch', 'profile mount points');
+      }
+      const fixed = this.fixedDir(p.id);
+      profileMounts = [...sources.map((s) => ({ source: s.source, destination: `/inst/dsh-home/${p.profile!.profileDir}/${s.name}` })), { source: join(fixed, 'empty-patch.yml'), destination: `/inst/dsh-home/${p.profile.homePatch}` }];
+    }
     inst.params = p;
     this.instances.set(p.id, inst);
     // Launcher-owned, read-only in the sandbox: rebuilt on every create.
     for (const sub of ['instr', 'profile']) safeRemove(join(dir, sub));
     ensureDirChain(this.cfg.root, [p.id, 'instr', p.tenantId, p.spaceId, p.memberId, p.purpose]);
+    // Spec 040 AC15: read-only preset instruction directories with a pre-built `work` mount point per preset in the composition.
+    const presetMounts: { source: string; destination: string }[] = [];
+    for (const h of p.presets ?? []) {
+      ensureDirChain(this.cfg.root, [p.id, 'instr', p.tenantId, p.spaceId, p.memberId, '.guling-presets', `${p.purpose}-${h}`, 'work']);
+      await this.cfg.sys.fsops('mkdirs', data, 'presets', SANDBOX_UID);
+      await this.cfg.sys.fsops('mkdirs', join(data, 'presets'), h, SANDBOX_UID);
+      presetMounts.push({ source: join(data, 'presets', h), destination: `${workspacePath(p).replace(/\/[^/]+$/, '')}/.guling-presets/${p.purpose}-${h}/work` });
+    }
     this.writeInstructions(p, p.files);
     const profile = ensureDirChain(this.cfg.root, [p.id, 'profile']);
     for (const f of p.profileFiles) writeFileSync(join(profile, f.name), f.content, { mode: 0o444, flag: 'wx' });
@@ -263,7 +647,13 @@ export class Launcher {
     const spec = personalOciSpec({
       id: p.id, tenantId: p.tenantId, spaceId: p.spaceId, memberId: p.memberId, purpose: p.purpose, instanceDir: dir, rootfs: this.cfg.rootfs,
       limits: p.limits, env: p.exec.env, secrets: p.instanceSecrets, exec: { entry: p.exec.entry, args: p.exec.args }, dirs: p.dirs, launchDir: p.launchDir,
+      profileMounts, presetMounts,
     });
+    if (p.profile !== undefined) {
+      inst.mountedGen = p.profile.generation;
+      inst.preparedGen = undefined;
+      inst.unverifiedGen = undefined;
+    }
     const config = join(bundle, 'config.json');
     if (exists(config)) unlinkSync(config);
     writeFileSync(config, JSON.stringify(spec), { mode: 0o400, flag: 'wx' });
@@ -277,8 +667,8 @@ export class Launcher {
    * (fchmod 0711, then fchown, through an O_NOFOLLOW descriptor). An existing `up/` (retained data) is left alone; a
    * link planted there is removed (unlink never follows it) and replaced.
    */
-  private prepareUp(dir: string): void {
-    const up = join(dir, 'up');
+  private prepareUp(dir: string, name: 'up' | 'upp' = 'up'): void {
+    const up = join(dir, name);
     let st;
     try {
       st = lstatSync(up);
@@ -344,7 +734,7 @@ export class Launcher {
    * host (no new instance until it is recycled).
    */
   private async verifyCgroup(id: string, inst: Inst, proc: ChildProcess, attempts = 50, intervalMs = 100): Promise<boolean> {
-    const want = expectedPersonalCgroup(inst.params.limits);
+    const want = expectedPersonalCgroup(inst.params!.limits);
     let got: Record<string, string> | undefined;
     const matches = () => got !== undefined && Object.entries(want).every(([k, v]) => got![k]?.trim() === v);
     // runsc creates the cgroup first and writes its limits a moment later: wait for them, bounded.
@@ -407,7 +797,26 @@ export class Launcher {
       this.cfg.sys.umount(data);
       inst.mounted = false;
     }
-    for (const sub of ['instr', 'profile', ...ALLOWED_LAUNCH_DIRS]) safeRemove(join(dir, sub));
+    for (const sub of ['instr', 'profile', 'fixed', 'vprofile', ...ALLOWED_LAUNCH_DIRS]) safeRemove(join(dir, sub));
+    for (const hostDir of ['upp']) {
+      const u = join(dir, hostDir);
+      let hs;
+      try {
+        hs = lstatSync(u);
+      } catch {
+        hs = undefined;
+      }
+      if (hs !== undefined && (hs.isSymbolicLink() || !hs.isDirectory())) unlinkSync(u);
+      else if (hs !== undefined) {
+        try {
+          rmdirSync(u);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOTEMPTY') throw error;
+          await this.cfg.sys.fsops('empty', u, undefined, this.hostUid);
+          rmdirSync(u);
+        }
+      }
+    }
     const up = join(dir, 'up');
     let st;
     try {

@@ -1,0 +1,10 @@
+- insert:
+    - id: fx-mcp-stdio
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: fxstdio
+        transport: stdio
+        command: !!js process.execPath
+        args:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-fixture/mcp-stdio/package.json')), 'server.mjs')
+        failOnStartupError: false

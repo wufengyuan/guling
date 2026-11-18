@@ -19,7 +19,7 @@ export class PgInstanceClassSource implements InstanceClassSource {
     this.db = db;
   }
   async trial(instanceId: string): Promise<boolean | undefined> {
-    const { rows } = await this.db.platformQuery<{ trial: boolean | null }>('select trial from auth_model_instance($1)', [instanceId]);
+    const { rows } = await this.db.platformQuery<{ trial: boolean | null }>('select trial from auth_model_instance($1, 0)', [instanceId]);
     const t = rows[0]?.trial;
     return typeof t === 'boolean' ? t : undefined;
   }

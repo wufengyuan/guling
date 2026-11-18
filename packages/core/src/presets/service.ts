@@ -586,6 +586,16 @@ export class PresetService implements PresetSessionResolver {
     return d === undefined ? undefined : { title: d.content.title, label: presetLabel({ kind: 'draft' }), instructions: d.content.instructions };
   }
 
+  async activeLayers(tenantId: string, spaceId: string): Promise<PresetLayer[]> {
+    const out: PresetLayer[] = [];
+    for (const r of await this.store.activeRevisions(tenantId, spaceId)) {
+      // A preset whose text now trips a rule is never rendered (AC5): it is left out of the composition too.
+      if ([...checkPresetText(r.content.title, '标题', {}), ...checkPresetText(r.content.instructions, '说明', {})].length > 0) continue;
+      out.push({ title: r.content.title, label: presetLabel({ kind: 'published', name: r.name, revision: r.revision }), instructions: r.content.instructions });
+    }
+    return out;
+  }
+
   async activeRoutes(tenantId: string, spaceId: string): Promise<string[]> {
     const routes = (await this.store.activeRevisions(tenantId, spaceId)).flatMap((r) => [r.content.routes.orchestrator, r.content.routes.executor]);
     return [...new Set(routes.filter((n): n is string => n !== undefined))].toSorted();

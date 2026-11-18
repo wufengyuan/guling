@@ -23,6 +23,8 @@ beforeAll(async () => {
   await x.owner.withOwner((tx) => tx.query(readFileSync(join(MIGRATIONS_DIR, '0021_presets.sql'), 'utf8')));
   // … and the spec 038 session column (migration 0022, also independent of 0020).
   await x.owner.withOwner((tx) => tx.query(readFileSync(join(MIGRATIONS_DIR, '0022_plugins.sql'), 'utf8')));
+  // … and the spec 040 kernel-permission columns of approvals (the approvals part of 0024, which as a whole needs 0023).
+  await x.owner.withOwner((tx) => tx.query('alter table approvals add column kernel_tool_call_id text, add column kernel_input_sha256 bytea'));
   app = x.as('guling_app');
   cc = new ColumnCrypto(keyringFor(app), app);
   A = await seedTenant(x.owner, 'legacy');

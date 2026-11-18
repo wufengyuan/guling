@@ -13,7 +13,7 @@ import {
   checkHardening, delegateCgroups, hostForm, kernelChecks, LAUNCHER_CAP_MASK, PERSONAL_LAUNCHER_LEAF, PERSONAL_SANDBOX_PARENT, personalRunscGlobalFlags, RUNSC_PATH, versionMatches,
 } from '@guling/gvisor';
 import { LauncherError, parseLauncherRequest, type LauncherEvent } from '../launcher-protocol.ts';
-import { HOST_UID, Launcher, type LauncherSys } from './launcher.ts';
+import { HOST_UID, Launcher, type LauncherSys, type PrepShape } from './launcher.ts';
 
 const env = process.env;
 const log = (e: Record<string, unknown>) => console.log(JSON.stringify({ ts: new Date().toISOString(), src: 'launcher', ...e }));
@@ -72,6 +72,35 @@ const sys: LauncherSys = {
       child.on('exit', (code) => (code === 0 && out.includes('"ok":true') ? resolve() : reject(new Error(`fsops ${op} failed`))));
     }),
   spawnSandbox: (id, bundleDir) => spawn(RUNSC_PATH, [...flags, 'run', `--bundle=${bundleDir}`, id], { stdio: ['pipe', 'pipe', 'pipe'], env: {}, cwd: '/' }),
+  runAux: (id, bundleDir, timeoutMs, maxStdout) =>
+    new Promise((resolve) => {
+      const child = spawn(RUNSC_PATH, [...flags, 'run', `--bundle=${bundleDir}`, id], { stdio: ['ignore', 'pipe', 'pipe'], env: {}, cwd: '/' });
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let timedOut = false;
+      let overflow = false;
+      child.stdout.on('data', (d: Buffer) => {
+        if (size + d.length > maxStdout) {
+          overflow = true;
+          void runscOut([...flags, 'kill', id, 'KILL']);
+          return;
+        }
+        size += d.length;
+        chunks.push(d);
+      });
+      // stderr stays in the launcher and is never logged (it may carry instance data).
+      child.stderr.resume();
+      const timer = setTimeout(() => {
+        timedOut = true;
+        void runscOut([...flags, 'kill', id, 'KILL']);
+        setTimeout(() => child.kill('SIGKILL'), 5_000).unref();
+      }, timeoutMs);
+      child.on('error', () => undefined);
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout: Buffer.concat(chunks), timedOut, overflow });
+      });
+    }),
   runsc: async (op, id) => {
     const r = await runscOut(op === 'kill' ? [...flags, 'kill', id, 'KILL'] : [...flags, 'delete', '--force', id]);
     if (r.code !== 0) throw new Error(`runsc ${op} failed`);
@@ -181,7 +210,7 @@ for (const d of new Set([env.HOST_SECRET_FILE ?? '/run/secrets/x', env.RELAY_TLS
 }
 
 // 6. The host process: uid 10010, no capabilities, no-new-privs, a filtered environment.
-const pass = ['HOST_CLASS', 'HOST_ID', 'PORT', 'HOST', 'MAX_INSTANCES', 'RELAY_CONN_MAX', 'RELAY_UPSTREAM_MODEL', 'RELAY_UPSTREAM_DP', 'RELAY_SERVERNAME_MODEL', 'RELAY_SERVERNAME_DP', 'NODE_ENV', 'TZ'];
+const pass = ['HOST_CLASS', 'HOST_ID', 'PORT', 'HOST', 'MAX_INSTANCES', 'RELAY_CONN_MAX', 'RELAY_UPSTREAM_MODEL', 'RELAY_UPSTREAM_DP', 'RELAY_UPSTREAM_PKG', 'RELAY_SERVERNAME_MODEL', 'RELAY_SERVERNAME_DP', 'RELAY_SERVERNAME_PKG', 'NODE_ENV', 'TZ'];
 const hostEnv: Record<string, string> = { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: HOST_DIR, PERSONAL_HOST_DIR: HOST_DIR };
 for (const k of pass) if (env[k] !== undefined) hostEnv[k] = env[k]!;
 const host: ChildProcess = spawn('/usr/bin/setpriv', [
@@ -207,6 +236,10 @@ const launcher = new Launcher({
   },
   sys,
   log,
+  // Spec 040 design 4.2: the fixed preparation / verify shapes of this image's DSH (from the dialect, PREP_SHAPE).
+  ...(env.PREP_SHAPE ? { prep: JSON.parse(env.PREP_SHAPE) as PrepShape } : {}),
+  ...(env.WSOPS_SHAPE ? { wsopsShape: env.WSOPS_SHAPE } : {}),
+  workspaceOpsMax: Math.min(int('WORKSPACE_OPS_MAX', 2), 2),
   emit: (event, handle) => {
     if (host.connected) host.send(event, handle as Socket | undefined);
   },

@@ -1,7 +1,7 @@
 import { PersonalHostError } from '../src/personal-instances.ts';
 import { afterEach, describe, expect, it } from 'vitest';
-import { KernelProfile } from '@guling/kernel-port';
-import { RuntimePool, hostClassOf, type Clock, type PersonalAcquire, type SupervisorClient, type Verdict } from '../src/index.ts';
+import { KernelProfile, type ProfilePreparation } from '@guling/kernel-port';
+import { PreparationPipeline, RuntimePool, hostClassOf, type Clock, type PersonalAcquire, type PreparationRecord, type PreparationStore, type SupervisorClient, type Verdict } from '../src/index.ts';
 import { HangableAdapter, MemoryInstances, MemoryKernels, MemoryLauncher, MemoryPersonalHosts, MemoryPersonalStore, TestChannel as TestChannelFor } from './runtime-fakes.ts';
 
 /** Fake `runtime-dsh-np-sup`: the host instance id changes on every observed restart. */
@@ -930,5 +930,100 @@ describe('REQ-SES-010 个人实例（规格 039）', () => {
     await pool.acquire(T1, '1.0.0', profile, 'trial');
     expect(launcher.plans).toHaveLength(1);
     expect(personalHosts.launches).toHaveLength(0);
+  });
+});
+
+// ── Spec 040: the restart path invariant (design 3.4) ─────────────────────────────────────────────────────────
+describe('REQ-KER-011 重启路径不变式（规格 040 设计 3.4）', () => {
+  const V = '1.0.0';
+  const base = [{ id: 'fake-base', bundle: '@fake/base', enabled: true }];
+  const exe = { sha256: 'e'.repeat(64), label: 'exe', root: { name: '@guling-fixture/exe', version: '1.0.0' }, executableStatic: true, hasSkills: false, skills: [], packages: [{ name: '@guling-fixture/exe', version: '1.0.0', integrity: 'x', hasInstallScript: false }], referenceRows: { [V]: { personal: [{ id: 'fx-exe', bundle: '@guling-fixture/exe', enabled: true }] } } };
+  /** The pool with the real preparation pipeline over an in-memory record store and preparing stand-in hosts. */
+  function pipelineSetup() {
+    const s = personalSetup();
+    const calls: string[] = [];
+    const generations = new Map<number, string[]>();
+    const hosts = s.personalHosts as unknown as Record<string, unknown>;
+    hosts.prepare = async (_h: string, id: string, r: { generation: number; runs: { args: string[] }[] }) => {
+      calls.push(`prepare g${r.generation}`);
+      const installed = r.runs.filter((x) => x.args[0] === 'add').map((x) => x.args[1]!);
+      generations.set(r.generation, installed);
+      return { exit: 0, ms: 1, served: installed.map((n) => ({ name: n.slice(0, n.lastIndexOf('@')), version: n.slice(n.lastIndexOf('@') + 1) })), present: ['package.json'], report: '' };
+    };
+    hosts.verify = async (_h: string, _id: string, r: { generation: number }) => {
+      calls.push(`verify g${r.generation}`);
+      const rows = [...base, ...(generations.get(r.generation) ?? []).map((n) => ({ id: 'fx-exe', bundle: n.slice(0, n.lastIndexOf('@')), enabled: true }))];
+      return { code: 0, stdout: JSON.stringify(rows), ms: 1 };
+    };
+    hosts.rebuild = async () => void calls.push('rebuild');
+    hosts.workspaceOp = async (_h: string, _id: string, op: string) => (calls.push(`ws:${op}`), { dir: '.guling-quarantine-t', moved: 0, gitConfigs: 0, removedKeys: 0, fallbackDirs: 0 });
+    hosts.dropGenerations = async () => undefined;
+    const records: PreparationRecord[] = [];
+    const store: PreparationStore = {
+      insert: async (r) => void records.push({ ...r, outcome: 'preparing', failureCode: null, finishedAt: null, durationMs: null, quarantine: null }),
+      finish: async (_t, id, patch) => void Object.assign(records.find((x) => x.id === id)!, { outcome: patch.outcome, failureCode: patch.failureCode ?? null }),
+      latestOk: async (_t, id) => records.filter((r) => r.instanceId === id && r.outcome === 'ok').at(-1),
+      latest: async (_t, id) => records.filter((r) => r.instanceId === id).at(-1),
+      maxGeneration: async (_t, id) => Math.max(0, ...records.filter((r) => r.instanceId === id).map((r) => r.generation)),
+      attemptsOf: async (_t, id, g) => records.filter((r) => r.instanceId === id && r.generation === g).length,
+      setInstanceProfile: async () => undefined,
+      interruptSessions: async () => [],
+      prune: async () => undefined,
+    };
+    const adapter = s.pool as unknown as { kernels: MemoryKernels };
+    adapter.kernels.adapter.acceptPersonal = true;
+    (adapter.kernels.adapter as unknown as { profilePreparation: ProfilePreparation }).profilePreparation = {
+      addCommand: (p) => ({ entry: 'k', args: ['add', `${p.name}@${p.version}`] }),
+      bootstrapCommand: () => ({ entry: 'k', args: ['bootstrap'] }),
+      verifyCommand: () => ({ entry: 'k', args: ['verify'] }),
+      layout: { profileDir: 'profiles/acp', readOnlyEntries: [{ name: 'package.json', kind: 'file' }], emptyProfileEntries: ['package.json'], homePatch: 'p.yml' },
+      skillRoots: { dshHome: 'skills', agentsHome: 'skills' },
+      parseRowList: (o) => JSON.parse(o) as never,
+      baseRows: () => base.map((r) => ({ ...r })),
+    };
+    const pipeline = new PreparationPipeline({ hosts: s.personalHosts, store, audit: { record: () => undefined }, clock: { now: () => new Date() } });
+    (s.pool as unknown as { preparation: PreparationPipeline }).preparation = pipeline;
+    return { ...s, calls, records };
+  }
+
+  it('REQ-KER-011 崩溃恢复只用当前挂载的组合与代', async () => {
+    const { pool, personalHosts, calls, recovery } = pipelineSetup();
+    const a = await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [exe] }));
+    expect(calls).toEqual(['prepare g1', 'verify g1']);
+    expect(personalHosts.launches.at(-1)?.profile?.generation).toBe(1);
+    // A new composition without the archive is only marked pending while the instance runs.
+    await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [] }));
+    // Crash: recovery restarts in place with the mounted composition and generation — no pipeline, no pending spec.
+    personalHosts.state.get([...personalHosts.state.keys()].find((h) => personalHosts.state.get(h)!.running.has(a.instanceId))!)!.running.get(a.instanceId)!.crash();
+    await expect.poll(() => recovery.filter((r) => r.startsWith('recovered:'))).toHaveLength(1);
+    expect(personalHosts.restarts).toEqual([{ id: a.instanceId, spec: undefined }]);
+    expect(calls).toEqual(['prepare g1', 'verify g1']);
+  });
+
+  it('REQ-KER-011 待生效组合移除可执行归档后的崩溃恢复先重建再启动', async () => {
+    const { pool, personalHosts, calls, recovery, records } = pipelineSetup();
+    const a = await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [exe] }));
+    await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [] }));
+    personalHosts.state.get([...personalHosts.state.keys()].find((h) => personalHosts.state.get(h)!.running.has(a.instanceId))!)!.running.get(a.instanceId)!.crash();
+    await expect.poll(() => recovery.filter((r) => r.startsWith('recovered:'))).toHaveLength(1);
+    // After recovery the pending composition (the executable archive left) is applied through the pipeline: the homes
+    // are rebuilt and the workspace quarantined before anything starts again.
+    const launchesBefore = personalHosts.launches.length;
+    await pool.restartPersonal(T1, a.instanceId, 'composition');
+    await expect.poll(() => personalHosts.launches.length).toBe(launchesBefore + 1);
+    expect(calls.slice(2)).toEqual(['rebuild', 'ws:quarantine', 'prepare g2', 'verify g2']);
+    expect(records.at(-1)).toMatchObject({ generation: 2, rebuilt: true, rebuildReason: 'executable-left', outcome: 'ok' });
+    expect(personalHosts.launches.at(-1)?.profile?.generation).toBe(2);
+  });
+
+  it('REQ-SES-010 宿主拒绝插件集（非开发形态）时保留成员的实例数据', async () => {
+    const { pool, personalHosts, personalStore, logs } = pipelineSetup();
+    const a = await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [] }));
+    await pool.stopPersonal(T1, a.instanceId);
+    (pool as unknown as { pluginsOnHost: (h: string) => Promise<boolean> }).pluginsOnHost = async () => false;
+    await expect(pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [exe] }))).rejects.toMatchObject({ publicCode: 'plugin-set-unavailable' });
+    expect(logs.some((e) => e.event === 'instance.plugins-refused-on-host')).toBe(true);
+    expect(personalHosts.removals.at(-1)).toEqual({ id: a.instanceId, keepData: true });
+    expect(personalStore.rows.get(a.instanceId)?.dataRetained).toBe(true);
   });
 });

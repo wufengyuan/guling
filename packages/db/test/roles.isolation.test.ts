@@ -10,7 +10,7 @@ import { localDbConfig } from '../src/local.ts';
 import { scratchDb } from './scratch-db.ts';
 
 const db = new Database(localDbConfig());
-const SERVICE_ROLES = ['guling_app', 'guling_archiver', 'guling_dataplane', 'guling_gateway'] as const;
+const SERVICE_ROLES = ['guling_app', 'guling_archiver', 'guling_dataplane', 'guling_gateway', 'guling_pkgsrc'] as const;
 const owner = <R extends Record<string, unknown>>(sql: string, params: unknown[] = []) => db.withOwner((tx) => tx.query<R>(sql, params));
 
 /**
@@ -42,7 +42,7 @@ describe('REQ-OPS-004 数据库角色（规格 019 AC8）', () => {
       'select rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolbypassrls, rolinherit from pg_roles where rolname = any($1) order by rolname',
       [[...SERVICE_ROLES, 'guling_bao']],
     );
-    expect(rows.map((r) => r.rolname)).toEqual(['guling_app', 'guling_archiver', 'guling_bao', 'guling_dataplane', 'guling_gateway']);
+    expect(rows.map((r) => r.rolname)).toEqual(['guling_app', 'guling_archiver', 'guling_bao', 'guling_dataplane', 'guling_gateway', 'guling_pkgsrc']);
     for (const r of rows) {
       expect({ ...r, rolname: undefined }, r.rolname).toEqual({ rolname: undefined, rolcanlogin: true, rolsuper: false, rolcreatedb: false, rolcreaterole: r.rolname === 'guling_bao', rolbypassrls: false, rolinherit: false });
     }

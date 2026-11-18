@@ -1,4 +1,4 @@
-import { KernelError, type InstanceRequest, type KernelAdapter, type KernelCapabilities, type KernelDescriptor, type KernelDriver, type KernelProfile, type StdioChannel, type AdapterLaunchPlan } from '@guling/kernel-port';
+import { KernelError, type InstanceRequest, type KernelAdapter, type KernelCapabilities, type KernelDescriptor, type KernelDriver, type KernelProfile, type ProfilePreparation, type StdioChannel, type AdapterLaunchPlan } from '@guling/kernel-port';
 import { compilePatches } from './compile.ts';
 import { DIALECTS, dialectFor } from './dialects/index.ts';
 import type { DshDialect } from './dialects/types.ts';
@@ -22,6 +22,8 @@ export class DshAdapter implements KernelAdapter {
   readonly descriptor: KernelDescriptor;
   readonly capabilities: KernelCapabilities;
   readonly nativeTools: readonly string[];
+  readonly profilePreparation?: ProfilePreparation;
+  readonly permissionTools: { pluginManager: readonly string[] };
   private readonly dialect: DshDialect;
   private readonly binPath: string;
   private readonly nodeCommand: string;
@@ -35,6 +37,22 @@ export class DshAdapter implements KernelAdapter {
     this.nativeTools = dialect.toolAllowlist;
     this.binPath = options.binPath ?? dialect.launch.imageBinPath;
     this.nodeCommand = options.nodeCommand ?? 'node';
+    this.permissionTools = { pluginManager: dialect.permission.pluginManagerTools };
+    if (dialect.capabilities.profilePreparation === 'dsh-plugin-cli') this.profilePreparation = this.preparation(dialect);
+  }
+
+  private preparation(dialect: DshDialect): ProfilePreparation {
+    const prep = dialect.profilePreparation;
+    const entry = dialect.launch.imageBinPath;
+    return {
+      addCommand: (pkg, registryUrl) => ({ entry, args: prep.addArgs(`${pkg.name}@${pkg.version}`, registryUrl) }),
+      bootstrapCommand: () => (prep.bootstrapArgs === undefined ? undefined : { entry, args: [...prep.bootstrapArgs] }),
+      verifyCommand: (patchPaths) => ({ entry, args: prep.verifyArgs(patchPaths) }),
+      layout: prep.layout,
+      skillRoots: prep.skillRoots,
+      parseRowList: (stdout) => prep.parseRowList(stdout),
+      baseRows: (policy) => prep.baseRows[policy].map((r) => ({ ...r })),
+    };
   }
 
   mountedToolName(mount: string, tool: string): string {
@@ -42,7 +60,9 @@ export class DshAdapter implements KernelAdapter {
   }
 
   plan(request: InstanceRequest): AdapterLaunchPlan {
-    const patches = compilePatches(this.dialect, request.profile);
+    const personal = request.composition !== undefined && request.composition.policy !== 'baseline';
+    if (personal && !this.capabilities.personalComposition) throw new KernelError('invalid-profile', 'personal composition unsupported');
+    const patches = compilePatches(this.dialect, request.profile, request.composition);
     return {
       instanceId: request.instanceId,
       command: this.nodeCommand,
@@ -51,7 +71,7 @@ export class DshAdapter implements KernelAdapter {
       files: patches.map((p) => ({ path: p.name, content: p.content })),
       launchDir: 'launch',
       dirs: [...this.dialect.launch.dirs],
-      stateDirs: [...this.dialect.launch.stateDirs],
+      stateDirs: [...(personal ? this.dialect.personalStateDirs : this.dialect.launch.stateDirs)],
       secretEnv: [request.profile.modelGateway.apiKeyEnv],
     };
   }

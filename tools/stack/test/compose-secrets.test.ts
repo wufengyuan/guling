@@ -110,6 +110,7 @@ describe('REQ-OPS-004 数据库与 OpenBao 的部署形态（规格 019 AC1、AC
       'host guling guling_gateway 172.30.10.60/32 scram-sha-256',
       'host guling guling_archiver 172.30.10.25/32 scram-sha-256',
       'host guling guling_bao 172.30.10.73/32 scram-sha-256',
+      'host guling guling_pkgsrc 172.30.10.26/32 scram-sha-256',
       'include_if_exists /var/lib/postgresql/data/guling_backfill_hba.conf',
       'host all all 0.0.0.0/0 reject',
       'host all all ::/0 reject',

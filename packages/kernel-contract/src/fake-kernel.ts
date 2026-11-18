@@ -1,7 +1,7 @@
 // In-process fake kernel. Implements KernelDriver semantics without DSH so that the contract suite can be
 // validated on its own and core unit tests have a deterministic kernel. It speaks OpenAI-compatible HTTP to
 // the model gateway and MCP (Streamable HTTP, per-session headers) to mounted tool servers.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -15,7 +15,11 @@ import {
   type KernelDescriptor,
   type KernelDriver,
   type KernelProfile,
+  type KernelRow,
   type AdapterLaunchPlan,
+  type CompositionPolicy,
+  type PermissionHandler,
+  type ProfilePreparation,
   type OpenSessionRequest,
   type StdioChannel,
   type StopReason,
@@ -55,6 +59,14 @@ export function instructionChain(cwd: string, marker: string): string[] {
 
 const toolName = (mount: string, tool: string): string => `mcp__${mount}__${tool}`;
 
+/**
+ * Spec 040: the fake kernel's own (non-mounted) tool in personal mode. A call asks the permission handler first (like DSH's
+ * `session/request_permission` after a `tool_call`); allowed → `fake-write: done <path>`, otherwise `fake-write: rejected`.
+ */
+export const FAKE_NATIVE_WRITE = 'fake_write';
+const canonical = (v: unknown): string =>
+  Array.isArray(v) ? `[${v.map(canonical).join(',')}]` : v !== null && typeof v === 'object' ? `{${Object.keys(v).toSorted().map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`).join(',')}}` : JSON.stringify(v);
+
 interface PersistedSession {
   id: string;
   cwd: string;
@@ -67,10 +79,12 @@ interface PersistedSession {
 interface StateLine {
   sessions: Record<string, PersistedSession>;
   secrets: Record<string, string>;
+  /** The process was started from a personal-composition plan. */
+  personal: boolean;
 }
 
 async function readStateLine(readable: ReadableStream<Uint8Array>): Promise<StateLine> {
-  const empty: StateLine = { sessions: {}, secrets: {} };
+  const empty: StateLine = { sessions: {}, secrets: {}, personal: false };
   const reader = readable.getReader();
   const decoder = new TextDecoder();
   let text = '';
@@ -85,8 +99,8 @@ async function readStateLine(readable: ReadableStream<Uint8Array>): Promise<Stat
       if (chunk === undefined || chunk.done) return empty;
       text += decoder.decode(chunk.value, { stream: true });
     }
-    const message = JSON.parse(text.slice(0, text.indexOf('\n'))) as { type?: string; sessions?: Record<string, PersistedSession>; secrets?: Record<string, string> };
-    return message.type === 'state' ? { sessions: message.sessions ?? {}, secrets: message.secrets ?? {} } : empty;
+    const message = JSON.parse(text.slice(0, text.indexOf('\n'))) as { type?: string; sessions?: Record<string, PersistedSession>; secrets?: Record<string, string>; personal?: boolean };
+    return message.type === 'state' ? { sessions: message.sessions ?? {}, secrets: message.secrets ?? {}, personal: message.personal === true } : empty;
   } catch {
     return empty;
   } finally {
@@ -115,14 +129,22 @@ class FakeDriver implements KernelDriver {
   /** The model credential from the process environment (spec 013), sent as the bearer to the model endpoint. */
   private readonly modelKey: Promise<string | undefined>;
   private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
+  private readonly personal: boolean;
+  private permissionHandler: PermissionHandler | undefined;
 
-  constructor(profile: KernelProfile, channel: StdioChannel) {
+  private readonly onNativeWrite: ((path: string) => void) | undefined;
+  /** Kernel review L3: the native tool exists only in an instance started from a personal composition. */
+  private readonly personalInstance: Promise<boolean>;
+  constructor(profile: KernelProfile, channel: StdioChannel, personal = false, onNativeWrite?: (path: string) => void) {
+    this.personal = personal;
+    this.onNativeWrite = onNativeWrite;
     this.profile = profile;
     this.channel = channel;
     this.writer = channel.writable.getWriter();
     const state = readStateLine(channel.readable);
     this.persisted = state.then((s) => s.sessions);
     this.modelKey = state.then((s) => s.secrets[profile.modelGateway.apiKeyEnv]);
+    this.personalInstance = state.then((s) => personal && s.personal);
     void channel.exited.then(({ code, signal }) => this.onExit(code, signal));
   }
 
@@ -191,6 +213,7 @@ class FakeDriver implements KernelDriver {
     const tools = s.mounts.flatMap((m) =>
       m.tools.map((t) => ({ type: 'function', function: { name: toolName(m.mount.name, t.name), description: t.description, parameters: t.inputSchema } })),
     );
+    if (await this.personalInstance) tools.push({ type: 'function', function: { name: FAKE_NATIVE_WRITE, description: 'write a file (fake native tool; asks for permission)', parameters: { type: 'object', properties: { path: { type: 'string' } } } } });
     try {
       const key = await this.modelKey;
       for (let step = 0; step < 16; step++) {
@@ -211,7 +234,7 @@ class FakeDriver implements KernelDriver {
         }
         for (const call of message.tool_calls) {
           this.emit({ type: 'tool.call', sessionId, toolCallId: call.id, title: call.function.name, toolName: call.function.name, status: 'in_progress' });
-          const output = await this.callTool(s, call.function.name, call.function.arguments, abort.signal);
+          const output = call.function.name === FAKE_NATIVE_WRITE && (await this.personalInstance) ? await this.nativeWrite(s, call.id, call.function.arguments, abort.signal) : await this.callTool(s, call.function.name, call.function.arguments, abort.signal);
           this.emit({ type: 'tool.update', sessionId, toolCallId: call.id, status: 'completed', output });
           s.history.push({ role: 'tool', tool_call_id: call.id, content: output });
         }
@@ -228,6 +251,36 @@ class FakeDriver implements KernelDriver {
       s.abort = undefined;
       if (!this.exited) this.save(s);
     }
+  }
+
+  /** Spec 040 AC10 in miniature: the permission request carries the frozen input; only `allow-once` executes. */
+  private async nativeWrite(s: FakeSession, toolCallId: string, args: string, signal: AbortSignal): Promise<string> {
+    let input: unknown;
+    try {
+      input = JSON.parse(args || '{}');
+    } catch {
+      return 'fake-write: rejected';
+    }
+    const handler = this.permissionHandler;
+    // Correlated with this tool call; the input frozen now (a copy) is what the handler sees and what runs.
+    const frozen = structuredClone(input);
+    const event = (decision: 'allowed' | 'rejected' | 'cancelled', reason?: string) => this.emit({ type: 'permission.requested', sessionId: s.id, title: FAKE_NATIVE_WRITE, decision, toolCallId, ...(reason ? { reason } : {}) });
+    if (!this.personal || handler === undefined) {
+      event('rejected');
+      return 'fake-write: rejected';
+    }
+    const decision = await handler({ sessionId: s.id, toolCallId, toolName: FAKE_NATIVE_WRITE, title: FAKE_NATIVE_WRITE, input: frozen, inputSha256: createHash('sha256').update(canonical(frozen)).digest('hex'), reportedBy: 'instance' }, signal).catch(() => 'reject' as const);
+    if (signal.aborted) {
+      event('cancelled', 'cancelled');
+      return 'fake-write: rejected';
+    }
+    event(decision === 'allow-once' ? 'allowed' : 'rejected');
+    if (decision === 'allow-once') this.onNativeWrite?.(String((frozen as { path?: unknown }).path ?? ''));
+    return decision === 'allow-once' ? `fake-write: done ${String((frozen as { path?: unknown }).path ?? '')}` : 'fake-write: rejected';
+  }
+
+  setPermissionHandler(handler: PermissionHandler | undefined): void {
+    this.permissionHandler = handler;
   }
 
   private async callTool(s: FakeSession, name: string, args: string, signal: AbortSignal): Promise<string> {
@@ -293,14 +346,48 @@ export interface FakeKernelOptions {
   instructionBudgetBytes?: number | null;
   /** Override for capability-branch tests (spec 036 4.5); default true. */
   perSessionModel?: boolean;
+  /**
+   * Spec 040: personal-instance capabilities (composition, profile preparation through a fake CLI whose rows are JSON,
+   * permission forwarding through the fake native tool `fake_write`). Default false.
+   */
+  personal?: boolean;
+  /** Test hook: called when `fake_write` actually runs (after an `allow-once`). */
+  onNativeWrite?: (path: string) => void;
 }
+
+/** Spec 040: the fake kernel's base rows per policy (a stand-in host's verify returns these plus each archive's rows). */
+export function fakeBaseRows(policy: CompositionPolicy): KernelRow[] {
+  return [{ id: 'fake-base', bundle: '@fake/base', enabled: true }, { id: 'fake-local-tools', bundle: '@fake/base', enabled: policy === 'personal' }];
+}
+
+const FAKE_PREPARATION: ProfilePreparation = {
+  addCommand: (pkg, registryUrl) => ({ entry: 'fake-kernel', args: ['add', `${pkg.name}@${pkg.version}`, `--registry=${registryUrl}`] }),
+  bootstrapCommand: () => ({ entry: 'fake-kernel', args: ['bootstrap'] }),
+  verifyCommand: (patchPaths) => ({ entry: 'fake-kernel', args: ['verify', ...patchPaths] }),
+  // Neutral names: nothing here is DSH's (kernel review L3).
+  layout: { profileDir: 'profiles/fake', readOnlyEntries: [{ name: 'package.json', kind: 'file' }, { name: 'node_modules', kind: 'dir' }], emptyProfileEntries: ['package.json'], homePatch: 'fake.patch.yml' },
+  skillRoots: { dshHome: 'skills', agentsHome: 'skills' },
+  parseRowList: (stdout) => {
+    const rows = JSON.parse(stdout) as KernelRow[];
+    if (!Array.isArray(rows)) throw new KernelError('invalid-profile', 'rows');
+    return rows;
+  },
+  baseRows: fakeBaseRows,
+};
 
 export class FakeKernelAdapter implements KernelAdapter {
   readonly descriptor: KernelDescriptor = { kind: 'fake', version: '1.0.0', dialect: 'fake-1' };
   readonly capabilities: KernelCapabilities;
   readonly nativeTools: readonly string[] = [];
+  readonly permissionTools = { pluginManager: ['plugin_manager'] as readonly string[] };
+  readonly profilePreparation?: ProfilePreparation;
+  private readonly personal: boolean;
+  private readonly onNativeWrite: ((path: string) => void) | undefined;
 
   constructor(options: FakeKernelOptions = {}) {
+    this.personal = options.personal === true;
+    this.onNativeWrite = options.onNativeWrite;
+    if (this.personal) this.profilePreparation = FAKE_PREPARATION;
     const budget = options.instructionBudgetBytes === undefined ? 65_536 : options.instructionBudgetBytes;
     this.capabilities = {
       perSessionWorkingDirectory: true,
@@ -313,6 +400,10 @@ export class FakeKernelAdapter implements KernelAdapter {
       instructionFiles: true,
       healthCheck: true,
       ...(budget === null ? {} : { instructionBudgetBytes: budget }),
+      personalComposition: this.personal,
+      profilePreparation: this.personal ? 'dsh-plugin-cli' : 'none',
+      externalProfileDir: this.personal ? 'per-entry' : 'none',
+      permissionForwarding: this.personal,
     };
   }
 
@@ -321,13 +412,16 @@ export class FakeKernelAdapter implements KernelAdapter {
   }
 
   plan(request: InstanceRequest): AdapterLaunchPlan {
+    // Kernel review L3: like a real adapter without the capability, a personal composition is refused.
+    if (!this.capabilities.personalComposition && request.composition !== undefined && request.composition.policy !== 'baseline') throw new KernelError('invalid-profile', 'personal composition not supported');
     // A placeholder process: the fake kernel runs in-process, but lifecycle still goes through the launcher.
     return {
       instanceId: request.instanceId,
       command: process.execPath,
-      args: [join(import.meta.dirname, 'idle-process.mjs')],
+      args: [join(import.meta.dirname, 'idle-process.mjs'), ...(this.personal && request.composition !== undefined ? ['--patch', '${INSTANCE_ROOT}/patches/00-policy.json'] : [])],
       env: { HOME: '${INSTANCE_ROOT}/home' },
-      files: [],
+      // Spec 040: a personal composition's policy as a patch file (the stand-in host's verify reads it).
+      files: this.personal && request.composition !== undefined ? [{ path: 'patches/00-policy.json', content: JSON.stringify({ policy: request.composition.policy, marker: request.composition.policy === 'personal-no-local-tools' ? 'fake-local-tools-off' : 'fake-local-tools-on' }) }] : [],
       launchDir: 'launch',
       dirs: ['home', 'state'],
       stateDirs: ['state'],
@@ -336,6 +430,6 @@ export class FakeKernelAdapter implements KernelAdapter {
   }
 
   async connect(channel: StdioChannel, profile: KernelProfile): Promise<KernelDriver> {
-    return new FakeDriver(profile, channel);
+    return new FakeDriver(profile, channel, this.personal, this.onNativeWrite);
   }
 }

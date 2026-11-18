@@ -9,7 +9,8 @@
   },
   "dependencies": {
     "@guling/crypto": "workspace:*",
-    "@guling/kernel-port": "workspace:*"
+    "@guling/kernel-port": "workspace:*",
+    "yaml": "2.8.1"
   },
   "devDependencies": {
     "@guling/kernel-contract": "workspace:*",

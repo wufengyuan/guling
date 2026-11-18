@@ -1,7 +1,8 @@
 // Personal instance endpoints (spec 039 AC11, AC16): the tenant administrator's instance list (with the quota summary),
 // stop and settings; a member's own instances and restart.
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { authorize, DomainError, type InstanceRecord } from '@guling/core';
+import { auditOrAlert, authorize, DomainError, type InstanceRecord } from '@guling/core';
+import { Readable } from 'node:stream';
 import { requireCtx, type ServerDeps } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 
@@ -25,11 +26,28 @@ export function personalHandlers(deps: ServerDeps): Record<string, Handler> {
     if (p === undefined) return [];
     const live = new Map(deps.runtime.pool.personalLive(tenantId).map((r) => [r.id, r]));
     const usage = await deps.runtime.pool.personalUsage(tenantId);
-    return (await p.store.list(tenantId, memberId)).map((r) => ({
-      id: r.id, kernelVersion: r.kernelVersion, dialect: live.get(r.id)?.dialect ?? '', status: r.status as InstanceRecord['status'], activeSessions: r.activeSessions, trial: false, instanceClass: 'personal' as const,
-      memberId: r.memberId, spaceId: r.spaceId, purpose: r.purpose as 'clinical' | 'qc_audit' | 'research', compositionHash: r.compositionHash, pendingComposition: r.pendingComposition, domainOnly: r.domainOnly,
-      memoryBytes: usage.get(r.id)?.memoryCurrentBytes ?? null, dataUsedBytes: usage.get(r.id)?.dataUsedBytes ?? null, hostId: r.hostId, dataRetained: r.dataRetained, startedAt: r.startedAt.toISOString(),
+    return Promise.all((await p.store.list(tenantId, memberId)).map(async (r) => {
+      // Spec 040: capability policy, profile generation, preparation progress, pending rebuild, last rebuild / preparation.
+      const last = await p.lastPreparation?.(tenantId, r.id).catch(() => undefined);
+      const progress = deps.runtime.pool.preparationOf(r.id);
+      return {
+        id: r.id, kernelVersion: r.kernelVersion, dialect: live.get(r.id)?.dialect ?? '', status: r.status as InstanceRecord['status'], activeSessions: r.activeSessions, trial: false, instanceClass: 'personal' as const,
+        memberId: r.memberId, spaceId: r.spaceId, purpose: r.purpose as 'clinical' | 'qc_audit' | 'research', compositionHash: r.compositionHash, pendingComposition: r.pendingComposition, domainOnly: r.domainOnly,
+        memoryBytes: usage.get(r.id)?.memoryCurrentBytes ?? null, dataUsedBytes: usage.get(r.id)?.dataUsedBytes ?? null, hostId: r.hostId, dataRetained: r.dataRetained, startedAt: r.startedAt.toISOString(),
+        capabilityPolicy: (r.capabilityPolicy ?? 'baseline') as 'baseline' | 'personal' | 'personal-no-local-tools',
+        profileGeneration: r.profileGeneration ?? null,
+        preparation: progress === undefined ? null : { phase: progress.phase as 'prepare', step: progress.step, total: progress.total },
+        pendingRebuild: (await p.pendingRebuild?.(tenantId, r.id).catch(() => false)) ?? false,
+        lastRebuild: last?.rebuilt === true ? { at: last.at.toISOString(), reason: last.rebuildReason as 'executable-left', quarantineDir: last.quarantineDir } : null,
+        lastPreparation: last === undefined ? null : { at: last.at.toISOString(), outcome: last.outcome as 'ok', failureCode: last.failureCode, durationMs: last.durationMs },
+      };
     }));
+  };
+  /** The caller's own personal instance (members) or any instance of the tenant (administrators); others are 404. */
+  const ownedInstance = async (tenantId: string, instanceId: string, memberId?: string) => {
+    const row = (await personal().store.list(tenantId, memberId)).find((r) => r.id === instanceId);
+    if (row === undefined) throw new DomainError('not-found', '实例不存在');
+    return row;
   };
   return {
     listInstances: async (req) => {
@@ -59,6 +77,44 @@ export function personalHandlers(deps: ServerDeps): Record<string, Handler> {
     },
     async restartMyInstance(req: FastifyRequest, reply: FastifyReply) {
       await deps.sessions.restartPersonal(requireCtx(req).principal, (req.params as Params).instanceId, 'member');
+      return reply.status(204).send();
+    },
+    // ── Spec 040 AC8: workspace export (member only) and reset (member or tenant administrator) ──
+    async exportMyWorkspace(req: FastifyRequest, reply: FastifyReply) {
+      const { principal } = requireCtx(req);
+      const row = await ownedInstance(principal.tenantId, (req.params as Params).instanceId, principal.memberId);
+      // Audit first: no audit, no export (ADR-0016).
+      try {
+        await deps.audit.record({ type: 'workspace.exported', tenantId: principal.tenantId, actor: principal.memberId, target: row.id, after: { instanceId: row.id, by: 'member' } });
+      } catch {
+        throw new DomainError('unavailable', '审计暂不可用，请稍后再试', { publicCode: 'audit-unavailable' });
+      }
+      const stream = await deps.runtime.pool.personalWorkspaceExport(principal.tenantId, row.id, row.hostId);
+      return reply.status(200).header('content-type', 'application/x-tar').header('content-disposition', 'attachment; filename="workspace.tar"').send(Readable.fromWeb(stream as never));
+    },
+    async resetMyWorkspace(req: FastifyRequest, reply: FastifyReply) {
+      const { principal } = requireCtx(req);
+      const row = await ownedInstance(principal.tenantId, (req.params as Params).instanceId, principal.memberId);
+      try {
+        await deps.audit.record({ type: 'workspace.reset', tenantId: principal.tenantId, actor: principal.memberId, target: row.id, after: { instanceId: row.id, by: 'member' } });
+      } catch {
+        throw new DomainError('unavailable', '审计暂不可用，请稍后再试', { publicCode: 'audit-unavailable' });
+      }
+      await deps.runtime.pool.personalWorkspace(principal.tenantId, row.id, row.hostId, 'reset');
+      return reply.status(204).send();
+    },
+    async resetInstanceWorkspace(req: FastifyRequest, reply: FastifyReply) {
+      const { principal } = requireCtx(req);
+      authorize(principal, 'instance.restart');
+      const row = await ownedInstance(principal.tenantId, (req.params as Params).instanceId);
+      try {
+        await deps.audit.record({ type: 'workspace.reset', tenantId: principal.tenantId, actor: principal.memberId, target: row.id, after: { instanceId: row.id, by: 'admin', memberId: row.memberId } });
+      } catch {
+        throw new DomainError('unavailable', '审计暂不可用，请稍后再试', { publicCode: 'audit-unavailable' });
+      }
+      await deps.runtime.pool.personalWorkspace(principal.tenantId, row.id, row.hostId, 'reset');
+      // The member is told through the interrupted sessions' events and the audit trail (the to-do center has no kind for it yet).
+      await auditOrAlert(deps.audit, { type: 'workspace.reset-notified', tenantId: principal.tenantId, actor: 'system', target: row.memberId, after: { instanceId: row.id } }, () => undefined);
       return reply.status(204).send();
     },
     getTenantPersonalSettings: async (req) => {

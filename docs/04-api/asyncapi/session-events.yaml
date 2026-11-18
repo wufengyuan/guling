@@ -28,6 +28,10 @@ channels:
       turnFailed: { $ref: '#/components/messages/turnFailed' }
       usage: { $ref: '#/components/messages/usage' }
       permissionRequested: { $ref: '#/components/messages/permissionRequested' }
+      permissionDecided: { $ref: '#/components/messages/permissionDecided' }
+      instanceRebuilt: { $ref: '#/components/messages/instanceRebuilt' }
+      workspaceQuarantined: { $ref: '#/components/messages/workspaceQuarantined' }
+      instancePreparing: { $ref: '#/components/messages/instancePreparing' }
       kernelUnknown: { $ref: '#/components/messages/kernelUnknown' }
       sessionInterrupted: { $ref: '#/components/messages/sessionInterrupted' }
       pepDecision: { $ref: '#/components/messages/pepDecision' }
@@ -83,7 +87,66 @@ components:
     turnEnd: { name: turn.end, payload: { type: object, required: [stopReason], properties: { stopReason: { type: string, enum: [end_turn, cancelled, max_tokens, refusal, error] } } } }
     turnFailed: { name: turn.failed, payload: { type: object, properties: { message: { type: string } } } }
     usage: { name: usage, payload: { type: object, properties: { used: { type: number }, size: { type: number } } } }
-    permissionRequested: { name: permission.requested, payload: { type: object, properties: { title: { type: string }, decision: { type: string, enum: [rejected, cancelled] } } } }
+    permissionRequested:
+      name: permission.requested
+      summary: "内核原生权限请求。共享实例一律拒绝（`{ title, decision }`）；个人实例转交会话本人（规格 040 AC10，卡片内容由实例报告）"
+      payload:
+        oneOf:
+          - type: object
+            required: [title, decision]
+            properties:
+              title: { type: string }
+              decision: { type: string, enum: [rejected, cancelled] }
+              reason: { type: string, description: '自动拒绝的原因：uncorrelated、ambiguous、input-changed、no-allow-option、handler-error、rule:<名>' }
+          - type: object
+            required: [approvalId, toolName, summary, reportedBy, expiresAt]
+            properties:
+              approvalId: { type: string, format: uuid }
+              toolName: { type: string }
+              summary: { type: string, description: 冻结参数的摘要（去掉双向、控制与零宽字符，截断处标"（已截断）"） }
+              reportedBy: { type: string, enum: [instance] }
+              expiresAt: { type: string, format: date-time }
+    permissionDecided:
+      name: permission.decided
+      summary: "个人实例内核权限请求的结果（规格 040 AC10）"
+      payload:
+        type: object
+        required: [result, by]
+        properties:
+          approvalId: { type: string, format: uuid }
+          result: { type: string, enum: [allow-once, reject] }
+          by: { type: string, description: 'member、timeout、cancelled 或 rule:<名>' }
+    instanceRebuilt:
+      name: instance.rebuilt
+      summary: "个人实例的 DSH_HOME 与 HOME 已重建（规格 040 AC7）：重建时打开的会话随后收到 session.interrupted、不能再继续（古灵的会话事件仍可查看）；触发这次启动的新会话也收到本事件，照常继续"
+      payload:
+        type: object
+        required: [reason, message]
+        properties:
+          reason: { type: string, enum: [executable-left, verify-failed, mount-type-mismatch, kernel-changed] }
+          quarantineDir: { oneOf: [{ type: string }, { type: 'null' }] }
+          message: { type: string, description: '"已隔离可能被插件改写的项目配置，请检查后自行恢复"' }
+    workspaceQuarantined:
+      name: workspace.quarantined
+      summary: "重建时工作区的项目配置已移入隔离目录（规格 040 AC8）"
+      payload:
+        type: object
+        required: [dir, moved]
+        properties:
+          dir: { type: string }
+          moved: { type: integer }
+          gitConfigs: { type: integer }
+          fallbackDirs: { type: integer }
+    instancePreparing:
+      name: instance.preparing
+      summary: "个人实例正在准备 profile（规格 040 AC18）；非终止事件"
+      payload:
+        type: object
+        required: [phase]
+        properties:
+          phase: { type: string, enum: [rebuild, quarantine, prepare, verify, start] }
+          step: { type: integer }
+          total: { type: integer }
     kernelUnknown: { name: kernel.unknown, payload: { type: object, properties: { kind: { type: string }, raw: { description: 已脱敏的原始 update 本体（不含内核会话 id） } } } }
     sessionInterrupted: { name: session.interrupted, payload: { type: object, properties: { reason: { type: string }, code: { type: string, enum: [crypto-unavailable, crypto-integrity], description: 只在因加密失败中断本轮时出现（规格 020 M6；该条不入库） } } } }
     pepDecision:
@@ -110,7 +173,7 @@ components:
         required: [approvalId, kind, title, question, expiresAt]
         properties:
           approvalId: { type: string, format: uuid }
-          kind: { type: string, enum: [question, write] }
+          kind: { type: string, enum: [question, write, kernel-permission] }
           title: { type: string }
           question: { type: string }
           options: { type: array, items: { type: string } }

@@ -16,9 +16,17 @@ export interface SpaceConfig {
   breakGlassMaxMinutes: number;
   /** Whether members of other spaces may request a temporary grant (spec 017 AC7); default no. */
   grantRequestsAllowed: boolean;
+  /**
+   * Spec 040 AC2 "本地工具" (default on): off disables DSH's nine built-in command and file tool rows in members' personal
+   * instances. Installed plugins with code still run inside the instance sandbox.
+   */
+  localTools: boolean;
 }
 
-export const DEFAULT_SPACE_CONFIG: SpaceConfig = { modelRoute: {}, toolAllowlist: {}, defaultScope: 'own', defaultPurpose: 'clinical', breakGlassMaxMinutes: 0, grantRequestsAllowed: false };
+export const DEFAULT_SPACE_CONFIG: SpaceConfig = { modelRoute: {}, toolAllowlist: {}, defaultScope: 'own', defaultPurpose: 'clinical', breakGlassMaxMinutes: 0, grantRequestsAllowed: false, localTools: true };
+
+/** "本地工具" of a stored config: anything but an explicit false is on (spec 040 AC2 default). */
+export const localToolsOf = (raw: Record<string, unknown>): boolean => raw.localTools !== false;
 
 /** Upper bound of `breakGlassMaxMinutes` (spec 017 AC11). */
 export const BREAK_GLASS_MAX_MINUTES = 240;
@@ -160,6 +168,7 @@ function normaliseConfig(raw: Record<string, unknown>): SpaceConfig {
     defaultPurpose: c.defaultPurpose,
     breakGlassMaxMinutes: breakGlassCapOf(c),
     grantRequestsAllowed: c.grantRequestsAllowed === true,
+    localTools: localToolsOf(c),
   };
 }
 

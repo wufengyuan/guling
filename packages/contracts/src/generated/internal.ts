@@ -293,6 +293,9 @@ export interface paths {
          *     非生产宿主不可用或正为其他租户服务 503 `trial-unavailable`。可与 `presetDraftId` 同时使用，不能与已发布 `preset` 同时使用（400）。
          *     个人实例（规格 039 AC1、AC10）：非试跑会话一律在本成员、本空间、本用途的个人实例上，不回退到共享实例。超出每成员或每租户名额 429
          *     `personal-instance-limit`，宿主容量不足 429 `personal-capacity`，没有可用个人宿主 503 `personal-unavailable`，冷启动超时 503 `personal-start-timeout`。
+         *     个人实例的 profile 准备（规格 040 AC5、AC13、AC18）：准备进行中的请求最多等待 `PERSONAL_PREPARE_TIMEOUT_MS`（缺省 120 s，超时 503 `personal-start-timeout`）；
+         *     准备失败 503 `profile-preparation-failed`（中文原因"插件准备失败（<步骤>），请联系管理员"）；内核版本不支持 profile 准备而有效插件集非空 503
+         *     `plugins-unsupported`；插件集来源出错（夹具指派无法读取或解析）503 `plugin-set-unavailable`（从不当作空集）。
          *      */
         post: operations["createSession"];
         delete?: never;
@@ -480,6 +483,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/instances/{instanceId}/workspace/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 成员导出本人个人实例的工作区（规格 040 AC8）：在工作区沙箱中打包为 tar 流（拒绝链接与特殊文件，上限 64 MiB）；审计 `workspace.exported`，
+         *     审计失败即 503 且不导出。不是本人的实例 404；工作区操作繁忙 429 `workspace-ops-busy`；工作区操作失败（含超过上限）503
+         *     `workspace-op-failed`。管理员没有导出接口。
+         *      */
+        get: operations["exportMyWorkspace"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/instances/{instanceId}/workspace/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 成员重置本人个人实例的工作区（规格 040 AC8）：停止实例（进行中的回合被取消）后删除工作区与 preset 工作目录的全部内容并重建为空；
+         *     须带 `confirm: true`（否则 400）；审计 `workspace.reset`（`by: member`），审计失败即 503 且不重置。不是本人的实例 404。
+         *     工作区操作繁忙 429 `workspace-ops-busy`；工作区操作失败 503 `workspace-op-failed`。
+         *      */
+        post: operations["resetMyWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/instances/{instanceId}/workspace/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 租户管理员重置本租户任一个人实例的工作区（规格 040 AC8）：同成员重置；须带 `confirm: true`；审计 `workspace.reset`（`by: admin`），
+         *     并向该成员发送通知（同步写入审计 `workspace.reset-notified`）。审计失败即 503 且不重置。非个人实例 404。管理员不能导出工作区。
+         *     工作区操作繁忙 429 `workspace-ops-busy`；工作区操作失败 503 `workspace-op-failed`。
+         *      */
+        post: operations["resetInstanceWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/tenant/personal-instances": {
         parameters: {
             query?: never;
@@ -543,8 +606,9 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 处理本人的待办。`question` 类型：`answer`（需 `text`）或 `reject`；`write` 类型（规格 010）：`approve` 或 `reject`，
-         *     其余组合 400。同意写操作后接口立即返回，执行在后台进行，结果作为消息投递回会话。只有 pending 可处理，重复或并发处理返回 409。
+        /** @description 处理本人的待办。`question` 类型：`answer`（需 `text`）或 `reject`；`write` 类型（规格 010）：`approve` 或 `reject`；
+         *     `kernel-permission` 类型（规格 040 AC10）：`allow-once` 或 `reject`，只有会话本人（以会话行的成员为准）能处理，应答与过期以条件更新竞争
+         *     （只改仍为 pending 且未过期的待办），应答的审计写入失败即按拒绝应答并返回 503；其余组合 400。同意写操作后接口立即返回，执行在后台进行，结果作为消息投递回会话。只有 pending 可处理，重复或并发处理返回 409。
          *     处理结果作为一条消息排入原会话（会话仍为 active 时），agent 继续执行。他人待办 404；已不能进入待办所在空间 403；审计写入失败时撤销处理并返回 503。
          *      */
         post: operations["decideApproval"];
@@ -851,6 +915,27 @@ export interface paths {
          *     结束生效授权时吊销被授权人在该空间的会话凭据并关闭对应会话。其他人及他租户的授权 404；已结束（或不能由调用者结束的状态）409。
          *      */
         post: operations["revokeSpaceGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{sessionId}/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 个人实例会话可用的 skill 清单（规格 040 AC12）。只对会话本人可见，其他人（含同空间成员与管理员）一律 404。
+         *     插件 skill 取自归档在参考准备中记录的 skill（不读 profile）；工作区 skill 与个人 skill（`$DSH_HOME/skills`、`$DSH_AGENTS_HOME/skills`）
+         *     在工作区沙箱中只读索引 `SKILL.md` 前言，全部不跟随链接。描述经输入防护与截断；结果按实例缓存 `SKILL_INDEX_CACHE_S`（缺省 30 s）。
+         *     工作区索引失败时只返回插件 skill，`partial: true`。不是个人实例的会话返回空清单。
+         *      */
+        get: operations["listSessionSkills"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1795,6 +1880,8 @@ export interface components {
             defaultScope: "own" | "space";
             /** @enum {string} */
             defaultPurpose: "clinical" | "qc_audit" | "research";
+            /** @description 本地工具（规格 040 AC2，缺省 true）：关闭后成员个人实例中 DSH 内置的命令与文件工具不可用（tool-bash、tool-pwsh、tool-jobs、tool-fs、tool-fs-search、tool-working-directory、tool-workflow、workflow-ptc、ptc-runtime）；已安装的含代码插件仍会在实例沙箱内运行 */
+            localTools?: boolean;
             /** @description 紧急访问时长上限（分钟，缺省 0）；0 = 本空间不允许紧急访问。大于 0 时租户内须有状态正常的审计员（规格 017 AC11） */
             breakGlassMaxMinutes?: number;
             /** @description 是否允许其他空间成员申请临时授权（缺省否；关闭时本空间不出现在可申请列表中，申请一律 404） */
@@ -1805,6 +1892,8 @@ export interface components {
             /** @description 只读；经 setSpaceKernel 修改 */
             kernelVersion: string | null;
             config: components["schemas"]["SpaceConfig"];
+            /** @description 只读（规格 040 AC2）：本空间个人实例有效插件集中有可执行归档的成员数（只计数）；插件集来源出错时不返回 */
+            readonly executablePluginMembers?: number;
         };
         ModelInput: {
             /** @enum {string} */
@@ -1988,10 +2077,17 @@ export interface components {
             sessionId: components["schemas"]["Id"];
             spaceId: components["schemas"]["Id"];
             /** @enum {string} */
-            kind: "question" | "write";
+            kind: "question" | "write" | "kernel-permission";
             title: string;
             question: string;
             options: string[];
+            /**
+             * @description 只有 `kernel-permission`：内容由实例报告，可能被插件改写（规格 040 AC10）
+             * @enum {string}
+             */
+            readonly reportedBy?: "instance";
+            /** @description 只有 `kernel-permission`：DSH 工具名 */
+            readonly toolName?: string;
             /** @description 启发式提示——问题疑似包含或在索要个人信息（工作台显示提醒，不拦截） */
             readonly sensitiveHint: boolean;
             status: components["schemas"]["ApprovalStatus"];
@@ -2042,6 +2138,38 @@ export interface components {
             hostId?: string | null;
             dataRetained?: boolean;
             startedAt?: string | null;
+            /**
+             * @description 只有个人实例（规格 040 AC1、AC2）
+             * @enum {string}
+             */
+            capabilityPolicy?: "baseline" | "personal" | "personal-no-local-tools";
+            /** @description 当前挂载的 profile 代 */
+            profileGeneration?: number | null;
+            /** @description 准备进行中的进度（规格 040 AC18），否则 null */
+            preparation?: null | {
+                /** @enum {string} */
+                phase: "rebuild" | "quarantine" | "prepare" | "verify" | "start";
+                step: number;
+                total: number;
+            };
+            /** @description 组合待生效且将触发重建（规格 040 AC7）；重建后历史会话不能再继续 */
+            pendingRebuild?: boolean;
+            lastRebuild?: null | {
+                /** Format: date-time */
+                at: string;
+                /** @enum {string} */
+                reason: "executable-left" | "verify-failed" | "mount-type-mismatch" | "kernel-changed";
+                /** @description 工作区隔离目录名（"已隔离可能被插件改写的项目配置，请检查后自行恢复"） */
+                quarantineDir: string | null;
+            };
+            lastPreparation?: null | {
+                /** Format: date-time */
+                at: string;
+                /** @enum {string} */
+                outcome: "preparing" | "ok" | "failed" | "refused";
+                failureCode: string | null;
+                durationMs: number | null;
+            };
         };
         PersonalSettings: {
             tenantMax: number | null;
@@ -3065,6 +3193,97 @@ export interface operations {
             503: components["responses"]["Error"];
         };
     };
+    exportMyWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description tar 流 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-tar": string;
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    resetMyWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {boolean} */
+                    confirm: true;
+                };
+            };
+        };
+        responses: {
+            /** @description 已重置 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    resetInstanceWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {boolean} */
+                    confirm: true;
+                };
+            };
+        };
+        responses: {
+            /** @description 已重置 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
     getTenantPersonalSettings: {
         parameters: {
             query?: never;
@@ -3187,7 +3406,7 @@ export interface operations {
             content: {
                 "application/json": {
                     /** @enum {string} */
-                    action: "answer" | "reject" | "approve";
+                    action: "answer" | "reject" | "approve" | "allow-once";
                     text?: string;
                 };
             };
@@ -3753,6 +3972,40 @@ export interface operations {
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
             503: components["responses"]["Error"];
+        };
+    };
+    listSessionSkills: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["schemas"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description skill 清单 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        skills: {
+                            name: string;
+                            description: string;
+                            /** @enum {string} */
+                            source: "plugin" | "workspace" | "personal";
+                            /** @description 只有 `plugin`：根包名 */
+                            plugin?: string;
+                        }[];
+                        partial: boolean;
+                    };
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
         };
     };
     startBreakGlass: {

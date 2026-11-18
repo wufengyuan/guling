@@ -1,0 +1,5 @@
+- insert:
+    - id: fx-js-patch
+      name: '@guling-fixture/js-patch'
+      config:
+        value: !!js "'js-' + String(6 * 7)"

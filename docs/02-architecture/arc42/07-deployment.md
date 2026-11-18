@@ -41,7 +41,12 @@ status: approved (autonomous, 2026-11-13)
 - 镜像 `guling-dsh-runtime-personal`（运行时 Dockerfile 的 `personal` 目标）：`user 0:0`（启动器）、`init`、只读根、`cgroup: private`、`cap_drop: [ALL]` 加回 `SYS_ADMIN`、`SETUID`、`SETGID`、`SYS_CHROOT`、`CHOWN`、`DAC_OVERRIDE`，定制 seccomp `deploy/compose/seccomp/runtime-personal.json`，tmpfs `/var/lib/guling/p` 2560m、`/run/rh` 16m，5632m / 4 核 / 4096 pids；宿主进程经 `setpriv` 以 uid 10010、无能力、`no-new-privileges` 运行。
 - 开发 CA、证书、宿主清单 `personal-hosts.json` 与 Valkey ACL 由 `pnpm stack:up` 生成在 `deploy/compose/.generated/`（`personal-tls/`、`valkey/`）；Valkey 设 `noeviction`，`stamp` 用户只能 `SET stamp:*` 与 `PING`。
 
-### 个人实例、数据插件与内部包源（ADR-0044–0047，2026-11-17 接受，阶段 9 实施，9.2 起尚未部署）
+### 内部包源（规格 040，步骤 9.2，已在 compose 中部署）
+
+- `package-source`（镜像 `guling-package-source`，非 root、只读根、`cap_drop: [ALL]`）：`app` 网络 172.30.10.26 只用于连数据库（角色 `guling_pkgsrc`，只能执行 `auth_stamp_host` 与 `auth_pkg_instance`）与 Valkey（用户 `pkgstamp`，只能 `SET pkgstamp:*`）；8095 只绑在 `kernel-p1` / `kernel-p2` / `kernel-prt` 的 .50 地址上，mTLS 只接受个人宿主的客户端证书，个人宿主经 `RELAY_UPSTREAM_PKG` 与 `extra_hosts` 的 `package-source.kernel-pN` 访问。
+- 开发阶段只有夹具存储：`pnpm stack:up` 先运行 `pnpm plugin-fixtures:build --check`，产物在 `deploy/compose/.generated/plugin-fixtures/{default,isolation}/`（红队夹具只在 `isolation`）；server、数据平面与包源只在 `PLUGIN_FIXTURES_ENABLED=1` 且为开发形态时启用夹具。
+
+### 个人实例、数据插件与内部包源（ADR-0044–0047，2026-11-17 接受，阶段 9 实施，9.3 起尚未部署的部分）
 
 - 个人运行时宿主 `runtime-dsh-p-*`（生产类）与 `runtime-dsh-pn-*`（非生产类，创作实例）：固定数量、按租户固定，容器设置同插件运行容器加 `CHOWN`、`DAC_OVERRIDE`（只给 `runsc`），各配外部监督进程；个人实例的沙箱无网络，不接入任何 compose 网络，只经宿主内的中继以 mTLS 到模型网关、data-plane（数据网关）与 `package-source`。
 - 执行者池使用现有的共享运行时宿主 `runtime-dsh` 与 `kernel` 网络。

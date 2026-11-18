@@ -40,7 +40,16 @@ export interface RelayConfig {
   responseMaxBytes?: number;
   alertThreshold?: number;
   now?: () => number;
+  /** `pkg` relays (spec 040 AC4): the preparation's view and generation, signed into every stamp. */
+  view?: { vw: string[]; gen: number };
+  /** `pkg` relays: called for every package file the upstream answered 200 (the "served packages", a host-side fact). */
+  onServed?: (pkg: { name: string; version: string }) => void;
+  /** `pkg` relays: per package file and cumulative response caps. */
+  pkgFileMaxBytes?: number;
+  pkgTotalMaxBytes?: number;
 }
+
+type RelayConfigResolved = Required<Omit<RelayConfig, 'now' | 'view'>> & { now: () => number; view: RelayConfig['view'] };
 
 function refuse(sock: Socket, status: number, reason: string): void {
   const body = JSON.stringify({ error: 'relay-refused', reason });
@@ -53,7 +62,7 @@ function connectionListed(headers: readonly [string, string][]): Set<string> {
 }
 
 export class InstanceRelays {
-  private readonly cfg: Required<Omit<RelayConfig, 'now'>> & { now: () => number };
+  private readonly cfg: RelayConfigResolved;
   private readonly servers: Server[] = [];
   private readonly sockets = new Set<Socket>();
   private connections = 0;
@@ -61,9 +70,12 @@ export class InstanceRelays {
   private readonly recent: number[] = [];
   private alertedAt = 0;
 
+  private pkgTotal = 0;
+
   constructor(config: RelayConfig) {
     for (const u of config.upstreams) if (u.url.protocol !== 'https:') throw new Error('relay upstreams must be https');
-    this.cfg = { connMax: 16, headerTimeoutMs: 30_000, responseTimeoutMs: 30 * 60_000, responseMaxBytes: 256 * 1024 * 1024, alertThreshold: 20, now: Date.now, ...config };
+    if (config.upstreams.some((u) => u.rule.name === 'pkg') && config.view === undefined) throw new Error('a pkg relay needs the preparation view');
+    this.cfg = { connMax: 16, headerTimeoutMs: 30_000, responseTimeoutMs: 30 * 60_000, responseMaxBytes: 256 * 1024 * 1024, alertThreshold: 20, now: Date.now, view: undefined as never, onServed: () => undefined, pkgFileMaxBytes: 64 * 1024 * 1024, pkgTotalMaxBytes: 512 * 1024 * 1024, ...config } as RelayConfigResolved;
   }
 
   /** Refusals by reason (GET /instances `relayRefused`). */
@@ -176,10 +188,16 @@ export class InstanceRelays {
 
   /** Allowlist (exact equality) and credential-header rules; undefined when the request may be forwarded. */
   private check(req: ParsedRequest, u: UpstreamTarget): { status: number; reason: string } | undefined {
-    if (!u.rule.allow(this.cfg.instanceId).some(([m, p]) => m === req.method && p === req.target)) return { status: 403, reason: 'not-allowlisted' };
     const n = (h: string) => req.headers.filter(([k]) => k === h).length;
     const auth = n('authorization');
     const sess = n('x-guling-session');
+    if (u.rule.match !== undefined) {
+      if (u.rule.match(req.method, req.target) === undefined) return { status: 403, reason: 'not-allowlisted' };
+      if (auth > 0 || sess > 0) return { status: 400, reason: 'credential-header-refused' };
+      if (req.body.length > 0 || req.headers.some(([k]) => k === 'content-length' || k === 'transfer-encoding')) return { status: 400, reason: 'body-refused' };
+      return undefined;
+    }
+    if (!u.rule.allow(this.cfg.instanceId).some(([m, p]) => m === req.method && p === req.target)) return { status: 403, reason: 'not-allowlisted' };
     if (auth > 1 || sess > 1 || (auth > 0 && sess > 0)) return { status: 400, reason: 'credential-header-ambiguous' };
     const other = u.rule.credential === 'authorization' ? sess : auth;
     if (other > 0) return { status: 400, reason: 'credential-header-wrong' };
@@ -194,10 +212,12 @@ export class InstanceRelays {
       if (STRIPPED(k) || HOP.has(k) || listed.has(k)) continue;
       headers[k] = headers[k] === undefined ? v : ([] as string[]).concat(headers[k]!, v);
     }
-    headers[STAMP_HEADER] = signStamp(this.cfg.key, { host: this.cfg.hostId, tenant: this.cfg.tenantId, inst: this.cfg.instanceId, m: req.method, p: req.target, body: req.body });
+    const pkg = u.rule.match?.(req.method, req.target);
+    headers[STAMP_HEADER] = signStamp(this.cfg.key, { host: this.cfg.hostId, tenant: this.cfg.tenantId, inst: this.cfg.instanceId, m: req.method, p: req.target, body: req.body, ...(u.rule.name === 'pkg' ? { view: this.cfg.view! } : {}) });
     headers['content-length'] = String(req.body.length);
     headers.host = u.url.host;
-    const template = req.target.replace(this.cfg.instanceId, '{instanceId}');
+    const template = pkg === undefined ? req.target.replace(this.cfg.instanceId, '{instanceId}') : pkg.kind === 'tarball' ? '/{package}/-/{file}' : '/{package}';
+    const fileCap = pkg === undefined ? this.cfg.responseMaxBytes : pkg.kind === 'tarball' ? this.cfg.pkgFileMaxBytes : 16 * 1024 * 1024;
     this.record(u, 'forwarded', 'allowed', req.method, template);
     return new Promise<boolean>((resolve) => {
       let settled = false;
@@ -221,7 +241,8 @@ export class InstanceRelays {
         let total = 0;
         ures.on('data', (c: Buffer) => {
           total += c.length;
-          if (total > this.cfg.responseMaxBytes) {
+          if (pkg !== undefined) this.pkgTotal += c.length;
+          if (total > fileCap || (pkg !== undefined && this.pkgTotal > this.cfg.pkgTotalMaxBytes)) {
             this.record(u, 'upstream-error', 'response-too-large');
             ures.destroy();
             sock.destroy();
@@ -231,6 +252,7 @@ export class InstanceRelays {
         });
         ures.on('end', () => {
           if (!noBody) sock.write('0\r\n\r\n');
+          if (pkg?.kind === 'tarball' && ures.statusCode === 200) this.cfg.onServed({ name: pkg.name, version: pkg.version });
           done(true);
         });
         ures.on('error', () => {

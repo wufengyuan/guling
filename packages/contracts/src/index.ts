@@ -3,6 +3,7 @@ export type { components as RuntimeHostComponents, paths as RuntimeHostPaths } f
 export type { components as DataPlaneInternalComponents, paths as DataPlaneInternalPaths } from './generated/data-plane-internal.ts';
 export type { components as PluginRunnerComponents, paths as PluginRunnerPaths } from './generated/plugin-runner.ts';
 export type { components as PluginSupervisorComponents, paths as PluginSupervisorPaths } from './generated/plugin-supervisor.ts';
+export type { components as PackageSourceComponents, paths as PackageSourcePaths } from './generated/package-source.ts';
 
 import type { components } from './generated/internal.ts';
 export type Me = components['schemas']['Me'];

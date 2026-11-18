@@ -2,6 +2,41 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-18 · 步骤 9.2 完成：个人实例能力与 profile 准备（规格 040）
+
+- **结果**：个人实例开启 ADR-0045 能力集与空间"本地工具"开关；DSH 权限请求以"由实例报告"的卡片转交成员；准备沙箱中只增不删准备 profile（内部包源视图、`--ignore-scripts`、`engineStrict`、提供包核对），无网络只读核对完整行清单，逐项只读挂载；粘滞可执行标志驱动重建与只限域内；`DSH_HOME` / HOME 重建与各层级工作区隔离（`.git` 只保留必需项）；模型请求按实例回合窗口门控；最小内部包源 `apps/package-source`（9.3 前只服务合成归档，开发形态显式开启）；个人配置与个人 skill 跨重启保留（用户决定），skill 菜单经沙箱内只读索引列出；迁移 0024。
+- **审查**：安全（5 中 7 低 → 复审 3 低）、内核边界（4 中 8 低 → 复审 4 低）、文档一致性（2 高 5 中 5 低）全部处理后复审通过；分类器补强（脚本与 shebang、`commands/`、无 `transport` 的 stdio 行）已实现，9.3 入库可直接使用。
+- **验证**（全新栈）：`pnpm check`（单元 1660）；`pnpm test:contract` 83 通过 / 3 跳过（远程运行时宿主没有本地工具，按设计跳过）；`pnpm test:isolation` 517 通过 / 1 跳过（bash 入口回合外用例在后台进程未存活时如实跳过）；`stack:smoke` 52 通过 / 1 跳过（sso）；`pnpm e2e` 9 / 2 跳过、两项镜像检查 12/12 与 6/6（上一轮，之后未改其覆盖的代码）；`bench:personal` 准备 P95 5.7 s（目标 60 s）、冷启动 P95 3.4 s、闲置 188 MiB。
+- **已知限制**：兼容性样例与红队包参考行只在 rc.1（无 rc.2 个人镜像，rc.2 由契约套件覆盖）；`instance.preparing` 事件推迟到 9.4；单会话约 9200 次工具调用后权限关联饱和、之后的权限请求一律拒绝（R104）；Docker Hub 不可达，镜像以去掉 `# syntax` 行的副本构建。
+
+## 2026-11-18 · 步骤 9.2（规格 040）：复审后的小修
+
+- **修订**：安全 N1（宿主拒绝插件集时保留成员数据）、N2（过期内核权限待办在启动与每分钟清扫，`ops_kernel_permissions_overdue`）、N3（分类器：脚本扩展名、shebang、`commands/`、无 `transport` 的 `command` / `args`）与提示项（夹具缓存键为全文杂凑、删除 `allowPluginsOn`）；内核 N1（kernel-surface 启动器行）、N2（核对命令不求值 `!!js` 的契约用例）、N3（已完成集合饱和，R104 补充记入长会话限制）。
+- **验证**（全新栈）：`pnpm check` 通过（单元 1660）；`pnpm test:contract` 83 通过 / 3 跳过；`pnpm test:isolation` 517 通过 / 1 跳过；`pnpm stack:smoke` 52 通过 / 1 跳过。
+
+## 2026-11-18 · 步骤 9.2（规格 040）：三项审查意见修订完成，待复审
+
+- **修订**：安全 M1–M5、L1–L7，内核边界 M1–M4、L1、L3–L6，文档 H1–H2、M1、M3–M5、L1–L5（逐项见设计第五轮修订记录与 tasks.md 第四至六轮）；内核边界 L2、L7、L8 按审查意见不改并记录。
+- **验证中发现并修复**：替身宿主个人标记被参数白名单拒绝；夹具指派文件按 mtime 缓存读到旧集合（改按内容）；允许的原生权限请求多写一条 `kernel.permission-rejected` 审计；`auth_tool_context` 返回列测试补新列。
+- **验证**（全新栈）：`pnpm check` 通过（单元 1656）；`pnpm test:contract` 82 通过 / 3 跳过；`pnpm test:isolation` 516 通过 / 1 跳过；`pnpm stack:smoke` 52 通过 / 1 跳过；`pnpm e2e` 9 通过 / 2 跳过；两项镜像检查 12/12、6/6；`pnpm docs:check` 通过。
+- **未完成**：复审；路线图 9.2 保持 doing。
+
+## 2026-11-18 · 步骤 9.2 实施（规格 040）：剩余任务补齐，待三项审查
+
+- **补齐**：AC15 个人 preset（server 与 WorkspaceService，preset 文件只读、`work/` 为工作目录，只在运行中组合含该 preset 时生效）；数据平面 AC11 / AC13 用例；server 隔离测试（`personal-capabilities` 15 项、`kernel-permissions` 4 项，假内核个人模式与替身宿主）；红队四入口（`e2e/personal/redteam-plugins.isolation.test.ts` 35 项：用例 1–6、8 / 8a、9、10 / 10a × Host 代码 / `!!js` / stdio MCP / 本地 bash，AC3 本地工具开关，索引换链接，他人 skill，准备期与核对期金丝雀）；兼容性样例集对单机 DSH（`compat.isolation.test.ts`）；工作台 `kernel-permission.spec.ts`；镜像检查"写 profile 条目被拒"。
+- **新发现并修复**：`--dump-config` 不求值 `!!js`（kernel-surface #15 更正，核对期探针改为金丝雀式）；首次准备遇到宿主数据预算不足未驱逐；skill 清单缓存跨重建；重建通知只发给被中断的会话；红队组合包工具输出须为对象。
+- **说明而非实现**：T005 不改通用 `suite.ts`、T011 不另做"准备沙箱只连 pkg.sock"的镜像检查、数据平面粘滞部分为空，理由写入设计第四轮修订。
+- **验证**（全新栈）：`pnpm check` 通过（单元 1642）；`pnpm test:contract` 73/73；`pnpm test:isolation` 513/513；`pnpm stack:smoke` 52 通过 / 1 跳过；`pnpm e2e` 9 通过 / 2 跳过；`pnpm runtime-personal:image:check` 12/12；`pnpm plugin-runner:image:check` 6/6。
+- **未完成**：三项审查（本轮不使用辅助代理）；路线图 9.2 保持 doing 直至审查。
+
+## 2026-11-18 · 步骤 9.2 实施（规格 040）：个人实例能力与 profile 准备，部分完成
+
+- **实现**：kernel-port 新能力（`personalComposition`、`profilePreparation`、`externalProfileDir`、`permissionForwarding`）与 kernel-dsh 方言个人层 / 准备命令 / `--dump-config` 解析 / 权限关联；迁移 0024（准备记录、内核权限待办列、`guling_pkgsrc`、`auth_pkg_instance`、按实例回合窗口）；中继 `pkg` 上游与标注 `vw` / `gen`；内部包源 `apps/package-source`（夹具存储）；启动器准备 / 核对 / 重建 / 工作区操作与沙箱脚本；准备流水线、`KernelPermissionService`、空间"本地工具"开关；模型网关回合门控（宽限 30 s，回合外 409）；工作台权限卡片与控制台开关；夹具 12 个与 `tools/plugin-fixtures`；compose 包源服务与冒烟三项；文档门禁 `dsh plugin` 命令只在方言中。
+- **验证**（`stack:reset` 后全新栈）：`pnpm check` 通过（单元 1639）；`pnpm test:contract` 73/73；`pnpm runtime-personal:image:check` 11/11；`pnpm plugin-runner:image:check` 6/6；`pnpm test:isolation` 454/454（`COMPOSE_PROFILES=isolation`，含新的 `e2e/personal/preparation.isolation.test.ts`）；`pnpm stack:smoke` 52 通过 / 1 跳过（sso）；`pnpm e2e` 8 通过 / 2 跳过；`pnpm bench:personal`：`prepareChangeP95Ms` 5727（目标 ≤ 60 s）、冷启动 P95 3432 ms、空闲内存 188 MiB；其余见规格 040 tasks 的实施状态。
+- **起栈发现并修复**：网关 `listener-class.ts` 仍调用旧签名；`approvals` 新列缺列级 INSERT 授权；首次启动先准备后创建时启动器不认识实例（接口加 `allocation`）；核对参数形式被启动器协议拒绝；宿主失去固定被当作插件失败；同一代第 4 次冷启动因 `attempt ≤ 3` 失败（基准中发现）；pnpm 缺省不因 `engines` 失败（加 `engineStrict`）。偏差全部记入设计修订记录。
+- **偏离计划**：Docker Hub 不可达，镜像以 `.tmp/p040/build-images.sh` 构建、`--no-build` 起栈；`stack:reset` 后第一次 `stack:up` 偶发在归档桶创建处超时（规格 019 / 018 的既有步骤，重试即过，未处理）。
+- **未完成**：T005 通用契约套件、T009 个人 preset 渲染（AC15 的 server 部分）、T013 数据平面 AC11 / AC13 用例、T014 server 隔离测试、T017 红队新用例与兼容性测试、T018 `e2e/browser/kernel-permission.spec.ts`、rc.2 的夹具参考行（缺 rc.2 个人镜像，全部标为 `prepareFails`）、三项审查；路线图 9.2 保持 doing。
+
 ## 2026-11-17 · 步骤 9.1 实施（规格 039）：个人实例、个人宿主与中继，待三项审查
 
 - **实现**：`packages/gvisor`（由 plugin-runner 移出并加个人实例 OCI、内核探测）、`packages/relay-stamp`（标注、核对、Valkey 随机数、宿主清单、开发 CA）；`apps/runtime-host` 的启动器（uid 0，6 项能力，类型化 IPC，自行生成 OCI，不在宿主可写目录内操作）、宿主进程（uid 10010，无能力）、中继与沙箱转发器；模型网关与数据平面的个人监听（mTLS + 标注 + 共享随机数；数据平面另有传输层回合门控）；core 的个人实例池、会话个人路径、回合标记、工具总线的 ≤ L2 / 执行者放置 / `egress-flag-stale` / 服务层回合门控；server 的个人宿主客户端、配置检查、管理员与成员接口、租户设置、空闲与保留期循环；compose 的 `runtime-dsh-p1/p2`（+监督）、isolation profile 的 `runtime-dsh-prt`、`kernel-p1/p2/prt` 网络、Valkey `noeviction` 与 ACL；冒烟 4 项新检查；红队套件与 docs-gate 引用检查。

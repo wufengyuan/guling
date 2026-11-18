@@ -1,12 +1,12 @@
 export { Database, type DbConfig, type Tx } from './pool.ts';
 export { MIGRATIONS_DIR, loadMigrations, migrate, migrationsHash, type Migration } from './migrate.ts';
 export { PgCredentialStore, PgLoginStore, PgTenancyRepo, PgWebSessionStore } from './repos.ts';
-export { PgApprovalStore, PgApprovalSweepSource, PgDataPlaneSessionReader, PgEventStore, PgInstanceStore, PgInstructionStore, PgSessionStore, PgSessionSweepSource } from './repos-sessions.ts';
+export { PgApprovalStore, PgApprovalSweepSource, PgKernelPermissionOverdueSource, PgDataPlaneSessionReader, PgEventStore, PgInstanceStore, PgInstructionStore, PgSessionStore, PgSessionSweepSource } from './repos-sessions.ts';
 export { PgAuditReader, PgAuditSink } from './audit.ts';
 export { PgAuditQueryStore, PgModelCatalogStore, PgSpaceConfigStore } from './console.ts';
 export { PgToolContextSource, PgToolWriteStore, PgToolWriteSweepSource } from './tool-writes.ts';
 export { PgHandleKeyRegistry, PgHandleStore } from './entity-handles.ts';
-export { PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from './model-gateway.ts';
+export { PgModelInstanceAuth, PgModelRouteSource, PgTurnWindow, PgUsageSink } from './model-gateway.ts';
 export { PgSsoMemberStore, PgTenantDirectory } from './sso.ts';
 export { PgAccessDirectory, PgBreakGlassStore, PgBreakGlassSweepSource, PgGrantSweepSource, PgSpaceGrantStore } from './access.ts';
 export { MICROS, PAYLOAD_COLUMN_SQL, plaintextPayloadColumnExists, PgArchiveTenants, PgAuditRangeReader, PgCheckpointStore, PgDekLedger, PgRetentionStore, PgSessionEventSource, PgTenantLock, readAcks } from './archive.ts';
@@ -18,4 +18,4 @@ export { allTenantIds, backfillIdentityState, ColumnCrypto, envelopeMode, PgDekS
 export { PgBackfillSource, PgHandleBackfillSource, type LegacyHandleRow } from './backfill.ts';
 export { PgPresetStore } from './presets.ts';
 export { PgAssignmentStore, PgPluginCatalogSource, PgPluginStore, type CatalogAssignment } from './plugins.ts';
-export { PgHostRegistry, PgPersonalStore, PgTurnMarkers, type PersonalInstanceRow, type StampHostRow } from './personal.ts';
+export { PgHostRegistry, PgPersonalStore, PgPkgViewAuth, PgPreparationStore, PgTurnMarkers, type PersonalInstanceRow, type StampHostRow } from './personal.ts';

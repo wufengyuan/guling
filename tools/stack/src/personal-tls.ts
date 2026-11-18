@@ -41,6 +41,8 @@ export function ensurePersonalTls(composeDir: string, hosts: readonly PersonalHo
   for (const h of all) fixed(h.id, [h.id], 'clientAuth');
   fixed('model-gateway', all.map((h) => `model-gateway.${h.network}`), 'serverAuth');
   fixed('data-plane', all.map((h) => `data-plane.${h.network}`), 'serverAuth');
+  // Spec 040 design 5.1: the package source listens on every personal network (.50).
+  fixed('package-source', all.map((h) => `package-source.${h.network}`), 'serverAuth');
   copyFileSync(join(dir, 'guling-dev-personal-ca.pem'), join(dir, 'ca.crt'));
   writeFileSync(join(dir, 'personal-hosts.json'), `${JSON.stringify({ v: 1, hosts: hosts.map((h) => ({ id: h.id, network: h.network, ...(h.id === REDTEAM_HOST.id ? { placement: false } : {}) })) }, null, 2)}\n`, { mode: 0o644 });
   return dir;
@@ -57,6 +59,9 @@ export function personalComposeEnv(hosts: readonly PersonalHostDef[], dshVersion
     RUNTIME_HOST_SUPERVISOR_PERSONAL: placed.map((h) => `${h.id}=${h.supervisor}`).join(','),
     MODEL_GATEWAY_HOSTS_P: hosts.map((h) => `${h.subnet}.40`).join(','),
     MCP_HOSTS_P: hosts.map((h) => `${h.subnet}.30`).join(','),
+    PACKAGE_SOURCE_HOSTS: hosts.map((h) => `${h.subnet}.50`).join(','),
+    // AC20: the red-team fixture only in the isolation profile's artifacts.
+    PLUGIN_FIXTURES_PROFILE: hosts.some((h) => h.id === REDTEAM_HOST.id) ? 'isolation' : 'default',
   };
 }
 
@@ -67,6 +72,6 @@ export function writeValkeyAcl(composeDir: string, env: Record<string, string>):
   const path = join(dir, 'users.acl');
   // Security reviews L3 / NL4: the default user only serves the healthcheck (PING) and INFO; it has no key or channel
   // (so it can neither read nor pre-claim stamp:* nonces) and no dangerous, configuration or flush command.
-  writeFileSync(path, `user default on >${env.VALKEY_PASSWORD} resetkeys resetchannels -@all +ping +info\nuser stamp on >${env.VALKEY_STAMP_PASSWORD} resetkeys ~stamp:* resetchannels -@all +set +ping\n`, { mode: 0o644 });
+  writeFileSync(path, `user default on >${env.VALKEY_PASSWORD} resetkeys resetchannels -@all +ping +info\nuser stamp on >${env.VALKEY_STAMP_PASSWORD} resetkeys ~stamp:* resetchannels -@all +set +ping\nuser pkgstamp on >${env.VALKEY_PKGSTAMP_PASSWORD} resetkeys ~pkgstamp:* resetchannels -@all +set +ping\n`, { mode: 0o644 });
   chmodSync(path, 0o644);
 }

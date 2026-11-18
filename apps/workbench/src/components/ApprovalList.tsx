@@ -8,7 +8,7 @@ function ApprovalCard({ a, now, onDone }: { a: Approval; now: number; onDone(): 
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const minutes = Math.floor((Date.parse(a.expiresAt) - now) / 60_000);
-  const decide = async (action: 'answer' | 'reject' | 'approve', answer?: string) => {
+  const decide = async (action: 'answer' | 'reject' | 'approve' | 'allow-once', answer?: string) => {
     setBusy(true);
     try {
       await api.decide(a.id, action, answer);
@@ -30,7 +30,20 @@ function ApprovalCard({ a, now, onDone }: { a: Approval; now: number; onDone(): 
       ) : null}
       <div style={{ whiteSpace: 'pre-wrap', margin: '4px 0' }}>{a.question}</div>
       {a.sensitiveHint ? <Alert type="warning" showIcon title={zh.sensitive} style={{ marginBottom: 8 }} data-testid="sensitive" /> : null}
-      {a.kind === 'write' ? (
+      {a.kind === 'kernel-permission' ? (
+        // Spec 040 AC10: a native permission request of the personal instance; its content is reported by the instance.
+        <Space style={{ marginTop: 6 }} wrap data-testid="kernel-permission">
+          <Tag color="purple">{zh.kernelPermission.tool(a.toolName ?? a.title)}</Tag>
+          <Tag title={zh.kernelPermission.reportedHint}>{zh.kernelPermission.reported}</Tag>
+          <Button type="primary" size="small" disabled={busy} onClick={() => void decide('allow-once')}>
+            {zh.kernelPermission.allowOnce}
+          </Button>
+          <Button size="small" danger disabled={busy} onClick={() => void decide('reject')}>
+            {zh.reject}
+          </Button>
+          <span className="gl-meta">{zh.remaining(minutes)}</span>
+        </Space>
+      ) : a.kind === 'write' ? (
         // Spec 010 AC8: the write runs only after this approval; its result arrives in the session.
         <Space style={{ marginTop: 6 }}>
           <Tag color="orange">{zh.writeApproval}</Tag>

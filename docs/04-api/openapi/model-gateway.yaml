@@ -15,6 +15,11 @@ info:
     `POST /v1/chat/completions` 与 `GET /v1/models`，其他路径 404。每个请求须带中继附加的 `X-Guling-Stamp`（Ed25519，绑定宿主、租户、
     实例、方法、原始请求目标、请求体摘要、随机数与签发时间，有效期 30 s），随机数在共享 Valkey 中只能出现一次。个人实例的凭据只在个人监听上有效，
     非个人实例的凭据在个人监听上一律 401。`domainOnly` 实例的全部请求改投域内后端，响应头 `X-Guling-Rerouted: domain-only`。
+    个人监听缺省拒绝（规格 040 AC14）：只有上述两条路由，其他任何方法与路径一律 404 / 405；将来新增端点须显式列入并决定是否门控。
+    模型回合门控（规格 040 AC14，R103 复议）：`POST /v1/chat/completions` 在标注核对通过后，按**实例**判定回合窗口——实例的任一会话有进行中的回合
+    （`turn_started_at` 在 30 分钟内且 `turn_seen_at` 在 120 s 内），或距最近一次回合结束不超过 `MODEL_TURN_GRACE_SECONDS`（缺省 30，0–300）；
+    否则 409 `outside-turn`，审计 `model.outside-turn`（按实例每分钟一条，被抑制次数每 60 s 补写）。判定以数据库为准，缓存 ≤ 1 s，数据库不可用 503。
+    `GET /v1/models` 不门控。
 servers:
   - url: http://172.30.20.40:8090
     description: kernel 监听器（空间实例）
@@ -77,6 +82,7 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '405': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
         '413': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
         '500': { $ref: '#/components/responses/Error' }
@@ -91,7 +97,7 @@ components:
         错误。`code`：`invalid_credential`（401；旧格式凭据 `glm_` 另附 `reason: legacy-token`，实例须重启以取得 `glm3_`；
         监听类别与实例类别不一致也是此码，不另附原因）、`instance-busy`（429：非生产实例的并发超过上限）、
         `egress_denied` / `egress_check_failed`（403，前者附 `rules`）、`model_not_found`（404）、`invalid_request`（400）、
-        `request_too_large`（413）、标注核对失败（403，只在个人监听：`stamp-missing`、`stamp-invalid`、`stamp-replayed`、
+        `request_too_large`（413）、`outside-turn`（409，只在个人监听：实例不在回合窗口内，"当前不在对话回合中，模型请求被拒绝"）、标注核对失败（403，只在个人监听：`stamp-missing`、`stamp-invalid`、`stamp-replayed`、
         `stamp-host-mismatch`、`stamp-target-mismatch`，审计 `model.stamp-rejected`）、`stamp-store-unavailable`（503：随机数存储不可用、超时或回复异常）、
         `backend_error`（502；后端重定向不跟随，也按此返回）、`key_unavailable`（503：模型密钥不可用——
         OpenBao 中不存在、不可读或路径不属于本租户）/ `backend_unavailable`（503）、`internal_error`（500）。

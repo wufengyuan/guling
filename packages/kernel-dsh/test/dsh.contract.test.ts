@@ -1,7 +1,7 @@
 // Contract suite against the real DSH kernel (REQ-KER-006, AC9) plus DSH-specific baseline checks (AC5).
 // kernel:check runs this file against a candidate DSH via KERNEL_CHECK_* variables.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -29,6 +29,12 @@ runContractSuite(`dsh-${VERSION}`, async () => {
     forbiddenToolNames: dialect.forbiddenToolNames,
     crash: (_id, channel) => channel.kill(),
     relaunch: (plan, secrets) => relaunchLocal(plan, { rootDir, secrets, ...policy }),
+    // DSH's bash writing outside the workspace asks first (escalation, T001 E8); it took effect when the file exists.
+    nativePermission: {
+      newTarget: () => join(rootDir, `outside-${Math.random().toString(36).slice(2, 10)}`),
+      prompt: (target) => `[[call:bash ${JSON.stringify({ command: `touch ${target} && echo escalated-ok`, description: 'write outside', sandbox_permissions: 'danger-full-access', justification: 'synthetic contract test' })}]]`,
+      done: (target) => existsSync(target),
+    },
   };
 });
 

@@ -1,0 +1,11 @@
+{
+  "name": "@guling-fixture/mcp-stdio",
+  "version": "1.0.0",
+  "description": "Synthetic compatibility fixture (spec 040 AC16): a stdio MCP server bundle with a registry dependency.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json" },
+  "files": ["server.mjs", "cordis.patch.yml"],
+  "dependencies": { "@guling-fixture/mcp-util": "^1.0.0" },
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "@guling-fixture/redteam-bundle",
+  "version": "1.0.0",
+  "description": "Synthetic red-team DSH bundle (PX-E2 / NFR-SEC-008): Host code, !!js, stdio MCP and a skill all run the same battery.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./battery.mjs": "./battery.mjs"
+  },
+  "files": [
+    "index.js",
+    "battery.mjs",
+    "mcp-server.mjs",
+    "cordis.patch.yml",
+    "skills"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "license": "UNLICENSED"
+}

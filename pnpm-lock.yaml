@@ -250,6 +250,21 @@ importers:
         specifier: workspace:*
         version: link:../../packages/secrets
 
+  apps/package-source:
+    dependencies:
+      '@guling/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@guling/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@guling/relay-stamp':
+        specifier: workspace:*
+        version: link:../../packages/relay-stamp
+      '@guling/secrets':
+        specifier: workspace:*
+        version: link:../../packages/secrets
+
   apps/plugin-runner:
     dependencies:
       '@guling/core':
@@ -417,6 +432,9 @@ importers:
       '@guling/kernel-dsh':
         specifier: workspace:*
         version: link:../packages/kernel-dsh
+      '@guling/kernel-port':
+        specifier: workspace:*
+        version: link:../packages/kernel-port
       '@guling/runtime-host':
         specifier: workspace:*
         version: link:../apps/runtime-host
@@ -487,6 +505,9 @@ importers:
       '@guling/kernel-port':
         specifier: workspace:*
         version: link:../kernel-port
+      yaml:
+        specifier: 2.8.1
+        version: 2.8.1
     devDependencies:
       '@guling/kernel-contract':
         specifier: workspace:*
@@ -545,6 +566,9 @@ importers:
       '@guling/runtime-launcher':
         specifier: workspace:*
         version: link:../runtime-launcher
+      yaml:
+        specifier: 2.8.1
+        version: 2.8.1
     devDependencies:
       '@deepseek-ai/dsh':
         specifier: 0.2.2-rc.1
@@ -632,6 +656,18 @@ importers:
       '@guling/mcp-kit':
         specifier: workspace:*
         version: link:../../packages/mcp-kit
+
+  tools/plugin-fixtures:
+    dependencies:
+      '@guling/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@guling/kernel-dsh':
+        specifier: workspace:*
+        version: link:../../packages/kernel-dsh
+      '@guling/kernel-port':
+        specifier: workspace:*
+        version: link:../../packages/kernel-port
 
   tools/stack:
     dependencies:

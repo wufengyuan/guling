@@ -47,6 +47,8 @@ export interface ServerDeps {
   /** Connector plugins (spec 038). */
   plugins: PluginService;
   approvals: ApprovalService;
+  /** Spec 040 AC10: overdue kernel permission rows are expired at startup and every minute (security re-review N2). */
+  kernelPermissions?: { sweepOverdue(limit?: number): Promise<number> };
   console: ConsoleService;
   credentials: CredentialService;
   instructions: InstructionService;
@@ -65,6 +67,11 @@ export interface ServerDeps {
       clearTurnMarkers(): Promise<number>;
       /** Every 60 s: idle stops, pending compositions, and retention cleanup of instance data (design 2, 9). */
       maintain(): Promise<void>;
+      /** Spec 040: the newest preparation record, whether a pending composition would rebuild, the space's executable-plugin members. */
+      lastPreparation?(tenantId: string, instanceId: string): Promise<{ at: Date; outcome: string; failureCode: string | null; durationMs: number | null; rebuilt: boolean; rebuildReason: string | null; quarantineDir: string | null } | undefined>;
+      pendingRebuild?(tenantId: string, instanceId: string): Promise<boolean>;
+      executablePluginMembers?(tenantId: string, spaceId: string): Promise<number | undefined>;
+      skillCacheMs?: number;
     };
   };
   /** Verifies the data plane's internal service tokens (spec 010, ADR-0018). */

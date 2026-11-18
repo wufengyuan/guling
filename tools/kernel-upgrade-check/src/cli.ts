@@ -48,8 +48,8 @@ if (dialect === undefined) {
 }
 const profile = KernelProfile.parse({ modelGateway: { baseUrl: 'http://127.0.0.1:9/v1', apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'm' }], defaultModel: 'm' } });
 const patches = compilePatches(dialect, profile);
-const prodRows = composedRows(productionBin, patches, join(workDir, 'dump-prod'));
-const candRows = composedRows(candidateBin, patches, join(workDir, 'dump-cand'));
+const prodRows = composedRows(productionBin, patches, join(workDir, 'dump-prod'), dialectFor(matrix.production) ?? dialect);
+const candRows = composedRows(candidateBin, patches, join(workDir, 'dump-cand'), dialect);
 const diff = diffRows(prodRows, candRows, dialect.disabledRows);
 
 // 4. contract suite on the candidate

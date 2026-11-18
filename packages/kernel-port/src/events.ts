@@ -32,7 +32,10 @@ export const HarnessEvent = z.discriminatedUnion('type', [
     type: z.literal('permission.requested'),
     ...base,
     title: z.string(),
-    decision: z.enum(['rejected', 'cancelled']),
+    decision: z.enum(['rejected', 'cancelled', 'allowed']),
+    /** Why the driver decided without (or against) the handler: uncorrelated, ambiguous, input-changed, no-allow-option, handler-error. */
+    reason: z.string().optional(),
+    toolCallId: z.string().optional(),
   }),
   z.object({ type: z.literal('instance.exited'), sessionId: z.literal('*'), code: z.number().nullable(), signal: z.string().nullable() }),
   z.object({ type: z.literal('kernel.unknown'), sessionId: z.string(), kind: z.string(), raw: z.unknown() }),

@@ -1,0 +1,3 @@
+- insert:
+    - id: fx-client-and-commands
+      name: '@guling-fixture/client-and-commands'

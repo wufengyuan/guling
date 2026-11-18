@@ -33,6 +33,10 @@ describe('REQ-KER-001 内核契约', () => {
         subagentsInheritSessionTools: false,
         instructionFiles: true,
         healthCheck: false,
+        personalComposition: false,
+        profilePreparation: 'none',
+        externalProfileDir: 'none',
+        permissionForwarding: false,
       }),
     ).toEqual(['perSessionModel']);
   });

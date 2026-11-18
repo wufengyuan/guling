@@ -55,7 +55,8 @@ describe('REQ-KER-005 / REQ-KER-009 preset 不产生 patch（规格 036 AC4）',
       expect({ ...plan(profile), files: [] }, d.id).toEqual({ ...plan(withPresets), files: [] });
     }
     // The compiler has no preset parameter at all (no patch path for presets).
-    expect(compilePatches.length).toBe(2);
+    // (dialect, profile, composition): the composition is the space/member policy (spec 040), never a preset.
+    expect(compilePatches.length).toBe(3);
   });
 
   it('REQ-KER-009 方言的指令预算等于安全层 agent-instructions.maxBytes（同一常量）', () => {

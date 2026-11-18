@@ -1,5 +1,5 @@
 import type * as acp from '@agentclientprotocol/sdk';
-import type { HarnessEvent, KernelCapabilities, KernelProfile, StopReason, ToolMount } from '@guling/kernel-port';
+import type { CompositionPolicy, HarnessEvent, InstanceComposition, KernelCapabilities, KernelProfile, KernelRow, StopReason, ToolMount } from '@guling/kernel-port';
 
 /** A raw ACP session notification as received from DSH. */
 export interface RawNotification {
@@ -60,6 +60,49 @@ export interface DshDialect {
   instructionDropOrder: 'broadest-first';
   /** Rows disabled by the security layer. */
   disabledRows: readonly string[];
+  /**
+   * ADR-0045 personal capability set (spec 040 AC1): rows the personal layer enables (`disabled: false`, PX-E7), the nine
+   * built-in command and file tool rows a space can switch off ("本地工具"), and rows that stay disabled. Contract tests
+   * assert `personalRows ∪ personalDisabledRows ⊇ disabledRows`.
+   */
+  personalRows: readonly string[];
+  localToolRows: readonly string[];
+  personalDisabledRows: readonly string[];
+  /** Kept across restarts under a personal composition (HOME, DSH_AGENTS_HOME and DSH_HOME, user decision). */
+  personalStateDirs: readonly string[];
+  /** Personal layer: always the LAST patch of a personal composition (not a security boundary there, ADR-0045). */
+  personalLayer(profile: KernelProfile, composition: InstanceComposition): PatchEntry[];
+  /** Profile preparation through `dsh plugin` (ADR-0045 "profile 准备"); spec 040 T001 E9 / E2. */
+  profilePreparation: {
+    addArgs(spec: string, registryUrl: string): string[];
+    /** Documented command that initialises an empty profile (T001 E9: `--dump-config` does). */
+    bootstrapArgs: readonly string[] | undefined;
+    verifyArgs(patchPaths: string[]): string[];
+    layout: {
+      profileDir: string;
+      readOnlyEntries: readonly { name: string; kind: 'file' | 'dir' }[];
+      emptyProfileEntries: readonly string[];
+      homePatch: string;
+    };
+    skillRoots: { dshHome: string; agentsHome: string };
+    /** Parses the verify command's stdout into the full row list (`--dump-config`'s format; kernel review L1). */
+    parseRowList(stdout: string): KernelRow[];
+    /**
+     * What the kernel reads from a workspace (kernel review M1): project-level names quarantined on rebuild (AC8) and the
+     * project skill directories it indexes (`flatMarkdown`: loose `*.md` files count as skills there). Handed to the
+     * workspace sandbox through the image (`WSOPS_SHAPE`, pinned by runtime-images.test.ts).
+     */
+    workspace: { quarantineNames: readonly string[]; projectSkillDirs: readonly { path: readonly string[]; flatMarkdown?: boolean }[] };
+    baseRows: Readonly<Record<CompositionPolicy, readonly KernelRow[]>>;
+  };
+  /** Native permission requests (ADR-0045 "内核权限请求"). */
+  permission: {
+    /** Option kinds "allow once" may select; nothing else is ever selected as an allow. */
+    allowOptionKinds: readonly string[];
+    pluginManagerTools: readonly string[];
+    /** Tool name from the correlated tool_call notification (its title for DSH's built-in tools). */
+    toolName(toolCall: { title?: unknown; kind?: unknown; rawInput?: unknown }): string;
+  };
   /** Rows reviewed and deliberately left enabled (kernel:check stops flagging them as new). */
   reviewedRows: readonly string[];
   /** Packages that must not be active in a space instance (absent or disabled). */

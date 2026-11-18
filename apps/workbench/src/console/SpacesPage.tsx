@@ -1,9 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Drawer, Form, Input, InputNumber, Radio, Select, Space, Switch, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Checkbox, Drawer, Form, Input, InputNumber, Radio, Select, Space, Switch, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { ApiError } from '../api/client.ts';
 import { admin, type Space as SpaceDto, type SpaceConfig } from '../api/admin.ts';
 import { ROLE_TEXT, STATUS_TEXT, attempt } from './shared.tsx';
+import { zh } from '../i18n/zh.ts';
 
 /** Spec 007 AC4: versioned configuration; a stale revision is a 409 that asks for a refresh. */
 export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWrite: boolean }) {
@@ -16,8 +17,9 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
   if (current.isError) return <Alert type="error" showIcon title={current.error instanceof ApiError ? current.error.message : String(current.error)} data-testid="config-error" />;
   if (!current.data) return null;
   const { revision, kernelVersion, config } = current.data;
+  const executableMembers = (current.data as { executablePluginMembers?: number }).executablePluginMembers;
   const modelOptions = [{ value: '', label: '（未设置）' }, ...(models.data ?? []).map((m) => ({ value: m.name, label: `${m.name}（${m.backend}${m.egress ? '，出域' : ''}）` }))];
-  const save = async (v: { orchestrator?: string; executor?: string; toolAllowlist: string; defaultScope: 'own' | 'space'; defaultPurpose: SpaceConfig['defaultPurpose']; breakGlassMaxMinutes?: number | null; grantRequestsAllowed?: boolean }) => {
+  const save = async (v: { orchestrator?: string; executor?: string; toolAllowlist: string; defaultScope: 'own' | 'space'; defaultPurpose: SpaceConfig['defaultPurpose']; breakGlassMaxMinutes?: number | null; grantRequestsAllowed?: boolean; localTools?: boolean }) => {
     const toolAllowlist: Record<string, string[]> = {};
     const bad: string[] = [];
     for (const line of (v.toolAllowlist ?? '').split('\n')) {
@@ -42,6 +44,7 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
       defaultPurpose: v.defaultPurpose,
       breakGlassMaxMinutes: v.breakGlassMaxMinutes ?? 0,
       grantRequestsAllowed: v.grantRequestsAllowed === true,
+      localTools: v.localTools !== false,
     };
     setConflict(false);
     setRefused(undefined);
@@ -88,6 +91,7 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
           defaultPurpose: config.defaultPurpose,
           breakGlassMaxMinutes: config.breakGlassMaxMinutes ?? 0,
           grantRequestsAllowed: config.grantRequestsAllowed ?? false,
+          localTools: config.localTools ?? true,
         }}
         onFinish={(v) => void save(v as never)}
       >
@@ -111,6 +115,11 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
         <Form.Item label="允许其他空间成员申请临时授权" name="grantRequestsAllowed" valuePropName="checked" extra="关闭时本空间不出现在可申请列表中，申请一律不受理">
           <Switch aria-label="允许其他空间成员申请临时授权" />
         </Form.Item>
+        {/* Spec 040 AC2: the scope of the switch is stated next to it. */}
+        <Form.Item name="localTools" valuePropName="checked" extra={zh.localTools.scope}>
+          <Checkbox aria-label={zh.localTools.label}>{zh.localTools.label}</Checkbox>
+        </Form.Item>
+        {config.localTools === false && (executableMembers ?? 0) > 0 ? <Alert type="info" showIcon title={zh.localTools.executableMembers(executableMembers!)} style={{ marginBottom: 12 }} data-testid="executable-members" /> : null}
         <Form.Item label="紧急访问时长上限（分钟，0–240；0 表示不允许）" name="breakGlassMaxMinutes" extra="大于 0 时租户内须有状态正常的审计员；调低即时生效">
           <InputNumber min={0} max={240} precision={0} />
         </Form.Item>

@@ -7,6 +7,7 @@ import { listFiles } from './files.ts';
 import { checkAdrIndex, checkTrace } from './trace.ts';
 import { unclassifiedColumns } from './migrations.ts';
 import { missingTestRefs } from './test-refs.ts';
+import { dshPluginCommandOutsideDialects } from './dsh-internals.ts';
 import { loadMigrations, migrationsHash } from '@guling/db';
 import { parse as parseYaml } from 'yaml';
 
@@ -58,6 +59,12 @@ for (const file of listFiles(resolve(root, 'docs/04-api'), ['.yaml', '.yml'])) {
 const testFiles = ['apps', 'packages', 'e2e', 'tools'].flatMap((d) => listFiles(resolve(root, d), ['.ts'])).filter((f) => f.endsWith('.test.ts') && !f.includes('/node_modules/'));
 const redteam = testFiles.filter((f) => f.includes('/e2e/personal/'));
 errors.push(...missingTestRefs(redteam.map((f) => ({ file: f.replace(root + '/', ''), source: readFileSync(f, 'utf8') })), testFiles.map((f) => readFileSync(f, 'utf8'))));
+
+// 7. Spec 040 T019: the `dsh plugin` command line is spelled only in the kernel-dsh dialects (ADR-0045).
+const sources = ['apps', 'packages', 'tools'].flatMap((d) => listFiles(resolve(root, d), ['.ts', '.tsx'])).filter((f) => !f.includes('/node_modules/') && !f.includes('/generated/'));
+for (const p of dshPluginCommandOutsideDialects(sources.map((f) => ({ file: f.replace(root + '/', ''), source: readFileSync(f, 'utf8') })))) {
+  errors.push(`内核边界 ${p.file}:${p.line}：dsh plugin 命令只能写在 packages/kernel-dsh/src/dialects 中 → ${p.text}`);
+}
 
 for (const e of errors) console.error(e);
 if (errors.length > 0) {

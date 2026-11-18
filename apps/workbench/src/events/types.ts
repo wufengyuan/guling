@@ -14,6 +14,10 @@ export const EVENT_TYPES = [
   'turn.failed',
   'usage',
   'permission.requested',
+  'permission.decided',
+  'instance.rebuilt',
+  'workspace.quarantined',
+  'instance.preparing',
   'kernel.unknown',
   'pep.decision',
   'session.interrupted',
@@ -43,14 +47,18 @@ export interface Payloads {
   'turn.end': { stopReason: 'end_turn' | 'cancelled' | 'max_tokens' | 'refusal' | 'error' };
   'turn.failed': { message?: string };
   usage: { used?: number; size?: number };
-  'permission.requested': { title?: string; decision?: 'rejected' | 'cancelled' };
+  'permission.requested': { title?: string; decision?: 'rejected' | 'cancelled'; approvalId?: string; toolName?: string; summary?: string; reportedBy?: 'instance'; expiresAt?: string };
+  'permission.decided': { approvalId?: string; result: 'allow-once' | 'reject'; by: string };
+  'instance.rebuilt': { reason: string; quarantineDir?: string | null; message: string };
+  'workspace.quarantined': { dir: string; moved: number; gitConfigs?: number; fallbackDirs?: number };
+  'instance.preparing': { phase: string; step?: number; total?: number };
   'kernel.unknown': { kind?: string; raw?: unknown };
   'pep.decision': { tool: string; decision: 'allow' | 'redact' | 'deny' | 'needs_approval'; reason: string; redacted?: number; approvalId?: string; breakGlass?: boolean };
   'session.interrupted': { reason?: string };
   'session.recovering': { reason?: string };
   'session.recovered': { reason?: string };
   'session.closed': { reason?: string };
-  'approval.requested': { approvalId: string; kind: 'question' | 'write'; title: string; question: string; options?: string[]; expiresAt: string };
+  'approval.requested': { approvalId: string; kind: 'question' | 'write' | 'kernel-permission'; title: string; question: string; options?: string[]; expiresAt: string };
   'approval.resolved': { approvalId: string; status: ApprovalOutcome; answer?: string; delivered: boolean };
   'break-glass.started': { breakGlassId: string; expiresAt: string };
   'break-glass.ended': { breakGlassId: string; reason: 'user' | 'expired' | 'session-closed' | 'disabled' | 'cap-lowered' };

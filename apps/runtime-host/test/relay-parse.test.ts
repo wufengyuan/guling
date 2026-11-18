@@ -96,3 +96,34 @@ describe('REQ-EGR-005 中继报文规则（规格 039 AC4）', () => {
     expect(parseRequest(Buffer.from('GET /v1/models HTTP/1.1\r\nHost: a\r\n'))).toBeUndefined();
   });
 });
+
+describe('REQ-EGR-005 pkg 上游的注册表路径（规格 040 AC4）', () => {
+  it('REQ-EGR-005 pkg 上游只放行注册表形式的 GET 且不转发凭据头', async () => {
+    const { matchPkg } = await import('../src/relay/upstreams.ts');
+    expect(matchPkg('GET', '/@guling-fixture%2Fhost-tool')).toEqual({ kind: 'metadata', name: '@guling-fixture/host-tool' });
+    expect(matchPkg('GET', '/@guling-fixture%2fhost-tool')).toEqual({ kind: 'metadata', name: '@guling-fixture/host-tool' });
+    expect(matchPkg('GET', '/zod')).toEqual({ kind: 'metadata', name: 'zod' });
+    expect(matchPkg('GET', '/@guling-fixture/host-tool/-/host-tool-1.0.0.tgz')).toEqual({ kind: 'tarball', name: '@guling-fixture/host-tool', version: '1.0.0' });
+    expect(matchPkg('GET', '/zod/-/zod-4.1.12.tgz')).toEqual({ kind: 'tarball', name: 'zod', version: '4.1.12' });
+    expect(matchPkg('GET', '/a/-/a-1.0.0-rc.1.tgz')).toEqual({ kind: 'tarball', name: 'a', version: '1.0.0-rc.1' });
+    for (const bad of [
+      '/zod/-/other-4.1.12.tgz', // base name differs from the package name
+      '/@s/a/-/b-1.0.0.tgz',
+      '/-/zod-1.0.0.tgz', // non-default tarball form
+      '/zod/-/zod-latest.tgz',
+      '/Zod',
+      '/@s%2Fa%2Fb',
+      '/@s%41a',
+      '/zod?write=1',
+      '/zod/../admin',
+      '/@s/a', // scoped metadata must use %2f
+      '/zod/1.0.0',
+      '/',
+    ]) expect(matchPkg('GET', bad), bad).toBeUndefined();
+    for (const m of ['POST', 'PUT', 'DELETE', 'HEAD']) expect(matchPkg(m, '/zod')).toBeUndefined();
+    // Framing: %2f / %2F right after the scope is the only escape; every other percent-encoding is refused.
+    expect(() => checkTarget('/@s%2Fa', true)).not.toThrow();
+    for (const t of ['/@s%2Fa', '/z%6fd', '/@s%2Fa%2F']) expect(() => checkTarget(t), t).toThrow(FramingError);
+    for (const t of ['/z%6fd', '/@s%2Fa%2F', '/@s%252Fa', '/a%2Fb']) expect(() => checkTarget(t, true), t).toThrow(FramingError);
+  });
+});

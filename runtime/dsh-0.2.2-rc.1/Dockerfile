@@ -53,26 +53,30 @@ CMD ["node", "/app/apps/runtime-host/src/main.ts"]
 # ── 个人宿主（规格 039 第 4 节，ADR-0044）：pnpm stack:up 以 --target personal 构建 ─────────────────────────────────────
 FROM ${GVISOR_IMAGE} AS gvisor
 
-# 沙箱内工具：bubblewrap（Debian bookworm 固定版本）与 pnpm（精确版本，按 npm 完整性值 SHA-512 核对）。
+# 沙箱内工具：bubblewrap（Debian bookworm 固定版本）与 pnpm。规格 040 T001 第 0 条：pnpm 12 的 npm 包只是首次运行时联网
+# 下载原生二进制的占位入口；这里直接取 `@pnpm/exe.linux-<arch>@12.11.2`（按 npm 完整性值 SHA-512 核对）中的原生二进制。
 FROM ${NODE_IMAGE} AS sbxtools
+ARG TARGETARCH
 ARG NPM_REGISTRY=https://registry.npmmirror.com
-ENV PNPM_TGZ=${NPM_REGISTRY}/pnpm/-/pnpm-12.11.2.tgz \
-    PNPM_INTEGRITY=sha512-JaUWUqGWeFr18ovabf6NxYLr76SsHRgCIc4TkCMcX7dmN4IupLbkYzznSs3LCnf3Ja8RutOBd/3t2u6BipVcuQ==
+ENV PNPM_INTEGRITY_arm64=sha512-6e8ZAQUwFXAWHHHv5FesWqf/kEK04wuitBv5f/gxzkC0DiBfaixr+f+6JQede8SF4Ji5LcMwVFJbzAtffpWxEg== \
+    PNPM_INTEGRITY_amd64=sha512-FK7QKe24AYgppJwO3mpooYptduuvIGqKJPi5ac7MdnWkjUy46JBfYhCW0grnkWKC8YOf0x+vGviuQqJEj3SpQQ==
 RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap=0.8.0-2+deb12u1 && rm -rf /var/lib/apt/lists/* \
- && node -e "const c=require('crypto'),f=require('fs');fetch(process.env.PNPM_TGZ).then(r=>r.arrayBuffer()).then(a=>{const b=Buffer.from(a);if('sha512-'+c.createHash('sha512').update(b).digest('base64')!==process.env.PNPM_INTEGRITY){console.error('pnpm integrity mismatch');process.exit(1)}f.writeFileSync('/pnpm.tgz',b)})" \
- && mkdir -p /opt/pnpm && tar -xzf /pnpm.tgz -C /opt/pnpm --strip-components=1 --no-same-owner && rm /pnpm.tgz
+ && A=$( [ "$TARGETARCH" = amd64 ] && echo x64 || echo arm64 ) \
+ && PNPM_TGZ="${NPM_REGISTRY}/@pnpm/exe.linux-${A}/-/exe.linux-${A}-12.11.2.tgz" PNPM_INTEGRITY="$(eval echo \$PNPM_INTEGRITY_${TARGETARCH})" node -e "const c=require('crypto'),f=require('fs');fetch(process.env.PNPM_TGZ).then(r=>r.arrayBuffer()).then(a=>{const b=Buffer.from(a);if(!process.env.PNPM_INTEGRITY||'sha512-'+c.createHash('sha512').update(b).digest('base64')!==process.env.PNPM_INTEGRITY){console.error('pnpm integrity mismatch');process.exit(1)}f.writeFileSync('/pnpm.tgz',b)})" \
+ && mkdir -p /opt/pnpm-exe && tar -xzf /pnpm.tgz -C /opt/pnpm-exe --strip-components=1 --no-same-owner && rm /pnpm.tgz \
+ && /opt/pnpm-exe/pnpm --version | grep -qx '12.11.2'
 
 # 专用只读沙箱根：DSH 运行时阶段的文件系统，去掉 /app、实例目录与工作区，去掉全部 setuid / setgid 位。
 FROM ${NODE_IMAGE} AS sbxroot
 COPY --from=runtime / /opt/sbxroot/
 COPY --from=sbxtools /usr/bin/bwrap /opt/sbxroot/usr/bin/bwrap
-COPY --from=sbxtools /opt/pnpm /opt/sbxroot/opt/pnpm
-COPY apps/runtime-host/sandbox/forwarder.ts /opt/sbxroot/opt/guling/forwarder.ts
+COPY --from=sbxtools /opt/pnpm-exe/pnpm /opt/sbxroot/usr/local/bin/pnpm
+COPY apps/runtime-host/sandbox/forwarder.ts apps/runtime-host/sandbox/prep-runner.ts apps/runtime-host/sandbox/wsops.ts /opt/sbxroot/opt/guling/
 RUN set -eu; R=/opt/sbxroot; \
   rm -rf "$R/app" "$R/var/lib/guling" "$R/data" "$R/etc/ssl/private"; \
-  printf '#!/bin/sh\nexec node /opt/pnpm/bin/pnpm.cjs "$@"\n' > "$R/usr/local/bin/pnpm"; chmod 0755 "$R/usr/local/bin/pnpm"; \
-  mkdir -p "$R/inst/dsh-home" "$R/inst/home" "$R/inst/agents-home" "$R/inst/launch" "$R/inst/profile" "$R/run/up" "$R/data/ws"; \
-  chmod 0644 "$R/opt/guling/forwarder.ts"; \
+  chmod 0755 "$R/usr/local/bin/pnpm"; \
+  mkdir -p "$R/inst/dsh-home" "$R/inst/home" "$R/inst/agents-home" "$R/inst/launch" "$R/inst/profile" "$R/run/up" "$R/data/ws" "$R/ws" "$R/presets" "$R/roots/dsh-home" "$R/roots/agents-home"; \
+  chmod 0644 "$R/opt/guling/forwarder.ts" "$R/opt/guling/prep-runner.ts" "$R/opt/guling/wsops.ts"; \
   find "$R" -xdev \( -perm -4000 -o -perm -2000 \) -type f -exec chmod ug-s {} +; \
   test -z "$(find "$R" -xdev -perm /6000 -type f)"; \
   test ! -e "$R/app" && test ! -e "$R/usr/local/bin/runsc" && test ! -e "$R/usr/local/bin/gvisor-bin"; \
@@ -98,8 +102,12 @@ RUN node -e "const l=require('/opt/gvisor.lock.json');const b=require('/opt/gvis
  && cd /usr/local/bin && sha512sum -c --strict --quiet /opt/gvisor.sums && [ "$(find runsc gvisor-bin -type f | wc -l)" -eq "$(wc -l < /opt/gvisor.sums)" ] && cd / \
  && /usr/local/bin/runsc --version | head -n 1 | grep -qx "runsc version $(node -p "require('/opt/gvisor.lock.json').version")" \
  && test -z "$(find /opt/sbxroot -xdev -perm /6000 -type f)"
+# Spec 040 design 4.2: the fixed preparation / verify command shapes of this DSH (from the dialect; the launcher accepts
+# nothing else). kernel-dsh's runtime-images test compares them with the dialect.
 ENV HOST_CLASS=personal \
-    SANDBOX_ROOTFS=/opt/sbxroot
+    SANDBOX_ROOTFS=/opt/sbxroot \
+    PREP_SHAPE='{"profileDir":"profiles/acp","entries":[{"name":"package.json","kind":"file"},{"name":"cordis.patch.yml","kind":"file"},{"name":"pnpm-lock.yaml","kind":"file"},{"name":"pnpm-workspace.yaml","kind":"file"},{"name":"node_modules","kind":"dir"}],"homePatch":"cordis.patch.yml","add":["plugin","--profile","acp","add","{pkg}","--registry=http://127.0.0.1:18082/","--ignore-scripts"],"bootstrap":["--profile","acp","--dump-config"],"verify":["--profile","acp","{patches}","--dump-config"],"patchFlag":"--patch","extraEnv":["npm_config_update_notifier"]}' \
+    WSOPS_SHAPE='{"quarantineNames":[".agents",".dsh","AGENTS.md",".guling-root",".npmrc",".pnpmfile.cjs",".yarnrc.yml",".envrc"],"projectSkillDirs":[{"path":[".agents","skills"]},{"path":[".dsh","skills"],"flatMarkdown":true},{"path":[".dsh","skills"]}],"dshHomeSkills":"skills","agentsHomeSkills":"skills"}'
 USER 0:0
 HEALTHCHECK --interval=5s --timeout=3s --retries=40 CMD ["node", "-e", "fetch('http://127.0.0.1:7070/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 CMD ["node", "/app/apps/runtime-host/src/launcher/main.ts"]

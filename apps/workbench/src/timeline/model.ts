@@ -161,7 +161,8 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
       }
       case 'permission.requested': {
         const turn = current();
-        if (turn) turn.steps.push({ kind: 'permission', title: e.title ?? '', at: e.at });
+        // Spec 040 AC10: a forwarded request shows its tool and the instance-reported summary.
+        if (turn) turn.steps.push({ kind: 'permission', title: e.toolName !== undefined ? `${e.toolName}（由实例报告）：${e.summary ?? ''}` : (e.title ?? ''), at: e.at });
         break;
       }
       case 'approval.requested': {
@@ -202,6 +203,15 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
         t.notices.push({ seq: e.seq, type: e.type, text: e.reason ?? (e.type === 'session.closed' ? '会话已关闭' : '会话已中断'), at: e.at });
         t.ended = true;
         for (const turn of t.turns) turn.done = true;
+        break;
+      // Spec 040: instance-level notices (rebuild and quarantine shown; decisions and preparation progress in the record only).
+      case 'instance.rebuilt':
+        t.notices.push({ seq: e.seq, type: e.type, text: `${e.message}${e.quarantineDir ? `（${e.quarantineDir}）` : ''}`, at: e.at });
+        break;
+      case 'workspace.quarantined':
+      case 'permission.decided':
+      case 'instance.preparing':
+        t.hidden.push({ seq: e.seq, type: e.type, at: e.at });
         break;
       case 'kernel.unknown':
         t.hidden.push({ seq: e.seq, type: e.kind ? `kernel.unknown（${e.kind}）` : 'kernel.unknown', at: e.at });

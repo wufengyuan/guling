@@ -1,5 +1,5 @@
 // Session proxy (spec 003 AC4–AC7): ownership, per-session queue, credentials, kernel event persistence.
-import type { HarnessEvent, KernelDriver, KernelProfile, ToolMount } from '@guling/kernel-port';
+import type { HarnessEvent, KernelDriver, KernelPermissionRequest, KernelProfile, ToolMount } from '@guling/kernel-port';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { authorize, holdsPresetAuthor, type Principal } from './authz.ts';
 import type { Clock } from './clock.ts';
@@ -15,6 +15,8 @@ import type { TenancyService } from './tenancy.ts';
 import { sensitiveFindings, type WorkspaceService } from './workspace.ts';
 import type { HostInstructionFs } from './host-instruction-fs.ts';
 import type { ExecutableContentSource, InstructionFile } from './personal-instances.ts';
+import type { EffectivePluginSetSource } from './dsh-plugins/effective-set.ts';
+import { assertPluginsSupported, compositionPolicyFor } from './dsh-plugins/preparation.ts';
 
 /** Spec 039 design 9: interactive sessions on personal instances. */
 export interface PersonalSessionConfig {
@@ -23,7 +25,16 @@ export interface PersonalSessionConfig {
   executable: ExecutableContentSource;
   /** `GET /internal/v1/spaces/{id}/data-profile` (asked only with executable content); any failure counts as involved. */
   involvesPatientData?(tenantId: string, spaceId: string): Promise<boolean>;
-  turns: { begin(tenantId: string, sessionId: string): Promise<void>; end(tenantId: string, sessionId: string, instanceId: string): Promise<void> };
+  turns: { begin(tenantId: string, sessionId: string): Promise<void>; end(tenantId: string, sessionId: string, instanceId: string): Promise<void>; seen?(tenantId: string, sessionId: string): Promise<void> };
+  /** Spec 040: the effective plugin set (production default: none), the space's "本地工具" switch, the permission service. */
+  plugins?: EffectivePluginSetSource;
+  localTools?(tenantId: string, spaceId: string): Promise<boolean>;
+  /** `KernelPermissionService` (kernel-permissions.ts), structurally: no import cycle through approvals. */
+  kernelPermissions?: {
+    handle(target: { tenantId: string; sessionId: string; spaceId: string; memberId: string; instanceClass: 'personal'; turnDeadline?: Date }, request: KernelPermissionRequest, tools: { pluginManager: readonly string[] }, signal: AbortSignal): Promise<'allow-once' | 'reject'>;
+  };
+  /** server refreshes turn_seen_at this often during a turn (60 s; tests shorten it). */
+  turnSeenIntervalMs?: number;
   /** 30 minutes (design 9). */
   turnTimeoutMs?: number;
   /** Delay between attempts to clear a turn marker (tests shorten it). */
@@ -226,6 +237,9 @@ const EARLY_TTL_MS = 30_000;
 /** Longer than the worst in-place recovery (backoff 1+4+16 s plus 3 × 20 s attempts). */
 export const RECOVERY_DEADLINE_MS = 120_000;
 const PERMISSION_AUDIT_WINDOW_MS = 60_000;
+/** Skill names and descriptions as the member sees them (spec 040 AC12): control, bidi and zero-width characters removed. */
+// eslint-disable-next-line no-control-regex -- the control characters are what this removes
+const cleanText = (t: unknown, max: number) => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '').slice(0, max);
 const EARLY_MAX_EVENTS = 64;
 const EARLY_MAX_SESSIONS = 256;
 
@@ -253,6 +267,8 @@ export class SessionService {
   private readonly tx: Transactor;
   private sweeper: ReturnType<typeof setInterval> | undefined;
   private readonly permissionWindows = new Map<string, { since: number; suppressed: number }>();
+  /** Spec 040 AC10: the end of each running personal turn (permission waits never outlive it). */
+  private readonly turnDeadlines = new Map<string, Date>();
   private readonly endedListeners: ((tenantId: string, sessionId: string) => Promise<void> | void)[] = [];
   private breakGlass: SessionBreakGlass | undefined;
   private presets: PresetSessionResolver | undefined;
@@ -395,6 +411,9 @@ export class SessionService {
 
   /** Resumes every active session of a restarted instance; one failure interrupts that session only. */
   private async onRecovered(tenantId: string, instanceId: string, driver: KernelDriver): Promise<void> {
+    const cfg = this.config.personal;
+    const live = typeof cfg === 'object' ? this.pool.personalLive(tenantId).find((r) => r.id === instanceId) : undefined;
+    if (typeof cfg === 'object' && live !== undefined) this.attachPermissionHandler(cfg, instanceId, driver, live.kernelVersion);
     try {
       await this.resumeAll(tenantId, instanceId, driver);
     } catch (error) {
@@ -446,11 +465,17 @@ export class SessionService {
     const personalCfg = typeof this.config.personal === 'object' && this.pool.instanceClassOf(s.instanceId) === 'personal' ? this.config.personal : undefined;
     const personalWs = personalCfg?.workspace();
     const workspaceSvc = personalWs?.workspace ?? this.workspace;
+    let personalExtra: InstructionFile[] = [];
     if (s.presetKind !== null && s.presetKind !== undefined) {
       // Spec 036 AC5: the merged file under (member, preset_hash) must match; a missing one is re-rendered only when it
       // yields the same hash. Otherwise "preset 或空间说明已变化": the session is interrupted.
       const presets = this.presets;
-      const dir = s.presetHash && presets ? await workspaceSvc.recoverPresetSession(s.tenantId, s.spaceId, s.memberId, s.presetHash, () => presets.layerFor({ tenantId: s.tenantId, memberId: s.memberId, presetRevisionId: s.presetRevisionId ?? null, presetDraftId: s.presetDraftId ?? null }), profile.instructionRootMarker) : undefined;
+      // Spec 040 AC15: a personal preset session whose preset the running composition holds recovers from its own file.
+      const personalRecovered = personalCfg !== undefined && s.presetHash && presets !== undefined && this.pool.personalPresetsOf(s.instanceId).includes(s.presetHash.toString('hex').slice(0, 32))
+        ? await workspaceSvc.recoverPersonalPresetSession(s.tenantId, s.spaceId, s.memberId, s.purpose, s.presetHash, () => presets.layerFor({ tenantId: s.tenantId, memberId: s.memberId, presetRevisionId: s.presetRevisionId ?? null, presetDraftId: s.presetDraftId ?? null }), profile.instructionRootMarker)
+        : undefined;
+      if (personalRecovered !== undefined) personalExtra = [personalRecovered.file];
+      const dir = personalRecovered !== undefined ? personalRecovered.workingDirectory : s.presetHash && presets ? await workspaceSvc.recoverPresetSession(s.tenantId, s.spaceId, s.memberId, s.presetHash, () => presets.layerFor({ tenantId: s.tenantId, memberId: s.memberId, presetRevisionId: s.presetRevisionId ?? null, presetDraftId: s.presetDraftId ?? null }), profile.instructionRootMarker) : undefined;
       if (dir === undefined) {
         this.log({ level: 'warn', event: 'preset.recover-mismatch', tenantId: s.tenantId, sessionId: s.id });
         return false;
@@ -463,7 +488,7 @@ export class SessionService {
       });
       if (personalCfg !== undefined) workingDirectory = `${workingDirectory}/${s.purpose}`;
     }
-    if (personalWs !== undefined) await this.pool.pushPersonalInstructions(s.tenantId, s.instanceId, personalWs.fs.files());
+    if (personalWs !== undefined) await this.pool.pushPersonalInstructions(s.tenantId, s.instanceId, [...personalWs.fs.files(), ...personalExtra]);
     const credential = await this.credentials.issue({ tenantId: s.tenantId, memberId: s.memberId, spaceId: s.spaceId, sessionId: s.id, instanceId: s.instanceId, parentSessionId: null });
     await driver.resumeSession(s.kernelSessionId, { workingDirectory, toolMounts: this.mountsFor(s.instanceId, credential) });
     await this.tx.inTenant(s.tenantId, async () => {
@@ -543,7 +568,8 @@ export class SessionService {
   }
 
   private async persistKernelEvent(target: { tenantId: string; sessionId: string }, event: HarnessEvent, instanceId: string): Promise<void> {
-    if (event.type === 'permission.requested') await this.auditPermission(target, event.decision);
+    // An allowed native request is audited by KernelPermissionService (`kernel.permission-decided`); only refusals here.
+    if (event.type === 'permission.requested' && event.decision !== 'allowed') await this.auditPermission(target, event.decision);
     const { type, sessionId: kernelSessionId, ...payload } = event;
     await this.events.append(target.tenantId, target.sessionId, type, payload as Record<string, unknown>).catch((error: unknown) => this.eventLost(target, { instanceId, kernelSessionId }, type, error));
   }
@@ -636,6 +662,13 @@ export class SessionService {
     // Spec 039 design 3.4: personal instances get their instruction files through the host (no shared volume).
     const personalWs = personalCfg?.workspace();
     const workspace = personalWs?.workspace ?? this.workspace;
+    // Spec 040 AC15: the space's active presets are part of a personal instance's composition; the session's own preset
+    // file goes to the instance only when its RUNNING composition holds it (otherwise the 9.1 read-only directory).
+    let personalPresets: string[] | undefined;
+    let personalPreset: Awaited<ReturnType<WorkspaceService['preparePersonalPresetSession']>> | undefined;
+    if (personalCfg !== undefined && this.presets?.activeLayers !== undefined) {
+      personalPresets = await workspace.personalPresetHashes(p.tenantId, input.spaceId, p.memberId, await this.presets.activeLayers(p.tenantId, input.spaceId));
+    }
     if (plan !== undefined) {
       // Capabilities only, never a kernel version (NFR-UPG-001): instruction budget and per-session model.
       const caps = this.kernels.resolve(kernelVersion)?.adapter.capabilities;
@@ -647,6 +680,7 @@ export class SessionService {
       });
       workingDirectory = prepared.workingDirectory;
       presetHash = prepared.hash;
+      if (personalCfg !== undefined && plan.kind === 'published') personalPreset = await workspace.preparePersonalPresetSession(p.tenantId, input.spaceId, p.memberId, input.purpose, plan.layer, caps.instructionBudgetBytes, profile.instructionRootMarker);
       const orchestrator = plan.content.routes.orchestrator;
       if (orchestrator !== undefined && orchestrator !== profile.modelGateway.defaultModel) model = orchestrator;
     } else {
@@ -659,9 +693,14 @@ export class SessionService {
       if (personalCfg !== undefined) workingDirectory = `${workingDirectory}/${input.purpose}`;
     }
     // ADR-0043: draft trial sessions run on trial-pool instances only; spec 039: every other session on a personal one.
-    const { instanceId, driver } = personalCfg !== undefined
-      ? await this.acquirePersonal(personalCfg, p, input.spaceId, input.purpose, kernelVersion, profile, personalWs!.fs.files())
+    const acquired = personalCfg !== undefined
+      ? await this.acquirePersonal(personalCfg, p, input.spaceId, input.purpose, kernelVersion, profile, personalWs!.fs.files(), personalPresets, personalPreset === undefined ? undefined : { hash32: personalPreset.hash32, file: personalPreset.file })
       : await this.pool.acquire(p.tenantId, kernelVersion, profile, trial ? 'trial' : '');
+    const { instanceId, driver } = acquired;
+    if (personalPreset !== undefined && 'presetMounted' in acquired && acquired.presetMounted === true) {
+      workingDirectory = personalPreset.workingDirectory;
+      presetHash = personalPreset.hash;
+    }
     let record: SessionRecord | undefined;
     let kernelSessionId: string | undefined;
     try {
@@ -703,6 +742,9 @@ export class SessionService {
         await this.audit.record({ type: 'session.created', tenantId: p.tenantId, actor: p.memberId, target: sessionId, after: { spaceId: input.spaceId, purpose: input.purpose, ...presetAudit, ...pluginAudit } });
       });
       await this.events.append(p.tenantId, record.id, 'session.started', { purpose: input.purpose });
+      // Spec 040 AC7 / AC8: the start of this session rebuilt the instance — the member is told here (sessions that were
+      // open at the time get the same event through the pipeline's interruption).
+      if ('rebuilt' in acquired && acquired.rebuilt) await this.events.append(p.tenantId, record.id, 'instance.rebuilt', { reason: (acquired.rebuilt as { reason: string }).reason, quarantineDir: (acquired.rebuilt as { quarantineDir: string | null }).quarantineDir, message: '已隔离可能被插件改写的项目配置，请检查后自行恢复' });
       // Spec 039 AC7: the member sees that this session only uses in-domain models.
       if (personalCfg !== undefined && this.pool.personalLive(p.tenantId).find((r) => r.id === instanceId)?.domainOnly === true) await this.events.append(p.tenantId, record.id, 'session.domain-only', { domainOnly: true });
       await this.mapKernelSession(instanceId, kernelSessionId, { tenantId: p.tenantId, sessionId: record.id });
@@ -723,7 +765,7 @@ export class SessionService {
   }
 
   /** Spec 039 design 2 / 8: the domain-only flag (patient data ∧ executable content), then the personal pool. */
-  private async acquirePersonal(cfg: PersonalSessionConfig, p: Principal, spaceId: string, purpose: Purpose, kernelVersion: string, profile: KernelProfile, files: InstructionFile[]) {
+  private async acquirePersonal(cfg: PersonalSessionConfig, p: Principal, spaceId: string, purpose: Purpose, kernelVersion: string, profile: KernelProfile, files: InstructionFile[], presets?: string[], presetFile?: { hash32: string; file: InstructionFile }) {
     let executableContent = true;
     try {
       executableContent = await cfg.executable.executable(p.tenantId, p.memberId, spaceId, purpose);
@@ -733,7 +775,72 @@ export class SessionService {
     let involved = true;
     if (executableContent) involved = (await cfg.involvesPatientData?.(p.tenantId, spaceId).catch(() => true)) ?? true;
     const domainOnly = executableContent && involved;
-    return this.pool.acquirePersonal({ tenantId: p.tenantId, memberId: p.memberId, spaceId, purpose, kernelVersion, profile, domainOnly, executableContent, files });
+    // Spec 040 AC1 / AC2 / AC13: composition policy from the kernel's capabilities and the space switch, the effective set
+    // (a source error refuses the session, never an empty set).
+    const adapter = this.kernels.resolve(kernelVersion, 'personal')?.adapter ?? this.kernels.resolve(kernelVersion)?.adapter;
+    const localTools = (await cfg.localTools?.(p.tenantId, spaceId)) ?? true;
+    const plugins = (await cfg.plugins?.resolve(p.tenantId, p.memberId, spaceId, purpose)) ?? [];
+    if (adapter !== undefined) assertPluginsSupported(adapter.capabilities, plugins);
+    const capabilityPolicy = adapter === undefined ? 'baseline' : compositionPolicyFor(adapter.capabilities, localTools);
+    const acquired = await this.pool.acquirePersonal({ tenantId: p.tenantId, memberId: p.memberId, spaceId, purpose, kernelVersion, profile, domainOnly, executableContent, files, capabilityPolicy, plugins, localTools, ...(presets !== undefined ? { presets } : {}), ...(presetFile !== undefined ? { presetFile } : {}) });
+    this.attachPermissionHandler(cfg, acquired.instanceId, acquired.driver, kernelVersion);
+    return acquired;
+  }
+
+  /** Spec 040 AC10: native permission requests of a personal instance go to the session's member (once per driver). */
+  private readonly permissionDrivers = new WeakSet<KernelDriver>();
+  private attachPermissionHandler(cfg: PersonalSessionConfig, instanceId: string, driver: KernelDriver, kernelVersion: string): void {
+    const svc = cfg.kernelPermissions;
+    const adapter = this.kernels.resolve(kernelVersion, 'personal')?.adapter ?? this.kernels.resolve(kernelVersion)?.adapter;
+    if (svc === undefined || adapter === undefined || !adapter.capabilities.permissionForwarding || driver.setPermissionHandler === undefined || this.permissionDrivers.has(driver)) return;
+    this.permissionDrivers.add(driver);
+    driver.setPermissionHandler(async (request, signal) => {
+      const target = this.byKernelSession.get(mapKey(instanceId, request.sessionId));
+      if (target === undefined) return 'reject';
+      const s = await this.store.get(target.tenantId, target.sessionId).catch(() => undefined);
+      if (s === undefined || s.status !== 'active') return 'reject';
+      const turnDeadline = this.turnDeadlines.get(s.id);
+      return svc.handle({ tenantId: s.tenantId, sessionId: s.id, spaceId: s.spaceId, memberId: s.memberId, instanceClass: 'personal', ...(turnDeadline ? { turnDeadline } : {}) }, request, adapter.permissionTools, signal);
+    });
+  }
+
+  private readonly skillCache = new Map<string, { at: number; value: { skills: { name: string; description: string; source: 'plugin' | 'workspace' | 'personal'; plugin?: string }[]; partial: boolean } }>();
+
+  /**
+   * Spec 040 AC12: skills of the caller's own personal-instance session (others: 404 like every session interface).
+   * Plugin skills from the archives' reference metadata (never the profile); workspace and personal skills from the
+   * read-only index in the workspace sandbox. Cleaned and truncated; cached per instance for SKILL_INDEX_CACHE_S.
+   */
+  async skills(p: Principal, sessionId: string, opts: { cacheMs?: number; hostOf?: (tenantId: string, instanceId: string) => Promise<string | undefined> } = {}): Promise<{ skills: { name: string; description: string; source: 'plugin' | 'workspace' | 'personal'; plugin?: string }[]; partial: boolean }> {
+    const s = await this.get(p, sessionId);
+    const cfg = this.config.personal;
+    if (typeof cfg !== 'object' || this.pool.instanceClassOf(s.instanceId) !== 'personal') return { skills: [], partial: false };
+    // Per instance START: a restart (and a rebuild, which clears the homes and quarantines project configuration) never
+    // serves the previous start's list.
+    const key = `${s.instanceId}\u0000${this.pool.readySinceOf(s.instanceId) ?? 0}\u0000${s.presetHash?.toString('hex') ?? s.purpose}`;
+    const hit = this.skillCache.get(key);
+    if (hit && this.clock.now().getTime() - hit.at < (opts.cacheMs ?? 30_000)) return hit.value;
+    const out: { name: string; description: string; source: 'plugin' | 'workspace' | 'personal'; plugin?: string }[] = [];
+    const set = (await cfg.plugins?.resolve(s.tenantId, s.memberId, s.spaceId, s.purpose)) ?? [];
+    for (const ref of set) for (const k of ref.skills) out.push({ name: cleanText(k.name, 128), description: cleanText(k.description, 1024), source: 'plugin', plugin: ref.root.name });
+    let partial = false;
+    try {
+      const host = (await opts.hostOf?.(s.tenantId, s.instanceId)) ?? this.pool.personalLive(s.tenantId).find((r) => r.id === s.instanceId)?.hostId ?? undefined;
+      if (host === undefined) throw new Error('host unknown');
+      const cwd = s.presetHash ? `/presets/${s.presetHash.toString('hex').slice(0, 32)}` : `/data/ws/${s.tenantId}/${s.spaceId}/${s.memberId}/${s.purpose}`;
+      const r = await this.pool.personalWorkspace(s.tenantId, s.instanceId, host, 'index-skills', cwd);
+      for (const k of Array.isArray(r.skills) ? r.skills.slice(0, 200) : []) {
+        const src = (k as { source?: unknown }).source === 'personal' ? 'personal' : 'workspace';
+        out.push({ name: cleanText((k as { name?: unknown }).name, 128), description: cleanText((k as { description?: unknown }).description, 1024), source: src });
+      }
+      partial = r.partial === true;
+    } catch (error) {
+      this.log({ level: 'warn', event: 'session.skill-index-failed', tenantId: s.tenantId, sessionId: s.id, error: String(error) });
+      partial = true;
+    }
+    const value = { skills: out.filter((k) => k.name !== ''), partial };
+    this.skillCache.set(key, { at: this.clock.now().getTime(), value });
+    return value;
   }
 
   /**
@@ -841,15 +948,22 @@ export class SessionService {
       this.log({ level: 'alert', event: 'session.turn-marker-failed', tenantId: s.tenantId, sessionId: s.id });
       throw error;
     }
+    const turnMs = cfg.turnTimeoutMs ?? 30 * 60_000;
     const timer = setTimeout(() => {
       void driver.cancel(s.kernelSessionId!).catch(() => undefined);
       void auditOrAlert(this.audit, { type: 'session.turn-timeout', tenantId: s.tenantId, actor: 'system', target: s.id, after: { sessionId: s.id } }, this.log);
-    }, cfg.turnTimeoutMs ?? 30 * 60_000);
+    }, turnMs);
     timer.unref?.();
+    this.turnDeadlines.set(s.id, new Date(this.clock.now().getTime() + turnMs));
+    // Spec 040 AC14: the turn marker stays alive only while this server keeps refreshing it (turn_seen_at, 120 s window).
+    const seen = cfg.turns.seen === undefined ? undefined : setInterval(() => void cfg.turns.seen!(s.tenantId, s.id).catch(() => this.log({ level: 'warn', event: 'session.turn-seen-failed', tenantId: s.tenantId, sessionId: s.id })), cfg.turnSeenIntervalMs ?? 60_000);
+    seen?.unref?.();
     try {
       await driver.prompt(s.kernelSessionId!, text);
     } finally {
       clearTimeout(timer);
+      if (seen !== undefined) clearInterval(seen);
+      this.turnDeadlines.delete(s.id);
       await this.endTurn(cfg, s);
     }
   }

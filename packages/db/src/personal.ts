@@ -1,6 +1,9 @@
 // Personal instances, database side (spec 039, migration 0023): the stamp host registry of the upstreams.
 import { randomUUID } from 'node:crypto';
 import { DomainError, PersonalHostError, personalCapacity, personalLimit, type PersonalIdleState, type PersonalSettings, type PersonalStore, type ReserveRequest, type ReserveResult } from '@guling/core';
+import type { PreparationRecord, PreparationStore } from '@guling/core';
+
+type CompositionPolicy = PreparationRecord['capabilityPolicy'];
 import type { Database } from './pool.ts';
 
 export interface StampHostRow {
@@ -20,6 +23,20 @@ export class PgHostRegistry {
     const { rows } = await this.db.platformQuery<{ tenant_id: string; host_class: string; stamp_public_key: string; stamp_key_id: string }>('select tenant_id, host_class, stamp_public_key, stamp_key_id from auth_stamp_host($1)', [host]);
     const r = rows[0];
     return r && { tenantId: r.tenant_id, hostClass: r.host_class, publicKeyPem: r.stamp_public_key, keyId: r.stamp_key_id };
+  }
+}
+
+/** `auth_pkg_instance` (spec 040 design 5.1): the authorised view of a `preparing` record; only guling_pkgsrc may call it. */
+export class PgPkgViewAuth {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async view(instanceId: string, hostId: string, generation: number): Promise<{ tenantId: string; view: string[]; startedAt: Date } | undefined> {
+    if (!HOST_ID.test(instanceId) || !HOST_ID.test(hostId) || !Number.isSafeInteger(generation) || generation < 1) return undefined;
+    const { rows } = await this.db.platformQuery<{ tenant_id: string; view: string[]; started_at: Date }>('select tenant_id, view, started_at from auth_pkg_instance($1, $2, $3)', [instanceId, hostId, generation]);
+    const r = rows[0];
+    return r && { tenantId: r.tenant_id, view: r.view, startedAt: new Date(r.started_at) };
   }
 }
 
@@ -171,10 +188,10 @@ export class PgPersonalStore implements PersonalStore {
 
   /** Personal instances of a tenant that run or keep data (admin and member views). */
   async list(tenantId: string, memberId?: string): Promise<PersonalInstanceRow[]> {
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ id: string; member_id: string; space_id: string; purpose: string; composition_hash: Buffer; pending_composition: boolean; domain_only: boolean; host_id: string; data_retained: boolean; status: string; active_sessions: number; started_at: Date; kernel_version: string }>(
-      `select id, member_id, space_id, purpose, composition_hash, pending_composition, domain_only, host_id, data_retained, status, active_sessions, started_at, kernel_version
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ id: string; member_id: string; space_id: string; purpose: string; composition_hash: Buffer; pending_composition: boolean; domain_only: boolean; host_id: string; data_retained: boolean; status: string; active_sessions: number; started_at: Date; kernel_version: string; capability_policy: string; profile_generation: number | null }>(
+      `select id, member_id, space_id, purpose, composition_hash, pending_composition, domain_only, host_id, data_retained, status, active_sessions, started_at, kernel_version, capability_policy, profile_generation
          from kernel_instances where instance_class = 'personal' and (status in ${LIVE} or data_retained) and ($1::uuid is null or member_id = $1) order by started_at desc limit 200`, [memberId ?? null]));
-    return rows.map((x) => ({ id: x.id, memberId: x.member_id, spaceId: x.space_id, purpose: x.purpose, compositionHash: x.composition_hash.toString('hex').slice(0, 12), pendingComposition: x.pending_composition, domainOnly: x.domain_only, hostId: x.host_id, dataRetained: x.data_retained, status: x.status, activeSessions: x.active_sessions, startedAt: x.started_at, kernelVersion: x.kernel_version }));
+    return rows.map((x) => ({ id: x.id, memberId: x.member_id, spaceId: x.space_id, purpose: x.purpose, compositionHash: x.composition_hash.toString('hex').slice(0, 12), pendingComposition: x.pending_composition, domainOnly: x.domain_only, hostId: x.host_id, dataRetained: x.data_retained, status: x.status, activeSessions: x.active_sessions, startedAt: x.started_at, kernelVersion: x.kernel_version, capabilityPolicy: x.capability_policy, profileGeneration: x.profile_generation }));
   }
 
   /** Retention (REQ-SES-009): a tenant's stopped personal instances without any session row left. */
@@ -208,6 +225,9 @@ export interface PersonalInstanceRow {
   activeSessions: number;
   startedAt: Date;
   kernelVersion: string;
+  /** Spec 040 */
+  capabilityPolicy?: string;
+  profileGeneration?: number | null;
 }
 
 /** Turn markers (design 9): written at the start of a prompt, cleared at its end; cleared for every tenant at start. */
@@ -228,5 +248,105 @@ export class PgTurnMarkers {
   }
   async clearAll(): Promise<number> {
     return (await this.db.withPlatform((tx) => tx.query<{ n: number }>('select clear_all_turn_markers() n'))).rows[0]!.n;
+  }
+  /** Spec 040 AC14: the turn stays alive only while the server refreshes it (gateway and tool bus require ≤ 120 s). */
+  async seen(tenantId: string, sessionId: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update sessions set turn_seen_at = now() where id = $1 and turn_id is not null', [sessionId]));
+  }
+}
+
+// ── Profile preparation records (spec 040 design 3.4, migration 0024) ────────────────────────────────────────────────
+
+interface PrepRow {
+  id: string;
+  tenant_id: string;
+  instance_id: string;
+  generation: number;
+  attempt: number;
+  kernel_version: string;
+  capability_policy: CompositionPolicy;
+  composition_hash: Buffer;
+  plugins: PreparationRecord['plugins'];
+  outcome: PreparationRecord['outcome'];
+  failure_code: string | null;
+  rebuilt: boolean;
+  rebuild_reason: PreparationRecord['rebuildReason'];
+  quarantine: PreparationRecord['quarantine'];
+  started_at: Date;
+  finished_at: Date | null;
+  duration_ms: number | null;
+}
+const prepOf = (r: PrepRow): PreparationRecord => ({
+  id: r.id, tenantId: r.tenant_id, instanceId: r.instance_id, generation: r.generation, attempt: r.attempt, kernelVersion: r.kernel_version, capabilityPolicy: r.capability_policy,
+  compositionHash: r.composition_hash, plugins: r.plugins, outcome: r.outcome, failureCode: r.failure_code, rebuilt: r.rebuilt, rebuildReason: r.rebuild_reason, quarantine: r.quarantine,
+  startedAt: r.started_at, finishedAt: r.finished_at, durationMs: r.duration_ms,
+});
+
+export class PgPreparationStore implements PreparationStore {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async insert(r: Parameters<PreparationStore['insert']>[0]): Promise<void> {
+    await this.db.withTenant(r.tenantId, (tx) =>
+      tx.query(
+        `insert into profile_preparations (id, tenant_id, instance_id, generation, attempt, kernel_version, capability_policy, composition_hash, plugins, rebuilt, rebuild_reason, started_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [r.id, r.tenantId, r.instanceId, r.generation, r.attempt, r.kernelVersion, r.capabilityPolicy, r.compositionHash, JSON.stringify(r.plugins), r.rebuilt, r.rebuildReason, r.startedAt],
+      ),
+    );
+  }
+  async finish(tenantId: string, id: string, p: Parameters<PreparationStore['finish']>[2]): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) =>
+      tx.query(
+        `update profile_preparations set outcome = $2, failure_code = $3, served = $4, lock_diff = $5, row_list_sha256 = $6, row_diff = $7, quarantine = $8, finished_at = now(), duration_ms = $9
+          where id = $1 and outcome = 'preparing'`,
+        [id, p.outcome, p.failureCode ?? null, p.served === undefined ? null : JSON.stringify(p.served), p.lockDiff === undefined || p.lockDiff === null ? null : JSON.stringify(p.lockDiff), p.rowListSha256 ?? null, p.rowDiff === undefined || p.rowDiff === null ? null : JSON.stringify(p.rowDiff), p.quarantine === undefined || p.quarantine === null ? null : JSON.stringify(p.quarantine), p.durationMs],
+      ),
+    );
+  }
+  private async one(tenantId: string, sql: string, params: unknown[]): Promise<PreparationRecord | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<PrepRow>(sql, params));
+    return rows[0] && prepOf(rows[0]);
+  }
+  latestOk(tenantId: string, instanceId: string): Promise<PreparationRecord | undefined> {
+    return this.one(tenantId, "select * from profile_preparations where instance_id = $1 and outcome = 'ok' order by started_at desc, generation desc, attempt desc limit 1", [instanceId]);
+  }
+  latest(tenantId: string, instanceId: string): Promise<PreparationRecord | undefined> {
+    return this.one(tenantId, 'select * from profile_preparations where instance_id = $1 order by started_at desc, generation desc, attempt desc limit 1', [instanceId]);
+  }
+  async maxGeneration(tenantId: string, instanceId: string): Promise<number> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ g: number | null }>('select max(generation)::int as g from profile_preparations where instance_id = $1', [instanceId]));
+    return rows[0]?.g ?? 0;
+  }
+  async attemptsOf(tenantId: string, instanceId: string, generation: number): Promise<number> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ n: number | null }>('select max(attempt)::int as n from profile_preparations where instance_id = $1 and generation = $2', [instanceId, generation]));
+    return rows[0]?.n ?? 0;
+  }
+  async setInstanceProfile(tenantId: string, instanceId: string, generation: number, policy: CompositionPolicy, executableSinceRebuild: boolean): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_instances set profile_generation = $2, capability_policy = $3, executable_since_rebuild = $4 where id = $1', [instanceId, generation, policy, executableSinceRebuild]));
+  }
+  async interruptSessions(tenantId: string, instanceId: string): Promise<string[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ id: string }>("update sessions set status = 'interrupted', turn_id = null, turn_started_at = null, updated_at = now() where instance_id = $1 and status in ('starting', 'active') returning id", [instanceId]),
+    );
+    return rows.map((r) => r.id);
+  }
+  async prune(tenantId: string, instanceId: string, keep: number): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) =>
+      tx.query("delete from profile_preparations where instance_id = $1 and outcome <> 'preparing' and id not in (select id from profile_preparations where instance_id = $1 order by started_at desc limit $2)", [instanceId, keep]),
+    );
+  }
+  /** The newest successful record's plugins of the key's personal instance (sticky executable, AC13). */
+  async stickyForKey(tenantId: string, memberId: string, spaceId: string, purpose: string): Promise<{ sha256: string; executable: boolean }[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ plugins: { sha256: string; executable: boolean }[] }>(
+        `select p.plugins from profile_preparations p join kernel_instances i on i.tenant_id = p.tenant_id and i.id = p.instance_id
+          where i.instance_class = 'personal' and i.member_id = $1 and i.space_id = $2 and i.purpose = $3 and p.outcome = 'ok'
+          order by p.started_at desc limit 1`,
+        [memberId, spaceId, purpose],
+      ),
+    );
+    return rows[0]?.plugins ?? [];
   }
 }

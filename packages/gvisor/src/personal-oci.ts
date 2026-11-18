@@ -44,6 +44,10 @@ export interface PersonalOciInput {
   /** The kernel plan's data directories and launch directory (already checked against the launcher allowlist). */
   dirs: readonly string[];
   launchDir: string;
+  /** Spec 040 AC6: profile entries (read-only, entry by entry) and the read-only empty home patch. */
+  profileMounts?: readonly { source: string; destination: string }[];
+  /** Spec 040 AC15: `presets/<h>` (read-write) on the `work/` mount points of the preset instruction directories. */
+  presetMounts?: readonly { source: string; destination: string }[];
 }
 
 export const LIMIT_MAX: PersonalSandboxLimits = { memoryMiB: 768, pids: 512, cpus: 2 };
@@ -109,6 +113,8 @@ export function personalOciSpec(input: PersonalOciInput): Record<string, unknown
       // Profile files of the kernel launch plan (patches), written by the launcher (spec 039 implementation deviation).
       bind(`${d}/profile`, `${SANDBOX_INSTANCE_ROOT}/profile`, true),
       bind(`${d}/up`, SANDBOX_UP_DIR, true),
+      ...(input.profileMounts ?? []).map((m) => bind(m.source, m.destination, true)),
+      ...(input.presetMounts ?? []).map((m) => bind(m.source, m.destination, false)),
     ],
     linux: {
       namespaces: [{ type: 'pid' }, { type: 'ipc' }, { type: 'uts' }, { type: 'mount' }, { type: 'network' }],
@@ -124,4 +130,76 @@ export function personalOciSpec(input: PersonalOciInput): Record<string, unknown
 export function expectedPersonalCgroup(limits: PersonalSandboxLimits): Record<string, string> {
   const mem = String(limits.memoryMiB * 1024 * 1024);
   return { 'memory.max': mem, 'memory.swap.max': '0', 'pids.max': String(limits.pids), 'cpu.max': `${Math.round(limits.cpus * 100_000)} 100000` };
+}
+
+// ── Spec 040 design 4.3: the three short-lived sandbox kinds (same OCI shape, other mounts and limits) ─────────────────
+
+export type AuxiliaryKind = 'prepare' | 'verify' | 'workspace';
+export const PREP_RUNNER_PATH = '/opt/guling/prep-runner.ts';
+export const WSOPS_PATH = '/opt/guling/wsops.ts';
+export const AUX_LIMITS: Record<AuxiliaryKind, PersonalSandboxLimits> = {
+  prepare: { memoryMiB: 768, pids: 256, cpus: 1 },
+  verify: { memoryMiB: 512, pids: 256, cpus: 1 },
+  workspace: { memoryMiB: 256, pids: 128, cpus: 1 },
+};
+
+export interface AuxiliaryOciInput {
+  /** Sandbox id (`<instance>-prep`, `-verify`, `-ws`): its own cgroup leaf. */
+  id: string;
+  kind: AuxiliaryKind;
+  rootfs: string;
+  /** Read-write home directories mounted at /inst/<name> (prepare and verify). */
+  homes?: readonly { name: 'dsh-home' | 'home' | 'agents-home'; source: string }[];
+  /** Read-only mounts (verify: profile entries, home patch, patch files; workspace: index roots). */
+  readOnly?: readonly { source: string; destination: string }[];
+  /** Read-write mounts (workspace: /ws, /presets). */
+  readWrite?: readonly { source: string; destination: string }[];
+  /** Prepare only: the `upp/` directory holding pkg.sock. Verify and workspace sandboxes get no socket at all. */
+  upDir?: string;
+  env: Record<string, string>;
+  args: readonly string[];
+  cwd: string;
+}
+
+export function auxiliaryOciSpec(input: AuxiliaryOciInput): Record<string, unknown> {
+  assertInstanceId(input.id);
+  const limits = AUX_LIMITS[input.kind];
+  if (input.upDir !== undefined && input.kind !== 'prepare') throw new Error('only the preparation sandbox reaches a socket');
+  const mem = limits.memoryMiB * 1024 * 1024;
+  const env = { ...Object.fromEntries(Object.entries(input.env).map(([k, v]) => [k, substituteInstanceRoot(v)])), PATH: SANDBOX_PATH };
+  return {
+    ociVersion: '1.0.2',
+    process: {
+      terminal: false,
+      user: { uid: SANDBOX_UID, gid: SANDBOX_UID, additionalGids: [] },
+      args: [...input.args],
+      env: Object.entries(env).map(([k, v]) => `${k}=${v}`).toSorted(),
+      cwd: input.cwd,
+      capabilities: { bounding: [], effective: [], inheritable: [], permitted: [], ambient: [] },
+      rlimits: [
+        { type: 'RLIMIT_NOFILE', hard: 4096, soft: 4096 },
+        { type: 'RLIMIT_CORE', hard: 0, soft: 0 },
+      ],
+      noNewPrivileges: true,
+    },
+    root: { path: input.rootfs, readonly: true },
+    hostname: input.kind,
+    mounts: [
+      { destination: '/proc', type: 'proc', source: 'proc' },
+      { destination: '/dev', type: 'tmpfs', source: 'tmpfs', options: ['nosuid', 'strictatime', 'mode=755', 'size=64k'] },
+      { destination: '/sys', type: 'sysfs', source: 'sysfs', options: ['nosuid', 'noexec', 'nodev', 'ro'] },
+      { destination: '/tmp', type: 'tmpfs', source: 'tmpfs', options: ['rw', 'nosuid', 'nodev', 'size=256m', 'mode=1777'] },
+      ...(input.homes ?? []).map((h) => bind(h.source, `${SANDBOX_INSTANCE_ROOT}/${h.name}`, false)),
+      ...(input.readOnly ?? []).map((m) => bind(m.source, m.destination, true)),
+      ...(input.readWrite ?? []).map((m) => bind(m.source, m.destination, false)),
+      ...(input.upDir !== undefined ? [bind(input.upDir, SANDBOX_UP_DIR, true)] : []),
+    ],
+    linux: {
+      namespaces: [{ type: 'pid' }, { type: 'ipc' }, { type: 'uts' }, { type: 'mount' }, { type: 'network' }],
+      cgroupsPath: `/${PERSONAL_SANDBOX_PARENT}/${input.id}`,
+      resources: { memory: { limit: mem, swap: mem }, pids: { limit: limits.pids }, cpu: { quota: Math.round(limits.cpus * 100_000), period: 100_000 } },
+      maskedPaths: ['/proc/kcore', '/proc/keys', '/proc/timer_list', '/sys/firmware'],
+      readonlyPaths: ['/proc/bus', '/proc/fs', '/proc/irq', '/proc/sys', '/proc/sysrq-trigger'],
+    },
+  };
 }

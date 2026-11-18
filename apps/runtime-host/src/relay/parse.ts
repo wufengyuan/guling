@@ -33,17 +33,23 @@ export interface ParsedRequest {
 export interface ParseLimits {
   maxHeaderBytes: number;
   maxBodyBytes: number;
+  /** Spec 040 `pkg` upstream: the npm scope separator `%2f` / `%2F` is the only percent-encoding allowed. */
+  scopeEscape?: boolean;
 }
 
 export const MODEL_LIMITS: ParseLimits = { maxHeaderBytes: 16 * 1024, maxBodyBytes: 8 * 1024 * 1024 };
 export const DP_LIMITS: ParseLimits = { maxHeaderBytes: 16 * 1024, maxBodyBytes: 1024 * 1024 };
+/** `pkg` (spec 040 AC4): GET only, never a body. */
+export const PKG_LIMITS: ParseLimits = { maxHeaderBytes: 16 * 1024, maxBodyBytes: 0, scopeEscape: true };
 
 /** Design 5: origin-form only; no `?`, `%`, `#`, no `.` / `..` segments and no empty segment. */
-export function checkTarget(target: string): void {
+export function checkTarget(target: string, scopeEscape = false): void {
   // eslint-disable-next-line no-control-regex -- control characters in the target are refused
   if (target.length > 2048 || /[\x00-\x20\x7f-\xff]/.test(target)) throw new FramingError(414, 'bad-target');
   if (!target.startsWith('/')) throw new FramingError(400, 'bad-target');
-  if (/[?%#]/.test(target)) throw new FramingError(400, 'target-not-plain');
+  // The only percent-encoding ever allowed is one npm scope separator right after `/@<scope>` (pkg upstream).
+  const plain = scopeEscape ? target.replace(/^\/@[a-z0-9][a-z0-9._-]*%2[fF]/, '/@s/') : target;
+  if (/[?#%]/.test(plain)) throw new FramingError(400, 'target-not-plain');
   const segments = target.slice(1).split('/');
   if (segments.some((s) => s === '.' || s === '..')) throw new FramingError(400, 'dot-segment');
   if (target !== '/' && segments.some((s) => s === '')) throw new FramingError(400, 'empty-segment');
@@ -68,7 +74,7 @@ export function parseRequest(buf: Buffer, limits: ParseLimits = MODEL_LIMITS): {
   if (!m) throw new FramingError(400, 'bad-request-line');
   const method = m[1]!;
   const target = m[2]!;
-  checkTarget(target);
+  checkTarget(target, limits.scopeEscape === true);
   const headers: [string, string][] = [];
   for (const line of lines.slice(1)) {
     if (line.startsWith(' ') || line.startsWith('\t')) throw new FramingError(400, 'obs-fold');

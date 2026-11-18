@@ -1,0 +1,9 @@
+{
+  "name": "@guling-fixture/mcp-http",
+  "version": "1.0.0",
+  "description": "Synthetic compatibility fixture (spec 040 AC16): a Streamable HTTP MCP bundle pointing at a test stub (unreachable from instances).",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json" },
+  "files": ["cordis.patch.yml"],
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

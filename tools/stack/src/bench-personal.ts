@@ -6,9 +6,11 @@
 // not separable from outside: the gateway-level relay overhead is the P50 of PX part B, recorded in the design). Over-target results are recorded, not enforced, on a loaded
 // development host (AC14). Synthetic accounts only.
 import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ensureEnv } from './env.ts';
-import { ENV_PATH } from './compose.ts';
+import { COMPOSE_DIR, ENV_PATH } from './compose.ts';
 
 const env = ensureEnv(ENV_PATH);
 const base = `http://127.0.0.1:${env.EDGE_PORT ?? '18080'}`;
@@ -68,6 +70,34 @@ if (inst !== undefined) {
 }
 const warm: number[] = [];
 for (let i = 0; i < 3; i++) warm.push((await createSession()).ms);
+
+// Spec 040 T018: a composition change that needs a new profile generation. The fixture assignment of the bench member
+// cycles through non-executable fixture sets (no rebuild); each change is followed by a stop (data kept) and a new
+// session, which prepares (dsh plugin add in the prepare sandbox), verifies and starts. The pipeline's own duration is
+// read from the instance interface (`lastPreparation.durationMs`).
+const assignmentsFile = resolve(COMPOSE_DIR, '.generated/plugin-fixtures/assignments.json');
+const originalAssignments = readFileSync(assignmentsFile, 'utf8');
+const me = (await api(doctor, 'GET', '/api/me')).json as { tenantId: string; member: { id: string } };
+const SETS = [['skills-md'], ['skills-md', 'agent-preset-row'], ['agent-preset-row', 'mcp-http'], ['mcp-http'], ['skills-md', 'mcp-http'], ['agent-preset-row']];
+const prepareChange: number[] = [];
+const pipelineMs: number[] = [];
+try {
+  for (let i = 0; i < RUNS; i++) {
+    const others = (JSON.parse(originalAssignments) as unknown[]);
+    const text = JSON.stringify([...others, { tenantId: me.tenantId, memberId: me.member.id, spaceId: space.id, fixtures: SETS[i % SETS.length] }]);
+    writeFileSync(assignmentsFile, text);
+    // Docker Desktop's file sharing can lag: wait until the server's bind mount shows the new assignment.
+    for (let w = 0; w < 50 && execFileSync('docker', ['exec', 'guling-server-1', 'cat', '/run/plugin-fixtures/assignments.json'], { encoding: 'utf8' }) !== text; w++) await new Promise((r) => setTimeout(r, 200));
+    const running = await instanceOf();
+    if (running !== undefined) await api(admin, 'POST', `/api/admin/instances/${running.id}/stop`);
+    prepareChange.push((await createSession()).ms);
+    const mine = (await api(doctor, 'GET', '/api/me/instances')).json as { spaceId: string; status: string; lastPreparation?: { durationMs: number | null } | null }[];
+    const d = mine.find((x) => x.spaceId === space.id && x.status === 'ready')?.lastPreparation?.durationMs;
+    if (typeof d === 'number') pipelineMs.push(d);
+  }
+} finally {
+  writeFileSync(assignmentsFile, originalAssignments);
+}
 const result = {
   runs: RUNS,
   firstStartMs: Math.round(first.ms),
@@ -75,6 +105,10 @@ const result = {
   coldStartWithDshHome: { p50: Math.round(pct(cold, 50)), p95: Math.round(pct(cold, 95)), targetP95: 5000 },
   warmSessionOnRunningInstance: { p50: Math.round(pct(warm, 50)), p95: Math.round(pct(warm, 95)) },
   idleMemoryMiB: memoryMiB ?? null,
+  prepareChangeP50Ms: Math.round(pct(prepareChange, 50)),
+  prepareChangeP95Ms: Math.round(pct(prepareChange, 95)),
+  preparationPipelineP50Ms: pipelineMs.length > 0 ? Math.round(pct(pipelineMs, 50)) : null,
+  preparationPipelineP95Ms: pipelineMs.length > 0 ? Math.round(pct(pipelineMs, 95)) : null,
   targetMemoryMiB: 400,
 };
 console.log(JSON.stringify(result, null, 2));

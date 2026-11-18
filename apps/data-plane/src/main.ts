@@ -85,6 +85,12 @@ const dp = composeDataPlane(
     envelope: { columns: secrets.dekWrapper('columns'), handles: secrets.dekWrapper('handles') },
     ...(plugins === undefined ? {} : { plugins }),
     ...(mcpPersonal === undefined ? {} : { mcpPersonal }),
+    // Spec 040 AC20: fixtures only with PLUGIN_FIXTURES_ENABLED=1 outside production.
+    ...(env.PLUGIN_FIXTURE_ASSIGNMENTS_FILE !== undefined ? { pluginFixtures: (() => {
+      if (env.PLUGIN_FIXTURES_ENABLED !== '1' || env.PERSONAL_ALLOW_DEV_FORM !== '1') fail('PLUGIN_FIXTURE_ASSIGNMENTS_FILE needs PLUGIN_FIXTURES_ENABLED=1 and PERSONAL_ALLOW_DEV_FORM=1 (development form only)');
+      if (env.NODE_ENV === 'production' && env.GULING_DEV_BUILD !== '1') fail('the fixture plugin set needs GULING_DEV_BUILD=1 under NODE_ENV=production (development build only)');
+      return { assignmentsPath: env.PLUGIN_FIXTURE_ASSIGNMENTS_FILE!, manifestPath: required('PLUGIN_FIXTURE_MANIFEST') };
+    })() } : {}),
   },
   log,
 );

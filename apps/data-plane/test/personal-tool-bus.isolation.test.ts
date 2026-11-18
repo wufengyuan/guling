@@ -1,7 +1,10 @@
 // Spec 039 AC6 / AC8 / AC9: the tool bus for personal instance sessions (one-lookup path, as in production): the
 // service-layer turn gate, ≤ L2, executor placement, no delegate_executor, and egress-flag-stale. Synthetic data only.
+import { mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CredentialService, EGRESS_FLAG_STALE_TEXT, OUTSIDE_TURN_TEXT, ToolBusService, type AuditEvent, type ExecutableContentSource, type ToolContext, type ToolDescriptor, type ToolWriteStore } from '@guling/core';
+import { CredentialService, EGRESS_FLAG_STALE_TEXT, FixturePluginSet, PluginSetExecutable, OUTSIDE_TURN_TEXT, ToolBusService, type AuditEvent, type ExecutableContentSource, type ToolContext, type ToolDescriptor, type ToolWriteStore } from '@guling/core';
 import { MemoryCredentialStore } from '../../../packages/core/test/fakes.ts';
 import { ASK_USER } from '../src/catalog.ts';
 import { listenerContexts } from '../src/listener-class.ts';
@@ -17,10 +20,11 @@ const TOOLS: ToolDescriptor[] = [
   { name: 'synth_lab_results', connector: 'synth', tool: 'lab_results', title: '检验结果', kind: 'read', level: 'L3', fieldLevels: { 'patient.mrn': 'L3', 'patient.ward': 'L1', items: 'L1' } },
   { name: 'synth_ward_list', connector: 'synth', tool: 'ward_list', title: '病区列表', kind: 'read', level: 'L1' },
   { name: 'synth_patient_lookup', connector: 'synth', tool: 'patient_lookup', title: '患者查询', kind: 'read', level: 'L1', handleParams: { patient: 'patient' } },
+  { name: 'synth_note_save', connector: 'synth', tool: 'note_save', title: '保存记录', kind: 'write', level: 'L2' },
 ];
 const noWrites: ToolWriteStore = { insert: async () => undefined, get: async () => undefined, transition: async () => false };
 
-async function setup(o: { ctx?: Partial<ToolContext>; executable?: ExecutableContentSource; allow?: string[] } = {}) {
+async function setup(o: { ctx?: Partial<ToolContext>; executable?: ExecutableContentSource; allow?: string[]; writes?: string[] } = {}) {
   const credentials = new CredentialService(new MemoryCredentialStore());
   const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null });
   const audits: AuditEvent[] = [];
@@ -53,7 +57,7 @@ async function setup(o: { ctx?: Partial<ToolContext>; executable?: ExecutableCon
         return { structured: { patient: { mrn: 'SYN-MRN-0001', ward: '合成病区' }, items: [] }, text: '' };
       },
     },
-    approvals: { ask: async () => undefined, requestWrite: async () => undefined, withdraw: async () => undefined },
+    approvals: { ask: async () => undefined, requestWrite: async (id, _ctx, input) => void o.writes?.push(`${input.tool} ${id}`), withdraw: async () => undefined },
     events: { emit: async () => undefined },
     writes: noWrites,
     audit: { record: (e) => void audits.push(e) },
@@ -137,4 +141,83 @@ describe('NFR-SEC-008 回合门控允许清单与契约测试一致（内核审�
     const { OUTSIDE_TURN_METHODS } = await import('../src/mcp.ts');
     expect([...OUTSIDE_TURN_METHODS].toSorted()).toEqual([...TURN_GATE_OUTSIDE_METHODS].toSorted());
   });
+});
+
+const fx = (label: string, executable: boolean, skills: boolean) => ({ sha256: label.padEnd(64, '0'), root: { name: `@guling-fixture/${label}`, version: '1.0.0' }, packages: [], executableStatic: executable, hasSkills: skills, skills: skills ? [{ name: 's', description: 'd' }] : [], referenceRows: {} });
+/** The data plane's executable-content source as composed in production form (`src/composition.ts`). */
+const fixtureSource = (dir: string, localTools: { on: boolean }) => {
+  const assignments = join(dir, 'assignments.json');
+  const manifest = join(dir, 'manifest.json');
+  writeFileSync(manifest, JSON.stringify({ format: 1, fixtures: { exe: fx('e1', true, false), skill: fx('5c', false, true), plain: fx('a0', false, false) } }));
+  let t = Date.now() / 1000 - 100;
+  const assign = (fixtures: string[] | string) => {
+    writeFileSync(assignments, typeof fixtures === 'string' ? fixtures : JSON.stringify([{ tenantId: T, memberId: MEMBER, fixtures }]));
+    utimesSync(assignments, ++t, t);
+  };
+  assign([]);
+  const source = new PluginSetExecutable({
+    source: new FixturePluginSet({ assignmentsPath: assignments, manifestPath: manifest, files: { read: (p) => readFileSync(p, 'utf8'), mtime: (p) => statSync(p).mtimeMs } }),
+    localTools: async () => localTools.on,
+    // As in the data plane's composition: the sticky fact comes with the tool context (`executable_since_rebuild`).
+  });
+  return { source, assign };
+};
+
+// Spec 040 (T013): the tool bus of personal instances with the 9.2 executable-content source (fixture plugin set, local
+// tools switch) and MCP write approvals.
+describe('REQ-APR-005 / REQ-EGR-005 个人实例工具总线接入规格 040（AC11、AC13）', () => {
+  it('REQ-APR-005 个人实例中 MCP 写工具的审批仍立即返回 pending_approval', async () => {
+    const writes: string[] = [];
+    const s = await setup({ allow: ['synth_note_save'], writes });
+    const t0 = Date.now();
+    const r = await s.call('synth_note_save', { text: '合成记录' });
+    // Immediately, without waiting for anyone: the turn is never blocked by an MCP write approval.
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(r.isError).toBeFalsy();
+    expect(r.structured).toMatchObject({ status: 'pending_approval' });
+    expect(writes).toHaveLength(1);
+    expect(s.connectorCalls).toEqual([]);
+  });
+
+  it('NFR-SEC-008 运行中加入可执行夹具后高级别工具以 egress-flag-stale 被拒', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'guling-dp-fixtures-'));
+    const local = { on: true };
+    const f = fixtureSource(dir, local);
+    const s = await setup({ executable: f.source });
+    f.assign(['plain']);
+    expect((await s.call('synth_lab_results')).isError).toBeFalsy();
+    // An executable archive assigned while the instance runs (not domain-only): high-level tools refused as stale.
+    f.assign(['plain', 'exe']);
+    expect(await s.call('synth_lab_results')).toEqual({ isError: true, text: EGRESS_FLAG_STALE_TEXT });
+    expect((await s.call('synth_ward_list')).isError).toBeFalsy();
+    // A skill archive counts as executable only while local tools are on.
+    f.assign(['skill']);
+    expect(await s.call('synth_lab_results')).toEqual({ isError: true, text: EGRESS_FLAG_STALE_TEXT });
+    local.on = false;
+    expect((await s.call('synth_lab_results')).isError).toBeFalsy();
+    // A source error fails closed.
+    f.assign('{ broken');
+    expect(await s.call('synth_lab_results')).toEqual({ isError: true, text: EGRESS_FLAG_STALE_TEXT });
+    // An instance started domain-only (the server's start-time judgement, sticky part included) is never stale.
+    f.assign(['exe']);
+    const domainOnly = await setup({ executable: f.source, ctx: { domainOnly: true } });
+    expect((await domainOnly.call('synth_lab_results')).isError).toBeFalsy();
+  });
+
+  it('NFR-SEC-008 本地工具关闭后再绑定患者数据源时，自上次重建起可执行的实例以 egress-flag-stale 被拒', async () => {
+    // Security review M1: the instance started with a skill archive and local tools on (executable since its last rebuild,
+    // no patient data then, so not domain-only). Local tools are switched off, then a patient data source is bound: the
+    // effective set is no longer executable now, but the instance's own sticky fact still requires domain-only.
+    const dir = mkdtempSync(join(tmpdir(), 'guling-dp-fixtures-'));
+    const local = { on: false };
+    const f = fixtureSource(dir, local);
+    f.assign(['skill']);
+    const sticky = await setup({ executable: f.source, ctx: { executableSinceRebuild: true } });
+    expect(await sticky.call('synth_lab_results')).toEqual({ isError: true, text: EGRESS_FLAG_STALE_TEXT });
+    expect(deniedReasons(sticky.audits)).toEqual(['egress-flag-stale']);
+    // Positive control: the same set and switch, an instance without the sticky fact, is not stale.
+    const clean = await setup({ executable: f.source, ctx: { executableSinceRebuild: false } });
+    expect((await clean.call('synth_lab_results')).isError).toBeFalsy();
+  });
+
 });

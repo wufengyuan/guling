@@ -19,5 +19,22 @@ describe('REQ-KER-006 运行时镜像与方言一致', () => {
       expect(value('ALLOWED_FLAGS')).toEqual(expect.arrayContaining([...dialect.launch.flags]));
       expect(value('ALLOWED_ENTRIES')).toContain(dialect.launch.imageBinPath);
     });
+
+    it(`${entry.version}: REQ-KER-011 PREP_SHAPE 等于方言的准备与核对命令形状`, () => {
+      const dockerfile = readFileSync(join(repoRoot, entry.image, 'Dockerfile'), 'utf8');
+      const shape = JSON.parse(/PREP_SHAPE='([^']+)'/.exec(dockerfile)![1]!) as { profileDir: string; entries: unknown[]; homePatch: string; add: string[]; bootstrap: string[]; verify: string[]; patchFlag: string };
+      const prep = dialectFor(entry.version)!.profilePreparation;
+      expect(shape.add.map((a) => (a === '{pkg}' ? 'x@1.0.0' : a))).toEqual(prep.addArgs('x@1.0.0', 'http://127.0.0.1:18082/'));
+      expect(shape.bootstrap).toEqual(prep.bootstrapArgs);
+      expect(shape.verify.flatMap((a) => (a === '{patches}' ? [shape.patchFlag, '/p'] : [a]))).toEqual(prep.verifyArgs(['/p']));
+      expect({ profileDir: shape.profileDir, entries: shape.entries, homePatch: shape.homePatch }).toEqual({ profileDir: prep.layout.profileDir, entries: prep.layout.readOnlyEntries, homePatch: prep.layout.homePatch });
+    });
+
+    it(`${entry.version}: REQ-KER-011 WSOPS_SHAPE 等于方言的工作区隔离清单与 skill 根`, () => {
+      const dockerfile = readFileSync(join(repoRoot, entry.image, 'Dockerfile'), 'utf8');
+      const shape = JSON.parse(/WSOPS_SHAPE='([^']+)'/.exec(dockerfile)![1]!) as Record<string, unknown>;
+      const prep = dialectFor(entry.version)!.profilePreparation;
+      expect(shape).toEqual({ quarantineNames: prep.workspace.quarantineNames, projectSkillDirs: prep.workspace.projectSkillDirs, dshHomeSkills: prep.skillRoots.dshHome, agentsHomeSkills: prep.skillRoots.agentsHome });
+    });
   }
 });

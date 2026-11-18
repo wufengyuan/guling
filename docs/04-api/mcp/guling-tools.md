@@ -126,4 +126,8 @@ status: approved (autonomous, 2026-11-14)
 - **级别上限**：个人实例会话按 ≤ L2 判定（代码常量，不随访问策略变化），L3 工具与字段一律拒绝或裁剪（`personal-max-level`）。
 - **`egress-flag-stale`**：每次 `tools/call` 按当前空间配置与插件集重新计算"只限域内"；应为真而实例不是时，级别 ≥ L2、声明 `identifiers` 或 `handleParams` 的工具被拒，
   固定文本"插件或空间数据源已变化，请重启实例后再使用该工具"。
+- **回合有效性**（规格 040 AC14）：回合标记另要求 `turn_seen_at` 在 120 s 内（server 在回合中每 60 s 刷新），server 失联时回合窗口自然关闭。
+- **审批**（规格 040 AC11）：个人实例中经工具总线调用 MCP 写工具，审批仍为异步——立即返回 `pending_approval`，处理结果作为新消息推回，回合不阻塞。
+  只有 DSH 原生权限请求（`session/request_permission`，如工作区外写入）才阻塞回合，以权限卡片转交会话本人（ADR-0045）。
+- **可执行内容**（规格 040 AC13）：`egress-flag-stale` 的插件集来自有效插件集与准备记录（粘滞的"自上次重建起可执行"）；来源出错按应为真。
 - **执行者**：4.10 之前个人实例会话没有 `delegate_executor`，`tools/list` 不列出，`tools/call` 调用它返回未知工具；执行者凭据不能绑定个人实例（`executor-in-personal-instance`）。

@@ -176,6 +176,61 @@ export class WorkspaceService {
     return { content, hash: presetFileHash(content) };
   }
 
+  /**
+   * Spec 040 AC15: the preset file of a personal instance — preset text, space / tenant restatement, platform text, but no
+   * member text (the member-level AGENTS.md sits above it in the chain).
+   */
+  private renderPersonalPreset(texts: Record<InstructionScope, string>, preset: PresetLayer): { content: string; hash: Buffer } {
+    const content = renderPresetSessionFile({ member: '', title: preset.title, label: preset.label, instructions: preset.instructions, space: texts.space, tenant: texts.tenant });
+    return { content, hash: presetFileHash(content) };
+  }
+
+  /** Spec 040 AC15: the composition's preset set — first 32 hex digits of each personal preset file hash, sorted, unique. */
+  async personalPresetHashes(tenantId: string, spaceId: string, memberId: string, layers: readonly PresetLayer[]): Promise<string[]> {
+    if (layers.length === 0) return [];
+    const texts = await this.texts(tenantId, spaceId, memberId);
+    return [...new Set(layers.map((l) => this.renderPersonalPreset(texts, l).hash.toString('hex').slice(0, 32)))].toSorted();
+  }
+
+  /**
+   * Spec 040 AC15: a personal-instance preset session. The member chain (tenant, space, member) is written as usual; the
+   * preset file is returned separately (`S/M/.guling-presets/<purpose>-<h>/AGENTS.md`, read-only in the sandbox), since the
+   * launcher accepts it only for presets in the instance's composition. Working directory: its writable `work/`. Budget:
+   * tenant + space + member + preset file ≤ the kernel budget minus the margin (409 `preset-instructions-over-budget`).
+   */
+  async preparePersonalPresetSession(tenantId: string, spaceId: string, memberId: string, purpose: string, preset: PresetLayer, budgetBytes: number | undefined, rootMarker: string = ROOT_MARKER): Promise<{ workingDirectory: string; hash: Buffer; hash32: string; file: { path: string; content: string } }> {
+    this.assertIds(rootMarker, tenantId, spaceId, memberId);
+    if (!/^[a-z_]{1,32}$/.test(purpose)) throw new DomainError('invalid', '用途格式不正确');
+    if (budgetBytes === undefined) throw new DomainError('conflict', '当前内核不支持 agent 说明，无法使用该 preset', { publicCode: 'preset-instructions-unsupported' });
+    const texts = await this.texts(tenantId, spaceId, memberId);
+    const { content, hash } = this.renderPersonalPreset(texts, preset);
+    const total = (['tenant', 'space', 'member'] as const).reduce((n, k) => n + Buffer.byteLength(texts[k], 'utf8'), 0) + Buffer.byteLength(content, 'utf8');
+    if (total > budgetBytes - this.marginBytes) {
+      this.log({ level: 'warn', event: 'preset.over-budget', tenantId, spaceId, bytes: total, budget: budgetBytes });
+      throw new DomainError('conflict', '说明总长超过内核上限，请精简 preset 或空间 / 租户 / 个人说明', { publicCode: 'preset-instructions-over-budget' });
+    }
+    await this.prepare(tenantId, spaceId, memberId, rootMarker);
+    const hash32 = hash.toString('hex').slice(0, 32);
+    const rel = `${tenantId}/${spaceId}/${memberId}/.guling-presets/${purpose}-${hash32}`;
+    return { workingDirectory: `${this.root}/${rel}/work`, hash, hash32, file: { path: `${rel}/AGENTS.md`, content } };
+  }
+
+  /**
+   * Spec 040 AC15 recovery: the personal preset file is rendered again from the source and the current texts; only the
+   * same hash recovers the session.
+   */
+  async recoverPersonalPresetSession(tenantId: string, spaceId: string, memberId: string, purpose: string, hash: Buffer, source: () => Promise<PresetLayer | undefined>, rootMarker: string = ROOT_MARKER): Promise<{ workingDirectory: string; file: { path: string; content: string } } | undefined> {
+    this.assertIds(rootMarker, tenantId, spaceId, memberId);
+    const layer = await source();
+    if (layer === undefined) return undefined;
+    const texts = await this.texts(tenantId, spaceId, memberId);
+    const rendered = this.renderPersonalPreset(texts, layer);
+    if (!rendered.hash.equals(hash)) return undefined;
+    await this.prepare(tenantId, spaceId, memberId, rootMarker);
+    const rel = `${tenantId}/${spaceId}/${memberId}/.guling-presets/${purpose}-${hash.toString('hex').slice(0, 32)}`;
+    return { workingDirectory: `${this.root}/${rel}/work`, file: { path: `${rel}/AGENTS.md`, content: rendered.content } };
+  }
+
   /** Absolute directory of a preset session (sibling of the member directory), from the session's own columns. */
   presetDir(tenantId: string, spaceId: string, memberId: string, hash: Buffer): string {
     return `${this.root}/${tenantId}/${spaceId}/${presetDirName(memberId, hash)}`;

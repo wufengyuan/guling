@@ -2,6 +2,7 @@
 // machine; in-place restarts keep the plan's state dirs (spec 009) like runtime-host does.
 import { generateKeyPairSync } from 'node:crypto';
 import { PersonalHostError, type PersonalHosts, type PersonalLaunchSpec, type RuntimeLauncher, type SupervisorClient, type Verdict } from '@guling/core';
+import type { CompositionPolicy, KernelRow } from '@guling/kernel-port';
 
 /**
  * Spec 038 design 8: a stand-in for runtime-dsh-np and its supervisor. `recycle` (POST /host/recycle) is refused while
@@ -56,7 +57,7 @@ export function localTestLauncher(rootDir: string, secrets: Record<string, strin
 }
 
 const toPlan = (spec: PersonalLaunchSpec): LaunchPlan => ({
-  instanceId: spec.instanceId, command: spec.exec.entry, args: spec.exec.args, env: {}, files: [], launchDir: 'launch',
+  instanceId: spec.instanceId, command: spec.exec.entry, args: spec.exec.args.filter((x, i, all) => !x.startsWith('${INSTANCE_ROOT}') && !(x === '--patch' && all[i + 1]?.startsWith('${INSTANCE_ROOT}'))).concat(spec.profile !== undefined || spec.exec.args.includes('--patch') ? ['fake-personal'] : []), env: {}, files: [], launchDir: 'launch',
   secretEnv: Object.keys(spec.instanceSecrets), instanceSecrets: spec.instanceSecrets, dirs: ['home', 'state'], stateDirs: ['state'],
 } as unknown as LaunchPlan);
 
@@ -65,7 +66,23 @@ const toPlan = (spec: PersonalLaunchSpec): LaunchPlan => ({
  * host start, refuses to pin or recycle a non-empty host, keeps data on `remove(keepData)` and launches the fake
  * kernel's placeholder process locally from the typed launch parameters.
  */
-export function localPersonalHosts(rootDir: string, hostIds: readonly string[] = ['ptest-1', 'ptest-2']): PersonalHosts & { calls: string[]; data: Map<string, { host: string; retained: boolean }>; budgetFull: Set<string> } {
+/**
+ * Spec 040: the stand-in's preparation behaviour. `add` runs are "installed" into the generation (served = the package
+ * itself); verify answers the fake kernel's base rows plus `fx-<package>` per installed package (override `verifyRows`).
+ */
+export interface StandInPreparation {
+  baseRows: (policy: CompositionPolicy) => KernelRow[];
+  verifyRows?: (instanceId: string, generation: number, installed: string[]) => KernelRow[] | undefined;
+  prepareExit?: (instanceId: string, generation: number) => number;
+  /** `index-skills` result per instance. */
+  skills?: (instanceId: string) => { name: string; description: string; source: 'workspace' | 'personal' }[];
+  /** Records of every workspace op (instance, op, cwd). */
+  ops: string[];
+}
+
+const policyOf = (files: { name: string; content: string }[]) => (files.some((f) => f.content.includes('fake-local-tools-off')) ? 'personal-no-local-tools' : 'personal') as CompositionPolicy;
+
+export function localPersonalHosts(rootDir: string, hostIds: readonly string[] = ['ptest-1', 'ptest-2'], prep?: StandInPreparation): PersonalHosts & { calls: string[]; data: Map<string, { host: string; retained: boolean }>; budgetFull: Set<string>; generations: Map<string, { generation: number; installed: string[] }[]>; launches: { instanceId: string; presets: string[]; files: string[]; profileGeneration: number | undefined }[]; instructionPaths: string[]; root: string; prepareBudgetFull: Set<string>; forms: Map<string, string> } {
   const launcher = localTestLauncher(rootDir);
   const pins = new Map<string, string>();
   const boots = new Map(hostIds.map((h) => [h, 1]));
@@ -74,12 +91,57 @@ export function localPersonalHosts(rootDir: string, hostIds: readonly string[] =
   const calls: string[] = [];
   const budgetFull = new Set<string>();
   const on = (h: string) => [...data.values()].filter((d) => d.host === h).length;
+  const generations = new Map<string, { generation: number; installed: string[] }[]>();
+  /** Hosts whose data budget is full for a first preparation until another instance's data is dropped. */
+  const prepareBudgetFull = new Set<string>();
+  /** Host form override (default `dev`). */
+  const forms = new Map<string, string>();
+  const launches: { instanceId: string; presets: string[]; files: string[]; profileGeneration: number | undefined }[] = [];
+  const instructionPaths: string[] = [];
+  const preparation: Partial<PersonalHosts> = prep === undefined ? {} : {
+    prepare: async (h, id, r) => {
+      // The first preparation allocates the instance data (spec 040): a full host refuses it like a launch would.
+      if (prepareBudgetFull.has(h) && !data.has(id)) throw new PersonalHostError('budget', 'data-budget-exceeded');
+      calls.push(`prepare ${id} g${r.generation}`);
+      const installed = r.runs.filter((x) => x.args[0] === 'add').map((x) => x.args[1]!);
+      const list = generations.get(id) ?? [];
+      generations.set(id, [...list.filter((g) => g.generation !== r.generation), { generation: r.generation, installed }]);
+      const exit = prep.prepareExit?.(id, r.generation) ?? 0;
+      const served = installed.map((spec) => ({ name: spec.slice(0, spec.lastIndexOf('@')), version: spec.slice(spec.lastIndexOf('@') + 1) }));
+      return { exit, ms: 3, served, present: ['package.json', 'node_modules'], report: '' };
+    },
+    verify: async (_h, id, r) => {
+      calls.push(`verify ${id} g${r.generation}`);
+      const installed = generations.get(id)?.find((g) => g.generation === r.generation)?.installed ?? [];
+      const rows = prep.verifyRows?.(id, r.generation, installed) ?? [...prep.baseRows(policyOf(r.profileFiles)), ...installed.map((spec) => ({ id: `fx-${spec.slice(0, spec.lastIndexOf('@')).split('/').pop()}`, bundle: spec.slice(0, spec.lastIndexOf('@')), enabled: true }))];
+      return { code: 0, stdout: JSON.stringify(rows), ms: 2 };
+    },
+    rebuild: async (_h, id) => void calls.push(`rebuild ${id}`),
+    workspaceOp: async (_h, id, op, cwd) => {
+      prep.ops.push(`${id} ${op}${cwd === undefined ? '' : ` ${cwd}`}`);
+      if (op === 'index-skills') return { skills: prep.skills?.(id) ?? [], partial: false };
+      if (op === 'quarantine') return { dir: '.guling-quarantine-test', moved: 1, gitConfigs: 0, removedKeys: 0, fallbackDirs: 0 };
+      return {};
+    },
+    workspaceExport: async (_h, id) => {
+      prep.ops.push(`${id} export`);
+      return new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(new TextEncoder().encode('synthetic-tar')), c.close()) });
+    },
+    dropGenerations: async (_h, id, keep) => void calls.push(`drop ${id} keep=g${keep}`),
+  };
   return {
+    ...preparation,
+    root: rootDir,
+    prepareBudgetFull,
+    forms,
+    generations,
+    launches,
+    instructionPaths,
     calls,
     data,
     budgetFull,
     hosts: () => hostIds.map((hostId) => ({ hostId, kernelVersion: '1.0.0' })),
-    health: async (h) => ({ sandbox: 'available', form: 'dev', checks: { userns: false, yama: false, nsdelegate: false }, draining: false, pinnedTenant: pins.get(h) ?? null, stampKeyId: `kid-${h}-${boots.get(h)}`, stampPublicKey: keys.get(h)!, instances: on(h) }),
+    health: async (h) => ({ sandbox: 'available', form: (forms.get(h) ?? 'dev') as 'dev', checks: { userns: false, yama: false, nsdelegate: false }, draining: false, pinnedTenant: pins.get(h) ?? null, stampKeyId: `kid-${h}-${boots.get(h)}`, stampPublicKey: keys.get(h)!, instances: on(h) }),
     pin: async (h, tenantId) => {
       if (pins.has(h)) throw new PersonalHostError('conflict', 'already-pinned', 'already-pinned');
       if (on(h) > 0) throw new PersonalHostError('conflict', 'host-not-empty', 'host-not-empty');
@@ -95,6 +157,8 @@ export function localPersonalHosts(rootDir: string, hostIds: readonly string[] =
       calls.push(`recycle ${h}`);
     },
     launch: async (h, spec) => {
+      launches.push({ instanceId: spec.instanceId, presets: [...(spec.presets ?? [])], files: spec.files.map((f) => f.path), profileGeneration: spec.profile?.generation });
+      for (const f of spec.files) instructionPaths.push(`${spec.instanceId} ${f.path}`);
       if (pins.get(h) !== spec.tenantId) throw new PersonalHostError('conflict', 'host-pinned-elsewhere', 'host-pinned-elsewhere');
       if (budgetFull.has(h) && data.get(spec.instanceId) === undefined) throw new PersonalHostError('budget', 'data-budget-exceeded');
       calls.push(`launch ${spec.instanceId} ${spec.purpose}`);
@@ -105,6 +169,10 @@ export function localPersonalHosts(rootDir: string, hostIds: readonly string[] =
     },
     restart: async (h, id, spec) => {
       calls.push(`restart ${id}`);
+      if (spec !== undefined) {
+        launches.push({ instanceId: id, presets: [...(spec.presets ?? [])], files: spec.files.map((f) => f.path), profileGeneration: spec.profile?.generation });
+        for (const f of spec.files) instructionPaths.push(`${id} ${f.path}`);
+      }
       const plan = spec === undefined ? undefined : toPlan(spec);
       if (plan === undefined) throw new PersonalHostError('invalid', 'the stand-in needs the launch parameters');
       return launcher.relaunch(h, id, plan);
@@ -113,7 +181,10 @@ export function localPersonalHosts(rootDir: string, hostIds: readonly string[] =
       calls.push(`remove ${id} keep=${keepData}`);
       await launcher.remove(h, id);
       if (keepData && data.has(id)) data.set(id, { host: h, retained: true });
-      else data.delete(id);
+      else {
+        prepareBudgetFull.delete(h);
+        data.delete(id);
+      }
     },
     removeRetained: async (h, id) => {
       const d = data.get(id);
@@ -122,7 +193,10 @@ export function localPersonalHosts(rootDir: string, hostIds: readonly string[] =
       await launcher.remove(h, id);
       data.delete(id);
     },
-    instructions: async (_h, id, files) => void calls.push(`instructions ${id} ${files.length}`),
+    instructions: async (_h, id, files) => {
+      calls.push(`instructions ${id} ${files.length}`);
+      for (const f of files) instructionPaths.push(`${id} ${f.path}`);
+    },
     supervisor: async (h) => ({ instance: String(boots.get(h)), clean: true }),
     list: async (h) => [...data.entries()].filter(([, d]) => d.host === h).map(([instanceId, d]) => ({ instanceId, dataRetained: d.retained, ...(d.retained ? {} : { memoryCurrentBytes: 1234 }), dataUsedBytes: 4096 })),
   };

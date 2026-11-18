@@ -79,7 +79,8 @@ export interface paths {
          * 按启动计划拉起内核实例
          * @description 宿主按启动策略（命令、入口脚本、参数、环境变量白名单）校验计划后启动进程；返回一次性 attach 令牌，只在本响应中出现。
          *     个人宿主（`personal`）只接受 `PersonalLaunch`：宿主进程起中继后请启动器 `create` 与 `start`。错误码：400 `launch-invalid`，
-         *     409 `host-pinned-elsewhere`（租户不是固定租户或尚未固定），503 `sandbox-unavailable`（自检不符或宿主在排空），
+         *     409 `host-pinned-elsewhere`（租户不是固定租户或尚未固定），409 `generation-not-prepared`（`profile.generation` 既不是当前挂载的代，
+         *     也不是本实例刚完成准备的代；规格 040 AC5），409 `generation-missing`，422 `mount-type-mismatch`（`$DSH_HOME` 中挂载点类型不符或为链接，server 按重建处理），503 `sandbox-unavailable`（自检不符或宿主在排空），
          *     507 `data-budget-exceeded`（宿主数据预算不足，由 server 驱逐保留数据后重试）。
          *
          */
@@ -156,6 +157,121 @@ export interface paths {
          */
         put: operations["putInstanceInstructions"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/instances/{instanceId}/prepare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 在 profile 准备沙箱中准备一代 profile（规格 040 AC5）
+         * @description 只在 `HOST_CLASS=personal` 时启用。实例须已停止（409 `instance-running`），`generation` 不能是当前挂载的代（409 `generation-mounted`）。
+         *     启动器整体删除并新建 `prep/g<generation>`，以 profile 准备沙箱（网络只有本实例的 `pkg` 中继，没有模型凭据）依次执行 `runs`；
+         *     每条 `runs` 的入口与参数须恰为方言给出的固定形状（`dsh plugin --profile acp add <名>@<版本> --registry=http://127.0.0.1:18082/ --ignore-scripts`，
+         *     或方言的 bootstrap 命令），否则 400 `launch-invalid`。首个失败即停，422 `prepare-failed`（附 `exit`、`ms`、`served`）。
+         *     `served` 是中继记录的本次取得的包文件（宿主侧事实）；`report` 是沙箱内的报告，只用于日志，不作判定依据。
+         *     `allocation` 是实例的身份与配额：启动器尚不认识该实例时（首次启动先准备后创建），按与 `POST /instances` 相同的规则
+         *     （固定租户、实例上限、数据预算、开发形态配额上限）分配实例数据 tmpfs；已认识的实例身份须一致，否则 400 `launch-invalid`。
+         *
+         */
+        post: operations["prepareInstanceProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/instances/{instanceId}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 在核对沙箱中运行 `dsh --dump-config`（规格 040 AC5）
+         * @description 只在 `HOST_CLASS=personal` 时启用。一次性的空 `DSH_HOME` 与 HOME，该代的 profile 逐项只读挂载，没有任何网络与模型凭据；
+         *     参数须恰为方言的核对命令形状，`--patch` 只能引用本次 `profileFiles`。硬时限 60 s，到时杀掉沙箱，422 `verify-timeout`。
+         *     stdout 上限 1 MiB。该代不存在 409 `generation-missing`。
+         *
+         */
+        post: operations["verifyInstanceProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/instances/{instanceId}/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 删除并重建实例的 DSH_HOME、HOME 与 DSH_AGENTS_HOME（规格 040 AC7）
+         * @description 只在 `HOST_CLASS=personal` 时启用。实例须已停止（409 `instance-running`）。以 fsops 逐级 `lstat` 删除（不跟随链接）后重建为空目录。
+         */
+        post: operations["rebuildInstanceHome"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/instances/{instanceId}/workspace-ops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 在工作区沙箱中执行工作区操作（规格 040 AC8、AC12）
+         * @description 只在 `HOST_CLASS=personal` 时启用。工作区沙箱只挂载该实例的工作区与 preset 工作目录（`index-skills` 另只读挂载启动器所有的根目录
+         *     `data/dsh-home`、`data/agents-home`），没有网络与凭据，时限 120 s。`quarantine`、`reset` 要求实例已停止（409 `instance-running`）；
+         *     每宿主同时 ≤ 2 个、每实例 ≤ 1 个（429 `workspace-ops-busy`）。失败 422 `workspace-op-failed`（附原因码）。
+         *     `export` 的响应为 `application/x-tar`（上限 64 MiB：沙箱输出经启动器 IPC 传回，超出即 422 `workspace-op-failed`；拒绝链接与特殊文件），
+         *     其余为 JSON（上限 1 MiB；输出超出上限一律按失败）。
+         *
+         */
+        post: operations["runWorkspaceOp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/instances/{instanceId}/drop-generations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 删除除 `keep` 以外的 profile 代（规格 040 AC5）
+         * @description 只在 `HOST_CLASS=personal` 时启用。实例运行时 `keep` 必须等于当前挂载的代（否则 409 `generation-mounted`）；从不删除挂载中的代。
+         */
+        post: operations["dropProfileGenerations"];
         delete?: never;
         options?: never;
         head?: never;
@@ -278,11 +394,52 @@ export interface components {
                 [key: string]: string;
             };
             files: components["schemas"]["InstructionFiles"];
-            /** @description 内核启动计划的 profile 文件（如 patch），启动器写入实例的 profile 目录（0444），只读挂到 /inst/profile；参数只能以 ${INSTANCE_ROOT}/profile/<name> 引用它们 */
-            profileFiles: {
+            profileFiles: components["schemas"]["ProfileFiles"];
+            profile?: components["schemas"]["ProfileMount"];
+            /** @description 组合中的 preset 说明杂凑（规格 040 AC15）；启动器只为这些杂凑在只读说明目录写 `S/M/.guling-presets/<P>-<h>/AGENTS.md` 并把 `presets/<h>` 读写挂到其 `work/` */
+            presets?: string[];
+        };
+        /** @description 内核启动计划的 profile 文件（如 patch），启动器写入实例的 profile 目录（0444），只读挂到 /inst/profile；参数只能以 ${INSTANCE_ROOT}/profile/<name> 引用它们 */
+        ProfileFiles: {
+            name: string;
+            content: string;
+        }[];
+        /** @description profile 代的逐项只读挂载（规格 040 AC6）。个人组合时必填。启动器每次启动前整体删除并重建 `$DSH_HOME/<profileDir>`，为 `entries` 建空的挂载点占位，
+         *     `present` 中的条目从该代逐项只读挂载，其余以启动器所有的只读空占位挂载；`$DSH_HOME/<homePatch>` 以只读的空 patch（`[]`）占住。
+         *      */
+        ProfileMount: {
+            generation: number;
+            profileDir: string;
+            entries: {
                 name: string;
-                content: string;
+                /** @enum {string} */
+                kind: "file" | "dir";
             }[];
+            present: string[];
+            homePatch: string;
+        };
+        ExecSpec: {
+            /** @description 须在启动器的 `ALLOWED_ENTRIES` 中 */
+            entry: string;
+            args: string[];
+        };
+        PrepareResult: {
+            /** @description 沙箱退出码（宿主侧事实） */
+            exit: number;
+            ms: number;
+            /** @description 中继记录的本次准备取得的包文件（200 响应；宿主侧事实） */
+            served: {
+                name: string;
+                version: string;
+            }[];
+            /** @description 沙箱内报告（每条命令输出的末尾），只用于日志 */
+            report: string;
+        };
+        /** @description `quarantine`：`{ dir, moved, gitConfigs, removedKeys, fallbackDirs }`（只有计数与隔离目录名）；
+         *     `index-skills`：`{ skills[{ name, description, source: workspace | personal }], skipped, partial }`；`reset`：`{ removed }`。
+         *      */
+        WorkspaceOpResult: {
+            [key: string]: unknown;
         };
     };
     responses: {
@@ -455,6 +612,10 @@ export interface operations {
                         };
                         /** @description 只有 `personal`：沙箱已停止、数据保留 */
                         dataRetained?: boolean;
+                        /** @description 只有 `personal`：当前挂载的 profile 代（规格 040） */
+                        profileGeneration?: number | null;
+                        /** @description 只有 `personal`：正在准备、核对或执行工作区操作 */
+                        preparing?: boolean;
                     }[];
                 };
             };
@@ -594,6 +755,190 @@ export interface operations {
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             404: components["responses"]["Error"];
+        };
+    };
+    prepareInstanceProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    generation: number;
+                    allocation: {
+                        /** Format: uuid */
+                        spaceId: string;
+                        /** Format: uuid */
+                        memberId: string;
+                        /** @enum {string} */
+                        purpose: "clinical" | "qc_audit" | "research";
+                        quotaMiB: number;
+                    };
+                    runs: components["schemas"]["ExecSpec"][];
+                    /** @description 键只能是方言 `launch.env` 中的键与 `npm_config_update_notifier` */
+                    env: {
+                        [key: string]: string;
+                    };
+                    /** @description 只允许固定键（T001 E2） */
+                    pnpmRc: {
+                        [key: string]: number;
+                    };
+                    /** @description 本次准备的归档 SHA-256（排序、去重），写入 `pkg` 中继标注的 `vw` */
+                    view: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description 准备完成（沙箱退出码 0） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrepareResult"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            507: components["responses"]["Error"];
+        };
+    };
+    verifyInstanceProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    generation: number;
+                    exec: components["schemas"]["ExecSpec"];
+                    profileFiles: components["schemas"]["ProfileFiles"];
+                    profile: components["schemas"]["ProfileMount"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已运行（`code` 为沙箱退出码） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        stdout: string;
+                        ms: number;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+        };
+    };
+    rebuildInstanceHome: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已重建 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    runWorkspaceOp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    op: "quarantine" | "index-skills" | "export" | "reset";
+                    /** @description 只有 `index-skills`：会话初始工作目录（沙箱内的路径形式） */
+                    cwd?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 结构化结果（`export` 为 tar 流） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceOpResult"];
+                    "application/x-tar": string;
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+        };
+    };
+    dropProfileGenerations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    keep: number;
+                };
+            };
+        };
+        responses: {
+            /** @description 已删除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
         };
     };
     attachStdio: {

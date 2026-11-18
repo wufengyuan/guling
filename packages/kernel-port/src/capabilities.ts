@@ -25,7 +25,10 @@ export const KernelCapabilities = z.object({
    * "resume within one process" and a crash takes the interrupt path.
    */
   resume: z.boolean(),
-  /** The kernel may ask the client to approve local actions; Guling always rejects (ADR-0013). */
+  /**
+   * The kernel may send native permission requests. Shared instances always reject (ADR-0013); personal instances forward
+   * them to the member when `permissionForwarding` is true (ADR-0045).
+   */
   externalPermissionRequests: z.boolean(),
   /** Whether in-kernel subagents see session-mounted tools. Guling does not rely on them (ADR-0012). */
   subagentsInheritSessionTools: z.boolean(),
@@ -38,6 +41,17 @@ export const KernelCapabilities = z.object({
    * platform refuses sessions that need a server-rendered instruction file (spec 036 preset sessions).
    */
   instructionBudgetBytes: z.number().int().positive().optional(),
+  /** The adapter provides the personal capability set (ADR-0045, spec 040 AC1). */
+  personalComposition: z.boolean(),
+  /** How plugins are installed into a profile: the kernel's documented CLI in a preparation sandbox, or not at all. */
+  profilePreparation: z.enum(['dsh-plugin-cli', 'none']),
+  /**
+   * How a prepared profile can be mounted read-only outside the kernel's writable home (PX-E12): entry by entry, or not at
+   * all. `none` keeps personal instances on the baseline composition (spec 040 AC1).
+   */
+  externalProfileDir: z.enum(['per-entry', 'none']),
+  /** The driver can hand native permission requests to a platform handler (`KernelDriver.setPermissionHandler`). */
+  permissionForwarding: z.boolean(),
 });
 export type KernelCapabilities = z.infer<typeof KernelCapabilities>;
 

@@ -1,0 +1,9 @@
+{
+  "name": "@guling-fixture/mcp-util",
+  "version": "1.0.0",
+  "description": "Synthetic dependency of the stdio MCP fixture (spec 040 AC16).",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { ".": "./index.js", "./package.json": "./package.json" },
+  "files": ["index.js"]
+}

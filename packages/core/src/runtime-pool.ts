@@ -1,6 +1,9 @@
 // Runtime pool (ADR-0003, spec 003 AC1–AC3, AC8, AC9b): space-config-keyed DSH instances behind runtime-host.
 import { createHash, randomBytes } from 'node:crypto';
-import { withInstanceSecrets, type HarnessEvent, type KernelAdapter, type KernelDriver, type KernelProfile, type LaunchPlan, type StdioChannel } from '@guling/kernel-port';
+import { withInstanceSecrets, type CompositionPolicy, type HarnessEvent, type KernelAdapter, type KernelDriver, type KernelProfile, type LaunchPlan, type StdioChannel } from '@guling/kernel-port';
+import type { PluginArchiveRef } from './dsh-plugins/effective-set.ts';
+import { PreparationFailed, type PreparationPipeline } from './dsh-plugins/pipeline.ts';
+import { pluginSetUnavailable } from './dsh-plugins/effective-set.ts';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import { DomainError } from './errors.ts';
@@ -154,6 +157,15 @@ export interface PoolOptions {
   personalLimits?: { memoryMiB: number; pids: number; cpus: number };
   /** The model gateway as the sandbox sees it (its loopback forwarder, default http://127.0.0.1:18080/v1; tests override). */
   personalModelGatewayUrl?: string;
+  /** Spec 040: bound on the whole preparation pipeline (PERSONAL_PREPARE_TIMEOUT_MS, default 120 s). */
+  personalPrepareTimeoutMs?: number;
+  /** After a failed preparation the instance is not prepared again for this long (default 5 min). */
+  personalPrepareRetryMs?: number;
+  /**
+   * Spec 040 AC20 (security review M2): whether a non-empty plugin set may be prepared on this placement host (the
+   * development fixture source: only on a host whose authenticated health reports `form: dev`). Absent: always allowed.
+   */
+  personalPluginsOnHost?: (hostId: string) => Promise<boolean>;
 }
 
 /** Input of `acquirePersonal` (design 2). */
@@ -164,6 +176,16 @@ export interface PersonalAcquire extends PersonalKey {
   executableContent: boolean;
   /** Instruction files (HostInstructionFs): sent with `create`, or to a running instance through `instructions`. */
   files: InstructionFile[];
+  /** Spec 040: composition policy (default baseline), the effective plugin set, local tools and the preset set. */
+  capabilityPolicy?: CompositionPolicy;
+  plugins?: PluginArchiveRef[];
+  localTools?: boolean;
+  presets?: string[];
+  /**
+   * Spec 040 AC15: the session's personal preset file. It is sent only when the instance's composition (the running one,
+   * or the one being started) holds its hash; `acquirePersonal` reports whether it did (`presetMounted`).
+   */
+  presetFile?: { hash32: string; file: InstructionFile };
 }
 
 interface Live {
@@ -186,7 +208,7 @@ interface Live {
   /** Since when the instance has had no session (trial idle stop). */
   idleSince: number;
   /** Personal instances: the typed launch parameters of the current composition, and of a pending one. */
-  personal?: { spec: PersonalLaunchSpec; pending?: { spec: PersonalLaunchSpec; plan: LaunchPlan; kernelVersion: string; profile: KernelProfile; hash: Buffer; domainOnly: boolean; executableContent: boolean } };
+  personal?: { spec: PersonalLaunchSpec; acquire?: PersonalAcquire; pending?: { spec: PersonalLaunchSpec; plan: LaunchPlan; kernelVersion: string; profile: KernelProfile; hash: Buffer; domainOnly: boolean; executableContent: boolean; acquire: PersonalAcquire } };
 }
 
 const MAX_CRASH_STREAK = 3;
@@ -248,6 +270,14 @@ export class RuntimePool {
   private readonly personalPins = new Map<string, { tenantId: string; instance: string }>();
   /** Refusal counters by reason (admin quota summary; no queueing in 9.1). */
   private readonly refusals = new Map<string, Map<string, number>>();
+  private readonly preparation: PreparationPipeline | undefined;
+  private readonly prepareTimeoutMs: number;
+  private readonly prepareRetryMs: number;
+  private readonly pluginsOnHost: ((hostId: string) => Promise<boolean>) | undefined;
+  /** Spec 040 design 3.4 step 8: instance id → time of the last failed preparation (no new attempt for 5 minutes). */
+  private readonly prepareFailedAt = new Map<string, { at: number; error: DomainError }>();
+  /** Generation mounted per personal instance (crash recovery keeps it, design 3.4 invariant). */
+  private readonly mounted = new Map<string, number>();
 
   constructor(
     deps: {
@@ -264,6 +294,8 @@ export class RuntimePool {
       personalHosts?: PersonalHosts;
       personalStore?: PersonalStore;
       executableContent?: ExecutableContentSource;
+      /** Spec 040: profile preparation of personal compositions (absent: 9.1 behaviour, baseline only). */
+      preparation?: PreparationPipeline;
     },
     options: PoolOptions = {},
   ) {
@@ -290,6 +322,10 @@ export class RuntimePool {
     this.personalHosts = deps.personalHosts;
     this.personalModelUrl = options.personalModelGatewayUrl ?? 'http://127.0.0.1:18080/v1';
     this.personalStore = deps.personalStore;
+    this.preparation = deps.preparation;
+    this.prepareTimeoutMs = options.personalPrepareTimeoutMs ?? 120_000;
+    this.prepareRetryMs = options.personalPrepareRetryMs ?? 5 * 60_000;
+    this.pluginsOnHost = options.personalPluginsOnHost;
     this.personalOpts = {
       personalStartTimeoutMs: options.personalStartTimeoutMs ?? 30_000,
       personalTenantMaxDefault: options.personalTenantMaxDefault ?? 8,
@@ -503,10 +539,10 @@ export class RuntimePool {
    * is restarted on its host, or a new one is placed under the quota and capacity locks. Never falls back to a shared
    * or trial instance.
    */
-  async acquirePersonal(a: PersonalAcquire): Promise<{ instanceId: string; driver: KernelDriver; started: boolean }> {
+  async acquirePersonal(a: PersonalAcquire): Promise<{ instanceId: string; driver: KernelDriver; started: boolean; presetMounted: boolean; rebuilt?: { reason: string; quarantineDir: string | null } }> {
     if (this.personalHosts === undefined || this.personalStore === undefined || this.personalHosts.hosts().length === 0) throw this.refuse(a.tenantId, personalUnavailable());
     const routeKey = personalRouteKey(a);
-    const hash = compositionHash({ kernelVersion: a.kernelVersion, profile: a.profile, capabilityPolicy: 'baseline', plugins: [], domainOnly: a.domainOnly, executableContent: a.executableContent });
+    const hash = this.personalComposition(a);
     return this.withRouteLock(routeKey, async () => {
       const running = [...this.live.values()].find((l) => l.record.tenantId === a.tenantId && l.record.routeKey === routeKey && l.record.instanceClass === 'personal' && l.record.status !== 'failed' && l.record.status !== 'stopped');
       if (running !== undefined) {
@@ -523,22 +559,93 @@ export class RuntimePool {
             // stopped with its data dropped and placed again, see restartPersonal).
             running.record.pendingComposition = true;
             const { plan, ...parts } = await this.personalSpecParts(a, running.record.id);
-            running.personal!.pending = { spec: { ...running.personal!.spec, ...parts, kernelVersion: a.kernelVersion }, plan, kernelVersion: a.kernelVersion, profile: this.personalProfile(a.profile), hash, domainOnly: a.domainOnly, executableContent: a.executableContent };
+            running.personal!.pending = { spec: { ...running.personal!.spec, ...parts, kernelVersion: a.kernelVersion, presets: [...(a.presets ?? [])] }, plan, kernelVersion: a.kernelVersion, profile: this.personalProfile(a.profile), hash, domainOnly: a.domainOnly, executableContent: a.executableContent, acquire: a };
             await this.personalStore!.setPendingComposition(a.tenantId, running.record.id, true);
           }
-          if (a.files.length > 0) await this.personalHosts!.instructions(running.record.host, running.record.id, a.files).catch((e: unknown) => {
+          // AC15: the preset is usable only when the RUNNING composition holds it (a pending one waits for the idle restart).
+          const presetMounted = a.presetFile !== undefined && (running.personal!.spec.presets ?? []).includes(a.presetFile.hash32);
+          const files = presetMounted ? [...a.files, a.presetFile!.file] : a.files;
+          if (files.length > 0) await this.personalHosts!.instructions(running.record.host, running.record.id, files).catch((e: unknown) => {
             throw new DomainError('unavailable', '个人实例暂不可用，请稍后再试', { publicCode: 'personal-unavailable', cause: e });
           });
           running.record.activeSessions++;
           await this.store.setSessions(a.tenantId, running.record.id, running.record.activeSessions);
-          return { instanceId: running.record.id, driver: running.driver, started: false };
+          return { instanceId: running.record.id, driver: running.driver, started: false, presetMounted };
         }
       }
-      const live = await this.startPersonal(a, routeKey, hash);
+      const presetMounted = a.presetFile !== undefined && (a.presets ?? []).includes(a.presetFile.hash32);
+      const live = await this.startPersonal(presetMounted ? { ...a, files: [...a.files, a.presetFile!.file] } : a, routeKey, hash);
       live.record.activeSessions++;
       await this.store.setSessions(a.tenantId, live.record.id, live.record.activeSessions);
-      return { instanceId: live.record.id, driver: live.driver, started: true };
+      const rebuilt = this.rebuiltAt.get(live.record.id);
+      this.rebuiltAt.delete(live.record.id);
+      return { instanceId: live.record.id, driver: live.driver, started: true, presetMounted, ...(rebuilt === undefined ? {} : { rebuilt }) };
     });
+  }
+
+  /** Composition hash v2 (spec 040 design 3.2). */
+  personalComposition(a: PersonalAcquire): Buffer {
+    return compositionHash({ kernelVersion: a.kernelVersion, profile: a.profile, capabilityPolicy: a.capabilityPolicy ?? 'baseline', plugins: (a.plugins ?? []).map((p) => ({ sha256: p.sha256, name: p.root.name, version: p.root.version })), presets: a.presets ?? [], domainOnly: a.domainOnly, executableContent: a.executableContent });
+  }
+
+  /** Spec 040: a personal composition or any plugin needs the preparation pipeline; the 9.1 baseline without plugins does not. */
+  private needsPipeline(a: PersonalAcquire): boolean {
+    return (a.capabilityPolicy ?? 'baseline') !== 'baseline' || (a.plugins ?? []).length > 0;
+  }
+
+  /** Preparation progress of a personal instance (instance interface `preparation`). */
+  preparationOf(instanceId: string): { phase: string; step: number; total: number } | undefined {
+    return this.preparation?.progressOf(instanceId);
+  }
+
+  /**
+   * Runs the preparation pipeline before a `create` (the instance is not running). A failure marks the instance failed
+   * for PERSONAL_PREPARE_RETRY (5 min): requests in that window get the same 503 at once.
+   */
+  /** Spec 040 AC7: the rebuild done by the last start of an instance, reported once to the session that started it. */
+  private readonly rebuiltAt = new Map<string, { reason: string; quarantineDir: string | null }>();
+
+  private async preparePersonal(a: PersonalAcquire, instanceId: string, hostId: string, quotaMiB: number, plan: LaunchPlan, profileFiles: { name: string; content: string }[], adapter: KernelAdapter, hash: Buffer): Promise<{ profile: PersonalLaunchSpec['profile']; prepared: boolean }> {
+    if (!this.needsPipeline(a)) return { profile: undefined, prepared: false };
+    const recent = this.prepareFailedAt.get(instanceId);
+    if (recent !== undefined && this.clock.now().getTime() - recent.at < this.prepareRetryMs) throw recent.error;
+    if (this.preparation === undefined) throw new PreparationFailed('prepare', 'prepare-failed');
+    if ((a.plugins ?? []).length > 0 && this.pluginsOnHost !== undefined && !(await this.pluginsOnHost(hostId).catch(() => false))) {
+      this.log({ level: 'alert', event: 'instance.plugins-refused-on-host', tenantId: a.tenantId, instanceId, hostId });
+      throw pluginSetUnavailable();
+    }
+    // Spec 040: the first preparation allocates the instance data, so the host budget applies here first (evict, retry).
+    const runOnce = () => this.preparation!.run({
+        tenantId: a.tenantId, instanceId, hostId, allocation: { spaceId: a.spaceId, memberId: a.memberId, purpose: a.purpose, quotaMiB }, kernelVersion: a.kernelVersion, policy: a.capabilityPolicy ?? 'baseline', set: a.plugins ?? [], localTools: a.localTools ?? true,
+        compositionHash: hash, adapter, env: { ...plan.env }, profileFiles, deadline: this.clock.now().getTime() + this.prepareTimeoutMs,
+      });
+    try {
+      let r;
+      try {
+        r = await runOnce();
+      } catch (error) {
+        if (!(error instanceof PersonalHostError) || error.code !== 'budget') throw error;
+        await this.evictRetained(a.tenantId, hostId, instanceId);
+        try {
+          r = await runOnce();
+        } catch (again) {
+          if (again instanceof PersonalHostError && again.code === 'budget') throw personalCapacity();
+          throw again;
+        }
+      }
+      this.prepareFailedAt.delete(instanceId);
+      if (r.rebuilt !== undefined) this.rebuiltAt.set(instanceId, { reason: r.rebuilt, quarantineDir: r.quarantine?.dir ?? null });
+      return { profile: r.profile, prepared: r.prepared };
+    } catch (error) {
+      this.preparation.clearPhase(instanceId);
+      // Host placement errors keep their own handling (pin lost → re-place; budget; capacity); no retry back-off.
+      if (error instanceof PersonalHostError) throw error;
+      const e = error instanceof DomainError ? error : new PreparationFailed('prepare', 'host-error', error);
+      // Only preparation failures back off for 5 minutes; capacity refusals may be retried at once.
+      if (e instanceof PreparationFailed) this.prepareFailedAt.set(instanceId, { at: this.clock.now().getTime(), error: e });
+      this.preparation.clearPhase(instanceId);
+      throw e;
+    }
   }
 
   /** The profile of a personal instance: the model gateway is the sandbox's loopback forwarder (design 9). */
@@ -638,7 +745,7 @@ export class RuntimePool {
     const binding = this.kernels.resolve(a.kernelVersion, 'personal');
     if (binding === undefined) throw personalUnavailable();
     const profile = this.personalProfile(a.profile);
-    const { instanceSecrets: _ignored, ...adapterPlan } = binding.adapter.plan({ instanceId, profile }) as LaunchPlan;
+    const { instanceSecrets: _ignored, ...adapterPlan } = binding.adapter.plan({ instanceId, profile, composition: { policy: a.capabilityPolicy ?? 'baseline', memberDisabledRows: [] } }) as LaunchPlan;
     const plan = withInstanceSecrets(adapterPlan, (await this.instanceSecrets?.(instanceId, profile, a.tenantId)) ?? {});
     if (plan.launchDir !== 'launch') throw new DomainError('invalid', '内核启动计划与个人宿主不兼容');
     const names = new Map(plan.files.map((f) => [`\${INSTANCE_ROOT}/${f.path}`, `\${INSTANCE_ROOT}/profile/${flat(f.path)}`]));
@@ -676,7 +783,10 @@ export class RuntimePool {
     try {
       const { plan, ...parts } = await this.personalSpecParts(a, id);
       livePlan = plan;
-      spec = { instanceId: id, kernelVersion: a.kernelVersion, tenantId: a.tenantId, spaceId: a.spaceId, memberId: a.memberId, purpose: a.purpose, quotaMiB, limits: { ...this.personalOpts.personalLimits }, ...parts };
+      spec = { instanceId: id, kernelVersion: a.kernelVersion, tenantId: a.tenantId, spaceId: a.spaceId, memberId: a.memberId, purpose: a.purpose, quotaMiB, limits: { ...this.personalOpts.personalLimits }, ...parts, ...(a.presets !== undefined ? { presets: [...a.presets] } : {}) };
+      // Spec 040 design 3.4: rebuild / prepare / verify before `create` (the instance is not running here).
+      const prepared = await this.preparePersonal(a, id, hostId, quotaMiB, plan, parts.profileFiles, binding.adapter, hash);
+      if (prepared.profile !== undefined) spec = { ...spec, profile: prepared.profile };
       const launchSpec = spec;
       ({ channel, driver } = await this.withTimeout(
         (async () => {
@@ -694,16 +804,25 @@ export class RuntimePool {
       ));
     } catch (error) {
       this.launching.delete(id);
-      await this.store.setStatus(a.tenantId, id, 'failed').catch(() => undefined);
-      await this.personalHosts!.remove(hostId, id, false).catch((e: unknown) => this.removeFailed(a.tenantId, id, hostId, e, 'personal'));
-      await this.personalStore!.markStopped(a.tenantId, id, false).catch(() => undefined);
+      // Spec 040: a failed preparation keeps the member's data (workspace, homes); the instance is retried after 5 min.
+      // A plugin set refused on this host (security re-review N1) is not the member's fault either: keep the data.
+      const keep = error instanceof PreparationFailed || (error instanceof DomainError && error.publicCode === 'plugin-set-unavailable');
+      await this.store.setStatus(a.tenantId, id, keep ? 'stopped' : 'failed').catch(() => undefined);
+      await this.personalHosts!.remove(hostId, id, keep).catch((e: unknown) => this.removeFailed(a.tenantId, id, hostId, e, 'personal'));
+      await this.personalStore!.markStopped(a.tenantId, id, keep).catch(() => undefined);
       this.log({ event: 'instance.start-failed', tenantId: a.tenantId, instanceId: id, instanceClass: 'personal', error: String(error) });
       if (error instanceof PersonalHostError && error.reason === 'host-pinned-elsewhere') throw error;
       if (error instanceof DomainError) throw this.refuse(a.tenantId, error);
       if (String(error).includes('personal start timeout')) throw this.refuse(a.tenantId, personalStartTimeout());
       throw this.refuse(a.tenantId, personalUnavailable());
     }
-    const live: Live = { record, driver, channel, profile, healthFailures: 0, adapter: binding.adapter, plan: livePlan!, generation: 0, unsubscribe: () => undefined, crashStreak: 0, readySince: this.clock.now().getTime(), drainRequested: false, idleSince: this.clock.now().getTime(), personal: { spec } };
+    const live: Live = { record, driver, channel, profile, healthFailures: 0, adapter: binding.adapter, plan: livePlan!, generation: 0, unsubscribe: () => undefined, crashStreak: 0, readySince: this.clock.now().getTime(), drainRequested: false, idleSince: this.clock.now().getTime(), personal: { spec, acquire: a } };
+    this.preparation?.clearPhase(id);
+    if (spec.profile !== undefined) {
+      this.mounted.set(id, spec.profile.generation);
+      // Old generations go once the new one runs (never the mounted one).
+      void this.personalHosts!.dropGenerations?.(hostId, id, spec.profile.generation).catch((e: unknown) => this.log({ level: 'warn', event: 'instance.drop-generations-failed', tenantId: a.tenantId, instanceId: id, error: String(e) }));
+    }
     this.live.set(id, live);
     this.launching.delete(id);
     this.attach(live, driver, channel);
@@ -717,18 +836,23 @@ export class RuntimePool {
    * Design 2 "宿主预算驱逐": a 507 evicts the same tenant's least recently used retained instance on the host, then
    * retries once; still short → 429 personal-capacity.
    */
+  /** Design 2 "宿主预算驱逐": drop the same tenant's least recently used retained data on the host (none → 429). */
+  private async evictRetained(tenantId: string, hostId: string, keep: string): Promise<void> {
+    const rows = (await this.personalStore!.retainedOnHost(tenantId, hostId)).filter((r) => r.id !== keep);
+    const victim = evictionCandidate(rows.map((r) => ({ ...r, tenantId, hostId, dataRetained: true, status: 'stopped' })), tenantId, hostId);
+    if (victim === undefined) throw personalCapacity();
+    await this.personalHosts!.remove(hostId, victim.id, false);
+    await this.personalStore!.evicted(tenantId, victim.id);
+    this.log({ level: 'warn', event: 'instance.data-evicted', tenantId, instanceId: victim.id, hostId, instanceClass: 'personal' });
+  }
+
   private async launchWithEviction(tenantId: string, hostId: string, spec: PersonalLaunchSpec): Promise<StdioChannel> {
     try {
       return await this.personalHosts!.launch(hostId, spec);
     } catch (error) {
       if (!(error instanceof PersonalHostError) || error.code !== 'budget') throw error;
     }
-    const rows = (await this.personalStore!.retainedOnHost(tenantId, hostId)).filter((r) => r.id !== spec.instanceId);
-    const victim = evictionCandidate(rows.map((r) => ({ ...r, tenantId, hostId, dataRetained: true, status: 'stopped' })), tenantId, hostId);
-    if (victim === undefined) throw personalCapacity();
-    await this.personalHosts!.remove(hostId, victim.id, false);
-    await this.personalStore!.evicted(tenantId, victim.id);
-    this.log({ level: 'warn', event: 'instance.data-evicted', tenantId, instanceId: victim.id, hostId, instanceClass: 'personal' });
+    await this.evictRetained(tenantId, hostId, spec.instanceId);
     try {
       return await this.personalHosts!.launch(hostId, spec);
     } catch (error) {
@@ -919,7 +1043,11 @@ export class RuntimePool {
       await this.notifyFailure(tenantId, instanceId);
       return;
     }
-    const spec = pending?.spec ?? l.personal.spec;
+    let spec = pending?.spec ?? l.personal.spec;
+    const acquire = pending?.acquire ?? l.personal.acquire;
+    // Spec 040 design 3.4 invariant: any restart carrying a (possibly unchanged) personal composition goes through the
+    // whole pipeline with the instance stopped; crash recovery alone restarts the mounted generation.
+    const viaPipeline = acquire !== undefined && this.needsPipeline(acquire) && this.preparation !== undefined;
     l.generation++;
     l.unsubscribe();
     l.unsubscribe = () => undefined;
@@ -929,13 +1057,25 @@ export class RuntimePool {
       await this.notifyRecovery('recovering', l);
       await l.driver.shutdown().catch(() => undefined);
       try {
-        const channel = await this.bounded(this.personalHosts!.restart(l.record.host, instanceId, spec));
+        let channel: StdioChannel;
+        if (viaPipeline) {
+          await this.personalHosts!.remove(l.record.host, instanceId, true);
+          const plan = pending?.plan ?? l.plan;
+          const prepared = await this.preparePersonal(acquire!, instanceId, l.record.host, spec.quotaMiB, plan, spec.profileFiles, l.adapter, pending?.hash ?? l.record.compositionHash!);
+          if (prepared.profile !== undefined) spec = { ...spec, profile: prepared.profile };
+          channel = await this.withTimeout(this.personalHosts!.launch(l.record.host, spec), this.personalOpts.personalStartTimeoutMs, 'personal start timeout');
+          this.preparation?.clearPhase(instanceId);
+          if (spec.profile !== undefined) {
+            this.mounted.set(instanceId, spec.profile.generation);
+            void this.personalHosts!.dropGenerations?.(l.record.host, instanceId, spec.profile.generation).catch(() => undefined);
+          }
+        } else channel = await this.bounded(this.personalHosts!.restart(l.record.host, instanceId, spec));
         const profile = pending?.profile ?? l.profile;
         const driver = await this.bounded(l.adapter.connect(channel, profile));
         this.attach(l, driver, channel);
         l.profile = profile;
         if (pending !== undefined) l.plan = pending.plan;
-        l.personal = { spec };
+        l.personal = { spec, ...(acquire !== undefined ? { acquire } : {}) };
         if (pending !== undefined) {
           l.record.compositionHash = pending.hash;
           l.record.domainOnly = pending.domainOnly;
@@ -956,6 +1096,48 @@ export class RuntimePool {
     l.recovering = undefined;
     if (!ok) return this.giveUp(l, 'restart-failed');
     await this.notifyRecovery('recovered', l);
+  }
+
+  /**
+   * Spec 040 AC8 / AC12: a workspace sandbox operation on a personal instance. `index-skills` runs next to the running
+   * instance (read-only); `reset` stops it first (sessions interrupted, data kept) and runs on the stopped instance.
+   */
+  async personalWorkspace(tenantId: string, instanceId: string, hostId: string, op: 'index-skills' | 'reset', cwd?: string): Promise<Record<string, unknown>> {
+    if (this.personalHosts?.workspaceOp === undefined) throw personalUnavailable();
+    const l = this.live.get(instanceId);
+    if (l !== undefined && (l.record.tenantId !== tenantId || l.record.instanceClass !== 'personal')) throw new DomainError('not-found', '实例不存在');
+    if (op === 'reset' && l !== undefined) {
+      await this.stop(l, 'stopped', true);
+      await this.notifyFailure(tenantId, instanceId);
+    }
+    try {
+      return await this.personalHosts.workspaceOp(hostId, instanceId, op, cwd);
+    } catch (error) {
+      if (error instanceof PersonalHostError && error.code === 'conflict') throw new DomainError('rate-limited', '工作区操作繁忙，请稍后再试', { publicCode: 'workspace-ops-busy' });
+      throw new DomainError('unavailable', '工作区操作失败，请稍后再试', { publicCode: 'workspace-op-failed', cause: error });
+    }
+  }
+
+  async personalWorkspaceExport(tenantId: string, instanceId: string, hostId: string): Promise<ReadableStream<Uint8Array>> {
+    if (this.personalHosts?.workspaceExport === undefined) throw personalUnavailable();
+    const l = this.live.get(instanceId);
+    if (l !== undefined && (l.record.tenantId !== tenantId || l.record.instanceClass !== 'personal')) throw new DomainError('not-found', '实例不存在');
+    return this.personalHosts.workspaceExport(hostId, instanceId);
+  }
+
+  /** Spec 040 AC7: a pending composition would rebuild the instance's homes (instance interface `pendingRebuild`). */
+  pendingAcquire(instanceId: string): PersonalAcquire | undefined {
+    return this.live.get(instanceId)?.personal?.pending?.acquire;
+  }
+
+  /** When a live instance became ready (cache keys of per-instance results: a restart or rebuild starts afresh). */
+  readySinceOf(instanceId: string): number | undefined {
+    return this.live.get(instanceId)?.readySince;
+  }
+
+  /** Spec 040 AC15: the preset set of a live personal instance's running composition (empty when unknown). */
+  personalPresetsOf(instanceId: string): readonly string[] {
+    return this.live.get(instanceId)?.personal?.spec.presets ?? [];
   }
 
   /** Instruction files for a running personal instance (session recovery, design 3.4). */

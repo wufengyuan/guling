@@ -95,6 +95,7 @@ export class HangableAdapter implements KernelAdapter {
   private readonly inner = new FakeKernelAdapter();
   readonly descriptor = this.inner.descriptor;
   readonly nativeTools = this.inner.nativeTools;
+  readonly permissionTools = this.inner.permissionTools;
   hang = false;
   /** false: behave like a kernel without in-place recovery (spec 003 path). */
   resumable = true;
@@ -105,8 +106,10 @@ export class HangableAdapter implements KernelAdapter {
   mountedToolName(m: string, t: string) {
     return this.inner.mountedToolName(m, t);
   }
+  /** Pool tests of personal compositions: plan them like a baseline one (the fake has no personal layer). */
+  acceptPersonal = false;
   plan(r: Parameters<KernelAdapter['plan']>[0]) {
-    return this.inner.plan(r);
+    return this.inner.plan(this.acceptPersonal ? { instanceId: r.instanceId, profile: r.profile } : r);
   }
   async connect(channel: StdioChannel, profile: KernelProfile): Promise<KernelDriver> {
     this.connects++;

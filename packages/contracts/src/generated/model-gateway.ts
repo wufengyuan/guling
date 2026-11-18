@@ -66,7 +66,7 @@ export interface components {
         /** @description 错误。`code`：`invalid_credential`（401；旧格式凭据 `glm_` 另附 `reason: legacy-token`，实例须重启以取得 `glm3_`；
          *     监听类别与实例类别不一致也是此码，不另附原因）、`instance-busy`（429：非生产实例的并发超过上限）、
          *     `egress_denied` / `egress_check_failed`（403，前者附 `rules`）、`model_not_found`（404）、`invalid_request`（400）、
-         *     `request_too_large`（413）、标注核对失败（403，只在个人监听：`stamp-missing`、`stamp-invalid`、`stamp-replayed`、
+         *     `request_too_large`（413）、`outside-turn`（409，只在个人监听：实例不在回合窗口内，"当前不在对话回合中，模型请求被拒绝"）、标注核对失败（403，只在个人监听：`stamp-missing`、`stamp-invalid`、`stamp-replayed`、
          *     `stamp-host-mismatch`、`stamp-target-mismatch`，审计 `model.stamp-rejected`）、`stamp-store-unavailable`（503：随机数存储不可用、超时或回复异常）、
          *     `backend_error`（502；后端重定向不跟随，也按此返回）、`key_unavailable`（503：模型密钥不可用——
          *     OpenBao 中不存在、不可读或路径不属于本租户）/ `backend_unavailable`（503）、`internal_error`（500）。
@@ -183,6 +183,7 @@ export interface operations {
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             413: components["responses"]["Error"];
             429: components["responses"]["Error"];
             500: components["responses"]["Error"];

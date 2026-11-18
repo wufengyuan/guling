@@ -38,6 +38,11 @@ export interface VerifyContext {
   /** SAN of the verified TLS client certificate. */
   tlsClientHost: string;
   now: number;
+  /**
+   * Spec 040 AC4: only the package source expects a view claim (`vw` + `gen`); everywhere else a stamp carrying one is
+   * refused (`stamp-invalid`). Default false.
+   */
+  expectView?: boolean;
 }
 
 export type StampCode = 'stamp-missing' | 'stamp-invalid' | 'stamp-replayed' | 'stamp-host-mismatch' | 'stamp-target-mismatch' | 'stamp-store-unavailable';
@@ -51,6 +56,8 @@ export async function verifyStamp(stamp: string | undefined, ctx: VerifyContext,
   const parsed = parseStamp(stamp);
   if (!parsed) return deny('stamp-invalid', 'malformed');
   const c = parsed.claims;
+  const hasView = c.vw !== undefined || c.gen !== undefined;
+  if (hasView !== (ctx.expectView === true)) return deny('stamp-invalid', hasView ? 'view-not-allowed' : 'view-missing');
   let reg: HostRegistration | undefined;
   try {
     reg = await deps.hosts.lookup(c.host);

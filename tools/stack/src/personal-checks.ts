@@ -113,3 +113,59 @@ export const personalHostManifest: Check = async () => {
   if (inManifest !== expected) problems.push(`清单 ${inManifest} ≠ 当前 profile ${expected}`);
   return { name, ok: problems.length === 0, detail: problems.length > 0 ? problems.join('; ') : `清单 = ${inManifest}` };
 };
+
+// ── Spec 040 (T016, AC19) ────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The package source listens only on the personal network addresses (8095); requests without a stamp, with a stamp of an
+ * unregistered key or for a view nobody authorised are refused. Run from inside the package-source container with the
+ * p1 host's client certificate from the development CA (synthetic material of the local stack).
+ */
+export const packageSourceProbe: Check = async () => {
+  const name = 'REQ-EGR-005 包源只在个人网络地址上开放 8095；无标注、视图外、未授权视图的请求被拒';
+  const problems: string[] = [];
+  const dir = resolve(import.meta.dirname, '../../../deploy/compose/.generated/personal-tls');
+  const material = JSON.stringify({ ca: readFileSync(resolve(dir, 'ca.crt'), 'utf8'), cert: readFileSync(resolve(dir, 'runtime-dsh-p1.crt'), 'utf8'), key: readFileSync(resolve(dir, 'runtime-dsh-p1.key'), 'utf8') });
+  const code = `const https=require('https'),net=require('net'),crypto=require('crypto');let raw='';process.stdin.on('data',d=>raw+=d).on('end',async()=>{const m=JSON.parse(raw);
+const tcp=(h,p)=>new Promise(r=>{const s=net.connect({host:h,port:p});const d=v=>{s.destroy();r(v)};s.once('connect',()=>d(true));s.once('error',()=>d(false));setTimeout(()=>d(false),2000)});
+const get=(path,headers={})=>new Promise(r=>{const q=https.request({host:'172.30.22.50',port:8095,path,method:'GET',ca:m.ca,cert:m.cert,key:m.key,servername:'package-source.kernel-p1',headers},res=>{let b='';res.on('data',d=>b+=d);res.on('end',()=>{let c;try{c=JSON.parse(b).code}catch{};r({status:res.statusCode,code:c})})});q.on('error',e=>r({status:0,code:e.code}));q.end()});
+const {privateKey}=crypto.generateKeyPairSync('ed25519');const enc=Buffer.from(JSON.stringify({v:1,host:'runtime-dsh-p1',tenant:'00000000-0000-4000-8000-000000000000',inst:'pi-smoke-probe',m:'GET',p:'/zod',bd:crypto.createHash('sha256').update('').digest('hex'),n:crypto.randomBytes(16).toString('hex'),iat:Date.now(),vw:['${'a'.repeat(64)}'],gen:1})).toString('base64url');
+const forged=enc+'.'+crypto.sign(null,Buffer.from(enc),privateKey).toString('base64url');
+console.log(JSON.stringify({app:await tcp('172.30.10.26',8095),p1:await tcp('172.30.22.50',8095),none:await get('/zod'),forged:await get('/zod',{'x-guling-stamp':forged}),path:await get('/-/whoami')}))});`;
+  const r = await docker(['exec', '-i', container('package-source'), 'node', '-e', code], material);
+  let o: Record<string, { status: number; code?: string } | boolean> = {};
+  try {
+    o = JSON.parse(r.stdout) as typeof o;
+  } catch {
+    return { name, ok: false, detail: `探测失败：${(r.stdout + r.stderr).slice(0, 200)}` };
+  }
+  if (o.app !== false) problems.push('app 网络上 8095 可达');
+  if (o.p1 !== true) problems.push('kernel-p1 上 8095 不可达');
+  const none = o.none as { status: number; code?: string };
+  const forged = o.forged as { status: number; code?: string };
+  const path = o.path as { status: number };
+  if (none.status !== 403 || none.code !== 'stamp-missing') problems.push(`无标注 → ${none.status} ${none.code}`);
+  if (forged.status !== 403) problems.push(`伪造 / 未授权视图 → ${forged.status} ${forged.code}`);
+  if (path.status !== 404) problems.push(`非注册表路径 → ${path.status}`);
+  return { name, ok: problems.length === 0, detail: problems.length > 0 ? problems.join('; ') : `app 不监听；无标注 403 stamp-missing；未授权 ${forged.code}；非注册表路径 404` };
+};
+
+/** Fixture plugin set and fixture store only in the explicitly enabled development form (AC20, R116). */
+export const pluginFixturesGuard: Check = async () => {
+  const name = 'REQ-KER-011 夹具存储与夹具指派只在显式开启的开发形态下启用';
+  const problems: string[] = [];
+  for (const svc of ['server', 'data-plane', 'package-source']) if ((await envOf(svc, 'PLUGIN_FIXTURES_ENABLED')) !== '1') problems.push(`${svc}: PLUGIN_FIXTURES_ENABLED 未设`);
+  if ((await envOf('server', 'PERSONAL_ALLOW_DEV_FORM')) !== '1') problems.push('server 不是开发形态');
+  // The package source refuses to start in a production configuration.
+  const prod = await docker(['exec', '-e', 'NODE_ENV=production', container('package-source'), 'node', 'src/main.ts']);
+  if (!/production/.test(prod.stderr + prod.stdout)) problems.push(`NODE_ENV=production 时包源未拒绝启动：${(prod.stderr + prod.stdout).slice(0, 120)}`);
+  const off = await docker(['exec', '-e', 'PLUGIN_FIXTURES_ENABLED=0', container('package-source'), 'node', 'src/main.ts']);
+  if (!/PLUGIN_FIXTURES_ENABLED/.test(off.stderr + off.stdout)) problems.push('未显式开启时包源未拒绝启动');
+  const profile = (await running(REDTEAM_HOST.id)) ? 'isolation' : 'default';
+  if ((await envOf('package-source', 'PACKAGE_SOURCE_PROFILE')) !== profile) problems.push(`包源 profile ≠ ${profile}`);
+  if (profile === 'default') {
+    const m = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../deploy/compose/.generated/plugin-fixtures/default/manifest.json'), 'utf8')) as { fixtures: Record<string, unknown> };
+    if ('redteam-bundle' in m.fixtures) problems.push('缺省 profile 的产物含红队夹具');
+  }
+  return { name, ok: problems.length === 0, detail: problems.length > 0 ? problems.join('; ') : `开发形态显式开启；生产配置与未开启时拒绝；profile ${profile}` };
+};

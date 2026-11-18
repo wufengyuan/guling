@@ -1,8 +1,8 @@
 // HTTP client of the personal runtime hosts (spec 039 design 3.5, `docs/04-api/openapi/runtime-host.yaml`). Each host has
 // its own secret (no two equal, config.ts) and its own external supervisor. Typed launch parameters only; errors map to
 // PersonalHostError codes the pool understands (507 budget, 409 conflict, 503 unavailable, 400 invalid).
-import { PersonalHostError, type InstructionFile, type PersonalHostHealth, type PersonalHostInfo, type PersonalHosts, type PersonalLaunchSpec, type SupervisorClient } from '@guling/core';
-import type { StdioChannel } from '@guling/kernel-port';
+import { PersonalHostError, type InstructionFile, type PersonalHostHealth, type PersonalHostInfo, type PersonalHosts, type PersonalLaunchSpec, type PrepareRequest, type PrepareResult, type ProfileMount, type SupervisorClient } from '@guling/core';
+import type { ExecSpec, StdioChannel } from '@guling/kernel-port';
 import { attachRemote } from '@guling/runtime-launcher';
 
 export interface PersonalHostEntry {
@@ -13,7 +13,8 @@ export interface PersonalHostEntry {
   supervisor: SupervisorClient;
 }
 
-const codeOf = (status: number) => (status === 507 ? 'budget' : status === 409 ? 'conflict' : status === 404 ? 'not-found' : status === 400 ? 'invalid' : 'unavailable');
+const codeOf = (status: number) => (status === 507 ? 'budget' : status === 409 ? 'conflict' : status === 404 ? 'not-found' : status === 400 || status === 422 ? 'invalid' : status === 429 ? 'conflict' : 'unavailable');
+const id = encodeURIComponent;
 
 export class HttpPersonalHosts implements PersonalHosts {
   private readonly entries: Map<string, PersonalHostEntry>;
@@ -110,6 +111,51 @@ export class HttpPersonalHosts implements PersonalHosts {
   async instructions(hostId: string, instanceId: string, files: InstructionFile[]): Promise<void> {
     const res = await this.call(hostId, 'PUT', `/instances/${encodeURIComponent(instanceId)}/instructions`, { files });
     if (res.status !== 204) return this.fail(res, 'instructions');
+    await res.body?.cancel();
+  }
+
+  // ── Spec 040 design 4.6 ──
+  async prepare(hostId: string, instanceId: string, r: PrepareRequest): Promise<PrepareResult> {
+    const res = await this.call(hostId, 'POST', `/instances/${id(instanceId)}/prepare`, r, 64 * 120_000 + 60_000);
+    if (res.status === 422) {
+      const body = (await res.json().catch(() => ({}))) as { details?: string[] };
+      try {
+        return JSON.parse(body.details?.[0] ?? '') as PrepareResult;
+      } catch {
+        return { exit: 1, ms: 0, served: [], present: [], report: '' };
+      }
+    }
+    if (res.status !== 200) return this.fail(res, 'prepare');
+    return (await res.json()) as PrepareResult;
+  }
+
+  async verify(hostId: string, instanceId: string, r: { generation: number; exec: ExecSpec; profileFiles: { name: string; content: string }[]; profile: ProfileMount }): Promise<{ code: number; stdout: string; ms: number }> {
+    const res = await this.call(hostId, 'POST', `/instances/${id(instanceId)}/verify`, r, 120_000);
+    if (res.status !== 200) return this.fail(res, 'verify');
+    return (await res.json()) as { code: number; stdout: string; ms: number };
+  }
+
+  async rebuild(hostId: string, instanceId: string): Promise<void> {
+    const res = await this.call(hostId, 'POST', `/instances/${id(instanceId)}/rebuild`, undefined, 60_000);
+    if (res.status !== 204) return this.fail(res, 'rebuild');
+    await res.body?.cancel();
+  }
+
+  async workspaceOp(hostId: string, instanceId: string, op: 'quarantine' | 'index-skills' | 'reset', cwd?: string): Promise<Record<string, unknown>> {
+    const res = await this.call(hostId, 'POST', `/instances/${id(instanceId)}/workspace-ops`, { op, ...(cwd === undefined ? {} : { cwd }) }, 150_000);
+    if (res.status !== 200) return this.fail(res, 'workspace-ops');
+    return (await res.json()) as Record<string, unknown>;
+  }
+
+  async workspaceExport(hostId: string, instanceId: string): Promise<ReadableStream<Uint8Array>> {
+    const res = await this.call(hostId, 'POST', `/instances/${id(instanceId)}/workspace-ops`, { op: 'export' }, 150_000);
+    if (res.status !== 200 || res.body === null) return this.fail(res, 'workspace-export');
+    return res.body as ReadableStream<Uint8Array>;
+  }
+
+  async dropGenerations(hostId: string, instanceId: string, keep: number): Promise<void> {
+    const res = await this.call(hostId, 'POST', `/instances/${id(instanceId)}/drop-generations`, { keep });
+    if (res.status !== 204) return this.fail(res, 'drop-generations');
     await res.body?.cancel();
   }
 

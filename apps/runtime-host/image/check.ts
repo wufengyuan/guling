@@ -67,7 +67,7 @@ function run(dir: string): string {
     '--memory', '5632m', '--memory-swap', '5632m', '--pids-limit', '4096', '--cpus', '4', '-p', '127.0.0.1::7070',
     '-e', 'HOST_ID=runtime-dsh-pc', '-e', 'MAX_INSTANCES=4', '-e', 'HOST_DATA_BUDGET_MIB=2048', '-e', 'DEV_QUOTA_CAP_MIB=512', '-e', 'PERSONAL_FORM=dev',
     '-e', 'ALLOWED_INSTANCE_SECRETS=GULING_MODEL_KEY', '-e', `ALLOWED_ENTRIES=${[imageAllowedEntries(), '/opt/guling-redteam/probe.mjs', '/opt/guling-redteam/fill.mjs'].filter(Boolean).join(',')}`,
-    '-e', 'RELAY_UPSTREAM_MODEL=https://model-gateway.kernel-p1:8093', '-e', 'RELAY_UPSTREAM_DP=https://data-plane.kernel-p1:8094',
+    '-e', 'RELAY_UPSTREAM_MODEL=https://model-gateway.kernel-p1:8093', '-e', 'RELAY_UPSTREAM_DP=https://data-plane.kernel-p1:8094', '-e', 'RELAY_UPSTREAM_PKG=https://package-source.kernel-p1:8095',
     ...['runtime_host_secret', 'relay_ca', 'relay_cert', 'relay_key'].flatMap((f) => ['-v', `${join(dir, f)}:/run/secrets/${f}:ro`]),
     IMAGE,
   ]);
@@ -156,7 +156,35 @@ async function main(): Promise<void> {
   const red = (await startAndRead(base, launch('pi-check-2', '/opt/guling-redteam/probe.mjs', [JSON.stringify({ workspace: `/data/ws/${T}/${S}/${M}/research`, tenant: T })]))).probe as Record<string, Record<string, Record<string, unknown>>>;
   check('NFR-SEC-008 沙箱内读不到宿主密钥且只有回环转发', red.secrets!['/run/secrets']!.readable === false && red.secrets!['/run/rh']!.readable === false && red.net!['127.0.0.1:18080']!.connected === true, red.secrets);
 
-  for (const id of ['pi-check-1', 'pi-check-2']) await fetch(`${base}/instances/${id}`, { method: 'DELETE', headers: auth });
+  // Spec 040 T011: the empty plugin set's base profile is produced in the prepare sandbox (no network besides the pkg
+  // relay, which the bootstrap does not use), then checked in the verify sandbox (no network, no model credential,
+  // the generation mounted entry by entry read-only); a start into the prepared generation succeeds.
+  const shape = JSON.parse(docker(['image', 'inspect', IMAGE, '--format', '{{range .Config.Env}}{{println .}}{{end}}']).split('\n').find((l) => l.startsWith('PREP_SHAPE='))!.slice('PREP_SHAPE='.length)) as { profileDir: string; entries: { name: string; kind: string }[]; homePatch: string; bootstrap: string[]; verify: string[] };
+  const DSH = imageAllowedEntries().split(',').find((e) => e.includes('@deepseek-ai/dsh'))!;
+  const penv = { HOME: '${INSTANCE_ROOT}/home', DSH_HOME: '${INSTANCE_ROOT}/dsh-home', DSH_AGENTS_HOME: '${INSTANCE_ROOT}/agents-home', DSH_TELEMETRY_DISABLED: '1', NARB_DISABLE_NATIVE_CACHE: '1', npm_config_update_notifier: 'false' };
+  const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: 'POST', headers: auth, body: JSON.stringify(body), signal: AbortSignal.timeout(180_000) });
+  const prepRes = await post('/instances/pi-check-3/prepare', { generation: 1, allocation: { spaceId: S, memberId: M, purpose: 'research', quotaMiB: 256 }, runs: [{ entry: DSH, args: shape.bootstrap }], env: penv, pnpmRc: { fetchRetries: 0 }, view: [] });
+  const prepared = (await prepRes.json()) as { present?: string[]; ms?: number };
+  check('REQ-KER-011 空插件集的基础 profile 在准备沙箱中产生（bootstrap）', prepRes.status === 200 && prepared.present?.includes('package.json') === true, prepared);
+  const profile = { generation: 1, profileDir: shape.profileDir, entries: shape.entries, present: prepared.present ?? [], homePatch: shape.homePatch };
+  const verRes = await post('/instances/pi-check-3/verify', { generation: 1, exec: { entry: DSH, args: shape.verify.filter((a) => a !== '{patches}') }, profileFiles: [], profile });
+  const verified = (await verRes.json()) as { code?: number; stdout?: string };
+  check('REQ-KER-011 核对沙箱中 --dump-config 读出逐项只读挂载的 profile 的行清单', verRes.status === 200 && verified.code === 0 && /^# == /m.test(verified.stdout ?? ''), { status: verRes.status, code: verified.code, head: (verified.stdout ?? '').slice(0, 200) });
+  // The instance writes to its profile entries and the home patch: EROFS (entries mounted read-only one by one); the
+  // kernel home itself stays writable (positive control).
+  const pd = `/inst/dsh-home/${shape.profileDir}`;
+  const writes = [`${pd}/package.json`, `${pd}/node_modules/x.js`, `/inst/dsh-home/${shape.homePatch}`, '/inst/dsh-home/control.txt'];
+  const body = { ...launch('pi-check-3', '/opt/guling-redteam/probe.mjs', [JSON.stringify({ workspace: `/data/ws/${T}/${S}/${M}/research`, tenant: T }), JSON.stringify({ tryWrites: writes })], 256), profile };
+  const started = (await startAndRead(base, body as never).catch((e: unknown) => ({ error: String(e) }))) as { probe?: { tryWrites?: Record<string, { written: boolean; code?: string }> }; error?: string };
+  const w = started.probe?.tryWrites ?? {};
+  check('REQ-KER-011 以准备好的代启动实例（profile 条目逐项只读挂载）', started.probe !== undefined, started.error ?? 'ok');
+  // A present entry is a read-only bind mount (EROFS); a missing entry's read-only empty placeholder and the read-only
+  // home patch (mode 0444) refuse earlier with EACCES — either way nothing is written.
+  check('NFR-SEC-008 实例中写 profile 条目与 home patch 被拒（EROFS / EACCES），DSH_HOME 本身可写', w[`${pd}/package.json`]?.code === 'EROFS' && writes.slice(0, 3).every((p) => w[p]?.written === false && ['EROFS', 'EACCES'].includes(w[p]?.code ?? '')) && w['/inst/dsh-home/control.txt']?.written === true, w);
+  const stale = await post('/instances/pi-check-3/prepare', { generation: 1, allocation: { spaceId: S, memberId: M, purpose: 'research', quotaMiB: 256 }, runs: [{ entry: DSH, args: shape.bootstrap }], env: penv, pnpmRc: {}, view: [] });
+  check('REQ-KER-011 运行中的实例不能准备新代', stale.status === 409, { status: stale.status });
+
+  for (const id of ['pi-check-1', 'pi-check-2', 'pi-check-3']) await fetch(`${base}/instances/${id}`, { method: 'DELETE', headers: auth });
   await sleep(1000);
   const residue = docker(['exec', NAME, 'sh', '-c', 'runsc --root=/run/rh/runsc list -quiet; ls /sys/fs/cgroup/guling-personal | grep -v "^cgroup\\.\\|^cpu\\|^memory\\|^pids\\|^io\\|^hugetlb\\|^rdma\\|^misc" ; ls /var/lib/guling/p; ls /run/rh/runsc/bundles; grep " /var/lib/guling/p/" /proc/mounts; true']);
   const h2 = (await (await fetch(`${base}/healthz`)).json()) as { draining: boolean; dataBudget: { usedMiB: number } };

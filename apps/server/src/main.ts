@@ -123,6 +123,10 @@ const { db, deps, columnKeys, runnerPool } = composeServices(
             tenantMaxDefault: config.personal.tenantMaxDefault,
             diskQuotaDefaultMiB: config.personal.diskQuotaDefaultMiB,
             allowDevForm: config.personal.allowDevForm,
+            prepareTimeoutMs: config.personal.prepareTimeoutMs,
+            kernelPermissionTimeoutS: config.personal.kernelPermissionTimeoutS,
+            skillIndexCacheS: config.personal.skillIndexCacheS,
+            ...(config.personal.pluginFixtures === undefined ? {} : { pluginFixtures: config.personal.pluginFixtures }),
           },
         }),
     toolBusUrl: config.toolBusUrl,
@@ -174,6 +178,10 @@ if (config.plugins !== undefined) {
 }
 deps.sessions.startSweeper();
 deps.approvals.startSweeper();
+// Security re-review N2: kernel permission rows left pending past their deadline by a previous process.
+const sweepKernelPermissions = () => void deps.kernelPermissions?.sweepOverdue().catch((error: unknown) => log({ level: 'alert', event: 'kernel.permission-sweep-failed', error: String(error).slice(0, 200) }));
+sweepKernelPermissions();
+setInterval(sweepKernelPermissions, 60_000).unref();
 // Spec 017: grant expiry and break-glass ends every 60 s (access already ends by database time; this only tidies up).
 const accessSweeper = setInterval(() => {
   void deps.access.grants.sweep().catch((error: unknown) => log({ level: 'alert', event: 'space-grant.sweep-failed', error: String(error) }));

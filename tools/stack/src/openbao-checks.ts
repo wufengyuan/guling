@@ -182,10 +182,11 @@ export const seaweedGrpcMtlsCheck: Check = async () => {
   }
 };
 
-const BASELINE = ['guling_app', 'guling_archiver', 'guling_dataplane', 'guling_gateway'].map((r) => `${r}|guling_bao|t|f|f`);
+// Spec 040: + guling_pkgsrc (migration 0024, the package source).
+const BASELINE = ['guling_app', 'guling_archiver', 'guling_dataplane', 'guling_gateway', 'guling_pkgsrc'].map((r) => `${r}|guling_bao|t|f|f`);
 /** AC8: pg_auth_members rows touching the service roles or guling_bao equal the baseline exactly. */
 export const authMembersCheck: Check = async () => {
-  const name = 'postgres：pg_auth_members 与基线完全相同（guling_bao 只对四个服务角色有 ADMIN OPTION）';
+  const name = 'postgres：pg_auth_members 与基线完全相同（guling_bao 只对五个服务角色有 ADMIN OPTION）';
   try {
     const rows = ownerSql(
       runner(),

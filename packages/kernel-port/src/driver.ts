@@ -28,12 +28,84 @@ export interface KernelDriver {
    * (ADR-0004: callers branch on the capability, never on the kernel version).
    */
   healthCheck?(timeoutMs: number): Promise<void>;
+  /**
+   * Hands native permission requests to the platform (ADR-0045). Present only when `capabilities.permissionForwarding` is
+   * true. Without a handler the driver rejects every request (ADR-0013).
+   */
+  setPermissionHandler?(handler: PermissionHandler | undefined): void;
   shutdown(): Promise<void>;
+}
+
+/** Launch composition policy (ADR-0014 baseline, ADR-0045 personal capability set). */
+export type CompositionPolicy = 'baseline' | 'personal' | 'personal-no-local-tools';
+
+export interface InstanceComposition {
+  policy: CompositionPolicy;
+  /** Rows a member disabled (ADR-0045 per-member disable); empty until 9.3 / 9.7. */
+  memberDisabledRows: readonly string[];
 }
 
 export interface InstanceRequest {
   instanceId: string;
   profile: KernelProfile;
+  /** Absent = baseline (shared instances). */
+  composition?: InstanceComposition;
+}
+
+/** A native permission request after correlation with the kernel's tool call (spec 040 AC10). */
+export interface KernelPermissionRequest {
+  sessionId: string;
+  toolCallId: string;
+  /** From the correlated tool call (dialect mapping); empty when the kernel did not name it. */
+  toolName: string;
+  /** Redacted. */
+  title: string;
+  /** The frozen raw input (value at request time), redacted for display. Reported by the instance (R104). */
+  input: unknown;
+  /** SHA-256 (hex) of the canonical JSON of the frozen raw input. */
+  inputSha256: string;
+  reportedBy: 'instance';
+}
+export type PermissionHandler = (request: KernelPermissionRequest, signal: AbortSignal) => Promise<'allow-once' | 'reject'>;
+
+/** A command for a preparation or verify sandbox: an allowed entry plus fixed-shape arguments. */
+export interface ExecSpec {
+  entry: string;
+  args: string[];
+}
+
+/** One row of a kernel's resolved configuration: id, owning bundle, enabled. */
+export interface KernelRow {
+  id: string;
+  bundle: string;
+  enabled: boolean;
+  /** An opaque `disabled:` expression (e.g. `!!js …`), never evaluated; compared as text. */
+  condition?: string;
+}
+
+/** Profile preparation through the kernel's documented CLI (ADR-0045). Present only when `profilePreparation` is not `none`. */
+export interface ProfilePreparation {
+  addCommand(pkg: { name: string; version: string }, registryUrl: string): ExecSpec;
+  /** Documented command that initialises an empty profile, or undefined (then `layout.emptyProfileEntries` is empty). */
+  bootstrapCommand(): ExecSpec | undefined;
+  /** Prints the full resolved configuration; `patchPaths` are the plan's profile files as the sandbox sees them. */
+  verifyCommand(patchPaths: string[]): ExecSpec;
+  layout: {
+    /** Profile directory relative to the kernel home. */
+    profileDir: string;
+    /** Entries mounted read-only one by one (PX-E12). */
+    readOnlyEntries: readonly { name: string; kind: 'file' | 'dir' }[];
+    /** Entries a bootstrapped empty profile has; the rest are mounted as read-only empty placeholders. */
+    emptyProfileEntries: readonly string[];
+    /** The kernel home's own patch file, held by a read-only empty patch. */
+    homePatch: string;
+  };
+  /** Skill roots inside the kernel home and the agents home (relative), indexed read-only in the workspace sandbox. */
+  skillRoots: { dshHome: string; agentsHome: string };
+  /** Parses `verifyCommand` stdout into the full row list; throws on anything it cannot recognise. */
+  parseRowList(stdout: string): KernelRow[];
+  /** Rows of an empty profile under this policy (pinned by contract tests). */
+  baseRows(policy: CompositionPolicy): KernelRow[];
 }
 
 /** One kernel family/version. Registered only in composition roots (ADR-0004). */
@@ -50,6 +122,10 @@ export interface KernelAdapter {
   /** Pure: compiles the profile into a launch plan executed by runtime-host. */
   /** The adapter's plan; per-instance secrets are added by the platform (`withInstanceSecrets`, ADR-0020). */
   plan(request: InstanceRequest): AdapterLaunchPlan;
+  /** Present only when `capabilities.profilePreparation !== 'none'`. */
+  readonly profilePreparation?: ProfilePreparation;
+  /** Tool names the platform's automatic permission rules recognise (core never knows kernel tool names). */
+  readonly permissionTools: { pluginManager: readonly string[] };
   /** Wraps a running process's stdio into a driver; resolves after the protocol handshake. */
   connect(channel: StdioChannel, profile: KernelProfile): Promise<KernelDriver>;
 }

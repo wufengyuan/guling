@@ -1,0 +1,3 @@
+- insert:
+    - id: fx-host-tool
+      name: '@guling-fixture/host-tool'

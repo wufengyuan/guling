@@ -26,7 +26,12 @@ const host = await startPersonalHost({
   link,
   init,
   root: '/var/lib/guling/p',
-  upstreams: { model: { url: model, ...(env.RELAY_SERVERNAME_MODEL ? { servername: env.RELAY_SERVERNAME_MODEL } : {}) }, dp: { url: dp, ...(env.RELAY_SERVERNAME_DP ? { servername: env.RELAY_SERVERNAME_DP } : {}) } },
+  upstreams: {
+    model: { url: model, ...(env.RELAY_SERVERNAME_MODEL ? { servername: env.RELAY_SERVERNAME_MODEL } : {}) },
+    dp: { url: dp, ...(env.RELAY_SERVERNAME_DP ? { servername: env.RELAY_SERVERNAME_DP } : {}) },
+    // Spec 040 AC4: the package source, reached only from preparation sandboxes.
+    ...(env.RELAY_UPSTREAM_PKG ? { pkg: { url: env.RELAY_UPSTREAM_PKG, ...(env.RELAY_SERVERNAME_PKG ? { servername: env.RELAY_SERVERNAME_PKG } : {}) } } : {}),
+  },
   port: Number(env.PORT ?? 7070),
   host: env.HOST ?? '0.0.0.0',
   connMax: Number(env.RELAY_CONN_MAX ?? 16),

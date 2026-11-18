@@ -1,5 +1,5 @@
 export { CREDENTIAL_HEADER, credentialLabel, startToolServer, type ContractToolServer, type ToolCallRecord } from './tool-server.ts';
-export { FakeKernelAdapter, instructionChain, type FakeKernelOptions } from './fake-kernel.ts';
+export { FAKE_NATIVE_WRITE, FakeKernelAdapter, fakeBaseRows, instructionChain, type FakeKernelOptions } from './fake-kernel.ts';
 export { newCredential, runContractSuite, type ContractFactory, type ContractRig } from './suite.ts';
 /**
  * The personal tool bus's transport turn gate as the contract tests apply it (spec 039 design 8): outside a turn only

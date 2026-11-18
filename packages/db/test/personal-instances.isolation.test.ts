@@ -162,7 +162,7 @@ describe('AC9 回合标记', () => {
     await expect(app.withTenant(B.tenantId, (tx) => tx.query('update sessions set turn_id = null where id = $1', [s]))).rejects.toThrow(/turn_pair/);
     await app.withPlatform((tx) => tx.query('select clear_all_turn_markers()'));
     expect((await owner.withOwner((tx) => tx.query('select 1 from sessions where turn_id is not null'))).rowCount).toBe(0);
-    const m = await gateway.withPlatform((tx) => tx.query<{ instance_class: string; domain_only: boolean; host_id: string }>('select instance_class, domain_only, host_id from auth_model_instance($1)', [inst]));
+    const m = await gateway.withPlatform((tx) => tx.query<{ instance_class: string; domain_only: boolean; host_id: string }>('select instance_class, domain_only, host_id from auth_model_instance($1, 30)', [inst]));
     expect(m.rows[0]).toEqual({ instance_class: 'personal', domain_only: false, host_id: hosts[0] });
   });
 });

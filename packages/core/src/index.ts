@@ -64,6 +64,7 @@ export {
   breakGlassCapOf,
   type AuditorDirectory,
   spaceConfigOf,
+  localToolsOf,
   PLATFORM_FORBIDDEN_TOOLS,
   forbiddenTool,
   keyRefPrefix,
@@ -212,3 +213,9 @@ export * from './plugins/types.ts';
 export * from './plugins/runner-pool.ts';
 export * from './plugins/service.ts';
 export { HostInstructionFs, PERSONAL_WORKSPACE_ROOT } from './host-instruction-fs.ts';
+export * from './dsh-plugins/classify.ts';
+export * from './dsh-plugins/archive.ts';
+export * from './dsh-plugins/effective-set.ts';
+export * from './dsh-plugins/preparation.ts';
+export * from './kernel-permissions.ts';
+export * from './dsh-plugins/pipeline.ts';

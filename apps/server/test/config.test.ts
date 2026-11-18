@@ -333,3 +333,21 @@ describe('REQ-SES-010 个人宿主配置（规格 039 第 9 节）', () => {
     // The pool side (a dev-form host is not usable without the flag) is in packages/core/test/runtime-pool.test.ts.
   });
 });
+
+describe('REQ-KER-011 夹具插件集的开启条件（规格 040 AC20）', () => {
+  it('REQ-KER-011 未显式开启或生产配置下夹具来源拒绝启用', async () => {
+    const { pluginFixturesOf } = await import('../src/config.ts');
+    const ok = { PLUGIN_FIXTURES_ENABLED: '1', PERSONAL_ALLOW_DEV_FORM: '1', PLUGIN_FIXTURE_ASSIGNMENTS_FILE: '/a.json', PLUGIN_FIXTURE_MANIFEST: '/m.json' };
+    expect(pluginFixturesOf({})).toBeUndefined();
+    expect(pluginFixturesOf(ok)).toEqual({ assignmentsPath: '/a.json', manifestPath: '/m.json' });
+    expect(pluginFixturesOf({ ...ok, PLUGIN_FIXTURES_ENABLED: 'true' })).toMatch(/only 1/);
+    expect(pluginFixturesOf({ ...ok, PLUGIN_FIXTURES_ENABLED: undefined })).toMatch(/only 1/);
+    expect(pluginFixturesOf({ ...ok, PERSONAL_ALLOW_DEV_FORM: undefined })).toMatch(/development form/);
+    expect(pluginFixturesOf({ ...ok, PLUGIN_FIXTURE_MANIFEST: undefined })).toMatch(/required/);
+    expect(pluginFixturesOf({ ...ok, NODE_ENV: 'staging' })).toMatch(/NODE_ENV/);
+    // Security review M2: a production build (NODE_ENV=production) needs the separate development-build marker.
+    expect(pluginFixturesOf({ ...ok, NODE_ENV: 'production' })).toMatch(/GULING_DEV_BUILD/);
+    expect(pluginFixturesOf({ ...ok, NODE_ENV: 'production', GULING_DEV_BUILD: 'true' })).toMatch(/GULING_DEV_BUILD/);
+    expect(pluginFixturesOf({ ...ok, NODE_ENV: 'production', GULING_DEV_BUILD: '1' })).toEqual({ assignmentsPath: '/a.json', manifestPath: '/m.json' });
+  });
+});

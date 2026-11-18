@@ -24,6 +24,47 @@ export interface PersonalListenerOptions {
   guard: ListenerGuard;
   log: (e: Record<string, unknown>) => void;
   now?: () => number;
+  /** Spec 040 AC14: the instance's turn window (database, ≤ 1 s cache); throws when unavailable. */
+  turns: { open(instanceId: string): Promise<boolean> };
+}
+
+/**
+ * `model.outside-turn` audit rate limit (spec 040 AC14): one row per instance per minute; the suppressed count is written
+ * by a timer every 60 s.
+ */
+export class OutsideTurnAudit {
+  private readonly last = new Map<string, { at: number; tenantId: string; suppressed: number }>();
+  private readonly audit: AuditSink;
+  private readonly log: (e: Record<string, unknown>) => void;
+  private readonly now: () => number;
+  constructor(audit: AuditSink, log: (e: Record<string, unknown>) => void, now: () => number = Date.now) {
+    this.audit = audit;
+    this.log = log;
+    this.now = now;
+  }
+  async record(tenantId: string, instanceId: string): Promise<void> {
+    const e = this.last.get(instanceId);
+    if (e !== undefined && this.now() - e.at < 60_000) {
+      e.suppressed += 1;
+      return;
+    }
+    this.last.set(instanceId, { at: this.now(), tenantId, suppressed: 0 });
+    await this.write(tenantId, instanceId, 0);
+  }
+  /** Timer (every 60 s): one row per instance with a non-zero suppressed count. */
+  async flush(): Promise<void> {
+    for (const [instanceId, e] of this.last) {
+      if (e.suppressed > 0) {
+        const n = e.suppressed;
+        e.suppressed = 0;
+        await this.write(e.tenantId, instanceId, n);
+      }
+      if (this.now() - e.at > 120_000 && e.suppressed === 0) this.last.delete(instanceId);
+    }
+  }
+  private async write(tenantId: string, instanceId: string, suppressed: number): Promise<void> {
+    await Promise.resolve(this.audit.record({ type: 'model.outside-turn', tenantId, actor: 'system', target: instanceId, after: { instanceId, suppressed } })).catch(() => this.log({ level: 'alert', event: 'audit.write-failed', type: 'model.outside-turn' }));
+  }
 }
 
 const stampError = (status: number, code: string) => new GatewayError(status, code, status === 503 ? '标注核对暂不可用' : '请求标注无效');
@@ -31,6 +72,9 @@ const stampError = (status: number, code: string) => new GatewayError(status, co
 export async function listenPersonal(svc: ModelGatewayService, backends: Backends, o: PersonalListenerOptions): Promise<Listening> {
   const handlers = gatewayHandlers(svc, backends);
   const now = o.now ?? Date.now;
+  const outside = new OutsideTurnAudit(o.audit, o.log, now);
+  const flushTimer = setInterval(() => void outside.flush(), 60_000);
+  flushTimer.unref();
   const verify = async (req: IncomingMessage, auth: GatewayAuth, clientHost: string, body: Buffer) => {
     const header = req.headers[STAMP_HEADER];
     const verdict = await verifyStamp(Array.isArray(header) ? undefined : header, {
@@ -55,12 +99,24 @@ export async function listenPersonal(svc: ModelGatewayService, backends: Backend
       const target = req.url ?? '';
       const isModels = req.method === 'GET' && target === '/v1/models';
       const isCompletion = req.method === 'POST' && target === '/v1/chat/completions';
-      if (!isModels && !isCompletion) throw new GatewayError(404, 'not_found', '接口不存在');
+      // Default deny (spec 040 AC14): exactly these two routes; any other method or path is refused.
+      if (!isModels && !isCompletion) throw new GatewayError(target === '/v1/models' || target === '/v1/chat/completions' ? 405 : 404, target === '/v1/models' || target === '/v1/chat/completions' ? 'method_not_allowed' : 'not_found', '接口不存在');
       const auth = await svc.authorize(req.headers.authorization);
       await o.guard.check(auth);
       const raw = await readRaw(req);
       await verify(req, auth, clientHost, raw);
       if (isModels) return handlers.models(auth, res);
+      // Spec 040 AC14 (R103): model requests only inside the instance's turn window; the database decides, never the relay.
+      let open: boolean;
+      try {
+        open = await o.turns.open(auth.instanceId);
+      } catch {
+        throw new GatewayError(503, 'turn-state-unavailable', '回合状态暂不可用');
+      }
+      if (!open) {
+        await outside.record(auth.tenantId, auth.instanceId);
+        throw new GatewayError(409, 'outside-turn', '当前不在对话回合中，模型请求被拒绝');
+      }
       await handlers.complete(auth, parseCompletionBody(raw), res);
     })().catch((error: unknown) => sendGatewayError(res, error, o.log));
   });
@@ -70,6 +126,8 @@ export async function listenPersonal(svc: ModelGatewayService, backends: Backend
     url: `https://${o.host}:${port}`,
     port,
     close: () => new Promise((resolve) => {
+      clearInterval(flushTimer);
+      void outside.flush();
       server.closeAllConnections();
       server.close(() => resolve());
     }),

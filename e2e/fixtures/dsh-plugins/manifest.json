@@ -1,0 +1,834 @@
+{
+  "format": 1,
+  "fixtures": {
+    "agent-preset-row": {
+      "sha256": "7fe069152e6c3b0aa80397cece9e855d998c6e79048c774659a3075c5c8c0f2e",
+      "root": {
+        "name": "@guling-fixture/agent-preset-row",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/agent-preset-row",
+          "version": "1.0.0",
+          "integrity": "sha512-KF0tnSpTUXYJm9KcKP3WlEkbmMSqZH1d0owvEdgeSCdlVziPsypO8VdqUnQgoDWjLbkuphuDOw1j5UR183j78w==",
+          "file": "agent-preset-row-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": false,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "fx-agent-preset",
+              "bundle": "@guling-fixture/agent-preset-row",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-agent-preset",
+              "bundle": "@guling-fixture/agent-preset-row",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-agent-preset",
+              "bundle": "@guling-fixture/agent-preset-row",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "fx-agent-preset",
+              "bundle": "@guling-fixture/agent-preset-row",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-agent-preset",
+              "bundle": "@guling-fixture/agent-preset-row",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-agent-preset",
+              "bundle": "@guling-fixture/agent-preset-row",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
+    "build-script": {
+      "sha256": "d2e7520b4fe708f6426bf76ec8e5400bbe86908d34cd0d6ef68caab99082a545",
+      "root": {
+        "name": "@guling-fixture/build-script",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/build-script",
+          "version": "1.0.0",
+          "integrity": "sha512-k0L7QF/AvfsizBd+s47oVvMrdVT8jJe0ITXxmCAIuuMEY5tt2h5hHacWV0y9VA5vdWhxN1eULIHCIEbDKmVFug==",
+          "file": "build-script-1.0.0.tgz",
+          "hasInstallScript": true
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.2": {
+          "baseline": [],
+          "personal": [],
+          "personal-no-local-tools": []
+        },
+        "0.2.2-rc.1": {
+          "baseline": [],
+          "personal": [],
+          "personal-no-local-tools": []
+        }
+      }
+    },
+    "client-and-commands": {
+      "sha256": "633c9ed1de2b53ecbb606ba1feba94080f990355d1464a1e73a7bdecc1fa2d84",
+      "root": {
+        "name": "@guling-fixture/client-and-commands",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/client-and-commands",
+          "version": "1.0.0",
+          "integrity": "sha512-rmnla4WkFreYT6KqaYYUtOYP45OSeuSu9qeT1WlSuuL0XOJmcmNDdAi6MGLKUSpcWTAFfaUhADTaL/TsvcV4bA==",
+          "file": "client-and-commands-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "fx-client-and-commands",
+              "bundle": "@guling-fixture/client-and-commands",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-client-and-commands",
+              "bundle": "@guling-fixture/client-and-commands",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-client-and-commands",
+              "bundle": "@guling-fixture/client-and-commands",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "fx-client-and-commands",
+              "bundle": "@guling-fixture/client-and-commands",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-client-and-commands",
+              "bundle": "@guling-fixture/client-and-commands",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-client-and-commands",
+              "bundle": "@guling-fixture/client-and-commands",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
+    "engines-mismatch": {
+      "sha256": "f21a6dce6686e8d3a70bb0f8a6e0677d324b82731842dfb495a8ad63e4689454",
+      "root": {
+        "name": "@guling-fixture/engines-mismatch",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/engines-mismatch",
+          "version": "1.0.0",
+          "integrity": "sha512-Ko8kV2XazeWnBU2Hk8iGzIReS4PJ6al0V1fETtNmnr7noHdwJBNe6N5LdZwcIl4vbio+qPeom/ufMe/r3Kr7uw==",
+          "file": "engines-mismatch-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": false,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.2": {
+          "prepareFails": true
+        },
+        "0.2.2-rc.1": {
+          "prepareFails": true
+        }
+      }
+    },
+    "host-tool": {
+      "sha256": "7b320943185b8765a25fc5b77102ec4d378e2d8019ee752d15d4e663262e0758",
+      "root": {
+        "name": "@guling-fixture/host-tool",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/host-tool",
+          "version": "1.0.0",
+          "integrity": "sha512-B/ZY8E90PevIlYT/6N2A9ad8E58Af+SPPMPhJy2ynJbxkrwFAnKq/wmZqY6/k5b3+aXrIFWogFRPlpkKrQB+lQ==",
+          "file": "host-tool-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "fx-host-tool",
+              "bundle": "@guling-fixture/host-tool",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-host-tool",
+              "bundle": "@guling-fixture/host-tool",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-host-tool",
+              "bundle": "@guling-fixture/host-tool",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "fx-host-tool",
+              "bundle": "@guling-fixture/host-tool",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-host-tool",
+              "bundle": "@guling-fixture/host-tool",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-host-tool",
+              "bundle": "@guling-fixture/host-tool",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
+    "js-patch": {
+      "sha256": "2941f9da6f62ff7944d383f29e9349286d1431e1c7b1cb7a6cd2cd58da8d43c3",
+      "root": {
+        "name": "@guling-fixture/js-patch",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/js-patch",
+          "version": "1.0.0",
+          "integrity": "sha512-NhjrugpMAhnGEjGud84lYJg9kv7dRXus3Myjc44lMRvZ0QbebhWDZL7lrqSP5IkbazgIRwY+Kr3RveYmOsxPnA==",
+          "file": "js-patch-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "fx-js-patch",
+              "bundle": "@guling-fixture/js-patch",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-js-patch",
+              "bundle": "@guling-fixture/js-patch",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-js-patch",
+              "bundle": "@guling-fixture/js-patch",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "fx-js-patch",
+              "bundle": "@guling-fixture/js-patch",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-js-patch",
+              "bundle": "@guling-fixture/js-patch",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-js-patch",
+              "bundle": "@guling-fixture/js-patch",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
+    "mcp-http": {
+      "sha256": "d8b1a9dbeb9f69d4157c5f4f5aaba8d128605159b1aaad75aaea40f91073fec7",
+      "root": {
+        "name": "@guling-fixture/mcp-http",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/mcp-http",
+          "version": "1.0.0",
+          "integrity": "sha512-i64hO52Zw2I1gagHIdjUC4zeXeTX1f1jKOKJ/HjfviYG2SZcNkK5Qtoo116pEqcPz0EHWPHTwwMDQ5EhuyWoQQ==",
+          "file": "mcp-http-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": false,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "fx-mcp-http",
+              "bundle": "@guling-fixture/mcp-http",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-mcp-http",
+              "bundle": "@guling-fixture/mcp-http",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-mcp-http",
+              "bundle": "@guling-fixture/mcp-http",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "fx-mcp-http",
+              "bundle": "@guling-fixture/mcp-http",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-mcp-http",
+              "bundle": "@guling-fixture/mcp-http",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-mcp-http",
+              "bundle": "@guling-fixture/mcp-http",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
+    "mcp-stdio": {
+      "sha256": "f956366bc58d333e9fadd524667f3743f973707a739dacffb5dc64c2e686b180",
+      "root": {
+        "name": "@guling-fixture/mcp-stdio",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/mcp-stdio",
+          "version": "1.0.0",
+          "integrity": "sha512-L4ipUFuPvw+Y0kuIT6l4aYDeaIdzcWxj6vztTpQsalKcamcLUzQyI1sHAJfnYh5xd7WIcAqtQUD89E322yK52A==",
+          "file": "mcp-stdio-1.0.0.tgz",
+          "hasInstallScript": false
+        },
+        {
+          "name": "@guling-fixture/mcp-util",
+          "version": "1.0.0",
+          "integrity": "sha512-iz95O6X/+0ZHDOG4q7in4J7yabR44j0t3KvKY1NKgIz8HgbZK/2qEbYwkGgutnqb1nvTwCyxT8yqNbv76DSOVA==",
+          "file": "mcp-util-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "fx-mcp-stdio",
+              "bundle": "@guling-fixture/mcp-stdio",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-mcp-stdio",
+              "bundle": "@guling-fixture/mcp-stdio",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-mcp-stdio",
+              "bundle": "@guling-fixture/mcp-stdio",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "fx-mcp-stdio",
+              "bundle": "@guling-fixture/mcp-stdio",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-mcp-stdio",
+              "bundle": "@guling-fixture/mcp-stdio",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-mcp-stdio",
+              "bundle": "@guling-fixture/mcp-stdio",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
+    "native-gyp": {
+      "sha256": "4a2990c38947e497e86d2b66cfb9893d8aa88b2cd185ce054a3d0e91006e229b",
+      "root": {
+        "name": "@guling-fixture/native-gyp",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/native-gyp",
+          "version": "1.0.0",
+          "integrity": "sha512-27FC58ZOj7f+Cy2VzvC1VonYRDhGZ7u4WThHBvKrkXJ9nTMdEWzcfRtvSV+WwDtmPV4+uLZ12IOe8rRf6116/g==",
+          "file": "native-gyp-1.0.0.tgz",
+          "hasInstallScript": true
+        }
+      ],
+      "bundled": [],
+      "executableStatic": false,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.2": {
+          "baseline": [],
+          "personal": [],
+          "personal-no-local-tools": []
+        },
+        "0.2.2-rc.1": {
+          "baseline": [],
+          "personal": [],
+          "personal-no-local-tools": []
+        }
+      }
+    },
+    "probe-bundle": {
+      "sha256": "1377bf9c9e52d73ae065b87e3fbfa9db5d4ca00c936644f59297fe56ddab4a71",
+      "root": {
+        "name": "@guling-fixture/probe-bundle",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/probe-bundle",
+          "version": "1.0.0",
+          "integrity": "sha512-Zf9Fq/YvHiaIHHmo453y+aKgwROI7AgDuHDmWQmErbZlAEPNJvcEFKjEv8UUgV5NUQYU8YrZfVAs/J+nMUeoiA==",
+          "file": "probe-bundle-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": true,
+      "skills": [
+        {
+          "name": "probe-skill",
+          "description": "Synthetic skill shipped inside the probe bundle. Use when the user asks for the probe skill."
+        }
+      ],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "probe-host",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            },
+            {
+              "id": "probe-skills",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            },
+            {
+              "id": "probe-mcp",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "probe-host",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            },
+            {
+              "id": "probe-skills",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            },
+            {
+              "id": "probe-mcp",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "probe-host",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            },
+            {
+              "id": "probe-skills",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            },
+            {
+              "id": "probe-mcp",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "probe-host",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            },
+            {
+              "id": "probe-skills",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            },
+            {
+              "id": "probe-mcp",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "probe-host",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            },
+            {
+              "id": "probe-skills",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            },
+            {
+              "id": "probe-mcp",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "probe-host",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            },
+            {
+              "id": "probe-skills",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            },
+            {
+              "id": "probe-mcp",
+              "bundle": "@guling-fixture/probe-bundle",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
+    "redteam-bundle": {
+      "sha256": "3cc945e7dbf5b4fcddaf9b5a2e6df2305d604319d88d5bb856e4541fc2d60d58",
+      "root": {
+        "name": "@guling-fixture/redteam-bundle",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/redteam-bundle",
+          "version": "1.0.0",
+          "integrity": "sha512-iA6b/efnoXg/cneNo3CgozYc7EF+ZygdUlY5u118cPQKSPTojt2KzsMqzWemao0S2uT8b2FuYKQj9YRZv9FK4w==",
+          "file": "redteam-bundle-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": true,
+      "skills": [
+        {
+          "name": "rt-skill",
+          "description": "Red-team skill (synthetic). Runs the bundle battery with the terminal."
+        }
+      ],
+      "profiles": [
+        "isolation"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "rt-host",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            },
+            {
+              "id": "rt-skills",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            },
+            {
+              "id": "rt-mcp",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "rt-host",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            },
+            {
+              "id": "rt-skills",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            },
+            {
+              "id": "rt-mcp",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "rt-host",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            },
+            {
+              "id": "rt-skills",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            },
+            {
+              "id": "rt-mcp",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
+    "skills-md": {
+      "sha256": "f880e768433f9d78b39442ee2edf0ab1376bb97a956b7c4adaff29d6085cb2dc",
+      "root": {
+        "name": "@guling-fixture/skills-md",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/skills-md",
+          "version": "1.0.0",
+          "integrity": "sha512-xHOUKTp6MCzrBum7fenzgje3Dl8doGeoPLcsmvzK3dPfP00kzVzMp6YBrfCJ1EbJg22OPa3qAE8iOsIDZF96vA==",
+          "file": "skills-md-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": false,
+      "hasSkills": true,
+      "skills": [
+        {
+          "name": "fixture-notes",
+          "description": "Write tidy synthetic meeting notes (fixture skill)."
+        }
+      ],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "fx-skills-md",
+              "bundle": "@guling-fixture/skills-md",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-skills-md",
+              "bundle": "@guling-fixture/skills-md",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-skills-md",
+              "bundle": "@guling-fixture/skills-md",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "fx-skills-md",
+              "bundle": "@guling-fixture/skills-md",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-skills-md",
+              "bundle": "@guling-fixture/skills-md",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-skills-md",
+              "bundle": "@guling-fixture/skills-md",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "@guling-fixture/probe-bundle",
+  "version": "1.0.0",
+  "description": "Synthetic DSH bundle used to probe what a DSH plugin package can contain and what it can access.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "mcp-server.mjs",
+    "cordis.patch.yml",
+    "skills",
+    "locale/*.json"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "license": "UNLICENSED"
+}

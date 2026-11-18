@@ -1,0 +1,15 @@
+{
+  "name": "@guling/plugin-fixtures",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "规格 040：合成 DSH 插件夹具的确定性构建（ADR-0047 归档格式）、静态分类与参考准备（仅开发与测试）",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@guling/core": "workspace:*",
+    "@guling/kernel-dsh": "workspace:*",
+    "@guling/kernel-port": "workspace:*"
+  }
+}

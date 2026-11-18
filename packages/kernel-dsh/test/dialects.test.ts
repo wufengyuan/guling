@@ -1,0 +1,70 @@
+// Spec 040 AC1 / AC2 / AC10: the dialects' personal capability set (ADR-0045 table), preparation layout, permission tools
+// and the composition-dependent launch plan.
+import { describe, expect, it } from 'vitest';
+import { KernelProfile } from '@guling/kernel-port';
+import { compilePatches, DIALECTS, DshAdapter } from '../src/index.ts';
+
+const profile = KernelProfile.parse({ modelGateway: { baseUrl: 'http://gw/v1', apiKeyEnv: 'K', models: [{ id: 'orch' }], defaultModel: 'orch' } });
+const ADR_0045_PERSONAL = ['tool-bash', 'tool-pwsh', 'tool-jobs', 'tool-fs', 'tool-fs-search', 'tool-working-directory', 'tool-workflow', 'workflow-ptc', 'ptc-runtime', 'skill-filesystem', 'tool-skill', 'tool-subagent', 'tool-subagent-fork', 'tool-subagent-control', 'tool-goal'];
+const LOCAL_TOOLS = ['tool-bash', 'tool-pwsh', 'tool-jobs', 'tool-fs', 'tool-fs-search', 'tool-working-directory', 'tool-workflow', 'workflow-ptc', 'ptc-runtime'];
+const STAY_DISABLED = ['tool-web', 'web', 'web-search-deepseek', 'web-deepseek-api', 'web-fetch-http', 'llm-deepseek', 'llm-deepseek-account', 'deepseek-account', 'session-log-deepseek', 'plugin-package-inventory-deepseek', 'tool-plugin-manager'];
+
+describe.each(DIALECTS.map((d) => [d.id, d] as const))('%s 个人能力集', (_id, dialect) => {
+  const version = dialect.versionRange[0]!;
+  it('REQ-KER-010 能力表声明个人组合、profile 准备、逐项只读与权限转交', () => {
+    expect(dialect.capabilities).toMatchObject({ personalComposition: true, profilePreparation: 'dsh-plugin-cli', externalProfileDir: 'per-entry', permissionForwarding: true, externalPermissionRequests: true });
+    const a = new DshAdapter({ version });
+    expect(a.permissionTools).toEqual({ pluginManager: ['plugin_manager'] });
+    expect(a.profilePreparation).toBeDefined();
+  });
+
+  it('REQ-KER-010 个人行、本地工具行与保持禁用行与 ADR-0045 能力表一致，且覆盖安全层的全部禁用行', () => {
+    const extra = dialect.id === 'dsh-0.2.2-rc.2' ? ['agent-team', 'tool-agent-team'] : [];
+    expect([...dialect.personalRows].toSorted()).toEqual([...ADR_0045_PERSONAL, ...extra].toSorted());
+    expect([...dialect.localToolRows].toSorted()).toEqual([...LOCAL_TOOLS].toSorted());
+    expect([...dialect.personalDisabledRows].toSorted()).toEqual([...STAY_DISABLED].toSorted());
+    const covered = new Set([...dialect.personalRows, ...dialect.personalDisabledRows]);
+    expect(dialect.disabledRows.filter((r) => !covered.has(r))).toEqual([]);
+    expect(dialect.personalRows.filter((r) => dialect.personalDisabledRows.includes(r))).toEqual([]);
+    expect(dialect.personalStateDirs).toEqual(['dsh-home', 'home', 'agents-home']);
+  });
+
+  it('REQ-KER-010 个人层是最后一层；关闭本地工具恰好再禁用 9 行；成员停用行写为禁用', () => {
+    const personal = compilePatches(dialect, profile, { policy: 'personal', memberDisabledRows: [] });
+    expect(personal.map((p) => p.name)).toEqual(['patches/00-provider.json', 'patches/01-personal.json']);
+    // eslint-disable-next-line unicorn/consistent-function-scoping -- local helper of this case
+    const entries = (c: string) => JSON.parse(c) as { id: string; disabled?: boolean; config?: unknown }[];
+    const p = entries(personal[1]!.content);
+    expect(p.filter((e) => e.disabled === false).map((e) => e.id).toSorted()).toEqual([...dialect.personalRows].toSorted());
+    expect(p.filter((e) => e.disabled === true).map((e) => e.id).toSorted()).toEqual([...dialect.personalDisabledRows].toSorted());
+    const security = entries(compilePatches(dialect, profile)[1]!.content);
+    expect(p.find((e) => e.id === 'agent-instructions')).toEqual(security.find((e) => e.id === 'agent-instructions'));
+    const off = entries(compilePatches(dialect, profile, { policy: 'personal-no-local-tools', memberDisabledRows: ['x-row'] })[1]!.content);
+    const disabledNow = off.filter((e) => e.disabled === true).map((e) => e.id);
+    expect(disabledNow.filter((id) => !dialect.personalDisabledRows.includes(id)).toSorted()).toEqual([...LOCAL_TOOLS, 'x-row'].toSorted());
+    expect(compilePatches(dialect, profile, { policy: 'baseline', memberDisabledRows: [] })).toEqual(compilePatches(dialect, profile));
+  });
+
+  it('REQ-KER-010 个人组合的计划保留 HOME、DSH_AGENTS_HOME 与 DSH_HOME；基线只保留 DSH_HOME', () => {
+    const a = new DshAdapter({ version });
+    expect(a.plan({ instanceId: 'i-abc', profile, composition: { policy: 'personal', memberDisabledRows: [] } }).stateDirs).toEqual(['dsh-home', 'home', 'agents-home']);
+    expect(a.plan({ instanceId: 'i-abc', profile }).stateDirs).toEqual(['dsh-home']);
+  });
+
+  it('REQ-KER-011 准备命令的固定形状、bootstrap、布局与 skill 根', () => {
+    const prep = new DshAdapter({ version }).profilePreparation!;
+    expect(prep.addCommand({ name: '@guling-fixture/host-tool', version: '1.0.0' }, 'http://127.0.0.1:18082/')).toEqual({ entry: dialect.launch.imageBinPath, args: ['plugin', '--profile', 'acp', 'add', '@guling-fixture/host-tool@1.0.0', '--registry=http://127.0.0.1:18082/', '--ignore-scripts'] });
+    expect(() => prep.addCommand({ name: 'x', version: '1.0.0' }, 'https://registry.npmjs.org/')).toThrow();
+    expect(() => prep.addCommand({ name: 'file:../x', version: '1.0.0' }, 'http://127.0.0.1:18082/')).toThrow();
+    expect(prep.bootstrapCommand()).toEqual({ entry: dialect.launch.imageBinPath, args: ['--profile', 'acp', '--dump-config'] });
+    expect(prep.verifyCommand(['/inst/profile/a.json'])).toEqual({ entry: dialect.launch.imageBinPath, args: ['--profile', 'acp', '--patch', '/inst/profile/a.json', '--dump-config'] });
+    expect(prep.layout.profileDir).toBe('profiles/acp');
+    expect(prep.layout.readOnlyEntries.map((e) => e.name)).toEqual(['package.json', 'cordis.patch.yml', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'node_modules']);
+    expect(prep.layout.emptyProfileEntries).toEqual(['package.json', 'cordis.patch.yml', 'pnpm-workspace.yaml']);
+    expect(prep.layout.homePatch).toBe('cordis.patch.yml');
+    expect(prep.skillRoots).toEqual({ dshHome: 'skills', agentsHome: 'skills' });
+    for (const policy of ['baseline', 'personal', 'personal-no-local-tools'] as const) expect(prep.baseRows(policy).length).toBeGreaterThan(90);
+    const diff = (a: string, b: string) => prep.baseRows(a as 'personal').filter((r, i) => r.enabled !== prep.baseRows(b as 'personal')[i]!.enabled).map((r) => r.id);
+    expect(diff('personal', 'personal-no-local-tools').toSorted()).toEqual([...LOCAL_TOOLS].toSorted());
+  });
+});

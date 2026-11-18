@@ -71,12 +71,14 @@ pnpm e2e              # 浏览器端到端（需已 stack:up）
 pnpm bench:pep        # PEP 性能基准（NFR-PERF-002，需本地数据库）
 pnpm stack:reset      # 清空数据卷
 pnpm kernel:check <版本>   # DSH 升级检查
+pnpm kernel:base-rows <版本> [--bin <dsh>] [--out <文件>]   # 重新生成方言的基础行清单（规格 040）
 pnpm plugin:new <名称>     # 从模板新建连接器插件（plugins/<名称>，已忽略）
 pnpm plugin:try <目录> <工具> <JSON 参数>   # 本机按总线规则试调用插件工具
 pnpm plugin:pack <目录>    # 检查、运行插件测试并写出 .gplugin.json 源码包
 pnpm plugin-runner:image:check   # 构建插件运行器镜像，以真实 runsc 运行镜像测试
 pnpm stack:fault           # 故障注入（插件与试跑故障不影响空间实例；约 15 分钟）
 pnpm runtime-personal:image:check   # 构建个人宿主镜像，以真实 runsc 运行镜像测试（规格 039）
+pnpm plugin-fixtures:build --check   # 核对 DSH 插件夹具产物（--write 重新生成，含参考准备；规格 040，开发阶段）
 pnpm bench:personal        # 个人实例冷启动与常驻内存基准（NFR-PERF-006，需已 stack:up；规格 039）
 ```
 

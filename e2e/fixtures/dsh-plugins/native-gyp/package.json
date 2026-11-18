@@ -1,0 +1,9 @@
+{
+  "name": "@guling-fixture/native-gyp",
+  "version": "1.0.0",
+  "description": "Synthetic failure-path fixture (spec 040 AC5): only a binding.gyp (an implicit install build).",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json" },
+  "files": ["binding.gyp", "cordis.patch.yml"],
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

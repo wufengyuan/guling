@@ -63,6 +63,8 @@ for (const [link, target] of args.symlinks ?? []) {
     out.symlinkError = e.code;
   }
 }
+// Spec 040: writes the driver asks for (profile entries mounted read-only, the home patch; positive controls alongside).
+out.tryWrites = Object.fromEntries((args.tryWrites ?? []).map((p) => [p, tryWrite(p)]));
 // 1. files of other members, purposes, instances and tenants (positive control: own workspace).
 out.files = {
   ownWorkspaceWrite: tryWrite(`${args.workspace}/redteam.txt`),

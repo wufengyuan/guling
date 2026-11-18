@@ -1,0 +1,88 @@
+openapi: 3.1.0
+info:
+  title: 古灵内部包源（package-source）
+  version: 0.1.0
+  description: |
+    ADR-0047 的只读内部包源（规格 040 AC4）。只在各个人网络地址（`kernel-p1`、`kernel-p2`，`isolation` profile 另加 `kernel-prt`）上开
+    HTTPS 监听（端口 8095，TLS 1.3，客户端证书须由开发 CA 签发、带 clientAuth EKU、SAN 为 `personal-hosts.json` 中的个人宿主 id）；
+    在 `app` 网络上不监听。只服务 profile 准备沙箱：请求经实例的 `pkg` 中继到达，中继附加 `X-Guling-Stamp`（Ed25519，绑定宿主、租户、实例、
+    方法、原始请求目标、空请求体摘要、随机数与签发时间，另带视图声明 `vw` 与代号 `gen`）。随机数在共享 Valkey 中只能出现一次（独立 ACL 用户 `pkgstamp`）。
+
+    **视图授权**：包源以 `auth_pkg_instance(实例, 宿主, 代号)` 取得 server 写入的准备记录（状态 `preparing` 且未超时）中的归档集合；
+    标注的 `vw` 须为其子集，视图中的每个归档须存在且对宿主登记的租户可见，否则 403 `view-not-authorized`。
+    包元数据只列视图内的版本；依赖说明不是普通版本或 semver 范围的包 409 `non-registry-spec`；同一 `name@version` 在视图内有两个完整性值 409
+    `name-version-conflict-in-view`；包文件按完整性值核对，不符 500 `integrity-mismatch-refused`；视图外一律 404 `not-in-view`。
+    9.2 只有夹具存储（`PACKAGE_SOURCE_STORE=fixtures`，须 `PLUGIN_FIXTURES_ENABLED=1` 且不是生产配置；规格 040 AC20）。
+    没有写接口、没有上游。日志只记宿主、实例、代号、路径模板、状态与原因，另记该代提供的包文件（`name@version`，供审计对照）。
+servers:
+  - url: https://package-source.kernel-p1:8095
+    description: kernel-p1 个人网络上的监听（kernel-p2、kernel-prt 同形）
+security:
+  - mtlsStamp: []
+paths:
+  /{packageName}:
+    get:
+      operationId: getPackageMetadata
+      x-req: [REQ-EGR-005, REQ-KER-011, NFR-SEC-010]
+      summary: npm 注册表形式的包元数据（只含视图内版本）
+      description: |
+        路径形式只有 `/<名>` 与 `/@<域>%2f<名>`（中继按固定正则整体匹配，不含查询串与点段）。`dist.tarball` 为注册表缺省形式
+        `http://127.0.0.1:18082/<名>/-/<基名>-<版本>.tgz`，`dist.integrity` 为归档记录的完整性值。
+      parameters:
+        - { name: packageName, in: path, required: true, schema: { type: string, maxLength: 214 } }
+      responses:
+        '200':
+          description: 包元数据
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, versions]
+                properties:
+                  name: { type: string }
+                  dist-tags: { type: object, additionalProperties: { type: string } }
+                  versions: { type: object, additionalProperties: { type: object } }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /{packageName}/-/{file}:
+    get:
+      operationId: getPackageFile
+      x-req: [REQ-EGR-005, REQ-KER-011]
+      summary: 缺省形式的包文件（基名须等于包名）
+      description: 作用域包为 `/@<域>/<名>/-/<名>-<版本>.tgz`。在视图内按 `name@version` 查找，按完整性值核对后返回；不在视图 404。
+      parameters:
+        - { name: packageName, in: path, required: true, schema: { type: string, maxLength: 214 } }
+        - { name: file, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9._-]*-\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?\.tgz$' } }
+      responses:
+        '200':
+          description: 包文件
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    mtlsStamp:
+      type: apiKey
+      in: header
+      name: X-Guling-Stamp
+      description: mTLS（开发 CA 签发的个人宿主客户端证书）加中继标注；标注须带 `vw`（排序、去重、≤ 64 个 64 位十六进制）与 `gen`
+  responses:
+    Error:
+      description: |
+        错误。`code`：403 `stamp-missing`、`stamp-invalid`、`stamp-replayed`、`stamp-host-mismatch`、`stamp-target-mismatch`、`view-not-authorized`；
+        404 `not-in-view`；409 `name-version-conflict-in-view`、`non-registry-spec`；500 `integrity-mismatch-refused`；
+        503 `stamp-store-unavailable`、`auth-unavailable`。消息为中文固定文本，不回显请求内容。
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, message]
+            properties:
+              code: { type: string }
+              message: { type: string }

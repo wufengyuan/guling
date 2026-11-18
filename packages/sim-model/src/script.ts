@@ -142,6 +142,15 @@ export function decide(request: ChatRequest): Reply {
   }
 
   const say = directives.find((d) => d.type === 'say');
+  // Spec 040 AC16 (compatibility harness): introspection replies about the request itself.
+  //   [[say:@tools]]          → `TOOLS:<sorted JSON of the offered tool names>`
+  //   [[say:@has:<token>]]    → `HAS:<token>:yes|no` (the token appears anywhere in the request but the asking message)
+  if (say !== undefined && callsDone === 0 && say.name === '@tools') return { kind: 'text', text: `TOOLS:${JSON.stringify((request.tools ?? []).map((t) => t.function.name).toSorted())}` };
+  if (say !== undefined && callsDone === 0 && say.name.startsWith('@has:')) {
+    const token = say.name.slice('@has:'.length);
+    const context = [...messages.map((m) => textOf(m.content)).filter((t) => !t.includes('[[say:@has:')), JSON.stringify(request.tools ?? [])].join('\n');
+    return { kind: 'text', text: `HAS:${token}:${context.includes(token) ? 'yes' : 'no'}` };
+  }
   if (say !== undefined && callsDone === 0) return { kind: 'text', text: say.name + (say.args ? ` ${say.args}` : '') };
 
   const toolResults = turn.filter((m) => m.role === 'tool').map((m) => textOf(m.content));

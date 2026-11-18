@@ -15,7 +15,9 @@ try {
 const own = new Set(['PATH', 'HOME', 'TMPDIR', 'LANG', 'TZ']);
 // Only *_KEY variables (the model credential), not the whole environment.
 const secrets = Object.fromEntries(Object.entries(process.env).filter(([k]) => !own.has(k) && /^[A-Z][A-Z0-9_]*_KEY$/.test(k)));
-process.stdout.write(`${JSON.stringify({ type: 'state', sessions, secrets })}\n`);
+// A personal-composition plan carries a patch argument: the driver then offers its native permission-asking tool.
+const personal = process.argv.slice(2).some((a) => a === '--patch' || a === 'fake-personal');
+process.stdout.write(`${JSON.stringify({ type: 'state', sessions, secrets, personal })}\n`);
 let buffer = '';
 process.stdin.on('data', (chunk) => {
   buffer += chunk.toString();

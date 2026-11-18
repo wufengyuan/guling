@@ -2,7 +2,7 @@
 // composition and its hash, the "involves patient data" test, the domain-only flag, the ≤ L2 cap and the executor
 // return modes allowed for a parent session. No I/O; the pool and the tool bus call these.
 import { createHash } from 'node:crypto';
-import type { KernelProfile, StdioChannel } from '@guling/kernel-port';
+import type { CompositionPolicy, ExecSpec, KernelProfile, StdioChannel } from '@guling/kernel-port';
 
 export type InstanceClass = 'space' | 'trial' | 'personal' | 'executor';
 export type Purpose = 'clinical' | 'qc_audit' | 'research';
@@ -29,10 +29,12 @@ export function personalRouteKey(k: PersonalKey): string {
 export interface CompositionInput {
   kernelVersion: string;
   profile: KernelProfile;
-  /** 9.1: always 'baseline' (ADR-0014). */
-  capabilityPolicy: 'baseline';
-  /** 9.1: always empty (no third-party plugins). */
-  plugins: readonly { name: string; hash: string }[];
+  /** Spec 040 AC1 / AC2: baseline (ADR-0014), the personal capability set, or personal without local tools. */
+  capabilityPolicy: CompositionPolicy;
+  /** The effective plugin set (archive hash and root package). */
+  plugins: readonly { sha256: string; name: string; version: string }[];
+  /** Spec 040 AC15: instruction hashes of the presets available to this purpose in the space (sorted). */
+  presets?: readonly string[];
   domainOnly: boolean;
   executableContent: boolean;
 }
@@ -46,7 +48,8 @@ const canonical = (v: unknown): unknown => {
 /** Canonical JSON of the composition; the profile enters as its own hash. */
 export function compositionOf(c: CompositionInput): string {
   const profileHash = createHash('sha256').update(JSON.stringify(canonical(c.profile))).digest('hex');
-  return JSON.stringify(canonical({ v: 1, kernelVersion: c.kernelVersion, profileHash, capabilityPolicy: c.capabilityPolicy, plugins: [...c.plugins].toSorted((a, b) => a.name.localeCompare(b.name)), domainOnly: c.domainOnly, executableContent: c.executableContent }));
+  // v2 (spec 040): every 9.1 instance restarts once, idle, with the personal composition.
+  return JSON.stringify(canonical({ v: 2, kernelVersion: c.kernelVersion, profileHash, capabilityPolicy: c.capabilityPolicy, plugins: [...c.plugins].toSorted((a, b) => a.sha256.localeCompare(b.sha256)), presets: [...(c.presets ?? [])].toSorted(), domainOnly: c.domainOnly, executableContent: c.executableContent }));
 }
 
 export function compositionHash(c: CompositionInput): Buffer {
@@ -194,7 +197,41 @@ export interface PersonalLaunchSpec {
   instanceSecrets: Record<string, string>;
   files: InstructionFile[];
   profileFiles: { name: string; content: string }[];
+  /** Spec 040 AC6: the prepared profile generation mounted entry by entry (personal compositions). */
+  profile?: ProfileMount;
+  /** Spec 040 AC15: preset instruction hashes of the composition. */
+  presets?: string[];
 }
+
+export interface ProfileMount {
+  generation: number;
+  profileDir: string;
+  entries: { name: string; kind: 'file' | 'dir' }[];
+  present: string[];
+  homePatch: string;
+}
+
+export interface PrepareRequest {
+  generation: number;
+  /** Identity and quota: a launcher that does not know the instance yet (first start prepares before it creates) allocates its data. */
+  allocation: { spaceId: string; memberId: string; purpose: Purpose; quotaMiB: number };
+  runs: ExecSpec[];
+  env: Record<string, string>;
+  pnpmRc: Record<string, number>;
+  /** The view of this preparation (archive hashes, sorted, unique). */
+  view: string[];
+}
+
+export interface PrepareResult {
+  exit: number;
+  ms: number;
+  served: { name: string; version: string }[];
+  /** Profile entries the launcher found (by lstat) in the prepared generation. */
+  present: string[];
+  report: string;
+}
+
+export type WorkspaceOp = 'quarantine' | 'index-skills' | 'export' | 'reset';
 
 export interface InstructionFile {
   /** Relative to the instance's instruction root, starting with the tenant id. */
@@ -249,6 +286,17 @@ export interface PersonalHosts {
   instructions(hostId: string, instanceId: string, files: InstructionFile[]): Promise<void>;
   /** Supervisor verdict of the host container (spec 038 `SUP_MODE: host`). */
   supervisor(hostId: string): Promise<{ instance: string; clean: boolean }>;
+  /** Spec 040 AC5: prepare a generation in the profile preparation sandbox (instance stopped). Non-zero exit → result. */
+  prepare?(hostId: string, instanceId: string, r: PrepareRequest): Promise<PrepareResult>;
+  /** Spec 040 AC5: `--dump-config` in the verify sandbox (60 s hard limit; `invalid` with reason `verify-timeout`). */
+  verify?(hostId: string, instanceId: string, r: { generation: number; exec: ExecSpec; profileFiles: { name: string; content: string }[]; profile: ProfileMount }): Promise<{ code: number; stdout: string; ms: number }>;
+  /** Spec 040 AC7: delete and recreate dsh-home, home and agents-home (instance stopped). */
+  rebuild?(hostId: string, instanceId: string): Promise<void>;
+  /** Spec 040 AC8 / AC12: a workspace sandbox operation; JSON result (export streams separately). */
+  workspaceOp?(hostId: string, instanceId: string, op: Exclude<WorkspaceOp, 'export'>, cwd?: string): Promise<Record<string, unknown>>;
+  /** Spec 040 AC8: workspace tar stream. */
+  workspaceExport?(hostId: string, instanceId: string): Promise<ReadableStream<Uint8Array>>;
+  dropGenerations?(hostId: string, instanceId: string, keep: number): Promise<void>;
   /** Instance ids the host holds, with retained data or running (startup reconciliation, admin views). */
   list(hostId: string): Promise<{ instanceId: string; dataRetained: boolean; memoryCurrentBytes?: number; dataUsedBytes?: number }[]>;
 }

@@ -10,7 +10,7 @@ import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from 
 import type { TenancyService } from './tenancy.ts';
 import { normalizeForRules, sensitiveFindings } from './workspace.ts';
 
-export type ApprovalKind = 'question' | 'write';
+export type ApprovalKind = 'question' | 'write' | 'kernel-permission';
 export type ApprovalStatus = 'pending' | 'answered' | 'approved' | 'rejected' | 'expired' | 'cancelled';
 export const APPROVAL_STATUSES: readonly ApprovalStatus[] = ['pending', 'answered', 'approved', 'rejected', 'expired', 'cancelled'];
 
@@ -32,6 +32,9 @@ export interface ApprovalRecord {
   decidedAt: Date | null;
   /** Spec 036 AC11: the agent (preset) of the originating session, joined at read; null for default sessions. */
   agent?: { title: string; revision: number | null; trial: boolean } | null;
+  /** Spec 040 AC10 (`kernel-permission` only): the correlated tool call and the SHA-256 of its frozen input. */
+  kernelToolCallId?: string | null;
+  kernelInputSha256?: Buffer | null;
 }
 
 export type NewApproval = Omit<ApprovalRecord, 'status' | 'answer' | 'decidedBy' | 'createdAt' | 'decidedAt' | 'agent'>;
@@ -64,7 +67,7 @@ export interface ApprovalConfig {
   maxPendingPerSession?: number;
 }
 
-export const DEFAULT_APPROVAL_TIMEOUTS: Record<ApprovalKind, number> = { question: 1800, write: 86400 };
+export const DEFAULT_APPROVAL_TIMEOUTS: Record<ApprovalKind, number> = { question: 1800, write: 86400, 'kernel-permission': 600 };
 export const MAX_PENDING_PER_SESSION = 20;
 const LIST_LIMIT = 200;
 const MAX_TEXT = 2000;
@@ -98,6 +101,7 @@ export class ApprovalService {
   private readonly writeSweepSource: ToolWriteSweepSource | undefined;
   private readonly executor: WriteExecutor | undefined;
   private sweeper: ReturnType<typeof setInterval> | undefined;
+  private readonly kernelPermissions: { decide(record: ApprovalRecord, memberId: string, action: string): Promise<ApprovalRecord> } | undefined;
 
   constructor(deps: {
     store: ApprovalStore;
@@ -113,7 +117,10 @@ export class ApprovalService {
     writes?: ToolWriteStore;
     writeSweepSource?: ToolWriteSweepSource;
     executor?: WriteExecutor;
+    /** Spec 040 AC10: decisions on `kernel-permission` to-dos (KernelPermissionService.decide). */
+    kernelPermissions?: { decide(record: ApprovalRecord, memberId: string, action: string): Promise<ApprovalRecord> };
   }) {
+    this.kernelPermissions = deps.kernelPermissions;
     this.writes = deps.writes;
     this.writeSweepSource = deps.writeSweepSource;
     this.executor = deps.executor;
@@ -228,10 +235,16 @@ export class ApprovalService {
   }
 
   /** Answer or reject one of the member's own pending approvals (spec 004 AC3). */
-  async decide(p: Principal, id: string, input: { action: 'answer' | 'reject' | 'approve'; text?: string }): Promise<ApprovalRecord> {
+  async decide(p: Principal, id: string, input: { action: 'answer' | 'reject' | 'approve' | 'allow-once'; text?: string }): Promise<ApprovalRecord> {
     const current = await this.store.get(p.tenantId, id);
     if (current === undefined || current.memberId !== p.memberId) throw new DomainError('not-found', '待办不存在');
     await this.tenancy.assertCanEnterSpace(p, current.spaceId);
+    // Spec 040 AC10: the member of the session row answers a native permission request (allow once / reject).
+    if (current.kind === 'kernel-permission') {
+      if (this.kernelPermissions === undefined) throw new DomainError('unavailable', '内核权限请求暂不可用');
+      return this.kernelPermissions.decide(current, p.memberId, input.action);
+    }
+    if (input.action === 'allow-once') throw new DomainError('invalid', '只有内核权限请求可以允许一次');
     const allowed = current.kind === 'question' ? ['answer', 'reject'] : ['approve', 'reject'];
     if (!allowed.includes(input.action)) throw new DomainError('invalid', current.kind === 'question' ? '提问只能回答或拒绝' : '写操作只能同意或拒绝');
     if (current.kind === 'write' && this.writes === undefined) throw new DomainError('unavailable', '写操作审批未启用');

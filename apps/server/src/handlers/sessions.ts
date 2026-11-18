@@ -43,6 +43,8 @@ export function sessionHandlers(deps: ServerDeps, heartbeatMs = HEARTBEAT_MS): R
       return reply.status(201).send(sessionDto(await svc.create(requireCtx(req).principal, body)));
     },
     getSession: async (req) => sessionDto(await svc.get(requireCtx(req).principal, (req.params as P).sessionId)),
+    // Spec 040 AC12: skills of the caller's own personal-instance session (others: 404).
+    listSessionSkills: async (req) => svc.skills(requireCtx(req).principal, (req.params as P).sessionId, { cacheMs: deps.runtime.personal?.skillCacheMs ?? 30_000 }),
     async closeSession(req: FastifyRequest, reply: FastifyReply) {
       await svc.close(requireCtx(req).principal, (req.params as P).sessionId);
       return reply.status(204).send();

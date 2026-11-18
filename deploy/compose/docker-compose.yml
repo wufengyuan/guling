@@ -118,6 +118,11 @@ secrets:
   dp_personal_cert: { file: ./.generated/personal-tls/data-plane.crt }
   dp_personal_key: { file: ./.generated/personal-tls/data-plane.key }
   valkey_stamp_password: { file: ./.generated/secrets/valkey_stamp_password }
+  # 规格 040：包源（只读、视图由准备记录授权）的服务器证书、Valkey 用户 pkgstamp 与数据库角色 guling_pkgsrc
+  package_source_cert: { file: ./.generated/personal-tls/package-source.crt }
+  package_source_key: { file: ./.generated/personal-tls/package-source.key }
+  valkey_pkgstamp_password: { file: ./.generated/secrets/valkey_pkgstamp_password }
+  database_url_pkgsrc: { file: ./.generated/secrets/database_url_pkgsrc }
   runtime_dsh_p1_sup_key: { file: ./.generated/plugin-runner/runtime-dsh-p1-sup.key }
   runtime_dsh_p2_sup_key: { file: ./.generated/plugin-runner/runtime-dsh-p2-sup.key }
   runtime_dsh_prt_sup_key: { file: ./.generated/plugin-runner/runtime-dsh-prt-sup.key }
@@ -518,7 +523,8 @@ services:
       HOST: 172.30.22.20
       RELAY_UPSTREAM_MODEL: https://model-gateway.kernel-p1:8093
       RELAY_UPSTREAM_DP: https://data-plane.kernel-p1:8094
-    extra_hosts: ["model-gateway.kernel-p1:172.30.22.40", "data-plane.kernel-p1:172.30.22.30"]
+      RELAY_UPSTREAM_PKG: https://package-source.kernel-p1:8095
+    extra_hosts: ["model-gateway.kernel-p1:172.30.22.40", "data-plane.kernel-p1:172.30.22.30", "package-source.kernel-p1:172.30.22.50"]
     secrets:
       - { source: runtime_host_secret_p1, target: runtime_host_secret }
       - { source: personal_ca, target: relay_ca }
@@ -553,7 +559,8 @@ services:
       HOST: 172.30.23.20
       RELAY_UPSTREAM_MODEL: https://model-gateway.kernel-p2:8093
       RELAY_UPSTREAM_DP: https://data-plane.kernel-p2:8094
-    extra_hosts: ["model-gateway.kernel-p2:172.30.23.40", "data-plane.kernel-p2:172.30.23.30"]
+      RELAY_UPSTREAM_PKG: https://package-source.kernel-p2:8095
+    extra_hosts: ["model-gateway.kernel-p2:172.30.23.40", "data-plane.kernel-p2:172.30.23.30", "package-source.kernel-p2:172.30.23.50"]
     secrets:
       - { source: runtime_host_secret_p2, target: runtime_host_secret }
       - { source: personal_ca, target: relay_ca }
@@ -590,8 +597,9 @@ services:
       HOST: 172.30.24.20
       RELAY_UPSTREAM_MODEL: https://model-gateway.kernel-prt:8093
       RELAY_UPSTREAM_DP: https://data-plane.kernel-prt:8094
+      RELAY_UPSTREAM_PKG: https://package-source.kernel-prt:8095
       ALLOWED_ENTRIES: /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js,/opt/guling-redteam/probe.mjs,/opt/guling-redteam/fill.mjs
-    extra_hosts: ["model-gateway.kernel-prt:172.30.24.40", "data-plane.kernel-prt:172.30.24.30"]
+    extra_hosts: ["model-gateway.kernel-prt:172.30.24.40", "data-plane.kernel-prt:172.30.24.30", "package-source.kernel-prt:172.30.24.50"]
     secrets:
       - { source: runtime_host_secret_prt, target: runtime_host_secret }
       - { source: personal_ca, target: relay_ca }
@@ -799,6 +807,12 @@ services:
       RUNTIME_HOST_SUPERVISOR_PERSONAL: ${RUNTIME_HOST_SUPERVISOR_PERSONAL:-runtime-dsh-p1=http://172.30.125.10:9444,runtime-dsh-p2=http://172.30.126.10:9444}
       PERSONAL_HOSTS_MANIFEST: /run/personal/personal-hosts.json
       PERSONAL_ALLOW_DEV_FORM: "1" # 仅本地 compose（Docker Desktop 没有 userns、Yama、nsdelegate）：开发形态宿主，每次启动告警
+      # 规格 040 AC20：夹具插件集只在开发 compose 中显式开启；指派文件由 stack:up 建立（缺省为空，测试写入），清单随仓库
+      PLUGIN_FIXTURES_ENABLED: "1"
+      GULING_DEV_BUILD: "1" # 开发构建标记（规格 040 安全审查 M2）：生产部署从不设置；NODE_ENV=production 下没有它即拒绝夹具
+      PLUGIN_FIXTURE_ASSIGNMENTS_FILE: /run/plugin-fixtures/assignments.json
+      PLUGIN_FIXTURE_MANIFEST: /run/plugin-fixtures/manifest.json
+      PERSONAL_PREPARE_TIMEOUT_MS: "120000"
       # 规格 038 设计第 4 节：插件运行容器与各自的监督进程（密钥经 OpenBao）。生产类别在 T001b 之前停用（缺省 disabled）。
       PLUGINS_ENABLED: "1"
       PLUGIN_RUNNERS: '[{"id":"plugin-runner-t1","class":"trial","control":"http://172.30.110.10:7171","mcp":"http://172.30.110.10:8080/mcp"},{"id":"plugin-runner-t2","class":"trial","control":"http://172.30.111.10:7171","mcp":"http://172.30.111.10:8080/mcp"}]'
@@ -826,6 +840,8 @@ services:
     volumes:
       - workspaces:/data/ws
       - ./.generated/personal-tls/personal-hosts.json:/run/personal/personal-hosts.json:ro
+      - ./.generated/plugin-fixtures/assignments.json:/run/plugin-fixtures/assignments.json:ro
+      - ../../e2e/fixtures/dsh-plugins/manifest.json:/run/plugin-fixtures/manifest.json:ro
     depends_on:
       openbao: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
@@ -966,8 +982,16 @@ services:
       PERSONAL_TLS_KEY_FILE: /run/secrets/dp_personal_key
       VALKEY_URL: redis://172.30.10.71:6379
       VALKEY_STAMP_PASSWORD_FILE: /run/secrets/valkey_stamp_password
+      # 规格 040 AC13 / AC20：egress-flag-stale 由夹具插件集判定（只在开发 compose 中显式开启）
+      PERSONAL_ALLOW_DEV_FORM: "1"
+      PLUGIN_FIXTURES_ENABLED: "1"
+      GULING_DEV_BUILD: "1" # 开发构建标记（规格 040 安全审查 M2）：生产部署从不设置；NODE_ENV=production 下没有它即拒绝夹具
+      PLUGIN_FIXTURE_ASSIGNMENTS_FILE: /run/plugin-fixtures/assignments.json
+      PLUGIN_FIXTURE_MANIFEST: /run/plugin-fixtures/manifest.json
     volumes:
       - ./.generated/personal-tls/personal-hosts.json:/run/personal/personal-hosts.json:ro
+      - ./.generated/plugin-fixtures/assignments.json:/run/plugin-fixtures/assignments.json:ro
+      - ../../e2e/fixtures/dsh-plugins/manifest.json:/run/plugin-fixtures/manifest.json:ro
     secrets: [openbao_ca, data_plane_approle_role_id, data_plane_approle_secret_id, personal_ca, dp_personal_cert, dp_personal_key, valkey_stamp_password]
     depends_on:
       openbao: { condition: service_healthy }
@@ -1048,6 +1072,7 @@ services:
       # 规格 039 第 7 节：个人监听（mTLS + 中继标注，共享随机数在 valkey）
       MODEL_GATEWAY_HOSTS_P: ${MODEL_GATEWAY_HOSTS_P:-172.30.22.40,172.30.23.40}
       MODEL_GATEWAY_PORT_P: "8093"
+      MODEL_TURN_GRACE_SECONDS: "30" # 规格 040 AC14（T001 E1）
       PERSONAL_HOSTS: ${PERSONAL_HOSTS:-runtime-dsh-p1,runtime-dsh-p2}
       PERSONAL_HOSTS_MANIFEST: /run/personal/personal-hosts.json
       PERSONAL_TLS_CA_FILE: /run/secrets/personal_ca
@@ -1075,6 +1100,56 @@ services:
       egress: {}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://172.30.20.40:8090/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  # 规格 040 第 5.1 节：只读内部包源（ADR-0047），9.2 只有夹具存储（显式开启、只在开发形态）。只在各个人网络地址（.50）上开
+  # mTLS 监听 8095；在 app 网络上（.26，数据库与 Valkey）不监听。视图由 server 写入的准备记录授权（auth_pkg_instance）。
+  package-source:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/node-app.Dockerfile
+      args: { APP: "@guling/package-source", APP_DIR: apps/package-source }
+    image: guling-package-source:dev
+    environment:
+      NODE_ENV: development
+      PACKAGE_SOURCE_STORE: fixtures
+      PLUGIN_FIXTURES_ENABLED: "1"
+      PERSONAL_ALLOW_DEV_FORM: "1"
+      PACKAGE_SOURCE_PROFILE: ${PLUGIN_FIXTURES_PROFILE:-default}
+      PACKAGE_SOURCE_FIXTURE_DIR: /fixtures
+      PLUGIN_FIXTURE_MANIFEST: /run/plugin-fixtures/manifest.json
+      PACKAGE_SOURCE_HOSTS: ${PACKAGE_SOURCE_HOSTS:-172.30.22.50,172.30.23.50}
+      PACKAGE_SOURCE_PORT: "8095"
+      PERSONAL_HOSTS: ${PERSONAL_HOSTS:-runtime-dsh-p1,runtime-dsh-p2}
+      PERSONAL_HOSTS_MANIFEST: /run/personal/personal-hosts.json
+      PERSONAL_TLS_CA_FILE: /run/secrets/personal_ca
+      PERSONAL_TLS_CERT_FILE: /run/secrets/package_source_cert
+      PERSONAL_TLS_KEY_FILE: /run/secrets/package_source_key
+      PERSONAL_PREPARE_TIMEOUT_MS: "120000"
+      VALKEY_URL: redis://172.30.10.71:6379
+      VALKEY_PKGSTAMP_PASSWORD_FILE: /run/secrets/valkey_pkgstamp_password
+      DATABASE_URL_PKGSRC_FILE: /run/secrets/database_url_pkgsrc
+    volumes:
+      - ./.generated/personal-tls/personal-hosts.json:/run/personal/personal-hosts.json:ro
+      - ./.generated/plugin-fixtures/${PLUGIN_FIXTURES_PROFILE:-default}:/fixtures:ro
+      - ../../e2e/fixtures/dsh-plugins/manifest.json:/run/plugin-fixtures/manifest.json:ro
+    secrets: [personal_ca, package_source_cert, package_source_key, valkey_pkgstamp_password, database_url_pkgsrc]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      valkey: { condition: service_healthy }
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      app: { ipv4_address: 172.30.10.26 }
+      kernel-p1: { ipv4_address: 172.30.22.50 }
+      kernel-p2: { ipv4_address: 172.30.23.50 }
+      kernel-prt: { ipv4_address: 172.30.24.50 }
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(8095, (process.env.PACKAGE_SOURCE_HOSTS || '').split(',')[0]).on('connect', () => process.exit(0)).on('error', () => process.exit(1))"]
       interval: 3s
       timeout: 3s
       retries: 40

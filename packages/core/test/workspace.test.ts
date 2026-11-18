@@ -200,3 +200,37 @@ describe('REQ-SES-005 preset 会话的说明文件（规格 036 AC4 / AC5）', (
     expect(fs.dirs.has(`/data/ws/${T}/${S}/${M}`)).toBe(true);
   });
 });
+
+describe('REQ-SES-010 个人实例的 preset 会话（规格 040 AC15）', () => {
+  const layer = { title: '出院小结助手', label: '（discharge 第 1 版）', instructions: '你是出院小结助手。' };
+
+  it('REQ-SES-010 个人实例 preset 说明的预算计入成员级说明', async () => {
+    const fs = new MemoryFs();
+    const store = await setupTexts();
+    const ws = new WorkspaceService('/data/ws', fs, store);
+    const r = await ws.preparePersonalPresetSession(T, S, M, 'clinical', layer, 65536);
+    // Read-only preset directory under the member, writable work/ as the working directory; no member text in the file.
+    expect(r.workingDirectory).toBe(`/data/ws/${T}/${S}/${M}/.guling-presets/clinical-${r.hash32}/work`);
+    expect(r.file.path).toBe(`${T}/${S}/${M}/.guling-presets/clinical-${r.hash32}/AGENTS.md`);
+    expect(r.file.content).toContain('你是出院小结助手');
+    expect(r.file.content).not.toContain('回答简短');
+    expect(r.file.content.trimEnd().endsWith(PRESET_PLATFORM_TEXT)).toBe(true);
+    // The member level is written (it sits above the preset directory in the chain).
+    expect(fs.files.get(`/data/ws/${T}/${S}/${M}/AGENTS.md`)).toContain('回答简短');
+    expect(await ws.personalPresetHashes(T, S, M, [layer])).toEqual([r.hash32]);
+    // Budget: tenant + space + member + preset file. A member text that tips the total over refuses the session.
+    await store.put(T, 'member', M, '个'.repeat(5400));
+    await expect(ws.preparePersonalPresetSession(T, S, M, 'clinical', layer, 16_200 + 4096 + 200)).rejects.toMatchObject({ publicCode: 'preset-instructions-over-budget' });
+    await expect(ws.preparePersonalPresetSession(T, S, M, 'clinical', layer, 65536)).resolves.toBeDefined();
+    // The hash does not depend on the member text (one composition entry per space).
+    expect(await ws.personalPresetHashes(T, S, M, [layer])).toEqual([r.hash32]);
+  });
+
+  it('REQ-SES-010 个人实例 preset 会话恢复时只认同一杂凑', async () => {
+    const ws = new WorkspaceService('/data/ws', new MemoryFs(), await setupTexts());
+    const r = await ws.preparePersonalPresetSession(T, S, M, 'research', layer, 65536);
+    expect(await ws.recoverPersonalPresetSession(T, S, M, 'research', r.hash, async () => layer)).toMatchObject({ workingDirectory: r.workingDirectory, file: r.file });
+    expect(await ws.recoverPersonalPresetSession(T, S, M, 'research', r.hash, async () => ({ ...layer, instructions: '改过的说明' }))).toBeUndefined();
+    expect(await ws.recoverPersonalPresetSession(T, S, M, 'research', r.hash, async () => undefined)).toBeUndefined();
+  });
+});

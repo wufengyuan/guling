@@ -21,7 +21,16 @@ export interface StampClaims {
   n: string;
   /** Issue time, ms since epoch. */
   iat: number;
+  /**
+   * Package-source view (spec 040 AC4, `pkg` upstream only): the archive SHA-256s of this preparation, sorted, unique,
+   * ≤ 64. Model gateway and data plane refuse any stamp carrying it.
+   */
+  vw?: string[];
+  /** Profile generation of the preparation (with `vw`). */
+  gen?: number;
 }
+
+export const STAMP_VIEW_MAX = 64;
 
 export interface StampKey {
   keyId: string;
@@ -39,7 +48,8 @@ export function newStampKey(): StampKey {
 export const sha256Hex = (b: Uint8Array | string) => createHash('sha256').update(b).digest('hex');
 const b64u = (b: Uint8Array | string) => Buffer.from(b).toString('base64url');
 
-export function signStamp(key: StampKey, claims: Omit<StampClaims, 'v' | 'n' | 'iat' | 'bd'> & { body: Uint8Array; now?: number; nonce?: string }): string {
+export function signStamp(key: StampKey, claims: Omit<StampClaims, 'v' | 'n' | 'iat' | 'bd' | 'vw' | 'gen'> & { body: Uint8Array; now?: number; nonce?: string; view?: { vw: string[]; gen: number } }): string {
+  if (claims.view !== undefined && !validView(claims.view.vw, claims.view.gen)) throw new Error('stamp view must be sorted unique sha256 hex (≤ 64) with a generation ≥ 1');
   const payload: StampClaims = {
     v: 1,
     host: claims.host,
@@ -50,12 +60,21 @@ export function signStamp(key: StampKey, claims: Omit<StampClaims, 'v' | 'n' | '
     bd: sha256Hex(claims.body),
     n: claims.nonce ?? randomBytes(16).toString('hex'),
     iat: claims.now ?? Date.now(),
+    ...(claims.view === undefined ? {} : { vw: [...claims.view.vw], gen: claims.view.gen }),
   };
   const enc = b64u(JSON.stringify(payload));
   return `${enc}.${b64u(sign(null, Buffer.from(enc), key.privateKey))}`;
 }
 
 const HOST = /^[a-z0-9][a-z0-9-]{2,62}$/;
+const SHA = /^[0-9a-f]{64}$/;
+
+/** A view claim is well formed: ≤ 64 sha256 hex strings, strictly ascending (sorted and unique), generation ≥ 1. */
+export function validView(vw: unknown, gen: unknown): boolean {
+  if (!Array.isArray(vw) || vw.length > STAMP_VIEW_MAX || typeof gen !== 'number' || !Number.isSafeInteger(gen) || gen < 1) return false;
+  for (let i = 0; i < vw.length; i++) if (typeof vw[i] !== 'string' || !SHA.test(vw[i]) || (i > 0 && !(vw[i - 1] < vw[i]))) return false;
+  return true;
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const B64U = /^[A-Za-z0-9_-]+$/;
 
@@ -78,7 +97,9 @@ export function parseStamp(stamp: string): ParsedStamp | undefined {
   }
   if (c === null || typeof c !== 'object' || Array.isArray(c)) return undefined;
   const keys = Object.keys(c).toSorted().join(',');
-  if (keys !== 'bd,host,iat,inst,m,n,p,tenant,v') return undefined;
+  const withView = keys === 'bd,gen,host,iat,inst,m,n,p,tenant,v,vw';
+  if (keys !== 'bd,host,iat,inst,m,n,p,tenant,v' && !withView) return undefined;
+  if (withView && !validView(c.vw, c.gen)) return undefined;
   const str = (k: string) => typeof c[k] === 'string';
   if (c.v !== 1 || !str('host') || !str('tenant') || !str('inst') || !str('m') || !str('p') || !str('bd') || !str('n')) return undefined;
   if (!HOST.test(c.host as string) || !UUID.test(c.tenant as string) || !HOST.test(c.inst as string)) return undefined;

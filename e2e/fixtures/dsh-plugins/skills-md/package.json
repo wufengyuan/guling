@@ -1,0 +1,9 @@
+{
+  "name": "@guling-fixture/skills-md",
+  "version": "1.0.0",
+  "description": "Synthetic compatibility fixture (spec 040 AC16): Markdown skills only, through customSkillDirs.",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json" },
+  "files": ["cordis.patch.yml", "skills"],
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

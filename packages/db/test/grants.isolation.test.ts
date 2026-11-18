@@ -29,7 +29,7 @@ export const MATRIX: Record<'guling_dataplane' | 'guling_gateway' | 'guling_arch
       space_grants: { select: { except: ['reason', 'reason_enc'] } },
       break_glass: { select: { except: ['reason', 'review_note', 'reason_enc', 'review_note_enc'] } },
       sessions: { select: { except: ['title', 'title_enc'] } },
-      approvals: { select: { except: ['title', 'question', 'options', 'answer', 'title_enc', 'question_enc', 'options_enc', 'answer_enc'] } },
+      approvals: { select: { except: ['title', 'question', 'options', 'answer', 'title_enc', 'question_enc', 'options_enc', 'answer_enc', 'kernel_tool_call_id', 'kernel_input_sha256'] } },
       tool_writes: { select: '*', update: ['status', 'result_enc', 'updated_at'] },
       entity_handles: { select: '*', insert: ['tenant_id', 'handle', 'namespace', 'scheme', 'sealed_enc'] },
       tenant_data_keys: { select: '*' },
