@@ -393,3 +393,4 @@ roadmap-step: 9.2
   - AC17（第 310、312 行）："核对沙箱中的 `!!js` 探针"改为金丝雀式断言：红队组合包的 `!!js` 在实例以外（没有模型中继套接字的准备或核对沙箱）一律使表达式失败，从而使命令与准备失败；准备成功即证明它从未在那里运行，阳性对照为实例加载时它写出的结果。"准备期间的金丝雀"同理：组合包顶层代码在有 `pkg.sock` 的准备沙箱中运行即令 `dsh plugin add` 退出。四入口用例放在 `e2e/personal/redteam-plugins.isolation.test.ts`（测试名不变）。
   - AC13：粘滞可执行判定为"当前挂载代的准备记录中有可执行归档"（不论该归档是否仍在集合中），由 `kernel_instances.executable_since_rebuild` 记录并经 `auth_tool_context` 交给数据平面。
   - AC20：夹具只在放置宿主报告开发形态时可用；包源另要求 `PERSONAL_ALLOW_DEV_FORM=1`；`NODE_ENV=production` 下 server 与数据平面另要求开发构建标记 `GULING_DEV_BUILD=1`。
+- 2026-11-18 修订注记（规格 041 起草时登记，随 9.3 实施）：`ArchiveStore` 端口改为异步，方法另接收视图上下文 `{ tenantId, instanceId, hostId, generation }`（`FixtureArchiveStore` 行为不变）；`checkServed` 增加批准构建分支（按完整三元组，有安装脚本的 ⊆ 已批准集合、闭包可在公共注册表核对），9.2 的"任何安装脚本即 `build-not-approved`"只在没有批准时成立；生产缺省的 `NoPlugins` 由 `InstallPluginSet` 取代并删除；启动（含崩溃恢复）前增加归档可见性与撤回清单的复核。
