@@ -9,6 +9,13 @@
 - **偏离计划**：Docker Hub 不可达，镜像以去掉 `# syntax` 行的 Dockerfile 副本构建（`.tmp/p039/build-images.sh`），栈以 `--no-build` 启动；监督进程新增 `SUP_MODE: personal`；preset 目录名为 32 位十六进制（设计原文有误）；保留期清理不删除实例行；未配置个人宿主时测试运行器仍用共享实例；DSH 0.2.2 在 `initialize` 前发 `server/discover`，门控拒绝后 DSH 回退，记入接触面清单。其余见规格 039 tasks.md"实施状态"与设计修订记录。
 - **未完成**：安全、内核边界与文档一致性三项审查（本轮按协调者要求不使用辅助代理）；`e2e/personal/px-e14.isolation.test.ts`（完整栈的 sim-model 没有请求记录端点）；`instructions.test.ts` 新用例与回合超时 / 标记写入失败两项 server 测试。9.1 保持 doing。
 
+## 2026-11-18 · 规格 040 个人实例能力与 profile 准备批准（步骤 9.2）
+
+- **范围**：个人实例开启 ADR-0045 的能力集（本地文件与终端、skill、进程内子 agent、工作流）与空间"本地工具"开关；DSH 权限请求转交成员（按 `toolCallId` 关联、冻结输入、只选 `allow_once`、10 分钟超时、标"由实例报告"）；准备沙箱中只增不删地准备 profile（固定内部包源视图与 `--ignore-scripts`，无网络、只读 profile 上做完整行清单核对），逐项只读挂载；`executableSinceRebuild` 粘滞标志驱动重建与只限域内；`DSH_HOME` / HOME 重建与各层级工作区隔离；模型请求按实例回合窗口门控（宽限 30 s，ADR-0044 补注、NFR-SEC-008 第 8a 项）；最小内部包源服务 `apps/package-source`，9.3 之前只服务合成测试归档（显式开启、生产拒绝）；迁移 0024。
+- **用户决定**（2026-11-18，经协调者提问）：个人配置与 DSH 一致——HOME、`DSH_AGENTS_HOME` 与个人 skill 跨重启保留，只由重建规则清除；工作台 skill 菜单列出个人 skill（在沙箱中只读索引 `skills/*/SKILL.md` 的 frontmatter，CLAUDE.md"不碰 DSH 内部"例外与 ADR-0045 相应修订）。
+- **协调者决定**：回合结束宽限期后的后台模型请求一律拒绝（T001 实测）；preset 指令文件只读挂载、会话在旁边的可写 `work/` 目录；"本地工具"开关如实表述为只停用 DSH 内置的命令与文件工具（含代码的插件仍在沙箱内运行），以红队测试固定；成员工作区只允许本人导出，管理员只能重置（审计并通知成员）。
+- **审查**：文档一致性审查两轮（4 高 5 中 → 2 新问题）、安全审查两轮（3 高 10 中 8 低 → 3 新问题）全部写入后批准；风险 R114–R120 与 R103 / R104 补充写入 arc42。
+
 ## 2026-11-17 · 步骤 9.1 完成：个人实例（规格 039）
 
 - **实现**：个人宿主 `runtime-dsh-p1` / `p2`（`HOST_CLASS=personal`，每宿主独立密钥与网络）与红队宿主 `runtime-dsh-prt`（不参与分配）；受信启动器（唯一持有 6 项能力，由类型化参数生成 OCI 规格，stdio 经 SCM_RIGHTS 传递，资源上限读回核对通过后才交出 stdio）；宿主进程 uid 10010 无能力；中继（逐请求签名标注、mTLS、Valkey 共享 nonce、精确路径白名单）；模型网关与数据平面的个人监听；回合门控（按会话白名单）、≤ L2 上限、`egress-flag-stale`、执行者凭据不进个人实例；闲置回收、名额与宿主预算；`packages/gvisor`、`packages/relay-stamp`；迁移 0023；gVisor 二进制按 SHA-512 固定（仅 arm64，amd64 构建按设计拒绝）。

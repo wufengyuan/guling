@@ -62,6 +62,7 @@ status: approved (autonomous, 2026-11-13)
   5. 驱动的 ACP `initialize` 中 `clientCapabilities` 为空（契约测试断言）。
   6. 业务代码按 `KernelCapabilities` 新增的能力（`personalComposition`、`profilePreparation`、`externalProfileDir`、`permissionForwarding`）分支，不按 DSH 版本号分支。
 - **实现步骤**：路线图 9.2
+- **修订注记（2026-11-18，规格 040）**：第 3 条的"本地工具"开关只禁用 DSH 内置的命令与文件工具（9 行）；装有含代码的插件（Host 代码、stdio MCP、`!!js`）时，这些代码仍在沙箱内执行，控制台在关闭状态下显示该空间成员装有可执行插件。代码执行服务（5.5，REQ-SBX-001）hold 期间，关闭"本地工具"的空间中个人实例没有内置的代码执行能力。个人组合要求内核能力 `externalProfileDir: 'per-entry'`，否则个人实例沿用安全基线。
 
 ### REQ-KER-011 profile 只经 DSH 文档化接口准备
 
@@ -76,3 +77,4 @@ status: approved (autonomous, 2026-11-13)
   4. 准备后在**无网络**的准备沙箱中运行 `dsh --dump-config`，比较完整行清单（行 id、所属包、启用状态）与期望清单（ADR-0045），不一致即重建 `DSH_HOME` 后重新准备，仍不一致即该实例不启动并给出中文原因。这一比较是一致性检查，不是安全检查。
   5. 宿主侧不直接读取工作区：打包与索引在准备沙箱中进行；打包拒绝链接与特殊文件（PX-E15）。
 - **实现步骤**：路线图 9.2
+- **修订注记（2026-11-18，规格 040，ADR-0045 同日注记）**：第 3 条另允许：启动器为列出的只读挂载条目创建空的挂载点占位并以 `lstat` 核对类型，从不打开或读取内容；工作区沙箱只读挂载启动器所有的 `DSH_HOME` 与 `DSH_AGENTS_HOME` 根目录，其中的古灵脚本只读取 `skills/*/SKILL.md` 的前言（宿主侧从不读取）。第 4 条的锁文件可追溯以"该次准备实际取得的包文件"实现（NFR-SEC-010 注记）。9.2 的插件来源为开发形态专用的合成夹具与夹具包源。
