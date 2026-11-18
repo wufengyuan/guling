@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Model gateway entry point (spec 013, ADR-0020). Listens on the kernel network address only; the only service on the
 // egress network. Every configuration error refuses to start.
-import { MODEL_TOKEN_KEY, ModelGatewayService, ModelKeySource, compileFormats } from '@guling/core';
+import { createHash } from 'node:crypto';
+import { MODEL_TOKEN_KEY, ModelGatewayService, ModelKeySource, compileFormats, identifierFormatsDigest } from '@guling/core';
 import { Database, PgAuditSink, PgHostRegistry, PgModelInstanceAuth, PgModelRouteSource, PgTurnWindow, PgUsageSink } from '@guling/db';
 import { CachedHostRegistry, personalListenerConfig, ValkeyNonceStore, type PersonalListenerConfig } from '@guling/relay-stamp';
 import { connectSecrets, RefreshingKeySet } from '@guling/secrets';
@@ -96,8 +97,9 @@ const classes = new PgInstanceClassSource(db);
 const port = Number(env.MODEL_GATEWAY_PORT ?? 8090);
 const npHost = env.MODEL_GATEWAY_HOST_NP;
 if (npHost !== undefined && (npHost === '' || npHost === (env.MODEL_GATEWAY_HOST ?? '127.0.0.1'))) fail('MODEL_GATEWAY_HOST_NP must be the kernel-np address, different from MODEL_GATEWAY_HOST');
-const listeners: Listening[] = [await listenGateway(svc, backends as Backends, port, env.MODEL_GATEWAY_HOST ?? '127.0.0.1', log, { guard: new ListenerGuard('production', classes, { log }) })];
-if (npHost !== undefined) listeners.push(await listenGateway(svc, backends as Backends, port, npHost, log, { guard: new ListenerGuard('nonprod', classes, { log }) }));
+const formatsSha256 = identifierFormatsDigest(json('IDENTIFIER_FORMATS', '[]'), (t) => createHash('sha256').update(t).digest('hex'));
+const listeners: Listening[] = [await listenGateway(svc, backends as Backends, port, env.MODEL_GATEWAY_HOST ?? '127.0.0.1', log, { guard: new ListenerGuard('production', classes, { log }), identifierFormatsSha256: formatsSha256 })];
+if (npHost !== undefined) listeners.push(await listenGateway(svc, backends as Backends, port, npHost, log, { guard: new ListenerGuard('nonprod', classes, { log }), identifierFormatsSha256: formatsSha256 }));
 if (personal !== undefined) {
   const registry = new CachedHostRegistry(new PgHostRegistry(db));
   const nonces = new ValkeyNonceStore(personal.valkey);

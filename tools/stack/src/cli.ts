@@ -15,6 +15,7 @@ import { ensurePersonalTls, personalComposeEnv, personalHostsFor, writeValkeyAcl
 import { capacityWarning, cleanupSlices, waitRunnerSelfChecks } from './plugin-stack.ts';
 import { PendingBackfill, upgradePlaintextVolume } from './upgrade.ts';
 import { ensurePluginFixtures, setPkgsrcPassword } from './plugin-fixtures.ts';
+import { ensureMarketVulndb } from './market-checks.ts';
 
 import { COMPOSE_DIR as composeDir, composeArgs, ENV_PATH as envPath, ROOT as root } from './compose.ts';
 
@@ -95,6 +96,8 @@ switch (command) {
       setPkgsrcPassword(runner, env);
       let code = compose(['up', '-d', '--wait', '--remove-orphans', '--scale', 'archiver=0', ...rest]);
       if (code !== 0) throw new Error('服务启动失败');
+      // Spec 041: the offline vulnerability database into the intake host's read-only volume (only when it changed).
+      ensureMarketVulndb(root);
       // New certificates / JWT keys (spec 019 AC12): restart, then wait until healthy again.
       if (seaweedRenewed && (compose(['restart', 'seaweedfs']) !== 0 || compose(['up', '-d', '--wait', 'seaweedfs']) !== 0)) throw new Error('seaweedfs 重启失败');
       await ensureArchiveBucket(env);

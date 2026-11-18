@@ -16,6 +16,7 @@ export const EVENT_TYPES = [
   'permission.requested',
   'permission.decided',
   'instance.rebuilt',
+  'plugin.revoked',
   'workspace.quarantined',
   'instance.preparing',
   'kernel.unknown',
@@ -50,6 +51,7 @@ export interface Payloads {
   'permission.requested': { title?: string; decision?: 'rejected' | 'cancelled'; approvalId?: string; toolName?: string; summary?: string; reportedBy?: 'instance'; expiresAt?: string };
   'permission.decided': { approvalId?: string; result: 'allow-once' | 'reject'; by: string };
   'instance.rebuilt': { reason: string; quarantineDir?: string | null; message: string };
+  'plugin.revoked': { entryTitle: string; versionLabel: string; sha256: string };
   'workspace.quarantined': { dir: string; moved: number; gitConfigs?: number; fallbackDirs?: number };
   'instance.preparing': { phase: string; step?: number; total?: number };
   'kernel.unknown': { kind?: string; raw?: unknown };

@@ -45,9 +45,12 @@ export class DshAdapter implements KernelAdapter {
     const prep = dialect.profilePreparation;
     const entry = dialect.launch.imageBinPath;
     return {
+      prepEnv: { ...prep.prepEnv },
       addCommand: (pkg, registryUrl) => ({ entry, args: prep.addArgs(`${pkg.name}@${pkg.version}`, registryUrl) }),
       bootstrapCommand: () => (prep.bootstrapArgs === undefined ? undefined : { entry, args: [...prep.bootstrapArgs] }),
       verifyCommand: (patchPaths) => ({ entry, args: prep.verifyArgs(patchPaths) }),
+      buildCommand: (packages) => ({ entry: prep.buildEntry, args: prep.buildArgs(packages) }),
+      engineIncompatible: (output) => prep.engineIncompatible.test(output),
       layout: prep.layout,
       skillRoots: prep.skillRoots,
       parseRowList: (stdout) => prep.parseRowList(stdout),

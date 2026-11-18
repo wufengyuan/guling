@@ -64,7 +64,7 @@ export class LauncherLink {
     return new Promise<T>((resolve, reject) => {
       this.pending.set(rid, { resolve: resolve as (v: unknown) => void, reject });
       try {
-        this.sendRaw({ rid, ...body });
+        this.sendRaw({ ...body, rid });
       } catch {
         this.pending.delete(rid);
         reject(new LauncherError('internal', 'launcher unavailable'));
@@ -121,5 +121,13 @@ export class LauncherLink {
   }
   dropGenerations(id: string, keep: number): Promise<void> {
     return this.request({ op: 'drop-generations', id, keep });
+  }
+  // Spec 041
+  build(id: string, generation: number, exec: PrepExec, packages: { name: string; version: string; integrity: string }[]): Promise<{ ms: number }> {
+    return this.request({ op: 'build', id, generation, exec, packages });
+  }
+  /** Intake jobs: the body's fields are passed through; the launcher's parser refuses anything off-shape. */
+  intake(kind: 'scan' | 'vuln' | 'reference' | 'read-file' | 'done', body: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
+    return this.request({ ...body, op: `intake-${kind}` } as never);
   }
 }

@@ -28,6 +28,10 @@ describe('REQ-KER-006 运行时镜像与方言一致', () => {
       expect(shape.bootstrap).toEqual(prep.bootstrapArgs);
       expect(shape.verify.flatMap((a) => (a === '{patches}' ? [shape.patchFlag, '/p'] : [a]))).toEqual(prep.verifyArgs(['/p']));
       expect({ profileDir: shape.profileDir, entries: shape.entries, homePatch: shape.homePatch }).toEqual({ profileDir: prep.layout.profileDir, entries: prep.layout.readOnlyEntries, homePatch: prep.layout.homePatch });
+      // Spec 041 T001 E2: the approved-build shape the launcher checks equals the dialect's build command.
+      const build = (shape as unknown as { build: { entry: string; command: string; allowFlag: string } }).build;
+      expect(build.entry).toBe(prep.buildEntry);
+      expect([build.command, 'x', `${build.allowFlag}${JSON.stringify({ 'x@1.0.0': true })}`]).toEqual(prep.buildArgs([{ name: 'x', version: '1.0.0' }]));
     });
 
     it(`${entry.version}: REQ-KER-011 WSOPS_SHAPE 等于方言的工作区隔离清单与 skill 根`, () => {

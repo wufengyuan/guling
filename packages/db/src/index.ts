@@ -18,4 +18,6 @@ export { allTenantIds, backfillIdentityState, ColumnCrypto, envelopeMode, PgDekS
 export { PgBackfillSource, PgHandleBackfillSource, type LegacyHandleRow } from './backfill.ts';
 export { PgPresetStore } from './presets.ts';
 export { PgAssignmentStore, PgPluginCatalogSource, PgPluginStore, type CatalogAssignment } from './plugins.ts';
-export { PgHostRegistry, PgPersonalStore, PgPkgViewAuth, PgPreparationStore, PgTurnMarkers, type PersonalInstanceRow, type StampHostRow } from './personal.ts';
+export { PgHostRegistry, PgPersonalStore, PgPkgArchiveSource, PgPkgViewAuth, PgPreparationStore, PgTurnMarkers, type PersonalInstanceRow, type StampHostRow } from './personal.ts';
+export { marketError, PgIntakeRepository, PgPlatformMarketRepository, PgMarketAdmission, PgRevocationRepository, PgTenantMarketRepository } from './market.ts';
+export { PgInstallRepository } from './installs.ts';

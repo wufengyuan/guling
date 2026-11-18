@@ -292,6 +292,11 @@ export interface PersonalHosts {
   verify?(hostId: string, instanceId: string, r: { generation: number; exec: ExecSpec; profileFiles: { name: string; content: string }[]; profile: ProfileMount }): Promise<{ code: number; stdout: string; ms: number }>;
   /** Spec 040 AC7: delete and recreate dsh-home, home and agents-home (instance stopped). */
   rebuild?(hostId: string, instanceId: string): Promise<void>;
+  /**
+   * Spec 041 AC13: approved dependency builds of a prepared generation in a sandbox without network, upstream or credentials
+   * (300 s). `exec` is the adapter's fixed-shape command for exactly `packages`; failure → `invalid` with reason `build-failed`.
+   */
+  build?(hostId: string, instanceId: string, r: { generation: number; exec: ExecSpec; packages: { name: string; version: string; integrity: string }[] }): Promise<{ ms: number }>;
   /** Spec 040 AC8 / AC12: a workspace sandbox operation; JSON result (export streams separately). */
   workspaceOp?(hostId: string, instanceId: string, op: Exclude<WorkspaceOp, 'export'>, cwd?: string): Promise<Record<string, unknown>>;
   /** Spec 040 AC8: workspace tar stream. */

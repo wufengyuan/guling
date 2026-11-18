@@ -1,6 +1,6 @@
 // Wires PostgreSQL-backed services and the kernel runtime. Used by main.ts and isolation tests.
 // This file is a composition root: it may register kernel adapters (dependency rule apps-not-depend-on-kernel-dsh).
-import { createPublicKey, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -42,7 +42,6 @@ import {
   NoThirdPartyContent,
   FixturePluginSet,
   KernelPermissionService,
-  NoPlugins,
   PluginSetExecutable,
   PreparationPipeline,
   localToolsOf,
@@ -65,6 +64,15 @@ import {
   type WorkspaceFs,
   type WriteExecutor,
   type WriteOutcome,
+  MarketService,
+  MarketIntakeWorker,
+  InstallService,
+  InstallPluginSet,
+  UnionPluginSet,
+  RevocationService,
+  identifierFormatsDigest,
+  memberInstallsOf,
+  type IntakeHost,
 } from '@guling/core';
 import { CheckpointKeyring, Ed25519TokenSigner, mintModelTokenV3, sealPackage, type RetiredKeys } from '@guling/crypto';
 import {
@@ -106,6 +114,12 @@ import {
   PgPreparationStore,
   allTenantIds,
   type DbConfig,
+  PgTenantMarketRepository,
+  PgPlatformMarketRepository,
+  PgIntakeRepository,
+  PgRevocationRepository,
+  PgInstallRepository,
+  PgMarketAdmission,
 } from '@guling/db';
 import { FileDekWrapper, FileTenantHmac } from '@guling/secrets';
 import { DshAdapter, supportMatrix } from '@guling/kernel-dsh';
@@ -115,6 +129,8 @@ import type { ServerDeps } from './context.ts';
 import { OpenIdClientAdapter } from './oidc-client.ts';
 import { HttpPersonalHosts, type PersonalHostEntry } from './personal-hosts.ts';
 import { DataPlanePluginCatalog, HttpRunnerControl } from './plugins.ts';
+import { HttpIntakeHosts, type IntakeHostEntry } from './intake-host.ts';
+import { marketApi } from './market.ts';
 
 export { CREDENTIAL_HEADER } from './context.ts';
 import { CREDENTIAL_HEADER } from './context.ts';
@@ -123,6 +139,9 @@ import { CREDENTIAL_HEADER } from './context.ts';
  * The tamper-evident audit log (spec 005) plus a one-line structured log entry (type and target only) so operators
  * can search recent events without querying the database.
  */
+/** No intake host chosen yet (replaced once the intake worker exists). */
+const noHost = (): string | undefined => undefined;
+
 export function databaseAuditSink(db: Database, log: (obj: Record<string, unknown>) => void): AuditSink {
   const sink = new PgAuditSink(db);
   return {
@@ -231,6 +250,28 @@ export interface RuntimeConfig {
   plugins?: PluginsRuntime;
   /** Personal runtime hosts (spec 039); absent = 503 personal-unavailable (the test runner keeps shared instances). */
   personal?: PersonalRuntime;
+  /** Spec 041: intake hosts and market settings; absent = no intake (versions stay `checking`) and no registered formats. */
+  market?: MarketRuntime;
+}
+
+export interface MarketRuntime {
+  intakeHosts: IntakeHostEntry[];
+  identifierFormats: unknown[];
+  pathHmacKey: Buffer;
+  archiveMaxBytes?: number;
+  intakeTimeoutMs?: number;
+  intakeConcurrency?: number;
+  vulndbMaxAgeDays?: number;
+  revokeSweepS?: number;
+  revokeDeadlineS?: number;
+  recycleJobs?: number;
+  /** Tests: how long a recycle waits for a new boot nonce. */
+  recycleConfirmMs?: number;
+  /** AC25: `true` compares with the model gateway's health digest; a function in tests; absent = no comparison (tests only). */
+  gatewayFormatsSha256?: true | (() => Promise<string | undefined>);
+  /** Tests replace the HTTP intake host client and the clock. */
+  intake?: IntakeHost;
+  clock?: { now(): Date };
 }
 
 export interface PersonalRuntime {
@@ -446,14 +487,28 @@ export function composeServices(
   // Spec 040: profile preparation, the effective plugin set (production: none; fixtures only in the development form, AC20).
   const preparationStore = runtime.personal === undefined ? undefined : new PgPreparationStore(db);
   const fixtures = runtime.personal?.pluginFixtures;
-  const pluginSet: EffectivePluginSetSource = fixtures === undefined ? new NoPlugins() : new FixturePluginSet({ assignmentsPath: fixtures.assignmentsPath, manifestPath: fixtures.manifestPath, files: { read: (f) => readFileSync(f, 'utf8'), mtime: (f) => statSync(f).mtimeMs } });
   const spaceConfigsForPlugins = new PgSpaceConfigStore(db);
+  // Spec 041 AC15: the install table is the effective plugin set; fixtures only in the development form (union).
+  const marketRepo = new PgTenantMarketRepository(db);
+  const marketClock = runtime.market?.clock ?? { now: () => new Date() };
+  const installs = new InstallService({
+    repo: new PgInstallRepository(db),
+    market: marketRepo,
+    audit,
+    tx,
+    allowMemberInstalls: async (tenantId, spaceId) => memberInstallsOf((await spaceConfigsForPlugins.read(tenantId, spaceId))?.raw ?? {}),
+    tenantKernels: async (tenantId) => [...new Set((await tenancy.spacesOf(tenantId)).filter((s) => s.status === 'active').map((s) => s.kernelVersion ?? kernels.productionVersion()))],
+    enterSpace: async (p, spaceId) => void (await tenancy.assertCanEnterSpace(p, spaceId)),
+  });
+  const installSet = new InstallPluginSet(installs, tx);
+  const pluginSet: EffectivePluginSetSource = fixtures === undefined ? installSet : new UnionPluginSet(installSet, new FixturePluginSet({ assignmentsPath: fixtures.assignmentsPath, manifestPath: fixtures.manifestPath, files: { read: (f) => readFileSync(f, 'utf8'), mtime: (f) => statSync(f).mtimeMs } }), log);
+  const admission = new PgMarketAdmission(db);
   const localToolsFor = async (tenantId: string, spaceId: string) => localToolsOf((await spaceConfigsForPlugins.read(tenantId, spaceId))?.raw ?? {});
   const pluginExecutable = preparationStore === undefined ? new NoThirdPartyContent() : new PluginSetExecutable({ source: pluginSet, localTools: localToolsFor, sticky: (t, m, sp, pu) => preparationStore.stickyForKey(t, m, sp, pu) });
   // Assigned below once the session service exists (the pipeline is built first).
   // oxlint-disable-next-line unicorn/consistent-function-scoping
   let onRebuilt: (tenantId: string, instanceId: string, info: { reason: string; quarantine: { dir: string | null } | null; sessions: string[] }) => Promise<void> = async () => undefined;
-  const preparation = personalHosts === undefined || preparationStore === undefined ? undefined : new PreparationPipeline({ hosts: personalHosts, store: preparationStore, audit, clock: { now: () => new Date() }, log, onRebuilt: (t, i, info) => onRebuilt(t, i, info) });
+  const preparation = personalHosts === undefined || preparationStore === undefined ? undefined : new PreparationPipeline({ hosts: personalHosts, store: preparationStore, audit, clock: { now: () => new Date() }, log, onRebuilt: (t, i, info) => onRebuilt(t, i, info), buildAdmission: (triples) => admission.buildAdmission(triples), admissible: (t, i, g) => admission.generationAdmissible(t, i, g) });
   const pool = new RuntimePool(
     {
       store: instanceStore,
@@ -686,6 +741,63 @@ export function composeServices(
     }
     await pool.reconcileRoutes(tenantId, keys);
   };
+  // Spec 041: the market, its intake worker and the security revoke.
+  const marketRt = runtime.market;
+  const revocation = new RevocationService({
+    repo: new PgRevocationRepository(db),
+    stopper: {
+      stop: async (tenantId, instanceId, sha256) => {
+        const active = await sessionStore.activeOnInstance(tenantId, instanceId);
+        const v = await tx.inTenant(tenantId, () => marketRepo.catalog(tenantId)).then((c) => c.find((x) => x.sha256 === sha256)).catch(() => undefined);
+        for (const sess of active) await sessions.events.append(tenantId, sess.id, 'plugin.revoked', { entryTitle: v?.title ?? '', versionLabel: v?.version ?? '', sha256 }).catch(() => undefined);
+        await pool.stopPersonal(tenantId, instanceId);
+        return active.length;
+      },
+    },
+    audit,
+    tx,
+    clock: marketClock,
+    log,
+    deadlineS: marketRt?.revokeDeadlineS ?? 300,
+  });
+  const intakeHost = marketRt?.intake ?? (marketRt !== undefined && marketRt.intakeHosts.length > 0 ? new HttpIntakeHosts(marketRt.intakeHosts) : undefined);
+  let pickIntakeHost: () => string | undefined = noHost;
+  const market = new MarketService({ tenant: marketRepo, platform: new PgPlatformMarketRepository(db), audit, tx, formats: marketRt?.identifierFormats ?? [], ...(intakeHost === undefined ? {} : { intakeHost }), archiveMaxBytes: marketRt?.archiveMaxBytes ?? 67_108_864, revocation, log, clock: marketClock, pickHost: () => pickIntakeHost() });
+  let formatsMatch = marketRt?.gatewayFormatsSha256 === undefined;
+  const localFormats = identifierFormatsDigest(marketRt?.identifierFormats ?? [], (t) => createHash('sha256').update(t).digest('hex'));
+  const intakeWorker = intakeHost === undefined || marketRt === undefined ? undefined : new MarketIntakeWorker({
+    repo: new PgIntakeRepository(db), host: intakeHost, audit, tx, clock: marketClock, log, formats: marketRt.identifierFormats, pathHmacKey: marketRt.pathHmacKey,
+    kernels: [...new Set(intakeHost.hosts().map((h) => h.kernelVersion))].flatMap((version) => {
+      try {
+        return [{ version, adapter: runtime.adapterFor ? runtime.adapterFor(version) : new DshAdapter({ version }) }];
+      } catch {
+        return [];
+      }
+    }),
+    concurrency: marketRt.intakeConcurrency ?? 2, timeoutMs: marketRt.intakeTimeoutMs ?? 600_000, vulndbMaxAgeDays: marketRt.vulndbMaxAgeDays ?? 30, recycleJobs: marketRt.recycleJobs ?? 50, ...(marketRt.recycleConfirmMs === undefined ? {} : { recycleConfirmMs: marketRt.recycleConfirmMs }),
+    paused: () => !formatsMatch,
+  });
+  if (intakeWorker !== undefined) pickIntakeHost = () => intakeWorker.pickHost();
+  const checkFormats = async () => {
+    const g = marketRt?.gatewayFormatsSha256;
+    if (g === undefined) return;
+    let remote: string | undefined;
+    try {
+      remote = g === true ? ((await (await fetch(new URL('/healthz', runtime.modelGatewayUrl), { signal: AbortSignal.timeout(5_000) })).json()) as { identifierFormatsSha256?: string }).identifierFormatsSha256 : await g();
+    } catch {
+      remote = undefined;
+    }
+    formatsMatch = remote === localFormats;
+    if (!formatsMatch) log({ level: 'alert', event: 'market.identifier-formats-mismatch', reachable: remote !== undefined });
+  };
+  const marketDeps = marketApi(market, {
+    getMyPlugins: (c) => installs.myPlugins(c.principal, String(c.query.spaceId)),
+    createMarketInstall: async (c) => ({ status: 201, body: await installs.create(c.principal, c.body as never) }),
+    updateMarketInstall: (c) => installs.update(c.principal, c.params.installId!, (c.body as { versionId: string }).versionId),
+    deleteMarketInstall: (c) => installs.remove(c.principal, c.params.installId!),
+    createMarketDisable: async (c) => ({ status: 201, body: await installs.disable(c.principal, c.body as never) }),
+    deleteMarketDisable: async (c) => (await installs.enable(c.principal, c.params.disableId!), { status: 204 }),
+  });
   const auditKeys = auditKeyringFor(runtime);
   return {
     db,
@@ -712,6 +824,7 @@ export function composeServices(
       sessions,
       presets,
       plugins,
+      market: marketDeps,
       approvals,
       kernelPermissions,
       credentials,
@@ -722,6 +835,13 @@ export function composeServices(
         pool,
         reconcileTenantRoutes,
         kernels: () => ({ production: kernels.productionVersion(), versions: kernels.versions() }),
+        market: {
+          checkFormats,
+          intake: () => intakeWorker?.tick() ?? Promise.resolve(0),
+          lapse: () => market.lapseDecisions(),
+          sweep: () => revocation.sweep(),
+          sweepIntervalMs: (marketRt?.revokeSweepS ?? 60) * 1000,
+        },
         ...(personalStore === undefined
           ? {}
           : {

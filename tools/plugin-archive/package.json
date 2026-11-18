@@ -1,0 +1,13 @@
+{
+  "name": "@guling/plugin-archive",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "规格 041：ADR-0047 插件归档的确定性打包（域外 pack）、平台导入命令行（market:import）与离线漏洞库导入（market:vulndb）",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@guling/core": "workspace:*"
+  }
+}

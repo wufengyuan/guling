@@ -18,6 +18,7 @@ status: approved (autonomous, 2026-11-13)
 | sso（规格 016） | keycloak（172.30.40.10，只在 profile `sso` 启用时运行）、edge（入站转发到 keycloak 的白名单路径）、server（只出站：发现、令牌、JWKS 的后端通道，不在该地址监听） | **无任何出口**（internal）；keycloak 接触不到 app 网络上的数据库、缓存、OpenBao 与内部接口 |
 | kernel-np（规格 038） | 非生产运行时宿主 `runtime-dsh-np`（172.30.21.20，试跑实例）、model-gateway（.40，第二个监听器）、data-plane（.30，第二个 MCP 监听器）、server（只出站） | **无任何出口**（internal）；网关与 data-plane 核对监听类别与实例类别 |
 | plugin-t1 / plugin-t2 / plugin-p1 / plugin-p2（规格 038） | 各一个插件运行容器（172.30.110–113.10，控制接口 7171、MCP 8080）；server 与 data-plane 只出站 | **无任何出口**；运行容器彼此不可达，也到不了 connectors；每次调用的 gVisor 沙箱 `--network=none` |
+| kernel-pi（规格 041） | 入库宿主 `runtime-dsh-pi`（.20）、server（.10，只出站） | **无任何出口**（internal）；不加入 `kernel-p*` 与 `app`；入库沙箱本身无网络 |
 | kernel-p1 / kernel-p2 / kernel-prt（规格 039） | 个人运行时宿主（.20）、model-gateway（.40，个人监听 8093，mTLS）、data-plane（.30，个人监听 8094，mTLS）、server（只出站） | **无任何出口**（internal）；每个个人宿主一个网络，彼此不可达；个人实例的沙箱本身无网络，只经宿主内的中继 |
 | plugin-*-sup / runtime-dsh-np-sup（规格 038） | 外部监督进程（172.30.120–124.10:9444，独立 PID 与网络命名空间，uid 10002）；server（与 data-plane，只对插件运行容器）只出站 | **无任何出口**；被监督的容器不在其上 |
 
@@ -44,6 +45,7 @@ status: approved (autonomous, 2026-11-13)
 ### 内部包源（规格 040，步骤 9.2，已在 compose 中部署）
 
 - `package-source`（镜像 `guling-package-source`，非 root、只读根、`cap_drop: [ALL]`）：`app` 网络 172.30.10.26 只用于连数据库（角色 `guling_pkgsrc`，只能执行 `auth_stamp_host` 与 `auth_pkg_instance`）与 Valkey（用户 `pkgstamp`，只能 `SET pkgstamp:*`）；8095 只绑在 `kernel-p1` / `kernel-p2` / `kernel-prt` 的 .50 地址上，mTLS 只接受个人宿主的客户端证书，个人宿主经 `RELAY_UPSTREAM_PKG` 与 `extra_hosts` 的 `package-source.kernel-pN` 访问。
+- `runtime-dsh-pi`（规格 041，`kernel-pi`，172.30.25.20）：个人宿主镜像以 `HOST_CLASS=intake` 运行，只做插件入库；只读根、任务目录在 tmpfs、没有中继上游、不承载实例；只读挂载卷 `market-vulndb`（离线 Trivy 库，`stack:up` 从 `MARKET_VULNDB_DIR` 复制）。server 经 `RUNTIME_HOSTS_INTAKE` 与 OpenBao `platform/server/runtime-host-p/runtime-dsh-pi` 访问它；回收经 `/host/recycle` 与 `restart: always`。包源在开发 compose 中为 `PACKAGE_SOURCE_STORE=db+fixtures`。
 - 开发阶段只有夹具存储：`pnpm stack:up` 先运行 `pnpm plugin-fixtures:build --check`，产物在 `deploy/compose/.generated/plugin-fixtures/{default,isolation}/`（红队夹具只在 `isolation`）；server、数据平面与包源只在 `PLUGIN_FIXTURES_ENABLED=1` 且为开发形态时启用夹具。
 
 ### 个人实例、数据插件与内部包源（ADR-0044–0047，2026-11-17 接受，阶段 9 实施，9.3 起尚未部署的部分）

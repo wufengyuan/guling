@@ -67,4 +67,18 @@ describe.each(DIALECTS.map((d) => [d.id, d] as const))('%s 个人能力集', (_i
     const diff = (a: string, b: string) => prep.baseRows(a as 'personal').filter((r, i) => r.enabled !== prep.baseRows(b as 'personal')[i]!.enabled).map((r) => r.id);
     expect(diff('personal', 'personal-no-local-tools').toSorted()).toEqual([...LOCAL_TOOLS].toSorted());
   });
+
+  it('NFR-SEC-010 批准构建命令只许可所列的 名@版本（规格 041 T001 E2）', () => {
+    const prep = new DshAdapter({ version }).profilePreparation!;
+    expect(prep.buildCommand([{ name: 'zeta', version: '2.0.0' }, { name: '@acme/native', version: '1.0.0' }])).toEqual({
+      entry: '/usr/local/bin/pnpm',
+      args: ['rebuild', '@acme/native', 'zeta', '--config.allowBuilds={"@acme/native@1.0.0":true,"zeta@2.0.0":true}'],
+    });
+    expect(() => prep.buildCommand([])).toThrow();
+    expect(() => prep.buildCommand([{ name: 'file:../x', version: '1.0.0' }])).toThrow();
+    expect(() => prep.buildCommand([{ name: 'x', version: '1.0.0 || *' }])).toThrow();
+    expect(() => prep.buildCommand(Array.from({ length: 33 }, (_, i) => ({ name: `p${i}`, version: '1.0.0' })))).toThrow();
+    expect(prep.engineIncompatible('dsh: installation rejected: Plugin @x/y@1.0.0 is incompatible with dsh 0.2.2-rc.1: requirements {"engines.dsh":">=99.0.0"}. Running it')).toBe(true);
+    expect(prep.engineIncompatible('ERR_PNPM_FETCH_404')).toBe(false);
+  });
 });

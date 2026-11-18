@@ -7,9 +7,9 @@ import { createServer, type Server } from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { TLSSocket } from 'node:tls';
-import { integrityOf, isRegistrySpec } from '@guling/core';
+import { integrityOf, viewPackument, viewTarball, ViewRefusal } from '@guling/core';
 import { clientHostOf, matchPkg, parseStamp, STAMP_HEADER, verifyStamp, type HostRegistry, type NonceStore } from '@guling/relay-stamp';
-import type { ArchiveStore, StoredPackage } from './store.ts';
+import type { ArchiveStore, StoredPackage, ViewContext } from './store.ts';
 
 export interface PkgView {
   tenantId: string;
@@ -54,7 +54,6 @@ class Refusal extends Error {
 }
 
 const MESSAGES: Record<number, string> = { 403: '请求未获授权', 404: '包不在本次准备的视图中', 409: '视图中的包不能提供', 500: '包文件完整性不符，拒绝提供', 503: '包源暂不可用' };
-const DEP_FIELDS = ['dependencies', 'optionalDependencies', 'peerDependencies'] as const;
 
 function send(res: ServerResponse, status: number, body: Buffer | string, type = 'application/json'): void {
   res.writeHead(status, { 'content-type': type, 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store' });
@@ -91,27 +90,44 @@ export function createHandler(o: Omit<PackageSourceOptions, 'host' | 'port' | 't
       const view = verdict.claims.vw!;
       if (!view.every((h) => allowed.has(h))) throw new Refusal(403, 'view-not-authorized');
       const archives: StoredPackage[][] = [];
+      const vctx: ViewContext = { tenantId: authorised.tenantId, instanceId: peek.claims.inst, hostId: peek.claims.host, generation: peek.claims.gen };
       for (const h of view) {
-        const a = o.store.get(h);
-        if (a === undefined || !o.store.visibleTo(authorised.tenantId, h)) throw new Refusal(403, 'view-not-authorized');
+        let a: StoredPackage[] | undefined;
+        try {
+          // Spec 041 AC17: visibility (revocation lists included) is decided by the store on every request.
+          if (!(await o.store.visibleTo(vctx, h))) throw new Refusal(403, 'archive-not-visible');
+          a = await o.store.get(vctx, h);
+        } catch (error) {
+          if (error instanceof Refusal) throw error;
+          throw new Refusal(503, 'store-unavailable');
+        }
+        if (a === undefined) throw new Refusal(403, 'view-not-authorized');
         archives.push(a);
       }
       const candidates = (name: string, version?: string) =>
         archives.flatMap((a, i) => a.filter((p) => p.name === name && (version === undefined || p.version === version)).map((p) => ({ p, sha: view[i]! })));
-      const conflict = (list: { p: StoredPackage }[]) => {
-        const byVersion = new Map<string, Set<string>>();
-        for (const { p } of list) byVersion.set(p.version, (byVersion.get(p.version) ?? new Set()).add(p.integrity));
-        if ([...byVersion.values()].some((s) => s.size > 1)) {
-          o.log({ level: 'alert', event: 'package-source.name-version-conflict', ...ctx });
-          throw new Refusal(409, 'name-version-conflict-in-view');
+      const refused = (error: unknown): never => {
+        if (error instanceof ViewRefusal) {
+          if (error.status === 409) o.log({ level: 'alert', event: `package-source.${error.code === 'non-registry-spec' ? 'non-registry-spec' : 'name-version-conflict'}`, ...ctx });
+          throw new Refusal(error.status, error.code);
         }
+        throw error;
       };
       if (pkg.kind === 'tarball') {
         const list = candidates(pkg.name, pkg.version);
-        if (list.length === 0) throw new Refusal(404, 'not-in-view');
-        conflict(list);
-        const { p, sha } = list[0]!;
-        const bytes = o.store.packageFile(sha, p.name, p.version);
+        let p: StoredPackage;
+        try {
+          p = viewTarball(list.map((x) => x.p));
+        } catch (error) {
+          return refused(error);
+        }
+        const sha = list.find((x) => x.p === p)!.sha;
+        let bytes: Buffer | undefined;
+        try {
+          bytes = await o.store.packageFile(vctx, sha, p.name, p.version);
+        } catch {
+          throw new Refusal(503, 'store-unavailable');
+        }
         if (bytes === undefined || integrityOf(bytes) !== p.integrity) {
           o.log({ level: 'alert', event: 'package-source.integrity-mismatch', ...ctx });
           throw new Refusal(500, 'integrity-mismatch-refused');
@@ -119,22 +135,11 @@ export function createHandler(o: Omit<PackageSourceOptions, 'host' | 'port' | 't
         o.log({ event: 'package-source.served', ...ctx, package: `${p.name}@${p.version}` });
         return { status: 200, body: bytes, type: 'application/octet-stream', served: `${p.name}@${p.version}` };
       }
-      const list = candidates(pkg.name);
-      if (list.length === 0) throw new Refusal(404, 'not-in-view');
-      conflict(list);
-      const versions: Record<string, unknown> = {};
-      for (const { p } of list) {
-        for (const field of DEP_FIELDS) {
-          const deps = p.manifest[field];
-          if (deps !== undefined && (deps === null || typeof deps !== 'object' || Object.values(deps).some((s) => !isRegistrySpec(s)))) {
-            o.log({ level: 'alert', event: 'package-source.non-registry-spec', ...ctx });
-            throw new Refusal(409, 'non-registry-spec');
-          }
-        }
-        versions[p.version] = { ...p.manifest, name: p.name, version: p.version, dist: { tarball: `http://127.0.0.1:18082/${p.name}/-/${p.file}`, integrity: p.integrity } };
+      try {
+        return { status: 200, body: JSON.stringify(viewPackument(pkg.name, candidates(pkg.name).map((x) => x.p))) };
+      } catch (error) {
+        return refused(error);
       }
-      const latest = list.map(({ p }) => p.version).toSorted().at(-1)!;
-      return { status: 200, body: JSON.stringify({ name: pkg.name, 'dist-tags': { latest }, versions }) };
     } catch (error) {
       const r = error instanceof Refusal ? error : new Refusal(500, 'internal');
       o.log({ level: r.status >= 500 ? 'error' : 'warn', event: 'package-source.refused', status: r.status, reason: r.code, ...ctx });

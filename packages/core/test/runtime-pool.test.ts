@@ -937,7 +937,7 @@ describe('REQ-SES-010 个人实例（规格 039）', () => {
 describe('REQ-KER-011 重启路径不变式（规格 040 设计 3.4）', () => {
   const V = '1.0.0';
   const base = [{ id: 'fake-base', bundle: '@fake/base', enabled: true }];
-  const exe = { sha256: 'e'.repeat(64), label: 'exe', root: { name: '@guling-fixture/exe', version: '1.0.0' }, executableStatic: true, hasSkills: false, skills: [], packages: [{ name: '@guling-fixture/exe', version: '1.0.0', integrity: 'x', hasInstallScript: false }], referenceRows: { [V]: { personal: [{ id: 'fx-exe', bundle: '@guling-fixture/exe', enabled: true }] } } };
+  const exe = { sha256: 'e'.repeat(64), label: 'exe', root: { name: '@guling-fixture/exe', version: '1.0.0' }, executableStatic: true, hasSkills: false, skills: [], packages: [{ name: '@guling-fixture/exe', version: '1.0.0', integrity: 'x', hasInstallScript: false }], referenceRows: { [V]: { personal: [{ id: 'fx-exe', bundle: '@guling-fixture/exe', enabled: true }] } }, kernelVersions: [V] };
   /** The pool with the real preparation pipeline over an in-memory record store and preparing stand-in hosts. */
   function pipelineSetup() {
     const s = personalSetup();
@@ -976,6 +976,8 @@ describe('REQ-KER-011 重启路径不变式（规格 040 设计 3.4）', () => {
       addCommand: (p) => ({ entry: 'k', args: ['add', `${p.name}@${p.version}`] }),
       bootstrapCommand: () => ({ entry: 'k', args: ['bootstrap'] }),
       verifyCommand: () => ({ entry: 'k', args: ['verify'] }),
+      buildCommand: () => ({ entry: 'k', args: ['build'] }),
+      engineIncompatible: () => false,
       layout: { profileDir: 'profiles/acp', readOnlyEntries: [{ name: 'package.json', kind: 'file' }], emptyProfileEntries: ['package.json'], homePatch: 'p.yml' },
       skillRoots: { dshHome: 'skills', agentsHome: 'skills' },
       parseRowList: (o) => JSON.parse(o) as never,
@@ -998,6 +1000,22 @@ describe('REQ-KER-011 重启路径不变式（规格 040 设计 3.4）', () => {
     await expect.poll(() => recovery.filter((r) => r.startsWith('recovered:'))).toHaveLength(1);
     expect(personalHosts.restarts).toEqual([{ id: a.instanceId, spec: undefined }]);
     expect(calls).toEqual(['prepare g1', 'verify g1']);
+  });
+
+  it('REQ-PLG-004 启动前复核代中归档的可见性与撤回清单，崩溃恢复同样复核', async () => {
+    const { pool, personalHosts, recovery, logs } = pipelineSetup();
+    const asked: number[] = [];
+    let admissible = true;
+    (pool as unknown as { preparation: { admissible: (t: string, i: string, g: number) => Promise<boolean> } }).preparation.admissible = async (_t, _i, g) => (asked.push(g), admissible);
+    const a = await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [exe] }));
+    expect(asked).toEqual([1]);
+    // The archive is revoked meanwhile: crash recovery checks the mounted generation and does not restart it.
+    admissible = false;
+    personalHosts.state.get([...personalHosts.state.keys()].find((h) => personalHosts.state.get(h)!.running.has(a.instanceId))!)!.running.get(a.instanceId)!.crash();
+    await expect.poll(() => logs.some((e) => e.event === 'instance.recover-gave-up')).toBe(true);
+    expect(asked.filter((g) => g === 1).length).toBeGreaterThanOrEqual(2);
+    expect(personalHosts.restarts).toEqual([]);
+    expect(recovery.filter((r) => r.startsWith('recovered:'))).toHaveLength(0);
   });
 
   it('REQ-KER-011 待生效组合移除可执行归档后的崩溃恢复先重建再启动', async () => {

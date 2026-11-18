@@ -1,3 +1,4 @@
+import { intakeHostIsolated, marketIntakeProbeFor, packageSourceDbProbe } from './market-checks.ts';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
@@ -674,6 +675,10 @@ export const FINAL_CHECKS: Check[] = [
   // Spec 040 (T016, AC19).
   packageSourceProbe,
   pluginFixturesGuard,
+  // Spec 041 (T013, AC24).
+  marketIntakeProbeFor(adminCookie),
+  packageSourceDbProbe,
+  intakeHostIsolated,
   personalCompositionCheck,
   runnerLimitsCheck,
   runnerNetworkCheck,

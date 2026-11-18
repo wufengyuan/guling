@@ -11,19 +11,39 @@ if (plan === null || !Array.isArray(plan.runs) || plan.runs.length === 0) {
   process.stderr.write('GULING_PREP missing\n');
   process.exit(64);
 }
-await new Promise<void>((resolve, reject) => {
-  const server = createServer((c) => {
-    const u = connect('/run/up/pkg.sock');
-    c.pipe(u);
-    u.pipe(c);
-    c.on('error', () => u.destroy());
-    u.on('error', () => c.destroy());
+// Spec 041 (intake reference preparation): with GULING_VIEW_REGISTRY the loopback port is the job's own view registry
+// over the candidate archive (no socket exists in that sandbox); otherwise the instance's `pkg` relay.
+const viewRegistry = process.env.GULING_VIEW_REGISTRY;
+if (viewRegistry !== undefined) {
+  const child = spawn(process.execPath, [viewRegistry], { env: { PATH: process.env.PATH ?? '', GULING_INTAKE_DIR: process.env.GULING_INTAKE_DIR ?? '/in', GULING_CORE_DIR: process.env.GULING_CORE_DIR ?? '' }, stdio: ['ignore', 'pipe', 'ignore'] });
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('view registry not ready')), 10_000);
+    child.stdout.on('data', (d: Buffer) => {
+      if (d.toString().includes('view-registry ready')) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    child.on('exit', () => reject(new Error('view registry exited')));
+  }).catch(() => {
+    process.stderr.write('view registry failed\n');
+    process.exit(65);
   });
-  server.once('error', reject);
-  server.listen(18082, '127.0.0.1', () => resolve());
-});
+} else {
+  await new Promise<void>((resolve, reject) => {
+    const server = createServer((c) => {
+      const u = connect('/run/up/pkg.sock');
+      c.pipe(u);
+      u.pipe(c);
+      c.on('error', () => u.destroy());
+      u.on('error', () => c.destroy());
+    });
+    server.once('error', reject);
+    server.listen(18082, '127.0.0.1', () => resolve());
+  });
+}
 const env: Record<string, string> = {};
-for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== 'GULING_PREP') env[k] = v;
+for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !['GULING_PREP', 'GULING_VIEW_REGISTRY', 'GULING_INTAKE_DIR', 'GULING_CORE_DIR'].includes(k)) env[k] = v;
 const report: { run: number; code: number | null; tail: string }[] = [];
 let exitCode = 0;
 for (const [i, run] of plan.runs.entries()) {

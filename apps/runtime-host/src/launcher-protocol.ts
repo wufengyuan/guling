@@ -3,6 +3,8 @@
 // request is a fixed-form JSON message; unknown fields, unknown ops and out-of-range values are refused
 // (`launch-invalid`). The launcher never accepts paths, OCI fragments or command lines.
 
+import { MAX_BUILD_PACKAGES } from '@guling/kernel-port';
+
 export const PURPOSES = ['clinical', 'qc_audit', 'research'] as const;
 export type Purpose = (typeof PURPOSES)[number];
 
@@ -50,6 +52,24 @@ export interface PrepExec {
   args: string[];
 }
 
+/** Spec 041 AC13: one approved package of a build (name, version and the integrity the relay served). */
+export interface BuildPackage {
+  name: string;
+  version: string;
+  integrity: string;
+}
+
+/** Spec 041 AC11: one verify run of an intake reference preparation (a composition policy and its profile files). */
+export interface IntakeVerify {
+  policy: string;
+  exec: PrepExec;
+  profileFiles: { name: string; content: string }[];
+  profile: ProfileMountParams;
+}
+
+export const INTAKE_JOB = /^[a-z0-9][a-z0-9-]{7,59}$/;
+const NPM_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
+
 /** Kernel review 2: the only data directories and launch directory names the launcher creates and mounts. */
 export const ALLOWED_DATA_DIRS: readonly string[] = ['home', 'dsh-home', 'agents-home'];
 export const ALLOWED_LAUNCH_DIRS: readonly string[] = ['launch'];
@@ -67,6 +87,14 @@ export type LauncherRequest =
   | { rid: number; op: 'rebuild'; id: string }
   | { rid: number; op: 'workspace'; id: string; wsop: 'quarantine' | 'index-skills' | 'export' | 'reset'; cwd?: string }
   | { rid: number; op: 'drop-generations'; id: string; keep: number }
+  // Spec 041 AC13: approved builds of a freshly prepared generation (before its verify).
+  | { rid: number; op: 'build'; id: string; generation: number; exec: PrepExec; packages: BuildPackage[] }
+  // Spec 041 AC5 / AC8 / AC11: intake jobs (HOST_CLASS=intake only).
+  | { rid: number; op: 'intake-scan'; job: string; archiveBase64: string; formats: unknown[]; pathHmacKeyBase64: string }
+  | { rid: number; op: 'intake-vuln'; job: string; sbom: Record<string, unknown> }
+  | { rid: number; op: 'intake-reference'; job: string; runs: PrepExec[]; env: Record<string, string>; verify: IntakeVerify[] }
+  | { rid: number; op: 'intake-read-file'; job: string; archiveBase64: string; package: { name: string; version: string }; path: string }
+  | { rid: number; op: 'intake-done'; job: string }
   | { rid: number; op: 'stats' | 'list' | 'residue' | 'health' };
 
 export type LauncherErrorCode =
@@ -87,6 +115,10 @@ export type LauncherErrorCode =
   | 'verify-timeout'
   | 'workspace-op-failed'
   | 'workspace-ops-busy'
+  | 'build-failed'
+  | 'intake-host'
+  | 'intake-busy'
+  | 'intake-failed'
   | 'capacity'
   | 'internal';
 
@@ -308,6 +340,51 @@ export function parseLauncherRequest(v: unknown): LauncherRequest {
     }
     case 'rebuild':
       return { rid, op: 'rebuild', id: str(exactKeys(v, ['rid', 'op', 'id']).id, INSTANCE_ID, 63, 'id') };
+    case 'build': {
+      const o = exactKeys(v, ['rid', 'op', 'id', 'generation', 'exec', 'packages']);
+      if (!Array.isArray(o.packages) || o.packages.length === 0 || o.packages.length > MAX_BUILD_PACKAGES) invalid('packages');
+      const packages = (o.packages as unknown[]).map((p) => {
+        const x = exactKeys(p, ['name', 'version', 'integrity'], [], 'package');
+        return { name: str(x.name, NPM_NAME, 214, 'package name'), version: str(x.version, /^[0-9A-Za-z.+-]{1,64}$/, 64, 'package version'), integrity: str(x.integrity, /^sha512-[A-Za-z0-9+/]{86}==$/, 100, 'package integrity') };
+      });
+      return { rid, op: 'build', id: str(o.id, INSTANCE_ID, 63, 'id'), generation: int(o.generation, 1, 1_000_000, 'generation'), exec: parseExec(o.exec, 'exec', /^[A-Za-z0-9@%._/:=+{}",-]{1,2048}$/), packages };
+    }
+    case 'intake-scan': {
+      const o = exactKeys(v, ['rid', 'op', 'job', 'archiveBase64', 'formats', 'pathHmacKeyBase64']);
+      if (!Array.isArray(o.formats) || o.formats.length > 20) invalid('formats');
+      return { rid, op: 'intake-scan', job: str(o.job, INTAKE_JOB, 60, 'job'), archiveBase64: str(o.archiveBase64, /^[A-Za-z0-9+/]*={0,2}$/, 89_478_488, 'archive'), formats: o.formats as unknown[], pathHmacKeyBase64: str(o.pathHmacKeyBase64, /^[A-Za-z0-9+/]{43,86}={0,2}$/, 88, 'key') };
+    }
+    case 'intake-vuln': {
+      const o = exactKeys(v, ['rid', 'op', 'job', 'sbom']);
+      if (!isObj(o.sbom) || JSON.stringify(o.sbom).length > 8 * 1024 * 1024) invalid('sbom');
+      return { rid, op: 'intake-vuln', job: str(o.job, INTAKE_JOB, 60, 'job'), sbom: o.sbom as Record<string, unknown> };
+    }
+    case 'intake-reference': {
+      const o = exactKeys(v, ['rid', 'op', 'job', 'runs', 'env', 'verify']);
+      if (!Array.isArray(o.runs) || o.runs.length === 0 || o.runs.length > 4) invalid('runs');
+      if (!Array.isArray(o.verify) || o.verify.length === 0 || o.verify.length > 4) invalid('verify');
+      return {
+        rid, op: 'intake-reference', job: str(o.job, INTAKE_JOB, 60, 'job'), runs: (o.runs as unknown[]).map((r) => parseExec(r, 'run')), env: record(o.env, /^[A-Za-z][A-Za-z0-9_]{0,63}$/, undefined, 4096, 32, 'env'),
+        verify: (o.verify as unknown[]).map((x) => {
+          const w = exactKeys(x, ['policy', 'exec', 'profileFiles', 'profile'], [], 'verify');
+          if (!Array.isArray(w.profileFiles) || w.profileFiles.length > 8) invalid('profileFiles');
+          return {
+            policy: str(w.policy, /^[a-z][a-z0-9-]{0,39}$/, 40, 'policy'), exec: parseExec(w.exec, 'exec', VERIFY_ARG), profile: parseProfileMount(w.profile),
+            profileFiles: (w.profileFiles as unknown[]).map((f) => {
+              const p = exactKeys(f, ['name', 'content'], [], 'profileFile');
+              return { name: str(p.name, PROFILE_FILE, 64, 'profileFile name'), content: str(p.content, undefined, 262_144, 'profileFile content') };
+            }),
+          };
+        }),
+      };
+    }
+    case 'intake-read-file': {
+      const o = exactKeys(v, ['rid', 'op', 'job', 'archiveBase64', 'package', 'path']);
+      const p = exactKeys(o.package, ['name', 'version'], [], 'package');
+      return { rid, op: 'intake-read-file', job: str(o.job, INTAKE_JOB, 60, 'job'), archiveBase64: str(o.archiveBase64, /^[A-Za-z0-9+/]*={0,2}$/, 89_478_488, 'archive'), package: { name: str(p.name, NPM_NAME, 214, 'package name'), version: str(p.version, /^[0-9A-Za-z.+-]{1,64}$/, 64, 'package version') }, path: str(o.path, /^[^\0]{1,1024}$/, 1024, 'path') };
+    }
+    case 'intake-done':
+      return { rid, op: 'intake-done', job: str(exactKeys(v, ['rid', 'op', 'job']).job, INTAKE_JOB, 60, 'job') };
     case 'workspace': {
       const o = exactKeys(v, ['rid', 'op', 'id', 'wsop'], ['cwd']);
       if (!['quarantine', 'index-skills', 'export', 'reset'].includes(o.wsop as string)) invalid('wsop');

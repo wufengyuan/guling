@@ -134,14 +134,27 @@ export function expectedPersonalCgroup(limits: PersonalSandboxLimits): Record<st
 
 // ── Spec 040 design 4.3: the three short-lived sandbox kinds (same OCI shape, other mounts and limits) ─────────────────
 
-export type AuxiliaryKind = 'prepare' | 'verify' | 'workspace';
+export type AuxiliaryKind = 'prepare' | 'verify' | 'workspace' | 'build' | 'intake-scan' | 'intake-vuln' | 'intake-reference' | 'intake-read-file';
 export const PREP_RUNNER_PATH = '/opt/guling/prep-runner.ts';
 export const WSOPS_PATH = '/opt/guling/wsops.ts';
+/** Spec 041 design 4.2: the intake scripts and the scanner in the sandbox root. */
+export const INTAKE_PATH = '/opt/guling/intake.ts';
+export const VIEW_REGISTRY_PATH = '/opt/guling/view-registry.ts';
+export const READ_FILE_PATH = '/opt/guling/read-file.ts';
+export const INTAKE_CORE_DIR = '/opt/guling/core';
+export const TRIVY_PATH = '/opt/trivy/trivy';
 export const AUX_LIMITS: Record<AuxiliaryKind, PersonalSandboxLimits> = {
   prepare: { memoryMiB: 768, pids: 256, cpus: 1 },
   verify: { memoryMiB: 512, pids: 256, cpus: 1 },
   workspace: { memoryMiB: 256, pids: 128, cpus: 1 },
+  build: { memoryMiB: 1024, pids: 256, cpus: 1 },
+  'intake-scan': { memoryMiB: 512, pids: 128, cpus: 1 },
+  'intake-vuln': { memoryMiB: 1024, pids: 128, cpus: 1 },
+  'intake-reference': { memoryMiB: 768, pids: 256, cpus: 1 },
+  'intake-read-file': { memoryMiB: 256, pids: 64, cpus: 1 },
 };
+/** Sandbox id suffixes (one cgroup leaf per kind; the id stays a valid instance id). */
+export const AUX_SUFFIX: Record<AuxiliaryKind, string> = { prepare: 'px', verify: 'vx', workspace: 'wx', build: 'bx', 'intake-scan': 'is', 'intake-vuln': 'iv', 'intake-reference': 'ir', 'intake-read-file': 'if' };
 
 export interface AuxiliaryOciInput {
   /** Sandbox id (`<instance>-prep`, `-verify`, `-ws`): its own cgroup leaf. */
@@ -164,6 +177,7 @@ export interface AuxiliaryOciInput {
 export function auxiliaryOciSpec(input: AuxiliaryOciInput): Record<string, unknown> {
   assertInstanceId(input.id);
   const limits = AUX_LIMITS[input.kind];
+  // Spec 041: build and intake sandboxes reach no socket at all (empty network namespace, no upstream directory).
   if (input.upDir !== undefined && input.kind !== 'prepare') throw new Error('only the preparation sandbox reaches a socket');
   const mem = limits.memoryMiB * 1024 * 1024;
   const env = { ...Object.fromEntries(Object.entries(input.env).map(([k, v]) => [k, substituteInstanceRoot(v)])), PATH: SANDBOX_PATH };

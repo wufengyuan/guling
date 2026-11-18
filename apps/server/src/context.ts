@@ -46,6 +46,8 @@ export interface ServerDeps {
   presets: PresetService;
   /** Connector plugins (spec 038). */
   plugins: PluginService;
+  /** Spec 041: plugin market operations; absent → every market route answers 503 `market-unavailable`. */
+  market?: import('./market-api.ts').MarketApi;
   approvals: ApprovalService;
   /** Spec 040 AC10: overdue kernel permission rows are expired at startup and every minute (security re-review N2). */
   kernelPermissions?: { sweepOverdue(limit?: number): Promise<number> };
@@ -59,6 +61,14 @@ export interface ServerDeps {
     reconcileTenantRoutes(tenantId: string): Promise<void>;
     /** Kernel versions offered for spaces: support matrix ∩ configured runtime hosts (spec 007 AC6). */
     kernels(): { production: string; versions: string[] };
+    /** Spec 041: background work of the market (formats check, intake, lapsed decisions, revocation sweep). */
+    market?: {
+      checkFormats(): Promise<void>;
+      intake(): Promise<number>;
+      lapse(): Promise<number>;
+      sweep(): Promise<void>;
+      sweepIntervalMs: number;
+    };
     /** Spec 039: the personal side (absent without personal hosts). */
     personal?: {
       store: Pick<PgPersonalStore, 'list' | 'settings' | 'setSettings'>;

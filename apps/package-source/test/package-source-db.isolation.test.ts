@@ -1,0 +1,130 @@
+// Spec 041 T008 (AC17 / AC18): the package source's database store against the real database as guling_pkgsrc —
+// visibility (other tenant, unpublished, revocation list), the view derived from the preparation record (outside the
+// view, another host, not preparing), package files sliced from chunks and re-checkable against their integrity.
+// Synthetic data only.
+import { createHash, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { integrityOf, gzipFixed, tar } from '@guling/core';
+import { Database, migrate, PgPkgArchiveSource } from '@guling/db';
+import { localDbConfig } from '../../../packages/db/src/local.ts';
+import { seedTenant, type Seed } from '../../../packages/db/test/envelope-fixtures.ts';
+import { PgArchiveStore, type ViewContext } from '../src/store.ts';
+
+const owner = new Database(localDbConfig());
+const app = new Database(localDbConfig('guling_app'));
+const pkgsrc = new Database(localDbConfig('guling_pkgsrc'));
+const store = new PgArchiveStore(new PgPkgArchiveSource(pkgsrc), { cacheMiB: 16 });
+const tag = randomUUID().slice(0, 6);
+const HOST = `ps-${tag}-a`;
+let A: Seed & { admin1: string; admin2: string };
+let B: Seed & { admin1: string; admin2: string };
+
+async function member(seed: Seed, admin: boolean): Promise<string> {
+  const id = randomUUID();
+  await owner.withOwner((tx) => tx.query('insert into members (id, tenant_id, login, display_name, tenant_roles) values ($1, $2, $3, $4, $5)', [id, seed.tenantId, `m${id.slice(0, 8)}`, '成员（合成）', admin ? ['tenant_admin'] : []]));
+  return id;
+}
+/** A synthetic archive: archive.json + one package file; offsets as the intake report gives them. */
+function archive(name: string, tamper = false) {
+  const pkg = gzipFixed(tar([{ path: 'package/package.json', data: Buffer.from(JSON.stringify({ name, version: '1.0.0' })) }]));
+  const doc = Buffer.from(JSON.stringify({ format: 1, root: `${name}@1.0.0` }));
+  const bytes = tar([{ path: 'archive.json', data: doc }, { path: `packages/${name}-1.0.0.tgz`, data: tamper ? Buffer.concat([pkg.subarray(0, pkg.length - 1), Buffer.from([pkg.at(-1)! ^ 0xff])]) : pkg }]);
+  const offset = bytes.indexOf(pkg.subarray(0, 16));
+  return { bytes, sha: createHash('sha256').update(bytes).digest(), packages: [{ name, version: '1.0.0', integrity: integrityOf(pkg), file: `${name}-1.0.0.tgz`, offset: tamper ? bytes.indexOf(pkg.subarray(0, 16)) : offset, length: pkg.length, dependencies: {} }] };
+}
+async function version(seed: typeof A, state: 'published' | 'pending-review', a: ReturnType<typeof archive>): Promise<string> {
+  const entry = randomUUID();
+  const id = randomUUID();
+  await app.withTenant(seed.tenantId, async (tx) => {
+    await tx.query('insert into market_entries (id, tenant_id, package_name, title, created_by) values ($1, $2, $3, $4, $5)', [entry, seed.tenantId, `ps-${randomUUID().slice(0, 8)}`, '合成插件', seed.admin1]);
+    await tx.query('insert into market_versions (id, tenant_id, entry_id, archive_sha256, archive_bytes, submitted_by) values ($1, $2, $3, $4, $5, $6)', [id, seed.tenantId, entry, a.sha, a.bytes.length, seed.admin1]);
+    await tx.query('select market_assign_reviewer($1, $2, $3)', [seed.admin1, id, seed.admin2]);
+    await tx.query('insert into market_archive_chunks (tenant_id, archive_sha256, seq, data) values ($1, $2, 0, $3)', [seed.tenantId, a.sha, a.bytes]);
+    await tx.query("update market_versions set state = 'pending-review', version = '1.0.0', packages = $2, kernel_versions = '{0.2.2-rc.1}' where id = $1", [id, JSON.stringify(a.packages)]);
+    if (state === 'published') await tx.query("update market_versions set state = 'published', decided_by = $2, decided_at = now(), published_at = now() where id = $1", [id, seed.admin2]);
+  });
+  return id;
+}
+async function preparing(seed: Seed, shas: Buffer[], outcome: 'preparing' | 'ok' = 'preparing'): Promise<ViewContext> {
+  const id = `ps-${randomUUID().slice(0, 12)}`;
+  await app.withTenant(seed.tenantId, (tx) => tx.query("update kernel_instances set status = 'stopped' where instance_class = 'personal' and member_id = $1 and space_id = $2 and purpose = 'clinical' and status in ('starting', 'ready', 'draining')", [seed.memberId, seed.spaceId]));
+  await app.withTenant(seed.tenantId, async (tx) => {
+    await tx.query(`insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, instance_class, host_id, member_id, space_id, purpose, composition_hash, status, capability_policy)
+      values ($1, $2, 'pk', 'v', 'd', 'http://h', 'personal', $3, $4, $5, 'clinical', $6, 'ready', 'personal')`, [id, seed.tenantId, HOST, seed.memberId, seed.spaceId, createHash('sha256').update(id).digest()]);
+    const pid = randomUUID();
+    await tx.query(`insert into profile_preparations (id, tenant_id, instance_id, generation, attempt, kernel_version, capability_policy, composition_hash, plugins)
+      values ($1, $2, $3, 1, 1, '0.2.2-rc.1', 'personal', $4, $5)`, [pid, seed.tenantId, id, createHash('sha256').update(pid).digest(), JSON.stringify(shas.map((s) => ({ sha256: s.toString('hex'), name: 'n', version: '1.0.0', executable: false })))]);
+    if (outcome === 'ok') await tx.query("update profile_preparations set outcome = 'ok', finished_at = now() where id = $1", [pid]);
+  });
+  return { tenantId: seed.tenantId, instanceId: id, hostId: HOST, generation: 1 };
+}
+
+beforeAll(async () => {
+  await migrate(owner);
+  const a = await seedTenant(owner, 'psa');
+  const b = await seedTenant(owner, 'psb');
+  A = { ...a, admin1: await member(a, true), admin2: await member(a, true) };
+  B = { ...b, admin1: await member(b, true), admin2: await member(b, true) };
+  await app.withTenant(A.tenantId, (tx) => tx.query("select runtime_host_pin($1, $2, 'personal', $3, $4, $5)", [HOST, A.tenantId, '-----BEGIN PUBLIC KEY-----\nsynthetic\n-----END PUBLIC KEY-----', `kid${tag}`, `sup-${HOST}`]));
+});
+afterAll(async () => {
+  await owner.withOwner((tx) => tx.query('delete from runtime_host_pins where host_id = $1', [HOST]));
+  await Promise.all([owner.close(), app.close(), pkgsrc.close()]);
+});
+
+describe('REQ-EGR-005 包源的数据库存储（规格 041 AC17）', () => {
+  it('REQ-EGR-005 包源只提供本租户可见且已发布或撤回的归档', async () => {
+    const mine = archive(`ps-a-${tag}`);
+    const pending = archive(`ps-p-${tag}`);
+    const theirs = archive(`ps-b-${tag}`);
+    await version(A, 'published', mine);
+    await version(A, 'pending-review', pending);
+    await version(B, 'published', theirs);
+    const ctx = await preparing(A, [mine.sha, pending.sha, theirs.sha]);
+    const hex = (a: ReturnType<typeof archive>) => a.sha.toString('hex');
+    expect(await store.visibleTo(ctx, hex(mine))).toBe(true);
+    const bytes = await store.packageFile(ctx, hex(mine), mine.packages[0]!.name, '1.0.0');
+    expect(integrityOf(bytes!)).toBe(mine.packages[0]!.integrity);
+    expect(await store.visibleTo(ctx, hex(pending))).toBe(false);
+    expect(await store.get(ctx, hex(pending))).toBeUndefined();
+    // Another tenant's archive in this tenant's view: the database does not serve it.
+    expect(await store.visibleTo(ctx, hex(theirs))).toBe(false);
+    expect(await store.packageFile(ctx, hex(theirs), theirs.packages[0]!.name, '1.0.0')).toBeUndefined();
+  });
+
+  it('REQ-PLG-004 安全撤回后包源不再提供该归档', async () => {
+    const a = archive(`ps-r-${tag}`);
+    const v = await version(A, 'published', a);
+    const ctx = await preparing(A, [a.sha]);
+    expect(await store.visibleTo(ctx, a.sha.toString('hex'))).toBe(true);
+    await app.withTenant(A.tenantId, (tx) => tx.query('insert into tenant_revoked_archives (tenant_id, archive_sha256, version_id, revoked_by) values ($1, $2, $3, $4)', [A.tenantId, a.sha, v, A.admin1]));
+    expect(await store.visibleTo(ctx, a.sha.toString('hex'))).toBe(false);
+    expect(await store.packageFile(ctx, a.sha.toString('hex'), a.packages[0]!.name, '1.0.0')).toBeUndefined();
+  });
+
+  it('REQ-EGR-005 包源的租户与视图由数据库从准备授权推出', async () => {
+    const a = archive(`ps-v-${tag}`);
+    const out = archive(`ps-o-${tag}`);
+    await version(A, 'published', a);
+    await version(A, 'published', out);
+    const ctx = await preparing(A, [a.sha]);
+    expect(await store.known(ctx, out.sha.toString('hex'))).toBe(false); // outside the view
+    expect(await store.known({ ...ctx, hostId: `ps-${tag}-zz` }, a.sha.toString('hex'))).toBe(false); // another host
+    expect(await store.known({ ...ctx, generation: 2 }, a.sha.toString('hex'))).toBe(false); // no preparing record
+    const done = await preparing(A, [a.sha], 'ok');
+    expect(await store.known(done, a.sha.toString('hex'))).toBe(false); // not `preparing`
+    // A context claiming another tenant: the database's tenant differs, the store refuses.
+    await expect(store.visibleTo({ ...ctx, tenantId: B.tenantId }, a.sha.toString('hex'))).rejects.toThrow(/tenant/);
+  });
+
+  it('NFR-SEC-010 包源从分块取出的包文件完整性不符即拒绝提供', async () => {
+    // The stored bytes differ from the recorded integrity (a tampered chunk): the store returns them, the handler's
+    // integrity re-check (integrity-mismatch-refused, package-source isolation tests) refuses to serve.
+    const a = archive(`ps-t-${tag}`, true);
+    await version(A, 'published', a);
+    const ctx = await preparing(A, [a.sha]);
+    const bytes = await store.packageFile(ctx, a.sha.toString('hex'), a.packages[0]!.name, '1.0.0');
+    expect(bytes).toBeDefined();
+    expect(integrityOf(bytes!)).not.toBe(a.packages[0]!.integrity);
+  });
+});

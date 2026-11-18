@@ -82,28 +82,29 @@ describe('plugin enabling preconditions (spec 038 AC14)', () => {
 
   it('NFR-SEC-001 生产形态无用户命名空间、Yama ptrace_scope 不为 1 或文件缺失即停用全部插件（含试跑）', async () => {
     // The install check result reaches the server as PLUGIN_HOST_PRECONDITIONS=verified; anything else disables all.
-    const prod = { NODE_ENV: 'production', COOKIE_SECURE: 'false', GULING_ALLOW_INSECURE_COOKIE: '1', GULING_ALLOW_SIM_MODEL: '1', ...bus, ...pluginEnv };
+    // Spec 041: production also needs explicit identifier formats and the path HMAC key (from OpenBao).
+    const prod = { NODE_ENV: 'production', COOKIE_SECURE: 'false', GULING_ALLOW_INSECURE_COOKIE: '1', GULING_ALLOW_SIM_MODEL: '1', IDENTIFIER_FORMATS: 'none', ...bus, ...pluginEnv };
     for (const value of [undefined, '', 'userns-missing', 'yama-2', 'yama-missing']) {
-      const r = validateConfig({ ...prod, ...(value === undefined ? {} : { PLUGIN_HOST_PRECONDITIONS: value }) }, { ...keys, ...pluginKeys });
+      const r = validateConfig({ ...prod, ...(value === undefined ? {} : { PLUGIN_HOST_PRECONDITIONS: value }) }, { ...keys, ...pluginKeys, marketPathHmacKey: 'k'.repeat(40) });
       expect(r).toMatchObject({ ok: true, config: { plugins: { production: { hostVerified: false } } } });
       expect(await pool({ production: { hostVerified: false } }).availability('trial')).toEqual({ ok: false, reason: 'host-preconditions' });
     }
-    expect(validateConfig({ ...prod, PLUGIN_HOST_PRECONDITIONS: 'verified' }, { ...keys, ...pluginKeys })).toMatchObject({ ok: true, config: { plugins: { production: { hostVerified: true } } } });
+    expect(validateConfig({ ...prod, PLUGIN_HOST_PRECONDITIONS: 'verified' }, { ...keys, ...pluginKeys, marketPathHmacKey: 'k'.repeat(40) })).toMatchObject({ ok: true, config: { plugins: { production: { hostVerified: true } } } });
     // The development form (R102) is an explicit, alerted concession, never with the production class.
-    expect(validateConfig({ ...prod, GULING_ALLOW_DEV_PLUGIN_HOST: '1' }, { ...keys, ...pluginKeys })).toMatchObject({ ok: true, config: { plugins: { devHost: true, production: { hostVerified: true } } } });
-    expect(validateConfig({ ...prod, GULING_ALLOW_DEV_PLUGIN_HOST: '1', PLUGIN_PRODUCTION_CLASS: 'enabled' }, { ...keys, ...pluginKeys })).toMatchObject({ ok: false });
+    expect(validateConfig({ ...prod, GULING_ALLOW_DEV_PLUGIN_HOST: '1' }, { ...keys, ...pluginKeys, marketPathHmacKey: 'k'.repeat(40) })).toMatchObject({ ok: true, config: { plugins: { devHost: true, production: { hostVerified: true } } } });
+    expect(validateConfig({ ...prod, GULING_ALLOW_DEV_PLUGIN_HOST: '1', PLUGIN_PRODUCTION_CLASS: 'enabled' }, { ...keys, ...pluginKeys, marketPathHmacKey: 'k'.repeat(40) })).toMatchObject({ ok: false });
   });
 
   it('NFR-SEC-001 没有 NODE_ENV 也不跳过宿主前提检查', async () => {
-    const r = validateConfig({ ...bus, ...pluginEnv }, { ...keys, ...pluginKeys });
+    const r = validateConfig({ ...bus, ...pluginEnv }, { ...keys, ...pluginKeys, marketPathHmacKey: 'k'.repeat(40) });
     expect(r).toMatchObject({ ok: true, config: { plugins: { production: { hostVerified: false } } } });
     const hostVerified = (r as { config: { plugins: { production: { hostVerified: boolean } } } }).config.plugins.production.hostVerified;
     expect(await pool({ production: { hostVerified } }).availability('trial')).toEqual({ ok: false, reason: 'host-preconditions' });
   });
 
   it('NFR-SEC-001 PLUGIN_PRODUCTION_CLASS 缺省 disabled 时不分配生产类别运行容器', async () => {
-    expect(validateConfig({ ...bus, ...pluginEnv }, { ...keys, ...pluginKeys })).toMatchObject({ ok: true, config: { plugins: { productionClass: 'disabled' } } });
-    expect(validateConfig({ ...bus, ...pluginEnv, PLUGIN_PRODUCTION_CLASS: 'maybe' }, { ...keys, ...pluginKeys })).toMatchObject({ ok: false });
+    expect(validateConfig({ ...bus, ...pluginEnv }, { ...keys, ...pluginKeys, marketPathHmacKey: 'k'.repeat(40) })).toMatchObject({ ok: true, config: { plugins: { productionClass: 'disabled' } } });
+    expect(validateConfig({ ...bus, ...pluginEnv, PLUGIN_PRODUCTION_CLASS: 'maybe' }, { ...keys, ...pluginKeys, marketPathHmacKey: 'k'.repeat(40) })).toMatchObject({ ok: false });
     expect(await pool().availability('production')).toEqual({ ok: false, reason: 'production-class-disabled' });
     expect(await pool({ productionClass: 'enabled' }).availability('production')).toEqual({ ok: true });
   });
@@ -111,7 +112,7 @@ describe('plugin enabling preconditions (spec 038 AC14)', () => {
   it('NFR-SEC-001 监督进程不可用即不使用该运行容器', async () => {
     expect(await pool({ supervisorDown: true }).availability('trial')).toEqual({ ok: false, reason: 'no-usable-runner' });
     // A runner without a supervisor is a configuration error (startup) and a constructor error (pool).
-    expect(validateConfig({ ...bus, ...pluginEnv, PLUGIN_SUPERVISORS: JSON.stringify([sups[0]]) }, { ...keys, ...pluginKeys })).toMatchObject({ ok: false, error: expect.stringContaining('supervisor') });
+    expect(validateConfig({ ...bus, ...pluginEnv, PLUGIN_SUPERVISORS: JSON.stringify([sups[0]]) }, { ...keys, ...pluginKeys, marketPathHmacKey: 'k'.repeat(40) })).toMatchObject({ ok: false, error: expect.stringContaining('supervisor') });
     expect(() => new RunnerPool({ runners: [{ id: 'x', class: 'trial' }], supervisors: new Map(), control: {} as never, catalog: {} as never, assignments: emptyAssignments, productionClass: 'disabled', bundleOf: async () => undefined })).toThrow(/supervisor/);
   });
 });

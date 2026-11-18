@@ -59,7 +59,10 @@
     "plugin-runner:image:check": "node apps/plugin-runner/image/check.ts",
     "runtime-personal:image:check": "node apps/runtime-host/image/check.ts",
     "bench:personal": "node tools/stack/src/bench-personal.ts",
-    "stack:fault": "node tools/stack/src/cli.ts fault"
+    "stack:fault": "node tools/stack/src/cli.ts fault",
+    "plugin-archive:pack": "node tools/plugin-archive/src/cli.ts pack",
+    "market:import": "node tools/plugin-archive/src/cli.ts",
+    "market:vulndb": "node tools/plugin-archive/src/cli.ts vulndb"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

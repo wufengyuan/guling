@@ -51,7 +51,7 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: never;
     responses: {
-        /** @description 错误。`code`：403 `stamp-missing`、`stamp-invalid`、`stamp-replayed`、`stamp-host-mismatch`、`stamp-target-mismatch`、`view-not-authorized`；
+        /** @description 错误。`code`：403 `stamp-missing`、`stamp-invalid`、`stamp-replayed`、`stamp-host-mismatch`、`stamp-target-mismatch`、`view-not-authorized`、`archive-not-visible`；
          *     404 `not-in-view`；409 `name-version-conflict-in-view`、`non-registry-spec`；500 `integrity-mismatch-refused`；
          *     503 `stamp-store-unavailable`、`auth-unavailable`。消息为中文固定文本，不回显请求内容。
          *      */

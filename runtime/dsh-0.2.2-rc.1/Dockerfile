@@ -55,6 +55,10 @@ FROM ${GVISOR_IMAGE} AS gvisor
 
 # 沙箱内工具：bubblewrap（Debian bookworm 固定版本）与 pnpm。规格 040 T001 第 0 条：pnpm 12 的 npm 包只是首次运行时联网
 # 下载原生二进制的占位入口；这里直接取 `@pnpm/exe.linux-<arch>@12.11.2`（按 npm 完整性值 SHA-512 核对）中的原生二进制。
+# 规格 041：Trivy 发行包的可选本地来源。缺省为空阶段（构建时从 GitHub 下载）；可用 `--build-context trivy-dist=<目录>` 覆盖为
+# 已下载、已核对的发行包目录（无外网或 GitHub 不稳定时）。两种来源都按下方锁定的 SHA-256 核对。
+FROM scratch AS trivy-dist
+
 FROM ${NODE_IMAGE} AS sbxtools
 ARG TARGETARCH
 ARG NPM_REGISTRY=https://registry.npmmirror.com
@@ -65,6 +69,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap=0.8.
  && PNPM_TGZ="${NPM_REGISTRY}/@pnpm/exe.linux-${A}/-/exe.linux-${A}-12.11.2.tgz" PNPM_INTEGRITY="$(eval echo \$PNPM_INTEGRITY_${TARGETARCH})" node -e "const c=require('crypto'),f=require('fs');fetch(process.env.PNPM_TGZ).then(r=>r.arrayBuffer()).then(a=>{const b=Buffer.from(a);if(!process.env.PNPM_INTEGRITY||'sha512-'+c.createHash('sha512').update(b).digest('base64')!==process.env.PNPM_INTEGRITY){console.error('pnpm integrity mismatch');process.exit(1)}f.writeFileSync('/pnpm.tgz',b)})" \
  && mkdir -p /opt/pnpm-exe && tar -xzf /pnpm.tgz -C /opt/pnpm-exe --strip-components=1 --no-same-owner && rm /pnpm.tgz \
  && /opt/pnpm-exe/pnpm --version | grep -qx '12.11.2'
+# 规格 041（入库宿主，ADR-0047）：入库沙箱的漏洞扫描器 Trivy 0.76.2 静态二进制。校验和文件经 cosign 3.1.4 验证签名（证书身份
+# github.com/aquasecurity/trivy/.github/workflows/…@refs/tags/v0.76.2，签发者 token.actions.githubusercontent.com；T001 E1），
+# 这里按其中的 SHA-256 核对 tar 包；升级时重新做 cosign 验证并更新锁定值。分类器依赖的 yaml 2.8.1 按 npm 完整性值核对。
+ENV TRIVY_SHA256_arm64=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3 \
+    YAML_INTEGRITY=sha512-lcYcMxX2PO9XMGvAJkJ3OsNMw+/7FKes7/hgerGUYWIoWu5j/+YQqcZr5JnPZWzOsEBgMbSbiSTn/dv/69Mkpw==
+COPY --from=trivy-dist / /trivy-dist/
+RUN A=$( [ "$TARGETARCH" = amd64 ] && echo 64bit || echo ARM64 ) \
+ && TRIVY_FILE="/trivy-dist/trivy_0.76.2_Linux-${A}.tar.gz" TRIVY_URL="https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-${A}.tar.gz" TRIVY_SHA256="$(eval echo \$TRIVY_SHA256_${TARGETARCH})" node -e "const c=require('crypto'),f=require('fs');(async()=>{for(let i=0;i<4;i++){try{const b=f.existsSync(process.env.TRIVY_FILE)?f.readFileSync(process.env.TRIVY_FILE):Buffer.from(await (await fetch(process.env.TRIVY_URL,{signal:AbortSignal.timeout(300000)})).arrayBuffer());if(!process.env.TRIVY_SHA256||c.createHash('sha256').update(b).digest('hex')!==process.env.TRIVY_SHA256){console.error('trivy checksum mismatch');process.exit(1)}f.writeFileSync('/trivy.tgz',b);return}catch(e){if(i===3)throw e}}})()" \
+ && mkdir -p /opt/trivy && tar -xzf /trivy.tgz -C /opt/trivy --no-same-owner trivy && rm -rf /trivy.tgz /trivy-dist && /opt/trivy/trivy --version | grep -q 'Version: 0.76.2' \
+ && YAML_TGZ="${NPM_REGISTRY}/yaml/-/yaml-2.8.1.tgz" node -e "const c=require('crypto'),f=require('fs');fetch(process.env.YAML_TGZ).then(r=>r.arrayBuffer()).then(a=>{const b=Buffer.from(a);if('sha512-'+c.createHash('sha512').update(b).digest('base64')!==process.env.YAML_INTEGRITY){console.error('yaml integrity mismatch');process.exit(1)}f.writeFileSync('/yaml.tgz',b)})" \
+ && mkdir -p /opt/yaml && tar -xzf /yaml.tgz -C /opt/yaml --strip-components=1 --no-same-owner && rm /yaml.tgz
 
 # 专用只读沙箱根：DSH 运行时阶段的文件系统，去掉 /app、实例目录与工作区，去掉全部 setuid / setgid 位。
 FROM ${NODE_IMAGE} AS sbxroot
@@ -72,11 +87,19 @@ COPY --from=runtime / /opt/sbxroot/
 COPY --from=sbxtools /usr/bin/bwrap /opt/sbxroot/usr/bin/bwrap
 COPY --from=sbxtools /opt/pnpm-exe/pnpm /opt/sbxroot/usr/local/bin/pnpm
 COPY apps/runtime-host/sandbox/forwarder.ts apps/runtime-host/sandbox/prep-runner.ts apps/runtime-host/sandbox/wsops.ts /opt/sbxroot/opt/guling/
+# 规格 041：入库脚本、视图库与读文件脚本，以及它们只读使用的 core 副本（与仓库同一份源文件，不经宿主进程）。
+COPY apps/runtime-host/sandbox/intake.ts apps/runtime-host/sandbox/view-registry.ts apps/runtime-host/sandbox/read-file.ts /opt/sbxroot/opt/guling/
+COPY packages/core/src/dsh-plugins/archive.ts packages/core/src/dsh-plugins/classify.ts packages/core/src/dsh-plugins/registry-view.ts /opt/sbxroot/opt/guling/core/dsh-plugins/
+COPY packages/core/src/market/display.ts /opt/sbxroot/opt/guling/core/market/
+COPY packages/core/src/egress-guard.ts /opt/sbxroot/opt/guling/core/
+COPY --from=sbxtools /opt/yaml /opt/sbxroot/opt/guling/core/node_modules/yaml
+COPY --from=sbxtools /opt/trivy/trivy /opt/sbxroot/opt/trivy/trivy
 RUN set -eu; R=/opt/sbxroot; \
   rm -rf "$R/app" "$R/var/lib/guling" "$R/data" "$R/etc/ssl/private"; \
   chmod 0755 "$R/usr/local/bin/pnpm"; \
   mkdir -p "$R/inst/dsh-home" "$R/inst/home" "$R/inst/agents-home" "$R/inst/launch" "$R/inst/profile" "$R/run/up" "$R/data/ws" "$R/ws" "$R/presets" "$R/roots/dsh-home" "$R/roots/agents-home"; \
-  chmod 0644 "$R/opt/guling/forwarder.ts" "$R/opt/guling/prep-runner.ts" "$R/opt/guling/wsops.ts"; \
+  chmod 0644 "$R/opt/guling/forwarder.ts" "$R/opt/guling/prep-runner.ts" "$R/opt/guling/wsops.ts" "$R/opt/guling/intake.ts" "$R/opt/guling/view-registry.ts" "$R/opt/guling/read-file.ts"; \
+  chmod -R a+rX,go-w "$R/opt/guling/core" "$R/opt/trivy"; chmod 0755 "$R/opt/trivy/trivy"; mkdir -p "$R/in" "$R/vulndb"; \
   find "$R" -xdev \( -perm -4000 -o -perm -2000 \) -type f -exec chmod ug-s {} +; \
   test -z "$(find "$R" -xdev -perm /6000 -type f)"; \
   test ! -e "$R/app" && test ! -e "$R/usr/local/bin/runsc" && test ! -e "$R/usr/local/bin/gvisor-bin"; \
@@ -106,7 +129,7 @@ RUN node -e "const l=require('/opt/gvisor.lock.json');const b=require('/opt/gvis
 # nothing else). kernel-dsh's runtime-images test compares them with the dialect.
 ENV HOST_CLASS=personal \
     SANDBOX_ROOTFS=/opt/sbxroot \
-    PREP_SHAPE='{"profileDir":"profiles/acp","entries":[{"name":"package.json","kind":"file"},{"name":"cordis.patch.yml","kind":"file"},{"name":"pnpm-lock.yaml","kind":"file"},{"name":"pnpm-workspace.yaml","kind":"file"},{"name":"node_modules","kind":"dir"}],"homePatch":"cordis.patch.yml","add":["plugin","--profile","acp","add","{pkg}","--registry=http://127.0.0.1:18082/","--ignore-scripts"],"bootstrap":["--profile","acp","--dump-config"],"verify":["--profile","acp","{patches}","--dump-config"],"patchFlag":"--patch","extraEnv":["npm_config_update_notifier"]}' \
+    PREP_SHAPE='{"profileDir":"profiles/acp","entries":[{"name":"package.json","kind":"file"},{"name":"cordis.patch.yml","kind":"file"},{"name":"pnpm-lock.yaml","kind":"file"},{"name":"pnpm-workspace.yaml","kind":"file"},{"name":"node_modules","kind":"dir"}],"homePatch":"cordis.patch.yml","add":["plugin","--profile","acp","add","{pkg}","--registry=http://127.0.0.1:18082/","--ignore-scripts"],"bootstrap":["--profile","acp","--dump-config"],"verify":["--profile","acp","{patches}","--dump-config"],"patchFlag":"--patch","extraEnv":["npm_config_update_notifier"],"build":{"entry":"/usr/local/bin/pnpm","command":"rebuild","allowFlag":"--config.allowBuilds="}}' \
     WSOPS_SHAPE='{"quarantineNames":[".agents",".dsh","AGENTS.md",".guling-root",".npmrc",".pnpmfile.cjs",".yarnrc.yml",".envrc"],"projectSkillDirs":[{"path":[".agents","skills"]},{"path":[".dsh","skills"],"flatMarkdown":true},{"path":[".dsh","skills"]}],"dshHomeSkills":"skills","agentsHomeSkills":"skills"}'
 USER 0:0
 HEALTHCHECK --interval=5s --timeout=3s --retries=40 CMD ["node", "-e", "fetch('http://127.0.0.1:7070/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]

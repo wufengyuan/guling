@@ -8,6 +8,7 @@ import { checkAdrIndex, checkTrace } from './trace.ts';
 import { unclassifiedColumns } from './migrations.ts';
 import { missingTestRefs } from './test-refs.ts';
 import { dshPluginCommandOutsideDialects } from './dsh-internals.ts';
+import { archiveParsingOnHost, platformCallsOutsideAllowed } from './platform-functions.ts';
 import { loadMigrations, migrationsHash } from '@guling/db';
 import { parse as parseYaml } from 'yaml';
 
@@ -64,6 +65,17 @@ errors.push(...missingTestRefs(redteam.map((f) => ({ file: f.replace(root + '/',
 const sources = ['apps', 'packages', 'tools'].flatMap((d) => listFiles(resolve(root, d), ['.ts', '.tsx'])).filter((f) => !f.includes('/node_modules/') && !f.includes('/generated/'));
 for (const p of dshPluginCommandOutsideDialects(sources.map((f) => ({ file: f.replace(root + '/', ''), source: readFileSync(f, 'utf8') })))) {
   errors.push(`内核边界 ${p.file}:${p.line}：dsh plugin 命令只能写在 packages/kernel-dsh/src/dialects 中 → ${p.text}`);
+}
+
+// 8. Spec 041 (R122): platform definer functions only from the market repositories, intake worker and revocation module;
+// platform tables only in migrations.
+for (const p of platformCallsOutsideAllowed(sources.map((f) => ({ file: f.replace(root + '/', ''), source: readFileSync(f, 'utf8') })))) {
+  errors.push(`平台表边界 ${p.file}:${p.line}：${p.kind === 'function' ? '平台函数只能在市场仓储、入库与撤回模块中调用' : '平台表只能出现在迁移中'} → ${p.text}`);
+}
+
+// 9. Spec 041 AC5: the host side (server, runtime-host process and launcher) never unpacks an archive.
+for (const p of archiveParsingOnHost(sources.map((f) => ({ file: f.replace(root + '/', ''), source: readFileSync(f, 'utf8') })))) {
+  errors.push(`宿主侧不解包 ${p.file}:${p.line}：server 与 runtime-host 宿主代码不得使用归档解析函数 → ${p.text}`);
 }
 
 for (const e of errors) console.error(e);

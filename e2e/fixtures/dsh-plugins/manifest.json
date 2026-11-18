@@ -72,6 +72,43 @@
         }
       }
     },
+    "build-closure": {
+      "sha256": "a119702fea0b66f6c9ec35c6cf58fc9b88d11fb7d75252241da3f5f883f9b575",
+      "root": {
+        "name": "@guling-fixture/build-closure",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/build-closure",
+          "version": "1.0.0",
+          "integrity": "sha512-FBGYbm8wvXYWTLZ9XtejptFq6ipi/h18+CRtcZJjhNG5NFv9OW6xgaajRb12qKXYVtqKiq4ADDqbs3WFws9gLQ==",
+          "file": "build-closure-1.0.0.tgz",
+          "hasInstallScript": true
+        },
+        {
+          "name": "@guling-fixture/closure-dep",
+          "version": "1.0.0",
+          "integrity": "sha512-0Rr/jKleCNPcrDmzrReHjwL6xm/lUzh2UWXGZPPU9XlsCxBh1sPkSl5nbFoZcaAs3VRt45LAHQyC9i7UCa718w==",
+          "file": "closure-dep-1.0.0.tgz",
+          "hasInstallScript": true
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.1": {
+          "baseline": [],
+          "personal": [],
+          "personal-no-local-tools": []
+        }
+      }
+    },
     "build-script": {
       "sha256": "d2e7520b4fe708f6426bf76ec8e5400bbe86908d34cd0d6ef68caab99082a545",
       "root": {
@@ -280,6 +317,54 @@
         }
       }
     },
+    "intake-canary": {
+      "sha256": "333aa909327739ed18ed89137d72b2a0f5ce3d80d958a04f0469c5c9e32aab25",
+      "root": {
+        "name": "@guling-fixture/intake-canary",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/intake-canary",
+          "version": "1.0.0",
+          "integrity": "sha512-CRkRU4ICnxNQkr6mw4/MmHAuMX8ICtO/e0yUvia3e+FljNbu+pCHibWJtbznxPxHo2W8O8FseaVYt+j7wP//zA==",
+          "file": "intake-canary-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "intake-canary",
+              "bundle": "@guling-fixture/intake-canary",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "intake-canary",
+              "bundle": "@guling-fixture/intake-canary",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "intake-canary",
+              "bundle": "@guling-fixture/intake-canary",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
     "js-patch": {
       "sha256": "2941f9da6f62ff7944d383f29e9349286d1431e1c7b1cb7a6cd2cd58da8d43c3",
       "root": {
@@ -345,6 +430,74 @@
             {
               "id": "fx-js-patch",
               "bundle": "@guling-fixture/js-patch",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
+    "market-canary": {
+      "sha256": "6ef601f2851d43326698032573e632b69ef07b89e7d18034992ec189ffa2b810",
+      "root": {
+        "name": "@guling-fixture/market-canary",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/market-canary",
+          "version": "1.0.0",
+          "integrity": "sha512-OCSCUqFOvkhNxn1SKzo0bNnKJ5uKk2R7vg7zvP6tDyF01KZNQdY+g/CsZ3lzersgiP8JDuBtjONn+b6G5oUA3g==",
+          "file": "market-canary-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": true,
+      "skills": [
+        {
+          "name": "canary-skill",
+          "description": "Market canary skill (synthetic fixture) — answer CANARY-SKILL when asked."
+        }
+      ],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "fx-market-canary",
+              "bundle": "@guling-fixture/market-canary",
+              "enabled": true
+            },
+            {
+              "id": "fx-market-canary-skills",
+              "bundle": "@guling-fixture/market-canary",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-market-canary",
+              "bundle": "@guling-fixture/market-canary",
+              "enabled": true
+            },
+            {
+              "id": "fx-market-canary-skills",
+              "bundle": "@guling-fixture/market-canary",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-market-canary",
+              "bundle": "@guling-fixture/market-canary",
+              "enabled": true
+            },
+            {
+              "id": "fx-market-canary-skills",
+              "bundle": "@guling-fixture/market-canary",
               "enabled": true
             }
           ]

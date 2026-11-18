@@ -40,6 +40,28 @@ export class PgPkgViewAuth {
   }
 }
 
+/**
+ * Spec 041 AC17: the package source's database archive store, only through `pkgsrc_archive_index` / `pkgsrc_archive_chunk`
+ * (guling_pkgsrc). The database derives the tenant and the authorised view from the preparation record; the caller's
+ * context only selects the record, and the returned tenant must equal the context's (else the caller refuses).
+ */
+export class PgPkgArchiveSource {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async index(instanceId: string, hostId: string, generation: number, sha256: string): Promise<{ tenantId: string; visible: boolean; packages: unknown; archiveBytes: number | null } | undefined> {
+    const { rows } = await this.db.platformQuery<{ tenant_id: string; visible: boolean; packages: unknown; archive_bytes: number | null }>('select tenant_id, visible, packages, archive_bytes from pkgsrc_archive_index($1, $2, $3, $4)', [instanceId, hostId, generation, sha256]);
+    const r = rows[0];
+    return r && { tenantId: r.tenant_id, visible: r.visible, packages: r.packages, archiveBytes: r.archive_bytes };
+  }
+  async chunk(instanceId: string, hostId: string, generation: number, sha256: string, seq: number): Promise<{ tenantId: string; data: Buffer } | undefined> {
+    const { rows } = await this.db.platformQuery<{ tenant_id: string; data: Buffer }>('select tenant_id, data from pkgsrc_archive_chunk($1, $2, $3, $4, $5)', [instanceId, hostId, generation, sha256, seq]);
+    const r = rows[0];
+    return r && { tenantId: r.tenant_id, data: r.data };
+  }
+}
+
 // ── PersonalStore (spec 039 design 2, 3.6) ──────────────────────────────────────────────────────────────────────────
 
 const LIVE = `('starting', 'ready', 'draining')`;

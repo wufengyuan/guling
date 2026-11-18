@@ -11,7 +11,7 @@ import { writeKeycloakRealm } from './keycloak-realm.ts';
  */
 // RUNTIME_HOST_SECRET_NP: the non-production runtime host (spec 038 design 8), different from RUNTIME_HOST_SECRET.
 // Spec 039: one secret per personal host (p1, p2, the red-team prt) and the Valkey `stamp` user's password.
-const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY', 'RUNTIME_HOST_SECRET_P1', 'RUNTIME_HOST_SECRET_P2', 'RUNTIME_HOST_SECRET_PRT', 'VALKEY_STAMP_PASSWORD', 'VALKEY_PKGSTAMP_PASSWORD', 'PG_PKGSRC_PASSWORD'] as const;
+const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY', 'RUNTIME_HOST_SECRET_P1', 'RUNTIME_HOST_SECRET_P2', 'RUNTIME_HOST_SECRET_PRT', 'VALKEY_STAMP_PASSWORD', 'VALKEY_PKGSTAMP_PASSWORD', 'PG_PKGSRC_PASSWORD', 'RUNTIME_HOST_SECRET_PI', 'MARKET_PATH_HMAC_KEY'] as const;
 export const RETIRED_ENV_KEYS = ['PG_APP_PASSWORD', 'MODEL_TOKEN_KEY', 'BAO_ROOT_TOKEN', 'GULING_TOKEN_SECRET'] as const;
 
 /** Spec 016: 64 hex characters each, generated once into .env and never overwritten. */
@@ -112,6 +112,8 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     runtime_host_secret_p1: env.RUNTIME_HOST_SECRET_P1!,
     runtime_host_secret_p2: env.RUNTIME_HOST_SECRET_P2!,
     runtime_host_secret_prt: env.RUNTIME_HOST_SECRET_PRT!,
+    // Spec 041: the intake host's own secret (the path HMAC key goes only to OpenBao, platform/server/market-path-hmac).
+    runtime_host_secret_pi: env.RUNTIME_HOST_SECRET_PI!,
     valkey_stamp_password: env.VALKEY_STAMP_PASSWORD!,
     // Spec 040 design 5.1: the package source's own Valkey user and database role (development form; the role's password is
     // set from a SCRAM verifier by stack:up after the migrations).

@@ -10,6 +10,7 @@
   "dependencies": {
     "@guling/core": "workspace:*",
     "@guling/kernel-dsh": "workspace:*",
-    "@guling/kernel-port": "workspace:*"
+    "@guling/kernel-port": "workspace:*",
+    "@guling/plugin-archive": "workspace:*"
   }
 }

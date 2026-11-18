@@ -1,5 +1,5 @@
 // Effective plugin set of a personal key (spec 040 design 3.1). 9.2: the fixture plugin set (development and tests only,
-// AC20); 9.3 implements the install table behind the same port. A source error is never an empty set (AC13).
+// AC20); 9.3 implements the install table behind the same port (`market/installs.ts`; `NoPlugins` removed). A source error is never an empty set (AC13).
 import { createHash } from 'node:crypto';
 import type { CompositionPolicy, KernelRow } from '@guling/kernel-port';
 import { DomainError } from '../errors.ts';
@@ -16,6 +16,12 @@ export interface PluginArchiveRef {
   packages: { name: string; version: string; integrity: string; hasInstallScript: boolean }[];
   /** Per kernel version and policy: rows the archive adds or changes (reference preparation). */
   referenceRows: Record<string, Partial<Record<CompositionPolicy, KernelRow[]>> & { prepareFails?: boolean }>;
+  /** Market versions (spec 041 AC15): the compatible kernel versions; undefined is incompatible except for fixtures. */
+  kernelVersions?: string[];
+  /** A development fixture (spec 040 AC20); written onto the preparation record as `fixture: true`. */
+  fixture?: boolean;
+  /** Market origin (spec 041), for `me/plugins` and logs. */
+  origin?: { source: 'platform' | 'tenant'; entryId: string; versionId: string; scope: 'tenant' | 'space' | 'member' };
 }
 
 export interface EffectivePluginSetSource {
@@ -24,13 +30,6 @@ export interface EffectivePluginSetSource {
 }
 
 export const pluginSetUnavailable = (cause?: unknown) => new DomainError('unavailable', '插件集暂不可用，请联系管理员', { publicCode: 'plugin-set-unavailable', cause });
-
-/** Production default: no plugins until 9.3. */
-export class NoPlugins implements EffectivePluginSetSource {
-  async resolve(): Promise<PluginArchiveRef[]> {
-    return [];
-  }
-}
 
 export interface FixtureAssignment {
   tenantId: string;
@@ -93,7 +92,7 @@ export class FixturePluginSet implements EffectivePluginSetSource {
     }
     return [...names].toSorted().map((label) => {
       const { profiles: _p, ...ref } = manifest.fixtures[label]!;
-      return { ...ref, label };
+      return { ...ref, label, fixture: true };
     }).toSorted((x, y) => x.sha256.localeCompare(y.sha256));
   }
 }

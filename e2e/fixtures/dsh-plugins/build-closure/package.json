@@ -1,0 +1,12 @@
+{
+  "name": "@guling-fixture/build-closure",
+  "version": "1.0.0",
+  "description": "Synthetic fixture (spec 041 AC13): a postinstall build script whose dependency is not in any public registry record (build-closure-unverifiable).",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json" },
+  "files": ["cordis.patch.yml", "build.cjs"],
+  "scripts": { "postinstall": "node build.cjs" },
+  "dependencies": { "@guling-fixture/closure-dep": "1.0.0" },
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

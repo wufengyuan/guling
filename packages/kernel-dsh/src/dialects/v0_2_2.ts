@@ -1,4 +1,4 @@
-import type { HarnessEvent, InstanceComposition, KernelProfile } from '@guling/kernel-port';
+import { MAX_BUILD_PACKAGES, type HarnessEvent, type InstanceComposition, type KernelProfile } from '@guling/kernel-port';
 import { parseDumpConfig } from '../dump-config.ts';
 import { BASE_ROWS_V0_2_2 } from './base-rows-v0_2_2.ts';
 import { redact, redactText } from '../redact.ts';
@@ -225,6 +225,8 @@ export const v0_2_2: DshDialect = {
   personalStateDirs: ['dsh-home', 'home', 'agents-home'],
   personalLayer: personalLayerFor(PERSONAL_ROWS, PERSONAL_DISABLED_ROWS, LOCAL_TOOL_ROWS),
   profilePreparation: {
+    // pnpm's update notifier would try the network at the end of every command.
+    prepEnv: { npm_config_update_notifier: 'false' },
     // ADR-0045 / PX-E4: only `add`, pinned registry, never lifecycle scripts. The launcher re-checks this exact shape.
     addArgs: (spec, registryUrl) => {
       if (!PKG_SPEC.test(spec) || !REGISTRY.test(registryUrl)) throw new Error('profile preparation: package spec or registry not allowed');
@@ -234,6 +236,18 @@ export const v0_2_2: DshDialect = {
     // pnpm-workspace.yaml, plus cordis.yml which DSH rewrites at every start).
     bootstrapArgs: ['--profile', 'acp', '--dump-config'],
     verifyArgs: (patchPaths) => ['--profile', 'acp', ...patchPaths.flatMap((p) => ['--patch', p]), '--dump-config'],
+    // Spec 041 T001 E2: pnpm 12.11.2 builds exactly the allowed name@version keys given on the command line (the HOME
+    // config key is ignored there); a listed package with a script that is not allowed fails the command. Run in the
+    // profile directory (DSH's `nodeLinker: hoisted`); never `--config.dangerously-allow-all-builds`.
+    buildEntry: '/usr/local/bin/pnpm',
+    buildArgs: (packages) => {
+      if (packages.length === 0 || packages.length > MAX_BUILD_PACKAGES) throw new Error('profile build: 1–32 packages');
+      const specs = [...new Set(packages.map((p) => `${p.name}@${p.version}`))].toSorted();
+      if (specs.some((s) => !PKG_SPEC.test(s))) throw new Error('profile build: package not allowed');
+      const names = [...new Set(packages.map((p) => p.name))].toSorted();
+      return ['rebuild', ...names, `--config.allowBuilds=${JSON.stringify(Object.fromEntries(specs.map((s) => [s, true])))}`];
+    },
+    engineIncompatible: /installation rejected: Plugin \S+ is incompatible with dsh \S+: requirements \{"engines\.dsh"/,
     layout: {
       profileDir: PROFILE_DIR,
       readOnlyEntries: [

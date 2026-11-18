@@ -4,11 +4,11 @@
 // (`personalOciSpec`). It never creates, chowns, chmods or recursively deletes anything inside a directory the host
 // process can write (`up/`), and resolves every path it creates level by level with lstat.
 import type { ChildProcess } from 'node:child_process';
-import { lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Socket } from 'node:net';
-import { auxiliaryOciSpec, expectedPersonalCgroup, personalOciSpec, PREP_RUNNER_PATH, SANDBOX_NODE, WSOPS_PATH, workspacePath, type AuxiliaryKind, type HostForm, type KernelChecks } from '@guling/gvisor';
-import { ALLOWED_DATA_DIRS, ALLOWED_LAUNCH_DIRS, LauncherError, type CreateParams, type InstanceStat, type LauncherEvent, type LauncherHealth, type LauncherRequest, type LauncherResponse, type PrepAllocation, type PrepExec, type ProfileMountParams } from '../launcher-protocol.ts';
+import { AUX_SUFFIX, auxiliaryOciSpec, expectedPersonalCgroup, INTAKE_CORE_DIR, INTAKE_PATH, personalOciSpec, PREP_RUNNER_PATH, READ_FILE_PATH, SANDBOX_NODE, TRIVY_PATH, VIEW_REGISTRY_PATH, WSOPS_PATH, workspacePath, type AuxiliaryKind, type HostForm, type KernelChecks } from '@guling/gvisor';
+import { ALLOWED_DATA_DIRS, ALLOWED_LAUNCH_DIRS, LauncherError, type BuildPackage, type CreateParams, type InstanceStat, type IntakeVerify, type LauncherEvent, type LauncherHealth, type LauncherRequest, type LauncherResponse, type PrepAllocation, type PrepExec, type ProfileMountParams } from '../launcher-protocol.ts';
 import { safeRemove } from './fsops.ts';
 import { ensureDirChain, instructionTarget } from './paths.ts';
 
@@ -78,6 +78,14 @@ export interface LauncherConfig {
   workspaceOpsMax?: number;
   /** Verify hard limit (60 s). */
   verifyTimeoutMs?: number;
+  /** Spec 041: `intake` hosts accept only intake jobs (never instances); `personal` (default) the reverse. */
+  hostClass?: 'personal' | 'intake';
+  /** Spec 041: the read-only vulnerability database directory of an intake host (INTAKE_VULNDB_DIR). */
+  vulndbDir?: string;
+  /** Spec 041: concurrent intake jobs per host (2). */
+  intakeJobsMax?: number;
+  /** Spec 041: the intake archive limit (MARKET_ARCHIVE_MAX_BYTES, only lower than 64 MiB). */
+  archiveMaxBytes?: number;
 }
 
 /** Fixed command shapes (spec 040 design 4.2). `{pkg}` is the one variable argument of `add`; `{patches}` the patch pairs. */
@@ -91,6 +99,26 @@ export interface PrepShape {
   patchFlag: string;
   /** Environment keys the preparation sandbox may get (besides the plan's launch env). */
   extraEnv: string[];
+  /**
+   * Spec 041 T001 E2: the approved-build command — the package manager entry, its fixed first argument and the flag that
+   * carries the per-package allowlist (from the dialect through the image's PREP_SHAPE; the launcher spells none of it).
+   */
+  build?: { entry: string; command: string; allowFlag: string };
+}
+
+/**
+ * Spec 041 AC13: the build argv is exactly `<command> <names…> <allowFlag><{"name@version": true, …}>` for the approved
+ * packages (names and keys sorted and unique); anything else is refused.
+ */
+export function checkBuildExec(exec: PrepExec, shape: PrepShape, packages: readonly BuildPackage[]): void {
+  const b = shape.build;
+  if (b === undefined) throw bad('build');
+  if (exec.entry !== b.entry) throw bad('build entry');
+  const specs = [...new Set(packages.map((p) => `${p.name}@${p.version}`))].toSorted();
+  if (specs.some((s) => !PKG_SPEC.test(s))) throw bad('build package');
+  const names = [...new Set(packages.map((p) => p.name))].toSorted();
+  const want = [b.command, ...names, `${b.allowFlag}${JSON.stringify(Object.fromEntries(specs.map((s) => [s, true])))}`];
+  if (exec.args.length !== want.length || exec.args.some((x, i) => x !== want[i])) throw bad('build arguments');
 }
 
 const PKG_SPEC = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*@\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
@@ -132,7 +160,11 @@ interface Inst {
   preparedGen?: number;
   /** Prepared (exit 0) but not yet verified: start-eligible only after a verify of it exits 0 (security review L3). */
   unverifiedGen?: number;
+  /** Spec 041: the pnpm settings the generation was set up with (rewritten as constants after a build). */
+  pnpmRc?: Record<string, number>;
 }
+
+const INTAKE_REASON = /^[a-z][a-z0-9-]{1,48}$/;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const exists = (p: string) => {
@@ -210,7 +242,23 @@ export class Launcher {
   }
 
   private async dispatch(req: LauncherRequest): Promise<unknown> {
+    const intakeOp = req.op.startsWith('intake-');
+    // Spec 041 AC5: an intake host runs no instance, a personal host no intake job.
+    if ((this.cfg.hostClass ?? 'personal') === 'intake' && !intakeOp && !['health', 'stats', 'list', 'residue'].includes(req.op)) throw new LauncherError('intake-host', 'intake host: no instance operations');
+    if ((this.cfg.hostClass ?? 'personal') !== 'intake' && intakeOp) throw new LauncherError('not-found', 'not an intake host');
     switch (req.op) {
+      case 'build':
+        return this.serial(req.id, () => this.build(req.id, req.generation, req.exec, req.packages));
+      case 'intake-scan':
+        return this.intakeScan(req.job, Buffer.from(req.archiveBase64, 'base64'), req.formats, Buffer.from(req.pathHmacKeyBase64, 'base64'));
+      case 'intake-vuln':
+        return this.intakeVuln(req.job, req.sbom);
+      case 'intake-reference':
+        return this.intakeReference(req.job, req.runs, req.env, req.verify);
+      case 'intake-read-file':
+        return this.intakeReadFile(req.job, Buffer.from(req.archiveBase64, 'base64'), req.package, req.path);
+      case 'intake-done':
+        return this.intakeDone(req.job);
       case 'create':
         return this.serial(req.params.id, () => this.create(req.params));
       case 'start':
@@ -278,7 +326,7 @@ export class Launcher {
   }
 
   private auxId(id: string, kind: AuxiliaryKind): string {
-    const aux = `${id}-${kind[0]}x`;
+    const aux = `${id}-${AUX_SUFFIX[kind]}`;
     if (aux.length > 63) throw new LauncherError('launch-invalid', 'instance id too long for auxiliary sandboxes');
     return aux;
   }
@@ -383,6 +431,7 @@ export class Launcher {
     await this.cfg.sys.fsops('mkdirs', join(data, 'prep'), `g${generation}`, SANDBOX_UID);
     await this.cfg.sys.fsops('mkdirs', join(data, 'prep', `g${generation}`), 'dsh-home,home,agents-home', SANDBOX_UID);
     await this.cfg.sys.fsops('pnpmrc', join(data, 'prep', `g${generation}`, 'home'), JSON.stringify(pnpmRc), SANDBOX_UID);
+    inst.pnpmRc = { ...pnpmRc };
     // The host process opens pkg.sock here (its own `upp/`, same rules as `up/`).
     this.prepareUp(this.dir(id), 'upp');
     if (inst.preparedGen === generation) inst.preparedGen = undefined;
@@ -475,6 +524,263 @@ export class Launcher {
       await this.cfg.sys.fsops('safe-rm', vroot, undefined, SANDBOX_UID).catch(() => undefined);
       safeRemove(vprofile);
     }
+  }
+
+  /**
+   * Spec 041 AC13: approved dependency builds of a freshly prepared, not yet verified generation. A new sandbox with only
+   * the generation's homes (no `upp/`, no socket, no network, no secret), the exact build shape, 300 s. Afterwards the
+   * launcher rewrites its own pnpm settings of the generation with constants (never reading what is there).
+   */
+  async build(id: string, generation: number, exec: PrepExec, packages: BuildPackage[]): Promise<{ ms: number }> {
+    const inst = this.stoppedInstance(id);
+    if (generation === inst.mountedGen) throw new LauncherError('generation-mounted', 'generation is mounted');
+    if (generation !== inst.unverifiedGen) throw new LauncherError('generation-not-prepared', 'build only between prepare and verify');
+    const shape = this.shape();
+    checkBuildExec(exec, shape, packages);
+    const gen = join(this.dir(id), 'data', 'prep', `g${generation}`);
+    if (!exists(gen)) throw new LauncherError('generation-missing', 'prepare first');
+    const env: Record<string, string> = { ...inst.prepEnv };
+    const spec = auxiliaryOciSpec({
+      id: this.auxId(id, 'build'), kind: 'build', rootfs: this.cfg.rootfs,
+      homes: (['dsh-home', 'home', 'agents-home'] as const).map((name) => ({ name, source: join(gen, name) })),
+      env, args: [exec.entry, ...exec.args], cwd: `/inst/dsh-home/${shape.profileDir}`,
+    });
+    const t0 = Date.now();
+    let ok = false;
+    try {
+      const r = await this.runAuxSandbox(id, 'build', spec, 300_000, 64 * 1024);
+      ok = !r.timedOut && r.code === 0;
+    } finally {
+      // The launcher's own file of the generation, rewritten from constants whatever the build did to it.
+      await this.cfg.sys.fsops('safe-rm', join(gen, 'home', '.config'), undefined, SANDBOX_UID);
+      await this.cfg.sys.fsops('pnpmrc', join(gen, 'home'), JSON.stringify(inst.pnpmRc ?? {}), SANDBOX_UID);
+    }
+    const ms = Date.now() - t0;
+    this.cfg.log({ event: 'launcher.built', inst: id, generation, ok, ms, packages: packages.length });
+    if (!ok) {
+      inst.unverifiedGen = undefined;
+      throw new LauncherError('build-failed', 'build failed');
+    }
+    return { ms };
+  }
+
+  // ── Spec 041: intake jobs (HOST_CLASS=intake) ─────────────────────────────────────────────────────────────────────
+
+  private readonly jobs = new Set<string>();
+
+  private jobsRoot(): string {
+    return ensureDirChain(this.cfg.root, ['i'], 0o711);
+  }
+
+  /** A new job directory with its read-only inputs (archive, formats, key); at most `intakeJobsMax` jobs at a time. */
+  private openJob(job: string, inputs: Record<string, Buffer | string>): string {
+    if (this.jobs.has(job)) throw new LauncherError('exists', 'job exists');
+    if (this.jobs.size >= (this.cfg.intakeJobsMax ?? 2)) throw new LauncherError('intake-busy', 'intake host busy');
+    this.jobs.add(job);
+    const root = this.jobsRoot();
+    safeRemove(join(root, job));
+    const input = ensureDirChain(root, [job, 'in'], 0o755);
+    for (const [name, data] of Object.entries(inputs)) writeFileSync(join(input, name), data, { mode: 0o444, flag: 'wx' });
+    return join(root, job);
+  }
+
+  private jobDir(job: string): string {
+    const d = join(this.jobsRoot(), job);
+    if (!this.jobs.has(job) || !exists(d)) throw new LauncherError('not-found', 'no such job');
+    return d;
+  }
+
+  /** Only a reason code ever leaves an intake sandbox's failure (no output text). */
+  private intakeFailure(r: { code: number | null; stdout: Buffer; timedOut: boolean; overflow?: boolean }): LauncherError {
+    if (r.timedOut) return new LauncherError('intake-failed', 'intake-timeout');
+    if (r.overflow === true) return new LauncherError('intake-failed', 'intake-report-invalid');
+    const line = r.stdout.toString('utf8').trim();
+    return new LauncherError('intake-failed', INTAKE_REASON.test(line) && line.length < 50 ? line : 'intake-crash');
+  }
+
+  async intakeScan(job: string, archive: Buffer, formats: unknown[], key: Buffer): Promise<{ report: unknown }> {
+    if (archive.length > (this.cfg.archiveMaxBytes ?? 67_108_864)) throw new LauncherError('intake-failed', 'archive-too-large');
+    if (key.length < 32) throw bad('path key');
+    const dir = this.openJob(job, { archive, 'formats.json': JSON.stringify(formats), 'path-hmac.key': key });
+    const spec = auxiliaryOciSpec({
+      id: this.auxId(job, 'intake-scan'), kind: 'intake-scan', rootfs: this.cfg.rootfs,
+      readOnly: [{ source: join(dir, 'in'), destination: '/in' }],
+      env: { GULING_INTAKE_DIR: '/in', GULING_CORE_DIR: INTAKE_CORE_DIR, MARKET_ARCHIVE_MAX_BYTES: String(this.cfg.archiveMaxBytes ?? 67_108_864) },
+      args: [SANDBOX_NODE, INTAKE_PATH], cwd: '/',
+    });
+    const r = await this.runAuxSandbox(job, 'intake-scan', spec, 120_000, 8 * 1024 * 1024);
+    if (r.timedOut || r.code !== 0 || r.overflow === true) throw this.intakeFailure(r);
+    try {
+      return { report: JSON.parse(r.stdout.toString('utf8')) as unknown };
+    } catch {
+      throw new LauncherError('intake-failed', 'intake-report-invalid');
+    }
+  }
+
+  private vulndbDigest: { key: string; sha256: string } | undefined;
+  /**
+   * Security review L1: SHA-256 of the mounted trivy.db, computed inside a no-network sandbox over the read-only database
+   * (the launcher never reads file contents) and cached by size and mtime (lstat). The server compares it with the import
+   * record of the database the intake is meant to use.
+   */
+  private async vulndbSha256(job: string): Promise<string> {
+    const st = lstatSync(join(this.cfg.vulndbDir!, 'db', 'trivy.db'));
+    const key = `${st.size}:${st.mtimeMs}`;
+    if (this.vulndbDigest?.key === key) return this.vulndbDigest.sha256;
+    const spec = auxiliaryOciSpec({
+      id: this.auxId(job, 'intake-vuln'), kind: 'intake-vuln', rootfs: this.cfg.rootfs,
+      readOnly: [{ source: this.cfg.vulndbDir!, destination: '/vulndb' }],
+      env: { HOME: '/tmp', TMPDIR: '/tmp' },
+      args: [SANDBOX_NODE, '-e', "const h=require('crypto').createHash('sha256');require('fs')['createRead'+'Stream']('/vulndb/db/trivy.db').on('data',(c)=>h.update(c)).on('end',()=>process.stdout.write(h.digest('hex'))).on('error',()=>process.exit(1))"], cwd: '/tmp',
+    });
+    const r = await this.runAuxSandbox(job, 'intake-vuln', spec, 120_000, 1024);
+    const out = r.stdout.toString('utf8').trim();
+    if (r.timedOut || r.code !== 0 || !/^[0-9a-f]{64}$/.test(out)) throw new LauncherError('intake-failed', 'vulndb-unavailable');
+    this.vulndbDigest = { key, sha256: out };
+    return out;
+  }
+
+  /** Trivy on the SBOM only: the archive is not mounted; the database read-only; no network. */
+  async intakeVuln(job: string, sbom: Record<string, unknown>): Promise<{ result: unknown; vulndbSha256: string }> {
+    const dir = this.jobDir(job);
+    if (this.cfg.vulndbDir === undefined) throw new LauncherError('intake-failed', 'vulndb-unavailable');
+    // A directory of its own holding only the SBOM (the archive's `in/` is never mounted here).
+    safeRemove(join(dir, 'vin'));
+    const vulndbSha256 = await this.vulndbSha256(job);
+    const vin = ensureDirChain(dir, ['vin'], 0o755);
+    writeFileSync(join(vin, 'sbom.json'), JSON.stringify(sbom), { mode: 0o444, flag: 'wx' });
+    const spec = auxiliaryOciSpec({
+      id: this.auxId(job, 'intake-vuln'), kind: 'intake-vuln', rootfs: this.cfg.rootfs,
+      readOnly: [{ source: vin, destination: '/in' }, { source: this.cfg.vulndbDir, destination: '/vulndb' }],
+      env: { HOME: '/tmp', TMPDIR: '/tmp' },
+      args: [TRIVY_PATH, 'sbom', '--offline-scan', '--skip-db-update', '--cache-dir', '/vulndb', '--format', 'json', '--quiet', '/in/sbom.json'], cwd: '/tmp',
+    });
+    const r = await this.runAuxSandbox(job, 'intake-vuln', spec, 120_000, 8 * 1024 * 1024);
+    if (r.timedOut || r.code !== 0 || r.overflow === true) throw new LauncherError('intake-failed', r.timedOut ? 'intake-timeout' : 'vuln-scan-failed');
+    try {
+      return { result: JSON.parse(r.stdout.toString('utf8')) as unknown, vulndbSha256 };
+    } catch {
+      throw new LauncherError('intake-failed', 'vuln-scan-failed');
+    }
+  }
+
+  /**
+   * Reference preparation (AC11): a job-local profile, the loopback view registry over this archive only (no network,
+   * no socket), the exact bootstrap / add shapes; then one verify sandbox per policy over the read-only profile entries.
+   * The add's output tail is returned only for the dialect's engine-incompatibility check (never a decision basis).
+   */
+  async intakeReference(job: string, runs: PrepExec[], env: Record<string, string>, verify: IntakeVerify[]): Promise<{ code: number; tail: string; verify: { policy: string; code: number; stdout: string }[] }> {
+    const dir = this.jobDir(job);
+    const shape = this.shape();
+    for (const r of runs) checkPrepRun(r, shape, this.cfg.policy);
+    this.checkPrepEnv(env);
+    // The job's profile directory belongs to the sandbox user (like an instance's data); the inputs in `in/` stay root's.
+    safeRemove(join(dir, 'prep'));
+    const prep = ensureDirChain(dir, ['prep'], 0o700);
+    this.cfg.sys.chownDir(prep, SANDBOX_UID, 0o700);
+    await this.cfg.sys.fsops('mkdirs', prep, 'dsh-home,home,agents-home', SANDBOX_UID);
+    await this.cfg.sys.fsops('pnpmrc', join(prep, 'home'), JSON.stringify({ fetchRetries: 0, fetchTimeout: 30_000 }), SANDBOX_UID);
+    const node = this.cfg.policy.allowedCommands[0] ?? SANDBOX_NODE;
+    // Security review L3: an input directory of its own with only the archive (no path HMAC key, no formats).
+    safeRemove(join(dir, 'rin'));
+    const rin = ensureDirChain(dir, ['rin'], 0o755);
+    linkSync(join(dir, 'in', 'archive'), join(rin, 'archive'));
+    const spec = auxiliaryOciSpec({
+      id: this.auxId(job, 'intake-reference'), kind: 'intake-reference', rootfs: this.cfg.rootfs,
+      homes: (['dsh-home', 'home', 'agents-home'] as const).map((name) => ({ name, source: join(prep, name) })),
+      readOnly: [{ source: rin, destination: '/in' }],
+      env: { ...env, GULING_VIEW_REGISTRY: VIEW_REGISTRY_PATH, GULING_INTAKE_DIR: '/in', GULING_CORE_DIR: INTAKE_CORE_DIR, GULING_PREP: JSON.stringify({ runs: runs.map((r) => ({ entry: node, args: [r.entry, ...r.args].map((a) => a.split(INSTANCE_ROOT_TOKEN).join('/inst')) })) }) },
+      args: [SANDBOX_NODE, PREP_RUNNER_PATH], cwd: '/inst/home',
+    });
+    const r = await this.runAuxSandbox(job, 'intake-reference', spec, runs.length * 120_000 + 30_000, 64 * 1024);
+    const code = r.timedOut ? 124 : (r.code ?? 1);
+    let tail = '';
+    try {
+      const rep = JSON.parse(r.stdout.toString('utf8')) as { report?: { tail?: unknown }[] };
+      tail = rep.report?.map((x) => String(x.tail ?? '')).join('\n').slice(-4096) ?? '';
+    } catch {
+      tail = '';
+    }
+    const results: { policy: string; code: number; stdout: string }[] = [];
+    if (code === 0) {
+      for (const [n, v] of verify.entries()) {
+        checkVerifyExec(v.exec, shape, v.profileFiles, this.cfg.policy);
+        results.push({ policy: v.policy, ...(await this.intakeVerify(job, dir, n, v, env)) });
+      }
+    }
+    return { code, tail, verify: results };
+  }
+
+  private async intakeVerify(job: string, dir: string, n: number, v: IntakeVerify, env: Record<string, string>): Promise<{ code: number; stdout: string }> {
+    const shape = this.shape();
+    const pd = join(dir, 'prep', 'dsh-home', ...shape.profileDir.split('/'));
+    const fixed = ensureDirChain(dir, ['fixed'], 0o755);
+    if (!exists(join(fixed, 'empty-file'))) writeFileSync(join(fixed, 'empty-file'), '', { mode: 0o444, flag: 'wx' });
+    if (!exists(join(fixed, 'empty-patch.yml'))) writeFileSync(join(fixed, 'empty-patch.yml'), '[]\n', { mode: 0o444, flag: 'wx' });
+    ensureDirChain(dir, ['fixed', 'empty-dir'], 0o555);
+    const sources = v.profile.entries.map((e) => {
+      let st;
+      try {
+        st = lstatSync(join(pd, e.name));
+      } catch {
+        st = undefined;
+      }
+      if (st === undefined) return { name: e.name, source: e.kind === 'dir' ? join(fixed, 'empty-dir') : join(fixed, 'empty-file') };
+      if (st.isSymbolicLink() || (e.kind === 'dir' ? !st.isDirectory() : !st.isFile())) throw new LauncherError('intake-failed', 'reference-failed');
+      return { name: e.name, source: join(pd, e.name) };
+    });
+    safeRemove(join(dir, `v${n}`));
+    const vroot = ensureDirChain(dir, [`v${n}`], 0o700);
+    this.cfg.sys.chownDir(vroot, SANDBOX_UID, 0o700);
+    await this.cfg.sys.fsops('mkdirs', vroot, 'dsh-home,home,agents-home', SANDBOX_UID);
+    await this.cfg.sys.fsops('placeholders', join(vroot, 'dsh-home'), JSON.stringify({ profileDir: shape.profileDir, entries: shape.entries, homePatch: shape.homePatch }), SANDBOX_UID);
+    const files = ensureDirChain(dir, [`p${n}`], 0o755);
+    for (const f of v.profileFiles) writeFileSync(join(files, f.name), f.content, { mode: 0o444, flag: 'wx' });
+    const launch = ensureDirChain(dir, ['launch'], 0o755);
+    const target = `/inst/dsh-home/${shape.profileDir}`;
+    const spec = auxiliaryOciSpec({
+      id: this.auxId(job, 'intake-reference'), kind: 'intake-reference', rootfs: this.cfg.rootfs,
+      homes: (['dsh-home', 'home', 'agents-home'] as const).map((name) => ({ name, source: join(vroot, name) })),
+      readOnly: [...sources.map((s) => ({ source: s.source, destination: `${target}/${s.name}` })), { source: join(fixed, 'empty-patch.yml'), destination: `/inst/dsh-home/${shape.homePatch}` }, { source: files, destination: '/inst/profile' }, { source: launch, destination: '/inst/launch' }],
+      env, args: [SANDBOX_NODE, v.exec.entry, ...v.exec.args.map((a) => a.split(INSTANCE_ROOT_TOKEN).join('/inst'))], cwd: '/inst/launch',
+    });
+    const r = await this.runAuxSandbox(job, 'intake-reference', spec, this.cfg.verifyTimeoutMs ?? 60_000, 1024 * 1024);
+    return { code: r.timedOut ? 124 : (r.code ?? 1), stdout: r.code === 0 ? r.stdout.toString('utf8') : '' };
+  }
+
+  /** One file of an archive for review (≤ 1 MiB); a job of its own, deleted afterwards. */
+  async intakeReadFile(job: string, archive: Buffer, pkg: { name: string; version: string }, path: string): Promise<{ base64: string }> {
+    if (archive.length > (this.cfg.archiveMaxBytes ?? 67_108_864)) throw new LauncherError('intake-failed', 'archive-too-large');
+    const dir = this.openJob(job, { archive });
+    try {
+      const spec = auxiliaryOciSpec({
+        id: this.auxId(job, 'intake-read-file'), kind: 'intake-read-file', rootfs: this.cfg.rootfs,
+        readOnly: [{ source: join(dir, 'in'), destination: '/in' }],
+        env: { GULING_INTAKE_DIR: '/in', GULING_CORE_DIR: INTAKE_CORE_DIR, GULING_READ: JSON.stringify({ name: pkg.name, version: pkg.version, path }) },
+        args: [SANDBOX_NODE, READ_FILE_PATH], cwd: '/',
+      });
+      const r = await this.runAuxSandbox(job, 'intake-read-file', spec, 60_000, 1_500_000);
+      if (r.timedOut || r.code !== 0 || r.overflow === true) throw this.intakeFailure(r);
+      const b64 = r.stdout.toString('utf8').trim();
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || Buffer.from(b64, 'base64').length > 1024 * 1024) throw new LauncherError('intake-failed', 'intake-report-invalid');
+      return { base64: b64 };
+    } finally {
+      this.intakeDone(job);
+    }
+  }
+
+  /** The job directory goes, whole (never following links). */
+  intakeDone(job: string): undefined {
+    safeRemove(join(this.jobsRoot(), job));
+    this.jobs.delete(job);
+    return undefined;
+  }
+
+  /** Startup of an intake host: no job survives a restart. */
+  clearIntakeJobs(): void {
+    const root = this.jobsRoot();
+    for (const name of readdirSync(root)) safeRemove(join(root, name));
+    this.jobs.clear();
   }
 
   async rebuild(id: string): Promise<undefined> {

@@ -92,6 +92,10 @@ networks:
   runtime-dsh-prt-sup:
     internal: true
     ipam: { config: [{ subnet: 172.30.127.0/24, ip_range: 172.30.127.128/25 }] }
+  # 规格 041 第 8 节：入库宿主独占的内部网络（宿主 .20、server .10 只出站）；不加入 kernel-p* 与 app，没有任何上游。
+  kernel-pi:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.25.0/24, ip_range: 172.30.25.128/25 }] }
 
 # 文件挂载（/run/secrets），不出现在容器环境变量与 docker inspect 中；文件由 pnpm stack:up 生成。规格 019 之后只剩：所有者口令
 # （postgres 初始化与 migrate）、演示管理员口令、运行时主机密钥（runtime-dsh 不能访问 OpenBao）、公开的服务令牌公钥（连接器）、
@@ -113,6 +117,10 @@ secrets:
   relay_key_p2: { file: ./.generated/personal-tls/runtime-dsh-p2.key }
   relay_cert_prt: { file: ./.generated/personal-tls/runtime-dsh-prt.crt }
   relay_key_prt: { file: ./.generated/personal-tls/runtime-dsh-prt.key }
+  # 规格 041：入库宿主的宿主密钥与（启动器启动时读取、从不使用的）客户端证书（路径 HMAC 密钥经 OpenBao 只给 server）
+  runtime_host_secret_pi: { file: ./.generated/secrets/runtime_host_secret_pi }
+  relay_cert_pi: { file: ./.generated/personal-tls/runtime-dsh-pi.crt }
+  relay_key_pi: { file: ./.generated/personal-tls/runtime-dsh-pi.key }
   gateway_personal_cert: { file: ./.generated/personal-tls/model-gateway.crt }
   gateway_personal_key: { file: ./.generated/personal-tls/model-gateway.key }
   dp_personal_cert: { file: ./.generated/personal-tls/data-plane.crt }
@@ -169,6 +177,7 @@ volumes:
   workspaces: {} # /data/ws：server 读写，运行时只读（规格 003 AC5）
   baodata: {} # OpenBao raft 存储与 TLS 证书（规格 019）
   baoaudit: {} # OpenBao 审计设备（值以 HMAC 记录，保留 ≥ 186 天）
+  market-vulndb: {} # 规格 041：离线 Trivy 漏洞库（stack:up 从 MARKET_VULNDB_DIR 导入；入库宿主只读挂载）
 
 # 规格 038：插件运行容器（受信运行器 + 每次调用一个 runsc 沙箱）与外部监督进程的公共部分。不使用 Docker 级 runtime: runsc。
 x-plugin-runner: &plugin-runner
@@ -547,6 +556,26 @@ services:
     networks:
       runtime-dsh-p1-sup: { ipv4_address: 172.30.125.10 }
 
+  # 规格 041 第 4.1、8 节：入库宿主（同一个人宿主镜像，HOST_CLASS=intake）：只读根、任务目录在 tmpfs、没有中继上游、
+  # 只读挂载漏洞库；只在 kernel-pi 上。回收经 /host/recycle（进程退出后 restart: always 重启，tmpfs 清空）。
+  runtime-dsh-pi:
+    <<: *runtime-personal
+    environment:
+      <<: *runtime-personal-env
+      HOST_CLASS: intake
+      HOST_ID: runtime-dsh-pi
+      HOST: 172.30.25.20
+      INTAKE_VULNDB_DIR: /vulndb
+    volumes:
+      - market-vulndb:/vulndb:ro
+    secrets:
+      - { source: runtime_host_secret_pi, target: runtime_host_secret }
+      - { source: personal_ca, target: relay_ca }
+      - { source: relay_cert_pi, target: relay_cert }
+      - { source: relay_key_pi, target: relay_key }
+    networks:
+      kernel-pi: { ipv4_address: 172.30.25.20 }
+
   runtime-dsh-p2:
     <<: *runtime-personal
     build:
@@ -813,6 +842,10 @@ services:
       PLUGIN_FIXTURE_ASSIGNMENTS_FILE: /run/plugin-fixtures/assignments.json
       PLUGIN_FIXTURE_MANIFEST: /run/plugin-fixtures/manifest.json
       PERSONAL_PREPARE_TIMEOUT_MS: "120000"
+      # 规格 041：入库宿主（密钥经 OpenBao platform/server/runtime-host-p/runtime-dsh-pi）、与模型网关同源的标识格式（路径 HMAC 密钥经 OpenBao server/market-path-hmac）
+      RUNTIME_HOSTS_INTAKE: ${RUNTIME_HOSTS_INTAKE:-runtime-dsh-pi=${DSH_VERSION}@http://172.30.25.20:7070}
+      IDENTIFIER_FORMATS: '[{"name":"synth-mrn","pattern":"SYN\\d{8}","ignoreCase":true}]'
+      MARKET_REVOKE_SWEEP_S: ${MARKET_REVOKE_SWEEP_S:-5}
       # 规格 038 设计第 4 节：插件运行容器与各自的监督进程（密钥经 OpenBao）。生产类别在 T001b 之前停用（缺省 disabled）。
       PLUGINS_ENABLED: "1"
       PLUGIN_RUNNERS: '[{"id":"plugin-runner-t1","class":"trial","control":"http://172.30.110.10:7171","mcp":"http://172.30.110.10:8080/mcp"},{"id":"plugin-runner-t2","class":"trial","control":"http://172.30.111.10:7171","mcp":"http://172.30.111.10:8080/mcp"}]'
@@ -870,6 +903,7 @@ services:
       runtime-dsh-p1-sup: {}
       runtime-dsh-p2-sup: {}
       runtime-dsh-prt-sup: {}
+      kernel-pi: { ipv4_address: 172.30.25.10 } # 规格 041：只出站访问入库宿主
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://172.30.10.20:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 3s
@@ -1115,7 +1149,7 @@ services:
     image: guling-package-source:dev
     environment:
       NODE_ENV: development
-      PACKAGE_SOURCE_STORE: fixtures
+      PACKAGE_SOURCE_STORE: db+fixtures # 规格 041：数据库归档存储，开发形态另有夹具（AC17）
       PLUGIN_FIXTURES_ENABLED: "1"
       PERSONAL_ALLOW_DEV_FORM: "1"
       PACKAGE_SOURCE_PROFILE: ${PLUGIN_FIXTURES_PROFILE:-default}

@@ -364,6 +364,8 @@ const FAKE_PREPARATION: ProfilePreparation = {
   addCommand: (pkg, registryUrl) => ({ entry: 'fake-kernel', args: ['add', `${pkg.name}@${pkg.version}`, `--registry=${registryUrl}`] }),
   bootstrapCommand: () => ({ entry: 'fake-kernel', args: ['bootstrap'] }),
   verifyCommand: (patchPaths) => ({ entry: 'fake-kernel', args: ['verify', ...patchPaths] }),
+  buildCommand: (packages) => ({ entry: 'fake-builder', args: ['build', ...packages.map((p) => `${p.name}@${p.version}`).toSorted()] }),
+  engineIncompatible: (output) => output.includes('fake-engine-incompatible'),
   // Neutral names: nothing here is DSH's (kernel review L3).
   layout: { profileDir: 'profiles/fake', readOnlyEntries: [{ name: 'package.json', kind: 'file' }, { name: 'node_modules', kind: 'dir' }], emptyProfileEntries: ['package.json'], homePatch: 'fake.patch.yml' },
   skillRoots: { dshHome: 'skills', agentsHome: 'skills' },

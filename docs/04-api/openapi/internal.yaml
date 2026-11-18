@@ -16,6 +16,14 @@ info:
     `plugin-published`（曾发布的插件不能删除，只能停用）；413 请求体超过 1.5 MiB；
     503 `plugin-runner-unavailable`（没有空闲的试跑运行容器）、`plugins-unavailable`（隔离前提不满足，插件功能停用）、
     `trial-unavailable`（非生产运行时宿主不可用或正为其他租户服务）；审计写入失败 503（操作不生效）。
+
+    插件市场（tag `market`，规格 041，ADR-0047）的错误码：400 `confirm-required`、`reviewer-invalid`、`comment-sensitive`、`text-sensitive`、`kind-unsupported`；
+    403 `market-forbidden`（"无权在该范围安装插件"或无权进行该市场操作）；404 `entry-not-found`、`version-not-found`（不存在与无权读取无法区分）；
+    409 `name-version-conflict`、`package-name-installed`、`version-not-installable`、`archive-sha-mismatch`、`version-exists`、`state-conflict`、`entry-exists`、
+    `registry-record-conflict`、`already-opened`、`decision-exists`；413 `archive-too-large`、`file-too-large`；429 `upload-busy`（同一租户同时进行的上传超过 2 个）；
+    另有 400 `entry-invalid`、`vulndb-invalid`、`archive-invalid`、`comment-required`、`decision-invalid`、`package-not-public`、`request-mismatch`、`space-required`；
+    404 `file-not-found`、`opening-not-found`、`install-not-found`、`decision-not-found`、`request-not-found`；
+    503 `plugin-set-unavailable`、`intake-unavailable`、`market-unavailable`（市场服务未在本部署启用）；审计写入失败 503（操作不生效）。
 servers:
   - url: /
 security:
@@ -28,6 +36,7 @@ tags:
   - name: access
   - name: presets
   - name: plugins
+  - name: market
 paths:
   /api/auth/login:
     post:
@@ -2263,6 +2272,939 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /api/market/entries:
+    get:
+      operationId: listMarketEntries
+      x-req: [REQ-PLG-002]
+      tags: [market]
+      summary: 插件市场目录
+      description: |
+        成员可见的条目：本租户已发布的租户条目 ∪ 本租户已开放（未阻断）的平台条目，各自至少有一个 published 或 withdrawn 版本（规格 041 AC3）。
+        `q` 匹配标题、说明与根包名；分页以不透明游标。
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: source, in: query, schema: { $ref: '#/components/schemas/MarketSource' } }
+        - { name: category, in: query, schema: { type: string, maxLength: 40 } }
+        - { name: label, in: query, schema: { type: string, maxLength: 40 } }
+        - { name: sort, in: query, schema: { type: string, enum: [updated, title], default: updated } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 200 } }
+      responses:
+        '200':
+          description: 条目
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries, nextCursor]
+                properties:
+                  entries: { type: array, items: { $ref: '#/components/schemas/MarketEntrySummary' } }
+                  nextCursor: { type: [string, 'null'] }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/market/entries/{source}/{entryId}:
+    get:
+      operationId: getMarketEntry
+      x-req: [REQ-PLG-002, REQ-PLG-001]
+      tags: [market]
+      summary: 条目详情
+      description: 标题、说明、作者、分类与标签、净化后的详细介绍与图标、已发布与已撤回版本（兼容内核、杂凑、审核人、状态、暂停安装）、内容类别与审核提示。不可见即 404 `entry-not-found`。
+      parameters:
+        - $ref: '#/components/parameters/MarketSourcePath'
+        - $ref: '#/components/parameters/EntryId'
+      responses:
+        '200':
+          description: 详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarketEntryDetail' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/me/plugins:
+    get:
+      operationId: getMyPlugins
+      x-req: [REQ-PLG-003, REQ-SES-010]
+      tags: [market]
+      summary: 本人在某空间的有效插件集
+      description: 含来源范围、被覆盖的安装、已撤回标记与 pendingRebuild（规格 041 AC16）。插件集读取出错 503 `plugin-set-unavailable`。
+      parameters:
+        - { name: spaceId, in: query, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: 有效插件集
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MyPlugins' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/market/installs:
+    post:
+      operationId: createMarketInstall
+      x-req: [REQ-PLG-003, REQ-TEN-004]
+      tags: [market]
+      summary: 安装插件
+      description: |
+        `member`：调用者本人（空间允许成员个人安装时）；`space`：该空间负责人或租户管理员；`tenant`：租户管理员。越权 403 `market-forbidden`。
+        只能安装成员可见且 published、未暂停的版本，否则 409 `version-not-installable`；同一范围同名根包 409 `package-name-installed`。写审计 `market.install-created`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MarketInstallInput' }
+      responses:
+        '201':
+          description: 已安装
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarketInstallResult' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/market/installs/{installId}:
+    patch:
+      operationId: updateMarketInstall
+      x-req: [REQ-PLG-003]
+      tags: [market]
+      summary: 显式更新安装的版本
+      description: 只由该范围的安装者或同等权限者执行；同一条目的另一个可安装版本。写审计 `market.install-updated`。
+      parameters:
+        - $ref: '#/components/parameters/InstallId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [versionId]
+              properties:
+                versionId: { $ref: '#/components/schemas/Id' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarketInstallResult' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteMarketInstall
+      x-req: [REQ-PLG-003]
+      tags: [market]
+      summary: 卸载
+      description: 写审计 `market.install-removed`；响应给出影响（可执行插件离开时下次启动重建）。
+      parameters:
+        - $ref: '#/components/parameters/InstallId'
+      responses:
+        '200':
+          description: 已卸载
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [impact]
+                properties:
+                  impact: { $ref: '#/components/schemas/InstallImpact' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/market/disables:
+    post:
+      operationId: createMarketDisable
+      x-req: [REQ-PLG-003]
+      tags: [market]
+      summary: 空间禁用或成员停用一个插件（按根包名）
+      description: '`space`：空间负责人或租户管理员；`member`：调用者本人。写审计 `market.install-disabled`。'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, packageName]
+              properties:
+                scope: { type: string, enum: [space, member] }
+                spaceId: { $ref: '#/components/schemas/Id' }
+                packageName: { $ref: '#/components/schemas/NpmPackageName' }
+      responses:
+        '201':
+          description: 已禁用
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, impact]
+                properties:
+                  id: { $ref: '#/components/schemas/Id' }
+                  impact: { $ref: '#/components/schemas/InstallImpact' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/market/disables/{disableId}:
+    delete:
+      operationId: deleteMarketDisable
+      x-req: [REQ-PLG-003]
+      tags: [market]
+      summary: 撤销禁用 / 停用
+      description: 写审计 `market.install-enabled`。
+      parameters:
+        - { name: disableId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '204': { description: 已撤销 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/market/entries:
+    post:
+      operationId: createTenantMarketEntry
+      x-req: [REQ-PLG-002, REQ-PLG-004]
+      tags: [market]
+      summary: 新建租户市场条目
+      description: 租户管理员。`kind` 只接受 `dsh`（`data` 400 `kind-unsupported`）；文本含敏感数据 400 `text-sensitive`；根包名已存在 409 `entry-exists`。写审计 `market.entry-created`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MarketEntryInput' }
+      responses:
+        '201':
+          description: 已建立
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entryId]
+                properties:
+                  entryId: { $ref: '#/components/schemas/Id' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/market/entries/{entryId}/versions:
+    post:
+      operationId: submitTenantMarketVersion
+      x-req: [REQ-PLG-004]
+      tags: [market]
+      summary: 上传插件归档（进入入库）
+      description: |
+        `application/octet-stream`，≤ 64 MiB（超过 413 `archive-too-large`）。server 只计算 SHA-256 并按 1 MiB 分块写库，不解析内容；版本进入 `checking`。
+        同一杂凑已有版本时返回该版本（200）；同一根包版本号已有非终态或已发布版本 409 `version-exists`（入库时核对）。审核人须是本租户在职的租户管理员且不是提交者，
+        本租户没有其他合格的租户管理员时可以是平台管理员（兜底），否则 400 `reviewer-invalid`。
+      parameters:
+        - $ref: '#/components/parameters/EntryId'
+        - { name: reviewerId, in: query, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '200':
+          description: 同一杂凑的已有版本
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarketVersionMeta' }
+        '201':
+          description: 已提交
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarketVersionMeta' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/market/versions:
+    get:
+      operationId: listTenantMarketVersions
+      x-req: [REQ-PLG-002, REQ-PLG-004]
+      tags: [market]
+      summary: 租户市场版本（元数据行）
+      description: 租户管理员。只含元数据行（标题、版本号、状态、提交者、审核人、时间、拒绝码）；内容见 getTenantMarketVersion。
+      parameters:
+        - { name: state, in: query, schema: { $ref: '#/components/schemas/MarketVersionState' } }
+      responses:
+        '200':
+          description: 版本
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/MarketVersionMeta' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/admin/market/versions/{versionId}:
+    get:
+      operationId: getTenantMarketVersion
+      x-req: [REQ-PLG-002, REQ-PLG-004]
+      tags: [market]
+      summary: 版本详情
+      description: 提交者与被分配的审核人得到入库报告、文件清单、参考行、兼容内核与继承的包决定；租户管理员（维护者）只得到元数据行；其他人 404。已发布版本对租户管理员给出全部内容。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      responses:
+        '200':
+          description: 详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarketVersionView' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/admin/market/versions/{versionId}/file:
+    get:
+      operationId: getTenantMarketVersionFile
+      x-req: [REQ-PLG-004]
+      tags: [market]
+      summary: 读取版本中的一个文件
+      description: 只对提交者与审核人。（包、版本、路径）须与文件清单中的一项完全一致（否则 404）；≤ 1 MiB；内容经敏感数据检测，命中或报告中有命中时只返回 `sensitive` 为真。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+        - { name: package, in: query, required: true, schema: { $ref: '#/components/schemas/NpmPackageName' } }
+        - { name: version, in: query, required: true, schema: { type: string, maxLength: 64 } }
+        - { name: path, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 1024 } }
+      responses:
+        '200':
+          description: 文件
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarketFileContent' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/market/versions/{versionId}/reviewer:
+    post:
+      operationId: assignTenantMarketReviewer
+      x-req: [REQ-PLG-004]
+      tags: [market]
+      summary: 改派审核人
+      description: 租户管理员；规则同提交（400 `reviewer-invalid`）；写审计 `market.reviewer-changed`。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReviewerInput' }
+      responses:
+        '204': { description: 已改派 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/market/versions/{versionId}/decision:
+    post:
+      operationId: decideTenantMarketVersion
+      x-req: [REQ-PLG-004, REQ-AUD-001]
+      tags: [market]
+      summary: 批准或退回
+      description: 只对被分配的审核人（非提交者）。批准须携带归档杂凑，与行内杂凑不一致 409 `archive-sha-mismatch`；退回须填意见（含敏感数据 400 `comment-sensitive`）。状态不是 pending-review 409 `state-conflict`。审计写入失败 503（不生效）。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MarketDecisionInput' }
+      responses:
+        '204': { description: 已决定 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/market/versions/{versionId}/recheck:
+    post:
+      operationId: recheckTenantMarketVersion
+      x-req: [REQ-PLG-004]
+      tags: [market]
+      summary: 重新检查
+      description: needs-decision 与可重试原因码的 rejected 回到 checking；其他 409 `state-conflict`。写审计 `market.version-rechecked`。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      responses:
+        '204': { description: 已重新排队 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/market/versions/{versionId}/withdraw:
+    post:
+      operationId: withdrawTenantMarketVersion
+      x-req: [REQ-PLG-004, REQ-SES-010]
+      tags: [market]
+      summary: 撤回或安全撤回
+      description: |
+        撤回：不可新装，已有安装照常生效。安全撤回（`security: true`，也可作用于已撤回的版本）：同一事务写 revoked、本租户撤回清单与审计，
+        并登记平台撤回请求；之后包含该归档的本租户实例在 5 分钟内停止、会话中断。原因含敏感数据 400 `text-sensitive`。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WithdrawInput' }
+      responses:
+        '204': { description: 已撤回 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/market/versions/{versionId}/promote:
+    post:
+      operationId: promoteTenantMarketVersion
+      x-req: [REQ-PLG-004]
+      tags: [market]
+      summary: 签署同意晋升到平台市场
+      description: 只对已发布的版本；同一归档复制为平台归档并重新入库。写审计 `market.promotion-consented`。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [consent]
+              properties:
+                consent: { type: boolean, const: true }
+                attribution: { type: string, enum: [neutral, tenant], default: neutral }
+      responses:
+        '201':
+          description: 已复制为平台版本
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [platformVersionId]
+                properties:
+                  platformVersionId: { $ref: '#/components/schemas/Id' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/market/platform-entries:
+    get:
+      operationId: listPlatformEntriesForTenant
+      x-req: [REQ-PLG-002]
+      tags: [market]
+      summary: 平台市场条目与本租户的开放状态
+      description: 租户管理员。列出平台条目（已发布 / 撤回版本的元数据）、是否已开放与本租户的阻断版本。
+      responses:
+        '200':
+          description: 条目
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [openAll, entries]
+                properties:
+                  openAll: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }], description: 开放全部的记录 id }
+                  entries: { type: array, items: { $ref: '#/components/schemas/PlatformEntryForTenant' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/admin/market/platform-openings:
+    post:
+      operationId: openPlatformEntry
+      x-req: [REQ-PLG-002]
+      tags: [market]
+      summary: 开放平台条目（逐条或全部）
+      description: |
+        逐条：`{ entryId }`；全部：`{ all: true, confirm: true }`（缺 confirm 400 `confirm-required`）。冲突检查在本租户冲突锁内：同一 name@version 不同完整性值 409 `name-version-conflict`
+        （开放全部时跳过冲突条目并在 `skipped` 中列出）。写审计 `market.platform-opened` / `market.platform-open-all`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                entryId: { $ref: '#/components/schemas/Id' }
+                all: { type: boolean }
+                confirm: { type: boolean }
+      responses:
+        '201':
+          description: 已开放
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [openingId, skipped]
+                properties:
+                  openingId: { $ref: '#/components/schemas/Id' }
+                  skipped: { type: array, items: { type: object, required: [entryId, conflicts], properties: { entryId: { $ref: '#/components/schemas/Id' }, conflicts: { type: array, items: { type: string } } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/market/platform-openings/{openingId}:
+    delete:
+      operationId: closePlatformOpening
+      x-req: [REQ-PLG-002]
+      tags: [market]
+      summary: 关闭开放
+      description: 之后新建的组合不再包含该条目的安装（安装记录保留，标 notOpened）。写审计 `market.platform-closed`。
+      parameters:
+        - { name: openingId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '204': { description: 已关闭 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/market/imports:
+    post:
+      operationId: importPlatformArchive
+      x-req: [REQ-PLG-006, REQ-PLG-004]
+      tags: [market]
+      summary: 平台导入归档
+      description: 平台管理员。归档杂凑须等于 `expectSha256`（否则 409 `archive-sha-mismatch`）；`entry` 为条目 JSON（URL 编码，经敏感数据检测，命中 400 `text-sensitive`）；已有同根包名的平台条目时作为其新版本。
+      parameters:
+        - { name: expectSha256, in: query, required: true, schema: { $ref: '#/components/schemas/Sha256Hex' } }
+        - { name: entry, in: query, required: true, schema: { type: string, maxLength: 4096 } }
+        - { name: reviewerId, in: query, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '200':
+          description: 同一杂凑的已有版本
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarketVersionMeta' }
+        '201':
+          description: 已导入
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarketVersionMeta' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/market/registry-records:
+    post:
+      operationId: importRegistryRecords
+      x-req: [REQ-PLG-006]
+      tags: [market]
+      summary: 导入公共注册表记录
+      description: 平台管理员。同一 name@version 已有不同完整性值即 409 `registry-record-conflict`（整批不生效）。写审计 `market.registry-records-imported`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [registry, records]
+              properties:
+                registry: { type: string, minLength: 1, maxLength: 200 }
+                records: { type: array, minItems: 1, maxItems: 5000, items: { $ref: '#/components/schemas/PackageTriple' } }
+      responses:
+        '200':
+          description: 已导入
+          content:
+            application/json:
+              schema: { type: object, required: [imported], properties: { imported: { type: integer } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/market/vulndb-imports:
+    post:
+      operationId: registerVulndbImport
+      x-req: [REQ-PLG-004, NFR-SEC-006]
+      tags: [market]
+      summary: 登记一次离线漏洞库导入
+      description: 平台管理员；由 `pnpm market:vulndb import` 调用。写审计 `market.vulndb-imported`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [digest, updatedAt]
+              properties:
+                digest: { $ref: '#/components/schemas/Sha256Hex' }
+                updatedAt: { type: string, format: date-time }
+      responses:
+        '201':
+          description: 已登记
+          content:
+            application/json:
+              schema: { type: object, required: [id], properties: { id: { $ref: '#/components/schemas/Id' } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/market/versions:
+    get:
+      operationId: listPlatformMarketVersions
+      x-req: [REQ-PLG-002, REQ-PLG-004]
+      tags: [market]
+      summary: 平台市场版本（元数据行）
+      description: 平台管理员。只含元数据行。
+      parameters:
+        - { name: state, in: query, schema: { $ref: '#/components/schemas/MarketVersionState' } }
+      responses:
+        '200':
+          description: 版本
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/MarketVersionMeta' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/platform/market/versions/{versionId}:
+    get:
+      operationId: getPlatformMarketVersion
+      x-req: [REQ-PLG-002, REQ-PLG-004]
+      tags: [market]
+      summary: 平台版本详情
+      description: 内容只对提交者与审核人（晋升版本另列来源与继承的包决定）；其他平台管理员只见元数据行。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      responses:
+        '200':
+          description: 详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarketVersionView' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/platform/market/versions/{versionId}/file:
+    get:
+      operationId: getPlatformMarketVersionFile
+      x-req: [REQ-PLG-004]
+      tags: [market]
+      summary: 读取平台版本中的一个文件
+      description: 只对提交者与审核人；规则同 getTenantMarketVersionFile。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+        - { name: package, in: query, required: true, schema: { $ref: '#/components/schemas/NpmPackageName' } }
+        - { name: version, in: query, required: true, schema: { type: string, maxLength: 64 } }
+        - { name: path, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 1024 } }
+      responses:
+        '200':
+          description: 文件
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarketFileContent' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/market/versions/{versionId}/reviewer:
+    post:
+      operationId: assignPlatformMarketReviewer
+      x-req: [REQ-PLG-004]
+      tags: [market]
+      summary: 改派平台版本的审核人
+      description: 平台管理员；审核人须是在职平台管理员且不是提交者、签署人或原提交者（400 `reviewer-invalid`）。写审计 `market.reviewer-changed`。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReviewerInput' }
+      responses:
+        '204': { description: 已改派 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/market/versions/{versionId}/decision:
+    post:
+      operationId: decidePlatformMarketVersion
+      x-req: [REQ-PLG-004, REQ-AUD-001]
+      tags: [market]
+      summary: 批准或退回平台版本
+      description: 批准时在冲突锁内对开放了该条目的租户计算阻断（冲突租户中该版本不可见）。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MarketDecisionInput' }
+      responses:
+        '204': { description: 已决定 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/market/versions/{versionId}/recheck:
+    post:
+      operationId: recheckPlatformMarketVersion
+      x-req: [REQ-PLG-004]
+      tags: [market]
+      summary: 重新检查平台版本
+      description: 规则同 recheckTenantMarketVersion。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      responses:
+        '204': { description: 已重新排队 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/market/versions/{versionId}/withdraw:
+    post:
+      operationId: withdrawPlatformMarketVersion
+      x-req: [REQ-PLG-004, REQ-SES-010]
+      tags: [market]
+      summary: 撤回或安全撤回平台版本
+      description: 安全撤回写全局撤回清单，作用于所有租户中同一杂凑的行与实例，并通知同杂凑其他行的维护者。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WithdrawInput' }
+      responses:
+        '204': { description: 已撤回 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/market/package-requests:
+    get:
+      operationId: listPackageRequests
+      x-req: [REQ-PLG-004, NFR-SEC-010]
+      tags: [market]
+      summary: 待决定的包决定请求
+      description: 只含规则、位置与次数（路径命中以占位与杂凑），从不含命中文本。
+      responses:
+        '200':
+          description: 请求
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/PackageRequest' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/platform/market/package-decisions:
+    post:
+      operationId: createPackageDecision
+      x-req: [REQ-PLG-004, REQ-PLG-006, NFR-SEC-010, NFR-SEC-006]
+      tags: [market]
+      summary: 建立包决定（豁免、漏洞接受、构建批准）
+      description: |
+        平台管理员。三元组须在公共注册表记录中；豁免的 `detail` 须与请求的命中清单完全相等；漏洞接受须有补偿控制与 ≤ 90 天的到期日，严重级别另须第二名平台管理员确认后才生效。
+        理由与补偿控制经敏感数据检测。写审计 `market.package-decision`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PackageDecisionInput' }
+      responses:
+        '201':
+          description: 已建立
+          content:
+            application/json:
+              schema: { type: object, required: [id, effective], properties: { id: { $ref: '#/components/schemas/Id' }, effective: { type: boolean, description: 严重漏洞接受在第二确认前为 false } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/market/package-decisions/{decisionId}/confirm:
+    post:
+      operationId: confirmPackageDecision
+      x-req: [NFR-SEC-006, NFR-SEC-010]
+      tags: [market]
+      summary: 严重漏洞接受的第二确认
+      description: 确认人须是另一名在职平台管理员。写审计 `market.package-decision-confirmed`。
+      parameters:
+        - $ref: '#/components/parameters/DecisionId'
+      responses:
+        '204': { description: 已确认 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/market/package-decisions/{decisionId}:
+    delete:
+      operationId: revokePackageDecision
+      x-req: [NFR-SEC-010]
+      tags: [market]
+      summary: 撤销包决定
+      description: 立即不再被承认；依赖它的已发布版本标暂停安装并通知维护者。写审计 `market.package-decision-revoked`。
+      parameters:
+        - $ref: '#/components/parameters/DecisionId'
+      responses:
+        '204': { description: 已撤销 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/market/revocation-requests:
+    get:
+      operationId: listRevocationRequests
+      x-req: [REQ-PLG-004]
+      tags: [market]
+      summary: 租户撤回登记的平台撤回请求
+      description: 只含杂凑与次数，不含租户信息。
+      responses:
+        '200':
+          description: 请求
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [sha256, firstAt, lastAt, count, resolvedAt]
+                  properties:
+                    sha256: { $ref: '#/components/schemas/Sha256Hex' }
+                    firstAt: { type: string, format: date-time }
+                    lastAt: { type: string, format: date-time }
+                    count: { type: integer }
+                    resolvedAt: { type: [string, 'null'], format: date-time }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/platform/market/revocation-requests/{sha256}/resolve:
+    post:
+      operationId: resolveRevocationRequest
+      x-req: [REQ-PLG-004]
+      tags: [market]
+      summary: 处理平台撤回请求
+      description: '`revoke`：写全局撤回清单（可选一个平台版本一并安全撤回）；`dismiss`：只记为已处理。'
+      parameters:
+        - { name: sha256, in: path, required: true, schema: { $ref: '#/components/schemas/Sha256Hex' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, reason]
+              properties:
+                action: { type: string, enum: [revoke, dismiss] }
+                reason: { type: string, minLength: 1, maxLength: 200 }
+                versionId: { $ref: '#/components/schemas/Id' }
+      responses:
+        '204': { description: 已处理 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/market/tenant-reviews:
+    get:
+      operationId: listFallbackReviews
+      x-req: [REQ-PLG-004]
+      tags: [market]
+      summary: 兜底审核待办（元数据行）
+      description: 只列出调用者作为兜底审核人被分配、处于 pending-review 的租户版本。
+      responses:
+        '200':
+          description: 待办
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/MarketVersionMeta' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/platform/market/tenant-reviews/{versionId}:
+    get:
+      operationId: getFallbackReview
+      x-req: [REQ-PLG-004]
+      tags: [market]
+      summary: 兜底审核的版本详情
+      description: 租户上下文只取自分配行；不是被分配的版本即 404。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      responses:
+        '200':
+          description: 详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarketVersionView' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/platform/market/tenant-reviews/{versionId}/file:
+    get:
+      operationId: getFallbackReviewFile
+      x-req: [REQ-PLG-004]
+      tags: [market]
+      summary: 兜底审核读取文件
+      description: 规则同 getTenantMarketVersionFile；租户上下文只取自分配行。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+        - { name: package, in: query, required: true, schema: { $ref: '#/components/schemas/NpmPackageName' } }
+        - { name: version, in: query, required: true, schema: { type: string, maxLength: 64 } }
+        - { name: path, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 1024 } }
+      responses:
+        '200':
+          description: 文件
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarketFileContent' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/market/tenant-reviews/{versionId}/decision:
+    post:
+      operationId: decideFallbackReview
+      x-req: [REQ-PLG-004, REQ-AUD-001]
+      tags: [market]
+      summary: 兜底审核的批准或退回
+      description: 审计写入被审核版本所属租户的链（`fallback` 为真），另在平台管理员所属租户写引用。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MarketDecisionInput' }
+      responses:
+        '204': { description: 已决定 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     cookieAuth: { type: apiKey, in: cookie, name: guling_session }
@@ -2279,6 +3221,10 @@ components:
     BreakGlassId: { name: breakGlassId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
     PluginId: { name: pluginId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
     VersionId: { name: versionId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    EntryId: { name: entryId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    InstallId: { name: installId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    DecisionId: { name: decisionId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    MarketSourcePath: { name: source, in: path, required: true, schema: { $ref: '#/components/schemas/MarketSource' } }
   responses:
     Error:
       description: 错误
@@ -2623,6 +3569,7 @@ components:
         localTools: { type: boolean, description: '本地工具（规格 040 AC2，缺省 true）：关闭后成员个人实例中 DSH 内置的命令与文件工具不可用（tool-bash、tool-pwsh、tool-jobs、tool-fs、tool-fs-search、tool-working-directory、tool-workflow、workflow-ptc、ptc-runtime）；已安装的含代码插件仍会在实例沙箱内运行' }
         breakGlassMaxMinutes: { type: integer, minimum: 0, maximum: 240, description: 紧急访问时长上限（分钟，缺省 0）；0 = 本空间不允许紧急访问。大于 0 时租户内须有状态正常的审计员（规格 017 AC11） }
         grantRequestsAllowed: { type: boolean, description: 是否允许其他空间成员申请临时授权（缺省否；关闭时本空间不出现在可申请列表中，申请一律 404） }
+        allowMemberPluginInstalls: { type: boolean, description: 允许成员个人安装插件（规格 041 AC14，缺省 true）；关闭后本空间中成员的个人安装不生效且不能新装，其他空间不受影响 }
     SpaceConfigVersion:
       type: object
       required: [revision, kernelVersion, config]
@@ -3003,3 +3950,214 @@ components:
         reviewerRecentAuditor: { type: boolean, description: 审查时距获得审计员角色不超过 7 天 }
         recentCount: { type: integer, description: 该成员在该空间 24 小时内的紧急访问次数 }
         limitHits: { type: integer, description: 该成员在该空间 24 小时内的超限次数（break-glass.limit-hit） }
+    MarketSource: { type: string, enum: [platform, tenant] }
+    MarketVersionState: { type: string, enum: [checking, rejected, needs-decision, pending-review, returned, published, withdrawn, revoked] }
+    Sha256Hex: { type: string, pattern: '^[0-9a-f]{64}$' }
+    NpmPackageName: { type: string, maxLength: 214, pattern: '^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$' }
+    PackageTriple:
+      type: object
+      additionalProperties: false
+      required: [name, version, integrity]
+      properties:
+        name: { $ref: '#/components/schemas/NpmPackageName' }
+        version: { type: string, minLength: 1, maxLength: 64 }
+        integrity: { type: string, pattern: '^sha512-[A-Za-z0-9+/]{86}==$' }
+    MarketEntryInput:
+      type: object
+      additionalProperties: false
+      required: [packageName, title, description]
+      properties:
+        packageName: { $ref: '#/components/schemas/NpmPackageName' }
+        kind: { type: string, enum: [dsh, data], default: dsh, description: 9.3 只接受 dsh（data 400 kind-unsupported） }
+        title: { type: string, minLength: 1, maxLength: 60 }
+        description: { type: string, maxLength: 300 }
+        categories: { type: array, maxItems: 8, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 40 } }
+        labels: { type: array, maxItems: 16, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 40 } }
+        authorLabel: { type: string, minLength: 1, maxLength: 80, description: 只用于平台导入的条目 JSON }
+    MarketEntrySummary:
+      type: object
+      required: [source, entryId, packageName, title, description, categories, labels, updatedAt, latestVersion]
+      properties:
+        source: { $ref: '#/components/schemas/MarketSource' }
+        entryId: { $ref: '#/components/schemas/Id' }
+        packageName: { type: string }
+        title: { type: string }
+        description: { type: string }
+        authorLabel: { type: [string, 'null'] }
+        categories: { type: array, items: { type: string } }
+        labels: { type: array, items: { type: string } }
+        updatedAt: { type: string, format: date-time }
+        latestVersion: { type: [string, 'null'] }
+    MarketVersionPublic:
+      type: object
+      required: [versionId, version, state, sha256, kernelVersions, publishedAt, reviewerId, decidedAt, installSuspended, executable, contentKinds, hints]
+      properties:
+        versionId: { $ref: '#/components/schemas/Id' }
+        version: { type: string }
+        state: { type: string, enum: [published, withdrawn, revoked] }
+        sha256: { $ref: '#/components/schemas/Sha256Hex' }
+        kernelVersions: { type: array, items: { type: string } }
+        publishedAt: { type: [string, 'null'], format: date-time }
+        reviewerId: { type: [string, 'null'] }
+        decidedAt: { type: [string, 'null'], format: date-time }
+        installSuspended: { type: boolean, description: 依赖的包决定被撤销或过期（暂停安装） }
+        executable: { type: boolean }
+        contentKinds: { type: array, items: { type: string, enum: [host-code, mcp, skill, preset, browser-module, native] } }
+        hints: { type: array, items: { type: string } }
+        notes: { type: array, items: { type: string }, description: 例如"此插件的界面部分暂不支持""斜杠命令不可用" }
+        skills: { type: array, items: { type: object, required: [name, description], properties: { name: { type: string }, description: { type: string } } } }
+    MarketEntryDetail:
+      allOf:
+        - $ref: '#/components/schemas/MarketEntrySummary'
+        - type: object
+          required: [readme, icon, versions]
+          properties:
+            readme: { type: [string, 'null'], description: 净化后的受限 Markdown；渲染方须按不可信文本只渲染白名单 Markdown }
+            icon: { oneOf: [{ type: 'null' }, { type: object, required: [type, base64], properties: { type: { type: string, enum: [png, svg] }, base64: { type: string } } }] }
+            versions: { type: array, items: { $ref: '#/components/schemas/MarketVersionPublic' } }
+    MarketVersionMeta:
+      type: object
+      required: [source, versionId, entryId, entryTitle, packageName, version, state, rejectCode, submittedBy, reviewerId, fallbackReview, createdAt, decidedAt, sha256]
+      properties:
+        source: { $ref: '#/components/schemas/MarketSource' }
+        versionId: { $ref: '#/components/schemas/Id' }
+        entryId: { $ref: '#/components/schemas/Id' }
+        entryTitle: { type: string }
+        packageName: { type: string }
+        version: { type: [string, 'null'] }
+        state: { $ref: '#/components/schemas/MarketVersionState' }
+        rejectCode: { type: [string, 'null'] }
+        installSuspended: { type: boolean }
+        submittedBy: { $ref: '#/components/schemas/Id' }
+        reviewerId: { type: [string, 'null'] }
+        fallbackReview: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        decidedAt: { type: [string, 'null'], format: date-time }
+        sha256: { $ref: '#/components/schemas/Sha256Hex' }
+        tenantId: { type: string, format: uuid, description: 只在兜底审核待办中给出（被审核版本所属租户） }
+    MarketVersionView:
+      type: object
+      required: [meta, content]
+      properties:
+        meta: { $ref: '#/components/schemas/MarketVersionMeta' }
+        content:
+          description: 提交者与审核人（与已发布版本的维护者）可见；其他人为 null
+          oneOf:
+            - { type: 'null' }
+            - type: object
+              required: [intake, files, referenceRows, kernelVersions, inheritedDecisions]
+              properties:
+                intake: { type: object, additionalProperties: true, description: 入库报告摘要（检查结论、可执行原因、审核提示、构建脚本、漏洞、敏感数据命中的规则与位置；不含命中文本） }
+                files: { type: array, items: { type: object, required: [package, version, path, size, sha256], properties: { package: { type: string }, version: { type: string }, path: { type: string }, size: { type: integer }, sha256: { type: string } } } }
+                referenceRows: { type: object, additionalProperties: true, description: 一致性数据，非审核依据（按内核版本与策略） }
+                kernelVersions: { type: array, items: { type: string } }
+                inheritedDecisions: { type: array, items: { type: object, additionalProperties: true } }
+                promotion: { type: [object, 'null'], additionalProperties: true, description: 晋升版本的来源与签署（只对平台管理员） }
+    MarketFileContent:
+      type: object
+      required: [sensitive, base64]
+      properties:
+        sensitive: { type: boolean, description: 该文件含敏感数据命中时为 true，不返回内容 }
+        base64: { type: [string, 'null'] }
+    ReviewerInput:
+      type: object
+      additionalProperties: false
+      required: [reviewerId]
+      properties:
+        reviewerId: { $ref: '#/components/schemas/Id' }
+    MarketDecisionInput:
+      type: object
+      additionalProperties: false
+      required: [decision, archiveSha256]
+      properties:
+        decision: { type: string, enum: [approve, return] }
+        archiveSha256: { $ref: '#/components/schemas/Sha256Hex' }
+        comment: { type: string, minLength: 1, maxLength: 500 }
+    WithdrawInput:
+      type: object
+      additionalProperties: false
+      required: [reason, security]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 200 }
+        security: { type: boolean }
+    PlatformEntryForTenant:
+      type: object
+      required: [entry, openingId, blockedVersions]
+      properties:
+        entry: { $ref: '#/components/schemas/MarketEntrySummary' }
+        openingId: { type: [string, 'null'] }
+        blockedVersions: { type: array, items: { type: object, required: [versionId, conflicts], properties: { versionId: { type: string }, conflicts: { type: array, items: { type: string } } } } }
+    MarketInstallInput:
+      type: object
+      additionalProperties: false
+      required: [scope, source, entryId, versionId]
+      properties:
+        scope: { type: string, enum: [member, space, tenant] }
+        spaceId: { $ref: '#/components/schemas/Id' }
+        source: { $ref: '#/components/schemas/MarketSource' }
+        entryId: { $ref: '#/components/schemas/Id' }
+        versionId: { $ref: '#/components/schemas/Id' }
+    InstallImpact:
+      type: object
+      required: [executable, rebuildOnNextStart]
+      properties:
+        executable: { type: boolean }
+        rebuildOnNextStart: { type: boolean }
+        affectedInstances: { type: integer, minimum: 0 }
+    MarketInstallResult:
+      type: object
+      required: [installId, sha256, impact]
+      properties:
+        installId: { $ref: '#/components/schemas/Id' }
+        sha256: { $ref: '#/components/schemas/Sha256Hex' }
+        impact: { $ref: '#/components/schemas/InstallImpact' }
+    MyPlugins:
+      type: object
+      required: [spaceId, plugins, overridden, disabled, pendingRebuild]
+      properties:
+        spaceId: { $ref: '#/components/schemas/Id' }
+        plugins:
+          type: array
+          items:
+            type: object
+            required: [installId, scope, source, entryId, versionId, packageName, version, sha256, executable, withdrawn]
+            properties:
+              installId: { type: string }
+              scope: { type: string, enum: [member, space, tenant] }
+              source: { $ref: '#/components/schemas/MarketSource' }
+              entryId: { type: string }
+              versionId: { type: string }
+              packageName: { type: string }
+              version: { type: string }
+              sha256: { type: string }
+              executable: { type: boolean }
+              withdrawn: { type: boolean }
+        overridden: { type: array, items: { type: object, required: [installId, scope, packageName], properties: { installId: { type: string }, scope: { type: string }, packageName: { type: string }, reason: { type: string, enum: [narrower-scope, not-opened, revoked, blocked, incompatible, member-installs-off] } } } }
+        disabled: { type: array, items: { type: object, required: [id, scope, packageName], properties: { id: { type: string }, scope: { type: string }, packageName: { type: string } } } }
+        pendingRebuild: { type: boolean }
+    PackageDecisionInput:
+      type: object
+      additionalProperties: false
+      required: [kind, name, version, integrity, detail, reason]
+      properties:
+        kind: { type: string, enum: [sensitive-exemption, vuln-acceptance, build-approval] }
+        name: { $ref: '#/components/schemas/NpmPackageName' }
+        version: { type: string, minLength: 1, maxLength: 64 }
+        integrity: { type: string, pattern: '^sha512-[A-Za-z0-9+/]{86}==$' }
+        detail: { type: object, description: 豁免：命中清单（位置、规则、次数）；漏洞：编号与级别；构建：脚本键 }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+        compensatingControl: { type: string, minLength: 1, maxLength: 500 }
+        expiresAt: { type: string, format: date-time }
+    PackageRequest:
+      type: object
+      required: [kind, name, version, integrity, detail, detailSha256, firstAt, lastAt, count]
+      properties:
+        kind: { type: string, enum: [sensitive-exemption, vuln-acceptance, build-approval] }
+        name: { type: string }
+        version: { type: string }
+        integrity: { type: string }
+        detail: { type: object, additionalProperties: true }
+        detailSha256: { $ref: '#/components/schemas/Sha256Hex' }
+        firstAt: { type: string, format: date-time }
+        lastAt: { type: string, format: date-time }
+        count: { type: integer }

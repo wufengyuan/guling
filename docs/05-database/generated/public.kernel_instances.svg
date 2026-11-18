@@ -344,81 +344,84 @@
 <!-- public.profile_preparations -->
 <g id="node3" class="node">
 <title>public.profile_preparations</title>
-<polygon fill="#efefef" stroke="none" points="663.94,-2351.8 663.94,-2387.4 997.86,-2387.4 997.86,-2351.8 663.94,-2351.8"/>
-<polygon fill="none" stroke="black" points="663.94,-2351.8 663.94,-2387.4 997.86,-2387.4 997.86,-2351.8 663.94,-2351.8"/>
-<text text-anchor="start" x="670.94" y="-2365.2" font-family="Arial Bold" font-size="18.00">public.profile_preparations</text>
-<text text-anchor="start" x="866.37" y="-2365.2" font-family="Arial" font-size="14.00">    </text>
-<text text-anchor="start" x="897.49" y="-2365.2" font-family="Arial" font-size="14.00" fill="#666666">[BASE TABLE]</text>
-<polygon fill="none" stroke="black" points="663.94,-2321 663.94,-2351.8 997.86,-2351.8 997.86,-2321 663.94,-2321"/>
-<text text-anchor="start" x="670.94" y="-2333.2" font-family="Arial" font-size="14.00">id </text>
-<text text-anchor="start" x="685.73" y="-2333.2" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
-<polygon fill="none" stroke="black" points="663.94,-2290.2 663.94,-2321 997.86,-2321 997.86,-2290.2 663.94,-2290.2"/>
-<text text-anchor="start" x="670.94" y="-2302.4" font-family="Arial" font-size="14.00">tenant_id </text>
-<text text-anchor="start" x="732.44" y="-2302.4" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
-<polygon fill="none" stroke="black" points="663.94,-2259.4 663.94,-2290.2 997.86,-2290.2 997.86,-2259.4 663.94,-2259.4"/>
-<text text-anchor="start" x="670.94" y="-2271.6" font-family="Arial" font-size="14.00">instance_id </text>
-<text text-anchor="start" x="745.66" y="-2271.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="663.94,-2228.6 663.94,-2259.4 997.86,-2259.4 997.86,-2228.6 663.94,-2228.6"/>
-<text text-anchor="start" x="670.94" y="-2240.8" font-family="Arial" font-size="14.00">generation </text>
-<text text-anchor="start" x="741" y="-2240.8" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
-<polygon fill="none" stroke="black" points="663.94,-2197.8 663.94,-2228.6 997.86,-2228.6 997.86,-2197.8 663.94,-2197.8"/>
-<text text-anchor="start" x="670.94" y="-2210" font-family="Arial" font-size="14.00">attempt </text>
-<text text-anchor="start" x="721.52" y="-2210" font-family="Arial" font-size="14.00" fill="#666666">[smallint]</text>
-<polygon fill="none" stroke="black" points="663.94,-2167 663.94,-2197.8 997.86,-2197.8 997.86,-2167 663.94,-2167"/>
-<text text-anchor="start" x="670.94" y="-2179.2" font-family="Arial" font-size="14.00">kernel_version </text>
-<text text-anchor="start" x="765.88" y="-2179.2" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="663.94,-2136.2 663.94,-2167 997.86,-2167 997.86,-2136.2 663.94,-2136.2"/>
-<text text-anchor="start" x="670.94" y="-2148.4" font-family="Arial" font-size="14.00">capability_policy </text>
-<text text-anchor="start" x="776.78" y="-2148.4" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="663.94,-2105.4 663.94,-2136.2 997.86,-2136.2 997.86,-2105.4 663.94,-2105.4"/>
-<text text-anchor="start" x="670.94" y="-2117.6" font-family="Arial" font-size="14.00">composition_hash </text>
-<text text-anchor="start" x="787.68" y="-2117.6" font-family="Arial" font-size="14.00" fill="#666666">[bytea]</text>
-<polygon fill="none" stroke="black" points="663.94,-2074.6 663.94,-2105.4 997.86,-2105.4 997.86,-2074.6 663.94,-2074.6"/>
-<text text-anchor="start" x="670.94" y="-2086.8" font-family="Arial" font-size="14.00">plugins </text>
-<text text-anchor="start" x="719.2" y="-2086.8" font-family="Arial" font-size="14.00" fill="#666666">[jsonb]</text>
-<polygon fill="none" stroke="black" points="663.94,-2043.8 663.94,-2074.6 997.86,-2074.6 997.86,-2043.8 663.94,-2043.8"/>
-<text text-anchor="start" x="670.94" y="-2056" font-family="Arial" font-size="14.00">served </text>
-<text text-anchor="start" x="716.85" y="-2056" font-family="Arial" font-size="14.00" fill="#666666">[jsonb]</text>
-<polygon fill="none" stroke="black" points="663.94,-2013 663.94,-2043.8 997.86,-2043.8 997.86,-2013 663.94,-2013"/>
-<text text-anchor="start" x="670.94" y="-2025.2" font-family="Arial" font-size="14.00">lock_diff </text>
-<text text-anchor="start" x="726.19" y="-2025.2" font-family="Arial" font-size="14.00" fill="#666666">[jsonb]</text>
-<polygon fill="none" stroke="black" points="663.94,-1982.2 663.94,-2013 997.86,-2013 997.86,-1982.2 663.94,-1982.2"/>
-<text text-anchor="start" x="670.94" y="-1994.4" font-family="Arial" font-size="14.00">row_list_sha256 </text>
-<text text-anchor="start" x="776" y="-1994.4" font-family="Arial" font-size="14.00" fill="#666666">[bytea]</text>
-<polygon fill="none" stroke="black" points="663.94,-1951.4 663.94,-1982.2 997.86,-1982.2 997.86,-1951.4 663.94,-1951.4"/>
-<text text-anchor="start" x="670.94" y="-1963.6" font-family="Arial" font-size="14.00">row_diff </text>
-<text text-anchor="start" x="723.85" y="-1963.6" font-family="Arial" font-size="14.00" fill="#666666">[jsonb]</text>
-<polygon fill="none" stroke="black" points="663.94,-1920.6 663.94,-1951.4 997.86,-1951.4 997.86,-1920.6 663.94,-1920.6"/>
-<text text-anchor="start" x="670.94" y="-1932.8" font-family="Arial" font-size="14.00">rebuilt </text>
-<text text-anchor="start" x="712.96" y="-1932.8" font-family="Arial" font-size="14.00" fill="#666666">[boolean]</text>
-<polygon fill="none" stroke="black" points="663.94,-1889.8 663.94,-1920.6 997.86,-1920.6 997.86,-1889.8 663.94,-1889.8"/>
-<text text-anchor="start" x="670.94" y="-1902" font-family="Arial" font-size="14.00">rebuild_reason </text>
-<text text-anchor="start" x="767.45" y="-1902" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="663.94,-1859 663.94,-1889.8 997.86,-1889.8 997.86,-1859 663.94,-1859"/>
-<text text-anchor="start" x="670.94" y="-1871.2" font-family="Arial" font-size="14.00">quarantine </text>
-<text text-anchor="start" x="741" y="-1871.2" font-family="Arial" font-size="14.00" fill="#666666">[jsonb]</text>
-<polygon fill="none" stroke="black" points="663.94,-1828.2 663.94,-1859 997.86,-1859 997.86,-1828.2 663.94,-1828.2"/>
-<text text-anchor="start" x="670.94" y="-1840.4" font-family="Arial" font-size="14.00">outcome </text>
-<text text-anchor="start" x="728.53" y="-1840.4" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="663.94,-1797.4 663.94,-1828.2 997.86,-1828.2 997.86,-1797.4 663.94,-1797.4"/>
-<text text-anchor="start" x="670.94" y="-1809.6" font-family="Arial" font-size="14.00">failure_code </text>
-<text text-anchor="start" x="751.11" y="-1809.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="663.94,-1766.6 663.94,-1797.4 997.86,-1797.4 997.86,-1766.6 663.94,-1766.6"/>
-<text text-anchor="start" x="670.94" y="-1778.8" font-family="Arial" font-size="14.00">started_at </text>
-<text text-anchor="start" x="737.09" y="-1778.8" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
-<polygon fill="none" stroke="black" points="663.94,-1735.8 663.94,-1766.6 997.86,-1766.6 997.86,-1735.8 663.94,-1735.8"/>
-<text text-anchor="start" x="670.94" y="-1748" font-family="Arial" font-size="14.00">finished_at </text>
-<text text-anchor="start" x="742.55" y="-1748" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
-<polygon fill="none" stroke="black" points="663.94,-1705 663.94,-1735.8 997.86,-1735.8 997.86,-1705 663.94,-1705"/>
-<text text-anchor="start" x="670.94" y="-1717.2" font-family="Arial" font-size="14.00">duration_ms </text>
-<text text-anchor="start" x="751.87" y="-1717.2" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
+<polygon fill="#efefef" stroke="none" points="663.94,-2367.2 663.94,-2402.8 997.86,-2402.8 997.86,-2367.2 663.94,-2367.2"/>
+<polygon fill="none" stroke="black" points="663.94,-2367.2 663.94,-2402.8 997.86,-2402.8 997.86,-2367.2 663.94,-2367.2"/>
+<text text-anchor="start" x="670.94" y="-2380.6" font-family="Arial Bold" font-size="18.00">public.profile_preparations</text>
+<text text-anchor="start" x="866.37" y="-2380.6" font-family="Arial" font-size="14.00">    </text>
+<text text-anchor="start" x="897.49" y="-2380.6" font-family="Arial" font-size="14.00" fill="#666666">[BASE TABLE]</text>
+<polygon fill="none" stroke="black" points="663.94,-2336.4 663.94,-2367.2 997.86,-2367.2 997.86,-2336.4 663.94,-2336.4"/>
+<text text-anchor="start" x="670.94" y="-2348.6" font-family="Arial" font-size="14.00">id </text>
+<text text-anchor="start" x="685.73" y="-2348.6" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
+<polygon fill="none" stroke="black" points="663.94,-2305.6 663.94,-2336.4 997.86,-2336.4 997.86,-2305.6 663.94,-2305.6"/>
+<text text-anchor="start" x="670.94" y="-2317.8" font-family="Arial" font-size="14.00">tenant_id </text>
+<text text-anchor="start" x="732.44" y="-2317.8" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
+<polygon fill="none" stroke="black" points="663.94,-2274.8 663.94,-2305.6 997.86,-2305.6 997.86,-2274.8 663.94,-2274.8"/>
+<text text-anchor="start" x="670.94" y="-2287" font-family="Arial" font-size="14.00">instance_id </text>
+<text text-anchor="start" x="745.66" y="-2287" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="663.94,-2244 663.94,-2274.8 997.86,-2274.8 997.86,-2244 663.94,-2244"/>
+<text text-anchor="start" x="670.94" y="-2256.2" font-family="Arial" font-size="14.00">generation </text>
+<text text-anchor="start" x="741" y="-2256.2" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
+<polygon fill="none" stroke="black" points="663.94,-2213.2 663.94,-2244 997.86,-2244 997.86,-2213.2 663.94,-2213.2"/>
+<text text-anchor="start" x="670.94" y="-2225.4" font-family="Arial" font-size="14.00">attempt </text>
+<text text-anchor="start" x="721.52" y="-2225.4" font-family="Arial" font-size="14.00" fill="#666666">[smallint]</text>
+<polygon fill="none" stroke="black" points="663.94,-2182.4 663.94,-2213.2 997.86,-2213.2 997.86,-2182.4 663.94,-2182.4"/>
+<text text-anchor="start" x="670.94" y="-2194.6" font-family="Arial" font-size="14.00">kernel_version </text>
+<text text-anchor="start" x="765.88" y="-2194.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="663.94,-2151.6 663.94,-2182.4 997.86,-2182.4 997.86,-2151.6 663.94,-2151.6"/>
+<text text-anchor="start" x="670.94" y="-2163.8" font-family="Arial" font-size="14.00">capability_policy </text>
+<text text-anchor="start" x="776.78" y="-2163.8" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="663.94,-2120.8 663.94,-2151.6 997.86,-2151.6 997.86,-2120.8 663.94,-2120.8"/>
+<text text-anchor="start" x="670.94" y="-2133" font-family="Arial" font-size="14.00">composition_hash </text>
+<text text-anchor="start" x="787.68" y="-2133" font-family="Arial" font-size="14.00" fill="#666666">[bytea]</text>
+<polygon fill="none" stroke="black" points="663.94,-2090 663.94,-2120.8 997.86,-2120.8 997.86,-2090 663.94,-2090"/>
+<text text-anchor="start" x="670.94" y="-2102.2" font-family="Arial" font-size="14.00">plugins </text>
+<text text-anchor="start" x="719.2" y="-2102.2" font-family="Arial" font-size="14.00" fill="#666666">[jsonb]</text>
+<polygon fill="none" stroke="black" points="663.94,-2059.2 663.94,-2090 997.86,-2090 997.86,-2059.2 663.94,-2059.2"/>
+<text text-anchor="start" x="670.94" y="-2071.4" font-family="Arial" font-size="14.00">served </text>
+<text text-anchor="start" x="716.85" y="-2071.4" font-family="Arial" font-size="14.00" fill="#666666">[jsonb]</text>
+<polygon fill="none" stroke="black" points="663.94,-2028.4 663.94,-2059.2 997.86,-2059.2 997.86,-2028.4 663.94,-2028.4"/>
+<text text-anchor="start" x="670.94" y="-2040.6" font-family="Arial" font-size="14.00">lock_diff </text>
+<text text-anchor="start" x="726.19" y="-2040.6" font-family="Arial" font-size="14.00" fill="#666666">[jsonb]</text>
+<polygon fill="none" stroke="black" points="663.94,-1997.6 663.94,-2028.4 997.86,-2028.4 997.86,-1997.6 663.94,-1997.6"/>
+<text text-anchor="start" x="670.94" y="-2009.8" font-family="Arial" font-size="14.00">row_list_sha256 </text>
+<text text-anchor="start" x="776" y="-2009.8" font-family="Arial" font-size="14.00" fill="#666666">[bytea]</text>
+<polygon fill="none" stroke="black" points="663.94,-1966.8 663.94,-1997.6 997.86,-1997.6 997.86,-1966.8 663.94,-1966.8"/>
+<text text-anchor="start" x="670.94" y="-1979" font-family="Arial" font-size="14.00">row_diff </text>
+<text text-anchor="start" x="723.85" y="-1979" font-family="Arial" font-size="14.00" fill="#666666">[jsonb]</text>
+<polygon fill="none" stroke="black" points="663.94,-1936 663.94,-1966.8 997.86,-1966.8 997.86,-1936 663.94,-1936"/>
+<text text-anchor="start" x="670.94" y="-1948.2" font-family="Arial" font-size="14.00">rebuilt </text>
+<text text-anchor="start" x="712.96" y="-1948.2" font-family="Arial" font-size="14.00" fill="#666666">[boolean]</text>
+<polygon fill="none" stroke="black" points="663.94,-1905.2 663.94,-1936 997.86,-1936 997.86,-1905.2 663.94,-1905.2"/>
+<text text-anchor="start" x="670.94" y="-1917.4" font-family="Arial" font-size="14.00">rebuild_reason </text>
+<text text-anchor="start" x="767.45" y="-1917.4" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="663.94,-1874.4 663.94,-1905.2 997.86,-1905.2 997.86,-1874.4 663.94,-1874.4"/>
+<text text-anchor="start" x="670.94" y="-1886.6" font-family="Arial" font-size="14.00">quarantine </text>
+<text text-anchor="start" x="741" y="-1886.6" font-family="Arial" font-size="14.00" fill="#666666">[jsonb]</text>
+<polygon fill="none" stroke="black" points="663.94,-1843.6 663.94,-1874.4 997.86,-1874.4 997.86,-1843.6 663.94,-1843.6"/>
+<text text-anchor="start" x="670.94" y="-1855.8" font-family="Arial" font-size="14.00">outcome </text>
+<text text-anchor="start" x="728.53" y="-1855.8" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="663.94,-1812.8 663.94,-1843.6 997.86,-1843.6 997.86,-1812.8 663.94,-1812.8"/>
+<text text-anchor="start" x="670.94" y="-1825" font-family="Arial" font-size="14.00">failure_code </text>
+<text text-anchor="start" x="751.11" y="-1825" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="663.94,-1782 663.94,-1812.8 997.86,-1812.8 997.86,-1782 663.94,-1782"/>
+<text text-anchor="start" x="670.94" y="-1794.2" font-family="Arial" font-size="14.00">started_at </text>
+<text text-anchor="start" x="737.09" y="-1794.2" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<polygon fill="none" stroke="black" points="663.94,-1751.2 663.94,-1782 997.86,-1782 997.86,-1751.2 663.94,-1751.2"/>
+<text text-anchor="start" x="670.94" y="-1763.4" font-family="Arial" font-size="14.00">finished_at </text>
+<text text-anchor="start" x="742.55" y="-1763.4" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<polygon fill="none" stroke="black" points="663.94,-1720.4 663.94,-1751.2 997.86,-1751.2 997.86,-1720.4 663.94,-1720.4"/>
+<text text-anchor="start" x="670.94" y="-1732.6" font-family="Arial" font-size="14.00">duration_ms </text>
+<text text-anchor="start" x="751.87" y="-1732.6" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
+<polygon fill="none" stroke="black" points="663.94,-1689.6 663.94,-1720.4 997.86,-1720.4 997.86,-1689.6 663.94,-1689.6"/>
+<text text-anchor="start" x="670.94" y="-1701.8" font-family="Arial" font-size="14.00">builds </text>
+<text text-anchor="start" x="711.41" y="-1701.8" font-family="Arial" font-size="14.00" fill="#666666">[jsonb]</text>
 </g>
 <!-- public.profile_preparations&#45;&gt;public.kernel_instances -->
 <g id="edge2" class="edge">
 <title>public.profile_preparations:tenant_id&#45;&gt;public.kernel_instances:tenant_id</title>
-<path fill="none" stroke="black" d="M653.6,-2301.89C595.11,-2252.33 632.59,-1722.35 663.94,-1661.8 692.98,-1605.71 750.65,-1635.6 779.87,-1579.6 806.19,-1529.16 837.76,-1451.6 780.87,-1451.6"/>
-<polygon fill="black" stroke="black" points="653.34,-2301.78 660.97,-2309.66 658.29,-2303.75 662.32,-2305.35 662.32,-2305.35 662.32,-2305.35 658.29,-2303.75 664.29,-2301.29 653.34,-2301.78"/>
-<text text-anchor="start" x="669.94" y="-2315.6" font-family="Arial" font-size="10.00">FOREIGN KEY (tenant_id, instance_id) REFERENCES kernel_instances(tenant_id, id) ON DELETE CASCADE</text>
+<path fill="none" stroke="black" d="M653.52,-2317.41C591.43,-2267.32 628.07,-1708.36 663.94,-1646.4 693.73,-1594.94 749.91,-1630.97 779.87,-1579.6 808.53,-1530.45 837.76,-1451.6 780.87,-1451.6"/>
+<polygon fill="black" stroke="black" points="653.28,-2317.32 661.03,-2325.09 658.27,-2319.22 662.32,-2320.76 662.32,-2320.76 662.32,-2320.76 658.27,-2319.22 664.23,-2316.68 653.28,-2317.32"/>
+<text text-anchor="start" x="669.94" y="-2331" font-family="Arial" font-size="10.00">FOREIGN KEY (tenant_id, instance_id) REFERENCES kernel_instances(tenant_id, id) ON DELETE CASCADE</text>
 </g>
 </g>
 </svg>

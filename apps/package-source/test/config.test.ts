@@ -25,7 +25,7 @@ describe('REQ-KER-011 包源配置（规格 040 AC20）', () => {
     expect(() => packageSourceConfig({ ...base, NODE_ENV: 'production' }, read)).toThrow(/production/);
     // Security review M2: also only in the explicitly enabled development form.
     expect(() => packageSourceConfig({ ...base, PERSONAL_ALLOW_DEV_FORM: undefined }, read)).toThrow(/PERSONAL_ALLOW_DEV_FORM/);
-    expect(() => packageSourceConfig({ ...base, PACKAGE_SOURCE_STORE: 'database' }, read)).toThrow(/fixtures/);
+    expect(() => packageSourceConfig({ ...base, PACKAGE_SOURCE_STORE: 'database' }, read)).toThrow(/db, db\+fixtures or fixtures/);
   });
 
   it('REQ-KER-011 清单无法读取或缺配置即启动失败', () => {
@@ -39,5 +39,16 @@ describe('REQ-KER-011 包源配置（规格 040 AC20）', () => {
   it('REQ-EGR-005 只绑定 kernel-p* 地址', () => {
     for (const bad of ['0.0.0.0', '127.0.0.1', '172.30.10.50', '172.30.20.50', '::', 'package-source']) expect(() => packageSourceConfig({ ...base, PACKAGE_SOURCE_HOSTS: bad }, read), bad).toThrow(/personal network/);
     expect(packageSourceConfig({ ...base, PACKAGE_SOURCE_HOSTS: '172.30.24.50' }, read).bind).toEqual(['172.30.24.50']);
+  });
+});
+
+describe('REQ-EGR-005 存储类别（规格 041 AC17）', () => {
+  const prod = { ...base, PACKAGE_SOURCE_STORE: undefined, PLUGIN_FIXTURES_ENABLED: undefined, PERSONAL_ALLOW_DEV_FORM: undefined, NODE_ENV: 'production', PACKAGE_SOURCE_FIXTURE_DIR: undefined, PLUGIN_FIXTURE_MANIFEST: undefined };
+  it('REQ-EGR-005 缺省与生产只用数据库存储，夹具只在开发形态与数据库组合', () => {
+    expect(packageSourceConfig(prod, read)).toMatchObject({ store: 'db', fixtureDir: '', cacheMiB: 256 });
+    expect(packageSourceConfig({ ...prod, PACKAGE_SOURCE_STORE: 'db' }, read).store).toBe('db');
+    for (const kind of ['db+fixtures', 'fixtures']) expect(() => packageSourceConfig({ ...prod, PACKAGE_SOURCE_STORE: kind }, read), kind).toThrow(ConfigError);
+    expect(packageSourceConfig({ ...base, PACKAGE_SOURCE_STORE: 'db+fixtures' }, read)).toMatchObject({ store: 'db+fixtures', fixtureDir: '/fx' });
+    expect(() => packageSourceConfig({ ...prod, PACKAGE_SOURCE_CACHE_MB: '4096' }, read)).toThrow(/16–2048/);
   });
 });

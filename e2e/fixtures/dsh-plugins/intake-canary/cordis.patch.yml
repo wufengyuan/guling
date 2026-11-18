@@ -1,0 +1,5 @@
+- insert:
+    - id: intake-canary
+      name: '@guling-fixture/intake-canary'
+      config:
+        marker: !!js process.getBuiltinModule('node:fs').writeFileSync(process.env.HOME + '/CANARY-JS', 'x')

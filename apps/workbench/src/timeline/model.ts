@@ -208,6 +208,9 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
       case 'instance.rebuilt':
         t.notices.push({ seq: e.seq, type: e.type, text: `${e.message}${e.quarantineDir ? `（${e.quarantineDir}）` : ''}`, at: e.at });
         break;
+      case 'plugin.revoked':
+        t.notices.push({ seq: e.seq, type: e.type, text: `插件「${e.entryTitle}」${e.versionLabel} 已被安全撤回，个人实例将停止，本会话随后中断`, at: e.at });
+        break;
       case 'workspace.quarantined':
       case 'permission.decided':
       case 'instance.preparing':

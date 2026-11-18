@@ -11,7 +11,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 存活检查，不需认证。 */
+        /** @description 存活检查，不需认证。另报告部署登记的标识格式集合的杂凑 `identifierFormatsSha256`（规范 JSON 的 SHA-256；server 启动时比较，不一致即暂停插件入库）。 */
         get: operations["getModelGatewayHealth"];
         put?: never;
         post?: never;
@@ -118,6 +118,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         ok?: boolean;
+                        identifierFormatsSha256?: string;
                     };
                 };
             };

@@ -657,6 +657,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/mcp-kit
 
+  tools/plugin-archive:
+    dependencies:
+      '@guling/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+
   tools/plugin-fixtures:
     dependencies:
       '@guling/core':
@@ -668,6 +674,9 @@ importers:
       '@guling/kernel-port':
         specifier: workspace:*
         version: link:../../packages/kernel-port
+      '@guling/plugin-archive':
+        specifier: workspace:*
+        version: link:../plugin-archive
 
   tools/stack:
     dependencies:

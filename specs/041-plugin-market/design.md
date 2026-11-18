@@ -111,6 +111,7 @@ result = byName − disables(space = S) − disables(member = M)
   - `RevocationService.revoke(source, versionId, reason)`：一个事务内 `revoked` + 撤回清单（平台版本写全局 `revoked_archives`；租户版本只写本租户 `tenant_revoked_archives`，另登记 `platform_revocation_requests` 并告警 `market.revocation-escalation`）+ 版本级审计（失败即整体失败）；提交后：`instances_with_archive(杂凑, 租户?)` 定位（平台撤回跨租户，租户撤回只在本租户） → 每个实例以其租户上下文中断会话（会话事件 `plugin.revoked`）并经 `RuntimePool` 的停止路径停止 → 按租户写 `market.revocation-applied`（失败只重试并告警，不阻断前两步）→ 平台撤回时通知同杂凑其他行的维护者（只含接收方自己的版本 id）；
   - 每 `MARKET_REVOKE_SWEEP_S` 重扫两级撤回清单中**每一个**尚未清空（`cleared_at` 为空）的杂凑，不设时间窗，直到 `instances_with_archive` 为空时写 `cleared_at`；超过 `MARKET_REVOKE_DEADLINE_S` 告警 `market.revocation-overdue`；
   - 端口 `RevocationListener { onRevoked(sha256) }`，9.3 注册个人实例监听者。
+  - 按租户审计 `market.revocation-applied` 写入失败时进入**内存中的**重试队列，每次重扫重写；server 重启即丢失队列中的审计（撤回本身——状态、撤回清单、版本级审计——已同事务提交，实例停止与包源拒绝照常生效；丢失的只是这条按租户的审计，告警日志保留）。
 - `dsh-plugins/preparation.ts` 改动：`checkServed(served, set, builds)`：
   - 每个取得的包按（名、版本）在视图归档中找出完整三元组；同一三元组在多个归档中出现时 `hasInstallScript` 取并集；
   - 有安装脚本的三元组集合 ⊆ 已批准集合，否则 `build-not-approved`；该代要构建时，**该代取得的每个包**都须在公共注册表记录中且三元组一致，否则 `build-closure-unverifiable`；
@@ -135,7 +136,7 @@ result = byName − disables(space = S) − disables(member = M)
 | `intake-vuln` | `job` | `vuln` 沙箱：无网络、只读挂载 `in/sbom.json` 与漏洞库目录，**不挂载归档**；运行 `/opt/trivy/trivy sbom --offline-scan --skip-db-update --cache-dir /vulndb --format json /in/sbom.json`；stdout ≤ 8 MiB |
 | `intake-reference` | `job`、`root { name, version }`、`policies[]` | ① `reference` 沙箱：无网络、本任务新建的 `prep/` 读写、`in/archive` 只读；`prep-runner.ts` 先起 `/opt/guling/view-registry.ts`（127.0.0.1:18082，只提供 `in/archive`），再执行方言 `addArgs`（形状核对同 9.2，`--registry` 只能是该地址，必带 `--ignore-scripts`）；pnpm 配置同 9.2（`engineStrict: true`）；② 每个策略一次核对沙箱（同 9.2 `verify`）；返回退出状态、引擎错误标志与各策略 stdout |
 | `intake-read-file` | `job`、`package { name, version }`、`path` | `read-file` 沙箱：无网络、`in/archive` 只读，只取一个文件 ≤ 1 MiB，以 base64 返回；路径已由 server 与已存文件清单逐字比对 |
-| `build`（个人宿主） | `id`、`generation`、`packages[]`（三元组，≤ 32） | 新沙箱：只挂载 `prep/g<generation>/` 读写、**不挂载 `upp/` 与任何上游**、不注入任何凭据；执行方言 `buildArgs(packages)` 的固定形状（T001 E2 决定形式）；HOME 中的 pnpm 配置另含 `hoist: false`、`hoistPattern: []`（T001 E2 证实不影响 DSH 加载时）；300 s；之后 fsops 以常量重写 HOME 中的 pnpm 配置（不读取原内容）；只返回退出状态与耗时 |
+| `build`（个人宿主） | `id`、`generation`、`packages[]`（三元组，≤ 32） | 新沙箱：只挂载 `prep/g<generation>/` 读写、**不挂载 `upp/` 与任何上游**、不注入任何凭据；执行方言 `buildArgs(packages)` 的固定形状（T001 E2：`rebuild <名…> --config.allowBuilds=<名@版本 JSON>`）；不启用 `hoist: false`（T001 E2：DSH 的 profile 为 `nodeLinker: hoisted`，提升设置不起作用）；300 s；之后 fsops 以常量重写 HOME 中的 pnpm 配置（不读取原内容）；只返回退出状态与耗时 |
 
 - 视图库运行在不可信内容的同一沙箱中，其结论不作判定依据：参考行只是一致性数据（"非审核依据"），真正的可追溯核对在实例准备时由中继完成（规格 040 AC5）。
 - 镜像沙箱根新增：`/opt/guling/intake.ts`、`/opt/guling/view-registry.ts`、`/opt/guling/core/`（`dsh-plugins/*.ts`、`market/display.ts`、`market/report-schema.ts`、`egress-guard.ts` 与敏感数据检测的副本）、`/opt/trivy/trivy`。
@@ -237,7 +238,7 @@ result = byName − disables(space = S) − disables(member = M)
   - 兜底审核：`GET /api/platform/market/tenant-reviews`、`GET /api/platform/market/tenant-reviews/{versionId}`、文件、`POST .../decision`。
   - `SpaceConfig.allowMemberPluginInstalls`（布尔，缺省 `true`）。
   - 错误码登记：400 `confirm-required`、`reviewer-invalid`、`comment-sensitive`、`text-sensitive`、`kind-unsupported`；403 `market-forbidden`；404 `entry-not-found`、`version-not-found`；409 `name-version-conflict`、`package-name-installed`、`version-not-installable`、`archive-sha-mismatch`、`version-exists`、`state-conflict`；413 `archive-too-large`；503 `plugin-set-unavailable`（已有）、`intake-unavailable`。
-- **`docs/04-api/openapi/runtime-host.yaml`**：`POST /intake/scan`、`POST /intake/vuln`（SBOM）、`POST /intake/reference`、`POST /intake/read-file`；`POST /instances/{instanceId}/build`（`{ generation, packages[] }`），422 `build-failed`；实例类接口在入库宿主上 409 `intake-host`；错误响应只有原因码。
+- **`docs/04-api/openapi/runtime-host.yaml`**：`POST /intake/scan`、`POST /intake/vuln`（SBOM）、`POST /intake/reference`（`{ job, runs, env, verify[] }`）、`POST /intake/read-file`、`POST /intake/done`（`{ job }`，删除任务目录）；`POST /instances/{instanceId}/build`（`{ generation, exec, packages }`，`exec` 为方言 `buildArgs` 的固定形状），422 `build-failed`；实例类接口在入库宿主上 409 `intake-host`；错误响应只有原因码。
 - **`docs/04-api/openapi/package-source.yaml`**：403 增加 `archive-not-visible`。
 - **`docs/04-api/openapi/model-gateway.yaml`**：健康接口增加 `identifierFormatsSha256`。
 - **`docs/04-api/asyncapi/session-events.yaml`**：新增 `plugin.revoked`（`{ entryTitle, versionLabel, sha256 }`）。
@@ -294,8 +295,12 @@ result = byName − disables(space = S) − disables(member = M)
 | `platform_revocation_*(…)` | `guling_app`（系统） | 写全局撤回清单（只在平台撤回）、登记与处理平台撤回请求、列出未清空的杂凑、写 `cleared_at` |
 | `platform_decision_suspend(p_decision)` | `guling_app`（系统） | 包决定被撤销或过期时，把依赖它的已发布版本（平台与各租户）标 `install_suspended` 并返回受影响的（租户、版本）供通知；由撤销接口与过期定时任务调用 |
 | `platform_version_publish_blocks(p_version)` | `guling_app`（系统） | 发布时按开放租户计算冲突并写阻断行 |
+| `market_platform_offer(p_actor)` | `guling_app` | 以 `app.tenant_id`；`p_actor` 须是本租户管理员（否则 `42501`）；列出有已发布 / 撤回版本的活跃平台条目、本租户开放记录与阻断行 |
+| `market_conflicts(p_candidate, p_exclude_entry)`、`market_opening_conflicts(p_entry)` | `guling_app`（系统） | 以 `app.tenant_id` 的比较集合计算冲突（AC6）：前者为候选版本的三元组（调用方持有租户冲突锁），后者为一个平台条目处于比较状态的各版本（开放时，AC2） |
+| `market_block_entry(p_entry, p_conflicts)` | `guling_app`（系统） | 开放全部跳过冲突条目时，为 `app.tenant_id` 在该条目处于比较状态的每个版本写阻断行（AC2） |
+| `platform_decisions_lapse()` | `guling_app`（系统） | 过期定时任务：把到期未撤销的 `vuln-acceptance` 标 `lapsed_at` 并返回其 id，随后逐个调用 `platform_decision_suspend` |
 
-**其他改动**：`profile_preparations.failure_code` 增加 `build-failed`、`build-closure-unverifiable`；`rebuild_reason` 增加 `archive-inadmissible`；`profile_preparations.plugins` 的元素增加可选 `fixture: true`（只由流水线在开发形态下为夹具写入，`market_generation_admissible` 只认这一标记）。授权矩阵：`guling_app`、`guling_pkgsrc`、`guling_dataplane`、`guling_gateway` 对平台表均无表权限；`guling_pkgsrc` 只有所列函数（授权测试断言）。
+**其他改动**：`profile_preparations.failure_code` 增加 `build-failed`、`build-closure-unverifiable`；`rebuild_reason` 增加 `archive-inadmissible`；新增列 `profile_preparations.builds`（该代执行的批准构建三元组，≤ 32，L1，不加密）；`profile_preparations.plugins` 的元素增加可选 `fixture: true`（只由流水线在开发形态下为夹具写入，`market_generation_admissible` 只认这一标记）。授权矩阵：`guling_app`、`guling_pkgsrc`、`guling_dataplane`、`guling_gateway` 对平台表均无表权限；`guling_pkgsrc` 只有所列函数（授权测试断言）。
 
 删除权（规格 032，5.3 暂停）：恢复时 `member_erase` 置空新表中的人员列；下线登记表加入租户表（`delete`）。
 
@@ -385,7 +390,7 @@ result = byName − disables(space = S) − disables(member = M)
 | R122 | 平台定义者函数的条件或调用点有缺陷，使租户路径读到未开放的平台行；`p_actor` / `p_member` 由调用方传入，**数据库不能验证它就是当前请求的身份**——这是代码纪律加静态检查，不是数据库强制 | 应用角色无平台表权限；平台管理员函数核对 `p_actor` 是平台管理员；`p_actor` / `p_member` 只从会话主体取得（仓储方法签名不接受外部传入，静态检查）；兜底上下文中仓储拒绝其他查询（单测）；系统函数调用点静态检查；授权矩阵与函数单测；包源可见性另由 `market_archive_visible` 判定 |
 | R123 | 离线漏洞库过期使入库停摆，或长期不更新 | 过期即拒绝并告警 `market.vulndb-stale`；年龄取宿主侧导入记录；运维文档写明离线更新周期 |
 | R124 | 安全撤回时宿主不可达，实例在恢复前继续运行已撤回的代码 | 撤回清单使包源立即拒绝；重试与告警；宿主重启即失去实例；启动前复核阻止再次启动 |
-| R125 | 批准的构建脚本在准备沙箱中以可写 profile 执行第三方代码，可在 profile 中留下内容 | 只限逐包批准的三元组，且该代取得的每个包都可在公共注册表核对；build 代关闭提升（`hoist: false`）；无网络、无上游、无凭据；启动器重写自己的文件；产物所在归档必为可执行，离开即重建；核对行清单 |
+| R125 | 批准的构建脚本在准备沙箱中以可写 profile 执行第三方代码，可在 profile 中留下内容；DSH 的平铺布局使构建脚本能 `require` 闭包以外的已取得包（T001 E2） | 只限逐包批准的三元组，且该代取得的每个包都可在公共注册表核对；`hoist: false` 在平铺布局下无效而不启用（T001 E2）；无网络、无上游、无凭据；启动器重写自己的文件；产物所在归档必为可执行，离开即重建；核对行清单 |
 | R126 | 平台与租户市场的同名根包在不同范围安装时，最窄者覆盖、成员可能不清楚实际版本 | 同一范围拒绝重复；`me/plugins` 标明被覆盖的安装；工作台展示（9.4） |
 
 实施时写入 `docs/02-architecture/arc42/11-risks.md`（T016）。
@@ -413,10 +418,10 @@ result = byName − disables(space = S) − disables(member = M)
 | AC10 | `apps/runtime-host/test/intake.test.ts` |
 | AC11 | `pnpm runtime-personal:image:check`（参考准备、`intake-canary` 金丝雀）；`apps/server/test/market-intake.isolation.test.ts`（`engines-mismatch`）；`apps/runtime-host/test/launcher-intake.test.ts`（任务目录删除） |
 | AC12 | `apps/server/test/market.isolation.test.ts`；`packages/db/test/market.isolation.test.ts`（兜底函数、审核人守卫、重新检查守卫） |
-| AC13 | `packages/core/test/market-intake.test.ts`（`decideBuilds`、`build-closure`）；`packages/core/test/dsh-plugins.test.ts`（`checkServed` 三元组与闭包）；`pnpm runtime-personal:image:check`（无网络构建、只重建所列的包）；`apps/runtime-host/test/launcher-prep.test.ts` 与 `packages/core/test/preparation-pipeline.test.ts`（构建失败作废、重写自己的文件） |
+| AC13 | `packages/core/test/market-intake.test.ts`（`decideBuilds`、`build-closure`）；`packages/core/test/dsh-plugins.test.ts`（`checkServed` 三元组与闭包）；`pnpm runtime-personal:image:check`（无网络构建、只重建所列的包）；`apps/runtime-host/test/launcher-intake.test.ts` 与 `packages/core/test/preparation-pipeline.test.ts`（构建失败作废、重写自己的文件）；`pnpm runtime-personal:image:check` 的批准构建检查（build-closure 夹具两个带脚本的包只构建其一、伪造包清单被拒、构建沙箱无网络） |
 | AC14 | `apps/server/test/market-installs.isolation.test.ts`；`packages/db/test/market.isolation.test.ts`（复合外键、成员核对） |
 | AC15 | `packages/core/test/market-installs.test.ts`；`apps/server/test/market-installs.isolation.test.ts`；`apps/server/test/config.test.ts` |
-| AC16 | `apps/server/test/market-installs.isolation.test.ts`；`packages/core/test/preparation-pipeline.test.ts`（启动前复核、崩溃恢复） |
+| AC16 | `apps/server/test/market-installs.isolation.test.ts`；`packages/core/test/preparation-pipeline.test.ts`（启动前复核）；`packages/core/test/runtime-pool.test.ts`（崩溃恢复与原地重启同样复核） |
 | AC17 | `apps/package-source/test/package-source-db.isolation.test.ts`；`apps/package-source/test/store.test.ts`（上下文与杂凑格式）；`packages/db/test/market.isolation.test.ts`（`pkgsrc_*`、授权矩阵） |
 | AC18 | `apps/server/test/market-revocation.isolation.test.ts`；`apps/package-source/test/package-source-db.isolation.test.ts` |
 | AC19 | `apps/server/test/market.isolation.test.ts` |
@@ -445,9 +450,46 @@ T001（实施时填写；不成立的项按风险表修订设计并重新评审�
 - E6 包源从分块读取 16 MiB 包文件的延迟（冷 / 热缓存）。
 - E7 安全撤回从接口返回到实例停止的耗时。
 
+T001 结果（2026-11-18；脚本与输出在 `.tmp/p041/t001/`，合成包 `@guling-exp/e2-*`、`e3-*`、`e4-*`；容器为个人宿主镜像 0.2.2-rc.1、`--network none`）：
+
+- **E1 Trivy（成立）**：Trivy 0.76.2（`trivy_0.76.2_Linux-ARM64.tar.gz`，SHA-256 `ab9d51f8…c367c3`）；校验和文件以 cosign 3.1.4 `verify-blob --bundle trivy_0.76.2_checksums.txt.sigstore.json`（证书身份 `https://github.com/aquasecurity/trivy/.github/workflows/…@refs/tags/v0.76.2`、签发者 `token.actions.githubusercontent.com`）验证通过，tar 包杂凑与校验和文件一致。二进制 156 MiB。漏洞库经 `--db-repository ghcr.io/aquasecurity/trivy-db:2` 下载（缺省的 `mirror.gcr.io` 在本机不可达；容器内须提供 CA 证书），解压后 `trivy.db` 1.6 GiB + `metadata.json`（`UpdatedAt`）。`trivy sbom --offline-scan --skip-db-update --cache-dir /vulndb --format json` 对手写 CycloneDX 1.5 SBOM：只读根、只读漏洞库、无网络、512 MiB 内存，2–5 s 完成；`lodash@4.17.20` 报 HIGH、`minimist@1.2.5` 报 CRITICAL，合成包无结果。gVisor 中的运行由 T007 的镜像检查覆盖。
+- **E2 批准构建（按包构建许可成立；`hoist: false` 不启用）**：
+  - DSH 0.2.2-rc.1 的 profile 由 DSH 写入 `pnpm-workspace.yaml`（`nodeLinker: hoisted`）；`--ignore-scripts` 的 `add` 之后，在 profile 目录中执行 `pnpm rebuild <包名…> --config.allowBuilds=<JSON：{"名@版本": true, …}>`：只构建所列的 `名@版本`；版本不符的键不构建；列出名而未许可的有脚本包使命令以 `ERR_PNPM_IGNORED_BUILDS` 失败（非零退出，失败即拒绝）；全部许可时退出 0；无网络下照常完成（不访问注册表）。`allowBuilds` 写在 HOME 的 `~/.config/pnpm/config.yaml` 中**不生效**（工作区级设置），只认命令行或 `pnpm_config_allow_builds` 环境变量。**决定**：方言 `buildArgs` = `['rebuild', …名, '--config.allowBuilds=' + JSON]`，键为 `名@版本`；不使用 `--config.dangerously-allow-all-builds`。完整性值由准备时的取得核对（中继按完整性值）保证。
+  - 构建脚本的网络尝试：`127.0.0.1` 拒绝、外部地址 `ENETUNREACH`、主机名解析失败（`EAI_AGAIN`）。
+  - **`hoist: false` / `hoistPattern: []`**：DSH 的 `nodeLinker: hoisted` 使 node_modules 为平铺布局，提升设置不起作用；构建脚本 `require` 其闭包以外的包**成功**（平铺）。按规格 AC13 的回退，build 代**不**设 `hoist: false`，R125 的缓解改为依赖方案 B（该代取得的每个包都可在公共注册表核对）、无网络无凭据、构建后重写与行清单核对。改 `nodeLinker` 会改变 DSH 自己的布局，越出例外，不做。
+- **E3 包文件首段（成立，确认 H1）**：pnpm 12.11.2 去掉 tar 条目的第一段而不论其名称（`foo/` 照常安装）；两个首段（`package/` 与 `other/`）合并到同一目录，同名文件后者覆盖前者——`other/package.json` 在后时实际安装的 `package.json` 是另一个名与版本。入库脚本"唯一 `package/` 前缀"的要求成立，单元测试按此锁定。
+- **E4 回环视图库参考准备（成立）**：`dsh plugin --profile acp add <包>@<版本> --registry=http://127.0.0.1:18082/ --ignore-scripts` 在无网络容器中经回环视图安装约 0.5 s；`engines.dsh` 不兼容时以退出 1 失败，输出含 `installation rejected: Plugin <名>@<版本> is incompatible with dsh <版本>: requirements {"engines.dsh":…}`（方言以该形态识别引擎错误）；`engines.node` 不兼容时 pnpm `ERR_PNPM_UNSUPPORTED_ENGINE`（`engineStrict`）。金丝雀（Host 代码顶层、`!!js` 配置值、`bin`）在 `add` 与 `--dump-config` 之后均无标记。
+- **E5 入库扫描（成立）**：`sandbox/intake.ts` 对 34.9 MiB、20 个包共 20 000 个文件（随机文本）的归档：2.2 s、最大常驻内存 228 MiB、报告 2.5 MiB（macOS 宿主直接运行，无 gVisor；脚本 `.tmp/p041/t001/e5/bench.ts`），在 `scan` 沙箱的 512 MiB / 120 s 之内。gVisor 下的耗时由 T007 镜像检查记录。
+- **E6（未单独测量）**：包源从分块读取 16 MiB 包文件的冷 / 热缓存延迟没有专门的基准；AC23 e2e 中 market-canary 与 mcp-stdio 经数据库存储准备成功，个人实例准备未超出 `PERSONAL_PREPARE_TIMEOUT_MS`。留作 `bench:personal` 的后续项。
+- **E7（由 e2e 断言）**：安全撤回从接口返回到实例停止，`e2e/market/install-revoke.isolation.test.ts` 在 `MARKET_REVOKE_SWEEP_S=5` 下断言 < 60 s（实际在第一次撤回调用内完成定位与停止，未逐次记录秒数）。
+
 ## 修订记录
 
 - 2026-11-18 初稿（draft）。
 - 2026-11-18 写入用户决定：硬规则例外扩充、Trivy 与 30 天过期、平台管理员兜底审核。
 - 2026-11-18 按文档审查与安全审查及协调者决定修订（逐项见规格修订记录）：平台表只经定义者函数（新增函数表）；未发布版本内容只对提交者与审核人；撤回清单、`instances_with_archive`、启动前复核；构建闭包；SBOM 与 `vuln` 沙箱、锁文件一致；入库脚本加固与宿主回收；路径与提取字符串扫描；兜底审核函数与审核人守卫；包源函数库内推出租户、端口异步；安全撤回同事务；CLAUDE.md 例外收窄与 T001 E2；冲突比较集合与排序取锁；可重试重新检查；漏洞接受字段；审计前缀 `market.install-*`；`IDENTIFIER_FORMATS` 必填与杂凑比较；文件读取逐字比对；PNG 辅助块与嵌套压缩；未定义内核版本即不兼容；Trivy 签名校验与漏洞库导入记录；参考行标注与构建后重写；复合外键与成员范围；任务编号统一为 T016。
 - 2026-11-18 按复审修订（N1–N7 与文档低项，见规格修订记录）：`tenant_revoked_archives`、`platform_revocation_requests`、`platform_decision_suspend`、`cleared_at`、HMAC 路径占位、方案 B 的构建条件与 `hoist: false`、重叠任务丢弃。批准（autonomous, 2026-11-18）。
+- 2026-11-18 实施 T001（偏离）：E2 证实 pnpm 12.11.2 的按包构建许可只能经命令行 `--config.allowBuilds` 给出，方言 `buildArgs` 取此形式，不使用 `dangerously-allow-all-builds`；DSH profile 为 `nodeLinker: hoisted`，`hoist: false` 不起作用，按 AC13 的回退不启用并改写 R125；E1 Trivy 0.76.2 经 cosign 验证，漏洞库取自 `ghcr.io/aquasecurity/trivy-db:2`；E4 记录引擎错误形态供方言识别。
+- 2026-11-19 实施 T009–T014（偏离与补充）：
+  - 迁移 0025 原地修改：`platform_intake_claim` 另返回提交者所属租户（平台版本的入库结果审计写入该租户的链）；`platform_intake_pending` 按提交时间排序并跳过尚无审核人的晋升版本（晋升后由平台管理员指派审核人再入库，避免队首饿死）；`market_platform_catalog` 另返回审核提示种类 `hints`；新增 `market_block_entry`（开放全部时跳过冲突条目，为其版本写阻断行）。
+  - 授权在 `MarketService` / `InstallService` 中按角色与分配行直接判定，未在 `authz.ts` 增加 `market.*` 动作（判定集中在两个服务内，测试覆盖越权路径）。
+  - 同一条目同一版本号：租户版本在写结果前以 `versionTaken` 查询（同事务、冲突锁内），先于比较集合判定 `version-exists`；平台版本由部分唯一索引判定。
+  - 回收：只丢弃回收开始时仍在该宿主上运行的任务的结果（重新排队、不计尝试次数）；回收前已提交的重叠结果不回滚（宿主为一次性无网络沙箱，残留风险见 R121）。
+  - 参考准备记录的 MCP 服务器定义暂存空列表（9.6 钩子，数据插件行替换随 9.6）。
+  - 兜底审核的仓储范围以 `fallbackScope`（只允许分配行的那一个版本的 `version` / `archive` / `decide`）实现，单测 `apps/server/test/market-repo.test.ts`。
+  - 内核兼容过滤放在 `RuntimePool.acquirePersonal` 入口（在组合杂凑与准备之前），夹具引用由 `FixturePluginSet` 标 `fixture: true`。
+  - `MARKET_PATH_HMAC_KEY` 经 OpenBao `platform/server/market-path-hmac#key` 交给 server（与规格 019 的其他服务密钥一致），`MARKET_PATH_HMAC_KEY_FILE` 仍可用；开发构建缺失时每进程生成。
+  - 入库宿主：compose 中不另设监督容器（server 不经监督进程确认入库宿主重启；回收经 `/host/recycle`，容器 `restart: always`），不写入 `personal-hosts.json`（没有任何上游接受它）；冒烟 `intakeHostIsolated` 核对网络、只读根与无中继上游。
+  - `tools/plugin-archive`：归档锁文件由解析出的闭包写出（沿用夹具锁文件格式，入库核对其与包清单完全一致），不运行 `pnpm install --lockfile-only`；`market:import` 的 `--token-file` 为平台管理员会话 cookie 值。开发栈的漏洞库来源为 `MARKET_VULNDB_DIR`（缺省 `.tools/trivy-db`），`stack:up` 只在 `metadata.json` 变化时复制到卷。
+  - 冒烟 `packageSourceDbProbe` 以所有者连接直接调用包源定义者函数核对"视图外无结果、未开放不可见"（经中继的包源请求已由规格 040 冒烟覆盖）。
+- 2026-11-19 按三份审查修订（安全 1 高 2 中 7 低、内核 1 高 3 中 6 低、文档 2 高 3 中 6 低；逐项见 tasks.md 实施状态）：
+  - 安全 H1：漏洞接受只匹配扫描结果的 `{id, severity}` 摘要；`platform_market_decision_create` 对 `vuln-acceptance` 要求同摘要的包决定请求且级别一致；`acceptanceEffective` 以扫描结果的级别判定是否需第二确认。
+  - 安全 M1：入库脚本核对整个归档的每个字节（外层结尾恰为两个零块后即 EOF、包 tar 结尾只允许零字节、条目填充为零、uname / gname / linkname 为空、gzip 消耗全部输入、`archive.json` 只允许已知键且全文按根包扫描）。
+  - 安全 M2：回收以 `/healthz` 的启动标识确认（新标识才恢复派发），确认失败则该宿主一直排除（每轮复查），全部宿主不可用时入库以 `intake-unavailable` 拒绝；读文件经 worker 的选宿主逻辑。R121 记入"无监督容器"的削弱。
+  - 安全 L1–L7 与提示：漏洞库摘要由启动器在无网络沙箱中计算（启动器自身不读文件内容，按大小与修改时间缓存）并随 vuln 结果返回，与导入记录不符即 `vulndb-unavailable`；`updatedAt` 晚于导入时间或在将来即不承认、登记接口拒绝将来时间；上传先核对角色再读请求体并有全局并发上限 4；参考准备沙箱的输入目录只含归档（硬链接）；平台发布先取平台锁再读开放租户；夹具标记只对市场表不知道的杂凑生效；被拒版本不保留展示资源、SVG 文本经敏感数据检测；按租户撤回审计失败进入重试队列（每次重扫重写）；成员看不到审核人 id；兜底审核在决定时复核"无其他合格审核人"。
+  - 内核 H1：镜像检查加入批准构建（经中继与替身包源从 mTLS 准备 build-closure、只构建其一、伪造包清单 `launch-invalid`、构建脚本的网络尝试全部失败）；为此 `_deps/closure-dep` 也带构建脚本。
+  - 内核 M1–M3、L1–L6：kernel-surface #14 机制列、新增四条升级复核行与 verified-by；内容类别仍取自包内容（不由参考行推导，见 #22 说明）；忙碌的入库宿主不再被跳过（`intake-busy` 重新排队），只有没有任何该版本镜像时记为不兼容；准备命令环境 `prepEnv` 取自方言；回环包视图地址与批准构建包数上限各只有一个来源（`kernel-port` 的 `PACKAGE_VIEW_URL`、`MAX_BUILD_PACKAGES`）；docs-gate 构建片段扩充到 camelCase、短横线、环境变量与 `--allow-build=` 写法；契约用例的 pnpm 配置与生产相同（启动器 `pnpmrc` 也写 `engineStrict`）；amd64 的 Trivy 杂凑未锁定，amd64 构建以校验和不符失败（失败即拒绝），见运维文档。
+  - 文档 H1：崩溃恢复与原地重启（不经流水线时）对挂载的代调用 `market_generation_admissible`，不可接受或出错即放弃恢复（下次启动经流水线重建）。
+  - 文档 M1（补记 T003–T008、T017 的偏离）：T003 另加函数 `market_platform_offer`、`market_conflicts`、`market_opening_conflicts`、`platform_intake_conflicts`、`platform_intake_requeue`、`platform_decisions_lapse`、`platform_revocation_rows`、`market_block_entry`，`decided_by` 须等于被分配的审核人（状态守卫），版本号在入库后写入（唯一性由部分唯一索引与 `versionTaken`），`profile_preparations.builds` 列；T005 kernel-port `ProfilePreparation` 加 `buildCommand`、`engineIncompatible`、`prepEnv`；T006 Trivy 部分改由镜像检查运行，敏感规则名为 egress 检测器的规则名与 `idfmt:<名>`；T007 runtime-host 请求形状（build 带 `exec`，reference 为 `{ job, runs, env, verify[] }`）、另加 `/intake/done`、Trivy 经 `trivy-dist` 构建上下文；T008 报告包项另带 `engines`；T017 AC22 平台未开放样例改用 `intake-canary`（避免与 9.2 兼容性样例集同杂凑）；`platform_intake_pending` 排除没有审核人的版本（修复队首饿死）。
+  - 文档 M2：补齐 12 个规格测试名（AC2 并发开放、AC5 宿主侧不解包与 docs-gate 规则、AC6 取锁顺序、AC10 PX-E11 分类样本、AC13 构建失败与重写、AC15 市场插件只限域内、AC16 重建 / 不重建与崩溃复核、AC17 `guling_pkgsrc` 授权、AC19 继承的包决定、AC22 四种入库沙箱无网络——启动器单测核对四种沙箱的空网络命名空间与只挂载本任务目录，镜像检查覆盖真实 runsc 下的参考与构建无网络）。AC11 的测试名含"MCP 服务器定义"：实现只记录空列表（9.6 钩子），测试断言其为数组。
+  - 安全复审（有条件通过）的剩余项（2026-11-19）：M1 残留——入库脚本另核对 ustar 头的每个字节：名字段与前缀字段在第一个 NUL 之后为零；mode、uid、gid、size、mtime 只允许八进制数字后跟 NUL 或空格（node-tar / npm 写出的正是这种形式，故按此接受）；magic / 版本须为 `ustar\0` + `00`（不接受 GNU 形式）；devmajor / devminor 为零或全空；头部 500–511 字节为零；包文件 gzip 头不得设置 FEXTRA、FNAME、FCOMMENT（zlib 与 npm 都不设置）。M2 边界——回收前取不到启动标识时，宿主一直排除，直到之后某轮先取得标识、成功发出 `/host/recycle`、再看到标识变化，从不按"未知"标识恢复。L4——单条开放与开放全部也先取平台锁再取本租户锁（与发布同序）。L6——SVG 文本内容中的字符引用（`&`）同属性值一样被拒。L7——见第 3 节撤回：重试队列在内存中，重启丢失（撤回本身已生效）。测试夹具：栈内 server 在市场测试准备阶段出错时也会恢复。

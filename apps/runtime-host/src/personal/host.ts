@@ -29,6 +29,8 @@ export interface PersonalHostConfig {
   onRecycle?: () => void;
   /** Tests: plain-text upstreams are never accepted; this only swaps the agent factory. */
   agentFor?: (tls: InitEvent['tls']) => Agent;
+  /** Spec 041: an intake host serves only `/intake/*` (and health); it has no relay upstream. */
+  hostClass?: 'personal' | 'intake';
 }
 
 interface Inst {
@@ -83,6 +85,7 @@ const STATUS: Record<LauncherErrorCode, number> = {
   'sandbox-unavailable': 503, 'data-budget-exceeded': 507, capacity: 429, 'not-found': 404, internal: 500,
   'instance-running': 409, 'generation-missing': 409, 'generation-mounted': 409, 'generation-not-prepared': 409, 'mount-type-mismatch': 422,
   'verify-timeout': 422, 'workspace-op-failed': 422, 'workspace-ops-busy': 429,
+  'build-failed': 422, 'intake-host': 409, 'intake-busy': 503, 'intake-failed': 422,
 };
 const MESSAGES: Partial<Record<LauncherErrorCode, string>> = {
   'launch-invalid': '启动参数无效', 'instruction-path-invalid': '说明文件路径无效', 'host-pinned-elsewhere': '宿主未固定给该租户', 'already-pinned': '宿主已固定',
@@ -90,6 +93,8 @@ const MESSAGES: Partial<Record<LauncherErrorCode, string>> = {
 };
 const fail = (res: ServerResponse, error: unknown) => {
   const e = error instanceof LauncherError ? error : new LauncherError('internal', 'internal');
+  // Spec 041: an intake failure answers with its reason code only (the launcher's message is that code).
+  if (e.code === 'intake-failed') return send(res, 422, { code: /^[a-z][a-z0-9-]{1,48}$/.test(e.message) ? e.message : 'intake-crash', message: '入库检查失败' });
   send(res, STATUS[e.code], { code: e.code, message: MESSAGES[e.code] ?? '内部错误' });
 };
 
@@ -240,7 +245,17 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
           };
         }));
       }
-      const m = /^\/instances\/([a-z0-9][a-z0-9-]{2,62})(\/restart|\/instructions|\/prepare|\/verify|\/rebuild|\/workspace-ops|\/drop-generations)?$/.exec(url.pathname);
+      // Spec 041 AC5: intake jobs (the launcher refuses them on a personal host and refuses instances on an intake host).
+      const ij = /^\/intake\/(scan|vuln|reference|read-file|done)$/.exec(url.pathname);
+      if (ij !== null) {
+        if (req.method !== 'POST') return send(res, 405, { code: 'method-not-allowed', message: '方法不允许' });
+        const body = (await readBody(req)) as Record<string, unknown> | undefined;
+        if (body === undefined) return send(res, 400, { code: 'launch-invalid', message: '请求无效' });
+        const r = await link.intake(ij[1] as 'scan', body);
+        return r === undefined ? send(res, 204) : send(res, 200, r);
+      }
+      if (cfg.hostClass === 'intake' && url.pathname.startsWith('/instances')) return send(res, 409, { code: 'intake-host', message: '入库宿主不承载实例' });
+      const m = /^\/instances\/([a-z0-9][a-z0-9-]{2,62})(\/restart|\/instructions|\/prepare|\/verify|\/build|\/rebuild|\/workspace-ops|\/drop-generations)?$/.exec(url.pathname);
       if (m === null) return send(res, 404, { code: 'not-found', message: '接口不存在' });
       const id = m[1]!;
       if (req.method === 'DELETE' && m[2] === undefined) {
@@ -304,6 +319,11 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
         return serial(id, async () => send(res, 200, await link.verify(id, body.generation as number, body.exec as never, body.profileFiles as never, profile)));
       }
       if (req.method === 'POST' && m[2] === '/rebuild') return serial(id, async () => (await link.rebuild(id), send(res, 204)));
+      if (req.method === 'POST' && m[2] === '/build') {
+        const body = (await readBody(req)) as Record<string, unknown> | undefined;
+        if (body === undefined || Object.keys(body).toSorted().join(',') !== 'exec,generation,packages') return send(res, 400, { code: 'launch-invalid', message: '请求无效' });
+        return serial(id, async () => send(res, 200, await link.build(id, body.generation as number, body.exec as never, body.packages as never)));
+      }
       if (req.method === 'POST' && m[2] === '/drop-generations') {
         const body = (await readBody(req)) as Record<string, unknown> | undefined;
         if (body === undefined || Object.keys(body).join(',') !== 'keep') return send(res, 400, { code: 'launch-invalid', message: '请求无效' });

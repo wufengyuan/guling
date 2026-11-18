@@ -1,6 +1,6 @@
 // Profile preparation planning (spec 040 design 3.3): pure functions over the effective plugin set, the last successful
 // preparation record and the kernel's capabilities. The pool (runtime-pool.ts) executes the plan.
-import type { CompositionPolicy, KernelCapabilities, KernelRow } from '@guling/kernel-port';
+import { MAX_BUILD_PACKAGES, type CompositionPolicy, type KernelCapabilities, type KernelRow } from '@guling/kernel-port';
 import { DomainError } from '../errors.ts';
 import type { PluginArchiveRef } from './effective-set.ts';
 
@@ -10,6 +10,8 @@ export interface PreparedPlugin {
   version: string;
   /** Sticky: executable at any composition since the last rebuild (or first preparation). */
   executable: boolean;
+  /** A development fixture (spec 041 AC16): the only fixture mark the start-time admissibility check accepts. */
+  fixture?: true;
 }
 
 export interface PreparationRecord {
@@ -32,7 +34,7 @@ export interface PreparationRecord {
   durationMs: number | null;
 }
 
-export type RebuildReason = 'executable-left' | 'verify-failed' | 'mount-type-mismatch' | 'kernel-changed';
+export type RebuildReason = 'executable-left' | 'verify-failed' | 'mount-type-mismatch' | 'kernel-changed' | 'archive-inadmissible';
 export interface QuarantineReport {
   dir: string | null;
   moved: number;
@@ -51,6 +53,7 @@ export function nextPlugins(set: readonly PluginArchiveRef[], localTools: boolea
     name: ref.root.name,
     version: ref.root.version,
     executable: executableNow(ref, localTools) || (!rebuilding && prev?.plugins.find((p) => p.sha256 === ref.sha256)?.executable === true),
+    ...(ref.fixture === true ? { fixture: true as const } : {}),
   }));
 }
 
@@ -79,6 +82,7 @@ export function needsPreparation(prev: Pick<PreparationRecord, 'plugins' | 'kern
  * withdrawn, kernel incompatibility …), a failed verification, a mount type mismatch, or a kernel version change.
  */
 export function needsRebuild(prev: Pick<PreparationRecord, 'plugins' | 'kernelVersion'> | undefined, next: { plugins: readonly { sha256: string }[]; kernelVersion: string }, reasons: readonly RebuildReason[] = []): RebuildReason | undefined {
+  if (reasons.includes('archive-inadmissible')) return 'archive-inadmissible';
   if (reasons.includes('verify-failed')) return 'verify-failed';
   if (reasons.includes('mount-type-mismatch')) return 'mount-type-mismatch';
   if (prev === undefined) return undefined;
@@ -126,28 +130,69 @@ export function compareRows(actual: readonly KernelRow[], expected: readonly Ker
   return { equal: diff.extra + diff.missing + diff.bundle + diff.enabled === 0, diff };
 }
 
-export type ServedFailure = 'not-traceable' | 'build-not-approved';
+export type ServedFailure = 'not-traceable' | 'build-not-approved' | 'build-closure-unverifiable';
+
+export interface ServedTriple {
+  name: string;
+  version: string;
+  integrity: string;
+  hasInstallScript: boolean;
+}
+
+/** Spec 041 AC13: per served triple, an effective build approval and an identical public registry record (`market_build_admission`). */
+export interface BuildAdmissionRow {
+  name: string;
+  version: string;
+  integrity: string;
+  approved: boolean;
+  publicRecord: boolean;
+}
 
 /**
- * "Served packages" instead of lock files (design 5.3): every package file the relay recorded must belong to an archive
- * of the view with the same name@version; any with an install script refuses the composition (no approved builds in 9.2).
+ * Served packages as full triples (spec 041 AC13): the integrity value comes from the view's archives; the same triple in
+ * several archives has an install script when any archive says so (union). A name@version with two integrity values in
+ * the view, or not in it at all, is untraceable.
+ */
+export function servedTriples(served: readonly { name: string; version: string }[], set: readonly PluginArchiveRef[]): { triples: ServedTriple[]; untraceable: boolean } {
+  const union = new Map<string, Map<string, boolean>>();
+  for (const ref of set) {
+    for (const p of ref.packages) {
+      const k = `${p.name}@${p.version}`;
+      const m = union.get(k) ?? new Map<string, boolean>();
+      m.set(p.integrity, (m.get(p.integrity) ?? false) || p.hasInstallScript);
+      union.set(k, m);
+    }
+  }
+  const triples: ServedTriple[] = [];
+  for (const s of served) {
+    const m = union.get(`${s.name}@${s.version}`);
+    if (m === undefined || m.size !== 1) return { triples, untraceable: true };
+    const [integrity, hasInstallScript] = [...m.entries()][0]!;
+    triples.push({ name: s.name, version: s.version, integrity, hasInstallScript });
+  }
+  return { triples, untraceable: false };
+}
+
+/**
+ * "Served packages" instead of lock files (spec 040 design 5.3; spec 041 AC13): every package file the relay recorded
+ * must belong to an archive of the view (full triple). Served packages with an install script must be a subset of the
+ * approved triples; a generation that builds needs every served triple identical to a public registry record. Without
+ * admission rows (9.2 behaviour, or an admission read that failed) any install script refuses the composition.
  * `lockDiff`: archive lock entries that were not fetched (e.g. platform-conditional optional dependencies).
  */
-export function checkServed(served: readonly { name: string; version: string }[], set: readonly PluginArchiveRef[]): { failure?: ServedFailure; lockDiff: { notServed: string[]; count: number } } {
-  const union = new Map<string, { hasInstallScript: boolean }>();
-  for (const ref of set) for (const p of ref.packages) union.set(`${p.name}@${p.version}`, { hasInstallScript: p.hasInstallScript });
-  let failure: ServedFailure | undefined;
-  const seen = new Set<string>();
-  for (const s of served) {
-    const k = `${s.name}@${s.version}`;
-    seen.add(k);
-    const p = union.get(k);
-    if (p === undefined) {
-      failure = 'not-traceable';
-      break;
-    }
-    if (p.hasInstallScript) failure ??= 'build-not-approved';
-  }
-  const notServed = [...union.keys()].filter((k) => !seen.has(k)).toSorted();
-  return { ...(failure ? { failure } : {}), lockDiff: { notServed: notServed.slice(0, 200), count: notServed.length } };
+export function checkServed(served: readonly { name: string; version: string }[], set: readonly PluginArchiveRef[], admission?: readonly BuildAdmissionRow[]): { failure?: ServedFailure; lockDiff: { notServed: string[]; count: number }; builds?: ServedTriple[] } {
+  const all = new Set<string>();
+  for (const ref of set) for (const p of ref.packages) all.add(`${p.name}@${p.version}`);
+  const seen = new Set(served.map((s) => `${s.name}@${s.version}`));
+  const notServed = [...all].filter((k) => !seen.has(k)).toSorted();
+  const lockDiff = { notServed: notServed.slice(0, 200), count: notServed.length };
+  const { triples, untraceable } = servedTriples(served, set);
+  if (untraceable) return { failure: 'not-traceable', lockDiff };
+  const scripted = triples.filter((t) => t.hasInstallScript);
+  if (scripted.length === 0) return { lockDiff };
+  const row = (t: ServedTriple) => admission?.find((r) => r.name === t.name && r.version === t.version && r.integrity === t.integrity);
+  if (admission === undefined || scripted.some((t) => row(t)?.approved !== true)) return { failure: 'build-not-approved', lockDiff };
+  if (triples.some((t) => row(t)?.publicRecord !== true)) return { failure: 'build-closure-unverifiable', lockDiff };
+  if (scripted.length > MAX_BUILD_PACKAGES) return { failure: 'build-not-approved', lockDiff };
+  return { lockDiff, builds: scripted };
 }

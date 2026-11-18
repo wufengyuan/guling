@@ -21,6 +21,9 @@ export const PERSONAL_HOSTS: readonly PersonalHostDef[] = [
 ];
 export const REDTEAM_HOST: PersonalHostDef = { id: 'runtime-dsh-prt', network: 'kernel-prt', subnet: '172.30.24', supervisor: 'http://172.30.127.10:9444' };
 
+/** Spec 041: the intake host (personal image, HOST_CLASS=intake) on its own network; never in the personal host manifest (no relay). */
+export const INTAKE_HOST: PersonalHostDef = { id: 'runtime-dsh-pi', network: 'kernel-pi', subnet: '172.30.25', supervisor: '' };
+
 export const personalHostsFor = (profiles: string): PersonalHostDef[] => (profiles.split(',').map((s) => s.trim()).includes('isolation') ? [...PERSONAL_HOSTS, REDTEAM_HOST] : [...PERSONAL_HOSTS]);
 
 export const tlsDirOf = (composeDir: string) => join(composeDir, '.generated', 'personal-tls');
@@ -39,6 +42,8 @@ export function ensurePersonalTls(composeDir: string, hosts: readonly PersonalHo
   };
   const all = [...PERSONAL_HOSTS, REDTEAM_HOST];
   for (const h of all) fixed(h.id, [h.id], 'clientAuth');
+  // The launcher reads a relay certificate at start even on an intake host (no upstream ever accepts it: not in the manifest).
+  fixed(INTAKE_HOST.id, [INTAKE_HOST.id], 'clientAuth');
   fixed('model-gateway', all.map((h) => `model-gateway.${h.network}`), 'serverAuth');
   fixed('data-plane', all.map((h) => `data-plane.${h.network}`), 'serverAuth');
   // Spec 040 design 5.1: the package source listens on every personal network (.50).
@@ -54,6 +59,7 @@ export function personalComposeEnv(hosts: readonly PersonalHostDef[], dshVersion
   // upstreams still accept it (its certificate and stamps are part of the suite).
   const placed = hosts.filter((h) => h.id !== REDTEAM_HOST.id);
   return {
+    RUNTIME_HOSTS_INTAKE: `${INTAKE_HOST.id}=${dshVersion}@http://${INTAKE_HOST.subnet}.20:7070`,
     PERSONAL_HOSTS: hosts.map((h) => h.id).join(','),
     RUNTIME_HOSTS_PERSONAL: placed.map((h) => `${h.id}=${dshVersion}@http://${h.subnet}.20:7070`).join(','),
     RUNTIME_HOST_SUPERVISOR_PERSONAL: placed.map((h) => `${h.id}=${h.supervisor}`).join(','),

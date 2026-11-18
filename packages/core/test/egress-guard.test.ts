@@ -264,3 +264,16 @@ describe('REQ-EGR-002 出域规则：步骤 3.6 安全复审（N1 / N2 / N3）',
       expect(rules(t), t).toEqual([]);
   });
 });
+
+describe('NFR-SEC-010 标识格式摘要（规格 041 AC25）', () => {
+  it('NFR-SEC-010 同一格式集合的摘要与顺序无关，内容不同即不同', async () => {
+    const { identifierFormatsDigest } = await import('../src/index.ts');
+    const { createHash } = await import('node:crypto');
+    const h = (t: string) => createHash('sha256').update(t).digest('hex');
+    const a = [{ name: 'mrn', pattern: 'ZY\\d{8}' }, { name: 'card', pattern: 'C\\d{6}', ignoreCase: true }];
+    expect(identifierFormatsDigest(a, h)).toBe(identifierFormatsDigest(a.toReversed(), h));
+    expect(identifierFormatsDigest(a, h)).not.toBe(identifierFormatsDigest([a[0]!], h));
+    expect(identifierFormatsDigest([], h)).toMatch(/^[0-9a-f]{64}$/);
+    expect(() => identifierFormatsDigest([{ name: 'Bad Name', pattern: 'x' }], h)).toThrow();
+  });
+});

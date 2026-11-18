@@ -83,13 +83,27 @@ export interface KernelRow {
   condition?: string;
 }
 
+/** Spec 041 (kernel review L5): the most packages one approved build may name (launcher, dialect and pipeline share it). */
+export const MAX_BUILD_PACKAGES = 32;
+/** Spec 040 / 041 (kernel review L2): the loopback address of the package view inside preparation and intake sandboxes. */
+export const PACKAGE_VIEW_URL = 'http://127.0.0.1:18082/';
+
 /** Profile preparation through the kernel's documented CLI (ADR-0045). Present only when `profilePreparation` is not `none`. */
 export interface ProfilePreparation {
+  /** Environment the kernel's preparation commands need (e.g. the package manager's notifier switch; kernel review L1). */
+  prepEnv?: Readonly<Record<string, string>>;
   addCommand(pkg: { name: string; version: string }, registryUrl: string): ExecSpec;
   /** Documented command that initialises an empty profile, or undefined (then `layout.emptyProfileEntries` is empty). */
   bootstrapCommand(): ExecSpec | undefined;
   /** Prints the full resolved configuration; `patchPaths` are the plan's profile files as the sandbox sees them. */
   verifyCommand(patchPaths: string[]): ExecSpec;
+  /**
+   * Approved dependency builds of a prepared generation (spec 041 AC13): a fixed-shape command run in the generation's
+   * profile directory without any network, upstream or credential. `packages` are exactly the approved name@version pairs.
+   */
+  buildCommand(packages: readonly { name: string; version: string }[]): ExecSpec;
+  /** Whether an `addCommand` failure's output is the kernel's engine-incompatibility refusal (intake reference, AC11). */
+  engineIncompatible(output: string): boolean;
   layout: {
     /** Profile directory relative to the kernel home. */
     profileDir: string;

@@ -1,5 +1,7 @@
-// Package source configuration (spec 040 design "配置", AC20). The fixture store is the only store in 9.2 and is enabled
-// only when PLUGIN_FIXTURES_ENABLED=1 and NODE_ENV is not production; anything missing or inconsistent refuses to start.
+// Package source configuration (spec 040 design "配置", AC20; spec 041 AC17). PACKAGE_SOURCE_STORE: `db` (default, the
+// only production value), `db+fixtures` (development compose) or `fixtures` (9.2 unit tests); the two with fixtures only
+// when PLUGIN_FIXTURES_ENABLED=1, PERSONAL_ALLOW_DEV_FORM=1 and NODE_ENV is not production. Anything missing or
+// inconsistent refuses to start.
 import { readFileSync } from 'node:fs';
 import { assertManifestMatches, parseManifest } from '@guling/relay-stamp';
 
@@ -10,9 +12,12 @@ export interface PackageSourceConfig {
   tls: { ca: string; cert: string; key: string };
   valkey: { host: string; port: number; user: 'pkgstamp'; password: string };
   databaseUrl: string;
+  store: 'db' | 'db+fixtures' | 'fixtures';
+  /** Only with a fixture store. */
   fixtureDir: string;
   fixtureManifest: string;
   profile: 'default' | 'isolation';
+  cacheMiB: number;
   prepareTimeoutMs: number;
 }
 
@@ -26,11 +31,17 @@ export function packageSourceConfig(env: NodeJS.ProcessEnv, read: (path: string)
     if (v === undefined || v === '') throw new ConfigError(`${name} is required`);
     return v;
   };
-  if (env.PACKAGE_SOURCE_STORE !== 'fixtures') throw new ConfigError('PACKAGE_SOURCE_STORE must be fixtures (the only store in 9.2)');
-  if (env.PLUGIN_FIXTURES_ENABLED !== '1') throw new ConfigError('the fixture store needs PLUGIN_FIXTURES_ENABLED=1 (development only)');
-  if (env.NODE_ENV === 'production') throw new ConfigError('the fixture store is refused when NODE_ENV=production');
-  // Security review M2: like the server, only in the explicitly enabled development form.
-  if (env.PERSONAL_ALLOW_DEV_FORM !== '1') throw new ConfigError('the fixture store needs PERSONAL_ALLOW_DEV_FORM=1 (development form only)');
+  const store = env.PACKAGE_SOURCE_STORE ?? 'db';
+  if (store !== 'db' && store !== 'db+fixtures' && store !== 'fixtures') throw new ConfigError('PACKAGE_SOURCE_STORE must be db, db+fixtures or fixtures');
+  const fixtures = store !== 'db';
+  if (fixtures) {
+    if (env.PLUGIN_FIXTURES_ENABLED !== '1') throw new ConfigError('the fixture store needs PLUGIN_FIXTURES_ENABLED=1 (development only)');
+    if (env.NODE_ENV === 'production') throw new ConfigError('the fixture store is refused when NODE_ENV=production');
+    // Security review M2: like the server, only in the explicitly enabled development form.
+    if (env.PERSONAL_ALLOW_DEV_FORM !== '1') throw new ConfigError('the fixture store needs PERSONAL_ALLOW_DEV_FORM=1 (development form only)');
+  }
+  const cacheMiB = Number(env.PACKAGE_SOURCE_CACHE_MB ?? 256);
+  if (!Number.isInteger(cacheMiB) || cacheMiB < 16 || cacheMiB > 2048) throw new ConfigError('PACKAGE_SOURCE_CACHE_MB must be 16–2048');
   const bind = need('PACKAGE_SOURCE_HOSTS').split(',').map((s) => s.trim()).filter(Boolean);
   // Only the fixed personal network addresses: never a wildcard, loopback or any address outside 172.30.22–24.0/24 (kernel-p*).
   for (const a of bind) {
@@ -59,9 +70,11 @@ export function packageSourceConfig(env: NodeJS.ProcessEnv, read: (path: string)
     tls: { ca: read(need('PERSONAL_TLS_CA_FILE')), cert: read(need('PERSONAL_TLS_CERT_FILE')), key: read(need('PERSONAL_TLS_KEY_FILE')) },
     valkey: { host: url.hostname, port: Number(url.port || 6379), user: 'pkgstamp', password },
     databaseUrl,
-    fixtureDir: need('PACKAGE_SOURCE_FIXTURE_DIR'),
-    fixtureManifest: read(need('PLUGIN_FIXTURE_MANIFEST')),
+    store,
+    fixtureDir: fixtures ? need('PACKAGE_SOURCE_FIXTURE_DIR') : '',
+    fixtureManifest: fixtures ? read(need('PLUGIN_FIXTURE_MANIFEST')) : '',
     profile,
+    cacheMiB,
     prepareTimeoutMs: timeout,
   };
 }

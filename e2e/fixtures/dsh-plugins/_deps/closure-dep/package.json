@@ -1,0 +1,17 @@
+{
+  "name": "@guling-fixture/closure-dep",
+  "version": "1.0.0",
+  "description": "Synthetic dependency of build-closure (spec 041 AC13): its own postinstall script (the image check builds only the other package), deliberately absent from public registry records.",
+  "license": "UNLICENSED",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": "./index.cjs"
+  },
+  "files": [
+    "index.cjs",
+    "build.cjs"
+  ],
+  "scripts": {
+    "postinstall": "node build.cjs"
+  }
+}

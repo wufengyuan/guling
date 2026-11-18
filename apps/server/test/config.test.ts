@@ -1,6 +1,9 @@
 import { generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { validateConfig } from '../src/config.ts';
+import { marketConfigOf, validateConfig } from '../src/config.ts';
 
 const secret = { runtimeHostSecret: 'x'.repeat(16) };
 
@@ -12,7 +15,10 @@ const serverPair = edPair();
 const dataPlanePair = edPair();
 const auditPair = edPair();
 const keys = { serverSigningKey: serverPair.priv, dataPlanePublicKey: dataPlanePair.pub, auditPublicKeys: auditPair.pub };
-const bus = { TOOL_BUS_URL: 'http://172.30.20.30:8091/mcp', DATA_PLANE_INTERNAL_URL: 'http://172.30.10.30:8092' };
+// Spec 041 AC25: production needs explicit identifier formats and the path HMAC key file (synthetic key).
+const hmacFile = join(mkdtempSync(join(tmpdir(), 'guling-cfg-')), 'market-path-hmac');
+writeFileSync(hmacFile, 'k'.repeat(40));
+const bus = { TOOL_BUS_URL: 'http://172.30.20.30:8091/mcp', DATA_PLANE_INTERNAL_URL: 'http://172.30.10.30:8092', IDENTIFIER_FORMATS: 'none', MARKET_PATH_HMAC_KEY_FILE: hmacFile };
 
 describe('REQ-APR-003 / NFR-SEC-002 启动配置守卫（规格 004 AC8、规格 010 AC7）', () => {
   it('accepts the local compose configuration', () => {
@@ -70,7 +76,7 @@ describe('REQ-TEN-003 / NFR-SEC-002 单点登录配置（规格 016 AC8）', () 
     '/run/secrets/upper': 'AB'.repeat(32),
   };
   const readFile = (path: string) => {
-    const v = files[path];
+    const v = path === hmacFile ? 'k'.repeat(40) : files[path];
     if (v === undefined) throw new Error('ENOENT');
     return v;
   };
@@ -192,7 +198,7 @@ describe('REQ-TEN-003 / NFR-SEC-002 OIDC 密钥来自 OpenBao（规格 019 AC4�
   const ref = 'platform:server/oidc/demo-hospital#clientSecret';
   const prov = (over: Record<string, unknown> = {}) => ({ ...provider(), clientSecretFile: undefined, clientSecretRef: ref, ...over });
   const fromBao = { ...keys, oidcStateKey: '1a'.repeat(32), oidcSubjectKey: '2b'.repeat(32), oidcClientSecrets: new Map([[ref, 'secret-from-openbao']]) };
-  const check = (providers: unknown[], secrets = fromBao) => validateConfig({ ...bus, OIDC_PROVIDERS: JSON.stringify(providers) }, secrets, noFiles);
+  const check = (providers: unknown[], secrets = fromBao) => validateConfig({ ...bus, MARKET_PATH_HMAC_KEY_FILE: undefined, OIDC_PROVIDERS: JSON.stringify(providers) }, secrets, noFiles);
 
   it('accepts clientSecretRef and the keys from OpenBao without any file', () => {
     const r = check([prov()]);
@@ -349,5 +355,41 @@ describe('REQ-KER-011 夹具插件集的开启条件（规格 040 AC20）', () =
     expect(pluginFixturesOf({ ...ok, NODE_ENV: 'production' })).toMatch(/GULING_DEV_BUILD/);
     expect(pluginFixturesOf({ ...ok, NODE_ENV: 'production', GULING_DEV_BUILD: 'true' })).toMatch(/GULING_DEV_BUILD/);
     expect(pluginFixturesOf({ ...ok, NODE_ENV: 'production', GULING_DEV_BUILD: '1' })).toEqual({ assignmentsPath: '/a.json', manifestPath: '/m.json' });
+  });
+});
+
+const read = (p: string) => (p === '/k' ? 'k'.repeat(40) : p === '/short' ? 'short' : noFiles());
+describe('插件市场配置（规格 041 AC25）', () => {
+  it('NFR-SEC-010 生产配置缺少标识格式即启动失败', () => {
+    expect(marketConfigOf({ NODE_ENV: 'production', MARKET_PATH_HMAC_KEY_FILE: '/k' }, {}, read)).toEqual(expect.stringContaining('IDENTIFIER_FORMATS'));
+    expect(marketConfigOf({ NODE_ENV: 'production', IDENTIFIER_FORMATS: 'none' }, {}, read)).toEqual(expect.stringContaining('MARKET_PATH_HMAC_KEY_FILE'));
+    expect(marketConfigOf({ NODE_ENV: 'production', IDENTIFIER_FORMATS: 'none', MARKET_PATH_HMAC_KEY_FILE: '/short' }, {}, read)).toEqual(expect.stringContaining('32 bytes'));
+    expect(marketConfigOf({ NODE_ENV: 'production', IDENTIFIER_FORMATS: '[{"name":"bad name","pattern":"x"}]', MARKET_PATH_HMAC_KEY_FILE: '/k' }, {}, read)).toEqual(expect.stringContaining('IDENTIFIER_FORMATS'));
+    expect(marketConfigOf({ NODE_ENV: 'production', IDENTIFIER_FORMATS: 'none', MARKET_PATH_HMAC_KEY_FILE: '/k' }, {}, read)).toMatchObject({ identifierFormats: [], archiveMaxBytes: 67_108_864, vulndbMaxAgeDays: 30 });
+    expect(marketConfigOf({ NODE_ENV: 'production', IDENTIFIER_FORMATS: 'none', MARKET_PATH_HMAC_KEY: 'x'.repeat(40) }, {}, read)).toEqual(expect.stringContaining('only accepted as a file'));
+    // Development builds may omit both (a per-process key is generated); limits stay in range.
+    expect(marketConfigOf({ NODE_ENV: 'production', GULING_DEV_BUILD: '1' }, {}, read)).toMatchObject({ identifierFormats: [] });
+    expect(marketConfigOf({ MARKET_ARCHIVE_MAX_BYTES: String(64 * 1024 * 1024 + 1) }, {}, read)).toEqual(expect.stringContaining('MARKET_ARCHIVE_MAX_BYTES'));
+    expect(marketConfigOf({ MARKET_REVOKE_SWEEP_S: '4' }, {}, read)).toEqual(expect.stringContaining('MARKET_REVOKE_SWEEP_S'));
+    expect(marketConfigOf({ RUNTIME_HOSTS_INTAKE: 'runtime-dsh-pi=0.2.2-rc.1@http://runtime-dsh-pi:7070' }, {}, read)).toEqual(expect.stringContaining('secret'));
+    expect(marketConfigOf({ RUNTIME_HOSTS_INTAKE: 'runtime-dsh-pi=0.2.2-rc.1@http://runtime-dsh-pi:7070' }, { personalHostSecrets: { 'runtime-dsh-pi': 's'.repeat(20) } }, read)).toMatchObject({ intakeHosts: [{ hostId: 'runtime-dsh-pi', kernelVersion: '0.2.2-rc.1', url: 'http://runtime-dsh-pi:7070' }] });
+  });
+});
+
+const ref = (sha: string, name: string, fixture = false) => ({ sha256: sha.repeat(64), label: name, root: { name, version: '1.0.0' }, executableStatic: false, hasSkills: false, skills: [], packages: [], referenceRows: {}, ...(fixture ? { fixture: true } : { kernelVersions: ['1.0.0'] }) });
+describe('有效插件集来源（规格 041 AC15）', () => {
+  it('REQ-KER-011 生产配置只用安装表，夹具只在开发形态与安装表取并集', async () => {
+    const { pluginFixturesOf } = await import('../src/config.ts');
+    const { UnionPluginSet } = await import('@guling/core');
+    // Production: no fixture source at all (refused when configured); the composition root then registers the install table only.
+    expect(pluginFixturesOf({ NODE_ENV: 'production', PLUGIN_FIXTURES_ENABLED: '1', PERSONAL_ALLOW_DEV_FORM: '1', PLUGIN_FIXTURE_ASSIGNMENTS_FILE: '/a', PLUGIN_FIXTURE_MANIFEST: '/m' })).toEqual(expect.any(String));
+    expect(pluginFixturesOf({ NODE_ENV: 'production' })).toBeUndefined();
+    // Development: installs ∪ fixtures, by hash; a fixture with the same root package as an install yields.
+    const logs: unknown[] = [];
+    const union = new UnionPluginSet({ resolve: async () => [ref('a', '@x/a'), ref('b', '@x/b')] }, { resolve: async () => [ref('b', '@x/b', true), ref('c', '@x/a', true), ref('d', '@x/d', true)] }, (e) => logs.push(e));
+    const set = await union.resolve('t', 'm', 's', 'clinical');
+    expect(set.map((r) => r.root.name)).toEqual(['@x/a', '@x/b', '@x/d']);
+    expect(set.find((r) => r.root.name === '@x/b')!.fixture).toBeUndefined();
+    expect(logs).toHaveLength(1);
   });
 });

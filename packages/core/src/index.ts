@@ -65,6 +65,7 @@ export {
   type AuditorDirectory,
   spaceConfigOf,
   localToolsOf,
+  memberInstallsOf,
   PLATFORM_FORBIDDEN_TOOLS,
   forbiddenTool,
   keyRefPrefix,
@@ -81,7 +82,7 @@ export { ACCESS_POLICY, POLICY_PURPOSES, checkPolicy, isChecked, type AccessPoli
 export { DATA_LEVELS, DECISION_KINDS, HANDLE_LEVEL, REASON, IDENTIFYING_PARAM_WORDS, createPdp, identifyingArgsOf, normaliseParamName, redact, undeclaredIdentifyingParamNames, rulePdp, toolMetaProblem, type DataLevel, type Decision, type DecisionKind, type Pdp, type PolicyInput, type Scope, type PluginToolRef, type ToolDescriptor, type ToolKind } from './tool-policy.ts';
 export { EGRESS_FLAG_STALE_TEXT, GatewayRefusal, OUTSIDE_TURN_TEXT, ToolBusService, ToolCallRefusal, type PluginToolSource, createRuleInputGuard, passThroughGuard, ruleInputGuard, type ApprovalGateway, type BreakGlassLookup, type ConnectorClaims, type ConnectorInvoker, type ConnectorResult, type DecisionEvents, type InputGuard, type PepDecisionPayload, type ToolCallResult, type ToolCatalog, type ToolContext, type ToolContextSource, type ToolWriteRecord, type ToolWriteStatus, type ToolWriteStore, type ToolWriteSweepSource, type WriteExecutor, type WriteOutcome } from './tool-bus.ts';
 export { HandleService, MAX_ORIGINAL_BYTES, type HandleCollector, type HandleRow, type HandleStore } from './entity-handles.ts';
-export { compileFormats, idCardCheckDigit, scanRequest, type EgressHit, type IdentifierFormat } from './egress-guard.ts';
+export { compileFormats, idCardCheckDigit, identifierFormatsDigest, scanRequest, type EgressHit, type IdentifierFormat } from './egress-guard.ts';
 export { DEFAULT_MODEL, GatewayError, ModelGatewayService, ModelKeySource, type GatewayAuth, type InstanceFacts, type ModelKeyReader, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type ResolvedRoute, type UsageOutcome, type UsageRow, type UsageSink } from './model-gateway.ts';
 export { INJECTION_PLACEHOLDER, INJECTION_RULES, MAX_INSPECTED_PARTS, inspectText, inspectValue, metadataProblem, parseInternalDomains, type GuardOptions, type InjectionHit } from './injection-guard.ts';
 export { AuthService, loginEvent, loginFailedEvent, type AuthServiceDeps, type LoginFailureReason, type LoginMethod, type LoginOutcome, type TenantDirectory } from './auth-service.ts';
@@ -219,3 +220,16 @@ export * from './dsh-plugins/effective-set.ts';
 export * from './dsh-plugins/preparation.ts';
 export * from './kernel-permissions.ts';
 export * from './dsh-plugins/pipeline.ts';
+export * from './dsh-plugins/registry-view.ts';
+export * from './market/types.ts';
+export * from './market/report-schema.ts';
+export * from './market/intake-decision.ts';
+export * from './market/sbom.ts';
+export * from './market/conflicts.ts';
+export * from './market/display.ts';
+export * from './market/effective.ts';
+export * from './market/ports.ts';
+export * from './market/market-service.ts';
+export * from './market/intake-worker.ts';
+export * from './market/revocation.ts';
+export * from './market/installs.ts';

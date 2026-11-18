@@ -213,6 +213,136 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/instances/{instanceId}/build": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 在无网络沙箱中执行批准的依赖构建（规格 041 AC13）
+         * @description 只在 `HOST_CLASS=personal` 时启用。新沙箱只挂载 `prep/g<generation>/` 读写，不挂载 `upp/` 与任何上游套接字，不注入任何凭据；
+         *     执行方言 `buildArgs(packages)` 的固定形状（`pnpm rebuild <名…> --config.allowBuilds=<名@版本 JSON>`，T001 E2），工作目录为该代的 profile 目录，300 s 硬时限。
+         *     之后启动器以常量重写它在该代 HOME 中拥有的 pnpm 配置（不读取原内容）。失败 422 `build-failed`（只给原因码）；该代不存在 409 `generation-missing`；
+         *     实例运行中 409 `instance-running`。
+         *
+         */
+        post: operations["buildInstanceProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/intake/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 入库静态检查（scan 沙箱，规格 041 AC5）
+         * @description 只在 `HOST_CLASS=intake` 时启用（其他宿主 404）。启动器新建任务目录，写入归档、标识格式与路径 HMAC 密钥，在无任何网络的 scan 沙箱中运行入库脚本
+         *     （归档只读、512 MiB / 128 pids / 1 核、120 s）。报告 ≤ 8 MiB，宿主只做大小与 JSON 解析，由 server 按模式严格校验。失败只给原因码
+         *     （`intake-timeout`、`intake-crash`、`intake-report-invalid`、`archive-too-large`）。任务目录在 `intake-done` 后删除。每宿主同时 ≤ 2 个任务，超出 503 `intake-busy`。
+         *
+         */
+        post: operations["intakeScan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/intake/vuln": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 漏洞扫描（vuln 沙箱）
+         * @description 只挂载本任务的 SBOM 与只读漏洞库，不挂载归档，无网络；运行 Trivy 离线扫描，stdout ≤ 8 MiB。失败只给原因码。
+         */
+        post: operations["intakeVuln"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/intake/reference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 参考准备（reference 沙箱 + 核对沙箱）
+         * @description reference 沙箱无网络，任务内新建的 profile 读写、归档只读；沙箱内回环视图库（127.0.0.1:18082）只提供该归档，依次执行 `runs`
+         *     （须恰为方言的 bootstrap 与 `add` 形状，`--ignore-scripts`）；之后对每个 `verify` 项在另一个无网络沙箱中以只读 profile 运行方言核对命令。
+         *     返回退出状态、`add` 输出的末尾（只供方言识别引擎不兼容，不作判定依据）与各策略的 stdout（≤ 1 MiB）。任务须由 `/intake/scan` 建立。
+         *
+         */
+        post: operations["intakeReference"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/intake/read-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 审核时读取一个文件（read-file 沙箱）
+         * @description 无网络、归档只读；只取一个文件（≤ 1 MiB），以 base64 返回。路径已由 server 与已存文件清单逐字比对；不存在 404 `file-not-found`。
+         */
+        post: operations["intakeReadFile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/intake/done": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 结束入库任务（删除任务目录）
+         * @description 整体删除本任务目录（不跟随链接）；任务不存在 404。
+         */
+        post: operations["intakeDone"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/instances/{instanceId}/rebuild": {
         parameters: {
             query?: never;
@@ -304,6 +434,12 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        IntakeJobId: string;
+        PackageTriple: {
+            name: string;
+            version: string;
+            integrity: string;
+        };
         Error: {
             code: string;
             /** @description 中文说明 */
@@ -849,6 +985,232 @@ export interface operations {
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
             422: components["responses"]["Error"];
+        };
+    };
+    buildInstanceProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    generation: number;
+                    exec: components["schemas"]["ExecSpec"];
+                    packages: components["schemas"]["PackageTriple"][];
+                };
+            };
+        };
+        responses: {
+            /** @description 构建完成 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ms: number;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+        };
+    };
+    intakeScan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    job: components["schemas"]["IntakeJobId"];
+                    archiveBase64: string;
+                    formats: Record<string, never>[];
+                    pathHmacKeyBase64: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 报告（未校验） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        report: Record<string, never>;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    intakeVuln: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    job: components["schemas"]["IntakeJobId"];
+                    sbom: Record<string, never>;
+                };
+            };
+        };
+        responses: {
+            /** @description Trivy JSON（未校验） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        result: Record<string, never>;
+                        /** @description 挂载的 trivy.db 的 SHA-256（启动器计算并缓存），server 与导入记录比对 */
+                        vulndbSha256: string;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    intakeReference: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    job: components["schemas"]["IntakeJobId"];
+                    runs: components["schemas"]["ExecSpec"][];
+                    env: {
+                        [key: string]: string;
+                    };
+                    verify: {
+                        policy: string;
+                        exec: components["schemas"]["ExecSpec"];
+                        profileFiles: components["schemas"]["ProfileFiles"];
+                        profile: components["schemas"]["ProfileMount"];
+                    }[];
+                };
+            };
+        };
+        responses: {
+            /** @description 已运行 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        tail: string;
+                        verify: {
+                            policy: string;
+                            code: number;
+                            stdout: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    intakeReadFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    job: components["schemas"]["IntakeJobId"];
+                    archiveBase64: string;
+                    package: {
+                        name: string;
+                        version: string;
+                    };
+                    path: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 文件 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        base64: string;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    intakeDone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    job: components["schemas"]["IntakeJobId"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已删除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
         };
     };
     rebuildInstanceHome: {

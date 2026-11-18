@@ -4,6 +4,7 @@ import { withInstanceSecrets, type CompositionPolicy, type HarnessEvent, type Ke
 import type { PluginArchiveRef } from './dsh-plugins/effective-set.ts';
 import { PreparationFailed, type PreparationPipeline } from './dsh-plugins/pipeline.ts';
 import { pluginSetUnavailable } from './dsh-plugins/effective-set.ts';
+import { compatibleWith } from './market/effective.ts';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import { DomainError } from './errors.ts';
@@ -539,7 +540,10 @@ export class RuntimePool {
    * is restarted on its host, or a new one is placed under the quota and capacity locks. Never falls back to a shared
    * or trial instance.
    */
-  async acquirePersonal(a: PersonalAcquire): Promise<{ instanceId: string; driver: KernelDriver; started: boolean; presetMounted: boolean; rebuilt?: { reason: string; quarantineDir: string | null } }> {
+  async acquirePersonal(input: PersonalAcquire): Promise<{ instanceId: string; driver: KernelDriver; started: boolean; presetMounted: boolean; rebuilt?: { reason: string; quarantineDir: string | null } }> {
+    // Spec 041 AC15: archives incompatible with the instance's kernel version leave the set before anything is hashed or
+    // prepared; an undefined list is incompatible, except development fixtures (spec 040 AC20).
+    const a: PersonalAcquire = input.plugins === undefined ? input : { ...input, plugins: compatibleWith(input.plugins, input.kernelVersion, { fixturesExempt: this.personalOpts.personalAllowDevForm === true }) };
     if (this.personalHosts === undefined || this.personalStore === undefined || this.personalHosts.hosts().length === 0) throw this.refuse(a.tenantId, personalUnavailable());
     const routeKey = personalRouteKey(a);
     const hash = this.personalComposition(a);
@@ -1069,7 +1073,10 @@ export class RuntimePool {
             this.mounted.set(instanceId, spec.profile.generation);
             void this.personalHosts!.dropGenerations?.(l.record.host, instanceId, spec.profile.generation).catch(() => undefined);
           }
-        } else channel = await this.bounded(this.personalHosts!.restart(l.record.host, instanceId, spec));
+        } else {
+          if (!(await this.admitMounted(l))) throw new Error('mounted generation not admissible (spec 041 AC16)');
+          channel = await this.bounded(this.personalHosts!.restart(l.record.host, instanceId, spec));
+        }
         const profile = pending?.profile ?? l.profile;
         const driver = await this.bounded(l.adapter.connect(channel, profile));
         this.attach(l, driver, channel);
@@ -1384,6 +1391,12 @@ export class RuntimePool {
       await new Promise((r) => setTimeout(r, this.backoffMs[attempt]).unref());
       if (this.stopped || !this.live.has(id)) return false;
       try {
+        // Spec 041 AC16: crash recovery restarts the mounted generation only while every archive in it is still visible and
+        // not revoked; otherwise recovery gives up (the next start goes through the pipeline and rebuilds).
+        if (l.personal !== undefined && !(await this.admitMounted(l))) {
+          this.log({ level: 'warn', event: 'instance.recovery-not-admissible', tenantId, instanceId: id });
+          return false;
+        }
         const channel = await this.bounded(l.personal !== undefined ? this.personalHosts!.restart(host, id, undefined) : this.launcher.relaunch(host, id, l.plan));
         const driver = await this.bounded(l.adapter.connect(channel, l.profile));
         if (this.stopped || !this.live.has(id)) {
@@ -1404,6 +1417,13 @@ export class RuntimePool {
       }
     }
     return false;
+  }
+
+  /** Spec 041 AC16: the start-time check of the mounted generation (personal instances with a prepared profile). */
+  private async admitMounted(l: Live): Promise<boolean> {
+    const generation = l.personal?.spec.profile?.generation ?? this.mounted.get(l.record.id);
+    if (generation === undefined || this.preparation === undefined) return true;
+    return this.preparation.admit(l.record.tenantId, l.record.id, generation);
   }
 
   private bounded<T>(work: Promise<T>): Promise<T> {

@@ -215,7 +215,8 @@ describe('AC4 包源授权视图', () => {
 
   it('NFR-SEC-001 guling_pkgsrc 只能执行 auth_stamp_host 与 auth_pkg_instance，没有任何表权限', async () => {
     const privs = [...(await effectivePrivileges(owner, 'guling_pkgsrc'))].toSorted();
-    expect(privs).toEqual(['execute:auth_pkg_instance', 'execute:auth_stamp_host']);
+    // Spec 041 (0025) adds the two archive functions of the database store.
+    expect(privs).toEqual(['execute:auth_pkg_instance', 'execute:auth_stamp_host', 'execute:pkgsrc_archive_chunk', 'execute:pkgsrc_archive_index']);
     await expect(pkgsrc.withPlatform((tx) => tx.query('select 1 from profile_preparations'))).rejects.toThrow(/permission denied/);
     await expect(pkgsrc.withPlatform((tx) => tx.query('select 1 from kernel_instances'))).rejects.toThrow(/permission denied/);
     for (const db of [app, gateway, dataPlane]) await expect(db.withPlatform((tx) => tx.query('select * from auth_pkg_instance($1, $2, 1)', ['x', 'y']))).rejects.toThrow(/permission denied/);

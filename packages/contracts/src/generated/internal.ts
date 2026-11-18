@@ -1533,6 +1533,823 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/market/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 插件市场目录
+         * @description 成员可见的条目：本租户已发布的租户条目 ∪ 本租户已开放（未阻断）的平台条目，各自至少有一个 published 或 withdrawn 版本（规格 041 AC3）。
+         *     `q` 匹配标题、说明与根包名；分页以不透明游标。
+         *
+         */
+        get: operations["listMarketEntries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/market/entries/{source}/{entryId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 条目详情
+         * @description 标题、说明、作者、分类与标签、净化后的详细介绍与图标、已发布与已撤回版本（兼容内核、杂凑、审核人、状态、暂停安装）、内容类别与审核提示。不可见即 404 `entry-not-found`。
+         */
+        get: operations["getMarketEntry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 本人在某空间的有效插件集
+         * @description 含来源范围、被覆盖的安装、已撤回标记与 pendingRebuild（规格 041 AC16）。插件集读取出错 503 `plugin-set-unavailable`。
+         */
+        get: operations["getMyPlugins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/market/installs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 安装插件
+         * @description `member`：调用者本人（空间允许成员个人安装时）；`space`：该空间负责人或租户管理员；`tenant`：租户管理员。越权 403 `market-forbidden`。
+         *     只能安装成员可见且 published、未暂停的版本，否则 409 `version-not-installable`；同一范围同名根包 409 `package-name-installed`。写审计 `market.install-created`。
+         *
+         */
+        post: operations["createMarketInstall"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/market/installs/{installId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * 卸载
+         * @description 写审计 `market.install-removed`；响应给出影响（可执行插件离开时下次启动重建）。
+         */
+        delete: operations["deleteMarketInstall"];
+        options?: never;
+        head?: never;
+        /**
+         * 显式更新安装的版本
+         * @description 只由该范围的安装者或同等权限者执行；同一条目的另一个可安装版本。写审计 `market.install-updated`。
+         */
+        patch: operations["updateMarketInstall"];
+        trace?: never;
+    };
+    "/api/market/disables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 空间禁用或成员停用一个插件（按根包名）
+         * @description `space`：空间负责人或租户管理员；`member`：调用者本人。写审计 `market.install-disabled`。
+         */
+        post: operations["createMarketDisable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/market/disables/{disableId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * 撤销禁用 / 停用
+         * @description 写审计 `market.install-enabled`。
+         */
+        delete: operations["deleteMarketDisable"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/market/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 新建租户市场条目
+         * @description 租户管理员。`kind` 只接受 `dsh`（`data` 400 `kind-unsupported`）；文本含敏感数据 400 `text-sensitive`；根包名已存在 409 `entry-exists`。写审计 `market.entry-created`。
+         */
+        post: operations["createTenantMarketEntry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/market/entries/{entryId}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 上传插件归档（进入入库）
+         * @description `application/octet-stream`，≤ 64 MiB（超过 413 `archive-too-large`）。server 只计算 SHA-256 并按 1 MiB 分块写库，不解析内容；版本进入 `checking`。
+         *     同一杂凑已有版本时返回该版本（200）；同一根包版本号已有非终态或已发布版本 409 `version-exists`（入库时核对）。审核人须是本租户在职的租户管理员且不是提交者，
+         *     本租户没有其他合格的租户管理员时可以是平台管理员（兜底），否则 400 `reviewer-invalid`。
+         *
+         */
+        post: operations["submitTenantMarketVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/market/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 租户市场版本（元数据行）
+         * @description 租户管理员。只含元数据行（标题、版本号、状态、提交者、审核人、时间、拒绝码）；内容见 getTenantMarketVersion。
+         */
+        get: operations["listTenantMarketVersions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/market/versions/{versionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 版本详情
+         * @description 提交者与被分配的审核人得到入库报告、文件清单、参考行、兼容内核与继承的包决定；租户管理员（维护者）只得到元数据行；其他人 404。已发布版本对租户管理员给出全部内容。
+         */
+        get: operations["getTenantMarketVersion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/market/versions/{versionId}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 读取版本中的一个文件
+         * @description 只对提交者与审核人。（包、版本、路径）须与文件清单中的一项完全一致（否则 404）；≤ 1 MiB；内容经敏感数据检测，命中或报告中有命中时只返回 `sensitive` 为真。
+         */
+        get: operations["getTenantMarketVersionFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/market/versions/{versionId}/reviewer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 改派审核人
+         * @description 租户管理员；规则同提交（400 `reviewer-invalid`）；写审计 `market.reviewer-changed`。
+         */
+        post: operations["assignTenantMarketReviewer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/market/versions/{versionId}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 批准或退回
+         * @description 只对被分配的审核人（非提交者）。批准须携带归档杂凑，与行内杂凑不一致 409 `archive-sha-mismatch`；退回须填意见（含敏感数据 400 `comment-sensitive`）。状态不是 pending-review 409 `state-conflict`。审计写入失败 503（不生效）。
+         */
+        post: operations["decideTenantMarketVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/market/versions/{versionId}/recheck": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 重新检查
+         * @description needs-decision 与可重试原因码的 rejected 回到 checking；其他 409 `state-conflict`。写审计 `market.version-rechecked`。
+         */
+        post: operations["recheckTenantMarketVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/market/versions/{versionId}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 撤回或安全撤回
+         * @description 撤回：不可新装，已有安装照常生效。安全撤回（`security: true`，也可作用于已撤回的版本）：同一事务写 revoked、本租户撤回清单与审计，
+         *     并登记平台撤回请求；之后包含该归档的本租户实例在 5 分钟内停止、会话中断。原因含敏感数据 400 `text-sensitive`。
+         *
+         */
+        post: operations["withdrawTenantMarketVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/market/versions/{versionId}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 签署同意晋升到平台市场
+         * @description 只对已发布的版本；同一归档复制为平台归档并重新入库。写审计 `market.promotion-consented`。
+         */
+        post: operations["promoteTenantMarketVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/market/platform-entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 平台市场条目与本租户的开放状态
+         * @description 租户管理员。列出平台条目（已发布 / 撤回版本的元数据）、是否已开放与本租户的阻断版本。
+         */
+        get: operations["listPlatformEntriesForTenant"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/market/platform-openings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 开放平台条目（逐条或全部）
+         * @description 逐条：`{ entryId }`；全部：`{ all: true, confirm: true }`（缺 confirm 400 `confirm-required`）。冲突检查在本租户冲突锁内：同一 name@version 不同完整性值 409 `name-version-conflict`
+         *     （开放全部时跳过冲突条目并在 `skipped` 中列出）。写审计 `market.platform-opened` / `market.platform-open-all`。
+         *
+         */
+        post: operations["openPlatformEntry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/market/platform-openings/{openingId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * 关闭开放
+         * @description 之后新建的组合不再包含该条目的安装（安装记录保留，标 notOpened）。写审计 `market.platform-closed`。
+         */
+        delete: operations["closePlatformOpening"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 平台导入归档
+         * @description 平台管理员。归档杂凑须等于 `expectSha256`（否则 409 `archive-sha-mismatch`）；`entry` 为条目 JSON（URL 编码，经敏感数据检测，命中 400 `text-sensitive`）；已有同根包名的平台条目时作为其新版本。
+         */
+        post: operations["importPlatformArchive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/registry-records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 导入公共注册表记录
+         * @description 平台管理员。同一 name@version 已有不同完整性值即 409 `registry-record-conflict`（整批不生效）。写审计 `market.registry-records-imported`。
+         */
+        post: operations["importRegistryRecords"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/vulndb-imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 登记一次离线漏洞库导入
+         * @description 平台管理员；由 `pnpm market:vulndb import` 调用。写审计 `market.vulndb-imported`。
+         */
+        post: operations["registerVulndbImport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 平台市场版本（元数据行）
+         * @description 平台管理员。只含元数据行。
+         */
+        get: operations["listPlatformMarketVersions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/versions/{versionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 平台版本详情
+         * @description 内容只对提交者与审核人（晋升版本另列来源与继承的包决定）；其他平台管理员只见元数据行。
+         */
+        get: operations["getPlatformMarketVersion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/versions/{versionId}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 读取平台版本中的一个文件
+         * @description 只对提交者与审核人；规则同 getTenantMarketVersionFile。
+         */
+        get: operations["getPlatformMarketVersionFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/versions/{versionId}/reviewer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 改派平台版本的审核人
+         * @description 平台管理员；审核人须是在职平台管理员且不是提交者、签署人或原提交者（400 `reviewer-invalid`）。写审计 `market.reviewer-changed`。
+         */
+        post: operations["assignPlatformMarketReviewer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/versions/{versionId}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 批准或退回平台版本
+         * @description 批准时在冲突锁内对开放了该条目的租户计算阻断（冲突租户中该版本不可见）。
+         */
+        post: operations["decidePlatformMarketVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/versions/{versionId}/recheck": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 重新检查平台版本
+         * @description 规则同 recheckTenantMarketVersion。
+         */
+        post: operations["recheckPlatformMarketVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/versions/{versionId}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 撤回或安全撤回平台版本
+         * @description 安全撤回写全局撤回清单，作用于所有租户中同一杂凑的行与实例，并通知同杂凑其他行的维护者。
+         */
+        post: operations["withdrawPlatformMarketVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/package-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 待决定的包决定请求
+         * @description 只含规则、位置与次数（路径命中以占位与杂凑），从不含命中文本。
+         */
+        get: operations["listPackageRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/package-decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 建立包决定（豁免、漏洞接受、构建批准）
+         * @description 平台管理员。三元组须在公共注册表记录中；豁免的 `detail` 须与请求的命中清单完全相等；漏洞接受须有补偿控制与 ≤ 90 天的到期日，严重级别另须第二名平台管理员确认后才生效。
+         *     理由与补偿控制经敏感数据检测。写审计 `market.package-decision`。
+         *
+         */
+        post: operations["createPackageDecision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/package-decisions/{decisionId}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 严重漏洞接受的第二确认
+         * @description 确认人须是另一名在职平台管理员。写审计 `market.package-decision-confirmed`。
+         */
+        post: operations["confirmPackageDecision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/package-decisions/{decisionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * 撤销包决定
+         * @description 立即不再被承认；依赖它的已发布版本标暂停安装并通知维护者。写审计 `market.package-decision-revoked`。
+         */
+        delete: operations["revokePackageDecision"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/revocation-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 租户撤回登记的平台撤回请求
+         * @description 只含杂凑与次数，不含租户信息。
+         */
+        get: operations["listRevocationRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/revocation-requests/{sha256}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 处理平台撤回请求
+         * @description `revoke`：写全局撤回清单（可选一个平台版本一并安全撤回）；`dismiss`：只记为已处理。
+         */
+        post: operations["resolveRevocationRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/tenant-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 兜底审核待办（元数据行）
+         * @description 只列出调用者作为兜底审核人被分配、处于 pending-review 的租户版本。
+         */
+        get: operations["listFallbackReviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/tenant-reviews/{versionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 兜底审核的版本详情
+         * @description 租户上下文只取自分配行；不是被分配的版本即 404。
+         */
+        get: operations["getFallbackReview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/tenant-reviews/{versionId}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 兜底审核读取文件
+         * @description 规则同 getTenantMarketVersionFile；租户上下文只取自分配行。
+         */
+        get: operations["getFallbackReviewFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/market/tenant-reviews/{versionId}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 兜底审核的批准或退回
+         * @description 审计写入被审核版本所属租户的链（`fallback` 为真），另在平台管理员所属租户写引用。
+         */
+        post: operations["decideFallbackReview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1886,6 +2703,8 @@ export interface components {
             breakGlassMaxMinutes?: number;
             /** @description 是否允许其他空间成员申请临时授权（缺省否；关闭时本空间不出现在可申请列表中，申请一律 404） */
             grantRequestsAllowed?: boolean;
+            /** @description 允许成员个人安装插件（规格 041 AC14，缺省 true）；关闭后本空间中成员的个人安装不生效且不能新装，其他空间不受影响 */
+            allowMemberPluginInstalls?: boolean;
         };
         SpaceConfigVersion: {
             revision: number;
@@ -2272,6 +3091,234 @@ export interface components {
             /** @description 该成员在该空间 24 小时内的超限次数（break-glass.limit-hit） */
             limitHits: number;
         };
+        /** @enum {string} */
+        MarketSource: "platform" | "tenant";
+        /** @enum {string} */
+        MarketVersionState: "checking" | "rejected" | "needs-decision" | "pending-review" | "returned" | "published" | "withdrawn" | "revoked";
+        Sha256Hex: string;
+        NpmPackageName: string;
+        PackageTriple: {
+            name: components["schemas"]["NpmPackageName"];
+            version: string;
+            integrity: string;
+        };
+        MarketEntryInput: {
+            packageName: components["schemas"]["NpmPackageName"];
+            /**
+             * @description 9.3 只接受 dsh（data 400 kind-unsupported）
+             * @default dsh
+             * @enum {string}
+             */
+            kind: "dsh" | "data";
+            title: string;
+            description: string;
+            categories?: string[];
+            labels?: string[];
+            /** @description 只用于平台导入的条目 JSON */
+            authorLabel?: string;
+        };
+        MarketEntrySummary: {
+            source: components["schemas"]["MarketSource"];
+            entryId: components["schemas"]["Id"];
+            packageName: string;
+            title: string;
+            description: string;
+            authorLabel?: string | null;
+            categories: string[];
+            labels: string[];
+            /** Format: date-time */
+            updatedAt: string;
+            latestVersion: string | null;
+        };
+        MarketVersionPublic: {
+            versionId: components["schemas"]["Id"];
+            version: string;
+            /** @enum {string} */
+            state: "published" | "withdrawn" | "revoked";
+            sha256: components["schemas"]["Sha256Hex"];
+            kernelVersions: string[];
+            /** Format: date-time */
+            publishedAt: string | null;
+            reviewerId: string | null;
+            /** Format: date-time */
+            decidedAt: string | null;
+            /** @description 依赖的包决定被撤销或过期（暂停安装） */
+            installSuspended: boolean;
+            executable: boolean;
+            contentKinds: ("host-code" | "mcp" | "skill" | "preset" | "browser-module" | "native")[];
+            hints: string[];
+            /** @description 例如"此插件的界面部分暂不支持""斜杠命令不可用" */
+            notes?: string[];
+            skills?: {
+                name: string;
+                description: string;
+            }[];
+        };
+        MarketEntryDetail: components["schemas"]["MarketEntrySummary"] & {
+            /** @description 净化后的受限 Markdown；渲染方须按不可信文本只渲染白名单 Markdown */
+            readme: string | null;
+            icon: null | {
+                /** @enum {string} */
+                type: "png" | "svg";
+                base64: string;
+            };
+            versions: components["schemas"]["MarketVersionPublic"][];
+        };
+        MarketVersionMeta: {
+            source: components["schemas"]["MarketSource"];
+            versionId: components["schemas"]["Id"];
+            entryId: components["schemas"]["Id"];
+            entryTitle: string;
+            packageName: string;
+            version: string | null;
+            state: components["schemas"]["MarketVersionState"];
+            rejectCode: string | null;
+            installSuspended?: boolean;
+            submittedBy: components["schemas"]["Id"];
+            reviewerId: string | null;
+            fallbackReview: boolean;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            decidedAt: string | null;
+            sha256: components["schemas"]["Sha256Hex"];
+            /**
+             * Format: uuid
+             * @description 只在兜底审核待办中给出（被审核版本所属租户）
+             */
+            tenantId?: string;
+        };
+        MarketVersionView: {
+            meta: components["schemas"]["MarketVersionMeta"];
+            /** @description 提交者与审核人（与已发布版本的维护者）可见；其他人为 null */
+            content: null | {
+                /** @description 入库报告摘要（检查结论、可执行原因、审核提示、构建脚本、漏洞、敏感数据命中的规则与位置；不含命中文本） */
+                intake: {
+                    [key: string]: unknown;
+                };
+                files: {
+                    package: string;
+                    version: string;
+                    path: string;
+                    size: number;
+                    sha256: string;
+                }[];
+                /** @description 一致性数据，非审核依据（按内核版本与策略） */
+                referenceRows: {
+                    [key: string]: unknown;
+                };
+                kernelVersions: string[];
+                inheritedDecisions: {
+                    [key: string]: unknown;
+                }[];
+                /** @description 晋升版本的来源与签署（只对平台管理员） */
+                promotion?: {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        MarketFileContent: {
+            /** @description 该文件含敏感数据命中时为 true，不返回内容 */
+            sensitive: boolean;
+            base64: string | null;
+        };
+        ReviewerInput: {
+            reviewerId: components["schemas"]["Id"];
+        };
+        MarketDecisionInput: {
+            /** @enum {string} */
+            decision: "approve" | "return";
+            archiveSha256: components["schemas"]["Sha256Hex"];
+            comment?: string;
+        };
+        WithdrawInput: {
+            reason: string;
+            security: boolean;
+        };
+        PlatformEntryForTenant: {
+            entry: components["schemas"]["MarketEntrySummary"];
+            openingId: string | null;
+            blockedVersions: {
+                versionId: string;
+                conflicts: string[];
+            }[];
+        };
+        MarketInstallInput: {
+            /** @enum {string} */
+            scope: "member" | "space" | "tenant";
+            spaceId?: components["schemas"]["Id"];
+            source: components["schemas"]["MarketSource"];
+            entryId: components["schemas"]["Id"];
+            versionId: components["schemas"]["Id"];
+        };
+        InstallImpact: {
+            executable: boolean;
+            rebuildOnNextStart: boolean;
+            affectedInstances?: number;
+        };
+        MarketInstallResult: {
+            installId: components["schemas"]["Id"];
+            sha256: components["schemas"]["Sha256Hex"];
+            impact: components["schemas"]["InstallImpact"];
+        };
+        MyPlugins: {
+            spaceId: components["schemas"]["Id"];
+            plugins: {
+                installId: string;
+                /** @enum {string} */
+                scope: "member" | "space" | "tenant";
+                source: components["schemas"]["MarketSource"];
+                entryId: string;
+                versionId: string;
+                packageName: string;
+                version: string;
+                sha256: string;
+                executable: boolean;
+                withdrawn: boolean;
+            }[];
+            overridden: {
+                installId: string;
+                scope: string;
+                packageName: string;
+                /** @enum {string} */
+                reason?: "narrower-scope" | "not-opened" | "revoked" | "blocked" | "incompatible" | "member-installs-off";
+            }[];
+            disabled: {
+                id: string;
+                scope: string;
+                packageName: string;
+            }[];
+            pendingRebuild: boolean;
+        };
+        PackageDecisionInput: {
+            /** @enum {string} */
+            kind: "sensitive-exemption" | "vuln-acceptance" | "build-approval";
+            name: components["schemas"]["NpmPackageName"];
+            version: string;
+            integrity: string;
+            /** @description 豁免：命中清单（位置、规则、次数）；漏洞：编号与级别；构建：脚本键 */
+            detail: Record<string, never>;
+            reason: string;
+            compensatingControl?: string;
+            /** Format: date-time */
+            expiresAt?: string;
+        };
+        PackageRequest: {
+            /** @enum {string} */
+            kind: "sensitive-exemption" | "vuln-acceptance" | "build-approval";
+            name: string;
+            version: string;
+            integrity: string;
+            detail: {
+                [key: string]: unknown;
+            };
+            detailSha256: components["schemas"]["Sha256Hex"];
+            /** Format: date-time */
+            firstAt: string;
+            /** Format: date-time */
+            lastAt: string;
+            count: number;
+        };
     };
     responses: {
         /** @description 错误 */
@@ -2297,6 +3344,10 @@ export interface components {
         BreakGlassId: components["schemas"]["Id"];
         PluginId: components["schemas"]["Id"];
         VersionId: components["schemas"]["Id"];
+        EntryId: components["schemas"]["Id"];
+        InstallId: components["schemas"]["Id"];
+        DecisionId: components["schemas"]["Id"];
+        MarketSourcePath: components["schemas"]["MarketSource"];
     };
     requestBodies: never;
     headers: never;
@@ -5108,6 +6159,1220 @@ export interface operations {
         };
         responses: {
             /** @description 已退回 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listMarketEntries: {
+        parameters: {
+            query?: {
+                q?: string;
+                source?: components["schemas"]["MarketSource"];
+                category?: string;
+                label?: string;
+                sort?: "updated" | "title";
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 条目 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        entries: components["schemas"]["MarketEntrySummary"][];
+                        nextCursor: string | null;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+        };
+    };
+    getMarketEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source: components["parameters"]["MarketSourcePath"];
+                entryId: components["parameters"]["EntryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketEntryDetail"];
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    getMyPlugins: {
+        parameters: {
+            query: {
+                spaceId: components["schemas"]["Id"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 有效插件集 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyPlugins"];
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    createMarketInstall: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarketInstallInput"];
+            };
+        };
+        responses: {
+            /** @description 已安装 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketInstallResult"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    deleteMarketInstall: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                installId: components["parameters"]["InstallId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已卸载 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        impact: components["schemas"]["InstallImpact"];
+                    };
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    updateMarketInstall: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                installId: components["parameters"]["InstallId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    versionId: components["schemas"]["Id"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已更新 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketInstallResult"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    createMarketDisable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    scope: "space" | "member";
+                    spaceId?: components["schemas"]["Id"];
+                    packageName: components["schemas"]["NpmPackageName"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已禁用 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: components["schemas"]["Id"];
+                        impact: components["schemas"]["InstallImpact"];
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    deleteMarketDisable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                disableId: components["schemas"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已撤销 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    createTenantMarketEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarketEntryInput"];
+            };
+        };
+        responses: {
+            /** @description 已建立 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        entryId: components["schemas"]["Id"];
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    submitTenantMarketVersion: {
+        parameters: {
+            query: {
+                reviewerId: components["schemas"]["Id"];
+            };
+            header?: never;
+            path: {
+                entryId: components["parameters"]["EntryId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description 同一杂凑的已有版本 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketVersionMeta"];
+                };
+            };
+            /** @description 已提交 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketVersionMeta"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listTenantMarketVersions: {
+        parameters: {
+            query?: {
+                state?: components["schemas"]["MarketVersionState"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 版本 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketVersionMeta"][];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    getTenantMarketVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketVersionView"];
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    getTenantMarketVersionFile: {
+        parameters: {
+            query: {
+                package: components["schemas"]["NpmPackageName"];
+                version: string;
+                path: string;
+            };
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 文件 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketFileContent"];
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    assignTenantMarketReviewer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewerInput"];
+            };
+        };
+        responses: {
+            /** @description 已改派 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    decideTenantMarketVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarketDecisionInput"];
+            };
+        };
+        responses: {
+            /** @description 已决定 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    recheckTenantMarketVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已重新排队 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    withdrawTenantMarketVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WithdrawInput"];
+            };
+        };
+        responses: {
+            /** @description 已撤回 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    promoteTenantMarketVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @constant */
+                    consent: true;
+                    /**
+                     * @default neutral
+                     * @enum {string}
+                     */
+                    attribution?: "neutral" | "tenant";
+                };
+            };
+        };
+        responses: {
+            /** @description 已复制为平台版本 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        platformVersionId: components["schemas"]["Id"];
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listPlatformEntriesForTenant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 条目 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description 开放全部的记录 id */
+                        openAll: components["schemas"]["Id"] | null;
+                        entries: components["schemas"]["PlatformEntryForTenant"][];
+                    };
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    openPlatformEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    entryId?: components["schemas"]["Id"];
+                    all?: boolean;
+                    confirm?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description 已开放 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        openingId: components["schemas"]["Id"];
+                        skipped: {
+                            entryId: components["schemas"]["Id"];
+                            conflicts: string[];
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    closePlatformOpening: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                openingId: components["schemas"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已关闭 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    importPlatformArchive: {
+        parameters: {
+            query: {
+                expectSha256: components["schemas"]["Sha256Hex"];
+                entry: string;
+                reviewerId: components["schemas"]["Id"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description 同一杂凑的已有版本 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketVersionMeta"];
+                };
+            };
+            /** @description 已导入 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketVersionMeta"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    importRegistryRecords: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    registry: string;
+                    records: components["schemas"]["PackageTriple"][];
+                };
+            };
+        };
+        responses: {
+            /** @description 已导入 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        imported: number;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    registerVulndbImport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    digest: components["schemas"]["Sha256Hex"];
+                    /** Format: date-time */
+                    updatedAt: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 已登记 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: components["schemas"]["Id"];
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listPlatformMarketVersions: {
+        parameters: {
+            query?: {
+                state?: components["schemas"]["MarketVersionState"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 版本 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketVersionMeta"][];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    getPlatformMarketVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketVersionView"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    getPlatformMarketVersionFile: {
+        parameters: {
+            query: {
+                package: components["schemas"]["NpmPackageName"];
+                version: string;
+                path: string;
+            };
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 文件 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketFileContent"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    assignPlatformMarketReviewer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewerInput"];
+            };
+        };
+        responses: {
+            /** @description 已改派 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    decidePlatformMarketVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarketDecisionInput"];
+            };
+        };
+        responses: {
+            /** @description 已决定 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    recheckPlatformMarketVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已重新排队 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    withdrawPlatformMarketVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WithdrawInput"];
+            };
+        };
+        responses: {
+            /** @description 已撤回 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listPackageRequests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 请求 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageRequest"][];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    createPackageDecision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PackageDecisionInput"];
+            };
+        };
+        responses: {
+            /** @description 已建立 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: components["schemas"]["Id"];
+                        /** @description 严重漏洞接受在第二确认前为 false */
+                        effective: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    confirmPackageDecision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                decisionId: components["parameters"]["DecisionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已确认 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    revokePackageDecision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                decisionId: components["parameters"]["DecisionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已撤销 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listRevocationRequests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 请求 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        sha256: components["schemas"]["Sha256Hex"];
+                        /** Format: date-time */
+                        firstAt: string;
+                        /** Format: date-time */
+                        lastAt: string;
+                        count: number;
+                        /** Format: date-time */
+                        resolvedAt: string | null;
+                    }[];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    resolveRevocationRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: components["schemas"]["Sha256Hex"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    action: "revoke" | "dismiss";
+                    reason: string;
+                    versionId?: components["schemas"]["Id"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已处理 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listFallbackReviews: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 待办 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketVersionMeta"][];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    getFallbackReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketVersionView"];
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    getFallbackReviewFile: {
+        parameters: {
+            query: {
+                package: components["schemas"]["NpmPackageName"];
+                version: string;
+                path: string;
+            };
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 文件 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketFileContent"];
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    decideFallbackReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarketDecisionInput"];
+            };
+        };
+        responses: {
+            /** @description 已决定 */
             204: {
                 headers: {
                     [name: string]: unknown;

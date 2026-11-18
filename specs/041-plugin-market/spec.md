@@ -295,7 +295,7 @@ roadmap-step: 9.3
     - `REQ-PLG-003 卸载可执行插件后实例空闲重启时重建，已有会话不中断`（server 隔离）；
     - `REQ-PLG-003 安装接口给出是否可执行与下次启动是否重建`（server 隔离）；
     - `REQ-PLG-003 只增加不可执行插件不触发重建`（server 隔离）；
-    - `REQ-PLG-004 启动前复核代中归档的可见性与撤回清单，崩溃恢复同样复核`（core 单元 + server 隔离）；
+    - `REQ-PLG-004 启动前复核代中归档的可见性与撤回清单，崩溃恢复同样复核`（core 单元）；
     - `REQ-PLG-004 启动前复核只按准备记录上的夹具标记放行夹具`（db 隔离）。
 - **AC17 包源的数据库存储（REQ-PLG-006 第 1、3 条，NFR-SEC-010，REQ-EGR-005）**：
   - **端口改为异步**：`ArchiveStore` 的方法改为返回 `Promise`，并接收视图上下文 `{ tenantId, instanceId, hostId, generation }`（规格 040 端口的修订，已写入规格 040 修订记录）；`FixtureArchiveStore` 以已解决的 Promise 实现并忽略上下文；`PgArchiveStore` 在上下文缺失任一字段时抛错（请求 503）。

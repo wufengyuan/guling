@@ -1,0 +1,85 @@
+// Plugin market domain types (spec 041 design 3; ADR-0047). No dependency on @deepseek-ai/*, kernel-dsh or apps.
+
+export type MarketSource = 'platform' | 'tenant';
+export type VersionState = 'checking' | 'rejected' | 'needs-decision' | 'pending-review' | 'returned' | 'published' | 'withdrawn' | 'revoked';
+export const RETRYABLE_REJECT_CODES: readonly string[] = ['vulndb-unavailable', 'intake-timeout', 'intake-crash', 'reference-failed', 'intake-unavailable'];
+/** States whose archives form the `name@version` comparison set (AC6). */
+export const COMPARISON_STATES: readonly VersionState[] = ['pending-review', 'needs-decision', 'published', 'withdrawn', 'revoked'];
+
+export interface Triple {
+  name: string;
+  version: string;
+  integrity: string;
+}
+export const tripleKey = (t: Triple) => `${t.name}@${t.version}#${t.integrity}`;
+
+export type DecisionKind = 'sensitive-exemption' | 'vuln-acceptance' | 'build-approval';
+
+/** An effective (not revoked) platform package decision as read for intake (`platform_intake_decisions`). */
+export interface PackageDecision extends Triple {
+  id: string;
+  kind: DecisionKind;
+  detail: Record<string, unknown>;
+  detailSha256: string;
+  severity: string | null;
+  expiresAt: Date | null;
+  secondApprover: string | null;
+}
+
+export type FindingLocation = 'content' | 'path' | 'string';
+/** One sensitive-data finding: rule and place only, never the matched text (AC7). */
+export interface Finding {
+  package: number;
+  location: FindingLocation;
+  /** File path inside the package (`package/` stripped) or the outer path; a path hit is replaced by `<redacted-path-N>`. */
+  path: string;
+  rule: string;
+  count: number;
+}
+
+export interface ReportPackage extends Triple {
+  file: string;
+  /** Byte offset and length of the package file data inside the outer archive (server re-slices and re-hashes). */
+  offset: number;
+  length: number;
+  hasInstallScript: boolean;
+  installScripts: string[];
+  dependencies: Record<string, Record<string, string>>;
+  bundled: string[];
+  declaresBundle: boolean;
+  /** `engines` of package.json (the package source's metadata carries it; engineStrict). */
+  engines?: Record<string, string>;
+}
+
+export interface Hint {
+  kind: 'executable' | 'dsh-client' | 'dsh-commands' | 'network-address' | 'child-process' | 'node-vm' | 'kernel-import' | 'build-script' | 'unscannable' | 'bundled-code';
+  package: number;
+  path?: string;
+  detail?: string;
+}
+
+export interface IntakeReport {
+  format: 1;
+  archiveSha256: string;
+  root: { name: string; version: string } | null;
+  rejects: { code: string; package?: number; path?: string }[];
+  packages: ReportPackage[];
+  findings: Finding[];
+  redactedPaths: { placeholder: string; hmac: string }[];
+  classification: { executable: boolean; reasons: string[]; hasSkills: boolean; skills: { name: string; description: string }[]; contentKinds: string[] };
+  hints: Hint[];
+  display: { readme: string | null; icon: { type: 'png' | 'svg'; base64: string } | null };
+  files: { package: number; path: string; size: number; sha256: string }[];
+}
+
+/** One vulnerability from the `vuln` sandbox (Trivy JSON, parsed by the server). */
+export interface Vulnerability extends Triple {
+  id: string;
+  severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' | 'UNKNOWN';
+}
+
+export type IntakeOutcome = 'pending-review' | 'needs-decision' | 'rejected';
+export interface DecisionRequest extends Triple {
+  kind: DecisionKind;
+  detail: Record<string, unknown>;
+}

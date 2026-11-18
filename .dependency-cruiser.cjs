@@ -226,6 +226,13 @@ module.exports = {
       to: { path: ['^packages/kernel-dsh/', 'node_modules/@deepseek-ai/'] },
     },
     {
+      name: 'core-market-no-kernel',
+      comment: '市场领域不依赖内核、kernel-dsh 与 apps（规格 041 设计"依赖边界"）',
+      severity: 'error',
+      from: { path: '^packages/core/src/market/' },
+      to: { path: ['^node_modules/@deepseek-ai/', '^packages/kernel-dsh/', '^apps/'] },
+    },
+    {
       name: 'runtime-host-sandbox-standalone',
       comment: '沙箱内脚本只用 Node 内置模块，不依赖宿主源码（规格 040 第 4.4 节）',
       severity: 'error',

@@ -21,9 +21,14 @@ export interface SpaceConfig {
    * instances. Installed plugins with code still run inside the instance sandbox.
    */
   localTools: boolean;
+  /** Spec 041 AC14 (REQ-TEN-004, default on): off makes members' own plugin installs ineffective in this space. */
+  allowMemberPluginInstalls: boolean;
 }
 
-export const DEFAULT_SPACE_CONFIG: SpaceConfig = { modelRoute: {}, toolAllowlist: {}, defaultScope: 'own', defaultPurpose: 'clinical', breakGlassMaxMinutes: 0, grantRequestsAllowed: false, localTools: true };
+export const DEFAULT_SPACE_CONFIG: SpaceConfig = { modelRoute: {}, toolAllowlist: {}, defaultScope: 'own', defaultPurpose: 'clinical', breakGlassMaxMinutes: 0, grantRequestsAllowed: false, localTools: true, allowMemberPluginInstalls: true };
+
+/** Spec 041: members' own installs are allowed unless explicitly switched off. */
+export const memberInstallsOf = (raw: Record<string, unknown>): boolean => raw.allowMemberPluginInstalls !== false;
 
 /** "本地工具" of a stored config: anything but an explicit false is on (spec 040 AC2 default). */
 export const localToolsOf = (raw: Record<string, unknown>): boolean => raw.localTools !== false;
@@ -169,6 +174,7 @@ function normaliseConfig(raw: Record<string, unknown>): SpaceConfig {
     breakGlassMaxMinutes: breakGlassCapOf(c),
     grantRequestsAllowed: c.grantRequestsAllowed === true,
     localTools: localToolsOf(c),
+    allowMemberPluginInstalls: memberInstallsOf(c),
   };
 }
 

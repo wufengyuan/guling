@@ -195,7 +195,7 @@ export function sendGatewayError(res: ServerResponse, error: unknown, log: (e: R
   sendError(res, 500, 'internal_error', '内部错误');
 }
 
-export async function listenGateway(svc: ModelGatewayService, backends: Backends, port: number, host: string, log: (e: Record<string, unknown>) => void = () => undefined, opts: { guard?: ListenerGuard } = {}): Promise<Listening> {
+export async function listenGateway(svc: ModelGatewayService, backends: Backends, port: number, host: string, log: (e: Record<string, unknown>) => void = () => undefined, opts: { guard?: ListenerGuard; identifierFormatsSha256?: string } = {}): Promise<Listening> {
   const handlers = gatewayHandlers(svc, backends);
   const authorize = async (req: IncomingMessage): Promise<GatewayAuth> => {
     const auth = await svc.authorize(req.headers.authorization);
@@ -217,7 +217,8 @@ export async function listenGateway(svc: ModelGatewayService, backends: Backends
   const http: Server = createServer((req, res) => {
     void (async () => {
       const path = new URL(req.url ?? '/', 'http://gateway').pathname;
-      if (req.method === 'GET' && path === '/healthz') return void res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
+      // Spec 041 AC25: the server compares this digest with its own IDENTIFIER_FORMATS before any plugin intake.
+      if (req.method === 'GET' && path === '/healthz') return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, ...(opts.identifierFormatsSha256 !== undefined ? { identifierFormatsSha256: opts.identifierFormatsSha256 } : {}) }));
       if (path !== '/v1/models' && path !== '/v1/chat/completions') return sendError(res, 404, 'not_found', '接口不存在');
       if (path === '/v1/models') {
         if (req.method !== 'GET') return sendError(res, 405, 'method_not_allowed', '方法不允许');

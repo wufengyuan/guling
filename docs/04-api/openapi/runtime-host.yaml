@@ -11,6 +11,8 @@ info:
     个人宿主只接受 `PersonalLaunch`，旧的 `LaunchPlan` 一律 400 `launch-invalid`；每个个人宿主有自己独有的 `RUNTIME_HOST_SECRET`。
     仅供 server（运行时池）调用。除 /healthz 外均需 `Authorization: Bearer <RUNTIME_HOST_SECRET>`。
     stdio 帧可能包含会话凭据：宿主不记录帧内容。
+    `intake`（`runtime-dsh-pi`，规格 041 AC5，ADR-0047）：只做插件入库的宿主（个人宿主镜像），只读根，没有中继上游；只接受 `/intake/*`，
+    实例类接口一律 409 `intake-host`。入库接口的错误只有原因码。
 servers:
   - url: http://runtime-dsh:7070
 security:
@@ -311,6 +313,205 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
+  /instances/{instanceId}/build:
+    post:
+      operationId: buildInstanceProfile
+      x-req: [NFR-SEC-010, REQ-KER-011, REQ-PLG-006]
+      summary: 在无网络沙箱中执行批准的依赖构建（规格 041 AC13）
+      description: |
+        只在 `HOST_CLASS=personal` 时启用。新沙箱只挂载 `prep/g<generation>/` 读写，不挂载 `upp/` 与任何上游套接字，不注入任何凭据；
+        执行方言 `buildArgs(packages)` 的固定形状（`pnpm rebuild <名…> --config.allowBuilds=<名@版本 JSON>`，T001 E2），工作目录为该代的 profile 目录，300 s 硬时限。
+        之后启动器以常量重写它在该代 HOME 中拥有的 pnpm 配置（不读取原内容）。失败 422 `build-failed`（只给原因码）；该代不存在 409 `generation-missing`；
+        实例运行中 409 `instance-running`。
+      parameters:
+        - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [generation, exec, packages]
+              properties:
+                generation: { type: integer, minimum: 1 }
+                exec: { $ref: '#/components/schemas/ExecSpec' }
+                packages:
+                  type: array
+                  minItems: 1
+                  maxItems: 32
+                  items: { $ref: '#/components/schemas/PackageTriple' }
+      responses:
+        '200':
+          description: 构建完成
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: false, required: [ms], properties: { ms: { type: integer } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /intake/scan:
+    post:
+      operationId: intakeScan
+      x-req: [REQ-PLG-004, NFR-SEC-010]
+      summary: 入库静态检查（scan 沙箱，规格 041 AC5）
+      description: |
+        只在 `HOST_CLASS=intake` 时启用（其他宿主 404）。启动器新建任务目录，写入归档、标识格式与路径 HMAC 密钥，在无任何网络的 scan 沙箱中运行入库脚本
+        （归档只读、512 MiB / 128 pids / 1 核、120 s）。报告 ≤ 8 MiB，宿主只做大小与 JSON 解析，由 server 按模式严格校验。失败只给原因码
+        （`intake-timeout`、`intake-crash`、`intake-report-invalid`、`archive-too-large`）。任务目录在 `intake-done` 后删除。每宿主同时 ≤ 2 个任务，超出 503 `intake-busy`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [job, archiveBase64, formats, pathHmacKeyBase64]
+              properties:
+                job: { $ref: '#/components/schemas/IntakeJobId' }
+                archiveBase64: { type: string, maxLength: 89478488 }
+                formats: { type: array, maxItems: 64, items: { type: object } }
+                pathHmacKeyBase64: { type: string, minLength: 44, maxLength: 88 }
+      responses:
+        '200':
+          description: 报告（未校验）
+          content:
+            application/json:
+              schema: { type: object, required: [report], properties: { report: { type: object } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /intake/vuln:
+    post:
+      operationId: intakeVuln
+      x-req: [REQ-PLG-004, NFR-SEC-006, NFR-SEC-010]
+      summary: 漏洞扫描（vuln 沙箱）
+      description: 只挂载本任务的 SBOM 与只读漏洞库，不挂载归档，无网络；运行 Trivy 离线扫描，stdout ≤ 8 MiB。失败只给原因码。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [job, sbom]
+              properties:
+                job: { $ref: '#/components/schemas/IntakeJobId' }
+                sbom: { type: object }
+      responses:
+        '200':
+          description: Trivy JSON（未校验）
+          content:
+            application/json:
+              schema: { type: object, required: [result, vulndbSha256], properties: { result: { type: object }, vulndbSha256: { type: string, pattern: '^[0-9a-f]{64}$', description: 挂载的 trivy.db 的 SHA-256（启动器计算并缓存），server 与导入记录比对 } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /intake/reference:
+    post:
+      operationId: intakeReference
+      x-req: [REQ-PLG-004, REQ-PLG-001, REQ-KER-011]
+      summary: 参考准备（reference 沙箱 + 核对沙箱）
+      description: |
+        reference 沙箱无网络，任务内新建的 profile 读写、归档只读；沙箱内回环视图库（127.0.0.1:18082）只提供该归档，依次执行 `runs`
+        （须恰为方言的 bootstrap 与 `add` 形状，`--ignore-scripts`）；之后对每个 `verify` 项在另一个无网络沙箱中以只读 profile 运行方言核对命令。
+        返回退出状态、`add` 输出的末尾（只供方言识别引擎不兼容，不作判定依据）与各策略的 stdout（≤ 1 MiB）。任务须由 `/intake/scan` 建立。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [job, runs, env, verify]
+              properties:
+                job: { $ref: '#/components/schemas/IntakeJobId' }
+                runs: { type: array, minItems: 1, maxItems: 4, items: { $ref: '#/components/schemas/ExecSpec' } }
+                env: { type: object, additionalProperties: { type: string, maxLength: 4096 } }
+                verify:
+                  type: array
+                  minItems: 1
+                  maxItems: 4
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [policy, exec, profileFiles, profile]
+                    properties:
+                      policy: { type: string, maxLength: 40 }
+                      exec: { $ref: '#/components/schemas/ExecSpec' }
+                      profileFiles: { $ref: '#/components/schemas/ProfileFiles' }
+                      profile: { $ref: '#/components/schemas/ProfileMount' }
+      responses:
+        '200':
+          description: 已运行
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, tail, verify]
+                properties:
+                  code: { type: integer }
+                  tail: { type: string, maxLength: 4096 }
+                  verify: { type: array, items: { type: object, required: [policy, code, stdout], properties: { policy: { type: string }, code: { type: integer }, stdout: { type: string, maxLength: 1048576 } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /intake/read-file:
+    post:
+      operationId: intakeReadFile
+      x-req: [REQ-PLG-004]
+      summary: 审核时读取一个文件（read-file 沙箱）
+      description: 无网络、归档只读；只取一个文件（≤ 1 MiB），以 base64 返回。路径已由 server 与已存文件清单逐字比对；不存在 404 `file-not-found`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [job, archiveBase64, package, path]
+              properties:
+                job: { $ref: '#/components/schemas/IntakeJobId' }
+                archiveBase64: { type: string, maxLength: 89478488 }
+                package: { type: object, additionalProperties: false, required: [name, version], properties: { name: { type: string, maxLength: 214 }, version: { type: string, maxLength: 64 } } }
+                path: { type: string, minLength: 1, maxLength: 1024 }
+      responses:
+        '200':
+          description: 文件
+          content:
+            application/json:
+              schema: { type: object, required: [base64], properties: { base64: { type: string } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /intake/done:
+    post:
+      operationId: intakeDone
+      x-req: [REQ-PLG-004]
+      summary: 结束入库任务（删除任务目录）
+      description: 整体删除本任务目录（不跟随链接）；任务不存在 404。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [job], properties: { job: { $ref: '#/components/schemas/IntakeJobId' } } }
+      responses:
+        '204': { description: 已删除 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /instances/{instanceId}/rebuild:
     post:
       operationId: rebuildInstanceHome
@@ -404,6 +605,15 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
   schemas:
+    IntakeJobId: { type: string, pattern: '^[a-z0-9][a-z0-9-]{7,62}$' }
+    PackageTriple:
+      type: object
+      additionalProperties: false
+      required: [name, version, integrity]
+      properties:
+        name: { type: string, maxLength: 214, pattern: '^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$' }
+        version: { type: string, minLength: 1, maxLength: 64 }
+        integrity: { type: string, pattern: '^sha512-[A-Za-z0-9+/]{86}==$' }
     Error:
       type: object
       properties:

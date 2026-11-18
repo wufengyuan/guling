@@ -1,0 +1,86 @@
+// Effective plugin set from install records (spec 041 design 2.3, AC15): pure merge, narrowing and kernel compatibility.
+// `InstallPluginSet` (apps/server) reads the rows and calls these; a read error is `plugin-set-unavailable`, never empty.
+import type { PluginArchiveRef } from '../dsh-plugins/effective-set.ts';
+import type { MarketSource, VersionState } from './types.ts';
+
+export type InstallScope = 'tenant' | 'space' | 'member';
+export interface InstallRow {
+  id: string;
+  kind: 'install' | 'disable';
+  scope: InstallScope;
+  spaceId: string | null;
+  memberId: string | null;
+  source: MarketSource | null;
+  entryId: string | null;
+  packageName: string;
+  versionId: string | null;
+  sha256: string | null;
+}
+export interface VersionInfo {
+  source: MarketSource;
+  versionId: string;
+  entryId: string;
+  entryTitle: string;
+  state: VersionState;
+  /** Platform only: the entry is opened for the tenant (tenant versions: always true). */
+  opened: boolean;
+  blocked: boolean;
+  ref: PluginArchiveRef;
+}
+export type OverrideReason = 'narrower-scope' | 'not-opened' | 'revoked' | 'blocked' | 'incompatible' | 'member-installs-off' | 'unavailable';
+export interface EffectiveEntry {
+  install: InstallRow;
+  version: VersionInfo;
+}
+export interface EffectiveResult {
+  effective: EffectiveEntry[];
+  overridden: { install: InstallRow; reason: OverrideReason }[];
+  disabled: InstallRow[];
+}
+
+const RANK: Record<InstallScope, number> = { member: 3, space: 2, tenant: 1 };
+
+export function effectiveInstalls(o: {
+  installs: readonly InstallRow[];
+  versions: ReadonlyMap<string, VersionInfo>;
+  revokedShas: ReadonlySet<string>;
+  memberId: string;
+  spaceId: string;
+  allowMemberInstalls: boolean;
+}): EffectiveResult {
+  const overridden: EffectiveResult['overridden'] = [];
+  const candidates: EffectiveEntry[] = [];
+  for (const i of o.installs) {
+    if (i.kind !== 'install') continue;
+    const applies = i.scope === 'tenant' || (i.scope === 'space' && i.spaceId === o.spaceId) || (i.scope === 'member' && i.memberId === o.memberId);
+    if (!applies) continue;
+    if (i.scope === 'member' && !o.allowMemberInstalls) {
+      overridden.push({ install: i, reason: 'member-installs-off' });
+      continue;
+    }
+    const v = i.versionId === null ? undefined : o.versions.get(i.versionId);
+    if (v === undefined || v.ref.sha256 !== i.sha256) overridden.push({ install: i, reason: 'unavailable' });
+    else if (!v.opened) overridden.push({ install: i, reason: 'not-opened' });
+    else if (v.state === 'revoked' || o.revokedShas.has(v.ref.sha256)) overridden.push({ install: i, reason: 'revoked' });
+    else if (v.state !== 'published' && v.state !== 'withdrawn') overridden.push({ install: i, reason: 'unavailable' });
+    else if (v.blocked) overridden.push({ install: i, reason: 'blocked' });
+    else candidates.push({ install: i, version: v });
+  }
+  const byName = new Map<string, EffectiveEntry>();
+  for (const c of candidates.toSorted((a, b) => RANK[b.install.scope] - RANK[a.install.scope] || a.install.id.localeCompare(b.install.id))) {
+    if (byName.has(c.install.packageName)) overridden.push({ install: c.install, reason: 'narrower-scope' });
+    else byName.set(c.install.packageName, c);
+  }
+  const disabled = o.installs.filter((i) => i.kind === 'disable' && ((i.scope === 'space' && i.spaceId === o.spaceId) || (i.scope === 'member' && i.memberId === o.memberId)));
+  const off = new Set(disabled.map((d) => d.packageName));
+  const effective = [...byName.values()].filter((e) => !off.has(e.install.packageName)).toSorted((a, b) => a.version.ref.sha256.localeCompare(b.version.ref.sha256));
+  return { effective, overridden, disabled };
+}
+
+/**
+ * Kernel compatibility (AC15): a market version lists its kernel versions; an undefined list is incompatible, except a
+ * fixture in the development form (spec 040 AC20, kept from 9.2).
+ */
+export function compatibleWith<T extends Pick<PluginArchiveRef, 'kernelVersions' | 'fixture'>>(set: readonly T[], kernelVersion: string, o: { fixturesExempt: boolean }): T[] {
+  return set.filter((r) => (r.kernelVersions === undefined ? o.fixturesExempt && r.fixture === true : r.kernelVersions.includes(kernelVersion)));
+}

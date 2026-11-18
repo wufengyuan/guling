@@ -240,10 +240,23 @@ const launcher = new Launcher({
   ...(env.PREP_SHAPE ? { prep: JSON.parse(env.PREP_SHAPE) as PrepShape } : {}),
   ...(env.WSOPS_SHAPE ? { wsopsShape: env.WSOPS_SHAPE } : {}),
   workspaceOpsMax: Math.min(int('WORKSPACE_OPS_MAX', 2), 2),
+  // Spec 041: intake hosts (no instances, no relay upstream, the read-only vulnerability database).
+  hostClass: env.HOST_CLASS === 'intake' ? 'intake' : 'personal',
+  ...(env.INTAKE_VULNDB_DIR ? { vulndbDir: env.INTAKE_VULNDB_DIR } : {}),
+  archiveMaxBytes: Math.min(int('MARKET_ARCHIVE_MAX_BYTES', 67_108_864), 67_108_864),
+  intakeJobsMax: 2,
   emit: (event, handle) => {
     if (host.connected) host.send(event, handle as Socket | undefined);
   },
 });
+
+if (env.HOST_CLASS === 'intake') {
+  if (env.RELAY_UPSTREAM_MODEL !== undefined || env.RELAY_UPSTREAM_DP !== undefined || env.RELAY_UPSTREAM_PKG !== undefined || env.INTAKE_VULNDB_DIR === undefined) {
+    log({ level: 'error', event: 'launcher.intake-config-invalid' });
+    process.exit(1);
+  }
+  launcher.clearIntakeJobs();
+}
 
 let exiting = false;
 const exitAll = async (reason: string) => {

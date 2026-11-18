@@ -14,6 +14,9 @@ const ref = (sha: string, o: Partial<PluginArchiveRef> = {}): PluginArchiveRef =
   referenceRows: { '0.2.2-rc.1': { personal: [row(`fx-${sha}`, true, `@guling-fixture/${sha}`)], 'personal-no-local-tools': [row(`fx-${sha}`, true, `@guling-fixture/${sha}`)] } }, ...o,
 });
 
+const pk = (name: string, integrity: string, hasInstallScript = false) => ({ name, version: '1.0.0', integrity, hasInstallScript });
+const adm = (name: string, integrity: string, approved: boolean, publicRecord = true) => ({ name, version: '1.0.0', integrity, approved, publicRecord });
+
 describe('REQ-KER-011 / REQ-EGR-005 有效插件集与可执行判定（规格 040 设计 3.1）', () => {
   // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this block
   const files = (assign: unknown, manifest: unknown, t = 1) => ({ read: (p: string) => JSON.stringify(p === 'a' ? assign : manifest), mtime: () => t });
@@ -108,6 +111,31 @@ describe('REQ-KER-011 准备与重建规划（规格 040 设计 3.3）', () => {
     expect(checkServed([{ name: '@guling-fixture/a', version: '2.0.0' }], [a]).failure).toBe('not-traceable');
     const b = ref('b', { packages: [{ name: 'b', version: '1.0.0', integrity: 'z', hasInstallScript: true }] });
     expect(checkServed([{ name: 'b', version: '1.0.0' }], [b]).failure).toBe('build-not-approved');
+  });
+
+  it('NFR-SEC-010 取得的包按完整三元组判定安装脚本，须为已批准集合的子集', () => {
+    const one = ref('a', { packages: [pk('root', 'r'), pk('native', 'n1', true)] });
+    const served = [{ name: 'root', version: '1.0.0' }, { name: 'native', version: '1.0.0' }];
+    expect(checkServed(served, [one], [adm('root', 'r', false), adm('native', 'n1', true)])).toMatchObject({ builds: [{ name: 'native', integrity: 'n1', hasInstallScript: true }] });
+    // The approval is for another integrity value of the same name@version: not approved.
+    expect(checkServed(served, [one], [adm('root', 'r', false), adm('native', 'n2', true)]).failure).toBe('build-not-approved');
+    // Two archives with the same triple disagree on the install script: the union counts (one says yes).
+    const quiet = ref('b', { packages: [pk('native', 'n1', false)] });
+    expect(checkServed([{ name: 'native', version: '1.0.0' }], [quiet], undefined)).toEqual({ lockDiff: { notServed: [], count: 0 } });
+    expect(checkServed([{ name: 'native', version: '1.0.0' }], [quiet, one], undefined).failure).toBe('build-not-approved');
+    // Same name@version with two integrity values in the view: untraceable.
+    const twin = ref('c', { packages: [pk('native', 'n2', true)] });
+    expect(checkServed([{ name: 'native', version: '1.0.0' }], [one, twin], [adm('native', 'n1', true), adm('native', 'n2', true)]).failure).toBe('not-traceable');
+  });
+
+  it('NFR-SEC-010 执行构建的代中有任何取得的包不在公共注册表记录中即拒绝构建（准备：另一个归档带来的非公共包）', () => {
+    const builder = ref('a', { packages: [pk('root', 'r'), pk('native', 'n1', true)] });
+    const other = ref('b', { packages: [pk('private-dep', 'p')] });
+    const served = [{ name: 'root', version: '1.0.0' }, { name: 'native', version: '1.0.0' }, { name: 'private-dep', version: '1.0.0' }];
+    const rows = [adm('root', 'r', false), adm('native', 'n1', true), adm('private-dep', 'p', false, false)];
+    expect(checkServed(served, [builder, other], rows).failure).toBe('build-closure-unverifiable');
+    // Without a build in the generation the private package is fine.
+    expect(checkServed([{ name: 'private-dep', version: '1.0.0' }], [other], []).failure).toBeUndefined();
   });
 });
 

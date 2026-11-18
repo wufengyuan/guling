@@ -13,6 +13,7 @@ import { authHandlers } from './handlers/auth.ts';
 import { oidcErrorHandler, oidcHandlers } from './handlers/oidc.ts';
 import { presetHandlers } from './handlers/presets.ts';
 import { pluginHandlers } from './handlers/plugins.ts';
+import { marketHandlers } from './handlers/market.ts';
 import { sessionHandlers } from './handlers/sessions.ts';
 import { registerOpenApi } from './openapi-routes.ts';
 
@@ -88,6 +89,10 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
     if (crossSite) throw new DomainError('forbidden', '请求来源不被允许');
   });
 
+  // Spec 041: archive uploads (`application/octet-stream`) reach the market handlers as a stream; they hash and chunk
+  // it with their own size limit (413 `archive-too-large` as soon as it is exceeded). No other route declares this type.
+  app.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
+
   app.setErrorHandler((error, request, reply) => {
     const traceId = request.id;
     if (error instanceof DomainError) return reply.status(error.status).send({ code: error.publicCode, message: error.message, ...(error.details ? { details: error.details } : {}), traceId });
@@ -112,7 +117,7 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
   registerOpenApi(
     app,
     loadOpenApi('internal'),
-    { ...authHandlers(deps, options), ...oidcHandlers(deps, options), ...adminHandlers(deps), ...personalHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...consoleHandlers(deps), ...accessHandlers(deps, options.sseHeartbeatMs), ...presetHandlers(deps), ...pluginHandlers(deps) },
+    { ...authHandlers(deps, options), ...oidcHandlers(deps, options), ...adminHandlers(deps), ...personalHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...consoleHandlers(deps), ...accessHandlers(deps, options.sseHeartbeatMs), ...presetHandlers(deps), ...pluginHandlers(deps), ...marketHandlers(deps) },
     authenticate,
     // No automatic HEAD routes on the SSO endpoints (review L5): a HEAD must not start a login or spend a code.
     {

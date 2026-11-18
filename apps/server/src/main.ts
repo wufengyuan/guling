@@ -48,6 +48,8 @@ try {
 const withNonprod = (env.RUNTIME_HOSTS_NONPROD ?? '').trim() !== '';
 // Spec 039 design 9: one secret and one supervisor key per personal host.
 const personalHostIds = personalHostsOf(env.RUNTIME_HOSTS_PERSONAL).map((h) => h.hostId).filter((id) => /^[a-z0-9][a-z0-9-]{2,62}$/.test(id));
+// Spec 041: intake hosts (HOST_CLASS=intake) have their own secret under the same path; no supervisor key on the server.
+const intakeHostIds = personalHostsOf(env.RUNTIME_HOSTS_INTAKE).map((h) => h.hostId).filter((id) => /^[a-z0-9][a-z0-9-]{2,62}$/.test(id));
 // Spec 038 design 4: one control key per runner and one key per supervisor (OpenBao), read only with plugins enabled.
 const pluginIds = env.PLUGINS_ENABLED === '1' ? pluginRunnerIds(env) : [];
 const pluginRunnerKeys: Record<string, string> = {};
@@ -58,14 +60,16 @@ for (const id of pluginIds) {
 }
 const checked = validateConfig(env, {
   runtimeHostSecret: await platform('server/runtime-host', 'secret'),
-  ...(personalHostIds.length > 0
+  ...(personalHostIds.length + intakeHostIds.length > 0
     ? {
-        personalHostSecrets: Object.fromEntries(await Promise.all(personalHostIds.map(async (id) => [id, await platform(`server/runtime-host-p/${id}`, 'secret')] as const))),
+        personalHostSecrets: Object.fromEntries(await Promise.all([...personalHostIds, ...intakeHostIds].map(async (id) => [id, await platform(`server/runtime-host-p/${id}`, 'secret')] as const))),
         personalSupervisorKeys: Object.fromEntries(await Promise.all(personalHostIds.map(async (id) => [id, await platform(`server/plugin-supervisor/${id}`, 'secret')] as const))),
       }
     : {}),
   ...(withNonprod ? { runtimeHostSecretNonprod: await platform('server/runtime-host-np', 'secret'), nonprodSupervisorKey: await platform('server/plugin-supervisor/runtime-dsh-np', 'secret') } : {}),
   serverSigningKey: await platform('server/service-token', 'privateKeyPem'),
+  // Spec 041: the intake's path HMAC key (absent in OpenBao: development builds generate one per process).
+  marketPathHmacKey: await secrets.read('platform', 'server/market-path-hmac', 'key').catch(() => undefined),
   dataPlanePublicKey: await platform('server/peer-keys', 'dataPlanePublicKeyPem'),
   auditPublicKeys: auditKeys.bundle,
   ...(pluginIds.length > 0 ? { pluginRunnerKeys, pluginSupervisorKeys } : {}),
@@ -147,6 +151,7 @@ const { db, deps, columnKeys, runnerPool } = composeServices(
           },
         }),
     audit: { publicKeysPem: config.auditPublicKeysPem, maxLagDays: config.auditMaxLagDays, ...(auditKeys.retired ? { retired: auditKeys.retired } : {}) },
+    market: { ...config.market, gatewayFormatsSha256: true },
   },
   (o) => log(o),
 );
@@ -193,6 +198,28 @@ const personalLoop = deps.runtime.personal === undefined ? undefined : setInterv
   void deps.runtime.personal!.maintain().catch((error: unknown) => log({ level: 'alert', event: 'personal.maintenance-failed', error: String(error).slice(0, 200) }));
 }, 60_000);
 personalLoop?.unref();
+// Spec 041: identifier formats checked against the model gateway (AC25, every 60 s while mismatched), the intake worker,
+// lapsed vulnerability acceptances every 10 minutes and the revocation sweep.
+const market = deps.runtime.market;
+const marketLoops: NodeJS.Timeout[] = [];
+if (market !== undefined) {
+  await market.checkFormats();
+  marketLoops.push(setInterval(() => void market.checkFormats(), 60_000));
+  let intakeBusy = false;
+  marketLoops.push(setInterval(() => {
+    if (intakeBusy) return;
+    intakeBusy = true;
+    void market.intake().catch((error: unknown) => log({ level: 'alert', event: 'market.intake-loop-failed', error: String(error).slice(0, 200) })).finally(() => (intakeBusy = false));
+  }, 2_000));
+  marketLoops.push(setInterval(() => void market.lapse().catch((error: unknown) => log({ level: 'alert', event: 'market.lapse-failed', error: String(error).slice(0, 200) })), 600_000));
+  let sweepBusy = false;
+  marketLoops.push(setInterval(() => {
+    if (sweepBusy) return;
+    sweepBusy = true;
+    void market.sweep().catch((error: unknown) => log({ level: 'alert', event: 'market.revocation-sweep-failed', error: String(error).slice(0, 200) })).finally(() => (sweepBusy = false));
+  }, market.sweepIntervalMs));
+  for (const t of marketLoops) t.unref();
+}
 // Both listeners bind to the app network address only (ADR-0018, R13): kernel-network peers find nothing here.
 await app.listen({ port: Number(env.PORT ?? 8080), host: env.HOST ?? '127.0.0.1' });
 await internal.listen({ port: Number(env.INTERNAL_PORT ?? 8081), host: env.INTERNAL_HOST ?? env.HOST ?? '127.0.0.1' });
@@ -205,6 +232,7 @@ const shutdown = () =>
     .then(() => deps.approvals.stopSweeper())
     .then(() => runnerPool.stop())
     .then(() => clearInterval(accessSweeper))
+    .then(() => marketLoops.forEach((t) => clearInterval(t)))
     .then(() => stopDekMaintenance())
     .then(() => deps.runtime.pool.shutdown())
     .then(() => db.close())

@@ -110,6 +110,16 @@ export function compileFormats(list: unknown): IdentifierFormat[] {
   });
 }
 
+/**
+ * Spec 041 AC25: digest of a deployment's registered formats (sorted by name, `{ name, pattern, ignoreCase }` as JSON),
+ * compared between the server (intake) and the model gateway (health). Validates like compileFormats.
+ */
+export function identifierFormatsDigest(list: unknown, sha256: (text: string) => string): string {
+  compileFormats(list);
+  const norm = (list as { name: string; pattern: string; ignoreCase?: boolean }[]).map((f) => ({ name: f.name, pattern: f.pattern, ignoreCase: f.ignoreCase === true })).toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return sha256(JSON.stringify(norm));
+}
+
 function count(re: RegExp, text: string): number {
   re.lastIndex = 0;
   let n = 0;

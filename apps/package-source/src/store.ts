@@ -1,4 +1,5 @@
-// ArchiveStore port and the 9.2 fixture store (spec 040 design 5.1). 9.3 adds a database store behind the same port.
+// ArchiveStore port (spec 040 design 5.1; asynchronous with a view context since spec 041 AC17): the fixture store of 9.2,
+// the database store of 9.3 (`pkgsrc_*` definer functions) and their composition for the development compose.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { integrityOf, packageJsonOf, readArchive, sha256Hex } from '@guling/core';
@@ -11,12 +12,20 @@ export interface StoredPackage {
   manifest: Record<string, unknown>;
 }
 
+/** The request's authorisation (step 2 of the handler): the database derives tenant and view from these. */
+export interface ViewContext {
+  tenantId: string;
+  instanceId: string;
+  hostId: string;
+  generation: number;
+}
+
 export interface ArchiveStore {
   /** The archive's packages, or undefined when the store does not have it. */
-  get(sha256: string): StoredPackage[] | undefined;
-  visibleTo(tenantId: string, sha256: string): boolean;
+  get(ctx: ViewContext, sha256: string): Promise<StoredPackage[] | undefined>;
+  visibleTo(ctx: ViewContext, sha256: string): Promise<boolean>;
   /** Raw package file bytes (the caller re-checks the integrity before serving). */
-  packageFile(sha256: string, name: string, version: string): Buffer | undefined;
+  packageFile(ctx: ViewContext, sha256: string, name: string, version: string): Promise<Buffer | undefined>;
 }
 
 export class FixtureStoreError extends Error {}
@@ -29,7 +38,7 @@ interface FixtureManifestShape {
 /**
  * Archives from `pnpm plugin-fixtures:build` (read-only directory), checked at start against the repository manifest:
  * every listed archive's SHA-256 and every package's integrity value. Anything unparsable or different refuses to start.
- * Fixtures are visible to every tenant (synthetic, development only, spec 040 AC20).
+ * Fixtures are visible to every tenant (synthetic, development only, spec 040 AC20). The view context is not used.
  */
 export class FixtureArchiveStore implements ArchiveStore {
   private readonly archives = new Map<string, { packages: StoredPackage[]; files: Map<string, Buffer> }>();
@@ -67,15 +76,15 @@ export class FixtureArchiveStore implements ArchiveStore {
     }
   }
 
-  get(sha256: string): StoredPackage[] | undefined {
+  async get(_ctx: ViewContext, sha256: string): Promise<StoredPackage[] | undefined> {
     return this.archives.get(sha256)?.packages;
   }
 
-  visibleTo(_tenantId: string, sha256: string): boolean {
+  async visibleTo(_ctx: ViewContext, sha256: string): Promise<boolean> {
     return this.archives.has(sha256);
   }
 
-  packageFile(sha256: string, name: string, version: string): Buffer | undefined {
+  async packageFile(_ctx: ViewContext, sha256: string, name: string, version: string): Promise<Buffer | undefined> {
     const a = this.archives.get(sha256);
     const p = a?.packages.find((x) => x.name === name && x.version === version);
     return p === undefined ? undefined : a!.files.get(`packages/${p.file}`);
@@ -83,5 +92,129 @@ export class FixtureArchiveStore implements ArchiveStore {
 
   size(): number {
     return this.archives.size;
+  }
+}
+
+/** `@guling/db` PgPkgArchiveSource (structural: the package source does not depend on its class). */
+export interface ArchiveSource {
+  index(instanceId: string, hostId: string, generation: number, sha256: string): Promise<{ tenantId: string; visible: boolean; packages: unknown; archiveBytes: number | null } | undefined>;
+  chunk(instanceId: string, hostId: string, generation: number, sha256: string, seq: number): Promise<{ tenantId: string; data: Buffer } | undefined>;
+}
+
+export class StoreContextError extends Error {}
+const HEX64 = /^[0-9a-f]{64}$/;
+const CHUNK = 1024 * 1024;
+
+interface IndexedPackage extends StoredPackage {
+  offset: number;
+  length: number;
+}
+
+/**
+ * Database archive store (spec 041 AC17): the index (packages with offsets into the archive) and the 1 MiB chunks come
+ * only from `pkgsrc_*`, which derive tenant and view from the preparation record and check visibility (revocation lists
+ * included) on every call. A missing context field, a malformed hash or a tenant other than the context's throws (503).
+ * Only chunk bytes are cached (content-addressed, immutable), never visibility.
+ */
+export class PgArchiveStore implements ArchiveStore {
+  private readonly source: ArchiveSource;
+  private readonly cache = new Map<string, Buffer>();
+  private cacheBytes = 0;
+  private readonly cacheMax: number;
+
+  constructor(source: ArchiveSource, o: { cacheMiB?: number } = {}) {
+    this.source = source;
+    this.cacheMax = (o.cacheMiB ?? 256) * 1024 * 1024;
+  }
+
+  private check(ctx: ViewContext, sha256: string): void {
+    if (ctx === undefined || ctx === null || typeof ctx.tenantId !== 'string' || ctx.tenantId === '' || typeof ctx.instanceId !== 'string' || ctx.instanceId === '' || typeof ctx.hostId !== 'string' || ctx.hostId === '' || !Number.isSafeInteger(ctx.generation) || ctx.generation < 1) throw new StoreContextError('view context missing');
+    if (!HEX64.test(sha256)) throw new StoreContextError('archive hash must be 64 lowercase hex digits');
+  }
+
+  private async index(ctx: ViewContext, sha256: string) {
+    this.check(ctx, sha256);
+    const r = await this.source.index(ctx.instanceId, ctx.hostId, ctx.generation, sha256);
+    if (r !== undefined && r.tenantId !== ctx.tenantId) throw new StoreContextError('tenant differs from the authorised view');
+    return r;
+  }
+
+  async get(ctx: ViewContext, sha256: string): Promise<StoredPackage[] | undefined> {
+    const r = await this.index(ctx, sha256);
+    if (r === undefined || !r.visible || !Array.isArray(r.packages)) return undefined;
+    return (r.packages as IndexedPackage[]).map((p) => ({ name: p.name, version: p.version, integrity: p.integrity, file: p.file, manifest: manifestOf(p) }));
+  }
+
+  async visibleTo(ctx: ViewContext, sha256: string): Promise<boolean> {
+    const r = await this.index(ctx, sha256);
+    return r !== undefined && r.visible;
+  }
+
+  /** Whether the database has this archive in the authorised view at all (visible or not). */
+  async known(ctx: ViewContext, sha256: string): Promise<boolean> {
+    return (await this.index(ctx, sha256)) !== undefined;
+  }
+
+  async packageFile(ctx: ViewContext, sha256: string, name: string, version: string): Promise<Buffer | undefined> {
+    const r = await this.index(ctx, sha256);
+    if (r === undefined || !r.visible || !Array.isArray(r.packages)) return undefined;
+    const p = (r.packages as IndexedPackage[]).find((x) => x.name === name && x.version === version);
+    if (p === undefined || !Number.isSafeInteger(p.offset) || !Number.isSafeInteger(p.length) || p.offset < 0 || p.length < 0) return undefined;
+    const parts: Buffer[] = [];
+    for (let seq = Math.floor(p.offset / CHUNK); seq * CHUNK < p.offset + p.length; seq++) {
+      const key = `${sha256}:${seq}`;
+      let data = this.cache.get(key);
+      if (data === undefined) {
+        const c = await this.source.chunk(ctx.instanceId, ctx.hostId, ctx.generation, sha256, seq);
+        if (c === undefined) return undefined;
+        if (c.tenantId !== ctx.tenantId) throw new StoreContextError('tenant differs from the authorised view');
+        data = c.data;
+        this.remember(key, data);
+      }
+      parts.push(data);
+    }
+    const all = Buffer.concat(parts);
+    const start = p.offset - Math.floor(p.offset / CHUNK) * CHUNK;
+    return all.subarray(start, start + p.length);
+  }
+
+  private remember(key: string, data: Buffer): void {
+    if (data.length > this.cacheMax) return;
+    while (this.cacheBytes + data.length > this.cacheMax && this.cache.size > 0) {
+      const [k, v] = this.cache.entries().next().value as [string, Buffer];
+      this.cache.delete(k);
+      this.cacheBytes -= v.length;
+    }
+    this.cache.set(key, data);
+    this.cacheBytes += data.length;
+  }
+}
+
+/** The registry metadata of a stored package: the dependency fields and `engines` recorded at intake (verified report). */
+function manifestOf(p: IndexedPackage): Record<string, unknown> {
+  const d = (p as { dependencies?: Record<string, Record<string, string>> }).dependencies ?? {};
+  const engines = (p as { engines?: Record<string, string> }).engines;
+  return { ...d, ...(engines !== undefined ? { engines } : {}) };
+}
+
+/**
+ * `db+fixtures` (development compose): an archive the database knows (visible or not) is decided by the database alone;
+ * only a hash the database does not know falls through to the fixtures.
+ */
+export class CompositeArchiveStore implements ArchiveStore {
+  private readonly db: PgArchiveStore;
+  private readonly fixtures: ArchiveStore;
+  constructor(db: PgArchiveStore, fixtures: ArchiveStore) {
+    this.db = db;
+    this.fixtures = fixtures;
+  }
+  async get(ctx: ViewContext, sha256: string): Promise<StoredPackage[] | undefined> {
+    return (await this.db.known(ctx, sha256)) ? this.db.get(ctx, sha256) : this.fixtures.get(ctx, sha256);
+  }
+  async visibleTo(ctx: ViewContext, sha256: string): Promise<boolean> {
+    return (await this.db.known(ctx, sha256)) ? this.db.visibleTo(ctx, sha256) : this.fixtures.visibleTo(ctx, sha256);
+  }
+  async packageFile(ctx: ViewContext, sha256: string, name: string, version: string): Promise<Buffer | undefined> {
+    return (await this.db.known(ctx, sha256)) ? this.db.packageFile(ctx, sha256, name, version) : this.fixtures.packageFile(ctx, sha256, name, version);
   }
 }

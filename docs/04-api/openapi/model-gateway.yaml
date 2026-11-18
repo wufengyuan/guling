@@ -33,11 +33,11 @@ paths:
   /healthz:
     get:
       operationId: getModelGatewayHealth
-      x-req: [REQ-MOD-001]
-      description: 存活检查，不需认证。
+      x-req: [REQ-MOD-001, NFR-SEC-010]
+      description: 存活检查，不需认证。另报告部署登记的标识格式集合的杂凑 `identifierFormatsSha256`（规范 JSON 的 SHA-256；server 启动时比较，不一致即暂停插件入库）。
       security: []
       responses:
-        '200': { description: 存活, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean } } } } } }
+        '200': { description: 存活, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean }, identifierFormatsSha256: { type: string, pattern: '^[0-9a-f]{64}$' } } } } } }
   /v1/models:
     get:
       operationId: listGatewayModels

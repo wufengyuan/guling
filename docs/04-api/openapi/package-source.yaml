@@ -13,6 +13,9 @@ info:
     包元数据只列视图内的版本；依赖说明不是普通版本或 semver 范围的包 409 `non-registry-spec`；同一 `name@version` 在视图内有两个完整性值 409
     `name-version-conflict-in-view`；包文件按完整性值核对，不符 500 `integrity-mismatch-refused`；视图外一律 404 `not-in-view`。
     9.2 只有夹具存储（`PACKAGE_SOURCE_STORE=fixtures`，须 `PLUGIN_FIXTURES_ENABLED=1` 且不是生产配置；规格 040 AC20）。
+    9.3（规格 041 AC17）：数据库存储（`PACKAGE_SOURCE_STORE=db`，生产唯一取值；开发 compose 为 `db+fixtures`）。数据库存储只经定义者函数
+    `pkgsrc_archive_index` / `pkgsrc_archive_chunk` 读取，租户与视图在库内由准备授权推出；归档对该租户不可见（他租户、未开放或阻断的平台条目、
+    非 published / withdrawn、在撤回清单中）即 403 `archive-not-visible`。可见性每次请求以数据库为准。
     没有写接口、没有上游。日志只记宿主、实例、代号、路径模板、状态与原因，另记该代提供的包文件（`name@version`，供审计对照）。
 servers:
   - url: https://package-source.kernel-p1:8095
@@ -75,7 +78,7 @@ components:
   responses:
     Error:
       description: |
-        错误。`code`：403 `stamp-missing`、`stamp-invalid`、`stamp-replayed`、`stamp-host-mismatch`、`stamp-target-mismatch`、`view-not-authorized`；
+        错误。`code`：403 `stamp-missing`、`stamp-invalid`、`stamp-replayed`、`stamp-host-mismatch`、`stamp-target-mismatch`、`view-not-authorized`、`archive-not-visible`；
         404 `not-in-view`；409 `name-version-conflict-in-view`、`non-registry-spec`；500 `integrity-mismatch-refused`；
         503 `stamp-store-unavailable`、`auth-unavailable`。消息为中文固定文本，不回显请求内容。
       content:

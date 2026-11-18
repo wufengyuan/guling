@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { gzipFixed, integrityOf, sha256Hex, tar } from '@guling/core';
 import { devPki, newStampKey, signStamp, type HostRegistration, type NonceStore } from '@guling/relay-stamp';
 import { listenPackageSource, type Listening, type PkgView } from '../src/server.ts';
-import { FixtureArchiveStore, FixtureStoreError, type ArchiveStore, type StoredPackage } from '../src/store.ts';
+import { FixtureArchiveStore, FixtureStoreError, type ArchiveStore, type StoredPackage, type ViewContext } from '../src/store.ts';
 
 const TMP = resolve(import.meta.dirname, '../../../.tmp');
 const T1 = randomUUID();
@@ -32,13 +32,13 @@ class MemoryStore implements ArchiveStore {
   add(sha: string, items: { pkg: StoredPackage; bytes: Buffer }[]): void {
     this.archives.set(sha, { pkgs: items.map((i) => i.pkg), bytes: new Map(items.map((i) => [`${i.pkg.name}@${i.pkg.version}`, i.bytes])) });
   }
-  get(sha: string) {
+  async get(_c: ViewContext, sha: string) {
     return this.archives.get(sha)?.pkgs;
   }
-  visibleTo(_t: string, sha: string) {
+  async visibleTo(_c: ViewContext, sha: string) {
     return this.archives.has(sha);
   }
-  packageFile(sha: string, name: string, version: string) {
+  async packageFile(_c: ViewContext, sha: string, name: string, version: string) {
     return this.archives.get(sha)?.bytes.get(`${name}@${version}`);
   }
 }

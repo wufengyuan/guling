@@ -5,18 +5,18 @@
 // Decisions use host-side facts only (exit codes, the relay's served packages, the launcher's lstat), never the
 // sandbox's own report.
 import { createHash, randomUUID } from 'node:crypto';
-import type { CompositionPolicy, KernelAdapter, ProfilePreparation } from '@guling/kernel-port';
+import { PACKAGE_VIEW_URL, type CompositionPolicy, type KernelAdapter, type ProfilePreparation } from '@guling/kernel-port';
 import type { AuditSink } from '../audit.ts';
 import type { Clock } from '../clock.ts';
 import { DomainError } from '../errors.ts';
 import { PersonalHostError, type PersonalHosts, type ProfileMount, type PrepareRequest, type PrepareResult } from '../personal-instances.ts';
 import type { PluginArchiveRef } from './effective-set.ts';
-import { checkServed, compareRows, expectedRows, needsPreparation, needsRebuild, nextPlugins, type PreparationRecord, type PreparedPlugin, type QuarantineReport, type RebuildReason } from './preparation.ts';
+import { checkServed, compareRows, expectedRows, needsPreparation, needsRebuild, nextPlugins, servedTriples, type BuildAdmissionRow, type PreparationRecord, type PreparedPlugin, type QuarantineReport, type RebuildReason, type ServedTriple } from './preparation.ts';
 
 /** Database side of the preparation records (`profile_preparations`, RLS; the newest 20 per instance are kept). */
 export interface PreparationStore {
   insert(r: Omit<PreparationRecord, 'outcome' | 'failureCode' | 'finishedAt' | 'durationMs' | 'quarantine' | 'rebuildReason'> & { rebuildReason: RebuildReason | null }): Promise<void>;
-  finish(tenantId: string, id: string, patch: { outcome: 'ok' | 'failed' | 'refused'; failureCode?: string | null; served?: unknown; lockDiff?: unknown; rowListSha256?: Buffer | null; rowDiff?: unknown; quarantine?: QuarantineReport | null; durationMs: number }): Promise<void>;
+  finish(tenantId: string, id: string, patch: { outcome: 'ok' | 'failed' | 'refused'; failureCode?: string | null; served?: unknown; lockDiff?: unknown; rowListSha256?: Buffer | null; rowDiff?: unknown; quarantine?: QuarantineReport | null; builds?: { name: string; version: string; integrity: string }[] | null; durationMs: number }): Promise<void>;
   /** The newest record with outcome `ok`. */
   latestOk(tenantId: string, instanceId: string): Promise<PreparationRecord | undefined>;
   latest(tenantId: string, instanceId: string): Promise<PreparationRecord | undefined>;
@@ -30,7 +30,7 @@ export interface PreparationStore {
   prune(tenantId: string, instanceId: string, keep: number): Promise<void>;
 }
 
-export type PreparationPhase = 'rebuild' | 'quarantine' | 'prepare' | 'verify' | 'start';
+export type PreparationPhase = 'rebuild' | 'quarantine' | 'prepare' | 'build' | 'verify' | 'start';
 
 export interface PipelineInput {
   tenantId: string;
@@ -62,8 +62,8 @@ export interface PipelineResult {
 }
 
 export const PNPM_RC = { fetchRetries: 0, fetchRetryMintimeout: 100, fetchRetryMaxtimeout: 200, fetchTimeout: 30_000 } as const;
-export const REGISTRY_URL = 'http://127.0.0.1:18082/';
-const STEP_TEXT: Record<string, string> = { rebuild: '重建', quarantine: '工作区隔离', prepare: '安装', verify: '一致性核对', served: '包来源核对', timeout: '超时', reference: '参考行' };
+export const REGISTRY_URL = PACKAGE_VIEW_URL;
+const STEP_TEXT: Record<string, string> = { rebuild: '重建', quarantine: '工作区隔离', prepare: '安装', build: '依赖构建', verify: '一致性核对', served: '包来源核对', timeout: '超时', reference: '参考行', admission: '启动前复核' };
 
 export class PreparationFailed extends DomainError {
   readonly failureCode: string;
@@ -83,14 +83,34 @@ export class PreparationPipeline {
   private readonly onRebuilt: (tenantId: string, instanceId: string, info: { reason: RebuildReason; quarantine: QuarantineReport | null; sessions: string[] }) => Promise<void>;
   /** Present entries reported by the last preparation of each instance's generation (host-side lstat). */
   private readonly present = new Map<string, { generation: number; present: string[] }>();
+  /** Spec 041 AC13: `market_build_admission` for every served triple (throws → refused). Absent: no build is ever admitted. */
+  private readonly buildAdmission: ((triples: { name: string; version: string; integrity: string }[]) => Promise<BuildAdmissionRow[]>) | undefined;
+  /** Spec 041 AC16: `market_generation_admissible` before every start (throws or false → rebuild with a new composition). */
+  private readonly admissible: ((tenantId: string, instanceId: string, generation: number) => Promise<boolean>) | undefined;
 
-  constructor(deps: { hosts: PersonalHosts; store: PreparationStore; audit: AuditSink; clock: Clock; log?: (e: Record<string, unknown>) => void; onRebuilt?: PreparationPipeline['onRebuilt'] }) {
+  constructor(deps: { hosts: PersonalHosts; store: PreparationStore; audit: AuditSink; clock: Clock; log?: (e: Record<string, unknown>) => void; onRebuilt?: PreparationPipeline['onRebuilt']; buildAdmission?: PreparationPipeline['buildAdmission']; admissible?: PreparationPipeline['admissible'] }) {
+    this.buildAdmission = deps.buildAdmission;
+    this.admissible = deps.admissible;
     this.hosts = deps.hosts;
     this.store = deps.store;
     this.audit = deps.audit;
     this.clock = deps.clock;
     this.log = deps.log ?? (() => undefined);
     this.onRebuilt = deps.onRebuilt ?? (async () => undefined);
+  }
+
+  /**
+   * Spec 041 AC16 (docs review H1): the start-time check for restarts that do not go through the pipeline (crash recovery
+   * and in-place restarts into the mounted generation). No check configured: admitted; an error is not admitted.
+   */
+  async admit(tenantId: string, instanceId: string, generation: number): Promise<boolean> {
+    if (this.admissible === undefined) return true;
+    try {
+      return await this.admissible(tenantId, instanceId, generation);
+    } catch (error) {
+      this.log({ level: 'warn', event: 'profile.admission-unavailable', tenantId, instanceId, error: String(error) });
+      return false;
+    }
   }
 
   progressOf(instanceId: string): { phase: PreparationPhase; step: number; total: number } | undefined {
@@ -128,7 +148,8 @@ export class PreparationPipeline {
       // Security review L4: a record that could not be finished stays `preparing` until it times out — alert.
       const finishFailed = (error: unknown) => this.log({ level: 'alert', event: 'profile.preparation-record-failed', tenantId: i.tenantId, instanceId: i.instanceId, error: String(error) });
       const fail = async (step: string, code: string, outcome: 'failed' | 'refused' = 'failed', cause?: unknown): Promise<never> => {
-        await this.store.finish(i.tenantId, current, { outcome, failureCode: code, durationMs: this.clock.now().getTime() - t0, quarantine }).catch(finishFailed);
+        // The admission check runs on a record already finished `ok` (the generation is simply never mounted).
+        if (step !== 'admission') await this.store.finish(i.tenantId, current, { outcome, failureCode: code, durationMs: this.clock.now().getTime() - t0, quarantine }).catch(finishFailed);
         await Promise.resolve(this.audit.record({ type: 'profile.preparation-failed', tenantId: i.tenantId, actor: 'system', target: i.instanceId, after: { instanceId: i.instanceId, generation, attempt, plugins: plugins.map((p) => p.sha256), outcome, failureCode: code, ms: this.clock.now().getTime() - t0 } })).catch(() => this.log({ level: 'alert', event: 'audit.write-failed', type: 'profile.preparation-failed' }));
         this.log({ level: 'warn', event: 'profile.preparation-failed', tenantId: i.tenantId, instanceId: i.instanceId, step, failureCode: code, generation, attempt });
         throw new PreparationFailed(step, code, cause);
@@ -158,6 +179,7 @@ export class PreparationPipeline {
         await checkDeadline();
         let present = this.present.get(i.instanceId)?.generation === generation ? this.present.get(i.instanceId)!.present : [];
         let served: { name: string; version: string }[] = [];
+        let builds: ServedTriple[] | undefined;
         if (mustPrepare) {
           const runs = this.runsFor(prep, i.set);
           const view = [...new Set(i.set.map((r) => r.sha256))].toSorted();
@@ -165,7 +187,7 @@ export class PreparationPipeline {
           let result: PrepareResult | undefined;
           for (let a = 0; a < 2; a++) {
             this.setPhase(i.instanceId, 'prepare', 0, runs.length);
-            result = await this.hosts.prepare(i.hostId, i.instanceId, { generation, allocation: { ...i.allocation }, runs, env: { ...i.env, npm_config_update_notifier: 'false' }, pnpmRc: { ...PNPM_RC }, view }).catch(async (e: unknown) => {
+            result = await this.hosts.prepare(i.hostId, i.instanceId, { generation, allocation: { ...i.allocation }, runs, env: { ...i.env, ...prep.prepEnv }, pnpmRc: { ...PNPM_RC }, view }).catch(async (e: unknown) => {
               // Placement errors (host restarted and lost its pin, budget, capacity) are not plugin failures: the pool's
               // placement rules handle them (spec 039 security review M2), so they leave the pipeline unchanged.
               if (e instanceof PersonalHostError) {
@@ -174,24 +196,49 @@ export class PreparationPipeline {
               }
               return { exit: -1, ms: 0, served: [], present: [], report: String(e) } as PrepareResult;
             });
-            if (result.exit === 0) break;
+            let buildFailed = false;
+            if (result.exit === 0) {
+              served = result.served;
+              const st = servedTriples(served, i.set);
+              let rows: BuildAdmissionRow[] | undefined;
+              if (!st.untraceable && st.triples.some((t) => t.hasInstallScript) && this.buildAdmission !== undefined) {
+                // Fail closed: an unreadable approval or registry record refuses the composition (AC13).
+                try {
+                  rows = await this.buildAdmission(st.triples.map((t) => ({ name: t.name, version: t.version, integrity: t.integrity })));
+                } catch (error) {
+                  return await fail('served', 'build-not-approved', 'refused', error);
+                }
+              }
+              const s = checkServed(served, i.set, rows);
+              if (s.failure !== undefined) return await fail('served', s.failure, 'refused');
+              (record as { lockDiff?: unknown }).lockDiff = s.lockDiff;
+              if (s.builds === undefined) break;
+              this.setPhase(i.instanceId, 'build');
+              const packages = s.builds.map((t) => ({ name: t.name, version: t.version, integrity: t.integrity }));
+              const built = this.hosts.build === undefined ? false : await this.hosts.build(i.hostId, i.instanceId, { generation, exec: prep.buildCommand(packages), packages }).then(() => true, (e: unknown) => {
+                this.log({ level: 'warn', event: 'profile.build-failed', tenantId: i.tenantId, instanceId: i.instanceId, generation, error: e instanceof PersonalHostError ? e.reason : 'error' });
+                return false;
+              });
+              if (built) {
+                builds = s.builds;
+                break;
+              }
+              buildFailed = true;
+            }
             if (a === 0) {
-              // Fresh from empty, same generation, next attempt (design 3.4 step 4).
-              await this.store.finish(i.tenantId, current, { outcome: 'failed', failureCode: 'prepare-failed', durationMs: this.clock.now().getTime() - t0 }).catch(finishFailed);
+              // Fresh from empty, same generation, next attempt (design 3.4 step 4; spec 041: a failed build voids the generation alike).
+              await this.store.finish(i.tenantId, current, { outcome: 'failed', failureCode: buildFailed ? 'build-failed' : 'prepare-failed', durationMs: this.clock.now().getTime() - t0 }).catch(finishFailed);
               attempt += 1;
               current = randomUUID();
               await this.store.insert({ ...record, id: current, attempt, startedAt: this.clock.now() });
               await checkDeadline();
+              continue;
             }
+            return await fail(buildFailed ? 'build' : 'prepare', buildFailed ? 'build-failed' : 'prepare-failed');
           }
           timings.prepareMs = this.clock.now().getTime() - tp;
-          if (result!.exit !== 0) return await fail('prepare', 'prepare-failed');
-          served = result!.served;
-          const s = checkServed(served, i.set);
-          if (s.failure !== undefined) return await fail('served', s.failure, 'refused');
           present = result!.present;
           this.present.set(i.instanceId, { generation, present });
-          (record as { lockDiff?: unknown }).lockDiff = s.lockDiff;
         }
         await checkDeadline();
         const profile: ProfileMount = { generation, profileDir: prep.layout.profileDir, entries: prep.layout.readOnlyEntries.map((e) => ({ ...e })), present, homePatch: prep.layout.homePatch };
@@ -224,11 +271,28 @@ export class PreparationPipeline {
         }
         // Security review M4: the success audit lands before the record and the instance say "prepared"; no audit, no start.
         try {
-          await this.audit.record({ type: 'profile.prepared', tenantId: i.tenantId, actor: 'system', target: i.instanceId, after: { instanceId: i.instanceId, generation, attempt, plugins: plugins.map((p: PreparedPlugin) => p.sha256), outcome: 'ok', ms: this.clock.now().getTime() - t0 } });
+          await this.audit.record({ type: 'profile.prepared', tenantId: i.tenantId, actor: 'system', target: i.instanceId, after: { instanceId: i.instanceId, generation, attempt, plugins: plugins.map((p: PreparedPlugin) => p.sha256), outcome: 'ok', ms: this.clock.now().getTime() - t0, ...(builds !== undefined ? { builds: builds.map((b) => ({ name: b.name, version: b.version, integrity: b.integrity })) } : {}) } });
         } catch (error) {
           return await fail('prepare', 'host-error', 'failed', error);
         }
-        await this.store.finish(i.tenantId, current, { outcome: 'ok', served, lockDiff: (record as { lockDiff?: unknown }).lockDiff ?? null, rowListSha256: verdict.sha ?? null, rowDiff: null, quarantine, durationMs: this.clock.now().getTime() - t0 });
+        await this.store.finish(i.tenantId, current, { outcome: 'ok', served, lockDiff: (record as { lockDiff?: unknown }).lockDiff ?? null, rowListSha256: verdict.sha ?? null, rowDiff: null, quarantine, builds: builds?.map((b) => ({ name: b.name, version: b.version, integrity: b.integrity })) ?? null, durationMs: this.clock.now().getTime() - t0 });
+        // Spec 041 AC16: before every start, each archive of the generation must still be visible to the tenant and not
+        // revoked (database check on the record just finished). Not admissible: rebuild with a new composition.
+        if (this.admissible !== undefined) {
+          let ok = false;
+          try {
+            ok = await this.admissible(i.tenantId, i.instanceId, generation);
+          } catch (error) {
+            this.log({ level: 'warn', event: 'profile.admission-unavailable', tenantId: i.tenantId, instanceId: i.instanceId, error: String(error) });
+          }
+          if (!ok) {
+            if (rebuilt !== 'archive-inadmissible' && round === 0) {
+              rebuildReason = 'archive-inadmissible';
+              continue;
+            }
+            return await fail('admission', 'archive-inadmissible', 'refused');
+          }
+        }
         await this.store.setInstanceProfile(i.tenantId, i.instanceId, generation, i.policy, plugins.some((p) => p.executable));
         await this.store.prune(i.tenantId, i.instanceId, 20).catch(() => undefined);
         this.setPhase(i.instanceId, 'start');

@@ -74,10 +74,17 @@ export interface DshDialect {
   personalLayer(profile: KernelProfile, composition: InstanceComposition): PatchEntry[];
   /** Profile preparation through `dsh plugin` (ADR-0045 "profile 准备"); spec 040 T001 E9 / E2. */
   profilePreparation: {
+    /** Environment of the preparation commands (spec 041 kernel review L1). */
+    prepEnv: Readonly<Record<string, string>>;
     addArgs(spec: string, registryUrl: string): string[];
     /** Documented command that initialises an empty profile (T001 E9: `--dump-config` does). */
     bootstrapArgs: readonly string[] | undefined;
     verifyArgs(patchPaths: string[]): string[];
+    /** Spec 041 T001 E2: the package manager binary in the sandbox root and its per-package build allowlist argv. */
+    buildEntry: string;
+    buildArgs(packages: readonly { name: string; version: string }[]): string[];
+    /** Spec 041 T001 E4: the `add` refusal when `engines.dsh` excludes this kernel version. */
+    engineIncompatible: RegExp;
     layout: {
       profileDir: string;
       readOnlyEntries: readonly { name: string; kind: 'file' | 'dir' }[];

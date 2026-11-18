@@ -30,6 +30,7 @@ channels:
       permissionRequested: { $ref: '#/components/messages/permissionRequested' }
       permissionDecided: { $ref: '#/components/messages/permissionDecided' }
       instanceRebuilt: { $ref: '#/components/messages/instanceRebuilt' }
+      pluginRevoked: { $ref: '#/components/messages/pluginRevoked' }
       workspaceQuarantined: { $ref: '#/components/messages/workspaceQuarantined' }
       instancePreparing: { $ref: '#/components/messages/instancePreparing' }
       kernelUnknown: { $ref: '#/components/messages/kernelUnknown' }
@@ -123,9 +124,19 @@ components:
         type: object
         required: [reason, message]
         properties:
-          reason: { type: string, enum: [executable-left, verify-failed, mount-type-mismatch, kernel-changed] }
+          reason: { type: string, enum: [executable-left, verify-failed, mount-type-mismatch, kernel-changed, archive-inadmissible] }
           quarantineDir: { oneOf: [{ type: string }, { type: 'null' }] }
           message: { type: string, description: '"已隔离可能被插件改写的项目配置，请检查后自行恢复"' }
+    pluginRevoked:
+      name: plugin.revoked
+      summary: "会话所在个人实例包含的插件版本被安全撤回（规格 041 AC18）：实例将停止，会话随后收到 session.interrupted；不含撤回来源"
+      payload:
+        type: object
+        required: [entryTitle, versionLabel, sha256]
+        properties:
+          entryTitle: { type: string }
+          versionLabel: { type: string }
+          sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
     workspaceQuarantined:
       name: workspace.quarantined
       summary: "重建时工作区的项目配置已移入隔离目录（规格 040 AC8）"

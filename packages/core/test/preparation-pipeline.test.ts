@@ -15,6 +15,8 @@ const prep: ProfilePreparation = {
   addCommand: (p) => ({ entry: 'dsh', args: ['plugin', 'add', `${p.name}@${p.version}`] }),
   bootstrapCommand: () => ({ entry: 'dsh', args: ['--dump-config'] }),
   verifyCommand: (paths) => ({ entry: 'dsh', args: [...paths, '--dump-config'] }),
+  buildCommand: (pkgs) => ({ entry: 'builder', args: pkgs.map((p) => `${p.name}@${p.version}`) }),
+  engineIncompatible: () => false,
   layout: { profileDir: 'profiles/acp', readOnlyEntries: [{ name: 'package.json', kind: 'file' }, { name: 'node_modules', kind: 'dir' }], emptyProfileEntries: ['package.json'], homePatch: 'cordis.patch.yml' },
   skillRoots: { dshHome: 'skills', agentsHome: 'skills' },
   parseRowList: (s) => JSON.parse(s) as KernelRow[],
@@ -22,10 +24,11 @@ const prep: ProfilePreparation = {
 };
 const adapter = { profilePreparation: prep } as unknown as KernelAdapter;
 
-function rig(o: { auditFails?: string; prepareThrows?: Error; prepareExit?: number[]; verifyRows?: (gen: number) => KernelRow[]; served?: { name: string; version: string }[]; report?: string } = {}) {
+function rig(o: { auditFails?: string; prepareThrows?: Error; prepareExit?: number[]; verifyRows?: (gen: number) => KernelRow[]; served?: { name: string; version: string }[]; report?: string; buildOk?: boolean[]; admission?: () => Promise<{ name: string; version: string; integrity: string; approved: boolean; publicRecord: boolean }[]>; admissible?: (gen: number) => Promise<boolean> } = {}) {
   const records: PreparationRecord[] = [];
   const calls: string[] = [];
   const exits = [...(o.prepareExit ?? [])];
+  const builds = [...(o.buildOk ?? [])];
   let generationSeen = 0;
   const hosts = {
     prepare: async (_h: string, _i: string, r: { generation: number; runs: unknown[]; view: string[] }): Promise<PrepareResult> => {
@@ -40,6 +43,11 @@ function rig(o: { auditFails?: string; prepareThrows?: Error; prepareExit?: numb
       return { code: 0, stdout: dump(o.verifyRows?.(r.generation) ?? []), ms: 3 };
     },
     rebuild: async () => void calls.push('rebuild'),
+    build: async (_h: string, _i: string, r: { generation: number; exec: { args: string[] } }) => {
+      calls.push(`build:g${r.generation}:${r.exec.args.join(',')}`);
+      if (builds.shift() === false) throw new PersonalHostError('invalid', 'build: HTTP 422 build-failed', 'build-failed');
+      return { ms: 1 };
+    },
     workspaceOp: async (_h: string, _i: string, op: string) => (calls.push(`ws:${op}`), { dir: '.guling-quarantine-x', moved: 2, gitConfigs: 1, removedKeys: 3, fallbackDirs: 0 }),
   } as unknown as PersonalHosts;
   const store: PreparationStore = {
@@ -47,7 +55,7 @@ function rig(o: { auditFails?: string; prepareThrows?: Error; prepareExit?: numb
     finish: async (_t, id, patch) => {
       const r = records.find((x) => x.id === id)!;
       if (r.outcome !== 'preparing') throw new Error('final');
-      Object.assign(r, { outcome: patch.outcome, failureCode: patch.failureCode ?? null, finishedAt: new Date(), durationMs: patch.durationMs });
+      Object.assign(r, { outcome: patch.outcome, failureCode: patch.failureCode ?? null, finishedAt: new Date(), durationMs: patch.durationMs, builds: patch.builds ?? null });
     },
     latestOk: async () => records.filter((r) => r.outcome === 'ok').at(-1),
     latest: async () => records.at(-1),
@@ -59,7 +67,7 @@ function rig(o: { auditFails?: string; prepareThrows?: Error; prepareExit?: numb
   };
   const audits: string[] = [];
   const profiles: { g: number; policy: string; exec: boolean }[] = [];
-  const pipeline = new PreparationPipeline({ hosts, store, audit: { record: (e) => { if (e.type === o.auditFails) throw new Error('audit down'); audits.push(e.type); } }, clock: { now: () => new Date() } });
+  const pipeline = new PreparationPipeline({ hosts, store, audit: { record: (e) => { if (e.type === o.auditFails) throw new Error('audit down'); audits.push(e.type); } }, clock: { now: () => new Date() }, ...(o.admission ? { buildAdmission: o.admission } : {}), ...(o.admissible ? { admissible: async (_t: string, _i: string, g: number) => o.admissible!(g) } : {}) });
   const run = (set: PluginArchiveRef[], extra: Partial<PipelineInput> = {}) =>
     pipeline.run({ tenantId: 't', instanceId: 'pi-x', hostId: 'h', allocation: { spaceId: 's', memberId: 'm', purpose: 'research', quotaMiB: 256 }, kernelVersion: V, policy: 'personal', set, localTools: true, compositionHash: Buffer.alloc(32), adapter, env: {}, profileFiles: [{ name: 'p.json', content: '[]' }], deadline: Date.now() + 60_000, ...extra });
   return { records, calls, audits, profiles, run, generation: () => generationSeen };
@@ -165,5 +173,59 @@ describe('REQ-KER-011 准备流水线（规格 040 设计 3.4）', () => {
   it('REQ-KER-011 参考行缺失即准备失败', async () => {
     const r = rig({ verifyRows: () => [] });
     await expect(r.run([ref('a', { referenceRows: {} })])).rejects.toMatchObject({ failureCode: 'reference-missing' });
+  });
+});
+
+const native = (o: Partial<PluginArchiveRef> = {}) => ref('n', { packages: [{ name: '@guling-fixture/n', version: '1.0.0', integrity: 'x', hasInstallScript: false }, { name: 'native', version: '1.0.0', integrity: 'y', hasInstallScript: true }], ...o });
+const approved = async () => [{ name: '@guling-fixture/n', version: '1.0.0', integrity: 'x', approved: false, publicRecord: true }, { name: 'native', version: '1.0.0', integrity: 'y', approved: true, publicRecord: true }];
+describe('NFR-SEC-010 批准构建与启动前复核（规格 041 AC13、AC16）', () => {
+  const served = [{ name: '@guling-fixture/n', version: '1.0.0' }, { name: 'native', version: '1.0.0' }];
+
+  it('NFR-SEC-010 已批准且闭包可核对时在准备后执行构建，并记录构建的三元组', async () => {
+    const set = [native()];
+    const r = rig({ served, admission: approved, verifyRows: () => rowsFor(set) });
+    await r.run(set);
+    expect(r.calls).toEqual(['prepare:g1:1:1', 'build:g1:native@1.0.0', 'verify:g1']);
+    expect((r.records[0] as unknown as { builds: unknown }).builds).toEqual([{ name: 'native', version: '1.0.0', integrity: 'y' }]);
+  });
+
+  it('REQ-KER-011 批准的构建失败即该代作废，同准备失败的重试规则', async () => {
+    const set = [native()];
+    const r = rig({ served, admission: approved, buildOk: [false, true], verifyRows: () => rowsFor(set) });
+    await r.run(set);
+    expect(r.calls).toEqual(['prepare:g1:1:1', 'build:g1:native@1.0.0', 'prepare:g1:1:1', 'build:g1:native@1.0.0', 'verify:g1']);
+    expect(r.records.map((x) => [x.attempt, x.outcome, x.failureCode])).toEqual([[1, 'failed', 'build-failed'], [2, 'ok', null]]);
+    const twice = rig({ served, admission: approved, buildOk: [false, false] });
+    await expect(twice.run(set)).rejects.toMatchObject({ failureCode: 'build-failed' });
+  });
+
+  it('NFR-SEC-010 批准读取出错即拒绝，未批准或闭包不可核对即不构建', async () => {
+    const set = [native()];
+    const err = rig({ served, admission: async () => { throw new Error('db down'); } });
+    await expect(err.run(set)).rejects.toMatchObject({ failureCode: 'build-not-approved' });
+    expect(err.calls.some((c) => c.startsWith('build'))).toBe(false);
+    const notPublic = rig({ served, admission: async () => (await approved()).map((x) => (x.name === '@guling-fixture/n' ? { ...x, publicRecord: false } : x)) });
+    await expect(notPublic.run(set)).rejects.toMatchObject({ failureCode: 'build-closure-unverifiable' });
+    const none = rig({ served });
+    await expect(none.run(set)).rejects.toMatchObject({ failureCode: 'build-not-approved' });
+  });
+
+  it('REQ-PLG-004 启动前复核代中归档的可见性与撤回清单，不满足即重建后以新组合准备', async () => {
+    const set = [ref('a')];
+    const seen: number[] = [];
+    const r = rig({ verifyRows: () => rowsFor(set), admissible: async (g) => (seen.push(g), g >= 2) });
+    const out = await r.run(set);
+    expect(seen).toEqual([1, 2]);
+    expect(out.rebuilt).toBe('archive-inadmissible');
+    expect(r.calls).toEqual(['prepare:g1:1:1', 'verify:g1', 'rebuild', 'ws:quarantine', 'prepare:g2:1:1', 'verify:g2']);
+    // Never admissible (or the check errors): no start.
+    const never = rig({ verifyRows: () => rowsFor(set), admissible: async () => { throw new Error('db down'); } });
+    await expect(never.run(set)).rejects.toMatchObject({ failureCode: 'archive-inadmissible' });
+    expect(never.profiles).toEqual([]);
+    // A verify-only start (same set) is checked too.
+    const again = rig({ verifyRows: () => rowsFor(set), admissible: async () => true });
+    await again.run(set);
+    await again.run(set);
+    expect(again.calls.filter((c) => c.startsWith('prepare'))).toHaveLength(1);
   });
 });

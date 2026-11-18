@@ -1,8 +1,8 @@
 // Startup configuration and its guards (fail closed: a refused configuration stops the server).
-import { createPublicKey } from 'node:crypto';
+import { createPublicKey, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
-import { DEFAULT_APPROVAL_TIMEOUTS, type ApprovalKind } from '@guling/core';
+import { compileFormats, DEFAULT_APPROVAL_TIMEOUTS, type ApprovalKind } from '@guling/core';
 import { CheckpointKeyring } from '@guling/crypto';
 
 /** One tenant's IdP (spec 016 AC8). The client secret is read from its file at startup. */
@@ -57,6 +57,8 @@ export interface ServerConfig {
   plugins?: PluginsConfig;
   /** Personal runtime hosts (spec 039 design 9); absent = interactive sessions answer 503 personal-unavailable. */
   personal?: PersonalHostsConfig;
+  /** Spec 041: the plugin market (always configured; intake hosts optional). */
+  market: MarketConfig;
 }
 
 export interface PersonalHostsConfig {
@@ -77,6 +79,23 @@ export interface PersonalHostsConfig {
    * form); configured otherwise → refuse to start.
    */
   pluginFixtures?: { assignmentsPath: string; manifestPath: string };
+}
+
+/** Spec 041 design "配置". */
+export interface MarketConfig {
+  /** RUNTIME_HOSTS_INTAKE (`<host id>=<version>@<url>,…`); secrets as personal hosts (OpenBao platform/server/runtime-host-p/<id>). */
+  intakeHosts: { hostId: string; kernelVersion: string; url: string; secret: string }[];
+  /** IDENTIFIER_FORMATS as a list (`none` = empty); the same source as the model gateway's. */
+  identifierFormats: unknown[];
+  /** MARKET_PATH_HMAC_KEY(_FILE), ≥ 32 bytes (development: generated per process when absent). */
+  pathHmacKey: Buffer;
+  archiveMaxBytes: number;
+  intakeTimeoutMs: number;
+  intakeConcurrency: number;
+  vulndbMaxAgeDays: number;
+  revokeSweepS: number;
+  revokeDeadlineS: number;
+  recycleJobs: number;
 }
 
 export interface PluginRunnerEntry {
@@ -199,6 +218,8 @@ export interface ServerSecrets {
   auditPublicKeys?: string;
   /** Spec 039: `platform/server/runtime-host-p/<host id>` and `platform/server/plugin-supervisor/<host id>`. */
   personalHostSecrets?: Record<string, string>;
+  /** Spec 041: MARKET_PATH_HMAC_KEY from OpenBao (platform/server/market-path-hmac#key). */
+  marketPathHmacKey?: string;
   personalSupervisorKeys?: Record<string, string>;
   /** OIDC state-cookie and subject HMAC keys (`platform/server/oidc-keys`), 64 hex each. */
   oidcStateKey?: string;
@@ -509,6 +530,63 @@ export function pluginFixturesOf(env: Record<string, string | undefined>): { ass
   return { assignmentsPath: env.PLUGIN_FIXTURE_ASSIGNMENTS_FILE, manifestPath: env.PLUGIN_FIXTURE_MANIFEST };
 }
 
+/**
+ * Spec 041 configuration. Production (NODE_ENV=production without GULING_DEV_BUILD) refuses a missing IDENTIFIER_FORMATS
+ * (AC25: `none` is the explicit empty set) and a missing MARKET_PATH_HMAC_KEY.
+ */
+export function marketConfigOf(env: Record<string, string | undefined>, secrets: ServerSecrets, readFile: Reader, random: () => Buffer = () => randomBytes(32)): MarketConfig | string {
+  const production = env.NODE_ENV === 'production' && env.GULING_DEV_BUILD === undefined;
+  let identifierFormats: unknown[] = [];
+  const rawFormats = env.IDENTIFIER_FORMATS;
+  if (rawFormats === undefined) {
+    if (production) return 'IDENTIFIER_FORMATS is required in production (the same value as the model gateway; `none` for no registered formats)';
+  } else if (rawFormats.trim() !== 'none') {
+    try {
+      identifierFormats = JSON.parse(rawFormats) as unknown[];
+      compileFormats(identifierFormats);
+    } catch {
+      return 'IDENTIFIER_FORMATS must be `none` or a JSON list of registered identifier formats';
+    }
+  }
+  let key: Buffer | undefined;
+  if (env.MARKET_PATH_HMAC_KEY !== undefined) return 'MARKET_PATH_HMAC_KEY is only accepted as a file (MARKET_PATH_HMAC_KEY_FILE)';
+  if (secrets.marketPathHmacKey !== undefined && secrets.marketPathHmacKey !== '') {
+    key = Buffer.from(secrets.marketPathHmacKey, 'utf8');
+    if (key.length < 32) return 'MARKET_PATH_HMAC_KEY (OpenBao platform/server/market-path-hmac) must hold at least 32 bytes';
+  } else if (env.MARKET_PATH_HMAC_KEY_FILE !== undefined) {
+    try {
+      key = Buffer.from(readFile(env.MARKET_PATH_HMAC_KEY_FILE).trim(), 'utf8');
+    } catch {
+      return 'MARKET_PATH_HMAC_KEY_FILE is unreadable';
+    }
+    if (key.length < 32) return 'MARKET_PATH_HMAC_KEY_FILE must hold at least 32 bytes';
+  } else if (production) return 'MARKET_PATH_HMAC_KEY is required in production (OpenBao platform/server/market-path-hmac or MARKET_PATH_HMAC_KEY_FILE)';
+  const n: Record<string, number> = { archiveMaxBytes: 67_108_864, intakeTimeoutMs: 600_000, intakeConcurrency: 2, vulndbMaxAgeDays: 30, revokeSweepS: 60, revokeDeadlineS: 300, recycleJobs: 50 };
+  for (const [k, name, min, max] of [
+    ['archiveMaxBytes', 'MARKET_ARCHIVE_MAX_BYTES', 1024, 67_108_864],
+    ['intakeTimeoutMs', 'MARKET_INTAKE_TIMEOUT_MS', 60_000, 1_800_000],
+    ['intakeConcurrency', 'MARKET_INTAKE_CONCURRENCY', 1, 8],
+    ['vulndbMaxAgeDays', 'MARKET_VULNDB_MAX_AGE_DAYS', 1, 90],
+    ['revokeSweepS', 'MARKET_REVOKE_SWEEP_S', 5, 60],
+    ['revokeDeadlineS', 'MARKET_REVOKE_DEADLINE_S', 10, 300],
+    ['recycleJobs', 'INTAKE_HOST_RECYCLE_JOBS', 1, 500],
+  ] as const) {
+    const raw = env[name];
+    if (raw === undefined) continue;
+    const v = Number(raw);
+    if (!Number.isInteger(v) || v < min || v > max) return `${name} must be an integer between ${min} and ${max}`;
+    n[k] = v;
+  }
+  const intakeHosts = [];
+  for (const h of personalHostsOf(env.RUNTIME_HOSTS_INTAKE)) {
+    if (!HOST_ID.test(h.hostId) || !plainHttpUrl(h.url, true)) return `RUNTIME_HOSTS_INTAKE: invalid entry ${h.hostId}`;
+    const secret = secrets.personalHostSecrets?.[h.hostId] ?? '';
+    if (secret.length < 16) return `intake host ${h.hostId}: its secret (OpenBao platform/server/runtime-host-p/${h.hostId}) is missing or shorter than 16 characters`;
+    intakeHosts.push({ ...h, url: h.url.replace(/\/+$/, ''), secret });
+  }
+  return { intakeHosts, identifierFormats, pathHmacKey: key ?? random(), ...(n as Omit<MarketConfig, 'intakeHosts' | 'identifierFormats' | 'pathHmacKey'>) };
+}
+
 const MIN_TIMEOUT = 60;
 const MAX_TIMEOUT = 7 * 24 * 3600;
 
@@ -593,6 +671,8 @@ export function validateConfig(
   if (typeof plugins === 'string') return refuse(plugins);
   const personal = validatePersonal(env, hosts, [hostSecret, nonprod?.hostSecret ?? ''], secrets, readFile);
   if (typeof personal === 'string') return refuse(personal);
+  const market = marketConfigOf(env, secrets, readFile);
+  if (typeof market === 'string') return refuse(market);
   const timing = { launchTimeoutMs: 60_000, nonprodCrashCooldownMinutes: 5 };
   for (const [key, name, min, max] of [
     ['launchTimeoutMs', 'RUNTIME_LAUNCH_TIMEOUT_MS', 5_000, 300_000],
@@ -626,6 +706,7 @@ export function validateConfig(
       ...(nonprod === undefined ? {} : { nonprod }),
       ...(plugins === undefined ? {} : { plugins }),
       ...(personal === undefined ? {} : { personal }),
+      market,
     },
   };
 }

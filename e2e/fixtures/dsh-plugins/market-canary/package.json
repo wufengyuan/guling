@@ -1,0 +1,10 @@
+{
+  "name": "@guling-fixture/market-canary",
+  "version": "1.0.0",
+  "description": "Synthetic market canary (spec 041 AC23): a Host tool and a skill; at load it plants markers in HOME, DSH_HOME/skills and the workspace's .agents/skills.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { ".": "./index.js", "./package.json": "./package.json" },
+  "files": ["index.js", "cordis.patch.yml", "skills"],
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

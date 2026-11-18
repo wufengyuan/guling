@@ -145,6 +145,13 @@ flowchart TB
 - 启动器新操作（`prepare-setup`、`prepare`、`verify`、`rebuild`、`workspace`、`drop-generations`）与准备 / 核对 / 工作区沙箱（`packages/gvisor` 的 `auxiliaryOciSpec`）；沙箱脚本 `apps/runtime-host/sandbox/prep-runner.ts`（执行方言给出的 `dsh plugin add` / bootstrap）与 `sandbox/wsops.ts`（隔离、skill 索引、导出、重置）。
 - 领域：`packages/core/src/dsh-plugins/`（归档格式与分类、有效插件集 `NoPlugins` / `FixturePluginSet`、准备规划与 `PreparationPipeline`）、`kernel-permissions.ts`（DSH 原生权限请求的自动规则与成员决定）；方言的个人层、准备命令与 `--dump-config` 解析在 `packages/kernel-dsh`；夹具与参考准备工具在 `tools/plugin-fixtures`。
 
+步骤 9.3（规格 041）新增的代码位置：
+
+- 市场领域 `packages/core/src/market/`（报告模式、入库判定、SBOM、冲突与取锁顺序、展示资源净化、有效插件集、`MarketService`、入库 worker、`InstallService` / `InstallPluginSet` / `UnionPluginSet`、`RevocationService`、端口 `ports.ts`），不依赖 `@deepseek-ai/*` 与 `kernel-dsh`；仓储 `packages/db/src/market.ts`、`installs.ts`（平台表只经定义者函数）。
+- server：入库宿主客户端 `apps/server/src/intake-host.ts`、市场接口绑定 `market.ts`（上传以流读取、超限即 413）。
+- 入库宿主：个人宿主镜像以 `HOST_CLASS=intake` 运行（`apps/runtime-host`：`sandbox/intake.ts`、`view-registry.ts`、`read-file.ts` 与启动器的 `intake-*` 操作）；包源数据库存储 `apps/package-source`（`PgArchiveStore`、`CompositeArchiveStore`）。
+- 工具 `tools/plugin-archive`（域外打包、`market:import`、`market:vulndb`；夹具构建复用其归档写出）。
+
 | 构件 | 所在部署单元 | 职责 | 依据 |
 |---|---|---|---|
 | 个人实例 / 创作实例 | 个人运行时宿主 `runtime-dsh-p-*` / `runtime-dsh-pn-*`（运行时宿主的新类别） | 每（租户、成员、空间、用途）一个 DSH 进程，在容器内 `runsc --network=none --host-uds=open` 长驻沙箱中运行，加载成员的有效插件集；创作实例（`authoring`）在非生产宿主 | ADR-0044、ADR-0045 |
