@@ -20,6 +20,11 @@ info:
     （`turn_started_at` 在 30 分钟内且 `turn_seen_at` 在 120 s 内），或距最近一次回合结束不超过 `MODEL_TURN_GRACE_SECONDS`（缺省 30，0–300）；
     否则 409 `outside-turn`，审计 `model.outside-turn`（按实例每分钟一条，被抑制次数每 60 s 补写）。判定以数据库为准，缓存 ≤ 1 s，数据库不可用 503。
     `GET /v1/models` 不门控。
+    创作监听（规格 043，步骤 9.5，ADR-0044"非生产个人宿主"）：在 `kernel-pn1` 上的 HTTPS 监听（端口 8093），与个人监听同一实现与同样的标注、路由与回合门控规则，
+    但只接受宿主清单中类别为 `personal-nonprod` 的宿主证书与实例类别为 `authoring` 的凭据；个人监听上 `authoring` 实例的凭据、创作监听上 `personal` 实例的凭据
+    一律 401 `invalid_credential` 并告警。创作实例的 `domainOnly` 由 `auth_model_instance` 返回的**数据库实例类别**推出（`authoring` 恒为真，不取实例行的
+    `domain_only` 或任何请求头）：全部请求改投域内后端，响应头 `X-Guling-Rerouted: domain-only`；目录中没有可用的域内后端时 503 `domain-backend-unavailable`，
+    从不改投域外。每实例并发 ≤ `NONPROD_INFLIGHT_PER_INSTANCE`，超出 429 `instance-busy`。
 servers:
   - url: http://172.30.20.40:8090
     description: kernel 监听器（空间实例）
@@ -27,6 +32,8 @@ servers:
     description: kernel-np 监听器（试跑池实例）
   - url: https://model-gateway.kernel-p1:8093
     description: kernel-p1 个人监听（mTLS + 标注；kernel-p2 同形）
+  - url: https://model-gateway.kernel-pn1:8093
+    description: kernel-pn1 创作监听（非生产个人宿主的创作实例，规格 043）
 security:
   - modelCredential: []
 paths:

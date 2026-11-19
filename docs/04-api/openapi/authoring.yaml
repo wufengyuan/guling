@@ -1,0 +1,499 @@
+openapi: 3.1.0
+info:
+  title: 古灵创作接口（工作台：对话内创作与发布）
+  version: 0.1.0
+  description: |
+    规格 043（步骤 9.5，ADR-0045"创作实例"、ADR-0047 第 3 条入库路径）。工作台经 edge 访问；认证、错误结构与中文消息的约定同 `internal.yaml`
+    （登录后服务端下发的 HttpOnly Cookie `guling_session`；错误统一为 `Error`）。路径前缀 `/api/authoring`；单独成文件以免与规格 042 对
+    `internal.yaml` 的改动交叉（规格 043 决定 9，协调者决定 3）。会话事件流、会话列表、实例"立即重启"等仍用 `internal.yaml` 的接口。
+
+    **可见性**：草稿、试用集与本人提交只对作者本人可见；他人（含租户管理员、平台管理员）一律 404，与不存在无法区分。待审版本的内容按规格 041
+    只对提交者与被分配的审核人可见。
+
+    **工作区数据**：打包只在运行时宿主的打包沙箱中进行（以 `ro,nosuid,nodev,noexec` 挂载工作区，唯一网络是作者包源视图），归档字节在扫描前只保存在
+    server 内存中（从不写库），只在入库宿主的无网络 `scan` 沙箱中扫描；根包中的任何敏感数据命中即拒绝并丢弃字节。被拒或失败的草稿只保留原因码、占位的命中与杂凑。
+    接口、事件与审计只给出规则与位置（路径命中以 `<redacted-path-N>` 占位；名称、版本与清单先经敏感数据检测），**从不回显命中文本或文件内容**。
+
+    草稿拒绝码（`Draft.codes`）：`pack-path-invalid`、`pack-special-file`、`pack-forbidden-file`（凭据、数据、文档与压缩容器文件，不区分大小写并按文件头识别）、
+    `pack-files-unsupported`、`pack-too-large`、`pack-dependency-unavailable`、`pack-peer-unsatisfied`、`pack-timeout`、`pack-failed`、`pack-interrupted`、
+    `pack-untraceable`、`sensitive-root`、`sensitive-registered-format`、`sensitive-dependency-unverifiable`、`draft-install-script`（任何包有安装脚本；创作实例从不构建）、
+    `draft-name-collision`、`draft-name-reserved`，及规格 041 的结构类原因码。
+
+    错误码：400 `invalid`、`path-invalid`、`entry-invalid`、`text-sensitive`、`reviewer-invalid`；401 未登录；403 `authoring-forbidden`（不能进入该空间）、
+    `review-trial-forbidden`；404 `session-not-found`、`draft-not-found`、`version-not-found`、`trial-not-found`；409 `authoring-needs-local-tools`、
+    `trial-request-invalid`、`entry-owned-by-other`、`version-exists`、`name-version-conflict`、`state-conflict`、`review-trial-build-required`；413 `archive-too-large`；
+    429 `authoring-quota`、`authoring-busy`、`submission-quota`、`rate-limited`；503 `authoring-unavailable`、`plugin-set-unavailable`、`profile-preparation-failed`、
+    `intake-unavailable`；授予性动作（创建、试用、提交、审核试用）的审计写入失败 503（操作不生效）；保护性动作（移除、重置）在审计失败时照常执行并重试审计。
+servers:
+  - url: /
+security:
+  - cookieAuth: []
+tags:
+  - name: authoring
+    description: 对话内创作与发布（规格 043）
+paths:
+  /api/authoring/sessions:
+    post:
+      operationId: createAuthoringSession
+      x-req: [REQ-PLG-005, REQ-CH-008, REQ-SES-010]
+      tags: [authoring]
+      summary: 新建创作会话（让 Agent 创建插件）
+      description: |
+        调用者须能进入该空间。会话运行在调用者在该空间的创作实例上（实例类别 `authoring`，非生产个人宿主），用途取空间的缺省用途。
+        空间关闭"本地工具"时 409 `authoring-needs-local-tools`；没有可用的非生产个人宿主或内核版本不支持创作组合时 503 `authoring-unavailable`；
+        名额超出 429 `authoring-quota`。写审计 `authoring.session-created`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [spaceId]
+              properties:
+                spaceId: { $ref: '#/components/schemas/Id' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthoringSession' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/authoring/sessions/{sessionId}/plugin-dirs:
+    get:
+      operationId: listAuthoringPluginDirs
+      x-req: [REQ-PLG-005]
+      tags: [authoring]
+      summary: 工作区中可打包的插件目录
+      description: |
+        只对会话本人。在工作区沙箱中只读索引（只以 `ro,nosuid,nodev,noexec` 挂载工作区，深度 ≤ 4，以 `openat` + `O_NOFOLLOW` 进入、不跟随链接，`package.json` 须为
+        链接数 = 1 的普通文件），列出含插件标记键（由方言的 `PACK_SHAPE` 给出）的 `package.json` 所在目录的工作区相对路径、包名与版本；≤ 100 项，`partial` 表示有跳过或截断。
+        路径、包名与版本返回前经敏感数据检测，命中即为占位。宿主侧不读取工作区文件。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: 插件目录
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dirs, partial]
+                properties:
+                  dirs:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      required: [path, name, version]
+                      properties:
+                        path: { $ref: '#/components/schemas/WorkspacePath' }
+                        name: { $ref: '#/components/schemas/PackageName' }
+                        version: { type: string, maxLength: 64 }
+                  partial: { type: boolean }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/authoring/sessions/{sessionId}/trials:
+    get:
+      operationId: getAuthoringTrials
+      x-req: [REQ-PLG-005]
+      tags: [authoring]
+      summary: 创作实例的试用集与本人草稿
+      description: 只对会话本人。`trials` 为当前试用集（草稿与审核试用项，含是否已在挂载的组合中生效）；`drafts` 为该创作实例的草稿（最新在前）。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: 试用集与草稿
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [trials, drafts, pendingRestart]
+                properties:
+                  trials: { type: array, items: { $ref: '#/components/schemas/TrialItem' } }
+                  drafts: { type: array, items: { $ref: '#/components/schemas/Draft' } }
+                  pendingRestart: { type: boolean, description: 试用集变化尚未生效，实例空闲后（或"立即重启"后）生效 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: requestAuthoringTrial
+      x-req: [REQ-PLG-005, REQ-APR-005, NFR-SEC-010]
+      tags: [authoring]
+      summary: 打包工作区插件并装进本人创作实例试用
+      description: |
+        只对会话本人。`path` 为工作区相对路径（规范化后须在工作区内，路径段合规），`requestId` 来自会话事件 `authoring.trial-requested`
+        （可省略；给出时须属于本会话、未过期且路径一致，否则 409 `trial-request-invalid`）。打包（依赖只从作者视图解析）→ 入库宿主扫描 → 判定在后台进行，
+        进度经会话事件 `authoring.draft-updated` 推送；通过后草稿加入试用集，实例空闲后以新组合重启。每个创作实例同时只有一个打包任务（429 `authoring-busy`）。
+        写审计 `authoring.draft-packed`、`authoring.draft-decided`、`authoring.trial-added`。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path]
+              properties:
+                path: { $ref: '#/components/schemas/WorkspacePath' }
+                requestId: { $ref: '#/components/schemas/Id' }
+      responses:
+        '202':
+          description: 已开始打包
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Draft' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/authoring/sessions/{sessionId}/reset:
+    post:
+      operationId: resetAuthoringInstance
+      x-req: [REQ-PLG-005, NFR-SEC-008]
+      tags: [authoring]
+      summary: 重置创作实例
+      description: |
+        只对该创作会话的本人（其他会话或他人 404），须带 `confirm: true`（否则 400 `invalid`）。该实例有打包、扫描或准备在进行时 409 `state-conflict`；
+        每成员每小时有上限（429 `rate-limited`）。停止该会话所在的创作实例，删除并重建其 `DSH_HOME` 与 HOME，按 ADR-0045 隔离工作区项目配置；试用集保留，
+        下一代从空重新准备（审核污染按组合照常计算）。该实例的会话不能再恢复（古灵的会话事件仍可查看）。用于清理草稿在创作实例中留下的内容。写审计 `authoring.reset`（保护性动作）。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirm]
+              properties:
+                confirm: { type: boolean, enum: [true] }
+      responses:
+        '202': { description: 已开始重置 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/authoring/drafts/{draftId}:
+    get:
+      operationId: getAuthoringDraft
+      x-req: [REQ-PLG-005, NFR-SEC-010]
+      tags: [authoring]
+      summary: 草稿详情
+      description: 只对作者本人。含拒绝原因码与敏感数据命中的规则与位置（路径命中为占位，从不含命中文本）、观察到的行（一致性数据，非审核依据）。
+      parameters:
+        - $ref: '#/components/parameters/DraftId'
+      responses:
+        '200':
+          description: 草稿
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Draft' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: discardAuthoringDraft
+      x-req: [REQ-PLG-005]
+      tags: [authoring]
+      summary: 移除草稿（同时移出试用集）
+      description: |
+        只对作者本人。草稿移出试用集（下次组合生效）并删除其字节；已提交为市场版本的草稿只删除草稿记录，市场版本不受影响。本人草稿离开只在规格 043 AC9 的条件 1–7
+        全部满足时不触发重建；移除不会清理草稿在创作实例中留下的内容（需要时用 `resetAuthoringInstance`）。写审计 `authoring.trial-removed`（保护性动作）。
+      parameters:
+        - $ref: '#/components/parameters/DraftId'
+      responses:
+        '204': { description: 已移除 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/authoring/reviewer-candidates:
+    get:
+      operationId: listAuthoringReviewerCandidates
+      x-req: [REQ-PLG-004, REQ-PLG-005]
+      tags: [authoring]
+      summary: 提交到市场时可选的审核人
+      description: |
+        本租户在职的租户管理员中不是调用者的人（`candidateId` 为成员 id）；没有这样的人时只返回一个不透明候选
+        `{ candidateId: platform-fallback, displayName: 平台审核（兜底）, fallback: true }`，由 server 在提交时指派一名在职、非作者的平台管理员（规格 041 AC12），
+        不向成员透露平台管理员身份。
+      parameters:
+        - { name: spaceId, in: query, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: 审核人候选
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [candidates]
+                properties:
+                  candidates:
+                    type: array
+                    items:
+                      type: object
+                      required: [candidateId, displayName, fallback]
+                      properties:
+                        candidateId: { $ref: '#/components/schemas/ReviewerRef' }
+                        displayName: { type: string }
+                        fallback: { type: boolean }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/authoring/submissions:
+    get:
+      operationId: listAuthoringSubmissions
+      x-req: [REQ-PLG-005, REQ-PLG-002]
+      tags: [authoring]
+      summary: 本人提交到市场的版本
+      description: 只列 `origin = authoring` 且提交者为调用者的租户市场版本（状态、拒绝码、审核意见），以及仍在打包或扫描中的提交。
+      responses:
+        '200':
+          description: 本人提交
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [submissions]
+                properties:
+                  submissions: { type: array, items: { $ref: '#/components/schemas/Submission' } }
+        '401': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: submitAuthoredPlugin
+      x-req: [REQ-PLG-005, REQ-PLG-004, NFR-SEC-010]
+      tags: [authoring]
+      summary: 提交到市场
+      description: |
+        只对会话本人。重新打包并扫描 `path`（同一杂凑的 `ready` 草稿直接复用）；草稿被拒即提交失败（原因同草稿）。通过后在**本租户市场**以调用者为提交者建立版本
+        （`origin = authoring`，状态 `checking`），之后按规格 041 入库与非作者审核。根包名没有条目时新建条目（作者为调用者）；已有条目须为调用者创作，否则
+        409 `entry-owned-by-other`。条目文本经敏感数据检测（400 `text-sensitive`）。`reviewer` 须是 `reviewer-candidates` 中的候选（400 `reviewer-invalid`）。
+        每成员非终态的创作提交有上限（429 `submission-quota`）。提交的全部源码对审核人可见，发布后对本单位所有成员可见。
+        写审计 `market.entry-created`（新建时）、`market.version-submitted`、`market.reviewer-changed`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sessionId, path, entry, reviewer]
+              properties:
+                sessionId: { $ref: '#/components/schemas/Id' }
+                path: { $ref: '#/components/schemas/WorkspacePath' }
+                entry:
+                  type: object
+                  additionalProperties: false
+                  required: [title, description]
+                  properties:
+                    title: { type: string, minLength: 1, maxLength: 60 }
+                    description: { type: string, maxLength: 300 }
+                    categories: { type: array, maxItems: 8, items: { type: string, maxLength: 32 } }
+                    labels: { type: array, maxItems: 16, items: { type: string, maxLength: 32 } }
+                reviewer: { $ref: '#/components/schemas/ReviewerRef' }
+      responses:
+        '202':
+          description: 已开始打包；完成后 `Draft.versionId` 为市场版本
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Draft' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/authoring/submissions/{versionId}:
+    get:
+      operationId: getAuthoringSubmission
+      x-req: [REQ-PLG-005, REQ-PLG-002]
+      tags: [authoring]
+      summary: 本人提交的版本
+      description: 只对该版本的提交者（`origin = authoring`）。状态、拒绝码、入库报告摘要（检查结论、可执行原因、审核提示、敏感数据命中的规则与位置）、兼容的内核版本与审核意见；他人 404。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      responses:
+        '200':
+          description: 提交
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Submission' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/authoring/review-trials:
+    post:
+      operationId: createAuthoringReviewTrial
+      x-req: [REQ-PLG-004, REQ-PLG-005]
+      tags: [authoring]
+      summary: 审核人在自己的创作实例中试用待审版本
+      description: |
+        调用者须是该本租户版本当前被分配的审核人（非兜底），版本处于 `pending-review`；否则 403 `review-trial-forbidden`。版本有任何带安装脚本的包时
+        409 `review-trial-build-required`（创作实例从不构建）。版本加入调用者在该空间的创作实例的试用集（不存在即按 `createAuthoringSession` 的规则创建实例），
+        之后的准备代按组合计算为审核污染（不享受本人草稿的重建豁免）。审核项只经准备视图进入实例，不在作者视图中。版本离开 `pending-review` 或改派后，server 立即排队
+        重新组合，该项在下次组合时离开（按重建规则）。
+        写审计 `authoring.trial-added`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [spaceId, versionId]
+              properties:
+                spaceId: { $ref: '#/components/schemas/Id' }
+                versionId: { $ref: '#/components/schemas/Id' }
+      responses:
+        '202':
+          description: 已加入试用集
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TrialItem' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/authoring/review-trials/{trialId}:
+    delete:
+      operationId: deleteAuthoringReviewTrial
+      x-req: [REQ-PLG-004]
+      tags: [authoring]
+      summary: 移除审核试用项
+      description: 只对该试用项所属的成员；下次组合生效（`review` 项离开按 ADR-0045 重建）。写审计 `authoring.trial-removed`。
+      parameters:
+        - { name: trialId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '204': { description: 已移除 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: guling_session }
+  parameters:
+    SessionId: { name: sessionId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    DraftId: { name: draftId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    VersionId: { name: versionId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Id: { type: string, format: uuid }
+    Sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+    PackageName: { type: string, maxLength: 214 }
+    WorkspacePath:
+      type: string
+      minLength: 1
+      maxLength: 512
+      description: 工作区相对路径（`/` 分隔；不得含 `..`、空段、NUL、控制字符、双向控制与零宽字符；深度 ≤ 32，每段 ≤ 255 字节）。服务端规范化后再核对，宿主侧不访问文件系统。
+    ReviewerRef:
+      type: string
+      pattern: '^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|platform-fallback)$'
+      description: 审核人候选：本租户租户管理员的成员 id，或不透明的 `platform-fallback`（平台审核兜底）
+    Error:
+      type: object
+      required: [code, message, traceId]
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        details: { type: array, items: { type: string } }
+        traceId: { type: string }
+    AuthoringSession:
+      type: object
+      required: [sessionId, spaceId, kind, label, instanceClass]
+      properties:
+        sessionId: { $ref: '#/components/schemas/Id' }
+        spaceId: { $ref: '#/components/schemas/Id' }
+        kind: { type: string, enum: [authoring] }
+        label: { type: string, description: 固定为"创作（仅你可见）" }
+        instanceClass: { type: string, enum: [authoring] }
+        instanceId: { type: string }
+        purpose: { type: string, description: 空间的缺省用途（成员不选择） }
+    Finding:
+      type: object
+      required: [location, rule, count]
+      properties:
+        package: { type: string, description: 包名@版本（路径命中时可能为占位） }
+        location: { type: string, description: 文件路径、条目路径或提取字符串的位置；路径命中为 `<redacted-path-N>` }
+        rule: { type: string }
+        count: { type: integer, minimum: 1 }
+    Draft:
+      type: object
+      required: [id, purpose, state, path, createdAt]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        purpose: { type: string, enum: [trial, submit] }
+        state: { type: string, enum: [packing, scanning, ready, rejected, submitted, discarded], description: '`rejected` 时只有原因码、占位的命中与杂凑；`packages`、`skills`、`hints`、`observedRows` 不返回' }
+        phase: { type: string, enum: [pack, scan, decide, done], description: 进行中的阶段 }
+        path: { type: string, description: 工作区相对路径；含敏感数据命中时为 `<redacted>` }
+        rootName: { $ref: '#/components/schemas/PackageName' }
+        rootVersion: { type: string, maxLength: 64 }
+        sha256: { $ref: '#/components/schemas/Sha256' }
+        bytes: { type: integer, minimum: 0 }
+        codes: { type: array, items: { type: string }, description: 拒绝原因码（如 `pack-dependency-unavailable`、`sensitive-root`、`draft-install-script`） }
+        details: { type: array, maxItems: 200, items: { type: string }, description: 与原因码对应的名称或路径清单（如缺失的 `名@范围`、被拒的工作区相对路径），不含文件内容；每项先经敏感数据检测，命中即为占位 }
+        findings: { type: array, items: { $ref: '#/components/schemas/Finding' } }
+        skills:
+          type: array
+          items:
+            type: object
+            required: [name]
+            properties:
+              name: { type: string }
+              description: { type: string }
+        hints: { type: array, items: { type: string }, description: 审核提示种类（可执行内容、网络地址、子进程等） }
+        observedRows: { type: object, additionalProperties: { type: array, items: { type: string } }, description: 按内核版本，归属于草稿根包且不在期望集中的新行 id（一致性数据，非审核依据） }
+        versionId: { $ref: '#/components/schemas/Id' }
+        createdAt: { type: string, format: date-time }
+    TrialItem:
+      type: object
+      required: [id, origin, rootName, sha256, effective]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        origin: { type: string, enum: [draft, review] }
+        draftId: { $ref: '#/components/schemas/Id' }
+        versionId: { $ref: '#/components/schemas/Id' }
+        rootName: { $ref: '#/components/schemas/PackageName' }
+        rootVersion: { type: string, maxLength: 64 }
+        sha256: { $ref: '#/components/schemas/Sha256' }
+        effective: { type: boolean, description: 已在当前挂载的组合中 }
+        overrides: { type: string, description: 被覆盖的已安装版本（若有） }
+    Submission:
+      type: object
+      required: [state]
+      properties:
+        draftId: { $ref: '#/components/schemas/Id' }
+        versionId: { $ref: '#/components/schemas/Id' }
+        entryId: { $ref: '#/components/schemas/Id' }
+        title: { type: string }
+        version: { type: string }
+        sha256: { $ref: '#/components/schemas/Sha256' }
+        state:
+          type: string
+          enum: [packing, scanning, draft-rejected, checking, rejected, needs-decision, pending-review, returned, published, withdrawn, revoked]
+        codes: { type: array, items: { type: string } }
+        findings: { type: array, items: { $ref: '#/components/schemas/Finding' } }
+        hints: { type: array, items: { type: string } }
+        kernelVersions: { type: array, items: { type: string } }
+        reviewerName: { type: string, description: 兜底审核时固定为"平台审核（兜底）"，从不返回平台管理员的身份 }
+        reviewerFallback: { type: boolean, description: 该版本由平台管理员兜底审核 }
+        decisionComment: { type: string, maxLength: 500 }
+        submittedAt: { type: string, format: date-time }
+        decidedAt: { type: string, format: date-time }

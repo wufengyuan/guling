@@ -17,16 +17,30 @@ info:
     `pkgsrc_archive_index` / `pkgsrc_archive_chunk` 读取，租户与视图在库内由准备授权推出；归档对该租户不可见（他租户、未开放或阻断的平台条目、
     非 published / withdrawn、在撤回清单中）即 403 `archive-not-visible`。可见性每次请求以数据库为准。
     没有写接口、没有上游。日志只记宿主、实例、代号、路径模板、状态与原因，另记该代提供的包文件（`name@version`，供审计对照）。
+
+    **视图种类与作者视图（规格 043，步骤 9.5；REQ-EGR-005 第 1 条、REQ-PLG-005 第 3 条）**：标注另带视图种类 `vk`（与本服务的分支同时上线，9.2 的准备路径以回归测试锁定）：
+    - `vk: prep`（profile 准备沙箱）：必带 `vw` 与 `gen`，处理如上。`auth_pkg_instance` 另接受实例类别 `authoring`；创作实例准备视图中的每个归档须
+      `market_archive_visible`，或是该创作实例**当前**试用行（`authoring_trials`）的归档——审核项且调用实例的成员仍是该 `pending-review` 版本的非兜底审核人，
+      或状态为 `ready` 且所有者为实例成员的草稿。
+    - `vk: author`（创作实例运行时与打包沙箱）：不得带 `vw` 与 `gen`。包源以 `auth_pkg_author(实例, 宿主)` 在库内推出租户与成员（实例类别须为 `authoring`、
+      宿主为该实例当前宿主、类别为 `personal-nonprod` 且固定于该租户、租户 `active`、成员仍在该空间），视图 = 已发布 / 撤回且对本租户可见、不在撤回清单的归档
+      ∪ 该成员为提交者的 `pending-review` 版本的归档；**不含**被分配审核的待审归档、草稿与 `checking`、`needs-decision`、`rejected`、`returned` 版本。
+      元数据与包文件规则与准备视图相同。宿主不提供视图清单，`vk: author` 下带任何视图声明即 403 `view-kind-invalid`。
+    - 个人实例（类别 `personal`）的标注带 `vk: author` 即 403 `author-view-not-authorized`；`vk` 缺失或取其他值 403 `view-kind-invalid`。
+    监听类别：`kernel-pn1` 上的创作监听只接受宿主清单中类别为 `personal-nonprod` 的宿主证书，个人监听只接受类别为 `personal` 的宿主证书（不符 403 `stamp-host-mismatch`）。
+    作者视图按实例限速（`PACKAGE_SOURCE_AUTHOR_RPM`，缺省每分钟 600，超出 429 `rate-limited`）；404 日志中不记包名，只记其长度。
 servers:
   - url: https://package-source.kernel-p1:8095
     description: kernel-p1 个人网络上的监听（kernel-p2、kernel-prt 同形）
+  - url: https://package-source.kernel-pn1:8095
+    description: kernel-pn1 上的创作监听（非生产个人宿主，规格 043）
 security:
   - mtlsStamp: []
 paths:
   /{packageName}:
     get:
       operationId: getPackageMetadata
-      x-req: [REQ-EGR-005, REQ-KER-011, NFR-SEC-010]
+      x-req: [REQ-EGR-005, REQ-KER-011, NFR-SEC-010, REQ-PLG-005]
       summary: npm 注册表形式的包元数据（只含视图内版本）
       description: |
         路径形式只有 `/<名>` 与 `/@<域>%2f<名>`（中继按固定正则整体匹配，不含查询串与点段）。`dist.tarball` 为注册表缺省形式
@@ -48,11 +62,12 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
   /{packageName}/-/{file}:
     get:
       operationId: getPackageFile
-      x-req: [REQ-EGR-005, REQ-KER-011]
+      x-req: [REQ-EGR-005, REQ-KER-011, REQ-PLG-005]
       summary: 缺省形式的包文件（基名须等于包名）
       description: 作用域包为 `/@<域>/<名>/-/<名>-<版本>.tgz`。在视图内按 `name@version` 查找，按完整性值核对后返回；不在视图 404。
       parameters:
@@ -66,6 +81,7 @@ paths:
               schema: { type: string, format: binary }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
         '500': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
 components:
@@ -74,12 +90,15 @@ components:
       type: apiKey
       in: header
       name: X-Guling-Stamp
-      description: mTLS（开发 CA 签发的个人宿主客户端证书）加中继标注；标注须带 `vw`（排序、去重、≤ 64 个 64 位十六进制）与 `gen`
+      description: >-
+        mTLS（开发 CA 签发的个人宿主或非生产个人宿主客户端证书）加中继标注；标注须带视图种类 `vk`；`vk` 为 `prep` 时须带 `vw`（排序、去重、≤ 64 个 64 位十六进制）与 `gen`，
+        为 `author` 时不得带二者（规格 043）
   responses:
     Error:
       description: |
-        错误。`code`：403 `stamp-missing`、`stamp-invalid`、`stamp-replayed`、`stamp-host-mismatch`、`stamp-target-mismatch`、`view-not-authorized`、`archive-not-visible`；
-        404 `not-in-view`；409 `name-version-conflict-in-view`、`non-registry-spec`；500 `integrity-mismatch-refused`；
+        错误。`code`：403 `stamp-missing`、`stamp-invalid`、`stamp-replayed`、`stamp-host-mismatch`、`stamp-target-mismatch`、`view-not-authorized`、`archive-not-visible`、
+        `view-kind-invalid`、`author-view-not-authorized`（规格 043）；
+        404 `not-in-view`；429 `rate-limited`（作者视图，规格 043）；409 `name-version-conflict-in-view`、`non-registry-spec`；500 `integrity-mismatch-refused`；
         503 `stamp-store-unavailable`、`auth-unavailable`。消息为中文固定文本，不回显请求内容。
       content:
         application/json:
