@@ -1,0 +1,246 @@
+openapi: 3.1.0
+info:
+  title: 古灵管理控制台补充接口（安装管理、数据插件的空间视图）
+  version: 0.1.0
+  description: |
+    规格 045（步骤 9.7，REQ-CH-009）。管理控制台经 edge 访问；认证、错误结构与中文消息的约定同 `internal.yaml`
+    （登录后服务端下发的 HttpOnly Cookie `guling_session`；错误统一为 `Error`）。本文件只放控制台缺少的三个**只读**接口，单独成文件以免与规格 043 / 044
+    对共享 YAML 的改动交叉（规格 045 决定 3）。对 `internal.yaml` 既有接口的改动（审计检索的 `category`、平台包决定的列表、兜底审核人
+    `platform-fallback`、兜底审核人标识的隐藏、版本来源）见规格 045 设计"需要同步的文档"第 1 项，在规格 043 / 044 合入后写入。
+
+    **授权先于存在性判定**：每个操作先按调用者的角色判定，再查找对象。空间负责人传入不是自己负责的 `spaceId`（无论该空间是否存在）或 `scope=member`
+    一律 403；只有已通过角色判定的调用者才可能得到 404。他租户对象与不存在的对象对租户管理员同为 404（无法区分）。
+
+    **角色**：`listTenantInstalls` 限本租户的租户管理员（全部范围）与空间负责人（只见其负责空间的空间范围安装与禁用、租户范围安装；从不包含成员的个人安装）；
+    `getDataPluginSpaces` 只限本租户的租户管理员；`listSpaceDataPlugins` 限该空间负责人或本租户的租户管理员。
+
+    **失败即拒绝，不静默截断**：读取出错一律 503，从不返回空列表或部分结果（规格 007 AC1）；派生字段算不出时整次请求 503，不以 0 代替。
+    没有游标的列表有固定上限，服务端读取上限 + 1 行，超出即 503 `result-too-large`（从不截断返回）。游标是服务端签发的不透明键集游标，严格解析，
+    格式不对、被篡改或与筛选参数不符即 400 `invalid`；角色谓词与游标无关（游标不能扩大可见范围）。
+    全部操作只读，不写审计、不产生事件。响应对象不含 Schema 以外的键（`additionalProperties: false`），错误体同样只有 `Error` 的键。
+
+    错误码：400 `invalid`（参数或游标不合格式）；401 未登录；403 `market-forbidden`（安装列表）、`data-plugin-forbidden`（数据插件视图）；
+    404 `not-found`、`space-not-found`；503 `plugin-set-unavailable`（安装、撤回清单或准备记录读取失败）、`market-unavailable`（市场服务未在本部署启用）、
+    `data-plugins-unavailable`（数据插件服务未在本部署启用或读取失败）、`result-too-large`（超过固定上限）。
+servers:
+  - url: /
+security:
+  - cookieAuth: []
+tags:
+  - name: admin-console
+    description: 管理控制台补充的只读接口（规格 045）
+paths:
+  /api/admin/market/installs:
+    get:
+      operationId: listTenantInstalls
+      x-req: [REQ-CH-009, REQ-PLG-003]
+      tags: [admin-console]
+      summary: 租户内全部插件安装与空间禁用（控制台"已安装插件"页）
+      description: |
+        租户管理员得到本租户全部范围的安装（租户、空间、成员个人）与空间禁用；空间负责人只得到其负责空间的空间范围安装与空间禁用、以及租户范围安装（只读）；
+        其他调用者 403 `market-forbidden`。空间负责人带 `scope=member`，或带不是自己负责的 `spaceId`，在任何查找之前即 403。不返回成员停用与按行停用（只影响成员本人，规格 042）。
+        `list=installs`（缺省）返回安装，`list=disables` 返回空间禁用，两者各自以键集游标分页（每页至多 100 条）。
+        `instancesInUse`：该安装覆盖范围内（租户：本租户全部；空间：该空间；个人：该成员）状态为 `starting` 或 `ready` 的个人实例与创作实例中，
+        **当前代**（最近一次成功准备）的插件集含该安装归档杂凑的实例数；对空间负责人，租户范围安装只计其负责空间中的实例。读取时的快照，不作为撤回或停止的依据。
+        `canManage` 与工作台相同（空间：该空间负责人或租户管理员；租户：租户管理员；个人：控制台中恒为 false）。
+        按（范围、空间、根包名、安装 id）排序。
+      parameters:
+        - { name: list, in: query, required: false, schema: { type: string, enum: [installs, disables], default: installs } }
+        - { name: scope, in: query, required: false, schema: { type: string, enum: [tenant, space, member] } }
+        - { name: spaceId, in: query, required: false, description: 只看该空间的空间范围安装与禁用, schema: { $ref: '#/components/schemas/Id' } }
+        - { name: packageName, in: query, required: false, schema: { $ref: '#/components/schemas/NpmPackageName' } }
+        - { name: cursor, in: query, required: false, schema: { type: string, maxLength: 200, pattern: '^[A-Za-z0-9_-]{1,200}$' } }
+      responses:
+        '200':
+          description: 安装或空间禁用（只有与 `list` 对应的数组非空）
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [installs, disables, nextCursor]
+                properties:
+                  installs: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/TenantInstall' } }
+                  disables: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/SpaceDisable' } }
+                  nextCursor: { type: [string, 'null'] }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/data-plugins/{installId}/spaces:
+    get:
+      operationId: getDataPluginSpaces
+      x-req: [REQ-DP-009, REQ-CH-009]
+      tags: [admin-console]
+      summary: 数据插件安装覆盖的空间与各空间的角色（控制台"数据插件"页的"启用的空间"）
+      description: |
+        只限本租户的租户管理员（先于查找判定，其他人 403）。对安装覆盖的每个空间（租户范围：本租户**全部**空间，含已停用的空间，以 `spaceStatus` 标明；
+        空间范围：该空间）给出：空间名、空间状态、是否被空间禁用（按根包名，`internal.yaml` 的空间禁用）、角色上限 `ceilingRoles`、空间负责人的收窄 `roles`
+        与判定所用的 `effectiveRoles`（规则同 `putDataPluginSpaceRoles`：`null` 不限，空数组或空交集拒绝全部角色）。
+        不是数据插件的安装与他租户的安装 404。覆盖空间超过 500 个即 503 `result-too-large`（不截断）。
+      parameters:
+        - $ref: '#/components/parameters/InstallId'
+      responses:
+        '200':
+          description: 空间
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [installId, spaces]
+                properties:
+                  installId: { $ref: '#/components/schemas/Id' }
+                  spaces: { type: array, maxItems: 500, items: { $ref: '#/components/schemas/DataPluginSpace' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/spaces/{spaceId}/data-plugins:
+    get:
+      operationId: listSpaceDataPlugins
+      x-req: [REQ-DP-009, REQ-DP-003, REQ-CH-009]
+      tags: [admin-console]
+      summary: 覆盖本空间的数据插件与本空间的角色（空间负责人收窄角色前查看）
+      description: |
+        该空间负责人或本租户的租户管理员。授权先于查找：不是租户管理员、也不负责该 `spaceId` 的调用者（含 id 不存在的情况）一律 403 `data-plugin-forbidden`；
+        租户管理员对不存在或他租户的空间得到 404 `space-not-found`。列出覆盖该空间的数据插件安装：条目标题（平台条目未开放时为 null）、版本、范围、
+        已确认的工具（只有名称、级别与用途；不含声明全文、签名、凭据引用、绑定与数据源地址）、空间禁用、角色上限、收窄与 `effectiveRoles`。
+        两种角色得到的键集合完全相同（`bindingsComplete` 是唯一与数据源有关的字段）。超过 200 个安装或单个安装超过 200 个工具即 503 `result-too-large`（不截断）。
+      parameters:
+        - { name: spaceId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: 数据插件
+          content:
+            application/json:
+              schema: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/SpaceDataPlugin' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: guling_session }
+  parameters:
+    InstallId: { name: installId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Id: { type: string, format: uuid }
+    Sha256Hex: { type: string, pattern: '^[0-9a-f]{64}$' }
+    NpmPackageName: { type: string, maxLength: 214, pattern: '^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$' }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, traceId]
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        details: { type: array, items: { type: string } }
+        traceId: { type: string }
+    MemberRef:
+      type: object
+      additionalProperties: false
+      required: [id, displayName]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        displayName: { type: string, description: 成员姓名（只用于显示） }
+    RoleSet:
+      oneOf:
+        - { type: 'null' }
+        - { type: array, minItems: 0, maxItems: 16, items: { type: string, pattern: '^[a-z][a-z0-9_]{0,31}$' }, description: 空数组表示拒绝全部角色 }
+    TenantInstall:
+      type: object
+      additionalProperties: false
+      required: [installId, scope, spaceId, spaceName, member, source, entryId, kind, packageName, title, versionId, version, sha256, state, installedBy, installedAt, updatedBy, updatedAt, instancesInUse, canManage, latestVersionId, latestVersion]
+      properties:
+        installId: { $ref: '#/components/schemas/Id' }
+        scope: { type: string, enum: [tenant, space, member] }
+        spaceId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }], description: 只有空间范围 }
+        spaceName: { type: [string, 'null'] }
+        member: { oneOf: [{ $ref: '#/components/schemas/MemberRef' }, { type: 'null' }], description: 只有个人范围（只对租户管理员返回） }
+        source: { type: string, enum: [platform, tenant] }
+        entryId: { $ref: '#/components/schemas/Id' }
+        kind: { type: string, enum: [dsh, data], description: 条目类别；`data` 在控制台中链接到"数据插件"页 }
+        packageName: { $ref: '#/components/schemas/NpmPackageName' }
+        title: { type: [string, 'null'], description: 条目标题；平台条目已关闭开放时为 null（界面只显示根包名） }
+        versionId: { $ref: '#/components/schemas/Id' }
+        version: { type: string }
+        sha256: { $ref: '#/components/schemas/Sha256Hex' }
+        state:
+          type: string
+          enum: [active, withdrawn, revoked, blocked, not-opened, suspended]
+          description: |
+            安装版本当前的状态（与有效插件集同一判定，规格 041 AC15；按状态的先后取第一个成立者：revoked → blocked → not-opened → withdrawn → suspended → active）：
+            `active` 可用；`withdrawn` 已撤回（已有安装照常生效）；`revoked` 已安全撤回或杂凑在撤回清单中（不生效）；`blocked` 平台版本在本租户被冲突阻断（不生效）；
+            `not-opened` 平台条目已关闭开放（不生效）；`suspended` 依赖的包决定被撤销或过期（暂停安装，已有安装照常生效）。
+            空间开关与内核兼容按空间各不相同，不在此字段中
+        installedBy: { $ref: '#/components/schemas/MemberRef' }
+        installedAt: { type: string, format: date-time }
+        updatedBy: { oneOf: [{ $ref: '#/components/schemas/MemberRef' }, { type: 'null' }] }
+        updatedAt: { type: [string, 'null'], format: date-time }
+        instancesInUse: { type: integer, minimum: 0, description: 覆盖范围内当前代含该归档的运行中个人与创作实例数（读取时的快照；空间负责人只计其负责的空间） }
+        canManage: { type: boolean, description: 调用者能更新、卸载这条安装（个人安装在控制台中恒为 false） }
+        latestVersionId: { type: [string, 'null'], description: 同一条目中比当前新、对本租户可见且可安装的最新版本（与成员目录同一可见集合）；条目未开放、被阻断或没有更新时为 null。不按空间内核过滤，更新前以 dryRun 预览 }
+        latestVersion: { type: [string, 'null'] }
+    SpaceDisable:
+      type: object
+      additionalProperties: false
+      required: [disableId, spaceId, spaceName, packageName, disabledBy, disabledAt, canManage]
+      properties:
+        disableId: { $ref: '#/components/schemas/Id' }
+        spaceId: { $ref: '#/components/schemas/Id' }
+        spaceName: { type: string }
+        packageName: { $ref: '#/components/schemas/NpmPackageName' }
+        disabledBy: { $ref: '#/components/schemas/MemberRef' }
+        disabledAt: { type: string, format: date-time }
+        canManage: { type: boolean }
+    DataPluginSpace:
+      type: object
+      additionalProperties: false
+      required: [spaceId, spaceName, spaceStatus, disabled, disableId, ceilingRoles, roles, effectiveRoles]
+      properties:
+        spaceId: { $ref: '#/components/schemas/Id' }
+        spaceName: { type: string }
+        spaceStatus: { type: string, enum: [active, disabled], description: 租户范围的安装列出全部空间，含已停用的空间（`disabled`） }
+        disabled: { type: boolean, description: 本空间按根包名禁用了该插件 }
+        disableId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+        ceilingRoles: { $ref: '#/components/schemas/RoleSet' }
+        roles: { $ref: '#/components/schemas/RoleSet' }
+        effectiveRoles: { $ref: '#/components/schemas/RoleSet' }
+    SpaceDataPlugin:
+      type: object
+      additionalProperties: false
+      required: [installId, entryId, title, versionId, version, scope, bindingsComplete, sandbox, tools, disabled, disableId, ceilingRoles, roles, effectiveRoles]
+      properties:
+        installId: { $ref: '#/components/schemas/Id' }
+        entryId: { $ref: '#/components/schemas/Id' }
+        title: { type: [string, 'null'], description: 条目标题；平台条目未开放或已关闭开放时为 null }
+        versionId: { $ref: '#/components/schemas/Id' }
+        version: { type: string }
+        scope: { type: string, enum: [tenant, space] }
+        bindingsComplete: { type: boolean }
+        sandbox: { type: string, enum: [none, installing, starting, ready, exited, draining, stopped, disabled] }
+        tools:
+          type: array
+          maxItems: 200
+          description: 已确认且签名一致的工具（未确认、被拦截与写工具不列出）
+          items:
+            type: object
+            additionalProperties: false
+            required: [server, tool, level, purposes]
+            properties:
+              server: { type: string, pattern: '^[a-z][a-z0-9_-]{0,31}$' }
+              tool: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+              level: { type: string, enum: [L0, L1, L2, L3] }
+              purposes: { type: array, items: { type: string, enum: [clinical, qc_audit, research] } }
+        disabled: { type: boolean }
+        disableId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+        ceilingRoles: { $ref: '#/components/schemas/RoleSet' }
+        roles: { $ref: '#/components/schemas/RoleSet' }
+        effectiveRoles: { $ref: '#/components/schemas/RoleSet' }
