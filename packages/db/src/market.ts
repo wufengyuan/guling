@@ -267,6 +267,13 @@ export class PgTenantMarketRepository implements TenantMarketRepository {
     const r = await this.run<{ s: Buffer }>(tenantId, 'select s from market_revoked_shas($1::bytea[]) s', [shas.map(buf)]);
     return new Set(r.map((x) => x.s.toString('hex')));
   }
+
+  /** Spec 042 AC10: a recorded SKILL.md body through `market_skill_body` (visibility and revocation checked there). */
+  async skillBody(tenantId: string, sha256: string, name: string): Promise<string | null> {
+    if (!/^[0-9a-f]{64}$/.test(sha256)) return null;
+    const r = await this.run<{ b: string | null }>(tenantId, 'select market_skill_body($1, $2) as b', [buf(sha256), name]);
+    return r[0]?.b ?? null;
+  }
 }
 
 const PLATFORM_META = (r: Record<string, unknown>) => toMeta('platform', r as unknown as MetaRow);
@@ -485,6 +492,7 @@ export class PgIntakeRepository implements IntakeRepository {
       ...(r.hasSkills === undefined ? {} : { hasSkills: r.hasSkills }), ...(r.skills === undefined ? {} : { skills: r.skills }), ...(r.contentKinds === undefined ? {} : { contentKinds: r.contentKinds }),
       ...(r.referenceRows === undefined ? {} : { referenceRows: r.referenceRows }), ...(r.mcpServers === undefined ? {} : { mcpServers: r.mcpServers }), ...(r.kernelVersions === undefined ? {} : { kernelVersions: r.kernelVersions }),
       ...(r.readme === undefined || r.readme === null ? {} : { readme: r.readme }), ...(r.icon === undefined || r.icon === null ? {} : { iconBase64: r.icon.base64, iconType: r.icon.type }),
+      ...(r.skillBodies === undefined || Object.keys(r.skillBodies).length === 0 ? {} : { skillBodies: r.skillBodies }),
     };
     if (c.source === 'platform') return (await this.db.withPlatform((tx) => q<{ ok: boolean }>(tx, 'select platform_intake_finish($1, $2, $3, $4) as ok', [c.versionId, r.state, r.rejectCode, JSON.stringify(result)])))[0]!.ok;
     const rows = await this.db.withTenant(c.tenantId!, (tx) => q(tx, `update market_versions set state = $2, reject_code = $3,
@@ -494,7 +502,8 @@ export class PgIntakeRepository implements IntakeRepository {
         categories_detected = coalesce(array(select jsonb_array_elements_text($4::jsonb->'contentKinds')), categories_detected),
         reference_rows = coalesce($4::jsonb->'referenceRows', reference_rows), mcp_servers = coalesce($4::jsonb->'mcpServers', mcp_servers),
         kernel_versions = coalesce(array(select jsonb_array_elements_text($4::jsonb->'kernelVersions')), kernel_versions),
-        readme = coalesce($4::jsonb->>'readme', readme), icon = coalesce(decode($4::jsonb->>'iconBase64', 'base64'), icon), icon_type = coalesce($4::jsonb->>'iconType', icon_type)
+        readme = coalesce($4::jsonb->>'readme', readme), icon = coalesce(decode($4::jsonb->>'iconBase64', 'base64'), icon), icon_type = coalesce($4::jsonb->>'iconType', icon_type),
+        skill_bodies = $4::jsonb->'skillBodies'
       where id = $1 and state = 'checking' returning id`, [c.versionId, r.state, r.rejectCode, JSON.stringify(result)]));
     return rows.length > 0;
   }

@@ -1,8 +1,63 @@
 import { Think } from '@ant-design/x';
-import { Tag } from 'antd';
-import { useState } from 'react';
+import { Tag, Tooltip } from 'antd';
+import { useState, type ReactNode } from 'react';
 import { zh } from '../i18n/zh.ts';
-import type { Mark, PepView, Timeline as TimelineModel, ToolCall, Turn } from '../timeline/model.ts';
+import type { Mark, PepView, Step, Timeline as TimelineModel, ToolCall, Turn } from '../timeline/model.ts';
+
+/** Spec 042 AC12: the mark on content reported by a personal instance (plugin code can forge or hide it). */
+export function ReportedTag() {
+  return (
+    <Tooltip title={zh.wb.reportedHint}>
+      <Tag data-testid="reported">{zh.kernelPermission.reported}</Tag>
+    </Tooltip>
+  );
+}
+
+/** Spec 042 AC8: the display label of a tool's inferred source ("古灵工具" only with the tool bus's own PEP record). */
+export function sourceLabel(tool: ToolCall, titles: ReadonlyMap<string, string> = new Map()): string | undefined {
+  const s = tool.source;
+  if (s === undefined) return undefined;
+  const name = (p: { packageName: string; title?: string }) => p.title ?? titles.get(p.packageName) ?? p.packageName;
+  switch (s.kind) {
+    case 'builtin':
+      return zh.wb.source.builtin;
+    case 'guling':
+      return tool.pep !== undefined ? zh.wb.source.guling : zh.wb.source.unknown;
+    case 'workspace-skill':
+      return zh.wb.source.workspaceSkill;
+    case 'personal-skill':
+      return zh.wb.source.personalSkill;
+    case 'plugin':
+      if (s.packageName !== undefined) return zh.wb.source.plugin(name({ packageName: s.packageName, ...(s.title === undefined ? {} : { title: s.title }) }));
+      return s.candidates !== undefined && s.candidates.length > 0 ? zh.wb.source.candidates(s.candidates.map(name)) : zh.wb.source.unknown;
+    default:
+      return zh.wb.source.unknown;
+  }
+}
+
+/** Spec 042 AC9: a model's skill load as an expandable "Instructions" card; its output is plain text. */
+function InstructionsCard({ tool, onOpenSkill }: { tool: ToolCall; onOpenSkill?: (name: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const name = tool.skillName ?? '';
+  return (
+    <div className="gl-step is-skill" data-testid="instructions-card">
+      <button type="button" className="gl-toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        {open ? '▾' : '▸'} Instructions
+      </button>
+      {name !== '' ? (
+        <button type="button" className="gl-link-button gl-mono" data-testid="skill-link" onClick={() => onOpenSkill?.(name)}>
+          /{name}
+        </button>
+      ) : null}
+      {tool.reportedBy === 'instance' ? <ReportedTag /> : null}
+      {open ? (
+        <pre className="gl-pre" data-testid="instructions-body">
+          {tool.output ?? ''}
+        </pre>
+      ) : null}
+    </div>
+  );
+}
 
 const TOOL_COLOR: Record<string, string> = { pending: 'default', in_progress: 'processing', completed: 'success', failed: 'error' };
 const clock = (iso: string) => (Number.isFinite(Date.parse(iso)) ? new Date(iso).toLocaleTimeString('zh-CN', { hour12: false }) : '');
@@ -30,7 +85,29 @@ function PepTag({ pep }: { pep: PepView }) {
   );
 }
 
-export function TurnView(props: { turn: Turn; selectedTool: string | undefined; onSelectTool(toolCallId: string): void }) {
+export interface TurnExtras {
+  /** Spec 042: plugin titles by root package (from `me/plugins`). */
+  titles?: ReadonlyMap<string, string>;
+  onOpenSkill?: (name: string) => void;
+  /** Spec 042 AC11: the in-conversation card of a forwarded kernel permission request. */
+  renderPermission?: (step: Extract<Step, { kind: 'permission' }>) => ReactNode;
+}
+
+/** Spec 042 AC10: a prompt that starts with `/name` shows the skill name as a link to its SKILL.md. */
+function Prompt({ text, onOpenSkill }: { text: string; onOpenSkill?: (name: string) => void }) {
+  const m = /^\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(\s|$)/.exec(text);
+  if (m === null || onOpenSkill === undefined) return <>{text}</>;
+  return (
+    <>
+      <button type="button" className="gl-link-button gl-mono" data-testid="prompt-skill" onClick={() => onOpenSkill(m[1]!)}>
+        /{m[1]}
+      </button>
+      {text.slice(m[0].length - m[2]!.length)}
+    </>
+  );
+}
+
+export function TurnView(props: { turn: Turn; selectedTool: string | undefined; onSelectTool(toolCallId: string): void } & TurnExtras) {
   const { turn } = props;
   // AC6: each turn's steps can be folded; open by default.
   const [open, setOpen] = useState(true);
@@ -38,7 +115,7 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
     <div className={`gl-turn${turn.done ? '' : ' is-open'}`} data-testid="turn">
       <div className={`gl-prompt${turn.fromApproval ? ' from-approval' : ''}`}>
         {turn.fromApproval ? <Tag color="volcano">{zh.approvalResult}</Tag> : null}
-        {turn.prompt}
+        <Prompt text={turn.prompt} {...(props.onOpenSkill === undefined ? {} : { onOpenSkill: props.onOpenSkill })} />
       </div>
       {turn.thought ? (
         <Think title={zh.thinking} defaultExpanded={false}>
@@ -55,6 +132,8 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
           {turn.steps.map((step) => {
             if (step.kind === 'tool') {
               const tool = turn.tools.get(step.toolCallId)!;
+              if (tool.category === 'skill') return <InstructionsCard key={step.toolCallId} tool={tool} {...(props.onOpenSkill === undefined ? {} : { onOpenSkill: props.onOpenSkill })} />;
+              const label = sourceLabel(tool, props.titles);
               return (
                 <div
                   key={step.toolCallId}
@@ -67,6 +146,17 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
                   <span className="gl-mono">{tool.name}</span>
                   <Tag color={TOOL_COLOR[tool.status]}>{zh.tool[tool.status]}</Tag>
                   {tool.pep ? <PepTag pep={tool.pep} /> : null}
+                  {label !== undefined ? (
+                    <span className="gl-meta" data-testid="tool-source">
+                      {label}
+                    </span>
+                  ) : null}
+                  {tool.reportedBy === 'instance' ? <ReportedTag /> : null}
+                  {tool.category === 'subagent' ? (
+                    <div className="gl-meta" data-testid="subagent-note">
+                      {zh.wb.subagentNote}
+                    </div>
+                  ) : null}
                   <span className="gl-meta" data-testid="tool-times">
                     {clock(tool.startedAt)}–{clock(tool.updatedAt)} {duration(tool)}
                   </span>
@@ -82,6 +172,7 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
               );
             }
             if (step.kind === 'permission') {
+              if (step.approvalId !== undefined && props.renderPermission !== undefined) return <div key={`p-${step.at}`}>{props.renderPermission(step)}</div>;
               return (
                 <div key={`p-${step.at}`} className="gl-step">
                   <Tag color="error">{zh.permissionRejected}</Tag>

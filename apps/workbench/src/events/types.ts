@@ -35,6 +35,12 @@ export type EventType = (typeof EVENT_TYPES)[number];
 export const TERMINAL_EVENTS: ReadonlySet<string> = new Set(['session.closed', 'session.interrupted']);
 
 type ToolStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
+export interface ToolSource {
+  kind: 'builtin' | 'guling' | 'plugin' | 'workspace-skill' | 'personal-skill' | 'unknown';
+  packageName?: string;
+  title?: string;
+  candidates?: { packageName: string; title?: string }[];
+}
 type ApprovalOutcome = 'answered' | 'approved' | 'rejected' | 'expired';
 
 export interface Payloads {
@@ -43,7 +49,19 @@ export interface Payloads {
   'user.message': { text: string; origin?: 'approval' };
   'message.delta': { text: string };
   'thought.delta': { text: string };
-  'tool.call': { toolCallId: string; title: string; toolName?: string; status: ToolStatus; input?: unknown };
+  'tool.call': {
+    toolCallId: string;
+    title: string;
+    toolName?: string;
+    status: ToolStatus;
+    input?: unknown;
+    // Spec 042 AC8: display-only fields reported by (or inferred for) a personal instance.
+    category?: 'skill' | 'subagent' | 'other';
+    skillName?: string;
+    locations?: string[];
+    source?: ToolSource;
+    reportedBy?: 'instance';
+  };
   'tool.update': { toolCallId: string; status?: ToolStatus; output?: string };
   'turn.end': { stopReason: 'end_turn' | 'cancelled' | 'max_tokens' | 'refusal' | 'error' };
   'turn.failed': { message?: string };

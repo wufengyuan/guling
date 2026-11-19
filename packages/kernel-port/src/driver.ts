@@ -122,6 +122,8 @@ export interface ProfilePreparation {
   baseRows(policy: CompositionPolicy): KernelRow[];
 }
 
+export type ToolOrigin = { kind: 'builtin' } | { kind: 'mcp'; server: string } | { kind: 'other' };
+
 /** One kernel family/version. Registered only in composition roots (ADR-0004). */
 export interface KernelAdapter {
   readonly descriptor: KernelDescriptor;
@@ -133,6 +135,11 @@ export interface KernelAdapter {
   readonly nativeTools: readonly string[];
   /** Model-facing name of a tool from a mounted tool server. */
   mountedToolName(mount: string, tool: string): string;
+  /**
+   * Spec 042 (display only): whether a model-visible tool name is one of the kernel's own tools under a composition policy,
+   * a tool of a named MCP server, or anything else. Callers never compare kernel tool names themselves.
+   */
+  toolOrigin(name: string, policy: CompositionPolicy): ToolOrigin;
   /** Pure: compiles the profile into a launch plan executed by runtime-host. */
   /** The adapter's plan; per-instance secrets are added by the platform (`withInstanceSecrets`, ADR-0020). */
   plan(request: InstanceRequest): AdapterLaunchPlan;

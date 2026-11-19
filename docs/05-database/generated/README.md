@@ -37,9 +37,9 @@
 | [public.plugin_drafts](public.plugin_drafts.md)                               | 18      |                                                                                                                                           | BASE TABLE |
 | [public.plugin_runner_assignments](public.plugin_runner_assignments.md)       | 14      |                                                                                                                                           | BASE TABLE |
 | [public.runtime_host_pins](public.runtime_host_pins.md)                       | 7       |                                                                                                                                           | BASE TABLE |
-| [public.profile_preparations](public.profile_preparations.md)                 | 22      |                                                                                                                                           | BASE TABLE |
+| [public.profile_preparations](public.profile_preparations.md)                 | 23      |                                                                                                                                           | BASE TABLE |
 | [public.platform_plugin_entries](public.platform_plugin_entries.md)           | 12      |                                                                                                                                           | BASE TABLE |
-| [public.platform_plugin_versions](public.platform_plugin_versions.md)         | 42      |                                                                                                                                           | BASE TABLE |
+| [public.platform_plugin_versions](public.platform_plugin_versions.md)         | 43      |                                                                                                                                           | BASE TABLE |
 | [public.platform_archive_chunks](public.platform_archive_chunks.md)           | 3       |                                                                                                                                           | BASE TABLE |
 | [public.plugin_package_decisions](public.plugin_package_decisions.md)         | 18      |                                                                                                                                           | BASE TABLE |
 | [public.plugin_package_requests](public.plugin_package_requests.md)           | 9       |                                                                                                                                           | BASE TABLE |
@@ -48,12 +48,13 @@
 | [public.platform_revocation_requests](public.platform_revocation_requests.md) | 6       |                                                                                                                                           | BASE TABLE |
 | [public.vulndb_imports](public.vulndb_imports.md)                             | 5       |                                                                                                                                           | BASE TABLE |
 | [public.market_entries](public.market_entries.md)                             | 11      |                                                                                                                                           | BASE TABLE |
-| [public.market_versions](public.market_versions.md)                           | 39      |                                                                                                                                           | BASE TABLE |
+| [public.market_versions](public.market_versions.md)                           | 40      |                                                                                                                                           | BASE TABLE |
 | [public.market_archive_chunks](public.market_archive_chunks.md)               | 4       |                                                                                                                                           | BASE TABLE |
 | [public.tenant_revoked_archives](public.tenant_revoked_archives.md)           | 6       |                                                                                                                                           | BASE TABLE |
 | [public.platform_entry_openings](public.platform_entry_openings.md)           | 5       |                                                                                                                                           | BASE TABLE |
 | [public.platform_version_blocks](public.platform_version_blocks.md)           | 4       |                                                                                                                                           | BASE TABLE |
 | [public.plugin_installs](public.plugin_installs.md)                           | 15      |                                                                                                                                           | BASE TABLE |
+| [public.plugin_row_disables](public.plugin_row_disables.md)                   | 6       |                                                                                                                                           | BASE TABLE |
 
 ## Stored procedures and functions
 
@@ -359,6 +360,8 @@
 | public.platform_revocation_pending           | record           |                                                                                                                                                                                                                     | FUNCTION |
 | public.platform_revocation_clear             | void             | p_sha bytea, p_tenant uuid                                                                                                                                                                                          | FUNCTION |
 | public.platform_revocation_rows              | record           | p_sha bytea                                                                                                                                                                                                         | FUNCTION |
+| public.market_clear_skill_bodies             | trigger          |                                                                                                                                                                                                                     | FUNCTION |
+| public.market_skill_body                     | text             | p_sha bytea, p_name text                                                                                                                                                                                            | FUNCTION |
 
 ## Relations
 

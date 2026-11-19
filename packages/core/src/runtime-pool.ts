@@ -182,6 +182,9 @@ export interface PersonalAcquire extends PersonalKey {
   plugins?: PluginArchiveRef[];
   localTools?: boolean;
   presets?: string[];
+  /** Spec 042 AC6: the member's effective row disables (plugin rows only) and the archive of each. */
+  memberDisabledRows?: string[];
+  rowArchive?: ReadonlyMap<string, string>;
   /**
    * Spec 040 AC15: the session's personal preset file. It is sent only when the instance's composition (the running one,
    * or the one being started) holds its hash; `acquirePersonal` reports whether it did (`presetMounted`).
@@ -222,6 +225,8 @@ export function routeKeyOf(tenantId: string, kernelVersion: string, profile: Ker
 export function instanceIdOf(tenantId: string, routeKey: string): string {
   return `g${tenantId.replace(/-/g, '').slice(0, 8)}-${routeKey.slice(0, 8)}-${randomBytes(3).toString('hex')}`;
 }
+
+const workspaceUnavailable = (cause?: unknown) => new DomainError('unavailable', '工作区操作暂不可用，请稍后再试', { publicCode: 'workspace-unavailable', cause });
 
 export class RuntimePool {
   private readonly store: InstanceStore;
@@ -543,7 +548,7 @@ export class RuntimePool {
   async acquirePersonal(input: PersonalAcquire): Promise<{ instanceId: string; driver: KernelDriver; started: boolean; presetMounted: boolean; rebuilt?: { reason: string; quarantineDir: string | null } }> {
     // Spec 041 AC15: archives incompatible with the instance's kernel version leave the set before anything is hashed or
     // prepared; an undefined list is incompatible, except development fixtures (spec 040 AC20).
-    const a: PersonalAcquire = input.plugins === undefined ? input : { ...input, plugins: compatibleWith(input.plugins, input.kernelVersion, { fixturesExempt: this.personalOpts.personalAllowDevForm === true }) };
+    const a = this.normalisedAcquire(input);
     if (this.personalHosts === undefined || this.personalStore === undefined || this.personalHosts.hosts().length === 0) throw this.refuse(a.tenantId, personalUnavailable());
     const routeKey = personalRouteKey(a);
     const hash = this.personalComposition(a);
@@ -558,7 +563,10 @@ export class RuntimePool {
           await this.stop(running, 'stopped', false);
           await this.notifyFailure(a.tenantId, running.record.id);
         } else {
-          if (!running.record.compositionHash?.equals(hash)) {
+          if (running.record.compositionHash?.equals(hash) === true) {
+            // Spec 042 T013: the running composition is current again (e.g. a change was undone): a stale pending one is dropped.
+            await this.clearPending(running);
+          } else {
             // Design 2.1: never changed in place; restarted with the new composition once idle (another kernel version:
             // stopped with its data dropped and placed again, see restartPersonal).
             running.record.pendingComposition = true;
@@ -587,9 +595,31 @@ export class RuntimePool {
     });
   }
 
+  /**
+   * Spec 042 T013 (shared normalisation): the plugin set of an acquire keeps only archives compatible with its kernel
+   * version (spec 041 AC15; development fixtures exempt in the development form). Both `acquirePersonal` and
+   * `refreshPersonalComposition` hash only a normalised acquire; callers filter with `compatiblePlugins` before
+   * `assertPluginsSupported` and the row disables.
+   */
+  compatiblePlugins<T extends Pick<PluginArchiveRef, 'kernelVersions' | 'fixture'>>(set: readonly T[], kernelVersion: string): T[] {
+    return compatibleWith(set, kernelVersion, { fixturesExempt: this.personalOpts.personalAllowDevForm === true });
+  }
+
+  private normalisedAcquire(input: PersonalAcquire): PersonalAcquire {
+    return input.plugins === undefined ? input : { ...input, plugins: this.compatiblePlugins(input.plugins, input.kernelVersion) };
+  }
+
+  /** Drops a pending composition of a live personal instance (its running one is current). */
+  private async clearPending(l: Live): Promise<void> {
+    if (l.personal?.pending === undefined && l.record.pendingComposition !== true) return;
+    if (l.personal !== undefined) delete l.personal.pending;
+    l.record.pendingComposition = false;
+    await this.personalStore!.setPendingComposition(l.record.tenantId, l.record.id, false);
+  }
+
   /** Composition hash v2 (spec 040 design 3.2). */
   personalComposition(a: PersonalAcquire): Buffer {
-    return compositionHash({ kernelVersion: a.kernelVersion, profile: a.profile, capabilityPolicy: a.capabilityPolicy ?? 'baseline', plugins: (a.plugins ?? []).map((p) => ({ sha256: p.sha256, name: p.root.name, version: p.root.version })), presets: a.presets ?? [], domainOnly: a.domainOnly, executableContent: a.executableContent });
+    return compositionHash({ kernelVersion: a.kernelVersion, profile: a.profile, capabilityPolicy: a.capabilityPolicy ?? 'baseline', plugins: (a.plugins ?? []).map((p) => ({ sha256: p.sha256, name: p.root.name, version: p.root.version })), presets: a.presets ?? [], domainOnly: a.domainOnly, executableContent: a.executableContent, memberDisabledRows: a.memberDisabledRows ?? [] });
   }
 
   /** Spec 040: a personal composition or any plugin needs the preparation pipeline; the 9.1 baseline without plugins does not. */
@@ -622,6 +652,7 @@ export class RuntimePool {
     const runOnce = () => this.preparation!.run({
         tenantId: a.tenantId, instanceId, hostId, allocation: { spaceId: a.spaceId, memberId: a.memberId, purpose: a.purpose, quotaMiB }, kernelVersion: a.kernelVersion, policy: a.capabilityPolicy ?? 'baseline', set: a.plugins ?? [], localTools: a.localTools ?? true,
         compositionHash: hash, adapter, env: { ...plan.env }, profileFiles, deadline: this.clock.now().getTime() + this.prepareTimeoutMs,
+        memberDisabledRows: a.memberDisabledRows ?? [], ...(a.rowArchive === undefined ? {} : { rowArchive: a.rowArchive }),
       });
     try {
       let r;
@@ -749,7 +780,7 @@ export class RuntimePool {
     const binding = this.kernels.resolve(a.kernelVersion, 'personal');
     if (binding === undefined) throw personalUnavailable();
     const profile = this.personalProfile(a.profile);
-    const { instanceSecrets: _ignored, ...adapterPlan } = binding.adapter.plan({ instanceId, profile, composition: { policy: a.capabilityPolicy ?? 'baseline', memberDisabledRows: [] } }) as LaunchPlan;
+    const { instanceSecrets: _ignored, ...adapterPlan } = binding.adapter.plan({ instanceId, profile, composition: { policy: a.capabilityPolicy ?? 'baseline', memberDisabledRows: a.memberDisabledRows ?? [] } }) as LaunchPlan;
     const plan = withInstanceSecrets(adapterPlan, (await this.instanceSecrets?.(instanceId, profile, a.tenantId)) ?? {});
     if (plan.launchDir !== 'launch') throw new DomainError('invalid', '内核启动计划与个人宿主不兼容');
     const names = new Map(plan.files.map((f) => [`\${INSTANCE_ROOT}/${f.path}`, `\${INSTANCE_ROOT}/profile/${flat(f.path)}`]));
@@ -1125,6 +1156,33 @@ export class RuntimePool {
     }
   }
 
+  /**
+   * Spec 042 AC10: a workspace skill's SKILL.md through the host's `read-skill` (security review L7: the response shape is
+   * checked strictly). Host busy → 429 `rate-limited`; any other failure → 503 `workspace-unavailable`.
+   */
+  async personalReadSkill(tenantId: string, instanceId: string, hostId: string, cwd: string, name: string, maxBytes: number): Promise<{ found: false } | { found: true; content: string; truncated: boolean }> {
+    if (this.personalHosts?.readSkill === undefined) throw workspaceUnavailable();
+    const l = this.live.get(instanceId);
+    if (l !== undefined && (l.record.tenantId !== tenantId || l.record.instanceClass !== 'personal')) throw new DomainError('not-found', '实例不存在');
+    let raw: unknown;
+    try {
+      raw = await this.personalHosts.readSkill(hostId, instanceId, cwd, name);
+    } catch (error) {
+      if (error instanceof PersonalHostError && (error.reason === 'workspace-ops-busy' || error.code === 'conflict')) throw new DomainError('rate-limited', '工作区操作繁忙，请稍后再试', { publicCode: 'rate-limited', cause: error });
+      throw workspaceUnavailable(error);
+    }
+    const r = raw as Record<string, unknown> | null;
+    const keys = r === null || typeof r !== 'object' ? [] : Object.keys(r).toSorted();
+    if (r === null || typeof r !== 'object' || typeof r.found !== 'boolean') throw workspaceUnavailable();
+    if (!r.found) {
+      if (keys.join(',') !== 'found' && keys.join(',') !== 'found,truncated') throw workspaceUnavailable();
+      return { found: false };
+    }
+    if (keys.join(',') !== 'content,found,truncated' || typeof r.content !== 'string' || typeof r.truncated !== 'boolean' || Buffer.byteLength(r.content) > 65536) throw workspaceUnavailable();
+    const cut = Buffer.byteLength(r.content) > maxBytes;
+    return { found: true, content: cut ? Buffer.from(r.content).subarray(0, maxBytes).toString('utf8').replace(/\uFFFD$/, '') : r.content, truncated: r.truncated || cut };
+  }
+
   async personalWorkspaceExport(tenantId: string, instanceId: string, hostId: string): Promise<ReadableStream<Uint8Array>> {
     if (this.personalHosts?.workspaceExport === undefined) throw personalUnavailable();
     const l = this.live.get(instanceId);
@@ -1169,6 +1227,36 @@ export class RuntimePool {
   pinOf(host: string): { tenantId: string; instance: string } | undefined {
     const pin = this.pins.get(host);
     return pin === undefined ? undefined : { ...pin };
+  }
+
+  /**
+   * Spec 042 AC7 (REQ-SES-010 第 5 条): before a member's "立即重启", the composition is recomputed from the current plugin
+   * set (installs, disables, row disables) on top of the instance's last acquire, and becomes the pending composition when it
+   * differs from the running one — so the restart applies changes made since the last session start.
+   */
+  async refreshPersonalComposition(tenantId: string, instanceId: string, update: (a: PersonalAcquire) => Promise<PersonalAcquire>): Promise<void> {
+    const l = this.live.get(instanceId);
+    if (l === undefined || l.record.tenantId !== tenantId || l.personal?.acquire === undefined) return;
+    await this.withRouteLock(l.record.routeKey, async () => {
+      const base = l.personal!.pending?.acquire ?? l.personal!.acquire!;
+      const a = this.normalisedAcquire(await update(base));
+      const hash = this.personalComposition(a);
+      if (l.record.compositionHash?.equals(hash) === true) {
+        // The current set equals the running composition (e.g. an install undone): a stale pending one must not apply.
+        await this.clearPending(l);
+        return;
+      }
+      l.record.pendingComposition = true;
+      const { plan, ...parts } = await this.personalSpecParts(a, instanceId);
+      l.personal!.pending = { spec: { ...l.personal!.spec, ...parts, kernelVersion: a.kernelVersion, presets: [...(a.presets ?? [])] }, plan, kernelVersion: a.kernelVersion, profile: this.personalProfile(a.profile), hash, domainOnly: a.domainOnly, executableContent: a.executableContent, acquire: a };
+      await this.personalStore!.setPendingComposition(tenantId, instanceId, true);
+    });
+  }
+
+  /** Spec 042 AC8: the running composition of a live personal instance (its adapter and the acquire it started with). */
+  personalRunning(instanceId: string): { adapter: KernelAdapter; acquire: PersonalAcquire } | undefined {
+    const l = this.live.get(instanceId);
+    return l?.personal?.acquire === undefined ? undefined : { adapter: l.adapter, acquire: l.personal.acquire };
   }
 
   /** The class of a live instance's host (tool mounts and profiles are chosen per class). */

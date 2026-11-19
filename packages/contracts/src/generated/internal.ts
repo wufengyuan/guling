@@ -475,6 +475,9 @@ export interface paths {
         get?: never;
         put?: never;
         /** @description 成员立即重启本人的个人实例（规格 039 AC11）：进行中的回合被取消，以当前组合启动、保留数据；审计 `instance.restarted`（`by: member`），审计失败即 503。不是本人的实例 404。
+         *     规格 042 AC7：重启前按当前的有效插件集（安装、停用、空间禁用）、本人的行停用、本地工具开关与可执行判定重算组合（与新建会话同一归一化：
+         *     按内核版本过滤不兼容的归档、内核不支持插件即拒绝、只取生效的插件行停用）；与运行中的组合不同即以新组合重启，相同则清除过期的待生效组合。
+         *     插件集或行停用读取失败即不重启，503 `plugin-set-unavailable`；内核版本不支持插件而有效集非空 503 `plugins-unsupported`。
          *      */
         post: operations["restartMyInstance"];
         delete?: never;
@@ -934,6 +937,34 @@ export interface paths {
          *     工作区索引失败时只返回插件 skill，`partial: true`。不是个人实例的会话返回空清单。
          *      */
         get: operations["listSessionSkills"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{sessionId}/skill-content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * skill 的 SKILL.md 正文（工作台右侧"skill"面板）
+         * @description 规格 042 AC10。授权同会话读取：只对会话本人且仍能进入该空间时可见，其他人（含同空间成员与管理员）与已离开空间的本人一律 404；不是个人实例的会话 404 `skill-not-found`。
+         *     `plugin`：取自该会话所在实例**当前代**（最近一次成功准备）中该根包的归档在入库时记录的正文（单独存列，只经定义者函数读取；已净化、经敏感数据检测，命中即不记录；
+         *     已撤回或安全撤回的版本不返回）；实例没有当前代、根包不在其中或没有记录正文时 404 `skill-not-found`。
+         *     `workspace`：在工作区沙箱中以 `read-skill` 只读读取项目根下 `.agents/skills/*\/SKILL.md` 或 `.dsh/skills/*\/SKILL.md` 中前言名称为 `name` 的文件（不跟随链接）；
+         *     未找到 404 `skill-not-found`；宿主忙 429 `rate-limited`；宿主不可用 503 `workspace-unavailable`；每次读取写审计 `workspace.skill-read`，审计写入失败 503。
+         *     `personal`：409 `skill-content-unavailable`——个人 skill 位于 `DSH_HOME` / `DSH_AGENTS_HOME`，古灵只读取其前言，不读正文。
+         *     名称格式不符 400 `skill-name-invalid`；按成员限速（`plugin` 每分钟 60 次、`workspace` 每分钟 10 次），超出 429 `rate-limited`。正文 ≤ `SKILL_CONTENT_MAX_BYTES`（缺省 64 KiB），超出截断。
+         *     响应 `Cache-Control: no-store`。
+         *
+         */
+        get: operations["getSessionSkillContent"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1544,6 +1575,7 @@ export interface paths {
          * 插件市场目录
          * @description 成员可见的条目：本租户已发布的租户条目 ∪ 本租户已开放（未阻断）的平台条目，各自至少有一个 published 或 withdrawn 版本（规格 041 AC3）。
          *     `q` 匹配标题、说明与根包名；分页以不透明游标。
+         *     带 `spaceId`（调用者须能进入该空间，否则与其他空间接口相同返回 403）时每个条目另给 `installState`（规格 042 设计 3.2：按调用者在该空间的有效插件集与空间内核版本计算）。
          *
          */
         get: operations["listMarketEntries"];
@@ -1585,6 +1617,9 @@ export interface paths {
         /**
          * 本人在某空间的有效插件集
          * @description 含来源范围、被覆盖的安装、已撤回标记与 pendingRebuild（规格 041 AC16）。插件集读取出错 503 `plugin-set-unavailable`。
+         *     规格 042 增加工作台插件页所需的字段：标题与说明、状态（已生效 / 重启后生效）、调用者能否管理该安装、可更新的版本、内容类别与提示、
+         *     该版本在空间内核与本人能力策略下的插件行、本人的行停用与调用者在该空间可用的安装范围（设计 3.1）。
+         *
          */
         get: operations["getMyPlugins"];
         put?: never;
@@ -1629,14 +1664,14 @@ export interface paths {
         post?: never;
         /**
          * 卸载
-         * @description 写审计 `market.install-removed`；响应给出影响（可执行插件离开时下次启动重建）。
+         * @description 写审计 `market.install-removed`；响应给出影响（可执行插件离开时下次启动重建）。`dryRun=true` 时只返回影响预览，不卸载（规格 042）。
          */
         delete: operations["deleteMarketInstall"];
         options?: never;
         head?: never;
         /**
          * 显式更新安装的版本
-         * @description 只由该范围的安装者或同等权限者执行；同一条目的另一个可安装版本。写审计 `market.install-updated`。
+         * @description 只由该范围的安装者或同等权限者执行；同一条目的另一个可安装版本。写审计 `market.install-updated`。`dryRun=true` 时只返回影响预览（规格 042）。
          */
         patch: operations["updateMarketInstall"];
         trace?: never;
@@ -1651,8 +1686,13 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * 空间禁用或成员停用一个插件（按根包名）
+         * 空间禁用或成员停用一个插件（按根包名），或成员按行停用（规格 042）
          * @description `space`：空间负责人或租户管理员；`member`：调用者本人。写审计 `market.install-disabled`。
+         *     规格 042 AC6：带 `rowId` 时为成员本人按行停用——只能与 `scope: member` 同用（否则 400 `row-disable-member-only`），`spaceId` 必填（否则 400 `space-required`）；
+         *     `rowId` 必须属于 `packageName` 在该空间生效版本、空间内核版本与本人能力策略下的参考行且不是基础组合包的行（否则 400 `row-not-found`）；
+         *     每成员最多 `ROW_DISABLES_PER_MEMBER`（缺省 200）条（409 `row-disable-limit`）；同一（成员、根包、行）已停用时返回 200 与已有 `id`。写审计 `market.row-disabled`。
+         *     停用一个自上次重建起可执行的归档的行，下次启动时重建（`impact.rebuildOnNextStart`，ADR-0045）。`dryRun=true` 时只返回影响预览。
+         *
          */
         post: operations["createMarketDisable"];
         delete?: never;
@@ -1672,8 +1712,10 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * 撤销禁用 / 停用
-         * @description 写审计 `market.install-enabled`。
+         * 撤销禁用 / 停用 / 按行停用
+         * @description 写审计 `market.install-enabled`。规格 042：`disableId` 也可以是本人的按行停用记录（只有本人可撤销，他人 404），写审计 `market.row-enabled`；重新开启行不触发重建。
+         *     `dryRun=true` 时只返回影响预览。
+         *
          */
         delete: operations["deleteMarketDisable"];
         options?: never;
@@ -3129,6 +3171,11 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
             latestVersion: string | null;
+            /**
+             * @description 只在目录请求带 `spaceId` 时出现（规格 042 设计 3.2）；被本人或空间停用的已安装插件也为 `installed`
+             * @enum {string}
+             */
+            installState?: "install" | "installed" | "update" | "incompatible";
         };
         MarketVersionPublic: {
             versionId: components["schemas"]["Id"];
@@ -3172,6 +3219,7 @@ export interface components {
             packageName: string;
             version: string | null;
             state: components["schemas"]["MarketVersionState"];
+            /** @description 入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交） */
             rejectCode: string | null;
             installSuspended?: boolean;
             submittedBy: components["schemas"]["Id"];
@@ -3251,6 +3299,11 @@ export interface components {
             entryId: components["schemas"]["Id"];
             versionId: components["schemas"]["Id"];
         };
+        DryRunResult: {
+            impact: components["schemas"]["InstallImpact"];
+            /** @enum {boolean} */
+            dryRun: true;
+        };
         InstallImpact: {
             executable: boolean;
             rebuildOnNextStart: boolean;
@@ -3275,6 +3328,26 @@ export interface components {
                 sha256: string;
                 executable: boolean;
                 withdrawn: boolean;
+                title?: string;
+                description?: string;
+                /**
+                 * @description 本人在该空间运行中的个人实例最近一次成功准备的组合不含此归档即 `pending-restart`；没有运行中的实例为 `active`
+                 * @enum {string}
+                 */
+                status?: "active" | "pending-restart";
+                /** @description 调用者能更新与卸载这条安装（个人：本人；空间：空间负责人或租户管理员；租户：租户管理员） */
+                canManage?: boolean;
+                /** @description 同一条目中比当前新、可安装、与空间内核兼容的最新版本 */
+                latestVersionId?: string | null;
+                latestVersion?: string | null;
+                contentKinds?: ("host-code" | "mcp" | "skill" | "preset" | "browser-module" | "native")[];
+                notes?: string[];
+                /** @description 该版本在空间当前内核版本与本人能力策略下的参考行，只含插件自己插入的行 */
+                rows?: {
+                    id: string;
+                    defaultEnabled: boolean;
+                }[];
+                skills?: string[];
             }[];
             overridden: {
                 installId: string;
@@ -3282,13 +3355,49 @@ export interface components {
                 packageName: string;
                 /** @enum {string} */
                 reason?: "narrower-scope" | "not-opened" | "revoked" | "blocked" | "incompatible" | "member-installs-off";
+                entryId?: string;
+                source?: components["schemas"]["MarketSource"];
+                versionId?: string;
+                version?: string;
+                title?: string;
+                description?: string;
+                canManage?: boolean;
             }[];
             disabled: {
                 id: string;
                 scope: string;
                 packageName: string;
+                /** @description 规格 042：调用者能撤销这条停用 */
+                canManage?: boolean;
+            }[];
+            /** @description 规格 042：因本人停用或空间禁用而不在 `plugins` 中的安装（卡片"已停用（仅对我）""空间已禁用"） */
+            disabledPlugins?: {
+                installId: string;
+                /** @enum {string} */
+                scope: "member" | "space" | "tenant";
+                entryId: string;
+                source: components["schemas"]["MarketSource"];
+                versionId: string;
+                version: string;
+                packageName: string;
+                title: string;
+                description: string;
+                /** @description 调用者能撤销该停用 */
+                canManage: boolean;
+                /** @enum {string} */
+                disabledBy: "member" | "space";
+                disableId: string;
             }[];
             pendingRebuild: boolean;
+            /** @description 规格 042 AC6：本人的按行停用（成员级、跨空间，只含调用者本人的记录）；`active` 为该行属于当前空间生效版本的插件行（否则记录保留但不生效） */
+            disabledRows?: {
+                id: components["schemas"]["Id"];
+                packageName: string;
+                rowId: string;
+                active: boolean;
+            }[];
+            /** @description 规格 042 AC7：调用者在该空间可用的安装范围 */
+            installScopes?: ("member" | "space" | "tenant")[];
         };
         PackageDecisionInput: {
             /** @enum {string} */
@@ -3346,6 +3455,8 @@ export interface components {
         VersionId: components["schemas"]["Id"];
         EntryId: components["schemas"]["Id"];
         InstallId: components["schemas"]["Id"];
+        /** @description 规格 042 AC7：只接受字面值 true / false（其他值 400 `invalid`）；授权最先执行，只做与实际操作相同的授权、校验与影响计算，返回 200 `{ impact, dryRun: true }`；不写任何数据、不写审计、不发事件 */
+        DryRun: "true" | "false";
         DecisionId: components["schemas"]["Id"];
         MarketSourcePath: components["schemas"]["MarketSource"];
     };
@@ -5059,6 +5170,52 @@ export interface operations {
             404: components["responses"]["Error"];
         };
     };
+    getSessionSkillContent: {
+        parameters: {
+            query: {
+                source: "plugin" | "workspace" | "personal";
+                name: string;
+                /** @description 只有 `source=plugin`（必填）：根包名 */
+                plugin?: components["schemas"]["NpmPackageName"];
+            };
+            header?: never;
+            path: {
+                sessionId: components["schemas"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description skill 正文 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        source: "plugin" | "workspace";
+                        name: string;
+                        plugin?: string;
+                        /** @description 不可信文本；渲染方只按受限 Markdown 渲染为文本节点 */
+                        content: string;
+                        truncated: boolean;
+                        /**
+                         * @description `archive`：审核过的插件归档；`workspace`：成员工作区中的文件（可能被实例中的插件代码修改）
+                         * @enum {string}
+                         */
+                        origin: "archive" | "workspace";
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
     startBreakGlass: {
         parameters: {
             query?: never;
@@ -6175,6 +6332,8 @@ export interface operations {
     listMarketEntries: {
         parameters: {
             query?: {
+                /** @description 规格 042：计算 `installState` 的空间 */
+                spaceId?: components["schemas"]["Id"];
                 q?: string;
                 source?: components["schemas"]["MarketSource"];
                 category?: string;
@@ -6256,7 +6415,10 @@ export interface operations {
     };
     createMarketInstall: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 规格 042 AC7：只接受字面值 true / false（其他值 400 `invalid`）；授权最先执行，只做与实际操作相同的授权、校验与影响计算，返回 200 `{ impact, dryRun: true }`；不写任何数据、不写审计、不发事件 */
+                dryRun?: components["parameters"]["DryRun"];
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -6267,6 +6429,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description 只有 `dryRun=true`：影响预览（规格 042） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DryRunResult"];
+                };
+            };
             /** @description 已安装 */
             201: {
                 headers: {
@@ -6286,7 +6457,10 @@ export interface operations {
     };
     deleteMarketInstall: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 规格 042 AC7：只接受字面值 true / false（其他值 400 `invalid`）；授权最先执行，只做与实际操作相同的授权、校验与影响计算，返回 200 `{ impact, dryRun: true }`；不写任何数据、不写审计、不发事件 */
+                dryRun?: components["parameters"]["DryRun"];
+            };
             header?: never;
             path: {
                 installId: components["parameters"]["InstallId"];
@@ -6295,13 +6469,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 已卸载 */
+            /** @description 已卸载；`dryRun=true` 时为 `DryRunResult` */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
+                    "application/json": components["schemas"]["DryRunResult"] | {
                         impact: components["schemas"]["InstallImpact"];
                     };
                 };
@@ -6314,7 +6488,10 @@ export interface operations {
     };
     updateMarketInstall: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 规格 042 AC7：只接受字面值 true / false（其他值 400 `invalid`）；授权最先执行，只做与实际操作相同的授权、校验与影响计算，返回 200 `{ impact, dryRun: true }`；不写任何数据、不写审计、不发事件 */
+                dryRun?: components["parameters"]["DryRun"];
+            };
             header?: never;
             path: {
                 installId: components["parameters"]["InstallId"];
@@ -6329,13 +6506,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 已更新 */
+            /** @description 已更新；`dryRun=true` 时为 `DryRunResult` */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MarketInstallResult"];
+                    "application/json": components["schemas"]["MarketInstallResult"] | components["schemas"]["DryRunResult"];
                 };
             };
             400: components["responses"]["Error"];
@@ -6348,7 +6525,10 @@ export interface operations {
     };
     createMarketDisable: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 规格 042 AC7：只接受字面值 true / false（其他值 400 `invalid`）；授权最先执行，只做与实际操作相同的授权、校验与影响计算，返回 200 `{ impact, dryRun: true }`；不写任何数据、不写审计、不发事件 */
+                dryRun?: components["parameters"]["DryRun"];
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -6360,10 +6540,24 @@ export interface operations {
                     scope: "space" | "member";
                     spaceId?: components["schemas"]["Id"];
                     packageName: components["schemas"]["NpmPackageName"];
+                    /** @description 规格 042：按行停用的行 id（只限成员范围 `member`） */
+                    rowId?: string;
                 };
             };
         };
         responses: {
+            /** @description `dryRun=true` 时为 `DryRunResult`；按行停用且该行已停用时为已有记录 `{ id, impact }` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DryRunResult"] | {
+                        id: components["schemas"]["Id"];
+                        impact: components["schemas"]["InstallImpact"];
+                    };
+                };
+            };
             /** @description 已禁用 */
             201: {
                 headers: {
@@ -6386,7 +6580,10 @@ export interface operations {
     };
     deleteMarketDisable: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 规格 042 AC7：只接受字面值 true / false（其他值 400 `invalid`）；授权最先执行，只做与实际操作相同的授权、校验与影响计算，返回 200 `{ impact, dryRun: true }`；不写任何数据、不写审计、不发事件 */
+                dryRun?: components["parameters"]["DryRun"];
+            };
             header?: never;
             path: {
                 disableId: components["schemas"]["Id"];
@@ -6395,6 +6592,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description 只有 `dryRun=true`：影响预览（规格 042） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DryRunResult"];
+                };
+            };
             /** @description 已撤销 */
             204: {
                 headers: {

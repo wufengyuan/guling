@@ -379,6 +379,8 @@ export interface paths {
          *     每宿主同时 ≤ 2 个、每实例 ≤ 1 个（429 `workspace-ops-busy`）。失败 422 `workspace-op-failed`（附原因码）。
          *     `export` 的响应为 `application/x-tar`（上限 64 MiB：沙箱输出经启动器 IPC 传回，超出即 422 `workspace-op-failed`；拒绝链接与特殊文件），
          *     其余为 JSON（上限 1 MiB；输出超出上限一律按失败）。
+         *     `read-skill`（规格 042 AC10）：只读挂载工作区与 preset 工作目录（**不**挂载 `data/dsh-home`、`data/agents-home`），按 `index-skills` 的项目根规则读取
+         *     `.agents/skills/<name>/SKILL.md` 或 `.dsh/skills/<name>/SKILL.md`：逐段 `lstat`、`O_NOFOLLOW`、普通文件且链接数为 1、≤ 64 KiB，时限 10 s；可与运行中的实例同时执行。
          *
          */
         post: operations["runWorkspaceOp"];
@@ -572,7 +574,8 @@ export interface components {
             report: string;
         };
         /** @description `quarantine`：`{ dir, moved, gitConfigs, removedKeys, fallbackDirs }`（只有计数与隔离目录名）；
-         *     `index-skills`：`{ skills[{ name, description, source: workspace | personal }], skipped, partial }`；`reset`：`{ removed }`。
+         *     `index-skills`：`{ skills[{ name, description, source: workspace | personal }], skipped, partial }`；`reset`：`{ removed }`；
+         *     `read-skill`（规格 042）：`{ found, content?, truncated }`（`content` ≤ 64 KiB，不可信文本）。
          *      */
         WorkspaceOpResult: {
             [key: string]: unknown;
@@ -1249,9 +1252,11 @@ export interface operations {
             content: {
                 "application/json": {
                     /** @enum {string} */
-                    op: "quarantine" | "index-skills" | "export" | "reset";
-                    /** @description 只有 `index-skills`：会话初始工作目录（沙箱内的路径形式） */
+                    op: "quarantine" | "index-skills" | "export" | "reset" | "read-skill";
+                    /** @description 只有 `index-skills` 与 `read-skill`：会话初始工作目录（沙箱内的路径形式） */
                     cwd?: string;
+                    /** @description 只有 `read-skill`（必填）：skill 名 */
+                    name?: string;
                 };
             };
         };

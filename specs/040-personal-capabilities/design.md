@@ -540,7 +540,7 @@ server ──启动个人实例（组合变化时）──> runtime-dsh-pN 宿�
 | AC16 | `e2e/personal/compat.isolation.test.ts` · `REQ-PLG-001 兼容性样例集在个人实例中与单机 DSH 一致`、`REQ-PLG-001 进程内子 agent 看不到会话挂载的工具`（只在生产版本上运行，见第四轮修订） |
 | AC17 | `e2e/personal/redteam-plugins.isolation.test.ts` · `NFR-SEC-008 用例 <n> 经 <入口> …`（入口：Host 代码、`!!js`、stdio MCP、本地 bash；n = 1–6），`NFR-SEC-008 用例 8 与 8a 经 …`（三条）、`NFR-SEC-008 用例 9 经四个入口：…`、`NFR-SEC-008 用例 10 与 10a 经四个入口：…`、`NFR-SEC-008 核对沙箱中的 !!js 越界为 0`、`NFR-SEC-008 准备期间不执行组合包代码`；9.1 的用例仍在 `e2e/personal/redteam.isolation.test.ts` |
 | AC18 | `tools/stack/src/bench-personal.ts`（`pnpm bench:personal`）· 输出键 `prepareChangeP95Ms`，结果写入"实测" |
-| AC19 | `tools/stack/src/personal-checks.ts` · `packageSourceProbe`、`pluginFixturesGuard`；`tools/stack/src/smoke.ts` · `personalCompositionCheck`；`e2e/browser/kernel-permission.spec.ts` · `REQ-APR-005 成员在卡片上允许一次与拒绝` |
+| AC19 | `tools/stack/src/personal-checks.ts` · `packageSourceProbe`、`pluginFixturesGuard`；`tools/stack/src/smoke.ts` · `personalCompositionCheck`；`e2e/browser/kernel-permission.spec.ts` · `REQ-APR-005 内核权限请求以卡片出现在对话中并可允许一次或拒绝` |
 | AC20 | `apps/server/test/config.test.ts`、`apps/package-source/test/config.test.ts` · `REQ-KER-011 未显式开启或生产配置下夹具来源拒绝启用`；`apps/server/test/personal-capabilities.isolation.test.ts` · `REQ-KER-011 生产形态宿主上的实例拒绝夹具插件集`、`REQ-KER-011 放置宿主报告生产形态时拒绝非空的夹具插件集`；`tools/stack/test/plugin-fixtures.test.ts` · `NFR-SEC-008 红队夹具只在 isolation profile 中出现`；`tools/stack/test/compose-mounts.test.ts` · `REQ-KER-011 夹具插件集只在开发 compose 中显式开启` |
 
 **依赖边界**（`.dependency-cruiser.cjs`）：

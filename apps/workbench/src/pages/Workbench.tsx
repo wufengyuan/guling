@@ -1,6 +1,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Empty, Layout, Select, Space, Tabs, Tag, message } from 'antd';
+import { Badge, Button, Empty, Layout, Select, Space, Tabs, Tag, Tooltip, message } from 'antd';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { market, type SessionSkill } from '../api/market.ts';
+import { ApprovalCard } from '../components/ApprovalList.tsx';
+import { ReportedTag } from '../components/Timeline.tsx';
+import { formatRoute, parseRoute, type Route } from '../nav/route.ts';
+import { PluginDetail } from '../plugins/PluginDetail.tsx';
+import { PluginsPage, useMyPlugins } from '../plugins/PluginsPage.tsx';
+import { FilesPanel } from '../right/FilesPanel.tsx';
+import { SkillPanel } from '../right/SkillPanel.tsx';
+import { SettingsPage } from '../settings/SettingsPage.tsx';
 import { consoleAccess } from '../api/admin.ts';
 import { ApiError, api, type Me, type Session } from '../api/client.ts';
 import { ApprovalList } from '../components/ApprovalList.tsx';
@@ -31,19 +40,28 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   // Spec 017: spaces change while signed in (a grant approved, expired or revoked; a cap changed) — refetched on signals.
   const meQuery = useQuery({ queryKey: ['me'], queryFn: () => api.me(), initialData: initialMe, staleTime: 60_000 });
   const me = meQuery.data;
-  const [view, setView] = useState<'workbench' | 'console' | 'factory'>(location.hash.startsWith('#/console') ? 'console' : location.hash.startsWith('#/factory') ? 'factory' : 'workbench');
+  // Spec 042 AC1: hash routes; a reload stays on the same view.
+  const [route, setRoute] = useState<Route>(() => parseRoute(location.hash));
+  const view = route.view === 'console' ? 'console' : route.view === 'factory' ? 'factory' : 'workbench';
   const access = consoleAccess(me);
   const canManage = access.any;
-  const switchView = (v: 'workbench' | 'console' | 'factory', page?: string) => {
-    setView(v);
-    history.replaceState(null, '', v === 'console' ? `#/console${page ? `/${page}` : ''}` : v === 'factory' ? '#/factory' : '#/');
-  };
+  const go = useCallback((r: Route) => {
+    setRoute(r);
+    history.replaceState(null, '', formatRoute(r));
+  }, []);
+  const switchView = (v: 'workbench' | 'console' | 'factory', page?: string) => go(v === 'console' ? { view: 'console', ...(page ? { page } : {}) } : v === 'factory' ? { view: 'factory' } : { view: 'chat' });
+  useEffect(() => {
+    const onHash = () => setRoute(parseRoute(location.hash));
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
   const [spaceId, setSpaceId] = useState<string | undefined>(me.currentSpaceId ?? me.spaces[0]?.id);
   const [sessionId, setSessionId] = useState<string>();
   const [creating, setCreating] = useState(false);
   const [requesting, setRequesting] = useState(false);
   const [selectedTool, setSelectedTool] = useState<string>();
   const [tab, setTab] = useState('todos');
+  const [skill, setSkill] = useState<SessionSkill>();
   const now = useNow(30_000);
 
   const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.sessions });
@@ -100,13 +118,55 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
     onNewSession: () => setCreating(true),
   });
   const todoCount = (approvals.data?.length ?? 0) + grants.length + reviews.length;
+  const personal = session?.instanceClass === 'personal';
+  // Spec 042: plugin titles for tool cards, the session's skills for `/name` links, the instance for "导出工作区".
+  const mine = useMyPlugins(spaceId ?? '', personal);
+  const titles = useMemo(() => new Map((mine.data?.plugins ?? []).map((p) => [p.packageName, p.title ?? p.packageName])), [mine.data]);
+  const sessionSkills = useQuery({ queryKey: ['skills', sessionId], queryFn: () => market.skills(sessionId!), enabled: personal && sessionId !== undefined, staleTime: 30_000 });
+  const instances = useQuery({ queryKey: ['my-instances'], queryFn: market.myInstances, enabled: personal });
+  const instanceId = instances.data?.find((i) => i.instanceClass === 'personal' && i.spaceId === session?.spaceId && i.purpose === session?.purpose)?.id;
+  const openSkill = useCallback(
+    (name: string) => {
+      const found = (sessionSkills.data?.skills ?? []).find((x) => x.name === name);
+      setSkill(found ?? { name, description: '', source: 'workspace' });
+      setTab('skill');
+    },
+    [sessionSkills.data],
+  );
+  const renderPermission = (step: { approvalId?: string; toolName?: string; summary?: string; title: string }) => {
+    const a = (approvals.data ?? []).find((x) => x.id === step.approvalId);
+    const outcome = step.approvalId === undefined ? undefined : timeline.approvalOutcomes.get(step.approvalId);
+    if (a !== undefined && a.status === 'pending') return <ApprovalCard a={a} now={now} onDone={() => void approvals.refetch()} />;
+    return (
+      <div className="gl-step" data-testid="permission-result">
+        <Tag color="purple">{zh.kernelPermission.tool(step.toolName ?? step.title)}</Tag>
+        <ReportedTag />
+        <span className="gl-meta">{outcome === 'allow-once' || outcome === 'approved' ? zh.kernelPermission.allowOnce : outcome === 'expired' ? zh.approvalState.expired : outcome !== undefined ? zh.approvalState.rejected : zh.approvalState.pending}</span>
+      </div>
+    );
+  };
   const todoPanel = (
-    <Layout.Sider width={340} style={{ padding: '0 12px', overflow: 'auto', borderLeft: '1px solid var(--rule)' }}>
+    <Layout.Sider width={360} style={{ padding: '0 12px', overflow: 'auto', borderLeft: '1px solid var(--rule)' }}>
       <Tabs
         activeKey={tab}
         onChange={setTab}
         items={[
-          { key: 'evidence', label: zh.evidence, children: <EvidencePanel tool={tool} /> },
+          { key: 'skill', label: zh.wb.right.skill, children: <SkillPanel sessionId={personal ? sessionId : undefined} skill={skill} /> },
+          { key: 'evidence', label: zh.evidence, children: <EvidencePanel tool={tool} personal={personal} {...(sessionId === undefined ? {} : { sessionId })} /> },
+          {
+            key: 'files',
+            label: zh.wb.right.files,
+            children: (
+              <FilesPanel
+                files={timeline.files}
+                instanceId={instanceId}
+                onLocate={(id) => {
+                  setSelectedTool(id);
+                  setTab('evidence');
+                }}
+              />
+            ),
+          },
           {
             key: 'todos',
             label: (
@@ -257,20 +317,27 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
         </Layout>
       ) : (
         <Layout>
-          <Layout.Sider width={280} style={{ padding: 12, overflow: 'auto', borderRight: '1px solid var(--rule)' }}>
-            <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 8 }}>
-              <span className="gl-serif" style={{ color: 'var(--ink)' }}>
-                {zh.sessions}
-              </span>
-              <Button type="primary" size="small" onClick={() => setCreating(true)}>
+          <Layout.Sider width={260} style={{ padding: 12, overflow: 'auto', borderRight: '1px solid var(--rule)' }} data-testid="left-nav">
+            <Space direction="vertical" style={{ width: '100%', marginBottom: 8 }}>
+              <Button type="primary" block onClick={() => (go({ view: 'chat' }), setCreating(true))}>
                 {zh.newSession}
               </Button>
+              <Button block type={route.view === 'plugins' || route.view === 'plugin' ? 'default' : 'text'} onClick={() => go({ view: 'plugins', tab: 'installed' })} data-testid="nav-plugins">
+                {zh.wb.nav.plugins}
+              </Button>
+              <Button block type={route.view === 'settings' ? 'default' : 'text'} onClick={() => go({ view: 'settings' })} data-testid="nav-settings">
+                {zh.wb.nav.settings}
+              </Button>
             </Space>
+            <span className="gl-serif" style={{ color: 'var(--ink)' }}>
+              {zh.sessions}
+            </span>
             <SessionList
               sessions={sessions.data ?? []}
               spaceId={spaceId}
               selectedId={sessionId}
               onSelect={(id) => {
+                go({ view: 'chat' });
                 setSessionId(id);
                 setSelectedTool(undefined);
               }}
@@ -278,7 +345,13 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
             />
           </Layout.Sider>
           <Layout.Content style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-            {session ? (
+            {route.view === 'plugins' ? (
+              <PluginsPage spaceId={spaceId} tab={route.tab} onTab={(t) => go({ view: 'plugins', tab: t })} onOpen={(source, entryId) => go({ view: 'plugin', source: source as 'platform' | 'tenant', entryId })} />
+            ) : route.view === 'plugin' ? (
+              <PluginDetail source={route.source} entryId={route.entryId} spaceId={spaceId} onBack={() => go({ view: 'plugins', tab: 'installed' })} />
+            ) : route.view === 'settings' ? (
+              <SettingsPage spaceId={spaceId} />
+            ) : session ? (
               <>
                 <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--rule)', display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span className="gl-serif">{session.title ?? zh.untitled}</span>
@@ -291,6 +364,14 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
                   <Tag data-testid="session-header-purpose">
                     {zh.purposeLabel}：{zh.purpose[session.purpose]}
                   </Tag>
+                  {/* Spec 042 AC12: a domain-only session is marked for as long as it is open (persisted mark or its event; M3). */}
+                  {session.domainOnly === true || timeline.notices.some((n) => n.type === 'session.domain-only') ? (
+                    <Tooltip title={zh.wb.domainOnlyHint}>
+                      <Tag color="geekblue" data-testid="domain-only">
+                        {zh.wb.domainOnly}
+                      </Tag>
+                    </Tooltip>
+                  ) : null}
                   <span style={{ flex: 1 }} />
                   {breakGlass.actions}
                   <ConnectionBadge status={stream.status} ended={stream.ended} onReconnect={stream.reconnect} />
@@ -305,6 +386,9 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
                       setSelectedTool(id);
                       setTab('evidence');
                     }}
+                    titles={titles}
+                    renderPermission={renderPermission}
+                    {...(personal ? { onOpenSkill: openSkill } : {})}
                   />
                 </div>
               </>

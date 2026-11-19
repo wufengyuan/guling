@@ -28,6 +28,12 @@
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | tenant_revoked_archives_pkey | CREATE UNIQUE INDEX tenant_revoked_archives_pkey ON public.tenant_revoked_archives USING btree (tenant_id, archive_sha256) |
 
+## Triggers
+
+| Name                      | Definition                                                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| market_clear_skill_bodies | CREATE TRIGGER market_clear_skill_bodies AFTER INSERT ON public.tenant_revoked_archives FOR EACH ROW EXECUTE FUNCTION market_clear_skill_bodies() |
+
 ## Relations
 
 ![er](public.tenant_revoked_archives.svg)

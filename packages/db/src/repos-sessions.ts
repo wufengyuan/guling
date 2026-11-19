@@ -93,6 +93,9 @@ interface SessionRow {
   bg_id?: string | null;
   bg_expires_at?: Date | null;
   bg_used?: boolean;
+  /** Spec 042 T013 (security review M3): persisted instance class and domain-only mark, joined at read. */
+  instance_class?: 'space' | 'trial' | 'personal' | 'executor' | null;
+  domain_only?: boolean;
   preset_kind: 'published' | 'draft' | null;
   preset_revision_id: string | null;
   preset_draft_id: string | null;
@@ -126,6 +129,7 @@ const toSession = (r: SessionRow): SessionRecord => ({
   pluginDrafts: r.plugin_drafts,
   ...(r.preset_title === undefined ? {} : { presetTitle: r.preset_title ?? null, presetRevision: r.preset_revision ?? null }),
   ...(r.bg_used === undefined ? {} : { breakGlass: r.bg_id ? { id: r.bg_id, expiresAt: r.bg_expires_at! } : null, breakGlassUsed: r.bg_used === true }),
+  ...(r.domain_only === undefined ? {} : { instanceClass: r.instance_class ?? null, domainOnly: r.domain_only === true }),
 });
 /** Session columns plus its break-glass state (spec 017 AC15), for the reads that build the Session DTO. */
 const SESSION_BG_SELECT = `select ${SESSION_COLS.split(', ').map((c) => `ss.${c}`).join(', ')},
@@ -166,10 +170,13 @@ export class PgSessionStore implements SessionStore {
   private select(): string {
     return SESSION_BG_SELECT.replace(SESSION_COLS.split(', ').map((c) => `ss.${c}`).join(', '), this.cols('ss')).replace(
       '\n  from sessions ss\n',
-      `, coalesce(pr.title, pd.title) as preset_title, pr.revision as preset_revision
+      `, coalesce(pr.title, pd.title) as preset_title, pr.revision as preset_revision,
+  ki.instance_class as instance_class,
+  exists (select 1 from session_events de where de.tenant_id = ss.tenant_id and de.session_id = ss.id and de.type = 'session.domain-only') as domain_only
   from sessions ss
   left join preset_revisions pr on pr.tenant_id = ss.tenant_id and pr.id = ss.preset_revision_id
   left join preset_drafts pd on pd.tenant_id = ss.tenant_id and pd.id = ss.preset_draft_id and pd.author_id = ss.member_id
+  left join kernel_instances ki on ki.tenant_id = ss.tenant_id and ki.id = ss.instance_id
 `,
     );
   }

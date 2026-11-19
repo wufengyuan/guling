@@ -24,6 +24,7 @@ import {
   type StdioChannel,
   type StopReason,
   type ToolMount,
+  type ToolOrigin,
 } from '@guling/kernel-port';
 
 interface Mounted {
@@ -413,6 +414,13 @@ export class FakeKernelAdapter implements KernelAdapter {
     return toolName(mount, tool);
   }
 
+  /** Spec 042: the fake kernel's own tools are its native allowlist; mounted tools follow `toolName`. */
+  toolOrigin(name: string, _policy: CompositionPolicy): ToolOrigin {
+    if (this.nativeTools.includes(name)) return { kind: 'builtin' };
+    const m = /^mcp__([A-Za-z0-9_-]{1,64})__/.exec(name);
+    return m === null ? { kind: 'other' } : { kind: 'mcp', server: m[1]! };
+  }
+
   plan(request: InstanceRequest): AdapterLaunchPlan {
     // Kernel review L3: like a real adapter without the capability, a personal composition is refused.
     if (!this.capabilities.personalComposition && request.composition !== undefined && request.composition.policy !== 'baseline') throw new KernelError('invalid-profile', 'personal composition not supported');
@@ -423,7 +431,7 @@ export class FakeKernelAdapter implements KernelAdapter {
       args: [join(import.meta.dirname, 'idle-process.mjs'), ...(this.personal && request.composition !== undefined ? ['--patch', '${INSTANCE_ROOT}/patches/00-policy.json'] : [])],
       env: { HOME: '${INSTANCE_ROOT}/home' },
       // Spec 040: a personal composition's policy as a patch file (the stand-in host's verify reads it).
-      files: this.personal && request.composition !== undefined ? [{ path: 'patches/00-policy.json', content: JSON.stringify({ policy: request.composition.policy, marker: request.composition.policy === 'personal-no-local-tools' ? 'fake-local-tools-off' : 'fake-local-tools-on' }) }] : [],
+      files: this.personal && request.composition !== undefined ? [{ path: 'patches/00-policy.json', content: JSON.stringify({ policy: request.composition.policy, marker: request.composition.policy === 'personal-no-local-tools' ? 'fake-local-tools-off' : 'fake-local-tools-on', ...(request.composition.memberDisabledRows.length > 0 ? { memberDisabledRows: [...request.composition.memberDisabledRows] } : {}) }) }] : [],
       launchDir: 'launch',
       dirs: ['home', 'state'],
       stateDirs: ['state'],

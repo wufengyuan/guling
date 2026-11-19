@@ -27,6 +27,11 @@ export interface PluginArchiveRef {
 export interface EffectivePluginSetSource {
   /** Throws `plugin-set-unavailable` when the source cannot be read; never returns an empty set in place of an error. */
   resolve(tenantId: string, memberId: string, spaceId: string, purpose: Purpose): Promise<PluginArchiveRef[]>;
+  /**
+   * Spec 042 AC6 (security review M6): the member's stored row disables (member-wide). Throws `plugin-set-unavailable`
+   * when unreadable — the instance then does not start; never an empty list in place of an error.
+   */
+  rowDisables(tenantId: string, memberId: string): Promise<{ id: string; packageName: string; rowId: string }[]>;
 }
 
 export const pluginSetUnavailable = (cause?: unknown) => new DomainError('unavailable', '插件集暂不可用，请联系管理员', { publicCode: 'plugin-set-unavailable', cause });
@@ -58,6 +63,11 @@ export class FixturePluginSet implements EffectivePluginSetSource {
     this.assignmentsPath = o.assignmentsPath;
     this.manifestPath = o.manifestPath;
     this.files = o.files;
+  }
+
+  /** Fixtures have no row disables (development form). */
+  async rowDisables(): Promise<{ id: string; packageName: string; rowId: string }[]> {
+    return [];
   }
 
   private load(): { assignments: FixtureAssignment[]; manifest: FixtureManifest } {

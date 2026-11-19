@@ -19,7 +19,7 @@ import { bootstrap } from '../src/bootstrap.ts';
 import { composeServices, databaseAuditSink } from '../src/composition.ts';
 import type { ServerDeps } from '../src/context.ts';
 import { busRuntime, testKeys } from './tool-bus-stack.ts';
-import { localPersonalHosts, localTestLauncher } from './local-launcher.ts';
+import { localPersonalHosts, localTestLauncher, type StandInPreparation } from './local-launcher.ts';
 
 export const KERNEL = '1.0.0';
 const ROOT = resolve(import.meta.dirname, '../../..');
@@ -148,6 +148,8 @@ export interface MarketStack {
   formatsDigest: { value: string | undefined };
   /** Audit event types whose write fails (REQ-AUD-001). */
   failAudit: Set<string>;
+  /** Spec 042: the stand-in hosts' preparation behaviour (`readSkill`, `ops`). */
+  prep: StandInPreparation;
   req(method: string, url: string, cookie: string, payload?: unknown): Promise<Awaited<ReturnType<FastifyInstance['inject']>>>;
   upload(url: string, cookie: string, bytes: Buffer): Promise<Awaited<ReturnType<FastifyInstance['inject']>>>;
   /** Runs the intake worker until no version is waiting. */
@@ -205,7 +207,8 @@ async function buildMarketStack(label: string, o: { gatewayFormats?: boolean }, 
   const failAudit = new Set<string>();
   const rootDir = mkdtempSync(join(tmpdir(), 'guling-personal-'));
   const H = [`pm-${suffix}-1`];
-  const hosts = localPersonalHosts(rootDir, H, { baseRows: fakeBaseRows, verifyRows: () => undefined as never, skills: () => [], ops: [] });
+  const prep: StandInPreparation = { baseRows: fakeBaseRows, verifyRows: () => undefined as never, skills: () => [], ops: [] };
+  const hosts = localPersonalHosts(rootDir, H, prep);
   const composed = composeServices(
     { appUrl: config.appUrl },
     {
@@ -274,7 +277,7 @@ async function buildMarketStack(label: string, o: { gatewayFormats?: boolean }, 
     if (r.statusCode !== 201) throw new Error(`vulndb import: ${r.statusCode} ${r.body}`);
   };
   return {
-    app, deps, owner, intake, cookies, members, tenantId, tenantU, spaceId, clock, formatsDigest, failAudit, req, upload, intakeAll, vulndb,
+    app, deps, owner, intake, cookies, members, tenantId, tenantU, spaceId, clock, formatsDigest, failAudit, req, upload, intakeAll, vulndb, prep,
     close: async () => {
       if (paused) await resumeStackServer();
       intake.cleanup();

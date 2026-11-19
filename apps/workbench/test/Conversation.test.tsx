@@ -1,15 +1,15 @@
-import { render, screen } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Conversation } from '../src/components/Conversation.tsx';
 import type { SessionEvent } from '../src/events/types.ts';
-import { mockApi, session } from './helpers.tsx';
+import { renderWith, mockApi, session } from './helpers.tsx';
 
 afterEach(() => vi.unstubAllGlobals());
 let seq = 0;
 const ev = (e: Record<string, unknown>) => ({ seq: ++seq, at: '2026-11-13T00:00:00Z', ...e }) as SessionEvent;
 const S = '55555555-5555-4555-8555-555555555555';
-const view = (events: SessionEvent[], over = {}) => render(<Conversation session={session(over) as never} events={events} selectedTool={undefined} onSelectTool={() => undefined} />);
+const view = (events: SessionEvent[], over = {}) => renderWith(<Conversation session={session(over) as never} events={events} selectedTool={undefined} onSelectTool={() => undefined} />);
 
 describe('REQ-CH-001 AC5 流式对话', () => {
   it('sends a message; 429 shows the queue-full hint', async () => {

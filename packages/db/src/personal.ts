@@ -294,6 +294,7 @@ interface PrepRow {
   rebuilt: boolean;
   rebuild_reason: PreparationRecord['rebuildReason'];
   quarantine: PreparationRecord['quarantine'];
+  member_disabled_rows: string[] | null;
   started_at: Date;
   finished_at: Date | null;
   duration_ms: number | null;
@@ -301,6 +302,7 @@ interface PrepRow {
 const prepOf = (r: PrepRow): PreparationRecord => ({
   id: r.id, tenantId: r.tenant_id, instanceId: r.instance_id, generation: r.generation, attempt: r.attempt, kernelVersion: r.kernel_version, capabilityPolicy: r.capability_policy,
   compositionHash: r.composition_hash, plugins: r.plugins, outcome: r.outcome, failureCode: r.failure_code, rebuilt: r.rebuilt, rebuildReason: r.rebuild_reason, quarantine: r.quarantine,
+  memberDisabledRows: r.member_disabled_rows ?? [],
   startedAt: r.started_at, finishedAt: r.finished_at, durationMs: r.duration_ms,
 });
 
@@ -312,9 +314,9 @@ export class PgPreparationStore implements PreparationStore {
   async insert(r: Parameters<PreparationStore['insert']>[0]): Promise<void> {
     await this.db.withTenant(r.tenantId, (tx) =>
       tx.query(
-        `insert into profile_preparations (id, tenant_id, instance_id, generation, attempt, kernel_version, capability_policy, composition_hash, plugins, rebuilt, rebuild_reason, started_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-        [r.id, r.tenantId, r.instanceId, r.generation, r.attempt, r.kernelVersion, r.capabilityPolicy, r.compositionHash, JSON.stringify(r.plugins), r.rebuilt, r.rebuildReason, r.startedAt],
+        `insert into profile_preparations (id, tenant_id, instance_id, generation, attempt, kernel_version, capability_policy, composition_hash, plugins, rebuilt, rebuild_reason, started_at, member_disabled_rows)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [r.id, r.tenantId, r.instanceId, r.generation, r.attempt, r.kernelVersion, r.capabilityPolicy, r.compositionHash, JSON.stringify(r.plugins), r.rebuilt, r.rebuildReason, r.startedAt, r.memberDisabledRows ?? []],
       ),
     );
   }

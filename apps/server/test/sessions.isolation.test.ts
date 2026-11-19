@@ -99,7 +99,7 @@ describe('REQ-SES-004 / REQ-SES-007 会话（真实数据库 + 假内核）', ()
     const created = await app.inject({ method: 'POST', url: '/api/sessions', headers: { cookie }, payload: { spaceId, purpose: 'clinical' } });
     expect(created.statusCode).toBe(201);
     const session = created.json();
-    expect(Object.keys(session).toSorted()).toEqual(['breakGlass', 'breakGlassUsed', 'createdAt', 'expiresAt', 'id', 'preset', 'presetRevision', 'presetTitle', 'purpose', 'spaceId', 'status', 'title', 'trial']);
+    expect(Object.keys(session).toSorted()).toEqual(['breakGlass', 'breakGlassUsed', 'createdAt', 'domainOnly', 'expiresAt', 'id', 'instanceClass', 'preset', 'presetRevision', 'presetTitle', 'purpose', 'spaceId', 'status', 'title', 'trial']);
     expect([session.breakGlass, session.breakGlassUsed]).toEqual([null, false]);
     const before = tools.calls.length;
     expect((await app.inject({ method: 'POST', url: `/api/sessions/${session.id}/messages`, headers: { cookie }, payload: { text: '[[call:mcp__guling__whoami {}]]' } })).statusCode).toBe(202);

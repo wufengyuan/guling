@@ -155,6 +155,23 @@ describe('REQ-EGR-005 可执行内容（规格 040 AC13）', () => {
     }
   });
 
+  it('REQ-EGR-005 实例停止后会话仍标为个人实例与只限域内（规格 042 安全审查 M3）', async () => {
+    const r = await create('a', 'research');
+    expect(r.statusCode, r.body).toBe(201);
+    const id = r.json().id as string;
+    const inst = (await mine('a', 'research'))!;
+    expect(inst.domainOnly).toBe(true);
+    await stop(inst.id);
+    // The labels come from the persisted instance row and the session's own event, not from the (stopped) instance.
+    const got = await s.req('GET', `/api/sessions/${id}`, s.cookies.a!);
+    expect(got.statusCode, got.body).toBe(200);
+    expect(got.json()).toMatchObject({ instanceClass: 'personal', domainOnly: true });
+    const listed = ((await s.req('GET', '/api/sessions', s.cookies.a!)).json() as { id: string; instanceClass: string | null; domainOnly: boolean }[]).find((x) => x.id === id);
+    expect(listed).toMatchObject({ instanceClass: 'personal', domainOnly: true });
+    // Restored for the following tests: the next session starts the instance again.
+    expect((await create('a', 'research')).statusCode).toBe(201);
+  });
+
   it('REQ-EGR-005 插件集来源出错即不启动并返回 503', async () => {
     s.breakAssignments();
     try {

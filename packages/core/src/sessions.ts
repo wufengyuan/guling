@@ -1,4 +1,5 @@
 // Session proxy (spec 003 AC4–AC7): ownership, per-session queue, credentials, kernel event persistence.
+import { createHash } from 'node:crypto';
 import type { HarnessEvent, KernelDriver, KernelPermissionRequest, KernelProfile, ToolMount } from '@guling/kernel-port';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { authorize, holdsPresetAuthor, type Principal } from './authz.ts';
@@ -9,7 +10,7 @@ import { DomainError } from './errors.ts';
 import { EVENT_PAYLOAD_LIMIT } from './envelope/columns.ts';
 import { assertPresetSupported } from './presets/capabilities.ts';
 import type { PresetRoutes, PresetSessionPlan, PresetSessionResolver } from './presets/types.ts';
-import type { KernelRegistry, RuntimePool } from './runtime-pool.ts';
+import type { KernelRegistry, PersonalAcquire, RuntimePool } from './runtime-pool.ts';
 import type { PluginDraftBinding, PluginSessionResolver } from './plugins/types.ts';
 import type { TenancyService } from './tenancy.ts';
 import { sensitiveFindings, type WorkspaceService } from './workspace.ts';
@@ -17,6 +18,8 @@ import type { HostInstructionFs } from './host-instruction-fs.ts';
 import type { ExecutableContentSource, InstructionFile } from './personal-instances.ts';
 import type { EffectivePluginSetSource } from './dsh-plugins/effective-set.ts';
 import { assertPluginsSupported, compositionPolicyFor } from './dsh-plugins/preparation.ts';
+import { memberDisabledRows } from './market/effective.ts';
+import { toolSource, type ToolSource } from './workbench/tool-source.ts';
 
 /** Spec 039 design 9: interactive sessions on personal instances. */
 export interface PersonalSessionConfig {
@@ -41,10 +44,23 @@ export interface PersonalSessionConfig {
   turnRetryMs?: number;
   /** The sandbox's loopback forwarder to the data plane: `http://127.0.0.1:18081/mcp`. */
   toolBusUrl: string;
+  /** Spec 042 AC10: archives of an instance's current generation (its last successful preparation), undefined: none. */
+  currentArchives?(tenantId: string, instanceId: string): Promise<{ sha256: string; name: string }[] | undefined>;
+  /** Spec 042 AC10: `market_skill_body` (visibility, opening, block, state and revocation checked in the database). */
+  skillBody?(tenantId: string, sha256: string, name: string): Promise<string | null>;
 }
+
+/** Spec 042 AC10: skill names as listed (the only form a skill name is accepted in). */
+const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
+export const SKILL_CONTENT_MAX_BYTES = 65536;
+const skillNotFound = () => new DomainError('not-found', 'skill 不存在或没有记录内容', { publicCode: 'skill-not-found' });
 
 export type Purpose = 'clinical' | 'qc_audit' | 'research';
 export type SessionStatus = 'starting' | 'active' | 'interrupted' | 'closed';
+
+/** Spec 042 (kernel review L5): the name of Guling's own tool mount; tool sources recognise it by the same constant. */
+export const GULING_MOUNT = 'guling';
 
 export interface SessionRecord {
   id: string;
@@ -63,6 +79,12 @@ export interface SessionRecord {
   breakGlass?: { id: string; expiresAt: Date } | null;
   /** The session ever used break-glass access. */
   breakGlassUsed?: boolean;
+  /**
+   * Spec 042 T013 (security review M3), filled by stores that know it: the class of the session's instance (persisted
+   * instance row) and whether a `session.domain-only` event was recorded. Neither depends on the instance being live.
+   */
+  instanceClass?: 'space' | 'trial' | 'personal' | 'executor' | null;
+  domainOnly?: boolean;
   /** Spec 036 snapshot (immutable after insert): null for default sessions. */
   presetKind?: 'published' | 'draft' | null;
   presetRevisionId?: string | null;
@@ -510,7 +532,7 @@ export class SessionService {
     // Spec 039 design 9: a personal instance reaches the data plane only through its sandbox's loopback forwarder.
     const base = instanceClass === 'nonprod' ? this.config.toolBusUrlNonprod : instanceClass === 'personal' ? personal?.toolBusUrl : this.config.toolBusUrl;
     // The data plane's tool bus (spec 010): `${TOOL_BUS_URL}/i/<instance>`; the instance id is ours, never the model's.
-    return base ? [{ name: 'guling', url: `${base.replace(/\/+$/, '')}/i/${instanceId}`, headers }] : [];
+    return base ? [{ name: GULING_MOUNT, url: `${base.replace(/\/+$/, '')}/i/${instanceId}`, headers }] : [];
   }
 
   /**
@@ -571,6 +593,8 @@ export class SessionService {
     // An allowed native request is audited by KernelPermissionService (`kernel.permission-decided`); only refusals here.
     if (event.type === 'permission.requested' && event.decision !== 'allowed') await this.auditPermission(target, event.decision);
     const { type, sessionId: kernelSessionId, ...payload } = event;
+    // Spec 042 AC8: a personal instance's tool calls carry the inferred source and are marked as reported by the instance.
+    if (event.type === 'tool.call' && this.pool.instanceClassOf(instanceId) === 'personal') Object.assign(payload, { reportedBy: 'instance', source: this.sourceOf(instanceId, target.sessionId, event) });
     await this.events.append(target.tenantId, target.sessionId, type, payload as Record<string, unknown>).catch((error: unknown) => this.eventLost(target, { instanceId, kernelSessionId }, type, error));
   }
 
@@ -766,25 +790,41 @@ export class SessionService {
 
   /** Spec 039 design 2 / 8: the domain-only flag (patient data ∧ executable content), then the personal pool. */
   private async acquirePersonal(cfg: PersonalSessionConfig, p: Principal, spaceId: string, purpose: Purpose, kernelVersion: string, profile: KernelProfile, files: InstructionFile[], presets?: string[], presetFile?: { hash32: string; file: InstructionFile }) {
+    const c = await this.personalCompositionInputs(cfg, p.tenantId, p.memberId, spaceId, purpose, kernelVersion);
+    const acquired = await this.pool.acquirePersonal({ tenantId: p.tenantId, memberId: p.memberId, spaceId, purpose, kernelVersion, profile, files, ...c, ...(presets !== undefined ? { presets } : {}), ...(presetFile !== undefined ? { presetFile } : {}) });
+    this.attachPermissionHandler(cfg, acquired.instanceId, acquired.driver, kernelVersion);
+    return acquired;
+  }
+
+  /**
+   * Spec 039 design 2 / 8, spec 040 AC1 / AC2 / AC13, spec 041 AC15, spec 042 AC6 — the one normalisation of a personal
+   * composition, shared by a session start and a member's "立即重启" (T013): domain-only flag (patient data ∧ executable
+   * content), local tools and composition policy, the effective set filtered to the kernel version (`compatibleWith`),
+   * `assertPluginsSupported` on that filtered set, then the row disables in effect. The pool hashes the result.
+   */
+  private async personalCompositionInputs(cfg: PersonalSessionConfig, tenantId: string, memberId: string, spaceId: string, purpose: Purpose, kernelVersion: string): Promise<Pick<PersonalAcquire, 'domainOnly' | 'executableContent' | 'capabilityPolicy' | 'plugins' | 'localTools' | 'memberDisabledRows' | 'rowArchive'>> {
     let executableContent = true;
     try {
-      executableContent = await cfg.executable.executable(p.tenantId, p.memberId, spaceId, purpose);
+      executableContent = await cfg.executable.executable(tenantId, memberId, spaceId, purpose);
     } catch {
       executableContent = true;
     }
     let involved = true;
-    if (executableContent) involved = (await cfg.involvesPatientData?.(p.tenantId, spaceId).catch(() => true)) ?? true;
+    if (executableContent) involved = (await cfg.involvesPatientData?.(tenantId, spaceId).catch(() => true)) ?? true;
     const domainOnly = executableContent && involved;
-    // Spec 040 AC1 / AC2 / AC13: composition policy from the kernel's capabilities and the space switch, the effective set
-    // (a source error refuses the session, never an empty set).
     const adapter = this.kernels.resolve(kernelVersion, 'personal')?.adapter ?? this.kernels.resolve(kernelVersion)?.adapter;
-    const localTools = (await cfg.localTools?.(p.tenantId, spaceId)) ?? true;
-    const plugins = (await cfg.plugins?.resolve(p.tenantId, p.memberId, spaceId, purpose)) ?? [];
+    const localTools = (await cfg.localTools?.(tenantId, spaceId)) ?? true;
+    // A source error refuses (never an empty set); incompatible archives leave before the support check and the rows.
+    const plugins = this.pool.compatiblePlugins((await cfg.plugins?.resolve(tenantId, memberId, spaceId, purpose)) ?? [], kernelVersion);
     if (adapter !== undefined) assertPluginsSupported(adapter.capabilities, plugins);
     const capabilityPolicy = adapter === undefined ? 'baseline' : compositionPolicyFor(adapter.capabilities, localTools);
-    const acquired = await this.pool.acquirePersonal({ tenantId: p.tenantId, memberId: p.memberId, spaceId, purpose, kernelVersion, profile, domainOnly, executableContent, files, capabilityPolicy, plugins, localTools, ...(presets !== undefined ? { presets } : {}), ...(presetFile !== undefined ? { presetFile } : {}) });
-    this.attachPermissionHandler(cfg, acquired.instanceId, acquired.driver, kernelVersion);
-    return acquired;
+    let rows: { rows: string[]; rowArchive: Map<string, string> } = { rows: [], rowArchive: new Map() };
+    if (cfg.plugins !== undefined && plugins.length > 0 && capabilityPolicy !== 'baseline' && adapter?.profilePreparation !== undefined) {
+      const stored = await cfg.plugins.rowDisables(tenantId, memberId);
+      const base = new Set(adapter.profilePreparation.baseRows(capabilityPolicy).map((r) => r.id));
+      rows = memberDisabledRows(plugins, stored, kernelVersion, capabilityPolicy, base);
+    }
+    return { domainOnly, executableContent, capabilityPolicy, plugins, localTools, ...(rows.rows.length > 0 ? { memberDisabledRows: rows.rows, rowArchive: rows.rowArchive } : {}) };
   }
 
   /** Spec 040 AC10: native permission requests of a personal instance go to the session's member (once per driver). */
@@ -804,6 +844,8 @@ export class SessionService {
     });
   }
 
+  /** The skill-list cache key each session last used (tool sources read that session's own list). Bounded. */
+  private readonly sessionSkillKeys = new Map<string, string>();
   private readonly skillCache = new Map<string, { at: number; value: { skills: { name: string; description: string; source: 'plugin' | 'workspace' | 'personal'; plugin?: string }[]; partial: boolean } }>();
 
   /**
@@ -811,6 +853,123 @@ export class SessionService {
    * Plugin skills from the archives' reference metadata (never the profile); workspace and personal skills from the
    * read-only index in the workspace sandbox. Cleaned and truncated; cached per instance for SKILL_INDEX_CACHE_S.
    */
+  /**
+   * Spec 042 AC12: the session's instance class and domain-only flag for the workbench (Session.instanceClass /
+   * domainOnly). Persisted first (security review M3): the instance row's class and the session's own `session.domain-only`
+   * event, so the labels survive a stopped instance; the live instance only fills in for stores that do not join them.
+   */
+  instanceView(s: Pick<SessionRecord, 'tenantId' | 'instanceId' | 'instanceClass' | 'domainOnly'>): { instanceClass: 'space' | 'trial' | 'personal' | null; domainOnly: boolean } {
+    let instanceClass: 'space' | 'trial' | 'personal' | null;
+    if (s.instanceClass !== undefined) {
+      instanceClass = s.instanceClass === 'personal' || s.instanceClass === 'trial' || s.instanceClass === 'space' ? s.instanceClass : null;
+    } else {
+      const c = this.pool.instanceClassOf(s.instanceId);
+      instanceClass = c === 'personal' ? 'personal' : c === 'nonprod' ? 'trial' : c === 'production' ? 'space' : null;
+    }
+    const domainOnly = instanceClass === 'personal' && (s.domainOnly ?? this.pool.personalLive(s.tenantId).find((r) => r.id === s.instanceId)?.domainOnly === true);
+    return { instanceClass, domainOnly };
+  }
+
+  /** Spec 042 AC8 (design 3.4): display-only source of a tool call, from the running composition; never throws. */
+  private sourceOf(instanceId: string, sessionId: string, call: { title: string; toolName?: string; category?: 'skill' | 'subagent' | 'other'; skillName?: string }): ToolSource {
+    try {
+      const running = this.pool.personalRunning(instanceId);
+      if (running === undefined) return { kind: 'unknown' };
+      const plugins = running.acquire.plugins ?? [];
+      // Kernel review L5: only the session's OWN skill list (its cache key: instance start and preset), never another
+      // session's on the same instance; without one, the archives' reference metadata.
+      const key = this.sessionSkillKeys.get(sessionId);
+      const skills: { name: string; source: 'plugin' | 'workspace' | 'personal'; plugin?: string }[] =
+        (key !== undefined && key.startsWith(`${instanceId}\u0000${this.pool.readySinceOf(instanceId) ?? 0}\u0000`) ? this.skillCache.get(key)?.value.skills : undefined) ??
+        plugins.flatMap((r) => r.skills.map((s) => ({ name: s.name, source: 'plugin' as const, plugin: r.root.name })));
+      return toolSource(call, {
+        origin: running.adapter.toolOrigin(call.toolName ?? call.title, running.acquire.capabilityPolicy ?? 'baseline'),
+        gulingMounts: [GULING_MOUNT],
+        skills,
+        archives: plugins.map((r) => ({ packageName: r.root.name, contentKinds: r.executableStatic ? ['host-code'] : [] })),
+      });
+    } catch {
+      return { kind: 'unknown' };
+    }
+  }
+
+  /** Spec 042 AC10 (security review M2): per-member limits per minute, plugin 60 and workspace 10. */
+  private readonly skillReads = new Map<string, number[]>();
+  private readonly skillContentCache = new Map<string, { at: number; value: { found: false } | { found: true; content: string; truncated: boolean } }>();
+  private skillRate(memberId: string, source: 'plugin' | 'workspace', limits: { plugin: number; workspace: number }): void {
+    const now = this.clock.now().getTime();
+    const key = `${memberId}\u0000${source}`;
+    const recent = (this.skillReads.get(key) ?? []).filter((t) => now - t < 60_000);
+    if (recent.length >= limits[source]) throw new DomainError('rate-limited', '读取 skill 内容过于频繁，请稍后再试', { publicCode: 'rate-limited' });
+    recent.push(now);
+    this.skillReads.set(key, recent);
+    if (this.skillReads.size > 10_000) this.skillReads.delete(this.skillReads.keys().next().value!);
+  }
+
+  /**
+   * Spec 042 AC10: a skill's SKILL.md for the workbench's right panel. Authorised like reading the session (owner and still
+   * able to enter the space, security review M1). Plugin skills come from the reviewed archive of the instance's current
+   * generation (database definer function); workspace skills through `read-skill` in the workspace sandbox (audited);
+   * personal skills are never read (CLAUDE.md exception: front matter only).
+   */
+  async skillContent(
+    p: Principal,
+    sessionId: string,
+    q: { source: 'plugin' | 'workspace' | 'personal'; name: string; plugin?: string },
+    opts: { maxBytes?: number; cacheMs?: number; limits?: { plugin: number; workspace: number }; hostOf?: (tenantId: string, instanceId: string) => Promise<string | undefined> } = {},
+  ): Promise<{ source: 'plugin' | 'workspace'; name: string; plugin?: string; content: string; truncated: boolean; origin: 'archive' | 'workspace' }> {
+    // Security review M1: owner and still able to enter the space; a member who left it sees 404 like anyone else.
+    const s = await this.get(p, sessionId).catch((error: unknown) => {
+      throw error instanceof DomainError && error.code === 'forbidden' ? new DomainError('not-found', '会话不存在') : error;
+    });
+    if (!SKILL_NAME_RE.test(q.name)) throw new DomainError('invalid', 'skill 名称无效', { publicCode: 'skill-name-invalid' });
+    const cfg = this.config.personal;
+    if (typeof cfg !== 'object' || this.pool.instanceClassOf(s.instanceId) !== 'personal') throw skillNotFound();
+    if (q.source === 'personal') throw new DomainError('conflict', '个人 skill 的内容保存在你的个人实例中，古灵不读取', { publicCode: 'skill-content-unavailable' });
+    const max = Math.min(opts.maxBytes ?? SKILL_CONTENT_MAX_BYTES, SKILL_CONTENT_MAX_BYTES);
+    const limits = opts.limits ?? { plugin: 60, workspace: 10 };
+    const cut = (text: string) => (Buffer.byteLength(text) > max ? { content: Buffer.from(text).subarray(0, max).toString('utf8').replace(/\uFFFD$/, ''), truncated: true } : { content: text, truncated: false });
+    if (q.source === 'plugin') {
+      if (q.plugin === undefined || !PACKAGE_NAME_RE.test(q.plugin)) throw new DomainError('invalid', '请指定插件', { publicCode: 'skill-name-invalid' });
+      this.skillRate(p.memberId, 'plugin', limits);
+      const archives = await cfg.currentArchives?.(s.tenantId, s.instanceId);
+      const a = archives?.find((x) => x.name === q.plugin);
+      if (a === undefined || cfg.skillBody === undefined) throw skillNotFound();
+      const body = await cfg.skillBody(s.tenantId, a.sha256, q.name);
+      if (body === null) throw skillNotFound();
+      return { source: 'plugin', name: q.name, plugin: q.plugin, ...cut(body), origin: 'archive' };
+    }
+    this.skillRate(p.memberId, 'workspace', limits);
+    const cwd = s.presetHash ? `/presets/${s.presetHash.toString('hex').slice(0, 32)}` : `/data/ws/${s.tenantId}/${s.spaceId}/${s.memberId}/${s.purpose}`;
+    const key = `${s.instanceId}\u0000${this.pool.readySinceOf(s.instanceId) ?? 0}\u0000${cwd}\u0000${q.name}`;
+    const hit = this.skillContentCache.get(key);
+    let value = hit !== undefined && this.clock.now().getTime() - hit.at < (opts.cacheMs ?? 30_000) ? hit.value : undefined;
+    if (value === undefined) {
+      const host = (await opts.hostOf?.(s.tenantId, s.instanceId)) ?? this.pool.personalLive(s.tenantId).find((r) => r.id === s.instanceId)?.hostId ?? undefined;
+      const nameSha256 = createHash('sha256').update(q.name).digest('hex');
+      const record = (result: string, bytes: number) =>
+        this.audit.record({ type: 'workspace.skill-read', tenantId: s.tenantId, actor: p.memberId, target: s.id, after: { memberId: p.memberId, sessionId: s.id, nameSha256, bytes, result } });
+      try {
+        if (host === undefined) throw new DomainError('unavailable', '工作区操作暂不可用，请稍后再试', { publicCode: 'workspace-unavailable' });
+        value = await this.pool.personalReadSkill(s.tenantId, s.instanceId, host, cwd, q.name, max);
+      } catch (error) {
+        const result = error instanceof DomainError && error.publicCode === 'rate-limited' ? 'busy' : 'failed';
+        // Fail closed: an unrecorded read is refused like a failed one.
+        await Promise.resolve(record(result, 0)).catch(() => undefined);
+        throw error;
+      }
+      try {
+        await record(value.found ? 'ok' : 'not-found', value.found ? Buffer.byteLength(value.content) : 0);
+      } catch (error) {
+        throw new DomainError('unavailable', '审计暂不可用，请稍后再试', { publicCode: 'audit-unavailable', cause: error });
+      }
+      this.skillContentCache.set(key, { at: this.clock.now().getTime(), value });
+      if (this.skillContentCache.size > 2_000) this.skillContentCache.delete(this.skillContentCache.keys().next().value!);
+    }
+    if (!value.found) throw skillNotFound();
+    return { source: 'workspace', name: q.name, content: value.content, truncated: value.truncated, origin: 'workspace' };
+  }
+
   async skills(p: Principal, sessionId: string, opts: { cacheMs?: number; hostOf?: (tenantId: string, instanceId: string) => Promise<string | undefined> } = {}): Promise<{ skills: { name: string; description: string; source: 'plugin' | 'workspace' | 'personal'; plugin?: string }[]; partial: boolean }> {
     const s = await this.get(p, sessionId);
     const cfg = this.config.personal;
@@ -818,6 +977,9 @@ export class SessionService {
     // Per instance START: a restart (and a rebuild, which clears the homes and quarantines project configuration) never
     // serves the previous start's list.
     const key = `${s.instanceId}\u0000${this.pool.readySinceOf(s.instanceId) ?? 0}\u0000${s.presetHash?.toString('hex') ?? s.purpose}`;
+    this.sessionSkillKeys.delete(s.id);
+    this.sessionSkillKeys.set(s.id, key);
+    if (this.sessionSkillKeys.size > 10_000) this.sessionSkillKeys.delete(this.sessionSkillKeys.keys().next().value!);
     const hit = this.skillCache.get(key);
     if (hit && this.clock.now().getTime() - hit.at < (opts.cacheMs ?? 30_000)) return hit.value;
     const out: { name: string; description: string; source: 'plugin' | 'workspace' | 'personal'; plugin?: string }[] = [];
@@ -1135,6 +1297,15 @@ export class SessionService {
       await this.audit.record({ type: 'instance.restarted', tenantId: p.tenantId, actor: p.memberId, target: instanceId, after: { instanceId, class: 'personal', purpose: own.personal?.purpose, compositionHash: own.compositionHash?.toString('hex').slice(0, 12), domainOnly: own.domainOnly === true, hostId: own.hostId, by } });
     } catch {
       throw new DomainError('unavailable', '审计暂不可用，实例未重启');
+    }
+    // Spec 042 AC7: a member's restart applies plugin changes made since the last session start (installs, disables,
+    // row disables). Reading the plugin set fails closed (no restart with a guessed composition).
+    const cfg = this.config.personal;
+    if (by === 'member' && typeof cfg === 'object' && cfg.plugins !== undefined) {
+      await this.pool.refreshPersonalComposition(p.tenantId, instanceId, async (a) => {
+        const { memberDisabledRows: _old, rowArchive: _oldMap, ...rest } = a;
+        return { ...rest, ...(await this.personalCompositionInputs(cfg, a.tenantId, a.memberId, a.spaceId, a.purpose, a.kernelVersion)) };
+      });
     }
     await this.pool.restartPersonal(p.tenantId, instanceId, by);
   }

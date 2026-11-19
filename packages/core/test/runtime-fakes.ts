@@ -106,6 +106,9 @@ export class HangableAdapter implements KernelAdapter {
   mountedToolName(m: string, t: string) {
     return this.inner.mountedToolName(m, t);
   }
+  toolOrigin(name: string, policy: Parameters<KernelAdapter['toolOrigin']>[1]) {
+    return this.inner.toolOrigin(name, policy);
+  }
   /** Pool tests of personal compositions: plan them like a baseline one (the fake has no personal layer). */
   acceptPersonal = false;
   plan(r: Parameters<KernelAdapter['plan']>[0]) {

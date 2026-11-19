@@ -43,11 +43,16 @@ export default async function globalSetup(): Promise<void> {
     return { id: m.id, login, password, displayName };
   };
   const admin = await account('e2e-admin', '端到端管理员', ['tenant_admin']);
+  // Spec 042: a second tenant admin reviews the workbench suite's market version (a reviewer is never the submitter).
+  const admin2 = await account('e2e-admin2', '端到端审核人', ['tenant_admin']);
   const doctor = await account('e2e-doctor', '端到端医生', []);
   const auditor = await account('e2e-auditor', '端到端审计员', ['auditor']);
+  // Spec 042: the workbench suite's own member — its plugin installs and restarts never touch the doctor's instances.
+  const wbuser = await account('e2e-wb', '端到端插件用户', []);
   const spaceName = '端到端内科';
   const space = (await api('POST', '/api/admin/spaces', root, { name: spaceName })).json as { id: string };
   await api('PUT', `/api/admin/spaces/${space.id}/members/${doctor.id}`, root, { roles: ['member'] });
+  await api('PUT', `/api/admin/spaces/${space.id}/members/${wbuser.id}`, root, { roles: ['member'] });
 
   const fixture: Fixture = {
     tenantCode,
@@ -55,6 +60,9 @@ export default async function globalSetup(): Promise<void> {
     admin: { login: admin.login, password: admin.password, displayName: admin.displayName },
     doctor: { login: doctor.login, password: doctor.password, displayName: doctor.displayName },
     auditor: { login: auditor.login, password: auditor.password, displayName: auditor.displayName },
+    admin2: { login: admin2.login, password: admin2.password, displayName: admin2.displayName, id: admin2.id },
+    root: { login: 'root', password: rootPassword, displayName: 'root' },
+    wbuser: { login: wbuser.login, password: wbuser.password, displayName: wbuser.displayName },
   };
   mkdirSync(dirname(FIXTURE_FILE), { recursive: true });
   writeFileSync(FIXTURE_FILE, JSON.stringify(fixture, null, 2), { mode: 0o600 });

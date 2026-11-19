@@ -1,3 +1,5 @@
+import { TOOL_TITLE_MAX } from '@guling/kernel-port';
+
 const SENSITIVE_KEY = /^(headers|authorization|cookie|set-cookie|x-guling-.*|api[-_]?key)$/i;
 const CREDENTIAL_VALUE = /gls_[A-Za-z0-9_-]{16,}/g;
 
@@ -16,4 +18,13 @@ export function redact(value: unknown, depth = 0): unknown {
 
 export function redactText(text: string): string {
   return text.replace(CREDENTIAL_VALUE, '[REDACTED]');
+}
+
+// Bidi controls and zero-width characters are display hazards in reported names and paths (spec 042 security review).
+// oxlint-disable-next-line no-control-regex
+const UNSAFE_DISPLAY_CHARS = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+
+/** A kernel-reported display string (tool title, tool name, path): control / bidi / zero-width stripped, redacted, capped. */
+export function displayText(value: unknown, max = TOOL_TITLE_MAX): string {
+  return typeof value === 'string' ? redactText(value.replace(UNSAFE_DISPLAY_CHARS, '')).slice(0, max) : '';
 }

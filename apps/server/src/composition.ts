@@ -45,6 +45,7 @@ import {
   PluginSetExecutable,
   PreparationPipeline,
   localToolsOf,
+  compositionPolicyFor,
   needsRebuild,
   type EffectivePluginSetSource,
   PERSONAL_WORKSPACE_ROOT,
@@ -119,6 +120,7 @@ import {
   PgIntakeRepository,
   PgRevocationRepository,
   PgInstallRepository,
+  PgRowDisableRepository,
   PgMarketAdmission,
 } from '@guling/db';
 import { FileDekWrapper, FileTenantHmac } from '@guling/secrets';
@@ -287,6 +289,7 @@ export interface PersonalRuntime {
   prepareTimeoutMs?: number;
   kernelPermissionTimeoutS?: number;
   skillIndexCacheS?: number;
+  skillContentMaxBytes?: number;
   pluginFixtures?: { assignmentsPath: string; manifestPath: string };
 }
 
@@ -451,6 +454,10 @@ export function auditKeyringFor(runtime: Pick<RuntimeConfig, 'audit' | 'serverSi
   );
 }
 
+// Spec 042 AC7: `dryRun` is the literal "true" (schema: string enum), never a coerced value.
+const dry = (c: { query: Record<string, unknown> }) => c.query.dryRun === 'true';
+const preview = (impact: unknown) => ({ status: 200, body: { impact, dryRun: true } });
+
 export function composeServices(
   config: DbConfig,
   runtime: RuntimeConfig,
@@ -491,6 +498,7 @@ export function composeServices(
   // Spec 041 AC15: the install table is the effective plugin set; fixtures only in the development form (union).
   const marketRepo = new PgTenantMarketRepository(db);
   const marketClock = runtime.market?.clock ?? { now: () => new Date() };
+  const rowDisables = new PgRowDisableRepository(db);
   const installs = new InstallService({
     repo: new PgInstallRepository(db),
     market: marketRepo,
@@ -499,8 +507,23 @@ export function composeServices(
     allowMemberInstalls: async (tenantId, spaceId) => memberInstallsOf((await spaceConfigsForPlugins.read(tenantId, spaceId))?.raw ?? {}),
     tenantKernels: async (tenantId) => [...new Set((await tenancy.spacesOf(tenantId)).filter((s) => s.status === 'active').map((s) => s.kernelVersion ?? kernels.productionVersion()))],
     enterSpace: async (p, spaceId) => void (await tenancy.assertCanEnterSpace(p, spaceId)),
+    // Spec 042: row disables, the space's kernel version and the member's policy, and the running generations' archives.
+    rowRepo: rowDisables,
+    rowContext: async (tenantId, spaceId) => {
+      const space = (await tenancy.spacesOf(tenantId)).find((s) => s.id === spaceId);
+      const kernelVersion = space?.kernelVersion ?? kernels.productionVersion();
+      const adapter = kernels.resolve(kernelVersion, 'personal')?.adapter;
+      if (space === undefined || adapter?.profilePreparation === undefined || !adapter.capabilities.personalComposition) return undefined;
+      const policy = compositionPolicyFor(adapter.capabilities, localToolsOf((await spaceConfigsForPlugins.read(tenantId, spaceId))?.raw ?? {}));
+      return { kernelVersion, policy, baseRowIds: new Set(adapter.profilePreparation.baseRows(policy).map((r) => r.id)) };
+    },
+    runningArchives: async (tenantId, memberId, spaceId) => {
+      if (personalStore === undefined || preparationStore === undefined) return [];
+      const live = (await personalStore.list(tenantId, memberId)).filter((i) => i.spaceId === spaceId && ['starting', 'ready', 'draining'].includes(i.status));
+      return Promise.all(live.map(async (i) => ((await preparationStore.latestOk(tenantId, i.id))?.plugins ?? []).map((x) => x.sha256)));
+    },
   });
-  const installSet = new InstallPluginSet(installs, tx);
+  const installSet = new InstallPluginSet(installs, rowDisables, tx);
   const pluginSet: EffectivePluginSetSource = fixtures === undefined ? installSet : new UnionPluginSet(installSet, new FixturePluginSet({ assignmentsPath: fixtures.assignmentsPath, manifestPath: fixtures.manifestPath, files: { read: (f) => readFileSync(f, 'utf8'), mtime: (f) => statSync(f).mtimeMs } }), log);
   const admission = new PgMarketAdmission(db);
   const localToolsFor = async (tenantId: string, spaceId: string) => localToolsOf((await spaceConfigsForPlugins.read(tenantId, spaceId))?.raw ?? {});
@@ -594,6 +617,9 @@ export function composeServices(
               localTools: localToolsFor,
               kernelPermissions: { handle: (target, request, tools, signal) => kernelPermissions.handle(target, request, tools, signal) },
               toolBusUrl: runtime.personal.loopback?.toolBusUrl ?? 'http://127.0.0.1:18081/mcp',
+              // Spec 042 AC10: the current generation's archives and the reviewed skill bodies (definer function).
+              currentArchives: async (tenantId: string, instanceId: string) => (await preparationStore?.latestOk(tenantId, instanceId))?.plugins.map((x) => ({ sha256: x.sha256, name: x.name })),
+              skillBody: (tenantId: string, sha256: string, name: string) => marketRepo.skillBody(tenantId, sha256, name),
             },
           }
         : process.env.NODE_ENV === 'test' ? {} : { personal: 'unavailable' as const }),
@@ -792,12 +818,28 @@ export function composeServices(
   };
   const marketDeps = marketApi(market, {
     getMyPlugins: (c) => installs.myPlugins(c.principal, String(c.query.spaceId)),
-    createMarketInstall: async (c) => ({ status: 201, body: await installs.create(c.principal, c.body as never) }),
-    updateMarketInstall: (c) => installs.update(c.principal, c.params.installId!, (c.body as { versionId: string }).versionId),
-    deleteMarketInstall: (c) => installs.remove(c.principal, c.params.installId!),
-    createMarketDisable: async (c) => ({ status: 201, body: await installs.disable(c.principal, c.body as never) }),
-    deleteMarketDisable: async (c) => (await installs.enable(c.principal, c.params.disableId!), { status: 204 }),
-  });
+    createMarketInstall: async (c) => {
+      const r = await installs.create(c.principal, c.body as never, { dryRun: dry(c) });
+      return dry(c) ? preview(r.impact) : { status: 201, body: r };
+    },
+    updateMarketInstall: async (c) => {
+      const r = await installs.update(c.principal, c.params.installId!, (c.body as { versionId: string }).versionId, { dryRun: dry(c) });
+      return dry(c) ? preview(r.impact) : r;
+    },
+    deleteMarketInstall: async (c) => {
+      const r = await installs.remove(c.principal, c.params.installId!, { dryRun: dry(c) });
+      return dry(c) ? preview(r.impact) : r;
+    },
+    createMarketDisable: async (c) => {
+      const r = await installs.disable(c.principal, c.body as never, { dryRun: dry(c) });
+      if (dry(c)) return preview(r.impact);
+      return { status: r.created ? 201 : 200, body: { id: r.id, impact: r.impact } };
+    },
+    deleteMarketDisable: async (c) => {
+      const r = await installs.enable(c.principal, c.params.disableId!, { dryRun: dry(c) });
+      return dry(c) ? preview(r.impact) : { status: 204 };
+    },
+  }, installs);
   const auditKeys = auditKeyringFor(runtime);
   return {
     db,
@@ -850,6 +892,7 @@ export function composeServices(
                 defaults: { tenantMax: runtime.personal!.tenantMaxDefault },
                 clearTurnMarkers: () => new PgTurnMarkers(db).clearAll(),
                 skillCacheMs: (runtime.personal!.skillIndexCacheS ?? 30) * 1000,
+                ...(runtime.personal!.skillContentMaxBytes === undefined ? {} : { skillContentMaxBytes: runtime.personal!.skillContentMaxBytes }),
                 lastPreparation: async (tenantId: string, instanceId: string) => {
                   const r = await preparationStore!.latest(tenantId, instanceId);
                   return r && { at: r.startedAt, outcome: r.outcome, failureCode: r.failureCode, durationMs: r.durationMs, rebuilt: r.rebuilt, rebuildReason: r.rebuildReason, quarantineDir: r.quarantine?.dir ?? null };

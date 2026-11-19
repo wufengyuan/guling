@@ -49,6 +49,9 @@ export interface PipelineInput {
   profileFiles: { name: string; content: string }[];
   /** Extra rebuild reasons (a previous launch reported `mount-type-mismatch`). */
   reasons?: RebuildReason[];
+  /** Spec 042 AC6: the member's effective row disables (in the plan's last patch) and the archive of each row. */
+  memberDisabledRows?: readonly string[];
+  rowArchive?: ReadonlyMap<string, string>;
   deadline: number;
 }
 
@@ -131,7 +134,7 @@ export class PreparationPipeline {
     const t0 = this.clock.now().getTime();
     const timings: PipelineResult['timings'] = {};
     const prev = await this.store.latestOk(i.tenantId, i.instanceId);
-    let rebuildReason = needsRebuild(prev, { plugins: i.set.map((r) => ({ sha256: r.sha256 })), kernelVersion: i.kernelVersion }, i.reasons);
+    let rebuildReason = needsRebuild(prev, { plugins: i.set.map((r) => ({ sha256: r.sha256 })), kernelVersion: i.kernelVersion, memberDisabledRows: i.memberDisabledRows ?? [], ...(i.rowArchive === undefined ? {} : { rowArchive: i.rowArchive }) }, i.reasons);
     let quarantine: QuarantineReport | null = null;
     let rebuilt: RebuildReason | undefined;
     for (let round = 0; round < 2; round++) {
@@ -142,7 +145,7 @@ export class PreparationPipeline {
       const mustPrepare = rebuildReason !== undefined || rebuilt !== undefined || verifyOnlyAttempt === undefined || verifyOnlyAttempt > 30_000;
       const generation = mustPrepare ? (await this.store.maxGeneration(i.tenantId, i.instanceId)) + 1 : prev!.generation;
       let attempt = mustPrepare ? 1 : verifyOnlyAttempt!;
-      const record = { id: randomUUID(), tenantId: i.tenantId, instanceId: i.instanceId, generation, attempt, kernelVersion: i.kernelVersion, capabilityPolicy: i.policy, compositionHash: i.compositionHash, plugins, rebuilt: rebuildReason !== undefined, rebuildReason: rebuildReason ?? null, startedAt: this.clock.now() };
+      const record = { id: randomUUID(), tenantId: i.tenantId, instanceId: i.instanceId, generation, attempt, kernelVersion: i.kernelVersion, capabilityPolicy: i.policy, compositionHash: i.compositionHash, plugins, memberDisabledRows: [...(i.memberDisabledRows ?? [])], rebuilt: rebuildReason !== undefined, rebuildReason: rebuildReason ?? null, startedAt: this.clock.now() };
       await this.store.insert(record);
       let current = record.id;
       // Security review L4: a record that could not be finished stays `preparing` until it times out — alert.
@@ -251,7 +254,7 @@ export class PreparationPipeline {
           if (v.code !== 0) verdict = { equal: false, code: 'verify-failed' };
           else {
             const rows = prep.parseRowList(v.stdout);
-            const expected = expectedRows(prep.baseRows(i.policy), i.set, i.kernelVersion, i.policy);
+            const expected = expectedRows(prep.baseRows(i.policy), i.set, i.kernelVersion, i.policy, i.memberDisabledRows ?? []);
             const c = compareRows(rows, expected);
             verdict = { equal: c.equal, diff: c.diff, sha: createHash('sha256').update(JSON.stringify(rows.map((r) => [r.id, r.bundle, r.enabled, r.condition ?? null]).toSorted())).digest(), code: c.equal ? undefined : 'row-mismatch' };
           }

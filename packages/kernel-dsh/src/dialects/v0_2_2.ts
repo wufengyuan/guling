@@ -1,7 +1,7 @@
-import { MAX_BUILD_PACKAGES, type HarnessEvent, type InstanceComposition, type KernelProfile } from '@guling/kernel-port';
+import { KernelError, MAX_BUILD_PACKAGES, type HarnessEvent, type InstanceComposition, type KernelProfile } from '@guling/kernel-port';
 import { parseDumpConfig } from '../dump-config.ts';
 import { BASE_ROWS_V0_2_2 } from './base-rows-v0_2_2.ts';
-import { redact, redactText } from '../redact.ts';
+import { displayText, redact, redactText } from '../redact.ts';
 import type { DshDialect, PatchEntry, RawNotification } from './types.ts';
 
 type ToolStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
@@ -16,6 +16,44 @@ function textOf(content: unknown): string {
   return '';
 }
 
+// Spec 042 T001 E1 / E4 (DSH 0.2.2-rc.1): every tool_call is `kind: "other"`; the title is the tool name; no `locations`
+// and nothing names the plugin or row. Skill loads are the `skill` tool (`rawInput.name`); in-process subagents are
+// `subagent` / `subagent_fork`; file tools name their file in `file_path` (`glob` / `grep` in `path`).
+const SKILL_TOOL = 'skill';
+const SUBAGENT_TOOLS = ['subagent', 'subagent_fork'] as const;
+const FILE_FIELDS: Readonly<Record<string, readonly string[]>> = { read: ['file_path'], write: ['file_path'], edit: ['file_path'], read_image: ['file_path'], glob: ['path'], grep: ['path'] };
+const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function categoryOf(title: string): 'skill' | 'subagent' | 'other' {
+  if (title === SKILL_TOOL) return 'skill';
+  return (SUBAGENT_TOOLS as readonly string[]).includes(title) ? 'subagent' : 'other';
+}
+function skillNameOf(input: unknown): string | undefined {
+  const name = input !== null && typeof input === 'object' ? (input as { name?: unknown }).name : undefined;
+  return typeof name === 'string' && SKILL_NAME_RE.test(name) ? name : undefined;
+}
+function locationsOf(title: string, input: unknown): string[] {
+  const fields = Object.hasOwn(FILE_FIELDS, title) ? FILE_FIELDS[title]! : [];
+  if (fields.length === 0 || input === null || typeof input !== 'object') return [];
+  const out: string[] = [];
+  for (const f of fields) {
+    const v = (input as Record<string, unknown>)[f];
+    if (typeof v !== 'string') continue;
+    const clean = displayText(v, 512);
+    if (clean !== '' && !out.includes(clean)) out.push(clean);
+  }
+  return out.slice(0, 20);
+}
+
+/** E4: the kernel's own model-visible tools (no plugins) per policy. */
+const LOCAL_TOOL_NAMES = ['bash', 'edit', 'glob', 'grep', 'job_kill', 'job_list', 'job_output', 'pwsh', 'read', 'read_image', 'workflow', 'working_directory', 'write'];
+const NO_LOCAL_TOOL_NAMES = ['create_goal', 'get_goal', 'interrupt_agent', 'list_agents', 'send_message', 'skill', 'subagent', 'subagent_fork', 'todo_write', 'update_goal'];
+export const BUILTIN_TOOL_NAMES_V0_2_2 = {
+  baseline: ['todo_write'],
+  personal: [...NO_LOCAL_TOOL_NAMES, ...LOCAL_TOOL_NAMES].toSorted(),
+  'personal-no-local-tools': NO_LOCAL_TOOL_NAMES,
+} as const;
+
 function normalize(n: RawNotification): HarnessEvent[] {
   const u = n.update as Record<string, unknown> & { sessionUpdate: string };
   const sessionId = n.sessionId;
@@ -25,7 +63,11 @@ function normalize(n: RawNotification): HarnessEvent[] {
     case 'agent_thought_chunk':
       return [{ type: 'thought.delta', sessionId, text: redactText(textOf(u.content)) }];
     case 'tool_call': {
-      const title = redactText(typeof u.title === 'string' ? u.title : '');
+      // Security review L2: bidi / zero-width stripped and capped (tool names are display only).
+      const title = displayText(u.title);
+      const category = categoryOf(title);
+      const skillName = category === 'skill' ? skillNameOf(u.rawInput) : undefined;
+      const locations = locationsOf(title, u.rawInput);
       return [
         {
           type: 'tool.call',
@@ -35,6 +77,9 @@ function normalize(n: RawNotification): HarnessEvent[] {
           ...(title.startsWith('mcp__') ? { toolName: title } : {}),
           status: status(u.status) ?? 'pending',
           input: redact(u.rawInput),
+          category,
+          ...(skillName === undefined ? {} : { skillName }),
+          ...(locations.length > 0 ? { locations } : {}),
         },
       ];
     }
@@ -137,8 +182,12 @@ function instructionsEntry(profile: KernelProfile): PatchEntry {
 }
 
 /** The personal layer for a row set (shared by later dialects that add rows). */
-export function personalLayerFor(rows: readonly string[], disabledRows: readonly string[], localToolRows: readonly string[]) {
+export function personalLayerFor(rows: readonly string[], disabledRows: readonly string[], localToolRows: readonly string[], baseRows: Readonly<Record<string, readonly { id: string }[]>>) {
+  const base = new Set(Object.values(baseRows).flatMap((list) => list.map((r) => r.id)));
   return (profile: KernelProfile, composition: InstanceComposition): PatchEntry[] => {
+    // Spec 042 (security review M5): a member may only disable a plugin's own rows, never a base row.
+    const bad = composition.memberDisabledRows.filter((id) => base.has(id));
+    if (bad.length > 0) throw new KernelError('invalid-profile', `member-disabled rows include base rows: ${bad.join(', ')}`);
     const off = new Set<string>([...disabledRows, ...(composition.policy === 'personal-no-local-tools' ? localToolRows : []), ...composition.memberDisabledRows]);
     return [...rows.filter((id) => !off.has(id)).map((id) => ({ id, disabled: false })), ...[...off].map((id) => ({ id, disabled: true })), instructionsEntry(profile)];
   };
@@ -223,7 +272,7 @@ export const v0_2_2: DshDialect = {
   localToolRows: LOCAL_TOOL_ROWS,
   personalDisabledRows: PERSONAL_DISABLED_ROWS,
   personalStateDirs: ['dsh-home', 'home', 'agents-home'],
-  personalLayer: personalLayerFor(PERSONAL_ROWS, PERSONAL_DISABLED_ROWS, LOCAL_TOOL_ROWS),
+  personalLayer: personalLayerFor(PERSONAL_ROWS, PERSONAL_DISABLED_ROWS, LOCAL_TOOL_ROWS, BASE_ROWS_V0_2_2),
   profilePreparation: {
     // pnpm's update notifier would try the network at the end of every command.
     prepEnv: { npm_config_update_notifier: 'false' },
@@ -286,6 +335,16 @@ export const v0_2_2: DshDialect = {
     rejectOptionKinds: ['reject_once', 'reject_always'],
   },
   toolName: (mount, tool) => `mcp__${mount}__${tool}`,
+  tools: {
+    builtinNames: BUILTIN_TOOL_NAMES_V0_2_2,
+    mcpHelperNames: ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'],
+    skillTool: SKILL_TOOL,
+    subagentTools: SUBAGENT_TOOLS,
+    fileFields: FILE_FIELDS,
+    mcpServerOf: (name) => /^mcp__([A-Za-z0-9_-]{1,64})__[A-Za-z0-9_.-]{1,128}$/.exec(name)?.[1],
+    // T001 E2 (rc.1): `/wb-notes …` arrives in the first model request as `<skill_content name="wb-notes">` with the body.
+    slashSkillInvocation: 'kernel-expands',
+  },
   normalizeEvent: normalize,
 };
 

@@ -1,4 +1,4 @@
-import { KernelError, type InstanceRequest, type KernelAdapter, type KernelCapabilities, type KernelDescriptor, type KernelDriver, type KernelProfile, type ProfilePreparation, type StdioChannel, type AdapterLaunchPlan } from '@guling/kernel-port';
+import { KernelError, type InstanceRequest, type KernelAdapter, type KernelCapabilities, type KernelDescriptor, type KernelDriver, type KernelProfile, type ProfilePreparation, type StdioChannel, type AdapterLaunchPlan, type CompositionPolicy, type ToolOrigin } from '@guling/kernel-port';
 import { compilePatches } from './compile.ts';
 import { DIALECTS, dialectFor } from './dialects/index.ts';
 import type { DshDialect } from './dialects/types.ts';
@@ -60,6 +60,13 @@ export class DshAdapter implements KernelAdapter {
 
   mountedToolName(mount: string, tool: string): string {
     return this.dialect.toolName(mount, tool);
+  }
+
+  toolOrigin(name: string, policy: CompositionPolicy): ToolOrigin {
+    const t = this.dialect.tools;
+    if (t.builtinNames[policy].includes(name) || t.mcpHelperNames.includes(name)) return { kind: 'builtin' };
+    const server = t.mcpServerOf(name);
+    return server === undefined ? { kind: 'other' } : { kind: 'mcp', server };
   }
 
   plan(request: InstanceRequest): AdapterLaunchPlan {

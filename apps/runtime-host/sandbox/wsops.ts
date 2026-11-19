@@ -3,8 +3,8 @@
 // `index-skills`, the launcher-owned roots /roots/dsh-home and /roots/agents-home read-only. No network, no secret.
 // lstat only, never following a link; explicit-stack iteration (no recursion); path segments checked one by one.
 // Output: one JSON object on stdout (`export`: a ustar stream). Any exception exits non-zero with a reason code.
-// Usage: node wsops.ts quarantine | index-skills <cwd> | export | reset
-import { closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
+// Usage: node wsops.ts quarantine | index-skills <cwd> | read-skill <cwd> <name> | export | reset
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 
 export const MAX_DEPTH = 64;
@@ -279,6 +279,71 @@ export function indexSkills(cwd: string, roots: { ws: string; presets: string; d
   return { skills, skipped, partial: out.length >= 200 };
 }
 
+/**
+ * Spec 042 AC10: the SKILL.md of a WORKSPACE skill named `name` (front-matter name, the same directory set and project
+ * root as `index-skills`). Never reads /roots (personal skills): the sandbox of this operation does not mount them.
+ * Opened with O_NOFOLLOW and re-checked with fstat (regular file, one link); at most 64 KiB is returned. A directory on the
+ * way swapped for a link after its lstat can at worst lead to another file of this instance's own read-only workspace mount.
+ */
+export function readSkillBody(cwd: string, name: string, roots: { ws: string; presets: string }, shape: WorkspaceShape): { found: false } | { found: true; content: string; truncated: boolean } {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)) throw new WsError('bad-name');
+  const { base, projectRoot } = projectRootOf(cwd, roots);
+  if (projectRoot === undefined) return { found: false };
+  for (const d of shape.projectSkillDirs) {
+    const dir = realDir(base, [...projectRoot, ...d.path]);
+    if (dir === undefined) continue;
+    for (const entry of readdirSync(dir).toSorted()) {
+      if (badSegment(entry)) continue;
+      let path: string;
+      if (d.flatMarkdown === true && entry.endsWith('.md')) path = join(dir, entry);
+      else {
+        const sub = realDir(dir, [entry]);
+        if (sub === undefined) continue;
+        path = join(sub, 'SKILL.md');
+      }
+      const r = readSkill(path);
+      if (r === 'skip' || r.name !== name) continue;
+      return readWhole(path);
+    }
+  }
+  return { found: false };
+}
+
+const SKILL_BODY_MAX = 64 * 1024;
+function readWhole(path: string): { found: false } | { found: true; content: string; truncated: boolean } {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    return { found: false };
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink > 1) return { found: false };
+    const buf = Buffer.alloc(Math.min(st.size, SKILL_BODY_MAX));
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    return { found: true, content: buf.subarray(0, n).toString('utf8').replace(/\uFFFD$/, ''), truncated: st.size > SKILL_BODY_MAX };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The project root of a session cwd: nearest `.git` upwards, never above /ws (or /presets/<h> for presets). */
+function projectRootOf(cwd: string, roots: { ws: string; presets: string }): { base: string; projectRoot: string[] | undefined } {
+  if (!/^\/(data\/ws|presets)\//.test(cwd) || cwd.includes('\u0000') || cwd.split('/').includes('..')) throw new WsError('bad-cwd');
+  const preset = /^\/presets\/([0-9a-f]{32})(\/.*)?$/.exec(cwd);
+  const base = preset ? join(roots.presets, preset[1]!) : roots.ws;
+  const rel = preset ? (preset[2] ?? '').replace(/^\//, '') : cwd.replace(/^\/data\/ws\/[^/]+\/[^/]+\/[^/]+\/[^/]+\/?/, '');
+  const segs = rel === '' ? [] : rel.split('/');
+  if (segs.some(badSegment)) throw new WsError('bad-cwd');
+  for (let n = segs.length; n >= 0; n--) {
+    const at = realDir(base, segs.slice(0, n));
+    if (at === undefined) continue;
+    if (lst(join(at, '.git')) !== undefined) return { base, projectRoot: segs.slice(0, n) };
+  }
+  return { base, projectRoot: undefined };
+}
+
 /** Deletes everything inside each root without following links (explicit stack). */
 export function reset(roots: readonly string[]): { removed: number } {
   let removed = 0;
@@ -386,6 +451,7 @@ if (isMain) {
   const [op, arg] = process.argv.slice(2);
   try {
     if (op === 'quarantine') process.stdout.write(JSON.stringify(quarantine(['/ws', '/presets'], '/ws', parseWorkspaceShape(process.env.WSOPS_SHAPE))));
+    else if (op === 'read-skill') process.stdout.write(JSON.stringify(readSkillBody(arg ?? '', process.argv[4] ?? '', { ws: '/ws', presets: '/presets' }, parseWorkspaceShape(process.env.WSOPS_SHAPE))));
     else if (op === 'index-skills') process.stdout.write(JSON.stringify(indexSkills(arg ?? '', { ws: '/ws', presets: '/presets', dshHome: '/roots/dsh-home', agentsHome: '/roots/agents-home' }, parseWorkspaceShape(process.env.WSOPS_SHAPE))));
     else if (op === 'reset') process.stdout.write(JSON.stringify(reset(['/ws', '/presets'])));
     else if (op === 'export') {

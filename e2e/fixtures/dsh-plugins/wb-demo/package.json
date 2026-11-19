@@ -1,0 +1,10 @@
+{
+  "name": "@guling-fixture/wb-demo",
+  "version": "1.0.0",
+  "description": "Synthetic workbench fixture (spec 042 AC14): one Host tool row and one skill row.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { ".": "./index.js", "./package.json": "./package.json" },
+  "files": ["index.js", "cordis.patch.yml", "skills", "README.md"],
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

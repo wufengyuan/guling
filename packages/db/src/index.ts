@@ -20,4 +20,4 @@ export { PgPresetStore } from './presets.ts';
 export { PgAssignmentStore, PgPluginCatalogSource, PgPluginStore, type CatalogAssignment } from './plugins.ts';
 export { PgHostRegistry, PgPersonalStore, PgPkgArchiveSource, PgPkgViewAuth, PgPreparationStore, PgTurnMarkers, type PersonalInstanceRow, type StampHostRow } from './personal.ts';
 export { marketError, PgIntakeRepository, PgPlatformMarketRepository, PgMarketAdmission, PgRevocationRepository, PgTenantMarketRepository } from './market.ts';
-export { PgInstallRepository } from './installs.ts';
+export { PgInstallRepository, PgRowDisableRepository } from './installs.ts';

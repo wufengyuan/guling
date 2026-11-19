@@ -117,6 +117,8 @@ export interface IntakeResult {
   executable?: boolean;
   hasSkills?: boolean;
   skills?: { name: string; description: string }[];
+  /** Spec 042: SKILL.md bodies by skill name (stored apart from `skills`, read only through `market_skill_body`). */
+  skillBodies?: Record<string, string>;
   contentKinds?: string[];
   referenceRows?: ReferenceRows;
   mcpServers?: unknown[];

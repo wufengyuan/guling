@@ -126,5 +126,27 @@ export interface DshDialect {
     rejectOptionKinds: readonly string[];
   };
   toolName(mount: string, tool: string): string;
+  /**
+   * Spec 042 T001 E1 / E4 (display only): the kernel's own model-visible tool names per composition policy (MCP resource
+   * helpers appear whenever an MCP server is configured), the skill-loading tool, the in-process subagent tools and the
+   * input fields naming files. Pinned by tool-events.contract.test.ts.
+   */
+  tools: {
+    builtinNames: Readonly<Record<CompositionPolicy, readonly string[]>>;
+    mcpHelperNames: readonly string[];
+    skillTool: string;
+    subagentTools: readonly string[];
+    fileFields: Readonly<Record<string, readonly string[]>>;
+    /** The MCP server of a model-visible tool name (inverse of `toolName`), or undefined. */
+    mcpServerOf(name: string): string | undefined;
+    /**
+     * Spec 042 T001 E2 (kernel review M2): how a prompt starting with `/<skill name>` reaches the model.
+     * `kernel-expands`: the kernel itself expands the skill into the first model request (the workbench inserts
+     * `/<name> ` and the server forwards the text unchanged). `none` is the explicit fallback: the kernel does not
+     * expand it, and design 3.6 form 2 (a fixed, contract-pinned hint template naming only a validated skill name) must
+     * be implemented before such a dialect is supported. Pinned by tool-events.contract.test.ts; re-checked by kernel:check.
+     */
+    slashSkillInvocation: 'kernel-expands' | 'none';
+  };
   normalizeEvent(notification: RawNotification): HarnessEvent[];
 }

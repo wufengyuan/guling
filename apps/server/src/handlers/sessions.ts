@@ -37,14 +37,25 @@ export function sessionHandlers(deps: ServerDeps, heartbeatMs = HEARTBEAT_MS): R
     return svc.canStillRead(await deps.tenancy.principal(web.tenantId, web.memberId), sessionId);
   };
   return {
-    listSessions: async (req) => (await svc.list(requireCtx(req).principal)).map(sessionDto),
+    // Spec 042 AC12: the instance class and domain-only flag of each session (from the live instance).
+    listSessions: async (req) => (await svc.list(requireCtx(req).principal)).map((s) => ({ ...sessionDto(s), ...svc.instanceView(s) })),
     async createSession(req: FastifyRequest, reply: FastifyReply) {
       const body = req.body as { spaceId: string; purpose: Purpose; preset?: string; presetDraftId?: string; pluginDraftIds?: string[] };
-      return reply.status(201).send(sessionDto(await svc.create(requireCtx(req).principal, body)));
+      const s = await svc.create(requireCtx(req).principal, body);
+      return reply.status(201).send({ ...sessionDto(s), ...svc.instanceView(s) });
     },
-    getSession: async (req) => sessionDto(await svc.get(requireCtx(req).principal, (req.params as P).sessionId)),
+    getSession: async (req) => {
+      const s = await svc.get(requireCtx(req).principal, (req.params as P).sessionId);
+      return { ...sessionDto(s), ...svc.instanceView(s) };
+    },
     // Spec 040 AC12: skills of the caller's own personal-instance session (others: 404).
     listSessionSkills: async (req) => svc.skills(requireCtx(req).principal, (req.params as P).sessionId, { cacheMs: deps.runtime.personal?.skillCacheMs ?? 30_000 }),
+    // Spec 042 AC10: SKILL.md of a plugin or workspace skill (never a personal one).
+    async getSessionSkillContent(req: FastifyRequest, reply: FastifyReply) {
+      const q = req.query as { source: 'plugin' | 'workspace' | 'personal'; name: string; plugin?: string };
+      const r = await svc.skillContent(requireCtx(req).principal, (req.params as P).sessionId, q, deps.runtime.personal?.skillContentMaxBytes === undefined ? {} : { maxBytes: deps.runtime.personal.skillContentMaxBytes });
+      return reply.header('cache-control', 'no-store').send(r);
+    },
     async closeSession(req: FastifyRequest, reply: FastifyReply) {
       await svc.close(requireCtx(req).principal, (req.params as P).sessionId);
       return reply.status(204).send();

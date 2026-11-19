@@ -386,7 +386,7 @@ describe('有效插件集来源（规格 041 AC15）', () => {
     expect(pluginFixturesOf({ NODE_ENV: 'production' })).toBeUndefined();
     // Development: installs ∪ fixtures, by hash; a fixture with the same root package as an install yields.
     const logs: unknown[] = [];
-    const union = new UnionPluginSet({ resolve: async () => [ref('a', '@x/a'), ref('b', '@x/b')] }, { resolve: async () => [ref('b', '@x/b', true), ref('c', '@x/a', true), ref('d', '@x/d', true)] }, (e) => logs.push(e));
+    const union = new UnionPluginSet({ resolve: async () => [ref('a', '@x/a'), ref('b', '@x/b')], rowDisables: async () => [] }, { resolve: async () => [ref('b', '@x/b', true), ref('c', '@x/a', true), ref('d', '@x/d', true)], rowDisables: async () => [] }, (e) => logs.push(e));
     const set = await union.resolve('t', 'm', 's', 'clinical');
     expect(set.map((r) => r.root.name)).toEqual(['@x/a', '@x/b', '@x/d']);
     expect(set.find((r) => r.root.name === '@x/b')!.fixture).toBeUndefined();

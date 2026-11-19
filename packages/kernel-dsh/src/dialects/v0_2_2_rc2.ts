@@ -17,6 +17,12 @@ export const v0_2_2_rc2: DshDialect = {
   disabledRows: [...v0_2_2.disabledRows, ...NEW_DISABLED_ROWS],
   securityLayer: (profile) => [...v0_2_2.securityLayer(profile), ...NEW_DISABLED_ROWS.map((id) => ({ id, disabled: true }))],
   personalRows: PERSONAL_ROWS,
-  personalLayer: personalLayerFor(PERSONAL_ROWS, v0_2_2.personalDisabledRows, v0_2_2.localToolRows),
+  personalLayer: personalLayerFor(PERSONAL_ROWS, v0_2_2.personalDisabledRows, v0_2_2.localToolRows, BASE_ROWS_V0_2_2_RC2),
+  // Spec 042 T001 E4 not measured on rc.2 (no local install or image): the rc.1 tool names, re-checked by kernel:check.
+  // Kernel review L1: the four Team-mode task-board tools of `tool-agent-team` (personal set only, model-visible once a
+  // root session enables Team mode) are NOT in `tools.builtinNames` — their names were never measured. Until they are,
+  // `toolOrigin` reports them as `other`, so the display-only source falls to the candidate rule (an executable archive
+  // may be named as a candidate, always labelled "由实例报告"); no permission, egress or audit decision depends on it. Recorded in kernel-surface #24; adding the names is
+  // part of measuring rc.2 (`pnpm kernel:check 0.2.2-rc.2` with the tool-events contract).
   profilePreparation: { ...v0_2_2.profilePreparation, baseRows: BASE_ROWS_V0_2_2_RC2 },
 };

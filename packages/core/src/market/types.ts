@@ -66,7 +66,7 @@ export interface IntakeReport {
   packages: ReportPackage[];
   findings: Finding[];
   redactedPaths: { placeholder: string; hmac: string }[];
-  classification: { executable: boolean; reasons: string[]; hasSkills: boolean; skills: { name: string; description: string }[]; contentKinds: string[] };
+  classification: { executable: boolean; reasons: string[]; hasSkills: boolean; skills: ReportSkill[]; contentKinds: string[] };
   hints: Hint[];
   display: { readme: string | null; icon: { type: 'png' | 'svg'; base64: string } | null };
   files: { package: number; path: string; size: number; sha256: string }[];
@@ -83,3 +83,14 @@ export interface DecisionRequest extends Triple {
   kind: DecisionKind;
   detail: Record<string, unknown>;
 }
+
+/** Spec 042 (design 3.5): a skill of the intake report, with its SKILL.md body or why it was not recorded. */
+export interface ReportSkill {
+  name: string;
+  description: string;
+  body?: string;
+  bodyOmitted?: 'too-large' | 'not-utf8' | 'sensitive' | 'budget';
+}
+/** Spec 042: per-version SKILL.md bodies cap (security review M3d). */
+export const SKILL_BODIES_TOTAL_BYTES = 1_048_576;
+export const SKILL_BODY_MAX_BYTES = 65_536;

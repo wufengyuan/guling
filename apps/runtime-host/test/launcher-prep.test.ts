@@ -192,6 +192,41 @@ describe('NFR-SEC-008 重建与工作区（规格 040 AC7、AC8、AC12）', () =
     await first;
   });
 
+  it('REQ-PLG-007 read-skill 只读挂载工作区、不挂个人 skill 根目录，固定形状，最多占一个名额且不占最后一个', async () => {
+    expect(() => parseLauncherRequest({ rid: 1, op: 'workspace', id: 'pi-abc123', wsop: 'read-skill', cwd: `/data/ws/${T}/${S}/${M}/clinical` })).toThrow();
+    expect(() => parseLauncherRequest({ rid: 1, op: 'workspace', id: 'pi-abc123', wsop: 'read-skill', name: 'x' })).toThrow();
+    expect(() => parseLauncherRequest({ rid: 1, op: 'workspace', id: 'pi-abc123', wsop: 'read-skill', cwd: `/data/ws/${T}/${S}/${M}/clinical`, name: '../x' })).toThrow();
+    expect(() => parseLauncherRequest({ rid: 1, op: 'workspace', id: 'pi-abc123', wsop: 'index-skills', cwd: `/data/ws/${T}/${S}/${M}/clinical`, name: 'x' })).toThrow();
+    expect(parseLauncherRequest({ rid: 1, op: 'workspace', id: 'pi-abc123', wsop: 'read-skill', cwd: `/data/ws/${T}/${S}/${M}/clinical`, name: 'wb-notes' })).toMatchObject({ wsop: 'read-skill', name: 'wb-notes' });
+    const r = rig();
+    await r.launcher.create(personal());
+    r.aux.run = async () => ({ code: 0, stdout: Buffer.from('{"found":false}'), timedOut: false });
+    expect(await r.launcher.workspace('pi-abc123', 'read-skill', `/data/ws/${T}/${S}/${M}/clinical`, 'wb-notes')).toEqual({ found: false });
+    const spec = r.aux.specs.at(-1)!.spec as { process: { args: string[] } };
+    expect(mounts(spec as never).filter((x) => /^\/(ws|presets|roots)/.test(x))).toEqual(['/ws<-data/ws:ro', '/presets<-data/presets:ro']);
+    expect(spec.process.args.slice(-3)).toEqual(['read-skill', `/data/ws/${T}/${S}/${M}/clinical`, 'wb-notes']);
+    // With two slots, a running export leaves one: read-skill never takes the last free slot.
+    let release!: () => void;
+    r.aux.run = () => new Promise((res) => (release = () => res({ code: 0, stdout: Buffer.from('{}'), timedOut: false })));
+    const exp = r.launcher.workspace('pi-abc123', 'export');
+    await new Promise((x) => setTimeout(x, 20));
+    const r2 = launcherRig({ workspaceOpsMax: 2 });
+    r2.launcher.pin(T);
+    rigs.push(r2);
+    release();
+    await exp;
+    await r2.launcher.create(personal());
+    let release2!: () => void;
+    r2.aux.run = () => new Promise((res) => (release2 = () => res({ code: 0, stdout: Buffer.from('{"skills":[],"skipped":0,"partial":false}'), timedOut: false })));
+    const busy = r2.launcher.workspace('pi-abc123', 'index-skills', `/data/ws/${T}/${S}/${M}/clinical`);
+    await new Promise((x) => setTimeout(x, 20));
+    (r2.launcher as unknown as { workspaceBusy: Set<string> }).workspaceBusy.delete('pi-abc123');
+    expect(await code(r2.launcher.workspace('pi-abc123', 'read-skill', `/data/ws/${T}/${S}/${M}/clinical`, 'wb-notes'))).toBe('workspace-ops-busy');
+    (r2.launcher as unknown as { workspaceBusy: Set<string> }).workspaceBusy.add('pi-abc123');
+    release2();
+    await busy;
+  });
+
   it('REQ-SES-010 启动器只为组合中的 preset 写说明并建工作目录挂载', async () => {
     const r = rig();
     const h = '0123456789abcdef0123456789abcdef';

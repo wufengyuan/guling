@@ -82,6 +82,7 @@ export interface ServerDeps {
       pendingRebuild?(tenantId: string, instanceId: string): Promise<boolean>;
       executablePluginMembers?(tenantId: string, spaceId: string): Promise<number | undefined>;
       skillCacheMs?: number;
+      skillContentMaxBytes?: number;
     };
   };
   /** Verifies the data plane's internal service tokens (spec 010, ADR-0018). */

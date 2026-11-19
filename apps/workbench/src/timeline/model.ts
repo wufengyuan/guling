@@ -1,6 +1,6 @@
 // Session events → turns (spec 006 design). Queue model: the server writes `user.message` when a message is
 // queued, and runs queued messages one at a time, so output always belongs to the oldest unfinished turn.
-import type { SessionEvent } from '../events/types.ts';
+import type { SessionEvent, ToolSource } from '../events/types.ts';
 
 export interface ToolCall {
   toolCallId: string;
@@ -12,6 +12,12 @@ export interface ToolCall {
   updatedAt: string;
   /** The tool bus PEP's decision for this call (spec 010 AC8). */
   pep?: PepView;
+  /** Spec 042 AC8: display-only fields of a personal instance's call (reported by the instance). */
+  category?: 'skill' | 'subagent' | 'other';
+  skillName?: string;
+  locations?: string[];
+  source?: ToolSource;
+  reportedBy?: 'instance';
 }
 
 export interface PepView {
@@ -40,7 +46,8 @@ export interface TurnApproval {
 
 export type Step =
   | { kind: 'tool'; toolCallId: string }
-  | { kind: 'permission'; title: string; at: string }
+  /** Spec 042 AC11: a forwarded request carries its approval id (card in the conversation); others were refused. */
+  | { kind: 'permission'; title: string; at: string; approvalId?: string; toolName?: string; summary?: string; reportedBy?: 'instance' }
   | { kind: 'approval'; approvalId: string }
   /** A decision whose tool call is not (yet) in the timeline. */
   | { kind: 'pep'; tool: string; pep: PepView; at: string };
@@ -71,6 +78,10 @@ export interface Timeline {
   /** Break-glass state from the latest event: undefined = no event seen (use the session record). */
   breakGlass: { id: string; expiresAt: string } | null | undefined;
   ended: boolean;
+  /** Spec 042 AC13: file paths reported by tool calls, most recent first (reported by the instance). */
+  files: { path: string; toolCallId: string; at: string }[];
+  /** Spec 042 AC11: approval outcomes seen in the stream (the in-conversation card's final state). */
+  approvalOutcomes: Map<string, string>;
 }
 
 const BREAK_GLASS_END: Record<string, string> = { user: '已手动结束', expired: '已到期', 'session-closed': '会话已关闭', disabled: '空间已关闭紧急访问', 'cap-lowered': '时长上限已调低' };
@@ -93,7 +104,7 @@ const toolMatches = (kernelName: string, busTool: string) => kernelName === busT
 
 /** Pure: events must be ordered by seq (the stream guarantees it). */
 export function reduceEvents(events: readonly SessionEvent[]): Timeline {
-  const t: Timeline = { turns: [], notices: [], hidden: [], marks: [], breakGlass: undefined, ended: false };
+  const t: Timeline = { turns: [], notices: [], hidden: [], marks: [], breakGlass: undefined, ended: false, files: [], approvalOutcomes: new Map() };
   const current = (): Turn | undefined => t.turns.find((x) => !x.done) ?? t.turns.at(-1);
   const byApproval = new Map<string, Turn>();
   for (const e of events) {
@@ -124,7 +135,14 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
         const early = existing?.pep === undefined ? turn.steps.findIndex((s) => s.kind === 'pep' && toolMatches(name, s.tool)) : -1;
         const pep = existing?.pep ?? (early >= 0 ? (turn.steps[early] as { pep: PepView }).pep : undefined);
         if (early >= 0) turn.steps.splice(early, 1);
-        turn.tools.set(e.toolCallId, { toolCallId: e.toolCallId, name, status: e.status, input: e.input, output: existing?.output, startedAt: existing?.startedAt ?? e.at, updatedAt: e.at, ...(pep ? { pep } : {}) });
+        turn.tools.set(e.toolCallId, {
+          toolCallId: e.toolCallId, name, status: e.status, input: e.input, output: existing?.output, startedAt: existing?.startedAt ?? e.at, updatedAt: e.at, ...(pep ? { pep } : {}),
+          ...(e.category !== undefined ? { category: e.category } : {}), ...(e.skillName !== undefined ? { skillName: e.skillName } : {}),
+          ...(e.locations !== undefined ? { locations: e.locations.slice(0, 20) } : {}), ...(e.source !== undefined ? { source: e.source } : {}), ...(e.reportedBy !== undefined ? { reportedBy: e.reportedBy } : {}),
+        });
+        for (const path of e.locations ?? []) {
+          t.files = [{ path, toolCallId: e.toolCallId, at: e.at }, ...t.files.filter((f) => f.path !== path)].slice(0, 200);
+        }
         break;
       }
       case 'pep.decision': {
@@ -151,6 +169,8 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
           startedAt: prev?.startedAt ?? e.at,
           updatedAt: e.at,
           ...(prev?.pep ? { pep: prev.pep } : {}),
+          ...(prev?.category !== undefined ? { category: prev.category } : {}), ...(prev?.skillName !== undefined ? { skillName: prev.skillName } : {}),
+          ...(prev?.locations !== undefined ? { locations: prev.locations } : {}), ...(prev?.source !== undefined ? { source: prev.source } : {}), ...(prev?.reportedBy !== undefined ? { reportedBy: prev.reportedBy } : {}),
         });
         break;
       }
@@ -162,7 +182,11 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
       case 'permission.requested': {
         const turn = current();
         // Spec 040 AC10: a forwarded request shows its tool and the instance-reported summary.
-        if (turn) turn.steps.push({ kind: 'permission', title: e.toolName !== undefined ? `${e.toolName}（由实例报告）：${e.summary ?? ''}` : (e.title ?? ''), at: e.at });
+        if (turn)
+          turn.steps.push({
+            kind: 'permission', title: e.toolName !== undefined ? `${e.toolName}（由实例报告）：${e.summary ?? ''}` : (e.title ?? ''), at: e.at,
+            ...(e.approvalId !== undefined ? { approvalId: e.approvalId } : {}), ...(e.toolName !== undefined ? { toolName: e.toolName } : {}), ...(e.summary !== undefined ? { summary: e.summary } : {}), ...(e.reportedBy !== undefined ? { reportedBy: e.reportedBy } : {}),
+          });
         break;
       }
       case 'approval.requested': {
@@ -174,6 +198,7 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
         break;
       }
       case 'approval.resolved': {
+        t.approvalOutcomes.set(e.approvalId, e.status);
         const turn = byApproval.get(e.approvalId);
         const a = turn?.approvals.get(e.approvalId);
         if (a) Object.assign(a, { status: e.status, delivered: e.delivered, ...(e.answer !== undefined ? { answer: e.answer } : {}) });
@@ -211,8 +236,11 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
       case 'plugin.revoked':
         t.notices.push({ seq: e.seq, type: e.type, text: `插件「${e.entryTitle}」${e.versionLabel} 已被安全撤回，个人实例将停止，本会话随后中断`, at: e.at });
         break;
-      case 'workspace.quarantined':
       case 'permission.decided':
+        if (e.approvalId !== undefined) t.approvalOutcomes.set(e.approvalId, e.result);
+        t.hidden.push({ seq: e.seq, type: e.type, at: e.at });
+        break;
+      case 'workspace.quarantined':
       case 'instance.preparing':
         t.hidden.push({ seq: e.seq, type: e.type, at: e.at });
         break;

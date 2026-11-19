@@ -4,7 +4,7 @@ import { ApiError, api, type Approval, type BreakGlassReport, type Session, type
 import { zh } from '../i18n/zh.ts';
 import { formatDateTime, formatMinutes, useNow } from './time.ts';
 
-function ApprovalCard({ a, now, onDone }: { a: Approval; now: number; onDone(): void }) {
+export function ApprovalCard({ a, now, onDone }: { a: Approval; now: number; onDone(): void }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const minutes = Math.floor((Date.parse(a.expiresAt) - now) / 60_000);

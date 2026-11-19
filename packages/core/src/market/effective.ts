@@ -1,5 +1,6 @@
 // Effective plugin set from install records (spec 041 design 2.3, AC15): pure merge, narrowing and kernel compatibility.
 // `InstallPluginSet` (apps/server) reads the rows and calls these; a read error is `plugin-set-unavailable`, never empty.
+import type { CompositionPolicy, KernelRow } from '@guling/kernel-port';
 import type { PluginArchiveRef } from '../dsh-plugins/effective-set.ts';
 import type { MarketSource, VersionState } from './types.ts';
 
@@ -83,4 +84,37 @@ export function effectiveInstalls(o: {
  */
 export function compatibleWith<T extends Pick<PluginArchiveRef, 'kernelVersions' | 'fixture'>>(set: readonly T[], kernelVersion: string, o: { fixturesExempt: boolean }): T[] {
   return set.filter((r) => (r.kernelVersions === undefined ? o.fixturesExempt && r.fixture === true : r.kernelVersions.includes(kernelVersion)));
+}
+
+/** A member's stored row disable (spec 042 AC6; member-wide across spaces). */
+export interface RowDisable {
+  id: string;
+  packageName: string;
+  rowId: string;
+}
+
+/**
+ * Spec 042 AC6 (security review M5): the row disables in effect = the stored ones ∩ (rows the archives of the effective
+ * set add for this kernel version and policy − the dialect's base rows). Returns sorted row ids and the archive of each.
+ */
+export function memberDisabledRows(
+  set: readonly PluginArchiveRef[],
+  stored: readonly RowDisable[],
+  kernelVersion: string,
+  policy: CompositionPolicy,
+  baseRowIds: ReadonlySet<string>,
+): { rows: string[]; rowArchive: Map<string, string> } {
+  const rowArchive = new Map<string, string>();
+  for (const ref of set) {
+    for (const r of pluginRowsOf(ref, kernelVersion, policy, baseRowIds)) {
+      if (stored.some((d) => d.packageName === ref.root.name && d.rowId === r.id)) rowArchive.set(r.id, ref.sha256);
+    }
+  }
+  return { rows: [...rowArchive.keys()].toSorted(), rowArchive };
+}
+
+/** The rows an archive adds for a kernel version and policy, without base rows (empty when not recorded). */
+export function pluginRowsOf(ref: PluginArchiveRef, kernelVersion: string, policy: CompositionPolicy, baseRowIds: ReadonlySet<string>): KernelRow[] {
+  const list = ref.referenceRows[kernelVersion]?.[policy] ?? [];
+  return list.filter((r) => !baseRowIds.has(r.id));
 }

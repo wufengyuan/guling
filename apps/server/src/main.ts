@@ -130,6 +130,7 @@ const { db, deps, columnKeys, runnerPool } = composeServices(
             prepareTimeoutMs: config.personal.prepareTimeoutMs,
             kernelPermissionTimeoutS: config.personal.kernelPermissionTimeoutS,
             skillIndexCacheS: config.personal.skillIndexCacheS,
+            skillContentMaxBytes: config.personal.skillContentMaxBytes,
             ...(config.personal.pluginFixtures === undefined ? {} : { pluginFixtures: config.personal.pluginFixtures }),
           },
         }),

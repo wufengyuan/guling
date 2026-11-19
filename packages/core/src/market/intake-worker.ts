@@ -62,6 +62,12 @@ export interface IntakeWorkerDeps {
   paused?: () => boolean;
 }
 
+/** Spec 042 (security review M5): whether any of a plugin's reference rows has the id of a base row. */
+export function baseRowCollision(pluginRows: readonly KernelRow[], baseRows: readonly KernelRow[]): boolean {
+  const ids = new Set(baseRows.map((r) => r.id));
+  return pluginRows.some((r) => ids.has(r.id));
+}
+
 export class MarketIntakeWorker {
   private readonly d: Required<Omit<IntakeWorkerDeps, 'paused' | 'tx' | 'log'>> & { paused: () => boolean; tx: Transactor; log: (e: Record<string, unknown>) => void };
   private readonly hostState = new Map<string, HostState>();
@@ -283,12 +289,19 @@ export class MarketIntakeWorker {
       classification: { executable: report.classification.executable, reasons: report.classification.reasons, contentKinds: report.classification.contentKinds },
       builds: packages.filter((p) => p.hasInstallScript).map((p) => ({ name: p.name, version: p.version, integrity: p.integrity, scripts: p.installScripts })),
     };
+    // Spec 042 (design 3.5): bodies apart from the skill list; the server re-checks each (sanitised Markdown, no sensitive
+    // hit — any hit drops the body, never the archive).
+    const skillBodies: Record<string, string> = {};
+    for (const s of report.classification.skills) {
+      if (s.body === undefined || s.name === '<redacted>' || Object.hasOwn(skillBodies, s.name)) continue;
+      if (validateSanitizedMarkdown(s.body) && !this.sensitive(s.body)) skillBodies[s.name] = s.body;
+    }
     const base: Omit<IntakeResult, 'state' | 'rejectCode'> = {
-      files, packages, executable: report.classification.executable, hasSkills: report.classification.hasSkills, skills: report.classification.skills, contentKinds: report.classification.contentKinds,
-      readme: report.display.readme, icon: report.display.icon,
+      files, packages, executable: report.classification.executable, hasSkills: report.classification.hasSkills, skills: report.classification.skills.map((s) => ({ name: s.name, description: s.description })), contentKinds: report.classification.contentKinds,
+      readme: report.display.readme, icon: report.display.icon, skillBodies,
     };
-    // Security review L6: a rejected version keeps no display resources (README text, icon).
-    const { readme: _readme, icon: _icon, ...kept } = base;
+    // Security review L6: a rejected version keeps no display resources (README text, icon, skill bodies).
+    const { readme: _readme, icon: _icon, skillBodies: _bodies, ...kept } = base;
     const reject = (codes: string[], extra: Partial<IntakeResult> = {}) => ({ result: { ...kept, ...extra, state: 'rejected' as const, rejectCode: codes[0]!, intake: { ...summary, outcome: 'rejected', codes } }, codes });
     if (report.rejects.length > 0) return reject([...new Set(report.rejects.map((r) => r.code))].toSorted());
 
@@ -319,6 +332,7 @@ export class MarketIntakeWorker {
     const referenceRows: ReferenceRows = {};
     const kernelVersions: string[] = [];
     let failed = false;
+    let collides = false;
     for (const k of this.d.kernels) {
       const prep = k.adapter.profilePreparation;
       if (prep === undefined) continue;
@@ -352,8 +366,12 @@ export class MarketIntakeWorker {
           failed = true;
           continue;
         }
-        const baseKeys = new Set(prep.baseRows(v.policy as CompositionPolicy).map(rowKey));
+        const baseRows = prep.baseRows(v.policy as CompositionPolicy);
+        const baseKeys = new Set(baseRows.map(rowKey));
         rows[v.policy as CompositionPolicy] = prep.parseRowList(v.stdout).filter((x) => !baseKeys.has(rowKey(x)));
+        // Spec 042 (security review M5): a plugin's rows never share an id with a base row, so a member's row disable can
+        // only ever reach the plugin's own rows.
+        if (baseRowCollision(rows[v.policy as CompositionPolicy]!, baseRows)) collides = true;
       }
       if (REFERENCE_POLICIES.every((p) => rows[p] !== undefined)) {
         referenceRows[k.version] = rows;
@@ -362,6 +380,7 @@ export class MarketIntakeWorker {
     }
     summary.referenceNote = '一致性数据，非审核依据';
     if (failed) return reject(['reference-failed'], withVuln);
+    if (collides) return reject(['row-collides-base'], withVuln);
     if (kernelVersions.length === 0) return reject(['engines-incompatible'], withVuln);
     return {
       result: { ...base, ...withVuln, state: pre.outcome, rejectCode: null, version: report.root!.version, intake: { ...summary, outcome: pre.outcome, codes: [], requests: pre.requests }, referenceRows, kernelVersions, mcpServers: [] },

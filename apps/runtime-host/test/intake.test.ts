@@ -108,7 +108,7 @@ describe('入库扫描：正常归档', () => {
     for (const p of r.report!.packages) expect(integrity(bytes.subarray(p.offset, p.offset + p.length))).toBe(p.integrity);
     expect(r.report!.display.readme).toContain('[docs](https://example.invalid/)');
     expect(r.report!.display.readme).not.toContain('<script');
-    expect(r.report!.classification.skills).toEqual([{ name: 's1', description: '合成技能' }]);
+    expect(r.report!.classification.skills).toEqual([{ name: 's1', description: '合成技能', body: '正文' }]);
     expect(r.report!.files.map((f) => f.path)).toContain('skills/s1/SKILL.md');
     expect(r.report!.findings).toEqual([]);
   });
@@ -197,6 +197,42 @@ describe('结构与依赖规则', () => {
   it('REQ-PLG-004 超过 16 MiB 的包文件被拒', () => {
     const big = { name: 'big', version: '1.0.0', bytes: randomBytes(16 * 1024 * 1024 + 1), file: 'big-1.0.0.tgz' };
     expect(codes(run(archive([big])))).toContain('package-too-large');
+  });
+});
+
+describe('规格 042 SKILL.md 正文', () => {
+  it('REQ-PLG-007 入库记录 SKILL.md 正文并经敏感数据扫描', () => {
+    const big = 'x'.repeat(70_000);
+    const mid = `${'y'.repeat(60_000)}\n`;
+    const files: Record<string, string | Buffer> = {
+      'cordis.patch.yml': '- insert: []\n',
+      'skills/a-ok/SKILL.md': '---\nname: a-ok\ndescription: 合成\n---\n# 标题\n<script>x</script>正文',
+      'skills/b-big/SKILL.md': `---\nname: b-big\ndescription: 合成\n---\n${big}`,
+      'skills/c-bin/SKILL.md': Buffer.concat([Buffer.from('---\nname: c-bin\ndescription: 合成\n---\n'), Buffer.from([0xff, 0xfe, 0x00])]),
+    };
+    // Twenty bodies of ~60 KB exceed the 1 MiB per-version budget: the later ones (by name) are left out.
+    for (let i = 0; i < 20; i++) files[`skills/m${String(i).padStart(2, '0')}/SKILL.md`] = `---\nname: m${String(i).padStart(2, '0')}\ndescription: 合成\n---\n${mid}`;
+    const r = run(archive([pkg({ name: '@acme/root', pj: BUNDLE, files })]));
+    const by = new Map(r.report!.classification.skills.map((x) => [x.name, x]));
+    expect(by.get('a-ok')!.body).toContain('# 标题');
+    expect(by.get('a-ok')!.body).not.toContain('<script');
+    expect(by.get('b-big')).toMatchObject({ bodyOmitted: 'too-large' });
+    expect(by.get('b-big')).not.toHaveProperty('body');
+    expect(by.get('c-bin')).toMatchObject({ bodyOmitted: 'not-utf8' });
+    expect([...by.values()].filter((x) => x.bodyOmitted === 'budget').length).toBeGreaterThan(0);
+    const total = [...by.values()].reduce((n, x) => n + Buffer.byteLength(x.body ?? ''), 0);
+    expect(total).toBeLessThanOrEqual(1_048_576);
+    // Any sensitive hit drops the body (the file content is also reported as a finding, which rejects the root).
+    const hit = run(archive([pkg({ name: '@acme/root', pj: BUNDLE, files: { 'cordis.patch.yml': '- insert: []\n', 'skills/s/SKILL.md': `---\nname: s\ndescription: 合成\n---\n联系 ${PHONE}` } })]));
+    expect(hit.stdout).not.toContain(PHONE);
+    expect(hit.report!.classification.skills[0]).toMatchObject({ name: 's', bodyOmitted: 'sensitive' });
+  }, 60_000);
+
+  it('REQ-PLG-007 正文与清单中的名称来自同一次解析（安全审查 L4）', () => {
+    // CRLF front matter, a quoted name and a multi-byte body: the body is recorded under exactly the listed name.
+    const files = { 'cordis.patch.yml': '- insert: []\n', 'skills/q/SKILL.md': '---\r\nname: "q-name"\r\ndescription: 合成\r\n---\r\n合成正文' };
+    const r = run(archive([pkg({ name: '@acme/root', pj: BUNDLE, files })]));
+    expect(r.report!.classification.skills).toEqual([{ name: 'q-name', description: '合成', body: '合成正文' }]);
   });
 });
 

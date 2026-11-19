@@ -40,9 +40,9 @@
 
 | Name                                | Definition                                                                                                                                                                                      |
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| audit_checkpoint_leaves_guard       | CREATE TRIGGER audit_checkpoint_leaves_guard BEFORE INSERT ON public.audit_checkpoint_leaves FOR EACH ROW EXECUTE FUNCTION audit_checkpoint_leaves_guard()                                      |
-| audit_checkpoint_leaves_no_update   | CREATE TRIGGER audit_checkpoint_leaves_no_update BEFORE DELETE OR UPDATE ON public.audit_checkpoint_leaves FOR EACH ROW EXECUTE FUNCTION append_only_guard()                                    |
 | audit_checkpoint_leaves_no_truncate | CREATE TRIGGER audit_checkpoint_leaves_no_truncate BEFORE TRUNCATE ON public.audit_checkpoint_leaves FOR EACH STATEMENT EXECUTE FUNCTION append_only_guard()                                    |
+| audit_checkpoint_leaves_no_update   | CREATE TRIGGER audit_checkpoint_leaves_no_update BEFORE DELETE OR UPDATE ON public.audit_checkpoint_leaves FOR EACH ROW EXECUTE FUNCTION append_only_guard()                                    |
+| audit_checkpoint_leaves_guard       | CREATE TRIGGER audit_checkpoint_leaves_guard BEFORE INSERT ON public.audit_checkpoint_leaves FOR EACH ROW EXECUTE FUNCTION audit_checkpoint_leaves_guard()                                      |
 | audit_checkpoint_leaves_root        | CREATE CONSTRAINT TRIGGER audit_checkpoint_leaves_root AFTER INSERT ON public.audit_checkpoint_leaves DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION audit_checkpoint_root_check() |
 
 ## Relations

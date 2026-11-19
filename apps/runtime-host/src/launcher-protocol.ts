@@ -85,7 +85,7 @@ export type LauncherRequest =
   | { rid: number; op: 'prepare'; id: string; generation: number; runs: PrepExec[]; env: Record<string, string> }
   | { rid: number; op: 'verify'; id: string; generation: number; exec: PrepExec; profileFiles: { name: string; content: string }[]; profile: ProfileMountParams }
   | { rid: number; op: 'rebuild'; id: string }
-  | { rid: number; op: 'workspace'; id: string; wsop: 'quarantine' | 'index-skills' | 'export' | 'reset'; cwd?: string }
+  | { rid: number; op: 'workspace'; id: string; wsop: 'quarantine' | 'index-skills' | 'export' | 'reset' | 'read-skill'; cwd?: string; name?: string }
   | { rid: number; op: 'drop-generations'; id: string; keep: number }
   // Spec 041 AC13: approved builds of a freshly prepared generation (before its verify).
   | { rid: number; op: 'build'; id: string; generation: number; exec: PrepExec; packages: BuildPackage[] }
@@ -386,12 +386,15 @@ export function parseLauncherRequest(v: unknown): LauncherRequest {
     case 'intake-done':
       return { rid, op: 'intake-done', job: str(exactKeys(v, ['rid', 'op', 'job']).job, INTAKE_JOB, 60, 'job') };
     case 'workspace': {
-      const o = exactKeys(v, ['rid', 'op', 'id', 'wsop'], ['cwd']);
-      if (!['quarantine', 'index-skills', 'export', 'reset'].includes(o.wsop as string)) invalid('wsop');
-      if (o.cwd !== undefined && o.wsop !== 'index-skills') invalid('cwd');
+      const o = exactKeys(v, ['rid', 'op', 'id', 'wsop'], ['cwd', 'name']);
+      if (!['quarantine', 'index-skills', 'export', 'reset', 'read-skill'].includes(o.wsop as string)) invalid('wsop');
+      if (o.cwd !== undefined && o.wsop !== 'index-skills' && o.wsop !== 'read-skill') invalid('cwd');
+      // Spec 042: `read-skill` names exactly one skill and always has a cwd; no other operation takes a name.
+      if ((o.name !== undefined) !== (o.wsop === 'read-skill') || (o.wsop === 'read-skill' && o.cwd === undefined)) invalid('name');
       const cwd = o.cwd === undefined ? undefined : str(o.cwd, /^(\/data\/ws\/|\/presets\/)[A-Za-z0-9._/~-]{0,900}$/, 1024, 'cwd');
       if (cwd !== undefined && cwd.split('/').some((x) => x === '..' || x === '.')) invalid('cwd');
-      return { rid, op: 'workspace', id: str(o.id, INSTANCE_ID, 63, 'id'), wsop: o.wsop as 'quarantine', ...(cwd === undefined ? {} : { cwd }) };
+      const name = o.name === undefined ? undefined : str(o.name, /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, 128, 'name');
+      return { rid, op: 'workspace', id: str(o.id, INSTANCE_ID, 63, 'id'), wsop: o.wsop as 'quarantine', ...(cwd === undefined ? {} : { cwd }), ...(name === undefined ? {} : { name }) };
     }
     case 'drop-generations': {
       const o = exactKeys(v, ['rid', 'op', 'id', 'keep']);

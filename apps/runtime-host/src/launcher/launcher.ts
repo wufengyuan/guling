@@ -305,7 +305,7 @@ export class Launcher {
         return this.serial(req.id, () => this.rebuild(req.id));
       case 'workspace':
         // index-skills and export run next to a running instance (read-only); the others are serialised with it.
-        return req.wsop === 'index-skills' || req.wsop === 'export' ? this.workspace(req.id, req.wsop, req.cwd) : this.serial(req.id, () => this.workspace(req.id, req.wsop, req.cwd));
+        return req.wsop === 'index-skills' || req.wsop === 'export' || req.wsop === 'read-skill' ? this.workspace(req.id, req.wsop, req.cwd, req.name) : this.serial(req.id, () => this.workspace(req.id, req.wsop, req.cwd));
       case 'drop-generations':
         return this.serial(req.id, () => this.dropGenerations(req.id, req.keep));
     }
@@ -793,28 +793,36 @@ export class Launcher {
   }
 
   private workspaceRunning = 0;
+  private readSkillRunning = 0;
   private readonly workspaceBusy = new Set<string>();
 
-  async workspace(id: string, op: 'quarantine' | 'index-skills' | 'export' | 'reset', cwd?: string): Promise<Record<string, unknown> | { tarBase64: string }> {
+  async workspace(id: string, op: 'quarantine' | 'index-skills' | 'export' | 'reset' | 'read-skill', cwd?: string, name?: string): Promise<Record<string, unknown> | { tarBase64: string }> {
     const inst = this.instances.get(id);
     if (inst === undefined || !inst.mounted) throw new LauncherError('not-found', 'no such instance');
     if ((op === 'quarantine' || op === 'reset') && inst.proc !== undefined) throw new LauncherError('instance-running', 'instance running');
-    if (this.workspaceBusy.has(id) || this.workspaceRunning >= (this.cfg.workspaceOpsMax ?? 2)) throw new LauncherError('workspace-ops-busy', 'workspace operations busy');
+    if (op === 'read-skill' && (cwd === undefined || name === undefined)) throw new LauncherError('launch-invalid', 'read-skill needs cwd and name');
+    const max = this.cfg.workspaceOpsMax ?? 2;
+    if (this.workspaceBusy.has(id) || this.workspaceRunning >= max) throw new LauncherError('workspace-ops-busy', 'workspace operations busy');
+    // Spec 042 (security review M2): `read-skill` holds at most one slot and never the last free one, so quarantine,
+    // reset and export always find a slot.
+    if (op === 'read-skill' && (this.readSkillRunning >= 1 || this.workspaceRunning >= max - 1)) throw new LauncherError('workspace-ops-busy', 'workspace operations busy');
     this.workspaceBusy.add(id);
     this.workspaceRunning++;
+    if (op === 'read-skill') this.readSkillRunning++;
     try {
       const dir = this.dir(id);
       const data = join(dir, 'data');
       await this.cfg.sys.fsops('mkdirs', data, 'ws,presets', SANDBOX_UID);
-      const ro = op === 'index-skills' || op === 'export';
+      const ro = op === 'index-skills' || op === 'export' || op === 'read-skill';
+      // Personal skill roots only for `index-skills` (front matter); `read-skill` reads workspace skills only (spec 042).
       const roots = op === 'index-skills' ? [{ source: join(data, 'dsh-home'), destination: '/roots/dsh-home' }, { source: join(data, 'agents-home'), destination: '/roots/agents-home' }] : [];
       const spaces = [{ source: join(data, 'ws'), destination: '/ws' }, { source: join(data, 'presets'), destination: '/presets' }];
       const spec = auxiliaryOciSpec({
         id: this.auxId(id, 'workspace'), kind: 'workspace', rootfs: this.cfg.rootfs,
         readOnly: [...(ro ? spaces : []), ...roots], readWrite: ro ? [] : spaces,
-        env: this.cfg.wsopsShape === undefined ? {} : { WSOPS_SHAPE: this.cfg.wsopsShape }, args: [SANDBOX_NODE, WSOPS_PATH, op, ...(cwd === undefined ? [] : [cwd])], cwd: '/',
+        env: this.cfg.wsopsShape === undefined ? {} : { WSOPS_SHAPE: this.cfg.wsopsShape }, args: [SANDBOX_NODE, WSOPS_PATH, op, ...(cwd === undefined ? [] : [cwd]), ...(op === 'read-skill' ? [name!] : [])], cwd: '/',
       });
-      const r = await this.runAuxSandbox(id, 'workspace', spec, 120_000, op === 'export' ? 64 * 1024 * 1024 : 1024 * 1024);
+      const r = await this.runAuxSandbox(id, 'workspace', spec, op === 'read-skill' ? 10_000 : 120_000, op === 'export' ? 64 * 1024 * 1024 : 1024 * 1024);
       if (r.timedOut || r.code !== 0) throw new LauncherError('workspace-op-failed', `workspace ${op} failed`);
       if (op === 'export') return { tarBase64: r.stdout.toString('base64') };
       try {
@@ -827,6 +835,7 @@ export class Launcher {
     } finally {
       this.workspaceBusy.delete(id);
       this.workspaceRunning--;
+      if (op === 'read-skill') this.readSkillRunning--;
     }
   }
 

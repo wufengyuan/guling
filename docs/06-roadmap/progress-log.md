@@ -2,6 +2,32 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-19 · 步骤 9.4 完成：DSH 式工作台（规格 042）
+
+- **审查**：安全（3 中 5 低）、内核边界（2 中 5 低）、文档一致性（修后批准）意见全部处理（设计修订记录"2026-11-19 实施偏离"与 T013 条目）：重启路径与会话启动共用组合归一化并清除过期的待生效组合；实例停止后会话仍按持久化的实例类别与域内事件标记；`/name` skill 展开以真实 DSH 契约锁定（方言 `tools.slashSkillInvocation`）；实例报告的工具名去除双向与零宽字符并限长；`market_skill_body` 租户分支要求条目 active。
+- **验证**（全新栈）：`pnpm check` 1823 项；`test:contract` 90 / 3 跳过；`stack:smoke` 55 / 1 跳过；`e2e` 10 / 2 跳过（sso）；`runtime-personal:image:check` 24/24（前两次各 1 项在全栈运行时启动红队探测实例 `fetch failed`，第三次通过，判为负载相关、未证实）；`test:isolation` 全新栈 642 通过、`legacy-read` 3 项因临时库缺 `instance_class` 列失败，修后该文件单独 4/4；修后同栈全量复跑 644 通过 / 1 跳过 / 1 失败——AC23 `install-revoke` 在同栈不可重跑（canary 已安全撤回，9.3 已知限制），全新栈上该项通过。
+- **未决（用户决定）**：个人 skill（`DSH_HOME`）正文不显示；如需显示须放宽 CLAUDE.md 例外。
+
+## 2026-11-19 · 步骤 9.4 实施完成（待三项审查）：DSH 式工作台（规格 042）
+
+- **规格**：spec / design 按文档审查（M1–M3、L1–L8）与安全审查（M1–M7、L1–L7、提示）修订后批准（autonomous）；tasks T001–T012、T014、T015 完成，T013（security / kernel-boundary / docs-consistency 三项审查）留给协调者。
+- **实测（T001）**：DSH ACP 的 `tool_call` 不带位置与插件归属；行首 `/名称` 由 DSH 展开为 skill 正文（不需要调用提示）；MCP 行 id 与服务器名不同（MCP 工具按候选规则推定来源）；内置工具名清单（rc.2 未实测）；按行停用经最后一层 patch 生效。
+- **交付**：迁移 0026（成员行停用表、准备记录列、`skill_bodies` 与定义者函数 `market_skill_body`、撤回即清空）；kernel-port / 方言（工具调用类别、skill 名、位置、`toolOrigin`、基础行拒绝）；core（生效行停用、重建规则、组合哈希、来源推定、skill 内容、`dryRun`、`me/plugins` 新字段、目录 `installState`、入库记录 skill 正文与同名行拒绝、成员"立即重启"先重算组合）；runtime-host `read-skill`；server 接口与会话 `instanceClass` / `domainOnly`；工作台三栏布局、插件页（已安装 / 发现 / 详情 / 安装对话框 / 行开关 / 卸载）、设置页、skill / 证据 / 文件面板、`/` 菜单、Instructions 与子 agent 卡片、对话内权限卡片、受限 Markdown；夹具 `wb-demo`；e2e `dsh-workbench.spec.ts`。
+- **偏离**：`/` 菜单自写列表（不用 `Suggestion`）；不能进入的空间对目录 `spaceId` 返回 403（与既有空间接口一致）；DELETE 等 `oneOf` 先列 `DryRunResult`；镜像检查未加 read-skill 项（由启动器单测锁定）；会话 DTO 补填 schema 早有的 `instanceClass` / `domainOnly`（按活实例）；成员"立即重启"先按当前插件集重算组合（原先只在新建会话时重算）；e2e `dsh-workbench.spec.ts` 使用专用成员 `e2e-wb`（插件变更不影响其他用例共用的医生实例）；`dryRun` 查询参数为字符串枚举 `'true' | 'false'`（避免布尔强制转换）；`market_skill_body` 签名为 `(p_sha, p_name)`（去掉 `p_member` / `p_version_id`：成员授权在调用前完成，当前代只记归档杂凑，租户取自会话设置）。全部偏离见设计修订记录"2026-11-19 实施偏离"。
+- **验证**：`pnpm check` 通过（单测 200 文件 1815 项）；`pnpm test:contract` 8 文件 88 通过 3 跳过；`TRIVY_DIST_DIR=.tmp/p041/t001/e1/dl pnpm runtime-personal:image:check` 24/24；镜像重建后 `stack:reset` → `COMPOSE_PROFILES=isolation pnpm stack:up --no-build`（首次启动后检查超时、重试成功）→ `stack:smoke` 55 通过 1 跳过；`COMPOSE_PROFILES=isolation pnpm test:isolation` 72 文件中 1 文件 2 项失败（会话 DTO 键清单断言未含新字段，已改测试，单独重跑 9/9 通过）；`pnpm e2e` 10 通过 2 跳过（sso）；`pnpm docs:check`、`lint:api` 通过。主机高负载（load ≈ 30）时既有的计时单测偶发失败，单独重跑通过。
+- **遗留**：三项审查；路线图 9.4 待审查通过后改为 done；个人 skill 正文是否扩大硬规则例外（待用户决定，现为不读取）；rc.2 的内置工具名清单随 `kernel:check` 实测。
+
+## 2026-11-19 · 范围决定：做完全部剩余步骤直到产品交付（用户决定）
+
+- 用户："不只是阶段9做完 还没做的阶段7和阶段8 标记要做的 都一直做完 直到整个产品交付出来"。
+- 执行顺序：先完成阶段 9（9.4 → 9.7）；随后把路线图中 `hold` 的步骤（阶段 7、8，4.3c、4.4、4.6–4.12、阶段 5、6.1、6.3、6.5 等）重新核对为 `todo`，按阶段 9 的方向调整其内容（如 7.7 真实数据源已由数据插件取代），记入本日志后连续执行，不再停下等待确认。
+
+## 2026-11-19 · 步骤 9.4 开始：DSH 式工作台（REQ-CH-008）
+
+- **开始**：用户决定"开始 9.4"。前置 9.1–9.3 已完成。按完整流程：规格 042（spec / design）→ 文档一致性审查批准 → tasks → 测试先行 → 实现。
+- **范围提示**：REQ-CH-008 第 8 条（创作会话）依赖 9.5，第 9 条的数据证据依赖 9.6；规格中写明本步交付到什么程度、其余随 9.5 / 9.6 补齐。
+- **规格草稿**：`specs/042-dsh-workbench/`（spec / design / tasks，draft）；接口 YAML（`internal.yaml` 新增 skill 内容接口、目录 `installState`、`me/plugins` 新字段、按行停用与 `dryRun`；`session-events.yaml` 的 `tool.call` 新字段；`runtime-host.yaml` 的 `read-skill`）已写入，`gen:contracts` 留给 T002；REQ-CH-008 实施注记、ADR-0045 注记（按行停用提前到 9.4）、kernel-surface 待同步注记。待决：个人 skill 正文是否扩大硬规则例外（规格按不读取设计）。
+
 ## 2026-11-19 · 步骤 9.3 完成：复审通过（规格 041）
 
 - **复审**：内核边界通过（余一低项：镜像检查以字面量设定方言环境变量，登记为 kernel-surface 升级复核行）；文档一致性两处文档缺口（设计函数表、运行时宿主接口行、AC16 测试位置）已由协调者补齐后批准；安全有条件通过，余项已修：ustar 头逐字段严格核对与包 gzip 头禁止附加字段、回收前健康检查失败时不以占位启动标识重新接纳、开放与全部开放先取平台锁、SVG 文本禁止字符引用、撤回审计重试队列只在内存（设计写明）、测试夹具暂停栈内 server 后初始化失败时恢复。

@@ -321,7 +321,7 @@ roadmap-step: 9.2
     - `personalComposition`：一个新个人实例的核对通过，实例接口报告 `capabilityPolicy: personal` 与 profile 代；
     - `pluginFixturesGuard`：夹具存储与夹具指派只在显式开启的开发形态下启用。
   - 工作台 e2e：成员在个人实例中让 agent 在工作区外写文件，出现权限卡片，选"允许一次"后写入成功；再次请求选"拒绝"后不写入。
-  - 测试：冒烟 `packageSourceProbe`、`personalComposition`、`pluginFixturesGuard`；`e2e/browser/kernel-permission.spec.ts` · `REQ-APR-005 成员在卡片上允许一次与拒绝`。
+  - 测试：冒烟 `packageSourceProbe`、`personalComposition`、`pluginFixturesGuard`；`e2e/browser/kernel-permission.spec.ts` · `REQ-APR-005 内核权限请求以卡片出现在对话中并可允许一次或拒绝`。
 - **AC20 夹具来源只用于开发与测试（宪章第 4 条，R116）**：
   - 夹具插件集来源与夹具存储只在同时满足以下条件时启用：`PLUGIN_FIXTURES_ENABLED=1`（只在开发 compose 中设置）、`NODE_ENV` 不是 `production`；server 另要求 `PERSONAL_ALLOW_DEV_FORM=1`，并对报告 `form: production` 的宿主上的实例拒绝夹具（有效插件集非空即 503）。不满足而配置了夹具时启动失败。
   - 夹具只含合成数据；`redteam-bundle` 只在 `isolation` profile 的指派中出现，缺省 profile 的包源产物目录中不含它。
@@ -394,3 +394,4 @@ roadmap-step: 9.2
   - AC13：粘滞可执行判定为"当前挂载代的准备记录中有可执行归档"（不论该归档是否仍在集合中），由 `kernel_instances.executable_since_rebuild` 记录并经 `auth_tool_context` 交给数据平面。
   - AC20：夹具只在放置宿主报告开发形态时可用；包源另要求 `PERSONAL_ALLOW_DEV_FORM=1`；`NODE_ENV=production` 下 server 与数据平面另要求开发构建标记 `GULING_DEV_BUILD=1`。
 - 2026-11-18 修订注记（规格 041 起草时登记，随 9.3 实施）：`ArchiveStore` 端口改为异步，方法另接收视图上下文 `{ tenantId, instanceId, hostId, generation }`（`FixtureArchiveStore` 行为不变）；`checkServed` 增加批准构建分支（按完整三元组，有安装脚本的 ⊆ 已批准集合、闭包可在公共注册表核对），9.2 的"任何安装脚本即 `build-not-approved`"只在没有批准时成立；生产缺省的 `NoPlugins` 由 `InstallPluginSet` 取代并删除；启动（含崩溃恢复）前增加归档可见性与撤回清单的复核。
+- 2026-11-19 注记（规格 042）："按成员停用插件中的单行"由 9.7 提前到 9.4 实施（成员级、跨空间，ADR-0045 同日注记）；本规格中写作 9.7 之处以此为准。

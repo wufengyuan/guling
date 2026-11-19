@@ -116,8 +116,8 @@ export class LauncherLink {
   rebuild(id: string): Promise<void> {
     return this.request({ op: 'rebuild', id });
   }
-  workspace(id: string, wsop: 'quarantine' | 'index-skills' | 'export' | 'reset', cwd?: string): Promise<Record<string, unknown>> {
-    return this.request({ op: 'workspace', id, wsop, ...(cwd === undefined ? {} : { cwd }) });
+  workspace(id: string, wsop: 'quarantine' | 'index-skills' | 'export' | 'reset' | 'read-skill', cwd?: string, name?: string): Promise<Record<string, unknown>> {
+    return this.request({ op: 'workspace', id, wsop, ...(cwd === undefined ? {} : { cwd }), ...(name === undefined ? {} : { name }) });
   }
   dropGenerations(id: string, keep: number): Promise<void> {
     return this.request({ op: 'drop-generations', id, keep });

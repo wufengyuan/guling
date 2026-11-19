@@ -30,6 +30,11 @@ export interface Fixture {
   admin: Account;
   doctor: Account;
   auditor: Account;
+  /** Spec 042: the second tenant admin (market reviewer) and the bootstrap admin (platform admin: vulnerability database record). */
+  admin2: Account & { id: string };
+  root: Account;
+  /** Spec 042: the member of the workbench suite (plugins installed for this member only). */
+  wbuser: Account;
 }
 
 export function readFixture(): Fixture {

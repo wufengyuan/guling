@@ -1034,6 +1034,46 @@ describe('REQ-KER-011 重启路径不变式（规格 040 设计 3.4）', () => {
     expect(personalHosts.launches.at(-1)?.profile?.generation).toBe(2);
   });
 
+  it('REQ-SES-010 安装后繁忙时开会话、再卸载后立即重启：重启的组合不含该插件（规格 042 T013）', async () => {
+    const { pool, personalStore, personalHosts, calls, records } = pipelineSetup();
+    const a = await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [] }));
+    // Installed meanwhile; a session opened while the instance is busy only marks the composition pending.
+    await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [exe] }));
+    expect(pool.pendingAcquire(a.instanceId)?.plugins).toEqual([exe]);
+    expect(personalStore.rows.get(a.instanceId)?.pending).toBe(true);
+    // Uninstalled (or disabled in the space) before the member's restart: the recomputed set equals the running one.
+    await pool.refreshPersonalComposition(T1, a.instanceId, async (x) => ({ ...x, plugins: [] }));
+    expect(pool.pendingAcquire(a.instanceId)).toBeUndefined();
+    expect(personalStore.rows.get(a.instanceId)?.pending).toBe(false);
+    const launchesBefore = personalHosts.launches.length;
+    await pool.restartPersonal(T1, a.instanceId, 'member');
+    await expect.poll(() => personalHosts.launches.length).toBe(launchesBefore + 1);
+    expect(records.filter((r) => r.outcome === 'ok').every((r) => r.plugins.length === 0)).toBe(true);
+    expect(calls.some((c) => c.startsWith('rebuild'))).toBe(false);
+  });
+
+  it('REQ-SES-010 会话开启时插件集回到运行中的组合即清除待生效组合（规格 042 T013）', async () => {
+    const { pool, personalStore } = pipelineSetup();
+    const a = await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [] }));
+    await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [exe] }));
+    expect(personalStore.rows.get(a.instanceId)?.pending).toBe(true);
+    await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [] }));
+    expect(pool.pendingAcquire(a.instanceId)).toBeUndefined();
+    expect(personalStore.rows.get(a.instanceId)?.pending).toBe(false);
+  });
+
+  it('REQ-PLG-004 立即重启重算组合时滤掉与内核版本不兼容的插件（规格 042 T013）', async () => {
+    const { pool, personalStore } = pipelineSetup();
+    const a = await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [] }));
+    const incompatible = { ...exe, sha256: 'f'.repeat(64), kernelVersions: ['9.9.9'] };
+    await pool.refreshPersonalComposition(T1, a.instanceId, async (x) => ({ ...x, plugins: [incompatible] }));
+    expect(pool.pendingAcquire(a.instanceId)).toBeUndefined();
+    expect(personalStore.rows.get(a.instanceId)?.pending).not.toBe(true);
+    // A compatible archive next to it is kept and only it.
+    await pool.refreshPersonalComposition(T1, a.instanceId, async (x) => ({ ...x, plugins: [incompatible, exe] }));
+    expect(pool.pendingAcquire(a.instanceId)?.plugins).toEqual([exe]);
+  });
+
   it('REQ-SES-010 宿主拒绝插件集（非开发形态）时保留成员的实例数据', async () => {
     const { pool, personalHosts, personalStore, logs } = pipelineSetup();
     const a = await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [] }));

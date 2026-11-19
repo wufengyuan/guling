@@ -123,14 +123,35 @@ export function isRegistrySpec(spec: unknown): boolean {
   });
 }
 
-function frontmatter(data: Uint8Array): { name?: string; description?: string } {
-  const text = Buffer.from(data).toString('utf8');
-  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-  if (!m) return {};
-  const out: Record<string, string> = {};
+/**
+ * A SKILL.md's front matter (name, description) and the body after it. Spec 042 T013 (security review L4): the one parse
+ * both the classifier's skill list and the intake's body records use, so a body is always paired with the listed name.
+ * The body offset is in bytes of the original data (UTF-8); a file that is not valid UTF-8 keeps its whole data as body
+ * (the intake then omits it as `not-utf8`).
+ */
+export function parseSkillFile(data: Uint8Array): { name?: string; description?: string; body: Uint8Array } {
+  const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  const text = buf.toString('utf8');
+  const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n)?/.exec(text);
+  if (!m) return { body: data };
+  const out: { name?: string; description?: string } = {};
   for (const line of m[1]!.split(/\r?\n/)) {
     const kv = /^(name|description):\s*(.*)$/.exec(line);
-    if (kv) out[kv[1]!] = kv[2]!.replace(/^['"]|['"]$/g, '').trim();
+    if (kv) out[kv[1] as 'name' | 'description'] = kv[2]!.replace(/^['"]|['"]$/g, '').trim();
+  }
+  const valid = Buffer.from(text, 'utf8').equals(buf);
+  return { ...out, body: valid ? data.subarray(Buffer.byteLength(m[0], 'utf8')) : data };
+}
+
+/** The skills of a bundle package: SKILL.md files directly under `skills/<dir>/` with a front-matter name, in file order. */
+export function skillEntries(p: PackageContent): { name: string; description: string; body: Uint8Array }[] {
+  const dsh = p.manifest.dsh as { bundle?: unknown } | undefined;
+  if (dsh === undefined || dsh === null || typeof dsh !== 'object' || dsh.bundle === undefined) return [];
+  const out: { name: string; description: string; body: Uint8Array }[] = [];
+  for (const f of p.files) {
+    if (!/^skills\/[^/]+\/SKILL\.md$/.test(f.path)) continue;
+    const fm = parseSkillFile(f.data);
+    if (fm.name) out.push({ name: fm.name, description: fm.description ?? '', body: fm.body });
   }
   return out;
 }
@@ -156,12 +177,9 @@ export function classifyPackage(p: PackageContent): PackageClassification {
     const skill = /^skills\/([^/]+)\/(.+)$/.exec(f.path);
     if (skill && bundle) {
       if (!/\.(?:md|markdown)$/i.test(skill[2]!)) reasons.push('skill-non-markdown');
-      else if (skill[2] === 'SKILL.md') {
-        const fm = frontmatter(f.data);
-        if (fm.name) skills.push({ name: fm.name, description: fm.description ?? '' });
-      }
     }
   }
+  for (const e of skillEntries(p)) skills.push({ name: e.name, description: e.description });
   if (bundle) {
     const patchPath = typeof dsh!.bundle!.patch === 'string' ? String(dsh!.bundle!.patch).replace(/^\.\//, '') : undefined;
     const patch = patchPath === undefined ? undefined : p.files.find((f) => f.path === patchPath);

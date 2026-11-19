@@ -27,6 +27,12 @@
 | --------------------- | ------------------------------------------------------------------------------------------------- |
 | revoked_archives_pkey | CREATE UNIQUE INDEX revoked_archives_pkey ON public.revoked_archives USING btree (archive_sha256) |
 
+## Triggers
+
+| Name                      | Definition                                                                                                                                 |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| market_clear_skill_bodies | CREATE TRIGGER market_clear_skill_bodies AFTER INSERT ON public.revoked_archives FOR EACH ROW EXECUTE FUNCTION market_clear_skill_bodies() |
+
 ## Relations
 
 ![er](public.revoked_archives.svg)

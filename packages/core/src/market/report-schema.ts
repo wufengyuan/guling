@@ -1,6 +1,6 @@
 // Strict validation of the intake sandbox's report (spec 041 design 3 / 4.4): unknown keys, types, lengths and counts.
 // The report comes from untrusted code's neighbourhood: anything off is `intake-report-invalid` (never repaired).
-import type { IntakeReport } from './types.ts';
+import { SKILL_BODIES_TOTAL_BYTES, SKILL_BODY_MAX_BYTES, type IntakeReport } from './types.ts';
 
 export const REPORT_MAX_BYTES = 8 * 1024 * 1024;
 export const MAX_FINDINGS = 50_000;
@@ -94,10 +94,21 @@ export function parseIntakeReport(raw: string | Buffer): IntakeReport {
       return {
         executable: bool(o.executable, 'classification.executable'), reasons: arr(o.reasons, 'classification.reasons', 200, (s, w) => str(s, w, 300)),
         hasSkills: bool(o.hasSkills, 'classification.hasSkills'),
-        skills: arr(o.skills, 'classification.skills', 200, (x, w) => {
-          const s = keys(x, w, ['name', 'description']);
-          return { name: str(s.name, `${w}.name`, 64), description: str(s.description, `${w}.description`, 1024) };
-        }),
+        skills: (() => {
+          let total = 0;
+          return arr(o.skills, 'classification.skills', 200, (x, w) => {
+            const s = keys(x, w, ['name', 'description'], ['body', 'bodyOmitted']);
+            if (s.body !== undefined && s.bodyOmitted !== undefined) fail(`${w}.body`);
+            const body = s.body === undefined ? undefined : str(s.body, `${w}.body`, SKILL_BODY_MAX_BYTES);
+            // Spec 042: the per-version body budget is checked here again (security review M3d).
+            if (body !== undefined && (Buffer.byteLength(body) > SKILL_BODY_MAX_BYTES || (total += Buffer.byteLength(body)) > SKILL_BODIES_TOTAL_BYTES)) fail(`${w}.body`);
+            return {
+              name: str(s.name, `${w}.name`, 64), description: str(s.description, `${w}.description`, 1024),
+              ...(body === undefined ? {} : { body }),
+              ...(s.bodyOmitted === undefined ? {} : { bodyOmitted: str(s.bodyOmitted, `${w}.bodyOmitted`, 20, /^(too-large|not-utf8|sensitive|budget)$/) as 'too-large' }),
+            };
+          });
+        })(),
         contentKinds: arr(o.contentKinds, 'classification.contentKinds', 6, (s, w) => str(s, w, 20, /^(host-code|mcp|skill|preset|browser-module|native)$/)),
       };
     })(),

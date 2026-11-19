@@ -24,6 +24,8 @@ export interface PreparationRecord {
   capabilityPolicy: CompositionPolicy;
   compositionHash: Buffer;
   plugins: PreparedPlugin[];
+  /** Spec 042 AC6: the member's row disables in effect for this generation's start (rebuild rule). */
+  memberDisabledRows?: string[];
   outcome: 'preparing' | 'ok' | 'failed' | 'refused';
   failureCode: string | null;
   rebuilt: boolean;
@@ -81,26 +83,44 @@ export function needsPreparation(prev: Pick<PreparationRecord, 'plugins' | 'kern
  * Rebuild triggers (design 3.3, AC7): a sticky-executable archive of `prev` left the set (uninstalled, other version,
  * withdrawn, kernel incompatibility …), a failed verification, a mount type mismatch, or a kernel version change.
  */
-export function needsRebuild(prev: Pick<PreparationRecord, 'plugins' | 'kernelVersion'> | undefined, next: { plugins: readonly { sha256: string }[]; kernelVersion: string }, reasons: readonly RebuildReason[] = []): RebuildReason | undefined {
+export function needsRebuild(
+  prev: Pick<PreparationRecord, 'plugins' | 'kernelVersion' | 'memberDisabledRows'> | undefined,
+  next: { plugins: readonly { sha256: string }[]; kernelVersion: string; memberDisabledRows?: readonly string[]; rowArchive?: ReadonlyMap<string, string> },
+  reasons: readonly RebuildReason[] = [],
+): RebuildReason | undefined {
   if (reasons.includes('archive-inadmissible')) return 'archive-inadmissible';
   if (reasons.includes('verify-failed')) return 'verify-failed';
   if (reasons.includes('mount-type-mismatch')) return 'mount-type-mismatch';
   if (prev === undefined) return undefined;
   if (prev.kernelVersion !== next.kernelVersion) return 'kernel-changed';
   const keep = new Set(next.plugins.map((p) => p.sha256));
-  return prev.plugins.some((p) => p.executable && !keep.has(p.sha256)) ? 'executable-left' : undefined;
+  if (prev.plugins.some((p) => p.executable && !keep.has(p.sha256))) return 'executable-left';
+  // Spec 042 AC6 (ADR-0045 note): disabling a row of an archive executable since the last rebuild counts as that archive
+  // leaving the set; re-enabling a row never rebuilds.
+  const before = new Set(prev.memberDisabledRows ?? []);
+  for (const row of next.memberDisabledRows ?? []) {
+    if (before.has(row)) continue;
+    const sha = next.rowArchive?.get(row);
+    if (sha !== undefined && prev.plugins.some((p) => p.sha256 === sha && p.executable)) return 'executable-left';
+  }
+  return undefined;
 }
 
 export const referenceMissing = () => new DomainError('unavailable', '插件准备失败（参考行缺失），请联系管理员', { publicCode: 'profile-preparation-failed' });
 
 /** Expected rows: the dialect's base rows with every archive's reference rows applied (by row id). */
-export function expectedRows(base: readonly KernelRow[], set: readonly PluginArchiveRef[], kernelVersion: string, policy: CompositionPolicy): KernelRow[] {
+export function expectedRows(base: readonly KernelRow[], set: readonly PluginArchiveRef[], kernelVersion: string, policy: CompositionPolicy, memberDisabledRows: readonly string[] = []): KernelRow[] {
   const rows = new Map(base.map((r) => [r.id, { ...r }]));
   for (const ref of set) {
     const byVersion = ref.referenceRows[kernelVersion];
     const list = byVersion?.[policy];
     if (byVersion === undefined || byVersion.prepareFails === true || list === undefined) throw referenceMissing();
     for (const r of list) rows.set(r.id, { ...r });
+  }
+  // Spec 042 AC6: rows the member disabled in the last patch layer are expected disabled.
+  for (const id of memberDisabledRows) {
+    const r = rows.get(id);
+    if (r !== undefined) rows.set(id, { ...r, enabled: false });
   }
   return [...rows.values()];
 }

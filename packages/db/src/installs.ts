@@ -1,6 +1,6 @@
 // Install records (spec 041 AC14, migration 0025 `plugin_installs`): range-level installs and narrowing records under RLS.
 // The definer trigger `plugin_installs_guard` re-checks every install against the version rows and both revocation lists.
-import type { InstallRepository, InstallRow } from '@guling/core';
+import type { InstallRepository, InstallRow, RowDisable, RowDisableRepository } from '@guling/core';
 import { marketError } from './market.ts';
 import type { Database } from './pool.ts';
 
@@ -54,5 +54,40 @@ export class PgInstallRepository implements InstallRepository {
 
   async remove(tenantId: string, id: string): Promise<void> {
     await this.db.withTenant(tenantId, (tx) => tx.query('delete from plugin_installs where id = $1', [id]));
+  }
+}
+
+/** Spec 042 AC6 (migration 0026 `plugin_row_disables`): a member's row disables, member-wide, under RLS. */
+export class PgRowDisableRepository implements RowDisableRepository {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+
+  async list(tenantId: string, memberId: string): Promise<RowDisable[]> {
+    const r = await this.db.withTenant(tenantId, (tx) => tx.query<{ id: string; package_name: string; row_id: string }>('select id, package_name, row_id from plugin_row_disables where member_id = $1 order by created_at, id', [memberId]));
+    return r.rows.map((x) => ({ id: x.id, packageName: x.package_name, rowId: x.row_id }));
+  }
+
+  async get(tenantId: string, id: string): Promise<(RowDisable & { memberId: string }) | undefined> {
+    const r = (await this.db.withTenant(tenantId, (tx) => tx.query<{ id: string; package_name: string; row_id: string; member_id: string }>('select id, package_name, row_id, member_id from plugin_row_disables where id = $1', [id]))).rows[0];
+    return r === undefined ? undefined : { id: r.id, packageName: r.package_name, rowId: r.row_id, memberId: r.member_id };
+  }
+
+  /** Security review L3: count and insert under a transaction-level advisory lock per member. */
+  async insert(tenantId: string, d: RowDisable & { memberId: string }, limit: number): Promise<{ id: string; created: boolean } | 'limit'> {
+    return this.db.withTenant(tenantId, async (tx) => {
+      await tx.query("select pg_advisory_xact_lock(hashtext('row-disables:' || $1::text))", [d.memberId]);
+      const existing = (await tx.query<{ id: string }>('select id from plugin_row_disables where member_id = $1 and package_name = $2 and row_id = $3', [d.memberId, d.packageName, d.rowId])).rows[0];
+      if (existing !== undefined) return { id: existing.id, created: false };
+      const n = (await tx.query<{ n: number }>('select count(*)::int as n from plugin_row_disables where member_id = $1', [d.memberId])).rows[0]!.n;
+      if (n >= limit) return 'limit' as const;
+      await tx.query('insert into plugin_row_disables (id, tenant_id, member_id, package_name, row_id) values ($1, $2, $3, $4, $5)', [d.id, tenantId, d.memberId, d.packageName, d.rowId]);
+      return { id: d.id, created: true };
+    });
+  }
+
+  async remove(tenantId: string, id: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('delete from plugin_row_disables where id = $1', [id]));
   }
 }

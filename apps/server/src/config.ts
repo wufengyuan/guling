@@ -74,6 +74,8 @@ export interface PersonalHostsConfig {
   kernelPermissionTimeoutS: number;
   /** SKILL_INDEX_CACHE_S (5–300, default 30). */
   skillIndexCacheS: number;
+  /** Spec 042 AC10: SKILL_CONTENT_MAX_BYTES (1 KiB–64 KiB). */
+  skillContentMaxBytes: number;
   /**
    * Spec 040 AC20: the fixture plugin set, only with PLUGIN_FIXTURES_ENABLED=1 and PERSONAL_ALLOW_DEV_FORM=1 (development
    * form); configured otherwise → refuse to start.
@@ -493,7 +495,7 @@ function validatePersonal(env: Record<string, string | undefined>, hosts: Record
   } catch {
     return 'PERSONAL_HOSTS_MANIFEST is unreadable';
   }
-  const ranged = { startTimeoutMs: 30_000, tenantMaxDefault: 8, diskQuotaDefaultMiB: 2048, prepareTimeoutMs: 120_000, kernelPermissionTimeoutS: 600, skillIndexCacheS: 30 };
+  const ranged = { startTimeoutMs: 30_000, tenantMaxDefault: 8, diskQuotaDefaultMiB: 2048, prepareTimeoutMs: 120_000, kernelPermissionTimeoutS: 600, skillIndexCacheS: 30, skillContentMaxBytes: 65536 };
   for (const [key, name, min, max] of [
     ['startTimeoutMs', 'PERSONAL_START_TIMEOUT_MS', 5_000, 120_000],
     ['tenantMaxDefault', 'PERSONAL_TENANT_MAX_DEFAULT', 1, 1000],
@@ -501,6 +503,8 @@ function validatePersonal(env: Record<string, string | undefined>, hosts: Record
     ['prepareTimeoutMs', 'PERSONAL_PREPARE_TIMEOUT_MS', 30_000, 600_000],
     ['kernelPermissionTimeoutS', 'APPROVAL_TIMEOUT_KERNEL_PERMISSION_S', 60, 3600],
     ['skillIndexCacheS', 'SKILL_INDEX_CACHE_S', 5, 300],
+    // Spec 042: only lower than the 64 KiB default (security review info: a larger value refuses to start).
+    ['skillContentMaxBytes', 'SKILL_CONTENT_MAX_BYTES', 1024, 65536],
   ] as const) {
     const raw = env[name];
     if (raw === undefined) continue;

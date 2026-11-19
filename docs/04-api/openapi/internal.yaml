@@ -24,6 +24,10 @@ info:
     另有 400 `entry-invalid`、`vulndb-invalid`、`archive-invalid`、`comment-required`、`decision-invalid`、`package-not-public`、`request-mismatch`、`space-required`；
     404 `file-not-found`、`opening-not-found`、`install-not-found`、`decision-not-found`、`request-not-found`；
     503 `plugin-set-unavailable`、`intake-unavailable`、`market-unavailable`（市场服务未在本部署启用）；审计写入失败 503（操作不生效）。
+
+    DSH 式工作台（规格 042）新增的错误码：400 `row-disable-member-only`（按行停用只能用于成员本人范围）、`row-not-found`（行不属于该插件当前生效版本的参考行）、
+    `skill-name-invalid`；404 `skill-not-found`；409 `row-disable-limit`（每成员行停用上限）、`skill-content-unavailable`（个人 skill 的正文不读取）；
+    429 `rate-limited`（skill 内容读取过于频繁）；503 `workspace-unavailable`（工作区操作暂不可用）。
 servers:
   - url: /
 security:
@@ -712,6 +716,9 @@ paths:
       tags: [sessions]
       description: |
         成员立即重启本人的个人实例（规格 039 AC11）：进行中的回合被取消，以当前组合启动、保留数据；审计 `instance.restarted`（`by: member`），审计失败即 503。不是本人的实例 404。
+        规格 042 AC7：重启前按当前的有效插件集（安装、停用、空间禁用）、本人的行停用、本地工具开关与可执行判定重算组合（与新建会话同一归一化：
+        按内核版本过滤不兼容的归档、内核不支持插件即拒绝、只取生效的插件行停用）；与运行中的组合不同即以新组合重启，相同则清除过期的待生效组合。
+        插件集或行停用读取失败即不重启，503 `plugin-set-unavailable`；内核版本不支持插件而有效集非空 503 `plugins-unsupported`。
       parameters:
         - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
       responses:
@@ -1373,6 +1380,48 @@ paths:
                   partial: { type: boolean }
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /api/sessions/{sessionId}/skill-content:
+    get:
+      operationId: getSessionSkillContent
+      x-req: [REQ-PLG-007, REQ-CH-008]
+      tags: [sessions]
+      summary: skill 的 SKILL.md 正文（工作台右侧"skill"面板）
+      description: |
+        规格 042 AC10。授权同会话读取：只对会话本人且仍能进入该空间时可见，其他人（含同空间成员与管理员）与已离开空间的本人一律 404；不是个人实例的会话 404 `skill-not-found`。
+        `plugin`：取自该会话所在实例**当前代**（最近一次成功准备）中该根包的归档在入库时记录的正文（单独存列，只经定义者函数读取；已净化、经敏感数据检测，命中即不记录；
+        已撤回或安全撤回的版本不返回）；实例没有当前代、根包不在其中或没有记录正文时 404 `skill-not-found`。
+        `workspace`：在工作区沙箱中以 `read-skill` 只读读取项目根下 `.agents/skills/*/SKILL.md` 或 `.dsh/skills/*/SKILL.md` 中前言名称为 `name` 的文件（不跟随链接）；
+        未找到 404 `skill-not-found`；宿主忙 429 `rate-limited`；宿主不可用 503 `workspace-unavailable`；每次读取写审计 `workspace.skill-read`，审计写入失败 503。
+        `personal`：409 `skill-content-unavailable`——个人 skill 位于 `DSH_HOME` / `DSH_AGENTS_HOME`，古灵只读取其前言，不读正文。
+        名称格式不符 400 `skill-name-invalid`；按成员限速（`plugin` 每分钟 60 次、`workspace` 每分钟 10 次），超出 429 `rate-limited`。正文 ≤ `SKILL_CONTENT_MAX_BYTES`（缺省 64 KiB），超出截断。
+        响应 `Cache-Control: no-store`。
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { name: source, in: query, required: true, schema: { type: string, enum: [plugin, workspace, personal] } }
+        - { name: name, in: query, required: true, schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' } }
+        - { name: plugin, in: query, description: 只有 `source=plugin`（必填）：根包名, schema: { $ref: '#/components/schemas/NpmPackageName' } }
+      responses:
+        '200':
+          description: skill 正文
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [source, name, content, truncated, origin]
+                properties:
+                  source: { type: string, enum: [plugin, workspace] }
+                  name: { type: string, maxLength: 128 }
+                  plugin: { type: string, maxLength: 214 }
+                  content: { type: string, maxLength: 65536, description: 不可信文本；渲染方只按受限 Markdown 渲染为文本节点 }
+                  truncated: { type: boolean }
+                  origin: { type: string, enum: [archive, workspace], description: '`archive`：审核过的插件归档；`workspace`：成员工作区中的文件（可能被实例中的插件代码修改）' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/sessions/{sessionId}/break-glass:
     post:
       operationId: startBreakGlass
@@ -2281,7 +2330,9 @@ paths:
       description: |
         成员可见的条目：本租户已发布的租户条目 ∪ 本租户已开放（未阻断）的平台条目，各自至少有一个 published 或 withdrawn 版本（规格 041 AC3）。
         `q` 匹配标题、说明与根包名；分页以不透明游标。
+        带 `spaceId`（调用者须能进入该空间，否则与其他空间接口相同返回 403）时每个条目另给 `installState`（规格 042 设计 3.2：按调用者在该空间的有效插件集与空间内核版本计算）。
       parameters:
+        - { name: spaceId, in: query, description: 规格 042：计算 `installState` 的空间, schema: { $ref: '#/components/schemas/Id' } }
         - { name: q, in: query, schema: { type: string, maxLength: 100 } }
         - { name: source, in: query, schema: { $ref: '#/components/schemas/MarketSource' } }
         - { name: category, in: query, schema: { type: string, maxLength: 40 } }
@@ -2325,7 +2376,10 @@ paths:
       x-req: [REQ-PLG-003, REQ-SES-010]
       tags: [market]
       summary: 本人在某空间的有效插件集
-      description: 含来源范围、被覆盖的安装、已撤回标记与 pendingRebuild（规格 041 AC16）。插件集读取出错 503 `plugin-set-unavailable`。
+      description: |
+        含来源范围、被覆盖的安装、已撤回标记与 pendingRebuild（规格 041 AC16）。插件集读取出错 503 `plugin-set-unavailable`。
+        规格 042 增加工作台插件页所需的字段：标题与说明、状态（已生效 / 重启后生效）、调用者能否管理该安装、可更新的版本、内容类别与提示、
+        该版本在空间内核与本人能力策略下的插件行、本人的行停用与调用者在该空间可用的安装范围（设计 3.1）。
       parameters:
         - { name: spaceId, in: query, required: true, schema: { $ref: '#/components/schemas/Id' } }
       responses:
@@ -2351,7 +2405,14 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/MarketInstallInput' }
+      parameters:
+        - $ref: '#/components/parameters/DryRun'
       responses:
+        '200':
+          description: 只有 `dryRun=true`：影响预览（规格 042）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DryRunResult' }
         '201':
           description: 已安装
           content:
@@ -2369,9 +2430,10 @@ paths:
       x-req: [REQ-PLG-003]
       tags: [market]
       summary: 显式更新安装的版本
-      description: 只由该范围的安装者或同等权限者执行；同一条目的另一个可安装版本。写审计 `market.install-updated`。
+      description: 只由该范围的安装者或同等权限者执行；同一条目的另一个可安装版本。写审计 `market.install-updated`。`dryRun=true` 时只返回影响预览（规格 042）。
       parameters:
         - $ref: '#/components/parameters/InstallId'
+        - $ref: '#/components/parameters/DryRun'
       requestBody:
         required: true
         content:
@@ -2384,10 +2446,13 @@ paths:
                 versionId: { $ref: '#/components/schemas/Id' }
       responses:
         '200':
-          description: 已更新
+          description: 已更新；`dryRun=true` 时为 `DryRunResult`
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/MarketInstallResult' }
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/MarketInstallResult'
+                  - $ref: '#/components/schemas/DryRunResult'
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
@@ -2399,19 +2464,22 @@ paths:
       x-req: [REQ-PLG-003]
       tags: [market]
       summary: 卸载
-      description: 写审计 `market.install-removed`；响应给出影响（可执行插件离开时下次启动重建）。
+      description: 写审计 `market.install-removed`；响应给出影响（可执行插件离开时下次启动重建）。`dryRun=true` 时只返回影响预览，不卸载（规格 042）。
       parameters:
         - $ref: '#/components/parameters/InstallId'
+        - $ref: '#/components/parameters/DryRun'
       responses:
         '200':
-          description: 已卸载
+          description: 已卸载；`dryRun=true` 时为 `DryRunResult`
           content:
             application/json:
               schema:
-                type: object
-                required: [impact]
-                properties:
-                  impact: { $ref: '#/components/schemas/InstallImpact' }
+                oneOf:
+                  - $ref: '#/components/schemas/DryRunResult'
+                  - type: object
+                    required: [impact]
+                    properties:
+                      impact: { $ref: '#/components/schemas/InstallImpact' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
@@ -2421,8 +2489,15 @@ paths:
       operationId: createMarketDisable
       x-req: [REQ-PLG-003]
       tags: [market]
-      summary: 空间禁用或成员停用一个插件（按根包名）
-      description: '`space`：空间负责人或租户管理员；`member`：调用者本人。写审计 `market.install-disabled`。'
+      summary: 空间禁用或成员停用一个插件（按根包名），或成员按行停用（规格 042）
+      description: |
+        `space`：空间负责人或租户管理员；`member`：调用者本人。写审计 `market.install-disabled`。
+        规格 042 AC6：带 `rowId` 时为成员本人按行停用——只能与 `scope: member` 同用（否则 400 `row-disable-member-only`），`spaceId` 必填（否则 400 `space-required`）；
+        `rowId` 必须属于 `packageName` 在该空间生效版本、空间内核版本与本人能力策略下的参考行且不是基础组合包的行（否则 400 `row-not-found`）；
+        每成员最多 `ROW_DISABLES_PER_MEMBER`（缺省 200）条（409 `row-disable-limit`）；同一（成员、根包、行）已停用时返回 200 与已有 `id`。写审计 `market.row-disabled`。
+        停用一个自上次重建起可执行的归档的行，下次启动时重建（`impact.rebuildOnNextStart`，ADR-0045）。`dryRun=true` 时只返回影响预览。
+      parameters:
+        - $ref: '#/components/parameters/DryRun'
       requestBody:
         required: true
         content:
@@ -2435,7 +2510,20 @@ paths:
                 scope: { type: string, enum: [space, member] }
                 spaceId: { $ref: '#/components/schemas/Id' }
                 packageName: { $ref: '#/components/schemas/NpmPackageName' }
+                rowId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._@/:-]{0,127}$', description: '规格 042：按行停用的行 id（只限成员范围 `member`）' }
       responses:
+        '200':
+          description: '`dryRun=true` 时为 `DryRunResult`；按行停用且该行已停用时为已有记录 `{ id, impact }`'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/DryRunResult'
+                  - type: object
+                    required: [id, impact]
+                    properties:
+                      id: { $ref: '#/components/schemas/Id' }
+                      impact: { $ref: '#/components/schemas/InstallImpact' }
         '201':
           description: 已禁用
           content:
@@ -2457,11 +2545,19 @@ paths:
       operationId: deleteMarketDisable
       x-req: [REQ-PLG-003]
       tags: [market]
-      summary: 撤销禁用 / 停用
-      description: 写审计 `market.install-enabled`。
+      summary: 撤销禁用 / 停用 / 按行停用
+      description: |
+        写审计 `market.install-enabled`。规格 042：`disableId` 也可以是本人的按行停用记录（只有本人可撤销，他人 404），写审计 `market.row-enabled`；重新开启行不触发重建。
+        `dryRun=true` 时只返回影响预览。
       parameters:
         - { name: disableId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - $ref: '#/components/parameters/DryRun'
       responses:
+        '200':
+          description: 只有 `dryRun=true`：影响预览（规格 042）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DryRunResult' }
         '204': { description: 已撤销 }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
@@ -3223,6 +3319,7 @@ components:
     VersionId: { name: versionId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
     EntryId: { name: entryId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
     InstallId: { name: installId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    DryRun: { name: dryRun, in: query, description: '规格 042 AC7：只接受字面值 true / false（其他值 400 `invalid`）；授权最先执行，只做与实际操作相同的授权、校验与影响计算，返回 200 `{ impact, dryRun: true }`；不写任何数据、不写审计、不发事件', schema: { type: string, enum: ['true', 'false'] } }
     DecisionId: { name: decisionId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
     MarketSourcePath: { name: source, in: path, required: true, schema: { $ref: '#/components/schemas/MarketSource' } }
   responses:
@@ -3988,6 +4085,7 @@ components:
         labels: { type: array, items: { type: string } }
         updatedAt: { type: string, format: date-time }
         latestVersion: { type: [string, 'null'] }
+        installState: { type: string, enum: [install, installed, update, incompatible], description: 只在目录请求带 `spaceId` 时出现（规格 042 设计 3.2）；被本人或空间停用的已安装插件也为 `installed` }
     MarketVersionPublic:
       type: object
       required: [versionId, version, state, sha256, kernelVersions, publishedAt, reviewerId, decidedAt, installSuspended, executable, contentKinds, hints]
@@ -4026,7 +4124,7 @@ components:
         packageName: { type: string }
         version: { type: [string, 'null'] }
         state: { $ref: '#/components/schemas/MarketVersionState' }
-        rejectCode: { type: [string, 'null'] }
+        rejectCode: { type: [string, 'null'], description: '入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交）' }
         installSuspended: { type: boolean }
         submittedBy: { $ref: '#/components/schemas/Id' }
         reviewerId: { type: [string, 'null'] }
@@ -4097,6 +4195,13 @@ components:
         source: { $ref: '#/components/schemas/MarketSource' }
         entryId: { $ref: '#/components/schemas/Id' }
         versionId: { $ref: '#/components/schemas/Id' }
+    DryRunResult:
+      type: object
+      additionalProperties: false
+      required: [impact, dryRun]
+      properties:
+        impact: { $ref: '#/components/schemas/InstallImpact' }
+        dryRun: { type: boolean, enum: [true] }
     InstallImpact:
       type: object
       required: [executable, rebuildOnNextStart]
@@ -4132,9 +4237,87 @@ components:
               sha256: { type: string }
               executable: { type: boolean }
               withdrawn: { type: boolean }
-        overridden: { type: array, items: { type: object, required: [installId, scope, packageName], properties: { installId: { type: string }, scope: { type: string }, packageName: { type: string }, reason: { type: string, enum: [narrower-scope, not-opened, revoked, blocked, incompatible, member-installs-off] } } } }
-        disabled: { type: array, items: { type: object, required: [id, scope, packageName], properties: { id: { type: string }, scope: { type: string }, packageName: { type: string } } } }
+              # Spec 042 (design 3.1): fields below are for the workbench plugin page.
+              title: { type: string }
+              description: { type: string }
+              status: { type: string, enum: [active, pending-restart], description: '本人在该空间运行中的个人实例最近一次成功准备的组合不含此归档即 `pending-restart`；没有运行中的实例为 `active`' }
+              canManage: { type: boolean, description: 调用者能更新与卸载这条安装（个人：本人；空间：空间负责人或租户管理员；租户：租户管理员） }
+              latestVersionId: { type: [string, 'null'], description: 同一条目中比当前新、可安装、与空间内核兼容的最新版本 }
+              latestVersion: { type: [string, 'null'] }
+              contentKinds: { type: array, items: { type: string, enum: [host-code, mcp, skill, preset, browser-module, native] } }
+              notes: { type: array, items: { type: string } }
+              rows:
+                type: array
+                maxItems: 500
+                description: 该版本在空间当前内核版本与本人能力策略下的参考行，只含插件自己插入的行
+                items:
+                  type: object
+                  required: [id, defaultEnabled]
+                  properties:
+                    id: { type: string, maxLength: 128 }
+                    defaultEnabled: { type: boolean }
+              skills: { type: array, items: { type: string, maxLength: 128 } }
+        overridden:
+          type: array
+          items:
+            type: object
+            required: [installId, scope, packageName]
+            properties:
+              installId: { type: string }
+              scope: { type: string }
+              packageName: { type: string }
+              reason: { type: string, enum: [narrower-scope, not-opened, revoked, blocked, incompatible, member-installs-off] }
+              # Spec 042 (docs review M1): card fields.
+              entryId: { type: string }
+              source: { $ref: '#/components/schemas/MarketSource' }
+              versionId: { type: string }
+              version: { type: string }
+              title: { type: string }
+              description: { type: string }
+              canManage: { type: boolean }
+        disabled:
+          type: array
+          items:
+            type: object
+            required: [id, scope, packageName]
+            properties:
+              id: { type: string }
+              scope: { type: string }
+              packageName: { type: string }
+              canManage: { type: boolean, description: 规格 042：调用者能撤销这条停用 }
+        disabledPlugins:
+          type: array
+          description: 规格 042：因本人停用或空间禁用而不在 `plugins` 中的安装（卡片"已停用（仅对我）""空间已禁用"）
+          items:
+            type: object
+            required: [installId, scope, entryId, source, versionId, version, packageName, title, description, canManage, disabledBy, disableId]
+            properties:
+              installId: { type: string }
+              scope: { type: string, enum: [member, space, tenant] }
+              entryId: { type: string }
+              source: { $ref: '#/components/schemas/MarketSource' }
+              versionId: { type: string }
+              version: { type: string }
+              packageName: { type: string }
+              title: { type: string }
+              description: { type: string }
+              canManage: { type: boolean, description: 调用者能撤销该停用 }
+              disabledBy: { type: string, enum: [member, space] }
+              disableId: { type: string }
         pendingRebuild: { type: boolean }
+        disabledRows:
+          type: array
+          maxItems: 200
+          description: 规格 042 AC6：本人的按行停用（成员级、跨空间，只含调用者本人的记录）；`active` 为该行属于当前空间生效版本的插件行（否则记录保留但不生效）
+          items:
+            type: object
+            required: [id, packageName, rowId, active]
+            properties:
+              id: { $ref: '#/components/schemas/Id' }
+              packageName: { type: string }
+              rowId: { type: string, maxLength: 128 }
+              active: { type: boolean }
+        installScopes: { type: array, items: { type: string, enum: [member, space, tenant] }, description: 规格 042 AC7：调用者在该空间可用的安装范围 }
     PackageDecisionInput:
       type: object
       additionalProperties: false

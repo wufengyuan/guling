@@ -2,7 +2,7 @@
 // requests only for public triples) and the report schema. Synthetic data only.
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { decideBuilds, decideIntake, decideSensitive, decideVulns, detailSha256, findingDetail, nonRegistrySpecs, parseIntakeReport, ReportInvalid, rootOf, type Finding, type IntakeReport, type PackageDecision, type Triple } from '../src/index.ts';
+import { baseRowCollision, decideBuilds, decideIntake, decideSensitive, decideVulns, detailSha256, findingDetail, nonRegistrySpecs, parseIntakeReport, ReportInvalid, rootOf, type Finding, type IntakeReport, type PackageDecision, type Triple } from '../src/index.ts';
 
 const integ = (s: string) => `sha512-${createHash('sha512').update(s).digest('base64')}`;
 const t = (name: string, version = '1.0.0', seed = name): Triple => ({ name, version, integrity: integ(seed) });
@@ -20,6 +20,8 @@ function report(o: Partial<IntakeReport> = {}): IntakeReport {
 const ctx = (o: Partial<Parameters<typeof decideIntake>[2]> = {}) => ({ entryPackageName: ROOT.name, decisions: [], registry: [], conflicts: [], registeredRules: new Set(['idfmt:mrn']), now: new Date('2026-11-18T00:00:00Z'), ...o });
 const decision = (kind: PackageDecision['kind'], tr: Triple, o: Partial<PackageDecision> = {}): PackageDecision => ({ id: 'd1', kind, ...tr, detail: {}, detailSha256: '', severity: null, expiresAt: null, secondApprover: null, ...o });
 const f = (pkgIndex: number, o: Partial<Finding> = {}): Finding => ({ package: pkgIndex, location: 'content', path: 'index.js', rule: 'phone-cn', count: 1, ...o });
+
+const withSkills = (skills: unknown[]) => JSON.stringify({ ...report(), classification: { ...report().classification, hasSkills: true, skills } });
 
 describe('根包绑定', () => {
   it('REQ-PLG-004 根包取 manifest.root 且须等于条目的根包名', () => {
@@ -166,5 +168,24 @@ describe('报告模式', () => {
     const r = JSON.parse(ok()) as { findings: unknown[] };
     r.findings = Array.from({ length: 50_001 }, () => f(1));
     expect(() => parseIntakeReport(JSON.stringify(r))).toThrow(ReportInvalid);
+  });
+});
+
+describe('规格 042 入库记录 skill 正文与行冲突', () => {
+  it('REQ-PLG-007 入库记录 SKILL.md 正文并经敏感数据扫描', () => {
+    expect(parseIntakeReport(withSkills([{ name: 's', description: 'd', body: '# 正文' }])).classification.skills[0]).toEqual({ name: 's', description: 'd', body: '# 正文' });
+    expect(parseIntakeReport(withSkills([{ name: 's', description: 'd', bodyOmitted: 'sensitive' }])).classification.skills[0]).toMatchObject({ bodyOmitted: 'sensitive' });
+    // A body and an omission reason together, an unknown reason, an oversized body or an over-budget version: invalid report.
+    expect(() => parseIntakeReport(withSkills([{ name: 's', description: 'd', body: 'x', bodyOmitted: 'budget' }]))).toThrow();
+    expect(() => parseIntakeReport(withSkills([{ name: 's', description: 'd', bodyOmitted: 'other' }]))).toThrow();
+    expect(() => parseIntakeReport(withSkills([{ name: 's', description: 'd', body: 'x'.repeat(65_537) }]))).toThrow();
+    const many = [...Array(17)].map((_, i) => ({ name: `s${i}`, description: 'd', body: 'y'.repeat(65_000) }));
+    expect(() => parseIntakeReport(withSkills(many))).toThrow();
+  });
+
+  it('REQ-PLG-004 插件行与基础行同名即拒绝入库', () => {
+    const base = [{ id: 'tool-bash', bundle: '@deepseek-ai/dsh-base', enabled: true }];
+    expect(baseRowCollision([{ id: 'fx-x', bundle: '@x/p', enabled: true }], base)).toBe(false);
+    expect(baseRowCollision([{ id: 'tool-bash', bundle: '@x/p', enabled: false }], base)).toBe(true);
   });
 });

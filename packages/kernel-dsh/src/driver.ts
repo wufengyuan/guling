@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import * as acp from '@agentclientprotocol/sdk';
 import { KernelError, type HarnessEvent, type KernelDriver, type KernelProfile, type OpenSessionRequest, type PermissionHandler, type StdioChannel, type StopReason } from '@guling/kernel-port';
 import type { DshDialect } from './dialects/types.ts';
-import { redact, redactText } from './redact.ts';
+import { displayText, redact, redactText } from './redact.ts';
 
 /** Canonical JSON (sorted keys) of a raw tool input. */
 export function canonicalJson(v: unknown): string {
@@ -147,7 +147,7 @@ export class DshAcpDriver implements KernelDriver {
       this.emit({
         type: 'permission.requested',
         sessionId: params.sessionId,
-        title: redactText(params.toolCall?.title ?? ''),
+        title: displayText(params.toolCall?.title),
         decision: response.outcome.outcome === 'selected' ? 'rejected' : 'cancelled',
         ...(reason ? { reason } : {}),
         ...(typeof params.toolCall?.toolCallId === 'string' ? { toolCallId: params.toolCall.toolCallId } : {}),
@@ -190,8 +190,8 @@ export class DshAcpDriver implements KernelDriver {
         {
           sessionId: params.sessionId,
           toolCallId,
-          toolName: this.dialect.permission.toolName(entry),
-          title: redactText(typeof entry.title === 'string' ? entry.title : ''),
+          toolName: displayText(this.dialect.permission.toolName(entry)),
+          title: displayText(entry.title),
           input: redact(entry.rawInput),
           inputSha256,
           reportedBy: 'instance',
@@ -208,7 +208,7 @@ export class DshAcpDriver implements KernelDriver {
     if (decision !== 'allow-once') return reject();
     const option = params.options.find((o) => this.dialect.permission.allowOptionKinds.includes(o.kind));
     if (option === undefined) return reject('no-allow-option');
-    this.emit({ type: 'permission.requested', sessionId: params.sessionId, title: redactText(typeof entry.title === 'string' ? entry.title : ''), decision: 'allowed', toolCallId });
+    this.emit({ type: 'permission.requested', sessionId: params.sessionId, title: displayText(entry.title), decision: 'allowed', toolCallId });
     return { outcome: { outcome: 'selected', optionId: option.optionId } };
   }
 

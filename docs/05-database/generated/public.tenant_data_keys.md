@@ -47,8 +47,8 @@
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | tenant_data_keys_before_insert | CREATE TRIGGER tenant_data_keys_before_insert BEFORE INSERT ON public.tenant_data_keys FOR EACH ROW EXECUTE FUNCTION tenant_data_keys_before_insert() |
 | tenant_data_keys_after_insert  | CREATE TRIGGER tenant_data_keys_after_insert AFTER INSERT ON public.tenant_data_keys FOR EACH ROW EXECUTE FUNCTION tenant_data_keys_after_insert()    |
-| tenant_data_keys_guard         | CREATE TRIGGER tenant_data_keys_guard BEFORE DELETE OR UPDATE ON public.tenant_data_keys FOR EACH ROW EXECUTE FUNCTION tenant_data_keys_guard()       |
 | tenant_data_keys_no_truncate   | CREATE TRIGGER tenant_data_keys_no_truncate BEFORE TRUNCATE ON public.tenant_data_keys FOR EACH STATEMENT EXECUTE FUNCTION tenant_data_keys_guard()   |
+| tenant_data_keys_guard         | CREATE TRIGGER tenant_data_keys_guard BEFORE DELETE OR UPDATE ON public.tenant_data_keys FOR EACH ROW EXECUTE FUNCTION tenant_data_keys_guard()       |
 
 ## Relations
 

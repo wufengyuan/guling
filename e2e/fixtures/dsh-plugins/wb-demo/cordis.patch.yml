@@ -1,0 +1,11 @@
+- insert:
+    - id: fx-wb-tool
+      name: '@guling-fixture/wb-demo'
+    - id: fx-wb-skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: wb-demo
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-fixture/wb-demo/package.json')), 'skills')

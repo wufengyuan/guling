@@ -78,7 +78,21 @@ export interface StandInPreparation {
   skills?: (instanceId: string) => { name: string; description: string; source: 'workspace' | 'personal' }[];
   /** Records of every workspace op (instance, op, cwd). */
   ops: string[];
+  /** Spec 042: the `read-skill` answer per instance (throw to fail like the host). */
+  readSkill?: (instanceId: string, cwd: string, name: string) => unknown;
 }
+/** Spec 042: the member-disabled rows the fake kernel wrote into its policy patch (verify reports them disabled). */
+const disabledOf = (files: { name: string; content: string }[]): Set<string> => {
+  for (const f of files) {
+    try {
+      const v = JSON.parse(f.content) as { memberDisabledRows?: string[] };
+      if (Array.isArray(v.memberDisabledRows)) return new Set(v.memberDisabledRows);
+    } catch {
+      // not a JSON patch
+    }
+  }
+  return new Set();
+};
 
 const policyOf = (files: { name: string; content: string }[]) => (files.some((f) => f.content.includes('fake-local-tools-off')) ? 'personal-no-local-tools' : 'personal') as CompositionPolicy;
 
@@ -113,7 +127,8 @@ export function localPersonalHosts(rootDir: string, hostIds: readonly string[] =
     verify: async (_h, id, r) => {
       calls.push(`verify ${id} g${r.generation}`);
       const installed = generations.get(id)?.find((g) => g.generation === r.generation)?.installed ?? [];
-      const rows = prep.verifyRows?.(id, r.generation, installed) ?? [...prep.baseRows(policyOf(r.profileFiles)), ...installed.map((spec) => ({ id: `fx-${spec.slice(0, spec.lastIndexOf('@')).split('/').pop()}`, bundle: spec.slice(0, spec.lastIndexOf('@')), enabled: true }))];
+      const off = disabledOf(r.profileFiles);
+      const rows = prep.verifyRows?.(id, r.generation, installed) ?? [...prep.baseRows(policyOf(r.profileFiles)), ...installed.map((spec) => ({ id: `fx-${spec.slice(0, spec.lastIndexOf('@')).split('/').pop()}`, bundle: spec.slice(0, spec.lastIndexOf('@')), enabled: true }))].map((x) => (off.has(x.id) ? { ...x, enabled: false } : x));
       return { code: 0, stdout: JSON.stringify(rows), ms: 2 };
     },
     rebuild: async (_h, id) => void calls.push(`rebuild ${id}`),
@@ -122,6 +137,10 @@ export function localPersonalHosts(rootDir: string, hostIds: readonly string[] =
       if (op === 'index-skills') return { skills: prep.skills?.(id) ?? [], partial: false };
       if (op === 'quarantine') return { dir: '.guling-quarantine-test', moved: 1, gitConfigs: 0, removedKeys: 0, fallbackDirs: 0 };
       return {};
+    },
+    readSkill: async (_h, id, cwd, name) => {
+      prep.ops.push(`${id} read-skill ${cwd} ${name}`);
+      return prep.readSkill === undefined ? { found: false } : prep.readSkill(id, cwd, name);
     },
     workspaceExport: async (_h, id) => {
       prep.ops.push(`${id} export`);

@@ -331,8 +331,8 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
       }
       if (req.method === 'POST' && m[2] === '/workspace-ops') {
         const body = (await readBody(req)) as Record<string, unknown> | undefined;
-        if (body === undefined || !Object.keys(body).every((k) => k === 'op' || k === 'cwd') || typeof body.op !== 'string') return send(res, 400, { code: 'launch-invalid', message: '请求无效' });
-        const r = await link.workspace(id, body.op as 'quarantine', body.cwd as string | undefined);
+        if (body === undefined || !Object.keys(body).every((k) => k === 'op' || k === 'cwd' || k === 'name') || typeof body.op !== 'string') return send(res, 400, { code: 'launch-invalid', message: '请求无效' });
+        const r = await link.workspace(id, body.op as 'quarantine', body.cwd as string | undefined, body.name as string | undefined);
         if (body.op === 'export') {
           const tar = Buffer.from(String((r as { tarBase64?: string }).tarBase64 ?? ''), 'base64');
           res.writeHead(200, { 'content-type': 'application/x-tar', 'content-length': tar.length });

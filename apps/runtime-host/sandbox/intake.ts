@@ -17,6 +17,9 @@ const UNPACKED_MAX = 64 * 1024 * 1024;
 const FILES_MAX = 20_000;
 const FINDINGS_MAX = 50_000;
 const REPORT_MAX = 8 * 1024 * 1024;
+/** Spec 042 (design 3.5): SKILL.md bodies, each ≤ 64 KiB and ≤ 1 MiB per version (security review M3d). */
+const SKILL_BODY_MAX = 65_536;
+const SKILL_BODIES_TOTAL = 1_048_576;
 
 class Abort extends Error {
   readonly code: string;
@@ -247,6 +250,7 @@ interface ClassifyModule {
   hasInstallScript(manifest: Record<string, unknown>, files: readonly { path: string }[]): boolean;
   classifyPackage(p: PackageContent): { executable: boolean; reasons: string[]; hasInstallScript: boolean; bundle: boolean; skills: { name: string; description: string }[]; bundled: string[] };
   classifyArchiveFiles(ps: readonly PackageContent[]): { executableStatic: boolean; reasons: string[]; hasSkills: boolean; skills: { name: string; description: string }[] };
+  skillEntries(p: PackageContent): { name: string; description: string; body: Uint8Array }[];
 }
 interface DisplayModule {
   README_MAX_BYTES: number;
@@ -543,7 +547,37 @@ async function main(): Promise<void> {
     if (isObj(eng)) for (const [k, v] of Object.entries(eng).slice(0, 16)) if (/^[a-z0-9._-]{1,32}$/.test(k) && typeof v === 'string' && v.length <= 128) engines[k] = outString(i, 'package.json#engines', v);
     return { name: p.name, version: p.version, integrity: p.integrity, file: p.file, offset: p.offset, length: p.length, hasInstallScript: one.hasInstallScript, installScripts, dependencies: deps, ...(Object.keys(engines).length > 0 ? { engines } : {}), bundled: one.bundled.filter((b) => b !== '*' && /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/.test(b)), declaresBundle: one.bundle };
   });
-  const skills = cls.skills.map((s) => ({ name: outString(attribution, 'skill.name', s.name).slice(0, 64), description: outString(attribution, 'skill.description', s.description).slice(0, 1024) }));
+  // Spec 042: each skill's SKILL.md body (front matter removed) from the bundle packages, first by package order. Any
+  // sensitive hit — exempted or not — drops the body (security review M3a); the file itself was already scanned above.
+  // Security review L4: names and bodies come from the classifier's own parse (`skillEntries`), the same that lists them.
+  const rawBodies = new Map<string, Buffer>();
+  for (const p of pkgs) {
+    for (const e of classify.skillEntries({ name: p.name, manifest: p.pj as Record<string, unknown>, files: p.content })) {
+      if (!rawBodies.has(e.name)) rawBodies.set(e.name, Buffer.from(e.body));
+    }
+  }
+  let bodyBudget = SKILL_BODIES_TOTAL;
+  const bodyOf = (name: string): { body: string } | { bodyOmitted: 'too-large' | 'not-utf8' | 'sensitive' | 'budget' } | Record<string, never> => {
+    const raw = rawBodies.get(name);
+    if (raw === undefined) return {};
+    if (raw.length > SKILL_BODY_MAX) return { bodyOmitted: 'too-large' };
+    let text: string;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+    } catch {
+      return { bodyOmitted: 'not-utf8' };
+    }
+    const clean = display.sanitizeMarkdown(text);
+    if (scan(clean).length > 0 || scan(text).length > 0) return { bodyOmitted: 'sensitive' };
+    const n = Buffer.byteLength(clean);
+    if (n > bodyBudget || n > SKILL_BODY_MAX) return { bodyOmitted: 'budget' };
+    bodyBudget -= n;
+    return { body: clean };
+  };
+  const skills = cls.skills
+    .map((s) => ({ name: outString(attribution, 'skill.name', s.name).slice(0, 64), description: outString(attribution, 'skill.description', s.description).slice(0, 1024), raw: s.name }))
+    .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map((s) => ({ name: s.name, description: s.description, ...(s.name === '<redacted>' ? {} : bodyOf(s.raw)) }));
   const reasons = cls.reasons.map((r) => outString(attribution, 'classification.reason', r).slice(0, 300));
   if (findings.length > FINDINGS_MAX) {
     rejects.push({ code: 'too-many-findings' });

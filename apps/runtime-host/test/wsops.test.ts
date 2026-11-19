@@ -3,7 +3,7 @@ import { linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
 import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { allowlistGitConfig, exportTar, indexSkills, parseWorkspaceShape, quarantine, reset, MAX_DEPTH } from '../sandbox/wsops.ts';
+import { allowlistGitConfig, exportTar, indexSkills, parseWorkspaceShape, quarantine, readSkillBody, reset, MAX_DEPTH } from '../sandbox/wsops.ts';
 
 /** The workspace shape the DSH image passes in `WSOPS_SHAPE` (the dialect's, see packages/kernel-dsh runtime-images test). */
 const SHAPE = parseWorkspaceShape(JSON.stringify({ quarantineNames: ['.agents', '.dsh', 'AGENTS.md', '.guling-root', '.npmrc', '.pnpmfile.cjs', '.yarnrc.yml', '.envrc'], projectSkillDirs: [{ path: ['.agents', 'skills'] }, { path: ['.dsh', 'skills'], flatMarkdown: true }, { path: ['.dsh', 'skills'] }], dshHomeSkills: 'skills', agentsHomeSkills: 'skills' }));
@@ -123,6 +123,41 @@ describe('REQ-PLG-007 / NFR-SEC-008 skill 索引（规格 040 AC12）', () => {
     expect(indexSkills(`/presets/${h}`, { ws: t.ws, presets: t.presets, dshHome: join(root, 'x'), agentsHome: join(root, 'y') }, SHAPE).skills).toEqual([]);
     mkdirSync(join(t.presets, h, '.git'));
     expect(indexSkills(`/presets/${h}`, { ws: t.ws, presets: t.presets, dshHome: join(root, 'x'), agentsHome: join(root, 'y') }, SHAPE).skills.map((s) => s.name)).toEqual(['p']);
+  });
+});
+
+describe('规格 042 read-skill', () => {
+  it('REQ-PLG-007 工作区 skill 正文只读且不跟随链接', () => {
+    const t = tree({
+      'ws/proj/.git/HEAD': 'x',
+      'ws/proj/.agents/skills/dir-name/SKILL.md': `${skill('ws-skill')}正文内容\n`,
+      'ws/proj/.dsh/skills/flat.md': skill('flat-skill'),
+      'ws/proj/.agents/skills/big/SKILL.md': `${skill('big-skill')}${'x'.repeat(70_000)}`,
+      'ws/proj/sub/x.txt': '',
+    });
+    const roots = { ws: t.ws, presets: t.presets };
+    const cwd = '/data/ws/T/S/M/clinical/proj/sub';
+    // Matched by the front-matter name, not the directory name.
+    expect(readSkillBody(cwd, 'ws-skill', roots, SHAPE)).toMatchObject({ found: true, truncated: false, content: expect.stringContaining('正文内容') });
+    expect(readSkillBody(cwd, 'dir-name', roots, SHAPE)).toEqual({ found: false });
+    expect(readSkillBody(cwd, 'flat-skill', roots, SHAPE)).toMatchObject({ found: true });
+    const big = readSkillBody(cwd, 'big-skill', roots, SHAPE) as { content: string; truncated: boolean };
+    expect(big.truncated).toBe(true);
+    expect(Buffer.byteLength(big.content)).toBeLessThanOrEqual(64 * 1024);
+    // A linked skill directory, a hard-linked SKILL.md and a special file are never read.
+    mkdirSync(join(t.outside, 'evil'), { recursive: true });
+    writeFileSync(join(t.outside, 'evil', 'SKILL.md'), skill('other-instance-secret'));
+    symlinkSync(join(t.outside, 'evil'), join(t.ws, 'proj/.agents/skills/linked'));
+    mkdirSync(join(t.ws, 'proj/.agents/skills/hard'));
+    linkSync(join(t.outside, 'SECRET.md'), join(t.ws, 'proj/.agents/skills/hard/SKILL.md'));
+    mkdirSync(join(t.ws, 'proj/.agents/skills/fifo'));
+    execFileSync('mkfifo', [join(t.ws, 'proj/.agents/skills/fifo/SKILL.md')]);
+    expect(readSkillBody(cwd, 'other-instance-secret', roots, SHAPE)).toEqual({ found: false });
+    // Outside the project root (no .git above the cwd) nothing is found; malformed names and cwds are refused.
+    expect(readSkillBody('/data/ws/T/S/M/clinical', 'ws-skill', roots, SHAPE)).toEqual({ found: false });
+    expect(() => readSkillBody(cwd, '../x', roots, SHAPE)).toThrow();
+    expect(() => readSkillBody('/data/ws/T/S/M/clinical/../..', 'ws-skill', roots, SHAPE)).toThrow();
+    expect(() => readSkillBody('/etc', 'ws-skill', roots, SHAPE)).toThrow();
   });
 });
 

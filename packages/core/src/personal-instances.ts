@@ -37,6 +37,8 @@ export interface CompositionInput {
   presets?: readonly string[];
   domainOnly: boolean;
   executableContent: boolean;
+  /** Spec 042 AC6: the member's effective row disables (enters the hash only when non-empty). */
+  memberDisabledRows?: readonly string[];
 }
 
 const canonical = (v: unknown): unknown => {
@@ -49,7 +51,7 @@ const canonical = (v: unknown): unknown => {
 export function compositionOf(c: CompositionInput): string {
   const profileHash = createHash('sha256').update(JSON.stringify(canonical(c.profile))).digest('hex');
   // v2 (spec 040): every 9.1 instance restarts once, idle, with the personal composition.
-  return JSON.stringify(canonical({ v: 2, kernelVersion: c.kernelVersion, profileHash, capabilityPolicy: c.capabilityPolicy, plugins: [...c.plugins].toSorted((a, b) => a.sha256.localeCompare(b.sha256)), presets: [...(c.presets ?? [])].toSorted(), domainOnly: c.domainOnly, executableContent: c.executableContent }));
+  return JSON.stringify(canonical({ v: 2, kernelVersion: c.kernelVersion, profileHash, capabilityPolicy: c.capabilityPolicy, plugins: [...c.plugins].toSorted((a, b) => a.sha256.localeCompare(b.sha256)), presets: [...(c.presets ?? [])].toSorted(), domainOnly: c.domainOnly, executableContent: c.executableContent, ...((c.memberDisabledRows ?? []).length > 0 ? { memberDisabledRows: [...new Set(c.memberDisabledRows)].toSorted() } : {}) }));
 }
 
 export function compositionHash(c: CompositionInput): Buffer {
@@ -299,6 +301,8 @@ export interface PersonalHosts {
   build?(hostId: string, instanceId: string, r: { generation: number; exec: ExecSpec; packages: { name: string; version: string; integrity: string }[] }): Promise<{ ms: number }>;
   /** Spec 040 AC8 / AC12: a workspace sandbox operation; JSON result (export streams separately). */
   workspaceOp?(hostId: string, instanceId: string, op: Exclude<WorkspaceOp, 'export'>, cwd?: string): Promise<Record<string, unknown>>;
+  /** Spec 042 AC10: `read-skill` in the workspace sandbox (workspace and preset directories only, read-only). */
+  readSkill?(hostId: string, instanceId: string, cwd: string, name: string): Promise<unknown>;
   /** Spec 040 AC8: workspace tar stream. */
   workspaceExport?(hostId: string, instanceId: string): Promise<ReadableStream<Uint8Array>>;
   dropGenerations?(hostId: string, instanceId: string, keep: number): Promise<void>;

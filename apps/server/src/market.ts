@@ -1,7 +1,7 @@
 // Spec 041: binds the market operations (internal.yaml tag `market`) to the market service. Transport only: parameter
 // shaping and status codes. The actor is always the session principal (R122).
 import type { Readable } from 'node:stream';
-import { DomainError, type MarketService, type MarketSource } from '@guling/core';
+import { DomainError, type InstallService, type MarketService, type MarketSource } from '@guling/core';
 import type { MarketApi, MarketCall } from './market-api.ts';
 
 const s = (v: unknown) => (typeof v === 'string' ? v : undefined);
@@ -31,10 +31,17 @@ const fileQuery = (c: MarketCall) => ({ package: s(c.query.package)!, version: s
 const body = <T>(c: MarketCall) => c.body as T;
 const tooLarge = () => new DomainError('too-large', '插件归档超过大小上限', { publicCode: 'archive-too-large' });
 
-export function marketApi(market: MarketService, installs?: MarketApi): MarketApi {
+export function marketApi(market: MarketService, installs?: MarketApi, states?: Pick<InstallService, 'installStates'>): MarketApi {
   return {
     ...installs,
-    listMarketEntries: (c) => market.listEntries(c.principal, { q: s(c.query.q), source: s(c.query.source) as MarketSource | undefined, category: s(c.query.category), label: s(c.query.label), sort: s(c.query.sort) as 'updated' | 'title' | undefined, cursor: s(c.query.cursor) } as never),
+    listMarketEntries: async (c) => {
+      const page = await market.listEntries(c.principal, { q: s(c.query.q), source: s(c.query.source) as MarketSource | undefined, category: s(c.query.category), label: s(c.query.label), sort: s(c.query.sort) as 'updated' | 'title' | undefined, cursor: s(c.query.cursor) } as never);
+      // Spec 042 AC4: with a space, each entry's install state for the caller there.
+      const spaceId = s(c.query.spaceId);
+      if (spaceId === undefined || states === undefined) return page;
+      const st = await states.installStates(c.principal, spaceId, page.entries);
+      return { ...page, entries: page.entries.map((e) => ({ ...e, installState: st.get(`${e.source}:${e.entryId}`) ?? 'install' })) };
+    },
     getMarketEntry: (c) => market.getEntry(c.principal, c.params.source as MarketSource, c.params.entryId!),
     createTenantMarketEntry: async (c) => ({ status: 201, body: await market.createTenantEntry(c.principal, { categories: [], labels: [], description: '', ...body<Record<string, unknown>>(c), kind: (body<{ kind?: string }>(c).kind ?? 'dsh') } as never) }),
     submitTenantMarketVersion: async (c) =>

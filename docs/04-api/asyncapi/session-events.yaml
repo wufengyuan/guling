@@ -76,6 +76,20 @@ components:
           toolName: { type: string }
           status: { type: string, enum: [pending, in_progress, completed, failed] }
           input: { description: 已脱敏的工具参数 }
+          # Spec 042 AC8: optional fields; all are display information reported by (or inferred for) the instance.
+          category: { type: string, enum: [skill, subagent, other], description: 方言判定的调用类别（规格 042） }
+          skillName: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$', description: 只有 `category=skill`：被加载的 skill 名 }
+          locations: { type: array, maxItems: 20, items: { type: string, maxLength: 512 }, description: 工具涉及的文件路径（实例报告，已去除控制字符） }
+          source:
+            type: object
+            description: server 按实例当时的组合推定的来源（规格 042 设计 3.4），只用于展示，不参与任何判定
+            required: [kind]
+            properties:
+              kind: { type: string, enum: [builtin, guling, plugin, workspace-skill, personal-skill, unknown] }
+              packageName: { type: string, maxLength: 214 }
+              title: { type: string, maxLength: 200 }
+              candidates: { type: array, maxItems: 5, items: { type: object, required: [packageName], properties: { packageName: { type: string, maxLength: 214 }, title: { type: string, maxLength: 200 } } }, description: 无法唯一确定时的候选插件 }
+          reportedBy: { type: string, enum: [instance], description: 个人实例会话：内容由实例报告（ADR-0044），插件代码可伪造或隐藏 }
     toolUpdate:
       name: tool.update
       payload:

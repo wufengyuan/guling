@@ -46,8 +46,8 @@
 | Name                               | Definition                                                                                                                                                 |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | audit_archive_receipts_guard       | CREATE TRIGGER audit_archive_receipts_guard BEFORE INSERT ON public.audit_archive_receipts FOR EACH ROW EXECUTE FUNCTION audit_archive_receipts_guard()    |
-| audit_archive_receipts_no_update   | CREATE TRIGGER audit_archive_receipts_no_update BEFORE DELETE OR UPDATE ON public.audit_archive_receipts FOR EACH ROW EXECUTE FUNCTION append_only_guard() |
 | audit_archive_receipts_no_truncate | CREATE TRIGGER audit_archive_receipts_no_truncate BEFORE TRUNCATE ON public.audit_archive_receipts FOR EACH STATEMENT EXECUTE FUNCTION append_only_guard() |
+| audit_archive_receipts_no_update   | CREATE TRIGGER audit_archive_receipts_no_update BEFORE DELETE OR UPDATE ON public.audit_archive_receipts FOR EACH ROW EXECUTE FUNCTION append_only_guard() |
 
 ## Relations
 

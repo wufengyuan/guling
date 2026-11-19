@@ -233,3 +233,4 @@ export * from './market/market-service.ts';
 export * from './market/intake-worker.ts';
 export * from './market/revocation.ts';
 export * from './market/installs.ts';
+export * from './workbench/tool-source.ts';

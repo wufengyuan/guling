@@ -15,6 +15,32 @@ export interface PersonalHostEntry {
 
 const codeOf = (status: number) => (status === 507 ? 'budget' : status === 409 ? 'conflict' : status === 404 ? 'not-found' : status === 400 || status === 422 ? 'invalid' : status === 429 ? 'conflict' : 'unavailable');
 const id = encodeURIComponent;
+/** Spec 042 T013 (security review L5): a read-skill answer is ≤ 64 KiB of content; anything past 256 KiB is refused unread. */
+export const READ_SKILL_RESPONSE_MAX = 256 * 1024;
+
+/** The response body as text, refused (unavailable) once it exceeds `max` bytes — never buffered past the cap. */
+async function boundedText(res: Response, max: number, what: string): Promise<string> {
+  const declared = Number(res.headers.get('content-length') ?? '0');
+  if (declared > max) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new PersonalHostError('unavailable', `${what}: response too large`);
+  }
+  if (res.body === null) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) {
+      await reader.cancel().catch(() => undefined);
+      throw new PersonalHostError('unavailable', `${what}: response too large`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 
 export class HttpPersonalHosts implements PersonalHosts {
   private readonly entries: Map<string, PersonalHostEntry>;
@@ -145,6 +171,13 @@ export class HttpPersonalHosts implements PersonalHosts {
     const res = await this.call(hostId, 'POST', `/instances/${id(instanceId)}/workspace-ops`, { op, ...(cwd === undefined ? {} : { cwd }) }, 150_000);
     if (res.status !== 200) return this.fail(res, 'workspace-ops');
     return (await res.json()) as Record<string, unknown>;
+  }
+
+  /** Spec 042 AC10: the host's `read-skill` workspace operation (10 s); the pool checks the response shape. */
+  async readSkill(hostId: string, instanceId: string, cwd: string, name: string): Promise<unknown> {
+    const res = await this.call(hostId, 'POST', `/instances/${id(instanceId)}/workspace-ops`, { op: 'read-skill', cwd, name }, 20_000);
+    if (res.status !== 200) return this.fail(res, 'read-skill');
+    return JSON.parse(await boundedText(res, READ_SKILL_RESPONSE_MAX, 'read-skill')) as unknown;
   }
 
   async workspaceExport(hostId: string, instanceId: string): Promise<ReadableStream<Uint8Array>> {

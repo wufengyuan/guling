@@ -1,10 +1,11 @@
 // Spec 040 AC10 / AC19 on the real stack: in the member's personal instance DSH asks before a command writes outside the
 // workspace; the request becomes a card ("由实例报告", 允许一次 / 拒绝). Allow once → the write happens; reject → it does
-// not. Synthetic paths and text only.
+// not. Spec 042 AC11: the same card also appears in the conversation; answering it there settles the to-do as well.
+// Synthetic paths and text only.
 import { randomBytes } from 'node:crypto';
 import { cjk, expect, login, test } from './fixtures.ts';
 
-test('REQ-APR-005 成员在卡片上允许一次与拒绝', async ({ page, fx }) => {
+test('REQ-APR-005 内核权限请求以卡片出现在对话中并可允许一次或拒绝', async ({ page, fx }) => {
   test.setTimeout(240_000);
   await login(page, fx, fx.doctor);
   await page.getByRole('button', { name: '新建会话' }).click();
@@ -16,21 +17,25 @@ test('REQ-APR-005 成员在卡片上允许一次与拒绝', async ({ page, fx })
   const write = (name: string) =>
     `[[call:bash ${JSON.stringify({ command: `echo E2E > /inst/home/e2e-${tag}-${name}.txt && echo written-${tag}-${name}`, description: '在工作区外写文件', sandbox_permissions: 'danger-full-access', justification: '端到端测试（合成）' })}]]`;
 
-  // 1. Allow once: the card names the tool, says the content is reported by the instance; the command then runs.
+  // 1. Allow once in the conversation (spec 042 AC11): the card names the tool, says the content is reported by the
+  // instance; the command then runs and the to-do disappears too.
   await input.fill(write('allowed'));
   await input.press('Enter');
-  const card = page.getByTestId('todo').filter({ has: page.getByTestId('kernel-permission') }).filter({ hasText: `e2e-${tag}-allowed` });
-  await expect(card).toBeVisible({ timeout: 60_000 });
-  await expect(card).toContainText('内核权限请求：bash');
-  await expect(card).toContainText('由实例报告');
-  await card.getByRole('button', { name: '允许一次' }).click();
-  await expect(card).toHaveCount(0);
+  const inline = page.getByTestId('conversation').getByTestId('todo').filter({ has: page.getByTestId('kernel-permission') }).filter({ hasText: `e2e-${tag}-allowed` });
+  const todo = page.locator('.ant-layout-sider').getByTestId('todo').filter({ has: page.getByTestId('kernel-permission') }).filter({ hasText: `e2e-${tag}-allowed` });
+  await expect(inline).toBeVisible({ timeout: 60_000 });
+  await expect(inline).toContainText('内核权限请求：bash');
+  await expect(inline).toContainText('由实例报告');
+  await inline.getByRole('button', { name: '允许一次' }).click();
+  await expect(inline).toHaveCount(0);
+  await expect(todo).toHaveCount(0);
   await expect(page.getByTestId('turn').filter({ hasText: `e2e-${tag}-allowed` }).getByTestId('reply')).toContainText(`written-${tag}-allowed`, { timeout: 60_000 });
 
-  // 2. Reject: the command does not run (the file is absent afterwards).
+  // The command does not run when rejected (the file is absent afterwards).
   await input.fill(write('rejected'));
   await input.press('Enter');
-  const second = page.getByTestId('todo').filter({ has: page.getByTestId('kernel-permission') }).filter({ hasText: `e2e-${tag}-rejected` });
+  // 2. Reject from the to-do panel.
+  const second = page.locator('.ant-layout-sider').getByTestId('todo').filter({ has: page.getByTestId('kernel-permission') }).filter({ hasText: `e2e-${tag}-rejected` });
   await expect(second).toBeVisible({ timeout: 60_000 });
   await second.getByRole('button', { name: cjk('拒绝') }).click();
   await expect(second).toHaveCount(0);
