@@ -1,0 +1,566 @@
+openapi: 3.1.0
+info:
+  title: 古灵数据插件与数据网关接口（控制台与工作台）
+  version: 0.1.0
+  description: |
+    规格 044（步骤 9.6，ADR-0046）。工作台与控制台经 edge 访问；认证、错误结构与中文消息的约定同 `internal.yaml`
+    （登录后服务端下发的 HttpOnly Cookie `guling_session`；错误统一为 `Error`）。单独成文件以免与规格 043 对 `internal.yaml` 的改动交叉
+    （规格 044 的规格决定 13）。数据插件条目的创建与安装仍用 `internal.yaml` 的市场接口（`createMarketEntry` 的 `kind: data`、`createMarketInstall`；
+    数据插件只能由租户管理员以 `tenant` / `space` 范围安装）。
+
+    **角色**：`/api/platform/*` 只限平台管理员；`/api/admin/data-*` 只限本租户的租户管理员；空间的角色收窄限该空间负责人或租户管理员；
+    证据接口只限会话本人。越权 403，他租户对象 404（与不存在无法区分）。
+
+    **凭据**：接口只接收与返回凭据**引用**（OpenBao `guling/data-sources/<租户>/<引用>` 的末段），从不接收或返回凭据值；凭据由运维以
+    `pnpm secrets:data-source put` 写入。
+
+    **数据挂载（MCP，非本文件的 REST 操作）**：个人实例会话的会话级 MCP 服务器，名称为数据声明中的服务器名，地址为数据平面个人监听上的
+    `POST|GET|DELETE /mcp/i/{instanceId}/d/{mountId}`（`mountId` 为 16 个 `[a-z2-7]` 字符），经运行时宿主的中继（签名标注、mTLS），请求头
+    `x-guling-session` 为本会话凭据。传输层同 `/mcp/i/{instanceId}`：回合外只允许 `initialize`、`tools/list` 等非调用方法（409 `method-refused`），
+    批量请求 400。服务层逐次执行：中继已只放行该实例确切的挂载路径列表并按实例限速。会话挂载核对
+    （`data-mount-not-found`）→ 安装与运行器可用性（`data-plugin-unavailable` / `data-version-retired`）→ 回合门控（`outside-turn`）→ 按会话限速（每分钟
+    60 次、每回合 200 次，覆盖个人与创作实例的全部工具调用；`rate-limited`，限速存储不可用 `rate-unavailable`）→ 出域限制标志 → 已确认目录（按安装、
+    签名一致、目录代号）→ 角色（租户上限 ∩ 空间收窄）→ 用途 → 确认级别 L3 直接拒绝、不调用运行器 → PDP → preset（非空快照只允许列出的
+    `dp.<挂载 id>.<工具名>`）→ 数据范围 → 参数句柄 → 调用前意图审计 `data.calling`（失败即拒绝）→ 运行器调用 → 结果处理（有 JSON 部分或字段声明即丢弃
+    全部非 JSON 部分；无损解析；裁剪、句柄化、未登记标识检测、回显检测、输入防护；64 KiB 保护后截断到缺省 8 000 字符）→ 同步审计 `data.called`
+    （失败即作废）。同一会话同一原因的拒绝每分钟只审计第一条并计数。拒绝以 MCP 工具错误返回固定中文文本（`docs/04-api/mcp/guling-tools.md` 同步）；
+    服务器返回的错误文本从不转发。来自创作实例的数据挂载请求 403 `data-not-in-authoring`；共享实例没有数据挂载。
+
+    错误码：400 `invalid`、`allowlist-entry-invalid`、`hostname-invalid`、`account-ack-required`、`confirmation-loosens`、`roles-invalid`、`text-sensitive`；
+    401 未登录；403 `data-plugin-forbidden`；404 `not-found`、`session-not-found`；409 `source-exists`、`source-in-use`、`credential-shared`、`signature-changed`、
+    `write-unsupported`、`tool-blocked`、`tool-metadata-too-large`、`credential-rotation-required`、`state-conflict`；422 `source-not-allowed`（通用原因，
+    不给出细节；具体原因只写审计 `data-source.rejected`）、`credential-missing`；503 `data-runner-unavailable`（管理接口；数据挂载对应 `data-plugin-unavailable`）。授予性动作（允许清单新增、登记、绑定、确认、角色收窄、重新启动）审计写入失败 503（操作不生效）；
+    保护性动作（删除允许清单条目、删除数据源、刷新导致的停用）在审计失败时照常执行并重试审计。
+servers:
+  - url: /
+security:
+  - cookieAuth: []
+tags:
+  - name: data-plugins
+    description: 数据插件与数据网关（规格 044）
+paths:
+  /api/platform/data-allowlists:
+    get:
+      operationId: listDataAllowlist
+      x-req: [REQ-DP-009, REQ-CH-009]
+      tags: [data-plugins]
+      summary: 列出某租户的数据源允许清单（平台管理员）
+      description: 平台管理员。返回该租户的全部允许清单条目。
+      parameters:
+        - { name: tenantId, in: query, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: 条目
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/AllowlistEntry' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createDataAllowlistEntry
+      x-req: [REQ-DP-009, REQ-CH-009]
+      tags: [data-plugins]
+      summary: 新增允许清单条目（平台管理员）
+      description: |
+        平台管理员。CIDR 与永远拒绝的范围有交集、IPv4 前缀短于 /16、IPv6 前缀短于 /48、端口超出 1–65535 或多于 32 个、主机名后缀不合法即
+        400 `allowlist-entry-invalid`（`details` 为规则名）；说明含敏感数据 400 `text-sensitive`。写审计 `data-allowlist.changed`（目标租户的链）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AllowlistEntryInput' }
+      responses:
+        '201':
+          description: 已新增
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AllowlistEntry' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/platform/data-allowlists/{entryId}:
+    delete:
+      operationId: deleteDataAllowlistEntry
+      x-req: [REQ-DP-009, REQ-CH-009]
+      tags: [data-plugins]
+      summary: 删除允许清单条目（平台管理员）
+      description: |
+        平台管理员。删除后，该租户中不再被任何条目覆盖的数据源立即停用（`data-source.disabled { reason: allowlist-removed }`），绑定它的数据沙箱停止。
+        保护性动作：审计失败时照常执行并重试审计。
+      parameters:
+        - { name: entryId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '204': { description: 已删除 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/platform/data-runners:
+    get:
+      operationId: listDataRunners
+      x-req: [REQ-DP-009, REQ-CH-009]
+      tags: [data-plugins]
+      summary: 数据插件运行器与固定的租户（平台管理员）
+      description: 平台管理员。每个配置的运行器：固定的租户（首次报告时记录）、监督进程的判定、沙箱数量与固定是否一致。
+      responses:
+        '200':
+          description: 运行器
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/DataRunner' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/admin/data-sources:
+    get:
+      operationId: listDataSources
+      x-req: [REQ-DP-009, REQ-CH-009]
+      tags: [data-plugins]
+      summary: 本租户登记的数据源（租户管理员）
+      description: 租户管理员。含状态、钉住的地址、覆盖它的允许清单条目与绑定数。
+      responses:
+        '200':
+          description: 数据源
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/DataSource' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: registerDataSource
+      x-req: [REQ-DP-009]
+      tags: [data-plugins]
+      summary: 登记数据源（租户管理员）
+      description: |
+        租户管理员。主机名须是合法 DNS 名（IP 字面量、`localhost`、单标签名与 `127.1` / `2130706433` / `0x7f.0.0.1` 这类写法 400 `hostname-invalid`）；
+        同一（主机名、端口）已登记 409 `source-exists`。由本租户的运行器只经 DNS 查询（A / AAAA）解析，server 判定：任一地址在永远拒绝的范围（含运行器
+        自身接口地址）、或全部地址不在同一个允许清单条目内、或解析失败即 422 `source-not-allowed`（整组拒绝；响应不含原因细节，具体原因写审计
+        `data-source.rejected`）；通过即钉住地址。运行器不可用 503 `data-runner-unavailable`。写审计 `data-source.registered`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DataSourceInput' }
+      responses:
+        '201':
+          description: 已登记并钉住
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DataSource' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/data-sources/{sourceId}:
+    delete:
+      operationId: deleteDataSource
+      x-req: [REQ-DP-009]
+      tags: [data-plugins]
+      summary: 删除数据源（租户管理员）
+      description: 租户管理员。仍有绑定时 409 `source-in-use`。写审计 `data-source.deleted`。
+      parameters:
+        - $ref: '#/components/parameters/SourceId'
+      responses:
+        '204': { description: 已删除 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/admin/data-sources/{sourceId}/refresh:
+    post:
+      operationId: refreshDataSource
+      x-req: [REQ-DP-009]
+      tags: [data-plugins]
+      summary: 立即重新解析并核对（租户管理员）
+      description: |
+        租户管理员。与定时刷新同一路径：仍全部合格且地址变化即重新钉住（`data-source.repinned`）；任一不合格即停用并停止绑定它的数据沙箱
+        （`data-source.disabled`）；运行器不可用 503（钉住保持不变）。已停用的数据源重新合格时恢复为启用。
+      parameters:
+        - $ref: '#/components/parameters/SourceId'
+      responses:
+        '200':
+          description: 刷新后的数据源
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DataSource' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/data-plugins:
+    get:
+      operationId: listDataPlugins
+      x-req: [REQ-DP-009, REQ-CH-009]
+      tags: [data-plugins]
+      summary: 本租户安装的数据插件（租户管理员）
+      description: 租户管理员。每个数据插件安装：条目、版本、范围、绑定是否完整、工具确认概况、沙箱状态、最近 24 小时的调用与拒绝计数。
+      responses:
+        '200':
+          description: 数据插件
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/DataPluginSummary' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/admin/data-plugins/{installId}:
+    get:
+      operationId: getDataPlugin
+      x-req: [REQ-DP-009, REQ-CH-009]
+      tags: [data-plugins]
+      summary: 数据插件详情（租户管理员）
+      description: 租户管理员。声明（规范化后）、逐工具的声明值、观察到的签名与元数据、确认值与状态、绑定、沙箱状态。
+      parameters:
+        - $ref: '#/components/parameters/InstallId'
+      responses:
+        '200':
+          description: 详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DataPluginDetail' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/admin/data-plugins/{installId}/bindings:
+    put:
+      operationId: putDataPluginBindings
+      x-req: [REQ-DP-009]
+      tags: [data-plugins]
+      summary: 设置数据源绑定（租户管理员）
+      description: |
+        租户管理员。整体替换：声明中每个（服务器、逻辑数据源）至多一项。数据源须为本租户的启用数据源；`accountAck` 须为真（最小权限只读账号，
+        400 `account-ack-required`）；凭据引用在 OpenBao 中不存在 422 `credential-missing`（server 只读元数据）；同一引用已被另一安装使用 409
+        `credential-shared`。有变化时该安装的数据沙箱以新绑定重建（新沙箱就绪后切换），且该安装全部已确认工具回到待确认（`data-tool.reopened`）。
+        写审计 `data-binding.changed`。
+      parameters:
+        - $ref: '#/components/parameters/InstallId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [bindings]
+              properties:
+                bindings: { type: array, maxItems: 32, items: { $ref: '#/components/schemas/BindingInput' } }
+      responses:
+        '200':
+          description: 当前绑定
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Binding' } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/data-plugins/{installId}/tools/{server}/{tool}:
+    put:
+      operationId: confirmDataTool
+      x-req: [REQ-DP-009, REQ-DP-010]
+      tags: [data-plugins]
+      summary: 确认一个数据工具（租户管理员）
+      description: |
+        租户管理员。确认值只能收紧声明（级别与字段级别不降低、用途为子集、标识字段与 `handleParams` 为超集、`scopeSupport` 不放宽），否则 400
+        `confirmation-loosens`（`details` 为字段名）；`signatureSha256` 须等于当前观察到的签名，否则 409 `signature-changed`；写工具 409
+        `write-unsupported`；元数据被输入防护拦截的工具 409 `tool-blocked`；说明或输入模式超限的工具 409 `tool-metadata-too-large`。确认按安装记录。`claimsAccepted` 只对 `scopeSupport: claims` 有意义：表示接受"由插件按会话
+        声明过滤、网关无法复核"（R106）。说明：`scopeSupport: none` 只在数据范围为 `space` 时可用，对数据源而言 `space` 只是名义上的（账号可见的数据都
+        可能返回），紧急访问提升范围时也会解锁这些工具。写审计 `data-tool.confirmed`。
+      parameters:
+        - $ref: '#/components/parameters/InstallId'
+        - { name: server, in: path, required: true, schema: { $ref: '#/components/schemas/ServerName' } }
+        - { name: tool, in: path, required: true, schema: { $ref: '#/components/schemas/ToolName' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ToolConfirmationInput' }
+      responses:
+        '200':
+          description: 已确认
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DataTool' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/data-plugins/{installId}/restart:
+    post:
+      operationId: restartDataPlugin
+      x-req: [REQ-DP-009]
+      tags: [data-plugins]
+      summary: 重新启动被停用的数据插件（租户管理员）
+      description: |
+        租户管理员。清除因连续崩溃或凭据回显而停用的状态并重新编排沙箱；绑定不完整或数据源停用时 409 `state-conflict`；因凭据回显停用而该安装仍有
+        绑定使用停用时的凭据引用（未轮换）409 `credential-rotation-required`。写审计 `data-plugin.restarted`（含已轮换的引用）。
+      parameters:
+        - $ref: '#/components/parameters/InstallId'
+      responses:
+        '202': { description: 已排队 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/spaces/{spaceId}/data-plugins/{installId}/roles:
+    put:
+      operationId: putDataPluginSpaceRoles
+      x-req: [REQ-DP-009, REQ-DP-003]
+      tags: [data-plugins]
+      summary: 在本空间按角色收窄数据插件（租户管理员写上限，空间负责人在上限内收窄）
+      description: |
+        缺省（两者均为 `null`）为空间内全部角色可用（数据插件安装后范围内所有人可用，规格决定 2）。`ceilingRoles` 只有租户管理员可写，是该空间的上限；
+        `roles` 由空间负责人（或租户管理员）写，上限非 `null` 时必须 ⊆ `ceilingRoles`，否则 400 `roles-invalid`；空间负责人写 `ceilingRoles` 即 403。
+        规则：`null` 表示不限；**空数组或交集为空表示拒绝全部角色**；判定一律取 上限 ∩ 收窄（`effectiveRoles`）；请求中**省略的字段保持不变**；租户管理员调低
+        上限时，已存的 `roles` 在同一事务中与新上限求交（审计 `data-plugin.space-roles`，`narrowedBy: ceiling`）。角色须为该空间已定义的角色。安装须覆盖该空间。
+        在本空间完全停用请用 `internal.yaml` 的空间禁用。写审计 `data-plugin.space-roles`。
+      parameters:
+        - { name: spaceId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - $ref: '#/components/parameters/InstallId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                ceilingRoles: { $ref: '#/components/schemas/RoleSet' }
+                roles: { $ref: '#/components/schemas/RoleSet' }
+      responses:
+        '200':
+          description: 已保存
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [installId, spaceId, ceilingRoles, roles, effectiveRoles]
+                properties:
+                  installId: { $ref: '#/components/schemas/Id' }
+                  spaceId: { $ref: '#/components/schemas/Id' }
+                  ceilingRoles: { $ref: '#/components/schemas/RoleSet' }
+                  roles: { $ref: '#/components/schemas/RoleSet' }
+                  effectiveRoles: { $ref: '#/components/schemas/RoleSet' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/sessions/{sessionId}/data-evidence:
+    get:
+      operationId: getSessionDataEvidence
+      x-req: [REQ-CH-008, NFR-SEC-009, REQ-DP-010]
+      tags: [data-plugins]
+      summary: 会话的数据证据（只来自数据网关审计）
+      description: |
+        会话本人（他人与不存在一律 404 `session-not-found`）。证据只由 `data.called` 审计记录构造，不读内核事件中的输入输出。带 `toolCallId` 时，取该
+        工具调用由实例报告的名称，以审计记录中内核版本对应的适配器判定它是否就是该（服务器、工具）的会话挂载工具（服务器名也须一致），再按时间窗（开始前
+        5 秒至最后更新后 5 秒）匹配，`association` 为 `tool-name-and-time`；
+        不带时返回本会话最近 200 条记录（`association` 为 `session`）。只有元数据：从不包含参数值与结果内容。
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { name: toolCallId, in: query, required: false, schema: { type: string, minLength: 1, maxLength: 128 } }
+      responses:
+        '200':
+          description: 证据
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DataEvidenceResponse' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: guling_session }
+  parameters:
+    SourceId: { name: sourceId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    InstallId: { name: installId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Id: { type: string, format: uuid }
+    Sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+    ServerName: { type: string, pattern: '^[a-z][a-z0-9_-]{0,31}$' }
+    ToolName: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+    DataLevel: { type: string, enum: [L0, L1, L2, L3] }
+    Purpose: { type: string, enum: [clinical, qc_audit, research] }
+    RoleSet:
+      oneOf:
+        - { type: 'null' }
+        - { type: array, minItems: 0, maxItems: 16, items: { type: string, pattern: '^[a-z][a-z0-9_]{0,31}$' }, description: 空数组表示拒绝全部角色 }
+    Error:
+      type: object
+      required: [code, message, traceId]
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        details: { type: array, items: { type: string } }
+        traceId: { type: string }
+    AllowlistEntryInput:
+      type: object
+      additionalProperties: false
+      required: [tenantId, cidr, ports]
+      properties:
+        tenantId: { $ref: '#/components/schemas/Id' }
+        cidr: { type: string, maxLength: 64, description: IPv4 或 IPv6 CIDR }
+        ports: { type: array, minItems: 1, maxItems: 32, items: { type: integer, minimum: 1, maximum: 65535 } }
+        hostSuffix: { type: string, maxLength: 253, description: 可选；登记的主机名须以它结尾（按标签比较） }
+        note: { type: string, maxLength: 200 }
+    AllowlistEntry:
+      type: object
+      required: [entryId, tenantId, cidr, ports, createdAt]
+      properties:
+        entryId: { $ref: '#/components/schemas/Id' }
+        tenantId: { $ref: '#/components/schemas/Id' }
+        cidr: { type: string }
+        ports: { type: array, items: { type: integer } }
+        hostSuffix: { type: string }
+        note: { type: string }
+        createdAt: { type: string, format: date-time }
+    DataRunner:
+      type: object
+      required: [runnerId, tenantId, verdict, sandboxes, pinMatches]
+      properties:
+        runnerId: { type: string }
+        tenantId: { oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/Id' }] }
+        verdict: { type: string, enum: [ok, restarted, residue, unavailable], description: '外部监督进程 Verdict 的映射（规格 044 设计 4.9）：未重启且无残留为 ok；启动标识变化为 restarted；有未知子 cgroup 或进程为 residue；不可达或超时为 unavailable' }
+        sandboxes: { type: integer, minimum: 0 }
+        pinMatches: { type: boolean, description: 配置、证书身份中的租户、运行器报告的租户与固定记录四者一致 }
+    DataSourceInput:
+      type: object
+      additionalProperties: false
+      required: [name, protocol, hostname, port]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 40 }
+        protocol: { type: string, enum: [postgresql, https, tls], description: 只作显示；中继按 TCP 转发，TLS 端到端 }
+        hostname: { type: string, minLength: 3, maxLength: 253 }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+    DataSource:
+      type: object
+      required: [sourceId, name, protocol, hostname, port, state, pinned, bindings]
+      properties:
+        sourceId: { $ref: '#/components/schemas/Id' }
+        name: { type: string }
+        protocol: { type: string, enum: [postgresql, https, tls] }
+        hostname: { type: string }
+        port: { type: integer }
+        state: { type: string, enum: [active, disabled] }
+        disabledReason: { type: string, enum: [always-denied, outside-allowlist, resolve-failed, mixed, allowlist-removed] }
+        pinned: { type: array, items: { type: string }, description: 钉住的地址 }
+        pinnedAt: { type: string, format: date-time }
+        allowlistEntryId: { $ref: '#/components/schemas/Id' }
+        bindings: { type: integer, minimum: 0 }
+    BindingInput:
+      type: object
+      additionalProperties: false
+      required: [server, source, dataSourceId, credentialRef, accountAck]
+      properties:
+        server: { $ref: '#/components/schemas/ServerName' }
+        source: { type: string, pattern: '^[a-z][a-z0-9_-]{0,31}$', description: 声明中的逻辑数据源名 }
+        dataSourceId: { $ref: '#/components/schemas/Id' }
+        credentialRef: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$', description: OpenBao 路径末段（不是凭据） }
+        accountAck: { type: boolean, description: 已确认该账号为最小权限的只读账号 }
+    Binding:
+      allOf:
+        - $ref: '#/components/schemas/BindingInput'
+        - type: object
+          required: [bindingId, createdAt]
+          properties:
+            bindingId: { $ref: '#/components/schemas/Id' }
+            createdAt: { type: string, format: date-time }
+    ToolConfirmationInput:
+      type: object
+      additionalProperties: false
+      required: [signatureSha256, level, purposes, scopeSupport]
+      properties:
+        signatureSha256: { $ref: '#/components/schemas/Sha256' }
+        level: { $ref: '#/components/schemas/DataLevel' }
+        purposes: { type: array, minItems: 1, maxItems: 3, items: { $ref: '#/components/schemas/Purpose' } }
+        fieldLevels: { type: object, additionalProperties: { $ref: '#/components/schemas/DataLevel' }, maxProperties: 64 }
+        identifiers: { type: object, additionalProperties: { type: string }, maxProperties: 10 }
+        handleParams: { type: object, additionalProperties: { type: string }, maxProperties: 10 }
+        scopeSupport: { type: string, enum: [none, claims] }
+        claimsAccepted: { type: boolean, default: false }
+    DataTool:
+      type: object
+      required: [server, tool, state, declared]
+      properties:
+        server: { $ref: '#/components/schemas/ServerName' }
+        tool: { $ref: '#/components/schemas/ToolName' }
+        state: { type: string, enum: [pending, confirmed, blocked, write-unsupported] }
+        declared: { type: object, description: 声明中的工具项（规范化后） }
+        observedSignatureSha256: { $ref: '#/components/schemas/Sha256' }
+        observedDescription: { type: string, maxLength: 2048, description: 第三方文本，按纯文本显示 }
+        observedInputSchema: { type: object }
+        confirmed: { $ref: '#/components/schemas/ToolConfirmationInput' }
+        confirmedAt: { type: string, format: date-time }
+    DataPluginSummary:
+      type: object
+      required: [installId, entryId, title, versionId, archiveSha256, scope, bindingsComplete, tools, sandbox, calls24h, denials24h]
+      properties:
+        installId: { $ref: '#/components/schemas/Id' }
+        entryId: { $ref: '#/components/schemas/Id' }
+        title: { type: string }
+        versionId: { $ref: '#/components/schemas/Id' }
+        archiveSha256: { $ref: '#/components/schemas/Sha256' }
+        scope: { type: string, enum: [tenant, space] }
+        spaceId: { $ref: '#/components/schemas/Id' }
+        bindingsComplete: { type: boolean }
+        tools:
+          type: object
+          required: [pending, confirmed, blocked, writeUnsupported]
+          properties:
+            pending: { type: integer, minimum: 0 }
+            confirmed: { type: integer, minimum: 0 }
+            blocked: { type: integer, minimum: 0 }
+            writeUnsupported: { type: integer, minimum: 0 }
+        sandbox: { type: string, enum: [none, installing, starting, ready, exited, draining, stopped, disabled] }
+        disabledReason: { type: string, enum: [crash-loop, credential-leak, revoked, source-disabled] }
+        calls24h: { type: integer, minimum: 0 }
+        denials24h: { type: integer, minimum: 0 }
+    DataPluginDetail:
+      allOf:
+        - $ref: '#/components/schemas/DataPluginSummary'
+        - type: object
+          required: [declaration, toolList, bindings]
+          properties:
+            declaration: { type: object, description: 规范化后的 `guling-data.json`（不含凭据值；凭据只有变量名） }
+            toolList: { type: array, items: { $ref: '#/components/schemas/DataTool' } }
+            bindings: { type: array, items: { $ref: '#/components/schemas/Binding' } }
+    DataEvidenceRecord:
+      type: object
+      required: [at, entryTitle, archiveSha256Prefix, server, tool, decision, reason, level, redacted, handles, undeclared, resultBytes, durationMs, origin]
+      properties:
+        at: { type: string, format: date-time, description: 审计记录时间 }
+        entryTitle: { type: string }
+        archiveSha256Prefix: { type: string, pattern: '^[0-9a-f]{12}$' }
+        server: { $ref: '#/components/schemas/ServerName' }
+        tool: { $ref: '#/components/schemas/ToolName' }
+        callId: { type: string, description: 网关分配的调用标识（意图行与结果行共用） }
+        decision: { type: string, enum: [allow, redact, deny] }
+        reason: { type: string, description: 原因码（拒绝时）或 `allow` / `redact` }
+        level: { $ref: '#/components/schemas/DataLevel' }
+        redacted: { type: integer, minimum: 0 }
+        handles: { type: integer, minimum: 0 }
+        undeclared: { type: integer, minimum: 0, description: 未登记标识命中次数（不含文本） }
+        resultBytes: { type: integer, minimum: 0 }
+        durationMs: { type: integer, minimum: 0 }
+        origin: { type: string, enum: [personal-instance] }
+    DataEvidenceResponse:
+      type: object
+      required: [association, note, records]
+      properties:
+        association: { type: string, enum: [tool-name-and-time, session] }
+        note: { type: string, description: 固定说明："实例报告的调用与网关记录按工具名与时间对应，对应关系不可验证；来自个人实例的调用无法区分是成员、模型还是插件代码发起" }
+        records: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/DataEvidenceRecord' } }

@@ -1,0 +1,370 @@
+openapi: 3.1.0
+info:
+  title: 古灵数据插件运行器（plugin-runner，RUNNER_CLASS=data）
+  version: 0.1.0
+  description: |
+    数据插件运行器（规格 044 设计第 4 节，ADR-0046）：插件运行容器镜像的第三种运行类别。按租户**静态**固定（`RUNNER_TENANT_ID`），只有它接入该租户的
+    数据源网络并持有数据源凭据（以自己的 OpenBao AppRole 读取 `guling/data-sources/<租户>/*`）。每（安装、归档杂凑、服务器）一个长驻 gVisor 数据沙箱，
+    按数据声明的启动定义运行 stdio MCP 服务器；沙箱没有网络，只经运行器在沙箱外的中继连到 server 下发的钉住地址。
+
+    一个 HTTPS 监听（`:8443`，只绑定在控制网络 `data-run-*` 的地址上、从不在数据源网络上监听；TLS 1.3，要求客户端证书，ADR-0033）。服务端证书身份含
+    固定的租户（SAN `tenant-<租户 id>.data-runner`），server 与数据平面每次连接都核对它与配置 `DATA_RUNNERS=<runnerId>:<tenantId>@<url>` 一致；两个客户端
+    都不跟随重定向（任何 3xx 即失败）：
+    - 控制路径（除 `/healthz` 与 `/v1/sandboxes/{sandboxKey}/call`、`/tools-live` 外）只接受客户端证书身份 `server`，且须带
+      `Authorization: Bearer <控制密钥>`（每个运行器一份，OpenBao `platform/server/data-runner/<id>`）。
+    - `/v1/sandboxes/{sandboxKey}/call` 与 `/tools-live` 只接受客户端证书身份 `data-plane`，且须带一次性令牌 `Authorization: Bearer <令牌>`
+      （Ed25519，数据平面的调用令牌密钥签名：`iss: guling-data-plane`、`typ: data-call`、`aud` = 安装 id、`tenantId`、`sandboxKey`、`exp` ≤ 60 秒、`jti` 只用一次）。
+      只接受 `typ: data-call`；会话声明令牌（`typ: data-claims`，另一把密钥签名）作为调用令牌即 401。
+      `tenantId` 与运行器固定的租户不符、`aud` 与沙箱的安装不符即 403。
+
+    运行器进程从不解包归档、从不解析主机名以外的任何东西（解析只经 DNS 查询 A / AAAA），从不保存数据 MCP 服务器的 stderr，从不转发服务器返回的错误文本，
+    日志不含参数、结果与错误文本。凭据只经继承的管道交给沙箱内的 `data-init`，从不写进 OCI 配置、环境变量配置或磁盘；数据类别不开启 `runsc` 调试日志。
+    重启、残留与可用性只认外部监督进程的 `Verdict`（`plugin-supervisor.yaml`）。错误统一为 `{ code, message }`，`message` 为中文固定文本。
+servers:
+  - url: https://data-runner-t1.data-run-t1:8443
+security:
+  - bearer: []
+paths:
+  /healthz:
+    get:
+      operationId: getDataRunnerHealth
+      x-req: [REQ-DP-009]
+      description: 存活检查（仍要求客户端证书），不需要控制密钥，只返回 `{ ok }`。
+      security: []
+      responses:
+        '200':
+          description: 存活
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: false, required: [ok], properties: { ok: { type: boolean } } }
+  /v1/state:
+    get:
+      operationId: getDataRunnerState
+      x-req: [REQ-DP-009, NFR-SEC-008]
+      description: 运行器状态（server 核对固定的租户；`interfaceAddresses` 并入永远拒绝集合；只作诊断与编排依据，重启判定以监督进程为准）。
+      responses:
+        '200':
+          description: 状态
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunnerState' }
+        '401': { $ref: '#/components/responses/Error' }
+  /v1/resolve:
+    post:
+      operationId: resolveDataSourceHost
+      x-req: [REQ-DP-009]
+      description: |
+        只经 DNS 查询解析主机名（`resolve4` 与 `resolve6`，超时 5 秒；不用 `getaddrinfo`）。主机名不合法 400 `hostname-invalid`。运行器不做允许清单判定，
+        判定在 server（`judgeResolution`）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [hostname], properties: { hostname: { type: string, minLength: 3, maxLength: 253 } } }
+      responses:
+        '200':
+          description: 解析结果（可能为空）
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [a, aaaa]
+                properties:
+                  a: { type: array, maxItems: 32, items: { type: string } }
+                  aaaa: { type: array, maxItems: 32, items: { type: string } }
+                  error: { type: string, enum: [resolve-failed, timeout] }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+  /v1/installs/{archiveSha256}:
+    put:
+      operationId: installDataPluginArchive
+      x-req: [REQ-DP-009, REQ-PLG-006, NFR-SEC-010]
+      description: |
+        请求体为归档字节（≤ 64 MiB）。运行器边写入 tmpfs 边计算 SHA-256，与路径不符 400 `archive-mismatch`；不解包。之后在一次性**无网络**安装沙箱中，
+        经沙箱内只含该归档的回环视图，以固定形状的 `pnpm install --frozen-lockfile --ignore-scripts` 安装，并核对安装后的锁文件恰等于归档锁文件；
+        不等 422 `lockfile-mismatch`，安装失败 422 `install-failed`，超时 422 `install-timeout`（输出目录均删除）。同一杂凑已安装即 200（幂等）。
+      parameters:
+        - $ref: '#/components/parameters/ArchiveSha256'
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '200':
+          description: 已安装
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [archiveSha256, lockfileSha256, packages]
+                properties:
+                  archiveSha256: { $ref: '#/components/schemas/Sha256' }
+                  lockfileSha256: { $ref: '#/components/schemas/Sha256' }
+                  packages: { type: integer, minimum: 1 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /v1/sandboxes/{sandboxKey}:
+    put:
+      operationId: startDataSandbox
+      x-req: [REQ-DP-009, REQ-DP-010, NFR-SEC-008]
+      description: |
+        声明式启动（同一键、同一参数即幂等；参数不同 409 `sandbox-exists`）。前提：该杂凑已安装（否则 409 `not-installed`）。运行器再次按 core 规则校验
+        启动定义与环境变量（400 `launch-invalid`），以 `pinsProblem` 复核钉住地址（400 `pins-invalid`），按引用读取凭据（失败 503 `credential-unavailable`），
+        为每个**登记数据源**（不是每个逻辑数据源）生成独立回环地址、一个中继、沙箱端口（登记端口 ≥ 1024 时相同，否则为 10000 + 登记端口）与 `/etc/hosts`、建立沙箱外中继，经继承的管道把凭据交给
+        `data-init`，启动沙箱（沙箱进程没有任何能力）并完成 MCP `initialize`（≤ 20 秒，否则 422 `start-failed`），之后删除该沙箱的 OCI 包目录。`rootPackage`
+        不是合法 npm 包名 400 `launch-invalid`。
+        沙箱数达到上限 429 `capacity`；沙箱不可用 503 `not-ready`。
+      parameters:
+        - $ref: '#/components/parameters/SandboxKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SandboxSpec' }
+      responses:
+        '200':
+          description: 已就绪
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxView' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: stopDataSandbox
+      x-req: [REQ-DP-009, REQ-PLG-004]
+      description: 立即停止沙箱、断开该沙箱全部中继连接并清零其凭据缓冲。不存在即 204（幂等）。
+      parameters:
+        - $ref: '#/components/parameters/SandboxKey'
+      responses:
+        '204': { description: 已停止 }
+        '401': { $ref: '#/components/responses/Error' }
+  /v1/sandboxes/{sandboxKey}/pins:
+    put:
+      operationId: putDataSandboxPins
+      x-req: [REQ-DP-009]
+      description: 更新数据源的钉住地址（刷新后）；新连接立即使用，现有连接保留到空闲断开。复核不合格 400 `pins-invalid`。
+      parameters:
+        - $ref: '#/components/parameters/SandboxKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sources]
+              properties:
+                sources: { type: array, maxItems: 8, items: { $ref: '#/components/schemas/SourcePins' } }
+      responses:
+        '204': { description: 已更新 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/sandboxes/{sandboxKey}/tools:
+    get:
+      operationId: getDataSandboxTools
+      x-req: [REQ-DP-009]
+      description: |
+        运行中服务器的 `tools/list`（名称、说明 ≤ 2 KiB、输入模式 ≤ 16 KiB）与每个工具的签名（server 用于确认）。超限的工具标 `tooLarge`。交回前对全部字符串
+        与键做凭据回显检查，命中 502 `credential-leak`（不返回内容）。沙箱未就绪 409 `sandbox-not-ready`。
+      parameters:
+        - $ref: '#/components/parameters/SandboxKey'
+      responses:
+        '200':
+          description: 工具
+          content:
+            application/json:
+              schema: { type: array, maxItems: 256, items: { $ref: '#/components/schemas/ObservedTool' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '502': { $ref: '#/components/responses/Error' }
+  /v1/sandboxes/{sandboxKey}/tools-live:
+    get:
+      operationId: getDataSandboxToolsLive
+      x-req: [REQ-DP-010]
+      description: 与 `/tools` 相同内容与同样的凭据回显检查（命中 502 `credential-leak`），供数据平面（一次性令牌）在 `tools/list` 与调用前比对签名。沙箱未就绪 409 `sandbox-not-ready`。
+      security:
+        - callToken: []
+      parameters:
+        - $ref: '#/components/parameters/SandboxKey'
+      responses:
+        '200':
+          description: 工具
+          content:
+            application/json:
+              schema: { type: array, maxItems: 256, items: { $ref: '#/components/schemas/ObservedTool' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '502': { $ref: '#/components/responses/Error' }
+  /v1/sandboxes/{sandboxKey}/call:
+    post:
+      operationId: callDataSandboxTool
+      x-req: [REQ-DP-010, NFR-SEC-008]
+      description: |
+        数据平面经数据网关判定后的一次 `tools/call`。运行器分配 JSON-RPC id、经 stdio 转给服务器；每沙箱并发 ≤ 4（429 `busy`）、时限 30 秒（504
+        `call-timeout`，并发出取消通知）、结果 ≤ 1 MiB（413 `result-too-large`）。交回前对服务器输出的原始 JSON-RPC 行（含数字原文）与解码后的全部字符串和对象键、以及服务器返回的错误对象检查本沙箱
+        凭据的原文与编码形式，命中 502 `credential-leak`（不返回任何内容；server 第一次见到即停用该安装）。服务器的错误文本从不交回：`isError` 结果与 JSON-RPC
+        错误只以固定的 `errorCode` 交回。`structuredContent` 以原始 JSON 文本交回（`structuredContentText`），供数据平面无损解析数字。沙箱未就绪 409
+        `sandbox-not-ready`。
+      security:
+        - callToken: []
+      parameters:
+        - $ref: '#/components/parameters/SandboxKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tool, arguments]
+              properties:
+                tool: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+                arguments: { type: object }
+                claims: { type: string, maxLength: 4096, description: '可选；签名的会话声明（scopeSupport 为 claims 且已接受时），原样放进 `_meta.guling.claims`' }
+      responses:
+        '200':
+          description: MCP `CallToolResult` 的受限形式（运行器只做凭据检查、错误归一与大小限制，不做其他处理）
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [content, isError]
+                properties:
+                  content: { type: array, maxItems: 64, items: { type: object }, description: 'isError 为真时恒为空数组' }
+                  structuredContentText: { type: string, maxLength: 1048576, description: 原始 JSON 文本 }
+                  isError: { type: boolean }
+                  errorCode: { type: string, enum: [tool-error, invalid-params, method-not-found, server-error] }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '502': { $ref: '#/components/responses/Error' }
+        '504': { $ref: '#/components/responses/Error' }
+  /v1/recycle:
+    post:
+      operationId: recycleDataRunner
+      x-req: [REQ-DP-009]
+      description: 停止全部沙箱、删除安装输出与输入后退出（由容器的自动重启策略换成新容器）；server 之后按数据库重建。
+      responses:
+        '202': { description: 正在回收 }
+        '401': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, description: 控制密钥（客户端证书身份 server） }
+    callToken: { type: http, scheme: bearer, bearerFormat: Ed25519 JWS, description: 数据平面一次性令牌（客户端证书身份 data-plane） }
+  parameters:
+    ArchiveSha256: { name: archiveSha256, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{64}$' } }
+    SandboxKey: { name: sandboxKey, in: path, required: true, schema: { type: string, pattern: '^sb-[a-z2-7]{20}$' } }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code, message]
+            properties:
+              code: { type: string }
+              message: { type: string }
+  schemas:
+    Sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+    SourcePins:
+      type: object
+      additionalProperties: false
+      required: [index, pins]
+      properties:
+        index: { type: integer, minimum: 0, maximum: 7 }
+        pins: { type: array, minItems: 1, maxItems: 32, items: { type: string, description: IPv4 或 IPv6 地址 } }
+    SandboxSpec:
+      type: object
+      additionalProperties: false
+      required: [installId, tenantId, archiveSha256, server, rootPackage, launch, env, sources, credentials, claimsKeys]
+      properties:
+        installId: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        archiveSha256: { $ref: '#/components/schemas/Sha256' }
+        server: { type: string, pattern: '^[a-z][a-z0-9_-]{0,31}$' }
+        rootPackage: { type: string, maxLength: 214, pattern: '^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$', description: 根包名（npm 包名规则） }
+        claimsKeys: { type: object, maxProperties: 2, additionalProperties: { type: string, maxLength: 256 }, description: '声明验证公钥（kid 映射到公钥，非机密；与调用令牌密钥分开），运行器以环境变量 GULING_CLAIMS_KEYS 提供给服务器；轮换时 server 重建启用 claims 的沙箱' }
+        launch:
+          type: object
+          additionalProperties: false
+          required: [runtime, entry, args, cwd]
+          properties:
+            runtime: { type: string, enum: [node] }
+            entry: { type: string, maxLength: 512 }
+            args: { type: array, maxItems: 32, items: { type: string, maxLength: 256 } }
+            cwd: { type: string, maxLength: 512 }
+        env: { type: object, maxProperties: 64, additionalProperties: { type: string, maxLength: 512 }, description: 已替换占位（端口占位为沙箱端口）的非机密字面量 }
+        sources:
+          type: array
+          maxItems: 8
+          items:
+            type: object
+            additionalProperties: false
+            required: [index, hostname, port, pins]
+            properties:
+              index: { type: integer, minimum: 0, maximum: 7 }
+              hostname: { type: string, maxLength: 253 }
+              port: { type: integer, minimum: 1, maximum: 65535 }
+              pins: { type: array, minItems: 1, maxItems: 32, items: { type: string } }
+        credentials:
+          type: array
+          maxItems: 8
+          items:
+            type: object
+            additionalProperties: false
+            required: [env, ref]
+            properties:
+              env: { type: string, pattern: '^[A-Z][A-Z0-9_]{0,63}$' }
+              ref: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$', description: OpenBao 路径末段（不是凭据） }
+    SandboxView:
+      type: object
+      required: [sandboxKey, installId, archiveSha256, server, state, restarts, credentialLeaks, connections]
+      properties:
+        sandboxKey: { type: string }
+        installId: { type: string, format: uuid }
+        archiveSha256: { $ref: '#/components/schemas/Sha256' }
+        server: { type: string }
+        state: { type: string, enum: [starting, ready, exited] }
+        exitCode: { type: integer }
+        restarts: { type: integer, minimum: 0, description: server 下令的重启次数（运行器不自行重启） }
+        credentialLeaks: { type: integer, minimum: 0 }
+        connections: { type: integer, minimum: 0 }
+    RunnerState:
+      type: object
+      required: [runnerId, tenantId, bootNonce, sandbox, interfaceAddresses, controlSubnets, sandboxes]
+      properties:
+        runnerId: { type: string }
+        tenantId: { type: string, format: uuid }
+        bootNonce: { type: string }
+        sandbox: { type: string, enum: [gvisor, unavailable, pending] }
+        interfaceAddresses: { type: array, maxItems: 32, items: { type: string }, description: 运行器容器全部接口地址 }
+        controlSubnets: { type: array, maxItems: 8, items: { type: string }, description: 控制网络接口所在的子网前缀（一律并入永远拒绝集合） }
+        sandboxes: { type: array, items: { $ref: '#/components/schemas/SandboxView' } }
+    ObservedTool:
+      type: object
+      required: [name, signatureSha256, tooLarge]
+      properties:
+        name: { type: string }
+        description: { type: string, maxLength: 2048 }
+        inputSchema: { type: object }
+        signatureSha256: { $ref: '#/components/schemas/Sha256' }
+        tooLarge: { type: boolean }
