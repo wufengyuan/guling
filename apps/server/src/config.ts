@@ -62,7 +62,7 @@ export interface ServerConfig {
 }
 
 export interface PersonalHostsConfig {
-  hosts: { hostId: string; kernelVersion: string; url: string; secret: string; supervisor: { url: string; key: string } }[];
+  hosts: { hostId: string; kernelVersion: string; url: string; secret: string; supervisor: { url: string; key: string }; hostClass?: 'personal' | 'personal-nonprod' }[];
   startTimeoutMs: number;
   tenantMaxDefault: number;
   diskQuotaDefaultMiB: number;
@@ -81,6 +81,27 @@ export interface PersonalHostsConfig {
    * form); configured otherwise → refuse to start.
    */
   pluginFixtures?: { assignmentsPath: string; manifestPath: string };
+  /** Spec 043: authoring limits (AUTHORING_*; ranges in the design's configuration table). */
+  authoring: AuthoringLimits;
+}
+
+/** Spec 043 design "配置" defaults. */
+export const AUTHORING_DEFAULTS: AuthoringLimits = { packsPerHour: 30, scanConcurrency: 2, openSubmissionsMax: 5, resetsPerHour: 6, packTimeoutMs: 120_000, packMaxFiles: 5_000, packMaxBytes: 16 * 1024 * 1024, memberMax: 1, tenantMax: 2, draftsPerInstance: 10, draftRetentionDays: 30 };
+
+export interface AuthoringLimits {
+  packsPerHour: number;
+  scanConcurrency: number;
+  openSubmissionsMax: number;
+  resetsPerHour: number;
+  packTimeoutMs: number;
+  packMaxFiles: number;
+  packMaxBytes: number;
+  memberMax: number;
+  tenantMax: number;
+  /** AUTHORING_DRAFTS_PER_INSTANCE (10, 1–50): older drafts outside the trial set are deleted. */
+  draftsPerInstance: number;
+  /** AUTHORING_DRAFT_RETENTION_DAYS (30, 1–180): unused drafts outside the trial set are deleted. */
+  draftRetentionDays: number;
 }
 
 /** Spec 041 design "配置". */
@@ -461,9 +482,11 @@ const HOST_ID = /^[a-z0-9][a-z0-9-]{2,62}$/;
 function validatePersonal(env: Record<string, string | undefined>, hosts: Record<string, string>, otherSecrets: string[], secrets: ServerSecrets, readFile: Reader): PersonalHostsConfig | undefined | string {
   if (env.PERSONAL_ALLOW_DEV_FORM !== undefined && env.PERSONAL_ALLOW_DEV_FORM !== '1') return 'PERSONAL_ALLOW_DEV_FORM accepts only 1';
   for (const k of Object.keys(env)) if (k.startsWith('RUNTIME_HOST_SECRET_PERSONAL_')) return `${k} is read from OpenBao (platform/server/runtime-host-p/<host id>), not from the environment`;
-  const entries = personalHostsOf(env.RUNTIME_HOSTS_PERSONAL);
-  if (entries.length === 0) return env.RUNTIME_HOST_SUPERVISOR_PERSONAL === undefined ? undefined : 'RUNTIME_HOST_SUPERVISOR_PERSONAL is set but RUNTIME_HOSTS_PERSONAL is not';
-  const sups = Object.fromEntries(list(env.RUNTIME_HOST_SUPERVISOR_PERSONAL).map((p) => [p.slice(0, p.indexOf('=')), p.slice(p.indexOf('=') + 1)]));
+  // Spec 043 AC2: the non-production personal hosts (authoring instances only) share the rules; their class rides along.
+  for (const k of Object.keys(env)) if (k.startsWith('RUNTIME_HOST_SECRET_AUTHORING_')) return `${k} is read from OpenBao (platform/server/runtime-host-pn/<host id>), not from the environment`;
+  const entries = [...personalHostsOf(env.RUNTIME_HOSTS_PERSONAL).map((e) => ({ ...e, hostClass: 'personal' as const })), ...personalHostsOf(env.RUNTIME_HOSTS_AUTHORING).map((e) => ({ ...e, hostClass: 'personal-nonprod' as const }))];
+  if (personalHostsOf(env.RUNTIME_HOSTS_PERSONAL).length === 0) return env.RUNTIME_HOST_SUPERVISOR_PERSONAL === undefined && env.RUNTIME_HOSTS_AUTHORING === undefined ? undefined : 'RUNTIME_HOST_SUPERVISOR_PERSONAL or RUNTIME_HOSTS_AUTHORING is set but RUNTIME_HOSTS_PERSONAL is not';
+  const sups = Object.fromEntries([...list(env.RUNTIME_HOST_SUPERVISOR_PERSONAL), ...list(env.RUNTIME_HOST_SUPERVISOR_AUTHORING)].map((p) => [p.slice(0, p.indexOf('=')), p.slice(p.indexOf('=') + 1)]));
   const others = new Set([...Object.values(hosts), ...Object.values(hostsOf(env.RUNTIME_HOSTS_NONPROD))].map(originOf));
   const seenIds = new Set<string>();
   const seenOrigins = new Set<string | undefined>();
@@ -488,10 +511,12 @@ function validatePersonal(env: Record<string, string | undefined>, hosts: Record
   const manifestPath = env.PERSONAL_HOSTS_MANIFEST;
   if (manifestPath === undefined) return 'PERSONAL_HOSTS_MANIFEST is required with RUNTIME_HOSTS_PERSONAL';
   try {
-    const manifest = JSON.parse(readFile(manifestPath)) as { v?: number; hosts?: { id?: string; placement?: boolean }[] };
+    const manifest = JSON.parse(readFile(manifestPath)) as { v?: number; hosts?: { id?: string; placement?: boolean; class?: string }[] };
     // Hosts marked `placement: false` (the red-team host) are never placed on by the server.
     const ids = (manifest.hosts ?? []).filter((h) => h.placement !== false).map((h) => String(h.id)).toSorted();
     if (manifest.v !== 1 || ids.join(',') !== [...seenIds].toSorted().join(',')) return 'RUNTIME_HOSTS_PERSONAL does not match the personal host manifest';
+    // Spec 043: each host's class in the manifest equals the variable it is configured in.
+    for (const e of out) if (((manifest.hosts ?? []).find((h) => h.id === e.hostId)?.class ?? 'personal') !== e.hostClass) return `${e.hostId}: its class differs from the personal host manifest`;
   } catch {
     return 'PERSONAL_HOSTS_MANIFEST is unreadable';
   }
@@ -514,7 +539,28 @@ function validatePersonal(env: Record<string, string | undefined>, hosts: Record
   }
   const fixtures = pluginFixturesOf(env);
   if (typeof fixtures === 'string') return fixtures;
-  return { hosts: out, ...ranged, allowDevForm: env.PERSONAL_ALLOW_DEV_FORM === '1', ...(fixtures === undefined ? {} : { pluginFixtures: fixtures }) };
+  // Design "配置" ranges; the root-package limits are spec 043 AC7's (≤ 5 000 files, ≤ 16 MiB; the launcher refuses more).
+  const authoring: AuthoringLimits = { ...AUTHORING_DEFAULTS };
+  for (const [key, name, min, max] of [
+    ['packsPerHour', 'AUTHORING_PACKS_PER_HOUR', 1, 200],
+    ['scanConcurrency', 'AUTHORING_SCAN_CONCURRENCY', 1, 4],
+    ['openSubmissionsMax', 'AUTHORING_OPEN_SUBMISSIONS_MAX', 1, 20],
+    ['resetsPerHour', 'AUTHORING_RESETS_PER_HOUR', 1, 30],
+    ['packTimeoutMs', 'AUTHORING_PACK_TIMEOUT_MS', 30_000, 300_000],
+    ['packMaxFiles', 'AUTHORING_PACK_MAX_FILES', 100, 5_000],
+    ['packMaxBytes', 'AUTHORING_PACK_MAX_BYTES', 1024 * 1024, 16 * 1024 * 1024],
+    ['memberMax', 'AUTHORING_MEMBER_MAX', 1, 3],
+    ['tenantMax', 'AUTHORING_INSTANCES_MAX_DEFAULT', 0, 50],
+    ['draftsPerInstance', 'AUTHORING_DRAFTS_PER_INSTANCE', 1, 50],
+    ['draftRetentionDays', 'AUTHORING_DRAFT_RETENTION_DAYS', 1, 180],
+  ] as const) {
+    const raw = env[name];
+    if (raw === undefined) continue;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < min || n > max) return `${name} must be an integer between ${min} and ${max}`;
+    authoring[key] = n;
+  }
+  return { hosts: out, ...ranged, authoring, allowDevForm: env.PERSONAL_ALLOW_DEV_FORM === '1', ...(fixtures === undefined ? {} : { pluginFixtures: fixtures }) };
 }
 
 /** Spec 040 AC20: fixtures are development / test only; any partial or production configuration refuses to start. */

@@ -26,8 +26,11 @@ const json = (name: string, fallback?: string): unknown => {
 
 // Spec 039 design 7: personal listeners (mTLS + relay stamps). Checked before anything else starts.
 let personal: PersonalListenerConfig | undefined;
+let authoring: PersonalListenerConfig | undefined;
 try {
   personal = personalListenerConfig(env, 'MODEL_GATEWAY_HOSTS_P', 'MODEL_GATEWAY_PORT_P', 8093);
+  // Spec 043 AC2: the authoring listener on kernel-pn1 (non-production personal hosts and authoring instances only).
+  authoring = personalListenerConfig(env, 'MODEL_GATEWAY_HOSTS_PN', 'MODEL_GATEWAY_PORT_P', 8093, 'personal-nonprod');
 } catch (error) {
   fail(String((error as Error).message));
 }
@@ -106,6 +109,10 @@ if (personal !== undefined) {
   const guard = new ListenerGuard('personal', classes, { log });
   const turns = new PgTurnWindow(db, grace);
   for (const host of personal.bind) listeners.push(await listenPersonal(svc, backends as Backends, { host, port: personal.port, tls: personal.tls, hosts: personal.hosts, registry, nonces, audit: new PgAuditSink(db), guard, log, turns }));
+  if (authoring !== undefined) {
+    const aguard = new ListenerGuard('authoring', classes, { log });
+    for (const host of authoring.bind) listeners.push(await listenPersonal(svc, backends as Backends, { host, port: authoring.port, tls: authoring.tls, hosts: authoring.hosts, hostClasses: ['personal-nonprod'], registry, nonces, audit: new PgAuditSink(db), guard: aguard, log, turns }));
+  }
 }
 log({ event: 'model-gateway.ready', urls: listeners.map((l) => l.url), backends: Object.keys(backends) });
 const shutdown = () => void Promise.all(listeners.map((l) => l.close())).then(() => db.close()).then(() => process.exit(0));

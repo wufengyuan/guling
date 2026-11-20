@@ -1,0 +1,175 @@
+// Spec 043 AC9 / AC13: the right-hand "草稿" panel of an authoring session — the trial set (origin, version, effective,
+// "立即重启"), the drafts (path, root package, hash prefix, state, reasons and locations, remove), the residue note and
+// "重置创作实例" (confirmed twice), "提交到市场" and "我的提交". Nothing here shows file contents or hit text.
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Alert, Button, Empty, Input, List, Modal, Popconfirm, Space, Tag, message } from 'antd';
+import { useState } from 'react';
+import { authoring, type Draft } from '../api/authoring.ts';
+import { ApiError } from '../api/client.ts';
+import { market } from '../api/market.ts';
+import { zh } from '../i18n/zh.ts';
+import { DraftFailure, SubmitDialog } from './SubmitDialog.tsx';
+
+const T = zh.authoring;
+const STATE_COLOR: Record<string, string> = { packing: 'processing', scanning: 'processing', ready: 'green', rejected: 'red', submitted: 'blue', discarded: 'default' };
+const fail = (e: unknown) => void message.error(e instanceof ApiError ? e.message : String(e));
+
+export function DraftsPanel({ sessionId, spaceId, updates }: { sessionId: string; spaceId: string; updates?: ReadonlyMap<string, { state: string; codes?: string[]; seq: number }> }) {
+  const qc = useQueryClient();
+  // Refetch whenever a draft event arrives (the latest event seq is part of the key).
+  const latest = Math.max(0, ...[...(updates?.values() ?? [])].map((u) => u.seq));
+  const set = useQuery({ queryKey: ['authoring-trials', sessionId, latest], queryFn: () => authoring.trials(sessionId) });
+  const subs = useQuery({ queryKey: ['authoring-submissions', latest], queryFn: authoring.submissions });
+  const instances = useQuery({ queryKey: ['my-instances'], queryFn: market.myInstances });
+  const inst = (instances.data ?? []).find((i) => i.instanceClass === 'authoring' && i.spaceId === spaceId && (i.status === 'ready' || i.status === 'starting'));
+  const [path, setPath] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [confirm2, setConfirm2] = useState(false);
+  const refresh = () => void qc.invalidateQueries({ queryKey: ['authoring-trials', sessionId] });
+  const tryPath = async () => {
+    try {
+      await authoring.requestTrial(sessionId, { path: path.trim() });
+      setPath('');
+      void message.success(T.trialStarted);
+      refresh();
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const remove = async (d: Draft) => {
+    try {
+      await authoring.discardDraft(d.id);
+      refresh();
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const removeReview = async (id: string) => {
+    try {
+      await authoring.removeReviewTrial(id);
+      refresh();
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const restart = async () => {
+    if (inst === undefined) return;
+    try {
+      await market.restart(inst.id);
+      void qc.invalidateQueries({ queryKey: ['my-instances'] });
+      refresh();
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const reset = async () => {
+    setConfirm2(false);
+    try {
+      await authoring.reset(sessionId);
+      void message.success(T.resetDone);
+      refresh();
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const data = set.data;
+  return (
+    <div data-testid="drafts-panel">
+      {set.isError ? <Alert type="error" showIcon title={String((set.error as Error).message)} /> : null}
+      <div className="gl-serif" style={{ margin: '8px 0' }}>
+        {T.trialSet}
+      </div>
+      <div data-testid="trial-set">
+        {(data?.trials ?? []).length === 0 ? (
+          <span className="gl-meta">{T.noTrials}</span>
+        ) : (
+          <List
+            size="small"
+            dataSource={data?.trials ?? []}
+            renderItem={(t) => (
+              <List.Item actions={t.origin === 'review' ? [<Button key="rm" size="small" type="link" onClick={() => void removeReview(t.id)}>{T.remove}</Button>] : []}>
+                <Space size={4} wrap>
+                  <Tag>{T.origin[t.origin]}</Tag>
+                  <span className="gl-mono">
+                    {t.rootName}
+                    {t.rootVersion ? `@${t.rootVersion}` : ''}
+                  </span>
+                  <Tag color={t.effective ? 'green' : 'gold'}>{t.effective ? T.effective : T.pendingRestart}</Tag>
+                  {t.overrides ? <span className="gl-meta">{t.overrides}</span> : null}
+                </Space>
+              </List.Item>
+            )}
+          />
+        )}
+        {(data?.trials ?? []).length > 0 ? (
+          <Button size="small" data-testid="restart-authoring" disabled={inst === undefined} onClick={() => void restart()}>
+            {T.restartNow}
+          </Button>
+        ) : null}
+      </div>
+      <Space.Compact style={{ width: '100%', marginTop: 8 }}>
+        <Input aria-label={T.pathPlaceholder} placeholder={T.pathPlaceholder} value={path} maxLength={512} onChange={(e) => setPath(e.target.value)} />
+        <Button disabled={path.trim() === ''} onClick={() => void tryPath()}>
+          {T.tryPath}
+        </Button>
+      </Space.Compact>
+      <div className="gl-serif" style={{ margin: '12px 0 8px' }}>
+        {T.drafts}
+      </div>
+      {(data?.drafts ?? []).length === 0 ? (
+        <Empty description={T.noDrafts} image={Empty.PRESENTED_IMAGE_SIMPLE} />
+      ) : (
+        (data?.drafts ?? []).map((d) => (
+          <div key={d.id} data-testid="draft-row" style={{ borderBottom: '1px solid var(--rule)', padding: '6px 0' }}>
+            <Space size={4} wrap>
+              <span className="gl-mono">{d.path}</span>
+              {d.rootName ? <span className="gl-mono">{d.rootName}</span> : null}
+              {d.sha256 ? <span className="gl-mono gl-meta">{d.sha256.slice(0, 12)}</span> : null}
+              <Tag color={STATE_COLOR[d.state] ?? 'default'}>{T.state[d.state] ?? d.state}</Tag>
+              <Button size="small" type="link" data-testid="draft-remove" onClick={() => void remove(d)}>
+                {T.remove}
+              </Button>
+            </Space>
+            {d.state === 'rejected' ? <DraftFailure d={d} /> : null}
+          </div>
+        ))
+      )}
+      <Alert style={{ marginTop: 12 }} type="warning" showIcon title={<span data-testid="residue-note">{T.residue}</span>} />
+      <Space style={{ marginTop: 8 }} wrap>
+        <Popconfirm title={T.resetConfirm} okText="继续重置" cancelText={zh.cancel} onConfirm={() => setConfirm2(true)}>
+          <Button danger size="small" data-testid="reset-authoring">
+            {T.reset}
+          </Button>
+        </Popconfirm>
+        <Button type="primary" size="small" data-testid="open-submit" onClick={() => setSubmitting(true)}>
+          {T.submit}
+        </Button>
+      </Space>
+      <Modal open={confirm2} title={T.reset} onCancel={() => setConfirm2(false)} onOk={() => void reset()} okText={T.resetAgain} cancelText={zh.cancel} okButtonProps={{ danger: true, 'data-testid': 'reset-confirm-2' } as never}>
+        {T.resetConfirm}
+      </Modal>
+      <div className="gl-serif" style={{ margin: '12px 0 8px' }}>
+        {T.mySubmissions}
+      </div>
+      <div data-testid="my-submissions">
+        {(subs.data?.submissions ?? []).length === 0 ? (
+          <span className="gl-meta">{T.noSubmissions}</span>
+        ) : (
+          (subs.data?.submissions ?? []).map((s, i) => (
+            <div key={s.versionId ?? s.draftId ?? i} className="gl-meta" data-testid="submission-row">
+              <Space size={4} wrap>
+                <span>{s.title ?? ''}</span>
+                <span className="gl-mono">{s.version ?? ''}</span>
+                <Tag>{s.state}</Tag>
+                {s.reviewerName ? <span>{s.reviewerName}</span> : null}
+                {s.decisionComment ? <span>{s.decisionComment}</span> : null}
+                {(s.codes ?? []).length > 0 ? <DraftFailure d={s} /> : null}
+              </Space>
+            </div>
+          ))
+        )}
+      </div>
+      {submitting ? <SubmitDialog open sessionId={sessionId} spaceId={spaceId} onClose={() => setSubmitting(false)} {...(updates === undefined ? {} : { updates })} /> : null}
+    </div>
+  );
+}

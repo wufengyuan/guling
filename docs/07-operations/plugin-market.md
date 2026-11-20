@@ -31,3 +31,11 @@
 - 入库宿主（`runtime-dsh-pi`，`HOST_CLASS=intake`）在报告异常（`intake-report-invalid`）或沙箱崩溃（`intake-crash`）后、以及每 `INTAKE_HOST_RECYCLE_JOBS`（50）个任务后由 server 请求 `/host/recycle`：进程退出、容器重启、tmpfs 中的任务目录清空。回收时仍在运行的任务结果丢弃并重新排队（不计入尝试次数）。
 - 告警 `market.intake-host-recycle-failed` 时手工 `docker compose restart runtime-dsh-pi`（本地）或重建该 Pod（生产形态，随部署步骤）。
 - 标识格式：server 与模型网关的 `IDENTIFIER_FORMATS` 必须同源；不一致时入库暂停（`intake-unavailable`），告警 `market.identifier-formats-mismatch`，每 60 s 重新比较。
+
+## 对话内创作（规格 043）
+
+- **非生产个人宿主**：`runtime-dsh-pn1`（个人宿主镜像，`HOST_CLASS=personal-nonprod`，网络 `kernel-pn1`）只承载创作实例，按租户固定；容量为 `MAX_INSTANCES=3`、3 GiB、2 核、数据预算 1536 MiB（开发机校准）。未配置 `RUNTIME_HOSTS_AUTHORING` 时创作接口一律 503 `authoring-unavailable`。宿主密钥在 OpenBao `platform/server/runtime-host-pn/<宿主 id>`；宿主清单中该宿主的 `class` 须为 `personal-nonprod`，三个服务（模型网关、数据平面、包源）在 `kernel-pn1` 上各开一个创作监听。
+- **名额**：每成员同时运行的创作实例 `AUTHORING_MEMBER_MAX`（缺省 1）；每租户为租户设置 `authoringInstancesMax`（缺省 2，0 即本租户不提供创作）。
+- **草稿清理**：对账任务每 10 分钟运行（server 启动时把本进程未持有的进行中草稿标 `pack-interrupted`）；每个创作实例最多保留 `AUTHORING_DRAFTS_PER_INSTANCE`（缺省 10）个草稿，不在试用集中且 `AUTHORING_DRAFT_RETENTION_DAYS`（缺省 30）天未使用的草稿与被拒草稿元数据（7 天）被删除；作者离开空间、成员停用或租户停用时停止其创作实例并删除 `DSH_HOME` 与 HOME、试用集与草稿。告警事件 `authoring.reconciled`。
+- **重置创作实例**：成员在草稿面板中"重置创作实例"（二次确认；每成员每小时 ≤ `AUTHORING_RESETS_PER_HOUR`，缺省 6）；下次启动以 `member-reset` 重建 `DSH_HOME` 与 HOME 并隔离工作区项目配置，试用集保留。server 在重置后、下次启动前重启会丢失该标记（设计修订记录 T009 (3)），成员可再次重置。
+- **打包**：打包沙箱时限 `AUTHORING_PACK_TIMEOUT_MS`（缺省 120 s），根包 ≤ 5 000 个文件、≤ 16 MiB；同时进行的草稿扫描 ≤ `AUTHORING_SCAN_CONCURRENCY`（内存中草稿字节上限 = 并发 × 64 MiB）。

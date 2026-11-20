@@ -306,7 +306,7 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
           )
         ).rows,
     );
-    expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_model_instance', 'auth_pkg_instance', 'auth_stamp_host', 'auth_tool_context', 'auth_web_session']);
+    expect(rows.map((r) => r.f).toSorted()).toEqual(['auth_kernel_credential', 'auth_login_lookup', 'auth_model_instance', 'auth_pkg_author', 'auth_pkg_instance', 'auth_stamp_host', 'auth_tool_context', 'auth_web_session']);
     const ops = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select p.proname, coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname like 'ops\\_%' group by p.proname")).rows);
     // + ops_stale_tool_writes (spec 010), ops_space_grants_to_expire, ops_break_glass_to_end (spec 017), ops_model_key_versions (spec 019),
     // ops_dek_rewrap, ops_dek_retire_current (spec 020), ops_kernel_permissions_overdue (spec 040); ops_crypto_plaintext_counts, ops_crypto_pending_counts and

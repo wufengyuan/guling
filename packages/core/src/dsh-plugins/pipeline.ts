@@ -11,7 +11,7 @@ import type { Clock } from '../clock.ts';
 import { DomainError } from '../errors.ts';
 import { PersonalHostError, type PersonalHosts, type ProfileMount, type PrepareRequest, type PrepareResult } from '../personal-instances.ts';
 import type { PluginArchiveRef } from './effective-set.ts';
-import { checkServed, compareRows, expectedRows, needsPreparation, needsRebuild, nextPlugins, servedTriples, type BuildAdmissionRow, type PreparationRecord, type PreparedPlugin, type QuarantineReport, type RebuildReason, type ServedTriple } from './preparation.ts';
+import { checkServed, compareRows, expectedRows, needsPreparation, needsRebuild, nextPlugins, reviewTaintedOf, servedTriples, type AuthoringRebuildContext, type BuildAdmissionRow, type PreparationRecord, type PreparedPlugin, type QuarantineReport, type RebuildReason, type ServedTriple } from './preparation.ts';
 
 /** Database side of the preparation records (`profile_preparations`, RLS; the newest 20 per instance are kept). */
 export interface PreparationStore {
@@ -53,6 +53,12 @@ export interface PipelineInput {
   memberDisabledRows?: readonly string[];
   rowArchive?: ReadonlyMap<string, string>;
   deadline: number;
+  /**
+   * Spec 043: an authoring instance (policy `authoring`): the member, and the database facts about archives that leave the
+   * set (market / platform / review hashes; revoked or security-left hashes) for the draft rebuild exemption. A facts error
+   * counts every leaving archive as a security case (no exemption).
+   */
+  authoring?: { memberId: string; facts(shas: string[]): Promise<{ market: ReadonlySet<string>; security: ReadonlySet<string> }> };
 }
 
 export interface PipelineResult {
@@ -62,6 +68,8 @@ export interface PipelineResult {
   rebuilt: RebuildReason | undefined;
   quarantine: QuarantineReport | null;
   timings: Partial<Record<'prepareMs' | 'verifyMs' | 'quarantineMs' | 'rebuildMs', number>>;
+  /** Spec 043 AC9: rows observed for each draft (archive hash → row ids), consistency data only. */
+  observedRows: Record<string, string[]>;
 }
 
 export const PNPM_RC = { fetchRetries: 0, fetchRetryMintimeout: 100, fetchRetryMaxtimeout: 200, fetchTimeout: 30_000 } as const;
@@ -134,7 +142,11 @@ export class PreparationPipeline {
     const t0 = this.clock.now().getTime();
     const timings: PipelineResult['timings'] = {};
     const prev = await this.store.latestOk(i.tenantId, i.instanceId);
-    let rebuildReason = needsRebuild(prev, { plugins: i.set.map((r) => ({ sha256: r.sha256 })), kernelVersion: i.kernelVersion, memberDisabledRows: i.memberDisabledRows ?? [], ...(i.rowArchive === undefined ? {} : { rowArchive: i.rowArchive }) }, i.reasons);
+    const authoringCtx = await this.authoringContext(i, prev);
+    let rebuildReason = needsRebuild(prev, { plugins: i.set.map((r) => ({ sha256: r.sha256 })), kernelVersion: i.kernelVersion, memberDisabledRows: i.memberDisabledRows ?? [], ...(i.rowArchive === undefined ? {} : { rowArchive: i.rowArchive }) }, i.reasons, authoringCtx);
+    const noBuilds = i.policy === 'authoring';
+    const drafts = i.set.filter((r) => r.trial?.origin === 'draft');
+    let observedRows: Record<string, string[]> = {};
     let quarantine: QuarantineReport | null = null;
     let rebuilt: RebuildReason | undefined;
     for (let round = 0; round < 2; round++) {
@@ -145,7 +157,9 @@ export class PreparationPipeline {
       const mustPrepare = rebuildReason !== undefined || rebuilt !== undefined || verifyOnlyAttempt === undefined || verifyOnlyAttempt > 30_000;
       const generation = mustPrepare ? (await this.store.maxGeneration(i.tenantId, i.instanceId)) + 1 : prev!.generation;
       let attempt = mustPrepare ? 1 : verifyOnlyAttempt!;
-      const record = { id: randomUUID(), tenantId: i.tenantId, instanceId: i.instanceId, generation, attempt, kernelVersion: i.kernelVersion, capabilityPolicy: i.policy, compositionHash: i.compositionHash, plugins, memberDisabledRows: [...(i.memberDisabledRows ?? [])], rebuilt: rebuildReason !== undefined, rebuildReason: rebuildReason ?? null, startedAt: this.clock.now() };
+      // Spec 043 AC9 condition 3: the taint is computed here from the compositions only (never from any other source).
+      const reviewTainted = i.policy === 'authoring' && reviewTaintedOf(prev, plugins, rebuildReason !== undefined || rebuilt !== undefined);
+      const record = { id: randomUUID(), tenantId: i.tenantId, instanceId: i.instanceId, generation, attempt, kernelVersion: i.kernelVersion, capabilityPolicy: i.policy, compositionHash: i.compositionHash, plugins, memberDisabledRows: [...(i.memberDisabledRows ?? [])], reviewTainted, rebuilt: rebuildReason !== undefined, rebuildReason: rebuildReason ?? null, startedAt: this.clock.now() };
       await this.store.insert(record);
       let current = record.id;
       // Security review L4: a record that could not be finished stays `preparing` until it times out — alert.
@@ -204,7 +218,7 @@ export class PreparationPipeline {
               served = result.served;
               const st = servedTriples(served, i.set);
               let rows: BuildAdmissionRow[] | undefined;
-              if (!st.untraceable && st.triples.some((t) => t.hasInstallScript) && this.buildAdmission !== undefined) {
+              if (!noBuilds && !st.untraceable && st.triples.some((t) => t.hasInstallScript) && this.buildAdmission !== undefined) {
                 // Fail closed: an unreadable approval or registry record refuses the composition (AC13).
                 try {
                   rows = await this.buildAdmission(st.triples.map((t) => ({ name: t.name, version: t.version, integrity: t.integrity })));
@@ -212,10 +226,11 @@ export class PreparationPipeline {
                   return await fail('served', 'build-not-approved', 'refused', error);
                 }
               }
-              const s = checkServed(served, i.set, rows);
+              const s = checkServed(served, i.set, rows, { noBuilds });
               if (s.failure !== undefined) return await fail('served', s.failure, 'refused');
               (record as { lockDiff?: unknown }).lockDiff = s.lockDiff;
-              if (s.builds === undefined) break;
+              // Spec 043: an authoring generation never reaches the build (checkServed refused any install script).
+              if (s.builds === undefined || noBuilds) break;
               this.setPhase(i.instanceId, 'build');
               const packages = s.builds.map((t) => ({ name: t.name, version: t.version, integrity: t.integrity }));
               const built = this.hosts.build === undefined ? false : await this.hosts.build(i.hostId, i.instanceId, { generation, exec: prep.buildCommand(packages), packages }).then(() => true, (e: unknown) => {
@@ -255,8 +270,10 @@ export class PreparationPipeline {
           else {
             const rows = prep.parseRowList(v.stdout);
             const expected = expectedRows(prep.baseRows(i.policy), i.set, i.kernelVersion, i.policy, i.memberDisabledRows ?? []);
-            const c = compareRows(rows, expected);
-            verdict = { equal: c.equal, diff: c.diff, sha: createHash('sha256').update(JSON.stringify(rows.map((r) => [r.id, r.bundle, r.enabled, r.condition ?? null]).toSorted())).digest(), code: c.equal ? undefined : 'row-mismatch' };
+            // Spec 043 AC9: draft rows are judged by the observed-row conditions; a mandatory-disabled check absent → strict.
+            const c = compareRows(rows, expected, drafts.length === 0 ? undefined : { roots: new Set(drafts.map((d) => d.root.name)), mandatoryDisabled: prep.mandatoryDisabledRow ?? (() => true) });
+            observedRows = Object.fromEntries(drafts.filter((d) => c.observed[d.root.name] !== undefined).map((d) => [d.sha256, c.observed[d.root.name]!]));
+            verdict = { equal: c.equal, diff: c.diff, sha: createHash('sha256').update(JSON.stringify(rows.map((r) => [r.id, r.bundle, r.enabled, r.condition ?? null]).toSorted())).digest(), code: c.equal ? undefined : c.draftRowRejected ? 'draft-row-rejected' : 'row-mismatch' };
           }
         } catch (error) {
           if (error instanceof DomainError && error.publicCode === 'profile-preparation-failed') return await fail('reference', 'reference-missing', 'failed', error);
@@ -267,7 +284,7 @@ export class PreparationPipeline {
           await this.store.finish(i.tenantId, current, { outcome: 'failed', failureCode: verdict.code ?? 'verify-failed', rowDiff: verdict.diff ?? null, rowListSha256: verdict.sha ?? null, durationMs: this.clock.now().getTime() - t0, quarantine }).catch(finishFailed);
           if (rebuilt === undefined && round === 0) {
             // Design 3.4 step 5: a hard verify failure rebuilds and prepares once more.
-            rebuildReason = 'verify-failed';
+            rebuildReason = verdict.code === 'draft-row-rejected' ? 'draft-row-rejected' : 'verify-failed';
             continue;
           }
           return await fail('verify', verdict.code ?? 'verify-failed');
@@ -299,7 +316,7 @@ export class PreparationPipeline {
         await this.store.setInstanceProfile(i.tenantId, i.instanceId, generation, i.policy, plugins.some((p) => p.executable));
         await this.store.prune(i.tenantId, i.instanceId, 20).catch(() => undefined);
         this.setPhase(i.instanceId, 'start');
-        return { profile, prepared: mustPrepare, rebuilt, quarantine, timings };
+        return { profile, prepared: mustPrepare, rebuilt, quarantine, timings, observedRows };
       } catch (error) {
         // PersonalHostError only escapes from the prepare call (record already finished as host-error, see there).
         if (error instanceof PreparationFailed || error instanceof PersonalHostError) throw error;
@@ -307,6 +324,21 @@ export class PreparationPipeline {
       }
     }
     throw new PreparationFailed('verify', 'verify-failed');
+  }
+
+  /** Spec 043 AC9: facts for the draft rebuild exemption (only authoring instances, only for archives leaving the set). */
+  private async authoringContext(i: PipelineInput, prev: PreparationRecord | undefined): Promise<AuthoringRebuildContext | undefined> {
+    if (i.policy !== 'authoring' || i.authoring === undefined || prev === undefined) return undefined;
+    const keep = new Set(i.set.map((r) => r.sha256));
+    const leaving = prev.plugins.filter((p) => !keep.has(p.sha256)).map((p) => p.sha256);
+    if (leaving.length === 0) return { instanceClass: 'authoring', memberId: i.authoring.memberId, marketShas: new Set(), securityShas: new Set() };
+    try {
+      const f = await i.authoring.facts(leaving);
+      return { instanceClass: 'authoring', memberId: i.authoring.memberId, marketShas: f.market, securityShas: f.security };
+    } catch (error) {
+      this.log({ level: 'warn', event: 'profile.authoring-facts-unavailable', tenantId: i.tenantId, instanceId: i.instanceId, error: String(error) });
+      return { instanceClass: 'authoring', memberId: i.authoring.memberId, marketShas: new Set(), securityShas: new Set(leaving) };
+    }
   }
 
   /** `dsh plugin add` per archive root, sorted by package name; the bootstrap command for an empty set (T001 E9). */

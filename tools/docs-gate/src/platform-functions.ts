@@ -39,7 +39,8 @@ export function archiveParsingOnHost(files: { file: string; source: string }[]):
     if (!/^apps\/(server\/src|runtime-host\/src)\//.test(file)) continue;
     for (const [i, line] of source.split('\n').entries()) {
       const code = line.replace(/^\s*(\/\/|\*|\/\*).*$/, '');
-      if (/\b(untar|readArchive|packageJsonOf)\b/.test(code)) problems.push({ file, line: i + 1, text: line.trim().slice(0, 120), kind: 'function' });
+      // Spec 043 T006: the archive build functions moved to core are host-forbidden as well.
+      if (/\b(untar|readArchive|packageJsonOf|packFiles|packDir|resolveClosure|registryClient|archiveBytes|closure)\b/.test(code)) problems.push({ file, line: i + 1, text: line.trim().slice(0, 120), kind: 'function' });
     }
   }
   return problems;

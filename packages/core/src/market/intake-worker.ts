@@ -253,6 +253,45 @@ export class MarketIntakeWorker {
   }
 
   /** Server-side re-check of the report (design 4.4); anything off is `intake-report-invalid`. */
+  /**
+   * Spec 043 AC8: scans an authoring draft held only in server memory on an intake host's network-less `scan` sandbox (the
+   * same scan and server-side re-check as a market intake: hash, every package re-sliced and re-hashed, display resources
+   * and extracted strings re-detected). Shares the host selection and job limits; the job directory is deleted at the end.
+   * Throws `IntakeHostError` (`intake-unavailable` without a host, `intake-report-invalid` on any mismatch).
+   */
+  async scanDraft(archive: Buffer, sha256: string): Promise<IntakeReport> {
+    if (createHash('sha256').update(archive).digest('hex') !== sha256) throw new IntakeHostError('intake-report-invalid');
+    const hostId = this.pick();
+    if (hostId === undefined) throw new IntakeHostError('intake-unavailable');
+    const job = `d-${randomUUID()}`;
+    const st = this.state(hostId);
+    st.active.add(job);
+    try {
+      const raw = await this.d.host.scan(hostId, { job, archive, formats: Array.isArray(this.d.formats) ? this.d.formats : [], pathHmacKey: this.d.pathHmacKey });
+      try {
+        const report = parseIntakeReport(JSON.stringify(raw));
+        this.verify(report, { sha256, bytes: archive.length } as ClaimedVersion, archive);
+        return report;
+      } catch (error) {
+        if (error instanceof ReportInvalid) throw new IntakeHostError('intake-report-invalid');
+        throw error;
+      }
+    } finally {
+      st.active.delete(job);
+      await this.d.host.done(hostId, job).catch(() => undefined);
+    }
+  }
+
+  /** The deployment-registered identifier rules (`idfmt:<name>`), never acceptable anywhere (draft decision too). */
+  registeredRules(): ReadonlySet<string> {
+    return this.registered;
+  }
+
+  /** Text detection of names, paths and lists before they are stored or shown (spec 043 AC8). */
+  isSensitive(text: string): boolean {
+    return this.sensitive(text);
+  }
+
   private verify(report: IntakeReport, c: ClaimedVersion, archive: Buffer): void {
     if (report.archiveSha256 !== c.sha256) bad('archive hash');
     for (const p of report.packages) {

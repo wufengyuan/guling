@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import type { CompositionPolicy, ExecSpec, KernelProfile, StdioChannel } from '@guling/kernel-port';
 
-export type InstanceClass = 'space' | 'trial' | 'personal' | 'executor';
+export type InstanceClass = 'space' | 'trial' | 'personal' | 'authoring' | 'executor';
 export type Purpose = 'clinical' | 'qc_audit' | 'research';
 export type DataLevel = 'L0' | 'L1' | 'L2' | 'L3';
 
@@ -26,6 +26,17 @@ export function personalRouteKey(k: PersonalKey): string {
   return createHash('sha256').update(JSON.stringify(['personal', k.tenantId, k.memberId, k.spaceId, k.purpose])).digest('hex');
 }
 
+/** Spec 043 AC2: SHA-256 over ['authoring', tenant, member, space] (one authoring instance per member and space). */
+export function authoringRouteKey(k: { tenantId: string; memberId: string; spaceId: string }): string {
+  return createHash('sha256').update(JSON.stringify(['authoring', k.tenantId, k.memberId, k.spaceId])).digest('hex');
+}
+
+/** Spec 043: the purpose segment of an authoring instance's workspace (shared by its sessions whatever their purpose, R135). */
+export const AUTHORING_WORKSPACE_SEGMENT = 'authoring';
+
+/** Spec 043 AC4: tools of Guling (not data tools) an authoring session sees without the space's allow list. */
+export const AUTHORING_GULING_TOOLS: readonly string[] = ['ask_user'];
+
 export interface CompositionInput {
   kernelVersion: string;
   profile: KernelProfile;
@@ -39,6 +50,8 @@ export interface CompositionInput {
   executableContent: boolean;
   /** Spec 042 AC6: the member's effective row disables (enters the hash only when non-empty). */
   memberDisabledRows?: readonly string[];
+  /** Spec 043 AC9: an authoring instance's trial rows (enter the hash only when non-empty). */
+  trials?: readonly { trialId: string; sha256: string; origin: 'draft' | 'review' }[];
 }
 
 const canonical = (v: unknown): unknown => {
@@ -51,7 +64,7 @@ const canonical = (v: unknown): unknown => {
 export function compositionOf(c: CompositionInput): string {
   const profileHash = createHash('sha256').update(JSON.stringify(canonical(c.profile))).digest('hex');
   // v2 (spec 040): every 9.1 instance restarts once, idle, with the personal composition.
-  return JSON.stringify(canonical({ v: 2, kernelVersion: c.kernelVersion, profileHash, capabilityPolicy: c.capabilityPolicy, plugins: [...c.plugins].toSorted((a, b) => a.sha256.localeCompare(b.sha256)), presets: [...(c.presets ?? [])].toSorted(), domainOnly: c.domainOnly, executableContent: c.executableContent, ...((c.memberDisabledRows ?? []).length > 0 ? { memberDisabledRows: [...new Set(c.memberDisabledRows)].toSorted() } : {}) }));
+  return JSON.stringify(canonical({ v: 2, kernelVersion: c.kernelVersion, profileHash, capabilityPolicy: c.capabilityPolicy, plugins: [...c.plugins].toSorted((a, b) => a.sha256.localeCompare(b.sha256)), presets: [...(c.presets ?? [])].toSorted(), domainOnly: c.domainOnly, executableContent: c.executableContent, ...((c.memberDisabledRows ?? []).length > 0 ? { memberDisabledRows: [...new Set(c.memberDisabledRows)].toSorted() } : {}), ...((c.trials ?? []).length > 0 ? { trials: [...c.trials!].map((t) => ({ trialId: t.trialId, sha256: t.sha256, origin: t.origin })).toSorted((a, b) => a.trialId.localeCompare(b.trialId)) } : {}) }));
 }
 
 export function compositionHash(c: CompositionInput): Buffer {
@@ -129,7 +142,7 @@ export interface ExecutorReturnPolicy {
  * ADR-0029 as revised by ADR-0044: a parent in a personal (or, from 9.5, authoring) instance only ever gets
  * structured results (mode C) and the policy flag has no effect there. Other classes keep ADR-0029.
  */
-export function allowedExecutorReturnModes(parentClass: InstanceClass | 'authoring', policy: ExecutorReturnPolicy): ReturnMode[] {
+export function allowedExecutorReturnModes(parentClass: InstanceClass, policy: ExecutorReturnPolicy): ReturnMode[] {
   if (parentClass === 'personal' || parentClass === 'authoring') return ['C'];
   if (!policy.handedL3) return ['A', 'C'];
   if (policy.parentRouteDomainOnly) return ['B', 'C'];
@@ -137,10 +150,13 @@ export function allowedExecutorReturnModes(parentClass: InstanceClass | 'authori
   return ['C'];
 }
 
-/** Session level cap of a personal instance session: min(purpose rule, L2). */
+/** Session level cap of a personal or authoring instance session: min(purpose rule, L2) (spec 043 AC4 for authoring). */
 export function personalLevelCap(purposeMax: DataLevel, instanceClass: InstanceClass | undefined): DataLevel {
-  return instanceClass === 'personal' ? minLevel(purposeMax, PERSONAL_MAX_LEVEL) : purposeMax;
+  return instanceClass === 'personal' || instanceClass === 'authoring' ? minLevel(purposeMax, PERSONAL_MAX_LEVEL) : purposeMax;
 }
+
+/** Spec 043 AC2: an authoring instance always uses domain models only (the gateway derives it from the instance class too). */
+export const domainOnlyFor = (instanceClass: InstanceClass, computed: boolean): boolean => instanceClass === 'authoring' || computed;
 
 export type PersonalHostForm = 'dev' | 'production';
 
@@ -184,11 +200,15 @@ export function evictionCandidate<T extends { id: string; tenantId: string; host
 /** Typed launch parameters (`PersonalLaunch`, runtime-host API). The host never receives OCI, paths or command lines. */
 export interface PersonalLaunchSpec {
   instanceId: string;
+  /** Spec 043 AC2: bound to the host class by the launcher. */
+  instanceClass?: 'personal' | 'authoring';
+  capabilityPolicy?: CompositionPolicy;
   kernelVersion: string;
   tenantId: string;
   spaceId: string;
   memberId: string;
-  purpose: Purpose;
+  /** `authoring` is the workspace segment of an authoring instance (spec 043, R135). */
+  purpose: Purpose | 'authoring';
   quotaMiB: number;
   limits: { memoryMiB: number; pids: number; cpus: number };
   exec: { entry: string; args: string[]; env: Record<string, string> };
@@ -216,7 +236,7 @@ export interface ProfileMount {
 export interface PrepareRequest {
   generation: number;
   /** Identity and quota: a launcher that does not know the instance yet (first start prepares before it creates) allocates its data. */
-  allocation: { spaceId: string; memberId: string; purpose: Purpose; quotaMiB: number };
+  allocation: { spaceId: string; memberId: string; purpose: Purpose | 'authoring'; quotaMiB: number };
   runs: ExecSpec[];
   env: Record<string, string>;
   pnpmRc: Record<string, number>;
@@ -268,11 +288,17 @@ export interface PersonalHostHealth {
 export interface PersonalHostInfo {
   hostId: string;
   kernelVersion: string;
+  /** Spec 043 AC2: `personal-nonprod` hosts take authoring instances only (absent: `personal`). */
+  hostClass?: 'personal' | 'personal-nonprod';
 }
 
 /** runtime-host (`HOST_CLASS=personal`) client and its external supervisor. */
 export interface PersonalHosts {
   hosts(): PersonalHostInfo[];
+  /** Spec 043 AC7: packs a workspace directory of an authoring instance (bytes in memory only; served = relay facts). */
+  authoringPack?(hostId: string, instanceId: string, dir: string, limits: { files: number; bytes: number }, timeoutMs: number): Promise<{ ok: true; bytes: Buffer; served: { name: string; version: string }[] } | { ok: false; code: string; items: string[] }>;
+  /** Spec 043 AC13: the workspace's plugin directories (`index-plugins`, read-only). */
+  indexPlugins?(hostId: string, instanceId: string): Promise<{ dirs: { path: string; name: string; version: string }[]; partial: boolean }>;
   health(hostId: string): Promise<PersonalHostHealth>;
   /** The stamp key is registered from this authenticated response (never from the unauthenticated health check). */
   pin(hostId: string, tenantId: string): Promise<{ stampKeyId: string; stampPublicKey: string }>;
@@ -318,6 +344,8 @@ export interface PersonalSettings {
 }
 
 export interface ReserveRequest {
+  /** Spec 043: `authoring` reserves by (tenant, member, space) under the authoring quotas. Default `personal`. */
+  instanceClass?: 'personal' | 'authoring';
   key: PersonalKey;
   kernelVersion: string;
   routeKey: string;
@@ -354,7 +382,7 @@ export interface PersonalStore {
   reserve(r: ReserveRequest): Promise<ReserveResult>;
   /** Cross-tenant occupancy (`personal_capacity_overview`). */
   overview(): Promise<{ hostId: string; pinnedTenant: string | null; supervisorInstance: string | null; running: number; retained: number }[]>;
-  registerPin(hostId: string, tenantId: string, publicKeyPem: string, keyId: string, supervisorInstance: string): Promise<void>;
+  registerPin(hostId: string, tenantId: string, publicKeyPem: string, keyId: string, supervisorInstance: string, hostClass?: 'personal' | 'personal-nonprod'): Promise<void>;
   /**
    * `personal_host_release`: after the host confirmed the wipe, drops the previous tenant's rows and registration. Refuses
    * (throws) when the registration is not the expected one or an instance on the host is live.

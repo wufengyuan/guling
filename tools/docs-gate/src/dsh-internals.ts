@@ -30,3 +30,39 @@ export function dshPluginCommandOutsideDialects(files: { file: string; source: s
   }
   return problems;
 }
+
+// Spec 043 (kernel review M5): the plugin-manager tool and action names, the Creator skill names and their directory key, and
+// the package manager's registry variables are the dialect's alone. The upgrade check (kernel tooling that names contract
+// cases and the host's own npm registry) is exempt; tests and documents are not scanned.
+const DIALECT_ONLY_TERMS = [/\bplugin_manager\b/, /\binstall_bundle\b/, /\bcustomSkillDirs\b/, /\bagent-experience\b/, /\bcordis-plugin-development\b/, /\bediting-cordis-compositions\b/, /\bcordis-composition-reference\b/, /\bpnpm_config_registry\b/, /\bnpm_config_registry\b/];
+const TERMS_EXEMPT = /^(packages\/kernel-dsh\/src\/dialects\/|tools\/kernel-upgrade-check\/)/;
+
+/** Source lines outside the dialects that spell a dialect-only term. */
+export function dialectTermsOutsideDialects(files: { file: string; source: string }[]): DshCommandProblem[] {
+  const problems: DshCommandProblem[] = [];
+  for (const { file, source } of files) {
+    if (TERMS_EXEMPT.test(file) || /\/test\/|\.test\.tsx?$/.test(file)) continue;
+    for (const [i, line] of source.split('\n').entries()) {
+      const code = line.replace(/^\s*(\/\/|\*|\/\*).*$/, '');
+      if (DIALECT_ONLY_TERMS.some((p) => p.test(code))) problems.push({ file, line: i + 1, text: line.trim().slice(0, 120) });
+    }
+  }
+  return problems;
+}
+
+// Spec 043 AC8: the cross-member system functions of authoring (metadata only) are called only by the authoring service's
+// scheduled tasks (and defined in migrations).
+const SYSTEM_FN = /\bauthoring_system_[a-z_]+\b/;
+const SYSTEM_ALLOWED = /^(packages\/db\/migrations\/|packages\/db\/src\/authoring\.ts$|packages\/core\/src\/authoring\/authoring-service\.ts$)/;
+
+export function authoringSystemCallsOutsideAllowed(files: { file: string; source: string }[]): DshCommandProblem[] {
+  const problems: DshCommandProblem[] = [];
+  for (const { file, source } of files) {
+    if (SYSTEM_ALLOWED.test(file) || /\/test\/|\.test\.tsx?$/.test(file)) continue;
+    for (const [i, line] of source.split('\n').entries()) {
+      const code = line.replace(/^\s*(\/\/|\*|\/\*).*$/, '');
+      if (SYSTEM_FN.test(code)) problems.push({ file, line: i + 1, text: line.trim().slice(0, 120) });
+    }
+  }
+  return problems;
+}

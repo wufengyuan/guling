@@ -29,6 +29,9 @@ export const EVENT_TYPES = [
   'approval.resolved',
   'break-glass.started',
   'break-glass.ended',
+  'authoring.trial-requested',
+  'authoring.draft-updated',
+  'authoring.closed',
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];
@@ -44,7 +47,7 @@ export interface ToolSource {
 type ApprovalOutcome = 'answered' | 'approved' | 'rejected' | 'expired';
 
 export interface Payloads {
-  'session.started': { purpose?: string };
+  'session.started': { purpose?: string; kind?: 'standard' | 'authoring' };
   'session.domain-only': { domainOnly: boolean };
   'user.message': { text: string; origin?: 'approval' };
   'message.delta': { text: string };
@@ -82,6 +85,10 @@ export interface Payloads {
   'approval.resolved': { approvalId: string; status: ApprovalOutcome; answer?: string; delivered: boolean };
   'break-glass.started': { breakGlassId: string; expiresAt: string };
   'break-glass.ended': { breakGlassId: string; reason: 'user' | 'expired' | 'session-closed' | 'disabled' | 'cap-lowered' };
+  // Spec 043 AC6 / AC9 / AC12: authoring sessions.
+  'authoring.trial-requested': { requestId: string; path: string; reportedBy: 'instance'; expiresAt: string };
+  'authoring.draft-updated': { draftId: string; state: 'packing' | 'scanning' | 'ready' | 'rejected' | 'submitted' | 'discarded'; phase?: 'pack' | 'scan' | 'decide' | 'done'; purpose?: 'trial' | 'submit'; codes?: string[]; versionId?: string };
+  'authoring.closed': { reason: 'member-removed' | 'tenant-offboarded' | 'local-tools-off' | 'retention-expired' | 'reset' };
 }
 
 /** One event as received over SSE: `seq` is the SSE id; every payload carries `at`. */

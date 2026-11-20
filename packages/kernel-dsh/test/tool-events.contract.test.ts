@@ -16,14 +16,15 @@ import { relaunchLocal } from '@guling/runtime-launcher';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { buildAll } from '../../../tools/plugin-fixtures/src/build.ts';
 import { dialectFor, DshAdapter } from '../src/index.ts';
-import { launchPolicyFor, localDshBin, productionVersion } from '../src/testing.ts';
+import { launchPolicyFor, localCreatorSkillsDir, localDshBin, productionVersion } from '../src/testing.ts';
 
 const VERSION = process.env.KERNEL_CHECK_VERSION ?? productionVersion();
 const BIN = process.env.KERNEL_CHECK_BIN ?? localDshBin();
 const PORT = 18082;
 const run = promisify(execFile);
-const adapter = new DshAdapter({ version: VERSION, binPath: BIN, nodeCommand: process.execPath });
 const dialect = dialectFor(VERSION)!;
+// Spec 043 (kernel review M2): with the authoring composition the Creator skills directory is given, as in production.
+const adapter = new DshAdapter({ version: VERSION, binPath: BIN, nodeCommand: process.execPath, ...(dialect.capabilities.authoringComposition ? { creatorSkillsDir: localCreatorSkillsDir(BIN) } : {}) });
 
 const packages = new Map<string, { version: string; file: string; integrity: string; data: Buffer; manifest: Record<string, unknown> }>();
 const roots: { name: string; version: string }[] = [];
@@ -134,15 +135,16 @@ describe(`DSH ${VERSION} 工具调用事件与来源（规格 042 AC6、AC8）`,
     }
   });
 
-  it('REQ-CH-008 无插件时模型可见的工具恰为方言登记的内核自带工具（E4，三种组合策略）', async () => {
+  it('REQ-CH-008 无插件时模型可见的工具恰为方言登记的内核自带工具（E4，三种组合策略；创作组合另加 authoring）', async () => {
     const t = dialect.tools;
-    for (const policy of ['baseline', 'personal', 'personal-no-local-tools'] as const) {
+    const policies: CompositionPolicy[] = ['baseline', 'personal', 'personal-no-local-tools', ...(dialect.capabilities.authoringComposition ? (['authoring'] as const) : [])];
+    for (const policy of policies) {
       const i = await instance(`builtin-${policy}`, policy, [], false);
       try {
         let tools: string[] = [];
         for (let k = 0; k < 30 && !(tools = toolsOf(await i.say('[[say:@tools]]'))).includes('todo_write'); k++) await new Promise((r) => setTimeout(r, 1000));
         // MCP resource helpers appear only with an MCP server configured; everything else is exactly the dialect's list.
-        expect(tools.filter((x) => !t.mcpHelperNames.includes(x)).toSorted(), policy).toEqual([...t.builtinNames[policy]].toSorted());
+        expect(tools.filter((x) => !t.mcpHelperNames.includes(x)).toSorted(), policy).toEqual([...(t.builtinNames[policy] ?? [])].toSorted());
         for (const x of tools) expect(adapter.toolOrigin(x, policy), `${policy}:${x}`).toEqual({ kind: 'builtin' });
       } finally {
         await i.driver.shutdown();

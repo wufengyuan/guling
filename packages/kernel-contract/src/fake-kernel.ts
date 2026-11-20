@@ -9,6 +9,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import {
   KernelError,
   type HarnessEvent,
+  type InstallTarget,
   type InstanceRequest,
   type KernelAdapter,
   type KernelCapabilities,
@@ -354,11 +355,31 @@ export interface FakeKernelOptions {
   personal?: boolean;
   /** Test hook: called when `fake_write` actually runs (after an `allow-once`). */
   onNativeWrite?: (path: string) => void;
+  /**
+   * Spec 043: the authoring composition (requires `personal`). The fake plugin manager `fake_plugins` takes
+   * `{ op: 'add', dir }`; an absolute `dir` is a local directory, anything else is another target. Default false.
+   */
+  authoring?: boolean;
 }
 
 /** Spec 040: the fake kernel's base rows per policy (a stand-in host's verify returns these plus each archive's rows). */
 export function fakeBaseRows(policy: CompositionPolicy): KernelRow[] {
-  return [{ id: 'fake-base', bundle: '@fake/base', enabled: true }, { id: 'fake-local-tools', bundle: '@fake/base', enabled: policy === 'personal' }];
+  return [
+    { id: 'fake-base', bundle: '@fake/base', enabled: true },
+    { id: 'fake-local-tools', bundle: '@fake/base', enabled: policy === 'personal' || policy === 'authoring' },
+    ...(policy === 'authoring' ? [{ id: 'fake-plugins', bundle: '@fake/base', enabled: true }] : []),
+  ];
+}
+
+/** Spec 043: the fake kernel's plugin-manager input (`{ op: 'add', dir }`); neutral names, nothing here is DSH's. */
+export function fakeParseInstallTarget(input: unknown): InstallTarget {
+  if (input === null || typeof input !== 'object') return { kind: 'other', reason: 'unparseable' };
+  const { op, dir } = input as { op?: unknown; dir?: unknown };
+  if (op !== 'add') return { kind: 'other', reason: 'not-local-dir' };
+  if (typeof dir !== 'string' || dir === '') return { kind: 'other', reason: 'unparseable' };
+  if (dir.startsWith('/')) return { kind: 'local-dir', path: dir, base: '/' };
+  if (dir.startsWith('./') || dir.startsWith('../')) return { kind: 'local-dir', path: dir, base: 'process-cwd' };
+  return { kind: 'other', reason: 'not-local-dir' };
 }
 
 const FAKE_PREPARATION: ProfilePreparation = {
@@ -382,7 +403,8 @@ export class FakeKernelAdapter implements KernelAdapter {
   readonly descriptor: KernelDescriptor = { kind: 'fake', version: '1.0.0', dialect: 'fake-1' };
   readonly capabilities: KernelCapabilities;
   readonly nativeTools: readonly string[] = [];
-  readonly permissionTools = { pluginManager: ['plugin_manager'] as readonly string[] };
+  readonly permissionTools: { pluginManager: readonly string[]; parseInstallTarget?(input: unknown): InstallTarget };
+  readonly authoringEnv?: (registryUrl: string) => Record<string, string>;
   readonly profilePreparation?: ProfilePreparation;
   private readonly personal: boolean;
   private readonly onNativeWrite: ((path: string) => void) | undefined;
@@ -390,7 +412,10 @@ export class FakeKernelAdapter implements KernelAdapter {
   constructor(options: FakeKernelOptions = {}) {
     this.personal = options.personal === true;
     this.onNativeWrite = options.onNativeWrite;
-    if (this.personal) this.profilePreparation = FAKE_PREPARATION;
+    const authoring = this.personal && options.authoring === true;
+    this.permissionTools = authoring ? { pluginManager: ['fake_plugins'], parseInstallTarget: fakeParseInstallTarget } : { pluginManager: ['fake_plugins'] };
+    if (authoring) this.authoringEnv = (registryUrl) => ({ FAKE_REGISTRY: registryUrl });
+    if (this.personal) this.profilePreparation = authoring ? { ...FAKE_PREPARATION, mandatoryDisabledRow: (id) => id.startsWith('fake-net') } : FAKE_PREPARATION;
     const budget = options.instructionBudgetBytes === undefined ? 65_536 : options.instructionBudgetBytes;
     this.capabilities = {
       perSessionWorkingDirectory: true,
@@ -407,6 +432,7 @@ export class FakeKernelAdapter implements KernelAdapter {
       profilePreparation: this.personal ? 'dsh-plugin-cli' : 'none',
       externalProfileDir: this.personal ? 'per-entry' : 'none',
       permissionForwarding: this.personal,
+      authoringComposition: authoring,
     };
   }
 
@@ -424,6 +450,7 @@ export class FakeKernelAdapter implements KernelAdapter {
   plan(request: InstanceRequest): AdapterLaunchPlan {
     // Kernel review L3: like a real adapter without the capability, a personal composition is refused.
     if (!this.capabilities.personalComposition && request.composition !== undefined && request.composition.policy !== 'baseline') throw new KernelError('invalid-profile', 'personal composition not supported');
+    if (!this.capabilities.authoringComposition && request.composition?.policy === 'authoring') throw new KernelError('invalid-profile', 'authoring composition not supported');
     // A placeholder process: the fake kernel runs in-process, but lifecycle still goes through the launcher.
     return {
       instanceId: request.instanceId,

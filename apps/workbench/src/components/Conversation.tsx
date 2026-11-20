@@ -96,6 +96,7 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
               {...(props.titles === undefined ? {} : { titles: props.titles })}
               {...(props.onOpenSkill === undefined ? {} : { onOpenSkill: props.onOpenSkill })}
               {...(props.renderPermission === undefined ? {} : { renderPermission: props.renderPermission })}
+              {...(props.renderTrial === undefined ? {} : { renderTrial: props.renderTrial })}
             />
           ) : (
             <MarkView key={`m${r.mark.seq}`} mark={r.mark} />

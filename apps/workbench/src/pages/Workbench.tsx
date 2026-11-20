@@ -1,12 +1,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Empty, Layout, Select, Space, Tabs, Tag, Tooltip, message } from 'antd';
+import { Badge, Button, Dropdown, Empty, Layout, Select, Space, Tabs, Tag, Tooltip, message } from 'antd';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { market, type SessionSkill } from '../api/market.ts';
 import { ApprovalCard } from '../components/ApprovalList.tsx';
 import { ReportedTag } from '../components/Timeline.tsx';
 import { formatRoute, parseRoute, type Route } from '../nav/route.ts';
 import { PluginDetail } from '../plugins/PluginDetail.tsx';
-import { PluginsPage, useMyPlugins } from '../plugins/PluginsPage.tsx';
+import { PluginsPage, useAuthoringEntry, useMyPlugins } from '../plugins/PluginsPage.tsx';
+import { AuthoringLabel } from '../authoring/AuthoringLabel.tsx';
+import { DraftsPanel } from '../authoring/DraftsPanel.tsx';
+import { TrialCard } from '../authoring/TrialCard.tsx';
 import { FilesPanel } from '../right/FilesPanel.tsx';
 import { SkillPanel } from '../right/SkillPanel.tsx';
 import { SettingsPage } from '../settings/SettingsPage.tsx';
@@ -118,13 +121,27 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
     onNewSession: () => setCreating(true),
   });
   const todoCount = (approvals.data?.length ?? 0) + grants.length + reviews.length;
-  const personal = session?.instanceClass === 'personal';
+  // Spec 043: an authoring session runs on the member's own (authoring) instance: the personal features apply to it too.
+  const authoringSession = session?.kind === 'authoring';
+  const personal = session?.instanceClass === 'personal' || authoringSession;
+  const openAuthoring = useCallback(
+    (id: string) => {
+      void qc.invalidateQueries({ queryKey: ['sessions'] });
+      go({ view: 'chat' });
+      setSessionId(id);
+      setSelectedTool(undefined);
+      setTab('drafts');
+    },
+    [qc, go],
+  );
+  const authoringEntry = useAuthoringEntry(spaceId ?? '', openAuthoring);
+  const reviewerId = me.member.tenantRoles.includes('tenant_admin') ? me.member.id : undefined;
   // Spec 042: plugin titles for tool cards, the session's skills for `/name` links, the instance for "导出工作区".
   const mine = useMyPlugins(spaceId ?? '', personal);
   const titles = useMemo(() => new Map((mine.data?.plugins ?? []).map((p) => [p.packageName, p.title ?? p.packageName])), [mine.data]);
   const sessionSkills = useQuery({ queryKey: ['skills', sessionId], queryFn: () => market.skills(sessionId!), enabled: personal && sessionId !== undefined, staleTime: 30_000 });
   const instances = useQuery({ queryKey: ['my-instances'], queryFn: market.myInstances, enabled: personal });
-  const instanceId = instances.data?.find((i) => i.instanceClass === 'personal' && i.spaceId === session?.spaceId && i.purpose === session?.purpose)?.id;
+  const instanceId = instances.data?.find((i) => (authoringSession ? i.instanceClass === 'authoring' && i.spaceId === session?.spaceId : i.instanceClass === 'personal' && i.spaceId === session?.spaceId && i.purpose === session?.purpose))?.id;
   const openSkill = useCallback(
     (name: string) => {
       const found = (sessionSkills.data?.skills ?? []).find((x) => x.name === name);
@@ -151,6 +168,8 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
         activeKey={tab}
         onChange={setTab}
         items={[
+          // Spec 043 AC13: the drafts panel, only in an authoring session.
+          ...(authoringSession && sessionId !== undefined && spaceId !== undefined ? [{ key: 'drafts', label: <span data-testid="tab-drafts">{zh.authoring.panel}</span>, children: <DraftsPanel sessionId={sessionId} spaceId={session!.spaceId} updates={timeline.drafts} /> }] : []),
           { key: 'skill', label: zh.wb.right.skill, children: <SkillPanel sessionId={personal ? sessionId : undefined} skill={skill} /> },
           { key: 'evidence', label: zh.evidence, children: <EvidencePanel tool={tool} personal={personal} {...(sessionId === undefined ? {} : { sessionId })} /> },
           {
@@ -346,7 +365,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
           </Layout.Sider>
           <Layout.Content style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
             {route.view === 'plugins' ? (
-              <PluginsPage spaceId={spaceId} tab={route.tab} onTab={(t) => go({ view: 'plugins', tab: t })} onOpen={(source, entryId) => go({ view: 'plugin', source: source as 'platform' | 'tenant', entryId })} />
+              <PluginsPage spaceId={spaceId} tab={route.tab} onTab={(t) => go({ view: 'plugins', tab: t })} onOpen={(source, entryId) => go({ view: 'plugin', source: source as 'platform' | 'tenant', entryId })} onAuthoring={openAuthoring} {...(reviewerId === undefined ? {} : { reviewerId })} />
             ) : route.view === 'plugin' ? (
               <PluginDetail source={route.source} entryId={route.entryId} spaceId={spaceId} onBack={() => go({ view: 'plugins', tab: 'installed' })} />
             ) : route.view === 'settings' ? (
@@ -355,6 +374,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
               <>
                 <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--rule)', display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span className="gl-serif">{session.title ?? zh.untitled}</span>
+                  {authoringSession ? <AuthoringLabel /> : null}
                   {/* Spec 036 AC11: the agent (preset) and version; a trial session is marked as such. */}
                   {session.presetTitle ? (
                     <Tag color={session.trial ? 'orange' : 'geekblue'} data-testid="session-header-preset">
@@ -373,6 +393,12 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
                     </Tooltip>
                   ) : null}
                   <span style={{ flex: 1 }} />
+                  {/* Spec 043 AC1: the session header's "更多" menu carries the same authoring entry. */}
+                  <Dropdown trigger={['click']} menu={{ items: [{ key: 'agent', label: <span data-testid="more-by-agent">{zh.authoring.entry}</span>, disabled: !authoringEntry.enabled, onClick: () => void authoringEntry.start() }] }}>
+                    <Button size="small" data-testid="session-more">
+                      {zh.authoring.more} ▾
+                    </Button>
+                  </Dropdown>
                   {breakGlass.actions}
                   <ConnectionBadge status={stream.status} ended={stream.ended} onReconnect={stream.reconnect} />
                 </div>
@@ -388,6 +414,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
                     }}
                     titles={titles}
                     renderPermission={renderPermission}
+                    {...(authoringSession && sessionId !== undefined ? { renderTrial: (step: { requestId: string; path: string; expiresAt: string }) => <TrialCard sessionId={sessionId} step={step} onStarted={() => setTab('drafts')} /> } : {})}
                     {...(personal ? { onOpenSkill: openSkill } : {})}
                   />
                 </div>

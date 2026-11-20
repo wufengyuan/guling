@@ -39,7 +39,7 @@ describe('规格 042 插件页：已安装', () => {
     expect(screen.getByTestId('restart-banner').textContent).toContain('有插件变更将在重启实例后生效');
   });
 
-  it('REQ-CH-008 添加插件菜单中让 Agent 创建插件为禁用并有提示', async () => {
+  it('REQ-CH-008 没有会话入口时让 Agent 创建插件为禁用并有提示（规格 043 起由工作台传入入口）', async () => {
     mockApi({ [`GET /api/me/plugins?spaceId=${SPACE}`]: { body: myPlugins({ plugins: [] }) }, 'GET /api/me/instances': { body: [] } });
     const onTab = vi.fn();
     renderWith(<PluginsPage spaceId={SPACE} tab="installed" onTab={onTab} onOpen={() => undefined} />);
@@ -47,7 +47,7 @@ describe('规格 042 插件页：已安装', () => {
     const agent = await screen.findByTestId('add-by-agent');
     expect(agent.closest('li')?.getAttribute('aria-disabled')).toBe('true');
     await userEvent.hover(agent);
-    expect(await screen.findByText('即将提供：在对话中让 Agent 创建插件')).toBeTruthy();
+    expect(await screen.findByText('在对话中让 Agent 创建插件（创作会话只对你可见）')).toBeTruthy();
     await userEvent.click(screen.getByText('从市场安装'));
     expect(onTab).toHaveBeenCalledWith('discover');
   });

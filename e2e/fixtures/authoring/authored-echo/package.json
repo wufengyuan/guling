@@ -1,0 +1,11 @@
+{
+  "name": "@guling-e2e/authored-echo",
+  "version": "1.0.0",
+  "description": "Synthetic plugin an agent writes in an authoring session (spec 043 AC16): one Host tool and one skill; depends on a published fixture package; no install scripts.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { ".": "./index.js", "./package.json": "./package.json" },
+  "files": ["index.js", "cordis.patch.yml", "skills", "README.md"],
+  "dependencies": { "@guling-fixture/mcp-util": "^1.0.0" },
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

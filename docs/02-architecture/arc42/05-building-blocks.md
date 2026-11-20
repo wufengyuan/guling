@@ -152,6 +152,11 @@ flowchart TB
 - 入库宿主：个人宿主镜像以 `HOST_CLASS=intake` 运行（`apps/runtime-host`：`sandbox/intake.ts`、`view-registry.ts`、`read-file.ts` 与启动器的 `intake-*` 操作）；包源数据库存储 `apps/package-source`（`PgArchiveStore`、`CompositeArchiveStore`）。
 - 工具 `tools/plugin-archive`（域外打包、`market:import`、`market:vulndb`；夹具构建复用其归档写出）。
 
+步骤 9.5（规格 043）新增的代码位置：
+
+- 创作领域 `packages/core/src/authoring/`（`AuthoringService`：草稿字节只在内存的打包 → 扫描 → 判定、试用、提交、重置、对账与清理；`decideDraft`；工作区路径规则 `paths.ts`），不依赖 `@deepseek-ai/*`、`kernel-dsh` 与 `apps/*`；归档构建 `packages/core/src/dsh-plugins/archive-build.ts`（`tools/plugin-archive` 与打包沙箱共用）；`AuthoringPluginSet`、观察行与豁免规则在 `dsh-plugins/`；仓储 `packages/db/src/authoring.ts`（成员事务 `inMember`）。
+- 非生产个人宿主：个人宿主镜像以 `HOST_CLASS=personal-nonprod` 运行，只承载创作实例（`apps/runtime-host`：`sandbox/pack-draft.ts`、`wsops.ts index-plugins`、启动器的 `authoring-pack`）；创作接口 `docs/04-api/openapi/authoring.yaml` 由 `apps/server/src/handlers/authoring.ts` 绑定；工作台 `apps/workbench/src/authoring/`。
+
 | 构件 | 所在部署单元 | 职责 | 依据 |
 |---|---|---|---|
 | 个人实例 / 创作实例 | 个人运行时宿主 `runtime-dsh-p-*` / `runtime-dsh-pn-*`（运行时宿主的新类别） | 每（租户、成员、空间、用途）一个 DSH 进程，在容器内 `runsc --network=none --host-uds=open` 长驻沙箱中运行，加载成员的有效插件集；创作实例（`authoring`）在非生产宿主 | ADR-0044、ADR-0045 |

@@ -69,4 +69,10 @@ describe('有效插件集', () => {
     expect(compatibleWith(set, 'k1', { fixturesExempt: true }).map((r) => r.sha256)).toEqual(['a', 'd']);
     expect(compatibleWith(set, 'k2', { fixturesExempt: true }).map((r) => r.sha256)).toEqual(['b', 'd']);
   });
+
+  it('REQ-PLG-005 创作实例中本人草稿（无参考准备）不按内核版本过滤，审核项仍按入库的内核版本', () => {
+    const draft = { ...ref('e', { kernelVersions: undefined }), trial: { origin: 'draft' as const, trialId: 't1' } };
+    const review = { ...ref('f', { kernelVersions: undefined }), trial: { origin: 'review' as const, trialId: 't2' } };
+    expect(compatibleWith([draft, review], 'k1', { fixturesExempt: false }).map((r) => r.sha256)).toEqual(['e']);
+  });
 });

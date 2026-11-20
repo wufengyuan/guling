@@ -37,7 +37,14 @@ export interface KernelDriver {
 }
 
 /** Launch composition policy (ADR-0014 baseline, ADR-0045 personal capability set). */
-export type CompositionPolicy = 'baseline' | 'personal' | 'personal-no-local-tools';
+export type CompositionPolicy = 'baseline' | 'personal' | 'personal-no-local-tools' | 'authoring';
+
+/**
+ * Spec 043 AC6: what a plugin-manager install request targets, parsed by the dialect from the frozen raw input. `local-dir`:
+ * a directory path and the base it is resolved against (`/` for an absolute path; `process-cwd` for a relative one, which the
+ * kernel resolves against its own start directory, never the workspace — T001 E1). `other`: a closed, neutral reason.
+ */
+export type InstallTarget = { kind: 'local-dir'; path: string; base: '/' | 'process-cwd' } | { kind: 'other'; reason: 'not-local-dir' | 'unparseable' };
 
 export interface InstanceComposition {
   policy: CompositionPolicy;
@@ -118,8 +125,13 @@ export interface ProfilePreparation {
   skillRoots: { dshHome: string; agentsHome: string };
   /** Parses `verifyCommand` stdout into the full row list; throws on anything it cannot recognise. */
   parseRowList(stdout: string): KernelRow[];
-  /** Rows of an empty profile under this policy (pinned by contract tests). */
+  /** Rows of an empty profile under this policy (pinned by contract tests). Throws for `authoring` without the capability. */
   baseRows(policy: CompositionPolicy): KernelRow[];
+  /**
+   * Spec 043 AC9: whether a row id belongs to a category that must stay disabled in an authoring instance (network, the
+   * vendor's outbound services, the plugin market bundle, the composition tool). Present only with `authoringComposition`.
+   */
+  mandatoryDisabledRow?(rowId: string): boolean;
 }
 
 export type ToolOrigin = { kind: 'builtin' } | { kind: 'mcp'; server: string } | { kind: 'other' };
@@ -145,8 +157,16 @@ export interface KernelAdapter {
   plan(request: InstanceRequest): AdapterLaunchPlan;
   /** Present only when `capabilities.profilePreparation !== 'none'`. */
   readonly profilePreparation?: ProfilePreparation;
-  /** Tool names the platform's automatic permission rules recognise (core never knows kernel tool names). */
-  readonly permissionTools: { pluginManager: readonly string[] };
+  /**
+   * Tool names the platform's automatic permission rules recognise (core never knows kernel tool names). Spec 043:
+   * `parseInstallTarget` exists only when `capabilities.authoringComposition` is true.
+   */
+  readonly permissionTools: { pluginManager: readonly string[]; parseInstallTarget?(input: unknown): InstallTarget };
+  /**
+   * Spec 043 (kernel review L1): environment variables that point the authoring instance's package manager at the given
+   * registry (the sandbox's loopback relay). Present only when `capabilities.authoringComposition` is true.
+   */
+  authoringEnv?(registryUrl: string): Record<string, string>;
   /** Wraps a running process's stdio into a driver; resolves after the protocol handshake. */
   connect(channel: StdioChannel, profile: KernelProfile): Promise<KernelDriver>;
 }

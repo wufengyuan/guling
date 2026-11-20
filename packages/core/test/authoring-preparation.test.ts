@@ -1,0 +1,104 @@
+// Spec 043 AC9 (core): drafts have no reference rows; observed rows only under the four conditions; the rebuild exemption for
+// the member's own draft under conditions 1–4 (each with a counter-example); review taint only from the compositions;
+// authoring generations never build (any served install script fails `authoring-build-unsupported`, and the pipeline never
+// calls the host's build). Synthetic data only.
+import { describe, expect, it } from 'vitest';
+import type { KernelRow } from '@guling/kernel-port';
+import { checkServed, compareRows, expectedRows, needsRebuild, nextPlugins, reviewTaintedOf, type AuthoringRebuildContext, type PluginArchiveRef, type PreparedPlugin } from '../src/index.ts';
+
+const M = 'member-1';
+const integrity = (c: string) => `sha512-${c.repeat(86)}==`;
+const ref = (name: string, sha: string, o: Partial<PluginArchiveRef> = {}): PluginArchiveRef => ({ sha256: sha.repeat(64).slice(0, 64), label: name, root: { name, version: '1.0.0' }, executableStatic: true, hasSkills: false, skills: [], packages: [{ name, version: '1.0.0', integrity: integrity('A'), hasInstallScript: false }], referenceRows: { v: { authoring: [{ id: `${name}-row`, bundle: name, enabled: true }] } }, ...o });
+const draftRef = (name: string, sha: string, owner = M) => ref(name, sha, { referenceRows: {}, trial: { origin: 'draft', trialId: `t-${sha}`, draftOwner: owner } });
+const base: KernelRow[] = [{ id: 'tool-bash', bundle: '@deepseek-ai/dsh-base', enabled: true }, { id: 'tool-web', bundle: '@deepseek-ai/dsh-base', enabled: false }];
+const mandatory = (id: string) => /^tool-web$|^web(-|$)|deepseek|plugin-market|^tool-cordis$/.test(id);
+
+describe('规格 043 AC9 草稿的期望行与观察行', () => {
+  it('REQ-PLG-005 观察行只接受草稿根包的新 id，重复 id、双重归属与强制禁用类别即核对失败', () => {
+    const d = draftRef('@guling-e2e/authored-echo', 'd');
+    const expected = expectedRows(base, [d], 'v', 'authoring');
+    expect(expected).toEqual(base); // a draft contributes no reference rows
+    const drafts = { roots: new Set([d.root.name]), mandatoryDisabled: mandatory };
+    // 1. a fresh id owned by the draft root: observed
+    const ok = compareRows([...base, { id: 'authored-echo-tool', bundle: d.root.name, enabled: true }], expected, drafts);
+    expect(ok).toMatchObject({ equal: true, draftRowRejected: false, observed: { [d.root.name]: ['authored-echo-tool'] } });
+    // 2. owned by another bundle: not observed (row mismatch)
+    expect(compareRows([...base, { id: 'x-row', bundle: '@guling-x/other', enabled: true }], expected, drafts)).toMatchObject({ equal: false, draftRowRejected: false });
+    // 3. a duplicate id (the draft inserted an id that exists): rejected
+    expect(compareRows([...base, { id: 'tool-bash', bundle: d.root.name, enabled: true }], expected, drafts)).toMatchObject({ equal: false, draftRowRejected: true });
+    expect(compareRows([...base, { id: 'n', bundle: d.root.name, enabled: true }, { id: 'n', bundle: d.root.name, enabled: true }], expected, drafts)).toMatchObject({ equal: false, draftRowRejected: true });
+    // 4. a mandatory-disabled category: only when disabled
+    expect(compareRows([...base, { id: 'web-fetch-x', bundle: d.root.name, enabled: true }], expected, drafts)).toMatchObject({ equal: false, draftRowRejected: true });
+    expect(compareRows([...base, { id: 'web-fetch-x', bundle: d.root.name, enabled: false }], expected, drafts)).toMatchObject({ equal: true });
+    // a draft re-enabling a base row ("patched" form) changes an expected row: mismatch
+    expect(compareRows([base[0]!, { ...base[1]!, enabled: true }], expected, drafts).equal).toBe(false);
+    // without drafts nothing is observed
+    expect(compareRows([...base, { id: 'authored-echo-tool', bundle: d.root.name, enabled: true }], expected)).toMatchObject({ equal: false, observed: {} });
+  });
+});
+
+describe('规格 043 AC9 本人草稿的重建豁免', () => {
+  const d = draftRef('@guling-e2e/authored-echo', 'd');
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this block
+  const prevOf = (plugins: PreparedPlugin[], reviewTainted = false) => ({ plugins, kernelVersion: 'v', memberDisabledRows: [], reviewTainted });
+  const prepared = nextPlugins([d], true, undefined, false);
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this block
+  const ctx = (o: Partial<AuthoringRebuildContext> = {}): AuthoringRebuildContext => ({ instanceClass: 'authoring', memberId: M, marketShas: new Set(), securityShas: new Set(), ...o });
+  const next = { plugins: [], kernelVersion: 'v' };
+
+  it('REQ-PLG-005 草稿按可执行处理并带试用行与所有者', () => {
+    expect(prepared[0]).toMatchObject({ executable: true, origin: 'draft', trialId: 't-d', draftOwner: M });
+  });
+
+  it('REQ-PLG-005 本人草稿豁免按试用行判定，与市场或审核项同杂凑时不豁免（条件 1）', () => {
+    expect(needsRebuild(prevOf(prepared), next, [], ctx())).toBeUndefined();
+    expect(needsRebuild(prevOf(prepared), next, [], ctx({ marketShas: new Set([d.sha256]) }))).toBe('executable-left');
+    expect(needsRebuild(prevOf(prepared), next, [], ctx({ memberId: 'someone-else' }))).toBe('executable-left');
+    // no trial row (an installed archive with the same hash), or a review item: not exempt
+    expect(needsRebuild(prevOf([{ ...prepared[0]!, origin: undefined, trialId: undefined }]), next, [], ctx())).toBe('executable-left');
+    expect(needsRebuild(prevOf([{ ...prepared[0]!, origin: 'review' }]), next, [], ctx())).toBe('executable-left');
+  });
+
+  it('REQ-PLG-005 撤回与安全决定导致的离开不豁免（条件 2）', () => {
+    expect(needsRebuild(prevOf(prepared), next, [], ctx({ securityShas: new Set([d.sha256]) }))).toBe('executable-left');
+    expect(needsRebuild(prevOf(prepared), next, ['archive-inadmissible'], ctx())).toBe('archive-inadmissible');
+  });
+
+  it('REQ-PLG-005 装入过审核项的实例在下次重建前不豁免（条件 3）', () => {
+    expect(needsRebuild(prevOf(prepared, true), next, [], ctx())).toBe('executable-left');
+  });
+
+  it('REQ-PLG-005 审核项仍在时的重建之后的代仍被污染（条件 3）', () => {
+    const review = nextPlugins([ref('@guling-x/rv', 'e', { trial: { origin: 'review', trialId: 't-e' } })], true, undefined, false);
+    expect(reviewTaintedOf(undefined, review, false)).toBe(true);
+    // a rebuild while the review item is still in the set: still tainted
+    expect(reviewTaintedOf({ reviewTainted: true }, review, true)).toBe(true);
+    // the item gone, no rebuild in between: still tainted
+    expect(reviewTaintedOf({ reviewTainted: true }, prepared, false)).toBe(true);
+    // the item gone and a rebuild in between: clean
+    expect(reviewTaintedOf({ reviewTainted: true }, prepared, true)).toBe(false);
+    expect(reviewTaintedOf(undefined, prepared, false)).toBe(false);
+  });
+
+  it('REQ-PLG-005 豁免只适用于创作实例（条件 4）', () => {
+    expect(needsRebuild(prevOf(prepared), next, [], ctx({ instanceClass: 'personal' }))).toBe('executable-left');
+    expect(needsRebuild(prevOf(prepared), next, [])).toBe('executable-left');
+    // explicit reasons still win
+    expect(needsRebuild(prevOf(prepared), next, ['member-reset'], ctx())).toBe('member-reset');
+    expect(needsRebuild(prevOf(prepared), next, ['draft-row-rejected'], ctx())).toBe('draft-row-rejected');
+  });
+});
+
+describe('规格 043 AC9 创作实例的代从不执行批准构建', () => {
+  it('REQ-PLG-005 创作实例的代从不执行批准构建，含草稿的代不会构建', () => {
+    const scripted = ref('@guling-x/build', '9', { packages: [{ name: '@guling-x/build', version: '1.0.0', integrity: integrity('Z'), hasInstallScript: true }] });
+    const admission = [{ name: '@guling-x/build', version: '1.0.0', integrity: integrity('Z'), approved: true, publicRecord: true }];
+    // a personal generation with an approval builds
+    expect(checkServed([{ name: '@guling-x/build', version: '1.0.0' }], [scripted], admission).builds).toHaveLength(1);
+    // an authoring generation never does, approval or not
+    expect(checkServed([{ name: '@guling-x/build', version: '1.0.0' }], [scripted], admission, { noBuilds: true })).toMatchObject({ failure: 'authoring-build-unsupported' });
+    expect(checkServed([{ name: '@guling-x/build', version: '1.0.0' }], [scripted], undefined, { noBuilds: true })).toMatchObject({ failure: 'authoring-build-unsupported' });
+    // nothing scripted served: fine
+    expect(checkServed([], [scripted], undefined, { noBuilds: true }).failure).toBeUndefined();
+  });
+});

@@ -184,7 +184,8 @@ export class ModelGatewayService {
     }
     const found = await this.deps.instances.lookup(token.instanceId);
     if (found === undefined) throw refuse();
-    return { tenantId: found.tenantId, instanceId: token.instanceId, egressAllowed: found.egressAllowed, models: token.models, instanceClass: found.instanceClass ?? 'space', domainOnly: found.domainOnly === true, hostId: found.hostId ?? null };
+    // Spec 043 AC2: an authoring instance is domain-only by its class in the database (never the row flag or a header).
+    return { tenantId: found.tenantId, instanceId: token.instanceId, egressAllowed: found.egressAllowed, models: token.models, instanceClass: found.instanceClass ?? 'space', domainOnly: found.instanceClass === 'authoring' || found.domainOnly === true, hostId: found.hostId ?? null };
   }
 
   async listModels(auth: GatewayAuth): Promise<string[]> {
@@ -194,6 +195,11 @@ export class ModelGatewayService {
 
   async route(auth: GatewayAuth, model: string): Promise<ResolvedRoute> {
     const local = (rerouted: boolean): ResolvedRoute => ({ model, backend: this.deps.defaultLocal.backend, backendModel: this.deps.defaultLocal.model, egress: false, rerouted, keyRef: null });
+    // Spec 043 AC2: an authoring instance only ever uses an in-domain backend; without one it is refused, never rerouted out.
+    if (auth.instanceClass === 'authoring') {
+      const b = this.deps.backends.get(this.deps.defaultLocal.backend);
+      if (b === undefined || b.egress) throw new GatewayError(503, 'domain-backend-unavailable', '没有可用的域内模型，创作会话暂不可用');
+    }
     if (model === DEFAULT_MODEL) return local(false);
     // Spec 039 AC7: a domain-only instance (patient data + executable content) never leaves the domain, whatever it
     // asks for. Audited before the request goes on (ADR-0016: an audit failure refuses).

@@ -11,7 +11,7 @@ import { join } from 'node:path';
 /** Plugin runner containers of the compose (trial t1 / t2; production p1 / p2 under profile plugins-production). */
 export const PLUGIN_RUNNER_IDS = ['plugin-runner-t1', 'plugin-runner-t2', 'plugin-runner-p1', 'plugin-runner-p2'] as const;
 /** Everything with an external supervisor: the runners and the nonprod runtime host. */
-export const SUPERVISED_IDS = [...PLUGIN_RUNNER_IDS, 'runtime-dsh-np', 'runtime-dsh-p1', 'runtime-dsh-p2', 'runtime-dsh-prt'] as const;
+export const SUPERVISED_IDS = [...PLUGIN_RUNNER_IDS, 'runtime-dsh-np', 'runtime-dsh-p1', 'runtime-dsh-p2', 'runtime-dsh-prt', 'runtime-dsh-pn1'] as const;
 
 export const keyDirOf = (composeDir: string) => join(composeDir, '.generated', 'plugin-runner');
 export const controlKeyFile = (id: string) => `${id}.key`;

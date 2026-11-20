@@ -7,7 +7,7 @@ import type { ChildProcess } from 'node:child_process';
 import { linkSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Socket } from 'node:net';
-import { AUX_SUFFIX, auxiliaryOciSpec, expectedPersonalCgroup, INTAKE_CORE_DIR, INTAKE_PATH, personalOciSpec, PREP_RUNNER_PATH, READ_FILE_PATH, SANDBOX_NODE, TRIVY_PATH, VIEW_REGISTRY_PATH, WSOPS_PATH, workspacePath, type AuxiliaryKind, type HostForm, type KernelChecks } from '@guling/gvisor';
+import { AUX_SUFFIX, auxiliaryOciSpec, expectedPersonalCgroup, INTAKE_CORE_DIR, INTAKE_PATH, PACK_DRAFT_PATH, personalOciSpec, PREP_RUNNER_PATH, READ_FILE_PATH, SANDBOX_NODE, TRIVY_PATH, VIEW_REGISTRY_PATH, WSOPS_PATH, workspacePath, type AuxiliaryKind, type HostForm, type KernelChecks } from '@guling/gvisor';
 import { ALLOWED_DATA_DIRS, ALLOWED_LAUNCH_DIRS, LauncherError, type BuildPackage, type CreateParams, type InstanceStat, type IntakeVerify, type LauncherEvent, type LauncherHealth, type LauncherRequest, type LauncherResponse, type PrepAllocation, type PrepExec, type ProfileMountParams } from '../launcher-protocol.ts';
 import { safeRemove } from './fsops.ts';
 import { ensureDirChain, instructionTarget } from './paths.ts';
@@ -78,8 +78,17 @@ export interface LauncherConfig {
   workspaceOpsMax?: number;
   /** Verify hard limit (60 s). */
   verifyTimeoutMs?: number;
-  /** Spec 041: `intake` hosts accept only intake jobs (never instances); `personal` (default) the reverse. */
-  hostClass?: 'personal' | 'intake';
+  /**
+   * Spec 041: `intake` hosts accept only intake jobs (never instances); `personal` (default) the reverse. Spec 043 AC2:
+   * `personal-nonprod` hosts accept only authoring instances, `personal` hosts never.
+   */
+  hostClass?: 'personal' | 'personal-nonprod' | 'intake';
+  /** Spec 043 AC7: the dialect's packing shape (`PACK_SHAPE`, set by the runtime image), handed to the packing and indexing scripts. */
+  packShape?: string;
+  /** AUTHORING_PACK_TIMEOUT_MS (30–300 s, default 120 s). */
+  packTimeoutMs?: number;
+  /** Spec 043: the dialect's registry variables (AUTHORING_ENV); in an authoring instance their value is the loopback relay only. */
+  authoringEnv?: readonly string[];
   /** Spec 041: the read-only vulnerability database directory of an intake host (INTAKE_VULNDB_DIR). */
   vulndbDir?: string;
   /** Spec 041: concurrent intake jobs per host (2). */
@@ -177,6 +186,8 @@ const exists = (p: string) => {
 };
 
 const bad = (what: string) => new LauncherError('launch-invalid', `${what} not allowed`);
+/** Spec 043: the only registry an authoring instance's package manager may name (its loopback `pkg` forwarder). */
+const AUTHORING_REGISTRY = 'http://127.0.0.1:18082/';
 /** The data tmpfs holds the plan's directories and the workspace. */
 const WORKSPACE_DIR = 'ws';
 
@@ -305,7 +316,10 @@ export class Launcher {
         return this.serial(req.id, () => this.rebuild(req.id));
       case 'workspace':
         // index-skills and export run next to a running instance (read-only); the others are serialised with it.
-        return req.wsop === 'index-skills' || req.wsop === 'export' || req.wsop === 'read-skill' ? this.workspace(req.id, req.wsop, req.cwd, req.name) : this.serial(req.id, () => this.workspace(req.id, req.wsop, req.cwd));
+        return req.wsop === 'index-skills' || req.wsop === 'export' || req.wsop === 'read-skill' || req.wsop === 'index-plugins' ? this.workspace(req.id, req.wsop, req.cwd, req.name) : this.serial(req.id, () => this.workspace(req.id, req.wsop, req.cwd));
+      case 'authoring-pack':
+        // Spec 043 AC7: next to a running instance (read-only shared mount); one per instance.
+        return this.authoringPack(req.id, req.dir, req.limits);
       case 'drop-generations':
         return this.serial(req.id, () => this.dropGenerations(req.id, req.keep));
     }
@@ -533,6 +547,8 @@ export class Launcher {
    */
   async build(id: string, generation: number, exec: PrepExec, packages: BuildPackage[]): Promise<{ ms: number }> {
     const inst = this.stoppedInstance(id);
+    // Spec 043 AC9 (coordinator decision 5): an authoring instance's generations never build.
+    if (inst.ident.purpose === 'authoring') throw new LauncherError('instance-class', 'authoring instances never build');
     if (generation === inst.mountedGen) throw new LauncherError('generation-mounted', 'generation is mounted');
     if (generation !== inst.unverifiedGen) throw new LauncherError('generation-not-prepared', 'build only between prepare and verify');
     const shape = this.shape();
@@ -795,8 +811,9 @@ export class Launcher {
   private workspaceRunning = 0;
   private readSkillRunning = 0;
   private readonly workspaceBusy = new Set<string>();
+  private readonly packBusy = new Set<string>();
 
-  async workspace(id: string, op: 'quarantine' | 'index-skills' | 'export' | 'reset' | 'read-skill', cwd?: string, name?: string): Promise<Record<string, unknown> | { tarBase64: string }> {
+  async workspace(id: string, op: 'quarantine' | 'index-skills' | 'export' | 'reset' | 'read-skill' | 'index-plugins', cwd?: string, name?: string): Promise<Record<string, unknown> | { tarBase64: string }> {
     const inst = this.instances.get(id);
     if (inst === undefined || !inst.mounted) throw new LauncherError('not-found', 'no such instance');
     if ((op === 'quarantine' || op === 'reset') && inst.proc !== undefined) throw new LauncherError('instance-running', 'instance running');
@@ -817,10 +834,14 @@ export class Launcher {
       // Personal skill roots only for `index-skills` (front matter); `read-skill` reads workspace skills only (spec 042).
       const roots = op === 'index-skills' ? [{ source: join(data, 'dsh-home'), destination: '/roots/dsh-home' }, { source: join(data, 'agents-home'), destination: '/roots/agents-home' }] : [];
       const spaces = [{ source: join(data, 'ws'), destination: '/ws' }, { source: join(data, 'presets'), destination: '/presets' }];
+      // Spec 043 AC13 (kernel review L4): `index-plugins` mounts ONLY the workspace, ro,nosuid,nodev,noexec.
+      const plugins = op === 'index-plugins';
       const spec = auxiliaryOciSpec({
         id: this.auxId(id, 'workspace'), kind: 'workspace', rootfs: this.cfg.rootfs,
-        readOnly: [...(ro ? spaces : []), ...roots], readWrite: ro ? [] : spaces,
-        env: this.cfg.wsopsShape === undefined ? {} : { WSOPS_SHAPE: this.cfg.wsopsShape }, args: [SANDBOX_NODE, WSOPS_PATH, op, ...(cwd === undefined ? [] : [cwd]), ...(op === 'read-skill' ? [name!] : [])], cwd: '/',
+        readOnly: plugins ? [] : [...(ro ? spaces : []), ...roots], readWrite: ro || plugins ? [] : spaces,
+        ...(plugins ? { readOnlyNoExec: [{ source: join(data, 'ws'), destination: '/ws' }] } : {}),
+        env: { ...(this.cfg.wsopsShape === undefined ? {} : { WSOPS_SHAPE: this.cfg.wsopsShape }), ...(plugins && this.cfg.packShape !== undefined ? { PACK_SHAPE: this.cfg.packShape } : {}) },
+        args: [SANDBOX_NODE, WSOPS_PATH, op, ...(cwd === undefined ? [] : [cwd]), ...(op === 'read-skill' ? [name!] : [])], cwd: '/',
       });
       const r = await this.runAuxSandbox(id, 'workspace', spec, op === 'read-skill' ? 10_000 : 120_000, op === 'export' ? 64 * 1024 * 1024 : 1024 * 1024);
       if (r.timedOut || r.code !== 0) throw new LauncherError('workspace-op-failed', `workspace ${op} failed`);
@@ -836,6 +857,54 @@ export class Launcher {
       this.workspaceBusy.delete(id);
       this.workspaceRunning--;
       if (op === 'read-skill') this.readSkillRunning--;
+    }
+  }
+
+  /**
+   * Spec 043 AC7: packs one workspace directory of an authoring instance in a one-shot sandbox — the workspace shared
+   * read-only (ro,nosuid,nodev,noexec; the instance may run), `/run/up` holding only the author-view relay the host process
+   * opened in `upk/`, no kernel home, home, agents home, preset, model or data upstream, no credential, only PACK_SHAPE in
+   * the environment. Shares the per-host workspace slots; one per instance. Exit 0: the archive (base64, ≤ 64 MiB);
+   * exit 2: the script's `{ code, items }`; anything else `pack-failed` / `pack-timeout`. Nothing is read here.
+   */
+  async authoringPack(id: string, dir: string, limits: { files: number; bytes: number }): Promise<{ archiveBase64: string } | { failure: { code: string; items: string[] } }> {
+    const inst = this.instances.get(id);
+    if (inst === undefined || !inst.mounted) throw new LauncherError('not-found', 'no such instance');
+    if (inst.ident.purpose !== 'authoring' || this.cfg.hostClass !== 'personal-nonprod') throw new LauncherError('instance-class', 'not an authoring instance');
+    if (this.cfg.packShape === undefined) throw new LauncherError('sandbox-unavailable', 'packing not configured');
+    const max = this.cfg.workspaceOpsMax ?? 2;
+    if (this.packBusy.has(id) || this.workspaceRunning >= max) throw new LauncherError('workspace-ops-busy', 'workspace operations busy');
+    this.packBusy.add(id);
+    this.workspaceRunning++;
+    try {
+      const d = this.dir(id);
+      const data = join(d, 'data');
+      await this.cfg.sys.fsops('mkdirs', data, 'ws', SANDBOX_UID);
+      this.prepareUp(d, 'upk');
+      const spec = auxiliaryOciSpec({
+        id: this.auxId(id, 'pack'), kind: 'pack', rootfs: this.cfg.rootfs,
+        readOnlyNoExec: [{ source: join(data, 'ws'), destination: '/ws' }],
+        upDir: join(d, 'upk'),
+        env: { PACK_SHAPE: this.cfg.packShape, GULING_CORE_DIR: INTAKE_CORE_DIR },
+        args: [SANDBOX_NODE, PACK_DRAFT_PATH, dir, String(limits.files), String(limits.bytes)], cwd: '/',
+      });
+      const r = await this.runAuxSandbox(id, 'pack', spec, this.cfg.packTimeoutMs ?? 120_000, 64 * 1024 * 1024 + 1);
+      if (r.timedOut) return { failure: { code: 'pack-timeout', items: [] } };
+      if (r.code === 0 && r.overflow !== true) return { archiveBase64: r.stdout.toString('base64') };
+      if (r.code === 2 && r.stdout.length <= 128 * 1024) {
+        try {
+          const f = JSON.parse(r.stdout.toString('utf8')) as { code?: unknown; items?: unknown };
+          const code = typeof f.code === 'string' && /^pack-[a-z-]{1,40}$/.test(f.code) ? f.code : 'pack-failed';
+          const items = Array.isArray(f.items) ? f.items.filter((x): x is string => typeof x === 'string').slice(0, 200).map((x) => x.slice(0, 512)) : [];
+          return { failure: { code, items } };
+        } catch {
+          // unparsable: pack-failed below
+        }
+      }
+      return { failure: { code: 'pack-failed', items: [] } };
+    } finally {
+      this.packBusy.delete(id);
+      this.workspaceRunning--;
     }
   }
 
@@ -888,6 +957,8 @@ export class Launcher {
    */
   private allocate(id: string, a: PrepAllocation): Inst {
     if (!this.cfg.sandboxOk || this.draining) throw new LauncherError('sandbox-unavailable', 'sandbox unavailable');
+    // Spec 043 AC2: a non-production personal host holds only authoring instances, a personal host never one.
+    if ((a.purpose === 'authoring') !== (this.cfg.hostClass === 'personal-nonprod')) throw new LauncherError('launch-invalid', 'instance class does not match the host class');
     if (this.pinnedTenant === null || a.tenantId !== this.pinnedTenant) throw new LauncherError('host-pinned-elsewhere', 'tenant is not the pinned tenant');
     const existing = this.instances.get(id);
     if (existing !== undefined) {
@@ -908,6 +979,9 @@ export class Launcher {
 
   async create(p: CreateParams): Promise<{ quotaMiB: number; dataRetained: boolean }> {
     checkExec(p, this.cfg.policy);
+    // Spec 043 AC2 (kernel review L6): class ↔ host class, policy ↔ class (the protocol already ties purpose ↔ class).
+    if ((p.instanceClass === 'authoring') !== (this.cfg.hostClass === 'personal-nonprod') || (p.instanceClass === 'authoring') !== (p.capabilityPolicy === 'authoring')) throw new LauncherError('launch-invalid', 'instance class does not match the host class');
+    for (const k of this.cfg.authoringEnv ?? []) if (Object.hasOwn(p.exec.env, k) && (p.instanceClass !== 'authoring' || p.exec.env[k] !== AUTHORING_REGISTRY)) throw bad(`env ${k}`);
     if (!this.cfg.sandboxOk || this.draining) throw new LauncherError('sandbox-unavailable', 'sandbox unavailable');
     if (this.pinnedTenant === null || p.tenantId !== this.pinnedTenant) throw new LauncherError('host-pinned-elsewhere', 'tenant is not the pinned tenant');
     const existing = this.instances.get(p.id);
@@ -958,6 +1032,8 @@ export class Launcher {
     for (const f of p.profileFiles) writeFileSync(join(profile, f.name), f.content, { mode: 0o444, flag: 'wx' });
     ensureDirChain(this.cfg.root, [p.id, p.launchDir]);
     this.prepareUp(dir);
+    // Spec 043 AC7: an authoring instance's packing relay directory (host-owned, like `up/`).
+    if (p.instanceClass === 'authoring') this.prepareUp(dir, 'upk');
     const bundle = ensureDirChain(this.cfg.bundles, [p.id], 0o700);
     const spec = personalOciSpec({
       id: p.id, tenantId: p.tenantId, spaceId: p.spaceId, memberId: p.memberId, purpose: p.purpose, instanceDir: dir, rootfs: this.cfg.rootfs,
@@ -982,7 +1058,7 @@ export class Launcher {
    * (fchmod 0711, then fchown, through an O_NOFOLLOW descriptor). An existing `up/` (retained data) is left alone; a
    * link planted there is removed (unlink never follows it) and replaced.
    */
-  private prepareUp(dir: string, name: 'up' | 'upp' = 'up'): void {
+  private prepareUp(dir: string, name: 'up' | 'upp' | 'upk' = 'up'): void {
     const up = join(dir, name);
     let st;
     try {
@@ -1113,7 +1189,8 @@ export class Launcher {
       inst.mounted = false;
     }
     for (const sub of ['instr', 'profile', 'fixed', 'vprofile', ...ALLOWED_LAUNCH_DIRS]) safeRemove(join(dir, sub));
-    for (const hostDir of ['upp']) {
+    // Spec 043: an authoring instance's packing relay directory `upk/` (host owned) goes the same way as `upp/`.
+    for (const hostDir of ['upp', 'upk']) {
       const u = join(dir, hostDir);
       let hs;
       try {

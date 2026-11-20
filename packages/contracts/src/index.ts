@@ -12,3 +12,4 @@ export type SpaceDto = components['schemas']['Space'];
 export type TenantDto = components['schemas']['Tenant'];
 export type SpaceMemberDto = components['schemas']['SpaceMember'];
 export type ErrorDto = components['schemas']['Error'];
+export type { components as AuthoringComponents, operations as AuthoringOperations } from './generated/authoring.ts';

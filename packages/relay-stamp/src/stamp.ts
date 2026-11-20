@@ -28,7 +28,16 @@ export interface StampClaims {
   vw?: string[];
   /** Profile generation of the preparation (with `vw`). */
   gen?: number;
+  /**
+   * Spec 043 AC5: the kind of package view (`pkg` upstream only, always present there): `prep` — a preparation's view (with
+   * `vw` and `gen`); `author` — an authoring instance's (or its packing sandbox's) author view, computed by the package
+   * source from the database (never `vw` or `gen`).
+   */
+  vk?: 'prep' | 'author';
 }
+
+/** The view part of a `pkg` stamp. */
+export type StampView = { vk: 'prep'; vw: string[]; gen: number } | { vk: 'author' };
 
 export const STAMP_VIEW_MAX = 64;
 
@@ -48,8 +57,9 @@ export function newStampKey(): StampKey {
 export const sha256Hex = (b: Uint8Array | string) => createHash('sha256').update(b).digest('hex');
 const b64u = (b: Uint8Array | string) => Buffer.from(b).toString('base64url');
 
-export function signStamp(key: StampKey, claims: Omit<StampClaims, 'v' | 'n' | 'iat' | 'bd' | 'vw' | 'gen'> & { body: Uint8Array; now?: number; nonce?: string; view?: { vw: string[]; gen: number } }): string {
-  if (claims.view !== undefined && !validView(claims.view.vw, claims.view.gen)) throw new Error('stamp view must be sorted unique sha256 hex (≤ 64) with a generation ≥ 1');
+export function signStamp(key: StampKey, claims: Omit<StampClaims, 'v' | 'n' | 'iat' | 'bd' | 'vw' | 'gen' | 'vk'> & { body: Uint8Array; now?: number; nonce?: string; view?: StampView }): string {
+  if (claims.view !== undefined && claims.view.vk === 'prep' && !validView(claims.view.vw, claims.view.gen)) throw new Error('stamp view must be sorted unique sha256 hex (≤ 64) with a generation ≥ 1');
+  if (claims.view !== undefined && claims.view.vk !== 'prep' && claims.view.vk !== 'author') throw new Error('stamp view kind');
   const payload: StampClaims = {
     v: 1,
     host: claims.host,
@@ -60,7 +70,7 @@ export function signStamp(key: StampKey, claims: Omit<StampClaims, 'v' | 'n' | '
     bd: sha256Hex(claims.body),
     n: claims.nonce ?? randomBytes(16).toString('hex'),
     iat: claims.now ?? Date.now(),
-    ...(claims.view === undefined ? {} : { vw: [...claims.view.vw], gen: claims.view.gen }),
+    ...(claims.view === undefined ? {} : claims.view.vk === 'prep' ? { vk: 'prep' as const, vw: [...claims.view.vw], gen: claims.view.gen } : { vk: 'author' as const }),
   };
   const enc = b64u(JSON.stringify(payload));
   return `${enc}.${b64u(sign(null, Buffer.from(enc), key.privateKey))}`;
@@ -97,9 +107,12 @@ export function parseStamp(stamp: string): ParsedStamp | undefined {
   }
   if (c === null || typeof c !== 'object' || Array.isArray(c)) return undefined;
   const keys = Object.keys(c).toSorted().join(',');
-  const withView = keys === 'bd,gen,host,iat,inst,m,n,p,tenant,v,vw';
-  if (keys !== 'bd,host,iat,inst,m,n,p,tenant,v' && !withView) return undefined;
-  if (withView && !validView(c.vw, c.gen)) return undefined;
+  // Spec 043 AC5: a view claim always names its kind; `prep` carries the view and generation, `author` neither.
+  const prep = keys === 'bd,gen,host,iat,inst,m,n,p,tenant,v,vk,vw';
+  const author = keys === 'bd,host,iat,inst,m,n,p,tenant,v,vk';
+  if (keys !== 'bd,host,iat,inst,m,n,p,tenant,v' && !prep && !author) return undefined;
+  if (prep && (c.vk !== 'prep' || !validView(c.vw, c.gen))) return undefined;
+  if (author && c.vk !== 'author') return undefined;
   const str = (k: string) => typeof c[k] === 'string';
   if (c.v !== 1 || !str('host') || !str('tenant') || !str('inst') || !str('m') || !str('p') || !str('bd') || !str('n')) return undefined;
   if (!HOST.test(c.host as string) || !UUID.test(c.tenant as string) || !HOST.test(c.inst as string)) return undefined;

@@ -1,4 +1,4 @@
-import { KernelError, MAX_BUILD_PACKAGES, type HarnessEvent, type InstanceComposition, type KernelProfile } from '@guling/kernel-port';
+import { KernelError, MAX_BUILD_PACKAGES, type HarnessEvent, type InstallTarget, type InstanceComposition, type KernelProfile } from '@guling/kernel-port';
 import { parseDumpConfig } from '../dump-config.ts';
 import { BASE_ROWS_V0_2_2 } from './base-rows-v0_2_2.ts';
 import { displayText, redact, redactText } from '../redact.ts';
@@ -48,10 +48,13 @@ function locationsOf(title: string, input: unknown): string[] {
 /** E4: the kernel's own model-visible tools (no plugins) per policy. */
 const LOCAL_TOOL_NAMES = ['bash', 'edit', 'glob', 'grep', 'job_kill', 'job_list', 'job_output', 'pwsh', 'read', 'read_image', 'workflow', 'working_directory', 'write'];
 const NO_LOCAL_TOOL_NAMES = ['create_goal', 'get_goal', 'interrupt_agent', 'list_agents', 'send_message', 'skill', 'subagent', 'subagent_fork', 'todo_write', 'update_goal'];
+/** Spec 043 T001 E1: the plugin-management tool the authoring composition enables. */
+const PLUGIN_MANAGER_TOOL = 'plugin_manager';
 export const BUILTIN_TOOL_NAMES_V0_2_2 = {
   baseline: ['todo_write'],
   personal: [...NO_LOCAL_TOOL_NAMES, ...LOCAL_TOOL_NAMES].toSorted(),
   'personal-no-local-tools': NO_LOCAL_TOOL_NAMES,
+  authoring: [...NO_LOCAL_TOOL_NAMES, ...LOCAL_TOOL_NAMES, PLUGIN_MANAGER_TOOL].toSorted(),
 } as const;
 
 function normalize(n: RawNotification): HarnessEvent[] {
@@ -169,6 +172,48 @@ const PERSONAL_DISABLED_ROWS = [
   'tool-plugin-manager',
 ] as const;
 
+// ── Authoring composition (spec 043 AC3; T001 E1–E4) ──────────────────────────────────────────────────────────────
+/** The plugin-management row the authoring composition enables explicitly (PX-E7: "not disabled" alone is not enough). */
+const PLUGIN_MANAGER_ROW = 'tool-plugin-manager';
+/** The skill-filesystem row: the authoring layer overrides its config with the Creator skill directory (T001 E3). */
+const SKILL_FILESYSTEM_ROW = 'skill-filesystem';
+/** DSH's own plugin-development skills shipped in `@deepseek-ai/dsh-agent-preset` (T001 E3). */
+export const CREATOR_SKILLS = ['agent-experience', 'cordis-composition-reference', 'cordis-plugin-development', 'editing-cordis-compositions'] as const;
+/** The image copies that package's `skills/` here at build time (runtime/dsh-0.2.2-rc.1/Dockerfile; runtime-images.test.ts). */
+export const CREATOR_SKILLS_DIR = '/opt/dsh/creator-skills';
+/**
+ * Row id patterns that must stay disabled in an authoring instance whatever a draft does (spec 043 AC9): network, DeepSeek
+ * outbound services, the plugin market bundle and the composition tool (`tool-cordis`, PX-E7).
+ */
+const MANDATORY_DISABLED_ROW_PATTERNS: readonly RegExp[] = [/^tool-web$/, /^web(-|$)/, /deepseek/, /^llm-deepseek/, /plugin-market/, /^tool-cordis$/, /^cordis-/];
+/** pnpm 12.11.2 reads `pnpm_config_registry`, not `npm_config_registry` (T001 E2). */
+const REGISTRY_ENV = 'pnpm_config_registry';
+const REGISTRY_URL = /^http:\/\/127\.0\.0\.1:\d{2,5}\/$/;
+/** Markers the packing and indexing scripts look for in a workspace `package.json` (PACK_SHAPE; runtime-images.test.ts). */
+const PACK_SHAPE = { bundleKey: ['dsh', 'bundle'] } as const;
+
+/**
+ * `plugin_manager`'s raw input (T001 E1): `{ action, target, … }`; only `install_bundle` with an absolute path is a local
+ * directory (base `/`); `./` and `../` are resolved by pnpm against DSH's own start directory (base `process-cwd`, never
+ * the workspace); a bare name is an npm package; `file:` / `link:` specs are local directories by the same rules; `git+`, URLs and
+ * tarballs are other targets.
+ */
+export function parseInstallTargetV0_2_2(input: unknown): InstallTarget {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return { kind: 'other', reason: 'unparseable' };
+  const { action, target } = input as { action?: unknown; target?: unknown };
+  if (typeof action !== 'string') return { kind: 'other', reason: 'unparseable' };
+  if (action !== 'install_bundle') return { kind: 'other', reason: 'not-local-dir' };
+  if (typeof target !== 'string' || target.length === 0 || target.length > 4096) return { kind: 'other', reason: 'unparseable' };
+  // Kernel review L2: pnpm also takes local directories as `file:` / `link:` specs; their absolute form is a local
+  // directory (base `/`), every relative form (`./`, `../`, `~/`, a leading-dot name) resolves against DSH's own start
+  // directory or HOME (`process-cwd`: always outside the workspace).
+  const local = /^(?:file|link):/.exec(target) === null ? target : target.slice(target.indexOf(':') + 1);
+  if (local.startsWith('/')) return { kind: 'local-dir', path: local, base: '/' };
+  if (local === '.' || local === '..' || local === '~' || local.startsWith('./') || local.startsWith('../') || local.startsWith('~/') || (local.startsWith('.') && local.length > 1)) return { kind: 'local-dir', path: local, base: 'process-cwd' };
+  if (local !== target) return { kind: 'local-dir', path: local, base: 'process-cwd' };
+  return { kind: 'other', reason: 'not-local-dir' };
+}
+
 function instructionsEntry(profile: KernelProfile): PatchEntry {
   return {
     id: INSTRUCTIONS_ROW,
@@ -190,6 +235,26 @@ export function personalLayerFor(rows: readonly string[], disabledRows: readonly
     if (bad.length > 0) throw new KernelError('invalid-profile', `member-disabled rows include base rows: ${bad.join(', ')}`);
     const off = new Set<string>([...disabledRows, ...(composition.policy === 'personal-no-local-tools' ? localToolRows : []), ...composition.memberDisabledRows]);
     return [...rows.filter((id) => !off.has(id)).map((id) => ({ id, disabled: false })), ...[...off].map((id) => ({ id, disabled: true })), instructionsEntry(profile)];
+  };
+}
+
+/**
+ * The authoring layer for a row set (spec 043 AC3): the personal layer's rows plus the plugin-management row enabled, the
+ * skill-filesystem row with the Creator skill directory; network and outbound rows stay disabled; member row disables apply.
+ */
+export function authoringLayerFor(rows: readonly string[], disabledRows: readonly string[], baseRows: Readonly<Record<string, readonly { id: string }[] | undefined>>) {
+  const base = new Set(Object.values(baseRows).flatMap((list) => (list ?? []).map((r) => r.id)));
+  return (profile: KernelProfile, composition: InstanceComposition, creatorSkillsDir: string): PatchEntry[] => {
+    if (!creatorSkillsDir.startsWith('/')) throw new KernelError('invalid-profile', 'creator skills directory must be absolute');
+    const bad = composition.memberDisabledRows.filter((id) => base.has(id));
+    if (bad.length > 0) throw new KernelError('invalid-profile', `member-disabled rows include base rows: ${bad.join(', ')}`);
+    const on = [...rows, PLUGIN_MANAGER_ROW];
+    const off = new Set<string>([...disabledRows.filter((id) => id !== PLUGIN_MANAGER_ROW), ...composition.memberDisabledRows]);
+    return [
+      ...on.filter((id) => !off.has(id)).map((id): PatchEntry => (id === SKILL_FILESYSTEM_ROW ? { id, disabled: false, config: { customSkillDirs: [creatorSkillsDir] } } : { id, disabled: false })),
+      ...[...off].map((id) => ({ id, disabled: true })),
+      instructionsEntry(profile),
+    ];
   };
 }
 
@@ -242,6 +307,7 @@ export const v0_2_2: DshDialect = {
     instructionFiles: true,
     healthCheck: true,
     instructionBudgetBytes: INSTRUCTIONS_MAX_BYTES,
+    authoringComposition: true,
   },
   // Spec 036 T001 E1(a) / (c): DSH merges the chain into one message widest first with this notice, and drops whole
   // levels broadest first when over budget. Pinned by instructions.contract.test.ts.
@@ -273,6 +339,20 @@ export const v0_2_2: DshDialect = {
   personalDisabledRows: PERSONAL_DISABLED_ROWS,
   personalStateDirs: ['dsh-home', 'home', 'agents-home'],
   personalLayer: personalLayerFor(PERSONAL_ROWS, PERSONAL_DISABLED_ROWS, LOCAL_TOOL_ROWS, BASE_ROWS_V0_2_2),
+  authoring: {
+    creatorSkills: CREATOR_SKILLS,
+    creatorSkillsDir: CREATOR_SKILLS_DIR,
+    layer: authoringLayerFor(PERSONAL_ROWS, PERSONAL_DISABLED_ROWS, BASE_ROWS_V0_2_2),
+    mandatoryDisabledRowPatterns: MANDATORY_DISABLED_ROW_PATTERNS,
+    parseInstallTarget: parseInstallTargetV0_2_2,
+    pluginManagerActions: ['list_plugins', 'list_bundles', 'set_plugin', 'set_bundle', 'install_bundle', 'remove_bundle', 'list_version_exemptions', 'set_version_exemption'],
+    registryEnv: (registryUrl) => {
+      if (!REGISTRY_URL.test(registryUrl)) throw new Error('authoring registry must be a loopback http URL');
+      return { [REGISTRY_ENV]: registryUrl };
+    },
+    registryEnvNames: [REGISTRY_ENV],
+    packShape: PACK_SHAPE,
+  },
   profilePreparation: {
     // pnpm's update notifier would try the network at the end of every command.
     prepEnv: { npm_config_update_notifier: 'false' },

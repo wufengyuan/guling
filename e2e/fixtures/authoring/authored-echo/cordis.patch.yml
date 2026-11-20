@@ -1,0 +1,11 @@
+- insert:
+    - id: authored-echo-tool
+      name: '@guling-e2e/authored-echo'
+    - id: authored-echo-skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: authored-echo
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-e2e/authored-echo/package.json')), 'skills')

@@ -1,0 +1,63 @@
+// Spec 043 (AC1, AC6, AC9–AC11, AC13): the workbench's authoring calls (same-origin `/api/authoring/*` only). Types come
+// from the generated `authoring.yaml` contract.
+import type { AuthoringComponents, AuthoringOperations, InternalComponents } from '@guling/contracts';
+import { request } from './client.ts';
+
+type S = AuthoringComponents['schemas'];
+export type AuthoringSession = S['AuthoringSession'];
+export type Draft = S['Draft'];
+export type TrialItem = S['TrialItem'];
+export type Submission = S['Submission'];
+export type Finding = S['Finding'];
+export type TrialSet = AuthoringOperations['getAuthoringTrials']['responses']['200']['content']['application/json'];
+export type PluginDirs = AuthoringOperations['listAuthoringPluginDirs']['responses']['200']['content']['application/json'];
+export type ReviewerCandidates = AuthoringOperations['listAuthoringReviewerCandidates']['responses']['200']['content']['application/json'];
+export type SubmissionList = AuthoringOperations['listAuthoringSubmissions']['responses']['200']['content']['application/json'];
+export type VersionMeta = InternalComponents['schemas']['MarketVersionMeta'];
+export type SubmitInput = { sessionId: string; path: string; entry: { title: string; description: string; categories?: string[]; labels?: string[] }; reviewer: string };
+
+const enc = encodeURIComponent;
+
+export const authoring = {
+  createSession: (spaceId: string) => request<AuthoringSession>('POST', '/api/authoring/sessions', { spaceId }),
+  pluginDirs: (sessionId: string) => request<PluginDirs>('GET', `/api/authoring/sessions/${enc(sessionId)}/plugin-dirs`),
+  trials: (sessionId: string) => request<TrialSet>('GET', `/api/authoring/sessions/${enc(sessionId)}/trials`),
+  requestTrial: (sessionId: string, body: { path: string; requestId?: string }) => request<Draft>('POST', `/api/authoring/sessions/${enc(sessionId)}/trials`, body),
+  reset: (sessionId: string) => request<unknown>('POST', `/api/authoring/sessions/${enc(sessionId)}/reset`, { confirm: true }),
+  draft: (draftId: string) => request<Draft>('GET', `/api/authoring/drafts/${enc(draftId)}`),
+  discardDraft: (draftId: string) => request<void>('DELETE', `/api/authoring/drafts/${enc(draftId)}`),
+  reviewerCandidates: (spaceId: string) => request<ReviewerCandidates>('GET', `/api/authoring/reviewer-candidates?spaceId=${enc(spaceId)}`),
+  submissions: () => request<SubmissionList>('GET', '/api/authoring/submissions'),
+  submit: (body: SubmitInput) => request<Draft>('POST', '/api/authoring/submissions', body),
+  reviewTrial: (body: { spaceId: string; versionId: string }) => request<TrialItem>('POST', '/api/authoring/review-trials', body),
+  removeReviewTrial: (trialId: string) => request<void>('DELETE', `/api/authoring/review-trials/${enc(trialId)}`),
+  /** "待我审核" (AC13): the spec 041 metadata rows of pending-review versions, filtered to the caller as reviewer. */
+  pendingReviews: async (memberId: string): Promise<VersionMeta[]> => (await request<VersionMeta[]>('GET', '/api/admin/market/versions?state=pending-review')).filter((v) => v.reviewerId === memberId && !v.fallbackReview),
+};
+
+/** Draft and submission reason codes shown to the author (Chinese; unknown codes are shown as they are). */
+export const DRAFT_CODES: Record<string, string> = {
+  'pack-path-invalid': '路径无效或其中一段是链接',
+  'pack-special-file': '目录中有符号链接、硬链接或特殊文件',
+  'pack-forbidden-file': '目录中有凭据、数据、文档或压缩文件',
+  'pack-files-unsupported': 'package.json 的 files 字段含通配符',
+  'pack-too-large': '插件超过大小或文件数上限',
+  'pack-dependency-unavailable': '依赖不在内部包源中',
+  'pack-peer-unsatisfied': '对等依赖未满足',
+  'pack-manifest-invalid': 'package.json 无效',
+  'pack-interrupted': '打包被中断，请重新试用',
+  'pack-timeout': '打包超时',
+  'pack-failed': '打包失败',
+  'pack-untraceable': '依赖无法追溯到内部包源',
+  'sensitive-root': '插件中发现疑似敏感信息',
+  'sensitive-registered-format': '发现登记格式的标识',
+  'sensitive-dependency-unverifiable': '依赖中的敏感信息命中无法核实',
+  'draft-install-script': '插件或依赖含安装脚本（创作实例不执行构建）',
+  'draft-name-collision': '包名与已有组合包或已安装插件冲突',
+  'draft-name-reserved': '包名与平台插件或基础组合包相同',
+  'submission-quota': '未决的提交过多，请等待审核后再提交',
+  'entry-owned-by-other': '同名条目属于其他成员',
+  'version-exists': '该版本已提交过',
+  'text-sensitive': '条目文本含敏感信息',
+};
+export const codeText = (c: string) => DRAFT_CODES[c] ?? c;

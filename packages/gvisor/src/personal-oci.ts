@@ -14,7 +14,8 @@ export const SANDBOX_UP_DIR = '/run/up';
 export const FORWARDER_PATH = '/opt/guling/forwarder.ts';
 export const SANDBOX_NODE = '/usr/local/bin/node';
 export const SANDBOX_PATH = '/usr/local/bin:/usr/bin:/bin';
-export const PURPOSES = ['clinical', 'qc_audit', 'research'] as const;
+/** Workspace segments: the three purposes, and `authoring` for an authoring instance's single workspace (spec 043, R135). */
+export const PURPOSES = ['clinical', 'qc_audit', 'research', 'authoring'] as const;
 export type Purpose = (typeof PURPOSES)[number];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -134,9 +135,11 @@ export function expectedPersonalCgroup(limits: PersonalSandboxLimits): Record<st
 
 // ── Spec 040 design 4.3: the three short-lived sandbox kinds (same OCI shape, other mounts and limits) ─────────────────
 
-export type AuxiliaryKind = 'prepare' | 'verify' | 'workspace' | 'build' | 'intake-scan' | 'intake-vuln' | 'intake-reference' | 'intake-read-file';
+export type AuxiliaryKind = 'prepare' | 'verify' | 'workspace' | 'build' | 'intake-scan' | 'intake-vuln' | 'intake-reference' | 'intake-read-file' | 'pack';
 export const PREP_RUNNER_PATH = '/opt/guling/prep-runner.ts';
 export const WSOPS_PATH = '/opt/guling/wsops.ts';
+/** Spec 043 AC7: the packing script of authoring drafts (with the core copy under INTAKE_CORE_DIR). */
+export const PACK_DRAFT_PATH = '/opt/guling/pack-draft.ts';
 /** Spec 041 design 4.2: the intake scripts and the scanner in the sandbox root. */
 export const INTAKE_PATH = '/opt/guling/intake.ts';
 export const VIEW_REGISTRY_PATH = '/opt/guling/view-registry.ts';
@@ -152,9 +155,10 @@ export const AUX_LIMITS: Record<AuxiliaryKind, PersonalSandboxLimits> = {
   'intake-vuln': { memoryMiB: 1024, pids: 128, cpus: 1 },
   'intake-reference': { memoryMiB: 768, pids: 256, cpus: 1 },
   'intake-read-file': { memoryMiB: 256, pids: 64, cpus: 1 },
+  pack: { memoryMiB: 768, pids: 128, cpus: 1 },
 };
 /** Sandbox id suffixes (one cgroup leaf per kind; the id stays a valid instance id). */
-export const AUX_SUFFIX: Record<AuxiliaryKind, string> = { prepare: 'px', verify: 'vx', workspace: 'wx', build: 'bx', 'intake-scan': 'is', 'intake-vuln': 'iv', 'intake-reference': 'ir', 'intake-read-file': 'if' };
+export const AUX_SUFFIX: Record<AuxiliaryKind, string> = { prepare: 'px', verify: 'vx', workspace: 'wx', build: 'bx', 'intake-scan': 'is', 'intake-vuln': 'iv', 'intake-reference': 'ir', 'intake-read-file': 'if', pack: 'pk' };
 
 export interface AuxiliaryOciInput {
   /** Sandbox id (`<instance>-prep`, `-verify`, `-ws`): its own cgroup leaf. */
@@ -165,6 +169,8 @@ export interface AuxiliaryOciInput {
   homes?: readonly { name: 'dsh-home' | 'home' | 'agents-home'; source: string }[];
   /** Read-only mounts (verify: profile entries, home patch, patch files; workspace: index roots). */
   readOnly?: readonly { source: string; destination: string }[];
+  /** Spec 043 AC7: read-only mounts that also forbid execution (`ro,nosuid,nodev,noexec`): the packed / indexed workspace. */
+  readOnlyNoExec?: readonly { source: string; destination: string }[];
   /** Read-write mounts (workspace: /ws, /presets). */
   readWrite?: readonly { source: string; destination: string }[];
   /** Prepare only: the `upp/` directory holding pkg.sock. Verify and workspace sandboxes get no socket at all. */
@@ -178,7 +184,8 @@ export function auxiliaryOciSpec(input: AuxiliaryOciInput): Record<string, unkno
   assertInstanceId(input.id);
   const limits = AUX_LIMITS[input.kind];
   // Spec 041: build and intake sandboxes reach no socket at all (empty network namespace, no upstream directory).
-  if (input.upDir !== undefined && input.kind !== 'prepare') throw new Error('only the preparation sandbox reaches a socket');
+  // Spec 043 AC7: the packing sandbox reaches only the author view's pkg relay.
+  if (input.upDir !== undefined && input.kind !== 'prepare' && input.kind !== 'pack') throw new Error('only the preparation and packing sandboxes reach a socket');
   const mem = limits.memoryMiB * 1024 * 1024;
   const env = { ...Object.fromEntries(Object.entries(input.env).map(([k, v]) => [k, substituteInstanceRoot(v)])), PATH: SANDBOX_PATH };
   return {
@@ -205,6 +212,7 @@ export function auxiliaryOciSpec(input: AuxiliaryOciInput): Record<string, unkno
       { destination: '/tmp', type: 'tmpfs', source: 'tmpfs', options: ['rw', 'nosuid', 'nodev', 'size=256m', 'mode=1777'] },
       ...(input.homes ?? []).map((h) => bind(h.source, `${SANDBOX_INSTANCE_ROOT}/${h.name}`, false)),
       ...(input.readOnly ?? []).map((m) => bind(m.source, m.destination, true)),
+      ...(input.readOnlyNoExec ?? []).map((m) => ({ destination: m.destination, type: 'bind', source: m.source, options: ['rbind', 'ro', 'nosuid', 'nodev', 'noexec'] })),
       ...(input.readWrite ?? []).map((m) => bind(m.source, m.destination, false)),
       ...(input.upDir !== undefined ? [bind(input.upDir, SANDBOX_UP_DIR, true)] : []),
     ],

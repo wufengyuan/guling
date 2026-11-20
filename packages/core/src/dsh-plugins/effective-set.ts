@@ -22,6 +22,13 @@ export interface PluginArchiveRef {
   fixture?: boolean;
   /** Market origin (spec 041), for `me/plugins` and logs. */
   origin?: { source: 'platform' | 'tenant'; entryId: string; versionId: string; scope: 'tenant' | 'space' | 'member' };
+  /** Entry kind (9.6 adds data plugins; an authoring instance never carries them, spec 043 AC4). Absent: `dsh`. */
+  kind?: 'dsh' | 'data';
+  /**
+   * Spec 043 AC9: an authoring instance's trial item (absent: installed). `draft`: the member's own draft (no reference rows;
+   * `draftOwner` is the draft's member); `review`: a pending-review version the member reviews.
+   */
+  trial?: { origin: 'draft' | 'review'; trialId: string; draftOwner?: string };
 }
 
 export interface EffectivePluginSetSource {
@@ -132,5 +139,99 @@ export class PluginSetExecutable {
     } catch {
       return true;
     }
+  }
+}
+
+// ── Spec 043 AC9: the effective plugin set of an authoring instance ─────────────────────────────────────────────────
+
+/** One current trial row of an authoring instance, with its archive (absent when the database cannot provide it). */
+export interface AuthoringTrial {
+  trialId: string;
+  origin: 'draft' | 'review';
+  rootName: string;
+  sha256: string;
+  /** Re-checked in the database at read time: review item still pending and assigned to the member; draft still ready and the member's. */
+  admissible: boolean;
+  ref?: PluginArchiveRef;
+  /** For drafts: the draft's member. */
+  draftOwner?: string;
+}
+
+export interface AuthoringTrialSource {
+  trials(tenantId: string, memberId: string, instanceId: string): Promise<AuthoringTrial[]>;
+  /** Protective: removes a trial row that is no longer admissible (the caller audits `authoring.trial-removed`). */
+  remove(tenantId: string, memberId: string, trialId: string, reason: string): Promise<void>;
+}
+
+export interface AuthoringSetResult {
+  set: PluginArchiveRef[];
+  /** Installed archives left out of the authoring instance (shown as "创作实例中不可用"). */
+  excluded: { sha256: string; name: string; reason: 'build-required' | 'data' }[];
+  /** Installed archives replaced by a trial item of the same root package name. */
+  overridden: { sha256: string; name: string; byTrial: string }[];
+  /** Trial rows removed at this resolve (no longer admissible). */
+  removed: { trialId: string; origin: 'draft' | 'review'; sha256: string }[];
+}
+
+/**
+ * Spec 043 AC9 (design 2.1): the member's installed set in the space minus data plugins and minus any archive needing an
+ * approved build (authoring generations never build), plus the instance's current trial rows (a trial item wins over an
+ * installed archive of the same root package name). Every resolve re-checks each trial row and removes those no longer
+ * admissible. A source error is never an empty set.
+ */
+export class AuthoringPluginSet {
+  private readonly installs: EffectivePluginSetSource;
+  private readonly trials: AuthoringTrialSource;
+  constructor(o: { installs: EffectivePluginSetSource; trials: AuthoringTrialSource }) {
+    this.installs = o.installs;
+    this.trials = o.trials;
+  }
+
+  rowDisables(tenantId: string, memberId: string): Promise<{ id: string; packageName: string; rowId: string }[]> {
+    return this.installs.rowDisables(tenantId, memberId);
+  }
+
+  async resolve(tenantId: string, memberId: string, spaceId: string, purpose: Purpose, instanceId: string | undefined): Promise<AuthoringSetResult> {
+    let installed: PluginArchiveRef[];
+    let rows: AuthoringTrial[];
+    try {
+      installed = await this.installs.resolve(tenantId, memberId, spaceId, purpose);
+      rows = instanceId === undefined ? [] : await this.trials.trials(tenantId, memberId, instanceId);
+    } catch (error) {
+      throw error instanceof DomainError ? error : pluginSetUnavailable(error);
+    }
+    const excluded: AuthoringSetResult['excluded'] = [];
+    const base = installed.filter((r) => {
+      if (r.kind === 'data') {
+        excluded.push({ sha256: r.sha256, name: r.root.name, reason: 'data' });
+        return false;
+      }
+      if (r.packages.some((p) => p.hasInstallScript)) {
+        excluded.push({ sha256: r.sha256, name: r.root.name, reason: 'build-required' });
+        return false;
+      }
+      return true;
+    });
+    const removed: AuthoringSetResult['removed'] = [];
+    const trialRefs: PluginArchiveRef[] = [];
+    for (const t of rows) {
+      const ownDraft = t.origin !== 'draft' || t.draftOwner === memberId;
+      if (!t.admissible || t.ref === undefined || !ownDraft || t.ref.packages.some((p) => p.hasInstallScript)) {
+        await this.trials.remove(tenantId, memberId, t.trialId, !t.admissible || !ownDraft ? 'not-admissible' : 'unavailable');
+        removed.push({ trialId: t.trialId, origin: t.origin, sha256: t.sha256 });
+        continue;
+      }
+      trialRefs.push({ ...t.ref, trial: { origin: t.origin, trialId: t.trialId, ...(t.draftOwner === undefined ? {} : { draftOwner: t.draftOwner }) } });
+    }
+    const trialRoots = new Map(trialRefs.map((r) => [r.root.name, r]));
+    const overridden: AuthoringSetResult['overridden'] = [];
+    const kept = base.filter((r) => {
+      const t = trialRoots.get(r.root.name);
+      if (t === undefined) return true;
+      overridden.push({ sha256: r.sha256, name: r.root.name, byTrial: t.trial!.trialId });
+      return false;
+    });
+    const set = [...kept, ...trialRefs].toSorted((x, y) => x.sha256.localeCompare(y.sha256));
+    return { set, excluded, overridden, removed };
   }
 }

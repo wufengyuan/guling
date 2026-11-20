@@ -21,8 +21,11 @@ function required(name: string): string {
 
 // Spec 039 design 8: personal MCP listeners; any missing or inconsistent item refuses to start.
 let mcpPersonal: PersonalListenerConfig | undefined;
+let mcpAuthoring: PersonalListenerConfig | undefined;
 try {
   mcpPersonal = personalListenerConfig(env, 'MCP_HOSTS_P', 'MCP_PORT_P', 8094);
+  // Spec 043 AC2: the authoring listener on kernel-pn1.
+  mcpAuthoring = personalListenerConfig(env, 'MCP_HOSTS_PN', 'MCP_PORT_P', 8094, 'personal-nonprod');
 } catch (error) {
   fail(String((error as Error).message));
 }
@@ -85,6 +88,7 @@ const dp = composeDataPlane(
     envelope: { columns: secrets.dekWrapper('columns'), handles: secrets.dekWrapper('handles') },
     ...(plugins === undefined ? {} : { plugins }),
     ...(mcpPersonal === undefined ? {} : { mcpPersonal }),
+    ...(mcpAuthoring === undefined ? {} : { mcpAuthoring }),
     // Spec 040 AC20: fixtures only with PLUGIN_FIXTURES_ENABLED=1 outside production.
     ...(env.PLUGIN_FIXTURE_ASSIGNMENTS_FILE !== undefined ? { pluginFixtures: (() => {
       if (env.PLUGIN_FIXTURES_ENABLED !== '1' || env.PERSONAL_ALLOW_DEV_FORM !== '1') fail('PLUGIN_FIXTURE_ASSIGNMENTS_FILE needs PLUGIN_FIXTURES_ENABLED=1 and PERSONAL_ALLOW_DEV_FORM=1 (development form only)');

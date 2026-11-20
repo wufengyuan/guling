@@ -1,5 +1,8 @@
 import type * as acp from '@agentclientprotocol/sdk';
-import type { CompositionPolicy, HarnessEvent, InstanceComposition, KernelCapabilities, KernelProfile, KernelRow, StopReason, ToolMount } from '@guling/kernel-port';
+import type { CompositionPolicy, HarnessEvent, InstallTarget, InstanceComposition, KernelCapabilities, KernelProfile, KernelRow, StopReason, ToolMount } from '@guling/kernel-port';
+
+/** Policies every dialect pins; `authoring` only when the dialect has an `authoring` section (spec 043). */
+export type PolicyRecord<T> = Readonly<Record<Exclude<CompositionPolicy, 'authoring'>, T>> & { readonly authoring?: T };
 
 /** A raw ACP session notification as received from DSH. */
 export interface RawNotification {
@@ -72,6 +75,27 @@ export interface DshDialect {
   personalStateDirs: readonly string[];
   /** Personal layer: always the LAST patch of a personal composition (not a security boundary there, ADR-0045). */
   personalLayer(profile: KernelProfile, composition: InstanceComposition): PatchEntry[];
+  /**
+   * Spec 043 AC3 (ADR-0045 "创作实例"): present only when the version supports the authoring composition
+   * (`capabilities.authoringComposition`). Everything kernel-specific about it lives here: the complete row configuration,
+   * the Creator skills and their directory in the image, the row patterns that stay disabled whatever a draft does, the
+   * plugin-manager input parser (T001 E1), the package-manager registry variable (E2) and the markers of a plugin directory.
+   */
+  authoring?: {
+    creatorSkills: readonly string[];
+    creatorSkillsDir: string;
+    /** Always the LAST patch of an authoring composition. */
+    layer(profile: KernelProfile, composition: InstanceComposition, creatorSkillsDir: string): PatchEntry[];
+    mandatoryDisabledRowPatterns: readonly RegExp[];
+    parseInstallTarget(input: unknown): InstallTarget;
+    /** T001 E1: every action of the plugin-management tool (each one asks before it runs; contract-pinned). */
+    pluginManagerActions: readonly string[];
+    registryEnv(registryUrl: string): Record<string, string>;
+    /** The variable names `registryEnv` may produce (the launcher's environment allowlist). */
+    registryEnvNames: readonly string[];
+    /** PACK_SHAPE: the `package.json` key path marking a plugin directory (pack-draft.ts, wsops index-plugins). */
+    packShape: { bundleKey: readonly string[] };
+  };
   /** Profile preparation through `dsh plugin` (ADR-0045 "profile 准备"); spec 040 T001 E9 / E2. */
   profilePreparation: {
     /** Environment of the preparation commands (spec 041 kernel review L1). */
@@ -100,7 +124,7 @@ export interface DshDialect {
      * workspace sandbox through the image (`WSOPS_SHAPE`, pinned by runtime-images.test.ts).
      */
     workspace: { quarantineNames: readonly string[]; projectSkillDirs: readonly { path: readonly string[]; flatMarkdown?: boolean }[] };
-    baseRows: Readonly<Record<CompositionPolicy, readonly KernelRow[]>>;
+    baseRows: PolicyRecord<readonly KernelRow[]>;
   };
   /** Native permission requests (ADR-0045 "内核权限请求"). */
   permission: {
@@ -132,7 +156,7 @@ export interface DshDialect {
    * input fields naming files. Pinned by tool-events.contract.test.ts.
    */
   tools: {
-    builtinNames: Readonly<Record<CompositionPolicy, readonly string[]>>;
+    builtinNames: PolicyRecord<readonly string[]>;
     mcpHelperNames: readonly string[];
     skillTool: string;
     subagentTools: readonly string[];

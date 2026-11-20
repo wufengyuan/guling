@@ -125,6 +125,8 @@ const toCatalog = (source: MarketSource, r: CatalogRow): CatalogVersion => ({
 
 const join = (chunks: { data: Buffer }[]) => Buffer.concat(chunks.map((c) => c.data));
 
+const hexOf = (rows: { s: Buffer }[]) => rows.map((r) => r.s.toString('hex'));
+
 export class PgTenantMarketRepository implements TenantMarketRepository {
   private readonly db: Database;
   constructor(db: Database) {
@@ -257,9 +259,69 @@ export class PgTenantMarketRepository implements TenantMarketRepository {
     return [...tenant.map((r) => toCatalog('tenant', r)), ...platform.map((r) => toCatalog('platform', r))];
   }
 
+  // ── Spec 043 AC10: authored submissions (run inside the author's member transaction) ──
+
+  async entryByPackage(tenantId: string, packageName: string): Promise<{ id: string; authorMemberId: string | null; status: string } | undefined> {
+    const r = await this.run<{ id: string; author_member_id: string | null; status: string }>(tenantId, 'select id, author_member_id, status from market_entries where lower(package_name) = lower($1)', [packageName]);
+    return r[0] === undefined ? undefined : { id: r[0].id, authorMemberId: r[0].author_member_id, status: r[0].status };
+  }
+
+  /** A new entry with the author (the trigger accepts it only inside that member's transaction). */
+  async createAuthoredEntry(tenantId: string, id: string, author: string, e: EntryInput): Promise<void> {
+    await this.run(tenantId, `insert into market_entries (id, tenant_id, package_name, title, description, categories, labels, kind, created_by, author_member_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
+      [id, tenantId, e.packageName, e.title, e.description, e.categories, e.labels, e.kind, author]);
+  }
+
+  async insertAuthoredVersion(tenantId: string, v: { id: string; entryId: string; sha256: string; bytes: number; submittedBy: string; draftId: string }, chunks: readonly Buffer[]): Promise<void> {
+    await this.db.withTenant(tenantId, async (tx) => {
+      await q(tx, "insert into market_versions (id, tenant_id, entry_id, archive_sha256, archive_bytes, submitted_by, origin, source_draft_id) values ($1, $2, $3, $4, $5, $6, 'authoring', $7)", [v.id, tenantId, v.entryId, buf(v.sha256), v.bytes, v.submittedBy, v.draftId]);
+      for (const [seq, data] of chunks.entries()) await q(tx, 'insert into market_archive_chunks (tenant_id, archive_sha256, seq, data) values ($1, $2, $3, $4) on conflict do nothing', [tenantId, buf(v.sha256), seq, data]);
+    });
+  }
+
+  /** `market_assign_reviewer` by the author; `null` = the opaque platform fallback (the database chooses). */
+  async assignReviewerAsAuthor(tenantId: string, actor: string, versionId: string, reviewerId: string | null): Promise<boolean> {
+    const r = await this.run<{ f: boolean }>(tenantId, 'select market_assign_reviewer($1, $2, $3) as f', [actor, versionId, reviewerId]);
+    return r[0]!.f;
+  }
+
+  /** Active tenant admins other than `memberId` (ids and display names only). */
+  async reviewerCandidates(tenantId: string, memberId: string): Promise<{ id: string; displayName: string }[]> {
+    const r = await this.run<{ id: string; display_name: string }>(tenantId, "select id, display_name from members where status = 'active' and 'tenant_admin' = any(tenant_roles) and id <> $1 order by display_name limit 100", [memberId]);
+    return r.map((x) => ({ id: x.id, displayName: x.display_name }));
+  }
+
+  /** The member's own authored versions (metadata). */
+  async authoredVersions(tenantId: string, memberId: string): Promise<VersionMeta[]> {
+    const r = await this.run<MetaRow & Record<string, unknown>>(tenantId, `${TENANT_META} where v.submitted_by = $1 and v.origin = 'authoring' order by v.created_at desc limit 200`, [memberId]);
+    return r.map((x) => toMeta('tenant', x));
+  }
+
+  /** Open (non-terminal) authored submissions of a member (AUTHORING_OPEN_SUBMISSIONS_MAX). */
+  async openAuthoredCount(tenantId: string, memberId: string): Promise<number> {
+    const r = await this.run<{ n: string }>(tenantId, "select count(*)::text n from market_versions where submitted_by = $1 and origin = 'authoring' and state in ('checking', 'needs-decision', 'pending-review')", [memberId]);
+    return Number(r[0]!.n);
+  }
+
   async otherTenantAdmins(tenantId: string, memberId: string): Promise<number> {
     const r = await this.run<{ n: string }>(tenantId, "select count(*)::text as n from members where status = 'active' and 'tenant_admin' = any(tenant_roles) and id <> $1", [memberId]);
     return Number(r[0]!.n);
+  }
+
+  /**
+   * Spec 043 AC9 facts for the draft rebuild exemption: hashes known to the market (tenant versions, platform versions in the
+   * tenant's catalog, review trial items) and revoked hashes. Any failure: every hash counts as both (no exemption).
+   */
+  async exemptionFacts(tenantId: string, shas: readonly string[]): Promise<{ market: ReadonlySet<string>; security: ReadonlySet<string> }> {
+    if (shas.length === 0) return { market: new Set(), security: new Set() };
+    const bufs = shas.map(buf);
+    try {
+      const tenant = hexOf(await this.run<{ s: Buffer }>(tenantId, "select archive_sha256 s from market_versions where archive_sha256 = any($1) union select archive_sha256 from authoring_trials where origin = 'review' and archive_sha256 = any($1)", [bufs]));
+      const platform = hexOf(await this.run<{ s: Buffer }>(tenantId, 'select archive_sha256 s from market_platform_catalog() where archive_sha256 = any($1)', [bufs]));
+      return { market: new Set([...tenant, ...platform]), security: await this.revokedShas(tenantId, shas) };
+    } catch {
+      return { market: new Set(shas), security: new Set(shas) };
+    }
   }
 
   async revokedShas(tenantId: string, shas: readonly string[]): Promise<Set<string>> {

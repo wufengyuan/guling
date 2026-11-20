@@ -5,7 +5,8 @@
   "type": "module",
   "description": "古灵领域层：租户与权限、身份、Web 会话、内核会话凭据……（不依赖 Web 框架与具体存储）",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./archive-build": "./src/dsh-plugins/archive-build.ts"
   },
   "dependencies": {
     "@guling/crypto": "workspace:*",

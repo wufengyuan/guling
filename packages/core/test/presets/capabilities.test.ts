@@ -19,6 +19,7 @@ const caps = (over: Partial<KernelCapabilities> = {}): KernelCapabilities => ({
   profilePreparation: 'none',
   externalProfileDir: 'none',
   permissionForwarding: false,
+  authoringComposition: false,
   ...over,
 });
 

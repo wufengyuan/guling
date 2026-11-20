@@ -29,8 +29,11 @@ export interface PersonalHostConfig {
   onRecycle?: () => void;
   /** Tests: plain-text upstreams are never accepted; this only swaps the agent factory. */
   agentFor?: (tls: InitEvent['tls']) => Agent;
-  /** Spec 041: an intake host serves only `/intake/*` (and health); it has no relay upstream. */
-  hostClass?: 'personal' | 'intake';
+  /**
+   * Spec 041: an intake host serves only `/intake/*` (and health); it has no relay upstream. Spec 043 AC2: a
+   * `personal-nonprod` host runs authoring instances only, whose relays add `pkg` (the author view, `vk: author`).
+   */
+  hostClass?: 'personal' | 'personal-nonprod' | 'intake';
 }
 
 interface Inst {
@@ -85,7 +88,7 @@ const STATUS: Record<LauncherErrorCode, number> = {
   'sandbox-unavailable': 503, 'data-budget-exceeded': 507, capacity: 429, 'not-found': 404, internal: 500,
   'instance-running': 409, 'generation-missing': 409, 'generation-mounted': 409, 'generation-not-prepared': 409, 'mount-type-mismatch': 422,
   'verify-timeout': 422, 'workspace-op-failed': 422, 'workspace-ops-busy': 429,
-  'build-failed': 422, 'intake-host': 409, 'intake-busy': 503, 'intake-failed': 422,
+  'build-failed': 422, 'intake-host': 409, 'intake-busy': 503, 'intake-failed': 422, 'instance-class': 409, 'pack-failed': 422,
 };
 const MESSAGES: Partial<Record<LauncherErrorCode, string>> = {
   'launch-invalid': '启动参数无效', 'instruction-path-invalid': '说明文件路径无效', 'host-pinned-elsewhere': '宿主未固定给该租户', 'already-pinned': '宿主已固定',
@@ -133,10 +136,14 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
     inst.socket?.close(4000, JSON.stringify(inst.exit));
   };
 
+  const hostClass = cfg.hostClass ?? 'personal';
   const ensureRelays = async (inst: Inst) => {
     if (inst.relays !== undefined) return;
     if (pinnedTenant === null) throw new LauncherError('host-pinned-elsewhere', 'not pinned');
-    const relays = new InstanceRelays({ hostId: init.hostId, tenantId: pinnedTenant, instanceId: inst.id, upDir: join(cfg.root, inst.id, 'up'), key: stampKey, upstreams, log, ...(cfg.connMax === undefined ? {} : { connMax: cfg.connMax }) });
+    // Spec 043 AC2 / AC5: an authoring instance's upstreams are model, dp and pkg (its author view, `vk: author`).
+    const authoring = inst.params.instanceClass === 'authoring';
+    if (authoring && cfg.upstreams.pkg === undefined) throw new LauncherError('sandbox-unavailable', 'package source upstream not configured');
+    const relays = new InstanceRelays({ hostId: init.hostId, tenantId: pinnedTenant, instanceId: inst.id, upDir: join(cfg.root, inst.id, 'up'), key: stampKey, upstreams: authoring ? [...upstreams, target(PKG_UPSTREAM, cfg.upstreams.pkg!)] : upstreams, ...(authoring ? { view: { vk: 'author' as const } } : {}), log, ...(cfg.connMax === undefined ? {} : { connMax: cfg.connMax }) });
     await relays.start();
     inst.relays = relays;
   };
@@ -186,12 +193,12 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
       const url = new URL(req.url ?? '/', 'http://host');
       if (req.method === 'GET' && url.pathname === '/healthz') {
         const h = await link.health().catch(() => undefined);
-        if (h === undefined) return send(res, 503, { ok: false, class: 'personal', bootNonce, instances: 0 });
+        if (h === undefined) return send(res, 503, { ok: false, class: hostClass, bootNonce, instances: 0 });
         pinnedTenant = h.pinnedTenant;
         // Security review L1: the pinned tenant and the stamp key only for the authenticated caller (the server).
         const a = req.headers.authorization;
         const authed = a !== undefined && a.startsWith('Bearer ') && equalSecret(a.slice(7), secretHash);
-        return send(res, 200, { ok: true, class: 'personal', bootNonce, instances: h.instances, sandbox: h.sandbox, form: h.form, checks: h.checks, draining: h.draining, dataBudget: h.dataBudget, ...(authed ? { pinnedTenant: h.pinnedTenant, stampKeyId: stampKey.keyId, stampPublicKey: stampKey.publicKeyPem } : {}) });
+        return send(res, 200, { ok: true, class: hostClass, bootNonce, instances: h.instances, sandbox: h.sandbox, form: h.form, checks: h.checks, draining: h.draining, dataBudget: h.dataBudget, ...(authed ? { pinnedTenant: h.pinnedTenant, stampKeyId: stampKey.keyId, stampPublicKey: stampKey.publicKeyPem } : {}) });
       }
       const auth = req.headers.authorization;
       if (auth === undefined || !auth.startsWith('Bearer ') || !equalSecret(auth.slice(7), secretHash)) return send(res, 401, { code: 'unauthorized', message: '未认证' });
@@ -255,7 +262,7 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
         return r === undefined ? send(res, 204) : send(res, 200, r);
       }
       if (cfg.hostClass === 'intake' && url.pathname.startsWith('/instances')) return send(res, 409, { code: 'intake-host', message: '入库宿主不承载实例' });
-      const m = /^\/instances\/([a-z0-9][a-z0-9-]{2,62})(\/restart|\/instructions|\/prepare|\/verify|\/build|\/rebuild|\/workspace-ops|\/drop-generations)?$/.exec(url.pathname);
+      const m = /^\/instances\/([a-z0-9][a-z0-9-]{2,62})(\/restart|\/instructions|\/prepare|\/verify|\/build|\/rebuild|\/workspace-ops|\/drop-generations|\/authoring-pack)?$/.exec(url.pathname);
       if (m === null) return send(res, 404, { code: 'not-found', message: '接口不存在' });
       const id = m[1]!;
       if (req.method === 'DELETE' && m[2] === undefined) {
@@ -301,7 +308,7 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
           await link.prepareSetup(id, generation, body.pnpmRc as Record<string, number>, { tenantId: pinnedTenant, ...(body.allocation as object) } as never);
           const served: { name: string; version: string }[] = [];
           // The preparation's own relay: pkg only, the view and generation signed into every stamp; closed afterwards.
-          const relays = new InstanceRelays({ hostId: init.hostId, tenantId: pinnedTenant, instanceId: id, upDir: join(cfg.root, id, 'upp'), key: stampKey, upstreams: [target(PKG_UPSTREAM, cfg.upstreams.pkg!)], log, view: { vw: [...(body.view as string[])], gen: generation }, onServed: (p) => void served.push(p) });
+          const relays = new InstanceRelays({ hostId: init.hostId, tenantId: pinnedTenant, instanceId: id, upDir: join(cfg.root, id, 'upp'), key: stampKey, upstreams: [target(PKG_UPSTREAM, cfg.upstreams.pkg!)], log, view: { vk: 'prep', vw: [...(body.view as string[])], gen: generation }, onServed: (p) => void served.push(p) });
           await relays.start();
           try {
             const r = await link.prepare(id, generation, body.runs as never, body.env as Record<string, string>);
@@ -323,6 +330,28 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
         const body = (await readBody(req)) as Record<string, unknown> | undefined;
         if (body === undefined || Object.keys(body).toSorted().join(',') !== 'exec,generation,packages') return send(res, 400, { code: 'launch-invalid', message: '请求无效' });
         return serial(id, async () => send(res, 200, await link.build(id, body.generation as number, body.exec as never, body.packages as never)));
+      }
+      // ── Spec 043 AC7: packing an authoring workspace directory (the host never reads the workspace or the archive) ──
+      if (req.method === 'POST' && m[2] === '/authoring-pack') {
+        const body = (await readBody(req)) as Record<string, unknown> | undefined;
+        if (body === undefined || Object.keys(body).toSorted().join(',') !== 'dir,limits') return send(res, 400, { code: 'launch-invalid', message: '请求无效' });
+        if (hostClass !== 'personal-nonprod') return send(res, 409, { code: 'instance-class', message: '不是创作实例' });
+        if (cfg.upstreams.pkg === undefined) return send(res, 503, { code: 'sandbox-unavailable', message: '包源上游未配置' });
+        if (pinnedTenant === null) throw new LauncherError('host-pinned-elsewhere', 'not pinned');
+        const served: { name: string; version: string }[] = [];
+        // The packing sandbox's own relay: pkg only, the author view (`vk: author`); its served packages are host-side facts.
+        const relays = new InstanceRelays({ hostId: init.hostId, tenantId: pinnedTenant, instanceId: id, upDir: join(cfg.root, id, 'upk'), key: stampKey, upstreams: [target(PKG_UPSTREAM, cfg.upstreams.pkg)], log, view: { vk: 'author' }, onServed: (p) => void served.push(p) });
+        // The launcher created `upk/` (host-owned) with the authoring instance; the relay listens only for this packing.
+        try {
+          await relays.start();
+          const r = await link.authoringPack(id, body.dir as string, body.limits as { files: number; bytes: number });
+          if ('failure' in r) return send(res, 422, r.failure);
+          const bytes = Buffer.from(r.archiveBase64, 'base64');
+          res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length, 'x-guling-served': Buffer.from(JSON.stringify(served.slice(0, 2000))).toString('base64') });
+          return void res.end(bytes);
+        } finally {
+          await relays.close();
+        }
       }
       if (req.method === 'POST' && m[2] === '/drop-generations') {
         const body = (await readBody(req)) as Record<string, unknown> | undefined;

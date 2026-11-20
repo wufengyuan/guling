@@ -109,20 +109,20 @@ describe('stamp verification (spec 039 design 6)', () => {
 });
 
 describe('view claims (spec 040 AC4)', () => {
-  const view = { vw: ['a'.repeat(64), 'b'.repeat(64)], gen: 3 };
+  const view = { vk: 'prep' as const, vw: ['a'.repeat(64), 'b'.repeat(64)], gen: 3 };
   // eslint-disable-next-line unicorn/consistent-function-scoping -- local helper of this block
   const pkgCtx = (o: Partial<VerifyContext> = {}) => ctx({ method: 'GET', rawTarget: '/@guling-fixture%2Fhost-tool', body: Buffer.alloc(0), ...o });
-  const pkgStamp = (v: { vw: string[]; gen: number } | null = view, o: { now?: number } = {}) =>
+  const pkgStamp = (v: { vk: 'prep'; vw: string[]; gen: number } | null = view, o: { now?: number } = {}) =>
     signStamp(k1, { host: H1, tenant: T1, inst: 'pi-a1', m: 'GET', p: '/@guling-fixture%2Fhost-tool', body: Buffer.alloc(0), now: o.now ?? NOW, ...(v ? { view: v } : {}) });
 
   it('REQ-EGR-005 pkg 以外的上游拒绝带视图声明的标注', async () => {
     const deps = { hosts, nonces: memoryNonces() };
     // model gateway / data plane: expectView absent → a view claim is refused
     expect(await verifyStamp(pkgStamp(), pkgCtx(), deps)).toMatchObject({ ok: false, status: 403, code: 'stamp-invalid', reason: 'view-not-allowed' });
-    expect(await verifyStamp(pkgStamp(), pkgCtx({ expectView: false }), deps)).toMatchObject({ reason: 'view-not-allowed' });
+    expect(await verifyStamp(pkgStamp(), pkgCtx({ expectView: 'none' }), deps)).toMatchObject({ reason: 'view-not-allowed' });
     // the package source requires it
-    expect(await verifyStamp(pkgStamp(null), pkgCtx({ expectView: true }), deps)).toMatchObject({ ok: false, code: 'stamp-invalid', reason: 'view-missing' });
-    const ok = await verifyStamp(pkgStamp(), pkgCtx({ expectView: true }), deps);
+    expect(await verifyStamp(pkgStamp(null), pkgCtx({ expectView: 'pkg' }), deps)).toMatchObject({ ok: false, code: 'stamp-invalid', reason: 'view-missing' });
+    const ok = await verifyStamp(pkgStamp(), pkgCtx({ expectView: 'pkg' }), deps);
     expect(ok).toMatchObject({ ok: true });
     expect(ok.ok && ok.claims.vw).toEqual(view.vw);
     expect(ok.ok && ok.claims.gen).toBe(3);
@@ -130,14 +130,14 @@ describe('view claims (spec 040 AC4)', () => {
 
   it('REQ-EGR-005 视图声明须为排序、去重、≤ 64 项的 SHA-256 且带代号，签名覆盖视图', async () => {
     for (const bad of [{ vw: ['b'.repeat(64), 'a'.repeat(64)], gen: 1 }, { vw: ['a'.repeat(64), 'a'.repeat(64)], gen: 1 }, { vw: ['A'.repeat(64)], gen: 1 }, { vw: Array.from({ length: 65 }, (_, i) => i.toString(16).padStart(64, '0')), gen: 1 }, { vw: [], gen: 0 }]) {
-      expect(() => pkgStamp(bad)).toThrow();
+      expect(() => pkgStamp({ vk: 'prep', ...bad })).toThrow();
     }
     const good = pkgStamp();
     const [enc, sig] = good.split('.');
     const claims = JSON.parse(Buffer.from(enc!, 'base64url').toString());
     // widening the view breaks the signature; dropping gen alone is malformed
     const widened = `${Buffer.from(JSON.stringify({ ...claims, vw: [...claims.vw, 'c'.repeat(64)] })).toString('base64url')}.${sig}`;
-    expect(await verifyStamp(widened, pkgCtx({ expectView: true }), { hosts, nonces: memoryNonces() })).toMatchObject({ reason: 'bad-signature' });
+    expect(await verifyStamp(widened, pkgCtx({ expectView: 'pkg' }), { hosts, nonces: memoryNonces() })).toMatchObject({ reason: 'bad-signature' });
     const { gen: _g, ...noGen } = claims;
     expect(parseStamp(`${Buffer.from(JSON.stringify(noGen)).toString('base64url')}.${sig}`)).toBeUndefined();
   });

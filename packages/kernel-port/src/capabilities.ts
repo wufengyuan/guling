@@ -52,8 +52,26 @@ export const KernelCapabilities = z.object({
   externalProfileDir: z.enum(['per-entry', 'none']),
   /** The driver can hand native permission requests to a platform handler (`KernelDriver.setPermissionHandler`). */
   permissionForwarding: z.boolean(),
+  /**
+   * Spec 043 AC3: the adapter provides the authoring composition (ADR-0045 "创作实例"): the personal set plus the kernel's
+   * plugin manager (every request answered "reject" by the platform) and its plugin-development skills. True only together
+   * with `personalComposition`, `permissionForwarding`, `profilePreparation !== 'none'` and `externalProfileDir !== 'none'`
+   * (`authoringPrerequisitesMissing` returns the missing ones; the adapter refuses to construct otherwise); then
+   * `permissionTools.parseInstallTarget` and `authoringEnv` exist.
+   */
+  authoringComposition: z.boolean(),
 });
 export type KernelCapabilities = z.infer<typeof KernelCapabilities>;
+
+/** The prerequisites of `authoringComposition` that are missing (empty when it may be true). */
+export function authoringPrerequisitesMissing(caps: KernelCapabilities): string[] {
+  const missing: string[] = [];
+  if (!caps.personalComposition) missing.push('personalComposition');
+  if (!caps.permissionForwarding) missing.push('permissionForwarding');
+  if (caps.profilePreparation === 'none') missing.push('profilePreparation');
+  if (caps.externalProfileDir === 'none') missing.push('externalProfileDir');
+  return missing;
+}
 
 /** Minimum capabilities the platform requires to start (fail fast otherwise). */
 export const REQUIRED_CAPABILITIES: Partial<KernelCapabilities> = {

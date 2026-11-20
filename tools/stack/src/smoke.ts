@@ -1,4 +1,5 @@
 import { intakeHostIsolated, marketIntakeProbeFor, packageSourceDbProbe } from './market-checks.ts';
+import { authoringHostIsolated, authoringViewProbe } from './authoring-checks.ts';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
@@ -679,6 +680,9 @@ export const FINAL_CHECKS: Check[] = [
   marketIntakeProbeFor(adminCookie),
   packageSourceDbProbe,
   intakeHostIsolated,
+  // Spec 043 (T011, AC17).
+  authoringHostIsolated,
+  authoringViewProbe,
   personalCompositionCheck,
   runnerLimitsCheck,
   runnerNetworkCheck,

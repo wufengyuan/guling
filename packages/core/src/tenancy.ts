@@ -112,6 +112,7 @@ export class TenancyService {
   private readonly tenantKeys: TenantKeyCreator | undefined;
   private readonly supersededListeners: ((tenantId: string, spaceId: string, memberId: string) => void)[] = [];
   private readonly rolesListeners: ((tenantId: string, spaceId: string, memberId: string, roles: readonly string[]) => Promise<void> | void)[] = [];
+  private readonly endedListeners: ((tenantId: string, ended: { memberId: string } | { spaceId: string }) => Promise<unknown> | void)[] = [];
 
   constructor(deps: { repo: TenancyRepo; sessions: WebSessionService; credentials: CredentialService; audit: AuditSink; tx?: Transactor; grants?: GrantSupersession; tenantKeys?: TenantKeyCreator }) {
     this.grants = deps.grants;
@@ -134,6 +135,24 @@ export class TenancyService {
   /** Spec 036 AC6: after a member's space roles changed (post-commit); a lost author role ends their trial sessions. */
   onSpaceRolesChanged(listener: (tenantId: string, spaceId: string, memberId: string, roles: readonly string[]) => Promise<void> | void): void {
     this.rolesListeners.push(listener);
+  }
+
+  /**
+   * Spec 043 design 2.4: after a member was disabled (every membership ends) or a space was disabled (every membership in
+   * it ends), post-commit. Listener failures never undo the change (reconciliation is the backstop).
+   */
+  onMembershipEnded(listener: (tenantId: string, ended: { memberId: string } | { spaceId: string }) => Promise<unknown> | void): void {
+    this.endedListeners.push(listener);
+  }
+
+  private async notifyEnded(tenantId: string, ended: { memberId: string } | { spaceId: string }): Promise<void> {
+    for (const l of this.endedListeners) {
+      try {
+        await l(tenantId, ended);
+      } catch {
+        // reported by the listener itself; reconciliation catches up
+      }
+    }
   }
 
   /** Called after a membership superseded a grant or request (to-do signals, spec 017 AC17). */
@@ -235,6 +254,9 @@ export class TenancyService {
       }
       await this.audit.record({ type: `member.${status === 'active' ? 'enabled' : 'disabled'}`, tenantId: p.tenantId, actor: p.memberId, target: memberId });
       return member;
+    }).then(async (member) => {
+      if (status === 'disabled') await this.notifyEnded(p.tenantId, { memberId: member.id });
+      return member;
     });
   }
 
@@ -315,6 +337,9 @@ export class TenancyService {
       const space = await this.repo.setSpaceStatus(p.tenantId, spaceId, status);
       if (space === undefined) throw new DomainError('not-found', '空间不存在');
       await this.audit.record({ type: `space.${status === 'active' ? 'enabled' : 'disabled'}`, tenantId: p.tenantId, actor: p.memberId, target: spaceId });
+      return space;
+    }).then(async (space) => {
+      if (status === 'disabled') await this.notifyEnded(p.tenantId, { spaceId: space.id });
       return space;
     });
   }

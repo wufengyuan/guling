@@ -18,7 +18,7 @@ const good: NetworkInfo[] = [
   { name: 'guling_sso', internal: true, members: ['guling-edge-1', 'guling-server-1', 'guling-keycloak-1'] },
   { name: 'guling_archive', internal: true, members: ['guling-seaweedfs-1', 'guling-archiver-1', 'guling-dev-ports-1'] },
   // Spec 038 design 9.
-  ...['kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi'].map((n) => ({ name: `guling_${n}`, internal: true, members: [] as string[] })),
+  ...['kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi', 'kernel-pn1', 'runtime-dsh-pn1-sup'].map((n) => ({ name: `guling_${n}`, internal: true, members: [] as string[] })),
   { name: 'guling_edge', internal: false, members: ['guling-edge-1'] },
   { name: 'guling_egress', internal: false, members: ['guling-model-gateway-1'] },
   { name: 'guling_devports', internal: false, members: ['guling-dev-ports-1'] },

@@ -33,6 +33,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The open tenant transaction of the current async context (ADR-0016). */
 interface Ambient {
   tenantId: string;
+  /** Spec 043 AC8: the member context of an `inMember` transaction (`app.member_id`, `set local`). */
+  memberId?: string;
   client: Tx;
   open: boolean;
   /** Joined calls run one at a time: savepoints on one connection cannot interleave. */
@@ -117,6 +119,32 @@ export class Database {
       } finally {
         // Close first, then drain the queue before commit/rollback: a call that was queued but not awaited
         // (a rule violation) is refused below and never touches this connection after it is released.
+        ambient.open = false;
+        await ambient.tail.catch(() => undefined);
+      }
+    });
+  }
+
+  /**
+   * Spec 043 AC8 (defence in depth, not a boundary against compromised application code): an ambient tenant transaction
+   * that also sets `app.member_id` (`set local`, validated as a UUID first, gone at the end of the transaction), so the
+   * member-scoped RLS of drafts, chunks and trial rows applies. `withTenant` inside joins it; a nested `inMember` (for any
+   * member) or `inTenant` is refused.
+   */
+  inMember<T>(tenantId: string, memberId: string, fn: () => Promise<T>): Promise<T> {
+    if (!UUID.test(tenantId)) return Promise.reject(new Error('invalid tenant id'));
+    if (!UUID.test(memberId)) return Promise.reject(new Error('invalid member id'));
+    const current = this.ambient.getStore();
+    if (current?.open) {
+      if (current.tenantId !== tenantId || current.memberId !== memberId) return Promise.reject(new Error('cross-member call inside a member transaction'));
+      return Promise.reject(new Error('nested member transaction'));
+    }
+    return this.transaction(this.app, tenantId, async (client) => {
+      await client.query("select set_config('app.member_id', $1, true)", [memberId]);
+      const ambient: Ambient = { tenantId, memberId, client, open: true, tail: Promise.resolve(), inJoin: false };
+      try {
+        return await this.ambient.run(ambient, fn);
+      } finally {
         ambient.open = false;
         await ambient.tail.catch(() => undefined);
       }

@@ -91,6 +91,8 @@ export interface TurnExtras {
   onOpenSkill?: (name: string) => void;
   /** Spec 042 AC11: the in-conversation card of a forwarded kernel permission request. */
   renderPermission?: (step: Extract<Step, { kind: 'permission' }>) => ReactNode;
+  /** Spec 043 AC6: the "试用" card of a plugin-manager install request in an authoring session. */
+  renderTrial?: (step: Extract<Step, { kind: 'trial' }>) => ReactNode;
 }
 
 /** Spec 042 AC10: a prompt that starts with `/name` shows the skill name as a link to its SKILL.md. */
@@ -177,6 +179,16 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
                 <div key={`p-${step.at}`} className="gl-step">
                   <Tag color="error">{zh.permissionRejected}</Tag>
                   <span className="gl-meta">{step.title}</span>
+                </div>
+              );
+            }
+            if (step.kind === 'trial') {
+              if (props.renderTrial !== undefined) return <div key={`t-${step.requestId}`}>{props.renderTrial(step)}</div>;
+              return (
+                <div key={`t-${step.requestId}`} className="gl-step" data-testid="trial-step">
+                  <Tag color="processing">{zh.authoring.trialRequested}</Tag>
+                  <span className="gl-mono">{step.path}</span>
+                  <ReportedTag />
                 </div>
               );
             }

@@ -180,7 +180,8 @@ describe('AC1 租户表 RLS 与平台表权限', () => {
 
   it('REQ-EGR-005 guling_pkgsrc 只能执行所列的定义者函数，没有表权限', async () => {
     const pk = [...(await effectivePrivileges(owner, 'guling_pkgsrc'))].toSorted();
-    expect(pk).toEqual(['execute:auth_pkg_instance', 'execute:auth_stamp_host', 'execute:pkgsrc_archive_chunk', 'execute:pkgsrc_archive_index']);
+    // Spec 043 (0027) adds the author view functions.
+    expect(pk).toEqual(['execute:auth_pkg_author', 'execute:auth_pkg_instance', 'execute:auth_stamp_host', 'execute:pkgsrc_archive_chunk', 'execute:pkgsrc_archive_index', 'execute:pkgsrc_author_chunk', 'execute:pkgsrc_author_versions']);
     const ap = await effectivePrivileges(owner, 'guling_app');
     for (const f of ['market_archive_visible', 'pkgsrc_archive_index', 'pkgsrc_archive_chunk', 'market_is_platform_admin', 'market_comparison_triples']) expect(ap.has(`execute:${f}`), f).toBe(false);
     for (const p of ['update:market_versions.reviewer_id', 'update:market_versions.fallback_review', 'update:market_versions.install_suspended', 'insert:platform_version_blocks.version_id', 'update:market_versions.archive_sha256']) expect(ap.has(p), p).toBe(false);

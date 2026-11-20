@@ -60,6 +60,22 @@ export class PgPkgArchiveSource {
     const r = rows[0];
     return r && { tenantId: r.tenant_id, data: r.data };
   }
+  /** Spec 043 AC5: the authorisation of an author view (`auth_pkg_author`): tenant and member from the instance row. */
+  async author(instanceId: string, hostId: string): Promise<{ tenantId: string; memberId: string } | undefined> {
+    const { rows } = await this.db.platformQuery<{ tenant_id: string; member_id: string }>('select tenant_id, member_id from auth_pkg_author($1, $2)', [instanceId, hostId]);
+    const r = rows[0];
+    return r && { tenantId: r.tenant_id, memberId: r.member_id };
+  }
+  /** Every package of `name` in the author view, with its archive hash (`pkgsrc_author_versions`). */
+  async authorVersions(instanceId: string, hostId: string, name: string): Promise<{ tenantId: string; sha256: string; package: Record<string, unknown> }[]> {
+    const { rows } = await this.db.platformQuery<{ tenant_id: string; sha256: string; package: Record<string, unknown> }>('select tenant_id, sha256, package from pkgsrc_author_versions($1, $2, $3)', [instanceId, hostId, name]);
+    return rows.map((r) => ({ tenantId: r.tenant_id, sha256: r.sha256, package: r.package }));
+  }
+  async authorChunk(instanceId: string, hostId: string, sha256: string, seq: number): Promise<{ tenantId: string; data: Buffer } | undefined> {
+    const { rows } = await this.db.platformQuery<{ tenant_id: string; data: Buffer }>('select tenant_id, data from pkgsrc_author_chunk($1, $2, $3, $4)', [instanceId, hostId, sha256, seq]);
+    const r = rows[0];
+    return r && { tenantId: r.tenant_id, data: r.data };
+  }
 }
 
 // ── PersonalStore (spec 039 design 2, 3.6) ──────────────────────────────────────────────────────────────────────────
@@ -69,8 +85,11 @@ const HOST_ID = /^[a-z0-9][a-z0-9-]{2,62}$/;
 
 export class PgPersonalStore implements PersonalStore {
   private readonly db: Database;
-  constructor(db: Database) {
+  /** Spec 043 AC2: authoring quotas (AUTHORING_MEMBER_MAX; the tenant default when no per-tenant value exists). */
+  private readonly authoring: { memberMax: number; tenantMax: number };
+  constructor(db: Database, o: { authoringMemberMax?: number; authoringTenantMax?: number } = {}) {
     this.db = db;
+    this.authoring = { memberMax: o.authoringMemberMax ?? 1, tenantMax: o.authoringTenantMax ?? 2 };
   }
 
   /**
@@ -78,6 +97,7 @@ export class PgPersonalStore implements PersonalStore {
    * host pinned to the tenant, quota counts under the lock, then per candidate host an advisory lock and a recount.
    */
   async reserve(r: ReserveRequest): Promise<ReserveResult> {
+    if (r.instanceClass === 'authoring') return this.reserveAuthoring(r);
     const k = r.key;
     try {
       return await this.db.withTenant(k.tenantId, async (tx) => {
@@ -132,13 +152,66 @@ export class PgPersonalStore implements PersonalStore {
     }
   }
 
+  /**
+   * Spec 043 AC2: the authoring instance of (tenant, member, space) — one per key, reused with its retained data on its own
+   * host only (never migrated), under the authoring quotas (`authoring_instance_counts`; 429 `authoring-quota`), placed
+   * only on the given (non-production) hosts. Same locks and order as `reserve`.
+   */
+  private async reserveAuthoring(r: ReserveRequest): Promise<ReserveResult> {
+    const k = r.key;
+    try {
+      return await this.db.withTenant(k.tenantId, async (tx) => {
+        const t = (await tx.query<{ personal_idle_minutes: number; personal_disk_quota_mib: number | null }>('select personal_idle_minutes, personal_disk_quota_mib from tenants where id = $1 for no key update', [k.tenantId])).rows[0];
+        if (t === undefined) throw new DomainError('not-found', '租户不存在');
+        const settings: PersonalSettings = { tenantMax: this.authoring.tenantMax, memberMax: this.authoring.memberMax, idleMinutes: t.personal_idle_minutes, diskQuotaMiB: t.personal_disk_quota_mib ?? r.diskQuotaDefaultMiB };
+        const columns = [r.routeKey, r.kernelVersion, r.dialect, r.compositionHash, r.domainOnly, r.executableContent, settings.diskQuotaMiB];
+        const candidate = (await tx.query<{ host_id: string }>(
+          `select i.host_id from kernel_instances i where i.instance_class = 'authoring' and i.member_id = $1 and i.space_id = $2 and i.status = 'stopped' and i.data_retained
+              and i.kernel_version = $3 and i.host_id = any($4::text[]) order by i.updated_at desc limit 1`, [k.memberId, k.spaceId, r.kernelVersion, [...r.versionHosts]])).rows[0];
+        if (candidate !== undefined) await tx.query("select pg_advisory_xact_lock(hashtext('personal-host:' || $1))", [candidate.host_id]);
+        const retained = candidate === undefined ? undefined : (await tx.query<{ id: string; host_id: string }>(
+          `select i.id, i.host_id from kernel_instances i where i.instance_class = 'authoring' and i.member_id = $1 and i.space_id = $2 and i.status = 'stopped' and i.data_retained
+              and i.host_id = $4 and i.kernel_version = $5 and exists (select 1 from runtime_host_pins p where p.host_id = i.host_id and p.tenant_id = $3)
+            order by i.updated_at desc limit 1 for update`, [k.memberId, k.spaceId, k.tenantId, candidate.host_id, r.kernelVersion])).rows[0];
+        const counts = (await tx.query<{ member_running: number; tenant_running: number }>('select member_running, tenant_running from authoring_instance_counts($1)', [k.memberId])).rows[0]!;
+        if (counts.member_running >= settings.memberMax || counts.tenant_running >= settings.tenantMax) throw new DomainError('rate-limited', '创作实例名额已用完，请关闭其他创作会话后再试', { publicCode: 'authoring-quota' });
+        if (retained !== undefined) {
+          await tx.query(
+            `update kernel_instances set status = 'starting', route_key = $2, kernel_version = $3, dialect = $4, composition_hash = $5, domain_only = $6, executable_content = $7,
+               data_quota_mib = $8, pending_composition = false, active_sessions = 0, started_at = now(), updated_at = now() where id = $1`, [retained.id, ...columns]);
+          return { kind: 'reserved', instanceId: retained.id, hostId: retained.host_id, reused: true, quotaMiB: settings.diskQuotaMiB, settings };
+        }
+        const overview = new Map((await tx.query<{ host_id: string; pinned_tenant: string | null }>('select host_id, pinned_tenant from personal_capacity_overview()')).rows.map((o) => [o.host_id, o]));
+        for (const h of r.hosts) {
+          if (r.exclude.has(h.hostId) || !HOST_ID.test(h.hostId)) continue;
+          await tx.query("select pg_advisory_xact_lock(hashtext('personal-host:' || $1))", [h.hostId]);
+          const o = overview.get(h.hostId);
+          if (o?.pinned_tenant !== k.tenantId) return { kind: 'needs-pin', hostId: h.hostId, recycle: o?.pinned_tenant !== undefined && o.pinned_tenant !== null };
+          const running = (await tx.query<{ n: number }>(`select count(*)::integer n from kernel_instances where host_id = $1 and instance_class in ('personal', 'authoring') and status in ${LIVE}`, [h.hostId])).rows[0]!.n;
+          if (running >= h.capacity) continue;
+          const id = `pa-${randomUUID()}`;
+          await tx.query(
+            `insert into kernel_instances (id, tenant_id, host, status, instance_class, host_id, member_id, space_id, purpose, route_key, kernel_version, dialect, composition_hash, domain_only, executable_content, data_quota_mib, capability_policy)
+             values ($1, $2, $3, 'starting', 'authoring', $3, $4, $5, null, $6, $7, $8, $9, $10, $11, $12, 'authoring')`,
+            [id, k.tenantId, h.hostId, k.memberId, k.spaceId, ...columns],
+          );
+          return { kind: 'reserved', instanceId: id, hostId: h.hostId, reused: false, quotaMiB: settings.diskQuotaMiB, settings };
+        }
+        throw personalCapacity();
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') throw new PersonalHostError('conflict', 'authoring key taken');
+      throw error;
+    }
+  }
+
   async overview(): Promise<{ hostId: string; pinnedTenant: string | null; supervisorInstance: string | null; running: number; retained: number }[]> {
     const { rows } = await this.db.withPlatform((tx) => tx.query<{ host_id: string; pinned_tenant: string | null; supervisor_instance: string | null; running: number; retained: number }>('select * from personal_capacity_overview()'));
     return rows.map((o) => ({ hostId: o.host_id, pinnedTenant: o.pinned_tenant, supervisorInstance: o.supervisor_instance, running: o.running, retained: o.retained }));
   }
 
-  async registerPin(hostId: string, tenantId: string, publicKeyPem: string, keyId: string, supervisorInstance: string): Promise<void> {
-    await this.db.withTenant(tenantId, (tx) => tx.query("select runtime_host_pin($1, $2, 'personal', $3, $4, $5)", [hostId, tenantId, publicKeyPem, keyId, supervisorInstance]));
+  async registerPin(hostId: string, tenantId: string, publicKeyPem: string, keyId: string, supervisorInstance: string, hostClass: 'personal' | 'personal-nonprod' = 'personal'): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('select runtime_host_pin($1, $2, $3, $4, $5, $6)', [hostId, tenantId, hostClass, publicKeyPem, keyId, supervisorInstance]));
   }
 
   async release(hostId: string, expectedTenant: string | null, expectedSupervisor: string | null): Promise<number> {
@@ -150,7 +223,7 @@ export class PgPersonalStore implements PersonalStore {
   }
 
   async markStopped(tenantId: string, instanceId: string, dataRetained: boolean): Promise<void> {
-    await this.db.withTenant(tenantId, (tx) => tx.query("update kernel_instances set status = 'stopped', data_retained = $2, active_sessions = 0, updated_at = now() where id = $1 and instance_class = 'personal'", [instanceId, dataRetained]));
+    await this.db.withTenant(tenantId, (tx) => tx.query("update kernel_instances set status = 'stopped', data_retained = $2, active_sessions = 0, updated_at = now() where id = $1 and instance_class in ('personal', 'authoring')", [instanceId, dataRetained]));
   }
 
   async setPendingComposition(tenantId: string, instanceId: string, pending: boolean): Promise<void> {
@@ -166,19 +239,19 @@ export class PgPersonalStore implements PersonalStore {
       `select t.personal_idle_minutes idle, i.last_turn_ended_at last, i.started_at started,
               exists (select 1 from sessions s where s.tenant_id = i.tenant_id and s.instance_id = i.id and s.turn_id is not null
                 and s.turn_started_at > now() - interval '30 minutes') turn
-         from kernel_instances i join tenants t on t.id = i.tenant_id where i.id = $1 and i.instance_class = 'personal' for update of i`, [instanceId]))).rows[0];
+         from kernel_instances i join tenants t on t.id = i.tenant_id where i.id = $1 and i.instance_class in ('personal', 'authoring') for update of i`, [instanceId]))).rows[0];
     return r && { idleMinutes: r.idle, lastTurnEndedAt: r.last, startedAt: r.started, anyTurnActive: r.turn };
   }
 
   async retainedOnHost(tenantId: string, hostId: string): Promise<{ id: string; updatedAt: Date }[]> {
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ id: string; updated_at: Date }>("select id, updated_at from kernel_instances where host_id = $1 and instance_class = 'personal' and status = 'stopped' and data_retained order by updated_at", [hostId]));
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ id: string; updated_at: Date }>("select id, updated_at from kernel_instances where host_id = $1 and instance_class in ('personal', 'authoring') and status = 'stopped' and data_retained order by updated_at", [hostId]));
     return rows.map((x) => ({ id: x.id, updatedAt: x.updated_at }));
   }
 
   /** LRU eviction: the data is gone, the instance's sessions are interrupted; audited in the same transaction. */
   async evicted(tenantId: string, instanceId: string): Promise<void> {
     await this.db.withTenant(tenantId, async (tx) => {
-      const r = (await tx.query<{ host_id: string; purpose: string }>("update kernel_instances set data_retained = false, updated_at = now() where id = $1 and instance_class = 'personal' returning host_id, purpose", [instanceId])).rows[0];
+      const r = (await tx.query<{ host_id: string; purpose: string }>("update kernel_instances set data_retained = false, updated_at = now() where id = $1 and instance_class in ('personal', 'authoring') returning host_id, purpose", [instanceId])).rows[0];
       await tx.query("update sessions set status = 'interrupted', turn_id = null, turn_started_at = null, updated_at = now() where instance_id = $1 and status in ('starting', 'active')", [instanceId]);
       await tx.query("insert into audit_events (tenant_id, type, actor, target, payload) values ($1, 'instance.data-evicted', 'system', $2, $3)", [tenantId, instanceId, JSON.stringify({ instanceId, class: 'personal', hostId: r?.host_id ?? null, purpose: r?.purpose ?? null, by: 'system' })]);
     });
@@ -210,18 +283,44 @@ export class PgPersonalStore implements PersonalStore {
 
   /** Personal instances of a tenant that run or keep data (admin and member views). */
   async list(tenantId: string, memberId?: string): Promise<PersonalInstanceRow[]> {
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ id: string; member_id: string; space_id: string; purpose: string; composition_hash: Buffer; pending_composition: boolean; domain_only: boolean; host_id: string; data_retained: boolean; status: string; active_sessions: number; started_at: Date; kernel_version: string; capability_policy: string; profile_generation: number | null }>(
-      `select id, member_id, space_id, purpose, composition_hash, pending_composition, domain_only, host_id, data_retained, status, active_sessions, started_at, kernel_version, capability_policy, profile_generation
-         from kernel_instances where instance_class = 'personal' and (status in ${LIVE} or data_retained) and ($1::uuid is null or member_id = $1) order by started_at desc limit 200`, [memberId ?? null]));
-    return rows.map((x) => ({ id: x.id, memberId: x.member_id, spaceId: x.space_id, purpose: x.purpose, compositionHash: x.composition_hash.toString('hex').slice(0, 12), pendingComposition: x.pending_composition, domainOnly: x.domain_only, hostId: x.host_id, dataRetained: x.data_retained, status: x.status, activeSessions: x.active_sessions, startedAt: x.started_at, kernelVersion: x.kernel_version, capabilityPolicy: x.capability_policy, profileGeneration: x.profile_generation }));
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ id: string; member_id: string; space_id: string; purpose: string; composition_hash: Buffer; pending_composition: boolean; domain_only: boolean; host_id: string; data_retained: boolean; status: string; active_sessions: number; started_at: Date; kernel_version: string; capability_policy: string; profile_generation: number | null; instance_class: string }>(
+      `select id, member_id, space_id, purpose, composition_hash, pending_composition, domain_only, host_id, data_retained, status, active_sessions, started_at, kernel_version, capability_policy, profile_generation, instance_class
+         from kernel_instances where instance_class in ('personal', 'authoring') and (status in ${LIVE} or data_retained) and ($1::uuid is null or member_id = $1) order by started_at desc limit 200`, [memberId ?? null]));
+    return rows.map((x) => ({ id: x.id, memberId: x.member_id, spaceId: x.space_id, purpose: x.purpose, compositionHash: x.composition_hash.toString('hex').slice(0, 12), pendingComposition: x.pending_composition, domainOnly: x.domain_only, hostId: x.host_id, dataRetained: x.data_retained, status: x.status, activeSessions: x.active_sessions, startedAt: x.started_at, kernelVersion: x.kernel_version, capabilityPolicy: x.capability_policy, profileGeneration: x.profile_generation, instanceClass: x.instance_class === 'authoring' ? 'authoring' : 'personal' }));
   }
 
   /** Retention (REQ-SES-009): a tenant's stopped personal instances without any session row left. */
-  async withoutSessions(tenantId: string, limit = 50): Promise<{ id: string; hostId: string }[]> {
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ id: string; host_id: string }>(
-      `select i.id, i.host_id from kernel_instances i where i.instance_class = 'personal' and i.status in ('stopped', 'failed') and i.data_retained
+  async withoutSessions(tenantId: string, limit = 50): Promise<{ id: string; hostId: string; instanceClass?: 'authoring'; memberId?: string }[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ id: string; host_id: string; instance_class: string; member_id: string }>(
+      `select i.id, i.host_id, i.instance_class, i.member_id from kernel_instances i where i.instance_class in ('personal', 'authoring') and i.status in ('stopped', 'failed') and i.data_retained
           and not exists (select 1 from sessions s where s.tenant_id = i.tenant_id and s.instance_id = i.id) limit $1`, [limit]));
-    return rows.map((x) => ({ id: x.id, hostId: x.host_id }));
+    return rows.map((x) => ({ id: x.id, hostId: x.host_id, ...(x.instance_class === 'authoring' ? { instanceClass: 'authoring' as const, memberId: x.member_id } : {}) }));
+  }
+
+  /**
+   * Spec 043 design 2.4 (security review L8): a tenant's authoring instances (live, or stopped with data retained) whose
+   * member is no longer an active member of the instance's active space in an active tenant. `reason` tells a tenant that
+   * is no longer active (`tenant-offboarded`) from a member who left (`member-removed`).
+   */
+  async orphanedAuthoring(tenantId: string): Promise<{ id: string; memberId: string; spaceId: string; reason: 'member-removed' | 'tenant-offboarded' }[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ id: string; member_id: string; space_id: string; tenant_active: boolean }>(
+      `select i.id, i.member_id, i.space_id, coalesce((select t.status = 'active' from tenants t where t.id = i.tenant_id), false) tenant_active
+         from kernel_instances i
+        where i.instance_class = 'authoring' and (i.status in ${LIVE} or i.data_retained)
+          and not exists (select 1 from space_members sm join members m on m.tenant_id = sm.tenant_id and m.id = sm.member_id
+                            join spaces sp on sp.tenant_id = sm.tenant_id and sp.id = sm.space_id
+                            join tenants t on t.id = sm.tenant_id
+                           where sm.space_id = i.space_id and sm.member_id = i.member_id and m.status = 'active' and sp.status = 'active' and t.status = 'active')
+        limit 500`, []));
+    return rows.map((r) => ({ id: r.id, memberId: r.member_id, spaceId: r.space_id, reason: r.tenant_active ? 'member-removed' : 'tenant-offboarded' }));
+  }
+
+  /** Spec 043: a tenant's authoring instances (live or retaining data), optionally of one member and / or space. */
+  async authoringInstances(tenantId: string, o: { memberId?: string; spaceId?: string } = {}): Promise<{ id: string; memberId: string; spaceId: string; hostId: string; live: boolean }[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ id: string; member_id: string; space_id: string; host_id: string; live: boolean }>(
+      `select id, member_id, space_id, host_id, status in ${LIVE} live from kernel_instances
+        where instance_class = 'authoring' and (status in ${LIVE} or data_retained) and ($1::uuid is null or member_id = $1) and ($2::uuid is null or space_id = $2) limit 500`, [o.memberId ?? null, o.spaceId ?? null]));
+    return rows.map((r) => ({ id: r.id, memberId: r.member_id, spaceId: r.space_id, hostId: r.host_id, live: r.live }));
   }
 
   /**
@@ -229,7 +328,7 @@ export class PgPersonalStore implements PersonalStore {
    * has no delete on kernel_instances, and a stopped row without data blocks nothing.
    */
   async remove(tenantId: string, instanceId: string): Promise<void> {
-    await this.db.withTenant(tenantId, (tx) => tx.query("update kernel_instances set data_retained = false, updated_at = now() where id = $1 and instance_class = 'personal' and status in ('stopped', 'failed')", [instanceId]));
+    await this.db.withTenant(tenantId, (tx) => tx.query("update kernel_instances set data_retained = false, updated_at = now() where id = $1 and instance_class in ('personal', 'authoring') and status in ('stopped', 'failed')", [instanceId]));
   }
 }
 
@@ -249,6 +348,8 @@ export interface PersonalInstanceRow {
   kernelVersion: string;
   /** Spec 040 */
   capabilityPolicy?: string;
+  /** Spec 043: `authoring` for an authoring instance (on a non-production personal host). */
+  instanceClass?: 'personal' | 'authoring';
   profileGeneration?: number | null;
 }
 
@@ -265,7 +366,7 @@ export class PgTurnMarkers {
   async end(tenantId: string, sessionId: string, instanceId: string): Promise<void> {
     await this.db.withTenant(tenantId, async (tx) => {
       await tx.query('update sessions set turn_id = null, turn_started_at = null where id = $1', [sessionId]);
-      await tx.query("update kernel_instances set last_turn_ended_at = now() where id = $1 and instance_class = 'personal'", [instanceId]);
+      await tx.query("update kernel_instances set last_turn_ended_at = now() where id = $1 and instance_class in ('personal', 'authoring')", [instanceId]);
     });
   }
   async clearAll(): Promise<number> {
@@ -280,6 +381,7 @@ export class PgTurnMarkers {
 // ── Profile preparation records (spec 040 design 3.4, migration 0024) ────────────────────────────────────────────────
 
 interface PrepRow {
+  review_tainted?: boolean;
   id: string;
   tenant_id: string;
   instance_id: string;
@@ -303,6 +405,7 @@ const prepOf = (r: PrepRow): PreparationRecord => ({
   id: r.id, tenantId: r.tenant_id, instanceId: r.instance_id, generation: r.generation, attempt: r.attempt, kernelVersion: r.kernel_version, capabilityPolicy: r.capability_policy,
   compositionHash: r.composition_hash, plugins: r.plugins, outcome: r.outcome, failureCode: r.failure_code, rebuilt: r.rebuilt, rebuildReason: r.rebuild_reason, quarantine: r.quarantine,
   memberDisabledRows: r.member_disabled_rows ?? [],
+  reviewTainted: r.review_tainted === true,
   startedAt: r.started_at, finishedAt: r.finished_at, durationMs: r.duration_ms,
 });
 
@@ -314,9 +417,9 @@ export class PgPreparationStore implements PreparationStore {
   async insert(r: Parameters<PreparationStore['insert']>[0]): Promise<void> {
     await this.db.withTenant(r.tenantId, (tx) =>
       tx.query(
-        `insert into profile_preparations (id, tenant_id, instance_id, generation, attempt, kernel_version, capability_policy, composition_hash, plugins, rebuilt, rebuild_reason, started_at, member_disabled_rows)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-        [r.id, r.tenantId, r.instanceId, r.generation, r.attempt, r.kernelVersion, r.capabilityPolicy, r.compositionHash, JSON.stringify(r.plugins), r.rebuilt, r.rebuildReason, r.startedAt, r.memberDisabledRows ?? []],
+        `insert into profile_preparations (id, tenant_id, instance_id, generation, attempt, kernel_version, capability_policy, composition_hash, plugins, rebuilt, rebuild_reason, started_at, member_disabled_rows, review_tainted)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+        [r.id, r.tenantId, r.instanceId, r.generation, r.attempt, r.kernelVersion, r.capabilityPolicy, r.compositionHash, JSON.stringify(r.plugins), r.rebuilt, r.rebuildReason, r.startedAt, r.memberDisabledRows ?? [], r.reviewTainted === true],
       ),
     );
   }

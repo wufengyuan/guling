@@ -2,7 +2,9 @@
 // and freezes the request; here: automatic rules (user experience, not a security boundary), the to-do card
 // (`approvals.kind = 'kernel-permission'`, reported by the instance), a blocking wait bounded by the timeout and the
 // turn's remaining time, conditional updates racing decision / expiry / abort, and audit — any audit failure rejects.
-import type { KernelPermissionRequest } from '@guling/kernel-port';
+import { createHash, randomUUID } from 'node:crypto';
+import type { InstallTarget, KernelPermissionRequest } from '@guling/kernel-port';
+import { resolveWorkspacePath } from './authoring/paths.ts';
 import type { ApprovalRecord, ApprovalStore } from './approvals.ts';
 import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import type { Clock } from './clock.ts';
@@ -11,7 +13,19 @@ import { DomainError } from './errors.ts';
 import type { InstanceClass } from './personal-instances.ts';
 
 export type PermissionDecision = 'allow-once' | 'reject';
-export type PermissionRuleResult = { decision: 'ask' } | { decision: 'reject'; rule: 'not-personal' | 'plugin-manager' | 'unparseable' };
+/** Spec 043 AC6: the closed, neutral reasons a plugin-manager request in an authoring instance is not a trial request. */
+export type TrialRefusal = 'not-local-dir' | 'outside-workspace' | 'path-invalid' | 'unparseable';
+export type PermissionRuleResult =
+  | { decision: 'ask' }
+  | { decision: 'reject'; rule: 'not-personal' | 'plugin-manager' | 'unparseable' | `plugin-manager-${TrialRefusal}` }
+  /** Answered "reject" to the kernel; the workspace directory is offered to the member as a "试用" card instead. */
+  | { decision: 'reject'; rule: 'plugin-manager-trial'; trialPath: string };
+
+export interface PermissionTools {
+  pluginManager: readonly string[];
+  /** The dialect's install-target parser (present only with the authoring capability). */
+  parseInstallTarget?(input: unknown): InstallTarget;
+}
 
 /** Bidi controls, C0 / C1 controls and zero-width characters are removed from what the card shows (security review L3). */
 // eslint-disable-next-line no-control-regex -- the control characters are what this removes
@@ -20,10 +34,22 @@ const FIELD_MAX = 400;
 const TOTAL_MAX = 2000;
 export const TRUNCATED = '（已截断）';
 
-/** Automatic rules before the member (design 3.5). 9.5 adds the authoring branch. */
-export function permissionRule(instanceClass: InstanceClass, request: Pick<KernelPermissionRequest, 'toolName' | 'input'>, tools: { pluginManager: readonly string[] }): PermissionRuleResult {
-  if (instanceClass !== 'personal') return { decision: 'reject', rule: 'not-personal' };
-  if (tools.pluginManager.includes(request.toolName)) return { decision: 'reject', rule: 'plugin-manager' };
+/**
+ * Automatic rules before the member (design 3.5; spec 043 design 2.3). Personal instances: the plugin manager is always
+ * refused. Authoring instances: ANY plugin-manager request is answered "reject" to the kernel; an install of a directory
+ * inside the workspace (absolute path, normalised, valid segments) additionally becomes a trial request (a card), anything
+ * else is refused with a neutral reason. Other tools are asked as in a personal instance.
+ */
+export function permissionRule(instanceClass: InstanceClass, request: Pick<KernelPermissionRequest, 'toolName' | 'input'>, tools: PermissionTools, ctx: { workspaceRoot?: string } = {}): PermissionRuleResult {
+  if (instanceClass !== 'personal' && instanceClass !== 'authoring') return { decision: 'reject', rule: 'not-personal' };
+  if (tools.pluginManager.includes(request.toolName)) {
+    if (instanceClass === 'personal') return { decision: 'reject', rule: 'plugin-manager' };
+    const target = tools.parseInstallTarget?.(request.input) ?? { kind: 'other', reason: 'unparseable' };
+    if (target.kind === 'other') return { decision: 'reject', rule: `plugin-manager-${target.reason}` };
+    if (ctx.workspaceRoot === undefined) return { decision: 'reject', rule: 'plugin-manager-outside-workspace' };
+    const resolved = resolveWorkspacePath(target.base, target.path, ctx.workspaceRoot);
+    return resolved.ok ? { decision: 'reject', rule: 'plugin-manager-trial', trialPath: resolved.path } : { decision: 'reject', rule: `plugin-manager-${resolved.reason}` };
+  }
   if (request.toolName === '' || request.input === null || typeof request.input !== 'object' || Array.isArray(request.input) || summarize(request.input) === undefined) return { decision: 'reject', rule: 'unparseable' };
   return { decision: 'ask' };
 }
@@ -55,7 +81,21 @@ export interface PermissionTarget {
   instanceClass: InstanceClass;
   /** Remaining turn time; the deadline is min(now + timeout, this). */
   turnDeadline?: Date;
+  /** Spec 043: an authoring instance's workspace root as the instance sees it (install targets are resolved against it). */
+  workspaceRoot?: string;
 }
+
+/** Spec 043 AC6: a trial request frozen when the card was shown (10 minutes, ≤ 16 per session). */
+interface TrialRequest {
+  tenantId: string;
+  sessionId: string;
+  path: string;
+  expiresAt: number;
+}
+/** Shown instead of an instance-reported path with a sensitive-data hit. */
+export const TRIAL_PATH_PLACEHOLDER = '<redacted-path>';
+export const TRIAL_REQUEST_TTL_MS = 10 * 60_000;
+export const TRIAL_REQUESTS_PER_SESSION = 16;
 
 interface Waiter {
   tenantId: string;
@@ -63,6 +103,7 @@ interface Waiter {
 }
 
 export class KernelPermissionService {
+  private readonly sensitive: (text: string) => boolean;
   private readonly store: ApprovalStore;
   private readonly audit: AuditSink;
   private readonly tx: Transactor;
@@ -73,6 +114,7 @@ export class KernelPermissionService {
   private readonly log: (e: Record<string, unknown>) => void;
   private readonly waiters = new Map<string, Waiter>();
   private readonly overdueSource: { overdue(limit: number): Promise<{ tenantId: string; id: string }[]> } | undefined;
+  private readonly trials = new Map<string, TrialRequest>();
 
   constructor(deps: {
     store: ApprovalStore;
@@ -86,8 +128,11 @@ export class KernelPermissionService {
     overdueSource?: { overdue(limit: number): Promise<{ tenantId: string; id: string }[]> };
     /** Session event log append (`permission.requested`, `permission.decided`). */
     appendEvent: (tenantId: string, sessionId: string, type: string, payload: Record<string, unknown>) => Promise<unknown>;
+    /** Sensitive-data detection for instance-reported text shown in the session (spec 043 security review L5; absent: everything is a hit). */
+    sensitive?: (text: string) => boolean;
     log?: (e: Record<string, unknown>) => void;
   }) {
+    this.sensitive = deps.sensitive ?? (() => true);
     const t = deps.timeoutSeconds ?? 600;
     if (!Number.isInteger(t) || t < 60 || t > 3600) throw new Error('APPROVAL_TIMEOUT_KERNEL_PERMISSION_S must be 60–3600');
     this.store = deps.store;
@@ -102,9 +147,13 @@ export class KernelPermissionService {
   }
 
   /** The driver's permission handler for one personal-instance session. Never throws: anything unexpected rejects. */
-  async handle(target: PermissionTarget, request: KernelPermissionRequest, tools: { pluginManager: readonly string[] }, signal: AbortSignal): Promise<PermissionDecision> {
+  async handle(target: PermissionTarget, request: KernelPermissionRequest, tools: PermissionTools, signal: AbortSignal): Promise<PermissionDecision> {
     const base = { sessionId: target.sessionId, toolName: request.toolName, inputSha256: request.inputSha256 };
-    const rule = permissionRule(target.instanceClass, request, tools);
+    const rule = permissionRule(target.instanceClass, request, tools, target.workspaceRoot === undefined ? {} : { workspaceRoot: target.workspaceRoot });
+    if (rule.decision === 'reject' && rule.rule === 'plugin-manager-trial') {
+      await this.offerTrial(target, base, rule.trialPath);
+      return 'reject';
+    }
     if (rule.decision === 'reject') {
       await this.recordDecided(target.tenantId, 'system', { ...base, result: 'reject', by: `rule:${rule.rule}` }).catch(() => undefined);
       await this.append(target.tenantId, target.sessionId, 'permission.decided', { result: 'reject', by: `rule:${rule.rule}` }).catch(() => undefined);
@@ -149,6 +198,53 @@ export class KernelPermissionService {
     });
     await this.append(target.tenantId, target.sessionId, 'permission.decided', { approvalId: approval.id, result: decision, by: decision === 'allow-once' ? 'member' : 'member-or-timeout' }).catch(() => undefined);
     return decision;
+  }
+
+  /**
+   * Spec 043 AC6: the kernel already gets "reject"; the trial request is frozen in memory (10 minutes, ≤ 16 per session), its
+   * grant and the decision audited together (the path only as SHA-256), then the "试用" card goes to the session. An audit
+   * failure shows no card (a grant without audit never takes effect).
+   */
+  private async offerTrial(target: PermissionTarget, base: Record<string, unknown>, path: string): Promise<void> {
+    const now = this.clock.now().getTime();
+    for (const [id, t] of this.trials) if (t.expiresAt <= now) this.trials.delete(id);
+    const open = [...this.trials.values()].filter((t) => t.sessionId === target.sessionId).length;
+    const requestId = randomUUID();
+    const pathSha256 = createHash('sha256').update(path).digest('hex');
+    try {
+      if (open >= TRIAL_REQUESTS_PER_SESSION) throw new DomainError('rate-limited', 'too many trial requests');
+      await this.tx.inTenant(target.tenantId, async () => {
+        await this.recordDecided(target.tenantId, 'system', { ...base, result: 'reject', by: 'rule:plugin-manager-trial' });
+        await this.audit.record({ type: 'authoring.trial-requested', tenantId: target.tenantId, actor: 'system', target: target.sessionId, after: { sessionId: target.sessionId, requestId, pathSha256 } });
+      });
+    } catch (error) {
+      this.log({ level: 'warn', event: 'authoring.trial-request-refused', tenantId: target.tenantId, sessionId: target.sessionId, error: String(error) });
+      await this.append(target.tenantId, target.sessionId, 'permission.decided', { result: 'reject', by: 'rule:plugin-manager-trial' }).catch(() => undefined);
+      return;
+    }
+    const expiresAt = now + TRIAL_REQUEST_TTL_MS;
+    this.trials.set(requestId, { tenantId: target.tenantId, sessionId: target.sessionId, path, expiresAt });
+    await this.append(target.tenantId, target.sessionId, 'permission.decided', { result: 'reject', by: 'rule:plugin-manager-trial' }).catch(() => undefined);
+    // Security review L5: the instance-reported path is checked before it is stored in the event log; a hit is shown as
+    // a placeholder (the card's trial then fails; the author can enter the path in the drafts panel).
+    let shown = path;
+    try {
+      if (this.sensitive(path)) shown = TRIAL_PATH_PLACEHOLDER;
+    } catch {
+      shown = TRIAL_PATH_PLACEHOLDER;
+    }
+    await this.append(target.tenantId, target.sessionId, 'authoring.trial-requested', { requestId, path: shown, reportedBy: 'instance', expiresAt: new Date(expiresAt).toISOString() }).catch(() => undefined);
+  }
+
+  /**
+   * Spec 043 AC6: a trial request may be used once, only by its own session, before it expires, and only for the path frozen
+   * when the card was shown. Returns false otherwise (the caller answers 409 `trial-request-invalid`).
+   */
+  consumeTrialRequest(tenantId: string, sessionId: string, requestId: string, path: string): boolean {
+    const t = this.trials.get(requestId);
+    if (t === undefined || t.tenantId !== tenantId || t.sessionId !== sessionId || t.path !== path || t.expiresAt <= this.clock.now().getTime()) return false;
+    this.trials.delete(requestId);
+    return true;
   }
 
   /** Timeout or abort: the same conditional update as a decision; whichever lands first wins. */

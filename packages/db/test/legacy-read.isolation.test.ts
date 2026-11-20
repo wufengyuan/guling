@@ -27,6 +27,8 @@ beforeAll(async () => {
   await x.owner.withOwner((tx) => tx.query('alter table approvals add column kernel_tool_call_id text, add column kernel_input_sha256 bytea'));
   // … and the instance class the spec 042 session read joins (the column of 0023, whose other parts need 0020).
   await x.owner.withOwner((tx) => tx.query("alter table kernel_instances add column instance_class text not null default 'space'"));
+  // … and the spec 043 session kind the session read selects (the column of 0027, which as a whole needs 0026).
+  await x.owner.withOwner((tx) => tx.query("alter table sessions add column session_kind text not null default 'standard'"));
   app = x.as('guling_app');
   cc = new ColumnCrypto(keyringFor(app), app);
   A = await seedTenant(x.owner, 'legacy');

@@ -23,9 +23,29 @@ export interface SpaceConfig {
   localTools: boolean;
   /** Spec 041 AC14 (REQ-TEN-004, default on): off makes members' own plugin installs ineffective in this space. */
   allowMemberPluginInstalls: boolean;
+  /**
+   * Spec 043 AC4: tools an authoring session may use besides Guling's non-data tools, bound to (entry, tool); ≤ 64 items.
+   * The data plane re-judges every item against the tool's current declaration on every list and call.
+   */
+  authoringToolAllowlist: { entryId: string; tool: string }[];
 }
 
-export const DEFAULT_SPACE_CONFIG: SpaceConfig = { modelRoute: {}, toolAllowlist: {}, defaultScope: 'own', defaultPurpose: 'clinical', breakGlassMaxMinutes: 0, grantRequestsAllowed: false, localTools: true, allowMemberPluginInstalls: true };
+export const DEFAULT_SPACE_CONFIG: SpaceConfig = { modelRoute: {}, toolAllowlist: {}, defaultScope: 'own', defaultPurpose: 'clinical', breakGlassMaxMinutes: 0, grantRequestsAllowed: false, localTools: true, allowMemberPluginInstalls: true, authoringToolAllowlist: [] };
+
+const ALLOW_PART = /^[A-Za-z0-9][A-Za-z0-9._@/-]{0,127}$/;
+const bad = () => new DomainError('invalid', '创作会话工具允许清单无效', { publicCode: 'authoring-tool-invalid' });
+/** Spec 043: the authoring allow list of a config (structure only; anything malformed is refused on save). */
+function authoringAllowlistOf(v: unknown): SpaceConfig['authoringToolAllowlist'] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || v.length > 64) throw bad();
+  const out: SpaceConfig['authoringToolAllowlist'] = [];
+  for (const x of v) {
+    const e = x as { entryId?: unknown; tool?: unknown };
+    if (typeof x !== 'object' || x === null || Object.keys(x).some((k) => k !== 'entryId' && k !== 'tool') || typeof e.entryId !== 'string' || typeof e.tool !== 'string' || !ALLOW_PART.test(e.entryId) || !ALLOW_PART.test(e.tool)) throw bad();
+    if (!out.some((o) => o.entryId === e.entryId && o.tool === e.tool)) out.push({ entryId: e.entryId, tool: e.tool });
+  }
+  return out;
+}
 
 /** Spec 041: members' own installs are allowed unless explicitly switched off. */
 export const memberInstallsOf = (raw: Record<string, unknown>): boolean => raw.allowMemberPluginInstalls !== false;
@@ -175,6 +195,7 @@ function normaliseConfig(raw: Record<string, unknown>): SpaceConfig {
     grantRequestsAllowed: c.grantRequestsAllowed === true,
     localTools: localToolsOf(c),
     allowMemberPluginInstalls: memberInstallsOf(c),
+    authoringToolAllowlist: authoringAllowlistOf(c.authoringToolAllowlist),
   };
 }
 

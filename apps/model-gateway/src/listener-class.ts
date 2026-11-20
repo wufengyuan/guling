@@ -5,7 +5,7 @@
 import { GatewayError, type GatewayAuth } from '@guling/core';
 import type { Database } from '@guling/db';
 
-export type ListenerClass = 'production' | 'nonprod' | 'personal';
+export type ListenerClass = 'production' | 'nonprod' | 'personal' | 'authoring';
 
 /** `kernel_instances.trial` of a live instance; undefined when unknown (refused). */
 export interface InstanceClassSource {
@@ -58,8 +58,10 @@ export class ListenerGuard {
   /** After `authorize`: refuses (401, alert) unless the instance class equals the listener class. */
   async check(auth: GatewayAuth): Promise<ListenerClass> {
     // Spec 039: a personal instance's credential is valid only on the personal listener, and nothing else is valid there.
-    const trial = auth.instanceClass === 'personal' ? undefined : await this.trialOf(auth.instanceId);
-    const instanceClass: ListenerClass | undefined = auth.instanceClass === 'personal' ? 'personal' : trial === undefined ? undefined : trial ? 'nonprod' : 'production';
+    // Spec 043 AC2: an authoring instance's credential only on the authoring listener (kernel-pn1), and the reverse.
+    const own = auth.instanceClass === 'personal' || auth.instanceClass === 'authoring';
+    const trial = own ? undefined : await this.trialOf(auth.instanceId);
+    const instanceClass: ListenerClass | undefined = own ? (auth.instanceClass as 'personal' | 'authoring') : trial === undefined ? undefined : trial ? 'nonprod' : 'production';
     if (instanceClass !== this.listener) {
       this.log({ level: 'alert', event: 'model.listener-mismatch', tenantId: auth.tenantId, instanceId: auth.instanceId, listener: this.listener, instanceClass: instanceClass ?? 'unknown' });
       throw new GatewayError(401, 'invalid_credential', '模型凭据无效');
@@ -69,7 +71,9 @@ export class ListenerGuard {
 
   /** Check plus, for nonprod instances, one of at most 8 concurrent slots; call the returned function when done. */
   async admit(auth: GatewayAuth): Promise<() => void> {
-    if ((await this.check(auth)) !== 'nonprod') return () => undefined;
+    // Spec 043 design 5: the non-production per-instance concurrency cap applies to authoring instances too.
+    const cls = await this.check(auth);
+    if (cls !== 'nonprod' && cls !== 'authoring') return () => undefined;
     const n = this.inflight.get(auth.instanceId) ?? 0;
     if (n >= this.maxInflight) {
       this.log({ level: 'warn', event: 'model.instance-busy', tenantId: auth.tenantId, instanceId: auth.instanceId });

@@ -14,7 +14,9 @@ describe.each(DIALECTS.map((d) => [d.id, d] as const))('%s 个人能力集', (_i
   it('REQ-KER-010 能力表声明个人组合、profile 准备、逐项只读与权限转交', () => {
     expect(dialect.capabilities).toMatchObject({ personalComposition: true, profilePreparation: 'dsh-plugin-cli', externalProfileDir: 'per-entry', permissionForwarding: true, externalPermissionRequests: true });
     const a = new DshAdapter({ version });
-    expect(a.permissionTools).toEqual({ pluginManager: ['plugin_manager'] });
+    expect(a.permissionTools.pluginManager).toEqual(['plugin_manager']);
+    // Spec 043: the install-target parser exists exactly when the authoring capability does.
+    expect(typeof a.permissionTools.parseInstallTarget === 'function').toBe(dialect.capabilities.authoringComposition);
     expect(a.profilePreparation).toBeDefined();
   });
 

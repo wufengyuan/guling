@@ -10,7 +10,7 @@ import { systemClock } from './clock.ts';
 import { DomainError } from './errors.ts';
 import type { SupervisorClient } from './supervisor.ts';
 import {
-  chooseHosts, compositionHash, evictionCandidate, isIdle, PersonalHostError, personalRouteKey,
+  authoringRouteKey, chooseHosts, compositionHash, evictionCandidate, isIdle, PersonalHostError, personalRouteKey,
   type ExecutableContentSource, type InstanceClass, type InstructionFile, type PersonalHosts, type PersonalHostState, type PersonalKey, type PersonalLaunchSpec, type PersonalStore,
 } from './personal-instances.ts';
 
@@ -41,20 +41,25 @@ export interface InstanceRecord {
 }
 
 /** Routing dimension (ADR-0043): '' = space instances, 'trial' = the trial pool, 'personal' = personal instances (spec 039). */
-export type InstancePool = '' | 'trial' | 'personal';
+export type InstancePool = '' | 'trial' | 'personal' | 'authoring';
 
 /** Runtime host class (ADR-0043 "非生产运行时宿主"): trial instances run only on non-production hosts; personal instances only on personal hosts. */
-export type HostClass = 'production' | 'nonprod' | 'personal';
+export type HostClass = 'production' | 'nonprod' | 'personal' | 'personal-nonprod';
 
 /** `trial` → nonprod; `personal` → personal; `''` and `release:<id>` → production; anything else is refused (never a silent default). */
 export function hostClassOf(pool: string): HostClass {
   if (pool === 'trial') return 'nonprod';
   if (pool === 'personal') return 'personal';
+  // Spec 043 AC2: authoring instances only on non-production personal hosts; no fallback to any other class.
+  if (pool === 'authoring') return 'personal-nonprod';
   if (pool === '' || /^release:[0-9a-z-]{1,64}$/.test(pool)) return 'production';
   throw new DomainError('invalid', '实例池无效');
 }
 
-const classOfRecord = (r: Pick<InstanceRecord, 'trial' | 'instanceClass'>): HostClass => (r.instanceClass === 'personal' ? 'personal' : r.trial === true ? 'nonprod' : 'production');
+/** Spec 043: personal and authoring instances share the personal pool machinery (sandbox hosts, preparation). */
+const personalLike = (c: InstanceClass | undefined): boolean => c === 'personal' || c === 'authoring';
+export const authoringUnavailable = () => new DomainError('unavailable', '对话内创作暂不可用，请稍后再试', { publicCode: 'authoring-unavailable' });
+const classOfRecord = (r: Pick<InstanceRecord, 'trial' | 'instanceClass'>): HostClass => (r.instanceClass === 'authoring' ? 'personal-nonprod' : r.instanceClass === 'personal' ? 'personal' : r.trial === true ? 'nonprod' : 'production');
 const trialUnavailable = () => new DomainError('unavailable', '试跑实例暂不可用，请稍后再试', { publicCode: 'trial-unavailable' });
 export const personalUnavailable = () => new DomainError('unavailable', '个人实例暂不可用，请稍后再试', { publicCode: 'personal-unavailable' });
 export const personalCapacity = () => new DomainError('rate-limited', '个人实例宿主容量不足，请稍后再试', { publicCode: 'personal-capacity' });
@@ -179,6 +184,12 @@ export interface PersonalAcquire extends PersonalKey {
   files: InstructionFile[];
   /** Spec 040: composition policy (default baseline), the effective plugin set, local tools and the preset set. */
   capabilityPolicy?: CompositionPolicy;
+  /** Spec 043: `authoring` places the instance by (tenant, member, space) on a non-production personal host only. */
+  instanceClass?: 'personal' | 'authoring';
+  /** Spec 043 AC9: database facts for the draft rebuild exemption (authoring only). */
+  authoringFacts?: (shas: string[]) => Promise<{ market: ReadonlySet<string>; security: ReadonlySet<string> }>;
+  /** Spec 043 AC9: an explicit rebuild of the next preparation (`member-reset`). */
+  rebuildReasons?: ('member-reset' | 'member-removed')[];
   plugins?: PluginArchiveRef[];
   localTools?: boolean;
   presets?: string[];
@@ -225,6 +236,10 @@ export function routeKeyOf(tenantId: string, kernelVersion: string, profile: Ker
 export function instanceIdOf(tenantId: string, routeKey: string): string {
   return `g${tenantId.replace(/-/g, '').slice(0, 8)}-${routeKey.slice(0, 8)}-${randomBytes(3).toString('hex')}`;
 }
+
+/** Spec 043: an authoring instance's package registry (its loopback `pkg` forwarder in the sandbox). */
+const AUTHORING_REGISTRY_URL = 'http://127.0.0.1:18082/';
+const hostClassOfInstance = (c: 'personal' | 'authoring'): 'personal' | 'personal-nonprod' => (c === 'authoring' ? 'personal-nonprod' : 'personal');
 
 const workspaceUnavailable = (cause?: unknown) => new DomainError('unavailable', '工作区操作暂不可用，请稍后再试', { publicCode: 'workspace-unavailable', cause });
 
@@ -536,7 +551,7 @@ export class RuntimePool {
 
   /** Live personal instances of a tenant (admin and member views). */
   personalLive(tenantId: string): InstanceRecord[] {
-    return [...this.live.values()].filter((l) => l.record.tenantId === tenantId && l.record.instanceClass === 'personal').map((l) => ({ ...l.record }));
+    return [...this.live.values()].filter((l) => l.record.tenantId === tenantId && personalLike(l.record.instanceClass)).map((l) => ({ ...l.record }));
   }
 
   /**
@@ -549,11 +564,13 @@ export class RuntimePool {
     // Spec 041 AC15: archives incompatible with the instance's kernel version leave the set before anything is hashed or
     // prepared; an undefined list is incompatible, except development fixtures (spec 040 AC20).
     const a = this.normalisedAcquire(input);
-    if (this.personalHosts === undefined || this.personalStore === undefined || this.personalHosts.hosts().length === 0) throw this.refuse(a.tenantId, personalUnavailable());
-    const routeKey = personalRouteKey(a);
+    const cls = a.instanceClass ?? 'personal';
+    // Spec 043 AC2: an authoring instance only on a non-production personal host (never a fallback to any other class).
+    if (this.personalHosts === undefined || this.personalStore === undefined || !this.personalHosts.hosts().some((h) => (h.hostClass ?? 'personal') === hostClassOfInstance(cls))) throw this.refuse(a.tenantId, cls === 'authoring' ? authoringUnavailable() : personalUnavailable());
+    const routeKey = cls === 'authoring' ? authoringRouteKey(a) : personalRouteKey(a);
     const hash = this.personalComposition(a);
     return this.withRouteLock(routeKey, async () => {
-      const running = [...this.live.values()].find((l) => l.record.tenantId === a.tenantId && l.record.routeKey === routeKey && l.record.instanceClass === 'personal' && l.record.status !== 'failed' && l.record.status !== 'stopped');
+      const running = [...this.live.values()].find((l) => l.record.tenantId === a.tenantId && l.record.routeKey === routeKey && l.record.instanceClass === cls && l.record.status !== 'failed' && l.record.status !== 'stopped');
       if (running !== undefined) {
         if (running.recovering !== undefined && !(await this.whenRecovered(running.record.id, this.personalOpts.personalStartTimeoutMs))) throw personalStartTimeout();
         if (running.record.kernelVersion !== a.kernelVersion && running.record.activeSessions === 0 && running.recovering === undefined) {
@@ -619,7 +636,7 @@ export class RuntimePool {
 
   /** Composition hash v2 (spec 040 design 3.2). */
   personalComposition(a: PersonalAcquire): Buffer {
-    return compositionHash({ kernelVersion: a.kernelVersion, profile: a.profile, capabilityPolicy: a.capabilityPolicy ?? 'baseline', plugins: (a.plugins ?? []).map((p) => ({ sha256: p.sha256, name: p.root.name, version: p.root.version })), presets: a.presets ?? [], domainOnly: a.domainOnly, executableContent: a.executableContent, memberDisabledRows: a.memberDisabledRows ?? [] });
+    return compositionHash({ kernelVersion: a.kernelVersion, profile: a.profile, capabilityPolicy: a.capabilityPolicy ?? 'baseline', plugins: (a.plugins ?? []).map((p) => ({ sha256: p.sha256, name: p.root.name, version: p.root.version })), presets: a.presets ?? [], domainOnly: a.domainOnly, executableContent: a.executableContent, memberDisabledRows: a.memberDisabledRows ?? [], trials: (a.plugins ?? []).filter((p) => p.trial !== undefined).map((p) => ({ trialId: p.trial!.trialId, sha256: p.sha256, origin: p.trial!.origin })) });
   }
 
   /** Spec 040: a personal composition or any plugin needs the preparation pipeline; the 9.1 baseline without plugins does not. */
@@ -650,7 +667,9 @@ export class RuntimePool {
     }
     // Spec 040: the first preparation allocates the instance data, so the host budget applies here first (evict, retry).
     const runOnce = () => this.preparation!.run({
-        tenantId: a.tenantId, instanceId, hostId, allocation: { spaceId: a.spaceId, memberId: a.memberId, purpose: a.purpose, quotaMiB }, kernelVersion: a.kernelVersion, policy: a.capabilityPolicy ?? 'baseline', set: a.plugins ?? [], localTools: a.localTools ?? true,
+        tenantId: a.tenantId, instanceId, hostId, allocation: { spaceId: a.spaceId, memberId: a.memberId, purpose: a.instanceClass === 'authoring' ? 'authoring' : a.purpose, quotaMiB }, kernelVersion: a.kernelVersion, policy: a.capabilityPolicy ?? 'baseline', set: a.plugins ?? [], localTools: a.localTools ?? true,
+        ...(a.instanceClass === 'authoring' && a.authoringFacts !== undefined ? { authoring: { memberId: a.memberId, facts: a.authoringFacts } } : {}),
+        ...(a.rebuildReasons === undefined ? {} : { reasons: a.rebuildReasons }),
         compositionHash: hash, adapter, env: { ...plan.env }, profileFiles, deadline: this.clock.now().getTime() + this.prepareTimeoutMs,
         memberDisabledRows: a.memberDisabledRows ?? [], ...(a.rowArchive === undefined ? {} : { rowArchive: a.rowArchive }),
       });
@@ -689,9 +708,9 @@ export class RuntimePool {
   }
 
   /** Usable personal hosts for a kernel version: healthy, sandbox available, not draining, form accepted (AC15). */
-  private async personalHostStates(kernelVersion: string, tenantId: string): Promise<PersonalHostState[]> {
+  private async personalHostStates(kernelVersion: string, tenantId: string, cls: 'personal' | 'authoring' = 'personal'): Promise<PersonalHostState[]> {
     const overview = new Map((await this.personalStore!.overview()).map((o) => [o.hostId, o]));
-    const hosts = this.personalHosts!.hosts().filter((h) => h.kernelVersion === kernelVersion);
+    const hosts = this.personalHosts!.hosts().filter((h) => h.kernelVersion === kernelVersion && (h.hostClass ?? 'personal') === hostClassOfInstance(cls));
     return Promise.all(
       hosts.map(async (h): Promise<PersonalHostState> => {
         const o = overview.get(h.hostId);
@@ -714,9 +733,11 @@ export class RuntimePool {
     const exclude = new Set<string>();
     // Design 3.6 (N5): a lost pin race re-selects once; a second loss is 429 personal-capacity.
     for (let round = 0; round < 2; round++) {
-      const states = await this.personalHostStates(a.kernelVersion, a.tenantId);
-      if (!states.some((s) => s.usable)) throw this.refuse(a.tenantId, personalUnavailable());
+      const cls = a.instanceClass ?? 'personal';
+      const states = await this.personalHostStates(a.kernelVersion, a.tenantId, cls);
+      if (!states.some((s) => s.usable)) throw this.refuse(a.tenantId, cls === 'authoring' ? authoringUnavailable() : personalUnavailable());
       const request = {
+        instanceClass: cls,
         key: { tenantId: a.tenantId, memberId: a.memberId, spaceId: a.spaceId, purpose: a.purpose },
         kernelVersion: a.kernelVersion,
         routeKey,
@@ -725,7 +746,7 @@ export class RuntimePool {
         domainOnly: a.domainOnly,
         executableContent: a.executableContent,
         hosts: chooseHosts(states, a.tenantId, exclude).map((c) => ({ hostId: c.hostId, capacity: this.personalOpts.personalHostCapacity })),
-        versionHosts: this.personalHosts!.hosts().filter((h) => h.kernelVersion === a.kernelVersion).map((h) => h.hostId),
+        versionHosts: this.personalHosts!.hosts().filter((h) => h.kernelVersion === a.kernelVersion && (h.hostClass ?? 'personal') === hostClassOfInstance(cls)).map((h) => h.hostId),
         exclude,
         tenantMaxDefault: this.personalOpts.personalTenantMaxDefault,
         diskQuotaDefaultMiB: this.personalOpts.personalDiskQuotaDefaultMiB,
@@ -780,7 +801,11 @@ export class RuntimePool {
     const binding = this.kernels.resolve(a.kernelVersion, 'personal');
     if (binding === undefined) throw personalUnavailable();
     const profile = this.personalProfile(a.profile);
-    const { instanceSecrets: _ignored, ...adapterPlan } = binding.adapter.plan({ instanceId, profile, composition: { policy: a.capabilityPolicy ?? 'baseline', memberDisabledRows: a.memberDisabledRows ?? [] } }) as LaunchPlan;
+    const { instanceSecrets: _ignored, ...adapterPlanRaw } = binding.adapter.plan({ instanceId, profile, composition: { policy: a.capabilityPolicy ?? 'baseline', memberDisabledRows: a.memberDisabledRows ?? [] } }) as LaunchPlan;
+    // Spec 043 (kernel review L1): an authoring instance's package manager points at its loopback `pkg` forwarder.
+    const authoringEnv = a.instanceClass === 'authoring' ? binding.adapter.authoringEnv?.(AUTHORING_REGISTRY_URL) : undefined;
+    if (a.instanceClass === 'authoring' && authoringEnv === undefined) throw authoringUnavailable();
+    const adapterPlan = authoringEnv === undefined ? adapterPlanRaw : { ...adapterPlanRaw, env: { ...adapterPlanRaw.env, ...authoringEnv } };
     const plan = withInstanceSecrets(adapterPlan, (await this.instanceSecrets?.(instanceId, profile, a.tenantId)) ?? {});
     if (plan.launchDir !== 'launch') throw new DomainError('invalid', '内核启动计划与个人宿主不兼容');
     const names = new Map(plan.files.map((f) => [`\${INSTANCE_ROOT}/${f.path}`, `\${INSTANCE_ROOT}/profile/${flat(f.path)}`]));
@@ -808,7 +833,7 @@ export class RuntimePool {
     const profile = this.personalProfile(a.profile);
     const record: InstanceRecord = {
       id, tenantId: a.tenantId, routeKey, kernelVersion: a.kernelVersion, dialect: binding.adapter.descriptor.dialect, host: hostId, status: 'starting', activeSessions: 0, restarts: 0,
-      instanceClass: 'personal', hostId, personal: { tenantId: a.tenantId, memberId: a.memberId, spaceId: a.spaceId, purpose: a.purpose }, compositionHash: hash, domainOnly: a.domainOnly, pendingComposition: false, startedAt: this.clock.now(),
+      instanceClass: a.instanceClass ?? 'personal', hostId, personal: { tenantId: a.tenantId, memberId: a.memberId, spaceId: a.spaceId, purpose: a.purpose }, compositionHash: hash, domainOnly: a.domainOnly, pendingComposition: false, startedAt: this.clock.now(),
     };
     let spec: PersonalLaunchSpec;
     let livePlan: LaunchPlan;
@@ -818,7 +843,8 @@ export class RuntimePool {
     try {
       const { plan, ...parts } = await this.personalSpecParts(a, id);
       livePlan = plan;
-      spec = { instanceId: id, kernelVersion: a.kernelVersion, tenantId: a.tenantId, spaceId: a.spaceId, memberId: a.memberId, purpose: a.purpose, quotaMiB, limits: { ...this.personalOpts.personalLimits }, ...parts, ...(a.presets !== undefined ? { presets: [...a.presets] } : {}) };
+      // Spec 043 AC2: the launcher binds class, policy and the workspace segment (`authoring`) to its host class.
+      spec = { instanceId: id, instanceClass: a.instanceClass ?? 'personal', ...(a.capabilityPolicy === undefined ? {} : { capabilityPolicy: a.capabilityPolicy }), kernelVersion: a.kernelVersion, tenantId: a.tenantId, spaceId: a.spaceId, memberId: a.memberId, purpose: a.instanceClass === 'authoring' ? 'authoring' : a.purpose, quotaMiB, limits: { ...this.personalOpts.personalLimits }, ...parts, ...(a.presets !== undefined ? { presets: [...a.presets] } : {}) };
       // Spec 040 design 3.4: rebuild / prepare / verify before `create` (the instance is not running here).
       const prepared = await this.preparePersonal(a, id, hostId, quotaMiB, plan, parts.profileFiles, binding.adapter, hash);
       if (prepared.profile !== undefined) spec = { ...spec, profile: prepared.profile };
@@ -974,7 +1000,7 @@ export class RuntimePool {
     // Security review L1: the stamp key comes from the authenticated pin response.
     const pinned = await hosts.pin(hostId, tenantId); // 409 → PersonalHostError conflict
     try {
-      await this.personalStore!.registerPin(hostId, tenantId, pinned.stampPublicKey, pinned.stampKeyId, observed.instance);
+      await this.personalStore!.registerPin(hostId, tenantId, pinned.stampPublicKey, pinned.stampKeyId, observed.instance, this.personalHosts!.hosts().find((h) => h.hostId === hostId)?.hostClass ?? 'personal');
     } catch (error) {
       if (String(error).includes('host-pinned-elsewhere') || String(error).includes('host-not-released')) throw new PersonalHostError('conflict', 'pin registered elsewhere');
       throw error;
@@ -1031,7 +1057,8 @@ export class RuntimePool {
   async stopIdlePersonal(audit?: (tenantId: string, instanceId: string, event: 'instance.idle-stopped' | 'instance.restarted') => Promise<void>): Promise<number> {
     let n = 0;
     for (const l of Array.from(this.live.values())) {
-      if (l.record.instanceClass !== 'personal' || l.record.status !== 'ready' || l.recovering !== undefined) continue;
+      // Spec 043 AC2: authoring instances are reclaimed (and restarted with a pending composition) like personal ones.
+      if (!personalLike(l.record.instanceClass) || l.record.status !== 'ready' || l.recovering !== undefined) continue;
       const state = await this.personalStore!.idleState(l.record.tenantId, l.record.id).catch(() => undefined);
       if (state === undefined || state.anyTurnActive) continue;
       if (l.personal?.pending !== undefined) {
@@ -1056,7 +1083,7 @@ export class RuntimePool {
   /** Admin stop (AC11): the sandbox stops, data kept; sessions on it are interrupted by the failure listeners. */
   async stopPersonal(tenantId: string, instanceId: string): Promise<void> {
     const l = this.live.get(instanceId);
-    if (l === undefined || l.record.tenantId !== tenantId || l.record.instanceClass !== 'personal') throw new DomainError('not-found', '实例不存在');
+    if (l === undefined || l.record.tenantId !== tenantId || !personalLike(l.record.instanceClass)) throw new DomainError('not-found', '实例不存在');
     await this.stop(l, 'stopped', true);
     await this.notifyFailure(tenantId, instanceId);
   }
@@ -1067,7 +1094,7 @@ export class RuntimePool {
    */
   async restartPersonal(tenantId: string, instanceId: string, _by: 'composition' | 'admin' | 'member'): Promise<void> {
     const l = this.live.get(instanceId);
-    if (l === undefined || l.record.tenantId !== tenantId || l.record.instanceClass !== 'personal' || l.personal === undefined) throw new DomainError('not-found', '实例不存在');
+    if (l === undefined || l.record.tenantId !== tenantId || !personalLike(l.record.instanceClass) || l.personal === undefined) throw new DomainError('not-found', '实例不存在');
     if (l.recovering !== undefined) return;
     const pending = l.personal.pending;
     if (pending !== undefined && pending.kernelVersion !== l.record.kernelVersion) {
@@ -1143,7 +1170,7 @@ export class RuntimePool {
   async personalWorkspace(tenantId: string, instanceId: string, hostId: string, op: 'index-skills' | 'reset', cwd?: string): Promise<Record<string, unknown>> {
     if (this.personalHosts?.workspaceOp === undefined) throw personalUnavailable();
     const l = this.live.get(instanceId);
-    if (l !== undefined && (l.record.tenantId !== tenantId || l.record.instanceClass !== 'personal')) throw new DomainError('not-found', '实例不存在');
+    if (l !== undefined && (l.record.tenantId !== tenantId || !personalLike(l.record.instanceClass))) throw new DomainError('not-found', '实例不存在');
     if (op === 'reset' && l !== undefined) {
       await this.stop(l, 'stopped', true);
       await this.notifyFailure(tenantId, instanceId);
@@ -1163,7 +1190,7 @@ export class RuntimePool {
   async personalReadSkill(tenantId: string, instanceId: string, hostId: string, cwd: string, name: string, maxBytes: number): Promise<{ found: false } | { found: true; content: string; truncated: boolean }> {
     if (this.personalHosts?.readSkill === undefined) throw workspaceUnavailable();
     const l = this.live.get(instanceId);
-    if (l !== undefined && (l.record.tenantId !== tenantId || l.record.instanceClass !== 'personal')) throw new DomainError('not-found', '实例不存在');
+    if (l !== undefined && (l.record.tenantId !== tenantId || !personalLike(l.record.instanceClass))) throw new DomainError('not-found', '实例不存在');
     let raw: unknown;
     try {
       raw = await this.personalHosts.readSkill(hostId, instanceId, cwd, name);
@@ -1186,7 +1213,7 @@ export class RuntimePool {
   async personalWorkspaceExport(tenantId: string, instanceId: string, hostId: string): Promise<ReadableStream<Uint8Array>> {
     if (this.personalHosts?.workspaceExport === undefined) throw personalUnavailable();
     const l = this.live.get(instanceId);
-    if (l !== undefined && (l.record.tenantId !== tenantId || l.record.instanceClass !== 'personal')) throw new DomainError('not-found', '实例不存在');
+    if (l !== undefined && (l.record.tenantId !== tenantId || !personalLike(l.record.instanceClass))) throw new DomainError('not-found', '实例不存在');
     return this.personalHosts.workspaceExport(hostId, instanceId);
   }
 
@@ -1208,7 +1235,7 @@ export class RuntimePool {
   /** Instruction files for a running personal instance (session recovery, design 3.4). */
   async pushPersonalInstructions(tenantId: string, instanceId: string, files: InstructionFile[]): Promise<void> {
     const l = this.live.get(instanceId);
-    if (l === undefined || l.record.tenantId !== tenantId || l.record.instanceClass !== 'personal') throw personalUnavailable();
+    if (l === undefined || l.record.tenantId !== tenantId || !personalLike(l.record.instanceClass)) throw personalUnavailable();
     if (files.length > 0) await this.personalHosts!.instructions(l.record.host, instanceId, files);
   }
 
@@ -1554,7 +1581,7 @@ export class RuntimePool {
     l.record.status = status;
     await this.store.setStatus(l.record.tenantId, l.record.id, status).catch(() => undefined);
     await l.driver.shutdown().catch(() => undefined);
-    if (l.record.instanceClass === 'personal') {
+    if (personalLike(l.record.instanceClass)) {
       // Personal instances keep their data on idle stops (design 2); a failed instance's data is not kept.
       const keep = keepData && status === 'stopped';
       let removed = true;
@@ -1578,7 +1605,7 @@ export class RuntimePool {
     // ADR-0043: a failed trial instance is not restarted; its route cools down.
     if (l.record.trial === true) this.cooldowns.set(l.record.routeKey, this.clock.now().getTime() + this.trialCooldownMs);
     // Personal instances start on demand (the next session cold-starts the key); they are never restarted here.
-    else if (hadSessions && !this.stopped && l.record.instanceClass !== 'personal') void this.restartRoute(l, 0);
+    else if (hadSessions && !this.stopped && !personalLike(l.record.instanceClass)) void this.restartRoute(l, 0);
   }
 
   private async restartRoute(l: Live, attempt: number): Promise<void> {

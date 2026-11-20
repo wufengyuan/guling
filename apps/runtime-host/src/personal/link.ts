@@ -116,8 +116,12 @@ export class LauncherLink {
   rebuild(id: string): Promise<void> {
     return this.request({ op: 'rebuild', id });
   }
-  workspace(id: string, wsop: 'quarantine' | 'index-skills' | 'export' | 'reset' | 'read-skill', cwd?: string, name?: string): Promise<Record<string, unknown>> {
+  workspace(id: string, wsop: 'quarantine' | 'index-skills' | 'export' | 'reset' | 'read-skill' | 'index-plugins', cwd?: string, name?: string): Promise<Record<string, unknown>> {
     return this.request({ op: 'workspace', id, wsop, ...(cwd === undefined ? {} : { cwd }), ...(name === undefined ? {} : { name }) });
+  }
+  // Spec 043 AC7
+  authoringPack(id: string, dir: string, limits: { files: number; bytes: number }): Promise<{ archiveBase64: string } | { failure: { code: string; items: string[] } }> {
+    return this.request({ op: 'authoring-pack', id, dir, limits });
   }
   dropGenerations(id: string, keep: number): Promise<void> {
     return this.request({ op: 'drop-generations', id, keep });

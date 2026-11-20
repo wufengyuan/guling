@@ -40,5 +40,25 @@ describe('REQ-KER-006 运行时镜像与方言一致', () => {
       const prep = dialectFor(entry.version)!.profilePreparation;
       expect(shape).toEqual({ quarantineNames: prep.workspace.quarantineNames, projectSkillDirs: prep.workspace.projectSkillDirs, dshHomeSkills: prep.skillRoots.dshHome, agentsHomeSkills: prep.skillRoots.agentsHome });
     });
+
+    it(`${entry.version}: REQ-PLG-005 PACK_SHAPE、创作实例的环境允许清单与 Creator skill 目录等于方言（规格 043）`, () => {
+      const dockerfile = readFileSync(join(repoRoot, entry.image, 'Dockerfile'), 'utf8');
+      const authoring = dialectFor(entry.version)!.authoring;
+      const pack = /PACK_SHAPE='([^']+)'/.exec(dockerfile)?.[1];
+      const env = /AUTHORING_ENV=(\S*)/.exec(dockerfile)?.[1];
+      if (authoring === undefined) {
+        // A version without the authoring composition ships no packing shape and lets no registry variable through.
+        expect(pack).toBeUndefined();
+        expect(env ?? '').toBe('');
+        return;
+      }
+      expect(JSON.parse(pack!)).toEqual(authoring.packShape);
+      expect(env!.split(',')).toEqual([...authoring.registryEnvNames]);
+      // The registry variable is never in the general launch allowlist (personal hosts never let it through).
+      expect((/ALLOWED_ENV=(\S+)/.exec(dockerfile)?.[1] ?? '').split(',')).not.toEqual(expect.arrayContaining([...authoring.registryEnvNames]));
+      expect(dockerfile).toContain(authoring.creatorSkillsDir);
+      expect(dockerfile).toContain('pack-draft.ts');
+      expect(dockerfile).toContain('archive-build.ts');
+    });
   }
 });

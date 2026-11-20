@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
 import {
+  AuthoringPluginSet,
+  AuthoringService,
   ArchiveConsoleService,
   ApprovalService,
   ForensicService,
@@ -111,6 +113,7 @@ import {
   PgAssignmentStore,
   PgPluginStore,
   PgPersonalStore,
+  PgDraftRepository,
   PgTurnMarkers,
   PgPreparationStore,
   allTenantIds,
@@ -126,7 +129,7 @@ import {
 import { FileDekWrapper, FileTenantHmac } from '@guling/secrets';
 import { DshAdapter, supportMatrix } from '@guling/kernel-dsh';
 import { launchRemote, listRemote, relaunchRemote } from '@guling/runtime-launcher';
-import type { OidcConfig } from './config.ts';
+import { AUTHORING_DEFAULTS, type OidcConfig } from './config.ts';
 import type { ServerDeps } from './context.ts';
 import { OpenIdClientAdapter } from './oidc-client.ts';
 import { HttpPersonalHosts, type PersonalHostEntry } from './personal-hosts.ts';
@@ -291,6 +294,23 @@ export interface PersonalRuntime {
   skillIndexCacheS?: number;
   skillContentMaxBytes?: number;
   pluginFixtures?: { assignmentsPath: string; manifestPath: string };
+  /** Spec 043: authoring limits (absent: defaults). */
+  authoring?: Partial<import('./config.ts').AuthoringLimits>;
+}
+
+/** Spec 043 L4: after a review state change of a market version, review trial rows are re-judged at once. */
+const REVIEW_CHANGING_OPS = ['decideTenantMarketVersion', 'assignTenantMarketReviewer', 'withdrawTenantMarketVersion', 'decidePlatformMarketVersion', 'assignPlatformMarketReviewer', 'withdrawPlatformMarketVersion', 'decideFallbackReview', 'recheckTenantMarketVersion'] as const;
+function withReviewHooks(api: import('./market-api.ts').MarketApi, changed: () => void): import('./market-api.ts').MarketApi {
+  const out = { ...api };
+  for (const op of REVIEW_CHANGING_OPS) {
+    const fn = api[op];
+    if (fn !== undefined) out[op] = async (c) => {
+      const r = await fn(c);
+      changed();
+      return r;
+    };
+  }
+  return out;
 }
 
 /** `GET /internal/v1/spaces/{id}/data-profile` (spec 039 design 8); any failure counts as "involves patient data". */
@@ -489,7 +509,10 @@ export function composeServices(
   const kernels = dshRegistry(runtime, log);
   // Each instance gets its own model gateway credential, delivered in its launch plan (spec 013 AC2).
   const instanceStore = new PgInstanceStore(db);
-  const personalStore = runtime.personal === undefined ? undefined : new PgPersonalStore(db);
+  const authoringLimits = { ...AUTHORING_DEFAULTS, ...runtime.personal?.authoring };
+  const personalStore = runtime.personal === undefined ? undefined : new PgPersonalStore(db, { authoringMemberMax: authoringLimits.memberMax, authoringTenantMax: authoringLimits.tenantMax });
+  // Spec 043: drafts, their chunks and the authoring instances' trial rows (member transactions).
+  const drafts = new PgDraftRepository(db);
   const personalHosts = runtime.personal === undefined ? undefined : (runtime.personal.client ?? new HttpPersonalHosts(runtime.personal.hosts));
   // Spec 040: profile preparation, the effective plugin set (production: none; fixtures only in the development form, AC20).
   const preparationStore = runtime.personal === undefined ? undefined : new PgPreparationStore(db);
@@ -526,6 +549,7 @@ export function composeServices(
   const installSet = new InstallPluginSet(installs, rowDisables, tx);
   const pluginSet: EffectivePluginSetSource = fixtures === undefined ? installSet : new UnionPluginSet(installSet, new FixturePluginSet({ assignmentsPath: fixtures.assignmentsPath, manifestPath: fixtures.manifestPath, files: { read: (f) => readFileSync(f, 'utf8'), mtime: (f) => statSync(f).mtimeMs } }), log);
   const admission = new PgMarketAdmission(db);
+  const authoringSet = new AuthoringPluginSet({ installs: pluginSet, trials: drafts });
   const localToolsFor = async (tenantId: string, spaceId: string) => localToolsOf((await spaceConfigsForPlugins.read(tenantId, spaceId))?.raw ?? {});
   const pluginExecutable = preparationStore === undefined ? new NoThirdPartyContent() : new PluginSetExecutable({ source: pluginSet, localTools: localToolsFor, sticky: (t, m, sp, pu) => preparationStore.stickyForKey(t, m, sp, pu) });
   // Assigned below once the session service exists (the pipeline is built first).
@@ -620,6 +644,19 @@ export function composeServices(
               // Spec 042 AC10: the current generation's archives and the reviewed skill bodies (definer function).
               currentArchives: async (tenantId: string, instanceId: string) => (await preparationStore?.latestOk(tenantId, instanceId))?.plugins.map((x) => ({ sha256: x.sha256, name: x.name })),
               skillBody: (tenantId: string, sha256: string, name: string) => marketRepo.skillBody(tenantId, sha256, name),
+              // Spec 043: authoring instances only with non-production personal hosts configured.
+              ...(runtime.personal.hosts.some((h) => h.hostClass === 'personal-nonprod') || runtime.personal.client !== undefined
+                ? {
+                    authoring: {
+                      plugins: authoringSet,
+                      facts: (tenantId: string) => (shas: string[]) => marketRepo.exemptionFacts(tenantId, shas),
+                      defaultPurpose: async (tenantId: string, spaceId: string) => {
+                        const raw = (await spaceConfigsForPlugins.read(tenantId, spaceId))?.raw as { defaultPurpose?: unknown } | undefined;
+                        return raw?.defaultPurpose === 'qc_audit' || raw?.defaultPurpose === 'research' ? raw.defaultPurpose : 'clinical';
+                      },
+                    },
+                  }
+                : {}),
             },
           }
         : process.env.NODE_ENV === 'test' ? {} : { personal: 'unavailable' as const }),
@@ -711,7 +748,7 @@ export function composeServices(
     kernelPermissions: { decide: (record, memberId, action) => kernelPermissions.decide(record, memberId, action) },
   });
   // Spec 040 AC10: native permission requests of personal instances become `kernel-permission` to-dos.
-  const kernelPermissions: KernelPermissionService = new KernelPermissionService({ store: approvalStore, audit, tx, timeoutSeconds: runtime.personal?.kernelPermissionTimeoutS ?? 600, overdueSource: new PgKernelPermissionOverdueSource(db), appendEvent: (t, sid, type, payload) => sessions.events.append(t, sid, type, payload), log });
+  const kernelPermissions: KernelPermissionService = new KernelPermissionService({ store: approvalStore, audit, tx, timeoutSeconds: runtime.personal?.kernelPermissionTimeoutS ?? 600, overdueSource: new PgKernelPermissionOverdueSource(db), appendEvent: (t, sid, type, payload) => sessions.events.append(t, sid, type, payload), sensitive: (text) => intakeWorker?.isSensitive(text) ?? true, log });
   // Spec 040 AC7: sessions of a rebuilt instance are interrupted; their event streams say why and where the quarantine is.
   onRebuilt = async (tenantId, _instanceId, info) => {
     for (const sid of info.sessions) {
@@ -804,6 +841,100 @@ export function composeServices(
     paused: () => !formatsMatch,
   });
   if (intakeWorker !== undefined) pickIntakeHost = () => intakeWorker.pickHost();
+  // Spec 043: the authoring service (packing on the instance's host, scanning on an intake host, decision on the server).
+  const authoringKernel = (kernelVersion: string) => kernels.resolve(kernelVersion, 'personal')?.adapter;
+  const authoring = new AuthoringService({
+    ports: {
+      createSession: async (p, spaceId) => {
+        const r = await sessions.createAuthoring(p, spaceId);
+        return { sessionId: r.id, instanceId: r.instanceId, purpose: r.purpose };
+      },
+      session: async (p, sessionId) => {
+        const r = await sessionStore.get(p.tenantId, sessionId).catch(() => undefined);
+        return r === undefined ? undefined : { id: r.id, tenantId: r.tenantId, memberId: r.memberId, spaceId: r.spaceId, instanceId: r.instanceId, kind: r.kind ?? 'standard', status: r.status };
+      },
+      recompose: (tenantId, memberId, spaceId, instanceId) => sessions.recomposeAuthoring(tenantId, memberId, spaceId, instanceId).catch((error: unknown) => log({ level: 'warn', event: 'authoring.recompose-failed', tenantId, instanceId, error: String(error).slice(0, 200) })),
+      pack: async (tenantId, instanceId, dir) => {
+        const live = pool.personalLive(tenantId).find((r) => r.id === instanceId && r.instanceClass === 'authoring');
+        if (live === undefined || personalHosts?.authoringPack === undefined) return { ok: false, code: 'pack-failed', items: [] };
+        return personalHosts.authoringPack(live.host, instanceId, dir, { files: authoringLimits.packMaxFiles, bytes: authoringLimits.packMaxBytes }, authoringLimits.packTimeoutMs);
+      },
+      scan: async (bytes, sha256) => {
+        if (intakeWorker === undefined) throw new DomainError('unavailable', '入库检查暂不可用', { publicCode: 'intake-unavailable' });
+        return intakeWorker.scanDraft(bytes, sha256);
+      },
+      collisions: async (tenantId, memberId, spaceId, instanceId, rootName) => {
+        const live = pool.personalLive(tenantId).find((r) => r.id === instanceId);
+        const kernelVersion = live?.kernelVersion ?? kernels.productionVersion();
+        const adapter = authoringKernel(kernelVersion);
+        const base = [...new Set(adapter?.profilePreparation?.baseRows('authoring').map((r) => r.bundle) ?? [])].map((name) => ({ name }));
+        const set = (await authoringSet.resolve(tenantId, memberId, spaceId, live?.personal?.purpose as 'clinical' ?? 'clinical', instanceId)).set;
+        const others = set.filter((r) => r.root.name.toLowerCase() !== rootName.toLowerCase()).flatMap((r) => r.packages.map((x) => ({ name: x.name, triple: { name: x.name, version: x.version, integrity: x.integrity } })));
+        return [...base, ...others];
+      },
+      baseBundles: async (tenantId, instanceId) => {
+        const kernelVersion = pool.personalLive(tenantId).find((r) => r.id === instanceId)?.kernelVersion ?? kernels.productionVersion();
+        return [...new Set(authoringKernel(kernelVersion)?.profilePreparation?.baseRows('authoring').map((r) => r.bundle) ?? [])];
+      },
+      sensitive: (text) => intakeWorker?.isSensitive(text) ?? true,
+      registeredRules: intakeWorker?.registeredRules() ?? new Set<string>(),
+      consumeTrialRequest: (tenantId, sessionId, requestId, path) => kernelPermissions.consumeTrialRequest(tenantId, sessionId, requestId, path),
+      appendEvent: (tenantId, sessionId, type, payload) => sessions.events.append(tenantId, sessionId, type, payload),
+      indexPlugins: async (tenantId, instanceId) => {
+        const live = pool.personalLive(tenantId).find((r) => r.id === instanceId && r.instanceClass === 'authoring');
+        if (live === undefined || personalHosts?.indexPlugins === undefined) throw new DomainError('unavailable', '创作实例未运行', { publicCode: 'authoring-unavailable' });
+        return personalHosts.indexPlugins(live.host, instanceId);
+      },
+      authoringInstance: (tenantId, memberId, spaceId) => sessions.authoringInstanceOf(tenantId, memberId, spaceId),
+      preparing: (instanceId) => pool.preparationOf(instanceId) !== undefined,
+      reset: (tenantId, memberId, spaceId, instanceId) => sessions.resetAuthoring(tenantId, memberId, spaceId, instanceId),
+      instanceSpace: (tenantId, instanceId) => pool.personalLive(tenantId).find((r) => r.id === instanceId)?.personal?.spaceId,
+      // Security review L8: the queries live in the repository (PgPersonalStore).
+      orphanedInstances: async () => {
+        const out: { tenantId: string; instanceId: string; memberId: string; reason: 'member-removed' | 'tenant-offboarded' }[] = [];
+        if (personalStore === undefined) return out;
+        for (const tenantId of await allTenantIds(db)) for (const r of await personalStore.orphanedAuthoring(tenantId)) out.push({ tenantId, instanceId: r.id, memberId: r.memberId, reason: r.reason });
+        return out;
+      },
+      authoringInstances: async (tenantId, o) => ((await personalStore?.authoringInstances(tenantId, o)) ?? []).map((r) => ({ instanceId: r.id, memberId: r.memberId, spaceId: r.spaceId })),
+      sessionsOn: async (tenantId, instanceId) => (await sessionStore.activeOnInstance(tenantId, instanceId)).map((r) => r.id),
+      localToolsOff: async () => {
+        const out: { tenantId: string; instanceId: string; memberId: string; idle: boolean }[] = [];
+        if (personalStore === undefined) return out;
+        for (const tenantId of await allTenantIds(db)) {
+          for (const r of pool.personalLive(tenantId)) {
+            if (r.instanceClass !== 'authoring' || r.personal === undefined || r.status !== 'ready') continue;
+            if (await localToolsFor(tenantId, r.personal.spaceId)) continue;
+            const state = await personalStore.idleState(tenantId, r.id).catch(() => undefined);
+            out.push({ tenantId, instanceId: r.id, memberId: r.personal.memberId, idle: state !== undefined && !state.anyTurnActive });
+          }
+        }
+        return out;
+      },
+      stopInstance: async (tenantId, instanceId) => {
+        if (pool.personalLive(tenantId).some((r) => r.id === instanceId)) await pool.stopPersonal(tenantId, instanceId);
+      },
+      dropInstance: async (tenantId, instanceId) => {
+        const row = (await personalStore?.list(tenantId))?.find((r) => r.id === instanceId);
+        if (row === undefined || personalStore === undefined) return;
+        if (pool.personalLive(tenantId).some((r) => r.id === instanceId)) await pool.stopPersonal(tenantId, instanceId);
+        await pool.removePersonalData(tenantId, instanceId, row.hostId);
+        await personalStore.markStopped(tenantId, instanceId, false);
+      },
+    },
+    drafts,
+    market,
+    audit,
+    clock: { now: () => new Date() },
+    config: { packsPerHour: authoringLimits.packsPerHour, scanConcurrency: authoringLimits.scanConcurrency, openSubmissionsMax: authoringLimits.openSubmissionsMax, resetsPerHour: authoringLimits.resetsPerHour, packTimeoutMs: authoringLimits.packTimeoutMs, draftsPerInstance: authoringLimits.draftsPerInstance, draftRetentionDays: authoringLimits.draftRetentionDays, limits: { files: authoringLimits.packMaxFiles, bytes: authoringLimits.packMaxBytes } },
+    log,
+  });
+  // Spec 043 design 2.4 (security review L7): a member disabled or a space disabled drops the authoring instances at once
+  // (authoring.closed); reconciliation stays the backstop.
+  tenancy.onMembershipEnded(async (tenantId, ended) => {
+    const n = 'memberId' in ended ? await authoring.onMembershipRemoved(tenantId, ended.memberId) : await authoring.onSpaceDisabled(tenantId, ended.spaceId);
+    if (n > 0) log({ level: 'info', event: 'authoring.closed-on-membership', tenantId, count: n });
+  });
   const checkFormats = async () => {
     const g = marketRt?.gatewayFormatsSha256;
     if (g === undefined) return;
@@ -866,7 +997,8 @@ export function composeServices(
       sessions,
       presets,
       plugins,
-      market: marketDeps,
+      market: withReviewHooks(marketDeps, () => authoring.versionChanged()),
+      authoring: { service: authoring, market },
       approvals,
       kernelPermissions,
       credentials,
@@ -918,6 +1050,8 @@ export function composeServices(
                   return n;
                 },
                 maintain: async () => {
+                  // Spec 043 L8: authoring reconciliation (every 10 minutes inside; corrections only, failures alerted).
+                  await authoring.reconcile().catch((error: unknown) => log({ level: 'alert', event: 'authoring.reconcile-failed', error: String(error).slice(0, 200) }));
                   // Design "审计": the idle-stop audit first; a failure keeps the instance running (and alerts).
                   await pool.stopIdlePersonal(async (tenantId, instanceId, event) => audit.record({ type: event, tenantId, actor: 'system', target: instanceId, after: { instanceId, class: 'personal', by: 'system' } }));
                   // REQ-SES-009: an instance whose last session row was deleted loses its data and its row.
@@ -925,6 +1059,8 @@ export function composeServices(
                     for (const o of await personalStore.withoutSessions(tenantId)) {
                       try {
                         await pool.removePersonalData(tenantId, o.id, o.hostId);
+                        // Spec 043 AC12: an authoring instance's drafts and trial rows go with its data (authoring.closed).
+                        if (o.instanceClass === 'authoring') await authoring.onRetentionExpired(tenantId, o.id);
                         await personalStore.remove(tenantId, o.id);
                       } catch (error) {
                         log({ level: 'warn', event: 'instance.retention-cleanup-failed', tenantId, instanceId: o.id, error: String(error).slice(0, 200) });

@@ -128,10 +128,11 @@ export class PgToolContextSource implements ToolContextSource {
       domain_only: boolean;
       turn_active: boolean;
       executable_since_rebuild: boolean | null;
+      session_kind: string | null;
     }>(
       `select tenant_id, member_id, space_id, session_id, instance_id, parent_session_id, purpose, space_roles, config,
               regular_member, grant_id, break_glass_id, break_glass_minutes, break_glass_elapsed_s,
-              preset_kind, preset_tools, instance_trial, preset_author, plugin_drafts, instance_class, host_id, domain_only, turn_active, executable_since_rebuild
+              preset_kind, preset_tools, instance_trial, preset_author, plugin_drafts, instance_class, host_id, domain_only, turn_active, executable_since_rebuild, session_kind
          from auth_tool_context($1)`,
       [credentialHash],
     );
@@ -157,6 +158,7 @@ export class PgToolContextSource implements ToolContextSource {
       domainOnly: r.domain_only === true,
       turnActive: r.turn_active === true,
       executableSinceRebuild: r.executable_since_rebuild === true,
+      sessionKind: r.session_kind ?? 'standard',
     };
   }
 }

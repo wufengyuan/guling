@@ -48,6 +48,8 @@ export interface ServerDeps {
   plugins: PluginService;
   /** Spec 041: plugin market operations; absent → every market route answers 503 `market-unavailable`. */
   market?: import('./market-api.ts').MarketApi;
+  /** Spec 043: authoring (absent → every authoring route answers 503 `authoring-unavailable`). */
+  authoring?: import('./authoring-api.ts').AuthoringApi;
   approvals: ApprovalService;
   /** Spec 040 AC10: overdue kernel permission rows are expired at startup and every minute (security re-review N2). */
   kernelPermissions?: { sweepOverdue(limit?: number): Promise<number> };

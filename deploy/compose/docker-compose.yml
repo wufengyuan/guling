@@ -96,6 +96,14 @@ networks:
   kernel-pi:
     internal: true
     ipam: { config: [{ subnet: 172.30.25.0/24, ip_range: 172.30.25.128/25 }] }
+  # 规格 043 第 8 节：非生产个人宿主（创作实例）独占的网络（宿主 .20、data-plane .30、模型网关 .40、包源 .50 各开创作监听；
+  # server .10 只出站）。无外网；与生产个人宿主的网络互不相通。监督进程独占 runtime-dsh-pn1-sup。
+  kernel-pn1:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.26.0/24, ip_range: 172.30.26.128/25 }] }
+  runtime-dsh-pn1-sup:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.128.0/24, ip_range: 172.30.128.128/25 }] }
 
 # 文件挂载（/run/secrets），不出现在容器环境变量与 docker inspect 中；文件由 pnpm stack:up 生成。规格 019 之后只剩：所有者口令
 # （postgres 初始化与 migrate）、演示管理员口令、运行时主机密钥（runtime-dsh 不能访问 OpenBao）、公开的服务令牌公钥（连接器）、
@@ -121,6 +129,11 @@ secrets:
   runtime_host_secret_pi: { file: ./.generated/secrets/runtime_host_secret_pi }
   relay_cert_pi: { file: ./.generated/personal-tls/runtime-dsh-pi.crt }
   relay_key_pi: { file: ./.generated/personal-tls/runtime-dsh-pi.key }
+  # 规格 043：非生产个人宿主的宿主密钥（server 经 OpenBao platform/server/runtime-host-pn/runtime-dsh-pn1）与 mTLS 客户端证书
+  runtime_host_secret_pn1: { file: ./.generated/secrets/runtime_host_secret_pn1 }
+  relay_cert_pn1: { file: ./.generated/personal-tls/runtime-dsh-pn1.crt }
+  relay_key_pn1: { file: ./.generated/personal-tls/runtime-dsh-pn1.key }
+  runtime_dsh_pn1_sup_key: { file: ./.generated/plugin-runner/runtime-dsh-pn1-sup.key }
   gateway_personal_cert: { file: ./.generated/personal-tls/model-gateway.crt }
   gateway_personal_key: { file: ./.generated/personal-tls/model-gateway.key }
   dp_personal_cert: { file: ./.generated/personal-tls/data-plane.crt }
@@ -576,6 +589,55 @@ services:
     networks:
       kernel-pi: { ipv4_address: 172.30.25.20 }
 
+  # 规格 043 第 8 节：非生产个人宿主（同一个人宿主镜像，HOST_CLASS=personal-nonprod）：只承载创作实例，只在 kernel-pn1 上，
+  # 上游为三个创作监听；资源上限低于生产个人宿主（T001 E6 校准：3 GiB、2 核、至多 3 个实例）。
+  runtime-dsh-pn1:
+    <<: *runtime-personal
+    environment:
+      <<: *runtime-personal-env
+      HOST_CLASS: personal-nonprod
+      HOST_ID: runtime-dsh-pn1
+      HOST: 172.30.26.20
+      MAX_INSTANCES: "3"
+      HOST_DATA_BUDGET_MIB: "1536"
+      AUTHORING_PACK_TIMEOUT_MS: "120000"
+      RELAY_UPSTREAM_MODEL: https://model-gateway.kernel-pn1:8093
+      RELAY_UPSTREAM_DP: https://data-plane.kernel-pn1:8094
+      RELAY_UPSTREAM_PKG: https://package-source.kernel-pn1:8095
+    extra_hosts: ["model-gateway.kernel-pn1:172.30.26.40", "data-plane.kernel-pn1:172.30.26.30", "package-source.kernel-pn1:172.30.26.50"]
+    tmpfs:
+      - /var/lib/guling/p:size=1536m,mode=0711
+      - /run/rh:size=16m,mode=0711
+      - /tmp:size=64m,noexec
+    mem_limit: 3g
+    memswap_limit: 3g
+    cpus: 2
+    pids_limit: 2048
+    secrets:
+      - { source: runtime_host_secret_pn1, target: runtime_host_secret }
+      - { source: personal_ca, target: relay_ca }
+      - { source: relay_cert_pn1, target: relay_cert }
+      - { source: relay_key_pn1, target: relay_key }
+    cgroup_parent: guling-runtime-pn1.slice
+    networks:
+      kernel-pn1: { ipv4_address: 172.30.26.20 }
+
+  runtime-dsh-pn1-sup:
+    <<: *runtime-personal-sup
+    depends_on: [runtime-dsh-pn1]
+    environment:
+      <<: *runtime-personal-sup-env
+      LISTEN_HOST: 172.30.128.10
+      SUP_EXPECT_MEMORY_MAX: "3221225472"
+      SUP_EXPECT_PIDS_MAX: "2048"
+      SUP_EXPECT_CPU_MAX: "200000 100000"
+    volumes:
+      - { type: bind, source: /sys/fs/cgroup/guling-runtime-pn1.slice, target: /obs/slice, read_only: true }
+    secrets:
+      - { source: runtime_dsh_pn1_sup_key, target: supervisor_key }
+    networks:
+      runtime-dsh-pn1-sup: { ipv4_address: 172.30.128.10 }
+
   runtime-dsh-p2:
     <<: *runtime-personal
     build:
@@ -844,6 +906,9 @@ services:
       PERSONAL_PREPARE_TIMEOUT_MS: "120000"
       # 规格 041：入库宿主（密钥经 OpenBao platform/server/runtime-host-p/runtime-dsh-pi）、与模型网关同源的标识格式（路径 HMAC 密钥经 OpenBao server/market-path-hmac）
       RUNTIME_HOSTS_INTAKE: ${RUNTIME_HOSTS_INTAKE:-runtime-dsh-pi=${DSH_VERSION}@http://172.30.25.20:7070}
+      # 规格 043：创作实例只在非生产个人宿主上（密钥经 OpenBao platform/server/runtime-host-pn/<宿主 id>；宿主清单中类别 personal-nonprod）
+      RUNTIME_HOSTS_AUTHORING: ${RUNTIME_HOSTS_AUTHORING:-runtime-dsh-pn1=${DSH_VERSION}@http://172.30.26.20:7070}
+      RUNTIME_HOST_SUPERVISOR_AUTHORING: ${RUNTIME_HOST_SUPERVISOR_AUTHORING:-runtime-dsh-pn1=http://172.30.128.10:9444}
       IDENTIFIER_FORMATS: '[{"name":"synth-mrn","pattern":"SYN\\d{8}","ignoreCase":true}]'
       MARKET_REVOKE_SWEEP_S: ${MARKET_REVOKE_SWEEP_S:-5}
       # 规格 038 设计第 4 节：插件运行容器与各自的监督进程（密钥经 OpenBao）。生产类别在 T001b 之前停用（缺省 disabled）。
@@ -904,6 +969,8 @@ services:
       runtime-dsh-p2-sup: {}
       runtime-dsh-prt-sup: {}
       kernel-pi: { ipv4_address: 172.30.25.10 } # 规格 041：只出站访问入库宿主
+      kernel-pn1: { ipv4_address: 172.30.26.10 } # 规格 043：只出站访问非生产个人宿主；不在该地址上监听
+      runtime-dsh-pn1-sup: {}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://172.30.10.20:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 3s
@@ -1008,8 +1075,9 @@ services:
       INTERNAL_DOMAINS: ${INTERNAL_DOMAINS:-}
       # 规格 039 第 8 节：个人监听（mTLS + 中继标注 + 回合门控），每个个人网络一个地址
       MCP_HOSTS_P: ${MCP_HOSTS_P:-172.30.22.30,172.30.23.30}
+      MCP_HOSTS_PN: ${MCP_HOSTS_PN:-172.30.26.30} # 规格 043：kernel-pn1 上的创作监听（只接受 personal-nonprod 宿主）
       MCP_PORT_P: "8094"
-      PERSONAL_HOSTS: ${PERSONAL_HOSTS:-runtime-dsh-p1,runtime-dsh-p2}
+      PERSONAL_HOSTS: ${PERSONAL_HOSTS:-runtime-dsh-p1,runtime-dsh-p2,runtime-dsh-pn1}
       PERSONAL_HOSTS_MANIFEST: /run/personal/personal-hosts.json
       PERSONAL_TLS_CA_FILE: /run/secrets/personal_ca
       PERSONAL_TLS_CERT_FILE: /run/secrets/dp_personal_cert
@@ -1041,6 +1109,7 @@ services:
       kernel-p1: { ipv4_address: 172.30.22.30 }
       kernel-p2: { ipv4_address: 172.30.23.30 }
       kernel-prt: { ipv4_address: 172.30.24.30 }
+      kernel-pn1: { ipv4_address: 172.30.26.30 }
       # 规格 038：只出站访问插件运行容器的 MCP 接口与监督进程
       plugin-t1: {}
       plugin-t2: {}
@@ -1105,9 +1174,10 @@ services:
       GULING_ALLOW_SIM_MODEL: "1" # 仅本地 compose：生产环境拒绝脚本化模型后端
       # 规格 039 第 7 节：个人监听（mTLS + 中继标注，共享随机数在 valkey）
       MODEL_GATEWAY_HOSTS_P: ${MODEL_GATEWAY_HOSTS_P:-172.30.22.40,172.30.23.40}
+      MODEL_GATEWAY_HOSTS_PN: ${MODEL_GATEWAY_HOSTS_PN:-172.30.26.40} # 规格 043：创作监听（domainOnly 由数据库实例类别推出）
       MODEL_GATEWAY_PORT_P: "8093"
       MODEL_TURN_GRACE_SECONDS: "30" # 规格 040 AC14（T001 E1）
-      PERSONAL_HOSTS: ${PERSONAL_HOSTS:-runtime-dsh-p1,runtime-dsh-p2}
+      PERSONAL_HOSTS: ${PERSONAL_HOSTS:-runtime-dsh-p1,runtime-dsh-p2,runtime-dsh-pn1}
       PERSONAL_HOSTS_MANIFEST: /run/personal/personal-hosts.json
       PERSONAL_TLS_CA_FILE: /run/secrets/personal_ca
       PERSONAL_TLS_CERT_FILE: /run/secrets/gateway_personal_cert
@@ -1130,6 +1200,7 @@ services:
       kernel-p1: { ipv4_address: 172.30.22.40 }
       kernel-p2: { ipv4_address: 172.30.23.40 }
       kernel-prt: { ipv4_address: 172.30.24.40 }
+      kernel-pn1: { ipv4_address: 172.30.26.40 }
       app: { ipv4_address: 172.30.10.60 }
       egress: {}
     healthcheck:
@@ -1156,8 +1227,9 @@ services:
       PACKAGE_SOURCE_FIXTURE_DIR: /fixtures
       PLUGIN_FIXTURE_MANIFEST: /run/plugin-fixtures/manifest.json
       PACKAGE_SOURCE_HOSTS: ${PACKAGE_SOURCE_HOSTS:-172.30.22.50,172.30.23.50}
+      PACKAGE_SOURCE_AUTHOR_HOSTS: ${PACKAGE_SOURCE_AUTHOR_HOSTS:-172.30.26.50} # 规格 043：作者视图与创作实例的准备视图
       PACKAGE_SOURCE_PORT: "8095"
-      PERSONAL_HOSTS: ${PERSONAL_HOSTS:-runtime-dsh-p1,runtime-dsh-p2}
+      PERSONAL_HOSTS: ${PERSONAL_HOSTS:-runtime-dsh-p1,runtime-dsh-p2,runtime-dsh-pn1}
       PERSONAL_HOSTS_MANIFEST: /run/personal/personal-hosts.json
       PERSONAL_TLS_CA_FILE: /run/secrets/personal_ca
       PERSONAL_TLS_CERT_FILE: /run/secrets/package_source_cert
@@ -1182,6 +1254,7 @@ services:
       kernel-p1: { ipv4_address: 172.30.22.50 }
       kernel-p2: { ipv4_address: 172.30.23.50 }
       kernel-prt: { ipv4_address: 172.30.24.50 }
+      kernel-pn1: { ipv4_address: 172.30.26.50 }
     healthcheck:
       test: ["CMD", "node", "-e", "require('net').connect(8095, (process.env.PACKAGE_SOURCE_HOSTS || '').split(',')[0]).on('connect', () => process.exit(0)).on('error', () => process.exit(1))"]
       interval: 3s

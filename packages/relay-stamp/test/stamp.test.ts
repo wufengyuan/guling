@@ -21,3 +21,25 @@ describe('stamp format', () => {
     for (const bad of ['', 'a', 'a.b.c', `${'x'.repeat(3000)}.y`, 'e30.AAAA', '!!.??']) expect(parseStamp(bad)).toBeUndefined();
   });
 });
+
+describe('规格 043 AC5 视图种类 vk', () => {
+  const key = newStampKey();
+  const base = { host: 'runtime-dsh-pn1', tenant: '11111111-1111-4111-8111-111111111111', inst: 'pa-author-1', m: 'GET', p: '/x', body: Buffer.alloc(0) };
+  it('REQ-PLG-005 作者视图的标注只带 vk: author，准备视图带 vk: prep、vw 与 gen', () => {
+    const a = parseStamp(signStamp(key, { ...base, view: { vk: 'author' } }))!.claims;
+    expect(a.vk).toBe('author');
+    expect(a).not.toHaveProperty('vw');
+    const p = parseStamp(signStamp(key, { ...base, view: { vk: 'prep', vw: ['a'.repeat(64)], gen: 2 } }))!.claims;
+    expect(p).toMatchObject({ vk: 'prep', vw: ['a'.repeat(64)], gen: 2 });
+    expect(parseStamp(signStamp(key, base))!.claims).not.toHaveProperty('vk');
+  });
+  it('REQ-PLG-005 vk 与 vw / gen 的组合不合规即解析失败', () => {
+    // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this test
+    const forge = (claims: Record<string, unknown>) => `${Buffer.from(JSON.stringify({ v: 1, host: base.host, tenant: base.tenant, inst: base.inst, m: 'GET', p: '/x', bd: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', n: '0'.repeat(32), iat: 1, ...claims })).toString('base64url')}.${Buffer.alloc(64).toString('base64url')}`;
+    expect(parseStamp(forge({ vk: 'author', vw: ['a'.repeat(64)], gen: 1 }))).toBeUndefined();
+    expect(parseStamp(forge({ vw: ['a'.repeat(64)], gen: 1 }))).toBeUndefined();
+    expect(parseStamp(forge({ vk: 'prep' }))).toBeUndefined();
+    expect(parseStamp(forge({ vk: 'other' }))).toBeUndefined();
+    expect(parseStamp(forge({ vk: 'author' }))).toBeDefined();
+  });
+});

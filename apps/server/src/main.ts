@@ -48,6 +48,8 @@ try {
 const withNonprod = (env.RUNTIME_HOSTS_NONPROD ?? '').trim() !== '';
 // Spec 039 design 9: one secret and one supervisor key per personal host.
 const personalHostIds = personalHostsOf(env.RUNTIME_HOSTS_PERSONAL).map((h) => h.hostId).filter((id) => /^[a-z0-9][a-z0-9-]{2,62}$/.test(id));
+// Spec 043 AC2: non-production personal hosts (authoring instances) have their own secrets (platform/server/runtime-host-pn/<id>).
+const authoringHostIds = personalHostsOf(env.RUNTIME_HOSTS_AUTHORING).map((h) => h.hostId).filter((id) => /^[a-z0-9][a-z0-9-]{2,62}$/.test(id));
 // Spec 041: intake hosts (HOST_CLASS=intake) have their own secret under the same path; no supervisor key on the server.
 const intakeHostIds = personalHostsOf(env.RUNTIME_HOSTS_INTAKE).map((h) => h.hostId).filter((id) => /^[a-z0-9][a-z0-9-]{2,62}$/.test(id));
 // Spec 038 design 4: one control key per runner and one key per supervisor (OpenBao), read only with plugins enabled.
@@ -62,8 +64,8 @@ const checked = validateConfig(env, {
   runtimeHostSecret: await platform('server/runtime-host', 'secret'),
   ...(personalHostIds.length + intakeHostIds.length > 0
     ? {
-        personalHostSecrets: Object.fromEntries(await Promise.all([...personalHostIds, ...intakeHostIds].map(async (id) => [id, await platform(`server/runtime-host-p/${id}`, 'secret')] as const))),
-        personalSupervisorKeys: Object.fromEntries(await Promise.all(personalHostIds.map(async (id) => [id, await platform(`server/plugin-supervisor/${id}`, 'secret')] as const))),
+        personalHostSecrets: Object.fromEntries(await Promise.all([...[...personalHostIds, ...intakeHostIds].map(async (id) => [id, await platform(`server/runtime-host-p/${id}`, 'secret')] as const), ...authoringHostIds.map(async (id) => [id, await platform(`server/runtime-host-pn/${id}`, 'secret')] as const)])),
+        personalSupervisorKeys: Object.fromEntries(await Promise.all([...personalHostIds, ...authoringHostIds].map(async (id) => [id, await platform(`server/plugin-supervisor/${id}`, 'secret')] as const))),
       }
     : {}),
   ...(withNonprod ? { runtimeHostSecretNonprod: await platform('server/runtime-host-np', 'secret'), nonprodSupervisorKey: await platform('server/plugin-supervisor/runtime-dsh-np', 'secret') } : {}),
@@ -122,7 +124,8 @@ const { db, deps, columnKeys, runnerPool } = composeServices(
       ? {}
       : {
           personal: {
-            hosts: config.personal.hosts.map((h) => ({ hostId: h.hostId, kernelVersion: h.kernelVersion, url: h.url.replace(/\/+$/, ''), secret: h.secret, supervisor: new HttpSupervisorClient(h.supervisor.url, h.supervisor.key) })),
+            hosts: config.personal.hosts.map((h) => ({ hostId: h.hostId, kernelVersion: h.kernelVersion, url: h.url.replace(/\/+$/, ''), secret: h.secret, supervisor: new HttpSupervisorClient(h.supervisor.url, h.supervisor.key), ...(h.hostClass === undefined ? {} : { hostClass: h.hostClass }) })),
+            authoring: config.personal.authoring,
             startTimeoutMs: config.personal.startTimeoutMs,
             tenantMaxDefault: config.personal.tenantMaxDefault,
             diskQuotaDefaultMiB: config.personal.diskQuotaDefaultMiB,
@@ -168,6 +171,8 @@ if (config.plugins?.devHost === true) app.log.error({ event: 'plugin.dev-host-al
 const stopDekMaintenance = await startDekMaintenance({ keyring: columnKeys, tenants: () => allTenantIds(db), log: (o) => log(o), backfillIdentity: () => backfillIdentityState(db) });
 // Spec 039 design 9: turn markers of a previous process are cleared before anything runs.
 if (deps.runtime.personal !== undefined) log({ event: 'session.turn-markers-cleared', count: await deps.runtime.personal.clearTurnMarkers() });
+// Spec 043: drafts that were packing or scanning when the previous process ended become `rejected: pack-interrupted`.
+if (deps.authoring !== undefined) log({ event: 'authoring.startup-reconciled', count: await deps.authoring.service.reconcile({ startup: true }).catch(() => -1) });
 // Development-form personal hosts (PERSONAL_ALLOW_DEV_FORM=1, AC15): visible in every startup log.
 if (config.personal?.allowDevForm === true) app.log.error({ event: 'personal.dev-form-allowed', level: 'alert' }, 'alert');
 const orphans = await deps.runtime.pool.reconcileOnStartup();

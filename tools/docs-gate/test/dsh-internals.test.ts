@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dshPluginCommandOutsideDialects } from '../src/dsh-internals.ts';
+import { authoringSystemCallsOutsideAllowed, dialectTermsOutsideDialects, dshPluginCommandOutsideDialects } from '../src/dsh-internals.ts';
 
 describe('REQ-KER-011 dsh plugin 命令片段只在方言中（规格 040 T019）', () => {
   it('REQ-KER-011 方言与测试文件中允许出现命令片段', () => {
@@ -37,5 +37,29 @@ describe('REQ-KER-011 dsh plugin 命令片段只在方言中（规格 040 T019�
       { file: 'packages/core/src/h.ts', source: "const rc = { 'allow-builds': {} };" },
     ]);
     expect(problems.map((p) => p.file)).toEqual(['apps/runtime-host/src/launcher/launcher.ts', 'apps/runtime-host/src/launcher/b.ts', 'packages/core/src/c.ts', 'packages/core/src/d.ts', 'packages/core/src/e.ts', 'packages/core/src/f.ts', 'packages/core/src/g.ts', 'packages/core/src/h.ts']);
+  });
+});
+
+describe('REQ-PLG-005 方言专属词与创作系统函数（规格 043 T004，内核审查 M5）', () => {
+  it('REQ-PLG-005 插件管理工具名、Creator skill 与注册表变量只在方言中', () => {
+    const problems = dialectTermsOutsideDialects([
+      { file: 'packages/kernel-dsh/src/dialects/v0_2_2.ts', source: "const t = 'plugin_manager'; const k = { customSkillDirs: [] }; const e = 'pnpm_config_registry';" },
+      { file: 'apps/runtime-host/test/x.test.ts', source: "call('plugin_manager', { action: 'install_bundle' });" },
+      { file: 'packages/core/src/kernel-permissions.ts', source: "if (tool === 'plugin_manager') reject();" },
+      { file: 'apps/runtime-host/sandbox/pack-draft.ts', source: 'const env = process.env.npm_config_registry;' },
+      { file: 'apps/server/src/a.ts', source: "const skills = ['agent-experience'];" },
+      { file: 'apps/server/src/b.ts', source: '// plugin_manager is a dialect term (comment only)' },
+    ]);
+    expect(problems.map((p) => p.file)).toEqual(['packages/core/src/kernel-permissions.ts', 'apps/runtime-host/sandbox/pack-draft.ts', 'apps/server/src/a.ts']);
+  });
+
+  it('REQ-PLG-005 authoring_system_* 只在创作服务、其仓储与迁移中', () => {
+    const problems = authoringSystemCallsOutsideAllowed([
+      { file: 'packages/core/src/authoring/authoring-service.ts', source: "// authoring_system_drafts via the repository" },
+      { file: 'packages/db/src/authoring.ts', source: "tx.query('select * from authoring_system_drafts($1)')" },
+      { file: 'packages/db/migrations/0027_plugin_authoring.sql', source: 'create function authoring_system_cleanup()' },
+      { file: 'apps/server/src/handlers/authoring.ts', source: "db.query('select authoring_system_cleanup($1)')" },
+    ]);
+    expect(problems.map((p) => p.file)).toEqual(['apps/server/src/handlers/authoring.ts']);
   });
 });

@@ -50,7 +50,9 @@ export type Step =
   | { kind: 'permission'; title: string; at: string; approvalId?: string; toolName?: string; summary?: string; reportedBy?: 'instance' }
   | { kind: 'approval'; approvalId: string }
   /** A decision whose tool call is not (yet) in the timeline. */
-  | { kind: 'pep'; tool: string; pep: PepView; at: string };
+  | { kind: 'pep'; tool: string; pep: PepView; at: string }
+  /** Spec 043 AC6: a plugin-manager install of a workspace directory, offered as a non-blocking "试用" card. */
+  | { kind: 'trial'; requestId: string; path: string; expiresAt: string; at: string };
 
 export interface Turn {
   seq: number;
@@ -82,8 +84,17 @@ export interface Timeline {
   files: { path: string; toolCallId: string; at: string }[];
   /** Spec 042 AC11: approval outcomes seen in the stream (the in-conversation card's final state). */
   approvalOutcomes: Map<string, string>;
+  /** Spec 043 AC9: the latest state per draft (the drafts panel refetches on change). */
+  drafts: Map<string, { state: string; phase?: string; purpose?: string; codes?: string[]; versionId?: string; seq: number }>;
 }
 
+const AUTHORING_CLOSED: Record<string, string> = {
+  'member-removed': '你已离开本空间，创作会话已关闭，草稿已删除',
+  'tenant-offboarded': '本单位已停用，创作会话已关闭',
+  'local-tools-off': '本空间关闭了本地工具，创作实例已停止',
+  'retention-expired': '创作实例数据已到保留期，已删除',
+  reset: '创作实例已重置，本会话不能继续',
+};
 const BREAK_GLASS_END: Record<string, string> = { user: '已手动结束', expired: '已到期', 'session-closed': '会话已关闭', disabled: '空间已关闭紧急访问', 'cap-lowered': '时长上限已调低' };
 
 const newTurn = (seq: number, prompt: string, fromApproval: boolean, at: string): Turn => ({
@@ -104,7 +115,7 @@ const toolMatches = (kernelName: string, busTool: string) => kernelName === busT
 
 /** Pure: events must be ordered by seq (the stream guarantees it). */
 export function reduceEvents(events: readonly SessionEvent[]): Timeline {
-  const t: Timeline = { turns: [], notices: [], hidden: [], marks: [], breakGlass: undefined, ended: false, files: [], approvalOutcomes: new Map() };
+  const t: Timeline = { turns: [], notices: [], hidden: [], marks: [], breakGlass: undefined, ended: false, files: [], approvalOutcomes: new Map(), drafts: new Map() };
   const current = (): Turn | undefined => t.turns.find((x) => !x.done) ?? t.turns.at(-1);
   const byApproval = new Map<string, Turn>();
   for (const e of events) {
@@ -255,6 +266,21 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
       case 'break-glass.ended':
         t.marks.push({ seq: e.seq, kind: e.type, text: `结束紧急访问（${BREAK_GLASS_END[e.reason] ?? e.reason}）`, at: e.at });
         if (t.breakGlass?.id === e.breakGlassId || t.breakGlass === undefined) t.breakGlass = null;
+        break;
+      // Spec 043: the trial card sits in the turn that asked; draft progress feeds the drafts panel; closure is a notice.
+      case 'authoring.trial-requested': {
+        const turn = current();
+        const step: Step = { kind: 'trial', requestId: e.requestId, path: e.path, expiresAt: e.expiresAt, at: e.at };
+        if (turn === undefined) t.hidden.push({ seq: e.seq, type: e.type, at: e.at });
+        else turn.steps.push(step);
+        break;
+      }
+      case 'authoring.draft-updated':
+        t.drafts.set(e.draftId, { state: e.state, ...(e.phase === undefined ? {} : { phase: e.phase }), ...(e.purpose === undefined ? {} : { purpose: e.purpose }), ...(e.codes === undefined ? {} : { codes: e.codes }), ...(e.versionId === undefined ? {} : { versionId: e.versionId }), seq: e.seq });
+        t.hidden.push({ seq: e.seq, type: e.type, at: e.at });
+        break;
+      case 'authoring.closed':
+        t.notices.push({ seq: e.seq, type: e.type, text: AUTHORING_CLOSED[e.reason] ?? '创作会话已关闭', at: e.at });
         break;
       default: {
         // Exhaustive: a type added to EVENT_TYPES without a case here fails the type check.

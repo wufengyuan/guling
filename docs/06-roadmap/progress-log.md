@@ -2,6 +2,21 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-20 · 步骤 9.5 完成：对话内创作与发布（规格 043）
+
+- **审查**：安全（1 中 8 低）、内核边界（2 中 7 低）、文档一致性（92 个规格测试名中 34 个缺失）意见全部处理，并经一轮复审；复审余下三项由协调者补齐：篡改分块单元测试、租户 `authoringInstancesMax` 暂不存储改为 PUT 返回 400（不再静默丢弃）、`REQ-AUD-001` 测试名。偏离见设计修订记录 2026-11-20。
+- **验证**：`pnpm check`（1910 项；`host.test.ts` 负载下超时一次、单独重跑通过）；`test:contract` 98 / 3 跳过；`stack:smoke` 57 / 1 跳过；`e2e` 12 / 2 跳过（sso）；`runtime-personal:image:check` 42/42；`plugin-fixtures:build --check` 16 个；全新栈（`stack:reset` 后）`COMPOSE_PROFILES=isolation pnpm test:isolation` 79 文件 726 通过 / 1 跳过、0 失败（红队文件实际运行）。
+- **已知限制**：创作实例的 Creator skill 在 `<available_skills>` 中只由真实 DSH 契约测试断言；NFR-PERF-006 只有单次测量（约 15 s，目标 90 s），未做 P95；租户级创作名额未存储；红队 bundle 未扩展到创作实例（AC15 由 `e2e/authoring` 全栈测试覆盖）。
+
+## 2026-11-20 · 步骤 9.5 实施完成（规格 043，待三项审查）
+
+- **完成**：T007 镜像检查（非生产个人宿主一节，真实 runsc：打包沙箱挂载与环境、作者视图、确定性、链接 / 数据文件 / 缺失依赖、草稿代的准备与行归属、只读 profile 上的插件命令行修改失败）；T009 余项（提交上限 429、重置、保留期清理、租户下线）；T010 工作台（入口、标签、试用卡片、草稿面板、提交对话框、待我审核）；T011 compose 与 `tools/stack`（`kernel-pn1`、`runtime-dsh-pn1` 与监督、三个创作监听、清单类别、证书 SAN 变化即重签、OpenBao `runtime-host-pn/<id>`、冒烟两项）；T012 完整栈隔离 4 项；T013 浏览器 e2e 起草；T014 的 kernel-surface、arc42 05 / 07 / 11（R131–R135）、运维与 REQ-CH-008 注记。
+- **实施中发现并修复的缺陷**：打包沙箱没有到 `pkg.sock` 的回环转发（依赖解析必失败）；创作实例转发器缺 18082；镜像中 Creator skill 目录定位失败；server 创作打包上限超出启动器上限（所有打包都会 400）；提交上限只在后台检查（接口不会 429）；草稿数量与保留期清理未实现；租户停用不触发创作实例删除；启动器删除创作实例时未处理 `upk/`（停止失败、宿主不能释放）。
+- **偏离**：`redteam-bundle` 未扩展到创作实例（同一镜像的个人实例红队覆盖用例 1–6、9）；"已安装"中需要构建的插件在创作会话中的标注未做（`me/plugins` 无字段）；冒烟 `authoringViewProbe` 不在库内构造待审归档（该规则由 db 与完整栈隔离测试覆盖）。
+- **另外修复（完整栈与 e2e 发现）**：`GET /api/me/instances` 把创作实例报告为 `personal`；本人草稿无内核版本被 `compatibleWith` 滤出组合；提交与已试用草稿同杂凑时唯一约束冲突（只对试用草稿唯一，迁移 0027 原地修改）；"立即重启"引入草稿后已开创作会话按个人实例规则结束（e2e 在新创作会话中调用草稿工具）。
+- **验证**（全新栈 `stack:reset`）：`pnpm check` 通过（单元 215 文件 1908 项）；`pnpm test:contract` 95 通过 / 3 跳过；`COMPOSE_PROFILES=isolation pnpm stack:up --no-build`（首次启动后检查超时，重试通过）；`stack:smoke` 57 通过 / 1 跳过（sso）；`COMPOSE_PROFILES=isolation pnpm test:isolation` 78 文件 674 通过 / 6 失败 / 13 跳过——失败与红队整文件跳过均为测试期望或驱动参数未随本规格更新，修正后这 4 个文件同栈重跑 31/31；`pnpm e2e` 12 通过 / 2 跳过（sso）；`runtime-personal:image:check` 40/40；`plugin-fixtures:build --check`（16 个）与 `docs:check` 通过。日志在 `.tmp/p043/logs/final-*.log`（不进仓库）。
+- **待做**：三项审查（协调者）；审查通过后路线图 9.5 改为 done。`bench:personal` 未加草稿试用项（E6 以单次测量代替：从点"试用"到可用约 15 s）。
+
 ## 2026-11-19 · 步骤 9.5 开始：对话内创作与发布（规格 043）
 
 - 规格 043 经三项设计审查与复审后批准（提交 4c32257）；协调者决定 1–6 见规格"决定"（本人草稿不重建的豁免附 7 项条件、创作工具允许清单缺省为空、`authoring.yaml` 独立、R135 接受、创作代从不执行批准构建、rc.2 暂不支持创作）。按 tasks.md 从 T001 实测开始。

@@ -17,6 +17,8 @@ process.on('disconnect', () => {
 });
 const init = await link.init;
 const intake = env.HOST_CLASS === 'intake';
+// Spec 043 AC2: the non-production personal host (authoring instances; needs the package source upstream).
+const nonprod = env.HOST_CLASS === 'personal-nonprod';
 const model = env.RELAY_UPSTREAM_MODEL;
 const dp = env.RELAY_UPSTREAM_DP;
 // Spec 041 AC5: an intake host has no relay upstream at all; setting one is a configuration error.
@@ -28,11 +30,15 @@ if (!intake && (model === undefined || dp === undefined)) {
   console.error('RELAY_UPSTREAM_MODEL and RELAY_UPSTREAM_DP are required');
   process.exit(1);
 }
+if (nonprod && env.RELAY_UPSTREAM_PKG === undefined) {
+  console.error('HOST_CLASS=personal-nonprod needs RELAY_UPSTREAM_PKG (the author view)');
+  process.exit(1);
+}
 const host = await startPersonalHost({
   link,
   init,
   root: '/var/lib/guling/p',
-  hostClass: intake ? 'intake' : 'personal',
+  hostClass: intake ? 'intake' : nonprod ? 'personal-nonprod' : 'personal',
   // An intake host never relays: placeholders that no route reaches (intake hosts refuse /instances).
   upstreams: {
     model: { url: model ?? 'https://intake-host.invalid', ...(env.RELAY_SERVERNAME_MODEL ? { servername: env.RELAY_SERVERNAME_MODEL } : {}) },
@@ -45,5 +51,5 @@ const host = await startPersonalHost({
   connMax: Number(env.RELAY_CONN_MAX ?? 16),
   onRecycle: () => void host.close().finally(() => process.exit(0)),
 });
-console.log(JSON.stringify({ msg: 'runtime-host listening', hostClass: intake ? 'intake' : 'personal', port: host.port, stampKeyId: host.stampKey.keyId }));
+console.log(JSON.stringify({ msg: 'runtime-host listening', hostClass: intake ? 'intake' : nonprod ? 'personal-nonprod' : 'personal', port: host.port, stampKeyId: host.stampKey.keyId }));
 for (const s of ['SIGTERM', 'SIGINT'] as const) process.on(s, () => void host.close().then(() => process.exit(0)));

@@ -1,4 +1,5 @@
 import { Button, Empty, Popconfirm, Tag } from 'antd';
+import { AuthoringLabel } from '../authoring/AuthoringLabel.tsx';
 import type { Session } from '../api/client.ts';
 import { zh } from '../i18n/zh.ts';
 import { useNow } from './time.ts';
@@ -29,6 +30,7 @@ export function SessionList(props: { sessions: Session[]; spaceId: string; selec
           <div className="gl-meta" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Tag color={TAG[s.status]}>{zh.status[s.status]}</Tag>
             <Tag data-testid="session-purpose">{zh.purpose[s.purpose]}</Tag>
+            {s.kind === 'authoring' ? <AuthoringLabel /> : null}
             {s.trial ? (
               <Tag color="orange" data-testid="session-trial">
                 {zh.preset.trialTag}

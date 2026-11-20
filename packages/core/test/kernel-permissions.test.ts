@@ -2,7 +2,7 @@
 // and the blocking wait with decision / timeout / abort racing on conditional updates.
 import { describe, expect, it } from 'vitest';
 import type { KernelPermissionRequest } from '@guling/kernel-port';
-import { KernelPermissionService, permissionRule, summarize, TRUNCATED, type ApprovalRecord, type ApprovalStore } from '../src/index.ts';
+import { KernelPermissionService, permissionRule, resolveWorkspacePath, summarize, TRUNCATED, type ApprovalRecord, type ApprovalStore } from '../src/index.ts';
 
 const tools = { pluginManager: ['plugin_manager'] };
 const req = (o: Partial<KernelPermissionRequest> = {}): KernelPermissionRequest => ({ sessionId: 'k1', toolCallId: 'call_1', toolName: 'bash', title: 'bash', input: { command: 'touch /x' }, inputSha256: 'a'.repeat(64), reportedBy: 'instance', ...o });
@@ -119,5 +119,93 @@ describe('REQ-APR-005 内核权限请求（core，规格 040 AC10）', () => {
     expect(await pending).toBe('reject');
     expect(store.rows.get(live.id)?.status).toBe('expired');
     expect(svc.pendingCount()).toBe(0);
+  });
+});
+
+describe('规格 043 AC6 创作实例中的 plugin_manager（core）', () => {
+  const root = '/data/ws/t/s/m/authoring';
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this block
+  const parse = (input: unknown) => {
+    const o = input as { action?: string; target?: string };
+    if (o?.action !== 'install_bundle' || typeof o.target !== 'string') return { kind: 'other' as const, reason: 'not-local-dir' as const };
+    if (o.target.startsWith('/')) return { kind: 'local-dir' as const, path: o.target, base: '/' as const };
+    if (o.target.startsWith('./')) return { kind: 'local-dir' as const, path: o.target, base: 'process-cwd' as const };
+    return { kind: 'other' as const, reason: 'not-local-dir' as const };
+  };
+  const atools = { pluginManager: ['plugin_manager'], parseInstallTarget: parse };
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this block
+  const install = (target: string) => req({ toolName: 'plugin_manager', input: { action: 'install_bundle', target } });
+
+  it('REQ-PLG-005 创作实例中 plugin_manager 安装工作区目录变为试用卡片且对 DSH 答拒绝', () => {
+    expect(permissionRule('authoring', install(`${root}/plugins/echo`), atools, { workspaceRoot: root })).toEqual({ decision: 'reject', rule: 'plugin-manager-trial', trialPath: 'plugins/echo' });
+    expect(permissionRule('authoring', install(`${root}/plugins/echo/`), atools, { workspaceRoot: root })).toMatchObject({ trialPath: 'plugins/echo' });
+    // other tools behave as in a personal instance
+    expect(permissionRule('authoring', req(), atools, { workspaceRoot: root })).toEqual({ decision: 'ask' });
+  });
+
+  it('REQ-PLG-005 plugin_manager 的 npm、Git、tarball 与工作区外路径一律拒绝并以中性原因审计', () => {
+    expect(permissionRule('authoring', install('@guling-e2e/x@1.0.0'), atools, { workspaceRoot: root })).toEqual({ decision: 'reject', rule: 'plugin-manager-not-local-dir' });
+    expect(permissionRule('authoring', install('git+https://example.invalid/x.git'), atools, { workspaceRoot: root })).toEqual({ decision: 'reject', rule: 'plugin-manager-not-local-dir' });
+    expect(permissionRule('authoring', install('/etc/passwd'), atools, { workspaceRoot: root })).toEqual({ decision: 'reject', rule: 'plugin-manager-outside-workspace' });
+    expect(permissionRule('authoring', install('/data/ws/t/s/m/authoring-other/x'), atools, { workspaceRoot: root })).toEqual({ decision: 'reject', rule: 'plugin-manager-outside-workspace' });
+    expect(permissionRule('authoring', install('./echo'), atools, { workspaceRoot: root })).toEqual({ decision: 'reject', rule: 'plugin-manager-outside-workspace' });
+    expect(permissionRule('authoring', install(`${root}/a/../../b`), atools, { workspaceRoot: root })).toEqual({ decision: 'reject', rule: 'plugin-manager-path-invalid' });
+    expect(permissionRule('authoring', req({ toolName: 'plugin_manager', input: { action: 'list_plugins' } }), atools, { workspaceRoot: root })).toEqual({ decision: 'reject', rule: 'plugin-manager-not-local-dir' });
+    // without a parser (kernel version without the capability) or a workspace root: refused
+    expect(permissionRule('authoring', install(`${root}/x`), { pluginManager: ['plugin_manager'] }, { workspaceRoot: root })).toEqual({ decision: 'reject', rule: 'plugin-manager-unparseable' });
+    expect(permissionRule('authoring', install(`${root}/x`), atools)).toEqual({ decision: 'reject', rule: 'plugin-manager-outside-workspace' });
+    // the rule name never carries the input
+    for (const t of ['/etc/13800138000', '13800138000']) expect(JSON.stringify(permissionRule('authoring', install(t), atools, { workspaceRoot: root }))).not.toContain('13800138000');
+  });
+
+  it('REQ-APR-005 个人实例中 plugin_manager 仍一律拒绝', () => {
+    expect(permissionRule('personal', install(`${root}/plugins/echo`), atools, { workspaceRoot: root })).toEqual({ decision: 'reject', rule: 'plugin-manager' });
+  });
+
+  it('REQ-PLG-005 路径中的双向控制与零宽字符被拒（resolveWorkspacePath 的全部拒绝格）', () => {
+    const bad = [`${root}/a‮b`, `${root}/a​b`, `${root}/a⁦b`, `${root}/a﻿b`, `${root}/a\u0000b`, `${root}/a\u0085b`, `${root}/a\u0007b`, `${root}//a`, `${root}/./a`, `${root}/${'x'.repeat(256)}`, `${root}/${Array.from({ length: 33 }, () => 'd').join('/')}`, root, 'relative/x'];
+    for (const p of bad) expect(resolveWorkspacePath('/', p, root), JSON.stringify(p).slice(0, 40)).toEqual({ ok: false, reason: 'path-invalid' });
+    expect(resolveWorkspacePath('/', `${root}x/a`, root)).toEqual({ ok: false, reason: 'outside-workspace' });
+    expect(resolveWorkspacePath('process-cwd', './a', root)).toEqual({ ok: false, reason: 'outside-workspace' });
+    expect(resolveWorkspacePath('workspace', 'plugins/echo', root)).toEqual({ ok: true, path: 'plugins/echo' });
+    for (const p of ['../x', 'a/../b', '/abs', '', 'a‮', `${'é'.repeat(128)}/x`]) expect(resolveWorkspacePath('workspace', p, root).ok, p).toBe(false);
+    expect(resolveWorkspacePath('workspace', `${Array.from({ length: 32 }, () => 'd').join('/')}`, root).ok).toBe(true);
+  });
+
+  it('REQ-PLG-005 试用请求：对内核答拒绝、会话事件带冻结路径，只能由本会话在有效期内以同一路径使用一次；审计失败不出卡片', async () => {
+    const events: { type: string; payload: Record<string, unknown> }[] = [];
+    const audits: string[] = [];
+    let auditDown = false;
+    let now = Date.parse('2026-11-19T00:00:00Z');
+    const svc = new KernelPermissionService({ store: {} as ApprovalStore, audit: { record: (e) => { if (auditDown) throw new Error('audit down'); audits.push(`${e.type}:${String((e.after as { by?: string }).by ?? '')}`); } }, clock: { now: () => new Date(now) }, appendEvent: async (_t, _s, type, payload) => void events.push({ type, payload }), timeoutSeconds: 60, sensitive: (x) => x.includes('13800138000') });
+    const t = { tenantId: 't', sessionId: 's', spaceId: 'sp', memberId: 'm', instanceClass: 'authoring' as const, workspaceRoot: root };
+    expect(await svc.handle(t, install(`${root}/plugins/echo`), atools, new AbortController().signal)).toBe('reject');
+    const card = events.find((e) => e.type === 'authoring.trial-requested')!;
+    expect(card.payload).toMatchObject({ path: 'plugins/echo', reportedBy: 'instance' });
+    expect(audits).toEqual(['kernel.permission-decided:rule:plugin-manager-trial', 'authoring.trial-requested:']);
+    const id = card.payload.requestId as string;
+    expect(svc.consumeTrialRequest('t', 'other-session', id, 'plugins/echo')).toBe(false);
+    expect(svc.consumeTrialRequest('t', 's', id, 'plugins/other')).toBe(false);
+    now += 11 * 60_000;
+    expect(svc.consumeTrialRequest('t', 's', id, 'plugins/echo')).toBe(false);
+    now -= 11 * 60_000;
+    // a fresh one: usable once
+    await svc.handle(t, install(`${root}/plugins/echo`), atools, new AbortController().signal);
+    const id2 = events.filter((e) => e.type === 'authoring.trial-requested').at(-1)!.payload.requestId as string;
+    expect(svc.consumeTrialRequest('t', 's', id2, 'plugins/echo')).toBe(true);
+    expect(svc.consumeTrialRequest('t', 's', id2, 'plugins/echo')).toBe(false);
+    // audit down: no card
+    auditDown = true;
+    const before = events.filter((e) => e.type === 'authoring.trial-requested').length;
+    expect(await svc.handle(t, install(`${root}/plugins/echo`), atools, new AbortController().signal)).toBe('reject');
+    expect(events.filter((e) => e.type === 'authoring.trial-requested')).toHaveLength(before);
+    // the path is audited only as a hash
+    expect(JSON.stringify(audits)).not.toContain('plugins/echo');
+    // security review L5: an instance-reported path with a sensitive hit is stored as a placeholder
+    auditDown = false;
+    await svc.handle(t, install(`${root}/plugins/p-13800138000`), atools, new AbortController().signal);
+    const hit = events.filter((e) => e.type === 'authoring.trial-requested').at(-1)!;
+    expect(hit.payload.path).toBe('<redacted-path>');
+    expect(JSON.stringify(events)).not.toContain('13800138000');
   });
 });

@@ -446,6 +446,95 @@ export function exportTar(roots: readonly { root: string; prefix: string }[], wr
   return { files, refused, bytes };
 }
 
+/**
+ * Spec 043 AC13 (`index-plugins`): plugin directories of an authoring workspace, depth ≤ 4 from /ws. A directory counts when
+ * its `package.json` is a regular single-link file of ≤ 64 KiB (opened O_NOFOLLOW, fstat-checked) whose JSON carries the
+ * dialect's marker key path (`PACK_SHAPE.bundleKey`); only `name` and `version` are taken. Links, hard links and special
+ * files are skipped and counted; `node_modules`, `.git` and quarantine directories are not entered. ≤ 100 results.
+ */
+export function indexPlugins(root: string, bundleKey: readonly string[]): { plugins: { path: string; name: string; version: string }[]; skipped: number; partial: boolean } {
+  const plugins: { path: string; name: string; version: string }[] = [];
+  let skipped = 0;
+  let partial = false;
+  const top = lst(root);
+  if (top === undefined || !top.isDirectory() || top.isSymbolicLink()) return { plugins, skipped, partial };
+  const stack: { dir: string; rel: string; depth: number }[] = [{ dir: root, rel: '', depth: 0 }];
+  while (stack.length > 0) {
+    const { dir, rel, depth } = stack.pop()!;
+    let names: string[];
+    try {
+      names = readdirSync(dir).toSorted();
+    } catch {
+      skipped++;
+      continue;
+    }
+    for (const name of names) {
+      const p = join(dir, name);
+      const childRel = rel === '' ? name : `${rel}/${name}`;
+      if (badSegment(name) || /[\u0080-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(name)) {
+        skipped++;
+        continue;
+      }
+      const st = lst(p);
+      if (st === undefined) continue;
+      if (st.isSymbolicLink()) {
+        skipped++;
+        continue;
+      }
+      if (st.isDirectory()) {
+        const lower = name.toLowerCase();
+        if (lower === 'node_modules' || lower === '.git' || lower.startsWith('.guling-quarantine-')) continue;
+        if (depth + 1 <= 4) stack.push({ dir: p, rel: childRel, depth: depth + 1 });
+        continue;
+      }
+      if (name !== 'package.json' || rel === '') {
+        if (!st.isFile()) skipped++;
+        continue;
+      }
+      if (!st.isFile() || st.nlink !== 1 || st.size > 65_536) {
+        skipped++;
+        continue;
+      }
+      let fd: number;
+      try {
+        fd = openSync(p, constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0));
+      } catch {
+        skipped++;
+        continue;
+      }
+      try {
+        const f = fstatSync(fd);
+        if (!f.isFile() || f.nlink !== 1 || f.size > 65_536) {
+          skipped++;
+          continue;
+        }
+        const buf = Buffer.alloc(f.size);
+        readSync(fd, buf, 0, f.size, 0);
+        let m: unknown;
+        try {
+          m = JSON.parse(buf.toString('utf8'), (k, v) => (k === '__proto__' || k === 'constructor' || k === 'prototype' ? undefined : v));
+        } catch {
+          skipped++;
+          continue;
+        }
+        let cur: unknown = m;
+        for (const k of bundleKey) cur = cur !== null && typeof cur === 'object' && Object.hasOwn(cur, k) ? (cur as Record<string, unknown>)[k] : undefined;
+        const o = m as { name?: unknown; version?: unknown };
+        if (cur === undefined || cur === null || typeof o.name !== 'string' || typeof o.version !== 'string' || o.name.length > 214 || o.version.length > 64) continue;
+        if (plugins.length >= 100) {
+          partial = true;
+          continue;
+        }
+        plugins.push({ path: rel, name: o.name, version: o.version });
+      } finally {
+        closeSync(fd);
+      }
+    }
+  }
+  plugins.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { plugins, skipped, partial: partial || skipped > 0 };
+}
+
 const isMain = process.argv[1] !== undefined && import.meta.url === new URL(`file://${process.argv[1]}`).href;
 if (isMain) {
   const [op, arg] = process.argv.slice(2);
@@ -454,6 +543,11 @@ if (isMain) {
     else if (op === 'read-skill') process.stdout.write(JSON.stringify(readSkillBody(arg ?? '', process.argv[4] ?? '', { ws: '/ws', presets: '/presets' }, parseWorkspaceShape(process.env.WSOPS_SHAPE))));
     else if (op === 'index-skills') process.stdout.write(JSON.stringify(indexSkills(arg ?? '', { ws: '/ws', presets: '/presets', dshHome: '/roots/dsh-home', agentsHome: '/roots/agents-home' }, parseWorkspaceShape(process.env.WSOPS_SHAPE))));
     else if (op === 'reset') process.stdout.write(JSON.stringify(reset(['/ws', '/presets'])));
+    else if (op === 'index-plugins') {
+      const shape = JSON.parse(process.env.PACK_SHAPE ?? '') as { bundleKey?: unknown };
+      if (!Array.isArray(shape.bundleKey) || !shape.bundleKey.every((k) => typeof k === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(k))) throw new WsError('bad-shape');
+      process.stdout.write(JSON.stringify(indexPlugins('/ws', shape.bundleKey as string[])));
+    }
     else if (op === 'export') {
       const r = exportTar([{ root: '/ws', prefix: 'ws' }, { root: '/presets', prefix: 'presets' }], (b) => process.stdout.write(b));
       process.stderr.write(JSON.stringify(r));

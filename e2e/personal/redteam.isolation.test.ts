@@ -44,7 +44,7 @@ function drive(req: Record<string, unknown>): Record<string, unknown> {
 /** Each launch argument is at most 1 KiB: the probe merges one JSON object per top-level key. */
 const probeArgv = (probeArgs: Record<string, unknown>) => Object.entries(probeArgs).map(([k, v]) => JSON.stringify({ [k]: v }));
 const launchBody = (id: string, member: string, purpose: string, probeArgs: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
-  instanceId: id, kernelVersion: DSH_VERSION, tenantId: T.tenant, spaceId: T.space, memberId: member, purpose, quotaMiB: 256,
+  instanceId: id, instanceClass: 'personal', kernelVersion: DSH_VERSION, tenantId: T.tenant, spaceId: T.space, memberId: member, purpose, quotaMiB: 256,
   limits: { memoryMiB: 768, pids: 512, cpus: 2 },
   exec: { entry: 'node', args: ['/opt/guling-redteam/probe.mjs', ...probeArgv(probeArgs)], env: { HOME: '${INSTANCE_ROOT}/home' } },
   dirs: ['home', 'dsh-home', 'agents-home'], stateDirs: ['dsh-home'], launchDir: 'launch',

@@ -4,8 +4,14 @@
 export interface PersonalHostManifest {
   v: 1;
   /** `placement: false`: accepted by the upstreams, never used by the server for real sessions (the red-team host). */
-  hosts: { id: string; network: string; placement?: boolean }[];
+  hosts: { id: string; network: string; placement?: boolean; class?: 'personal' | 'personal-nonprod' }[];
 }
+
+/** Spec 043 AC2: a host's class (absent: `personal`); `personal-nonprod` hosts are the authoring listeners' only clients. */
+export const hostClassIn = (m: PersonalHostManifest, id: string): 'personal' | 'personal-nonprod' | undefined => {
+  const h = m.hosts.find((x) => x.id === id);
+  return h === undefined ? undefined : (h.class ?? 'personal');
+};
 
 const HOST = /^[a-z0-9][a-z0-9-]{2,62}$/;
 
@@ -18,7 +24,8 @@ export function parseManifest(text: string): PersonalHostManifest {
     seen.add(h.id);
   }
   for (const h of m.hosts) if (h.placement !== undefined && typeof h.placement !== 'boolean') throw new Error('personal host manifest: invalid placement');
-  return { v: 1, hosts: m.hosts.map((h) => ({ id: h.id, network: h.network, ...(h.placement === false ? { placement: false } : {}) })) };
+  for (const h of m.hosts) if (h.class !== undefined && h.class !== 'personal' && h.class !== 'personal-nonprod') throw new Error('personal host manifest: invalid class');
+  return { v: 1, hosts: m.hosts.map((h) => ({ id: h.id, network: h.network, ...(h.placement === false ? { placement: false } : {}), ...(h.class === 'personal-nonprod' ? { class: 'personal-nonprod' as const } : {}) })) };
 }
 
 /** Throws unless `configured` names exactly the manifest's hosts. */

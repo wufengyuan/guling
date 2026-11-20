@@ -3,7 +3,7 @@
 // when PLUGIN_FIXTURES_ENABLED=1, PERSONAL_ALLOW_DEV_FORM=1 and NODE_ENV is not production. Anything missing or
 // inconsistent refuses to start.
 import { readFileSync } from 'node:fs';
-import { assertManifestMatches, parseManifest } from '@guling/relay-stamp';
+import { assertManifestMatches, hostClassIn, parseManifest } from '@guling/relay-stamp';
 
 export interface PackageSourceConfig {
   bind: string[];
@@ -19,6 +19,10 @@ export interface PackageSourceConfig {
   profile: 'default' | 'isolation';
   cacheMiB: number;
   prepareTimeoutMs: number;
+  /** Spec 043 AC2 / AC5: authoring listeners (kernel-pn1, 172.30.26.0/24) and their only clients (manifest class personal-nonprod). */
+  authorBind: string[];
+  authorHosts: Set<string>;
+  authorRpm: number;
 }
 
 export class ConfigError extends Error {}
@@ -52,8 +56,19 @@ export function packageSourceConfig(env: NodeJS.ProcessEnv, read: (path: string)
   const port = Number(env.PACKAGE_SOURCE_PORT ?? 8095);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new ConfigError('PACKAGE_SOURCE_PORT invalid');
   const manifest = parseManifest(read(need('PERSONAL_HOSTS_MANIFEST')));
-  const hosts = need('PERSONAL_HOSTS').split(',').map((s) => s.trim()).filter(Boolean);
-  assertManifestMatches(manifest, hosts, 'PERSONAL_HOSTS');
+  const allHosts = need('PERSONAL_HOSTS').split(',').map((s) => s.trim()).filter(Boolean);
+  assertManifestMatches(manifest, allHosts, 'PERSONAL_HOSTS');
+  // Spec 043 AC2: each listener class accepts only its own host class (personal ↔ kernel-p*, personal-nonprod ↔ kernel-pn1).
+  const hosts = allHosts.filter((h) => hostClassIn(manifest, h) === 'personal');
+  const authorHosts = allHosts.filter((h) => hostClassIn(manifest, h) === 'personal-nonprod');
+  const authorBind = (env.PACKAGE_SOURCE_AUTHOR_HOSTS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  for (const a of authorBind) {
+    const m = IPV4.exec(a);
+    if (!m || m[1] !== '172' || m[2] !== '30' || m[3] !== '26' || Number(m[4]) < 1 || Number(m[4]) > 254) throw new ConfigError(`PACKAGE_SOURCE_AUTHOR_HOSTS: ${a} is not a non-production personal network address`);
+  }
+  if (authorBind.length > 0 && authorHosts.length === 0) throw new ConfigError('PACKAGE_SOURCE_AUTHOR_HOSTS needs a personal-nonprod host in the manifest');
+  const authorRpm = Number(env.PACKAGE_SOURCE_AUTHOR_RPM ?? 600);
+  if (!Number.isInteger(authorRpm) || authorRpm < 60 || authorRpm > 6000) throw new ConfigError('PACKAGE_SOURCE_AUTHOR_RPM must be 60–6000');
   const url = new URL(need('VALKEY_URL'));
   if (url.protocol !== 'redis:' || url.hostname === '') throw new ConfigError('VALKEY_URL must be redis://<host>:<port>');
   const password = env.VALKEY_PKGSTAMP_PASSWORD_FILE ? read(env.VALKEY_PKGSTAMP_PASSWORD_FILE).trim() : need('VALKEY_PKGSTAMP_PASSWORD');
@@ -76,5 +91,8 @@ export function packageSourceConfig(env: NodeJS.ProcessEnv, read: (path: string)
     profile,
     cacheMiB,
     prepareTimeoutMs: timeout,
+    authorBind,
+    authorHosts: new Set(authorHosts),
+    authorRpm,
   };
 }

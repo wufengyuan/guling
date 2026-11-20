@@ -227,7 +227,7 @@ export interface paths {
          * @description 只在 `HOST_CLASS=personal` 时启用。新沙箱只挂载 `prep/g<generation>/` 读写，不挂载 `upp/` 与任何上游套接字，不注入任何凭据；
          *     执行方言 `buildArgs(packages)` 的固定形状（`pnpm rebuild <名…> --config.allowBuilds=<名@版本 JSON>`，T001 E2），工作目录为该代的 profile 目录，300 s 硬时限。
          *     之后启动器以常量重写它在该代 HOME 中拥有的 pnpm 配置（不读取原内容）。失败 422 `build-failed`（只给原因码）；该代不存在 409 `generation-missing`；
-         *     实例运行中 409 `instance-running`。
+         *     实例运行中 409 `instance-running`。创作实例（`personal-nonprod` 宿主上的 `authoring` 实例）一律 409 `instance-class`：创作实例的代从不执行批准构建（规格 043 AC9）。
          *
          */
         post: operations["buildInstanceProfile"];
@@ -381,9 +381,38 @@ export interface paths {
          *     其余为 JSON（上限 1 MiB；输出超出上限一律按失败）。
          *     `read-skill`（规格 042 AC10）：只读挂载工作区与 preset 工作目录（**不**挂载 `data/dsh-home`、`data/agents-home`），按 `index-skills` 的项目根规则读取
          *     `.agents/skills/<name>/SKILL.md` 或 `.dsh/skills/<name>/SKILL.md`：逐段 `lstat`、`O_NOFOLLOW`、普通文件且链接数为 1、≤ 64 KiB，时限 10 s；可与运行中的实例同时执行。
+         *     `index-plugins`（规格 043 AC13）：**只**以 `ro,nosuid,nodev,noexec` 挂载工作区（不挂载 `data/dsh-home`、`data/agents-home` 与 preset 目录），深度 ≤ 4，`openat` +
+         *     `O_NOFOLLOW` 进入，列出 `package.json` 为普通文件、链接数 = 1、≤ 64 KiB 且含方言打包形状（`PACK_SHAPE`）给出的标记键的目录（只读取 `name`、`version`），≤ 100 项；
+         *     跳过链接、硬链接与特殊文件并计数；可与运行中的实例同时执行。
          *
          */
         post: operations["runWorkspaceOp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/instances/{instanceId}/authoring-pack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 在打包沙箱中把创作实例工作区中的一个插件目录打成归档（规格 043 AC7）
+         * @description 只在 `HOST_CLASS=personal-nonprod` 上、只对 `authoring` 实例（否则 409 `instance-class`）。启动器新建一次性 gVisor 沙箱：以 `ro,nosuid,nodev,noexec`
+         *     共享挂载该实例的工作区到 `/ws`（实例可同时运行），`/run/up` 只有本次打包的 `pkg` 中继套接字（标注 `vk: author`，作者视图）；不挂载 `DSH_HOME`、HOME、
+         *     `agents-home`、preset 目录与模型 / 数据上游，不注入任何凭据，环境只有方言给出的打包形状 `PACK_SHAPE`；768 MiB / 128 pids / 1 核，
+         *     `AUTHORING_PACK_TIMEOUT_MS`（缺省 120 s）到时强制结束。运行 `/opt/guling/pack-draft.ts <dir>`。每实例同时 ≤ 1 个，与工作区操作共用每宿主 ≤ 2 个的名额
+         *     （429 `workspace-ops-busy`）。宿主侧从不读取工作区文件、从不解包；归档字节直接转发（不落盘），取得的包清单为中继记录的宿主侧事实。
+         *     打包失败 422 `{ code, items[] }`（原因码与工作区相对路径或 `名@范围` 清单，≤ 200 项、每项 ≤ 512 字节；从不含文件内容）。
+         *
+         */
+        post: operations["packAuthoringDraft"];
         delete?: never;
         options?: never;
         head?: never;
@@ -492,6 +521,16 @@ export interface components {
          *      */
         PersonalLaunch: {
             instanceId: string;
+            /**
+             * @description 实例类别（规格 043 AC2）：须与宿主类别一致（personal 宿主 ↔ personal，personal-nonprod ↔ authoring），否则 400 launch-invalid；启动器记录并按它核对之后的操作
+             * @enum {string}
+             */
+            instanceClass: "personal" | "authoring";
+            /**
+             * @description 组合策略：authoring 实例须为 authoring，personal 实例不得为 authoring（否则 400 launch-invalid）
+             * @enum {string}
+             */
+            capabilityPolicy?: "baseline" | "personal" | "personal-no-local-tools" | "authoring";
             kernelVersion: string;
             /** Format: uuid */
             tenantId: string;
@@ -499,8 +538,11 @@ export interface components {
             spaceId: string;
             /** Format: uuid */
             memberId: string;
-            /** @enum {string} */
-            purpose: "clinical" | "qc_audit" | "research";
+            /**
+             * @description 工作区用途段：创作实例固定为 authoring，个人实例不得为 authoring（规格 043）
+             * @enum {string}
+             */
+            purpose: "clinical" | "qc_audit" | "research" | "authoring";
             /** @description 开发形态由启动器截到 `DEV_QUOTA_CAP_MIB` */
             quotaMiB: number;
             limits: {
@@ -618,7 +660,7 @@ export interface operations {
                         ok: boolean;
                         instances: number;
                         /** @enum {string} */
-                        class: "production" | "nonprod" | "personal";
+                        class: "production" | "nonprod" | "personal" | "personal-nonprod" | "intake";
                         bootNonce: string;
                         /**
                          * Format: uuid
@@ -914,8 +956,11 @@ export interface operations {
                         spaceId: string;
                         /** Format: uuid */
                         memberId: string;
-                        /** @enum {string} */
-                        purpose: "clinical" | "qc_audit" | "research";
+                        /**
+                         * @description 工作区用途段；创作实例固定为 authoring（规格 043）
+                         * @enum {string}
+                         */
+                        purpose: "clinical" | "qc_audit" | "research" | "authoring";
                         quotaMiB: number;
                     };
                     runs: components["schemas"]["ExecSpec"][];
@@ -1252,7 +1297,7 @@ export interface operations {
             content: {
                 "application/json": {
                     /** @enum {string} */
-                    op: "quarantine" | "index-skills" | "export" | "reset" | "read-skill";
+                    op: "quarantine" | "index-skills" | "export" | "reset" | "read-skill" | "index-plugins";
                     /** @description 只有 `index-skills` 与 `read-skill`：会话初始工作目录（沙箱内的路径形式） */
                     cwd?: string;
                     /** @description 只有 `read-skill`（必填）：skill 名 */
@@ -1276,6 +1321,58 @@ export interface operations {
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
             422: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+        };
+    };
+    packAuthoringDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description 工作区相对路径（规则同 `resolveWorkspacePath`：无 `..`、空段、控制、双向与零宽字符，深度 ≤ 32，每段 ≤ 255 字节） */
+                    dir: string;
+                    limits: {
+                        files: number;
+                        bytes: number;
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description 归档字节（ADR-0047 规范归档）；头 `X-Guling-Served` 为取得的包清单（`[{ name, version }]` 的 base64 JSON） */
+            200: {
+                headers: {
+                    "X-Guling-Served"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            /** @description 打包失败（只有原因码与清单） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "pack-path-invalid" | "pack-special-file" | "pack-forbidden-file" | "pack-files-unsupported" | "pack-too-large" | "pack-dependency-unavailable" | "pack-peer-unsatisfied" | "pack-timeout" | "pack-failed";
+                        items: string[];
+                    };
+                };
+            };
             429: components["responses"]["Error"];
         };
     };

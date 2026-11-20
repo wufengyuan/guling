@@ -218,3 +218,80 @@ export class CompositeArchiveStore implements ArchiveStore {
     return (await this.db.known(ctx, sha256)) ? this.db.packageFile(ctx, sha256, name, version) : this.fixtures.packageFile(ctx, sha256, name, version);
   }
 }
+
+// ── Spec 043 AC5: the author view (`vk: author`) ──────────────────────────────────────────────────────────────────
+
+/** `@guling/db` PgPkgArchiveSource, author-view part (structural). */
+export interface AuthorSource {
+  author(instanceId: string, hostId: string): Promise<{ tenantId: string; memberId: string } | undefined>;
+  authorVersions(instanceId: string, hostId: string, name: string): Promise<{ tenantId: string; sha256: string; package: Record<string, unknown> }[]>;
+  authorChunk(instanceId: string, hostId: string, sha256: string, seq: number): Promise<{ tenantId: string; data: Buffer } | undefined>;
+}
+
+export interface AuthorContext {
+  tenantId: string;
+  instanceId: string;
+  hostId: string;
+}
+
+/**
+ * The author view of an authoring instance (spec 043 AC5): the database computes it on every call (published visible
+ * archives ∪ the member's own pending-review archives, revocation lists included); nothing about visibility is cached,
+ * only immutable chunk bytes. A tenant other than the context's throws (503). The fixture store contributes nothing.
+ */
+export class AuthorArchiveStore {
+  private readonly source: AuthorSource;
+  private readonly cache = new Map<string, Buffer>();
+  private cacheBytes = 0;
+  private readonly cacheMax: number;
+  constructor(source: AuthorSource, o: { cacheMiB?: number } = {}) {
+    this.source = source;
+    this.cacheMax = (o.cacheMiB ?? 64) * 1024 * 1024;
+  }
+
+  async authorise(instanceId: string, hostId: string): Promise<{ tenantId: string; memberId: string } | undefined> {
+    return this.source.author(instanceId, hostId);
+  }
+
+  /** Every stored package of `name` in the view, with the archive it comes from. */
+  async packages(ctx: AuthorContext, name: string): Promise<{ sha256: string; p: StoredPackage & { offset: number; length: number } }[]> {
+    const rows = await this.source.authorVersions(ctx.instanceId, ctx.hostId, name);
+    const out: { sha256: string; p: StoredPackage & { offset: number; length: number } }[] = [];
+    for (const r of rows) {
+      if (r.tenantId !== ctx.tenantId) throw new StoreContextError('tenant differs from the authorised view');
+      if (!HEX64.test(r.sha256)) throw new StoreContextError('archive hash must be 64 lowercase hex digits');
+      const p = r.package as unknown as IndexedPackage;
+      if (p.name !== name || typeof p.version !== 'string' || typeof p.integrity !== 'string' || typeof p.file !== 'string') continue;
+      out.push({ sha256: r.sha256, p: { name: p.name, version: p.version, integrity: p.integrity, file: p.file, manifest: manifestOf(p), offset: p.offset, length: p.length } });
+    }
+    return out;
+  }
+
+  async packageFile(ctx: AuthorContext, sha256: string, p: { offset: number; length: number }): Promise<Buffer | undefined> {
+    if (!HEX64.test(sha256) || !Number.isSafeInteger(p.offset) || !Number.isSafeInteger(p.length) || p.offset < 0 || p.length < 0) return undefined;
+    const parts: Buffer[] = [];
+    for (let seq = Math.floor(p.offset / CHUNK); seq * CHUNK < p.offset + p.length; seq++) {
+      const key = `${sha256}:${seq}`;
+      let data = this.cache.get(key);
+      if (data === undefined) {
+        const c = await this.source.authorChunk(ctx.instanceId, ctx.hostId, sha256, seq);
+        if (c === undefined) return undefined;
+        if (c.tenantId !== ctx.tenantId) throw new StoreContextError('tenant differs from the authorised view');
+        data = c.data;
+        if (data.length <= this.cacheMax) {
+          while (this.cacheBytes + data.length > this.cacheMax && this.cache.size > 0) {
+            const [k, v] = this.cache.entries().next().value as [string, Buffer];
+            this.cache.delete(k);
+            this.cacheBytes -= v.length;
+          }
+          this.cache.set(key, data);
+          this.cacheBytes += data.length;
+        }
+      }
+      parts.push(data);
+    }
+    const all = Buffer.concat(parts);
+    const start = p.offset - Math.floor(p.offset / CHUNK) * CHUNK;
+    return all.subarray(start, start + p.length);
+  }
+}

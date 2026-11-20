@@ -1,8 +1,11 @@
 // Spec 042 AC3 / AC4: the sidebar "插件" page — header (刷新, 添加插件), the "已安装" and "发现" tabs.
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Card, Dropdown, Empty, Input, Select, Space, Tabs, Tag, Tooltip } from 'antd';
+import { Alert, Button, Card, Dropdown, Empty, Input, Select, Space, Tabs, Tag, Tooltip, message } from 'antd';
 import { useEffect, useState } from 'react';
+import { authoring } from '../api/authoring.ts';
+import { ApiError } from '../api/client.ts';
 import { market, type EntrySummary, type MyPlugins } from '../api/market.ts';
+import { ReviewQueue } from '../authoring/ReviewQueue.tsx';
 import { zh } from '../i18n/zh.ts';
 import { RestartControl, useMyInstances } from './common.tsx';
 
@@ -135,8 +138,34 @@ function DiscoverList({ spaceId, onOpen }: { spaceId: string; onOpen(source: str
   );
 }
 
-export function PluginsPage({ spaceId, tab, onTab, onOpen }: { spaceId: string; tab: 'installed' | 'discover'; onTab(t: 'installed' | 'discover'): void; onOpen(source: string, entryId: string): void }) {
+/**
+ * Spec 043 AC1: "让 Agent 创建插件" creates an authoring session in this space. A refusal (local tools off, no
+ * non-production personal host, kernel without authoring) disables the entry and shows the server's reason.
+ */
+export function useAuthoringEntry(spaceId: string, onAuthoring?: (sessionId: string) => void) {
+  const [unavailable, setUnavailable] = useState<{ spaceId: string; message: string }>();
+  const [busy, setBusy] = useState(false);
+  const reason = unavailable?.spaceId === spaceId ? unavailable.message : undefined;
+  const start = async () => {
+    if (onAuthoring === undefined || busy || reason !== undefined) return;
+    setBusy(true);
+    try {
+      const s = await authoring.createSession(spaceId);
+      onAuthoring(s.sessionId);
+    } catch (e) {
+      const msg = e instanceof ApiError ? e.message : String(e);
+      if (e instanceof ApiError && (e.code === 'authoring-needs-local-tools' || e.code === 'authoring-unavailable' || e.status === 403)) setUnavailable({ spaceId, message: msg });
+      else void message.error(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { reason, busy, start, enabled: onAuthoring !== undefined && reason === undefined };
+}
+
+export function PluginsPage({ spaceId, tab, onTab, onOpen, onAuthoring, reviewerId }: { spaceId: string; tab: 'installed' | 'discover'; onTab(t: 'installed' | 'discover'): void; onOpen(source: string, entryId: string): void; onAuthoring?: (sessionId: string) => void; reviewerId?: string }) {
   const qc = useQueryClient();
+  const entry = useAuthoringEntry(spaceId, onAuthoring);
   const mine = useMyPlugins(spaceId);
   const instances = useMyInstances(spaceId);
   const pending = (mine.data?.plugins ?? []).some((p) => p.status === 'pending-restart') || mine.data?.pendingRebuild === true || (instances.data ?? []).some((i) => i.pendingComposition === true);
@@ -161,8 +190,8 @@ export function PluginsPage({ spaceId, tab, onTab, onOpen }: { spaceId: string; 
             menu={{
               items: [
                 { key: 'market', label: T.fromMarket, onClick: () => onTab('discover') },
-                // Spec 042 (coordinator decision): authoring arrives with step 9.5.
-                { key: 'agent', label: <Tooltip title={T.byAgentHint}><span data-testid="add-by-agent">{T.byAgent}</span></Tooltip>, disabled: true },
+                // Spec 043 AC1: authoring sessions (disabled with the server's reason after a refusal).
+                { key: 'agent', label: <Tooltip title={entry.reason ?? (onAuthoring === undefined ? T.byAgentHint : undefined)}><span data-testid="add-by-agent">{T.byAgent}</span></Tooltip>, disabled: !entry.enabled, onClick: () => void entry.start() },
               ],
             }}
           >
@@ -172,6 +201,8 @@ export function PluginsPage({ spaceId, tab, onTab, onOpen }: { spaceId: string; 
           </Dropdown>
         </Space>
       </Space>
+      {entry.reason !== undefined ? <Alert style={{ marginTop: 12 }} type="info" showIcon data-testid="authoring-unavailable" title={entry.reason} /> : null}
+      {reviewerId !== undefined ? <ReviewQueue spaceId={spaceId} memberId={reviewerId} /> : null}
       {pending ? (
         <Alert style={{ marginTop: 12 }} type="warning" showIcon data-testid="restart-banner" title={T.restartBanner} action={<RestartControl spaceId={spaceId} compact />} />
       ) : null}

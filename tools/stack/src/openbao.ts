@@ -323,6 +323,8 @@ export function platformSeeds(src: SeedSource): { mount: 'platform' | 'kv'; path
     { mount: 'platform', path: 'server/runtime-host-p/runtime-dsh-prt', fields: () => ({ secret: env('RUNTIME_HOST_SECRET_PRT') }) },
     // Spec 041: the intake host (HOST_CLASS=intake) has its own secret under the same path.
     { mount: 'platform', path: 'server/runtime-host-p/runtime-dsh-pi', fields: () => ({ secret: env('RUNTIME_HOST_SECRET_PI') }) },
+    // Spec 043 AC2: the non-production personal host (authoring instances) has its own secret path.
+    { mount: 'platform', path: 'server/runtime-host-pn/runtime-dsh-pn1', fields: () => ({ secret: env('RUNTIME_HOST_SECRET_PN1') }) },
     // Spec 041: the per-deployment path HMAC key of the intake (only the server reads it; never in reports or logs).
     { mount: 'platform', path: 'server/market-path-hmac', fields: () => ({ key: env('MARKET_PATH_HMAC_KEY') }) },
     // Spec 038 design 3a / 4: one control key per plugin runner, one key per supervisor (server and data plane copies).

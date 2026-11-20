@@ -14,6 +14,7 @@ import { oidcErrorHandler, oidcHandlers } from './handlers/oidc.ts';
 import { presetHandlers } from './handlers/presets.ts';
 import { pluginHandlers } from './handlers/plugins.ts';
 import { marketHandlers } from './handlers/market.ts';
+import { authoringHandlers } from './handlers/authoring.ts';
 import { sessionHandlers } from './handlers/sessions.ts';
 import { registerOpenApi } from './openapi-routes.ts';
 
@@ -128,6 +129,8 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
       putPluginDraft: { bodyLimit: PLUGIN_DRAFT_BODY_LIMIT },
     },
   );
+  // Spec 043: the authoring routes (their own document, same authentication and error conventions).
+  registerOpenApi(app, loadOpenApi('authoring'), authoringHandlers(deps), authenticate);
   app.get('/healthz', async () => ({ ok: true }));
   return app;
 }

@@ -21,3 +21,4 @@ export { PgAssignmentStore, PgPluginCatalogSource, PgPluginStore, type CatalogAs
 export { PgHostRegistry, PgPersonalStore, PgPkgArchiveSource, PgPkgViewAuth, PgPreparationStore, PgTurnMarkers, type PersonalInstanceRow, type StampHostRow } from './personal.ts';
 export { marketError, PgIntakeRepository, PgPlatformMarketRepository, PgMarketAdmission, PgRevocationRepository, PgTenantMarketRepository } from './market.ts';
 export { PgInstallRepository, PgRowDisableRepository } from './installs.ts';
+export { CHUNK_BYTES, PgDraftRepository, type DraftRow, type TrialRow } from './authoring.ts';

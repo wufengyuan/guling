@@ -327,6 +327,14 @@ describe('REQ-SES-010 个人宿主配置（规格 039 第 9 节）', () => {
     expect(none.ok && none.config.personal).toBe(undefined);
   });
 
+  it('REQ-PLG-005 创作配置项（规格 043）：缺省值与范围', () => {
+    expect(check()).toMatchObject({ ok: true, config: { personal: { authoring: { packsPerHour: 30, scanConcurrency: 2, openSubmissionsMax: 5, resetsPerHour: 6, packTimeoutMs: 120_000, packMaxFiles: 5_000, packMaxBytes: 16 * 1024 * 1024, memberMax: 1, tenantMax: 2, draftsPerInstance: 10, draftRetentionDays: 30 } } } });
+    expect(check({ AUTHORING_PACKS_PER_HOUR: '10', AUTHORING_INSTANCES_MAX_DEFAULT: '0' })).toMatchObject({ ok: true, config: { personal: { authoring: { packsPerHour: 10, tenantMax: 0 } } } });
+    for (const [k, v] of [['AUTHORING_PACKS_PER_HOUR', '0'], ['AUTHORING_SCAN_CONCURRENCY', '17'], ['AUTHORING_PACK_TIMEOUT_MS', '1000'], ['AUTHORING_PACK_MAX_BYTES', String(17 * 1024 * 1024)], ['AUTHORING_PACK_MAX_FILES', '5001'], ['AUTHORING_MEMBER_MAX', '4'], ['AUTHORING_DRAFTS_PER_INSTANCE', '51'], ['AUTHORING_DRAFT_RETENTION_DAYS', '0']] as const) {
+      expect(check({ [k]: v })).toMatchObject({ ok: false, error: expect.stringContaining(k) });
+    }
+  });
+
   it('NFR-SEC-001 个人宿主密钥各不相同，配置重复即启动失败', () => {
     expect(check({}, { personalHostSecrets: { 'runtime-dsh-p1': 'same-secret-0123456', 'runtime-dsh-p2': 'same-secret-0123456' } })).toMatchObject({ ok: false, error: expect.stringContaining('secret of its own') });
     expect(check({}, { personalHostSecrets: { 'runtime-dsh-p1': 'x'.repeat(16), 'runtime-dsh-p2': 'p2'.repeat(8) } })).toMatchObject({ ok: false, error: expect.stringContaining('secret of its own') });

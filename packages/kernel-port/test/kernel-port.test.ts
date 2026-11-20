@@ -37,6 +37,7 @@ describe('REQ-KER-001 内核契约', () => {
         profilePreparation: 'none',
         externalProfileDir: 'none',
         permissionForwarding: false,
+        authoringComposition: false,
       }),
     ).toEqual(['perSessionModel']);
   });

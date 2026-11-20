@@ -5,8 +5,13 @@
 
 import { MAX_BUILD_PACKAGES } from '@guling/kernel-port';
 
-export const PURPOSES = ['clinical', 'qc_audit', 'research'] as const;
+/** `authoring` only for an authoring instance (spec 043: one workspace shared by its sessions, R135). */
+export const PURPOSES = ['clinical', 'qc_audit', 'research', 'authoring'] as const;
 export type Purpose = (typeof PURPOSES)[number];
+/** Spec 043 AC2: instance classes of a personal host (`personal`) and a non-production personal host (`authoring`). */
+export const INSTANCE_CLASSES = ['personal', 'authoring'] as const;
+export type InstanceClassParam = (typeof INSTANCE_CLASSES)[number];
+export const CAPABILITY_POLICIES = ['baseline', 'personal', 'personal-no-local-tools', 'authoring'] as const;
 
 /** Spec 040: identity and quota of an instance whose data the launcher allocates at its first preparation. */
 export interface PrepAllocation {
@@ -19,6 +24,10 @@ export interface PrepAllocation {
 
 export interface CreateParams {
   id: string;
+  /** Spec 043 AC2: must match the host class (personal ↔ personal, personal-nonprod ↔ authoring). */
+  instanceClass: InstanceClassParam;
+  /** Spec 043 AC2: authoring instances only with `authoring`, personal instances never with it. */
+  capabilityPolicy?: (typeof CAPABILITY_POLICIES)[number];
   tenantId: string;
   spaceId: string;
   memberId: string;
@@ -85,7 +94,9 @@ export type LauncherRequest =
   | { rid: number; op: 'prepare'; id: string; generation: number; runs: PrepExec[]; env: Record<string, string> }
   | { rid: number; op: 'verify'; id: string; generation: number; exec: PrepExec; profileFiles: { name: string; content: string }[]; profile: ProfileMountParams }
   | { rid: number; op: 'rebuild'; id: string }
-  | { rid: number; op: 'workspace'; id: string; wsop: 'quarantine' | 'index-skills' | 'export' | 'reset' | 'read-skill'; cwd?: string; name?: string }
+  | { rid: number; op: 'workspace'; id: string; wsop: 'quarantine' | 'index-skills' | 'export' | 'reset' | 'read-skill' | 'index-plugins'; cwd?: string; name?: string }
+  // Spec 043 AC7: pack one workspace directory of an authoring instance (the host process runs its author-view relay).
+  | { rid: number; op: 'authoring-pack'; id: string; dir: string; limits: { files: number; bytes: number } }
   | { rid: number; op: 'drop-generations'; id: string; keep: number }
   // Spec 041 AC13: approved builds of a freshly prepared generation (before its verify).
   | { rid: number; op: 'build'; id: string; generation: number; exec: PrepExec; packages: BuildPackage[] }
@@ -120,6 +131,8 @@ export type LauncherErrorCode =
   | 'intake-busy'
   | 'intake-failed'
   | 'capacity'
+  | 'instance-class'
+  | 'pack-failed'
   | 'internal';
 
 export type LauncherResponse = { rid: number; ok: true; result?: unknown } | { rid: number; ok: false; code: LauncherErrorCode; message: string };
@@ -161,6 +174,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const INSTANCE_ID = /^[a-z0-9][a-z0-9-]{2,62}$/;
 const PROFILE_FILE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
+/** Spec 043: the kernel launch env may also carry a package manager's lower-case registry variable (checked against the launcher's allowlist). */
+const LAUNCH_ENV_NAME = /^([A-Z][A-Z0-9_]{0,63}|[a-z][a-z0-9_]{0,63})$/;
 const SECRET_VALUE = /^[A-Za-z0-9._-]{1,512}$/;
 
 const invalid = (what: string): never => {
@@ -233,7 +248,7 @@ const parseExec = (v: unknown, what: string, arg: RegExp = PKG_ARG): PrepExec =>
 };
 
 export function parseCreateParams(v: unknown): CreateParams {
-  const o = exactKeys(v, ['id', 'tenantId', 'spaceId', 'memberId', 'purpose', 'quotaMiB', 'limits', 'exec', 'dirs', 'stateDirs', 'launchDir', 'instanceSecrets', 'files', 'profileFiles'], ['profile', 'presets'], 'params');
+  const o = exactKeys(v, ['id', 'instanceClass', 'tenantId', 'spaceId', 'memberId', 'purpose', 'quotaMiB', 'limits', 'exec', 'dirs', 'stateDirs', 'launchDir', 'instanceSecrets', 'files', 'profileFiles'], ['profile', 'presets', 'capabilityPolicy'], 'params');
   const names = (x: unknown, what: string): string[] => {
     if (!Array.isArray(x) || x.length > ALLOWED_DATA_DIRS.length || new Set(x).size !== x.length) return invalid(what);
     return x.map((n) => {
@@ -250,8 +265,15 @@ export function parseCreateParams(v: unknown): CreateParams {
   if (!Array.isArray(exec.args) || exec.args.length > 64) invalid('exec.args');
   if (!Array.isArray(o.profileFiles) || o.profileFiles.length > 8) invalid('profileFiles');
   if (typeof o.purpose !== 'string' || !(PURPOSES as readonly string[]).includes(o.purpose)) invalid('purpose');
+  // Spec 043 AC2: class, policy and the workspace segment go together.
+  if (typeof o.instanceClass !== 'string' || !(INSTANCE_CLASSES as readonly string[]).includes(o.instanceClass)) invalid('instanceClass');
+  if (o.capabilityPolicy !== undefined && (typeof o.capabilityPolicy !== 'string' || !(CAPABILITY_POLICIES as readonly string[]).includes(o.capabilityPolicy))) invalid('capabilityPolicy');
+  if ((o.instanceClass === 'authoring') !== (o.purpose === 'authoring')) invalid('purpose');
+  if ((o.instanceClass === 'authoring') !== (o.capabilityPolicy === 'authoring')) invalid('capabilityPolicy');
   return {
     id: str(o.id, INSTANCE_ID, 63, 'id'),
+    instanceClass: o.instanceClass as InstanceClassParam,
+    ...(o.capabilityPolicy === undefined ? {} : { capabilityPolicy: o.capabilityPolicy as CreateParams['capabilityPolicy'] }),
     tenantId: str(o.tenantId, UUID, 36, 'tenantId'),
     spaceId: str(o.spaceId, UUID, 36, 'spaceId'),
     memberId: str(o.memberId, UUID, 36, 'memberId'),
@@ -261,7 +283,7 @@ export function parseCreateParams(v: unknown): CreateParams {
     exec: {
       entry: str(exec.entry, undefined, 256, 'exec.entry'),
       args: (exec.args as unknown[]).map((a) => str(a, undefined, 1024, 'exec.args')),
-      env: record(exec.env, ENV_NAME, undefined, 4096, 32, 'exec.env'),
+      env: record(exec.env, LAUNCH_ENV_NAME, undefined, 4096, 32, 'exec.env'),
     },
     dirs,
     stateDirs,
@@ -279,6 +301,10 @@ export function parseCreateParams(v: unknown): CreateParams {
     })() }),
   };
 }
+
+/** Spec 043 AC7: a workspace-relative directory (no control, bidirectional or zero-width character; segments re-checked). */
+// eslint-disable-next-line no-control-regex -- the characters refused
+const PACK_DIR = /^[^\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff/][^\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]{0,511}$/;
 
 /** Parses one host → launcher message; anything off-form is `launch-invalid` (the rid is echoed when readable). */
 export function parseLauncherRequest(v: unknown): LauncherRequest {
@@ -387,7 +413,7 @@ export function parseLauncherRequest(v: unknown): LauncherRequest {
       return { rid, op: 'intake-done', job: str(exactKeys(v, ['rid', 'op', 'job']).job, INTAKE_JOB, 60, 'job') };
     case 'workspace': {
       const o = exactKeys(v, ['rid', 'op', 'id', 'wsop'], ['cwd', 'name']);
-      if (!['quarantine', 'index-skills', 'export', 'reset', 'read-skill'].includes(o.wsop as string)) invalid('wsop');
+      if (!['quarantine', 'index-skills', 'export', 'reset', 'read-skill', 'index-plugins'].includes(o.wsop as string)) invalid('wsop');
       if (o.cwd !== undefined && o.wsop !== 'index-skills' && o.wsop !== 'read-skill') invalid('cwd');
       // Spec 042: `read-skill` names exactly one skill and always has a cwd; no other operation takes a name.
       if ((o.name !== undefined) !== (o.wsop === 'read-skill') || (o.wsop === 'read-skill' && o.cwd === undefined)) invalid('name');
@@ -395,6 +421,13 @@ export function parseLauncherRequest(v: unknown): LauncherRequest {
       if (cwd !== undefined && cwd.split('/').some((x) => x === '..' || x === '.')) invalid('cwd');
       const name = o.name === undefined ? undefined : str(o.name, /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, 128, 'name');
       return { rid, op: 'workspace', id: str(o.id, INSTANCE_ID, 63, 'id'), wsop: o.wsop as 'quarantine', ...(cwd === undefined ? {} : { cwd }), ...(name === undefined ? {} : { name }) };
+    }
+    case 'authoring-pack': {
+      const o = exactKeys(v, ['rid', 'op', 'id', 'dir', 'limits']);
+      const l = exactKeys(o.limits, ['files', 'bytes'], [], 'limits');
+      const dir = str(o.dir, PACK_DIR, 512, 'dir');
+      if (dir.split('/').some((x) => x === '' || x === '.' || x === '..' || Buffer.byteLength(x) > 255) || dir.split('/').length > 32) invalid('dir');
+      return { rid, op: 'authoring-pack', id: str(o.id, INSTANCE_ID, 63, 'id'), dir, limits: { files: int(l.files, 1, 5000, 'limits.files'), bytes: int(l.bytes, 1, 16 * 1024 * 1024, 'limits.bytes') } };
     }
     case 'drop-generations': {
       const o = exactKeys(v, ['rid', 'op', 'id', 'keep']);

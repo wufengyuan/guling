@@ -238,6 +238,107 @@ export class MarketService {
     });
   }
 
+  // ── Spec 043 AC10: authored submissions (author, not necessarily a tenant admin) ──
+
+  /** The opaque fallback candidate: the platform admin chosen by the database is never named to the member. */
+  static readonly FALLBACK = { candidateId: 'platform-fallback', displayName: '平台审核（兜底）', fallback: true } as const;
+
+  /** Active tenant admins other than the caller; none → only the opaque platform fallback. */
+  async reviewerCandidates(p: Principal): Promise<{ candidateId: string; displayName: string; fallback: boolean }[]> {
+    const list = await this.tx.inTenant(p.tenantId, () => this.tenantRepo.reviewerCandidates?.(p.tenantId, p.memberId) ?? Promise.resolve([]));
+    return list.length === 0 ? [{ ...MarketService.FALLBACK }] : list.map((c) => ({ candidateId: c.id, displayName: c.displayName, fallback: false }));
+  }
+
+  /** Whether `reviewer` is one of `reviewerCandidates(p)` (the opaque fallback included). */
+  async reviewerOffered(p: Principal, reviewer: string): Promise<boolean> {
+    return (await this.reviewerCandidates(p)).some((c) => c.candidateId === reviewer);
+  }
+
+  /**
+   * A ready draft as a new version of the author's own entry (spec 043 AC10), inside the author's member transaction
+   * (`memberTx`): the entry is created with the author when the root name has none, reused only when the author created
+   * it (409 `entry-owned-by-other` otherwise); entry text checked; the draft's chunks re-joined and compared with the
+   * draft's hash and size; the version `origin = authoring`, then the reviewer — a non-author tenant admin, or the opaque
+   * fallback when there is none (the database refuses the fallback otherwise). Open submissions per member are capped.
+   */
+  /** Spec 043 AC10: the caller's non-terminal authored submissions. */
+  async openAuthoredSubmissions(p: Principal): Promise<number> {
+    if (this.tenantRepo.openAuthoredCount === undefined) throw new DomainError('unavailable', '市场暂不可用', { publicCode: 'market-unavailable' });
+    return this.tenantRepo.openAuthoredCount(p.tenantId, p.memberId);
+  }
+
+  async submitAuthoredVersion(p: Principal, memberTx: <T>(fn: () => Promise<T>) => Promise<T>, d: { draftId: string; sha256: string; bytes: Buffer; rootName: string; stored?: () => Promise<StoredDraftArchive | undefined> }, entryIn: { title: string; description: string; categories: string[]; labels: string[] }, reviewer: string, openMax: number): Promise<{ versionId: string; entryId: string; fallback: boolean }> {
+    const repo = this.tenantRepo;
+    if (repo.entryByPackage === undefined || repo.createAuthoredEntry === undefined || repo.insertAuthoredVersion === undefined || repo.assignReviewerAsAuthor === undefined || repo.openAuthoredCount === undefined) throw new DomainError('unavailable', '市场暂不可用', { publicCode: 'market-unavailable' });
+    if (sha256Hex(d.bytes) !== d.sha256) {
+      this.log({ level: 'alert', event: 'authoring.draft-bytes-mismatch', tenantId: p.tenantId, draftId: d.draftId });
+      throw new DomainError('integrity', '草稿内容校验失败');
+    }
+    if (reviewer === p.memberId) throw reviewerInvalid();
+    // Security review M1: only a value the caller was offered (a non-author tenant admin, or the opaque fallback).
+    if (!(await this.reviewerOffered(p, reviewer))) throw reviewerInvalid();
+    const entry = this.parseEntry({ packageName: d.rootName, title: entryIn.title, description: entryIn.description, categories: entryIn.categories, labels: entryIn.labels, kind: 'dsh', authorLabel: undefined });
+    this.entryText(entry);
+    let chunks = this.chunks(d.bytes);
+    return memberTx(async () => {
+      // Design 2.4 / security review L1: inside the member transaction, the draft's chunks are re-joined and compared with
+      // the draft row (chunk count, SHA-256, bytes); the re-joined bytes are what the version gets. Mismatch: alert, refuse.
+      if (d.stored !== undefined) {
+        const st = await d.stored();
+        const joined = st === undefined ? undefined : Buffer.concat(st.chunks);
+        const expectedChunks = st?.bytes == null ? -1 : Math.ceil(st.bytes / AUTHORED_CHUNK_BYTES);
+        if (st === undefined || joined === undefined || st.sha256 !== d.sha256 || st.bytes !== d.bytes.length || st.chunks.length !== expectedChunks || joined.length !== st.bytes || sha256Hex(joined) !== st.sha256) {
+          this.log({ level: 'alert', event: 'authoring.draft-chunks-mismatch', tenantId: p.tenantId, draftId: d.draftId });
+          throw new DomainError('integrity', '草稿内容校验失败');
+        }
+        chunks = this.chunks(joined);
+      }
+      if ((await repo.openAuthoredCount!(p.tenantId, p.memberId)) >= openMax) throw new DomainError('rate-limited', '未决的提交过多，请等待审核后再提交', { publicCode: 'submission-quota' });
+      const existingVersion = await repo.versionBySha(p.tenantId, d.sha256);
+      if (existingVersion !== undefined) throw new DomainError('conflict', '该版本已提交过', { publicCode: 'version-exists' });
+      let found = await repo.entryByPackage!(p.tenantId, d.rootName);
+      let entryId: string;
+      if (found === undefined) {
+        entryId = randomUUID();
+        await repo.createAuthoredEntry!(p.tenantId, entryId, p.memberId, entry);
+        await this.audit.record({ type: 'market.entry-created', tenantId: p.tenantId, actor: p.memberId, target: entryId, after: { source: 'tenant', entryId, packageName: entry.packageName, authorMemberId: p.memberId } });
+        found = { id: entryId, authorMemberId: p.memberId, status: 'active' };
+      } else {
+        if (found.authorMemberId !== p.memberId) throw new DomainError('conflict', '该插件条目不是你创作的，不能提交新版本', { publicCode: 'entry-owned-by-other' });
+        if (found.status !== 'active') throw entryNotFound();
+        entryId = found.id;
+      }
+      const versionId = randomUUID();
+      await repo.insertAuthoredVersion!(p.tenantId, { id: versionId, entryId, sha256: d.sha256, bytes: d.bytes.length, submittedBy: p.memberId, draftId: d.draftId }, chunks);
+      let fallback: boolean;
+      try {
+        fallback = await repo.assignReviewerAsAuthor!(p.tenantId, p.memberId, versionId, reviewer === MarketService.FALLBACK.candidateId ? null : reviewer);
+      } catch (error) {
+        if (String((error as Error).message).includes('reviewer-invalid') || String((error as Error).message).includes('market-forbidden')) throw reviewerInvalid();
+        throw error;
+      }
+      await this.audit.record({ type: 'market.version-submitted', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { source: 'tenant', origin: 'authoring', versionId, draftId: d.draftId, sha256: d.sha256, bytes: d.bytes.length, fallback } });
+      await this.audit.record({ type: 'market.reviewer-changed', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, by: 'author', fallback } });
+      return { versionId, entryId, fallback };
+    });
+  }
+
+  /** The caller's own authored versions; a fallback reviewer is shown only as "平台审核（兜底）" (never their identity). */
+  async authorVersions(p: Principal): Promise<(VersionMeta & { reviewerName: string | null })[]> {
+    const list = await this.tx.inTenant(p.tenantId, () => this.tenantRepo.authoredVersions?.(p.tenantId, p.memberId) ?? Promise.resolve([]));
+    return list.map((v) => ({ ...v, reviewerId: v.fallbackReview ? null : v.reviewerId, reviewerName: v.fallbackReview ? MarketService.FALLBACK.displayName : null }));
+  }
+
+  async authorVersion(p: Principal, versionId: string): Promise<{ meta: VersionMeta & { reviewerName: string | null }; content: VersionContent | null; decisionComment: string | null }> {
+    return this.tx.inTenant(p.tenantId, async () => {
+      const v = await this.tenantRepo.version(p.tenantId, versionId);
+      const own = (await this.tenantRepo.authoredVersions?.(p.tenantId, p.memberId) ?? []).some((x) => x.versionId === versionId);
+      if (v === undefined || !own || v.submittedBy !== p.memberId) throw versionNotFound();
+      const { content, promotedVersionId: _x, ...meta } = v;
+      return { meta: { ...meta, reviewerId: meta.fallbackReview ? null : meta.reviewerId, reviewerName: meta.fallbackReview ? MarketService.FALLBACK.displayName : null }, content, decisionComment: ((v as unknown as { decisionComment?: string | null }).decisionComment ?? null) };
+    });
+  }
+
   async listTenantVersions(p: Principal, state?: string): Promise<VersionMeta[]> {
     this.requireTenantAdmin(p);
     return this.tx.inTenant(p.tenantId, () => this.tenantRepo.versions(p.tenantId, state));
@@ -729,6 +830,14 @@ export class MarketService {
 function kindUnsupported() {
   return new DomainError('invalid', '暂不支持该条目类别', { publicCode: 'kind-unsupported' });
 }
+/** A ready draft's archive as stored (row hash and size, chunks in order), read inside the author's member transaction. */
+export interface StoredDraftArchive {
+  sha256: string | null;
+  bytes: number | null;
+  chunks: Buffer[];
+}
+const AUTHORED_CHUNK_BYTES = 1024 * 1024;
+
 function reviewerInvalid() {
   return new DomainError('invalid', '审核人不符合要求', { publicCode: 'reviewer-invalid' });
 }

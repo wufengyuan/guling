@@ -12,6 +12,10 @@ export interface PreparedPlugin {
   executable: boolean;
   /** A development fixture (spec 041 AC16): the only fixture mark the start-time admissibility check accepts. */
   fixture?: true;
+  /** Spec 043 AC9: an authoring trial item (absent: installed); `draftOwner` for drafts (rebuild exemption, condition 1). */
+  origin?: 'draft' | 'review';
+  trialId?: string;
+  draftOwner?: string;
 }
 
 export interface PreparationRecord {
@@ -26,6 +30,8 @@ export interface PreparationRecord {
   plugins: PreparedPlugin[];
   /** Spec 042 AC6: the member's row disables in effect for this generation's start (rebuild rule). */
   memberDisabledRows?: string[];
+  /** Spec 043 AC9 condition 3: review taint, computed only from the compositions (`reviewTaintedOf`). */
+  reviewTainted?: boolean;
   outcome: 'preparing' | 'ok' | 'failed' | 'refused';
   failureCode: string | null;
   rebuilt: boolean;
@@ -36,7 +42,7 @@ export interface PreparationRecord {
   durationMs: number | null;
 }
 
-export type RebuildReason = 'executable-left' | 'verify-failed' | 'mount-type-mismatch' | 'kernel-changed' | 'archive-inadmissible';
+export type RebuildReason = 'executable-left' | 'verify-failed' | 'mount-type-mismatch' | 'kernel-changed' | 'archive-inadmissible' | 'draft-row-rejected' | 'member-reset' | 'member-removed';
 export interface QuarantineReport {
   dir: string | null;
   moved: number;
@@ -54,9 +60,29 @@ export function nextPlugins(set: readonly PluginArchiveRef[], localTools: boolea
     sha256: ref.sha256,
     name: ref.root.name,
     version: ref.root.version,
-    executable: executableNow(ref, localTools) || (!rebuilding && prev?.plugins.find((p) => p.sha256 === ref.sha256)?.executable === true),
+    // Spec 043 AC8: a draft always counts as executable (its classification is not trusted).
+    executable: ref.trial?.origin === 'draft' || executableNow(ref, localTools) || (!rebuilding && prev?.plugins.find((p) => p.sha256 === ref.sha256)?.executable === true),
     ...(ref.fixture === true ? { fixture: true as const } : {}),
+    ...(ref.trial === undefined ? {} : { origin: ref.trial.origin, trialId: ref.trial.trialId, ...(ref.trial.draftOwner === undefined ? {} : { draftOwner: ref.trial.draftOwner }) }),
   }));
+}
+
+/**
+ * Spec 043 AC9 condition 3 (the only source of the taint): a generation is tainted when it holds any review item, or the
+ * previous one was tainted and no rebuild happened in between. A rebuild while a review item is still there does not clear it.
+ */
+export function reviewTaintedOf(prev: Pick<PreparationRecord, 'reviewTainted'> | undefined, plugins: readonly Pick<PreparedPlugin, 'origin'>[], rebuiltSincePrev: boolean): boolean {
+  return plugins.some((p) => p.origin === 'review') || (prev?.reviewTainted === true && !rebuiltSincePrev);
+}
+
+/** Facts for the authoring rebuild exemption (spec 043 AC9 conditions 1, 2, 4), gathered by the caller from the database. */
+export interface AuthoringRebuildContext {
+  instanceClass: 'authoring' | 'personal' | string;
+  memberId: string;
+  /** Archive hashes of any tenant market version, platform version or review item (a draft with such a hash is not exempt). */
+  marketShas: ReadonlySet<string>;
+  /** Hashes on a revocation list or left for a security reason (never exempt). */
+  securityShas: ReadonlySet<string>;
 }
 
 /** Composition policy (design 2.1): the personal set only with per-entry read-only profiles; otherwise the baseline. */
@@ -84,17 +110,20 @@ export function needsPreparation(prev: Pick<PreparationRecord, 'plugins' | 'kern
  * withdrawn, kernel incompatibility …), a failed verification, a mount type mismatch, or a kernel version change.
  */
 export function needsRebuild(
-  prev: Pick<PreparationRecord, 'plugins' | 'kernelVersion' | 'memberDisabledRows'> | undefined,
+  prev: Pick<PreparationRecord, 'plugins' | 'kernelVersion' | 'memberDisabledRows' | 'reviewTainted'> | undefined,
   next: { plugins: readonly { sha256: string }[]; kernelVersion: string; memberDisabledRows?: readonly string[]; rowArchive?: ReadonlyMap<string, string> },
   reasons: readonly RebuildReason[] = [],
+  authoring?: AuthoringRebuildContext,
 ): RebuildReason | undefined {
+  if (reasons.includes('member-reset')) return 'member-reset';
+  if (reasons.includes('draft-row-rejected')) return 'draft-row-rejected';
   if (reasons.includes('archive-inadmissible')) return 'archive-inadmissible';
   if (reasons.includes('verify-failed')) return 'verify-failed';
   if (reasons.includes('mount-type-mismatch')) return 'mount-type-mismatch';
   if (prev === undefined) return undefined;
   if (prev.kernelVersion !== next.kernelVersion) return 'kernel-changed';
   const keep = new Set(next.plugins.map((p) => p.sha256));
-  if (prev.plugins.some((p) => p.executable && !keep.has(p.sha256))) return 'executable-left';
+  if (prev.plugins.some((p) => p.executable && !keep.has(p.sha256) && !draftExempt(prev, p, authoring))) return 'executable-left';
   // Spec 042 AC6 (ADR-0045 note): disabling a row of an archive executable since the last rebuild counts as that archive
   // leaving the set; re-enabling a row never rebuilds.
   const before = new Set(prev.memberDisabledRows ?? []);
@@ -106,12 +135,27 @@ export function needsRebuild(
   return undefined;
 }
 
+/**
+ * Spec 043 AC9 (coordinator decision 1): the member's own draft leaving the trial set does not rebuild when ALL hold — it
+ * came from a draft trial row owned by the instance's member (by trial row, never by hash: a hash that is also a market,
+ * platform or review archive is not exempt), it did not leave for a security reason, the previous generation is not review
+ * tainted, and the instance is an authoring instance.
+ */
+function draftExempt(prev: Pick<PreparationRecord, 'reviewTainted'>, p: PreparedPlugin, a: AuthoringRebuildContext | undefined): boolean {
+  if (a === undefined || a.instanceClass !== 'authoring') return false;
+  if (p.origin !== 'draft' || p.trialId === undefined || p.draftOwner === undefined || p.draftOwner !== a.memberId) return false;
+  if (a.marketShas.has(p.sha256) || a.securityShas.has(p.sha256)) return false;
+  return prev.reviewTainted !== true;
+}
+
 export const referenceMissing = () => new DomainError('unavailable', '插件准备失败（参考行缺失），请联系管理员', { publicCode: 'profile-preparation-failed' });
 
 /** Expected rows: the dialect's base rows with every archive's reference rows applied (by row id). */
 export function expectedRows(base: readonly KernelRow[], set: readonly PluginArchiveRef[], kernelVersion: string, policy: CompositionPolicy, memberDisabledRows: readonly string[] = []): KernelRow[] {
   const rows = new Map(base.map((r) => [r.id, { ...r }]));
   for (const ref of set) {
+    // Spec 043 AC9: a draft has no reference rows (its new rows are judged as observed rows by `compareRows`).
+    if (ref.trial?.origin === 'draft') continue;
     const byVersion = ref.referenceRows[kernelVersion];
     const list = byVersion?.[policy];
     if (byVersion === undefined || byVersion.prepareFails === true || list === undefined) throw referenceMissing();
@@ -132,13 +176,31 @@ export interface RowDiff {
   enabled: number;
 }
 
-/** Exact comparison by (id, owning bundle, enabled, opaque condition); only counts are reported. */
-export function compareRows(actual: readonly KernelRow[], expected: readonly KernelRow[]): { equal: boolean; diff: RowDiff } {
+/**
+ * Exact comparison by (id, owning bundle, enabled, opaque condition); only counts are reported. Spec 043 AC9: with drafts,
+ * an actual row that is not expected is accepted as an observed row of a draft only when its owning bundle is exactly a
+ * draft's root package, its id is not expected, its id occurs once in the actual list, and it is not of a mandatory-disabled
+ * category (or is disabled). Any other unexpected row fails as `draftRowRejected`.
+ */
+export function compareRows(actual: readonly KernelRow[], expected: readonly KernelRow[], drafts?: { roots: ReadonlySet<string>; mandatoryDisabled: (id: string) => boolean }): { equal: boolean; diff: RowDiff; observed: Record<string, string[]>; draftRowRejected: boolean } {
   const a = new Map(actual.map((r) => [r.id, r]));
   const e = new Map(expected.map((r) => [r.id, r]));
   const diff: RowDiff = { extra: 0, missing: 0, bundle: 0, enabled: 0 };
+  const observed: Record<string, string[]> = {};
+  let draftRowRejected = false;
+  const count = new Map<string, number>();
+  for (const r of actual) count.set(r.id, (count.get(r.id) ?? 0) + 1);
   for (const [id, r] of a) {
     const x = e.get(id);
+    if (x === undefined && drafts !== undefined) {
+      const ok = drafts.roots.has(r.bundle) && count.get(id) === 1 && (!drafts.mandatoryDisabled(id) || !r.enabled);
+      if (ok) (observed[r.bundle] ??= []).push(id);
+      else {
+        draftRowRejected = drafts.roots.has(r.bundle) || draftRowRejected;
+        diff.extra++;
+      }
+      continue;
+    }
     if (x === undefined) diff.extra++;
     else {
       if (x.bundle !== r.bundle) diff.bundle++;
@@ -146,11 +208,15 @@ export function compareRows(actual: readonly KernelRow[], expected: readonly Ker
     }
   }
   for (const id of e.keys()) if (!a.has(id)) diff.missing++;
-  if (actual.length !== a.size) diff.extra += actual.length - a.size;
-  return { equal: diff.extra + diff.missing + diff.bundle + diff.enabled === 0, diff };
+  if (actual.length !== a.size) {
+    diff.extra += actual.length - a.size;
+    if (drafts !== undefined) draftRowRejected = true;
+  }
+  for (const list of Object.values(observed)) list.sort();
+  return { equal: diff.extra + diff.missing + diff.bundle + diff.enabled === 0, diff, observed, draftRowRejected };
 }
 
-export type ServedFailure = 'not-traceable' | 'build-not-approved' | 'build-closure-unverifiable';
+export type ServedFailure = 'not-traceable' | 'build-not-approved' | 'build-closure-unverifiable' | 'authoring-build-unsupported';
 
 export interface ServedTriple {
   name: string;
@@ -200,7 +266,7 @@ export function servedTriples(served: readonly { name: string; version: string }
  * admission rows (9.2 behaviour, or an admission read that failed) any install script refuses the composition.
  * `lockDiff`: archive lock entries that were not fetched (e.g. platform-conditional optional dependencies).
  */
-export function checkServed(served: readonly { name: string; version: string }[], set: readonly PluginArchiveRef[], admission?: readonly BuildAdmissionRow[]): { failure?: ServedFailure; lockDiff: { notServed: string[]; count: number }; builds?: ServedTriple[] } {
+export function checkServed(served: readonly { name: string; version: string }[], set: readonly PluginArchiveRef[], admission?: readonly BuildAdmissionRow[], opts: { noBuilds?: boolean } = {}): { failure?: ServedFailure; lockDiff: { notServed: string[]; count: number }; builds?: ServedTriple[] } {
   const all = new Set<string>();
   for (const ref of set) for (const p of ref.packages) all.add(`${p.name}@${p.version}`);
   const seen = new Set(served.map((s) => `${s.name}@${s.version}`));
@@ -210,6 +276,8 @@ export function checkServed(served: readonly { name: string; version: string }[]
   if (untraceable) return { failure: 'not-traceable', lockDiff };
   const scripted = triples.filter((t) => t.hasInstallScript);
   if (scripted.length === 0) return { lockDiff };
+  // Spec 043 AC9 (coordinator decision 5): an authoring generation never builds.
+  if (opts.noBuilds === true) return { failure: 'authoring-build-unsupported', lockDiff };
   const row = (t: ServedTriple) => admission?.find((r) => r.name === t.name && r.version === t.version && r.integrity === t.integrity);
   if (admission === undefined || scripted.some((t) => row(t)?.approved !== true)) return { failure: 'build-not-approved', lockDiff };
   if (triples.some((t) => row(t)?.publicRecord !== true)) return { failure: 'build-closure-unverifiable', lockDiff };

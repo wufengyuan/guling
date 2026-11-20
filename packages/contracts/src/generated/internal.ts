@@ -296,6 +296,7 @@ export interface paths {
          *     个人实例的 profile 准备（规格 040 AC5、AC13、AC18）：准备进行中的请求最多等待 `PERSONAL_PREPARE_TIMEOUT_MS`（缺省 120 s，超时 503 `personal-start-timeout`）；
          *     准备失败 503 `profile-preparation-failed`（中文原因"插件准备失败（<步骤>），请联系管理员"）；内核版本不支持 profile 准备而有效插件集非空 503
          *     `plugins-unsupported`；插件集来源出错（夹具指派无法读取或解析）503 `plugin-set-unavailable`（从不当作空集）。
+         *     创作会话（规格 043 AC1）只经 `authoring.yaml` 的 `POST /api/authoring/sessions` 创建：本接口带任何创作参数（如 `kind`、`authoring`）即 400（`additionalProperties: false`）。
          *      */
         post: operations["createSession"];
         delete?: never;
@@ -2739,8 +2740,13 @@ export interface components {
             defaultScope: "own" | "space";
             /** @enum {string} */
             defaultPurpose: "clinical" | "qc_audit" | "research";
-            /** @description 本地工具（规格 040 AC2，缺省 true）：关闭后成员个人实例中 DSH 内置的命令与文件工具不可用（tool-bash、tool-pwsh、tool-jobs、tool-fs、tool-fs-search、tool-working-directory、tool-workflow、workflow-ptc、ptc-runtime）；已安装的含代码插件仍会在实例沙箱内运行 */
+            /** @description 本地工具（规格 040 AC2，缺省 true）：关闭后成员个人实例中 DSH 内置的命令与文件工具不可用（tool-bash、tool-pwsh、tool-jobs、tool-fs、tool-fs-search、tool-working-directory、tool-workflow、workflow-ptc、ptc-runtime）；已安装的含代码插件仍会在实例沙箱内运行。关闭时本空间不能创建创作会话（规格 043 AC1），运行中的创作实例空闲后停止 */
             localTools?: boolean;
+            /** @description 创作会话可用的工具允许清单（规格 043 AC4，缺省空）：每项绑定（连接器或插件条目 id、工具名）；保存时只核对结构（≤ 64 项、条目与工具名格式，多余字段即拒绝，400 `authoring-tool-invalid`），数据平面在每次列出与调用时按当时的声明重新判定，声明了标识字段、handleParams 或写操作的工具不可用。创作会话另有古灵非数据工具 `ask_user` */
+            authoringToolAllowlist?: {
+                entryId: string;
+                tool: string;
+            }[];
             /** @description 紧急访问时长上限（分钟，缺省 0）；0 = 本空间不允许紧急访问。大于 0 时租户内须有状态正常的审计员（规格 017 AC11） */
             breakGlassMaxMinutes?: number;
             /** @description 是否允许其他空间成员申请临时授权（缺省否；关闭时本空间不出现在可申请列表中，申请一律 404） */
@@ -2920,8 +2926,13 @@ export interface components {
             presetRevision: number | null;
             /** @description 试跑会话（绑定草稿 preset 或草稿插件；仅作者可见，在试跑池实例上，写操作不执行） */
             trial: boolean;
-            /** @description 会话所在实例的类别（规格 039）；尚未绑定实例为 null */
-            instanceClass?: ("space" | "trial" | "personal") | null;
+            /** @description 会话所在实例的类别（规格 039；创作实例 authoring 见规格 043）；尚未绑定实例为 null */
+            instanceClass?: ("space" | "trial" | "personal" | "authoring") | null;
+            /**
+             * @description 会话类别（规格 043 AC1，只读）：authoring 为创作会话（界面标"创作（仅你可见）"），只对本人可见，只能经 POST /api/authoring/sessions 创建
+             * @enum {string}
+             */
+            kind?: "standard" | "authoring";
             /** @description 会话所在实例只使用域内模型（规格 039 AC7；界面文案"本会话只使用域内模型（已安装的插件含可执行代码）"） */
             domainOnly?: boolean;
             /** @description 试跑会话绑定的草稿插件（建会话时的快照，不可修改；规格 038 AC6）；不是插件试跑会话时没有此字段 */
@@ -2983,10 +2994,10 @@ export interface components {
              */
             pool?: "production" | "release" | "trial";
             /**
-             * @description 实例类别（规格 039；executor 预留）
+             * @description 实例类别（规格 039；authoring 为创作实例，只在非生产个人宿主上，规格 043；executor 预留）。成员立即重启同样适用于本人的创作实例
              * @enum {string}
              */
-            instanceClass?: "space" | "trial" | "personal" | "executor";
+            instanceClass?: "space" | "trial" | "personal" | "authoring" | "executor";
             memberId?: components["schemas"]["Id"] | null;
             spaceId?: components["schemas"]["Id"] | null;
             purpose?: ("clinical" | "qc_audit" | "research") | null;
@@ -3000,10 +3011,10 @@ export interface components {
             dataRetained?: boolean;
             startedAt?: string | null;
             /**
-             * @description 只有个人实例（规格 040 AC1、AC2）
+             * @description 只有个人实例与创作实例（规格 040 AC1、AC2；authoring 见规格 043 AC3）
              * @enum {string}
              */
-            capabilityPolicy?: "baseline" | "personal" | "personal-no-local-tools";
+            capabilityPolicy?: "baseline" | "personal" | "personal-no-local-tools" | "authoring";
             /** @description 当前挂载的 profile 代 */
             profileGeneration?: number | null;
             /** @description 准备进行中的进度（规格 040 AC18），否则 null */
@@ -3019,7 +3030,7 @@ export interface components {
                 /** Format: date-time */
                 at: string;
                 /** @enum {string} */
-                reason: "executable-left" | "verify-failed" | "mount-type-mismatch" | "kernel-changed";
+                reason: "executable-left" | "verify-failed" | "mount-type-mismatch" | "kernel-changed" | "archive-inadmissible" | "draft-row-rejected" | "member-reset" | "member-removed";
                 /** @description 工作区隔离目录名（"已隔离可能被插件改写的项目配置，请检查后自行恢复"） */
                 quarantineDir: string | null;
             };
@@ -3037,6 +3048,8 @@ export interface components {
             memberMax: number;
             idleMinutes: number;
             diskQuotaMiB: number | null;
+            /** @description 本租户同时运行的创作实例上限（规格 043 AC2）。暂不支持按租户写入：PUT 带此字段返回 400 invalid，名额由部署配置 AUTHORING_TENANT_MAX 决定（规格 043 实施偏离 2026-11-20） */
+            authoringInstancesMax?: number;
         };
         Me: {
             member: components["schemas"]["Member"];

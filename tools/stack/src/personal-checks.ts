@@ -98,13 +98,17 @@ const envOf = async (svc: string, key: string) => ((await docker(['inspect', con
 export const personalHostManifest: Check = async () => {
   const name = 'REQ-EGR-005 个人宿主清单与 RUNTIME_HOSTS_PERSONAL 一致（缺省与 isolation profile）';
   const problems: string[] = [];
-  const manifest = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../deploy/compose/.generated/personal-tls/personal-hosts.json'), 'utf8')) as { hosts: { id: string; placement?: boolean }[] };
+  const manifest = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../deploy/compose/.generated/personal-tls/personal-hosts.json'), 'utf8')) as { hosts: { id: string; placement?: boolean; class?: string }[] };
   const inManifest = manifest.hosts.map((h) => h.id).toSorted().join(',');
-  const placed = manifest.hosts.filter((h) => h.placement !== false).map((h) => h.id).toSorted().join(',');
+  // Spec 043: personal-nonprod hosts are placed through RUNTIME_HOSTS_AUTHORING.
+  const placed = manifest.hosts.filter((h) => h.placement !== false && h.class !== 'personal-nonprod').map((h) => h.id).toSorted().join(',');
+  const nonprod = manifest.hosts.filter((h) => h.class === 'personal-nonprod').map((h) => h.id).toSorted().join(',');
+  const authoringHosts = (await envOf('server', 'RUNTIME_HOSTS_AUTHORING')).split(',').filter(Boolean).map((e) => e.slice(0, e.indexOf('='))).toSorted().join(',');
+  if (authoringHosts !== nonprod) problems.push(`server RUNTIME_HOSTS_AUTHORING ${authoringHosts} ≠ 清单中 personal-nonprod ${nonprod}`);
   const serverHosts = (await envOf('server', 'RUNTIME_HOSTS_PERSONAL')).split(',').filter(Boolean).map((e) => e.slice(0, e.indexOf('='))).toSorted().join(',');
   if (serverHosts !== placed) problems.push(`server ${serverHosts} ≠ 清单中可放置的 ${placed}`);
   if (serverHosts.includes(REDTEAM_HOST.id)) problems.push('红队宿主被用于真实放置');
-  for (const svc of ['model-gateway', 'data-plane']) {
+  for (const svc of ['model-gateway', 'data-plane', 'package-source']) {
     const v = (await envOf(svc, 'PERSONAL_HOSTS')).split(',').toSorted().join(',');
     if (v !== inManifest) problems.push(`${svc} ${v} ≠ 清单 ${inManifest}`);
   }

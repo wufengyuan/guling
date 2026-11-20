@@ -1,6 +1,6 @@
 // Session proxy (spec 003 AC4–AC7): ownership, per-session queue, credentials, kernel event persistence.
 import { createHash } from 'node:crypto';
-import type { HarnessEvent, KernelDriver, KernelPermissionRequest, KernelProfile, ToolMount } from '@guling/kernel-port';
+import type { HarnessEvent, InstallTarget, KernelDriver, KernelPermissionRequest, KernelProfile, ToolMount } from '@guling/kernel-port';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { authorize, holdsPresetAuthor, type Principal } from './authz.ts';
 import type { Clock } from './clock.ts';
@@ -15,8 +15,8 @@ import type { PluginDraftBinding, PluginSessionResolver } from './plugins/types.
 import type { TenancyService } from './tenancy.ts';
 import { sensitiveFindings, type WorkspaceService } from './workspace.ts';
 import type { HostInstructionFs } from './host-instruction-fs.ts';
-import type { ExecutableContentSource, InstructionFile } from './personal-instances.ts';
-import type { EffectivePluginSetSource } from './dsh-plugins/effective-set.ts';
+import { AUTHORING_WORKSPACE_SEGMENT, type ExecutableContentSource, type InstructionFile } from './personal-instances.ts';
+import type { EffectivePluginSetSource, PluginArchiveRef } from './dsh-plugins/effective-set.ts';
 import { assertPluginsSupported, compositionPolicyFor } from './dsh-plugins/preparation.ts';
 import { memberDisabledRows } from './market/effective.ts';
 import { toolSource, type ToolSource } from './workbench/tool-source.ts';
@@ -34,8 +34,10 @@ export interface PersonalSessionConfig {
   localTools?(tenantId: string, spaceId: string): Promise<boolean>;
   /** `KernelPermissionService` (kernel-permissions.ts), structurally: no import cycle through approvals. */
   kernelPermissions?: {
-    handle(target: { tenantId: string; sessionId: string; spaceId: string; memberId: string; instanceClass: 'personal'; turnDeadline?: Date }, request: KernelPermissionRequest, tools: { pluginManager: readonly string[] }, signal: AbortSignal): Promise<'allow-once' | 'reject'>;
+    handle(target: { tenantId: string; sessionId: string; spaceId: string; memberId: string; instanceClass: 'personal' | 'authoring'; turnDeadline?: Date; workspaceRoot?: string }, request: KernelPermissionRequest, tools: KernelPermissionTools, signal: AbortSignal): Promise<'allow-once' | 'reject'>;
   };
+  /** Spec 043: authoring instances (absent: 503 `authoring-unavailable`). */
+  authoring?: AuthoringSessionConfig;
   /** server refreshes turn_seen_at this often during a turn (60 s; tests shorten it). */
   turnSeenIntervalMs?: number;
   /** 30 minutes (design 9). */
@@ -49,6 +51,18 @@ export interface PersonalSessionConfig {
   /** Spec 042 AC10: `market_skill_body` (visibility, opening, block, state and revocation checked in the database). */
   skillBody?(tenantId: string, sha256: string, name: string): Promise<string | null>;
 }
+
+/** Spec 043: the authoring composition sources (AuthoringPluginSet and the database facts of the draft exemption). */
+export interface AuthoringSessionConfig {
+  plugins: { resolve(tenantId: string, memberId: string, spaceId: string, purpose: Purpose, instanceId: string | undefined): Promise<{ set: PluginArchiveRef[] }>; rowDisables(tenantId: string, memberId: string): Promise<{ id: string; packageName: string; rowId: string }[]> };
+  facts(tenantId: string, memberId: string): (shas: string[]) => Promise<{ market: ReadonlySet<string>; security: ReadonlySet<string> }>;
+  /** The space's default purpose (members do not choose one for an authoring session). */
+  defaultPurpose(tenantId: string, spaceId: string): Promise<Purpose>;
+}
+type KernelPermissionTools = { pluginManager: readonly string[]; parseInstallTarget?(input: unknown): InstallTarget };
+
+/** Spec 043: authoring instances (non-production personal hosts) behave as personal ones for mounts, turns and restarts. */
+const personalHostClass = (c: string | undefined): boolean => c === 'personal' || c === 'personal-nonprod';
 
 /** Spec 042 AC10: skill names as listed (the only form a skill name is accepted in). */
 const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -83,8 +97,10 @@ export interface SessionRecord {
    * Spec 042 T013 (security review M3), filled by stores that know it: the class of the session's instance (persisted
    * instance row) and whether a `session.domain-only` event was recorded. Neither depends on the instance being live.
    */
-  instanceClass?: 'space' | 'trial' | 'personal' | 'executor' | null;
+  instanceClass?: 'space' | 'trial' | 'personal' | 'executor' | 'authoring' | null;
   domainOnly?: boolean;
+  /** Spec 043: `authoring` sessions run on the member's authoring instance only (immutable, database-guarded). */
+  kind?: 'standard' | 'authoring';
   /** Spec 036 snapshot (immutable after insert): null for default sessions. */
   presetKind?: 'published' | 'draft' | null;
   presetRevisionId?: string | null;
@@ -484,7 +500,7 @@ export class SessionService {
     await this.credentials.revokeSession(s.tenantId, s.id);
     const profile = await this.config.profileFor(s.tenantId, s.spaceId);
     let workingDirectory: string;
-    const personalCfg = typeof this.config.personal === 'object' && this.pool.instanceClassOf(s.instanceId) === 'personal' ? this.config.personal : undefined;
+    const personalCfg = typeof this.config.personal === 'object' && personalHostClass(this.pool.instanceClassOf(s.instanceId)) ? this.config.personal : undefined;
     const personalWs = personalCfg?.workspace();
     const workspaceSvc = personalWs?.workspace ?? this.workspace;
     let personalExtra: InstructionFile[] = [];
@@ -530,7 +546,7 @@ export class SessionService {
     const instanceClass = this.pool.instanceClassOf(instanceId);
     const personal = typeof this.config.personal === 'object' ? this.config.personal : undefined;
     // Spec 039 design 9: a personal instance reaches the data plane only through its sandbox's loopback forwarder.
-    const base = instanceClass === 'nonprod' ? this.config.toolBusUrlNonprod : instanceClass === 'personal' ? personal?.toolBusUrl : this.config.toolBusUrl;
+    const base = instanceClass === 'nonprod' ? this.config.toolBusUrlNonprod : personalHostClass(instanceClass) ? personal?.toolBusUrl : this.config.toolBusUrl;
     // The data plane's tool bus (spec 010): `${TOOL_BUS_URL}/i/<instance>`; the instance id is ours, never the model's.
     return base ? [{ name: GULING_MOUNT, url: `${base.replace(/\/+$/, '')}/i/${instanceId}`, headers }] : [];
   }
@@ -594,7 +610,7 @@ export class SessionService {
     if (event.type === 'permission.requested' && event.decision !== 'allowed') await this.auditPermission(target, event.decision);
     const { type, sessionId: kernelSessionId, ...payload } = event;
     // Spec 042 AC8: a personal instance's tool calls carry the inferred source and are marked as reported by the instance.
-    if (event.type === 'tool.call' && this.pool.instanceClassOf(instanceId) === 'personal') Object.assign(payload, { reportedBy: 'instance', source: this.sourceOf(instanceId, target.sessionId, event) });
+    if (event.type === 'tool.call' && personalHostClass(this.pool.instanceClassOf(instanceId))) Object.assign(payload, { reportedBy: 'instance', source: this.sourceOf(instanceId, target.sessionId, event) });
     await this.events.append(target.tenantId, target.sessionId, type, payload as Record<string, unknown>).catch((error: unknown) => this.eventLost(target, { instanceId, kernelSessionId }, type, error));
   }
 
@@ -788,6 +804,116 @@ export class SessionService {
     }
   }
 
+  // ── spec 043: authoring sessions ──
+
+  /** Members whose authoring instance was reset: the next start rebuilds its kernel home (`member-reset`). */
+  private readonly authoringResets = new Set<string>();
+
+  private authoringCfg(): { cfg: PersonalSessionConfig; authoring: AuthoringSessionConfig } {
+    const cfg = this.config.personal;
+    if (typeof cfg !== 'object' || cfg.authoring === undefined) throw new DomainError('unavailable', '创作实例暂不可用，请稍后再试', { publicCode: 'authoring-unavailable' });
+    return { cfg, authoring: cfg.authoring };
+  }
+
+  /** The member's authoring instance in the space (live or retained), if any. */
+  async authoringInstanceOf(tenantId: string, memberId: string, spaceId: string): Promise<string | undefined> {
+    const live = this.pool.personalLive(tenantId).find((r) => r.instanceClass === 'authoring' && r.personal?.memberId === memberId && r.personal.spaceId === spaceId);
+    return live?.id;
+  }
+
+  /**
+   * Spec 043 design 2.4: the composition inputs of an authoring instance — policy `authoring` (the kernel must support
+   * it, otherwise 503 `authoring-unavailable`), local tools required (409), always domain-only, the authoring plugin set
+   * (installed archives without builds and data plugins, plus the trial rows of this instance), the member's row disables.
+   */
+  private async authoringCompositionInputs(authoring: AuthoringSessionConfig, cfg: PersonalSessionConfig, tenantId: string, memberId: string, spaceId: string, purpose: Purpose, kernelVersion: string, instanceId: string | undefined): Promise<Pick<PersonalAcquire, 'domainOnly' | 'executableContent' | 'capabilityPolicy' | 'plugins' | 'localTools' | 'memberDisabledRows' | 'rowArchive' | 'instanceClass' | 'authoringFacts'>> {
+    const adapter = this.kernels.resolve(kernelVersion, 'personal')?.adapter ?? this.kernels.resolve(kernelVersion)?.adapter;
+    if (adapter === undefined || !adapter.capabilities.authoringComposition) throw new DomainError('unavailable', '当前内核版本不支持创作，请联系管理员', { publicCode: 'authoring-unavailable' });
+    const localTools = (await cfg.localTools?.(tenantId, spaceId)) ?? true;
+    if (!localTools) throw new DomainError('conflict', '该空间关闭了本地工具，不能创作插件', { publicCode: 'authoring-needs-local-tools' });
+    const plugins = this.pool.compatiblePlugins((await authoring.plugins.resolve(tenantId, memberId, spaceId, purpose, instanceId)).set, kernelVersion);
+    assertPluginsSupported(adapter.capabilities, plugins);
+    let rows: { rows: string[]; rowArchive: Map<string, string> } = { rows: [], rowArchive: new Map() };
+    if (plugins.length > 0 && adapter.profilePreparation !== undefined) {
+      const stored = await authoring.plugins.rowDisables(tenantId, memberId);
+      const base = new Set(adapter.profilePreparation.baseRows('authoring').map((r) => r.id));
+      rows = memberDisabledRows(plugins, stored, kernelVersion, 'authoring', base);
+    }
+    return { domainOnly: true, executableContent: true, capabilityPolicy: 'authoring', plugins, localTools, instanceClass: 'authoring', authoringFacts: authoring.facts(tenantId, memberId), ...(rows.rows.length > 0 ? { memberDisabledRows: rows.rows, rowArchive: rows.rowArchive } : {}) };
+  }
+
+  /**
+   * Spec 043: a member's authoring session in a space — on their authoring instance (non-production personal host), with
+   * the space's default purpose, working directory `<workspace>/authoring`. Never a fallback to any other instance class.
+   */
+  async createAuthoring(p: Principal, spaceId: string): Promise<SessionRecord & { kind: 'authoring' }> {
+    await this.tenancy.assertCanEnterSpace(p, spaceId);
+    await this.cryptoGate?.(p.tenantId);
+    const { cfg, authoring } = this.authoringCfg();
+    const purpose = await authoring.defaultPurpose(p.tenantId, spaceId);
+    const kernelVersion = await this.config.kernelVersionFor(p.tenantId, spaceId);
+    const profile = await this.config.profileFor(p.tenantId, spaceId, []);
+    const ws = cfg.workspace();
+    const base = await ws.workspace.prepare(p.tenantId, spaceId, p.memberId, profile.instructionRootMarker);
+    const workingDirectory = `${base}/${AUTHORING_WORKSPACE_SEGMENT}`;
+    const existing = await this.authoringInstanceOf(p.tenantId, p.memberId, spaceId);
+    const inputs = await this.authoringCompositionInputs(authoring, cfg, p.tenantId, p.memberId, spaceId, purpose, kernelVersion, existing);
+    const resetKey = `${p.tenantId}|${p.memberId}|${spaceId}`;
+    const reset = this.authoringResets.has(resetKey);
+    const acquired = await this.pool.acquirePersonal({ tenantId: p.tenantId, memberId: p.memberId, spaceId, purpose, kernelVersion, profile, files: ws.fs.files(), ...inputs, ...(reset ? { rebuildReasons: ['member-reset' as const] } : {}) });
+    if (reset && acquired.started) this.authoringResets.delete(resetKey);
+    const { instanceId, driver } = acquired;
+    this.authoringRoots.set(instanceId, workingDirectory);
+    this.attachPermissionHandler(cfg, instanceId, driver, kernelVersion, 'authoring');
+    let record: SessionRecord | undefined;
+    let kernelSessionId: string | undefined;
+    try {
+      record = await this.store.insert({ id: crypto.randomUUID(), tenantId: p.tenantId, spaceId, memberId: p.memberId, instanceId, purpose, preset: null, presetKind: null, kind: 'authoring' });
+      const credential = await this.credentials.issue({ tenantId: p.tenantId, memberId: p.memberId, spaceId, sessionId: record.id, instanceId, parentSessionId: null });
+      kernelSessionId = (await driver.openSession({ workingDirectory, toolMounts: this.mountsFor(instanceId, credential) })).sessionId;
+      const sessionId = record.id;
+      const opened = kernelSessionId;
+      // Grant: activation and its audit commit together (no audit, no session).
+      await this.tx.inTenant(p.tenantId, async () => {
+        if (!(await this.store.activate(p.tenantId, sessionId, opened))) throw new DomainError('unavailable', '内核实例异常，会话创建失败，请稍后再试');
+        await this.audit.record({ type: 'authoring.session-created', tenantId: p.tenantId, actor: p.memberId, target: sessionId, after: { spaceId, purpose, instanceId, kind: 'authoring' } });
+      });
+      await this.events.append(p.tenantId, record.id, 'session.started', { purpose, kind: 'authoring' });
+      if (acquired.rebuilt) await this.events.append(p.tenantId, record.id, 'instance.rebuilt', { reason: acquired.rebuilt.reason, quarantineDir: acquired.rebuilt.quarantineDir, message: '已隔离可能被插件改写的项目配置，请检查后自行恢复' });
+      await this.events.append(p.tenantId, record.id, 'session.domain-only', { domainOnly: true });
+      await this.mapKernelSession(instanceId, kernelSessionId, { tenantId: p.tenantId, sessionId: record.id });
+      return { ...record, kernelSessionId, status: 'active', kind: 'authoring' };
+    } catch (error) {
+      if (kernelSessionId) await driver.closeSession(kernelSessionId).catch(() => undefined);
+      if (record) {
+        const failedId = record.id;
+        await this.credentials.revokeSession(p.tenantId, failedId).catch((e: unknown) => this.log({ level: 'alert', event: 'credential.revoke-failed', tenantId: p.tenantId, sessionId: failedId, error: String(e) }));
+        await this.store.setStatus(p.tenantId, failedId, 'closed').catch(() => undefined);
+      }
+      await this.pool.release(p.tenantId, instanceId);
+      throw error instanceof DomainError ? error : new DomainError('unavailable', '会话创建失败，请稍后再试');
+    }
+  }
+
+  /** Spec 043: the trial set changed — the running authoring instance gets a pending composition (restart when idle). */
+  async recomposeAuthoring(tenantId: string, memberId: string, spaceId: string, instanceId: string): Promise<void> {
+    const { cfg, authoring } = this.authoringCfg();
+    await this.pool.refreshPersonalComposition(tenantId, instanceId, async (a) => {
+      const { memberDisabledRows: _old, rowArchive: _oldMap, ...rest } = a;
+      return { ...rest, ...(await this.authoringCompositionInputs(authoring, cfg, tenantId, memberId, spaceId, a.purpose, a.kernelVersion, instanceId)) };
+    });
+  }
+
+  /**
+   * Spec 043 reset: the authoring instance stops (its sessions are interrupted and cannot be resumed); its next start
+   * rebuilds the kernel home and HOME from empty and isolates the workspace's project configuration (`member-reset`).
+   */
+  async resetAuthoring(tenantId: string, memberId: string, spaceId: string, instanceId: string): Promise<void> {
+    this.authoringResets.add(`${tenantId}|${memberId}|${spaceId}`);
+    const live = this.pool.personalLive(tenantId).find((r) => r.id === instanceId);
+    if (live !== undefined) await this.pool.stopPersonal(tenantId, instanceId);
+  }
+
   /** Spec 039 design 2 / 8: the domain-only flag (patient data ∧ executable content), then the personal pool. */
   private async acquirePersonal(cfg: PersonalSessionConfig, p: Principal, spaceId: string, purpose: Purpose, kernelVersion: string, profile: KernelProfile, files: InstructionFile[], presets?: string[], presetFile?: { hash32: string; file: InstructionFile }) {
     const c = await this.personalCompositionInputs(cfg, p.tenantId, p.memberId, spaceId, purpose, kernelVersion);
@@ -829,7 +955,9 @@ export class SessionService {
 
   /** Spec 040 AC10: native permission requests of a personal instance go to the session's member (once per driver). */
   private readonly permissionDrivers = new WeakSet<KernelDriver>();
-  private attachPermissionHandler(cfg: PersonalSessionConfig, instanceId: string, driver: KernelDriver, kernelVersion: string): void {
+  /** Spec 043: an authoring instance's workspace root as the instance sees it (install targets resolve against it). */
+  private readonly authoringRoots = new Map<string, string>();
+  private attachPermissionHandler(cfg: PersonalSessionConfig, instanceId: string, driver: KernelDriver, kernelVersion: string, instanceClass: 'personal' | 'authoring' = 'personal'): void {
     const svc = cfg.kernelPermissions;
     const adapter = this.kernels.resolve(kernelVersion, 'personal')?.adapter ?? this.kernels.resolve(kernelVersion)?.adapter;
     if (svc === undefined || adapter === undefined || !adapter.capabilities.permissionForwarding || driver.setPermissionHandler === undefined || this.permissionDrivers.has(driver)) return;
@@ -840,7 +968,12 @@ export class SessionService {
       const s = await this.store.get(target.tenantId, target.sessionId).catch(() => undefined);
       if (s === undefined || s.status !== 'active') return 'reject';
       const turnDeadline = this.turnDeadlines.get(s.id);
-      return svc.handle({ tenantId: s.tenantId, sessionId: s.id, spaceId: s.spaceId, memberId: s.memberId, instanceClass: 'personal', ...(turnDeadline ? { turnDeadline } : {}) }, request, adapter.permissionTools, signal);
+      // The class comes from the session row (database-guarded to match the instance), never from the driver alone.
+      const cls = s.kind === 'authoring' ? 'authoring' : 'personal';
+      if (cls !== instanceClass) return 'reject';
+      const workspaceRoot = cls === 'authoring' ? this.authoringRoots.get(instanceId) : undefined;
+      if (cls === 'authoring' && workspaceRoot === undefined) return 'reject';
+      return svc.handle({ tenantId: s.tenantId, sessionId: s.id, spaceId: s.spaceId, memberId: s.memberId, instanceClass: cls, ...(turnDeadline ? { turnDeadline } : {}), ...(workspaceRoot === undefined ? {} : { workspaceRoot }) }, request, adapter.permissionTools, signal);
     });
   }
 
@@ -1099,7 +1232,7 @@ export class SessionService {
    * marker is cleared at the end together with the instance's `last_turn_ended_at`.
    */
   private async runTurn(s: SessionRecord, driver: KernelDriver, text: string): Promise<void> {
-    const cfg = typeof this.config.personal === 'object' && this.pool.instanceClassOf(s.instanceId) === 'personal' ? this.config.personal : undefined;
+    const cfg = typeof this.config.personal === 'object' && personalHostClass(this.pool.instanceClassOf(s.instanceId)) ? this.config.personal : undefined;
     if (cfg === undefined) {
       await driver.prompt(s.kernelSessionId!, text);
       return;
@@ -1271,7 +1404,7 @@ export class SessionService {
     authorize(p, 'instance.restart');
     if (!this.pool.owns(p.tenantId, instanceId)) throw new DomainError('not-found', '实例不存在');
     // Spec 039 AC11: a personal instance restarts with the current composition, data kept (audit first, fail closed).
-    if (this.pool.instanceClassOf(instanceId) === 'personal') return this.restartPersonal(p, instanceId, 'admin');
+    if (personalHostClass(this.pool.instanceClassOf(instanceId))) return this.restartPersonal(p, instanceId, 'admin');
     await this.audit.record({ type: 'instance.restart-requested', tenantId: p.tenantId, actor: p.memberId, target: instanceId });
     await this.pool.drain(p.tenantId, instanceId);
   }
@@ -1279,7 +1412,7 @@ export class SessionService {
   /** Spec 039 AC11: an administrator stops a personal instance of the tenant (data kept; audit first, fail closed). */
   async stopPersonalInstance(p: Principal, instanceId: string): Promise<void> {
     authorize(p, 'instance.restart');
-    if (!this.pool.owns(p.tenantId, instanceId) || this.pool.instanceClassOf(instanceId) !== 'personal') throw new DomainError('not-found', '实例不存在');
+    if (!this.pool.owns(p.tenantId, instanceId) || !personalHostClass(this.pool.instanceClassOf(instanceId))) throw new DomainError('not-found', '实例不存在');
     try {
       await this.audit.record({ type: 'instance.stopped', tenantId: p.tenantId, actor: p.memberId, target: instanceId, after: { instanceId, class: 'personal', by: 'admin' } });
     } catch {
@@ -1301,7 +1434,10 @@ export class SessionService {
     // Spec 042 AC7: a member's restart applies plugin changes made since the last session start (installs, disables,
     // row disables). Reading the plugin set fails closed (no restart with a guessed composition).
     const cfg = this.config.personal;
-    if (by === 'member' && typeof cfg === 'object' && cfg.plugins !== undefined) {
+    if (own.instanceClass === 'authoring') {
+      // Spec 043: an authoring instance recomputes its own composition (trial set included); failures refuse.
+      if (by === 'member') await this.recomposeAuthoring(p.tenantId, own.personal!.memberId, own.personal!.spaceId, instanceId);
+    } else if (by === 'member' && typeof cfg === 'object' && cfg.plugins !== undefined) {
       await this.pool.refreshPersonalComposition(p.tenantId, instanceId, async (a) => {
         const { memberDisabledRows: _old, rowArchive: _oldMap, ...rest } = a;
         return { ...rest, ...(await this.personalCompositionInputs(cfg, a.tenantId, a.memberId, a.spaceId, a.purpose, a.kernelVersion)) };

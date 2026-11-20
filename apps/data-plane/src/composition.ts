@@ -35,6 +35,8 @@ export interface DataPlaneConfig {
   mcpNonprod?: { host: string; port: number };
   /** Spec 039 design 8: personal listeners (mTLS + relay stamps + turn gate), one per personal network address. */
   mcpPersonal?: PersonalListenerConfig;
+  /** Spec 043 AC2: authoring listeners (kernel-pn1), authoring instances only. */
+  mcpAuthoring?: PersonalListenerConfig;
   /** Spec 040 AC13 / AC20: the fixture plugin set (development only) behind `egress-flag-stale`. */
   pluginFixtures?: { assignmentsPath: string; manifestPath: string };
   internal: { host: string; port: number };
@@ -159,6 +161,8 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   const busNonprod = config.mcpNonprod === undefined ? undefined : busFor('nonprod');
   const personalContexts = contextsFor('personal');
   const busPersonal = config.mcpPersonal === undefined ? undefined : busFor('personal', personalContexts);
+  const authoringContexts = contextsFor('authoring');
+  const busAuthoring = config.mcpAuthoring === undefined ? undefined : busFor('authoring', authoringContexts);
   let listeners: Listening[] = [];
   return {
     db,
@@ -189,6 +193,12 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
         const registry = new CachedHostRegistry(new PgHostRegistry(db));
         const nonces = new ValkeyNonceStore(p.valkey);
         for (const host of p.bind) personal.push(await listenMcpPersonal(busPersonal, { host, port: p.port, tls: p.tls, hosts: p.hosts, contexts: personalContexts, registry, nonces, audit, log }));
+      }
+      if (busAuthoring !== undefined) {
+        const a = config.mcpAuthoring!;
+        const registry = new CachedHostRegistry(new PgHostRegistry(db));
+        const nonces = new ValkeyNonceStore(a.valkey);
+        for (const host of a.bind) personal.push(await listenMcpPersonal(busAuthoring, { host, port: a.port, tls: a.tls, hosts: a.hosts, hostClasses: ['personal-nonprod'], contexts: authoringContexts, registry, nonces, audit, log }));
       }
       listeners = [mcp, ...(mcpNonprod === undefined ? [] : [mcpNonprod]), ...personal, internal];
       return { mcp, ...(mcpNonprod === undefined ? {} : { mcpNonprod }), internal };

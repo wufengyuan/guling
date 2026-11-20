@@ -44,6 +44,9 @@ channels:
       approvalResolved: { $ref: '#/components/messages/approvalResolved' }
       breakGlassStarted: { $ref: '#/components/messages/breakGlassStarted' }
       breakGlassEnded: { $ref: '#/components/messages/breakGlassEnded' }
+      authoringTrialRequested: { $ref: '#/components/messages/authoringTrialRequested' }
+      authoringDraftUpdated: { $ref: '#/components/messages/authoringDraftUpdated' }
+      authoringClosed: { $ref: '#/components/messages/authoringClosed' }
   todoEvents:
     address: /api/me/todo-events
     description: |
@@ -61,7 +64,39 @@ operations:
 components:
   messages:
     sessionDomainOnly: { name: session.domain-only, summary: 会话所在的个人实例只使用域内模型（规格 039 AC7）, payload: { type: object, required: [domainOnly], properties: { domainOnly: { type: boolean } } } }
-    sessionStarted: { name: session.started, payload: { type: object, properties: { purpose: { type: string } } } }
+    sessionStarted: { name: session.started, payload: { type: object, properties: { purpose: { type: string }, kind: { type: string, enum: [standard, authoring], description: 会话类别（规格 043 AC1）；缺省 standard } } } }
+    authoringTrialRequested:
+      name: authoring.trial-requested
+      summary: "创作实例中 plugin_manager 请求安装工作区目录：古灵已对内核答拒绝，改为在对话中显示\"试用\"卡片（规格 043 AC6）；路径由实例报告，可被伪造"
+      payload:
+        type: object
+        required: [requestId, path, reportedBy, expiresAt]
+        properties:
+          requestId: { type: string, format: uuid, description: 10 分钟内有效，只属于本会话 }
+          path: { type: string, maxLength: 512, description: 规范化后的工作区相对路径 }
+          reportedBy: { type: string, enum: [instance] }
+          expiresAt: { type: string, format: date-time }
+    authoringDraftUpdated:
+      name: authoring.draft-updated
+      summary: "草稿的打包、扫描与判定进度（规格 043 AC9）；不含命中文本与文件内容"
+      payload:
+        type: object
+        required: [draftId, state]
+        properties:
+          draftId: { type: string, format: uuid }
+          state: { type: string, enum: [packing, scanning, ready, rejected, submitted, discarded] }
+          phase: { type: string, enum: [pack, scan, decide, done] }
+          purpose: { type: string, enum: [trial, submit] }
+          codes: { type: array, items: { type: string }, description: 拒绝原因码 }
+          versionId: { type: string, format: uuid, description: 提交成功时的市场版本 }
+    authoringClosed:
+      name: authoring.closed
+      summary: "创作会话被关闭（规格 043 AC12）：作者离开空间、租户下线、空间关闭本地工具或保留期到期；会话随后收到 session.interrupted"
+      payload:
+        type: object
+        required: [reason]
+        properties:
+          reason: { type: string, enum: [member-removed, tenant-offboarded, local-tools-off, retention-expired, reset] }
     userMessage: { name: user.message, payload: { type: object, required: [text], properties: { text: { type: string }, origin: { type: string, enum: [approval], description: 由待办处理结果投递（规格 004）；缺省为用户直接发送 } } } }
     messageDelta: { name: message.delta, payload: { type: object, required: [text], properties: { text: { type: string } } } }
     thoughtDelta: { name: thought.delta, payload: { type: object, required: [text], properties: { text: { type: string } } } }
@@ -138,7 +173,7 @@ components:
         type: object
         required: [reason, message]
         properties:
-          reason: { type: string, enum: [executable-left, verify-failed, mount-type-mismatch, kernel-changed, archive-inadmissible] }
+          reason: { type: string, enum: [executable-left, verify-failed, mount-type-mismatch, kernel-changed, archive-inadmissible, draft-row-rejected, member-reset, member-removed] }
           quarantineDir: { oneOf: [{ type: string }, { type: 'null' }] }
           message: { type: string, description: '"已隔离可能被插件改写的项目配置，请检查后自行恢复"' }
     pluginRevoked:

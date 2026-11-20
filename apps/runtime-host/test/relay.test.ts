@@ -178,7 +178,7 @@ describe('REQ-EGR-005 pkg 中继（规格 040 AC4）', () => {
   let up: Upstream;
   let rig: RelayRig;
   const served: { name: string; version: string }[] = [];
-  const view = { vw: ['a'.repeat(64)], gen: 2 };
+  const view = { vk: 'prep' as const, vw: ['a'.repeat(64)], gen: 2 };
   beforeAll(async () => {
     mkdirSync(TMP_ROOT, { recursive: true });
     dir = mkdtempSync(join(TMP_ROOT, 'relay-pkg-'));
@@ -200,7 +200,7 @@ describe('REQ-EGR-005 pkg 中继（规格 040 AC4）', () => {
     const got = up.received.slice(before);
     expect(got).toHaveLength(1);
     const claims = parseStamp(String(got[0]!.headers['x-guling-stamp']))!.claims;
-    expect(claims).toMatchObject({ inst: INST, m: 'GET', p: '/@guling-fixture%2Fhost-tool', vw: view.vw, gen: 2 });
+    expect(claims).toMatchObject({ inst: INST, m: 'GET', p: '/@guling-fixture%2Fhost-tool', vk: 'prep', vw: view.vw, gen: 2 });
     const cases: Record<string, [string, number]> = {
       auth: ['GET /zod HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer x\r\n\r\n', 400],
       session: ['GET /zod HTTP/1.1\r\nHost: x\r\nx-guling-session: gls_x\r\n\r\n', 400],
@@ -222,6 +222,22 @@ describe('REQ-EGR-005 pkg 中继（规格 040 AC4）', () => {
     await raw(pkg(), 'GET /zod HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
     expect(served).toEqual([{ name: '@guling-fixture/host-tool', version: '1.0.0' }]);
     expect(rig.logs.filter((l) => l.relay === 'pkg' && l.decision === 'forwarded').map((l) => l.pathTemplate)).toContain('/{package}/-/{file}');
+  });
+
+  it('REQ-PLG-005 创作实例的 pkg 请求带 vk: author 且不带 vw / gen，准备请求带 vk: prep', async () => {
+    const authorDir = mkdtempSync(join(TMP_ROOT, 'relay-author-'));
+    const author = await startRelay({ dir: authorDir, upstreamUrl: up.url, ca: pki.ca, client: pki.issue('host2', HOST_ID, 'clientAuth'), servername: 'package-source.kernel-p1', rules: [PKG_UPSTREAM], extra: { view: { vk: 'author' } } });
+    try {
+      const before = up.received.length;
+      await raw(join(author.upDir, 'pkg.sock'), 'GET /@guling-fixture%2Fmcp-util HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+      const claims = parseStamp(String(up.received.slice(before)[0]!.headers['x-guling-stamp']))!.claims;
+      expect(claims.vk).toBe('author');
+      expect(claims).not.toHaveProperty('vw');
+      expect(claims).not.toHaveProperty('gen');
+    } finally {
+      await author.close();
+      rmSync(authorDir, { recursive: true, force: true });
+    }
   });
 
   it('REQ-EGR-005 pkg 中继必须带视图', () => {

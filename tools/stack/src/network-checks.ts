@@ -37,7 +37,8 @@ export const OUTBOUND_NETWORKS: Record<string, string[]> = {
 // runners' networks (plugin-p1 / p2 and their -sup) exist only with the plugins-production profile.
 export const PLUGIN_NETWORKS = ['kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup'];
 // Spec 039 design 11: one network per personal host and per its supervisor (the red-team prt under profile isolation).
-export const PERSONAL_NETWORKS = ['kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi'];
+// Spec 043: the non-production personal host pn1 (authoring instances) and its supervisor, each on its own network.
+export const PERSONAL_NETWORKS = ['kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi', 'kernel-pn1', 'runtime-dsh-pn1-sup'];
 export const INTERNAL_NETWORKS = [`${PROJECT}_app`, `${PROJECT}_kernel`, `${PROJECT}_connectors`, `${PROJECT}_sso`, `${PROJECT}_archive`, ...PLUGIN_NETWORKS.map((n) => `${PROJECT}_${n}`), ...PERSONAL_NETWORKS.map((n) => `${PROJECT}_${n}`)];
 
 /** `guling-model-gateway-1` → `model-gateway`. */
@@ -77,9 +78,9 @@ async function listNetworks(): Promise<NetworkInfo[]> {
 export const SERVICE_NETWORKS: Record<string, string[]> = {
   edge: ['app', 'edge', 'sso'],
   'dev-ports': ['app', 'devports', 'archive'],
-  'model-gateway': ['app', 'egress', 'kernel', 'kernel-np', 'kernel-p1', 'kernel-p2', 'kernel-prt'],
-  server: ['app', 'kernel', 'sso', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi'],
-  'data-plane': ['app', 'connectors', 'kernel', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt'],
+  'model-gateway': ['app', 'egress', 'kernel', 'kernel-np', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'kernel-pn1'],
+  server: ['app', 'kernel', 'sso', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi', 'kernel-pn1', 'runtime-dsh-pn1-sup'],
+  'data-plane': ['app', 'connectors', 'kernel', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'kernel-pn1'],
   'runtime-dsh': ['kernel'],
   // Spec 038: the nonprod host only on kernel-np; each runner and each supervisor only on its own network.
   'runtime-dsh-np': ['kernel-np'],
@@ -87,10 +88,13 @@ export const SERVICE_NETWORKS: Record<string, string[]> = {
   'runtime-dsh-p1': ['kernel-p1'],
   'runtime-dsh-p2': ['kernel-p2'],
   // Spec 040: the package source (database on app; 8095 bound only on the personal kernel networks).
-  'package-source': ['app', 'kernel-p1', 'kernel-p2', 'kernel-prt'],
+  'package-source': ['app', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'kernel-pn1'],
   'runtime-dsh-prt': ['kernel-prt'],
   // Spec 041: the intake host only on its own network (no relay upstream, server only).
   'runtime-dsh-pi': ['kernel-pi'],
+  // Spec 043: the non-production personal host only on kernel-pn1 (never app or kernel-p*).
+  'runtime-dsh-pn1': ['kernel-pn1'],
+  'runtime-dsh-pn1-sup': ['runtime-dsh-pn1-sup'],
   'runtime-dsh-p1-sup': ['runtime-dsh-p1-sup'],
   'runtime-dsh-p2-sup': ['runtime-dsh-p2-sup'],
   'runtime-dsh-prt-sup': ['runtime-dsh-prt-sup'],

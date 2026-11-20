@@ -3,12 +3,16 @@
 // /run/up/dp.sock, then starts DSH from `GULING_EXEC` (built by the launcher from the checked typed parameters) with
 // stdio inherited (the sandbox stdio is the ACP channel) and forwards signals.
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 
 const FORWARDS: [number, string][] = [
   [18080, '/run/up/model.sock'],
   [18081, '/run/up/dp.sock'],
 ];
+// Spec 043 AC2 / AC5: an authoring instance's relay directory also holds pkg.sock (its author view): 127.0.0.1:18082.
+// The host process opens the relays before the sandbox starts; a personal instance has no pkg.sock and no such port.
+if (existsSync('/run/up/pkg.sock')) FORWARDS.push([18082, '/run/up/pkg.sock']);
 
 const exec = JSON.parse(process.env.GULING_EXEC ?? 'null') as { entry: string; args: string[] } | null;
 if (exec === null || typeof exec.entry !== 'string' || !Array.isArray(exec.args)) {

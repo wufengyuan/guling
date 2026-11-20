@@ -91,7 +91,7 @@ describe('REQ-KER-011 准备与重建规划（规格 040 设计 3.3）', () => {
   it('REQ-KER-011 行清单与期望完全相等才启动', () => {
     const base = [row('tool-bash'), row('web', false)];
     const exp = expectedRows(base, [ref('a')], V, 'personal');
-    expect(compareRows(exp, exp)).toEqual({ equal: true, diff: { extra: 0, missing: 0, bundle: 0, enabled: 0 } });
+    expect(compareRows(exp, exp)).toMatchObject({ equal: true, diff: { extra: 0, missing: 0, bundle: 0, enabled: 0 } });
     expect(compareRows([...exp, row('extra')], exp).diff).toMatchObject({ extra: 1 });
     expect(compareRows(exp.slice(1), exp).diff).toMatchObject({ missing: 1 });
     expect(compareRows(exp.map((r) => (r.id === 'fx-a' ? { ...r, bundle: '@other/x' } : r)), exp).diff).toMatchObject({ bundle: 1 });

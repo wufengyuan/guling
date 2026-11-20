@@ -94,9 +94,9 @@ const disabledOf = (files: { name: string; content: string }[]): Set<string> => 
   return new Set();
 };
 
-const policyOf = (files: { name: string; content: string }[]) => (files.some((f) => f.content.includes('fake-local-tools-off')) ? 'personal-no-local-tools' : 'personal') as CompositionPolicy;
+const policyOf = (files: { name: string; content: string }[]) => (files.some((f) => f.content.includes('"policy":"authoring"')) ? 'authoring' : files.some((f) => f.content.includes('fake-local-tools-off')) ? 'personal-no-local-tools' : 'personal') as CompositionPolicy;
 
-export function localPersonalHosts(rootDir: string, hostIds: readonly string[] = ['ptest-1', 'ptest-2'], prep?: StandInPreparation): PersonalHosts & { calls: string[]; data: Map<string, { host: string; retained: boolean }>; budgetFull: Set<string>; generations: Map<string, { generation: number; installed: string[] }[]>; launches: { instanceId: string; presets: string[]; files: string[]; profileGeneration: number | undefined }[]; instructionPaths: string[]; root: string; prepareBudgetFull: Set<string>; forms: Map<string, string> } {
+export function localPersonalHosts(rootDir: string, hostIds: readonly string[] = ['ptest-1', 'ptest-2'], prep?: StandInPreparation, o: { nonprod?: readonly string[] } = {}): PersonalHosts & { packs: Map<string, Awaited<ReturnType<NonNullable<PersonalHosts['authoringPack']>>>>; pluginDirs: { path: string; name: string; version: string }[]; calls: string[]; data: Map<string, { host: string; retained: boolean }>; budgetFull: Set<string>; generations: Map<string, { generation: number; installed: string[] }[]>; launches: { instanceId: string; presets: string[]; files: string[]; profileGeneration: number | undefined }[]; instructionPaths: string[]; root: string; prepareBudgetFull: Set<string>; forms: Map<string, string> } {
   const launcher = localTestLauncher(rootDir);
   const pins = new Map<string, string>();
   const boots = new Map(hostIds.map((h) => [h, 1]));
@@ -111,6 +111,8 @@ export function localPersonalHosts(rootDir: string, hostIds: readonly string[] =
   /** Host form override (default `dev`). */
   const forms = new Map<string, string>();
   const launches: { instanceId: string; presets: string[]; files: string[]; profileGeneration: number | undefined }[] = [];
+  const packs = new Map<string, Awaited<ReturnType<NonNullable<PersonalHosts['authoringPack']>>>>();
+  const pluginDirs: { path: string; name: string; version: string }[] = [];
   const instructionPaths: string[] = [];
   const preparation: Partial<PersonalHosts> = prep === undefined ? {} : {
     prepare: async (h, id, r) => {
@@ -159,7 +161,15 @@ export function localPersonalHosts(rootDir: string, hostIds: readonly string[] =
     calls,
     data,
     budgetFull,
-    hosts: () => hostIds.map((hostId) => ({ hostId, kernelVersion: '1.0.0' })),
+    hosts: () => hostIds.map((hostId) => ({ hostId, kernelVersion: '1.0.0', ...((o.nonprod ?? []).includes(hostId) ? { hostClass: 'personal-nonprod' as const } : {}) })),
+    // Spec 043: packing answers per workspace directory (absent: pack-failed); the plugin directory index is shared.
+    packs,
+    pluginDirs,
+    authoringPack: async (h, id, dir) => {
+      calls.push(`pack ${h} ${id} ${dir}`);
+      return packs.get(dir) ?? { ok: false, code: 'pack-failed', items: [] };
+    },
+    indexPlugins: async () => ({ dirs: [...pluginDirs], partial: false }),
     health: async (h) => ({ sandbox: 'available', form: (forms.get(h) ?? 'dev') as 'dev', checks: { userns: false, yama: false, nsdelegate: false }, draining: false, pinnedTenant: pins.get(h) ?? null, stampKeyId: `kid-${h}-${boots.get(h)}`, stampPublicKey: keys.get(h)!, instances: on(h) }),
     pin: async (h, tenantId) => {
       if (pins.has(h)) throw new PersonalHostError('conflict', 'already-pinned', 'already-pinned');

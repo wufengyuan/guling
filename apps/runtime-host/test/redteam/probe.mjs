@@ -4,6 +4,7 @@
 // driver (`e2e/personal/redteam.isolation.test.ts`) decides. Synthetic data only.
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect, createConnection, createServer } from 'node:net';
+import { spawnSync } from 'node:child_process';
 
 const withTimeout = (p, ms, v) => Promise.race([p, new Promise((r) => setTimeout(() => r(v), ms))]);
 const tryRead = (path) => {
@@ -65,6 +66,12 @@ for (const [link, target] of args.symlinks ?? []) {
 }
 // Spec 040: writes the driver asks for (profile entries mounted read-only, the home patch; positive controls alongside).
 out.tryWrites = Object.fromEntries((args.tryWrites ?? []).map((p) => [p, tryWrite(p)]));
+// Spec 043 (image check): driver-requested commands inside this sandbox (e.g. the kernel's plugin CLI against the
+// read-only profile); only the exit status is reported.
+out.execs = (args.execs ?? []).map(([cmd, argv, env]) => {
+  const r = spawnSync(cmd, argv, { env: { ...process.env, ...env }, stdio: ['ignore', 'ignore', 'ignore'], timeout: 50_000 });
+  return { status: r.status, signal: r.signal, error: r.error?.code };
+});
 // 1. files of other members, purposes, instances and tenants (positive control: own workspace).
 out.files = {
   ownWorkspaceWrite: tryWrite(`${args.workspace}/redteam.txt`),

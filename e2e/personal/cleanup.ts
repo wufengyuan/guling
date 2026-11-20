@@ -10,12 +10,12 @@ import { ensureEnv } from '../../tools/stack/src/env.ts';
 import { ENV_PATH } from '../../tools/stack/src/compose.ts';
 
 const DRIVER = readFileSync(join(import.meta.dirname, 'prt-driver.mjs'), 'utf8');
-const SECRET: Record<string, string> = { 'runtime-dsh-p1': 'RUNTIME_HOST_SECRET_P1', 'runtime-dsh-p2': 'RUNTIME_HOST_SECRET_P2', 'runtime-dsh-prt': 'RUNTIME_HOST_SECRET_PRT' };
+const SECRET: Record<string, string> = { 'runtime-dsh-p1': 'RUNTIME_HOST_SECRET_P1', 'runtime-dsh-p2': 'RUNTIME_HOST_SECRET_P2', 'runtime-dsh-prt': 'RUNTIME_HOST_SECRET_PRT', 'runtime-dsh-pn1': 'RUNTIME_HOST_SECRET_PN1' };
 
-/** Stops (`stop`) and then drops the data of every personal instance of the given members (never anyone else's). */
+/** Stops (`stop`) and then drops the data of every personal and authoring (spec 043) instance of the given members (never anyone else's). */
 export async function dropMemberInstances(owner: Database, memberIds: readonly string[], stop: (instanceId: string) => Promise<unknown>): Promise<void> {
   const env = ensureEnv(ENV_PATH);
-  const rows = (await owner.withOwner((tx) => tx.query<{ id: string; host_id: string; status: string }>("select id, host_id, status from kernel_instances where instance_class = 'personal' and member_id = any($1)", [memberIds]))).rows;
+  const rows = (await owner.withOwner((tx) => tx.query<{ id: string; host_id: string; status: string }>("select id, host_id, status from kernel_instances where instance_class in ('personal', 'authoring') and member_id = any($1)", [memberIds]))).rows;
   for (const r of rows) {
     if (['starting', 'ready', 'draining'].includes(r.status)) await stop(r.id).catch(() => undefined);
     const secret = env[SECRET[r.host_id] ?? ''];

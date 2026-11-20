@@ -2,7 +2,8 @@
 // dialect's verify command on an empty profile with the provider and composition layers, per policy (DSH 0.2.2-rc.2).
 // Do not edit; regenerate when the dialect or DSH changes (the rc.2 contract run through kernel:check asserts equality).
 // Tuples: [row id, owning bundle, enabled, opaque disabled-expression?].
-import type { CompositionPolicy, KernelRow } from '@guling/kernel-port';
+import type { KernelRow } from '@guling/kernel-port';
+import type { PolicyRecord } from './types.ts';
 
 type Tuple = readonly [string, string, boolean, string?];
 const rows = (t: readonly Tuple[]): KernelRow[] => t.map(([id, bundle, enabled, condition]) => ({ id, bundle, enabled, ...(condition !== undefined ? { condition } : {}) }));
@@ -317,7 +318,7 @@ const PERSONAL_NO_LOCAL_TOOLS: readonly Tuple[] = [
   ["acp","@deepseek-ai/dsh-acp-app",true],
 ];
 
-export const BASE_ROWS_V0_2_2_RC2: Readonly<Record<CompositionPolicy, readonly KernelRow[]>> = {
+export const BASE_ROWS_V0_2_2_RC2: PolicyRecord<readonly KernelRow[]> = {
   baseline: rows(BASELINE),
   personal: rows(PERSONAL),
   'personal-no-local-tools': rows(PERSONAL_NO_LOCAL_TOOLS),

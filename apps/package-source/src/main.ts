@@ -6,7 +6,7 @@ import { Database, PgHostRegistry, PgPkgArchiveSource, PgPkgViewAuth } from '@gu
 import { CachedHostRegistry, ValkeyNonceStore } from '@guling/relay-stamp';
 import { packageSourceConfig, type PackageSourceConfig } from './config.ts';
 import { listenPackageSource, type Listening } from './server.ts';
-import { CompositeArchiveStore, FixtureArchiveStore, PgArchiveStore, type ArchiveStore } from './store.ts';
+import { AuthorArchiveStore, CompositeArchiveStore, FixtureArchiveStore, PgArchiveStore, type ArchiveStore } from './store.ts';
 
 const log = (e: Record<string, unknown>) => console.log(JSON.stringify({ time: new Date().toISOString(), ...e }));
 let cfg: PackageSourceConfig;
@@ -33,6 +33,9 @@ const nonces = new ValkeyNonceStore({ ...cfg.valkey, keyPrefix: 'pkgstamp' });
 const auth = new PgPkgViewAuth(db);
 const listeners: Listening[] = [];
 for (const host of cfg.bind) listeners.push(await listenPackageSource({ host, port: cfg.port, tls: cfg.tls, hosts: cfg.hosts, registry, nonces, auth, store, prepareTimeoutMs: cfg.prepareTimeoutMs, log }));
+// Spec 043 AC5: authoring listeners (kernel-pn1): preparation views of authoring instances and their author views.
+const author = new AuthorArchiveStore(new PgPkgArchiveSource(db), { cacheMiB: Math.min(cfg.cacheMiB, 128) });
+for (const host of cfg.authorBind) listeners.push(await listenPackageSource({ host, port: cfg.port, tls: cfg.tls, hosts: cfg.authorHosts, registry, nonces, auth, store, prepareTimeoutMs: cfg.prepareTimeoutMs, log, listenerClass: 'authoring', author, authorRpm: cfg.authorRpm }));
 log({ event: 'package-source.ready', urls: listeners.map((l) => l.url), store: cfg.store, fixtureArchives: fixtures?.size() ?? 0, profile: cfg.profile });
 const shutdown = () => void Promise.all(listeners.map((l) => l.close())).then(() => db.close()).then(() => process.exit(0));
 process.on('SIGTERM', shutdown);

@@ -18,6 +18,7 @@ import { buildApp } from '../src/app.ts';
 import { bootstrap } from '../src/bootstrap.ts';
 import { composeServices, databaseAuditSink } from '../src/composition.ts';
 import type { ServerDeps } from '../src/context.ts';
+import type { AuthoringLimits } from '../src/config.ts';
 import { busRuntime, testKeys } from './tool-bus-stack.ts';
 import { localPersonalHosts, localTestLauncher, type StandInPreparation } from './local-launcher.ts';
 
@@ -150,6 +151,8 @@ export interface MarketStack {
   failAudit: Set<string>;
   /** Spec 042: the stand-in hosts' preparation behaviour (`readSkill`, `ops`). */
   prep: StandInPreparation;
+  /** Spec 043: the stand-in personal hosts (`packs`, `pluginDirs`, `calls`). */
+  hosts: ReturnType<typeof localPersonalHosts>;
   req(method: string, url: string, cookie: string, payload?: unknown): Promise<Awaited<ReturnType<FastifyInstance['inject']>>>;
   upload(url: string, cookie: string, bytes: Buffer): Promise<Awaited<ReturnType<FastifyInstance['inject']>>>;
   /** Runs the intake worker until no version is waiting. */
@@ -180,7 +183,7 @@ async function resumeStackServer(): Promise<void> {
   }
 }
 
-export async function marketStack(label: string, o: { gatewayFormats?: boolean } = {}): Promise<MarketStack> {
+export async function marketStack(label: string, o: { gatewayFormats?: boolean; authoring?: boolean; authoringLimits?: Partial<AuthoringLimits> } = {}): Promise<MarketStack> {
   const paused = pauseStackServer();
   try {
     return await buildMarketStack(label, o, paused);
@@ -191,7 +194,7 @@ export async function marketStack(label: string, o: { gatewayFormats?: boolean }
   }
 }
 
-async function buildMarketStack(label: string, o: { gatewayFormats?: boolean }, paused: boolean): Promise<MarketStack> {
+async function buildMarketStack(label: string, o: { gatewayFormats?: boolean; authoring?: boolean; authoringLimits?: Partial<AuthoringLimits> }, paused: boolean): Promise<MarketStack> {
   const suffix = randomUUID().slice(0, 8);
   const tenantCode = `${label}-${suffix}`;
   const sim: SimModelServer = await startSimModel();
@@ -206,16 +209,19 @@ async function buildMarketStack(label: string, o: { gatewayFormats?: boolean }, 
   const formatsDigest = { value: undefined as string | undefined };
   const failAudit = new Set<string>();
   const rootDir = mkdtempSync(join(tmpdir(), 'guling-personal-'));
-  const H = [`pm-${suffix}-1`];
+  // Spec 043: with `authoring`, a second, non-production personal host carries the authoring instances.
+  const PN = o.authoring === true ? [`pn-${suffix}-1`] : [];
+  const H = [`pm-${suffix}-1`, ...PN];
   const prep: StandInPreparation = { baseRows: fakeBaseRows, verifyRows: () => undefined as never, skills: () => [], ops: [] };
-  const hosts = localPersonalHosts(rootDir, H, prep);
+  const hosts = localPersonalHosts(rootDir, H, prep, { nonprod: PN });
   const composed = composeServices(
     { appUrl: config.appUrl },
     {
       hosts: { [KERNEL]: 'local' }, hostSecret: '', modelGatewayUrl: sim.url, workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')),
-      ...busRuntime(testKeys(), { mcp: 1, mcpNonprod: 1, dataPlaneInternal: 1, serverInternal: 1 }), toolBusUrl: tools.url, adapterFor: () => new FakeKernelAdapter({ personal: true }),
+      ...busRuntime(testKeys(), { mcp: 1, mcpNonprod: 1, dataPlaneInternal: 1, serverInternal: 1 }), toolBusUrl: tools.url, adapterFor: () => new FakeKernelAdapter({ personal: true, authoring: o.authoring === true }),
       personal: {
-        hosts: H.map((hostId) => ({ hostId, kernelVersion: KERNEL, url: 'http://unused', secret: 'unused-secret-0123', supervisor: { verify: () => Promise.reject(new Error('unused')) } })),
+        hosts: H.map((hostId) => ({ hostId, kernelVersion: KERNEL, url: 'http://unused', secret: 'unused-secret-0123', supervisor: { verify: () => Promise.reject(new Error('unused')) }, ...(PN.includes(hostId) ? { hostClass: 'personal-nonprod' as const } : {}) })),
+        ...(o.authoringLimits === undefined ? {} : { authoring: o.authoringLimits }),
         startTimeoutMs: 20_000, tenantMaxDefault: 16, diskQuotaDefaultMiB: 2048, allowDevForm: true, client: hosts, loopback: { modelGatewayUrl: sim.url, toolBusUrl: tools.url }, prepareTimeoutMs: 30_000,
       },
       market: {
@@ -277,7 +283,7 @@ async function buildMarketStack(label: string, o: { gatewayFormats?: boolean }, 
     if (r.statusCode !== 201) throw new Error(`vulndb import: ${r.statusCode} ${r.body}`);
   };
   return {
-    app, deps, owner, intake, cookies, members, tenantId, tenantU, spaceId, clock, formatsDigest, failAudit, req, upload, intakeAll, vulndb, prep,
+    app, deps, owner, intake, cookies, members, tenantId, tenantU, spaceId, clock, formatsDigest, failAudit, req, upload, intakeAll, vulndb, prep, hosts,
     close: async () => {
       if (paused) await resumeStackServer();
       intake.cleanup();

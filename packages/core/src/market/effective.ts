@@ -82,8 +82,10 @@ export function effectiveInstalls(o: {
  * Kernel compatibility (AC15): a market version lists its kernel versions; an undefined list is incompatible, except a
  * fixture in the development form (spec 040 AC20, kept from 9.2).
  */
-export function compatibleWith<T extends Pick<PluginArchiveRef, 'kernelVersions' | 'fixture'>>(set: readonly T[], kernelVersion: string, o: { fixturesExempt: boolean }): T[] {
-  return set.filter((r) => (r.kernelVersions === undefined ? o.fixturesExempt && r.fixture === true : r.kernelVersions.includes(kernelVersion)));
+export function compatibleWith<T extends Pick<PluginArchiveRef, 'kernelVersions' | 'fixture'> & { trial?: PluginArchiveRef['trial'] }>(set: readonly T[], kernelVersion: string, o: { fixturesExempt: boolean }): T[] {
+  // Spec 043 AC9: an author's own draft has no reference preparation (no kernel list); it is tried on the authoring
+  // instance's kernel as it is, and the preparation's row check decides (observed rows, draft-row-rejected).
+  return set.filter((r) => (r.kernelVersions === undefined ? (o.fixturesExempt && r.fixture === true) || r.trial?.origin === 'draft' : r.kernelVersions.includes(kernelVersion)));
 }
 
 /** A member's stored row disable (spec 042 AC6; member-wide across spaces). */

@@ -7,7 +7,7 @@ import { request as httpsRequest, type Agent } from 'node:https';
 import { createServer, type Server, type Socket } from 'node:net';
 import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { signStamp, STAMP_HEADER, type StampKey } from '@guling/relay-stamp';
+import { signStamp, STAMP_HEADER, type StampKey, type StampView } from '@guling/relay-stamp';
 import { FramingError, parseRequest, SMUGGLING_REASONS, type ParsedRequest } from './parse.ts';
 import type { UpstreamRule } from './upstreams.ts';
 
@@ -40,8 +40,11 @@ export interface RelayConfig {
   responseMaxBytes?: number;
   alertThreshold?: number;
   now?: () => number;
-  /** `pkg` relays (spec 040 AC4): the preparation's view and generation, signed into every stamp. */
-  view?: { vw: string[]; gen: number };
+  /**
+   * `pkg` relays: the view signed into every stamp — a preparation's (`vk: prep`, its archives and generation; spec 040
+   * AC4) or an authoring instance's author view (`vk: author`, computed by the package source; spec 043 AC5).
+   */
+  view?: StampView;
   /** `pkg` relays: called for every package file the upstream answered 200 (the "served packages", a host-side fact). */
   onServed?: (pkg: { name: string; version: string }) => void;
   /** `pkg` relays: per package file and cumulative response caps. */
@@ -74,7 +77,7 @@ export class InstanceRelays {
 
   constructor(config: RelayConfig) {
     for (const u of config.upstreams) if (u.url.protocol !== 'https:') throw new Error('relay upstreams must be https');
-    if (config.upstreams.some((u) => u.rule.name === 'pkg') && config.view === undefined) throw new Error('a pkg relay needs the preparation view');
+    if (config.upstreams.some((u) => u.rule.name === 'pkg') && config.view === undefined) throw new Error('a pkg relay needs a view');
     this.cfg = { connMax: 16, headerTimeoutMs: 30_000, responseTimeoutMs: 30 * 60_000, responseMaxBytes: 256 * 1024 * 1024, alertThreshold: 20, now: Date.now, view: undefined as never, onServed: () => undefined, pkgFileMaxBytes: 64 * 1024 * 1024, pkgTotalMaxBytes: 512 * 1024 * 1024, ...config } as RelayConfigResolved;
   }
 

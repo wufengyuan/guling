@@ -25,4 +25,10 @@ export const v0_2_2_rc2: DshDialect = {
   // may be named as a candidate, always labelled "由实例报告"); no permission, egress or audit decision depends on it. Recorded in kernel-surface #24; adding the names is
   // part of measuring rc.2 (`pnpm kernel:check 0.2.2-rc.2` with the tool-events contract).
   profilePreparation: { ...v0_2_2.profilePreparation, baseRows: BASE_ROWS_V0_2_2_RC2 },
+  // Spec 043 (coordinator decision 6): no authoring composition until `pnpm kernel:check 0.2.2-rc.2` passes the authoring
+  // contract tests (row list, Creator skills, plugin_manager actions, draft row attribution, registry variable); then this
+  // dialect gets its own measured `authoring` section and the capability.
+  capabilities: { ...v0_2_2.capabilities, authoringComposition: false },
+  authoring: undefined,
+  tools: { ...v0_2_2.tools, builtinNames: { baseline: v0_2_2.tools.builtinNames.baseline, personal: v0_2_2.tools.builtinNames.personal, 'personal-no-local-tools': v0_2_2.tools.builtinNames['personal-no-local-tools'] } },
 };

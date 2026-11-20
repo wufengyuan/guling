@@ -65,6 +65,12 @@ const results = existsSync(jsonOut)
   : { testResults: [] };
 const cases = results.testResults.flatMap((t) => t.assertionResults);
 const failed = cases.filter((c) => c.status !== 'passed');
+// Spec 043 (kernel review): the authoring composition is offered only when the dialect declares it and its own contract
+// cases (row list, Creator skills, plugin_manager actions and input, registry variable) ran and passed on the candidate.
+const authoringCases = cases.filter((c) => /创作组合|plugin_manager/.test(c.fullName));
+const authoringLine = dialect.capabilities.authoringComposition
+  ? `- 创作组合（规格 043）：方言声明支持；创作契约 ${authoringCases.filter((c) => c.status === 'passed').length}/${authoringCases.length} 通过${authoringCases.length === 0 || authoringCases.some((c) => c.status !== 'passed') ? '（**不满足，须先修方言或把 authoringComposition 改为 false**）' : ''}`
+  : '- 创作组合（规格 043）：方言未声明（`authoringComposition` 为假，不提供创作）；支持前须实测 E1–E4 并补方言的 `authoring` 段';
 
 // 5. report
 const securityGap = diff.missingDisabledRows.length > 0;
@@ -84,6 +90,7 @@ const lines = [
   `- 候选版本自报：\`${reported}\`${reported === version ? '' : '（与请求版本不符）'}`,
   `- 使用方言：\`${dialect.id}\`${existing ? '' : '（探测：该版本尚未登记）'}`,
   `- 契约与安全基线：${cases.length - failed.length}/${cases.length} 通过`,
+  authoringLine,
   '',
   '## 结论',
   '',

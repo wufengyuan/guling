@@ -231,7 +231,8 @@ const launcher = new Launcher({
     allowedCommands: list(env.ALLOWED_COMMANDS),
     allowedEntries: list(env.ALLOWED_ENTRIES),
     allowedFlags: list(env.ALLOWED_FLAGS),
-    allowedEnv: ['HOME', 'TMPDIR', 'LANG', 'TZ', ...list(env.ALLOWED_ENV)],
+    // Spec 043: an authoring host also lets the dialect's registry variable through (value checked at create).
+    allowedEnv: ['HOME', 'TMPDIR', 'LANG', 'TZ', ...list(env.ALLOWED_ENV), ...(env.HOST_CLASS === 'personal-nonprod' ? list(env.AUTHORING_ENV) : [])],
     allowedInstanceSecrets: list(env.ALLOWED_INSTANCE_SECRETS),
   },
   sys,
@@ -241,7 +242,11 @@ const launcher = new Launcher({
   ...(env.WSOPS_SHAPE ? { wsopsShape: env.WSOPS_SHAPE } : {}),
   workspaceOpsMax: Math.min(int('WORKSPACE_OPS_MAX', 2), 2),
   // Spec 041: intake hosts (no instances, no relay upstream, the read-only vulnerability database).
-  hostClass: env.HOST_CLASS === 'intake' ? 'intake' : 'personal',
+  hostClass: env.HOST_CLASS === 'intake' ? 'intake' : env.HOST_CLASS === 'personal-nonprod' ? 'personal-nonprod' : 'personal',
+  // Spec 043 AC7: the dialect's packing shape (PACK_SHAPE) and the packing time limit.
+  ...(env.PACK_SHAPE ? { packShape: env.PACK_SHAPE } : {}),
+  ...(env.HOST_CLASS === 'personal-nonprod' ? { authoringEnv: list(env.AUTHORING_ENV) } : {}),
+  packTimeoutMs: Math.min(Math.max(int('AUTHORING_PACK_TIMEOUT_MS', 120_000), 30_000), 300_000),
   ...(env.INTAKE_VULNDB_DIR ? { vulndbDir: env.INTAKE_VULNDB_DIR } : {}),
   archiveMaxBytes: Math.min(int('MARKET_ARCHIVE_MAX_BYTES', 67_108_864), 67_108_864),
   intakeJobsMax: 2,

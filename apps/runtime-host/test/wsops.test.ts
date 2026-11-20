@@ -3,7 +3,7 @@ import { linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
 import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { allowlistGitConfig, exportTar, indexSkills, parseWorkspaceShape, quarantine, readSkillBody, reset, MAX_DEPTH } from '../sandbox/wsops.ts';
+import { allowlistGitConfig, exportTar, indexPlugins, indexSkills, parseWorkspaceShape, quarantine, readSkillBody, reset, MAX_DEPTH } from '../sandbox/wsops.ts';
 
 /** The workspace shape the DSH image passes in `WSOPS_SHAPE` (the dialect's, see packages/kernel-dsh runtime-images test). */
 const SHAPE = parseWorkspaceShape(JSON.stringify({ quarantineNames: ['.agents', '.dsh', 'AGENTS.md', '.guling-root', '.npmrc', '.pnpmfile.cjs', '.yarnrc.yml', '.envrc'], projectSkillDirs: [{ path: ['.agents', 'skills'] }, { path: ['.dsh', 'skills'], flatMarkdown: true }, { path: ['.dsh', 'skills'] }], dshHomeSkills: 'skills', agentsHomeSkills: 'skills' }));
@@ -186,5 +186,31 @@ describe('REQ-SES-010 导出与重置（规格 040 AC8）', () => {
     expect(() => parseWorkspaceShape(undefined)).toThrow();
     expect(() => parseWorkspaceShape(JSON.stringify({ quarantineNames: ['../x'], projectSkillDirs: [], dshHomeSkills: 'skills', agentsHomeSkills: 'skills' }))).toThrow();
     expect(() => parseWorkspaceShape(JSON.stringify({ quarantineNames: [], projectSkillDirs: [{ path: [] }], dshHomeSkills: 'skills', agentsHomeSkills: 'skills' }))).toThrow();
+  });
+});
+
+describe('规格 043 AC13 index-plugins', () => {
+  it('REQ-PLG-005 列出含标记键的插件目录；链接数 > 1 的 package.json、链接与 node_modules 被跳过', () => {
+    const ws = mkdtempSync(join(resolve(import.meta.dirname, '../../../.tmp'), 'wsops-plugins-'));
+    try {
+      const pj = (dir: string, o: Record<string, unknown>) => {
+        mkdirSync(join(ws, dir), { recursive: true });
+        writeFileSync(join(ws, dir, 'package.json'), JSON.stringify(o));
+      };
+      pj('plugins/echo', { name: '@guling-e2e/authored-echo', version: '1.0.0', dsh: { bundle: { patch: './p.yml' } } });
+      pj('plugins/lib', { name: 'not-a-plugin', version: '1.0.0' });
+      pj('plugins/echo/node_modules/x', { name: 'x', version: '1.0.0', dsh: { bundle: {} } });
+      pj('deep/a/b/c/d/e', { name: 'too-deep', version: '1.0.0', dsh: { bundle: {} } });
+      pj('hard', { name: 'hard', version: '1.0.0', dsh: { bundle: {} } });
+      linkSync(join(ws, 'hard', 'package.json'), join(ws, 'hard-link.json'));
+      symlinkSync(join(ws, 'plugins', 'echo'), join(ws, 'linked'));
+      const r = indexPlugins(ws, ['dsh', 'bundle']);
+      expect(r.plugins).toEqual([{ path: 'plugins/echo', name: '@guling-e2e/authored-echo', version: '1.0.0' }]);
+      expect(r.skipped).toBeGreaterThanOrEqual(2);
+      expect(r.partial).toBe(true);
+      expect(indexPlugins(ws, ['other']).plugins).toEqual([]);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
   });
 });

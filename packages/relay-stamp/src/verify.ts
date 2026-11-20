@@ -39,10 +39,15 @@ export interface VerifyContext {
   tlsClientHost: string;
   now: number;
   /**
-   * Spec 040 AC4: only the package source expects a view claim (`vw` + `gen`); everywhere else a stamp carrying one is
-   * refused (`stamp-invalid`). Default false.
+   * Spec 040 AC4 / spec 043 AC5: only the package source expects a view claim (`'pkg'`: a `vk` of `prep` with `vw` + `gen`,
+   * or `author`); everywhere else (`'none'`, the default) a stamp carrying one is refused (`stamp-invalid`).
    */
-  expectView?: boolean;
+  expectView?: 'none' | 'pkg';
+  /**
+   * Host classes this listener accepts (ADR-0043 listener classes; spec 043 AC2): `['personal']` by default; the authoring
+   * listeners accept only `['personal-nonprod']`.
+   */
+  hostClasses?: readonly string[];
 }
 
 export type StampCode = 'stamp-missing' | 'stamp-invalid' | 'stamp-replayed' | 'stamp-host-mismatch' | 'stamp-target-mismatch' | 'stamp-store-unavailable';
@@ -56,15 +61,15 @@ export async function verifyStamp(stamp: string | undefined, ctx: VerifyContext,
   const parsed = parseStamp(stamp);
   if (!parsed) return deny('stamp-invalid', 'malformed');
   const c = parsed.claims;
-  const hasView = c.vw !== undefined || c.gen !== undefined;
-  if (hasView !== (ctx.expectView === true)) return deny('stamp-invalid', hasView ? 'view-not-allowed' : 'view-missing');
+  const hasView = c.vw !== undefined || c.gen !== undefined || c.vk !== undefined;
+  if (hasView !== (ctx.expectView === 'pkg')) return deny('stamp-invalid', hasView ? 'view-not-allowed' : 'view-missing');
   let reg: HostRegistration | undefined;
   try {
     reg = await deps.hosts.lookup(c.host);
   } catch {
     return unavailable('registry-unavailable');
   }
-  if (!reg || reg.hostClass !== 'personal') return deny('stamp-invalid', 'unknown-host');
+  if (!reg || !(ctx.hostClasses ?? ['personal']).includes(reg.hostClass)) return deny('stamp-invalid', 'unknown-host');
   let good = false;
   try {
     good = verify(null, Buffer.from(parsed.encoded), createPublicKey(reg.publicKeyPem), parsed.signature);

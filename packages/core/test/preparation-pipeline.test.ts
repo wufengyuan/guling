@@ -21,6 +21,7 @@ const prep: ProfilePreparation = {
   skillRoots: { dshHome: 'skills', agentsHome: 'skills' },
   parseRowList: (s) => JSON.parse(s) as KernelRow[],
   baseRows: () => base.map((r) => ({ ...r })),
+  mandatoryDisabledRow: (id) => id.startsWith('web'),
 };
 const adapter = { profilePreparation: prep } as unknown as KernelAdapter;
 
@@ -227,5 +228,51 @@ describe('NFR-SEC-010 批准构建与启动前复核（规格 041 AC13、AC16）
     await again.run(set);
     await again.run(set);
     expect(again.calls.filter((c) => c.startsWith('prepare'))).toHaveLength(1);
+  });
+});
+
+describe('规格 043 AC9 创作实例的准备', () => {
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this block
+  const draft = (n: string, owner = 'm') => ref(n, { referenceRows: {}, trial: { origin: 'draft', trialId: `t-${n}`, draftOwner: owner } });
+  const authoring = { memberId: 'm', facts: async () => ({ market: new Set<string>(), security: new Set<string>() }) };
+  const extra = { policy: 'authoring' as const, authoring };
+
+  it('REQ-PLG-005 创作实例的代从不执行批准构建，含草稿的代不会构建', async () => {
+    const set = [native({ referenceRows: { [V]: { authoring: [] } } })];
+    const r = rig({ served: [{ name: '@guling-fixture/n', version: '1.0.0' }, { name: 'native', version: '1.0.0' }], admission: approved });
+    await expect(r.run(set, extra)).rejects.toMatchObject({ failureCode: 'authoring-build-unsupported' });
+    expect(r.calls.some((c) => c.startsWith('build'))).toBe(false);
+  });
+
+  it('REQ-PLG-005 草稿的新行作为观察行接受；重复 id 即重建后核对失败 draft-row-rejected', async () => {
+    const d = draft('d');
+    const ok = rig({ verifyRows: () => [...base, { id: 'authored-row', bundle: d.root.name, enabled: true }] });
+    const res = await ok.run([d], extra);
+    expect(res.observedRows).toEqual({ [d.sha256]: ['authored-row'] });
+    const dup = rig({ verifyRows: () => [...base, { id: 'tool-bash', bundle: d.root.name, enabled: true }] });
+    await expect(dup.run([d], extra)).rejects.toMatchObject({ failureCode: 'draft-row-rejected' });
+    expect(dup.records.map((x) => [x.generation, x.outcome, x.failureCode, x.rebuildReason])).toEqual([[1, 'failed', 'draft-row-rejected', null], [2, 'failed', 'draft-row-rejected', 'draft-row-rejected']]);
+  });
+
+  it('REQ-PLG-005 本人草稿离开试用集不重建；被审核污染的实例照常重建；污染只按组合计算', async () => {
+    const d = draft('d');
+    const rv = ref('r', { referenceRows: { [V]: { authoring: [] } }, trial: { origin: 'review', trialId: 't-r' } });
+    const r = rig({ verifyRows: (g) => (g === 1 ? [...base, { id: 'authored-row', bundle: d.root.name, enabled: true }] : base) });
+    await r.run([d], extra);
+    await r.run([], extra); // the draft leaves: exempt
+    expect(r.calls.filter((c) => c === 'rebuild')).toHaveLength(0);
+    expect(r.records.map((x) => x.reviewTainted)).toEqual([false, false]);
+    // a review item taints the generation; the draft leaving afterwards rebuilds
+    const t = rig({ verifyRows: (g) => (g === 1 ? [...base, { id: 'authored-row', bundle: d.root.name, enabled: true }] : base) });
+    await t.run([d, rv], extra);
+    expect(t.records.at(-1)!.reviewTainted).toBe(true);
+    await t.run([rv], extra);
+    expect(t.calls.filter((c) => c === 'rebuild')).toHaveLength(1);
+    expect(t.records.at(-1)).toMatchObject({ rebuildReason: 'executable-left', reviewTainted: true });
+    // personal instances: never exempt (condition 4)
+    const p = rig({ verifyRows: (g) => (g === 1 ? [...base, { id: 'fx-d', bundle: d.root.name, enabled: true }] : base) });
+    await p.run([ref('d')], { authoring });
+    await p.run([], { authoring });
+    expect(p.calls.filter((c) => c === 'rebuild')).toHaveLength(1);
   });
 });

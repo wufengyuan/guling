@@ -11,6 +11,7 @@ import { DomainError } from './errors.ts';
 import type { PluginDraftBinding } from './plugins/types.ts';
 import { domainOnlyRequired, involvesPatientData, NoThirdPartyContent, PERSONAL_MAX_LEVEL, staleFlagBlocks, type DataLevel, type ExecutableContentSource } from './personal-instances.ts';
 import { TRIAL_BUILTIN_REFUSED_TEXT, TRIAL_WRITE_SKIPPED_TEXT, trialActionOf } from './presets/trial-builtin-behaviour.ts';
+import { AUTHORING_GULING_TOOLS } from './personal-instances.ts';
 import type { Purpose, SessionStore } from './sessions.ts';
 import type { TenancyService } from './tenancy.ts';
 import { DATA_LEVELS, DECISION_KINDS, identifyingArgsOf, REASON, redact, rulePdp, type Decision, type DecisionKind, type Pdp, type ToolDescriptor } from './tool-policy.ts';
@@ -80,6 +81,8 @@ export interface ToolContext {
   pluginDrafts?: PluginDraftBinding[] | null;
   /** Spec 039: `kernel_instances.instance_class` of the credential's instance (absent = unknown, never personal). */
   instanceClass?: string;
+  /** Spec 043 AC4: the session's kind (`authoring` only on an authoring instance; a mismatch is refused and alerted). */
+  sessionKind?: string;
   /** Spec 039: `kernel_instances.host_id` (stamp verification on the personal listener). */
   hostId?: string | null;
   /** Spec 039: the instance runs domain-only. */
@@ -241,6 +244,28 @@ interface CallState {
   pluginDrafts: readonly PluginDraftBinding[] | null;
   /** Spec 039: the credential's instance is a personal instance (turn gate, ≤ L2, egress-flag-stale). */
   personal?: { turnActive: boolean; domainOnly: boolean; executableSinceRebuild: boolean };
+  /**
+   * Spec 043 AC4: an authoring session — only Guling's non-data tools (`ask_user`) and the space's authoring allow list
+   * (entry id + tool name), each re-judged on every call against the tool's current declaration (no identifiers, no
+   * handle parameters, no writes; the level cap L2 of `personal` applies).
+   */
+  authoring?: { allowlist: readonly { entryId: string; tool: string }[] };
+}
+
+/** Spec 043 AC4: the space's authoring allow list (`authoringToolAllowlist`), malformed items dropped (fail closed). */
+export function authoringAllowlistOf(config: unknown): { entryId: string; tool: string }[] {
+  const list = config !== null && typeof config === 'object' ? (config as { authoringToolAllowlist?: unknown }).authoringToolAllowlist : undefined;
+  if (!Array.isArray(list)) return [];
+  return list.filter((x): x is { entryId: string; tool: string } => x !== null && typeof x === 'object' && typeof (x as { entryId?: unknown }).entryId === 'string' && typeof (x as { tool?: unknown }).tool === 'string').slice(0, 64);
+}
+
+/** Whether an authoring session may see / call `tool` now (writes are callable only to be skipped and audited). */
+export function authoringToolAllowed(allowlist: readonly { entryId: string; tool: string }[], tool: ToolDescriptor, forCall = false): boolean {
+  if (tool.connector === null) return AUTHORING_GULING_TOOLS.includes(tool.name);
+  if (Object.keys(tool.identifiers ?? {}).length > 0 || Object.keys(tool.handleParams ?? {}).length > 0) return false;
+  if (tool.kind === 'write' && !forCall) return false;
+  const entry = tool.plugin?.pluginId ?? tool.connector;
+  return allowlist.some((e) => e.entryId === entry && e.tool === tool.tool);
 }
 
 /** Spec 039 fixed refusal texts (docs/04-api/mcp/guling-tools.md "个人实例"). */
@@ -341,7 +366,7 @@ export class ToolBusService {
    * Verified context (and, with a context source, the whole call state) or undefined. Rejections are logged,
    * never the credential itself. No caching: revocation takes effect on the next call.
    */
-  private async resolve(credential: string | undefined, instanceId: string): Promise<{ ctx: CredentialContext; state?: CallState; invalid?: true; mismatch?: 'trial' | 'author' | 'executor' } | undefined> {
+  private async resolve(credential: string | undefined, instanceId: string): Promise<{ ctx: CredentialContext; state?: CallState; invalid?: true; mismatch?: 'trial' | 'author' | 'executor' | 'kind' } | undefined> {
     if (this.contexts === undefined) {
       const ctx = await this.verify(credential, instanceId);
       return ctx === undefined ? undefined : { ctx };
@@ -375,7 +400,11 @@ export class ToolBusService {
     const trial = found.presetKind === 'draft' || pluginDrafts !== null;
     if (found.instanceTrial !== trial) return { ctx: found.ctx, mismatch: 'trial' };
     // Spec 039 AC6 (ADR-0044 revising ADR-0029): an executor session never runs in a personal instance.
-    const personal = found.instanceClass === 'personal';
+    // Spec 043 AC4: the class comes from the database; an authoring instance is personal-like (turn gate, L2 cap) plus the
+    // authoring tool rules; the session kind must agree with the instance class (defence in depth over the DB constraint).
+    const authoring = found.instanceClass === 'authoring';
+    if ((found.sessionKind === 'authoring') !== authoring) return { ctx: found.ctx, mismatch: 'kind' };
+    const personal = found.instanceClass === 'personal' || authoring;
     if (personal && executor) return { ctx: found.ctx, mismatch: 'executor' };
     if (trial && found.presetAuthor !== true) return { ctx: found.ctx, mismatch: 'author' };
     return {
@@ -395,7 +424,8 @@ export class ToolBusService {
         presetTools: found.presetTools ?? null,
         trial,
         pluginDrafts,
-        ...(personal ? { personal: { turnActive: found.turnActive === true, domainOnly: found.domainOnly === true, executableSinceRebuild: found.executableSinceRebuild === true } } : {}),
+        ...(personal ? { personal: { turnActive: found.turnActive === true, domainOnly: authoring || found.domainOnly === true, executableSinceRebuild: found.executableSinceRebuild === true } } : {}),
+        ...(authoring ? { authoring: { allowlist: authoringAllowlistOf(found.config) } } : {}),
       },
     };
   }
@@ -550,6 +580,11 @@ export class ToolBusService {
       await auditOrAlert(this.audit, { type: 'tool.identity-mismatch', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { kind: 'trial', tool: toolName } }, this.log);
       return fail('身份校验失败');
     }
+    if (r.mismatch === 'kind') {
+      this.log({ level: 'alert', event: 'tool.identity-mismatch', tenantId: ctx.tenantId, instanceId, kind: 'session-kind' });
+      await auditOrAlert(this.audit, { type: 'tool.identity-mismatch', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { kind: 'session-kind', tool: toolName } }, this.log);
+      return fail('身份校验失败');
+    }
     if (r.mismatch === 'executor') {
       this.log({ level: 'alert', event: 'tool.denied', reason: 'executor-in-personal-instance', tenantId: ctx.tenantId, instanceId });
       return this.personalDenied(ctx, toolName, 'executor-in-personal-instance', '身份校验失败');
@@ -582,6 +617,8 @@ export class ToolBusService {
     if (tool === undefined) return this.denied(ctx, toolName, '工具不存在或暂不可用');
     if (state.personal !== undefined && (await this.egressFlagStale(state, tool))) return this.personalDenied(ctx, toolName, 'egress-flag-stale', EGRESS_FLAG_STALE_TEXT);
     const d = this.personalCap(state, this.decideFor(state, tool, args));
+    // Spec 043 AC4: an authoring session never writes (no approval, no connector call): audited like a trial write.
+    if (state.authoring !== undefined && tool.kind === 'write') return this.skipTrialWrite(state, tool, d);
     if (d.decision === 'deny') return this.denied(ctx, toolName, d.reason, this.basisOf(state, d));
     // Spec 036 AC4: after the PDP (its input and function unchanged), the tool bus refuses tools the preset did not enable.
     if (!this.presetAllows(state, tool)) return this.denied(ctx, toolName, PRESET_TOOL_REFUSED_TEXT, this.basisOf(state, d), d.decision);
@@ -664,6 +701,11 @@ export class ToolBusService {
 
   /** Operator catalog ∪ the session's plugin entries (spec 038 design 5); a name clash keeps the operator entry. */
   private toolsFor(state: CallState): ToolDescriptor[] {
+    const all = this.toolsForUnfiltered(state);
+    return state.authoring === undefined ? all : all.filter((t) => authoringToolAllowed(state.authoring!.allowlist, t));
+  }
+
+  private toolsForUnfiltered(state: CallState): ToolDescriptor[] {
     const base = this.catalog.list();
     if (this.plugins === undefined) return base;
     const names = new Set(base.map((t) => t.name));
@@ -674,6 +716,13 @@ export class ToolBusService {
   }
 
   private toolFor(state: CallState, name: string): ToolDescriptor | undefined {
+    const t = this.toolForUnfiltered(state, name);
+    // Spec 043 AC4: re-judged on every call against the tool's current declaration.
+    if (t !== undefined && state.authoring !== undefined && !authoringToolAllowed(state.authoring.allowlist, t, true)) return undefined;
+    return t;
+  }
+
+  private toolForUnfiltered(state: CallState, name: string): ToolDescriptor | undefined {
     const base = this.catalog.get(name);
     if (base !== undefined || this.plugins === undefined) return base;
     const matching = this.plugins.entries({ tenantId: state.ctx.tenantId, spaceId: state.ctx.spaceId, pluginDrafts: state.pluginDrafts }).filter((t) => t.name === name);

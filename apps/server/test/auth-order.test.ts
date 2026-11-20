@@ -32,8 +32,9 @@ const hasBody = (method: string) => method === 'POST' || method === 'PUT' || met
 async function unauthenticatedSet(app: FastifyInstance, doc: 'internal' | 'server-internal'): Promise<{ open: string[]; statuses: Map<string, number> }> {
   await app.ready();
   const routes = routesOf(app);
-  // The parsed tree is complete: every documented operation, plus /healthz on the public listener.
-  expect(routes.filter((r) => r.method !== 'HEAD')).toHaveLength(operations(loadOpenApi(doc)).length + (doc === 'internal' ? 1 : 0));
+  // The parsed tree is complete: every documented operation, plus /healthz on the public listener (spec 043: the public
+  // listener also serves authoring.yaml).
+  expect(routes.filter((r) => r.method !== 'HEAD')).toHaveLength(operations(loadOpenApi(doc)).length + (doc === 'internal' ? 1 + operations(loadOpenApi('authoring')).length : 0));
   const open: string[] = [];
   const statuses = new Map<string, number>();
   for (const r of routes) {

@@ -656,6 +656,13 @@ describe('REQ-SES-010 个人实例（规格 039）', () => {
     expect(none.launcher.plans).toHaveLength(0);
   });
 
+  it('REQ-PLG-005 部署没有非生产个人宿主时创作实例 503 authoring-unavailable，不回退到生产个人宿主', async () => {
+    // only production personal hosts are configured: an authoring instance is refused before anything is launched
+    const { pool, launcher } = personalSetup();
+    await expect(pool.acquirePersonal(req({ instanceClass: 'authoring', capabilityPolicy: 'authoring' }))).rejects.toMatchObject({ publicCode: 'authoring-unavailable' });
+    expect(launcher.plans).toHaveLength(0);
+  });
+
   it('REQ-SES-010 没有个人宿主即 503 不回退', async () => {
     const { pool, personalHosts, launcher } = personalSetup();
     for (const h of personalHosts.state.values()) h.down = true;

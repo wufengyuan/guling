@@ -104,6 +104,8 @@ export interface PersonalMcpOptions {
   port: number;
   tls: { ca: string; cert: string; key: string };
   hosts: ReadonlySet<string>;
+  /** Spec 043 AC2: registered host classes accepted (default `personal`; the authoring listener `personal-nonprod`). */
+  hostClasses?: readonly string[];
   /** The personal listener's context source (the same one the bus uses). */
   contexts: ToolContextSource;
   registry: HostRegistry;
@@ -158,6 +160,7 @@ export async function listenMcpPersonal(bus: ToolBusService, o: PersonalMcpOptio
       const verdict = await verifyStamp(Array.isArray(stamp) ? undefined : stamp, {
         credential: { tenantId: found.ctx.tenantId, instanceId: found.ctx.instanceId, hostId: found.hostId ?? null },
         method, rawTarget: req.url ?? '', body: raw, tlsClientHost: clientHost, now: now(),
+        ...(o.hostClasses === undefined ? {} : { hostClasses: o.hostClasses }),
       }, { hosts: o.registry, nonces: o.nonces });
       if (!verdict.ok) {
         o.log({ level: 'warn', event: 'tool.stamp-rejected', tenantId: found.ctx.tenantId, instanceId: found.ctx.instanceId, hostId: clientHost, code: verdict.code, reason: verdict.reason });

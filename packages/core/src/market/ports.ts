@@ -179,6 +179,14 @@ export interface TenantMarketRepository {
   revokedShas(tenantId: string, shas: readonly string[]): Promise<Set<string>>;
   /** Active tenant admins of the tenant other than `memberId` (fallback eligibility re-checked at decision time). */
   otherTenantAdmins(tenantId: string, memberId: string): Promise<number>;
+  // Spec 043 AC10 (optional: repositories without authoring refuse authored submissions).
+  entryByPackage?(tenantId: string, packageName: string): Promise<{ id: string; authorMemberId: string | null; status: string } | undefined>;
+  createAuthoredEntry?(tenantId: string, id: string, author: string, e: EntryInput): Promise<void>;
+  insertAuthoredVersion?(tenantId: string, v: { id: string; entryId: string; sha256: string; bytes: number; submittedBy: string; draftId: string }, chunks: readonly Buffer[]): Promise<void>;
+  assignReviewerAsAuthor?(tenantId: string, actor: string, versionId: string, reviewerId: string | null): Promise<boolean>;
+  reviewerCandidates?(tenantId: string, memberId: string): Promise<{ id: string; displayName: string }[]>;
+  authoredVersions?(tenantId: string, memberId: string): Promise<VersionMeta[]>;
+  openAuthoredCount?(tenantId: string, memberId: string): Promise<number>;
 }
 
 /** Platform market (definer functions only; `actor` = the session principal). */

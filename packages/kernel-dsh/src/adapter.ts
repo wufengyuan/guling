@@ -1,4 +1,4 @@
-import { KernelError, type InstanceRequest, type KernelAdapter, type KernelCapabilities, type KernelDescriptor, type KernelDriver, type KernelProfile, type ProfilePreparation, type StdioChannel, type AdapterLaunchPlan, type CompositionPolicy, type ToolOrigin } from '@guling/kernel-port';
+import { authoringPrerequisitesMissing, KernelError, type InstallTarget, type InstanceRequest, type KernelAdapter, type KernelCapabilities, type KernelDescriptor, type KernelDriver, type KernelProfile, type ProfilePreparation, type StdioChannel, type AdapterLaunchPlan, type CompositionPolicy, type ToolOrigin } from '@guling/kernel-port';
 import { compilePatches } from './compile.ts';
 import { DIALECTS, dialectFor } from './dialects/index.ts';
 import type { DshDialect } from './dialects/types.ts';
@@ -11,6 +11,8 @@ export interface DshAdapterOptions {
   binPath?: string;
   /** Command that runs the bin (defaults to `node` inside the image). */
   nodeCommand?: string;
+  /** Spec 043: the Creator skill directory (local contract runs; default the image path from the dialect). */
+  creatorSkillsDir?: string;
   /**
    * Force a dialect for a version it does not list yet. Only kernel:check uses this, to probe whether a new
    * DSH version is an L0 upgrade of an existing dialect.
@@ -23,8 +25,10 @@ export class DshAdapter implements KernelAdapter {
   readonly capabilities: KernelCapabilities;
   readonly nativeTools: readonly string[];
   readonly profilePreparation?: ProfilePreparation;
-  readonly permissionTools: { pluginManager: readonly string[] };
+  readonly permissionTools: { pluginManager: readonly string[]; parseInstallTarget?(input: unknown): InstallTarget };
+  readonly authoringEnv?: (registryUrl: string) => Record<string, string>;
   private readonly dialect: DshDialect;
+  private readonly creatorSkillsDir: string | undefined;
   private readonly binPath: string;
   private readonly nodeCommand: string;
 
@@ -37,7 +41,15 @@ export class DshAdapter implements KernelAdapter {
     this.nativeTools = dialect.toolAllowlist;
     this.binPath = options.binPath ?? dialect.launch.imageBinPath;
     this.nodeCommand = options.nodeCommand ?? 'node';
-    this.permissionTools = { pluginManager: dialect.permission.pluginManagerTools };
+    this.creatorSkillsDir = options.creatorSkillsDir;
+    // Spec 043 AC3: the capability, the dialect's authoring section and its prerequisites go together (fail at construction).
+    const authoring = dialect.authoring;
+    if (dialect.capabilities.authoringComposition !== (authoring !== undefined)) throw new KernelError('unsupported-version', `dialect ${dialect.id}: authoring capability and section disagree`);
+    if (dialect.capabilities.authoringComposition && authoringPrerequisitesMissing(dialect.capabilities).length > 0) throw new KernelError('unsupported-version', `dialect ${dialect.id}: authoring prerequisites missing`);
+    this.permissionTools = authoring === undefined
+      ? { pluginManager: dialect.permission.pluginManagerTools }
+      : { pluginManager: dialect.permission.pluginManagerTools, parseInstallTarget: (input) => authoring.parseInstallTarget(input) };
+    if (authoring !== undefined) this.authoringEnv = (registryUrl) => authoring.registryEnv(registryUrl);
     if (dialect.capabilities.profilePreparation === 'dsh-plugin-cli') this.profilePreparation = this.preparation(dialect);
   }
 
@@ -54,7 +66,12 @@ export class DshAdapter implements KernelAdapter {
       layout: prep.layout,
       skillRoots: prep.skillRoots,
       parseRowList: (stdout) => prep.parseRowList(stdout),
-      baseRows: (policy) => prep.baseRows[policy].map((r) => ({ ...r })),
+      baseRows: (policy) => {
+        const rows = prep.baseRows[policy];
+        if (rows === undefined) throw new KernelError('invalid-profile', `no base rows for ${policy}`);
+        return rows.map((r) => ({ ...r }));
+      },
+      ...(dialect.authoring === undefined ? {} : { mandatoryDisabledRow: (id: string) => dialect.authoring!.mandatoryDisabledRowPatterns.some((p) => p.test(id)) }),
     };
   }
 
@@ -64,7 +81,7 @@ export class DshAdapter implements KernelAdapter {
 
   toolOrigin(name: string, policy: CompositionPolicy): ToolOrigin {
     const t = this.dialect.tools;
-    if (t.builtinNames[policy].includes(name) || t.mcpHelperNames.includes(name)) return { kind: 'builtin' };
+    if ((t.builtinNames[policy] ?? []).includes(name) || t.mcpHelperNames.includes(name)) return { kind: 'builtin' };
     const server = t.mcpServerOf(name);
     return server === undefined ? { kind: 'other' } : { kind: 'mcp', server };
   }
@@ -72,7 +89,8 @@ export class DshAdapter implements KernelAdapter {
   plan(request: InstanceRequest): AdapterLaunchPlan {
     const personal = request.composition !== undefined && request.composition.policy !== 'baseline';
     if (personal && !this.capabilities.personalComposition) throw new KernelError('invalid-profile', 'personal composition unsupported');
-    const patches = compilePatches(this.dialect, request.profile, request.composition);
+    if (request.composition?.policy === 'authoring' && !this.capabilities.authoringComposition) throw new KernelError('invalid-profile', 'authoring composition unsupported');
+    const patches = compilePatches(this.dialect, request.profile, request.composition, this.creatorSkillsDir === undefined ? {} : { creatorSkillsDir: this.creatorSkillsDir });
     return {
       instanceId: request.instanceId,
       command: this.nodeCommand,

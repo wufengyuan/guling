@@ -7,7 +7,7 @@ import { listFiles } from './files.ts';
 import { checkAdrIndex, checkTrace } from './trace.ts';
 import { unclassifiedColumns } from './migrations.ts';
 import { missingTestRefs } from './test-refs.ts';
-import { dshPluginCommandOutsideDialects } from './dsh-internals.ts';
+import { authoringSystemCallsOutsideAllowed, dialectTermsOutsideDialects, dshPluginCommandOutsideDialects } from './dsh-internals.ts';
 import { archiveParsingOnHost, platformCallsOutsideAllowed } from './platform-functions.ts';
 import { loadMigrations, migrationsHash } from '@guling/db';
 import { parse as parseYaml } from 'yaml';
@@ -65,6 +65,15 @@ errors.push(...missingTestRefs(redteam.map((f) => ({ file: f.replace(root + '/',
 const sources = ['apps', 'packages', 'tools'].flatMap((d) => listFiles(resolve(root, d), ['.ts', '.tsx'])).filter((f) => !f.includes('/node_modules/') && !f.includes('/generated/'));
 for (const p of dshPluginCommandOutsideDialects(sources.map((f) => ({ file: f.replace(root + '/', ''), source: readFileSync(f, 'utf8') })))) {
   errors.push(`内核边界 ${p.file}:${p.line}：dsh plugin 命令只能写在 packages/kernel-dsh/src/dialects 中 → ${p.text}`);
+}
+
+// 7b. Spec 043 (kernel review M5): plugin-manager names, Creator skills and registry variables only in the dialects; the
+// authoring system functions only in the authoring service (and the repository that runs them).
+for (const p of dialectTermsOutsideDialects(sources.map((f) => ({ file: f.replace(root + '/', ''), source: readFileSync(f, 'utf8') })))) {
+  errors.push(`内核边界 ${p.file}:${p.line}：插件管理工具名、Creator skill 与注册表变量只能写在 packages/kernel-dsh/src/dialects 中 → ${p.text}`);
+}
+for (const p of authoringSystemCallsOutsideAllowed(sources.map((f) => ({ file: f.replace(root + '/', ''), source: readFileSync(f, 'utf8') })))) {
+  errors.push(`创作系统函数 ${p.file}:${p.line}：authoring_system_* 只能由创作服务的定时任务调用 → ${p.text}`);
 }
 
 // 8. Spec 041 (R122): platform definer functions only from the market repositories, intake worker and revocation module;

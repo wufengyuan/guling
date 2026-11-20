@@ -21,6 +21,8 @@ export const sessionDto = (s: SessionRecord) => ({
   presetTitle: s.presetKind === 'draft' ? (s.presetTitle ?? '已删除的草稿') : (s.presetTitle ?? null),
   presetRevision: s.presetRevision ?? null,
   trial: s.presetKind === 'draft' || (s.pluginDrafts ?? null) !== null,
+  // Spec 043 AC1: authoring sessions are labelled "创作（仅你可见）" by the workbench.
+  kind: s.kind ?? 'standard',
   // Spec 038 AC6: the bound plugin drafts (snapshot); absent for other sessions.
   ...((s.pluginDrafts ?? null) !== null ? { pluginDrafts: s.pluginDrafts!.map((b) => ({ pluginId: b.pluginId, name: b.name, bundleHash: b.bundleHash })) } : {}),
 });

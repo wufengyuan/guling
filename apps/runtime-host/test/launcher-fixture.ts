@@ -20,6 +20,7 @@ export const ENTRY = '/opt/kernel/bin/entry.js';
 
 export const params = (o: Partial<CreateParams> = {}): CreateParams => ({
   id: 'pi-abc123',
+  instanceClass: 'personal',
   tenantId: T,
   spaceId: S,
   memberId: M,

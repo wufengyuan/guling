@@ -13,6 +13,12 @@
 // stand-in package source (mTLS, the build-closure fixture's two scripted packages, `--ignore-scripts`), then the build
 // sandbox runs the image's pnpm `rebuild` for one listed package only: only its marker appears, a forged argv naming the
 // other package is refused (launch-invalid), and the build script reaches no network.
+// Spec 043 T007: the non-production personal host (HOST_CLASS=personal-nonprod, same image): an authoring instance with
+// the author-view relay, the packing sandbox on real runsc (its OCI spec captured while it runs: the workspace only,
+// ro,nosuid,nodev,noexec; only the pkg socket; no credential), deterministic packing, refused links and forbidden files,
+// a missing dependency listed by name, `index-plugins`, refused builds, the kernel's plugin CLI failing against the
+// read-only profile (profile bytes unchanged) and a draft trial (prepare through the preparation view, `--dump-config`
+// rows attributed to the draft, start).
 // Usage: node apps/runtime-host/image/check.ts [--no-build] [--keep]. Only `guling-p039-imgcheck*` resources are
 // created and removed. Docker Hub may be unreachable: the build uses a copy of the Dockerfile without the `# syntax`
 // directive (frontend selection only) in .tmp/.
@@ -24,7 +30,7 @@ import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import { createServer as createHttpsServer } from 'node:https';
 import { makePki } from '../test/relay-fixture.ts';
-import { packageJsonOf, viewPackument, viewTarball, type ViewPackage } from '../../../packages/core/src/index.ts';
+import { packageJsonOf, readArchive, viewPackument, viewTarball, type ViewPackage } from '../../../packages/core/src/index.ts';
 import { buildAll } from '../../../tools/plugin-fixtures/src/build.ts';
 
 const ROOT = join(import.meta.dirname, '../../..');
@@ -89,7 +95,7 @@ function run(dir: string): string {
 
 const auth = { authorization: `Bearer ${SECRET}`, 'content-type': 'application/json' };
 const launch = (id: string, script: string, args: string[], quotaMiB = 512) => ({
-  instanceId: id, kernelVersion: VERSION, tenantId: T, spaceId: S, memberId: M, purpose: id.endsWith('1') ? 'clinical' : 'research', quotaMiB,
+  instanceId: id, instanceClass: 'personal', kernelVersion: VERSION, tenantId: T, spaceId: S, memberId: M, purpose: id.endsWith('1') ? 'clinical' : 'research', quotaMiB,
   limits: { memoryMiB: 768, pids: 512, cpus: 2 }, exec: { entry: 'node', args: [script, ...args], env: { HOME: '${INSTANCE_ROOT}/home' } },
   dirs: ['home', 'dsh-home', 'agents-home'], stateDirs: ['dsh-home'], launchDir: 'launch',
   instanceSecrets: { GULING_MODEL_KEY: 'glm_synthetic-check-key' }, files: [{ path: `${T}/.guling-root`, content: '' }], profileFiles: [],
@@ -403,6 +409,240 @@ async function intakeChecks(dir: string): Promise<void> {
   check('REQ-PLG-004 入库沙箱结束后无 runsc 状态残留', residue === '' && health.sandbox === 'available', { residue });
 }
 
+const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+const failureOf = (p: { bytes: Buffer }): { code?: string; items?: string[] } => {
+  try {
+    return JSON.parse(p.bytes.toString('utf8')) as { code?: string; items?: string[] };
+  } catch {
+    return {};
+  }
+};
+
+// ── Spec 043 T007: the non-production personal host (HOST_CLASS=personal-nonprod, same image) ───────────────────────────
+const ANAME = 'guling-p043-authoringcheck';
+const DRAFT_ROOT = '@guling-e2e/authored-echo';
+/** A tar stream of `files` (driver-side, synthetic) piped into the container to plant workspace samples as root. */
+function plant(container: string, dir: string, files: { path: string; data: string; link?: string }[]): void {
+  const script = files.map((f) => {
+    const target = `${dir}/${f.path}`;
+    const parent = target.slice(0, target.lastIndexOf('/'));
+    return f.link !== undefined ? `mkdir -p '${parent}' && ln -sf '${f.link}' '${target}'` : `mkdir -p '${parent}' && printf '%s' '${Buffer.from(f.data).toString('base64')}' | base64 -d > '${target}'`;
+  }).join(' && ');
+  docker(['exec', container, 'sh', '-c', `${script} && chown -R 65534:65534 '${dir.split('/data/ws/')[0]}/data/ws'`]);
+}
+const fixtureFiles = (): { path: string; data: string }[] => {
+  const base = join(ROOT, 'e2e/fixtures/authoring/authored-echo');
+  const walk = (rel: string): { path: string; data: string }[] => execFileSync('find', [join(base, rel), '-type', 'f'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).map((f) => ({ path: f.slice(base.length + 1), data: readFileSync(f, 'utf8') }));
+  return walk('');
+};
+
+async function authoringChecks(dir: string): Promise<void> {
+  const fixtures = buildAll();
+  const util = fixtures.flatMap((b) => b.packages).find((p) => p.name === '@guling-fixture/mcp-util');
+  if (util === undefined) throw new Error('fixture @guling-fixture/mcp-util missing');
+  const authorView: ViewPackage[] = [{ name: util.name, version: util.version, integrity: util.integrity, file: util.file, manifest: packageJsonOf(util.bytes) }];
+  const bytesOf = new Map<string, Buffer>([[util.file, util.bytes]]);
+  let prepView: ViewPackage[] = [];
+  rmSync(join(dir, 'pn-pki'), { recursive: true, force: true });
+  mkdirSync(join(dir, 'pn-pki'), { recursive: true });
+  const pki = makePki(join(dir, 'pn-pki'), 'check-ca');
+  const server = pki.issue('pkgsrc', ['package-source.kernel-pn1'], 'serverAuth');
+  const client = pki.issue('host-pn', 'runtime-dsh-pn1', 'clientAuth');
+  const sdir = join(dir, 'pn-secrets');
+  rmSync(sdir, { recursive: true, force: true });
+  mkdirSync(sdir, { recursive: true });
+  writeFileSync(join(sdir, 'runtime_host_secret'), SECRET);
+  writeFileSync(join(sdir, 'relay_ca'), pki.ca);
+  writeFileSync(join(sdir, 'relay_cert'), client.cert);
+  writeFileSync(join(sdir, 'relay_key'), client.key);
+  for (const f of ['runtime_host_secret', 'relay_ca', 'relay_cert', 'relay_key']) chmodSync(join(sdir, f), 0o400);
+  // Stand-in package source: the author view (vk: author) holds the published fixture dependency only; the preparation
+  // view (vk: prep) adds the packed draft once it exists. Every request's view kind is recorded.
+  const seen: { vk: string; vw: boolean; url: string }[] = [];
+  const src = createHttpsServer({ key: server.key, cert: server.cert, ca: pki.ca, requestCert: true, rejectUnauthorized: true }, (req, res) => {
+    const url = decodeURIComponent((req.url ?? '/').split('?')[0]!);
+    const stamp = String(req.headers['x-guling-stamp'] ?? '');
+    let claims: { vk?: string; vw?: unknown } = {};
+    try {
+      claims = JSON.parse(Buffer.from(stamp.split('.')[0] ?? '', 'base64url').toString('utf8')) as typeof claims;
+    } catch {
+      // unreadable: recorded as none
+    }
+    seen.push({ vk: claims.vk ?? 'none', vw: claims.vw !== undefined, url });
+    const view = claims.vk === 'author' ? authorView : claims.vk === 'prep' ? prepView : [];
+    const tgz = /^\/((?:@[^/]+\/)?[^/]+)\/-\/([^/]+)$/.exec(url);
+    try {
+      if (tgz) {
+        const p = viewTarball(view.filter((x) => x.name === tgz[1] && x.file === tgz[2]));
+        return void res.writeHead(200, { 'content-type': 'application/octet-stream' }).end(bytesOf.get(p.file));
+      }
+      const name = url.slice(1);
+      const found = view.filter((x) => x.name === name);
+      if (found.length === 0) return void res.writeHead(404, { 'content-type': 'application/json' }).end('{}');
+      return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(viewPackument(name, found)));
+    } catch {
+      return void res.writeHead(404, { 'content-type': 'application/json' }).end('{}');
+    }
+  });
+  await new Promise<void>((r) => src.listen(0, '0.0.0.0', r));
+  const port = (src.address() as { port: number }).port;
+  try {
+    spawnSync('docker', ['rm', '-f', ANAME], { stdio: 'ignore' });
+    docker([
+      'run', '-d', '--name', ANAME, '--user', '0:0', '--init', '--read-only', '--cgroupns=private', '--cap-drop=ALL',
+      ...['SYS_ADMIN', 'SETUID', 'SETGID', 'SYS_CHROOT', 'CHOWN', 'DAC_OVERRIDE'].flatMap((c) => ['--cap-add', c]),
+      '--security-opt', 'no-new-privileges:true', '--security-opt', `seccomp=${join(ROOT, 'deploy/compose/seccomp/runtime-personal.json')}`,
+      '--tmpfs', '/var/lib/guling/p:size=1536m,mode=0711', '--tmpfs', '/run/rh:size=16m,mode=0711', '--tmpfs', '/tmp:size=64m,noexec',
+      '--memory', '3g', '--memory-swap', '3g', '--pids-limit', '2048', '--cpus', '2', '-p', '127.0.0.1::7070', '--add-host', 'package-source.kernel-pn1:host-gateway',
+      '-e', 'HOST_CLASS=personal-nonprod', '-e', 'HOST_ID=runtime-dsh-pn1', '-e', 'MAX_INSTANCES=3', '-e', 'HOST_DATA_BUDGET_MIB=1536', '-e', 'DEV_QUOTA_CAP_MIB=512', '-e', 'PERSONAL_FORM=dev',
+      '-e', 'ALLOWED_INSTANCE_SECRETS=GULING_MODEL_KEY', '-e', `ALLOWED_ENTRIES=${[imageAllowedEntries(), '/opt/guling-redteam/probe.mjs'].filter(Boolean).join(',')}`,
+      '-e', 'RELAY_UPSTREAM_MODEL=https://model-gateway.kernel-pn1:8093', '-e', 'RELAY_UPSTREAM_DP=https://data-plane.kernel-pn1:8094', '-e', `RELAY_UPSTREAM_PKG=https://package-source.kernel-pn1:${port}`,
+      ...['runtime_host_secret', 'relay_ca', 'relay_cert', 'relay_key'].flatMap((f) => ['-v', `${join(sdir, f)}:/run/secrets/${f}:ro`]),
+      IMAGE,
+    ]);
+    const base = `http://${docker(['port', ANAME, '7070/tcp']).split('\n')[0]!.replace('0.0.0.0', '127.0.0.1')}`;
+    let health: Record<string, unknown> = {};
+    for (let i = 0; i < 120; i++) {
+      health = (await fetch(`${base}/healthz`).then((r) => r.json()).catch(() => ({}))) as Record<string, unknown>;
+      if (health.sandbox === 'available') break;
+      await sleep(500);
+    }
+    const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: 'POST', headers: auth, body: JSON.stringify(body), signal: AbortSignal.timeout(300_000) });
+    await post('/host/pin', { tenantId: T });
+    const imgEnv = docker(['image', 'inspect', IMAGE, '--format', '{{range .Config.Env}}{{println .}}{{end}}']).split('\n');
+    const shape = JSON.parse(imgEnv.find((l) => l.startsWith('PREP_SHAPE='))!.slice('PREP_SHAPE='.length)) as { profileDir: string; entries: { name: string; kind: string }[]; homePatch: string; add: string[]; bootstrap: string[]; verify: string[]; build: { entry: string; command: string; allowFlag: string } };
+    const registryVar = imgEnv.find((l) => l.startsWith('AUTHORING_ENV='))!.slice('AUTHORING_ENV='.length);
+    const DSH = imageAllowedEntries().split(',').find((e) => e.includes('dsh/lib/bin.js'))!;
+    const alaunch = (id: string, args: string[], extra: Record<string, unknown> = {}) => ({
+      ...launch(id, '/opt/guling-redteam/probe.mjs', args, 256), instanceClass: 'authoring', capabilityPolicy: 'authoring', purpose: 'authoring',
+      exec: { entry: 'node', args: ['/opt/guling-redteam/probe.mjs', ...args], env: { HOME: '${INSTANCE_ROOT}/home', [registryVar]: 'http://127.0.0.1:18082/' } }, ...extra,
+    });
+    check('REQ-SES-010 非生产个人宿主报告类别 personal-nonprod', health.class === 'personal-nonprod' && health.sandbox === 'available', health);
+    const personal = await post('/instances', launch('pa-check-9', '/opt/guling-redteam/probe.mjs', []));
+    const forgedPolicy = await post('/instances', { ...alaunch('pa-check-8', []), capabilityPolicy: 'personal' });
+    check('REQ-SES-010 非生产个人宿主拒绝个人实例与策略不一致的创作实例（launch-invalid）', personal.status === 400 && forgedPolicy.status === 400, { personal: personal.status, forgedPolicy: forgedPolicy.status });
+
+    // An authoring instance (running; the packing reads its workspace through a shared read-only mount).
+    const ws = `/data/ws/${T}/${S}/${M}/authoring`;
+    // Kernel review L3: the registry variable is effective — pnpm in the instance, with nothing but the variable pointing
+    // it at 127.0.0.1:18082, reaches the author view (the stand-in package source records the request, vk: author).
+    const seenFirst = seen.length;
+    const first = await startAndRead(base, alaunch('pa-check-1', [JSON.stringify({ workspace: ws, tenant: T, targets: [['127.0.0.1', 18082]] }), JSON.stringify({ execs: [['/usr/local/bin/pnpm', ['view', '@guling-fixture/mcp-util', 'version'], {}]] })]) as never);
+    const viewReqs = seen.slice(seenFirst).filter((x) => x.url.includes('mcp-util'));
+    check('REQ-PLG-005 注册表指向变量生效：实例内的 pnpm view 经 18082 到达作者视图', viewReqs.length > 0 && viewReqs.every((x) => x.vk === 'author' && !x.vw), { viewReqs: viewReqs.slice(0, 3), execs: (first.probe as { execs?: unknown } | undefined)?.execs });
+    const net = (first.probe as { net?: Record<string, { connected: boolean }> } | undefined)?.net ?? {};
+    const envKeys = ((first.probe as { env?: string[] } | undefined)?.env ?? []);
+    check('REQ-EGR-005 创作实例只有模型、工具总线与作者视图三个回环上游', net['127.0.0.1:18080']?.connected === true && net['127.0.0.1:18081']?.connected === true && net['127.0.0.1:18082']?.connected === true && envKeys.includes(registryVar), { net, registryVar, has: envKeys.includes(registryVar) });
+    const wsHost = '/var/lib/guling/p/pa-check-1/data/ws';
+    const files = fixtureFiles();
+    plant(ANAME, `${wsHost}/drafts/good`, files);
+    plant(ANAME, `${wsHost}/drafts/linked`, [...files, { path: 'evil', data: '', link: '/run/secrets/runtime_host_secret' }]);
+    plant(ANAME, `${wsHost}/drafts/data`, [...files, { path: 'skills/export/Patients.CSV', data: 'a,b\n1,2\n' }, { path: 'skills/notes', data: 'PK\u0003\u0004synthetic' }]);
+    const missing = files.map((f) => (f.path === 'package.json' ? { path: f.path, data: f.data.replace('"@guling-fixture/mcp-util": "^1.0.0"', '"@guling-fixture/mcp-util": "^1.0.0", "@guling-fixture/not-in-view": "^2.0.0"') } : f));
+    plant(ANAME, `${wsHost}/drafts/missing`, missing);
+
+    const pack = async (d: string) => {
+      const t0 = Date.now();
+      const r = await post('/instances/pa-check-1/authoring-pack', { dir: d, limits: { files: 5000, bytes: 16 * 1024 * 1024 } });
+      const bytes = Buffer.from(await r.arrayBuffer());
+      return { status: r.status, bytes, served: r.headers.get('x-guling-served'), ms: Date.now() - t0 };
+    };
+    // Capture the packing sandbox's OCI spec while it runs (root in the container; the bundle exists only during the run).
+    let captured = '';
+    const state = { capturing: true };
+    const capture = (async () => {
+      while (state.capturing && captured === '') {
+        captured = spawnSync('docker', ['exec', ANAME, 'sh', '-c', 'cat /run/rh/runsc/bundles/pa-check-1-pk/config.json 2>/dev/null; true'], { encoding: 'utf8' }).stdout.trim();
+        await sleep(50);
+      }
+    })();
+    const seenBefore = seen.length;
+    const p1 = await pack('drafts/good');
+    state.capturing = false;
+    await capture;
+    const packSeen = seen.slice(seenBefore);
+    const p2 = await pack('drafts/good');
+    let doc: { root?: string; packages?: { name: string }[] } = {};
+    let archive: ReturnType<typeof readArchive> | undefined;
+    try {
+      archive = readArchive(p1.bytes);
+      doc = archive.doc;
+    } catch {
+      // reported below
+    }
+    const served = JSON.parse(Buffer.from(p1.served ?? '', 'base64').toString('utf8') || '[]') as { name: string }[];
+    check('REQ-PLG-005 打包沙箱（gVisor）打包工作区插件，依赖只经作者视图取得', p1.status === 200 && doc.root === `${DRAFT_ROOT}@1.0.0` && doc.packages?.some((p) => p.name === util.name) === true && served.some((p) => p.name === util.name) && packSeen.length > 0 && packSeen.every((x) => x.vk === 'author' && !x.vw), { status: p1.status, root: doc.root, served, packSeen: packSeen.slice(0, 5), ms: p1.ms });
+    check('REQ-PLG-005 同一工作区目录两次打包得到同一杂凑（E5）', p2.status === 200 && sha(p1.bytes) === sha(p2.bytes), { a: sha(p1.bytes), b: sha(p2.bytes), ms: [p1.ms, p2.ms] });
+    let spec: { mounts?: { destination: string; source: string; options?: string[] }[]; process?: { env?: string[]; user?: { uid: number } }; linux?: { namespaces?: { type: string }[] } } = {};
+    try {
+      spec = JSON.parse(captured) as typeof spec;
+    } catch {
+      // reported below
+    }
+    const binds = (spec.mounts ?? []).filter((m) => m.source.startsWith('/var/lib/guling/p/'));
+    const wsMount = binds.find((m) => m.destination === '/ws');
+    const upMount = binds.find((m) => m.destination === '/run/up');
+    const envNames = (spec.process?.env ?? []).map((e) => e.slice(0, e.indexOf('='))).toSorted();
+    check('REQ-PLG-005 打包沙箱以 ro、nosuid、nodev、noexec 挂载工作区，只有作者视图上游且没有凭据', binds.length === 2 && ['ro', 'nosuid', 'nodev', 'noexec'].every((o) => wsMount?.options?.includes(o)) && wsMount?.source.endsWith('/pa-check-1/data/ws') === true && upMount?.source.endsWith('/pa-check-1/upk') === true && JSON.stringify(envNames) === JSON.stringify(['GULING_CORE_DIR', 'PACK_SHAPE', 'PATH']) && spec.process?.user?.uid === 65534 && (spec.linux?.namespaces ?? []).some((n) => n.type === 'network'), { binds, envNames, captured: captured.length });
+    const linked = await pack('drafts/linked');
+    const data = await pack('drafts/data');
+    const miss = await pack('drafts/missing');
+    check('REQ-PLG-005 打包拒绝工作区中的符号链接（gVisor 中 O_NOFOLLOW 遍历）', linked.status === 422 && failureOf(linked).code === 'pack-special-file' && JSON.stringify(failureOf(linked).items) === '["evil"]', { status: linked.status, body: failureOf(linked) });
+    check('REQ-PLG-005 打包拒绝数据文件与按文件头识别的压缩容器且不区分大小写', data.status === 422 && failureOf(data).code === 'pack-forbidden-file' && JSON.stringify(failureOf(data).items?.toSorted()) === JSON.stringify(['skills/export/Patients.CSV', 'skills/notes']), { status: data.status, body: failureOf(data) });
+    check('REQ-PLG-005 不在作者视图中的依赖使打包失败并列出名称', miss.status === 422 && failureOf(miss).code === 'pack-dependency-unavailable' && (failureOf(miss).items ?? []).some((x) => x.startsWith('@guling-fixture/not-in-view@')), { status: miss.status, body: failureOf(miss) });
+    const idx = await post('/instances/pa-check-1/workspace-ops', { op: 'index-plugins' });
+    const idxBody = (await idx.json().catch(() => ({}))) as { plugins?: { path: string; name: string }[] };
+    check('REQ-CH-008 index-plugins 列出工作区中的插件目录（只读名称与版本）', idx.status === 200 && (idxBody.plugins ?? []).some((p) => p.path === 'drafts/good' && p.name === DRAFT_ROOT), idxBody);
+    const wsAfter = docker(['exec', ANAME, 'sh', '-c', `ls -A ${wsHost}/drafts/good | sort | tr '\\n' ' '`]);
+    check('NFR-SEC-008 打包不改变工作区', wsAfter.trim() === [...new Set(files.map((f) => f.path.split('/')[0]!))].toSorted().join(' '), wsAfter);
+
+    // A draft trial on real runsc: the preparation view (vk: prep) serves the packed draft and its dependency.
+    if (archive !== undefined) {
+      for (const p of archive.doc.packages) {
+        const b = archive.files.get(`packages/${p.file}`)!;
+        bytesOf.set(p.file, b);
+        if (p.name !== util.name) prepView.push({ name: p.name, version: p.version, integrity: p.integrity, file: p.file, manifest: packageJsonOf(b) });
+      }
+      prepView = [...prepView, ...authorView];
+    }
+    const draftSha = sha(p1.bytes);
+    const penv = { HOME: '${INSTANCE_ROOT}/home', DSH_HOME: '${INSTANCE_ROOT}/dsh-home', DSH_AGENTS_HOME: '${INSTANCE_ROOT}/agents-home', DSH_TELEMETRY_DISABLED: '1', NARB_DISABLE_NATIVE_CACHE: '1', npm_config_update_notifier: 'false' };
+    const t0 = Date.now();
+    const prepSeen = seen.length;
+    const prep = await post('/instances/pa-check-2/prepare', { generation: 1, allocation: { spaceId: S, memberId: M, purpose: 'authoring', quotaMiB: 256 }, runs: [{ entry: DSH, args: shape.bootstrap }, { entry: DSH, args: shape.add.map((a) => (a === '{pkg}' ? `${DRAFT_ROOT}@1.0.0` : a)) }], env: penv, pnpmRc: { fetchRetries: 0 }, view: [draftSha] });
+    const prepBody = (await prep.json().catch(() => ({}))) as { present?: string[]; exit?: number };
+    const prepReqs = seen.slice(prepSeen);
+    check('REQ-KER-011 创作实例的代只经准备视图（vk: prep）取得草稿与依赖', prep.status === 200 && prepReqs.length > 0 && prepReqs.every((x) => x.vk === 'prep' && x.vw), { status: prep.status, prepBody, prepReqs: prepReqs.slice(0, 5) });
+    const profile = { generation: 1, profileDir: shape.profileDir, entries: shape.entries, present: prepBody.present ?? [], homePatch: shape.homePatch };
+    const refusedBuild = await post('/instances/pa-check-2/build', { generation: 1, exec: { entry: shape.build.entry, args: [shape.build.command, util.name, `${shape.build.allowFlag}${JSON.stringify({ [`${util.name}@${util.version}`]: true })}`] }, packages: [{ name: util.name, version: util.version, integrity: util.integrity }] });
+    check('REQ-PLG-005 创作实例的代从不执行批准构建（409 instance-class）', refusedBuild.status === 409 && ((await refusedBuild.json().catch(() => ({}))) as { code?: string }).code === 'instance-class', { status: refusedBuild.status });
+    const ver = await post('/instances/pa-check-2/verify', { generation: 1, exec: { entry: DSH, args: shape.verify.filter((a) => a !== '{patches}') }, profileFiles: [], profile });
+    const verBody = (await ver.json().catch(() => ({}))) as { code?: number; stdout?: string };
+    const draftRows = (verBody.stdout ?? '').split('\n').filter((l) => l.startsWith('# == ') && l.includes(DRAFT_ROOT));
+    check('REQ-PLG-005 草稿的 --dump-config 行归属为草稿根包（观察行，E4 在 gVisor 中）', ver.status === 200 && verBody.code === 0 && draftRows.length > 0, { status: ver.status, code: verBody.code, draftRows, ms: Date.now() - t0 });
+    // Kernel review L4 (partial; no model upstream here): the image's Creator skill directory holds the skills (the
+    // <available_skills> catalog itself, and the row that mounts the directory: contract test with real DSH).
+    const creatorDir = imgEnv.find((l) => l.startsWith('CREATOR_SKILLS_DIR='))?.slice('CREATOR_SKILLS_DIR='.length) ?? '/opt/dsh/creator-skills';
+    const creatorList = docker(['exec', ANAME, 'sh', '-c', `for d in ${creatorDir}/*/; do test -f "$d/SKILL.md" && basename "$d"; done`]).split('\n').filter(Boolean).toSorted();
+    check('REQ-PLG-005 镜像中方言给出的 Creator 随包 skill 目录存在，每个 skill 都有 SKILL.md（<available_skills> 由真实 DSH 契约测试断言）', creatorList.length >= 4, { creatorDir, creatorList });
+    // Kernel review L1: no file under DSH_HOME is read — only lstat metadata (name, size, mtime, ctime, type) per entry.
+    const profHash = () => docker(['exec', ANAME, 'sh', '-c', `cd /var/lib/guling/p/pa-check-2/data/prep/g1/dsh-home/${shape.profileDir} && find . | sort | xargs stat -c '%n %s %Y %Z %F'`]);
+    const before = profHash();
+    const pd = `/inst/dsh-home/${shape.profileDir}`;
+    const dshEnv = { DSH_HOME: '/inst/dsh-home', HOME: '/inst/home', DSH_AGENTS_HOME: '/inst/agents-home', DSH_TELEMETRY_DISABLED: '1' };
+    const execs = [['node', [DSH, ...shape.add.map((a) => (a === '{pkg}' ? `${util.name}@${util.version}` : a))], dshEnv], ['node', [DSH, ...shape.add.slice(0, shape.add.indexOf('{pkg}') - 1), 'remove', DRAFT_ROOT], dshEnv]];
+    const trial = (await startAndRead(base, alaunch('pa-check-2', [JSON.stringify({ workspace: ws, tenant: T }), JSON.stringify({ tryWrites: [`${pd}/package.json`] }), JSON.stringify({ execs })], { profile }) as never).catch((e: unknown) => ({ error: String(e) }))) as { probe?: { tryWrites?: Record<string, { written: boolean; code?: string }>; execs?: { status: number | null }[] }; error?: string };
+    check('REQ-PLG-005 试用：以含草稿的代在真实 runsc 中启动创作实例', trial.probe !== undefined, trial.error ?? 'ok');
+    const after = profHash();
+    const ex = trial.probe?.execs ?? [];
+    check('NFR-SEC-008 创作实例中内核的插件修改动作对只读 profile 失败，profile 不变', before.split('\n').length > 3 && before.includes('./package.json') && before === after && ex.length === 2 && ex.every((e) => e.status !== 0) && trial.probe?.tryWrites?.[`${pd}/package.json`]?.written === false, { before, after, ex, w: trial.probe?.tryWrites });
+    for (const id of ['pa-check-1', 'pa-check-2']) await fetch(`${base}/instances/${id}`, { method: 'DELETE', headers: auth });
+  } finally {
+    src.close();
+    if (!process.argv.includes('--keep')) spawnSync('docker', ['rm', '-f', ANAME], { stdio: 'ignore' });
+  }
+}
+
 let secretsDir = '';
 try {
   secretsDir = secrets();
@@ -416,6 +656,11 @@ try {
   await buildChecks(TMP);
 } catch (error) {
   check('approved build image check', false, String(error));
+}
+try {
+  await authoringChecks(TMP);
+} catch (error) {
+  check('authoring host image check', false, String(error));
 }
 try {
   await intakeChecks(secretsDir);

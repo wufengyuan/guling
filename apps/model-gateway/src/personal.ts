@@ -18,6 +18,8 @@ export interface PersonalListenerOptions {
   tls: { ca: string; cert: string; key: string };
   /** Host ids of the manifest: the only client certificate SANs accepted. */
   hosts: ReadonlySet<string>;
+  /** Spec 043 AC2: the registered host classes accepted (`personal`, or `personal-nonprod` on the authoring listener). */
+  hostClasses?: readonly string[];
   registry: HostRegistry;
   nonces: NonceStore;
   audit: AuditSink;
@@ -84,6 +86,7 @@ export async function listenPersonal(svc: ModelGatewayService, backends: Backend
       body,
       tlsClientHost: clientHost,
       now: now(),
+      ...(o.hostClasses === undefined ? {} : { hostClasses: o.hostClasses }),
     }, { hosts: o.registry, nonces: o.nonces });
     if (verdict.ok) return;
     o.log({ level: 'warn', event: 'model.stamp-rejected', tenantId: auth.tenantId, instanceId: auth.instanceId, hostId: clientHost, code: verdict.code, reason: verdict.reason });
@@ -102,7 +105,8 @@ export async function listenPersonal(svc: ModelGatewayService, backends: Backend
       // Default deny (spec 040 AC14): exactly these two routes; any other method or path is refused.
       if (!isModels && !isCompletion) throw new GatewayError(target === '/v1/models' || target === '/v1/chat/completions' ? 405 : 404, target === '/v1/models' || target === '/v1/chat/completions' ? 'method_not_allowed' : 'not_found', '接口不存在');
       const auth = await svc.authorize(req.headers.authorization);
-      await o.guard.check(auth);
+      const release = await o.guard.admit(auth);
+      res.once('close', release);
       const raw = await readRaw(req);
       await verify(req, auth, clientHost, raw);
       if (isModels) return handlers.models(auth, res);

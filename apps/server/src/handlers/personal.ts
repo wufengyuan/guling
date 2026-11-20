@@ -31,10 +31,10 @@ export function personalHandlers(deps: ServerDeps): Record<string, Handler> {
       const last = await p.lastPreparation?.(tenantId, r.id).catch(() => undefined);
       const progress = deps.runtime.pool.preparationOf(r.id);
       return {
-        id: r.id, kernelVersion: r.kernelVersion, dialect: live.get(r.id)?.dialect ?? '', status: r.status as InstanceRecord['status'], activeSessions: r.activeSessions, trial: false, instanceClass: 'personal' as const,
+        id: r.id, kernelVersion: r.kernelVersion, dialect: live.get(r.id)?.dialect ?? '', status: r.status as InstanceRecord['status'], activeSessions: r.activeSessions, trial: false, instanceClass: r.instanceClass === 'authoring' ? ('authoring' as const) : ('personal' as const),
         memberId: r.memberId, spaceId: r.spaceId, purpose: r.purpose as 'clinical' | 'qc_audit' | 'research', compositionHash: r.compositionHash, pendingComposition: r.pendingComposition, domainOnly: r.domainOnly,
         memoryBytes: usage.get(r.id)?.memoryCurrentBytes ?? null, dataUsedBytes: usage.get(r.id)?.dataUsedBytes ?? null, hostId: r.hostId, dataRetained: r.dataRetained, startedAt: r.startedAt.toISOString(),
-        capabilityPolicy: (r.capabilityPolicy ?? 'baseline') as 'baseline' | 'personal' | 'personal-no-local-tools',
+        capabilityPolicy: (r.capabilityPolicy ?? 'baseline') as 'baseline' | 'personal' | 'personal-no-local-tools' | 'authoring',
         profileGeneration: r.profileGeneration ?? null,
         preparation: progress === undefined ? null : { phase: progress.phase as 'prepare', step: progress.step, total: progress.total },
         pendingRebuild: (await p.pendingRebuild?.(tenantId, r.id).catch(() => false)) ?? false,
@@ -126,6 +126,9 @@ export function personalHandlers(deps: ServerDeps): Record<string, Handler> {
       const { principal } = requireCtx(req);
       authorize(principal, 'instance.restart');
       const body = req.body as Settings;
+      // Spec 043 review: the tenant authoring cap is not stored yet (AUTHORING_TENANT_MAX applies); refuse it rather than
+      // silently dropping a value an admin may rely on (e.g. 0 = no authoring).
+      if (Object.hasOwn(body as object, 'authoringInstancesMax')) throw new DomainError('invalid', '创作实例名额暂不支持按租户设置', { publicCode: 'invalid' });
       await personal().store.setSettings(principal.tenantId, principal.memberId, body);
       return personal().store.settings(principal.tenantId);
     },

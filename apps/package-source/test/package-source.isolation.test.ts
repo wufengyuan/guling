@@ -92,7 +92,7 @@ afterAll(async () => {
 
 function get(path: string, o: { stamp?: string | null; client?: string; vw?: string[]; gen?: number; key?: typeof k1; host?: string; tenant?: string; inst?: string } = {}): Promise<{ status: number; body: string; code?: string }> {
   const h = o.host ?? H1;
-  const stamp = o.stamp === null ? undefined : (o.stamp ?? signStamp(o.key ?? k1, { host: h, tenant: o.tenant ?? T1, inst: o.inst ?? INST, m: 'GET', p: path, body: Buffer.alloc(0), view: { vw: o.vw ?? [A], gen: o.gen ?? 3 } }));
+  const stamp = o.stamp === null ? undefined : (o.stamp ?? signStamp(o.key ?? k1, { host: h, tenant: o.tenant ?? T1, inst: o.inst ?? INST, m: 'GET', p: path, body: Buffer.alloc(0), view: { vk: 'prep', vw: o.vw ?? [A], gen: o.gen ?? 3 } }));
   const c = clients[o.client ?? H1]!;
   return new Promise((res, rej) => {
     const r = request({ host: '127.0.0.1', port: server.port, path, method: 'GET', ca: pki.ca, cert: c.cert, key: c.key, servername: 'package-source.kernel-p1', headers: stamp ? { 'x-guling-stamp': stamp } : {} }, (resp) => {
@@ -143,13 +143,13 @@ describe('REQ-EGR-005 包源（规格 040 AC4）', () => {
     // the stamp's host differs from the TLS client
     expect(await get(META, { client: H2 })).toMatchObject({ status: 403, code: 'stamp-host-mismatch' });
     // forged view: widened after signing
-    const good = signStamp(k1, { host: H1, tenant: T1, inst: INST, m: 'GET', p: META, body: Buffer.alloc(0), view: { vw: [A], gen: 3 } });
+    const good = signStamp(k1, { host: H1, tenant: T1, inst: INST, m: 'GET', p: META, body: Buffer.alloc(0), view: { vk: 'prep', vw: [A], gen: 3 } });
     const [enc, sig] = good.split('.');
     const claims = JSON.parse(Buffer.from(enc!, 'base64url').toString());
     const forged = `${Buffer.from(JSON.stringify({ ...claims, vw: [A, B] })).toString('base64url')}.${sig}`;
     expect(await get(META, { stamp: forged })).toMatchObject({ status: 403, code: 'stamp-invalid' });
     // replay
-    const once = signStamp(k1, { host: H1, tenant: T1, inst: INST, m: 'GET', p: META, body: Buffer.alloc(0), view: { vw: [A], gen: 3 } });
+    const once = signStamp(k1, { host: H1, tenant: T1, inst: INST, m: 'GET', p: META, body: Buffer.alloc(0), view: { vk: 'prep', vw: [A], gen: 3 } });
     expect((await get(META, { stamp: once })).status).toBe(200);
     expect(await get(META, { stamp: once })).toMatchObject({ status: 403, code: 'stamp-replayed' });
     // no stamp, or a stamp without a view (the gateway / data-plane form)
@@ -157,7 +157,7 @@ describe('REQ-EGR-005 包源（规格 040 AC4）', () => {
     const noView = signStamp(k1, { host: H1, tenant: T1, inst: INST, m: 'GET', p: META, body: Buffer.alloc(0) });
     expect(await get(META, { stamp: noView })).toMatchObject({ status: 403, code: 'stamp-invalid' });
     // stamp for another path
-    const otherPath = signStamp(k1, { host: H1, tenant: T1, inst: INST, m: 'GET', p: FILE, body: Buffer.alloc(0), view: { vw: [A], gen: 3 } });
+    const otherPath = signStamp(k1, { host: H1, tenant: T1, inst: INST, m: 'GET', p: FILE, body: Buffer.alloc(0), view: { vk: 'prep', vw: [A], gen: 3 } });
     expect(await get(META, { stamp: otherPath })).toMatchObject({ status: 403, code: 'stamp-target-mismatch' });
     // non-registry targets
     expect(await get('/-/whoami', { stamp: null })).toMatchObject({ status: 404 });

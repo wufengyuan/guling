@@ -5,9 +5,13 @@ import { PersonalHostError, type InstructionFile, type PersonalHostHealth, type 
 import type { ExecSpec, StdioChannel } from '@guling/kernel-port';
 import { attachRemote } from '@guling/runtime-launcher';
 
+const isPluginDir = (x: unknown): x is { path: string; name: string; version: string } => typeof x === 'object' && x !== null && typeof (x as { path?: unknown }).path === 'string' && typeof (x as { name?: unknown }).name === 'string' && typeof (x as { version?: unknown }).version === 'string';
+
 export interface PersonalHostEntry {
   hostId: string;
   kernelVersion: string;
+  /** Spec 043 AC2: `personal-nonprod` for the authoring hosts. */
+  hostClass?: 'personal' | 'personal-nonprod';
   url: string;
   secret: string;
   supervisor: SupervisorClient;
@@ -52,6 +56,11 @@ export class HttpPersonalHosts implements PersonalHosts {
     if (e === undefined) throw new PersonalHostError('unavailable', 'unknown personal host');
     return e;
   }
+  /** Spec 043: the raw response of a control call (the caller bounds and parses it). */
+  raw(hostId: string, method: string, path: string, body?: unknown, timeoutMs = 30_000): Promise<Response> {
+    return this.call(hostId, method, path, body, timeoutMs);
+  }
+
   private async call(hostId: string, method: string, path: string, body?: unknown, timeoutMs = 30_000): Promise<Response> {
     const e = this.entry(hostId);
     return fetch(`${e.url}${path}`, {
@@ -71,7 +80,7 @@ export class HttpPersonalHosts implements PersonalHosts {
   }
 
   hosts(): PersonalHostInfo[] {
-    return [...this.entries.values()].map((e) => ({ hostId: e.hostId, kernelVersion: e.kernelVersion }));
+    return [...this.entries.values()].map((e) => ({ hostId: e.hostId, kernelVersion: e.kernelVersion, ...(e.hostClass === 'personal-nonprod' ? { hostClass: 'personal-nonprod' as const } : {}) }));
   }
 
   async health(hostId: string): Promise<PersonalHostHealth> {
@@ -80,7 +89,8 @@ export class HttpPersonalHosts implements PersonalHosts {
     const res = await fetch(`${e.url}/healthz`, { headers: { authorization: `Bearer ${e.secret}` }, redirect: 'error', signal: AbortSignal.timeout(5_000) });
     if (res.status !== 200) return this.fail(res, 'healthz');
     const h = (await res.json()) as Record<string, unknown>;
-    if (h.class !== 'personal') throw new PersonalHostError('unavailable', 'host is not of class personal');
+    // Spec 043 AC2: a host must report exactly the class it is configured with.
+    if (h.class !== (e.hostClass ?? 'personal')) throw new PersonalHostError('unavailable', 'host class differs from its configuration');
     const checks = (h.checks ?? {}) as Record<string, unknown>;
     return {
       sandbox: h.sandbox === 'available' ? 'available' : 'unavailable',
@@ -173,6 +183,20 @@ export class HttpPersonalHosts implements PersonalHosts {
     return (await res.json()) as Record<string, unknown>;
   }
 
+  /** Spec 043 AC7 (see `packOnHost`). */
+  authoringPack(hostId: string, instanceId: string, dir: string, limits: { files: number; bytes: number }, timeoutMs: number): Promise<AuthoringPackResult> {
+    return packOnHost(this, hostId, instanceId, dir, limits, timeoutMs);
+  }
+
+  /** Spec 043 AC13: `index-plugins` (workspace only, read-only); the response shape is checked strictly. */
+  async indexPlugins(hostId: string, instanceId: string): Promise<{ dirs: { path: string; name: string; version: string }[]; partial: boolean }> {
+    const res = await this.call(hostId, 'POST', `/instances/${id(instanceId)}/workspace-ops`, { op: 'index-plugins' }, 150_000);
+    if (res.status !== 200) return this.fail(res, 'index-plugins');
+    const r = JSON.parse(await boundedText(res, 1024 * 1024, 'index-plugins')) as { plugins?: unknown; skipped?: unknown; partial?: unknown };
+    if (!Array.isArray(r.plugins) || !r.plugins.every(isPluginDir) || typeof r.partial !== 'boolean') throw new PersonalHostError('unavailable', 'index-plugins: bad response');
+    return { dirs: r.plugins.map((d) => ({ path: d.path.slice(0, 512), name: d.name.slice(0, 214), version: d.version.slice(0, 64) })), partial: r.partial || (typeof r.skipped === 'number' && r.skipped > 0) };
+  }
+
   /** Spec 042 AC10: the host's `read-skill` workspace operation (10 s); the pool checks the response shape. */
   async readSkill(hostId: string, instanceId: string, cwd: string, name: string): Promise<unknown> {
     const res = await this.call(hostId, 'POST', `/instances/${id(instanceId)}/workspace-ops`, { op: 'read-skill', cwd, name }, 20_000);
@@ -205,4 +229,48 @@ export class HttpPersonalHosts implements PersonalHosts {
       ...(i.memoryCurrentBytes === undefined ? {} : { memoryCurrentBytes: i.memoryCurrentBytes }), ...(i.dataUsedBytes === undefined ? {} : { dataUsedBytes: i.dataUsedBytes }),
     }));
   }
+}
+
+/** Spec 043 AC7: the result of packing a workspace directory on a non-production personal host. */
+export type AuthoringPackResult = { ok: true; bytes: Buffer; served: { name: string; version: string }[] } | { ok: false; code: string; items: string[] };
+
+/**
+ * Spec 043 AC7: `POST /instances/{id}/authoring-pack` — the archive bytes are read into memory only (≤ 64 MiB + 1, never
+ * written anywhere), the served packages come from the host's relay (`X-Guling-Served`). A 422 carries only a code and names.
+ */
+export async function packOnHost(hosts: HttpPersonalHosts, hostId: string, instanceId: string, dir: string, limits: { files: number; bytes: number }, timeoutMs = 180_000): Promise<AuthoringPackResult> {
+  const res = await hosts.raw(hostId, 'POST', `/instances/${encodeURIComponent(instanceId)}/authoring-pack`, { dir, limits }, timeoutMs);
+  if (res.status === 422) {
+    const t = await boundedText(res, 256 * 1024, 'authoring-pack');
+    try {
+      const f = JSON.parse(t) as { code?: unknown; items?: unknown };
+      const code = typeof f.code === 'string' && /^pack-[a-z-]{1,40}$/.test(f.code) ? f.code : 'pack-failed';
+      return { ok: false, code, items: Array.isArray(f.items) ? f.items.filter((x): x is string => typeof x === 'string').slice(0, 200).map((x) => x.slice(0, 512)) : [] };
+    } catch {
+      return { ok: false, code: 'pack-failed', items: [] };
+    }
+  }
+  if (res.status === 429) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new PersonalHostError('conflict', 'authoring-pack busy', 'workspace-ops-busy');
+  }
+  if (res.status !== 200) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new PersonalHostError(codeOf(res.status), `authoring-pack: HTTP ${res.status}`);
+  }
+  const max = 64 * 1024 * 1024 + 1;
+  if (Number(res.headers.get('content-length') ?? '0') > max) {
+    await res.body?.cancel().catch(() => undefined);
+    return { ok: false, code: 'pack-too-large', items: [] };
+  }
+  const bytes = Buffer.from(await res.arrayBuffer());
+  if (bytes.length > 64 * 1024 * 1024) return { ok: false, code: 'pack-too-large', items: [] };
+  let served: { name: string; version: string }[] = [];
+  try {
+    const parsed = JSON.parse(Buffer.from(res.headers.get('x-guling-served') ?? '', 'base64').toString('utf8')) as unknown;
+    if (Array.isArray(parsed)) served = parsed.filter((x): x is { name: string; version: string } => x !== null && typeof x === 'object' && typeof (x as { name?: unknown }).name === 'string' && typeof (x as { version?: unknown }).version === 'string').slice(0, 2000).map((x) => ({ name: x.name, version: x.version }));
+  } catch {
+    served = [];
+  }
+  return { ok: true, bytes, served };
 }

@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { gzipFixed, integrityOf, readArchive, tar } from '@guling/core';
+import { ArchiveBuildError, archiveBytes, packFiles, resolveClosure, satisfies } from '@guling/core/archive-build';
 import { importVulndb, packFromRegistry, VulndbRejected } from '../src/index.ts';
 
 const REPO = resolve(import.meta.dirname, '../../..');
@@ -26,6 +27,7 @@ const registry: Record<string, Record<string, Pub>> = {
   'dep-b': { '2.0.1': { bytes: tgz('dep-b', '2.0.1') } },
   '@acme/git': { '1.0.0': { bytes: tgz('@acme/git', '1.0.0', { dependencies: { x: 'github:a/b' } }) } },
   '@acme/tampered': { '1.0.0': { bytes: tgz('@acme/tampered', '1.0.0'), integrity: integrityOf(Buffer.from('other')) } },
+  '@acme/peer': { '1.0.0': { bytes: tgz('@acme/peer', '1.0.0', { peerDependencies: { 'dep-b': '~2.0.0' } }) } },
 };
 let server: Server;
 let url = '';
@@ -115,5 +117,29 @@ describe('离线漏洞库导入（AC8，R123）', () => {
       await expect(importVulndb(file(`${label}.tar`, rawTar([...entries])), d), label).rejects.toBeInstanceOf(VulndbRejected);
       expect(existsSync(join(d, 'db/trivy.db')), label).toBe(false);
     }
+  });
+});
+
+describe('规格 043 T006 打包逻辑在 core（archive-build.ts）', () => {
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this test
+  const rootOf = (deps: Record<string, string>, peers: Record<string, string> = {}) => packFiles({ name: '@acme/authored', version: '1.0.0', dependencies: deps, peerDependencies: peers, dsh: { bundle: { patch: './p.yml' } } }, [{ path: 'package.json', data: Buffer.from('{}') }, { path: 'p.yml', data: Buffer.from('[]\n') }]);
+  it('REQ-PLG-005 同一输入同一杂凑；依赖只认精确、^ 与 ~ 范围并取最高满足者，按 dist.integrity 核对', async () => {
+    const root = rootOf({ 'dep-a': '^1.0.0' });
+    const deps = await resolveClosure(root, { registry: url, fetch });
+    expect(deps.map((d) => `${d.name}@${d.version}`)).toEqual(['dep-a@1.2.0', 'dep-b@2.0.1']);
+    const a = archiveBytes(root, deps);
+    const b = archiveBytes(rootOf({ 'dep-a': '^1.0.0' }), await resolveClosure(rootOf({ 'dep-a': '^1.0.0' }), { registry: url, fetch }));
+    expect(a.sha256).toBe(b.sha256);
+    expect(satisfies('1.2.0', '~1.2.0')).toBe(true);
+    expect(() => satisfies('1.2.0', '>=1.0.0')).toThrow(ArchiveBuildError);
+  });
+
+  it('REQ-PLG-005 不在视图中的依赖一并列出名称，非注册表依赖说明与完整性不符即拒绝，peer 须由闭包满足', async () => {
+    const missing = await resolveClosure(rootOf({ 'not-there': '^1.0.0', 'dep-a': '^9.0.0' }), { registry: url, fetch }).catch((e: unknown) => e as ArchiveBuildError);
+    expect(missing).toMatchObject({ code: 'pack-dependency-unavailable', items: ['dep-a@^9.0.0', 'not-there@^1.0.0'] });
+    await expect(resolveClosure(rootOf({ x: 'github:a/b' }), { registry: url, fetch })).rejects.toMatchObject({ code: 'non-registry-spec' });
+    await expect(resolveClosure(rootOf({ '@acme/tampered': '1.0.0' }), { registry: url, fetch })).rejects.toMatchObject({ code: 'pack-failed' });
+    await expect(resolveClosure(rootOf({ '@acme/peer': '1.0.0' }), { registry: url, fetch, checkPeers: true })).rejects.toMatchObject({ code: 'pack-peer-unsatisfied', items: ['dep-b@~2.0.0'] });
+    expect(await resolveClosure(rootOf({ '@acme/peer': '1.0.0', 'dep-b': '~2.0.0' }), { registry: url, fetch, checkPeers: true })).toHaveLength(2);
   });
 });
