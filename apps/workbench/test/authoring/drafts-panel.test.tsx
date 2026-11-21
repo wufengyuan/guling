@@ -42,7 +42,7 @@ describe('规格 043 工作台：草稿面板', () => {
     await vi.waitFor(() => expect(calls.some((c) => c.key === `DELETE /api/authoring/drafts/${DRAFT2}`)).toBe(true));
   });
 
-  it('REQ-CH-008 草稿面板标明平台待审试用项并在其离开后提供重置创作实例', async () => {
+  it('REQ-CH-008 草稿面板标明平台待审试用项并在其离开后提供重置工作区', async () => {
     const PTRIAL = '77777777-7777-4777-8777-777777777777';
     const platformItem = { id: PTRIAL, origin: 'review', reviewSource: 'platform', versionId: '0f0e0d0c-0b0a-4908-8706-050403020100', rootName: '@guling-e2e/platform-review-echo', rootVersion: '1.0.0', sha256: 'ef'.repeat(32), effective: true };
     let withItem = true;

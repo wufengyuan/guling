@@ -4,7 +4,7 @@
 // calls the host's build). Synthetic data only.
 import { describe, expect, it } from 'vitest';
 import type { KernelRow } from '@guling/kernel-port';
-import { checkServed, compareRows, expectedRows, needsRebuild, nextPlugins, reviewTaintedOf, type AuthoringRebuildContext, type PluginArchiveRef, type PreparedPlugin } from '../src/index.ts';
+import { checkServed, compareRows, expectedRows, needsRebuild, nextPlugins, PreparationPipeline, reviewTaintedOf, type AuthoringRebuildContext, type PluginArchiveRef, type PreparedPlugin } from '../src/index.ts';
 
 const M = 'member-1';
 const integrity = (c: string) => `sha512-${c.repeat(86)}==`;
@@ -102,3 +102,33 @@ describe('规格 043 AC9 创作实例的代从不执行批准构建', () => {
     expect(checkServed([], [scripted], undefined, { noBuilds: true }).failure).toBeUndefined();
   });
 });
+
+describe('规格 049 AC4 重建豁免的市场事实（core）', () => {
+  it('REQ-PLG-005 重建豁免的市场事实包含任何状态的平台版本与审核试用行的杂凑', async () => {
+    const d = draftRef('@guling-e2e/authored-echo', 'd');
+    const platformPending = ref('@guling-e2e/platform-review-echo', 'e', { trial: { origin: 'review', trialId: 't-e', reviewSource: 'platform' } });
+    const prevPlugins = nextPlugins([d, platformPending], true, undefined, false);
+    const prev = { plugins: prevPlugins, kernelVersion: 'v', memberDisabledRows: [], reviewTainted: false } as never;
+    const logs: Record<string, unknown>[] = [];
+    const pipeline = new PreparationPipeline({ hosts: {} as never, store: {} as never, audit: { record: () => undefined }, clock: { now: () => new Date() }, log: (e) => void logs.push(e) });
+    const context = (facts: (shas: string[]) => Promise<{ market: ReadonlySet<string>; security: ReadonlySet<string> }>) =>
+      (pipeline as unknown as { authoringContext(i: unknown, p: unknown): Promise<AuthoringRebuildContext> }).authoringContext({ tenantId: 't', instanceId: 'pa-1', policy: 'authoring', set: [], authoring: { memberId: M, facts } }, prev);
+    const asked: string[][] = [];
+    // the facts (market_platform_exemption_shas): the draft's hash equals a platform version (any state) or a review trial row
+    const hit = await context(async (shas) => (asked.push(shas), { market: new Set([d.sha256]), security: new Set() }));
+    expect(asked[0]!.toSorted()).toEqual([d.sha256, platformPending.sha256].toSorted());
+    expect(needsRebuild(prev, { plugins: [], kernelVersion: 'v' }, [], hit)).toBe('executable-left');
+    // no hit: the member's own draft leaving is exempt (the platform review item still forbids it: it is a review item)
+    const none = await context(async () => ({ market: new Set(), security: new Set() }));
+    expect(needsRebuild({ plugins: nextPlugins([d], true, undefined, false), kernelVersion: 'v', memberDisabledRows: [], reviewTainted: false }, { plugins: [], kernelVersion: 'v' }, [], none)).toBeUndefined();
+    expect(needsRebuild(prev, { plugins: [], kernelVersion: 'v' }, [], none)).toBe('executable-left');
+    // the facts cannot be read: every leaving hash counts as hit (no exemption), and it is logged
+    const failed = await context(async () => {
+      throw new Error('db down');
+    });
+    expect([...failed.securityShas].toSorted()).toEqual([d.sha256, platformPending.sha256].toSorted());
+    expect(needsRebuild({ plugins: nextPlugins([d], true, undefined, false), kernelVersion: 'v', memberDisabledRows: [], reviewTainted: false }, { plugins: [], kernelVersion: 'v' }, [], failed)).toBe('executable-left');
+    expect(logs).toEqual(expect.arrayContaining([expect.objectContaining({ event: 'profile.authoring-facts-unavailable' })]));
+  });
+});
+

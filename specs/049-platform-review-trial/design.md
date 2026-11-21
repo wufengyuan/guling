@@ -37,7 +37,7 @@ adrs: [ADR-0047, ADR-0045, ADR-0044, ADR-0016]
        authoring_system_trials（经扩展后的 authoring_trial_admissible）→ 移除失效的试用行
 ```
 
-复用（宪章第 5 条）：试用集、准备视图、包源读取路径（已能按杂凑读平台分块）、启动前复核、审核污染、组合时移除、对账与 `withReviewHooks`、`AuthoringService.close`、"立即重启"、控制台审核页与试用对话框全部沿用规格 043 / 045；新增的只有三列、四个定义者函数、两个替换函数、一个接口参数与一个设置字段。包源进程、运行时宿主、内核端口与方言都不改。
+复用（宪章第 5 条）：试用集、准备视图、包源读取路径（已能按杂凑读平台分块）、启动前复核、审核污染、组合时移除、对账与 `withReviewHooks`、`AuthoringService.close`、"立即重启"、控制台审核页与试用对话框全部沿用规格 043 / 045；新增的只有七列（0030：名单、`platform_version_id`、草稿与租户版本的污染标记；0031：实例的工作区污染、平台版本的污染标记）、十个定义者 / 内部函数（0030：名单授予与撤回、`platform_review_trial_base_internal` / `_admissible_internal`、四个应用 / 系统函数；0031：`workspace_review_taint_clear`、`platform_market_version` 的新返回列）、五个替换函数与五个触发器函数、一个接口参数与一个设置字段（实施后计数，见修订记录 2026-11-22）。包源进程、运行时宿主、内核端口与方言都不改。
 
 ### 2. 数据库（迁移 `0030_platform_review_trials.sql`，暂定）
 
@@ -153,7 +153,7 @@ docs-gate 把 `platform_(market|…)_*` 与 `market_platform_*` 函数的调用�
 
 - `console/market/ReviewPage.tsx`：平台版本在调用者是当前审核人、`pending-review`、无阻断时显示试用按钮，请求带 `source: 'platform'`；新错误码文案；兜底审核说明改为"兜底审核暂不支持在创作实例中试用，请依据审核页内容审核"；租户版本 `sourceReviewTainted` 为真时显示规格 AC4 的标记。没有可选空间时说明"你在本单位没有可用于创作的空间"。
 - `console/InstancesPage.tsx`："平台审核试用名单"一节（规格 AC6），加入与移出的确认文案见规格 AC1、AC6。
-- 工作台草稿面板：`reviewSource === 'platform'` 的项标"平台待审"；收到 `authoring.trial-removed`（`source: 'platform'`）或 `authoring.closed`（`review-item-invalid` / `platform-*`）后显示说明与"重置创作实例"。
+- 工作台草稿面板：`reviewSource === 'platform'` 的项标"平台待审"；收到 `authoring.trial-removed`（`source: 'platform'`）或 `authoring.closed`（`review-item-invalid` / `platform-*`）后显示说明与"重置工作区"（重置创作实例不清理工作区；安全审查 M1）。
 - `api/admin.ts` / `api/authoring.ts`：生成类型。
 
 ### 7. 不改的部分
@@ -173,12 +173,14 @@ docs-gate 把 `platform_(market|…)_*` 与 `market_platform_*` 函数的调用�
   - `PersonalSettings` 加 `platformReviewTrialMembers: { type: array, maxItems: 50, items: { $ref: Id }, uniqueItems: true }`（不加入 `required`：`PUT` 不带即不变，`GET` 总是返回）；`setTenantPersonalSettings` 说明加：只有租户管理员；成员须为本租户在职平台管理员（否则 400 `personal-settings-invalid`）；先移出（保护性，立即生效并停止受影响的创作实例，不因审计失败而拒绝）后加入（授予性，审计失败 503）。
   - `MarketVersionMeta`（租户版本元数据）加 `sourceReviewTainted: boolean`（只读）。
   - `getPlatformMarketVersion` 说明加一句"当前审核人可经 `createAuthoringReviewTrial`（`source: platform`）在所属租户的创作实例中试用（规格 049）"。
-- **`docs/04-api/asyncapi/session-events.yaml`**：`authoring.closed.reason` 加 `platform-review-consent-removed`、`platform-role-removed`、`review-item-invalid`。
+  - （实施后审查 M1、L2）`MarketVersionMeta.sourceReviewTainted` 的说明扩到工作区污染与平台版本（晋升自污染的创作版本）；`resetMyWorkspace` / `resetInstanceWorkspace` 说明加"重置后清除该实例工作区的审核污染标记"（也适用于本人的创作实例）。
+  - （实施后审查 L7）`authoring.yaml` 的 `createAuthoringReviewTrial` 加 `x-authz: [platform.market.review]`。
+- **`docs/04-api/asyncapi/session-events.yaml`**：`authoring.closed.reason` 加 `platform-review-consent-removed`、`platform-role-removed`、`review-item-invalid`；摘要写明停止类原因之后收到 `session.interrupted`，`review-item-invalid` 的重启由恢复监听器恢复会话（重启失败即停止）。
 - 不新增路径、不新增 YAML 文件；`docs/04-api/README.md` 不改。
 
 ## 数据改动
 
-迁移 `packages/db/migrations/0030_platform_review_trials.sql`（暂定编号；依赖 0029），随后运行 `pnpm db:docs`。
+迁移 `packages/db/migrations/0030_platform_review_trials.sql`（依赖 0029）与 `0031_review_taint_persistence.sql`（实施后安全审查 M1、L2、L3），随后运行 `pnpm db:docs`。
 
 | 对象 | 说明 | 级别 / 加密 |
 |---|---|---|
@@ -190,6 +192,13 @@ docs-gate 把 `platform_(market|…)_*` 与 `market_platform_*` 函数的调用�
 | `platform_review_trial_admissible_internal` | 内部，见 2.3 | — |
 | `authoring_trial_admissible`、`authoring_trials_guard`（替换） | 平台审核项分支；触发器 `for share` | — |
 | `platform_market_review_trial`、`platform_market_trial_ref`、`platform_market_review_mounted`、`market_platform_exemption_shas` | 见 2.4 | — |
+| `platform_review_trial_base_internal`（0030，实施增补） | 内部：去掉同意名单一项的判定（创建时的 `admissible` 与对账原因分类共用） | — |
+| `authoring_drafts_state_guard`、`market_versions_origin_guard`（0030 替换，实施增补） | 草稿污染标记不可修改；创作版本不得去掉草稿的污染标记，标记不可修改 | — |
+| `authoring_system_trials`（0030 替换，实施增补） | 另返回 `platform`（审计 `source`） | — |
+| `kernel_instances.workspace_review_tainted`（0031） | `boolean not null default false`；插入审核污染的准备记录时同一事务置位（触发器 `profile_preparations_review_taint`）；应用角色不能直接清除（触发器 `kernel_instances_review_taint_guard`），只经 `workspace_review_taint_clear(实例, 'workspace-reset' \| 'instance-dropped')` | L1 加密:否 |
+| `platform_plugin_versions.source_review_tainted`（0031） | `boolean not null default false`；晋升时由触发器 `platform_versions_review_taint` 从来源租户版本复制，不可修改 | L1 加密:否 |
+| `platform_market_version`（0031 重建） | 另返回 `source_review_tainted` | — |
+| `platform_market_review_mounted`（0031 替换） | `role` / `consent` 只给持有或曾持有平台审核试用行、或是该版本审核人 / 平台管理员的成员，否则 `review` | — |
 
 授权测试断言：`guling_app` 对 `platform_plugin_versions`、`plugin_package_decisions` 仍没有任何表权限，对 `tenants.platform_review_trial_members` 没有直接写权限；`guling_pkgsrc` 的可执行函数集合不变；新函数对 `public` 不可执行。
 
@@ -222,7 +231,7 @@ docs-gate 把 `platform_(market|…)_*` 与 `market_platform_*` 函数的调用�
 - **供应链**：包决定被撤销或失效即不可试用（安全 L5）；创作实例从不构建（不变）。
 - **令牌与凭据**、**PEP**、**出域**：不变（规格 043 AC2、AC4）。
 - **审计**：加入试用项与加入名单是授予性的（失败即不生效）；移出名单、移除、停止、重启、对账是保护性的。平台版本 id 与杂凑出现在所属租户的审计链中（R156）。
-- **残留**：污染期间打包的草稿与提交版本带标记、平台审核项离开后提示重置创作实例（安全 L6）。
+- **残留**：污染期间打包的草稿与提交版本带标记、平台审核项离开后提示重置工作区；工作区的审核污染持久化到实例（`kernel_instances.workspace_review_tainted`，迁移 0031），直到重置工作区或删除实例数据（安全 L6、实施后审查 M1）。
 - **敏感数据**：平台归档已经过入库的全文件敏感数据扫描；测试只用合成归档；冲突清单只含平台归档中的包名与版本。
 - **"不碰 DSH 内部"**、**共享实例规则**：不变。
 
@@ -290,7 +299,7 @@ CLAUDE.md 不变（例外不扩大；"实例安全"已含创作实例）。
 | AC2 | `apps/server/test/authoring-platform-review.isolation.test.ts`；`packages/core/test/authoring-platform-review.test.ts`（判定顺序，以替身端口）；`apps/server/test/authoring-ac.isolation.test.ts`（租户回归） |
 | AC3 | `apps/package-source/test/package-source-db.isolation.test.ts`（新增平台审核项一组）；`packages/db/test/platform-review-trials.isolation.test.ts`；`apps/package-source/test/author-view.isolation.test.ts`（回归） |
 | AC4 | `packages/core/test/authoring-platform-review.test.ts`；`packages/core/test/authoring-preparation.test.ts`（审核污染与豁免）；`packages/db/test/platform-review-trials.isolation.test.ts`（`market_platform_exemption_shas`）；`apps/server/test/authoring-market-rows.isolation.test.ts`（准备，替身宿主）；`apps/server/test/authoring-platform-review.isolation.test.ts`（组合中途去掉平台标志 / 停用成员、草稿标记） |
-| AC5 | `apps/server/test/authoring-platform-review.isolation.test.ts` |
+| AC5 | `apps/server/test/authoring-platform-review.isolation.test.ts`；`packages/core/test/authoring-platform-review.test.ts`（对账顺序与逐步隔离、立即重启失败即停止）；`apps/server/test/review-hooks.test.ts`（钩子的失败路径与过期任务）；`packages/db/test/platform-review-trials.isolation.test.ts`（`platform_market_review_mounted` 的原因分类） |
 | AC6 | `apps/workbench/test/console/review.test.tsx`；`apps/workbench/test/console/platform-review-trial.test.tsx`；`apps/workbench/test/authoring/drafts-panel.test.tsx` |
 | AC7 | `apps/server/test/authoring-platform-review.isolation.test.ts` |
 | AC8 | `e2e/authoring/platform-review-trial.isolation.test.ts`；夹具 `e2e/fixtures/dsh-plugins/platform-review-echo`（合成） |
@@ -306,3 +315,15 @@ CLAUDE.md 不变（例外不扩大；"实例安全"已含创作实例）。
 
 - 2026-11-21 初稿（draft）。
 - 2026-11-21 按设计审查（安全：未通过——H1、M1、M2、L1–L6；文档：修后批准）与协调者决定 D-a、D-b、D-c 修订（逐项见规格修订记录）：规格 048 为硬前提与路线图改序（第 1 节、需要同步的文档第 10 项）；全租户开关改为按成员的同意名单与授予 / 撤回函数（2.1）；失效即停与 `platform_market_review_mounted`（2.4、3.2）；组合改用 `platform_market_trial_ref`（2.4、3.3）；移出名单为保护性；触发器 `for share`（2.3）；补齐 `withReviewHooks`、去掉 `platform_market_trial_instances`（第 5 节）；包决定撤销 / 失效（2.3）；草稿与版本的污染标记（2.2、3.2）；文档：重新检查与撤回的适用状态、3.2 的方法名改为注入的 `PlatformMarketRepository.reviewMounted`、R155 与 docs-gate 的措辞、需要同步的文档第 10–12 项；被否决方案 4、13、14 改写，新增 16–19；风险加 R157。批准（autonomous, 2026-11-21）。
+- 2026-11-22 实施与实施后安全审查（有条件通过，无高项；M1、M2、L1–L7 已修）修订（仍为 approved）。实施偏离逐项：
+  1. 草稿的污染标记由仓储在插入 SQL 中读取（挂载代标记 ∨ 实例工作区标记；实例行读取不到按已污染），不经 `ports.mountedReviewTainted`。
+  2. 租户版本的 `source_review_tainted` 由插入 SQL 从草稿复制，不经 `submitAuthoredVersion` 参数；`market_versions_origin_guard` 拒绝去掉草稿污染的创作版本。
+  3. `authoring_system_trials` 替换为另返回 `platform`（本设计原写"不改"；审计 `source` 需要它）。
+  4. `platform_market_trial_ref` 直接以 `platform_review_trial_admissible_internal` 判定（比经 `authoring_trial_admissible` 更窄）。
+  5. `platform_market_review_mounted` 只看准备记录中 `origin = review` 的项，排除同杂凑且成员仍可试用的租户审核项；0031 起 `role` / `consent` 只给与平台审核有关的成员（L3）。
+  6. 包决定失效另含"漏洞接受已过期但尚未做过期处理"。
+  7. "立即重启"沿用成员"立即重启"路径，会话由恢复监听器恢复、不另标中断（L4）；重启失败或未发生即停止（L1）。
+  8. 平台分支的处理器不预先核对空间，由服务在第 7 步核对（403 `authoring-forbidden`）。
+  9. 工作区污染持久化到实例（0031，M1），草稿面板改为提供"重置工作区"；晋升版本携带污染标记（0031，L2）。
+  10. 对账先执行平台审核项的停止 / 重启，其后各步骤与逐行重新组合各自隔离（M2）；过期任务与钩子失败路径同样触发对账（L5）。
+  数据改动、接口改动与验证方式表已按实施更新。

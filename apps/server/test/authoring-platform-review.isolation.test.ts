@@ -4,6 +4,7 @@
 // hooks and reconciliation (stop on consent / role, restart otherwise) and the audits. Synthetic data only.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { archiveBytes, packFiles } from '@guling/core/archive-build';
 import { KERNEL, marketStack, type MarketStack } from './market-stack.ts';
 
 let s: MarketStack;
@@ -323,6 +324,34 @@ describe('规格 049 AC5、AC7 状态变化、停止、对账与审计', () => {
     expect(reset.statusCode, reset.body).toBe(204);
     expect((await s.owner.withOwner((tx) => tx.query<{ t: boolean }>('select workspace_review_tainted t from kernel_instances where id = $1', [inst]))).rows[0]!.t).toBe(false);
     expect(await pack('plugins/after-reset')).toBe(false);
+  });
+
+  it('REQ-PLG-005 审核污染期间打包的草稿与其提交的版本带污染标记', async () => {
+    const v = await pver(pr);
+    const t = await trialRequest(s.cookies.pr!, v.id);
+    expect(t.statusCode, t.body).toBe(202);
+    const inst = (await instanceOf(v.id))!;
+    // the mounted generation holds the platform review item: the instance is review-tainted
+    await mount(inst, v.sha);
+    const sid = (await s.owner.withOwner((tx) => tx.query<{ id: string }>("select id from sessions where instance_id = $1 and session_kind = 'authoring' and status = 'active' order by created_at desc limit 1", [inst]))).rows[0]!.id;
+    const name = `@guling-e2e/tainted-${randomUUID().slice(0, 6)}`;
+    const manifest = { name, version: '1.0.0', main: 'index.js', dsh: { bundle: { patch: './cordis.patch.yml' } } };
+    const root = packFiles(manifest, [
+      { path: 'package.json', data: Buffer.from(JSON.stringify(manifest)) },
+      { path: 'index.js', data: Buffer.from('export const tool = () => "合成";\n') },
+      { path: 'cordis.patch.yml', data: Buffer.from('[]\n') },
+    ]);
+    s.hosts.packs.set('plugins/tainted', { ok: true, bytes: archiveBytes(root, []).bytes, served: [] });
+    const r = await s.req('POST', '/api/authoring/submissions', s.cookies.pr!, { sessionId: sid, path: 'plugins/tainted', entry: { title: '合成', description: '合成' }, reviewer: s.members.ta1 });
+    expect(r.statusCode, r.body).toBe(202);
+    while (svc().tasks.size > 0) await Promise.all(svc().tasks);
+    const draftId = (r.json() as { id: string }).id;
+    expect((await s.owner.withOwner((tx) => tx.query<{ t: boolean }>('select review_tainted t from authoring_drafts where id = $1', [draftId]))).rows[0]!.t).toBe(true);
+    const ver = (await s.owner.withOwner((tx) => tx.query<{ t: boolean; origin: string }>('select source_review_tainted t, origin from market_versions where source_draft_id = $1', [draftId]))).rows[0];
+    expect(ver).toEqual({ t: true, origin: 'authoring' });
+    // the tenant review page's metadata carries the marker
+    const meta = (await s.req('GET', `/api/admin/market/versions/${(await s.owner.withOwner((tx) => tx.query<{ id: string }>('select id from market_versions where source_draft_id = $1', [draftId]))).rows[0]!.id}`, s.cookies.ta1!)).json() as { meta: { sourceReviewTainted?: boolean } };
+    expect(meta.meta.sourceReviewTainted).toBe(true);
   });
 });
 

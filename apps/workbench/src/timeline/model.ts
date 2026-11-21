@@ -99,7 +99,9 @@ const AUTHORING_CLOSED: Record<string, string> = {
   // Spec 049 AC5
   'platform-review-consent-removed': '本单位已把你移出平台审核试用名单，创作实例已停止',
   'platform-role-removed': '你已不是平台管理员，创作实例已停止',
-  'review-item-invalid': '审核项已失效，创作实例已重启',
+  // security review L1: a restart that failed (or did not happen) falls back to a stop — the event says which
+  'review-item-invalid': '审核项已失效，创作实例已停止',
+  'review-item-invalid-restarted': '审核项已失效，创作实例已重启',
 };
 const BREAK_GLASS_END: Record<string, string> = { user: '已手动结束', expired: '已到期', 'session-closed': '会话已关闭', disabled: '空间已关闭紧急访问', 'cap-lowered': '时长上限已调低' };
 
@@ -292,7 +294,7 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
         t.hidden.push({ seq: e.seq, type: e.type, at: e.at });
         break;
       case 'authoring.closed':
-        t.notices.push({ seq: e.seq, type: e.type, text: AUTHORING_CLOSED[e.reason] ?? '创作会话已关闭', at: e.at });
+        t.notices.push({ seq: e.seq, type: e.type, text: AUTHORING_CLOSED[e.reason === 'review-item-invalid' && e.restarted === true ? 'review-item-invalid-restarted' : e.reason] ?? '创作会话已关闭', at: e.at });
         t.authoringClosed = e.reason;
         break;
       default: {

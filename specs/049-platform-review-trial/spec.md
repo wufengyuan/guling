@@ -113,7 +113,7 @@ roadmap-step: 9.7a
   - 没有该内核版本创作参考行、任何包有安装脚本、条目类别为 `data` 的平台审核项，在组合时与租户审核项同样被移除；从不借用个人参考行。
   - 同一根包名时平台审核项覆盖已安装的版本（`overridden`），与租户审核项相同。
   - **污染期间打包的草稿**（安全 L6）：打包时该创作实例挂载的代 `review_tainted` 为真，则草稿记 `review_tainted = true`；以该草稿提交的市场版本记 `source_review_tainted = true`，租户审核页显示"该版本打包时作者的创作实例装有审核试用项，打包内容可能被审核中的代码改写过"。
-  - **平台审核项离开后**（安全 L6）：草稿面板显示"平台待审项已离开；它在创作实例中留下的内容不会自动清理"并提供"重置创作实例"（规格 043 的同一接口与限制）。
+  - **平台审核项离开后**（安全 L6）：草稿面板显示"平台待审项已离开；它在工作区中留下的内容不会自动清理，之后打包的草稿仍会带审核污染标记"并提供"重置工作区"（`POST /api/me/instances/{id}/workspace/reset`；重置创作实例不清理工作区，安全审查 M1）。
   - 测试：
     - `REQ-PLG-005 平台审核项按审核项处理：污染该代且不享受草稿豁免`（core 单元）；
     - `REQ-PLG-005 重建豁免的市场事实包含任何状态的平台版本与审核试用行的杂凑`（db 隔离 + core 单元：待审平台版本、本人平台审核项、本人租户审核项各一；函数失败即全部命中）；
@@ -125,7 +125,7 @@ roadmap-step: 9.7a
   - `withReviewHooks` 的 `REVIEW_CHANGING_OPS` 加入 `recheckPlatformMarketVersion`、`resolveRevocationRequest` 与 `revokePackageDecision`（安全 L4、L5）；同意名单的修改由设置处理器在提交后直接调用同一入口。这些操作与既有的平台决定、改派、撤回提交后都触发 `AuthoringService.versionChanged()`（强制全局对账）。包决定到期失效由既有的过期定时任务处理，对账（每 10 分钟）兜底。
   - 对账（每 10 分钟、server 启动时与每次 `versionChanged`）以 `platform_market_review_mounted()` 从**准备记录**找出挂载代或正在准备的代中含平台审核项、且该项已不可试用的运行中创作实例，按原因处理：
     - 成员不在同意名单中、或不再是在职平台管理员 → `close(…, 'platform-review-consent-removed' | 'platform-role-removed', drop = false)`（立即停止，安全 M1）；
-    - 版本离开 `pending-review`（退回、批准、改派）或其他原因 → 立即以新组合重启（"立即重启"同一路径：进行中的回合中断，会话标中断并提示"审核项已失效，创作实例已重启"）。
+    - 版本离开 `pending-review`（退回、批准、改派）或其他原因 → 立即以新组合重启（成员"立即重启"同一路径：会话先收到 `authoring.closed { review-item-invalid }`，进行中的回合随内核停止而结束，实例重启后由恢复监听器恢复会话，会话不另标中断；重启失败或未发生时改为停止实例（数据保留），见修订记录 L1、L4）。
   - 成员停用：既有的 `TenancyService.onMembershipEnded` → `AuthoringService.onMembershipRemoved` 已删除其全部创作实例（`drop = true`，强于本条要求）。平台标志只能在应用之外被去掉：包源与启动前复核立即拒绝，运行中的实例由下一次对账（≤ 10 分钟或 server 启动时）停止（R157）。
   - 安全撤回（全局撤回清单）照常经 `instances_with_archive` 在 5 分钟内停止含该杂凑的创作实例（规格 041）；待审版本不能经接口撤回，撤回只与已发布版本有关。
   - 对账另以扩展后的 `authoring_trial_admissible` 移除失效的平台审核项试用行并审计 `authoring.trial-removed { reason: 'not-admissible', source: 'platform' }`。
@@ -139,14 +139,14 @@ roadmap-step: 9.7a
   - 兜底审核页仍不提供试用，说明改为"兜底审核暂不支持在创作实例中试用，请依据审核页内容审核"。
   - 控制台"个人实例与名额"页新增"平台审核试用名单"：列出名单（显示名与登录名）；"加入"只能从本租户在职、带平台标志的成员中选择（`listMembers` 的 `platformAdmin`），确认框文案见 AC1；"移出"须确认"该成员的相关创作实例将立即停止"。
   - 租户审核页对 `source_review_tainted` 为真的对话创作版本显示 AC4 的标记。
-  - 工作台草稿面板的试用集中，平台审核项标"平台待审"（`reviewSource: 'platform'`）；平台审核项离开后显示 AC4 的说明与"重置创作实例"；`DELETE /api/authoring/review-trials/{trialId}` 对两种审核项同样有效。
+  - 工作台草稿面板的试用集中，平台审核项标"平台待审"（`reviewSource: 'platform'`）；平台审核项离开后显示 AC4 的说明与"重置工作区"；`DELETE /api/authoring/review-trials/{trialId}` 对两种审核项同样有效。
   - 全部文案中文；不使用 `dangerouslySetInnerHTML`；不新增依赖。
   - 测试：
     - `REQ-CH-009 平台版本的当前审核人在审核页看到在创作实例中试用`（工作台单元：审核人且待审时可用、请求带 `source: 'platform'`、四个错误码的文案）；
     - `REQ-CH-009 兜底审核不显示试用按钮`（工作台单元；由原 `REQ-CH-009 平台版本与兜底审核不显示试用按钮` 改名并去掉平台版本一半）；
     - `REQ-CH-009 租户管理员维护平台审核试用名单，加入须确认代码可能来自其他单位`（工作台单元：候选只有平台管理员、加入与移出的确认文案、请求体）；
     - `REQ-CH-009 租户审核页显示审核污染期间打包的标记`（工作台单元）；
-    - `REQ-CH-008 草稿面板标明平台待审试用项并在其离开后提供重置创作实例`（工作台单元）。
+    - `REQ-CH-008 草稿面板标明平台待审试用项并在其离开后提供重置工作区`（工作台单元）。
 - **AC7 审计（REQ-AUD-001）**：
   - `authoring.trial-added` / `authoring.trial-removed` 载荷加 `source: 'tenant' | 'platform'`；平台审核项的 `versionId` 是平台版本 id。`authoring.closed` 的原因加 `platform-review-consent-removed`、`platform-role-removed`、`review-item-invalid`（立即重启时）。写入**所属租户**的审计链（规格 041：平台身份的动作写执行者所属租户的链）；载荷只含 id、杂凑与原因，不含条目文本、文件内容。
   - 加入试用项、加入同意名单是授予性的：审计失败即不生效（503 `audit-unavailable`）；移出名单、移除试用项、停止与重启、对账是保护性的：照常执行并重试审计。
@@ -227,3 +227,4 @@ roadmap-step: 9.7a
   - L5：包决定过期任务与 `withReviewHooks` 的失败路径同样触发 `versionChanged()`。
   - L6：包源隔离测试另含审核人本人的个人实例、审核人在另一空间中无试用行的创作实例。
   - L7：`createAuthoringReviewTrial` 加 `x-authz: [platform.market.review]`（处理器经过的平台动作；租户分支不经过它）。
+- 2026-11-22 实施偏离汇总（与设计修订记录同日条目同一编号，仍为 approved）：（1）草稿污染标记在仓储 SQL 中读取（挂载代 ∨ 工作区标记）；（2）版本污染标记由插入 SQL 从草稿复制、守卫拒绝去掉；（3）`authoring_system_trials` 另返回 `platform`；（4）`platform_market_trial_ref` 直接以内部判定为准；（5）`platform_market_review_mounted` 只看 `origin = review` 项并排除同杂凑的租户审核项，`role` / `consent` 只给与平台审核有关的成员；（6）包决定失效含已过期未处理的漏洞接受；（7）立即重启不另标会话中断、失败即停止；（8）平台分支的空间核对在服务第 7 步；（9）工作区污染持久化与"重置工作区"、晋升版本的污染标记（迁移 0031）；（10）对账顺序与逐步隔离、过期任务与钩子失败路径触发对账。AC4、AC5、AC6 的正文已按此改写。

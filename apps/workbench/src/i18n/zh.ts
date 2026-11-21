@@ -85,7 +85,7 @@ export const zh = {
     remove: '移除',
     pathPlaceholder: '工作区中的插件目录，如 plugins/my-plugin',
     tryPath: '试用该目录',
-    residue: '移除或替换草稿不会清理它在创作实例中留下的内容。如需清理，请重置创作实例。',
+    residue: '移除或替换草稿不会清理它在创作实例中留下的内容。重置创作实例清理内核目录与 HOME，但不清理工作区（/ws）；如需清理工作区，请重置工作区。',
     reset: '重置创作实例',
     resetConfirm: '重置会删除并重建创作实例的内核目录与 HOME，隔离工作区中的项目配置；当前创作会话不能继续，试用集保留。确定重置？',
     resetAgain: '再次确认：重置创作实例',

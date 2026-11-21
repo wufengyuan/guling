@@ -159,3 +159,14 @@ describe('REQ-TEN-007 规格 017 AC15 紧急访问在时间线中', () => {
     expect(tools.get('c2')!.pep).toEqual({ decision: 'needs_approval', reason: '写操作需要用户确认' });
   });
 });
+
+describe('规格 049 安全审查 L1 审核项失效的通知', () => {
+  it('REQ-CH-008 审核项失效时按事件区分已重启与已停止（重启失败即停止）', () => {
+    seq = 0;
+    const restarted = reduceEvents([ev({ type: 'authoring.closed', reason: 'review-item-invalid', restarted: true })]);
+    expect(restarted.notices.map((n) => n.text)).toEqual(['审核项已失效，创作实例已重启']);
+    expect(restarted.authoringClosed).toBe('review-item-invalid');
+    const stopped = reduceEvents([ev({ type: 'authoring.closed', reason: 'review-item-invalid', restarted: true }), ev({ type: 'authoring.closed', reason: 'review-item-invalid' })]);
+    expect(stopped.notices.map((n) => n.text).at(-1)).toBe('审核项已失效，创作实例已停止');
+  });
+});

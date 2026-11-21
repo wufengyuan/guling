@@ -2,6 +2,20 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-22 · 步骤 9.7a 实施：平台市场版本的审核试用（规格 049；隔离与全栈验证待磁盘）
+
+- **实施**（提交 93aeef6、03af48c、49cf6bd 与本次文档审查修订）：迁移 0030（平台审核试用名单、`authoring_trials.platform_version_id`、草稿与创作版本的污染标记、平台审核项的可试用判定与四个应用 / 系统函数）；`AuthoringService.reviewTrial(…, 'platform')` 按规格 AC2 顺序判定；对账从准备记录停止 / 重启失效的平台审核实例；组合时经 `platform_market_trial_ref` 补全归档（报错即不可试用）；`createAuthoringReviewTrial` 的 `source` 与个人实例设置的名单求差；控制台平台审核页的试用、平台审核试用名单、污染标记，草稿面板的"平台待审"。共享文档：REQ-CH-009 / REQ-PLG-004 / REQ-SES-010 注记、ADR-0047 注记、术语表、风险 R153–R157、规格 043 / 045 / 048 / 032 注记、运维文档"平台审核试用"一节。
+- **安全审查**：有条件通过（无高项）；M1、M2、L1–L7 已修——迁移 **0031**（`kernel_instances.workspace_review_tainted` 工作区污染持久化，只在重置工作区或删除实例数据时清除；晋升版本携带污染标记；`platform_market_review_mounted` 的原因只给与平台审核有关的成员），对账顺序与逐步隔离，立即重启失败即停止，过期任务与钩子失败路径触发对账，草稿面板改为提供"重置工作区"，`createAuthoringReviewTrial` 加 `x-authz`。
+- **文档审查**："尚未"后按 7 项必改与 3 项建议修订（规格 / 设计的偏离清单与表格、"重置工作区"措辞、旧推迟注记的改写说明、`session.interrupted` 的适用范围、R131 / R153、时间线区分重启与停止）。
+- **偏离**（规格与设计修订记录 2026-11-22 同一编号）：（1）草稿污染标记在仓储 SQL 中读取；（2）版本污染标记由插入 SQL 复制、守卫拒绝去掉；（3）`authoring_system_trials` 另返回 `platform`；（4）`platform_market_trial_ref` 以内部判定为准；（5）`platform_market_review_mounted` 只看 `origin = review` 项、原因分类收窄；（6）包决定失效含已过期未处理的漏洞接受；（7）立即重启不另标会话中断、失败即停止；（8）平台分支的空间核对在服务第 7 步；（9）工作区污染持久化与"重置工作区"、晋升版本标记；（10）对账顺序与逐步隔离、过期任务与钩子失败路径触发对账。
+- **验证**：`pnpm check` 通过；0030、0031 已在开发库回滚事务试跑并应用，数据字典已重新生成（修改任一迁移前先 `pnpm stack:reset`）。
+- **待执行（磁盘 ≥ 15 GiB）**：数据库 / 包源 / server 隔离测试（已编写，未运行）、`COMPOSE_PROFILES=isolation pnpm test:isolation` 全量、T009（合成夹具 `platform-review-echo` 与 AC8 / AC9 端到端）、`stack:smoke`、`pnpm e2e`、`pnpm test:contract` 回归；文档一致性复审。命令清单见规格 049 tasks"实施状态"。路线图 9.7a 仍为 doing。
+
+## 2026-11-22 · 步骤 9.5b 开始：插件行可加载的内核包允许清单（规格 050）
+
+- **开始**：9.7a（规格 049，提交 93aeef6、03af48c、49cf6bd）已合入；按已批准的规格 050（提交 3a5dc08）实施，任务 T001–T012 按 tasks 的执行顺序、测试先行；路线图 9.5b 改为 doing，行描述按设计"需要同步的文档"第 7 项更新（链接规格 050、缺省时的失败即拒绝措辞、需求列）。无 SQL 迁移（设计"数据改动"）。
+- **磁盘**：数据卷余量约 12 GiB，低于镜像构建与全栈验证门槛（15 GiB）——先做实测契约（真实 DSH，不需新镜像）、代码、单元与 web 测试、`pnpm check`、`kernel:check 0.2.2-rc.2` 与文档；`runtime-personal:image:check`、夹具参考行重新生成（`plugin-fixtures:build`）、`stack:up` / `stack:smoke` / `test:isolation` / `e2e` 与存量演练待磁盘清理后执行（见规格 050 tasks"实施状态"）。
+
 ## 2026-11-22 · 步骤 9.7a 开始：平台市场版本的审核试用（规格 049）
 
 - **开始**：9.7b（规格 048，提交 7e0c35e）已实施，满足规格 049 决定 D-a 的硬前提；按已批准的规格 049（spec / design / tasks）实施；路线图 9.7a 改为 doing，行描述与完成标准按设计"需要同步的文档"第 10 项更新（此前未写入）。迁移编号 0030（最大编号 0029）。

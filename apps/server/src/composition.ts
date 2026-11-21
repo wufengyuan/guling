@@ -1017,7 +1017,7 @@ export function composeServices(
       restartNow: async (tenantId, instanceId, reason) => {
         const live = pool.personalLive(tenantId).find((r) => r.id === instanceId && r.instanceClass === 'authoring');
         if (live?.personal === undefined) return false;
-        for (const sid of (await sessionStore.activeOnInstance(tenantId, instanceId)).map((r) => r.id)) await sessions.events.append(tenantId, sid, 'authoring.closed', { reason }).catch(() => undefined);
+        for (const sid of (await sessionStore.activeOnInstance(tenantId, instanceId)).map((r) => r.id)) await sessions.events.append(tenantId, sid, 'authoring.closed', { reason, restarted: true }).catch(() => undefined);
         await sessions.recomposeAuthoring(tenantId, live.personal.memberId, live.personal.spaceId, instanceId);
         await pool.restartPersonal(tenantId, instanceId, 'composition');
         return true;
