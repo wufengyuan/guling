@@ -27,12 +27,11 @@ const CHECK = '10X98765432';
  * number, `SYN`, an extension `x123` — except a check character X right after the digits.
  */
 const NON_ALNUM = String.raw`[^\p{L}\p{N}]`;
-// A check character X ends an ID: it may be followed by Chinese text (`…005X的患者`, review 3.6 N1), not by an ASCII
-// letter or digit (an extension `x123` ends the chain at the digits).
-const X_CHECK = String.raw`[Xx](?![0-9A-Za-z])`;
-const CHAIN = new RegExp(String.raw`\d+(?:${X_CHECK})?(?:${NON_ALNUM}{1,8}(?:\d+(?:${X_CHECK})?|${X_CHECK}))*`, 'gu');
-/** Groups and the separators between them. */
-const TOKEN = /\d+[Xx]?|[Xx]|[^\dXx]+/g;
+// Digit-group chains are read by a linear scan (spec 022 AC9): the former whole-chain regex backtracked and overflowed
+// the stack on about a million groups. A check character X ends an ID: it may be followed by Chinese text (`…005X的患者`,
+// review 3.6 N1), not by an ASCII letter or digit (an extension `x123` ends the chain at the digits).
+/** Longest run of separators that still joins two groups. */
+const MAX_SEP = 8;
 /**
  * Private-range IPv4 addresses (10/8, 172.16/12, 192.168/16, 127/8) are not read as digit groups (review M2: tool
  * results are full of them); a port stays a group of its own. Public addresses are read like any other numbers
@@ -67,12 +66,17 @@ const VALID: Record<'cn-mobile' | 'cn-id-18' | 'cn-id-15', (s: string) => boolea
   'cn-mobile': (s) => s.length === 11 && /^1[3-9]\d{9}$/.test(s),
 };
 
-/** The ASCII digit for any Unicode decimal digit (Nd digits come in contiguous runs 0–9). */
+/** The ASCII digit for any Unicode decimal digit (Nd digits come in contiguous runs 0–9); memoised per code point (AC9). */
+const DIGIT_MEMO = new Map<number, string>();
 function asciiDigit(ch: string): string {
   const cp = ch.codePointAt(0)!;
+  const known = DIGIT_MEMO.get(cp);
+  if (known !== undefined) return known;
   let zero = cp;
   for (let i = 0; i < 9 && /\p{Nd}/u.test(String.fromCodePoint(zero - 1)); i++) zero--;
-  return String(cp - zero);
+  const d = String(cp - zero);
+  if (DIGIT_MEMO.size < 4096) DIGIT_MEMO.set(cp, d);
+  return d;
 }
 
 /** Control characters other than tab and line breaks (NUL, NEL, …). */
@@ -130,43 +134,253 @@ function count(re: RegExp, text: string): number {
   return n;
 }
 
-/** Built-in rules over the digit-group chains of one (normalised) text. */
+/** Character classes of the chain scanner: 0 ASCII digit, 1 letter (\p{L}), 2 other number (\p{N}), 3 separator. */
+const CLASS_MEMO = new Map<number, number>();
+function charClass(cp: number): number {
+  if (cp >= 48 && cp <= 57) return 0;
+  if ((cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122)) return 1;
+  if (cp < 128) return 3;
+  let c = CLASS_MEMO.get(cp);
+  if (c === undefined) {
+    const ch = String.fromCodePoint(cp);
+    c = /\p{L}/u.test(ch) ? 1 : /\p{N}/u.test(ch) ? 2 : 3;
+    if (CLASS_MEMO.size < 65536) CLASS_MEMO.set(cp, c);
+  }
+  return c;
+}
+const isX = (cc: number) => cc === 88 || cc === 120;
+/** [0-9A-Za-z] by UTF-16 code unit (the check character's lookahead). */
+const asciiAlnum = (cc: number) => (cc >= 48 && cc <= 57) || (cc >= 65 && cc <= 90) || (cc >= 97 && cc <= 122);
+
+/** Growable group / separator offsets of one chain (reused: no per-group allocation; judged groups are dropped). */
+let gStart = new Int32Array(1024);
+let gEnd = new Int32Array(1024);
+let sStart = new Int32Array(1024);
+let sEnd = new Int32Array(1024);
+/** Group ends in a check X. */
+let gX = new Uint8Array(1024);
+/** Running total of group lengths: `prefix[k + 1] - prefix[i]` = length of groups i..k. */
+let prefix = new Int32Array(1025);
+let groupCount = 0;
+/** Next group start not yet judged; the three window pointers (totals 11, 15, 18) and the next check-X group. */
+let cursor = 0;
+const ptr = new Int32Array(3);
+let nextX = 0;
+const grow = <T extends Int32Array | Uint8Array>(a: T, size: number): T => {
+  const b = (a instanceof Uint8Array ? new Uint8Array(size) : new Int32Array(size)) as T;
+  b.set(a);
+  return b;
+};
+function startChain(): void {
+  groupCount = 0;
+  cursor = 0;
+  prefix[0] = 0;
+  ptr.fill(0);
+  nextX = 0;
+}
+function pushGroup(view: string, start: number, end: number, sepStart: number, sepEnd: number): void {
+  if (groupCount === gStart.length) {
+    const size = gStart.length * 2;
+    gStart = grow(gStart, size);
+    gEnd = grow(gEnd, size);
+    sStart = grow(sStart, size);
+    sEnd = grow(sEnd, size);
+    gX = grow(gX, size);
+    prefix = grow(prefix, size + 1);
+  }
+  gStart[groupCount] = start;
+  gEnd[groupCount] = end;
+  sStart[groupCount] = sepStart;
+  sEnd[groupCount] = sepEnd;
+  gX[groupCount] = isX(view.charCodeAt(end - 1)) ? 1 : 0;
+  prefix[groupCount + 1] = prefix[groupCount]! + (end - start);
+  groupCount++;
+}
+const GLUED = /^(0086|86)(1[3-9]\d{1,9})$/;
+
+/**
+ * Built-in rules over the digit-group chains of one (normalised) text. A chain is a digit run (optionally ending in a
+ * check X), then any number of (1–8 separators, digit run or lone check X). Linear in the text: every code point is
+ * read once by the chain reader, and every group start looks at no more than three candidate windows.
+ */
 function scanChains(text: string, add: (rule: string, n: number) => void): void {
   // A dotted address with a port is read as one dotted run (`139.1.2.3:45678`, review N4): the port is not a time.
   const view = text.replace(PRIVATE_IPV4, ' ip ').replace(/(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})(?![\d.])/g, '$1.$2');
-  CHAIN.lastIndex = 0;
-  for (let m = CHAIN.exec(view); m !== null; m = CHAIN.exec(view)) {
-    // groups[k] and seps[k] = the separator before groups[k] ('' for the first group, and between a country prefix
-    // glued to a mobile number or its first group — `+86139 1234 5678` — and the rest).
-    const groups: string[] = [];
-    const seps: string[] = [];
-    let pending = '';
-    for (const t of m[0].match(TOKEN) ?? []) {
-      if (!/^\d|^[Xx]$/.test(t) && !/^\d+[Xx]$/.test(t)) {
-        pending = t;
-        continue;
-      }
-      const glued = /^(0086|86)(1[3-9]\d{1,9})$/.exec(t);
-      if (glued !== null) {
-        groups.push(glued[1]!, glued[2]!);
-        seps.push(groups.length > 2 ? pending : '', '');
-      } else {
-        groups.push(t);
-        seps.push(groups.length > 1 ? pending : '');
-      }
-      pending = '';
+  const n = view.length;
+  let i = 0;
+  while (i < n) {
+    const c0 = view.charCodeAt(i);
+    if (c0 < 48 || c0 > 57) {
+      i++;
+      continue;
     }
-    let i = 0;
-    while (i < groups.length) {
-      const hit = windowAt(groups, seps, i);
-      if (hit === undefined) {
-        i++;
-        continue;
+    startChain();
+    // First group.
+    let j = readGroup(view, i);
+    addGroup(view, i, j, -1, -1);
+    for (;;) {
+      // A maximal run of separators (code points), joining only when 1–8 long and followed by a group.
+      let k = j;
+      let seps = 0;
+      while (k < n && seps <= MAX_SEP) {
+        const cp = view.codePointAt(k)!;
+        if (charClass(cp) !== 3) break;
+        k += cp > 0xffff ? 2 : 1;
+        seps++;
       }
-      add(hit.rule === 'cn-mobile' ? 'cn-mobile' : 'cn-id', 1);
-      i = hit.end;
+      if (seps === 0 || seps > MAX_SEP || k >= n) break;
+      const cc = view.charCodeAt(k);
+      if (cc >= 48 && cc <= 57) {
+        const e = readGroup(view, k);
+        addGroup(view, k, e, j, k);
+        if (groupCount - cursor > 18) drain(view, add, false);
+        j = e;
+      } else if (isX(cc) && (k + 1 >= n || !asciiAlnum(view.charCodeAt(k + 1)))) {
+        addGroup(view, k, k + 1, j, k);
+        if (groupCount - cursor > 18) drain(view, add, false);
+        j = k + 1;
+      } else break;
+    }
+    drain(view, add, true);
+    i = j;
+  }
+}
+
+/** End of the digit run at `start`, including a check X right after it. */
+function readGroup(view: string, start: number): number {
+  let e = start;
+  while (e < view.length && view.charCodeAt(e) >= 48 && view.charCodeAt(e) <= 57) e++;
+  if (e < view.length && isX(view.charCodeAt(e)) && (e + 1 >= view.length || !asciiAlnum(view.charCodeAt(e + 1)))) e++;
+  return e;
+}
+
+/** A group as the former tokeniser saw it: a country prefix glued to a mobile number becomes two groups. */
+function addGroup(view: string, start: number, end: number, sepStart: number, sepEnd: number): void {
+  if (end - start <= 15 && end - start >= 5) {
+    const glued = GLUED.exec(view.slice(start, end));
+    if (glued !== null) {
+      const cut = start + glued[1]!.length;
+      // The separator before the prefix only when a group came before (the former `groups.length > 2`).
+      if (groupCount > 0) pushGroup(view, start, cut, sepStart, sepEnd);
+      else pushGroup(view, start, cut, -1, -1);
+      pushGroup(view, cut, end, -1, -1);
+      return;
     }
   }
+  if (groupCount > 0) pushGroup(view, start, end, sepStart, sepEnd);
+  else pushGroup(view, start, end, -1, -1);
+}
+
+const groupText = (view: string, k: number) => view.slice(gStart[k]!, gEnd[k]!);
+const sepText = (view: string, k: number) => (sStart[k]! < 0 ? '' : view.slice(sStart[k]!, sEnd[k]!));
+const len = (k: number) => gEnd[k]! - gStart[k]!;
+const endsX = (_view: string, k: number) => gX[k] === 1;
+
+/**
+ * Windows of the chain, judged while it is read: from each start, the first (shortest) valid identifier among the at
+ * most three windows whose total length is exactly 11, 15 or 18 and that do not run past a check X (the former window
+ * walk, AC9 candidates). A start is judged once the groups after it cover 18 characters (or the chain ended); judged
+ * groups are dropped, so memory stays bounded however long the chain is.
+ */
+function drain(view: string, add: (rule: string, n: number) => void, final: boolean): void {
+  for (;;) {
+    if (cursor >= groupCount || (!final && groupCount - cursor <= 18)) break;
+    const i = cursor;
+    while (nextX < groupCount && (nextX < i || gX[nextX] === 0)) nextX++;
+    let hit: { rule: IdRule; end: number } | undefined;
+    for (let t = 0; t < 3 && hit === undefined; t++) {
+      const target = t === 0 ? 11 : t === 1 ? 15 : 18;
+      if (ptr[t]! < i) ptr[t] = i;
+      while (ptr[t]! < groupCount && prefix[ptr[t]! + 1]! - prefix[i]! < target) ptr[t]!++;
+      const j = ptr[t]!;
+      if (j >= groupCount || j > nextX || prefix[j + 1]! - prefix[i]! !== target) continue;
+      hit = candidate(view, i, j, target);
+    }
+    if (hit !== undefined) add(hit.rule === 'cn-mobile' ? 'cn-mobile' : 'cn-id', 1);
+    cursor = hit !== undefined ? hit.end : i + 1;
+  }
+  if (cursor >= 4096) {
+    const c = cursor;
+    gStart.copyWithin(0, c, groupCount);
+    gEnd.copyWithin(0, c, groupCount);
+    sStart.copyWithin(0, c, groupCount);
+    sEnd.copyWithin(0, c, groupCount);
+    gX.copyWithin(0, c, groupCount);
+    prefix.copyWithin(0, c, groupCount + 1);
+    for (let t = 0; t < 3; t++) ptr[t] = Math.max(0, ptr[t]! - c);
+    nextX = Math.max(0, nextX - c);
+    groupCount -= c;
+    cursor = 0;
+  }
+}
+
+/** Char codes of the current candidate (at most 18). */
+const DIGITS = new Uint16Array(18);
+const dv = (k: number) => DIGITS[k]! - 48;
+const dateOk = (y: number, m: number, d: number) => m >= 1 && m <= 12 && d >= 1 && d <= 31 && y >= 1900;
+/** A necessary condition of VALID on the candidate's char codes (prefix, check digit, date ranges). */
+function quickValid(rule: IdRule): boolean {
+  if (rule === 'cn-mobile') return DIGITS[0] === 49 && DIGITS[1]! >= 51 && DIGITS[1]! <= 57;
+  if (rule === 'cn-id-15') return dateOk(1900 + dv(6) * 10 + dv(7), dv(8) * 10 + dv(9), dv(10) * 10 + dv(11));
+  let sum = 0;
+  for (let k = 0; k < 17; k++) {
+    const c = DIGITS[k]!;
+    if (c < 48 || c > 57) return false;
+    sum += (c - 48) * WEIGHTS[k]!;
+  }
+  const last = DIGITS[17]!;
+  if (CHECK.charCodeAt(sum % 11) !== (last === 120 ? 88 : last)) return false;
+  return dateOk(dv(6) * 1000 + dv(7) * 100 + dv(8) * 10 + dv(9), dv(10) * 10 + dv(11), dv(12) * 10 + dv(13));
+}
+
+/**
+ * Groups i..j (total length 11, 15 or 18) as an identifier: valid digits, and either a usual layout (any separators) or
+ * one and the same separator joining all groups, that separator not a list or time separator (nor whitespace, unless the
+ * digits are written one by one) and the groups not a rising list (review 3.6 M1 / N2 / N3).
+ */
+function candidate(view: string, i: number, j: number, total: number): { rule: IdRule; end: number } | undefined {
+  const x = endsX(view, j);
+  const rule: IdRule | undefined = total === 18 ? 'cn-id-18' : total === 15 && !x ? 'cn-id-15' : total === 11 && !x ? 'cn-mobile' : undefined;
+  if (rule === undefined) return undefined;
+  // The digits as char codes, without building strings: most candidates fail here (AC9: constant work per candidate).
+  let n = 0;
+  for (let k = i; k <= j; k++) for (let p = gStart[k]!; p < gEnd[k]!; p++) DIGITS[n++] = view.charCodeAt(p);
+  if (!quickValid(rule)) return undefined;
+  const groups = j - i + 1;
+  let layout = groups === 1;
+  if (!layout)
+    for (const l of LAYOUTS[rule]) {
+      if (l.length !== groups) continue;
+      let same = true;
+      for (let k = 0; k < groups && same; k++) same = l[k] === len(i + k);
+      if (same) {
+        layout = true;
+        break;
+      }
+    }
+  if (!layout) {
+    // Whitespace is how value lists are written ("140 98 22 135 7"): a whitespace-only separator counts here only
+    // for digits written one by one.
+    const first = sepText(view, i + 1);
+    if (first === '' || LIST_SEP.test(first)) return undefined;
+    for (let k = i + 2; k <= j; k++) if (!sameSep(view, k, i + 1)) return undefined;
+    if (/^\s+$/.test(first)) for (let k = i; k <= j; k++) if (len(k) !== 1 && !(len(k) === 2 && endsX(view, k))) return undefined;
+    const parts: string[] = [];
+    for (let k = i; k <= j; k++) parts.push(groupText(view, k));
+    if (increasing(parts)) return undefined;
+  }
+  let digits = '';
+  for (let k = i; k <= j; k++) digits += groupText(view, k);
+  return VALID[rule](digits) ? { rule, end: j + 1 } : undefined;
+}
+
+/** The separators before groups a and b are the same text. */
+function sameSep(view: string, a: number, b: number): boolean {
+  if (sStart[a]! < 0 || sStart[b]! < 0) return sStart[a]! < 0 && sStart[b]! < 0;
+  const la = sEnd[a]! - sStart[a]!;
+  if (la !== sEnd[b]! - sStart[b]!) return false;
+  for (let p = 0; p < la; p++) if (view.charCodeAt(sStart[a]! + p) !== view.charCodeAt(sStart[b]! + p)) return false;
+  return true;
 }
 
 /**
@@ -174,36 +388,6 @@ function scanChains(text: string, add: (rule: string, n: number) => void): void 
  * any identifier splits into rising groups (`1-3-9-12-345-678`, review 3.6 C1).
  */
 const increasing = (gs: string[]) => gs.length >= 5 && gs.every((g) => g.replace(/[Xx]$/, '').length <= 2) && gs.every((g, k) => k === 0 || Number(g.replace(/[Xx]$/, '')) > Number(gs[k - 1]!.replace(/[Xx]$/, '')));
-
-/**
- * The first (shortest) valid identifier formed by the groups starting at `start`. A window of several groups counts
- * when it is a usual layout (any separators), or when one and the same separator joins all its groups, that separator
- * is not a list or time separator (nor whitespace, unless the digits are written one by one) and the groups are not a
- * rising list (review 3.6 M1 / N2 / N3).
- */
-function windowAt(groups: string[], seps: string[], start: number): { rule: IdRule; end: number } | undefined {
-  let digits = '';
-  for (let j = start; j < groups.length; j++) {
-    const g = groups[j]!;
-    const x = /[Xx]$/.test(g);
-    digits += g;
-    if (digits.length > 18) break;
-    const rule: IdRule | undefined = digits.length === 18 ? 'cn-id-18' : digits.length === 15 && !x ? 'cn-id-15' : digits.length === 11 && !x ? 'cn-mobile' : undefined;
-    if (rule !== undefined && VALID[rule](digits)) {
-      const parts = groups.slice(start, j + 1);
-      const between = seps.slice(start + 1, j + 1);
-      const lengths = parts.map((p) => p.length);
-      const layout = parts.length === 1 || LAYOUTS[rule].some((l) => l.length === lengths.length && l.every((n, k) => n === lengths[k]));
-      // Whitespace is how value lists are written ("140 98 22 135 7"): a whitespace-only separator counts here only
-      // for digits written one by one.
-      const spaced = /^\s+$/.test(between[0] ?? '');
-      const uniform = between.every((sp) => sp === between[0] && sp !== '' && !LIST_SEP.test(sp)) && !increasing(parts) && (!spaced || parts.every((p) => p.length === 1 || /^\d[Xx]$/.test(p)));
-      if (layout || uniform) return { rule, end: j + 1 };
-    }
-    if (x) break;
-  }
-  return undefined;
-}
 
 /** Separators and format characters between letters / digits removed: `SYN 1234-5678` → `SYN12345678`. */
 const STRIP = new RegExp(String.raw`(?<=[A-Za-z0-9])${NON_ALNUM}{1,8}(?=[A-Za-z0-9])`, 'gu');
@@ -218,18 +402,48 @@ const into =
     if (n > 0) map.set(rule, (map.get(rule) ?? 0) + n);
   };
 
-/** Scans every string, number and object key in the request body (nested JSON text included). */
-export function scanRequest(body: unknown, formats: IdentifierFormat[]): EgressHit[] {
+/** Rule counts of one string: `[rule, count]` pairs with a count > 0, in rule order. */
+export type TextHits = [string, number][];
+
+/**
+ * The built-in rules and the registered formats over one string (a pure function of the string: the unit of the rule
+ * cache, spec 022 AC5, and of the scan worker, AC9).
+ */
+export function scanText(raw: string, formats: IdentifierFormat[]): TextHits {
   const totals = new Map<string, number>();
-  const scan = (raw: string, add: Add) => {
-    const decoded = raw.includes('\\u') ? unescaped(raw) : raw;
-    const text = normaliseText(decoded);
-    scanChains(text, add);
-    // Registered formats: on the text and on the separator-free view; per format the larger count.
-    const flat = stripped(text);
-    for (const f of formats) add(f.name, Math.max(count(f.pattern, text), flat === text ? 0 : count(f.pattern, flat)));
+  const add = into(totals);
+  const decoded = raw.includes('\\u') ? unescaped(raw) : raw;
+  const text = normaliseText(decoded);
+  scanChains(text, add);
+  // Registered formats: on the text and on the separator-free view; per format the larger count.
+  const flat = stripped(text);
+  for (const f of formats) add(f.name, Math.max(count(f.pattern, text), flat === text ? 0 : count(f.pattern, flat)));
+  return [...totals];
+}
+
+/** A request body as the strings to scan and how their counts combine (spec 022 AC5: shared by cache and worker). */
+export type ScanNode = number | { parsed: ScanNode[]; raw: number };
+export interface ScanPlan {
+  /** Distinct strings to scan. */
+  texts: string[];
+  /** Top-level nodes: a text index, or nested JSON text (parsed values and the raw view, per rule the larger count). */
+  nodes: ScanNode[];
+}
+
+/** Every string, number and object key in the request body (nested JSON text included), as a scan plan. */
+export function planScan(body: unknown): ScanPlan {
+  const texts: string[] = [];
+  const index = new Map<string, number>();
+  const leaf = (t: string): number => {
+    let k = index.get(t);
+    if (k === undefined) {
+      k = texts.length;
+      texts.push(t);
+      index.set(t, k);
+    }
+    return k;
   };
-  const walk = (v: unknown, add: Add): void => {
+  const walk = (v: unknown, out: ScanNode[]): void => {
     if (typeof v === 'string') {
       const t = v.trim();
       if ((t.startsWith('{') || t.startsWith('[')) && t.length <= MAX_NESTED_JSON) {
@@ -242,26 +456,76 @@ export function scanRequest(body: unknown, formats: IdentifierFormat[]): EgressH
         if (parsed !== undefined) {
           // JSON text inside a string (tool call arguments, JSON content) is forwarded as it is: scan its parsed values
           // (escapes decoded) AND the raw text — duplicate keys and long numbers lose digits when parsed (review H2).
-          // Per rule the larger count, so one identifier is not counted twice.
-          const fromParsed = new Map<string, number>();
-          const fromRaw = new Map<string, number>();
-          walk(parsed, into(fromParsed));
-          // In the raw view JSON structure breaks chains: array elements and fields are not one number (review N2);
-          // duplicate keys and long numbers each sit inside one token and are still read.
-          scan(v.replace(/[[\]{},:"]/g, ' J '), into(fromRaw));
-          for (const rule of new Set([...fromParsed.keys(), ...fromRaw.keys()])) add(rule, Math.max(fromParsed.get(rule) ?? 0, fromRaw.get(rule) ?? 0));
+          // In the raw view JSON structure breaks chains: array elements and fields are not one number (review N2).
+          const inner: ScanNode[] = [];
+          walk(parsed, inner);
+          out.push({ parsed: inner, raw: leaf(v.replace(/[[\]{},:"]/g, ' J ')) });
           return;
         }
       }
-      scan(v, add);
-    } else if (typeof v === 'number') scan(String(v), add);
-    else if (Array.isArray(v)) for (const x of v) walk(x, add);
+      out.push(leaf(v));
+    } else if (typeof v === 'number') out.push(leaf(String(v)));
+    else if (Array.isArray(v)) for (const x of v) walk(x, out);
     else if (v !== null && typeof v === 'object')
       for (const [k, x] of Object.entries(v)) {
-        scan(k, add);
-        walk(x, add);
+        out.push(leaf(k));
+        walk(x, out);
       }
   };
-  walk(body, into(totals));
+  const nodes: ScanNode[] = [];
+  walk(body, nodes);
+  return { texts, nodes };
+}
+
+/** Totals of a plan from the per-text results (`results[k]` for `plan.texts[k]`). */
+export function combinePlan(plan: ScanPlan, results: readonly (readonly (readonly [string, number])[])[]): EgressHit[] {
+  const sum = (nodes: ScanNode[], add: Add): void => {
+    for (const node of nodes) {
+      if (typeof node === 'number') for (const [rule, n] of results[node]!) add(rule, n);
+      else {
+        // Per rule the larger count of parsed values and raw view, so one identifier is not counted twice.
+        const fromParsed = new Map<string, number>();
+        sum(node.parsed, into(fromParsed));
+        const fromRaw = new Map<string, number>(results[node.raw]!);
+        for (const rule of new Set([...fromParsed.keys(), ...fromRaw.keys()])) add(rule, Math.max(fromParsed.get(rule) ?? 0, fromRaw.get(rule) ?? 0));
+      }
+    }
+  };
+  const totals = new Map<string, number>();
+  sum(plan.nodes, into(totals));
   return [...totals].map(([rule, n]) => ({ rule, count: n }));
+}
+
+/** Scans every string, number and object key in the request body (nested JSON text included). */
+export function scanRequest(body: unknown, formats: IdentifierFormat[]): EgressHit[] {
+  const plan = planScan(body);
+  return combinePlan(plan, plan.texts.map((t) => scanText(t, formats)));
+}
+
+/** The rule cache's view (spec 022 AC5): per string, its counts (zero hits included). */
+export interface RuleResultCache {
+  get(text: string): readonly (readonly [string, number])[] | undefined;
+  set(text: string, hits: TextHits): void;
+}
+
+/**
+ * `scanRequest` scanning only the strings the cache does not know, writing their results back. Equal to the full scan:
+ * the rules judge every string on its own, nothing is concatenated across strings.
+ */
+export function scanRequestCached(body: unknown, formats: IdentifierFormat[], cache: RuleResultCache): { hits: EgressHit[]; scannedChars: number; cached: number } {
+  const plan = planScan(body);
+  let scannedChars = 0;
+  let cached = 0;
+  const results = plan.texts.map((t) => {
+    const hit = cache.get(t);
+    if (hit !== undefined) {
+      cached++;
+      return hit;
+    }
+    scannedChars += t.length;
+    const r = scanText(t, formats);
+    cache.set(t, r);
+    return r;
+  });
+  return { hits: combinePlan(plan, results), scannedChars, cached };
 }
