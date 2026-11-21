@@ -186,7 +186,8 @@ roadmap-step: 4.3c（见 docs/06-roadmap/step-4.3-split.md）
 - 2026-11-15 按复审修订：口令在按前缀选择之外，`scrypt$` 情形另跑一次伪 PBKDF2-SM3 以均衡时间（N1）；切换从 `pg_roles` 枚举并锁定全部非所有者登录角色、只恢复被改动的（N2）；轮换遇到已存在的版本路径即中止告警（N3）；`provider` / `softKek` 只返回给平台管理员（N4）；OpenBao 策略写出完整能力（见设计）。
 
 - 注记（2026-11-16，[规格 036](../036-agent-factory-presets/spec.md) 实施，步骤 6.2）：规格 036 的内容杂凑与说明文件杂凑暂用 `node:crypto` SHA-256（main 尚无 `CryptoSuite`）；4.3c 合入时迁到 `CryptoSuite.hash`（国密模式 SM3）。`pr1` 的 `doc-review` 用途 `preset` 随 4.4 恢复登记。
-- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：本步收窄为第一部分，迁移改号，新增 AC17–AC20（阶段 9 的密码用途、阶段 9 服务拒绝 `sm`、加密覆盖门禁、合入验证），见下一节。**修订待审**（文档一致性审查；AC17、AC19 另过安全审查）。
+- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：本步收窄为第一部分，迁移改号，新增 AC17–AC20（阶段 9 的密码用途、阶段 9 服务拒绝 `sm`、加密覆盖门禁、合入验证），见下一节。**修订已批准（2026-11-21，文档一致性复审通过）**（文档一致性审查；AC17、AC19 另过安全审查）。
+- 2026-11-21 按审查意见修改：AC17 把 A4 的持久化 / 审计值、A5、A17 移出"逐字节一致"，改为带密钥 HMAC 且不可用即拒绝；AC17、AC18 写明测试名；AC19 增加外部自由文本列规则；协调者决定 4–7。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
 
@@ -207,14 +208,22 @@ roadmap-step: 4.3c（见 docs/06-roadmap/step-4.3-split.md）
 ### 新增验收标准
 
 - **AC17 阶段 9 密码用途登记与接线**（NFR-CMP-001）：设计"规格修订"一节表 A 的每一行——
-  - 标为"随套件"的行经 `CryptoSuite`（`hash`、`hmac`、`serviceTokens`，以及新增的中继标注签名接口）实现；`intl` 下与现状逐字节一致：已存杂凑、已签发令牌、已持久化的句柄命名空间与路由键都不变；
+  - 标为"随套件"的行经 `CryptoSuite`（`hash`、`hmac`、`serviceTokens`，以及新增的中继标注签名接口）实现；`intl` 下与现状逐字节一致：已存杂凑、已签发令牌、已持久化的句柄命名空间与路由键都不变——**但下一条的三处除外**；
+  - **改为带密钥 HMAC 的三处（协调者决定 1，行为变化，不在"逐字节一致"范围内）**：
+    - A4 的**持久化与审计值**（`approvals.kernel_input_sha256`、审计 `kernel.permission-*` 的 `inputSha256`）：core 在持久化 / 审计边界对内核交来的参数杂凑再做 `TenantKeyring.hmac`（intl 为 Transit HMAC-SHA256），库中与审计中只出现 HMAC 值；`packages/kernel-dsh` 进程内的冻结参数比较（driver 中的 SHA-256 相等比较，假内核同样）保持不变，登记为表 A 的例外，kernel-dsh 从不接触租户密钥；
+    - A5（`workspace.skill-read` 的 `nameSha256`、创作试用的 `pathSha256`）：改为 `TenantKeyring.hmac`；
+    - A17（包源日志的 `memberSha`）：改为以**每进程随机密钥**做 HMAC（包源不取得 OpenBao 或 Transit 的任何权限；同一进程内可关联，重启后不可关联）；
+    - 失败即拒绝：HMAC 不可用（Transit 不可达、密钥缺失、超时）时审计写入失败、该次操作被拒绝，**从不回退为不带密钥的 SHA-256**；
+    - 存量审计行保留原来的不带密钥摘要（审计链不可改写），作为风险登记（提议编号 R158，见设计"规格修订"第 8 小节）；
   - 标为"例外"的行写明理由（非密码用途、外部格式或协议）；
-  - 每行一个测试，测试名 `NFR-CMP-001 原语清单：<用途>`；
-  - 源码约束（分支上的 `crypto-usage.test.ts` 扩展）：`node:crypto` 的杂凑、HMAC、签名直接调用只允许出现在 `packages/crypto` 与表 A 例外行所列文件中。
-- **AC18 阶段 9 服务拒绝 `sm`**（NFR-SEC-003，失败即拒绝）：阶段 9 新增的每个进程——个人 / 创作 / 入库宿主（含中继与启动器）、包源、插件运行器与数据插件运行器——在 `GULING_CRYPTO=sm` 时于读取任何密钥、建立任何监听之前以 `crypto.sm-not-enabled` 拒绝；不读取该变量的进程须由 compose 不向其传入、且其签名与校验对端已拒绝来保证。逐个服务的做法写在设计中；测试增补到 `crypto-startup.test.ts` 与各服务的启动测试。
+  - 每行一个测试，测试名 `NFR-CMP-001 原语清单：<用途>`；另有 `NFR-CMP-001 内核参数杂凑在持久化与审计边界改为租户 HMAC`、`NFR-CMP-001 技能名与路径摘要改为租户 HMAC`、`NFR-CMP-001 包源成员摘要为每进程密钥 HMAC`、`NFR-CMP-001 HMAC 不可用即拒绝且不回退`；
+  - 源码约束（分支上的 `crypto-usage.test.ts` 扩展）：`node:crypto` 的杂凑、HMAC、签名直接调用只允许出现在 `packages/crypto` 与表 A 例外行所列文件中；测试名 `NFR-CMP-001 密码原语调用点只在 packages/crypto 与例外清单`（沿用 AC1 的测试，例外清单扩展到表 A）。
+- **AC18 阶段 9 服务拒绝 `sm`**（NFR-SEC-003，失败即拒绝）：阶段 9 新增的每个进程——个人 / 创作 / 入库宿主（含中继与启动器）、包源、插件运行器与数据插件运行器——在 `GULING_CRYPTO=sm` 时于读取任何密钥、建立任何监听之前以 `crypto.sm-not-enabled` 拒绝；不读取该变量的进程须由 compose 不向其传入、且其签名与校验对端已拒绝来保证。逐个服务的做法写在设计中；测试增补到 `crypto-startup.test.ts` 与各服务的启动测试，测试名 `NFR-SEC-003 阶段 9 服务在 GULING_CRYPTO=sm 下读密钥与监听之前拒绝启动：<服务>`（每个进程一条），以及 `NFR-SEC-003 compose 向阶段 9 服务传入 GULING_CRYPTO`。
 - **AC19 加密覆盖门禁**（REQ-OPS-004，R12）：数据库隔离测试读取 `pg_description`：
   - 注释以 `L3` 开头的列必须是 `bytea`、列名以 `_enc` 结尾、注释含"加密:是"；
   - 注释以 `L2 加密:否` 开头的列必须在显式例外清单中（含阶段 9 的 13 列，见设计表 B），清单之外的即失败；
+  - **来自外部输入的自由文本不得标为 L1**：存放第三方或成员输入的自由文本的列（如 `data_tools.observed`——第三方插件报告的名称、说明与输入模式；`data_sources.disabled_reason`——管理员填写的停用原因）须标为 L2（并因此进入上一条的例外清单或加密），或者在写入路径上经敏感数据检测、命中即为占位，并由清单逐列写明所依据的检测；门禁维护一份"外部自由文本列"清单，清单中的列注释以 `L1` 开头且没有登记检测依据即失败。实施时先把这两列改标 L2（新迁移只改注释，不改数据）或补上检测依据，二选一写入设计表 B；
+  - 测试名 `REQ-OPS-004 L3 列必须为 _enc 密文列`、`REQ-OPS-004 L2 明文列必须在例外清单中`、`REQ-OPS-004 外部自由文本列不得为未经检测的 L1`；
   - 此后 4.8 / 4.11 / 4.10 等步骤新增的列自动受此门禁约束。
 - **AC20 合入验证（第一部分完成标准）**：
   - `intl` 下：`pnpm check`；`pnpm test:contract`；全新栈 `COMPOSE_PROFILES=isolation pnpm test:isolation`（零失败；分支此前全量隔离中出现 9 次的 PostgreSQL 后端退出码 2 须复现并说明原因，或在全新栈上确认不再出现）；`pnpm stack:reset && pnpm stack:up && pnpm stack:smoke`；`pnpm e2e`；`pnpm runtime-personal:image:check`；`pnpm plugin-runner:image:check`；`pnpm plugin-fixtures:build --check`；`pnpm docs:check`；
@@ -232,3 +241,7 @@ roadmap-step: 4.3c（见 docs/06-roadmap/step-4.3-split.md）
 1. 未加密钥的摘要（内核输入杂凑、skill 名 / 路径摘要、包源成员杂凑）改为租户 HMAC，须安全审查。
 2. 市场归档内容地址（`archive_sha256`）在 `sm` 下登记为外部格式例外（第 2 部分最终确认）。
 3. 采用按分支任务 T016 重建的 9 项文档缺口清单。
+4. （审查修订，2026-11-21，最终）决定 1 的落点：A4 只改持久化与审计值（core 在边界做 `TenantKeyring.hmac`），`packages/kernel-dsh` 进程内的冻结比较保持 SHA-256 并登记为例外、不接触租户密钥；A5 改为租户 HMAC；A17 改为每进程随机密钥 HMAC，包源不取得 OpenBao / Transit 权限。HMAC 不可用即审计失败、操作被拒绝，不回退。三处移出 AC17 的"逐字节一致"范围，由专门任务（T024）实施。存量审计行的不带密钥摘要不改写，登记风险。
+5. 数据网关声明签名（`typ: data-claims`，Ed25519，表 A 的 A20）在 `sm` 下登记为**外部格式例外**：校验方是数据沙箱中的第三方数据插件代码（经 `GULING_CLAIMS_KEYS` 取得公钥），通用 JOSE 库只支持 EdDSA 等标准算法；本规格对 `sm` 的签名要求只覆盖古灵自己签发且由古灵（或古灵的校验工具）校验的签名（服务令牌、检查点、中继标注），与此一致。第二部分（8.2）的切换手册写明该密钥保留、不随切换销毁，并交密评确认。
+6. 表 A 的 A3 更正：server → 数据插件运行器的控制通道是静态持有者密钥加 mTLS（无签名令牌），归入 A18；遗漏的调用点按设计"规格修订"第 2 小节逐行归类。
+7. AC19 增加"外部自由文本列不得为未经检测的 L1"规则（`data_tools.observed`、`data_sources.disabled_reason` 为首批）。

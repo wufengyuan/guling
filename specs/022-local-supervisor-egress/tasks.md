@@ -104,12 +104,14 @@ spec: 022-local-supervisor-egress
 
 前置更新：4.3a、4.3b 已完成；4.3c 第一部分已合入（`CryptoSuite` 直接使用，不再提供临时实现；`GULING_CRYPTO=sm` 的重跑随 8.2，T014 中该项删除）；P1 已完成（9.6a 合入后才改数据网关的结果路径）。本步与 4.8 并行（文件集 GW ∥ DP 连接器部分）；T017 改 `packages/core` 的数据插件结果处理，与 4.8 / 4.11 无交叉，但须与协调者确认当时没有其他实施代理在改 `packages/core/src/data-plugins/**`。
 
+**执行顺序**：T001–T011 → T015 → T016 → T017 → T020 → T012（基准，依赖 T020 的运维登记函数）→ T018 → T013 → T014 → T019（新增的 T015–T018、T020 在原来的收尾任务 T013、T014 与 T019 之前完成）。
+
 改动的既有任务：
 
 - T001 增加：个人监听与创作监听上真实 DSH 请求的回放行为（同 T001 原项，经 sim-model 记录观察）；宿主 Ollama `qwen2.5:7b` 是否仍可用（`ollama list`）。
 - T002 增加：删除网关的 `BACKENDS` 环境变量，改读 `MODEL_BACKENDS_FILE`（个人与创作监听同用）；`DEFAULT_LOCAL` 作为 ADR-0045 改投域内的目标；迁移取下一个空号（不是 0022）。
 - T009 增加：`/internal/review` 的实例查找接受 `personal`（及 4.10 之后的 `executor`）类别并校验租户。
-- T012 按规格 AC15：负载生成器经个人监听（缺省）与生产监听各跑一次。
+- T012 按规格 AC15：负载生成器经个人监听（缺省）与生产监听各跑一次；测试宿主只经 T020 的运维函数登记。
 - T014 删除"另以 `GULING_CRYPTO=sm` 各跑一次"；增加 `pnpm e2e` 与 `pnpm runtime-personal:image:check`（个人监听改动）。
 
 新增任务：
@@ -123,6 +125,12 @@ spec: 022-local-supervisor-egress
 - [ ] T017 数据网关结果与元数据复核（AC13）——测试先行：`data-plugins-review.test.ts`、`data-gateway-review.isolation.test.ts`；冒烟增加 `dataSupervisorInjectionCheck`（合成数据插件返回含注入标记的值，被替换）。
 
   验证：`pnpm test`；`pnpm test:isolation`；`pnpm stack:smoke`；`pnpm plugin-runner:image:check`（运行器未改则 `--no-build`）。
+- [ ] T020 审查修订（spec AC12 / AC13 / AC15 的审查修订条目，协调者决定 3–5）——测试先行：
+  - `REQ-EGR-003 创作/只限域内实例路由到出域后端即拒绝`、`REQ-EGR-003 实例事实查找失败即拒绝`、`REQ-EGR-003 跳过复核只取决于后端 egress 为 false`、`REQ-EGR-003 个人监听的出域复核与内容来源无关`（`listeners.isolation.test.ts`）；
+  - `REQ-DP-005 模型上下文使用已确认的工具定义而非实时观察元数据`（`data-plugins-review.test.ts`）；
+  - `ops_bench_host_pin` 迁移（与 T002 同一迁移；`host_class = 'personal'`、`supervisor_instance = 'bench:' || p_host`，不改检查约束）与 `tools/stack/src/bench-egress.ts`；`apps/server/test/openapi-routes.test.ts` · `REQ-EGR-003 server 不暴露测试宿主登记路由`；授权矩阵增补。
+
+  验证：`pnpm test`；`pnpm test:isolation`；`pnpm db:docs`。
 - [ ] T018 R99 重测（AC16）：在本地 `qwen2.5:7b` 上重跑规格 036 的 E1(f) C2，数值写入进展日志与 R99；生产编排模型上的重跑登记 external-verification（协调者）。
 
   验证：进展日志条目；external-verification 条目。
@@ -131,4 +139,5 @@ spec: 022-local-supervisor-egress
 ## 修订记录
 
 - 2026-11-15 初稿与审查修订（见设计修订记录）。
-- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：前置更新，T001 / T002 / T009 / T012 / T014 改动，新增 T015–T019。**修订待审**。
+- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：前置更新，T001 / T002 / T009 / T012 / T014 改动，新增 T015–T019。**修订已批准（2026-11-21，文档一致性复审通过）**。
+- 2026-11-21 按审查意见修改：新增 T020（跳过复核判据与两种拒绝、只用已确认工具定义、基准宿主运维登记）；写明执行顺序。

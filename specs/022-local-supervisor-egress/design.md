@@ -502,7 +502,8 @@ Ollama 宿主进程，`qwen2.5:7b` Q4，`format: json`、`temperature 0`、`num_
   - **收紧（合入时写入第 1 节）**：生产中被 `KB_EMBEDDER`、`KB_RERANKER` 或 `SUPERVISOR` 引用的 `egress: false` 后端必须为 `https` 且配置 `caFile`（只信任该文件中的 CA，不用系统信任库），否则网关拒绝启动；对应规格 028 连接清单新增的第 33 行。本地栈的宿主 Ollama（`http://host.docker.internal:11434`）只在非生产允许。
 - 2026-11-15 注记（规格 034，步骤 5.5）：复核接口 `/internal/review` 的 server 请求体形态 `purpose` 由 `document | artifact` 扩为 `document | artifact | sandbox-file`（沙箱工作区的用户上传文件）：只经 server 的 `typ: doc-review` 令牌、只用域内监督后端、不读写复核缓存、截止 30 s、低优先级类、单次 ≤ 2,000,000 码点（分批），返回的 `identifiers` 非空即把文件判为 L3 并拒绝接收；复核不可用即拒绝上传。沙箱代码输出按普通工具结果经 data-plane 的 AC6 注入复核，不新增形态。
 - 2026-11-16 注记（规格 035，步骤 6.1，ADR-0040 对 ADR-0020 / 0027 的修订）：网关内部监听新增 `POST /internal/eval/judge`（`EVAL_JUDGE` 只能引用 `egress: false` 且通过域内地址校验的后端，生产须 `https` + `caFile`，未配置 404，不改投、不缓存）与 `/internal/eval/runs/{runId}`（登记 `cloudForbidden` 与哨兵、删除、计数；对 `kernel_instances.eval_run_id` 非空的实例，未登记即拒绝，`cloudForbidden` 时拒绝 `egress: true` 后端）；`/internal/review` 的 `purpose` 增加 `eval-case`（server 令牌 `typ: doc-review`，不读写复核缓存）；评测实例的出域复核缓存只用（租户, 实例）作用域，不读写（租户, 空间）作用域。
-- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：监听覆盖、数据网关复核接线、preset 复核、负载生成器、迁移号与测试，见下一节。**修订待审**（文档一致性与安全审查）。
+- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：监听覆盖、数据网关复核接线、preset 复核、负载生成器、迁移号与测试，见下一节。**修订已批准（2026-11-21，文档一致性复审通过）**（文档一致性与安全审查）。
+- 2026-11-21 按审查意见修改：第 1 小节写明跳过复核的唯一判据、两种拒绝与"与内容来源无关"；第 3 小节只用已确认的工具定义；第 5 小节基准宿主只经运维函数登记（否决 `NODE_ENV` 测试路径）。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
 
@@ -515,6 +516,12 @@ Ollama 宿主进程，`qwen2.5:7b` Q4，`format: json`、`temperature 0`、`num_
 - 复核缓存作用域：个人与创作实例只用（租户, 实例）作用域，不读写（租户, 空间）作用域（与评测实例相同的理由：实例里可能有第三方插件，不让一个实例的判定结果惠及他人）。
 - `/internal/*` 只在内部监听（`MODEL_GATEWAY_INTERNAL_HOST`，app 网络）；生产、非生产、个人、创作四类监听对该前缀一律 404（测试逐类断言）。
 - ADR-0045 的"改投域内"：路由决策先于出域管线；被改投的请求不进入复核与别名，`model.requested` 记 `rerouted: true`（字段名由实现定，登记 AsyncAPI / 审计类别）。
+- **跳过复核的唯一判据（审查修订，协调者决定 4）**：路由决策的输出是一个后端名；服务按 `MODEL_BACKENDS_FILE` 中该后端的 `egress` 标志决定是否进入出域管线——只有 `egress === false` 才跳过复核与别名，缺失、非布尔或后端不在文件中一律按出域处理。监听类别、实例类别、`rerouted` 都只是输入，不是跳过的依据。
+- **两种拒绝**：
+  - 实例类别为 `authoring`，或个人实例的事实为"只限域内"（`domain_only`，或 ADR-0045 的改投条件成立），而解析出的后端为出域：拒绝（错误码沿用 `egress-denied` 一类，审计 `model.requested` 记 `result: denied`、原因 `domain-only-egress-backend`），不进入复核、不转发；
+  - `ModelInstanceAuth.lookup` 抛错、超时或返回不完整（缺 `instance_class` / `domain_only`）：拒绝，原因 `instance-facts-unavailable`。
+- **与内容来源无关**：出域管线的输入是整份转发请求体；复核单元的提取（AC5）不区分文本来自成员、工具结果、本地工具、skill 正文或插件输出，也不读取任何"来源"标记。
+- 测试：`apps/model-gateway/test/listeners.isolation.test.ts` 增补 `REQ-EGR-003 创作/只限域内实例路由到出域后端即拒绝`、`REQ-EGR-003 实例事实查找失败即拒绝`、`REQ-EGR-003 跳过复核只取决于后端 egress 为 false`（后端文件中 `egress` 缺失的后端被当作出域）、`REQ-EGR-003 个人监听的出域复核与内容来源无关`（同一注入文本分别放在用户消息、工具结果、系统提示中的 skill 正文位置，三者都被复核标记）。
 
 ### 2 后端配置（AC1 修订）
 
@@ -527,6 +534,7 @@ Ollama 宿主进程，`qwen2.5:7b` Q4，`format: json`、`temperature 0`、`num_
 - 复核单元的提取复用 AC5；结果以字段为准，非 JSON 部分已被规格 044 丢弃，不另处理。
 - 截止时间：`SUPERVISOR_TOOL_DEADLINE_MS`（默认 15000）与数据挂载的调用时限取小；超时即拒绝。
 - 元数据：数据插件 `tools/list` 的观察（`observedToolProblem`）增加复核；结果写入既有的 `blocked` 原因。
+- **模型上下文只用已确认的定义（审查修订，协调者决定 5）**：数据网关的 `tools/list` 应答（提供给个人实例）从确认记录（规格 044 的已确认名称、说明、输入模式与签名）生成，不读 `data_tools.observed`；观察到的签名与确认签名不同即按规格 044 回到"待确认"并停止提供该工具。复核只作用于"观察 → 确认"之间，确认后的定义不再变化。测试 `REQ-DP-005 模型上下文使用已确认的工具定义而非实时观察元数据`（观察元数据被改为含注入文本后，个人实例看到的仍是确认时的定义，且工具进入待确认）。
 - 测试：`packages/core/test/data-plugins-review.test.ts` · `REQ-DP-005 数据插件结果：监督标记替换、复核失败拒绝且审计照写、元数据标记不收录、复核失败不改已确认工具`；`apps/data-plane/test/data-gateway-review.isolation.test.ts` · `NFR-SEC-004 数据插件结果经复核接口、实例查找接受个人实例且校验租户`。
 
 ### 4 preset 复核（AC14）
@@ -536,15 +544,22 @@ Ollama 宿主进程，`qwen2.5:7b` Q4，`format: json`、`temperature 0`、`num_
 
 ### 5 基准（AC15）
 
-- `e2e/bench/egress.bench.ts` 增加 `--listener personal | production`（缺省 personal）。个人监听的客户端：以开发 CA 签发的测试宿主证书（`stack:up` 已生成个人宿主证书的同一机制），以测试宿主密钥签中继标注；测试宿主经 server 的固定关系登记接口登记（只在 `NODE_ENV` 非生产时可用的测试路径，或直接经运维函数写入固定行——实现时二选一，须安全审查）。不启动 DSH。
+- `e2e/bench/egress.bench.ts` 增加 `--listener personal | production`（缺省 personal）。个人监听的客户端：以开发 CA 签发的测试宿主证书（`stack:up` 已生成个人宿主证书的同一机制），以测试宿主密钥签中继标注；测试宿主的登记**只**经运维函数写入固定行（审查修订，协调者决定 3）：
+  - 新迁移增加安全定义者函数 `ops_bench_host_pin(p_host text, p_tenant uuid, p_public_key text, p_key_id text)`，只授予运维角色（不授予 `guling_app`、`guling_dataplane`），只接受 `bench-` 前缀的宿主 id 并写入 `runtime_host_pins` 一行；`tools/stack/src/bench-egress.ts`（新文件）以运维连接调用；
+  - 约束的满足方式：`host_class` 写 `'personal'`（0027 的检查约束为 `personal` / `personal-nonprod`，基准走个人监听，个人监听按 `personal` 类别核对，**不改**检查约束）；`supervisor_instance`（0023，NOT NULL、长度 1–128）写固定值 `'bench:' || p_host`——基准宿主没有监督进程，该值只为满足非空约束，且以 `bench:` 前缀与真实监督进程的实例标识区分；函数拒绝覆盖宿主 id 不以 `bench-` 开头的既有行，也拒绝在该租户以外已有 `bench-` 行时改租户（与 `runtime_host_pin` 的"不接管他租户"规则一致）；同一迁移（本步 T002 的迁移，下一个空号）建立该函数与授权，`pnpm db:docs`；
+  - **否决**"`NODE_ENV` 非生产时可用的测试路径"：它让生产镜像中存在一条只靠环境变量关闭的登记路由，与"拿不准就拒绝"不符；
+  - 测试 `apps/server/test/openapi-routes.test.ts` · `REQ-EGR-003 server 不暴露测试宿主登记路由`（枚举 server 的路由表，`NODE_ENV=test` 与生产配置下都不存在宿主 / 标注密钥的登记写接口）；授权矩阵测试（`grants.isolation.test.ts`）断言 `ops_bench_host_pin` 只有运维角色可执行。
+  不启动 DSH。
 - `e2e/bench/pep.bench.ts` 的 plain 场景自 9.1 起无法建会话（进展日志 9.6）；本步不依赖它，但 4.8 / 4.11 / 4.10 依赖，修复归入 4.8 的任务。
 
 ### 6 测试名（增补"验收标准 → 测试"）
 
 | AC | 测试 |
 |---|---|
-| AC12 | `apps/model-gateway/test/listeners.isolation.test.ts` · `REQ-EGR-003 四类监听：出域请求同一管线、监督标记拒绝、别名判据 (a)、/internal 404、改投域内不复核` |
+| AC12 | `apps/model-gateway/test/listeners.isolation.test.ts` · `REQ-EGR-003 四类监听：出域请求同一管线、监督标记拒绝、别名判据 (a)、/internal 404、改投域内不复核`；另见第 1 小节的四个审查修订测试 |
 | AC13 | 见第 3 小节 |
+| AC13（补） | `packages/core/test/data-plugins-review.test.ts` · `REQ-DP-005 模型上下文使用已确认的工具定义而非实时观察元数据`（第 3 小节） |
 | AC14 | 见第 4 小节 |
 | AC15 | `pnpm bench:egress --listener personal` 与 `--listener production` · `NFR-PERF-003` |
+| AC15（补） | `apps/server/test/openapi-routes.test.ts` · `REQ-EGR-003 server 不暴露测试宿主登记路由`（第 5 小节） |
 | AC16 | `experiments/presets-6.2/e1f-conflicts.ts`（C2）结果写入 R99；external-verification 条目 |

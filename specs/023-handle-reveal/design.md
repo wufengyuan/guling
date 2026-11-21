@@ -496,7 +496,8 @@ disc as (
 
 ### 规格修订记录（2026-11-21，阶段 9 之后）
 
-- 数据网关的披露登记与复判、实例类别、规格 042 的界面位置、泄漏测试链路、迁移基线与测试名，见下一节。**修订待审**（文档一致性与安全审查）。
+- 数据网关的披露登记与复判、实例类别、规格 042 的界面位置、泄漏测试链路、迁移基线与测试名，见下一节。**修订已批准（2026-11-21，文档一致性复审通过）**（文档一致性与安全审查）。
+- 2026-11-21 按审查意见修改：第 3 小节改为允许清单（个人与生产空间的根会话）；第 5 小节扫描器不跟随符号链接；测试名增补。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
 
@@ -521,7 +522,20 @@ disc as (
 
 ### 3 实例类别（AC16）
 
-- `auth_tool_context` / 显示上下文查询已返回实例类别（0023 起）。显示服务在 AC3 第 1 条之后增加：`instance_class ∈ {authoring, trial, executor}` → `reveal-forbidden`。
+- `auth_tool_context` / 显示上下文查询已返回实例类别（0023 起）。显示服务在 AC3 第 1 条之后增加**允许清单**判定（审查修订，取代原来的"`instance_class ∈ {authoring, trial, executor}` 即拒绝"的拒绝清单）：
+
+  ```
+  revealAllowed(ctx) =
+       ctx.parentSessionId == null
+    && ctx.sessionKind == 'standard'
+    && ctx.presetKind != 'draft'
+    && ( ctx.instanceClass == 'personal'
+      || (ctx.instanceClass == 'space' && ctx.trial == false && ctx.evaluation == false) )
+  ```
+
+  - 上下文中任一字段缺失或为空（含 `instanceClass` 为 null、实例记录不存在）即为假；`evaluation` 取规格 035 的评测运行标记（实例属于某次评测运行即为真）；查询失败或无法确定时 `evaluation` 按真，即 `revealAllowed` 为假；
+  - 显示上下文查询（data-plane 侧，`auth_tool_context` 的显示用途）需要返回 `parent_session_id`、`session_kind`、`preset_kind`、`trial` 与评测标记；不在 0028 基线中的列在本步迁移中加入返回列；
+  - 判定为假 → 403 `reveal-forbidden`，写 `handle.reveal-denied`（原因 `instance-not-allowed`），在 AC3 的其他检查与限流计数之前。
 - `no-human-turn`：个人实例会话读 `sessions.turn_started_at` / `turn_seen_at`（0023 / 0024 已有列，data-plane 列级读，授权矩阵增补）；共享实例会话仍读 `session_events` 的类型与时间。
 
 ### 4 工作台（AC17）
@@ -541,6 +555,7 @@ disc as (
 
 - 在 `leak.isolation.test.ts` 的录制代理清单中加入：中继（个人宿主 ↔ 模型网关 / 数据平面）、数据平面 ↔ 数据插件运行器（mTLS，录制在数据平面一侧的解密后报文）、server ↔ 个人宿主控制通道。
 - 工作区扫描只在宿主侧以只读方式进行（不进入实例，不读 `DSH_HOME`，遵守 CLAUDE.md"不碰 DSH 内部"）。
+- 扫描器（审查修订）：以 `lstat` 逐项遍历、从不跟随符号链接（`readdir` + `lstat`，不用 `stat` / `realpath`，打开普通文件时以 `O_NOFOLLOW`）；符号链接只把其目标字符串（`readlink`）当作文本扫描；不越出工作区根；设备、FIFO、套接字跳过并计数。测试 `apps/server/test/leak-scan.test.ts` · `NFR-PRIV-001 工作区哨兵扫描不跟随符号链接`。
 - 夹具：合成数据插件 `synth-data`（规格 044 的样例）与合成连接器；哨兵为本次运行新生成的 `SYN…` 值。
 
 ### 6 迁移
@@ -552,7 +567,7 @@ disc as (
 | AC | 测试 |
 |---|---|
 | AC15 | `packages/core/test/handle-reveal.test.ts` · `REQ-DP-004 数据插件结果只为新生成且交出的句柄登记披露`、`REQ-DP-004 数据插件工具撤回、签名变化、绑定失效或角色收窄后不再显示`；`apps/data-plane/test/handle-reveal.isolation.test.ts` · `REQ-DP-004 dp 命名空间的显示复判` |
-| AC16 | `packages/core/test/handle-reveal.test.ts` · `NFR-SEC-001 创作、试跑与执行者会话的显示请求整体拒绝`、`REQ-DP-004 个人实例会话以回合记录判定 no-human-turn` |
+| AC16 | `packages/core/test/handle-reveal.test.ts` · `NFR-SEC-001 创作、试跑与执行者会话的显示请求整体拒绝`、`NFR-SEC-001 未知实例类别与评测会话拒绝显示`、`NFR-SEC-001 只有个人与生产空间的根会话可以显示`、`REQ-DP-004 个人实例会话以回合记录判定 no-human-turn` |
 | AC17 | `apps/workbench/test/reveal/cards.test.tsx` · `REQ-DP-004 写操作待办自动显示、内核权限卡片只可点击显示`；`apps/workbench/test/reveal/brand.test.ts` · `REQ-DP-004 事件文本不能构造 RevealedValue` |
-| AC18 | `apps/server/test/leak.isolation.test.ts` · `NFR-PRIV-001 个人实例与数据插件链路中哨兵只出现在允许位置` |
+| AC18 | `apps/server/test/leak.isolation.test.ts` · `NFR-PRIV-001 个人实例与数据插件链路中哨兵只出现在允许位置`；`apps/server/test/leak-scan.test.ts` · `NFR-PRIV-001 工作区哨兵扫描不跟随符号链接` |
 | AC19 | 规格 039 / 043 / 044 既有隔离测试全部通过 |

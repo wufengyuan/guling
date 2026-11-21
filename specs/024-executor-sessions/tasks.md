@@ -189,13 +189,18 @@ spec: 024-executor-sessions
 
 前置更新：4.3a、4.3b、4.3c 第一部分、4.4、4.8、4.11 都已合入；P1 已完成（9.6a 合入后才改数据插件代码）。删除"若 4.3c 已合入，T012 另以 `GULING_CRYPTO=sm` 运行"（随 8.2）。迁移取下一个空号（P2 中最后一个）。`bench:pep` 基线使用 4.8 T018 修复后的场景，开始前记录默认、`handles`、`statistical` 三个场景的同机基线。
 
-实施分两个批次：**A** = 原 T001–T013（按下列改动）+ T014–T018；**B** = T019–T021，在 A 合入后开始。协调者可在路线图中拆为 4.10a / 4.10b。
+实施分两个批次：**A**（路线图 4.10a）= 原 T001–T013（按下列改动）+ T014–T018 + 审查修订的 T022–T026；**B**（路线图 4.10b）= T019–T021 + T027，在 A 合入后开始（协调者决定 1）。
+
+**执行顺序**：
+- 4.10a：T001 → T002 → T003 → T026（契约）→ T004–T008 → T014 → T022（执行者宿主与卷）→ T009 → T015 → T016 → T023（执行者回合）→ T024（`task` 投递）→ T025（清理）→ T017 → T010 → T018 → T011 → T012 → T013（新增的 T014–T018、T022–T026 都在原来的收尾任务 T011–T013 之前完成）；
+- 4.10b：T019 → T020 → T027（逐次域内判定与撤销）→ T021 → 4.10b 的收尾（按 T011–T013 的做法对批次 B 再跑一遍隔离、冒烟与文档）。
 
 改动的既有任务（批次 A）：
 
-- T001：`sessions_child_matches_parent` 删去"实例一致"、改为"子会话实例为 `executor` 类别"；`auth_tool_context` 以 4.11 重建后的定义为基线，删去 `p.instance_id = c.instance_id`、增加执行者实例类别条件；`sessions_to_purge` / `purge_session` 以当时最新定义为基线；授权矩阵断言阶段 9 服务角色对 `executor_tasks` 无权限。
+- T001：`sessions_child_matches_parent` 删去"实例一致"、改为**无条件**"子会话实例为 `executor` 类别且同租户"（没有共享 / 评测父会话的例外，协调者决定 5）；`turn_origin` 列与 `executor_tasks.human_turn_id`；`auth_tool_context` 以 4.11 重建后的定义为基线，删去 `p.instance_id = c.instance_id`、无条件增加执行者实例类别条件与池实例租户 = 凭据租户、凭据会话 = 所查会话；`sessions_to_purge` / `purge_session` 以当时最新定义为基线；授权矩阵断言阶段 9 服务角色对 `executor_tasks` 无权限。
+- T002：OpenAPI 与工具文档登记 `executor-unsupported-instance`、`level-exceeds-executor`、`executor-unavailable`、`executor-turn-restricted`、`executor-delegation-limit`（AC30）。
 - T003：契约测试中"同一实例开第二个会话"改为"在执行者池实例上开会话"；"全域内"退化改为池实例缺省模型（设计"规格修订"第 1 小节）；`perSessionModel` 仍从 `REQUIRED_CAPABILITIES` 移除。
-- T009：`executors.ts` 改为经执行者池取得实例（不在父会话实例上开会话）；一次性工作目录；结果投递在个人实例父会话中开回合；父会话实例类别判定。
+- T009：`executors.ts` 改为经执行者池取得实例（不在父会话实例上开会话，任何父会话类别都一样；评测运行的池键加 `eval:<runId>`）；一次性工作目录；结果投递在个人实例父会话中开回合；父会话实例类别判定。
 - T010：工作台按规格 042 的 `Timeline.tsx` 实现执行者卡片，与 DSH 子 agent 卡片区分。
 - T011：红队与泄漏测试增加个人实例父会话（见 T018）；"全域内"退化组改写为池实例。
 - T012：compose 增加执行者池的配置（`EXECUTOR_POOL_MAX_INSTANCES`、`EXECUTOR_POOL_IDLE_MINUTES`），`CONNECTORS` 的 `lake` 也加 `domain: in-domain`（规格 027 T012）；冒烟 `executorCheck` 的父会话改为个人实例。
@@ -215,6 +220,21 @@ spec: 024-executor-sessions
 - [ ] T017 preset 执行者（规格 036 AC12）：执行模型取 `routes.executor`，工具继承 `preset_tools`；执行者说明不含 preset 文本。
 
   需求：REQ-FAC-002、REQ-KER-003。验证：`pnpm test`。
+- [ ] T022 执行者宿主与工作卷（AC21、AC33，审查修订 M3 / M4）——测试先行：`REQ-KER-003 执行者宿主按租户固定且只有它挂载执行者工作卷`、`REQ-KER-003 同一池实例上执行者 X 的凭据不能为执行者 Y 调用工具或数据挂载`、`REQ-KER-003 共享/评测父会话的执行者也必须在执行者池`；compose 增加 `runtime-dsh-exec` 与 `executor-work` 卷；池键含空间。
+
+  需求：REQ-KER-003、NFR-SEC-001。验证：`pnpm test`；`pnpm test:isolation`；`pnpm stack:up && pnpm stack:smoke`。
+- [ ] T023 执行者回合的限制（AC23，审查修订 H1）——测试先行：`REQ-SES-006 执行者回合中不能再次委派`、`REQ-SES-006 执行者回合中需要审批的操作被拒绝`、`REQ-SES-006 每个人工回合最多委派 4 次`。
+
+  需求：REQ-SES-006。验证：`pnpm test`；`pnpm test:isolation`。
+- [ ] T024 `task` 作为第一条用户消息投递（AC29，审查修订 M5）——测试先行：`NFR-SEC-004 执行者 task 作为第一条用户消息投递（AC2 的检查不变）`、`REQ-KER-003 执行者 AGENTS.md 只含固定文本`；`task` 的检查沿用 T006 / AC2（中和、`InputGuard.inspect`、4.4 复核、`injection` 审计），不新增。
+
+  需求：NFR-SEC-004、REQ-KER-003。验证：`pnpm test`。
+- [ ] T025 执行者工作目录清理（AC31，审查修订 L6）——测试先行：`REQ-KER-003 执行者工作目录的崩溃残留由清理任务删除`。
+
+  需求：REQ-KER-003。验证：`pnpm test`。
+- [ ] T026 共享基线实例的数据挂载契约（AC32，kernel-surface 第 20 行）：`REQ-KER-003 共享基线实例同时挂载 guling 与数据挂载`（假内核与真实 DSH）；创作实例的 `tools/list` 不含 `delegate_executor`。
+
+  需求：REQ-KER-003。验证：`pnpm test:contract`；`kernel-boundary-reviewer`。
 - [ ] T018 PX-E14 用例 2 端到端（AC25）：`redteam-bundle` 装在父会话的个人实例中；录制中继两侧、模型请求与工作区（宿主侧只读扫描）；断言只有方式 C、L3 与标记出现次数为 0。
 
   需求：NFR-SEC-008。验证：`COMPOSE_PROFILES=isolation pnpm test:isolation`（全新栈）；`security-reviewer`。
@@ -229,9 +249,13 @@ spec: 024-executor-sessions
   需求：REQ-DP-002、NFR-SEC-003。验证：`pnpm test`；`pnpm test:isolation`。
 - [ ] T021 数据沙箱分层（AC28）：沙箱键增加层级；运行器上限按 E8 重算；`plugin-runner:image:check` 增加两层沙箱共存项；ADR-0046 / 0044 注记（安全审查）。
 
-  需求：NFR-SEC-009。验证：`pnpm plugin-runner:image:check`；`pnpm test:isolation`；`security-reviewer`。
+  需求：NFR-SEC-009。验证：`pnpm plugin-runner:image:check`；`pnpm test:isolation`；`security-reviewer`。ADR-0046 注记写明分层只是纵深防御（审查修订 L5）。
+- [ ] T027 执行模型的逐次域内判定与撤销（AC27，审查修订 M6）——测试先行：`REQ-DP-002 执行者会话中途路由改为出域后端即拒绝 L3 数据工具与网关请求`、`REQ-DP-009 执行者启动后绑定或挂载被撤销即拒绝`、`REQ-DP-002 后端 egress 标志缺失按出域处理`。
+
+  需求：REQ-DP-002、REQ-DP-009、NFR-SEC-003。验证：`pnpm test`；`pnpm test:isolation`。
 
 ## 修订记录
 
 - 2026-11-15 初稿与审查修订（见设计修订记录）。
-- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：前置更新，T001 / T003 / T009–T013 改动，新增批次 A 的 T014–T018 与批次 B 的 T019–T021。**修订待审**。
+- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：前置更新，T001 / T003 / T009–T013 改动，新增批次 A 的 T014–T018 与批次 B 的 T019–T021。**修订已批准（2026-11-21，文档一致性复审通过）**。
+- 2026-11-21 按审查意见修改：批次对应 4.10a / 4.10b；T001 / T002 / T009 改动（无条件执行者池、错误码）；新增 T022–T026（4.10a）与 T027（4.10b）；写明执行顺序。

@@ -81,27 +81,29 @@ spec: 027-data-lake-views
   - 完成的定义：`pnpm check`、`pnpm test:isolation`、`pnpm stack:up && pnpm stack:smoke`、`pnpm bench:pep`；`pnpm test:contract` 复跑。
   - 更新路线图 4.8 状态与进展日志（含未完成的 T011 / T012 与原因）。
 
-修订记录：2026-11-15 按复审收尾——`l0Tools` 测试、OpenBao 专用监听端点限制的核实项。2026-11-21 规格修订（阶段 9 之后，P2 准备）：前置更新，T002 / T008 / T014 改动，新增 T015–T018，见下一节。**修订待审**。
+修订记录：2026-11-15 按复审收尾——`l0Tools` 测试、OpenBao 专用监听端点限制的核实项。2026-11-21 规格修订（阶段 9 之后，P2 准备）：前置更新，T002 / T008 / T014 改动，新增 T015–T018，见下一节。**修订已批准（2026-11-21，文档一致性复审通过）**。2026-11-21 按审查意见修改：T002 登记 `statistical-nonprod`；T015 改为允许清单；T017 定为选项 a 并写入选项 c 与允许清单核对项；写明执行顺序。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
 
 前置更新：4.3a、4.3b 已完成；4.3c 第一部分已合入；P1 已完成。本步与 4.4 并行（DP 连接器部分 ∥ GW），在 4.11 之前（两者都改数据平面）。迁移号合入时由协调者分配（不是 0026）。`ACCESS_POLICY` 仍为 v1（4.11 → v2、4.10 → v3），期望表按当时版本书写。T011 随 4.11、T012 随 4.10 不变。
 
+**执行顺序**：T001 → T002 → T015 → T003–T009 → T016 → T017 → T018 → T010 → T013 → T014；T011 随 4.11、T012 随 4.10（新增的 T015–T018 在原来的冒烟与收尾任务 T010、T013、T014 之前完成）。
+
 改动的既有任务：
 
-- T002：迁移取下一个空号；`grants.isolation.test.ts` 断言阶段 9 的服务角色对 `connector_usage` 无权限。
+- T002：迁移取下一个空号；`grants.isolation.test.ts` 断言阶段 9 的服务角色对 `connector_usage` 无权限；拒绝原因 `statistical-nonprod` 登记到 OpenAPI（`docs/04-api` 的工具总线拒绝原因与错误码表）后 `pnpm gen:contracts`。
 - T008：OpenBao `connsecrets` 专用监听按规格 044 的数据运行器监听同一做法（共用证书、SAN 增加该地址、SAN 变化即重签）；compose 网络地址复核。
 - T014：完成的定义另加 `pnpm e2e`、`pnpm runtime-personal:image:check`；`pnpm bench:pep` 在 T018 修复之后运行。
 
 新增任务：
 
-- [ ] T015 实例类别（AC17）——测试先行：期望表增加实例类别维度（个人 / 共享 / 创作 / 试跑）；`statistical-nonprod` 原因与 `tools/list` 排除；个人实例令牌 `level` ≤ L2、L3 角色从不被选。
+- [ ] T015 实例类别（AC17）——测试先行：期望表增加实例类别维度（个人 / 共享 / 创作 / 试跑 / 评测 / 类别缺失）；统计型连接器按允许清单（`personal`、生产 `space`、`executor`）开放，其余 `statistical-nonprod` 且不在 `tools/list`；`REQ-DP-007 实例类别缺失即拒绝统计型连接器`、`REQ-DP-007 评测实例不能访问统计型连接器`、`REQ-DP-007 统计型连接器只对个人、生产空间与执行者实例可用`；个人实例令牌 `level` ≤ L2、L3 角色从不被选。
 
   REQ-DP-002、REQ-DP-007。验证：`pnpm test`。
 - [ ] T016 个人实例路径（AC18）——`lake.isolation.test.ts` 第 10 组：经个人监听与中继标注调用，回合外拒绝、按会话限速、`egress-flag-stale`。
 
   REQ-DP-001、NFR-SEC-001。验证：`pnpm test:isolation`（`COMPOSE_PROFILES=isolation`）。
-- [ ] T017 与数据插件的边界（AC19）：运维手册写明数据湖服务视图不得登记为数据插件数据源（协调者选定设计第 4 小节的选项；选项 b 时加 server 校验与测试）。
+- [ ] T017 与数据插件的边界（AC19，选项 a，已决定）：运维手册写明数据湖服务视图不得登记为数据插件数据源；同一条目写入选项 c（数据湖只向 `lake` 登录授服务视图权限，凭据只在 `connsecrets`、从不交给租户管理员）；`docs/07-operations/data-plugins.md` 的允许清单检查表增加"没有 CIDR 或主机项覆盖数据湖主机"；不做 server 校验（选项 b 不采用）；残余风险 R163 由协调者写入第 11 章。
 
   验证：`pnpm docs:check`；文档一致性审查。
 - [ ] T018 `bench:pep` 基线修复（AC20）：plain 场景改为以个人监听凭据直接驱动 PEP；记录修复后同机基线（默认、`handles`），再测 `statistical`。若 4.4 已先完成同一测试辅助，复用之。

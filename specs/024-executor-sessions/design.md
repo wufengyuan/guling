@@ -17,9 +17,9 @@ adrs: [ADR-0029, ADR-0012, ADR-0010, ADR-0011, ADR-0013, ADR-0014, ADR-0016, ADR
 data-plane PEP ──判定 allow──▶ 中和 task 中的 ⟦ ⟧ → 输入防护 + 监督复核 task
   ──▶ server POST /internal/v1/executors（服务令牌，executorId 幂等）
   ◀── { status: delegated, executorId, number } ── ExecutorService.start：
-        读库判定根会话 → 能力与路由 → 成员级锁下限额 → 同实例占名额
+        读库判定根会话 → 能力与路由 → 成员级锁下限额 → 执行者池实例占名额（规格修订第 1 小节）
         → sessions 子行 + executor_tasks + 派生凭据 → openSession（per-session 时指定执行模型）
-        → 激活 + 审计 executor.started（同事务）→ 后台 prompt(子会话, 执行者说明 + task)
+        → 激活 + 审计 executor.started（同事务）→ 后台 prompt(子会话, task)（执行者说明为工作目录 AGENTS.md 的固定文本，规格修订第 9 小节）
 执行模型（子会话）
   │ mcp__guling__<连接器工具>（子会话凭据）
   ▼
@@ -580,7 +580,7 @@ type SealOutcome =
 | AC | 测试 |
 |---|---|
 | AC1 | `packages/kernel-port/test/kernel-port.test.ts` · `REQ-KER-003 executorModelRouting：none / shared / per-session；perSessionModel 不再是必需能力`；`packages/core/test/tool-bus.test.ts` · `REQ-KER-003 能力不足、未配置执行模型、共用模型而路由含出域模型时不列出 delegate_executor`；`apps/server/test/executors.test.ts` · `REQ-KER-003 409 executor-unsupported / not-configured / route-not-in-domain`；`packages/core/test/executors.test.ts` · `REQ-KER-003 全域内退化：不指定模型、model 记为默认模型`；`apps/workbench/test/console/space-config.test.tsx` · `REQ-KER-003 控制台按 executorStatus 显示执行者状态` |
-| AC2 | `packages/core/test/executors.test.ts` · `REQ-KER-003 委派：读库判定根会话、同实例子会话、执行模型、派生凭据、激活与审计同事务、审计失败即不创建、幂等`；`packages/core/test/tool-bus.test.ts` · `NFR-SEC-004 委派 task 中和标记、经输入防护与复核、命中即拒` |
+| AC2 | `packages/core/test/executors.test.ts` · `REQ-KER-003 委派：读库判定根会话、执行者池实例上的子会话、执行模型、派生凭据、激活与审计同事务、审计失败即不创建、幂等`；`packages/core/test/tool-bus.test.ts` · `NFR-SEC-004 委派 task 中和标记、经输入防护与复核、命中即拒` |
 | AC3 | `packages/core/test/executors.test.ts` · `REQ-KER-003 限额：深度、父会话与成员并发、累计、实例名额、输出上限`；`packages/core/test/tool-bus.test.ts` · `REQ-KER-003 执行者取数上限 48 KiB` |
 | AC4 | `packages/db/test/executor.isolation.test.ts` · `REQ-DP-002 auth_tool_context 执行者闸门：父会话、运行中、截止时间、不可核验、用途取自父会话`；`apps/server/test/executor.isolation.test.ts` · `NFR-SEC-001 执行者不能比父会话活得久`；`packages/core/test/sessions-credentials.test.ts` · `NFR-SEC-001 revokeSession 级联吊销子会话凭据` |
 | AC5 | `packages/core/test/access-policy.test.ts` · `REQ-TEN-005 访问策略 v3 期望表与自检（executorMaxLevel、domainMaxLevel、l3FreeTextToEgressParent）`；`packages/core/test/tool-policy.test.ts` · `REQ-DP-002 执行者规则：内置、写、工具子集、交出 L3 后的域外连接器、级别上限`、`REQ-TEN-006 授权成员的执行者封顶 maxLevel` |
@@ -646,7 +646,8 @@ type SealOutcome =
     - 封装异常即 `unavailable`；
     - server 读库判定根会话。
 - 2026-11-15（安全复审通过后，协调者）：R36 改写为"方式 C 的属性信道"——按 L3 属性筛选的 `task` 使返回句柄隐含该属性，是预期用途而非低带宽泄漏；该剩余风险以自主模式明确接受。R12 补"方式 B 结果文本（L3 派生）进入 `session_events` 与取证包"。"全域内"退化的隔离测试须断言子会话从不收到非默认模型。
-- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：执行者池、数据改动的改写、父会话实例类别、回合、工作台、数据挂载与 L3 数据工具、沙箱分层与测试，见下一节。**修订待审**（文档一致性、安全与内核边界审查）。
+- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：执行者池、数据改动的改写、父会话实例类别、回合、工作台、数据挂载与 L3 数据工具、沙箱分层与测试，见下一节。**修订已批准（2026-11-21，文档一致性复审通过）**（文档一致性、安全与内核边界审查）。
+- 2026-11-21 按审查意见修改：第 1、2 小节取消共享 / 评测父会话的同实例例外、池键加空间与 `eval:<runId>`、工作目录改到单独卷；第 7 小节风险编号；第 8 小节测试名；新增第 9 小节（执行者宿主、执行者回合、`task` 投递、逐次域内判定、清理、内核边界项）。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
 
@@ -654,18 +655,18 @@ type SealOutcome =
 
 ### 1 执行者池（AC21）
 
-- **池管理**：`packages/core` 的 `RuntimePool` 增加 `executor` 类别的取得与回收：键（租户、内核版本、执行模型路由）；选择池中会话数未满的实例，否则在共享运行时宿主上启动新实例（每租户上限 `EXECUTOR_POOL_MAX_INSTANCES`，缺省 2；每实例会话上限沿用 `maxSessionsPerInstance`）；闲置 `EXECUTOR_POOL_IDLE_MINUTES`（缺省 10）后停止。不复用个人实例的宿主与启动器。
+- **池管理**：`packages/core` 的 `RuntimePool` 增加 `executor` 类别的取得与回收：键（租户、空间、内核版本、执行模型路由，评测运行另加 `eval:<runId>`；审查修订 M4 与协调者决定 5）；选择池中会话数未满的实例，否则在按租户固定的执行者宿主（`runtime-dsh-exec`，审查修订 M3，见第 9 小节）上启动新实例（每租户上限 `EXECUTOR_POOL_MAX_INSTANCES`，缺省 2；每实例会话上限沿用 `maxSessionsPerInstance`）；闲置 `EXECUTOR_POOL_IDLE_MINUTES`（缺省 10）后停止。不复用个人实例的宿主与启动器。
 - **启动组合**：ADR-0014 基线，经 `packages/kernel-dsh` 的既有共享实例 profile 编译；profile 的模型列表只含该执行模型（`perSessionModel` 为假时它就是缺省模型）。按 `KernelCapabilities` 分支，不按版本号。kernel-surface 无新增接触面（共享实例已有）。
-- **工作目录**：`<workspaces>/<tenant>/_executors/<executorId>`（池实例可见的目录，不在任何成员目录下）；只写执行者说明（AGENTS.md，固定文本 + `task`），结束时由 server 删除。规格 036 AC12 的"执行者不读 preset 说明"因此自然成立。
+- **工作目录**：`<executor-work>/<tenant>/<executorId>`（审查修订 M3：单独的 `executor-work` 卷，只由执行者宿主挂载，不在 `workspaces` 卷中）；只写执行者说明（AGENTS.md，**只有固定文本**，审查修订 M5：`task` 改为第一条用户消息，见第 9 小节），结束时由 server 删除，崩溃残留由清理任务删除（第 9 小节）。规格 036 AC12 的"执行者不读 preset 说明"因此自然成立。
 - **执行模型**：preset 会话取 `routes.executor`，否则取空间 `modelRoute.executor`；工具 = 白名单 ∩ `preset_tools` ∩ 委派的 `tools` ∩ 读工具。
 - **模型网关**：池实例的类别为 `executor`，`ListenerGuard('production')` 接受、其他三类监听拒绝；`auth_model_instance`（以当时最新的定义为基线）已返回实例类别，网关只加测试。
 
 ### 2 数据改动的改写（"数据"一节）
 
 - 迁移取下一个空号（P2 中最后一个）。
-- `sessions_child_matches_parent`：删去"实例与父行一致"；改为"子会话的实例类别为 `executor`、且与父会话同租户"，成员、空间、用途一致与深度 1 不变。例外：父会话在共享或评测实例中时，子会话可以在父会话本实例上（ADR-0044 保留原有行为）——实现时可只支持执行者池（更简单），若如此，在本节记为偏离。
-- `auth_tool_context`（以 0028 之后、4.11 重建后的定义为基线）：执行者条件中删去 `p.instance_id = c.instance_id`，增加 `ki.instance_class = 'executor'`（凭据绑定的实例）；其余不变。
-- `kernel_instances.executor_routing`：只对 `executor` 类别（与保留原有行为的共享实例）写入；个人与创作实例恒为 `none`。
+- `sessions_child_matches_parent`：删去"实例与父行一致"；改为**无条件**"子会话的实例类别为 `executor`、且与父会话同租户"，成员、空间、用途一致与深度 1 不变。**没有例外**（协调者决定 5，最终）：父会话在共享或评测实例中时，执行者同样在执行者池；原先"子会话可在父会话本实例上"的保留行为取消，记为对 ADR-0012 / ADR-0040 / ADR-0044 的偏离。评测运行的执行者在池键带 `eval:<runId>` 的池实例上，`eval_run_id` 由父会话继承（ADR-0040 的评测隔离与回放不变）。测试 `REQ-KER-003 共享/评测父会话的执行者也必须在执行者池`。
+- `auth_tool_context`（以 0028 之后、4.11 重建后的定义为基线）：执行者条件中删去 `p.instance_id = c.instance_id`，**无条件**增加 `ki.instance_class = 'executor'`（凭据绑定的实例）与 `ki.tenant_id = c.tenant_id`（池实例租户 = 凭据租户，审查修订 M4），并要求凭据的会话即所查询的会话（执行者 X 的凭据不能用于执行者 Y 的会话）；其余不变。
+- `kernel_instances.executor_routing`：只对 `executor` 类别写入；空间、试跑、个人与创作实例恒为 `none`（共享实例的保留行为已取消）。
 - `sessions_to_purge`、`purge_session`：以当时最新的定义为基线重建（阶段 9 可能已改动个人实例的清理），只增加子会话的级联删除。
 - 授权矩阵增补阶段 9 的服务角色（`guling_pkgsrc` 等）对 `executor_tasks` 无任何权限。
 
@@ -697,19 +698,34 @@ type SealOutcome =
 
 ### 7 风险（交协调者登记到 arc42 第 11 章）
 
-- 执行者池在共享运行时宿主上（同 uid 残余，ADR-0014，根治随 4.6 的每实例 Pod / 用户命名空间）。
-- 方式 C 的属性信道（R36）在个人实例父会话中同样存在（不变）。
-- 数据插件声明的字段级别由插件作者给出、租户管理员确认：把 L3 字段声明为 L2 的插件会让该字段进入个人实例。与连接器的声明同等信任，靠市场审核与确认流程。
+- **风险 1（提议编号 R161）**：执行者宿主内同 uid 残余——审查修订 M3 后执行者在按租户固定的专用执行者宿主上，影响面收窄到同一租户内不同空间 / 成员的执行者（可互读凭据与 `executor-work` 中同租户其他执行者的目录）；根治随 4.6 的每实例 Pod / 用户命名空间（ADR-0014）。
+- **风险 2（R36，更新）**：方式 C 的属性信道在个人实例父会话中同样存在；另加 `task` 作为委派方控制的文本进入执行者（审查修订 M5 后作为第一条用户消息投递；检查沿用 AC2：标记中和、`InputGuard.inspect`、4.4 的监督复核）。
+- **风险 3（提议编号 R162）**：数据插件声明的字段级别由插件作者给出、租户管理员确认：把 L3 字段声明为 L2 的插件会让该字段进入个人实例。与连接器的声明同等信任，靠市场审核与确认流程；数据沙箱分层（AC28）只是纵深防御，不缓解此项（审查修订 L5）。
 
 ### 8 测试名（增补"验收标准 → 测试"）
 
 | AC | 测试 |
 |---|---|
-| AC21 | `packages/core/test/runtime-pool-executor.test.ts` · `REQ-KER-003 执行者池按租户、内核版本与执行模型路由取得实例，名额满即 503`；`packages/db/test/executor.isolation.test.ts` · `REQ-KER-003 执行者凭据只能绑定执行者类别实例`；`apps/model-gateway/test/listeners.isolation.test.ts` · `REQ-KER-003 执行者池的模型凭据只在生产监听有效` |
+| AC21 | `packages/core/test/runtime-pool-executor.test.ts` · `REQ-KER-003 执行者池按租户、空间、内核版本与执行模型路由取得实例，名额满即 503`、`REQ-KER-003 共享/评测父会话的执行者也必须在执行者池`（评测运行的池键带 `eval:<runId>`）；`packages/db/test/executor.isolation.test.ts` · `REQ-KER-003 同一池实例上执行者 X 的凭据不能为执行者 Y 调用工具或数据挂载`；`packages/db/test/executor.isolation.test.ts` · `REQ-KER-003 执行者凭据只能绑定执行者类别实例`；`apps/model-gateway/test/listeners.isolation.test.ts` · `REQ-KER-003 执行者池的模型凭据只在生产监听有效` |
 | AC22 | `packages/core/test/executors.test.ts` · `REQ-KER-003 创作与试跑实例的父会话不能委派`、`REQ-DP-002 个人实例父会话只得到方式 C` |
-| AC23 | `packages/core/test/sessions-executor-events.test.ts` · `REQ-SES-006 执行者结果在个人实例父会话中开启回合且标记来源` |
+| AC23 | `packages/core/test/sessions-executor-events.test.ts` · `REQ-SES-006 执行者结果在个人实例父会话中开启回合且标记来源`、`REQ-SES-006 执行者回合中不能再次委派`、`REQ-SES-006 执行者回合中需要审批的操作被拒绝`、`REQ-SES-006 每个人工回合最多委派 4 次` |
 | AC24 | `apps/workbench/test/Timeline.test.tsx` · `REQ-KER-003 古灵执行者卡片只由 server 事件构造并与 DSH 子 agent 卡片区分` |
 | AC25 | `e2e/personal/px-e14.isolation.test.ts`（增加用例 2）· `NFR-SEC-008 PX-E14 用例 2：红队插件所在个人实例只收到结构化结果，中继与模型请求中没有 L3 与标记` |
 | AC26 | `apps/data-plane/test/executor-data-mounts.isolation.test.ts` · `REQ-DP-009 执行者的数据挂载为父会话挂载与委派工具的交集，只在生产监听上可用` |
-| AC27 | `packages/core/test/tool-bus.test.ts` · `REQ-DP-002 确认级别 L3 的数据工具只对域内正式成员的执行者可见并带标记`、`NFR-SEC-003 数据插件结果中的标记字符被中和` |
+| AC27 | `packages/core/test/tool-bus.test.ts` · `REQ-DP-002 确认级别 L3 的数据工具只对域内正式成员的执行者可见并带标记`、`NFR-SEC-003 数据插件结果中的标记字符被中和`、`REQ-DP-002 后端 egress 标志缺失按出域处理`；`apps/data-plane/test/executor-data-mounts.isolation.test.ts` · `REQ-DP-002 执行者会话中途路由改为出域后端即拒绝 L3 数据工具与网关请求`、`REQ-DP-009 执行者启动后绑定或挂载被撤销即拒绝` |
+| AC29 | `packages/core/test/executors.test.ts` · `NFR-SEC-004 执行者 task 作为第一条用户消息投递（AC2 的检查不变）`、`REQ-KER-003 执行者 AGENTS.md 只含固定文本` |
+| AC30 | `pnpm gen:contracts:check`；`docs:check` 的错误码登记核对 |
+| AC31 | `apps/runtime-host/test/executor-work-purge.test.ts` · `REQ-KER-003 执行者工作目录的崩溃残留由清理任务删除` |
+| AC32 | `packages/kernel-dsh/test/data-mounts.contract.test.ts` · `REQ-KER-003 共享基线实例同时挂载 guling 与数据挂载` |
+| AC33 | `apps/server/test/executor-host.isolation.test.ts` · `REQ-KER-003 执行者宿主按租户固定且只有它挂载执行者工作卷` |
 | AC28 | `packages/core/test/data-mounts.test.ts` · `NFR-SEC-009 执行者层与个人层的数据沙箱键不同`；`pnpm plugin-runner:image:check` 新增两层沙箱共存项 |
+
+### 9 审查修订（2026-11-21）
+
+- **路线图拆分**：4.10a = 批次 A（第 1–4 小节与本小节除"逐次域内判定"外的各项），4.10b = 批次 B（第 5 小节与"逐次域内判定"）。
+- **执行者宿主（M3）**：新的运行时宿主类别 `runtime-dsh-exec`，复用 `runtime-dsh-np` 的按租户固定机制（规格 038：宿主仍有其他租户的实例时 503 `executor-unavailable`，空闲时 `POST /host/recycle` 后由外部监督进程确认重启，再改固定；需要时另加一个与 `runtime-dsh-np-sup` 同形态的监督进程）；基线与 `runtime-dsh` 相同（ADR-0014），只挂载 `executor-work` 卷，不挂载 `workspaces`；模型网关与数据平面在 kernel 网络上看到的仍是生产监听。`kernel_credentials_executor_placement` 增加"执行者实例的宿主为执行者宿主"（`kernel_instances.host_id` 属于执行者宿主，判定方式随实现写入本节）。
+- **执行者回合（H1）**：`sessions` 的回合字段增加 `turn_origin text check (turn_origin in ('human', 'executor'))`（迁移注释 L1 加密:否）；`SessionService.deliver` 以 `executor` 来源开回合时写 `executor`；工具总线在 `delegate_executor` 与写操作待办、内核权限请求的入口读当前回合来源，为 `executor` 即拒绝 `executor-turn-restricted`。委派计数按人工回合 id 记在 `executor_tasks` 上（`human_turn_id`），`count >= MAX_DELEGATIONS_PER_HUMAN_TURN`（常量 4，写在 `packages/core/src/executors.ts`）即 429。
+- **`task` 投递（M5）**：执行者会话建立后，server 以 `session/prompt` 投递 `task` 作为第一条用户消息；`task` 的检查仍是第 269 行一带 AC2 的既有步骤（data-plane 委派入口：中和 U+27E6 / U+27E7、`InputGuard.inspect`、4.4 的复核接口；命中即"委派内容含疑似指令注入"并写 `injection` 审计），本修订不新增复核用途、令牌类型或错误码，只把投递从 AGENTS.md 改为用户消息。AGENTS.md 固定文本由常量生成，不含任何委派方输入。
+- **逐次域内判定（M6，4.10b）**：数据网关的 L3 数据工具判定与模型网关的出域判定都读取执行者会话当时解析出的后端，按 `MODEL_BACKENDS_FILE` 中该后端的 `egress` 标志判定（缺失、非布尔、后端不存在 = 出域）；不缓存"会话启动时在域内"的结论。数据挂载在每次调用时按 `session_data_mounts` 与绑定、安装、角色的当前状态复判（与规格 044 的个人实例相同）。
+- **清理任务（L6）**：执行者宿主内的守护循环（启动时与每 10 分钟）列出 `executor-work/<tenant>/` 下的目录，以 server 的内部接口查询 `active` 执行者集合，删除其余目录；遍历用 `lstat`、不跟随链接；server 不可达时不删除（只告警）。
+- **内核边界项**：创作实例的 `tools/list` 不含 `delegate_executor`（个人总线按实例类别过滤）；T002 登记 `executor-unsupported-instance`、`level-exceeds-executor`、`executor-unavailable` 与本节新增的两个错误码（`executor-turn-restricted`、`executor-delegation-limit`）；契约测试在执行者池基线实例上同时挂载 `guling` 与数据挂载（kernel-surface 第 20 行，`data-mounts.contract.test.ts`），不新增 DSH 接触面。
