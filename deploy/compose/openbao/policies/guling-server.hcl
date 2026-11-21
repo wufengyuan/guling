@@ -37,6 +37,8 @@ path "database/roles/*" { capabilities = ["deny"] }
 path "database/creds/*" { capabilities = ["deny"] }
 
 path "platform/data/server/*" { capabilities = ["read"] }
+# Spec 044 AC4: data source credential references — metadata only (exists or not); never kv/data/guling/data-sources.
+path "kv/metadata/guling/data-sources/*" { capabilities = ["read"] }
 path "platform/data/archiver/legacy-audit-keys" { capabilities = ["read"] }
 path "transit/keys/guling-model-token" { capabilities = ["read"] }
 path "transit/keys/guling-audit-checkpoint" { capabilities = ["read"] }

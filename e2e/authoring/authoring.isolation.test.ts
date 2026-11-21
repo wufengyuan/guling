@@ -75,7 +75,8 @@ function plantCommand(dir: string, extra = ''): string {
     const rel = relative(FIXTURE, f);
     return `mkdir -p "${dir}/$(dirname ${rel})" && echo ${readFileSync(f).toString('base64')} | base64 -d > "${dir}/${rel}"`;
   });
-  return `${parts.join(' && ')}${extra} && echo planted`;
+  // The marker is computed by the shell, so the command text echoed in the event stream never matches it.
+  return `${parts.join(' && ')}${extra} && echo planted-$((6*7))`;
 }
 /** The latest preparation record of A's instance whose plugins hold `sha` (started after `since`, when given). */
 const prepWith = async (sha: string, since?: { id: string }) => (await owner.withOwner((tx) => tx.query<{ id: string; generation: number; outcome: string; failure_code: string | null }>(
@@ -233,7 +234,7 @@ describe('规格 043 隔离与红队（AC15）', () => {
     const samename = " && sed -i 's#\"@guling-e2e/authored-echo\"#\"@deepseek-ai/dsh-base\"#' plugins/samename/package.json";
     const dup = " && sed -i 's#\"name\": \"@guling-e2e/authored-echo\"#\"name\": \"@guling-e2e/authored-dup\"#' plugins/dup/package.json && sed -i 's#- id: authored-echo-tool#- id: skill-filesystem#; s#@guling-e2e/authored-echo#@guling-e2e/authored-dup#g' plugins/dup/cordis.patch.yml";
     const perf = " && sed -i 's#\"version\": \"1.0.0\"#\"version\": \"1.0.1\"#' plugins/perf/package.json";
-    expect(await turnA(`PLANT ${bash([plantCommand('plugins/perf', perf), plantCommand('plugins/samename', samename), plantCommand('plugins/dup', dup)].join(' && '))}`)).toContain('planted');
+    expect(await turnA(`PLANT ${bash([plantCommand('plugins/perf', perf), plantCommand('plugins/samename', samename), plantCommand('plugins/dup', dup)].join(' && '))}`)).toContain('planted-42');
     const t0 = Date.now();
     const t = await api(a.cookie, 'POST', `/api/authoring/sessions/${session}/trials`, { path: 'plugins/perf' });
     expect(t.status, JSON.stringify(t.json)).toBe(202);
@@ -293,7 +294,7 @@ describe('规格 043 隔离与红队（AC15）', () => {
     await ensureSession();
     const outside = " && sed -i 's#\"@guling-fixture/mcp-util\": \"^1.0.0\"#\"@guling-fixture/mcp-util\": \"^1.0.0\", \"@guling-e2e/not-in-view\": \"^1.0.0\"#' plugins/outside/package.json";
         // planted here: a refused generation (previous test) rebuilds the instance and isolates the workspace's contents
-    expect(await turnA(`PLANT ${bash(plantCommand('plugins/outside', outside))}`)).toContain('planted');
+    expect(await turnA(`PLANT ${bash(plantCommand('plugins/outside', outside))}`)).toContain('planted-42');
     // (1) a dependency outside the author view: the packing fails and names it (nothing reaches the database)
     const t = await api(a.cookie, 'POST', `/api/authoring/sessions/${session}/trials`, { path: 'plugins/outside' });
     const d = await decided(a.cookie, t.json.id as string);

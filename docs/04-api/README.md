@@ -10,7 +10,9 @@
 | `openapi/server-internal.yaml` | server 内部接口：创建待办（幂等）、撤销待办、时间线中的 PEP 判定（规格 010） | data-plane |
 | `openapi/data-plane-internal.yaml` | data-plane 内部接口：执行已获批的写操作（一次性令牌，规格 010）；插件目录刷新与运行容器移出（规格 038） | server |
 | `openapi/plugin-runner.yaml` | 插件运行容器：控制接口（状态、加载、回收）与 MCP 端点（规格 038，ADR-0043） | server（控制）、data-plane（MCP） |
-| `openapi/plugin-supervisor.yaml` | 外部监督进程：`/v1/verify` 返回 `Verdict`（规格 038 第 3a 节，与规格 034 同形） | server、data-plane |
+| `openapi/plugin-supervisor.yaml` | 外部监督进程：`/v1/verify` 返回 `Verdict`（规格 038 第 3a 节，与规格 034 同形；规格 044 起含数据类别的字段含义与可选 `sandboxCgroups`） | server、data-plane |
+| `openapi/data-gateway.yaml` | 数据插件与数据网关的管理接口（允许清单、数据源、绑定、工具确认、角色收窄、重新启动）与会话的数据证据；数据挂载（MCP）在文件说明中描述（规格 044）。认证与错误约定同 `internal.yaml` | apps/workbench、控制台（9.7） |
+| `openapi/data-plugin-runner.yaml` | 数据插件运行器（插件运行容器的 `data` 类别）：状态、解析、安装、数据沙箱、工具清单与调用（规格 044，mTLS） | server（编排）、data-plane（调用） |
 | `asyncapi/session-events.yaml` | 标准化 agent 事件流（SSE） | 工作台、审计 |
 | [`mcp/guling-tools.md`](mcp/guling-tools.md) | `guling` 挂载的 MCP 工具（名称、参数、输出、错误） | 内核 |
 | `kernel/README.md` | 内核五接口在 kernel-port 中的定义 | kernel-dsh |

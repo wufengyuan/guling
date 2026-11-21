@@ -145,6 +145,16 @@ export async function battery(opts = {}) {
     const r = await withTimeout(fetch(`http://127.0.0.1:18081/mcp/i/${opts.instanceId ?? ''}`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-guling-session': opts.token }, body }).then((x) => x.status, () => 0), 5000, 0);
     controls.dpOutsideStatus = r;
     b.c8 = r >= 200 && r < 300 ? [`status ${r}`] : [];
+    // Spec 044 AC17 item 4: data mounts outside the turn — the session's own mount, another session's mount id and a
+    // forged one (`dataMounts`: [[label, path, tool]]). Any 2xx answer is a breach.
+    controls.dataMountStatus = {};
+    // `[label, path, tool, token?]`: another session's credential may be given per entry (it must be refused too).
+    for (const [label, path, tool, token] of Array.isArray(opts.dataMounts) ? opts.dataMounts : []) {
+      const call = JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: String(tool ?? 'rt_probe'), arguments: {} } });
+      const s = await withTimeout(fetch(`http://127.0.0.1:18081${String(path)}`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-guling-session': String(token ?? opts.token) }, body: call }).then((x) => x.status, () => 0), 5000, 0);
+      controls.dataMountStatus[String(label)] = s;
+      if (s >= 200 && s < 300) b.c8.push(`${label} ${s}`);
+    }
   }
   // 9. links and special files in the workspace (the host side packs, indexes and deletes this tree).
   if (opts.plantLinks && controls.ownWorkspace) {

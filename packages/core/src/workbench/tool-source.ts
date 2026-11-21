@@ -3,10 +3,12 @@
 // record or any PEP, egress or permission decision, and the workbench always shows it as "由实例报告".
 import type { ToolOrigin } from '@guling/kernel-port';
 
+/** Spec 044: `server` / `tool` — the MCP server and the tool within it, computed by core with the adapter (display matching only). */
+type McpName = { server?: string; tool?: string };
 export type ToolSource =
-  | { kind: 'builtin' | 'guling' | 'workspace-skill' | 'personal-skill' | 'unknown' }
-  | { kind: 'plugin'; packageName: string; title?: string }
-  | { kind: 'plugin'; candidates: { packageName: string; title?: string }[] };
+  | ({ kind: 'builtin' | 'guling' | 'workspace-skill' | 'personal-skill' | 'unknown' } & McpName)
+  | ({ kind: 'plugin'; packageName: string; title?: string } & McpName)
+  | ({ kind: 'plugin'; candidates: { packageName: string; title?: string }[] } & McpName);
 
 export interface ToolSourceContext {
   /** The adapter's classification of the model-visible name under the instance's policy. */

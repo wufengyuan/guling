@@ -50,7 +50,7 @@ export type Step =
   | { kind: 'permission'; title: string; at: string; approvalId?: string; toolName?: string; summary?: string; reportedBy?: 'instance' }
   | { kind: 'approval'; approvalId: string }
   /** A decision whose tool call is not (yet) in the timeline. */
-  | { kind: 'pep'; tool: string; pep: PepView; at: string }
+  | { kind: 'pep'; tool: string; server?: string; pep: PepView; at: string }
   /** Spec 043 AC6: a plugin-manager install of a workspace directory, offered as a non-blocking "试用" card. */
   | { kind: 'trial'; requestId: string; path: string; expiresAt: string; at: string };
 
@@ -110,8 +110,14 @@ const newTurn = (seq: number, prompt: string, fromApproval: boolean, at: string)
   done: false,
 });
 
-/** The kernel shows `mcp__guling__<tool>`; the PEP names the bus tool `<tool>`. */
-const toolMatches = (kernelName: string, busTool: string) => kernelName === busTool || kernelName.endsWith(`__${busTool}`);
+/** Spec 044: with a source computed by core, match on its server and tool (a data mount decision names its server). */
+const sourceMatches = (source: ToolSource | undefined, pep: { tool: string; server?: string }) => source?.server !== undefined && source.server === (pep.server ?? 'guling') && (source.tool === undefined || source.tool === pep.tool);
+/**
+ * Calls without a core-computed source (shared instances; events from before 9.6): the legacy rule — the kernel shows
+ * `mcp__guling__<tool>`, the PEP names the bus tool `<tool>` — and never for a decision that names a data server.
+ */
+const legacyMatches = (kernelName: string, pep: { tool: string; server?: string }) => pep.server === undefined && (kernelName === pep.tool || kernelName.endsWith(`__${pep.tool}`));
+const toolMatches = (call: { name: string; source?: ToolSource }, pep: { tool: string; server?: string }) => (call.source?.server !== undefined ? sourceMatches(call.source, pep) : legacyMatches(call.name, pep));
 
 /** Pure: events must be ordered by seq (the stream guarantees it). */
 export function reduceEvents(events: readonly SessionEvent[]): Timeline {
@@ -143,7 +149,7 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
         if (existing === undefined) turn.steps.push({ kind: 'tool', toolCallId: e.toolCallId });
         const name = e.toolName ?? e.title;
         // A decision that arrived before its tool call is attached now.
-        const early = existing?.pep === undefined ? turn.steps.findIndex((s) => s.kind === 'pep' && toolMatches(name, s.tool)) : -1;
+        const early = existing?.pep === undefined ? turn.steps.findIndex((s) => s.kind === 'pep' && toolMatches({ name, ...(e.source === undefined ? {} : { source: e.source }) }, { tool: s.tool, ...(s.server === undefined ? {} : { server: s.server }) })) : -1;
         const pep = existing?.pep ?? (early >= 0 ? (turn.steps[early] as { pep: PepView }).pep : undefined);
         if (early >= 0) turn.steps.splice(early, 1);
         turn.tools.set(e.toolCallId, {
@@ -160,9 +166,9 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
         const turn = current();
         if (turn === undefined) break;
         const pep: PepView = { decision: e.decision, reason: e.reason, ...(e.redacted !== undefined ? { redacted: e.redacted } : {}), ...(e.breakGlass === true ? { breakGlass: true } : {}) };
-        const target = [...turn.tools.values()].toReversed().find((tc) => tc.pep === undefined && toolMatches(tc.name, e.tool));
+        const target = [...turn.tools.values()].toReversed().find((tc) => tc.pep === undefined && toolMatches(tc, e));
         if (target !== undefined) target.pep = pep;
-        else turn.steps.push({ kind: 'pep', tool: e.tool, pep, at: e.at });
+        else turn.steps.push({ kind: 'pep', tool: e.tool, ...(e.server === undefined ? {} : { server: e.server }), pep, at: e.at });
         break;
       }
       case 'tool.update': {

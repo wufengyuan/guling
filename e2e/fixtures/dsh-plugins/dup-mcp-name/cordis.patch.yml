@@ -1,0 +1,18 @@
+- insert:
+    - id: dup-synth-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: synth
+        transport: stdio
+        command: !!js process.execPath
+        args:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-fixture/dup-mcp-name/package.json')), 'server.mjs')
+        failOnStartupError: false
+    - id: dup-dyn-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: !!js "'dyn' + 'amic'"
+        transport: stdio
+        command: !!js process.execPath
+        args: []
+        failOnStartupError: false

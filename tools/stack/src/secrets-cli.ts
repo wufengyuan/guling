@@ -101,6 +101,24 @@ export function deleteModelKey(bao: Bao, path: string): void {
   bao.must(['kv', 'metadata', 'delete', '-mount=kv', path]);
 }
 
+/** Spec 044 AC4: KV v2 path of a data source credential reference (`kv/guling/data-sources/<tenant>/<ref>`, field `value`). */
+export function dataSourcePath(tenantId: string, ref: string): string {
+  if (!/^[0-9a-f-]{36}$/.test(tenantId) || !/^[a-z0-9][a-z0-9-]{2,62}$/.test(ref)) throw new BaoError('invalid tenant id or credential reference');
+  return `guling/data-sources/${tenantId}/${ref}`;
+}
+/** `data-source put`: the credential from stdin (≥ 16 characters, no whitespace), passed on stdin; never printed. */
+export function putDataSource(bao: Bao, path: string, value: string): void {
+  const v = value.replace(/\r?\n$/, '');
+  if (v.length < 16 || /\s/.test(v)) throw new BaoError('the credential from stdin is shorter than 16 characters or contains whitespace');
+  bao.must(['kv', 'put', '-mount=kv', path, 'value=-'], v);
+}
+/** `data-source list`: the tenant's references only (never a value). */
+export function listDataSourceRefs(bao: Bao, tenantId: string): string[] {
+  const r = bao.run(['kv', 'list', '-format=json', '-mount=kv', `guling/data-sources/${tenantId}`]);
+  if (r.code !== 0) return [];
+  return (JSON.parse(r.stdout) as string[]).filter((k) => /^[a-z0-9][a-z0-9-]{2,62}$/.test(k)).toSorted();
+}
+
 /** `snapshot --out <dir>`: raft snapshot through the in-container listener; returns the file and its SHA-256. */
 export function snapshot(r: Runner, bao: Bao, outDir: string): { file: string; sha256: string; bytes: number } {
   const name = `/tmp/snap-${randomBytes(4).toString('hex')}.bin`;
@@ -237,6 +255,21 @@ async function main(): Promise<void> {
       if (target === 'put') putModelKey(ops(), path, await stdin());
       else deleteModelKey(ops(), path);
       console.log(`${target === 'put' ? '已写入' : '已删除（全部版本）'} kv/${path}（key_ref：openbao:kv/${path}）`);
+      break;
+    }
+    case 'data-source': {
+      // Spec 044 AC4: the operator writes data source credentials; the console and the API only ever see references.
+      const code = flag('--tenant') ?? rest[0];
+      if (code === undefined || (target !== 'put' && target !== 'list')) throw new BaoError('用法：secrets:data-source put <租户代码> <引用>（标准输入）| list <租户代码>');
+      const tenantId = tenantIdOf(r, code);
+      if (target === 'list') {
+        for (const ref of listDataSourceRefs(ops(), tenantId)) console.log(ref);
+        break;
+      }
+      const ref = rest[1] ?? flag('--ref') ?? '';
+      const path = dataSourcePath(tenantId, ref);
+      putDataSource(ops(), path, await stdin());
+      console.log(`已写入 kv/${path}（凭据引用：${ref}）`);
       break;
     }
     case 'platform': {

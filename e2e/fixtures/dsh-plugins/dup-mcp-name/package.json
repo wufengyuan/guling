@@ -1,0 +1,10 @@
+{
+  "name": "@guling-fixture/dup-mcp-name",
+  "version": "1.0.0",
+  "description": "Synthetic fixture (spec 044 AC1 / AC10): a bundle whose stdio MCP row reuses the data sample's server name `synth`.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json" },
+  "files": ["cordis.patch.yml", "server.mjs"],
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

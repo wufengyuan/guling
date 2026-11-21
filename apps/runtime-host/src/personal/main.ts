@@ -49,6 +49,11 @@ const host = await startPersonalHost({
   port: Number(env.PORT ?? 7070),
   host: env.HOST ?? '0.0.0.0',
   connMax: Number(env.RELAY_CONN_MAX ?? 16),
+  dpRpm: (() => {
+    const n = Number(env.RELAY_DP_RPM_PER_INSTANCE ?? 600);
+    if (!Number.isInteger(n) || n < 1 || n > 100_000) throw new Error('RELAY_DP_RPM_PER_INSTANCE must be a positive integer');
+    return n;
+  })(),
   onRecycle: () => void host.close().finally(() => process.exit(0)),
 });
 console.log(JSON.stringify({ msg: 'runtime-host listening', hostClass: intake ? 'intake' : nonprod ? 'personal-nonprod' : 'personal', port: host.port, stampKeyId: host.stampKey.keyId }));

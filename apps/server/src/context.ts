@@ -50,6 +50,8 @@ export interface ServerDeps {
   market?: import('./market-api.ts').MarketApi;
   /** Spec 043: authoring (absent → every authoring route answers 503 `authoring-unavailable`). */
   authoring?: import('./authoring-api.ts').AuthoringApi;
+  /** Spec 044: data plugins (allowlist, sources, bindings, confirmation, roles, orchestration, evidence). */
+  dataPlugins?: import('@guling/core').dataPlugins.DataPluginService;
   approvals: ApprovalService;
   /** Spec 040 AC10: overdue kernel permission rows are expired at startup and every minute (security re-review N2). */
   kernelPermissions?: { sweepOverdue(limit?: number): Promise<number> };
@@ -71,6 +73,8 @@ export interface ServerDeps {
       sweep(): Promise<void>;
       sweepIntervalMs: number;
     };
+    /** Spec 044: data plugin orchestration loops (main.ts schedules them). */
+    data?: { reconcile(): Promise<void>; pending(): boolean; refresh(): Promise<void>; unmatched(): Promise<number>; refreshMinutes: number; enabled: boolean };
     /** Spec 039: the personal side (absent without personal hosts). */
     personal?: {
       store: Pick<PgPersonalStore, 'list' | 'settings' | 'setSettings'>;

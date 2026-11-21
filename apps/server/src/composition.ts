@@ -76,6 +76,12 @@ import {
   identifierFormatsDigest,
   memberInstallsOf,
   type IntakeHost,
+  auditOrAlert as auditOrAlertData,
+  type DataMount,
+  DataPluginService,
+  type DataInstall,
+  type DataRunnerControl,
+  dataPlugins,
 } from '@guling/core';
 import { CheckpointKeyring, Ed25519TokenSigner, mintModelTokenV3, sealPackage, type RetiredKeys } from '@guling/crypto';
 import {
@@ -125,6 +131,8 @@ import {
   PgInstallRepository,
   PgRowDisableRepository,
   PgMarketAdmission,
+  PgSessionDataMounts,
+  PgDataPluginRepository,
 } from '@guling/db';
 import { FileDekWrapper, FileTenantHmac } from '@guling/secrets';
 import { DshAdapter, supportMatrix } from '@guling/kernel-dsh';
@@ -136,6 +144,7 @@ import { HttpPersonalHosts, type PersonalHostEntry } from './personal-hosts.ts';
 import { DataPlanePluginCatalog, HttpRunnerControl } from './plugins.ts';
 import { HttpIntakeHosts, type IntakeHostEntry } from './intake-host.ts';
 import { marketApi } from './market.ts';
+import { HttpDataRunnerControl } from './data-runners.ts';
 
 export { CREDENTIAL_HEADER } from './context.ts';
 import { CREDENTIAL_HEADER } from './context.ts';
@@ -257,6 +266,27 @@ export interface RuntimeConfig {
   personal?: PersonalRuntime;
   /** Spec 041: intake hosts and market settings; absent = no intake (versions stay `checking`) and no registered formats. */
   market?: MarketRuntime;
+  /** Spec 044: data plugin runners and their settings; absent = no runner (registration and orchestration 503 / idle). */
+  data?: DataRuntime;
+}
+
+export interface DataRuntime {
+  runners: dataPlugins.DataRunnerRef[];
+  /** Control key per runner (OpenBao platform/server/data-runner/<id>). */
+  keys: Record<string, string>;
+  /** mTLS client identity `server` and the CA of the runners' certificates. */
+  tls?: { ca: string; cert: string; key: string };
+  supervisors: ReadonlyMap<string, { verify(): Promise<dataPlugins.SupervisorVerdict> }>;
+  /** OpenBao metadata of `kv/guling/data-sources/<tenant>/<ref>` (never the value). */
+  credentialExists(tenantId: string, ref: string): Promise<boolean>;
+  /** Claims verification public keys (kid → key). */
+  claimsKeys(): Promise<Record<string, string>>;
+  deploymentDenied: string[];
+  refreshMinutes: number;
+  drainMinutes: number;
+  /** Tests replace the HTTP control client and the clock. */
+  control?: DataRunnerControl;
+  clock?: { now(): Date };
 }
 
 export interface MarketRuntime {
@@ -522,8 +552,9 @@ export function composeServices(
   const marketRepo = new PgTenantMarketRepository(db);
   const marketClock = runtime.market?.clock ?? { now: () => new Date() };
   const rowDisables = new PgRowDisableRepository(db);
+  const installRepo = new PgInstallRepository(db);
   const installs = new InstallService({
-    repo: new PgInstallRepository(db),
+    repo: installRepo,
     market: marketRepo,
     audit,
     tx,
@@ -556,6 +587,7 @@ export function composeServices(
   // oxlint-disable-next-line unicorn/consistent-function-scoping
   let onRebuilt: (tenantId: string, instanceId: string, info: { reason: string; quarantine: { dir: string | null } | null; sessions: string[] }) => Promise<void> = async () => undefined;
   const preparation = personalHosts === undefined || preparationStore === undefined ? undefined : new PreparationPipeline({ hosts: personalHosts, store: preparationStore, audit, clock: { now: () => new Date() }, log, onRebuilt: (t, i, info) => onRebuilt(t, i, info), buildAdmission: (triples) => admission.buildAdmission(triples), admissible: (t, i, g) => admission.generationAdmissible(t, i, g) });
+  const sessionDataMounts = new PgSessionDataMounts(db);
   const pool = new RuntimePool(
     {
       store: instanceStore,
@@ -644,6 +676,21 @@ export function composeServices(
               // Spec 042 AC10: the current generation's archives and the reviewed skill bodies (definer function).
               currentArchives: async (tenantId: string, instanceId: string) => (await preparationStore?.latestOk(tenantId, instanceId))?.plugins.map((x) => ({ sha256: x.sha256, name: x.name })),
               skillBody: (tenantId: string, sha256: string, name: string) => marketRepo.skillBody(tenantId, sha256, name),
+              // Spec 044 AC10: session data mounts (recorded, reused on resume) and the relay's exact path list.
+              dataMounts: {
+                record: (tenantId: string, sessionId: string, mounts: readonly DataMount[], kernelVersion: string) => sessionDataMounts.record(tenantId, sessionId, mounts, kernelVersion),
+                recorded: (tenantId: string, sessionId: string) => sessionDataMounts.recorded(tenantId, sessionId),
+                instancePaths: (tenantId: string, instanceId: string) => sessionDataMounts.instancePaths(tenantId, instanceId),
+                publish: async (tenantId: string, instanceId: string, paths: readonly string[]) => {
+                  const live = pool.personalLive(tenantId).find((r) => r.id === instanceId);
+                  const hosts = personalHosts as { putDataMounts?: (h: string, i: string, p: readonly string[]) => Promise<void> } | undefined;
+                  // Fail closed: without the host's list the relay refuses every data mount path.
+                  if (live?.host !== undefined && hosts?.putDataMounts !== undefined) await hosts.putDataMounts(live.host, instanceId, paths);
+                },
+                conflicts: async (tenantId: string, instanceId: string, conflicts: { installId: string; reason: string; servers: string[] }[]) => {
+                  for (const c of conflicts) await auditOrAlertData(audit, { type: 'data-plugin.mount-conflict', tenantId, actor: 'system', target: c.installId, after: { instanceId, installId: c.installId, servers: c.servers, reason: c.reason } }, log);
+                },
+              },
               // Spec 043: authoring instances only with non-production personal hosts configured.
               ...(runtime.personal.hosts.some((h) => h.hostClass === 'personal-nonprod') || runtime.personal.client !== undefined
                 ? {
@@ -947,6 +994,72 @@ export function composeServices(
     formatsMatch = remote === localFormats;
     if (!formatsMatch) log({ level: 'alert', event: 'market.identifier-formats-mismatch', reachable: remote !== undefined });
   };
+  // Spec 044: data plugins (allowlist, sources, bindings, confirmation, roles, runner orchestration, evidence).
+  const dataRt = runtime.data;
+  const dataRepo = new PgDataPluginRepository(db);
+  const dataInstalls = async (tenantId: string): Promise<DataInstall[]> => {
+    const [rows, catalog] = await tx.inTenant(tenantId, async () => [await installRepo.rows(tenantId), await marketRepo.catalog(tenantId)] as const);
+    const out: DataInstall[] = [];
+    for (const r of rows) {
+      if (r.kind !== 'install' || (r.scope !== 'tenant' && r.scope !== 'space') || r.versionId === null || r.sha256 === null || r.entryId === null || r.source === null) continue;
+      const v = catalog.find((c) => c.versionId === r.versionId && c.source === r.source);
+      const decl = v?.dataDeclaration as dataPlugins.DataDeclaration | undefined;
+      if (v === undefined || v.kind !== 'data' || decl === undefined || decl === null || !Array.isArray(decl.servers)) continue;
+      out.push({ installId: r.id, scope: r.scope, spaceId: r.spaceId, source: r.source, entryId: r.entryId, versionId: r.versionId, archiveSha256: r.sha256, packageName: r.packageName, title: v.title, declaration: decl, versionState: v.state, installSuspended: v.installSuspended });
+    }
+    return out;
+  };
+  const dataPluginService = new DataPluginService({
+    repo: dataRepo,
+    installs: dataInstalls,
+    runners: dataRt?.runners ?? [],
+    control: dataRt?.control ?? new HttpDataRunnerControl({ runners: dataRt?.runners ?? [], keys: dataRt?.keys ?? {}, tls: dataRt?.tls ?? { ca: '', cert: '', key: '' } }),
+    supervisors: dataRt?.supervisors ?? new Map(),
+    credentialExists: dataRt?.credentialExists ?? (async () => false),
+    claimsKeys: dataRt?.claimsKeys ?? (async () => ({})),
+    deploymentDenied: dataRt?.deploymentDenied ?? [],
+    audit,
+    tx,
+    clock: dataRt?.clock ?? { now: () => new Date() },
+    log,
+    drainMinutes: dataRt?.drainMinutes ?? 30,
+    spaceRoleNames: async (tenantId, spaceId) => {
+      const r = await db.withTenant(tenantId, (t) => t.query<{ exists: boolean; roles: string[] | null }>(
+        'select exists (select 1 from spaces where id = $1) as exists, (select array_agg(distinct x) from space_members m, unnest(m.roles) x where m.space_id = $1) as roles', [spaceId]));
+      return r.rows[0]?.exists === true ? [...new Set(['member', ...(r.rows[0]!.roles ?? [])])] : undefined;
+    },
+    sessionOwner: async (tenantId, sessionId) => (await sessionStore.get(tenantId, sessionId).catch(() => undefined))?.memberId,
+    toolCall: async (tenantId, sessionId, toolCallId) => {
+      let seq = 0;
+      let found: { name: string; startedAt: Date; updatedAt: Date } | undefined;
+      for (let page = 0; page < 40; page++) {
+        const events = await sessions.events.after(tenantId, sessionId, seq, 500);
+        for (const e of events) {
+          seq = e.seq;
+          if ((e.type !== 'tool.call' && e.type !== 'tool.update') || e.payload.toolCallId !== toolCallId) continue;
+          const at = new Date(e.at);
+          const name = typeof e.payload.toolName === 'string' ? e.payload.toolName : typeof e.payload.title === 'string' ? e.payload.title : undefined;
+          if (found === undefined && e.type === 'tool.call' && name !== undefined) found = { name, startedAt: at, updatedAt: at };
+          else if (found !== undefined) found.updatedAt = at;
+        }
+        if (events.length < 500) break;
+      }
+      return found;
+    },
+    adapter: (kernelVersion) => {
+      const a = kernels.resolve(kernelVersion, 'personal')?.adapter;
+      return a === undefined ? undefined : { mountedToolName: (m, t) => a.mountedToolName(m, t), toolOrigin: (n) => a.toolOrigin(n, 'personal') };
+    },
+  });
+  revocation.register({ onRevoked: (sha) => dataPluginService.onRevoked(sha) });
+  // me/plugins: a data plugin whose current version has no ready sandbox is `unavailable`.
+  installs.dataUnavailable = async (tenantId) => {
+    const [rt, di] = await Promise.all([tx.inTenant(tenantId, () => dataRepo.runtime(tenantId)), dataInstalls(tenantId)]);
+    return new Set(di.filter((i) => {
+      const rows = rt.filter((r) => r.installId === i.installId && r.archiveSha256 === i.archiveSha256);
+      return rows.length === 0 || rows.some((r) => r.state !== 'ready');
+    }).map((i) => i.installId));
+  };
   const marketDeps = marketApi(market, {
     getMyPlugins: (c) => installs.myPlugins(c.principal, String(c.query.spaceId)),
     createMarketInstall: async (c) => {
@@ -1000,6 +1113,7 @@ export function composeServices(
       market: withReviewHooks(marketDeps, () => authoring.versionChanged()),
       authoring: { service: authoring, market },
       approvals,
+      dataPlugins: dataPluginService,
       kernelPermissions,
       credentials,
       instructions: new InstructionService(instructionStore, { audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
@@ -1015,6 +1129,15 @@ export function composeServices(
           lapse: () => market.lapseDecisions(),
           sweep: () => revocation.sweep(),
           sweepIntervalMs: (marketRt?.revokeSweepS ?? 60) * 1000,
+        },
+        // Spec 044: orchestration every minute (sooner after a change), source refresh, intent / result reconciliation.
+        data: {
+          reconcile: () => dataPluginService.reconcile(),
+          pending: () => dataPluginService.pending(),
+          refresh: () => dataPluginService.refreshAll(),
+          unmatched: () => dataPluginService.checkUnmatched(),
+          refreshMinutes: dataRt?.refreshMinutes ?? 10,
+          enabled: (dataRt?.runners.length ?? 0) > 0,
         },
         ...(personalStore === undefined
           ? {}

@@ -1,6 +1,6 @@
-export type DomainErrorCode = 'unauthenticated' | 'forbidden' | 'not-found' | 'conflict' | 'invalid' | 'locked' | 'rate-limited' | 'unavailable' | 'too-large' | 'integrity';
+export type DomainErrorCode = 'unauthenticated' | 'forbidden' | 'not-found' | 'conflict' | 'invalid' | 'locked' | 'rate-limited' | 'unavailable' | 'too-large' | 'integrity' | 'unprocessable';
 
-const STATUS: Record<DomainErrorCode, number> = { unauthenticated: 401, forbidden: 403, 'not-found': 404, conflict: 409, invalid: 400, locked: 423, 'rate-limited': 429, unavailable: 503, 'too-large': 413, integrity: 500 };
+const STATUS: Record<DomainErrorCode, number> = { unauthenticated: 401, forbidden: 403, 'not-found': 404, conflict: 409, invalid: 400, locked: 423, 'rate-limited': 429, unavailable: 503, 'too-large': 413, integrity: 500, unprocessable: 422 };
 
 /** Typed domain error; `message` is Chinese and safe to show to users. */
 export class DomainError extends Error {

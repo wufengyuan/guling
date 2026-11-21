@@ -1,0 +1,11 @@
+{
+  "$comment": "规格 044（内核 L3）：数据插件运行器的安装沙箱使用的 pnpm，独立于 DSH 运行时镜像固定。npm 包 @pnpm/exe.linux-<arch> 的完整性值（下载时核对）与解出的原生二进制的 SHA-256（构建沙箱根时核对；未登记的架构即构建失败）。 arm64 的 binarySha256 已于 2026-11-20 从按 tarballIntegrity 核对通过的 npm 归档解出的二进制重新计算并确认一致（安全复审 8b）；amd64 未登记二进制杂凑，按设计在构建沙箱根时失败（fail closed），首次 amd64 构建时按同一方法登记并复核。",
+  "version": "12.11.2",
+  "tarballIntegrity": {
+    "arm64": "sha512-6e8ZAQUwFXAWHHHv5FesWqf/kEK04wuitBv5f/gxzkC0DiBfaixr+f+6JQede8SF4Ji5LcMwVFJbzAtffpWxEg==",
+    "amd64": "sha512-FK7QKe24AYgppJwO3mpooYptduuvIGqKJPi5ac7MdnWkjUy46JBfYhCW0grnkWKC8YOf0x+vGviuQqJEj3SpQQ=="
+  },
+  "binarySha256": {
+    "arm64": "a6829768356de0660b9f83036a1525374fde9494dc5af7c7b3f0c4410c8f084c"
+  }
+}

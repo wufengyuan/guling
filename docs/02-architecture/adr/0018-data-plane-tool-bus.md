@@ -75,3 +75,9 @@ PEP 每种判定的单测与故障注入（凭据、PDP、审计、server 不可
 - 按 [ADR-0044](0044-personal-instances-gvisor-network-boundary.md)、[ADR-0046](0046-data-plugins-and-data-gateway.md)"对既有 ADR 的修订"写入。原决策正文保留供追溯；新决策随步骤 9.1、9.6 实施落地，落地前现有实现的行为不变。Linux / 生产形态的前提见上述 ADR 的"前提"一节。
 - ADR-0044：数据平面的 MCP 监听经中继接入个人实例并核对中继标注；来自个人实例与创作实例的全部工具总线调用按允许清单做回合门控（在 ToolBusService 中按凭据的会话执行，回合外只接受 `initialize`、`notifications/initialized`、`tools/list`、`ping`）、按会话限速，并在每次调用时核对 `egress-flag-stale`。
 - ADR-0046：工具目录增加"数据插件的提供方声明 + 租户管理员确认"作为来源（未声明即不暴露的规则不变）；数据平面新增按安装挂载的 MCP 端点（数据网关）与对数据插件运行器的转调；会话级 MCP 可以挂载多个具名服务器（与组合包中被停用的原行同名）。
+
+## 注记（规格 044，步骤 9.6 实施，2026-11-21）
+
+- 数据挂载入口为个人监听上的 `/mcp/i/<实例>/d/<挂载 id>`（运行时宿主中继按确切路径列表放行；创作监听 403 `data-not-in-authoring`）。
+- 按会话限速覆盖个人与创作实例的全部工具调用（Valkey 用户 `dgate`，键 `dg:*`）；拒绝风暴节流（同一原因每窗口只审计第一条）与汇总行（`suppressed`）；每次数据调用先写意图行 `data.calling`，失败即不调用，结果行 `data.called`。
+- 回合外的数据挂载 `tools/call` 在传输层回合门控被拒，并以 `outside-turn` 经上述节流写审计。

@@ -8,7 +8,7 @@ import { checkAdrIndex, checkTrace } from './trace.ts';
 import { unclassifiedColumns } from './migrations.ts';
 import { missingTestRefs } from './test-refs.ts';
 import { authoringSystemCallsOutsideAllowed, dialectTermsOutsideDialects, dshPluginCommandOutsideDialects } from './dsh-internals.ts';
-import { archiveParsingOnHost, platformCallsOutsideAllowed } from './platform-functions.ts';
+import { archiveParsingOnHost, mintOutsideEvidenceSource, platformCallsOutsideAllowed, runnerPinOutsideSystem } from './platform-functions.ts';
 import { loadMigrations, migrationsHash } from '@guling/db';
 import { parse as parseYaml } from 'yaml';
 
@@ -82,9 +82,19 @@ for (const p of platformCallsOutsideAllowed(sources.map((f) => ({ file: f.replac
   errors.push(`平台表边界 ${p.file}:${p.line}：${p.kind === 'function' ? '平台函数只能在市场仓储、入库与撤回模块中调用' : '平台表只能出现在迁移中'} → ${p.text}`);
 }
 
+// 8b. Spec 044: the runner pin only on the server's system path (orchestration).
+for (const p of runnerPinOutsideSystem(sources.map((f) => ({ file: f.replace(root + '/', ''), source: readFileSync(f, 'utf8') })))) {
+  errors.push(`运行器固定 ${p.file}:${p.line}：data_runner_pin 只能由数据插件仓储与编排调用 → ${p.text}`);
+}
+
 // 9. Spec 041 AC5: the host side (server, runtime-host process and launcher) never unpacks an archive.
 for (const p of archiveParsingOnHost(sources.map((f) => ({ file: f.replace(root + '/', ''), source: readFileSync(f, 'utf8') })))) {
   errors.push(`宿主侧不解包 ${p.file}:${p.line}：server 与 runtime-host 宿主代码不得使用归档解析函数 → ${p.text}`);
+}
+
+// 10. Spec 044 AC15: data evidence is constructed only in the workbench's evidence sources.
+for (const p of mintOutsideEvidenceSource(sources.map((f) => ({ file: f.replace(root + '/', ''), source: readFileSync(f, 'utf8') })))) {
+  errors.push(`数据证据 ${p.file}:${p.line}：mint( 只能出现在 apps/workbench/src/evidence/source.ts → ${p.text}`);
 }
 
 for (const e of errors) console.error(e);

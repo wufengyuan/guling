@@ -396,9 +396,11 @@ components:
     DataLevel: { type: string, enum: [L0, L1, L2, L3] }
     Purpose: { type: string, enum: [clinical, qc_audit, research] }
     RoleSet:
-      oneOf:
-        - { type: 'null' }
-        - { type: array, minItems: 0, maxItems: 16, items: { type: string, pattern: '^[a-z][a-z0-9_]{0,31}$' }, description: 空数组表示拒绝全部角色 }
+      type: [array, 'null']
+      minItems: 0
+      maxItems: 16
+      items: { type: string, pattern: '^[a-z][a-z0-9_]{0,31}$' }
+      description: null 表示不限；空数组表示拒绝全部角色
     Error:
       type: object
       required: [code, message, traceId]
@@ -499,10 +501,10 @@ components:
         server: { $ref: '#/components/schemas/ServerName' }
         tool: { $ref: '#/components/schemas/ToolName' }
         state: { type: string, enum: [pending, confirmed, blocked, write-unsupported] }
-        declared: { type: object, description: 声明中的工具项（规范化后） }
+        declared: { type: object, additionalProperties: true, description: 声明中的工具项（规范化后） }
         observedSignatureSha256: { $ref: '#/components/schemas/Sha256' }
         observedDescription: { type: string, maxLength: 2048, description: 第三方文本，按纯文本显示 }
-        observedInputSchema: { type: object }
+        observedInputSchema: { type: object, additionalProperties: true }
         confirmed: { $ref: '#/components/schemas/ToolConfirmationInput' }
         confirmedAt: { type: string, format: date-time }
     DataPluginSummary:
@@ -535,7 +537,7 @@ components:
         - type: object
           required: [declaration, toolList, bindings]
           properties:
-            declaration: { type: object, description: 规范化后的 `guling-data.json`（不含凭据值；凭据只有变量名） }
+            declaration: { type: object, additionalProperties: true, description: 规范化后的 `guling-data.json`（不含凭据值；凭据只有变量名） }
             toolList: { type: array, items: { $ref: '#/components/schemas/DataTool' } }
             bindings: { type: array, items: { $ref: '#/components/schemas/Binding' } }
     DataEvidenceRecord:

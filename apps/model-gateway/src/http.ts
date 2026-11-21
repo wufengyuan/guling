@@ -1,5 +1,6 @@
 // OpenAI-compatible HTTP surface of the model gateway (spec 013): /v1/models and /v1/chat/completions, streaming
 // passed through chunk by chunk. Decisions are in core's ModelGatewayService; this file only moves bytes.
+import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { GatewayError, type GatewayAuth, type ModelGatewayService, type ResolvedRoute } from '@guling/core';
@@ -108,8 +109,14 @@ export function gatewayHandlers(svc: ModelGatewayService, backends: Backends) {
   const completeAuthorized = async (auth: GatewayAuth, body: Record<string, unknown>, res: ServerResponse): Promise<void> => {
     const route: ResolvedRoute = await svc.route(auth, body.model as string);
     if (route.reroutedReason !== undefined) res.setHeader('x-guling-rerouted', route.reroutedReason);
+    const stream = body.stream === true;
+    const outgoing = { ...body, model: route.backendModel, ...(stream ? { stream_options: { ...(body.stream_options as object | undefined), include_usage: true } } : {}) };
+    // Serialised once (security re-review 6): `model.requested.requestSha256` is the SHA-256 of exactly the forwarded body.
+    const forwarded = JSON.stringify(outgoing);
     try {
       await svc.checkEgress(auth, route, body);
+      // Spec 044 (NFR-SEC-009): personal / authoring requests are audited before forwarding (failure: 503).
+      await svc.recordModelRequest(auth, route, body, createHash('sha256').update(forwarded).digest('hex'));
     } catch (error) {
       await svc.meter(auth, route, 'denied');
       throw error;
@@ -117,8 +124,6 @@ export function gatewayHandlers(svc: ModelGatewayService, backends: Backends) {
     // The provider key (spec 019 AC5) is read only now, after the egress decision; it travels only in the
     // Authorization header to this catalog entry's backend and is never logged.
     const apiKey = await svc.backendKey(auth, route);
-    const stream = body.stream === true;
-    const outgoing = { ...body, model: route.backendModel, ...(stream ? { stream_options: { ...(body.stream_options as object | undefined), include_usage: true } } : {}) };
     // Idle timeout, and the backend request ends when the client goes away (no generation billed for nobody).
     const ctrl = new AbortController();
     let idle = setTimeout(() => ctrl.abort(), BACKEND_IDLE_MS);
@@ -132,7 +137,7 @@ export function gatewayHandlers(svc: ModelGatewayService, backends: Backends) {
       upstream = await fetch(`${backends[route.backend]!.url.replace(/\/+$/, '')}/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(apiKey === undefined ? {} : { authorization: `Bearer ${apiKey}` }) },
-        body: JSON.stringify(outgoing),
+        body: forwarded,
         signal: ctrl.signal,
         // Never follow a backend redirect (spec 019 AC5, an existing defect fixed here): a 3xx would carry the key elsewhere.
         redirect: 'error',

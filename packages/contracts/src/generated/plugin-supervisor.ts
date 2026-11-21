@@ -41,6 +41,17 @@ export interface paths {
          *     非生产运行时宿主（`runtime-dsh-np-sup`）：同一结构。`processCount` 的基线为 1（只有 runtime-host）；`residualCgroups` 恒为 0；
          *     没有调用卷与 `runsc` 状态卷，`callsDirEmpty` 与 `runscStateEmpty` 恒为 true（不适用）；`clean` 表示只有基线进程且上限一致。
          *
+         *     数据插件运行器（插件运行容器的 `data` 类别，规格 044 设计 4.9）：长驻数据沙箱下各字段重新定义——
+         *     - `sandboxCgroups`（只在数据类别出现）：运行器容器下每沙箱子 cgroup 的名称清单；
+         *     - `residualCgroups`：**不在调用方已知"就绪 / 启动中"沙箱集合中**的每沙箱子 cgroup 数——监督进程只报告 `sandboxCgroups`，此字段恒为 0，由调用方（server）以
+         *       `sandboxCgroups` 与数据库中的沙箱集合比较得出（> 0 → 残留，停止使用并回收运行器）；
+         *     - `processCount`：运行器进程树中**不属于任何沙箱 cgroup** 的进程数（基线为 init 与运行器进程，2）；超出基线即残留；
+         *     - `callsDirEmpty`、`runscStateEmpty`：不适用（没有每次调用目录；长驻沙箱的 `runsc` 状态不为空是常态），恒为 true，残留只由 `sandboxCgroups` 判定；
+         *     - `limitsMatch`：容器 cgroup 的上限与登记值一致；
+         *     - `clean`：进程数等于基线且上限一致。
+         *     映射（server / data-plane）：不可达或超时 → 不可用（该租户的数据挂载拒绝 `data-plugin-unavailable`）；`runnerInstance` 与上次记录不同 → 已重启（按数据库重建全部沙箱）；
+         *     未知沙箱子 cgroup、`limitsMatch=false` 或进程数超出基线 → 残留；其余为可用。
+         *
          *     `runnerInstance` 为被监督容器 cgroup 目录的 inode 号（十进制字符串），容器重启后必变。观察失败（slice 不存在、读不到）时 503，调用方按不可用处理。
          *
          */
@@ -67,6 +78,8 @@ export interface components {
             limitsMatch: boolean;
             /** @description 被监督容器 cgroup 目录的 inode 号 */
             runnerInstance: string;
+            /** @description 只在数据类别（规格 044）：运行器容器下每沙箱子 cgroup 的名称（沙箱键） */
+            sandboxCgroups?: string[];
             /** Format: date-time */
             observedAt: string;
         };

@@ -3,6 +3,7 @@
 // (worst case: audit writes serialise per tenant). Measures credential check, context lookups, PDP and the audit
 // write; the connector answers in-process and its (zero) time is not counted. Exits non-zero when P95 ≥ 20 ms.
 // BENCH_SCENARIO=handles (spec 012 AC9): each result carries 10 identifiers (5 known, 5 new) and one handle is resolved.
+// BENCH_SCENARIO=data (spec 044 E8): the data gateway's overhead on a data mount (see below).
 // BENCH_SCENARIO=break-glass (spec 017 AC20): the session is in break-glass access and the member holds a valid grant in
 // another space; calls alternate with a plain session in the same run, and the run fails when the two P95 differ by
 // more than 3 ms (a criterion independent of host load) or either P95 ≥ 20 ms.
@@ -10,7 +11,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CredentialService, HandleService, TenantKeyring, RateLimiter, TenancyService, ToolBusService, WebSessionService, type ConnectorInvoker, type RuntimeLauncher, type ToolDescriptor } from '@guling/core';
+import { compileFormats, CredentialService, dataPlugins, HandleService, TenantKeyring, RateLimiter, TenancyService, ToolBusService, WebSessionService, type ConnectorInvoker, type RuntimeLauncher, type ToolDescriptor } from '@guling/core';
 import { Ed25519TokenSigner, HandleKeyring } from '@guling/crypto';
 import { ColumnCrypto, Database, PgAuditSink, PgDekStore, PgCredentialStore, PgDataPlaneSessionReader, PgHandleStore, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore } from '@guling/db';
 import { localDbConfig, localHandleMasterKey, localKekDir } from '@guling/db/local';
@@ -21,7 +22,7 @@ import { bootstrap } from '@guling/server/bootstrap';
 import { composeServices } from '@guling/server/composition';
 import { startSimModel } from '@guling/sim-model';
 
-const RATE = 500;
+const RATE = Number(process.env.BENCH_RATE ?? 500);
 const WARMUP = 500;
 const CALLS = 5000;
 const LIMIT_MS = 20;
@@ -78,6 +79,8 @@ async function fixture() {
   await deps.tenancy.setSpaceKernel(rootP, space.id, '1.0.0');
   await db.withTenant(tenantId, (tx) => tx.query('update spaces set config = config || $2::jsonb where id = $1', [space.id, JSON.stringify({ toolAllowlist: { member: ['bench_query'] }, defaultScope: 'own', breakGlassMaxMinutes: 60 })]));
   const p = await deps.tenancy.principal(tenantId, rootP.memberId);
+  // The data scenario measures the gateway on a personal-instance context (stand-in): no shared session is created.
+  if (process.env.BENCH_SCENARIO === 'data') return { tenantId, p, space, session: { id: crypto.randomUUID(), instanceId: `pi-bench-${crypto.randomUUID()}` }, credential: '' };
   const session = await deps.sessions.create(p, { spaceId: space.id, purpose: 'clinical' });
   const credential = await deps.credentials.issue({ tenantId, memberId: p.memberId, spaceId: space.id, sessionId: session.id, instanceId: session.instanceId, parentSessionId: null });
   if (!BREAK_GLASS) return { tenantId, p, space, session, credential };
@@ -99,6 +102,7 @@ for (let i = 0; i < TENANTS; i++) fixtures.push(await fixture());
 const { tenantId, p, space, session, credential } = fixtures[0]!;
 
 const HANDLES = process.env.BENCH_SCENARIO === 'handles';
+const DATA = SCENARIO === 'data';
 // The PEP runs in the data plane under its own role (spec 019): guling_dataplane, as in production.
 const dpDb = new Database({ appUrl: localDbConfig('guling_dataplane').appUrl, maxConnections: 20 });
 const dpAudit = new PgAuditSink(dpDb);
@@ -143,6 +147,65 @@ const bus = new ToolBusService({
   handles,
 });
 
+// BENCH_SCENARIO=data (spec 044 T015 / E8): the data gateway's own overhead on a data mount — turn gate, per-session rate
+// limit (in-memory Valkey stand-in), mount and confirmed catalog (stand-ins for the cached auth_data_mount /
+// data_tool_catalog answers), roles / purpose / level, PDP, the intent row `data.calling` and the result row `data.called`
+// in the real audit chain, result processing (10 identifiers → handles in the real handle store). The runner answers
+// in-process (its time is not counted). Target P95 ≤ 5 ms (design E8); the run fails at NFR-PERF-002's 20 ms.
+let dataBus: ToolBusService | undefined;
+let dataCredential = '';
+let dataMount = '';
+if (DATA) {
+  const { listenerContexts } = await import('../../apps/data-plane/src/listener-class.ts');
+  const { ValkeyDenialThrottle, ValkeyRateLimiter } = await import('../../apps/data-plane/src/rate-limit.ts');
+  const { fakeValkey } = await import('../../apps/data-plane/test/fake-valkey.ts');
+  const install = crypto.randomUUID();
+  const sha = 'b'.repeat(64);
+  dataMount = dataPlugins.mountIdOf(install, 'synth');
+  const decl: dataPlugins.DataToolDecl = { name: 'list_ward_patients', kind: 'read', level: 'L2', purposes: ['clinical'], identifiers: { 'rows[].patient_id': 'patient' }, scopeSupport: 'none', resultFormat: 'structured' };
+  const observed = { name: decl.name, description: '合成工具', inputSchema: { type: 'object', properties: {} } };
+  const sig = dataPlugins.toolSignature(observed);
+  const mount = { tenantId, sessionId: session.id, instanceId: session.instanceId, spaceId: space.id, installId: install, entryId: crypto.randomUUID(), versionSource: 'tenant' as const, versionId: crypto.randomUUID(), archiveSha256: sha, server: 'synth', kernelVersion: '0.2.2-rc.1', sandboxKey: dataPlugins.sandboxKeyOf(install, sha, 'synth'), runnerId: 'data-runner-t1', ceilingRoles: null, roles: null, generation: 1, refusal: null };
+  const tool = dataPlugins.toolDescriptorOf(decl, { level: 'L2', purposes: ['clinical'], scopeSupport: 'none', identifiers: decl.identifiers! }, { installId: install, archiveSha256: sha, server: 'synth', mountId: dataMount, sandboxKey: mount.sandboxKey, runnerId: mount.runnerId, observed, signature: sig });
+  let n = 0;
+  const valkey = fakeValkey();
+  const { MemoryCredentialStore } = await import('../../packages/core/test/fakes.ts');
+  const memCredentials = new CredentialService(new MemoryCredentialStore());
+  dataCredential = await memCredentials.issue({ tenantId, memberId: p.memberId, spaceId: space.id, sessionId: session.id, instanceId: session.instanceId, parentSessionId: null });
+  dataBus = new ToolBusService({
+    contexts: listenerContexts({
+      lookup: async () => ({
+        ctx: { tenantId, memberId: p.memberId, spaceId: space.id, sessionId: session.id, instanceId: session.instanceId, parentSessionId: null },
+        purpose: 'clinical', spaceRoles: ['member'], config: { toolAllowlist: { member: [] }, defaultScope: 'space' }, regularMember: true, presetKind: null, instanceTrial: false,
+        instanceClass: 'personal', hostId: 'runtime-dsh-p1', domainOnly: true, turnActive: true, kernelVersion: '0.2.2-rc.1', compositionHash: 'c'.repeat(64), turnStartedAt: Date.now(),
+      }) as never,
+    }, 'personal', dpAudit, () => undefined),
+    credentials: memCredentials,
+    tenancy: dpTenancy,
+    sessions: new PgDataPlaneSessionReader(dpDb),
+    configs: new PgSpaceConfigStore(dpDb),
+    catalog: { list: () => [], get: () => undefined },
+    connectors: connector,
+    approvals: { ask: async () => undefined, requestWrite: async () => undefined, withdraw: async () => undefined },
+    events: { emit: async () => undefined },
+    writes: new PgToolWriteStore(dpDb, new ColumnCrypto(columnKeys, dpDb)),
+    audit: dpAudit,
+    tx: dpDb,
+    handles,
+    rateLimiter: new ValkeyRateLimiter(valkey, { rpm: 1_000_000, perTurn: 1_000_000 }),
+    denialThrottle: new ValkeyDenialThrottle(valkey),
+    data: {
+      formats: compileFormats([]),
+      maxChars: 8000,
+      mounts: { mount: async () => mount, catalog: async () => ({ generation: 1, tools: [tool] }) },
+      invoker: {
+        call: async () => ({ content: [], structuredContentText: JSON.stringify({ rows: Array.from({ length: 10 }, (_, i) => ({ patient_id: i < 5 ? `P${String(i).padStart(4, '0')}` : `Q${String(n++).padStart(7, '0')}`, note: '合成' })) }), isError: false }),
+        toolsLive: async () => [{ ...observed, signatureSha256: sig, tooLarge: false }],
+      },
+    },
+  });
+}
+
 let turn = 0;
 let bgTurn = 0;
 /** In the break-glass scenario odd calls go to the break-glass session (same run, alternating). */
@@ -150,7 +213,7 @@ async function one(breakGlass = false): Promise<number> {
   const f = fixtures[(breakGlass ? bgTurn++ : turn++) % fixtures.length]!;
   const target = breakGlass ? f.bg! : f;
   const t0 = performance.now();
-  const r = await bus.call(target.session.instanceId, target.credential, 'bench_query', HANDLES ? { patient: args[f.tenantId]! } : {});
+  const r = DATA ? await dataBus!.callData(session.instanceId, dataCredential, dataMount, 'list_ward_patients', {}) : await bus.call(target.session.instanceId, target.credential, 'bench_query', HANDLES ? { patient: args[f.tenantId]! } : {});
   if (r.isError) throw new Error(`call failed: ${r.text}`);
   return performance.now() - t0;
 }
@@ -228,9 +291,9 @@ if (BREAK_GLASS) {
   ok = ok && bg.p95 < LIMIT_MS && diff <= MAX_DIFF_MS;
   console.log(JSON.stringify({ benchmark: 'pep', scenario: SCENARIO, tenants: TENANTS, ...result, breakGlass: bg, p95DiffMs: diff, limitP95Ms: LIMIT_MS, maxDiffMs: MAX_DIFF_MS }));
 } else {
-  console.log(JSON.stringify({ benchmark: 'pep', scenario: HANDLES ? 'handles' : 'plain', tenants: TENANTS, ...result, limitP95Ms: LIMIT_MS }));
+  console.log(JSON.stringify({ benchmark: 'pep', scenario: DATA ? 'data' : HANDLES ? 'handles' : 'plain', tenants: TENANTS, ...result, limitP95Ms: LIMIT_MS, ...(DATA ? { targetP95Ms: 5 } : {}) }));
 }
-for (const f of fixtures) {
+for (const f of DATA ? [] : fixtures) {
   await deps.sessions.close(f.p, f.session.id);
   if (f.bg) await deps.sessions.close(f.p, f.bg.session.id);
 }

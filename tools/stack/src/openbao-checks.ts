@@ -362,3 +362,36 @@ export async function openbaoSecretValues(): Promise<{ name: string; value: stri
 export function staticPassword(role: 'guling-app' | 'guling-dataplane' | 'guling-gateway' | 'guling-archiver'): string {
   return root().json<{ data: { password: string } }>(['read', `database/static-creds/${role}`]).data.password;
 }
+
+/**
+ * Spec 044 security re-review 7: the data runner's policy is exactly read on its own tenant's data source credentials —
+ * another tenant's path, the claims private key and every platform path are denied; the server only sees metadata.
+ */
+const notReadable = (c: string[]) => !c.includes('read');
+
+export const dataRunnerPolicyCheck: Check = async () => {
+  const name = 'NFR-SEC-008 数据插件运行器的 OpenBao 策略只读本租户的数据源凭据（他租户路径、声明私钥与平台路径被拒）；server 只读元数据';
+  const bao = root();
+  try {
+    const tenant = (process.env.DATA_RUNNER_T1_TENANT ?? '').trim();
+    if (!/^[0-9a-f-]{36}$/.test(tenant)) return { name, ok: false, detail: '没有 DATA_RUNNER_T1_TENANT' };
+    const other = '00000000-0000-4000-8000-0000000000ff';
+    const caps = (policy: string, paths: string[]): string[][] => {
+      const t = JSON.parse(bao.must(['token', 'create', '-format=json', `-policy=${policy}`, '-no-default-policy', '-ttl=2m', '-orphan']).stdout) as { auth: { client_token: string; accessor: string } };
+      try {
+        return paths.map((p) => {
+          const r = bao.write<{ data?: Record<string, string[]> }>('sys/capabilities', { token: t.auth.client_token, paths: [p] });
+          return [...(r.data?.[p] ?? r.data?.capabilities ?? ['none'])].toSorted();
+        });
+      } finally {
+        bao.write('auth/token/revoke-accessor', { accessor: t.auth.accessor });
+      }
+    };
+    const [own, foreign, claims, platform, ownMeta] = caps('guling-data-runner-t1', [`kv/data/guling/data-sources/${tenant}/synth-pg-ro`, `kv/data/guling/data-sources/${other}/x`, 'platform/data/data-plane/claims', 'platform/data/server/data-runner/data-runner-t1', `kv/metadata/guling/data-sources/${tenant}/synth-pg-ro`]);
+    const [serverData, serverMeta] = caps('guling-server', [`kv/data/guling/data-sources/${tenant}/synth-pg-ro`, `kv/metadata/guling/data-sources/${tenant}/synth-pg-ro`]);
+    const result = { own: own!.includes('read'), foreign: notReadable(foreign!), claims: notReadable(claims!), platform: notReadable(platform!), ownMeta: notReadable(ownMeta!), serverData: notReadable(serverData!), serverMeta: serverMeta!.includes('read') };
+    return { name, ok: Object.values(result).every(Boolean), detail: JSON.stringify(result) };
+  } catch (error) {
+    return { name, ok: false, detail: String(error).slice(0, 200) };
+  }
+};

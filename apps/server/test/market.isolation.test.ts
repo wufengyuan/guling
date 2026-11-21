@@ -71,10 +71,11 @@ describe('租户市场：提交与存储（AC4）', () => {
     expect(up.statusCode).toBe(403);
   });
 
-  it('REQ-PLG-004 条目类别 data 被拒（kind-unsupported）', async () => {
+  it('REQ-DP-009 租户管理员可创建 data 类别的条目，未知类别 400（规格 044 起 data 不再是 kind-unsupported）', async () => {
     const r = await s.req('POST', '/api/admin/market/entries', s.cookies.ta1!, { packageName: `@mk/d-${uniq()}`, title: 't', description: '', kind: 'data' });
-    expect(r.statusCode).toBe(400);
-    expect(r.json().code).toBe('kind-unsupported');
+    expect(r.statusCode).toBe(201);
+    const bad = await s.req('POST', '/api/admin/market/entries', s.cookies.ta1!, { packageName: `@mk/d-${uniq()}`, title: 't', description: '', kind: 'http' });
+    expect(bad.statusCode).toBe(400);
   });
 
   it('REQ-PLG-004 条目文本与导入的条目 JSON 含敏感数据即被拒', async () => {

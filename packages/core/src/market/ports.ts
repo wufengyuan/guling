@@ -2,7 +2,7 @@
 // inside a tenant transaction) and the platform market (platform tables, only through definer functions; the actor is
 // always the session principal's member id, never a caller-supplied value — R122). Plus the intake host (runtime-host
 // `/intake/*`) and the intake system calls used only by the intake worker.
-import type { CompositionPolicy, KernelRow } from '@guling/kernel-port';
+import type { CompositionPolicy, KernelRow, McpServerDef } from '@guling/kernel-port';
 import type { MarketSource, PackageDecision, Triple, VersionState } from './types.ts';
 
 export interface VersionMeta {
@@ -68,7 +68,7 @@ export interface EntryInput {
   description: string;
   categories: string[];
   labels: string[];
-  kind: 'dsh';
+  kind: 'dsh' | 'data';
   authorLabel?: string;
 }
 
@@ -102,6 +102,11 @@ export interface CatalogVersion {
   /** Platform only: a block row for the tenant. */
   blocked: boolean;
   hints: string[];
+  /** Spec 044: entry kind, MCP definitions per kernel version, and for data entries the declaration and admitted kernels. */
+  kind?: 'dsh' | 'data';
+  mcpServers?: Record<string, McpServerDef[]>;
+  dataDeclaration?: unknown;
+  dataAdmittedKernels?: string[];
 }
 
 /** Intake result written onto a version still in `checking`. */
@@ -121,7 +126,11 @@ export interface IntakeResult {
   skillBodies?: Record<string, string>;
   contentKinds?: string[];
   referenceRows?: ReferenceRows;
-  mcpServers?: unknown[];
+  /** Spec 044: MCP definitions per kernel version (`{ [kernel version]: McpServerDef[] }`, static literals only). */
+  mcpServers?: Record<string, McpServerDef[]>;
+  /** Spec 044: the normalised data declaration and the kernel versions `decideDataIntake` admitted (data entries only). */
+  dataDeclaration?: unknown;
+  dataAdmittedKernels?: string[];
   kernelVersions?: string[];
   readme?: string | null;
   icon?: { type: 'png' | 'svg'; base64: string } | null;
@@ -135,6 +144,8 @@ export interface ClaimedVersion {
   bytes: number;
   entryId: string;
   entryPackageName: string;
+  /** Spec 044: the entry's kind (`data` versions need a valid data declaration). Absent = `dsh`. */
+  entryKind?: 'dsh' | 'data';
   attempts: number;
   submittedBy: string;
   reviewerId: string | null;

@@ -282,3 +282,9 @@ REQ-OPS-004 要求"生产密钥全部在 KMS"。现状见规格 019 设计"现�
 
 - 按 [ADR-0046](0046-data-plugins-and-data-gateway.md)"对既有 ADR 的修订"写入。原决策正文保留供追溯；新决策随步骤 9.6 实施落地，落地前现有实现的行为不变。Linux / 生产形态的前提见上述 ADR 的"前提"一节。
 - ADR-0046：新增每个数据插件安装的数据源凭据路径（按租户，由运维写入，控制台只存引用）与每个数据插件运行器及其监督进程的平台密钥。
+
+## 注记（规格 044，步骤 9.6 实施，2026-11-21）
+
+- 数据源凭据路径 `kv/guling/data-sources/<租户>/<引用>`（字段 `value`）；运维以 `pnpm secrets:data-source put|list` 写入与列出（`guling-ops` 策略只有该路径的 create / update 与元数据 list，没有 read）。
+- 运行器 AppRole 策略恰为本租户路径的 read（加令牌自助续期），绑定运行器控制地址，secret-id 文件 0400；server 只读 `kv/metadata/guling/data-sources/*`（核对引用存在，从不读值）。
+- 声明令牌密钥对：私钥 `platform/data-plane/claims`，公钥 `platform/server/data-claims-public`。

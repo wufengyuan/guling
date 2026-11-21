@@ -19,6 +19,7 @@ import { AUTHORING_WORKSPACE_SEGMENT, type ExecutableContentSource, type Instruc
 import type { EffectivePluginSetSource, PluginArchiveRef } from './dsh-plugins/effective-set.ts';
 import { assertPluginsSupported, compositionPolicyFor } from './dsh-plugins/preparation.ts';
 import { memberDisabledRows } from './market/effective.ts';
+import { dataDisabledRowsOf, dataMountsOf, mountUrlOf, type CompositionArchive, type DataMount, type MountDeclaration } from './data-plugins/mounts.ts';
 import { toolSource, type ToolSource } from './workbench/tool-source.ts';
 
 /** Spec 039 design 9: interactive sessions on personal instances. */
@@ -50,6 +51,19 @@ export interface PersonalSessionConfig {
   currentArchives?(tenantId: string, instanceId: string): Promise<{ sha256: string; name: string }[] | undefined>;
   /** Spec 042 AC10: `market_skill_body` (visibility, opening, block, state and revocation checked in the database). */
   skillBody?(tenantId: string, sha256: string, name: string): Promise<string | null>;
+  /**
+   * Spec 044 AC10: the session data mounts. `record` writes `session_data_mounts` (immutable; a resume reuses them);
+   * `recorded` reads them back; `publish` hands the instance's exact mount path list to its host's relay (security L6).
+   * Absent: no data mounts at all.
+   */
+  dataMounts?: {
+    record(tenantId: string, sessionId: string, mounts: readonly DataMount[], kernelVersion: string): Promise<void>;
+    recorded(tenantId: string, sessionId: string): Promise<DataMount[]>;
+    publish(tenantId: string, instanceId: string, paths: readonly string[]): Promise<void>;
+    /** Every recorded mount path of the instance's live sessions (the full list for `publish`). */
+    instancePaths(tenantId: string, instanceId: string): Promise<string[]>;
+    conflicts?(tenantId: string, instanceId: string, conflicts: { installId: string; reason: string; servers: string[] }[]): Promise<void>;
+  };
 }
 
 /** Spec 043: the authoring composition sources (AuthoringPluginSet and the database facts of the draft exemption). */
@@ -451,7 +465,9 @@ export class SessionService {
   private async onRecovered(tenantId: string, instanceId: string, driver: KernelDriver): Promise<void> {
     const cfg = this.config.personal;
     const live = typeof cfg === 'object' ? this.pool.personalLive(tenantId).find((r) => r.id === instanceId) : undefined;
-    if (typeof cfg === 'object' && live !== undefined) this.attachPermissionHandler(cfg, instanceId, driver, live.kernelVersion);
+    // The restarted instance's own class (an authoring instance keeps the authoring handler; the handler is attached once
+    // per driver, so a wrong class here would reject every later permission request of the instance).
+    if (typeof cfg === 'object' && live !== undefined) this.attachPermissionHandler(cfg, instanceId, driver, live.kernelVersion, live.instanceClass === 'authoring' ? 'authoring' : 'personal');
     try {
       await this.resumeAll(tenantId, instanceId, driver);
     } catch (error) {
@@ -528,7 +544,18 @@ export class SessionService {
     }
     if (personalWs !== undefined) await this.pool.pushPersonalInstructions(s.tenantId, s.instanceId, [...personalWs.fs.files(), ...personalExtra]);
     const credential = await this.credentials.issue({ tenantId: s.tenantId, memberId: s.memberId, spaceId: s.spaceId, sessionId: s.id, instanceId: s.instanceId, parentSessionId: null });
-    await driver.resumeSession(s.kernelSessionId, { workingDirectory, toolMounts: this.mountsFor(s.instanceId, credential) });
+    // Spec 044 AC10: a resume reuses the recorded data mounts only (never adds; E2: the kernel would honour an added one).
+    const resumeMounts = this.mountsFor(s.instanceId, credential);
+    if (personalCfg?.dataMounts !== undefined) {
+      // Kernel review L1: intersected with the running composition's mounts (drops, never adds).
+      const recorded = resumeDataMountsOf(await personalCfg.dataMounts.recorded(s.tenantId, s.id), this.pool.personalRunning(s.instanceId)?.acquire);
+      if (recorded.length > 0) {
+        await personalCfg.dataMounts.publish(s.tenantId, s.instanceId, await personalCfg.dataMounts.instancePaths(s.tenantId, s.instanceId));
+        resumeMounts.push(...this.dataToolMounts(personalCfg, s.instanceId, credential, recorded));
+        this.sessionDataServers.set(s.id, recorded.map((m) => m.server));
+      }
+    }
+    await driver.resumeSession(s.kernelSessionId, { workingDirectory, toolMounts: resumeMounts });
     await this.tx.inTenant(s.tenantId, async () => {
       const current = await this.store.get(s.tenantId, s.id);
       if (current?.status !== 'active') throw new DomainError('conflict', '会话已结束');
@@ -536,6 +563,12 @@ export class SessionService {
     });
     await this.events.append(s.tenantId, s.id, 'session.recovered', { reason: '会话已恢复；中断时进行中的一轮未完成，如需请重新发送' }).catch(() => undefined);
     return true;
+  }
+
+  /** Spec 044: the session-level data mounts (name = declared server, URL from the same base as `guling`, kernel L5). */
+  private dataToolMounts(cfg: PersonalSessionConfig, instanceId: string, credential: string, mounts: readonly DataMount[]): ToolMount[] {
+    const headers = { [this.config.credentialHeader]: credential };
+    return mounts.map((m) => ({ name: m.server, url: mountUrlOf(cfg.toolBusUrl, instanceId, m.mountId), headers }));
   }
 
   /** Tool mounts carrying the session credential (the instance id in the URL is ours, never the model's). */
@@ -767,6 +800,15 @@ export class SessionService {
       // The instance id in the URL is written here, never chosen by the model; the tool service checks it against
       // the instance the credential is bound to.
       const toolMounts = this.mountsFor(instanceId, credential);
+      // Spec 044 AC10: one same-named session mount per data server, recorded first (immutable; a resume reuses it) and
+      // the instance's exact path list handed to its relay before the kernel can call it.
+      const dataMounts = 'dataMounts' in acquired ? (acquired.dataMounts as DataMount[]) : [];
+      if (personalCfg?.dataMounts !== undefined && dataMounts.length > 0) {
+        await personalCfg.dataMounts.record(p.tenantId, record.id, dataMounts, 'dataMountsKernel' in acquired ? (acquired.dataMountsKernel as string) : kernelVersion);
+        await personalCfg.dataMounts.publish(p.tenantId, instanceId, await personalCfg.dataMounts.instancePaths(p.tenantId, instanceId));
+        toolMounts.push(...this.dataToolMounts(personalCfg, instanceId, credential, dataMounts));
+        this.sessionDataServers.set(record.id, dataMounts.map((m) => m.server));
+      }
       kernelSessionId = (await driver.openSession({ workingDirectory, toolMounts, ...(model !== undefined ? { model } : {}) })).sessionId;
       const sessionId = record.id;
       const openedKernelSession = kernelSessionId;
@@ -919,7 +961,16 @@ export class SessionService {
     const c = await this.personalCompositionInputs(cfg, p.tenantId, p.memberId, spaceId, purpose, kernelVersion);
     const acquired = await this.pool.acquirePersonal({ tenantId: p.tenantId, memberId: p.memberId, spaceId, purpose, kernelVersion, profile, files, ...c, ...(presets !== undefined ? { presets } : {}), ...(presetFile !== undefined ? { presetFile } : {}) });
     this.attachPermissionHandler(cfg, acquired.instanceId, acquired.driver, kernelVersion);
-    return acquired;
+    // Spec 044 AC10: the data mounts of the RUNNING composition (kernel review M1; like the preset above, a pending
+    // composition is not what the kernel runs). Conflicts are never mounted.
+    let dataMounts: DataMount[] = [];
+    const running = this.pool.personalRunning(acquired.instanceId)?.acquire;
+    if (cfg.dataMounts !== undefined) {
+      const r = runningDataMountsOf(running);
+      dataMounts = r.mounts;
+      if (r.conflicts.length > 0) await cfg.dataMounts.conflicts?.(p.tenantId, acquired.instanceId, r.conflicts).catch(() => undefined);
+    }
+    return { ...acquired, dataMounts, dataMountsKernel: running?.kernelVersion ?? kernelVersion };
   }
 
   /**
@@ -928,7 +979,7 @@ export class SessionService {
    * content), local tools and composition policy, the effective set filtered to the kernel version (`compatibleWith`),
    * `assertPluginsSupported` on that filtered set, then the row disables in effect. The pool hashes the result.
    */
-  private async personalCompositionInputs(cfg: PersonalSessionConfig, tenantId: string, memberId: string, spaceId: string, purpose: Purpose, kernelVersion: string): Promise<Pick<PersonalAcquire, 'domainOnly' | 'executableContent' | 'capabilityPolicy' | 'plugins' | 'localTools' | 'memberDisabledRows' | 'rowArchive'>> {
+  private async personalCompositionInputs(cfg: PersonalSessionConfig, tenantId: string, memberId: string, spaceId: string, purpose: Purpose, kernelVersion: string): Promise<Pick<PersonalAcquire, 'domainOnly' | 'executableContent' | 'capabilityPolicy' | 'plugins' | 'localTools' | 'memberDisabledRows' | 'rowArchive' | 'dataDisabledRows'>> {
     let executableContent = true;
     try {
       executableContent = await cfg.executable.executable(tenantId, memberId, spaceId, purpose);
@@ -950,7 +1001,11 @@ export class SessionService {
       const base = new Set(adapter.profilePreparation.baseRows(capabilityPolicy).map((r) => r.id));
       rows = memberDisabledRows(plugins, stored, kernelVersion, capabilityPolicy, base);
     }
-    return { domainOnly, executableContent, capabilityPolicy, plugins, localTools, ...(rows.rows.length > 0 ? { memberDisabledRows: rows.rows, rowArchive: rows.rowArchive } : {}) };
+    // Spec 044 (kernel L1): every data plugin's data rows are disabled in the last layer (mounted or not).
+    const dataRows = capabilityPolicy === 'baseline' ? [] : dataDisabledRowsOf(compositionArchivesOf(plugins));
+    // Security L14: data mounts count as executable third-party content (domain-only in a patient-data space).
+    const withData = dataRows.length > 0 && !executableContent ? { executableContent: true, domainOnly: (await cfg.involvesPatientData?.(tenantId, spaceId).catch(() => true)) ?? true } : {};
+    return { domainOnly, executableContent, capabilityPolicy, plugins, localTools, ...withData, ...(rows.rows.length > 0 ? { memberDisabledRows: rows.rows, rowArchive: rows.rowArchive } : {}), ...(dataRows.length > 0 ? { dataDisabledRows: dataRows } : {}) };
   }
 
   /** Spec 040 AC10: native permission requests of a personal instance go to the session's member (once per driver). */
@@ -1004,6 +1059,9 @@ export class SessionService {
   }
 
   /** Spec 042 AC8 (design 3.4): display-only source of a tool call, from the running composition; never throws. */
+  /** Spec 044 (kernel L4): the session's data mount server names count as Guling mounts in tool sources. */
+  private readonly sessionDataServers = new Map<string, string[]>();
+
   private sourceOf(instanceId: string, sessionId: string, call: { title: string; toolName?: string; category?: 'skill' | 'subagent' | 'other'; skillName?: string }): ToolSource {
     try {
       const running = this.pool.personalRunning(instanceId);
@@ -1015,12 +1073,20 @@ export class SessionService {
       const skills: { name: string; source: 'plugin' | 'workspace' | 'personal'; plugin?: string }[] =
         (key !== undefined && key.startsWith(`${instanceId}\u0000${this.pool.readySinceOf(instanceId) ?? 0}\u0000`) ? this.skillCache.get(key)?.value.skills : undefined) ??
         plugins.flatMap((r) => r.skills.map((s) => ({ name: s.name, source: 'plugin' as const, plugin: r.root.name })));
-      return toolSource(call, {
-        origin: running.adapter.toolOrigin(call.toolName ?? call.title, running.acquire.capabilityPolicy ?? 'baseline'),
-        gulingMounts: [GULING_MOUNT],
+      const name = call.toolName ?? call.title;
+      const origin = running.adapter.toolOrigin(name, running.acquire.capabilityPolicy ?? 'baseline');
+      const source = toolSource(call, {
+        origin,
+        gulingMounts: [GULING_MOUNT, ...(this.sessionDataServers.get(sessionId) ?? [])],
         skills,
         archives: plugins.map((r) => ({ packageName: r.root.name, contentKinds: r.executableStatic ? ['host-code'] : [] })),
       });
+      if (origin.kind !== 'mcp') return source;
+      // Spec 044 (kernel M3): the server, and the tool within it when the adapter's own mounted name confirms it — the
+      // workbench matches decisions on these and never parses kernel-style names itself.
+      const prefix = running.adapter.mountedToolName(origin.server, '');
+      const tool = name.startsWith(prefix) ? name.slice(prefix.length) : undefined;
+      return { ...source, server: origin.server, ...(tool !== undefined && tool !== '' && running.adapter.mountedToolName(origin.server, tool) === name ? { tool } : {}) };
     } catch {
       return { kind: 'unknown' };
     }
@@ -1451,4 +1517,31 @@ export class SessionService {
     authorize(p, 'space.kernel');
     if (this.kernels.resolve(version) === undefined) throw new DomainError('invalid', `内核版本 ${version} 不在支持矩阵中或未配置运行时`);
   }
+}
+
+
+type RunningComposition = Pick<PersonalAcquire, 'plugins' | 'kernelVersion' | 'dataDisabledRows'>;
+
+/**
+ * Spec 044 AC10 (kernel review M1): the data mounts of a new session come from the instance's RUNNING composition (its
+ * plugins, kernel version and disabled data rows), never the requested one — a pending composition is not what the kernel
+ * runs. No running composition: no mounts.
+ */
+export function runningDataMountsOf(running: RunningComposition | undefined): ReturnType<typeof dataMountsOf> {
+  if (running === undefined || (running.dataDisabledRows ?? []).length === 0) return { mounts: [], conflicts: [] };
+  return dataMountsOf(compositionArchivesOf(running.plugins ?? []), running.kernelVersion);
+}
+
+/** Kernel review L1: a resume keeps the recorded mounts the running composition still yields (drops, never adds). */
+export function resumeDataMountsOf(recorded: readonly DataMount[], running: RunningComposition | undefined): DataMount[] {
+  const now = runningDataMountsOf(running).mounts;
+  return recorded.filter((r) => now.some((m) => m.mountId === r.mountId && m.archiveSha256 === r.archiveSha256 && m.server === r.server && m.installId === r.installId));
+}
+
+/** Spec 044: the composition's archives as `dataMountsOf` / `dataDisabledRowsOf` read them (market origin required). */
+export function compositionArchivesOf(plugins: readonly PluginArchiveRef[]): CompositionArchive[] {
+  return plugins.filter((p) => p.origin?.installId !== undefined).map((p) => ({
+    installId: p.origin!.installId!, kind: p.kind ?? 'dsh', rootName: p.root.name, versionSource: p.origin!.source, versionId: p.origin!.versionId, archiveSha256: p.sha256,
+    mcpServers: p.mcpServers ?? {}, ...(p.kind === 'data' ? { declaration: (p.dataDeclaration ?? null) as MountDeclaration | null, admittedKernels: p.dataAdmittedKernels ?? [] } : {}),
+  }));
 }

@@ -50,6 +50,11 @@ export interface InstanceComposition {
   policy: CompositionPolicy;
   /** Rows a member disabled (ADR-0045 per-member disable); empty until 9.3 / 9.7. */
   memberDisabledRows: readonly string[];
+  /**
+   * Spec 044 (kernel L1): the data MCP rows of the instance's data plugins, disabled in the last patch layer (same mechanism as
+   * `memberDisabledRows`; part of the composition hash). Sorted. Absent = none.
+   */
+  dataDisabledRows?: readonly string[];
 }
 
 export interface InstanceRequest {
@@ -88,6 +93,18 @@ export interface KernelRow {
   enabled: boolean;
   /** An opaque `disabled:` expression (e.g. `!!js …`), never evaluated; compared as text. */
   condition?: string;
+}
+
+/**
+ * Spec 044 (kernel M2, design 3): one MCP server row of a resolved configuration, statically extracted from the verify
+ * command's output (never evaluated). The kernel's transport spelling maps to this enum in the dialect; fields that cannot
+ * be determined statically are `null` / `'unknown'`.
+ */
+export interface McpServerDef {
+  rowId: string;
+  bundle: string | null;
+  serverName: string | null;
+  transport: 'stdio' | 'http' | 'unknown';
 }
 
 /** Spec 041 (kernel review L5): the most packages one approved build may name (launcher, dialect and pipeline share it). */
@@ -132,6 +149,11 @@ export interface ProfilePreparation {
    * vendor's outbound services, the plugin market bundle, the composition tool). Present only with `authoringComposition`.
    */
   mandatoryDisabledRow?(rowId: string): boolean;
+  /**
+   * Spec 044 (kernel L2): the MCP server rows of `verifyCommand` stdout (static literals only, never evaluated). Optional: a
+   * kernel version without it accepts no data plugin intake and mounts no data plugin.
+   */
+  mcpServersOf?(dumpConfigText: string): McpServerDef[];
 }
 
 export type ToolOrigin = { kind: 'builtin' } | { kind: 'mcp'; server: string } | { kind: 'other' };

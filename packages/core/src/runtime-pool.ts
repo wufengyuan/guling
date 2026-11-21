@@ -196,6 +196,8 @@ export interface PersonalAcquire extends PersonalKey {
   /** Spec 042 AC6: the member's effective row disables (plugin rows only) and the archive of each. */
   memberDisabledRows?: string[];
   rowArchive?: ReadonlyMap<string, string>;
+  /** Spec 044 (kernel L1): data rows disabled in the last layer; part of the composition hash. */
+  dataDisabledRows?: string[];
   /**
    * Spec 040 AC15: the session's personal preset file. It is sent only when the instance's composition (the running one,
    * or the one being started) holds its hash; `acquirePersonal` reports whether it did (`presetMounted`).
@@ -636,7 +638,7 @@ export class RuntimePool {
 
   /** Composition hash v2 (spec 040 design 3.2). */
   personalComposition(a: PersonalAcquire): Buffer {
-    return compositionHash({ kernelVersion: a.kernelVersion, profile: a.profile, capabilityPolicy: a.capabilityPolicy ?? 'baseline', plugins: (a.plugins ?? []).map((p) => ({ sha256: p.sha256, name: p.root.name, version: p.root.version })), presets: a.presets ?? [], domainOnly: a.domainOnly, executableContent: a.executableContent, memberDisabledRows: a.memberDisabledRows ?? [], trials: (a.plugins ?? []).filter((p) => p.trial !== undefined).map((p) => ({ trialId: p.trial!.trialId, sha256: p.sha256, origin: p.trial!.origin })) });
+    return compositionHash({ kernelVersion: a.kernelVersion, profile: a.profile, capabilityPolicy: a.capabilityPolicy ?? 'baseline', plugins: (a.plugins ?? []).map((p) => ({ sha256: p.sha256, name: p.root.name, version: p.root.version })), presets: a.presets ?? [], domainOnly: a.domainOnly, executableContent: a.executableContent, memberDisabledRows: a.memberDisabledRows ?? [], dataDisabledRows: a.dataDisabledRows ?? [], trials: (a.plugins ?? []).filter((p) => p.trial !== undefined).map((p) => ({ trialId: p.trial!.trialId, sha256: p.sha256, origin: p.trial!.origin })) });
   }
 
   /** Spec 040: a personal composition or any plugin needs the preparation pipeline; the 9.1 baseline without plugins does not. */
@@ -672,6 +674,7 @@ export class RuntimePool {
         ...(a.rebuildReasons === undefined ? {} : { reasons: a.rebuildReasons }),
         compositionHash: hash, adapter, env: { ...plan.env }, profileFiles, deadline: this.clock.now().getTime() + this.prepareTimeoutMs,
         memberDisabledRows: a.memberDisabledRows ?? [], ...(a.rowArchive === undefined ? {} : { rowArchive: a.rowArchive }),
+        ...((a.dataDisabledRows ?? []).length > 0 ? { dataDisabledRows: a.dataDisabledRows } : {}),
       });
     try {
       let r;
@@ -801,7 +804,7 @@ export class RuntimePool {
     const binding = this.kernels.resolve(a.kernelVersion, 'personal');
     if (binding === undefined) throw personalUnavailable();
     const profile = this.personalProfile(a.profile);
-    const { instanceSecrets: _ignored, ...adapterPlanRaw } = binding.adapter.plan({ instanceId, profile, composition: { policy: a.capabilityPolicy ?? 'baseline', memberDisabledRows: a.memberDisabledRows ?? [] } }) as LaunchPlan;
+    const { instanceSecrets: _ignored, ...adapterPlanRaw } = binding.adapter.plan({ instanceId, profile, composition: { policy: a.capabilityPolicy ?? 'baseline', memberDisabledRows: a.memberDisabledRows ?? [], ...((a.dataDisabledRows ?? []).length > 0 ? { dataDisabledRows: a.dataDisabledRows } : {}) } }) as LaunchPlan;
     // Spec 043 (kernel review L1): an authoring instance's package manager points at its loopback `pkg` forwarder.
     const authoringEnv = a.instanceClass === 'authoring' ? binding.adapter.authoringEnv?.(AUTHORING_REGISTRY_URL) : undefined;
     if (a.instanceClass === 'authoring' && authoringEnv === undefined) throw authoringUnavailable();

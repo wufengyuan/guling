@@ -233,7 +233,11 @@ export function personalLayerFor(rows: readonly string[], disabledRows: readonly
     // Spec 042 (security review M5): a member may only disable a plugin's own rows, never a base row.
     const bad = composition.memberDisabledRows.filter((id) => base.has(id));
     if (bad.length > 0) throw new KernelError('invalid-profile', `member-disabled rows include base rows: ${bad.join(', ')}`);
-    const off = new Set<string>([...disabledRows, ...(composition.policy === 'personal-no-local-tools' ? localToolRows : []), ...composition.memberDisabledRows]);
+    // Spec 044 (kernel L1): the data plugins' data MCP rows, disabled in this last layer by the same mechanism.
+    const data = composition.dataDisabledRows ?? [];
+    const badData = data.filter((id) => base.has(id));
+    if (badData.length > 0) throw new KernelError('invalid-profile', `data rows include base rows: ${badData.join(', ')}`);
+    const off = new Set<string>([...disabledRows, ...(composition.policy === 'personal-no-local-tools' ? localToolRows : []), ...composition.memberDisabledRows, ...[...data].toSorted()]);
     return [...rows.filter((id) => !off.has(id)).map((id) => ({ id, disabled: false })), ...[...off].map((id) => ({ id, disabled: true })), instructionsEntry(profile)];
   };
 }
@@ -391,6 +395,8 @@ export const v0_2_2: DshDialect = {
     },
     skillRoots: { dshHome: 'skills', agentsHome: 'skills' },
     parseRowList: parseDumpConfig,
+    // Spec 044 T001 E1 (rc.1 runtime image): one server per MCP client row, `serverName` and `transport` literal or `!!js`.
+    mcpRows: { clientPackage: '@deepseek-ai/dsh-mcp-client', serverNameKey: 'serverName', transportKey: 'transport', transports: { stdio: 'stdio', http: 'http' } },
     // PX-E12 (strace of a DSH start): project roots, instruction files and package-manager hooks it reads in a workspace.
     workspace: {
       quarantineNames: ['.agents', '.dsh', 'AGENTS.md', '.guling-root', '.npmrc', '.pnpmfile.cjs', '.yarnrc.yml', '.envrc'],

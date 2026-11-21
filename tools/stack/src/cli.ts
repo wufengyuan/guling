@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ensureArchiveBucket } from './archive-setup.ts';
-import { auditFingerprints, ensureEnv, restrictGenerated, writeGenerated } from './env.ts';
+import { auditFingerprints, ensureEnv, restrictGenerated, setEnvValue, writeGenerated } from './env.ts';
+import { alwaysDenyFromCompose, configureDataRunner, dataDnsServersFor, demoTenantId, ensureDataTls } from './data-stack.ts';
 import { composeRunner } from './runner.ts';
 import { Bao, configureOpenBao, openbaoUp, pathsOf, rootToken } from './openbao.ts';
 import { REALM_FILE } from './keycloak-realm.ts';
@@ -48,6 +49,16 @@ try {
 const personalHosts = personalHostsFor(process.env.COMPOSE_PROFILES ?? '');
 ensurePersonalTls(composeDir, personalHosts);
 writeValkeyAcl(composeDir, env);
+// Spec 044: DATA_ALWAYS_DENY lists every compose network except dsnet-* (security M6); the data TLS material exists before
+// any compose call (compose validates secret files); the runner's certificate is re-issued once the demo tenant is known.
+const alwaysDeny = alwaysDenyFromCompose(readFileSync(resolve(composeDir, 'docker-compose.yml'), 'utf8')).join(',');
+setEnvValue(envPath, 'DATA_ALWAYS_DENY', alwaysDeny);
+process.env.DATA_ALWAYS_DENY = alwaysDeny;
+// Spec 044 AC17: in the isolation profile the runner resolves through the controllable DNS ds-dns (red-team rebinding);
+// otherwise the container resolver. Set per compose call from COMPOSE_PROFILES (never persisted in the env file).
+process.env.DATA_DNS_SERVERS = dataDnsServersFor(process.env.COMPOSE_PROFILES ?? '');
+ensureDataTls(composeDir, env.DATA_RUNNER_T1_TENANT ?? '00000000-0000-4000-8000-000000000000');
+if (env.DATA_RUNNER_T1_TENANT !== undefined) process.env.DATA_RUNNER_T1_TENANT ??= env.DATA_RUNNER_T1_TENANT;
 Object.assign(process.env, personalComposeEnv(personalHosts, matrix.production));
 // Spec 040 T016: the fixture archives must match the committed manifest; the assignments file exists (empty by default).
 if (command === 'up') ensurePluginFixtures(root, composeDir);
@@ -94,6 +105,12 @@ switch (command) {
       if (compose(['run', '--rm', '--no-deps', 'migrate']) !== 0) throw new Error('迁移失败');
       // Spec 040 design 5.1: guling_pkgsrc (migration 0024) gets its password from a client-computed SCRAM verifier.
       setPkgsrcPassword(runner, env);
+      // Spec 044: the data runner is statically pinned to the demo tenant (its certificate, AppRole policy and DATA_RUNNERS).
+      const t1 = demoTenantId(runner, env);
+      setEnvValue(envPath, 'DATA_RUNNER_T1_TENANT', t1);
+      process.env.DATA_RUNNER_T1_TENANT = t1;
+      ensureDataTls(composeDir, t1);
+      configureDataRunner(runner, paths, rootToken(paths), t1, env);
       let code = compose(['up', '-d', '--wait', '--remove-orphans', '--scale', 'archiver=0', ...rest]);
       if (code !== 0) throw new Error('服务启动失败');
       // Spec 041: the offline vulnerability database into the intake host's read-only volume (only when it changed).

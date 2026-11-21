@@ -220,6 +220,7 @@ export const zh = {
       notEvidence: '以下内容由实例报告，不是证据',
       dataSection: '数据证据',
       noData: '没有经数据网关的数据调用记录',
+      unavailable: '数据证据暂不可用',
     },
     files: {
       empty: '本会话的工具调用还没有报告文件',

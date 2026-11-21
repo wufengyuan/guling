@@ -10,12 +10,12 @@ export class PgModelInstanceAuth implements ModelInstanceAuth {
     this.graceSeconds = graceSeconds;
   }
   async lookup(instanceId: string): Promise<InstanceFacts | undefined> {
-    const { rows } = await this.db.platformQuery<{ tenant_id: string; egress_allowed: boolean; instance_class: string; domain_only: boolean; host_id: string | null }>(
-      'select tenant_id, egress_allowed, instance_class, domain_only, host_id from auth_model_instance($1, $2)',
+    const { rows } = await this.db.platformQuery<{ tenant_id: string; egress_allowed: boolean; instance_class: string; domain_only: boolean; host_id: string | null; kernel_version: string; composition_hash: Buffer | null; member_id: string | null; space_id: string | null }>(
+      'select tenant_id, egress_allowed, instance_class, domain_only, host_id, kernel_version, composition_hash, member_id, space_id from auth_model_instance($1, $2)',
       [instanceId, this.graceSeconds],
     );
     const r = rows[0];
-    return r && { tenantId: r.tenant_id, egressAllowed: r.egress_allowed, instanceClass: r.instance_class, domainOnly: r.domain_only, hostId: r.host_id };
+    return r && { tenantId: r.tenant_id, egressAllowed: r.egress_allowed, instanceClass: r.instance_class, domainOnly: r.domain_only, hostId: r.host_id, kernelVersion: r.kernel_version, compositionHash: r.composition_hash?.toString('hex') ?? null, memberId: r.member_id, spaceId: r.space_id };
   }
 }
 

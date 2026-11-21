@@ -1,0 +1,18 @@
+- insert:
+    - id: synth-skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: synth
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-sample/synth-data/package.json')), 'skills')
+    - id: synth-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: synth
+        transport: stdio
+        command: !!js process.execPath
+        args:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-sample/synth-data/package.json')), 'server', 'main.mjs')
+        failOnStartupError: false

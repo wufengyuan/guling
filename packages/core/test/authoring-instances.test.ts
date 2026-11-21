@@ -87,6 +87,14 @@ describe('规格 043 AC9 创作实例的有效插件集', () => {
     expect(removed.toSorted()).toEqual(['t-foreign', 't-review', 't-scripted']);
   });
 
+  it('REQ-PLG-005 数据插件的待审核版本不能作为审核试用项（安全审查 L1）', async () => {
+    const dataReview = ref('@guling-x/data-review', { sha256: '2'.repeat(64), kind: 'data' });
+    const { src, removed } = trialSource([{ trialId: 't-data', origin: 'review', rootName: dataReview.root.name, sha256: dataReview.sha256, admissible: true, ref: dataReview }]);
+    const r = await new AuthoringPluginSet({ installs: installs([]), trials: src }).resolve(T, M, S, 'clinical', 'inst');
+    expect(r.set).toEqual([]);
+    expect(removed).toEqual(['t-data']);
+  });
+
   it('REQ-PLG-005 来源出错不是空集', async () => {
     const failing: EffectivePluginSetSource = { resolve: async () => { throw new Error('db down'); }, rowDisables: async () => [] };
     await expect(new AuthoringPluginSet({ installs: failing, trials: trialSource([]).src }).resolve(T, M, S, 'clinical', 'inst')).rejects.toMatchObject({ publicCode: 'plugin-set-unavailable' });

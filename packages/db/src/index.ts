@@ -22,3 +22,4 @@ export { PgHostRegistry, PgPersonalStore, PgPkgArchiveSource, PgPkgViewAuth, PgP
 export { marketError, PgIntakeRepository, PgPlatformMarketRepository, PgMarketAdmission, PgRevocationRepository, PgTenantMarketRepository } from './market.ts';
 export { PgInstallRepository, PgRowDisableRepository } from './installs.ts';
 export { CHUNK_BYTES, PgDraftRepository, type DraftRow, type TrialRow } from './authoring.ts';
+export { PgDataMountSource, PgSessionDataMounts, PgDataPluginRepository } from './data-plugins.ts';

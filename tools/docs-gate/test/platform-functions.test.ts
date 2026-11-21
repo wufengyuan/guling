@@ -36,3 +36,47 @@ describe('宿主侧不解包（规格 041 AC5）', () => {
     // The network side of this test name is the image check (four intake sandboxes, no network) and the launcher unit test.
   });
 });
+
+describe('数据插件的平台函数与运行器不解包（规格 044 T006 / T007）', () => {
+  it('REQ-DP-009 平台允许清单与运行器固定只经数据插件仓储调用，平台表只在迁移中出现', async () => {
+    const gate = await import('../src/platform-functions.ts');
+    const bad = gate.platformCallsOutsideAllowed([
+      { file: 'packages/db/src/data-plugins.ts', source: "tx.query('select * from platform_data_allowlist_put($1, $2, $3, $4, $5, $6)')" },
+      { file: 'apps/server/src/routes/data-plugins.ts', source: "db.query('select data_runner_pin($1, $2)')" },
+      { file: 'packages/core/src/data-plugins/x.ts', source: "const t = 'select * from platform_data_allowlist';" },
+    ]);
+    expect(bad.map((p) => [p.file, p.kind])).toEqual([['apps/server/src/routes/data-plugins.ts', 'function'], ['packages/core/src/data-plugins/x.ts', 'table']]);
+  });
+
+  it('REQ-DP-009 运行器固定只在 server 的系统路径中记录（复审低项）', async () => {
+    const gate = await import('../src/platform-functions.ts');
+    const found = gate.runnerPinOutsideSystem([
+      { file: 'packages/db/src/data-plugins.ts', source: "await this.db.withPlatform((tx) => tx.query('select data_runner_pin($1, $2) as t', [r, t]));" },
+      { file: 'packages/db/src/market.ts', source: "tx.query('select data_runner_pin($1, $2)')" },
+      { file: 'packages/core/src/data-plugins/service.ts', source: 'const recorded = await this.d.repo.runnerPin(runner.runnerId, state.tenantId);' },
+      { file: 'apps/server/src/handlers/data-plugins.ts', source: 'await repo.runnerPin(id, tenant);' },
+    ]);
+    expect(found.map((p) => p.file)).toEqual(['packages/db/src/market.ts', 'apps/server/src/handlers/data-plugins.ts']);
+  });
+
+  it('REQ-DP-009 安装沙箱没有网络且运行器进程不解包归档', async () => {
+    const { archiveParsingOnHost } = await import('../src/platform-functions.ts');
+    const found = archiveParsingOnHost([
+      { file: 'apps/plugin-runner/src/data/install.ts', source: 'const doc = readArchive(bytes);' },
+      { file: 'apps/plugin-runner/sandbox/data-install.ts', source: 'const doc = readArchive(bytes);' },
+    ]);
+    expect(found.map((p) => p.file)).toEqual(['apps/plugin-runner/src/data/install.ts']);
+  });
+});
+
+describe('数据证据只在证据来源中构造（规格 044 T011）', () => {
+  it('REQ-CH-008 mint( 只出现在 apps/workbench/src/evidence/source.ts', async () => {
+    const { mintOutsideEvidenceSource } = await import('../src/platform-functions.ts');
+    const found = mintOutsideEvidenceSource([
+      { file: 'apps/workbench/src/evidence/source.ts', source: 'return records.map(mint);\nconst x = mint({ tool, at, records });' },
+      { file: 'apps/workbench/src/components/EvidencePanel.tsx', source: 'const fake = mint({ tool: "x" });' },
+      { file: 'apps/workbench/test/evidence/x.test.tsx', source: 'mint({})' },
+    ]);
+    expect(found.map((p) => p.file)).toEqual(['apps/workbench/src/components/EvidencePanel.tsx']);
+  });
+});

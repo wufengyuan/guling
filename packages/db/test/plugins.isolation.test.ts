@@ -147,7 +147,7 @@ describe('AC6 试跑会话快照', () => {
       await expect(app.withTenant(A.tenantId, (tx) => tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, plugin_drafts) values ($1, $2, $3, $4, $5, 'clinical', $6)", [randomUUID(), A.tenantId, A.spaceId, A.memberId, A.instanceId, bad])), bad).rejects.toThrow();
     }
     const cols = await asOwner("select pg_get_function_result('auth_tool_context(text)'::regprocedure) as r");
-    expect((cols.rows[0] as { r: string }).r).toMatch(/instance_trial boolean, preset_author boolean, plugin_drafts jsonb, instance_class text, host_id text, domain_only boolean, turn_active boolean, executable_since_rebuild boolean, session_kind text\)$/);
+    expect((cols.rows[0] as { r: string }).r).toMatch(/instance_trial boolean, preset_author boolean, plugin_drafts jsonb, instance_class text, host_id text, domain_only boolean, turn_active boolean, executable_since_rebuild boolean, session_kind text, kernel_version text, composition_hash bytea, turn_started_at timestamp with time zone\)$/);
   });
 });
 

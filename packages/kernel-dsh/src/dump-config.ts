@@ -3,7 +3,7 @@
 // opaque strings and are never evaluated; aliases are capped; anything unrecognised throws (the caller treats it as a hard
 // verify failure).
 import { isMap, isScalar, isSeq, parseDocument, type ScalarTag } from 'yaml';
-import { KernelError, type KernelRow } from '@guling/kernel-port';
+import { KernelError, type KernelRow, type McpServerDef } from '@guling/kernel-port';
 
 export const DUMP_MAX_BYTES = 1024 * 1024;
 const MAX_ALIASES = 50;
@@ -19,7 +19,8 @@ const fail = (why: string): never => {
   throw new KernelError('invalid-profile', `dump-config: ${why}`);
 };
 
-export function parseDumpConfig(stdout: string): KernelRow[] {
+/** Parsed rows with their YAML maps (shared by the row list and the MCP definitions). */
+function parseRows(stdout: string): { row: KernelRow; map: import('yaml').YAMLMap }[] {
   if (Buffer.byteLength(stdout, 'utf8') > DUMP_MAX_BYTES) fail('output too large');
   // Owning bundle per offset, from the `# == <bundle>[, patched by <bundle>]` section headers DSH prints.
   const headers: { offset: number; bundle: string }[] = [];
@@ -45,7 +46,7 @@ export function parseDumpConfig(stdout: string): KernelRow[] {
   }
   const seq = doc.contents;
   if (!isSeq(seq)) fail('top level is not a list');
-  const rows: KernelRow[] = [];
+  const rows: { row: KernelRow; map: import('yaml').YAMLMap }[] = [];
   const seen = new Set<string>();
   for (const item of (seq as { items: unknown[] }).items) {
     if (!isMap(item)) fail('row is not a map');
@@ -69,8 +70,43 @@ export function parseDumpConfig(stdout: string): KernelRow[] {
       else if (typeof v === 'string') condition = v.startsWith('!!js ') ? v : `!!opaque ${v}`;
       else fail(`row ${rowId}: unrecognised disabled value`);
     }
-    rows.push({ id: rowId, bundle: header!.bundle, enabled, ...(condition !== undefined ? { condition } : {}) });
+    rows.push({ row: { id: rowId, bundle: header!.bundle, enabled, ...(condition !== undefined ? { condition } : {}) }, map });
     if (rows.length > MAX_ROWS) fail('too many rows');
   }
   return rows;
+}
+
+export function parseDumpConfig(stdout: string): KernelRow[] {
+  return parseRows(stdout).map((r) => r.row);
+}
+
+/** The dialect-owned shape of an MCP client row (package name and config keys live only in `dialects/`). */
+export interface McpRowShape {
+  clientPackage: string;
+  serverNameKey: string;
+  transportKey: string;
+  /** The kernel's transport spelling → the port enum; anything else is `unknown`. */
+  transports: Readonly<Record<string, 'stdio' | 'http'>>;
+}
+
+/**
+ * Spec 044 (kernel M2, T001 E1): the MCP server rows of a resolved configuration. Only literal scalars count: an `!!js`
+ * (or any non-string) server name is `null`, an unrecognised or computed transport `unknown`. Never evaluated.
+ */
+export function parseMcpServers(stdout: string, shape: McpRowShape): McpServerDef[] {
+  const out: McpServerDef[] = [];
+  for (const { row, map } of parseRows(stdout)) {
+    const name = map.get('name', true);
+    if (!isScalar(name) || name.value !== shape.clientPackage) continue;
+    const config = map.get('config', true);
+    const literal = (key: string): string | null => {
+      if (!isMap(config)) return null;
+      const v = (config as import('yaml').YAMLMap).get(key, true);
+      return isScalar(v) && typeof v.value === 'string' && !v.value.startsWith('!!js ') && v.tag === undefined ? v.value : null;
+    };
+    const serverName = literal(shape.serverNameKey);
+    const transport = literal(shape.transportKey);
+    out.push({ rowId: row.id, bundle: row.bundle, serverName, transport: transport !== null && Object.hasOwn(shape.transports, transport) ? shape.transports[transport]! : 'unknown' });
+  }
+  return out;
 }

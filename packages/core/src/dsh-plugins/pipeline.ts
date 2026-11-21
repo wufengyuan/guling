@@ -51,6 +51,8 @@ export interface PipelineInput {
   reasons?: RebuildReason[];
   /** Spec 042 AC6: the member's effective row disables (in the plan's last patch) and the archive of each row. */
   memberDisabledRows?: readonly string[];
+  /** Spec 044: data rows disabled in the last layer (expected as disabled by the verify comparison). */
+  dataDisabledRows?: readonly string[];
   rowArchive?: ReadonlyMap<string, string>;
   deadline: number;
   /**
@@ -269,7 +271,8 @@ export class PreparationPipeline {
           if (v.code !== 0) verdict = { equal: false, code: 'verify-failed' };
           else {
             const rows = prep.parseRowList(v.stdout);
-            const expected = expectedRows(prep.baseRows(i.policy), i.set, i.kernelVersion, i.policy, i.memberDisabledRows ?? []);
+            // Spec 044: the data rows are disabled in the last layer too (expected rows list them as disabled).
+            const expected = expectedRows(prep.baseRows(i.policy), i.set, i.kernelVersion, i.policy, [...(i.memberDisabledRows ?? []), ...(i.dataDisabledRows ?? [])]);
             // Spec 043 AC9: draft rows are judged by the observed-row conditions; a mandatory-disabled check absent → strict.
             const c = compareRows(rows, expected, drafts.length === 0 ? undefined : { roots: new Set(drafts.map((d) => d.root.name)), mandatoryDisabled: prep.mandatoryDisabledRow ?? (() => true) });
             observedRows = Object.fromEntries(drafts.filter((d) => c.observed[d.root.name] !== undefined).map((d) => [d.sha256, c.observed[d.root.name]!]));

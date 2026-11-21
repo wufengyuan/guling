@@ -39,7 +39,9 @@ export const PLUGIN_NETWORKS = ['kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t
 // Spec 039 design 11: one network per personal host and per its supervisor (the red-team prt under profile isolation).
 // Spec 043: the non-production personal host pn1 (authoring instances) and its supervisor, each on its own network.
 export const PERSONAL_NETWORKS = ['kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi', 'kernel-pn1', 'runtime-dsh-pn1-sup'];
-export const INTERNAL_NETWORKS = [`${PROJECT}_app`, `${PROJECT}_kernel`, `${PROJECT}_connectors`, `${PROJECT}_sso`, `${PROJECT}_archive`, ...PLUGIN_NETWORKS.map((n) => `${PROJECT}_${n}`), ...PERSONAL_NETWORKS.map((n) => `${PROJECT}_${n}`)];
+// Spec 044: the data runner's control network, its tenant's data source network and its supervisor's network.
+export const DATA_NETWORKS = ['data-run-t1', 'dsnet-t1', 'data-run-t1-sup'];
+export const INTERNAL_NETWORKS = [`${PROJECT}_app`, `${PROJECT}_kernel`, `${PROJECT}_connectors`, `${PROJECT}_sso`, `${PROJECT}_archive`, ...PLUGIN_NETWORKS.map((n) => `${PROJECT}_${n}`), ...PERSONAL_NETWORKS.map((n) => `${PROJECT}_${n}`), ...DATA_NETWORKS.map((n) => `${PROJECT}_${n}`)];
 
 /** `guling-model-gateway-1` → `model-gateway`. */
 export const serviceOf = (container: string) => container.replace(new RegExp(`^${PROJECT}-`), '').replace(/-\d+$/, '');
@@ -79,8 +81,17 @@ export const SERVICE_NETWORKS: Record<string, string[]> = {
   edge: ['app', 'edge', 'sso'],
   'dev-ports': ['app', 'devports', 'archive'],
   'model-gateway': ['app', 'egress', 'kernel', 'kernel-np', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'kernel-pn1'],
-  server: ['app', 'kernel', 'sso', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi', 'kernel-pn1', 'runtime-dsh-pn1-sup'],
-  'data-plane': ['app', 'connectors', 'kernel', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'kernel-pn1'],
+  server: ['app', 'kernel', 'sso', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi', 'kernel-pn1', 'runtime-dsh-pn1-sup', 'data-run-t1', 'data-run-t1-sup'],
+  'data-plane': ['app', 'connectors', 'kernel', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'kernel-pn1', 'data-run-t1'],
+  // Spec 044: the data runner only on its control network and its tenant's data source network; the sources only there.
+  'data-runner-t1': ['data-run-t1', 'dsnet-t1'],
+  'data-runner-t1-sup': ['data-run-t1-sup'],
+  'synth-pg': ['dsnet-t1'],
+  'synth-fhir': ['dsnet-t1'],
+  // Spec 044 AC17 (isolation profile): the controllable DNS and the decoy on dsnet-t1; the second tenant's source on dsnet-t2.
+  'ds-dns': ['dsnet-t1'],
+  'ds-decoy': ['dsnet-t1'],
+  'ds-t2-source': ['dsnet-t2'],
   'runtime-dsh': ['kernel'],
   // Spec 038: the nonprod host only on kernel-np; each runner and each supervisor only on its own network.
   'runtime-dsh-np': ['kernel-np'],
@@ -114,7 +125,7 @@ export const SERVICE_NETWORKS: Record<string, string[]> = {
   // Spec 018: object storage only on the internal archive network; the archiver reaches the database and the archive.
   seaweedfs: ['archive'],
   archiver: ['app', 'archive'],
-  openbao: ['app'],
+  openbao: ['app', 'data-run-t1'],
   // Spec 016 (profile sso): the demo IdP, on the internal sso network only.
   keycloak: ['sso'],
 };

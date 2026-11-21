@@ -219,6 +219,21 @@ export class OpenBaoClient implements SecretSource, TransitSigner, TransitKeys, 
     return value;
   }
 
+  /**
+   * Spec 044 AC4: whether a KV v2 secret exists, from its metadata only (`<mount>/metadata/<path>`; the value is never
+   * read). 404 → false; any other failure rejects (the caller refuses).
+   */
+  async exists(mount: SecretMount, path: string): Promise<boolean> {
+    if ((mount !== 'platform' && mount !== 'kv') || !PATH.test(path) || path.includes('..') || path.includes('//')) throw new SecretsUnavailableError('malformed', `${mount} path`);
+    try {
+      const data = await this.call('GET', `${mount}/metadata/${path}`, `${mount}:${path.split('/')[0]}`);
+      return typeof data.current_version === 'number' && data.current_version > 0;
+    } catch (error) {
+      if (error instanceof SecretsUnavailableError && error.category === 'missing') return false;
+      throw error;
+    }
+  }
+
   async sign(key: string, data: Uint8Array, version?: number): Promise<TransitSignature> {
     if (!KEY.test(key)) throw new SecretsUnavailableError('malformed', 'transit key');
     const out = await this.call('POST', `transit/sign/${key}`, `transit:${key}`, { input: Buffer.from(data).toString('base64'), ...(version === undefined ? {} : { key_version: version }) });

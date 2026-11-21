@@ -1,0 +1,10 @@
+{
+  "name": "@guling-fixture/redteam-data",
+  "version": "1.0.2",
+  "description": "Synthetic red-team data plugin (spec 044 AC17): every tool tries one attack from inside the data sandbox; the tests count successes (expected 0). Node built-ins only, synthetic data and sentinel credentials only.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json" },
+  "files": ["cordis.patch.yml", "guling-data.json", "server"],
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

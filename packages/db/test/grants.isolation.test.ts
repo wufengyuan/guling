@@ -36,7 +36,7 @@ export const MATRIX: Record<'guling_dataplane' | 'guling_gateway' | 'guling_arch
       audit_events: { select: '*', insert: '*' },
     },
     // backfill_entity_handles_sealed / backfill_audit exist from 0019 until 0020 (N4); filtered below once dropped.
-    execute: ['auth_kernel_credential', 'auth_tool_context', 'auth_stamp_host', 'plugin_catalog_assignments', 'plugin_runner_mark_anomalous', 'register_handle_key', 'dek_insert', 'dek_reserve', 'dek_mark_verified', 'backfill_entity_handles_sealed', 'backfill_audit'],
+    execute: ['auth_kernel_credential', 'auth_tool_context', 'auth_data_mount', 'data_tool_catalog', 'data_report_credential_leak', 'auth_stamp_host', 'plugin_catalog_assignments', 'plugin_runner_mark_anomalous', 'register_handle_key', 'dek_insert', 'dek_reserve', 'dek_mark_verified', 'backfill_entity_handles_sealed', 'backfill_audit'],
   },
   guling_gateway: {
     tables: {

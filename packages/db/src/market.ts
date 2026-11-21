@@ -114,6 +114,10 @@ interface CatalogRow {
   published_at: Date | null;
   hints: string[] | null;
   blocked: boolean;
+  kind: 'dsh' | 'data';
+  mcp_servers: CatalogVersion['mcpServers'] | null;
+  data_declaration: unknown;
+  data_admitted_kernels: string[] | null;
 }
 const toCatalog = (source: MarketSource, r: CatalogRow): CatalogVersion => ({
   source, entryId: r.entry_id, packageName: r.package_name, title: r.title, description: r.description, categories: r.categories, labels: r.labels, authorLabel: r.author_label,
@@ -121,6 +125,7 @@ const toCatalog = (source: MarketSource, r: CatalogRow): CatalogVersion => ({
   executable: r.executable_static !== false, hasSkills: r.has_skills === true, skills: r.skills ?? [], contentKinds: r.categories_detected, packages: r.packages ?? [], referenceRows: r.reference_rows ?? {},
   readme: r.readme, icon: r.icon === null || r.icon_type === null ? null : { type: r.icon_type, base64: r.icon.toString('base64') }, reviewerId: r.reviewer_id, decidedAt: r.decided_at, publishedAt: r.published_at,
   blocked: r.blocked, hints: r.hints ?? [],
+  kind: r.kind ?? 'dsh', mcpServers: r.mcp_servers ?? {}, ...(r.data_declaration === null || r.data_declaration === undefined ? {} : { dataDeclaration: r.data_declaration }), ...(r.data_admitted_kernels ? { dataAdmittedKernels: r.data_admitted_kernels } : {}),
 });
 
 const join = (chunks: { data: Buffer }[]) => Buffer.concat(chunks.map((c) => c.data));
@@ -252,7 +257,8 @@ export class PgTenantMarketRepository implements TenantMarketRepository {
     const tenant = await this.run<CatalogRow>(tenantId, `select e.id as entry_id, e.package_name, e.title, e.description, e.categories, e.labels, null::text as author_label,
         v.id as version_id, v.version, v.state, v.archive_sha256, v.install_suspended, v.kernel_versions, v.executable_static, v.has_skills, v.skills, v.categories_detected,
         v.packages, v.reference_rows, v.readme, v.icon, v.icon_type, v.reviewer_id, v.decided_at, v.published_at,
-        array(select distinct h->>'kind' from jsonb_array_elements(coalesce(v.intake->'hints', '[]'::jsonb)) h order by 1) as hints, false as blocked
+        array(select distinct h->>'kind' from jsonb_array_elements(coalesce(v.intake->'hints', '[]'::jsonb)) h order by 1) as hints, false as blocked,
+        e.kind, v.mcp_servers, v.data_declaration, v.data_admitted_kernels
       from market_versions v join market_entries e on e.tenant_id = v.tenant_id and e.id = v.entry_id
       where e.status = 'active' and v.state in ('published', 'withdrawn', 'revoked')`, []);
     const platform = await this.run<CatalogRow>(tenantId, 'select * from market_platform_catalog()', []);
@@ -488,16 +494,16 @@ export class PgIntakeRepository implements IntakeRepository {
 
   async claim(p: PendingIntake, staleSeconds: number): Promise<ClaimedVersion | undefined> {
     if (p.source === 'platform') {
-      const [r] = await this.db.withPlatform((tx) => q<{ archive_sha256: Buffer; archive_bytes: number; entry_package_name: string; entry_id: string; intake_attempts: number; submitted_by: string; reviewer_id: string | null; submitter_tenant: string }>(tx, 'select * from platform_intake_claim($1, $2)', [p.versionId, staleSeconds]));
-      return r === undefined ? undefined : { source: 'platform', tenantId: null, versionId: p.versionId, sha256: r.archive_sha256.toString('hex'), bytes: r.archive_bytes, entryId: r.entry_id, entryPackageName: r.entry_package_name, attempts: r.intake_attempts, submittedBy: r.submitted_by, reviewerId: r.reviewer_id, auditTenant: r.submitter_tenant };
+      const [r] = await this.db.withPlatform((tx) => q<{ archive_sha256: Buffer; archive_bytes: number; entry_package_name: string; entry_id: string; entry_kind: 'dsh' | 'data'; intake_attempts: number; submitted_by: string; reviewer_id: string | null; submitter_tenant: string }>(tx, 'select * from platform_intake_claim($1, $2)', [p.versionId, staleSeconds]));
+      return r === undefined ? undefined : { source: 'platform', tenantId: null, versionId: p.versionId, sha256: r.archive_sha256.toString('hex'), bytes: r.archive_bytes, entryId: r.entry_id, entryPackageName: r.entry_package_name, entryKind: r.entry_kind, attempts: r.intake_attempts, submittedBy: r.submitted_by, reviewerId: r.reviewer_id, auditTenant: r.submitter_tenant };
     }
     const t = p.tenantId!;
-    const [r] = await this.db.withTenant(t, (tx) => q<{ archive_sha256: Buffer; archive_bytes: number; package_name: string; entry_id: string; intake_attempts: number; submitted_by: string; reviewer_id: string | null }>(tx,
+    const [r] = await this.db.withTenant(t, (tx) => q<{ archive_sha256: Buffer; archive_bytes: number; package_name: string; entry_id: string; entry_kind: 'dsh' | 'data'; intake_attempts: number; submitted_by: string; reviewer_id: string | null }>(tx,
       `update market_versions v set intake_started_at = now(), intake_attempts = least(v.intake_attempts + 1, 2) from market_entries e
        where v.id = $1 and e.tenant_id = v.tenant_id and e.id = v.entry_id and v.state = 'checking'
          and (v.intake_started_at is null or v.intake_started_at < now() - make_interval(secs => $2))
-       returning v.archive_sha256, v.archive_bytes, e.package_name, e.id as entry_id, v.intake_attempts, v.submitted_by, v.reviewer_id`, [p.versionId, staleSeconds]));
-    return r === undefined ? undefined : { source: 'tenant', tenantId: t, versionId: p.versionId, sha256: r.archive_sha256.toString('hex'), bytes: r.archive_bytes, entryId: r.entry_id, entryPackageName: r.package_name, attempts: r.intake_attempts, submittedBy: r.submitted_by, reviewerId: r.reviewer_id, auditTenant: t };
+       returning v.archive_sha256, v.archive_bytes, e.package_name, e.id as entry_id, e.kind as entry_kind, v.intake_attempts, v.submitted_by, v.reviewer_id`, [p.versionId, staleSeconds]));
+    return r === undefined ? undefined : { source: 'tenant', tenantId: t, versionId: p.versionId, sha256: r.archive_sha256.toString('hex'), bytes: r.archive_bytes, entryId: r.entry_id, entryPackageName: r.package_name, entryKind: r.entry_kind, attempts: r.intake_attempts, submittedBy: r.submitted_by, reviewerId: r.reviewer_id, auditTenant: t };
   }
 
   async requeue(source: MarketSource, tenantId: string | null, versionId: string): Promise<void> {
@@ -555,6 +561,7 @@ export class PgIntakeRepository implements IntakeRepository {
       ...(r.referenceRows === undefined ? {} : { referenceRows: r.referenceRows }), ...(r.mcpServers === undefined ? {} : { mcpServers: r.mcpServers }), ...(r.kernelVersions === undefined ? {} : { kernelVersions: r.kernelVersions }),
       ...(r.readme === undefined || r.readme === null ? {} : { readme: r.readme }), ...(r.icon === undefined || r.icon === null ? {} : { iconBase64: r.icon.base64, iconType: r.icon.type }),
       ...(r.skillBodies === undefined || Object.keys(r.skillBodies).length === 0 ? {} : { skillBodies: r.skillBodies }),
+      ...(r.dataDeclaration === undefined ? {} : { dataDeclaration: r.dataDeclaration }), ...(r.dataAdmittedKernels === undefined ? {} : { dataAdmittedKernels: r.dataAdmittedKernels }),
     };
     if (c.source === 'platform') return (await this.db.withPlatform((tx) => q<{ ok: boolean }>(tx, 'select platform_intake_finish($1, $2, $3, $4) as ok', [c.versionId, r.state, r.rejectCode, JSON.stringify(result)])))[0]!.ok;
     const rows = await this.db.withTenant(c.tenantId!, (tx) => q(tx, `update market_versions set state = $2, reject_code = $3,
@@ -565,7 +572,9 @@ export class PgIntakeRepository implements IntakeRepository {
         reference_rows = coalesce($4::jsonb->'referenceRows', reference_rows), mcp_servers = coalesce($4::jsonb->'mcpServers', mcp_servers),
         kernel_versions = coalesce(array(select jsonb_array_elements_text($4::jsonb->'kernelVersions')), kernel_versions),
         readme = coalesce($4::jsonb->>'readme', readme), icon = coalesce(decode($4::jsonb->>'iconBase64', 'base64'), icon), icon_type = coalesce($4::jsonb->>'iconType', icon_type),
-        skill_bodies = $4::jsonb->'skillBodies'
+        skill_bodies = $4::jsonb->'skillBodies',
+        data_declaration = coalesce($4::jsonb->'dataDeclaration', data_declaration),
+        data_admitted_kernels = coalesce(case when $4::jsonb ? 'dataAdmittedKernels' then array(select jsonb_array_elements_text($4::jsonb->'dataAdmittedKernels')) end, data_admitted_kernels)
       where id = $1 and state = 'checking' returning id`, [c.versionId, r.state, r.rejectCode, JSON.stringify(result)]));
     return rows.length > 0;
   }

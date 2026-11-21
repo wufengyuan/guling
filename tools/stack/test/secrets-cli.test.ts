@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Bao, pathsOf, type ExecResult, type Runner } from '../src/openbao.ts';
-import { deleteModelKey, modelKeyPath, putModelKey, retire, rotateAppRole, rotateDb, snapshot } from '../src/secrets-cli.ts';
+import { dataSourcePath, deleteModelKey, listDataSourceRefs, modelKeyPath, putDataSource, putModelKey, retire, rotateAppRole, rotateDb, snapshot } from '../src/secrets-cli.ts';
 
 interface Call {
   args: string[];
@@ -98,6 +98,22 @@ describe('REQ-OPS-004 轮换命令（规格 019 AC14）', () => {
     expect(() => putModelKey(bao, path, '\n')).toThrow();
     expect(() => modelKeyPath('x', 'vendor-a')).toThrow();
     expect(() => modelKeyPath('11111111-1111-4111-8111-111111111111', '../x')).toThrow();
+  });
+});
+
+describe('REQ-DP-009 数据源凭据命令（规格 044 AC4）', () => {
+  it('REQ-DP-009 secrets:data-source put 只从标准输入读取、长度至少 16 且不回显；list 只列引用', () => {
+    const { bao, calls } = fake((args) => (args[0] === 'kv' && args[1] === 'list' ? { code: 0, stdout: JSON.stringify(['synth-pg-ro', 'synth-fhir-ro']), stderr: '' } : undefined));
+    const path = dataSourcePath('11111111-1111-4111-8111-111111111111', 'synth-pg-ro');
+    expect(path).toBe('guling/data-sources/11111111-1111-4111-8111-111111111111/synth-pg-ro');
+    putDataSource(bao, path, 'synthetic-credential-value-0001\n');
+    expect(calls[0]!.args).toEqual(['kv', 'put', '-mount=kv', path, 'value=-']);
+    expect(calls[0]!.input).toBe('synthetic-credential-value-0001');
+    expect(calls[0]!.args.join(' ')).not.toContain('synthetic-credential');
+    expect(() => putDataSource(bao, path, 'short\n')).toThrow();
+    expect(() => dataSourcePath('11111111-1111-4111-8111-111111111111', '../x')).toThrow();
+    expect(() => dataSourcePath('x', 'synth-pg-ro')).toThrow();
+    expect(listDataSourceRefs(bao, '11111111-1111-4111-8111-111111111111')).toEqual(['synth-fhir-ro', 'synth-pg-ro']);
   });
 });
 

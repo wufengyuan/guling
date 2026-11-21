@@ -96,6 +96,6 @@ export function writeValkeyAcl(composeDir: string, env: Record<string, string>):
   const path = join(dir, 'users.acl');
   // Security reviews L3 / NL4: the default user only serves the healthcheck (PING) and INFO; it has no key or channel
   // (so it can neither read nor pre-claim stamp:* nonces) and no dangerous, configuration or flush command.
-  writeFileSync(path, `user default on >${env.VALKEY_PASSWORD} resetkeys resetchannels -@all +ping +info\nuser stamp on >${env.VALKEY_STAMP_PASSWORD} resetkeys ~stamp:* resetchannels -@all +set +ping\nuser pkgstamp on >${env.VALKEY_PKGSTAMP_PASSWORD} resetkeys ~pkgstamp:* resetchannels -@all +set +ping\n`, { mode: 0o644 });
+  writeFileSync(path, `user default on >${env.VALKEY_PASSWORD} resetkeys resetchannels -@all +ping +info\nuser stamp on >${env.VALKEY_STAMP_PASSWORD} resetkeys ~stamp:* resetchannels -@all +set +ping\nuser pkgstamp on >${env.VALKEY_PKGSTAMP_PASSWORD} resetkeys ~pkgstamp:* resetchannels -@all +set +ping\nuser dgate on >${env.VALKEY_DGATE_PASSWORD} resetkeys ~dg:* resetchannels -@all +incr +expire +set +get +sadd +spop +srem +smembers +rename +del +ping\n`, { mode: 0o644 });
   chmodSync(path, 0o644);
 }

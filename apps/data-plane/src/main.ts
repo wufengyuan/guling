@@ -5,7 +5,9 @@ import { parseInternalDomains, startDekMaintenance } from '@guling/core';
 import { allTenantIds } from '@guling/db';
 import { personalListenerConfig, type PersonalListenerConfig } from '@guling/relay-stamp';
 import { connectSecrets, requiredSecret } from '@guling/secrets';
+import { readFileSync } from 'node:fs';
 import { composeDataPlane, parseHandleMasterKey } from './composition.ts';
+import { dataGatewayConfig, dgateConfig, type DataGatewayConfig, type DgateConfig } from './data-config.ts';
 
 const env = process.env;
 const log = (e: Record<string, unknown>) => console.log(JSON.stringify({ time: new Date().toISOString(), ...e }));
@@ -72,6 +74,17 @@ if (env.PLUGIN_RUNNERS !== undefined && env.PLUGIN_RUNNERS !== '') {
   }
   plugins = { runners, supervisors };
 }
+// Spec 044: the data gateway (DATA_RUNNERS); its claims key from OpenBao (platform/data-plane/claims).
+let dataGateway: DataGatewayConfig | undefined;
+let dgate: DgateConfig | undefined;
+try {
+  dataGateway = dataGatewayConfig(env, (f) => readFileSync(f, 'utf8'));
+  // Security review L8: required whenever the personal or authoring listener exists.
+  dgate = dgateConfig(env, (f) => readFileSync(f, 'utf8'), mcpPersonal !== undefined || mcpAuthoring !== undefined);
+} catch (error) {
+  fail(String((error as Error).message));
+}
+const claimsKeyPem = dataGateway === undefined ? undefined : await platform('data-plane/claims', 'privateKeyPem');
 const dp = composeDataPlane(
   {
     db: { appUrl: databaseUrl, password: () => secrets.current('guling-dataplane'), onAuthFailure: () => secrets.refresh('guling-dataplane') },
@@ -89,6 +102,8 @@ const dp = composeDataPlane(
     ...(plugins === undefined ? {} : { plugins }),
     ...(mcpPersonal === undefined ? {} : { mcpPersonal }),
     ...(mcpAuthoring === undefined ? {} : { mcpAuthoring }),
+    ...(dgate === undefined ? {} : { dgate }),
+    ...(dataGateway === undefined ? {} : { dataGateway, ...(claimsKeyPem === undefined ? {} : { claimsKeyPem }) }),
     // Spec 040 AC20: fixtures only with PLUGIN_FIXTURES_ENABLED=1 outside production.
     ...(env.PLUGIN_FIXTURE_ASSIGNMENTS_FILE !== undefined ? { pluginFixtures: (() => {
       if (env.PLUGIN_FIXTURES_ENABLED !== '1' || env.PERSONAL_ALLOW_DEV_FORM !== '1') fail('PLUGIN_FIXTURE_ASSIGNMENTS_FILE needs PLUGIN_FIXTURES_ENABLED=1 and PERSONAL_ALLOW_DEV_FORM=1 (development form only)');

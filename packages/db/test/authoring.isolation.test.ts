@@ -70,18 +70,19 @@ async function readyDraft(seed: Seed, memberId: string, instanceId: string, o: {
 }
 
 /** A tenant market version in `state` submitted by `by` (reviewer admin2 unless fallback). */
-async function version(seed: S, o: { by?: string; state?: 'pending-review' | 'published' | 'checking' | 'returned'; reviewer?: string | null; packages?: unknown[]; origin?: 'upload' | 'authoring'; name?: string } = {}): Promise<{ id: string; sha: Buffer; entryId: string }> {
+async function version(seed: S, o: { by?: string; state?: 'pending-review' | 'published' | 'checking' | 'returned'; reviewer?: string | null; packages?: unknown[]; origin?: 'upload' | 'authoring'; name?: string; kind?: 'dsh' | 'data' } = {}): Promise<{ id: string; sha: Buffer; entryId: string }> {
   const entryId = randomUUID();
   const id = randomUUID();
   const sha = randomBytes(32);
   const by = o.by ?? seed.admin1;
   const name = o.name ?? `@guling-au/p-${id.slice(0, 6)}`;
   await app.withTenant(seed.tenantId, async (tx) => {
-    await tx.query('insert into market_entries (id, tenant_id, package_name, title, created_by) values ($1, $2, $3, $4, $5)', [entryId, seed.tenantId, name, '合成插件', by]);
+    await tx.query('insert into market_entries (id, tenant_id, package_name, title, created_by, kind) values ($1, $2, $3, $4, $5, $6)', [entryId, seed.tenantId, name, '合成插件', by, o.kind ?? 'dsh']);
     await tx.query('insert into market_versions (id, tenant_id, entry_id, archive_sha256, archive_bytes, submitted_by) values ($1, $2, $3, $4, 10, $5)', [id, seed.tenantId, entryId, sha, by]);
     if (o.state === undefined || o.state === 'checking') return;
     const reviewer = o.reviewer === undefined ? (by === seed.admin2 ? seed.admin1 : seed.admin2) : o.reviewer;
     await tx.query('select market_assign_reviewer($1, $2, $3)', [seed.admin1 === by ? seed.admin2 : seed.admin1, id, reviewer]);
+    if (o.kind === 'data') await tx.query("update market_versions set data_declaration = '{\"format\":1,\"servers\":[]}', data_admitted_kernels = '{0.2.2-rc.1}' where id = $1", [id]);
     await tx.query("update market_versions set state = 'pending-review', version = '1.0.0', packages = $2, kernel_versions = '{0.2.2-rc.1}' where id = $1", [id, JSON.stringify(o.packages ?? [{ name, version: '1.0.0', integrity: `sha512-${'B'.repeat(86)}==`, file: `${name.split('/').pop()}-1.0.0.tgz`, offset: 0, length: 4 }])]);
     if (o.state === 'published' || o.state === 'returned') {
       const decider = (await tx.query<{ reviewer_id: string }>('select reviewer_id from market_versions where id = $1', [id])).rows[0]!.reviewer_id;
@@ -248,6 +249,10 @@ describe('规格 043 AC8 草稿、分块与试用集的隔离', () => {
     // a published version is no longer a review item
     const pub = await version(A, { state: 'published' });
     await expect(trial(A.admin2, reviewerInst, { origin: 'review', versionId: pub.id, sha: pub.sha })).rejects.toThrow(/review-trial-forbidden/);
+    // Spec 044 (security review L1): a data plugin's pending-review version is never a review trial item.
+    const data = await version(A, { state: 'pending-review', kind: 'data' });
+    await expect(trial(A.admin2, reviewerInst, { origin: 'review', versionId: data.id, sha: data.sha })).rejects.toThrow(/review-trial-forbidden/);
+    expect((await app.withTenant(A.tenantId, (tx) => tx.query('select market_review_trial_admissible($1, $2) as ok', [A.admin2, data.id]))).rows[0]!.ok).toBe(false);
   });
 });
 

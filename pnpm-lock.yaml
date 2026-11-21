@@ -279,6 +279,9 @@ importers:
       '@guling/mcp-kit':
         specifier: workspace:*
         version: link:../../packages/mcp-kit
+      '@guling/secrets':
+        specifier: workspace:*
+        version: link:../../packages/secrets
       zod:
         specifier: 4.1.12
         version: 4.1.12

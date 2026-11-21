@@ -138,6 +138,12 @@ describe('REQ-DP-001 工具目录（规格 010 AC1）', () => {
     expect(() => validateRegistrations([{ name: 'his', url: 'http://his/mcp' }, { name: 'p-x', url: 'http://x/mcp' }])).toThrow(/p-x/);
     expect(validateRegistrations([{ name: 'pacs', url: 'http://pacs/mcp' }, { name: 'p2', url: 'http://p2/mcp' }])).toHaveLength(2);
   });
+
+  it('REQ-DP-003 CONNECTORS 中 dp- 前缀被拒绝（数据插件的句柄命名空间，规格 044）', () => {
+    expect(() => validateRegistrations([{ name: 'dp-0123456789abcdef01234567', url: 'http://x/mcp' }])).toThrow(/data plugin namespace/);
+    expect(() => validateRegistrations([{ name: 'dp-x', url: 'http://x/mcp' }])).toThrow(/dp-x/);
+    expect(validateRegistrations([{ name: 'dpx', url: 'http://dpx/mcp' }])).toHaveLength(1);
+  });
 });
 
 describe('NFR-SEC-001 日志中插件字符串被截断并去掉控制字符', () => {

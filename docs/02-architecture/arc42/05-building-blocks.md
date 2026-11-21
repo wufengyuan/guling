@@ -164,9 +164,15 @@ flowchart TB
 | 准备沙箱 | 运行时宿主内 | 一次性 gVisor 沙箱：`dsh plugin --profile acp add\|remove`、无网络的 `dsh --dump-config` 一致性检查、草稿打包、skill 索引、工作区隔离；只经中继到包源视图 | ADR-0045 |
 | 执行者池 | 共享运行时宿主（今天的 `runtime-dsh`） | 只运行执行者会话的共享实例：ADR-0014 基线、从不加载第三方插件、只用域内执行模型；L3 只在这里 | ADR-0044、ADR-0029 |
 | 数据网关 | data-plane（工具总线的扩展） | 按会话以同名 MCP 挂载数据插件；核对中继标注、回合门控、限速、PEP、句柄、未登记标识检测、同步审计；转调数据插件运行器 | ADR-0046 |
-| 数据插件运行器 | `data-plugin-host-*` | 按租户固定；每（租户、安装、版本）一个长驻 gVisor 沙箱托管数据 MCP 服务器，持有数据源凭据，只经中继连到钉住地址 | ADR-0046 |
+| 数据插件运行器 | `data-runner-*`（插件运行容器镜像的 `data` 类别，规格 044） | 按租户静态固定；每（安装、归档杂凑、服务器）一个长驻 gVisor 沙箱托管 stdio 数据 MCP 服务器，凭据以自己的 AppRole 读取并只经管道进沙箱，只经沙箱外中继连到钉住地址；无网络的一次性安装沙箱从回环视图安装 | ADR-0046 |
 | 内部包源 | `package-source` | 只读 npm 注册表接口，按中继标注中的归档杂凑限定视图，没有上游与写接口 | ADR-0047 |
 | 插件市场 | server（控制面）+ 管理控制台 | 归档入库检查（解包安全、敏感数据扫描、静态可执行分类、参考准备）、审核、发布、撤回、安装范围与有效插件集 | ADR-0047 |
+
+### 数据插件与数据网关（规格 044，步骤 9.6）
+
+- 领域：`packages/core/src/data-plugins/`（声明解析、地址判定与永远拒绝集合、确认与角色上限、凭据回显、结果处理与无损解析、挂载与沙箱键、数据网关判定、监督判定、`DataPluginService` 管理与编排）；`ToolBusService` 的数据挂载入口 `visibleDataTools` / `callData`、按会话限速与拒绝节流；`SessionService` 的同名会话级挂载与 `session_data_mounts`。
+- 数据库：迁移 0028（数据源、绑定与凭据引用归属、按安装的工具确认、目录代号、角色上限、运行时状态、会话挂载，平台表 `platform_data_allowlist`、`data_runner_pins`；定义者函数 `auth_data_mount`、`data_tool_catalog`、`data_called_for_session`、`data_calls_unmatched`、`data_install_archive`）；`packages/db/src/data-plugins.ts`。
+- 应用：server `handlers/data-plugins.ts`（`data-gateway.yaml`）、`data-runners.ts`（控制客户端）；data-plane `mcp.ts` 个人监听的 `/mcp/i/<实例>/d/<挂载 id>`、`data-runner-client.ts`、`rate-limit.ts`；运行器 `apps/plugin-runner/src/data/`、`sandbox/data-init.ts`、`sandbox/data-install.ts`；运行时宿主中继的确切数据挂载路径列表与每实例限速；工作台 `evidence/source.ts` 的 `gatewayEvidence`。
 
 ## 5.5 基础设施与横切构件
 

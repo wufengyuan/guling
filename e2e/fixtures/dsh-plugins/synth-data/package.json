@@ -1,0 +1,10 @@
+{
+  "name": "@guling-sample/synth-data",
+  "version": "1.0.0",
+  "description": "Synthetic data plugin sample (spec 044 AC16): a stdio MCP server over a synthetic PostgreSQL and a synthetic FHIR-shaped HTTPS source, synthetic data only, Node built-ins only.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json" },
+  "files": ["cordis.patch.yml", "guling-data.json", "server", "skills"],
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

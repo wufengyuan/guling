@@ -11,7 +11,7 @@ import { writeKeycloakRealm } from './keycloak-realm.ts';
  */
 // RUNTIME_HOST_SECRET_NP: the non-production runtime host (spec 038 design 8), different from RUNTIME_HOST_SECRET.
 // Spec 039: one secret per personal host (p1, p2, the red-team prt) and the Valkey `stamp` user's password.
-const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY', 'RUNTIME_HOST_SECRET_P1', 'RUNTIME_HOST_SECRET_P2', 'RUNTIME_HOST_SECRET_PRT', 'VALKEY_STAMP_PASSWORD', 'VALKEY_PKGSTAMP_PASSWORD', 'PG_PKGSRC_PASSWORD', 'RUNTIME_HOST_SECRET_PI', 'MARKET_PATH_HMAC_KEY', 'RUNTIME_HOST_SECRET_PN1'] as const;
+const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY', 'RUNTIME_HOST_SECRET_P1', 'RUNTIME_HOST_SECRET_P2', 'RUNTIME_HOST_SECRET_PRT', 'VALKEY_STAMP_PASSWORD', 'VALKEY_PKGSTAMP_PASSWORD', 'PG_PKGSRC_PASSWORD', 'RUNTIME_HOST_SECRET_PI', 'MARKET_PATH_HMAC_KEY', 'RUNTIME_HOST_SECRET_PN1', 'VALKEY_DGATE_PASSWORD', 'SYNTH_PG_RO_PASSWORD', 'SYNTH_FHIR_TOKEN'] as const;
 export const RETIRED_ENV_KEYS = ['PG_APP_PASSWORD', 'MODEL_TOKEN_KEY', 'BAO_ROOT_TOKEN', 'GULING_TOKEN_SECRET'] as const;
 
 /** Spec 016: 64 hex characters each, generated once into .env and never overwritten. */
@@ -79,6 +79,19 @@ export function ensureEnv(envPath: string, secret: () => string = randomSecret):
   return merged;
 }
 
+/**
+ * Spec 044: a non-secret value discovered at start (the demo tenant the data runner is pinned to, the generated
+ * DATA_ALWAYS_DENY) persisted in the env file compose interpolates, so later compose calls see the same value.
+ */
+export function setEnvValue(envPath: string, key: string, value: string): void {
+  if (!/^[A-Z][A-Z0-9_]*$/.test(key) || /[\n\r]/.test(value)) throw new Error('invalid env entry');
+  const current = existsSync(envPath) ? parseEnv(readFileSync(envPath, 'utf8')) : {};
+  if (current[key] === value) return;
+  const merged = { ...current, [key]: value };
+  writeFileSync(envPath, `# 由 pnpm stack:up 生成，勿提交\n${Object.entries(merged).map(([k, v]) => `${k}=${v}`).join('\n')}\n`, { mode: 0o600 });
+  chmodSync(envPath, 0o600);
+}
+
 /** Writes config files that must embed secrets into deploy/compose/.generated (gitignored). */
 export function writeGenerated(composeDir: string, env: Record<string, string>): void {
   const dir = join(composeDir, '.generated');
@@ -121,6 +134,11 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     // set from a SCRAM verifier by stack:up after the migrations).
     valkey_pkgstamp_password: env.VALKEY_PKGSTAMP_PASSWORD!,
     database_url_pkgsrc: `postgres://guling_pkgsrc:${encodeURIComponent(env.PG_PKGSRC_PASSWORD!)}@172.30.10.70:5432/guling`,
+    // Spec 044: the data gateway's Valkey user (rate limit and denial throttle, keys dg:*) and the synthetic data sources'
+    // own credentials (also written to OpenBao kv/guling/data-sources/<demo tenant>/*; only the data runner reads those).
+    valkey_dgate_password: env.VALKEY_DGATE_PASSWORD!,
+    synth_pg_ro_password: env.SYNTH_PG_RO_PASSWORD!,
+    synth_fhir_token: env.SYNTH_FHIR_TOKEN!,
   };
   for (const [name, value] of Object.entries(files)) {
     writeFileSync(join(secrets, name), value, { mode: 0o600 });
@@ -140,7 +158,7 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
   }
   // Compose validates every secret file: the AppRole bootstrap files and the OpenBao CA exist (empty until the OpenBao
   // bootstrap writes them — an empty file means the service refuses to start).
-  for (const name of APPROLE_FILES) if (!existsSync(join(secrets, name))) writeFileSync(join(secrets, name), '', { mode: 0o600 });
+  for (const name of [...APPROLE_FILES, ...DATA_RUNNER_APPROLE_FILES]) if (!existsSync(join(secrets, name))) writeFileSync(join(secrets, name), '', { mode: 0o600 });
   // SeaweedFS (spec 019 AC12): the bootstrap renders security.toml and the gRPC certificates; placeholders keep the bind
   // mounts valid before the first bootstrap (seaweedfs starts only after it).
   const seaweed = join(dir, 'seaweedfs');
@@ -166,8 +184,17 @@ export function restrictGenerated(dir: string): void {
     const p = join(dir, entry.name);
     // Spec 038: plugin runner keys have their own rule (0700 directory, 0444 files; plugin-runner-keys.ts).
     if (entry.isDirectory() && entry.name === 'plugin-runner' && p.endsWith(join('.generated', 'plugin-runner'))) continue;
+    // Spec 044: the data TLS directory (0700) keeps its certificates 0644 (security review L9: only `*.crt`); every other
+    // file there — private keys included — is 0600 like the rest of `.generated/`. The data sandboxes read the runner's
+    // own 0644 copy of the data source CA (apps/plugin-runner/src/data/source-ca.ts).
+    if (entry.isDirectory() && entry.name === 'data-tls' && p.endsWith(join('.generated', 'data-tls'))) {
+      chmodSync(p, 0o700);
+      for (const f of readdirSync(p, { withFileTypes: true })) if (f.isFile()) chmodSync(join(p, f.name), f.name.endsWith('.crt') ? 0o644 : 0o600);
+      continue;
+    }
     if (entry.isDirectory()) restrictGenerated(p);
-    else if (entry.isFile()) chmodSync(p, 0o600);
+    // Spec 044 security re-review 7: the data runner's secret_id stays read-only (0400).
+    else if (entry.isFile()) chmodSync(p, entry.name === 'data_runner_t1_approle_secret_id' ? 0o400 : 0o600);
   }
 }
 
@@ -175,6 +202,8 @@ export function restrictGenerated(dir: string): void {
 export const RETIRED_FILES = ['database_url_app', 'model_token_key'];
 export const SERVICES = ['server', 'data_plane', 'model_gateway', 'archiver'] as const;
 export const APPROLE_FILES = ['openbao_ca', ...SERVICES.flatMap((s) => [`${s}_approle_role_id`, `${s}_approle_secret_id`])];
+/** Spec 044: the data runner's own AppRole bootstrap files (written by stack:up after the migrations). */
+export const DATA_RUNNER_APPROLE_FILES = ['data_runner_t1_approle_role_id', 'data_runner_t1_approle_secret_id'];
 
 export const ARCHIVE_BUCKET = 'guling-audit-archive';
 

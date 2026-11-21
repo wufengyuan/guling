@@ -1,5 +1,6 @@
 import { authoringPrerequisitesMissing, KernelError, type InstallTarget, type InstanceRequest, type KernelAdapter, type KernelCapabilities, type KernelDescriptor, type KernelDriver, type KernelProfile, type ProfilePreparation, type StdioChannel, type AdapterLaunchPlan, type CompositionPolicy, type ToolOrigin } from '@guling/kernel-port';
 import { compilePatches } from './compile.ts';
+import { parseMcpServers } from './dump-config.ts';
 import { DIALECTS, dialectFor } from './dialects/index.ts';
 import type { DshDialect } from './dialects/types.ts';
 import { DshAcpDriver } from './driver.ts';
@@ -66,6 +67,7 @@ export class DshAdapter implements KernelAdapter {
       layout: prep.layout,
       skillRoots: prep.skillRoots,
       parseRowList: (stdout) => prep.parseRowList(stdout),
+      ...(prep.mcpRows === undefined ? {} : { mcpServersOf: (text: string) => parseMcpServers(text, prep.mcpRows!) }),
       baseRows: (policy) => {
         const rows = prep.baseRows[policy];
         if (rows === undefined) throw new KernelError('invalid-profile', `no base rows for ${policy}`);

@@ -32,6 +32,7 @@
     "secrets:restore-drill": "node tools/stack/src/secrets-cli.ts restore-drill",
     "secrets:renew": "node tools/stack/src/secrets-cli.ts renew",
     "secrets:tenant-keys": "node tools/stack/src/secrets-cli.ts tenant-keys",
+    "secrets:data-source": "node tools/stack/src/secrets-cli.ts data-source",
     "kernel:check": "node tools/kernel-upgrade-check/src/cli.ts",
     "kernel:base-rows": "node tools/kernel-upgrade-check/src/base-rows.ts",
     "kernel:watch": "node tools/kernel-upgrade-check/src/watch.ts",

@@ -17,10 +17,10 @@ info:
     503 `plugin-runner-unavailable`（没有空闲的试跑运行容器）、`plugins-unavailable`（隔离前提不满足，插件功能停用）、
     `trial-unavailable`（非生产运行时宿主不可用或正为其他租户服务）；审计写入失败 503（操作不生效）。
 
-    插件市场（tag `market`，规格 041，ADR-0047）的错误码：400 `confirm-required`、`reviewer-invalid`、`comment-sensitive`、`text-sensitive`、`kind-unsupported`；
-    403 `market-forbidden`（"无权在该范围安装插件"或无权进行该市场操作）；404 `entry-not-found`、`version-not-found`（不存在与无权读取无法区分）；
+    插件市场（tag `market`，规格 041，ADR-0047）的错误码：400 `confirm-required`、`reviewer-invalid`、`comment-sensitive`、`text-sensitive`、`kind-unsupported`（规格 044 起只用于成员或空间负责人以外的不支持类别）、`data-plugin-scope`；
+    403 `market-forbidden`（"无权在该范围安装插件"或无权进行该市场操作）、`data-plugin-install-forbidden`（规格 044：数据插件只能由租户管理员安装）；404 `entry-not-found`、`version-not-found`（不存在与无权读取无法区分）；
     409 `name-version-conflict`、`package-name-installed`、`version-not-installable`、`archive-sha-mismatch`、`version-exists`、`state-conflict`、`entry-exists`、
-    `registry-record-conflict`、`already-opened`、`decision-exists`；413 `archive-too-large`、`file-too-large`；429 `upload-busy`（同一租户同时进行的上传超过 2 个）；
+    `registry-record-conflict`、`already-opened`、`decision-exists`、`data-server-name-conflict`（规格 044）；413 `archive-too-large`、`file-too-large`；429 `upload-busy`（同一租户同时进行的上传超过 2 个）；
     另有 400 `entry-invalid`、`vulndb-invalid`、`archive-invalid`、`comment-required`、`decision-invalid`、`package-not-public`、`request-mismatch`、`space-required`；
     404 `file-not-found`、`opening-not-found`、`install-not-found`、`decision-not-found`、`request-not-found`；
     503 `plugin-set-unavailable`、`intake-unavailable`、`market-unavailable`（市场服务未在本部署启用）；审计写入失败 503（操作不生效）。
@@ -2401,6 +2401,8 @@ paths:
       description: |
         `member`：调用者本人（空间允许成员个人安装时）；`space`：该空间负责人或租户管理员；`tenant`：租户管理员。越权 403 `market-forbidden`。
         只能安装成员可见且 published、未暂停的版本，否则 409 `version-not-installable`；同一范围同名根包 409 `package-name-installed`。写审计 `market.install-created`。
+        规格 044：数据插件（条目类别 `data`）只能由**租户管理员**安装，范围只能是 `tenant` 或 `space`——成员或空间负责人安装 403 `data-plugin-install-forbidden`，
+        `member` 范围 400 `data-plugin-scope`；与同一范围内已安装数据插件的服务器名相同 409 `data-server-name-conflict`。安装后范围内的全部成员可调用其已确认的工具（数据网关逐次判定）。
       requestBody:
         required: true
         content:
@@ -2570,7 +2572,7 @@ paths:
       x-req: [REQ-PLG-002, REQ-PLG-004]
       tags: [market]
       summary: 新建租户市场条目
-      description: 租户管理员。`kind` 只接受 `dsh`（`data` 400 `kind-unsupported`）；文本含敏感数据 400 `text-sensitive`；根包名已存在 409 `entry-exists`。写审计 `market.entry-created`。
+      description: 租户管理员。`kind` 为 `dsh` 或 `data`（规格 044：数据插件，类别创建后不可修改）；文本含敏感数据 400 `text-sensitive`；根包名已存在 409 `entry-exists`。写审计 `market.entry-created`。
       requestBody:
         required: true
         content:
@@ -3737,6 +3739,7 @@ components:
         actor: { type: string }
         target: { type: string }
         payload: { type: string, description: 原文 JSON 文本 }
+        note: { type: string, description: '规格 044：载荷 `origin` 为 `personal-instance` 或 `authoring-instance` 的行（`data.called`、`data.calling`、个人 / 创作实例的 `tool.called` / `tool.denied` 与 `model.requested`）附带固定说明"来自个人实例的调用无法区分是成员、模型还是插件代码发起"；其他行没有该字段' }
     AuditVerifyRequest:
       type: object
       additionalProperties: false
@@ -4079,7 +4082,7 @@ components:
       required: [packageName, title, description]
       properties:
         packageName: { $ref: '#/components/schemas/NpmPackageName' }
-        kind: { type: string, enum: [dsh, data], default: dsh, description: 9.3 只接受 dsh（data 400 kind-unsupported） }
+        kind: { type: string, enum: [dsh, data], default: dsh, description: '`data`（规格 044）：数据插件，只限租户管理员上传与平台导入（`market:import --entry`）；创建后不可修改。`data` 条目的每个版本入库时必须带合法的数据声明 `guling-data.json`' }
         title: { type: string, minLength: 1, maxLength: 60 }
         description: { type: string, maxLength: 300 }
         categories: { type: array, maxItems: 8, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 40 } }
@@ -4138,7 +4141,7 @@ components:
         packageName: { type: string }
         version: { type: [string, 'null'] }
         state: { $ref: '#/components/schemas/MarketVersionState' }
-        rejectCode: { type: [string, 'null'], description: '入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交）' }
+        rejectCode: { type: [string, 'null'], description: '入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交）；数据插件（规格 044）另有 `data-declaration-missing`、`data-declaration-invalid`、`data-transport-unsupported`、`data-row-mismatch`、`data-build-unsupported`、`data-kernel-import`' }
         installSuspended: { type: boolean }
         submittedBy: { $ref: '#/components/schemas/Id' }
         reviewerId: { type: [string, 'null'] }
@@ -4271,6 +4274,16 @@ components:
                     id: { type: string, maxLength: 128 }
                     defaultEnabled: { type: boolean }
               skills: { type: array, items: { type: string, maxLength: 128 } }
+              dataServers:
+                type: array
+                maxItems: 4
+                description: 规格 044：数据插件的数据服务器与在本人个人实例中的挂载状态（只读）。`mounted` 已挂载；`restart-required` 重启实例后挂载；`name-conflict` 组合中有同名或名称不确定的 MCP 行，不挂载；`kernel-unsupported` 当前内核版本没有该版本的 MCP 定义记录，不挂载；`unavailable` 数据插件暂不可用（停用、沙箱未就绪或运行器不可用）
+                items:
+                  type: object
+                  required: [serverName, mount]
+                  properties:
+                    serverName: { type: string, maxLength: 32 }
+                    mount: { type: string, enum: [mounted, restart-required, name-conflict, kernel-unsupported, unavailable] }
         overridden:
           type: array
           items:

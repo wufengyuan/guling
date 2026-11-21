@@ -158,3 +158,8 @@ amends: [ADR-0014, ADR-0018, ADR-0020, ADR-0024, ADR-0030, ADR-0031]
 - 按 [ADR-0044](0044-personal-instances-gvisor-network-boundary.md)、[ADR-0046](0046-data-plugins-and-data-gateway.md)"对既有 ADR 的修订"写入。原决策正文保留供追溯；新决策随步骤 9.1、9.6 实施落地，落地前现有实现的行为不变。Linux / 生产形态的前提见上述 ADR 的"前提"一节。
 - ADR-0044：中继 → 模型网关 / 数据平面 / 内部包源为 mTLS（中继出示运行时宿主的客户端证书，上游按名称身份核对；连接须复用）。
 - ADR-0046：数据平面 → 数据插件运行器为 mTLS 加 `aud` 为安装 id 的服务令牌；中继 → 数据源使用数据源自身的 TLS（古灵不终止），列入连接清单并写明理由。
+
+## 注记（规格 044，步骤 9.6 实施，2026-11-21）
+
+- 连接清单加入 server → 数据插件运行器（mTLS，客户端身份 `server`，控制密钥）与 data-plane → 运行器（mTLS，客户端身份 `data-plane`，一次性调用令牌 `typ: data-call`，签名 kid `data-plane`）；两者都核对服务端证书 SAN 中的租户（`tenant-<租户>.data-runner`），不跟随重定向。
+- 运行器 → OpenBao（运行器专用 TLS 监听，证书含该 IP SAN）；中继 → 数据源使用数据源自身的 TLS（古灵不终止）。

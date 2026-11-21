@@ -22,6 +22,8 @@ import { formatUntil, useNow } from '../components/time.ts';
 import { ConnectionBadge } from '../components/ConnectionBadge.tsx';
 import { Conversation } from '../components/Conversation.tsx';
 import { EvidencePanel } from '../components/EvidencePanel.tsx';
+import { dataGateway } from '../api/data-gateway.ts';
+import { gatewayEvidence } from '../evidence/source.ts';
 import { NewSessionDialog } from '../components/NewSessionDialog.tsx';
 import { SessionList } from '../components/SessionList.tsx';
 import { FactoryPage } from '../factory/FactoryPage.tsx';
@@ -31,6 +33,9 @@ import { TERMINAL_EVENTS, type SessionEvent, type TodoKind } from '../events/typ
 import { useSessionEvents } from '../events/useSessionEvents.ts';
 import { zh } from '../i18n/zh.ts';
 import { reduceEvents } from '../timeline/model.ts';
+
+/** Spec 044 AC15: the session page's data evidence comes only from the data gateway's audit (evidence endpoint). */
+const DATA_EVIDENCE = gatewayEvidence((sessionId, toolCallId) => dataGateway.evidence(sessionId, toolCallId));
 
 /** Stands in while no session is selected: hooks run unconditionally, nothing is rendered for it. */
 const PLACEHOLDER_SESSION = { id: '', spaceId: '', purpose: 'clinical', status: 'closed', title: null, createdAt: '', expiresAt: '', breakGlass: null, breakGlassUsed: false, presetTitle: null, presetRevision: null, trial: false } as const satisfies Session;
@@ -171,7 +176,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
           // Spec 043 AC13: the drafts panel, only in an authoring session.
           ...(authoringSession && sessionId !== undefined && spaceId !== undefined ? [{ key: 'drafts', label: <span data-testid="tab-drafts">{zh.authoring.panel}</span>, children: <DraftsPanel sessionId={sessionId} spaceId={session!.spaceId} updates={timeline.drafts} /> }] : []),
           { key: 'skill', label: zh.wb.right.skill, children: <SkillPanel sessionId={personal ? sessionId : undefined} skill={skill} /> },
-          { key: 'evidence', label: zh.evidence, children: <EvidencePanel tool={tool} personal={personal} {...(sessionId === undefined ? {} : { sessionId })} /> },
+          { key: 'evidence', label: zh.evidence, children: <EvidencePanel tool={tool} personal={personal} source={DATA_EVIDENCE} {...(sessionId === undefined ? {} : { sessionId })} /> },
           {
             key: 'files',
             label: zh.wb.right.files,

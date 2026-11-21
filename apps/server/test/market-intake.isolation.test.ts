@@ -343,11 +343,12 @@ describe('内核兼容与标识格式（AC11、AC25）', () => {
     const name = `@mk/ref-${uniq()}`;
     const v = await submit(skillPlugin(name));
     await s.intakeAll();
-    const rows = (await s.owner.withOwner((tx) => tx.query<{ reference_rows: Record<string, Record<string, unknown[]>>; kernel_versions: string[]; mcp_servers: unknown[] }>('select reference_rows, kernel_versions, mcp_servers from market_versions where id = $1', [v.versionId]))).rows[0]!;
+    const rows = (await s.owner.withOwner((tx) => tx.query<{ reference_rows: Record<string, Record<string, unknown[]>>; kernel_versions: string[]; mcp_servers: Record<string, unknown[]> }>('select reference_rows, kernel_versions, mcp_servers from market_versions where id = $1', [v.versionId]))).rows[0]!;
     expect(rows.kernel_versions).toEqual(['1.0.0']);
     expect(Object.keys(rows.reference_rows['1.0.0']!).toSorted()).toEqual(['personal', 'personal-no-local-tools']);
     expect(rows.reference_rows['1.0.0']!.personal).toEqual([{ id: `fx-${name.split('/').pop()}`, bundle: name, enabled: true }]);
-    expect(Array.isArray(rows.mcp_servers)).toBe(true);
+    // Spec 044 (kernel M2): MCP definitions per kernel version (an object; the fake kernel's skill fixture has none).
+    expect(rows.mcp_servers).toEqual({ '1.0.0': [] });
     expect((await view(v.versionId)).content!.intake.referenceNote).toBe('一致性数据，非审核依据');
   });
 });

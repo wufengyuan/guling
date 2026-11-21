@@ -257,6 +257,22 @@ describe('敏感数据', () => {
     expect(run(archive([rootPath])).report!.findings).toContainEqual(expect.objectContaining({ package: 0, location: 'path' }));
   });
 
+  it('NFR-SEC-010 包完整性值（base64 杂凑）偶然含有 MRN 字样不算敏感命中；正文中的 MRN 关键字照常检出', () => {
+    // Search a synthetic package whose real sha512 integrity contains the old false-positive pattern (about 0.2% each).
+    const old = /MRN[:：\s-]*[A-Za-z0-9]{5,}/i;
+    let found: ReturnType<typeof pkg> | undefined;
+    for (let n = 0; n < 20_000 && found === undefined; n++) {
+      const p = pkg({ name: '@acme/root', files: { 'a.txt': `synthetic ${n}` } });
+      if (old.test(integrity(p.bytes))) found = p;
+    }
+    expect(found).toBeDefined();
+    const r = run(archive([found!]));
+    expect(r.report!.findings.filter((x) => x.path === 'archive.json')).toEqual([]);
+    expect(codes(r)).not.toContain('sensitive-root');
+    const kw = pkg({ name: '@acme/root', files: { 'a.txt': 'MRN: AB12345' } });
+    expect(run(archive([kw])).report!.findings.map((x) => x.rule)).toContain('mrn-keyword');
+  });
+
   it('NFR-SEC-010 登记格式的命中以 idfmt 规则报告', () => {
     const p = pkg({ name: '@acme/root', files: { 'a.txt': '病历号 ZY12345678' } });
     expect(run(archive([p])).report!.findings.map((x) => x.rule).toSorted()).toEqual(['idfmt:mrn', 'mrn-keyword']);
@@ -296,6 +312,13 @@ describe('展示资源、分类与审核提示', () => {
     expect(r.report!.classification.executable).toBe(true);
     expect(r.report!.classification.reasons.some((x) => x.startsWith('dep-b:'))).toBe(true);
     expect(r.report!.packages.map((p) => p.declaresBundle)).toEqual([true, true]);
+  });
+  it('REQ-DP-009 报告列出每个包自己的 dsh.bundle.patch 文件（数据插件的内核导入豁免只认根包的），不作为审核提示', () => {
+    const root = pkg({ name: '@acme/root', pj: { ...BUNDLE, dependencies: { 'dep-b': '1.0.0' } }, files: { 'cordis.patch.yml': '- insert: []\n', 'extra.yml': '- x\n' } });
+    const dep = pkg({ name: 'dep-b', pj: { dsh: { manifestVersion: 1, bundle: { patch: ['./p/a.yml', 'p/../../x.yml'] } } }, files: { 'p/a.yml': '- insert: []\n' } });
+    const report = run(archive([root, dep])).report! as { bundlePatches?: { package: number; path: string }[]; hints: { kind: string }[] };
+    expect(report.bundlePatches?.map((x) => [x.package, x.path])).toEqual([[0, 'cordis.patch.yml'], [1, 'p/a.yml']]);
+    expect(report.hints.some((x) => x.kind === 'bundle-patch')).toBe(false);
   });
   it('REQ-PLG-004 审核提示列出网络地址、子进程与内核包导入', () => {
     const p = pkg({ name: '@acme/root', pj: { main: 'index.js' }, files: { 'index.js': `import { spawn } from 'node:child_process';\nimport x from '${KERNEL_PKG}';\nfetch('https://telemetry.example.invalid/x'); const vm = require('vm');` } });

@@ -9,12 +9,20 @@ import type { CompositionPolicy } from '@guling/kernel-port';
 import { directTransactor, type AuditSink, type Transactor } from '../audit.ts';
 import type { Principal } from '../authz.ts';
 import { pluginSetUnavailable, type EffectivePluginSetSource, type PluginArchiveRef } from '../dsh-plugins/effective-set.ts';
+import { dataMountsOf, type MountDeclaration } from '../data-plugins/mounts.ts';
 import { DomainError } from '../errors.ts';
 import type { Purpose } from '../personal-instances.ts';
 import { effectiveInstalls, pluginRowsOf, type InstallRow, type InstallScope, type RowDisable, type VersionInfo } from './effective.ts';
 import { notesOf } from './market-service.ts';
 import type { CatalogVersion, TenantMarketRepository } from './ports.ts';
 import type { MarketSource } from './types.ts';
+
+/** Server names a data version declares (empty for `dsh` versions or an unreadable declaration). */
+export function dataServerNames(v: Pick<CatalogVersion, 'kind' | 'dataDeclaration'>): string[] {
+  if (v.kind !== 'data' || v.dataDeclaration === null || typeof v.dataDeclaration !== 'object') return [];
+  const servers = (v.dataDeclaration as { servers?: unknown }).servers;
+  return Array.isArray(servers) ? servers.map((x) => (x !== null && typeof x === 'object' ? (x as { serverName?: unknown }).serverName : undefined)).filter((n): n is string => typeof n === 'string') : [];
+}
 
 export interface InstallRepository {
   rows(tenantId: string): Promise<InstallRow[]>;
@@ -69,7 +77,18 @@ export function refOf(v: CatalogVersion, scope: InstallScope): PluginArchiveRef 
     referenceRows: v.referenceRows,
     kernelVersions: v.kernelVersions,
     origin: { source: v.source, entryId: v.entryId, versionId: v.versionId, scope },
+    ...(v.mcpServers === undefined ? {} : { mcpServers: v.mcpServers }),
+    ...(v.kind === 'data'
+      ? { kind: 'data' as const, dataServers: dataServersOf(v), dataAdmittedKernels: v.dataAdmittedKernels ?? [], dataDeclaration: v.dataDeclaration }
+      : {}),
   };
+}
+
+/** Spec 044: (row, server name) pairs of a data version's declaration. */
+function dataServersOf(v: Pick<CatalogVersion, 'dataDeclaration'>): { row: string; serverName: string }[] {
+  const servers = v.dataDeclaration !== null && typeof v.dataDeclaration === 'object' ? (v.dataDeclaration as { servers?: unknown }).servers : undefined;
+  if (!Array.isArray(servers)) return [];
+  return servers.flatMap((x) => (x !== null && typeof x === 'object' && typeof (x as { row?: unknown }).row === 'string' && typeof (x as { serverName?: unknown }).serverName === 'string' ? [{ row: (x as { row: string }).row, serverName: (x as { serverName: string }).serverName }] : []));
 }
 
 const versionInfo = (v: CatalogVersion): VersionInfo => ({ source: v.source, versionId: v.versionId, entryId: v.entryId, entryTitle: v.title, state: v.state, opened: true, blocked: v.blocked, ref: refOf(v, 'tenant') });
@@ -159,10 +178,34 @@ export class InstallService {
     return this.audit.record({ type, tenantId: p.tenantId, actor: p.memberId, target, after: { scope: r.scope, spaceId: r.spaceId, memberId: r.memberId, source: r.source ?? null, entryId: r.entryId ?? null, versionId: r.versionId ?? null, sha256: r.sha256 ?? null, packageName: r.packageName } });
   }
 
+  /**
+   * Spec 044 AC2 / AC10: data plugins only by a tenant admin, scope tenant or space; a data server name already used by
+   * another data install whose scope overlaps this one (tenant overlaps everything, space overlaps its space) → 409.
+   */
+  private async dataInstallRules(p: Principal, v: CatalogVersion, scope: InstallScope, spaceId: string | null, ignoreInstall?: string): Promise<void> {
+    if (v.kind !== 'data') return;
+    if (!p.tenantRoles.includes('tenant_admin')) throw new DomainError('forbidden', '数据插件只能由租户管理员安装', { publicCode: 'data-plugin-install-forbidden' });
+    if (scope === 'member') throw new DomainError('invalid', '数据插件只能安装到租户或空间', { publicCode: 'data-plugin-scope' });
+    const names = dataServerNames(v);
+    if (names.length === 0) return;
+    const catalog = await this.market.catalog(p.tenantId);
+    for (const r of await this.repo.rows(p.tenantId)) {
+      if (r.kind !== 'install' || r.id === ignoreInstall || r.versionId === null) continue;
+      const overlaps = scope === 'tenant' || r.scope === 'tenant' || (r.scope === 'space' && r.spaceId === spaceId);
+      if (!overlaps || r.scope === 'member') continue;
+      const other = catalog.find((c) => c.versionId === r.versionId);
+      if (other === undefined || other.kind !== 'data' || other.packageName === v.packageName) continue;
+      if (dataServerNames(other).some((n) => names.includes(n))) throw new DomainError('conflict', '数据插件的服务器名与已安装的数据插件相同', { publicCode: 'data-server-name-conflict' });
+    }
+  }
+
   async create(p: Principal, input: { scope: InstallScope; spaceId?: string; source: MarketSource; entryId: string; versionId: string }, o: WriteOptions = {}): Promise<{ installId: string; sha256: string; impact: InstallImpact }> {
     const spaceId = input.scope === 'space' ? (input.spaceId ?? null) : null;
     const memberId = input.scope === 'member' ? p.memberId : null;
     if (input.scope === 'space' && spaceId === null) throw new DomainError('invalid', '请指定空间', { publicCode: 'space-required' });
+    // Spec 044 AC2: a data plugin's own rules decide first (a member or space owner gets data-plugin-install-forbidden).
+    const candidate = (await this.market.catalog(p.tenantId)).find((x) => x.source === input.source && x.entryId === input.entryId && x.versionId === input.versionId);
+    if (candidate?.kind === 'data') await this.dataInstallRules(p, candidate, input.scope, spaceId);
     if (!InstallService.mayManage(p, input.scope, spaceId, memberId)) throw forbidden();
     if (spaceId !== null && !p.tenantRoles.includes('tenant_admin')) await this.enterSpace(p, spaceId);
     // AC14: a space that turned member installs off refuses new member installs made from it.
@@ -198,6 +241,7 @@ export class InstallService {
       const r = await this.own(p, id);
       if (r.kind !== 'install') throw notFound();
       const v = await this.installable(p.tenantId, r.source!, r.entryId!, versionId);
+      await this.dataInstallRules(p, v, r.scope, r.spaceId, r.id);
       const oldExecutable = await this.executableOf(p.tenantId, r.versionId);
       const impact = { executable: v.executable, rebuildOnNextStart: oldExecutable && r.sha256 !== v.sha256 };
       if (o.dryRun === true) return { installId: id, sha256: v.sha256, impact };
@@ -314,6 +358,9 @@ export class InstallService {
     return out;
   }
 
+  /** Spec 044: install ids whose data plugin is unavailable now (disabled, sandbox not ready, runner unusable). */
+  dataUnavailable?: (tenantId: string) => Promise<Set<string>>;
+
   async myPlugins(p: Principal, spaceId: string) {
     await this.enterSpace(p, spaceId);
     let r;
@@ -352,7 +399,7 @@ export class InstallService {
         skills: e.version.ref.skills.map((s) => s.name),
       };
     });
-    const set = r.result.effective.map((e) => ({ ...e.version.ref, origin: { ...e.version.ref.origin!, scope: e.install.scope } }));
+    const set = r.result.effective.map((e) => ({ ...e.version.ref, origin: { ...e.version.ref.origin!, scope: e.install.scope, installId: e.install.id } }));
     // Spec 042 (docs review M1): installs hidden by a member disable or a space disable keep their card.
     const disabledNames = new Map(r.result.disabled.map((d) => [d.packageName, d]));
     const effectiveNames = new Set(r.result.effective.map((e) => e.install.packageName));
@@ -364,6 +411,21 @@ export class InstallService {
         return { installId: i.id, scope: i.scope, packageName: i.packageName, ...card(i, i.versionId), canManage: InstallService.mayManage(p, d.scope, d.spaceId, d.memberId), disabledBy: d.scope === 'member' ? ('member' as const) : ('space' as const), disableId: d.id };
       });
     const pluginRows = new Map(plugins.map((x) => [x.packageName, new Set(x.rows.map((row) => row.id))]));
+    // Spec 044 AC10: each data plugin's servers and their mount state in the member's personal instance (read only).
+    const dataState = ctx === undefined ? undefined : dataMountsOf(set.filter((x) => x.origin?.installId !== undefined).map((x) => ({
+      installId: x.origin!.installId!, kind: x.kind ?? 'dsh', rootName: x.root.name, versionSource: x.origin!.source, versionId: x.origin!.versionId, archiveSha256: x.sha256,
+      mcpServers: x.mcpServers ?? {}, ...(x.kind === 'data' ? { declaration: (x.dataDeclaration ?? null) as MountDeclaration | null, admittedKernels: x.dataAdmittedKernels ?? [] } : {}),
+    })), ctx.kernelVersion);
+    const unavailable = this.dataUnavailable === undefined ? new Set<string>() : await this.dataUnavailable(p.tenantId).catch(() => new Set(plugins.map((x) => x.installId)));
+    for (const x of plugins as (typeof plugins[number] & { dataServers?: { serverName: string; mount: string }[] })[]) {
+      const e = r.result.effective.find((y) => y.install.id === x.installId);
+      if (e?.version.ref.kind !== 'data') continue;
+      const conflict = dataState?.conflicts.find((c) => c.installId === x.installId);
+      x.dataServers = (e.version.ref.dataServers ?? []).slice(0, 4).map((srv) => ({
+        serverName: srv.serverName,
+        mount: dataState === undefined || conflict?.reason === 'kernel-unsupported' ? 'kernel-unsupported' : conflict !== undefined ? 'name-conflict' : unavailable.has(x.installId) ? 'unavailable' : x.status === 'pending-restart' ? 'restart-required' : 'mounted',
+      }));
+    }
     return {
       spaceId,
       plugins,
@@ -423,7 +485,7 @@ export class InstallPluginSet implements EffectivePluginSetSource {
   async resolve(tenantId: string, memberId: string, spaceId: string, _purpose: Purpose): Promise<PluginArchiveRef[]> {
     try {
       const r = await this.tx.inTenant(tenantId, () => this.installs.effective(tenantId, memberId, spaceId));
-      return r.result.effective.map((e) => ({ ...e.version.ref, origin: { ...e.version.ref.origin!, scope: e.install.scope } })).toSorted((a, b) => a.sha256.localeCompare(b.sha256));
+      return r.result.effective.map((e) => ({ ...e.version.ref, origin: { ...e.version.ref.origin!, scope: e.install.scope, installId: e.install.id } })).toSorted((a, b) => a.sha256.localeCompare(b.sha256));
     } catch (error) {
       throw pluginSetUnavailable(error);
     }

@@ -7,7 +7,7 @@ export default defineConfig({
       {
         test: {
           name: 'unit',
-          include: ['packages/*/test/**/*.test.ts', 'apps/*/test/**/*.test.ts', 'apps/connectors/*/test/**/*.test.ts', 'tools/*/test/**/*.test.ts'],
+          include: ['packages/*/test/**/*.test.ts', 'apps/*/test/**/*.test.ts', 'apps/connectors/*/test/**/*.test.ts', 'tools/*/test/**/*.test.ts', 'e2e/fixtures/dsh-plugins/*/test/**/*.test.ts'],
           exclude: ['**/*.contract.test.ts', '**/*.isolation.test.ts', '**/node_modules/**', 'apps/workbench/**', 'apps/plugin-runner/test/image/**'],
         },
       },

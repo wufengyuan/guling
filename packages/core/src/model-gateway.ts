@@ -24,6 +24,11 @@ export interface InstanceFacts {
   domainOnly?: boolean;
   /** Personal instances: `kernel_instances.host_id`. */
   hostId?: string | null;
+  /** Spec 044 (NFR-SEC-009): personal / authoring audit fields of `model.requested`. */
+  kernelVersion?: string;
+  compositionHash?: string | null;
+  memberId?: string | null;
+  spaceId?: string | null;
 }
 
 export interface ModelInstanceAuth {
@@ -95,6 +100,11 @@ export interface GatewayAuth {
   instanceClass?: string;
   domainOnly?: boolean;
   hostId?: string | null;
+  /** Spec 044: personal / authoring audit fields. */
+  kernelVersion?: string;
+  compositionHash?: string | null;
+  memberId?: string | null;
+  spaceId?: string | null;
 }
 export interface ResolvedRoute {
   model: string;
@@ -185,7 +195,8 @@ export class ModelGatewayService {
     const found = await this.deps.instances.lookup(token.instanceId);
     if (found === undefined) throw refuse();
     // Spec 043 AC2: an authoring instance is domain-only by its class in the database (never the row flag or a header).
-    return { tenantId: found.tenantId, instanceId: token.instanceId, egressAllowed: found.egressAllowed, models: token.models, instanceClass: found.instanceClass ?? 'space', domainOnly: found.instanceClass === 'authoring' || found.domainOnly === true, hostId: found.hostId ?? null };
+    return { tenantId: found.tenantId, instanceId: token.instanceId, egressAllowed: found.egressAllowed, models: token.models, instanceClass: found.instanceClass ?? 'space', domainOnly: found.instanceClass === 'authoring' || found.domainOnly === true, hostId: found.hostId ?? null,
+      ...(found.kernelVersion === undefined ? {} : { kernelVersion: found.kernelVersion }), ...(found.compositionHash ? { compositionHash: found.compositionHash } : {}), ...(found.memberId ? { memberId: found.memberId } : {}), ...(found.spaceId ? { spaceId: found.spaceId } : {}) };
   }
 
   async listModels(auth: GatewayAuth): Promise<string[]> {
@@ -246,6 +257,30 @@ export class ModelGatewayService {
       return await this.deps.modelKeys.get(auth.tenantId, route.keyRef);
     } catch {
       throw this.keyUnavailable(auth, route.model);
+    }
+  }
+
+  /**
+   * Spec 044 (NFR-SEC-009): every request of a personal or authoring instance is audited before it is forwarded —
+   * instance, member, space, class, kernel version, composition hash, domain-only flag, model, route, the request body's
+   * SHA-256 and the rule categories EgressGuard finds (≤ 32, counts only, never the text). An audit failure refuses (503).
+   */
+  async recordModelRequest(auth: GatewayAuth, route: ResolvedRoute, body: unknown, rawSha256: string, purpose?: string | null): Promise<void> {
+    if (auth.instanceClass !== 'personal' && auth.instanceClass !== 'authoring') return;
+    let findings: { rule: string; count: number }[] = [];
+    try {
+      findings = scanRequest(body, this.deps.formats).slice(0, 32);
+    } catch {
+      findings = [{ rule: 'scan-failed', count: 1 }];
+    }
+    try {
+      await this.deps.audit.record({ type: 'model.requested', tenantId: auth.tenantId, actor: auth.memberId ?? 'system', target: auth.instanceId, after: {
+        instanceId: auth.instanceId, memberId: auth.memberId ?? null, spaceId: auth.spaceId ?? null, purpose: purpose ?? null, instanceClass: auth.instanceClass, kernelVersion: auth.kernelVersion ?? null,
+        compositionHash: auth.compositionHash ?? null, domainOnly: auth.domainOnly === true, model: route.model, route: route.egress ? 'egress' : 'domain', backend: route.backend, requestSha256: rawSha256, findings, origin: auth.instanceClass === 'authoring' ? 'authoring-instance' : 'personal-instance',
+      } });
+    } catch {
+      this.log({ level: 'alert', event: 'model.request-audit-failed', tenantId: auth.tenantId, instanceId: auth.instanceId });
+      throw new GatewayError(503, 'audit_unavailable', '审计暂不可用，已拒绝');
     }
   }
 

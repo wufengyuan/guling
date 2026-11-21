@@ -13,3 +13,5 @@ export type TenantDto = components['schemas']['Tenant'];
 export type SpaceMemberDto = components['schemas']['SpaceMember'];
 export type ErrorDto = components['schemas']['Error'];
 export type { components as AuthoringComponents, operations as AuthoringOperations } from './generated/authoring.ts';
+export type { components as DataGatewayComponents, operations as DataGatewayOperations, paths as DataGatewayPaths } from './generated/data-gateway.ts';
+export type { components as DataPluginRunnerComponents, paths as DataPluginRunnerPaths } from './generated/data-plugin-runner.ts';

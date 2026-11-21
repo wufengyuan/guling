@@ -43,6 +43,8 @@ export function validateRegistrations(list: unknown): ConnectorRegistration[] {
     if (!CONNECTOR_NAME.test(name) || RESERVED(name)) throw new Error(`connector name not allowed: ${name}`);
     // `p-` is the plugin namespace (spec 038 AC2): an operator-deployed connector can never take a plugin's name.
     if (name.startsWith('p-')) throw new Error(`connector name not allowed (plugin namespace p-): ${name}`);
+    // `dp-` is the data plugins' handle namespace (spec 044, `dataHandleNamespace`): never a static connector's name.
+    if (name.startsWith('dp-')) throw new Error(`connector name not allowed (data plugin namespace dp-): ${name}`);
     if (seen.has(name)) throw new Error(`duplicate connector: ${name}`);
     seen.add(name);
     const url = new URL(String(c.url));

@@ -216,6 +216,13 @@ export class HttpPersonalHosts implements PersonalHosts {
     await res.body?.cancel();
   }
 
+  /** Spec 044 AC10 (security L6): replaces the instance's exact data mount path list on its relay. */
+  async putDataMounts(hostId: string, instanceId: string, paths: readonly string[]): Promise<void> {
+    const res = await this.call(hostId, 'PUT', `/instances/${id(instanceId)}/data-mounts`, { paths });
+    if (res.status !== 204) return this.fail(res, 'data-mounts');
+    await res.body?.cancel();
+  }
+
   async supervisor(hostId: string): Promise<{ instance: string; clean: boolean }> {
     const v = await this.entry(hostId).supervisor.verify();
     return { instance: v.runnerInstance, clean: v.clean };

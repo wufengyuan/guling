@@ -179,7 +179,8 @@ module.exports = {
       severity: 'error',
       from: { path: '^apps/plugin-runner/(src|sandbox)/' },
       to: {
-        pathNot: ['^apps/plugin-runner/(src|sandbox)/', '^packages/(mcp-kit|core|crypto|contracts|gvisor)/', 'node_modules/zod/'],
+        // Spec 044 design 4.3: the data runner reads its data source credentials with its own OpenBao role (@guling/secrets).
+        pathNot: ['^apps/plugin-runner/(src|sandbox)/', '^packages/(mcp-kit|core|crypto|contracts|gvisor)/', '^packages/secrets/', 'node_modules/zod/'],
         dependencyTypesNot: ['core'],
       },
     },

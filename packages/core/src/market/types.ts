@@ -70,6 +70,12 @@ export interface IntakeReport {
   hints: Hint[];
   display: { readme: string | null; icon: { type: 'png' | 'svg'; base64: string } | null };
   files: { package: number; path: string; size: number; sha256: string }[];
+  /** Spec 044 (kernel review L4): each package's own `dsh.bundle.patch` file paths (absent: none). */
+  bundlePatches?: { package: number; path: string }[];
+  /** Spec 044: the root package's `guling-data.json` as parsed in the scan sandbox (validated by the server). */
+  dataDeclaration?: unknown;
+  /** Spec 044: why the declaration file could not be read (`too-large`, `not-json`). */
+  dataDeclarationError?: 'too-large' | 'not-json';
 }
 
 /** One vulnerability from the `vuln` sandbox (Trivy JSON, parsed by the server). */

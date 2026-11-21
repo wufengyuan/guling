@@ -34,3 +34,9 @@ related: [NFR-OPS-001]
 - ADR-0046：新增数据插件运行器 `data-plugin-host-*`（按租户固定、容器内 `runsc`、外部监督进程）与每租户的数据源网络；运行器是唯一接入数据源网络的组件。
 - ADR-0047：新增只读内部包源 `package-source`，只经运行时宿主的中继可达，不接入 kernel 网络。
 - 开发阶段只用 compose（Docker Desktop）；生产形态（Linux 用户命名空间加 Yama，或 Kubernetes 每实例一个 Pod）与按租户数据源网络的宿主出站规则是 ADR-0044 / ADR-0046 记录的前提。
+
+## 注记（规格 044，步骤 9.6 实施，2026-11-21）
+
+- `data-plugin-host-*` 改称 `data-runner-*`（插件运行容器的 `data` 类别，外部监督进程 `data-runner-*-sup`）。
+- 新增网络 `data-run-*`（控制，`internal`；运行器只在此监听，server 与 data-plane 只出站，OpenBao 为运行器另开一个 TLS 监听）与 `dsnet-*`（数据源，`internal`；只有运行器与该租户的数据源）；`DATA_ALWAYS_DENY` 由 `tools/stack` 逐个列出除 `dsnet-*` 外的全部 compose 网段。
+- isolation profile 另有可控 DNS `ds-dns`、允许清单外的诱饵 `ds-decoy`（`dsnet-t1`）与第二租户的数据源网络 `dsnet-t2` 及其合成数据源（只用于红队；没有第二个运行器）。

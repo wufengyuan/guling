@@ -24,6 +24,8 @@ export interface PersonalHostConfig {
   host?: string;
   log?: (e: Record<string, unknown>) => void;
   connMax?: number;
+  /** Spec 044 (security L3): RELAY_DP_RPM_PER_INSTANCE (default 600). */
+  dpRpm?: number;
   maxBufferedBytes?: number;
   /** `POST /host/recycle` accepted: called after the response (main exits; the launcher then exits 70). */
   onRecycle?: () => void;
@@ -137,13 +139,17 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
   };
 
   const hostClass = cfg.hostClass ?? 'personal';
+  /** Spec 044 AC10: per instance, the exact data mount paths the server handed over (replaced whole on every PUT). */
+  const dataMounts = new Map<string, string[]>();
   const ensureRelays = async (inst: Inst) => {
     if (inst.relays !== undefined) return;
     if (pinnedTenant === null) throw new LauncherError('host-pinned-elsewhere', 'not pinned');
     // Spec 043 AC2 / AC5: an authoring instance's upstreams are model, dp and pkg (its author view, `vk: author`).
     const authoring = inst.params.instanceClass === 'authoring';
     if (authoring && cfg.upstreams.pkg === undefined) throw new LauncherError('sandbox-unavailable', 'package source upstream not configured');
-    const relays = new InstanceRelays({ hostId: init.hostId, tenantId: pinnedTenant, instanceId: inst.id, upDir: join(cfg.root, inst.id, 'up'), key: stampKey, upstreams: authoring ? [...upstreams, target(PKG_UPSTREAM, cfg.upstreams.pkg!)] : upstreams, ...(authoring ? { view: { vk: 'author' as const } } : {}), log, ...(cfg.connMax === undefined ? {} : { connMax: cfg.connMax }) });
+    const relays = new InstanceRelays({ hostId: init.hostId, tenantId: pinnedTenant, instanceId: inst.id, upDir: join(cfg.root, inst.id, 'up'), key: stampKey, upstreams: authoring ? [...upstreams, target(PKG_UPSTREAM, cfg.upstreams.pkg!)] : upstreams, ...(authoring ? { view: { vk: 'author' as const } } : {}), log, ...(cfg.connMax === undefined ? {} : { connMax: cfg.connMax }),
+      // Spec 044 AC10: the exact data mount paths of a personal instance (never an authoring one) and the dp rate limit.
+      dataMountPaths: () => (authoring ? [] : (dataMounts.get(inst.id) ?? [])), ...(cfg.dpRpm === undefined ? {} : { dpRpm: cfg.dpRpm }) });
     await relays.start();
     inst.relays = relays;
   };
@@ -262,7 +268,7 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
         return r === undefined ? send(res, 204) : send(res, 200, r);
       }
       if (cfg.hostClass === 'intake' && url.pathname.startsWith('/instances')) return send(res, 409, { code: 'intake-host', message: '入库宿主不承载实例' });
-      const m = /^\/instances\/([a-z0-9][a-z0-9-]{2,62})(\/restart|\/instructions|\/prepare|\/verify|\/build|\/rebuild|\/workspace-ops|\/drop-generations|\/authoring-pack)?$/.exec(url.pathname);
+      const m = /^\/instances\/([a-z0-9][a-z0-9-]{2,62})(\/restart|\/instructions|\/prepare|\/verify|\/build|\/rebuild|\/workspace-ops|\/drop-generations|\/authoring-pack|\/data-mounts)?$/.exec(url.pathname);
       if (m === null) return send(res, 404, { code: 'not-found', message: '接口不存在' });
       const id = m[1]!;
       if (req.method === 'DELETE' && m[2] === undefined) {
@@ -352,6 +358,17 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
         } finally {
           await relays.close();
         }
+      }
+      if (req.method === 'PUT' && m[2] === '/data-mounts') {
+        if (cfg.hostClass !== 'personal' && cfg.hostClass !== 'personal-nonprod') return send(res, 404, { code: 'not-found', message: '接口不存在' });
+        if (cfg.hostClass === 'personal-nonprod') return send(res, 409, { code: 'authoring-instance', message: '创作实例没有数据挂载' });
+        const body = (await readBody(req)) as { paths?: unknown } | undefined;
+        const paths = body?.paths;
+        const re = new RegExp(`^/mcp/i/${id}/d/[a-z2-7]{16}$`);
+        if (body === undefined || Object.keys(body).join(',') !== 'paths' || !Array.isArray(paths) || paths.length > 64 || paths.some((p) => typeof p !== 'string' || !re.test(p)) || new Set(paths).size !== paths.length) return send(res, 400, { code: 'launch-invalid', message: '请求无效' });
+        if (!instances.has(id)) return send(res, 404, { code: 'not-found', message: '实例不存在' });
+        dataMounts.set(id, [...(paths as string[])]);
+        return send(res, 204);
       }
       if (req.method === 'POST' && m[2] === '/drop-generations') {
         const body = (await readBody(req)) as Record<string, unknown> | undefined;

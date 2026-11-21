@@ -13,6 +13,7 @@
     "@guling/crypto": "workspace:*",
     "@guling/gvisor": "workspace:*",
     "@guling/mcp-kit": "workspace:*",
+    "@guling/secrets": "workspace:*",
     "zod": "4.1.12"
   }
 }

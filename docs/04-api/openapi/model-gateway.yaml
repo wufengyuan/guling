@@ -25,6 +25,10 @@ info:
     一律 401 `invalid_credential` 并告警。创作实例的 `domainOnly` 由 `auth_model_instance` 返回的**数据库实例类别**推出（`authoring` 恒为真，不取实例行的
     `domain_only` 或任何请求头）：全部请求改投域内后端，响应头 `X-Guling-Rerouted: domain-only`；目录中没有可用的域内后端时 503 `domain-backend-unavailable`，
     从不改投域外。每实例并发 ≤ `NONPROD_INFLIGHT_PER_INSTANCE`，超出 429 `instance-busy`。
+    模型请求审计（规格 044，NFR-SEC-009）：个人监听与创作监听上的每个 `POST /v1/chat/completions` 在出域判定之后、转发之前同步写审计 `model.requested`
+    （实例、成员、空间、用途（实例级不可得，恒为 null）、实例类别、内核版本、组合杂凑、`domainOnly`、虚拟模型、路由、`requestSha256`（转发给后端的请求体的 SHA-256：
+    同一次序列化的字符串既计算杂凑又被转发）、出域判定发现的规则类别与位置 ≤ 32 条，不含请求内容与命中文本，`origin` 按实例类别为 `personal-instance` 或
+    `authoring-instance`）；写入失败即 503 `audit_unavailable`，请求不转发。共享实例的监听不变。
 servers:
   - url: http://172.30.20.40:8090
     description: kernel 监听器（空间实例）

@@ -15,8 +15,8 @@ export interface UpstreamRule {
   socket: string;
   credential: CredentialHeader;
   limits: ParseLimits;
-  /** Exact (method, path) pairs; compared with full equality, never a pattern. */
-  allow(instanceId: string): readonly (readonly [string, string])[];
+  /** Exact (method, path) pairs; compared with full equality, never a pattern. `extra`: further exact paths (dp only). */
+  allow(instanceId: string, extra?: readonly string[]): readonly (readonly [string, string])[];
   /** `pkg` only: fixed whole-match registry patterns instead of `allow` (spec 040 AC4). */
   match?(method: string, target: string): PkgTarget | undefined;
 }
@@ -34,7 +34,8 @@ export const DP_UPSTREAM: UpstreamRule = {
   socket: 'dp.sock',
   credential: 'x-guling-session',
   limits: DP_LIMITS,
-  allow: (id) => ['POST', 'GET', 'DELETE'].map((m) => [m, `/mcp/i/${id}`] as const),
+  // Spec 044 AC10 (security L6): plus the instance's exact data mount paths handed over by the server.
+  allow: (id, extra = []) => [`/mcp/i/${id}`, ...extra.filter((p) => p.startsWith(`/mcp/i/${id}/d/`) && /^\/mcp\/i\/[a-z0-9][a-z0-9-]{2,62}\/d\/[a-z2-7]{16}$/.test(p))].flatMap((path) => ['POST', 'GET', 'DELETE'].map((m) => [m, path] as const)),
 };
 
 /** Only mounted in profile preparation sandboxes; the stamp carries the preparation's view (`vw`, `gen`). */

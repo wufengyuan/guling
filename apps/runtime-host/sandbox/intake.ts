@@ -6,7 +6,7 @@
 // (`GULING_CORE_DIR`, default /opt/guling/core); this script never imports the host's code.
 import { createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
 const CORE = process.env.GULING_CORE_DIR ?? '/opt/guling/core';
@@ -270,7 +270,10 @@ const CHILD = /(?:require\s*\(\s*|from\s+|import\s*\(\s*)['"](?:node:)?child_pro
 const VM = /(?:require\s*\(\s*|from\s+|import\s*\(\s*)['"](?:node:)?vm['"]/;
 const KERNEL = /['"]@deepseek-ai\//;
 const TEXTISH = /\.(?:js|mjs|cjs|jsx|ts|mts|cts|tsx|json|ya?ml|md|txt|sh|py)$/i;
-const MRN = /(?:病历号|住院号|MRN)[:：\s-]*[A-Za-z0-9]{5,}/gi;
+// The Latin keyword needs a boundary on both sides (base64 such as package integrity values must not match by chance).
+const MRN = /(?:病历号|住院号|(?<![A-Za-z0-9+/])MRN(?![A-Za-z]))[:：\s-]*[A-Za-z0-9]{5,}/gi;
+/** Validated integrity values (`sha512-<base64>`) are masked before archive.json is scanned: they are hashes, not text. */
+const INTEGRITY = /sha512-[A-Za-z0-9+/]{86}==/g;
 
 async function main(): Promise<void> {
   const classify = (await import(join(CORE, 'dsh-plugins/classify.ts'))) as ClassifyModule;
@@ -291,6 +294,8 @@ async function main(): Promise<void> {
   const findings: { package: number; location: 'content' | 'path' | 'string'; path: string; rule: string; count: number }[] = [];
   const redacted = new Map<string, string>();
   const hints: { kind: string; package: number; path?: string; detail?: string }[] = [];
+  /** Spec 044 (kernel review L4): each package's own `dsh.bundle.patch` file(s), never shown as a review hint. */
+  const bundlePatches: { package: number; path: string }[] = [];
   const files: { package: number; path: string; size: number; sha256: string }[] = [];
 
   /** Rule names and counts in one text (never the text): built-in egress rules, the record-number keyword, registered formats. */
@@ -460,7 +465,7 @@ async function main(): Promise<void> {
   // The outer layout's own paths (package file names) and archive.json's strings belong to their package / the root.
   for (const [i, p] of pkgs.entries()) outPath(i, `packages/${p.file}`);
   // Security review M1: the whole archive.json text (lock file included) is scanned and belongs to the root package.
-  for (const h of scan(bytes.subarray(doc.offset, doc.offset + doc.size).toString('utf8'))) findings.push({ package: attribution, location: 'string', path: 'archive.json', rule: h.rule, count: h.count });
+  for (const h of scan(bytes.subarray(doc.offset, doc.offset + doc.size).toString('utf8').replace(INTEGRITY, 'sha512-<integrity>'))) findings.push({ package: attribution, location: 'string', path: 'archive.json', rule: h.rule, count: h.count });
 
   // ── Content, paths, hints, files ─────────────────────────────────────────────────────────────────────────────
   for (const [i, p] of pkgs.entries()) {
@@ -485,6 +490,19 @@ async function main(): Promise<void> {
     const dsh = p.pj.dsh;
     if (isObj(dsh) && dsh.client !== undefined) hints.push({ kind: 'dsh-client', package: i });
     if (isObj(dsh) && dsh.bundle !== undefined && p.content.some((f) => f.path.startsWith('commands/'))) hints.push({ kind: 'dsh-commands', package: i });
+    // Spec 044 (kernel review L4): the package's own `dsh.bundle.patch` file(s), so a data plugin's kernel-import exemption
+    // covers only the root's (never another YAML file). Only paths of files present in the package.
+    if (isObj(dsh) && isObj(dsh.bundle)) {
+      const raw = dsh.bundle.patch;
+      const patches = typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
+      const seen = new Set<string>();
+      for (const entry of patches.slice(0, 16)) {
+        const norm = posix.normalize(entry.replace(/^(?:\.\/)+/, ''));
+        if (norm.startsWith('/') || norm === '..' || norm.startsWith('../') || seen.has(norm) || !p.content.some((f) => f.path === norm)) continue;
+        seen.add(norm);
+        bundlePatches.push({ package: i, path: outPath(i, norm) });
+      }
+    }
     if (classify.hasInstallScript(p.pj as Record<string, unknown>, p.content)) hints.push({ kind: 'build-script', package: i });
   }
   if (findings.length > FINDINGS_MAX) {
@@ -531,6 +549,24 @@ async function main(): Promise<void> {
     }
   }
   if (readme === '<redacted>') readme = null;
+  // Spec 044 AC1: the data declaration is read here only (root package, a regular file ≤ 64 KiB, JSON without prototype
+  // keys) and handed over as a report field; the server re-validates it strictly (parseDataDeclaration).
+  let dataDeclaration: Json | undefined;
+  let dataDeclarationError: string | undefined;
+  const decl = rootPkg?.content.find((f) => f.path === 'guling-data.json');
+  if (decl !== undefined) {
+    if (decl.data.length > 65_536) dataDeclarationError = 'too-large';
+    else {
+      try {
+        dataDeclaration = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decl.data), (k, v: Json) => {
+          if (k === '__proto__' || k === 'constructor' || k === 'prototype') throw new Error('prototype key');
+          return v;
+        }) as Json;
+      } catch {
+        dataDeclarationError = 'not-json';
+      }
+    }
+  }
 
   // ── Report (every outgoing string scanned) ───────────────────────────────────────────────────────────────────
   const packagesOut = pkgs.map((p, i) => {
@@ -596,6 +632,9 @@ async function main(): Promise<void> {
     hints: hints.slice(0, 5000),
     display: { readme, icon },
     files,
+    ...(bundlePatches.length > 0 ? { bundlePatches } : {}),
+    ...(dataDeclaration !== undefined ? { dataDeclaration } : {}),
+    ...(dataDeclarationError !== undefined ? { dataDeclarationError } : {}),
   });
 }
 

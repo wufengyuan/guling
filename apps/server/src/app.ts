@@ -15,6 +15,7 @@ import { presetHandlers } from './handlers/presets.ts';
 import { pluginHandlers } from './handlers/plugins.ts';
 import { marketHandlers } from './handlers/market.ts';
 import { authoringHandlers } from './handlers/authoring.ts';
+import { dataPluginHandlers } from './handlers/data-plugins.ts';
 import { sessionHandlers } from './handlers/sessions.ts';
 import { registerOpenApi } from './openapi-routes.ts';
 
@@ -131,6 +132,8 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
   );
   // Spec 043: the authoring routes (their own document, same authentication and error conventions).
   registerOpenApi(app, loadOpenApi('authoring'), authoringHandlers(deps), authenticate);
+  // Spec 044: data plugins and the data gateway (their own document, same authentication and error conventions).
+  registerOpenApi(app, loadOpenApi('data-gateway'), dataPluginHandlers(deps), authenticate);
   app.get('/healthz', async () => ({ ok: true }));
   return app;
 }

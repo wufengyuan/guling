@@ -16,7 +16,7 @@ import { localDbConfig } from '@guling/db/local';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { buildApp } from '../src/app.ts';
 import { bootstrap } from '../src/bootstrap.ts';
-import { composeServices, databaseAuditSink } from '../src/composition.ts';
+import { composeServices, databaseAuditSink, type DataRuntime } from '../src/composition.ts';
 import type { ServerDeps } from '../src/context.ts';
 import type { AuthoringLimits } from '../src/config.ts';
 import { busRuntime, testKeys } from './tool-bus-stack.ts';
@@ -67,6 +67,8 @@ export class StandInIntake implements IntakeHost {
   readonly vulns = new Map<string, { VulnerabilityID: string; Severity: string }[]>();
   readonly incompatible = new Set<string>();
   readonly scanOverride = new Map<string, (report: Record<string, unknown>) => unknown>();
+  /** Spec 044: extra rows of a root's verify output carrying the fake kernel's `mcp` attribute (MCP definitions). */
+  readonly mcpRows = new Map<string, { id: string; bundle?: string; serverName: string | null; transport: string }[]>();
   failNext: string | undefined;
   hostList = [{ hostId: 'intake-test-1', kernelVersion: KERNEL }];
   private readonly jobs = new Map<string, Buffer>();
@@ -105,7 +107,8 @@ export class StandInIntake implements IntakeHost {
     const name = add.slice(0, add.lastIndexOf('@'));
     this.calls.push(`reference ${name}`);
     if (this.incompatible.has(name)) return { code: 1, tail: `fake-engine-incompatible ADD-TAIL-${name}`, verify: [] };
-    return { code: 0, tail: '', verify: r.verify.map((v) => ({ policy: v.policy, code: 0, stdout: JSON.stringify([...fakeBaseRows(v.policy as never), { id: `fx-${name.split('/').pop()}`, bundle: name, enabled: true }]) })) };
+    const mcp = (this.mcpRows.get(name) ?? []).map((m) => ({ id: m.id, bundle: m.bundle ?? name, enabled: true, mcp: { serverName: m.serverName, transport: m.transport } }));
+    return { code: 0, tail: '', verify: r.verify.map((v) => ({ policy: v.policy, code: 0, stdout: JSON.stringify([...fakeBaseRows(v.policy as never), { id: `fx-${name.split('/').pop()}`, bundle: name, enabled: true }, ...mcp]) })) };
   }
   async readFile(_hostId: string, r: { job: string; archive: Buffer; package: { name: string; version: string }; path: string }) {
     this.calls.push(`read-file ${r.path}`);
@@ -183,7 +186,7 @@ async function resumeStackServer(): Promise<void> {
   }
 }
 
-export async function marketStack(label: string, o: { gatewayFormats?: boolean; authoring?: boolean; authoringLimits?: Partial<AuthoringLimits> } = {}): Promise<MarketStack> {
+export async function marketStack(label: string, o: { gatewayFormats?: boolean; authoring?: boolean; authoringLimits?: Partial<AuthoringLimits>; data?: (clock: { now(): Date }) => DataRuntime } = {}): Promise<MarketStack> {
   const paused = pauseStackServer();
   try {
     return await buildMarketStack(label, o, paused);
@@ -194,7 +197,7 @@ export async function marketStack(label: string, o: { gatewayFormats?: boolean; 
   }
 }
 
-async function buildMarketStack(label: string, o: { gatewayFormats?: boolean; authoring?: boolean; authoringLimits?: Partial<AuthoringLimits> }, paused: boolean): Promise<MarketStack> {
+async function buildMarketStack(label: string, o: { gatewayFormats?: boolean; authoring?: boolean; authoringLimits?: Partial<AuthoringLimits>; data?: (clock: { now(): Date }) => DataRuntime }, paused: boolean): Promise<MarketStack> {
   const suffix = randomUUID().slice(0, 8);
   const tenantCode = `${label}-${suffix}`;
   const sim: SimModelServer = await startSimModel();
@@ -228,6 +231,7 @@ async function buildMarketStack(label: string, o: { gatewayFormats?: boolean; au
         intakeHosts: [], identifierFormats: FORMATS, pathHmacKey: randomBytes(32), intake, clock, intakeConcurrency: 2, revokeSweepS: 5, recycleConfirmMs: 1500,
         ...(o.gatewayFormats === true ? { gatewayFormatsSha256: async () => formatsDigest.value } : {}),
       },
+      ...(o.data === undefined ? {} : { data: o.data(clock) }),
     },
     (e) => {
       if (process.env.DEBUG_MARKET === '1' && (e.level === 'alert' || e.level === 'warn' || e.level === 'error' || String(e.event).includes('fail'))) console.log(JSON.stringify(e).slice(0, 600));

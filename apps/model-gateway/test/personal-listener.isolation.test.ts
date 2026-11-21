@@ -34,6 +34,9 @@ const keys: Record<string, StampKey> = {};
 let local: Server;
 let cloud: Server;
 const hits = { local: 0, cloud: 0 };
+/** Spec 044 T010: the last body each backend received (the audited hash must be of exactly these bytes). */
+const lastBody: Record<string, Buffer> = {};
+let noAuditUrl = '';
 const listeners: Listening[] = [];
 let personalUrl = '';
 let replicaUrl = '';
@@ -44,7 +47,9 @@ let brokenUrl = '';
 
 const backend = (which: 'local' | 'cloud') => createServer((req, res) => {
   hits[which]++;
-  req.resume();
+  const chunks: Buffer[] = [];
+  req.on('data', (c: Buffer) => chunks.push(c));
+  req.on('end', () => (lastBody[which] = Buffer.concat(chunks)));
   req.on('end', () => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { content: which } }], usage: { prompt_tokens: 1, completion_tokens: 1 } })));
 });
 const urlOf = (s: Server) => `http://127.0.0.1:${(s.address() as AddressInfo).port}/v1`;
@@ -109,7 +114,11 @@ beforeAll(async () => {
   const space = await listenGateway(svc, backends, 0, '127.0.0.1', () => undefined, { guard: new ListenerGuard('production', classes) });
   const gated = await listenPersonal(svc, backends, { ...common, host: '127.0.0.1', nonces: shared, turns: new PgTurnWindow(db, 30, 0) });
   const broken = await listenPersonal(svc, backends, { ...common, host: '127.0.0.1', nonces: shared, turns: { open: async () => { throw new Error('database down'); } } });
-  listeners.push(p1, p2, down, space, gated, broken);
+  // Spec 044 T010: a service whose audit sink fails (model.requested cannot be written).
+  const failing = new ModelGatewayService({ tokenKeys: KEY.keyFor, instances: new PgModelInstanceAuth(db), routes: new PgModelRouteSource(db), usage: new PgUsageSink(db), audit: { record: async (e) => { if (e.type === 'model.requested') throw new Error('audit down (test)'); } }, formats: compileFormats([]), backends: new Map([['sim', { egress: false }], ['openai-compatible', { egress: true }]]), defaultLocal: { backend: 'sim', model: 'sim-orchestrator' } });
+  const noAudit = await listenPersonal(failing, backends, { ...common, host: '127.0.0.1', nonces: shared });
+  noAuditUrl = noAudit.url;
+  listeners.push(p1, p2, down, space, gated, broken, noAudit);
   gatedUrl = gated.url;
   brokenUrl = broken.url;
   personalUrl = p1.url;
@@ -295,5 +304,38 @@ describe('NFR-SEC-008 模型请求的回合门控（规格 040 AC14，真实数�
     t += 61_000;
     await a.record('t', 'i-1');
     expect(rows.at(-1)).toEqual({ instanceId: 'i-1', suppressed: 0 });
+  });
+});
+
+const requested = async (instanceId: string) => (await owner.withOwner((tx) => tx.query<{ payload: string; actor: string }>("select payload, actor from audit_events where tenant_id = $1 and type = 'model.requested' and target = $2 order by seq", [T.a, instanceId]))).rows.map((r) => ({ actor: r.actor, ...(JSON.parse(r.payload).after as Record<string, unknown>) }) as Record<string, unknown>);
+
+describe('NFR-SEC-009 个人与创作实例的模型请求审计（规格 044 T010，真实数据库）', () => {
+
+  it('NFR-SEC-009 个人监听的每个模型请求在转发前写 model.requested，字段齐全且不含请求内容', async () => {
+    const before = (await requested(inst.pa)).length;
+    const r = await send({ instance: inst.pa });
+    expect(r.status).toBe(200);
+    const rows = await requested(inst.pa);
+    expect(rows).toHaveLength(before + 1);
+    const row = rows.at(-1)!;
+    expect(row).toMatchObject({ actor: T.member, instanceId: inst.pa, memberId: T.member, spaceId: T.space, purpose: null, instanceClass: 'personal', kernelVersion: 'v', domainOnly: false, model: 'guling-default', origin: 'personal-instance', findings: [] });
+    expect(row.compositionHash).toBe(createHash('sha256').update(inst.pa).digest('hex'));
+    // The hash is of exactly the bytes the backend received.
+    expect(row.requestSha256).toBe(createHash('sha256').update(lastBody.local!).digest('hex'));
+    expect(JSON.stringify(row)).not.toContain('"hi"');
+  });
+
+  it('NFR-SEC-009 审计写入失败时模型请求被拒绝（503），请求不转发', async () => {
+    const before = hits.local;
+    const r = await send({ base: noAuditUrl, instance: inst.pa });
+    expect([r.status, code(r)]).toEqual([503, 'audit_unavailable']);
+    expect(hits.local).toBe(before);
+  });
+
+  it('NFR-SEC-009 共享实例的模型请求不写 model.requested', async () => {
+    const body = JSON.stringify({ model: 'guling-default', messages: [{ role: 'user', content: 'hi' }] });
+    const r = (await fetch(`${spaceUrl}/v1/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${mintTestToken(KEY, inst.sp, ['cloud'])}`, 'content-type': 'application/json' }, body })).status;
+    expect(r).toBe(200);
+    expect(await requested(inst.sp)).toEqual([]);
   });
 });

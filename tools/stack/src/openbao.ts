@@ -7,7 +7,7 @@
 // in memory and written to 0600 files; nothing here prints a secret value.
 import { createHash, createPublicKey, randomBytes, X509Certificate } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { controlKeyFile, PLUGIN_RUNNER_IDS, SUPERVISED_IDS, supervisorKeyFile } from './plugin-runner-keys.ts';
+import { controlKeyFile, DATA_RUNNER_IDS, PLUGIN_RUNNER_IDS, SUPERVISED_IDS, supervisorKeyFile } from './plugin-runner-keys.ts';
 import { join } from 'node:path';
 import { scramVerifier } from '@guling/db';
 import { legacyAuditPublicKeys, SERVICES } from './env.ts';
@@ -31,6 +31,8 @@ export interface Runner {
 }
 
 export const BAO_IP = '172.30.10.73';
+/** Spec 044: OpenBao also listens on the data runner's control network (the runner reaches nothing else). */
+export const BAO_IPS = [BAO_IP, '172.30.140.73'];
 const BAO_SH = 'umask 077; d=$(mktemp -d /tmp/bao.XXXXXX); IFS= read -r t; printf %s "$t" > "$d/.vault-token"; HOME=$d BAO_ADDR=http://127.0.0.1:8201 bao "$@"; rc=$?; rm -rf "$d"; exit $rc';
 export const DB_ROLES = { 'guling-app': 'guling_app', 'guling-dataplane': 'guling_dataplane', 'guling-gateway': 'guling_gateway', 'guling-archiver': 'guling_archiver' } as const;
 /** AppRole per service: address on the app network (secret_id and token bound to it, /32). */
@@ -183,7 +185,17 @@ export function certExpiresSoon(pem: string | undefined, now = Date.now()): bool
   return new Date(new X509Certificate(pem).validTo).getTime() - now < RENEW_BEFORE_MS;
 }
 
-/** OpenBao's own PKI: root (ECDSA P-256, 10 years) and the server certificate (IP SAN 172.30.10.73 only, 90 days). */
+/** Whether the first certificate of a PEM bundle names every address (a missing one reissues). */
+export function certHasIps(pem: string, ips: readonly string[]): boolean {
+  try {
+    const san = new X509Certificate(pem).subjectAltName ?? '';
+    return ips.every((ip) => san.split(',').map((x) => x.trim()).includes(`IP Address:${ip}`));
+  } catch {
+    return false;
+  }
+}
+
+/** OpenBao's own PKI: root (ECDSA P-256, 10 years) and the server certificate (IP SANs on app and data-run-t1, 90 days). */
 function ensureServerCert(r: Runner, bao: Bao, p: Paths, log: (s: string) => void): { reissued: boolean } {
   ensureMount(bao, 'pki', 'pki', ['-max-lease-ttl=87600h']);
   const ca = bao.run(['read', '-field=certificate', 'pki/cert/ca']);
@@ -194,15 +206,15 @@ function ensureServerCert(r: Runner, bao: Bao, p: Paths, log: (s: string) => voi
   chmodSync(join(p.secrets, 'openbao_ca'), 0o600);
   // The files are 0600, owned by openbao (root in the container has no DAC_OVERRIDE): read as openbao.
   const current = r.exec('openbao', ['cat', '/openbao/file/tls/server.pem'], { user: 'openbao' });
-  if (!certExpiresSoon(current.code === 0 ? current.stdout : undefined)) return { reissued: false };
-  const issued = bao.write<{ data: { certificate: string; private_key: string; issuing_ca: string } }>('pki/issue/openbao-server', { ip_sans: BAO_IP, ttl: '2160h' }).data;
+  if (!certExpiresSoon(current.code === 0 ? current.stdout : undefined) && certHasIps(current.stdout, BAO_IPS)) return { reissued: false };
+  const issued = bao.write<{ data: { certificate: string; private_key: string; issuing_ca: string } }>('pki/issue/openbao-server', { ip_sans: BAO_IPS.join(','), ttl: '2160h' }).data;
   const put = (file: string, content: string) => {
     const res = r.exec('openbao', ['sh', '-c', `umask 077; mkdir -p /openbao/file/tls && cat > /openbao/file/tls/${file}`], { input: content, user: 'openbao' });
     if (res.code !== 0) throw new BaoError(`writing ${file} into the OpenBao volume failed`);
   };
   put('server-key.pem', `${issued.private_key}\n`);
   put('server.pem', `${issued.certificate}\n${issued.issuing_ca}\n`);
-  log('已签发 OpenBao 服务端证书（IP SAN 172.30.10.73，90 天）');
+  log(`已签发 OpenBao 服务端证书（IP SAN ${BAO_IPS.join('、')}，90 天）`);
   return { reissued: true };
 }
 
@@ -299,6 +311,8 @@ function pluginKeySeeds(dir: string): { mount: 'platform'; path: string; fields:
     ...PLUGIN_RUNNER_IDS.map((id) => ({ mount: 'platform' as const, path: `server/plugin-runner/${id}`, fields: read(controlKeyFile(id)) })),
     ...SUPERVISED_IDS.map((id) => ({ mount: 'platform' as const, path: `server/plugin-supervisor/${id}`, fields: read(supervisorKeyFile(id)) })),
     ...PLUGIN_RUNNER_IDS.map((id) => ({ mount: 'platform' as const, path: `data-plane/plugin-supervisor/${id}`, fields: read(supervisorKeyFile(id)) })),
+    // Spec 044: each data runner's control key (server only; the data plane uses one-time call tokens).
+    ...DATA_RUNNER_IDS.map((id) => ({ mount: 'platform' as const, path: `server/data-runner/${id}`, fields: read(controlKeyFile(id)) })),
   ];
 }
 

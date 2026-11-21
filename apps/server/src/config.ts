@@ -2,7 +2,7 @@
 import { createPublicKey, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
-import { compileFormats, DEFAULT_APPROVAL_TIMEOUTS, type ApprovalKind } from '@guling/core';
+import { compileFormats, dataPlugins, DEFAULT_APPROVAL_TIMEOUTS, type ApprovalKind } from '@guling/core';
 import { CheckpointKeyring } from '@guling/crypto';
 
 /** One tenant's IdP (spec 016 AC8). The client secret is read from its file at startup. */
@@ -59,6 +59,93 @@ export interface ServerConfig {
   personal?: PersonalHostsConfig;
   /** Spec 041: the plugin market (always configured; intake hosts optional). */
   market: MarketConfig;
+  /** Spec 044: data plugin runners (absent = no runner). */
+  data?: DataConfig;
+}
+
+export interface DataConfig {
+  runners: dataPlugins.DataRunnerRef[];
+  keys: Record<string, string>;
+  supervisors: { runnerId: string; url: string; key: string }[];
+  tls: { ca: string; cert: string; key: string };
+  deploymentDenied: string[];
+  devCarveout: boolean;
+  refreshMinutes: number;
+  drainMinutes: number;
+}
+
+/** Ids in DATA_RUNNERS (main reads their keys before validation); malformed input yields []. */
+export function dataRunnerIds(env: Record<string, string | undefined>): string[] {
+  try {
+    return dataPlugins.parseDataRunners(env.DATA_RUNNERS).map((r) => r.runnerId);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Spec 044 design 6: DATA_RUNNERS (`<runnerId>:<tenantId>@https://…`), control keys only from OpenBao
+ * (`platform/server/data-runner/<id>`; one in the environment refuses to start), supervisors, the runners' mTLS files,
+ * DATA_ALWAYS_DENY listed item by item, GULING_DEPLOYMENT and the development carve-out marker (security M6).
+ */
+export function dataConfigOf(env: Record<string, string | undefined>, secrets: ServerSecrets, readFile: Reader): DataConfig | undefined | string {
+  if (Object.keys(env).some((k) => /^DATA_RUNNER.*_(CONTROL_)?KEY$/.test(k) && k !== 'DATA_RUNNER_KEY_FILE' || k.startsWith('DATA_RUNNER_CONTROL'))) return 'data runner control keys are only read from OpenBao (platform/server/data-runner/<id>)';
+  const marker = env.GULING_DEV_DATA_CARVEOUT;
+  if (marker !== undefined && marker !== '' && env.GULING_DEPLOYMENT !== 'compose-dev') return 'GULING_DEV_DATA_CARVEOUT is only allowed with GULING_DEPLOYMENT=compose-dev';
+  if ((env.DATA_RUNNERS ?? '').trim() === '') return undefined;
+  let gate: { devCarveout: boolean };
+  let runners: dataPlugins.DataRunnerRef[];
+  let deploymentDenied: string[];
+  try {
+    gate = dataPlugins.deploymentGate(env);
+  } catch (error) {
+    return (error as Error).message;
+  }
+  try {
+    runners = dataPlugins.parseDataRunners(env.DATA_RUNNERS);
+  } catch (error) {
+    return (error as Error).message;
+  }
+  try {
+    deploymentDenied = dataPlugins.parseDeniedList(env.DATA_ALWAYS_DENY);
+  } catch {
+    return 'DATA_ALWAYS_DENY must list CIDRs or addresses, comma-separated';
+  }
+  // Security review L4: the deployment ranges are required outside compose-dev and whenever the carve-out is set.
+  if (deploymentDenied.length === 0 && (env.GULING_DEPLOYMENT !== 'compose-dev' || gate.devCarveout)) return 'DATA_ALWAYS_DENY must list the deployment service ranges (required outside compose-dev and with GULING_DEV_DATA_CARVEOUT)';
+  const sups = list(env.DATA_RUNNER_SUPERVISORS).map((e) => /^([a-z0-9][a-z0-9-]{1,62})@(https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?)\/?$/.exec(e));
+  const supervisors: DataConfig['supervisors'] = [];
+  const keys: Record<string, string> = {};
+  for (const r of runners) {
+    const m = sups.find((x) => x?.[1] === r.runnerId);
+    if (m === undefined || m === null) return `DATA_RUNNER_SUPERVISORS needs <runnerId>@<url> for ${r.runnerId}`;
+    const key = secrets.dataRunnerKeys?.[r.runnerId] ?? '';
+    if (key.length < 16) return `the control key of data runner ${r.runnerId} (OpenBao platform/server/data-runner/${r.runnerId}) is missing or shorter than 16 characters`;
+    const sk = secrets.dataSupervisorKeys?.[r.runnerId] ?? '';
+    if (sk.length < 16 || sk === key) return `the key of supervisor ${r.runnerId} (OpenBao platform/server/plugin-supervisor/${r.runnerId}) is missing, shorter than 16 characters or equal to the control key`;
+    keys[r.runnerId] = key;
+    supervisors.push({ runnerId: r.runnerId, url: m[2]!, key: sk });
+  }
+  if (sups.some((x) => x === null) || sups.length !== runners.length) return 'DATA_RUNNER_SUPERVISORS must name each data runner exactly once (<runnerId>@<url>)';
+  const tls: Record<string, string> = {};
+  for (const [k, name] of [['ca', 'DATA_RUNNER_CA_FILE'], ['cert', 'DATA_RUNNER_CERT_FILE'], ['key', 'DATA_RUNNER_KEY_FILE']] as const) {
+    const f = env[name];
+    if (f === undefined || f === '') return `${name} is required with DATA_RUNNERS`;
+    try {
+      tls[k] = readFile(f);
+    } catch {
+      return `${name} is not readable`;
+    }
+  }
+  const minutes = { refreshMinutes: 10, drainMinutes: 30 };
+  for (const [key, name, min, max] of [['refreshMinutes', 'DATA_SOURCE_REFRESH_MINUTES', 1, 1440], ['drainMinutes', 'DATA_SANDBOX_DRAIN_MINUTES', 1, 240]] as const) {
+    const raw = env[name];
+    if (raw === undefined || raw === '') continue;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < min || n > max) return `${name} must be an integer between ${min} and ${max}`;
+    minutes[key] = n;
+  }
+  return { runners, keys, supervisors, tls: tls as DataConfig['tls'], deploymentDenied, devCarveout: gate.devCarveout, ...minutes };
 }
 
 export interface PersonalHostsConfig {
@@ -249,6 +336,9 @@ export interface ServerSecrets {
   oidcSubjectKey?: string;
   /** clientSecretRef → value, read by main before validation. */
   oidcClientSecrets?: Map<string, string>;
+  /** Spec 044: `platform/server/data-runner/<id>` and `platform/server/plugin-supervisor/<id>` per data runner. */
+  dataRunnerKeys?: Record<string, string>;
+  dataSupervisorKeys?: Record<string, string>;
 }
 
 /** Spec 016 AC8: every refusal stops the server; discovery itself is deferred to first use. */
@@ -723,6 +813,8 @@ export function validateConfig(
   if (typeof personal === 'string') return refuse(personal);
   const market = marketConfigOf(env, secrets, readFile);
   if (typeof market === 'string') return refuse(market);
+  const data = dataConfigOf(env, secrets, readFile);
+  if (typeof data === 'string') return refuse(data);
   const timing = { launchTimeoutMs: 60_000, nonprodCrashCooldownMinutes: 5 };
   for (const [key, name, min, max] of [
     ['launchTimeoutMs', 'RUNTIME_LAUNCH_TIMEOUT_MS', 5_000, 300_000],
@@ -756,6 +848,7 @@ export function validateConfig(
       ...(nonprod === undefined ? {} : { nonprod }),
       ...(plugins === undefined ? {} : { plugins }),
       ...(personal === undefined ? {} : { personal }),
+      ...(data === undefined ? {} : { data }),
       market,
     },
   };

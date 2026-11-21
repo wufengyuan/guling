@@ -13,10 +13,10 @@ describe('plugin runner keys (spec 038 T010)', () => {
   it('NFR-SEC-001 密钥目录权限不符即拒绝', () => {
     const composeDir = join(scratch, 'a');
     const keys = ensurePluginRunnerKeys(composeDir);
-    expect(Object.keys(keys.control)).toEqual([...PLUGIN_RUNNER_IDS]);
+    expect(Object.keys(keys.control)).toEqual([...PLUGIN_RUNNER_IDS, 'data-runner-t1']);
     expect(Object.keys(keys.supervisor)).toEqual([...SUPERVISED_IDS]);
     // All keys differ; a second run keeps them.
-    expect(new Set([...Object.values(keys.control), ...Object.values(keys.supervisor)]).size).toBe(PLUGIN_RUNNER_IDS.length + SUPERVISED_IDS.length);
+    expect(new Set([...Object.values(keys.control), ...Object.values(keys.supervisor)]).size).toBe(PLUGIN_RUNNER_IDS.length + 1 + SUPERVISED_IDS.length);
     expect(ensurePluginRunnerKeys(composeDir)).toEqual(keys);
     const dir = keyDirOf(composeDir);
     chmodSync(dir, 0o755);

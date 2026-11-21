@@ -13,7 +13,7 @@
 | description      | text                     | ''::text       | false    |                                                     |                                                                         | L1 加密:否 说明（写入前经敏感数据检测）                                                                                      |
 | categories       | text[]                   | '{}'::text[]   | false    |                                                     |                                                                         | L1 加密:否 分类（≤ 8）                                                                                             |
 | labels           | text[]                   | '{}'::text[]   | false    |                                                     |                                                                         | L1 加密:否 标签（≤ 16）                                                                                            |
-| kind             | text                     | 'dsh'::text    | false    |                                                     |                                                                         | L1 加密:否 条目类别（9.3 只有 dsh；data 随 9.6）                                                                         |
+| kind             | text                     | 'dsh'::text    | false    |                                                     |                                                                         | L1 加密:否 条目类别：dsh / data（数据插件，规格 044）；创建后不可修改                                                                |
 | created_by       | uuid                     |                | false    |                                                     | [public.members](public.members.md)                                     | L1 加密:否 建立者                                                                                                 |
 | created_at       | timestamp with time zone | now()          | false    |                                                     |                                                                         | L1 加密:否 建立时间                                                                                                |
 | status           | text                     | 'active'::text | false    |                                                     |                                                                         | L1 加密:否 active / retired                                                                                    |
@@ -25,7 +25,7 @@
 | ----------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------ |
 | market_entries_categories_check           | CHECK       | CHECK ((cardinality(categories) <= 8))                                                                                   |
 | market_entries_description_check          | CHECK       | CHECK ((char_length(description) <= 300))                                                                                |
-| market_entries_kind_check                 | CHECK       | CHECK ((kind = 'dsh'::text))                                                                                             |
+| market_entries_kind_check                 | CHECK       | CHECK ((kind = ANY (ARRAY['dsh'::text, 'data'::text])))                                                                  |
 | market_entries_labels_check               | CHECK       | CHECK ((cardinality(labels) <= 16))                                                                                      |
 | market_entries_package_name_check         | CHECK       | CHECK (((package_name ~ '^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$'::text) AND (length(package_name) <= 214))) |
 | market_entries_status_check               | CHECK       | CHECK ((status = ANY (ARRAY['active'::text, 'retired'::text])))                                                          |
@@ -50,6 +50,7 @@
 | Name                        | Definition                                                                                                                                              |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | market_entries_author_guard | CREATE TRIGGER market_entries_author_guard BEFORE INSERT OR UPDATE ON public.market_entries FOR EACH ROW EXECUTE FUNCTION market_entries_author_guard() |
+| market_entry_kind_immutable | CREATE TRIGGER market_entry_kind_immutable BEFORE UPDATE OF kind ON public.market_entries FOR EACH ROW EXECUTE FUNCTION market_entry_kind_immutable()   |
 
 ## Relations
 

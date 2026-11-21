@@ -154,8 +154,9 @@ export class MarketService {
     const list = (v: unknown, max: number) => v === undefined || (Array.isArray(v) && v.length <= max && v.every((x) => str(x, 1, 40)) && new Set(v).size === v.length);
     if (!str(o.packageName, 1, 214) || !NPM.test(o.packageName as string) || !str(o.title, 1, 60) || !str(o.description ?? '', 0, 300) || !list(o.categories, 8) || !list(o.labels, 16)) throw bad();
     if (o.authorLabel !== undefined && !str(o.authorLabel, 1, 80)) throw bad();
-    if (o.kind !== undefined && o.kind !== 'dsh') throw o.kind === 'data' ? kindUnsupported() : bad();
-    return { packageName: o.packageName as string, title: o.title as string, description: (o.description as string | undefined) ?? '', categories: (o.categories as string[] | undefined) ?? [], labels: (o.labels as string[] | undefined) ?? [], kind: 'dsh', ...(o.authorLabel === undefined ? {} : { authorLabel: o.authorLabel as string }) };
+    // Spec 044: `data` entries (data plugins) for tenant admin uploads and platform imports; the kind never changes later.
+    if (o.kind !== undefined && o.kind !== 'dsh' && o.kind !== 'data') throw bad();
+    return { packageName: o.packageName as string, title: o.title as string, description: (o.description as string | undefined) ?? '', categories: (o.categories as string[] | undefined) ?? [], labels: (o.labels as string[] | undefined) ?? [], kind: (o.kind as 'dsh' | 'data' | undefined) ?? 'dsh', ...(o.authorLabel === undefined ? {} : { authorLabel: o.authorLabel as string }) };
   }
 
   private chunks(bytes: Buffer): Buffer[] {
@@ -205,7 +206,6 @@ export class MarketService {
 
   async createTenantEntry(p: Principal, e: EntryInput): Promise<{ entryId: string }> {
     this.requireTenantAdmin(p);
-    if ((e.kind as string) === 'data') throw kindUnsupported();
     const entry = this.parseEntry({ ...e, authorLabel: undefined, kind: e.kind ?? 'dsh' });
     this.entryText(entry);
     const id = randomUUID();
@@ -827,9 +827,6 @@ export class MarketService {
   static readonly canonical = canonicalJson;
 }
 
-function kindUnsupported() {
-  return new DomainError('invalid', '暂不支持该条目类别', { publicCode: 'kind-unsupported' });
-}
 /** A ready draft's archive as stored (row hash and size, chunks in order), read inside the author's member transaction. */
 export interface StoredDraftArchive {
   sha256: string | null;

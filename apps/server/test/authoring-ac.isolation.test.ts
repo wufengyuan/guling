@@ -215,6 +215,20 @@ describe('规格 043 AC4、AC6、AC8、AC9 工具、试用与草稿', () => {
     expect(running.acquire.plugins!.find((p) => p.sha256 === a.sha256)!.trial).toMatchObject({ origin: 'draft' });
   });
 
+  it('REQ-APR-005 创作实例重启后内核权限请求仍交给会话本人（不按个人实例类别拒绝）', async () => {
+    // Regression (found by the spec 044 full-stack run): the recovery listener re-attached the permission handler of a
+    // restarted instance with the personal class, so every native permission request of an authoring session on a
+    // restarted authoring instance was rejected without a card.
+    let sid: string | undefined;
+    await expect.poll(async () => {
+      const r = await s.req('POST', '/api/authoring/sessions', s.cookies.a!, { spaceId: s.spaceId });
+      if (r.statusCode === 201 && (r.json() as { instanceId: string }).instanceId === instanceA) sid = (r.json() as { sessionId: string }).sessionId;
+      return sid !== undefined;
+    }, { timeout: 30_000 }).toBe(true);
+    expect((await s.req('POST', `/api/sessions/${sid}/messages`, s.cookies.a!, { text: '[[call:fake_write {"path":"/outside/after-restart.txt"}]]' })).statusCode).toBeLessThan(300);
+    await expect.poll(async () => ((await s.req('GET', '/api/approvals', s.cookies.a!)).json() as { sessionId: string; kind: string; status: string }[]).some((x) => x.sessionId === sid && x.kind === 'kernel-permission' && x.status === 'pending'), { timeout: 15_000 }).toBe(true);
+  });
+
   it('REQ-KER-011 创作实例的准备只从准备视图取得包且可追溯', async () => {
     const draftSha = (await s.req('GET', `/api/authoring/drafts/${readyDraft}`, s.cookies.a!)).json().sha256 as string;
     const rec = (await s.owner.withOwner((tx) => tx.query<{ plugins: { sha256: string; origin?: string }[]; outcome: string; capability_policy: string; generation: number }>(

@@ -4,7 +4,8 @@
 // transaction under the conflict lock (AC6). A malformed report or a crash recycles the intake host (R121); results of
 // jobs still running on a recycled host are discarded and re-queued.
 import { createHash, randomUUID } from 'node:crypto';
-import { KernelProfile, PACKAGE_VIEW_URL, type CompositionPolicy, type KernelAdapter, type KernelRow } from '@guling/kernel-port';
+import { KernelProfile, PACKAGE_VIEW_URL, type CompositionPolicy, type KernelAdapter, type KernelRow, type McpServerDef } from '@guling/kernel-port';
+import { dataIntakeProblems, decideDataIntake, isDeclarationRefusal, parseDataDeclaration, type DataDeclaration } from '../data-plugins/declaration.ts';
 import { directTransactor, type AuditSink, type Transactor } from '../audit.ts';
 import type { Clock } from '../clock.ts';
 import { compileFormats, scanRequest } from '../egress-guard.ts';
@@ -364,12 +365,31 @@ export class MarketIntakeWorker {
     const withVuln = { sbomSha256, vulndbImportId: db.id };
     const [decisions, registry] = await Promise.all([this.d.repo.decisions(triples), this.d.repo.registry(triples)]);
     const ctx = { entryPackageName: c.entryPackageName, decisions, registry, conflicts: [] as string[], registeredRules: this.registered, now: this.d.clock.now() };
+    // Spec 044 AC1: a data entry's version needs a valid declaration (read in the scan sandbox, re-validated here), no
+    // install script anywhere and no kernel import; `dsh` entries treat guling-data.json as an ordinary file.
+    let declaration: DataDeclaration | undefined;
+    if (c.entryKind === 'data') {
+      if (report.dataDeclarationError !== undefined) return reject(['data-declaration-invalid'], withVuln);
+      if (report.dataDeclaration === undefined) return reject(['data-declaration-missing'], withVuln);
+      const rootIndex = report.packages.findIndex((p) => p.name === report.root!.name && p.version === report.root!.version);
+      const rootFiles = new Set(report.files.filter((f) => f.package === rootIndex).map((f) => f.path));
+      const parsed = parseDataDeclaration(report.dataDeclaration, rootFiles);
+      if (isDeclarationRefusal(parsed)) {
+        summary.dataProblems = parsed.problems;
+        return reject([parsed.code], withVuln);
+      }
+      const problems = dataIntakeProblems({ packages: report.packages, rootIndex, hints: report.hints, ...(report.bundlePatches === undefined ? {} : { bundlePatches: report.bundlePatches }) });
+      if (problems.length > 0) return reject(problems, withVuln);
+      declaration = parsed;
+    }
     const pre = decideIntake(report, vulns, ctx);
     if (pre.outcome === 'rejected') return reject(pre.codes, withVuln);
 
     // Reference preparation per supported kernel version with an intake host (AC11).
     const referenceRows: ReferenceRows = {};
     const kernelVersions: string[] = [];
+    // Spec 044 (kernel M2): MCP definitions per kernel version, from the same verify output (never evaluated).
+    const mcpServers: Record<string, McpServerDef[]> = {};
     let failed = false;
     let collides = false;
     for (const k of this.d.kernels) {
@@ -408,6 +428,10 @@ export class MarketIntakeWorker {
         const baseRows = prep.baseRows(v.policy as CompositionPolicy);
         const baseKeys = new Set(baseRows.map(rowKey));
         rows[v.policy as CompositionPolicy] = prep.parseRowList(v.stdout).filter((x) => !baseKeys.has(rowKey(x)));
+        if (v.policy === 'personal' && prep.mcpServersOf !== undefined) {
+          const baseIds = new Set(baseRows.map((x) => x.id));
+          mcpServers[k.version] = prep.mcpServersOf(v.stdout).filter((d) => !baseIds.has(d.rowId));
+        }
         // Spec 042 (security review M5): a plugin's rows never share an id with a base row, so a member's row disable can
         // only ever reach the plugin's own rows.
         if (baseRowCollision(rows[v.policy as CompositionPolicy]!, baseRows)) collides = true;
@@ -421,8 +445,16 @@ export class MarketIntakeWorker {
     if (failed) return reject(['reference-failed'], withVuln);
     if (collides) return reject(['row-collides-base'], withVuln);
     if (kernelVersions.length === 0) return reject(['engines-incompatible'], withVuln);
+    for (const v of Object.keys(mcpServers)) if (!kernelVersions.includes(v)) delete mcpServers[v];
+    let data: { dataDeclaration: DataDeclaration; dataAdmittedKernels: string[] } | undefined;
+    if (declaration !== undefined) {
+      const decided = decideDataIntake(declaration, mcpServers, report.root!.name);
+      summary.dataProblems = decided.problems;
+      if (decided.admitted.length === 0) return reject(['data-row-mismatch'], { ...withVuln, mcpServers });
+      data = { dataDeclaration: declaration, dataAdmittedKernels: decided.admitted };
+    }
     return {
-      result: { ...base, ...withVuln, state: pre.outcome, rejectCode: null, version: report.root!.version, intake: { ...summary, outcome: pre.outcome, codes: [], requests: pre.requests }, referenceRows, kernelVersions, mcpServers: [] },
+      result: { ...base, ...withVuln, state: pre.outcome, rejectCode: null, version: report.root!.version, intake: { ...summary, outcome: pre.outcome, codes: [], requests: pre.requests }, referenceRows, kernelVersions, mcpServers, ...data },
       codes: [],
       requests: pre.requests,
     };

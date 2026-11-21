@@ -374,6 +374,7 @@ export interface DenialThrottle {
 | `auth_tool_context(p_credential_hash)`（替换） | `guling_dataplane` | 另返回 `kernel_version`、`composition_hash`、`turn_started_at` |
 | `auth_data_mount(p_credential_hash, p_mount)` | `guling_dataplane` | 与 `auth_tool_context` 相同的凭据条件；返回本会话（`parent_session_id` 为空）的挂载行 + 安装有效性 + 运行时状态（`sandbox_key`、`runner_id`、`state`、`retire_after`）+ 本空间有效角色（上限 ∩ 收窄）+ 数据源全部 `active` + **目录代号**；不满足时返回原因码 |
 | `data_tool_catalog(p_credential_hash, p_mount)` | `guling_dataplane` | 以同一凭据与挂载推出租户、安装、杂凑与服务器（不接受调用方给出的租户或杂凑，安全 L8）；返回已确认工具与代号 |
+| `data_report_credential_leak(p_credential_hash, p_mount)` | `guling_dataplane` | 安全审查 L5：以同一凭据与挂载推出运行时行，写 `leak_reported_at`（幂等）；之后 `auth_data_mount` 拒绝该挂载，server 对账时停用并记录凭据引用，重新启动清除 |
 | `data_called_for_session(p_session, p_member, p_from, p_to)` | `guling_app` | 租户取自 `app.tenant_id`；核对会话属于 `p_member`（安全 L8）；只返回 `data.called` 的白名单字段（≤ 200 行） |
 | `data_calls_unmatched(p_tenant, p_since)` | `guling_app`（系统） | 对账任务逐个活跃租户调用：返回该租户 `p_since` 之后有 `data.calling` 而无同一 `callId` 的 `data.called` 的调用 id（只返回 id 与时间） |
 | `data_sandboxes_with_archive(p_sha)` | `guling_app`（系统） | 撤回时定位运行器沙箱 |
@@ -388,9 +389,10 @@ export interface DenialThrottle {
 | `DATA_RUNNERS` | server、data-plane | 无 | `<runnerId>:<tenantId>@<https 地址>,…`；未设置即沙箱不启动、挂载拒绝 |
 | `DATA_SOURCE_REFRESH_MINUTES` | server | 10 | 1–1440 |
 | `DATA_SANDBOX_DRAIN_MINUTES` | server | 30 | 1–240 |
-| `DATA_ALWAYS_DENY` | server、运行器 | 部署网段 | 逐个列出的服务网段与宿主地址（不是"全部减去例外"） |
+| `DATA_ALWAYS_DENY` | server、运行器 | 部署网段 | 逐个列出的服务网段与宿主地址（不是"全部减去例外"）；`compose-dev` 以外与设置了 `GULING_DEV_DATA_CARVEOUT` 时必须非空，否则拒绝启动（安全审查 L4） |
 | `GULING_DEPLOYMENT` | server、运行器 | 无（必填） | `compose-dev` / `compose-prod` / `k8s` |
 | `GULING_DEV_DATA_CARVEOUT` | server、运行器 | 无 | 只在 `GULING_DEPLOYMENT=compose-dev` 时允许；其他形态出现即拒绝启动 |
+| `DATA_GATEWAY_VALKEY`、`DATA_GATEWAY_VALKEY_PASSWORD_FILE` | data-plane | 无 | 限速与拒绝节流的 Valkey（用户 `dgate`）；个人或创作监听存在时必填，与 `DATA_RUNNERS` 无关（安全审查 L8） |
 | `DATA_GATEWAY_RPM` | data-plane | 60 | 1–600 |
 | `DATA_GATEWAY_PER_TURN` | data-plane | 200 | 1–2000 |
 | `DATA_GATEWAY_RESULT_MAX_CHARS` | data-plane | **8000** | 可在 2000–16000 之间配置，16000 为硬上限，越界即启动失败（协调者决定 4） |
@@ -566,8 +568,33 @@ T001（实施时填写；不成立的项按"被否决的更简单方案"或风�
 - **E7** `credentialEchoes` 的开销（1 MiB、8 个凭据）与误报；`JSON.parse` 的 `context.source` 无损解析在 Node 24 中的行为与开销。
 - **E8** 运行器容量与耗时：每数据沙箱常驻内存、`DATA_SANDBOX_MAX`；启动到就绪；安全撤回到停止（目标 ≤ 5 分钟）；数据网关自身开销（含意图行，`bench:pep`，目标 P95 ≤ 5 ms 不含运行器）。
 
+**结果**（2026-11-20，脚本与输出在 `.tmp/p044/t001/`，不进仓库）：
+
+- **E1 成立**（0.2.2-rc.1 运行时镜像，`--network none`；rc.2 方言继承同一 MCP 行形态，本机无 rc.2 镜像，由契约测试在可用时覆盖）：`--dump-config` 中 MCP 客户端行为 `{ id, name: '@deepseek-ai/dsh-mcp-client', config: { serverName, transport, command, args, … }, disabled? }`；`serverName` 为字面量字符串或 `!!js` 标量（解析器得到不透明的 `!!js …` 字符串 → `null`）；`transport` 拼写为 `stdio` / `http`（其他或 `!!js` → `unknown`）；被古灵最后一层 patch 停用的行出现在 `# == <归属包>, patched by <patch 文件>` 节中并带 `disabled: true`（归属仍取逗号前的包名，现有 `parseDumpConfig` 已如此）。MCP 客户端一行只定义一个服务器（`serverName` 单值），"一行多服务器"在该包中不存在。据此 `mcpServersOf` = 复用 `parseDumpConfig` 的同一 YAML 解析（不求值）+ 方言中的包名与配置键。合成样例与 `dup-mcp-name`（含一个 `!!js` 服务器名的行）的输出样本：`.tmp/p044/t001/e1-dump-sample.yml`。
+- **E4 成立**（插件运行器镜像，同一能力集与 seccomp，`runsc run --pass-fd=3:3`，`--network=none --host-uds=open`）：沙箱内 `127.0.0.2`、`127.0.0.3`、`127.0.0.9` 同一端口各自监听且互不串线（`127.0.0.1` 上该端口拒绝连接）；只读绑定挂载的 `/etc/hosts` 把两个登记主机名解析到各自的回环地址；回环 → 绑定挂载的 `/run/ds/0.sock` 转发可用，未挂载的套接字 `ENOENT`、在只读 `/tmp` 创建套接字 `EROFS`、外部连接 `ENETUNREACH`；文件描述符 3 的管道在进程 1 中读出凭据 JSON（读完后再读为空，`data-init` 读一次后显式关闭）；OCI `config.json` 与 `runsc` 状态目录中哨兵凭据计数为 0。**偏差（不改设计）**：gVisor 中无能力的 uid 65534 进程也能在 `127.0.0.4:5432`（< 1024）监听——网络栈不限制特权端口。设计的"登记端口 < 1024 时沙箱端口为 10000 + 登记端口"仍保留（不依赖 gVisor 的这一行为，更保守），单元测试锁定映射。
+- **E7（JSON 部分）成立**：Node v24.12.0 的 `JSON.parse` reviver 第三参数 `context.source` 给出每个数字的原文（`110105199001011234`、`1.10105199001011e17`、`0.000110105199001`、`2.50`、`-3e-2` 均保持原文）；1 MiB JSON 带 reviver 解析约 26 ms（不带约 3 ms），在结果上限 256 KiB 内可接受。`credentialEchoes` 的开销随 T004 单元测试测量。
+- **E2 成立（有两项记入"已知行为"）**（本机 0.2.2-rc.1 契约测试 `packages/kernel-dsh/test/data-mounts.contract.test.ts`）：数据行停用后不启动 stdio 进程；同名会话级挂载与 `guling` 并存，模型可见名 `mcp__synth__<tool>` 与单机 DSH（数据行启用、无挂载）相同。**同名的启用 profile 行与会话挂载并存时两者的工具合并可见**（DSH 不报错、不择一）——产品侧以"冲突即不挂载"处理，合理。**恢复会话时追加的挂载会生效**——产品侧恢复只沿用记录的挂载（不追加），合理。
+- **E3 成立（命令形状有偏差，待复核）**（插件运行器镜像，真实 runsc，无网络）：独立固定的 pnpm 12.11.2（`image/pnpm.lock.json`）在安装沙箱中经回环视图安装合成样例（1 包，约 0.8 s）与带依赖的 `mcp-stdio`（2 包，约 0.55 s），锁文件包集合恰等于归档包清单。**偏差 1**：归档锁文件是古灵自己的格式，不能作为 `--frozen-lockfile` 的输入；改为常量参数的 `pnpm install --ignore-scripts`（只指向回环视图）后要求生成的 pnpm 锁文件的包集合恰等于归档包清单且全部为注册表形式（`lockProblem`，单元测试锁定）。**偏差 2**：运行器容器没有 `CAP_CHOWN`，gVisor 的 gofer 不能把可写绑定挂载上新建的文件交给 uid 65534，以 uid 65534 安装一律 `EACCES`；安装沙箱的进程改为**沙箱内 uid 0、全部能力集为空、no_new_privileges**（`INSTALL_UID`），可写的只有本次任务新建的 `/out`；数据沙箱仍为 uid 65534、只读挂载安装输出。设计 4.2 的"uid 65534"由此修订。
+- **E4b**（同一镜像，`SandboxManager` + 真实 runsc + `data-init.ts`）：合成样例的数据沙箱约 0.4 s 就绪，`tools/list` 四个工具；凭据哨兵只经管道，运行器文件系统中计数 0。数据源不可达时 PostgreSQL 客户端 10 s 后以 `isError` 返回（替身环境没有数据源）。
+- **E5 成立**（2026-11-21，compose 全栈冒烟 `synthDataPluginChain`）：样例的最小 PostgreSQL 客户端在数据沙箱内经回环地址 → `/run/ds/<n>.sock` → 运行器中继 → 钉住地址 172.30.141.30:5432，以 TLS（开发数据源 CA，`NODE_EXTRA_CA_CERTS`，服务器名为登记主机名）与 SCRAM-SHA-256（只读 `synth_ro`）连接合成 `synth-pg` 并返回 `count_by_ward` 结果；端到端 TLS 不被中继终止。
+- **E6 成立**：运行器容器内 `dns.promises.Resolver`（容器解析器 127.0.0.11）以 `resolve4` 解析 `dsnet-t1` 上的网络别名 `synth-*.example.internal`；server 以 `judgeResolution` 并入运行器接口地址与控制子网后判定、钉住。可控 DNS 的重绑定（2026-11-21 补）：isolation profile 的 `ds-dns`（覆盖记录之外转给 Docker 内置 DNS）上，主机名解析到运行器自身地址 / 控制地址、古灵服务、元数据地址、允许清单外的诱饵或混合结果时登记一律 422，解析到允许地址时登记并钉住；改指古灵服务后刷新即停用、钉住地址不变（`e2e/data-plugins/data-runner.isolation.test.ts`）。
+- **E8**（2026-11-21 补全）：运行器容器含一个就绪数据沙箱约 237 MiB，四个就绪数据沙箱约 306 MiB（每个约 70 MiB）；**每个就绪数据沙箱约 50 个进程与线程**——沿用插件运行容器的 `pids_limit: 256` 时只能起四个，第五个 `runsc` 以退出码 2 失败（全栈红队实测），`data-runner-t1` 改为 `pids_limit: 768`（`DATA_SANDBOX_MAX` 缺省 8 加一个安装沙箱与运行器），监督进程的 `SUP_EXPECT_PIDS_MAX` 同步；合成样例安装约 0.4 s、数据沙箱就绪约 0.3 s；安全撤回到停止由 `RevocationListener` 即时执行（server 隔离测试）。数据网关自身开销（`pnpm bench:pep`，`BENCH_SCENARIO=data`：回合门控、限速、目录、PDP、意图行与结果行两条审计、10 个标识的句柄化，运行器在进程内应答不计时）：顺序调用 P50 6.9 ms / P95 11.9 ms，100 次/秒 P95 28 ms，500 次/秒单租户饱和（约 389 次/秒）——**未达 P95 ≤ 5 ms 的目标**，在 NFR-PERF-002 的 20 ms 之内；主要开销为两次审计写入（意图行为协调者决定 6，不省略）；详见进展日志。
+- **栈上发现（2026-11-21）**：每个长驻数据沙箱的 `runsc run` 控制进程留在运行器自己的 cgroup 中（它持有沙箱的标准输入输出），数据模式监督进程的"沙箱外进程数 = 基线"改为"基线 … 基线 + 沙箱子 cgroup 数"；入库对 `kernel-import` 的提示不再计入 YAML 补丁中的行插件名。
+
 ## 修订记录
 
 - 2026-11-19 初稿（draft）。
 - 2026-11-19 按三份设计审查与协调者决定 1–6 修订（逐项见规格修订记录）：核心（声明的 `text` 限制、内核导入、逐内核版本判定与名称冲突、扩充的永远拒绝集合与运行器自身地址、开发例外标记、确认按安装与绑定重开、角色上限、挂载地址由 `toolBusUrl` 推出、结果分类与无损解析、回显覆盖工具清单与错误、preset、意图行、拒绝节流、目录代号）；内核端口改动清单与可选的 `mcpServersOf`；运行器（控制网络监听、证书身份中的租户、不跟随重定向、独立固定的 pnpm、锁文件来源、端口映射与无能力、凭据经管道、无调试日志、错误不转发、监督判定映射）；数据平面（运行器选择、限速注入创作总线、结果上限配置）；server（会话恢复沿用记录、确切的中继路径列表、声明公钥分发、意图行对账）；数据改动（平台表强制 RLS、`data_credential_refs`、`data_tools.install_id`、`data_catalog_generations`、角色上限、函数签名）；需要同步的文档补全。状态仍为 draft。
 - 2026-11-19 按复审（"修后批准"）小修（逐项见规格修订记录）：拒绝节流的 `drain` 与汇总行；`effectiveRoles` 的 `null` / 空集规则；只有 `text` 格式处理文本；结果上限措辞；`data.calling` 字段与 `data_calls_unmatched`；`GULING_DEPLOYMENT` 与控制网络子网前缀；尾数有效数字；声明密钥分离与轮换重建；每个登记数据源一个中继；回显扫描原始行；`mountUrlOf` 在 core；端口改动只剩 `dataDisabledRows` 与 `mcpServersOf`；`pep.decision.server`；4.9 字段定义与 `sandboxCgroups`；`mcp_servers` 迁移；凭据只保存在运行器内存直到沙箱停止。批准（autonomous, 2026-11-19）。
+- 2026-11-20 实施偏差（实施代理，待协调者复核）：
+  - 4.2 / E3：归档锁文件为古灵格式，`--frozen-lockfile` 无输入可用；安装命令为常量参数的 `pnpm install --ignore-scripts`（只指向回环视图），之后生成的锁文件的包集合须恰等于归档包清单且全部为注册表形式（`sandbox/data-install.ts` `lockProblem`）。安装沙箱进程为沙箱内无能力的 uid 0（`oci.ts` `INSTALL_UID`；运行器无 `CAP_CHOWN`，gofer 不能把新建文件交给 uid 65534）；数据沙箱仍为 uid 65534。
+  - 3：`InstanceComposition.dataDisabledRows` 为可选字段（缺省视为空；非空时计入组合杂凑）；准备流水线的期望行把数据行列为停用。
+  - 4.1 / 4.3：调用令牌由数据平面的服务令牌密钥签名（kid `data-plane`，运行器以已分发的 `bus_public_key` 验证）；声明令牌用另一把密钥（kid `data-claims`，`platform/data-plane/claims`），因此声明令牌作为调用令牌即 401。数据沙箱与安装沙箱的 runsc 容器 id / cgroup 名由沙箱键与归档杂凑确定性推出（`dataSandboxIdOf`、`installSandboxIdOf`），server 据此判断监督进程报告的子 cgroup 是否已知。
+  - 5：Valkey 计数用新的 ACL 用户 `dgate`（键 `dg:*`），不用 `MULTI`（共享连接上并发调用会交错）；拒绝节流以 `dg:f:*`（`SET NX EX 180`，值为租户与成员）判首条、`dg:d:*` 计数并登记到 `dg:idx:<分钟>`，清扫读索引后 `GETDEL`。
+  - 7：`model.requested` 的 `requestSha256` 对解析后的请求体重新序列化计算（处理函数拿不到原始字节）；`purpose` 暂为 null（网关不知会话用途）。
+  - 接口：`session-events.yaml` 的 `pep.decision.tool` 已是必填字段，数据挂载的判定以它承载服务器内的工具名并加 `server`，不新增 `tool` 字段。
+- 2026-11-20 协调者安全复审（偏差 8 项全部接受并附修改，实施代理已落实，详见 tasks.md 实施状态）：锁文件严格解析与 `importers` 核对、根包名与版本校验；安装输出的宿主侧 `lstat` 核对与权限规范化、安装沙箱 `--host-uds=none`；令牌字段顺序与注释、`jti` 内存缓存的重启窗口；拒绝节流的清扫改为只取已关闭窗口、`SPOP` 索引、改名后待审计成功再删除（`ack`）、`EXPIRE NX`；`model.requested` 对转发的同一字符串计算杂凑、`purpose` 实例级不可得、`origin` 按实例类别；运行器 OpenBao 策略只读本租户数据源路径（不含声明私钥）；镜像 `gvisor-verified` 阶段与 pnpm 二进制杂凑复核；`data-init` 包根前缀判定；`data_runner_pin` 只在 server 系统路径（docs-gate 8b）。
+- 2026-11-21 实施（第三个实施代理）中的设计偏差与修正（决策不变，详见 tasks.md 实施状态）：句柄命名空间改为 `dp-` + SHA-256(安装 id) 前 24 位十六进制（`dp-<安装 id>` 超出句柄表命名空间规则）；回合外的数据挂载调用在传输层被拒后经网关的节流审计（`ToolBusService.auditDataOutsideTurn`）；运行器 `pids_limit` 768（每个数据沙箱约 50 个进程与线程）；isolation profile 的 `ds-dns`、`ds-decoy`、`dsnet-t2`（无第二个运行器）；`guling-ops` 策略加数据源凭据的写入与列出；开发栈 `restrictGenerated` 不再收紧 `data-tls`。
+- 2026-11-21 E8：数据网关开销顺序 P95 11.9 ms，未达 ≤ 5 ms 目标（NFR-PERF-002 的 20 ms 内）；见进展日志。
+- 2026-11-21 按三项代码审查修正（决策不变，逐项见 tasks.md 实施状态与规格修订记录）：2.4 新会话的数据挂载按实例**正在运行**的组合（插件、内核版本、停用的数据行）计算，组合中非数据归档没有该内核版本的 `mcp_servers` 记录即视为名称不确定；恢复时记录的挂载与之求交（只减不增）；2.7 目录缓存键为（挂载 id、归档杂凑），只使用本归档的工具；需要会话声明而没有签名器即 `scope-unsupported`；2.9 入库报告另有 `bundlePatches`（每个包自己的 `dsh.bundle.patch` 文件），数据插件的内核导入豁免只认根包的这些文件，`launch.entry` 只能是 `.js` / `.mjs` / `.cjs`；审核试用只接受 `dsh` 条目的版本（0028 重新定义 `review_trial_admissible_internal`）；数据平面观察到的凭据回显以定义者 `data_report_credential_leak` 持久记录在运行时行（`leak_reported_at`），挂载随即被拒，对账停用并记录凭据引用，重新启动清除；回显遍历改为迭代（无深度上限，节点上限即 `bad-output`）；拒绝节流的计数由各副本以原子 `RENAME` 认领（`dg:c:<副本>:*`），副本之间不重复写汇总；限速与节流（`dgate`）由自己的配置建立，个人或创作监听存在时必填；登记与刷新先要求运行器可用，固定只以配置的租户写入；`DATA_ALWAYS_DENY` 在 compose-dev 以外与开发例外标记存在时必填；运行器把数据源 CA 复制为自己数据目录下 0644 的副本供沙箱只读挂载，开发 TLS 目录中只有 `*.crt` 为 0644；静态连接器名不得以 `dp-` 开头；rc.2 方言在契约测试通过前没有 `mcpRows`。
+- 2026-11-21 复审小修（协调者）：`bundlePatches` 豁免只认根包自身的 YAML 补丁路径（作者在 `dsh.bundle.patch` 中列出的代码文件不再被豁免，单元用例）；入库扫描 `archive.json` 前把已校验的 `sha512-…` 完整性值替换为占位，`MRN` 拉丁关键字两侧加边界（真实杂凑偶然含 MRN 字样曾导致约 0.2%/包 的误拒 `sensitive-root`；回归用例按真实 SHA-512 搜索触发样本）。

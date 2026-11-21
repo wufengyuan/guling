@@ -66,7 +66,7 @@ export function marketIntakeProbeFor(adminCookie: (base: string, env: Record<str
     const base = `http://127.0.0.1:${env.EDGE_PORT}`;
     try {
       const admin = await adminCookie(base, env);
-      const call = (method: string, path: string, body?: unknown, type = 'application/json') => fetch(`${base}${path}`, { method, headers: { cookie: admin, ...(body === undefined ? {} : { 'content-type': type }) }, ...(body === undefined ? {} : { body: Buffer.isBuffer(body) ? body : JSON.stringify(body) }), signal: AbortSignal.timeout(60_000) });
+      const call = (method: string, path: string, body?: unknown, type = 'application/json') => fetch(`${base}${path}`, { method, headers: { cookie: admin, ...(body === undefined ? {} : { 'content-type': type }) }, ...(body === undefined ? {} : { body: Buffer.isBuffer(body) ? new Uint8Array(body) : JSON.stringify(body) }), signal: AbortSignal.timeout(60_000) });
       const stamp = randomBytes(4).toString('hex');
       // A second platform admin reviews (synthetic member; only the owner can set the flag).
       const password = `smoke-market-${stamp}-Aa1`;

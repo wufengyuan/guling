@@ -131,3 +131,33 @@ status: approved (autonomous, 2026-11-14)
   只有 DSH 原生权限请求（`session/request_permission`，如工作区外写入）才阻塞回合，以权限卡片转交会话本人（ADR-0045）。
 - **可执行内容**（规格 040 AC13）：`egress-flag-stale` 的插件集来自有效插件集与准备记录（粘滞的"自上次重建起可执行"）；来源出错按应为真。
 - **执行者**：4.10 之前个人实例会话没有 `delegate_executor`，`tools/list` 不列出，`tools/call` 调用它返回未知工具；执行者凭据不能绑定个人实例（`executor-in-personal-instance`）。
+- **按会话限速**（规格 044 协调者决定 3）：个人与创作实例的全部 `tools/call`（`guling` 挂载、创作监听与数据挂载）每会话每分钟 ≤ `DATA_GATEWAY_RPM`（缺省 60）、每回合 ≤ `DATA_GATEWAY_PER_TURN`（缺省 200），
+  超出固定文本"调用过于频繁，请稍后再试"（`rate-limited`）；计数存储不可用时"服务暂不可用"（`rate-unavailable`）。同一会话同一原因（`rate-limited`、`outside-turn`）的拒绝每分钟只审计第一条，其余以汇总行（`suppressed`）写出。
+
+## 数据挂载（规格 044，ADR-0046）
+
+数据插件的每个数据 MCP 服务器在个人实例会话中以**同名**的会话级 MCP 挂载出现（模型看到的工具名与单机 DSH 相同，如 `mcp__synth__count_by_ward`），
+端点为数据平面个人监听上的 `/mcp/i/<实例>/d/<挂载 id>`（经中继，与 `guling` 挂载同一会话凭据）。工具清单 = 该安装已确认、签名与运行中一致的读工具；写工具不出现。
+回合外的 `tools/call` 与 `guling` 挂载相同：传输层 409 `method-refused`，服务层 `outside-turn`。原因码统一为 `outside-turn`（REQ-DP-010 与 ADR-0046 原写作 `no-active-turn`）。
+
+被拒时返回 `isError: true` 与下列固定文本之一（不回显参数、结果或服务器的错误文本）：
+
+| 原因码 | 文本 |
+|---|---|
+| `outside-turn` | 当前不在对话回合中，工具调用被拒绝 |
+| `rate-limited` | 调用过于频繁，请稍后再试 |
+| `rate-unavailable`、`data-plugin-unavailable`、审计写入失败 | 服务暂不可用 |
+| `data-version-retired` | 数据插件已更新，请新建会话后再使用该工具 |
+| `egress-flag-stale` | 插件或空间数据源已变化，请重启实例后再使用该工具 |
+| `role-not-allowed` | 空间未对你的角色开放此工具 |
+| `purpose-not-allowed` | 该工具不允许用于本会话的用途 |
+| `level-exceeds-personal-instance` | 该工具的数据级别超出个人实例的上限 |
+| `preset` | 本 agent 未启用此工具 |
+| `scope-unsupported` | 该工具只能在全空间数据范围下使用 |
+| `bad-handle` | 句柄无效 |
+| `data-mount-not-found`、不在目录中的工具 | 工具不存在或暂不可用 |
+| 运行器错误、凭据回显 | 工具暂不可用 |
+| 服务器返回的错误 | 工具返回错误（详情已隐藏） |
+
+结果：标识字段替换为句柄（命名空间 `dp-<安装>`）；超出会话可见级别的字段与未登记的标识按 L3 裁剪；有 JSON 部分或字段声明时非 JSON 内容部分全部丢弃；
+交给模型的文本 ≤ `DATA_GATEWAY_RESULT_MAX_CHARS`（缺省 8 000，可在 2 000–16 000 之间配置），处理后超过 64 KiB 即"结果过大"。创作实例的数据挂载请求一律 403 `data-not-in-authoring`。

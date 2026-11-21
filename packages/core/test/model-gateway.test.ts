@@ -229,3 +229,28 @@ describe('REQ-MOD-002 key_ref 只取自本租户目录行、前缀校验、缓�
   });
 });
 
+
+describe('NFR-SEC-009 个人与创作实例的模型请求审计（规格 044 AC14）', () => {
+  const route = { model: 'local-a', backend: 'ollama', backendModel: 'qwen2.5:7b', egress: false, rerouted: false, keyRef: null };
+  const personal = { tenantId: T, instanceId: INSTANCE, egressAllowed: true, models: MODELS, instanceClass: 'personal', domainOnly: true, hostId: 'p1', kernelVersion: '0.2.2-rc.1', compositionHash: 'a'.repeat(64), memberId: '22222222-2222-4222-8222-222222222222', spaceId: '33333333-3333-4333-8333-333333333333' };
+
+  it('NFR-SEC-009 数据网关与模型网关对个人实例的每次调用都有审计且字段齐全', async () => {
+    const { svc, audits } = setup();
+    await svc.recordModelRequest(personal, route, { model: 'local-a', messages: [{ role: 'user', content: '病历号 SYN12345678' }] }, 'f'.repeat(64), 'clinical');
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ type: 'model.requested', actor: personal.memberId, after: { instanceId: INSTANCE, memberId: personal.memberId, spaceId: personal.spaceId, purpose: 'clinical', instanceClass: 'personal', kernelVersion: '0.2.2-rc.1', compositionHash: 'a'.repeat(64), domainOnly: true, model: 'local-a', route: 'domain', requestSha256: 'f'.repeat(64), origin: 'personal-instance', findings: [{ rule: 'synth-mrn', count: 1 }] } });
+    // Never the request content or the matched text.
+    expect(JSON.stringify(audits[0])).not.toContain('SYN12345678');
+    // Shared instances are unchanged (no row).
+    await svc.recordModelRequest({ ...personal, instanceClass: 'space' }, route, {}, 'f'.repeat(64));
+    expect(audits).toHaveLength(1);
+    // Security re-review 6: the origin follows the instance class.
+    await svc.recordModelRequest({ ...personal, instanceClass: 'authoring' }, route, {}, 'f'.repeat(64));
+    expect(audits[1]).toMatchObject({ after: { instanceClass: 'authoring', origin: 'authoring-instance' } });
+  });
+
+  it('NFR-SEC-009 审计写入失败时数据调用与模型请求均被拒绝', async () => {
+    const { svc } = setup({ auditFails: true });
+    await expect(svc.recordModelRequest({ ...personal, instanceClass: 'authoring' }, route, {}, 'f'.repeat(64))).rejects.toMatchObject({ status: 503, code: 'audit_unavailable' });
+  });
+});

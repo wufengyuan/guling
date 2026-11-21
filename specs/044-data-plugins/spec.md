@@ -199,7 +199,7 @@ roadmap-step: 9.6
 - **AC10 个人实例中的组合与挂载（REQ-DP-009 第 4、5 条，PX-E8，kernel-surface #5、#13、#15、#20）**：
   - 个人实例的有效插件集包含范围内的数据插件归档；组合的最后一层 patch 停用声明中的每个数据 MCP 行（`InstanceComposition.dataDisabledRows`，计入组合杂凑；期望行清单中这些行为停用）；插件的其他行照常生效。
   - **只在有记录时挂载**（内核 M2、L2）：实例内核版本的方言有 `mcpServersOf` 且该版本的 `mcp_servers` 对该内核版本有记录并通过判定，才停用其数据行并挂载；否则该数据插件在该实例中不挂载（`me/plugins` 标"当前内核版本不支持"）。
-  - **会话创建**时，server 按**该实例当前挂载代的组合**为每个（安装、服务器）追加一个会话级 MCP 挂载：名称 = 声明的服务器名，URL = `mountUrlOf` 在 core 中由与 `guling` 挂载相同的基址（`SessionService` 配置 `personal.toolBusUrl`）推出：`<toolBusUrl>/i/<实例>/d/<挂载 id>`（内核 L5），请求头 = 本会话凭据；写入 `session_data_mounts`（会话、挂载 id、安装、版本、服务器、内核版本）。**会话恢复**时沿用记录的挂载（不可修改、不追加）；记录的版本已不在实例当前组合中 → 该挂载的调用拒绝 `data-version-retired`（"请新建会话"）。恢复时改变挂载集合的内核行为由 T001 E2 实测（kernel-surface #13）。
+  - **会话创建**时，server 按**该实例当前挂载代的组合**为每个（安装、服务器）追加一个会话级 MCP 挂载：名称 = 声明的服务器名，URL = `mountUrlOf` 在 core 中由与 `guling` 挂载相同的基址（`SessionService` 配置 `personal.toolBusUrl`）推出：`<toolBusUrl>/i/<实例>/d/<挂载 id>`（内核 L5），请求头 = 本会话凭据；写入 `session_data_mounts`（会话、挂载 id、安装、版本、服务器、内核版本）。**会话恢复**时沿用记录的挂载（不可修改、不追加），并与实例正在运行的组合给出的挂载求交（只减不增，2026-11-21 代码审查）；会话进行中记录的版本被排空期满或停止 → 该挂载的调用拒绝 `data-version-retired`（"请新建会话"）。恢复时改变挂载集合的内核行为由 T001 E2 实测（kernel-surface #13）。
   - **名称冲突**（安全 M2、内核 M1）：组合中任何其他 MCP 行（任何归档、任何已记录的 `mcp_servers`）的服务器名等于某个数据服务器名、或为 `null`，或两个数据插件服务器名相同、或与 `guling` 相同 → 该数据插件不挂载，`me/plugins` 标"名称冲突"并审计；安装时能发现的冲突 409 `data-server-name-conflict`。
   - 中继 `dp` 上游的路径允许清单为该实例**确切的**挂载路径列表（宿主在实例启动与会话创建时从 server 取得 `/mcp/i/<实例>/d/<挂载 id>` 的完整列表，逐个全等比较，安全 L6）；另设每实例的请求速率上限（安全 L3）。
   - 模型可见的工具名与单机 DSH 相同；工作台的工具来源判定把数据挂载名计入古灵挂载（内核 L4）。
@@ -375,3 +375,10 @@ roadmap-step: 9.6
   - 文档 High 4、M1–M4 与低项：需要同步的文档补全、监督判定的映射（设计 4.9）、契约随规格提交生成、平台表强制 RLS、测试名补齐。
   - 协调者决定 1–6 写入"决定"，待决问题清空。状态仍为 draft。
 - 2026-11-19 按复审（"修后批准"）小修：拒绝节流的汇总审计与 `GETDEL`；角色上限的 `null` / 空集规则与调低时求交；只有 `text` 格式处理文本；结果上限为硬上限 16 000；意图行字段与对账；部署形态信号与控制网络子网前缀；尾数有效数字规则；声明密钥分离与轮换重建；每个登记数据源一个中继；回显检查扫描原始行；挂载地址由 core 推出；适配器已有 `mountedToolName` / `toolOrigin`；`pep.decision.server`；监督判定字段；迁移把 `mcp_servers` 的 `[]` 改为 `{}`；测试名补齐。批准（autonomous, 2026-11-19）。
+- 2026-11-21 实施注记（决策与验收标准不变）：AC17 的全栈红队以 `e2e/data-plugins/data-runner.isolation.test.ts`（10 项）与 `data-gateway.isolation.test.ts`（4 项）落实；AC11 按会话限速、AC14 计数比对与 AC9 安全撤回的全栈重复未做（数据平面与 server 隔离测试覆盖）；isolation profile 的第二租户只有数据源网络与合成数据源；AC18 的浏览器端到端使用演示租户（运行器固定于演示租户）；E8 的网关开销目标在本机未达到（进展日志）。
+- 2026-11-21 按三项代码审查修正（文档审查要求的测试名与覆盖面；决策不变）：
+  - AC7：三项 `NFR-SEC-008` 测试（钉住地址、未挂载的 Unix 套接字、runsc 自检与逃逸样本）以本规格的名称落在全栈红队 `e2e/data-plugins/data-runner.isolation.test.ts`（真实运行器与 gVisor 数据沙箱，`COMPOSE_PROFILES=isolation`），而不是镜像检查；套接字一项另测"创建"：在宿主支撑的挂载（中继套接字目录、包目录、CA 目录、根文件系统）上创建套接字一律失败（红队夹具 `rt_probe` 的 `createSockets`）。
+  - AC8：`NFR-SEC-008 凭据不出现在个人实例、数据平面、server、日志与模型请求中` 的扫描范围扩到全部个人宿主与模型网关的日志，以及模型网关转发给（脚本化）模型的请求体。
+  - AC10：会话恢复时记录的挂载与实例正在运行的组合所给出的挂载求交（只减不增）；记录的版本已不在运行中的组合时该挂载被去掉（不再挂上去由数据网关以 `data-version-retired` 拒绝）。新会话的挂载按正在运行的组合计算（待生效组合不是内核正在运行的组合）；组合中非数据归档没有该内核版本的 MCP 定义记录即视为名称不确定、不挂载。`REQ-DP-010 声明令牌不能用作调用令牌，声明密钥轮换即重建启用 claims 的数据沙箱` 的 server 隔离部分在 `apps/server/test/data-runtime.isolation.test.ts`。
+  - AC1：`launch.entry` 须以 `.js`、`.mjs` 或 `.cjs` 结尾（`not-a-js-module`）；内核导入的豁免只认根包自己的 `dsh.bundle.patch` 文件（入库报告的 `bundlePatches`）。
+  - AC18：`REQ-DP-010 回合外调用被拒且按会话限速` 为数据平面隔离测试（`apps/data-plane/test/data-rate-limit.isolation.test.ts`；全栈的回合外拒绝另见 `e2e/data-plugins/data-gateway.isolation.test.ts`）。

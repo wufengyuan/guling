@@ -4,7 +4,7 @@ import { CredentialService, FixturePluginSet, HandleService, localToolsOf, Plugi
 import { readFileSync, statSync } from 'node:fs';
 import { Ed25519TokenSigner, HANDLE_SCHEME, HandleKeyring } from '@guling/crypto';
 import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgDataPlaneSessionReader, PgHostRegistry, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileDekWrapper } from '@guling/secrets';
 import { RegistryCatalog, validateRegistrations, type ConnectorRegistration } from './catalog.ts';
@@ -18,6 +18,10 @@ import { listenMcp, listenMcpPersonal, type Listening } from './mcp.ts';
 import { CachedHostRegistry, ValkeyNonceStore, type PersonalListenerConfig } from '@guling/relay-stamp';
 import { mcpRpc } from './rpc.ts';
 import { ServerGateway } from './server-gateway.ts';
+import { PgDataMountSource } from '@guling/db';
+import type { DataGatewayConfig, DgateConfig } from './data-config.ts';
+import { DataRunnerClient } from './data-runner-client.ts';
+import { DgateClient, replicaIdOf, ValkeyDenialThrottle, ValkeyRateLimiter } from './rate-limit.ts';
 
 export const DATA_PLANE_KID = 'data-plane';
 export const SERVER_KID = 'server';
@@ -54,6 +58,12 @@ export interface DataPlaneConfig {
    * (url + key). Absent = no plugin tools (fail closed).
    */
   plugins?: { runners: { id: string; mcp: string }[]; supervisors: { runnerId: string; url: string; key: string }[] };
+  /** Spec 044: the data gateway (runners, limits, Valkey); absent = data mounts refuse (`data-plugin-unavailable`). */
+  dataGateway?: DataGatewayConfig;
+  /** Security review L8: rate limit and throttle of the personal and authoring buses (required with those listeners). */
+  dgate?: DgateConfig;
+  /** Spec 044: the claims signer's private key (`platform/data-plane/claims`, kid `data-claims`); separate from call tokens. */
+  claimsKeyPem?: string;
 }
 
 function envelopeOf(config: DataPlaneConfig, env: Record<string, string | undefined> = process.env): { columns: DekWrapper; handles: DekWrapper } {
@@ -133,7 +143,24 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     localTools: async (tenantId, spaceId) => localToolsOf((await spaceConfigs.read(tenantId, spaceId))?.raw ?? {}),
     // No sticky part here: the instance's own `executable_since_rebuild` comes with the tool context (auth_tool_context).
   });
+  // Spec 044: rate limit and denial throttle (personal and authoring buses), the data gateway (personal bus only).
+  const dg = config.dataGateway;
+  if ((config.mcpPersonal !== undefined || config.mcpAuthoring !== undefined) && config.dgate === undefined) throw new Error('the personal and authoring listeners need the rate limit configuration (DATA_GATEWAY_VALKEY)');
+  const dgate = config.dgate === undefined ? undefined : new DgateClient(config.dgate.valkey);
+  const rateLimiter = config.dgate === undefined || dgate === undefined ? undefined : new ValkeyRateLimiter(dgate, { rpm: config.dgate.rpm, perTurn: config.dgate.perTurn });
+  // Security review L7: claims per replica (container hostname).
+  const denialThrottle = dgate === undefined ? undefined : new ValkeyDenialThrottle(dgate, Date.now, replicaIdOf(hostname()));
+  const claimsSigner = config.claimsKeyPem === undefined ? undefined : Ed25519TokenSigner.fromPem('data-claims', config.claimsKeyPem, publicOf(config.claimsKeyPem));
+  const dataGateway = dg === undefined ? undefined : {
+    mounts: new PgDataMountSource(db),
+    invoker: new DataRunnerClient({ runners: dg.runners, tls: dg.tls, signer, timeoutMs: dg.callTimeoutMs }),
+    formats: dg.formats,
+    maxChars: dg.maxChars,
+    ...(claimsSigner === undefined ? {} : { claims: (c: Record<string, unknown>) => claimsSigner.sign({ ...c, sub: 'data-plane', typ: 'data-claims', aud: String(c.aud) }, 60) }),
+  };
   const busFor = (listener: ListenerClass, scoped = contextsFor(listener)) => new ToolBusService({
+    ...((listener === 'personal' || listener === 'authoring') && rateLimiter !== undefined ? { rateLimiter, denialThrottle } : {}),
+    ...(listener === 'personal' && dataGateway !== undefined ? { data: dataGateway } : {}),
     ...(executable === undefined ? {} : { executable }),
     contexts: scoped,
     credentials,
@@ -164,6 +191,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   const authoringContexts = contextsFor('authoring');
   const busAuthoring = config.mcpAuthoring === undefined ? undefined : busFor('authoring', authoringContexts);
   let listeners: Listening[] = [];
+  let sweeper: NodeJS.Timeout | undefined;
   return {
     db,
     bus,
@@ -192,18 +220,29 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
         const p = config.mcpPersonal!;
         const registry = new CachedHostRegistry(new PgHostRegistry(db));
         const nonces = new ValkeyNonceStore(p.valkey);
-        for (const host of p.bind) personal.push(await listenMcpPersonal(busPersonal, { host, port: p.port, tls: p.tls, hosts: p.hosts, contexts: personalContexts, registry, nonces, audit, log }));
+        for (const host of p.bind) personal.push(await listenMcpPersonal(busPersonal, { host, port: p.port, tls: p.tls, hosts: p.hosts, contexts: personalContexts, registry, nonces, audit, log, dataMounts: 'serve' }));
       }
       if (busAuthoring !== undefined) {
         const a = config.mcpAuthoring!;
         const registry = new CachedHostRegistry(new PgHostRegistry(db));
         const nonces = new ValkeyNonceStore(a.valkey);
-        for (const host of a.bind) personal.push(await listenMcpPersonal(busAuthoring, { host, port: a.port, tls: a.tls, hosts: a.hosts, hostClasses: ['personal-nonprod'], contexts: authoringContexts, registry, nonces, audit, log }));
+        for (const host of a.bind) personal.push(await listenMcpPersonal(busAuthoring, { host, port: a.port, tls: a.tls, hosts: a.hosts, hostClasses: ['personal-nonprod'], contexts: authoringContexts, registry, nonces, audit, log, dataMounts: 'refuse' }));
       }
       listeners = [mcp, ...(mcpNonprod === undefined ? [] : [mcpNonprod]), ...personal, internal];
+      // Spec 044 security L3: the denial throttle's sweeper (every 30 s; summaries retried until written).
+      if (denialThrottle !== undefined) {
+        const buses = [busPersonal, busAuthoring].filter((b): b is ToolBusService => b !== undefined);
+        sweeper = setInterval(() => {
+          // One bus drains (the counters are shared); the others have nothing pending.
+          void buses[0]?.drainDenials().catch(() => log({ level: 'alert', event: 'data.throttle-drain-failed' }));
+        }, 30_000);
+        sweeper.unref();
+      }
       return { mcp, ...(mcpNonprod === undefined ? {} : { mcpNonprod }), internal };
     },
     async close(): Promise<void> {
+      if (sweeper !== undefined) clearInterval(sweeper);
+      dgate?.close();
       catalog.stop();
       pluginCatalog?.stop();
       for (const l of listeners) await l.close();

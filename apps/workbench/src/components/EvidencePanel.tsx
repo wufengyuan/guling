@@ -22,6 +22,7 @@ export function EvidencePanel({ tool, personal: personalSession = false, session
     queryKey: ['evidence', sessionId, tool?.toolCallId],
     queryFn: () => source.forToolCall(sessionId ?? '', tool?.toolCallId ?? ''),
     enabled: personal && tool !== undefined && sessionId !== undefined,
+    retry: false,
   });
   if (tool === undefined) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={zh.evidenceEmpty} />;
   const output = tool.output ?? '';
@@ -57,7 +58,11 @@ export function EvidencePanel({ tool, personal: personalSession = false, session
           <div className="gl-serif" style={{ marginTop: 12 }}>
             {zh.wb.evidence.dataSection}
           </div>
-          {records.length === 0 ? (
+          {data.isError ? (
+            <div className="gl-meta" data-testid="data-evidence-unavailable">
+              {zh.wb.evidence.unavailable}
+            </div>
+          ) : records.length === 0 ? (
             <div className="gl-meta" data-testid="data-evidence-empty">
               {zh.wb.evidence.noData}
             </div>

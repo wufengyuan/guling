@@ -401,3 +401,44 @@ describe('有效插件集来源（规格 041 AC15）', () => {
     expect(logs).toHaveLength(1);
   });
 });
+
+describe('规格 044 数据插件运行器配置（server）', () => {
+  const T = '11111111-1111-4111-8111-111111111111';
+  const files: Record<string, string> = { '/ca': 'CA', '/cert': 'CERT', '/key': 'KEY' };
+  const readFake = (f: string) => {
+    if (files[f] === undefined) throw new Error('missing');
+    return files[f]!;
+  };
+  const base = { DATA_RUNNERS: `data-runner-t1:${T}@https://data-runner-t1.data-run-t1:8443`, DATA_RUNNER_SUPERVISORS: 'data-runner-t1@http://data-runner-t1-sup:9300', DATA_RUNNER_CA_FILE: '/ca', DATA_RUNNER_CERT_FILE: '/cert', DATA_RUNNER_KEY_FILE: '/key', GULING_DEPLOYMENT: 'compose-dev', DATA_ALWAYS_DENY: '172.30.20.0/24,172.30.140.0/24' };
+  const dataKeys = { dataRunnerKeys: { 'data-runner-t1': 'c'.repeat(32) }, dataSupervisorKeys: { 'data-runner-t1': 's'.repeat(32) } };
+
+  it('REQ-DP-009 DATA_RUNNERS 格式、控制密钥只来自 OpenBao 与刷新 / 排空分钟数', async () => {
+    const { dataConfigOf } = await import('../src/config.ts');
+    expect(dataConfigOf({}, {}, readFake)).toBeUndefined();
+    const ok = dataConfigOf(base, dataKeys, readFake);
+    expect(ok).toMatchObject({ runners: [{ runnerId: 'data-runner-t1', tenantId: T }], keys: { 'data-runner-t1': 'c'.repeat(32) }, tls: { ca: 'CA', cert: 'CERT', key: 'KEY' }, deploymentDenied: ['172.30.20.0/24', '172.30.140.0/24'], refreshMinutes: 10, drainMinutes: 30 });
+    expect(dataConfigOf({ ...base, DATA_RUNNERS: 'x:not-a-tenant@https://h' }, dataKeys, readFake)).toEqual(expect.stringContaining('DATA_RUNNERS'));
+    expect(dataConfigOf({ ...base, DATA_RUNNERS: `r1:${T}@http://h:8443` }, dataKeys, readFake)).toEqual(expect.stringContaining('DATA_RUNNERS'));
+    expect(dataConfigOf(base, { ...dataKeys, dataRunnerKeys: { 'data-runner-t1': 'short' } }, read)).toEqual(expect.stringContaining('platform/server/data-runner/data-runner-t1'));
+    // A control key in the environment refuses to start (OpenBao only).
+    expect(dataConfigOf({ ...base, DATA_RUNNER_CONTROL_KEY: 'x' }, dataKeys, readFake)).toEqual(expect.stringContaining('OpenBao'));
+    expect(dataConfigOf({ ...base, DATA_SOURCE_REFRESH_MINUTES: '0' }, dataKeys, readFake)).toEqual(expect.stringContaining('DATA_SOURCE_REFRESH_MINUTES'));
+    expect(dataConfigOf({ ...base, DATA_SANDBOX_DRAIN_MINUTES: '241' }, dataKeys, readFake)).toEqual(expect.stringContaining('DATA_SANDBOX_DRAIN_MINUTES'));
+    expect(dataConfigOf({ ...base, DATA_ALWAYS_DENY: 'everything-but-dsnet' }, dataKeys, readFake)).toEqual(expect.stringContaining('DATA_ALWAYS_DENY'));
+    expect(dataConfigOf({ ...base, DATA_RUNNER_SUPERVISORS: '' }, dataKeys, readFake)).toEqual(expect.stringContaining('DATA_RUNNER_SUPERVISORS'));
+  });
+
+  it('REQ-DP-009 开发例外标记只在 GULING_DEPLOYMENT=compose-dev 时允许，否则拒绝启动', async () => {
+    const { dataConfigOf } = await import('../src/config.ts');
+    expect(dataConfigOf({ ...base, GULING_DEV_DATA_CARVEOUT: '1' }, dataKeys, readFake)).toMatchObject({ devCarveout: true });
+    for (const d of ['compose-prod', 'k8s']) expect(dataConfigOf({ ...base, GULING_DEPLOYMENT: d, GULING_DEV_DATA_CARVEOUT: '1' }, dataKeys, readFake)).toEqual(expect.stringContaining('GULING_DEV_DATA_CARVEOUT'));
+    expect(dataConfigOf({ ...base, GULING_DEPLOYMENT: undefined }, dataKeys, readFake)).toEqual(expect.stringContaining('GULING_DEPLOYMENT'));
+    // Security review L4: a non-empty DATA_ALWAYS_DENY outside compose-dev and whenever the carve-out marker is set.
+    expect(dataConfigOf({ ...base, GULING_DEPLOYMENT: 'k8s', DATA_ALWAYS_DENY: '' }, dataKeys, readFake)).toEqual(expect.stringContaining('DATA_ALWAYS_DENY'));
+    expect(dataConfigOf({ ...base, GULING_DEPLOYMENT: 'k8s', DATA_ALWAYS_DENY: undefined }, dataKeys, readFake)).toEqual(expect.stringContaining('DATA_ALWAYS_DENY'));
+    expect(dataConfigOf({ ...base, GULING_DEV_DATA_CARVEOUT: '1', DATA_ALWAYS_DENY: '' }, dataKeys, readFake)).toEqual(expect.stringContaining('DATA_ALWAYS_DENY'));
+    expect(dataConfigOf({ ...base, DATA_ALWAYS_DENY: '' }, dataKeys, readFake)).toMatchObject({ deploymentDenied: [] });
+    // Even without runners the marker is refused outside compose-dev.
+    expect(dataConfigOf({ GULING_DEPLOYMENT: 'k8s', GULING_DEV_DATA_CARVEOUT: '1' }, {}, readFake)).toEqual(expect.stringContaining('GULING_DEV_DATA_CARVEOUT'));
+  });
+});

@@ -244,3 +244,42 @@ describe('REQ-EGR-005 pkg 中继（规格 040 AC4）', () => {
     expect(() => new InstanceRelays({ hostId: HOST_ID, tenantId: TENANT, instanceId: INST, upDir: dir, key: newStampKey(), upstreams: [{ rule: PKG_UPSTREAM, url: new URL(up.url), servername: 'x', agent: new Agent() }], log: () => undefined })).toThrow(/view/);
   });
 });
+
+describe('REQ-EGR-005 数据挂载的确切路径与每实例限速（规格 044 AC10）', () => {
+  let dir: string;
+  let pki: Pki;
+  let up: Upstream;
+  let rig: RelayRig;
+  let paths: string[] = [];
+  const MOUNT = 'abcdefghijklmnop';
+  beforeAll(async () => {
+    mkdirSync(TMP_ROOT, { recursive: true });
+    dir = mkdtempSync(join(TMP_ROOT, 'relay-dm-'));
+    pki = makePki(dir);
+    up = await startUpstream({ ca: pki.ca, ...pki.issue('gw', SERVERNAME, 'serverAuth') });
+    rig = await startRelay({ dir, upstreamUrl: up.url, ca: pki.ca, client: pki.issue('host', HOST_ID, 'clientAuth'), extra: { dataMountPaths: () => paths, dpRpm: 5 } });
+  });
+  afterAll(async () => {
+    await rig?.close();
+    await up?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const post = async (path: string) => {
+    const body = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}';
+    return (await raw(join(rig.upDir, 'dp.sock'), `POST ${path} HTTP/1.1\r\nHost: x\r\nx-guling-session: ${SESSION}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`)).statuses[0];
+  };
+
+  it('REQ-EGR-005 中继只放行本实例确切的数据挂载路径并按实例限速', async () => {
+    // Not handed over yet: refused.
+    expect(await post(`/mcp/i/${INST}/d/${MOUNT}`)).toBe(403);
+    paths = [`/mcp/i/${INST}/d/${MOUNT}`, `/mcp/i/other-inst/d/${MOUNT}`];
+    expect(await post(`/mcp/i/${INST}/d/${MOUNT}`)).toBe(200);
+    // Another instance's path (even if listed), an unlisted id, a suffix and a query string: refused.
+    for (const p of [`/mcp/i/other-inst/d/${MOUNT}`, `/mcp/i/${INST}/d/bbbbbbbbbbbbbbbb`, `/mcp/i/${INST}/d/${MOUNT}/x`, `/mcp/i/${INST}/d/${MOUNT}?a=1`, `/mcp/i/${INST}/d/${MOUNT.toUpperCase()}`]) expect([400, 403], p).toContain(await post(p));
+    expect(await post(`/mcp/i/${INST}`)).toBe(200);
+    // dpRpm = 5 in this rig: 2 forwarded so far; the rest of the minute is refused with 429.
+    for (let i = 0; i < 3; i++) expect(await post(`/mcp/i/${INST}`)).toBe(200);
+    expect(await post(`/mcp/i/${INST}`)).toBe(429);
+    expect(rig.relays.refused()['rate-limited']).toBe(1);
+  });
+});

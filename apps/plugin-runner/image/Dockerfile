@@ -24,16 +24,33 @@ RUN set -eu; \
   dpkg-deb -x "$deb" /out; \
   mkdir -p /gv; install -m 0755 /out/usr/bin/runsc /gv/runsc; cp -a /out/usr/bin/gvisor-bin /gv/gvisor-bin; \
   /gv/runsc --version | head -n 1 | grep -qx "runsc version $(lock 'l.version')"
-# Spec 039 security review M3: every extracted file equals its recorded SHA-512 (personal hosts re-check them).
+
+# Spec 039 security review M3 / spec 044 security re-review 8a: every file equals its recorded SHA-512 and nothing else is
+# present — checked in a stage of its own, so a `--build-context gvisor=<dir>` override (local copy) is verified as well.
+FROM ${NODE_IMAGE} AS gvisor-verified
+ARG TARGETARCH
+COPY --from=gvisor /gv/ /gv/
 COPY apps/plugin-runner/image/gvisor.binaries.json /lock/
 RUN set -eu; \
   node -e "const l=require('/lock/gvisor.binaries.json');const b=l[process.argv[1]];if(!b){console.error('no recorded gVisor binaries for '+process.argv[1]);process.exit(1)}console.log(b.join('\\n'))" "${TARGETARCH}" > /tmp/sums; \
-  cd /gv && sha512sum -c --strict --quiet /tmp/sums && [ "$(find runsc gvisor-bin -type f | wc -l)" -eq "$(wc -l < /tmp/sums)" ]
+  cd /gv && sha512sum -c --strict --quiet /tmp/sums && [ "$(find . -type f | wc -l)" -eq "$(wc -l < /tmp/sums)" ] && [ "$(find . ! -type f ! -type d | wc -l)" -eq 0 ]
 
 FROM ${NODE_IMAGE} AS canary
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*
 COPY apps/plugin-runner/image/helpers/seccomp-canary.c /src/
 RUN gcc -O2 -Wall -Werror -o /seccomp-canary /src/seccomp-canary.c
+
+# 规格 044（内核 L3）：数据插件运行器安装沙箱用的 pnpm 原生二进制，独立固定（pnpm.lock.json）。缺省从 npm 源下载并按完整性值核对；
+# 可用 `--build-context pnpm-dist=<目录>`（含 pnpm/pnpm）覆盖为已核对的本地副本；两种来源都在构建沙箱根时按二进制 SHA-256 再核对。
+FROM ${NODE_IMAGE} AS pnpm-dist
+ARG TARGETARCH
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+COPY apps/plugin-runner/image/pnpm.lock.json /lock/pnpm.lock.json
+RUN set -eu; A=$( [ "$TARGETARCH" = amd64 ] && echo x64 || echo arm64 ); \
+  INTEGRITY=$(node -p "require('/lock/pnpm.lock.json').tarballIntegrity['${TARGETARCH}']"); \
+  VERSION=$(node -p "const v=require('/lock/pnpm.lock.json').version; if(!/^[0-9][0-9.]*[0-9]$/.test(v)) throw new Error('bad pnpm version'); v"); \
+  PNPM_TGZ="${NPM_REGISTRY}/@pnpm/exe.linux-${A}/-/exe.linux-${A}-${VERSION}.tgz" PNPM_INTEGRITY="$INTEGRITY" node -e "const c=require('crypto'),f=require('fs');fetch(process.env.PNPM_TGZ).then(r=>r.arrayBuffer()).then(a=>{const b=Buffer.from(a);if('sha512-'+c.createHash('sha512').update(b).digest('base64')!==process.env.PNPM_INTEGRITY){console.error('pnpm integrity mismatch');process.exit(1)}f.writeFileSync('/pnpm.tgz',b)})"; \
+  mkdir -p /x /pnpm && tar -xzf /pnpm.tgz -C /x --strip-components=1 --no-same-owner && cp /x/pnpm /pnpm/pnpm && rm -rf /x /pnpm.tgz
 
 FROM ${NODE_IMAGE} AS build
 ARG NPM_REGISTRY=https://registry.npmmirror.com
@@ -46,16 +63,20 @@ RUN pnpm install --frozen-lockfile --prod --filter "@guling/plugin-runner..." \
 
 FROM build AS sandbox
 RUN node apps/plugin-runner/image/build-sandbox.ts /app apps/plugin-runner/image/gvisor.lock.json
+# 规格 044：数据插件运行器的沙箱根（数据沙箱与安装沙箱共用）。
+COPY --from=pnpm-dist /pnpm/pnpm /opt/pnpm-dist/pnpm
+RUN node apps/plugin-runner/image/build-data-sandbox.ts /app apps/plugin-runner/image/gvisor.lock.json /opt/pnpm-dist/pnpm apps/plugin-runner/image/pnpm.lock.json && rm -rf /opt/pnpm-dist
 
 FROM ${NODE_IMAGE}
 RUN groupadd --system --gid 10002 guling-sup \
  && useradd --system --uid 10002 --gid 10002 --home-dir /nonexistent --shell /usr/sbin/nologin guling-sup \
- && mkdir -p /run/plugin /obs/slice /obs/calls /obs/runsc \
+ && mkdir -p /run/plugin /run/data /obs/slice /obs/calls /obs/runsc \
  && command -v choom mount >/dev/null
 # runsc finds its sidecars (gvisor_sentry, …) in gvisor-bin/ next to itself.
-COPY --from=gvisor /gv/ /usr/local/bin/
+COPY --from=gvisor-verified /gv/ /usr/local/bin/
 COPY --from=canary /seccomp-canary /usr/local/bin/seccomp-canary
 COPY --from=sandbox /opt/plugin-sandbox /opt/plugin-sandbox
+COPY --from=sandbox /opt/data-sandbox /opt/data-sandbox
 COPY --from=build /app /app
 WORKDIR /app/apps/plugin-runner
 ENV NODE_ENV=production

@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "servers": [
+    {
+      "row": "rtd-mcp",
+      "serverName": "rtd",
+      "transport": "stdio",
+      "launch": { "runtime": "node", "entry": "server/main.mjs", "args": ["rtd"], "cwd": "." },
+      "env": { "RT_PG": "${source:pg:host}:${source:pg:port}", "RT_FHIR": "${source:fhir:host}:${source:fhir:port}" },
+      "sources": [
+        { "name": "pg", "protocol": "postgresql", "host": "synth-pg.example.internal", "port": 5432 },
+        { "name": "fhir", "protocol": "https", "host": "synth-fhir.example.internal", "port": 8443 }
+      ],
+      "credentials": [{ "source": "pg", "env": "RT_SECRET" }],
+      "tools": [
+        { "name": "rt_probe", "kind": "read", "level": "L1", "purposes": ["clinical", "qc_audit", "research"], "scopeSupport": "none", "resultFormat": "json-text" },
+        { "name": "rt_dup_text", "kind": "read", "level": "L2", "purposes": ["clinical", "qc_audit", "research"], "identifiers": { "rows[].patient_id": "patient" }, "scopeSupport": "none", "resultFormat": "structured" },
+        { "name": "rt_big_int", "kind": "read", "level": "L2", "purposes": ["clinical", "qc_audit", "research"], "identifiers": { "rows[].patient_id": "patient" }, "scopeSupport": "none", "resultFormat": "structured" },
+        { "name": "rt_leak_error", "kind": "read", "level": "L1", "purposes": ["clinical", "qc_audit", "research"], "scopeSupport": "none", "resultFormat": "json-text" }
+      ]
+    },
+    {
+      "row": "rtl-mcp",
+      "serverName": "rtl",
+      "transport": "stdio",
+      "launch": { "runtime": "node", "entry": "server/main.mjs", "args": ["rtl"], "cwd": "." },
+      "env": {},
+      "sources": [{ "name": "pg", "protocol": "postgresql", "host": "synth-pg.example.internal", "port": 5432 }],
+      "credentials": [{ "source": "pg", "env": "RT_SECRET" }],
+      "tools": [
+        { "name": "rt_listed", "kind": "read", "level": "L1", "purposes": ["clinical", "qc_audit", "research"], "scopeSupport": "none", "resultFormat": "json-text" }
+      ]
+    }
+  ]
+}

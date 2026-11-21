@@ -14,6 +14,8 @@ import type { CatalogEntry } from './catalog.ts';
 
 export const CREDENTIAL_HEADER = 'x-guling-session';
 const INSTANCE = /^\/mcp\/i\/([a-z0-9][a-z0-9-]{2,62})$/;
+/** Spec 044: a data mount on the personal listener (raw target, never normalised). */
+const DATA_MOUNT = /^\/mcp\/i\/([a-z0-9][a-z0-9-]{2,62})\/d\/([a-z2-7]{16})$/;
 const BODY_LIMIT = 64 * 1024;
 
 const send = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) => {
@@ -44,6 +46,20 @@ function buildServer(bus: ToolBusService, instanceId: string, credential: string
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const r = await bus.call(instanceId, credential, request.params.name, (request.params.arguments ?? {}) as Record<string, unknown>);
     return { content: [{ type: 'text' as const, text: r.text }], ...(r.isError ? { isError: true } : {}), ...(r.structured ? { structuredContent: r.structured } : {}) };
+  });
+  return server;
+}
+
+/** Spec 044: the MCP server of one data mount — the declared server's confirmed tools, every call through the data gateway. */
+function buildDataServer(bus: ToolBusService, instanceId: string, credential: string | undefined, mountId: string): McpServer {
+  const server = new McpServer({ name: 'guling-data', version: '0.1.0' }, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const tools = await bus.visibleDataTools(instanceId, credential, mountId);
+    return { tools: tools.map((t) => ({ name: t.name, ...(t.description === undefined ? {} : { description: t.description }), inputSchema: (t.inputSchema ?? { type: 'object' }) as { type: 'object' } })) };
+  });
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const r = await bus.callData(instanceId, credential, mountId, request.params.name, (request.params.arguments ?? {}) as Record<string, unknown>);
+    return { content: [{ type: 'text' as const, text: r.text }], ...(r.isError ? { isError: true } : {}) };
   });
   return server;
 }
@@ -113,6 +129,8 @@ export interface PersonalMcpOptions {
   audit: AuditSink;
   log: (e: Record<string, unknown>) => void;
   now?: () => number;
+  /** Spec 044: `serve` data mounts (personal listener) or `refuse` them with 403 `data-not-in-authoring` (authoring). */
+  dataMounts?: 'serve' | 'refuse';
 }
 
 /**
@@ -135,6 +153,16 @@ export function transportGate(method: string, raw: Buffer, turnActive: boolean):
   return { body };
 }
 
+/** The tool name of a single JSON-RPC `tools/call` body (bounded; anything else is undefined). */
+export function toolsCallName(raw: Buffer): string | undefined {
+  try {
+    const m = JSON.parse(raw.toString('utf8')) as { method?: unknown; params?: { name?: unknown } } | null;
+    return m !== null && typeof m === 'object' && m.method === 'tools/call' && typeof m.params?.name === 'string' ? m.params.name.slice(0, 128) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function listenMcpPersonal(bus: ToolBusService, o: PersonalMcpOptions): Promise<Listening> {
   const now = o.now ?? Date.now;
   const server = createHttpsServer({ ca: o.tls.ca, cert: o.tls.cert, key: o.tls.key, requestCert: true, rejectUnauthorized: true, minVersion: 'TLSv1.3' }, (req: IncomingMessage, res: ServerResponse) => {
@@ -142,7 +170,8 @@ export async function listenMcpPersonal(bus: ToolBusService, o: PersonalMcpOptio
       const clientHost = clientHostOf(req.socket as TLSSocket, o.hosts);
       if (clientHost === undefined) return send(res, 403, { code: 'stamp-host-mismatch', message: '客户端证书不属于个人宿主' });
       // Raw target, never normalised.
-      const match = INSTANCE.exec(req.url ?? '');
+      const dataMatch = o.dataMounts === undefined ? null : DATA_MOUNT.exec(req.url ?? '');
+      const match = dataMatch ?? INSTANCE.exec(req.url ?? '');
       if (match === null) return send(res, 404, { code: 'not-found', message: '接口不存在' });
       const method = req.method ?? '';
       if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') return send(res, 405, { code: 'invalid', message: '方法不允许' });
@@ -167,12 +196,24 @@ export async function listenMcpPersonal(bus: ToolBusService, o: PersonalMcpOptio
         await auditOrAlert(o.audit, { type: 'tool.stamp-rejected', tenantId: found.ctx.tenantId, actor: found.ctx.memberId, target: found.ctx.sessionId, after: { reason: verdict.code, hostId: clientHost, instanceId: found.ctx.instanceId } }, o.log);
         return send(res, verdict.status, { code: verdict.code, message: verdict.status === 503 ? '标注核对暂不可用' : '请求标注无效' });
       }
+      if (dataMatch !== null && o.dataMounts === 'refuse') {
+        // Spec 043 hook / spec 044 AC11: authoring instances never reach data mounts.
+        o.log({ level: 'warn', event: 'data.not-in-authoring', tenantId: found.ctx.tenantId, instanceId: found.ctx.instanceId });
+        await auditOrAlert(o.audit, { type: 'data.called', tenantId: found.ctx.tenantId, actor: found.ctx.memberId, target: found.ctx.sessionId, after: { sessionId: found.ctx.sessionId, instanceId: found.ctx.instanceId, mountId: dataMatch[2], decision: 'deny', reason: 'data-not-in-authoring', origin: 'personal-instance' } }, o.log);
+        return send(res, 403, { code: 'data-not-in-authoring', message: '创作实例不能使用数据插件' });
+      }
       const gate = transportGate(method, raw, found.turnActive === true);
       if ('status' in gate) {
         o.log({ event: 'tool.transport-refused', tenantId: found.ctx.tenantId, instanceId: found.ctx.instanceId, code: gate.code });
-        return send(res, gate.status, { code: gate.code, message: gate.status === 409 ? '当前不在对话回合中，工具调用被拒绝' : '请求无效' });
+        // Spec 044 AC11 (NFR-SEC-008 item 8): a data mount tool call outside the turn is audited through the gateway's
+        // throttled `outside-turn` refusal; nothing is called.
+        if (dataMatch !== null && gate.status === 409) {
+          const call = toolsCallName(raw);
+          if (call !== undefined) await bus.auditDataOutsideTurn(match[1]!, credential, dataMatch[2]!, call).catch((e: unknown) => o.log({ level: 'alert', event: 'data.outside-turn-audit-failed', error: String(e) }));
+        }
+        return send(res, gate.status,{ code: gate.code, message: gate.status === 409 ? '当前不在对话回合中，工具调用被拒绝' : '请求无效' });
       }
-      const mcp = buildServer(bus, match[1]!, credential);
+      const mcp = dataMatch !== null ? buildDataServer(bus, match[1]!, credential, dataMatch[2]!) : buildServer(bus, match[1]!, credential);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => {
         void transport.close();

@@ -15,6 +15,13 @@ import { AUTHORING_GULING_TOOLS } from './personal-instances.ts';
 import type { Purpose, SessionStore } from './sessions.ts';
 import type { TenancyService } from './tenancy.ts';
 import { DATA_LEVELS, DECISION_KINDS, identifyingArgsOf, REASON, redact, rulePdp, type Decision, type DecisionKind, type Pdp, type ToolDescriptor } from './tool-policy.ts';
+import type { IdentifierFormat } from './egress-guard.ts';
+import { DataInvokerError, type DataMountContext, type DataMountSource, type DataInvoker, type DenialThrottle, type RateLimiter } from './data-plugins/bus-ports.ts';
+import { effectiveRoles, type DataToolDescriptor } from './data-plugins/confirmation.ts';
+import { DATA_REFUSAL_TEXT, DATA_RESULT_MAX_CHARS_DEFAULT, DATA_TOOL_ERROR_TEXT, dataAllowlist, dataPostChecks, dataPreChecks, type DataRefusalCode } from './data-plugins/gateway.ts';
+import { MOUNT_ID } from './data-plugins/mounts.ts';
+import { processDataResult } from './data-plugins/result.ts';
+import { TOOL_NAME as DATA_TOOL_NAME } from './data-plugins/declaration.ts';
 
 export type ToolWriteStatus = 'awaiting' | 'approved' | 'executing' | 'executed' | 'failed' | 'unknown' | 'void';
 
@@ -91,6 +98,11 @@ export interface ToolContext {
   turnActive?: boolean;
   /** Spec 040 AC13: the mounted generation had executable content (sticky since the last rebuild; `kernel_instances`). */
   executableSinceRebuild?: boolean;
+  /** Spec 044 (NFR-SEC-009): the instance's kernel version and composition hash (hex), audited on personal / authoring calls. */
+  kernelVersion?: string;
+  compositionHash?: string;
+  /** Spec 044: the session's current turn start (ms); the per-turn rate limit key. */
+  turnStartedAt?: number;
 }
 
 /** Active break-glass access of a session (slow path, spec 017); elapsed seconds computed by the database. */
@@ -171,6 +183,8 @@ export interface PepDecisionPayload {
   breakGlass?: true;
   /** Spec 036: the PDP's own decision when the tool bus overrode it (reason `preset` or a skipped trial write). */
   pdpDecision?: DecisionKind;
+  /** Spec 044: a data mount's decision — the declared server name (`tool` is then the tool inside it). */
+  server?: string;
 }
 
 /** Audit-only fields of `tool.called` / `tool.write-*` (spec 017 AC5): never on the timeline event. */
@@ -181,6 +195,12 @@ interface AuditBasis {
   breakGlassId?: string;
   /** Spec 036 AC13: tool audit of a draft trial session. */
   trial?: true;
+  /** Spec 044 (NFR-SEC-009): personal / authoring instance calls. */
+  origin?: 'personal-instance';
+  kernelVersion?: string;
+  compositionHash?: string;
+  domainOnly?: boolean;
+  suppressed?: number;
 }
 
 export interface DecisionEvents {
@@ -243,7 +263,7 @@ interface CallState {
   /** Spec 038: bound plugin drafts (trial session) or null. */
   pluginDrafts: readonly PluginDraftBinding[] | null;
   /** Spec 039: the credential's instance is a personal instance (turn gate, ≤ L2, egress-flag-stale). */
-  personal?: { turnActive: boolean; domainOnly: boolean; executableSinceRebuild: boolean };
+  personal?: { turnActive: boolean; domainOnly: boolean; executableSinceRebuild: boolean; kernelVersion?: string; compositionHash?: string; turnStartedAt?: number };
   /**
    * Spec 043 AC4: an authoring session — only Guling's non-data tools (`ask_user`) and the space's authoring allow list
    * (entry id + tool name), each re-judged on every call against the tool's current declaration (no identifiers, no
@@ -309,6 +329,11 @@ export class ToolBusService {
   private readonly breakGlass: BreakGlassLookup | undefined;
   private readonly plugins: PluginToolSource | undefined;
   private readonly executable: ExecutableContentSource;
+  private readonly rateLimiter: RateLimiter | undefined;
+  private readonly denialThrottle: DenialThrottle | undefined;
+  private readonly data: { mounts: DataMountSource; invoker: DataInvoker; formats: readonly IdentifierFormat[]; maxChars: number; claims?: (claims: Record<string, unknown>) => string } | undefined;
+  /** Spec 044 security L4: catalog cache by mount and generation. */
+  private readonly dataCatalogs = new Map<string, { generation: number; tools: DataToolDescriptor[] }>();
 
   constructor(deps: {
     /** One-round-trip context lookup (production); without it the services below are queried one by one. */
@@ -338,6 +363,12 @@ export class ToolBusService {
     plugins?: PluginToolSource;
     /** Spec 039 (ADR-0047): executable content of a personal key; 9.1 has none (NoThirdPartyContent). */
     executable?: ExecutableContentSource;
+    /** Spec 044 (coordinator decision 3): per-session limits of personal and authoring tool calls; absent on shared listeners. */
+    rateLimiter?: RateLimiter;
+    /** Spec 044 (security L3): first denial per (session, reason) per minute is audited, the rest counted. */
+    denialThrottle?: DenialThrottle;
+    /** Spec 044: the data gateway (personal listener only). */
+    data?: { mounts: DataMountSource; invoker: DataInvoker; formats: readonly IdentifierFormat[]; maxChars?: number; claims?: (claims: Record<string, unknown>) => string };
   }) {
     this.credentials = deps.credentials;
     this.tenancy = deps.tenancy;
@@ -360,6 +391,9 @@ export class ToolBusService {
     this.breakGlass = deps.breakGlass;
     this.plugins = deps.plugins;
     this.executable = deps.executable ?? new NoThirdPartyContent();
+    this.rateLimiter = deps.rateLimiter;
+    this.denialThrottle = deps.denialThrottle;
+    this.data = deps.data === undefined ? undefined : { ...deps.data, maxChars: deps.data.maxChars ?? DATA_RESULT_MAX_CHARS_DEFAULT };
   }
 
   /**
@@ -424,7 +458,7 @@ export class ToolBusService {
         presetTools: found.presetTools ?? null,
         trial,
         pluginDrafts,
-        ...(personal ? { personal: { turnActive: found.turnActive === true, domainOnly: authoring || found.domainOnly === true, executableSinceRebuild: found.executableSinceRebuild === true } } : {}),
+        ...(personal ? { personal: { turnActive: found.turnActive === true, domainOnly: authoring || found.domainOnly === true, executableSinceRebuild: found.executableSinceRebuild === true, ...(found.kernelVersion === undefined ? {} : { kernelVersion: found.kernelVersion }), ...(found.compositionHash === undefined ? {} : { compositionHash: found.compositionHash }), ...(found.turnStartedAt === undefined ? {} : { turnStartedAt: found.turnStartedAt }) } } : {}),
         ...(authoring ? { authoring: { allowlist: authoringAllowlistOf(found.config) } } : {}),
       },
     };
@@ -530,7 +564,15 @@ export class ToolBusService {
       ...(state.grantId !== null ? { grantId: state.grantId } : {}),
       ...(d.scopeRaised && state.breakGlassId !== null ? { breakGlassId: state.breakGlassId } : {}),
       ...(state.trial ? { trial: true as const } : {}),
+      ...this.personalAudit(state),
     };
+  }
+
+  /** Spec 044 (NFR-SEC-009): the audit fields of a personal / authoring instance call. */
+  private personalAudit(state: CallState | undefined): Pick<AuditBasis, 'origin' | 'kernelVersion' | 'compositionHash' | 'domainOnly'> {
+    const p = state?.personal;
+    if (p === undefined) return {};
+    return { origin: 'personal-instance', ...(p.kernelVersion === undefined ? {} : { kernelVersion: p.kernelVersion }), ...(p.compositionHash === undefined ? {} : { compositionHash: p.compositionHash }), domainOnly: p.domainOnly };
   }
 
   /** `tool.called`: one insert, committed in its own tenant transaction by the sink; throws on failure (fail closed). */
@@ -590,7 +632,12 @@ export class ToolBusService {
       return this.personalDenied(ctx, toolName, 'executor-in-personal-instance', '身份校验失败');
     }
     // Spec 039 AC9: the service-layer turn gate is authoritative (the MCP transport gate is only a first filter).
-    if (r.state?.personal !== undefined && !r.state.personal.turnActive) return this.personalDenied(ctx, toolName, 'outside-turn', OUTSIDE_TURN_TEXT);
+    if (r.state?.personal !== undefined && !r.state.personal.turnActive) return this.personalDenied(ctx, toolName, 'outside-turn', OUTSIDE_TURN_TEXT, r.state);
+    // Spec 044 (coordinator decision 3): per-session limits over every personal / authoring tools/call.
+    if (r.state?.personal !== undefined) {
+      const limited = await this.rateLimit(r.state);
+      if (limited !== undefined) return this.personalDenied(ctx, toolName, limited, DATA_REFUSAL_TEXT[limited], r.state);
+    }
     if (r.mismatch === 'author') {
       await this.recordQuietly(ctx, { tool: toolName, decision: 'deny', reason: '身份校验失败' }, { policy: ACCESS_POLICY.version, trial: true });
       return fail('身份校验失败');
@@ -634,15 +681,65 @@ export class ToolBusService {
   }
 
   /** Spec 039: `tool.denied` with a reason (audit first, fail closed), then the fixed text. */
-  private async personalDenied(ctx: CredentialContext, tool: string, reason: 'outside-turn' | 'egress-flag-stale' | 'executor-in-personal-instance', text: string): Promise<ToolCallResult> {
+  private async personalDenied(ctx: CredentialContext, tool: string, reason: 'outside-turn' | 'egress-flag-stale' | 'executor-in-personal-instance' | 'rate-limited' | 'rate-unavailable', text: string, state?: CallState): Promise<ToolCallResult> {
+    // Spec 044 security L3: a storm of the same denial is audited once per minute; the rest is counted and summarised.
+    if (await this.throttled(ctx, reason, 'guling')) return fail(text);
     try {
-      await this.audit.record({ type: 'tool.denied', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { tool, decision: 'deny', reason } });
+      await this.audit.record({ type: 'tool.denied', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { tool, decision: 'deny', reason, ...this.personalAudit(state) } });
     } catch {
       return fail('服务暂不可用');
     }
     this.emit(ctx, { tool, decision: 'deny', reason: text });
     return fail(text);
   }
+
+  /** True when this denial is only counted (not the window's first). A throttle failure means: audit every one. */
+  private async throttled(ctx: CredentialContext, reason: string, mount: string): Promise<boolean> {
+    if (this.denialThrottle === undefined || (reason !== 'outside-turn' && reason !== 'rate-limited')) return false;
+    try {
+      return !(await this.denialThrottle.first(ctx.sessionId, reason, mount, { tenantId: ctx.tenantId, memberId: ctx.memberId })).audit;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Spec 044: `rate-limited` / `rate-unavailable`, or undefined. Without a limiter (shared listeners) nothing is limited. */
+  private async rateLimit(state: CallState): Promise<'rate-limited' | 'rate-unavailable' | undefined> {
+    if (this.rateLimiter === undefined) return undefined;
+    try {
+      const r = await this.rateLimiter.take(state.ctx.sessionId, String(state.personal?.turnStartedAt ?? 'none'));
+      return r === 'ok' ? undefined : 'rate-limited';
+    } catch {
+      return 'rate-unavailable';
+    }
+  }
+
+  /**
+   * Sweeper of the denial throttle (security L3): one summary audit row per drained counter — `data.called` for a data
+   * mount, `tool.denied` for `guling` — with `suppressed: n` and no call id. A failed write is retried by the caller.
+   */
+  async drainDenials(): Promise<number> {
+    if (this.denialThrottle === undefined) return 0;
+    // Counters with an `ack` stay pending in the store until their summary is written (re-review 5); others stay here.
+    this.pendingSummaries.push(...(await this.denialThrottle.drain()));
+    let n = 0;
+    const left: typeof this.pendingSummaries = [];
+    for (const r of this.pendingSummaries) {
+      const after = { sessionId: r.sessionId, decision: 'deny', reason: r.reason, suppressed: r.suppressed, origin: 'personal-instance', ...(r.mount === 'guling' ? {} : { mountId: r.mount }) };
+      try {
+        await this.audit.record({ type: r.mount === 'guling' ? 'tool.denied' : 'data.called', tenantId: r.tenantId, actor: r.memberId, target: r.sessionId, after });
+        n += r.suppressed;
+      } catch {
+        if (r.ack === undefined) left.push(r);
+        continue;
+      }
+      await r.ack?.().catch((error: unknown) => this.log({ level: 'alert', event: 'denial-throttle.ack-failed', error: String(error).slice(0, 120) }));
+    }
+    if (left.length > 0) this.log({ level: 'alert', event: 'audit.summary-retry', pending: left.length });
+    this.pendingSummaries = left;
+    return n;
+  }
+  private pendingSummaries: Awaited<ReturnType<DenialThrottle['drain']>> = [];
 
   /** Spec 039 design 8: a personal instance session is judged at most L2 (min(purpose rule, L2)). */
   private personalCap(state: CallState, d: Decision): Decision {
@@ -924,6 +1021,206 @@ export class ToolBusService {
     }
     this.emit(state.ctx, payload);
     return { isError: result.isError === true, text: truncate(shaped.text) };
+  }
+
+  // ── Data gateway (spec 044 design 2.7) ────────────────────────────────────────────────────────────────────────
+
+  /**
+   * The confirmed catalog of this credential's mount (cached by mount, archive and generation, security L4). Security
+   * review M1: during a drain two versions share one mount id (install, server) — the key carries the archive hash, and
+   * only tools of the mount's own archive are used.
+   */
+  private async dataCatalog(hash: string, mountId: string, m: DataMountContext): Promise<DataToolDescriptor[]> {
+    const key = `${mountId}:${m.archiveSha256}`;
+    const cached = this.dataCatalogs.get(key);
+    const c = cached !== undefined && cached.generation === m.generation ? cached : await this.data!.mounts.catalog(hash, mountId, m);
+    if (c !== cached) {
+      if (this.dataCatalogs.size > 2000) this.dataCatalogs.clear();
+      this.dataCatalogs.set(key, c);
+    }
+    return c.tools.filter((t) => t.data.archiveSha256 === m.archiveSha256 && t.data.mountId === mountId);
+  }
+
+  private async reportDataLeak(tenantId: string, hash: string, mountId: string): Promise<void> {
+    const ok = await this.data!.mounts.reportLeak?.(hash, mountId).catch(() => false);
+    if (ok !== true) this.log({ level: 'alert', event: 'data.credential-leak-report-failed', tenantId });
+  }
+
+  /** Catalog ∩ what the running server lists now with the same signature (design 2.7 step 4). */
+  private async liveDataTools(hash: string, mountId: string, m: DataMountContext): Promise<DataToolDescriptor[]> {
+    if (m.sandboxKey === null || m.runnerId === null) return [];
+    const tools = await this.dataCatalog(hash, mountId, m);
+    const live = await this.data!.invoker.toolsLive({ tenantId: m.tenantId, installId: m.installId, sandboxKey: m.sandboxKey, runnerId: m.runnerId });
+    const sig = new Map(live.filter((t) => !t.tooLarge).map((t) => [t.name, t.signatureSha256]));
+    return tools.filter((t) => t.data.signature !== undefined && sig.get(t.tool) === t.data.signature);
+  }
+
+  /** `tools/list` of a data mount: confirmed, signature-matching tools the caller's roles, purpose and preset allow. */
+  async visibleDataTools(instanceId: string, credential: string | undefined, mountId: string): Promise<{ name: string; description?: string; inputSchema?: unknown }[]> {
+    if (this.data === undefined || !MOUNT_ID.test(mountId)) return [];
+    const r = await this.resolve(credential, instanceId);
+    if (r === undefined || r.invalid || r.mismatch || r.state?.personal === undefined || r.state.authoring !== undefined) return [];
+    try {
+      const hash = sha256Hex(credential!);
+      const m = await this.data.mounts.mount(hash, mountId);
+      if (m === undefined || m.refusal !== null || m.instanceId !== instanceId) return [];
+      const state = r.state;
+      const roles = effectiveRoles(m.ceilingRoles, m.roles);
+      return (await this.liveDataTools(hash, mountId, m))
+        .filter((t) => dataPreChecks(t, { effectiveRoles: roles, callerRoles: state.spaceRoles, purpose: state.purpose }) === undefined)
+        .filter((t) => {
+          const d = this.personalCap(state, this.decideFor({ ...state, toolAllowlist: dataAllowlist(state.toolAllowlist, state.spaceRoles, t) }, t, undefined));
+          return d.decision !== 'deny' && dataPostChecks(t, d, state.presetTools) === undefined;
+        })
+        .map((t) => ({ name: t.tool, ...(t.data.observed.description === undefined ? {} : { description: t.data.observed.description }), inputSchema: t.data.observed.inputSchema ?? { type: 'object' } }));
+    } catch {
+      return [];
+    }
+  }
+
+  /** `data.called` (and the timeline decision); audit first, fail closed. Denials of a storm are counted, not audited. */
+  private async dataDenied(ctx: CredentialContext, state: CallState | undefined, base: Record<string, unknown>, code: DataRefusalCode, d?: Decision): Promise<ToolCallResult> {
+    const text = code === 'pdp' ? (d?.reason ?? '服务暂不可用') : DATA_REFUSAL_TEXT[code];
+    if (await this.throttled(ctx, code, String(base.mountId ?? 'data'))) return fail(text);
+    try {
+      await this.audit.record({ type: 'data.called', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { ...base, decision: 'deny', reason: code === 'pdp' ? (d?.reason ?? 'pdp') : code, ...(d === undefined ? {} : { allowedLevel: d.allowedLevel, scope: d.scope, policy: d.policy }), ...this.personalAudit(state) } });
+    } catch {
+      return fail('服务暂不可用');
+    }
+    if (typeof base.server === 'string' && typeof base.tool === 'string') this.emit(ctx, { tool: base.tool, server: base.server, decision: 'deny', reason: text });
+    return fail(text);
+  }
+
+  /** One data mount `tools/call` through the data gateway (design 2.7 steps 1–10). */
+  /**
+   * Spec 044 AC11 / NFR-SEC-008 item 8: a data mount `tools/call` the transport turn gate already refused outside the turn
+   * is audited like the gateway's own `outside-turn` refusal (first per window, the rest counted). Nothing is called; an
+   * unknown credential or a non-personal context audits nothing here (the transport logged it).
+   */
+  async auditDataOutsideTurn(instanceId: string, credential: string | undefined, mountId: string, toolName: string): Promise<void> {
+    const r = await this.resolve(credential, instanceId);
+    if (r === undefined || r.invalid || r.mismatch !== undefined || r.state?.personal === undefined) return;
+    const tool = DATA_TOOL_NAME.test(toolName) ? toolName : '<invalid>';
+    const base: Record<string, unknown> = { callId: null, sessionId: r.ctx.sessionId, instanceId, spaceId: r.ctx.spaceId, memberId: r.ctx.memberId, purpose: r.state.purpose, tool, ...(MOUNT_ID.test(mountId) ? { mountId } : {}) };
+    if (this.data !== undefined && MOUNT_ID.test(mountId)) {
+      const m = await this.data.mounts.mount(sha256Hex(credential!), mountId).catch(() => undefined);
+      if (m !== undefined && m.instanceId === instanceId) Object.assign(base, { installId: m.installId, entryId: m.entryId, archiveSha256: m.archiveSha256, server: m.server, versionId: m.versionId });
+    }
+    await this.dataDenied(r.ctx, r.state, base, 'outside-turn');
+  }
+
+  async callData(instanceId: string, credential: string | undefined, mountId: string, toolName: string, args: Record<string, unknown>): Promise<ToolCallResult> {
+    const started = Date.now();
+    const r = await this.resolve(credential, instanceId);
+    if (r === undefined) return fail('身份校验失败');
+    const ctx = r.ctx;
+    const tool = DATA_TOOL_NAME.test(toolName) ? toolName : '<invalid>';
+    const base: Record<string, unknown> = { callId: null, sessionId: ctx.sessionId, instanceId, spaceId: ctx.spaceId, memberId: ctx.memberId, purpose: r.state?.purpose ?? null, tool, ...(MOUNT_ID.test(mountId) ? { mountId } : {}) };
+    if (r.invalid || r.mismatch !== undefined || r.state === undefined) return this.dataDenied(ctx, r.state, base, 'tool-not-found');
+    const state = r.state;
+    if (state.authoring !== undefined) return this.dataDenied(ctx, state, base, 'data-not-in-authoring');
+    if (state.personal === undefined || this.data === undefined || !MOUNT_ID.test(mountId)) return this.dataDenied(ctx, state, base, 'tool-not-found');
+    const hash = sha256Hex(credential!);
+    let m: DataMountContext | undefined;
+    try {
+      m = await this.data.mounts.mount(hash, mountId);
+    } catch {
+      return this.dataDenied(ctx, state, base, 'data-plugin-unavailable');
+    }
+    if (m === undefined || m.instanceId !== instanceId) return this.dataDenied(ctx, state, base, 'data-mount-not-found');
+    Object.assign(base, { installId: m.installId, entryId: m.entryId, archiveSha256: m.archiveSha256, server: m.server, versionId: m.versionId });
+    if (m.refusal !== null) return this.dataDenied(ctx, state, base, m.refusal);
+    if (!state.personal.turnActive) return this.dataDenied(ctx, state, base, 'outside-turn');
+    const limited = await this.rateLimit(state);
+    if (limited !== undefined) return this.dataDenied(ctx, state, base, limited);
+    let tools: DataToolDescriptor[];
+    try {
+      tools = await this.liveDataTools(hash, mountId, m);
+    } catch (error) {
+      if (error instanceof DataInvokerError && error.code === 'credential-leak') await this.reportDataLeak(ctx.tenantId, hash, mountId);
+      return this.dataDenied(ctx, state, base, 'data-plugin-unavailable');
+    }
+    const t = tools.find((x) => x.tool === toolName);
+    if (t === undefined) return this.dataDenied(ctx, state, base, 'tool-not-found');
+    Object.assign(base, { level: t.level });
+    if (await this.egressFlagStale(state, t)) return this.dataDenied(ctx, state, base, 'egress-flag-stale');
+    const pre = dataPreChecks(t, { effectiveRoles: effectiveRoles(m.ceilingRoles, m.roles), callerRoles: state.spaceRoles, purpose: state.purpose });
+    if (pre !== undefined) return this.dataDenied(ctx, state, base, pre);
+    const d = this.personalCap(state, this.decideFor({ ...state, toolAllowlist: dataAllowlist(state.toolAllowlist, state.spaceRoles, t) }, t, args));
+    if (d.decision === 'deny' || d.decision === 'needs_approval') return this.dataDenied(ctx, state, base, 'pdp', d);
+    const post = dataPostChecks(t, d, state.presetTools);
+    if (post !== undefined) return this.dataDenied(ctx, state, base, post, d);
+    // Security review L2: an accepted `claims` tool without a claims signer would reach the source unscoped — refused.
+    if (t.data.scopeSupport === 'claims' && t.data.claimsAccepted && this.data.claims === undefined) return this.dataDenied(ctx, state, base, 'scope-unsupported', d);
+    // AC13 (REQ-DP-004): a declared handle parameter must carry a handle; a raw identifier there is refused.
+    if (Object.keys(t.handleParams ?? {}).some((p) => Object.hasOwn(args, p) && !(typeof args[p] === 'string' && HANDLE_PATTERN.test(args[p])))) return this.dataDenied(ctx, state, base, 'bad-handle', d);
+    let call: { args: Record<string, unknown>; resolved: Map<string, string> };
+    try {
+      call = await this.resolveHandles(state, t, args);
+    } catch {
+      return this.dataDenied(ctx, state, base, 'bad-handle', d);
+    }
+    // Coordinator decision 6: the intent row before the runner is called; its failure refuses the call.
+    const callId = crypto.randomUUID();
+    Object.assign(base, { callId });
+    try {
+      await this.audit.record({ type: 'data.calling', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { callId, memberId: ctx.memberId, instanceId, spaceId: ctx.spaceId, purpose: state.purpose, sessionId: ctx.sessionId, installId: m.installId, archiveSha256: m.archiveSha256, server: m.server, tool: t.tool, decision: d.decision, level: t.level, scope: d.scope, ...this.personalAudit(state) } });
+    } catch {
+      return fail('服务暂不可用');
+    }
+    const claims = t.data.claimsAccepted && t.data.scopeSupport === 'claims'
+      ? this.data.claims!({ aud: m.installId, tenantId: ctx.tenantId, memberId: ctx.memberId, spaceId: ctx.spaceId, purpose: state.purpose, scope: d.scope, sessionId: ctx.sessionId, callId })
+      : undefined;
+    let raw: Awaited<ReturnType<DataInvoker['call']>>;
+    try {
+      raw = await this.data.invoker.call({ tenantId: ctx.tenantId, installId: m.installId, sandboxKey: m.sandboxKey!, runnerId: m.runnerId! }, t.tool, call.args, claims === undefined ? {} : { claims });
+    } catch (error) {
+      if (error instanceof DataInvokerError && error.code === 'credential-leak') {
+        this.log({ level: 'alert', event: 'data.credential-leak', tenantId: ctx.tenantId, installId: m.installId });
+        // Security review L5: durable — the mount is refused from now on and the server's reconciliation disables it.
+        await this.reportDataLeak(ctx.tenantId, hash, mountId);
+        await auditOrAlert(this.audit, { type: 'data.credential-leak', tenantId: ctx.tenantId, actor: 'system', target: m.installId, after: { installId: m.installId, archiveSha256: m.archiveSha256, server: m.server, tool: t.tool, where: error.where ?? 'call' } }, this.log);
+        return this.finishData(ctx, state, base, started, 'deny', 'credential-leak', d, fail(DATA_REFUSAL_TEXT['credential-leak']));
+      }
+      return this.finishData(ctx, state, base, started, 'deny', 'runner-error', d, fail(DATA_REFUSAL_TEXT['runner-error']));
+    }
+    const collector = this.handles?.collector(ctx.tenantId, t.connector!);
+    let processed: ReturnType<typeof processDataResult>;
+    try {
+      processed = processDataResult(raw, t, d.allowedLevel, { formats: this.data.formats, ...(collector === undefined ? {} : { handle: (type: string, value: string) => collector.handle(type, value) }) });
+      if (collector !== undefined && !('refused' in processed)) {
+        if (collector.size > 200) processed = { refused: '结果中的标识过多' };
+        else await collector.flush();
+      }
+    } catch {
+      return this.finishData(ctx, state, base, started, 'deny', 'result-unavailable', d, fail('服务暂不可用'));
+    }
+    if ('refused' in processed) return this.finishData(ctx, state, base, started, 'deny', processed.refused, d, fail(processed.refused));
+    if (processed.isError) return this.finishData(ctx, state, base, started, d.decision, 'tool-error', d, { isError: true, text: DATA_TOOL_ERROR_TEXT }, { dropped: processed.dropped });
+    if (this.handles?.echoes(processed.value, call.resolved)) {
+      this.log({ level: 'alert', event: 'handle.echo', tenantId: ctx.tenantId, tool: t.name });
+      return this.finishData(ctx, state, base, started, 'deny', 'handle-echo', d, fail('结果无法按字段裁剪'));
+    }
+    if (processed.text.length > MAX_INSPECTED) return this.finishData(ctx, state, base, started, 'deny', 'result-too-large', d, fail('结果过大'));
+    const g = this.guard.inspect(processed.value);
+    if (g.tooLarge === true) return this.finishData(ctx, state, base, started, 'deny', 'result-too-large', d, fail('结果过大'));
+    const text = typeof g.value === 'string' ? g.value : JSON.stringify(g.value);
+    const max = this.data.maxChars;
+    const out = text.length > max ? `${text.slice(0, max - 1)}…` : text;
+    const decision = processed.redacted > 0 ? 'redact' : d.decision;
+    return this.finishData(ctx, state, base, started, decision, decision === 'redact' ? 'redact' : 'allow', d, { isError: false, text: out }, { redacted: processed.redacted, handles: processed.handles, undeclared: processed.undeclared, dropped: processed.dropped, resultBytes: Buffer.byteLength(out), ...(g.hits.length > 0 ? { injection: g.hits } : {}) });
+  }
+
+  /** Result row `data.called` (synchronous; a failure voids the result) and the timeline decision. */
+  private async finishData(ctx: CredentialContext, state: CallState, base: Record<string, unknown>, started: number, decision: string, reason: string, d: Decision, result: ToolCallResult, extra: Record<string, unknown> = {}): Promise<ToolCallResult> {
+    try {
+      await this.audit.record({ type: 'data.called', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { ...base, decision, reason, allowedLevel: d.allowedLevel, scope: d.scope, policy: d.policy, redacted: 0, handles: 0, undeclared: {}, dropped: 0, resultBytes: 0, ...extra, durationMs: Date.now() - started, ...this.personalAudit(state) } });
+    } catch {
+      return fail('服务暂不可用');
+    }
+    const redacted = typeof extra.redacted === 'number' ? extra.redacted : 0;
+    this.emit(ctx, { tool: String(base.tool), server: String(base.server), decision: decision === 'redact' ? 'redact' : decision === 'deny' ? 'deny' : 'allow', reason: result.isError && decision === 'deny' ? result.text : decision === 'redact' ? REASON.redact : REASON.allow, ...(redacted > 0 ? { redacted } : {}) });
+    return result;
   }
 
   /**

@@ -1644,6 +1644,8 @@ export interface paths {
          * 安装插件
          * @description `member`：调用者本人（空间允许成员个人安装时）；`space`：该空间负责人或租户管理员；`tenant`：租户管理员。越权 403 `market-forbidden`。
          *     只能安装成员可见且 published、未暂停的版本，否则 409 `version-not-installable`；同一范围同名根包 409 `package-name-installed`。写审计 `market.install-created`。
+         *     规格 044：数据插件（条目类别 `data`）只能由**租户管理员**安装，范围只能是 `tenant` 或 `space`——成员或空间负责人安装 403 `data-plugin-install-forbidden`，
+         *     `member` 范围 400 `data-plugin-scope`；与同一范围内已安装数据插件的服务器名相同 409 `data-server-name-conflict`。安装后范围内的全部成员可调用其已确认的工具（数据网关逐次判定）。
          *
          */
         post: operations["createMarketInstall"];
@@ -1735,7 +1737,7 @@ export interface paths {
         put?: never;
         /**
          * 新建租户市场条目
-         * @description 租户管理员。`kind` 只接受 `dsh`（`data` 400 `kind-unsupported`）；文本含敏感数据 400 `text-sensitive`；根包名已存在 409 `entry-exists`。写审计 `market.entry-created`。
+         * @description 租户管理员。`kind` 为 `dsh` 或 `data`（规格 044：数据插件，类别创建后不可修改）；文本含敏感数据 400 `text-sensitive`；根包名已存在 409 `entry-exists`。写审计 `market.entry-created`。
          */
         post: operations["createTenantMarketEntry"];
         delete?: never;
@@ -2800,6 +2802,8 @@ export interface components {
             target: string;
             /** @description 原文 JSON 文本 */
             payload: string;
+            /** @description 规格 044：载荷 `origin` 为 `personal-instance` 或 `authoring-instance` 的行（`data.called`、`data.calling`、个人 / 创作实例的 `tool.called` / `tool.denied` 与 `model.requested`）附带固定说明"来自个人实例的调用无法区分是成员、模型还是插件代码发起"；其他行没有该字段 */
+            note?: string;
         };
         AuditVerifyRequest: {
             /**
@@ -3160,7 +3164,7 @@ export interface components {
         MarketEntryInput: {
             packageName: components["schemas"]["NpmPackageName"];
             /**
-             * @description 9.3 只接受 dsh（data 400 kind-unsupported）
+             * @description `data`（规格 044）：数据插件，只限租户管理员上传与平台导入（`market:import --entry`）；创建后不可修改。`data` 条目的每个版本入库时必须带合法的数据声明 `guling-data.json`
              * @default dsh
              * @enum {string}
              */
@@ -3232,7 +3236,7 @@ export interface components {
             packageName: string;
             version: string | null;
             state: components["schemas"]["MarketVersionState"];
-            /** @description 入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交） */
+            /** @description 入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交）；数据插件（规格 044）另有 `data-declaration-missing`、`data-declaration-invalid`、`data-transport-unsupported`、`data-row-mismatch`、`data-build-unsupported`、`data-kernel-import` */
             rejectCode: string | null;
             installSuspended?: boolean;
             submittedBy: components["schemas"]["Id"];
@@ -3361,6 +3365,12 @@ export interface components {
                     defaultEnabled: boolean;
                 }[];
                 skills?: string[];
+                /** @description 规格 044：数据插件的数据服务器与在本人个人实例中的挂载状态（只读）。`mounted` 已挂载；`restart-required` 重启实例后挂载；`name-conflict` 组合中有同名或名称不确定的 MCP 行，不挂载；`kernel-unsupported` 当前内核版本没有该版本的 MCP 定义记录，不挂载；`unavailable` 数据插件暂不可用（停用、沙箱未就绪或运行器不可用） */
+                dataServers?: {
+                    serverName: string;
+                    /** @enum {string} */
+                    mount: "mounted" | "restart-required" | "name-conflict" | "kernel-unsupported" | "unavailable";
+                }[];
             }[];
             overridden: {
                 installId: string;

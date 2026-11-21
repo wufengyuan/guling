@@ -315,7 +315,8 @@ export interface components {
         DataLevel: "L0" | "L1" | "L2" | "L3";
         /** @enum {string} */
         Purpose: "clinical" | "qc_audit" | "research";
-        RoleSet: null | string[];
+        /** @description null 表示不限；空数组表示拒绝全部角色 */
+        RoleSet: string[] | null;
         Error: {
             code: string;
             /** @description 中文说明 */
@@ -421,11 +422,15 @@ export interface components {
             /** @enum {string} */
             state: "pending" | "confirmed" | "blocked" | "write-unsupported";
             /** @description 声明中的工具项（规范化后） */
-            declared: Record<string, never>;
+            declared: {
+                [key: string]: unknown;
+            };
             observedSignatureSha256?: components["schemas"]["Sha256"];
             /** @description 第三方文本，按纯文本显示 */
             observedDescription?: string;
-            observedInputSchema?: Record<string, never>;
+            observedInputSchema?: {
+                [key: string]: unknown;
+            };
             confirmed?: components["schemas"]["ToolConfirmationInput"];
             /** Format: date-time */
             confirmedAt?: string;
@@ -455,7 +460,9 @@ export interface components {
         };
         DataPluginDetail: components["schemas"]["DataPluginSummary"] & {
             /** @description 规范化后的 `guling-data.json`（不含凭据值；凭据只有变量名） */
-            declaration: Record<string, never>;
+            declaration: {
+                [key: string]: unknown;
+            };
             toolList: components["schemas"]["DataTool"][];
             bindings: components["schemas"]["Binding"][];
         };

@@ -14,6 +14,14 @@ listener "tcp" {
   tls_min_version = "tls13"
 }
 
+# 规格 044：数据插件运行器只在 data-run-t1 与 dsnet-t1 上，经此监听以自己的 AppRole 读取本租户的数据源凭据（同一 TLS 证书含两个 IP SAN）。
+listener "tcp" {
+  address         = "172.30.140.73:8200"
+  tls_cert_file   = "/openbao/file/tls/server.pem"
+  tls_key_file    = "/openbao/file/tls/server-key.pem"
+  tls_min_version = "tls13"
+}
+
 listener "tcp" {
   address     = "127.0.0.1:8201"
   tls_disable = true

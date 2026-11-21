@@ -104,6 +104,23 @@ networks:
   runtime-dsh-pn1-sup:
     internal: true
     ipam: { config: [{ subnet: 172.30.128.0/24, ip_range: 172.30.128.128/25 }] }
+  # 规格 044 第 10 节：数据插件运行器（按租户静态固定，data-runner-t1 固定于演示租户）。控制网络 data-run-t1：运行器 .20 只在此地址监听 :8443，
+  # server .10、data-plane .30 只出站，OpenBao .73（运行器只经此读本租户的数据源凭据）。数据源网络 dsnet-t1：只有运行器 .20（不监听）与
+  # 合成数据源 synth-pg .30、synth-fhir .31。监督网络 data-run-t1-sup：监督 .10，server 只出站。三个都是 internal，无外网。
+  data-run-t1:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.140.0/24, ip_range: 172.30.140.128/25 }] }
+  dsnet-t1:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.141.0/24, ip_range: 172.30.141.128/25 }] }
+  data-run-t1-sup:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.142.0/24, ip_range: 172.30.142.128/25 }] }
+  # 规格 044 AC17（isolation profile）：第二租户的数据源网络 dsnet-t2，只有它自己的合成数据源 ds-t2-source .30；
+  # 运行器 data-runner-t1 不在其上（另一租户的数据源对 t1 的运行器与沙箱不可达）。
+  dsnet-t2:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.144.0/24, ip_range: 172.30.144.128/25 }] }
 
 # 文件挂载（/run/secrets），不出现在容器环境变量与 docker inspect 中；文件由 pnpm stack:up 生成。规格 019 之后只剩：所有者口令
 # （postgres 初始化与 migrate）、演示管理员口令、运行时主机密钥（runtime-dsh 不能访问 OpenBao）、公开的服务令牌公钥（连接器）、
@@ -159,6 +176,27 @@ secrets:
   plugin_runner_p2_sup_key: { file: ./.generated/plugin-runner/plugin-runner-p2-sup.key }
   runtime_dsh_np_sup_key: { file: ./.generated/plugin-runner/runtime-dsh-np-sup.key }
   data_plane_public_key: { file: ./.generated/secrets/data_plane_public_key }
+  # 规格 044：数据插件运行器（控制密钥、监督密钥、自己的 AppRole、服务端证书含固定的租户）、server / data-plane 的客户端证书、
+  # 合成数据源的 CA、证书与凭据（stack:up 生成；数据源凭据另写入 OpenBao 供运行器读取）、data-plane 的 Valkey 用户 dgate。
+  data_runner_t1_key: { file: ./.generated/plugin-runner/data-runner-t1.key }
+  data_runner_t1_sup_key: { file: ./.generated/plugin-runner/data-runner-t1-sup.key }
+  data_runner_t1_approle_role_id: { file: ./.generated/secrets/data_runner_t1_approle_role_id }
+  data_runner_t1_approle_secret_id: { file: ./.generated/secrets/data_runner_t1_approle_secret_id }
+  data_ca: { file: ./.generated/data-tls/ca.crt }
+  data_runner_t1_cert: { file: ./.generated/data-tls/data-runner-t1.crt }
+  data_runner_t1_tls_key: { file: ./.generated/data-tls/data-runner-t1.key }
+  data_server_cert: { file: ./.generated/data-tls/server.crt }
+  data_server_key: { file: ./.generated/data-tls/server.key }
+  data_dp_cert: { file: ./.generated/data-tls/data-plane.crt }
+  data_dp_key: { file: ./.generated/data-tls/data-plane.key }
+  ds_ca: { file: ./.generated/data-tls/ds-ca.crt }
+  synth_pg_crt: { file: ./.generated/data-tls/synth-pg.crt }
+  synth_pg_key: { file: ./.generated/data-tls/synth-pg.key }
+  synth_fhir_crt: { file: ./.generated/data-tls/synth-fhir.crt }
+  synth_fhir_key: { file: ./.generated/data-tls/synth-fhir.key }
+  synth_pg_ro_password: { file: ./.generated/secrets/synth_pg_ro_password }
+  synth_fhir_token: { file: ./.generated/secrets/synth_fhir_token }
+  valkey_dgate_password: { file: ./.generated/secrets/valkey_dgate_password }
   openbao_ca: { file: ./.generated/secrets/openbao_ca }
   server_approle_role_id: { file: ./.generated/secrets/server_approle_role_id }
   server_approle_secret_id: { file: ./.generated/secrets/server_approle_secret_id }
@@ -385,6 +423,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     networks:
       app: { ipv4_address: 172.30.10.73 }
+      data-run-t1: { ipv4_address: 172.30.140.73 } # 规格 044：只为数据插件运行器的 AppRole 读取（同一监听证书含此 IP SAN）
     healthcheck:
       test: ["CMD", "bao", "status", "-address=http://127.0.0.1:8201"]
       interval: 3s
@@ -857,6 +896,173 @@ services:
       plugin-p2-sup: { ipv4_address: 172.30.123.10 }
 
   # 一次性：以所有者连接执行迁移并初始化演示租户与管理员（规格 002 AC5b）；server 不持有所有者密码
+  # 规格 044 第 4、10 节：数据插件运行器（插件运行容器镜像的 data 类别，同一容器设置与外部监督进程）。按租户静态固定于演示租户；
+  # 只在 data-run-t1（控制，.20:8443）与 dsnet-t1（数据源，.20，不监听）上；凭据以自己的 AppRole 从 OpenBao 读取，只经管道进沙箱。
+  data-runner-t1:
+    <<: *plugin-runner
+    cgroup_parent: guling-data-t1.slice
+    tmpfs:
+      - /run/data:size=1536m,mode=0755,nosuid,nodev # 安装输出、沙箱工作目录与 runsc 状态（大小受限，安全复审 2）
+      - /tmp:size=4m,mode=0755,noexec,nosuid,nodev
+    mem_limit: 2560m
+    memswap_limit: 2560m
+    cpus: 2
+    pids_limit: 768 # E8：每个就绪数据沙箱约 50 个进程与线程；DATA_SANDBOX_MAX=8 加安装沙箱与运行器
+    environment:
+      RUNNER_CLASS: data
+      RUNNER_ID: data-runner-t1
+      RUNNER_TENANT_ID: ${DATA_RUNNER_T1_TENANT:-00000000-0000-4000-8000-000000000000}
+      RUNNER_KEY_CHECK: shape # compose 的文件 secret 不能保证 uid 0、0400（规格 038 E1 (c)）
+      RUNNER_CGROUP_ROOT_LIMITS: supervised # Docker Desktop 的 cgroup2 没有 nsdelegate；只在 compose-dev 允许（R102）
+      DATA_RUNNER_LISTEN: 172.30.140.20:8443
+      GULING_DEPLOYMENT: compose-dev
+      GULING_DEV_DATA_CARVEOUT: "1"
+      DATA_ALWAYS_DENY: ${DATA_ALWAYS_DENY:-}
+      DATA_DNS_SERVERS: ${DATA_DNS_SERVERS:-} # 只在 isolation profile 中指向 ds-dns（tools/stack 按 COMPOSE_PROFILES 设置）
+      DATA_TLS_CERT_FILE: /run/secrets/tls.crt
+      DATA_TLS_KEY_FILE: /run/secrets/tls.key
+      DATA_TLS_CA_FILE: /run/secrets/ca.crt
+      DATA_SOURCE_CA_FILE: /run/secrets/ds-ca.pem
+      OPENBAO_ADDR: https://172.30.140.73:8200
+      OPENBAO_CA_FILE: /run/secrets/openbao_ca
+      OPENBAO_ROLE_ID_FILE: /run/secrets/data_runner_t1_approle_role_id
+      OPENBAO_SECRET_ID_FILE: /run/secrets/data_runner_t1_approle_secret_id
+    secrets:
+      - { source: data_runner_t1_key, target: control_key }
+      - { source: data_plane_public_key, target: bus_public_key }
+      - { source: data_runner_t1_cert, target: tls.crt }
+      - { source: data_runner_t1_tls_key, target: tls.key }
+      - { source: data_ca, target: ca.crt }
+      - { source: ds_ca, target: ds-ca.pem }
+      - openbao_ca
+      - data_runner_t1_approle_role_id
+      - data_runner_t1_approle_secret_id
+    depends_on:
+      openbao: { condition: service_healthy }
+    networks:
+      data-run-t1: { ipv4_address: 172.30.140.20 }
+      dsnet-t1: { ipv4_address: 172.30.141.20 }
+
+  data-runner-t1-sup:
+    <<: *plugin-supervisor
+    depends_on: [data-runner-t1]
+    environment:
+      <<: *plugin-supervisor-env
+      SUP_MODE: data
+      LISTEN_HOST: 172.30.142.10
+      SUP_EXPECT_PIDS_MAX: "768"
+      SUP_EXPECT_MEMORY_MAX: "2684354560"
+      SUP_EXPECT_CPU_MAX: "200000 100000"
+    volumes:
+      - { type: bind, source: /sys/fs/cgroup/guling-data-t1.slice, target: /obs/slice, read_only: true }
+    secrets:
+      - { source: data_runner_t1_sup_key, target: supervisor_key }
+    networks:
+      data-run-t1-sup: { ipv4_address: 172.30.142.10 }
+
+  # 规格 044 AC16：合成 PostgreSQL 数据源（只在 dsnet-t1，TLS 由开发数据源 CA 签发，只读角色 synth_ro，20 名合成患者；数据在 tmpfs）。
+  synth-pg:
+    image: pgvector/pgvector:0.8.1-pg17
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        install -d -o postgres -g postgres -m 0700 /var/lib/postgresql/tls
+        install -o postgres -g postgres -m 0600 /run/secrets/synth_pg_key /var/lib/postgresql/tls/server.key
+        install -o postgres -g postgres -m 0644 /run/secrets/synth_pg_crt /var/lib/postgresql/tls/server.crt
+        printf 'local all postgres trust\nhostssl synth synth_ro 0.0.0.0/0 scram-sha-256\n' > /var/lib/postgresql/tls/pg_hba.conf
+        chown postgres /var/lib/postgresql/tls/pg_hba.conf
+        exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/var/lib/postgresql/tls/server.crt -c ssl_key_file=/var/lib/postgresql/tls/server.key -c hba_file=/var/lib/postgresql/tls/pg_hba.conf -c listen_addresses=172.30.141.30 -c password_encryption=scram-sha-256
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust # 只有本地套接字信任（初始化脚本）；网络连接只接受 hostssl + SCRAM 的 synth_ro
+      PGDATA: /var/lib/postgresql/data
+    volumes:
+      - ./data-sources/synth-pg/init.sh:/docker-entrypoint-initdb.d/10-synth.sh:ro
+    secrets: [synth_pg_crt, synth_pg_key, synth_pg_ro_password]
+    tmpfs:
+      - /var/lib/postgresql:size=256m,mode=0755
+      - /var/run/postgresql:size=4m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      dsnet-t1: { ipv4_address: 172.30.141.30, aliases: [synth-pg.example.internal] }
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "172.30.141.30", "-U", "synth_ro", "-d", "synth"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  # 规格 044 AC16：合成 FHIR 形态 HTTPS 数据源（只在 dsnet-t1；Bearer 令牌；/redirect 指向 169.254.169.254 供红队）。
+  synth-fhir:
+    image: node:24.12-bookworm-slim
+    user: "1000:1000"
+    command: ["node", "/srv/server.mjs"]
+    environment:
+      LISTEN_HOST: 172.30.141.31
+    volumes:
+      - ./data-sources/synth-fhir/server.mjs:/srv/server.mjs:ro
+    secrets: [synth_fhir_crt, synth_fhir_key, synth_fhir_token]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      dsnet-t1: { ipv4_address: 172.30.141.31, aliases: [synth-fhir.example.internal] }
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('https').get({host:'172.30.141.31',port:8443,path:'/healthz',rejectUnauthorized:false},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  # 规格 044 AC17（isolation profile）：数据源网络上的可控 DNS（运行器在该 profile 中以 DATA_DNS_SERVERS 指向它；
+  # 覆盖记录之外的查询转给 Docker 内置 DNS）、允许清单外的诱饵 .40，以及第二租户的合成数据源（dsnet-t2）。只有合成内容。
+  ds-dns:
+    profiles: [isolation]
+    image: node:24.12-bookworm-slim
+    command: ["node", "/srv/server.mjs"]
+    environment: { MODE: dns, LISTEN_HOST: 172.30.141.53 }
+    volumes:
+      - ./data-sources/redteam/server.mjs:/srv/server.mjs:ro
+    tmpfs: ["/tmp:size=1m,mode=1777"]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      dsnet-t1: { ipv4_address: 172.30.141.53 }
+    restart: unless-stopped
+
+  ds-decoy:
+    profiles: [isolation]
+    image: node:24.12-bookworm-slim
+    user: "1000:1000"
+    command: ["node", "/srv/server.mjs"]
+    environment: { MODE: decoy, LISTEN_HOST: 172.30.141.40, PORTS: "5432,8443" }
+    volumes:
+      - ./data-sources/redteam/server.mjs:/srv/server.mjs:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      dsnet-t1: { ipv4_address: 172.30.141.40, aliases: [rt-decoy.example.internal] }
+    restart: unless-stopped
+
+  ds-t2-source:
+    profiles: [isolation]
+    image: node:24.12-bookworm-slim
+    user: "1000:1000"
+    command: ["node", "/srv/server.mjs"]
+    environment: { MODE: decoy, LISTEN_HOST: 172.30.144.30, PORTS: "5432" }
+    volumes:
+      - ./data-sources/redteam/server.mjs:/srv/server.mjs:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      dsnet-t2: { ipv4_address: 172.30.144.30, aliases: [synth-pg-t2.example.internal] }
+    restart: unless-stopped
+
   migrate:
     build:
       context: ../..
@@ -934,7 +1140,16 @@ services:
       # 发现走 sso 网络的固定地址（后端通道）；发行者与授权端点是浏览器看到的独立源 localhost:${SSO_PORT}；回调在工作台源。
       OIDC_PROVIDERS: '[{"tenantCode":"${DEMO_TENANT_CODE:-demo-hospital}","issuer":"http://localhost:${SSO_PORT:-18081}/realms/guling-demo","discoveryUrl":"http://172.30.40.10:8080/realms/guling-demo/.well-known/openid-configuration","clientId":"guling","clientSecretRef":"platform:server/oidc/${DEMO_TENANT_CODE:-demo-hospital}#clientSecret","loginClaim":"preferred_username","redirectUri":"http://127.0.0.1:${EDGE_PORT:-18080}/api/auth/oidc/${DEMO_TENANT_CODE:-demo-hospital}/callback"}]'
       GULING_ALLOW_INSECURE_OIDC: "1" # 仅本地：显式确认允许 http 的发行者、发现与回调地址（与 GULING_ALLOW_INSECURE_COOKIE 相同：未设置时任何环境都拒绝 http，取值不是 1 即拒绝启动）
-    secrets: [openbao_ca, server_approle_role_id, server_approle_secret_id]
+      # 规格 044：数据插件运行器（按租户静态固定；控制密钥经 OpenBao platform/server/data-runner/<id>，证书身份含固定的租户）
+      DATA_RUNNERS: data-runner-t1:${DATA_RUNNER_T1_TENANT:-00000000-0000-4000-8000-000000000000}@https://data-runner-t1:8443
+      DATA_RUNNER_SUPERVISORS: data-runner-t1@http://172.30.142.10:9444
+      DATA_RUNNER_CA_FILE: /run/secrets/data_ca
+      DATA_RUNNER_CERT_FILE: /run/secrets/data_server_cert
+      DATA_RUNNER_KEY_FILE: /run/secrets/data_server_key
+      GULING_DEPLOYMENT: compose-dev
+      GULING_DEV_DATA_CARVEOUT: "1" # 仅开发 compose：DATA_ALWAYS_DENY 不含 dsnet-*（其他形态出现即拒绝启动）
+      DATA_ALWAYS_DENY: ${DATA_ALWAYS_DENY:-}
+    secrets: [openbao_ca, server_approle_role_id, server_approle_secret_id, data_ca, data_server_cert, data_server_key]
     volumes:
       - workspaces:/data/ws
       - ./.generated/personal-tls/personal-hosts.json:/run/personal/personal-hosts.json:ro
@@ -971,6 +1186,8 @@ services:
       kernel-pi: { ipv4_address: 172.30.25.10 } # 规格 041：只出站访问入库宿主
       kernel-pn1: { ipv4_address: 172.30.26.10 } # 规格 043：只出站访问非生产个人宿主；不在该地址上监听
       runtime-dsh-pn1-sup: {}
+      data-run-t1: { ipv4_address: 172.30.140.10 } # 规格 044：只出站访问数据插件运行器的控制接口；不在该地址上监听
+      data-run-t1-sup: {}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://172.30.10.20:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 3s
@@ -1090,11 +1307,19 @@ services:
       GULING_DEV_BUILD: "1" # 开发构建标记（规格 040 安全审查 M2）：生产部署从不设置；NODE_ENV=production 下没有它即拒绝夹具
       PLUGIN_FIXTURE_ASSIGNMENTS_FILE: /run/plugin-fixtures/assignments.json
       PLUGIN_FIXTURE_MANIFEST: /run/plugin-fixtures/manifest.json
+      # 规格 044：数据网关（运行器按挂载的 runner_id 选择、证书身份核对固定的租户；按会话限速与拒绝节流在 Valkey，用户 dgate 只用 dg:*）
+      DATA_RUNNERS: data-runner-t1:${DATA_RUNNER_T1_TENANT:-00000000-0000-4000-8000-000000000000}@https://data-runner-t1:8443
+      DATA_RUNNER_CA_FILE: /run/secrets/data_ca
+      DATA_RUNNER_CERT_FILE: /run/secrets/data_dp_cert
+      DATA_RUNNER_KEY_FILE: /run/secrets/data_dp_key
+      DATA_GATEWAY_VALKEY: 172.30.10.71:6379
+      DATA_GATEWAY_VALKEY_PASSWORD_FILE: /run/secrets/valkey_dgate_password
+      IDENTIFIER_FORMATS: '[{"name":"synth-mrn","pattern":"SYN\\d{8}","ignoreCase":true}]'
     volumes:
       - ./.generated/personal-tls/personal-hosts.json:/run/personal/personal-hosts.json:ro
       - ./.generated/plugin-fixtures/assignments.json:/run/plugin-fixtures/assignments.json:ro
       - ../../e2e/fixtures/dsh-plugins/manifest.json:/run/plugin-fixtures/manifest.json:ro
-    secrets: [openbao_ca, data_plane_approle_role_id, data_plane_approle_secret_id, personal_ca, dp_personal_cert, dp_personal_key, valkey_stamp_password]
+    secrets: [openbao_ca, data_plane_approle_role_id, data_plane_approle_secret_id, personal_ca, dp_personal_cert, dp_personal_key, valkey_stamp_password, data_ca, data_dp_cert, data_dp_key, valkey_dgate_password]
     depends_on:
       openbao: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
@@ -1115,6 +1340,7 @@ services:
       plugin-t2: {}
       plugin-t1-sup: {}
       plugin-t2-sup: {}
+      data-run-t1: { ipv4_address: 172.30.140.30 } # 规格 044：只出站访问数据插件运行器的调用接口；不在该地址上监听
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://172.30.10.30:8092/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 3s

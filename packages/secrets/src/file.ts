@@ -150,6 +150,12 @@ export class FileSecrets implements SecretSource, TransitSigner, TransitKeys, Db
     return v;
   }
 
+  /** Spec 044 AC4: whether a secret exists (file backend: any field file of the path). */
+  async exists(mount: SecretMount, path: string): Promise<boolean> {
+    if (!PATH.test(path) || path.includes('..')) throw new SecretsUnavailableError('malformed', `${mount} path`);
+    return existsSync(join(this.dir, `${mount}__${path.replaceAll('/', '__')}`));
+  }
+
   private versions(key: string): number[] {
     if (!KEY.test(key)) throw new SecretsUnavailableError('malformed', 'transit key');
     const dir = this.file(`transit__${key}`);

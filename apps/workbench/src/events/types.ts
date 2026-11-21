@@ -43,6 +43,9 @@ export interface ToolSource {
   packageName?: string;
   title?: string;
   candidates?: { packageName: string; title?: string }[];
+  /** Spec 044: the MCP server and the tool within it, computed by core with the adapter (never parsed here). */
+  server?: string;
+  tool?: string;
 }
 type ApprovalOutcome = 'answered' | 'approved' | 'rejected' | 'expired';
 
@@ -76,7 +79,7 @@ export interface Payloads {
   'workspace.quarantined': { dir: string; moved: number; gitConfigs?: number; fallbackDirs?: number };
   'instance.preparing': { phase: string; step?: number; total?: number };
   'kernel.unknown': { kind?: string; raw?: unknown };
-  'pep.decision': { tool: string; decision: 'allow' | 'redact' | 'deny' | 'needs_approval'; reason: string; redacted?: number; approvalId?: string; breakGlass?: boolean };
+  'pep.decision': { tool: string; server?: string; decision: 'allow' | 'redact' | 'deny' | 'needs_approval'; reason: string; redacted?: number; approvalId?: string; breakGlass?: boolean };
   'session.interrupted': { reason?: string };
   'session.recovering': { reason?: string };
   'session.recovered': { reason?: string };

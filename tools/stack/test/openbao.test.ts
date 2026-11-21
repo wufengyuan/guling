@@ -95,8 +95,9 @@ describe('REQ-OPS-004 播种清单（规格 019 AC4）', () => {
       'platform:server/runtime-host-pn/runtime-dsh-pn1',
       'platform:server/market-path-hmac',
       ...['plugin-runner-t1', 'plugin-runner-t2', 'plugin-runner-p1', 'plugin-runner-p2'].map((id) => `platform:server/plugin-runner/${id}`),
-      ...['plugin-runner-t1', 'plugin-runner-t2', 'plugin-runner-p1', 'plugin-runner-p2', 'runtime-dsh-np', 'runtime-dsh-p1', 'runtime-dsh-p2', 'runtime-dsh-prt', 'runtime-dsh-pn1'].map((id) => `platform:server/plugin-supervisor/${id}`),
+      ...['plugin-runner-t1', 'plugin-runner-t2', 'plugin-runner-p1', 'plugin-runner-p2', 'runtime-dsh-np', 'runtime-dsh-p1', 'runtime-dsh-p2', 'runtime-dsh-prt', 'runtime-dsh-pn1', 'data-runner-t1'].map((id) => `platform:server/plugin-supervisor/${id}`),
       ...['plugin-runner-t1', 'plugin-runner-t2', 'plugin-runner-p1', 'plugin-runner-p2'].map((id) => `platform:data-plane/plugin-supervisor/${id}`),
+      'platform:server/data-runner/data-runner-t1',
       'platform:server/oidc-keys',
       'platform:server/oidc/demo-hospital',
       'platform:data-plane/service-token',
@@ -150,6 +151,13 @@ describe('NFR-SEC-005 历史审计公钥在切换时钉住（安全审查 L1）'
     const ops = readFileSync(join(import.meta.dirname, '../../../deploy/compose/openbao/policies/guling-ops.hcl'), 'utf8');
     expect(ops).toContain('path "platform/data/archiver/legacy-audit-keys" { capabilities = ["read"] }');
     expect(ops).toContain('path "platform/destroy/archiver/legacy-audit-keys" { capabilities = ["deny"] }');
+  });
+
+  it('REQ-DP-009 the ops policy writes and lists data source credentials (secrets:data-source) but never reads them back', () => {
+    const ops = readFileSync(join(import.meta.dirname, '../../../deploy/compose/openbao/policies/guling-ops.hcl'), 'utf8');
+    expect(ops).toContain('path "kv/data/guling/data-sources/+/+" { capabilities = ["create", "update"] }');
+    expect(ops).toContain('path "kv/metadata/guling/data-sources/+" { capabilities = ["list"] }');
+    expect(ops).not.toMatch(/data-sources[^\n]*"read"/);
   });
 });
 

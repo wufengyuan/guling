@@ -50,11 +50,19 @@ status: approved (autonomous, 2026-11-13)
 - `runtime-dsh-pn1`（规格 043，`kernel-pn1`，172.30.26.20）：个人宿主镜像以 `HOST_CLASS=personal-nonprod` 运行，只承载创作实例；资源上限低于生产个人宿主（3 GiB、2 核、`MAX_INSTANCES=3`、数据预算 1536 MiB）；外部监督 `runtime-dsh-pn1-sup`（172.30.128.10）。server 经 `RUNTIME_HOSTS_AUTHORING` 与 OpenBao `platform/server/runtime-host-pn/runtime-dsh-pn1` 访问它；宿主清单中类别 `personal-nonprod`。
 - 开发阶段只有夹具存储：`pnpm stack:up` 先运行 `pnpm plugin-fixtures:build --check`，产物在 `deploy/compose/.generated/plugin-fixtures/{default,isolation}/`（红队夹具只在 `isolation`）；server、数据平面与包源只在 `PLUGIN_FIXTURES_ENABLED=1` 且为开发形态时启用夹具。
 
+### 数据插件运行器与合成数据源（规格 044，步骤 9.6，已在 compose 中部署）
+
+- `data-runner-t1`（插件运行容器镜像，`RUNNER_CLASS=data`，固定于演示租户）只在控制网络 `data-run-t1`（172.30.140.0/24，`.20:8443` 监听；server `.10`、data-plane `.30` 只出站；OpenBao `.73` 的第二个 TLS 监听只供运行器的 AppRole）与数据源网络 `dsnet-t1`（172.30.141.0/24，运行器 `.20` 不监听）上；外部监督进程 `data-runner-t1-sup` 在 `data-run-t1-sup`（172.30.142.0/24）。三个网络都是 internal。
+- 合成数据源 `synth-pg`（`.30`，TLS + SCRAM，只读 `synth_ro`）与 `synth-fhir`（`.31`，HTTPS）只在 `dsnet-t1`，网络别名即登记主机名 `synth-*.example.internal`。server、data-plane、个人宿主都不在 `dsnet-*` 上。
+- `DATA_ALWAYS_DENY` 由 `tools/stack` 从 compose 文件逐个列出除 `dsnet-*` 外的全部网段；开发例外标记 `GULING_DEV_DATA_CARVEOUT=1` 只在 `GULING_DEPLOYMENT=compose-dev` 时允许；种子允许清单只有两个 `/32`。
+- 运行器容量：每个就绪数据沙箱约 70 MiB 与约 50 个进程与线程；`data-runner-t1` 的 `pids_limit` 为 768（`DATA_SANDBOX_MAX` 缺省 8 加一个安装沙箱与运行器），监督进程 `SUP_EXPECT_PIDS_MAX` 同步。
+- isolation profile（红队）另有：可控 DNS `ds-dns`（`dsnet-t1` `.53`，运行器以 `DATA_DNS_SERVERS` 指向它，覆盖记录之外转给 Docker 内置 DNS）、允许清单外的诱饵 `ds-decoy`（`.40`）与第二租户的数据源网络 `dsnet-t2`（172.30.144.0/24，只有合成数据源 `ds-t2-source` `.30`；没有第二个运行器）。
+
 ### 个人实例、数据插件与内部包源（ADR-0044–0047，2026-11-17 接受，阶段 9 实施，9.3 起尚未部署的部分）
 
 - 个人运行时宿主 `runtime-dsh-p-*`（生产类）与 `runtime-dsh-pn-*`（非生产类，创作实例）：固定数量、按租户固定，容器设置同插件运行容器加 `CHOWN`、`DAC_OVERRIDE`（只给 `runsc`），各配外部监督进程；个人实例的沙箱无网络，不接入任何 compose 网络，只经宿主内的中继以 mTLS 到模型网关、data-plane（数据网关）与 `package-source`。
 - 执行者池使用现有的共享运行时宿主 `runtime-dsh` 与 `kernel` 网络。
-- `data-plugin-host-*`：按租户固定，是唯一接入该租户数据源网络的组件；数据源网络的宿主侧出站规则只放通平台允许清单内钉住的地址（Linux 上验证）；data-plane → 运行器为 mTLS。
+- 数据插件运行器（规格 044 起称 `data-runner-*`，ADR-0046 原文 `data-plugin-host-*`）：按租户静态固定，是唯一接入该租户数据源网络的组件；数据源网络的宿主侧出站规则只放通平台允许清单内钉住的地址（Linux 上验证）；server / data-plane → 运行器为 mTLS。
 - `package-source`：只读，只经运行时宿主的中继可达，不接入 `kernel` 网络。
 - 开发阶段只用 compose（Docker Desktop）；生产形态（Linux 用户命名空间加 Yama，或 Kubernetes 每实例一个 Pod 加 gVisor RuntimeClass）、持久磁盘配额与实例卷静态加密是 ADR-0044"生产与 Linux 前提"，试点前选定并实测。
 

@@ -12,6 +12,8 @@ export interface Verdict {
   limitsMatch: boolean;
   runnerInstance: string;
   observedAt: string;
+  /** Spec 044 design 4.9: data runners only — the names of the per-sandbox child cgroups (the server compares them). */
+  sandboxCgroups?: string[];
 }
 
 /** Read-only client of one supervisor. Rejects when the supervisor is unreachable or answers anything malformed. */
@@ -43,6 +45,10 @@ export function parseVerdict(raw: unknown): Verdict {
     runnerInstance: r.runnerInstance,
     observedAt: r.observedAt,
   };
+  if (r.sandboxCgroups !== undefined) {
+    if (!Array.isArray(r.sandboxCgroups) || r.sandboxCgroups.length > 256 || r.sandboxCgroups.some((c) => typeof c !== 'string' || !/^[0-9A-Za-z._-]{1,64}$/.test(c))) throw new Error('verdict: sandboxCgroups is invalid');
+    v.sandboxCgroups = [...(r.sandboxCgroups as string[])];
+  }
   if (v.clean && (v.residualCgroups > 0 || !v.callsDirEmpty || !v.runscStateEmpty || !v.limitsMatch)) throw new Error('verdict: clean contradicts the observations');
   return v;
 }

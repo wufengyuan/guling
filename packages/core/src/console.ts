@@ -126,6 +126,20 @@ export interface AuditEntryDto {
   actor: string;
   target: string;
   payload: string;
+  /** Spec 044 AC14: rows from a personal / authoring instance carry the fixed provenance note. */
+  note?: string;
+}
+
+/** Spec 044 AC14: fixed note of audit rows whose payload `origin` is a personal or authoring instance. */
+export const INSTANCE_ORIGIN_NOTE = '来自个人实例的调用无法区分是成员、模型还是插件代码发起';
+export function withOriginNote(e: AuditEntryDto): AuditEntryDto {
+  let origin: unknown;
+  try {
+    origin = (JSON.parse(e.payload) as { after?: { origin?: unknown } }).after?.origin;
+  } catch {
+    return e;
+  }
+  return origin === 'personal-instance' || origin === 'authoring-instance' ? { ...e, note: INSTANCE_ORIGIN_NOTE } : e;
 }
 
 export interface AuditQueryStore {
@@ -335,7 +349,7 @@ export class ConsoleService {
 
   async searchAudit(p: Principal, filter: AuditFilter): Promise<AuditEntryDto[]> {
     authorize(p, 'audit.read');
-    return this.auditQuery.search(p.tenantId, { ...filter, limit: Math.min(Math.max(filter.limit ?? 50, 1), 100) });
+    return (await this.auditQuery.search(p.tenantId, { ...filter, limit: Math.min(Math.max(filter.limit ?? 50, 1), 100) })).map(withOriginNote);
   }
 
   private readonly verifying = new Map<string, Promise<ChainCheck>>();

@@ -7,7 +7,7 @@ import { buildApp } from './app.ts';
 import { auditPublicKeys, type AuditKeySet } from './audit-keys.ts';
 import { composeServices } from './composition.ts';
 import { buildInternalApp } from './internal.ts';
-import { oidcSecretRefs, personalHostsOf, pluginRunnerIds, validateConfig } from './config.ts';
+import { dataRunnerIds, oidcSecretRefs, personalHostsOf, pluginRunnerIds, validateConfig } from './config.ts';
 import { HttpSupervisorClient } from './supervisor-client.ts';
 
 const env = process.env;
@@ -60,6 +60,14 @@ for (const id of pluginIds) {
   pluginRunnerKeys[id] = await platform(`server/plugin-runner/${id}`, 'secret');
   pluginSupervisorKeys[id] = await platform(`server/plugin-supervisor/${id}`, 'secret');
 }
+// Spec 044 design 6: one control key per data runner and one key per its supervisor (OpenBao), read only with DATA_RUNNERS.
+const dataIds = dataRunnerIds(env);
+const dataRunnerKeys: Record<string, string> = {};
+const dataSupervisorKeys: Record<string, string> = {};
+for (const id of dataIds) {
+  dataRunnerKeys[id] = await platform(`server/data-runner/${id}`, 'secret');
+  dataSupervisorKeys[id] = await platform(`server/plugin-supervisor/${id}`, 'secret');
+}
 const checked = validateConfig(env, {
   runtimeHostSecret: await platform('server/runtime-host', 'secret'),
   ...(personalHostIds.length + intakeHostIds.length > 0
@@ -75,6 +83,7 @@ const checked = validateConfig(env, {
   dataPlanePublicKey: await platform('server/peer-keys', 'dataPlanePublicKeyPem'),
   auditPublicKeys: auditKeys.bundle,
   ...(pluginIds.length > 0 ? { pluginRunnerKeys, pluginSupervisorKeys } : {}),
+  ...(dataIds.length > 0 ? { dataRunnerKeys, dataSupervisorKeys } : {}),
   ...(withOidc ? { oidcStateKey: await platform('server/oidc-keys', 'stateKey'), oidcSubjectKey: await platform('server/oidc-keys', 'subjectKey') } : {}),
   oidcClientSecrets,
 });
@@ -156,6 +165,26 @@ const { db, deps, columnKeys, runnerPool } = composeServices(
         }),
     audit: { publicKeysPem: config.auditPublicKeysPem, maxLagDays: config.auditMaxLagDays, ...(auditKeys.retired ? { retired: auditKeys.retired } : {}) },
     market: { ...config.market, gatewayFormatsSha256: true },
+    ...(config.data === undefined
+      ? {}
+      : {
+          data: {
+            runners: config.data.runners,
+            keys: config.data.keys,
+            tls: config.data.tls,
+            supervisors: new Map(config.data.supervisors.map((x) => [x.runnerId, new HttpSupervisorClient(x.url, x.key)])),
+            // AC4: metadata only (the server never reads a data source credential).
+            credentialExists: (tenantId: string, ref: string) => secrets.exists('kv', `guling/data-sources/${tenantId}/${ref}`),
+            // Design 6: the claims verification public key only (its own path; the private key is the data plane's).
+            claimsKeys: async (): Promise<Record<string, string>> => {
+              const pem = await secrets.read('platform', 'server/data-claims-public', 'publicKeyPem').catch(() => undefined);
+              return pem === undefined ? {} : { 'data-claims': pem };
+            },
+            deploymentDenied: config.data.deploymentDenied,
+            refreshMinutes: config.data.refreshMinutes,
+            drainMinutes: config.data.drainMinutes,
+          },
+        }),
   },
   (o) => log(o),
 );
@@ -226,6 +255,24 @@ if (market !== undefined) {
   }, market.sweepIntervalMs));
   for (const t of marketLoops) t.unref();
 }
+// Spec 044: data plugin orchestration every 60 s (every 5 s after a change), source refresh, intent / result reconciliation.
+const dataLoops: NodeJS.Timeout[] = [];
+const dataRt = deps.runtime.data;
+if (config.data?.devCarveout === true) app.log.error({ event: 'data.dev-carveout-allowed', level: 'alert' }, 'alert');
+if (dataRt !== undefined && dataRt.enabled) {
+  let busy = false;
+  let last = 0;
+  const tick = () => {
+    if (busy || (Date.now() - last < 60_000 && !dataRt.pending())) return;
+    busy = true;
+    last = Date.now();
+    void dataRt.reconcile().catch((error: unknown) => log({ level: 'alert', event: 'data-plugin.reconcile-loop-failed', error: String(error).slice(0, 200) })).finally(() => (busy = false));
+  };
+  dataLoops.push(setInterval(tick, 5_000));
+  dataLoops.push(setInterval(() => void dataRt.refresh().catch((error: unknown) => log({ level: 'alert', event: 'data-source.refresh-loop-failed', error: String(error).slice(0, 200) })), dataRt.refreshMinutes * 60_000));
+  dataLoops.push(setInterval(() => void dataRt.unmatched().catch((error: unknown) => log({ level: 'alert', event: 'data.unmatched-check-failed', error: String(error).slice(0, 200) })), 5 * 60_000));
+  for (const t of dataLoops) t.unref();
+}
 // Both listeners bind to the app network address only (ADR-0018, R13): kernel-network peers find nothing here.
 await app.listen({ port: Number(env.PORT ?? 8080), host: env.HOST ?? '127.0.0.1' });
 await internal.listen({ port: Number(env.INTERNAL_PORT ?? 8081), host: env.INTERNAL_HOST ?? env.HOST ?? '127.0.0.1' });
@@ -239,6 +286,7 @@ const shutdown = () =>
     .then(() => runnerPool.stop())
     .then(() => clearInterval(accessSweeper))
     .then(() => marketLoops.forEach((t) => clearInterval(t)))
+    .then(() => dataLoops.forEach((t) => clearInterval(t)))
     .then(() => stopDekMaintenance())
     .then(() => deps.runtime.pool.shutdown())
     .then(() => db.close())

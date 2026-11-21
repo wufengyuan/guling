@@ -13,7 +13,7 @@ info:
     - 控制路径（除 `/healthz` 与 `/v1/sandboxes/{sandboxKey}/call`、`/tools-live` 外）只接受客户端证书身份 `server`，且须带
       `Authorization: Bearer <控制密钥>`（每个运行器一份，OpenBao `platform/server/data-runner/<id>`）。
     - `/v1/sandboxes/{sandboxKey}/call` 与 `/tools-live` 只接受客户端证书身份 `data-plane`，且须带一次性令牌 `Authorization: Bearer <令牌>`
-      （Ed25519，数据平面的调用令牌密钥签名：`iss: guling-data-plane`、`typ: data-call`、`aud` = 安装 id、`tenantId`、`sandboxKey`、`exp` ≤ 60 秒、`jti` 只用一次）。
+      （Ed25519，数据平面的调用令牌密钥签名：`iss: guling-data-plane`、`typ: data-call`、`aud` = 安装 id、`tenantId`、`sandboxKey`、`exp` ≤ 60 秒、`jti` 只用一次；已用的 `jti` 只保存在运行器内存中，运行器重启后尚未过期（≤ 60 秒）的令牌可再被使用一次，且只能经数据平面的客户端证书）。
       只接受 `typ: data-call`；会话声明令牌（`typ: data-claims`，另一把密钥签名）作为调用令牌即 401。
       `tenantId` 与运行器固定的租户不符、`aud` 与沙箱的安装不符即 403。
 

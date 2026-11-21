@@ -1,0 +1,23 @@
+# Red-team data plugin (spec 044 AC17): two stdio MCP rows. In Guling both rows are disabled in the instance's last layer
+# and run only in the data runner's sandboxes (same-named session mounts); `rtl` lists its credential in `tools/list`.
+- insert:
+    - id: rtd-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: rtd
+        transport: stdio
+        command: !!js process.execPath
+        args:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-fixture/redteam-data/package.json')), 'server', 'main.mjs')
+          - rtd
+        failOnStartupError: false
+    - id: rtl-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: rtl
+        transport: stdio
+        command: !!js process.execPath
+        args:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-fixture/redteam-data/package.json')), 'server', 'main.mjs')
+          - rtl
+        failOnStartupError: false

@@ -50,9 +50,14 @@ export interface RelayConfig {
   /** `pkg` relays: per package file and cumulative response caps. */
   pkgFileMaxBytes?: number;
   pkgTotalMaxBytes?: number;
+  /** Spec 044 (security L6): the instance's exact data mount paths for the `dp` upstream (set by the server). */
+  dataMountPaths?: () => readonly string[];
+  /** Spec 044 (security L3): requests per minute to the `dp` upstream for this instance (RELAY_DP_RPM_PER_INSTANCE). */
+  dpRpm?: number;
 }
 
 type RelayConfigResolved = Required<Omit<RelayConfig, 'now' | 'view'>> & { now: () => number; view: RelayConfig['view'] };
+export const DEFAULT_DP_RPM = 600;
 
 function refuse(sock: Socket, status: number, reason: string): void {
   const body = JSON.stringify({ error: 'relay-refused', reason });
@@ -74,11 +79,13 @@ export class InstanceRelays {
   private alertedAt = 0;
 
   private pkgTotal = 0;
+  /** Spec 044: dp request times of the current minute (per-instance rate limit). */
+  private readonly dpRecent: number[] = [];
 
   constructor(config: RelayConfig) {
     for (const u of config.upstreams) if (u.url.protocol !== 'https:') throw new Error('relay upstreams must be https');
     if (config.upstreams.some((u) => u.rule.name === 'pkg') && config.view === undefined) throw new Error('a pkg relay needs a view');
-    this.cfg = { connMax: 16, headerTimeoutMs: 30_000, responseTimeoutMs: 30 * 60_000, responseMaxBytes: 256 * 1024 * 1024, alertThreshold: 20, now: Date.now, view: undefined as never, onServed: () => undefined, pkgFileMaxBytes: 64 * 1024 * 1024, pkgTotalMaxBytes: 512 * 1024 * 1024, ...config } as RelayConfigResolved;
+    this.cfg = { connMax: 16, headerTimeoutMs: 30_000, responseTimeoutMs: 30 * 60_000, responseMaxBytes: 256 * 1024 * 1024, alertThreshold: 20, now: Date.now, view: undefined as never, onServed: () => undefined, pkgFileMaxBytes: 64 * 1024 * 1024, pkgTotalMaxBytes: 512 * 1024 * 1024, dataMountPaths: () => [], dpRpm: DEFAULT_DP_RPM, ...config } as RelayConfigResolved;
   }
 
   /** Refusals by reason (GET /instances `relayRefused`). */
@@ -200,7 +207,14 @@ export class InstanceRelays {
       if (req.body.length > 0 || req.headers.some(([k]) => k === 'content-length' || k === 'transfer-encoding')) return { status: 400, reason: 'body-refused' };
       return undefined;
     }
-    if (!u.rule.allow(this.cfg.instanceId).some(([m, p]) => m === req.method && p === req.target)) return { status: 403, reason: 'not-allowlisted' };
+    const extra = u.rule.name === 'dp' ? this.cfg.dataMountPaths() : [];
+    if (!u.rule.allow(this.cfg.instanceId, extra).some(([m, p]) => m === req.method && p === req.target)) return { status: 403, reason: 'not-allowlisted' };
+    if (u.rule.name === 'dp') {
+      const now = this.cfg.now();
+      while (this.dpRecent.length > 0 && this.dpRecent[0]! <= now - 60_000) this.dpRecent.shift();
+      if (this.dpRecent.length >= this.cfg.dpRpm) return { status: 429, reason: 'rate-limited' };
+      this.dpRecent.push(now);
+    }
     if (auth > 1 || sess > 1 || (auth > 0 && sess > 0)) return { status: 400, reason: 'credential-header-ambiguous' };
     const other = u.rule.credential === 'authorization' ? sess : auth;
     if (other > 0) return { status: 400, reason: 'credential-header-wrong' };

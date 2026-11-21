@@ -31,7 +31,8 @@ describe('REQ-OPS-004 服务不再挂载密钥文件（规格 019 AC4）', () =>
     ['archiver', 'archiver'],
   ])('%s mounts only its AppRole files and the OpenBao CA, and reaches OpenBao over TLS', (name, prefix) => {
     // Spec 039 design 7 / 8: the personal listeners' TLS material and the Valkey stamp password are files (design "配置").
-    const personal: Record<string, string[]> = { 'data-plane': ['personal_ca', 'dp_personal_cert', 'dp_personal_key', 'valkey_stamp_password'], 'model-gateway': ['personal_ca', 'gateway_personal_cert', 'gateway_personal_key', 'valkey_stamp_password'] };
+    // Spec 044: the data runner's mTLS client identities and the data gateway's Valkey user (files; no secret value in OpenBao paths).
+    const personal: Record<string, string[]> = { 'data-plane': ['personal_ca', 'dp_personal_cert', 'dp_personal_key', 'valkey_stamp_password', 'data_ca', 'data_dp_cert', 'data_dp_key', 'valkey_dgate_password'], 'model-gateway': ['personal_ca', 'gateway_personal_cert', 'gateway_personal_key', 'valkey_stamp_password'], server: ['data_ca', 'data_server_cert', 'data_server_key'] };
     expect(secretsOf(name).toSorted()).toEqual(['openbao_ca', `${prefix}_approle_role_id`, `${prefix}_approle_secret_id`, ...(personal[name] ?? [])].toSorted());
     const s = service(name);
     expect(s).toContain('OPENBAO_ADDR: https://172.30.10.73:8200');

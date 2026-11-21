@@ -80,13 +80,16 @@ export interface StandInPreparation {
   ops: string[];
   /** Spec 042: the `read-skill` answer per instance (throw to fail like the host). */
   readSkill?: (instanceId: string, cwd: string, name: string) => unknown;
+  /** Spec 044: further rows a package contributes (its MCP client rows), reported like the reference preparation. */
+  packageRows?: (packageName: string) => KernelRow[];
 }
 /** Spec 042: the member-disabled rows the fake kernel wrote into its policy patch (verify reports them disabled). */
 const disabledOf = (files: { name: string; content: string }[]): Set<string> => {
   for (const f of files) {
     try {
-      const v = JSON.parse(f.content) as { memberDisabledRows?: string[] };
-      if (Array.isArray(v.memberDisabledRows)) return new Set(v.memberDisabledRows);
+      const v = JSON.parse(f.content) as { memberDisabledRows?: string[]; dataDisabledRows?: string[] };
+      // Spec 044: data rows are disabled in the same last layer.
+      if (Array.isArray(v.memberDisabledRows) || Array.isArray(v.dataDisabledRows)) return new Set([...(v.memberDisabledRows ?? []), ...(v.dataDisabledRows ?? [])]);
     } catch {
       // not a JSON patch
     }
@@ -130,7 +133,7 @@ export function localPersonalHosts(rootDir: string, hostIds: readonly string[] =
       calls.push(`verify ${id} g${r.generation}`);
       const installed = generations.get(id)?.find((g) => g.generation === r.generation)?.installed ?? [];
       const off = disabledOf(r.profileFiles);
-      const rows = prep.verifyRows?.(id, r.generation, installed) ?? [...prep.baseRows(policyOf(r.profileFiles)), ...installed.map((spec) => ({ id: `fx-${spec.slice(0, spec.lastIndexOf('@')).split('/').pop()}`, bundle: spec.slice(0, spec.lastIndexOf('@')), enabled: true }))].map((x) => (off.has(x.id) ? { ...x, enabled: false } : x));
+      const rows = prep.verifyRows?.(id, r.generation, installed) ?? [...prep.baseRows(policyOf(r.profileFiles)), ...installed.flatMap((spec) => [{ id: `fx-${spec.slice(0, spec.lastIndexOf('@')).split('/').pop()}`, bundle: spec.slice(0, spec.lastIndexOf('@')), enabled: true } as KernelRow, ...(prep.packageRows?.(spec.slice(0, spec.lastIndexOf('@'))) ?? [])])].map((x) => (off.has(x.id) ? { ...x, enabled: false } : x));
       return { code: 0, stdout: JSON.stringify(rows), ms: 2 };
     },
     rebuild: async (_h, id) => void calls.push(`rebuild ${id}`),

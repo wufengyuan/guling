@@ -32,7 +32,11 @@ const fatal = (message: string): never => {
   process.exit(EXIT_CONFIG);
 };
 
-// 1. Configuration.
+// 1. Configuration. Spec 044: the data class has its own composition root (same image and container settings).
+if (env.RUNNER_CLASS === 'data') {
+  await import('./data/main.ts');
+  await new Promise(() => undefined);
+}
 const runnerClass = env.RUNNER_CLASS;
 if (runnerClass !== 'trial' && runnerClass !== 'production') fatal('RUNNER_CLASS must be trial or production');
 const runnerId = env.RUNNER_ID ?? '';

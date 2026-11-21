@@ -1,4 +1,5 @@
 import type * as acp from '@agentclientprotocol/sdk';
+import type { McpRowShape } from '../dump-config.ts';
 import type { CompositionPolicy, HarnessEvent, InstallTarget, InstanceComposition, KernelCapabilities, KernelProfile, KernelRow, StopReason, ToolMount } from '@guling/kernel-port';
 
 /** Policies every dialect pins; `authoring` only when the dialect has an `authoring` section (spec 043). */
@@ -118,6 +119,11 @@ export interface DshDialect {
     skillRoots: { dshHome: string; agentsHome: string };
     /** Parses the verify command's stdout into the full row list (`--dump-config`'s format; kernel review L1). */
     parseRowList(stdout: string): KernelRow[];
+    /**
+     * Spec 044 T001 E1: the MCP client row shape of this kernel version (package, server-name and transport keys, transport
+     * spellings). Absent = this version records no MCP definitions (no data plugin intake or mount, kernel L2).
+     */
+    mcpRows?: McpRowShape;
     /**
      * What the kernel reads from a workspace (kernel review M1): project-level names quarantined on rebuild (AC8) and the
      * project skill directories it indexes (`flatMarkdown`: loose `*.md` files count as skills there). Handed to the

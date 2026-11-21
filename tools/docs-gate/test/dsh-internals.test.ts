@@ -63,3 +63,14 @@ describe('REQ-PLG-005 方言专属词与创作系统函数（规格 043 T004，�
     expect(problems.map((p) => p.file)).toEqual(['apps/server/src/handlers/authoring.ts']);
   });
 });
+
+describe('REQ-DP-009 MCP 客户端行的包名只在方言中（规格 044）', () => {
+  it('REQ-DP-009 MCP 客户端行的包名只写在方言中', () => {
+    const found = dialectTermsOutsideDialects([
+      { file: 'packages/kernel-dsh/src/dialects/v0_2_2.ts', source: "clientPackage: '@x/dsh-mcp-client'," },
+      { file: 'packages/core/src/data-plugins/mounts.ts', source: "if (row.name === '@x/dsh-mcp-client') {}" },
+      { file: 'apps/runtime-host/sandbox/intake.ts', source: 'if (/dsh-mcp-client/.test(patchText)) kinds.add(1);' },
+    ]);
+    expect(found.map((p) => p.file)).toEqual(['packages/core/src/data-plugins/mounts.ts']);
+  });
+});

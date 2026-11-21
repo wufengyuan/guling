@@ -439,6 +439,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/instances/{instanceId}/data-mounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * 下发实例确切的数据挂载路径列表（规格 044 AC10，安全 L6）
+         * @description 只在 `HOST_CLASS=personal` 时启用（`personal-nonprod` 409 `authoring-instance`，其他宿主 404）。整体替换该实例 `dp` 上游的数据挂载路径允许清单：
+         *     每项须为 `/mcp/i/<该实例>/d/<16 位 base32 小写挂载 id>`，他实例的路径或格式不符 400 `launch-invalid`；≤ 64 项。实例不存在 404。
+         *     中继逐个全等比较请求的原始路径（不规范化）；列表为空时只放行 `/mcp/i/<实例>`。
+         *
+         */
+        put: operations["putInstanceDataMounts"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/instances/{instanceId}/stdio": {
         parameters: {
             query?: never;
@@ -1400,6 +1423,36 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    putInstanceDataMounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    paths: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description 已替换 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];

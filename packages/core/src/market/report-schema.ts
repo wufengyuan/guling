@@ -44,7 +44,7 @@ export function parseIntakeReport(raw: string | Buffer): IntakeReport {
     if (error instanceof ReportInvalid) throw error;
     fail('json');
   }
-  const r = keys(v, 'report', ['format', 'archiveSha256', 'root', 'rejects', 'packages', 'findings', 'redactedPaths', 'classification', 'hints', 'display', 'files']);
+  const r = keys(v, 'report', ['format', 'archiveSha256', 'root', 'rejects', 'packages', 'findings', 'redactedPaths', 'classification', 'hints', 'display', 'files'], ['dataDeclaration', 'dataDeclarationError', 'bundlePatches']);
   if (r.format !== 1) fail('format');
   const out: IntakeReport = {
     format: 1,
@@ -134,5 +134,21 @@ export function parseIntakeReport(raw: string | Buffer): IntakeReport {
     }),
   };
   for (const f of [...out.findings, ...out.files, ...out.hints]) if (f.package >= Math.max(out.packages.length, 1)) fail('package index');
+  if (r.bundlePatches !== undefined) {
+    out.bundlePatches = arr(r.bundlePatches, 'bundlePatches', 16 * MAX_PACKAGES, (x, w) => {
+      const o = keys(x, w, ['package', 'path']);
+      return { package: int(o.package, `${w}.package`, MAX_PACKAGES), path: str(o.path, `${w}.path`, 1024) };
+    });
+    for (const f of out.bundlePatches) if (f.package >= Math.max(out.packages.length, 1)) fail('package index');
+  }
+  // Spec 044: the declaration is opaque here (bounded size); parseDataDeclaration validates it strictly.
+  if (r.dataDeclaration !== undefined) {
+    if (Buffer.byteLength(JSON.stringify(r.dataDeclaration)) > 65_536) fail('dataDeclaration');
+    out.dataDeclaration = r.dataDeclaration;
+  }
+  if (r.dataDeclarationError !== undefined) {
+    if (r.dataDeclarationError !== 'too-large' && r.dataDeclarationError !== 'not-json') fail('dataDeclarationError');
+    out.dataDeclarationError = r.dataDeclarationError as 'too-large' | 'not-json';
+  }
   return out;
 }

@@ -1,7 +1,7 @@
 // Effective plugin set of a personal key (spec 040 design 3.1). 9.2: the fixture plugin set (development and tests only,
 // AC20); 9.3 implements the install table behind the same port (`market/installs.ts`; `NoPlugins` removed). A source error is never an empty set (AC13).
 import { createHash } from 'node:crypto';
-import type { CompositionPolicy, KernelRow } from '@guling/kernel-port';
+import type { CompositionPolicy, KernelRow, McpServerDef } from '@guling/kernel-port';
 import { DomainError } from '../errors.ts';
 import type { Purpose } from '../personal-instances.ts';
 
@@ -20,8 +20,15 @@ export interface PluginArchiveRef {
   kernelVersions?: string[];
   /** A development fixture (spec 040 AC20); written onto the preparation record as `fixture: true`. */
   fixture?: boolean;
-  /** Market origin (spec 041), for `me/plugins` and logs. */
-  origin?: { source: 'platform' | 'tenant'; entryId: string; versionId: string; scope: 'tenant' | 'space' | 'member' };
+  /** Market origin (spec 041), for `me/plugins` and logs; `installId` of the effective install (spec 044 mount ids). */
+  origin?: { source: 'platform' | 'tenant'; entryId: string; versionId: string; scope: 'tenant' | 'space' | 'member'; installId?: string };
+  /** Spec 044: MCP definitions per kernel version (static literals; conflict detection for data mounts). */
+  mcpServers?: Record<string, McpServerDef[]>;
+  /** Spec 044 (data plugins): the normalised declaration's servers and the kernel versions intake admitted. */
+  dataServers?: { row: string; serverName: string }[];
+  dataAdmittedKernels?: string[];
+  /** Spec 044: the normalised declaration (data plugins only; the server's session mounts and sandbox specs use it). */
+  dataDeclaration?: unknown;
   /** Entry kind (9.6 adds data plugins; an authoring instance never carries them, spec 043 AC4). Absent: `dsh`. */
   kind?: 'dsh' | 'data';
   /**
@@ -216,8 +223,10 @@ export class AuthoringPluginSet {
     const trialRefs: PluginArchiveRef[] = [];
     for (const t of rows) {
       const ownDraft = t.origin !== 'draft' || t.draftOwner === memberId;
-      if (!t.admissible || t.ref === undefined || !ownDraft || t.ref.packages.some((p) => p.hasInstallScript)) {
-        await this.trials.remove(tenantId, memberId, t.trialId, !t.admissible || !ownDraft ? 'not-admissible' : 'unavailable');
+      // Security review L1: a data plugin's version is never a trial item (the definer also requires a `dsh` entry).
+      const dataRef = t.ref?.kind === 'data';
+      if (!t.admissible || t.ref === undefined || !ownDraft || dataRef || t.ref.packages.some((p) => p.hasInstallScript)) {
+        await this.trials.remove(tenantId, memberId, t.trialId, !t.admissible || !ownDraft || dataRef ? 'not-admissible' : 'unavailable');
         removed.push({ trialId: t.trialId, origin: t.origin, sha256: t.sha256 });
         continue;
       }

@@ -24,6 +24,9 @@ path "transit/rewrap/guling-handles-*" { capabilities = ["update"] }
 path "kv/data/guling/+/models/+" { capabilities = ["create", "update", "read"] }
 path "kv/destroy/guling/+/models/+" { capabilities = ["update"] }
 path "kv/metadata/guling/+/models/+" { capabilities = ["delete", "read"] }
+# Spec 044 AC4: `pnpm secrets:data-source put | list` — data source credentials are written and listed, never read back.
+path "kv/data/guling/data-sources/+/+" { capabilities = ["create", "update"] }
+path "kv/metadata/guling/data-sources/+" { capabilities = ["list"] }
 path "platform/data/*" { capabilities = ["create", "update", "read"] }
 path "platform/destroy/*" { capabilities = ["update"] }
 # The legacy audit keys and their cutover are pinned once by the root-token ceremony (security review L1): never ops.

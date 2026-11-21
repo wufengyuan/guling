@@ -397,6 +397,17 @@ const FAKE_PREPARATION: ProfilePreparation = {
     return rows;
   },
   baseRows: fakeBaseRows,
+  // Spec 044: rows of the fake verify output may carry `mcp: { serverName, transport }` (neutral, not DSH's format).
+  mcpServersOf: (stdout) => {
+    const rows = JSON.parse(stdout) as (KernelRow & { mcp?: { serverName?: unknown; transport?: unknown } })[];
+    if (!Array.isArray(rows)) throw new KernelError('invalid-profile', 'rows');
+    return rows.filter((r) => r.mcp !== undefined).map((r) => ({
+      rowId: r.id,
+      bundle: r.bundle,
+      serverName: typeof r.mcp!.serverName === 'string' ? r.mcp!.serverName : null,
+      transport: r.mcp!.transport === 'stdio' || r.mcp!.transport === 'http' ? r.mcp!.transport : 'unknown',
+    }));
+  },
 };
 
 export class FakeKernelAdapter implements KernelAdapter {
@@ -458,7 +469,7 @@ export class FakeKernelAdapter implements KernelAdapter {
       args: [join(import.meta.dirname, 'idle-process.mjs'), ...(this.personal && request.composition !== undefined ? ['--patch', '${INSTANCE_ROOT}/patches/00-policy.json'] : [])],
       env: { HOME: '${INSTANCE_ROOT}/home' },
       // Spec 040: a personal composition's policy as a patch file (the stand-in host's verify reads it).
-      files: this.personal && request.composition !== undefined ? [{ path: 'patches/00-policy.json', content: JSON.stringify({ policy: request.composition.policy, marker: request.composition.policy === 'personal-no-local-tools' ? 'fake-local-tools-off' : 'fake-local-tools-on', ...(request.composition.memberDisabledRows.length > 0 ? { memberDisabledRows: [...request.composition.memberDisabledRows] } : {}) }) }] : [],
+      files: this.personal && request.composition !== undefined ? [{ path: 'patches/00-policy.json', content: JSON.stringify({ policy: request.composition.policy, marker: request.composition.policy === 'personal-no-local-tools' ? 'fake-local-tools-off' : 'fake-local-tools-on', ...(request.composition.memberDisabledRows.length > 0 ? { memberDisabledRows: [...request.composition.memberDisabledRows] } : {}), ...((request.composition.dataDisabledRows ?? []).length > 0 ? { dataDisabledRows: [...request.composition.dataDisabledRows!].toSorted() } : {}) }) }] : [],
       launchDir: 'launch',
       dirs: ['home', 'state'],
       stateDirs: ['state'],

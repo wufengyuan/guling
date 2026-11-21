@@ -18,6 +18,9 @@ info:
     个人宿主只接受 `instanceClass = personal`。下文"只在 `HOST_CLASS=personal` 时启用"的接口在 `personal-nonprod` 上同样启用（`build` 除外）。
     创作实例的上游为 `model`、`dp`、`pkg`；中继对实例的 `pkg` 请求附加视图种类 `vk: author`（作者视图，不带 `vw` / `gen`），对准备沙箱的 `pkg` 请求附加
     `vk: prep`（带 `vw`、`gen`）。实例环境加入方言给出的注册表指向变量（`authoringEnv`，指向 `http://127.0.0.1:18082/`），启动器按允许清单核对。
+    规格 044（数据插件）：个人实例 `dp` 上游的路径允许清单为 `/mcp/i/<实例>` 加该实例**确切的**数据挂载路径列表 `/mcp/i/<实例>/d/<挂载 id>`（由 server 经
+    `PUT /instances/{instanceId}/data-mounts` 在实例启动与会话创建时下发，逐个全等比较；后缀、查询串与未列出的挂载 id 一律拒绝），另设每实例的请求速率上限
+    `RELAY_DP_RPM_PER_INSTANCE`（缺省 600 次/分钟，超出 429）。创作实例（`personal-nonprod`）没有数据挂载路径（该操作 409 `authoring-instance`）。
 servers:
   - url: http://runtime-dsh:7070
 security:
@@ -644,6 +647,33 @@ paths:
             schema: { type: object, additionalProperties: false, required: [keep], properties: { keep: { type: integer, minimum: 1 } } }
       responses:
         '204': { description: 已删除 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /instances/{instanceId}/data-mounts:
+    put:
+      operationId: putInstanceDataMounts
+      x-req: [REQ-DP-009, REQ-EGR-005]
+      summary: 下发实例确切的数据挂载路径列表（规格 044 AC10，安全 L6）
+      description: |
+        只在 `HOST_CLASS=personal` 时启用（`personal-nonprod` 409 `authoring-instance`，其他宿主 404）。整体替换该实例 `dp` 上游的数据挂载路径允许清单：
+        每项须为 `/mcp/i/<该实例>/d/<16 位 base32 小写挂载 id>`，他实例的路径或格式不符 400 `launch-invalid`；≤ 64 项。实例不存在 404。
+        中继逐个全等比较请求的原始路径（不规范化）；列表为空时只放行 `/mcp/i/<实例>`。
+      parameters:
+        - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [paths]
+              properties:
+                paths: { type: array, maxItems: 64, uniqueItems: true, items: { type: string, pattern: '^/mcp/i/[a-z0-9][a-z0-9-]{2,62}/d/[a-z2-7]{16}$' } }
+      responses:
+        '204': { description: 已替换 }
+        '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }

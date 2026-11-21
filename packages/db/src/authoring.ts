@@ -237,14 +237,15 @@ export class PgDraftRepository implements AuthoringTrialSource {
    */
   async trials(tenantId: string, memberId: string, instanceId: string, kernelVersion?: string): Promise<AuthoringTrial[]> {
     return this.one(tenantId, memberId, async (q) => {
-      const rows = await q<{ id: string; origin: 'draft' | 'review'; root_name: string; archive_sha256: Buffer; draft_id: string | null; version_id: string | null; d_member: string | null; d_state: string | null; d_packages: PkgEntry[] | null; d_skills: { name: string; description: string }[] | null; d_version: string | null; v_packages: PkgEntry[] | null; v_skills: { name: string; description: string }[] | null; v_has_skills: boolean | null; v_exec: boolean | null; v_rows: PluginArchiveRef['referenceRows'] | null; v_kernels: string[] | null; v_version: string | null; admissible_review: boolean | null }>(
+      const rows = await q<{ id: string; origin: 'draft' | 'review'; root_name: string; archive_sha256: Buffer; draft_id: string | null; version_id: string | null; d_member: string | null; d_state: string | null; d_packages: PkgEntry[] | null; d_skills: { name: string; description: string }[] | null; d_version: string | null; v_packages: PkgEntry[] | null; v_skills: { name: string; description: string }[] | null; v_has_skills: boolean | null; v_exec: boolean | null; v_rows: PluginArchiveRef['referenceRows'] | null; v_kernels: string[] | null; v_version: string | null; e_kind: 'dsh' | 'data' | null; admissible_review: boolean | null }>(
         `select t.id, t.origin, t.root_name, t.archive_sha256, t.draft_id, t.version_id,
                 d.member_id d_member, d.state d_state, d.packages d_packages, d.skills d_skills, d.root_version d_version,
-                v.packages v_packages, v.skills v_skills, v.has_skills v_has_skills, v.executable_static v_exec, v.reference_rows v_rows, v.kernel_versions v_kernels, v.version v_version,
+                v.packages v_packages, v.skills v_skills, v.has_skills v_has_skills, v.executable_static v_exec, v.reference_rows v_rows, v.kernel_versions v_kernels, v.version v_version, e.kind e_kind,
                 case when t.origin = 'review' then market_review_trial_admissible($2, t.version_id) end admissible_review
            from authoring_trials t
            left join authoring_drafts d on d.tenant_id = t.tenant_id and d.id = t.draft_id
            left join market_versions v on v.tenant_id = t.tenant_id and v.id = t.version_id
+           left join market_entries e on e.tenant_id = v.tenant_id and e.id = v.entry_id
           where t.instance_id = $1 order by t.created_at`, [instanceId, memberId]);
       return rows.map((r): AuthoringTrial => {
         const sha256 = r.archive_sha256.toString('hex');
@@ -258,7 +259,7 @@ export class PgDraftRepository implements AuthoringTrialSource {
         const ok = r.admissible_review === true;
         return {
           trialId: r.id, origin: 'review', rootName: r.root_name, sha256, admissible: ok,
-          ...(ok && r.v_packages !== null ? { ref: { sha256, label: `review:${r.version_id}`, root: { name: r.root_name, version: r.v_version ?? '0.0.0' }, executableStatic: r.v_exec !== false, hasSkills: r.v_has_skills === true, skills: r.v_skills ?? [], packages: r.v_packages.map((p) => ({ name: p.name, version: p.version, integrity: p.integrity, hasInstallScript: p.hasInstallScript === true })), referenceRows: r.v_rows ?? {}, kernelVersions: r.v_kernels ?? [] } } : {}),
+          ...(ok && r.v_packages !== null ? { ref: { sha256, label: `review:${r.version_id}`, root: { name: r.root_name, version: r.v_version ?? '0.0.0' }, executableStatic: r.v_exec !== false, hasSkills: r.v_has_skills === true, skills: r.v_skills ?? [], packages: r.v_packages.map((p) => ({ name: p.name, version: p.version, integrity: p.integrity, hasInstallScript: p.hasInstallScript === true })), referenceRows: r.v_rows ?? {}, kernelVersions: r.v_kernels ?? [], ...(r.e_kind === 'data' ? { kind: 'data' as const } : {}) } } : {}),
         };
       });
     });
