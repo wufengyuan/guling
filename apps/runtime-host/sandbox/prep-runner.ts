@@ -14,7 +14,8 @@ if (plan === null || !Array.isArray(plan.runs) || plan.runs.length === 0) {
 // Spec 041 (intake reference preparation): with GULING_VIEW_REGISTRY the loopback port is the job's own view registry
 // over the candidate archive (no socket exists in that sandbox); otherwise the instance's `pkg` relay.
 const viewRegistry = process.env.GULING_VIEW_REGISTRY;
-// Spec 050: the view registry's `served {…}` lines (name@version, at most 256), reported for the launcher to check.
+// Spec 050: the view registry's `served {…}` lines (name@version, at most 2,000 — the intake report's package limit),
+// reported for the launcher to check.
 const served = new Map<string, { name: string; version: string }>();
 let viewOut = '';
 if (viewRegistry !== undefined) {
@@ -26,7 +27,7 @@ if (viewRegistry !== undefined) {
       const line = viewOut.slice(0, nl);
       viewOut = viewOut.slice(nl + 1);
       nl = viewOut.indexOf('\n');
-      if (!line.startsWith('served ') || served.size >= 256) continue;
+      if (!line.startsWith('served ') || served.size >= 2_000) continue;
       try {
         const p = JSON.parse(line.slice(7)) as { name?: unknown; version?: unknown };
         if (typeof p.name === 'string' && typeof p.version === 'string') served.set(`${p.name}@${p.version}`, { name: p.name, version: p.version });

@@ -373,7 +373,9 @@ export const FAKE_ALLOWED_ROW_PACKAGES: readonly string[] = ['@fake-kernel/mcp-c
 
 /**
  * Spec 050: the fake kernel's judgement over its JSON rows. A row may carry `pkg` (string, or null for a computed name);
- * rows without `pkg` are the fake's legacy rows and are not judged. `pkg: null` → restricted; an allowed package → not;
+ * rows without `pkg` are the fake's legacy rows and are not judged (a test-double convenience only — the DSH dialect
+ * restricts a row whose `name` is absent; the fail-closed branches are covered by `rowPackageCheck: false`).
+ * `pkg: null` → restricted; an allowed package → not;
  * the fake kernel scope → restricted; otherwise only the composition's own (fetched, loadable) package is allowed.
  */
 function fakeRestrictedRows(stdout: string, _policy: CompositionPolicy, own: ReadonlySet<string>): string[] {

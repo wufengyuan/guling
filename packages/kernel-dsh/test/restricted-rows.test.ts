@@ -26,13 +26,19 @@ const PRISTINE = [
   '    allowParallelInProgress: true',
   '- id: acp',
   "  name: '@deepseek-ai/dsh-acp'",
+  '  inject:',
+  '    - agent',
   '  config:',
   '    provider: guling',
   '    model: deployment-model',
+  '- id: tool-inject',
+  "  name: '@deepseek-ai/dsh-tool-inject'",
+  '  inject:',
+  '    - tools',
   '',
 ].join('\n');
 
-const baseShapes: Record<string, BaseRowShape> = Object.fromEntries(parseRowShapes(PRISTINE).map((r) => [r.id, { keys: r.keys.filter((k) => k !== 'disabled'), configSha256: r.configSha256 }]));
+const baseShapes: Record<string, BaseRowShape> = Object.fromEntries(parseRowShapes(PRISTINE).map((r) => [r.id, { keys: r.keys.filter((k) => k !== 'disabled'), configSha256: r.configSha256, otherSha256: r.otherSha256 }]));
 const rule: RowPackageRule = {
   kernelScope: /^@deepseek-ai\//,
   allowed: ['@deepseek-ai/dsh-mcp-client', '@deepseek-ai/dsh-skill-filesystem'],
@@ -82,6 +88,25 @@ describe('REQ-KER-011 插件行可加载的包（规格 050 AC3）', () => {
     const out = restricted(new Set([...OWN, 'fs', 'child_process']));
     expect(out).toContain('builtin-fs');
     expect(out).toContain('builtin-cp');
+  });
+
+  it('REQ-KER-011 基础行的其他行级值（如 inject）被改写即受限；整体写入配置的行也只豁免配置（安全审查 L1）', () => {
+    // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this case
+    const text = (acpInject: string, toolInject: string) => [
+      '# == @deepseek-ai/dsh-base',
+      '- id: acp',
+      "  name: '@deepseek-ai/dsh-acp'",
+      `  inject: [${acpInject}]`,
+      '  config: {provider: other, model: other}',
+      '- id: tool-inject',
+      "  name: '@deepseek-ai/dsh-tool-inject'",
+      `  inject: [${toolInject}]`,
+      '  disabled: true',
+      '',
+    ].join('\n');
+    expect(restrictedRows(text('agent', 'tools'), rule, 'personal', OWN)).toEqual([]);
+    expect(restrictedRows(text('agent', 'tools, extra'), rule, 'personal', OWN)).toEqual(['tool-inject']);
+    expect(restrictedRows(text('other', 'tools'), rule, 'personal', OWN)).toEqual(['acp']);
   });
 
   it('REQ-KER-011 基础段之外与基础 id 相同的包不被豁免；没有该策略的基础形状即抛错', () => {

@@ -110,6 +110,7 @@ describe(`DSH ${VERSION} 个人能力集（规格 040 AC1、AC2）`, () => {
       for (const r of real) {
         expect(r.pkg, `${p} ${r.id}`).toBe(prep.basePackages[r.id]);
         expect(r.keys.filter((k) => k !== 'disabled'), `${p} ${r.id}`).toEqual([...shapes[r.id]!.keys]);
+        expect(r.otherSha256, `${p} ${r.id}`).toBe(shapes[r.id]!.otherSha256);
         if ((prep.layerOwnedConfigRows[p] ?? []).includes(r.id)) expect(shapes[r.id]!.configSha256).toBe('layer-owned');
         else expect(r.configSha256, `${p} ${r.id}`).toBe(shapes[r.id]!.configSha256);
         for (const k of r.keys) expect(prep.rowKeys, k).toContain(k);

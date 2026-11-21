@@ -470,7 +470,7 @@ paths:
                   tail: { type: string, maxLength: 4096 }
                   served:
                     type: array
-                    maxItems: 256
+                    maxItems: 2000
                     description: 规格 050：回环视图库实际交出的包（只含候选归档包清单中的项）；缺失按空集
                     items: { type: object, additionalProperties: false, required: [name, version], properties: { name: { type: string, maxLength: 214 }, version: { type: string, maxLength: 64 } } }
                   verify: { type: array, items: { type: object, required: [policy, code, stdout], properties: { policy: { type: string }, code: { type: integer }, stdout: { type: string, maxLength: 1048576 } } } }

@@ -112,7 +112,7 @@ DSH 自带 Web 界面与实例 token、SDK 驱动、DSH 进程内子 agent、内
 
 ### 规格 050 的升级复核（`pnpm kernel:check <版本>` 时逐项核对）
 
-1. **重新生成**：`pnpm kernel:base-rows <版本> [--bin <dsh>]` 写出 `BASE_ROWS_*`、`BASE_ROW_PACKAGES_*`（任一基础行的 `name` 不是字面量即生成失败）、`BASE_ROW_SHAPES_*`、`ROW_KEYS_*` 与 `KERNEL_TREE_PACKAGES_*`（取自 `runtime/dsh-<版本>/pnpm-lock.yaml`）；`personal.contract.test.ts` 的 `REQ-KER-006 生成的基础行包与真实 --dump-config 相同` 在候选版本上通过；
+1. **重新生成**（前提：新版本已有自己的方言并登记在 `versionRange`，且 `runtime/dsh-<版本>/pnpm-lock.yaml` 已按该版本重新生成——安装树包名取自它，生成器不核对锁文件与 `--bin` 的版本是否一致，须人工确认）：`pnpm kernel:base-rows <版本> [--bin <dsh>]` 写出 `BASE_ROWS_*`、`BASE_ROW_PACKAGES_*`（任一基础行的 `name` 不是字面量即生成失败）、`BASE_ROW_SHAPES_*`（含行级其他值的杂凑，安全审查 L1）、`ROW_KEYS_*` 与 `KERNEL_TREE_PACKAGES_*`（取自 `runtime/dsh-<版本>/pnpm-lock.yaml`）；`personal.contract.test.ts` 的 `REQ-KER-006 生成的基础行包与真实 --dump-config 相同` 在候选版本上通过；
 2. **允许清单**：逐个核对允许的包（`dsh-mcp-client`、`dsh-skill-filesystem`）的行为是否变化，以及新随带的包（缺省受限；需要开放时只改方言并经安全审查）；
 3. **古灵最后一层整体写入配置的行**（`layerOwnedConfigRows`：提供方层的 `llm-pi-ai`、`acp`，指令行，创作层的 `skill-filesystem`）是否仍只有这些；
 4. **实测结论**：`plugin-row-packages.contract.test.ts`（E1、E3–E6）与 `agent-preset-row.contract.test.ts`（E2）在候选版本上照常通过；E6（分组 / 包含是否展开）变化时更新方言 `nestedRestricted`，E2 变化时按规格 050 协调者决定 1 复核预设包。

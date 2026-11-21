@@ -303,13 +303,20 @@ export function restrictedRowsOf(prep: ProfilePreparation, stdout: string, polic
 
 /**
  * Spec 050 AC5: any restricted row not owned by a draft root → `kernel-package-row` (wins, never rebuilt); only draft
- * rows → `draft-row-rejected` (spec 043 AC9 rebuild and hint); none → undefined. A restricted id missing from the row
- * list counts as non-draft.
+ * rows → `draft-row-rejected` (spec 043 AC9 rebuild and hint); none → undefined. Security review L2: with drafts in the set
+ * and `archiveRoots` given, a row owned by no archive of the set (a base section patched by some archive, or an unknown
+ * id) counts with the draft rows — the draft may be its author, so the rebuild-once path is taken; the second verify
+ * still refuses. Without drafts every such row is `kernel-package-row`.
  */
-export function restrictedVerdict(restricted: readonly string[], rows: readonly KernelRow[], draftRoots: ReadonlySet<string>): 'draft-row-rejected' | 'kernel-package-row' | undefined {
+export function restrictedVerdict(restricted: readonly string[], rows: readonly KernelRow[], draftRoots: ReadonlySet<string>, archiveRoots?: ReadonlySet<string>): 'draft-row-rejected' | 'kernel-package-row' | undefined {
   if (restricted.length === 0) return undefined;
   const bundleOf = new Map(rows.map((r) => [r.id, r.bundle]));
-  return restricted.every((id) => draftRoots.has(bundleOf.get(id) ?? '')) ? 'draft-row-rejected' : 'kernel-package-row';
+  const draftLike = (id: string) => {
+    const bundle = bundleOf.get(id);
+    if (bundle !== undefined && draftRoots.has(bundle)) return true;
+    return draftRoots.size > 0 && archiveRoots !== undefined && (bundle === undefined || !archiveRoots.has(bundle));
+  };
+  return restricted.every(draftLike) ? 'draft-row-rejected' : 'kernel-package-row';
 }
 
 /** Spec 050 AC4.2: the package named after a `node_modules/` segment of an archive path (`@scope/name` or `name`). */

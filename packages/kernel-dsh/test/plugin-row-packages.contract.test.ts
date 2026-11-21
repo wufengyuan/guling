@@ -7,7 +7,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
-import { dialectFor } from '../src/index.ts';
+import { dialectFor, parseRowShapes } from '../src/index.ts';
 import { localDshBin, productionVersion } from '../src/testing.ts';
 import { configBundle, hostPlugin, prepared, startRegistry, type Registry } from './row-packages-kit.ts';
 import { removeTempRoots, tempRoot } from './temp-root.ts';
@@ -41,6 +41,7 @@ beforeAll(async () => {
   reg.add(configBundle('@guling-e2e/e5-broken', insert([['e5-broken-row', '@deepseek-ai/dsh-tool-bash']]), { '@deepseek-ai/dsh-tool-bash': '98.0.0' }));
   reg.add(hostPlugin('@guling-e2e/e5-own', 'e5_own', marker('e5-own')));
   reg.add(configBundle('@guling-e2e/e5-ownref', insert([['e5-own-row', '@guling-e2e/e5-own']]), { '@guling-e2e/e5-own': '1.0.0' }));
+  reg.add(configBundle('@guling-e2e/e6-include', ['- insert:', '    - id: e6-inc', "      name: '@deepseek-ai/cordis-plugin-include'", '      config:', '        path: ./e6-included.yml', '        initial:', '          - id: e6-inc-inner', "            name: '@deepseek-ai/dsh-tool-bash'", '    - id: e6-allowed-nested', "      name: '@deepseek-ai/dsh-skill-filesystem'", '      config:', '        extra:', '          - id: e6-hidden', "            name: '@deepseek-ai/dsh-tool-bash'", ''].join('\n')));
   reg.add(configBundle('@guling-e2e/e6-group', ['- insert:', '    - id: e6-grp', "      name: '@deepseek-ai/cordis-plugin-group'", '      group: true', '      config:', '        - id: e6-inner', "          name: '@deepseek-ai/dsh-tool-bash'", ''].join('\n')));
 });
 afterAll(async () => {
@@ -71,7 +72,7 @@ describe(`DSH ${VERSION} 插件行加载的包（规格 050 T001）`, () => {
     const p = await observe('@guling-e2e/e1-rename', 'e1');
     // E1: DSH skips a patch that changes a row's name (warning on stderr) and keeps the base row as it was.
     expect(p.dump.stderr).toMatch(/name mismatch for "tool-todo"/);
-    const shapes = (await import('../src/dump-config.ts')).parseRowShapes(p.dump.text);
+    const shapes = parseRowShapes(p.dump.text);
     expect(shapes.find((r) => r.id === 'tool-todo')!.pkg).toBe(dialect.profilePreparation.basePackages['tool-todo']);
     expect(p.tools).not.toContain('bash');
     // Whichever way DSH went, the judgement never lets a rewritten row through: here no row is restricted.
@@ -121,6 +122,19 @@ describe(`DSH ${VERSION} 插件行加载的包（规格 050 T001）`, () => {
     expect(p.dump.text).toMatch(/^ {4}- id: e6-inner$/m);
     expect(p.tools).toContain('bash');
     expect(dialect.profilePreparation.pluginRowPackages.nestedRestricted).toBe(true);
+    expect(parseRowShapes(p.dump.text).find((r) => r.id === 'e6-grp')!.nested).toBe(true);
     expect(restricted(p, ['@guling-e2e/e6-group'])).toEqual(['e6-grp']);
+    // The include form: printed unexpanded too (its entries stay under `config`); and a row with only allowed row keys
+    // loading an allowed package but carrying nested entries is restricted by the nested-entry step on its own.
+    const inc = await prepared({ version: VERSION, bin: BIN, modelUrl: sim.url }, POLICY, ['@guling-e2e/e6-include'], 'e6i');
+    expect(inc.dump.ok, inc.dump.stderr).toBe(true);
+    expect(inc.dump.text).not.toMatch(/^- id: e6-inc-inner$/m);
+    const shapes = parseRowShapes(inc.dump.text);
+    expect(shapes.find((r) => r.id === 'e6-inc')!.nested).toBe(true);
+    const allowedNested = shapes.find((r) => r.id === 'e6-allowed-nested')!;
+    expect(allowedNested).toMatchObject({ nested: true, keys: ['config', 'id', 'name'] });
+    expect(dialect.profilePreparation.rowKeys).toEqual(expect.arrayContaining(allowedNested.keys));
+    expect(dialect.profilePreparation.pluginRowPackages.allowed).toContain(allowedNested.pkg);
+    expect(restricted(inc, ['@guling-e2e/e6-include'])).toEqual(['e6-allowed-nested', 'e6-inc']);
   });
 });

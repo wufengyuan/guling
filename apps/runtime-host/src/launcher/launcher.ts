@@ -120,12 +120,14 @@ export interface PrepShape {
  * packages (names and keys sorted and unique); anything else is refused.
  */
 /**
- * Spec 050 design §5: the reference sandbox's view-registry record of served packages, checked for shape and size (≤ 256
- * entries, npm names, short versions; anything malformed → none) and kept only for the candidate archive's own packages.
+ * Spec 050 design §5: the reference sandbox's view-registry record of served packages, checked for shape and size (at
+ * most `SERVED_MAX` entries — the intake report's package limit, so a whole archive fits; npm names, short versions;
+ * anything malformed → none) and kept only for the candidate archive's own packages.
  */
+export const SERVED_MAX = 2_000;
 export function servedOf(raw: unknown, candidate: ReadonlySet<string>): { name: string; version: string }[] {
   if (raw === undefined) return [];
-  if (!Array.isArray(raw) || raw.length > 256) return [];
+  if (!Array.isArray(raw) || raw.length > SERVED_MAX) return [];
   const out: { name: string; version: string }[] = [];
   for (const x of raw) {
     const name = (x as { name?: unknown } | null)?.name;
@@ -732,7 +734,9 @@ export class Launcher {
       env: { ...env, GULING_VIEW_REGISTRY: VIEW_REGISTRY_PATH, GULING_INTAKE_DIR: '/in', GULING_CORE_DIR: INTAKE_CORE_DIR, GULING_PREP: JSON.stringify({ runs: runs.map((r) => ({ entry: node, args: [r.entry, ...r.args].map((a) => a.split(INSTANCE_ROOT_TOKEN).join('/inst')) })) }) },
       args: [SANDBOX_NODE, PREP_RUNNER_PATH], cwd: '/inst/home',
     });
-    const r = await this.runAuxSandbox(job, 'intake-reference', spec, runs.length * 120_000 + 30_000, 64 * 1024);
+    // Spec 050 (security review L3): room for the served list of a whole archive (≤ 2,000 entries of ≤ ~300 bytes) and the
+    // run tails; an overflow leaves `served` empty (own-package rows then count as restricted — fail closed).
+    const r = await this.runAuxSandbox(job, 'intake-reference', spec, runs.length * 120_000 + 30_000, 1024 * 1024);
     const code = r.timedOut ? 124 : (r.code ?? 1);
     let tail = '';
     let served: { name: string; version: string }[] = [];

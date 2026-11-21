@@ -24,7 +24,7 @@ const prep: ProfilePreparation = {
   mandatoryDisabledRow: (id) => id.startsWith('web'),
   // Spec 050 (test double): rows may carry `pkg`; rows without it are not judged. The kernel scope is `@deepseek-ai/`,
   // nothing of it is allowed here; any other package must be the composition's own.
-  restrictedPluginRows: (s, _policy, own) => (JSON.parse(s) as (KernelRow & { pkg?: string })[]).filter((r) => r.pkg !== undefined && (r.pkg.startsWith('@deepseek-ai/') || !own.has(r.pkg))).map((r) => r.id).toSorted(),
+  restrictedPluginRows: (s, _policy, own) => (JSON.parse(s) as (KernelRow & { pkg?: string | null })[]).filter((r) => r.pkg !== undefined && (r.pkg === null || r.pkg.startsWith('@deepseek-ai/') || !own.has(r.pkg))).map((r) => r.id).toSorted(),
   kernelScopePackage: (n) => n.startsWith('@deepseek-ai/'),
 };
 const adapter = { profilePreparation: prep } as unknown as KernelAdapter;
@@ -302,6 +302,9 @@ describe('规格 050 每次核对都复查插件行加载的包', () => {
     const b = rig({ verifyRows: () => [...rowsFor([a]), kernelRow('tool-sub', '@deepseek-ai/dsh-base')] });
     await expect(b.run([a])).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
     expect(failed(b)[0]!.after).toMatchObject({ restrictedArchives: [null] });
+    // A computed (`null`) package name is restricted alike.
+    const computed = rig({ verifyRows: () => [...rowsFor([a]), { id: 'js-name', bundle: a.root.name, enabled: true, pkg: null }] as KernelRow[] });
+    await expect(computed.run([a])).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
     // Decided before reference rows are needed: an archive without them (taken in before spec 050) is still refused so.
     const noRows = ref('n', { referenceRows: {} });
     await expect(rig({ verifyRows: () => [...base, kernelRow('n-bash', noRows.root.name)] }).run([noRows])).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
@@ -363,6 +366,41 @@ describe('规格 050 每次核对都复查插件行加载的包', () => {
     await expect(rig({ verifyRows: rows }).run([a])).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
     const notLoadable = ref('a', { referenceRows: ownRows });
     await expect(rig({ served, verifyRows: rows }).run([notLoadable])).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
+  });
+
+  it('REQ-KER-011 旧的只核对记录没有取得集而集中有可加载包时重新准备一代（安全审查 M1）', async () => {
+    const ownRows = { [V]: { personal: [{ id: 'fx-a', bundle: '@guling-fixture/a', enabled: true }, { id: 'own', bundle: '@guling-fixture/a', enabled: true }] } };
+    const a = ref('a', { referenceRows: ownRows, packages: [{ name: '@guling-fixture/a', version: '1.0.0', integrity: 'x', hasInstallScript: false, loadable: true }] });
+    const served = [{ name: '@guling-fixture/a', version: '1.0.0' }];
+    const r = rig({ served, verifyRows: () => [...rowsFor([a]), kernelRow('own', a.root.name, '@guling-fixture/a')] });
+    await r.run([a]);
+    // A record written before spec 050 (verify-only records then stored no served list): latestOk has `served: []`.
+    r.records[0]!.served = [];
+    await r.run([a]);
+    expect(r.calls.filter((c) => c.startsWith('prepare'))).toHaveLength(2);
+    expect(r.records.map((x) => [x.generation, x.attempt, x.outcome])).toEqual([[1, 1, 'ok'], [2, 1, 'ok']]);
+    expect(r.records[1]!.served).toEqual(served);
+    // Nothing loadable in the set: an empty list is carried forward (verify only).
+    const plain = ref('p');
+    const q = rig({ verifyRows: () => rowsFor([plain]) });
+    await q.run([plain]);
+    q.records[0]!.served = [];
+    await q.run([plain]);
+    expect(q.calls.filter((c) => c.startsWith('prepare'))).toHaveLength(1);
+  });
+
+  it('REQ-PLG-005 草稿在集中且受限行只属于草稿或无法归属时先按 draft-row-rejected 重建一次（安全审查 L2）', async () => {
+    const d = ref('d', { referenceRows: {}, trial: { origin: 'draft', trialId: 't-d', draftOwner: 'm' } });
+    const extra = { policy: 'authoring' as const, authoring: { memberId: 'm', facts: async () => ({ market: new Set<string>(), security: new Set<string>() }) } };
+    // A base-section row patched into a kernel package (unattributable) plus a draft row: rebuild once, then refused.
+    const r = rig({ verifyRows: () => [...base, kernelRow('tool-sub', '@deepseek-ai/dsh-base'), kernelRow('d-web', d.root.name, '@deepseek-ai/dsh-tool-web')] });
+    await expect(r.run([d], extra)).rejects.toMatchObject({ failureCode: 'draft-row-rejected' });
+    expect(r.calls.filter((c) => c === 'rebuild')).toHaveLength(1);
+    // Without a draft in the set the same unattributable row is `kernel-package-row` at once.
+    const a = ref('a');
+    const n = rig({ verifyRows: () => [...rowsFor([a]), kernelRow('tool-sub', '@deepseek-ai/dsh-base')] });
+    await expect(n.run([a])).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
+    expect(n.calls.filter((c) => c === 'rebuild')).toHaveLength(0);
   });
 
   it('REQ-KER-011 loadable 从入库报告传到安装引用（自有包的行在核对时不受限）', async () => {

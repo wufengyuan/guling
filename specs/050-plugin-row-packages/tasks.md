@@ -23,15 +23,15 @@ spec: 050-plugin-row-packages
 
 ## 任务
 
-- [ ] T001 实测契约 E1、E3–E6（设计第 10 节；REQ-KER-011；验证：`packages/kernel-dsh/test/plugin-row-packages.contract.test.ts` 在 `pnpm test:contract`（rc.1）与 `pnpm kernel:check 0.2.2-rc.2` 下运行；结论写入设计"实测"）
+- [x] T001 实测契约 E1、E3–E6（设计第 10 节；REQ-KER-011；验证：`packages/kernel-dsh/test/plugin-row-packages.contract.test.ts` 在 `pnpm test:contract`（rc.1）与 `pnpm kernel:check 0.2.2-rc.2` 下运行；结论写入设计"实测"）
   - 先以记录结论的形式写断言（DSH 行为），判定部分的断言在 T006 后转绿。
   - E6 结论决定判定第 4 步是否启用（方言常量）。
-- [ ] T002 E2 agent 预设（AC8；REQ-PLG-001；验证：`packages/kernel-dsh/test/agent-preset-row.contract.test.ts` 或已提交的 `experiments/dsh-plugins/agent-preset/` 在 rc.1 与 rc.2 上的结果写入设计"实测"）
+- [x] T002 E2 agent 预设（AC8；REQ-PLG-001；验证：`packages/kernel-dsh/test/agent-preset-row.contract.test.ts` 或已提交的 `experiments/dsh-plugins/agent-preset/` 在 rc.1 与 rc.2 上的结果写入设计"实测"）
   - 配置键取自已安装预设包的真实配置模式；会话与子 agent（`tool-subagent` 派生 / 分叉，rc.2 `agent-team`）；`personal-no-local-tools` 与 `authoring`。
   - 两个版本都"既不能开启被禁用的行也不能加载其他包" → 两个版本都列入；任一版本具备该能力或不确定 → 两个版本都不列入，`agent-preset-row` 改为拒绝用例，交协调者在进展日志记待用户确认的决定并写 REQ-PLG-001 偏离注记。
-- [ ] T003 接口（设计"接口改动"；REQ-PLG-004、REQ-KER-011；验证：`pnpm gen:contracts` 后生成文件随同提交，`pnpm lint:api`，`pnpm docs:check`）
+- [x] T003 接口（设计"接口改动"；REQ-PLG-004、REQ-KER-011；验证：`pnpm gen:contracts` 后生成文件随同提交，`pnpm lint:api`，`pnpm docs:check`）
   - `runtime-host.yaml`：`/intake/reference` 响应 `served`；`internal.yaml`：`MarketVersionMeta.rejectCode`、`Instance.lastPreparation.failureCode` 描述；`authoring.yaml`：`submitAuthoredPlugin` 描述。
-- [ ] T004 测试先行（先红；验证：`pnpm vitest run --project unit packages/kernel-dsh packages/core tools/docs-gate tools/plugin-fixtures` 恰在下列用例失败）
+- [x] T004 测试先行（先红；验证：`pnpm vitest run --project unit packages/kernel-dsh packages/core tools/docs-gate tools/plugin-fixtures` 恰在下列用例失败）
   - `packages/kernel-dsh/test/dump-config.test.ts`：`REQ-KER-011 行加载的包：字面量、缺失与 !!js 为 null`。
   - `packages/kernel-dsh/test/dialects.test.ts`：`REQ-KER-006 rc.1 与 rc.2 插件行可加载的内核包相同；dsh-mcp-manager、dsh-tool-bash、dsh-tool-web 受限`（相等，除非有记录的实测差异；rc.2 `basePackages` === `BASE_ROW_PACKAGES_V0_2_2_RC2`）。
   - 新文件 `packages/kernel-dsh/test/restricted-rows.test.ts`（样本 `test/fixtures/dump-restricted.txt`）：`REQ-KER-011 受限行：基础行按包豁免、允许清单逐字匹配、本组合的包可加载；路径、冒名的内核包与 null 受限`（含 `own/../x`、`own/./x`、`own/.x`、`own/.`）；`REQ-KER-011 本组合声明但未安装或不含代码的包，以及内核安装树中的包名受限`；`REQ-KER-011 跨归档修补他包行的 name 在核对时受限`；`REQ-KER-011 Node 内置模块名的行受限`（`fs`、`child_process`）。
@@ -41,7 +41,7 @@ spec: 050-plugin-row-packages
   - `packages/core/test/draft-decision.test.ts`：`REQ-PLG-005 草稿含内核作用域的包即以 kernel-package-row 拒绝`。
   - `tools/docs-gate/test/dsh-internals.test.ts`：`REQ-KER-006 内核包名只能写在方言中`。
   - 数据插件既有用例（`data-kernel-import`）在 `declaration.ts` 改经端口后照常通过。
-- [ ] T005 解析、端口与生成（设计第 2–4 节；REQ-KER-011、REQ-KER-006；验证：`dump-config.test.ts`、`restricted-rows.test.ts`、`dialects.test.ts` 转绿；`pnpm typecheck`）
+- [x] T005 解析、端口与生成（设计第 2–4 节；REQ-KER-011、REQ-KER-006；验证：`dump-config.test.ts`、`restricted-rows.test.ts`、`dialects.test.ts` 转绿；`pnpm typecheck`）
   - `dump-config.ts`：`parseRowShapes`、`restrictedRows`；`parseDumpConfig` 输出不变。
   - `packages/kernel-port/src/driver.ts`：两个可选方法；`fake-kernel.ts` 实现它们并提供不带它们的变体。
   - `types.ts`、`v0_2_2.ts`、`v0_2_2_rc2.ts`：设计第 3 节字段（允许清单按 T002；rc.2 显式写出）。
@@ -52,7 +52,7 @@ spec: 050-plugin-row-packages
   - `classify.ts` 导出 `isStaticallyLoadable`；`apps/runtime-host/sandbox/intake.ts` 写 `loadable`；`ReportPackage.loadable?`、`PluginArchiveRef.packages[].loadable?`；`tools/plugin-fixtures` 写 `loadable`。
   - 入库宿主 `/intake/reference` 返回 `served`（回环视图库记录经 stdout 交给启动器，启动器校验形状与上限、只保留候选归档包清单中的（名、版本），格式错误按空集）；core 端口 `reference()` 的返回类型同步。
   - `PluginArchiveRef.packages[]` 增加 `loadable?`、`bundled?`，逐处传递：`report-schema.ts`（可选布尔 / 数组）、`intake-worker.ts` 的 `StoredPackage`、`authoring-service.ts` 的草稿包、`installs.ts` 与平台审核试用项的引用构造、`archive-build.ts`。
-- [ ] T007 core（设计第 6–9 节；REQ-PLG-004、REQ-KER-011、REQ-PLG-005；验证：T004 的 core 用例转绿，`pnpm vitest run --project unit packages/core`）
+- [x] T007 core（设计第 6–9 节；REQ-PLG-004、REQ-KER-011、REQ-PLG-005；验证：T004 的 core 用例转绿，`pnpm vitest run --project unit packages/core`）
   - `preparation.ts`：`restrictedRowsOf`、`restrictedVerdict`、`kernelScopeContent`、`ownPackagesOf`、`restrictedArchives`。
   - `intake-worker.ts`：参考准备前的能力与作用域检查；参考准备后的受限行（`reference-failed` → `kernel-package-row` → `row-collides-base`）；整个版本被拒。
   - `declaration.ts` 第 325 行改经 `kernelScopePackage`（失败即拒绝），去掉 `startsWith`。
@@ -60,7 +60,7 @@ spec: 050-plugin-row-packages
   - `PreparationStore.latestOk` 返回 `served`；只核对记录沿用 `served`（`finish` 时写入同一 `served`）；`PreparationRecord` 增加 `served`。
   - `pipeline.ts`：核对前的作用域检查（包名与 `bundled` 名）；`!checked` 时只在插件集非空时设 `kernel-package-row`，空插件集照旧比较；try 内只设 `verdict = { equal: false, code: 'kernel-package-row' }`；try 之后、重建判断之前 `if (verdict.code === 'kernel-package-row') return await fail('verify', 'kernel-package-row', 'refused')`；审计附加 `restrictedArchives`。
   - `apps/workbench/src/console/codes.ts` 与 `apps/workbench/src/api/authoring.ts` 的 `DRAFT_CODES`：中文说明。
-- [ ] T008 真实 DSH 契约（AC2、AC5、AC6；REQ-PLG-005、REQ-KER-006；验证：`pnpm test:contract` 通过；`pnpm kernel:check 0.2.2-rc.2` 契约全部通过）
+- [x] T008 真实 DSH 契约（AC2、AC5、AC6；REQ-PLG-005、REQ-KER-006；验证：`pnpm test:contract` 通过；`pnpm kernel:check 0.2.2-rc.2` 契约全部通过）
   - `authoring-draft-rows.contract.test.ts`：`draft-fresh` 改加载自己的包（测试名不变）；新增 `REQ-PLG-005 草稿以新 id 加载受限内核包即被拒`（`draft-restricted`：`dsh-tool-web` 与 `dsh-tool-todo` 两行；断言两行受限、`restrictedVerdict` 为 `draft-row-rejected`）。
   - `personal.contract.test.ts`：`REQ-KER-006 生成的基础行包与真实 --dump-config 相同`（含键集合与配置杂凑）。
   - T001 契约中判定部分的断言转绿。
@@ -69,7 +69,7 @@ spec: 050-plugin-row-packages
   - 改正 `e2e/fixtures/dsh-plugins/redteam-bundle/cordis.patch.yml` 头部关于核对沙箱求值 `!!js` 的过时注释。
   - `e2e/personal/redteam-plugins.isolation.test.ts`：`NFR-SEC-008 只含配置的组合包以新 id 加载 dsh-tool-bash：关闭本地工具的空间中 bash 不可用`（含阳性对照与"静态分类为不可执行"断言）。
   - `compat.isolation.test.ts` 照常通过（`agent-preset-row` 按 T002：留在样例集，或移出并改为拒绝用例）。
-- [ ] T010 文档同步（设计"需要同步的文档"第 3–6 项；验证：`pnpm docs:check`）
+- [x] T010 文档同步（设计"需要同步的文档"第 3–6 项；验证：`pnpm docs:check`）
   - kernel-surface #15、#17、#22、新包一行、"已知行为"（E1–E6）、"规格 050 的升级复核"小节、verified-by（只引用已提交路径）；R151（"自 rc.1 起"）；`dsh-upgrade.md`；`plugin-market.md`"受限内核包行的存量处理"与部署时重启个人 / 创作实例。
 - [ ] T011 存量演练（AC10；验证：`.tmp/p050/backfill-query.ts` 在注入前 0 行、注入 `redteam-kernel-row` 指派并触发一次准备后恰为该夹具（`restrictedArchives` 指向它）；记录写入设计"实测"）
 - [ ] T012 完成的定义（验证：全部命令通过）
@@ -96,3 +96,4 @@ spec: 050-plugin-row-packages
   - **已通过**：`pnpm lint`、`pnpm typecheck`、`pnpm docs:check`、`pnpm gen:contracts:check`、`pnpm lint:api`、全部单元测试（packages / tools / apps）、web 新用例、`pnpm check`（269 个文件、2244 项）、`pnpm test:contract`（rc.1：16 个文件、120 项通过，3 项按版本跳过）、`pnpm kernel:check 0.2.2-rc.2`（契约 80/80、创作 10/10；报告 `docs/07-operations/kernel-check/0.2.2-rc.2.md` 补回规格 047 的运行记录并加本次记录）。T008 完成。
   - **待执行（磁盘，当前约 11 GiB < 15 GiB）**：`pnpm runtime-personal:image:check`（rc.1；入库沙箱 `loadable`、视图库 `served`、prep-runner 与启动器过滤在真实 runsc 上的检查）；镜像构建（`.tmp/p044/build-images.sh all`，`TRIVY_DIST_DIR=.tmp/p041/t001/e1/dl`）；`COMPOSE_PROFILES=isolation pnpm stack:up` 后 `pnpm stack:smoke`、`pnpm test:isolation`（含新用例 `NFR-SEC-008 只含配置的组合包以新 id 加载 dsh-tool-bash：关闭本地工具的空间中 bash 不可用`、`compat` 去掉 `agent-preset-row` 后的样例集、`market.isolation` 改用 `mcp-http`）、`pnpm e2e`；T011 演练（`node .tmp/p050/backfill-query.ts` 注入前后各一次，结果写入设计"实测"）；之后 `pnpm plugin-fixtures:build --check` 复核（rc.2 参考行随 9.5a T008 / T009）。
   - **待审查**：安全审查（必须）、内核边界审查、文档一致性审查（本代理按要求不启动辅助代理）；R151 在安全审查通过后降级。
+- 2026-11-22 安全审查与内核边界审查通过；按审查修订（测试先行）：M1（遗留只核对记录 `served: []` 且集中有可加载包 → 重新准备）、L1（`otherSha256`，基础行已重新生成，`BASE_ROWS_*` 元组逐字不变）、L2（有草稿时无法归属的受限行走 `draft-row-rejected` 一次）、L3（取得集上限 2,000、参考沙箱输出 1 MiB）、L4（`nested` 节点预算）、L5（R151 降级为残余，镜像检查与隔离红队用例失败即恢复）；内核 M（E6 include 与只用允许键的嵌套行，两版本通过）与各低项。T006、T009、T011、T012 仍待磁盘与全栈验证。

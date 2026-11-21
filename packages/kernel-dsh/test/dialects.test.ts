@@ -111,7 +111,7 @@ describe('规格 047 rc.2 的内置工具名', () => {
 
 describe('规格 050 插件行可加载的内核包', () => {
   it('REQ-KER-006 rc.1 与 rc.2 插件行可加载的内核包相同；dsh-mcp-manager、dsh-tool-bash、dsh-tool-web 受限', async () => {
-    const { BASE_ROW_PACKAGES_V0_2_2_RC2 } = await import('../src/dialects/base-rows-v0_2_2_rc2.ts');
+    const { BASE_ROW_PACKAGES_V0_2_2_RC2, BASE_ROW_SHAPES_V0_2_2_RC2, ROW_KEYS_V0_2_2_RC2 } = await import('../src/dialects/base-rows-v0_2_2_rc2.ts');
     const rc1 = DIALECTS.find((d) => d.versionRange[0] === '0.2.2-rc.1')!.profilePreparation;
     const rc2 = DIALECTS.find((d) => d.versionRange[0] === '0.2.2-rc.2')!.profilePreparation;
     // Equal: no measured difference recorded (T001 E1 / E3–E6, T002 E2 on both versions); the agent preset is excluded on
@@ -124,6 +124,15 @@ describe('规格 050 插件行可加载的内核包', () => {
     // The MCP client package of the allowlist is the MCP row shape's own constant.
     expect(rc1.pluginRowPackages.allowed).toContain(rc1.mcpRows!.clientPackage);
     expect(rc2.basePackages).toBe(BASE_ROW_PACKAGES_V0_2_2_RC2);
+    // rc.2's generated values are its own, not inherited from rc.1, and its allowlist object is its own.
+    expect(rc2.rowKeys).toBe(ROW_KEYS_V0_2_2_RC2);
+    expect(rc2.baseRowShapes).toBe(BASE_ROW_SHAPES_V0_2_2_RC2);
+    expect(rc2.rowKeys).not.toBe(rc1.rowKeys);
+    expect(rc2.baseRowShapes).not.toBe(rc1.baseRowShapes);
+    expect(rc2.pluginRowPackages).not.toBe(rc1.pluginRowPackages);
+    // The install trees are each version's own: rc.2 ships the MCP manager, rc.1 does not.
+    expect(rc2.kernelTreePackages!.has('@deepseek-ai/dsh-mcp-manager')).toBe(true);
+    expect(rc1.kernelTreePackages!.has('@deepseek-ai/dsh-mcp-manager')).toBe(false);
     for (const p of [rc1, rc2]) {
       expect(p.rowKeys).toEqual(expect.arrayContaining(['config', 'disabled', 'id', 'name']));
       expect(Object.values(p.basePackages).every((n) => typeof n === 'string' && n.length > 0)).toBe(true);

@@ -152,10 +152,16 @@ describe('NFR-SEC-010 入库宿主（规格 041 AC5）', () => {
     const run = async () => (await r.launcher.intakeReference('job-00000020', [{ entry: ENTRY, args: ['--profile', 'acp', '--dump-config'] }], { HOME: '${INSTANCE_ROOT}/home' }, [])).served;
     served = [{ name: '@acme/root', version: '1.0.0' }, { name: '@acme/root', version: '1.0.0' }, { name: 'stray', version: '1.0.0' }, { name: 'dep-a', version: '9.9.9' }];
     expect(await run()).toEqual([{ name: '@acme/root', version: '1.0.0' }]);
-    // Malformed entries or more than 256 entries: none at all (own-package rows then count as restricted).
+    // Malformed entries or more than 2,000 entries (the package limit): none at all (own-package rows then count as restricted).
     served = [{ name: '@acme/root', version: '1.0.0' }, { name: 1 }];
     expect(await run()).toEqual([]);
-    served = Array.from({ length: 257 }, () => ({ name: '@acme/root', version: '1.0.0' }));
+    served = Array.from({ length: 2_001 }, () => ({ name: '@acme/root', version: '1.0.0' }));
+    expect(await run()).toEqual([]);
+    served = Array.from({ length: 2_000 }, () => ({ name: '@acme/root', version: '1.0.0' }));
+    expect(await run()).toEqual([{ name: '@acme/root', version: '1.0.0' }]);
+    served = 'x';
+    expect(await run()).toEqual([]);
+    served = Array.from({ length: 2_001 }, () => ({ name: '@acme/root', version: '1.0.0' }));
     expect(await run()).toEqual([]);
     served = 'x';
     expect(await run()).toEqual([]);

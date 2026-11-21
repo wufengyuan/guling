@@ -130,6 +130,8 @@ export interface RowShape {
   keys: string[];
   /** SHA-256 of the canonical `config` node (keys sorted, tags and `!!js` source text included); `absent` without config. */
   configSha256: string;
+  /** Security review L1: SHA-256 of the canonical row-level values other than `id`, `name`, `disabled` and `config` (e.g. `inject`). */
+  otherSha256: string;
   /** Whether a mapping with an `id` or `name` key appears anywhere below the `config` node (group / include entries). */
   nested: boolean;
 }
@@ -154,14 +156,25 @@ function canonical(node: unknown, doc: Document, budget: { n: number }, depth = 
   return fail('unrecognised config node');
 }
 
-/** Whether a mapping with an `id` or `name` key appears strictly below `node`. */
-function hasNestedEntry(node: unknown, doc: Document, depth = 0): boolean {
-  if (depth > 64) fail('config too deep');
-  if (isAlias(node)) return hasNestedEntry(node.resolve(doc), doc, depth + 1);
-  const below = (child: unknown) => (isMap(child) && (child.has('id') || child.has('name'))) || hasNestedEntry(child, doc, depth + 1);
+/** Whether a mapping with an `id` or `name` key appears strictly below `node` (same node budget as `canonical`). */
+function hasNestedEntry(node: unknown, doc: Document, budget: { n: number }, depth = 0): boolean {
+  if (++budget.n > MAX_CANON_NODES || depth > 64) fail('config too complex');
+  if (isAlias(node)) return hasNestedEntry(node.resolve(doc), doc, budget, depth + 1);
+  const below = (child: unknown) => (isMap(child) && (child.has('id') || child.has('name'))) || hasNestedEntry(child, doc, budget, depth + 1);
   if (isSeq(node)) return node.items.some(below);
   if (isMap(node)) return node.items.some((pair) => below(pair.value));
   return false;
+}
+
+/** Security review L1: canonical text of a row's own values other than `id`, `name`, `disabled` and `config`. */
+function otherValues(map: import('yaml').YAMLMap, doc: Document): string {
+  const budget = { n: 0 };
+  const entries = map.items
+    .map((pair) => [String((pair.key as import('yaml').Scalar).value), pair.value] as const)
+    .filter(([k]) => !['id', 'name', 'disabled', 'config'].includes(k))
+    .map(([k, v]) => [k, canonical(v, doc, budget)] as const)
+    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${v}`).join(',')}}`;
 }
 
 /** Spec 050 AC1: every row's package, row-level keys, config digest and nested-entry flag. */
@@ -179,7 +192,8 @@ export function parseRowShapes(stdout: string): RowShape[] {
       pkg: literalString(map.get('name', true)),
       keys: keys.toSorted(),
       configSha256: hasConfig ? createHash('sha256').update(canonical(config, doc, { n: 0 })).digest('hex') : 'absent',
-      nested: hasConfig && hasNestedEntry(config, doc),
+      otherSha256: createHash('sha256').update(otherValues(map, doc)).digest('hex'),
+      nested: hasConfig && hasNestedEntry(config, doc, { n: 0 }),
     };
   });
 }
@@ -188,6 +202,8 @@ export function parseRowShapes(stdout: string): RowShape[] {
 export interface BaseRowShape {
   keys: readonly string[];
   configSha256: string;
+  /** Security review L1: digest of the row-level values other than id / name / disabled / config (never exempted). */
+  otherSha256: string;
 }
 
 /** Spec 050 AC2: the dialect's row-package rule (package names and generated values live only in `dialects/`). */
@@ -234,7 +250,7 @@ export function rowRestricted(r: RowShape, rule: RowPackageRule, policy: Composi
   if (P === null) return true; // 1
   if (r.keys.some((k) => !rule.rowKeys.includes(k))) return true; // 2
   const base = Object.hasOwn(shapes!, r.id) ? shapes![r.id]! : undefined;
-  if (base !== undefined && Object.hasOwn(rule.basePackages, r.id) && P === rule.basePackages[r.id] && sameKeys(r.keys, base.keys)) {
+  if (base !== undefined && Object.hasOwn(rule.basePackages, r.id) && P === rule.basePackages[r.id] && sameKeys(r.keys, base.keys) && r.otherSha256 === base.otherSha256) {
     if ((rule.layerOwnedConfigRows[policy] ?? []).includes(r.id) || r.configSha256 === base.configSha256) return false; // 3
   }
   if (rule.nestedRestricted && r.nested) return true; // 4

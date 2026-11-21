@@ -28,7 +28,7 @@ const profile = KernelProfile.parse({ modelGateway: { baseUrl: 'http://127.0.0.1
 const POLICIES: CompositionPolicy[] = ['baseline', 'personal', 'personal-no-local-tools', ...(dialect.authoring !== undefined ? (['authoring'] as const) : [])];
 const tuples: Record<string, string> = {};
 const packages: Record<string, string> = {};
-const shapes: Record<string, Record<string, { keys: string[]; configSha256: string }>> = {};
+const shapes: Record<string, Record<string, { keys: string[]; configSha256: string; otherSha256: string }>> = {};
 const rowKeys = new Set<string>();
 const fail = (why: string): never => {
   console.error(`kernel:base-rows: ${why}`);
@@ -52,7 +52,7 @@ for (const policy of POLICIES) {
     if (Object.hasOwn(packages, r.id) && packages[r.id] !== r.pkg) fail(`base row ${r.id} loads different packages across policies`);
     packages[r.id] = r.pkg!;
     for (const k of r.keys) rowKeys.add(k);
-    shapes[policy]![r.id] = { keys: r.keys.filter((k) => k !== 'disabled'), configSha256: layerOwned.includes(r.id) ? 'layer-owned' : r.configSha256 };
+    shapes[policy]![r.id] = { keys: r.keys.filter((k) => k !== 'disabled'), configSha256: layerOwned.includes(r.id) ? 'layer-owned' : r.configSha256, otherSha256: r.otherSha256 };
   }
   tuples[policy] = dialect.profilePreparation.parseRowList(dump).map((r) => `  ${JSON.stringify([r.id, r.bundle, r.enabled, ...(r.condition !== undefined ? [r.condition] : [])])},`).join('\n');
 }
@@ -97,7 +97,8 @@ export const ${name}: PolicyRecord<readonly KernelRow[]> = {
 };
 
 // Spec 050 (generated from the same dumps): base row id → loaded package; base row shapes per policy (row-level keys
-// without \`disabled\`, config digest; \`layer-owned\` where Guling's last layer replaces the config); row-level keys of the
+// without \`disabled\`, config digest — \`layer-owned\` where Guling's last layer replaces the config — and the digest of
+// the other row-level values, never exempted); row-level keys of the
 // base composition; the install tree's package names (runtime/dsh-${version}/pnpm-lock.yaml).
 export const BASE_ROW_PACKAGES_${suffix}: Readonly<Record<string, string>> = {
 ${sortedKeys(packages).map((id) => `  ${JSON.stringify(id)}: ${JSON.stringify(packages[id])},`).join('\n')}

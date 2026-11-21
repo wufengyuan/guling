@@ -19,6 +19,8 @@
     allowParallelInProgress: true
 - id: acp
   name: '@deepseek-ai/dsh-acp'
+  inject:
+    - agent
   config:
     provider: guling
     model: some-other-model

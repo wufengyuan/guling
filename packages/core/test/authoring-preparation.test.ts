@@ -145,6 +145,11 @@ describe('规格 050 草稿行加载的包', () => {
     expect(restrictedVerdict(['a-row', 'draft-web-row'], rows, roots)).toBe('kernel-package-row');
     expect(restrictedVerdict(['ghost'], rows, roots)).toBe('kernel-package-row');
     expect(restrictedVerdict([], rows, roots)).toBeUndefined();
+    // Security review L2: with drafts, rows of a base section (no owning archive) count with the draft rows.
+    const withBase: KernelRow[] = [...rows, { id: 'tool-sub', bundle: '@deepseek-ai/dsh-base', enabled: true }];
+    expect(restrictedVerdict(['draft-web-row', 'tool-sub'], withBase, roots, new Set([d.root.name, a.root.name]))).toBe('draft-row-rejected');
+    expect(restrictedVerdict(['a-row', 'tool-sub'], withBase, roots, new Set([d.root.name, a.root.name]))).toBe('kernel-package-row');
+    expect(restrictedVerdict(['tool-sub'], withBase, new Set(), new Set([a.root.name]))).toBe('kernel-package-row');
     // The kernel's check is consulted with the composition's own packages; without it nothing is judged (`checked: false`).
     const seen: unknown[] = [];
     const prep = { restrictedPluginRows: (t: string, p: string, own: ReadonlySet<string>) => (seen.push([t, p, [...own]]), ['draft-web-row']) } as never;

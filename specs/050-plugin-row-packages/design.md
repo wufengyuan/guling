@@ -30,9 +30,9 @@ adrs: [ADR-0004, ADR-0044, ADR-0045, ADR-0047]
 ```text
 profilePreparation.pluginRowPackages: { kernelScope: RegExp; allowed: readonly string[] }
 profilePreparation.rowKeys:              readonly string[]                                    // 生成
-profilePreparation.layerOwnedConfigRows: readonly string[]                                    // 手写
+profilePreparation.layerOwnedConfigRows: PolicyRecord<readonly string[]>                        // 手写，按策略
 profilePreparation.basePackages:         Readonly<Record<string, string>>                     // 生成
-profilePreparation.baseRowShapes:        PolicyRecord<Readonly<Record<string, { keys: readonly string[]; configSha256: string }>>> // 生成
+profilePreparation.baseRowShapes:        PolicyRecord<Readonly<Record<string, { keys: readonly string[]; configSha256: string; otherSha256: string }>>> // 生成
 profilePreparation.kernelTreePackages?:  ReadonlySet<string>                                  // 生成
 ```
 
@@ -68,7 +68,8 @@ kernelScopePackage?(name: string): boolean;
 1. P === null                                                         → 受限
 2. r.keys ⊄ rowKeys                                                   → 受限
 3. 基础行：r.id ∈ baseRowShapes[policy] ∧ P === basePackages[r.id]
-           ∧ r.keys \ {disabled} = shape.keys \ {disabled}（键集合不计 `disabled`）∧ (r.id ∈ layerOwnedConfigRows ∨ r.configSha256 = shape.configSha256)
+           ∧ r.keys \ {disabled} = shape.keys \ {disabled}（键集合不计 `disabled`）∧ r.otherSha256 = shape.otherSha256（id / name / disabled / config 以外的行级值，从不豁免）
+           ∧ (r.id ∈ layerOwnedConfigRows[policy] ∨ r.configSha256 = shape.configSha256)
                                                                       → 不受限
 4. E6 结论为"不展开" ∧ r.nested                                       → 受限
 5. P ∈ allowed（逐字）                                                → 不受限
@@ -271,7 +272,7 @@ if (verdict.code === 'kernel-package-row') return await fail('verify', 'kernel-p
 | 编号 | 结论 |
 |---|---|
 | E1 | DSH 跳过改 `name` 的补丁（stderr `patch: name mismatch for "tool-todo" … skipping`），行保持原样、未加载新包；判定无受限行 |
-| E2 | 单独的预设行：不开启被禁用的行，子项不加载；与预设注册表行同在：子项的包代码**被加载**（标记文件写出；`personal-no-local-tools` 与 `authoring` 两种策略、两版本），但没有 ACP 会话绑定该预设，子项工具不到达模型（会话与子 agent 回合的工具清单不变）。配置键取自已安装预设包的模式：`id`、`name`、`description`、`order`、`plugins`。→ 协调者决定 1：两个版本都**不列入**允许清单 |
+| E2 | （配置键的读取：契约在测试进程内以 `createRequire(realpath(bin))` 解析并 `import` 已安装的预设包模块，读取其 `Config.dict` 的键；不读 `DSH_HOME`。）单独的预设行：不开启被禁用的行，子项不加载；与预设注册表行同在：子项的包代码**被加载**（标记文件写出；`personal-no-local-tools` 与 `authoring` 两种策略、两版本），但没有 ACP 会话绑定该预设，子项工具不到达模型（会话与子 agent 回合的工具清单不变）。配置键取自已安装预设包的模式：`id`、`name`、`description`、`order`、`plugins`。→ 协调者决定 1：两个版本都**不列入**允许清单 |
 | E3 | 绝对路径的 `name` 被打印为 `file://` URL 且**被加载**；相对路径按组合包自己的目录解析为 `file://`；`node:fs` 原样；三者均受限 |
 | E4 | 两版本阳性：关闭本地工具（`personal-no-local-tools`）时，不含代码的组合包以新 id 加载 `dsh-tool-bash` 使模型可见 `bash`；`dsh-tool-web`（两版本）与 `dsh-mcp-manager`（rc.2）的行出现在输出中；全部受限 |
 | E5 | profile `node_modules` 中的同名副本遮蔽安装树（副本的工具出现、`bash` 不出现）；副本加载失败时不回落到安装树；本组合自己的包从 profile 加载 |
@@ -283,3 +284,4 @@ if (verdict.code === 'kernel-package-row') return await fail('verify', 'kernel-p
 - 2026-11-22 写入协调者决定 1–5：端口 `kernelScopePackage`、入库拒绝含内核作用域包的归档、agent 预设由 E2 决定、ADR-0045 注记、整个版本被拒。
 - 2026-11-22 按安全审查与内核 / 文档审查修订（逐项见 spec 修订记录）：判定改为十步（`null` 先行、行级键、基础行形状与配置杂凑、分组、安装树、规范正则）；静态可加载与取得集（第 5 节，入库报告与 `/intake/reference` 的 `served`）；入库、草稿与核对的作用域包检查（第 6–9 节）；流水线短路不重建与审计 `restrictedArchives`；实测写成契约（第 10 节）；门禁、文案、数据与同步项更新。
 - 2026-11-22 按复审修订后批准（autonomous；逐项见 spec 修订记录）：第 5 节取得集延续与过滤、`loadable` / `bundled` 逐处传递；第 9 节伪代码；第 4 节键集合不计 `disabled` 与 Node 内置模块；第 13 节缺 `loadable` 的版本重新入库；同步项 7 措辞。
+- 2026-11-22 实施修订（安全审查与内核边界审查通过后的修订）：`layerOwnedConfigRows` 改为按策略（`PolicyRecord`，创作层的 `skill-filesystem` 只在 `authoring`）；基础行形状加 `otherSha256`（行级其他值从不豁免，L1）；`nested` 与 `canonical` 共用节点预算（L4）；只核对时上一条成功记录没有取得集而集中有可加载的包即重新准备一代（M1）；有草稿时无法归属的受限行与草稿行同按 `draft-row-rejected` 先重建一次（L2）；取得集上限与参考沙箱输出上限提高到覆盖入库报告的包上限（2,000 项、1 MiB，L3）；E6 另覆盖 `cordis-plugin-include` 与只用允许行级键的嵌套行。

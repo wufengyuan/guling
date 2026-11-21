@@ -156,7 +156,10 @@ export class PreparationPipeline {
       // A verify-only start takes the generation's next free attempt number (every restart adds one; the 20 most recent
       // records are kept); far past any realistic count a fresh generation is prepared instead.
       const verifyOnlyAttempt = needsPreparation(prev, { plugins, kernelVersion: i.kernelVersion }) || prev === undefined ? undefined : (await this.store.attemptsOf(i.tenantId, i.instanceId, prev.generation)) + 1;
-      const mustPrepare = rebuildReason !== undefined || rebuilt !== undefined || verifyOnlyAttempt === undefined || verifyOnlyAttempt > 30_000;
+      // Security review M1: a verify-only start carries the generation's fetched packages forward; a record without them
+      // (written before spec 050) while the set has a loadable package prepares a new generation instead.
+      const servedMissing = (prev?.served ?? []).length === 0 && i.set.some((r) => r.packages.some((p) => p.loadable === true));
+      const mustPrepare = rebuildReason !== undefined || rebuilt !== undefined || verifyOnlyAttempt === undefined || verifyOnlyAttempt > 30_000 || servedMissing;
       const generation = mustPrepare ? (await this.store.maxGeneration(i.tenantId, i.instanceId)) + 1 : prev!.generation;
       let attempt = mustPrepare ? 1 : verifyOnlyAttempt!;
       // Spec 043 AC9 condition 3: the taint is computed here from the compositions only (never from any other source).
@@ -281,7 +284,7 @@ export class PreparationPipeline {
             const rows = prep.parseRowList(v.stdout);
             // Spec 050 AC5: rows loading packages the kernel version does not allow, at every verify of every policy.
             const restricted = restrictedRowsOf(prep, v.stdout, i.policy, ownPackagesOf(i.set, generationServed));
-            const restrictedCode = !restricted.checked ? (i.set.length > 0 ? 'kernel-package-row' : undefined) : restrictedVerdict(restricted.rows, rows, new Set(drafts.map((d) => d.root.name)));
+            const restrictedCode = !restricted.checked ? (i.set.length > 0 ? 'kernel-package-row' : undefined) : restrictedVerdict(restricted.rows, rows, new Set(drafts.map((d) => d.root.name)), new Set(i.set.map((r) => r.root.name)));
             const sha = createHash('sha256').update(JSON.stringify(rows.map((r) => [r.id, r.bundle, r.enabled, r.condition ?? null]).toSorted())).digest();
             if (restrictedCode === 'kernel-package-row') {
               // Decided before the reference rows are needed (an archive taken in before spec 050 may lack them).
