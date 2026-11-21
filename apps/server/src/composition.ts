@@ -50,6 +50,8 @@ import {
   compositionPolicyFor,
   needsRebuild,
   type EffectivePluginSetSource,
+  type PluginArchiveRef,
+  withPlatformReviewRefs,
   PERSONAL_WORKSPACE_ROOT,
   type PersonalHosts,
   routeKeyOf,
@@ -328,8 +330,12 @@ export interface PersonalRuntime {
   authoring?: Partial<import('./config.ts').AuthoringLimits>;
 }
 
-/** Spec 043 L4: after a review state change of a market version, review trial rows are re-judged at once. */
-const REVIEW_CHANGING_OPS = ['decideTenantMarketVersion', 'assignTenantMarketReviewer', 'withdrawTenantMarketVersion', 'decidePlatformMarketVersion', 'assignPlatformMarketReviewer', 'withdrawPlatformMarketVersion', 'decideFallbackReview', 'recheckTenantMarketVersion'] as const;
+/**
+ * Spec 043 L4: after a review state change of a market version, review trial rows are re-judged at once. Spec 049 (security
+ * L4, L5): also a platform recheck, a revocation request's resolution and a package decision's revocation.
+ */
+export const REVIEW_CHANGING_OPS = ['decideTenantMarketVersion', 'assignTenantMarketReviewer', 'withdrawTenantMarketVersion', 'decidePlatformMarketVersion', 'assignPlatformMarketReviewer', 'withdrawPlatformMarketVersion', 'decideFallbackReview', 'recheckTenantMarketVersion',
+  'recheckPlatformMarketVersion', 'resolveRevocationRequest', 'revokePackageDecision'] as const;
 function withReviewHooks(api: import('./market-api.ts').MarketApi, changed: () => void): import('./market-api.ts').MarketApi {
   const out = { ...api };
   for (const op of REVIEW_CHANGING_OPS) {
@@ -580,7 +586,18 @@ export function composeServices(
   const installSet = new InstallPluginSet(installs, rowDisables, tx);
   const pluginSet: EffectivePluginSetSource = fixtures === undefined ? installSet : new UnionPluginSet(installSet, new FixturePluginSet({ assignmentsPath: fixtures.assignmentsPath, manifestPath: fixtures.manifestPath, files: { read: (f) => readFileSync(f, 'utf8'), mtime: (f) => statSync(f).mtimeMs } }), log);
   const admission = new PgMarketAdmission(db);
-  const authoringSet = new AuthoringPluginSet({ installs: pluginSet, trials: drafts });
+  const platformMarketRepo = new PgPlatformMarketRepository(db);
+  // Spec 049 AC4 (security L1): platform review items get their archive from `platform_market_trial_ref` (no actor).
+  const authoringTrials = withPlatformReviewRefs(drafts, async (tenantId, instanceId, trialId) => {
+    const r = await platformMarketRepo.reviewTrialRef(tenantId, instanceId, trialId);
+    if (r === undefined) return undefined;
+    return {
+      sha256: r.sha256, label: `platform-review:${r.platformVersionId}`, root: { name: r.rootName, version: r.version ?? '0.0.0' }, executableStatic: r.executableStatic !== false, hasSkills: r.hasSkills === true, skills: r.skills,
+      packages: r.packages.map((x) => ({ name: x.name, version: x.version, integrity: x.integrity, hasInstallScript: x.hasInstallScript === true })), referenceRows: r.referenceRows as PluginArchiveRef['referenceRows'], kernelVersions: r.kernelVersions,
+      ...(r.kind === 'data' ? { kind: 'data' as const } : {}),
+    };
+  });
+  const authoringSet = new AuthoringPluginSet({ installs: pluginSet, trials: authoringTrials });
   const localToolsFor = async (tenantId: string, spaceId: string) => localToolsOf((await spaceConfigsForPlugins.read(tenantId, spaceId))?.raw ?? {});
   const pluginExecutable = preparationStore === undefined ? new NoThirdPartyContent() : new PluginSetExecutable({ source: pluginSet, localTools: localToolsFor, sticky: (t, m, sp, pu) => preparationStore.stickyForKey(t, m, sp, pu) });
   // Assigned below once the session service exists (the pipeline is built first).
@@ -872,7 +889,7 @@ export function composeServices(
   });
   const intakeHost = marketRt?.intake ?? (marketRt !== undefined && marketRt.intakeHosts.length > 0 ? new HttpIntakeHosts(marketRt.intakeHosts) : undefined);
   let pickIntakeHost: () => string | undefined = noHost;
-  const market = new MarketService({ tenant: marketRepo, platform: new PgPlatformMarketRepository(db), audit, tx, formats: marketRt?.identifierFormats ?? [], ...(intakeHost === undefined ? {} : { intakeHost }), archiveMaxBytes: marketRt?.archiveMaxBytes ?? 67_108_864, revocation, log, clock: marketClock, pickHost: () => pickIntakeHost() });
+  const market = new MarketService({ tenant: marketRepo, platform: platformMarketRepo, audit, tx, formats: marketRt?.identifierFormats ?? [], ...(intakeHost === undefined ? {} : { intakeHost }), archiveMaxBytes: marketRt?.archiveMaxBytes ?? 67_108_864, revocation, log, clock: marketClock, pickHost: () => pickIntakeHost() });
   let formatsMatch = marketRt?.gatewayFormatsSha256 === undefined;
   const localFormats = identifierFormatsDigest(marketRt?.identifierFormats ?? [], (t) => createHash('sha256').update(t).digest('hex'));
   const intakeWorker = intakeHost === undefined || marketRt === undefined ? undefined : new MarketIntakeWorker({
@@ -968,6 +985,27 @@ export function composeServices(
         await pool.removePersonalData(tenantId, instanceId, row.hostId);
         await personalStore.markStopped(tenantId, instanceId, false);
       },
+      // ── Spec 049: platform review trials ──
+      platformReviewTarget: (p, versionId) => market.platformReviewTrialTarget(p, versionId),
+      canEnterSpace: async (p, spaceId) => {
+        try {
+          await tenancy.assertCanEnterSpace(p, spaceId);
+        } catch (error) {
+          if (error instanceof DomainError && error.code === 'forbidden') throw new DomainError('forbidden', '你不能进入该空间', { publicCode: 'authoring-forbidden', cause: error });
+          throw error;
+        }
+      },
+      spaceKernelVersion: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).find((x) => x.id === spaceId)?.kernelVersion ?? kernels.productionVersion(),
+      // "立即重启" (protective, the member's restart path): sessions are told (`authoring.closed`), the composition is
+      // recomputed (the item has left) and the instance restarts now — the running turn ends with the kernel's shutdown.
+      restartNow: async (tenantId, instanceId, reason) => {
+        const live = pool.personalLive(tenantId).find((r) => r.id === instanceId && r.instanceClass === 'authoring');
+        if (live?.personal === undefined) return;
+        for (const sid of (await sessionStore.activeOnInstance(tenantId, instanceId)).map((r) => r.id)) await sessions.events.append(tenantId, sid, 'authoring.closed', { reason }).catch(() => undefined);
+        await sessions.recomposeAuthoring(tenantId, live.personal.memberId, live.personal.spaceId, instanceId);
+        await pool.restartPersonal(tenantId, instanceId, 'composition');
+      },
+      reviewMounted: () => platformMarketRepo.reviewMounted(),
     },
     drafts,
     market,

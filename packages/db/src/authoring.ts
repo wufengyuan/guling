@@ -69,10 +69,29 @@ export interface TrialRow {
   origin: 'draft' | 'review';
   draftId: string | null;
   versionId: string | null;
+  /** Spec 049: a platform review item's platform version. */
+  platformVersionId: string | null;
   rootName: string;
   sha256: string;
   createdAt: Date;
 }
+
+interface RawTrial {
+  id: string;
+  instance_id: string;
+  space_id: string;
+  origin: 'draft' | 'review';
+  draft_id: string | null;
+  version_id: string | null;
+  platform_version_id: string | null;
+  root_name: string;
+  archive_sha256: Buffer;
+  created_at: Date;
+}
+const trialOf = (r: RawTrial): TrialRow => ({
+  id: r.id, instanceId: r.instance_id, spaceId: r.space_id, origin: r.origin, draftId: r.draft_id, versionId: r.version_id, platformVersionId: r.platform_version_id ?? null,
+  rootName: r.root_name, sha256: r.archive_sha256.toString('hex'), createdAt: r.created_at,
+});
 
 /** One package entry of a draft or market version (`packages` jsonb). */
 interface PkgEntry {
@@ -97,8 +116,14 @@ export class PgDraftRepository implements AuthoringTrialSource {
     return this.db.inMember(tenantId, memberId, () => this.db.withTenant(tenantId, (tx) => fn(async <R extends object>(sql: string, params: unknown[]) => (await tx.query<R & import('pg').QueryResultRow>(sql, params)).rows as R[])));
   }
 
+  /**
+   * Spec 049 AC4 (security L6): the draft records whether the instance's mounted generation is review-tainted when packing
+   * starts (no mounted generation: no plugin ran, false; a failing read fails the insert, so no draft is packed).
+   */
   async insert(d: { id: string; tenantId: string; memberId: string; spaceId: string; instanceId: string; purpose: 'trial' | 'submit'; sourcePath: string }): Promise<void> {
-    await this.one(d.tenantId, d.memberId, (q) => q("insert into authoring_drafts (id, tenant_id, member_id, space_id, instance_id, purpose, source_path) values ($1, $2, $3, $4, $5, $6, $7)", [d.id, d.tenantId, d.memberId, d.spaceId, d.instanceId, d.purpose, d.sourcePath]));
+    await this.one(d.tenantId, d.memberId, (q) => q(`insert into authoring_drafts (id, tenant_id, member_id, space_id, instance_id, purpose, source_path, review_tainted) values ($1, $2, $3, $4, $5, $6, $7,
+      coalesce((select p.review_tainted from kernel_instances i join profile_preparations p on p.tenant_id = i.tenant_id and p.instance_id = i.id and p.generation = i.profile_generation and p.outcome = 'ok'
+                where i.id = $5 order by p.attempt desc limit 1), false))`, [d.id, d.tenantId, d.memberId, d.spaceId, d.instanceId, d.purpose, d.sourcePath]));
   }
 
   async scanning(tenantId: string, memberId: string, id: string, sha256: string, bytes: number, rootName: string | null, rootVersion: string | null): Promise<void> {
@@ -205,18 +230,29 @@ export class PgDraftRepository implements AuthoringTrialSource {
   // ── trial rows ──
 
   async trialRows(tenantId: string, memberId: string, instanceId: string): Promise<TrialRow[]> {
-    return this.one(tenantId, memberId, async (q) => (await q<{ id: string; instance_id: string; space_id: string; origin: 'draft' | 'review'; draft_id: string | null; version_id: string | null; root_name: string; archive_sha256: Buffer; created_at: Date }>('select * from authoring_trials where instance_id = $1 order by created_at', [instanceId]))
-      .map((r) => ({ id: r.id, instanceId: r.instance_id, spaceId: r.space_id, origin: r.origin, draftId: r.draft_id, versionId: r.version_id, rootName: r.root_name, sha256: r.archive_sha256.toString('hex'), createdAt: r.created_at })));
+    return this.one(tenantId, memberId, async (q) => (await q<RawTrial>('select * from authoring_trials where instance_id = $1 order by created_at', [instanceId])).map(trialOf));
   }
 
-  async addReviewTrial(tenantId: string, memberId: string, t: { id: string; instanceId: string; spaceId: string; versionId: string; rootName: string; sha256: string }, record: () => Promise<void>): Promise<void> {
-    await this.db.inMember(tenantId, memberId, async () => {
-      await this.db.withTenant(tenantId, async (tx) => {
-        await tx.query('delete from authoring_trials where instance_id = $1 and root_name = $2', [t.instanceId, t.rootName]);
-        await tx.query("insert into authoring_trials (id, tenant_id, member_id, space_id, instance_id, origin, version_id, root_name, archive_sha256) values ($1, $2, $3, $4, $5, 'review', $6, $7, $8)", [t.id, tenantId, memberId, t.spaceId, t.instanceId, t.versionId, t.rootName, Buffer.from(t.sha256, 'hex')]);
+  /**
+   * One member transaction: the row of the same root name is replaced, the new review row (exactly one of the tenant version
+   * and the platform version; the definer trigger re-checks admissibility, platform rows under `for share`) and the caller's
+   * grant audit (`record`) — no audit, no row. A trigger refusal is `review-trial-forbidden`.
+   */
+  async addReviewTrial(tenantId: string, memberId: string, t: { id: string; instanceId: string; spaceId: string; versionId?: string; platformVersionId?: string; rootName: string; sha256: string }, record: () => Promise<void>): Promise<void> {
+    if ((t.versionId === undefined) === (t.platformVersionId === undefined)) throw new DomainError('invalid', '审核试用项须且只能引用一个版本', { publicCode: 'invalid' });
+    try {
+      await this.db.inMember(tenantId, memberId, async () => {
+        await this.db.withTenant(tenantId, async (tx) => {
+          await tx.query('delete from authoring_trials where instance_id = $1 and root_name = $2', [t.instanceId, t.rootName]);
+          await tx.query("insert into authoring_trials (id, tenant_id, member_id, space_id, instance_id, origin, version_id, platform_version_id, root_name, archive_sha256) values ($1, $2, $3, $4, $5, 'review', $6, $7, $8, $9)",
+            [t.id, tenantId, memberId, t.spaceId, t.instanceId, t.versionId ?? null, t.platformVersionId ?? null, t.rootName, Buffer.from(t.sha256, 'hex')]);
+        });
+        await record();
       });
-      await record();
-    });
+    } catch (error) {
+      if ((error as { code?: string; message?: string }).code === '42501' && /review-trial-forbidden/.test(String((error as Error).message))) throw new DomainError('forbidden', '只有被分配的审核人可以试用待审版本', { publicCode: 'review-trial-forbidden', cause: error });
+      throw error;
+    }
   }
 
   /** A tenant market version as a review-trial candidate: admissibility from the database (`market_review_trial_admissible`). */
@@ -227,8 +263,7 @@ export class PgDraftRepository implements AuthoringTrialSource {
   }
 
   async removeTrialById(tenantId: string, memberId: string, trialId: string): Promise<TrialRow | undefined> {
-    return this.one(tenantId, memberId, async (q) => (await q<{ id: string; instance_id: string; space_id: string; origin: 'draft' | 'review'; draft_id: string | null; version_id: string | null; root_name: string; archive_sha256: Buffer; created_at: Date }>('delete from authoring_trials where id = $1 returning *', [trialId]))
-      .map((r) => ({ id: r.id, instanceId: r.instance_id, spaceId: r.space_id, origin: r.origin, draftId: r.draft_id, versionId: r.version_id, rootName: r.root_name, sha256: r.archive_sha256.toString('hex'), createdAt: r.created_at }))[0]);
+    return this.one(tenantId, memberId, async (q) => (await q<RawTrial>('delete from authoring_trials where id = $1 returning *', [trialId])).map(trialOf)[0]);
   }
 
   /**
@@ -237,11 +272,11 @@ export class PgDraftRepository implements AuthoringTrialSource {
    */
   async trials(tenantId: string, memberId: string, instanceId: string, kernelVersion?: string): Promise<AuthoringTrial[]> {
     return this.one(tenantId, memberId, async (q) => {
-      const rows = await q<{ id: string; origin: 'draft' | 'review'; root_name: string; archive_sha256: Buffer; draft_id: string | null; version_id: string | null; d_member: string | null; d_state: string | null; d_packages: PkgEntry[] | null; d_skills: { name: string; description: string }[] | null; d_version: string | null; v_packages: PkgEntry[] | null; v_skills: { name: string; description: string }[] | null; v_has_skills: boolean | null; v_exec: boolean | null; v_rows: PluginArchiveRef['referenceRows'] | null; v_kernels: string[] | null; v_version: string | null; e_kind: 'dsh' | 'data' | null; admissible_review: boolean | null }>(
-        `select t.id, t.origin, t.root_name, t.archive_sha256, t.draft_id, t.version_id,
+      const rows = await q<{ id: string; origin: 'draft' | 'review'; root_name: string; archive_sha256: Buffer; draft_id: string | null; version_id: string | null; platform_version_id: string | null; d_member: string | null; d_state: string | null; d_packages: PkgEntry[] | null; d_skills: { name: string; description: string }[] | null; d_version: string | null; v_packages: PkgEntry[] | null; v_skills: { name: string; description: string }[] | null; v_has_skills: boolean | null; v_exec: boolean | null; v_rows: PluginArchiveRef['referenceRows'] | null; v_kernels: string[] | null; v_version: string | null; e_kind: 'dsh' | 'data' | null; admissible_review: boolean | null }>(
+        `select t.id, t.origin, t.root_name, t.archive_sha256, t.draft_id, t.version_id, t.platform_version_id,
                 d.member_id d_member, d.state d_state, d.packages d_packages, d.skills d_skills, d.root_version d_version,
                 v.packages v_packages, v.skills v_skills, v.has_skills v_has_skills, v.executable_static v_exec, v.reference_rows v_rows, v.kernel_versions v_kernels, v.version v_version, e.kind e_kind,
-                case when t.origin = 'review' then market_review_trial_admissible($2, t.version_id) end admissible_review
+                case when t.origin = 'review' and t.version_id is not null then market_review_trial_admissible($2, t.version_id) end admissible_review
            from authoring_trials t
            left join authoring_drafts d on d.tenant_id = t.tenant_id and d.id = t.draft_id
            left join market_versions v on v.tenant_id = t.tenant_id and v.id = t.version_id
@@ -256,9 +291,12 @@ export class PgDraftRepository implements AuthoringTrialSource {
             ...(ok && r.d_packages !== null ? { ref: { sha256, label: `draft:${r.draft_id}`, root: { name: r.root_name, version: r.d_version ?? '0.0.0' }, executableStatic: true, hasSkills: (r.d_skills ?? []).length > 0, skills: r.d_skills ?? [], packages: r.d_packages.map((p) => ({ name: p.name, version: p.version, integrity: p.integrity, hasInstallScript: p.hasInstallScript === true })), referenceRows: {}, ...(kernelVersion === undefined ? {} : { kernelVersions: [kernelVersion] }) } } : {}),
           };
         }
+        // Spec 049: a platform review item — its archive and admissibility come from `platform_market_trial_ref`, completed by
+        // the composition root (this module calls no platform function); until then it is not admissible.
+        if (r.platform_version_id !== null) return { trialId: r.id, origin: 'review', rootName: r.root_name, sha256, admissible: false, reviewSource: 'platform', platformVersionId: r.platform_version_id };
         const ok = r.admissible_review === true;
         return {
-          trialId: r.id, origin: 'review', rootName: r.root_name, sha256, admissible: ok,
+          trialId: r.id, origin: 'review', rootName: r.root_name, sha256, admissible: ok, reviewSource: 'tenant',
           ...(ok && r.v_packages !== null ? { ref: { sha256, label: `review:${r.version_id}`, root: { name: r.root_name, version: r.v_version ?? '0.0.0' }, executableStatic: r.v_exec !== false, hasSkills: r.v_has_skills === true, skills: r.v_skills ?? [], packages: r.v_packages.map((p) => ({ name: p.name, version: p.version, integrity: p.integrity, hasInstallScript: p.hasInstallScript === true })), referenceRows: r.v_rows ?? {}, kernelVersions: r.v_kernels ?? [], ...(r.e_kind === 'data' ? { kind: 'data' as const } : {}) } } : {}),
         };
       });
@@ -288,9 +326,9 @@ export class PgDraftRepository implements AuthoringTrialSource {
     return rows.map((r) => ({ tenantId: r.tenant_id, memberId: r.member_id, spaceId: r.space_id, instanceId: r.instance_id, draftId: r.draft_id, state: r.state, createdAt: r.created_at, lastUsedAt: r.last_used_at, decidedAt: r.decided_at, inTrial: r.in_trial, memberInSpace: r.member_in_space }));
   }
 
-  async systemTrials(): Promise<{ tenantId: string; memberId: string; instanceId: string; trialId: string; origin: string; admissible: boolean }[]> {
-    const { rows } = await this.db.withPlatform((tx) => tx.query<{ tenant_id: string; member_id: string; instance_id: string; trial_id: string; origin: string; admissible: boolean }>('select * from authoring_system_trials()', []));
-    return rows.map((r) => ({ tenantId: r.tenant_id, memberId: r.member_id, instanceId: r.instance_id, trialId: r.trial_id, origin: r.origin, admissible: r.admissible }));
+  async systemTrials(): Promise<{ tenantId: string; memberId: string; instanceId: string; trialId: string; origin: string; admissible: boolean; platform: boolean }[]> {
+    const { rows } = await this.db.withPlatform((tx) => tx.query<{ tenant_id: string; member_id: string; instance_id: string; trial_id: string; origin: string; admissible: boolean; platform: boolean }>('select * from authoring_system_trials()', []));
+    return rows.map((r) => ({ tenantId: r.tenant_id, memberId: r.member_id, instanceId: r.instance_id, trialId: r.trial_id, origin: r.origin, admissible: r.admissible, platform: r.platform === true }));
   }
 
   async systemCleanup(action: 'delete-draft' | 'reject-draft' | 'delete-trial' | 'orphan-chunks', tenantId: string, id: string, code?: 'pack-interrupted' | 'pack-timeout'): Promise<boolean> {

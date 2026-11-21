@@ -54,7 +54,7 @@ export const consoleApi = {
   withdraw: (source: 'tenant' | 'platform', versionId: string, body: { reason: string; security: boolean }) => request<void>('POST', `${versionBase(source)}/${enc(versionId)}/withdraw`, body),
   promote: (versionId: string, body: { consent: true; attribution: 'neutral' | 'tenant' }) => request<{ platformVersionId: string }>('POST', `/api/admin/market/versions/${enc(versionId)}/promote`, body),
   createEntry: (body: { packageName: string; title: string; description: string; categories: string[]; labels: string[] }) => request<{ entryId: string }>('POST', '/api/admin/market/entries', body),
-  reviewTrial: (spaceId: string, versionId: string) => request<unknown>('POST', '/api/authoring/review-trials', { spaceId, versionId }),
+  reviewTrial: (spaceId: string, versionId: string, source?: 'platform') => request<unknown>('POST', '/api/authoring/review-trials', { spaceId, versionId, ...(source === undefined ? {} : { source }) }),
   // ── platform openings (tenant admin) ──
   platformEntries: () => request<{ openAll: string | null; entries: PlatformEntryForTenant[] }>('GET', '/api/admin/market/platform-entries'),
   openEntry: (entryId: string) => request<{ openingId: string; skipped: { entryId: string; conflicts: string[] }[] }>('POST', '/api/admin/market/platform-openings', { entryId }),

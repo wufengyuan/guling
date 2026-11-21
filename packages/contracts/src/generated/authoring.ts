@@ -210,11 +210,28 @@ export interface paths {
         put?: never;
         /**
          * 审核人在自己的创作实例中试用待审版本
-         * @description 调用者须是该本租户版本当前被分配的审核人（非兜底），版本处于 `pending-review`；否则 403 `review-trial-forbidden`。版本有任何带安装脚本的包时
+         * @description `source` 缺省 `tenant`（本租户市场版本，规格 043）；`platform` 为平台市场版本（规格 049）。
+         *
+         *     **租户版本**：调用者须是该本租户版本当前被分配的审核人（非兜底），版本处于 `pending-review`；否则 403 `review-trial-forbidden`。版本有任何带安装脚本的包时
          *     409 `review-trial-build-required`（创作实例从不构建）。版本加入调用者在该空间的创作实例的试用集（不存在即按 `createAuthoringSession` 的规则创建实例），
          *     之后的准备代按组合计算为审核污染（不享受本人草稿的重建豁免）。审核项只经准备视图进入实例，不在作者视图中。版本离开 `pending-review` 或改派后，server 立即排队
          *     重新组合，该项在下次组合时离开（按重建规则）。
          *     写审计 `authoring.trial-added`。
+         *
+         *     **平台版本**（`source: platform`，规格 049）：试用只在调用者的**所属租户**（其成员行所在的租户）中、本人的创作实例里进行。判定顺序（任一步失败即停止，
+         *     不产生任何行与实例）：
+         *     1. 调用者有平台动作 `platform.market.review`；否则 403 `review-trial-forbidden`。
+         *     2. 数据库判定：调用者是所属租户的在职成员与在职平台管理员；版本存在、`pending-review`、调用者是当前审核人、条目为 `dsh` 且 `active`、没有被撤销或失效的匹配包决定、
+         *        杂凑不在全局与所属租户的撤回清单中。任一不成立 403 `review-trial-forbidden`（版本不存在、非审核人、非待审为同一码与消息，不暴露存在性与状态）。
+         *     3. 调用者不在所属租户的平台审核试用名单（`PersonalSettings.platformReviewTrialMembers`）中：409 `review-trial-not-allowed`。
+         *     4. 任何包有安装脚本：409 `review-trial-build-required`。
+         *     5. 版本的兼容内核版本不含该空间的内核版本，或没有该内核版本的创作参考行：409 `review-trial-unavailable`（待审版本不能重新检查，须以新版本号重新导入）。
+         *     6. 版本的包与所属租户可见范围同一 `名@版本` 有不同完整性值：409 `review-trial-conflict`，`details` 列出冲突的 `名@版本`。
+         *     7. 空间与实例与 `createAuthoringSession` 同一规则（403 `authoring-forbidden`、409 `authoring-needs-local-tools`、503 `authoring-unavailable`、429 `authoring-quota`）；
+         *        平台身份从不放宽任何一项。
+         *     8. 写试用行与授予性审计 `authoring.trial-added { source: 'platform' }` 同一事务；审计失败 503 `audit-unavailable`。
+         *     待审平台归档只经该审核人本人创作实例的准备视图进入实例（不在作者视图、个人实例或他人的任何视图中），每次取包与启动前都在数据库中复核上述条件。
+         *     失效即停：调用者被移出名单或失去平台身份时其相关创作实例立即停止；版本被退回、批准或改派、匹配的包决定被撤销时立即以新组合重启。
          *
          */
         post: operations["createAuthoringReviewTrial"];
@@ -236,7 +253,7 @@ export interface paths {
         post?: never;
         /**
          * 移除审核试用项
-         * @description 只对该试用项所属的成员；下次组合生效（`review` 项离开按 ADR-0045 重建）。写审计 `authoring.trial-removed`。
+         * @description 只对该试用项所属的成员；下次组合生效（`review` 项离开按 ADR-0045 重建）。租户与平台审核项相同。写审计 `authoring.trial-removed`。
          */
         delete: operations["deleteAuthoringReviewTrial"];
         options?: never;
@@ -328,7 +345,13 @@ export interface components {
             /** @enum {string} */
             origin: "draft" | "review";
             draftId?: components["schemas"]["Id"];
+            /** @description 审核项的版本；`reviewSource = platform` 时为平台版本 id */
             versionId?: components["schemas"]["Id"];
+            /**
+             * @description 审核项的版本来源（只在 `origin = review` 时出现；规格 049）
+             * @enum {string}
+             */
+            reviewSource?: "tenant" | "platform";
             rootName: components["schemas"]["PackageName"];
             rootVersion?: string;
             sha256: components["schemas"]["Sha256"];
@@ -722,6 +745,12 @@ export interface operations {
                 "application/json": {
                     spaceId: components["schemas"]["Id"];
                     versionId: components["schemas"]["Id"];
+                    /**
+                     * @description 版本来源：本租户市场（缺省）或平台市场（规格 049）
+                     * @default tenant
+                     * @enum {string}
+                     */
+                    source?: "tenant" | "platform";
                 };
             };
         };

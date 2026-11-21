@@ -99,3 +99,6 @@ status: approved (autonomous, 2026-11-13)
 | 角色上限 / 收窄 | role ceiling / narrowing | （规格 044）数据插件按空间可用的角色：租户管理员设上限，空间负责人只能在上限内收窄；`null` 不限，空集拒绝全部角色 |
 | 本地工具（空间开关） | local tools switch | （ADR-0045）空间配置项，缺省开启；关闭时该空间的个人实例禁用 `tool-bash`、`tool-pwsh`、`tool-jobs`、`tool-fs`、`tool-fs-search`、`tool-working-directory`、`tool-workflow`、`workflow-ptc`、`ptc-runtime` 9 行，代码执行改用 `code_run` |
 | 安全撤回 | security withdrawal | （ADR-0047）市场维护者撤回版本时的一种选项：包含该版本的个人实例与数据插件运行器沙箱在 5 分钟内停止，会话标记中断；可执行版本的受影响实例重建 `DSH_HOME` |
+| 所属租户 | home tenant | （规格 049）平台管理员的成员行所在的租户（每个成员恰属一个租户）；平台审核试用只在所属租户中、本人的创作实例里进行 |
+| 平台审核项 | platform review item | （规格 049）创作实例试用集中 `origin = review` 且引用平台版本的试用行；与引用本租户市场版本的租户审核项同为"审核项"，审核污染、组合移除与重建规则相同 |
+| 平台审核试用名单 | platform review trial members | （规格 049）租户设置 `platformReviewTrialMembers`：本租户中被租户管理员同意在本人创作实例中试用待审平台版本的平台管理员，缺省为空；加入须确认代码可能经晋升来自其他单位，移出立即停止相关创作实例 |

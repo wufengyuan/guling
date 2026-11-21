@@ -35,7 +35,7 @@ export interface PluginArchiveRef {
    * Spec 043 AC9: an authoring instance's trial item (absent: installed). `draft`: the member's own draft (no reference rows;
    * `draftOwner` is the draft's member); `review`: a pending-review version the member reviews.
    */
-  trial?: { origin: 'draft' | 'review'; trialId: string; draftOwner?: string };
+  trial?: { origin: 'draft' | 'review'; trialId: string; draftOwner?: string; reviewSource?: 'tenant' | 'platform' };
 }
 
 export interface EffectivePluginSetSource {
@@ -162,6 +162,10 @@ export interface AuthoringTrial {
   ref?: PluginArchiveRef;
   /** For drafts: the draft's member. */
   draftOwner?: string;
+  /** Spec 049: a review item's market (display and audit only; every judgement treats both as review items). */
+  reviewSource?: 'tenant' | 'platform';
+  /** Spec 049: the platform version of a platform review item (its archive comes from `platform_market_trial_ref`). */
+  platformVersionId?: string;
 }
 
 export interface AuthoringTrialSource {
@@ -247,7 +251,7 @@ export class AuthoringPluginSet {
         removed.push({ trialId: t.trialId, origin: t.origin, sha256: t.sha256 });
         continue;
       }
-      trialRefs.push({ ...t.ref, trial: { origin: t.origin, trialId: t.trialId, ...(t.draftOwner === undefined ? {} : { draftOwner: t.draftOwner }) } });
+      trialRefs.push({ ...t.ref, trial: { origin: t.origin, trialId: t.trialId, ...(t.draftOwner === undefined ? {} : { draftOwner: t.draftOwner }), ...(t.origin === 'review' && t.reviewSource !== undefined ? { reviewSource: t.reviewSource } : {}) } });
     }
     const trialRoots = new Map(trialRefs.map((r) => [r.root.name, r]));
     const overridden: AuthoringSetResult['overridden'] = [];
@@ -260,4 +264,29 @@ export class AuthoringPluginSet {
     const set = [...kept, ...trialRefs].toSorted((x, y) => x.sha256.localeCompare(y.sha256));
     return { set, excluded, overridden, removed };
   }
+}
+
+/**
+ * Spec 049 AC4 (security L1): the trial source of an authoring instance with platform review items completed from
+ * `platform_market_trial_ref` — no actor parameter; the member comes from the instance row and the version from the trial
+ * row. Any error, or no row, makes the item not admissible (it is removed at this resolve; the composition does not fail).
+ */
+export function withPlatformReviewRefs(source: AuthoringTrialSource, ref: (tenantId: string, instanceId: string, trialId: string) => Promise<Omit<PluginArchiveRef, 'trial'> | undefined>): AuthoringTrialSource {
+  return {
+    remove: (tenantId, memberId, trialId, reason) => source.remove(tenantId, memberId, trialId, reason),
+    trials: async (tenantId, memberId, instanceId) => {
+      const rows = await source.trials(tenantId, memberId, instanceId);
+      return Promise.all(rows.map(async (t): Promise<AuthoringTrial> => {
+        if (t.origin !== 'review' || t.platformVersionId === undefined) return t;
+        const { ref: _none, ...row } = t;
+        let r: Omit<PluginArchiveRef, 'trial'> | undefined;
+        try {
+          r = await ref(tenantId, instanceId, t.trialId);
+        } catch {
+          r = undefined;
+        }
+        return r === undefined || r.sha256 !== t.sha256 ? { ...row, reviewSource: 'platform', admissible: false } : { ...row, reviewSource: 'platform', admissible: true, ref: r };
+      }));
+    },
+  };
 }

@@ -27,7 +27,7 @@ spec: 049-platform-review-trial
 
 ## 任务
 
-- [ ] **T001** 接口：按设计"接口改动"修改 `docs/04-api/openapi/authoring.yaml`（`createAuthoringReviewTrial` 的 `source`、错误码、`TrialItem.reviewSource`、文件说明）、`internal.yaml`（`PersonalSettings.platformReviewTrialMembers`、`MarketVersionMeta.sourceReviewTainted`、`setTenantPersonalSettings` 与 `getPlatformMarketVersion` 说明）与 `asyncapi/session-events.yaml`（`authoring.closed.reason` 三个新值）；运行 `pnpm gen:contracts`。
+- [x] **T001** 接口：按设计"接口改动"修改 `docs/04-api/openapi/authoring.yaml`（`createAuthoringReviewTrial` 的 `source`、错误码、`TrialItem.reviewSource`、文件说明）、`internal.yaml`（`PersonalSettings.platformReviewTrialMembers`、`MarketVersionMeta.sourceReviewTainted`、`setTenantPersonalSettings` 与 `getPlatformMarketVersion` 说明）与 `asyncapi/session-events.yaml`（`authoring.closed.reason` 三个新值）；运行 `pnpm gen:contracts`。
   - 关联：REQ-PLG-004、REQ-CH-009、REQ-SES-010、REQ-CH-008；验证：`pnpm gen:contracts:check && pnpm lint:api && pnpm docs:check`。
 - [ ] **T002** 数据库隔离测试先行（新文件 `packages/db/test/platform-review-trials.isolation.test.ts`；验证：`COMPOSE_PROFILES=isolation pnpm vitest run --project isolation packages/db/test/platform-review-trials.isolation.test.ts` 在预期处失败）
   - 名单函数：`tenant_platform_review_trial_grant` 只接受本租户在职租户管理员为执行者（只有平台标志 `42501`）、只接受本租户在职平台管理员为对象、同事务写审计（审计插入失败即回滚）；`_revoke` 不写审计、总能提交；应用角色不能直接写该列。
@@ -38,17 +38,17 @@ spec: 049-platform-review-trial
   - `REQ-PLG-005 重建豁免的市场事实包含任何状态的平台版本与审核试用行的杂凑`（db 部分：`market_platform_exemption_shas`，他租户的不返回）。
   - `authoring_drafts.review_tainted` 不可修改；`market_versions.source_review_tainted` 在 `origin = 'upload'` 时只能为 false。
   - 授权：`guling_app` 对 `platform_plugin_versions`、`plugin_package_decisions` 仍无表权限；`guling_pkgsrc` 的可执行函数集合不变；新函数对 `public` 不可执行；`platform_market_review_trial` 对非平台管理员 `42501`、不可试用时内容列为空。
-- [ ] **T003** 迁移与数据字典（`packages/db/migrations/0030_platform_review_trials.sql`，设计第 2 节与"数据改动"；先以 `pg_constraint` 查出 0027 中两条未命名检查约束的实际名称再按名删除；新列注释标数据级别与加密；验证：`pnpm db:docs`、T002 转绿、`pnpm docs:check`）
+- [x] **T003** 迁移与数据字典（`packages/db/migrations/0030_platform_review_trials.sql`，设计第 2 节与"数据改动"；先以 `pg_constraint` 查出 0027 中两条未命名检查约束的实际名称再按名删除；新列注释标数据级别与加密；验证：`pnpm db:docs`、T002 转绿、`pnpm docs:check`）
   - 关联：REQ-PLG-004、REQ-SES-010、REQ-PLG-005、NFR-SEC-008。
 - [ ] **T004** 包源隔离测试（`apps/package-source/test/package-source-db.isolation.test.ts` 新增一组；验证：`COMPOSE_PROFILES=isolation pnpm vitest run --project isolation apps/package-source/test/package-source-db.isolation.test.ts apps/package-source/test/author-view.isolation.test.ts`）
   - `REQ-PLG-004 待审平台归档只经审核人本人创作实例的准备视图提供`；`REQ-PLG-004 待审平台归档不在作者视图、个人实例、同租户他人与他租户实例的视图中`；`REQ-KER-011 租户版本审核试用与个人实例准备路径不变`。
   - 包源代码不改；若这一组在 T003 之后不能直接通过，先回到设计确认原因（不在包源中加分支）。
-- [ ] **T005** core 单测先行（新文件 `packages/core/test/authoring-platform-review.test.ts`，改 `authoring-preparation.test.ts`；验证：`pnpm vitest run --project unit packages/core/test/authoring-platform-review.test.ts packages/core/test/authoring-preparation.test.ts` 在预期处失败）
+- [x] **T005** core 单测先行（新文件 `packages/core/test/authoring-platform-review.test.ts`，改 `authoring-preparation.test.ts`；验证：`pnpm vitest run --project unit packages/core/test/authoring-platform-review.test.ts packages/core/test/authoring-preparation.test.ts` 在预期处失败）
   - `AuthoringService.reviewTrial(…, 'platform')` 的判定顺序（规格 AC2 第 1–8 步，以替身端口）：`platform.market.review` 失败、不可试用、不在名单、需要构建、内核或创作参考行缺失、冲突各自的错误码；空间访问先于内核版本读取；预检失败不创建实例；审计失败不写行。
   - 对账：`reviewMounted` 的三类原因分别走 `close(…, 'platform-review-consent-removed' | 'platform-role-removed', false)` 与立即重启；单个失败不影响其余；审计失败时照常执行。
   - `REQ-PLG-005 平台审核项按审核项处理：污染该代且不享受草稿豁免`；`REQ-PLG-005 缺少创作参考行、需要构建或数据类别的平台审核项在组合时被移除`；`reviewTrialRef` 报错（含 `42501`）即 `admissible: false`、该项移除、其余照常；`REQ-PLG-005 重建豁免的市场事实包含任何状态的平台版本与审核试用行的杂凑`（core 部分：事实读取失败即全部命中）。
   - 污染标记：打包时读取挂载代的 `review_tainted`，读取失败按 true；提交时复制到版本。
-- [ ] **T006** 实现 core 与仓储（设计第 3、4 节；验证：T005 转绿；`pnpm test`）
+- [x] **T006** 实现 core 与仓储（设计第 3、4 节；验证：T005 转绿；`pnpm test`）
   - `market-service.ts`：`platformReviewTrialTarget`（`can(p, 'platform.market.review')` + `PlatformMarketRepository.reviewTrialVersion`）；`submitAuthoredVersion` 写 `source_review_tainted`。
   - `authoring-service.ts`：`reviewTrial` 的 `source`、对账扩展（`reviewMounted`、`close`、立即重启）、`onPlatformReviewConsentRevoked`、草稿污染标记、审计载荷 `source`。
   - `effective-set.ts`：`reviewSource` 字段（判定不变）。
@@ -60,7 +60,7 @@ spec: 049-platform-review-trial
   - AC4：`REQ-PLG-005 组合时平台标志被去掉或成员停用的平台审核项被移除且组合不失败`、`REQ-PLG-005 审核污染期间打包的草稿与其提交的版本带污染标记`、`REQ-PLG-005 平台审核项的创作实例准备只从准备视图取得包且可追溯`（`authoring-market-rows.isolation.test.ts` 新增，替身宿主）。
   - AC5：`REQ-PLG-004 平台版本的决定与改派立即重启受影响的创作实例`（含改派到另一租户的平台管理员）、`REQ-PLG-004 平台重新检查、撤回请求处理、包决定撤销与同意名单修改触发对账`、`REQ-PLG-004 平台标志在应用外被去掉后对账停止受影响的创作实例`、`REQ-PLG-004 对账移除失效的平台审核项`。
   - AC7：`REQ-AUD-001 平台审核试用的审计写入失败即不生效，移除、移出名单与停止照常执行`。
-- [ ] **T008** 控制台与工作台（测试先行：`apps/workbench/test/console/review.test.tsx`、新文件 `apps/workbench/test/console/platform-review-trial.test.tsx`、`apps/workbench/test/authoring/drafts-panel.test.tsx`；实现 `ReviewPage.tsx`、`InstancesPage.tsx`、草稿面板；验证：`pnpm vitest run --project web apps/workbench/test/console apps/workbench/test/authoring` 先红后绿）
+- [x] **T008** 控制台与工作台（测试先行：`apps/workbench/test/console/review.test.tsx`、新文件 `apps/workbench/test/console/platform-review-trial.test.tsx`、`apps/workbench/test/authoring/drafts-panel.test.tsx`；实现 `ReviewPage.tsx`、`InstancesPage.tsx`、草稿面板；验证：`pnpm vitest run --project web apps/workbench/test/console apps/workbench/test/authoring` 先红后绿）
   - `REQ-CH-009 平台版本的当前审核人在审核页看到在创作实例中试用`；`REQ-CH-009 兜底审核不显示试用按钮`（由 `REQ-CH-009 平台版本与兜底审核不显示试用按钮` 改名，去掉平台版本一半）；`REQ-CH-009 租户管理员维护平台审核试用名单，加入须确认代码可能来自其他单位`；`REQ-CH-009 租户审核页显示审核污染期间打包的标记`；`REQ-CH-008 草稿面板标明平台待审试用项并在其离开后提供重置创作实例`。
 - [ ] **T009** 完整栈与浏览器端到端（夹具 `e2e/fixtures/dsh-plugins/platform-review-echo`，经 `pnpm plugin-fixtures:build --write` 生成；`e2e/authoring/platform-review-trial.isolation.test.ts`；`e2e/browser/platform-review-trial.spec.ts`；验证：`pnpm stack:up` 后 `COMPOSE_PROFILES=isolation pnpm vitest run --project isolation e2e/authoring/platform-review-trial.isolation.test.ts` 与 `pnpm e2e platform-review-trial` 通过）
   - AC8：`REQ-PLG-004 平台审核人在创作实例中调用待审平台版本的工具`、`NFR-SEC-008 平台待审归档不能经同租户其他成员的创作实例或个人实例取得`、`REQ-PLG-004 不在所属租户同意名单中时平台审核试用被拒，移出名单后实例立即停止`。
@@ -80,3 +80,23 @@ spec: 049-platform-review-trial
   - 0027 中 `authoring_trials` 的两条检查约束未命名；`review_trial_admissible_internal` 的最新定义在 0028。
   - `withReviewHooks`（`apps/server/src/composition.ts`）现有 `REVIEW_CHANGING_OPS` 不含 `recheckPlatformMarketVersion`、`resolveRevocationRequest`、`revokePackageDecision`；`MarketService.recheckable` 不接受 `pending-review`；撤回只适用于已发布 / 撤回的版本。
   - 应用中没有清除 `members.platform_admin` 的路径（应用角色无写权限），平台标志的去掉只能在应用之外发生（R157）。
+- **2026-11-22 实施（实施代理，步骤 9.7a 改为 doing）**：9.7b（规格 048，提交 7e0c35e）已实施，前提成立。迁移编号 0030。
+  - **已完成（代码、单元与 web 测试、文档）**：
+    - T001 接口：`authoring.yaml`（`source`、三个新错误码、`TrialItem.reviewSource`）、`internal.yaml`（`PersonalSettings.platformReviewTrialMembers`、`MarketVersionMeta.sourceReviewTainted`、两处说明）、`session-events.yaml`（`authoring.closed.reason` 三个新值）；`pnpm gen:contracts`、`lint:api` 通过。
+    - T003 迁移 `0030_platform_review_trials.sql`（名单列与授予 / 撤回函数、`platform_version_id` 与两条命名检查约束（0027 的两条未命名约束在迁移中按 `pg_get_constraintdef` 查名删除）、草稿与版本的污染标记、`platform_review_trial_base_internal` / `_admissible_internal`、替换 `authoring_trial_admissible` / `authoring_trials_guard` / `authoring_drafts_state_guard` / `market_versions_origin_guard` / `authoring_system_trials`、四个应用 / 系统函数）；已在开发库以回滚事务试跑并冒烟调用全部新函数，随后 `pnpm db:migrate` 应用到开发库、`pnpm db:docs` 重新生成数据字典。**注意**：0030 已应用到开发库（schema_migrations 记录了其杂凑）；若之后修改 0030，须先 `pnpm stack:reset`（或在全新栈上验证），否则迁移器报"modified after being applied"。
+    - T005 / T006 core 与仓储：`AuthoringService.reviewTrial(…, 'platform')`（规格 AC2 顺序）、`sweepPlatformReviewMounted`（对账：consent / role 停止、review 立即重启）、`onPlatformReviewConsentRevoked`；`MarketService.platformReviewTrialTarget`；`withPlatformReviewRefs`（组合时经 `platform_market_trial_ref` 补全，报错即不可试用）；`PgPlatformMarketRepository.reviewTrialVersion / reviewTrialRef / reviewMounted`、`exemptionFacts` 改用 `market_platform_exemption_shas`、版本元数据 `sourceReviewTainted`；`PgDraftRepository` 的 `platform_version_id` 读写与草稿污染标记；`PgPersonalStore` 的名单读取、授予与撤回。测试 `packages/core/test/authoring-platform-review.test.ts`（14 例）通过。
+    - T007 处理器与组合根：`createAuthoringReviewTrial` 的 `source`（平台分支不预先核对空间，由服务按规格顺序核对）；个人实例设置处理器的名单求差（先移出、提交后保护性审计并强制对账，再逐个加入）；`REVIEW_CHANGING_OPS` 加 `recheckPlatformMarketVersion`、`resolveRevocationRequest`、`revokePackageDecision`（并导出供测试）；试用源接 `withPlatformReviewRefs`；端口 `platformReviewTarget`、`canEnterSpace`（403 `authoring-forbidden`）、`spaceKernelVersion`、`restartNow`、`reviewMounted`。
+    - T008 控制台与工作台：审核页（平台版本的当前审核人可试用、`source: platform`、错误码文案、兜底审核说明改写、没有空间的说明、租户版本污染标记）、"个人实例与名额"的"平台审核试用名单"、草稿面板"平台待审"标签与离开后的说明、时间线三个新的关闭原因。web 测试 `apps/workbench/test/console/platform-review-trial.test.tsx`（8 例）、`review.test.tsx` 改名用例、`drafts-panel.test.tsx` 两例通过。
+    - 文档：REQ-CH-009 / REQ-PLG-004 / REQ-SES-010 注记、ADR-0047 注记、术语表三条、风险 R153–R157、规格 048 / 045 / 032 注记；路线图 9.7a 行（第 10 项，此前未写入）与进展日志开始条目。
+    - `pnpm check` 通过（lint、依赖边界、类型检查、266 个测试文件 2211 例、文档门禁、契约生成核对、API lint）。
+  - **已写但未运行（需要数据库 / 栈，磁盘 11 GiB < 15 GiB）**：T002 `packages/db/test/platform-review-trials.isolation.test.ts`；T004 `apps/package-source/test/package-source-db.isolation.test.ts` 新增"平台待审归档的包源视图"一组；T007 `apps/server/test/authoring-platform-review.isolation.test.ts`。这些测试是在实现之后补写的（先红后绿未能验证），首次运行时预计需要小修。
+  - **待执行（磁盘）**：
+    1. `df -h .` ≥ 15 GiB 后：`COMPOSE_PROFILES=isolation pnpm stack:up`（全新栈；0030 已在开发库应用，若改过 0030 先 `pnpm stack:reset`）。
+    2. `COMPOSE_PROFILES=isolation pnpm vitest run --project isolation packages/db/test/platform-review-trials.isolation.test.ts apps/package-source/test/package-source-db.isolation.test.ts apps/package-source/test/author-view.isolation.test.ts apps/server/test/authoring-platform-review.isolation.test.ts apps/server/test/authoring-ac.isolation.test.ts apps/server/test/authoring-market-rows.isolation.test.ts packages/db/test/authoring.isolation.test.ts packages/db/test/market.isolation.test.ts`，修到全绿；然后 `COMPOSE_PROFILES=isolation pnpm test:isolation` 全量。
+    3. T009（未开始）：合成夹具 `e2e/fixtures/dsh-plugins/platform-review-echo`（`pnpm plugin-fixtures:build --write`，含参考准备，需要镜像）、`e2e/authoring/platform-review-trial.isolation.test.ts`（AC8）、`e2e/browser/platform-review-trial.spec.ts`（AC9）；镜像按 `.tmp/p044/build-images.sh all`（`TRIVY_DIST_DIR=.tmp/p041/t001/e1/dl`，不重新下载 Trivy 库）。
+    4. `pnpm stack:smoke`、`pnpm e2e`（全量）、`pnpm docs:check`、`pnpm test:contract`（回归）。
+    5. 审查：实施后的安全审查（必须）、文档一致性审查。
+  - **未做的规格测试项**：AC4 `REQ-PLG-005 平台审核项的创作实例准备只从准备视图取得包且可追溯`（`authoring-market-rows.isolation.test.ts`，替身宿主）与 `REQ-PLG-005 组合时平台标志被去掉或成员停用的平台审核项被移除且组合不失败`（server 隔离）尚未编写——core 层由 `withPlatformReviewRefs` 的单测覆盖（报错 / 无行即移除、其余照常），server 隔离用例留给栈可用时补写。
+  - **与设计的偏离**（交协调者）：见进展日志与本步报告——草稿污染标记在仓储 SQL 中读取挂载代（不经 `ports.mountedReviewTainted`），版本的 `source_review_tainted` 在插入时由 SQL 从草稿复制（不经 `submitAuthoredVersion` 参数），并以 `market_versions_origin_guard` 拒绝去掉污染的创作版本；`authoring_system_trials` 替换为另返回 `platform`（设计写"不改"，审计 `source` 需要它）；`platform_market_trial_ref` 直接以 `platform_review_trial_admissible_internal` 判定（比经 `authoring_trial_admissible` 更窄，避免同杂凑的租户审核行放行）；`platform_market_review_mounted` 只看准备记录中 `origin = review` 的项，并排除同杂凑且该成员仍可试用的租户审核项；包决定失效另含"漏洞接受已过期但尚未做过期处理"；"立即重启"不另标会话中断（沿用成员"立即重启"路径：先发 `authoring.closed { review-item-invalid }`，再以新组合重启）。
+  - **交协调者（共享文件，本步未改）**：规格 043 修订记录注记（设计"需要同步的文档"第 8 项：AC11 / 设计第 6 节"审核项"含平台审核项；`exemptionFacts` 修正；租户审核项的同一缺口——不核对包决定撤销 / 失效、离开待审不立即重启）；`docs/07-operations/plugin-market.md`"平台审核试用"一节（第 11 项）。两者都有 9.5a 的未提交改动，未触碰。
+

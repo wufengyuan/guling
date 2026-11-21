@@ -74,10 +74,10 @@
 
 | Name                     | Definition                                                                                                                                                     |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| sessions_closed_at       | CREATE TRIGGER sessions_closed_at BEFORE INSERT OR UPDATE ON public.sessions FOR EACH ROW EXECUTE FUNCTION sessions_closed_at()                                |
 | sessions_preset_snapshot | CREATE TRIGGER sessions_preset_snapshot BEFORE UPDATE ON public.sessions FOR EACH ROW EXECUTE FUNCTION sessions_preset_snapshot()                              |
 | sessions_turn_seen_sync  | CREATE TRIGGER sessions_turn_seen_sync BEFORE INSERT OR UPDATE ON public.sessions FOR EACH ROW EXECUTE FUNCTION sessions_turn_seen_sync()                      |
 | sessions_kind_guard      | CREATE TRIGGER sessions_kind_guard BEFORE INSERT OR UPDATE OF session_kind, instance_id ON public.sessions FOR EACH ROW EXECUTE FUNCTION sessions_kind_guard() |
+| sessions_closed_at       | CREATE TRIGGER sessions_closed_at BEFORE INSERT OR UPDATE ON public.sessions FOR EACH ROW EXECUTE FUNCTION sessions_closed_at()                                |
 
 ## Relations
 

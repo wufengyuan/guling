@@ -274,3 +274,4 @@ roadmap-step: 5.3
 - 2026-11-15 按安全复审（N1）与文档复审修订：AC14 的 `guling-ops` 拒绝逐条写出五个挂载段（含 `undelete`）并说明优先级；AC21 的清除经受控函数通过只追加触发器（ADR-0037 对 ADR-0016 的修订），archiver 的新删除权记入 ADR-0024 修订与规格 018 / 019 注记；NFR-CMP-002、NFR-SEC-005 已写入修订。
 
 - 注记（2026-11-16，[规格 036](../036-agent-factory-presets/spec.md) 实施，步骤 6.2）：5.3 恢复时：记忆并入 preset 会话合并文件的个人 / 空间 / 租户三段并重新核对预算；记忆抽取排除试跑会话；按规格 036 设计第 12 节登记 preset 表的删除权与下线（R101）。
+- 注记（2026-11-22，[规格 049](../049-platform-review-trial/spec.md) 实施，步骤 9.7a）：5.3 恢复时，`member_erase` 另从各租户的 `tenants.platform_review_trial_members`（平台审核试用名单）中移除被删除的成员；其平台审核项试用行随创作实例与试用行按规格 043 删除。

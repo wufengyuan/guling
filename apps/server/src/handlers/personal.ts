@@ -7,7 +7,7 @@ import { requireCtx, type ServerDeps } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 
 type Params = { instanceId: string };
-type Settings = { tenantMax: number | null; memberMax: number; idleMinutes: number; diskQuotaMiB: number | null };
+type Settings = { tenantMax: number | null; memberMax: number; idleMinutes: number; diskQuotaMiB: number | null; platformReviewTrialMembers?: string[] };
 
 const sharedDto = (i: InstanceRecord) => ({
   id: i.id, kernelVersion: i.kernelVersion, dialect: i.dialect, status: i.status, activeSessions: i.activeSessions, trial: i.trial === true,
@@ -130,8 +130,32 @@ export function personalHandlers(deps: ServerDeps): Record<string, Handler> {
       // Spec 043 review: the tenant authoring cap is not stored yet (AUTHORING_TENANT_MAX applies); refuse it rather than
       // silently dropping a value an admin may rely on (e.g. 0 = no authoring).
       if (Object.hasOwn(body as object, 'authoringInstancesMax')) throw new DomainError('invalid', '创作实例名额暂不支持按租户设置', { publicCode: 'invalid' });
-      await personal().store.setSettings(principal.tenantId, principal.memberId, body);
-      return personal().store.settings(principal.tenantId);
+      const store = personal().store;
+      const { platformReviewTrialMembers: wanted, ...rest } = body;
+      // Spec 049 AC1: the platform review trial list (absent: unchanged). Removals first — protective: committed at once, audited
+      // after the commit (retried on failure), the affected authoring instances stopped by the forced reconciliation.
+      let added: string[] = [];
+      if (wanted !== undefined) {
+        if (wanted.length > 50 || new Set(wanted).size !== wanted.length) throw new DomainError('invalid', '平台审核试用名单无效', { publicCode: 'personal-settings-invalid' });
+        if (store.grantPlatformReviewTrial === undefined || store.revokePlatformReviewTrial === undefined) throw new DomainError('unavailable', '平台审核试用名单暂不可用', { publicCode: 'personal-unavailable' });
+        const current = (await store.settings(principal.tenantId)).platformReviewTrialMembers ?? [];
+        let list = [...current];
+        let removedAny = false;
+        for (const memberId of current.filter((m) => !wanted.includes(m))) {
+          if (!(await store.revokePlatformReviewTrial(principal.tenantId, principal.memberId, memberId))) continue;
+          removedAny = true;
+          const before = list;
+          list = list.filter((m) => m !== memberId);
+          const event = { type: 'tenant.personal-settings-changed', tenantId: principal.tenantId, actor: principal.memberId, target: principal.tenantId, before: { platformReviewTrialMembers: before }, after: { change: 'platform-review-trial-members', op: 'revoke', member: memberId, platformReviewTrialMembers: list } };
+          await (deps.authoring?.service.protect(event) ?? auditOrAlert(deps.audit, event, () => undefined));
+        }
+        if (removedAny) deps.authoring?.service.onPlatformReviewConsentRevoked();
+        added = wanted.filter((m) => !current.includes(m));
+      }
+      await store.setSettings(principal.tenantId, principal.memberId, rest);
+      // Additions — grants: each with its audit row in one transaction (definer); the first failure stops (removals stay).
+      for (const memberId of added) await store.grantPlatformReviewTrial!(principal.tenantId, principal.memberId, memberId);
+      return store.settings(principal.tenantId);
     },
   };
 }

@@ -8,7 +8,7 @@ import { integrityOf, gzipFixed, tar } from '@guling/core';
 import { Database, migrate, PgPkgArchiveSource } from '@guling/db';
 import { localDbConfig } from '../../../packages/db/src/local.ts';
 import { seedTenant, type Seed } from '../../../packages/db/test/envelope-fixtures.ts';
-import { PgArchiveStore, type ViewContext } from '../src/store.ts';
+import { AuthorArchiveStore, PgArchiveStore, type ViewContext } from '../src/store.ts';
 
 const owner = new Database(localDbConfig());
 const app = new Database(localDbConfig('guling_app'));
@@ -16,6 +16,8 @@ const pkgsrc = new Database(localDbConfig('guling_pkgsrc'));
 const store = new PgArchiveStore(new PgPkgArchiveSource(pkgsrc), { cacheMiB: 16 });
 const tag = randomUUID().slice(0, 6);
 const HOST = `ps-${tag}-a`;
+const HOST_PN = `ps-${tag}-pn`;
+const HOST_PNB = `ps-${tag}-pnb`;
 let A: Seed & { admin1: string; admin2: string };
 let B: Seed & { admin1: string; admin2: string };
 
@@ -66,9 +68,12 @@ beforeAll(async () => {
   A = { ...a, admin1: await member(a, true), admin2: await member(a, true) };
   B = { ...b, admin1: await member(b, true), admin2: await member(b, true) };
   await app.withTenant(A.tenantId, (tx) => tx.query("select runtime_host_pin($1, $2, 'personal', $3, $4, $5)", [HOST, A.tenantId, '-----BEGIN PUBLIC KEY-----\nsynthetic\n-----END PUBLIC KEY-----', `kid${tag}`, `sup-${HOST}`]));
+  // Spec 049: the nonprod hosts of A and B (authoring instances).
+  await app.withTenant(A.tenantId, (tx) => tx.query("select runtime_host_pin($1, $2, 'personal-nonprod', $3, $4, $5)", [HOST_PN, A.tenantId, '-----BEGIN PUBLIC KEY-----\nsynthetic\n-----END PUBLIC KEY-----', `kidn${tag}`, `sup-${HOST_PN}`]));
+  await app.withTenant(B.tenantId, (tx) => tx.query("select runtime_host_pin($1, $2, 'personal-nonprod', $3, $4, $5)", [HOST_PNB, B.tenantId, '-----BEGIN PUBLIC KEY-----\nsynthetic\n-----END PUBLIC KEY-----', `kidb${tag}`, `sup-${HOST_PNB}`]));
 });
 afterAll(async () => {
-  await owner.withOwner((tx) => tx.query('delete from runtime_host_pins where host_id = $1', [HOST]));
+  await owner.withOwner((tx) => tx.query('delete from runtime_host_pins where host_id = any($1)', [[HOST, HOST_PN, HOST_PNB]]));
   await Promise.all([owner.close(), app.close(), pkgsrc.close()]);
 });
 
@@ -126,5 +131,122 @@ describe('REQ-EGR-005 包源的数据库存储（规格 041 AC17）', () => {
     const bytes = await store.packageFile(ctx, a.sha.toString('hex'), a.packages[0]!.name, '1.0.0');
     expect(bytes).toBeDefined();
     expect(integrityOf(bytes!)).not.toBe(a.packages[0]!.integrity);
+  });
+});
+
+// ── Spec 049 AC3: a pending-review platform archive only through the reviewer's own authoring instance's preparation view ──
+
+/** A platform admin member of `seed` (also an ordinary member of its space). */
+async function platformAdmin(seed: Seed): Promise<string> {
+  const id = randomUUID();
+  await owner.withOwner(async (tx) => {
+    await tx.query("insert into members (id, tenant_id, login, display_name, tenant_roles, platform_admin) values ($1, $2, $3, '平台管理员（合成）', '{}', true)", [id, seed.tenantId, `p${id.slice(0, 8)}`]);
+    await tx.query("insert into space_members (tenant_id, space_id, member_id, roles) values ($1, $2, $3, '{member}')", [seed.tenantId, seed.spaceId, id]);
+  });
+  return id;
+}
+/** A pending-review platform version of `a` submitted by `submitter`, assigned to `reviewer`. */
+async function platformVersion(tenantCtx: Seed, submitter: string, reviewer: string, a: ReturnType<typeof archive>): Promise<string> {
+  const id = randomUUID();
+  await app.withTenant(tenantCtx.tenantId, async (tx) => {
+    const e = (await tx.query<{ entry_id: string }>('select entry_id from platform_market_ensure_entry($1, $2)', [submitter, { packageName: a.packages[0]!.name, title: '平台插件（合成）' }])).rows[0]!.entry_id;
+    await tx.query('select platform_market_import_version($1, $2, $3, $4, $5, $6)', [submitter, e, id, a.sha, a.bytes.length, reviewer]);
+    await tx.query('select platform_market_put_chunk($1, $2, 0, $3)', [submitter, a.sha, a.bytes]);
+    await tx.query('select platform_intake_finish($1, $2, null, $3)', [id, 'pending-review', { version: '1.0.0', packages: a.packages, kernelVersions: ['0.2.2-rc.1'], referenceRows: { '0.2.2-rc.1': { authoring: [] } } }]);
+  });
+  return id;
+}
+/** An authoring instance of `memberId` on `host` with a preparing record listing `shas` (and optionally a trial row). */
+async function authoringPreparing(seed: Seed, memberId: string, host: string, shas: Buffer[], trial?: { platformVersionId: string; sha: Buffer; name: string }): Promise<ViewContext> {
+  const id = `ps-${randomUUID().slice(0, 12)}`;
+  await app.withTenant(seed.tenantId, (tx) => tx.query("update kernel_instances set status = 'stopped' where instance_class = 'authoring' and member_id = $1 and space_id = $2 and status in ('starting', 'ready', 'draining')", [memberId, seed.spaceId]));
+  await app.withTenant(seed.tenantId, (tx) => tx.query(`insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, instance_class, host_id, member_id, space_id, composition_hash, status, capability_policy)
+    values ($1, $2, 'ak', 'v', 'd', 'http://h', 'authoring', $3, $4, $5, $6, 'ready', 'authoring')`, [id, seed.tenantId, host, memberId, seed.spaceId, createHash('sha256').update(id).digest()]));
+  if (trial !== undefined) {
+    await app.withTenant(seed.tenantId, async (tx) => {
+      await tx.query("select set_config('app.member_id', $1, true)", [memberId]);
+      await tx.query("insert into authoring_trials (id, tenant_id, member_id, space_id, instance_id, origin, platform_version_id, root_name, archive_sha256) values ($1, $2, $3, $4, $5, 'review', $6, $7, $8)",
+        [randomUUID(), seed.tenantId, memberId, seed.spaceId, id, trial.platformVersionId, trial.name, trial.sha]);
+    });
+  }
+  await app.withTenant(seed.tenantId, async (tx) => {
+    const pid = randomUUID();
+    await tx.query(`insert into profile_preparations (id, tenant_id, instance_id, generation, attempt, kernel_version, capability_policy, composition_hash, plugins, review_tainted)
+      values ($1, $2, $3, 1, 1, '0.2.2-rc.1', 'authoring', $4, $5, true)`, [pid, seed.tenantId, id, createHash('sha256').update(pid).digest(), JSON.stringify(shas.map((s) => ({ sha256: s.toString('hex'), origin: 'review' })))]);
+  });
+  return { tenantId: seed.tenantId, instanceId: id, hostId: host, generation: 1 };
+}
+
+describe('REQ-PLG-004 平台待审归档的包源视图（规格 049 AC3）', () => {
+  let reviewer: string;
+  let submitter: string;
+  let a: ReturnType<typeof archive>;
+  let versionId: string;
+  beforeAll(async () => {
+    reviewer = await platformAdmin(A);
+    submitter = await platformAdmin(B);
+    a = archive(`ps-pr-${tag}`);
+    versionId = await platformVersion(B, submitter, reviewer, a);
+    await app.withTenant(A.tenantId, (tx) => tx.query('select tenant_platform_review_trial_grant($1, $2)', [reviewer, A.admin1]));
+  });
+
+  it('REQ-PLG-004 待审平台归档只经审核人本人创作实例的准备视图提供', async () => {
+    const ctx = await authoringPreparing(A, reviewer, HOST_PN, [a.sha], { platformVersionId: versionId, sha: a.sha, name: a.packages[0]!.name });
+    const hex = a.sha.toString('hex');
+    expect(await store.visibleTo(ctx, hex)).toBe(true);
+    const bytes = await store.packageFile(ctx, hex, a.packages[0]!.name, '1.0.0');
+    expect(integrityOf(bytes!)).toBe(a.packages[0]!.integrity);
+    // consent removed: refused at once
+    await app.withTenant(A.tenantId, (tx) => tx.query('select tenant_platform_review_trial_revoke($1, $2)', [reviewer, A.admin1]));
+    try {
+      expect(await store.visibleTo(ctx, hex)).toBe(false);
+      expect(await store.packageFile(ctx, hex, a.packages[0]!.name, '1.0.0')).toBeUndefined();
+    } finally {
+      await app.withTenant(A.tenantId, (tx) => tx.query('select tenant_platform_review_trial_grant($1, $2)', [reviewer, A.admin1]));
+    }
+  });
+
+  it('REQ-PLG-004 待审平台归档不在作者视图、个人实例、同租户他人与他租户实例的视图中', async () => {
+    const hex = a.sha.toString('hex');
+    // the reviewer's own authoring instance, author view (vk: author)
+    const own = await authoringPreparing(A, reviewer, HOST_PN, [a.sha], { platformVersionId: versionId, sha: a.sha, name: a.packages[0]!.name });
+    const author = new AuthorArchiveStore(new PgPkgArchiveSource(pkgsrc));
+    const authz = await author.authorise(own.instanceId, HOST_PN);
+    expect(authz?.memberId).toBe(reviewer);
+    expect(await author.packages({ tenantId: A.tenantId, instanceId: own.instanceId, hostId: HOST_PN }, a.packages[0]!.name)).toEqual([]);
+    expect(await author.packageFile({ tenantId: A.tenantId, instanceId: own.instanceId, hostId: HOST_PN }, hex, { offset: 0, length: 16 })).toBeUndefined();
+    // a personal instance listing the hash in its preparation record
+    const personal = await preparing(A, [a.sha]);
+    expect(await store.visibleTo(personal, hex)).toBe(false);
+    expect(await store.packageFile(personal, hex, a.packages[0]!.name, '1.0.0')).toBeUndefined();
+    // another member of A with a forged view claim (record lists the hash, no trial row of theirs)
+    const other = await authoringPreparing(A, A.memberId, HOST_PN, [a.sha]);
+    expect(await store.visibleTo(other, hex)).toBe(false);
+    expect(await store.packageFile(other, hex, a.packages[0]!.name, '1.0.0')).toBeUndefined();
+    // a member of B (the submitter's tenant), forged claim
+    const theirs = await authoringPreparing(B, B.memberId, HOST_PNB, [a.sha]);
+    expect(await store.visibleTo(theirs, hex)).toBe(false);
+    expect(await store.packageFile(theirs, hex, a.packages[0]!.name, '1.0.0')).toBeUndefined();
+  });
+
+  it('REQ-KER-011 租户版本审核试用与个人实例准备路径不变', async () => {
+    const pub = archive(`ps-k-${tag}`);
+    await version(A, 'published', pub);
+    const ctx = await preparing(A, [pub.sha]);
+    expect(await store.visibleTo(ctx, pub.sha.toString('hex'))).toBe(true);
+    // a tenant review item of admin2 (assigned reviewer) through their authoring instance
+    const pending = archive(`ps-kr-${tag}`);
+    const vid = await version(A, 'pending-review', pending);
+    const id = `ps-${randomUUID().slice(0, 12)}`;
+    await app.withTenant(A.tenantId, (tx) => tx.query(`insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, instance_class, host_id, member_id, space_id, composition_hash, status, capability_policy)
+      values ($1, $2, 'ak', 'v', 'd', 'http://h', 'authoring', $3, $4, $5, $6, 'ready', 'authoring')`, [id, A.tenantId, HOST_PN, A.admin2, A.spaceId, createHash('sha256').update(id).digest()]));
+    await app.withTenant(A.tenantId, async (tx) => {
+      await tx.query("select set_config('app.member_id', $1, true)", [A.admin2]);
+      await tx.query("insert into authoring_trials (id, tenant_id, member_id, space_id, instance_id, origin, version_id, root_name, archive_sha256) values ($1, $2, $3, $4, $5, 'review', $6, $7, $8)", [randomUUID(), A.tenantId, A.admin2, A.spaceId, id, vid, pending.packages[0]!.name, pending.sha]);
+      const pid = randomUUID();
+      await tx.query(`insert into profile_preparations (id, tenant_id, instance_id, generation, attempt, kernel_version, capability_policy, composition_hash, plugins, review_tainted)
+        values ($1, $2, $3, 1, 1, '0.2.2-rc.1', 'authoring', $4, $5, true)`, [pid, A.tenantId, id, createHash('sha256').update(pid).digest(), JSON.stringify([{ sha256: pending.sha.toString('hex'), origin: 'review' }])]);
+    });
+    expect(await store.visibleTo({ tenantId: A.tenantId, instanceId: id, hostId: HOST_PN, generation: 1 }, pending.sha.toString('hex'))).toBe(true);
   });
 });

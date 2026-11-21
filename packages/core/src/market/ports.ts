@@ -24,6 +24,8 @@ export interface VersionMeta {
   tenantId?: string;
   /** Spec 045: tenant `upload` / `authoring`, platform `import` / `promotion`. */
   origin?: 'upload' | 'authoring' | 'import' | 'promotion';
+  /** Spec 049 AC4: a tenant authored version packed while the author's authoring instance was review-tainted. */
+  sourceReviewTainted?: boolean;
 }
 
 /** One package as recorded at intake (verified by the server's re-slicing), the package source's index. */
@@ -236,6 +238,45 @@ export interface PlatformMarketRepository {
   /** System (suspension of versions depending on a revoked or lapsed decision). */
   decisionSuspend(decisionId: string): Promise<{ tenantId: string | null; versionId: string }[]>;
   decisionsLapse(): Promise<string[]>;
+  // ── Spec 049: platform review trials (optional: repositories without them refuse the trial) ──
+  /** Creation only: `platform_market_review_trial(actor, version)` in the actor's own tenant (`actor` = the session principal). */
+  reviewTrialVersion?(tenantId: string, actor: string, versionId: string): Promise<PlatformReviewTrialTarget>;
+  /** Composition only: `platform_market_trial_ref(instance, trial)`; any error is "not admissible" (undefined). */
+  reviewTrialRef?(tenantId: string, instanceId: string, trialId: string): Promise<PlatformReviewTrialRef | undefined>;
+  /** Reconciliation (system): `platform_market_review_mounted()`. */
+  reviewMounted?(): Promise<{ tenantId: string; memberId: string; instanceId: string; platformVersionId: string; reason: 'consent' | 'role' | 'review' }[]>;
+}
+
+/** Spec 049: a pending-review platform version as a review trial candidate of the caller (MarketService). */
+export interface PlatformReviewTrialTarget {
+  /** Every database condition but the consent list holds (otherwise the other fields are empty). */
+  admissible: boolean;
+  /** The caller is in their own tenant's platform review trial list. */
+  allowed: boolean;
+  rootName: string;
+  sha256: string;
+  kernelVersions: string[];
+  /** Kernel versions with authoring reference rows. */
+  authoringKernels: string[];
+  buildRequired: boolean;
+  /** `name@version` conflicts with the tenant's visible range (≤ 50). */
+  conflicts: string[];
+}
+
+/** Spec 049: the archive reference of an admissible platform review item (composition). */
+export interface PlatformReviewTrialRef {
+  platformVersionId: string;
+  entryId: string;
+  rootName: string;
+  version: string | null;
+  sha256: string;
+  packages: { name: string; version: string; integrity: string; hasInstallScript?: boolean }[];
+  referenceRows: Record<string, unknown>;
+  kernelVersions: string[];
+  executableStatic: boolean | null;
+  hasSkills: boolean | null;
+  skills: { name: string; description: string }[];
+  kind: 'dsh' | 'data';
 }
 
 /** System calls of the intake worker (definer functions for platform versions; tenant tables in a tenant transaction). */

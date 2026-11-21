@@ -3,7 +3,7 @@
 // "重置创作实例" (confirmed twice), "提交到市场" and "我的提交". Nothing here shows file contents or hit text.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Empty, Input, List, Modal, Popconfirm, Space, Tag, message } from 'antd';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { authoring, type Draft } from '../api/authoring.ts';
 import { ApiError } from '../api/client.ts';
 import { market } from '../api/market.ts';
@@ -14,7 +14,12 @@ const T = zh.authoring;
 const STATE_COLOR: Record<string, string> = { packing: 'processing', scanning: 'processing', ready: 'green', rejected: 'red', submitted: 'blue', discarded: 'default' };
 const fail = (e: unknown) => void message.error(e instanceof ApiError ? e.message : String(e));
 
-export function DraftsPanel({ sessionId, spaceId, updates }: { sessionId: string; spaceId: string; updates?: ReadonlyMap<string, { state: string; codes?: string[]; seq: number }> }) {
+/**
+ * Spec 049 AC4 / AC6 (security L6): platform review items are labelled "平台待审"; once one has left the trial set (removed,
+ * reconciled away, or the instance closed / restarted for it: `closedReason`), a note says its traces stay in the instance
+ * and points at "重置创作实例".
+ */
+export function DraftsPanel({ sessionId, spaceId, updates, closedReason }: { sessionId: string; spaceId: string; updates?: ReadonlyMap<string, { state: string; codes?: string[]; seq: number }>; closedReason?: string }) {
   const qc = useQueryClient();
   // Refetch whenever a draft event arrives (the latest event seq is part of the key).
   const latest = Math.max(0, ...[...(updates?.values() ?? [])].map((u) => u.seq));
@@ -25,6 +30,8 @@ export function DraftsPanel({ sessionId, spaceId, updates }: { sessionId: string
   const [path, setPath] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [confirm2, setConfirm2] = useState(false);
+  const seenPlatform = useRef(new Set<string>());
+  const [platformLeft, setPlatformLeft] = useState(false);
   const refresh = () => void qc.invalidateQueries({ queryKey: ['authoring-trials', sessionId] });
   const tryPath = async () => {
     try {
@@ -73,6 +80,14 @@ export function DraftsPanel({ sessionId, spaceId, updates }: { sessionId: string
     }
   };
   const data = set.data;
+  useEffect(() => {
+    if (data === undefined) return;
+    const now = new Set(data.trials.filter((t) => t.origin === 'review' && t.reviewSource === 'platform').map((t) => t.id));
+    if ([...seenPlatform.current].some((id) => !now.has(id))) setPlatformLeft(true);
+    for (const id of now) seenPlatform.current.add(id);
+    for (const id of seenPlatform.current) if (!now.has(id)) seenPlatform.current.delete(id);
+  }, [data]);
+  const showLeft = platformLeft || closedReason === 'review-item-invalid' || closedReason === 'platform-review-consent-removed' || closedReason === 'platform-role-removed';
   return (
     <div data-testid="drafts-panel">
       {set.isError ? <Alert type="error" showIcon title={String((set.error as Error).message)} /> : null}
@@ -90,6 +105,7 @@ export function DraftsPanel({ sessionId, spaceId, updates }: { sessionId: string
               <List.Item actions={t.origin === 'review' ? [<Button key="rm" size="small" type="link" onClick={() => void removeReview(t.id)}>{T.remove}</Button>] : []}>
                 <Space size={4} wrap>
                   <Tag>{T.origin[t.origin]}</Tag>
+                  {t.origin === 'review' && t.reviewSource === 'platform' ? <Tag color="purple" data-testid="platform-review-tag">{T.platformReview}</Tag> : null}
                   <span className="gl-mono">
                     {t.rootName}
                     {t.rootVersion ? `@${t.rootVersion}` : ''}
@@ -134,6 +150,7 @@ export function DraftsPanel({ sessionId, spaceId, updates }: { sessionId: string
           </div>
         ))
       )}
+      {showLeft ? <Alert style={{ marginTop: 12 }} type="warning" showIcon title={<span data-testid="platform-review-left">{T.platformReviewLeft}</span>} /> : null}
       <Alert style={{ marginTop: 12 }} type="warning" showIcon title={<span data-testid="residue-note">{T.residue}</span>} />
       <Space style={{ marginTop: 8 }} wrap>
         <Popconfirm title={T.resetConfirm} okText="继续重置" cancelText={zh.cancel} onConfirm={() => setConfirm2(true)}>

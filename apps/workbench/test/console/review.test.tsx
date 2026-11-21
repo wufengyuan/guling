@@ -89,16 +89,12 @@ describe('AC6 试用、批准与退回', () => {
     expect((await screen.findAllByText('已加入试用集，在工作台新建创作会话即可试用')).length).toBeGreaterThan(0);
   });
 
-  it('REQ-CH-009 平台版本与兜底审核不显示试用按钮', async () => {
-    for (const source of ['platform', 'fallback'] as const) {
-      const url = source === 'platform' ? '/api/platform/market/versions' : '/api/platform/market/tenant-reviews';
-      mockApi({ [`GET ${url}/${VID}`]: { body: { meta: meta({ source: source === 'platform' ? 'platform' : 'tenant', fallbackReview: source === 'fallback' }), content: content() } } });
-      const r = renderWith(<ReviewPage source={source} versionId={VID} me={{ ...asMe, member: { ...asMe.member, platformAdmin: true } } as never} access={{ tenantAdmin: false, platform: true }} />);
-      await screen.findByTestId('review-page');
-      expect(screen.queryByTestId('trial')).toBeNull();
-      expect(screen.getByTestId('no-trial').textContent).toBe('平台版本暂不支持在创作实例中试用，请依据审核页内容审核');
-      r.unmount();
-      vi.unstubAllGlobals();
-    }
+  it('REQ-CH-009 兜底审核不显示试用按钮', async () => {
+    // Spec 049 AC6: renamed from "平台版本与兜底审核不显示试用按钮"; platform versions now offer the trial (platform-review-trial.test.tsx).
+    mockApi({ [`GET /api/platform/market/tenant-reviews/${VID}`]: { body: { meta: meta({ source: 'tenant', fallbackReview: true }), content: content() } } });
+    renderWith(<ReviewPage source="fallback" versionId={VID} me={{ ...asMe, member: { ...asMe.member, platformAdmin: true } } as never} access={{ tenantAdmin: false, platform: true }} />);
+    await screen.findByTestId('review-page');
+    expect(screen.queryByTestId('trial')).toBeNull();
+    expect(screen.getByTestId('no-trial').textContent).toBe('兜底审核暂不支持在创作实例中试用，请依据审核页内容审核');
   });
 });

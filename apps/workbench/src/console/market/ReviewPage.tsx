@@ -27,6 +27,24 @@ const HINT_TEXT: Record<string, string> = {
 const same = (d: Decision, t: Triple) => d.name === t.name && d.version === t.version && d.integrity === t.integrity;
 const pkgLabel = (t: Triple | undefined, i: number) => (t === undefined ? `包 #${i}` : `${t.name}@${t.version}（${t.integrity.slice(0, 16)}…）`);
 
+/** Spec 049 AC6: the Chinese explanation of a review trial refusal (the four platform codes and the build refusal). */
+export const REVIEW_TRIAL_ERRORS: Record<string, string> = {
+  'review-trial-not-allowed': '本单位未把你列入平台审核试用名单，请联系本单位租户管理员',
+  'review-trial-build-required': '该版本需要批准构建，不能在创作实例中试用',
+  'review-trial-unavailable': '该版本没有当前内核版本的创作参考数据；待审版本不能重新检查，需以新版本号重新导入',
+  'review-trial-conflict': '该版本的包与本单位可用的插件同名同版本但内容不同',
+  'review-trial-forbidden': '只有被分配的审核人可以试用待审版本',
+  'authoring-forbidden': '你不能进入该空间',
+  'authoring-needs-local-tools': '该空间关闭了本地工具，不能创作插件',
+};
+export function reviewTrialErrorText(e: unknown): string {
+  if (e instanceof ApiError && REVIEW_TRIAL_ERRORS[e.code] !== undefined) {
+    const details = e.code === 'review-trial-conflict' && Array.isArray(e.details) && e.details.length > 0 ? `：${e.details.map((d) => displayText(String(d), 120)).join('、')}` : '';
+    return `${REVIEW_TRIAL_ERRORS[e.code]}${details}`;
+  }
+  return e instanceof Error ? e.message : String(e);
+}
+
 /** AC6: why the decision buttons are unavailable, or undefined when the caller may decide. */
 export function decisionBlock(meta: Pick<VersionMeta, 'submittedBy' | 'reviewerId' | 'state'>, selfId: string): string | undefined {
   if (meta.submittedBy === selfId) return '你是提交者，不能审核自己的版本';
@@ -148,7 +166,9 @@ export function ReviewPage({ source, versionId, me, access }: { source: ReviewSo
   const names = new Map((members.data ?? []).map((m) => [m.id, displayText(m.displayName, 40)]));
   const block = decisionBlock(meta, me.member.id);
   const maintainer = source === 'tenant' ? access.tenantAdmin : source === 'platform' ? access.platform : false;
-  const trialAllowed = source === 'tenant' && !meta.fallbackReview && block === undefined;
+  // Spec 049 AC6: the current reviewer of a pending tenant (non-fallback) or platform version; fallback reviews have no trial.
+  const trialOffered = (source === 'tenant' && !meta.fallbackReview) || source === 'platform';
+  const trialAllowed = trialOffered && block === undefined;
   const decide = async (decision: 'approve' | 'return') => {
     try {
       await consoleApi.decide(source, versionId, { decision, archiveSha256: meta.sha256, ...(decision === 'return' ? { comment: comment.trim() } : {}) });
@@ -160,11 +180,11 @@ export function ReviewPage({ source, versionId, me, access }: { source: ReviewSo
   };
   const trial = async () => {
     try {
-      await consoleApi.reviewTrial(trialSpace!, versionId);
+      await consoleApi.reviewTrial(trialSpace!, versionId, source === 'platform' ? 'platform' : undefined);
       setDialog(undefined);
       Modal.success({ title: '已加入试用集，在工作台新建创作会话即可试用', content: <a href="#/workbench">前往工作台</a> });
     } catch (e) {
-      void message.error(e instanceof ApiError && e.code === 'review-trial-build-required' ? '该版本需要批准构建，不能在创作实例中试用' : e instanceof Error ? e.message : String(e));
+      void message.error(reviewTrialErrorText(e));
     }
   };
   const recheckable = meta.state === 'needs-decision' || (meta.state === 'rejected' && ['vulndb-unavailable', 'intake-timeout', 'intake-crash', 'reference-failed', 'intake-unavailable'].includes(meta.rejectCode ?? ''));
@@ -183,13 +203,16 @@ export function ReviewPage({ source, versionId, me, access }: { source: ReviewSo
           { key: 'dec', label: '决定时间', children: meta.decidedAt ? formatDateTime(meta.decidedAt) : '—' },
           { key: 'sha', label: '归档杂凑', children: <Typography.Text className="gl-mono" copyable={{ text: meta.sha256 }}>{meta.sha256.slice(0, 12)}</Typography.Text> },
         ]} />
+      {source === 'tenant' && meta.sourceReviewTainted === true ? (
+        <Alert type="warning" showIcon style={{ marginTop: 12 }} data-testid="review-tainted" title="该版本打包时作者的创作实例装有审核试用项，打包内容可能被审核中的代码改写过" />
+      ) : null}
       <Space wrap style={{ margin: '12px 0' }} data-testid="review-actions">
         <Tooltip title={block}><Button type="primary" disabled={block !== undefined} onClick={() => setDialog('approve')} data-testid="approve">批准</Button></Tooltip>
         <Tooltip title={block}><Button disabled={block !== undefined} onClick={() => setDialog('return')} data-testid="return">退回</Button></Tooltip>
-        {source === 'tenant' && !meta.fallbackReview ? (
+        {trialOffered ? (
           <Tooltip title={block}><Button disabled={!trialAllowed} onClick={() => setDialog('trial')} data-testid="trial">在创作实例中试用</Button></Tooltip>
         ) : (
-          <Typography.Text type="secondary" data-testid="no-trial">平台版本暂不支持在创作实例中试用，请依据审核页内容审核</Typography.Text>
+          <Typography.Text type="secondary" data-testid="no-trial">兜底审核暂不支持在创作实例中试用，请依据审核页内容审核</Typography.Text>
         )}
         {block !== undefined ? <Typography.Text type="secondary" data-testid="decision-block">{block}</Typography.Text> : null}
         {maintainer && source !== 'fallback' && ['checking', 'needs-decision', 'pending-review'].includes(meta.state) ? <Button onClick={() => setDialog('reassign')}>改派审核人</Button> : null}
@@ -219,8 +242,10 @@ export function ReviewPage({ source, versionId, me, access }: { source: ReviewSo
         <Input.TextArea aria-label="退回意见" maxLength={500} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="意见（必填，不要填写患者信息）" />
       </Modal>
       <Modal open={dialog === 'trial'} title="在创作实例中试用" okText="加入试用" onCancel={() => setDialog(undefined)} onOk={() => void trial()} okButtonProps={{ disabled: trialSpace === undefined, 'data-testid': 'trial-confirm' } as never}>
-        <Typography.Paragraph type="secondary">选择本人可进入且开启了本地工具的空间。</Typography.Paragraph>
-        <Select aria-label="试用空间" style={{ width: '100%' }} value={trialSpace} onChange={setTrialSpace} options={me.spaces.map((s) => ({ value: s.id, label: displayText(s.name, 40) }))} data-testid="trial-space" />
+        <Typography.Paragraph type="secondary">选择本人可进入且开启了本地工具的空间。{source === 'platform' ? '平台待审版本只在本人所属单位、本人的创作实例中运行，须本单位租户管理员已把你列入平台审核试用名单。' : ''}</Typography.Paragraph>
+        {me.spaces.length === 0 ? <Alert type="info" showIcon title="你在本单位没有可用于创作的空间" data-testid="trial-no-space" /> : (
+          <Select aria-label="试用空间" style={{ width: '100%' }} value={trialSpace} onChange={setTrialSpace} options={me.spaces.map((s) => ({ value: s.id, label: displayText(s.name, 40) }))} data-testid="trial-space" />
+        )}
       </Modal>
       {dialog === 'reassign' && source !== 'fallback' ? <ReassignDialog open source={source} meta={meta} selfId={me.member.id} onClose={() => setDialog(undefined)} onDone={refresh} /> : null}
       {dialog === 'withdraw' && source !== 'fallback' ? <WithdrawDialog open source={source} versionId={versionId} onClose={() => setDialog(undefined)} onDone={refresh} /> : null}

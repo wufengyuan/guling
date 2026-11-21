@@ -106,8 +106,10 @@ export function authoringHandlers(deps: ServerDeps): Record<string, Handler> {
       };
     },
     createAuthoringReviewTrial: async (req, reply) => {
-      const body = req.body as { spaceId: string; versionId: string };
+      const body = req.body as { spaceId: string; versionId: string; source?: 'tenant' | 'platform' };
       const principal = p(req);
+      // Spec 049 AC2: a platform version is judged in the spec's order by the service (the space is step 7).
+      if (body.source === 'platform') return reply.status(202).send(await api().service.reviewTrial(principal, body.spaceId, body.versionId, 'platform'));
       await deps.tenancy.assertCanEnterSpace(principal, body.spaceId);
       return reply.status(202).send(await api().service.reviewTrial(principal, body.spaceId, body.versionId));
     },

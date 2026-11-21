@@ -3,7 +3,7 @@
 // tables only through definer functions — `guling_app` holds no table privilege on them (R122; the docs-gate keeps the
 // platform function names to this file, installs.ts, the intake worker and the revocation module). Hashes are 32-byte
 // bytea in the database and lowercase hex here.
-import { DomainError, resultTooLarge, type CatalogVersion, type ClaimedVersion, type EntryInput, type IntakeRepository, type IntakeResult, type MarketSource, type PackageDecision, type PackageDecisionStatus, type PendingIntake, type PlatformMarketRepository, type TenantMarketRepository, type Triple, type VersionContent, type VersionMeta } from '@guling/core';
+import { DomainError, resultTooLarge, type CatalogVersion, type ClaimedVersion, type EntryInput, type IntakeRepository, type IntakeResult, type MarketSource, type PackageDecision, type PackageDecisionStatus, type PendingIntake, type PlatformMarketRepository, type PlatformReviewTrialRef, type PlatformReviewTrialTarget, type TenantMarketRepository, type Triple, type VersionContent, type VersionMeta } from '@guling/core';
 import type { Database, Tx } from './pool.ts';
 
 export const REVIEWER_CANDIDATES_CAP = 100;
@@ -63,6 +63,7 @@ interface MetaRow {
   reviewer_id: string | null;
   fallback_review?: boolean;
   origin?: string | null;
+  source_review_tainted?: boolean;
   created_at: Date;
   decided_at: Date | null;
   archive_sha256: Buffer;
@@ -73,10 +74,11 @@ const toMeta = (source: MarketSource, r: MetaRow): VersionMeta => ({
   installSuspended: r.install_suspended, submittedBy: r.submitted_by, reviewerId: r.reviewer_id, fallbackReview: r.fallback_review === true, createdAt: r.created_at, decidedAt: r.decided_at,
   sha256: r.archive_sha256.toString('hex'), ...(r.tenant_id === undefined ? {} : { tenantId: r.tenant_id }),
   ...(r.origin === undefined || r.origin === null ? {} : { origin: r.origin as NonNullable<VersionMeta['origin']> }),
+  ...(r.source_review_tainted === undefined ? {} : { sourceReviewTainted: r.source_review_tainted }),
 });
 
 const TENANT_META = `select v.id as version_id, e.id as entry_id, e.title as entry_title, e.package_name, v.version, v.state, v.reject_code, v.install_suspended,
-  v.submitted_by, v.reviewer_id, v.fallback_review, v.created_at, v.decided_at, v.archive_sha256, v.origin
+  v.submitted_by, v.reviewer_id, v.fallback_review, v.created_at, v.decided_at, v.archive_sha256, v.origin, v.source_review_tainted
   from market_versions v join market_entries e on e.tenant_id = v.tenant_id and e.id = v.entry_id`;
 
 interface ContentRow {
@@ -286,7 +288,9 @@ export class PgTenantMarketRepository implements TenantMarketRepository {
 
   async insertAuthoredVersion(tenantId: string, v: { id: string; entryId: string; sha256: string; bytes: number; submittedBy: string; draftId: string }, chunks: readonly Buffer[]): Promise<void> {
     await this.db.withTenant(tenantId, async (tx) => {
-      await q(tx, "insert into market_versions (id, tenant_id, entry_id, archive_sha256, archive_bytes, submitted_by, origin, source_draft_id) values ($1, $2, $3, $4, $5, $6, 'authoring', $7)", [v.id, tenantId, v.entryId, buf(v.sha256), v.bytes, v.submittedBy, v.draftId]);
+      // Spec 049 AC4: the draft's review taint is copied (inside the author's member transaction the draft row is visible; the
+      // origin guard refuses a version that drops it).
+      await q(tx, "insert into market_versions (id, tenant_id, entry_id, archive_sha256, archive_bytes, submitted_by, origin, source_draft_id, source_review_tainted) values ($1, $2, $3, $4, $5, $6, 'authoring', $7, coalesce((select d.review_tainted from authoring_drafts d where d.id = $7), false))", [v.id, tenantId, v.entryId, buf(v.sha256), v.bytes, v.submittedBy, v.draftId]);
       for (const [seq, data] of chunks.entries()) await q(tx, 'insert into market_archive_chunks (tenant_id, archive_sha256, seq, data) values ($1, $2, $3, $4) on conflict do nothing', [tenantId, buf(v.sha256), seq, data]);
     });
   }
@@ -323,16 +327,16 @@ export class PgTenantMarketRepository implements TenantMarketRepository {
   }
 
   /**
-   * Spec 043 AC9 facts for the draft rebuild exemption: hashes known to the market (tenant versions, platform versions in the
-   * tenant's catalog, review trial items) and revoked hashes. Any failure: every hash counts as both (no exemption).
+   * Spec 043 AC9 facts for the draft rebuild exemption: hashes known to the market — this tenant's versions, platform versions
+   * in any state and this tenant's review trial rows (spec 049 AC4: one definer function, not limited by the member RLS) —
+   * and revoked hashes. Any failure: every hash counts as both (no exemption).
    */
   async exemptionFacts(tenantId: string, shas: readonly string[]): Promise<{ market: ReadonlySet<string>; security: ReadonlySet<string> }> {
     if (shas.length === 0) return { market: new Set(), security: new Set() };
     const bufs = shas.map(buf);
     try {
-      const tenant = hexOf(await this.run<{ s: Buffer }>(tenantId, "select archive_sha256 s from market_versions where archive_sha256 = any($1) union select archive_sha256 from authoring_trials where origin = 'review' and archive_sha256 = any($1)", [bufs]));
-      const platform = hexOf(await this.run<{ s: Buffer }>(tenantId, 'select archive_sha256 s from market_platform_catalog() where archive_sha256 = any($1)', [bufs]));
-      return { market: new Set([...tenant, ...platform]), security: await this.revokedShas(tenantId, shas) };
+      const market = hexOf(await this.run<{ s: Buffer }>(tenantId, 'select s from market_platform_exemption_shas($1::bytea[]) s', [bufs]));
+      return { market: new Set(market), security: await this.revokedShas(tenantId, shas) };
     } catch {
       return { market: new Set(shas), security: new Set(shas) };
     }
@@ -493,6 +497,34 @@ export class PgPlatformMarketRepository implements PlatformMarketRepository {
 
   async decisionsLapse(): Promise<string[]> {
     return (await this.run<{ id: string }>('select id from platform_decisions_lapse() id', [])).map((x) => x.id);
+  }
+
+  // ── Spec 049: platform review trials (tenant = the caller's own tenant, app.tenant_id) ──
+
+  /** Creation only (R155): `actor` is the session principal; 42501 (not a platform admin of this tenant) → forbidden. */
+  async reviewTrialVersion(tenantId: string, actor: string, versionId: string): Promise<PlatformReviewTrialTarget> {
+    const r = (await this.db.withTenant(tenantId, (tx) => q<{ admissible: boolean; allowed: boolean; root_name: string | null; archive_sha256: Buffer | null; kernel_versions: string[] | null; authoring_kernels: string[] | null; build_required: boolean | null; conflicts: string[] | null }>(
+      tx, 'select * from platform_market_review_trial($1, $2)', [actor, versionId])))[0];
+    if (r === undefined || !r.admissible || r.root_name === null || r.archive_sha256 === null) return { admissible: false, allowed: false, rootName: '', sha256: '', kernelVersions: [], authoringKernels: [], buildRequired: true, conflicts: [] };
+    return { admissible: true, allowed: r.allowed, rootName: r.root_name, sha256: r.archive_sha256.toString('hex'), kernelVersions: r.kernel_versions ?? [], authoringKernels: r.authoring_kernels ?? [], buildRequired: r.build_required !== false, conflicts: r.conflicts ?? [] };
+  }
+
+  /** Composition only (security L1): no actor; any error or no row is "not admissible". */
+  async reviewTrialRef(tenantId: string, instanceId: string, trialId: string): Promise<PlatformReviewTrialRef | undefined> {
+    try {
+      const r = (await this.db.withTenant(tenantId, (tx) => tx.query<{ platform_version_id: string; entry_id: string; root_name: string; version: string | null; archive_sha256: Buffer; packages: PlatformReviewTrialRef['packages'] | null; reference_rows: Record<string, unknown> | null; kernel_versions: string[] | null; executable_static: boolean | null; has_skills: boolean | null; skills: { name: string; description: string }[] | null; kind: string }>(
+        'select * from platform_market_trial_ref($1, $2)', [instanceId, trialId]))).rows[0];
+      if (r === undefined || r.packages === null) return undefined;
+      return { platformVersionId: r.platform_version_id, entryId: r.entry_id, rootName: r.root_name, version: r.version, sha256: r.archive_sha256.toString('hex'), packages: r.packages, referenceRows: r.reference_rows ?? {}, kernelVersions: r.kernel_versions ?? [], executableStatic: r.executable_static, hasSkills: r.has_skills, skills: r.skills ?? [], kind: r.kind === 'data' ? 'data' : 'dsh' };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Reconciliation (system): ids and a reason only. */
+  async reviewMounted(): Promise<{ tenantId: string; memberId: string; instanceId: string; platformVersionId: string; reason: 'consent' | 'role' | 'review' }[]> {
+    const r = await this.run<{ tenant_id: string; member_id: string; instance_id: string; platform_version_id: string; reason: 'consent' | 'role' | 'review' }>('select * from platform_market_review_mounted()', []);
+    return r.map((x) => ({ tenantId: x.tenant_id, memberId: x.member_id, instanceId: x.instance_id, platformVersionId: x.platform_version_id, reason: x.reason }));
   }
 }
 

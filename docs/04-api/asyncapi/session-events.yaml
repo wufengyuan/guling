@@ -91,12 +91,12 @@ components:
           versionId: { type: string, format: uuid, description: 提交成功时的市场版本 }
     authoringClosed:
       name: authoring.closed
-      summary: "创作会话被关闭（规格 043 AC12）：作者离开空间、租户下线、空间关闭本地工具或保留期到期；会话随后收到 session.interrupted"
+      summary: "创作会话被关闭（规格 043 AC12）：作者离开空间、租户下线、空间关闭本地工具或保留期到期；规格 049：被移出平台审核试用名单（platform-review-consent-removed）、失去平台身份（platform-role-removed）时停止，平台审核项失效时立即以新组合重启（review-item-invalid）；会话随后收到 session.interrupted"
       payload:
         type: object
         required: [reason]
         properties:
-          reason: { type: string, enum: [member-removed, tenant-offboarded, local-tools-off, retention-expired, reset] }
+          reason: { type: string, enum: [member-removed, tenant-offboarded, local-tools-off, retention-expired, reset, platform-review-consent-removed, platform-role-removed, review-item-invalid] }
     userMessage: { name: user.message, payload: { type: object, required: [text], properties: { text: { type: string }, origin: { type: string, enum: [approval], description: 由待办处理结果投递（规格 004）；缺省为用户直接发送 } } } }
     messageDelta: { name: message.delta, payload: { type: object, required: [text], properties: { text: { type: string } } } }
     thoughtDelta: { name: thought.delta, payload: { type: object, required: [text], properties: { text: { type: string } } } }

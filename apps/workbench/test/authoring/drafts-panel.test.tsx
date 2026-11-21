@@ -41,4 +41,31 @@ describe('规格 043 工作台：草稿面板', () => {
     await userEvent.click(within(screen.getAllByTestId('draft-row')[1]!).getByTestId('draft-remove'));
     await vi.waitFor(() => expect(calls.some((c) => c.key === `DELETE /api/authoring/drafts/${DRAFT2}`)).toBe(true));
   });
+
+  it('REQ-CH-008 草稿面板标明平台待审试用项并在其离开后提供重置创作实例', async () => {
+    const PTRIAL = '77777777-7777-4777-8777-777777777777';
+    const platformItem = { id: PTRIAL, origin: 'review', reviewSource: 'platform', versionId: '0f0e0d0c-0b0a-4908-8706-050403020100', rootName: '@guling-e2e/platform-review-echo', rootVersion: '1.0.0', sha256: 'ef'.repeat(32), effective: true };
+    let withItem = true;
+    const calls = mockApi({
+      ...routes,
+      [`GET /api/authoring/sessions/${SESSION}/trials`]: () => ({ body: trialSet(withItem ? { trials: [...trialSet().trials, platformItem] } : {}) }),
+      [`DELETE /api/authoring/review-trials/${PTRIAL}`]: { status: 204 },
+    });
+    renderWith(<DraftsPanel sessionId={SESSION} spaceId={SPACE} />);
+    expect((await screen.findByTestId('platform-review-tag')).textContent).toBe('平台待审');
+    expect(screen.getAllByTestId('platform-review-tag')).toHaveLength(1);
+    expect(screen.queryByTestId('platform-review-left')).toBeNull();
+    // removing it (the same DELETE as a tenant review item); after the refetch it is gone and the note points at reset
+    withItem = false;
+    await userEvent.click(within(screen.getByTestId('trial-set')).getAllByRole('button', { name: '移除' })[0]!);
+    await vi.waitFor(() => expect(calls.some((c) => c.key === `DELETE /api/authoring/review-trials/${PTRIAL}`)).toBe(true));
+    expect((await screen.findByTestId('platform-review-left')).textContent).toContain('平台待审项已离开；它在创作实例中留下的内容不会自动清理');
+    expect(screen.getByTestId('reset-authoring')).toBeTruthy();
+  });
+
+  it('REQ-CH-008 创作实例因平台审核项失效而关闭或重启时草稿面板说明残留', async () => {
+    mockApi(routes);
+    renderWith(<DraftsPanel sessionId={SESSION} spaceId={SPACE} closedReason="review-item-invalid" />);
+    expect((await screen.findByTestId('platform-review-left')).textContent).toContain('请重置创作实例');
+  });
 });

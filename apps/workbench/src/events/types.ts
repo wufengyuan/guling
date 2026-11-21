@@ -91,7 +91,7 @@ export interface Payloads {
   // Spec 043 AC6 / AC9 / AC12: authoring sessions.
   'authoring.trial-requested': { requestId: string; path: string; reportedBy: 'instance'; expiresAt: string };
   'authoring.draft-updated': { draftId: string; state: 'packing' | 'scanning' | 'ready' | 'rejected' | 'submitted' | 'discarded'; phase?: 'pack' | 'scan' | 'decide' | 'done'; purpose?: 'trial' | 'submit'; codes?: string[]; versionId?: string };
-  'authoring.closed': { reason: 'member-removed' | 'tenant-offboarded' | 'local-tools-off' | 'retention-expired' | 'reset' };
+  'authoring.closed': { reason: 'member-removed' | 'tenant-offboarded' | 'local-tools-off' | 'retention-expired' | 'reset' | 'platform-review-consent-removed' | 'platform-role-removed' | 'review-item-invalid' };
 }
 
 /** One event as received over SSE: `seq` is the SSE id; every payload carries `at`. */

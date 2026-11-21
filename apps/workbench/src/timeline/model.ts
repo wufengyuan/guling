@@ -86,6 +86,8 @@ export interface Timeline {
   approvalOutcomes: Map<string, string>;
   /** Spec 043 AC9: the latest state per draft (the drafts panel refetches on change). */
   drafts: Map<string, { state: string; phase?: string; purpose?: string; codes?: string[]; versionId?: string; seq: number }>;
+  /** Spec 049 AC6: the latest `authoring.closed` reason (the drafts panel explains a platform review item that left). */
+  authoringClosed?: string;
 }
 
 const AUTHORING_CLOSED: Record<string, string> = {
@@ -94,6 +96,10 @@ const AUTHORING_CLOSED: Record<string, string> = {
   'local-tools-off': '本空间关闭了本地工具，创作实例已停止',
   'retention-expired': '创作实例数据已到保留期，已删除',
   reset: '创作实例已重置，本会话不能继续',
+  // Spec 049 AC5
+  'platform-review-consent-removed': '本单位已把你移出平台审核试用名单，创作实例已停止',
+  'platform-role-removed': '你已不是平台管理员，创作实例已停止',
+  'review-item-invalid': '审核项已失效，创作实例已重启',
 };
 const BREAK_GLASS_END: Record<string, string> = { user: '已手动结束', expired: '已到期', 'session-closed': '会话已关闭', disabled: '空间已关闭紧急访问', 'cap-lowered': '时长上限已调低' };
 
@@ -287,6 +293,7 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
         break;
       case 'authoring.closed':
         t.notices.push({ seq: e.seq, type: e.type, text: AUTHORING_CLOSED[e.reason] ?? '创作会话已关闭', at: e.at });
+        t.authoringClosed = e.reason;
         break;
       default: {
         // Exhaustive: a type added to EVENT_TYPES without a case here fails the type check.

@@ -8,6 +8,7 @@ import type { AuditSink } from '../audit.ts';
 import type { Principal } from '../authz.ts';
 import type { Clock } from '../clock.ts';
 import { DomainError } from '../errors.ts';
+import type { PlatformReviewTrialTarget } from '../market/ports.ts';
 import type { IntakeReport, Triple } from '../market/types.ts';
 import { decideDraft, type DraftFinding } from './draft-decision.ts';
 import { resolveWorkspacePath } from './paths.ts';
@@ -67,7 +68,23 @@ export interface AuthoringPorts {
   instanceSpace?(tenantId: string, instanceId: string): string | undefined;
   /** Stops the instance; its next start rebuilds the kernel home (`member-reset`). */
   reset(tenantId: string, memberId: string, spaceId: string, instanceId: string): Promise<void>;
+  // ── Spec 049: platform review trials ──
+  /** MarketService.platformReviewTrialTarget: `platform.market.review` and the database judgement (403 `review-trial-forbidden`). */
+  platformReviewTarget?(p: Principal, versionId: string): Promise<PlatformReviewTrialTarget>;
+  /** The caller may enter the space (403 `authoring-forbidden` otherwise; the platform flag never counts). */
+  canEnterSpace?(p: Principal, spaceId: string): Promise<void>;
+  /** The kernel version the space's authoring instance runs. */
+  spaceKernelVersion?(tenantId: string, spaceId: string): Promise<string>;
+  /**
+   * "立即重启" of an authoring instance (protective): running turns are interrupted, every session gets `authoring.closed
+   * { reason }` and the instance restarts with a newly computed composition.
+   */
+  restartNow?(tenantId: string, instanceId: string, reason: 'review-item-invalid'): Promise<void>;
+  /** `platform_market_review_mounted`: running authoring instances holding a platform review item no longer admissible. */
+  reviewMounted?(): Promise<{ tenantId: string; memberId: string; instanceId: string; platformVersionId: string; reason: 'consent' | 'role' | 'review' }[]>;
 }
+
+export type TrialRowView = { id: string; origin: 'draft' | 'review'; draftId: string | null; versionId: string | null; platformVersionId?: string | null; rootName: string; sha256: string; createdAt: Date };
 
 /** The database side (PgDraftRepository, structural). */
 export interface DraftStore {
@@ -86,16 +103,17 @@ export interface DraftStore {
   /** Inside the member transaction only (joins it): the draft row's hash and size and its chunks in order (L1). */
   storedArchive?(tenantId: string, id: string): Promise<{ sha256: string | null; bytes: number | null; chunks: Buffer[] } | undefined>;
   discard(tenantId: string, memberId: string, id: string): Promise<boolean>;
-  trialRows(tenantId: string, memberId: string, instanceId: string): Promise<{ id: string; origin: 'draft' | 'review'; draftId: string | null; versionId: string | null; rootName: string; sha256: string; createdAt: Date }[]>;
+  trialRows(tenantId: string, memberId: string, instanceId: string): Promise<TrialRowView[]>;
   dependencyTriples(tenantId: string, memberId: string, triples: Triple[]): Promise<(Triple & { inView: boolean; accepted: boolean })[]>;
   reservedNames(tenantId: string, names: string[]): Promise<string[]>;
   reviewVersion(tenantId: string, memberId: string, versionId: string): Promise<{ rootName: string; sha256: string; admissible: boolean; buildRequired: boolean } | undefined>;
-  addReviewTrial(tenantId: string, memberId: string, t: { id: string; instanceId: string; spaceId: string; versionId: string; rootName: string; sha256: string }, record: () => Promise<void>): Promise<void>;
+  /** Spec 049: exactly one of `versionId` (tenant market) and `platformVersionId` (platform market). */
+  addReviewTrial(tenantId: string, memberId: string, t: { id: string; instanceId: string; spaceId: string; versionId?: string; platformVersionId?: string; rootName: string; sha256: string }, record: () => Promise<void>): Promise<void>;
   /** Cross-member system tasks (metadata and ids only; corrections only). */
   systemDrafts?(staleBefore: Date | null): Promise<{ tenantId: string; memberId: string; spaceId: string; instanceId: string; draftId: string; state: string; createdAt: Date; lastUsedAt: Date; decidedAt: Date | null; inTrial: boolean; memberInSpace: boolean }[]>;
-  systemTrials?(): Promise<{ tenantId: string; memberId: string; instanceId: string; trialId: string; origin: string; admissible: boolean }[]>;
+  systemTrials?(): Promise<{ tenantId: string; memberId: string; instanceId: string; trialId: string; origin: string; admissible: boolean; platform?: boolean }[]>;
   systemCleanup?(action: 'delete-draft' | 'reject-draft' | 'delete-trial' | 'orphan-chunks', tenantId: string, id: string, code?: 'pack-interrupted' | 'pack-timeout'): Promise<boolean>;
-  removeTrialById(tenantId: string, memberId: string, trialId: string): Promise<{ id: string; instanceId: string; spaceId: string; origin: 'draft' | 'review'; versionId: string | null; sha256: string } | undefined>;
+  removeTrialById(tenantId: string, memberId: string, trialId: string): Promise<{ id: string; instanceId: string; spaceId: string; origin: 'draft' | 'review'; versionId: string | null; platformVersionId?: string | null; sha256: string } | undefined>;
 }
 
 export interface DraftView {
@@ -176,13 +194,18 @@ export class DraftByteBuffer {
   }
 }
 
-export type AuthoringClosedReason = 'member-removed' | 'tenant-offboarded' | 'local-tools-off' | 'retention-expired';
+export type AuthoringClosedReason = 'member-removed' | 'tenant-offboarded' | 'local-tools-off' | 'retention-expired' | 'platform-review-consent-removed' | 'platform-role-removed';
 const CLOSED_MESSAGES: Record<AuthoringClosedReason, string> = {
   'member-removed': '你已不在该空间，创作会话已关闭',
   'tenant-offboarded': '本单位已停用，创作会话已关闭',
   'local-tools-off': '本空间关闭了本地工具，创作会话已关闭',
   'retention-expired': '创作实例数据已过保留期，创作会话已关闭',
+  'platform-review-consent-removed': '本单位已把你移出平台审核试用名单，创作实例已停止',
+  'platform-role-removed': '你已不是平台管理员，创作实例已停止',
 };
+
+const reviewTrialForbidden = () => new DomainError('forbidden', '只有被分配的审核人可以试用待审版本', { publicCode: 'review-trial-forbidden' });
+const reviewSourceOf = (r: { versionId?: string | null; platformVersionId?: string | null }): 'tenant' | 'platform' => (r.platformVersionId !== undefined && r.platformVersionId !== null ? 'platform' : 'tenant');
 
 const notFound = () => new DomainError('not-found', '会话不存在', { publicCode: 'session-not-found' });
 const draftNotFound = () => new DomainError('not-found', '草稿不存在', { publicCode: 'draft-not-found' });
@@ -413,12 +436,15 @@ export class AuthoringService {
 
   // ── views and removal ──
 
-  async trials(p: Principal, sessionId: string): Promise<{ trials: { id: string; origin: 'draft' | 'review'; draftId?: string; versionId?: string; rootName: string; sha256: string; effective: boolean }[]; drafts: DraftView[]; pendingRestart: boolean }> {
+  async trials(p: Principal, sessionId: string): Promise<{ trials: { id: string; origin: 'draft' | 'review'; draftId?: string; versionId?: string; reviewSource?: 'tenant' | 'platform'; rootName: string; sha256: string; effective: boolean }[]; drafts: DraftView[]; pendingRestart: boolean }> {
     const s = await this.ownSession(p, sessionId);
     const rows = await this.drafts.trialRows(p.tenantId, p.memberId, s.instanceId);
     const drafts = await this.drafts.listForInstance(p.tenantId, p.memberId, s.instanceId);
     return {
-      trials: rows.map((r) => ({ id: r.id, origin: r.origin, ...(r.draftId === null ? {} : { draftId: r.draftId }), ...(r.versionId === null ? {} : { versionId: r.versionId }), rootName: r.rootName, sha256: r.sha256, effective: false })),
+      trials: rows.map((r) => {
+        const versionId = r.platformVersionId ?? r.versionId;
+        return { id: r.id, origin: r.origin, ...(r.draftId === null ? {} : { draftId: r.draftId }), ...(versionId === null || versionId === undefined ? {} : { versionId }), ...(r.origin === 'review' ? { reviewSource: reviewSourceOf(r) } : {}), rootName: r.rootName, sha256: r.sha256, effective: false };
+      }),
       drafts,
       pendingRestart: rows.length > 0,
     };
@@ -465,26 +491,64 @@ export class AuthoringService {
     await this.protect({ type: 'authoring.reset', tenantId: p.tenantId, actor: p.memberId, target: s.instanceId, after: { instanceId: s.instanceId, sessionId } });
   }
 
-  /** Grant: the assigned (non-fallback) reviewer tries a pending-review version in their own authoring instance. */
-  async reviewTrial(p: Principal, spaceId: string, versionId: string): Promise<{ id: string; origin: 'review'; versionId: string; rootName: string; sha256: string; effective: boolean }> {
+  /**
+   * Grant: the assigned reviewer tries a pending-review version in their own authoring instance. `tenant` (spec 043): a
+   * version of the caller's tenant market (non-fallback reviewer). `platform` (spec 049): a platform market version, in the
+   * caller's own tenant, judged in the order of spec 049 AC2 — the platform identity only answers "is the current reviewer";
+   * the space, local tools, host and quota follow the member's tenant roles (spec 048 D4). A failed pre-check creates nothing.
+   */
+  async reviewTrial(p: Principal, spaceId: string, versionId: string, source: 'tenant' | 'platform' = 'tenant'): Promise<{ id: string; origin: 'review'; versionId: string; reviewSource: 'tenant' | 'platform'; rootName: string; sha256: string; effective: boolean }> {
+    if (source === 'platform') return this.platformReviewTrial(p, spaceId, versionId);
     const v = await this.drafts.reviewVersion(p.tenantId, p.memberId, versionId);
-    if (v === undefined || !v.admissible) throw new DomainError('forbidden', '只有被分配的审核人可以试用待审版本', { publicCode: 'review-trial-forbidden' });
+    if (v === undefined || !v.admissible) throw reviewTrialForbidden();
     if (v.buildRequired) throw new DomainError('conflict', '该版本需要构建，不能在创作实例中试用', { publicCode: 'review-trial-build-required' });
     let instanceId = await this.ports.authoringInstance(p.tenantId, p.memberId, spaceId);
     if (instanceId === undefined) instanceId = (await this.ports.createSession(p, spaceId)).instanceId;
     const id = randomUUID();
     const target = instanceId;
     await this.drafts.addReviewTrial(p.tenantId, p.memberId, { id, instanceId: target, spaceId, versionId, rootName: v.rootName, sha256: v.sha256 }, () =>
-      this.grant({ type: 'authoring.trial-added', tenantId: p.tenantId, actor: p.memberId, target, after: { instanceId: target, origin: 'review', versionId, sha256: v.sha256 } }));
+      this.grant({ type: 'authoring.trial-added', tenantId: p.tenantId, actor: p.memberId, target, after: { instanceId: target, origin: 'review', source: 'tenant', versionId, sha256: v.sha256 } }));
     await this.ports.recompose(p.tenantId, p.memberId, spaceId, target);
-    return { id, origin: 'review', versionId, rootName: v.rootName, sha256: v.sha256, effective: false };
+    return { id, origin: 'review', versionId, reviewSource: 'tenant', rootName: v.rootName, sha256: v.sha256, effective: false };
   }
 
-  /** Protective: the member's own trial item leaves (next composition). */
+  private async platformReviewTrial(p: Principal, spaceId: string, versionId: string): Promise<{ id: string; origin: 'review'; versionId: string; reviewSource: 'platform'; rootName: string; sha256: string; effective: boolean }> {
+    const { platformReviewTarget, canEnterSpace, spaceKernelVersion } = this.ports;
+    if (platformReviewTarget === undefined || canEnterSpace === undefined || spaceKernelVersion === undefined) throw new DomainError('unavailable', '创作功能暂不可用，请稍后再试', { publicCode: 'authoring-unavailable' });
+    // 1–2: `platform.market.review` and the database judgement; one code and message whatever the reason (no existence leak).
+    let v: PlatformReviewTrialTarget;
+    try {
+      v = await platformReviewTarget(p, versionId);
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'forbidden') throw reviewTrialForbidden();
+      throw error;
+    }
+    if (!v.admissible) throw reviewTrialForbidden();
+    // 3–4
+    if (!v.allowed) throw new DomainError('conflict', '本单位未把你列入平台审核试用名单，请联系本单位租户管理员', { publicCode: 'review-trial-not-allowed' });
+    if (v.buildRequired) throw new DomainError('conflict', '该版本需要构建，不能在创作实例中试用', { publicCode: 'review-trial-build-required' });
+    // 7 (space access first, so another space's kernel version is never read), then 5–6
+    await canEnterSpace(p, spaceId);
+    const kernel = await spaceKernelVersion(p.tenantId, spaceId);
+    if (!v.kernelVersions.includes(kernel) || !v.authoringKernels.includes(kernel)) throw new DomainError('conflict', '该版本没有当前内核版本的创作参考数据；待审版本不能重新检查，需以新版本号重新导入', { publicCode: 'review-trial-unavailable' });
+    if (v.conflicts.length > 0) throw new DomainError('conflict', '该版本的包与本单位可用的插件同名同版本但内容不同', { publicCode: 'review-trial-conflict', details: v.conflicts.slice(0, 50) });
+    // 7: the instance under the member's own rules (createAuthoringSession: local tools, host, quota)
+    let instanceId = await this.ports.authoringInstance(p.tenantId, p.memberId, spaceId);
+    if (instanceId === undefined) instanceId = (await this.ports.createSession(p, spaceId)).instanceId;
+    const id = randomUUID();
+    const target = instanceId;
+    // 8: the row (the definer trigger re-checks under `for share`) and the grant audit in one transaction
+    await this.drafts.addReviewTrial(p.tenantId, p.memberId, { id, instanceId: target, spaceId, platformVersionId: versionId, rootName: v.rootName, sha256: v.sha256 }, () =>
+      this.grant({ type: 'authoring.trial-added', tenantId: p.tenantId, actor: p.memberId, target, after: { instanceId: target, origin: 'review', source: 'platform', versionId, sha256: v.sha256 } }));
+    await this.ports.recompose(p.tenantId, p.memberId, spaceId, target);
+    return { id, origin: 'review', versionId, reviewSource: 'platform', rootName: v.rootName, sha256: v.sha256, effective: false };
+  }
+
+  /** Protective: the member's own trial item leaves (next composition). Tenant and platform review items alike. */
   async removeReviewTrial(p: Principal, trialId: string): Promise<void> {
     const t = await this.drafts.removeTrialById(p.tenantId, p.memberId, trialId);
     if (t === undefined) throw new DomainError('not-found', '试用项不存在', { publicCode: 'trial-not-found' });
-    await this.protect({ type: 'authoring.trial-removed', tenantId: p.tenantId, actor: p.memberId, target: t.instanceId, after: { instanceId: t.instanceId, origin: t.origin, versionId: t.versionId, sha256: t.sha256, reason: 'removed' } });
+    await this.protect({ type: 'authoring.trial-removed', tenantId: p.tenantId, actor: p.memberId, target: t.instanceId, after: { instanceId: t.instanceId, origin: t.origin, ...(t.origin === 'review' ? { source: reviewSourceOf(t) } : {}), versionId: t.platformVersionId ?? t.versionId, sha256: t.sha256, reason: 'removed' } });
     await this.ports.recompose(p.tenantId, p.memberId, t.spaceId, t.instanceId);
   }
 
@@ -556,6 +620,47 @@ export class AuthoringService {
     await this.protect({ type: 'authoring.closed', tenantId, actor: 'system', target: instanceId, after: { instanceId, reason: 'retention-expired', removedDrafts, homeDeleted: true } });
   }
 
+  /**
+   * Spec 049 AC5 (security M1 / L4): running authoring instances whose mounted or preparing generation holds a platform review
+   * item no longer admissible — found from the preparation records. Consent removed or platform identity lost: stopped at
+   * once (data kept); anything else (returned, approved, reassigned, a package decision revoked): restarted at once with a
+   * new composition. Each instance on its own (a failure is alerted, the rest continue); protective.
+   */
+  async sweepPlatformReviewMounted(): Promise<number> {
+    if (this.ports.reviewMounted === undefined) return 0;
+    let rows: Awaited<ReturnType<NonNullable<AuthoringPorts['reviewMounted']>>>;
+    try {
+      rows = await this.ports.reviewMounted();
+    } catch (error) {
+      this.log({ level: 'alert', event: 'authoring.review-mounted-failed', error: String(error).slice(0, 200) });
+      return 0;
+    }
+    // One action per instance: stopping wins over restarting.
+    const byInstance = new Map<string, (typeof rows)[number]>();
+    const rank = { role: 0, consent: 1, review: 2 } as const;
+    for (const r of rows) {
+      const key = `${r.tenantId}|${r.instanceId}`;
+      const prev = byInstance.get(key);
+      if (prev === undefined || rank[r.reason] < rank[prev.reason]) byInstance.set(key, r);
+    }
+    let n = 0;
+    for (const r of byInstance.values()) {
+      if (r.reason === 'review') {
+        try {
+          if (this.ports.restartNow === undefined) continue;
+          await this.ports.restartNow(r.tenantId, r.instanceId, 'review-item-invalid');
+          await this.protect({ type: 'authoring.closed', tenantId: r.tenantId, actor: 'system', target: r.instanceId, after: { instanceId: r.instanceId, reason: 'review-item-invalid', platformVersionId: r.platformVersionId, restarted: true } });
+          n++;
+        } catch (error) {
+          this.log({ level: 'alert', event: 'authoring.restart-failed', tenantId: r.tenantId, instanceId: r.instanceId, error: String(error).slice(0, 200) });
+        }
+        continue;
+      }
+      if (await this.close(r.tenantId, r.instanceId, r.reason === 'consent' ? 'platform-review-consent-removed' : 'platform-role-removed', false)) n++;
+    }
+    return n;
+  }
+
   /** AC3: local tools were turned off in the space — idle authoring instances stop (and are not started again). */
   async sweepLocalToolsOff(): Promise<number> {
     let n = 0;
@@ -573,6 +678,14 @@ export class AuthoringService {
    * drafts older than 7 days and discarded drafts lose their rows. `startup`: every in-flight draft not held here.
    * Runs at most every 10 minutes unless forced. Returns the number of corrections.
    */
+  /**
+   * Spec 049 AC1 (security M1): a member left the tenant's platform review trial list — the forced reconciliation stops
+   * their authoring instances holding a platform review item at once (`platform-review-consent-removed`).
+   */
+  onPlatformReviewConsentRevoked(): void {
+    this.versionChanged();
+  }
+
   /** A market version's review state changed (decision, reassignment, withdrawal): review trial rows are re-judged now. */
   versionChanged(): void {
     void this.reconcile({ force: true }).catch((error: unknown) => this.log({ level: 'alert', event: 'authoring.reconcile-failed', error: String(error).slice(0, 200) }));
@@ -620,9 +733,10 @@ export class AuthoringService {
         n++;
         const spaceId = this.ports.instanceSpace?.(t.tenantId, t.instanceId);
         if (spaceId !== undefined) await this.ports.recompose(t.tenantId, t.memberId, spaceId, t.instanceId);
-        await this.protect({ type: 'authoring.trial-removed', tenantId: t.tenantId, actor: 'system', target: t.instanceId, after: { instanceId: t.instanceId, origin: t.origin, reason: 'not-admissible' } });
+        await this.protect({ type: 'authoring.trial-removed', tenantId: t.tenantId, actor: 'system', target: t.instanceId, after: { instanceId: t.instanceId, origin: t.origin, ...(t.origin === 'review' ? { source: t.platform === true ? 'platform' : 'tenant' } : {}), reason: 'not-admissible' } });
       }
     }
+    n += await this.sweepPlatformReviewMounted();
     // AC12: chunks nothing may read any more (finished submissions, drafts not ready / submitted) are deleted.
     if (await this.drafts.systemCleanup('orphan-chunks', '00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000')) {
       n++;

@@ -73,6 +73,8 @@ export const zh = {
     drafts: '草稿',
     noDrafts: '还没有草稿',
     origin: { draft: '本人草稿', review: '审核试用' } as Record<string, string>,
+    platformReview: '平台待审',
+    platformReviewLeft: '平台待审项已离开；它在创作实例中留下的内容不会自动清理。如需清理，请重置创作实例。',
     effective: '已生效',
     pendingRestart: '重启后可用',
     restartNow: '立即重启',

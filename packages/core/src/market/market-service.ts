@@ -12,11 +12,12 @@ import { DomainError } from '../errors.ts';
 import { sensitiveFindings } from '../workspace.ts';
 import { lockOrder, PLATFORM_LOCK, tenantLock } from './conflicts.ts';
 import { detailSha256 } from './intake-decision.ts';
-import { IntakeHostError, type CatalogVersion, type EntryInput, type IntakeHost, type PackageDecisionListRow, type PlatformMarketRepository, type TenantMarketRepository, type VersionContent, type VersionMeta } from './ports.ts';
+import { IntakeHostError, type CatalogVersion, type EntryInput, type IntakeHost, type PackageDecisionListRow, type PlatformMarketRepository, type PlatformReviewTrialTarget, type TenantMarketRepository, type VersionContent, type VersionMeta } from './ports.ts';
 import { RETRYABLE_REJECT_CODES, type MarketSource, type Triple } from './types.ts';
 
 export const CHUNK_BYTES = 1024 * 1024;
 export const ARCHIVE_MAX_BYTES = 64 * 1024 * 1024;
+const reviewTrialForbidden = () => new DomainError('forbidden', '只有被分配的审核人可以试用待审版本', { publicCode: 'review-trial-forbidden' });
 const NPM = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -683,6 +684,23 @@ export class MarketService {
       const { content, ...meta } = v;
       return this.view(p, meta, content, content?.promotion ?? null);
     });
+  }
+
+  /**
+   * Spec 049 AC2 steps 1–2 (review trial of a pending-review platform version): `platform.market.review` (spec 048), then the
+   * database judgement in the caller's own tenant with `p_actor` from the principal only (R155). Any refusal is the one
+   * `review-trial-forbidden` (no existence leak); the repository's content fields are empty unless admissible.
+   */
+  async platformReviewTrialTarget(p: Principal, versionId: string): Promise<PlatformReviewTrialTarget> {
+    if (!can(p, 'platform.market.review')) throw reviewTrialForbidden();
+    if (this.platform.reviewTrialVersion === undefined) throw new DomainError('unavailable', '创作功能暂不可用，请稍后再试', { publicCode: 'authoring-unavailable' });
+    if (!/^[0-9a-f-]{36}$/i.test(versionId)) throw reviewTrialForbidden();
+    try {
+      return await this.platform.reviewTrialVersion(p.tenantId, p.memberId, versionId);
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'forbidden') throw reviewTrialForbidden();
+      throw error;
+    }
   }
 
   async getPlatformVersionFile(p: Principal, versionId: string, q: { package: string; version: string; path: string }) {

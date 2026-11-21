@@ -565,6 +565,12 @@ export interface paths {
         /** @description 修改个人实例设置（只有租户管理员）。范围：`tenantMax` 1–1000 或 null，`memberMax` 1–20，`idleMinutes` 5–240，`diskQuotaMiB` 256–65536 或 null；
          *     越界 400 `personal-settings-invalid`。审计 `tenant.personal-settings-changed`（新旧值），审计失败即 503 且不生效。新值对之后启动的实例生效。
          *     只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
+         *
+         *     `platformReviewTrialMembers`（规格 049，平台审核试用名单）：不带该字段时名单不变。修改名单只有在职租户管理员可以（数据库只看租户角色）；
+         *     加入的成员须是本租户在职、带平台标志的成员（否则 400 `personal-settings-invalid`）；≤ 50 项。与当前名单求差后**先移出、再加入**：
+         *     移出是保护性的——立即生效（包源与启动前复核随即拒绝），该成员挂载或正在准备含平台审核项的创作实例立即停止（数据保留），不因审计失败而拒绝（审计重试）；
+         *     加入是授予性的——每个加入的成员与审计 `tenant.personal-settings-changed`（`change: platform-review-trial-members`、`before` / `after`）同一事务，
+         *     审计失败 503 `audit-unavailable` 且不加入（已完成的移出不回滚）。
          *      */
         put: operations["setTenantPersonalSettings"];
         post?: never;
@@ -2107,7 +2113,7 @@ export interface paths {
         };
         /**
          * 平台版本详情
-         * @description 内容只对提交者与审核人（晋升版本另列来源与继承的包决定）；其他平台管理员只见元数据行。
+         * @description 内容只对提交者与审核人（晋升版本另列来源与继承的包决定）；其他平台管理员只见元数据行。当前审核人可经 `createAuthoringReviewTrial`（`source: platform`）在所属租户的创作实例中试用（规格 049）。
          */
         get: operations["getPlatformMarketVersion"];
         put?: never;
@@ -3087,6 +3093,8 @@ export interface components {
             diskQuotaMiB: number | null;
             /** @description 本租户同时运行的创作实例上限（规格 043 AC2）。暂不支持按租户写入：PUT 带此字段返回 400 invalid，名额由部署配置 AUTHORING_TENANT_MAX 决定（规格 043 实施偏离 2026-11-20） */
             authoringInstancesMax?: number;
+            /** @description 平台审核试用名单（规格 049）：本租户中被租户管理员同意在本人创作实例中试用待审平台版本的平台管理员成员 id，缺省为空。GET 总是返回；PUT 不带即不变 */
+            platformReviewTrialMembers?: components["schemas"]["Id"][];
         };
         Me: {
             member: components["schemas"]["Member"];
@@ -3291,6 +3299,8 @@ export interface components {
              * @enum {string}
              */
             origin?: "upload" | "authoring" | "import" | "promotion";
+            /** @description 规格 049：租户版本（对话创作）打包时作者的创作实例挂载的代装有审核试用项（审核污染）；只在租户版本中给出 */
+            readonly sourceReviewTainted?: boolean;
         };
         MarketVersionView: {
             meta: components["schemas"]["MarketVersionMeta"];

@@ -174,7 +174,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
         onChange={setTab}
         items={[
           // Spec 043 AC13: the drafts panel, only in an authoring session.
-          ...(authoringSession && sessionId !== undefined && spaceId !== undefined ? [{ key: 'drafts', label: <span data-testid="tab-drafts">{zh.authoring.panel}</span>, children: <DraftsPanel sessionId={sessionId} spaceId={session!.spaceId} updates={timeline.drafts} /> }] : []),
+          ...(authoringSession && sessionId !== undefined && spaceId !== undefined ? [{ key: 'drafts', label: <span data-testid="tab-drafts">{zh.authoring.panel}</span>, children: <DraftsPanel sessionId={sessionId} spaceId={session!.spaceId} updates={timeline.drafts} {...(timeline.authoringClosed === undefined ? {} : { closedReason: timeline.authoringClosed })} /> }] : []),
           { key: 'skill', label: zh.wb.right.skill, children: <SkillPanel sessionId={personal ? sessionId : undefined} skill={skill} /> },
           { key: 'evidence', label: zh.evidence, children: <EvidencePanel tool={tool} personal={personal} source={DATA_EVIDENCE} {...(sessionId === undefined ? {} : { sessionId })} /> },
           {

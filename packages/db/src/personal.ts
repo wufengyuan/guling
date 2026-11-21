@@ -268,9 +268,36 @@ export class PgPersonalStore implements PersonalStore {
 
   // ── Server-side views and settings (not part of the pool port) ──
 
-  async settings(tenantId: string): Promise<{ tenantMax: number | null; memberMax: number; idleMinutes: number; diskQuotaMiB: number | null }> {
-    const t = (await this.db.withTenant(tenantId, (tx) => tx.query<{ a: number | null; b: number; c: number; d: number | null }>('select personal_instance_max a, personal_instance_member_max b, personal_idle_minutes c, personal_disk_quota_mib d from tenants where id = $1', [tenantId]))).rows[0]!;
-    return { tenantMax: t.a, memberMax: t.b, idleMinutes: t.c, diskQuotaMiB: t.d };
+  async settings(tenantId: string): Promise<{ tenantMax: number | null; memberMax: number; idleMinutes: number; diskQuotaMiB: number | null; platformReviewTrialMembers: string[] }> {
+    const t = (await this.db.withTenant(tenantId, (tx) => tx.query<{ a: number | null; b: number; c: number; d: number | null; m: string[] }>('select personal_instance_max a, personal_instance_member_max b, personal_idle_minutes c, personal_disk_quota_mib d, platform_review_trial_members m from tenants where id = $1', [tenantId]))).rows[0]!;
+    return { tenantMax: t.a, memberMax: t.b, idleMinutes: t.c, diskQuotaMiB: t.d, platformReviewTrialMembers: t.m ?? [] };
+  }
+
+  /**
+   * Spec 049 AC1: adds a member to the tenant's platform review trial list (`tenant_platform_review_trial_grant`, definer:
+   * only an active tenant admin, only an active platform admin of this tenant; the audit row in the same transaction —
+   * grant). Returns whether the member was added.
+   */
+  async grantPlatformReviewTrial(tenantId: string, actor: string, memberId: string): Promise<boolean> {
+    try {
+      return (await this.db.withTenant(tenantId, (tx) => tx.query<{ ok: boolean }>('select tenant_platform_review_trial_grant($1, $2) as ok', [memberId, actor]))).rows[0]!.ok;
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === '22023') throw new DomainError('invalid', '只能加入本单位在职的平台管理员', { publicCode: 'personal-settings-invalid' });
+      if (code === '42501') throw new DomainError('forbidden', '只有租户管理员可以修改平台审核试用名单');
+      // Anything else (the audit row could not be written): the grant did not happen.
+      throw new DomainError('unavailable', '审计暂不可用，操作未生效', { publicCode: 'audit-unavailable', cause: error });
+    }
+  }
+
+  /** Spec 049 AC1 (protective, security L2): removes a member from the list; no audit here (the caller audits after the commit). */
+  async revokePlatformReviewTrial(tenantId: string, actor: string, memberId: string): Promise<boolean> {
+    try {
+      return (await this.db.withTenant(tenantId, (tx) => tx.query<{ ok: boolean }>('select tenant_platform_review_trial_revoke($1, $2) as ok', [memberId, actor]))).rows[0]!.ok;
+    } catch (error) {
+      if ((error as { code?: string }).code === '42501') throw new DomainError('forbidden', '只有租户管理员可以修改平台审核试用名单');
+      throw error;
+    }
   }
 
   /** `set_tenant_personal_settings` (definer): checks the range and the administrator, audits old and new values. */
