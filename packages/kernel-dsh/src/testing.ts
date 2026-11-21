@@ -1,5 +1,6 @@
 // Test/dev helpers: let other workspace packages (contract runs, e2e) use a locally installed DSH without
 // referencing DSH themselves (kernel isolation, ADR-0002).
+import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { DEFAULT_ALLOWED_ENV, type LaunchPolicy } from '@guling/runtime-launcher';
@@ -19,7 +20,8 @@ export function localDshBin(): string {
  * package; the image copies the same directory to the dialect's `creatorSkillsDir`).
  */
 export function localCreatorSkillsDir(binPath: string = localDshBin()): string {
-  const fromDsh = createRequire(binPath);
+  // Spec 047: a candidate bin given by its pnpm symlink path (KERNEL_CHECK_BIN) resolves its dependencies from the real path.
+  const fromDsh = createRequire(realpathSync(binPath));
   return join(dirname(fromDsh.resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills');
 }
 
