@@ -1,5 +1,5 @@
 // Kernel session credentials (ADR-0010, spec 002 AC7/AC9): opaque `gls_` values mounted as a tool-bus header.
-import { acceptsCredential, credentialHash, INTL, randomToken, type CryptoSuite } from '@guling/crypto';
+import { acceptsCredential, credentialHash, randomToken, type CryptoSuite } from '@guling/crypto';
 
 export interface CredentialContext {
   tenantId: string;
@@ -34,7 +34,8 @@ export class CredentialService {
   private readonly suite: CryptoSuite;
 
   /** `suite` (spec 021 AC11): sm issues `gls2_`; `gls_` stays accepted until the database expires it (switch + 24 h). */
-  constructor(store: CredentialStore, suite: CryptoSuite = INTL) {
+  /** `suite`: required (spec 021 review M2) — the deployment's suite from the composition root, never a default. */
+  constructor(store: CredentialStore, suite: CryptoSuite) {
     this.store = store;
     this.suite = suite;
   }

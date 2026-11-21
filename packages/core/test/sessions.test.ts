@@ -1,3 +1,4 @@
+import { testSuite } from '@guling/crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile } from '@guling/kernel-port';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
@@ -53,7 +54,7 @@ function setup(sweep: { tenantId: string; id: string; reason: 'expired' | 'acces
     kernels: new MemoryKernels(),
     tenancy,
     workspace: new WorkspaceService('/data/ws', new MemoryFs(), new MemoryInstructions()),
-    credentials: new CredentialService(credStore),
+    credentials: new CredentialService(credStore, testSuite()),
     store: sessions,
     events: new EventLog(events),
     audit: {

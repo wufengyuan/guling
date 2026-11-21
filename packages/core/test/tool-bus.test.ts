@@ -64,7 +64,7 @@ class Writes implements ToolWriteStore {
 
 async function setup(over: { connector?: (tool: string, claims: ConnectorClaims, args: unknown) => Promise<ConnectorResult>; auditFails?: (e: AuditEvent) => boolean; handles?: HandleService | null; pdp?: Pdp; writeCryptoGate?: (t: string) => Promise<void> } = {}) {
   const credStore = new MemoryCredentialStore();
-  const credentials = new CredentialService(credStore);
+  const credentials = new CredentialService(credStore, testSuite());
   const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null });
   const audits: AuditEvent[] = [];
   const calls: { tool: string; args: unknown; claims: ConnectorClaims }[] = [];
@@ -331,7 +331,7 @@ describe('REQ-DP-002 / REQ-APR-002 写操作执行（规格 010 AC4）', () => {
 describe('NFR-PERF-002 单次上下文查询（规格 010 AC9）', () => {
   it('with a context source each call needs one lookup and no service queries; refusals stay refusals', async () => {
     const credStore = new MemoryCredentialStore();
-    const credentials = new CredentialService(credStore);
+    const credentials = new CredentialService(credStore, testSuite());
     const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null });
     const lookups: string[] = [];
     let found = true;
@@ -614,7 +614,7 @@ const ALL17 = T17.filter((t) => t.connector !== null).map((t) => t.name);
 
 /** A bus on the one-lookup path; every field of the context can be set. */
 async function bus17(o: { purpose?: string; config?: Record<string, unknown>; ctx?: Partial<ToolContext>; parent?: string | null; pdp?: Pdp; auditFails?: (e: AuditEvent) => boolean } = {}) {
-  const credentials = new CredentialService(new MemoryCredentialStore());
+  const credentials = new CredentialService(new MemoryCredentialStore(), testSuite());
   const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: o.parent ?? null });
   const audits: AuditEvent[] = [];
   const claims: ConnectorClaims[] = [];

@@ -39,7 +39,10 @@ COPY --from=host /app/packages/kernel-port /app/packages/kernel-port
 COPY --from=host /app/packages/runtime-launcher /app/packages/runtime-launcher
 COPY --from=host /app/packages/gvisor /app/packages/gvisor
 COPY --from=host /app/packages/relay-stamp /app/packages/relay-stamp
-COPY --from=host /app/packages/crypto /app/packages/crypto
+# 规格 021（表 A A1 / A2）：中继标注经 @guling/crypto；只复制源码、清单与指向 @noble/curves 的依赖链接（不含测试与向量）。
+COPY --from=host /app/packages/crypto/package.json /app/packages/crypto/package.json
+COPY --from=host /app/packages/crypto/src /app/packages/crypto/src
+COPY --from=host /app/packages/crypto/node_modules /app/packages/crypto/node_modules
 COPY --from=host /app/apps/runtime-host /app/apps/runtime-host
 COPY --from=host /app/package.json /app/package.json
 ENV INSTANCE_ROOT=/var/lib/guling/instances \

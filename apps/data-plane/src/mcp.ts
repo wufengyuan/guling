@@ -8,7 +8,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { createServer as createHttpsServer } from 'node:https';
 import type { TLSSocket } from 'node:tls';
 import { auditOrAlert, CREDENTIAL_PATTERN, PERSONAL_OUTSIDE_TURN_METHODS, type AuditSink, type ToolBusService, type ToolContextSource } from '@guling/core';
-import { sha256Hex } from '@guling/crypto';
+import { credentialHash } from '@guling/crypto';
 import { clientHostOf, STAMP_HEADER, verifyStamp, type HostRegistry, type NonceStore } from '@guling/relay-stamp';
 import type { CatalogEntry } from './catalog.ts';
 
@@ -185,7 +185,7 @@ export async function listenMcpPersonal(bus: ToolBusService, o: PersonalMcpOptio
       }
       const header = req.headers[CREDENTIAL_HEADER];
       const credential = Array.isArray(header) ? undefined : header;
-      const found = credential !== undefined && CREDENTIAL_PATTERN.test(credential) ? await o.contexts.lookup(sha256Hex(credential)).catch(() => undefined) : undefined;
+      const found = credential !== undefined && CREDENTIAL_PATTERN.test(credential) ? await o.contexts.lookup(credentialHash(credential)).catch(() => undefined) : undefined;
       if (found === undefined || found.ctx.instanceId !== match[1]) return send(res, 401, { code: 'unauthenticated', message: '身份校验失败' });
       const stamp = req.headers[STAMP_HEADER];
       const verdict = await verifyStamp(Array.isArray(stamp) ? undefined : stamp, {

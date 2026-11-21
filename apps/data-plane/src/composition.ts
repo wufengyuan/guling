@@ -106,7 +106,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   const audit = overrides.audit?.(db) ?? auditSinkWithLog(db, log);
   const suite = config.suite ?? suiteFromEnv(process.env);
   const credentials = new CredentialService(new PgCredentialStore(db), suite);
-  const tenancy = new TenancyService({ repo: new PgTenancyRepo(db), sessions: new WebSessionService(new PgWebSessionStore(db), undefined, suite), credentials, audit, tx: db });
+  const tenancy = new TenancyService({ repo: new PgTenancyRepo(db), sessions: new WebSessionService(new PgWebSessionStore(db), undefined, suite), credentials, audit, tx: db, suite });
   // Spec 021 AC11: EdDSA (intl) or SM2SM3 (sm), fixed by the suite on both sides.
   const signer = serviceTokenSignerFromPem(suite, DATA_PLANE_KID, config.signingKeyPem, servicePublicPem(config.signingKeyPem));
   const serverVerifier = serviceTokenSignerFromPem(suite, SERVER_KID, undefined, config.serverPublicKeyPem);
@@ -128,6 +128,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     markAnomalous: (runnerId, instance) => catalogSource.markAnomalous(runnerId, instance),
     runnerUrl: (id) => runnerUrls.get(id),
     signer,
+    manifestHash: suite.hash,
     rpc: (url, token, method, params, timeoutMs, limit) => mcpRpc(url, token, method, params, timeoutMs, limit),
     guard: { internalDomains: config.internalDomains ?? [] },
     log,

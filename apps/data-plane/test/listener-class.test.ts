@@ -1,5 +1,6 @@
 // Spec 038 design 8 (ADR-0043): the data plane's kernel listener serves space instances only, its kernel-np listener
 // trial instances only; a mismatch is "身份校验失败", alerted and audited as tool.identity-mismatch { kind: 'listener' }.
+import { testSuite } from '@guling/crypto';
 import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CredentialService, ToolBusService, type AuditEvent, type ToolContext, type ToolDescriptor, type ToolWriteStore } from '@guling/core';
@@ -48,7 +49,7 @@ function busFor(listener: ListenerClass, credentials: CredentialService) {
 }
 
 beforeAll(async () => {
-  const credentials = new CredentialService(new MemoryCredentialStore());
+  const credentials = new CredentialService(new MemoryCredentialStore(), testSuite());
   const base = { purpose: 'clinical' as const, spaceRoles: ['developer', 'doctor'], config: { toolAllowlist: { doctor: ['synth_lab_results'] }, defaultScope: 'own' }, regularMember: true };
   creds.space = await credentials.issue(ctx(SPACE_SESSION, SPACE_INSTANCE));
   creds.trial = await credentials.issue(ctx(TRIAL_SESSION, TRIAL_INSTANCE));

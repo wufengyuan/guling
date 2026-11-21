@@ -2,6 +2,7 @@
 // platform flag opens them, a tenant admin alone is refused, and the public error codes stay the same. Synthetic ids.
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { fakeTenantHmac } from './fakes.ts';
 import { DataPluginService, MarketService, type Principal } from '../src/index.ts';
 
 const T = randomUUID();
@@ -13,7 +14,7 @@ const market = () => {
   const calls: string[] = [];
   const record = (name: string) => async () => (calls.push(name), []);
   const platformRepo = { versions: record('versions'), packageRequests: record('packageRequests'), packageDecisions: record('packageDecisions'), revocationRequests: record('revocationRequests'), fallbackReviews: record('fallbackReviews') };
-  const svc = new MarketService({ tenant: { versions: record('tenantVersions') } as never, platform: platformRepo as never, audit: { record: () => undefined } as never });
+  const svc = new MarketService({ hmac: fakeTenantHmac, tenant: { versions: record('tenantVersions') } as never, platform: platformRepo as never, audit: { record: () => undefined } as never });
   return { svc, calls };
 };
 

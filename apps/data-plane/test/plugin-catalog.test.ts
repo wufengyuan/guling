@@ -3,7 +3,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { CredentialService, ToolBusService, type AuditEvent, type ListedTool, type ToolDescriptor } from '@guling/core';
-import { Ed25519TokenSigner } from '@guling/crypto';
+import { Ed25519TokenSigner, testSuite } from '@guling/crypto';
 import { MemoryCredentialStore } from '../../../packages/core/test/fakes.ts';
 import { ASK_USER } from '../src/catalog.ts';
 import { PluginCatalog, type PluginAssignment } from '../src/plugin-catalog.ts';
@@ -42,7 +42,7 @@ const trialAssignment = (over: Partial<PluginAssignment> = {}): PluginAssignment
 function catalogWith(assignments: PluginAssignment[], tools: ListedTool[], opts: { evictWaitMs?: number } = {}) {
   const logs: Record<string, unknown>[] = [];
   const tokens: Record<string, unknown>[] = [];
-  const catalog = new PluginCatalog({
+  const catalog = new PluginCatalog({ manifestHash: testSuite().hash,
     source: async () => assignments,
     runnerUrl: (id) => `http://${id}:8080/mcp`,
     signer,
@@ -143,7 +143,7 @@ describe('plugin catalog (spec 038 design 5)', () => {
   it('NFR-SEC-001 调用后监督异常持久标记，刷新不解除拦截，直到实例改变', async () => {
     const marked: string[] = [];
     const assignments = [trialAssignment()];
-    const catalog = new PluginCatalog({ source: async () => assignments, runnerUrl: (id) => `http://${id}:8080/mcp`, signer, rpc: async (_u, _t, m) => (m === 'tools/list' ? { tools: [tool('bmi_category')] } : {}), markAnomalous: async (id, inst) => void marked.push(`${id}@${inst}`) });
+    const catalog = new PluginCatalog({ manifestHash: testSuite().hash, source: async () => assignments, runnerUrl: (id) => `http://${id}:8080/mcp`, signer, rpc: async (_u, _t, m) => (m === 'tools/list' ? { tools: [tool('bmi_category')] } : {}), markAnomalous: async (id, inst) => void marked.push(`${id}@${inst}`) });
     await catalog.refresh();
     await catalog.anomaly('plugin-runner-t1');
     expect(marked).toEqual(['plugin-runner-t1@42']);
@@ -166,7 +166,7 @@ describe('plugin catalog (spec 038 design 5)', () => {
 });
 
 function busWith(catalog: PluginCatalog, config: Record<string, unknown>, pluginDrafts: (typeof binding)[] | null, trial = pluginDrafts !== null) {
-  const credentials = new CredentialService(new MemoryCredentialStore());
+  const credentials = new CredentialService(new MemoryCredentialStore(), testSuite());
   const audits: AuditEvent[] = [];
   const base: ToolDescriptor[] = [ASK_USER, { name: 'synth_lab_results', connector: 'synth', tool: 'lab_results', title: '检验结果', kind: 'read', level: 'L2' }];
   const bus = new ToolBusService({

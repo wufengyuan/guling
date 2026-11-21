@@ -218,7 +218,7 @@ export interface PlatformMarketRepository {
   decide(actor: string, versionId: string, decision: 'approve' | 'return', sha256: string, comment: string | null): Promise<{ entryId: string; blocked: { tenantId: string; conflicts: string[] }[] }>;
   openingTenants(entryId: string): Promise<string[]>;
   entryOfVersion(actor: string, versionId: string): Promise<string | undefined>;
-  withdraw(actor: string, versionId: string, reason: string, security: boolean, reasonSha256: string): Promise<{ sha256: string; entryId: string; fromState: string }>;
+  withdraw(actor: string, versionId: string, reason: string, security: boolean): Promise<{ sha256: string; entryId: string; fromState: string }>;
   recheck(actor: string, versionId: string): Promise<{ fromState: string; rejectCode: string | null }>;
   versions(actor: string, state?: string): Promise<VersionMeta[]>;
   version(actor: string, versionId: string): Promise<(VersionMeta & { content: VersionContent | null }) | undefined>;
@@ -233,7 +233,7 @@ export interface PlatformMarketRepository {
   /** Spec 045: the platform package decisions with their decision-level status (at most 1 001 rows). */
   decisionsList?(actor: string): Promise<PackageDecisionListRow[]>;
   revocationRequests(actor: string): Promise<{ sha256: string; firstAt: Date; lastAt: Date; count: number; resolvedAt: Date | null }[]>;
-  revocationResolve(actor: string, sha256: string, action: 'revoke' | 'dismiss', reasonSha256: string, versionId: string | null): Promise<void>;
+  revocationResolve(actor: string, sha256: string, action: 'revoke' | 'dismiss', versionId: string | null): Promise<void>;
   /** Fallback review: the (tenant, version) of an assignment row, only for the assigned platform admin. */
   fallbackAssignment(member: string, versionId: string): Promise<{ tenantId: string; versionId: string } | undefined>;
   fallbackAssignments(member: string): Promise<VersionMeta[]>;

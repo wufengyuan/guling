@@ -1,6 +1,6 @@
 // Tenancy model and use cases (REQ-TEN-001/002/004, spec 002 AC4–AC6).
 import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
-import { hashPassword, INTL, type CryptoSuite } from '@guling/crypto';
+import { hashPassword, type CryptoSuite } from '@guling/crypto';
 import { authorize, can, isPrivileged, type Principal, type SpaceGrantRef } from './authz.ts';
 import type { CredentialService } from './credentials.ts';
 import { DomainError } from './errors.ts';
@@ -116,10 +116,10 @@ export class TenancyService {
   private readonly rolesListeners: ((tenantId: string, spaceId: string, memberId: string, roles: readonly string[]) => Promise<void> | void)[] = [];
   private readonly endedListeners: ((tenantId: string, ended: { memberId: string } | { spaceId: string }) => Promise<unknown> | void)[] = [];
 
-  constructor(deps: { repo: TenancyRepo; sessions: WebSessionService; credentials: CredentialService; audit: AuditSink; tx?: Transactor; grants?: GrantSupersession; tenantKeys?: TenantKeyCreator; suite?: CryptoSuite }) {
+  constructor(deps: { repo: TenancyRepo; sessions: WebSessionService; credentials: CredentialService; audit: AuditSink; tx?: Transactor; grants?: GrantSupersession; tenantKeys?: TenantKeyCreator; /** Required (spec 021 review M2). */ suite: CryptoSuite }) {
     this.grants = deps.grants;
     this.tenantKeys = deps.tenantKeys;
-    this.suite = deps.suite ?? INTL;
+    this.suite = deps.suite;
     this.repo = deps.repo;
     this.sessions = deps.sessions;
     this.credentials = deps.credentials;

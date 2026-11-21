@@ -112,7 +112,7 @@ spec: 021-national-crypto-mode
 
 - [x] T018 变基与改号（设计"规格修订"第 1、6 小节）：
   - 从 main 新建工作分支，带入分支提交的内容；按设计第 6 小节的分类处理：直接带入、文本冲突手工合并（保留 main 的阶段 9 接线，再加套件注入）、生成物重新生成；
-  - 迁移改为下一个空号（预计 `0031_national_crypto.sql`），以 0028 的 `auth_model_instance` 为起点增加 `model_key_alg`、`legacy_ok`；授权矩阵求并；`pnpm db:docs`；
+  - 迁移改为下一个空号（预计 `0031_national_crypto.sql`；实际为 0032（0031 = 规格 049 `0031_review_taint_persistence`），审查修订另有 0033），以 0028 的 `auth_model_instance` 为起点增加 `model_key_alg`、`legacy_ok`；授权矩阵求并；`pnpm db:docs`；
   - `pnpm-lock.yaml` 取 main 后重新安装；
   - 本地 `pnpm stack:reset`。
 
@@ -171,12 +171,16 @@ spec: 021-national-crypto-mode
 3. 表 A 的 A7 只落在 `toolSignature`：`data-plugins/service.ts` 中唯一的规范 JSON 摘要是沙箱规格的变化检测键（与 A16 同类，非密码用途），保持 SHA-256 并列入例外；A11 的数据插件归档核对同在该文件。
 4. AC19 第一条：三个不可逆校验值（`members.password_hash`、`web_sessions.token_hash`、`kernel_credentials.credential_hash`）是 L3 而不加密，门禁把它们列为唯一的 L3 例外（`L3_ONE_WAY`）。
 5. `GET /api/admin/crypto` 的授权按规格 048 改为命名动作：`crypto.read`（租户管理员、审计员与平台身份——与 `audit.read` 同为写明的 `PLATFORM_ONLY` 例外）与 `platform.crypto.provider`（只有平台身份）；`x-authz` 已标注，行为与 AC13 相同。
-6. 纯函数的套件参数缺省为 `intl`（`INTL.hash`），与分支已有的服务构造约定一致；第二部分启用 `sm` 前须核对每个调用点都传入了套件（`crypto-table-a.test.ts` 的源码断言覆盖组合根）。
-7. 阶段 9 的 `stack:up` 新增服务（个人宿主等）的 `suiteFromEnv` 守卫也覆盖经典 `runtime-dsh` 宿主（同一入口 `apps/runtime-host/src/main.ts`）；compose 不向经典宿主传入该变量，缺省 `intl`。
+6. （审查后收紧）`CredentialService`、`WebSessionService`、`TenancyService` 与 A7–A9 摘要函数的套件为必需参数；仍有可选 `suite` 的服务（缺省 `intl`）与 `detailSha256` 由 `suite-required.test.ts` 证明生产代码全部显式传入。
+7. 阶段 9 的 `suiteFromEnv` 守卫也覆盖经典 `runtime-dsh` 宿主（同一入口 `apps/runtime-host/src/main.ts`）；compose 不向经典宿主传入该变量，缺省 `intl`；compose 另向 migrate 传入 `GULING_CRYPTO`。
 
-**发现的待决项（交协调者，不在本步范围）**
+**复审修订（2026-11-22，安全复审与内核 / 文档复审均"通过附修订"，无高项；已全部完成）**
 
-- `packages/core/src/market/market-service.ts` 的审计字段 `commentSha256`（平台 / 租户审核意见）与 `reasonSha256`（撤回原因）也是对短自由文本的不带密钥 SHA-256，表 A 未登记，与协调者决定 1 的三处同类；本步未改（列入该文件的例外理由），建议按 T024 同法改为租户 HMAC 或登记风险。
+- 安全 M1：市场审核意见、撤回原因（`commentMac` / `reasonMac`）与草稿打包路径（`pathMac`）改为租户 HMAC（表 A A28），HMAC 不可用即拒绝；0033 删除 `revoked_archives.reason_sha256`，`platform_market_withdraw` / `platform_market_revocation_resolve` 去掉摘要参数；`crypto-usage.test.ts` 的例外改为按调用点计数（`NFR-CMP-001 原语清单：例外按调用点登记`）。测试：`packages/core/test/market-hmac.test.ts`、`authoring-service.test.ts`（`NFR-CMP-001 草稿打包审计的路径摘要改为租户 HMAC`）。
+- 安全 M2：三个服务与 A7–A9 函数的套件为必需参数（`tools/stack/test/suite-required.test.ts`）；data-plane `TenancyService` 传入套件；`mcp.ts` 用 `credentialHash()`；0033 的 `hash_alg` 列、插入触发器与 `credential_hash_ok`（四个查找函数）；原语名增加 `sha256Hex`。测试：`packages/db/test/crypto-review.isolation.test.ts`（`NFR-SEC-003 sm 下切换后签发的旧前缀凭据被拒`，临时库，已通过）。**第二部分注意**：`sm` 下签发凭据时须写 `hash_alg = 'sm3'`（插入触发器在不一致时拒绝，失败即拒绝方向；`PgCredentialStore` / `PgWebSessionStore` 目前不写该列）。
+- 安全 L1：`RESERVED_MAC_DOMAINS` 与说明文本的前缀拒绝（`workspace.test.ts`）。L2：0033 写审计（`REQ-AUD-001 0033 过期的内核权限待办写审计`，临时库，已通过）；原值因列约束保留，R158 扩展。L3：`REQ-OPS-004 每列注释带数据级别与加密标记`（docs-gate 只检查各迁移新增的列；`schema_migrations` 为迁移工具自身的表，豁免）。L4：运行时 Dockerfile 只复制 `packages/crypto` 的 `package.json`、`src` 与 `node_modules`——**偏离**：`node_modules` 只含指向 `/app/node_modules/.pnpm` 的 `@noble/curves` 链接，缺少它 Node 无法解析该依赖（pnpm 不把它提升到根）；镜像检查待磁盘时确认。
+- 内核 / 文档：设计修订记录"2026-11-22 实施偏离（步骤 4.3c 第一部分）"与规格指针；规格 / 设计 / 任务中的迁移号注记；设计第 4 小节的偏离 7；表 A A7 / A13 / A16 更正；运维手册第 303 行；arc42 05；删除 `legacy-handle-opener-only-in-backfill`、新增 `kernel-dsh-no-crypto`；kernel-surface 标题；`crypto-table-a.test.ts` 的 A27 断言；进展日志偏离 7。
+- 合入：`git merge --no-ff feat/4.3c-part1` 进 main（`pnpm check` 通过之后）。路线图 4.3c 仍为 doing。
 
 **待执行（磁盘）**——数据卷余量约 11 GiB，低于 15 GiB 门槛，以下未运行：
 
@@ -185,5 +189,5 @@ spec: 021-national-crypto-mode
 - `pnpm e2e`；`pnpm runtime-personal:image:check`（运行时镜像增加 `packages/crypto`）；`pnpm plugin-runner:image:check`；`pnpm plugin-fixtures:build --check`；
 - 镜像构建：`.tmp/p044/build-images.sh all`，`TRIVY_DIST_DIR=.tmp/p041/t001/e1/dl`。
 
-**待执行（审查，T023）**：安全审查（T024 的 HMAC 改动、AC18、表 A / 表 B）、内核边界审查（运行时镜像 Dockerfile、`kernel-surface.md` 的 A4 / A27）、文档一致性审查——按"不使用辅助代理"的要求本步未发起，交协调者安排。
+**审查（T023）**：安全复审与内核边界 / 文档一致性复审已由协调者完成（2026-11-22，通过附修订，见上）。
 

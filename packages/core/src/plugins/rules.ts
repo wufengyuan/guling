@@ -1,7 +1,7 @@
 // Shared connector and plugin rules (spec 038 §2, AC2; REQ-DP-003, REQ-DP-008, NFR-PRIV-002): one implementation used
 // by the data plane's catalog intake, the server's draft check, `plugin:try` / `plugin:pack` and the plugin runner.
 import { posix } from 'node:path';
-import { HANDLE_PATTERN, INTL, type HashFn } from '@guling/crypto';
+import { HANDLE_PATTERN, type HashFn } from '@guling/crypto';
 import { canonicalJson } from '../audit.ts';
 import { forbiddenTool } from '../console.ts';
 import { metadataProblem, type GuardOptions } from '../injection-guard.ts';
@@ -69,7 +69,7 @@ export function pluginManifestProblem(tools: readonly unknown[]): string | undef
  * Digest (hex) of the normalised manifest: name, title, description, input schema and `_meta.guling`, by name. The hash
  * is the deployment suite's (spec 021 table A A8: SHA-256 intl, SM3 sm); developer tools outside the domain use intl.
  */
-export function manifestHash(tools: readonly ListedTool[], hash: HashFn = INTL.hash): string {
+export function manifestHash(tools: readonly ListedTool[], hash: HashFn): string {
   const normalised = tools
     .map((t) => ({ name: t.name, title: t.title ?? null, description: t.description ?? null, inputSchema: t.inputSchema ?? null, guling: t._meta?.guling ?? null }))
     .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -165,7 +165,7 @@ function textProblems(path: string, content: string): BundleIssue[] {
 }
 
 /** Digest (hex, the suite's hash: spec 021 A8) over the files sorted by path: `path \0 content \0` each, UTF-8. */
-export function bundleHash(bundle: Pick<PluginBundle, 'files'>, hash: HashFn = INTL.hash): string {
+export function bundleHash(bundle: Pick<PluginBundle, 'files'>, hash: HashFn): string {
   const parts: Buffer[] = [];
   for (const path of Object.keys(bundle.files).toSorted()) parts.push(Buffer.from(`${path}\0${bundle.files[path]}\0`, 'utf8'));
   return hash.hex(Buffer.concat(parts));

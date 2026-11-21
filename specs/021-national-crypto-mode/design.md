@@ -677,6 +677,16 @@ export function suiteFromEnv(env: NodeJS.ProcessEnv): CryptoSuite; // throws on 
   - **细节**：`apps/server/src/main.ts` 与 archiver 入口按套件能力（`suite.checkpoint.sigAlg`、`suite.columnAlg`）而不是 `GULING_CRYPTO` 的字面值选择 SM2 审计公钥与提供方。
 - 2026-11-21 规格修订（阶段 9 之后，P2 准备）：阶段 9 的原语清单（表 A）、明文 L2 例外清单（表 B）、阶段 9 服务拒绝 `sm` 的做法、分支 `wip/4.3c-part1` 的变基方案与待决事项，见下一节。**修订已批准（2026-11-21，文档一致性复审通过）**（文档一致性审查；表 A、表 B 与第 4 小节另过安全审查）。
 - 2026-11-21 按审查意见修改：表 A 的 A3 更正（数据插件运行器控制通道归 A18）、A4 / A5 / A17 改为带密钥 HMAC（第 8 小节）、新增 A20（数据网关声明签名，外部格式例外）与 A21–A26，补入遗漏的调用点（A11、A13、A16、A18）；第 5 小节待决 1 已决定。
+- 2026-11-22 实施偏离（步骤 4.3c 第一部分）：
+  - **偏离 1**：迁移号为 `0032_national_crypto.sql`（规格预计 0031；0031 = 规格 049 `0031_review_taint_persistence`）与审查修订 `0033_keyed_digests_free_text.sql`（T024、T025 与安全复审 M1 / M2 / L2）。
+  - **偏离 2**：表 A 补登 A27（`packages/kernel-dsh/src/dump-config.ts` 的配置变化摘要，非密码用途）。
+  - **偏离 3**：A7 只落在 `toolSignature`；`data-plugins/service.ts` 中的规范 JSON 摘要是沙箱规格变化检测键，归入 A16（表 A 已更正）。
+  - **偏离 4**：AC19 第一条——三个不可逆校验值（`members.password_hash`、`web_sessions.token_hash`、`kernel_credentials.credential_hash`）是 L3、不加密，加密覆盖门禁把它们列为唯一的 L3 例外。
+  - **偏离 5**：`GET /api/admin/crypto` 按规格 048 改为命名动作 `crypto.read`（与 `audit.read` 同为写明的 `PLATFORM_ONLY` 例外）与 `platform.crypto.provider`。
+  - **偏离 6**（审查后收紧）：`CredentialService`、`WebSessionService`、`TenancyService` 与 A7 / A8 / A9 的摘要函数的套件改为必需参数；仍有可选 `suite` 的服务（缺省 `intl`，只为测试方便）由测试 `NFR-CMP-001 生产组合根不使用缺省套件` 证明生产组合根全部显式传入；开发工具 `plugin:pack` 按 `GULING_CRYPTO` 取套件。
+  - **偏离 7**：`suiteFromEnv` 守卫在 `apps/runtime-host/src/main.ts` 入口，也覆盖经典 `runtime-dsh` 宿主（见第 4 小节）；compose 另向 migrate 传入 `GULING_CRYPTO`。
+  - **安全复审修订（M1、M2、L1–L4）**：M1——市场审核意见、撤回原因与草稿打包路径的审计摘要改为租户 HMAC（表 A A28），HMAC 不可用即拒绝；平台表 `revoked_archives.reason_sha256` 删除（0033），`platform_market_withdraw` / `platform_market_revocation_resolve` 去掉该参数；源码约束的例外改为按调用点计数登记（`NFR-CMP-001 原语清单：例外按调用点登记`）。M2——上述必需参数；data-plane 的 `TenancyService` 传入套件；data-plane 个人监听的凭据查找改用 `credentialHash()`；`web_sessions` / `kernel_credentials` 增加 `hash_alg`（插入须与平台套件一致），`auth_web_session`、`auth_kernel_credential`、`auth_tool_context`、`auth_data_mount` 经 `credential_hash_ok` 在 `sm` 下只接受 `sm3`，`sha256` 只接受切换前创建且在切换后 24 小时内的行（`NFR-SEC-003 sm 下切换后签发的旧前缀凭据被拒`）；源码约束的原语名增加 `sha256Hex`。L1——说明文本以保留的审计域前缀开头即拒绝（`NFR-CMP-001 说明文本不能充当审计摘要的 HMAC 预言机`）。L2——0033 为每条过期的内核权限待办写审计（`by: migration-0033`）；迁移前写入的原值因列约束保留，R158 已扩展。L3——加密覆盖门禁另检查每列注释带 `L<0-3> 加密:<是|否>`（docs-gate 只检查各迁移新增的列）。L4——运行时镜像只复制 `packages/crypto` 的源码、清单与依赖链接。
+  - **内核与文档复审修订**：表 A 的 A7 / A13 / A16 更正；运维手册的迁移号与阶段 9 进程清单；arc42 05 的依赖说明；删除失效的依赖规则 `legacy-handle-opener-only-in-backfill`，新增 `kernel-dsh-no-crypto`；kernel-surface 标题改为 A4、A27。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
 
@@ -684,7 +694,7 @@ export function suiteFromEnv(env: NodeJS.ProcessEnv): CryptoSuite; // throws on 
 
 ### 1 迁移与依赖
 
-- **改号**：分支上的 `0021_national_crypto.sql` 改为合入时的下一个空号（P1 之后预计 `0031`；0030 预留给规格 049）。文件内容不能原样改名：
+- **改号**（实际为 0032（0031 = 规格 049 `0031_review_taint_persistence`），审查修订另有 0033）：分支上的 `0021_national_crypto.sql` 改为合入时的下一个空号（P1 之后预计 `0031`；0030 预留给规格 049）。文件内容不能原样改名：
   - `auth_model_instance`：分支以单参数 `auth_model_instance($1)` 重建并返回 `model_key_alg`、`legacy_ok`；main 上该函数已经 0022、0023、0024、0028 四次重建，现为两参数、返回 `trial`、`instance_class`、`domain_only`、`host_id`、`kernel_version`、`composition_hash`、`member_id`、`space_id` 与回合窗口字段。改号后的迁移以 0028 的定义为起点，在其返回列上**增加** `model_key_alg`、`legacy_ok`（返回类型变化须先 `drop` 再 `create`，并恢复 0028 的授权）；`PgModelInstanceAuth.lookup` 与 `ModelInstanceAuth` 端口在 main 的 `InstanceFacts` 上增加这两个可选字段，而不是采用分支的窄类型。
   - 授权矩阵：分支新增 `guling_sm3`、`handle_scheme_pin`、`crypto_suite_*` 等授权；main 的 `grants.isolation.test.ts` / `rls.isolation.test.ts` 已加入 `auth_data_mount`、`data_tool_catalog`、`data_report_credential_leak`、`auth_stamp_host`、`plugin_catalog_as…`、`ops_kernel_permissions_overdue` 等。两边求并，`ops` 计数按 main 的 13 / 10 再加分支的三个切换过程。
   - `tenants_require_crypto_suite`（无平台记录即拒绝建租户）：核对阶段 9 新增的建租户路径（`bootstrap`、e2e 运行租户、隔离测试夹具）都在 `crypto_suite_init` 之后。
@@ -703,16 +713,16 @@ export function suiteFromEnv(env: NodeJS.ProcessEnv): CryptoSuite; // throws on 
 | A4 | 内核权限待办冻结参数杂凑 `approvals.kernel_input_sha256`（规格 040） | `packages/core/src/kernel-permissions.ts`；`packages/kernel-dsh/src/driver.ts`、`packages/kernel-contract/src/fake-kernel.ts`（例外部分） | HMAC-SHA256（持久化 / 审计值） | HMAC-SM3（持久化 / 审计值） | **改为租户 HMAC（协调者决定 1、4）**：core 在持久化与审计边界对内核交来的 `inputSha256` 做 `TenantKeyring.hmac`（`kernel-permissions.ts` 约第 151 行审计基础字段、第 171 行 `kernelInputSha256`、第 256 / 288 行 `recordDecided`），库中与审计中只有 HMAC 值；执行时的绑定比较在 core 内对内核再次交来的杂凑做同一 HMAC 后比较。**例外（进程内相等比较）**：`packages/kernel-dsh/src/driver.ts` 第 17 行的 `sha256` 与第 128、167–171 行的冻结比较保持 SHA-256，不随套件、不接触租户密钥（`packages/kernel-contract/src/fake-kernel.ts` 同样）；该值只在内核适配层进程内与 kernel-port 边界上出现，不持久化；写入 kernel-surface。`kernel-dsh` 不依赖 `@guling/crypto` |
 | A5 | 审计中的名称 / 路径摘要（`workspace.skill-read` 的 `nameSha256`，内核权限试用的 `pathSha256`） | `packages/core/src/sessions.ts`（约第 1148 行）、`kernel-permissions.ts`（约第 213 行） | HMAC-SHA256 | HMAC-SM3 | **改为租户 HMAC（协调者决定 1、4）**：`TenantKeyring.hmac`，字段名改为 `nameMac` / `pathMac`（审计类型的 `after` 形状变化，旧行保留旧字段）；HMAC 不可用即审计失败、操作被拒绝 |
 | A6 | `model.requested` 审计中的转发请求体杂凑（规格 044，NFR-SEC-009） | `apps/model-gateway/src/http.ts` | SHA-256 | SM3 | 随套件（审计证据） |
-| A7 | 数据插件工具定义指纹（确认的"签名一致"，规格 044）与声明、目录代次的规范 JSON 摘要 | `packages/core/src/data-plugins/confirmation.ts`、`service.ts` | SHA-256 | SM3 | 随套件。切换后已存指纹全部不一致，工具回到"待确认"（失败即拒绝方向；第二部分写入切换手册） |
+| A7 | 数据插件工具定义指纹（确认的"签名一致"，规格 044） | `packages/core/src/data-plugins/confirmation.ts` 的 `toolSignature`（**审查更正 2026-11-22**：`service.ts` 中的规范 JSON 摘要只有沙箱规格变化检测键，归入 A16） | SHA-256 | SM3 | 随套件。切换后已存指纹全部不一致，工具回到"待确认"（失败即拒绝方向；第二部分写入切换手册） |
 | A8 | 插件源码包与清单杂凑、规则摘要（规格 038） | `packages/core/src/plugins/rules.ts` | SHA-256 | SM3 | 随套件（兑现规格 038 设计第 850 行的注记） |
 | A9 | preset 内容杂凑、说明文件杂凑与工作目录段 `~p<h>`（规格 036） | `packages/core/src/presets/*` | SHA-256 | SM3 | 随套件（兑现规格 036 注记） |
 | A10 | 入库报告中被裁剪路径的 HMAC（每任务密钥，规格 041） | `apps/runtime-host/sandbox/intake.ts` | HMAC-SHA256 | HMAC-SM3 | 随套件：入库宿主把套件标识随任务传入沙箱脚本（沙箱内只有 `node:crypto`，OpenSSL 提供 SM3） |
 | A11 | 市场 / 平台归档内容地址与完整性 `archive_sha256`、创作草稿归档杂凑；包源路径、标注视图 `vw`、入库核对、`market:import --expect-sha` | `packages/core/src/market/*`（含 `intake-worker.ts` 约第 271、321 行的归档核对）、`dsh-plugins/*`、`authoring/authoring-service.ts`、`data-plugins/service.ts`（约第 884 行，数据插件归档核对）、`apps/package-source`、`apps/runtime-host/sandbox/intake.ts`、`apps/plugin-runner/src/data/install.ts`（约第 123 行，安装时对上传归档求 `archive_sha256`）、`tools/plugin-archive` | SHA-256 | **待决**（第 5 小节待决 2） | 第一部分登记为"例外候选（外部格式）"，不改；`--expect-sha` 由域外的 `plugin-archive:pack` 计算，公共注册表记录也以它为键 |
 | A12 | npm 完整性值 `sha512-…` | `intake-worker.ts`、`intake.ts`、`dsh-plugins/archive.ts` | SHA-512 | **例外（外部格式）** | npm 规定的格式 |
-| A13 | 外部发布物的固定杂凑：gVisor（SHA-512）、pnpm 二进制、Trivy 漏洞库、启动器白名单、seccomp 生成 | `apps/runtime-host/src/launcher/main.ts`、`apps/runtime-host/src/launcher/launcher.ts`（约第 650 行，沙箱内对 `trivy.db` 求 SHA-256 以核对导入记录）、`apps/runtime-host/image/*`、`apps/plugin-runner/image/*`、`tools/plugin-archive/src/vulndb.ts` | SHA-256 / SHA-512 | **例外（外部格式）** | 发布方给出的杂凑 |
+| A13 | 外部发布物的固定杂凑：gVisor（SHA-512）、pnpm 二进制、Trivy 漏洞库、启动器白名单、seccomp 生成 | `apps/runtime-host/src/launcher/main.ts`、`apps/runtime-host/src/launcher/launcher.ts`（约第 650 行，沙箱内对 `trivy.db` 求 SHA-256 以核对导入记录）、`apps/runtime-host/image/*`、`apps/plugin-runner/image/*`、`tools/plugin-archive/src/vulndb.ts`、`tools/stack/src/market-checks.ts`（本地栈的漏洞库导入核对，审查更正 2026-11-22） | SHA-256 / SHA-512 | **例外（外部格式）** | 发布方给出的杂凑 |
 | A14 | 个人 / 创作实例键、组合哈希与 profile 杂凑 | `packages/core/src/personal-instances.ts` | SHA-256 | **例外（非密码用途）** | 路由与变化检测，比较双方都是古灵；与"实例路由键"同类 |
 | A15 | 数据插件句柄命名空间 `dp-…`、数据沙箱 id、挂载 id | `packages/core/src/data-plugins/confirmation.ts`、`mounts.ts` | SHA-256 | **例外（非密码用途）** | 标识派生，已持久化于句柄命名空间，不随套件变化 |
-| A16 | 有效插件集缓存键、市场冲突咨询锁键、沙箱规格摘要、标识格式摘要 | `dsh-plugins/effective-set.ts`、`market/conflicts.ts`、`apps/plugin-runner/src/data/sandboxes.ts`、`apps/model-gateway/src/main.ts`、`apps/server/src/composition.ts`（约第 877 行，server 侧的标识格式摘要，与网关一侧比对） | SHA-256 | **例外（非密码用途）** | 缓存与一致性核对 |
+| A16 | 有效插件集缓存键、市场冲突咨询锁键、沙箱规格摘要、标识格式摘要 | `dsh-plugins/effective-set.ts`、`market/conflicts.ts`、`apps/plugin-runner/src/data/sandboxes.ts`、`apps/model-gateway/src/main.ts`、`apps/server/src/composition.ts`（约第 877 行，server 侧的标识格式摘要，与网关一侧比对）、`packages/core/src/data-plugins/service.ts`（沙箱规格变化检测键，审查更正 2026-11-22） | SHA-256 | **例外（非密码用途）** | 缓存与一致性核对 |
 | A17 | 包源日志中的成员摘要 `memberSha`（12 位） | `apps/package-source/src/server.ts`（约第 251 行） | HMAC-SHA256（每进程随机密钥） | HMAC-SM3（每进程随机密钥，第二部分） | **改为每进程密钥 HMAC（协调者决定 1、4）**：包源启动时以 `randomBytes(32)` 生成只在内存中的密钥，日志关联只在同一进程内有效；包源不取得 OpenBao / Transit 的任何权限。经 `CryptoSuite.hmac` 的本地密钥形式（无 Transit） |
 | A18 | 插件运行器控制密钥的等长比较；server → 数据插件运行器控制通道（静态持有者密钥 + mTLS 身份 `server`，`timingSafeEqual` 等长比较） | `apps/plugin-runner/src/auth.ts`、`apps/plugin-runner/src/data/api.ts`（约第 101–106 行）、`apps/runtime-host/src/personal/host.ts` | SHA-256 | **例外（非密码用途）** | 与"runtime-host 共享密钥比较"同类 |
 | A19 | 个人监听 mTLS（中继 → 模型网关 / 数据平面 / 包源，开发 CA） | `packages/relay-stamp`、`packages/tls` | TLS 1.3 | 例外（同"服务之间"行） | TLCP 随 8.2；证书由 4.12 改为 `pki-internal/` 签发 |
@@ -724,6 +734,7 @@ export function suiteFromEnv(env: NodeJS.ProcessEnv): CryptoSuite; // throws on 
 | A25 | 管理端安装列表游标的过滤条件摘要（16 位） | `packages/core/src/market/installs-admin.ts`（约第 100 行） | SHA-256 | **例外（非密码用途）** | 游标与过滤条件的一致性核对；与 A16 同类 |
 | A26 | 数据插件安装沙箱报告的锁文件摘要 `lockfileSha256` | `apps/plugin-runner/sandbox/data-install.ts`（约第 147 行）、`apps/plugin-runner/src/data/install.ts`（核对格式） | SHA-256 | **例外（非密码用途）** | 沙箱内的安装结果诊断值，不作完整性判据（完整性由 A11、A12 保证）；沙箱内只有 `node:crypto`，与规格 034 "副本内比较文件变化"同类 |
 | A27 | `dsh --dump-config` 配置部分的变化检测摘要（`configSha256` / `otherSha256`，规格 040） | `packages/kernel-dsh/src/dump-config.ts` | SHA-256 | **例外（非密码用途）** | **实施中补登（2026-11-22）**：内核适配层的变化检测，比较双方都是古灵；kernel-dsh 不依赖 `@guling/crypto`（与 A4 的进程内例外同理） |
+| A28 | 市场审核意见与撤回原因的审计摘要（`market.version-decided` 的意见、`market.version-withdrawn` 的原因）；创作草稿打包审计 `authoring.draft-packed` 的路径摘要 | `packages/core/src/market/market-service.ts`、`packages/core/src/authoring/authoring-service.ts`；平台表 `revoked_archives.reason_sha256`（0033 删除） | HMAC-SHA256（租户 HMAC） | HMAC-SM3（租户 HMAC） | **审查补登（安全复审 M1，2026-11-22）**：与 A5 同类，由不带密钥的 SHA-256 改为 `TenantKeyring.hmac`（`commentMac` / `reasonMac` / `pathMac`，域分隔 `audit-comment:` / `audit-reason:` / `audit-path:`），HMAC 不可用即拒绝该次决定、撤回或打包；无租户的平台撤回清单不再保存原因摘要，原因只以平台管理员所在租户的 HMAC 进入其审计链 |
 
 随机数（`randomBytes`、`randomUUID`）归入已有"随机数"行；数据源凭据只存于 OpenBao KV，古灵不做密码运算。
 
@@ -747,6 +758,8 @@ export function suiteFromEnv(env: NodeJS.ProcessEnv): CryptoSuite; // throws on 
 | 入库沙箱脚本、数据沙箱内进程 | 不读该变量；由宿主传入的套件标识决定（A10），宿主已拒绝 `sm` |
 
 compose 向以上服务传入 `GULING_CRYPTO`（分支已对 server、archiver、data-plane、连接器、网关这样做）。
+
+**实施偏离 7（2026-11-22）**：守卫放在 `apps/runtime-host/src/main.ts` 的入口，因此也覆盖经典 `runtime-dsh` / `runtime-dsh-np` 宿主（同一入口）；compose 不向经典宿主传入该变量，缺省 `intl`。compose 另向 migrate 传入（`bootstrap` 的口令哈希按套件）。启动器把 `GULING_CRYPTO` 传给宿主进程。
 
 ### 5 待决事项（交协调者）
 

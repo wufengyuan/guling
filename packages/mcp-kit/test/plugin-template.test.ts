@@ -1,4 +1,5 @@
 // Spec 038 AC1: the template and the example plugin pack and pass the same checks as an upload.
+import { testSuite } from '@guling/crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,7 +39,7 @@ describe('plugin template and example', () => {
     expect(bundle.name).toBe('p-tpl-check');
     expect(Object.keys(bundle.files).toSorted()).toEqual(['src/main.ts', 'src/reference.ts', 'src/tools.ts']);
     expect(pluginBundleProblems(bundle, 'p-tpl-check')).toEqual([]);
-    expect(bundleHash(bundle as never)).toBe(packed.bundleHash);
+    expect(bundleHash(bundle as never, testSuite().hash)).toBe(packed.bundleHash);
     expect(packed.advisories).toEqual([]);
   }, 300_000);
 

@@ -1,5 +1,5 @@
 // Web sessions (spec 002 AC5): opaque tokens, stored as SHA-256, absolute 12h and idle 2h limits.
-import { acceptsCredential, credentialHash, INTL, randomToken, type CryptoSuite } from '@guling/crypto';
+import { acceptsCredential, credentialHash, randomToken, type CryptoSuite } from '@guling/crypto';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 
@@ -35,7 +35,9 @@ export class WebSessionService {
   private readonly suite: CryptoSuite;
 
   /** `suite` (spec 021 AC11): sm issues `gws2_` (SM3 storage hash); `gws_` stays accepted until the database expires it. */
-  constructor(store: WebSessionStore, clock: Clock = systemClock, suite: CryptoSuite = INTL) {
+  /** `suite`: required (spec 021 review M2); `clock` may be undefined (system clock). */
+  constructor(store: WebSessionStore, clock: Clock | undefined, suite: CryptoSuite) {
+    clock ??= systemClock;
     this.store = store;
     this.clock = clock;
     this.suite = suite;

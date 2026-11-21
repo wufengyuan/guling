@@ -3,7 +3,9 @@
 // the hash only), the grant audit before the trial row (audit failure: nothing written), protective actions proceeding
 // when their audit fails (retried), one in-flight pack per instance and the hourly limit, sensitive names never stored.
 // Synthetic data only.
+import { createHash, createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { fakeTenantHmac } from './fakes.ts';
 import { AuthoringService, DomainError, type AuditEvent, type AuthoringPorts, type DraftStore, type DraftView, type IntakeReport, type Principal, type ReportPackage, type Triple } from '../src/index.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
@@ -87,7 +89,7 @@ class MemDrafts implements DraftStore {
   }
 }
 
-function setup(o: { pack?: AuthoringPorts['pack']; scan?: AuthoringPorts['scan']; auditFails?: () => boolean; packsPerHour?: number; owner?: string; preparing?: boolean } = {}) {
+function setup(o: { pack?: AuthoringPorts['pack']; scan?: AuthoringPorts['scan']; auditFails?: () => boolean; packsPerHour?: number; owner?: string; preparing?: boolean; hmac?: typeof fakeTenantHmac } = {}) {
   const drafts = new MemDrafts();
   const audits: AuditEvent[] = [];
   const events: { type: string; payload: Record<string, unknown> }[] = [];
@@ -113,7 +115,7 @@ function setup(o: { pack?: AuthoringPorts['pack']; scan?: AuthoringPorts['scan']
     preparing: () => o.preparing === true,
     reset: async (_t, _m, _s, i) => void resets.push(i),
   };
-  const svc = new AuthoringService({
+  const svc = new AuthoringService({ hmac: o.hmac ?? fakeTenantHmac,
     ports,
     drafts,
     market: { submitAuthoredVersion: async (...a) => (submitted.push(a), { versionId: 'v-1', entryId: 'e-1', fallback: false }) },
@@ -172,6 +174,22 @@ describe('规格 043 AC8 / AC9 创作服务（core）', () => {
     const d3 = await p.svc.requestTrial(P, S, { path: 'd-13800138000' });
     await p.settle();
     expect(p.drafts.rows.get(d3.id)!.sourcePath).toBe('<redacted>');
+  });
+
+  it('NFR-CMP-001 草稿打包审计的路径摘要改为租户 HMAC', async () => {
+    const s = setup();
+    await s.svc.requestTrial(P, S, { path: 'draft' });
+    await s.settle();
+    const packed = s.audits.find((a) => a.type === 'authoring.draft-packed')!.after as Record<string, unknown>;
+    expect(packed).toMatchObject({ pathMac: createHmac('sha256', `test-key:${T}`).update('audit-path:draft').digest('hex'), macVersion: 1 });
+    expect(packed).not.toHaveProperty('pathSha256');
+    expect(JSON.stringify(s.audits)).not.toContain(createHash('sha256').update('draft').digest('hex'));
+    // Unavailable HMAC: refused before any audit, draft row or pack (no keyless fallback).
+    const d = setup({ hmac: { hmac: async () => Promise.reject(new Error('transit unavailable')) } as never });
+    await expect(d.svc.requestTrial(P, S, { path: 'draft' })).rejects.toMatchObject({ publicCode: 'crypto-unavailable' });
+    expect(d.audits).toEqual([]);
+    expect(d.drafts.rows.size).toBe(0);
+    expect(d.svc.buffer.size()).toBe(0);
   });
 
   it('REQ-PLG-005 打包失败与扫描不可用即拒绝，不留字节', async () => {

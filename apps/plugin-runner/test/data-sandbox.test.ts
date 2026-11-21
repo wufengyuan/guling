@@ -3,6 +3,7 @@
 // OCI config or the environment), the bundle deleted after start, protected variables and `rootPackage` re-checked,
 // GULING_CLAIMS_KEYS, stderr discarded, fixed error codes, echo checks over raw lines, tool lists and error objects,
 // credentials wiped on stop, concurrency / timeout / size limits and server-initiated requests. Synthetic data only.
+import { testSuite } from '@guling/crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
@@ -65,7 +66,7 @@ function manager(b: Behaviour = {}, o: { max?: number; timeoutMs?: number } = {}
   const seen = { fd3: '' } as { fd3: string; config?: string; args?: string[]; stdio?: unknown };
   const log: { event: string; data?: Record<string, unknown> }[] = [];
   const reads: string[] = [];
-  const m = new SandboxManager({
+  const m = new SandboxManager({ toolHash: testSuite().hash,
     tenantId: TENANT, installRoot: mkdtempSync(join(tmpdir(), 'gd-inst-')), workRoot: mkdtempSync(join(tmpdir(), 'gd-work-')), runscRoot: '/run/data/runsc', caFile: '/run/secrets/ds-ca.pem',
     maxSandboxes: o.max ?? 8, concurrency: 2, callTimeoutMs: o.timeoutMs ?? 2000,
     credentials: new CredentialStore({ read: async (_m, path) => (reads.push(path), SENTINEL) }, TENANT),
@@ -286,7 +287,7 @@ const httpSpec = (o: Partial<SandboxSpec> = {}): SandboxSpec => spec({ server: '
 function httpManager(b: HttpBehaviour = {}) {
   const seen = { dials: 0 } as { config?: string; args?: string[]; stdio?: unknown; child?: ChildProcess; dials: number };
   const log: { event: string; data?: Record<string, unknown> }[] = [];
-  const m = new SandboxManager({
+  const m = new SandboxManager({ toolHash: testSuite().hash,
     tenantId: TENANT, installRoot: mkdtempSync(join(tmpdir(), 'gd-inst-')), workRoot: mkdtempSync(join(tmpdir(), 'gd-work-')), runscRoot: '/run/data/runsc', caFile: '/run/secrets/ds-ca.pem',
     maxSandboxes: 8, concurrency: 4, callTimeoutMs: 2000,
     credentials: new CredentialStore({ read: async () => SENTINEL }, TENANT),

@@ -1,4 +1,5 @@
 // In-memory implementations of core storage ports for unit tests.
+import { createHmac } from 'node:crypto';
 import type { CredentialContext, CredentialStore, LoginRecord, LoginStore, WebSessionRecord, WebSessionStore } from '../src/index.ts';
 
 export class MemoryCredentialStore implements CredentialStore {
@@ -107,4 +108,9 @@ export class MemoryLoginStore implements LoginStore {
 export const fixedClock = (iso: string) => {
   let t = new Date(iso).getTime();
   return { now: () => new Date(t), advance: (ms: number) => (t += ms) };
+};
+
+/** A synthetic tenant HMAC (spec 021 T024 / review M1): HMAC-SHA256 under a per-tenant test key, version 1. */
+export const fakeTenantHmac = {
+  hmac: async (tenantId: string, data: Uint8Array) => ({ mac: createHmac('sha256', `test-key:${tenantId}`).update(data).digest(), kekVersion: 1 }),
 };

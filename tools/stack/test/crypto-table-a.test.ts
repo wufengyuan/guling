@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { bundleHash, canonicalJson, dataPlugins, detailSha256, manifestHash, ModelGatewayService, presetContentHash, presetFileHash, toolSignature } from '@guling/core';
-import { Ed25519TokenSigner, INTL, serviceTokenSignerFromPem, SM, sm3, stampBodyDigest, verifiersFor } from '@guling/crypto';
+import { Ed25519TokenSigner, INTL, serviceTokenSignerFromPem, SM, sm3, stampBodyDigest, verifiersFor, testSuite } from '@guling/crypto';
 import { newStampKey, parseStamp, signStamp, verifyStamp, type HostRegistration } from '@guling/relay-stamp';
 import { EXCEPTIONS } from './crypto-usage.test.ts';
 
@@ -15,7 +15,7 @@ const ROOT = resolve(import.meta.dirname, '../../..');
 const src = (p: string) => readFileSync(join(ROOT, p), 'utf8');
 const oldSha = (b: string | Buffer) => createHash('sha256').update(b).digest('hex');
 const exception = (row: string, files: string[]) => {
-  for (const f of files) expect(EXCEPTIONS[f], f).toMatch(new RegExp(`^表 A [A0-9 /]*\\b${row}\\b`));
+  for (const f of files) expect(EXCEPTIONS[f]?.reason, f).toMatch(new RegExp(`^表 A [A0-9 /]*\\b${row}\\b`));
 };
 const TENANT = '11111111-1111-4111-8111-111111111111';
 
@@ -94,7 +94,7 @@ describe('NFR-CMP-001 原语清单：阶段 9 的密码用途（规格 021 表 A
   it('NFR-CMP-001 原语清单：数据插件工具定义指纹（A7）', () => {
     const t = { name: 'count_by_ward', description: '合成', inputSchema: { type: 'object' } };
     const old = oldSha(canonicalJson({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
-    expect(toolSignature(t)).toBe(old);
+    expect(toolSignature(t, testSuite().hash)).toBe(old);
     expect(toolSignature(t, INTL.hash)).toBe(old);
     expect(toolSignature(t, SM.hash)).toBe(sm3(canonicalJson({ name: t.name, description: t.description, inputSchema: t.inputSchema })).toString('hex'));
     expect(src('apps/plugin-runner/src/data/main.ts')).toContain('toolHash: suite!.hash');
@@ -104,11 +104,11 @@ describe('NFR-CMP-001 原语清单：阶段 9 的密码用途（规格 021 表 A
     const bundle = { files: { 'b.js': 'x', 'a.js': 'y' } };
     const h = createHash('sha256');
     for (const p of ['a.js', 'b.js']) h.update(`${p}\0${bundle.files[p as 'a.js']}\0`, 'utf8');
-    expect(bundleHash(bundle)).toBe(h.digest('hex'));
-    expect(bundleHash(bundle, SM.hash)).not.toBe(bundleHash(bundle));
+    expect(bundleHash(bundle, testSuite().hash)).toBe(h.digest('hex'));
+    expect(bundleHash(bundle, SM.hash)).not.toBe(bundleHash(bundle, testSuite().hash));
     const tools = [{ name: 'b', inputSchema: {} }, { name: 'a', description: 'd' }];
     const normalised = [{ name: 'a', title: null, description: 'd', inputSchema: null, guling: null }, { name: 'b', title: null, description: null, inputSchema: {}, guling: null }];
-    expect(manifestHash(tools as never)).toBe(oldSha(canonicalJson(normalised)));
+    expect(manifestHash(tools as never, testSuite().hash)).toBe(oldSha(canonicalJson(normalised)));
     expect(manifestHash(tools as never, SM.hash)).toBe(sm3(canonicalJson(normalised)).toString('hex'));
     expect(src('apps/plugin-runner/src/main.ts')).toContain('bundleHash: suite!.hash');
   });
@@ -116,9 +116,9 @@ describe('NFR-CMP-001 原语清单：阶段 9 的密码用途（规格 021 表 A
   it('NFR-CMP-001 原语清单：preset 内容杂凑、说明文件杂凑与工作目录段（A9）', () => {
     const c = { title: 't', description: 'd', instructions: 'i', tools: ['b', 'a'], routes: {} };
     const canonical = JSON.stringify({ description: 'd', instructions: 'i', routes: {}, title: 't', tools: ['a', 'b'] });
-    expect(presetContentHash(c)).toBe(oldSha(canonical));
+    expect(presetContentHash(c, testSuite().hash)).toBe(oldSha(canonical));
     expect(presetContentHash(c, SM.hash)).toBe(sm3(canonical).toString('hex'));
-    expect(presetFileHash('# x\n')).toEqual(createHash('sha256').update('# x\n').digest());
+    expect(presetFileHash('# x\n', testSuite().hash)).toEqual(createHash('sha256').update('# x\n').digest());
     expect(presetFileHash('# x\n', SM.hash)).toEqual(sm3('# x\n'));
   });
 
@@ -204,7 +204,20 @@ describe('NFR-CMP-001 原语清单：阶段 9 的密码用途（规格 021 表 A
 
   it('NFR-CMP-001 原语清单：内核适配层 dump-config 的配置变化摘要（A27，非密码用途，实施中补登）', () => {
     exception('A27', ['packages/kernel-dsh/src/dump-config.ts']);
-    // The keyed alternative is never used for these: the HMAC helper is not a hash.
+    expect(src('packages/kernel-dsh/package.json')).not.toContain('@guling/crypto');
+  });
+
+  it('NFR-CMP-001 原语清单：市场审核意见、撤回原因与草稿打包路径的审计摘要（A28，租户 HMAC）', () => {
+    const market = src('packages/core/src/market/market-service.ts');
+    expect(market).not.toMatch(/commentSha256|reasonSha256/);
+    expect(market).toContain("'audit-comment:'");
+    expect(market).toContain("'audit-reason:'");
+    const authoring = src('packages/core/src/authoring/authoring-service.ts');
+    expect(authoring).not.toContain('pathSha256');
+    expect(authoring).toContain('audit-path:');
+    // The tenantless platform table keeps no digest of the reason (0033).
+    expect(src('packages/db/migrations/0033_keyed_digests_free_text.sql')).toContain('alter table revoked_archives drop column reason_sha256');
+    // Behaviour: packages/core/test/market-hmac.test.ts.
     expect(createHmac('sha256', 'k').update('x').digest('hex')).not.toBe(oldSha('x'));
   });
 });

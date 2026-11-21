@@ -1,6 +1,7 @@
 // Spec 038 (step 6.4) end to end against the compose PostgreSQL, the fake kernel, the in-process data plane and fake
 // plugin runners / supervisors: the authorization table (fixture first), checks, submission, review by a non-author
 // owner, immutable versions, trial sessions on the trial pool, tenant pinning and audit. Synthetic data only.
+import { testSuite } from '@guling/crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -42,7 +43,7 @@ class FakeRunners {
   supervisors = (): Map<string, SupervisorClient> =>
     new Map(this.ids.map((r) => [r.id, { verify: async (): Promise<Verdict> => ({ clean: true, processCount: 2, residualCgroups: 0, callsDirEmpty: true, runscStateEmpty: true, limitsMatch: true, runnerInstance: String(this.instances.get(r.id)), observedAt: new Date().toISOString() }) }]));
   catalog: PluginCatalogControl = {
-    refresh: async () => ({ collected: true, manifest: this.tools, manifestHash: manifestHash(this.tools), problems: [] }),
+    refresh: async () => ({ collected: true, manifest: this.tools, manifestHash: manifestHash(this.tools, testSuite().hash), problems: [] }),
     evict: async (id) => void this.evicted.push(id),
   };
 }
@@ -220,11 +221,11 @@ describe('plugin drafts, checks and review (spec 038 design 7)', () => {
     expect((await submit(c.dev!, p.id, changed.bundleHash)).json().code).toBe('plugin-check-required');
     // A tool breaking the plugin rules fails the check with fixed codes (never plugin output).
     runners.tools = [{ ...runners.tools[0]!, _meta: { guling: { kind: 'write', level: 'L1' } } }];
-    (runners.catalog as { refresh: PluginCatalogControl['refresh'] }).refresh = async () => ({ collected: false, manifest: runners.tools, manifestHash: manifestHash(runners.tools), problems: [{ code: 'tool-not-read-only', tool: 'bmi_category', message: '插件工具只能是只读工具' }] });
+    (runners.catalog as { refresh: PluginCatalogControl['refresh'] }).refresh = async () => ({ collected: false, manifest: runners.tools, manifestHash: manifestHash(runners.tools, testSuite().hash), problems: [{ code: 'tool-not-read-only', tool: 'bmi_category', message: '插件工具只能是只读工具' }] });
     const bad = await s.req('POST', `${base()}/${p.id}/draft/check`, c.dev!);
     expect(bad.json().check).toMatchObject({ status: 'failed', problems: [{ code: 'tool-not-read-only' }] });
     runners.tools = [{ ...runners.tools[0]!, _meta: { guling: { kind: 'read', level: 'L0' } } }];
-    (runners.catalog as { refresh: PluginCatalogControl['refresh'] }).refresh = async () => ({ collected: true, manifest: runners.tools, manifestHash: manifestHash(runners.tools), problems: [] });
+    (runners.catalog as { refresh: PluginCatalogControl['refresh'] }).refresh = async () => ({ collected: true, manifest: runners.tools, manifestHash: manifestHash(runners.tools, testSuite().hash), problems: [] });
     // An invalid bundle is refused before anything is stored.
     const invalid = await s.req('PUT', `${base()}/${p.id}/draft`, c.dev!, { bundle: { format: 1, name: 'p-check', files: { 'src/main.ts': "import fs from 'node:fs';\n" } } });
     expect(invalid.statusCode).toBe(400);

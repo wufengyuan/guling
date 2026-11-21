@@ -129,7 +129,7 @@ export const specDigest = (spec: SandboxSpec): string => createHash('sha256').up
 export interface SandboxDeps {
   tenantId: string;
   /** The deployment suite's hash of observed tool signatures (spec 021 table A A7); default intl SHA-256. */
-  toolHash?: HashFn;
+  toolHash: HashFn;
   /** Install outputs root (`<root>/<sha>/out`). */
   installRoot: string;
   /** Per-sandbox working dirs (sockets, hosts file, bundle) on tmpfs. */

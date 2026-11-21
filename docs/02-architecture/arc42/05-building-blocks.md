@@ -75,7 +75,7 @@ flowchart TB
 | `packages/contracts` | 由 docs/04-api 生成的 TypeScript 类型（运行时校验直接用文档 Schema，ADR-0015） | — |
 | `packages/db` | 迁移、仓储、RLS | core |
 | `packages/crypto` | 签名、加密、哈希抽象（国际 / 国密）；实例模型凭据 v3（`glm3_`，Ed25519，规格 019）；规格 021：`CryptoSuite`（`intl` / `sm`，业务按能力分支）、SM2 / SM3 / SM4 原语与 `aead2`、校验方的允许集合 `Verifiers`、中继标注签名、`CryptoProvider` 端口（软件实现 `SoftSmProvider` 在 `packages/secrets`，密码机经进程外代理，适配器另立步骤）；`@noble/curves` 只在本包内 | — |
-| `packages/secrets` | OpenBao 客户端（规格 019，ADR-0024）：AppRole 登录与续期、KV v2、Transit 签名与公钥集合、数据库静态角色口令、健康探测与失败即拒绝；文件后端（仅宿主机开发）。只由应用组合根与工具引用 | core（端口），只用 Node 内置模块 |
+| `packages/secrets` | OpenBao 客户端（规格 019，ADR-0024）：AppRole 登录与续期、KV v2、Transit 签名与公钥集合、数据库静态角色口令、健康探测与失败即拒绝；文件后端（仅宿主机开发）；国密软件提供方 `SoftSmProvider`（规格 021）。只由应用组合根与工具引用 | core（端口）、crypto（`CryptoProvider` 端口与国密原语，规格 021），不引入第三方库 |
 | `packages/mcp-kit` | 连接器开发套件：模板与声明校验、服务令牌中间件、测试桩（规格 010）；插件入口 `@guling/mcp-kit/plugin`（只导出 `defineConnector` / `ToolFailure`，只依赖 zod）、`mcp-kit/dev` 的 `tryTool`、插件模板与示例 `plugin-bmi`（规格 038） | core（声明校验与平台禁止清单）、crypto、MCP SDK、zod |
 | `packages/ui` | 前端共享组件 | React |
 | `tools/forensics` | 取证包离线校验工具 `src/verify.ts`：单文件，可单独复制到无古灵环境运行（规格 018） | 只有 `node:` 内置模块（依赖规则强制） |
@@ -135,7 +135,7 @@ flowchart TB
 步骤 9.1（规格 039）已实现个人实例、个人宿主与中继；其余构件的代码位置在步骤 9.2–9.7 的规格中确定。9.1 的代码位置：
 
 - 启动器 `apps/runtime-host/src/launcher/`（uid 0，6 项能力；类型化 IPC 请求、OCI 生成、tmpfs、cgroup、fsops），宿主进程 `apps/runtime-host/src/personal/`（uid 10010，无能力；控制接口、标注私钥、stdio），中继 `apps/runtime-host/src/relay/`，沙箱内转发器 `apps/runtime-host/sandbox/forwarder.ts`；启动器与中继互不依赖（`.dependency-cruiser.cjs`）。
-- 纯模块 `packages/gvisor`（runsc 参数、cgroup 委派、加固自检、残留、个人实例 OCI、内核探测）与 `packages/relay-stamp`（标注、核对、Valkey 随机数存储、宿主清单、开发 CA、个人监听配置）。
+- 纯模块 `packages/gvisor`（runsc 参数、cgroup 委派、加固自检、残留、个人实例 OCI、内核探测）与 `packages/relay-stamp`（标注、核对、Valkey 随机数存储、宿主清单、开发 CA、个人监听配置；规格 021 起标注的签名与摘要经 `@guling/crypto` 的套件，依赖 `packages/crypto`）。
 - 领域：`packages/core/src/personal-instances.ts`（类别、路由键、组合哈希、患者数据判定、宿主选择、空闲规则）、`RuntimePool.acquirePersonal` 等、`SessionService` 的个人路径与回合标记、`ToolBusService` 的回合门控 / ≤ L2 / 执行者放置 / `egress-flag-stale`；数据库侧 `packages/db/src/personal.ts`。
 - 上游：模型网关 `apps/model-gateway/src/personal.ts`，数据平面 `apps/data-plane/src/mcp.ts` 的 `listenMcpPersonal` 与 `GET /internal/v1/spaces/{id}/data-profile`；server `apps/server/src/personal-hosts.ts` 与 `handlers/personal.ts`。
 

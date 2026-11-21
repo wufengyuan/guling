@@ -6,7 +6,7 @@ import { request } from 'node:https';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CredentialService, ToolBusService, type AuditEvent, type ToolContext, type ToolDescriptor } from '@guling/core';
-import { sha256Hex } from '@guling/crypto';
+import { sha256Hex, testSuite } from '@guling/crypto';
 import { devPki, newStampKey, personalListenerConfig, signStamp, STAMP_HEADER, type DevPki, type HostRegistry, type NonceStore, type StampKey } from '@guling/relay-stamp';
 import { MemoryCredentialStore } from '../../../packages/core/test/fakes.ts';
 import { ASK_USER } from '../src/catalog.ts';
@@ -47,7 +47,7 @@ beforeAll(async () => {
   certs.server = pki.issue('dp', ['data-plane.kernel-p1', 'localhost'], 'serverAuth');
   certs.h1 = pki.issue('h1', H1, 'clientAuth');
   certs.h2 = pki.issue('h2', H2, 'clientAuth');
-  const credentials = new CredentialService(new MemoryCredentialStore());
+  const credentials = new CredentialService(new MemoryCredentialStore(), testSuite());
   const mk = async (sessionId: string, instanceId: string, turnActive: boolean) => {
     const c = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId, instanceId, parentSessionId: null });
     byHash.set(sha256Hex(c), {

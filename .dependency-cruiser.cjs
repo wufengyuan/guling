@@ -2,11 +2,11 @@
 module.exports = {
   forbidden: [
     {
-      name: 'legacy-handle-opener-only-in-backfill',
-      comment: '旧句柄方案解密只被一次性回填子命令引用（规格 020 M2；步骤 4.3c 删除）',
+      name: 'kernel-dsh-no-crypto',
+      comment: '内核适配层不依赖 packages/crypto：进程内冻结参数比较的 SHA-256 是登记的例外，不接触租户密钥（规格 021 表 A A4、A27）',
       severity: 'error',
-      from: { pathNot: ['^apps/data-plane/src/backfill-handles\\.ts$', '^packages/crypto/src/legacy-handles\\.ts$', '/test/'] },
-      to: { path: '^packages/crypto/src/legacy-handles\\.ts$' },
+      from: { path: '^packages/kernel-dsh/' },
+      to: { path: '^packages/crypto/' },
     },
     {
       name: 'noble-only-in-crypto',

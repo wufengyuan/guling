@@ -1,3 +1,4 @@
+import { testSuite } from '@guling/crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile } from '@guling/kernel-port';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
@@ -52,7 +53,7 @@ function setup(options: { auditFails?: (type: string) => boolean; resumable?: bo
     kernels: new MemoryKernels(),
     tenancy,
     workspace: new WorkspaceService('/data/ws', new MemoryFs(), new MemoryInstructions()),
-    credentials: new CredentialService(credStore),
+    credentials: new CredentialService(credStore, testSuite()),
     store: sessionStore,
     events: new EventLog(events),
     audit,

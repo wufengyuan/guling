@@ -3,6 +3,7 @@
 // Synthetic bytes only.
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { fakeTenantHmac } from './fakes.ts';
 import { MarketService, type Principal, type StoredDraftArchive } from '../src/index.ts';
 
 const T = '00000000-0000-4000-8000-0000000000a1';
@@ -27,7 +28,7 @@ function setup() {
     openAuthoredCount: async () => 0,
     versionBySha: async () => undefined,
   };
-  const svc = new MarketService({
+  const svc = new MarketService({ hmac: fakeTenantHmac,
     tenant: tenant as never,
     platform: {} as never,
     audit: { record: async () => undefined } as never,

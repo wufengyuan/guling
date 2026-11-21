@@ -6,6 +6,7 @@
 // session principal (R122).
 import { createHash, randomUUID } from 'node:crypto';
 import { INTL, type CryptoSuite } from '@guling/crypto';
+import { cryptoUnavailable, type TenantHmac } from '../envelope/ports.ts';
 import { canonicalJson, directTransactor, type AuditSink, type Transactor } from '../audit.ts';
 import { can, holdsTenantAdminRole, type Action, type Principal } from '../authz.ts';
 import { compileFormats, scanRequest, type IdentifierFormat } from '../egress-guard.ts';
@@ -53,6 +54,9 @@ const versionNotFound = () => new DomainError('not-found', '插件版本不存�
 const stateConflict = () => new DomainError('conflict', '版本状态不允许该操作', { publicCode: 'state-conflict' });
 const textSensitive = () => new DomainError('invalid', '文本含敏感数据，请删除后重试', { publicCode: 'text-sensitive' });
 const fileNotFound = () => new DomainError('not-found', '文件不存在', { publicCode: 'file-not-found' });
+/** Spec 021 review M1: domain separation of the market audit's comment / reason HMACs. */
+export const AUDIT_COMMENT_MAC_DOMAIN = 'audit-comment:';
+export const AUDIT_REASON_MAC_DOMAIN = 'audit-reason:';
 const sha256Hex = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 const bad = () => new DomainError('invalid', '条目信息无效', { publicCode: 'entry-invalid' });
 const str = (v: unknown, min: number, max: number) => typeof v === 'string' && v.length >= min && v.length <= max;
@@ -122,6 +126,7 @@ export class MarketService {
   private readonly clock: { now(): Date };
   private readonly pickHost: (() => string | undefined) | undefined;
   private readonly suite: CryptoSuite;
+  private readonly hmac: TenantHmac;
 
   constructor(deps: {
     tenant: TenantMarketRepository;
@@ -139,8 +144,14 @@ export class MarketService {
     pickHost?: () => string | undefined;
     /** The deployment suite (spec 021 table A A21: decision-detail digests); default intl. */
     suite?: CryptoSuite;
+    /**
+     * Spec 021 review M1 (table A A28): the tenant HMAC of review comments and withdrawal reasons in the audit
+     * (`commentMac` / `reasonMac`). Unavailable → the decision or withdrawal is refused; never a keyless SHA-256.
+     */
+    hmac: TenantHmac;
   }) {
     this.suite = deps.suite ?? INTL;
+    this.hmac = deps.hmac;
     this.pickHost = deps.pickHost;
     this.tenantRepo = deps.tenant;
     this.platform = deps.platform;
@@ -467,14 +478,36 @@ export class MarketService {
     return null;
   }
 
+  /** Spec 021 review M1: a tenant HMAC of free text for the audit (domain-separated); failure refuses (503). */
+  private async textMac(tenantId: string, domain: typeof AUDIT_COMMENT_MAC_DOMAIN | typeof AUDIT_REASON_MAC_DOMAIN, text: string): Promise<{ mac: string; macVersion: number }> {
+    try {
+      const r = await this.hmac.hmac(tenantId, Buffer.from(`${domain}${text}`, 'utf8'));
+      return { mac: r.mac.toString('hex'), macVersion: r.kekVersion };
+    } catch (error) {
+      throw cryptoUnavailable(error);
+    }
+  }
+
+  private async commentMac(tenantId: string, comment: string | null): Promise<{ commentMac: string | null; macVersion: number | null }> {
+    if (comment === null) return { commentMac: null, macVersion: null };
+    const m = await this.textMac(tenantId, AUDIT_COMMENT_MAC_DOMAIN, comment);
+    return { commentMac: m.mac, macVersion: m.macVersion };
+  }
+
+  private async reasonMac(tenantId: string, reason: string): Promise<{ reasonMac: string; macVersion: number }> {
+    const m = await this.textMac(tenantId, AUDIT_REASON_MAC_DOMAIN, reason);
+    return { reasonMac: m.mac, macVersion: m.macVersion };
+  }
+
   async decideTenantVersion(p: Principal, versionId: string, d: { decision: 'approve' | 'return'; archiveSha256: string; comment?: string }): Promise<void> {
     this.requireTenantAdmin(p);
     await this.tx.inTenant(p.tenantId, async () => {
       const v = await this.tenantVersion(p.tenantId, versionId);
       if (v.reviewerId !== p.memberId || v.fallbackReview || v.submittedBy === p.memberId) throw versionNotFound();
       const comment = this.checkDecision(v, d);
+      const mac = await this.commentMac(p.tenantId, comment);
       await this.tenantRepo.decide(p.tenantId, versionId, p.memberId, d.decision, comment);
-      await this.audit.record({ type: 'market.version-decided', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, sha256: v.sha256, decision: d.decision, commentSha256: comment === null ? null : sha256Hex(comment), fallback: false } });
+      await this.audit.record({ type: 'market.version-decided', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, sha256: v.sha256, decision: d.decision, ...mac, fallback: false } });
     });
   }
 
@@ -495,11 +528,12 @@ export class MarketService {
   async withdrawTenantVersion(p: Principal, versionId: string, w: { reason: string; security: boolean }): Promise<void> {
     this.requireTenantAdmin(p);
     if (this.sensitive(w.reason)) throw textSensitive();
+    const reason = await this.reasonMac(p.tenantId, w.reason);
     const sha = await this.tx.inTenant(p.tenantId, async () => {
       const v = await this.tenantVersion(p.tenantId, versionId);
       if (w.security ? !['published', 'withdrawn'].includes(v.state) : v.state !== 'published') throw stateConflict();
       const r = await this.tenantRepo.withdraw(p.tenantId, versionId, p.memberId, w.reason, w.security);
-      await this.audit.record({ type: 'market.version-withdrawn', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, sha256: r.sha256, security: w.security, reasonSha256: sha256Hex(w.reason) } });
+      await this.audit.record({ type: 'market.version-withdrawn', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, sha256: r.sha256, security: w.security, ...reason } });
       if (w.security) await this.audit.record({ type: 'market.revocation-escalated', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, sha256: r.sha256 } });
       return r.sha256;
     });
@@ -737,8 +771,9 @@ export class MarketService {
         await this.tenantRepo.lock([PLATFORM_LOCK]);
         await this.tenantRepo.lock(lockOrder(await this.platform.openingTenants(v.entryId), false));
       }
+      const mac = await this.commentMac(p.tenantId, comment);
       const r = await this.platform.decide(p.memberId, versionId, d.decision, d.archiveSha256, comment);
-      await this.audit.record({ type: 'market.version-decided', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, sha256: v.sha256, decision: d.decision, commentSha256: comment === null ? null : sha256Hex(comment), fallback: false, blockedTenants: r.blocked.length } });
+      await this.audit.record({ type: 'market.version-decided', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, sha256: v.sha256, decision: d.decision, ...mac, fallback: false, blockedTenants: r.blocked.length } });
     });
   }
 
@@ -755,9 +790,11 @@ export class MarketService {
   async withdrawPlatformVersion(p: Principal, versionId: string, w: { reason: string; security: boolean }): Promise<void> {
     this.requirePlatform(p, 'platform.market.review');
     if (this.sensitive(w.reason)) throw textSensitive();
+    // Spec 021 review M1: the reason only as the admin tenant's HMAC (the platform table keeps no digest of it).
+    const reason = await this.reasonMac(p.tenantId, w.reason);
     const sha = await this.tx.inTenant(p.tenantId, async () => {
-      const r = await this.platform.withdraw(p.memberId, versionId, w.reason, w.security, sha256Hex(w.reason));
-      await this.audit.record({ type: 'market.version-withdrawn', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, sha256: r.sha256, security: w.security, reasonSha256: sha256Hex(w.reason) } });
+      const r = await this.platform.withdraw(p.memberId, versionId, w.reason, w.security);
+      await this.audit.record({ type: 'market.version-withdrawn', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, sha256: r.sha256, security: w.security, ...reason } });
       return r.sha256;
     });
     if (w.security) await this.onRevoked?.revoked(sha, null).catch((error: unknown) => this.log({ level: 'alert', event: 'market.revocation-apply-failed', error: String(error) }));
@@ -843,9 +880,10 @@ export class MarketService {
   async resolveRevocationRequest(p: Principal, sha256: string, o: { action: 'revoke' | 'dismiss'; reason: string; versionId?: string }): Promise<void> {
     this.requirePlatform(p, 'platform.market.revocation');
     if (this.sensitive(o.reason)) throw textSensitive();
+    const reason = o.action === 'revoke' ? await this.reasonMac(p.tenantId, o.reason) : undefined;
     await this.tx.inTenant(p.tenantId, async () => {
-      await this.platform.revocationResolve(p.memberId, sha256, o.action, sha256Hex(o.reason), o.versionId ?? null);
-      if (o.action === 'revoke') await this.audit.record({ type: 'market.version-withdrawn', tenantId: p.tenantId, actor: p.memberId, target: o.versionId ?? sha256, after: { versionId: o.versionId ?? null, sha256, security: true, reasonSha256: sha256Hex(o.reason) } });
+      await this.platform.revocationResolve(p.memberId, sha256, o.action, o.versionId ?? null);
+      if (o.action === 'revoke') await this.audit.record({ type: 'market.version-withdrawn', tenantId: p.tenantId, actor: p.memberId, target: o.versionId ?? sha256, after: { versionId: o.versionId ?? null, sha256, security: true, ...reason } });
     });
     if (o.action === 'revoke') await this.onRevoked?.revoked(sha256, null).catch((error: unknown) => this.log({ level: 'alert', event: 'market.revocation-apply-failed', error: String(error) }));
   }
@@ -891,8 +929,10 @@ export class MarketService {
       // Security review (info): the fallback is valid only while the tenant still has no other eligible reviewer.
       if ((await repo.otherTenantAdmins(a.tenantId, v.submittedBy)) > 0) throw new DomainError('conflict', '本单位已有其他租户管理员，请改派审核人', { publicCode: 'reviewer-invalid' });
       const comment = this.checkDecision(v, d);
+      // The decision lands in the reviewed tenant's chain: that tenant's HMAC (the reference row copies it).
+      const mac = await this.commentMac(a.tenantId, comment);
       await repo.decide(a.tenantId, a.versionId, p.memberId, d.decision, comment);
-      const payload = { versionId: a.versionId, sha256: v.sha256, decision: d.decision, commentSha256: comment === null ? null : sha256Hex(comment), fallback: true, platformAdminId: p.memberId };
+      const payload = { versionId: a.versionId, sha256: v.sha256, decision: d.decision, ...mac, fallback: true, platformAdminId: p.memberId };
       await this.audit.record({ type: 'market.version-decided', tenantId: a.tenantId, actor: p.memberId, target: a.versionId, after: payload });
       return payload;
     });

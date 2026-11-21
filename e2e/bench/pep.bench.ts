@@ -12,7 +12,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { compileFormats, CredentialService, dataPlugins, HandleService, TenantKeyring, RateLimiter, TenancyService, ToolBusService, WebSessionService, type ConnectorInvoker, type RuntimeLauncher, type ToolDescriptor } from '@guling/core';
-import { Ed25519TokenSigner, HandleKeyring } from '@guling/crypto';
+import { Ed25519TokenSigner, HandleKeyring, testSuite } from '@guling/crypto';
 import { ColumnCrypto, Database, PgAuditSink, PgDekStore, PgCredentialStore, PgDataPlaneSessionReader, PgHandleStore, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore } from '@guling/db';
 import { localDbConfig, localHandleMasterKey, localKekDir } from '@guling/db/local';
 import { FileDekWrapper, FileTenantHmac } from '@guling/secrets';
@@ -106,8 +106,8 @@ const DATA = SCENARIO === 'data';
 // The PEP runs in the data plane under its own role (spec 019): guling_dataplane, as in production.
 const dpDb = new Database({ appUrl: localDbConfig('guling_dataplane').appUrl, maxConnections: 20 });
 const dpAudit = new PgAuditSink(dpDb);
-const dpCredentials = new CredentialService(new PgCredentialStore(dpDb));
-const dpTenancy = new TenancyService({ repo: new PgTenancyRepo(dpDb), sessions: new WebSessionService(new PgWebSessionStore(dpDb)), credentials: dpCredentials, audit: dpAudit, tx: dpDb });
+const dpCredentials = new CredentialService(new PgCredentialStore(dpDb), testSuite());
+const dpTenancy = new TenancyService({ suite: testSuite(), repo: new PgTenancyRepo(dpDb), sessions: new WebSessionService(new PgWebSessionStore(dpDb), undefined, testSuite()), credentials: dpCredentials, audit: dpAudit, tx: dpDb });
 const dekStore = new PgDekStore(dpDb);
 const handleKeys = new TenantKeyring({ purpose: 'handles', store: dekStore, wrapper: new FileDekWrapper(localKekDir(), 'handles'), canCreate: true, checkTenantStatus: true });
 const columnKeys = new TenantKeyring({ purpose: 'columns', store: dekStore, wrapper: new FileDekWrapper(localKekDir(), 'columns'), canCreate: false, checkTenantStatus: true });
@@ -164,13 +164,13 @@ if (DATA) {
   dataMount = dataPlugins.mountIdOf(install, 'synth');
   const decl: dataPlugins.DataToolDecl = { name: 'list_ward_patients', kind: 'read', level: 'L2', purposes: ['clinical'], identifiers: { 'rows[].patient_id': 'patient' }, scopeSupport: 'none', resultFormat: 'structured' };
   const observed = { name: decl.name, description: '合成工具', inputSchema: { type: 'object', properties: {} } };
-  const sig = dataPlugins.toolSignature(observed);
+  const sig = dataPlugins.toolSignature(observed, testSuite().hash);
   const mount = { tenantId, sessionId: session.id, instanceId: session.instanceId, spaceId: space.id, installId: install, entryId: crypto.randomUUID(), versionSource: 'tenant' as const, versionId: crypto.randomUUID(), archiveSha256: sha, server: 'synth', kernelVersion: '0.2.2-rc.1', sandboxKey: dataPlugins.sandboxKeyOf(install, sha, 'synth'), runnerId: 'data-runner-t1', ceilingRoles: null, roles: null, generation: 1, refusal: null };
   const tool = dataPlugins.toolDescriptorOf(decl, { level: 'L2', purposes: ['clinical'], scopeSupport: 'none', identifiers: decl.identifiers! }, { installId: install, archiveSha256: sha, server: 'synth', mountId: dataMount, sandboxKey: mount.sandboxKey, runnerId: mount.runnerId, observed, signature: sig });
   let n = 0;
   const valkey = fakeValkey();
   const { MemoryCredentialStore } = await import('../../packages/core/test/fakes.ts');
-  const memCredentials = new CredentialService(new MemoryCredentialStore());
+  const memCredentials = new CredentialService(new MemoryCredentialStore(), testSuite());
   dataCredential = await memCredentials.issue({ tenantId, memberId: p.memberId, spaceId: space.id, sessionId: session.id, instanceId: session.instanceId, parentSessionId: null });
   dataBus = new ToolBusService({
     contexts: listenerContexts({

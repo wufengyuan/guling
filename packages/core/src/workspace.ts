@@ -2,7 +2,7 @@
 import { INTL, type CryptoSuite, type HashFn } from '@guling/crypto';
 import { authorize, type Principal } from './authz.ts';
 import { DomainError } from './errors.ts';
-import { cryptoUnavailable, type TenantHmac } from './envelope/ports.ts';
+import { cryptoUnavailable, startsWithReservedMacDomain, type TenantHmac } from './envelope/ports.ts';
 import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { PRESET_DIR_PATTERN, presetDirName, presetFileHash, renderPresetSessionFile } from './presets/render.ts';
 
@@ -98,6 +98,8 @@ export class InstructionService {
     this.authorizeWrite(p, scope, scopeId);
     await this.assertScopeExists(p, scope, scopeId);
     if (Buffer.byteLength(content, 'utf8') > MAX_BYTES) throw new DomainError('invalid', '内容超过 16 KB');
+    // Spec 021 review L1: the instruction audit MACs the content with the same tenant key as the audit digests.
+    if (startsWithReservedMacDomain(content)) throw new DomainError('invalid', '内容不能以保留的审计前缀开头');
     const findings = sensitiveFindings(content);
     if (findings.length > 0) throw new DomainError('invalid', `内容疑似包含敏感信息（${findings.join('、')}），偏好与约定不能包含个人信息`);
     // Tenant and space texts reach every member's model context: changes are audited (content by a keyed MAC only),

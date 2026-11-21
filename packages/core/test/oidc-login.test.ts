@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { INTL, SM, type CryptoSuite } from '@guling/crypto';
+import { INTL, SM, type CryptoSuite, testSuite } from '@guling/crypto';
 import {
   OidcFailure,
   OidcLoginService,
@@ -103,7 +103,7 @@ function setup(options: { failAudit?: string; tenantStatus?: 'active' | 'disable
     keys,
     tenants: { byCode: async (code) => (code === 'demo-hospital' || code === 'other-hospital' ? { id: TENANT, status: options.tenantStatus ?? 'active' } : undefined) },
     members: store,
-    sessions: new WebSessionService(sessionStore, clock),
+    sessions: new WebSessionService(sessionStore, clock, testSuite()),
     audit: {
       record: (e) => {
         if (options.failAudit === e.type) throw new Error('audit down');

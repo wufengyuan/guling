@@ -65,6 +65,15 @@ afterAll(async () => {
 });
 
 describe('REQ-OPS-004 加密覆盖门禁（规格 021 AC19）', () => {
+  it('REQ-OPS-004 每列注释带数据级别与加密标记', () => {
+    // Spec 021 review L3: docs-gate checks the columns each migration adds; this checks the final state of every
+    // column (a later comment cannot drop the marker; a column created without one is caught too).
+    expect(comments.length).toBeGreaterThan(100);
+    // schema_migrations is the migration tool's own bookkeeping (no business data; excluded from the data dictionary too).
+    const bad = comments.filter((c) => !c.column.startsWith('schema_migrations.') && !/^L[0-3] 加密:(是|否)( |$)/.test(c.comment)).map((c) => `${c.column}: ${c.comment.slice(0, 30)}`);
+    expect(bad).toEqual([]);
+  });
+
   it('REQ-OPS-004 L3 列必须为 _enc 密文列', () => {
     const l3 = comments.filter((c) => /^L3\b/.test(c.comment));
     expect(l3.length).toBeGreaterThan(0);

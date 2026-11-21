@@ -52,6 +52,13 @@ export interface DekWrapper {
  * Keyed MAC for the instruction audit: intl — Transit hmac with the tenant's columns KEK (HMAC-SHA256, spec 020 AC13);
  * sm — HMAC-SM3 with the tenant's own instruction HMAC key (spec 021 AC9; `alg: 'sm3'`, audited as `hmacSm3`).
  */
+/**
+ * Spec 021 T024 / review M1 / L1: the domain prefixes of the audit digests computed with the tenant HMAC. Instruction
+ * texts (the other caller of the same key) must never start with one, or the instruction audit would be an HMAC oracle.
+ */
+export const RESERVED_MAC_DOMAINS = ['kernel-input:', 'audit-name:', 'audit-path:', 'audit-comment:', 'audit-reason:'] as const;
+export const startsWithReservedMacDomain = (text: string): boolean => RESERVED_MAC_DOMAINS.some((d) => text.startsWith(d));
+
 export interface TenantHmac {
   hmac(tenantId: string, data: Uint8Array): Promise<{ mac: Buffer; kekVersion: number; alg?: 'sha256' | 'sm3' }>;
 }

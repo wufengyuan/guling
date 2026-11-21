@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { bundleHash } from '@guling/core';
-import { Ed25519TokenSigner } from '@guling/crypto';
+import { Ed25519TokenSigner, testSuite } from '@guling/crypto';
 import { delegateCgroups, parseRootLimitsMode, type CgroupOps } from '@guling/gvisor';
 import { createControlServer } from '../src/control.ts';
 import { checkHardening, RUNNER_CAP_MASK } from '@guling/gvisor';
@@ -152,7 +152,7 @@ async function startRunner(behaviour: Behaviour = (input, child) => answer(JSON.
   const h = harness(behaviour);
   const sourceWrites: { path: string; content: string }[] = [];
   const runnerExits: string[] = [];
-  const runner = new Runner({
+  const runner = new Runner({ bundleHash: testSuite().hash,
     runnerId: RUNNER_ID,
     runnerClass: 'trial',
     bootNonce: 'nonce-1',
@@ -188,9 +188,9 @@ async function startRunner(behaviour: Behaviour = (input, child) => answer(JSON.
 }
 
 const bundle = exampleBundle();
-const loadBody = (over: Record<string, unknown> = {}) => ({ tenantId: TENANT, pluginId: PLUGIN, pluginName: 'p-bmi', bundle, bundleHash: bundleHash(bundle), ...over });
+const loadBody = (over: Record<string, unknown> = {}) => ({ tenantId: TENANT, pluginId: PLUGIN, pluginName: 'p-bmi', bundle, bundleHash: bundleHash(bundle, testSuite().hash), ...over });
 const tokenFor = (signer: Ed25519TokenSigner, over: Record<string, unknown> = {}) =>
-  signer.sign({ sub: 'data-plane', aud: PLUGIN, typ: 'connector', tool: 'p-bmi_bmi_category', runner: RUNNER_ID, bundle: bundleHash(bundle), tenantId: TENANT, purpose: 'clinical', scope: 'own', spaceId: 's', memberId: 'm', sessionId: 'x', ...over }, 60);
+  signer.sign({ sub: 'data-plane', aud: PLUGIN, typ: 'connector', tool: 'p-bmi_bmi_category', runner: RUNNER_ID, bundle: bundleHash(bundle, testSuite().hash), tenantId: TENANT, purpose: 'clinical', scope: 'own', spaceId: 's', memberId: 'm', sessionId: 'x', ...over }, 60);
 
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -391,7 +391,7 @@ describe('load, tokens and tenant pinning', () => {
       expect(r.sourceWrites.map((w) => w.path).toSorted()).toEqual(['/run/plugin/src/main.ts', '/run/plugin/src/reference.ts', '/run/plugin/src/tools.ts']);
       expect(JSON.parse(r.h.spawned[0]!.input)).toEqual({ op: 'list', name: 'p-bmi' });
       const state = await (await fetch(`${r.controlUrl}/state`, { headers: { authorization: `Bearer ${KEY}` } })).json();
-      expect(state).toEqual({ runnerId: RUNNER_ID, class: 'trial', bootNonce: 'nonce-1', sandbox: 'gvisor', userns: 'host', rootLimits: 'strict', keyCheck: 'strict', tenantId: TENANT, loaded: { pluginId: PLUGIN, pluginName: 'p-bmi', bundleHash: bundleHash(bundle) } });
+      expect(state).toEqual({ runnerId: RUNNER_ID, class: 'trial', bootNonce: 'nonce-1', sandbox: 'gvisor', userns: 'host', rootLimits: 'strict', keyCheck: 'strict', tenantId: TENANT, loaded: { pluginId: PLUGIN, pluginName: 'p-bmi', bundleHash: bundleHash(bundle, testSuite().hash) } });
       // Second load (even the same plugin, or another tenant) is refused.
       const again = await r.post('/load', loadBody({ tenantId: OTHER_TENANT }));
       expect(again.status).toBe(409);

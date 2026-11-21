@@ -10,7 +10,6 @@
 | version_id     | uuid                     |         | true     |          |         | L1 加密:否 撤回的平台版本（只登记全局清单时为空）                       |
 | revoked_by     | uuid                     |         | false    |          |         | L1 加密:否 撤回人                                       |
 | revoked_at     | timestamp with time zone | now()   | false    |          |         | L1 加密:否 撤回时间                                      |
-| reason_sha256  | bytea                    |         | false    |          |         | L1 加密:否 撤回原因的 SHA-256                             |
 | cleared_at     | timestamp with time zone |         | true     |          |         | L1 加密:否 定位不到任何实例的时间（重扫写入）                         |
 
 ## Constraints
@@ -18,7 +17,6 @@
 | Name                                  | Type        | Definition                                  |
 | ------------------------------------- | ----------- | ------------------------------------------- |
 | revoked_archives_archive_sha256_check | CHECK       | CHECK ((octet_length(archive_sha256) = 32)) |
-| revoked_archives_reason_sha256_check  | CHECK       | CHECK ((octet_length(reason_sha256) = 32))  |
 | revoked_archives_pkey                 | PRIMARY KEY | PRIMARY KEY (archive_sha256)                |
 
 ## Indexes

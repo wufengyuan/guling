@@ -56,7 +56,7 @@ export interface ToolCallContext {
 
 export interface RunnerDeps {
   /** The deployment suite's hash of source bundles (spec 021 table A A8); default intl SHA-256. */
-  bundleHash?: HashFn;
+  bundleHash: HashFn;
   /** RUNNER_CGROUP_ROOT_LIMITS as configured (reported in /state; absent = strict). */
   rootLimits?: 'strict' | 'supervised';
   /** RUNNER_KEY_CHECK as configured (reported in /state; absent = strict). */

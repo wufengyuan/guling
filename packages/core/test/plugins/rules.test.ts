@@ -1,3 +1,4 @@
+import { testSuite } from '@guling/crypto';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
@@ -155,18 +156,18 @@ describe('plugin rules (spec 038 AC2)', () => {
   it('bundleHash is SHA-256 over sorted path \\0 content \\0', () => {
     const b = bundle({ 'src/tools.ts': TOOLS, 'src/main.ts': MAIN });
     const expected = createHash('sha256').update(`src/main.ts\0${MAIN}\0src/tools.ts\0${TOOLS}\0`, 'utf8').digest('hex');
-    expect(bundleHash(b)).toBe(expected);
-    expect(bundleHash(bundle({ 'src/main.ts': MAIN, 'src/tools.ts': TOOLS }))).toBe(expected);
-    expect(bundleHash(bundle({ 'src/main.ts': MAIN, 'src/tools.ts': `${TOOLS} ` }))).not.toBe(expected);
+    expect(bundleHash(b, testSuite().hash)).toBe(expected);
+    expect(bundleHash(bundle({ 'src/main.ts': MAIN, 'src/tools.ts': TOOLS }), testSuite().hash)).toBe(expected);
+    expect(bundleHash(bundle({ 'src/main.ts': MAIN, 'src/tools.ts': `${TOOLS} ` }), testSuite().hash)).not.toBe(expected);
   });
 
   it('manifestHash covers the normalised manifest only', () => {
     const a = tool({});
     const noisy = { ...a, extra: 'ignored', _meta: { guling: a._meta.guling, other: 1 } };
-    expect(manifestHash([a])).toBe(manifestHash([noisy]));
-    expect(manifestHash([a])).not.toBe(manifestHash([tool({ level: 'L1' })]));
-    expect(manifestHash([a, tool({}, { name: 'b' })])).toBe(manifestHash([tool({}, { name: 'b' }), a]));
-    expect(manifestHash([a])).toMatch(/^[0-9a-f]{64}$/);
+    expect(manifestHash([a], testSuite().hash)).toBe(manifestHash([noisy], testSuite().hash));
+    expect(manifestHash([a], testSuite().hash)).not.toBe(manifestHash([tool({ level: 'L1' })], testSuite().hash));
+    expect(manifestHash([a, tool({}, { name: 'b' })], testSuite().hash)).toBe(manifestHash([tool({}, { name: 'b' }), a], testSuite().hash));
+    expect(manifestHash([a], testSuite().hash)).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it('NFR-PRIV-002 pluginArgsProblem: size and handle-shaped values anywhere', () => {

@@ -398,8 +398,9 @@ export class PgPlatformMarketRepository implements PlatformMarketRepository {
     return (await this.run<{ entry_id: string }>('select entry_id from platform_market_version($1, $2)', [actor, versionId]))[0]?.entry_id;
   }
 
-  async withdraw(actor: string, versionId: string, reason: string, security: boolean, reasonSha256: string) {
-    const r = await this.run<{ archive_sha256: Buffer; entry_id: string; from_state: string }>('select * from platform_market_withdraw($1, $2, $3, $4, $5)', [actor, versionId, reason, security, buf(reasonSha256)]);
+  async withdraw(actor: string, versionId: string, reason: string, security: boolean) {
+    // Spec 021 review M1 (0033): no reason digest in the tenantless platform table.
+    const r = await this.run<{ archive_sha256: Buffer; entry_id: string; from_state: string }>('select * from platform_market_withdraw($1, $2, $3, $4)', [actor, versionId, reason, security]);
     return { sha256: r[0]!.archive_sha256.toString('hex'), entryId: r[0]!.entry_id, fromState: r[0]!.from_state };
   }
 
@@ -475,8 +476,8 @@ export class PgPlatformMarketRepository implements PlatformMarketRepository {
     return r.map((x) => ({ sha256: x.archive_sha256.toString('hex'), firstAt: x.first_at, lastAt: x.last_at, count: x.count, resolvedAt: x.resolved_at }));
   }
 
-  async revocationResolve(actor: string, sha256: string, action: 'revoke' | 'dismiss', reasonSha256: string, versionId: string | null) {
-    await this.run('select platform_market_revocation_resolve($1, $2, $3, $4, $5)', [actor, buf(sha256), action, buf(reasonSha256), versionId]);
+  async revocationResolve(actor: string, sha256: string, action: 'revoke' | 'dismiss', versionId: string | null) {
+    await this.run('select platform_market_revocation_resolve($1, $2, $3, $4)', [actor, buf(sha256), action, versionId]);
   }
 
   async fallbackAssignment(member: string, versionId: string) {

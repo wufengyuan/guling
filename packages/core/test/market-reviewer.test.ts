@@ -2,6 +2,7 @@
 // null branch, a member id passes through, anything else is refused; the audit records the actually assigned reviewer.
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { fakeTenantHmac } from './fakes.ts';
 import { MarketService, PLATFORM_FALLBACK, reviewerRef, type Principal, type VersionMeta } from '../src/index.ts';
 
 const T = randomUUID();
@@ -26,7 +27,7 @@ function setup(o: { refuse?: boolean } = {}) {
     },
     version: async () => (meta === undefined ? undefined : { ...meta, content: null, promotedVersionId: null }),
   };
-  const svc = new MarketService({ tenant: tenant as never, platform: {} as never, audit: { record: async (e: { type: string; after: Record<string, unknown> }) => void audits.push(e) } as never });
+  const svc = new MarketService({ hmac: fakeTenantHmac, tenant: tenant as never, platform: {} as never, audit: { record: async (e: { type: string; after: Record<string, unknown> }) => void audits.push(e) } as never });
   return { svc, assigned, audits };
 }
 

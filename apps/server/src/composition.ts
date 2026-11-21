@@ -936,7 +936,7 @@ export function composeServices(
   });
   const intakeHost = marketRt?.intake ?? (marketRt !== undefined && marketRt.intakeHosts.length > 0 ? new HttpIntakeHosts(marketRt.intakeHosts) : undefined);
   let pickIntakeHost: () => string | undefined = noHost;
-  const market = new MarketService({ suite, tenant: marketRepo, platform: platformMarketRepo, audit, tx, formats: marketRt?.identifierFormats ?? [], ...(intakeHost === undefined ? {} : { intakeHost }), archiveMaxBytes: marketRt?.archiveMaxBytes ?? 67_108_864, revocation, log, clock: marketClock, pickHost: () => pickIntakeHost() });
+  const market = new MarketService({ suite, hmac: envelope.hmac, tenant: marketRepo, platform: platformMarketRepo, audit, tx, formats: marketRt?.identifierFormats ?? [], ...(intakeHost === undefined ? {} : { intakeHost }), archiveMaxBytes: marketRt?.archiveMaxBytes ?? 67_108_864, revocation, log, clock: marketClock, pickHost: () => pickIntakeHost() });
   let formatsMatch = marketRt?.gatewayFormatsSha256 === undefined;
   const localFormats = identifierFormatsDigest(marketRt?.identifierFormats ?? [], (t) => createHash('sha256').update(t).digest('hex'));
   const intakeWorker = intakeHost === undefined || marketRt === undefined ? undefined : new MarketIntakeWorker({
@@ -955,7 +955,7 @@ export function composeServices(
   if (intakeWorker !== undefined) pickIntakeHost = () => intakeWorker.pickHost();
   // Spec 043: the authoring service (packing on the instance's host, scanning on an intake host, decision on the server).
   const authoringKernel = (kernelVersion: string) => kernels.resolve(kernelVersion, 'personal')?.adapter;
-  const authoring = new AuthoringService({
+  const authoring = new AuthoringService({ hmac: envelope.hmac,
     ports: {
       createSession: async (p, spaceId) => {
         const r = await sessions.createAuthoring(p, spaceId);

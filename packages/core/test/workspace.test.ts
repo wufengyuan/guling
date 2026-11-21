@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createHmac } from 'node:crypto';
 import { hmacSm3 } from '@guling/crypto';
-import { InstructionService, PRESET_PLATFORM_TEXT, WorkspaceService, can, cryptoUnavailable, sensitiveFindings, stripLeadingHashes, type AuditEvent, type Principal, type TenantHmac } from '../src/index.ts';
+import { InstructionService, PRESET_PLATFORM_TEXT, RESERVED_MAC_DOMAINS, WorkspaceService, can, cryptoUnavailable, sensitiveFindings, stripLeadingHashes, type AuditEvent, type Principal, type TenantHmac } from '../src/index.ts';
 import { MemoryFs, MemoryInstructions } from './runtime-fakes.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
@@ -57,6 +57,23 @@ describe('REQ-SES-005 工作目录与三级 AGENTS.md', () => {
     await expect(svc.put(member, 'member', M, '患者身份证 11010519491231002X 请记住')).rejects.toMatchObject({ status: 400 });
     await expect(svc.put(member, 'member', M, '联系 13812345678')).rejects.toMatchObject({ status: 400 });
     await expect(new WorkspaceService('/data/ws', new MemoryFs(), new MemoryInstructions()).prepare(T, '../../etc', M)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('NFR-CMP-001 说明文本不能充当审计摘要的 HMAC 预言机', async () => {
+    // Spec 021 review L1: the instruction audit MACs the content with the tenant key that also MACs the audit digests;
+    // content starting with a reserved domain prefix is refused before any MAC is computed or anything is stored.
+    const calls: Uint8Array[] = [];
+    const audits: unknown[] = [];
+    const store = new MemoryInstructions();
+    const svc = new InstructionService(store, { audit: { record: (e) => void audits.push(e) }, hmac: { hmac: async (t, d) => (calls.push(d), hmac.hmac(t, d)) } });
+    for (const d of RESERVED_MAC_DOMAINS) {
+      await expect(svc.put(admin, 'tenant', T, `${d}${'a'.repeat(64)}`)).rejects.toMatchObject({ status: 400 });
+    }
+    expect(calls).toEqual([]);
+    expect(audits).toEqual([]);
+    // The prefix elsewhere in the text is ordinary content.
+    await svc.put(admin, 'tenant', T, `说明：日志字段 ${RESERVED_MAC_DOMAINS[0]} 只在审计中出现`);
+    expect(calls).toHaveLength(1);
   });
 
   it('enforces who may write each scope', async () => {

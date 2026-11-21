@@ -236,7 +236,7 @@ export class PluginService implements PluginSessionResolver {
       const out = await this.runners.ensureTrial({ tenantId: p.tenantId, authorId: p.memberId, pluginId, draftId: draft.id, bundleHash: hash });
       const problems = out.problems;
       if (out.manifest.length === 0 && problems.length === 0) problems.push({ code: 'no-tools', message: '插件没有可收录的工具' });
-      result = { status: problems.length === 0 ? 'passed' : 'failed', bundleHash: hash, manifest: out.manifest, manifestHash: problems.length === 0 ? (out.manifestHash ?? manifestHashOf(out.manifest)) : out.manifestHash, problems, advisories: bundleAdvisories(draft.bundle) };
+      result = { status: problems.length === 0 ? 'passed' : 'failed', bundleHash: hash, manifest: out.manifest, manifestHash: problems.length === 0 ? (out.manifestHash ?? manifestHashOf(out.manifest, this.bundleHashFn)) : out.manifestHash, problems, advisories: bundleAdvisories(draft.bundle) };
     } catch (error) {
       await this.store.writeCheck(p.tenantId, draft.id, { status: 'failed', bundleHash: hash, manifest: [], manifestHash: null, problems: [], advisories: [] }).catch(() => undefined);
       throw error;

@@ -1,6 +1,7 @@
 // Spec 044 server isolation helpers: a stand-in data runner (in memory, implements the control port) and its supervisor,
 // the market stack with that runner pinned to the test tenant, and helpers that publish, install, register, bind and
 // confirm a synthetic data plugin. Synthetic data only; no credential value ever exists here (references only).
+import { testSuite } from '@guling/crypto';
 import { randomBytes } from 'node:crypto';
 import { expect } from 'vitest';
 import { DataRunnerError, dataPlugins } from '@guling/core';
@@ -77,7 +78,7 @@ export class FakeDataRunner implements dataPlugins.DataRunnerControl {
     if (this.toolsLeak.has(key)) throw new DataRunnerError('credential-leak');
     const s = this.sandboxes.get(key);
     const listed: (dataPlugins.ObservedTool & { tooLarge?: boolean })[] = this.listed.get(key) ?? (s === undefined ? [] : (this.decl.get(s.spec.server)?.tools ?? []).map((t) => ({ name: t.name, description: `合成工具 ${t.name}`, inputSchema: { type: 'object', properties: {} } })));
-    return listed.map((t) => ({ ...t, signatureSha256: dataPlugins.toolSignature(t), tooLarge: t.tooLarge === true }));
+    return listed.map((t) => ({ ...t, signatureSha256: dataPlugins.toolSignature(t, testSuite().hash), tooLarge: t.tooLarge === true }));
   }
   async recycle() {
     this.calls.push('recycle');
