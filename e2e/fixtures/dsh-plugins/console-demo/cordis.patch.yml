@@ -1,0 +1,11 @@
+- insert:
+    - id: fx-console-tool
+      name: '@guling-fixture/console-demo'
+    - id: fx-console-skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: console-demo
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-fixture/console-demo/package.json')), 'skills')

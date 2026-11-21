@@ -1,0 +1,11 @@
+{
+  "name": "@guling-fixture/console-demo",
+  "version": "1.0.0",
+  "description": "Synthetic console fixture (spec 045): one Host tool row and one skill row; its dependency carries a synthetic sensitive hit the platform exempts.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { ".": "./index.js", "./package.json": "./package.json" },
+  "files": ["index.js", "cordis.patch.yml", "skills", "README.md"],
+  "dependencies": { "@guling-fixture/console-dep": "1.0.1" },
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

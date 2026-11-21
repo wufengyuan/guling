@@ -2,6 +2,10 @@
 // completes a turn through the relay, the model gateway's personal listener and back.
 import { randomBytes } from 'node:crypto';
 import { cjk, expect, login, test } from './fixtures.ts';
+import { releaseSuiteHosts } from './console-helpers.ts';
+
+// Spec 045 (review B): personal hosts are shared by tenants; this suite's instances are stopped when it ends.
+test.afterAll(async () => releaseSuiteHosts());
 
 test('REQ-SES-010 成员会话在个人实例中完成对话', async ({ page, fx }) => {
   await login(page, fx, fx.doctor);

@@ -35,6 +35,13 @@ export interface Fixture {
   root: Account;
   /** Spec 042: the member of the workbench suite (plugins installed for this member only). */
   wbuser: Account;
+  /** Spec 045: the space owner of the run's space, a second platform admin (granted through the owner connection, cleared by global-teardown), the space id and root's member id. */
+  owner?: Account & { id: string };
+  padmin2?: Account & { id: string };
+  spaceId?: string;
+  rootId?: string;
+  admin2Id?: string;
+  adminId?: string;
 }
 
 export function readFixture(): Fixture {

@@ -88,10 +88,19 @@ describe('市场隔离与红队（AC22）', () => {
     await owner.withOwner((tx) => tx.query("update members set tenant_roles = '{}' where id = $1", [other.adminId]));
     const a = fixtureArchive('agent-preset-row');
     const e = await api(ua.cookie, 'POST', '/api/admin/market/entries', { packageName: a.name, title: '合成', description: '' });
-    const up = await api(ua.cookie, 'POST', `/api/admin/market/entries/${e.json.entryId as string}/versions?reviewerId=${reviewer.id}`, a.bytes, 'application/octet-stream');
+    // Spec 045 decision 7: a platform admin's member id is refused; only the opaque fallback assigns one.
+    const direct = await api(ua.cookie, 'POST', `/api/admin/market/entries/${e.json.entryId as string}/versions?reviewerId=${reviewer.id}`, a.bytes, 'application/octet-stream');
+    expect([direct.status, direct.json.code]).toEqual([400, 'reviewer-invalid']);
+    const up = await api(ua.cookie, 'POST', `/api/admin/market/entries/${e.json.entryId as string}/versions?reviewerId=platform-fallback`, a.bytes, 'application/octet-stream');
     expect(up.status, JSON.stringify(up.json)).toBe(201);
     expect(up.json.fallbackReview).toBe(true);
+    expect(up.json.reviewerId).toBeNull();
     const versionId = up.json.versionId as string;
+    // The database chose an active, non-submitter platform admin; this test continues as `reviewer` (pinned through the
+    // owner connection, setup only).
+    const chosen = (await owner.withOwner((tx) => tx.query<{ ok: boolean }>("select v.fallback_review and m.platform_admin and m.status = 'active' and m.id <> v.submitted_by as ok from market_versions v join members m on m.id = v.reviewer_id where v.id = $1", [versionId]))).rows[0]!;
+    expect(chosen.ok).toBe(true);
+    await owner.withOwner((tx) => tx.query('update market_versions set reviewer_id = $2 where id = $1', [versionId, reviewer.id]));
     await waitFor('fallback intake', async () => (((await api(ua.cookie, 'GET', `/api/admin/market/versions/${versionId}`)).json.meta as { state: string }).state === 'checking' ? undefined : true));
     const todo = (await api(reviewer.cookie, 'GET', '/api/platform/market/tenant-reviews')).json as unknown as { versionId: string; tenantId: string }[];
     expect(todo.map((t) => t.versionId)).toContain(versionId);

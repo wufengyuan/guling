@@ -110,6 +110,12 @@ export class PgAuditQueryStore implements AuditQueryStore {
     };
     // starts_with, not LIKE: type names contain '_' which LIKE treats as a wildcard.
     if (f.type !== undefined) add((n) => `starts_with(type, ${n})`, f.type);
+    // Spec 045 design 2.6: (any prefix or an exact type) and no excluded prefix; all parameters, never LIKE.
+    if (f.category !== undefined) {
+      params.push(f.category.prefixes, f.category.exact);
+      where.push(`(exists (select 1 from unnest($${params.length - 1}::text[]) p where starts_with(type, p)) or type = any($${params.length}::text[]))`);
+      add((n) => `not exists (select 1 from unnest(${n}::text[]) x where starts_with(type, x))`, f.category.exclude);
+    }
     if (f.actor !== undefined) add((n) => `actor = ${n}`, f.actor);
     // Spec 018 (2.10 deferral): both arms match an index (audit_events_target / audit_events_session) → BitmapOr.
     if (f.sessionId !== undefined) add((n) => `(target = ${n} or audit_payload_session(payload) = ${n})`, f.sessionId);

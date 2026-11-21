@@ -382,69 +382,72 @@
 <!-- public.data_plugin_runtime -->
 <g id="node7" class="node">
 <title>public.data_plugin_runtime</title>
-<polygon fill="#efefef" stroke="none" points="2351.92,-1797.4 2351.92,-1833 2689.87,-1833 2689.87,-1797.4 2351.92,-1797.4"/>
-<polygon fill="none" stroke="black" points="2351.92,-1797.4 2351.92,-1833 2689.87,-1833 2689.87,-1797.4 2351.92,-1797.4"/>
-<text text-anchor="start" x="2358.92" y="-1810.8" font-family="Arial Bold" font-size="18.00">public.data_plugin_runtime</text>
-<text text-anchor="start" x="2558.38" y="-1810.8" font-family="Arial" font-size="14.00">    </text>
-<text text-anchor="start" x="2589.5" y="-1810.8" font-family="Arial" font-size="14.00" fill="#666666">[BASE TABLE]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1766.6 2351.92,-1797.4 2689.87,-1797.4 2689.87,-1766.6 2351.92,-1766.6"/>
-<text text-anchor="start" x="2358.92" y="-1778.8" font-family="Arial" font-size="14.00">tenant_id </text>
-<text text-anchor="start" x="2420.42" y="-1778.8" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1735.8 2351.92,-1766.6 2689.87,-1766.6 2689.87,-1735.8 2351.92,-1735.8"/>
-<text text-anchor="start" x="2358.92" y="-1748" font-family="Arial" font-size="14.00">sandbox_key </text>
-<text text-anchor="start" x="2445.32" y="-1748" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1705 2351.92,-1735.8 2689.87,-1735.8 2689.87,-1705 2351.92,-1705"/>
-<text text-anchor="start" x="2358.92" y="-1717.2" font-family="Arial" font-size="14.00">install_id </text>
-<text text-anchor="start" x="2417.29" y="-1717.2" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1674.2 2351.92,-1705 2689.87,-1705 2689.87,-1674.2 2351.92,-1674.2"/>
-<text text-anchor="start" x="2358.92" y="-1686.4" font-family="Arial" font-size="14.00">archive_sha256 </text>
-<text text-anchor="start" x="2461.66" y="-1686.4" font-family="Arial" font-size="14.00" fill="#666666">[bytea]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1643.4 2351.92,-1674.2 2689.87,-1674.2 2689.87,-1643.4 2351.92,-1643.4"/>
-<text text-anchor="start" x="2358.92" y="-1655.6" font-family="Arial" font-size="14.00">server </text>
-<text text-anchor="start" x="2401.71" y="-1655.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1612.6 2351.92,-1643.4 2689.87,-1643.4 2689.87,-1612.6 2351.92,-1612.6"/>
-<text text-anchor="start" x="2358.92" y="-1624.8" font-family="Arial" font-size="14.00">runner_id </text>
-<text text-anchor="start" x="2421.96" y="-1624.8" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1581.8 2351.92,-1612.6 2689.87,-1612.6 2689.87,-1581.8 2351.92,-1581.8"/>
-<text text-anchor="start" x="2358.92" y="-1594" font-family="Arial" font-size="14.00">state </text>
-<text text-anchor="start" x="2393.16" y="-1594" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1551 2351.92,-1581.8 2689.87,-1581.8 2689.87,-1551 2351.92,-1551"/>
-<text text-anchor="start" x="2358.92" y="-1563.2" font-family="Arial" font-size="14.00">failures </text>
-<text text-anchor="start" x="2407.94" y="-1563.2" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1520.2 2351.92,-1551 2689.87,-1551 2689.87,-1520.2 2351.92,-1520.2"/>
-<text text-anchor="start" x="2358.92" y="-1532.4" font-family="Arial" font-size="14.00">failure_times </text>
-<text text-anchor="start" x="2442.18" y="-1532.4" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone[]]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1489.4 2351.92,-1520.2 2689.87,-1520.2 2689.87,-1489.4 2351.92,-1489.4"/>
-<text text-anchor="start" x="2358.92" y="-1501.6" font-family="Arial" font-size="14.00">next_attempt_at </text>
-<text text-anchor="start" x="2463.21" y="-1501.6" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1458.6 2351.92,-1489.4 2689.87,-1489.4 2689.87,-1458.6 2351.92,-1458.6"/>
-<text text-anchor="start" x="2358.92" y="-1470.8" font-family="Arial" font-size="14.00">last_failure_code </text>
-<text text-anchor="start" x="2468.66" y="-1470.8" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1427.8 2351.92,-1458.6 2689.87,-1458.6 2689.87,-1427.8 2351.92,-1427.8"/>
-<text text-anchor="start" x="2358.92" y="-1440" font-family="Arial" font-size="14.00">disabled_reason </text>
-<text text-anchor="start" x="2465.56" y="-1440" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1397 2351.92,-1427.8 2689.87,-1427.8 2689.87,-1397 2351.92,-1397"/>
-<text text-anchor="start" x="2358.92" y="-1409.2" font-family="Arial" font-size="14.00">credential_leaks </text>
-<text text-anchor="start" x="2463.98" y="-1409.2" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1366.2 2351.92,-1397 2689.87,-1397 2689.87,-1366.2 2351.92,-1366.2"/>
-<text text-anchor="start" x="2358.92" y="-1378.4" font-family="Arial" font-size="14.00">leaked_refs </text>
-<text text-anchor="start" x="2435.19" y="-1378.4" font-family="Arial" font-size="14.00" fill="#666666">[text[]]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1335.4 2351.92,-1366.2 2689.87,-1366.2 2689.87,-1335.4 2351.92,-1335.4"/>
-<text text-anchor="start" x="2358.92" y="-1347.6" font-family="Arial" font-size="14.00">spec_sha256 </text>
-<text text-anchor="start" x="2446.1" y="-1347.6" font-family="Arial" font-size="14.00" fill="#666666">[bytea]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1304.6 2351.92,-1335.4 2689.87,-1335.4 2689.87,-1304.6 2351.92,-1304.6"/>
-<text text-anchor="start" x="2358.92" y="-1316.8" font-family="Arial" font-size="14.00">retire_after </text>
-<text text-anchor="start" x="2430.51" y="-1316.8" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
-<polygon fill="none" stroke="black" points="2351.92,-1273.8 2351.92,-1304.6 2689.87,-1304.6 2689.87,-1273.8 2351.92,-1273.8"/>
-<text text-anchor="start" x="2358.92" y="-1286" font-family="Arial" font-size="14.00">updated_at </text>
-<text text-anchor="start" x="2432.88" y="-1286" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<polygon fill="#efefef" stroke="none" points="2351.92,-1812.8 2351.92,-1848.4 2689.87,-1848.4 2689.87,-1812.8 2351.92,-1812.8"/>
+<polygon fill="none" stroke="black" points="2351.92,-1812.8 2351.92,-1848.4 2689.87,-1848.4 2689.87,-1812.8 2351.92,-1812.8"/>
+<text text-anchor="start" x="2358.92" y="-1826.2" font-family="Arial Bold" font-size="18.00">public.data_plugin_runtime</text>
+<text text-anchor="start" x="2558.38" y="-1826.2" font-family="Arial" font-size="14.00">    </text>
+<text text-anchor="start" x="2589.5" y="-1826.2" font-family="Arial" font-size="14.00" fill="#666666">[BASE TABLE]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1782 2351.92,-1812.8 2689.87,-1812.8 2689.87,-1782 2351.92,-1782"/>
+<text text-anchor="start" x="2358.92" y="-1794.2" font-family="Arial" font-size="14.00">tenant_id </text>
+<text text-anchor="start" x="2420.42" y="-1794.2" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1751.2 2351.92,-1782 2689.87,-1782 2689.87,-1751.2 2351.92,-1751.2"/>
+<text text-anchor="start" x="2358.92" y="-1763.4" font-family="Arial" font-size="14.00">sandbox_key </text>
+<text text-anchor="start" x="2445.32" y="-1763.4" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1720.4 2351.92,-1751.2 2689.87,-1751.2 2689.87,-1720.4 2351.92,-1720.4"/>
+<text text-anchor="start" x="2358.92" y="-1732.6" font-family="Arial" font-size="14.00">install_id </text>
+<text text-anchor="start" x="2417.29" y="-1732.6" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1689.6 2351.92,-1720.4 2689.87,-1720.4 2689.87,-1689.6 2351.92,-1689.6"/>
+<text text-anchor="start" x="2358.92" y="-1701.8" font-family="Arial" font-size="14.00">archive_sha256 </text>
+<text text-anchor="start" x="2461.66" y="-1701.8" font-family="Arial" font-size="14.00" fill="#666666">[bytea]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1658.8 2351.92,-1689.6 2689.87,-1689.6 2689.87,-1658.8 2351.92,-1658.8"/>
+<text text-anchor="start" x="2358.92" y="-1671" font-family="Arial" font-size="14.00">server </text>
+<text text-anchor="start" x="2401.71" y="-1671" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1628 2351.92,-1658.8 2689.87,-1658.8 2689.87,-1628 2351.92,-1628"/>
+<text text-anchor="start" x="2358.92" y="-1640.2" font-family="Arial" font-size="14.00">runner_id </text>
+<text text-anchor="start" x="2421.96" y="-1640.2" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1597.2 2351.92,-1628 2689.87,-1628 2689.87,-1597.2 2351.92,-1597.2"/>
+<text text-anchor="start" x="2358.92" y="-1609.4" font-family="Arial" font-size="14.00">state </text>
+<text text-anchor="start" x="2393.16" y="-1609.4" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1566.4 2351.92,-1597.2 2689.87,-1597.2 2689.87,-1566.4 2351.92,-1566.4"/>
+<text text-anchor="start" x="2358.92" y="-1578.6" font-family="Arial" font-size="14.00">failures </text>
+<text text-anchor="start" x="2407.94" y="-1578.6" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1535.6 2351.92,-1566.4 2689.87,-1566.4 2689.87,-1535.6 2351.92,-1535.6"/>
+<text text-anchor="start" x="2358.92" y="-1547.8" font-family="Arial" font-size="14.00">failure_times </text>
+<text text-anchor="start" x="2442.18" y="-1547.8" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone[]]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1504.8 2351.92,-1535.6 2689.87,-1535.6 2689.87,-1504.8 2351.92,-1504.8"/>
+<text text-anchor="start" x="2358.92" y="-1517" font-family="Arial" font-size="14.00">next_attempt_at </text>
+<text text-anchor="start" x="2463.21" y="-1517" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1474 2351.92,-1504.8 2689.87,-1504.8 2689.87,-1474 2351.92,-1474"/>
+<text text-anchor="start" x="2358.92" y="-1486.2" font-family="Arial" font-size="14.00">last_failure_code </text>
+<text text-anchor="start" x="2468.66" y="-1486.2" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1443.2 2351.92,-1474 2689.87,-1474 2689.87,-1443.2 2351.92,-1443.2"/>
+<text text-anchor="start" x="2358.92" y="-1455.4" font-family="Arial" font-size="14.00">disabled_reason </text>
+<text text-anchor="start" x="2465.56" y="-1455.4" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1412.4 2351.92,-1443.2 2689.87,-1443.2 2689.87,-1412.4 2351.92,-1412.4"/>
+<text text-anchor="start" x="2358.92" y="-1424.6" font-family="Arial" font-size="14.00">credential_leaks </text>
+<text text-anchor="start" x="2463.98" y="-1424.6" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1381.6 2351.92,-1412.4 2689.87,-1412.4 2689.87,-1381.6 2351.92,-1381.6"/>
+<text text-anchor="start" x="2358.92" y="-1393.8" font-family="Arial" font-size="14.00">leaked_refs </text>
+<text text-anchor="start" x="2435.19" y="-1393.8" font-family="Arial" font-size="14.00" fill="#666666">[text[]]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1350.8 2351.92,-1381.6 2689.87,-1381.6 2689.87,-1350.8 2351.92,-1350.8"/>
+<text text-anchor="start" x="2358.92" y="-1363" font-family="Arial" font-size="14.00">spec_sha256 </text>
+<text text-anchor="start" x="2446.1" y="-1363" font-family="Arial" font-size="14.00" fill="#666666">[bytea]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1320 2351.92,-1350.8 2689.87,-1350.8 2689.87,-1320 2351.92,-1320"/>
+<text text-anchor="start" x="2358.92" y="-1332.2" font-family="Arial" font-size="14.00">retire_after </text>
+<text text-anchor="start" x="2430.51" y="-1332.2" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1289.2 2351.92,-1320 2689.87,-1320 2689.87,-1289.2 2351.92,-1289.2"/>
+<text text-anchor="start" x="2358.92" y="-1301.4" font-family="Arial" font-size="14.00">leak_reported_at </text>
+<text text-anchor="start" x="2467.89" y="-1301.4" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<polygon fill="none" stroke="black" points="2351.92,-1258.4 2351.92,-1289.2 2689.87,-1289.2 2689.87,-1258.4 2351.92,-1258.4"/>
+<text text-anchor="start" x="2358.92" y="-1270.6" font-family="Arial" font-size="14.00">updated_at </text>
+<text text-anchor="start" x="2432.88" y="-1270.6" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
 </g>
 <!-- public.data_plugin_runtime&#45;&gt;public.plugin_installs -->
 <g id="edge6" class="edge">
 <title>public.data_plugin_runtime:tenant_id&#45;&gt;public.plugin_installs:tenant_id</title>
-<path fill="none" stroke="black" d="M2340.85,-1780.88C2233.29,-1755.56 2381.43,-1307.14 2299.9,-1215.2 2183.67,-1084.14 1704.06,-1051.2 1528.89,-1051.2"/>
-<polygon fill="black" stroke="black" points="2340.65,-1780.86 2350.09,-1786.44 2345.95,-1781.45 2350.26,-1781.93 2350.26,-1781.93 2350.26,-1781.93 2345.95,-1781.45 2351.09,-1777.49 2340.65,-1780.86"/>
-<text text-anchor="start" x="1872.08" y="-1792" font-family="Arial" font-size="10.00">FOREIGN KEY (tenant_id, install_id) REFERENCES plugin_installs(tenant_id, id) ON DELETE CASCADE</text>
+<path fill="none" stroke="black" d="M2341.63,-1793.1C2291.71,-1742.47 2340.66,-1261.27 2299.9,-1215.2 2183.83,-1084.01 1704.06,-1051.2 1528.89,-1051.2"/>
+<polygon fill="black" stroke="black" points="2341.55,-1793.06 2348.73,-1801.34 2346.39,-1795.3 2350.32,-1797.12 2350.32,-1797.12 2350.32,-1797.12 2346.39,-1795.3 2352.51,-1793.18 2341.55,-1793.06"/>
+<text text-anchor="start" x="1872.08" y="-1807.4" font-family="Arial" font-size="10.00">FOREIGN KEY (tenant_id, install_id) REFERENCES plugin_installs(tenant_id, id) ON DELETE CASCADE</text>
 </g>
 </g>
 </svg>

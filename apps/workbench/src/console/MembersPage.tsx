@@ -3,6 +3,7 @@ import { Button, Checkbox, Form, Input, Modal, Space, Switch, Table, Tag, Toolti
 import { useState } from 'react';
 import { admin, initialPassword, type Member } from '../api/admin.ts';
 import { ROLE_TEXT, STATUS_TEXT, attempt } from './shared.tsx';
+import { MemberSpacesDrawer } from './members/MemberSpaces.tsx';
 
 const TENANT_ROLES = ['tenant_admin', 'auditor'];
 
@@ -17,6 +18,7 @@ export function MembersPage({ selfId }: { selfId: string }) {
   const members = useQuery({ queryKey: ['admin', 'members'], queryFn: admin.members });
   const [creating, setCreating] = useState(false);
   const [shownPassword, setShownPassword] = useState<{ login: string; password: string }>();
+  const [spacesOf, setSpacesOf] = useState<Member>();
   const refresh = () => void qc.invalidateQueries({ queryKey: ['admin', 'members'] });
 
   const create = async (v: NewMember) => {
@@ -100,13 +102,19 @@ export function MembersPage({ selfId }: { selfId: string }) {
           {
             title: '操作',
             render: (_: unknown, m) => (
-              <Button size="small" type="link" onClick={() => void attempt(() => admin.setMemberStatus(m.id, m.status === 'active' ? 'disabled' : 'active')).then(refresh)}>
-                {m.status === 'active' ? '停用' : '启用'}
-              </Button>
+              <>
+                <Button size="small" type="link" onClick={() => void attempt(() => admin.setMemberStatus(m.id, m.status === 'active' ? 'disabled' : 'active')).then(refresh)}>
+                  {m.status === 'active' ? '停用' : '启用'}
+                </Button>
+                <Button size="small" type="link" onClick={() => setSpacesOf(m)} data-testid={`member-spaces-${m.login}`}>
+                  空间与角色
+                </Button>
+              </>
             ),
           },
         ]}
       />
+      <MemberSpacesDrawer member={spacesOf} onClose={() => setSpacesOf(undefined)} />
       <Modal open={creating} title="添加成员" footer={null} onCancel={() => setCreating(false)} destroyOnHidden>
         <Form layout="vertical" onFinish={(v) => void create(v as NewMember)}>
           <Form.Item label="登录名" name="login" rules={[{ required: true, message: '请输入登录名' }]}>

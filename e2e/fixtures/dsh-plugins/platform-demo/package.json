@@ -1,0 +1,10 @@
+{
+  "name": "@guling-fixture/platform-demo",
+  "version": "1.0.0",
+  "description": "Synthetic platform fixture (spec 045): a skill-only, non-executable bundle for platform import and review; the demo e2e repacks it with a per-run version.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json" },
+  "files": ["cordis.patch.yml", "skills"],
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

@@ -52,6 +52,8 @@ export interface ServerDeps {
   authoring?: import('./authoring-api.ts').AuthoringApi;
   /** Spec 044: data plugins (allowlist, sources, bindings, confirmation, roles, orchestration, evidence). */
   dataPlugins?: import('@guling/core').dataPlugins.DataPluginService;
+  /** Spec 045: the console's tenant-wide install list (absent → 503 `market-unavailable`). */
+  installsAdmin?: import('@guling/core').InstallsAdmin;
   approvals: ApprovalService;
   /** Spec 040 AC10: overdue kernel permission rows are expired at startup and every minute (security re-review N2). */
   kernelPermissions?: { sweepOverdue(limit?: number): Promise<number> };
@@ -77,7 +79,7 @@ export interface ServerDeps {
     data?: { reconcile(): Promise<void>; pending(): boolean; refresh(): Promise<void>; unmatched(): Promise<number>; refreshMinutes: number; enabled: boolean };
     /** Spec 039: the personal side (absent without personal hosts). */
     personal?: {
-      store: Pick<PgPersonalStore, 'list' | 'settings' | 'setSettings'>;
+      store: Pick<PgPersonalStore, 'list' | 'settings' | 'setSettings' | 'runningCount'>;
       defaults: { tenantMax: number };
       /** Server start: every tenant's turn markers belong to processes that no longer exist (design 9). */
       clearTurnMarkers(): Promise<number>;

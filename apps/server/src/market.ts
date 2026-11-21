@@ -1,7 +1,7 @@
 // Spec 041: binds the market operations (internal.yaml tag `market`) to the market service. Transport only: parameter
 // shaping and status codes. The actor is always the session principal (R122).
 import type { Readable } from 'node:stream';
-import { DomainError, type InstallService, type MarketService, type MarketSource } from '@guling/core';
+import { DomainError, reviewerRef, type InstallService, type MarketService, type MarketSource } from '@guling/core';
 import type { MarketApi, MarketCall } from './market-api.ts';
 
 const s = (v: unknown) => (typeof v === 'string' ? v : undefined);
@@ -47,13 +47,14 @@ export function marketApi(market: MarketService, installs?: MarketApi, states?: 
     submitTenantMarketVersion: async (c) =>
       market.withUploadSlot(c.principal, 'tenant', async () => {
         const bytes = await readArchiveBody(c.body, market.archiveMaxBytes);
-        const r = await market.submitTenantVersion(c.principal, c.params.entryId!, s(c.query.reviewerId)!, bytes);
+        const r = await market.submitTenantVersion(c.principal, c.params.entryId!, reviewerRef(s(c.query.reviewerId) ?? ''), bytes);
         return { status: r.status, body: r.meta };
       }),
     listTenantMarketVersions: (c) => market.listTenantVersions(c.principal, s(c.query.state)),
     getTenantMarketVersion: (c) => market.getTenantVersion(c.principal, c.params.versionId!),
     getTenantMarketVersionFile: (c) => market.getTenantVersionFile(c.principal, c.params.versionId!, fileQuery(c)),
-    assignTenantMarketReviewer: async (c) => (await market.assignTenantReviewer(c.principal, c.params.versionId!, body<{ reviewerId: string }>(c).reviewerId), { status: 204 }),
+    // Spec 045 decision 7: `ReviewerRef` — a member id, or `platform-fallback` (the database's null branch).
+    assignTenantMarketReviewer: async (c) => (await market.assignTenantReviewer(c.principal, c.params.versionId!, reviewerRef(body<{ reviewerId: string }>(c).reviewerId)), { status: 204 }),
     decideTenantMarketVersion: async (c) => (await market.decideTenantVersion(c.principal, c.params.versionId!, body(c)), { status: 204 }),
     recheckTenantMarketVersion: async (c) => (await market.recheckTenantVersion(c.principal, c.params.versionId!), { status: 204 }),
     withdrawTenantMarketVersion: async (c) => (await market.withdrawTenantVersion(c.principal, c.params.versionId!, body(c)), { status: 204 }),
@@ -77,6 +78,12 @@ export function marketApi(market: MarketService, installs?: MarketApi, states?: 
     recheckPlatformMarketVersion: async (c) => (await market.recheckPlatformVersion(c.principal, c.params.versionId!), { status: 204 }),
     withdrawPlatformMarketVersion: async (c) => (await market.withdrawPlatformVersion(c.principal, c.params.versionId!, body(c)), { status: 204 }),
     listPackageRequests: (c) => market.listPackageRequests(c.principal),
+    // Spec 045 design 2.4: established decisions (the document's schema serialises only its fields).
+    listPackageDecisions: async (c) => (await market.listPackageDecisions(c.principal)).map((d) => ({
+      id: d.id, kind: d.kind, name: d.name, version: d.version, integrity: d.integrity, detail: d.detail, reason: d.reason, compensatingControl: d.compensatingControl, severity: d.severity,
+      expiresAt: d.expiresAt?.toISOString() ?? null, decidedBy: d.decidedBy, decidedAt: d.decidedAt.toISOString(), secondApprover: d.secondApprover, secondApprovedAt: d.secondApprovedAt?.toISOString() ?? null,
+      revokedAt: d.revokedAt?.toISOString() ?? null, status: d.status,
+    })),
     createPackageDecision: async (c) => {
       const b = body<{ kind: 'build-approval'; name: string; version: string; integrity: string; detail: Record<string, unknown>; reason: string; compensatingControl?: string; expiresAt?: string }>(c);
       return { status: 201, body: await market.createPackageDecision(c.principal, { ...b, ...(b.expiresAt === undefined ? {} : { expiresAt: new Date(b.expiresAt) }) } as never) };

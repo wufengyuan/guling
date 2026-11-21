@@ -34,9 +34,10 @@ export function consoleHandlers(deps: ServerDeps): Record<string, Handler> {
       return deps.runtime.kernels();
     },
     searchAudit: async (req) => {
-      const q = req.query as { type?: string; actor?: string; sessionId?: string; from?: string; to?: string; before?: number; limit?: number };
+      const q = req.query as { type?: string; category?: string; actor?: string; sessionId?: string; from?: string; to?: string; before?: number; limit?: number };
       return c.searchAudit(requireCtx(req).principal, {
         ...(q.type ? { type: q.type } : {}),
+        ...(q.category !== undefined ? { category: q.category } : {}),
         ...(q.actor ? { actor: q.actor } : {}),
         ...(q.sessionId ? { sessionId: q.sessionId } : {}),
         ...(q.from ? { from: new Date(q.from) } : {}),

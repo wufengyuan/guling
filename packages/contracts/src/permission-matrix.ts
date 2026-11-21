@@ -1,0 +1,105 @@
+// Spec 045 design 2.7 (AC2, security L9): the hand-written permission expectation table shown on the console's
+// "权限说明" page and asserted cell by cell against the server with exact status codes
+// (apps/server/test/permission-matrix.isolation.test.ts). It is a description, not a source of authorisation: when it
+// disagrees with the server, the server's authorisation decides and the table is corrected. Not generated.
+
+export type MatrixRole = 'platform_admin' | 'tenant_admin' | 'space_owner' | 'member' | 'auditor';
+export const MATRIX_ROLES: readonly MatrixRole[] = ['platform_admin', 'tenant_admin', 'space_owner', 'member', 'auditor'];
+export const MATRIX_ROLE_LABELS: Readonly<Record<MatrixRole, string>> = {
+  platform_admin: '平台管理员',
+  tenant_admin: '租户管理员',
+  space_owner: '空间负责人',
+  member: '成员',
+  auditor: '审计员',
+};
+
+/** `allow`: the exact success status; `deny`: the exact refusal; `own`: allowed only for the caller's own space. */
+export type MatrixCell = { allow: number } | { deny: 403 | 404 } | { own: { allow: number; deny: 403 | 404 } };
+
+export interface PermissionRow {
+  id: string;
+  /** 能力（中文）. */
+  capability: string;
+  area: '插件' | '市场' | '数据插件' | '实例' | '审计' | '平台';
+  /** A representative operation (the isolation test builds a synthetic request for it). */
+  operation: { method: 'GET'; path: string; operationId: string };
+  cells: Readonly<Record<MatrixRole, MatrixCell>>;
+  /**
+   * Security review L4: the platform admin's `allow` holds in the admin's own (home) tenant only — these are tenant
+   * interfaces, a platform admin has no cross-tenant reach through them. Follow-up (progress log 2026-11-21): drop
+   * `p.platformAdmin` from `instance.*`, `space.kernel` and `instructions.tenant.write`.
+   */
+  platformAdminHomeTenantOnly?: true;
+}
+
+const deny403 = { deny: 403 } as const;
+const ok200 = { allow: 200 } as const;
+/** Platform admins in the table are platform admins without tenant roles (an operator account). */
+const only = (role: MatrixRole): Record<MatrixRole, MatrixCell> => ({ platform_admin: deny403, tenant_admin: deny403, space_owner: deny403, member: deny403, auditor: deny403, [role]: ok200 });
+
+export const PERMISSION_MATRIX: readonly PermissionRow[] = [
+  {
+    id: 'installs-list', capability: '查看租户安装列表（已安装插件）', area: '插件',
+    operation: { method: 'GET', path: '/api/admin/market/installs', operationId: 'listTenantInstalls' },
+    cells: { ...only('tenant_admin'), space_owner: ok200 },
+  },
+  {
+    id: 'tenant-review-queue', capability: '审核租户市场版本（市场审核队列）', area: '市场',
+    operation: { method: 'GET', path: '/api/admin/market/versions', operationId: 'listTenantMarketVersions' },
+    cells: only('tenant_admin'),
+  },
+  {
+    id: 'platform-openings', capability: '开放平台市场条目', area: '市场',
+    operation: { method: 'GET', path: '/api/admin/market/platform-entries', operationId: 'listPlatformEntriesForTenant' },
+    cells: only('tenant_admin'),
+  },
+  {
+    id: 'platform-review-queue', capability: '审核平台市场版本', area: '平台',
+    operation: { method: 'GET', path: '/api/platform/market/versions', operationId: 'listPlatformMarketVersions' },
+    cells: only('platform_admin'),
+  },
+  {
+    id: 'package-decisions', capability: '包决定（构建批准、豁免、漏洞接受）', area: '平台',
+    operation: { method: 'GET', path: '/api/platform/market/package-decisions', operationId: 'listPackageDecisions' },
+    cells: only('platform_admin'),
+  },
+  {
+    id: 'allowlist', capability: '维护数据源允许清单', area: '平台',
+    operation: { method: 'GET', path: '/api/platform/data-allowlists?tenantId={tenantId}', operationId: 'listDataAllowlist' },
+    cells: only('platform_admin'),
+  },
+  {
+    id: 'tenants', capability: '开通与查看租户', area: '平台',
+    operation: { method: 'GET', path: '/api/admin/tenants', operationId: 'listTenants' },
+    cells: only('platform_admin'),
+  },
+  {
+    id: 'data-plugins', capability: '管理数据插件（确认、绑定、上限）', area: '数据插件',
+    operation: { method: 'GET', path: '/api/admin/data-plugins', operationId: 'listDataPlugins' },
+    cells: only('tenant_admin'),
+  },
+  {
+    id: 'space-data-plugins', capability: '收窄本空间的数据插件角色', area: '数据插件',
+    operation: { method: 'GET', path: '/api/admin/spaces/{spaceId}/data-plugins', operationId: 'listSpaceDataPlugins' },
+    cells: { ...only('tenant_admin'), space_owner: { own: { allow: 200, deny: 403 } } },
+  },
+  {
+    id: 'instances', capability: '查看与停止个人实例', area: '实例',
+    operation: { method: 'GET', path: '/api/admin/instances', operationId: 'listInstances' },
+    // The runtime administration actions also allow platform admins (spec 007 / 039 authorisation).
+    cells: { ...only('tenant_admin'), platform_admin: ok200 },
+    platformAdminHomeTenantOnly: true,
+  },
+  {
+    id: 'personal-settings', capability: '个人实例名额与设置', area: '实例',
+    operation: { method: 'GET', path: '/api/admin/tenant/personal-instances', operationId: 'getTenantPersonalSettings' },
+    cells: { ...only('tenant_admin'), platform_admin: ok200 },
+    platformAdminHomeTenantOnly: true,
+  },
+  {
+    id: 'audit', capability: '检索审计（按类别筛选）', area: '审计',
+    operation: { method: 'GET', path: '/api/admin/audit?category=market', operationId: 'searchAudit' },
+    cells: { ...only('auditor'), platform_admin: ok200 },
+    platformAdminHomeTenantOnly: true,
+  },
+];

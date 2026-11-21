@@ -81,8 +81,7 @@ import {
   DataPluginService,
   type DataInstall,
   type DataRunnerControl,
-  dataPlugins,
-} from '@guling/core';
+  dataPlugins, InstallsAdmin } from '@guling/core';
 import { CheckpointKeyring, Ed25519TokenSigner, mintModelTokenV3, sealPackage, type RetiredKeys } from '@guling/crypto';
 import {
   Database,
@@ -129,6 +128,7 @@ import {
   PgIntakeRepository,
   PgRevocationRepository,
   PgInstallRepository,
+  PgAdminInstallsRepository,
   PgRowDisableRepository,
   PgMarketAdmission,
   PgSessionDataMounts,
@@ -1005,7 +1005,7 @@ export function composeServices(
       const v = catalog.find((c) => c.versionId === r.versionId && c.source === r.source);
       const decl = v?.dataDeclaration as dataPlugins.DataDeclaration | undefined;
       if (v === undefined || v.kind !== 'data' || decl === undefined || decl === null || !Array.isArray(decl.servers)) continue;
-      out.push({ installId: r.id, scope: r.scope, spaceId: r.spaceId, source: r.source, entryId: r.entryId, versionId: r.versionId, archiveSha256: r.sha256, packageName: r.packageName, title: v.title, declaration: decl, versionState: v.state, installSuspended: v.installSuspended });
+      out.push({ installId: r.id, scope: r.scope, spaceId: r.spaceId, source: r.source, entryId: r.entryId, versionId: r.versionId, archiveSha256: r.sha256, packageName: r.packageName, title: v.title, declaration: decl, versionState: v.state, installSuspended: v.installSuspended, version: v.version });
     }
     return out;
   };
@@ -1029,6 +1029,11 @@ export function composeServices(
       return r.rows[0]?.exists === true ? [...new Set(['member', ...(r.rows[0]!.roles ?? [])])] : undefined;
     },
     sessionOwner: async (tenantId, sessionId) => (await sessionStore.get(tenantId, sessionId).catch(() => undefined))?.memberId,
+    // Spec 045: the console's space views (all spaces, disabled included; space disables by root package name).
+    spaceDirectory: async (tenantId, limit, disablesLimit) => db.withTenant(tenantId, async (t) => ({
+      spaces: (await t.query<{ id: string; name: string; status: 'active' | 'disabled' }>('select id, name, status from spaces order by name, id limit $1', [limit])).rows,
+      disables: (await t.query<{ id: string; space_id: string; package_name: string }>("select id, space_id, package_name from plugin_installs where kind = 'disable' and scope = 'space' order by id limit $1", [disablesLimit])).rows.map((r) => ({ id: r.id, spaceId: r.space_id, packageName: r.package_name })),
+    })),
     toolCall: async (tenantId, sessionId, toolCallId) => {
       let seq = 0;
       let found: { name: string; startedAt: Date; updatedAt: Date } | undefined;
@@ -1114,6 +1119,7 @@ export function composeServices(
       authoring: { service: authoring, market },
       approvals,
       dataPlugins: dataPluginService,
+      installsAdmin: new InstallsAdmin({ repo: new PgAdminInstallsRepository(db), market: marketRepo, tx }),
       kernelPermissions,
       credentials,
       instructions: new InstructionService(instructionStore, { audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),

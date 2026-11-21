@@ -10,11 +10,31 @@ import { vulndbRecord } from '../../tools/stack/src/market-checks.ts';
 import { bootstrap } from '../../apps/server/src/bootstrap.ts';
 import { Database } from '@guling/db';
 import { localDbConfig } from '@guling/db/local';
+import { afterAll } from 'vitest';
+import { clearRun, closeRunFile, openRun, remember, sweepStale } from '../run-record.ts';
 
 const env = ensureEnv(ENV_PATH);
 export const base = `http://127.0.0.1:${env.EDGE_PORT ?? '18080'}`;
 export const demoTenant = env.DEMO_TENANT_CODE ?? 'demo-hospital';
 export const owner = new Database(localDbConfig());
+
+// Spec 045 AC16 / T012: every platform admin these suites grant is recorded first, interrupted runs are swept at the
+// start, and each test file clears its own grants at the end (a failing cleanup fails the file).
+// A connection of its own: the test files close `owner` in their own afterAll, which may run first.
+const run = openRun('market', false);
+const cleanupDb = new Database(localDbConfig());
+await sweepStale(cleanupDb, run);
+afterAll(async () => {
+  try {
+    await clearRun(cleanupDb, run);
+    const left = (await cleanupDb.withOwner((tx) => tx.query<{ n: number }>(
+      'select count(*)::int as n from members where platform_admin and (id = any($1::uuid[]) or tenant_id in (select id from tenants where code = any($2::text[])))', [run.memberIds, run.tenantCodes]))).rows[0]!.n;
+    if (left !== 0) throw new Error(`市场测试运行仍有 ${left} 个平台管理员未清除`);
+    closeRunFile(run);
+  } finally {
+    await cleanupDb.close();
+  }
+});
 
 export async function login(l: string, password: string, tenantCode = demoTenant): Promise<string> {
   const r = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json', origin: base, 'sec-fetch-site': 'same-origin' }, body: JSON.stringify({ tenantCode, login: l, password }) });
@@ -41,7 +61,10 @@ export async function member(adminCookie: string, o: { tenantRoles?: string[]; p
   const password = `market-${randomUUID()}`;
   const m = await api(adminCookie, 'POST', '/api/admin/members', { login: l, displayName: '市场成员（合成）', password, ...(o.tenantRoles ? { tenantRoles: o.tenantRoles } : {}) });
   if (m.status !== 201) throw new Error(`member ${m.status}`);
-  if (o.platformAdmin) await owner.withOwner((tx) => tx.query('update members set platform_admin = true where id = $1', [m.json.id]));
+  if (o.platformAdmin) {
+    remember(run, { memberId: m.json.id as string });
+    await owner.withOwner((tx) => tx.query('update members set platform_admin = true where id = $1', [m.json.id]));
+  }
   return { id: m.json.id as string, cookie: await login(l, password, o.tenantCode), login: l };
 }
 
@@ -49,6 +72,7 @@ export async function member(adminCookie: string, o: { tenantRoles?: string[]; p
 export async function secondTenant(): Promise<{ tenantCode: string; tenantId: string; admin: string; adminId: string }> {
   const tenantCode = `mk-${randomUUID().slice(0, 8)}`;
   const password = `market-root-${randomUUID()}`;
+  remember(run, { tenantCode });
   await bootstrap(localDbConfig(), { tenantCode, tenantName: '合成医院（市场）', admin: 'root', password });
   const admin = await login('root', password, tenantCode);
   const me = await api(admin, 'GET', '/api/me');

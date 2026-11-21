@@ -68,7 +68,7 @@ export interface PersonalSessionConfig {
 
 /** Spec 043: the authoring composition sources (AuthoringPluginSet and the database facts of the draft exemption). */
 export interface AuthoringSessionConfig {
-  plugins: { resolve(tenantId: string, memberId: string, spaceId: string, purpose: Purpose, instanceId: string | undefined): Promise<{ set: PluginArchiveRef[] }>; rowDisables(tenantId: string, memberId: string): Promise<{ id: string; packageName: string; rowId: string }[]> };
+  plugins: { resolve(tenantId: string, memberId: string, spaceId: string, purpose: Purpose, instanceId: string | undefined, kernelVersion?: string): Promise<{ set: PluginArchiveRef[] }>; rowDisables(tenantId: string, memberId: string): Promise<{ id: string; packageName: string; rowId: string }[]> };
   facts(tenantId: string, memberId: string): (shas: string[]) => Promise<{ market: ReadonlySet<string>; security: ReadonlySet<string> }>;
   /** The space's default purpose (members do not choose one for an authoring session). */
   defaultPurpose(tenantId: string, spaceId: string): Promise<Purpose>;
@@ -873,7 +873,7 @@ export class SessionService {
     if (adapter === undefined || !adapter.capabilities.authoringComposition) throw new DomainError('unavailable', '当前内核版本不支持创作，请联系管理员', { publicCode: 'authoring-unavailable' });
     const localTools = (await cfg.localTools?.(tenantId, spaceId)) ?? true;
     if (!localTools) throw new DomainError('conflict', '该空间关闭了本地工具，不能创作插件', { publicCode: 'authoring-needs-local-tools' });
-    const plugins = this.pool.compatiblePlugins((await authoring.plugins.resolve(tenantId, memberId, spaceId, purpose, instanceId)).set, kernelVersion);
+    const plugins = this.pool.compatiblePlugins((await authoring.plugins.resolve(tenantId, memberId, spaceId, purpose, instanceId, kernelVersion)).set, kernelVersion);
     assertPluginsSupported(adapter.capabilities, plugins);
     let rows: { rows: string[]; rowArchive: Map<string, string> } = { rows: [], rowArchive: new Map() };
     if (plugins.length > 0 && adapter.profilePreparation !== undefined) {

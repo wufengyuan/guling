@@ -1,0 +1,9 @@
+{
+  "name": "@guling-fixture/console-build-dep",
+  "version": "1.0.0",
+  "description": "Synthetic dependency of console-build (spec 045): a no-op install script, approved by a platform admin in the e2e.",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json", ".": "./index.cjs" },
+  "files": ["index.cjs"],
+  "scripts": { "install": "node -e \"process.exit(0)\"" }
+}

@@ -2,6 +2,29 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-21 · 步骤 9.7 完成：管理控制台与端到端演示（规格 045）；阶段 9 完成
+
+- **审查**：安全（通过但须修：创作实例在有空间 / 租户范围安装的空间中 `reference-missing`——入库改为同时记录 `authoring` 策略参考行、无该策略的内核版本在创作集中排除；低项列表上限、e2e 清理、`ownsSpace`）、文档一致性（修后批准：10 项偏离写入设计修订记录、e2e 覆盖补齐、标签说明如实）全部处理。
+- **验证**（全部镜像重建）：`pnpm check` 2098 项；`stack:smoke` 61 / 1 跳过；`pnpm e2e` 全量 21 通过 / 2 跳过（sso）/ 0 失败（两套全新栈各一次）；全新栈（协调者重跑）`COMPOSE_PROFILES=isolation pnpm test:isolation` 105 文件 870 通过 / 1 跳过 / 0 失败；`runtime-personal:image:check` 42/42；`plugin-runner:image:check` 8/8；`plugin-fixtures:build --check`、`docs:check`、`gen:contracts:check` 通过。`test:contract` 两次全量各有 1 个真实 DSH 用例在高负载下超时 / 安装失败，相关文件单独重跑全部通过（内核适配层本步未改）。
+- **后续**：平台管理员对 `instance.*`、`space.kernel`、`instructions.tenant.write` 的权限收紧（已记录）；已待审 / 已发布版本缺创作参考行须发新版本或重新导入（运维文档）；9.6a、9.7a 见路线图。
+
+## 2026-11-21 · 步骤 9.7 审查修订（规格 045）
+
+- **审查**：安全审查"修后通过"（M1 与 L1–L4、Info 逐项修订）；文档审查"修后批准"（D1–D6）。逐项见规格 045 设计修订记录 2026-11-21 实施记录与 tasks.md"实施状态"。
+- **缺陷修正（安全 M1，规格 043 注记）**：入库另记录 `authoring` 参考行；有空间或租户范围安装的空间与审核试用的创作实例不再以 `reference-missing` 失败；没有创作参考行的归档在创作实例中排除。已有版本的回填步骤见 `docs/07-operations/plugin-market.md`。
+- **后续（不在本步，安全审查 L4）**：从 `authz.ts` 的 `instance.*`、`space.kernel`、`instructions.tenant.write` 去掉 `p.platformAdmin`（平台管理员在这些租户接口上的允许只在其所属租户内成立，权限说明页已标"只限所属租户"）；需要 REQ / 规格修订后实施。
+- **验证（审查修订后，全部镜像重建、两次 `stack:reset`）**：`pnpm check` 2098；`test:contract` 全量各有 1 个真实 DSH 用例超时 / 安装失败（`packages/kernel-dsh`，本轮未改），这些文件单独重跑全部通过；`stack:smoke` 61 / 1 跳过（两次）；`test:isolation` 全量第一次 867 / 1 跳过 / 3 失败、第二次 856 / 1 跳过 / 14 失败——前者为 `authoring-ac` 测试数据缺创作参考行（M1 修正的预期结果），后者为 `market.isolation` 的漏洞库辅助函数对宿主与数据库容器时钟偏差敏感；两处测试修正后受影响文件单独重跑 28/28 与 52/52，**修正后没有再跑完整的 isolation**；`pnpm e2e` 全量两次（每次在一轮全量 isolation 之后）均 21 通过 / 2 跳过（sso）/ 0 失败；`runtime-personal:image:check` 42/42、`plugin-runner:image:check` 8/8；`plugin-fixtures:build --check`、`docs:check` 通过；运行期平台管理员残留 0。T012 强行终止实测：终止后残留 2 个平台管理员，下一次启动清扫后为 0。
+
+## 2026-11-21 · 步骤 9.7 管理控制台与多用户 DSH 端到端演示（规格 045）实施
+
+- **接口**：`internal.yaml` 的唯一写接口改动——`submitTenantMarketVersion` / `assignTenantMarketReviewer` 的审核人为 `ReviewerRef`（成员 id 或不透明的 `platform-fallback`；租户调用者直接传平台管理员 id 400）；行为收紧：兜底审核人标识对他人为 null、四个既有列表超上限 503 `result-too-large`；增补 `searchAudit.category`、`listPackageDecisions`、`MarketVersionMeta.origin`、版本内容的包清单。新只读接口 `admin-console.yaml`（安装列表、数据插件的两个空间视图）。
+- **迁移 0029**：`platform_market_decisions_list` 与只供列表的 `market_decision_effective`；`market_assign_reviewer` 收紧（以 0027 为起点）；三个平台列表读取 501 行，平台版本列表与详情给出来源；`platform_intake_decisions` 不变（以定义杂凑锁定）。
+- **控制台**：分组菜单与平台区、子路由（白名单、uuid、路由不触发写操作）、权限说明（与服务端授权测试共用期望表）、市场审核（审核页、文件查看器、试用、上传以兜底、改派、撤回与安全撤回、晋升）、平台市场开放、已安装插件、数据插件与数据源、空间数据插件、个人实例与名额、审计类别；共享的不可见字符处理。
+- **e2e**：`admin-console.spec.ts`（REQ-CH-009 第 1–7 条）、`multiuser-demo.spec.ts`；运行记录、启动清扫与全局清理（平台管理员撤销、运行租户停用；`e2e/market` 同样）。
+- **偏离**：见规格 045 tasks.md"实施状态"。
+- **验证**（全部镜像重建、`stack:reset` 后）：`pnpm check` 2093；`test:contract` 105 / 3 跳过；`stack:smoke` 61 / 1 跳过；`test:isolation` 全量一次 861 / 1 跳过；`pnpm e2e` 全量 18 通过 / 2 跳过（sso）/ 2 失败 / 1 未运行——`authoring.spec` 与演示第 4 步在本机两个个人宿主上因容量（429 `personal-capacity`）与负载失败，单独重跑均通过（admin-console 7/7、演示 1/1、tabs、authoring 2/2）；`runtime-personal:image:check` 42/42；`plugin-runner:image:check` 8/8（`--no-build`）；`plugin-fixtures:build --check`、`docs:check` 通过。`git config --get push.followTags` 在仓库与全局均为空；tag 注释写在 `.tmp/p045/tag-message.txt`，由协调者在提交后创建 `v0.9.0-multiuser-dsh`（不推送）。
+- **发现（交协调者）**：市场版本的参考行只记录 personal / personal-no-local-tools 策略；空间里有空间或租户范围安装时，该空间的创作实例准备失败（`reference-missing`，规格 043 / 041 的既有行为）。
+
 ## 2026-11-21 · 步骤 9.7 开始：管理控制台（规格 045）
 
 - 规格 045 已批准（a4b23c7）；协调者授权实施代理在 T002 写入设计“需要同步的文档”第 4、5、8 项（REQ-CH-009 / REQ-PLG-004 / REQ-SES-010 注记、ADR-0047 注记、路线图 9.7a 已登记）。完成后打本地标签 `v0.9.0-multiuser-dsh`（不推送）。

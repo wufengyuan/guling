@@ -39,3 +39,8 @@
 - **草稿清理**：对账任务每 10 分钟运行（server 启动时把本进程未持有的进行中草稿标 `pack-interrupted`）；每个创作实例最多保留 `AUTHORING_DRAFTS_PER_INSTANCE`（缺省 10）个草稿，不在试用集中且 `AUTHORING_DRAFT_RETENTION_DAYS`（缺省 30）天未使用的草稿与被拒草稿元数据（7 天）被删除；作者离开空间、成员停用或租户停用时停止其创作实例并删除 `DSH_HOME` 与 HOME、试用集与草稿。告警事件 `authoring.reconciled`。
 - **重置创作实例**：成员在草稿面板中"重置创作实例"（二次确认；每成员每小时 ≤ `AUTHORING_RESETS_PER_HOUR`，缺省 6）；下次启动以 `member-reset` 重建 `DSH_HOME` 与 HOME 并隔离工作区项目配置，试用集保留。server 在重置后、下次启动前重启会丢失该标记（设计修订记录 T009 (3)），成员可再次重置。
 - **打包**：打包沙箱时限 `AUTHORING_PACK_TIMEOUT_MS`（缺省 120 s），根包 ≤ 5 000 个文件、≤ 16 MiB；同时进行的草稿扫描 ≤ `AUTHORING_SCAN_CONCURRENCY`（内存中草稿字节上限 = 并发 × 64 MiB）。
+- **创作参考行回填（规格 045 安全审查 M1，2026-11-21）**：入库自此在同一无网络参考沙箱中另记录 `authoring` 策略的参考行（只在方言有创作计划的内核版本上；0.2.2-rc.2 没有）。修正前入库的版本没有创作参考行，在创作实例中被排除（"创作实例中不可用"，原因 `reference-missing`），从不借用个人参考行。回填步骤：
+  1. 部署含此修正的 server 与入库宿主镜像后，列出受影响版本：以属主连接 `select id, tenant_id, state from market_versions where state in ('needs-decision', 'pending-review', 'published') and not exists (select 1 from jsonb_each(reference_rows) e where e.value ? 'authoring')`（平台版本同理查 `platform_plugin_versions`）。
+  2. `needs-decision` 与以可重试原因码被拒的版本：维护者在控制台"重新检查"（租户：`POST /api/admin/market/versions/{id}/recheck`；平台：`POST /api/platform/market/versions/{id}/recheck`），入库重跑后即带创作参考行。
+  3. `pending-review` 与 `published` 的版本不能重新检查（重新检查只接受上述两种状态，见规格 041 设计的状态图）；需要在创作实例中使用或试用时，由维护者以同一内容提交新版本号（平台版本重新导入）。在此之前它们只在个人实例中可用。
+  4. 本地开发栈可直接 `pnpm stack:reset` 后重新导入夹具。

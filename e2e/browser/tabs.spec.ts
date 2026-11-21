@@ -1,6 +1,10 @@
 // Spec 008 AC5 (spec 006 carry-over): two tabs on one session show the same events, live.
 import { randomBytes } from 'node:crypto';
 import { cjk, expect, login, test } from './fixtures.ts';
+import { releaseSuiteHosts } from './console-helpers.ts';
+
+// Spec 045 (review B): personal hosts are shared by tenants; this suite's instances are stopped when it ends.
+test.afterAll(async () => releaseSuiteHosts());
 
 test('REQ-CH-001 AC5 多标签一致：另一标签不刷新即收到，两边事件一致', async ({ context, page, fx }) => {
   await login(page, fx, fx.doctor);

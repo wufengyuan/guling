@@ -1,13 +1,12 @@
 // Spec 042 AC5 / AC10 (design 2.3): a restricted Markdown renderer for untrusted text (plugin README, SKILL.md). It only
 // produces React elements and text nodes: no `dangerouslySetInnerHTML`, no `a[href]`, no `img`; links show as
 // "text（address）", raw HTML shows as text. The parser is line based and linear in its input (security review L6);
-// bidirectional controls and zero-width characters are removed first.
+// bidirectional controls and zero-width characters are removed first (spec 045: the shared list of `text/invisible.ts`).
 import { Fragment, type ReactNode } from 'react';
+import { stripInvisible } from '../text/invisible.ts';
 
 export const MD_MAX_BYTES = 64 * 1024;
 const MAX_BLOCKS = 2000;
-// oxlint-disable-next-line no-control-regex
-const INVISIBLE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 
 type Block =
   | { kind: 'h'; level: number; text: string }
@@ -19,7 +18,7 @@ type Block =
   | { kind: 'hr' };
 
 export function parseBlocks(input: string): { blocks: Block[]; truncated: boolean } {
-  let text = input.replace(INVISIBLE, '');
+  let text = stripInvisible(input);
   let truncated = false;
   const bytes = new TextEncoder().encode(text);
   if (bytes.length > MD_MAX_BYTES) {

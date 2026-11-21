@@ -57,6 +57,7 @@ export {
   type ChainCheck,
   type Transactor,
 } from './audit.ts';
+export * from './audit/categories.ts';
 export {
   BREAK_GLASS_MAX_MINUTES,
   ConsoleService,
@@ -233,6 +234,7 @@ export * from './market/market-service.ts';
 export * from './market/intake-worker.ts';
 export * from './market/revocation.ts';
 export * from './market/installs.ts';
+export * from './market/installs-admin.ts';
 export * from './workbench/tool-source.ts';
 // Spec 043: authoring (draft decision, workspace paths, service and ports).
 export * from './authoring/paths.ts';

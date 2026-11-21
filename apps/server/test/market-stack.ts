@@ -162,6 +162,11 @@ export interface MarketStack {
   intakeAll(): Promise<void>;
   /** Registers a fresh vulnerability database import (platform admin). */
   vulndb(updatedAt?: Date): Promise<void>;
+  /**
+   * Spec 045: the fallback reviewer is chosen by the database among all platform admins; a test that continues with a
+   * given platform admin's session pins it through the owner connection (setup only) after asserting the assignment.
+   */
+  pinFallbackReviewer(tenantId: string, versionId: string, memberId: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -280,7 +285,9 @@ async function buildMarketStack(label: string, o: { gatewayFormats?: boolean; au
       await new Promise((r) => setTimeout(r, idle > 0 ? 250 : 20));
     }
   };
-  const vulndb = async (updatedAt = clock.now()) => {
+  // The intake refuses a record whose UpdatedAt is after its import time (database clock); the default is a minute in the
+  // past so a host clock slightly ahead of the database container's never makes a fresh record look future-dated.
+  const vulndb = async (updatedAt = new Date(clock.now().getTime() - 60_000)) => {
     const digest = sha256(randomBytes(8));
     intake.vulndbSha256 = digest;
     const r = await req('POST', '/api/platform/market/vulndb-imports', cookies.p1!, { digest, updatedAt: updatedAt.toISOString() });
@@ -288,6 +295,12 @@ async function buildMarketStack(label: string, o: { gatewayFormats?: boolean; au
   };
   return {
     app, deps, owner, intake, cookies, members, tenantId, tenantU, spaceId, clock, formatsDigest, failAudit, req, upload, intakeAll, vulndb, prep, hosts,
+    pinFallbackReviewer: async (t, versionId, memberId) => {
+      const r = await owner.withOwner((tx) => tx.query<{ reviewer_id: string; ok: boolean }>(
+        "select v.reviewer_id, (v.fallback_review and m.platform_admin and m.status = 'active' and m.id <> v.submitted_by) as ok from market_versions v join members m on m.id = v.reviewer_id where v.tenant_id = $1 and v.id = $2", [t, versionId]));
+      if (r.rows[0]?.ok !== true) throw new Error('not a fallback assignment to an active, non-submitter platform admin');
+      await owner.withOwner((tx) => tx.query('update market_versions set reviewer_id = $3 where tenant_id = $1 and id = $2', [t, versionId, memberId]));
+    },
     close: async () => {
       if (paused) await resumeStackServer();
       intake.cleanup();

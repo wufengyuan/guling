@@ -226,15 +226,20 @@ describe('AC4 / AC12 状态机、不可变与审核人', () => {
   });
 
   it('REQ-PLG-004 租户没有其他合格的租户管理员时平台管理员可兜底审核，否则不可', async () => {
-    // B has a single tenant admin: a platform admin may be assigned (fallback).
+    // B has a single tenant admin: the fallback (null, spec 045 decision 7) assigns an active, non-submitter platform admin;
+    // a platform admin named by member id is refused.
     const eb = await entry(B, B.admin1);
     const vb = await tversion(B, eb.id, B.admin1, undefined);
-    const fb = (await app.withTenant(B.tenantId, (tx) => tx.query<{ f: boolean }>('select market_assign_reviewer($1, $2, $3) as f', [B.admin1, vb.id, P.p1]))).rows[0]!.f;
+    await expect(app.withTenant(B.tenantId, (tx) => tx.query('select market_assign_reviewer($1, $2, $3)', [B.admin1, vb.id, P.p1]))).rejects.toThrow(/reviewer-invalid/);
+    const fb = (await app.withTenant(B.tenantId, (tx) => tx.query<{ f: boolean }>('select market_assign_reviewer($1, $2, null) as f', [B.admin1, vb.id]))).rows[0]!.f;
     expect(fb).toBe(true);
-    // A has two: assigning a platform admin is refused.
+    const assigned = (await owner.withOwner((tx) => tx.query<{ ok: boolean }>("select v.fallback_review and m.platform_admin and m.status = 'active' and m.id <> v.submitted_by as ok from market_versions v join members m on m.id = v.reviewer_id where v.id = $1", [vb.id]))).rows[0]!;
+    expect(assigned.ok).toBe(true);
+    // A has two: the fallback and a platform admin are refused.
     const ea = await entry(A, A.admin1);
     const va = await tversion(A, ea.id, A.admin1, undefined);
     await expect(app.withTenant(A.tenantId, (tx) => tx.query('select market_assign_reviewer($1, $2, $3)', [A.admin1, va.id, P.p1]))).rejects.toThrow(/reviewer-invalid/);
+    await expect(app.withTenant(A.tenantId, (tx) => tx.query('select market_assign_reviewer($1, $2, null)', [A.admin1, va.id]))).rejects.toThrow(/reviewer-invalid/);
     // The submitter can never review; a plain member is not a reviewer; a non-admin cannot assign.
     await expect(app.withTenant(A.tenantId, (tx) => tx.query('select market_assign_reviewer($1, $2, $3)', [A.admin1, va.id, A.admin1]))).rejects.toThrow(/reviewer-invalid/);
     await expect(app.withTenant(A.tenantId, (tx) => tx.query('select market_assign_reviewer($1, $2, $3)', [A.admin1, va.id, A.memberId]))).rejects.toThrow(/reviewer-invalid/);
@@ -246,7 +251,9 @@ describe('AC4 / AC12 状态机、不可变与审核人', () => {
   it('REQ-PLG-004 兜底审核的租户上下文只取自分配行，只能访问被分配的版本', async () => {
     const eb = await entry(B, B.admin1);
     const vb = await tversion(B, eb.id, B.admin1, undefined);
-    await app.withTenant(B.tenantId, (tx) => tx.query('select market_assign_reviewer($1, $2, $3)', [B.admin1, vb.id, P.p1]));
+    await app.withTenant(B.tenantId, (tx) => tx.query('select market_assign_reviewer($1, $2, null)', [B.admin1, vb.id]));
+    // The database chose some platform admin; this test continues as P.p1 (pinned through the owner connection, setup only).
+    await owner.withOwner((tx) => tx.query('update market_versions set reviewer_id = $2 where id = $1 and fallback_review', [vb.id, P.p1]));
     const assign = (m: string, v: string) => app.withPlatform((tx) => tx.query<{ tenant_id: string; version_id: string }>('select * from market_fallback_assignment($1, $2)', [m, v]));
     expect((await assign(P.p1, vb.id)).rowCount).toBe(0); // still checking
     await app.withTenant(B.tenantId, (tx) => tx.query("update market_versions set state = 'pending-review', version = '1.0.0', packages = '[]' where id = $1", [vb.id]));

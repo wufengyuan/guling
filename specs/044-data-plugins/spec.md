@@ -382,3 +382,4 @@ roadmap-step: 9.6
   - AC10：会话恢复时记录的挂载与实例正在运行的组合所给出的挂载求交（只减不增）；记录的版本已不在运行中的组合时该挂载被去掉（不再挂上去由数据网关以 `data-version-retired` 拒绝）。新会话的挂载按正在运行的组合计算（待生效组合不是内核正在运行的组合）；组合中非数据归档没有该内核版本的 MCP 定义记录即视为名称不确定、不挂载。`REQ-DP-010 声明令牌不能用作调用令牌，声明密钥轮换即重建启用 claims 的数据沙箱` 的 server 隔离部分在 `apps/server/test/data-runtime.isolation.test.ts`。
   - AC1：`launch.entry` 须以 `.js`、`.mjs` 或 `.cjs` 结尾（`not-a-js-module`）；内核导入的豁免只认根包自己的 `dsh.bundle.patch` 文件（入库报告的 `bundlePatches`）。
   - AC18：`REQ-DP-010 回合外调用被拒且按会话限速` 为数据平面隔离测试（`apps/data-plane/test/data-rate-limit.isolation.test.ts`；全栈的回合外拒绝另见 `e2e/data-plugins/data-gateway.isolation.test.ts`）。
+- 2026-11-21 规格 045（步骤 9.7）注记：AC19 的"数据插件"页、"数据源"页、数据源允许清单与数据插件运行器页已由管理控制台实现；另加两个只读的空间视图（`admin-console.yaml`）。

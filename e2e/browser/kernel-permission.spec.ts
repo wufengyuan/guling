@@ -4,6 +4,10 @@
 // Synthetic paths and text only.
 import { randomBytes } from 'node:crypto';
 import { cjk, expect, login, test } from './fixtures.ts';
+import { releaseSuiteHosts } from './console-helpers.ts';
+
+// Spec 045 (review B): personal hosts are shared by tenants; this suite's instances are stopped when it ends.
+test.afterAll(async () => releaseSuiteHosts());
 
 test('REQ-APR-005 内核权限请求以卡片出现在对话中并可允许一次或拒绝', async ({ page, fx }) => {
   test.setTimeout(240_000);

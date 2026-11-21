@@ -1,7 +1,11 @@
 // PostgreSQL plugin stores (spec 038, migration 0022). RLS applies to every call; calls inside a tenant transaction
 // join it (ADR-0016). Hashes are stored as 32-byte bytea and exposed as lowercase hex.
 import type { AssignmentRecord, AssignmentStatus, AssignmentStore, BundleIssue, CheckResult, PluginBundle, PluginDraftRecord, PluginDraftState, PluginManifestTool, PluginProblem, PluginRecord, PluginStatus, PluginStore, PluginVersionRecord, RunnerClass } from '@guling/core';
+import { resultTooLarge } from '@guling/core';
 import type { Database } from './pool.ts';
+
+/** Spec 045 (security review L1): connector plugins of a space, capped (cap + 1 → 503 `result-too-large`). */
+export const CONNECTOR_PLUGINS_CAP = 200;
 
 const LIVE = "('starting', 'active', 'interrupted')";
 const buf = (h: string) => Buffer.from(h, 'hex');
@@ -124,8 +128,10 @@ export class PgPluginStore implements PluginStore {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<PluginRow>(`${PLUGIN_SELECT} ${where}`, values));
     return rows.map(toPlugin);
   }
-  listPlugins(tenantId: string, spaceId: string): Promise<PluginRecord[]> {
-    return this.plugins(tenantId, 'where p.space_id = $1 order by p.name limit 200', [spaceId]);
+  async listPlugins(tenantId: string, spaceId: string): Promise<PluginRecord[]> {
+    const rows = await this.plugins(tenantId, `where p.space_id = $1 order by p.name limit ${CONNECTOR_PLUGINS_CAP + 1}`, [spaceId]);
+    if (rows.length > CONNECTOR_PLUGINS_CAP) throw resultTooLarge();
+    return rows;
   }
   async getPlugin(tenantId: string, pluginId: string): Promise<PluginRecord | undefined> {
     return (await this.plugins(tenantId, 'where p.id = $1', [pluginId]))[0];

@@ -215,6 +215,141 @@
         }
       }
     },
+    "console-build": {
+      "sha256": "b44ea4c0137f8f3256be5dea112a458f1e3a6670acc89997a80875fd270cef19",
+      "root": {
+        "name": "@guling-fixture/console-build",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/console-build",
+          "version": "1.0.0",
+          "integrity": "sha512-uAHCVWlSxpV3SO380ghVK/CTRIdPmN1rndFWDQzpSL1EVrnkcOoUwLWqgIU3FzZPX0P2il7eC49AmfLIA4OZQA==",
+          "file": "console-build-1.0.0.tgz",
+          "hasInstallScript": false
+        },
+        {
+          "name": "@guling-fixture/console-build-dep",
+          "version": "1.0.0",
+          "integrity": "sha512-joL7KePivszWM6/+f3sRzwko7Br0xRcPNZyIyZtrcas5aQXvgx0FiRQeLYJDSKhRHHcsvM8PX9KUBxOCEb6L5A==",
+          "file": "console-build-dep-1.0.0.tgz",
+          "hasInstallScript": true
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": true,
+      "skills": [
+        {
+          "name": "build-notes",
+          "description": "Console build demo skill (synthetic fixture) — answer BUILD-NOTES when asked."
+        }
+      ],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "fx-console-build-skills",
+              "bundle": "@guling-fixture/console-build",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-console-build-skills",
+              "bundle": "@guling-fixture/console-build",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-console-build-skills",
+              "bundle": "@guling-fixture/console-build",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
+    "console-demo": {
+      "sha256": "024f35b39ca7ab338ea0893a69e828875f376e65dd9766b9fc0461a8d2bbd031",
+      "root": {
+        "name": "@guling-fixture/console-demo",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/console-demo",
+          "version": "1.0.0",
+          "integrity": "sha512-PKngkWK1M3n2Ogv2d6Q+0s+hIj5n5Crs/dPJMt/Vmwady/8gxBEqbJaNV0pp9GtwEj7u0HCG7RicC67YDZRYJg==",
+          "file": "console-demo-1.0.0.tgz",
+          "hasInstallScript": false
+        },
+        {
+          "name": "@guling-fixture/console-dep",
+          "version": "1.0.1",
+          "integrity": "sha512-0Vt37vsQNTd2h/Ec3v7WfF+djyPHgT9XmhGXnIEW4xfFomjLdYFZjNNQFw63rJQr40BWI5uy9uXhN1AsySZyVg==",
+          "file": "console-dep-1.0.1.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": true,
+      "skills": [
+        {
+          "name": "console-notes",
+          "description": "Console demo skill (synthetic fixture) — answer CONSOLE-NOTES when asked."
+        }
+      ],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "fx-console-tool",
+              "bundle": "@guling-fixture/console-demo",
+              "enabled": true
+            },
+            {
+              "id": "fx-console-skills",
+              "bundle": "@guling-fixture/console-demo",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-console-tool",
+              "bundle": "@guling-fixture/console-demo",
+              "enabled": true
+            },
+            {
+              "id": "fx-console-skills",
+              "bundle": "@guling-fixture/console-demo",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-console-tool",
+              "bundle": "@guling-fixture/console-demo",
+              "enabled": true
+            },
+            {
+              "id": "fx-console-skills",
+              "bundle": "@guling-fixture/console-demo",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
     "dup-mcp-name": {
       "sha256": "80288eb6459bee9e8123091fdfccadc3b8af85557607f0e07571a99dc90d451c",
       "root": {
@@ -748,6 +883,59 @@
           "baseline": [],
           "personal": [],
           "personal-no-local-tools": []
+        }
+      }
+    },
+    "platform-demo": {
+      "sha256": "ab395057bc77864eaa9e0ff604e64ce932f7e09be1ecf47ab7e5981c0ec5fdd2",
+      "root": {
+        "name": "@guling-fixture/platform-demo",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/platform-demo",
+          "version": "1.0.0",
+          "integrity": "sha512-Dfp54bbhxuK1mLAZBZPx8vUcrKlE6gb5MSYjz7QmlrB2cBKliN1fh4L9JxAb4yjA0iy1ZDmH18QNusp4KcQSBw==",
+          "file": "platform-demo-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": false,
+      "hasSkills": true,
+      "skills": [
+        {
+          "name": "platform-notes",
+          "description": "Platform demo skill (synthetic fixture) — answer PLATFORM-NOTES when asked."
+        }
+      ],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "fx-platform-skills",
+              "bundle": "@guling-fixture/platform-demo",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-platform-skills",
+              "bundle": "@guling-fixture/platform-demo",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-platform-skills",
+              "bundle": "@guling-fixture/platform-demo",
+              "enabled": true
+            }
+          ]
         }
       }
     },

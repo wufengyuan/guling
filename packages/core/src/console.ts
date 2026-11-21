@@ -1,5 +1,6 @@
 // Admin console domain (spec 007): versioned space configuration, model catalogue, audit query.
 // Structure is validated against the OpenAPI schemas at the edge (ADR-0015); here only semantic checks.
+import { auditCategoryRule, type AuditCategoryRule } from './audit/categories.ts';
 import { verifyAuditChain, type AuditRow, type AuditSink, type ChainCheck, directTransactor, type Transactor } from './audit.ts';
 import { authorize, can, type Principal } from './authz.ts';
 import { DomainError } from './errors.ts';
@@ -111,6 +112,8 @@ export interface ModelCatalogStore {
 
 export interface AuditFilter {
   type?: string;
+  /** Spec 045 design 2.6: a fixed category (prefixes, exact types, exclusions); intersected with the other filters. */
+  category?: AuditCategoryRule;
   actor?: string;
   sessionId?: string;
   from?: Date;
@@ -347,8 +350,10 @@ export class ConsoleService {
     });
   }
 
-  async searchAudit(p: Principal, filter: AuditFilter): Promise<AuditEntryDto[]> {
+  async searchAudit(p: Principal, input: Omit<AuditFilter, 'category'> & { category?: string }): Promise<AuditEntryDto[]> {
     authorize(p, 'audit.read');
+    const { category, ...rest } = input;
+    const filter: AuditFilter = category === undefined ? rest : { ...rest, category: auditCategoryRule(category) };
     return (await this.auditQuery.search(p.tenantId, { ...filter, limit: Math.min(Math.max(filter.limit ?? 50, 1), 100) })).map(withOriginNote);
   }
 

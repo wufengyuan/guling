@@ -216,23 +216,32 @@ describe('未发布版本的可见性与审核（AC1、AC12）', () => {
   });
 
   it('REQ-PLG-004 租户没有其他合格的租户管理员时平台管理员可兜底审核，否则不可', async () => {
-    // Tenant T has other tenant admins: a platform admin of another tenant is refused.
+    // Tenant T has other tenant admins: the opaque fallback and a platform admin's id are both refused.
     const entryId = await entry('ta1', `@mk/fb-${uniq()}`);
-    const refused = await submit('ta1', entryId, 'u0', archiveOf(skillPlugin(`@mk/fb-x-${uniq()}`)));
-    expect(refused.statusCode).toBe(400);
-    expect(refused.json().code).toBe('reviewer-invalid');
-    // Tenant U has a single tenant admin (ua1): p1 (platform admin) may review as the fallback.
+    for (const reviewer of ['platform-fallback', s.members.u0!]) {
+      const refused = await s.upload(`/api/admin/market/entries/${entryId}/versions?reviewerId=${reviewer}`, s.cookies.ta1!, archiveOf(skillPlugin(`@mk/fb-x-${uniq()}`)));
+      expect(refused.statusCode).toBe(400);
+      expect(refused.json().code).toBe('reviewer-invalid');
+    }
+    // Tenant U has a single tenant admin (ua1): only the opaque fallback (spec 045 decision 7); a platform admin's id is refused.
     const name = `@mk/fbu-${uniq()}`;
     const eu = await entry('ua1', name);
-    const r = await submit('ua1', eu, 'p1', archiveOf(skillPlugin(name)));
+    const direct = await submit('ua1', eu, 'p1', archiveOf(skillPlugin(`${name}-d`)));
+    expect(direct.statusCode).toBe(400);
+    expect(direct.json().code).toBe('reviewer-invalid');
+    const r = await s.upload(`/api/admin/market/entries/${eu}/versions?reviewerId=platform-fallback`, s.cookies.ua1!, archiveOf(skillPlugin(name)));
     expect(r.statusCode, r.body).toBe(201);
     expect(r.json().fallbackReview).toBe(true);
+    expect(r.json().reviewerId).toBeNull();
+    const assigned = (await s.owner.withOwner((tx) => tx.query<{ ok: boolean }>("select m.platform_admin and m.status = 'active' and m.id <> v.submitted_by as ok from market_versions v join members m on m.id = v.reviewer_id where v.id = $1", [r.json().versionId]))).rows[0]!;
+    expect(assigned.ok).toBe(true);
   });
 
   it('REQ-PLG-004 兜底审核的租户上下文只取自分配行，只能访问被分配的版本', async () => {
     const name = `@mk/fbv-${uniq()}`;
     const eu = await entry('ua1', name);
-    const meta = (await submit('ua1', eu, 'p1', archiveOf(skillPlugin(name)))).json() as Meta;
+    const meta = (await s.upload(`/api/admin/market/entries/${eu}/versions?reviewerId=platform-fallback`, s.cookies.ua1!, archiveOf(skillPlugin(name)))).json() as Meta;
+    await s.pinFallbackReviewer(s.tenantU, meta.versionId, s.members.p1!);
     await s.intakeAll();
     const todo = (await s.req('GET', '/api/platform/market/tenant-reviews', s.cookies.p1!)).json() as (Meta & { tenantId: string })[];
     expect(todo.find((t) => t.versionId === meta.versionId)?.tenantId).toBe(s.tenantU);
@@ -498,7 +507,7 @@ describe('并发与取锁顺序（AC2、AC6）及继承的包决定（AC19）', 
     const t1 = `@mk/lock-t-${uniq()}`;
     const u1 = `@mk/lock-u-${uniq()}`;
     const vt = (await submit('ta1', await entry('ta1', t1), 'ta2', archiveOf(skillPlugin(t1)))).json() as Meta;
-    const vu = (await submit('ua1', await entry('ua1', u1), 'p1', archiveOf(skillPlugin(u1)))).json() as Meta;
+    const vu = (await s.upload(`/api/admin/market/entries/${await entry('ua1', u1)}/versions?reviewerId=platform-fallback`, s.cookies.ua1!, archiveOf(skillPlugin(u1)))).json() as Meta;
     const done = await Promise.race([
       Promise.all([s.req('POST', `/api/platform/market/versions/${imp.versionId}/decision`, s.cookies.p2!, { decision: 'approve', archiveSha256: imp.sha256 }), s.intakeAll()]).then(() => true),
       new Promise<boolean>((r) => setTimeout(() => r(false), 60_000)),

@@ -1,10 +1,13 @@
 // Personal instances, database side (spec 039, migration 0023): the stamp host registry of the upstreams.
 import { randomUUID } from 'node:crypto';
-import { DomainError, PersonalHostError, personalCapacity, personalLimit, type PersonalIdleState, type PersonalSettings, type PersonalStore, type ReserveRequest, type ReserveResult } from '@guling/core';
+import { DomainError, PersonalHostError, personalCapacity, personalLimit, resultTooLarge, type PersonalIdleState, type PersonalSettings, type PersonalStore, type ReserveRequest, type ReserveResult } from '@guling/core';
 import type { PreparationRecord, PreparationStore } from '@guling/core';
 
 type CompositionPolicy = PreparationRecord['capabilityPolicy'];
 import type { Database } from './pool.ts';
+
+/** Spec 045 (security review L1): instance lists are capped; over the cap the read is refused (503 `result-too-large`). */
+export const PERSONAL_LIST_CAP = 200;
 
 export interface StampHostRow {
   tenantId: string;
@@ -281,12 +284,19 @@ export class PgPersonalStore implements PersonalStore {
     }
   }
 
-  /** Personal instances of a tenant that run or keep data (admin and member views). */
+  /** Personal instances of a tenant that run or keep data (admin and member views); over the cap 503, never truncated. */
   async list(tenantId: string, memberId?: string): Promise<PersonalInstanceRow[]> {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ id: string; member_id: string; space_id: string; purpose: string; composition_hash: Buffer; pending_composition: boolean; domain_only: boolean; host_id: string; data_retained: boolean; status: string; active_sessions: number; started_at: Date; kernel_version: string; capability_policy: string; profile_generation: number | null; instance_class: string }>(
       `select id, member_id, space_id, purpose, composition_hash, pending_composition, domain_only, host_id, data_retained, status, active_sessions, started_at, kernel_version, capability_policy, profile_generation, instance_class
-         from kernel_instances where instance_class in ('personal', 'authoring') and (status in ${LIVE} or data_retained) and ($1::uuid is null or member_id = $1) order by started_at desc limit 200`, [memberId ?? null]));
+         from kernel_instances where instance_class in ('personal', 'authoring') and (status in ${LIVE} or data_retained) and ($1::uuid is null or member_id = $1) order by started_at desc limit ${PERSONAL_LIST_CAP + 1}`, [memberId ?? null]));
+    if (rows.length > PERSONAL_LIST_CAP) throw resultTooLarge();
     return rows.map((x) => ({ id: x.id, memberId: x.member_id, spaceId: x.space_id, purpose: x.purpose, compositionHash: x.composition_hash.toString('hex').slice(0, 12), pendingComposition: x.pending_composition, domainOnly: x.domain_only, hostId: x.host_id, dataRetained: x.data_retained, status: x.status, activeSessions: x.active_sessions, startedAt: x.started_at, kernelVersion: x.kernel_version, capabilityPolicy: x.capability_policy, profileGeneration: x.profile_generation, instanceClass: x.instance_class === 'authoring' ? 'authoring' : 'personal' }));
+  }
+
+  /** Spec 045 (security review L1): the tenant's running personal and authoring instances, counted (never from a capped list). */
+  async runningCount(tenantId: string): Promise<number> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ n: number }>("select count(*)::int as n from kernel_instances where instance_class in ('personal', 'authoring') and status in ('starting', 'ready', 'draining')"));
+    return rows[0]!.n;
   }
 
   /** Retention (REQ-SES-009): a tenant's stopped personal instances without any session row left. */

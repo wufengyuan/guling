@@ -1,0 +1,8 @@
+{
+  "name": "@guling-fixture/console-dep",
+  "version": "1.0.1",
+  "description": "Synthetic dependency of console-demo (spec 045): a test data file with an obviously synthetic phone-number-shaped sample, exempted by the platform in the e2e.",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json", ".": "./index.cjs" },
+  "files": ["index.cjs", "data"]
+}

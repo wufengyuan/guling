@@ -402,7 +402,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 租户管理员查看本租户内核实例；个人实例另带成员、空间、用途、组合哈希前缀、内存与磁盘用量（规格 039 AC11），并附名额摘要（只有拒绝计数，不含排队）。 */
+        /** @description 租户管理员查看本租户内核实例；个人实例另带成员、空间、用途、组合哈希前缀、内存与磁盘用量（规格 039 AC11），并附名额摘要（只有拒绝计数，不含排队）。
+         *     规格 045（安全审查 L1，行为收紧）：实例列表与个人实例列表各上限 200 行，服务端读取 201 行，超出即 503 `result-too-large`，从不截断；`personalQuota.running` 在数据库中计数，不取自列表。
+         *      */
         get: operations["listInstances"];
         put?: never;
         post?: never;
@@ -456,7 +458,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 成员本人的个人实例（规格 039 AC11）。 */
+        /** @description 成员本人的个人实例（规格 039 AC11）。上限 200 行（规格 045 安全审查 L1）：服务端读取 201 行，超出即 503 `result-too-large`，从不截断。 */
         get: operations["listMyInstances"];
         put?: never;
         post?: never;
@@ -725,6 +727,11 @@ export interface paths {
         };
         /** @description 审计查询（审计员、平台管理员；租户管理员无权，职责分离）。按序号倒序；`type` 前缀匹配；`actor` 为成员标识或 system；
          *     `sessionId` 匹配对象为该会话或载荷 after.sessionId 为该会话的记录；`from` 含、`to` 不含；`before` 为严格小于的序号游标。
+         *     `category`（规格 045 设计 2.6，服务端固定表）：`plugin` 为前缀 `market.install-`、`market.row-`、`plugin.`（含规格 038 连接器插件的事件）、`authoring.`；
+         *     `market` 为前缀 `market.` 中除 `market.install-`、`market.row-` 以外的类型；`data-plugin` 为前缀 `data-source.`、`data-binding.`、`data-tool.`、`data-plugin.`、
+         *     `data-allowlist.`、`data-runner.` 与完整类型 `data.called`、`data.calling`、`data.credential-leak`（`data.` 下的其他类型，如列级加密的 `data.reencrypted`，不属于任何类别）；
+         *     `instance` 为前缀 `instance.`、`workspace.` 与完整类型 `tenant.personal-settings-changed`（相等匹配）。与 `type`、`actor`、`sessionId`、时间与 `before` 同时给出时取交集
+         *     （不相交即空结果）；其他取值 400。
          *      */
         get: operations["searchAudit"];
         put?: never;
@@ -1305,6 +1312,7 @@ export interface paths {
         /** @description 本空间的插件（规格 038）。本空间 `developer` / `space_owner`（正式成员关系）、租户管理员与审计员（只有元数据）可读，否则 404 `plugin-not-found`。
          *     每项带上线状态 `serving`：生产类别停用时已批准的插件为 `pending-capacity`（原因 `production-class-disabled`），没有空闲生产运行容器为
          *     `pending-capacity`（`no-free-runner`），重载过多为 `suspended`（`reload-limit`），隔离前提不满足为 `unavailable`（`plugins-unavailable`）。
+         *     上限 200 个（规格 045 安全审查 L1）：服务端读取 201 行，超出即 503 `result-too-large`，从不截断。
          *      */
         get: operations["listPlugins"];
         put?: never;
@@ -1758,8 +1766,11 @@ export interface paths {
         /**
          * 上传插件归档（进入入库）
          * @description `application/octet-stream`，≤ 64 MiB（超过 413 `archive-too-large`）。server 只计算 SHA-256 并按 1 MiB 分块写库，不解析内容；版本进入 `checking`。
-         *     同一杂凑已有版本时返回该版本（200）；同一根包版本号已有非终态或已发布版本 409 `version-exists`（入库时核对）。审核人须是本租户在职的租户管理员且不是提交者，
-         *     本租户没有其他合格的租户管理员时可以是平台管理员（兜底），否则 400 `reviewer-invalid`。
+         *     同一杂凑已有版本时返回该版本（200）；同一根包版本号已有非终态或已发布版本 409 `version-exists`（入库时核对）。
+         *     审核人（`ReviewerRef`，规格 045 起为既有写接口的改动）：成员 id 只能是本租户在职、不是提交者的租户管理员——直接传入平台管理员的成员 id 400 `reviewer-invalid`
+         *     （原先接受为兜底）；`platform-fallback` 只在本租户没有提交者以外的在职租户管理员时可用，server 在同一事务中指派一名在职、非提交者的平台管理员（审计
+         *     `market.version-submitted` 记录实际指派的审核人 id 与 `fallback: true`）；有其他合格租户管理员或没有合格平台管理员时 400 `reviewer-invalid`。
+         *     201 与同一杂凑幂等重放的 200 同样适用兜底审核人标识的隐藏（规格 045 起，行为收紧）：`fallbackReview` 为真而调用者不是该审核人时 `reviewerId` 为 `null`；兜底审核人的身份不在市场接口与控制台中显示，审计链保留其 id 以便追责（只有审计员与平台管理员可检索）。
          *
          */
         post: operations["submitTenantMarketVersion"];
@@ -1778,7 +1789,9 @@ export interface paths {
         };
         /**
          * 租户市场版本（元数据行）
-         * @description 租户管理员。只含元数据行（标题、版本号、状态、提交者、审核人、时间、拒绝码）；内容见 getTenantMarketVersion。
+         * @description 租户管理员。只含元数据行（标题、版本号、状态、提交者、审核人、时间、拒绝码、来源）；内容见 getTenantMarketVersion。兜底审核人标识的隐藏（规格 045 起，行为收紧）：`fallbackReview` 为真而调用者不是该审核人时 `reviewerId` 为 `null`；兜底审核人的身份不在市场接口与控制台中显示，审计链保留其 id 以便追责（只有审计员与平台管理员可检索）。
+         *     上限 500 行（规格 045 起，行为收紧）：服务端读取 501 行，超出即 503 `result-too-large`，从不静默截断。
+         *
          */
         get: operations["listTenantMarketVersions"];
         put?: never;
@@ -1798,7 +1811,7 @@ export interface paths {
         };
         /**
          * 版本详情
-         * @description 提交者与被分配的审核人得到入库报告、文件清单、参考行、兼容内核与继承的包决定；租户管理员（维护者）只得到元数据行；其他人 404。已发布版本对租户管理员给出全部内容。
+         * @description 提交者与被分配的审核人得到入库报告、文件清单、参考行、兼容内核与继承的包决定；租户管理员（维护者）只得到元数据行；其他人 404。已发布版本对租户管理员给出全部内容。兜底审核人标识的隐藏（规格 045 起，行为收紧）：`fallbackReview` 为真而调用者不是该审核人时 `reviewerId` 为 `null`；兜底审核人的身份不在市场接口与控制台中显示，审计链保留其 id 以便追责（只有审计员与平台管理员可检索）。
          */
         get: operations["getTenantMarketVersion"];
         put?: never;
@@ -1840,7 +1853,8 @@ export interface paths {
         put?: never;
         /**
          * 改派审核人
-         * @description 租户管理员；规则同提交（400 `reviewer-invalid`）；写审计 `market.reviewer-changed`。
+         * @description 租户管理员；规则同提交（`ReviewerRef`：成员 id 只能是本租户在职、非提交者的租户管理员，`platform-fallback` 只在本租户没有其他合格租户管理员时可用；否则 400 `reviewer-invalid`）；写审计 `market.reviewer-changed`（记录实际指派的审核人 id，兜底时 `fallback: true`）。
+         *
          */
         post: operations["assignTenantMarketReviewer"];
         delete?: never;
@@ -2062,7 +2076,7 @@ export interface paths {
         };
         /**
          * 平台市场版本（元数据行）
-         * @description 平台管理员。只含元数据行。
+         * @description 平台管理员。只含元数据行。上限 500 行（规格 045 起，行为收紧）：服务端读取 501 行，超出即 503 `result-too-large`，从不静默截断。
          */
         get: operations["listPlatformMarketVersions"];
         put?: never;
@@ -2202,7 +2216,7 @@ export interface paths {
         };
         /**
          * 待决定的包决定请求
-         * @description 只含规则、位置与次数（路径命中以占位与杂凑），从不含命中文本。
+         * @description 只含规则、位置与次数（路径命中以占位与杂凑），从不含命中文本。上限 500 行（规格 045 起，行为收紧）：服务端读取 501 行，超出即 503 `result-too-large`，从不静默截断。
          */
         get: operations["listPackageRequests"];
         put?: never;
@@ -2220,7 +2234,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * 已建立的包决定（规格 045，控制台"包决定"页）
+         * @description 平台管理员（经核对调用者的定义者函数 `platform_market_decisions_list`，其他人 403）。按决定时间倒序，含已撤销、已过期与待第二确认的决定。
+         *     `status` 是决定级状态，只供列表显示（入库判定按命中匹配，不变）：`revoked` 已撤销；`lapsed` 漏洞接受已到期或已做过期处理；`awaiting-confirmation`
+         *     严重漏洞接受尚无第二确认；其余 `effective`。`detail` 只有规则、位置、次数与路径占位（豁免）、漏洞编号与级别、脚本键（构建），从不含命中文本。
+         *     上限 1 000 行：服务端读取 1 001 行，超出即 503 `result-too-large`，从不截断。只读，不写审计。
+         *
+         */
+        get: operations["listPackageDecisions"];
         put?: never;
         /**
          * 建立包决定（豁免、漏洞接受、构建批准）
@@ -2284,7 +2306,7 @@ export interface paths {
         };
         /**
          * 租户撤回登记的平台撤回请求
-         * @description 只含杂凑与次数，不含租户信息。
+         * @description 只含杂凑与次数，不含租户信息。上限 500 行（规格 045 起，行为收紧）：服务端读取 501 行，超出即 503 `result-too-large`，从不静默截断。
          */
         get: operations["listRevocationRequests"];
         put?: never;
@@ -3240,6 +3262,7 @@ export interface components {
             rejectCode: string | null;
             installSuspended?: boolean;
             submittedBy: components["schemas"]["Id"];
+            /** @description 租户版本：`fallbackReview` 为真而调用者不是该审核人时为 null（规格 045：兜底审核人的身份不在市场接口与控制台中显示，审计链保留其 id） */
             reviewerId: string | null;
             fallbackReview: boolean;
             /** Format: date-time */
@@ -3252,6 +3275,11 @@ export interface components {
              * @description 只在兜底审核待办中给出（被审核版本所属租户）
              */
             tenantId?: string;
+            /**
+             * @description 规格 045：版本来源。租户版本为 `upload` 或 `authoring`（对话创作）；平台版本为 `import`（平台导入）或 `promotion`（晋升，平台版本只对平台管理员返回）
+             * @enum {string}
+             */
+            origin?: "upload" | "authoring" | "import" | "promotion";
         };
         MarketVersionView: {
             meta: components["schemas"]["MarketVersionMeta"];
@@ -3280,6 +3308,12 @@ export interface components {
                 promotion?: {
                     [key: string]: unknown;
                 } | null;
+                /** @description 规格 045：包清单（名、版本、完整性值），按入库报告中的序号排列（`intake.findings[].package`、`intake.hints[].package` 引用这一序号）；审核页据此按包分组（至多 2 000 个，与入库报告的包数上限相同） */
+                packages?: {
+                    name: string;
+                    version: string;
+                    integrity: string;
+                }[];
             };
         };
         MarketFileContent: {
@@ -3287,8 +3321,14 @@ export interface components {
             sensitive: boolean;
             base64: string | null;
         };
+        /** @description 平台版本的改派（只接受成员 id，不接受 `platform-fallback`） */
         ReviewerInput: {
             reviewerId: components["schemas"]["Id"];
+        };
+        /** @description 租户版本的审核人（规格 045，与 `authoring.yaml` 的 `ReviewerRef` 同一形状）：本租户在职、非提交者的租户管理员的成员 id，或不透明的 `platform-fallback`（平台审核兜底） */
+        ReviewerRef: string;
+        TenantReviewerInput: {
+            reviewerId: components["schemas"]["ReviewerRef"];
         };
         MarketDecisionInput: {
             /** @enum {string} */
@@ -3434,6 +3474,38 @@ export interface components {
             compensatingControl?: string;
             /** Format: date-time */
             expiresAt?: string;
+        };
+        /** @description 规格 045：已建立的包决定（只读列表项） */
+        PackageDecision: {
+            id: components["schemas"]["Id"];
+            /** @enum {string} */
+            kind: "sensitive-exemption" | "vuln-acceptance" | "build-approval";
+            name: string;
+            version: string;
+            integrity: string;
+            /** @description 豁免：命中清单（规则、位置或路径占位、次数）；漏洞：编号与级别；构建：脚本键。从不含命中文本 */
+            detail: {
+                [key: string]: unknown;
+            };
+            reason: string;
+            compensatingControl: string | null;
+            /** @enum {string|null} */
+            severity: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" | "UNKNOWN" | null;
+            /** Format: date-time */
+            expiresAt: string | null;
+            decidedBy: components["schemas"]["Id"];
+            /** Format: date-time */
+            decidedAt: string;
+            secondApprover: string | null;
+            /** Format: date-time */
+            secondApprovedAt: string | null;
+            /** Format: date-time */
+            revokedAt: string | null;
+            /**
+             * @description 决定级状态（只供列表显示）
+             * @enum {string}
+             */
+            status: "effective" | "awaiting-confirmation" | "lapsed" | "revoked";
         };
         PackageRequest: {
             /** @enum {string} */
@@ -4284,6 +4356,7 @@ export interface operations {
             };
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     restartInstance: {
@@ -4353,6 +4426,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     restartMyInstance: {
@@ -4829,6 +4903,7 @@ export interface operations {
         parameters: {
             query?: {
                 type?: string;
+                category?: "plugin" | "market" | "data-plugin" | "instance";
                 actor?: string;
                 sessionId?: components["schemas"]["Id"];
                 from?: string;
@@ -6671,7 +6746,7 @@ export interface operations {
     submitTenantMarketVersion: {
         parameters: {
             query: {
-                reviewerId: components["schemas"]["Id"];
+                reviewerId: components["schemas"]["ReviewerRef"];
             };
             header?: never;
             path: {
@@ -6734,6 +6809,7 @@ export interface operations {
             };
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     getTenantMarketVersion: {
@@ -6800,7 +6876,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ReviewerInput"];
+                "application/json": components["schemas"]["TenantReviewerInput"];
             };
         };
         responses: {
@@ -7168,6 +7244,7 @@ export interface operations {
             };
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     getPlatformMarketVersion: {
@@ -7360,6 +7437,30 @@ export interface operations {
             };
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listPackageDecisions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 决定 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageDecision"][];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     createPackageDecision: {
@@ -7474,6 +7575,7 @@ export interface operations {
             };
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     resolveRevocationRequest: {

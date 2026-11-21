@@ -22,6 +22,8 @@ export interface VersionMeta {
   decidedAt: Date | null;
   sha256: string;
   tenantId?: string;
+  /** Spec 045: tenant `upload` / `authoring`, platform `import` / `promotion`. */
+  origin?: 'upload' | 'authoring' | 'import' | 'promotion';
 }
 
 /** One package as recorded at intake (verified by the server's re-slicing), the package source's index. */
@@ -101,6 +103,8 @@ export interface CatalogVersion {
   publishedAt: Date | null;
   /** Platform only: a block row for the tenant. */
   blocked: boolean;
+  /** Tenant versions reviewed by the platform fallback (spec 045: the reviewer's identity is hidden). */
+  fallbackReview?: boolean;
   hints: string[];
   /** Spec 044: entry kind, MCP definitions per kernel version, and for data entries the declaration and admitted kernels. */
   kind?: 'dsh' | 'data';
@@ -167,7 +171,8 @@ export interface TenantMarketRepository {
   versionBySha(tenantId: string, sha256: string): Promise<VersionMeta | undefined>;
   insertVersion(tenantId: string, v: { id: string; entryId: string; sha256: string; bytes: number; submittedBy: string }, chunks: readonly Buffer[]): Promise<void>;
   /** market_assign_reviewer: returns whether the assignment is a fallback (platform admin). */
-  assignReviewer(tenantId: string, actor: string, versionId: string, reviewerId: string): Promise<boolean>;
+  /** `null` = the opaque platform fallback (spec 045 decision 7). */
+  assignReviewer(tenantId: string, actor: string, versionId: string, reviewerId: string | null): Promise<boolean>;
   versions(tenantId: string, state?: string): Promise<VersionMeta[]>;
   version(tenantId: string, versionId: string): Promise<(VersionMeta & { content: VersionContent | null; promotedVersionId: string | null }) | undefined>;
   archive(tenantId: string, sha256: string): Promise<Buffer>;
@@ -221,6 +226,8 @@ export interface PlatformMarketRepository {
   decisionsFor(actor: string, triples: readonly Triple[]): Promise<Record<string, unknown>[]>;
   registryImport(actor: string, registry: string, records: readonly Triple[]): Promise<number>;
   vulndbImport(actor: string, id: string, digest: string, updatedAt: Date): Promise<string>;
+  /** Spec 045: the platform package decisions with their decision-level status (at most 1 001 rows). */
+  decisionsList?(actor: string): Promise<PackageDecisionListRow[]>;
   revocationRequests(actor: string): Promise<{ sha256: string; firstAt: Date; lastAt: Date; count: number; resolvedAt: Date | null }[]>;
   revocationResolve(actor: string, sha256: string, action: 'revoke' | 'dismiss', reasonSha256: string, versionId: string | null): Promise<void>;
   /** Fallback review: the (tenant, version) of an assignment row, only for the assigned platform admin. */
@@ -270,4 +277,12 @@ export class IntakeHostError extends Error {
     super(code);
     this.code = /^[a-z][a-z0-9-]{1,48}$/.test(code) ? code : 'intake-crash';
   }
+}
+
+/** Spec 045 design 2.4: decision-level status, computed by the database for the list only. */
+export type PackageDecisionStatus = 'effective' | 'awaiting-confirmation' | 'lapsed' | 'revoked';
+export interface PackageDecisionListRow {
+  id: string; kind: string; name: string; version: string; integrity: string; detail: Record<string, unknown>; reason: string; compensatingControl: string | null;
+  severity: string | null; expiresAt: Date | null; decidedBy: string; decidedAt: Date; secondApprover: string | null; secondApprovedAt: Date | null; revokedAt: Date | null;
+  status: PackageDecisionStatus;
 }

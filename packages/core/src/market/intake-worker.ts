@@ -18,7 +18,14 @@ import { parseIntakeReport, ReportInvalid } from './report-schema.ts';
 import { buildSbom, vulnerabilitiesFrom } from './sbom.ts';
 import type { IntakeReport, Vulnerability } from './types.ts';
 
-export const REFERENCE_POLICIES: CompositionPolicy[] = ['personal', 'personal-no-local-tools'];
+export const REFERENCE_POLICIES: CompositionPolicy[] = ['personal', 'personal-no-local-tools', 'authoring'];
+/**
+ * Spec 045 (security review M1): the policies recorded for one kernel version. `authoring` only where the dialect has an
+ * authoring plan (`capabilities.authoringComposition`); a version without it records no authoring rows, and its archives
+ * are left out of authoring instances as `reference-missing` (never compared against personal rows).
+ */
+export const referencePoliciesFor = (adapter: Pick<KernelAdapter, 'capabilities'>): CompositionPolicy[] =>
+  REFERENCE_POLICIES.filter((p) => p !== 'authoring' || adapter.capabilities.authoringComposition);
 const VIEW_REGISTRY = PACKAGE_VIEW_URL;
 const flat = (path: string) => path.replaceAll('/', '-');
 const integrityOf = (b: Buffer) => `sha512-${createHash('sha512').update(b).digest('base64')}`;
@@ -406,7 +413,8 @@ export class MarketIntakeWorker {
         await this.d.host.scan(refHost, { job, archive, formats: Array.isArray(this.d.formats) ? this.d.formats : [], pathHmacKey: this.d.pathHmacKey });
       }
       const profile = KernelProfile.parse({ modelGateway: { baseUrl: 'http://127.0.0.1:18080/v1', apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'intake-reference' }], defaultModel: 'intake-reference' } });
-      const plans = REFERENCE_POLICIES.map((policy) => ({ policy, plan: k.adapter.plan({ instanceId: 'intake-reference', profile, composition: { policy, memberDisabledRows: [] } }) }));
+      const policies = referencePoliciesFor(k.adapter);
+      const plans = policies.map((policy) => ({ policy, plan: k.adapter.plan({ instanceId: 'intake-reference', profile, composition: { policy, memberDisabledRows: [] } }) }));
       const runs = [...(prep.bootstrapCommand() === undefined ? [] : [prep.bootstrapCommand()!]), prep.addCommand(report.root!, VIEW_REGISTRY)];
       const mount = { generation: 1, profileDir: prep.layout.profileDir, entries: prep.layout.readOnlyEntries.map((e) => ({ ...e })), present: [], homePatch: prep.layout.homePatch };
       const verify = plans.map(({ policy, plan }) => {
@@ -421,7 +429,7 @@ export class MarketIntakeWorker {
       }
       const rows: Partial<Record<CompositionPolicy, KernelRow[]>> = {};
       for (const v of r.verify) {
-        if (v.code !== 0 || !REFERENCE_POLICIES.includes(v.policy as CompositionPolicy)) {
+        if (v.code !== 0 || !policies.includes(v.policy as CompositionPolicy)) {
           failed = true;
           continue;
         }
@@ -436,7 +444,7 @@ export class MarketIntakeWorker {
         // only ever reach the plugin's own rows.
         if (baseRowCollision(rows[v.policy as CompositionPolicy]!, baseRows)) collides = true;
       }
-      if (REFERENCE_POLICIES.every((p) => rows[p] !== undefined)) {
+      if (policies.every((p) => rows[p] !== undefined)) {
         referenceRows[k.version] = rows;
         kernelVersions.push(k.version);
       }

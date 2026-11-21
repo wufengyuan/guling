@@ -1,6 +1,6 @@
 // Install records (spec 041 AC14, migration 0025 `plugin_installs`): range-level installs and narrowing records under RLS.
 // The definer trigger `plugin_installs_guard` re-checks every install against the version rows and both revocation lists.
-import type { InstallRepository, InstallRow, RowDisable, RowDisableRepository } from '@guling/core';
+import type { AdminInstallQuery, AdminInstallRecord, AdminInstallsRepository, InstallRepository, InstallRow, RowDisable, RowDisableRepository } from '@guling/core';
 import { marketError } from './market.ts';
 import type { Database } from './pool.ts';
 
@@ -89,5 +89,80 @@ export class PgRowDisableRepository implements RowDisableRepository {
 
   async remove(tenantId: string, id: string): Promise<void> {
     await this.db.withTenant(tenantId, (tx) => tx.query('delete from plugin_row_disables where id = $1', [id]));
+  }
+}
+
+/**
+ * Spec 045 design 2.1 / 2.2: the console's install list under RLS. The caller's visibility is a fixed predicate (a space
+ * owner never sees member installs); the cursor only gives the lower bound of the sort key (scope, space, root name, id).
+ */
+export class PgAdminInstallsRepository implements AdminInstallsRepository {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+
+  async listForAdmin(tenantId: string, q: AdminInstallQuery): Promise<AdminInstallRecord[]> {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    const add = (sql: (n: string) => string, v: unknown) => {
+      params.push(v);
+      where.push(sql(`$${params.length}`));
+    };
+    add((n) => `i.kind = ${n}`, q.list === 'installs' ? 'install' : 'disable');
+    if (q.list === 'disables') where.push("i.scope = 'space'");
+    if (!q.visibility.all) add((n) => `i.scope in ('space', 'tenant') and (i.scope = 'tenant' or i.space_id = any(${n}::uuid[]))`, q.visibility.spaces);
+    if (q.scope !== undefined) add((n) => `i.scope = ${n}`, q.scope);
+    if (q.spaceId !== undefined) add((n) => `i.scope = 'space' and i.space_id = ${n}::uuid`, q.spaceId);
+    if (q.packageName !== undefined) add((n) => `i.package_name = ${n}`, q.packageName);
+    if (q.after !== undefined) {
+      params.push(...q.after);
+      const b = params.length - 3;
+      where.push(`(i.scope, coalesce(i.space_id::text, ''), i.package_name, i.id::text) > ($${b}, $${b + 1}, $${b + 2}, $${b + 3})`);
+    }
+    params.push(q.limit);
+    const sql = `select i.id, i.kind, i.scope, i.space_id, s.name as space_name, i.member_id, mm.display_name as member_name, i.source, i.entry_id, i.package_name, i.version_id,
+        i.archive_sha256, i.created_by, cb.display_name as created_by_name, i.created_at, i.updated_by, ub.display_name as updated_by_name, i.updated_at,
+        e.title as tenant_title, e.kind as tenant_kind, v.version as tenant_version
+      from plugin_installs i
+      left join spaces s on s.tenant_id = i.tenant_id and s.id = i.space_id
+      left join members mm on mm.tenant_id = i.tenant_id and mm.id = i.member_id
+      left join members cb on cb.tenant_id = i.tenant_id and cb.id = i.created_by
+      left join members ub on ub.tenant_id = i.tenant_id and ub.id = i.updated_by
+      left join market_versions v on i.source = 'tenant' and v.tenant_id = i.tenant_id and v.id = i.version_id
+      left join market_entries e on i.source = 'tenant' and e.tenant_id = i.tenant_id and e.id = i.entry_id
+      where ${where.join(' and ')}
+      order by i.scope, coalesce(i.space_id::text, ''), i.package_name, i.id::text
+      limit $${params.length}`;
+    const r = await this.db.withTenant(tenantId, (tx) => tx.query<Record<string, unknown>>(sql, params));
+    return r.rows.map((x) => ({
+      id: x.id as string, kind: x.kind as 'install' | 'disable', scope: x.scope as AdminInstallRecord['scope'], spaceId: (x.space_id as string | null) ?? null, spaceName: (x.space_name as string | null) ?? null,
+      memberId: (x.member_id as string | null) ?? null, memberName: (x.member_name as string | null) ?? null, source: (x.source as AdminInstallRecord['source']) ?? null, entryId: (x.entry_id as string | null) ?? null,
+      packageName: x.package_name as string, versionId: (x.version_id as string | null) ?? null, sha256: (x.archive_sha256 as Buffer | null)?.toString('hex') ?? null,
+      createdBy: x.created_by as string, createdByName: (x.created_by_name as string | null) ?? '', createdAt: x.created_at as Date, updatedBy: (x.updated_by as string | null) ?? null,
+      updatedByName: (x.updated_by_name as string | null) ?? null, updatedAt: (x.updated_at as Date | null) ?? null, tenantTitle: (x.tenant_title as string | null) ?? null,
+      tenantKind: (x.tenant_kind as 'dsh' | 'data' | null) ?? null, tenantVersion: (x.tenant_version as string | null) ?? null,
+    }));
+  }
+
+  async instancesInUse(tenantId: string, installIds: readonly string[], owned: readonly string[] | null): Promise<Map<string, number>> {
+    if (installIds.length === 0) return new Map();
+    const r = await this.db.withTenant(tenantId, (tx) => tx.query<{ install_id: string; n: number }>(
+      `select ins.id as install_id, count(ki.id)::int as n
+       from plugin_installs ins
+       join kernel_instances ki
+         on ki.tenant_id = ins.tenant_id
+        and ki.instance_class in ('personal', 'authoring')
+        and ki.status in ('starting', 'ready')
+        and (ins.scope = 'tenant' or (ins.scope = 'space' and ki.space_id = ins.space_id) or (ins.scope = 'member' and ki.member_id = ins.member_id))
+        and ($2::uuid[] is null or ki.space_id = any($2::uuid[]))
+       join lateral (
+         select p.plugins from profile_preparations p
+         where p.tenant_id = ki.tenant_id and p.instance_id = ki.id and p.generation = ki.profile_generation and p.outcome = 'ok'
+         order by p.attempt desc limit 1) cur on true
+       where ins.id = any($1::uuid[])
+         and exists (select 1 from jsonb_array_elements(cur.plugins) e where e->>'sha256' = encode(ins.archive_sha256, 'hex'))
+       group by ins.id`, [installIds, owned]));
+    return new Map(r.rows.map((x) => [x.install_id, x.n]));
   }
 }

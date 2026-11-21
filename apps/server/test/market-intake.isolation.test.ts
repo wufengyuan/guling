@@ -30,7 +30,9 @@ async function submit(pkgs: BuiltPkg[], o: { entryName?: string; who?: string; r
   const who = o.who ?? 'ta1';
   const e = await s.req('POST', '/api/admin/market/entries', s.cookies[who]!, { packageName: o.entryName ?? pkgs[0]!.name, title: '合成插件', description: '合成说明' });
   expect(e.statusCode, e.body).toBe(201);
-  const r = await s.upload(`/api/admin/market/entries/${e.json().entryId}/versions?reviewerId=${s.members[o.reviewer ?? 'ta2']}`, s.cookies[who]!, archiveOf(pkgs));
+  // Spec 045 decision 7: the fallback reviewer is chosen through the opaque `platform-fallback`, never by member id.
+  const reviewer = o.reviewer === 'fallback' ? 'platform-fallback' : s.members[o.reviewer ?? 'ta2'];
+  const r = await s.upload(`/api/admin/market/entries/${e.json().entryId}/versions?reviewerId=${reviewer}`, s.cookies[who]!, archiveOf(pkgs));
   expect(r.statusCode, r.body).toBe(201);
   return r.json() as Meta;
 }
@@ -154,7 +156,7 @@ describe('冲突（AC6）', () => {
     await s.intakeAll();
     expect((await view(two.versionId)).meta).toMatchObject({ state: 'rejected', rejectCode: 'name-version-conflict' });
     // Another tenant is not in the comparison set.
-    const other = await submit(skillPlugin(`@mk/c3-${uniq()}`, '1.0.0', { dep: pkg({ name: dep, files: { 'a.js': '// 3' } }) }), { who: 'ua1', reviewer: 'p1' });
+    const other = await submit(skillPlugin(`@mk/c3-${uniq()}`, '1.0.0', { dep: pkg({ name: dep, files: { 'a.js': '// 3' } }) }), { who: 'ua1', reviewer: 'fallback' });
     await s.intakeAll();
     expect((await view(other.versionId, 'ua1')).meta.state).toBe('pending-review');
     // Returned versions leave the comparison set.
@@ -345,6 +347,8 @@ describe('内核兼容与标识格式（AC11、AC25）', () => {
     await s.intakeAll();
     const rows = (await s.owner.withOwner((tx) => tx.query<{ reference_rows: Record<string, Record<string, unknown[]>>; kernel_versions: string[]; mcp_servers: Record<string, unknown[]> }>('select reference_rows, kernel_versions, mcp_servers from market_versions where id = $1', [v.versionId]))).rows[0]!;
     expect(rows.kernel_versions).toEqual(['1.0.0']);
+    // Spec 045 (security review M1): this stack's kernel has no authoring composition (like 0.2.2-rc.2), so no authoring
+    // rows are recorded; with it, authoring rows are recorded too (authoring-market-rows.isolation.test.ts).
     expect(Object.keys(rows.reference_rows['1.0.0']!).toSorted()).toEqual(['personal', 'personal-no-local-tools']);
     expect(rows.reference_rows['1.0.0']!.personal).toEqual([{ id: `fx-${name.split('/').pop()}`, bundle: name, enabled: true }]);
     // Spec 044 (kernel M2): MCP definitions per kernel version (an object; the fake kernel's skill fixture has none).

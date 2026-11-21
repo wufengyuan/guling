@@ -72,7 +72,9 @@ async function authoredVersion(author: string, o: { state?: 'checking' | 'pendin
     await tx.query("insert into market_versions (id, tenant_id, entry_id, archive_sha256, archive_bytes, submitted_by, origin, source_draft_id) values ($1, $2, $3, $4, 10, $5, 'authoring', $6)", [id, tenant, entry, sha, author, randomUUID()]);
     if (o.reviewer !== undefined) await tx.query('update market_versions set reviewer_id = $2, fallback_review = $3 where id = $1', [id, o.reviewer, o.fallback ?? false]);
     if (o.state === 'pending-review' || o.state === 'published') {
-      await tx.query("update market_versions set state = 'pending-review', version = '1.0.0', packages = $2, kernel_versions = '{1.0.0}' where id = $1", [id, JSON.stringify(o.packages ?? [{ name, version: '1.0.0', integrity: `sha512-${'B'.repeat(86)}==`, file: 'x-1.0.0.tgz', offset: 0, length: 4 }])]);
+      // Intake records reference rows for every policy, authoring included (spec 045 security review M1).
+      const row = [{ id: `fx-${name.split('/').pop()!}`, bundle: name, enabled: true }];
+      await tx.query("update market_versions set state = 'pending-review', version = '1.0.0', packages = $2, kernel_versions = '{1.0.0}', reference_rows = $3 where id = $1", [id, JSON.stringify(o.packages ?? [{ name, version: '1.0.0', integrity: `sha512-${'B'.repeat(86)}==`, file: 'x-1.0.0.tgz', offset: 0, length: 4 }]), JSON.stringify({ '1.0.0': { personal: row, 'personal-no-local-tools': row, authoring: row } })]);
       await tx.query('insert into market_archive_chunks (tenant_id, archive_sha256, seq, data) values ($1, $2, 0, $3) on conflict do nothing', [tenant, sha, Buffer.from('mkt0')]);
     }
     if (o.state === 'published') await tx.query("update market_versions set state = 'published', decided_by = reviewer_id, decided_at = now(), published_at = now() where id = $1", [id]);

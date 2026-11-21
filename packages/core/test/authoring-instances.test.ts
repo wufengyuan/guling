@@ -49,6 +49,8 @@ describe('规格 043 AC4 数据上限、出域与执行者', () => {
   });
 });
 
+const row = (id: string, bundle: string) => ({ id, bundle, enabled: true });
+
 describe('规格 043 AC9 创作实例的有效插件集', () => {
   // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this block
   const installs = (set: PluginArchiveRef[]): EffectivePluginSetSource => ({ resolve: async () => set, rowDisables: async () => [] });
@@ -93,6 +95,27 @@ describe('规格 043 AC9 创作实例的有效插件集', () => {
     const r = await new AuthoringPluginSet({ installs: installs([]), trials: src }).resolve(T, M, S, 'clinical', 'inst');
     expect(r.set).toEqual([]);
     expect(removed).toEqual(['t-data']);
+  });
+
+  it('REQ-PLG-005 没有该内核版本创作参考行的归档不进入创作实例且显示为参考行缺失，从不借用个人参考行（规格 045 安全审查 M1）', async () => {
+    const withRows = ref('@guling-x/with', { sha256: '3'.repeat(64), referenceRows: { k1: { personal: [row('w', '@guling-x/with')], 'personal-no-local-tools': [row('w', '@guling-x/with')], authoring: [row('w', '@guling-x/with')] } } });
+    const personalOnly = ref('@guling-x/personal-only', { sha256: '4'.repeat(64), referenceRows: { k1: { personal: [row('p', '@guling-x/personal-only')], 'personal-no-local-tools': [row('p', '@guling-x/personal-only')] } } });
+    const failsPrep = ref('@guling-x/fails', { sha256: '5'.repeat(64), referenceRows: { k1: { authoring: [row('f', '@guling-x/fails')], prepareFails: true } as never } });
+    const reviewNoRows = ref('@guling-x/review-norows', { sha256: '6'.repeat(64), referenceRows: { k1: { personal: [] } } });
+    const draft = ref('@guling-x/draft', { sha256: '7'.repeat(64) });
+    const { src, removed } = trialSource([
+      { trialId: 't-review-norows', origin: 'review', rootName: reviewNoRows.root.name, sha256: reviewNoRows.sha256, admissible: true, ref: reviewNoRows },
+      // drafts never have reference rows (their new rows are judged as observed rows)
+      { trialId: 't-draft', origin: 'draft', rootName: draft.root.name, sha256: draft.sha256, admissible: true, ref: draft, draftOwner: M },
+    ]);
+    const r = await new AuthoringPluginSet({ installs: installs([withRows, personalOnly, failsPrep]), trials: src }).resolve(T, M, S, 'clinical', 'inst', 'k1');
+    expect(r.set.map((x) => x.root.name).toSorted()).toEqual(['@guling-x/draft', '@guling-x/with']);
+    expect(r.excluded.map((x) => [x.name, x.reason]).toSorted()).toEqual([['@guling-x/fails', 'reference-missing'], ['@guling-x/personal-only', 'reference-missing']]);
+    expect(removed).toEqual(['t-review-norows']);
+    // another kernel version (no rows at all) excludes every market archive
+    const other = await new AuthoringPluginSet({ installs: installs([withRows]), trials: trialSource([]).src }).resolve(T, M, S, 'clinical', 'inst', 'k2');
+    expect(other.set).toEqual([]);
+    expect(other.excluded).toEqual([{ sha256: withRows.sha256, name: withRows.root.name, reason: 'reference-missing' }]);
   });
 
   it('REQ-PLG-005 来源出错不是空集', async () => {

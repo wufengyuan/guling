@@ -6,6 +6,8 @@ export default defineConfig({
   testDir: import.meta.dirname,
   testMatch: '*.spec.ts',
   globalSetup: './global-setup.ts',
+  // Spec 045 AC16: clears the run's platform admins and disables its tenant; a failure fails the run.
+  globalTeardown: './global-teardown.ts',
   outputDir: OUTPUT_DIR,
   workers: 1,
   retries: 0,

@@ -7,6 +7,10 @@ import type { Page, Request } from '@playwright/test';
 import { buildAll } from '../../tools/plugin-fixtures/src/build.ts';
 import { cjk, expect, login, test } from './fixtures.ts';
 import { ROOT, baseURL, readFixture, type Account } from './paths.ts';
+import { releaseSuiteHosts } from './console-helpers.ts';
+
+// Spec 045 (review B): personal hosts are shared by tenants; this suite's instances are stopped when it ends.
+test.afterAll(async () => releaseSuiteHosts());
 
 // Loaded at run time (its Node-side fetch types are not part of the browser suite's type check).
 const MARKET_CHECKS = `${ROOT}/tools/stack/src/market-checks.ts`;

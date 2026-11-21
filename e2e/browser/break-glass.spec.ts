@@ -2,6 +2,10 @@
 // session; an auditor finds the record in red in the console report and reviews it. Synthetic users and text only.
 import { randomBytes } from 'node:crypto';
 import { cjk, expect, login, test, watchCsp } from './fixtures.ts';
+import { releaseSuiteHosts } from './console-helpers.ts';
+
+// Spec 045 (review B): personal hosts are shared by tenants; this suite's instances are stopped when it ends.
+test.afterAll(async () => releaseSuiteHosts());
 
 test.describe.configure({ mode: 'serial' });
 

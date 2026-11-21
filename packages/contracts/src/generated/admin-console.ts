@@ -226,6 +226,7 @@ export interface operations {
                 /** @description 只看该空间的空间范围安装与禁用 */
                 spaceId?: components["schemas"]["Id"];
                 packageName?: components["schemas"]["NpmPackageName"];
+                /** @description 服务端签发的键集游标（含根包名，至多 640 字符） */
                 cursor?: string;
             };
             header?: never;

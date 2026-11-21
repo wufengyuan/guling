@@ -20,6 +20,8 @@ export type VerifyMode = Schemas['AuditVerifyRequest']['mode'];
 
 export interface AuditQuery {
   type?: string;
+  /** Spec 045: plugin / market / data-plugin / instance (server-side fixed table). */
+  category?: string;
   actor?: string;
   sessionId?: string;
   from?: string;
@@ -81,7 +83,10 @@ export function consoleAccess(me: Schemas['Me']) {
   // Spec 018 AC10: tenant admins set the retention; auditors read it.
   const retentionEditor = me.member.tenantRoles.includes('tenant_admin');
   const retentionReader = me.member.tenantRoles.includes('auditor');
-  return { admin: isAdmin, ownedSpaces, auditor, exporter, retentionEditor, retentionReader, any: isAdmin || ownedSpaces.length > 0 || auditor };
+  // Spec 045: the market review queue is only for tenant admins (security L12); the platform area only for platform admins.
+  const tenantAdmin = me.member.tenantRoles.includes('tenant_admin');
+  const platform = me.member.platformAdmin;
+  return { admin: isAdmin, tenantAdmin, platform, ownedSpaces, auditor, exporter, retentionEditor, retentionReader, any: isAdmin || ownedSpaces.length > 0 || auditor };
 }
 
 /**

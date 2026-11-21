@@ -174,6 +174,13 @@ flowchart TB
 - 数据库：迁移 0028（数据源、绑定与凭据引用归属、按安装的工具确认、目录代号、角色上限、运行时状态、会话挂载，平台表 `platform_data_allowlist`、`data_runner_pins`；定义者函数 `auth_data_mount`、`data_tool_catalog`、`data_called_for_session`、`data_calls_unmatched`、`data_install_archive`）；`packages/db/src/data-plugins.ts`。
 - 应用：server `handlers/data-plugins.ts`（`data-gateway.yaml`）、`data-runners.ts`（控制客户端）；data-plane `mcp.ts` 个人监听的 `/mcp/i/<实例>/d/<挂载 id>`、`data-runner-client.ts`、`rate-limit.ts`；运行器 `apps/plugin-runner/src/data/`、`sandbox/data-init.ts`、`sandbox/data-install.ts`；运行时宿主中继的确切数据挂载路径列表与每实例限速；工作台 `evidence/source.ts` 的 `gatewayEvidence`。
 
+### 管理控制台（规格 045，步骤 9.7）
+
+- 界面：工作台同一应用的 `apps/workbench/src/console`：分组菜单（成员与权限、插件、数据、实例、其他与只对平台管理员显示的平台区）与子路由 `console/route.ts`（页面名白名单、来源枚举、id 为 uuid，路由从不触发写操作）；市场审核（`console/market/*`：队列、审核页、文件查看器、上传与改派审核人、撤回、晋升、平台市场开放）、已安装插件、数据插件与数据源、个人实例与名额、平台区（租户、平台市场审核、兜底审核、包决定、撤回请求、允许清单、运行器）、权限说明（`@guling/contracts` 的 `permission-matrix.ts`，与服务端授权测试共用）；第三方文本一律经 `text/invisible.ts` 的共享不可见字符处理。
+- 接口：既有写接口（只有 `submitTenantMarketVersion` / `assignTenantMarketReviewer` 的审核人参数改为 `ReviewerRef`，接受不透明的 `platform-fallback`）；新只读接口 `admin-console.yaml`（`listTenantInstalls`、`getDataPluginSpaces`、`listSpaceDataPlugins`，server `handlers/admin-console.ts`）；`internal.yaml` 增补 `searchAudit.category`、`listPackageDecisions`、`MarketVersionMeta.origin` 与版本内容的包清单。
+- 领域：`packages/core/src/market/installs-admin.ts`（授权先于查找、可见范围谓词、严格游标、使用中实例数）、`audit/categories.ts`（审计类别固定表）、`MarketService` 的 `toTenantVersionMeta`（兜底审核人标识只对其本人）与列表上限 + 1 → 503、`DataPluginService.spacesOf / forSpace`。
+- 数据库：迁移 0029（`platform_market_decisions_list` 与只供列表的 `market_decision_effective`、`market_assign_reviewer` 收紧、三个平台列表读取 501 行）。
+
 ## 5.5 基础设施与横切构件
 
 | 构件 | 组件 | 用途 | 部署 |

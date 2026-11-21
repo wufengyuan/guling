@@ -3,8 +3,10 @@
 // tables only through definer functions — `guling_app` holds no table privilege on them (R122; the docs-gate keeps the
 // platform function names to this file, installs.ts, the intake worker and the revocation module). Hashes are 32-byte
 // bytea in the database and lowercase hex here.
-import { DomainError, type CatalogVersion, type ClaimedVersion, type EntryInput, type IntakeRepository, type IntakeResult, type MarketSource, type PackageDecision, type PendingIntake, type PlatformMarketRepository, type TenantMarketRepository, type Triple, type VersionContent, type VersionMeta } from '@guling/core';
+import { DomainError, resultTooLarge, type CatalogVersion, type ClaimedVersion, type EntryInput, type IntakeRepository, type IntakeResult, type MarketSource, type PackageDecision, type PackageDecisionStatus, type PendingIntake, type PlatformMarketRepository, type TenantMarketRepository, type Triple, type VersionContent, type VersionMeta } from '@guling/core';
 import type { Database, Tx } from './pool.ts';
+
+export const REVIEWER_CANDIDATES_CAP = 100;
 
 const buf = (h: string) => Buffer.from(h, 'hex');
 
@@ -60,6 +62,7 @@ interface MetaRow {
   submitted_by: string;
   reviewer_id: string | null;
   fallback_review?: boolean;
+  origin?: string | null;
   created_at: Date;
   decided_at: Date | null;
   archive_sha256: Buffer;
@@ -69,10 +72,11 @@ const toMeta = (source: MarketSource, r: MetaRow): VersionMeta => ({
   source, versionId: r.version_id, entryId: r.entry_id, entryTitle: r.entry_title, packageName: r.package_name, version: r.version, state: r.state, rejectCode: r.reject_code,
   installSuspended: r.install_suspended, submittedBy: r.submitted_by, reviewerId: r.reviewer_id, fallbackReview: r.fallback_review === true, createdAt: r.created_at, decidedAt: r.decided_at,
   sha256: r.archive_sha256.toString('hex'), ...(r.tenant_id === undefined ? {} : { tenantId: r.tenant_id }),
+  ...(r.origin === undefined || r.origin === null ? {} : { origin: r.origin as NonNullable<VersionMeta['origin']> }),
 });
 
 const TENANT_META = `select v.id as version_id, e.id as entry_id, e.title as entry_title, e.package_name, v.version, v.state, v.reject_code, v.install_suspended,
-  v.submitted_by, v.reviewer_id, v.fallback_review, v.created_at, v.decided_at, v.archive_sha256
+  v.submitted_by, v.reviewer_id, v.fallback_review, v.created_at, v.decided_at, v.archive_sha256, v.origin
   from market_versions v join market_entries e on e.tenant_id = v.tenant_id and e.id = v.entry_id`;
 
 interface ContentRow {
@@ -87,6 +91,7 @@ const toContent = (r: ContentRow, promotion?: Record<string, unknown> | null): V
 });
 
 interface CatalogRow {
+  fallback_review?: boolean;
   entry_id: string;
   package_name: string;
   title: string;
@@ -124,7 +129,7 @@ const toCatalog = (source: MarketSource, r: CatalogRow): CatalogVersion => ({
   versionId: r.version_id, version: r.version, state: r.state, sha256: r.archive_sha256.toString('hex'), installSuspended: r.install_suspended, kernelVersions: r.kernel_versions,
   executable: r.executable_static !== false, hasSkills: r.has_skills === true, skills: r.skills ?? [], contentKinds: r.categories_detected, packages: r.packages ?? [], referenceRows: r.reference_rows ?? {},
   readme: r.readme, icon: r.icon === null || r.icon_type === null ? null : { type: r.icon_type, base64: r.icon.toString('base64') }, reviewerId: r.reviewer_id, decidedAt: r.decided_at, publishedAt: r.published_at,
-  blocked: r.blocked, hints: r.hints ?? [],
+  blocked: r.blocked, hints: r.hints ?? [], ...(r.fallback_review === true ? { fallbackReview: true } : {}),
   kind: r.kind ?? 'dsh', mcpServers: r.mcp_servers ?? {}, ...(r.data_declaration === null || r.data_declaration === undefined ? {} : { dataDeclaration: r.data_declaration }), ...(r.data_admitted_kernels ? { dataAdmittedKernels: r.data_admitted_kernels } : {}),
 });
 
@@ -163,13 +168,14 @@ export class PgTenantMarketRepository implements TenantMarketRepository {
     });
   }
 
-  async assignReviewer(tenantId: string, actor: string, versionId: string, reviewerId: string): Promise<boolean> {
+  /** `null` = the opaque platform fallback (spec 045: a platform admin is never named by member id). */
+  async assignReviewer(tenantId: string, actor: string, versionId: string, reviewerId: string | null): Promise<boolean> {
     const r = await this.run<{ f: boolean }>(tenantId, 'select market_assign_reviewer($1, $2, $3) as f', [actor, versionId, reviewerId]);
     return r[0]!.f;
   }
 
   async versions(tenantId: string, state?: string): Promise<VersionMeta[]> {
-    const r = await this.run<MetaRow & Record<string, unknown>>(tenantId, `${TENANT_META} where ($1::text is null or v.state = $1) order by v.created_at desc limit 500`, [state ?? null]);
+    const r = await this.run<MetaRow & Record<string, unknown>>(tenantId, `${TENANT_META} where ($1::text is null or v.state = $1) order by v.created_at desc limit 501`, [state ?? null]);
     return r.map((x) => toMeta('tenant', x));
   }
 
@@ -256,7 +262,7 @@ export class PgTenantMarketRepository implements TenantMarketRepository {
   async catalog(tenantId: string): Promise<CatalogVersion[]> {
     const tenant = await this.run<CatalogRow>(tenantId, `select e.id as entry_id, e.package_name, e.title, e.description, e.categories, e.labels, null::text as author_label,
         v.id as version_id, v.version, v.state, v.archive_sha256, v.install_suspended, v.kernel_versions, v.executable_static, v.has_skills, v.skills, v.categories_detected,
-        v.packages, v.reference_rows, v.readme, v.icon, v.icon_type, v.reviewer_id, v.decided_at, v.published_at,
+        v.packages, v.reference_rows, v.readme, v.icon, v.icon_type, v.reviewer_id, v.fallback_review, v.decided_at, v.published_at,
         array(select distinct h->>'kind' from jsonb_array_elements(coalesce(v.intake->'hints', '[]'::jsonb)) h order by 1) as hints, false as blocked,
         e.kind, v.mcp_servers, v.data_declaration, v.data_admitted_kernels
       from market_versions v join market_entries e on e.tenant_id = v.tenant_id and e.id = v.entry_id
@@ -293,7 +299,9 @@ export class PgTenantMarketRepository implements TenantMarketRepository {
 
   /** Active tenant admins other than `memberId` (ids and display names only). */
   async reviewerCandidates(tenantId: string, memberId: string): Promise<{ id: string; displayName: string }[]> {
-    const r = await this.run<{ id: string; display_name: string }>(tenantId, "select id, display_name from members where status = 'active' and 'tenant_admin' = any(tenant_roles) and id <> $1 order by display_name limit 100", [memberId]);
+    // Spec 045 (security review L1): capped, never truncated (cap + 1 → 503 `result-too-large`).
+    const r = await this.run<{ id: string; display_name: string }>(tenantId, `select id, display_name from members where status = 'active' and 'tenant_admin' = any(tenant_roles) and id <> $1 order by display_name limit ${REVIEWER_CANDIDATES_CAP + 1}`, [memberId]);
+    if (r.length > REVIEWER_CANDIDATES_CAP) throw resultTooLarge();
     return r.map((x) => ({ id: x.id, displayName: x.display_name }));
   }
 
@@ -448,6 +456,14 @@ export class PgPlatformMarketRepository implements PlatformMarketRepository {
 
   async vulndbImport(actor: string, id: string, digest: string, updatedAt: Date) {
     return (await this.run<{ id: string }>('select platform_market_vulndb_import($1, $2, $3, $4) as id', [actor, id, buf(digest), updatedAt]))[0]!.id;
+  }
+
+  /** Spec 045: every package decision with its decision-level status (definer function, at most 1 001 rows). */
+  async decisionsList(actor: string) {
+    const r = await this.run<{ id: string; kind: string; name: string; version: string; integrity: string; detail: Record<string, unknown>; reason: string; compensating_control: string | null; severity: string | null;
+      expires_at: Date | null; decided_by: string; decided_at: Date; second_approver: string | null; second_approved_at: Date | null; revoked_at: Date | null; status: string }>('select * from platform_market_decisions_list($1)', [actor]);
+    return r.map((x) => ({ id: x.id, kind: x.kind, name: x.name, version: x.version, integrity: x.integrity, detail: x.detail, reason: x.reason, compensatingControl: x.compensating_control, severity: x.severity,
+      expiresAt: x.expires_at, decidedBy: x.decided_by, decidedAt: x.decided_at, secondApprover: x.second_approver, secondApprovedAt: x.second_approved_at, revokedAt: x.revoked_at, status: x.status as PackageDecisionStatus }));
   }
 
   async revocationRequests(actor: string) {

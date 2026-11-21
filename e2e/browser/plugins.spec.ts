@@ -7,6 +7,10 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { cjk, expect, login, test, watchCsp } from './fixtures.ts';
+import { releaseSuiteHosts } from './console-helpers.ts';
+
+// Spec 045 (review B): personal hosts are shared by tenants; this suite's instances are stopped when it ends.
+test.afterAll(async () => releaseSuiteHosts());
 
 test.describe.configure({ mode: 'serial' });
 
@@ -71,7 +75,7 @@ test('REQ-FAC-004 插件：上传 → 检查 → 试跑 → 提交 → 非作者
   const reviewer = await reviewerContext.newPage();
   await login(reviewer, fx, accounts.reviewer);
   await reviewer.getByRole('button', { name: cjk('管理') }).click();
-  await reviewer.getByRole('menuitem', { name: '插件' }).click();
+  await reviewer.getByRole('menuitem', { name: '连接器插件' }).click();
   await reviewer.getByTestId(`plugin-review-${name}`).click();
   const review = reviewer.getByTestId('plugin-review');
   await expect(review.getByTestId('plugin-source').first()).toBeVisible();

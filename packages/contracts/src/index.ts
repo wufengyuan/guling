@@ -15,3 +15,6 @@ export type ErrorDto = components['schemas']['Error'];
 export type { components as AuthoringComponents, operations as AuthoringOperations } from './generated/authoring.ts';
 export type { components as DataGatewayComponents, operations as DataGatewayOperations, paths as DataGatewayPaths } from './generated/data-gateway.ts';
 export type { components as DataPluginRunnerComponents, paths as DataPluginRunnerPaths } from './generated/data-plugin-runner.ts';
+export type { components as AdminConsoleComponents, operations as AdminConsoleOperations, paths as AdminConsolePaths } from './generated/admin-console.ts';
+// Spec 045 design 2.7: the hand-written permission expectation table (not generated).
+export { MATRIX_ROLES, MATRIX_ROLE_LABELS, PERMISSION_MATRIX, type MatrixCell, type MatrixRole, type PermissionRow } from './permission-matrix.ts';

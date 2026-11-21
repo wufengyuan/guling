@@ -82,7 +82,7 @@ const isTenantAdmin = (p: Principal) => p.platformAdmin || p.tenantRoles.include
  * space_owner comes from regular membership only: a grant can never carry it (database constraint), and when the
  * principal says which spaces are regular memberships, a space outside them is never "owned" (defence in depth).
  */
-const ownsSpace = (p: Principal, spaceId: string | undefined) =>
+export const ownsSpace = (p: Principal, spaceId: string | undefined): boolean =>
   spaceId !== undefined && (p.memberships === undefined || p.memberships.has(spaceId)) && (p.spaceRoles.get(spaceId) ?? []).includes('space_owner');
 const isAuditor = (p: Principal) => p.tenantRoles.includes('auditor');
 /**

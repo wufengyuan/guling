@@ -7,10 +7,10 @@ import { useState } from 'react';
 import { admin } from '../api/admin.ts';
 import { ApiError, api, type Plugin, type PluginBundle } from '../api/client.ts';
 import { CheckResult } from '../factory/PluginsTab.tsx';
+// Invisible and bidi characters are shown as \u{…} escapes (spec 045: the shared list replaces the local one).
+import { escapeInvisible } from '../text/invisible.ts';
 
-/** Invisible and bidi characters shown as \\u escapes (they never render as-is in a review). */
-// eslint-disable-next-line no-control-regex -- the point is to find and show control characters
-export const escapeInvisible = (s: string) => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f­​-‏‪-‮⁠-⁩﻿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+export { escapeInvisible };
 
 function Source({ bundle, base }: { bundle: PluginBundle; base?: PluginBundle | null }) {
   return (

@@ -23,7 +23,7 @@ info:
     `registry-record-conflict`、`already-opened`、`decision-exists`、`data-server-name-conflict`（规格 044）；413 `archive-too-large`、`file-too-large`；429 `upload-busy`（同一租户同时进行的上传超过 2 个）；
     另有 400 `entry-invalid`、`vulndb-invalid`、`archive-invalid`、`comment-required`、`decision-invalid`、`package-not-public`、`request-mismatch`、`space-required`；
     404 `file-not-found`、`opening-not-found`、`install-not-found`、`decision-not-found`、`request-not-found`；
-    503 `plugin-set-unavailable`、`intake-unavailable`、`market-unavailable`（市场服务未在本部署启用）；审计写入失败 503（操作不生效）。
+    503 `plugin-set-unavailable`、`intake-unavailable`、`market-unavailable`（市场服务未在本部署启用）、`result-too-large`（规格 045：没有游标的列表超过固定上限，服务端读取上限 + 1 行，超出即 503，从不截断返回）；审计写入失败 503（操作不生效）。
 
     DSH 式工作台（规格 042）新增的错误码：400 `row-disable-member-only`（按行停用只能用于成员本人范围）、`row-not-found`（行不属于该插件当前生效版本的参考行）、
     `skill-name-invalid`；404 `skill-not-found`；409 `row-disable-limit`（每成员行停用上限）、`skill-content-unavailable`（个人 skill 的正文不读取）；
@@ -644,7 +644,9 @@ paths:
       operationId: listInstances
       x-req: [REQ-SES-008, REQ-SES-010]
       tags: [admin]
-      description: 租户管理员查看本租户内核实例；个人实例另带成员、空间、用途、组合哈希前缀、内存与磁盘用量（规格 039 AC11），并附名额摘要（只有拒绝计数，不含排队）。
+      description: |
+        租户管理员查看本租户内核实例；个人实例另带成员、空间、用途、组合哈希前缀、内存与磁盘用量（规格 039 AC11），并附名额摘要（只有拒绝计数，不含排队）。
+        规格 045（安全审查 L1，行为收紧）：实例列表与个人实例列表各上限 200 行，服务端读取 201 行，超出即 503 `result-too-large`，从不截断；`personalQuota.running` 在数据库中计数，不取自列表。
       responses:
         '200':
           description: 实例
@@ -666,6 +668,7 @@ paths:
                       refused: { type: object, additionalProperties: { type: integer }, description: 按原因（`personal-instance-limit`、`personal-capacity`）的拒绝计数 }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/admin/instances/{instanceId}/restart:
     post:
       operationId: restartInstance
@@ -702,7 +705,7 @@ paths:
       operationId: listMyInstances
       x-req: [REQ-SES-010]
       tags: [sessions]
-      description: 成员本人的个人实例（规格 039 AC11）。
+      description: 成员本人的个人实例（规格 039 AC11）。上限 200 行（规格 045 安全审查 L1）：服务端读取 201 行，超出即 503 `result-too-large`，从不截断。
       responses:
         '200':
           description: 实例
@@ -710,6 +713,7 @@ paths:
             application/json:
               schema: { type: array, items: { $ref: '#/components/schemas/Instance' } }
         '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/me/instances/{instanceId}/restart:
     post:
       operationId: restartMyInstance
@@ -1060,13 +1064,19 @@ paths:
   /api/admin/audit:
     get:
       operationId: searchAudit
-      x-req: [REQ-AUD-002]
+      x-req: [REQ-AUD-002, REQ-CH-009]
       tags: [admin]
       description: |
         审计查询（审计员、平台管理员；租户管理员无权，职责分离）。按序号倒序；`type` 前缀匹配；`actor` 为成员标识或 system；
         `sessionId` 匹配对象为该会话或载荷 after.sessionId 为该会话的记录；`from` 含、`to` 不含；`before` 为严格小于的序号游标。
+        `category`（规格 045 设计 2.6，服务端固定表）：`plugin` 为前缀 `market.install-`、`market.row-`、`plugin.`（含规格 038 连接器插件的事件）、`authoring.`；
+        `market` 为前缀 `market.` 中除 `market.install-`、`market.row-` 以外的类型；`data-plugin` 为前缀 `data-source.`、`data-binding.`、`data-tool.`、`data-plugin.`、
+        `data-allowlist.`、`data-runner.` 与完整类型 `data.called`、`data.calling`、`data.credential-leak`（`data.` 下的其他类型，如列级加密的 `data.reencrypted`，不属于任何类别）；
+        `instance` 为前缀 `instance.`、`workspace.` 与完整类型 `tenant.personal-settings-changed`（相等匹配）。与 `type`、`actor`、`sessionId`、时间与 `before` 同时给出时取交集
+        （不相交即空结果）；其他取值 400。
       parameters:
         - { name: type, in: query, required: false, schema: { type: string, minLength: 1, maxLength: 64, pattern: '^[a-z0-9._-]+$' } }
+        - { name: category, in: query, required: false, schema: { type: string, enum: [plugin, market, data-plugin, instance] } }
         - { name: actor, in: query, required: false, schema: { type: string, pattern: '^(system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$' } }
         - { name: sessionId, in: query, required: false, schema: { $ref: '#/components/schemas/Id' } }
         - { name: from, in: query, required: false, schema: { type: string, format: date-time } }
@@ -1930,6 +1940,7 @@ paths:
         本空间的插件（规格 038）。本空间 `developer` / `space_owner`（正式成员关系）、租户管理员与审计员（只有元数据）可读，否则 404 `plugin-not-found`。
         每项带上线状态 `serving`：生产类别停用时已批准的插件为 `pending-capacity`（原因 `production-class-disabled`），没有空闲生产运行容器为
         `pending-capacity`（`no-free-runner`），重载过多为 `suspended`（`reload-limit`），隔离前提不满足为 `unavailable`（`plugins-unavailable`）。
+        上限 200 个（规格 045 安全审查 L1）：服务端读取 201 行，超出即 503 `result-too-large`，从不截断。
       parameters:
         - $ref: '#/components/parameters/SpaceId'
       responses:
@@ -2601,11 +2612,14 @@ paths:
       summary: 上传插件归档（进入入库）
       description: |
         `application/octet-stream`，≤ 64 MiB（超过 413 `archive-too-large`）。server 只计算 SHA-256 并按 1 MiB 分块写库，不解析内容；版本进入 `checking`。
-        同一杂凑已有版本时返回该版本（200）；同一根包版本号已有非终态或已发布版本 409 `version-exists`（入库时核对）。审核人须是本租户在职的租户管理员且不是提交者，
-        本租户没有其他合格的租户管理员时可以是平台管理员（兜底），否则 400 `reviewer-invalid`。
+        同一杂凑已有版本时返回该版本（200）；同一根包版本号已有非终态或已发布版本 409 `version-exists`（入库时核对）。
+        审核人（`ReviewerRef`，规格 045 起为既有写接口的改动）：成员 id 只能是本租户在职、不是提交者的租户管理员——直接传入平台管理员的成员 id 400 `reviewer-invalid`
+        （原先接受为兜底）；`platform-fallback` 只在本租户没有提交者以外的在职租户管理员时可用，server 在同一事务中指派一名在职、非提交者的平台管理员（审计
+        `market.version-submitted` 记录实际指派的审核人 id 与 `fallback: true`）；有其他合格租户管理员或没有合格平台管理员时 400 `reviewer-invalid`。
+        201 与同一杂凑幂等重放的 200 同样适用兜底审核人标识的隐藏（规格 045 起，行为收紧）：`fallbackReview` 为真而调用者不是该审核人时 `reviewerId` 为 `null`；兜底审核人的身份不在市场接口与控制台中显示，审计链保留其 id 以便追责（只有审计员与平台管理员可检索）。
       parameters:
         - $ref: '#/components/parameters/EntryId'
-        - { name: reviewerId, in: query, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { name: reviewerId, in: query, required: true, schema: { $ref: '#/components/schemas/ReviewerRef' } }
       requestBody:
         required: true
         content:
@@ -2635,7 +2649,9 @@ paths:
       x-req: [REQ-PLG-002, REQ-PLG-004]
       tags: [market]
       summary: 租户市场版本（元数据行）
-      description: 租户管理员。只含元数据行（标题、版本号、状态、提交者、审核人、时间、拒绝码）；内容见 getTenantMarketVersion。
+      description: |
+        租户管理员。只含元数据行（标题、版本号、状态、提交者、审核人、时间、拒绝码、来源）；内容见 getTenantMarketVersion。兜底审核人标识的隐藏（规格 045 起，行为收紧）：`fallbackReview` 为真而调用者不是该审核人时 `reviewerId` 为 `null`；兜底审核人的身份不在市场接口与控制台中显示，审计链保留其 id 以便追责（只有审计员与平台管理员可检索）。
+        上限 500 行（规格 045 起，行为收紧）：服务端读取 501 行，超出即 503 `result-too-large`，从不静默截断。
       parameters:
         - { name: state, in: query, schema: { $ref: '#/components/schemas/MarketVersionState' } }
       responses:
@@ -2643,16 +2659,17 @@ paths:
           description: 版本
           content:
             application/json:
-              schema: { type: array, items: { $ref: '#/components/schemas/MarketVersionMeta' } }
+              schema: { type: array, maxItems: 500, items: { $ref: '#/components/schemas/MarketVersionMeta' } }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/admin/market/versions/{versionId}:
     get:
       operationId: getTenantMarketVersion
       x-req: [REQ-PLG-002, REQ-PLG-004]
       tags: [market]
       summary: 版本详情
-      description: 提交者与被分配的审核人得到入库报告、文件清单、参考行、兼容内核与继承的包决定；租户管理员（维护者）只得到元数据行；其他人 404。已发布版本对租户管理员给出全部内容。
+      description: 提交者与被分配的审核人得到入库报告、文件清单、参考行、兼容内核与继承的包决定；租户管理员（维护者）只得到元数据行；其他人 404。已发布版本对租户管理员给出全部内容。兜底审核人标识的隐藏（规格 045 起，行为收紧）：`fallbackReview` 为真而调用者不是该审核人时 `reviewerId` 为 `null`；兜底审核人的身份不在市场接口与控制台中显示，审计链保留其 id 以便追责（只有审计员与平台管理员可检索）。
       parameters:
         - $ref: '#/components/parameters/VersionId'
       responses:
@@ -2690,14 +2707,15 @@ paths:
       x-req: [REQ-PLG-004]
       tags: [market]
       summary: 改派审核人
-      description: 租户管理员；规则同提交（400 `reviewer-invalid`）；写审计 `market.reviewer-changed`。
+      description: |
+        租户管理员；规则同提交（`ReviewerRef`：成员 id 只能是本租户在职、非提交者的租户管理员，`platform-fallback` 只在本租户没有其他合格租户管理员时可用；否则 400 `reviewer-invalid`）；写审计 `market.reviewer-changed`（记录实际指派的审核人 id，兜底时 `fallback: true`）。
       parameters:
         - $ref: '#/components/parameters/VersionId'
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/ReviewerInput' }
+            schema: { $ref: '#/components/schemas/TenantReviewerInput' }
       responses:
         '204': { description: 已改派 }
         '400': { $ref: '#/components/responses/Error' }
@@ -2971,7 +2989,7 @@ paths:
       x-req: [REQ-PLG-002, REQ-PLG-004]
       tags: [market]
       summary: 平台市场版本（元数据行）
-      description: 平台管理员。只含元数据行。
+      description: 平台管理员。只含元数据行。上限 500 行（规格 045 起，行为收紧）：服务端读取 501 行，超出即 503 `result-too-large`，从不静默截断。
       parameters:
         - { name: state, in: query, schema: { $ref: '#/components/schemas/MarketVersionState' } }
       responses:
@@ -2979,9 +2997,10 @@ paths:
           description: 版本
           content:
             application/json:
-              schema: { type: array, items: { $ref: '#/components/schemas/MarketVersionMeta' } }
+              schema: { type: array, maxItems: 500, items: { $ref: '#/components/schemas/MarketVersionMeta' } }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/platform/market/versions/{versionId}:
     get:
       operationId: getPlatformMarketVersion
@@ -3110,16 +3129,36 @@ paths:
       x-req: [REQ-PLG-004, NFR-SEC-010]
       tags: [market]
       summary: 待决定的包决定请求
-      description: 只含规则、位置与次数（路径命中以占位与杂凑），从不含命中文本。
+      description: 只含规则、位置与次数（路径命中以占位与杂凑），从不含命中文本。上限 500 行（规格 045 起，行为收紧）：服务端读取 501 行，超出即 503 `result-too-large`，从不静默截断。
       responses:
         '200':
           description: 请求
           content:
             application/json:
-              schema: { type: array, items: { $ref: '#/components/schemas/PackageRequest' } }
+              schema: { type: array, maxItems: 500, items: { $ref: '#/components/schemas/PackageRequest' } }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/platform/market/package-decisions:
+    get:
+      operationId: listPackageDecisions
+      x-req: [REQ-PLG-004, NFR-SEC-010, REQ-CH-009]
+      tags: [market]
+      summary: 已建立的包决定（规格 045，控制台"包决定"页）
+      description: |
+        平台管理员（经核对调用者的定义者函数 `platform_market_decisions_list`，其他人 403）。按决定时间倒序，含已撤销、已过期与待第二确认的决定。
+        `status` 是决定级状态，只供列表显示（入库判定按命中匹配，不变）：`revoked` 已撤销；`lapsed` 漏洞接受已到期或已做过期处理；`awaiting-confirmation`
+        严重漏洞接受尚无第二确认；其余 `effective`。`detail` 只有规则、位置、次数与路径占位（豁免）、漏洞编号与级别、脚本键（构建），从不含命中文本。
+        上限 1 000 行：服务端读取 1 001 行，超出即 503 `result-too-large`，从不截断。只读，不写审计。
+      responses:
+        '200':
+          description: 决定
+          content:
+            application/json:
+              schema: { type: array, maxItems: 1000, items: { $ref: '#/components/schemas/PackageDecision' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
     post:
       operationId: createPackageDecision
       x-req: [REQ-PLG-004, REQ-PLG-006, NFR-SEC-010, NFR-SEC-006]
@@ -3182,7 +3221,7 @@ paths:
       x-req: [REQ-PLG-004]
       tags: [market]
       summary: 租户撤回登记的平台撤回请求
-      description: 只含杂凑与次数，不含租户信息。
+      description: 只含杂凑与次数，不含租户信息。上限 500 行（规格 045 起，行为收紧）：服务端读取 501 行，超出即 503 `result-too-large`，从不静默截断。
       responses:
         '200':
           description: 请求
@@ -3190,6 +3229,7 @@ paths:
             application/json:
               schema:
                 type: array
+                maxItems: 500
                 items:
                   type: object
                   required: [sha256, firstAt, lastAt, count, resolvedAt]
@@ -3201,6 +3241,7 @@ paths:
                     resolvedAt: { type: [string, 'null'], format: date-time }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/platform/market/revocation-requests/{sha256}/resolve:
     post:
       operationId: resolveRevocationRequest
@@ -4144,12 +4185,13 @@ components:
         rejectCode: { type: [string, 'null'], description: '入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交）；数据插件（规格 044）另有 `data-declaration-missing`、`data-declaration-invalid`、`data-transport-unsupported`、`data-row-mismatch`、`data-build-unsupported`、`data-kernel-import`' }
         installSuspended: { type: boolean }
         submittedBy: { $ref: '#/components/schemas/Id' }
-        reviewerId: { type: [string, 'null'] }
+        reviewerId: { type: [string, 'null'], description: '租户版本：`fallbackReview` 为真而调用者不是该审核人时为 null（规格 045：兜底审核人的身份不在市场接口与控制台中显示，审计链保留其 id）' }
         fallbackReview: { type: boolean }
         createdAt: { type: string, format: date-time }
         decidedAt: { type: [string, 'null'], format: date-time }
         sha256: { $ref: '#/components/schemas/Sha256Hex' }
         tenantId: { type: string, format: uuid, description: 只在兜底审核待办中给出（被审核版本所属租户） }
+        origin: { type: string, enum: [upload, authoring, import, promotion], description: '规格 045：版本来源。租户版本为 `upload` 或 `authoring`（对话创作）；平台版本为 `import`（平台导入）或 `promotion`（晋升，平台版本只对平台管理员返回）' }
     MarketVersionView:
       type: object
       required: [meta, content]
@@ -4168,6 +4210,11 @@ components:
                 kernelVersions: { type: array, items: { type: string } }
                 inheritedDecisions: { type: array, items: { type: object, additionalProperties: true } }
                 promotion: { type: [object, 'null'], additionalProperties: true, description: 晋升版本的来源与签署（只对平台管理员） }
+                packages:
+                  type: array
+                  description: 规格 045：包清单（名、版本、完整性值），按入库报告中的序号排列（`intake.findings[].package`、`intake.hints[].package` 引用这一序号）；审核页据此按包分组（至多 2 000 个，与入库报告的包数上限相同）
+                  maxItems: 2000
+                  items: { type: object, additionalProperties: false, required: [name, version, integrity], properties: { name: { type: string, maxLength: 214 }, version: { type: string, maxLength: 256 }, integrity: { type: string, maxLength: 200 } } }
     MarketFileContent:
       type: object
       required: [sensitive, base64]
@@ -4178,8 +4225,19 @@ components:
       type: object
       additionalProperties: false
       required: [reviewerId]
+      description: 平台版本的改派（只接受成员 id，不接受 `platform-fallback`）
       properties:
         reviewerId: { $ref: '#/components/schemas/Id' }
+    ReviewerRef:
+      type: string
+      pattern: '^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|platform-fallback)$'
+      description: 租户版本的审核人（规格 045，与 `authoring.yaml` 的 `ReviewerRef` 同一形状）：本租户在职、非提交者的租户管理员的成员 id，或不透明的 `platform-fallback`（平台审核兜底）
+    TenantReviewerInput:
+      type: object
+      additionalProperties: false
+      required: [reviewerId]
+      properties:
+        reviewerId: { $ref: '#/components/schemas/ReviewerRef' }
     MarketDecisionInput:
       type: object
       additionalProperties: false
@@ -4358,6 +4416,28 @@ components:
         reason: { type: string, minLength: 1, maxLength: 500 }
         compensatingControl: { type: string, minLength: 1, maxLength: 500 }
         expiresAt: { type: string, format: date-time }
+    PackageDecision:
+      type: object
+      additionalProperties: false
+      required: [id, kind, name, version, integrity, detail, reason, compensatingControl, severity, expiresAt, decidedBy, decidedAt, secondApprover, secondApprovedAt, revokedAt, status]
+      description: 规格 045：已建立的包决定（只读列表项）
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        kind: { type: string, enum: [sensitive-exemption, vuln-acceptance, build-approval] }
+        name: { type: string }
+        version: { type: string }
+        integrity: { type: string }
+        detail: { type: object, additionalProperties: true, description: 豁免：命中清单（规则、位置或路径占位、次数）；漏洞：编号与级别；构建：脚本键。从不含命中文本 }
+        reason: { type: string }
+        compensatingControl: { type: [string, 'null'] }
+        severity: { type: [string, 'null'], enum: [LOW, MEDIUM, HIGH, CRITICAL, UNKNOWN, null] }
+        expiresAt: { type: [string, 'null'], format: date-time }
+        decidedBy: { $ref: '#/components/schemas/Id' }
+        decidedAt: { type: string, format: date-time }
+        secondApprover: { type: [string, 'null'] }
+        secondApprovedAt: { type: [string, 'null'], format: date-time }
+        revokedAt: { type: [string, 'null'], format: date-time }
+        status: { type: string, enum: [effective, awaiting-confirmation, lapsed, revoked], description: 决定级状态（只供列表显示） }
     PackageRequest:
       type: object
       required: [kind, name, version, integrity, detail, detailSha256, firstAt, lastAt, count]

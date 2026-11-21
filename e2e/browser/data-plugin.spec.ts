@@ -12,6 +12,10 @@ import { ENV_PATH } from '../../tools/stack/src/compose.ts';
 import { caller, ensureConfigured, ensureInstalled } from '../../tools/stack/src/data-plugin-checks.ts';
 import { expect, test } from './fixtures.ts';
 import type { Fixture } from './paths.ts';
+import { releaseDemoTenantHosts } from './console-helpers.ts';
+
+// Spec 045 (review B): this suite's personal instances (demo tenant) are stopped when it ends (shared personal hosts).
+test.afterAll(async () => releaseDemoTenantHosts());
 
 test.describe.configure({ mode: 'serial' });
 

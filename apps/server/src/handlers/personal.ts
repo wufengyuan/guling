@@ -60,7 +60,8 @@ export function personalHandlers(deps: ServerDeps): Record<string, Handler> {
       return {
         instances: [...shared, ...rows],
         personalQuota: {
-          running: rows.filter((r) => ['starting', 'ready', 'draining'].includes(r.status)).length,
+          // Spec 045 (security review L1): counted in the database, not from the (capped) list.
+          running: deps.runtime.personal === undefined ? 0 : await deps.runtime.personal.store.runningCount(principal.tenantId),
           tenantMax: settings?.tenantMax ?? defaults.tenantMax,
           memberMax: settings?.memberMax ?? 3,
           refused: deps.runtime.pool.personalRefusals(principal.tenantId),

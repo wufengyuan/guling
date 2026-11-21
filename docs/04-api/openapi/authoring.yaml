@@ -23,7 +23,7 @@ info:
     `review-trial-forbidden`；404 `session-not-found`、`draft-not-found`、`version-not-found`、`trial-not-found`；409 `authoring-needs-local-tools`、
     `trial-request-invalid`、`entry-owned-by-other`、`version-exists`、`name-version-conflict`、`state-conflict`、`review-trial-build-required`；413 `archive-too-large`；
     429 `authoring-quota`、`authoring-busy`、`submission-quota`、`rate-limited`；503 `authoring-unavailable`、`audit-unavailable`、`plugin-set-unavailable`、`profile-preparation-failed`、
-    `intake-unavailable`；授予性动作（创建、试用、提交、审核试用）的审计写入失败 503 `audit-unavailable`（操作不生效）；保护性动作（移除、重置）在审计失败时照常执行并重试审计。
+    `intake-unavailable`、`result-too-large`（规格 045：审核人候选超过上限）；授予性动作（创建、试用、提交、审核试用）的审计写入失败 503 `audit-unavailable`（操作不生效）；保护性动作（移除、重置）在审计失败时照常执行并重试审计。
 servers:
   - url: /
 security:
@@ -228,7 +228,7 @@ paths:
       description: |
         本租户在职的租户管理员中不是调用者的人（`candidateId` 为成员 id）；没有这样的人时只返回一个不透明候选
         `{ candidateId: platform-fallback, displayName: 平台审核（兜底）, fallback: true }`，由 server 在提交时指派一名在职、非作者的平台管理员（规格 041 AC12），
-        不向成员透露平台管理员身份。
+        不向成员透露平台管理员身份。候选上限 100 名（规格 045 安全审查 L1）：服务端读取 101 行，超出即 503 `result-too-large`，从不截断。
       parameters:
         - { name: spaceId, in: query, required: true, schema: { $ref: '#/components/schemas/Id' } }
       responses:
@@ -251,6 +251,7 @@ paths:
                         fallback: { type: boolean }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/authoring/submissions:
     get:
       operationId: listAuthoringSubmissions

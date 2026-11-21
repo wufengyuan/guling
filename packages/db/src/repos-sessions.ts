@@ -1,8 +1,10 @@
 // PostgreSQL implementations of the runtime/session ports (spec 003). RLS applies to every tenant-scoped call.
 import type { ApprovalRecord, ApprovalStatus, ApprovalStore, ApprovalSweepSource, EventStore, InstanceRecord, InstanceStatus, InstanceStore, InstructionScope, InstructionStore, NewApproval, PluginDraftBinding, SessionRecord, SessionStatus, SessionStore, SessionSweepSource, StoredEvent } from '@guling/core';
-import { COLUMNS, rowKeys } from '@guling/core';
+import { COLUMNS, resultTooLarge, rowKeys } from '@guling/core';
 import type { ColumnCrypto } from './envelope.ts';
 import type { Database } from './pool.ts';
+
+export const INSTANCE_LIST_CAP = 200;
 
 interface InstanceRow {
   id: string;
@@ -54,7 +56,9 @@ export class PgInstanceStore implements InstanceStore {
     await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_instances set restarts = $2, updated_at = now() where id = $1', [id, n]));
   }
   async list(tenantId: string): Promise<InstanceRecord[]> {
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<InstanceRow>('select * from kernel_instances order by started_at desc limit 200'));
+    // Spec 045 (security review L1): capped, never truncated (cap + 1 → 503 `result-too-large`).
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<InstanceRow>(`select * from kernel_instances order by started_at desc limit ${INSTANCE_LIST_CAP + 1}`));
+    if (rows.length > INSTANCE_LIST_CAP) throw resultTooLarge();
     return rows.map(toInstance);
   }
   async liveAcrossTenants(): Promise<{ tenantId: string; id: string; host: string }[]> {

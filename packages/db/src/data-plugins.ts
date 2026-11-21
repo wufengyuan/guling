@@ -221,6 +221,12 @@ export class PgDataPluginRepository implements R {
     return r === undefined ? undefined : { ceiling: r.ceiling_roles, roles: r.roles };
   }
 
+  /** Spec 045: every space's ceiling and narrowing of one install. */
+  async spaceRolesOf(tenantId: string, installId: string) {
+    const r = await this.db.withTenant(tenantId, (tx) => tx.query<{ space_id: string; ceiling_roles: string[] | null; roles: string[] | null }>('select space_id, ceiling_roles, roles from data_plugin_space_roles where install_id = $1', [installId]));
+    return new Map(r.rows.map((x) => [x.space_id, { ceiling: x.ceiling_roles, roles: x.roles }]));
+  }
+
   async putSpaceRoles(tenantId: string, installId: string, spaceId: string, r: { ceiling: string[] | null; roles: string[] | null }, actor: string) {
     await this.db.withTenant(tenantId, (tx) => tx.query(
       `insert into data_plugin_space_roles (tenant_id, install_id, space_id, ceiling_roles, roles, updated_by) values ($1, $2, $3, $4, $5, $6)

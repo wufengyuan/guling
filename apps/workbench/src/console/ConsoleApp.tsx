@@ -1,22 +1,46 @@
 import { useQuery } from '@tanstack/react-query';
-import { Badge, Empty, Layout, Menu } from 'antd';
-import { useState, type ReactNode } from 'react';
+import { Badge, Empty, Layout, Menu, Result } from 'antd';
+import { useEffect, useState, type ReactNode } from 'react';
 import { api, type Me } from '../api/client.ts';
 import { consoleAccess } from '../api/admin.ts';
+import { consoleApi } from '../api/admin-console.ts';
 import { AuditPage } from './AuditPage.tsx';
 import { BreakGlassPage } from './BreakGlassPage.tsx';
 import { GrantsPage } from './GrantsPage.tsx';
 import { InstancesPage } from './InstancesPage.tsx';
 import { MembersPage } from './MembersPage.tsx';
 import { ModelsPage } from './ModelsPage.tsx';
+import { PermissionsPage } from './PermissionsPage.tsx';
 import { PresetsPage } from './PresetsPage.tsx';
 import { PluginsPage } from './PluginsPage.tsx';
 import { SpacesPage } from './SpacesPage.tsx';
 import { TenantSettingsPage } from './TenantSettingsPage.tsx';
+import { DataPluginDetail } from './data/DataPluginDetail.tsx';
+import { DataPluginsPage } from './data/DataPluginsPage.tsx';
+import { DataSourcesPage } from './data/DataSourcesPage.tsx';
+import { SpaceDataPlugins } from './data/SpaceDataPlugins.tsx';
+import { InstallsPage } from './installs/InstallsPage.tsx';
+import { PlatformOpenings } from './market/PlatformOpenings.tsx';
+import { ReviewPage } from './market/ReviewPage.tsx';
+import { ReviewQueue } from './market/ReviewQueue.tsx';
+import { PackageDecisionsPage } from './platform/PackageDecisionsPage.tsx';
+import { AllowlistPage, DataRunnersPage, FallbackReviews, RevocationRequestsPage, TenantsPage } from './platform/pages.tsx';
+import { consoleHash, parseConsoleHash, type ConsolePage, type ConsoleRoute } from './route.ts';
 
-type Page = 'members' | 'spaces' | 'grants' | 'models' | 'presets' | 'plugins' | 'instances' | 'tenant' | 'audit' | 'break-glass';
+type Item = { key: ConsolePage; label: ReactNode };
+type Group = { key: string; label: string; children: Item[] };
 
-/** Spec 007 AC1: menu by role (display only — the server decides every request). Loaded lazily. */
+const count = (n: number | undefined, label: string, testId: string) => (
+  <Badge count={n ?? 0} size="small" offset={[10, 0]} data-testid={testId}>
+    {label}
+  </Badge>
+);
+
+/**
+ * Spec 007 AC1 / spec 045 AC1: grouped menu by role (display only — the server decides every request), sub-routes
+ * validated by `route.ts`, refresh stays on the same view, and a route the caller may not use shows a message without
+ * requesting that page's data.
+ */
 export default function ConsoleApp({ me }: { me: Me }) {
   const access = consoleAccess(me);
   // Spec 017 AC16: break-glass reviews are for tenant auditors; owners see their spaces' records read-only.
@@ -24,53 +48,137 @@ export default function ConsoleApp({ me }: { me: Me }) {
   const owner = access.ownedSpaces.length > 0;
   const pending = useQuery({ queryKey: ['break-glass', 'pending'], queryFn: () => api.breakGlassList('pending'), enabled: reviewer });
   const overdue = (pending.data ?? []).filter((r) => r.overdue).length;
-  const items: { key: Page; label: ReactNode }[] = [
-    ...(access.admin ? [{ key: 'members' as const, label: '成员' }] : []),
-    ...(access.admin || owner ? [{ key: 'spaces' as const, label: access.admin ? '空间' : '我负责的空间' }] : []),
-    ...(access.admin || owner ? [{ key: 'grants' as const, label: '访问授权' }] : []),
-    ...(access.admin || owner ? [{ key: 'models' as const, label: '模型目录' }] : []),
-    // Spec 036: review and retire agents (presets).
-    ...(access.admin || owner ? [{ key: 'presets' as const, label: 'Agent 审核' }] : []),
-    ...(access.admin || owner ? [{ key: 'plugins' as const, label: '插件' }] : []),
-    ...(access.admin ? [{ key: 'instances' as const, label: '内核实例' }] : []),
-    ...(access.admin ? [{ key: 'tenant' as const, label: '租户设置' }] : []),
-    ...(access.auditor ? [{ key: 'audit' as const, label: '审计' }] : []),
-    ...(reviewer || owner
-      ? [
-          {
-            key: 'break-glass' as const,
-            label: (
-              <Badge count={overdue} size="small" offset={[10, 0]} data-testid="break-glass-menu-count">
-                紧急访问
-              </Badge>
-            ),
-          },
-        ]
-      : []),
-  ];
-  const fromHash = location.hash.replace(/^#\/console\/?/, '') as Page;
-  const [page, setPage] = useState<Page | undefined>(items.some((i) => i.key === fromHash) ? fromHash : items[0]?.key);
-  const go = (p: Page) => {
-    setPage(p);
-    history.replaceState(null, '', `#/console/${p}`);
+  // Menu badges (spec 045 AC1): assigned pending reviews, assigned fallback reviews, open package decisions, revocation requests.
+  const myReviews = useQuery({ queryKey: ['console', 'versions', 'tenant', 'pending-review'], queryFn: () => consoleApi.versions('tenant', 'pending-review'), enabled: access.tenantAdmin, retry: false });
+  const fallback = useQuery({ queryKey: ['console', 'fallback'], queryFn: consoleApi.fallbackReviews, enabled: access.platform, retry: false });
+  const requests = useQuery({ queryKey: ['console', 'package-requests'], queryFn: consoleApi.packageRequests, enabled: access.platform, retry: false });
+  const decisions = useQuery({ queryKey: ['console', 'package-decisions'], queryFn: consoleApi.packageDecisions, enabled: access.platform, retry: false });
+  const revocations = useQuery({ queryKey: ['console', 'revocation-requests'], queryFn: consoleApi.revocationRequests, enabled: access.platform, retry: false });
+  const mine = (myReviews.data ?? []).filter((v) => v.reviewerId === me.member.id && v.state === 'pending-review').length;
+  const awaiting = (decisions.data ?? []).filter((d) => d.status === 'awaiting-confirmation').length;
+
+  const groups: Group[] = [
+    {
+      key: 'g-members', label: '成员与权限', children: [
+        ...(access.admin ? [{ key: 'members' as const, label: '成员' }] : []),
+        ...(access.admin || owner ? [{ key: 'spaces' as const, label: access.admin ? '空间' : '我负责的空间' }] : []),
+        ...(access.admin || owner ? [{ key: 'grants' as const, label: '访问授权' }] : []),
+        ...(access.admin || owner || access.auditor ? [{ key: 'permissions' as const, label: '权限说明' }] : []),
+      ],
+    },
+    {
+      key: 'g-plugins', label: '插件', children: [
+        ...(access.tenantAdmin ? [{ key: 'market-review' as const, label: count(mine, '市场审核', 'menu-count-review') }] : []),
+        ...(access.tenantAdmin || owner ? [{ key: 'installs' as const, label: '已安装插件' }] : []),
+        ...(access.tenantAdmin ? [{ key: 'platform-openings' as const, label: '平台市场开放' }] : []),
+        ...(access.admin || owner ? [{ key: 'plugins' as const, label: '连接器插件' }] : []),
+      ],
+    },
+    {
+      key: 'g-data', label: '数据', children: [
+        ...(access.tenantAdmin ? [{ key: 'data-plugins' as const, label: '数据插件' }, { key: 'data-sources' as const, label: '数据源' }] : []),
+        ...(owner ? [{ key: 'space-data-plugins' as const, label: '空间数据插件' }] : []),
+      ],
+    },
+    { key: 'g-instances', label: '实例', children: access.admin ? [{ key: 'instances' as const, label: '个人实例与名额' }] : [] },
+    {
+      key: 'g-other', label: '其他', children: [
+        ...(access.admin || owner ? [{ key: 'models' as const, label: '模型目录' }] : []),
+        // Spec 036: review and retire agents (presets).
+        ...(access.admin || owner ? [{ key: 'presets' as const, label: 'Agent 审核' }] : []),
+        ...(access.admin ? [{ key: 'tenant' as const, label: '租户设置' }] : []),
+        ...(access.auditor ? [{ key: 'audit' as const, label: '审计' }] : []),
+        ...(reviewer || owner ? [{ key: 'break-glass' as const, label: count(overdue, '紧急访问', 'break-glass-menu-count') }] : []),
+      ],
+    },
+    {
+      key: 'g-platform', label: '平台', children: access.platform
+        ? [
+            { key: 'tenants' as const, label: '租户' },
+            { key: 'platform-review' as const, label: '平台市场审核' },
+            { key: 'fallback-reviews' as const, label: count(fallback.data?.filter((v) => v.state === 'pending-review').length, '兜底审核', 'menu-count-fallback') },
+            { key: 'package-decisions' as const, label: count((requests.data?.length ?? 0) + awaiting, '包决定', 'menu-count-decisions') },
+            { key: 'revocation-requests' as const, label: count(revocations.data?.filter((r) => r.resolvedAt === null).length, '撤回请求', 'menu-count-revocations') },
+            { key: 'allowlist' as const, label: '数据源允许清单' },
+            { key: 'data-runners' as const, label: '数据插件运行器' },
+          ]
+        : [],
+    },
+  ].filter((g) => g.children.length > 0);
+  const allowed = new Set<ConsolePage>(groups.flatMap((g) => g.children.map((c) => c.key)));
+
+  const [route, setRoute] = useState<ConsoleRoute>(() => parseConsoleHash(location.hash));
+  useEffect(() => {
+    const onHash = () => setRoute(parseConsoleHash(location.hash));
+    addEventListener('hashchange', onHash);
+    return () => removeEventListener('hashchange', onHash);
+  }, []);
+  const navigate = (r: Exclude<ConsoleRoute, { kind: 'not-found' } | { kind: 'default' }>) => {
+    history.pushState(null, '', consoleHash(r));
+    setRoute(r);
   };
-  if (items.length === 0) return <Empty description="您没有管理权限" />;
+  const go = (p: ConsolePage) => navigate({ kind: 'page', page: p });
+
+  if (groups.length === 0) return <Empty description="您没有管理权限" />;
+  const first = groups[0]!.children[0]!.key;
+  const current: ConsoleRoute = route.kind === 'default' ? { kind: 'page', page: first } : route;
+  const permitted =
+    current.kind === 'page' ? allowed.has(current.page)
+    : current.kind === 'review' ? (current.source === 'tenant' ? access.tenantAdmin : access.platform)
+    : current.kind === 'data-plugin' ? access.tenantAdmin
+    : false;
+  const selected = current.kind === 'page' ? current.page : current.kind === 'review' ? (current.source === 'tenant' ? 'market-review' : current.source === 'platform' ? 'platform-review' : 'fallback-reviews') : current.kind === 'data-plugin' ? 'data-plugins' : undefined;
+  const openReview = (source: 'tenant' | 'platform' | 'fallback', versionId: string) => navigate({ kind: 'review', source, versionId });
+
+  let content: ReactNode;
+  if (current.kind === 'not-found') content = <Result status="404" title="页面不存在" />;
+  else if (!permitted) content = <Result status="403" title="您没有该页面的权限" />;
+  else if (current.kind === 'review') content = <ReviewPage source={current.source} versionId={current.versionId} me={me} access={access} onOpen={openReview} />;
+  else if (current.kind === 'data-plugin') content = <DataPluginDetail installId={current.installId} />;
+  else {
+    const p = current.page;
+    content = (
+      <>
+        {p === 'members' ? <MembersPage selfId={me.member.id} /> : null}
+        {p === 'spaces' ? <SpacesPage isAdmin={access.admin} ownedSpaces={access.ownedSpaces} /> : null}
+        {p === 'grants' ? <GrantsPage /> : null}
+        {p === 'permissions' ? <PermissionsPage /> : null}
+        {p === 'market-review' ? <ReviewQueue source="tenant" me={me} onOpen={openReview} /> : null}
+        {p === 'installs' ? <InstallsPage me={me} access={access} /> : null}
+        {p === 'platform-openings' ? <PlatformOpenings /> : null}
+        {p === 'plugins' ? <PluginsPage isAdmin={access.admin} ownedSpaces={access.ownedSpaces} /> : null}
+        {p === 'data-plugins' ? <DataPluginsPage onOpen={(installId) => navigate({ kind: 'data-plugin', installId })} /> : null}
+        {p === 'data-sources' ? <DataSourcesPage /> : null}
+        {p === 'space-data-plugins' ? <SpaceDataPlugins spaces={access.ownedSpaces} /> : null}
+        {p === 'instances' ? <InstancesPage /> : null}
+        {p === 'models' ? <ModelsPage canManage={access.admin} tenantId={me.tenantId} /> : null}
+        {p === 'presets' ? <PresetsPage isAdmin={access.admin} ownedSpaces={access.ownedSpaces} /> : null}
+        {p === 'tenant' ? <TenantSettingsPage canEdit={access.retentionEditor} /> : null}
+        {p === 'audit' ? <AuditPage canExport={access.exporter} showRetention={access.retentionReader} /> : null}
+        {p === 'break-glass' ? <BreakGlassPage canReview={reviewer} /> : null}
+        {p === 'tenants' ? <TenantsPage /> : null}
+        {p === 'platform-review' ? <ReviewQueue source="platform" me={me} onOpen={openReview} /> : null}
+        {p === 'fallback-reviews' ? <FallbackReviews onOpen={openReview} /> : null}
+        {p === 'package-decisions' ? <PackageDecisionsPage me={me} /> : null}
+        {p === 'revocation-requests' ? <RevocationRequestsPage /> : null}
+        {p === 'allowlist' ? <AllowlistPage /> : null}
+        {p === 'data-runners' ? <DataRunnersPage /> : null}
+      </>
+    );
+  }
   return (
     <Layout style={{ height: '100%' }}>
-      <Layout.Sider width={180} style={{ borderRight: '1px solid var(--rule)' }}>
-        <Menu mode="inline" selectedKeys={page ? [page] : []} items={items} onClick={(e) => go(e.key as Page)} aria-label="管理菜单" />
+      <Layout.Sider width={200} style={{ borderRight: '1px solid var(--rule)', overflow: 'auto' }}>
+        <Menu
+          mode="inline"
+          selectedKeys={selected ? [selected] : []}
+          items={groups.map((g) => ({ type: 'group' as const, key: g.key, label: g.label, children: g.children }))}
+          onClick={(e) => go(e.key as ConsolePage)}
+          aria-label="管理菜单"
+        />
       </Layout.Sider>
       <Layout.Content style={{ padding: 16, overflow: 'auto' }} data-testid="console-page">
-        {page === 'members' ? <MembersPage selfId={me.member.id} /> : null}
-        {page === 'spaces' ? <SpacesPage isAdmin={access.admin} ownedSpaces={access.ownedSpaces} /> : null}
-        {page === 'models' ? <ModelsPage canManage={access.admin} tenantId={me.tenantId} /> : null}
-        {page === 'presets' ? <PresetsPage isAdmin={access.admin} ownedSpaces={access.ownedSpaces} /> : null}
-        {page === 'plugins' ? <PluginsPage isAdmin={access.admin} ownedSpaces={access.ownedSpaces} /> : null}
-        {page === 'instances' ? <InstancesPage /> : null}
-        {page === 'tenant' ? <TenantSettingsPage canEdit={access.retentionEditor} /> : null}
-        {page === 'audit' ? <AuditPage canExport={access.exporter} showRetention={access.retentionReader} /> : null}
-        {page === 'grants' ? <GrantsPage /> : null}
-        {page === 'break-glass' ? <BreakGlassPage canReview={reviewer} /> : null}
+        {content}
       </Layout.Content>
     </Layout>
   );

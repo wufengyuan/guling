@@ -121,7 +121,8 @@ describe('撤回与安全撤回（AC18）', () => {
     const eT = (await s.req('POST', '/api/admin/market/entries', s.cookies.ta1!, { packageName: name, title: '合成', description: '' })).json().entryId as string;
     const vT = (await s.upload(`/api/admin/market/entries/${eT}/versions?reviewerId=${s.members.ta2}`, s.cookies.ta1!, bytes)).json() as { versionId: string; sha256: string };
     const eU = (await s.req('POST', '/api/admin/market/entries', s.cookies.ua1!, { packageName: name, title: '合成', description: '' })).json().entryId as string;
-    const vU = (await s.upload(`/api/admin/market/entries/${eU}/versions?reviewerId=${s.members.p1}`, s.cookies.ua1!, bytes)).json() as { versionId: string; sha256: string };
+    const vU = (await s.upload(`/api/admin/market/entries/${eU}/versions?reviewerId=platform-fallback`, s.cookies.ua1!, bytes)).json() as { versionId: string; sha256: string };
+    await s.pinFallbackReviewer(s.tenantU, vU.versionId, s.members.p1!);
     await s.intakeAll();
     await s.req('POST', `/api/admin/market/versions/${vT.versionId}/decision`, s.cookies.ta2!, { decision: 'approve', archiveSha256: vT.sha256 });
     await s.req('POST', `/api/platform/market/tenant-reviews/${vU.versionId}/decision`, s.cookies.p1!, { decision: 'approve', archiveSha256: vU.sha256 });
@@ -138,7 +139,8 @@ describe('撤回与安全撤回（AC18）', () => {
     const name = `@mk/pt-${uniq()}`;
     const bytes = archiveOf(skillPlugin(name));
     const eU = (await s.req('POST', '/api/admin/market/entries', s.cookies.ua1!, { packageName: name, title: '合成', description: '' })).json().entryId as string;
-    const vU = (await s.upload(`/api/admin/market/entries/${eU}/versions?reviewerId=${s.members.p1}`, s.cookies.ua1!, bytes)).json() as { versionId: string; sha256: string };
+    const vU = (await s.upload(`/api/admin/market/entries/${eU}/versions?reviewerId=platform-fallback`, s.cookies.ua1!, bytes)).json() as { versionId: string; sha256: string };
+    await s.pinFallbackReviewer(s.tenantU, vU.versionId, s.members.p1!);
     await s.intakeAll();
     await s.req('POST', `/api/platform/market/tenant-reviews/${vU.versionId}/decision`, s.cookies.p1!, { decision: 'approve', archiveSha256: vU.sha256 });
     const p = await publishPlatform(name, bytes);

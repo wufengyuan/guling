@@ -1,0 +1,11 @@
+{
+  "name": "@guling-fixture/console-build",
+  "version": "1.0.0",
+  "description": "Synthetic console fixture (spec 045): a skill row whose dependency declares an install script (build approval flow).",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json" },
+  "files": ["cordis.patch.yml", "skills"],
+  "dependencies": { "@guling-fixture/console-build-dep": "1.0.0" },
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

@@ -6,7 +6,7 @@ info:
     规格 045（步骤 9.7，REQ-CH-009）。管理控制台经 edge 访问；认证、错误结构与中文消息的约定同 `internal.yaml`
     （登录后服务端下发的 HttpOnly Cookie `guling_session`；错误统一为 `Error`）。本文件只放控制台缺少的三个**只读**接口，单独成文件以免与规格 043 / 044
     对共享 YAML 的改动交叉（规格 045 决定 3）。对 `internal.yaml` 既有接口的改动（审计检索的 `category`、平台包决定的列表、兜底审核人
-    `platform-fallback`、兜底审核人标识的隐藏、版本来源）见规格 045 设计"需要同步的文档"第 1 项，在规格 043 / 044 合入后写入。
+    `platform-fallback`、兜底审核人标识的隐藏、版本来源）已写入 `internal.yaml`（规格 045 T002）。
 
     **授权先于存在性判定**：每个操作先按调用者的角色判定，再查找对象。空间负责人传入不是自己负责的 `spaceId`（无论该空间是否存在）或 `scope=member`
     一律 403；只有已通过角色判定的调用者才可能得到 404。他租户对象与不存在的对象对租户管理员同为 404（无法区分）。
@@ -49,7 +49,7 @@ paths:
         - { name: scope, in: query, required: false, schema: { type: string, enum: [tenant, space, member] } }
         - { name: spaceId, in: query, required: false, description: 只看该空间的空间范围安装与禁用, schema: { $ref: '#/components/schemas/Id' } }
         - { name: packageName, in: query, required: false, schema: { $ref: '#/components/schemas/NpmPackageName' } }
-        - { name: cursor, in: query, required: false, schema: { type: string, maxLength: 200, pattern: '^[A-Za-z0-9_-]{1,200}$' } }
+        - { name: cursor, in: query, required: false, description: '服务端签发的键集游标（含根包名，至多 640 字符）', schema: { type: string, maxLength: 640, pattern: '^[A-Za-z0-9_-]{1,640}$' } }
       responses:
         '200':
           description: 安装或空间禁用（只有与 `list` 对应的数组非空）

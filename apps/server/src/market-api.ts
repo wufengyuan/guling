@@ -7,7 +7,7 @@ export const MARKET_OPERATIONS = [
   'decideTenantMarketVersion', 'recheckTenantMarketVersion', 'withdrawTenantMarketVersion', 'promoteTenantMarketVersion', 'listPlatformEntriesForTenant', 'openPlatformEntry',
   'closePlatformOpening', 'importPlatformArchive', 'importRegistryRecords', 'registerVulndbImport', 'listPlatformMarketVersions', 'getPlatformMarketVersion',
   'getPlatformMarketVersionFile', 'assignPlatformMarketReviewer', 'decidePlatformMarketVersion', 'recheckPlatformMarketVersion', 'withdrawPlatformMarketVersion',
-  'listPackageRequests', 'createPackageDecision', 'confirmPackageDecision', 'revokePackageDecision', 'listRevocationRequests', 'resolveRevocationRequest',
+  'listPackageRequests', 'listPackageDecisions', 'createPackageDecision', 'confirmPackageDecision', 'revokePackageDecision', 'listRevocationRequests', 'resolveRevocationRequest',
   'listFallbackReviews', 'getFallbackReview', 'getFallbackReviewFile', 'decideFallbackReview',
 ] as const;
 export type MarketOperation = (typeof MARKET_OPERATIONS)[number];

@@ -138,7 +138,7 @@ export interface paths {
          * 提交到市场时可选的审核人
          * @description 本租户在职的租户管理员中不是调用者的人（`candidateId` 为成员 id）；没有这样的人时只返回一个不透明候选
          *     `{ candidateId: platform-fallback, displayName: 平台审核（兜底）, fallback: true }`，由 server 在提交时指派一名在职、非作者的平台管理员（规格 041 AC12），
-         *     不向成员透露平台管理员身份。
+         *     不向成员透露平台管理员身份。候选上限 100 名（规格 045 安全审查 L1）：服务端读取 101 行，超出即 503 `result-too-large`，从不截断。
          *
          */
         get: operations["listAuthoringReviewerCandidates"];
@@ -619,6 +619,7 @@ export interface operations {
             };
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     listAuthoringSubmissions: {

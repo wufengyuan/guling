@@ -173,11 +173,21 @@ export interface AuthoringTrialSource {
 export interface AuthoringSetResult {
   set: PluginArchiveRef[];
   /** Installed archives left out of the authoring instance (shown as "创作实例中不可用"). */
-  excluded: { sha256: string; name: string; reason: 'build-required' | 'data' }[];
+  excluded: { sha256: string; name: string; reason: 'build-required' | 'data' | 'reference-missing' }[];
   /** Installed archives replaced by a trial item of the same root package name. */
   overridden: { sha256: string; name: string; byTrial: string }[];
   /** Trial rows removed at this resolve (no longer admissible). */
   removed: { trialId: string; origin: 'draft' | 'review'; sha256: string }[];
+}
+
+/**
+ * Spec 045 (security review M1): whether an archive has authoring reference rows for a kernel version. Archives without
+ * them (intake before the fix, or a kernel version whose dialect has no authoring plan) are left out of authoring
+ * instances as `reference-missing`; personal rows are never used in their place.
+ */
+export function hasAuthoringRows(r: Pick<PluginArchiveRef, 'referenceRows'>, kernelVersion: string): boolean {
+  const byVersion = r.referenceRows[kernelVersion];
+  return byVersion !== undefined && byVersion.prepareFails !== true && Array.isArray(byVersion.authoring);
 }
 
 /**
@@ -198,7 +208,7 @@ export class AuthoringPluginSet {
     return this.installs.rowDisables(tenantId, memberId);
   }
 
-  async resolve(tenantId: string, memberId: string, spaceId: string, purpose: Purpose, instanceId: string | undefined): Promise<AuthoringSetResult> {
+  async resolve(tenantId: string, memberId: string, spaceId: string, purpose: Purpose, instanceId: string | undefined, kernelVersion?: string): Promise<AuthoringSetResult> {
     let installed: PluginArchiveRef[];
     let rows: AuthoringTrial[];
     try {
@@ -217,6 +227,10 @@ export class AuthoringPluginSet {
         excluded.push({ sha256: r.sha256, name: r.root.name, reason: 'build-required' });
         return false;
       }
+      if (kernelVersion !== undefined && !hasAuthoringRows(r, kernelVersion)) {
+        excluded.push({ sha256: r.sha256, name: r.root.name, reason: 'reference-missing' });
+        return false;
+      }
       return true;
     });
     const removed: AuthoringSetResult['removed'] = [];
@@ -225,7 +239,10 @@ export class AuthoringPluginSet {
       const ownDraft = t.origin !== 'draft' || t.draftOwner === memberId;
       // Security review L1: a data plugin's version is never a trial item (the definer also requires a `dsh` entry).
       const dataRef = t.ref?.kind === 'data';
-      if (!t.admissible || t.ref === undefined || !ownDraft || dataRef || t.ref.packages.some((p) => p.hasInstallScript)) {
+      // Spec 045 (security review M1): a review item without authoring reference rows for this kernel version is refused
+      // like one needing a build (never compared against personal rows).
+      const noRows = t.origin === 'review' && t.ref !== undefined && kernelVersion !== undefined && !hasAuthoringRows(t.ref, kernelVersion);
+      if (!t.admissible || t.ref === undefined || !ownDraft || dataRef || t.ref.packages.some((p) => p.hasInstallScript) || noRows) {
         await this.trials.remove(tenantId, memberId, t.trialId, !t.admissible || !ownDraft || dataRef ? 'not-admissible' : 'unavailable');
         removed.push({ trialId: t.trialId, origin: t.origin, sha256: t.sha256 });
         continue;

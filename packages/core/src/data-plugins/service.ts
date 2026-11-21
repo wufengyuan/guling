@@ -6,7 +6,7 @@
 // retry the audit (alerting). The runner is only ever told what the database says; nothing here reads a credential.
 import { createHash, randomUUID } from 'node:crypto';
 import { auditOrAlert, canonicalJson, type AuditEvent, type AuditSink, type Transactor } from '../audit.ts';
-import type { Principal } from '../authz.ts';
+import { ownsSpace, type Principal } from '../authz.ts';
 import type { Clock } from '../clock.ts';
 import { DomainError } from '../errors.ts';
 import type { GuardOptions } from '../injection-guard.ts';
@@ -49,6 +49,8 @@ export interface EvidenceRow { at: Date; callId: string | null; installId: strin
 export interface DataInstall {
   installId: string; scope: 'tenant' | 'space'; spaceId: string | null; source: 'platform' | 'tenant'; entryId: string; versionId: string; archiveSha256: string;
   packageName: string; title: string; declaration: DataDeclaration; versionState: 'published' | 'withdrawn' | 'revoked'; installSuspended: boolean;
+  /** The pinned version's version string (spec 045 space view). */
+  version?: string;
 }
 
 export interface DataPluginRepository {
@@ -73,6 +75,8 @@ export interface DataPluginRepository {
   /** Every confirmed tool of the install back to pending; returns the reopened rows. */
   reopenTools(tenantId: string, installId: string): Promise<DataToolRow[]>;
   spaceRoles(tenantId: string, installId: string, spaceId: string): Promise<SpaceRolesRow | undefined>;
+  /** Spec 045: every space's ceiling and narrowing of one install (spaces without a row are absent). */
+  spaceRolesOf?(tenantId: string, installId: string): Promise<Map<string, SpaceRolesRow>>;
   putSpaceRoles(tenantId: string, installId: string, spaceId: string, r: SpaceRolesRow, actor: string): Promise<void>;
   runtime(tenantId: string): Promise<RuntimeRow[]>;
   putRuntime(tenantId: string, r: RuntimeRow): Promise<void>;
@@ -142,7 +146,19 @@ export interface DataPluginServiceDeps {
   toolCall?(tenantId: string, sessionId: string, toolCallId: string): Promise<{ name: string; startedAt: Date; updatedAt: Date } | undefined>;
   adapter?(kernelVersion: string): { mountedToolName(mount: string, tool: string): string; toolOrigin(name: string): { kind: string; server?: string } } | undefined;
   sessionOwner?(tenantId: string, sessionId: string): Promise<string | undefined>;
+  /** Spec 045: the tenant's spaces (all, disabled included, at most `limit`) and its space disables by root package name. */
+  /** `limit` caps the spaces and `disablesLimit` the space disables (each read with cap + 1; over the cap 503). */
+  spaceDirectory?(tenantId: string, limit: number, disablesLimit: number): Promise<{ spaces: { id: string; name: string; status: 'active' | 'disabled' }[]; disables: { id: string; spaceId: string; packageName: string }[] }>;
 }
+
+/** Spec 045 design 2.5: caps of the data plugin space views (read cap + 1, over it 503, never truncated). */
+export const DATA_SPACES_CAP = 500;
+export const SPACE_DATA_PLUGINS_CAP = 200;
+export const SPACE_DATA_TOOLS_CAP = 200;
+/** Spec 045 (security review L1): space disables read by the space views. */
+export const SPACE_DISABLES_CAP = 2000;
+const tooLarge = () => new DomainError('unavailable', '数量超过控制台可显示的上限，请联系运维', { publicCode: 'result-too-large' });
+const dataUnavailable = (cause?: unknown) => new DomainError('unavailable', '数据插件暂不可用', { publicCode: 'data-plugins-unavailable', cause });
 
 const BACKOFF_MS = [1_000, 5_000, 30_000, 120_000, 300_000];
 const CRASH_WINDOW_MS = 10 * 60_000;
@@ -521,6 +537,78 @@ export class DataPluginService {
       await this.d.audit.record({ type: 'data-plugin.space-roles', tenantId: p.tenantId, actor: p.memberId, target: installId, after: { installId, spaceId, ceilingRoles: next.ceiling, roles: next.roles, ...(next.narrowedByCeiling ? { narrowedBy: 'ceiling' } : {}) } });
       return { installId, spaceId, ceilingRoles: next.ceiling, roles: next.roles, effectiveRoles: effectiveRoles(next.ceiling, next.roles) };
     });
+  }
+
+  // ── Spec 045: the console's space views (read only; authorisation before lookup; caps without truncation) ──────────
+
+  private async directory(tenantId: string) {
+    if (this.d.spaceDirectory === undefined || this.d.repo.spaceRolesOf === undefined) throw dataUnavailable();
+    const dir = await this.d.spaceDirectory(tenantId, DATA_SPACES_CAP + 1, SPACE_DISABLES_CAP + 1);
+    if (dir.spaces.length > DATA_SPACES_CAP || dir.disables.length > SPACE_DISABLES_CAP) throw tooLarge();
+    return dir;
+  }
+
+  private sandboxOf(i: DataInstall, runtime: readonly RuntimeRow[]): string {
+    const rt = runtime.filter((r) => r.installId === i.installId && r.archiveSha256 === i.archiveSha256);
+    const disabled = rt.find((r) => r.state === 'disabled');
+    return rt.length === 0 ? 'none' : disabled !== undefined ? 'disabled' : rt.every((r) => r.state === 'ready') ? 'ready' : (rt.find((r) => r.state !== 'ready')?.state ?? 'none');
+  }
+
+  /** The spaces a data install covers with their disables, ceiling, narrowing and effective roles (tenant admins only). */
+  async spacesOf(p: Principal, installId: string): Promise<{ installId: string; spaces: { spaceId: string; spaceName: string; spaceStatus: 'active' | 'disabled'; disabled: boolean; disableId: string | null; ceilingRoles: string[] | null; roles: string[] | null; effectiveRoles: string[] | null }[] }> {
+    this.requireAdmin(p);
+    try {
+      const i = await this.install(p.tenantId, installId);
+      const dir = await this.directory(p.tenantId);
+      const roles = await this.d.tx.inTenant(p.tenantId, () => this.d.repo.spaceRolesOf!(p.tenantId, installId));
+      const covered = dir.spaces.filter((s) => i.scope === 'tenant' || s.id === i.spaceId);
+      return {
+        installId,
+        spaces: covered.map((s) => {
+          const r = roles.get(s.id) ?? { ceiling: null, roles: null };
+          const d = dir.disables.find((x) => x.spaceId === s.id && x.packageName === i.packageName);
+          return { spaceId: s.id, spaceName: s.name, spaceStatus: s.status, disabled: d !== undefined, disableId: d?.id ?? null, ceilingRoles: r.ceiling, roles: r.roles, effectiveRoles: effectiveRoles(r.ceiling, r.roles) };
+        }),
+      };
+    } catch (error) {
+      if (error instanceof DomainError) throw error;
+      throw dataUnavailable(error);
+    }
+  }
+
+  /**
+   * The data plugins covering one space (tenant admin, or the owner of that space; others 403 before any lookup): confirmed
+   * tools whose signature still matches (name, level, purposes only), disable, ceiling, narrowing and effective roles.
+   */
+  async forSpace(p: Principal, spaceId: string): Promise<Record<string, unknown>[]> {
+    const admin = isTenantAdmin(p);
+    // Security review L3: `authz.ownsSpace` semantics (regular membership only), before any lookup.
+    if (!admin && !ownsSpace(p, spaceId)) throw forbidden();
+    try {
+      const dir = await this.directory(p.tenantId);
+      if (!dir.spaces.some((s) => s.id === spaceId)) throw new DomainError('not-found', '空间不存在', { publicCode: 'space-not-found' });
+      const installs = (await this.d.installs(p.tenantId)).filter((i) => i.scope === 'tenant' || i.spaceId === spaceId);
+      if (installs.length > SPACE_DATA_PLUGINS_CAP) throw tooLarge();
+      const runtime = await this.d.tx.inTenant(p.tenantId, () => this.d.repo.runtime(p.tenantId));
+      const out: Record<string, unknown>[] = [];
+      for (const i of installs) {
+        const [tools, bindings, roles] = await this.d.tx.inTenant(p.tenantId, async () => [await this.d.repo.tools(p.tenantId, i.installId), await this.d.repo.bindings(p.tenantId, i.installId), await this.d.repo.spaceRolesOf!(p.tenantId, i.installId)] as const);
+        const confirmed = tools.filter((t) => t.archiveSha256 === i.archiveSha256 && t.state === 'confirmed' && t.confirmed !== null && t.confirmedSignature !== null && t.confirmedSignature === t.observedSignature);
+        if (confirmed.length > SPACE_DATA_TOOLS_CAP) throw tooLarge();
+        const r = roles.get(spaceId) ?? { ceiling: null, roles: null };
+        const d = dir.disables.find((x) => x.spaceId === spaceId && x.packageName === i.packageName);
+        out.push({
+          installId: i.installId, entryId: i.entryId, title: i.title === '' ? null : i.title, versionId: i.versionId, version: i.version ?? '', scope: i.scope,
+          bindingsComplete: this.bindingsComplete(i, bindings), sandbox: this.sandboxOf(i, runtime),
+          tools: confirmed.map((t) => ({ server: t.server, tool: t.tool, level: t.confirmed!.level, purposes: [...t.confirmed!.purposes] })),
+          disabled: d !== undefined, disableId: d?.id ?? null, ceilingRoles: r.ceiling, roles: r.roles, effectiveRoles: effectiveRoles(r.ceiling, r.roles),
+        });
+      }
+      return out;
+    } catch (error) {
+      if (error instanceof DomainError) throw error;
+      throw dataUnavailable(error);
+    }
   }
 
   async restart(p: Principal, installId: string): Promise<void> {

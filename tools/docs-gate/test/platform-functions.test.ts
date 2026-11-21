@@ -80,3 +80,14 @@ describe('数据证据只在证据来源中构造（规格 044 T011）', () => {
     expect(found.map((p) => p.file)).toEqual(['apps/workbench/src/components/EvidencePanel.tsx']);
   });
 });
+
+describe('平台包决定的列表（规格 045 T003）', () => {
+  it('REQ-PLG-004 platform_market_decisions_list 只在市场仓储中调用', () => {
+    const found = platformCallsOutsideAllowed([
+      { file: 'packages/db/src/market.ts', source: "await this.run('select * from platform_market_decisions_list($1)', [actor]);" },
+      { file: 'apps/server/src/handlers/admin-console.ts', source: "await db.query('select * from platform_market_decisions_list($1)', [id]);" },
+      { file: 'packages/core/src/market/market-service.ts', source: "q('select * from platform_market_decisions_list($1)')" },
+    ]);
+    expect(found.map((p) => [p.file, p.kind])).toEqual([['apps/server/src/handlers/admin-console.ts', 'function'], ['packages/core/src/market/market-service.ts', 'function']]);
+  });
+});

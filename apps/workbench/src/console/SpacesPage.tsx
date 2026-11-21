@@ -19,7 +19,7 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
   const { revision, kernelVersion, config } = current.data;
   const executableMembers = (current.data as { executablePluginMembers?: number }).executablePluginMembers;
   const modelOptions = [{ value: '', label: '（未设置）' }, ...(models.data ?? []).map((m) => ({ value: m.name, label: `${m.name}（${m.backend}${m.egress ? '，出域' : ''}）` }))];
-  const save = async (v: { orchestrator?: string; executor?: string; toolAllowlist: string; defaultScope: 'own' | 'space'; defaultPurpose: SpaceConfig['defaultPurpose']; breakGlassMaxMinutes?: number | null; grantRequestsAllowed?: boolean; localTools?: boolean }) => {
+  const save = async (v: { orchestrator?: string; executor?: string; toolAllowlist: string; defaultScope: 'own' | 'space'; defaultPurpose: SpaceConfig['defaultPurpose']; breakGlassMaxMinutes?: number | null; grantRequestsAllowed?: boolean; localTools?: boolean; allowMemberPluginInstalls?: boolean }) => {
     const toolAllowlist: Record<string, string[]> = {};
     const bad: string[] = [];
     for (const line of (v.toolAllowlist ?? '').split('\n')) {
@@ -37,7 +37,10 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
       await attempt(() => Promise.reject(new Error(`无法识别的工具白名单行（应为“角色: 工具1, 工具2”）：${bad.join('；')}`)));
       return;
     }
+    // Spec 045 AC2: keys the form does not edit (e.g. the authoring allowlist) are kept as they are.
+    const { presets: _deprecated, ...kept } = config;
     const next: SpaceConfig = {
+      ...kept,
       modelRoute: { ...(v.orchestrator ? { orchestrator: v.orchestrator } : {}), ...(v.executor ? { executor: v.executor } : {}) },
       toolAllowlist,
       defaultScope: v.defaultScope,
@@ -45,6 +48,7 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
       breakGlassMaxMinutes: v.breakGlassMaxMinutes ?? 0,
       grantRequestsAllowed: v.grantRequestsAllowed === true,
       localTools: v.localTools !== false,
+      allowMemberPluginInstalls: v.allowMemberPluginInstalls !== false,
     };
     setConflict(false);
     setRefused(undefined);
@@ -92,6 +96,7 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
           breakGlassMaxMinutes: config.breakGlassMaxMinutes ?? 0,
           grantRequestsAllowed: config.grantRequestsAllowed ?? false,
           localTools: config.localTools ?? true,
+          allowMemberPluginInstalls: config.allowMemberPluginInstalls ?? true,
         }}
         onFinish={(v) => void save(v as never)}
       >
@@ -118,6 +123,16 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
         {/* Spec 040 AC2: the scope of the switch is stated next to it. */}
         <Form.Item name="localTools" valuePropName="checked" extra={zh.localTools.scope}>
           <Checkbox aria-label={zh.localTools.label}>{zh.localTools.label}</Checkbox>
+        </Form.Item>
+        <Form.Item noStyle shouldUpdate={(a, b) => a.localTools !== b.localTools}>
+          {({ getFieldValue }) => (getFieldValue('localTools') === false && config.localTools !== false ? <Alert type="warning" showIcon title="关闭后成员个人实例中的命令与文件工具不可用；含代码的插件仍会运行（R120）" style={{ marginBottom: 12 }} data-testid="local-tools-impact" /> : null)}
+        </Form.Item>
+        {/* Spec 045 AC2: members' personal installs in this space (spec 041 AC14, default on). */}
+        <Form.Item name="allowMemberPluginInstalls" valuePropName="checked">
+          <Checkbox aria-label="允许成员个人安装">允许成员个人安装</Checkbox>
+        </Form.Item>
+        <Form.Item noStyle shouldUpdate={(a, b) => a.allowMemberPluginInstalls !== b.allowMemberPluginInstalls}>
+          {({ getFieldValue }) => (getFieldValue('allowMemberPluginInstalls') === false && config.allowMemberPluginInstalls !== false ? <Alert type="warning" showIcon title="关闭后本空间成员的个人安装不生效、也不能新装" style={{ marginBottom: 12 }} data-testid="member-installs-impact" /> : null)}
         </Form.Item>
         {config.localTools === false && (executableMembers ?? 0) > 0 ? <Alert type="info" showIcon title={zh.localTools.executableMembers(executableMembers!)} style={{ marginBottom: 12 }} data-testid="executable-members" /> : null}
         <Form.Item label="紧急访问时长上限（分钟，0–240；0 表示不允许）" name="breakGlassMaxMinutes" extra="大于 0 时租户内须有状态正常的审计员；调低即时生效">

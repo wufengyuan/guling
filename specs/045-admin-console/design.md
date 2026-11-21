@@ -312,20 +312,21 @@ group by ins.id
 |---|---|
 | AC1 | `apps/workbench/test/console/console-shell.test.tsx`、`console-route.test.ts` |
 | AC2 | `apps/workbench/test/console/space-config.test.tsx`、`member-spaces.test.tsx`、`permissions-page.test.tsx`；`apps/server/test/permission-matrix.isolation.test.ts` |
-| AC3 | `apps/workbench/test/console/platform-openings.test.tsx`；`e2e/browser/admin-console.spec.ts` |
-| AC4 | `apps/workbench/test/console/review-queue.test.tsx`；`apps/server/test/market-fallback-visibility.isolation.test.ts` |
-| AC5 | `apps/workbench/test/console/review-page.test.tsx`、`file-viewer.test.tsx`；`apps/workbench/test/text/invisible.test.ts` |
-| AC6 | `apps/workbench/test/console/review-actions.test.tsx`；`apps/server/test/market-submitter-decision.isolation.test.ts` |
-| AC7 | `apps/workbench/test/console/withdraw-dialog.test.tsx` |
-| AC8 | `apps/workbench/test/console/upload-dialog.test.tsx`、`promote-dialog.test.tsx`；`apps/server/test/market-platform-fallback.isolation.test.ts`；`packages/db/test/admin-console.isolation.test.ts`（`market_assign_reviewer`） |
-| AC9 | `apps/workbench/test/console/package-decisions.test.tsx`；`apps/server/test/package-decisions-list.isolation.test.ts`；`packages/db/test/admin-console.isolation.test.ts` |
-| AC10 | `apps/server/test/tenant-installs.isolation.test.ts`；`packages/core/test/installs-admin.test.ts`；`apps/workbench/test/console/installs-page.test.tsx` |
-| AC11 | `apps/workbench/test/console/data-plugin-detail.test.tsx`、`data-sources.test.tsx`；`apps/server/test/data-plugin-spaces.isolation.test.ts` |
-| AC12 | `apps/workbench/test/console/allowlist-page.test.tsx`；`apps/server/test/permission-matrix.isolation.test.ts`（平台区） |
-| AC13 | `apps/workbench/test/console/instances-page.test.tsx` |
+| AC3 | `apps/workbench/test/console/market-dialogs.test.tsx`（开放整个平台市场）；`e2e/browser/admin-console.spec.ts`（步骤 `REQ-CH-009 逐条开放与关闭平台条目`） |
+| AC4 | `apps/workbench/test/console/review.test.tsx`（审核队列）；`apps/server/test/market-fallback-visibility.isolation.test.ts` |
+| AC5 | `apps/workbench/test/console/review.test.tsx`（审核页）、`market-dialogs.test.tsx`（文件查看器）；`apps/workbench/test/text/invisible.test.ts` |
+| AC6 | `apps/workbench/test/console/review.test.tsx`（审核按钮、试用）；`apps/server/test/market-submitter-decision.isolation.test.ts` |
+| AC7 | `apps/workbench/test/console/market-dialogs.test.tsx`（撤回） |
+| AC8 | `apps/workbench/test/console/market-dialogs.test.tsx`（上传兜底、晋升）；`apps/server/test/market-platform-fallback.isolation.test.ts`；`packages/db/test/admin-console.isolation.test.ts`（`market_assign_reviewer`） |
+| AC9 | `apps/workbench/test/console/platform-data.test.tsx`（包决定）；`apps/server/test/package-decisions-list.isolation.test.ts`；`packages/db/test/admin-console.isolation.test.ts` |
+| AC10 | `apps/server/test/tenant-installs.isolation.test.ts`；`packages/core/test/installs-admin.test.ts`；`apps/workbench/test/console/platform-data.test.tsx`（已安装插件） |
+| AC11 | `apps/workbench/test/console/platform-data.test.tsx`（数据插件、数据源、空间数据插件）；`apps/server/test/data-plugin-spaces.isolation.test.ts` |
+| AC12 | `apps/workbench/test/console/platform-data.test.tsx`（允许清单）；`apps/server/test/permission-matrix.isolation.test.ts`（平台区） |
+| AC13 | `apps/workbench/test/console/platform-data.test.tsx`（个人实例与名额）；`packages/db/test/list-caps.isolation.test.ts`（实例列表不截断、运行数计数） |
 | AC14 | `packages/core/test/audit-categories.test.ts`；`apps/server/test/audit-category.isolation.test.ts`、`admin-console-audit.isolation.test.ts` |
 | AC15 | `e2e/browser/admin-console.spec.ts` |
-| AC16 | `e2e/browser/multiuser-demo.spec.ts`、`e2e/browser/global-teardown.ts` |
+| AC16 | `e2e/browser/multiuser-demo.spec.ts`、`e2e/browser/global-teardown.ts`、`e2e/run-record.isolation.test.ts` |
+| 审查修订（M1、L1） | `apps/server/test/authoring-market-rows.isolation.test.ts`、`packages/core/test/authoring-instances.test.ts`（创作参考行）；`packages/db/test/list-caps.isolation.test.ts`、`apps/server/test/data-plugin-spaces.isolation.test.ts`（上限 + 1） |
 | AC17 | `git tag -n20 v0.9.0-multiuser-dsh`、`git config --get push.followTags`（输出记入进展日志） |
 
 **命令**：`pnpm check`、`pnpm lint:api`、`pnpm docs:check`、`pnpm gen:contracts:check`、`COMPOSE_PROFILES=isolation pnpm test:isolation`、`pnpm stack:up && pnpm stack:smoke`、`pnpm e2e`；本规格不改内核适配层（`pnpm test:contract` 只做回归）。
@@ -341,8 +342,21 @@ T001（实施时填写；不成立的项按"被否决的更简单方案"或风�
 - **E3** `console-demo`（豁免）与 `console-build`（构建批准）从上传到 `pending-review` 的全流程耗时（入库宿主），据此设定 e2e 超时。
 - **E4** 规格 043 / 044 合入后的实际审计类型名，核对 2.6 的两张表；核对 `market_assign_reviewer` 的最新定义、core `acceptanceEffective` 的判定与既有列表的上限现值。
 
+结论（2026-11-21，实施代理）：
+
+- **E1 成立**：测试准备把 `platform-demo` 的源码目录复制到临时目录、改写 `package.json` 的版本号（按运行的时间戳）后经 `tools/plugin-fixtures` 的 `packDir` + `buildArchive`（即 `tools/plugin-archive` 的打包路径）在进程内生成归档，毫秒级；入库宿主对任意版本号照常做参考准备。未采用退回路径。
+- **E2 未按 1 000 × 200 的规模实测**（偏离）：查询按设计 2.2 实现（一次聚合、RLS 下执行），以 server 隔离测试的小规模合成数据核对语义（停止、旧代、他空间、他成员均不计；空间负责人只计负责空间）；性能留作 R143 的残余项，若实际租户出现慢查询再按设计改为内存计数。
+- **E3**：`console-demo`（豁免）与 `console-build`（构建批准）从上传到 `pending-review` 由入库宿主决定，e2e 以 300 s 轮询上限覆盖；同一栈上重跑时平台包决定已存在（平台范围），版本直接进入 `pending-review`，测试两种情况都处理。
+- **E4**：审计类型名与 2.6 一致（`market.install-created/-updated/-removed/-disabled/-enabled`、`market.row-*`、`authoring.*`、`data-source.*`、`data-binding.changed`、`data-tool.confirmed/-reopened`、`data-plugin.space-roles/-restarted`、`data-allowlist.changed`、`instance.*`、`workspace.*`、`tenant.personal-settings-changed`）；`market_assign_reviewer` 的最新定义在 0027，迁移 0029 以它为起点；`platform_intake_decisions` 自 0025 未改（隔离测试以定义杂凑锁定）；既有列表上限现值均为 500（租户版本列表在 TS、三个平台列表在定义者函数），改为读取 501 行。
+
 ## 修订记录
 
 - 2026-11-19 初稿（draft）。
 - 2026-11-19 按设计审查（安全：未通过；文档：修后批准）与协调者决定 1–3 修订（逐项见规格修订记录）：2.1 授权先于查找、严格游标、`list=disables` 分页、可更新版本取自可见集合；2.2 空间负责人只计负责空间；2.4 上限 + 1 即 503、状态在数据库函数中与入库共用谓词、无直接表权限；2.5 含已停用空间、上限、递归键集合与错误体；2.6 `data.` 收窄为三个完整类型、`tenant.personal-settings-changed` 相等匹配、"插件"含连接器事件、扫描扩展到 `packages/db` 并禁止模板构造的类型；2.7 确切状态码；新增 2.8 `platform-fallback`（既有写接口的改动、`market_assign_reviewer` 收紧）与 2.9 兜底审核人标识隐藏；4 共享的不可见字符清单、路由校验与不触发写操作、"市场审核"只对租户管理员；5.1 `console-build` 夹具与合成命中不外泄；5.3 全局清理；6 tag 规则；删除原 R146（审核限制）与"合入后可再合并"条目，风险重新编号为 R143–R147；需要同步的文档补全第 1、3、4、5、8、9、10 项。状态仍为 draft。
 - 2026-11-19 按复审（"修后批准"）小修：2.9 一个租户版本元数据映射函数覆盖全部租户响应（含上传 201 与幂等 200），审计记录实际指派的审核人（2.8）；2.8 点名受影响的既有测试并改为断言属性、`publishPlatform` 不改、作者分支回归；2.4 与数据改动：`platform_intake_decisions` 不变，`market_decision_effective` 只供列表，与 core `acceptanceEffective` 交叉核对；需要同步的文档第 1 项加入既有列表不静默截断的收紧；5.3 运行记录、启动清扫与 `e2e/market` 清理。批准（autonomous, 2026-11-19）。
+- 2026-11-21 实施记录（实施代理；安全审查"修后通过"、文档审查"修后批准"之后）：
+  - **偏离（10 项）**：(1) 平台市场版本的审核试用推迟（用户 2026-11-19 确认）；(2) 安装列表游标上限由 200 改为 640 字符（含根包名的键集游标放不进 200 字符，`admin-console.yaml` 同步）；(3) `market-list-caps` 的平台版本列表以运行中服务上的替身仓储驱动超上限（平台版本不可删除，不在共享库中造 501 行）；(4) `admin-console-audit` 中实例停止 / 重启 / 重置工作区、审核试用与连接器事件需要运行中的实例或创作栈，以类别映射断言，其余写操作逐项调用既有接口；(5) 权限期望表按服务端修正：平台管理员可读个人实例列表与设置（标注"只限所属租户"，见下）；(6) `MarketVersionView.content` 增加只读 `packages`（名、版本、完整性值；审核页按包分组需要，`internal.yaml` 增补）；(7) 工作台测试合并为较少的文件（测试名不变，"验证方式"表已改为实际文件）；(8) 空间数据插件的 `title` 为 null 时显示安装 id 前缀——与 AC11"显示根包名"**不符**（`SpaceDataPlugin` 没有根包名字段，补字段要改接口，留作后续）；(9) 夹具参考行只有 0.2.2-rc.1（rc.2 个人镜像不在本机，沿用工具的既有行为）；(10) 数据插件步骤在栈的演示租户中进行（开发栈的数据运行器固定到演示租户）——AC16 第 6 步**以及 AC15 第 5 条**都使用它，演示租户的状态因此跨套件共享（第 5 条确认的工具在同一栈的后续运行中保持已确认）。
+  - **E2 未按 1 000 × 200 的规模实测**（见"实测"）。
+  - **审查修订**：安全 M1（规格 043 注记同日）——入库另记录 `authoring` 参考行，没有创作参考行的归档在创作实例中以 `reference-missing` 排除，从不借用个人参考行；演示第 5 步回到有空间范围安装的空间。L1——个人实例 / 实例 / 连接器插件 / 审核人候选 / 空间禁用的读取一律上限 + 1 → 503 `result-too-large`，`personalQuota.running` 以计数取得（`internal.yaml`、`authoring.yaml` 登记）。L2——运行记录只接受确切形状与 `^(e2e|mk)-[0-9a-f]{8}$` 的租户代码，撤销总在实例清理之后执行，实例清理失败不标记停止。L3——空间负责人判定统一用 `authz.ownsSpace`（含正式成员关系）。L4——权限表中平台管理员在租户接口上的允许格标"只限所属租户"；后续（不在本步）：从 `instance.*`、`space.kernel`、`instructions.tenant.write` 去掉 `p.platformAdmin`（进展日志）。Info——`content.packages` 至多 2 000 项且不含额外字段、不可见字符加入 `\p{Cf}`、审计类型扫描识别辅助函数调用形式的模板与拼接、演示管理员密码不再输入受追踪的页面、演示的临时文件改在仓库 `.tmp/`。
+  - **e2e 覆盖**：本轮补上——第 2 条按运行生成 `console-dep` / `console-build-dep` 的版本，豁免、重新检查与构建批准每次都运行；第 4 条以同一条目的第二个版本走更新预览与执行；第 5 条经表单实际确认 `export_cohort`；AC3 的测试名以步骤 `REQ-CH-009 逐条开放与关闭平台条目` 出现（此前只由 `REQ-CH-009 第 1 条 …` 覆盖）；AC16 第 6 步由空间负责人在控制台收窄角色、第 7 步断言会话标记中断、第 8 步核对"数据插件"类别（在演示租户中由该租户的审计员核对）。**仍有的缺口**：第 6 步的允许清单、登记、安装、绑定与确认仍经接口（这些页面由 AC15 第 5 条覆盖）；第 5 条的确认只在一个栈上的首次运行发生；`admin-console-audit` 的四类写操作只以类别映射断言（偏离 4）。
+

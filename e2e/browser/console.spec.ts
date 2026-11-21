@@ -1,6 +1,10 @@
 // Spec 008 AC4: a plain tenant admin manages spaces, members, configuration and the model catalogue.
 import { randomBytes } from 'node:crypto';
 import { cjk, expect, login, test } from './fixtures.ts';
+import { releaseSuiteHosts } from './console-helpers.ts';
+
+// Spec 045 (review B): personal hosts are shared by tenants; this suite's instances are stopped when it ends.
+test.afterAll(async () => releaseSuiteHosts());
 
 test('REQ-CH-002 AC4 管理链路：建空间、加成员、改配置、登记本地模型', async ({ page, fx }) => {
   await login(page, fx, fx.admin);

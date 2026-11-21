@@ -12,7 +12,7 @@ import { DomainError } from '../errors.ts';
 import { sensitiveFindings } from '../workspace.ts';
 import { lockOrder, PLATFORM_LOCK, tenantLock } from './conflicts.ts';
 import { detailSha256 } from './intake-decision.ts';
-import { IntakeHostError, type CatalogVersion, type EntryInput, type IntakeHost, type PlatformMarketRepository, type TenantMarketRepository, type VersionContent, type VersionMeta } from './ports.ts';
+import { IntakeHostError, type CatalogVersion, type EntryInput, type IntakeHost, type PackageDecisionListRow, type PlatformMarketRepository, type TenantMarketRepository, type VersionContent, type VersionMeta } from './ports.ts';
 import { RETRYABLE_REJECT_CODES, type MarketSource, type Triple } from './types.ts';
 
 export const CHUNK_BYTES = 1024 * 1024;
@@ -21,6 +21,31 @@ const NPM = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const forbidden = () => new DomainError('forbidden', '无权执行该市场操作', { publicCode: 'market-forbidden' });
+/** Spec 045 decision 14: a list without a cursor over its fixed cap is refused, never truncated. */
+export const resultTooLarge = () => new DomainError('unavailable', '数量超过控制台可显示的上限，请联系运维', { publicCode: 'result-too-large' });
+export const MARKET_LIST_CAP = 500;
+export const PACKAGE_DECISIONS_CAP = 1000;
+const capped = <T>(rows: readonly T[], cap: number): T[] => {
+  if (rows.length > cap) throw resultTooLarge();
+  return [...rows];
+};
+
+/** Spec 045: the opaque fallback reviewer of the tenant market's reviewer parameter. */
+export const PLATFORM_FALLBACK = 'platform-fallback';
+/** `ReviewerRef` → the repository's reviewer (`null` = the fallback branch of `market_assign_reviewer`). */
+export function reviewerRef(raw: string): string | null {
+  if (raw === PLATFORM_FALLBACK) return null;
+  if (!UUID.test(raw)) throw reviewerInvalid();
+  return raw;
+}
+
+/**
+ * Spec 045 design 2.9 (security M1): the one mapping of a tenant version's metadata for every tenant response — a fallback
+ * reviewer's identity only for that reviewer (the audit chain keeps it). Tenant metadata is only built here.
+ */
+export function toTenantVersionMeta<M extends VersionMeta>(meta: M, callerId: string): M {
+  return meta.fallbackReview && meta.reviewerId !== callerId ? { ...meta, reviewerId: null } : meta;
+}
 const entryNotFound = () => new DomainError('not-found', '插件条目不存在', { publicCode: 'entry-not-found' });
 const versionNotFound = () => new DomainError('not-found', '插件版本不存在', { publicCode: 'version-not-found' });
 const stateConflict = () => new DomainError('conflict', '版本状态不允许该操作', { publicCode: 'state-conflict' });
@@ -33,7 +58,7 @@ const str = (v: unknown, min: number, max: number) => typeof v === 'string' && v
 /** Spec 041: the market operations a version's maintainer, submitter and reviewer see; `content` per REQ-PLG-002 第 4 条. */
 export interface VersionView {
   meta: VersionMeta;
-  content: (Omit<VersionContent, 'packages'> & { inheritedDecisions: Record<string, unknown>[] }) | null;
+  content: (Omit<VersionContent, 'packages'> & { packages: Triple[]; inheritedDecisions: Record<string, unknown>[] }) | null;
 }
 
 export interface CatalogEntry {
@@ -194,7 +219,8 @@ export class MarketService {
     const triples = content.packages.map((x) => ({ name: x.name, version: x.version, integrity: x.integrity }));
     const inherited = triples.length === 0 ? [] : await this.platform.decisionsFor(p.memberId, triples);
     const { packages: _p, ...rest } = content;
-    return { meta, content: { ...rest, inheritedDecisions: inherited, ...(promotion === undefined ? {} : { promotion }) } };
+    // Spec 045: the package triples in report order (findings and hints refer to them by index); no offsets or file names.
+    return { meta, content: { ...rest, packages: triples, inheritedDecisions: inherited, ...(promotion === undefined ? {} : { promotion }) } };
   }
 
   /** Whether the caller may see a version's content (REQ-PLG-002 第 4 条): submitter, assigned reviewer, or once published. */
@@ -216,25 +242,27 @@ export class MarketService {
     return { entryId: id };
   }
 
-  async submitTenantVersion(p: Principal, entryId: string, reviewerId: string, bytes: Buffer): Promise<{ status: 200 | 201; meta: VersionMeta }> {
+  /** `reviewerId`: a non-submitter tenant admin, or `null` for the opaque platform fallback (spec 045 decision 7). */
+  async submitTenantVersion(p: Principal, entryId: string, reviewerId: string | null, bytes: Buffer): Promise<{ status: 200 | 201; meta: VersionMeta }> {
     this.requireTenantAdmin(p);
     const chunks = this.chunks(bytes);
     const sha = sha256Hex(bytes);
-    if (reviewerId === p.memberId) throw reviewerInvalid();
+    if (reviewerId !== null && reviewerId === p.memberId) throw reviewerInvalid();
     return this.tx.inTenant(p.tenantId, async () => {
       const entry = await this.tenantRepo.entry(p.tenantId, entryId);
       if (entry === undefined || entry.status !== 'active') throw entryNotFound();
       const existing = await this.tenantRepo.versionBySha(p.tenantId, sha);
       if (existing !== undefined) {
         if (existing.state === 'returned') throw new DomainError('conflict', '该归档已被退回，请修改后重新提交', { publicCode: 'state-conflict' });
-        return { status: 200 as const, meta: existing };
+        return { status: 200 as const, meta: toTenantVersionMeta(existing, p.memberId) };
       }
       const id = randomUUID();
       await this.tenantRepo.insertVersion(p.tenantId, { id, entryId, sha256: sha, bytes: bytes.length, submittedBy: p.memberId }, chunks);
-      const fallback = await this.tenantRepo.assignReviewer(p.tenantId, p.memberId, id, reviewerId);
-      await this.audit.record({ type: 'market.version-submitted', tenantId: p.tenantId, actor: p.memberId, target: id, after: { source: 'tenant', versionId: id, sha256: sha, bytes: bytes.length, reviewerId, fallback } });
-      const meta = await this.tenantRepo.versionBySha(p.tenantId, sha);
-      return { status: 201 as const, meta: meta! };
+      const fallback = await this.assign(p, id, reviewerId);
+      // The actually assigned reviewer, read back in the same transaction, goes to the audit chain (spec 045 design 2.8).
+      const meta = (await this.tenantRepo.versionBySha(p.tenantId, sha))!;
+      await this.audit.record({ type: 'market.version-submitted', tenantId: p.tenantId, actor: p.memberId, target: id, after: { source: 'tenant', versionId: id, sha256: sha, bytes: bytes.length, reviewerId: meta.reviewerId, fallback } });
+      return { status: 201 as const, meta: toTenantVersionMeta(meta, p.memberId) };
     });
   }
 
@@ -317,8 +345,10 @@ export class MarketService {
         if (String((error as Error).message).includes('reviewer-invalid') || String((error as Error).message).includes('market-forbidden')) throw reviewerInvalid();
         throw error;
       }
-      await this.audit.record({ type: 'market.version-submitted', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { source: 'tenant', origin: 'authoring', versionId, draftId: d.draftId, sha256: d.sha256, bytes: d.bytes.length, fallback } });
-      await this.audit.record({ type: 'market.reviewer-changed', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, by: 'author', fallback } });
+      // Spec 045 design 2.8: the actually assigned reviewer (read back in the same transaction) goes to the audit chain only.
+      const assigned = (await repo.versionBySha(p.tenantId, d.sha256))?.reviewerId ?? null;
+      await this.audit.record({ type: 'market.version-submitted', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { source: 'tenant', origin: 'authoring', versionId, draftId: d.draftId, sha256: d.sha256, bytes: d.bytes.length, fallback, reviewerId: assigned } });
+      await this.audit.record({ type: 'market.reviewer-changed', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, by: 'author', fallback, to: assigned } });
       return { versionId, entryId, fallback };
     });
   }
@@ -341,7 +371,19 @@ export class MarketService {
 
   async listTenantVersions(p: Principal, state?: string): Promise<VersionMeta[]> {
     this.requireTenantAdmin(p);
-    return this.tx.inTenant(p.tenantId, () => this.tenantRepo.versions(p.tenantId, state));
+    const rows = await this.tx.inTenant(p.tenantId, () => this.tenantRepo.versions(p.tenantId, state));
+    return capped(rows, MARKET_LIST_CAP).map((m) => toTenantVersionMeta(m, p.memberId));
+  }
+
+  /** `market_assign_reviewer` with the database's refusals as `reviewer-invalid` (a submitter id is refused before). */
+  private async assign(p: Principal, versionId: string, reviewerId: string | null): Promise<boolean> {
+    try {
+      return await this.tenantRepo.assignReviewer(p.tenantId, p.memberId, versionId, reviewerId);
+    } catch (error) {
+      if (error instanceof DomainError && error.publicCode === 'reviewer-invalid') throw error;
+      if (String((error as Error).message).includes('reviewer-invalid')) throw reviewerInvalid();
+      throw error;
+    }
   }
 
   private async tenantVersion(tenantId: string, versionId: string) {
@@ -355,7 +397,7 @@ export class MarketService {
     return this.tx.inTenant(p.tenantId, async () => {
       const v = await this.tenantVersion(p.tenantId, versionId);
       const { content, promotedVersionId: _x, ...meta } = v;
-      return this.view(p, meta, MarketService.contentVisible(p, meta) ? content : null);
+      return this.view(p, toTenantVersionMeta(meta, p.memberId), MarketService.contentVisible(p, meta) ? content : null);
     });
   }
 
@@ -395,12 +437,14 @@ export class MarketService {
     return this.readFile(p, v, v.content, () => this.tx.inTenant(p.tenantId, () => this.tenantRepo.archive(p.tenantId, v.sha256)), q);
   }
 
-  async assignTenantReviewer(p: Principal, versionId: string, reviewerId: string): Promise<void> {
+  /** `reviewerId`: a non-submitter tenant admin, or `null` for the opaque platform fallback (spec 045 decision 7). */
+  async assignTenantReviewer(p: Principal, versionId: string, reviewerId: string | null): Promise<void> {
     this.requireTenantAdmin(p);
     await this.tx.inTenant(p.tenantId, async () => {
       const v = await this.tenantVersion(p.tenantId, versionId);
-      const fallback = await this.tenantRepo.assignReviewer(p.tenantId, p.memberId, versionId, reviewerId);
-      await this.audit.record({ type: 'market.reviewer-changed', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, from: v.reviewerId, to: reviewerId, fallback } });
+      const fallback = await this.assign(p, versionId, reviewerId);
+      const after = await this.tenantVersion(p.tenantId, versionId);
+      await this.audit.record({ type: 'market.reviewer-changed', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, from: v.reviewerId, to: after.reviewerId, fallback } });
     });
   }
 
@@ -565,7 +609,8 @@ export class MarketService {
         versionId: v.versionId, version: v.version, state: v.state, sha256: v.sha256, kernelVersions: v.kernelVersions, publishedAt: v.publishedAt, reviewerId: v.reviewerId, decidedAt: v.decidedAt,
         installSuspended: v.installSuspended, executable: v.executable, contentKinds: v.contentKinds, hints: v.hints,
         // Security review (info): reviewer member ids only for administrators.
-        ...(p.tenantRoles.includes('tenant_admin') || p.platformAdmin ? {} : { reviewerId: null }), notes: v.hints.filter((h) => NOTE[h] !== undefined).map((h) => NOTE[h]!), skills: v.skills,
+        // Spec 045: a fallback reviewer's identity is never shown in market responses.
+        ...(p.tenantRoles.includes('tenant_admin') || p.platformAdmin ? {} : { reviewerId: null }), ...(v.fallbackReview === true && v.reviewerId !== p.memberId ? { reviewerId: null } : {}), notes: v.hints.filter((h) => NOTE[h] !== undefined).map((h) => NOTE[h]!), skills: v.skills,
       })),
     };
   }
@@ -620,7 +665,7 @@ export class MarketService {
 
   async listPlatformVersions(p: Principal, state?: string): Promise<VersionMeta[]> {
     this.requirePlatformAdmin(p);
-    return this.platform.versions(p.memberId, state);
+    return capped(await this.platform.versions(p.memberId, state), MARKET_LIST_CAP);
   }
 
   private async platformVersion(p: Principal, versionId: string) {
@@ -695,7 +740,16 @@ export class MarketService {
 
   async listPackageRequests(p: Principal) {
     this.requirePlatformAdmin(p);
-    return this.platform.requests(p.memberId);
+    return capped(await this.platform.requests(p.memberId), MARKET_LIST_CAP);
+  }
+
+  /** Spec 045 design 2.4: the established package decisions (decision-level status from the database; at most 1 000). */
+  async listPackageDecisions(p: Principal): Promise<PackageDecisionListRow[]> {
+    this.requirePlatformAdmin(p);
+    if (this.platform.decisionsList === undefined) throw new DomainError('unavailable', '市场暂不可用', { publicCode: 'market-unavailable' });
+    const rows = capped(await this.platform.decisionsList(p.memberId), PACKAGE_DECISIONS_CAP);
+    // Only the allowlisted detail fields (rule / location / count, vulnerability id and severity, script keys) leave.
+    return rows.map((r) => ({ ...r, detail: decisionDetailView(r.kind, r.detail) }));
   }
 
   async createPackageDecision(p: Principal, d: { kind: 'sensitive-exemption' | 'vuln-acceptance' | 'build-approval'; name: string; version: string; integrity: string; detail: Record<string, unknown>; reason: string; compensatingControl?: string; expiresAt?: Date }): Promise<{ id: string; effective: boolean }> {
@@ -758,7 +812,7 @@ export class MarketService {
 
   async listRevocationRequests(p: Principal) {
     this.requirePlatformAdmin(p);
-    return this.platform.revocationRequests(p.memberId);
+    return capped(await this.platform.revocationRequests(p.memberId), MARKET_LIST_CAP);
   }
 
   async resolveRevocationRequest(p: Principal, sha256: string, o: { action: 'revoke' | 'dismiss'; reason: string; versionId?: string }): Promise<void> {
@@ -840,4 +894,13 @@ function reviewerInvalid() {
 }
 export function intakeUnavailable(cause?: unknown) {
   return new DomainError('unavailable', '入库检查暂不可用', { publicCode: 'intake-unavailable', cause });
+}
+
+/** Spec 045 design 2.4: the allowlisted fields of a decision's detail (the database never stores matched text). */
+const pick = (o: unknown, keys: readonly string[]) => (o !== null && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(keys.filter((k) => Object.hasOwn(o, k)).map((k) => [k, (o as Record<string, unknown>)[k]])) : {});
+export function decisionDetailView(kind: string, detail: Record<string, unknown>): Record<string, unknown> {
+  if (kind === 'vuln-acceptance') return pick(detail, ['id', 'severity']);
+  if (kind === 'build-approval') return Array.isArray(detail.scripts) ? { scripts: detail.scripts.filter((x) => typeof x === 'string') } : {};
+  if (kind === 'sensitive-exemption') return Array.isArray(detail.findings) ? { findings: detail.findings.map((f) => pick(f, ['rule', 'path', 'location', 'count', 'package', 'pathSha256'])) } : {};
+  return {};
 }

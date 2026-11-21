@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { Alert, Button, DatePicker, Form, Input, Radio, Space, Table, Tabs, Typography } from 'antd';
+import { Alert, Button, DatePicker, Form, Input, Radio, Select, Space, Table, Tabs, Typography } from 'antd';
 import { useState } from 'react';
 import { admin, type AuditEntry, type AuditQuery, type AuditVerification, type VerifyMode } from '../api/admin.ts';
 import { formatDateTime } from '../components/time.ts';
@@ -8,6 +8,13 @@ import { attempt } from './shared.tsx';
 
 const ARCHIVE_PAGE = 20;
 const MODE_TEXT: Record<string, string> = { incremental: '增量校验', full: '全量复算' };
+/** Spec 045 AC14: the server's fixed categories (design 2.6). */
+export const CATEGORY_OPTIONS = [
+  { value: 'plugin', label: '插件', note: 'DSH 插件的安装与停用、对话创作与审核试用，以及连接器插件的事件' },
+  { value: 'market', label: '市场', note: '市场条目、版本、审核、开放、包决定与撤回' },
+  { value: 'data-plugin', label: '数据插件', note: '来自个人实例的调用无法区分是成员、模型还是插件代码发起' },
+  { value: 'instance', label: '实例', note: '个人实例与创作实例的停止、重启、重建、工作区与个人实例设置' },
+] as const;
 
 function VerifyResult({ v }: { v: AuditVerification }) {
   const cp = v.checkpoint;
@@ -65,10 +72,11 @@ export function AuditPage({ canExport = false, showRetention = false }: { canExp
     getNextPageParam: (last) => last.nextBefore ?? undefined,
   });
   const nameOf = (actor: string) => (actor === 'system' ? '系统' : (members.data?.find((m) => m.id === actor)?.displayName ?? actor.slice(0, 8)));
-  const search = (v: { type?: string; actor?: string; sessionId?: string; range?: [{ toISOString(): string }, { toISOString(): string }] }) => {
+  const search = (v: { type?: string; category?: string; actor?: string; sessionId?: string; range?: [{ toISOString(): string }, { toISOString(): string }] }) => {
     setCursors([]);
     setFilter({
       limit: 50,
+      ...(v.category ? { category: v.category } : {}),
       ...(v.type ? { type: v.type.trim() } : {}),
       ...(v.actor ? { actor: v.actor.trim() } : {}),
       ...(v.sessionId ? { sessionId: v.sessionId.trim() } : {}),
@@ -107,6 +115,9 @@ export function AuditPage({ canExport = false, showRetention = false }: { canExp
             children: (
               <>
                 <Form layout="inline" onFinish={(v) => search(v as never)} style={{ marginBottom: 12, rowGap: 8 }}>
+                  <Form.Item name="category" label="类别">
+                    <Select allowClear aria-label="类别" placeholder="全部" style={{ width: 120 }} options={CATEGORY_OPTIONS.map((c) => ({ value: c.value, label: c.label }))} data-testid="audit-category" />
+                  </Form.Item>
                   <Form.Item name="type" label="类型前缀">
                     <Input placeholder="如 approval." allowClear />
                   </Form.Item>
@@ -123,6 +134,7 @@ export function AuditPage({ canExport = false, showRetention = false }: { canExp
                     查询
                   </Button>
                 </Form>
+                {filter.category ? <Alert type="info" showIcon style={{ marginBottom: 8 }} title={CATEGORY_OPTIONS.find((c) => c.value === filter.category)?.note} data-testid="audit-category-note" /> : null}
                 <Table<AuditEntry>
                   rowKey="seq"
                   size="small"
