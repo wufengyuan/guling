@@ -22,7 +22,12 @@ FROM base AS dsh
 WORKDIR /opt/dsh
 COPY runtime/dsh-0.2.2-rc.2/package.json runtime/dsh-0.2.2-rc.2/pnpm-workspace.yaml runtime/dsh-0.2.2-rc.2/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile --prod \
- && node node_modules/@deepseek-ai/dsh/lib/bin.js --version | grep -qx '0.2.2-rc.2'
+ && node node_modules/@deepseek-ai/dsh/lib/bin.js --version | grep -qx '0.2.2-rc.2' \
+ && P="$(ls -d /opt/dsh/node_modules/.pnpm/@deepseek-ai+dsh-agent-preset@0.2.2-rc.2_*/node_modules/@deepseek-ai/dsh-agent-preset)" \
+ && test "$(printf '%s\n' "$P" | wc -l)" = 1 \
+ && cp -rL "$P/skills" /opt/dsh/creator-skills \
+ && test -f /opt/dsh/creator-skills/dsh-doc/SKILL.md \
+ && chmod -R a+rX,go-w /opt/dsh/creator-skills
 
 FROM ${NODE_IMAGE} AS runtime
 LABEL org.opencontainers.image.title="guling-dsh-runtime" org.guling.dsh-version="0.2.2-rc.2" org.guling.dialect="dsh-0.2.2-rc.2"
@@ -89,6 +94,9 @@ COPY --from=sbxtools /opt/pnpm-exe/pnpm /opt/sbxroot/usr/local/bin/pnpm
 COPY apps/runtime-host/sandbox/forwarder.ts apps/runtime-host/sandbox/prep-runner.ts apps/runtime-host/sandbox/wsops.ts /opt/sbxroot/opt/guling/
 # 规格 041：入库脚本、视图库与读文件脚本，以及它们只读使用的 core 副本（与仓库同一份源文件，不经宿主进程）。
 COPY apps/runtime-host/sandbox/intake.ts apps/runtime-host/sandbox/view-registry.ts apps/runtime-host/sandbox/read-file.ts /opt/sbxroot/opt/guling/
+# 规格 043 AC7 / 规格 047：打包沙箱脚本与它使用的同一份归档构建实现（core 副本）；rc.2 的 Creator 随包 skill（dsh-doc）已在 /opt/dsh/creator-skills（上方 dsh 阶段）。
+COPY apps/runtime-host/sandbox/pack-draft.ts /opt/sbxroot/opt/guling/
+COPY packages/core/src/dsh-plugins/archive-build.ts /opt/sbxroot/opt/guling/core/dsh-plugins/
 COPY packages/core/src/dsh-plugins/archive.ts packages/core/src/dsh-plugins/classify.ts packages/core/src/dsh-plugins/registry-view.ts /opt/sbxroot/opt/guling/core/dsh-plugins/
 COPY packages/core/src/market/display.ts /opt/sbxroot/opt/guling/core/market/
 COPY packages/core/src/egress-guard.ts /opt/sbxroot/opt/guling/core/
@@ -98,7 +106,7 @@ RUN set -eu; R=/opt/sbxroot; \
   rm -rf "$R/app" "$R/var/lib/guling" "$R/data" "$R/etc/ssl/private"; \
   chmod 0755 "$R/usr/local/bin/pnpm"; \
   mkdir -p "$R/inst/dsh-home" "$R/inst/home" "$R/inst/agents-home" "$R/inst/launch" "$R/inst/profile" "$R/run/up" "$R/data/ws" "$R/ws" "$R/presets" "$R/roots/dsh-home" "$R/roots/agents-home"; \
-  chmod 0644 "$R/opt/guling/forwarder.ts" "$R/opt/guling/prep-runner.ts" "$R/opt/guling/wsops.ts" "$R/opt/guling/intake.ts" "$R/opt/guling/view-registry.ts" "$R/opt/guling/read-file.ts"; \
+  chmod 0644 "$R/opt/guling/forwarder.ts" "$R/opt/guling/prep-runner.ts" "$R/opt/guling/wsops.ts" "$R/opt/guling/intake.ts" "$R/opt/guling/view-registry.ts" "$R/opt/guling/read-file.ts" "$R/opt/guling/pack-draft.ts"; \
   chmod -R a+rX,go-w "$R/opt/guling/core" "$R/opt/trivy"; chmod 0755 "$R/opt/trivy/trivy"; mkdir -p "$R/in" "$R/vulndb"; \
   find "$R" -xdev \( -perm -4000 -o -perm -2000 \) -type f -exec chmod ug-s {} +; \
   test -z "$(find "$R" -xdev -perm /6000 -type f)"; \
@@ -126,11 +134,16 @@ RUN node -e "const l=require('/opt/gvisor.lock.json');const b=require('/opt/gvis
  && /usr/local/bin/runsc --version | head -n 1 | grep -qx "runsc version $(node -p "require('/opt/gvisor.lock.json').version")" \
  && test -z "$(find /opt/sbxroot -xdev -perm /6000 -type f)"
 # Spec 040 design 4.2: the fixed preparation / verify command shapes of this DSH (from the dialect; the launcher accepts
-# nothing else). kernel-dsh's runtime-images test compares them with the dialect.
+# nothing else). kernel-dsh's runtime-images test compares them with the dialect. Spec 047: the image declares its own
+# Creator skills (CREATOR_SKILLS_DIR / CREATOR_SKILLS, equal to the dialect's authoring section) for the image check.
 ENV HOST_CLASS=personal \
     SANDBOX_ROOTFS=/opt/sbxroot \
     PREP_SHAPE='{"profileDir":"profiles/acp","entries":[{"name":"package.json","kind":"file"},{"name":"cordis.patch.yml","kind":"file"},{"name":"pnpm-lock.yaml","kind":"file"},{"name":"pnpm-workspace.yaml","kind":"file"},{"name":"node_modules","kind":"dir"}],"homePatch":"cordis.patch.yml","add":["plugin","--profile","acp","add","{pkg}","--registry=http://127.0.0.1:18082/","--ignore-scripts"],"bootstrap":["--profile","acp","--dump-config"],"verify":["--profile","acp","{patches}","--dump-config"],"patchFlag":"--patch","extraEnv":["npm_config_update_notifier"],"build":{"entry":"/usr/local/bin/pnpm","command":"rebuild","allowFlag":"--config.allowBuilds="}}' \
-    WSOPS_SHAPE='{"quarantineNames":[".agents",".dsh","AGENTS.md",".guling-root",".npmrc",".pnpmfile.cjs",".yarnrc.yml",".envrc"],"projectSkillDirs":[{"path":[".agents","skills"]},{"path":[".dsh","skills"],"flatMarkdown":true},{"path":[".dsh","skills"]}],"dshHomeSkills":"skills","agentsHomeSkills":"skills"}'
+    WSOPS_SHAPE='{"quarantineNames":[".agents",".dsh","AGENTS.md",".guling-root",".npmrc",".pnpmfile.cjs",".yarnrc.yml",".envrc"],"projectSkillDirs":[{"path":[".agents","skills"]},{"path":[".dsh","skills"],"flatMarkdown":true},{"path":[".dsh","skills"]}],"dshHomeSkills":"skills","agentsHomeSkills":"skills"}' \
+    PACK_SHAPE='{"bundleKey":["dsh","bundle"]}' \
+    AUTHORING_ENV=pnpm_config_registry \
+    CREATOR_SKILLS_DIR=/opt/dsh/creator-skills \
+    CREATOR_SKILLS=dsh-doc
 USER 0:0
 HEALTHCHECK --interval=5s --timeout=3s --retries=40 CMD ["node", "-e", "fetch('http://127.0.0.1:7070/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 CMD ["node", "/app/apps/runtime-host/src/launcher/main.ts"]

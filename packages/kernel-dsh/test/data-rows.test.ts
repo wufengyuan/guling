@@ -8,6 +8,8 @@ import { DIALECTS, DshAdapter } from '../src/index.ts';
 const profile = KernelProfile.parse({ modelGateway: { baseUrl: 'http://127.0.0.1:1/v1', apiKeyEnv: 'K', models: [{ id: 'm' }], defaultModel: 'm' } });
 const row = (id: string, transport: string, url: string) => `- id: ${id}\n  name: '@deepseek-ai/dsh-mcp-client'\n  config:\n    serverName: ${id.replace(/[^a-z]/g, '')}\n    transport: ${transport}\n    url: ${url}\n    failOnStartupError: false`;
 const dumpRc1 = readFileSync(join(import.meta.dirname, 'fixtures/dump-personal-rc1.txt'), 'utf8');
+const dumpRc2 = readFileSync(join(import.meta.dirname, 'fixtures/dump-personal-rc2.txt'), 'utf8');
+const mcpRowsOf = (v: string) => DIALECTS.find((d) => d.versionRange[0] === v)!.profilePreparation.mcpRows;
 
 describe('规格 044 数据行与 MCP 定义（方言）', () => {
   for (const d of DIALECTS) {
@@ -19,14 +21,32 @@ describe('规格 044 数据行与 MCP 定义（方言）', () => {
       expect(last).toContainEqual({ id: 'a-mcp', disabled: true });
       const base = d.profilePreparation.baseRows.personal[0]!.id;
       expect(() => adapter.plan({ instanceId: 'data-base', profile, composition: { policy: 'personal', memberDisabledRows: [], dataDisabledRows: [base] } })).toThrow(KernelError);
-      // Kernel review L5: only dialects whose `mcp-servers.contract.test.ts` passed define `mcpRows` (rc.2: not yet).
+      // Kernel review L5: only dialects whose `mcp-servers.contract.test.ts` passed define `mcpRows` (rc.2 since spec 047).
       expect(adapter.profilePreparation!.mcpServersOf !== undefined).toBe(d.profilePreparation.mcpRows !== undefined);
     });
   }
 
-  it('REQ-DP-009 rc.2 在契约测试通过前没有 mcpServersOf（不接受数据入库与挂载）', () => {
-    expect(DIALECTS.find((d) => d.versionRange[0] === '0.2.2-rc.2')!.profilePreparation.mcpRows).toBeUndefined();
-    expect(DIALECTS.find((d) => d.versionRange[0] === '0.2.2-rc.1')!.profilePreparation.mcpRows).toBeDefined();
+  it('REQ-DP-009 rc.2 在契约测试通过后有 mcpServersOf（接受数据入库与挂载）', () => {
+    // Spec 047 T002 E6 / T007: mcp-servers.contract.test.ts and data-mounts.contract.test.ts passed on rc.2 (kernel:check).
+    for (const version of ['0.2.2-rc.1', '0.2.2-rc.2']) {
+      expect(DIALECTS.find((d) => d.versionRange[0] === version)!.profilePreparation.mcpRows, version).toBeDefined();
+      expect(typeof new DshAdapter({ version, binPath: '/x', nodeCommand: 'node' }).profilePreparation!.mcpServersOf, version).toBe('function');
+    }
+  });
+
+  it('REQ-DP-009 rc.1 与 rc.2 的 mcpRows 相同（除非有实测记录的差异）', () => {
+    // Spec 047 T002 E6: rc.2 writes the same row shape and accepts the same spellings as rc.1 (no measured difference).
+    expect(mcpRowsOf('0.2.2-rc.2')).toEqual(mcpRowsOf('0.2.2-rc.1'));
+    // The same text gives the same definitions under both dialects (each version's own personal dump plus one data row).
+    const extra = `# == @guling-sample/synth-data-http\n${row('synthh-mcp', 'streamable-http', 'http://127.0.0.1:3000/mcp')}\n${row('v-http', 'http', 'http://127.0.0.1:3000/mcp')}\n`;
+    for (const dump of [dumpRc1, dumpRc2]) {
+      const [a, b] = ['0.2.2-rc.1', '0.2.2-rc.2'].map((version) => new DshAdapter({ version, binPath: '/x', nodeCommand: 'node' }).profilePreparation!.mcpServersOf!(`${dump}\n${extra}`));
+      expect(b).toEqual(a);
+      expect(a!.filter((d) => d.bundle === '@guling-sample/synth-data-http')).toEqual([
+        { rowId: 'synthh-mcp', bundle: '@guling-sample/synth-data-http', serverName: 'synthhmcp', transport: 'http', url: 'http://127.0.0.1:3000/mcp' },
+        { rowId: 'v-http', bundle: '@guling-sample/synth-data-http', serverName: 'vhttp', transport: 'unknown' },
+      ]);
+    }
   });
 
   it('REQ-DP-009 官方 MCP 模板形态的 streamable-http 行被提取为 http 传输与字面量 URL', () => {

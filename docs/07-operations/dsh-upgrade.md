@@ -5,7 +5,7 @@ related: [ADR-0002, ADR-0004, ADR-0014, REQ-KER-006, REQ-KER-007, REQ-KER-008, N
 
 # DSH 升级手册
 
-古灵把 DSH 当作锁定版本的外部内核（ADR-0002）。升级只允许改动：`packages/kernel-dsh/src/dialects/`、`packages/kernel-dsh/support-matrix.json`、`runtime/dsh-<版本>/`、`docs/`。`packages/core` 与 `apps/*` 必须零改动（NFR-UPG-001）。
+古灵把 DSH 当作锁定版本的外部内核（ADR-0002）。升级只允许改动：`packages/kernel-dsh/src/dialects/`、`packages/kernel-dsh/support-matrix.json`、`packages/kernel-dsh/test/`（方言单测的期望；规格 047）、`runtime/dsh-<版本>/`、`docs/`；夹具参考行 `e2e/fixtures/dsh-plugins/manifest.json` 与验证工具的通用化各自单独提交（规格 047 L2、内核审查 M2）。`packages/core` 与 `apps/*` 必须零改动（NFR-UPG-001）。
 
 ## 1 发现新版本
 
@@ -58,6 +58,15 @@ docker build -f runtime/dsh-<版本>/Dockerfile -t guling-dsh-runtime:<版本>-<
 
 镜像构建会再次核对 `dsh --version`；非 root、只读根文件系统运行。
 
+个人 / 入库 / 非生产宿主镜像（规格 039–043；规格 047 起任一支持版本）：
+
+```bash
+pnpm runtime-personal:image:check --version <版本>   # 构建 runtime/dsh-<版本> 的 redteam 目标并在真实 runsc 上检查
+PLUGIN_FIXTURES_IMAGE_<版本，. 与 - 换成 _>=guling-dsh-runtime-personal:<版本>-check pnpm plugin-fixtures:build --write
+```
+
+镜像以最后的 `personal` ENV 声明本版本的 Creator 随包 skill（`CREATOR_SKILLS_DIR`、`CREATOR_SKILLS`，等于方言 `authoring` 段，`runtime-images.test.ts` 锁定）；没有创作段的版本不声明、也没有 `PACK_SHAPE`，镜像检查改为断言启动器的实际行为（`authoring-pack` 为 `sandbox-unavailable`、注册表变量被拒）。
+
 ## 6 灰度与回滚（运行时池，步骤 2.4 起可用）
 
 1. 支持矩阵中把新版本加入，生产版本不变；
@@ -71,3 +80,4 @@ docker build -f runtime/dsh-<版本>/Dockerfile -t guling-dsh-runtime:<版本>-<
 | 日期 | 版本 | 级别 | 结果 |
 |---|---|---|---|
 | 2026-11-13 | 0.2.2-rc.1 → 0.2.2-rc.2 | L1（新增 `agent-team`、`tool-agent-team` 两行） | 新增 16 行派生方言 + 运行时目录；契约 12/12；core / apps 零改动（[报告](kernel-check/0.2.2-rc.2.md)） |
+| 2026-11-22 | 0.2.2-rc.2 对齐 rc.1 的能力面（规格 047，步骤 9.5a） | L1（方言 + 运行时目录 + 先行的只含工具的提交） | 先行提交 40652a7（`runtime-personal:image:check --version`、镜像声明 Creator skill、docs 门禁 `dsh-doc`）；rc.2 方言实测得到创作（Creator skill `dsh-doc`）、`mcpRows`（同 rc.1）、rc.2 自己的内置工具名（`wait_agent`，无 `interrupt_agent`；Team 工具不能经 ACP 开启）；`kernel:check 0.2.2-rc.2` 见报告；core / apps 零改动 |

@@ -84,3 +84,27 @@ describe.each(DIALECTS.map((d) => [d.id, d] as const))('%s 个人能力集', (_i
     expect(prep.engineIncompatible('ERR_PNPM_FETCH_404')).toBe(false);
   });
 });
+
+describe('规格 047 rc.2 的内置工具名', () => {
+  it('REQ-KER-006 rc.2 的内置工具名为 rc.2 自己实测的常量', () => {
+    // Spec 047 T002 E5 (rc.2, no plugins): `wait_agent` added, `interrupt_agent` no longer offered by default; the four
+    // Team task-board tools are absent — Team mode cannot be enabled over ACP (E5 failure branch, kernel-surface #24).
+    const rc1 = DIALECTS.find((d) => d.versionRange[0] === '0.2.2-rc.1')!.tools.builtinNames;
+    const rc2 = DIALECTS.find((d) => d.versionRange[0] === '0.2.2-rc.2')!.tools.builtinNames;
+    const noLocal = ['create_goal', 'get_goal', 'list_agents', 'send_message', 'skill', 'subagent', 'subagent_fork', 'todo_write', 'update_goal', 'wait_agent'];
+    const local = ['bash', 'edit', 'glob', 'grep', 'job_kill', 'job_list', 'job_output', 'pwsh', 'read', 'read_image', 'workflow', 'working_directory', 'write'];
+    expect([...rc2.baseline]).toEqual(['todo_write']);
+    expect([...rc2['personal-no-local-tools']].toSorted()).toEqual(noLocal);
+    expect([...rc2.personal].toSorted()).toEqual([...noLocal, ...local].toSorted());
+    expect([...(rc2.authoring ?? [])].toSorted()).toEqual([...noLocal, ...local, 'plugin_manager'].toSorted());
+    // Measured, not inherited: rc.2 differs from rc.1 exactly by these two names.
+    expect([...rc1.personal].filter((n) => !rc2.personal.includes(n))).toEqual(['interrupt_agent']);
+    expect([...rc2.personal].filter((n) => !rc1.personal.includes(n))).toEqual(['wait_agent']);
+    const a = new DshAdapter({ version: '0.2.2-rc.2' });
+    for (const t of ['team_task_create', 'team_task_get', 'team_task_list', 'team_task_update']) {
+      expect([...rc2.personal, ...(rc2.authoring ?? [])]).not.toContain(t);
+      expect(a.toolOrigin(t, 'personal')).toEqual({ kind: 'other' });
+    }
+    expect(a.toolOrigin('wait_agent', 'personal')).toEqual({ kind: 'builtin' });
+  });
+});

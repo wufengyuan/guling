@@ -142,7 +142,7 @@ T003 提交中 `check.ts` 不含 `0.2.2` 字面量与任何 skill 名（AC8 的 
 
 ## 风险
 
-- **R151 rc.2 不能提供创作**（中）：`dsh-doc` 不足以支撑创作流程，或依赖网络 / 停用行，或创作契约不过。缓解：AC2 允许以"仍为假 + 原因"结束，路线图完成标准已接受；登记到 arc42 风险表（协调者）。
+- **R151 rc.2 创作与个人组合的行检查只按行 id**（实测后改写，安全审查 M1；见 arc42 第 11 章 R151）：组合包（草稿或市场归档）可用任意新 id 的行加载 DSH 随带的任何插件包，强制停用模式与"本地工具"开关不能阻止。应对：沙箱无网络、只经中继（真正的控制）；跟踪：路线图 9.5b（插件行可加载的内核包允许清单）。原"rc.2 不能提供创作"的风险未发生（AC2 成立）。
 - 实施风险（不进风险登记）：磁盘余量（宿主数据卷约 26 GiB，估计占用 4–6 GB，AC1 门槛与两次复核）；rc.2 真实 DSH 契约在高负载下偶发超时（失败用例单独重跑并在报告中注明）。
 
 ## 需要同步的文档（本规格不改，由协调者或实施时写入）
@@ -165,7 +165,59 @@ T003 提交中 `check.ts` 不含 `0.2.2` 字面量与任何 skill 名（AC8 的 
 
 （T001、T002、T003、T008、T010 填写；E4 的差异清单与判定写在这里。）
 
+### T001 获取与量级核对（2026-11-22，只读）
+
+- `df -h .`：数据卷剩余约 **11 GiB**（已用 98%），低于协调者规定的构建前门槛 15 GiB（规格门槛 10 GiB 之上另留余量）——**本次不构建任何镜像**，T008、T009、T011 中依赖新镜像的项待用户清理磁盘后执行（见 tasks"实施状态"）。
+- `docker system df`：镜像 386 个 83.55 GB（可回收 76.94 GB，**未做任何清理**）、构建缓存 1.718 GB；`guling-dsh-runtime*` 只有 rc.1 的 `-dev` / `-check`（运行时 741 MB、个人 1.82 GB），没有任何 rc.2 镜像。
+- `.data/kernel-check/0.2.2-rc.2/`：`dsh --version` 自报 `0.2.2-rc.2`；`node_modules/.pnpm` 实占 857 064 KiB。
+- **与起草时不同**：该目录的 `pnpm-lock.yaml` 与 `runtime/dsh-0.2.2-rc.2/pnpm-lock.yaml` **不再逐字节相同**（SHA-256 `b1b86f21…` 与 `ca121958…`）：差异只在传递依赖（`@aws-sdk/*`、`@smithy/core`、`@earendil-works/pi-ai` 1.5.1 / 1.5.2 等与随之变化的 peer 杂凑）；全部 `@deepseek-ai/*` 包版本相同（只有 peer 杂凑后缀不同）。实测用该安装；之后（内核审查 M2）改为以运行时锁文件 `--frozen-lockfile` 重装并重新运行 `kernel:check`（见 T007），`kernel:check` 自身也改为如此准备候选目录（提交 7317757）。
+- 环境：契约测试的临时目录 `$TMPDIR/guling-dsh-*` 有 1192 个（约 15 GB）。本步修正了测试清理（`packages/kernel-dsh/test/temp-root.ts`，每个契约文件 `afterAll(removeTempRoots)`；`kernel-contract` 套件在 `afterAll` 中删除工作区）；修正后整套 rc.2 契约运行前后计数不变（1192 → 1192）。既有目录未删除（在仓库外，交用户处理）。
+- 下载：`kernel:check` 的 `pnpm install` 只取元数据；镜像构建未执行，无下载。
+
+### T002 实测 E1–E7（rc.2 本机安装，宿主上、无 gVisor；脚本 `.tmp/p047/`，日志 `.tmp/p047/logs/`）
+
+方法上的偏离：E2–E4 没有单独的桩脚本，而是以 rc.2 方言的**试验性 `authoring` 段**（与 rc.1 相同的动作枚举、解析器、注册表变量、打包形状，`creatorSkills = ['dsh-doc']`）在 rc.2 安装上运行既有创作契约文件（这些文件即规格 043 T001 E1–E4 的固化形式）；E7(1) 用 Node `--import` 钩子记录 fs 调用代替 strace（macOS 宿主、无 rc.2 镜像；rc.1 与 rc.2 用同一方法对照）。
+
+| 编号 | 结论 | 依据 |
+|---|---|---|
+| E1 Creator skill | rc.2 的 `@deepseek-ai/dsh-agent-preset/skills/` 只有 `dsh-doc`（`SKILL.md`、`references/` 16 个文件、`templates/decoration`、`templates/mcp`），全部在 skill 目录内。创作组合中 `dsh-doc` 出现在 `<available_skills>` 中（`authoring-composition.contract.test.ts` 在 rc.2 上通过）。**功能结论成立**：以假模型按 skill 流程走一遍（`.tmp/p047/e1-flow.ts`）——`skill` 载入并报告基目录；以 `read` 读 `references/mcp-bundle.md` 与 `templates/mcp/package.json`；以 `write` 在工作区写出配置型组合包（`dsh.bundle.patch`）；`plugin_manager install_bundle`（绝对目录）先询问；全程只用创作组合中开启的行（`skill`、`read`、`write`、`plugin_manager`）；注册表变量生效（回环桩收到宿主 pnpm 自身的版本切换请求）。**宿主上只证明注册表变量生效；无出域由 T008 在 runsc（`--network=none`）中证明**（宿主没有网络边界，钩子也看不到全部套接字）。宿主上 `install_bundle` 因本机 pnpm 试图下载 pnpm 12.21.0 而失败，**rc.1 在同一宿主上结果完全相同**（`e1-flow-rc1.json`），与版本无关；产品中草稿经平台试用（准备视图）安装，profile 只读，`install_bundle` 本就失败（NFR-SEC-008 契约）。`dsh-doc` 可选使用的 `cordis_inspect_*` 工具不存在时它自行回退到已安装文档，不依赖任何停用行 | `logs/e1-e4-authoring.log`、`logs/e1-flow*.json` |
+| E2 `plugin_manager` | 动作枚举与输入形状与 rc.1 相同（`plugin-manager-input.contract.test.ts` 两项在 rc.2 上通过；`plugin-manager-actions` 每个动作都先询问、拒绝后重启行清单不变） | `logs/e1-e4-authoring.log` |
+| E3 注册表变量 | 不随 DSH 版本变化：包管理器是镜像的 pnpm 12.11.2（DSH 不随带 pnpm），读 `pnpm_config_registry`；创作组合中该变量到达实例工具（契约通过） | 同上 |
+| E4 草稿行与差异清单 | 草稿行归属、重复 id 拒绝、修补他包行归属不变：三项在 rc.2 上通过（"重复 id"一项在四文件并跑时超时一次，单独重跑通过）。创作策略下 rc.1 / rc.2 全部行的差异见下表 | `logs/e4-authoring-diff.txt` |
+| E5 内置工具名 | baseline `todo_write`；personal-no-local-tools 为 `create_goal`、`get_goal`、`list_agents`、`send_message`、`skill`、`subagent`、`subagent_fork`、`todo_write`、`update_goal`、`wait_agent`；personal 再加 13 个本地工具；authoring 再加 `plugin_manager`。相对 rc.1：多 `wait_agent`、少 `interrupt_agent`（rc.2 的 `tool-subagent-control` 缺省不提供）。**Team 模式不能经 ACP 开启**（失败分支）：`session/new` 只有 `model` 配置项、没有 modes、没有命令；只有 Web 界面菜单与行配置 `defaultEnabled` 能开启。实验专用的 `defaultEnabled: true` 补丁下四个任务板工具为 `team_task_create`、`team_task_get`、`team_task_list`、`team_task_update`（产品从不设置）。因此四个名字不进 `builtinNames`，kernel-surface #24 注记保留并写明原因 | `logs/e5-*.json` |
+| E6 MCP 行 | 与 rc.1 完全相同：行形状（`@deepseek-ai/dsh-mcp-client`、`serverName`、`transport`、`url`）；只接受 `stdio` 与 `streamable-http`；裸 `http`、`sse`、`Streamable-HTTP`、`HTTP`、`STDIO` 出现在 `--dump-config` 中但不连接、无工具、DSH 照常启动；停用的 HTTP 行不连接；`failOnStartupError: true` 而不可达时仍可开会话。`mcpRows` 采用 rc.1 的值（含 `urlKey: 'url'`）；`data-mounts.contract.test.ts`（含同名会话挂载、恢复时挂载集合、HTTP 数据插件）在 rc.2 上通过 | `logs/e6.out` |
+| E7 启动读取与布局 | (1) 实验在一次性的临时实例目录中直接放置合成文件（工作区各级 `AGENTS.md`、`.guling-root`、`.agents/skills`、`.dsh/skills`、包管理器钩子文件，以及临时 `DSH_HOME` / `DSH_AGENTS_HOME` 下的 `AGENTS.md` 与 `skills/*/SKILL.md`；同 PX-E12 的做法，古灵代码从不读这些目录），然后只记录 DSH 的访问。同一方法下 rc.1 与 rc.2 在工作区、`DSH_HOME`、HOME、`DSH_AGENTS_HOME`、启动目录中触及的非模块路径**完全相同**（只差 `agent-team` 两个包与 `@modelcontextprotocol/sdk` 等模块解析路径；新包 `dsh-mcp-manager`、`dsh-terminal-panel`、`dsh-computer-use` / `dsh-cua*`、`dsh-tool-office` 不在 acp 组合中，没有任何读取）；钩子看不到工作线程、原生代码与非 Node 子进程的读取——在 T008 于 rc.2 个人镜像中以 strace 复测并与 PX-E12 对照之前，本项只作参考。(2) profile 布局与 rc.1 相同（`profiles/acp` 下同样的条目；`PREP_SHAPE` 不变，`runtime-images.test.ts` 通过）。(3) `--dump-config` 不求值 `!!js`：`personal.contract`、`mcp-servers.contract` 的 `!!js` 用例在 rc.2 上通过。(4) `dsh-doc` 模板的组合包标记为 `dsh.bundle.patch`，`PACK_SHAPE` 沿用 rc.1。(5) MCP 客户端仍先发 `server/discover` 探测再 `initialize`（E6 桩记录与 rc.1 相同） | `logs/e7-reads-rc*.txt` |
+
+**E4 创作策略下 rc.1 → rc.2 的行差异与判定**（`kernel:base-rows` 生成的 `AUTHORING` 清单逐行比较）：
+
+| 行 / 包 | rc.2 状态 | 判定 |
+|---|---|---|
+| `agent-team`（`@deepseek-ai/dsh-base`） | 新增，启用 | 允许：与个人能力集相同（ADR-0045 能力表的 `agent-team` 行，规格 040 AC1）；共享实例禁用 |
+| `tool-agent-team`（`@deepseek-ai/dsh-base`） | 新增，启用 | 允许：同上；任务板工具只在 Team 模式下可见，而 Team 模式不能经 ACP 开启（E5） |
+| `@deepseek-ai/dsh-mcp-manager` | 基础组合中没有行 | 基础组合不加载；无启用行，不需要强制停用模式。**但**规格 043 AC9 的观察行条件从不看行加载的包：草稿以新 id 插入加载它的行即被接受并加载（与任何其他随带包相同；其服务器定义在该行 `config.servers` 中，不进入 `mcpServersOf`）。控制是实例无网络、只经中继；见 R151，跟踪 9.5b |
+| `@deepseek-ai/dsh-computer-use`、`dsh-cua`、`dsh-cua-bundle`、`dsh-experimental-cua-macos` | 基础组合中没有行 | 同上：新 id 的草稿行可加载它（沙箱内也没有显示设备） |
+| `@deepseek-ai/dsh-terminal-panel` | 基础组合中没有行 | 同上：新 id 的草稿行可加载它（Web 界面面板，古灵不使用 DSH Web 界面） |
+| `@deepseek-ai/dsh-tool-office`（`libreoffice-kit-wasm`） | 基础组合中没有行 | 同上：新 id 的草稿行可加载它 |
+| 其余全部行 | 与 rc.1 逐行相同（id、归属、启用、条件） | — |
+
+**结论**：创作（决定 2 的 (b) 成立；(a) 以 T007 的 `kernel:check` 为准）、`mcpRows` 与 rc.1 相同、工具名为 rc.2 自己的常量（Team 工具走失败分支）、布局与打包形状沿用 rc.1。
+
+### T007 `kernel:check 0.2.2-rc.2`（2026-11-22）
+
+契约与安全基线 **68/68**，创作契约 **9/9**，结论"已在支持范围内"（第一次运行 67/68：`tool-events` 第一项在高负载下超时，单独重跑通过，第二次整套通过）。**内核审查 M2 后重新运行**：kernel-check 目录改用运行时锁文件（`ca121958…`，`pnpm install --frozen-lockfile`，+29 −22 个传递依赖包，无下载），`kernel:check 0.2.2-rc.2` 仍为 68/68、创作 9/9——实测的依赖树与 rc.2 镜像相同。决定 2 的 (a)(b) 同时成立 → rc.2 `authoringComposition: true`；`mcp-servers` / `data-mounts` 通过 → `mcpRows` 与 rc.1 相同；`tool-events`（含 authoring 策略的工具集）通过 → `builtinNames` 为 rc.2 常量。
+
+### T010 创作参考行回填演练（2026-11-22，开发栈，生产 rc.1）
+
+脚本 `.tmp/p047/backfill-rehearsal.test.ts`（以 `.tmp/p047/vitest.rehearsal.config.ts` 运行，日志 `logs/t010-backfill.log`），合成夹具在 `.tmp/p047/fx/` 现场生成。与第 8 节的偏离：
+
+1. **修正前状态在批准之前构造**：数据库触发器 `market_version_state_guard` 使已发布版本的 `reference_rows` 不可改，因此在 `pending-review` 时（批准之前）经属主连接去掉合成版本的 `authoring` 参考行，再批准。
+2. **第 1 步查询的写法**：运维文档原写法（`not exists (… e.value ? 'authoring')`，不按内核版本）在开发栈上另列出隔离测试以合成内核版本 `1.0.0` 直接写入的行（租户 181、平台 19），不能作为"回填完毕"的判据。演练同时运行原写法与按版本的写法（`e.key = any(array['0.2.2-rc.1','0.2.2-rc.2']) and not e.value ? 'authoring'`）：原写法在构造后**恰好多出**这 4 个版本、处理后回到基线；按版本的写法构造前为空、构造后恰为这 4 个、处理后为空。运维文档第 1 步改为按版本的写法。
+3. `needs-decision` 夹具的依赖有安装脚本，须先登记公共注册表记录（同 `admin-console.spec` 的 `marketPrerequisites`），否则入库为 `build-closure-unverifiable`。
+
+结果：查询前 4 行（租户 3、平台 1）；`needs-decision` 重新检查后仍为 `needs-decision` 且带创作参考行；`pending-review` 退回（`returned`）后 1.0.1 发布；`published` 1.0.1 发布后旧版本撤回（`withdrawn`）；平台 1.0.1 导入、批准后旧版本撤回；处理后租户与平台均 0 行；新版本都有创作参考行。不需要一次性命令。
+
 ## 修订记录
 
 - 2026-11-21 初稿（draft）。
 - 2026-11-21 按文档审查与内核审查修订，协调者批准（autonomous）：内核 M1（无 `PACK_SHAPE` 时断言启动器实际行为，启动器不改）、M2（`CREATOR_SKILLS_DIR` / `CREATOR_SKILLS` 只在两个 Dockerfile 最后的 `personal` ENV 中声明并由测试钉住、`check.ts` 缺失即失败；T003 先以当前 rc.2 Dockerfile 运行一次；docs 门禁 `dsh-doc` 与 `kernel-upgrade-check/cli.ts:28` 移入 T003；之后的 `check.ts` 修正另起只含工具的提交）、M3（E7；E5 失败分支）、M4（E4 差异清单随提交；AC2 为真时安全审查必须；`addedRows` 只覆盖共享实例组合）、M5（E6 含 `streamable-http` 与裸 `http`；rc.1 / rc.2 `mcpRows` 相等单测；`synth-data-http` 的 rc.2 参考行）、M6（kernel-surface 同步清单补全）、L2、L4、L5、L6；文档审查（风险编号 R151、同步清单补 kernel-surface 第 93 / 120 行、`plugin-market.md` 第 42 行、规格 044 设计第 573 行）。
+- 2026-11-22 按内核审查与安全审查（均为"修后批准"）修订：内核 M2——实测依赖树与镜像对齐（kernel-check 目录改用 `runtime/dsh-0.2.2-rc.2/pnpm-lock.yaml`，`--frozen-lockfile`，重新运行 `kernel:check`；工具改动另行提交 7317757）；措辞——非 `stdio` / `streamable-http` 拼写的行写入 `--dump-config` 但从不连接、古灵映射为 `unknown`；E4 中随带包的草稿行会被接受并加载（AC9 只看行 id）；E1 宿主上只证明注册表变量生效、无出域由 T008 在 runsc 中证明；E7 披露在临时 `DSH_HOME` 中放置合成文件与钩子的盲区；安全 M1——风险 R151 改写为"行检查只按行 id"，跟踪路线图 9.5b；T008 增加 strace 复测、runsc 中无出域、rc.1 全新重建与 40652a7 版 rc.2 Dockerfile 的无创作分支核对。**T008 通过之前不部署任何 rc.2 宿主。**

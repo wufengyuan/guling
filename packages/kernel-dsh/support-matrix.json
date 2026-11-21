@@ -6,7 +6,7 @@
       "version": "0.2.2-rc.2",
       "dialect": "dsh-0.2.2-rc.2",
       "image": "runtime/dsh-0.2.2-rc.2",
-      "checkedAt": "2026-11-13",
+      "checkedAt": "2026-11-21",
       "report": "docs/07-operations/kernel-check/0.2.2-rc.2.md"
     },
     {

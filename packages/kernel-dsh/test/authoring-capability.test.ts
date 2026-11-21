@@ -2,7 +2,7 @@
 // skills, mandatory-disabled row patterns, plugin-manager input parser, registry variable, packing shape) and the adapter
 // surface that exists only when the capability is true. Synthetic data only.
 import { describe, expect, it } from 'vitest';
-import { authoringPrerequisitesMissing, KernelError, KernelProfile, type KernelCapabilities } from '@guling/kernel-port';
+import { authoringPrerequisitesMissing, KernelProfile, type KernelCapabilities } from '@guling/kernel-port';
 import { DIALECTS, DshAdapter, dialectFor } from '../src/index.ts';
 
 const profile = KernelProfile.parse({ modelGateway: { baseUrl: 'http://127.0.0.1:1/v1', apiKeyEnv: 'K', models: [{ id: 'm' }], defaultModel: 'm' } });
@@ -18,20 +18,22 @@ describe('规格 043 AC3 创作组合的能力门', () => {
     expect(authoringPrerequisitesMissing({ ...full, permissionForwarding: false })).toEqual(['permissionForwarding']);
     expect(authoringPrerequisitesMissing({ ...full, profilePreparation: 'none' })).toEqual(['profilePreparation']);
     expect(authoringPrerequisitesMissing({ ...full, externalProfileDir: 'none' })).toEqual(['externalProfileDir']);
-    // rc.1 true, rc.2 false (coordinator decision 6): the section and the adapter surface follow the capability.
+    // Spec 047 (decision 2): rc.2 measured and passed the authoring contract cases through kernel:check, and dsh-doc works
+    // without network or disabled rows (design "实测" E1) — both versions offer it, each with its own Creator skills.
     expect(rc1.capabilities.authoringComposition).toBe(true);
-    expect(rc2.capabilities.authoringComposition).toBe(false);
-    expect(rc2.authoring).toBeUndefined();
-    const a1 = adapter('0.2.2-rc.1');
-    const a2 = adapter('0.2.2-rc.2');
-    expect(typeof a1.permissionTools.parseInstallTarget).toBe('function');
-    expect(typeof a1.authoringEnv).toBe('function');
-    expect(typeof a1.profilePreparation!.mandatoryDisabledRow).toBe('function');
-    expect(a2.permissionTools.parseInstallTarget).toBeUndefined();
-    expect(a2.authoringEnv).toBeUndefined();
-    expect(a2.profilePreparation!.mandatoryDisabledRow).toBeUndefined();
-    expect(() => a2.plan({ instanceId: 'no-authoring', profile, composition: { policy: 'authoring', memberDisabledRows: [] } })).toThrow(KernelError);
-    expect(() => a2.profilePreparation!.baseRows('authoring')).toThrow(KernelError);
+    expect(rc2.capabilities.authoringComposition).toBe(true);
+    expect(rc2.authoring?.creatorSkills).toEqual(['dsh-doc']);
+    expect(rc2.authoring?.creatorSkillsDir).toBe(rc1.authoring!.creatorSkillsDir);
+    expect(rc2.authoring?.packShape).toEqual(rc1.authoring!.packShape);
+    expect(rc2.authoring?.registryEnvNames).toEqual(rc1.authoring!.registryEnvNames);
+    expect(rc2.authoring?.pluginManagerActions).toEqual(rc1.authoring!.pluginManagerActions);
+    for (const version of ['0.2.2-rc.1', '0.2.2-rc.2']) {
+      const a = adapter(version);
+      expect(typeof a.permissionTools.parseInstallTarget, version).toBe('function');
+      expect(typeof a.authoringEnv, version).toBe('function');
+      expect(typeof a.profilePreparation!.mandatoryDisabledRow, version).toBe('function');
+      expect(a.profilePreparation!.baseRows('authoring').length, version).toBeGreaterThan(0);
+    }
     // A dialect claiming the capability without the section (or the reverse) is refused at construction.
     expect(() => new DshAdapter({ version: '0.2.2-rc.2', binPath: '/x', probeDialect: rc2.id })).not.toThrow();
   });
