@@ -1,7 +1,7 @@
 // Shared fixtures for the spec 018 database tests: synthetic tenants, sessions and events in the compose PostgreSQL, and
 // the archiver role reached from the owner connection (`role=guling_archiver`: grants and RLS apply, no password needed).
 import { randomUUID } from 'node:crypto';
-import { CheckpointKeyring, Ed25519CheckpointSigner } from '@guling/crypto';
+import { CheckpointKeyring, Ed25519CheckpointSigner, Sm2CheckpointSigner, Sm2PrivateKey, testSuite } from '@guling/crypto';
 import { ArchiveService, type ArchiveStore } from '@guling/core';
 import { generateKeyPairSync } from 'node:crypto';
 import { COLUMNS, rowKeys } from '@guling/core';
@@ -70,7 +70,14 @@ export const tamper = (table: string, triggers: string[], sql: string, params: u
     for (const t of triggers) await tx.query(`alter table ${table} enable trigger ${t}`);
   });
 
-export function keys() {
+/** Checkpoint keys of the test run's suite (spec 021: Ed25519 under intl, SM2 under sm). */
+export function keys(): { pub: string; keyring: CheckpointKeyring; signer: Ed25519CheckpointSigner | Sm2CheckpointSigner } {
+  if (testSuite().checkpoint.sigAlg === 'SM2') {
+    const k = Sm2PrivateKey.generate();
+    const pub = k.publicKey.pem();
+    const keyring = CheckpointKeyring.fromPemBundle(pub);
+    return { pub, keyring, signer: Sm2CheckpointSigner.fromPem(k.pem(), keyring, []) };
+  }
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const pub = publicKey.export({ type: 'spki', format: 'pem' }).toString();
   const keyring = CheckpointKeyring.fromPemBundle(pub);
@@ -93,6 +100,7 @@ export function archiver(adb: Database, s3: ArchiveStore, tenantIds: string[], k
     keys: k.keyring,
     publicKeysPem: new Map([[k.signer.kid, k.pub]]),
     config: { retentionDays: 186, maxLagDays: 3 },
+    suite: testSuite(),
     log: (e) => logs.push(e),
   });
   return { service, keys: k, logs };

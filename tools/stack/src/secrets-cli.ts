@@ -8,8 +8,10 @@ import { resolve } from 'node:path';
 import { Bao, BaoError, configureOpenBao, ensureTenantKeys, ensureSeaweedSecurity, issueSecretId, openbaoUp, opsToken, ownerSql, pathsOf, rootToken, secretIdValid, status, unseal, APPROLES, DB_ROLES, type Paths, type Runner } from './openbao.ts';
 import { ensureEnv, SERVICES } from './env.ts';
 import { composeRunner } from './runner.ts';
-import { retireTenantKek } from './crypto-cli.ts';
+import { retireTenantKek, sqlLiteral } from './crypto-cli.ts';
+import { baoKv, initSm, retireModelTokenSm2, retireSoftKek, rotateSm2, rotateSoftKey } from './sm-secrets.ts';
 import { COMPOSE_DIR, composeArgs, ENV_PATH, ROOT } from './compose.ts';
+import { assertSmSecretCommandAllowed } from './crypto-suite.ts';
 
 type Log = (s: string) => void;
 const TENANT_CODE = /^[a-z0-9][a-z0-9-]{1,62}$/;
@@ -26,13 +28,19 @@ export function rotateTransit(bao: Bao, key: 'guling-model-token' | 'guling-audi
   return bao.json<{ data: { latest_version: number } }>(['read', `transit/keys/${key}`]).data.latest_version;
 }
 
-/** Lowest key version of running instances (owner, `ops_model_key_versions()`); null versions count as 0 (pre-4.3a). */
-export function runningModelKeyVersions(r: Runner): number[] {
-  return ownerSql(r, 'select coalesce(model_key_version, 0) from ops_model_key_versions();\n')
+/** Key algorithm and version of running instances (owner, `ops_model_key_versions()`, spec 021); null versions count as 0. */
+export function runningModelKeys(r: Runner): { alg: string; version: number }[] {
+  return ownerSql(r, "select coalesce(model_key_alg, 'ed25519') || '|' || coalesce(model_key_version, 0) from ops_model_key_versions();\n")
     .split('\n')
     .map((l) => l.trim())
-    .filter((l) => /^\d+$/.test(l))
-    .map(Number);
+    .filter((l) => /^(ed25519|sm2)\|\d+$/.test(l))
+    .map((l) => ({ alg: l.split('|')[0]!, version: Number(l.split('|')[1]) }));
+}
+/** Transit key versions of running instances: only `model_key_alg = 'ed25519'` (spec 019's retire, filtered by spec 021). */
+export function runningModelKeyVersions(r: Runner): number[] {
+  return runningModelKeys(r)
+    .filter((k) => k.alg === 'ed25519')
+    .map((k) => k.version);
 }
 
 /**
@@ -201,6 +209,8 @@ async function main(): Promise<void> {
     return i >= 0 ? rest[i + 1] : undefined;
   };
   const ops = () => new Bao(r, opsToken(r, p));
+  // Step 4.3c part 1: sm-suite key commands (init-sm, the sm rotate / retire targets) refuse until part 2.
+  assertSmSecretCommandAllowed(cmd, target);
   switch (cmd) {
     case 'rotate': {
       if (target.startsWith('db-')) {
@@ -229,7 +239,17 @@ async function main(): Promise<void> {
         const key = `guling-${purpose === 'columns' ? 'tenant' : 'handles'}-${id}`;
         ops().must(['write', '-f', `transit/keys/${key}/rotate`]);
         console.log(`${key} 已轮换；随后执行 pnpm crypto:rewrap --tenant ${code} 与 pnpm crypto:verify-keys --tenant ${code} --wait`);
-      } else throw new BaoError('用法：secrets:rotate db-<角色> | model-token | audit-checkpoint | approle-<服务> | tenant-kek --tenant <代码> [--purpose …]');
+      } else if (target === 'tenant-kek-sm' || target === 'instruction-hmac-sm') {
+        // Spec 021: a new software key version, create-only; an existing v<N+1> aborts as tampering.
+        const purpose = target === 'instruction-hmac-sm' ? 'instructions' : (flag('--purpose') ?? 'columns');
+        if (purpose !== 'columns' && purpose !== 'handles' && purpose !== 'instructions') throw new BaoError('用法：secrets:rotate tenant-kek-sm --tenant <代码> [--purpose columns|handles] | instruction-hmac-sm --tenant <代码>');
+        const v = rotateSoftKey(baoKv(ops()), purpose, tenantIdOf(r, flag('--tenant') ?? ''), (e) => console.error(JSON.stringify(e)));
+        console.log(`${target}（${purpose}）新版本 ${v}；服务在 60 秒内使用新版本${purpose === 'instructions' ? '' : `；随后 pnpm crypto:rewrap --tenant ${flag('--tenant')}`}`);
+      } else if (target === 'model-token-sm2' || target === 'checkpoint-sm2') {
+        const v = rotateSm2(baoKv(ops()), target === 'model-token-sm2' ? 'model-token' : 'checkpoint');
+        console.log(`${target} 新版本 ${v}（公钥已先写入校验方的集合）`);
+        if (target === 'checkpoint-sm2') r.compose(['restart', 'server', 'archiver']);
+      } else throw new BaoError('用法：secrets:rotate db-<角色> | model-token | audit-checkpoint | approle-<服务> | tenant-kek --tenant <代码> [--purpose …] | tenant-kek-sm | instruction-hmac-sm | model-token-sm2 | checkpoint-sm2');
       break;
     }
     case 'retire': {
@@ -242,7 +262,24 @@ async function main(): Promise<void> {
         console.log(`租户 KEK（${purpose}）低于 ${below} 的版本已退役（min_decryption_version = ${below}）；退役前须已做 OpenBao 快照`);
         break;
       }
-      if (target !== 'model-token' && target !== 'audit-checkpoint') throw new BaoError('用法：secrets:retire model-token|audit-checkpoint --below <N>');
+      if (target === 'tenant-kek-sm') {
+        // Spec 021: spec 020's precondition first (no DEK row wrapped or verified below N), then destroy the old versions.
+        const purpose = flag('--purpose');
+        const code = flag('--tenant') ?? '';
+        if (purpose !== 'columns' && purpose !== 'handles') throw new BaoError('用法：secrets:retire tenant-kek-sm --tenant <代码> --purpose columns|handles --below <N>');
+        const id = tenantIdOf(r, code);
+        const blocking = Number(ownerSql(r, `select count(*) from tenant_data_keys where tenant_id = ${sqlLiteral(id)} and purpose = ${sqlLiteral(purpose)} and alg = 2 and (kek_version < ${below} or coalesce(verified_kek_version, 0) < ${below});\n`).trim());
+        if (!Number.isInteger(below) || blocking > 0) throw new BaoError(`仍有 ${blocking} 个 DEK 行以低于 ${below} 的软件 KEK 版本包装或尚未核验：先 crypto:rewrap 并等待 crypto:verify-keys 完成`);
+        const destroyed = retireSoftKek(baoKv(ops()), purpose, id, below);
+        console.log(`软件 KEK（${purpose}）已退役并销毁版本 ${destroyed.join(', ')}；退役前须已做 OpenBao 快照`);
+        break;
+      }
+      if (target === 'model-token-sm2') {
+        const destroyed = retireModelTokenSm2(baoKv(ops()), runningModelKeys(r), below);
+        console.log(`model-token-sm2 低于 ${below} 的私钥已销毁（版本 ${destroyed.join(', ')}），公钥已移出集合`);
+        break;
+      }
+      if (target !== 'model-token' && target !== 'audit-checkpoint') throw new BaoError('用法：secrets:retire model-token|audit-checkpoint|tenant-kek|tenant-kek-sm|model-token-sm2 --below <N>');
       retire(ops(), `guling-${target}` as 'guling-model-token', below, target === 'model-token' ? runningModelKeyVersions(r) : []);
       console.log(`guling-${target} 低于 ${below} 的版本已退役`);
       break;
@@ -287,6 +324,12 @@ async function main(): Promise<void> {
       console.log(`已写入 platform/${target}#${field}；重启使用它的服务后确认，再以 --destroy-old 销毁旧版本`);
       break;
     }
+    case 'init-sm': {
+      // Spec 021: the sm suite's SM2 keys and public copies (idempotent; nothing existing is overwritten).
+      const written = initSm(baoKv(ops()));
+      console.log(written.length === 0 ? '国密密钥已就绪（未写入任何条目）' : `已写入 ${written.length} 个国密密钥条目：${written.join(', ')}`);
+      break;
+    }
     case 'tenant-keys': {
       // Spec 020: tenants created by the bootstrap CLI (owner SQL) after stack:up get their two KEKs here.
       console.log(`已确保 ${ensureTenantKeys(r, new Bao(r, rootToken(p)))} 个租户的列 KEK 与句柄 KEK`);
@@ -328,7 +371,8 @@ async function main(): Promise<void> {
 
 if (import.meta.main) {
   main().catch((error: unknown) => {
-    console.error(`失败：${(error as Error).message}`);
+    const code = (error as { code?: unknown }).code;
+    console.error(`失败：${(error as Error).message}${typeof code === 'string' && code.startsWith('crypto.') ? `（${code}）` : ''}`);
     process.exit(1);
   });
 }

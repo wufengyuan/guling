@@ -74,7 +74,7 @@ flowchart TB
 | `packages/core` | 领域层（租户、令牌、PDP 接口、运行时池、会话代理、审批、审计、记忆…） | kernel-port、contracts、crypto（不依赖 Web 框架） |
 | `packages/contracts` | 由 docs/04-api 生成的 TypeScript 类型（运行时校验直接用文档 Schema，ADR-0015） | — |
 | `packages/db` | 迁移、仓储、RLS | core |
-| `packages/crypto` | 签名、加密、哈希抽象（国际 / 国密）；实例模型凭据 v3（`glm3_`，Ed25519，规格 019） | — |
+| `packages/crypto` | 签名、加密、哈希抽象（国际 / 国密）；实例模型凭据 v3（`glm3_`，Ed25519，规格 019）；规格 021：`CryptoSuite`（`intl` / `sm`，业务按能力分支）、SM2 / SM3 / SM4 原语与 `aead2`、校验方的允许集合 `Verifiers`、中继标注签名、`CryptoProvider` 端口（软件实现 `SoftSmProvider` 在 `packages/secrets`，密码机经进程外代理，适配器另立步骤）；`@noble/curves` 只在本包内 | — |
 | `packages/secrets` | OpenBao 客户端（规格 019，ADR-0024）：AppRole 登录与续期、KV v2、Transit 签名与公钥集合、数据库静态角色口令、健康探测与失败即拒绝；文件后端（仅宿主机开发）。只由应用组合根与工具引用 | core（端口），只用 Node 内置模块 |
 | `packages/mcp-kit` | 连接器开发套件：模板与声明校验、服务令牌中间件、测试桩（规格 010）；插件入口 `@guling/mcp-kit/plugin`（只导出 `defineConnector` / `ToolFailure`，只依赖 zod）、`mcp-kit/dev` 的 `tryTool`、插件模板与示例 `plugin-bmi`（规格 038） | core（声明校验与平台禁止清单）、crypto、MCP SDK、zod |
 | `packages/ui` | 前端共享组件 | React |

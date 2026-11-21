@@ -53,7 +53,8 @@ const gatedStore = (real: SsoMemberStore): SsoMemberStore => ({
     if (gate.at === 'find') await gate.reach!();
     return rows;
   },
-  bind: (t, m, i, h) => real.bind(t, m, i, h),
+  bind: (t, m, i, h, a) => real.bind(t, m, i, h, a),
+  rebindAlg: (t, m, o, n) => real.rebindAlg(t, m, o, n),
   lockForLogin: async (t, m) => {
     const row = await real.lockForLogin(t, m);
     if (gate.at === 'lock') await gate.reach!();

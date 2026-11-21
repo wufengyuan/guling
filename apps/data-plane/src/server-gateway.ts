@@ -1,11 +1,11 @@
 // Calls the server's internal API (spec 010, ADR-0018) with internal service tokens (aud guling-server).
 import { GatewayRefusal, type ApprovalGateway, type CredentialContext, type DecisionEvents, type PepDecisionPayload } from '@guling/core';
-import type { Ed25519TokenSigner } from '@guling/crypto';
+import type { ServiceTokenSigner } from '@guling/crypto';
 
 export class ServerGateway implements ApprovalGateway, DecisionEvents {
   private readonly baseUrl: string;
-  private readonly signer: Ed25519TokenSigner;
-  constructor(deps: { baseUrl: string; signer: Ed25519TokenSigner }) {
+  private readonly signer: ServiceTokenSigner;
+  constructor(deps: { baseUrl: string; signer: ServiceTokenSigner }) {
     this.baseUrl = deps.baseUrl.replace(/\/+$/, '');
     this.signer = deps.signer;
   }

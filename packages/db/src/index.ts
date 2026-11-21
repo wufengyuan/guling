@@ -15,7 +15,8 @@ export { ACK_CODE, ACK_TICKET, AckError, registerAck, type AckRequest, type AckR
 export { deepVerify, truncationHint, verifyChainStreaming, type ChainSummary, type DeepReport } from './audit-deep.ts';
 export { PgArchiveStatusStore, PgForensicReader } from './archive-console.ts';
 export { allTenantIds, backfillIdentityState, ColumnCrypto, envelopeMode, PgDekStore, type EnvelopeMode, type SealItem } from './envelope.ts';
-export { PgBackfillSource, PgHandleBackfillSource, type LegacyHandleRow } from './backfill.ts';
+export { PgBackfillSource } from './backfill.ts';
+export { assertPlatformSuite, readPlatformSuite, startCryptoSuite, watchPlatformSuite, type PlatformSuite } from './crypto-suite.ts';
 export { PgPresetStore } from './presets.ts';
 export { CONNECTOR_PLUGINS_CAP, PgAssignmentStore, PgPluginCatalogSource, PgPluginStore, type CatalogAssignment } from './plugins.ts';
 export { PERSONAL_LIST_CAP, PgHostRegistry, PgPersonalStore, PgPkgArchiveSource, PgPkgViewAuth, PgPreparationStore, PgTurnMarkers, type PersonalInstanceRow, type StampHostRow } from './personal.ts';

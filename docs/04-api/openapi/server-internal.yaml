@@ -4,7 +4,7 @@ info:
   version: 0.1.0
   description: |
     只在 app 网络地址监听（ADR-0018）。调用方 data-plane 以服务令牌认证：`Authorization: Bearer <令牌>`，
-    Ed25519，`aud: guling-server`、`sub: data-plane`、`typ: internal`，有效期 60 秒。
+    EdDSA（Ed25519）或 SM2SM3（SM2，由部署套件决定、校验方固定，规格 021 AC11），`aud: guling-server`、`sub: data-plane`、`typ: internal`，有效期 60 秒。
     请求中的会话上下文由 data-plane 在会话凭据校验后给出；server 仍复核会话属于该租户、为 active、实例一致（失败即拒绝）。
 servers:
   - url: http://172.30.10.20:8081

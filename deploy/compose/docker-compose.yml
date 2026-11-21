@@ -197,6 +197,7 @@ secrets:
   synth_pg_ro_password: { file: ./.generated/secrets/synth_pg_ro_password }
   synth_fhir_token: { file: ./.generated/secrets/synth_fhir_token }
   valkey_dgate_password: { file: ./.generated/secrets/valkey_dgate_password }
+  data_plane_sm2_public_key: { file: ./.generated/secrets/data_plane_sm2_public_key } # 规格 021：国密模式下连接器校验 SM2SM3 令牌的公钥（公开）
   openbao_ca: { file: ./.generated/secrets/openbao_ca }
   server_approle_role_id: { file: ./.generated/secrets/server_approle_role_id }
   server_approle_secret_id: { file: ./.generated/secrets/server_approle_secret_id }
@@ -296,6 +297,7 @@ x-runtime-personal: &runtime-personal
     retries: 60
 
 x-runtime-personal-env: &runtime-personal-env
+  GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021 AC18：阶段 9 服务在读密钥与监听之前核对套件（第一部分只接受 intl）
   HOST_CLASS: personal
   MAX_INSTANCES: "4"
   HOST_DATA_BUDGET_MIB: "2048"
@@ -758,6 +760,7 @@ services:
     cgroup_parent: guling-plugin-t1.slice
     environment:
       RUNNER_CLASS: trial
+      GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021 AC18：阶段 9 服务在读密钥与监听之前核对套件（第一部分只接受 intl）
       RUNNER_ID: plugin-runner-t1
       RUNNER_KEY_CHECK: shape # compose 的文件 secret 不能保证 uid 0、0400（E1 (c)）；Kubernetes 缺省 strict
       RUNNER_CGROUP_ROOT_LIMITS: supervised # Docker Desktop 的 cgroup2 没有 nsdelegate：上限由监督进程 limitsMatch 核对（R102）
@@ -792,6 +795,7 @@ services:
     cgroup_parent: guling-plugin-t2.slice
     environment:
       RUNNER_CLASS: trial
+      GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021 AC18：阶段 9 服务在读密钥与监听之前核对套件（第一部分只接受 intl）
       RUNNER_ID: plugin-runner-t2
       RUNNER_KEY_CHECK: shape # compose 的文件 secret 不能保证 uid 0、0400（E1 (c)）；Kubernetes 缺省 strict
       RUNNER_CGROUP_ROOT_LIMITS: supervised # Docker Desktop 的 cgroup2 没有 nsdelegate：上限由监督进程 limitsMatch 核对（R102）
@@ -827,6 +831,7 @@ services:
     cgroup_parent: guling-plugin-p1.slice
     environment:
       RUNNER_CLASS: production
+      GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021 AC18：阶段 9 服务在读密钥与监听之前核对套件（第一部分只接受 intl）
       RUNNER_ID: plugin-runner-p1
       # 生产类别不用 shape（独立安全审查 M2）：缺省 strict 要求 uid 0、0400，compose 的文件 secret 做不到，因此该 profile 在
       # T001b 与 4.6 的交付方式确定之前不能使用（运行器以码 78 退出）。
@@ -864,6 +869,7 @@ services:
     cgroup_parent: guling-plugin-p2.slice
     environment:
       RUNNER_CLASS: production
+      GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021 AC18：阶段 9 服务在读密钥与监听之前核对套件（第一部分只接受 intl）
       RUNNER_ID: plugin-runner-p2
       # 生产类别不用 shape（独立安全审查 M2）：缺省 strict 要求 uid 0、0400，compose 的文件 secret 做不到，因此该 profile 在
       # T001b 与 4.6 的交付方式确定之前不能使用（运行器以码 78 退出）。
@@ -910,6 +916,7 @@ services:
     pids_limit: 768 # E8：每个就绪数据沙箱约 50 个进程与线程；DATA_SANDBOX_MAX=8 加安装沙箱与运行器
     environment:
       RUNNER_CLASS: data
+      GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021 AC18：阶段 9 服务在读密钥与监听之前核对套件（第一部分只接受 intl）
       RUNNER_ID: data-runner-t1
       RUNNER_TENANT_ID: ${DATA_RUNNER_T1_TENANT:-00000000-0000-4000-8000-000000000000}
       RUNNER_KEY_CHECK: shape # compose 的文件 secret 不能保证 uid 0、0400（规格 038 E1 (c)）
@@ -1071,6 +1078,7 @@ services:
     image: guling-server:dev
     command: ["node", "src/bootstrap.ts", "--tenant-code", "${DEMO_TENANT_CODE:-demo-hospital}", "--tenant-name", "演示医院", "--admin", "admin", "--password-env", "DEMO_ADMIN_PASSWORD"]
     environment:
+      GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021 AC18：阶段 9 服务在读密钥与监听之前核对套件（第一部分只接受 intl）
       DATABASE_URL_OWNER_FILE: /run/secrets/database_url_owner
       DEMO_ADMIN_PASSWORD_FILE: /run/secrets/demo_admin_password
       # 规格 016：演示租户的 SSO 成员（无口令、已开启 SSO、非特权），对应演示 realm 中的合成用户；sso-stranger 不开通
@@ -1085,6 +1093,10 @@ services:
   server:
     image: guling-server:dev
     environment:
+      GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021：intl / sm，须与平台记录一致
+      # 规格 021 AC9：国密模式的软件 KEK 闸门（未设置即拒绝启动；本地 pnpm stack:up 在 sm 下显式设为 1）
+      GULING_ALLOW_SOFT_SM_KEK: ${GULING_ALLOW_SOFT_SM_KEK:-}
+      GULING_ACCEPT_SOFT_SM_KEK_RISK: ${GULING_ACCEPT_SOFT_SM_KEK_RISK:-}
       # 规格 019：数据库口令、服务令牌私钥、运行时主机密钥、OIDC 密钥、审计公钥与实例模型凭据签名全部经 OpenBao
       DATABASE_URL: postgres://guling_app@172.30.10.70:5432/guling
       OPENBAO_ADDR: https://172.30.10.73:8200
@@ -1227,6 +1239,7 @@ services:
     image: guling-server:dev
     command: ["node", "src/archiver-main.ts"]
     environment:
+      GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021：intl / sm，须与平台记录一致
       # 规格 019：Transit 签名检查点；数据库口令、S3 密钥与服务令牌公钥来自 OpenBao（platform/archiver/*）
       DATABASE_URL: postgres://guling_archiver@172.30.10.70:5432/guling
       OPENBAO_ADDR: https://172.30.10.73:8200
@@ -1272,6 +1285,10 @@ services:
       args: { APP: "@guling/data-plane", APP_DIR: apps/data-plane }
     image: guling-data-plane:dev
     environment:
+      GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021：intl / sm，须与平台记录一致
+      # 规格 021 AC9：国密模式的软件 KEK 闸门（未设置即拒绝启动；本地 pnpm stack:up 在 sm 下显式设为 1）
+      GULING_ALLOW_SOFT_SM_KEK: ${GULING_ALLOW_SOFT_SM_KEK:-}
+      GULING_ACCEPT_SOFT_SM_KEK_RISK: ${GULING_ACCEPT_SOFT_SM_KEK_RISK:-}
       # 规格 019：服务令牌私钥、server 公钥、句柄主密钥与数据库口令（guling_dataplane）来自 OpenBao
       DATABASE_URL: postgres://guling_dataplane@172.30.10.70:5432/guling
       OPENBAO_ADDR: https://172.30.10.73:8200
@@ -1356,11 +1373,13 @@ services:
       args: { APP: "@guling/connector-synthetic-clinical", APP_DIR: apps/connectors/synthetic-clinical }
     image: guling-connector-synthetic:dev
     environment:
+      GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021：intl / sm，须与平台记录一致
       BUS_PUBLIC_KEY_FILE: /run/secrets/data_plane_public_key
+      BUS_SM2_PUBLIC_KEY_FILE: /run/secrets/data_plane_sm2_public_key # 规格 021：GULING_CRYPTO=sm 时使用
       BUS_KID: data-plane
       HOST: 172.30.30.40
       PORT: "9101"
-    secrets: [data_plane_public_key]
+    secrets: [data_plane_public_key, data_plane_sm2_public_key]
     mem_limit: 256m
     pids_limit: 128
     read_only: true
@@ -1384,6 +1403,7 @@ services:
       args: { APP: "@guling/model-gateway", APP_DIR: apps/model-gateway }
     image: guling-model-gateway:dev
     environment:
+      GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021：intl / sm，须与平台记录一致
       # 规格 019：只持 guling-model-token 公钥；模型提供方密钥按 key_ref 从 kv/ 读取；数据库口令（guling_gateway）来自 OpenBao
       DATABASE_URL: postgres://guling_gateway@172.30.10.70:5432/guling
       OPENBAO_ADDR: https://172.30.10.73:8200
@@ -1445,6 +1465,7 @@ services:
       args: { APP: "@guling/package-source", APP_DIR: apps/package-source }
     image: guling-package-source:dev
     environment:
+      GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021 AC18：阶段 9 服务在读密钥与监听之前核对套件（第一部分只接受 intl）
       NODE_ENV: development
       PACKAGE_SOURCE_STORE: db+fixtures # 规格 041：数据库归档存储，开发形态另有夹具（AC17）
       PLUGIN_FIXTURES_ENABLED: "1"

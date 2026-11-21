@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import type { DbPassword, DbRole, DekPurpose, DekWrapper, SecretMount, SecretsFatalReason, SecretsHealth, SecretSource, TenantHmac, TransitKeys, TransitSignature, TransitSigner } from '@guling/core';
 import { cryptoIntegrity, cryptoUnavailable, handlesKeyName, tenantKeyName } from '@guling/core';
+import { FileKv, type KvStore } from './kv-store.ts';
 import { SecretsUnavailableError, type EnvelopeKeys } from './openbao.ts';
 import { kekName, TRANSIT_WRAPPED } from './transit-data-keys.ts';
 
@@ -135,6 +136,11 @@ export class FileSecrets implements SecretSource, TransitSigner, TransitKeys, Db
 
   tenantHmac(): TenantHmac {
     return (this.hmacImpl ??= new FileTenantHmac(this.dir));
+  }
+
+  /** Spec 021: the soft provider's entries as files (host development only). */
+  softKv(): KvStore {
+    return new FileKv(this.dir);
   }
 
   private file(...parts: string[]): string {

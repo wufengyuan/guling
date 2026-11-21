@@ -1,6 +1,7 @@
 // Entity handle mappings (spec 012, migration 0011; spec 020). Rows are only ever inserted; originals are encrypted by
 // the caller with the handles DEK series (sealed_enc). The legacy `sealed` column is read only by the backfill.
 import type { HandleRow, HandleStore } from '@guling/core';
+import type { HandleScheme } from '@guling/crypto';
 import type { Database } from './pool.ts';
 
 interface Row {
@@ -48,6 +49,14 @@ export class PgHandleStore implements HandleStore {
       tx.query<{ handle: string; namespace: string; scheme: number; sealed_enc: Buffer | null }>('select handle, namespace, scheme, sealed_enc from entity_handles where tenant_id = $1 and handle = any($2)', [tenantId, handles]),
     );
     return rows.map((r) => ({ handle: r.handle, namespace: r.namespace, scheme: r.scheme, sealedEnc: r.sealed_enc }));
+  }
+
+  /** `handle_scheme_pin()` (spec 021 AC10, data plane only): pins the tenant's scheme by the platform suite on first use. */
+  async scheme(tenantId: string): Promise<HandleScheme> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ s: number }>('select handle_scheme_pin() as s'));
+    const s = rows[0]?.s;
+    if (s !== 1 && s !== 2) throw new Error('handle_scheme_pin returned an unknown scheme');
+    return s;
   }
 }
 

@@ -126,7 +126,7 @@ const benchTool: ToolDescriptor = HANDLES
 const args: Record<string, string> = {};
 if (HANDLES) {
   for (const f of fixtures) {
-    const c = handles.collector(f.tenantId, 'bench');
+    const c = await handles.collector(f.tenantId, 'bench');
     args[f.tenantId] = c.handle('patient', known[0]!);
     await c.flush();
   }

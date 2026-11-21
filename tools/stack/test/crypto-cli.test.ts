@@ -6,9 +6,11 @@ import { existsSync, mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { randomBytes } from 'node:crypto';
+import { dekWrapAad, kekUnwrap, kekWrap, parseWrapped } from '@guling/crypto';
 import { httpsTransport } from '../../../packages/secrets/src/index.ts';
 import { startFakeOpenBao } from '../../../packages/secrets/test/fake-openbao.ts';
-import { BACKFILL, extend, finish, prepare, retireTenantKek, rewrap, sqlInt, sqlLiteral, verifyProgress, WRAPPED, type CryptoDeps } from '../src/crypto-cli.ts';
+import { BACKFILL, extend, finish, legacyReport, prepare, retireTenantKek, rewrap, rewrapSoft, sqlInt, sqlLiteral, verifyProgress, WRAPPED, type CryptoDeps } from '../src/crypto-cli.ts';
 
 const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
 
@@ -195,5 +197,37 @@ describe('REQ-OPS-004 KEK 轮换后续（规格 020 AC14）', () => {
     retireTenantKek(clear.d, clear.d.bao, 'synth', 'columns', 2);
     expect(clear.bao.writes.at(-1)).toEqual(['transit/keys/guling-tenant-00000000-0000-4000-8000-0000000000aa/config', { min_decryption_version: 2 }]);
     expect(verifyProgress(clear.d, 'synth')).toEqual([{ tenant: 'synth', purpose: 'columns', rows: 2, verified: 1 }]);
+  });
+});
+
+describe('REQ-OPS-004 crypto:rewrap 软件路径（规格 021）', () => {
+  it('re-wraps alg 2 smkek rows below the current KEK version with the current KEK; the DEK is unchanged; CAS through ops_dek_rewrap', () => {
+    const t = '00000000-0000-4000-8000-0000000000aa';
+    const k1 = randomBytes(16);
+    const k2 = randomBytes(16);
+    const dek = randomBytes(32);
+    const w1 = kekWrap(k1, 'smkek:', 1, dekWrapAad(t, 'columns'), dek);
+    const entries: Record<string, Record<string, string>> = { [`server/kek-sm/columns/${t}/state`]: { current: '2', minDecryptionVersion: '1', active: '1,2' }, [`server/kek-sm/columns/${t}/v1`]: { key: k1.toString('base64') }, [`server/kek-sm/columns/${t}/v2`]: { key: k2.toString('base64') } };
+    const kv = { get: (p: string) => entries[p] ?? null, create: () => false, put: () => undefined, destroyAll: () => undefined };
+    const f = fake({ rows: `3|${w1}\n` });
+    expect(rewrapSoft(f.d, kv, 'synth', ['columns'])).toEqual({ rewrapped: 1, skipped: 0 });
+    expect(f.sql.find((q) => q.includes('select version, wrapped'))).toContain("alg = 2 and wrapped like 'smkek:%' and kek_version < 2");
+    const call = f.sql.find((q) => q.includes('ops_dek_rewrap'))!;
+    const fresh = /'(smkek:v2:[^']+)', 2\);/.exec(call)![1]!;
+    expect(kekUnwrap(k2, dekWrapAad(t, 'columns'), parseWrapped('smkek:', fresh).blob).equals(dek)).toBe(true);
+    // The Transit path never touches alg 2 rows.
+    const transit = fake({ rows: '' });
+    rewrap(transit.d, transit.d.bao, 'synth', ['columns']);
+    expect(transit.sql.find((q) => q.includes('select version, wrapped'))).toContain('and alg = 1 and');
+  });
+});
+
+describe('NFR-SEC-002 crypto:legacy-report（规格 021 AC11）', () => {
+  it('reports the four counts from one owner query (counts only)', () => {
+    const sql: string[] = [];
+    const r = legacyReport({ sql: (q) => (sql.push(q), '3|1|2|1\n') });
+    expect(r).toEqual({ scryptPasswords: 3, sha256Subjects: 1, alg1Deks: 2, scheme1Tenants: 1 });
+    expect(sql[0]).toContain("password_hash like 'scrypt$%'");
+    expect(sql[0]).toContain("idp_subject_alg = 'sha256'");
   });
 });

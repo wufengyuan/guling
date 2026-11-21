@@ -8,6 +8,7 @@ import { Agent } from 'node:https';
 import type { AddressInfo, Socket } from 'node:net';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { INTL, type CryptoSuite } from '@guling/crypto';
 import { newStampKey, type StampKey } from '@guling/relay-stamp';
 import { LauncherError, parseCreateParams, parseInstructionFiles, parseProfileMount, type CreateParams, type LauncherErrorCode } from '../launcher-protocol.ts';
 import { InstanceRelays, type UpstreamTarget } from '../relay/relay.ts';
@@ -15,6 +16,8 @@ import { DP_UPSTREAM, MODEL_UPSTREAM, PKG_UPSTREAM } from '../relay/upstreams.ts
 import type { InitEvent, LauncherLink, SandboxStdio } from './link.ts';
 
 export interface PersonalHostConfig {
+  /** The deployment suite (spec 021 table A A1: the stamp key's algorithm); the entry point refuses sm (part 1). Default intl. */
+  suite?: CryptoSuite;
   link: LauncherLink;
   init: InitEvent;
   /** `/var/lib/guling/p` (the host reads nothing there; it only creates its sockets in each `up/`). */
@@ -118,7 +121,7 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
   const secretHash = sha256(init.hostSecret);
   const log = cfg.log ?? ((e: Record<string, unknown>) => console.log(JSON.stringify(e)));
   const bootNonce = randomBytes(16).toString('hex');
-  const stampKey = newStampKey();
+  const stampKey = newStampKey(cfg.suite ?? INTL);
   const agent = cfg.agentFor?.(init.tls) ?? new Agent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 16, ca: init.tls.ca, cert: init.tls.cert, key: init.tls.key, minVersion: 'TLSv1.3', rejectUnauthorized: true });
   const target = (rule: typeof MODEL_UPSTREAM, u: { url: string; servername?: string }): UpstreamTarget => {
     const url = new URL(u.url);

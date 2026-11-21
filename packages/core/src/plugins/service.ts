@@ -3,6 +3,7 @@
 // retire / resume, the serving state and trial-session binding. Drafts belong to their author: anyone else gets the
 // same 404 as a missing plugin.
 import { randomUUID } from 'node:crypto';
+import { INTL, type CryptoSuite, type HashFn } from '@guling/crypto';
 import { directTransactor, type AuditSink, type Transactor } from '../audit.ts';
 import { authorize, can, holdsPresetAuthor, type Principal } from '../authz.ts';
 import { DomainError } from '../errors.ts';
@@ -60,6 +61,7 @@ export class PluginService implements PluginSessionResolver {
   private readonly productionClass: 'enabled' | 'disabled';
   private readonly onlineOf: (tenantId: string, pluginId: string, versionId: string) => Promise<boolean>;
   private sessions: PluginSessionCloser | undefined;
+  private readonly bundleHashFn: HashFn;
 
   constructor(deps: {
     store: PluginStore;
@@ -71,7 +73,10 @@ export class PluginService implements PluginSessionResolver {
     productionClass: 'enabled' | 'disabled';
     /** A ready production assignment holds the current version (serving state). */
     onlineOf?: (tenantId: string, pluginId: string, versionId: string) => Promise<boolean>;
+    /** The deployment suite (spec 021 table A A8: source bundle digests); default intl. */
+    suite?: CryptoSuite;
   }) {
+    this.bundleHashFn = (deps.suite ?? INTL).hash;
     this.store = deps.store;
     this.runners = deps.runners;
     this.tenancy = deps.tenancy;
@@ -201,7 +206,7 @@ export class PluginService implements PluginSessionResolver {
       throw new DomainError('invalid', '源码包不符合插件规则', { publicCode: 'plugin-bundle-invalid', details: problems.slice(0, 20).map((x) => `${x.code}${x.file !== undefined ? ` ${x.file}${x.line !== undefined ? `:${x.line}` : ''}` : ''}`) });
     }
     const b = bundle as PluginBundle;
-    const hash = bundleHash(b);
+    const hash = bundleHash(b, this.bundleHashFn);
     const d = await this.tx.inTenant(p.tenantId, async () => {
       const draft = await this.store.lockDraft(p.tenantId, pluginId);
       if (draft === undefined || draft.authorId !== p.memberId) throw notFound();
@@ -342,13 +347,13 @@ export class PluginService implements PluginSessionResolver {
       if (draft.bundleHash !== requestHash || draft.checkedBundleHash !== requestHash || draft.bundle === null) throw new DomainError('conflict', '源码包已变化，请重新审阅', { publicCode: 'plugin-hash-mismatch' });
       if (draft.checkStatus !== 'passed' || draft.checkManifest === null || draft.checkManifestHash === null) throw new DomainError('conflict', '检查未通过', { publicCode: 'plugin-check-required' });
       // Recompute from the stored bundle: the version holds exactly what was reviewed.
-      if (bundleHash(draft.bundle) !== requestHash) {
+      if (bundleHash(draft.bundle, this.bundleHashFn) !== requestHash) {
         this.log({ level: 'alert', event: 'plugin.hash-recompute-mismatch', tenantId: p.tenantId, pluginId });
         throw new DomainError('conflict', '源码包杂凑不一致', { publicCode: 'plugin-hash-mismatch' });
       }
       const next = (await this.store.maxVersion(p.tenantId, pluginId)) + 1;
       const v = await this.store.insertVersion({ id: randomUUID(), tenantId: p.tenantId, pluginId, version: next, bundle: draft.bundle, bundleHash: requestHash, manifest: draft.checkManifest, manifestHash: draft.checkManifestHash, authorId: draft.authorId, approvedBy: p.memberId, fallback });
-      if (bundleHash(v.bundle) !== requestHash) throw new DomainError('conflict', '源码包杂凑不一致', { publicCode: 'plugin-hash-mismatch' });
+      if (bundleHash(v.bundle, this.bundleHashFn) !== requestHash) throw new DomainError('conflict', '源码包杂凑不一致', { publicCode: 'plugin-hash-mismatch' });
       await this.store.setCurrentVersion(p.tenantId, pluginId, v.id);
       await this.store.setDraftState(p.tenantId, draft.id, { state: 'editing', submittedAt: null, reviewNote: null });
       await this.audit.record({ type: 'plugin.approved', tenantId: p.tenantId, actor: p.memberId, target: pluginId, after: { pluginId, versionId: v.id, version: next, bundleHash: requestHash, manifestHash: v.manifestHash, ...(fallback ? { fallback: true } : {}) } });

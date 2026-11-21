@@ -101,10 +101,10 @@
 
 | Name                           | Definition                                                                                                                                                                                                   |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| market_versions_reviewer_guard | CREATE TRIGGER market_versions_reviewer_guard BEFORE INSERT OR UPDATE OF reviewer_id, fallback_review, submitted_by ON public.market_versions FOR EACH ROW EXECUTE FUNCTION market_versions_reviewer_guard() |
-| market_version_state_guard     | CREATE TRIGGER market_version_state_guard BEFORE DELETE OR UPDATE ON public.market_versions FOR EACH ROW EXECUTE FUNCTION market_version_state_guard()                                                       |
 | market_version_data_guard      | CREATE TRIGGER market_version_data_guard BEFORE INSERT OR UPDATE ON public.market_versions FOR EACH ROW EXECUTE FUNCTION market_version_data_guard()                                                         |
+| market_version_state_guard     | CREATE TRIGGER market_version_state_guard BEFORE DELETE OR UPDATE ON public.market_versions FOR EACH ROW EXECUTE FUNCTION market_version_state_guard()                                                       |
 | market_versions_origin_guard   | CREATE TRIGGER market_versions_origin_guard BEFORE INSERT OR UPDATE OF origin, source_draft_id, source_review_tainted ON public.market_versions FOR EACH ROW EXECUTE FUNCTION market_versions_origin_guard() |
+| market_versions_reviewer_guard | CREATE TRIGGER market_versions_reviewer_guard BEFORE INSERT OR UPDATE OF reviewer_id, fallback_review, submitted_by ON public.market_versions FOR EACH ROW EXECUTE FUNCTION market_versions_reviewer_guard() |
 
 ## Relations
 

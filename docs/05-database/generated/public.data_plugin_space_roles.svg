@@ -43,59 +43,62 @@
 <!-- public.members -->
 <g id="node2" class="node">
 <title>public.members</title>
-<polygon fill="#efefef" stroke="none" points="64.67,-489.8 64.67,-525.4 322.22,-525.4 322.22,-489.8 64.67,-489.8"/>
-<polygon fill="none" stroke="black" points="64.67,-489.8 64.67,-525.4 322.22,-525.4 322.22,-489.8 64.67,-489.8"/>
-<text text-anchor="start" x="73.46" y="-503.2" font-family="Arial Bold" font-size="18.00">public.members</text>
-<text text-anchor="start" x="188.93" y="-503.2" font-family="Arial" font-size="14.00">    </text>
-<text text-anchor="start" x="220.05" y="-503.2" font-family="Arial" font-size="14.00" fill="#666666">[BASE TABLE]</text>
-<polygon fill="none" stroke="black" points="64.67,-459 64.67,-489.8 322.22,-489.8 322.22,-459 64.67,-459"/>
-<text text-anchor="start" x="71.67" y="-471.2" font-family="Arial" font-size="14.00">id </text>
-<text text-anchor="start" x="86.45" y="-471.2" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
-<polygon fill="none" stroke="black" points="64.67,-428.2 64.67,-459 322.22,-459 322.22,-428.2 64.67,-428.2"/>
-<text text-anchor="start" x="71.67" y="-440.4" font-family="Arial" font-size="14.00">tenant_id </text>
-<text text-anchor="start" x="133.16" y="-440.4" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
-<polygon fill="none" stroke="black" points="64.67,-397.4 64.67,-428.2 322.22,-428.2 322.22,-397.4 64.67,-397.4"/>
-<text text-anchor="start" x="71.67" y="-409.6" font-family="Arial" font-size="14.00">login </text>
-<text text-anchor="start" x="105.14" y="-409.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="64.67,-366.6 64.67,-397.4 322.22,-397.4 322.22,-366.6 64.67,-366.6"/>
-<text text-anchor="start" x="71.67" y="-378.8" font-family="Arial" font-size="14.00">display_name </text>
-<text text-anchor="start" x="161.94" y="-378.8" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="64.67,-335.8 64.67,-366.6 322.22,-366.6 322.22,-335.8 64.67,-335.8"/>
-<text text-anchor="start" x="71.67" y="-348" font-family="Arial" font-size="14.00">password_hash </text>
-<text text-anchor="start" x="173.62" y="-348" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="64.67,-305 64.67,-335.8 322.22,-335.8 322.22,-305 64.67,-305"/>
-<text text-anchor="start" x="71.67" y="-317.2" font-family="Arial" font-size="14.00">tenant_roles </text>
-<text text-anchor="start" x="152.61" y="-317.2" font-family="Arial" font-size="14.00" fill="#666666">[text[]]</text>
-<polygon fill="none" stroke="black" points="64.67,-274.2 64.67,-305 322.22,-305 322.22,-274.2 64.67,-274.2"/>
-<text text-anchor="start" x="71.67" y="-286.4" font-family="Arial" font-size="14.00">platform_admin </text>
-<text text-anchor="start" x="172.05" y="-286.4" font-family="Arial" font-size="14.00" fill="#666666">[boolean]</text>
-<polygon fill="none" stroke="black" points="64.67,-243.4 64.67,-274.2 322.22,-274.2 322.22,-243.4 64.67,-243.4"/>
-<text text-anchor="start" x="71.67" y="-255.6" font-family="Arial" font-size="14.00">status </text>
-<text text-anchor="start" x="112.91" y="-255.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="64.67,-212.6 64.67,-243.4 322.22,-243.4 322.22,-212.6 64.67,-212.6"/>
-<text text-anchor="start" x="71.67" y="-224.8" font-family="Arial" font-size="14.00">failed_logins </text>
-<text text-anchor="start" x="153.39" y="-224.8" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
-<polygon fill="none" stroke="black" points="64.67,-181.8 64.67,-212.6 322.22,-212.6 322.22,-181.8 64.67,-181.8"/>
-<text text-anchor="start" x="71.67" y="-194" font-family="Arial" font-size="14.00">locked_until </text>
-<text text-anchor="start" x="149.5" y="-194" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
-<polygon fill="none" stroke="black" points="64.67,-151 64.67,-181.8 322.22,-181.8 322.22,-151 64.67,-151"/>
-<text text-anchor="start" x="71.67" y="-163.2" font-family="Arial" font-size="14.00">created_at </text>
-<text text-anchor="start" x="141.72" y="-163.2" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
-<polygon fill="none" stroke="black" points="64.67,-120.2 64.67,-151 322.22,-151 322.22,-120.2 64.67,-120.2"/>
-<text text-anchor="start" x="71.67" y="-132.4" font-family="Arial" font-size="14.00">sso_enabled </text>
-<text text-anchor="start" x="154.96" y="-132.4" font-family="Arial" font-size="14.00" fill="#666666">[boolean]</text>
-<polygon fill="none" stroke="black" points="64.67,-89.4 64.67,-120.2 322.22,-120.2 322.22,-89.4 64.67,-89.4"/>
-<text text-anchor="start" x="71.67" y="-101.6" font-family="Arial" font-size="14.00">idp_issuer </text>
-<text text-anchor="start" x="139.37" y="-101.6" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
-<polygon fill="none" stroke="black" points="64.67,-58.6 64.67,-89.4 322.22,-89.4 322.22,-58.6 64.67,-58.6"/>
-<text text-anchor="start" x="71.67" y="-70.8" font-family="Arial" font-size="14.00">idp_subject_hmac </text>
-<text text-anchor="start" x="188.41" y="-70.8" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="#efefef" stroke="none" points="64.67,-505.2 64.67,-540.8 322.22,-540.8 322.22,-505.2 64.67,-505.2"/>
+<polygon fill="none" stroke="black" points="64.67,-505.2 64.67,-540.8 322.22,-540.8 322.22,-505.2 64.67,-505.2"/>
+<text text-anchor="start" x="73.46" y="-518.6" font-family="Arial Bold" font-size="18.00">public.members</text>
+<text text-anchor="start" x="188.93" y="-518.6" font-family="Arial" font-size="14.00">    </text>
+<text text-anchor="start" x="220.05" y="-518.6" font-family="Arial" font-size="14.00" fill="#666666">[BASE TABLE]</text>
+<polygon fill="none" stroke="black" points="64.67,-474.4 64.67,-505.2 322.22,-505.2 322.22,-474.4 64.67,-474.4"/>
+<text text-anchor="start" x="71.67" y="-486.6" font-family="Arial" font-size="14.00">id </text>
+<text text-anchor="start" x="86.45" y="-486.6" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
+<polygon fill="none" stroke="black" points="64.67,-443.6 64.67,-474.4 322.22,-474.4 322.22,-443.6 64.67,-443.6"/>
+<text text-anchor="start" x="71.67" y="-455.8" font-family="Arial" font-size="14.00">tenant_id </text>
+<text text-anchor="start" x="133.16" y="-455.8" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
+<polygon fill="none" stroke="black" points="64.67,-412.8 64.67,-443.6 322.22,-443.6 322.22,-412.8 64.67,-412.8"/>
+<text text-anchor="start" x="71.67" y="-425" font-family="Arial" font-size="14.00">login </text>
+<text text-anchor="start" x="105.14" y="-425" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="64.67,-382 64.67,-412.8 322.22,-412.8 322.22,-382 64.67,-382"/>
+<text text-anchor="start" x="71.67" y="-394.2" font-family="Arial" font-size="14.00">display_name </text>
+<text text-anchor="start" x="161.94" y="-394.2" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="64.67,-351.2 64.67,-382 322.22,-382 322.22,-351.2 64.67,-351.2"/>
+<text text-anchor="start" x="71.67" y="-363.4" font-family="Arial" font-size="14.00">password_hash </text>
+<text text-anchor="start" x="173.62" y="-363.4" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="64.67,-320.4 64.67,-351.2 322.22,-351.2 322.22,-320.4 64.67,-320.4"/>
+<text text-anchor="start" x="71.67" y="-332.6" font-family="Arial" font-size="14.00">tenant_roles </text>
+<text text-anchor="start" x="152.61" y="-332.6" font-family="Arial" font-size="14.00" fill="#666666">[text[]]</text>
+<polygon fill="none" stroke="black" points="64.67,-289.6 64.67,-320.4 322.22,-320.4 322.22,-289.6 64.67,-289.6"/>
+<text text-anchor="start" x="71.67" y="-301.8" font-family="Arial" font-size="14.00">platform_admin </text>
+<text text-anchor="start" x="172.05" y="-301.8" font-family="Arial" font-size="14.00" fill="#666666">[boolean]</text>
+<polygon fill="none" stroke="black" points="64.67,-258.8 64.67,-289.6 322.22,-289.6 322.22,-258.8 64.67,-258.8"/>
+<text text-anchor="start" x="71.67" y="-271" font-family="Arial" font-size="14.00">status </text>
+<text text-anchor="start" x="112.91" y="-271" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="64.67,-228 64.67,-258.8 322.22,-258.8 322.22,-228 64.67,-228"/>
+<text text-anchor="start" x="71.67" y="-240.2" font-family="Arial" font-size="14.00">failed_logins </text>
+<text text-anchor="start" x="153.39" y="-240.2" font-family="Arial" font-size="14.00" fill="#666666">[integer]</text>
+<polygon fill="none" stroke="black" points="64.67,-197.2 64.67,-228 322.22,-228 322.22,-197.2 64.67,-197.2"/>
+<text text-anchor="start" x="71.67" y="-209.4" font-family="Arial" font-size="14.00">locked_until </text>
+<text text-anchor="start" x="149.5" y="-209.4" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<polygon fill="none" stroke="black" points="64.67,-166.4 64.67,-197.2 322.22,-197.2 322.22,-166.4 64.67,-166.4"/>
+<text text-anchor="start" x="71.67" y="-178.6" font-family="Arial" font-size="14.00">created_at </text>
+<text text-anchor="start" x="141.72" y="-178.6" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<polygon fill="none" stroke="black" points="64.67,-135.6 64.67,-166.4 322.22,-166.4 322.22,-135.6 64.67,-135.6"/>
+<text text-anchor="start" x="71.67" y="-147.8" font-family="Arial" font-size="14.00">sso_enabled </text>
+<text text-anchor="start" x="154.96" y="-147.8" font-family="Arial" font-size="14.00" fill="#666666">[boolean]</text>
+<polygon fill="none" stroke="black" points="64.67,-104.8 64.67,-135.6 322.22,-135.6 322.22,-104.8 64.67,-104.8"/>
+<text text-anchor="start" x="71.67" y="-117" font-family="Arial" font-size="14.00">idp_issuer </text>
+<text text-anchor="start" x="139.37" y="-117" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="64.67,-74 64.67,-104.8 322.22,-104.8 322.22,-74 64.67,-74"/>
+<text text-anchor="start" x="71.67" y="-86.2" font-family="Arial" font-size="14.00">idp_subject_hmac </text>
+<text text-anchor="start" x="188.41" y="-86.2" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
+<polygon fill="none" stroke="black" points="64.67,-43.2 64.67,-74 322.22,-74 322.22,-43.2 64.67,-43.2"/>
+<text text-anchor="start" x="71.67" y="-55.4" font-family="Arial" font-size="14.00">idp_subject_alg </text>
+<text text-anchor="start" x="172.85" y="-55.4" font-family="Arial" font-size="14.00" fill="#666666">[text]</text>
 </g>
 <!-- public.data_plugin_space_roles&#45;&gt;public.members -->
 <g id="edge1" class="edge">
 <title>public.data_plugin_space_roles:tenant_id&#45;&gt;public.members:tenant_id</title>
-<path fill="none" stroke="black" d="M357.48,-864.51C283.95,-834.01 414,-443.6 323.22,-443.6"/>
-<polygon fill="black" stroke="black" points="357.33,-864.49 366.32,-870.76 362.57,-865.47 366.82,-866.28 366.82,-866.28 366.82,-866.28 362.57,-865.47 367.99,-861.92 357.33,-864.49"/>
+<path fill="none" stroke="black" d="M357.4,-864.4C287.34,-833.67 410.55,-459 323.22,-459"/>
+<polygon fill="black" stroke="black" points="357.34,-864.39 366.28,-870.75 362.58,-865.43 366.83,-866.27 366.83,-866.27 366.83,-866.27 362.58,-865.43 368.03,-861.92 357.34,-864.39"/>
 <text text-anchor="start" x="7" y="-876.4" font-family="Arial" font-size="10.00">FOREIGN KEY (tenant_id, updated_by) REFERENCES members(tenant_id, id)</text>
 </g>
 <!-- public.spaces -->

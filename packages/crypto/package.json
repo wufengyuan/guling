@@ -3,9 +3,11 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "随机令牌、哈希、scrypt 密码、服务令牌（EdDSA；国密实现在步骤 4.3 接入同一接口）",
+  "description": "随机令牌、哈希、口令哈希、服务令牌、检查点签名与列加密原语；CryptoSuite（intl / sm，sm 的 SM2 / SM3 / SM4 原语与格式已实现，步骤 4.3c 第二部分启用）",
   "exports": {
-    ".": "./src/index.ts",
-    "./legacy-handles": "./src/legacy-handles.ts"
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@noble/curves": "2.4.0"
   }
 }

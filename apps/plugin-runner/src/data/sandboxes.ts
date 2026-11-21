@@ -10,6 +10,7 @@ import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deniedSet, pinsProblem, toolSignature } from '@guling/core';
+import type { HashFn } from '@guling/crypto';
 import { dataPlugins } from '@guling/core';
 import { CredentialStore, pipePayload, wipe } from './credentials.ts';
 import { dataDeleteArgs, dataKillArgs, dataRunArgs, dataSandboxSpec, hostsFileOf } from './oci.ts';
@@ -127,6 +128,8 @@ export const specDigest = (spec: SandboxSpec): string => createHash('sha256').up
 
 export interface SandboxDeps {
   tenantId: string;
+  /** The deployment suite's hash of observed tool signatures (spec 021 table A A7); default intl SHA-256. */
+  toolHash?: HashFn;
   /** Install outputs root (`<root>/<sha>/out`). */
   installRoot: string;
   /** Per-sandbox working dirs (sockets, hosts file, bundle) on tmpfs. */
@@ -362,7 +365,7 @@ export class SandboxManager {
     const list = await r.bridge!.listTools();
     return list.map((t) => {
       const tooLarge = Buffer.byteLength(t.description ?? '') > 2048 || Buffer.byteLength(JSON.stringify(t.inputSchema ?? {})) > 16 * 1024;
-      return { name: t.name, ...(tooLarge ? {} : { ...(t.description === undefined ? {} : { description: t.description }), ...(t.inputSchema === undefined ? {} : { inputSchema: t.inputSchema }) }), signatureSha256: toolSignature(t), tooLarge };
+      return { name: t.name, ...(tooLarge ? {} : { ...(t.description === undefined ? {} : { description: t.description }), ...(t.inputSchema === undefined ? {} : { inputSchema: t.inputSchema }) }), signatureSha256: toolSignature(t, this.d.toolHash), tooLarge };
     });
   }
 

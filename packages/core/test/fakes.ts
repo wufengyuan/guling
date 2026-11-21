@@ -87,6 +87,21 @@ export class MemoryLoginStore implements LoginStore {
   async recordSuccess(_t: string, memberId: string) {
     for (const r of this.records.values()) if (r.memberId === memberId) Object.assign(r, { failedLogins: 0, lockedUntil: null });
   }
+  failRehash = false;
+  /** Runs between the login's lookup and the rehash write (a concurrent password change in a test). */
+  beforeRehash: (() => void) | undefined;
+  async updatePasswordHash(_t: string, memberId: string, oldHash: string, newHash: string) {
+    if (this.failRehash) throw new Error('db down');
+    this.beforeRehash?.();
+    let written = false;
+    for (const r of this.records.values()) {
+      if (r.memberId === memberId && r.passwordHash === oldHash) {
+        r.passwordHash = newHash;
+        written = true;
+      }
+    }
+    return written;
+  }
 }
 
 export const fixedClock = (iso: string) => {

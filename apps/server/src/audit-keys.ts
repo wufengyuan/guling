@@ -1,9 +1,9 @@
 // Audit checkpoint keys from OpenBao (spec 019 AC7): Transit `guling-audit-checkpoint` (Ed25519, not exportable) signs;
 // the public key set is every Transit version plus the historical bundle `platform/archiver/legacy-audit-keys` (the
 // spec 018 file key's public key, kept forever so old checkpoints stay verifiable).
-import { createPublicKey, verify, type KeyObject } from 'node:crypto';
+import { createPublicKey, type KeyObject } from 'node:crypto';
 import { AUDIT_CHECKPOINT_KEY, type CheckpointSignerPort, type SecretSource, type TransitKeys, type TransitSigner } from '@guling/core';
-import { keyFingerprint, keyId, type RetiredKeys } from '@guling/crypto';
+import { ed25519Verify, keyFingerprint, keyId, type RetiredKeys } from '@guling/crypto';
 import { ed25519FromRaw } from '@guling/secrets';
 
 /** The bootstrap writes this marker when a deployment never had a file-signed checkpoint (fresh volumes). */
@@ -39,6 +39,24 @@ export async function auditPublicKeys(secrets: SecretSource & TransitKeys): Prom
   const actual = keys.map((k) => keyFingerprint(k)).toSorted().join(',');
   if (actual !== pinned.split(',').map((f) => f.trim()).toSorted().join(',')) throw new Error('legacy audit keys differ from the fingerprints pinned at the cutover');
   return { bundle: parts.join('') + `${legacy}\n`, retired: { kids: new Set(keys.map((k) => keyId(k))), before: cutoverAt } };
+}
+
+/**
+ * Spec 021 AC7 (sm suite, software provider): `platform/archiver/checkpoint-sm2/state` (`current`, `publicKeysPem` — every
+ * version's SPKI, kept forever so old checkpoints verify) and `platform/archiver/checkpoint-sm2/v<current>`
+ * (`privateKeyPem`). Each version path is written once; anything missing or malformed rejects (fail closed).
+ */
+export async function sm2CheckpointMaterial(secrets: SecretSource): Promise<{ version: number; privatePem: string; publicKeysPem: string }> {
+  const current = (await secrets.read('platform', 'archiver/checkpoint-sm2/state', 'current')).trim();
+  if (!/^[1-9][0-9]{0,8}$/.test(current)) throw new Error('checkpoint-sm2 state: current is not a version number');
+  const publicKeysPem = (await secrets.read('platform', 'archiver/checkpoint-sm2/state', 'publicKeysPem')).trim();
+  const privatePem = await secrets.read('platform', `archiver/checkpoint-sm2/v${current}`, 'privateKeyPem');
+  return { version: Number(current), privatePem, publicKeysPem: `${publicKeysPem}\n` };
+}
+
+/** Spec 021: the server's copy of the SM2 checkpoint public keys (`platform/server/audit-public-sm2`). */
+export async function sm2AuditPublicKeys(secrets: SecretSource): Promise<string> {
+  return `${(await secrets.read('platform', 'server/audit-public-sm2', 'publicKeysPem')).trim()}\n`;
 }
 
 /** Back-compat: the bundle only. */
@@ -79,7 +97,7 @@ export class TransitCheckpointSigner implements CheckpointSignerPort {
     if (this.key === undefined) await this.prepare();
     const s = await this.transit.sign(AUDIT_CHECKPOINT_KEY, bytes, this.version);
     const sig = Buffer.from(s.signature);
-    if (s.version !== this.version || !verify(null, bytes, this.key!, sig)) throw new Error('Transit checkpoint signature does not verify');
+    if (s.version !== this.version || !ed25519Verify(this.key!, bytes, sig)) throw new Error('Transit checkpoint signature does not verify');
     return sig;
   }
 }

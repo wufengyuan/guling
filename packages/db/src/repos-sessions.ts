@@ -42,9 +42,12 @@ export class PgInstanceStore implements InstanceStore {
       ]),
     );
   }
-  /** The Transit key version of the instance's model credential (spec 019 AC6; `secrets:retire` checks it). */
-  async setModelKeyVersion(tenantId: string, id: string, version: number): Promise<void> {
-    await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_instances set model_key_version = $2 where id = $1', [id, version]));
+  /**
+   * The signing key version and algorithm of the instance's model credential (spec 019 AC6; spec 021: ed25519 for
+   * glm3_, sm2 for glm4_ — the database refuses an algorithm other than the platform suite's).
+   */
+  async setModelKeyVersion(tenantId: string, id: string, version: number, alg: 'ed25519' | 'sm2' = 'ed25519'): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_instances set model_key_version = $2, model_key_alg = $3 where id = $1', [id, version, alg]));
   }
   async setStatus(tenantId: string, id: string, status: InstanceStatus): Promise<void> {
     await this.db.withTenant(tenantId, (tx) => tx.query('update kernel_instances set status = $2, updated_at = now() where id = $1', [id, status]));

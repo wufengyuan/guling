@@ -1,7 +1,7 @@
 // Spec 042 AC10 (server isolation, real PostgreSQL): a skill's SKILL.md for the workbench's right panel — plugin bodies
 // from the reviewed archive of the instance's current generation, workspace bodies through `read-skill` (audited,
 // limited), personal skills never read. Synthetic data only.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PersonalHostError } from '@guling/core';
 import { archiveOf, marketStack, skillPlugin, type MarketStack } from './market-stack.ts';
@@ -85,6 +85,10 @@ describe('skill 内容（AC10）', () => {
     const a = (await audits('workspace.skill-read')).at(-1);
     expect(a).toMatchObject({ memberId: s.members.b, sessionId: id, bytes: Buffer.byteLength('# 工作区说明'), result: 'ok' });
     expect(JSON.stringify(a)).not.toContain('ws-skill');
+    // Spec 021 T024 (A5): the name only as a tenant HMAC (`nameMac` + key version), never a keyless SHA-256.
+    expect(a).toMatchObject({ nameMac: expect.stringMatching(/^[0-9a-f]{64}$/), macVersion: expect.any(Number) });
+    expect(a).not.toHaveProperty('nameSha256');
+    expect(JSON.stringify(a)).not.toContain(createHash('sha256').update('ws-skill').digest('hex'));
     expect((await content('b', id, 'source=workspace&name=missing')).statusCode).toBe(404);
     // Audit unavailable: refused (503), nothing returned.
     s.failAudit.add('workspace.skill-read');
@@ -93,6 +97,20 @@ describe('skill 内容（AC10）', () => {
     } finally {
       s.failAudit.delete('workspace.skill-read');
     }
+    // Spec 021 T024: NFR-CMP-001 HMAC 不可用即拒绝且不回退 — the tenant HMAC unavailable: 503, the sandbox is not asked,
+    // nothing is audited (no keyless digest).
+    s.hmacDown.value = true;
+    const audited = (await audits('workspace.skill-read')).length;
+    const asked = s.prep.ops.length;
+    try {
+      const r = await content('b', id, 'source=workspace&name=other-h');
+      expect(r.statusCode).toBe(503);
+      expect(r.json().code).toBe('audit-unavailable');
+    } finally {
+      s.hmacDown.value = false;
+    }
+    expect(await audits('workspace.skill-read')).toHaveLength(audited);
+    expect(s.prep.ops.length).toBe(asked);
     // Host busy → 429; a malformed host answer → 503.
     s.prep.readSkill = () => {
       throw new PersonalHostError('conflict', 'busy', 'workspace-ops-busy');

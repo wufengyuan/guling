@@ -3,6 +3,7 @@
 // revoked, uninitialised or long-unreachable OpenBao into a fatal stop (NFR-SEC-003: never keep going on a cache).
 import type { DbPassword, DbRole, DekPurpose, DekWrapper, SecretMount, SecretsFatalReason, SecretsHealth, SecretSource, TenantHmac, TransitKeys, TransitSignature, TransitSigner } from '@guling/core';
 import { handlesKeyName, tenantKeyName } from '@guling/core';
+import { SOFT_SM_PATH, type KvData, type KvStore } from './kv-store.ts';
 import { TransitDekWrapper, TransitTenantHmac, type TransitDataApi } from './transit-data-keys.ts';
 import { BaoTransportError, type Transport } from './transport.ts';
 
@@ -37,12 +38,18 @@ const DB_ROLES: readonly DbRole[] = ['guling-app', 'guling-dataplane', 'guling-g
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 /** The only paths transitData reaches (spec 020): data keys, decrypt, hmac and key metadata of the two tenant KEKs. */
 const DATA_POST = new RegExp(`^transit/(?:(?:datakey/plaintext|decrypt)/guling-(?:tenant|handles)-${UUID}|hmac/guling-tenant-${UUID}/sha2-256)$`);
+const checkSoftPath = (path: string) => {
+  if (!SOFT_SM_PATH.test(path)) throw new SecretsUnavailableError('malformed', 'platform:soft-kv');
+};
+const softWhat = (path: string) => `platform:${path.split('/').slice(0, 2).join('/')}`;
 const DATA_GET = new RegExp(`^transit/keys/guling-(?:tenant|handles)-${UUID}$`);
 
 /** Envelope-encryption keys of a secret backend (spec 020): one DekWrapper per series, the columns-KEK HMAC. */
 export interface EnvelopeKeys {
   dekWrapper(purpose: DekPurpose): DekWrapper;
   tenantHmac(): TenantHmac;
+  /** Spec 021: the KV entries of the software SM provider. */
+  softKv(): KvStore;
 }
 
 export interface OpenBaoClientOptions {
@@ -290,6 +297,45 @@ export class OpenBaoClient implements SecretSource, TransitSigner, TransitKeys, 
 
   tenantHmac(): TenantHmac {
     return (this.hmacImpl ??= new TransitTenantHmac(this));
+  }
+
+  /**
+   * Spec 021 SoftSmProvider: KV v2 entries of the `platform` mount, only on the soft provider's paths (SOFT_SM_PATH).
+   * `get` returns null for a missing path and for destroyed versions (`data: null`, T001); `create` sends `cas = 0` and
+   * reports false when the path exists (400) or the write is refused (403 — a create-only principal on an existing
+   * path); the provider re-reads to tell the two apart. Errors name the subtree only.
+   */
+  softKv(): KvStore {
+    return {
+      get: async (path: string): Promise<KvData | null> => {
+        checkSoftPath(path);
+        let out: Record<string, unknown>;
+        try {
+          out = await this.call('GET', `platform/data/${path}`, softWhat(path));
+        } catch (error) {
+          if (error instanceof SecretsUnavailableError && error.category === 'missing') return null;
+          throw error;
+        }
+        const data = out.data;
+        if (data === null || data === undefined) return null;
+        const result: KvData = {};
+        for (const [k, v] of Object.entries(data as Record<string, unknown>)) if (typeof v === 'string') result[k] = v;
+        return result;
+      },
+      create: async (path: string, data: KvData): Promise<boolean> => {
+        checkSoftPath(path);
+        if (this.fatal || !this.token) throw new SecretsUnavailableError('unavailable', softWhat(path));
+        let res;
+        try {
+          res = await this.t.request('POST', `platform/data/${path}`, this.token.value, { options: { cas: 0 }, data });
+        } catch {
+          throw new SecretsUnavailableError('unavailable', softWhat(path));
+        }
+        if (res.status === 200 || res.status === 204) return true;
+        if (res.status === 400 || res.status === 403) return false;
+        throw new SecretsUnavailableError('unavailable', softWhat(path));
+      },
+    };
   }
 
   async current(role: DbRole): Promise<string> {

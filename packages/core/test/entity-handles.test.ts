@@ -2,7 +2,7 @@
 // originals under the handles DEK series with the HMAC recomputed on every resolution.
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { HandleKeyring } from '@guling/crypto';
+import { HandleKeyring, INTL, SM, testSuite, verifiersFor, type HandleScheme } from '@guling/crypto';
 import { COLUMNS, HandleService, rowKeys, TenantKeyring, type HandleRow, type HandleStore } from '../src/index.ts';
 import { MemoryDekStore, MemoryDekWrapper } from './envelope-fakes.ts';
 
@@ -35,13 +35,18 @@ class MemoryHandles implements HandleStore {
       const r = this.rows.get(`${tenantId}:${h}`);
       return r ? [r] : [];
     });
+  }  /** handle_scheme_pin(): the scheme the test sets (default: the run's suite, spec 021 T014). */
+  pinned = testSuite().handleScheme;
+  async scheme(_t: string) {
+    return this.pinned;
   }
 }
 
-function setup() {
+/** `schemes`: the suite's handle schemes (default intl {1}; the sm suite's {1, 2} for the AC10 cases). */
+function setup(schemes: ReadonlySet<HandleScheme> = verifiersFor(INTL).handleSchemes) {
   const store = new MemoryHandles();
   const logs: Record<string, unknown>[] = [];
-  const keyring = new HandleKeyring(randomBytes(32));
+  const keyring = new HandleKeyring(randomBytes(32), schemes);
   const deks = new TenantKeyring({ purpose: 'handles', store: new MemoryDekStore(), wrapper: new MemoryDekWrapper('handles'), canCreate: true, checkTenantStatus: true });
   return { store, logs, keyring, deks, svc: new HandleService({ keyring, deks, store, log: (e) => void logs.push(e) }) };
 }
@@ -49,7 +54,7 @@ function setup() {
 describe('REQ-DP-004 句柄收集与映射写入（规格 012 AC3）', () => {
   it('dedupes, writes once per flush, and the same value always gets the same handle', async () => {
     const { svc, store } = setup();
-    const c = svc.collector(T, 'synth');
+    const c = await svc.collector(T, 'synth');
     const h = c.handle('patient', 'SYN00000001');
     expect(c.handle('patient', 'SYN00000001')).toBe(h);
     expect(c.handle('order', 'SYN00000001')).not.toBe(h);
@@ -57,22 +62,22 @@ describe('REQ-DP-004 句柄收集与映射写入（规格 012 AC3）', () => {
     await c.flush();
     expect(store.saves).toBe(1);
     expect(store.rows.size).toBe(2);
-    const again = svc.collector(T, 'synth');
+    const again = await svc.collector(T, 'synth');
     expect(again.handle('patient', 'SYN00000001')).toBe(h);
     await again.flush(); // existing row, same value: fine
     expect(store.rows.size).toBe(2);
-    expect(svc.collector(U, 'synth').handle('patient', 'SYN00000001')).not.toBe(h);
+    expect((await svc.collector(U, 'synth')).handle('patient', 'SYN00000001')).not.toBe(h);
   });
 
   it('an existing row with another value, namespace or broken ciphertext is a collision: refused and alerted, value not logged', async () => {
     const { svc, store, logs, deks } = setup();
-    const c = svc.collector(T, 'synth');
+    const c = await svc.collector(T, 'synth');
     const h = c.handle('patient', 'SYN00000001');
     await c.flush();
     const row = store.rows.get(`${T}:${h}`)!;
     // Forge a row for the same handle with another value (what a collision would look like): valid ciphertext, wrong original.
     store.rows.set(`${T}:${h}`, { ...row, sealedEnc: deks.seal(await deks.prepare(T, 1), COLUMNS.handleSealed, rowKeys.handle(h, 'synth:patient'), null, Buffer.from('SYN99999999')) });
-    const d = svc.collector(T, 'synth');
+    const d = await svc.collector(T, 'synth');
     d.handle('patient', 'SYN00000001');
     await expect(d.flush()).rejects.toThrow();
     expect(logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'handle.collision', namespace: 'synth:patient', count: 1 }));
@@ -81,29 +86,29 @@ describe('REQ-DP-004 句柄收集与映射写入（规格 012 AC3）', () => {
     expect(JSON.stringify(logs)).not.toContain(h);
     expect(logs.every((l) => !('handle' in l))).toBe(true);
     store.rows.set(`${T}:${h}`, { ...row, namespace: 'synth:order' });
-    const e = svc.collector(T, 'synth');
+    const e = await svc.collector(T, 'synth');
     e.handle('patient', 'SYN00000001');
     await expect(e.flush()).rejects.toThrow();
   });
 
   it('a concurrent first insert (invisible to this statement) is loaded and compared; a store failure is thrown', async () => {
     const { svc, store } = setup();
-    const c = svc.collector(T, 'synth');
+    const c = await svc.collector(T, 'synth');
     const h = c.handle('patient', 'SYN1');
     await c.flush();
     store.hideOnSave.add(h);
-    const d = svc.collector(T, 'synth');
+    const d = await svc.collector(T, 'synth');
     d.handle('patient', 'SYN1');
     await d.flush(); // loaded afterwards: same value
     store.failSave = true;
-    const e = svc.collector(T, 'synth');
+    const e = await svc.collector(T, 'synth');
     e.handle('patient', 'SYN2');
     await expect(e.flush()).rejects.toThrow('db down');
   });
 });
 
 async function withHandle(svc: HandleService, connector = 'synth', type = 'patient', raw = 'SYN00000001') {
-  const c = svc.collector(T, connector);
+  const c = await svc.collector(T, connector);
   const h = c.handle(type, raw);
   await c.flush();
   return h;
@@ -162,7 +167,7 @@ describe('REQ-DP-004 句柄解析（规格 012 AC4）', () => {
 
   it('REQ-OPS-004 originals longer than 1,071 bytes are refused before anything is written', async () => {
     const { svc, store } = setup();
-    const c = svc.collector(T, 'synth');
+    const c = await svc.collector(T, 'synth');
     c.handle('patient', 'x'.repeat(1072));
     await expect(c.flush()).rejects.toMatchObject({ code: 'invalid' });
     expect(store.saves).toBe(0);
@@ -188,20 +193,62 @@ describe('REQ-DP-004 原值回显检测（规格 012 AC5，安全审查 M1/M2）
 });
 
 describe('REQ-DP-004 映射行校验（规格 012 AC3/AC6，安全审查 L2）', () => {
-  it('a row with another scheme is refused on resolve and on flush; a concurrent insert that rolled back is refused', async () => {
-    const { svc, store } = setup();
+  it('a row with another scheme is refused on resolve (crypto-integrity, alerted) and on flush; a concurrent insert that rolled back is refused', async () => {
+    const { svc, store, logs } = setup();
     const h = await withHandle(svc);
     const row = store.rows.get(`${T}:${h}`)!;
-    store.rows.set(`${T}:${h}`, { ...row, scheme: 2 });
-    await expect(svc.resolveArgs(T, 'synth', { patient: 'patient' }, { patient: h })).rejects.toMatchObject({ message: '句柄无效' });
-    const c = svc.collector(T, 'synth');
+    store.rows.set(`${T}:${h}`, { ...row, scheme: store.pinned === 1 ? 2 : 1 });
+    await expect(svc.resolveArgs(T, 'synth', { patient: 'patient' }, { patient: h })).rejects.toMatchObject({ publicCode: 'crypto-integrity' });
+    expect(logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'handle.integrity-failed', reason: 'scheme' }));
+    const c = await svc.collector(T, 'synth');
     c.handle('patient', 'SYN00000001');
     await expect(c.flush()).rejects.toThrow();
     // Neither inserted nor visible, and still absent after the extra load (the other transaction rolled back).
     const ghost = setup();
     ghost.store.save = async () => ({ existing: [], inserted: [] });
-    const g = ghost.svc.collector(T, 'synth');
+    const g = await ghost.svc.collector(T, 'synth');
     g.handle('patient', 'SYN3');
     await expect(g.flush()).rejects.toThrow();
+  });
+});
+
+describe('REQ-OPS-004 切换前后句柄不变 / 方案 2（规格 021 AC10）', () => {
+  it('the tenant scheme is pinned once (store.scheme) and decides the handle: scheme 1 tenants keep HMAC-SHA256 handles', async () => {
+    const one = setup(verifiersFor(SM).handleSchemes);
+    one.store.pinned = 1;
+    const two = new HandleService({ keyring: one.keyring, deks: one.deks, store: Object.assign(new MemoryHandles(), { pinned: 2 as const }) });
+    const h1 = (await one.svc.collector(T, 'synth')).handle('patient', 'SYN00000001');
+    const h2 = (await two.collector(T, 'synth')).handle('patient', 'SYN00000001');
+    expect(h1).toBe(one.keyring.forTenant(T, 1).handleOf('synth:patient', 'SYN00000001'));
+    expect(h2).toBe(one.keyring.forTenant(T, 2).handleOf('synth:patient', 'SYN00000001'));
+    expect(h1).not.toBe(h2);
+    // The scheme is asked once per tenant (pinned values never change).
+    let asked = 0;
+    const counting = Object.assign(new MemoryHandles(), { scheme: async () => (asked++, 2 as const) });
+    const svc = new HandleService({ keyring: one.keyring, deks: one.deks, store: counting });
+    await svc.collector(T, 'synth');
+    await svc.collector(T, 'synth');
+    expect(asked).toBe(1);
+  });
+
+  it('scheme 2 rows are written with scheme 2 and resolve; an unknown pinned scheme is an integrity failure', async () => {
+    const x = setup(verifiersFor(SM).handleSchemes);
+    x.store.pinned = 2;
+    const c = await x.svc.collector(T, 'synth');
+    const h = c.handle('patient', 'SYN00000077');
+    await c.flush();
+    expect(x.store.rows.get(`${T}:${h}`)!.scheme).toBe(2);
+    expect((await x.svc.resolveArgs(T, 'synth', { patient: 'patient' }, { patient: h })).args.patient).toBe('SYN00000077');
+    const bad = new HandleService({ keyring: x.keyring, deks: x.deks, store: Object.assign(new MemoryHandles(), { scheme: async () => 3 as 1 }) });
+    await expect(bad.collector(T, 'synth')).rejects.toMatchObject({ publicCode: 'crypto-integrity' });
+  });
+
+  it('intl: a tenant pinned to scheme 2 is an integrity failure (alerted) for collecting and resolving, never handled with scheme 1', async () => {
+    const x = setup();
+    x.store.pinned = 2;
+    await expect(x.svc.collector(T, 'synth')).rejects.toMatchObject({ publicCode: 'crypto-integrity' });
+    await expect(x.svc.resolveArgs(T, 'synth', { patient: 'patient' }, { patient: 'h_aaaaaaaaaaaaaaaaaaaa' })).rejects.toMatchObject({ publicCode: 'crypto-integrity' });
+    expect(x.logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'handle.integrity-failed', reason: 'scheme-not-allowed' }));
+    expect(x.store.rows.size).toBe(0);
   });
 });

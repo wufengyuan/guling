@@ -1,7 +1,7 @@
 // In-memory adapters for the archiver (spec 018 T006): a fake database (checkpoints, leaves, receipts, acks, audit and
 // session rows) and a fake S3 with object-lock semantics. Synthetic data only.
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
-import { CheckpointKeyring, Ed25519CheckpointSigner } from '@guling/crypto';
+import { CheckpointKeyring, Ed25519CheckpointSigner, hashByName, INTL, SM, Sm2CheckpointSigner, Sm2PrivateKey, verifiersFor, type CryptoSuite } from '@guling/crypto';
 import {
   ArchiveService,
   auditHash,
@@ -41,6 +41,9 @@ interface SessionInfo {
 
 export class FakeDb {
   now = new Date('2026-11-10T08:00:00.000Z');
+  /** The platform record (spec 021); the fake audit trigger follows the database's rules. */
+  suite: CryptoSuite = INTL;
+  platformSuite: string | undefined = undefined;
   tenants: { id: string; code: string }[] = [{ id: TENANT, code: 'synth-a' }];
   audit = new Map<string, AuditRow[]>();
   events = new Map<string, Map<string, EventRow[]>>();
@@ -65,7 +68,14 @@ export class FakeDb {
   addAudit(tenantId: string, type = 'test.event', at = new Date(this.now.getTime() - 5 * 60_000)): AuditRow {
     const rows = this.audit.get(tenantId) ?? [];
     const prev = rows.at(-1);
-    const base = { seq: rows.length + 1, atMicros: micros(at), type, actor: 'system', target: `t-${rows.length + 1}`, payload: canonicalJson({ after: { n: rows.length + 1 } }), alg: 'sha256', prevHash: prev?.hash ?? GENESIS_HASH };
+    // The 0032 trigger: sm3 after an sm3 head or for a new sm tenant; under sm a sha256 head accepts only alg-switched.
+    let alg = 'sha256';
+    if (prev?.alg === 'sm3' || (this.suite.id === 'sm' && prev === undefined)) alg = 'sm3';
+    else if (this.suite.id === 'sm') {
+      if (type !== 'audit.alg-switched') throw new Error('audit_events: chain must switch to sm3 first');
+      alg = 'sm3';
+    }
+    const base = { seq: rows.length + 1, atMicros: micros(at), type, actor: 'system', target: `t-${rows.length + 1}`, payload: canonicalJson({ after: { n: rows.length + 1 } }), alg, prevHash: prev?.hash ?? GENESIS_HASH };
     const row = { ...base, hash: auditHash(tenantId, base) };
     rows.push(row);
     this.audit.set(tenantId, rows);
@@ -122,6 +132,11 @@ export class FakeDb {
   };
   checkpointPort = {
     now: async () => this.now,
+    platformSuite: async () => {
+      const s = this.platformSuite ?? this.suite.id;
+      if (s === 'missing') throw new Error('platform_crypto_suite is missing');
+      return s;
+    },
     latest: async (t: string, n: number) => this.cps(t).toReversed().slice(0, n),
     get: async (t: string, seq: number) => this.cps(t).find((c) => c.seq === seq),
     inCutoffRange: async (t: string, from: Date, to: Date) => this.cps(t).filter((c) => c.cutoff >= from && c.cutoff <= to),
@@ -146,8 +161,9 @@ export class FakeDb {
       if (checkpoint.seq !== (prev?.seq ?? 0) + 1) throw Object.assign(new Error('duplicate key value violates unique constraint'), { code: '23505' });
       if (checkpoint.prevHash !== (prev?.hash ?? GENESIS_HASH)) throw new Error('prev_hash does not link');
       if (prev !== undefined && checkpoint.cutoff <= prev.cutoff) throw new Error('cutoff must increase');
-      if (checkpoint.hash !== createHash('sha256').update(checkpoint.body).digest('hex')) throw new Error('hash');
-      if (eventsRoot(leaves.map((l) => l.leaf)) !== checkpoint.eventsRoot || leaves.length !== checkpoint.eventsLeaves) throw new Error('root');
+      if (checkpoint.hash !== hashByName(checkpoint.hashAlg)!.hex(checkpoint.body)) throw new Error('hash');
+      if (this.suite.id === 'sm' && checkpoint.hashAlg !== 'sm3') throw new Error('audit_checkpoints: the sm suite accepts only v 3 (sm3) checkpoints');
+      if (eventsRoot(leaves.map((l) => l.leaf), checkpoint.hashAlg) !== checkpoint.eventsRoot || leaves.length !== checkpoint.eventsLeaves) throw new Error('root');
       // The leaf guard of migration 0017: from = max(last leaf to, session acknowledgement watermark).
       const marks = await this.checkpointPort.watermarks(t, leaves.map((l) => l.sessionId));
       for (const l of leaves) if (l.from !== (marks.get(l.sessionId) ?? 0)) throw new Error('audit_checkpoint_leaves: from_seq must equal the session\'s covered sequence');
@@ -168,6 +184,7 @@ export class FakeDb {
       return first === undefined ? undefined : new Date(Number(BigInt(first.atMicros) / 1000n));
     },
     rowAt: async (t: string, seq: number) => (this.audit.get(t) ?? []).find((r) => r.seq === seq),
+    algs: async (t: string, after: number, through: number) => [...new Set((this.audit.get(t) ?? []).filter((r) => r.seq > after && r.seq <= through).map((r) => r.alg))],
     rows: (t: string, after: number, through: number) => {
       const rows = (this.audit.get(t) ?? []).filter((r) => r.seq > after && r.seq <= through);
       return (async function* () {
@@ -265,16 +282,23 @@ export class FakeS3 implements ArchiveStore {
   }
 }
 
-export function keyMaterial() {
+export function keyMaterial(alg: 'Ed25519' | 'SM2' = 'Ed25519', extraPub = ''): { keyring: CheckpointKeyring; signer: Ed25519CheckpointSigner | Sm2CheckpointSigner; pub: string } {
+  if (alg === 'SM2') {
+    const k = Sm2PrivateKey.generate();
+    const pub = k.publicKey.pem();
+    // An SM2 checkpoint key exists only under the sm suite (its keyring accepts Ed25519 history and SM2).
+    const keyring = CheckpointKeyring.fromPemBundle(`${extraPub}${pub}`, [], undefined, verifiersFor(SM).checkpointSigAlgs);
+    return { keyring, signer: Sm2CheckpointSigner.fromPem(k.pem(), keyring, []), pub };
+  }
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const pub = publicKey.export({ type: 'spki', format: 'pem' }).toString();
-  const keyring = CheckpointKeyring.fromPemBundle(pub);
+  const keyring = CheckpointKeyring.fromPemBundle(`${extraPub}${pub}`);
   const signer = Ed25519CheckpointSigner.fromPem(privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), keyring, []);
   return { keyring, signer, pub };
 }
 
-export function makeService(db: FakeDb, s3: FakeS3, opts: { config?: Partial<ArchiveConfig>; logs?: Record<string, unknown>[]; keys?: ReturnType<typeof keyMaterial> } = {}) {
-  const keys = opts.keys ?? keyMaterial();
+export function makeService(db: FakeDb, s3: FakeS3, opts: { config?: Partial<ArchiveConfig>; logs?: Record<string, unknown>[]; keys?: ReturnType<typeof keyMaterial>; suite?: CryptoSuite } = {}) {
+  const keys = opts.keys ?? keyMaterial(db.suite.checkpoint.sigAlg);
   const logs = opts.logs ?? [];
   const service = new ArchiveService({
     tenants: db.tenantsPort,
@@ -289,6 +313,7 @@ export function makeService(db: FakeDb, s3: FakeS3, opts: { config?: Partial<Arc
     keys: keys.keyring,
     publicKeysPem: new Map([[keys.signer.kid, keys.pub]]),
     config: { retentionDays: 186, maxLagDays: 3, ...opts.config },
+    suite: opts.suite ?? db.suite,
     log: (e) => logs.push(e),
   });
   return { service, logs, keys };

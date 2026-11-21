@@ -39,6 +39,7 @@ COPY --from=host /app/packages/kernel-port /app/packages/kernel-port
 COPY --from=host /app/packages/runtime-launcher /app/packages/runtime-launcher
 COPY --from=host /app/packages/gvisor /app/packages/gvisor
 COPY --from=host /app/packages/relay-stamp /app/packages/relay-stamp
+COPY --from=host /app/packages/crypto /app/packages/crypto
 COPY --from=host /app/apps/runtime-host /app/apps/runtime-host
 COPY --from=host /app/package.json /app/package.json
 ENV INSTANCE_ROOT=/var/lib/guling/instances \

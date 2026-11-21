@@ -126,6 +126,8 @@ export interface PersonalMcpOptions {
   contexts: ToolContextSource;
   registry: HostRegistry;
   nonces: NonceStore;
+  /** Spec 021 A1: the stamp versions the deployment suite allows (`verifiersFor(suite).stampVersions`); default intl {1}. */
+  stampVersions?: ReadonlySet<1 | 2>;
   audit: AuditSink;
   log: (e: Record<string, unknown>) => void;
   now?: () => number;
@@ -190,7 +192,7 @@ export async function listenMcpPersonal(bus: ToolBusService, o: PersonalMcpOptio
         credential: { tenantId: found.ctx.tenantId, instanceId: found.ctx.instanceId, hostId: found.hostId ?? null },
         method, rawTarget: req.url ?? '', body: raw, tlsClientHost: clientHost, now: now(),
         ...(o.hostClasses === undefined ? {} : { hostClasses: o.hostClasses }),
-      }, { hosts: o.registry, nonces: o.nonces });
+      }, { hosts: o.registry, nonces: o.nonces, ...(o.stampVersions === undefined ? {} : { versions: o.stampVersions }) });
       if (!verdict.ok) {
         o.log({ level: 'warn', event: 'tool.stamp-rejected', tenantId: found.ctx.tenantId, instanceId: found.ctx.instanceId, hostId: clientHost, code: verdict.code, reason: verdict.reason });
         await auditOrAlert(o.audit, { type: 'tool.stamp-rejected', tenantId: found.ctx.tenantId, actor: found.ctx.memberId, target: found.ctx.sessionId, after: { reason: verdict.code, hostId: clientHost, instanceId: found.ctx.instanceId } }, o.log);

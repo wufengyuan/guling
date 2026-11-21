@@ -2,7 +2,7 @@
 // the data plane's plugin catalog control (data-plane-internal.yaml, one-time internal token bound to the runner).
 import { randomUUID } from 'node:crypto';
 import { RunnerLoadError, type PluginCatalogControl, type PluginManifestTool, type PluginProblem, type RunnerControl, type RunnerLoadRequest, type RunnerState } from '@guling/core';
-import type { Ed25519TokenSigner } from '@guling/crypto';
+import type { ServiceTokenSigner } from '@guling/crypto';
 
 const MAX_STATE_BYTES = 8 * 1024;
 
@@ -95,8 +95,8 @@ export class HttpRunnerControl implements RunnerControl {
 
 export class DataPlanePluginCatalog implements PluginCatalogControl {
   private readonly baseUrl: string;
-  private readonly signer: Ed25519TokenSigner;
-  constructor(baseUrl: string, signer: Ed25519TokenSigner) {
+  private readonly signer: ServiceTokenSigner;
+  constructor(baseUrl: string, signer: ServiceTokenSigner) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.signer = signer;
   }

@@ -13,6 +13,8 @@ export const REASON: Record<string, string> = {
   'prev-mismatch': '前序哈希不符',
   'hash-mismatch': '哈希不符',
   'unknown-alg': '未知算法',
+  'alg-switch-missing': '切换为 SM3 时缺少算法切换记录',
+  'alg-downgrade': 'SM3 之后出现 SHA-256 行（算法降级）',
   'checkpoint-signature': '检查点签名无效或正文与哈希不符',
   'checkpoint-link': '检查点序号或前序哈希断开',
   'checkpoint-anchor': '检查点锚定的链头已不在或被改写',

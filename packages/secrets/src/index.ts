@@ -54,3 +54,7 @@ export async function requiredSecret(secrets: SecretSource, mount: 'platform' | 
     return exit(1);
   }
 }
+export { FileKv, MemoryKv, SOFT_SM_PATH, type KvData, type KvStore } from './kv-store.ts';
+export { parseVersionedPems, SM2_PATHS, SOFT_KEY_BYTES, softPath, SoftSmProvider, versionedPems, type SoftSeries, type SoftSmProviderOptions } from './soft-sm-provider.ts';
+export { ProviderDekWrapper, ProviderTenantHmac } from './provider-keys.ts';
+export { SoftKekRefused, softKekGate } from './soft-kek-gate.ts';

@@ -52,6 +52,7 @@ export function stubDeps(): ServerDeps {
     runtime: {} as never,
     access: {} as never,
     archive: {} as never,
+    crypto: {} as never,
     // Refuses every token (the internal listener's tests only check that authentication runs first).
     internalVerifier: {
       verify: () => {

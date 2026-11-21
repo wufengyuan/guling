@@ -20,7 +20,7 @@ import {
   rulePdp,
 } from '../src/index.ts';
 import { randomBytes } from 'node:crypto';
-import { HandleKeyring } from '@guling/crypto';
+import { HandleKeyring, testSuite } from '@guling/crypto';
 import { HandleService, TenantKeyring, type HandleRow, type HandleStore } from '../src/index.ts';
 import { MemoryDekStore, MemoryDekWrapper } from './envelope-fakes.ts';
 import { MemoryCredentialStore } from './fakes.ts';
@@ -379,6 +379,9 @@ describe('NFR-PERF-002 单次上下文查询（规格 010 AC9）', () => {
 class MemoryHandles implements HandleStore {
   rows = new Map<string, HandleRow>();
   failSave = false;
+  async scheme(_t: string) {
+    return testSuite().handleScheme;
+  }
   async save(_t: string, rows: HandleRow[]) {
     if (this.failSave) throw new Error('db down');
     const inserted: string[] = [];

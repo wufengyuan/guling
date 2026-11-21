@@ -99,3 +99,7 @@ related: [REQ-MOD-001, REQ-MOD-002, REQ-MOD-003, REQ-EGR-001, REQ-EGR-002, REQ-E
 
 - 按 [ADR-0044](0044-personal-instances-gvisor-network-boundary.md)"对既有 ADR 的修订"写入。原决策正文保留供追溯；新决策随步骤 9.1 实施落地，落地前现有实现的行为不变。Linux / 生产形态的前提见上述 ADR 的"前提"一节。
 - ADR-0044：模型网关要求个人实例与创作实例的请求带有效中继标注；"只限域内"标志（全部请求改投域内后端，不报错）；按实例归属计量到成员与空间；为个人实例的请求记录请求摘要与 EgressGuard 发现（NFR-SEC-009）。EgressGuard 拦不住编码后的数据：可出域实例的出域范围由"空间只有 L0 合成或公开数据"保证。
+
+## 修订（ADR-0026，规格 021，2026-11-22）
+
+实例模型凭据增加 `glm4_<实例 id>.<模型列表>.<版本>.<SM2 签名 r ‖ s>`（国密模式，签名对象 `guling-model-token-v4\0<id>\0<list>`）；`kernel_instances.model_key_alg` 记录实例所用算法，网关要求凭据前缀与之一致；切换后 24 小时内仍接受切换前签发、实例行为 `ed25519` 的 `glm3_`（窗口由数据库时间判定，`auth_model_instance` 的 `legacy_ok`），之后为 `legacy-token`。不改变本 ADR 的决策，只改变凭据格式；第一部分（步骤 4.3c）`intl` 下只签发 `glm3_`。

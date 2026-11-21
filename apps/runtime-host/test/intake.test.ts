@@ -75,14 +75,14 @@ function archive(pkgs: ReturnType<typeof pkg>[], o: { root?: string; lockExtra?:
   if (o.doc) doc = o.doc(doc);
   return rawTar([{ path: 'archive.json', data: typeof doc === 'string' ? doc : JSON.stringify(doc) }, ...pkgs.map((p) => ({ path: `packages/${p.file}`, data: p.bytes })), ...(o.outerExtra ?? [])]);
 }
-function run(bytes: Buffer, formats: unknown[] = [{ name: 'mrn', pattern: 'ZY\\d{8}' }]): { code: number; report?: IntakeReport; stdout: string } {
+function run(bytes: Buffer, formats: unknown[] = [{ name: 'mrn', pattern: 'ZY\\d{8}' }], hmacAlg: string | null = 'sha256'): { code: number; report?: IntakeReport; stdout: string } {
   const dir = mkdtempSync(join(tmpdir(), 'guling-intake-'));
   dirs.push(dir);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'archive'), bytes);
   writeFileSync(join(dir, 'formats.json'), JSON.stringify(formats));
   writeFileSync(join(dir, 'path-hmac.key'), KEY);
-  const r = spawnSync(process.execPath, [SCRIPT], { env: { PATH: process.env.PATH, GULING_CORE_DIR: join(ROOT, 'packages/core/src'), GULING_INTAKE_DIR: dir }, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 120_000 });
+  const r = spawnSync(process.execPath, [SCRIPT], { env: { PATH: process.env.PATH, GULING_CORE_DIR: join(ROOT, 'packages/core/src'), GULING_INTAKE_DIR: dir, ...(hmacAlg === null ? {} : { GULING_INTAKE_HMAC_ALG: hmacAlg }) }, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 120_000 });
   const code = r.status ?? -1;
   return { code, stdout: r.stdout, ...(code === 0 ? { report: parseIntakeReport(r.stdout) } : {}) };
 }
@@ -255,6 +255,19 @@ describe('敏感数据', () => {
     expect(r.report!.files.map((x) => x.path)).toContain(pathHit.path);
     const rootPath = pkg({ name: '@acme/root', files: { [`${PHONE}.md`]: 'x' } });
     expect(run(archive([rootPath])).report!.findings).toContainEqual(expect.objectContaining({ package: 0, location: 'path' }));
+  });
+
+  it('NFR-CMP-001 原语清单：入库报告的被裁剪路径 HMAC 随套件（宿主传入算法，缺失或未知即中止）', () => {
+    const dep = pkg({ name: 'dep-a', version: '1.2.0', files: { [`data/${ID}.txt`]: 'x' } });
+    const root = pkg({ name: '@acme/root', pj: { ...BUNDLE, dependencies: { 'dep-a': '1.2.0' } }, files: { 'cordis.patch.yml': '- insert: []\n' } });
+    const hmacOf = (alg: string) => {
+      const r = run(archive([root, dep]), undefined, alg);
+      return r.report!.redactedPaths[0]!.hmac;
+    };
+    // intl: HMAC-SHA256 (unchanged); sm (part 2): HMAC-SM3 through the sandbox's OpenSSL.
+    expect(hmacOf('sha256')).toBe(createHmac('sha256', KEY).update(`data/${ID}.txt`).digest('hex'));
+    expect(hmacOf('sm3')).toBe(createHmac('sm3', KEY).update(`data/${ID}.txt`).digest('hex'));
+    for (const bad of [null, 'md5', 'SHA256']) expect(codes(run(archive([root, dep]), undefined, bad))).toEqual(['intake-key-invalid']);
   });
 
   it('NFR-SEC-010 包完整性值（base64 杂凑）偶然含有 MRN 字样不算敏感命中；正文中的 MRN 关键字照常检出', () => {

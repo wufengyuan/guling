@@ -63,7 +63,7 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: never;
     responses: {
-        /** @description 错误。`code`：`invalid_credential`（401；旧格式凭据 `glm_` 另附 `reason: legacy-token`，实例须重启以取得 `glm3_`；
+        /** @description 错误。`code`：`invalid_credential`（401；旧格式凭据 `glm_` 另附 `reason: legacy-token`，实例须重启以取得 `glm3_` 或 `glm4_`；国密模式下过渡窗口外的 `glm3_` 同样为 `legacy-token`；
          *     监听类别与实例类别不一致也是此码，不另附原因）、`instance-busy`（429：非生产实例的并发超过上限）、
          *     `egress_denied` / `egress_check_failed`（403，前者附 `rules`）、`model_not_found`（404）、`invalid_request`（400）、
          *     `request_too_large`（413）、`outside-turn`（409，只在个人监听：实例不在回合窗口内，"当前不在对话回合中，模型请求被拒绝"）、标注核对失败（403，只在个人监听：`stamp-missing`、`stamp-invalid`、`stamp-replayed`、

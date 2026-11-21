@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sha256Hex } from '@guling/crypto';
+import { INTL, sha256Hex, SM, sm3Hex } from '@guling/crypto';
 import { CredentialService, SESSION_IDLE_MS, WebSessionService } from '../src/index.ts';
 import { MemoryCredentialStore, MemoryWebSessionStore, fixedClock } from './fakes.ts';
 
@@ -81,5 +81,42 @@ describe('NFR-SEC-002 内核会话凭据', () => {
     const other = await svc.issue({ ...ctx, sessionId: 'sess-2' });
     await expect(svc.rotate(other, ctx)).rejects.toThrow(/refused/);
     expect((await svc.verify(other, 'inst-1')).ok).toBe(true);
+  });
+});
+
+describe('NFR-SEC-002 gws2_ / gls2_ 前缀 SM3 存储、旧前缀在过渡窗口内外（规格 021 AC11）', () => {
+  it('sm issues gws2_ stored as SM3; a gws_ row stays usable until the database expires it; intl refuses gws2_', async () => {
+    const store = new MemoryWebSessionStore();
+    const clock = fixedClock('2026-11-13T00:00:00Z');
+    const intl = new WebSessionService(store, clock, INTL);
+    const old = await intl.issue('t1', 'm1');
+    const sm = new WebSessionService(store, clock, SM);
+    const fresh = await sm.issue('t1', 'm1');
+    expect(fresh.token).toMatch(/^gws2_[A-Za-z0-9_-]{43}$/);
+    expect(store.rows.has(sm3Hex(fresh.token))).toBe(true);
+    expect(store.rows.has(sha256Hex(fresh.token))).toBe(false);
+    expect((await sm.authenticate(fresh.token))?.memberId).toBe('m1');
+    // Inside the window: the switch shortened the old row's expiry; it still authenticates by its SHA-256 hash.
+    expect((await sm.authenticate(old.token))?.memberId).toBe('m1');
+    // Outside it the database returns nothing for the expired row: refused.
+    store.rows.delete(sha256Hex(old.token));
+    expect(await sm.authenticate(old.token)).toBeUndefined();
+    expect(await intl.authenticate(fresh.token)).toBeUndefined();
+  });
+
+  it('sm issues gls2_ stored as SM3; gls_ accepted only while its row exists; intl refuses gls2_; hash by prefix', async () => {
+    const store = new MemoryCredentialStore();
+    const old = await new CredentialService(store, INTL).issue(ctx);
+    const sm = new CredentialService(store, SM);
+    const fresh = await sm.issue({ ...ctx, sessionId: 'sess-2' });
+    expect(fresh).toMatch(/^gls2_/);
+    expect(sm.hashOf(fresh)).toBe(sm3Hex(fresh));
+    expect(sm.hashOf(old)).toBe(sha256Hex(old));
+    expect(await sm.verify(fresh, 'inst-1')).toMatchObject({ ok: true });
+    expect(await sm.verify(old, 'inst-1')).toMatchObject({ ok: true });
+    await sm.revokeSession('t1', 'sess-1');
+    expect(await sm.verify(old, 'inst-1')).toEqual({ ok: false, reason: 'unknown' });
+    expect(await new CredentialService(store, INTL).verify(fresh, 'inst-1')).toEqual({ ok: false, reason: 'malformed' });
+    expect(new CredentialService(store, INTL).hashOf(fresh)).toBeUndefined();
   });
 });

@@ -1,12 +1,11 @@
 // Composition root of the data plane (spec 010): core PEP + PostgreSQL stores + HTTP clients.
-import { createPublicKey } from 'node:crypto';
 import { CredentialService, FixturePluginSet, HandleService, localToolsOf, PluginSetExecutable, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, WebSessionService, type AuditSink, type DekWrapper, type InputGuard } from '@guling/core';
 import { readFileSync, statSync } from 'node:fs';
-import { Ed25519TokenSigner, HANDLE_SCHEME, HandleKeyring } from '@guling/crypto';
+import { Ed25519TokenSigner, HandleKeyring, serviceTokenSignerFromPem, servicePublicPem, suiteFromEnv, verifiersFor, type CryptoSuite } from '@guling/crypto';
 import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgDataPlaneSessionReader, PgHostRegistry, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FileDekWrapper } from '@guling/secrets';
+import { FileDekWrapper, FileKv, ProviderDekWrapper, SoftSmProvider } from '@guling/secrets';
 import { RegistryCatalog, validateRegistrations, type ConnectorRegistration } from './catalog.ts';
 import { HttpConnectorInvoker } from './connectors.ts';
 import { PluginCatalog } from './plugin-catalog.ts';
@@ -64,12 +63,19 @@ export interface DataPlaneConfig {
   dgate?: DgateConfig;
   /** Spec 044: the claims signer's private key (`platform/data-plane/claims`, kid `data-claims`); separate from call tokens. */
   claimsKeyPem?: string;
+  /** Spec 021: the deployment suite; default from GULING_CRYPTO. */
+  suite?: CryptoSuite;
 }
 
-function envelopeOf(config: DataPlaneConfig, env: Record<string, string | undefined> = process.env): { columns: DekWrapper; handles: DekWrapper } {
+function envelopeOf(config: DataPlaneConfig, suite: CryptoSuite, env: Record<string, string | undefined> = process.env): { columns: DekWrapper; handles: DekWrapper } {
   if (config.envelope !== undefined) return config.envelope;
   if (env.NODE_ENV !== 'test') throw new Error('envelope KEKs are required (Transit guling-tenant-<id>, guling-handles-<id>)');
   const dir = env.GULING_TEST_KEK_DIR ?? join(tmpdir(), 'guling-test-kek');
+  if (suite.columnAlg === 2) {
+    // Spec 021: the software SM provider over files; the data plane reads the columns KEK and creates its handles KEK.
+    const provider = new SoftSmProvider({ kv: new FileKv(dir), creates: ['handles'] });
+    return { columns: new ProviderDekWrapper(provider, 'columns'), handles: new ProviderDekWrapper(provider, 'handles') };
+  }
   return { columns: new FileDekWrapper(dir, 'columns'), handles: new FileDekWrapper(dir, 'handles') };
 }
 
@@ -80,7 +86,6 @@ export function parseHandleMasterKey(text: string): Buffer {
   return Buffer.from(hex, 'hex');
 }
 
-const publicOf = (privatePem: string) => createPublicKey(privatePem).export({ type: 'spki', format: 'pem' }).toString();
 
 export function auditSinkWithLog(db: Database, log: (e: Record<string, unknown>) => void): AuditSink {
   const sink = new PgAuditSink(db);
@@ -99,18 +104,21 @@ export function auditSinkWithLog(db: Database, log: (e: Record<string, unknown>)
 export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string, unknown>) => void = () => undefined, overrides: { guard?: InputGuard; audit?: (db: Database) => AuditSink } = {}) {
   const db = new Database(config.db);
   const audit = overrides.audit?.(db) ?? auditSinkWithLog(db, log);
-  const credentials = new CredentialService(new PgCredentialStore(db));
-  const tenancy = new TenancyService({ repo: new PgTenancyRepo(db), sessions: new WebSessionService(new PgWebSessionStore(db)), credentials, audit, tx: db });
-  const signer = Ed25519TokenSigner.fromPem(DATA_PLANE_KID, config.signingKeyPem, publicOf(config.signingKeyPem));
-  const serverVerifier = Ed25519TokenSigner.fromPem(SERVER_KID, undefined, config.serverPublicKeyPem);
+  const suite = config.suite ?? suiteFromEnv(process.env);
+  const credentials = new CredentialService(new PgCredentialStore(db), suite);
+  const tenancy = new TenancyService({ repo: new PgTenancyRepo(db), sessions: new WebSessionService(new PgWebSessionStore(db), undefined, suite), credentials, audit, tx: db });
+  // Spec 021 AC11: EdDSA (intl) or SM2SM3 (sm), fixed by the suite on both sides.
+  const signer = serviceTokenSignerFromPem(suite, DATA_PLANE_KID, config.signingKeyPem, servicePublicPem(config.signingKeyPem));
+  const serverVerifier = serviceTokenSignerFromPem(suite, SERVER_KID, undefined, config.serverPublicKeyPem);
   const catalog = new RegistryCatalog({ connectors: validateRegistrations(config.connectors), signer, rpc: (url, token, method, params) => mcpRpc(url, token, method, params, 10_000), log, guard: { internalDomains: config.internalDomains ?? [] } });
   const gateway = new ServerGateway({ baseUrl: config.serverInternalUrl, signer });
-  const keyring = new HandleKeyring(config.handleMasterKey);
+  // Spec 021 AC5: scheme 2 only under sm (intl refuses a tenant pinned to scheme 2).
+  const keyring = new HandleKeyring(config.handleMasterKey, verifiersFor(suite).handleSchemes);
   // Spec 020: columns series — never created here (the server creates it); handles series — only the data plane.
-  const envelope = envelopeOf(config);
+  const envelope = envelopeOf(config, suite);
   const dekStore = new PgDekStore(db);
-  const columnKeys = new TenantKeyring({ purpose: 'columns', store: dekStore, wrapper: envelope.columns, canCreate: false, checkTenantStatus: true, log });
-  const handleKeys = new TenantKeyring({ purpose: 'handles', store: dekStore, wrapper: envelope.handles, canCreate: true, checkTenantStatus: true, log });
+  const columnKeys = new TenantKeyring({ purpose: 'columns', store: dekStore, wrapper: envelope.columns, canCreate: false, checkTenantStatus: true, log, suite });
+  const handleKeys = new TenantKeyring({ purpose: 'handles', store: dekStore, wrapper: envelope.handles, canCreate: true, checkTenantStatus: true, log, suite });
   const handles = new HandleService({ keyring, deks: handleKeys, store: new PgHandleStore(db), log });
   // Spec 038 design 5: plugin catalog and invoker (only with configured runners).
   const runnerUrls = new Map((config.plugins?.runners ?? []).map((r) => [r.id, r.mcp]));
@@ -150,7 +158,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   const rateLimiter = config.dgate === undefined || dgate === undefined ? undefined : new ValkeyRateLimiter(dgate, { rpm: config.dgate.rpm, perTurn: config.dgate.perTurn });
   // Security review L7: claims per replica (container hostname).
   const denialThrottle = dgate === undefined ? undefined : new ValkeyDenialThrottle(dgate, Date.now, replicaIdOf(hostname()));
-  const claimsSigner = config.claimsKeyPem === undefined ? undefined : Ed25519TokenSigner.fromPem('data-claims', config.claimsKeyPem, publicOf(config.claimsKeyPem));
+  const claimsSigner = config.claimsKeyPem === undefined ? undefined : Ed25519TokenSigner.fromPem('data-claims', config.claimsKeyPem, servicePublicPem(config.claimsKeyPem));
   const dataGateway = dg === undefined ? undefined : {
     mounts: new PgDataMountSource(db),
     invoker: new DataRunnerClient({ runners: dg.runners, tls: dg.tls, signer, timeoutMs: dg.callTimeoutMs }),
@@ -202,9 +210,13 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     signer,
     async start(): Promise<{ mcp: Listening; mcpNonprod?: Listening; internal: Listening }> {
       // A master key other than the registered one would make every existing handle unresolvable: refuse to start.
-      if (!(await new PgHandleKeyRegistry(db).check(HANDLE_SCHEME, keyring.fingerprint()))) {
-        log({ level: 'fatal', event: 'handle.key-mismatch' });
-        throw new Error('handle master key does not match the registered fingerprint');
+      // Spec 021 AC10: under sm both schemes' fingerprints are registered (scheme 1 tenants keep their handles).
+      const keyRegistry = new PgHandleKeyRegistry(db);
+      for (const scheme of suite.handleScheme === 2 ? ([1, 2] as const) : ([1] as const)) {
+        if (!(await keyRegistry.check(scheme, keyring.fingerprint(scheme)))) {
+          log({ level: 'fatal', event: 'handle.key-mismatch', scheme });
+          throw new Error('handle master key does not match the registered fingerprint');
+        }
       }
       await catalog.refresh();
       catalog.start();
@@ -220,13 +232,13 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
         const p = config.mcpPersonal!;
         const registry = new CachedHostRegistry(new PgHostRegistry(db));
         const nonces = new ValkeyNonceStore(p.valkey);
-        for (const host of p.bind) personal.push(await listenMcpPersonal(busPersonal, { host, port: p.port, tls: p.tls, hosts: p.hosts, contexts: personalContexts, registry, nonces, audit, log, dataMounts: 'serve' }));
+        for (const host of p.bind) personal.push(await listenMcpPersonal(busPersonal, { host, port: p.port, tls: p.tls, hosts: p.hosts, contexts: personalContexts, registry, nonces, audit, log, dataMounts: 'serve', stampVersions: verifiersFor(suite).stampVersions }));
       }
       if (busAuthoring !== undefined) {
         const a = config.mcpAuthoring!;
         const registry = new CachedHostRegistry(new PgHostRegistry(db));
         const nonces = new ValkeyNonceStore(a.valkey);
-        for (const host of a.bind) personal.push(await listenMcpPersonal(busAuthoring, { host, port: a.port, tls: a.tls, hosts: a.hosts, hostClasses: ['personal-nonprod'], contexts: authoringContexts, registry, nonces, audit, log, dataMounts: 'refuse' }));
+        for (const host of a.bind) personal.push(await listenMcpPersonal(busAuthoring, { host, port: a.port, tls: a.tls, hosts: a.hosts, hostClasses: ['personal-nonprod'], contexts: authoringContexts, registry, nonces, audit, log, dataMounts: 'refuse', stampVersions: verifiersFor(suite).stampVersions }));
       }
       listeners = [mcp, ...(mcpNonprod === undefined ? [] : [mcpNonprod]), ...personal, internal];
       // Spec 044 security L3: the denial throttle's sweeper (every 30 s; summaries retried until written).

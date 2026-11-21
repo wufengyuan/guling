@@ -3,7 +3,8 @@
 // host SAN). Every request: registry-form GET target, relay stamp with a view claim, the authorised view of the
 // preparation record (`auth_pkg_instance`), `vw` ⊆ authorised view, every archive present and visible to the host's
 // tenant; metadata lists only versions in the view, package files are re-checked against their integrity value.
-import { createHash } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
+import { INTL, type CryptoSuite } from '@guling/crypto';
 import { createServer, type Server } from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -46,6 +47,21 @@ export interface PackageSourceOptions {
   authorRpm?: number;
   log: (e: Record<string, unknown>) => void;
   now?: () => number;
+  /** Spec 021 A1: the stamp versions the deployment suite allows; default intl {1}. */
+  stampVersions?: ReadonlySet<1 | 2>;
+  /**
+   * Spec 021 A17 (coordinator decision 1 / 4): the log's member digest — an HMAC under a key that exists only in this
+   * process's memory (`processMemberMac`), never a plain hash; default: a fresh per-handler key.
+   */
+  memberMac?: (memberId: string) => string;
+}
+
+/**
+ * The package source's member digest for logs (spec 021 table A A17): the suite's HMAC under 32 random bytes generated at
+ * start-up and kept only in memory (no OpenBao or Transit access), first 12 hex. Correlatable within one process only.
+ */
+export function processMemberMac(suite: Pick<CryptoSuite, 'hmac'>, key: Buffer = randomBytes(32)): (memberId: string) => string {
+  return (memberId) => suite.hmac(key, Buffer.from(memberId, 'utf8')).toString('hex').slice(0, 12);
 }
 
 export interface Listening {
@@ -134,6 +150,7 @@ export function createHandler(o: Omit<PackageSourceOptions, 'host' | 'port' | 't
   // twice the verified limit so that only floods (including unauthorised ones) are cut off before the database.
   const preAuth = new InstanceRateLimiter(2 * (o.authorRpm ?? 600), now);
   const sampler = new RefusalLogSampler(20, now);
+  const memberMac = o.memberMac ?? processMemberMac(INTL);
   return async (req: IncomingMessage, clientHost: string | undefined): Promise<{ status: number; body: Buffer | string; type?: string; served?: string }> => {
     const ctx: Record<string, unknown> = { hostId: clientHost };
     try {
@@ -162,7 +179,7 @@ export function createHandler(o: Omit<PackageSourceOptions, 'host' | 'port' | 't
         throw new Refusal(503, 'auth-unavailable');
       }
       if (authorised === undefined || now() - authorised.startedAt.getTime() > o.prepareTimeoutMs) throw new Refusal(403, 'view-not-authorized');
-      const verdict = await verifyStamp(stamp, { credential: { tenantId: authorised.tenantId, instanceId: peek.claims.inst, hostId: peek.claims.host }, method: req.method ?? '', rawTarget: target, body: Buffer.alloc(0), tlsClientHost: clientHost, now: now(), expectView: 'pkg', hostClasses }, { hosts: o.registry, nonces: o.nonces });
+      const verdict = await verifyStamp(stamp, { credential: { tenantId: authorised.tenantId, instanceId: peek.claims.inst, hostId: peek.claims.host }, method: req.method ?? '', rawTarget: target, body: Buffer.alloc(0), tlsClientHost: clientHost, now: now(), expectView: 'pkg', hostClasses }, { hosts: o.registry, nonces: o.nonces, ...(o.stampVersions === undefined ? {} : { versions: o.stampVersions }) });
       if (!verdict.ok) throw new Refusal(verdict.status, verdict.code);
       const allowed = new Set(authorised.view);
       const view = verdict.claims.vw!;
@@ -245,10 +262,10 @@ export function createHandler(o: Omit<PackageSourceOptions, 'host' | 'port' | 't
       throw new Refusal(503, 'auth-unavailable');
     }
     if (authorised === undefined) throw new Refusal(403, 'author-view-not-authorized');
-    const verdict = await verifyStamp(stamp, { credential: { tenantId: authorised.tenantId, instanceId: inst, hostId: host }, method: req.method ?? '', rawTarget: req.url ?? '', body: Buffer.alloc(0), tlsClientHost: clientHost, now: now(), expectView: 'pkg', hostClasses }, { hosts: o.registry, nonces: o.nonces });
+    const verdict = await verifyStamp(stamp, { credential: { tenantId: authorised.tenantId, instanceId: inst, hostId: host }, method: req.method ?? '', rawTarget: req.url ?? '', body: Buffer.alloc(0), tlsClientHost: clientHost, now: now(), expectView: 'pkg', hostClasses }, { hosts: o.registry, nonces: o.nonces, ...(o.stampVersions === undefined ? {} : { versions: o.stampVersions }) });
     if (!verdict.ok) throw new Refusal(verdict.status, verdict.code);
     if (!limiter.take(inst)) throw new Refusal(429, 'rate-limited');
-    ctx.memberSha = createHash('sha256').update(authorised.memberId).digest('hex').slice(0, 12);
+    ctx.memberSha = memberMac(authorised.memberId);
     const actx = { tenantId: authorised.tenantId, instanceId: inst, hostId: host };
     let list: Awaited<ReturnType<AuthorArchiveStore['packages']>>;
     try {

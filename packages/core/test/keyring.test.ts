@@ -1,6 +1,7 @@
 // Spec 020 AC3 / AC4 / AC14 / AC16 (REQ-OPS-004, NFR-SEC-002): the tenant keyring — creation by observed version,
 // leases, refresh, caches, KEK minimum, maintenance — over in-memory adapters. Synthetic values only.
 import { describe, expect, it } from 'vitest';
+import { SM } from '@guling/crypto';
 import { COLUMNS, DomainError, Lease, QuotaExceeded, rowKeys, TenantKeyring } from '../src/index.ts';
 import { MemoryDekStore, MemoryDekWrapper, StepClock } from './envelope-fakes.ts';
 
@@ -18,6 +19,36 @@ const setup = (o: { canCreate?: boolean; purpose?: 'columns' | 'handles'; checkT
 };
 const title = Buffer.from('合成会话标题');
 const code = async (p: Promise<unknown>) => p.then(() => 'ok', (e: DomainError) => e.publicCode ?? e.name);
+
+describe('REQ-OPS-004 sm 套件：新 DEK 为 alg 2、smkek 包装、HKDF-SM3 派生（规格 021 AC9）', () => {
+  it('creates alg 2 rows with a smkek wrapping; seals alg 2 ciphertext; an alg 1 row still opens; a vault wrapping is refused', async () => {
+    const clock = new StepClock();
+    const store = new MemoryDekStore();
+    store.now = () => clock.now();
+    const wrapper = new MemoryDekWrapper('columns');
+    const intl = new TenantKeyring({ purpose: 'columns', store, wrapper, canCreate: true, checkTenantStatus: true, clock });
+    const old = intl.seal(await intl.prepare(T, 1), COLUMNS.sessionTitle, rowKeys.id(S), S, title);
+    expect(old[1]).toBe(1);
+    store.retireAll(T);
+    wrapper.prefix = 'smkek:';
+    const sm = new TenantKeyring({ purpose: 'columns', store, wrapper, canCreate: true, checkTenantStatus: true, clock, suite: SM });
+    const lease = await sm.prepare(T, 1);
+    expect(lease.alg).toBe(2);
+    expect(store.rowsOf(T).find((r) => r.version === lease.version)).toMatchObject({ alg: 2 });
+    expect(store.rowsOf(T).find((r) => r.version === lease.version)!.wrapped).toMatch(/^smkek:v1:/);
+    const ct = sm.seal(lease, COLUMNS.sessionTitle, rowKeys.id(S), S, title);
+    expect(ct[1]).toBe(2);
+    expect(ct.length).toBe(title.length + 50);
+    expect((await sm.open(T, COLUMNS.sessionTitle, rowKeys.id(S), S, ct)).toString()).toBe(title.toString());
+    expect((await sm.open(T, COLUMNS.sessionTitle, rowKeys.id(S), S, old)).toString()).toBe(title.toString());
+    // A suite / wrapping mismatch never inserts a row: a vault wrapping under sm is malformed.
+    store.retireAll(T);
+    wrapper.prefix = 'vault:';
+    const before = store.rowsOf(T).length;
+    expect(await code(new TenantKeyring({ purpose: 'columns', store, wrapper, canCreate: true, checkTenantStatus: true, clock, suite: SM }).prepare(T, 1))).toBe('crypto-integrity');
+    expect(store.rowsOf(T)).toHaveLength(before);
+  });
+});
 
 describe('REQ-OPS-004 DEK 创建、租约与额度', () => {
   it('creates version 1 (observed max + 1) before the first encryption; the row exists before it is used', async () => {

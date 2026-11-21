@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createHmac } from 'node:crypto';
+import { hmacSm3 } from '@guling/crypto';
 import { InstructionService, PRESET_PLATFORM_TEXT, WorkspaceService, can, cryptoUnavailable, sensitiveFindings, stripLeadingHashes, type AuditEvent, type Principal, type TenantHmac } from '../src/index.ts';
 import { MemoryFs, MemoryInstructions } from './runtime-fakes.ts';
 
@@ -85,6 +86,14 @@ describe('REQ-OPS-004 指令审计载荷为租户 HMAC（规格 020 AC13）', ()
     await svc.put(admin, 'tenant', T, '术语以院内术语表为准');
     expect(audits[0]!.after).toEqual({ hmacSha256: createHmac('sha256', 'synthetic-test-key').update('术语以院内术语表为准').digest('base64'), kekVersion: 3, bytes: Buffer.byteLength('术语以院内术语表为准') });
     expect(JSON.stringify(audits)).not.toMatch(/sha256"/);
+  });
+
+  it('REQ-OPS-004 sm: instructions.updated carries hmacSm3 and keyVersion (the instruction HMAC key, spec 021 AC9)', async () => {
+    const audits: AuditEvent[] = [];
+    const sm = { hmac: async (_t: string, data: Uint8Array) => ({ mac: hmacSm3('synthetic-sm-key', data), kekVersion: 2, alg: 'sm3' as const }) };
+    const svc = new InstructionService(new MemoryInstructions(), { audit: { record: (e) => void audits.push(e) }, hmac: sm });
+    await svc.put(admin, 'tenant', T, '术语以院内术语表为准');
+    expect(audits[0]!.after).toEqual({ hmacSm3: hmacSm3('synthetic-sm-key', '术语以院内术语表为准').toString('base64'), keyVersion: 2, bytes: Buffer.byteLength('术语以院内术语表为准') });
   });
 
   it('a Transit failure is 503 crypto-unavailable; content and audit unchanged', async () => {

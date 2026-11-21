@@ -4,16 +4,16 @@
 
 ## Columns
 
-| Name             | Type                     | Default | Nullable | Children | Parents                                                               | Comment                                             |
-| ---------------- | ------------------------ | ------- | -------- | -------- | --------------------------------------------------------------------- | --------------------------------------------------- |
-| token_hash       | text                     |         | false    |          |                                                                       | L3 加密:否 Web 会话令牌的 SHA-256（令牌本身不存储）                  |
-| tenant_id        | uuid                     |         | false    |          | [public.members](public.members.md) [public.spaces](public.spaces.md) | L1 加密:否 所属租户                                        |
-| member_id        | uuid                     |         | false    |          | [public.members](public.members.md)                                   | L1 加密:否 成员                                          |
-| current_space_id | uuid                     |         | true     |          | [public.spaces](public.spaces.md)                                     | L1 加密:否 当前空间                                        |
-| created_at       | timestamp with time zone | now()   | false    |          |                                                                       | L1 加密:否 签发时间                                        |
-| last_seen_at     | timestamp with time zone | now()   | false    |          |                                                                       | L1 加密:否 最近使用时间（空闲过期）                                |
-| expires_at       | timestamp with time zone |         | false    |          |                                                                       | L1 加密:否 绝对过期时间                                      |
-| revoked_at       | timestamp with time zone |         | true     |          |                                                                       | L1 加密:否 吊销时间                                        |
+| Name             | Type                     | Default | Nullable | Children | Parents                                                               | Comment                                                                                |
+| ---------------- | ------------------------ | ------- | -------- | -------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| token_hash       | text                     |         | false    |          |                                                                       | L3 加密:否 Web 会话令牌的哈希（gws_：SHA-256；gws2_：SM3，按前缀选择；令牌本身不存储）                              |
+| tenant_id        | uuid                     |         | false    |          | [public.members](public.members.md) [public.spaces](public.spaces.md) | L1 加密:否 所属租户                                                                           |
+| member_id        | uuid                     |         | false    |          | [public.members](public.members.md)                                   | L1 加密:否 成员                                                                             |
+| current_space_id | uuid                     |         | true     |          | [public.spaces](public.spaces.md)                                     | L1 加密:否 当前空间                                                                           |
+| created_at       | timestamp with time zone | now()   | false    |          |                                                                       | L1 加密:否 签发时间                                                                           |
+| last_seen_at     | timestamp with time zone | now()   | false    |          |                                                                       | L1 加密:否 最近使用时间（空闲过期）                                                                   |
+| expires_at       | timestamp with time zone |         | false    |          |                                                                       | L1 加密:否 绝对过期时间                                                                         |
+| revoked_at       | timestamp with time zone |         | true     |          |                                                                       | L1 加密:否 吊销时间                                                                           |
 
 ## Constraints
 

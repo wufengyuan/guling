@@ -2,6 +2,7 @@
 // sessions and the session-time resolver. Drafts belong to their author: every author read filters by author_id in the
 // repository (never fetch-then-compare) and anyone else gets the same 404 as a missing draft (section 10).
 import { randomUUID } from 'node:crypto';
+import { INTL, type CryptoSuite } from '@guling/crypto';
 import type { KernelCapabilities } from '@guling/kernel-port';
 import { directTransactor, type AuditSink, type Transactor } from '../audit.ts';
 import { authorize, can, holdsPresetAuthor, type Principal } from '../authz.ts';
@@ -196,6 +197,7 @@ export class PresetService implements PresetSessionResolver {
   private cleaner: WorkspaceCleaner | undefined;
   private sweeper: ReturnType<typeof setInterval> | undefined;
   private lastCleanup = 0;
+  private readonly suite: CryptoSuite;
 
   constructor(deps: {
     store: PresetStore;
@@ -209,7 +211,10 @@ export class PresetService implements PresetSessionResolver {
     log?: (event: Record<string, unknown>) => void;
     /** The space's kernel capabilities (availability in the new-session dialog); undefined = unknown kernel. */
     capabilitiesFor: (tenantId: string, spaceId: string) => Promise<KernelCapabilities | undefined>;
+    /** The deployment suite (spec 021 table A A9: preset content digests); default intl. */
+    suite?: CryptoSuite;
   }) {
+    this.suite = deps.suite ?? INTL;
     this.store = deps.store;
     this.configs = deps.configs;
     this.models = deps.models;
@@ -261,7 +266,7 @@ export class PresetService implements PresetSessionResolver {
     const space = await this.spaceOf(p.tenantId, input.spaceId);
     assertPresetValid(input.content, space, await this.catalogOf(p.tenantId));
     const content = normalizePresetContent(input.content);
-    const contentHash = presetContentHash(content);
+    const contentHash = presetContentHash(content, this.suite.hash);
     return this.tx.inTenant(p.tenantId, async () => {
       if (input.presetId !== undefined) {
         const preset = await this.store.getPreset(p.tenantId, input.spaceId, input.presetId);
@@ -279,7 +284,7 @@ export class PresetService implements PresetSessionResolver {
     const current = await this.ownDraft(p, draftId);
     assertPresetValid(raw, await this.spaceOf(p.tenantId, current.spaceId), await this.catalogOf(p.tenantId));
     const content = normalizePresetContent(raw);
-    const contentHash = presetContentHash(content);
+    const contentHash = presetContentHash(content, this.suite.hash);
     return this.tx.inTenant(p.tenantId, async () => {
       const d = await this.ownDraft(p, draftId, true);
       if (d.status !== 'editing') throw new DomainError('conflict', d.status === 'submitted' ? '草稿已提交审核，撤回后才能修改' : '已发布的草稿不能修改', { publicCode: 'preset-draft-locked' });
@@ -412,7 +417,7 @@ export class PresetService implements PresetSessionResolver {
       if (d.status !== 'submitted') throw new DomainError('conflict', '该草稿不在待审核状态', { publicCode: 'preset-draft-locked' });
       if (d.submittedHash !== contentHash) throw new DomainError('conflict', '草稿内容与提交时不一致，请刷新后重新审核', { publicCode: 'preset-hash-mismatch' });
       // The row's content must still hash to what was submitted (security review L1; the database also freezes it).
-      if (presetContentHash(d.content) !== d.submittedHash) {
+      if (presetContentHash(d.content, this.suite.hash) !== d.submittedHash) {
         this.log({ level: 'alert', event: 'preset.hash-drift', tenantId: p.tenantId, draftId });
         throw new DomainError('conflict', '草稿内容与提交时不一致，请刷新后重新审核', { publicCode: 'preset-hash-mismatch' });
       }

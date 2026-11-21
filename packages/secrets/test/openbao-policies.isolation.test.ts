@@ -253,3 +253,115 @@ describe('REQ-OPS-004 租户 KEK 策略（规格 020 AC5）', () => {
     expect(dec(tokens['guling-data-plane']!, 'guling-model-token', 'vault:v1:AAAA')).toBe('denied');
   });
 });
+
+const kvPut = (b: Bao, path: string, cas = true) => outcome(b, ['kv', 'put', '-mount=platform', ...(cas ? ['-cas=0'] : []), path, 'key=AAAAAAAAAAAAAAAAAAAAAA=='], '');
+const kvGet = (b: Bao, path: string) => outcome(b, ['kv', 'get', '-mount=platform', '-format=json', path]);
+
+// Spec 021 AC9 (REQ-OPS-004): the software SM provider's KV paths — exact capabilities per principal, create-only
+// version paths, destroyed versions read as no data. KV v2 writes go through `bao kv put` (create needs the path absent).
+describe('REQ-OPS-004 kek-sm 与 hmac-sm 路径：各主体按策略表的精确能力', () => {
+  const smTenant = randomUUID();
+  afterAll(() => {
+    for (const p of [`server/kek-sm/columns/${smTenant}/v1`, `server/kek-sm/columns/${smTenant}/v9`, `server/hmac-sm/instructions/${smTenant}/v1`, `data-plane/kek-sm/handles/${smTenant}/v1`, `data-plane/kek-sm/handles/${smTenant}/v2`]) root.run(['kv', 'metadata', 'delete', '-mount=platform', p]);
+  });
+
+  it('server: columns KEK and instruction HMAC key create + read; no handles capability; existing version paths not overwritten', () => {
+    const s = tokens['guling-server']!;
+    expect(kvPut(s, `server/kek-sm/columns/${smTenant}/v1`)).toBe('allowed');
+    expect(kvGet(s, `server/kek-sm/columns/${smTenant}/v1`)).toBe('allowed');
+    expect(kvPut(s, `server/hmac-sm/instructions/${smTenant}/v1`)).toBe('allowed');
+    expect(kvGet(s, `server/hmac-sm/instructions/${smTenant}/v1`)).toBe('allowed');
+    expect(kvPut(s, `server/kek-sm/columns/${smTenant}/v1`, false)).toBe('denied');
+    expect(kvPut(s, `server/kek-sm/columns/${smTenant}/v1`)).not.toBe('allowed');
+    expect(kvPut(s, `data-plane/kek-sm/handles/${smTenant}/v1`)).toBe('denied');
+    expect(kvGet(s, `data-plane/kek-sm/handles/${smTenant}/v1`)).toBe('denied');
+    expect(read(s, `platform/metadata/server/kek-sm/columns/${smTenant}/v1`)).toBe('denied');
+  });
+
+  it('data plane: columns KEK read only (no write), no instruction HMAC key, handles create + read', () => {
+    const d = tokens['guling-data-plane']!;
+    expect(kvGet(d, `server/kek-sm/columns/${smTenant}/v1`)).toBe('allowed');
+    expect(kvPut(d, `server/kek-sm/columns/${smTenant}/v9`)).toBe('denied');
+    expect(kvGet(d, `server/hmac-sm/instructions/${smTenant}/v1`)).toBe('denied');
+    expect(kvPut(d, `data-plane/kek-sm/handles/${smTenant}/v1`)).toBe('allowed');
+    expect(kvGet(d, `data-plane/kek-sm/handles/${smTenant}/v1`)).toBe('allowed');
+    expect(kvPut(d, `data-plane/kek-sm/handles/${smTenant}/v1`, false)).toBe('denied');
+  });
+
+  it('gateway and archiver: no kek-sm / hmac-sm capability; the gateway reads its own subtree', () => {
+    for (const p of ['guling-model-gateway', 'guling-archiver']) {
+      expect(kvGet(tokens[p]!, `server/kek-sm/columns/${smTenant}/v1`)).toBe('denied');
+      expect(kvGet(tokens[p]!, `data-plane/kek-sm/handles/${smTenant}/v1`)).toBe('denied');
+    }
+    expect(['allowed', 'other:2']).toContain(kvGet(tokens['guling-model-gateway']!, 'model-gateway/model-token-sm2-public'));
+    expect(kvPut(tokens['guling-model-gateway']!, 'model-gateway/model-token-sm2-public')).toBe('denied');
+  });
+
+  it('a retired (destroyed) version reads as no data; nobody but ops destroys; create stays refused on it', () => {
+    const d = tokens['guling-data-plane']!;
+    expect(kvPut(d, `data-plane/kek-sm/handles/${smTenant}/v2`)).toBe('allowed');
+    expect(outcome(d, ['kv', 'destroy', '-mount=platform', '-versions=1', `data-plane/kek-sm/handles/${smTenant}/v2`])).toBe('denied');
+    expect(outcome(tokens['guling-ops']!, ['kv', 'destroy', '-mount=platform', '-versions=1', `data-plane/kek-sm/handles/${smTenant}/v2`])).toBe('allowed');
+    const r = d.run(['kv', 'get', '-mount=platform', '-format=json', `data-plane/kek-sm/handles/${smTenant}/v2`]);
+    expect(r.code).toBe(0);
+    expect((JSON.parse(r.stdout) as { data: { data: unknown; metadata: { destroyed: boolean } } }).data).toMatchObject({ data: null, metadata: { destroyed: true } });
+    expect(kvPut(d, `data-plane/kek-sm/handles/${smTenant}/v2`, false)).toBe('denied');
+  });
+});
+
+// Spec 021 AC12: the sm policy set (applied by crypto:switch-sm), written under temporary names for this test.
+describe('REQ-OPS-004 sm 策略集下 Transit Ed25519 签名与 datakey 被拒', () => {
+  const sm: Record<string, Bao> = {};
+  beforeAll(() => {
+    for (const p of ['guling-server', 'guling-archiver', 'guling-data-plane']) {
+      root.run(['policy', 'write', `${p}-smtest`, '-'], readFileSync(resolve(import.meta.dirname, `../../../deploy/compose/openbao/policies/sm/${p}.hcl`), 'utf8'));
+      sm[p] = tokenFor(`${p}-smtest`);
+    }
+  });
+  afterAll(() => {
+    for (const p of ['guling-server', 'guling-archiver', 'guling-data-plane']) root.run(['policy', 'delete', `${p}-smtest`]);
+  });
+
+  it('server: model-token signing, tenant datakey and hmac refused; decrypt and public keys kept', () => {
+    const s = sm['guling-server']!;
+    expect(write(s, 'transit/sign/guling-model-token', { input: 'aGk=' })).toBe('denied');
+    expect(dk(s, `guling-tenant-${kekTenant}`)).toBe('denied');
+    expect(hmac(s, `guling-tenant-${kekTenant}`)).toBe('denied');
+    expect(read(s, 'transit/keys/guling-model-token')).toBe('allowed');
+    const c = root.write<{ data: { ciphertext: string } }>(`transit/datakey/wrapped/guling-tenant-${kekTenant}`, { bits: 256 }).data.ciphertext;
+    expect(dec(s, `guling-tenant-${kekTenant}`, c)).toBe('allowed');
+  });
+
+  it('server and ops (sm set, spec 021 T020): the data-source credential paths stay exactly as in intl', () => {
+    for (const p of ['guling-ops']) {
+      root.run(['policy', 'write', `${p}-smtest`, '-'], readFileSync(resolve(import.meta.dirname, `../../../deploy/compose/openbao/policies/sm/${p}.hcl`), 'utf8'));
+      sm[p] = tokenFor(`${p}-smtest`);
+    }
+    const t = randomUUID();
+    try {
+      // server: metadata only (exists or not), never the credential itself.
+      expect(read(sm['guling-server']!, `kv/metadata/guling/data-sources/${t}/ref`)).not.toBe('denied');
+      expect(read(sm['guling-server']!, `kv/data/guling/data-sources/${t}/ref`)).toBe('denied');
+      // ops: write and list, as in intl.
+      expect(write(sm['guling-ops']!, `kv/data/guling/data-sources/${t}/policy-test`, { data: { password: 'synthetic' } })).toBe('allowed');
+      expect(outcome(sm['guling-ops']!, ['list', '-format=json', `kv/metadata/guling/data-sources/${t}`])).toBe('allowed');
+    } finally {
+      root.run(['kv', 'metadata', 'delete', '-mount=kv', `guling/data-sources/${t}/policy-test`]);
+      root.run(['policy', 'delete', 'guling-ops-smtest']);
+    }
+  });
+
+  it('stage 9 principals (spec 021 T020): the data runner policy holds no Transit, kek-sm, hmac-sm or platform path', () => {
+    const text = root.run(['policy', 'read', 'guling-data-runner-t1']).stdout;
+    expect(text).toContain('kv/data/guling/data-sources/');
+    expect(text).not.toMatch(/transit\/|kek-sm|hmac-sm|platform\/|model-gateway/);
+  });
+
+  it('archiver: checkpoint signing refused, public keys kept; data plane: handles datakey refused, decrypt kept', () => {
+    expect(write(sm['guling-archiver']!, 'transit/sign/guling-audit-checkpoint', { input: 'aGk=' })).toBe('denied');
+    expect(read(sm['guling-archiver']!, 'transit/keys/guling-audit-checkpoint')).toBe('allowed');
+    expect(dk(sm['guling-data-plane']!, `guling-handles-${kekTenant}`)).toBe('denied');
+    const c = root.write<{ data: { ciphertext: string } }>(`transit/datakey/wrapped/guling-handles-${kekTenant}`, { bits: 256 }).data.ciphertext;
+    expect(dec(sm['guling-data-plane']!, `guling-handles-${kekTenant}`, c)).toBe('allowed');
+  });
+});

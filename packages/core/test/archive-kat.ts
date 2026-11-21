@@ -1,6 +1,6 @@
 // Known-answer vectors for the checkpoint digest (spec 018 AC3), synthetic data only. The standalone verifier's tests
 // read the same vectors from tools/forensics/test/kat.json; archive-checkpoint.test.ts asserts both agree.
-import { checkpointBody, checkpointHash, eventsRoot, leafHash, segmentHash, sessionEventHash, type CheckpointBody, type SessionEventRow } from '../src/index.ts';
+import { auditHash, checkpointBody, checkpointHash, eventsRoot, leafHash, segmentHash, sessionEventHash, type CheckpointBody, type SessionEventRow } from '../src/index.ts';
 
 export const KAT_INPUT = {
   tenantId: '00000000-0000-4000-8000-00000000c0de',
@@ -46,6 +46,22 @@ export const KAT_V2_INPUT = {
   } satisfies CheckpointBody,
 };
 
+/** Spec 021 AC7: the same inputs under sm3 (`-sm3` version strings), one audit row of each algorithm, and a v 3 body. */
+export const KAT_SM3_INPUT = {
+  auditRow: { seq: 58, atMicros: '1794787204000000', type: 'audit.alg-switched', actor: 'system', target: 'tenant', payload: '{"after":{"from":"sha256","to":"sm3"},"before":null}', prevHash: 'b2'.repeat(32) },
+  body: {
+    ...KAT_V2_INPUT.body,
+    v: 3,
+    seq: 10,
+    hashAlg: 'sm3',
+    cutoff: '2026-12-03T00:00:00.000Z',
+    createdAt: '2026-12-03T00:10:02.481Z',
+    audit: { alg: 'sm3', seq: 60, head: 'b3'.repeat(32) },
+    sessionEvents: { alg: 'sm3', leaves: 2, rows: 31, root: 'c4'.repeat(32), anomalies: [] },
+    sig: { alg: 'SM2', kid: 'fedcba9876543210' },
+  } satisfies CheckpointBody,
+};
+
 export function computeKat() {
   const { tenantId, sessionId, rows, extraLeaves } = KAT_INPUT;
   const rowHashes = rows.map((r) => sessionEventHash(tenantId, sessionId, r));
@@ -65,6 +81,25 @@ export function computeKat() {
         rowHashes: KAT_V2_INPUT.rows.map((r) => sessionEventHash(tenantId, sessionId, r)),
         checkpointBody: body,
         checkpointHash: checkpointHash(body),
+      };
+    })(),
+    sm3: (() => {
+      const hashes = rows.map((r) => sessionEventHash(tenantId, sessionId, r, 'sm3'));
+      const seg = segmentHash(hashes, 'sm3');
+      const lf = leafHash(tenantId, sessionId, 0, 2, seg, 'sm3');
+      const body = checkpointBody(KAT_SM3_INPUT.body);
+      return {
+        input: KAT_SM3_INPUT,
+        rowHashes: hashes,
+        v2RowHashes: KAT_V2_INPUT.rows.map((r) => sessionEventHash(tenantId, sessionId, r, 'sm3')),
+        segmentHash: seg,
+        leaf: lf,
+        root: eventsRoot([lf, ...extraLeaves], 'sm3'),
+        emptyRoot: eventsRoot([], 'sm3'),
+        auditHashSha256: auditHash(tenantId, { ...KAT_SM3_INPUT.auditRow, alg: 'sha256' }),
+        auditHashSm3: auditHash(tenantId, { ...KAT_SM3_INPUT.auditRow, alg: 'sm3' }),
+        checkpointBody: body,
+        checkpointHash: checkpointHash(body, 'sm3'),
       };
     })(),
   };

@@ -3,11 +3,11 @@ import { auditHash, auditOrAlert, auditPayload, canonicalJson, verifyAuditChain,
 
 const T = '00000000-0000-4000-8000-000000000001';
 
-function chain(n: number): AuditRow[] {
+function chain(n: number, algOf: (i: number) => string = () => 'sha256', typeOf: (i: number) => string = () => 'test.event'): AuditRow[] {
   const rows: AuditRow[] = [];
   let prev = '0'.repeat(64);
   for (let i = 1; i <= n; i++) {
-    const base = { seq: i, atMicros: String(1794557538661759 + i), type: 'test.event', actor: 'system', target: `t-${i}`, payload: auditPayload({ after: { n: i } }), alg: 'sha256', prevHash: prev };
+    const base = { seq: i, atMicros: String(1794557538661759 + i), type: typeOf(i), actor: 'system', target: `t-${i}`, payload: auditPayload({ after: { n: i } }), alg: algOf(i), prevHash: prev };
     const row = { ...base, hash: auditHash(T, base) };
     rows.push(row);
     prev = row.hash;
@@ -54,6 +54,35 @@ describe('REQ-AUD-001 / NFR-SEC-005 审计链', () => {
     // The algorithm is part of the hash input: relabelling it is a hash mismatch, not a silent change.
     const relabelled = chain(2);
     expect(auditHash(T, { ...relabelled[1]!, alg: 'sm3' })).not.toBe(relabelled[1]!.hash);
+  });
+
+  it('REQ-AUD-003 按行 alg 校验、alg-switch-missing 与 alg-downgrade', () => {
+    const SM_ALGS = new Set(['sha256', 'sm3']);
+    // SM3 known answer of the same input format (the database computes it with guling_sm3).
+    const sm3row = { seq: 1, atMicros: '1794557538661759', type: 'test.event', actor: 'system', target: 't-1', payload: '{"after":{"n":1},"before":null}', alg: 'sm3', prevHash: '0'.repeat(64) };
+    expect(auditHash(T, sm3row)).toMatch(/^[0-9a-f]{64}$/);
+    expect(auditHash(T, sm3row)).not.toBe('ab94cb06feec15641aae92763dcd7804c1ddca7d63929e65c2c82fa013618ecf');
+    // a fresh sm tenant: sm3 from the first row
+    const fresh = chain(3, () => 'sm3');
+    expect(verifyAuditChain(T, fresh, SM_ALGS)).toEqual({ ok: true, count: 3, head: fresh[2]!.hash });
+    // intl does not accept sm3 rows at all
+    expect(verifyAuditChain(T, fresh)).toEqual({ ok: false, seq: 1, reason: 'unknown-alg' });
+    // switched: sha256 rows, then audit.alg-switched (the first sm3 row), then sm3
+    const switched = chain(5, (i) => (i <= 2 ? 'sha256' : 'sm3'), (i) => (i === 3 ? 'audit.alg-switched' : 'test.event'));
+    expect(verifyAuditChain(T, switched, SM_ALGS)).toMatchObject({ ok: true, count: 5 });
+    // the first sm3 row after sha256 rows is not alg-switched
+    const missing = chain(4, (i) => (i <= 2 ? 'sha256' : 'sm3'));
+    expect(verifyAuditChain(T, missing, SM_ALGS)).toEqual({ ok: false, seq: 3, reason: 'alg-switch-missing' });
+    // a sha256 row after an sm3 row
+    const downgrade = chain(5, (i) => (i === 4 ? 'sha256' : i <= 2 ? 'sha256' : 'sm3'), (i) => (i === 3 ? 'audit.alg-switched' : 'test.event'));
+    expect(verifyAuditChain(T, downgrade, SM_ALGS)).toEqual({ ok: false, seq: 4, reason: 'alg-downgrade' });
+    // tampering a row's alg: the hash is recomputed with the named algorithm only, and fails
+    const tampered = chain(2, () => 'sm3');
+    tampered[1] = { ...tampered[1]!, alg: 'sha256' };
+    expect(verifyAuditChain(T, tampered, SM_ALGS)).toEqual({ ok: false, seq: 2, reason: 'alg-downgrade' });
+    const relabel = chain(2, () => 'sm3');
+    relabel[0] = { ...relabel[0]!, alg: 'sha256' };
+    expect(verifyAuditChain(T, relabel, SM_ALGS)).toEqual({ ok: false, seq: 1, reason: 'hash-mismatch' });
   });
 
   it('auditOrAlert logs instead of throwing, including synchronous throws', async () => {

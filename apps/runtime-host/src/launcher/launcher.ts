@@ -48,6 +48,8 @@ export interface ExecPolicy {
 }
 
 export interface LauncherConfig {
+  /** Spec 021 table A A10: the suite's HMAC hash for the intake report's redacted-path HMACs (default sha256, intl). */
+  intakeHmacAlg?: 'sha256' | 'sm3';
   /** `/var/lib/guling/p` */
   root: string;
   /** Launcher-private bundle directory (`/run/rh/runsc/bundles`, 0700). */
@@ -642,7 +644,7 @@ export class Launcher {
     const spec = auxiliaryOciSpec({
       id: this.auxId(job, 'intake-scan'), kind: 'intake-scan', rootfs: this.cfg.rootfs,
       readOnly: [{ source: join(dir, 'in'), destination: '/in' }],
-      env: { GULING_INTAKE_DIR: '/in', GULING_CORE_DIR: INTAKE_CORE_DIR, MARKET_ARCHIVE_MAX_BYTES: String(this.cfg.archiveMaxBytes ?? 67_108_864) },
+      env: { GULING_INTAKE_DIR: '/in', GULING_INTAKE_HMAC_ALG: this.cfg.intakeHmacAlg ?? 'sha256', GULING_CORE_DIR: INTAKE_CORE_DIR, MARKET_ARCHIVE_MAX_BYTES: String(this.cfg.archiveMaxBytes ?? 67_108_864) },
       args: [SANDBOX_NODE, INTAKE_PATH], cwd: '/',
     });
     const r = await this.runAuxSandbox(job, 'intake-scan', spec, 120_000, 8 * 1024 * 1024);

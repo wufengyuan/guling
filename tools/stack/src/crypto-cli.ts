@@ -5,7 +5,9 @@
 // in the ceremony (docs/07-operations). Never prints a secret: only counts, versions and states.
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { dekWrapAad, kekUnwrap, kekWrap, parseWrapped } from '@guling/crypto';
 import { Bao, BaoError, issueSecretId, opsToken, ownerSql, pathsOf, rootToken, staticRoleRequest, type Paths, type Runner } from './openbao.ts';
+import { baoKv, seriesPath, type OpsKv } from './sm-secrets.ts';
 import { composeRunner } from './runner.ts';
 import { COMPOSE_DIR, composeArgs, ROOT } from './compose.ts';
 
@@ -215,7 +217,7 @@ export function rewrap(d: CryptoDeps, ops: Pick<Bao, 'json' | 'write'>, code: st
     for (const purpose of purposes) {
       const latest = ops.json<{ data: { latest_version: number } }>(['read', `transit/keys/${kek(purpose, t.id)}`]).data.latest_version;
       const rows = d
-        .sql(`select version, wrapped from tenant_data_keys where tenant_id = ${sqlLiteral(t.id)} and purpose = ${sqlLiteral(purpose)} and kek_version < ${sqlInt(latest)} order by version;\n`)
+        .sql(`select version, wrapped from tenant_data_keys where tenant_id = ${sqlLiteral(t.id)} and purpose = ${sqlLiteral(purpose)} and alg = 1 and kek_version < ${sqlInt(latest)} order by version;\n`)
         .split('\n')
         .filter(Boolean);
       for (const l of rows) {
@@ -232,6 +234,70 @@ export function rewrap(d: CryptoDeps, ops: Pick<Bao, 'json' | 'write'>, code: st
     }
   }
   return { rewrapped, skipped };
+}
+
+/**
+ * `crypto:rewrap` software path (spec 021): every alg 2 `smkek:` row below the series' current KEK version is unwrapped
+ * with its own version's KEK and wrapped with the current one (the operator reads both KV entries), then compare-and-
+ * swapped through ops_dek_rewrap. The DEK is zeroed after each row; nothing is printed but counts.
+ */
+export function rewrapSoft(d: CryptoDeps, kv: OpsKv, code: string | 'all', purposes: ('columns' | 'handles')[]): { rewrapped: number; skipped: number } {
+  let rewrapped = 0;
+  let skipped = 0;
+  const kekOf = (base: string, v: number): Buffer => {
+    const b64 = kv.get(`${base}/v${v}`)?.key;
+    if (b64 === undefined) throw new BaoError(`KEK v${v} 已销毁或不存在`);
+    return Buffer.from(b64, 'base64');
+  };
+  for (const t of tenantsOf(d, code)) {
+    for (const purpose of purposes) {
+      const base = seriesPath(purpose, t.id);
+      const st = kv.get(`${base}/state`);
+      if (st === null) continue;
+      const latest = Number(st.current);
+      const rows = d
+        .sql(`select version, wrapped from tenant_data_keys where tenant_id = ${sqlLiteral(t.id)} and purpose = ${sqlLiteral(purpose)} and alg = 2 and wrapped like 'smkek:%' and kek_version < ${sqlInt(latest)} order by version;\n`)
+        .split('\n')
+        .filter(Boolean);
+      if (rows.length === 0) continue;
+      const current = kekOf(base, latest);
+      for (const l of rows) {
+        const [version, wrapped] = [l.slice(0, l.indexOf('|')), l.slice(l.indexOf('|') + 1)];
+        const { version: from, blob } = parseWrapped('smkek:', wrapped);
+        const old = kekOf(base, from);
+        const aad = dekWrapAad(t.id, purpose);
+        const dek = kekUnwrap(old, aad, blob);
+        let fresh: string;
+        try {
+          fresh = kekWrap(current, 'smkek:', latest, aad, dek);
+        } finally {
+          dek.fill(0);
+          old.fill(0);
+        }
+        const ok = d.sql(`select ops_dek_rewrap(${sqlLiteral(t.id)}, ${sqlLiteral(purpose)}, ${sqlInt(Number(version))}, ${sqlLiteral(wrapped)}, ${sqlLiteral(fresh)}, ${sqlInt(latest)});\n`).trim() === 't';
+        if (ok) rewrapped++;
+        else skipped++;
+      }
+      current.fill(0);
+    }
+  }
+  return { rewrapped, skipped };
+}
+
+/**
+ * `pnpm crypto:legacy-report` (spec 021 AC11; owner connection): what still uses a non-SM algorithm — scrypt passwords
+ * (until the member's next login), sha256 IdP subject bindings (until the next SSO login), alg 1 DEK versions not yet
+ * retired, and tenants pinned to handle scheme 1 (a permanent, registered exception). Counts only.
+ */
+export function legacyReport(d: Pick<CryptoDeps, 'sql'>): { scryptPasswords: number; sha256Subjects: number; alg1Deks: number; scheme1Tenants: number } {
+  const [a, b, c, e] = d
+    .sql(
+      "select (select count(*) from members where password_hash like 'scrypt$%'), (select count(*) from members where idp_subject_hmac is not null and idp_subject_alg = 'sha256'), (select count(*) from tenant_data_keys where alg = 1 and retired_at is null), (select count(*) from tenants where handle_scheme = 1);\n",
+    )
+    .trim()
+    .split('|')
+    .map(Number);
+  return { scryptPasswords: a!, sha256Subjects: b!, alg1Deks: c!, scheme1Tenants: e! };
 }
 
 /** `crypto:verify-keys`: per series, how many rows the services have verified at their current KEK version. */
@@ -342,8 +408,11 @@ async function main(): Promise<number> {
     }
     case 'rewrap': {
       const code = has('--all') ? 'all' : (flag('--tenant') ?? '');
-      const res = rewrap(deps(), new Bao(r, opsToken(r, p)), code, purposes());
-      console.log(`已重新包装 ${res.rewrapped} 个 DEK；并发改动跳过 ${res.skipped} 个（重新运行即可）`);
+      const ops = new Bao(r, opsToken(r, p));
+      const res = rewrap(deps(), ops, code, purposes());
+      // Spec 021: the software-KEK rows (alg 2, smkek:) are re-wrapped by the operator with the KV entries.
+      const soft = rewrapSoft(deps(), baoKv(ops), code, purposes());
+      console.log(`已重新包装 ${res.rewrapped + soft.rewrapped} 个 DEK（Transit ${res.rewrapped}，软件 KEK ${soft.rewrapped}）；并发改动跳过 ${res.skipped + soft.skipped} 个（重新运行即可）`);
       return 0;
     }
     case 'verify-keys': {
@@ -356,6 +425,11 @@ async function main(): Promise<number> {
         if (!has('--wait') || Date.now() > deadline) return 1;
         await new Promise((res) => setTimeout(res, 15_000));
       }
+    }
+    case 'legacy-report': {
+      const rep = legacyReport(deps());
+      console.log(`scrypt 口令 ${rep.scryptPasswords}（下次登录时改写）；sha256 主体绑定 ${rep.sha256Subjects}（下次 SSO 登录时改写）；未退役的 alg 1 DEK 版本 ${rep.alg1Deks}；句柄方案 1 的租户 ${rep.scheme1Tenants}（永久例外）`);
+      return 0;
     }
     case 'rotate-dek': {
       for (const purpose of purposes()) {

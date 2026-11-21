@@ -28,6 +28,10 @@ export const SANDBOX = dataPlugins.sandboxKeyOf(INSTALL, SHA, SERVER);
 
 class MemoryHandles implements HandleStore {
   rows = new Map<string, HandleRow>();
+  /** intl: every tenant is pinned to scheme 1 (spec 021 AC10). */
+  async scheme() {
+    return 1 as const;
+  }
   async save(tenantId: string, rows: HandleRow[]) {
     const existing: HandleRow[] = [];
     const inserted: string[] = [];

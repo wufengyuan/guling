@@ -1,7 +1,7 @@
 // Admin console domain (spec 007): versioned space configuration, model catalogue, audit query.
 // Structure is validated against the OpenAPI schemas at the edge (ADR-0015); here only semantic checks.
 import { auditCategoryRule, type AuditCategoryRule } from './audit/categories.ts';
-import { verifyAuditChain, type AuditRow, type AuditSink, type ChainCheck, directTransactor, type Transactor } from './audit.ts';
+import { INTL_AUDIT_ALGS, verifyAuditChain, type AuditRow, type AuditSink, type ChainCheck, directTransactor, type Transactor } from './audit.ts';
 import { authorize, can, type Principal } from './authz.ts';
 import { DomainError } from './errors.ts';
 import type { Purpose } from './sessions.ts';
@@ -238,7 +238,10 @@ export class ConsoleService {
   private readonly tx: Transactor;
   private readonly auditors: AuditorDirectory | undefined;
 
-  constructor(deps: { configs: SpaceConfigStore; models: ModelCatalogStore; auditQuery: AuditQueryStore; audit: AuditSink; tx?: Transactor; auditors?: AuditorDirectory }) {
+  private readonly auditAlgs: ReadonlySet<string>;
+  /** `auditAlgs`: audit-row algorithms the deployment's suite accepts (spec 021 AC5; default intl). */
+  constructor(deps: { configs: SpaceConfigStore; models: ModelCatalogStore; auditQuery: AuditQueryStore; audit: AuditSink; tx?: Transactor; auditors?: AuditorDirectory; auditAlgs?: ReadonlySet<string> }) {
+    this.auditAlgs = deps.auditAlgs ?? INTL_AUDIT_ALGS;
     this.auditors = deps.auditors;
     this.configs = deps.configs;
     this.models = deps.models;
@@ -368,7 +371,7 @@ export class ConsoleService {
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new DomainError('unavailable', '审计链校验超时，请稍后再试')), VERIFY_TIMEOUT_MS);
     });
-    const scan = (async () => verifyAuditChain(p.tenantId, await this.auditQuery.rows(p.tenantId)))();
+    const scan = (async () => verifyAuditChain(p.tenantId, await this.auditQuery.rows(p.tenantId), this.auditAlgs))();
     const run = Promise.race([scan, timeout]).finally(() => {
       clearTimeout(timer);
       this.verifying.delete(p.tenantId);

@@ -48,9 +48,12 @@ export interface DekWrapper {
   minDecryptionVersion(tenantId: string): Promise<number>;
 }
 
-/** Keyed MAC with the tenant's columns KEK (Transit hmac; spec 020 instruction audit, AC13). */
+/**
+ * Keyed MAC for the instruction audit: intl — Transit hmac with the tenant's columns KEK (HMAC-SHA256, spec 020 AC13);
+ * sm — HMAC-SM3 with the tenant's own instruction HMAC key (spec 021 AC9; `alg: 'sm3'`, audited as `hmacSm3`).
+ */
 export interface TenantHmac {
-  hmac(tenantId: string, data: Uint8Array): Promise<{ mac: Buffer; kekVersion: number }>;
+  hmac(tenantId: string, data: Uint8Array): Promise<{ mac: Buffer; kekVersion: number; alg?: 'sha256' | 'sm3' }>;
 }
 
 /** Creates the per-tenant KEKs (spec 019 step 13 + spec 020: guling-tenant-<id> and guling-handles-<id>). */

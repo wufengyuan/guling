@@ -15,14 +15,15 @@ let columns: Map<string, string[]>;
 let tenantId = '';
 
 /**
- * The design's matrix ("授权矩阵", as revised by T002) for the three roles whose grants are fully enumerated, revised by
+ * The design's matrix ("授权矩阵", as revised by T002; spec 021 (0032): the platform record, guling_sm3, the handle scheme) for the three roles whose grants are fully enumerated, revised by
  * spec 020 (migration 0019): ciphertext columns, the DEK table, the handle backfill functions, the archiver's
  * column-level read. Plaintext columns are matched by name and disappear with migration 0020.
  */
 export const MATRIX: Record<'guling_dataplane' | 'guling_gateway' | 'guling_archiver', Matrix> = {
   guling_dataplane: {
     tables: {
-      tenants: { select: ['id', 'code', 'status', 'egress_allowed'] },
+      tenants: { select: ['id', 'code', 'status', 'egress_allowed', 'handle_scheme'] },
+      platform_crypto_suite: { select: '*' },
       members: { select: ['id', 'tenant_id', 'login', 'display_name', 'tenant_roles', 'platform_admin', 'status', 'sso_enabled'] },
       spaces: { select: ['id', 'tenant_id', 'name', 'status', 'config', 'config_revision'] },
       space_members: { select: '*' },
@@ -36,15 +37,16 @@ export const MATRIX: Record<'guling_dataplane' | 'guling_gateway' | 'guling_arch
       audit_events: { select: '*', insert: '*' },
     },
     // backfill_entity_handles_sealed / backfill_audit exist from 0019 until 0020 (N4); filtered below once dropped.
-    execute: ['auth_kernel_credential', 'auth_tool_context', 'auth_data_mount', 'data_tool_catalog', 'data_report_credential_leak', 'auth_stamp_host', 'plugin_catalog_assignments', 'plugin_runner_mark_anomalous', 'register_handle_key', 'dek_insert', 'dek_reserve', 'dek_mark_verified', 'backfill_entity_handles_sealed', 'backfill_audit'],
+    execute: ['auth_kernel_credential', 'auth_tool_context', 'auth_data_mount', 'data_tool_catalog', 'data_report_credential_leak', 'auth_stamp_host', 'plugin_catalog_assignments', 'plugin_runner_mark_anomalous', 'register_handle_key', 'dek_insert', 'dek_reserve', 'dek_mark_verified', 'guling_sm3', 'handle_scheme_pin', 'backfill_entity_handles_sealed', 'backfill_audit'],
   },
   guling_gateway: {
     tables: {
       model_catalog: { select: '*' },
       model_usage: { select: '*', insert: '*', update: ['requests', 'prompt_tokens', 'completion_tokens', 'updated_at'] },
       audit_events: { select: '*', insert: '*' },
+      platform_crypto_suite: { select: '*' },
     },
-    execute: ['auth_model_instance', 'auth_stamp_host'],
+    execute: ['auth_model_instance', 'auth_stamp_host', 'guling_sm3'],
   },
   // Spec 018 (0017), unchanged by 0018; spec 020 L6: column-level session_events, the DEK rows without `wrapped`.
   guling_archiver: {
@@ -58,8 +60,9 @@ export const MATRIX: Record<'guling_dataplane' | 'guling_gateway' | 'guling_arch
       audit_checkpoint_leaves: { select: '*', insert: '*' },
       audit_break_acks: { select: '*' },
       audit_archive_receipts: { select: '*', insert: '*' },
+      platform_crypto_suite: { select: '*' },
     },
-    execute: ['purge_session', 'sessions_to_purge'],
+    execute: ['purge_session', 'sessions_to_purge', 'guling_sm3'],
   },
 };
 

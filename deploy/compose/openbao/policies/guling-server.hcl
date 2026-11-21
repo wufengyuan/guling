@@ -58,3 +58,8 @@ path "transit/keys/+" {
 path "transit/datakey/plaintext/guling-tenant-*" { capabilities = ["update"] }
 path "transit/decrypt/guling-tenant-*" { capabilities = ["update"] }
 path "transit/hmac/guling-tenant-*" { capabilities = ["update"] }
+# Spec 021 (sm suite, software provider): the columns KEK and the instruction HMAC key, one KV path per version, state in
+# the entry data. Measured (spec 019 T001): the more specific pattern wins and capabilities do not merge, so each pattern
+# names every capability the server needs. Only create + read: an existing version path is never overwritten (T001).
+path "platform/data/server/kek-sm/columns/+/+" { capabilities = ["create", "read"] }
+path "platform/data/server/hmac-sm/instructions/+/+" { capabilities = ["create", "read"] }

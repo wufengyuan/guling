@@ -115,40 +115,4 @@ async function audit(tx: Tx, table: string, column: string, keys: string[], outc
   await tx.query('select backfill_audit($1, $2, $3, $4, $5, $6::jsonb)', [table, column, outcomes.length, keys[0] ?? null, keys.at(-1) ?? null, JSON.stringify(counts)]);
 }
 
-/** One stored handle mapping in the old scheme (spec 020 AC11): the old ciphertext and its sha256 (the expected value). */
-export interface LegacyHandleRow {
-  handle: string;
-  namespace: string;
-  sealed: Buffer;
-  expected: Buffer;
-}
-
-/** The data-plane side of the handle backfill (guling_dataplane; backfill_entity_handles_sealed and backfill_audit). */
-export class PgHandleBackfillSource {
-  private readonly db: Database;
-  constructor(db: Database) {
-    this.db = db;
-  }
-  async tenants(): Promise<string[]> {
-    const { rows } = await this.db.withPlatform((tx) => tx.query<{ id: string }>('select id::text from tenants order by id'));
-    return rows.map((r) => r.id);
-  }
-  async page(tenantId: string, after: string | undefined, limit: number): Promise<LegacyHandleRow[]> {
-    const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<{ handle: string; namespace: string; sealed: Buffer; h: Buffer }>(
-        `select handle, namespace, sealed, sha256(sealed) as h from entity_handles
-          where tenant_id = $1 and sealed is not null and sealed_enc is null and ($2::text is null or handle > $2) order by handle limit $3`,
-        [tenantId, after ?? null, limit],
-      ),
-    );
-    return rows.map((r) => ({ handle: r.handle, namespace: r.namespace, sealed: r.sealed, expected: r.h }));
-  }
-  async apply(tenantId: string, items: { row: LegacyHandleRow; enc: Buffer }[]): Promise<BackfillOutcome[]> {
-    return this.db.withTenant(tenantId, async (tx) => {
-      const out: BackfillOutcome[] = [];
-      for (const { row, enc } of items) out.push((await tx.query<{ r: BackfillOutcome }>('select backfill_entity_handles_sealed($1, $2, $3) as r', [row.handle, row.expected, enc])).rows[0]!.r);
-      await audit(tx, 'entity_handles', 'sealed', items.map((i) => rowKeys.handle(i.row.handle, i.row.namespace)), out);
-      return out;
-    });
-  }
-}
+// The data-plane side of the handle-mapping backfill (PgHandleBackfillSource) was removed by spec 021 T001.

@@ -5,6 +5,7 @@
 // (entry text, comments, reasons) is checked for sensitive data first. The actor of every platform function is the
 // session principal (R122).
 import { createHash, randomUUID } from 'node:crypto';
+import { INTL, type CryptoSuite } from '@guling/crypto';
 import { canonicalJson, directTransactor, type AuditSink, type Transactor } from '../audit.ts';
 import { can, holdsTenantAdminRole, type Action, type Principal } from '../authz.ts';
 import { compileFormats, scanRequest, type IdentifierFormat } from '../egress-guard.ts';
@@ -120,6 +121,7 @@ export class MarketService {
   private uploadsTotal = 0;
   private readonly clock: { now(): Date };
   private readonly pickHost: (() => string | undefined) | undefined;
+  private readonly suite: CryptoSuite;
 
   constructor(deps: {
     tenant: TenantMarketRepository;
@@ -135,7 +137,10 @@ export class MarketService {
     clock?: { now(): Date };
     /** The intake worker's host choice (not draining, not failed after a recycle); absent: the first host. */
     pickHost?: () => string | undefined;
+    /** The deployment suite (spec 021 table A A21: decision-detail digests); default intl. */
+    suite?: CryptoSuite;
   }) {
+    this.suite = deps.suite ?? INTL;
     this.pickHost = deps.pickHost;
     this.tenantRepo = deps.tenant;
     this.platform = deps.platform;
@@ -783,7 +788,7 @@ export class MarketService {
       if (severity === null || typeof d.detail.id !== 'string' || Object.keys(d.detail).toSorted().join(',') !== 'id,severity') throw new DomainError('invalid', '漏洞接受须给出漏洞编号与级别', { publicCode: 'decision-invalid' });
     }
     const id = randomUUID();
-    const sha = detailSha256(d.detail);
+    const sha = detailSha256(d.detail, this.suite.hash);
     return this.tx.inTenant(p.tenantId, async () => {
       const effective = await this.platform.decisionCreate(p.memberId, { id, kind: d.kind, name: d.name, version: d.version, integrity: d.integrity, detail: d.detail, detailSha256: sha, reason: d.reason, compensatingControl: d.compensatingControl ?? null, severity, expiresAt: d.expiresAt ?? null });
       const findings = Array.isArray(d.detail.findings) ? d.detail.findings.length : 0;

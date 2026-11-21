@@ -204,7 +204,7 @@ pnpm audit:ack --tenant <租户代码> --archive <序号> --objects-file <文件
 | `pnpm crypto:backfill prepare --extend --ticket <工单号>` | 每次延长 24 小时并签发新 `secret_id`（旧的按访问器销毁），累计不超过开启后 7 天；到达上限须 `finish`（或 `abort`）后重新 `prepare` |
 | `pnpm crypto:backfill run` | 以一次性身份运行回填容器；退出码 0 完成、1 错误或自检失败（同时销毁 `secret_id`）、2 参数或环境不允许、3 仍有未结束的待办或写操作（系统保持回填窗口模式：server、data-plane 运行，archiver 停止） |
 | `pnpm crypto:backfill finish --ticket …` / `abort --ticket …` | 撤销身份：移出 `allowed_roles`、删除静态角色、AppRole（含全部 `secret_id`）与策略、删除引导文件、`NOLOGIN`、清空 `pg_hba` 行并重载、关闭窗口（每个租户写审计）。`finish` 在任何明文行剩余时拒绝 |
-| `docker compose exec data-plane node src/backfill-handles.ts` | 句柄映射回填（data-plane 身份，先于业务列）：旧方案解密 → 重算 HMAC 句柄核对 → 句柄 DEK 加密 → 自检 → 写入；任何不符即中止 |
+| （已删除）句柄映射回填子命令 | 步骤 4.3c 删除（规格 021 T001）。**发布说明**：4.3b 之前的数据卷须先以 4.3b 版本执行 `pnpm stack:up`（回填并执行迁移 0020），再升级到 4.3c 及以后版本；本版本的 `pnpm stack:up` 在 0019 之后发现明文即拒绝启动 |
 | `pnpm secrets:rotate tenant-kek --tenant <代码> [--purpose columns\|handles]` | 租户 KEK 新版本；之后新建的 DEK 以新版本包装 |
 | `pnpm crypto:rewrap --tenant <代码> \| --all [--purpose …]` | 运维令牌 Transit `rewrap`，所有者经 `ops_dek_rewrap` 比较并替换，旧包装写入 `tenant_data_key_wraps`，审计 `crypto.dek-rewrapped` |
 | `pnpm crypto:verify-keys --tenant <代码> \| --all [--wait]` | 各系列已被服务核验（解包并核对 KCV）的行数；`--wait` 等到全部完成（超时非零） |
@@ -298,6 +298,12 @@ pnpm audit:ack --tenant <租户代码> --archive <序号> --objects-file <文件
 - **误入真实数据**（R97）：停用该插件（版本不可变）；由平台管理员按事件流程在数据库中清除相应草稿与版本行，审计中只有杂凑与长度。
 - **故障注入**：`pnpm stack:fault`（约 15 分钟，会重启容器；不放进冒烟）。
 - **新环境变量**：server `PLUGINS_ENABLED`、`PLUGIN_RUNNERS`、`PLUGIN_SUPERVISORS`、`PLUGIN_SUPERVISOR_GID`、`PLUGIN_PRODUCTION_CLASS`、`PLUGIN_TRIAL_IDLE_MINUTES`、`PLUGIN_HOST_PRECONDITIONS`、`GULING_ALLOW_DEV_PLUGIN_HOST`、`RUNTIME_HOSTS_NONPROD`、`MODEL_GATEWAY_URL_NONPROD`、`TOOL_BUS_URL_NONPROD`、`RUNTIME_HOST_SUPERVISOR_NONPROD`、`RUNTIME_LAUNCH_TIMEOUT_MS`、`NONPROD_CRASH_COOLDOWN_MINUTES`；data-plane `MCP_HOST_NP`、`PLUGIN_RUNNERS`、`PLUGIN_SUPERVISORS`；模型网关 `MODEL_GATEWAY_HOST_NP`；runtime-host `HOST_CLASS`（必填）、`INSTANCE_MAX_RSS_MB`、`INSTANCE_MAX_STDOUT_BYTES_PER_SEC`；运行器 `RUNNER_CLASS`、`RUNNER_ID`、`RUNNER_KEY_CHECK`、`RUNNER_CGROUP_ROOT_LIMITS`；监督进程 `SUP_MODE`、`SUP_BASELINE`、`SUP_EXPECT_*`。
+## 密码套件（规格 021，步骤 4.3c 第一部分，ADR-0026）
+
+- **只支持 `intl`**：`GULING_CRYPTO` 缺省为 `intl`。第一部分只交付国密原语、带算法标识的格式、迁移 0021、`CryptoProvider` 与软件提供方、离线校验工具的国密路径与各适配器，均有单元测试，但**不可选用**：`GULING_CRYPTO=sm` 时 server、data-plane、模型网关、archiver、连接器与 `pnpm stack:up` 在读取任何密钥、构建任何镜像之前以 `crypto.sm-not-enabled`（"国密模式尚未启用（4.3c 第二部分）"）拒绝启动。单向切换 `crypto:switch-sm`、`sm` 新装与国密模式的运维手册随第二部分交付。
+- **平台记录**：`stack:up` 在迁移之后调用 `crypto_suite_init('intl')`（已有数据卷上为空操作）；服务启动时核对平台记录，运行中每 60 秒复读，不一致即退出（`crypto.suite-mismatch`）。
+- **策略**：intl 策略集已包含软件提供方的 KV 路径（`platform/data/server/kek-sm/…`、`hmac-sm/…`、`data-plane/kek-sm/…`、网关 `platform/data/model-gateway/*` 只读）；`deploy/compose/openbao/policies/sm/` 为第二部分切换时应用的删减版，本地栈不应用。
+- **新命令**（第二部分前不在常规运维中使用）：`pnpm secrets:init-sm`（写 SM2 密钥与各公钥副本，幂等）、`secrets:rotate tenant-kek-sm | instruction-hmac-sm | model-token-sm2 | checkpoint-sm2`（版本路径只写一次；`v<N+1>` 已存在即中止并告警 `crypto.kek-version-conflict`）、`secrets:retire tenant-kek-sm | model-token-sm2`（以 KV `destroy` 销毁旧版本）、`pnpm crypto:legacy-report`（剩余 scrypt 口令、sha256 主体绑定、alg 1 DEK、方案 1 租户的计数）。`secrets:retire model-token` 只计 `model_key_alg = 'ed25519'` 的运行中实例。
 
 ## 配置项
 

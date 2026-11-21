@@ -1,7 +1,8 @@
 // Single sign-on through OpenID Connect (spec 016, ADR-0021): the server is a confidential client (authorization
 // code + PKCE). This module holds the protocol state cookie, member mapping and binding, and the login audit; the
 // protocol itself (discovery, token exchange, ID token validation) sits behind the `OidcClient` port.
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { aead2Open, aead2Seal, hkdfSm3, INTL, SM, type CryptoSuite } from '@guling/crypto';
 import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { isPrivileged } from './authz.ts';
 import { loginEvent, loginFailedEvent, type LoginFailureReason, type LoginOutcome, type TenantDirectory } from './auth-service.ts';
@@ -58,6 +59,8 @@ export interface SsoMemberRecord {
   tenantRoles: string[];
   idpIssuer: string | null;
   idpSubjectHmac: string | null;
+  /** Spec 021: the algorithm of `idpSubjectHmac` (absent = sha256, the only one before 0032). */
+  idpSubjectAlg?: 'sha256' | 'sm3';
 }
 
 /** Tenant-scoped (RLS) storage of SSO members. */
@@ -68,7 +71,9 @@ export interface SsoMemberStore {
    * `bind_member_idp`: 'bound' when this call wrote the binding, 'not-bound' when no row qualified (already bound,
    * not enabled, disabled, privileged), 'conflict' when the (issuer, subject) is bound to another member.
    */
-  bind(tenantId: string, memberId: string, issuer: string, subjectHmac: string): Promise<'bound' | 'not-bound' | 'conflict'>;
+  bind(tenantId: string, memberId: string, issuer: string, subjectHmac: string, alg?: 'sha256' | 'sm3'): Promise<'bound' | 'not-bound' | 'conflict'>;
+  /** Spec 021 (sm only): `rebind_member_idp_alg` — a sha256 binding equal to `oldHmac` becomes the sm3 `newHmac`. */
+  rebindAlg(tenantId: string, memberId: string, oldHmac: string, newHmac: string): Promise<boolean>;
   /**
    * Re-reads the member with a share lock (`for share`) inside the login transaction, right before the session is
    * issued: a concurrent SSO switch-off or promotion either waits for this login (and then revokes its session) or
@@ -105,8 +110,9 @@ export function normalizeLoginClaim(raw: string): string | undefined {
   return foldAscii(raw);
 }
 
-export function subjectHmac(key: Uint8Array, issuer: string, subject: string): string {
-  return createHmac('sha256', key).update(`${issuer}\n${subject}`, 'utf8').digest('hex');
+/** HMAC-SHA256 (intl, `sha256`) or HMAC-SM3 (sm, `sm3`) of `issuer \n subject`, hex (spec 021 AC11). */
+export function subjectHmac(key: Uint8Array, issuer: string, subject: string, alg: 'sha256' | 'sm3' = 'sha256'): string {
+  return (alg === 'sm3' ? SM : INTL).hmac(key, Buffer.from(`${issuer}\n${subject}`, 'utf8')).toString('hex');
 }
 
 const sameText = (a: string, b: string) => {
@@ -126,24 +132,43 @@ interface StatePayload {
   exp: number;
 }
 
-export function sealState(key: Uint8Array, payload: StatePayload): string {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(STATE_AAD);
-  const body = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
-  return STATE_PREFIX + Buffer.concat([iv, body, cipher.getAuthTag()]).toString('base64url');
+/** v2 (sm, spec 021 AC11): aead2 with HKDF-SM3(stateKey, 0^32, "guling-oidc-state-v2", 32), aad guling-oidc-state-v2. */
+const STATE_AAD_V2 = Buffer.from('guling-oidc-state-v2', 'utf8');
+const STATE_PREFIX_V2 = 'v2.';
+const v2Key = (key: Uint8Array) => hkdfSm3(key, Buffer.alloc(32), 'guling-oidc-state-v2', 32);
+
+/** `v1.` AES-256-GCM (intl) or `v2.` aead2 (sm), by the suite's `stateCookie`. */
+export function sealState(key: Uint8Array, payload: StatePayload, suite: Pick<CryptoSuite, 'stateCookie'> = INTL): string {
+  if (suite.stateCookie === STATE_PREFIX_V2) {
+    const k = v2Key(key);
+    try {
+      return STATE_PREFIX_V2 + aead2Seal(k, STATE_AAD_V2, Buffer.from(JSON.stringify(payload), 'utf8')).toString('base64url');
+    } finally {
+      k.fill(0);
+    }
+  }
+  return STATE_PREFIX + INTL.aead.seal(key, STATE_AAD, Buffer.from(JSON.stringify(payload), 'utf8')).toString('base64url');
 }
 
-/** Undefined for anything that is not a cookie this key sealed (tampered, other key, truncated, wrong shape). */
-export function openState(key: Uint8Array, value: string | undefined): StatePayload | undefined {
-  if (value === undefined || !value.startsWith(STATE_PREFIX) || value.length > 4096) return undefined;
-  const raw = Buffer.from(value.slice(STATE_PREFIX.length), 'base64url');
+/**
+ * Undefined for anything that is not a cookie this key sealed (tampered, other key, truncated, wrong shape) — and for
+ * the other suite's prefix: sm accepts only `v2.`, intl only `v1.`.
+ */
+export function openState(key: Uint8Array, value: string | undefined, suite: Pick<CryptoSuite, 'stateCookie'> = INTL): StatePayload | undefined {
+  const prefix = suite.stateCookie === STATE_PREFIX_V2 ? STATE_PREFIX_V2 : STATE_PREFIX;
+  if (value === undefined || !value.startsWith(prefix) || value.length > 4096) return undefined;
+  const raw = Buffer.from(value.slice(prefix.length), 'base64url');
   if (raw.length < 12 + 16 + 2) return undefined;
   try {
-    const decipher = createDecipheriv('aes-256-gcm', key, raw.subarray(0, 12));
-    decipher.setAAD(STATE_AAD);
-    decipher.setAuthTag(raw.subarray(raw.length - 16));
-    const text = Buffer.concat([decipher.update(raw.subarray(12, raw.length - 16)), decipher.final()]).toString('utf8');
+    let text: string;
+    if (prefix === STATE_PREFIX_V2) {
+      const k = v2Key(key);
+      try {
+        text = aead2Open(k, STATE_AAD_V2, raw).toString('utf8');
+      } finally {
+        k.fill(0);
+      }
+    } else text = INTL.aead.open(key, STATE_AAD, raw).toString('utf8');
     const p = JSON.parse(text) as Partial<StatePayload>;
     const strings = [p.tenantCode, p.issuer, p.state, p.nonce, p.codeVerifier];
     if (p.v !== STATE_VERSION || typeof p.exp !== 'number' || !strings.every((s) => typeof s === 'string' && s.length > 0)) return undefined;
@@ -163,6 +188,8 @@ export interface OidcLoginDeps {
   tx?: Transactor;
   log?: (e: Record<string, unknown>) => void;
   clock?: Clock;
+  /** Spec 021: state cookie version and subject HMAC algorithm (default intl). */
+  suite?: CryptoSuite;
 }
 
 type MemberDecision = { ok: true; outcome: LoginOutcome } | { ok: false; reason: LoginFailureReason; memberId?: string };
@@ -188,6 +215,7 @@ export class OidcLoginService {
   private readonly tx: Transactor;
   private readonly log: (e: Record<string, unknown>) => void;
   private readonly clock: Clock;
+  private readonly suite: CryptoSuite;
 
   constructor(deps: OidcLoginDeps) {
     if (deps.providers.size > 0 && deps.keys === undefined) throw new Error('OIDC providers require the state and subject keys');
@@ -196,6 +224,7 @@ export class OidcLoginService {
     this.tx = deps.tx ?? directTransactor;
     this.log = deps.log ?? (() => undefined);
     this.clock = deps.clock ?? systemClock;
+    this.suite = deps.suite ?? INTL;
   }
 
   /** Authorization redirect plus the sealed state cookie (value and path; the route sets the attributes). */
@@ -207,12 +236,13 @@ export class OidcLoginService {
     const state = randomBytes(32).toString('base64url');
     const nonce = randomBytes(32).toString('base64url');
     const codeVerifier = randomBytes(32).toString('base64url');
-    const codeChallenge = createHash('sha256').update(codeVerifier, 'ascii').digest('base64url');
+    // PKCE S256 is SHA-256 by protocol (RFC 7636; a registered exception under sm).
+    const codeChallenge = INTL.hash.digest(Buffer.from(codeVerifier, 'ascii')).toString('base64url');
     const location = await provider.client.authorizationUrl({ state, nonce, codeChallenge }).catch(() => {
       throw rejected(); // discovery failures are logged by the adapter (oidc.discovery-failed)
     });
     const exp = Math.floor(this.clock.now().getTime() / 1000) + OIDC_STATE_TTL_SECONDS;
-    const cookie = sealState(this.deps.keys.stateKey, { v: STATE_VERSION, tenantCode, issuer: provider.issuer, state, nonce, codeVerifier, exp });
+    const cookie = sealState(this.deps.keys.stateKey, { v: STATE_VERSION, tenantCode, issuer: provider.issuer, state, nonce, codeVerifier, exp }, this.suite);
     return { location, cookie, cookiePath: callbackPath(tenantCode), maxAge: OIDC_STATE_TTL_SECONDS };
   }
 
@@ -224,7 +254,7 @@ export class OidcLoginService {
     const keys = this.deps.keys;
     const provider = this.deps.providers.get(tenantCode);
     // 1. State: until it passes, nothing in the request is trusted, not even the tenant (log only, no audit).
-    const sealed = keys === undefined ? undefined : openState(keys.stateKey, cookie);
+    const sealed = keys === undefined ? undefined : openState(keys.stateKey, cookie, this.suite);
     const params = new URLSearchParams(rawQuery);
     const states = params.getAll('state');
     const stateProblem =
@@ -282,7 +312,8 @@ export class OidcLoginService {
     // 4. Login claim: already NFC, member login format (ASCII), ASCII case folding.
     const folded = normalizeLoginClaim(identity.login);
     if (folded === undefined) return { ok: false, reason: 'claim' };
-    const hmac = subjectHmac(keys.subjectKey, identity.issuer, identity.subject);
+    const alg = this.suite.algorithms.hash;
+    const hmac = subjectHmac(keys.subjectKey, identity.issuer, identity.subject, alg);
     // 5. Mapping, binding, session and `auth.login` in one transaction: an audit failure rolls back the binding too.
     try {
       return await this.tx.inTenant(tenant.id, async (): Promise<MemberDecision> => {
@@ -293,8 +324,15 @@ export class OidcLoginService {
         if (isPrivileged(m)) return refuse('privileged', m.id);
         if (!m.ssoEnabled) return refuse('not-provisioned', m.id);
         let boundNow = false;
+        // Spec 021 AC11: under sm a sha256 binding equal to this subject's HMAC-SHA256 is rewritten to HMAC-SM3 in this
+        // transaction (an exact match within the tenant, not a second algorithm after a failure).
+        if (alg === 'sm3' && m.idpIssuer === identity.issuer && m.idpSubjectHmac !== null && (m.idpSubjectAlg ?? 'sha256') === 'sha256') {
+          const legacy = subjectHmac(keys.subjectKey, identity.issuer, identity.subject, 'sha256');
+          if (!sameText(m.idpSubjectHmac, legacy) || !(await this.deps.members.rebindAlg(tenant.id, m.id, legacy, hmac))) return refuse('subject-mismatch', m.id);
+          await this.deps.audit.record({ type: 'member.idp-rebound', tenantId: tenant.id, actor: m.id, target: m.id, after: { issuer: identity.issuer, alg: 'sm3' } });
+        }
         if (m.idpIssuer === null || m.idpSubjectHmac === null) {
-          const bound = await this.deps.members.bind(tenant.id, m.id, identity.issuer, hmac);
+          const bound = await this.deps.members.bind(tenant.id, m.id, identity.issuer, hmac, alg);
           if (bound === 'conflict') return refuse('subject-mismatch', m.id);
           boundNow = bound === 'bound';
           // 'not-bound': a concurrent first login may have bound the same subject; the locked re-read below decides.
@@ -304,7 +342,7 @@ export class OidcLoginService {
         if (locked === undefined || locked.status !== 'active') return refuse('disabled', m.id);
         if (isPrivileged(locked)) return refuse('privileged', m.id);
         if (!locked.ssoEnabled) return refuse('not-provisioned', m.id);
-        if (locked.idpIssuer !== identity.issuer || locked.idpSubjectHmac === null || !sameText(locked.idpSubjectHmac, hmac)) return refuse('subject-mismatch', m.id);
+        if (locked.idpIssuer !== identity.issuer || locked.idpSubjectHmac === null || (locked.idpSubjectAlg ?? 'sha256') !== alg || !sameText(locked.idpSubjectHmac, hmac)) return refuse('subject-mismatch', m.id);
         if (boundNow) await this.deps.audit.record({ type: 'member.idp-bound', tenantId: tenant.id, actor: m.id, target: m.id, after: { issuer: identity.issuer } });
         const { token, expiresAt } = await this.deps.sessions.issue(tenant.id, m.id);
         await this.deps.audit.record(loginEvent(tenant.id, m.id, 'oidc'));

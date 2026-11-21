@@ -51,6 +51,7 @@ interface Values {
 interface Result {
   fileName: string;
   sha256: string;
+  digestAlg: string;
   password: string;
 }
 
@@ -84,7 +85,10 @@ export function ForensicExportDialog({ latest, onClose }: { latest: number | nul
       const { blob, headers } = await admin.exportForensicPackage(input);
       const fileName = packageFileName(headers.get('Content-Disposition'));
       saveBlob(blob, fileName);
-      setResult({ fileName, sha256: headers.get('X-Guling-Package-Sha256') ?? '', password });
+      // Spec 021: `<alg>:<hex>` (sha256 under intl, sm3 under sm); the legacy SHA-256 header as a fallback.
+      const digest = headers.get('X-Guling-Package-Digest') ?? (headers.get('X-Guling-Package-Sha256') ? `sha256:${headers.get('X-Guling-Package-Sha256')}` : '');
+      const [alg, hex] = digest.includes(':') ? (digest.split(':', 2) as [string, string]) : ['', ''];
+      setResult({ fileName, sha256: hex, digestAlg: alg === 'sm3' ? 'SM3' : 'SHA-256', password });
     } catch (e) {
       setError(exportError(e));
     } finally {
@@ -97,7 +101,7 @@ export function ForensicExportDialog({ latest, onClose }: { latest: number | nul
         <p>
           已下载 <span className="gl-mono">{result.fileName}</span>。
         </p>
-        <p>包的 SHA-256：</p>
+        <p>包的 {result.digestAlg} 摘要：</p>
         <Typography.Paragraph code data-testid="package-sha256" style={{ wordBreak: 'break-all' }}>
           {result.sha256 || '—'}
         </Typography.Paragraph>

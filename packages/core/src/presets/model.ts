@@ -1,7 +1,7 @@
 // Spec 036 AC1 (design section 2): preset content, its canonical hash and validation. Pure functions; every entry point
 // (save, submit, approve, session creation, trial) uses them. A preset can only narrow a session: tools ⊆ the space's
 // allowlist union, models never weaken the egress property per role, and delegation is never enabled by a preset.
-import { createHash } from 'node:crypto';
+import { INTL, type HashFn } from '@guling/crypto';
 import { forbiddenTool, possiblyEgress, type ModelEntry, type SpaceConfig } from '../console.ts';
 import { DomainError } from '../errors.ts';
 import { DEFAULT_MODEL } from '../model-gateway.ts';
@@ -37,11 +37,11 @@ export function normalizePresetContent(c: PresetContent): PresetContent {
   return { title: c.title, description: c.description, instructions: c.instructions, tools: [...new Set(c.tools)].toSorted(), routes };
 }
 
-/** SHA-256 over canonical JSON (sorted keys, sorted tools; text is not rewritten). Hex. */
-export function presetContentHash(c: PresetContent): string {
+/** The suite's hash (spec 021 A9: SHA-256 intl, SM3 sm) over canonical JSON (sorted keys, sorted tools; text is not rewritten). Hex. */
+export function presetContentHash(c: PresetContent, hash: HashFn = INTL.hash): string {
   const n = normalizePresetContent(c);
   const canonical = JSON.stringify({ description: n.description, instructions: n.instructions, routes: { ...(n.routes.executor !== undefined ? { executor: n.routes.executor } : {}), ...(n.routes.orchestrator !== undefined ? { orchestrator: n.routes.orchestrator } : {}) }, title: n.title, tools: n.tools });
-  return createHash('sha256').update(canonical, 'utf8').digest('hex');
+  return hash.hex(Buffer.from(canonical, 'utf8'));
 }
 
 /**

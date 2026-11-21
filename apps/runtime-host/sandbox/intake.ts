@@ -289,6 +289,9 @@ async function main(): Promise<void> {
   }
   const hmacKey = readFileSync(join(DIR, 'path-hmac.key'));
   if (hmacKey.length < 32) throw new Abort('intake-key-invalid');
+  // Spec 021 table A A10: the host passes its suite's hash (sha256 intl, sm3 sm; OpenSSL provides SM3); anything else aborts.
+  const hmacAlg = process.env.GULING_INTAKE_HMAC_ALG;
+  if (hmacAlg !== 'sha256' && hmacAlg !== 'sm3') throw new Abort('intake-key-invalid');
   const bytes = readFileSync(join(DIR, 'archive'));
 
   const rejects: { code: string; package?: number; path?: string }[] = [];
@@ -620,7 +623,7 @@ async function main(): Promise<void> {
     rejects.push({ code: 'too-many-findings' });
     findings.length = 0;
   }
-  const hmac = (p: string) => createHmac('sha256', hmacKey).update(p).digest('hex');
+  const hmac = (p: string) => createHmac(hmacAlg, hmacKey).update(p).digest('hex');
   emit({
     format: 1,
     archiveSha256,

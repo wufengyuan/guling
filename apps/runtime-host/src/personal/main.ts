@@ -1,6 +1,7 @@
 // Host process of a personal host (spec 039 design 3.1 step 6): started by the launcher through setpriv as uid 10010
 // with no capabilities. Its only link to the launcher is the inherited IPC channel; it never reads the host secret or
 // the mTLS key from a file — the launcher's first message carries them (N6).
+import { suiteFromEnv } from '@guling/crypto';
 import { LauncherLink } from './link.ts';
 import { startPersonalHost } from './host.ts';
 
@@ -35,6 +36,8 @@ if (nonprod && env.RELAY_UPSTREAM_PKG === undefined) {
   process.exit(1);
 }
 const host = await startPersonalHost({
+  // Spec 021 A1: the stamp key follows the suite (the entry point already refused anything but intl in part 1).
+  suite: suiteFromEnv(env),
   link,
   init,
   root: '/var/lib/guling/p',

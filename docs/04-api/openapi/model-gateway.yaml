@@ -101,11 +101,11 @@ paths:
         '503': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
-    modelCredential: { type: http, scheme: bearer, description: '实例绑定的模型凭据 glm3_<实例 id>.<模型列表>.<密钥版本>.<Ed25519 签名>（规格 013，规格 019 修订：Transit 签名，网关只持公钥；旧格式 glm_ 一律 401）' }
+    modelCredential: { type: http, scheme: bearer, description: '实例绑定的模型凭据 glm3_<实例 id>.<模型列表>.<密钥版本>.<Ed25519 签名>（规格 013，规格 019 修订：Transit 签名，网关只持公钥；国密模式为 glm4_<实例 id>.<模型列表>.<密钥版本>.<SM2 签名 r‖s>，前缀须与实例行 model_key_alg 一致，切换后 24 小时内仍接受切换前签发且实例行为 ed25519 的 glm3_（规格 021 AC11 / AC12）；旧格式 glm_ 一律 401）' }
   responses:
     Error:
       description: |
-        错误。`code`：`invalid_credential`（401；旧格式凭据 `glm_` 另附 `reason: legacy-token`，实例须重启以取得 `glm3_`；
+        错误。`code`：`invalid_credential`（401；旧格式凭据 `glm_` 另附 `reason: legacy-token`，实例须重启以取得 `glm3_` 或 `glm4_`；国密模式下过渡窗口外的 `glm3_` 同样为 `legacy-token`；
         监听类别与实例类别不一致也是此码，不另附原因）、`instance-busy`（429：非生产实例的并发超过上限）、
         `egress_denied` / `egress_check_failed`（403，前者附 `rules`）、`model_not_found`（404）、`invalid_request`（400）、
         `request_too_large`（413）、`outside-turn`（409，只在个人监听：实例不在回合窗口内，"当前不在对话回合中，模型请求被拒绝"）、标注核对失败（403，只在个人监听：`stamp-missing`、`stamp-invalid`、`stamp-replayed`、

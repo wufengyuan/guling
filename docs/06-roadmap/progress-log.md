@@ -2,6 +2,15 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-22 · 步骤 4.3c 第一部分开始并实施：国密 `CryptoSuite` 底座（规格 021，P2 第一步；全栈验证待磁盘）
+
+- **开始**：P1（9.5a / 9.7b / 9.7a / 9.5b）已合入 main（迁移 0030、0031 为规格 049），按规格 021 的 2026-11-21 修订（提交 07b29b8：表 A A1–A26 与表 B、AC17–AC20、T024 的 HMAC、T025 的自由文本规则、执行顺序 T018 → T019 → T024 → T020 → T021 → T025 → T022 → T023）实施；路线图 4.3c 改为 doing。
+- **变基**：工作分支 `feat/4.3c-part1` 自 main（369e186）新建，`wip/4.3c-part1`（4267052）原样保留；按设计"规格修订"第 6 小节重新应用并解决冲突，生成物与锁文件重新生成。**迁移改号**：`0032_national_crypto.sql`（规格预计 0031，已被规格 049 占用）与审查修订 `0033_keyed_digests_free_text.sql`。
+- **实施**：阶段 9 的密码用途登记到套件（表 A，每行一个测试，补登 A27）；中继标注签名与摘要经套件（标注 `v` 为算法标识，`packages/relay-stamp` 改依赖 `@guling/crypto`，运行时镜像增加该包）；内核参数杂凑的持久化 / 审计值、技能名与路径摘要改为租户 HMAC，包源成员摘要改为每进程密钥 HMAC，HMAC 不可用即拒绝；阶段 9 的每个进程在读密钥与监听之前拒绝 `GULING_CRYPTO=sm`（真实进程启动测试），compose 传入该变量；加密覆盖门禁（AC19，两列外部自由文本改标 L2）；`GET /api/admin/crypto` 按规格 048 改为命名动作 `crypto.read` / `platform.crypto.provider`；T022 的 9 项文档缺口（ADR 补充、R30 与 R10 / R14 / R19、arc42、数据库设计、拆分说明）。
+- **偏离**：见规格 021 tasks"实施状态"（迁移号；A27；A7 只落在工具签名；三个 L3 不可逆校验值为门禁的写明例外；授权动作命名；纯函数的套件参数缺省 intl）。**发现**：市场审核意见与撤回原因的审计摘要（`commentSha256`、`reasonSha256`）同为不带密钥的短文本 SHA-256，表 A 未登记，交协调者。
+- **验证**：`pnpm check` 通过；`pnpm test:contract` 通过（120 通过、3 跳过）；只用临时库的隔离测试（`crypto-suite`、`audit-sm3`、`checkpoint-sm3`、`crypto-switch`、`handle-scheme`、`encryption-coverage`）通过；数据字典由完整迁移的临时库生成（开发库未改动）。
+- **待执行（磁盘，余量约 11 GiB < 15 GiB）**：全新栈 `stack:reset && stack:up && stack:smoke`、`COMPOSE_PROFILES=isolation pnpm test:isolation` 全量、`pnpm e2e`、`runtime-personal:image:check`、`plugin-runner:image:check`、`plugin-fixtures:build --check`；安全、内核边界与文档一致性三项审查（T023）。分支未合入 main，留给协调者。
+
 ## 2026-11-22 · 步骤 9.7a 实施：平台市场版本的审核试用（规格 049；隔离与全栈验证待磁盘）
 
 - **实施**（提交 93aeef6、03af48c、49cf6bd 与本次文档审查修订）：迁移 0030（平台审核试用名单、`authoring_trials.platform_version_id`、草稿与创作版本的污染标记、平台审核项的可试用判定与四个应用 / 系统函数）；`AuthoringService.reviewTrial(…, 'platform')` 按规格 AC2 顺序判定；对账从准备记录停止 / 重启失效的平台审核实例；组合时经 `platform_market_trial_ref` 补全归档（报错即不可试用）；`createAuthoringReviewTrial` 的 `source` 与个人实例设置的名单求差；控制台平台审核页的试用、平台审核试用名单、污染标记，草稿面板的"平台待审"。共享文档：REQ-CH-009 / REQ-PLG-004 / REQ-SES-010 注记、ADR-0047 注记、术语表、风险 R153–R157、规格 043 / 045 / 048 / 032 注记、运维文档"平台审核试用"一节。

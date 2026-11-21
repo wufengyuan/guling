@@ -2,7 +2,7 @@
 // (tenant catalog / platform default / all-in-domain reroute), whether it may leave (rule-based egress check, audited)
 // and what it cost (usage). HTTP and streaming live in apps/model-gateway.
 import type { KeyObject } from 'node:crypto';
-import { verifyModelTokenV3 } from '@guling/crypto';
+import { INTL, verifyModelToken, type CryptoSuite, type Sm2PublicKey } from '@guling/crypto';
 import type { AuditSink } from './audit.ts';
 import { scanRequest, type IdentifierFormat } from './egress-guard.ts';
 
@@ -29,6 +29,13 @@ export interface InstanceFacts {
   compositionHash?: string | null;
   memberId?: string | null;
   spaceId?: string | null;
+  /**
+   * Spec 021: the algorithm the instance's credential was minted with (null before 4.3a); `legacyOk`: a glm3_
+   * credential is still accepted (intl, or within 24 h of the switch for an ed25519 instance — decided by the
+   * database's clock). Absent fields (older adapters, tests) count as an ed25519 instance under intl.
+   */
+  modelKeyAlg?: 'ed25519' | 'sm2' | null;
+  legacyOk?: boolean;
 }
 
 export interface ModelInstanceAuth {
@@ -158,6 +165,9 @@ export class ModelGatewayService {
     tokenKeys: (version: number) => KeyObject | undefined;
     /** Rate-limited early refresh of the key set (at most once a minute): a version rotated in since the last refresh. */
     refreshTokenKeys?: () => Promise<boolean>;
+    /** Spec 021 (sm suite): the SM2 public keys of glm4_ credentials by version; without them glm4_ is malformed. */
+    sm2TokenKeys?: (version: number) => Sm2PublicKey | undefined;
+    refreshSm2TokenKeys?: () => Promise<boolean>;
     instances: ModelInstanceAuth;
     /** Tenant model keys by `key_ref` (OpenBao, spec 019 AC5). Without it, routes with a key_ref are unavailable. */
     modelKeys?: ModelKeySource;
@@ -171,6 +181,8 @@ export class ModelGatewayService {
     /** Global switch (all-in-domain deployment): false reroutes every egress request to the local default. */
     egressEnabled?: boolean;
     log?: (e: Record<string, unknown>) => void;
+    /** The deployment suite (spec 021 table A A6: the forwarded body's digest in `model.requested`); default intl. */
+    suite?: CryptoSuite;
   };
 
   constructor(deps: ModelGatewayService['deps']) {
@@ -185,15 +197,31 @@ export class ModelGatewayService {
 
   async authorize(header: string | undefined): Promise<GatewayAuth> {
     if (header === undefined || !header.startsWith('Bearer ')) throw refuse();
-    let token = verifyModelTokenV3(this.deps.tokenKeys, header.slice(7));
-    // A just-rotated key version (secrets:rotate model-token): refresh once, then decide.
-    if (!token.ok && token.reason === 'unknown-version' && this.deps.refreshTokenKeys !== undefined && (await this.deps.refreshTokenKeys())) token = verifyModelTokenV3(this.deps.tokenKeys, header.slice(7));
+    const raw = header.slice(7);
+    const keys = { ed25519: this.deps.tokenKeys, ...(this.deps.sm2TokenKeys === undefined ? {} : { sm2: this.deps.sm2TokenKeys }) };
+    let token = verifyModelToken(keys, raw);
+    // A just-rotated key version (secrets:rotate model-token / model-token-sm2): refresh once, then decide.
+    if (!token.ok && token.reason === 'unknown-version') {
+      const refresh = raw.startsWith('glm4_') ? this.deps.refreshSm2TokenKeys : this.deps.refreshTokenKeys;
+      if (refresh !== undefined && (await refresh())) token = verifyModelToken(keys, raw);
+    }
     if (!token.ok) {
       this.log({ level: 'warn', event: 'model.auth-refused', reason: token.reason });
       throw refuse(token.reason === 'legacy-token' ? 'legacy-token' : undefined);
     }
     const found = await this.deps.instances.lookup(token.instanceId);
     if (found === undefined) throw refuse();
+    // Spec 021 AC11: the prefix must match the instance row's algorithm (else malformed); a glm3_ credential needs the
+    // database's transition verdict (intl, or an ed25519 instance within 24 h of the switch), else legacy-token.
+    const alg = token.prefix === 'glm4_' ? 'sm2' : 'ed25519';
+    if ((found.modelKeyAlg ?? 'ed25519') !== alg) {
+      this.log({ level: 'warn', event: 'model.auth-refused', reason: 'malformed', detail: 'prefix-alg' });
+      throw refuse();
+    }
+    if (token.prefix === 'glm3_' && found.legacyOk === false) {
+      this.log({ level: 'warn', event: 'model.auth-refused', reason: 'legacy-token' });
+      throw refuse('legacy-token');
+    }
     // Spec 043 AC2: an authoring instance is domain-only by its class in the database (never the row flag or a header).
     return { tenantId: found.tenantId, instanceId: token.instanceId, egressAllowed: found.egressAllowed, models: token.models, instanceClass: found.instanceClass ?? 'space', domainOnly: found.instanceClass === 'authoring' || found.domainOnly === true, hostId: found.hostId ?? null,
       ...(found.kernelVersion === undefined ? {} : { kernelVersion: found.kernelVersion }), ...(found.compositionHash ? { compositionHash: found.compositionHash } : {}), ...(found.memberId ? { memberId: found.memberId } : {}), ...(found.spaceId ? { spaceId: found.spaceId } : {}) };
@@ -265,6 +293,11 @@ export class ModelGatewayService {
    * instance, member, space, class, kernel version, composition hash, domain-only flag, model, route, the request body's
    * SHA-256 and the rule categories EgressGuard finds (≤ 32, counts only, never the text). An audit failure refuses (503).
    */
+  /** The forwarded body's digest for `model.requested` (spec 021 table A A6: SHA-256 intl, SM3 sm), hex. */
+  requestDigest(forwarded: string): string {
+    return (this.deps.suite ?? INTL).hash.hex(Buffer.from(forwarded, 'utf8'));
+  }
+
   async recordModelRequest(auth: GatewayAuth, route: ResolvedRoute, body: unknown, rawSha256: string, purpose?: string | null): Promise<void> {
     if (auth.instanceClass !== 'personal' && auth.instanceClass !== 'authoring') return;
     let findings: { rule: string; count: number }[] = [];

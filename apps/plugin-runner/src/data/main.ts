@@ -9,7 +9,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Ed25519TokenSigner } from '@guling/crypto';
+import { serviceTokenSignerFromPem, suiteFromEnv, type CryptoSuite, type ServiceTokenSigner } from '@guling/crypto';
 import { CGROUP_ROOT, checkHardening, delegateCgroups, PLUGIN_LAYOUT, RUNSC_PATH, CHOOM_PATH, SANDBOX_OOM_SCORE_ADJ } from '@guling/gvisor';
 import { connectSecrets } from '@guling/secrets';
 import { EXIT_CONFIG, parseKeyCheckMode, readKeyFile } from '../keyfile.ts';
@@ -30,6 +30,15 @@ const fatal = (message: string): never => {
   process.exit(EXIT_CONFIG);
 };
 
+// Spec 021 AC18 (NFR-SEC-003): the suite before any key is read or any listener exists; step 4.3c part 1 refuses
+// GULING_CRYPTO=sm (crypto.sm-not-enabled), any other unknown value refuses too.
+let suite: CryptoSuite;
+try {
+  suite = suiteFromEnv(env);
+} catch (e) {
+  console.error(JSON.stringify({ level: 'fatal', event: (e as { code?: string }).code ?? 'crypto-suite-unknown', message: (e as Error).message }));
+  process.exit(EXIT_CONFIG);
+}
 let config: ReturnType<typeof parseDataRunnerConfig>;
 try {
   config = parseDataRunnerConfig(env);
@@ -38,12 +47,13 @@ try {
 }
 const cfg = config!;
 let controlKey: Buffer;
-let verifier: Ed25519TokenSigner;
+let verifier: ServiceTokenSigner;
 let tls: { cert: string; key: string; ca: string };
 try {
   controlKey = readKeyFile(env.RUNNER_KEY_FILE ?? '/run/secrets/control_key', parseKeyCheckMode(env.RUNNER_KEY_CHECK));
   // Call tokens are signed with the data plane's service-token key (kid data-plane); claims tokens use another key and kid.
-  verifier = Ed25519TokenSigner.fromPem(env.DATA_CALL_KID ?? 'data-plane', undefined, readFileSync(env.DATA_CALL_PUBLIC_KEY_FILE ?? '/run/secrets/bus_public_key', 'utf8'));
+  // Spec 021 table A A3: the data plane's call tokens are verified with the suite's algorithm only (EdDSA intl).
+  verifier = serviceTokenSignerFromPem(suite!, env.DATA_CALL_KID ?? 'data-plane', undefined, readFileSync(env.DATA_CALL_PUBLIC_KEY_FILE ?? '/run/secrets/bus_public_key', 'utf8'));
   tls = { cert: readFileSync(env.DATA_TLS_CERT_FILE ?? '/run/secrets/tls.crt', 'utf8'), key: readFileSync(env.DATA_TLS_KEY_FILE ?? '/run/secrets/tls.key', 'utf8'), ca: readFileSync(env.DATA_TLS_CA_FILE ?? '/run/secrets/ca.crt', 'utf8') };
 } catch {
   fatal('keys or certificates unreadable');
@@ -98,6 +108,7 @@ try {
 }
 const sandboxes = new SandboxManager({
   tenantId: cfg.tenantId,
+  toolHash: suite!.hash,
   installRoot: dirs.install,
   workRoot: dirs.work,
   runscRoot: dirs.runsc,

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Composition root of the server.
 import { MODEL_TOKEN_KEY, startDekMaintenance } from '@guling/core';
-import { allTenantIds, backfillIdentityState } from '@guling/db';
-import { connectSecrets, RefreshingKeySet, requiredSecret } from '@guling/secrets';
+import { allTenantIds, backfillIdentityState, startCryptoSuite } from '@guling/db';
+import { suiteFromEnv, verifiersFor, type CryptoSuite } from '@guling/crypto';
+import { connectSecrets, ProviderDekWrapper, ProviderTenantHmac, RefreshingKeySet, requiredSecret, SoftSmProvider, softKekGate } from '@guling/secrets';
 import { buildApp } from './app.ts';
-import { auditPublicKeys, type AuditKeySet } from './audit-keys.ts';
+import { auditPublicKeys, sm2AuditPublicKeys, type AuditKeySet } from './audit-keys.ts';
 import { composeServices } from './composition.ts';
 import { buildInternalApp } from './internal.ts';
 import { dataRunnerIds, oidcSecretRefs, personalHostsOf, pluginRunnerIds, validateConfig } from './config.ts';
@@ -24,7 +25,26 @@ if (!/^postgres:\/\/guling_app@[^:/@]+(:\d+)?\/guling$/.test(databaseUrl)) {
   console.error('DATABASE_URL must be postgres://guling_app@<host>[:port]/guling (no password: it comes from OpenBao)');
   process.exit(1);
 }
+let suite: CryptoSuite;
+try {
+  suite = suiteFromEnv(env);
+} catch (error) {
+  // Step 4.3c part 1: GULING_CRYPTO=sm is refused here (crypto.sm-not-enabled), before any secret is read.
+  console.error(JSON.stringify({ level: 'fatal', event: (error as { code?: string }).code ?? 'crypto-suite-unknown', error: (error as Error).message }));
+  process.exit(1);
+}
+// Spec 021 AC9: the sm suite's software KEKs need the explicit gate (refused in production without the risk acceptance).
+if (suite.columnAlg === 2) {
+  try {
+    softKekGate(env, bootLog);
+  } catch (error) {
+    console.error(JSON.stringify({ level: 'fatal', event: 'crypto.soft-kek-refused', error: (error as Error).message }));
+    process.exit(1);
+  }
+}
 const secrets = await connectSecrets(env, bootLog);
+// sm: the CryptoProvider (software: KV entries in platform/server/*; creates the columns KEK and the instruction HMAC key).
+const provider = suite.columnAlg === 2 ? new SoftSmProvider({ kv: secrets.softKv(), creates: ['columns', 'instructions'], log: bootLog }) : undefined;
 const platform = (path: string, field: string) => requiredSecret(secrets, 'platform', path, field, bootLog);
 const oidcClientSecrets = new Map<string, string>();
 for (const r of oidcSecretRefs(env)) oidcClientSecrets.set(r.ref, await platform(r.path, r.field));
@@ -32,6 +52,8 @@ const withOidc = (env.OIDC_PROVIDERS ?? '').trim() !== '' && (env.OIDC_PROVIDERS
 let auditKeys: AuditKeySet;
 try {
   auditKeys = await auditPublicKeys(secrets);
+  // Spec 021 AC7: under sm the SM2 checkpoint keys (written by secrets:init-sm next to the archiver's) verify too.
+  if (suite.checkpoint.sigAlg === 'SM2') auditKeys = { ...auditKeys, bundle: auditKeys.bundle + (await sm2AuditPublicKeys(secrets)) };
 } catch {
   bootLog({ level: 'fatal', event: 'secrets.unavailable', category: 'audit-keys' });
   process.exit(1);
@@ -77,16 +99,17 @@ const checked = validateConfig(env, {
       }
     : {}),
   ...(withNonprod ? { runtimeHostSecretNonprod: await platform('server/runtime-host-np', 'secret'), nonprodSupervisorKey: await platform('server/plugin-supervisor/runtime-dsh-np', 'secret') } : {}),
-  serverSigningKey: await platform('server/service-token', 'privateKeyPem'),
+  // Spec 021 AC11: the sm suite signs and verifies service tokens with SM2 (written by secrets:init-sm).
+  serverSigningKey: await platform(suite.serviceTokenAlg === 'SM2SM3' ? 'server/service-token-sm2' : 'server/service-token', 'privateKeyPem'),
   // Spec 041: the intake's path HMAC key (absent in OpenBao: development builds generate one per process).
   marketPathHmacKey: await secrets.read('platform', 'server/market-path-hmac', 'key').catch(() => undefined),
-  dataPlanePublicKey: await platform('server/peer-keys', 'dataPlanePublicKeyPem'),
+  dataPlanePublicKey: await platform('server/peer-keys', suite.serviceTokenAlg === 'SM2SM3' ? 'dataPlaneSm2PublicKeyPem' : 'dataPlanePublicKeyPem'),
   auditPublicKeys: auditKeys.bundle,
   ...(pluginIds.length > 0 ? { pluginRunnerKeys, pluginSupervisorKeys } : {}),
   ...(dataIds.length > 0 ? { dataRunnerKeys, dataSupervisorKeys } : {}),
   ...(withOidc ? { oidcStateKey: await platform('server/oidc-keys', 'stateKey'), oidcSubjectKey: await platform('server/oidc-keys', 'subjectKey') } : {}),
   oidcClientSecrets,
-});
+}, undefined, verifiersFor(suite).checkpointSigAlgs);
 if (!checked.ok) {
   console.error(checked.error);
   process.exit(1);
@@ -101,17 +124,22 @@ const { db, deps, columnKeys, runnerPool } = composeServices(
     hostSecret: config.hostSecret,
     modelGatewayUrl: config.modelGatewayUrl,
     modelTokens: {
+      // Spec 021 (sm): glm4_ through the provider (KV server/model-token-sm2), verified with its published key set.
+      ...(provider !== undefined ? { sm2: { sign: (id: Uint8Array, message: Uint8Array) => provider.sm2Sign('model-token', id, message), publicKey: async (v: number) => (await provider.sm2PublicKeys('model-token')).get(v) } } : {}),
       sign: (message) => secrets.sign(MODEL_TOKEN_KEY, message),
       publicKey: async (version) => modelTokenKeys.get(version) ?? (await modelTokenKeys.refresh(), modelTokenKeys.all().get(version)),
     },
     // Spec 020: both KEKs of a new tenant (columns and handles); DEK version 1 follows on first use or maintenance.
+    // Spec 021 (sm): the columns KEK and the instruction HMAC key (the data plane creates its handles KEK itself).
     tenantKeys: {
       create: async (tenantId) => {
+        if (provider !== undefined) return provider.createTenantKeys(tenantId, 'columns');
         await secrets.createTenantKey(tenantId);
         await secrets.createHandlesKey(tenantId);
       },
     },
-    envelope: { columns: secrets.dekWrapper('columns'), hmac: secrets.tenantHmac() },
+    envelope: provider !== undefined ? { columns: new ProviderDekWrapper(provider, 'columns'), hmac: new ProviderTenantHmac(provider) } : { columns: secrets.dekWrapper('columns'), hmac: secrets.tenantHmac() },
+    suite,
     workspaceRoot: config.workspaceRoot,
     approvalTimeouts: config.approvalTimeouts,
     presets: config.presets,
@@ -188,6 +216,21 @@ const { db, deps, columnKeys, runnerPool } = composeServices(
   },
   (o) => log(o),
 );
+// Spec 021 AC1 / AC13: suite, self-test, platform record (and the database SM3), 60-second re-read; refuse otherwise.
+try {
+  await startCryptoSuite(db, env, {
+    log: (o) => log(o),
+    provider: suite.columnAlg === 2 ? 'soft' : 'transit',
+    checkDatabaseSm3: true,
+    onMismatch: (error) => {
+      log({ level: 'alert', event: 'crypto.suite-mismatch', error: error.message });
+      process.exit(1);
+    },
+  });
+} catch (error) {
+  console.error(JSON.stringify({ level: 'fatal', event: (error as { code?: string }).code ?? 'crypto-suite-mismatch', error: (error as Error).message }));
+  process.exit(1);
+}
 const app = await buildApp(deps, { cookieSecure: config.cookieSecure, trustedProxies: config.trustedProxies, logLevel: env.LOG_LEVEL ?? 'info' });
 const internal = await buildInternalApp(deps, { logLevel: env.LOG_LEVEL ?? 'info' });
 log = ({ level, ...o }) => (level === 'alert' ? app.log.error(o, 'alert') : app.log.info(o, 'event'));

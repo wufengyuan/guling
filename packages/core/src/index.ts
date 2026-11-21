@@ -28,7 +28,7 @@ export {
 } from './runtime-pool.ts';
 export * from './personal-instances.ts';
 export { parseVerdict, type SupervisorClient, type Verdict } from './supervisor.ts';
-export { boundedPayload, EventLog, SessionService, type EventStore, type Purpose, type SessionBreakGlass, type SessionConfig, type SessionRecord, type SessionStatus, type SessionStore, type SessionSweepSource, type StoredEvent } from './sessions.ts';
+export { AUDIT_NAME_MAC_DOMAIN, boundedPayload, EventLog, SessionService, type EventStore, type Purpose, type SessionBreakGlass, type SessionConfig, type SessionRecord, type SessionStatus, type SessionStore, type SessionSweepSource, type StoredEvent } from './sessions.ts';
 export {
   APPROVAL_STATUSES,
   ApprovalService,
@@ -44,7 +44,10 @@ export {
   type NewApproval,
 } from './approvals.ts';
 export {
+  ALG_SWITCHED,
   GENESIS_HASH,
+  INTL_AUDIT_ALGS,
+  auditAlgStep,
   auditHash,
   auditOrAlert,
   auditPayload,
@@ -54,6 +57,7 @@ export {
   type AuditEvent,
   type AuditRow,
   type AuditSink,
+  type AlgReason,
   type ChainCheck,
   type Transactor,
 } from './audit.ts';
@@ -139,7 +143,12 @@ export { InProcessTodoHub, MAX_TODO_STREAMS_PER_MEMBER, TodoNotifier, type TodoK
 export {
   BREAK_REASONS,
   CHECKPOINT_KIND,
+  CHECKPOINT_VERSION_SM,
   EMPTY_EVENTS_ROOT,
+  EMPTY_EVENTS_ROOT_SM3,
+  checkpointHashAlg,
+  coverageProblem,
+  type CoverageReason,
   LOOKBACK_MS,
   MAX_ANOMALIES,
   MAX_CHECKPOINT_BODY,
@@ -244,3 +253,4 @@ export * from './authoring/draft-decision.ts';
 export * from './authoring/authoring-service.ts';
 export * as dataPlugins from './data-plugins/index.ts';
 export { processDataResult, parseLossless, credentialEchoes, mountIdOf, sandboxKeyOf, mountUrlOf, mountPathOf, dataMountsOf, dataDisabledRowsOf, parseDataDeclaration, decideDataIntake, dataIntakeProblems, judgeResolution, validHostname, deniedSet, pinsProblem, deploymentGate, sandboxPortOf, effectiveRoles, toolSignature, confirmationProblem, toolDescriptorOf, type DataDeclaration, type DataServerDecl, type DataToolDecl, type DataToolDescriptor, type DataToolRef, type CompositionArchive, type DataMount, type RawDataResult, type DataMountContext, type DataMountSource, type DataInvoker, type RateLimiter as DataRateLimiter, type DenialThrottle, type DataCallTarget, DataInvokerError, DataPluginService, DataRunnerError, type DataPluginRepository, type DataInstall, type DataRunnerControl } from './data-plugins/index.ts';
+export { cryptoSuiteInfo, type CryptoInfoSource, type CryptoSuiteState } from './crypto-info.ts';

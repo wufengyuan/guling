@@ -3,9 +3,10 @@
 // egress network. Every configuration error refuses to start.
 import { createHash } from 'node:crypto';
 import { MODEL_TOKEN_KEY, ModelGatewayService, ModelKeySource, compileFormats, identifierFormatsDigest } from '@guling/core';
-import { Database, PgAuditSink, PgHostRegistry, PgModelInstanceAuth, PgModelRouteSource, PgTurnWindow, PgUsageSink } from '@guling/db';
+import { Database, startCryptoSuite, PgAuditSink, PgHostRegistry, PgModelInstanceAuth, PgModelRouteSource, PgTurnWindow, PgUsageSink } from '@guling/db';
+import { suiteFromEnv, verifiersFor, type CryptoSuite, type Sm2PublicKey } from '@guling/crypto';
 import { CachedHostRegistry, personalListenerConfig, ValkeyNonceStore, type PersonalListenerConfig } from '@guling/relay-stamp';
-import { connectSecrets, RefreshingKeySet } from '@guling/secrets';
+import { connectSecrets, parseVersionedPems, RefreshingKeySet } from '@guling/secrets';
 import { listenGateway, type Backends, type Listening } from './http.ts';
 import { ListenerGuard, PgInstanceClassSource } from './listener-class.ts';
 import { listenPersonal } from './personal.ts';
@@ -24,6 +25,14 @@ const json = (name: string, fallback?: string): unknown => {
   }
 };
 
+// Spec 021: the suite first (step 4.3c part 1: GULING_CRYPTO=sm is refused, crypto.sm-not-enabled).
+let suite: CryptoSuite;
+try {
+  suite = suiteFromEnv(env);
+} catch (error) {
+  log({ level: 'fatal', event: (error as { code?: string }).code ?? 'crypto-suite-unknown', error: (error as Error).message });
+  process.exit(1);
+}
 // Spec 039 design 7: personal listeners (mTLS + relay stamps). Checked before anything else starts.
 let personal: PersonalListenerConfig | undefined;
 let authoring: PersonalListenerConfig | undefined;
@@ -42,6 +51,21 @@ try {
   await tokenKeys.start();
 } catch {
   log({ level: 'fatal', event: 'secrets.unavailable', category: 'transit-keys' });
+  process.exit(1);
+}
+// Spec 021 AC11 (sm): the glm4_ SM2 public keys from the gateway's own subtree (written by secrets:init-sm / rotate),
+// replaced as a whole every 60 s like the Transit set; the Ed25519 set stays for the 24-hour glm3_ transition.
+let sm2TokenKeys: RefreshingKeySet<Sm2PublicKey> | undefined;
+try {
+  if (suite.modelToken.keyAlg === 'sm2') {
+    sm2TokenKeys = new RefreshingKeySet<Sm2PublicKey>(
+      async () => parseVersionedPems(await secrets.read('platform', 'model-gateway/model-token-sm2-public', 'publicKeysPem'), await secrets.read('platform', 'model-gateway/model-token-sm2-public', 'versions')),
+      { log, convert: (k) => k as Sm2PublicKey },
+    );
+    await sm2TokenKeys.start();
+  }
+} catch {
+  log({ level: 'fatal', event: 'secrets.unavailable', category: 'model-token-sm2' });
   process.exit(1);
 }
 const databaseUrl = env.DATABASE_URL;
@@ -75,11 +99,27 @@ try {
   log({ level: 'fatal', event: 'secrets.unavailable', category: 'database', code: (error as { code?: string }).code });
   process.exit(1);
 }
+// Spec 021 AC1 / AC13: suite, self-test, platform record, 60-second re-read; refuse otherwise.
+try {
+  await startCryptoSuite(db, env, {
+    log,
+    provider: (env.GULING_CRYPTO ?? 'intl') === 'sm' ? 'soft' : 'transit',
+    onMismatch: (error) => {
+      log({ level: 'alert', event: 'crypto.suite-mismatch', error: error.message });
+      process.exit(1);
+    },
+  });
+} catch (error) {
+  log({ level: 'fatal', event: (error as { code?: string }).code ?? 'crypto-suite-mismatch', error: (error as Error).message });
+  process.exit(1);
+}
 let svc: ModelGatewayService;
 try {
   svc = new ModelGatewayService({
+    suite,
     tokenKeys: (v) => tokenKeys.get(v),
     refreshTokenKeys: () => tokenKeys.refreshEarly(),
+    ...(sm2TokenKeys === undefined ? {} : { sm2TokenKeys: (v: number) => sm2TokenKeys.get(v), refreshSm2TokenKeys: () => sm2TokenKeys.refreshEarly() }),
     modelKeys: new ModelKeySource({ read: (path) => secrets.read('kv', path, 'apiKey') }),
     instances: new PgModelInstanceAuth(db, grace),
     routes: new PgModelRouteSource(db),
@@ -108,10 +148,10 @@ if (personal !== undefined) {
   const nonces = new ValkeyNonceStore(personal.valkey);
   const guard = new ListenerGuard('personal', classes, { log });
   const turns = new PgTurnWindow(db, grace);
-  for (const host of personal.bind) listeners.push(await listenPersonal(svc, backends as Backends, { host, port: personal.port, tls: personal.tls, hosts: personal.hosts, registry, nonces, audit: new PgAuditSink(db), guard, log, turns }));
+  for (const host of personal.bind) listeners.push(await listenPersonal(svc, backends as Backends, { host, port: personal.port, tls: personal.tls, hosts: personal.hosts, registry, nonces, audit: new PgAuditSink(db), guard, log, turns, stampVersions: verifiersFor(suite).stampVersions }));
   if (authoring !== undefined) {
     const aguard = new ListenerGuard('authoring', classes, { log });
-    for (const host of authoring.bind) listeners.push(await listenPersonal(svc, backends as Backends, { host, port: authoring.port, tls: authoring.tls, hosts: authoring.hosts, hostClasses: ['personal-nonprod'], registry, nonces, audit: new PgAuditSink(db), guard: aguard, log, turns }));
+    for (const host of authoring.bind) listeners.push(await listenPersonal(svc, backends as Backends, { host, port: authoring.port, tls: authoring.tls, hosts: authoring.hosts, hostClasses: ['personal-nonprod'], registry, nonces, audit: new PgAuditSink(db), guard: aguard, log, turns, stampVersions: verifiersFor(suite).stampVersions }));
   }
 }
 log({ event: 'model-gateway.ready', urls: listeners.map((l) => l.url), backends: Object.keys(backends) });

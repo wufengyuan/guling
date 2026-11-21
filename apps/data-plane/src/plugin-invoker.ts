@@ -4,7 +4,7 @@
 // clean or another instance → out of the catalog; the server's poll recycles it), then the result check (identifier
 // rules and the token itself). Refusals carry fixed texts; nothing the plugin said reaches logs or audit.
 import { pluginArgsProblem, pluginResultProblem, ToolCallRefusal, type AuditSink, type ConnectorClaims, type ConnectorResult, type SupervisorClient, type ToolDescriptor } from '@guling/core';
-import type { Ed25519TokenSigner } from '@guling/crypto';
+import type { ServiceTokenSigner } from '@guling/crypto';
 import type { PluginCatalog } from './plugin-catalog.ts';
 import { RpcError } from './rpc.ts';
 
@@ -24,14 +24,14 @@ type Rpc = (url: string, token: string, method: string, params: Record<string, u
 
 export class PluginInvoker {
   private readonly catalog: PluginCatalog;
-  private readonly signer: Ed25519TokenSigner;
+  private readonly signer: ServiceTokenSigner;
   private readonly rpc: Rpc;
   private readonly supervisors: ReadonlyMap<string, SupervisorClient>;
   private readonly audit: AuditSink;
   private readonly log: (e: Record<string, unknown>) => void;
   private readonly timeoutMs: number;
 
-  constructor(deps: { catalog: PluginCatalog; signer: Ed25519TokenSigner; rpc: Rpc; supervisors: ReadonlyMap<string, SupervisorClient>; audit: AuditSink; log?: (e: Record<string, unknown>) => void; timeoutMs?: number }) {
+  constructor(deps: { catalog: PluginCatalog; signer: ServiceTokenSigner; rpc: Rpc; supervisors: ReadonlyMap<string, SupervisorClient>; audit: AuditSink; log?: (e: Record<string, unknown>) => void; timeoutMs?: number }) {
     this.catalog = deps.catalog;
     this.signer = deps.signer;
     this.rpc = deps.rpc;

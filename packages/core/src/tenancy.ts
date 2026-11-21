@@ -1,6 +1,6 @@
 // Tenancy model and use cases (REQ-TEN-001/002/004, spec 002 AC4–AC6).
 import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
-import { hashPassword } from '@guling/crypto';
+import { hashPassword, INTL, type CryptoSuite } from '@guling/crypto';
 import { authorize, can, isPrivileged, type Principal, type SpaceGrantRef } from './authz.ts';
 import type { CredentialService } from './credentials.ts';
 import { DomainError } from './errors.ts';
@@ -110,13 +110,16 @@ export class TenancyService {
   private readonly tx: Transactor;
   private readonly grants: GrantSupersession | undefined;
   private readonly tenantKeys: TenantKeyCreator | undefined;
+  /** Spec 021: the suite's password KDF for new members (scrypt / PBKDF2-SM3). */
+  private readonly suite: CryptoSuite;
   private readonly supersededListeners: ((tenantId: string, spaceId: string, memberId: string) => void)[] = [];
   private readonly rolesListeners: ((tenantId: string, spaceId: string, memberId: string, roles: readonly string[]) => Promise<void> | void)[] = [];
   private readonly endedListeners: ((tenantId: string, ended: { memberId: string } | { spaceId: string }) => Promise<unknown> | void)[] = [];
 
-  constructor(deps: { repo: TenancyRepo; sessions: WebSessionService; credentials: CredentialService; audit: AuditSink; tx?: Transactor; grants?: GrantSupersession; tenantKeys?: TenantKeyCreator }) {
+  constructor(deps: { repo: TenancyRepo; sessions: WebSessionService; credentials: CredentialService; audit: AuditSink; tx?: Transactor; grants?: GrantSupersession; tenantKeys?: TenantKeyCreator; suite?: CryptoSuite }) {
     this.grants = deps.grants;
     this.tenantKeys = deps.tenantKeys;
+    this.suite = deps.suite ?? INTL;
     this.repo = deps.repo;
     this.sessions = deps.sessions;
     this.credentials = deps.credentials;
@@ -220,7 +223,7 @@ export class TenancyService {
     assertSeparationOfDuties(roles);
     if (input.password !== undefined && input.password.length < 10) throw new DomainError('invalid', '密码至少 10 个字符');
     // Hash outside the transaction: scrypt is slow and must not hold the tenant's audit lock.
-    const passwordHash = input.password === undefined ? null : await hashPassword(input.password);
+    const passwordHash = input.password === undefined ? null : await hashPassword(input.password, this.suite);
     return this.tx.inTenant(p.tenantId, async () => {
       const member = await this.repo.createMember(p.tenantId, { login: input.login, displayName: input.displayName, passwordHash, tenantRoles: roles });
       // Ids and roles only: the login is identifying and lives in the members table (L4).

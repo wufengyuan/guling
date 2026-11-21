@@ -89,3 +89,7 @@ REQ-DP-004 要求：真实 id ↔ `h_…` 句柄确定性映射（按租户密�
 - **存量重加密**：在 data-plane 身份下以一次性子命令执行（`backfill_entity_handles_sealed`，期望值为旧密文字节的 SHA-256，只在回填窗口内授予 `guling_dataplane`）；旧方案的解密只存在于该子命令，4.3c 第一项任务删除。HKDF 派生的映射加密密钥随之退役。
 - **HMAC 句柄密钥不变**：句柄值、主密钥指纹与 `register_handle_key` 不变；每次解析与回填自检都以 HMAC 重算句柄，不符即拒绝（`handle.integrity-failed`，日志只带命名空间，不带句柄）。
 - **加密擦除**：删除租户时同时删除 `guling-tenant-<id>` 与 `guling-handles-<id>`（5.3）。
+
+## 补充（2026-11-22，ADR-0026，步骤 4.3c 第一部分）
+
+按 ADR-0026（规格 021，迁移 0032）：句柄方案按租户首次使用时固定（`tenants.handle_scheme`，由 `handle_scheme_pin()` 按平台套件决定，设置后不可改；只有 data-plane 可调用）；方案 2 = HKDF-SM3 派生的每租户密钥 + HMAC-SM3，句柄格式不变；已固定为方案 1 的租户保持 HMAC-SHA256（NFR-CMP-001 的永久例外）；`intl` 的校验方只接受方案 1，行方案与租户方案不符即 `crypto-integrity`。"HMAC 密钥导入 Transit"的选项经评估不采用（规格 021 设计）。**ADR-0025 补充中的一次性句柄回填子命令与 `LegacyHandleOpener` 已删除**（规格 020 的约定；发布说明：须先经 4.3b 版本升级）。只属于切换的部分（`sm` 策略集的应用、`audit.alg-switched` 的实际写入、旧签名能力的收回）随第二部分（路线图 8.2）；第一部分 `GULING_CRYPTO=sm` 在启动时拒绝（`crypto.sm-not-enabled`）。

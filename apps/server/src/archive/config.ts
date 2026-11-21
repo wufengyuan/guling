@@ -1,7 +1,7 @@
 // Archiver startup configuration (spec 018 design "archiver 入口", spec 019 AC4 / AC7). Pure: environment and the secrets
 // already read from OpenBao in, the configuration or the reason for refusing out. Every refusal stops the process.
 import type { CheckpointSignerPort } from '@guling/core';
-import { CheckpointKeyring, Ed25519CheckpointSigner, type RetiredKeys } from '@guling/crypto';
+import { CheckpointKeyring, Ed25519CheckpointSigner, Sm2CheckpointSigner, type CheckpointSigAlg, type RetiredKeys } from '@guling/crypto';
 
 /** What the archiver reads from OpenBao (spec 019): no secret file is mounted any more. */
 export interface ArchiverSecrets {
@@ -12,10 +12,15 @@ export interface ArchiverSecrets {
   /** `platform/archiver/peer-public-keys`: the service-token public keys the audit key must differ from. */
   serverPublicKey: string;
   dataPlanePublicKey: string;
+  /** Spec 021 AC7: the SM2 service-token public keys (same entry, sm suite); the audit key must differ from them too. */
+  peerSm2PublicKeys?: string[];
   /** `platform/archiver/s3` field `secretKey`. */
   s3SecretKey: string;
-  /** OpenBao: the Transit signer (checked against the keyring at each checkpoint); file backend / tests: a local key. */
-  signer: { privatePem: string } | ((keyring: CheckpointKeyring) => CheckpointSignerPort);
+  /**
+   * OpenBao intl: the Transit signer (checked against the keyring at each checkpoint); sm: the SM2 private key from
+   * `platform/archiver/checkpoint-sm2/v<N>` (`alg: 'SM2'`); file backend / tests: a local Ed25519 key.
+   */
+  signer: { privatePem: string; alg?: 'Ed25519' | 'SM2' } | ((keyring: CheckpointKeyring) => CheckpointSignerPort);
 }
 
 export interface ArchiverConfig {
@@ -42,10 +47,10 @@ const intIn = (raw: string | undefined, def: number, min: number, max: number): 
 };
 
 /** Splits a PEM bundle into its blocks (kid → PEM) for the public-key objects. */
-function pemByKid(bundle: string, ring: CheckpointKeyring): Map<string, string> {
+function pemByKid(bundle: string, ring: CheckpointKeyring, sigAlgs: ReadonlySet<CheckpointSigAlg>): Map<string, string> {
   const out = new Map<string, string>();
   for (const block of bundle.match(/-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----/g) ?? []) {
-    const kid = CheckpointKeyring.fromPemBundle(block).fingerprints()[0]!.kid;
+    const kid = CheckpointKeyring.fromPemBundle(block, [], undefined, sigAlgs).fingerprints()[0]!.kid;
     if (ring.has(kid)) out.set(kid, `${block}\n`);
   }
   return out;
@@ -54,7 +59,10 @@ function pemByKid(bundle: string, ring: CheckpointKeyring): Map<string, string> 
 const RETIRED = ['DATABASE_URL_ARCHIVER', 'DATABASE_URL_ARCHIVER_FILE', 'AUDIT_SIGNING_KEY', 'AUDIT_SIGNING_KEY_FILE', 'ARCHIVE_S3_SECRET_KEY', 'ARCHIVE_S3_SECRET_KEY_FILE', 'AUDIT_PUBLIC_KEYS', 'AUDIT_PUBLIC_KEYS_FILE', 'SERVER_PUBLIC_KEY_FILE', 'DATA_PLANE_PUBLIC_KEY_FILE'];
 export const ARCHIVER_DATABASE_URL = /^postgres:\/\/guling_archiver@[^:/@]+(:\d+)?\/guling$/;
 
-export function validateArchiverConfig(env: Record<string, string | undefined>, secrets: ArchiverSecrets): ArchiverConfigResult {
+const INTL_SIG_ALGS: ReadonlySet<CheckpointSigAlg> = new Set<CheckpointSigAlg>(['Ed25519']);
+
+/** `sigAlgs`: checkpoint key algorithms the suite allows (`verifiersFor(suite).checkpointSigAlgs`; default intl). */
+export function validateArchiverConfig(env: Record<string, string | undefined>, secrets: ArchiverSecrets, sigAlgs: ReadonlySet<CheckpointSigAlg> = INTL_SIG_ALGS): ArchiverConfigResult {
   // Spec 019 AC4: the spec 018 secret files are retired; a leftover setting is a configuration error.
   for (const name of RETIRED) if (env[name] !== undefined) return refuse(`${name} is retired: the archiver reads its secrets from OpenBao (spec 019)`);
   const databaseUrl = env.DATABASE_URL ?? '';
@@ -72,12 +80,13 @@ export function validateArchiverConfig(env: Record<string, string | undefined>, 
   if (plain !== undefined && plain !== '1') return refuse('GULING_ALLOW_PLAINTEXT_ARCHIVE accepts only 1');
   // Honoured only when NODE_ENV is explicitly development or test: unset or anything else counts as production.
   if (plain === '1' && env.NODE_ENV !== 'development' && env.NODE_ENV !== 'test') return refuse('GULING_ALLOW_PLAINTEXT_ARCHIVE is refused in production (honoured only with NODE_ENV=development or test; backfill the encrypted payload first, step 4.3b)');
-  const forbidden = [secrets.serverPublicKey, secrets.dataPlanePublicKey];
+  const forbidden = [secrets.serverPublicKey, secrets.dataPlanePublicKey, ...(secrets.peerSm2PublicKeys ?? [])];
   let keyring: CheckpointKeyring;
   let signer: CheckpointSignerPort;
   try {
-    keyring = CheckpointKeyring.fromPemBundle(secrets.auditPublicKeys, forbidden, secrets.retired);
-    signer = typeof secrets.signer === 'function' ? secrets.signer(keyring) : Ed25519CheckpointSigner.fromPem(secrets.signer.privatePem, keyring, forbidden);
+    keyring = CheckpointKeyring.fromPemBundle(secrets.auditPublicKeys, forbidden, secrets.retired, sigAlgs);
+    const s = secrets.signer;
+    signer = typeof s === 'function' ? s(keyring) : s.alg === 'SM2' ? Sm2CheckpointSigner.fromPem(s.privatePem, keyring, forbidden) : Ed25519CheckpointSigner.fromPem(s.privatePem, keyring, forbidden);
   } catch (error) {
     return refuse(`audit signing key refused: ${(error as Error).message}`);
   }
@@ -110,7 +119,7 @@ export function validateArchiverConfig(env: Record<string, string | undefined>, 
       databaseUrl,
       signer,
       keyring,
-      publicKeysPem: pemByKid(secrets.auditPublicKeys, keyring),
+      publicKeysPem: pemByKid(secrets.auditPublicKeys, keyring, sigAlgs),
       s3: { endpoint: endpoint.origin, region, bucket, accessKey, secretKey: secrets.s3SecretKey.trim() },
       retentionDays,
       maxLagDays,

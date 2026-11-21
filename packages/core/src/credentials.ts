@@ -1,5 +1,5 @@
 // Kernel session credentials (ADR-0010, spec 002 AC7/AC9): opaque `gls_` values mounted as a tool-bus header.
-import { randomToken, sha256Hex } from '@guling/crypto';
+import { acceptsCredential, credentialHash, INTL, randomToken, type CryptoSuite } from '@guling/crypto';
 
 export interface CredentialContext {
   tenantId: string;
@@ -26,18 +26,28 @@ export interface CredentialStore {
 
 export type CredentialCheck = { ok: true; context: CredentialContext } | { ok: false; reason: 'malformed' | 'unknown' | 'instance-mismatch' | 'error' };
 
-export const CREDENTIAL_PATTERN = /^gls_[A-Za-z0-9_-]{43}$/;
+/** `gls_` (SHA-256 storage hash) or `gls2_` (sm suite, SM3; spec 021 AC11). */
+export const CREDENTIAL_PATTERN = /^gls2?_[A-Za-z0-9_-]{43}$/;
 
 export class CredentialService {
   private readonly store: CredentialStore;
+  private readonly suite: CryptoSuite;
 
-  constructor(store: CredentialStore) {
+  /** `suite` (spec 021 AC11): sm issues `gls2_`; `gls_` stays accepted until the database expires it (switch + 24 h). */
+  constructor(store: CredentialStore, suite: CryptoSuite = INTL) {
     this.store = store;
+    this.suite = suite;
+  }
+
+  /** The storage hash of a presented credential, or undefined when its form or prefix is not accepted by the suite. */
+  hashOf(credential: string | undefined): string | undefined {
+    if (credential === undefined || !CREDENTIAL_PATTERN.test(credential) || !acceptsCredential(this.suite, credential, 'kernel')) return undefined;
+    return credentialHash(credential);
   }
 
   async issue(ctx: CredentialContext): Promise<string> {
-    const credential = randomToken('gls');
-    await this.store.insert(sha256Hex(credential), ctx);
+    const credential = randomToken(this.suite.credentialPrefixes.kernel);
+    await this.store.insert(credentialHash(credential), ctx);
     return credential;
   }
 
@@ -46,9 +56,10 @@ export class CredentialService {
    * only valid from the instance it was issued for.
    */
   async verify(credential: string | undefined, expectedInstanceId: string): Promise<CredentialCheck> {
-    if (credential === undefined || !CREDENTIAL_PATTERN.test(credential)) return { ok: false, reason: 'malformed' };
+    const hash = this.hashOf(credential);
+    if (hash === undefined) return { ok: false, reason: 'malformed' };
     try {
-      const context = await this.store.lookup(sha256Hex(credential));
+      const context = await this.store.lookup(hash);
       if (context === undefined) return { ok: false, reason: 'unknown' };
       if (context.instanceId !== expectedInstanceId) return { ok: false, reason: 'instance-mismatch' };
       return { ok: true, context };
@@ -59,12 +70,13 @@ export class CredentialService {
 
   /** New credential for the same session (e.g. on resume); the old one stops working. */
   async rotate(oldCredential: string, ctx: CredentialContext): Promise<string> {
-    const old = await this.store.lookup(sha256Hex(oldCredential));
+    const oldHash = this.hashOf(oldCredential);
+    const old = oldHash === undefined ? undefined : await this.store.lookup(oldHash);
     if (old === undefined || old.tenantId !== ctx.tenantId || old.sessionId !== ctx.sessionId || old.memberId !== ctx.memberId) {
       throw new Error('credential rotation refused: old credential does not belong to this session');
     }
     const fresh = await this.issue(ctx);
-    await this.store.revoke(ctx.tenantId, sha256Hex(oldCredential));
+    await this.store.revoke(ctx.tenantId, oldHash!);
     return fresh;
   }
 

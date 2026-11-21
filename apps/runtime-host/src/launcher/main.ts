@@ -12,11 +12,22 @@ import { fileURLToPath } from 'node:url';
 import {
   checkHardening, delegateCgroups, hostForm, kernelChecks, LAUNCHER_CAP_MASK, PERSONAL_LAUNCHER_LEAF, PERSONAL_SANDBOX_PARENT, personalRunscGlobalFlags, RUNSC_PATH, versionMatches,
 } from '@guling/gvisor';
+import { suiteFromEnv, type CryptoSuite } from '@guling/crypto';
 import { LauncherError, parseLauncherRequest, type LauncherEvent } from '../launcher-protocol.ts';
 import { HOST_UID, Launcher, type LauncherSys, type PrepShape } from './launcher.ts';
 
 const env = process.env;
 const log = (e: Record<string, unknown>) => console.log(JSON.stringify({ ts: new Date().toISOString(), src: 'launcher', ...e }));
+// Spec 021 AC18 (NFR-SEC-003): the suite before the hardening checks, any secret or the host process; step 4.3c part 1
+// refuses GULING_CRYPTO=sm (crypto.sm-not-enabled). The host process inherits GULING_CRYPTO (stamp key, A1); intake
+// sandboxes get the suite's HMAC algorithm (A10).
+let suite: CryptoSuite;
+try {
+  suite = suiteFromEnv(env);
+} catch (error) {
+  log({ level: 'fatal', event: (error as { code?: string }).code ?? 'crypto-suite-unknown', error: (error as Error).message });
+  process.exit(1);
+}
 const list = (v: string | undefined) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const int = (name: string, fallback: number) => {
   const n = Number(env[name] ?? fallback);
@@ -210,7 +221,7 @@ for (const d of new Set([env.HOST_SECRET_FILE ?? '/run/secrets/x', env.RELAY_TLS
 }
 
 // 6. The host process: uid 10010, no capabilities, no-new-privs, a filtered environment.
-const pass = ['HOST_CLASS', 'HOST_ID', 'PORT', 'HOST', 'MAX_INSTANCES', 'RELAY_CONN_MAX', 'RELAY_UPSTREAM_MODEL', 'RELAY_UPSTREAM_DP', 'RELAY_UPSTREAM_PKG', 'RELAY_SERVERNAME_MODEL', 'RELAY_SERVERNAME_DP', 'RELAY_SERVERNAME_PKG', 'NODE_ENV', 'TZ'];
+const pass = ['GULING_CRYPTO', 'HOST_CLASS', 'HOST_ID', 'PORT', 'HOST', 'MAX_INSTANCES', 'RELAY_CONN_MAX', 'RELAY_UPSTREAM_MODEL', 'RELAY_UPSTREAM_DP', 'RELAY_UPSTREAM_PKG', 'RELAY_SERVERNAME_MODEL', 'RELAY_SERVERNAME_DP', 'RELAY_SERVERNAME_PKG', 'NODE_ENV', 'TZ'];
 const hostEnv: Record<string, string> = { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: HOST_DIR, PERSONAL_HOST_DIR: HOST_DIR };
 for (const k of pass) if (env[k] !== undefined) hostEnv[k] = env[k]!;
 const host: ChildProcess = spawn('/usr/bin/setpriv', [
@@ -218,6 +229,7 @@ const host: ChildProcess = spawn('/usr/bin/setpriv', [
 ], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'], env: hostEnv, cwd: '/' });
 
 const launcher = new Launcher({
+  intakeHmacAlg: suite!.hash.name,
   root: ROOT,
   bundles: BUNDLES,
   rootfs: env.SANDBOX_ROOTFS ?? '/opt/sbxroot',

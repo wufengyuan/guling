@@ -1,6 +1,6 @@
 // Audit-scope forensic packages (spec 018 AC8, AC9): read in one REPEATABLE READ snapshot, sealed in memory, audited
 // before release. Only audit rows (L2, entities as handles) — never session events or resolved handles.
-import { createHash } from 'node:crypto';
+import { INTL, type CryptoSuite } from '@guling/crypto';
 import { canonicalJson, type AuditRow, type AuditSink, type Transactor } from '../audit.ts';
 import { authorize, type Principal } from '../authz.ts';
 import { DomainError } from '../errors.ts';
@@ -35,7 +35,8 @@ export interface ForensicExportRequest {
 
 export interface ForensicPackage {
   bytes: Buffer;
-  sha256: string;
+  /** Digest of the package file with the suite's hash (spec 021: sha256 under intl, sm3 under sm). */
+  digest: { alg: 'sha256' | 'sm3'; hex: string };
   tenantCode: string;
   counts: { keys: number; checkpoints: number; audit: number; boundary: number; unsigned: number };
 }
@@ -60,8 +61,11 @@ export class ForensicService {
   private readonly maxPlaintext: number;
   private readonly running = new Set<string>();
   private readonly now: () => Date;
+  private readonly suite: CryptoSuite;
 
-  constructor(deps: { reader: ForensicReader; keys: CheckpointKeysPort; seal: (plaintext: Buffer, password: string) => Buffer; audit: AuditSink; tx: Transactor; limiter: RateLimiter; maxPlaintext?: number; now?: () => Date }) {
+  /** `suite` (spec 021 AC8): package format v1 (intl) or v2 (sm), the digest and the manifest's algorithm lists. */
+  constructor(deps: { reader: ForensicReader; keys: CheckpointKeysPort; seal: (plaintext: Buffer, password: string) => Buffer; audit: AuditSink; tx: Transactor; limiter: RateLimiter; maxPlaintext?: number; now?: () => Date; suite?: CryptoSuite }) {
+    this.suite = deps.suite ?? INTL;
     this.reader = deps.reader;
     this.keys = deps.keys;
     this.seal = deps.seal;
@@ -111,12 +115,15 @@ export class ForensicService {
         const spki = this.keys.spki(kid);
         // The server lacks a public key the checkpoints name: refuse rather than ship an unverifiable package.
         if (spki === undefined) throw new DomainError('unavailable', '缺少检查点所用的审计公钥，未导出');
-        return canonicalJson({ t: 'key', kid, alg: 'Ed25519', spki: spki.toString('base64') });
+        const alg = this.keys.alg?.(kid) ?? 'Ed25519';
+        return canonicalJson({ t: 'key', kid, alg, spki: spki.toString('base64') });
       });
       const anchor = from === 0 ? 0 : cps[0]!.auditSeq;
       const last = cps.at(-1)?.auditSeq ?? 0;
       const body: string[] = [];
       const counts = { keys: keyLines.length, checkpoints: cps.length, audit: 0, boundary: 0, unsigned: 0 };
+      const auditAlgs = new Set<string>();
+      const sigAlgs = new Set(cps.map((c) => this.keys.alg?.(c.kid) ?? 'Ed25519'));
       const add = (line: string) => {
         bytes += Buffer.byteLength(line, 'utf8') + 1;
         if (bytes > this.maxPlaintext) throw new DomainError('too-large', '取证包超过 64 MiB，请缩小检查点区间', { publicCode: 'package-too-large' });
@@ -126,27 +133,40 @@ export class ForensicService {
       if (last > anchor) {
         for await (const r of s.auditRows(anchor, last)) {
           add(auditLine('audit', r));
+          auditAlgs.add(r.alg);
           counts.audit++;
         }
       }
       if (includeTail) {
         for await (const r of s.auditRows(Math.max(last, anchor), undefined)) {
           add(auditLine('audit', r));
+          auditAlgs.add(r.alg);
           counts.audit++;
           counts.unsigned++;
         }
       } else if (cps.length > 0) {
         for await (const r of s.auditRows(last, last + 1)) {
           add(auditLine('boundary', r));
+          auditAlgs.add(r.alg);
           counts.boundary = 1;
         }
       }
-      return { code: await s.tenantCode(), cps, keyLines, body, counts, toCheckpoint: cps.at(-1)?.seq ?? null };
+      return { code: await s.tenantCode(), cps, keyLines, body, counts, toCheckpoint: cps.at(-1)?.seq ?? null, auditAlgs, sigAlgs };
     });
+    const v2 = this.suite.packageFormat === 'guling-forensic-package-v2';
+    // v2: the algorithms actually present, as sorted lists (spec 021 AC8); v1: the fixed v1 values.
+    const algorithms = v2
+      ? {
+          auditHash: [...built.auditAlgs].toSorted().map((a) => `guling-audit-v1/${a}`),
+          checkpointSignature: [...built.sigAlgs].toSorted(),
+          kdf: 'pbkdf2-sm3',
+          cipher: 'sm4-ctr-hmac-sm3',
+        }
+      : { auditHash: 'guling-audit-v1/sha256', checkpointSignature: 'Ed25519', kdf: 'scrypt', cipher: 'aes-256-gcm' };
     push(
       canonicalJson({
         t: 'manifest',
-        format: 'guling-forensic-v1',
+        format: v2 ? 'guling-forensic-v2' : 'guling-forensic-v1',
         tenantId: p.tenantId,
         tenantCode: built.code,
         scope: 'audit',
@@ -158,7 +178,7 @@ export class ForensicService {
         exportedBy: p.memberId,
         exportedAt: this.now().toISOString(),
         counts: built.counts,
-        algorithms: { auditHash: 'guling-audit-v1/sha256', checkpointSignature: 'Ed25519', kdf: 'scrypt', cipher: 'aes-256-gcm' },
+        algorithms,
         instructions: INSTRUCTIONS,
       }),
     );
@@ -166,7 +186,7 @@ export class ForensicService {
     lines.push(...built.body);
     lines.push(canonicalJson({ t: 'end', records: lines.length }));
     const sealed = this.seal(Buffer.from(`${lines.join('\n')}\n`, 'utf8'), req.password);
-    const sha256 = createHash('sha256').update(sealed).digest('hex');
+    const digest = { alg: this.suite.hash.name, hex: this.suite.hash.hex(sealed) };
     // Audit first, release after: a failed audit write (503) means no package leaves the server.
     await this.tx.inTenant(p.tenantId, () =>
       Promise.resolve(
@@ -175,10 +195,10 @@ export class ForensicService {
           tenantId: p.tenantId,
           actor: p.memberId,
           target: p.tenantId,
-          after: { scope: 'audit', fromCheckpoint: from, toCheckpoint: built.toCheckpoint, includeUnsignedTail: includeTail, counts: built.counts, caseRef: req.caseRef, sha256 },
+          after: { scope: 'audit', fromCheckpoint: from, toCheckpoint: built.toCheckpoint, includeUnsignedTail: includeTail, counts: built.counts, caseRef: req.caseRef, [digest.alg]: digest.hex },
         }),
       ),
     );
-    return { bytes: sealed, sha256, tenantCode: built.code, counts: built.counts };
+    return { bytes: sealed, digest, tenantCode: built.code, counts: built.counts };
   }
 }

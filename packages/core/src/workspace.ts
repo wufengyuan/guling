@@ -1,4 +1,5 @@
 // Per-user workspace directories and the three-level AGENTS.md chain (spec 003 AC5, ADR-0014).
+import { INTL, type CryptoSuite, type HashFn } from '@guling/crypto';
 import { authorize, type Principal } from './authz.ts';
 import { DomainError } from './errors.ts';
 import { cryptoUnavailable, type TenantHmac } from './envelope/ports.ts';
@@ -102,7 +103,7 @@ export class InstructionService {
     // Tenant and space texts reach every member's model context: changes are audited (content by a keyed MAC only),
     // in the same transaction as the change (spec 005 AC4). The MAC is computed before the transaction (spec 020 AC13):
     // a Transit failure is 503 crypto-unavailable with neither content nor audit changed.
-    let mac: { mac: Buffer; kekVersion: number };
+    let mac: Awaited<ReturnType<TenantHmac['hmac']>>;
     try {
       mac = await this.hmac.hmac(p.tenantId, Buffer.from(content, 'utf8'));
     } catch (error) {
@@ -110,7 +111,7 @@ export class InstructionService {
     }
     await this.tx.inTenant(p.tenantId, async () => {
       await this.store.put(p.tenantId, scope, scopeId, content, p.memberId);
-      await this.audit.record({ type: 'instructions.updated', tenantId: p.tenantId, actor: p.memberId, target: `${scope}:${scopeId}`, after: { hmacSha256: mac.mac.toString('base64'), kekVersion: mac.kekVersion, bytes: Buffer.byteLength(content, 'utf8') } });
+      await this.audit.record({ type: 'instructions.updated', tenantId: p.tenantId, actor: p.memberId, target: `${scope}:${scopeId}`, after: mac.alg === 'sm3' ? { hmacSm3: mac.mac.toString('base64'), keyVersion: mac.kekVersion, bytes: Buffer.byteLength(content, 'utf8') } : { hmacSha256: mac.mac.toString('base64'), kekVersion: mac.kekVersion, bytes: Buffer.byteLength(content, 'utf8') } });
     });
   }
 }
@@ -130,9 +131,12 @@ export class WorkspaceService {
   private readonly fs: WorkspaceFs;
   private readonly store: InstructionStore;
   private readonly marginBytes: number;
+  /** Spec 021 table A A9: the suite's hash of the rendered preset file (`~p<h>` and sessions.preset_hash). */
+  private readonly fileHash: HashFn;
   private readonly log: (event: Record<string, unknown>) => void;
 
-  constructor(root: string, fs: WorkspaceFs, store: InstructionStore, options: { presetBudgetMarginBytes?: number; log?: (event: Record<string, unknown>) => void } = {}) {
+  constructor(root: string, fs: WorkspaceFs, store: InstructionStore, options: { presetBudgetMarginBytes?: number; log?: (event: Record<string, unknown>) => void; suite?: CryptoSuite } = {}) {
+    this.fileHash = (options.suite ?? INTL).hash;
     this.root = root.replace(/\/+$/, '');
     this.fs = fs;
     this.store = store;
@@ -173,7 +177,7 @@ export class WorkspaceService {
 
   private renderPreset(texts: Record<InstructionScope, string>, preset: PresetLayer): { content: string; hash: Buffer } {
     const content = renderPresetSessionFile({ member: texts.member, title: preset.title, label: preset.label, instructions: preset.instructions, space: texts.space, tenant: texts.tenant });
-    return { content, hash: presetFileHash(content) };
+    return { content, hash: presetFileHash(content, this.fileHash) };
   }
 
   /**
@@ -182,7 +186,7 @@ export class WorkspaceService {
    */
   private renderPersonalPreset(texts: Record<InstructionScope, string>, preset: PresetLayer): { content: string; hash: Buffer } {
     const content = renderPresetSessionFile({ member: '', title: preset.title, label: preset.label, instructions: preset.instructions, space: texts.space, tenant: texts.tenant });
-    return { content, hash: presetFileHash(content) };
+    return { content, hash: presetFileHash(content, this.fileHash) };
   }
 
   /** Spec 040 AC15: the composition's preset set — first 32 hex digits of each personal preset file hash, sorted, unique. */
@@ -256,7 +260,7 @@ export class WorkspaceService {
     const dir = this.presetDir(tenantId, spaceId, memberId, hash);
     const existing = await this.fs.readFile(`${dir}/AGENTS.md`);
     if (existing !== undefined) {
-      if (presetFileHash(existing).equals(hash)) return { workingDirectory: dir, hash };
+      if (presetFileHash(existing, this.fileHash).equals(hash)) return { workingDirectory: dir, hash };
       this.log({ level: 'alert', event: 'preset.layer-mismatch', tenantId, spaceId });
       throw new DomainError('conflict', 'preset 说明文件与预期不一致，已告警，请稍后再试', { publicCode: 'preset-content-blocked' });
     }
@@ -276,7 +280,7 @@ export class WorkspaceService {
     const existing = await this.fs.readFile(`${dir}/AGENTS.md`);
     const texts = await this.texts(tenantId, spaceId, memberId);
     await this.writeUpperLevels(tenantId, spaceId, texts, rootMarker);
-    if (existing !== undefined) return presetFileHash(existing).equals(hash) ? dir : undefined;
+    if (existing !== undefined) return presetFileHash(existing, this.fileHash).equals(hash) ? dir : undefined;
     const layer = await source();
     if (layer === undefined) return undefined;
     const rendered = this.renderPreset(texts, layer);
