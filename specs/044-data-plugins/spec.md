@@ -383,3 +383,4 @@ roadmap-step: 9.6
   - AC1：`launch.entry` 须以 `.js`、`.mjs` 或 `.cjs` 结尾（`not-a-js-module`）；内核导入的豁免只认根包自己的 `dsh.bundle.patch` 文件（入库报告的 `bundlePatches`）。
   - AC18：`REQ-DP-010 回合外调用被拒且按会话限速` 为数据平面隔离测试（`apps/data-plane/test/data-rate-limit.isolation.test.ts`；全栈的回合外拒绝另见 `e2e/data-plugins/data-gateway.isolation.test.ts`）。
 - 2026-11-21 规格 045（步骤 9.7）注记：AC19 的"数据插件"页、"数据源"页、数据源允许清单与数据插件运行器页已由管理控制台实现；另加两个只读的空间视图（`admin-console.yaml`）。
+- 2026-11-21 规格 046（步骤 9.6a）注记："不做"第 1 条与协调者决定 1（HTTP 数据 MCP 服务器入库即拒绝）已由[规格 046](../046-http-data-mcp/spec.md) 实现为沙箱内的 Streamable HTTP 服务器（端点只有 `{ port, path }`，运行器经自有隧道访问沙箱回环）；`data-transport-unsupported` 不再因 `http` 产生（原因码保留给历史版本）。运行器以严格模式复核沙箱规格（未知键即 `launch-invalid`，对 stdio 同样适用）；`data-init` 交给服务器的环境去掉全部 `GULING_*`、只保留 `GULING_CLAIMS_KEYS`（交给 stdio 服务器的实际环境不变）。stdio 路径的 OCI 规格与命令行逐字节不变（AC14 回归测试锁定）。

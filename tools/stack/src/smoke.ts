@@ -683,6 +683,7 @@ export const FINAL_CHECKS: Check[] = [
   intakeHostIsolated,
   // Spec 044 (T013, AC18): after the market probe (the vulnerability database import).
   synthDataPluginChainFor(adminCookie),
+  synthDataPluginChainFor(adminCookie, 'http'),
   outsideTurnRefused,
   dataSourceNetworkIsolated,
   // Spec 043 (T011, AC17).

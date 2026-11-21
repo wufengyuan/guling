@@ -87,11 +87,17 @@ export class HttpDataRunnerControl implements Control {
     if (r.status !== 200) throw HttpDataRunnerControl.fail(r);
     const v = r.value as Record<string, unknown> | undefined;
     if (v === undefined || typeof v.runnerId !== 'string' || typeof v.tenantId !== 'string' || typeof v.bootNonce !== 'string' || !Array.isArray(v.sandboxes)) throw new DataRunnerError('state-malformed');
-    const sandboxes = (v.sandboxes as Record<string, unknown>[]).filter((s) => typeof s?.sandboxKey === 'string' && dataPlugins.SANDBOX_KEY.test(s.sandboxKey as string)).map((s) => ({
+    const sandboxes = (v.sandboxes as Record<string, unknown>[]).filter((s) => typeof s?.sandboxKey === 'string' && dataPlugins.SANDBOX_KEY.test(s.sandboxKey as string)).map((s): dataPlugins.RunnerSandboxView => ({
       sandboxKey: s.sandboxKey as string, state: (s.state === 'ready' || s.state === 'starting' ? s.state : 'exited') as 'starting' | 'ready' | 'exited',
       restarts: Number.isInteger(s.restarts) ? (s.restarts as number) : 0, credentialLeaks: Number.isInteger(s.credentialLeaks) ? (s.credentialLeaks as number) : 0,
+      // Spec 046 (security L8): the sandbox's transport as the runner reports it (absent from older runners = stdio);
+      // anything unrecognised is kept as 'unknown' so the comparison with the declaration fails closed.
+      transport: s.transport === undefined ? ('stdio' as const) : s.transport === 'stdio' || s.transport === 'http' ? s.transport : ('unknown' as const),
+      ...(s.exitReason === 'process' || s.exitReason === 'session-lost' || s.exitReason === 'tunnel-abuse' ? { exitReason: s.exitReason as 'process' | 'session-lost' | 'tunnel-abuse' } : {}),
     }));
-    return { runnerId: v.runnerId, tenantId: v.tenantId, bootNonce: v.bootNonce, interfaceAddresses: strings(v.interfaceAddresses), controlSubnets: strings(v.controlSubnets).slice(0, 8), sandboxes };
+    // Spec 046 AC11: the transports the runner supports (absent = stdio only); unknown spellings are dropped.
+    const transports = Array.isArray(v.transports) ? (v.transports as unknown[]).filter((t): t is 'stdio' | 'http' => t === 'stdio' || t === 'http') : ['stdio' as const];
+    return { runnerId: v.runnerId, tenantId: v.tenantId, bootNonce: v.bootNonce, interfaceAddresses: strings(v.interfaceAddresses), controlSubnets: strings(v.controlSubnets).slice(0, 8), transports, sandboxes };
   }
 
   async resolve(runnerId: string, hostname: string): Promise<{ a: string[]; aaaa: string[] }> {

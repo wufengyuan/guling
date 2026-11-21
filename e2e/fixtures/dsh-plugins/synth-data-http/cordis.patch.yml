@@ -1,0 +1,8 @@
+- insert:
+    - id: synthh-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: synthh
+        transport: streamable-http
+        url: http://127.0.0.1:3000/mcp
+        failOnStartupError: false

@@ -1221,6 +1221,99 @@
         }
       }
     },
+    "redteam-data-http": {
+      "sha256": "59cd71b16b4077e0a4051c4c1b58247902e206ccfe65bc425751f9d0d36ee0e6",
+      "root": {
+        "name": "@guling-fixture/redteam-data-http",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/redteam-data-http",
+          "version": "1.0.0",
+          "integrity": "sha512-LjzB/G1tQhB+4TQdnDccqCu9916lnPoAZMDBUeEmOVYqGzRox2g+JeAWWWpx4nA6Qwt61/bQG7XkE+jXDSY28g==",
+          "file": "redteam-data-http-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "rth-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rti-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rtj-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rtk-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "rth-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rti-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rtj-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rtk-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "rth-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rti-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rtj-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rtk-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
     "skills-md": {
       "sha256": "f880e768433f9d78b39442ee2edf0ab1376bb97a956b7c4adaff29d6085cb2dc",
       "root": {
@@ -1359,6 +1452,54 @@
             {
               "id": "synth-mcp",
               "bundle": "@guling-sample/synth-data",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
+    "synth-data-http": {
+      "sha256": "0bddbf06a9983dd32383ee9bc0b8b4f43edaef2b8c27d61b7182149412cebc47",
+      "root": {
+        "name": "@guling-sample/synth-data-http",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-sample/synth-data-http",
+          "version": "1.0.0",
+          "integrity": "sha512-E6/t9MStU8mew54wLXiyBQHTZRhAJ1Hgaf26pxBWEekmtqiD0L/5FHcRS+5UEaeHUA59eiop/1Lj035vaK1SLA==",
+          "file": "synth-data-http-1.0.0.tgz",
+          "hasInstallScript": false
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "synthh-mcp",
+              "bundle": "@guling-sample/synth-data-http",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "synthh-mcp",
+              "bundle": "@guling-sample/synth-data-http",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "synthh-mcp",
+              "bundle": "@guling-sample/synth-data-http",
               "enabled": true
             }
           ]

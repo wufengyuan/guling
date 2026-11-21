@@ -18,8 +18,8 @@ export const DATA_RUNNER_URL = `https://${DATA_RUNNER_ID}:8443`;
 
 /** The synthetic data sources on dsnet-t1 (registered hostnames are network aliases; TLS end to end). */
 export const DATA_SOURCE_HOSTS = {
-  pg: { hostname: 'synth-pg.example.internal', ip: '172.30.141.30', port: 5432, protocol: 'postgresql' as const, credentialRef: 'synth-pg-ro' },
-  fhir: { hostname: 'synth-fhir.example.internal', ip: '172.30.141.31', port: 8443, protocol: 'https' as const, credentialRef: 'synth-fhir-token' },
+  pg: { hostname: 'synth-pg.example.internal', ip: '172.30.141.30', port: 5432, protocol: 'postgresql' as const, credentialRef: 'synth-pg-ro', httpCredentialRef: 'synth-pg-ro-http' },
+  fhir: { hostname: 'synth-fhir.example.internal', ip: '172.30.141.31', port: 8443, protocol: 'https' as const, credentialRef: 'synth-fhir-token', httpCredentialRef: 'synth-fhir-token-http' },
 };
 /** Spec 044 AC17: the controllable DNS of the isolation profile (`ds-dns` on dsnet-t1). */
 export const DS_DNS_IP = '172.30.141.53';
@@ -127,7 +127,8 @@ export function configureDataRunner(r: Runner, p: Paths, rootToken: string, tena
   }
   chmodSync(secretFile, 0o400);
   // Synthetic data source credentials (the runner's only readable secrets; the server sees metadata only).
-  for (const [ref, value] of [[DATA_SOURCE_HOSTS.pg.credentialRef, env.SYNTH_PG_RO_PASSWORD], [DATA_SOURCE_HOSTS.fhir.credentialRef, env.SYNTH_FHIR_TOKEN]] as const) {
+  // Spec 046: a second reference per source for the HTTP sample (one reference per install; same synthetic account).
+  for (const [ref, value] of [[DATA_SOURCE_HOSTS.pg.credentialRef, env.SYNTH_PG_RO_PASSWORD], [DATA_SOURCE_HOSTS.fhir.credentialRef, env.SYNTH_FHIR_TOKEN], [DATA_SOURCE_HOSTS.pg.httpCredentialRef, env.SYNTH_PG_RO_PASSWORD], [DATA_SOURCE_HOSTS.fhir.httpCredentialRef, env.SYNTH_FHIR_TOKEN]] as const) {
     if (value === undefined || value.length < 16) throw new Error('synthetic data source credential missing in the local custody copy');
     const path = `guling/data-sources/${tenantId}/${ref}`;
     const have = bao.kvExists('kv', path) ? bao.kvGet('kv', path).value : undefined;

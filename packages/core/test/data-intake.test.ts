@@ -8,6 +8,10 @@ import { dataIntakeProblems, decideDataIntake, parseDataDeclaration, type DataDe
 const ROOT = '@guling-sample/synth-data';
 const decl = parseDataDeclaration(JSON.parse(readFileSync(join(import.meta.dirname, '../../../e2e/fixtures/dsh-plugins/synth-data/guling-data.json'), 'utf8')), new Set(['server/main.mjs'])) as DataDeclaration;
 const own: McpServerDef = { rowId: 'synth-mcp', bundle: ROOT, serverName: 'synth', transport: 'stdio' };
+// Spec 046: the HTTP sample (official MCP template row).
+const HTTP_ROOT = '@guling-sample/synth-data-http';
+const httpDecl = parseDataDeclaration(JSON.parse(readFileSync(join(import.meta.dirname, '../../../e2e/fixtures/dsh-plugins/synth-data-http/guling-data.json'), 'utf8')), new Set(['server/main.mjs'])) as DataDeclaration;
+const ownHttp: McpServerDef = { rowId: 'synthh-mcp', bundle: HTTP_ROOT, serverName: 'synthh', transport: 'http', url: 'http://127.0.0.1:3000/mcp' };
 
 describe('AC1 入库判定', () => {
   it('REQ-DP-009 声明的行须存在于每个内核版本的参考定义中，同名或无法确定名称的其他 MCP 行即拒绝', () => {
@@ -26,6 +30,29 @@ describe('AC1 入库判定', () => {
     expect(decideDataIntake(decl, { a: [own], b: [own, { rowId: 'x', bundle: ROOT, serverName: 'synth', transport: 'http' }] }, ROOT).admitted).toEqual(['a']);
     // An unrelated other MCP row is fine.
     expect(decideDataIntake(decl, { v: [own, { rowId: 'other', bundle: '@x/y', serverName: 'other', transport: 'stdio' }] }, ROOT).admitted).toEqual(['v']);
+  });
+
+  it('REQ-DP-009 入库要求声明的传输与每个内核版本的行传输一致', () => {
+    // Declared stdio, row http; declared http, row stdio; row unknown.
+    expect(decideDataIntake(decl, { v: [{ ...own, transport: 'http', url: 'http://127.0.0.1:3000/mcp' }] }, ROOT)).toEqual({ admitted: [], problems: ['v:row-mismatch:synth-mcp'] });
+    expect(decideDataIntake(httpDecl, { v: [{ ...ownHttp, transport: 'stdio' }] }, HTTP_ROOT)).toEqual({ admitted: [], problems: ['v:row-mismatch:synthh-mcp'] });
+    expect(decideDataIntake(httpDecl, { v: [{ ...ownHttp, transport: 'unknown' }] }, HTTP_ROOT).admitted).toEqual([]);
+    expect(decideDataIntake(httpDecl, { '0.2.2-rc.1': [ownHttp], '0.2.2-rc.2': [ownHttp] }, HTTP_ROOT)).toEqual({ admitted: ['0.2.2-rc.1', '0.2.2-rc.2'], problems: [] });
+    // One version per transport judgement: a version whose row is not http is not admitted, the other is.
+    expect(decideDataIntake(httpDecl, { a: [ownHttp], b: [{ ...ownHttp, transport: 'stdio' }] }, HTTP_ROOT)).toEqual({ admitted: ['a'], problems: ['b:row-mismatch:synthh-mcp'] });
+    // The other rules are unchanged for HTTP: a same-named other row conflicts.
+    expect(decideDataIntake(httpDecl, { v: [ownHttp, { rowId: 'x', bundle: '@x/y', serverName: 'synthh', transport: 'http', url: 'http://127.0.0.1:3000/mcp' }] }, HTTP_ROOT)).toEqual({ admitted: [], problems: ['v:name-conflict:x'] });
+  });
+
+  it('REQ-DP-009 HTTP 数据行的 URL 须恰为沙箱回环上声明的端口与路径', () => {
+    for (const url of ['http://localhost:3000/mcp', 'http://127.0.0.1:3001/mcp', 'http://127.0.0.1:3000/mcp/', 'https://127.0.0.1:3000/mcp', 'http://127.0.0.1/mcp', 'http://127.1:3000/mcp', 'HTTP://127.0.0.1:3000/mcp', 'http://127.0.0.1:3000/MCP', 'http://127.0.0.1:3000/mcp?x', 'http://127.0.0.1:03000/mcp', ' http://127.0.0.1:3000/mcp', null, undefined]) {
+      const def: McpServerDef = { ...ownHttp, url };
+      if (url === undefined) delete def.url;
+      expect(decideDataIntake(httpDecl, { v: [def] }, HTTP_ROOT), String(url)).toEqual({ admitted: [], problems: ['v:row-mismatch:synthh-mcp'] });
+    }
+    expect(decideDataIntake(httpDecl, { v: [ownHttp] }, HTTP_ROOT).admitted).toEqual(['v']);
+    // A stdio row's URL is irrelevant (never compared).
+    expect(decideDataIntake(decl, { v: [{ ...own, url: null }] }, ROOT).admitted).toEqual(['v']);
   });
 
   it('REQ-DP-009 方言没有 mcpServersOf 的内核版本不接受数据入库与挂载', () => {

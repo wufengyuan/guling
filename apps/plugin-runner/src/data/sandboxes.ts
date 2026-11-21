@@ -2,6 +2,9 @@
 // re-validation of the launch definition and environment with core's rules, pinned addresses re-checked, credentials read
 // by the runner and handed over through fd 3 only, one relay per registered data source, the OCI bundle deleted after
 // start, the stdio bridge with echo checks. The runner never restarts a sandbox by itself: the server orders it.
+// Spec 046: an HTTP server (`transport: 'http'`) runs in the same sandbox form with one extra read-only mount — the runner's
+// own tunnel directory at /run/mcp — and is reached through the HTTP bridge; specs are checked strictly (unknown keys
+// refused); the first termination reason (process exit, lost session, tunnel abuse) is kept (security L7).
 import { createHash } from 'node:crypto';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,6 +15,8 @@ import { CredentialStore, pipePayload, wipe } from './credentials.ts';
 import { dataDeleteArgs, dataKillArgs, dataRunArgs, dataSandboxSpec, hostsFileOf } from './oci.ts';
 import { SourceRelay, type RelayDeps } from './relay.ts';
 import { BridgeError, StdioBridge, type BridgedResult } from './stdio-bridge.ts';
+import { HttpBridge } from './http-bridge.ts';
+import { Tunnel } from './tunnel.ts';
 import { outputDirOf } from './install.ts';
 
 export const SANDBOX_KEY = /^sb-[a-z2-7]{20}$/;
@@ -32,7 +37,17 @@ export interface SandboxSpec {
   sources: { index: number; hostname: string; port: number; pins: string[] }[];
   credentials: { env: string; ref: string }[];
   claimsKeys: Record<string, string>;
+  /** Spec 046: absent = stdio (the server never sends either field for stdio, so their digests are unchanged). */
+  transport?: 'stdio' | 'http';
+  http?: { port: number; path: string };
 }
+
+/** Spec 046 AC11: the transports this runner supports (reported in /v1/state). */
+export const SUPPORTED_TRANSPORTS: readonly ('stdio' | 'http')[] = ['stdio', 'http'];
+export type ExitReason = 'process' | 'session-lost' | 'tunnel-abuse';
+/** Reserved exit codes of the first termination reason other than a process exit (spec 046 design 4.5, 4.2). */
+export const EXIT_SESSION_LOST = -2;
+export const EXIT_TUNNEL_ABUSE = -3;
 
 export type SandboxState = 'starting' | 'ready' | 'exited';
 export interface SandboxView {
@@ -41,7 +56,9 @@ export interface SandboxView {
   archiveSha256: string;
   server: string;
   state: SandboxState;
+  transport: 'stdio' | 'http';
   exitCode?: number;
+  exitReason?: ExitReason;
   restarts: number;
   credentialLeaks: number;
   connections: number;
@@ -59,10 +76,24 @@ export class SandboxError extends Error {
 /** Platform variables of every data sandbox (never declared by a plugin; design 4.3). */
 export const PLATFORM_ENV: Readonly<Record<string, string>> = { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/tmp', NODE_EXTRA_CA_CERTS: '/etc/guling/ds-ca.pem' };
 
-/** Re-validation of a spec with core's declaration rules (design 4.3): anything off is `launch-invalid`. */
+const SPEC_KEYS = new Set(['installId', 'tenantId', 'archiveSha256', 'server', 'rootPackage', 'launch', 'env', 'sources', 'credentials', 'claimsKeys', 'transport', 'http']);
+const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const onlyKeys = (v: unknown, keys: readonly string[]) => isObj(v) && Object.keys(v).every((k) => keys.includes(k));
+
+/**
+ * Re-validation of a spec with core's declaration rules (design 4.3): anything off is `launch-invalid`. Spec 046: strict —
+ * an unknown key at any level is refused (stdio too); `http` exactly when `transport` is `http`, checked with core's rule.
+ */
 export function specProblem(spec: SandboxSpec, tenantId: string): SandboxErrorCode | undefined {
   if (spec === null || typeof spec !== 'object') return 'launch-invalid';
+  if (Object.keys(spec).some((k) => !SPEC_KEYS.has(k))) return 'launch-invalid';
   if (spec.tenantId !== tenantId) return 'tenant-mismatch';
+  if (spec.transport !== undefined && spec.transport !== 'stdio' && spec.transport !== 'http') return 'launch-invalid';
+  if (spec.transport === 'http' ? dataPlugins.httpEndpointProblem(spec.http) !== undefined : spec.http !== undefined) return 'launch-invalid';
+  if (!onlyKeys(spec.launch, ['runtime', 'entry', 'args', 'cwd'])) return 'launch-invalid';
+  if (!Array.isArray(spec.sources) || spec.sources.some((x) => !onlyKeys(x, ['index', 'hostname', 'port', 'pins']) || !Array.isArray(x.pins) || x.pins.some((p) => typeof p !== 'string'))) return 'launch-invalid';
+  if (!Array.isArray(spec.credentials) || spec.credentials.some((x) => !onlyKeys(x, ['env', 'ref']))) return 'launch-invalid';
+  if (!isObj(spec.claimsKeys) || Object.values(spec.claimsKeys).some((v) => typeof v !== 'string')) return 'launch-invalid';
   if (!UUID.test(spec.installId) || !SHA.test(spec.archiveSha256) || !dataPlugins.SERVER_NAME.test(spec.server)) return 'launch-invalid';
   if (typeof spec.rootPackage !== 'string' || spec.rootPackage.length > 214 || !NPM.test(spec.rootPackage)) return 'launch-invalid';
   const l = spec.launch;
@@ -125,8 +156,10 @@ interface Running {
   exitCode?: number;
   restarts: number;
   credentialLeaks: number;
+  exitReason?: ExitReason;
   child?: ChildProcess;
-  bridge?: StdioBridge;
+  bridge?: StdioBridge | HttpBridge;
+  tunnel?: Tunnel;
   relays: SourceRelay[];
   secrets: Map<string, Buffer>;
   counter: { open: number };
@@ -145,7 +178,7 @@ export class SandboxManager {
   }
 
   view(r: Running): SandboxView {
-    return { sandboxKey: r.key, installId: r.spec.installId, archiveSha256: r.spec.archiveSha256, server: r.spec.server, state: r.state, ...(r.exitCode === undefined ? {} : { exitCode: r.exitCode }), restarts: r.restarts, credentialLeaks: r.credentialLeaks, connections: r.relays.reduce((n, x) => n + x.connections, 0) };
+    return { sandboxKey: r.key, installId: r.spec.installId, archiveSha256: r.spec.archiveSha256, server: r.spec.server, state: r.state, transport: r.spec.transport ?? 'stdio', ...(r.exitCode === undefined ? {} : { exitCode: r.exitCode }), ...(r.exitReason === undefined ? {} : { exitReason: r.exitReason }), restarts: r.restarts, credentialLeaks: r.credentialLeaks, connections: r.relays.reduce((n, x) => n + x.connections, 0) };
   }
 
   get(key: string): SandboxView | undefined {
@@ -181,6 +214,8 @@ export class SandboxManager {
     this.sandboxes.set(key, r);
     try {
       await this.start(r);
+      // A sandbox terminated while starting (spec 046: tunnel abuse) never becomes ready.
+      if (r.state === 'exited' || r.exitReason !== undefined) throw new SandboxError('start-failed');
       r.state = 'ready';
       this.d.log('data.sandbox-ready', { sandboxKey: key, server: spec.server });
       return this.view(r);
@@ -204,6 +239,13 @@ export class SandboxManager {
       await relay.listen();
       r.relays.push(relay);
     }
+    // Spec 046: the HTTP server's tunnel — the runner's own listener in this sandbox's working directory (read-only at /run/mcp).
+    const http = r.spec.transport === 'http' ? r.spec.http! : undefined;
+    const tunnelDir = http === undefined ? undefined : join(work, 'mcp');
+    if (tunnelDir !== undefined) {
+      r.tunnel = new Tunnel(join(tunnelDir, 't.sock'), { maxIdle: this.d.concurrency + 2, log: (event, data) => this.d.log(event, { sandboxKey: r.key, ...data }), onAbuse: () => this.terminate(r, 'tunnel-abuse') });
+      await r.tunnel.listen();
+    }
     const bundle = join(work, 'bundle');
     mkdirSync(bundle, { mode: 0o700 });
     const env = {
@@ -211,9 +253,11 @@ export class SandboxManager {
       ...r.spec.env,
       GULING_CLAIMS_KEYS: JSON.stringify(r.spec.claimsKeys),
       GULING_DS_FORWARDS: JSON.stringify(r.spec.sources.map((s) => ({ index: s.index, port: dataPlugins.sandboxPortOf(s.port) }))),
-      GULING_LAUNCH: JSON.stringify({ entry: r.spec.launch.entry, args: r.spec.launch.args, cwd: r.spec.launch.cwd, rootPackage: r.spec.rootPackage }),
+      // stdio: no `mode` key (byte-for-byte as before, spec 046 AC14).
+      GULING_LAUNCH: JSON.stringify({ entry: r.spec.launch.entry, args: r.spec.launch.args, cwd: r.spec.launch.cwd, rootPackage: r.spec.rootPackage, ...(http === undefined ? {} : { mode: 'http', port: http.port }) }),
+      ...(http === undefined ? {} : { GULING_TUNNEL_IDLE: String(this.d.concurrency + 1) }),
     };
-    writeFileSync(join(bundle, 'config.json'), JSON.stringify(dataSandboxSpec(r.id, { env, mounts: { pkgDir: outputDirOf(this.d.installRoot, r.spec.archiveSha256), hostsFile: hosts, socketDir: sockets, caFile: this.d.caFile } })), { mode: 0o600 });
+    writeFileSync(join(bundle, 'config.json'), JSON.stringify(dataSandboxSpec(r.id, { env, mounts: { pkgDir: outputDirOf(this.d.installRoot, r.spec.archiveSha256), hostsFile: hosts, socketDir: sockets, caFile: this.d.caFile, ...(tunnelDir === undefined ? {} : { tunnelDir }) } })), { mode: 0o600 });
     const cmd = this.d.command(dataRunArgs(this.d.runscRoot, bundle, r.id, true));
     // stdin / stdout: the MCP stdio; stderr discarded (never stored); fd 3: the credential pipe (written once, closed).
     const child = this.d.spawn(cmd.file, cmd.args, { stdio: ['pipe', 'pipe', 'ignore', 'pipe'], env: {}, cwd: '/' });
@@ -223,19 +267,43 @@ export class SandboxManager {
     pipe?.end(pipePayload(r.secrets));
     child.stdin?.on('error', () => undefined);
     child.on('exit', (code) => {
+      // Security L7: only the first termination reason and code are recorded; a later runsc exit only tears down.
+      if (r.exitReason === undefined) {
+        r.exitReason = 'process';
+        r.exitCode = code ?? -1;
+      }
       r.state = 'exited';
-      r.exitCode = code ?? -1;
       r.bridge?.close();
       this.d.log('data.sandbox-exited', { sandboxKey: r.key, exit: code });
       void this.teardown(r);
     });
-    r.bridge = new StdioBridge(
-      { write: (line) => child.stdin?.write(line) ?? false, onData: (l) => child.stdout?.on('data', l), onClose: (l) => child.on('exit', l) },
-      { secrets: () => [...r.secrets.values()], concurrency: this.d.concurrency, timeoutMs: this.d.callTimeoutMs, onLeak: (where) => this.leak(r, where) },
-    );
+    if (http === undefined) {
+      r.bridge = new StdioBridge(
+        { write: (line) => child.stdin?.write(line) ?? false, onData: (l) => child.stdout?.on('data', l), onClose: (l) => child.on('exit', l) },
+        { secrets: () => [...r.secrets.values()], concurrency: this.d.concurrency, timeoutMs: this.d.callTimeoutMs, onLeak: (where) => this.leak(r, where) },
+      );
+    } else {
+      // stdout is not a protocol channel in HTTP mode: read and discarded (never stored).
+      child.stdout?.resume();
+      r.bridge = new HttpBridge({
+        tunnel: r.tunnel!, endpoint: http, secrets: () => [...r.secrets.values()], concurrency: this.d.concurrency, timeoutMs: this.d.callTimeoutMs,
+        onLeak: (where) => this.leak(r, where), onSessionLost: () => this.terminate(r, 'session-lost'), log: (event, data) => this.d.log(event, { sandboxKey: r.key, ...data }),
+      });
+    }
     await r.bridge.initialize(20_000);
     // Security M1: the OCI bundle (env, mounts) is not kept once the sandbox runs.
     rmSync(bundle, { recursive: true, force: true });
+  }
+
+  /** Spec 046: a lost session or tunnel abuse stops the sandbox like a process exit (the server restarts it with backoff). */
+  private terminate(r: Running, reason: 'session-lost' | 'tunnel-abuse'): void {
+    if (r.exitReason !== undefined) return;
+    r.exitReason = reason;
+    r.exitCode = reason === 'session-lost' ? EXIT_SESSION_LOST : EXIT_TUNNEL_ABUSE;
+    r.state = 'exited';
+    r.bridge?.close();
+    this.d.log('data.sandbox-exited', { sandboxKey: r.key, reason });
+    void this.teardown(r);
   }
 
   private leak(r: Running, where: string): void {
@@ -248,6 +316,7 @@ export class SandboxManager {
     await this.d.runsc(dataKillArgs(this.d.runscRoot, r.id)).catch(() => undefined);
     await this.d.runsc(dataDeleteArgs(this.d.runscRoot, r.id)).catch(() => undefined);
     for (const relay of r.relays.splice(0)) await relay.close().catch(() => undefined);
+    await r.tunnel?.close().catch(() => undefined);
     wipe(r.secrets);
     rmSync(join(this.d.workRoot, r.key), { recursive: true, force: true });
   }

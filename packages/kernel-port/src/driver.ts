@@ -105,6 +105,11 @@ export interface McpServerDef {
   bundle: string | null;
   serverName: string | null;
   transport: 'stdio' | 'http' | 'unknown';
+  /**
+   * Spec 046 (security L9): the row's literal URL when the transport is `http` (the dialect owns the config key); `null`
+   * when computed (`!!js`), absent or not a string. Optional: records made before spec 046 have none (never matches).
+   */
+  url?: string | null;
 }
 
 /** Spec 041 (kernel review L5): the most packages one approved build may name (launcher, dialect and pipeline share it). */

@@ -396,7 +396,9 @@ export const v0_2_2: DshDialect = {
     skillRoots: { dshHome: 'skills', agentsHome: 'skills' },
     parseRowList: parseDumpConfig,
     // Spec 044 T001 E1 (rc.1 runtime image): one server per MCP client row, `serverName` and `transport` literal or `!!js`.
-    mcpRows: { clientPackage: '@deepseek-ai/dsh-mcp-client', serverNameKey: 'serverName', transportKey: 'transport', transports: { stdio: 'stdio', http: 'http' } },
+    // Spec 046 T001 E1: DSH accepts exactly `stdio` and `streamable-http` (case-sensitive schema); `http`, `sse` and case
+    // variants are refused by DSH (no connection, no process) and stay `unknown`. The URL of an HTTP row is `url`.
+    mcpRows: { clientPackage: '@deepseek-ai/dsh-mcp-client', serverNameKey: 'serverName', transportKey: 'transport', transports: { stdio: 'stdio', 'streamable-http': 'http' }, urlKey: 'url' },
     // PX-E12 (strace of a DSH start): project roots, instruction files and package-manager hooks it reads in a workspace.
     workspace: {
       quarantineNames: ['.agents', '.dsh', 'AGENTS.md', '.guling-root', '.npmrc', '.pnpmfile.cjs', '.yarnrc.yml', '.envrc'],

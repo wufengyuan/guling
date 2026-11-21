@@ -11,7 +11,7 @@ import { TokenError, type ServiceTokenSigner } from '@guling/crypto';
 import { dataPlugins } from '@guling/core';
 import { InstallError, type Installer } from './install.ts';
 import type { InterfaceView } from './interfaces.ts';
-import { BridgeError, SandboxError, type SandboxManager, type SandboxSpec } from './sandboxes.ts';
+import { BridgeError, SandboxError, SUPPORTED_TRANSPORTS, type SandboxManager, type SandboxSpec } from './sandboxes.ts';
 
 export const CALL_BODY_LIMIT = 64 * 1024;
 export const CONTROL_BODY_LIMIT = 64 * 1024;
@@ -163,7 +163,7 @@ export class DataApi {
     try {
       if (path === '/v1/state' && req.method === 'GET') {
         const i = this.d.interfaces();
-        return send(res, 200, { runnerId: this.d.runnerId, tenantId: this.d.tenantId, bootNonce: this.d.bootNonce, sandbox: this.d.sandboxStatus(), interfaceAddresses: i.addresses, controlSubnets: i.controlSubnets, sandboxes: this.d.sandboxes.views() });
+        return send(res, 200, { runnerId: this.d.runnerId, tenantId: this.d.tenantId, bootNonce: this.d.bootNonce, sandbox: this.d.sandboxStatus(), interfaceAddresses: i.addresses, controlSubnets: i.controlSubnets, transports: SUPPORTED_TRANSPORTS, sandboxes: this.d.sandboxes.views() });
       }
       if (path === '/v1/resolve' && req.method === 'POST') {
         const body = (await readJson(req, 1024)) as { hostname?: unknown };

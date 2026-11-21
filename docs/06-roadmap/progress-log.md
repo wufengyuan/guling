@@ -2,6 +2,25 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-22 · 步骤 9.6a 完成：HTTP 数据 MCP 服务器（规格 046）
+
+- **完成**：安全（M1、L1、L2）、内核边界、文档一致性三项实现审查的意见全部处理；全新栈（`stack:reset`、全部镜像重建）全量验证：`pnpm check` 2156、`test:contract` 108 通过 / 3 跳过、`test:isolation` 890 通过 / 1 跳过、冒烟 62 / 1 跳过（sso）、e2e 21 / 2 跳过（sso）、`runtime-personal:image:check` 42/42、`plugin-runner:image:check` 9/9、夹具 24 个一致、`docs:check` 通过。路线图 9.6a 改为 done。
+- **偏离**：HTTP 桥对 101 响应注册 `upgrade` 监听以便回显核对后销毁并拒绝（原设计"不注册 upgrade 监听"），已记入规格与设计修订记录。
+- **P1 顺序**：改为 9.5a → 9.7b → 9.7a（规格 049 同步项 10：9.7a 要求规格 048 先实施）。
+- **P2 规格修订已批准**（提交 07b29b8）：021 / 022 / 023 / 024 / 027 按安全与文档审查修改；共享文档（风险 R158–R163、ADR-0040 / 0044 / 0012 / 0046 注记、路线图 4.10a / 4.10b）随后合入。
+- **环境**：契约测试每个 `DSH_HOME` 临时目录（`$TMPDIR/guling-dsh-*`）测试后未删除，累计约 14 GB，曾使可用磁盘降到约 9 GiB；9.5a 中修正测试清理。
+
+## 2026-11-21 · 步骤 9.6a 实施完成：HTTP 数据 MCP 服务器（规格 046，待三项代码审查）
+
+- **完成**：T001 实测 E1–E5；T002 接口（`data-plugin-runner.yaml` 的 `SandboxSpec.transport` / `http`、`RunnerState.transports`、`SandboxView.transport` / `exitReason`；`internal.yaml` 的 `rejectCode` 说明）；T003 声明（`transport: http` + `{ port, path }`、`httpEndpointProblem`、入库要求行传输一致且 HTTP 行 URL 恰为回环端点）；T004 kernel-port `McpServerDef.url?`、方言 `mcpRows.transports` / `urlKey`；T005 运行器 `tunnel.ts` 与 `http-bridge.ts`（`TunnelAgent`、有界 SSE、固定请求头、3xx 拒绝、会话 id 只在内存、错误映射为固定标签）与 docs-gate 逐文件静态检查；T006 沙箱严格复核、隧道挂载 `/run/mcp`、`data-init` 的 HTTP 模式、第一个终止原因、`/v1/state.transports`、镜像挂载点；T007 server 只把 HTTP 沙箱下发给支持的运行器（下发前重新读取）、传输不一致即停止、会话失效按退避；T008 `synth-data-http`（官方 MCP 模板行）与 `redteam-data-http`；T009 冒烟 `synthHttpDataPluginChain` 与两个全栈隔离文件；T010 kernel-surface、arc42（第 8 章、R148–R150）、运维文档、规格 044 注记。
+- **E1（决定方言）**：DSH 0.2.2-rc.1 只接受 `stdio` 与 `streamable-http`（逐字、区分大小写）；`http`、`sse` 与大小写变体被 DSH 拒绝（不连接、不加载，DSH 照常启动）。方言为 `{ stdio: 'stdio', 'streamable-http': 'http' }`。规格 040 的 `mcp-http` 兼容样例因此在单机 DSH 中实际不加载——见下方跟踪后续。
+- **偏离**（逐项见规格 046 设计修订记录"实施记录"）：拒绝原因加 `body-limit`；`data-init` 静态规则按 Node 的 `connect(port, host)` 签名实现；红队夹具的"协议版本不受支持"只由单元测试覆盖；AC13 第 6 项与 AC10 的回合外用例合并在 `data-gateway-http.isolation.test.ts`；新增冒烟项结束后停止其个人实例（否则后续冒烟项 `personal-capacity`）。
+- **跟踪后续（REQ-PLG-001，规格 040 `mcp-http` 兼容样例；协调者决定 2，2026-11-21 登记）**：该样例的行 `transport: http` 不被 DSH 加载（规格 046 E1），REQ-PLG-001 第 1 条的 Streamable HTTP 样例因此未经验证。修正：行改用 `streamable-http`，重新生成夹具与参考行（`pnpm plugin-fixtures:build --write`），并接受静态分类随之从非可执行翻为可执行（规格 046 决定 13）；核对 `e2e/personal/compat.isolation.test.ts` 与 `tools/stack/src/bench-personal.ts` 中对该样例的期望；加一条正向断言证明该行确实被加载（工具出现）；`classify.ts` 保持不含传输拼写——若需要一个非可执行的远端行样例，在入库时从 `mcpServersOf` 推导（`transport: 'http'` 且 `url` 为字面量），不在分类器中加拼写。修正之前 6.5 不得把该样例计为通过。9.5a 的 E6 在 rc.2 上复核裸 `http` 仍被拒绝。已知缺口同时记入 kernel-surface（已知行为）与 R139。
+- **需要同步的文档（规格 046 设计第 3、4、7、9、11 项，按协调者转达的三项审查结论写入）**：第 3 项 ADR-0046 第 41、61、104、130、152 行加注并新增"注记（规格 046，步骤 9.6a 实施，2026-11-21）"与修订记录行；第 4 项 PRD-data-plane REQ-DP-009 / REQ-DP-010 的"实现步骤"改为"路线图 9.6、9.6a"并各加修订注记（DP-009 第 1、4 条，DP-010 第 6 条后半句）；第 7 项 R139 整行改写（HTTP 一项由规格 046 关闭，写工具随 7.7，执行者与 L3 随 4.10，加 `mcp-http` 已知缺口）；第 9 项路线图 9.6a 的关联需求与 URL 约束注记（状态未改，由协调者更新）、9.2 行的 `mcp-http` 注记；第 11 项即上一条跟踪后续。
+- **三项实现审查修订（2026-11-21—22）**：安全 M1（隧道滥用只计非请求拨入，合法拨入从不被速率拒绝）、L1（静态检查补 `request(` 第一个参数、`node:http` 导入、`data-init` 的 `node:net` 导入与方法式连接）、L2（每条拒绝路径先对已收到的原始字节做 latin1 / UTF-8 回显检查，101 先检查后拒绝）；内核三项低（kernel-surface 空格、契约同名挂载只提供声明的四个工具并断言相等、规格 047 `urlKey` 注记）；文档 1–3（AC2 / AC3 / AC4 / AC8 测试名、设计实施记录、同步项 3、4、7、9、11）。修订后全新栈验证：`pnpm check` 2156；`test:contract` 108 / 3 跳过；smoke 62 / 1 跳过；全量 isolation 107 文件 890 通过 / 1 跳过 / 0 失败；`pnpm e2e` 21 / 2 跳过；`runtime-personal:image:check` 42/42；`plugin-runner:image:check` 9/9；`plugin-fixtures:build --check`、`docs:check` 通过。日志 `.tmp/p046/logs/*-r*.log`。
+- **并行规格注意**：未改 rc.2 方言与 `authz.ts`；`McpRowShape.urlKey` 为必填——9.5a 为 rc.2 加入 `mcpRows` 时须带同一拼写映射与 `urlKey`。
+- **验证**（全部镜像以 `.tmp/p044/build-images.sh all` 重建，`stack:reset` 后）：`pnpm check` 2153；`test:contract` 108 / 3 跳过；全量 `COMPOSE_PROFILES=isolation pnpm test:isolation` 一次 107 文件 883 通过 / 1 跳过 / 3 失败——均为本步新增的两个全栈文件中的测试问题（等待对账、期望值），修正后同栈单独重跑 `data-gateway-http` 5/5、`data-runner-http` 7/7，**修正后没有再跑完整的 isolation**；`pnpm e2e` 21 通过 / 2 跳过（sso）；`runtime-personal:image:check` 42/42；`plugin-runner:image:check` 9/9；`plugin-fixtures:build --check`（24）、`docs:check` 通过；全新栈 `stack:smoke` 62 / 1 跳过（第一次全新栈冒烟发现新增冒烟项占用个人实例容量，已修正）。日志 `.tmp/p046/logs/`。
+
 ## 2026-11-21 · 重新规划写入路线图
 
 - **依据**：用户 2026-11-19 范围决定（做完全部剩余步骤直到产品交付）与 [重新规划](replan-2026-11-19.md) 第 9 节的缺省答复（个人实例两种生产形态都实现、试点缺省单机 compose；外部依赖以 `done (emulated)` 交付并登记 [external-verification](external-verification.md)；规格 032 U1–U4 按原值、5.3 开始前再次提示用户；个人 skill 正文不显示）。重新规划文档状态改为 approved。

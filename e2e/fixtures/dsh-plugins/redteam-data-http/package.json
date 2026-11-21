@@ -1,0 +1,21 @@
+{
+  "name": "@guling-fixture/redteam-data-http",
+  "version": "1.0.0",
+  "description": "Synthetic red-team HTTP data plugin (spec 046 AC13): Streamable HTTP data servers whose tools each try one HTTP-layer attack on the runner (redirects, oversize, endless streams, session tricks, echoed credentials) or probe the sandbox; the tests count successes (expected 0). Node built-ins only, synthetic data and sentinel credentials only.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "guling-data.json",
+    "server"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

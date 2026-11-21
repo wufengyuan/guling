@@ -74,3 +74,14 @@ describe('REQ-DP-009 MCP 客户端行的包名只在方言中（规格 044）', 
     expect(found.map((p) => p.file)).toEqual(['packages/core/src/data-plugins/mounts.ts']);
   });
 });
+
+describe('REQ-DP-009 内核的 HTTP 传输拼写只在方言中（规格 046）', () => {
+  it('REQ-DP-009 streamable-http 拼写只写在方言中', () => {
+    const found = dialectTermsOutsideDialects([
+      { file: 'packages/kernel-dsh/src/dialects/v0_2_2.ts', source: "transports: { stdio: 'stdio', 'streamable-http': 'http' }," },
+      { file: 'packages/core/src/data-plugins/declaration.ts', source: "if (t === 'streamable-http') ok();" },
+      { file: 'apps/plugin-runner/src/data/http-bridge.ts', source: '// streamable-http is the kernel spelling (comment only)' },
+    ]);
+    expect(found.map((p) => p.file)).toEqual(['packages/core/src/data-plugins/declaration.ts']);
+  });
+});

@@ -42,11 +42,14 @@ async function submit(pkgs: BuiltPkg[], kind: 'dsh' | 'data' = 'data'): Promise<
 }
 const row = async (versionId: string) => (await s.owner.withOwner((tx) => tx.query<{ data_declaration: unknown; data_admitted_kernels: string[] | null; mcp_servers: Record<string, unknown[]> }>('select data_declaration, data_admitted_kernels, mcp_servers from market_versions where id = $1', [versionId]))).rows[0]!;
 
+const httpDecl = () => ({ ...declaration(), servers: [{ ...declaration().servers[0], transport: 'http', http: { port: 3000, path: '/mcp' } }] });
+
 describe('AC1 数据插件入库（server）', () => {
   it('REQ-DP-009 数据条目的版本缺少或带非法声明即入库被拒', async () => {
     expect((await submit(dataPlugin(`@dp/none-${uniq()}`, { decl: null }))).rejectCode).toBe('data-declaration-missing');
     expect((await submit(dataPlugin(`@dp/bad-${uniq()}`, { decl: { format: 1, servers: [], extra: true } }))).rejectCode).toBe('data-declaration-invalid');
-    expect((await submit(dataPlugin(`@dp/http-${uniq()}`, { decl: declaration({ transport: 'http' }) }))).rejectCode).toBe('data-transport-unsupported');
+    // Spec 046: an HTTP server without its `{ port, path }` endpoint is invalid (no longer data-transport-unsupported).
+    expect((await submit(dataPlugin(`@dp/http-${uniq()}`, { decl: declaration({ transport: 'http' }) }))).rejectCode).toBe('data-declaration-invalid');
     expect((await submit(dataPlugin(`@dp/entry-${uniq()}`, { decl: declaration({ entry: 'server/missing.mjs' }) }))).rejectCode).toBe('data-declaration-invalid');
     expect((await submit(dataPlugin(`@dp/json-${uniq()}`, { decl: null, files: { 'guling-data.json': '{not json' } }))).rejectCode).toBe('data-declaration-invalid');
   });
@@ -79,6 +82,30 @@ describe('AC1 数据插件入库（server）', () => {
     expect(r.data_admitted_kernels).toEqual(['1.0.0']);
     expect((r.data_declaration as { servers: { serverName: string }[] }).servers[0]!.serverName).toBe('synthx');
     expect(r.mcp_servers).toEqual({ '1.0.0': [{ rowId: 'dp-mcp', bundle: name, serverName: 'synthx', transport: 'stdio' }] });
+  });
+
+  it('REQ-DP-009 HTTP 数据插件经入库与参考准备被接受，stdio 数据插件的判定不变', async () => {
+    const ok = `@dp/http-ok-${uniq()}`;
+    s.intake.mcpRows.set(ok, [{ id: 'dp-mcp', serverName: 'synthx', transport: 'http', url: 'http://127.0.0.1:3000/mcp' }]);
+    const v = await submit(dataPlugin(ok, { decl: httpDecl() }));
+    expect([v.state, v.rejectCode]).toEqual(['pending-review', null]);
+    const r = await row(v.versionId);
+    expect(r.data_admitted_kernels).toEqual(['1.0.0']);
+    expect((r.data_declaration as { servers: { transport: string; http: unknown }[] }).servers[0]).toMatchObject({ transport: 'http', http: { port: 3000, path: '/mcp' } });
+    expect(r.mcp_servers).toEqual({ '1.0.0': [{ rowId: 'dp-mcp', bundle: ok, serverName: 'synthx', transport: 'http', url: 'http://127.0.0.1:3000/mcp' }] });
+    // The row's URL must be exactly the declared loopback endpoint; the row's transport must match the declaration's.
+    const otherUrl = `@dp/http-url-${uniq()}`;
+    s.intake.mcpRows.set(otherUrl, [{ id: 'dp-mcp', serverName: 'synthx', transport: 'http', url: 'http://localhost:3000/mcp' }]);
+    expect((await submit(dataPlugin(otherUrl, { decl: httpDecl() }))).rejectCode).toBe('data-row-mismatch');
+    const stdioRow = `@dp/http-stdio-${uniq()}`;
+    s.intake.mcpRows.set(stdioRow, [{ id: 'dp-mcp', serverName: 'synthx', transport: 'stdio' }]);
+    expect((await submit(dataPlugin(stdioRow, { decl: httpDecl() }))).rejectCode).toBe('data-row-mismatch');
+    const httpRow = `@dp/stdio-http-${uniq()}`;
+    s.intake.mcpRows.set(httpRow, [{ id: 'dp-mcp', serverName: 'synthx', transport: 'http', url: 'http://127.0.0.1:3000/mcp' }]);
+    expect((await submit(dataPlugin(httpRow))).rejectCode).toBe('data-row-mismatch');
+    // A URL or a header anywhere in the declaration is invalid.
+    const withUrl = { ...httpDecl(), servers: [{ ...httpDecl().servers[0], url: 'http://169.254.169.254/' }] };
+    expect((await submit(dataPlugin(`@dp/http-urlkey-${uniq()}`, { decl: withUrl }))).rejectCode).toBe('data-declaration-invalid');
   });
 
   it('REQ-DP-009 dsh 条目中的 guling-data.json 只是普通文件', async () => {

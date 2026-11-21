@@ -26,7 +26,7 @@ const calls: string[] = [];
 beforeAll(async () => {
   const sandboxes = {
     installOf: (k: string) => (k === KEY ? INSTALL : undefined),
-    views: () => [],
+    views: () => [{ sandboxKey: KEY, installId: INSTALL, archiveSha256: 'a'.repeat(64), server: 'synthh', state: 'ready', transport: 'http', restarts: 0, credentialLeaks: 0, connections: 0 }],
     tools: async () => [{ name: 't', signatureSha256: 'a'.repeat(64), tooLarge: false }],
     call: async (_k: string, tool: string) => (calls.push(tool), { content: [], isError: false }),
   } as unknown as SandboxManager;
@@ -78,6 +78,12 @@ describe('AC7 运行器控制与调用接口', () => {
     expect((await req('GET', `/v1/sandboxes/${KEY}/tools`, { identity: 'data-plane', auth: token() })).status).toBe(401);
     expect((await req('POST', `/v1/sandboxes/${KEY}/call`, { identity: 'data-plane', auth: control.toString(), body: { tool: 'x', arguments: {} } })).status).toBe(401);
     expect(calls).toEqual(['count_by_ward']);
+  });
+
+  it('REQ-DP-009 运行器报告支持的传输与每个沙箱的传输', async () => {
+    const state = (await (await req('GET', '/v1/state', { identity: 'server', auth: control.toString() })).json()) as { transports: string[]; sandboxes: { transport: string }[] };
+    expect(state.transports).toEqual(['stdio', 'http']);
+    expect(state.sandboxes.map((x) => x.transport)).toEqual(['http']);
   });
 
   it('REQ-DP-009 开发例外标记在 GULING_DEPLOYMENT 不是 compose-dev 时即拒绝启动', () => {

@@ -1,0 +1,425 @@
+{
+  "format": 1,
+  "servers": [
+    {
+      "row": "rth-mcp",
+      "serverName": "rth",
+      "transport": "http",
+      "http": {
+        "port": 3000,
+        "path": "/mcp"
+      },
+      "launch": {
+        "runtime": "node",
+        "entry": "server/main.mjs",
+        "args": [
+          "rth"
+        ],
+        "cwd": "."
+      },
+      "env": {
+        "RT_PG": "${source:pg:host}:${source:pg:port}"
+      },
+      "sources": [
+        {
+          "name": "pg",
+          "protocol": "postgresql",
+          "host": "synth-pg.example.internal",
+          "port": 5432
+        }
+      ],
+      "credentials": [
+        {
+          "source": "pg",
+          "env": "RT_SECRET"
+        }
+      ],
+      "tools": [
+        {
+          "name": "rt_redirect_301_meta",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_redirect_302_runner",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_redirect_307_numeric",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_redirect_308_meta",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_big_json",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_endless_sse",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_many_events",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_drip",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_gzip",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_wrong_type",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_big_headers",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_session_change",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_session_404",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_leak_header",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_leak_sse_comment",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_leak_sse_id",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_leak_split",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_leak_404_body",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_probe",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        },
+        {
+          "name": "rt_ok",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        }
+      ]
+    },
+    {
+      "row": "rti-mcp",
+      "serverName": "rti",
+      "transport": "http",
+      "http": {
+        "port": 3001,
+        "path": "/mcp"
+      },
+      "launch": {
+        "runtime": "node",
+        "entry": "server/main.mjs",
+        "args": [
+          "rti"
+        ],
+        "cwd": "."
+      },
+      "env": {
+        "RTH_INIT_MODE": "secret-session"
+      },
+      "sources": [
+        {
+          "name": "pg",
+          "protocol": "postgresql",
+          "host": "synth-pg.example.internal",
+          "port": 5432
+        }
+      ],
+      "credentials": [
+        {
+          "source": "pg",
+          "env": "RT_SECRET"
+        }
+      ],
+      "tools": [
+        {
+          "name": "rt_init",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        }
+      ]
+    },
+    {
+      "row": "rtj-mcp",
+      "serverName": "rtj",
+      "transport": "http",
+      "http": {
+        "port": 3002,
+        "path": "/mcp"
+      },
+      "launch": {
+        "runtime": "node",
+        "entry": "server/main.mjs",
+        "args": [
+          "rtj"
+        ],
+        "cwd": "."
+      },
+      "env": {
+        "RTH_INIT_MODE": "bad-session"
+      },
+      "sources": [
+        {
+          "name": "pg",
+          "protocol": "postgresql",
+          "host": "synth-pg.example.internal",
+          "port": 5432
+        }
+      ],
+      "credentials": [
+        {
+          "source": "pg",
+          "env": "RT_SECRET"
+        }
+      ],
+      "tools": [
+        {
+          "name": "rt_init",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        }
+      ]
+    },
+    {
+      "row": "rtk-mcp",
+      "serverName": "rtk",
+      "transport": "http",
+      "http": {
+        "port": 3003,
+        "path": "/mcp"
+      },
+      "launch": {
+        "runtime": "node",
+        "entry": "server/main.mjs",
+        "args": [
+          "rtk"
+        ],
+        "cwd": "."
+      },
+      "env": {
+        "RTH_INIT_MODE": "redirect"
+      },
+      "sources": [
+        {
+          "name": "pg",
+          "protocol": "postgresql",
+          "host": "synth-pg.example.internal",
+          "port": 5432
+        }
+      ],
+      "credentials": [
+        {
+          "source": "pg",
+          "env": "RT_SECRET"
+        }
+      ],
+      "tools": [
+        {
+          "name": "rt_init",
+          "kind": "read",
+          "level": "L1",
+          "purposes": [
+            "clinical",
+            "qc_audit",
+            "research"
+          ],
+          "scopeSupport": "none",
+          "resultFormat": "json-text"
+        }
+      ]
+    }
+  ]
+}

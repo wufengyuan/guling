@@ -3258,7 +3258,7 @@ export interface components {
             packageName: string;
             version: string | null;
             state: components["schemas"]["MarketVersionState"];
-            /** @description 入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交）；数据插件（规格 044）另有 `data-declaration-missing`、`data-declaration-invalid`、`data-transport-unsupported`、`data-row-mismatch`、`data-build-unsupported`、`data-kernel-import` */
+            /** @description 入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交）；数据插件（规格 044）另有 `data-declaration-missing`、`data-declaration-invalid`、`data-transport-unsupported`（规格 046 起不再因 HTTP 产生，保留给历史版本）、`data-row-mismatch`、`data-build-unsupported`、`data-kernel-import` */
             rejectCode: string | null;
             installSuspended?: boolean;
             submittedBy: components["schemas"]["Id"];

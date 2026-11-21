@@ -8,6 +8,7 @@ import { checkAdrIndex, checkTrace } from './trace.ts';
 import { unclassifiedColumns } from './migrations.ts';
 import { missingTestRefs } from './test-refs.ts';
 import { authoringSystemCallsOutsideAllowed, dialectTermsOutsideDialects, dshPluginCommandOutsideDialects } from './dsh-internals.ts';
+import { DATA_INIT_FILE, dataInitProblems, HTTP_BRIDGE_FILES, httpBridgeProblems } from './http-bridge-static.ts';
 import { archiveParsingOnHost, mintOutsideEvidenceSource, platformCallsOutsideAllowed, runnerPinOutsideSystem } from './platform-functions.ts';
 import { loadMigrations, migrationsHash } from '@guling/db';
 import { parse as parseYaml } from 'yaml';
@@ -96,6 +97,12 @@ for (const p of archiveParsingOnHost(sources.map((f) => ({ file: f.replace(root 
 for (const p of mintOutsideEvidenceSource(sources.map((f) => ({ file: f.replace(root + '/', ''), source: readFileSync(f, 'utf8') })))) {
   errors.push(`数据证据 ${p.file}:${p.line}：mint( 只能出现在 apps/workbench/src/evidence/source.ts → ${p.text}`);
 }
+
+// 11. Spec 046 (security M1): the data runner's HTTP bridge and tunnel never connect or resolve; data-init only to fixed targets.
+for (const f of HTTP_BRIDGE_FILES) {
+  for (const p of existsSync(resolve(root, f)) ? httpBridgeProblems(f, read(f)) : [{ file: f, line: 0, rule: 'missing' }]) errors.push(`HTTP 桥静态检查 ${p.file}:${p.line}：${p.rule}（HTTP 桥与隧道只经隧道连接、不解析名称）`);
+}
+for (const p of dataInitProblems(DATA_INIT_FILE, read(DATA_INIT_FILE))) errors.push(`HTTP 桥静态检查 ${p.file}:${p.line}：${p.rule}（data-init 只连接字面量回环、隧道与中继路径）`);
 
 for (const e of errors) console.error(e);
 if (errors.length > 0) {

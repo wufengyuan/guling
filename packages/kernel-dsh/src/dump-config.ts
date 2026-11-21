@@ -85,13 +85,16 @@ export interface McpRowShape {
   clientPackage: string;
   serverNameKey: string;
   transportKey: string;
-  /** The kernel's transport spelling → the port enum; anything else is `unknown`. */
+  /** The kernel's transport spelling → the port enum (exact, case-sensitive); anything else is `unknown`. */
   transports: Readonly<Record<string, 'stdio' | 'http'>>;
+  /** Spec 046 (security L9): the config key of an HTTP row's URL (only its literal string is taken). */
+  urlKey: string;
 }
 
 /**
  * Spec 044 (kernel M2, T001 E1): the MCP server rows of a resolved configuration. Only literal scalars count: an `!!js`
- * (or any non-string) server name is `null`, an unrecognised or computed transport `unknown`. Never evaluated.
+ * (or any non-string) server name is `null`, an unrecognised or computed transport `unknown`. Never evaluated. Spec 046:
+ * an `http` row also carries its literal URL (`null` when computed, absent or not a string); other rows carry none.
  */
 export function parseMcpServers(stdout: string, shape: McpRowShape): McpServerDef[] {
   const out: McpServerDef[] = [];
@@ -106,7 +109,8 @@ export function parseMcpServers(stdout: string, shape: McpRowShape): McpServerDe
     };
     const serverName = literal(shape.serverNameKey);
     const transport = literal(shape.transportKey);
-    out.push({ rowId: row.id, bundle: row.bundle, serverName, transport: transport !== null && Object.hasOwn(shape.transports, transport) ? shape.transports[transport]! : 'unknown' });
+    const mapped = transport !== null && Object.hasOwn(shape.transports, transport) ? shape.transports[transport]! : 'unknown';
+    out.push({ rowId: row.id, bundle: row.bundle, serverName, transport: mapped, ...(mapped === 'http' ? { url: literal(shape.urlKey) } : {}) });
   }
   return out;
 }

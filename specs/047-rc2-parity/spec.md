@@ -98,3 +98,4 @@ roadmap-step: 9.5a
 
 - 2026-11-21 初稿（draft）。
 - 2026-11-21 按文档审查与内核审查（均为"修后批准"）修订，协调者批准（autonomous）：决定 1–4 已确认；AC 逐条带需求编号与测试 / 命令，AC4 新增 `dialects.test.ts` 用例；AC8 写明 T003 无版本相关内容、先于升级合入、不计入 NFR-UPG-001，并以 `grep` 核对；AC5 改为断言启动器的实际行为（M1）；E7 与 E5 失败分支（M3）；E4 差异清单与 `addedRows` 范围更正（M4）；E6 含 `streamable-http` 与 rc.1 / rc.2 `mcpRows` 相等测试（M5）；磁盘估计 4–6 GB、下载 > 1 GB 中止、磁盘复核（L5）；风险 R-047-1 改为 R151。
+- 2026-11-21 注记（规格 046 实施，内核审查）：AC3 / E6 中 rc.2 的 `mcpRows` 除 `streamable-http` 的传输映射外还须带 `urlKey`（规格 046 起 `McpRowShape.urlKey` 为必填，rc.1 方言为 `'url'`）。

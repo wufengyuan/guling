@@ -10,7 +10,7 @@ import { archiveOf, marketStack, pkg, type BuiltPkg, type MarketStack } from './
 export const runnerId = () => `data-runner-${randomBytes(4).toString('hex')}`;
 const uniq = () => randomBytes(4).toString('hex');
 
-export interface FakeSandbox { key: string; spec: dataPlugins.SandboxSpec; state: 'starting' | 'ready' | 'exited'; credentialLeaks: number; restarts: number }
+export interface FakeSandbox { key: string; spec: dataPlugins.SandboxSpec; state: 'starting' | 'ready' | 'exited'; credentialLeaks: number; restarts: number; exitReason?: 'process' | 'session-lost' | 'tunnel-abuse'; reportedTransport?: 'stdio' | 'http' | 'unknown' }
 
 /** Stand-in runner: what server asked for is recorded; behaviour is driven by the test. */
 export class FakeDataRunner implements dataPlugins.DataRunnerControl {
@@ -30,11 +30,20 @@ export class FakeDataRunner implements dataPlugins.DataRunnerControl {
   supervisorInstance = 'inode-1';
   supervisorDown = false;
   decl = new Map<string, dataPlugins.DataServerDecl>();
+  /** Spec 046: the transports reported in /v1/state (undefined = an older runner that reports none). */
+  transports: ('stdio' | 'http')[] | undefined = ['stdio', 'http'];
+  /** Spec 046: per state read, the transports to report (consumed first; then `transports`). */
+  readonly transportsSequence: (('stdio' | 'http')[] | undefined)[] = [];
 
   async state(): Promise<dataPlugins.RunnerStateView> {
     this.calls.push('state');
     if (this.unavailable) throw new DataRunnerError('runner-unavailable');
-    return { runnerId: this.id, tenantId: this.reportedTenant ?? this.tenantId, bootNonce: 'boot-1', interfaceAddresses: ['172.30.140.20', '172.30.141.20'], controlSubnets: ['172.30.140.0/24'], sandboxes: [...this.sandboxes.values()].map((s) => ({ sandboxKey: s.key, state: s.state, restarts: s.restarts, credentialLeaks: s.credentialLeaks })) };
+    const transports = this.transportsSequence.length > 0 ? this.transportsSequence.shift() : this.transports;
+    return {
+      runnerId: this.id, tenantId: this.reportedTenant ?? this.tenantId, bootNonce: 'boot-1', interfaceAddresses: ['172.30.140.20', '172.30.141.20'], controlSubnets: ['172.30.140.0/24'],
+      ...(transports === undefined ? {} : { transports }),
+      sandboxes: [...this.sandboxes.values()].map((s) => ({ sandboxKey: s.key, state: s.state, restarts: s.restarts, credentialLeaks: s.credentialLeaks, transport: s.reportedTransport ?? s.spec.transport ?? 'stdio', ...(s.exitReason === undefined ? {} : { exitReason: s.exitReason }) })),
+    };
   }
   async resolve(_r: string, hostname: string) {
     this.calls.push(`resolve ${hostname}`);
@@ -87,11 +96,11 @@ export class FakeDataRunner implements dataPlugins.DataRunnerControl {
 export const SYNTH_HOSTS = { pg: 'pg.synth-data.example', fhir: 'fhir.synth-data.example' };
 
 /** The synthetic declaration (two sources, four tools, one of them L3) with a server name of the caller's choice. */
-export function declaration(serverName = 'synth', claims = false): dataPlugins.DataDeclaration {
+export function declaration(serverName = 'synth', claims = false, http = false): dataPlugins.DataDeclaration {
   return {
     format: 1,
     servers: [{
-      row: `${serverName}-mcp`, serverName, transport: 'stdio',
+      row: `${serverName}-mcp`, serverName, transport: http ? 'http' : 'stdio', ...(http ? { http: { port: 3000, path: '/mcp' } } : {}),
       launch: { runtime: 'node', entry: 'server/main.mjs', args: [], cwd: '.' },
       env: { PGHOST: '${source:pg:host}', PGPORT: '${source:pg:port}', FHIR_BASE_URL: 'https://${source:fhir:host}:${source:fhir:port}/fhir' },
       sources: [{ name: 'pg', protocol: 'postgresql', host: 'pg.example', port: 5432 }, { name: 'fhir', protocol: 'https', host: 'fhir.example', port: 443 }],
@@ -108,8 +117,8 @@ export function declaration(serverName = 'synth', claims = false): dataPlugins.D
 }
 
 const BUNDLE = { dsh: { manifestVersion: 1, bundle: { patch: './cordis.patch.yml' } } };
-export function dataArchive(name: string, version = '1.0.0', serverName = 'synth', claims = false): { pkgs: BuiltPkg[]; bytes: Buffer } {
-  const pkgs = [pkg({ name, version, pj: BUNDLE, files: { 'cordis.patch.yml': '- insert: []\n', 'server/main.mjs': 'export {};\n', 'guling-data.json': JSON.stringify(declaration(serverName, claims)) } })];
+export function dataArchive(name: string, version = '1.0.0', serverName = 'synth', claims = false, http = false): { pkgs: BuiltPkg[]; bytes: Buffer } {
+  const pkgs = [pkg({ name, version, pj: BUNDLE, files: { 'cordis.patch.yml': '- insert: []\n', 'server/main.mjs': 'export {};\n', 'guling-data.json': JSON.stringify(declaration(serverName, claims, http)) } })];
   return { pkgs, bytes: archiveOf(pkgs) };
 }
 
@@ -118,7 +127,7 @@ export interface DataStack extends MarketStack {
   /** Credential references that "exist" in OpenBao (metadata only). */
   refs: Set<string>;
   reconcile(): Promise<void>;
-  publishData(o?: { name?: string; version?: string; serverName?: string; entryId?: string; claims?: boolean }): Promise<{ entryId: string; versionId: string; sha: string; name: string }>;
+  publishData(o?: { name?: string; version?: string; serverName?: string; entryId?: string; claims?: boolean; http?: boolean }): Promise<{ entryId: string; versionId: string; sha: string; name: string }>;
   /** The claims public keys the server distributes (mutable: a rotation replaces the entries). */
   claimsKeys: Record<string, string>;
   installData(p: { entryId: string; versionId: string }, scope?: 'tenant' | 'space', spaceId?: string): Promise<string>;
@@ -144,21 +153,21 @@ export async function dataStack(label: string): Promise<DataStack> {
   svc.d.runners = [{ runnerId: runner.id, tenantId: s.tenantId }];
   await s.vulndb();
   // The stand-in host reports each data package's MCP client row (as the reference preparation recorded it).
-  s.prep.packageRows = (name) => (s.intake.mcpRows.get(name) ?? []).map((m) => ({ id: m.id, bundle: name, enabled: true, mcp: { serverName: m.serverName, transport: m.transport } }) as never);
+  s.prep.packageRows = (name) => (s.intake.mcpRows.get(name) ?? []).map((m) => ({ id: m.id, bundle: name, enabled: true, mcp: { serverName: m.serverName, transport: m.transport, ...(m.url === undefined ? {} : { url: m.url }) } }) as never);
   const sources = new Map<string, string>();
   const publishData: DataStack['publishData'] = async (o = {}) => {
     const name = o.name ?? `@dp/synth-${uniq()}`;
     const version = o.version ?? '1.0.0';
-    s.intake.mcpRows.set(name, [{ id: `${o.serverName ?? 'synth'}-mcp`, serverName: o.serverName ?? 'synth', transport: 'stdio' }]);
+    s.intake.mcpRows.set(name, [{ id: `${o.serverName ?? 'synth'}-mcp`, serverName: o.serverName ?? 'synth', ...(o.http === true ? { transport: 'http', url: 'http://127.0.0.1:3000/mcp' } : { transport: 'stdio' }) }]);
     const entryId = o.entryId ?? (await s.req('POST', '/api/admin/market/entries', s.cookies.ta1!, { packageName: name, title: '合成数据插件', description: '合成说明', kind: 'data' })).json().entryId as string;
-    const a = dataArchive(name, version, o.serverName, o.claims === true);
+    const a = dataArchive(name, version, o.serverName, o.claims === true, o.http === true);
     const r = await s.upload(`/api/admin/market/entries/${entryId}/versions?reviewerId=${s.members.ta2}`, s.cookies.ta1!, a.bytes);
     expect(r.statusCode, r.body).toBe(201);
     await s.intakeAll();
     const meta = r.json() as { versionId: string; sha256: string };
     const d = await s.req('POST', `/api/admin/market/versions/${meta.versionId}/decision`, s.cookies.ta2!, { decision: 'approve', archiveSha256: meta.sha256 });
     expect(d.statusCode, d.body).toBe(204);
-    runner.decl.set(o.serverName ?? 'synth', declaration(o.serverName, o.claims === true).servers[0]!);
+    runner.decl.set(o.serverName ?? 'synth', declaration(o.serverName, o.claims === true, o.http === true).servers[0]!);
     return { entryId, versionId: meta.versionId, sha: meta.sha256, name };
   };
   const installData: DataStack['installData'] = async (p, scope = 'tenant', spaceId) => {

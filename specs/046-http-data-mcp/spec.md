@@ -105,7 +105,7 @@ roadmap-step: 9.6a
   - HTTP 数据沙箱与 stdio 数据沙箱使用同一 OCI 形态（只读根、`/pkg` 只读、`/etc/hosts`、`/run/ds`、CA、无网络、uid 65534、无能力、cgroup、`--host-uds=open`、无调试日志、OCI 包启动后删除），只多一个**只读**绑定挂载 `/run/mcp`（运行器为该沙箱新建的目录，只含隧道套接字）。不使用 `--host-uds=create`：沙箱内仍不能在任何宿主支撑的挂载上创建套接字。
   - `data-init`（HTTP 模式）：先建立数据源转发（同 stdio）→ 读 fd 3 后关闭 → 以 stdin、stdout、stderr 全部为 `/dev/null` 启动服务器（stdout 不是协议通道，一律丢弃不保存）→ 每 100 ms 探测 `127.0.0.1:<port>` 直到可连接（≤ 15 s，否则退出码 72，沙箱启动失败）→ 保持 `并发上限 + 1` 条拨入 `/run/mcp/t.sock` 的空闲隧道；某条隧道收到第一个字节后才连接 `127.0.0.1:<port>` 并双向拼接，任一端关闭即关闭另一端并补拨一条（补拨间隔 ≥ 50 ms）。`data-init` 不解析、不修改、不记录任何字节。
   - `data-init` 的环境与参数（安全 L6）：传给服务器的环境去掉**全部** `GULING_*` 变量，只保留 `GULING_CLAIMS_KEYS`；`GULING_LAUNCH.mode` 不是 `http`（且存在）即退出码 64；`port` 须为 1024–65535 的整数，否则退出码 64。stdio 沙箱的 `GULING_LAUNCH` 不含 `mode` 键（保持逐字节相同，AC14）。
-  - 运行器的隧道监听（安全 L3）：同时持有的空闲隧道 ≤ `并发上限 + 2`，多出的拨入立即关闭并计数；拨入速率每秒 ≤ 20 条，连续 10 秒超限即视为滥用——该沙箱标为 `exited`（原因 `tunnel-abuse`），由 server 按退避重启；空闲连接上一旦收到任何字节立即销毁；空闲连接最长保留 60 s，到期销毁（`data-init` 补拨）。每条隧道只用于一次 HTTP 交换，用后关闭。
+  - 运行器的隧道监听（安全 L3）：同时持有的空闲隧道 ≤ `并发上限 + 2`，多出的拨入立即关闭并计数；非请求拨入（因空闲已满被关闭的拨入、空闲期间先发字节或自行断开的连接；合法的补拨从不被速率拒绝、从不计数——2026-11-21 实现审查 M1 修订）每秒 > 20 条且连续 10 秒即视为滥用——该沙箱标为 `exited`（原因 `tunnel-abuse`），由 server 按退避重启；空闲连接上一旦收到任何字节立即销毁；空闲连接最长保留 60 s，到期销毁（`data-init` 补拨）。每条隧道只用于一次 HTTP 交换，用后关闭。
   - 测试：
     - `REQ-DP-009 HTTP 数据沙箱只比 stdio 多一个只读的隧道挂载，其余 OCI 规格相同`（运行器单元）；
     - `REQ-DP-009 data-init 在 HTTP 模式下丢弃服务器的标准输出与标准错误，等端口可连后才拨入隧道`（运行器单元：在宿主上以替身路径运行 `data-init.ts`）；
@@ -120,7 +120,7 @@ roadmap-step: 9.6a
 - **AC5 请求与响应的大小上限（REQ-DP-010 第 6 条）**：
   - **请求**：只有 `POST`；请求体为单个 JSON-RPC 消息（从不发批量）、≤ 128 KiB（超出不发送，`bad-output`）。
   - **响应头**：状态行与头合计 ≤ 16 KiB、≤ 64 个字段（Node 严格解析器，`insecureHTTPParser` 关闭）；1xx 中间响应 ≤ 8 个；同时带 `Content-Length` 与 `Transfer-Encoding` 或其他解析错误即 `bad-output`。**每个**响应（1xx、3xx 与任何状态）的原始头部在据其采取任何动作之前先做回显检查（安全 L1）；带尾部字段（trailers）的响应一律 `bad-output`（尾部先做回显检查）。
-  - **连接层**（安全 L2）：不注册 `upgrade` 与 `connect` 监听（101 / 升级与隧道响应即 `bad-output`）；连接在收到响应之前关闭即立即 `bad-output`。
+  - **连接层**（安全 L2）：不注册 `connect` 监听；101 / 升级响应即 `bad-output`（2026-11-21 实现审查 L2 修订：注册 `upgrade` 监听只为立即销毁套接字并先对其头部块做回显检查，从不跟随升级）；每条拒绝路径在拒绝之前对已收到的原始字节（latin1 与 UTF-8 两种解码）做回显检查；连接在收到响应之前关闭即立即 `bad-output`。
   - **错误处理**（安全 M2）：`node:http` 与套接字的每个错误映射为固定的原因标签（`parse`、`reset`、`closed-early`、`header-overflow`、`timeout`、`other`）；从不记录错误的 `message`、`rawPacket` 或错误对象本身。解析错误带 `rawPacket` 时，先对其前 16 KiB 做回显检查（命中即 `credential-leak`），再拒绝。
   - **响应体**：`Content-Encoding` 只能缺省或 `identity`（请求带 `Accept-Encoding: identity`）；`Content-Type` 只能是 `application/json` 或 `text/event-stream`（只允许 `charset=utf-8` 参数）；正文须是合法 UTF-8。JSON 正文 ≤ 1 MiB（与 stdio 单行上限相同，超出即 413 `result-too-large`）；正文须是单个 JSON-RPC 响应对象、`id` 等于本次请求的 id——批量数组、`id` 不符、缺 `result` 与 `error` 即 `bad-output`。
   - `structuredContent` 与 stdio 一样以原始 JSON 文本交回（无损数字）。
@@ -239,3 +239,4 @@ roadmap-step: 9.6a
   - 安全 L1–L9：每个响应（含 1xx、3xx、尾部字段）先做回显检查；不注册升级监听、响应前关闭即拒绝；隧道拨入速率、`tunnel-abuse`、空闲连接收到字节即销毁与最长空闲时间；服务器请求 id 规则与应答在截止时间之内、取消通知只读 4 KiB；`tools/call` 的响应头等待到整次截止时间；`data-init` 的环境与模式校验；第一个终止原因不被覆盖；下发前重新读取运行器能力与沙箱视图的传输；HTTP 数据行的 URL 须恰为回环端点（AC1–AC11）；
   - 文档 / 内核：协调者决定写入"决定"、待决问题清空；现状盘点记录分类器只认 `http` 且保持不变（规格决定 13）；AC10 关联 REQ-CH-008（前言加入）；需要同步的文档扩充（设计）。
   - 批准（autonomous, 2026-11-21）。
+- 2026-11-21 按三项实现审查修订（实施代理，不改 AC 的范围）：AC3 隧道滥用只计非请求拨入（安全 M1）；AC5 连接层的 101 处理与"拒绝之前先做回显检查"（安全 L2）；静态检查的补充规则见设计修订记录（安全 L1）；AC2 / AC3 / AC4 / AC8 的全栈测试名以独立用例出现在 `data-runner-http.isolation.test.ts`（文档审查 1）。

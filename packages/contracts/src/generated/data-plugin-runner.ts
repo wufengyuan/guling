@@ -28,7 +28,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 运行器状态（server 核对固定的租户；`interfaceAddresses` 并入永远拒绝集合；只作诊断与编排依据，重启判定以监督进程为准）。 */
+        /** @description 运行器状态（server 核对固定的租户；`interfaceAddresses` 并入永远拒绝集合；只作诊断与编排依据，重启判定以监督进程为准）。`transports`（规格 046）为运行器
+         *     支持的服务器传输，缺省视为 `[stdio]`；server 只把 HTTP 服务器的沙箱下发给报告了 `http` 的运行器，并在每次下发 HTTP 沙箱之前重新读取本接口。
+         *      */
         get: operations["getDataRunnerState"];
         put?: never;
         post?: never;
@@ -90,6 +92,9 @@ export interface paths {
          *     为每个**登记数据源**（不是每个逻辑数据源）生成独立回环地址、一个中继、沙箱端口（登记端口 ≥ 1024 时相同，否则为 10000 + 登记端口）与 `/etc/hosts`、建立沙箱外中继，经继承的管道把凭据交给
          *     `data-init`，启动沙箱（沙箱进程没有任何能力）并完成 MCP `initialize`（≤ 20 秒，否则 422 `start-failed`），之后删除该沙箱的 OCI 包目录。`rootPackage`
          *     不是合法 npm 包名 400 `launch-invalid`。
+         *     规格以严格模式复核（规格 046）：任何层级的未知键即 400 `launch-invalid`；`transport: http` 必须有 `http`（端点按 core 的同一规则复核），`stdio` 不得有
+         *     `http`。HTTP 沙箱另有一个只读挂载 `/run/mcp`（运行器新建、只含隧道套接字）；`data-init` 等服务器端口可连（≤ 15 秒）后才拨入隧道，协议版本须为
+         *     `2025-06-18` 或 `2025-03-26`，`initialize` 响应头中的会话 id 须为 1–128 个可见 ASCII 字符，否则 422 `start-failed`。
          *     沙箱数达到上限 429 `capacity`；沙箱不可用 503 `not-ready`。
          *      */
         put: operations["startDataSandbox"];
@@ -163,11 +168,21 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 数据平面经数据网关判定后的一次 `tools/call`。运行器分配 JSON-RPC id、经 stdio 转给服务器；每沙箱并发 ≤ 4（429 `busy`）、时限 30 秒（504
+        /** @description 数据平面经数据网关判定后的一次 `tools/call`。运行器分配 JSON-RPC id、经 stdio 或经沙箱内回环上的 Streamable HTTP（运行器自有的隧道）转给服务器；每沙箱并发 ≤ 4（429 `busy`）、时限 30 秒（504
          *     `call-timeout`，并发出取消通知）、结果 ≤ 1 MiB（413 `result-too-large`）。交回前对服务器输出的原始 JSON-RPC 行（含数字原文）与解码后的全部字符串和对象键、以及服务器返回的错误对象检查本沙箱
          *     凭据的原文与编码形式，命中 502 `credential-leak`（不返回任何内容；server 第一次见到即停用该安装）。服务器的错误文本从不交回：`isError` 结果与 JSON-RPC
          *     错误只以固定的 `errorCode` 交回。`structuredContent` 以原始 JSON 文本交回（`structuredContentText`），供数据平面无损解析数字。沙箱未就绪 409
          *     `sandbox-not-ready`。
+         *
+         *     HTTP 服务器（规格 046）：每次交换一条新的隧道连接（取得 ≤ 2 秒，否则 409 `sandbox-not-ready`）、只发 `POST`、请求体为单个 JSON-RPC 消息（≤ 128 KiB）、
+         *     `Connection: close`；固定请求头（`Host: 127.0.0.1:<端口>`、`Content-Type`、`Accept: application/json, text/event-stream`、`Accept-Encoding: identity`、
+         *     `Content-Length`、`Connection`，`initialize` 之后加 `MCP-Protocol-Version` 与可能的 `Mcp-Session-Id`），从不带 `Authorization`、`Cookie`、调用令牌、
+         *     租户或身份信息。响应：任何 3xx、升级、带尾部字段、头超过 16 KiB 或 64 个字段、1xx 超过 8 个、编码不是 identity、类型不是 `application/json` 或
+         *     `text/event-stream`、正文不是合法 UTF-8、批量或 id 不符即拒绝（502 `sandbox-not-ready`，具体原因只以固定标签写运行器日志）；JSON 正文或整个事件流
+         *     ≤ 1 MiB（否则 413 `result-too-large`）、事件流 ≤ 256 个事件；从不发 `GET`、`DELETE` 或 `Last-Event-ID`，事件流中服务器发起的请求以 -32601 应答。
+         *     回显检查另覆盖每个响应（含 1xx、3xx）的原始头部块、事件流的完整原始字节与非 2xx 正文的前 64 KiB。非 2xx 的 `tools/call` 交回
+         *     `{ isError: true, errorCode: server-error }`。会话 id 改变或带会话 id 的请求得到 404 即 409 `sandbox-not-ready`，该沙箱以 `exitReason: session-lost`
+         *     退出、由 server 按退避重启，从不重试本次调用。
          *      */
         post: operations["callDataSandboxTool"];
         delete?: never;
@@ -211,6 +226,18 @@ export interface components {
             server: string;
             /** @description 根包名（npm 包名规则） */
             rootPackage: string;
+            /**
+             * @description 服务器传输（规格 046）；缺省 stdio。http 时必须有 `http`，stdio 时不得出现 `http`
+             * @default stdio
+             * @enum {string}
+             */
+            transport: "stdio" | "http";
+            /** @description HTTP 服务器在数据沙箱回环 127.0.0.1 上的端点（规格 046）；没有 URL、主机或请求头字段 */
+            http?: {
+                port: number;
+                /** @description 一个或多个段；`.` 与 `..` 段被拒 */
+                path: string;
+            };
             /** @description 声明验证公钥（kid 映射到公钥，非机密；与调用令牌密钥分开），运行器以环境变量 GULING_CLAIMS_KEYS 提供给服务器；轮换时 server 重建启用 claims 的沙箱 */
             claimsKeys: {
                 [key: string]: string;
@@ -246,7 +273,18 @@ export interface components {
             server: string;
             /** @enum {string} */
             state: "starting" | "ready" | "exited";
+            /**
+             * @description 沙箱的服务器传输（规格 046，安全 L8：server 比对下发的值，不一致即停止该沙箱）
+             * @enum {string}
+             */
+            transport?: "stdio" | "http";
+            /** @description 第一个终止原因的退出码（随后的进程退出不覆盖）；-2 为会话失效，-3 为隧道滥用 */
             exitCode?: number;
+            /**
+             * @description 第一个终止原因（规格 046）
+             * @enum {string}
+             */
+            exitReason?: "process" | "session-lost" | "tunnel-abuse";
             /** @description server 下令的重启次数（运行器不自行重启） */
             restarts: number;
             credentialLeaks: number;
@@ -259,6 +297,8 @@ export interface components {
             bootNonce: string;
             /** @enum {string} */
             sandbox: "gvisor" | "unavailable" | "pending";
+            /** @description 运行器支持的服务器传输（规格 046）；缺省视为 [stdio] */
+            transports?: ("stdio" | "http")[];
             /** @description 运行器容器全部接口地址 */
             interfaceAddresses: string[];
             /** @description 控制网络接口所在的子网前缀（一律并入永远拒绝集合） */

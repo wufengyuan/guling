@@ -32,8 +32,18 @@ function headerOf(req: IncomingMessage): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
-function buildServer(credential: string | undefined, calls: ToolCallRecord[]): McpServer {
+function buildServer(credential: string | undefined, calls: ToolCallRecord[], toolNames?: readonly string[]): McpServer {
   const server = new McpServer({ name: 'guling-contract-tools', version: '0.1.0' });
+  if (toolNames !== undefined) {
+    // Stand-in for a data plugin's session mount (spec 046): exactly these tool names, each answering a fixed text.
+    for (const name of toolNames) {
+      server.registerTool(name, { description: '合成数据工具替身', inputSchema: {} }, async () => {
+        calls.push({ tool: name, credential, args: {} });
+        return { content: [{ type: 'text', text: 'stub' }] };
+      });
+    }
+    return server;
+  }
   server.registerTool('whoami', { description: '返回调用者的派生身份', inputSchema: {} }, async () => {
     calls.push({ tool: 'whoami', credential, args: {} });
     return { content: [{ type: 'text', text: `identity=${credentialLabel(credential)}` }] };
@@ -50,7 +60,8 @@ function buildServer(credential: string | undefined, calls: ToolCallRecord[]): M
   return server;
 }
 
-export async function startToolServer(): Promise<ContractToolServer> {
+/** `toolNames`: serve exactly these tools (fixed answers) instead of the default contract tools. */
+export async function startToolServer(o: { toolNames?: readonly string[] } = {}): Promise<ContractToolServer> {
   const calls: ToolCallRecord[] = [];
   const http: Server = createServer((req, res) => {
     void (async () => {
@@ -58,7 +69,7 @@ export async function startToolServer(): Promise<ContractToolServer> {
         res.writeHead(404).end();
         return;
       }
-      const server = buildServer(headerOf(req), calls);
+      const server = buildServer(headerOf(req), calls, o.toolNames);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => {
         void transport.close();

@@ -68,7 +68,7 @@ export class StandInIntake implements IntakeHost {
   readonly incompatible = new Set<string>();
   readonly scanOverride = new Map<string, (report: Record<string, unknown>) => unknown>();
   /** Spec 044: extra rows of a root's verify output carrying the fake kernel's `mcp` attribute (MCP definitions). */
-  readonly mcpRows = new Map<string, { id: string; bundle?: string; serverName: string | null; transport: string }[]>();
+  readonly mcpRows = new Map<string, { id: string; bundle?: string; serverName: string | null; transport: string; url?: string }[]>();
   failNext: string | undefined;
   hostList = [{ hostId: 'intake-test-1', kernelVersion: KERNEL }];
   private readonly jobs = new Map<string, Buffer>();
@@ -107,7 +107,7 @@ export class StandInIntake implements IntakeHost {
     const name = add.slice(0, add.lastIndexOf('@'));
     this.calls.push(`reference ${name}`);
     if (this.incompatible.has(name)) return { code: 1, tail: `fake-engine-incompatible ADD-TAIL-${name}`, verify: [] };
-    const mcp = (this.mcpRows.get(name) ?? []).map((m) => ({ id: m.id, bundle: m.bundle ?? name, enabled: true, mcp: { serverName: m.serverName, transport: m.transport } }));
+    const mcp = (this.mcpRows.get(name) ?? []).map((m) => ({ id: m.id, bundle: m.bundle ?? name, enabled: true, mcp: { serverName: m.serverName, transport: m.transport, ...(m.url === undefined ? {} : { url: m.url }) } }));
     return { code: 0, tail: '', verify: r.verify.map((v) => ({ policy: v.policy, code: 0, stdout: JSON.stringify([...fakeBaseRows(v.policy as never), { id: `fx-${name.split('/').pop()}`, bundle: name, enabled: true }, ...mcp]) })) };
   }
   async readFile(_hostId: string, r: { job: string; archive: Buffer; package: { name: string; version: string }; path: string }) {

@@ -243,3 +243,74 @@ describe('AC8 凭据回显与 AC9 监督判定、运行器固定', () => {
     expect((await s.req('GET', '/api/platform/data-runners', s.cookies.p1!)).json()[0]).toMatchObject({ pinMatches: true, verdict: 'ok' });
   });
 });
+
+// Spec 046 AC7 / AC11 (security L8): HTTP data sandboxes are dispatched only to a runner that reports `http` (re-read right
+// before each dispatch), a transport the runner reports differently stops the sandbox, a lost session restarts with
+// backoff, and stdio specs carry no transport field (unchanged digests).
+async function freshHttp(confirm = false): Promise<{ installId: string; sha: string; server: string; key: string }> {
+  const server = `h${uniq()}`.slice(0, 9);
+  const p = await s.publishData({ serverName: server, http: true });
+  const installId = await s.installData(p);
+  await s.ready(installId, { server, confirm });
+  return { installId, sha: p.sha, server, key: keyOf(installId, p.sha, server) };
+}
+const runtimeRow = async (installId: string) => (await s.owner.withOwner((tx) => tx.query<{ state: string; failures: number; last_failure_code: string | null; next_attempt_at: Date | null }>('select state, failures, last_failure_code, next_attempt_at from data_plugin_runtime where tenant_id = $1 and install_id = $2', [s.tenantId, installId]))).rows[0];
+
+describe('AC11 运行器传输（规格 046）', () => {
+  it('REQ-DP-009 server 只把 HTTP 数据沙箱下发给支持 HTTP 的运行器', async () => {
+    // An older runner (no `transports`): not dispatched, not counted as a failure.
+    s.runner.transports = undefined;
+    const f = await freshHttp();
+    await s.reconcile();
+    expect(s.runner.calls.some((c) => c === `put ${f.key}`)).toBe(false);
+    expect(await runtimeRow(f.installId)).toMatchObject({ state: 'starting', failures: 0, last_failure_code: 'runner-transport-unsupported' });
+    // A data mount of the install is unavailable meanwhile (the sandbox is not ready).
+    expect((await s.req('GET', `/api/admin/data-plugins/${f.installId}`, s.cookies.ta1!)).json()).toMatchObject({ sandbox: expect.not.stringMatching(/^ready$/) });
+    // Re-read right before the dispatch: the runner reported http to the reconcile's first read, then an older runner answered.
+    s.runner.transports = ['stdio', 'http'];
+    s.runner.transportsSequence.push(['stdio', 'http'], undefined);
+    await s.reconcile();
+    expect(s.runner.calls.some((c) => c === `put ${f.key}`)).toBe(false);
+    expect(await runtimeRow(f.installId)).toMatchObject({ state: 'starting', failures: 0, last_failure_code: 'runner-transport-unsupported' });
+    // A runner that supports http: dispatched with the declaration's endpoint.
+    await s.reconcile();
+    expect(s.runner.sandboxes.get(f.key)?.spec).toMatchObject({ transport: 'http', http: { port: 3000, path: '/mcp' } });
+    expect(await runtimeRow(f.installId)).toMatchObject({ state: 'ready', failures: 0 });
+    // stdio specs never carry the fields (their digests are unchanged).
+    const st = await fresh();
+    const spec = s.runner.sandboxes.get(keyOf(st.installId, st.sha, st.server))!.spec as unknown as Record<string, unknown>;
+    expect(['transport', 'http'].filter((k) => k in spec)).toEqual([]);
+  });
+
+  it('REQ-DP-009 运行器回报的沙箱传输与下发的不一致即停止', async () => {
+    const f = await freshHttp();
+    await s.reconcile();
+    expect(s.runner.sandboxes.get(f.key)?.state).toBe('ready');
+    s.runner.sandboxes.get(f.key)!.reportedTransport = 'stdio';
+    const calls = s.runner.calls.length;
+    await s.reconcile();
+    expect(s.runner.calls.slice(calls)).toContain(`delete ${f.key}`);
+    expect(await runtimeRow(f.installId)).toMatchObject({ state: 'exited', last_failure_code: 'transport-mismatch' });
+  });
+
+  it('REQ-DP-009 HTTP 沙箱因会话失效退出后按退避重启', async () => {
+    const f = await freshHttp();
+    await s.reconcile();
+    const sb = s.runner.sandboxes.get(f.key)!;
+    sb.state = 'exited';
+    sb.exitReason = 'session-lost';
+    await s.reconcile();
+    const r = await runtimeRow(f.installId);
+    expect(r).toMatchObject({ state: 'exited', failures: 1, last_failure_code: 'session-lost' });
+    expect(r!.next_attempt_at).not.toBeNull();
+    // Not before the backoff; then rebuilt (a new initialize — the call itself was never retried by the runner).
+    const puts = () => s.runner.calls.filter((c) => c === `put ${f.key}`).length;
+    const before = puts();
+    await s.reconcile();
+    expect(puts()).toBe(before);
+    s.clock.advance(60_000);
+    await s.reconcile();
+    expect(puts()).toBe(before + 1);
+    expect(await runtimeRow(f.installId)).toMatchObject({ state: 'ready' });
+  });
+});

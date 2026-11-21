@@ -1,0 +1,31 @@
+# Red-team HTTP data plugin (spec 046 AC13): four official-template rows (streamable-http on the loopback). In Guling the rows
+# are disabled in the instance's last layer and the servers run only in the data runner's sandboxes.
+- insert:
+    - id: rth-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: rth
+        transport: streamable-http
+        url: http://127.0.0.1:3000/mcp
+        failOnStartupError: false
+    - id: rti-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: rti
+        transport: streamable-http
+        url: http://127.0.0.1:3001/mcp
+        failOnStartupError: false
+    - id: rtj-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: rtj
+        transport: streamable-http
+        url: http://127.0.0.1:3002/mcp
+        failOnStartupError: false
+    - id: rtk-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: rtk
+        transport: streamable-http
+        url: http://127.0.0.1:3003/mcp
+        failOnStartupError: false

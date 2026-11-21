@@ -89,6 +89,26 @@ export function structuredContentText(line: string, parsed: Record<string, unkno
   return undefined;
 }
 
+/**
+ * The JSON-RPC response of a `tools/call` → the restricted result (shared with the HTTP bridge, spec 046 design 4.3 step 7):
+ * errors and `isError` only as fixed codes, the echo check over the raw text and the decoded error / result, at most 64
+ * content items, `structuredContent` as its raw text.
+ */
+export function toBridgedResult(raw: string, r: Record<string, unknown>, checkEcho: (raw: string, decoded: unknown, where: 'call' | 'error') => void): BridgedResult {
+  if (r.error !== undefined) {
+    checkEcho(raw, r.error, 'error');
+    const code = isObj(r.error) ? r.error.code : undefined;
+    return { content: [], isError: true, errorCode: code === -32602 ? 'invalid-params' : code === -32601 ? 'method-not-found' : 'server-error' };
+  }
+  checkEcho(raw, r.result, 'call');
+  const result = isObj(r.result) ? r.result : undefined;
+  if (result === undefined) throw new BridgeError('bad-output');
+  if (result.isError === true) return { content: [], isError: true, errorCode: 'tool-error' };
+  const content = Array.isArray(result.content) ? result.content.slice(0, 64) : [];
+  const text = structuredContentText(raw, r);
+  return { content, ...(text === undefined ? {} : { structuredContentText: text }), isError: false };
+}
+
 export class StdioBridge {
   private readonly pipe: Pipe;
   private readonly secrets: () => readonly Buffer[];
@@ -222,19 +242,7 @@ export class StdioBridge {
     this.inFlight++;
     try {
       const r = await this.request('tools/call', { name: tool, arguments: args, ...(claims === undefined ? {} : { _meta: { guling: { claims } } }) });
-      const raw = String(r.rawLine);
-      if (r.error !== undefined) {
-        this.checkEcho(raw, r.error, 'error');
-        const code = isObj(r.error) ? r.error.code : undefined;
-        return { content: [], isError: true, errorCode: code === -32602 ? 'invalid-params' : code === -32601 ? 'method-not-found' : 'server-error' };
-      }
-      this.checkEcho(raw, r.result, 'call');
-      const result = isObj(r.result) ? r.result : undefined;
-      if (result === undefined) throw new BridgeError('bad-output');
-      if (result.isError === true) return { content: [], isError: true, errorCode: 'tool-error' };
-      const content = Array.isArray(result.content) ? result.content.slice(0, 64) : [];
-      const text = structuredContentText(raw, r);
-      return { content, ...(text === undefined ? {} : { structuredContentText: text }), isError: false };
+      return toBridgedResult(String(r.rawLine), r, (raw, decoded, where) => this.checkEcho(raw, decoded, where));
     } finally {
       this.inFlight--;
     }

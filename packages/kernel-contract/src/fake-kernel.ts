@@ -397,15 +397,17 @@ const FAKE_PREPARATION: ProfilePreparation = {
     return rows;
   },
   baseRows: fakeBaseRows,
-  // Spec 044: rows of the fake verify output may carry `mcp: { serverName, transport }` (neutral, not DSH's format).
+  // Spec 044 / 046: rows of the fake verify output may carry `mcp: { serverName, transport, url? }` (neutral, not DSH's format).
   mcpServersOf: (stdout) => {
-    const rows = JSON.parse(stdout) as (KernelRow & { mcp?: { serverName?: unknown; transport?: unknown } })[];
+    const rows = JSON.parse(stdout) as (KernelRow & { mcp?: { serverName?: unknown; transport?: unknown; url?: unknown } })[];
     if (!Array.isArray(rows)) throw new KernelError('invalid-profile', 'rows');
     return rows.filter((r) => r.mcp !== undefined).map((r) => ({
       rowId: r.id,
       bundle: r.bundle,
       serverName: typeof r.mcp!.serverName === 'string' ? r.mcp!.serverName : null,
       transport: r.mcp!.transport === 'stdio' || r.mcp!.transport === 'http' ? r.mcp!.transport : 'unknown',
+      // Like the DSH dialect: only an http row carries its (literal) URL.
+      ...(r.mcp!.transport === 'http' ? { url: typeof r.mcp!.url === 'string' ? r.mcp!.url : null } : {}),
     }));
   },
 };

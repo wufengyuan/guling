@@ -28,9 +28,9 @@ async function verify(env: NodeJS.ProcessEnv, policy: CompositionPolicy, dataDis
 }
 
 beforeAll(async () => {
-  registry = await startFixtureRegistry(['synth-data', 'dup-mcp-name']);
+  registry = await startFixtureRegistry(['synth-data', 'dup-mcp-name', 'synth-data-http']);
   const env = freshHome();
-  await addAll(prep, binPath, env, registry.url, [{ name: '@guling-sample/synth-data', version: '1.0.0' }, { name: '@guling-fixture/dup-mcp-name', version: '1.0.0' }]);
+  await addAll(prep, binPath, env, registry.url, [{ name: '@guling-sample/synth-data', version: '1.0.0' }, { name: '@guling-fixture/dup-mcp-name', version: '1.0.0' }, { name: '@guling-sample/synth-data-http', version: '1.0.0' }]);
   dump = await verify(env, 'personal');
 }, 300_000);
 afterAll(async () => {
@@ -41,13 +41,19 @@ describe(`DSH ${VERSION} MCP 定义的静态提取（规格 044 T001 E1）`, () 
   it('REQ-DP-009 声明的行须存在于每个内核版本的参考定义中，同名或无法确定名称的其他 MCP 行即拒绝（方言 mcpServersOf 的真实输出）', () => {
     expect(prep.mcpServersOf, 'the dialect records MCP definitions').toBeDefined();
     const defs = prep.mcpServersOf!(dump);
-    expect(defs.filter((d) => d.bundle !== null && /synth-data|dup-mcp-name/.test(d.bundle)).toSorted((a, b) => a.rowId.localeCompare(b.rowId))).toEqual([
+    expect(defs.filter((d) => d.bundle !== null && /synth-data$|dup-mcp-name/.test(d.bundle)).toSorted((a, b) => a.rowId.localeCompare(b.rowId))).toEqual([
       { rowId: 'dup-dyn-mcp', bundle: '@guling-fixture/dup-mcp-name', serverName: null, transport: 'stdio' },
       { rowId: 'dup-synth-mcp', bundle: '@guling-fixture/dup-mcp-name', serverName: 'synth', transport: 'stdio' },
       { rowId: 'synth-mcp', bundle: '@guling-sample/synth-data', serverName: 'synth', transport: 'stdio' },
     ]);
     // The skill row of the sample is not an MCP row.
     expect(defs.some((d) => d.rowId === 'synth-skills')).toBe(false);
+  });
+
+  it('REQ-DP-009 官方 MCP 模板形态的 streamable-http 行被提取为 http 传输与字面量 URL', () => {
+    // Spec 046 T001 E1: the official template row (as DSH resolves it) is an `http` row with its literal loopback URL.
+    const defs = prep.mcpServersOf!(dump).filter((d) => d.bundle === '@guling-sample/synth-data-http');
+    expect(defs).toEqual([{ rowId: 'synthh-mcp', bundle: '@guling-sample/synth-data-http', serverName: 'synthh', transport: 'http', url: 'http://127.0.0.1:3000/mcp' }]);
   });
 
   it('NFR-SEC-008 提取只取字面量，从不求值组合包中的 !!js', async () => {

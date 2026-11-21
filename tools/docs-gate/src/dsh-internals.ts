@@ -34,8 +34,9 @@ export function dshPluginCommandOutsideDialects(files: { file: string; source: s
 // Spec 043 (kernel review M5): the plugin-manager tool and action names, the Creator skill names and their directory key, and
 // the package manager's registry variables are the dialect's alone. The upgrade check (kernel tooling that names contract
 // cases and the host's own npm registry) is exempt; tests and documents are not scanned.
-// Spec 044: the MCP client row's package name is the dialect's alone (`mcpServersOf` shape).
-const DIALECT_ONLY_TERMS = [/\bdsh-mcp-client\b/, /\bplugin_manager\b/, /\binstall_bundle\b/, /\bcustomSkillDirs\b/, /\bagent-experience\b/, /\bcordis-plugin-development\b/, /\bediting-cordis-compositions\b/, /\bcordis-composition-reference\b/, /\bpnpm_config_registry\b/, /\bnpm_config_registry\b/];
+// Spec 044: the MCP client row's package name is the dialect's alone (`mcpServersOf` shape). Spec 046: so is the kernel's
+// HTTP transport spelling.
+const DIALECT_ONLY_TERMS = [/\bdsh-mcp-client\b/, /\bstreamable-http\b/, /\bplugin_manager\b/, /\binstall_bundle\b/, /\bcustomSkillDirs\b/, /\bagent-experience\b/, /\bcordis-plugin-development\b/, /\bediting-cordis-compositions\b/, /\bcordis-composition-reference\b/, /\bpnpm_config_registry\b/, /\bnpm_config_registry\b/];
 // The intake scan script names the MCP client package for its display-only content-kind hint (spec 041, never a decision).
 const TERMS_EXEMPT = /^(packages\/kernel-dsh\/src\/dialects\/|tools\/kernel-upgrade-check\/|apps\/runtime-host\/sandbox\/intake\.ts$)/;
 

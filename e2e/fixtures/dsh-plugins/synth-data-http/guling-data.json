@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "servers": [
+    {
+      "row": "synthh-mcp",
+      "serverName": "synthh",
+      "transport": "http",
+      "http": { "port": 3000, "path": "/mcp" },
+      "launch": { "runtime": "node", "entry": "server/main.mjs", "args": [], "cwd": "." },
+      "env": {
+        "PGHOST": "${source:pg:host}",
+        "PGPORT": "${source:pg:port}",
+        "PGUSER": "synth_ro",
+        "PGDATABASE": "synth",
+        "FHIR_BASE_URL": "https://${source:fhir:host}:${source:fhir:port}/fhir"
+      },
+      "sources": [
+        { "name": "pg", "protocol": "postgresql", "host": "synth-pg.example.internal", "port": 5432 },
+        { "name": "fhir", "protocol": "https", "host": "synth-fhir.example.internal", "port": 8443 }
+      ],
+      "credentials": [
+        { "source": "pg", "env": "PGPASSWORD" },
+        { "source": "fhir", "env": "FHIR_TOKEN" }
+      ],
+      "tools": [
+        { "name": "count_by_ward", "kind": "read", "level": "L1", "purposes": ["clinical", "qc_audit", "research"], "scopeSupport": "none", "resultFormat": "json-text" },
+        { "name": "list_ward_patients", "kind": "read", "level": "L2", "purposes": ["clinical"], "identifiers": { "rows[].patient_id": "patient" }, "scopeSupport": "none", "resultFormat": "structured" },
+        { "name": "get_observations", "kind": "read", "level": "L2", "purposes": ["clinical"], "handleParams": { "patient": "patient" }, "identifiers": { "entry[].resource.subject.reference": "patient" }, "scopeSupport": "none", "resultFormat": "structured" },
+        { "name": "export_cohort", "kind": "read", "level": "L3", "purposes": ["research"], "identifiers": { "rows[].patient_id": "patient" }, "scopeSupport": "none", "resultFormat": "structured" }
+      ]
+    }
+  ]
+}

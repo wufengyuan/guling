@@ -1,4 +1,4 @@
-# 数据插件运维（规格 044）
+# 数据插件运维（规格 044、046）
 
 面向平台管理员、租户管理员与运维。界面随 9.7（规格 045），9.6 只有接口（`docs/04-api/openapi/data-gateway.yaml`）与命令行。全部示例只用合成数据。
 
@@ -37,6 +37,17 @@
 - 容量：每个就绪数据沙箱约 70 MiB 内存与约 50 个进程与线程；运行器容器的进程数上限须容纳 `DATA_SANDBOX_MAX` 个沙箱加一个安装沙箱（compose：`pids_limit: 768`，监督进程 `SUP_EXPECT_PIDS_MAX` 相同）；上限不够时新沙箱以 `start-failed` 失败并按退避重试。
 - 不要 `docker exec` 进入运行器容器：任何多余进程都会被监督进程判为残留，server 随即回收运行器（全部数据沙箱按数据库重建）。
 - 开发 compose 的部署形态 `GULING_DEPLOYMENT=compose-dev` 与例外标记 `GULING_DEV_DATA_CARVEOUT=1`（`DATA_ALWAYS_DENY` 不含 `dsnet-*`，由 `stack:up` 从 compose 网络逐个生成）；其他形态出现该标记即拒绝启动。`DATA_ALWAYS_DENY` 在 `compose-dev` 以外、以及设置了例外标记时必须非空（server 与运行器都拒绝启动）。`RUNNER_CGROUP_ROOT_LIMITS=supervised`（Docker Desktop 没有 nsdelegate）同样只在 `compose-dev` 允许。
+
+## HTTP（Streamable HTTP）数据插件（规格 046）
+
+- 数据声明中 `transport: "http"` 的服务器另有 `http: { port, path }`（端口 1024–65535，路径只由 `[A-Za-z0-9._~-]` 段组成）；声明中没有 URL、主机、协议或请求头字段，凭据只经环境变量。组合包中该服务器的行须恰为 DSH 接受的 `streamable-http` 行，`url` 恰为 `http://127.0.0.1:<port><path>`（DSH 官方 MCP 模板的形态），否则入库 `data-row-mismatch`。DSH 不接受的拼写（`http`、`sse`、大小写变体）的行在单机 DSH 中不加载，入库同样拒绝。
+- 服务器与 stdio 服务器同一数据沙箱形态（无网络），只在沙箱回环上监听；运行器经该沙箱自己的 Unix 套接字隧道访问它，从不按主机名或地址连接，任何 3xx 即拒绝。服务器须在 15 秒内开始监听（否则启动失败按退避重试）；只在 IPv6 回环上监听的服务器视为未就绪。
+- 作者须知：用官方 TypeScript SDK 并打开 DNS 重绑定保护时，`allowedHosts` 须写 `127.0.0.1:<端口>`（只写主机会被 SDK 以 403 拒绝，运行器即判启动失败）；有状态与无状态模式、JSON 与 SSE 应答都支持；服务器发起的请求（含 `ping`）一律以错误应答。
+- 运行器在 `GET /v1/state` 报告 `transports`；server 只把 HTTP 服务器的沙箱下发给报告了 `http` 的运行器（每次下发前重新读取）。旧运行器上该沙箱停在 `starting`、`last_failure_code = runner-transport-unsupported`，不计入崩溃次数，数据挂载拒绝 `data-plugin-unavailable`，并告警 `data-runner.transport-unsupported`（每运行器每小时一次）：升级运行器即可。运行器回报的沙箱传输与声明不一致时 server 停止该沙箱（`transport-mismatch`，告警 `data-runner.transport-mismatch`）。
+- 会话失效：服务器更换或丢失 `Mcp-Session-Id` 时本次调用失败、沙箱退出（`last_failure_code = session-lost`），按上表的退避重启；运行器从不透明地重新初始化或重试调用。非请求的隧道拨入（空闲已满时的拨入、空闲期间先发字节或自行断开的连接）持续超速（每秒 > 20 条、连续 10 秒）即 `tunnel-abuse`，同样按退避重启；正常调用的补拨从不计入。
+- 运行器日志中 HTTP 层的拒绝只有固定原因标签 `data.http-refused { sandboxKey, reason }`（如 `redirect`、`content-type`、`sse-limit`、`timeout`、`session-id`），不含任何头值、正文或会话 id。
+- 容量：每个 HTTP 数据沙箱与 stdio 相近（镜像检查实测启动约 0.5 s、内存约 67 MiB），`DATA_SANDBOX_MAX` 与进程数上限的估算不变。
+- 规格 046 之前因 `data-transport-unsupported` 被拒的版本：拒绝是终态，作者以新版本重新提交。
 
 ## 停用与重新启动
 

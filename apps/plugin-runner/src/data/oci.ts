@@ -89,6 +89,8 @@ export interface DataSandboxMounts {
   socketDir: string;
   /** Data source CA bundle (read-only at /etc/guling/ds-ca.pem). */
   caFile: string;
+  /** Spec 046: an HTTP server's tunnel directory (read-only at /run/mcp); absent for stdio (spec unchanged, AC14). */
+  tunnelDir?: string;
 }
 
 /**
@@ -105,6 +107,7 @@ export function dataSandboxSpec(id: string, o: { env: Record<string, string>; mo
     ro(o.mounts.hostsFile, '/etc/hosts'),
     ro(o.mounts.socketDir, '/run/ds'),
     ro(o.mounts.caFile, '/etc/guling/ds-ca.pem'),
+    ...(o.mounts.tunnelDir === undefined ? [] : [ro(o.mounts.tunnelDir, '/run/mcp')]),
   ], o.limits ?? DATA_SANDBOX_LIMITS, o.rootfs ?? DATA_ROOTFS);
 }
 

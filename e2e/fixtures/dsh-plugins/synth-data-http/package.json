@@ -1,0 +1,10 @@
+{
+  "name": "@guling-sample/synth-data-http",
+  "version": "1.0.0",
+  "description": "Synthetic HTTP data plugin sample (spec 046 AC12): the official DSH MCP template row (streamable-http on 127.0.0.1:3000/mcp) plus a Streamable HTTP MCP server over a synthetic PostgreSQL and a synthetic FHIR-shaped HTTPS source, synthetic data only, Node built-ins only.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json" },
+  "files": ["cordis.patch.yml", "guling-data.json", "server"],
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

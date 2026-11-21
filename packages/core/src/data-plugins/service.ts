@@ -100,11 +100,24 @@ export class DataRunnerError extends Error {
   }
 }
 
-export interface RunnerSandboxView { sandboxKey: string; state: 'starting' | 'ready' | 'exited'; restarts: number; credentialLeaks: number }
-export interface RunnerStateView { runnerId: string; tenantId: string; bootNonce: string; interfaceAddresses: string[]; controlSubnets: string[]; sandboxes: RunnerSandboxView[] }
+export interface RunnerSandboxView {
+  sandboxKey: string; state: 'starting' | 'ready' | 'exited'; restarts: number; credentialLeaks: number;
+  /** Spec 046 (security L8): the transport the runner runs the sandbox with (absent = stdio; anything else `unknown`). */
+  transport?: 'stdio' | 'http' | 'unknown';
+  /** Spec 046: the first termination reason of an exited sandbox. */
+  exitReason?: 'process' | 'session-lost' | 'tunnel-abuse';
+}
+export interface RunnerStateView {
+  runnerId: string; tenantId: string; bootNonce: string; interfaceAddresses: string[]; controlSubnets: string[]; sandboxes: RunnerSandboxView[];
+  /** Spec 046 AC11: the server transports the runner supports (absent = `['stdio']`). */
+  transports?: ('stdio' | 'http')[];
+}
 export interface SandboxSpec {
   installId: string; tenantId: string; archiveSha256: string; server: string; rootPackage: string; launch: DataServerDecl['launch'];
   env: Record<string, string>; sources: { index: number; hostname: string; port: number; pins: string[] }[]; credentials: { env: string; ref: string }[]; claimsKeys: Record<string, string>;
+  /** Spec 046: only for an HTTP server (a stdio spec carries neither field, so its digest is unchanged). */
+  transport?: 'http';
+  http?: { port: number; path: string };
 }
 
 /** server → data runner (data-plugin-runner.yaml); the adapter checks the certificate's tenant and never follows redirects. */
@@ -199,6 +212,8 @@ export class DataPluginService {
   private readonly pendingAudits: AuditEvent[] = [];
   private unmatchedSince: Date;
   private readonly alertedCalls = new Set<string>();
+  /** Spec 046: last `data-runner.transport-unsupported` alert per runner (at most hourly). */
+  private readonly transportAlerts = new Map<string, number>();
 
   constructor(d: DataPluginServiceDeps) {
     this.d = d;
@@ -802,6 +817,8 @@ export class DataPluginService {
         return { index, hostname: s.hostname, port: s.port, pins: [...s.pinned].toSorted() };
       }).toSorted((a, b) => a.index - b.index),
       credentials, claimsKeys: usesClaims ? claimsKeys : {},
+      // Spec 046: the endpoint comes from the declaration only (never from anywhere else).
+      ...(server.transport === 'http' && server.http !== undefined ? { transport: 'http' as const, http: { port: server.http.port, path: server.http.path } } : {}),
     };
   }
 
@@ -822,6 +839,13 @@ export class DataPluginService {
     }
     const spec = this.specOf(tenantId, i, server, bindings, sources, await this.d.claimsKeys().catch(() => ({})));
     if (spec === undefined) return;
+    // Spec 046 (security L8): a running sandbox whose reported transport differs from the declaration's is stopped.
+    if (live !== undefined && live.state !== 'exited' && (live.transport ?? 'stdio') !== server.transport) {
+      await this.d.control.deleteSandbox(runnerId, key).catch(() => undefined);
+      this.log({ level: 'alert', event: 'data-runner.transport-mismatch', tenantId, runnerId, sandboxKey: key });
+      await this.crashed(tenantId, { ...base, state: 'ready' }, now, 'transport-mismatch');
+      return;
+    }
     const { sources: pinnedSources, ...withoutPins } = spec;
     const specSha = sha({ ...withoutPins, sources: pinnedSources.map(({ pins: _p, ...s }) => s) });
     const running = live !== undefined && live.state === 'ready';
@@ -830,8 +854,9 @@ export class DataPluginService {
       return;
     }
     if (row?.state === 'ready' && !running) {
-      // Crashed (the runner reports exited or lost it): backoff, crash loop disables the install.
-      await this.crashed(tenantId, base, now, live === undefined ? 'lost' : 'exited');
+      // Crashed (the runner reports exited or lost it): backoff, crash loop disables the install. Spec 046: a lost HTTP
+      // session or tunnel abuse counts the same way under its own code.
+      await this.crashed(tenantId, base, now, live === undefined ? 'lost' : live.exitReason === 'session-lost' || live.exitReason === 'tunnel-abuse' ? live.exitReason : 'exited');
       return;
     }
     if (base.nextAttemptAt !== null && base.nextAttemptAt.getTime() > now.getTime() && base.state === 'exited') return;
@@ -839,6 +864,20 @@ export class DataPluginService {
     if (live !== undefined && live.state !== 'exited' && row?.specSha256 !== specSha) await this.d.control.deleteSandbox(runnerId, key).catch(() => undefined);
     const current = (await this.d.installs(tenantId)).find((x) => x.installId === i.installId);
     if (current === undefined || current.archiveSha256 !== i.archiveSha256 || current.versionState === 'revoked' || current.installSuspended) return;
+    // Spec 046 AC11 (security L8): an HTTP sandbox only for a runner that reports `http`, read afresh right before (never
+    // from the reconcile's cached state). Otherwise it is not dispatched and not counted as a failure.
+    if (server.transport === 'http') {
+      const fresh = await this.d.control.state(runnerId).catch(() => undefined);
+      if (fresh === undefined || !(fresh.transports ?? ['stdio']).includes('http')) {
+        await this.d.tx.inTenant(tenantId, () => this.d.repo.putRuntime(tenantId, { ...base, state: 'starting', lastFailureCode: 'runner-transport-unsupported', nextAttemptAt: null, retireAfter: null }));
+        const last = this.transportAlerts.get(runnerId) ?? 0;
+        if (now.getTime() - last >= 60 * 60_000) {
+          this.transportAlerts.set(runnerId, now.getTime());
+          this.log({ level: 'alert', event: 'data-runner.transport-unsupported', tenantId, runnerId, transport: 'http' });
+        }
+        return;
+      }
+    }
     await this.d.tx.inTenant(tenantId, () => this.d.repo.putRuntime(tenantId, { ...base, state: 'installing', retireAfter: null }));
     try {
       const bytes = await this.d.tx.inTenant(tenantId, () => this.d.repo.installArchive(tenantId, i.installId));

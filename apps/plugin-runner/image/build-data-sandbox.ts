@@ -4,7 +4,7 @@
 //
 // /opt/data-sandbox/rootfs: node and its shared libraries, the independently pinned pnpm binary (kernel L3: not the DSH
 // runtime image's) and its libraries, /opt/guling/{data-init,data-install,view-registry}.ts and the core copies they use
-// (archive, classify, registry-view, yaml), empty mount points (/pkg, /in, /out, /work, /run/ds, /tmp, /dev, /proc,
+// (archive, classify, registry-view, yaml), empty mount points (/pkg, /in, /out, /work, /run/ds, /run/mcp, /tmp, /dev, /proc,
 // /sys, /etc/hosts, /etc/guling/ds-ca.pem). No runner code, no runsc. The gVisor version and the root path are recorded
 // in /opt/data-sandbox/manifest.json for the runner's startup check.
 import { createHash } from 'node:crypto';
@@ -61,7 +61,7 @@ function main(): void {
   for (const f of ['archive.ts', 'classify.ts', 'registry-view.ts']) cpSync(join(repoDir, 'packages/core/src/dsh-plugins', f), join(g, 'core/dsh-plugins', f));
   const yamlDir = dirname(createRequire(join(repoDir, 'packages/core/package.json')).resolve('yaml/package.json'));
   cpSync(realpathSync(yamlDir), join(g, 'core/node_modules/yaml'), { recursive: true, dereference: true });
-  for (const dir of ['pkg', 'in', 'out', 'work', 'run/ds', 'tmp', 'dev', 'proc', 'sys', 'etc/guling']) mkdirSync(join(rootfs, dir), { recursive: true, mode: 0o755 });
+  for (const dir of ['pkg', 'in', 'out', 'work', 'run/ds', 'run/mcp', 'tmp', 'dev', 'proc', 'sys', 'etc/guling']) mkdirSync(join(rootfs, dir), { recursive: true, mode: 0o755 });
   // Empty mount points for the per-sandbox hosts file and the data source CA bundle (bind-mounted read-only).
   writeFileSync(join(rootfs, 'etc/hosts'), '');
   writeFileSync(join(rootfs, 'etc/guling/ds-ca.pem'), '');

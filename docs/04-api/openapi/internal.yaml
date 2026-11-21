@@ -4182,7 +4182,7 @@ components:
         packageName: { type: string }
         version: { type: [string, 'null'] }
         state: { $ref: '#/components/schemas/MarketVersionState' }
-        rejectCode: { type: [string, 'null'], description: '入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交）；数据插件（规格 044）另有 `data-declaration-missing`、`data-declaration-invalid`、`data-transport-unsupported`、`data-row-mismatch`、`data-build-unsupported`、`data-kernel-import`' }
+        rejectCode: { type: [string, 'null'], description: '入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交）；数据插件（规格 044）另有 `data-declaration-missing`、`data-declaration-invalid`、`data-transport-unsupported`（规格 046 起不再因 HTTP 产生，保留给历史版本）、`data-row-mismatch`、`data-build-unsupported`、`data-kernel-import`' }
         installSuspended: { type: boolean }
         submittedBy: { $ref: '#/components/schemas/Id' }
         reviewerId: { type: [string, 'null'], description: '租户版本：`fallbackReview` 为真而调用者不是该审核人时为 null（规格 045：兜底审核人的身份不在市场接口与控制台中显示，审计链保留其 id）' }

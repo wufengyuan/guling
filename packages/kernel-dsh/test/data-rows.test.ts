@@ -6,6 +6,7 @@ import { KernelError, KernelProfile } from '@guling/kernel-port';
 import { DIALECTS, DshAdapter } from '../src/index.ts';
 
 const profile = KernelProfile.parse({ modelGateway: { baseUrl: 'http://127.0.0.1:1/v1', apiKeyEnv: 'K', models: [{ id: 'm' }], defaultModel: 'm' } });
+const row = (id: string, transport: string, url: string) => `- id: ${id}\n  name: '@deepseek-ai/dsh-mcp-client'\n  config:\n    serverName: ${id.replace(/[^a-z]/g, '')}\n    transport: ${transport}\n    url: ${url}\n    failOnStartupError: false`;
 const dumpRc1 = readFileSync(join(import.meta.dirname, 'fixtures/dump-personal-rc1.txt'), 'utf8');
 
 describe('规格 044 数据行与 MCP 定义（方言）', () => {
@@ -28,6 +29,38 @@ describe('规格 044 数据行与 MCP 定义（方言）', () => {
     expect(DIALECTS.find((d) => d.versionRange[0] === '0.2.2-rc.1')!.profilePreparation.mcpRows).toBeDefined();
   });
 
+  it('REQ-DP-009 官方 MCP 模板形态的 streamable-http 行被提取为 http 传输与字面量 URL', () => {
+    // Spec 046 T001 E1: DSH 0.2.2-rc.1 accepts exactly `stdio` and `streamable-http` (case-sensitive); `http`, `sse` and case
+    // variants are refused by DSH (no connection, no process) and are therefore `unknown`.
+    const prep = new DshAdapter({ version: '0.2.2-rc.1', binPath: '/x', nodeCommand: 'node' }).profilePreparation!;
+    const extra = [
+      '# == @guling-sample/synth-data-http',
+      "- id: synthh-mcp\n  name: '@deepseek-ai/dsh-mcp-client'\n  config:\n    serverName: synthh\n    transport: streamable-http\n    url: http://127.0.0.1:3000/mcp\n    failOnStartupError: false",
+      "- id: js-url\n  name: '@deepseek-ai/dsh-mcp-client'\n  config:\n    serverName: jsurl\n    transport: streamable-http\n    url: !!js \"'http://127.0.0.1:3000/mcp'\"",
+      "- id: no-url\n  name: '@deepseek-ai/dsh-mcp-client'\n  config:\n    serverName: nourl\n    transport: streamable-http",
+      "- id: num-url\n  name: '@deepseek-ai/dsh-mcp-client'\n  config:\n    serverName: numurl\n    transport: streamable-http\n    url: 3000",
+      row('v-http', 'http', 'http://127.0.0.1:3000/mcp'),
+      row('v-sse', 'sse', 'http://127.0.0.1:3000/mcp'),
+      row('v-case', 'Streamable-HTTP', 'http://127.0.0.1:3000/mcp'),
+      row('v-upper', 'HTTP', 'http://127.0.0.1:3000/mcp'),
+      "- id: v-stdio-upper\n  name: '@deepseek-ai/dsh-mcp-client'\n  config:\n    serverName: vstdio\n    transport: STDIO\n    command: node",
+    ].join('\n');
+    const defs = prep.mcpServersOf!(`${dumpRc1}\n${extra}\n`).filter((x) => x.bundle === '@guling-sample/synth-data-http');
+    expect(defs).toEqual([
+      { rowId: 'synthh-mcp', bundle: '@guling-sample/synth-data-http', serverName: 'synthh', transport: 'http', url: 'http://127.0.0.1:3000/mcp' },
+      { rowId: 'js-url', bundle: '@guling-sample/synth-data-http', serverName: 'jsurl', transport: 'http', url: null },
+      { rowId: 'no-url', bundle: '@guling-sample/synth-data-http', serverName: 'nourl', transport: 'http', url: null },
+      { rowId: 'num-url', bundle: '@guling-sample/synth-data-http', serverName: 'numurl', transport: 'http', url: null },
+      { rowId: 'v-http', bundle: '@guling-sample/synth-data-http', serverName: 'vhttp', transport: 'unknown' },
+      { rowId: 'v-sse', bundle: '@guling-sample/synth-data-http', serverName: 'vsse', transport: 'unknown' },
+      { rowId: 'v-case', bundle: '@guling-sample/synth-data-http', serverName: 'vcase', transport: 'unknown' },
+      { rowId: 'v-upper', bundle: '@guling-sample/synth-data-http', serverName: 'vupper', transport: 'unknown' },
+      { rowId: 'v-stdio-upper', bundle: '@guling-sample/synth-data-http', serverName: 'vstdio', transport: 'unknown' },
+    ]);
+    // The URL key is the dialect's (kernel-surface #15).
+    expect(DIALECTS.find((d) => d.versionRange[0] === '0.2.2-rc.1')!.profilePreparation.mcpRows).toMatchObject({ urlKey: 'url', transports: { stdio: 'stdio', 'streamable-http': 'http' } });
+  });
+
   it('REQ-DP-009 传输拼写映射到端口枚举，计算出的值为 null / unknown', () => {
     const prep = new DshAdapter({ version: DIALECTS.find((d) => d.profilePreparation.mcpRows !== undefined)!.versionRange[0]!, binPath: '/x', nodeCommand: 'node' }).profilePreparation!;
     const extra = [
@@ -40,7 +73,8 @@ describe('规格 044 数据行与 MCP 定义（方言）', () => {
     ].join('\n');
     const defs = prep.mcpServersOf!(`${dumpRc1}\n${extra}\n`).filter((x) => x.bundle === '@guling-fixture/mcp-shapes');
     expect(defs).toEqual([
-      { rowId: 'm-http', bundle: '@guling-fixture/mcp-shapes', serverName: 'web', transport: 'http' },
+      // Spec 046 T001 E1: DSH does not accept `http` (only `streamable-http`).
+      { rowId: 'm-http', bundle: '@guling-fixture/mcp-shapes', serverName: 'web', transport: 'unknown' },
       { rowId: 'm-sse', bundle: '@guling-fixture/mcp-shapes', serverName: 'legacy', transport: 'unknown' },
       { rowId: 'm-js', bundle: '@guling-fixture/mcp-shapes', serverName: null, transport: 'unknown' },
       { rowId: 'm-noconfig', bundle: '@guling-fixture/mcp-shapes', serverName: null, transport: 'unknown' },

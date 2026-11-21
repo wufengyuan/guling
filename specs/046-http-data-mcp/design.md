@@ -84,7 +84,7 @@ export class Tunnel {
 
 - 监听 `<work>/mcp/t.sock`（目录 0755、套接字 0666——沙箱 uid 65534 须能连接；目录只读绑定挂载到 `/run/mcp`）。
 - 空闲连接 ≤ `maxIdle = 并发上限 + 2`；超出的拨入立即 `destroy` 并计数（日志 `data.tunnel-rejected`，每分钟一条汇总）。池的大小在 E5 / T005 中以并发 4 加服务器请求应答的耗尽测试确定（文档审查 9：每个调用在服务器请求应答与取消通知时需要第二条隧道）。
-- **滥用**（安全 L3）：拨入速率每秒 ≤ 20 条（令牌桶）；连续 10 秒超限 → `onAbuse()`，`SandboxManager` 把该沙箱标为 `exited`（`tunnel-abuse`）并拆除，由 server 按退避重启。
+- **滥用**（安全 L3；实现审查 M1 修订）：只计**非请求拨入**——因已持有 `maxIdle` 条空闲连接而被关闭的拨入、空闲期间先发字节或自行断开的连接；合法拨入（每次取用后的补拨与空闲池本身）从不被速率拒绝、从不计数，空闲超龄销毁也不计。非请求拨入每秒 > 20 条且连续 10 秒 → `onAbuse()`，`SandboxManager` 把该沙箱标为 `exited`（`tunnel-abuse`）并拆除，由 server 按退避重启。
 - **空闲连接**：注册 `data` 监听，空闲期间收到任何字节即销毁（`data-init` 从不先写）；最长空闲 60 s，到期销毁。
 - 停止沙箱时关闭监听与全部连接（`teardown` 中与数据源中继一起）。
 
@@ -106,7 +106,7 @@ const SESSION_ID = /^[\x21-\x7E]{1,128}$/;
 **一次交换** `exchange(message, deadline)`：
 
 1. `tunnel.take(2 s)`；`http.request({ method: 'POST', path, headers, agent: new TunnelAgent(socket), maxHeaderSize: 16384, insecureHTTPParser: false, setHost: false })`。`TunnelAgent extends http.Agent`（`keepAlive: false`、`maxSockets: 1`），其 `createConnection()` 只返回构造时给定的隧道连接、第二次调用即抛错。**从不**使用 `agent: false`（安全 H1：Node 24 在 `agent: false` 时不调用请求选项中的 `createConnection`，而是按缺省的 `localhost:80` 建立 TCP 连接）。请求选项对象中禁止出现的键：`host`、`hostname`、`port`、`socketPath`、`lookup`、`createConnection`，以及除 `new TunnelAgent(…)` 以外的 `agent` 值（docs-gate 静态检查与运行时替身测试锁定，见"验证方式"）。`Host: 127.0.0.1:<port>` 作为请求头显式给出。
-   - 不注册 `upgrade` 与 `connect` 监听（安全 L2）：Node 在没有监听时销毁升级连接，桥把它视为"响应前关闭"；`close` 先于 `response` 即立即 `bad-output`（`closed-early`）。
+   - 不注册 `connect` 监听（安全 L2）；`upgrade` 监听只做"销毁套接字、先对 101 头部块与其后字节做回显检查、以 `upgrade` 拒绝"（实现审查 L2 修订；原文"不注册 `upgrade` 监听"使 101 的头部从未被检查）；`close` 先于 `response` 即立即 `bad-output`（`closed-early`）。
 2. 请求头（固定、按此顺序构造，单元测试逐字段核对）：`Host`、`Content-Type: application/json`、`Accept: application/json, text/event-stream`、`Accept-Encoding: identity`、`Content-Length`、`Connection: close`；`initialize` 之后加 `MCP-Protocol-Version`，有会话 id 时加 `Mcp-Session-Id`。请求体为单个 JSON-RPC 消息，> 128 KiB 不发送（`bad-output`）。
 3. 响应：**每个** `information`（1xx）事件与最终响应的 `rawHeaders` 在据其采取任何动作之前先拼成头部块（字段名与值）做回显检查（安全 L1，命中即 `credential-leak`）；1xx 计数 > 8 即销毁（`bad-output`）；`rawHeaders` 的字段数 > 64 即 `bad-output`。正文结束时若有 `rawTrailers`：先做回显检查，再整体 `bad-output`（不接受尾部字段）。
 4. **状态**（头部的回显检查已在第 3 步完成）：3xx → 立即销毁、`bad-output`（`reason: 'redirect'`，从不读取 `Location`）；404 且本次带了会话 id → `session-lost`（4.5）；其他非 2xx → 读正文前 64 KiB 仅供回显检查后销毁，`tools/call` 交回 `{ isError: true, errorCode: 'server-error' }`，其他请求 `bad-output`；202 → 只对通知与应答合法，正文 ≤ 4 KiB；200 → 第 5 步。
@@ -187,7 +187,7 @@ const SESSION_ID = /^[\x21-\x7E]{1,128}$/;
 
 ## 数据改动
 
-无。`data_declaration`（`jsonb`）存规范化后的声明，没有传输约束；`mcp_servers` 的 `transport` 是端口枚举；`data_plugin_runtime.last_failure_code` 已有，检查约束为 `^[a-z0-9-]{1,40}$`（迁移 0028），新值 `runner-transport-unsupported`、`session-lost` 符合；`state` 沿用已有的 `starting`。
+无。`data_declaration`（`jsonb`）存规范化后的声明，没有传输约束；`mcp_servers` 的 `transport` 是端口枚举；`data_plugin_runtime.last_failure_code` 已有，检查约束为 `^[a-z0-9-]{1,40}$`（迁移 0028），新值 `runner-transport-unsupported`、`session-lost`、`tunnel-abuse`、`transport-mismatch` 符合（实施记录补列后两个）；`state` 沿用已有的 `starting`。
 
 ## 配置
 
@@ -291,7 +291,34 @@ T001（实施时填写；不成立的项按"被否决的更简单方案"修订�
 - **E4** 官方 TypeScript SDK 的 Streamable HTTP 服务器（实验目录中已有的 `@modelcontextprotocol/sdk`，只在 `.tmp` 实验中使用，不进入产品依赖）在有状态与无状态两种模式下，对运行器的固定请求头、协议版本 `2025-06-18`、`Connection: close` 与"每个请求一条新连接"的应答；它的 `initialize` 用 JSON 还是 SSE；`Host` 校验是否接受 `127.0.0.1:<port>`。
 - **E5** 隧道池容量（文档审查 9）：并发 4 个 `tools/call`，每个在事件流中发出服务器请求（需要第二条隧道应答）时池不耗尽、2 s 内取得隧道；据此确定 `data-init` 的空闲拨入数与运行器的 `maxIdle`（T005 以单元测试锁定）。开销：每次调用的拨入与建连开销、隧道上的 1 MiB 事件流耗时、HTTP 数据沙箱的常驻内存与进程 / 线程数（与 stdio 的 ≈ 70 MiB、≈ 50 比较，核对 `pids_limit: 768` 是否仍够 `DATA_SANDBOX_MAX` 个）。
 
+
+**实测结论（2026-11-21，实施代理）**：
+
+- **E1 成立**（`.tmp/p046/t001/e1.ts`、`e1-results.json`；真实 DSH 0.2.2-rc.1，每个变体一个实例与一个记录桩）：DSH 的 MCP 客户端配置模式只接受 `stdio` 与 `streamable-http`（逐字、区分大小写）。`streamable-http` 行连接测试桩并出现工具；`http`、`sse`、`Streamable-HTTP`、`HTTP`、`STDIO` 的行在 `--dump-config` 中照常列出，但 DSH 不连接、不启动进程、不出现工具（DSH 本身照常启动）。`failOnStartupError: true` 且服务器不可达时 DSH 仍可开会话；`false` 时同样。方言因此为 `transports = { stdio: 'stdio', 'streamable-http': 'http' }`、`urlKey: 'url'`（与第 3 节预期一致）。**`http` 不被 DSH 接受**：规格 040 的 `mcp-http` 兼容样例在单机 DSH 中实际不加载——按协调者决定 2 登记跟踪后续（需要同步的文档第 11 项，交协调者）。DSH 对 HTTP 服务器的请求序列：`server/discover` 探测、`initialize`（协议版本 2025-11-xx）、`notifications/initialized`、`GET` 独立推送流、`tools/list`。
+- **E2 成立**（契约 `data-mounts.contract.test.ts` 的 HTTP 两项）：停用的 `streamable-http` 行请求计数 0；单机 DSH（行启用、样例服务器先启动）与古灵形态（行停用、同名会话挂载）的工具名同为 `mcp__synthh__*`。
+- **E3 成立**（`pnpm plugin-runner:image:check` 的 HTTP 用例，真实 runsc、`--network=none --host-uds=open`）：沙箱内 `data-init` 拨入只读挂载的运行器套接字并与沙箱回环 TCP 拼接；运行器侧 `node:http` 请求的 SSE 应答经隧道逐块到达（进度通知先于结果，未被缓冲到流结束）；对端关闭向两侧传播（每次交换后补拨）；沙箱内在 `/run/mcp`、`/run/ds`、根上创建套接字失败。
+- **E4 成立**（`.tmp/p046/t001/e4.mjs`，实验目录中的 `@modelcontextprotocol/sdk` 1.32.2，不进入产品依赖）：官方 SDK 服务器有状态 / 无状态、SSE / JSON 四种组合都经 `HttpBridge` 完成 `initialize`、`tools/list`、`tools/call`（固定请求头、`Connection: close`、每请求一条连接、协议版本 2025-06-18）；缺省 `initialize` 以 SSE 应答、`notifications/initialized` 回 202。SDK 打开 DNS 重绑定保护时 `allowedHosts` 须写 `127.0.0.1:<端口>`（只写主机即 403，运行器按非 2xx 拒绝启动）——写入运维文档的作者须知。
+- **E5 成立**：单元 `REQ-DP-010 并发 4 且每个调用有服务器请求应答时隧道池不耗尽` 与镜像检查（并发 4 个调用全部成功、拨入风暴下运行器只保留 ≤ 6 条）维持 `data-init` 空闲拨入 = 并发 + 1、运行器持有上限 = 并发 + 2。开销：宿主上经隧道每次调用约 1 ms；gVisor 中 P50 约 3 ms；HTTP 数据沙箱启动约 0.5 s、容器内存增量约 67 MiB、进程与线程增量约 63（含 `runsc run` 父进程；stdio 为约 70 MiB / 约 50），`pids_limit: 768` 足够 `DATA_SANDBOX_MAX` 个。
+
 ## 修订记录
 
 - 2026-11-21 初稿（draft）。
 - 2026-11-21 按两份设计审查与协调者决定 1–3 修订（逐项见规格修订记录）：4.3 以 `TunnelAgent` 取代 `agent: false`、禁止的请求选项键（H1）；需要同步的文档第 10 项逐文件静态检查（M1）；4.3 错误映射为固定标签、`rawPacket` 先做回显检查（M2）；每个响应（含 1xx、3xx、尾部字段）先做回显检查（L1）；不注册升级监听、响应前关闭即拒绝（L2）；4.2 拨入速率、`tunnel-abuse`、空闲连接收到字节即销毁与最长空闲时间（L3）；4.4 服务器请求 id 与应答时限、取消通知只读 4 KiB（L4）；`tools/call` 的响应头等待到整次截止时间（L5）；4.7 `data-init` 的环境与模式（L6）；4.1 第一个终止原因（L7）；第 5 节下发前重新读取能力与沙箱视图的传输（L8）；第 2、3 节 HTTP 行 URL 恰为回环端点、`urlKey` 只在方言、`McpServerDef.url`（L9）；分类器不改（规格决定 13）；E1 加 `sse` 与大小写变体；E5 隧道池耗尽测试；需要同步的文档第 3、5、9、11、12 项。批准（autonomous, 2026-11-21）。
+- 2026-11-21 实施记录（实施代理，T001–T009，偏离逐项交协调者复核）：
+  - E1–E5 结论见"实测"；E1 证实 DSH 不接受 `http` 拼写（需要同步的文档第 11 项的跟踪后续成立）。
+  - 4.6：拒绝原因枚举加 `body-limit`（JSON 正文或通知应答正文超限；原枚举没有对应标签）。
+  - 需要同步的文档第 10 项：`data-init` 的静态规则按 Node 的 `connect(port, host)` 签名实现为"两个参数时第二个须是字面量 `'127.0.0.1'`；一个参数时须是字面量 `'/run/mcp/t.sock'` 或以 `` `/run/ds/ `` 开头的模板字面量"（原文"第一个参数只能是字面量 `'127.0.0.1'`"与 Node 签名不符）；HTTP 桥的规则另禁止 `require(`、`net` 等裸模块名与请求选项中的展开（`...`）。
+  - 4.1：`SandboxView` 另加 `exitReason`（`process` / `session-lost` / `tunnel-abuse`），隧道滥用的保留退出码为 `-3`；server 把 `session-lost` / `tunnel-abuse` 作为失败码计入退避。
+  - 4.3：通知与应答 `POST` 的非 2xx 即拒绝（`initialized` 即启动失败）；取消通知只读 4 KiB、命中回显仍计入凭据回显（`onLeak`）。事件流中服务器请求的应答在交回本次结果之前完成（其回显检查一并生效）。
+  - 第 6 节：红队夹具的四个服务器为 `rth`（攻击工具）与 `rti` / `rtj` / `rtk`（凭据作会话 id、非法会话 id、`initialize` 重定向）；"协议版本不受支持"的 `initialize` 只由运行器单元测试覆盖（声明 ≤ 4 个服务器）。
+  - 第 5 节：`transport-mismatch`（运行器沙箱视图的传输与声明不一致）经 `crashed()` 处理，与其他失败码一样计入 `failures` / `failure_times`，因而计入退避与崩溃循环判定。
+  - 数据改动：`last_failure_code` 的新值另有 `tunnel-abuse` 与 `transport-mismatch`（均符合 `^[a-z0-9-]{1,40}$`）。
+  - 第 6 节：`synth-data-http` 的服务器拆为 `server/http.mjs`（只用 Node 内置模块的 Streamable HTTP：JSON / SSE、有状态会话、`Host` 守卫）与 `server/tools.mjs`（四个工具与数据访问），入口 `server/main.mjs` 只做装配；`pg.mjs` / `fhir.mjs` 复制自 `synth-data`。
+  - 冒烟：`synthHttpDataPluginChain` 结束后停止该冒烟空间的个人实例（否则多出的个人实例使后续冒烟项 `personal-capacity`）。
+  - 第 7 节：AC13 第 6 项（回合外调用）与 AC10 的回合外用例合并在 `data-gateway-http.isolation.test.ts`（同一红队 bundle 探针）；全栈测试复用冒烟的 HTTP 样例安装（凭据引用 `synth-pg-ro-http` / `synth-fhir-token-http`，由 `stack:up` 与原引用同值写入 OpenBao）。
+- 2026-11-21 按三项实现审查修订（实施代理；安全"有条件通过"、内核"通过（低）"、文档"修后批准"）：
+  - 4.2（安全 M1）：滥用只计非请求拨入（见 4.2），单元 `NFR-SEC-008 合法拨入从不计入滥用：每秒约 30 次调用持续 12 秒不触发 tunnel-abuse，也不拒绝拨入（安全审查 M1）` 与 `NFR-SEC-008 空闲隧道上先发字节或断开计为非请求拨入（安全审查 M1）`；拨入风暴仍触发。
+  - 需要同步的文档第 10 项（安全 L1）：`request(` 的第一个参数须是对象字面量（`request-first-arg`）；`node:http` 只允许导入 `request`、`Agent` 与类型（默认 / 命名空间导入与别名即拒绝），裸 `'http'` 等模块名只在导入语句中判定；`data-init` 禁止 `node:net` 的默认 / 命名空间导入，`.connect(` / `.createConnection(` 与 `new Socket(` / `new net.Socket(` 一律拒绝。
+  - 4.3（安全 L2）：每条拒绝路径（JSON 的 UTF-8 / 解析 / 大小，SSE 的解析 / 批量 / 服务器请求 id / id 不符 / 超限，超时，状态与头部上限）在拒绝之前对已收到的原始字节做回显检查：运行器从隧道读到的最后 64 KiB 原始字节（`HTTP_LIMITS.rawTapBytes`，覆盖跨分组的畸形头部块的前段）、正文字节、已解码的事件，以及解析错误的 `rawPacket`；原始字节同时以 latin1 与 UTF-8 两种解码匹配（非 ASCII 凭据）。101 响应改为注册 `upgrade` 监听：立即销毁套接字，先对其头部块与其后的字节做回显检查，再以 `upgrade` 拒绝（原"不注册升级监听"——Node 销毁连接而头部从未被检查）。单元 `NFR-SEC-008 每条拒绝路径在拒绝之前对已收到的原始字节做回显检查（安全审查 L2）`（ASCII 与非 ASCII 凭据各 11 种情形）。
+  - 内核：契约 `REQ-PLG-001 合成 HTTP 数据插件在单机 DSH 中以同样的工具名运行` 的同名会话挂载改为只提供声明的四个工具名（`startToolServer({ toolNames })`），断言其工具集与单机完全相等；3000 端口被占用即以明确信息失败。
+  - 文档：规格 AC2 / AC3 / AC4 / AC8 的全栈测试名以独立用例出现在 `data-runner-http.isolation.test.ts`，断言 AC13 第 5、5、1、4 项记录下的结果（vitest 没有 `test.step`）。

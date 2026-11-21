@@ -32,7 +32,9 @@ export interface DataSourceDecl {
 export interface DataServerDecl {
   row: string;
   serverName: string;
-  transport: 'stdio';
+  transport: 'stdio' | 'http';
+  /** Spec 046: present exactly when `transport` is `http` — the MCP endpoint on the data sandbox's own loopback. */
+  http?: HttpEndpoint;
   launch: { runtime: 'node'; entry: string; args: string[]; cwd: string };
   env: Record<string, string>;
   sources: DataSourceDecl[];
@@ -40,11 +42,18 @@ export interface DataServerDecl {
   tools: DataToolDecl[];
 }
 
+/** Spec 046 (spec decision 3): a port and a path only — no URL, scheme, host or header; the host is always the sandbox loopback. */
+export interface HttpEndpoint {
+  port: number;
+  path: string;
+}
+
 export interface DataDeclaration {
   format: 1;
   servers: DataServerDecl[];
 }
 
+/** `data-transport-unsupported` is kept for history (spec 044 refusals); spec 046 no longer produces it. */
 export type DeclarationRefusal = { code: 'data-declaration-invalid' | 'data-transport-unsupported'; problems: string[] };
 
 export const DECLARATION_MAX_BYTES = 64 * 1024;
@@ -67,6 +76,33 @@ const MAX_PATH_DEPTH = 16;
 /** Control (C0 / C1), bidirectional controls and zero-width characters: never in a launch path. */
 // eslint-disable-next-line no-control-regex -- control characters are exactly what this rejects
 const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
+/** Spec 046 AC1: the endpoint's port range and path shape (one or more unreserved segments; no `.`/`..`, `%`, `?`, `#`, `\`, `:`, `@`, space or non-ASCII). */
+export const HTTP_PORT_MIN = 1024;
+export const HTTP_PORT_MAX = 65535;
+export const HTTP_PATH_MAX_BYTES = 128;
+const HTTP_PATH = /^\/[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*$/;
+
+/**
+ * Spec 046 AC1 / AC2: the problem of an HTTP endpoint (`{ port, path }` only), or undefined. The runner re-checks its sandbox
+ * specs with this same function. The path regex already excludes every encoded, reserved and non-ASCII character, so there
+ * is no decode-then-judge step.
+ */
+export function httpEndpointProblem(e: unknown): 'not-an-object' | 'unknown-key' | 'missing' | 'bad-port' | 'bad-path' | undefined {
+  if (!isObj(e)) return 'not-an-object';
+  if (Object.keys(e).some((k) => k !== 'port' && k !== 'path')) return 'unknown-key';
+  if (!Object.hasOwn(e, 'port') || !Object.hasOwn(e, 'path')) return 'missing';
+  if (!Number.isInteger(e.port) || (e.port as number) < HTTP_PORT_MIN || (e.port as number) > HTTP_PORT_MAX) return 'bad-port';
+  if (!httpPathOk(e.path)) return 'bad-path';
+  return undefined;
+}
+
+function httpPathOk(p: unknown): boolean {
+  return typeof p === 'string' && Buffer.byteLength(p) <= HTTP_PATH_MAX_BYTES && HTTP_PATH.test(p) && !p.split('/').some((seg) => seg === '.' || seg === '..');
+}
+
+/** Spec 046 (security L9): the one URL an HTTP data row may carry — the declared endpoint on the sandbox loopback. */
+export const httpEndpointUrl = (e: HttpEndpoint): string => `http://127.0.0.1:${e.port}${e.path}`;
+
 const PLACEHOLDER = /\$\{source:([a-z][a-z0-9_-]{0,31}):(host|port)\}/g;
 
 /** Variables a declaration may never set (design 2.1), besides the server's own credential variables. */
@@ -148,7 +184,19 @@ function parseTool(c: Collector, raw: unknown, path: string): DataToolDecl | und
 
 function parseServer(c: Collector, raw: unknown, path: string, rootFiles: ReadonlySet<string>): DataServerDecl | undefined {
   if (!isObj(raw)) return void c.add(path, 'not-an-object');
-  c.keys(raw, path, ['row', 'serverName', 'transport', 'launch', 'env', 'sources', 'credentials', 'tools'], ['row', 'serverName', 'transport', 'launch', 'env', 'sources', 'credentials', 'tools']);
+  // Spec 046: `http` is a key only of an HTTP server (unknown for stdio), and then required.
+  const base = ['row', 'serverName', 'transport', 'launch', 'env', 'sources', 'credentials', 'tools'];
+  const keys = raw.transport === 'http' ? [...base, 'http'] : base;
+  c.keys(raw, path, keys, keys);
+  if (raw.transport === 'http' && Object.hasOwn(raw, 'http')) {
+    const e = raw.http;
+    if (!isObj(e)) c.add(`${path}.http`, 'not-an-object');
+    else {
+      c.keys(e, `${path}.http`, ['port', 'path'], ['port', 'path']);
+      if (Object.hasOwn(e, 'port') && (!Number.isInteger(e.port) || (e.port as number) < HTTP_PORT_MIN || (e.port as number) > HTTP_PORT_MAX)) c.add(`${path}.http.port`, 'bad-port');
+      if (Object.hasOwn(e, 'path') && !httpPathOk(e.path)) c.add(`${path}.http.path`, 'bad-path');
+    }
+  }
   if (typeof raw.row !== 'string' || !ROW_ID.test(raw.row)) c.add(`${path}.row`, 'bad-row');
   if (typeof raw.serverName !== 'string' || !SERVER_NAME.test(raw.serverName) || raw.serverName.startsWith('guling')) c.add(`${path}.serverName`, 'bad-or-reserved');
   // launch
@@ -228,8 +276,8 @@ function parseServer(c: Collector, raw: unknown, path: string, rootFiles: Readon
 }
 
 /**
- * Strict parse of a declaration (design 2.1). `rootFiles` = the root package's regular files (intake report). An `http`
- * transport anywhere is `data-transport-unsupported` (coordinator decision 1); any other problem `data-declaration-invalid`.
+ * Strict parse of a declaration (design 2.1). `rootFiles` = the root package's regular files (intake report). Transports are
+ * `stdio` or `http` (spec 046: an HTTP server has its `{ port, path }` endpoint); any problem is `data-declaration-invalid`.
  */
 export function parseDataDeclaration(raw: unknown, rootFiles: ReadonlySet<string>): DataDeclaration | DeclarationRefusal {
   const c = new Collector();
@@ -248,10 +296,9 @@ export function parseDataDeclaration(raw: unknown, rootFiles: ReadonlySet<string
     c.add('$.servers', 'bad-servers');
     return { code: 'data-declaration-invalid', problems: c.problems };
   }
-  if (raw.servers.some((s) => isObj(s) && s.transport === 'http')) return { code: 'data-transport-unsupported', problems: ['$.servers.transport:http'] };
   const servers = raw.servers.map((s, i) => {
     const p = `$.servers[${i}]`;
-    if (isObj(s) && s.transport !== 'stdio') c.add(`${p}.transport`, 'bad-value');
+    if (isObj(s) && s.transport !== 'stdio' && s.transport !== 'http') c.add(`${p}.transport`, 'bad-value');
     return parseServer(c, s, p, rootFiles);
   });
   const names = servers.map((s) => s?.serverName);
@@ -281,9 +328,10 @@ export function dataIntakeProblems(report: { packages: readonly { name: string; 
 
 /**
  * Per-kernel-version intake decision (design 2.1, kernel M2, security M2). A kernel version is admitted only when every
- * declared server is a stdio row of the root package with that server name, and no OTHER row of the whole archive has
- * the same server name or an undeterminable (`null`) one. Versions absent from `mcpServers` (no `mcpServersOf`) are never
- * admitted.
+ * declared server is a row of the root package with that server name and the declared transport (spec 046: `stdio` ↔
+ * `stdio`, `http` ↔ `http`, `unknown` never matches; an HTTP row's literal URL must equal the declared loopback endpoint
+ * exactly, security L9), and no OTHER row of the whole archive has the same server name or an undeterminable (`null`) one.
+ * Versions absent from `mcpServers` (no `mcpServersOf`) are never admitted.
  */
 export function decideDataIntake(decl: DataDeclaration, mcpServers: Readonly<Record<string, readonly McpServerDef[]>>, rootName: string): { admitted: string[]; problems: string[] } {
   const admitted: string[] = [];
@@ -294,7 +342,8 @@ export function decideDataIntake(decl: DataDeclaration, mcpServers: Readonly<Rec
     let ok = true;
     for (const s of decl.servers) {
       const def = defs.find((d) => d.rowId === s.row);
-      if (def === undefined || def.bundle !== rootName || def.serverName !== s.serverName || def.transport !== 'stdio') {
+      const urlOk = s.transport !== 'http' || (s.http !== undefined && typeof def?.url === 'string' && def.url === httpEndpointUrl(s.http));
+      if (def === undefined || def.bundle !== rootName || def.serverName !== s.serverName || def.transport !== s.transport || !urlOk) {
         ok = false;
         problems.push(`${version}:row-mismatch:${s.row}`);
       }

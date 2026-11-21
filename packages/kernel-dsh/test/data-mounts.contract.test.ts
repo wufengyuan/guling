@@ -2,8 +2,10 @@
 // personal profile; its data row disabled in the last layer and replaced by a same-named session MCP mount next to
 // `guling`; the model-visible tool names; whether a disabled stdio row starts a process; what a same-named ENABLED row does
 // next to the mount; and what resume does when the mount set changes. Synthetic data only.
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { connect } from 'node:net';
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -13,7 +15,7 @@ import { CREDENTIAL_HEADER, startToolServer, type ContractToolServer } from '@gu
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { DshAdapter } from '../src/index.ts';
 import { launchPolicyFor, localDshBin, productionVersion } from '../src/testing.ts';
-import { addAll, freshHome, startFixtureRegistry } from './data-plugin-registry.ts';
+import { addAll, FIXTURES, freshHome, startFixtureRegistry } from './data-plugin-registry.ts';
 
 const VERSION = process.env.KERNEL_CHECK_VERSION ?? productionVersion();
 const binPath = process.env.KERNEL_CHECK_BIN ?? localDshBin();
@@ -38,14 +40,14 @@ const toolsOf = (from: number) => [...new Set(sim.requests.slice(from).flatMap((
 const synthProcesses = () => execFileSync('ps', ['-axo', 'command'], { encoding: 'utf8' }).split('\n').filter((l) => l.includes('synth-data') && l.includes('main.mjs')).length;
 
 /** A personal instance whose DSH_HOME has the sample installed (through the dialect's add command), launched in place. */
-async function instance(id: string, dataDisabledRows: string[]) {
+async function instance(id: string, dataDisabledRows: string[], fixture: 'synth-data' | 'synth-data-http' = 'synth-data') {
   const adapter = newAdapter();
   const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-datamount-'));
   const root = join(rootDir, id);
   mkdirSync(root, { recursive: true, mode: 0o700 });
-  const registry = await startFixtureRegistry(['synth-data']);
+  const registry = await startFixtureRegistry([fixture]);
   try {
-    await addAll(adapter.profilePreparation!, binPath, freshHome(root), registry.url, [{ name: '@guling-sample/synth-data', version: '1.0.0' }]);
+    await addAll(adapter.profilePreparation!, binPath, freshHome(root), registry.url, [{ name: `@guling-sample/${fixture}`, version: '1.0.0' }]);
   } finally {
     await registry.close();
   }
@@ -141,4 +143,82 @@ describe(`DSH ${VERSION} 数据行停用与同名会话挂载（规格 044 T001 
       await d2.shutdown();
     }
   });
+
+  // Spec 046 (T001 E2): the official MCP template row of the HTTP sample (`streamable-http`, 127.0.0.1:3000/mcp).
+  it('REQ-DP-009 停用的 HTTP 数据行不发起连接', async () => {
+    const hits: string[] = [];
+    const stub = createServer((req, res) => {
+      hits.push(`${req.method} ${req.url}`);
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => stub.listen(3000, '127.0.0.1', r));
+    const inst = await instance('dm-http-disabled', ['synthh-mcp'], 'synth-data-http');
+    try {
+      const s = await inst.driver.openSession({ workingDirectory: inst.ws, toolMounts: [mount('guling', guling), mount('synthh', dataStub)] });
+      const from = sim.requests.length;
+      await inst.driver.prompt(s.sessionId, '[[say:hi]]');
+      await new Promise((r) => setTimeout(r, 1000));
+      expect(toolsOf(from)).toContain(inst.adapter.mountedToolName('synthh', 'whoami'));
+      expect(hits).toEqual([]);
+    } finally {
+      await inst.driver.shutdown();
+      await new Promise((r) => stub.close(() => r(null)));
+    }
+  });
+
+  it('REQ-PLG-001 合成 HTTP 数据插件在单机 DSH 中以同样的工具名运行', async () => {
+    // The sample's declared tool names (the declaration is the source of truth for the Guling session mount).
+    const declared = (JSON.parse(readFileSync(join(FIXTURES, 'synth-data-http/guling-data.json'), 'utf8')) as { servers: { tools: { name: string }[] }[] }).servers[0]!.tools.map((t) => t.name);
+    expect(declared.length).toBe(4);
+    const prefix = newAdapter().mountedToolName('synthh', '');
+    const ofServer = (tools: string[]) => tools.filter((t) => t.startsWith(prefix)).toSorted();
+    const want = declared.map((t) => newAdapter().mountedToolName('synthh', t)).toSorted();
+    // Standalone DSH: the author starts the sample's server first (the template row then connects to it on 3000).
+    const taken = await new Promise<boolean>((r) => {
+      const c = connect(3000, '127.0.0.1', () => (c.destroy(), r(true)));
+      c.on('error', () => r(false));
+    });
+    if (taken) throw new Error('127.0.0.1:3000 is already in use: stop whatever listens there before running this contract test (the sample row targets that port)');
+    const server = spawn(process.execPath, [join(FIXTURES, 'synth-data-http/server/main.mjs')], { stdio: 'ignore', env: { PATH: process.env.PATH } });
+    let standaloneTools: string[] = [];
+    try {
+      for (let i = 0; i < 50; i++) {
+        const up = await new Promise<boolean>((r) => {
+          const c = connect(3000, '127.0.0.1', () => (c.destroy(), r(true)));
+          c.on('error', () => r(false));
+        });
+        if (up) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const standalone = await instance('dm-http-standalone', [], 'synth-data-http');
+      try {
+        const s = await standalone.driver.openSession({ workingDirectory: standalone.ws, toolMounts: [] });
+        for (let i = 0; i < 10 && !want.every((t) => standaloneTools.includes(t)); i++) {
+          const from = sim.requests.length;
+          await standalone.driver.prompt(s.sessionId, '[[say:hi]]');
+          standaloneTools = ofServer(toolsOf(from));
+          if (!want.every((t) => standaloneTools.includes(t))) await new Promise((r) => setTimeout(r, 1000));
+        }
+      } finally {
+        await standalone.driver.shutdown();
+      }
+    } finally {
+      server.kill('SIGKILL');
+    }
+    expect(standaloneTools).toEqual(want);
+    // Guling form: the row disabled, a same-named session mount serving exactly the declared tools: the model-visible set
+    // under `synthh` is exactly the standalone set.
+    const stub = await startToolServer({ toolNames: declared });
+    const guling2 = await instance('dm-http-guling', ['synthh-mcp'], 'synth-data-http');
+    try {
+      const s = await guling2.driver.openSession({ workingDirectory: guling2.ws, toolMounts: [mount('guling', guling), mount('synthh', stub)] });
+      const from = sim.requests.length;
+      await guling2.driver.prompt(s.sessionId, '[[say:hi]]');
+      expect(ofServer(toolsOf(from))).toEqual(standaloneTools);
+    } finally {
+      await guling2.driver.shutdown();
+      await stub.close();
+    }
+    // Two sample installs (each a fresh DSH_HOME through the dialect's add command) plus the standalone wait.
+  }, 600_000);
 });
