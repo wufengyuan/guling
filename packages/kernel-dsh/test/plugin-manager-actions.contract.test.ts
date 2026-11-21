@@ -3,9 +3,8 @@
 // — what the platform's rule always answers — the resolved row list after a restart is unchanged. The allowed case on
 // read-only per-entry profile mounts is the image check's (`pnpm runtime-personal:image:check`, gVisor). Synthetic data only.
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -15,6 +14,9 @@ import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { buildAll } from '../../../tools/plugin-fixtures/src/build.ts';
 import { DshAdapter, dialectFor } from '../src/index.ts';
 import { launchPolicyFor, localCreatorSkillsDir, localDshBin, productionVersion } from '../src/testing.ts';
+import { removeTempRoots, tempRoot } from './temp-root.ts';
+
+afterAll(removeTempRoots);
 
 const VERSION = process.env.KERNEL_CHECK_VERSION ?? productionVersion();
 const BIN = process.env.KERNEL_CHECK_BIN ?? localDshBin();
@@ -55,7 +57,7 @@ describe.skipIf(!supported)(`DSH ${VERSION} plugin_manager 的动作不改变行
   it('NFR-SEC-008 创作实例中任何 plugin_manager 动作都不改变重启后的行清单，不询问的修改动作失败', async () => {
     const a = new DshAdapter({ version: VERSION, binPath: BIN, nodeCommand: process.execPath, creatorSkillsDir: localCreatorSkillsDir(BIN) });
     const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
-    const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-pma-'));
+    const rootDir = tempRoot('pma');
     const plan = withInstanceSecrets(a.plan({ instanceId: 'pm-actions', profile, composition: { policy: 'authoring', memberDisabledRows: [] } }), { GULING_MODEL_KEY: 'k' });
     const inst = join(rootDir, 'pm-actions');
     for (const d of [...plan.dirs, plan.launchDir, 'home/.config/pnpm']) mkdirSync(join(inst, d), { recursive: true });

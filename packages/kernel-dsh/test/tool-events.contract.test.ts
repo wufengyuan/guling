@@ -5,9 +5,8 @@
 // by the kernel into the first model request (E2, dialect `slashSkillInvocation`). The synthetic fixtures `wb-demo` and `mcp-stdio` are installed with the adapter's own `dsh plugin add` from a
 // loopback registry on 127.0.0.1:18082.
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -17,6 +16,9 @@ import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { buildAll } from '../../../tools/plugin-fixtures/src/build.ts';
 import { dialectFor, DshAdapter } from '../src/index.ts';
 import { launchPolicyFor, localCreatorSkillsDir, localDshBin, productionVersion } from '../src/testing.ts';
+import { removeTempRoots, tempRoot } from './temp-root.ts';
+
+afterAll(removeTempRoots);
 
 const VERSION = process.env.KERNEL_CHECK_VERSION ?? productionVersion();
 const BIN = process.env.KERNEL_CHECK_BIN ?? localDshBin();
@@ -60,7 +62,7 @@ afterAll(async () => {
 
 async function instance(id: string, policy: CompositionPolicy, memberDisabledRows: string[] = [], withPlugins = true) {
   const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
-  const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-tools-'));
+  const rootDir = tempRoot('tools');
   const plan = withInstanceSecrets(adapter.plan({ instanceId: id, profile, composition: { policy, memberDisabledRows } }), { GULING_MODEL_KEY: 'k' });
   const inst = join(rootDir, id);
   for (const d of [...(plan.dirs ?? []), plan.launchDir, 'home/.config/pnpm']) mkdirSync(join(inst, d), { recursive: true });

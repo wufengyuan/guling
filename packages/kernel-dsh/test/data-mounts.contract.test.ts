@@ -5,8 +5,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile, withInstanceSecrets, type ToolMount } from '@guling/kernel-port';
@@ -16,6 +15,9 @@ import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { DshAdapter } from '../src/index.ts';
 import { launchPolicyFor, localDshBin, productionVersion } from '../src/testing.ts';
 import { addAll, FIXTURES, freshHome, startFixtureRegistry } from './data-plugin-registry.ts';
+import { removeTempRoots, tempRoot } from './temp-root.ts';
+
+afterAll(removeTempRoots);
 
 const VERSION = process.env.KERNEL_CHECK_VERSION ?? productionVersion();
 const binPath = process.env.KERNEL_CHECK_BIN ?? localDshBin();
@@ -42,7 +44,7 @@ const synthProcesses = () => execFileSync('ps', ['-axo', 'command'], { encoding:
 /** A personal instance whose DSH_HOME has the sample installed (through the dialect's add command), launched in place. */
 async function instance(id: string, dataDisabledRows: string[], fixture: 'synth-data' | 'synth-data-http' = 'synth-data') {
   const adapter = newAdapter();
-  const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-datamount-'));
+  const rootDir = tempRoot('datamount');
   const root = join(rootDir, id);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const registry = await startFixtureRegistry([fixture]);

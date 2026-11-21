@@ -3,8 +3,7 @@
 // enabled, the four Creator skills appear in `<available_skills>` next to a personal skill, and the dialect's registry variable
 // reaches the instance's tools. Only for versions whose dialect declares `authoringComposition`. Synthetic data only.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile, withInstanceSecrets, type HarnessEvent } from '@guling/kernel-port';
@@ -12,6 +11,9 @@ import { buildEnv, relaunchLocal } from '@guling/runtime-launcher';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { DshAdapter, dialectFor } from '../src/index.ts';
 import { launchPolicyFor, localCreatorSkillsDir, localDshBin, productionVersion } from '../src/testing.ts';
+import { removeTempRoots, tempRoot } from './temp-root.ts';
+
+afterAll(removeTempRoots);
 
 const VERSION = process.env.KERNEL_CHECK_VERSION ?? productionVersion();
 const BIN = process.env.KERNEL_CHECK_BIN ?? localDshBin();
@@ -34,7 +36,7 @@ describe.skipIf(!supported)(`DSH ${VERSION} 创作组合（规格 043 AC3）`, (
   it('REQ-PLG-005 创作组合的 --dump-config 行清单与期望一致', () => {
     const a = adapter!;
     const plan = withInstanceSecrets(a.plan({ instanceId: 'authoring-dump', profile: profileOf(), composition: { policy: 'authoring', memberDisabledRows: [] } }), { GULING_MODEL_KEY: 'k' });
-    const root = mkdtempSync(join(tmpdir(), 'guling-dsh-adump-'));
+    const root = tempRoot('adump');
     for (const d of [...plan.dirs, plan.launchDir]) mkdirSync(join(root, d), { recursive: true });
     for (const f of plan.files) {
       mkdirSync(dirname(join(root, f.path)), { recursive: true });
@@ -54,7 +56,7 @@ describe.skipIf(!supported)(`DSH ${VERSION} 创作组合（规格 043 AC3）`, (
 
   it('REQ-PLG-005 创作组合中四个 Creator 随包 skill 出现在 available_skills 中，个人 skill 照常可用，注册表指向变量到达实例工具', async () => {
     const a = adapter!;
-    const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-author-'));
+    const rootDir = tempRoot('author');
     const profile = profileOf();
     const base = withInstanceSecrets(a.plan({ instanceId: 'authoring-skills', profile, composition: { policy: 'authoring', memberDisabledRows: [] } }), { GULING_MODEL_KEY: 'k' });
     const plan = { ...base, env: { ...base.env, ...a.authoringEnv!(REGISTRY) } };

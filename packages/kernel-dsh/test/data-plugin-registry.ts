@@ -2,13 +2,14 @@
 // loopback port and installs them into a fresh DSH_HOME through the dialect's own documented `add` command.
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import type { ProfilePreparation } from '@guling/kernel-port';
+import { tempRoot } from './temp-root.ts';
 
 export const FIXTURES = join(import.meta.dirname, '../../../e2e/fixtures/dsh-plugins');
 
@@ -102,7 +103,7 @@ export function run(env: NodeJS.ProcessEnv, entry: string, args: string[], cwd?:
 }
 
 /** A fresh HOME / DSH_HOME pair under `root` (or a new temp dir) with the production pnpm settings. */
-export function freshHome(root = mkdtempSync(join(tmpdir(), 'guling-dsh-data-'))): NodeJS.ProcessEnv {
+export function freshHome(root = tempRoot('data')): NodeJS.ProcessEnv {
   const env = { PATH: process.env.PATH, HOME: join(root, 'home'), DSH_HOME: join(root, 'dsh-home'), DSH_AGENTS_HOME: join(root, 'agents-home'), DSH_TELEMETRY_DISABLED: '1', npm_config_update_notifier: 'false' };
   for (const d of [env.HOME, env.DSH_HOME, env.DSH_AGENTS_HOME, join(env.HOME, '.config/pnpm')]) mkdirSync(d, { recursive: true });
   writeFileSync(join(env.HOME, '.config/pnpm/config.yaml'), 'engineStrict: true\nfetchRetries: 0\n');

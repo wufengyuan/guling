@@ -3,7 +3,7 @@
 // engine refusal of `add` is recognised. Synthetic packages served by an in-process registry on 127.0.0.1:18082.
 import { createHash } from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,9 @@ import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DshAdapter } from '../src/index.ts';
 import { localDshBin, productionVersion } from '../src/testing.ts';
+import { removeTempRoots, tempRoot } from './temp-root.ts';
+
+afterAll(removeTempRoots);
 
 const VERSION = process.env.KERNEL_CHECK_VERSION ?? productionVersion();
 const binPath = process.env.KERNEL_CHECK_BIN ?? localDshBin();
@@ -78,7 +81,7 @@ afterAll(async () => {
 });
 
 function home(): { env: NodeJS.ProcessEnv; dsh: string; homeDir: string } {
-  const root = mkdtempSync(join(tmpdir(), 'guling-dsh-build-'));
+  const root = tempRoot('build');
   const env = { PATH: process.env.PATH, HOME: join(root, 'home'), DSH_HOME: join(root, 'dsh-home'), DSH_AGENTS_HOME: join(root, 'agents'), DSH_TELEMETRY_DISABLED: '1' };
   for (const d of [env.HOME, env.DSH_HOME, env.DSH_AGENTS_HOME, join(env.HOME, '.config/pnpm')]) mkdirSync(d, { recursive: true });
   // Same settings as production (launcher fsops `pnpmrc` writes engineStrict and fetchRetries for every generation).

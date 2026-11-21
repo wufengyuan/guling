@@ -2,8 +2,7 @@
 // native permission request whose frozen raw input is the tool call's arguments, and the dialect's parser classifies the
 // install targets (absolute workspace path → local directory; relative → the kernel's start directory; package names, Git
 // and tarball addresses → other). Only for versions whose dialect declares `authoringComposition`. Synthetic data only.
-import { mkdirSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile, withInstanceSecrets, type KernelDriver, type KernelPermissionRequest } from '@guling/kernel-port';
@@ -11,6 +10,9 @@ import { launchLocal } from '@guling/runtime-launcher';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { DshAdapter, dialectFor } from '../src/index.ts';
 import { launchPolicyFor, localCreatorSkillsDir, localDshBin, productionVersion } from '../src/testing.ts';
+import { removeTempRoots, tempRoot } from './temp-root.ts';
+
+afterAll(removeTempRoots);
 
 const VERSION = process.env.KERNEL_CHECK_VERSION ?? productionVersion();
 const BIN = process.env.KERNEL_CHECK_BIN ?? localDshBin();
@@ -29,7 +31,7 @@ beforeAll(async () => {
   if (!supported) return;
   const a = new DshAdapter({ version: VERSION, binPath: BIN, nodeCommand: process.execPath, creatorSkillsDir: localCreatorSkillsDir(BIN) });
   const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
-  const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-pm-'));
+  const rootDir = tempRoot('pm');
   const plan = withInstanceSecrets(a.plan({ instanceId: 'pm-input', profile, composition: { policy: 'authoring', memberDisabledRows: [] } }), { GULING_MODEL_KEY: 'k' });
   driver = await a.connect(launchLocal(plan, { rootDir, secrets: {}, ...launchPolicyFor(VERSION, BIN), allowedInstanceSecrets: ['GULING_MODEL_KEY'] }), profile);
   driver.setPermissionHandler!(async (r) => {

@@ -6,10 +6,9 @@
 // `authoringComposition`.
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
@@ -19,6 +18,9 @@ import { buildEnv } from '@guling/runtime-launcher';
 import { compareRows } from '../../core/src/dsh-plugins/preparation.ts';
 import { DshAdapter, dialectFor } from '../src/index.ts';
 import { launchPolicyFor, localCreatorSkillsDir, localDshBin, productionVersion } from '../src/testing.ts';
+import { removeTempRoots, tempRoot } from './temp-root.ts';
+
+afterAll(removeTempRoots);
 
 const VERSION = process.env.KERNEL_CHECK_VERSION ?? productionVersion();
 const BIN = process.env.KERNEL_CHECK_BIN ?? localDshBin();
@@ -105,7 +107,7 @@ async function draftDump(draft: string): Promise<string> {
   const a = new DshAdapter({ version: VERSION, binPath: BIN, nodeCommand: process.execPath, creatorSkillsDir: localCreatorSkillsDir(BIN) });
   const profile = KernelProfile.parse({ modelGateway: { baseUrl: 'http://127.0.0.1:9/', apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
   const id = `draft-${draft.split('-').pop()}`;
-  const inst = join(mkdtempSync(join(tmpdir(), 'guling-dsh-drows-')), id);
+  const inst = join(tempRoot('drows'), id);
   const plan = withInstanceSecrets(a.plan({ instanceId: id, profile, composition: { policy: 'authoring', memberDisabledRows: [] } }), { GULING_MODEL_KEY: 'k' });
   for (const d of [...plan.dirs, plan.launchDir, 'home/.config/pnpm']) mkdirSync(join(inst, d), { recursive: true });
   for (const f of plan.files) {

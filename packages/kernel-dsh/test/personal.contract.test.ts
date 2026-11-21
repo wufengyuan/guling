@@ -3,10 +3,9 @@
 // turns under a model turn gate (AC14) and the read-only preset instructions with a writable work/ (AC15).
 // Runs DSH locally (no gVisor); synthetic data only.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, chmodSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile, withInstanceSecrets, type CompositionPolicy, type KernelPermissionRequest } from '@guling/kernel-port';
@@ -14,6 +13,9 @@ import { buildEnv, launchLocal, relaunchLocal } from '@guling/runtime-launcher';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { DIALECTS, DshAdapter, dialectFor } from '../src/index.ts';
 import { launchPolicyFor, localDshBin, productionVersion } from '../src/testing.ts';
+import { removeTempRoots, tempRoot } from './temp-root.ts';
+
+afterAll(removeTempRoots);
 
 const VERSION = process.env.KERNEL_CHECK_VERSION ?? productionVersion();
 const PROBE = process.env.KERNEL_CHECK_DIALECT;
@@ -60,7 +62,7 @@ const composition = (p: CompositionPolicy) => ({ policy: p, memberDisabledRows: 
 function dump(policyName: CompositionPolicy, extraPatches: { name: string; content: string }[] = []): string {
   const adapter = newAdapter();
   const plan = withInstanceSecrets(adapter.plan({ instanceId: `dump-${policyName}`, profile: profileOf(), composition: composition(policyName) }), { GULING_MODEL_KEY: 'k' });
-  const root = mkdtempSync(join(tmpdir(), 'guling-dsh-pdump-'));
+  const root = tempRoot('pdump');
   for (const dir of [...(plan.dirs ?? []), plan.launchDir]) mkdirSync(join(root, dir), { recursive: true });
   for (const f of plan.files) {
     mkdirSync(join(root, f.path, '..'), { recursive: true });
@@ -75,7 +77,7 @@ function dump(policyName: CompositionPolicy, extraPatches: { name: string; conte
 }
 
 async function personalInstance(id: string, p: CompositionPolicy, baseUrl?: string) {
-  const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-personal-'));
+  const rootDir = tempRoot('personal');
   const adapter = newAdapter();
   const profile = profileOf(baseUrl);
   const plan = withInstanceSecrets(adapter.plan({ instanceId: id, profile, composition: composition(p) }), { GULING_MODEL_KEY: 'k' });
@@ -97,7 +99,7 @@ describe(`DSH ${VERSION} 个人能力集（规格 040 AC1、AC2）`, () => {
   });
 
   it('NFR-SEC-008 核对命令不求值补丁中的 !!js（配置字段与 disabled 条件中写文件的表达式都不执行）', () => {
-    const marker = join(mkdtempSync(join(tmpdir(), 'guling-dsh-jsprobe-')), 'evaluated');
+    const marker = join(tempRoot('jsprobe'), 'evaluated');
     const write = (tag: string) => `!!js "(process.getBuiltinModule('node:fs').writeFileSync('${marker}-${tag}', 'x'), true)"`;
     const content = [`- id: tool-web`, `  disabled: ${write('disabled')}`, `  config:`, `    probe: ${write('config')}`, ''].join('\n');
     const out = dump('personal', [{ name: 'zz-js-probe.patch.yml', content }]);

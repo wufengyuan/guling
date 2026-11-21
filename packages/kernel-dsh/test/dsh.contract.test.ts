@@ -1,8 +1,7 @@
 // Contract suite against the real DSH kernel (REQ-KER-006, AC9) plus DSH-specific baseline checks (AC5).
 // kernel:check runs this file against a candidate DSH via KERNEL_CHECK_* variables.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer as createHttpServer } from 'node:http';
@@ -13,6 +12,9 @@ import { buildEnv, launchLocal, relaunchLocal } from '@guling/runtime-launcher';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { DIALECTS, DshAdapter, compilePatches, dialectFor } from '../src/index.ts';
 import { launchPolicyFor, localDshBin, productionVersion } from '../src/testing.ts';
+import { removeTempRoots, tempRoot } from './temp-root.ts';
+
+afterAll(removeTempRoots);
 
 const VERSION = process.env.KERNEL_CHECK_VERSION ?? productionVersion();
 const PROBE = process.env.KERNEL_CHECK_DIALECT;
@@ -22,7 +24,7 @@ const policy = { ...launchPolicyFor(dialect.versionRange[0]!, binPath), allowedI
 const newAdapter = () => new DshAdapter({ version: VERSION, binPath, nodeCommand: process.execPath, ...(PROBE ? { probeDialect: PROBE } : {}) });
 
 runContractSuite(`dsh-${VERSION}`, async () => {
-  const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-instances-'));
+  const rootDir = tempRoot('instances');
   return {
     adapter: newAdapter(),
     launch: (plan, secrets) => launchLocal(plan, { rootDir, secrets, ...policy }),
@@ -49,7 +51,7 @@ describe(`DSH ${VERSION} 安全基线`, () => {
 
   it('REQ-KER-005 前置层重新开启无效：最终组合中全部禁用行均为禁用，禁止的包不存在或已禁用', () => {
     const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
-    const root = mkdtempSync(join(tmpdir(), 'guling-dsh-dump-'));
+    const root = tempRoot('dump');
     const reEnable = dialect.disabledRows.map((id) => ({ id, disabled: false }));
     // An earlier layer that tries to re-enable every disabled row, between provider and security (the compiler has no
     // such layer any more, spec 036; the security layer must still win over anything placed before it).
@@ -76,7 +78,7 @@ describe(`DSH ${VERSION} 安全基线`, () => {
   });
 
   it('REQ-KER-005 模型请求中没有技能目录（宿主技能不可见）', async () => {
-    const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-skills-'));
+    const rootDir = tempRoot('skills');
     const adapter = newAdapter();
     const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
     const channel = launchLocal(withInstanceSecrets(adapter.plan({ instanceId: 'skills-1', profile }), { GULING_MODEL_KEY: 'k' }), { rootDir, secrets: {}, ...policy });
@@ -92,7 +94,7 @@ describe(`DSH ${VERSION} 安全基线`, () => {
   });
 
   it('ADR-0017 R16 原地重启保留的 DSH_HOME 上，最终组合中的禁用行仍为禁用', async () => {
-    const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-r16-'));
+    const rootDir = tempRoot('r16');
     const adapter = newAdapter();
     const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
     const plan = adapter.plan({ instanceId: 'r16-1', profile });
@@ -118,7 +120,7 @@ describe(`DSH ${VERSION} 安全基线`, () => {
 
 /** The final composition DSH computes for a plan, without starting it (the plan's own files, arguments and env). */
 const dumpOf = (plan: ReturnType<DshAdapter['plan']>, label: string) => {
-  const root = mkdtempSync(join(tmpdir(), `guling-dsh-np-${label}-`));
+  const root = tempRoot(`np-${label}`);
   const full = withInstanceSecrets(plan, { GULING_MODEL_KEY: 'k' });
   for (const dir of [...(full.dirs ?? []), full.launchDir]) mkdirSync(join(root, dir), { recursive: true });
   for (const f of full.files) {
@@ -174,7 +176,7 @@ describe(`DSH ${VERSION} 模型凭据与模型端拒绝（规格 013，接触面
   const sent = (marker: string, from: number) => sim.requests.slice(from).filter((r) => JSON.stringify(r.body).includes(marker));
 
   it('REQ-MOD-001 模型端 403：恰好请求一次、prompt 以错误结束、无事件；同一会话之后仍被拒', async () => {
-    const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-refuse-'));
+    const rootDir = tempRoot('refuse');
     const adapter = newAdapter();
     const profile = profileOf();
     const channel = launchLocal(withInstanceSecrets(adapter.plan({ instanceId: 'refuse-1', profile }), { GULING_MODEL_KEY: 'k-refuse' }), { rootDir, secrets: {}, ...policy });
@@ -197,7 +199,7 @@ describe(`DSH ${VERSION} 模型凭据与模型端拒绝（规格 013，接触面
   });
 
   it('ADR-0020 原地重启换用新凭据后，模型端看到的是新凭据（保留的 DSH_HOME 中的状态不优先于环境变量）', async () => {
-    const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-cred-'));
+    const rootDir = tempRoot('cred');
     const adapter = newAdapter();
     const profile = profileOf();
     const plan = adapter.plan({ instanceId: 'cred-1', profile });
@@ -256,7 +258,7 @@ describe(`DSH ${VERSION} 模型凭据与模型端拒绝（规格 013，接触面
     });
     await new Promise<void>((r) => gate.listen(0, '127.0.0.1', r));
     const gateUrl = `http://127.0.0.1:${(gate.address() as AddressInfo).port}/mcp`;
-    const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-gate-'));
+    const rootDir = tempRoot('gate');
     const adapter = newAdapter();
     const profile = profileOf();
     const plan = withInstanceSecrets(adapter.plan({ instanceId: 'gate-1', profile }), { GULING_MODEL_KEY: 'k-gate' });

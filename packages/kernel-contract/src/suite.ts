@@ -1,7 +1,7 @@
 // Reusable contract suite for any KernelAdapter (REQ-KER-006). Each DSH dialect must pass it before it is
 // added to the support matrix. Test names start with the requirement they verify.
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -101,6 +101,7 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
     const SECRETS = {};
     let mainPlan: LaunchPlan;
     const sent: Uint8Array[] = [];
+    let root: string | undefined;
 
     beforeAll(async () => {
       factory = await makeFactory();
@@ -108,7 +109,7 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
       rig.tools = await startToolServer();
       rig.events = [];
       rig.credentials = [];
-      const root = mkdtempSync(join(tmpdir(), `guling-contract-${name}-`));
+      root = mkdtempSync(join(tmpdir(), `guling-contract-${name}-`));
       profile = KernelProfile.parse({
         modelGateway: { baseUrl: rig.sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: ORCH, contextWindow: 131072 }, { id: EXEC, contextWindow: 131072 }], defaultModel: ORCH },
       });
@@ -127,6 +128,8 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
       await rig.driver?.shutdown().catch(() => undefined);
       await rig.sim?.close();
       await rig.tools?.close();
+      // 9.5a test hygiene: the scratch workspace is removed with the suite.
+      if (root !== undefined) rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
     });
 
     const whoami = () => `[[call:${factory.adapter.mountedToolName(MOUNT, 'whoami')} {}]]`;

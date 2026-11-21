@@ -1,14 +1,16 @@
 // Spec 044 T005 contract (real DSH, production version unless KERNEL_CHECK_VERSION; T001 E1): the dialect's optional
 // `mcpServersOf` extracts the MCP rows of the synthetic data sample and of the same-name fixture from the verify command's
 // real output — literal names only, `!!js` as null, transports mapped to the port enum — without evaluating anything.
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile, type CompositionPolicy } from '@guling/kernel-port';
 import { compilePatches, DshAdapter, dialectFor } from '../src/index.ts';
 import { localDshBin, productionVersion } from '../src/testing.ts';
 import { addAll, freshHome, run, startFixtureRegistry, type FixtureRegistry } from './data-plugin-registry.ts';
+import { removeTempRoots, tempRoot } from './temp-root.ts';
+
+afterAll(removeTempRoots);
 
 const VERSION = process.env.KERNEL_CHECK_VERSION ?? productionVersion();
 const binPath = process.env.KERNEL_CHECK_BIN ?? localDshBin();
@@ -19,7 +21,7 @@ let registry: FixtureRegistry;
 let dump = '';
 
 async function verify(env: NodeJS.ProcessEnv, policy: CompositionPolicy, dataDisabledRows: string[] = []): Promise<string> {
-  const root = mkdtempSync(join(tmpdir(), 'guling-dsh-mcpdef-'));
+  const root = tempRoot('mcpdef');
   const patches = compilePatches(dialectFor(VERSION)!, profile, { policy, memberDisabledRows: [], dataDisabledRows });
   for (const p of patches) writeFileSync(join(root, p.name.replace('patches/', '')), p.content);
   const r = await run(env, binPath, prep.verifyCommand(patches.map((p) => join(root, p.name.replace('patches/', '')))).args);
@@ -57,7 +59,7 @@ describe(`DSH ${VERSION} MCP 定义的静态提取（规格 044 T001 E1）`, () 
   });
 
   it('NFR-SEC-008 提取只取字面量，从不求值组合包中的 !!js', async () => {
-    const marker = join(mkdtempSync(join(tmpdir(), 'guling-mcpdef-js-')), 'evaluated');
+    const marker = join(tempRoot('mcpdef-js'), 'evaluated');
     const probe = `- id: zz-mcp-probe\n  name: '@deepseek-ai/dsh-mcp-client'\n  config:\n    serverName: !!js "(process.getBuiltinModule('node:fs').writeFileSync('${marker}', 'x'), 'probe')"\n    transport: stdio\n`;
     const defs = prep.mcpServersOf!(`${dump}\n# == @guling-fixture/js-probe\n${probe}`);
     expect(defs.find((d) => d.rowId === 'zz-mcp-probe')).toEqual({ rowId: 'zz-mcp-probe', bundle: '@guling-fixture/js-probe', serverName: null, transport: 'stdio' });

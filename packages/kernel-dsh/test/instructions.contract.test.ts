@@ -3,8 +3,7 @@
 // either fails here (and in kernel:check), and the server-rendered preset layout and budget margin must be reviewed.
 // Observed at the model end only (sim model); DSH_HOME and session files are never read.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile, withInstanceSecrets, type KernelDriver, type StdioChannel } from '@guling/kernel-port';
@@ -12,6 +11,9 @@ import { launchLocal } from '@guling/runtime-launcher';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { DIALECTS, DshAdapter, compilePatches, dialectFor } from '../src/index.ts';
 import { launchPolicyFor, localDshBin, productionVersion } from '../src/testing.ts';
+import { removeTempRoots, tempRoot } from './temp-root.ts';
+
+afterAll(removeTempRoots);
 
 const VERSION = process.env.KERNEL_CHECK_VERSION ?? productionVersion();
 const PROBE = process.env.KERNEL_CHECK_DIALECT;
@@ -32,7 +34,7 @@ const fill = (sentinel: string, bytes: number) => `${sentinel}\n${'x'.repeat(byt
 
 /** Disabled-row and agent-instructions blocks of the composed configuration (--dump-config, real DSH). */
 function dumpSecurity(p: KernelProfile): string[] {
-  const root = mkdtempSync(join(tmpdir(), 'guling-dsh-dump-preset-'));
+  const root = tempRoot('dump-preset');
   const files = compilePatches(dialect, p);
   expect(files.at(-1)!.name).toMatch(/-security\.json$/);
   mkdirSync(join(root, 'patches'), { recursive: true });
@@ -56,7 +58,7 @@ describe(`DSH ${VERSION} 指令链（规格 036 AC4，R83）`, () => {
   beforeAll(async () => {
     sim = await startSimModel();
     profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
-    const rootDir = mkdtempSync(join(tmpdir(), 'guling-dsh-instr-'));
+    const rootDir = tempRoot('instr');
     ws = join(rootDir, 'ws', 't');
     mkdirSync(ws, { recursive: true });
     writeFileSync(join(ws, profile.instructionRootMarker), '');
