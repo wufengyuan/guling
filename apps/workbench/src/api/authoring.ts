@@ -59,5 +59,7 @@ export const DRAFT_CODES: Record<string, string> = {
   'entry-owned-by-other': '同名条目属于其他成员',
   'version-exists': '该版本已提交过',
   'text-sensitive': '条目文本含敏感信息',
+  // Spec 050: a draft (or a dependency) carries a package of the kernel's own scope, or its rows load one.
+  'kernel-package-row': '插件行加载了不允许的内核包',
 };
 export const codeText = (c: string) => DRAFT_CODES[c] ?? c;

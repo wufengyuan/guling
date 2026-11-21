@@ -13,7 +13,11 @@ export interface PluginArchiveRef {
   executableStatic: boolean;
   hasSkills: boolean;
   skills: { name: string; description: string }[];
-  packages: { name: string; version: string; integrity: string; hasInstallScript: boolean }[];
+  /**
+   * Spec 050: `loadable` — statically loadable (an entry field or a JS file; absent counts as not loadable); `bundled` —
+   * the package's `bundledDependencies` names (kernel-scope check at every verify).
+   */
+  packages: { name: string; version: string; integrity: string; hasInstallScript: boolean; loadable?: boolean; bundled?: string[] }[];
   /** Per kernel version and policy: rows the archive adds or changes (reference preparation). */
   referenceRows: Record<string, Partial<Record<CompositionPolicy, KernelRow[]>> & { prepareFails?: boolean }>;
   /** Market versions (spec 041 AC15): the compatible kernel versions; undefined is incompatible except for fixtures. */
@@ -36,6 +40,15 @@ export interface PluginArchiveRef {
    * `draftOwner` is the draft's member); `review`: a pending-review version the member reviews.
    */
   trial?: { origin: 'draft' | 'review'; trialId: string; draftOwner?: string; reviewSource?: 'tenant' | 'platform' };
+}
+
+/**
+ * Spec 050 design §5: one package of an archive reference from any stored package record (market version, draft, review
+ * item, fixture manifest): `loadable` and `bundled` travel along when they are present and well-formed.
+ */
+export function refPackage(p: { name: string; version: string; integrity: string; hasInstallScript?: unknown; loadable?: unknown; bundled?: unknown }): PluginArchiveRef['packages'][number] {
+  const bundled = Array.isArray(p.bundled) && p.bundled.every((b) => typeof b === 'string') ? (p.bundled as string[]) : undefined;
+  return { name: p.name, version: p.version, integrity: p.integrity, hasInstallScript: p.hasInstallScript === true, ...(typeof p.loadable === 'boolean' ? { loadable: p.loadable } : {}), ...(bundled === undefined ? {} : { bundled: [...bundled] }) };
 }
 
 export interface EffectivePluginSetSource {
@@ -116,7 +129,7 @@ export class FixturePluginSet implements EffectivePluginSetSource {
     }
     return [...names].toSorted().map((label) => {
       const { profiles: _p, ...ref } = manifest.fixtures[label]!;
-      return { ...ref, label, fixture: true };
+      return { ...ref, packages: (ref.packages ?? []).map(refPackage), label, fixture: true };
     }).toSorted((x, y) => x.sha256.localeCompare(y.sha256));
   }
 }

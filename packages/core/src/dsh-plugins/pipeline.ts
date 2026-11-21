@@ -11,7 +11,7 @@ import type { Clock } from '../clock.ts';
 import { DomainError } from '../errors.ts';
 import { PersonalHostError, type PersonalHosts, type ProfileMount, type PrepareRequest, type PrepareResult } from '../personal-instances.ts';
 import type { PluginArchiveRef } from './effective-set.ts';
-import { checkServed, compareRows, expectedRows, needsPreparation, needsRebuild, nextPlugins, reviewTaintedOf, servedTriples, type AuthoringRebuildContext, type BuildAdmissionRow, type PreparationRecord, type PreparedPlugin, type QuarantineReport, type RebuildReason, type ServedTriple } from './preparation.ts';
+import { checkServed, compareRows, expectedRows, kernelScopeContent, needsPreparation, needsRebuild, nextPlugins, ownPackagesOf, restrictedArchives, restrictedRowsOf, restrictedVerdict, reviewTaintedOf, servedTriples, type AuthoringRebuildContext, type BuildAdmissionRow, type PreparationRecord, type PreparedPlugin, type QuarantineReport, type RebuildReason, type ServedTriple } from './preparation.ts';
 
 /** Database side of the preparation records (`profile_preparations`, RLS; the newest 20 per instance are kept). */
 export interface PreparationStore {
@@ -166,10 +166,11 @@ export class PreparationPipeline {
       let current = record.id;
       // Security review L4: a record that could not be finished stays `preparing` until it times out — alert.
       const finishFailed = (error: unknown) => this.log({ level: 'alert', event: 'profile.preparation-record-failed', tenantId: i.tenantId, instanceId: i.instanceId, error: String(error) });
-      const fail = async (step: string, code: string, outcome: 'failed' | 'refused' = 'failed', cause?: unknown): Promise<never> => {
+      // Spec 050 (security review L4): `extra` carries `restrictedArchives` (hashes only) on `kernel-package-row`.
+      const fail = async (step: string, code: string, outcome: 'failed' | 'refused' = 'failed', cause?: unknown, extra: Record<string, unknown> = {}): Promise<never> => {
         // The admission check runs on a record already finished `ok` (the generation is simply never mounted).
         if (step !== 'admission') await this.store.finish(i.tenantId, current, { outcome, failureCode: code, durationMs: this.clock.now().getTime() - t0, quarantine }).catch(finishFailed);
-        await Promise.resolve(this.audit.record({ type: 'profile.preparation-failed', tenantId: i.tenantId, actor: 'system', target: i.instanceId, after: { instanceId: i.instanceId, generation, attempt, plugins: plugins.map((p) => p.sha256), outcome, failureCode: code, ms: this.clock.now().getTime() - t0 } })).catch(() => this.log({ level: 'alert', event: 'audit.write-failed', type: 'profile.preparation-failed' }));
+        await Promise.resolve(this.audit.record({ type: 'profile.preparation-failed', tenantId: i.tenantId, actor: 'system', target: i.instanceId, after: { instanceId: i.instanceId, generation, attempt, plugins: plugins.map((p) => p.sha256), outcome, failureCode: code, ms: this.clock.now().getTime() - t0, ...extra } })).catch(() => this.log({ level: 'alert', event: 'audit.write-failed', type: 'profile.preparation-failed' }));
         this.log({ level: 'warn', event: 'profile.preparation-failed', tenantId: i.tenantId, instanceId: i.instanceId, step, failureCode: code, generation, attempt });
         throw new PreparationFailed(step, code, cause);
       };
@@ -177,6 +178,10 @@ export class PreparationPipeline {
         if (this.clock.now().getTime() > i.deadline) await fail('timeout', 'timeout');
       };
       try {
+        // Spec 050 AC5.1: an archive of the set carrying a package of the kernel's own scope (package or bundledDependencies
+        // name) refuses the composition before anything is prepared, never rebuilt.
+        const scoped = i.set.filter((r) => kernelScopeContent([prep], r.packages));
+        if (scoped.length > 0) return await fail('verify', 'kernel-package-row', 'refused', undefined, { restrictedArchives: [...new Set(scoped.map((r) => r.sha256))] });
         if (rebuildReason !== undefined) {
           this.setPhase(i.instanceId, 'rebuild');
           const tr = this.clock.now().getTime();
@@ -266,23 +271,39 @@ export class PreparationPipeline {
         const tv = this.clock.now().getTime();
         const exec = prep.verifyCommand(i.profileFiles.map((f) => `\${INSTANCE_ROOT}/profile/${f.name}`));
         let verdict: { equal: boolean; diff?: unknown; sha?: Buffer; code?: string };
+        // Spec 050: the generation's fetched packages — this preparation's, or (verify only) the generation's last record's.
+        const generationServed = mustPrepare ? served : (prev?.served ?? []);
+        let archives: (string | null)[] = [];
         try {
           const v = await this.hosts.verify(i.hostId, i.instanceId, { generation, exec, profileFiles: i.profileFiles, profile });
           if (v.code !== 0) verdict = { equal: false, code: 'verify-failed' };
           else {
             const rows = prep.parseRowList(v.stdout);
-            // Spec 044: the data rows are disabled in the last layer too (expected rows list them as disabled).
-            const expected = expectedRows(prep.baseRows(i.policy), i.set, i.kernelVersion, i.policy, [...(i.memberDisabledRows ?? []), ...(i.dataDisabledRows ?? [])]);
-            // Spec 043 AC9: draft rows are judged by the observed-row conditions; a mandatory-disabled check absent → strict.
-            const c = compareRows(rows, expected, drafts.length === 0 ? undefined : { roots: new Set(drafts.map((d) => d.root.name)), mandatoryDisabled: prep.mandatoryDisabledRow ?? (() => true) });
-            observedRows = Object.fromEntries(drafts.filter((d) => c.observed[d.root.name] !== undefined).map((d) => [d.sha256, c.observed[d.root.name]!]));
-            verdict = { equal: c.equal, diff: c.diff, sha: createHash('sha256').update(JSON.stringify(rows.map((r) => [r.id, r.bundle, r.enabled, r.condition ?? null]).toSorted())).digest(), code: c.equal ? undefined : c.draftRowRejected ? 'draft-row-rejected' : 'row-mismatch' };
+            // Spec 050 AC5: rows loading packages the kernel version does not allow, at every verify of every policy.
+            const restricted = restrictedRowsOf(prep, v.stdout, i.policy, ownPackagesOf(i.set, generationServed));
+            const restrictedCode = !restricted.checked ? (i.set.length > 0 ? 'kernel-package-row' : undefined) : restrictedVerdict(restricted.rows, rows, new Set(drafts.map((d) => d.root.name)));
+            const sha = createHash('sha256').update(JSON.stringify(rows.map((r) => [r.id, r.bundle, r.enabled, r.condition ?? null]).toSorted())).digest();
+            if (restrictedCode === 'kernel-package-row') {
+              // Decided before the reference rows are needed (an archive taken in before spec 050 may lack them).
+              archives = restricted.checked ? restrictedArchives(restricted.rows, rows, i.set) : [...new Set(i.set.map((r) => r.sha256))];
+              verdict = { equal: false, sha, code: restrictedCode };
+            } else {
+              // Spec 044: the data rows are disabled in the last layer too (expected rows list them as disabled).
+              const expected = expectedRows(prep.baseRows(i.policy), i.set, i.kernelVersion, i.policy, [...(i.memberDisabledRows ?? []), ...(i.dataDisabledRows ?? [])]);
+              // Spec 043 AC9: draft rows are judged by the observed-row conditions; a mandatory-disabled check absent → strict.
+              const c = compareRows(rows, expected, drafts.length === 0 ? undefined : { roots: new Set(drafts.map((d) => d.root.name)), mandatoryDisabled: prep.mandatoryDisabledRow ?? (() => true) });
+              observedRows = Object.fromEntries(drafts.filter((d) => c.observed[d.root.name] !== undefined).map((d) => [d.sha256, c.observed[d.root.name]!]));
+              // Spec 050: only draft rows restricted → `draft-row-rejected` (spec 043 rebuild and hint).
+              verdict = restrictedCode !== undefined ? { equal: false, diff: c.diff, sha, code: restrictedCode } : { equal: c.equal, diff: c.diff, sha, code: c.equal ? undefined : c.draftRowRejected ? 'draft-row-rejected' : 'row-mismatch' };
+            }
           }
         } catch (error) {
           if (error instanceof DomainError && error.publicCode === 'profile-preparation-failed') return await fail('reference', 'reference-missing', 'failed', error);
           verdict = { equal: false, code: error instanceof PersonalHostError && error.reason === 'verify-timeout' ? 'verify-timeout' : 'verify-failed' };
         }
         timings.verifyMs = this.clock.now().getTime() - tv;
+        // Spec 050 AC5: decided by the archives' content — refused, never rebuilt (deviation from REQ-KER-011 item 4).
+        if (verdict.code === 'kernel-package-row') return await fail('verify', 'kernel-package-row', 'refused', undefined, { restrictedArchives: archives });
         if (!verdict.equal) {
           await this.store.finish(i.tenantId, current, { outcome: 'failed', failureCode: verdict.code ?? 'verify-failed', rowDiff: verdict.diff ?? null, rowListSha256: verdict.sha ?? null, durationMs: this.clock.now().getTime() - t0, quarantine }).catch(finishFailed);
           if (rebuilt === undefined && round === 0) {
@@ -298,7 +319,7 @@ export class PreparationPipeline {
         } catch (error) {
           return await fail('prepare', 'host-error', 'failed', error);
         }
-        await this.store.finish(i.tenantId, current, { outcome: 'ok', served, lockDiff: (record as { lockDiff?: unknown }).lockDiff ?? null, rowListSha256: verdict.sha ?? null, rowDiff: null, quarantine, builds: builds?.map((b) => ({ name: b.name, version: b.version, integrity: b.integrity })) ?? null, durationMs: this.clock.now().getTime() - t0 });
+        await this.store.finish(i.tenantId, current, { outcome: 'ok', served: generationServed, lockDiff: (record as { lockDiff?: unknown }).lockDiff ?? null, rowListSha256: verdict.sha ?? null, rowDiff: null, quarantine, builds: builds?.map((b) => ({ name: b.name, version: b.version, integrity: b.integrity })) ?? null, durationMs: this.clock.now().getTime() - t0 });
         // Spec 041 AC16: before every start, each archive of the generation must still be visible to the tenant and not
         // revoked (database check on the record just finished). Not admissible: rebuild with a new composition.
         if (this.admissible !== undefined) {

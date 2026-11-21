@@ -108,3 +108,37 @@ describe('规格 047 rc.2 的内置工具名', () => {
     expect(a.toolOrigin('wait_agent', 'personal')).toEqual({ kind: 'builtin' });
   });
 });
+
+describe('规格 050 插件行可加载的内核包', () => {
+  it('REQ-KER-006 rc.1 与 rc.2 插件行可加载的内核包相同；dsh-mcp-manager、dsh-tool-bash、dsh-tool-web 受限', async () => {
+    const { BASE_ROW_PACKAGES_V0_2_2_RC2 } = await import('../src/dialects/base-rows-v0_2_2_rc2.ts');
+    const rc1 = DIALECTS.find((d) => d.versionRange[0] === '0.2.2-rc.1')!.profilePreparation;
+    const rc2 = DIALECTS.find((d) => d.versionRange[0] === '0.2.2-rc.2')!.profilePreparation;
+    // Equal: no measured difference recorded (T001 E1 / E3–E6, T002 E2 on both versions); the agent preset is excluded on
+    // both (E2: its child entries load other packages once a preset registry row is present).
+    expect([...rc2.pluginRowPackages.allowed]).toEqual([...rc1.pluginRowPackages.allowed]);
+    expect([...rc1.pluginRowPackages.allowed].toSorted()).toEqual(['@deepseek-ai/dsh-mcp-client', '@deepseek-ai/dsh-skill-filesystem']);
+    expect(rc1.pluginRowPackages.allowed).not.toContain('@deepseek-ai/dsh-agent-preset');
+    expect(rc2.pluginRowPackages.kernelScope.source).toBe(rc1.pluginRowPackages.kernelScope.source);
+    expect(rc1.pluginRowPackages.nestedRestricted && rc2.pluginRowPackages.nestedRestricted).toBe(true);
+    // The MCP client package of the allowlist is the MCP row shape's own constant.
+    expect(rc1.pluginRowPackages.allowed).toContain(rc1.mcpRows!.clientPackage);
+    expect(rc2.basePackages).toBe(BASE_ROW_PACKAGES_V0_2_2_RC2);
+    for (const p of [rc1, rc2]) {
+      expect(p.rowKeys).toEqual(expect.arrayContaining(['config', 'disabled', 'id', 'name']));
+      expect(Object.values(p.basePackages).every((n) => typeof n === 'string' && n.length > 0)).toBe(true);
+      expect(p.kernelTreePackages!.size).toBeGreaterThan(100);
+      for (const policy of ['baseline', 'personal', 'personal-no-local-tools', 'authoring'] as const) expect(Object.keys(p.baseRowShapes[policy] ?? {}).toSorted(), policy).toEqual(p.baseRows[policy]!.map((r) => r.id).toSorted());
+    }
+    for (const version of ['0.2.2-rc.1', '0.2.2-rc.2']) {
+      const prep = new DshAdapter({ version }).profilePreparation!;
+      // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this block
+      const text = (name: string) => `# == @guling-e2e/x\n- id: r\n  name: '${name}'\n`;
+      for (const name of ['@deepseek-ai/dsh-tool-bash', '@deepseek-ai/dsh-tool-web', '@deepseek-ai/dsh-mcp-manager', '@deepseek-ai/dsh-agent-preset', '@deepseek-ai/dsh-tool-todo']) expect(prep.restrictedPluginRows!(text(name), 'personal', new Set(['@deepseek-ai/dsh-tool-bash'])), `${version} ${name}`).toEqual(['r']);
+      for (const name of ['@deepseek-ai/dsh-mcp-client', '@deepseek-ai/dsh-skill-filesystem']) expect(prep.restrictedPluginRows!(text(name), 'personal', new Set()), `${version} ${name}`).toEqual([]);
+      expect(prep.restrictedPluginRows!(text('@guling-e2e/x'), 'personal', new Set(['@guling-e2e/x']))).toEqual([]);
+      expect(prep.kernelScopePackage!('@deepseek-ai/dsh-tool-bash')).toBe(true);
+      expect(prep.kernelScopePackage!('@guling-e2e/x')).toBe(false);
+    }
+  });
+});

@@ -159,6 +159,15 @@ export interface ProfilePreparation {
    * kernel version without it accepts no data plugin intake and mounts no data plugin.
    */
   mcpServersOf?(dumpConfigText: string): McpServerDef[];
+  /**
+   * Spec 050: ids of rows in `verifyCommand` stdout a plugin composition may not have (sorted): rows loading a package the
+   * kernel version does not allow, non-pristine base rows, unknown row shapes. Optional: without it callers reject every
+   * archive at intake and refuse every non-empty plugin set at verify (fail closed). Throws `invalid-profile` on output it
+   * cannot parse. `ownPackages`: names of the composition's packages that were actually fetched and are statically loadable.
+   */
+  restrictedPluginRows?(dumpConfigText: string, policy: CompositionPolicy, ownPackages: ReadonlySet<string>): string[];
+  /** Spec 050: whether a package name is in the kernel's own scope. Optional: absent → every package counts as in scope. */
+  kernelScopePackage?(name: string): boolean;
 }
 
 export type ToolOrigin = { kind: 'builtin' } | { kind: 'mcp'; server: string } | { kind: 'other' };

@@ -4,6 +4,7 @@
 // memory (`DraftByteBuffer`), never in the database. Grants are audited first (audit failure: no effect); protective
 // actions (removal, closing, deletion) proceed even when their audit fails, and the audit is retried.
 import { createHash, randomUUID } from 'node:crypto';
+import type { ProfilePreparation } from '@guling/kernel-port';
 import type { AuditSink } from '../audit.ts';
 import type { Principal } from '../authz.ts';
 import type { Clock } from '../clock.ts';
@@ -42,6 +43,8 @@ export interface AuthoringPorts {
   baseBundles(tenantId: string, instanceId: string): Promise<string[]>;
   sensitive(text: string): boolean;
   registeredRules: ReadonlySet<string>;
+  /** Spec 050 AC6: preparation ports of the configured kernels with profile preparation (kernel-scope package check). */
+  kernelPreps: readonly ProfilePreparation[];
   consumeTrialRequest(tenantId: string, sessionId: string, requestId: string, path: string): boolean;
   appendEvent(tenantId: string, sessionId: string, type: string, payload: Record<string, unknown>): Promise<unknown>;
   /** Read-only index of plugin directories in the instance's workspace (workspace sandbox `index-plugins`). */
@@ -394,6 +397,7 @@ export class AuthoringService {
       reservedRootNames: reserved,
       collisions,
       registeredRules: this.ports.registeredRules,
+      kernelPreps: this.ports.kernelPreps,
     });
     // Names and lists are checked before anything is stored or shown (AC8).
     const safeRoot = this.redact(rootName);
@@ -403,7 +407,8 @@ export class AuthoringService {
       const codes = d.outcome === 'rejected' ? d.codes : ['sensitive-root'];
       return this.rejectDraft(p, s, id, purpose, codes, [], d.findings);
     }
-    const packages = report.packages.map((x) => ({ name: x.name, version: x.version, integrity: x.integrity, file: x.file, offset: x.offset, length: x.length, hasInstallScript: x.hasInstallScript, dependencies: x.dependencies, ...(x.engines === undefined ? {} : { engines: x.engines }) }));
+    // Spec 050: `loadable` and `bundled` travel with the draft's packages (own-package rows; kernel-scope check at verify).
+    const packages = report.packages.map((x) => ({ name: x.name, version: x.version, integrity: x.integrity, file: x.file, offset: x.offset, length: x.length, hasInstallScript: x.hasInstallScript, dependencies: x.dependencies, bundled: x.bundled, loadable: x.loadable === true, ...(x.engines === undefined ? {} : { engines: x.engines }) }));
     const skills = report.classification.skills.map((x) => ({ name: x.name, description: x.description }));
     const hints = [...new Set(report.hints.map((h) => h.kind))];
     const trialId = purpose === 'trial' ? randomUUID() : undefined;

@@ -2,7 +2,7 @@
 // `Database.inMember` (tenant RLS plus the member GUC); the cross-member system tasks (reconciliation, clean-up) use only the
 // `authoring_system_*` definer functions (metadata and ids, never chunk contents). Unscanned bytes never reach this module:
 // chunks are written only together with the `ready` verdict.
-import { DomainError, type AuthoringTrial, type AuthoringTrialSource, type PluginArchiveRef } from '@guling/core';
+import { DomainError, refPackage, type AuthoringTrial, type AuthoringTrialSource, type PluginArchiveRef } from '@guling/core';
 import type { Database } from './pool.ts';
 
 export const CHUNK_BYTES = 1024 * 1024;
@@ -290,7 +290,7 @@ export class PgDraftRepository implements AuthoringTrialSource {
           const ok = r.d_state === 'ready' || r.d_state === 'submitted';
           return {
             trialId: r.id, origin: 'draft', rootName: r.root_name, sha256, admissible: ok, ...(r.d_member === null ? {} : { draftOwner: r.d_member }),
-            ...(ok && r.d_packages !== null ? { ref: { sha256, label: `draft:${r.draft_id}`, root: { name: r.root_name, version: r.d_version ?? '0.0.0' }, executableStatic: true, hasSkills: (r.d_skills ?? []).length > 0, skills: r.d_skills ?? [], packages: r.d_packages.map((p) => ({ name: p.name, version: p.version, integrity: p.integrity, hasInstallScript: p.hasInstallScript === true })), referenceRows: {}, ...(kernelVersion === undefined ? {} : { kernelVersions: [kernelVersion] }) } } : {}),
+            ...(ok && r.d_packages !== null ? { ref: { sha256, label: `draft:${r.draft_id}`, root: { name: r.root_name, version: r.d_version ?? '0.0.0' }, executableStatic: true, hasSkills: (r.d_skills ?? []).length > 0, skills: r.d_skills ?? [], packages: r.d_packages.map(refPackage), referenceRows: {}, ...(kernelVersion === undefined ? {} : { kernelVersions: [kernelVersion] }) } } : {}),
           };
         }
         // Spec 049: a platform review item — its archive and admissibility come from `platform_market_trial_ref`, completed by
@@ -299,7 +299,7 @@ export class PgDraftRepository implements AuthoringTrialSource {
         const ok = r.admissible_review === true;
         return {
           trialId: r.id, origin: 'review', rootName: r.root_name, sha256, admissible: ok, reviewSource: 'tenant',
-          ...(ok && r.v_packages !== null ? { ref: { sha256, label: `review:${r.version_id}`, root: { name: r.root_name, version: r.v_version ?? '0.0.0' }, executableStatic: r.v_exec !== false, hasSkills: r.v_has_skills === true, skills: r.v_skills ?? [], packages: r.v_packages.map((p) => ({ name: p.name, version: p.version, integrity: p.integrity, hasInstallScript: p.hasInstallScript === true })), referenceRows: r.v_rows ?? {}, kernelVersions: r.v_kernels ?? [], ...(r.e_kind === 'data' ? { kind: 'data' as const } : {}) } } : {}),
+          ...(ok && r.v_packages !== null ? { ref: { sha256, label: `review:${r.version_id}`, root: { name: r.root_name, version: r.v_version ?? '0.0.0' }, executableStatic: r.v_exec !== false, hasSkills: r.v_has_skills === true, skills: r.v_skills ?? [], packages: r.v_packages.map(refPackage), referenceRows: r.v_rows ?? {}, kernelVersions: r.v_kernels ?? [], ...(r.e_kind === 'data' ? { kind: 'data' as const } : {}) } } : {}),
         };
       });
     });

@@ -58,7 +58,7 @@ export function parseIntakeReport(raw: string | Buffer): IntakeReport {
       return { code: str(o.code, `${w}.code`, 48, CODE), ...(o.package !== undefined ? { package: int(o.package, `${w}.package`, MAX_PACKAGES) } : {}), ...(o.path !== undefined ? { path: str(o.path, `${w}.path`, 1024) } : {}) };
     }),
     packages: arr(r.packages, 'packages', MAX_PACKAGES, (x, w) => {
-      const o = keys(x, w, ['name', 'version', 'integrity', 'file', 'offset', 'length', 'hasInstallScript', 'installScripts', 'dependencies', 'bundled', 'declaresBundle'], ['engines']);
+      const o = keys(x, w, ['name', 'version', 'integrity', 'file', 'offset', 'length', 'hasInstallScript', 'installScripts', 'dependencies', 'bundled', 'declaresBundle'], ['engines', 'loadable']);
       let engines: Record<string, string> | undefined;
       if (o.engines !== undefined) {
         if (!isObj(o.engines) || Object.keys(o.engines).length > 16) fail(`${w}.engines`);
@@ -79,6 +79,7 @@ export function parseIntakeReport(raw: string | Buffer): IntakeReport {
         hasInstallScript: bool(o.hasInstallScript, `${w}.hasInstallScript`), installScripts: arr(o.installScripts, `${w}.installScripts`, 4, (s, ww) => str(s, ww, 20, /^(preinstall|install|postinstall|binding\.gyp)$/)),
         dependencies: depOut, bundled: arr(o.bundled, `${w}.bundled`, 1000, (s, ww) => str(s, ww, 214, NPM)), declaresBundle: bool(o.declaresBundle, `${w}.declaresBundle`),
         ...(engines !== undefined ? { engines } : {}),
+        ...(o.loadable !== undefined ? { loadable: bool(o.loadable, `${w}.loadable`) } : {}),
       };
     }),
     findings: arr(r.findings, 'findings', MAX_FINDINGS, (x, w) => {

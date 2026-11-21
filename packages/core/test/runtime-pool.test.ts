@@ -989,6 +989,9 @@ describe('REQ-KER-011 重启路径不变式（规格 040 设计 3.4）', () => {
       skillRoots: { dshHome: 'skills', agentsHome: 'skills' },
       parseRowList: (o) => JSON.parse(o) as never,
       baseRows: () => base.map((r) => ({ ...r })),
+      // Spec 050: the kernel's row-package check (nothing restricted here) and scope.
+      restrictedPluginRows: () => [],
+      kernelScopePackage: (n) => n.startsWith('@deepseek-ai/'),
     };
     const pipeline = new PreparationPipeline({ hosts: s.personalHosts, store, audit: { record: () => undefined }, clock: { now: () => new Date() } });
     (s.pool as unknown as { preparation: PreparationPipeline }).preparation = pipeline;

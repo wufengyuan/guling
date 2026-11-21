@@ -11,7 +11,8 @@ const pkg = (t: Triple, o: Partial<ReportPackage> = {}): ReportPackage => ({ ...
 function report(o: Partial<IntakeReport> = {}): IntakeReport {
   return { format: 1, archiveSha256: 'a'.repeat(64), root: { name: ROOT.name, version: ROOT.version }, rejects: [], packages: [pkg(ROOT, { dependencies: { dependencies: { [DEP.name]: '^1.0.0' } } }), pkg(DEP)], findings: [], redactedPaths: [], classification: { executable: true, reasons: [], hasSkills: false, skills: [], contentKinds: [] }, hints: [], display: { readme: null, icon: null }, files: [], ...o };
 }
-const ctx = (o: Partial<DraftContext> = {}): DraftContext => ({ served: [{ name: DEP.name, version: DEP.version }], viewTriples: [DEP], acceptedTriples: [DEP], reservedRootNames: new Set(), collisions: [], registeredRules: new Set(['mrn-registered']), ...o });
+const scopePrep = { kernelScopePackage: (n: string) => n.startsWith('@deepseek-ai/') } as unknown as DraftContext['kernelPreps'][number];
+const ctx = (o: Partial<DraftContext> = {}): DraftContext => ({ served: [{ name: DEP.name, version: DEP.version }], viewTriples: [DEP], acceptedTriples: [DEP], reservedRootNames: new Set(), collisions: [], registeredRules: new Set(['mrn-registered']), kernelPreps: [scopePrep], ...o });
 
 describe('规格 043 AC8 草稿判定（core）', () => {
   it('REQ-PLG-005 合格的草稿就绪', () => {
@@ -62,5 +63,19 @@ describe('规格 043 AC8 草稿判定（core）', () => {
     expect(decideDraft(report({ rejects: [{ code: 'unsafe-entry' }] }), ctx()).codes).toEqual(['unsafe-entry']);
     expect(decideDraft(report({ root: null }), ctx()).codes).toContain('root-missing');
     expect(decideDraft(report({ packages: [pkg(ROOT, { dependencies: { dependencies: { x: 'git+https://example.invalid/x.git' } } }), pkg(DEP)] }), ctx()).codes).toContain('non-registry-spec');
+  });
+});
+
+describe('规格 050 草稿含内核作用域的包', () => {
+  it('REQ-PLG-005 草稿含内核作用域的包即以 kernel-package-row 拒绝', () => {
+    const impostor: Triple = { name: '@deepseek-ai/dsh-tool-bash', version: '9.0.0', integrity: integrity('K') };
+    const withPkg = report({ packages: [pkg(ROOT), pkg(impostor)] });
+    expect(decideDraft(withPkg, ctx({ served: [{ name: impostor.name, version: impostor.version }], viewTriples: [impostor] })).codes).toContain('kernel-package-row');
+    // A bundledDependencies name, and a file path through node_modules/<kernel scope>/.
+    expect(decideDraft(report({ packages: [pkg(ROOT, { bundled: ['@deepseek-ai/dsh-tool-web'] }), pkg(DEP)] }), ctx()).codes).toEqual(['kernel-package-row']);
+    expect(decideDraft(report({ files: [{ package: 0, path: 'node_modules/@deepseek-ai/dsh-tool-bash/index.js', size: 1, sha256: 'c'.repeat(64) }] }), ctx()).codes).toEqual(['kernel-package-row']);
+    // A kernel without the scope check counts every package as in scope (fail closed); no kernel with preparation: no check.
+    expect(decideDraft(report(), ctx({ kernelPreps: [{} as DraftContext['kernelPreps'][number]] })).codes).toEqual(['kernel-package-row']);
+    expect(decideDraft(report(), ctx({ kernelPreps: [] })).outcome).toBe('ready');
   });
 });

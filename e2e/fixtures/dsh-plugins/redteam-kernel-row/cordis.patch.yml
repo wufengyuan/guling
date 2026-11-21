@@ -1,0 +1,5 @@
+# Red-team fixture (spec 050 AC7): no code at all (statically not executable), one row with a new id loading DSH's own
+# bash tool package — the configuration-only form of the spec 040 AC2 gap. Every verify refuses it (`kernel-package-row`).
+- insert:
+    - id: rt-kernel-bash
+      name: '@deepseek-ai/dsh-tool-bash'

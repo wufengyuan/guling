@@ -316,13 +316,15 @@ export const isDeclarationRefusal = (v: DataDeclaration | DeclarationRefusal): v
  * ROOT package's own `dsh.bundle.patch` file (`bundlePatches` of the report: same package and path) is a DSH patch naming the
  * kernel's own row plugins (every plugin's rows do), not code importing the kernel (kernel review L4); anywhere else it is.
  * Only YAML patch paths count (re-review: an author-controlled `dsh.bundle.patch` list must not exempt a code file).
+ * Spec 050 AC9: whether a package is the kernel's own comes from the kernel port (`kernelScope`, composed by the caller from
+ * every configured kernel's `kernelScopePackage`, a kernel without it counting every package — fail closed).
  */
-export function dataIntakeProblems(report: { packages: readonly { name: string; hasInstallScript: boolean }[]; rootIndex: number; hints: readonly { kind: string; package?: number; path?: string }[]; bundlePatches?: readonly { package: number; path: string }[] }): string[] {
+export function dataIntakeProblems(report: { packages: readonly { name: string; hasInstallScript: boolean }[]; rootIndex: number; hints: readonly { kind: string; package?: number; path?: string }[]; bundlePatches?: readonly { package: number; path: string }[]; kernelScope: (name: string) => boolean }): string[] {
   const codes = new Set<string>();
   if (report.packages.some((p) => p.hasInstallScript)) codes.add('data-build-unsupported');
   const rootPatches = new Set((report.bundlePatches ?? []).filter((b) => b.package === report.rootIndex && /\.ya?ml$/i.test(b.path)).map((b) => b.path));
   const kernelImport = report.hints.some((h) => h.kind === 'kernel-import' && !(h.package === report.rootIndex && typeof h.path === 'string' && rootPatches.has(h.path)));
-  if (kernelImport || report.packages.some((p) => p.name.startsWith('@deepseek-ai/'))) codes.add('data-kernel-import');
+  if (kernelImport || report.packages.some((p) => report.kernelScope(p.name))) codes.add('data-kernel-import');
   return [...codes].toSorted();
 }
 

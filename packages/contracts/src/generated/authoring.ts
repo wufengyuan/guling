@@ -169,6 +169,7 @@ export interface paths {
          *     （`origin = authoring`，状态 `checking`），之后按规格 041 入库与非作者审核。根包名没有条目时新建条目（作者为调用者）；已有条目须为调用者创作，否则
          *     409 `entry-owned-by-other`。条目文本经敏感数据检测（400 `text-sensitive`）。`reviewer` 须是 `reviewer-candidates` 中的候选（400 `reviewer-invalid`）。
          *     每成员非终态的创作提交有上限（429 `submission-quota`）。提交的全部源码对审核人可见，发布后对本单位所有成员可见。
+         *     规格 050：草稿或其依赖含内核作用域的包时草稿即被拒（`kernel-package-row`，提交失败）；入库时插件行加载了不允许的包或改写了内核基础行，版本以 `kernel-package-row` 被拒。
          *     写审计 `market.entry-created`（新建时）、`market.version-submitted`、`market.reviewer-changed`。
          *
          */

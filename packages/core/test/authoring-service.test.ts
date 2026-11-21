@@ -105,6 +105,7 @@ function setup(o: { pack?: AuthoringPorts['pack']; scan?: AuthoringPorts['scan']
     baseBundles: async () => ['@deepseek-ai/dsh-base'],
     sensitive: (t) => /1[3-9]\d{9}/.test(t),
     registeredRules: new Set(),
+    kernelPreps: [],
     consumeTrialRequest: (_t, _s, req, path) => req === 'r-1' && path === 'draft',
     appendEvent: async (_t, _s, type, payload) => void events.push({ type, payload }),
     indexPlugins: async () => ({ dirs: [{ path: 'draft', name: ROOT.name, version: '1.0.0' }, { path: 'p-13800138000', name: '@x/y', version: '1.0.0' }], partial: false }),

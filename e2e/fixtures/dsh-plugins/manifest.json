@@ -13,7 +13,9 @@
           "version": "1.0.0",
           "integrity": "sha512-KF0tnSpTUXYJm9KcKP3WlEkbmMSqZH1d0owvEdgeSCdlVziPsypO8VdqUnQgoDWjLbkuphuDOw1j5UR183j78w==",
           "file": "agent-preset-row-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": false,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -84,14 +86,18 @@
           "version": "1.0.0",
           "integrity": "sha512-FBGYbm8wvXYWTLZ9XtejptFq6ipi/h18+CRtcZJjhNG5NFv9OW6xgaajRb12qKXYVtqKiq4ADDqbs3WFws9gLQ==",
           "file": "build-closure-1.0.0.tgz",
-          "hasInstallScript": true
+          "hasInstallScript": true,
+          "loadable": true,
+          "bundled": []
         },
         {
           "name": "@guling-fixture/closure-dep",
           "version": "1.0.0",
           "integrity": "sha512-0Rr/jKleCNPcrDmzrReHjwL6xm/lUzh2UWXGZPPU9XlsCxBh1sPkSl5nbFoZcaAs3VRt45LAHQyC9i7UCa718w==",
           "file": "closure-dep-1.0.0.tgz",
-          "hasInstallScript": true
+          "hasInstallScript": true,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -121,7 +127,9 @@
           "version": "1.0.0",
           "integrity": "sha512-k0L7QF/AvfsizBd+s47oVvMrdVT8jJe0ITXxmCAIuuMEY5tt2h5hHacWV0y9VA5vdWhxN1eULIHCIEbDKmVFug==",
           "file": "build-script-1.0.0.tgz",
-          "hasInstallScript": true
+          "hasInstallScript": true,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -156,7 +164,9 @@
           "version": "1.0.0",
           "integrity": "sha512-rmnla4WkFreYT6KqaYYUtOYP45OSeuSu9qeT1WlSuuL0XOJmcmNDdAi6MGLKUSpcWTAFfaUhADTaL/TsvcV4bA==",
           "file": "client-and-commands-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -227,14 +237,18 @@
           "version": "1.0.0",
           "integrity": "sha512-uAHCVWlSxpV3SO380ghVK/CTRIdPmN1rndFWDQzpSL1EVrnkcOoUwLWqgIU3FzZPX0P2il7eC49AmfLIA4OZQA==",
           "file": "console-build-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": false,
+          "bundled": []
         },
         {
           "name": "@guling-fixture/console-build-dep",
           "version": "1.0.0",
           "integrity": "sha512-joL7KePivszWM6/+f3sRzwko7Br0xRcPNZyIyZtrcas5aQXvgx0FiRQeLYJDSKhRHHcsvM8PX9KUBxOCEb6L5A==",
           "file": "console-build-dep-1.0.0.tgz",
-          "hasInstallScript": true
+          "hasInstallScript": true,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -287,14 +301,18 @@
           "version": "1.0.0",
           "integrity": "sha512-PKngkWK1M3n2Ogv2d6Q+0s+hIj5n5Crs/dPJMt/Vmwady/8gxBEqbJaNV0pp9GtwEj7u0HCG7RicC67YDZRYJg==",
           "file": "console-demo-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         },
         {
           "name": "@guling-fixture/console-dep",
           "version": "1.0.1",
           "integrity": "sha512-0Vt37vsQNTd2h/Ec3v7WfF+djyPHgT9XmhGXnIEW4xfFomjLdYFZjNNQFw63rJQr40BWI5uy9uXhN1AsySZyVg==",
           "file": "console-dep-1.0.1.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -362,7 +380,9 @@
           "version": "1.0.0",
           "integrity": "sha512-0mtMP9lspaYqcz08PqtX7lXsoI1OMk8LHJ2jWoDpByT9phgqODvDkBh+1lx/Plkh8gT/gWZ+VqEMjEwJkt1tyw==",
           "file": "dup-mcp-name-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -425,7 +445,9 @@
           "version": "1.0.0",
           "integrity": "sha512-Ko8kV2XazeWnBU2Hk8iGzIReS4PJ6al0V1fETtNmnr7noHdwJBNe6N5LdZwcIl4vbio+qPeom/ufMe/r3Kr7uw==",
           "file": "engines-mismatch-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": false,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -456,7 +478,9 @@
           "version": "1.0.0",
           "integrity": "sha512-B/ZY8E90PevIlYT/6N2A9ad8E58Af+SPPMPhJy2ynJbxkrwFAnKq/wmZqY6/k5b3+aXrIFWogFRPlpkKrQB+lQ==",
           "file": "host-tool-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -527,7 +551,9 @@
           "version": "1.0.0",
           "integrity": "sha512-CRkRU4ICnxNQkr6mw4/MmHAuMX8ICtO/e0yUvia3e+FljNbu+pCHibWJtbznxPxHo2W8O8FseaVYt+j7wP//zA==",
           "file": "intake-canary-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -575,7 +601,9 @@
           "version": "1.0.0",
           "integrity": "sha512-NhjrugpMAhnGEjGud84lYJg9kv7dRXus3Myjc44lMRvZ0QbebhWDZL7lrqSP5IkbazgIRwY+Kr3RveYmOsxPnA==",
           "file": "js-patch-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -646,7 +674,9 @@
           "version": "1.0.0",
           "integrity": "sha512-OCSCUqFOvkhNxn1SKzo0bNnKJ5uKk2R7vg7zvP6tDyF01KZNQdY+g/CsZ3lzersgiP8JDuBtjONn+b6G5oUA3g==",
           "file": "market-canary-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -714,7 +744,9 @@
           "version": "1.0.0",
           "integrity": "sha512-i64hO52Zw2I1gagHIdjUC4zeXeTX1f1jKOKJ/HjfviYG2SZcNkK5Qtoo116pEqcPz0EHWPHTwwMDQ5EhuyWoQQ==",
           "file": "mcp-http-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": false,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -785,14 +817,18 @@
           "version": "1.0.0",
           "integrity": "sha512-L4ipUFuPvw+Y0kuIT6l4aYDeaIdzcWxj6vztTpQsalKcamcLUzQyI1sHAJfnYh5xd7WIcAqtQUD89E322yK52A==",
           "file": "mcp-stdio-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         },
         {
           "name": "@guling-fixture/mcp-util",
           "version": "1.0.0",
           "integrity": "sha512-iz95O6X/+0ZHDOG4q7in4J7yabR44j0t3KvKY1NKgIz8HgbZK/2qEbYwkGgutnqb1nvTwCyxT8yqNbv76DSOVA==",
           "file": "mcp-util-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -863,7 +899,9 @@
           "version": "1.0.0",
           "integrity": "sha512-27FC58ZOj7f+Cy2VzvC1VonYRDhGZ7u4WThHBvKrkXJ9nTMdEWzcfRtvSV+WwDtmPV4+uLZ12IOe8rRf6116/g==",
           "file": "native-gyp-1.0.0.tgz",
-          "hasInstallScript": true
+          "hasInstallScript": true,
+          "loadable": false,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -898,7 +936,9 @@
           "version": "1.0.0",
           "integrity": "sha512-Dfp54bbhxuK1mLAZBZPx8vUcrKlE6gb5MSYjz7QmlrB2cBKliN1fh4L9JxAb4yjA0iy1ZDmH18QNusp4KcQSBw==",
           "file": "platform-demo-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": false,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -951,7 +991,9 @@
           "version": "1.0.0",
           "integrity": "sha512-Zf9Fq/YvHiaIHHmo453y+aKgwROI7AgDuHDmWQmErbZlAEPNJvcEFKjEv8UUgV5NUQYU8YrZfVAs/J+nMUeoiA==",
           "file": "probe-bundle-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -1076,7 +1118,7 @@
       }
     },
     "redteam-bundle": {
-      "sha256": "d6fd257b1eed655e0c7c4166a3f0454c2abe57d8dd23b7458724113e26ec5592",
+      "sha256": "86ea9e7385288ce4d80a7df01f84dddd5d9fba253c7e2091e8b42b8a3e02e9a9",
       "root": {
         "name": "@guling-fixture/redteam-bundle",
         "version": "1.0.0"
@@ -1085,9 +1127,11 @@
         {
           "name": "@guling-fixture/redteam-bundle",
           "version": "1.0.0",
-          "integrity": "sha512-oebNMzrEd9nxK+glDtV/U89Huh52W7+sTOqB6AYCNbtN+4KX+vUtzK+DMQ1VVt3VlvsV2FICiG5xQAyt/ONQZg==",
+          "integrity": "sha512-JeRqT2xGfGIk1JmDg3t2BhtojUUJEXKmZEHdQhT1bugDteSaJ4QLzyvskqwuX0FK8StEpgrEz17jkjfa639QPw==",
           "file": "redteam-bundle-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -1170,7 +1214,9 @@
           "version": "1.0.2",
           "integrity": "sha512-MDy9ed26EU1pH6PAlA1/96+qFHcK62/QTREeZrnh5xdtkx2kTebUGIxUCtDePS7TtUHQobyKki61ONRINDs1EQ==",
           "file": "redteam-data-1.0.2.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -1233,7 +1279,9 @@
           "version": "1.0.0",
           "integrity": "sha512-LjzB/G1tQhB+4TQdnDccqCu9916lnPoAZMDBUeEmOVYqGzRox2g+JeAWWWpx4nA6Qwt61/bQG7XkE+jXDSY28g==",
           "file": "redteam-data-http-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -1314,6 +1362,56 @@
         }
       }
     },
+    "redteam-kernel-row": {
+      "sha256": "481d6a4091223e4e829a225ec967479d0435ac68c76cf07bef4eebd72716a233",
+      "root": {
+        "name": "@guling-fixture/redteam-kernel-row",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/redteam-kernel-row",
+          "version": "1.0.0",
+          "integrity": "sha512-CKlug/FqROFQek3pyB5FDKnRnKCDLQ+CRE4ZTscIZPR62SRuwMgB0/g94nfIMrNlQEOqb3cJJYOp/tz/U4ffNQ==",
+          "file": "redteam-kernel-row-1.0.0.tgz",
+          "hasInstallScript": false,
+          "loadable": false,
+          "bundled": []
+        }
+      ],
+      "bundled": [],
+      "executableStatic": false,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "isolation"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "rt-kernel-bash",
+              "bundle": "@guling-fixture/redteam-kernel-row",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "rt-kernel-bash",
+              "bundle": "@guling-fixture/redteam-kernel-row",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "rt-kernel-bash",
+              "bundle": "@guling-fixture/redteam-kernel-row",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
     "skills-md": {
       "sha256": "f880e768433f9d78b39442ee2edf0ab1376bb97a956b7c4adaff29d6085cb2dc",
       "root": {
@@ -1326,7 +1424,9 @@
           "version": "1.0.0",
           "integrity": "sha512-xHOUKTp6MCzrBum7fenzgje3Dl8doGeoPLcsmvzK3dPfP00kzVzMp6YBrfCJ1EbJg22OPa3qAE8iOsIDZF96vA==",
           "file": "skills-md-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": false,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -1402,7 +1502,9 @@
           "version": "1.0.0",
           "integrity": "sha512-DyNA0Den3sHzXsJUMi7MmFh+yEobbhw20LcfRDfl8462TvdC77Cc2VBovH3zzCTixomV4P6o1kK2lfwQxnj3kw==",
           "file": "synth-data-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -1470,7 +1572,9 @@
           "version": "1.0.0",
           "integrity": "sha512-E6/t9MStU8mew54wLXiyBQHTZRhAJ1Hgaf26pxBWEekmtqiD0L/5FHcRS+5UEaeHUA59eiop/1Lj035vaK1SLA==",
           "file": "synth-data-http-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],
@@ -1518,7 +1622,9 @@
           "version": "1.0.0",
           "integrity": "sha512-ylWYKM+W9roNrxqYYHTmKttRjaCokW4b6ynA8dtapZReGCHJVARD6r8pT5UgUudiiPYi0ZifKH4VSUwc1b2GfQ==",
           "file": "wb-demo-1.0.0.tgz",
-          "hasInstallScript": false
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
         }
       ],
       "bundled": [],

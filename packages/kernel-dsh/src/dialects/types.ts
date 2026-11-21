@@ -1,5 +1,5 @@
 import type * as acp from '@agentclientprotocol/sdk';
-import type { McpRowShape } from '../dump-config.ts';
+import type { BaseRowShape, McpRowShape } from '../dump-config.ts';
 import type { CompositionPolicy, HarnessEvent, InstallTarget, InstanceComposition, KernelCapabilities, KernelProfile, KernelRow, StopReason, ToolMount } from '@guling/kernel-port';
 
 /** Policies every dialect pins; `authoring` only when the dialect has an `authoring` section (spec 043). */
@@ -131,6 +131,22 @@ export interface DshDialect {
      */
     workspace: { quarantineNames: readonly string[]; projectSkillDirs: readonly { path: readonly string[]; flatMarkdown?: boolean }[] };
     baseRows: PolicyRecord<readonly KernelRow[]>;
+    /**
+     * Spec 050 AC2: which packages a plugin row may load. `kernelScope`: the kernel's own package scope; `allowed`: exact
+     * module specifiers (T002 E2 decides the agent preset); `nestedRestricted`: T001 E6 (`--dump-config` does not expand
+     * group / include entries).
+     */
+    pluginRowPackages: { kernelScope: RegExp; allowed: readonly string[]; nestedRestricted: boolean };
+    /** Row-level keys of the base composition (generated). */
+    rowKeys: readonly string[];
+    /** Rows whose config Guling's own last layer replaces as a whole, per policy (hand-written; deployment-dependent config). */
+    layerOwnedConfigRows: PolicyRecord<readonly string[]>;
+    /** Base row id → loaded package (generated; the generator fails on a computed name). */
+    basePackages: Readonly<Record<string, string>>;
+    /** Base row shapes per policy (generated): row-level keys without `disabled` and the config digest. */
+    baseRowShapes: PolicyRecord<Readonly<Record<string, BaseRowShape>>>;
+    /** Package names of the kernel's install tree (generated from runtime/dsh-<version>/pnpm-lock.yaml, never DSH_HOME). */
+    kernelTreePackages?: ReadonlySet<string>;
   };
   /** Native permission requests (ADR-0045 "内核权限请求"). */
   permission: {

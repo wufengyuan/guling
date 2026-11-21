@@ -86,7 +86,8 @@ describe('市场隔离与红队（AC22）', () => {
     // The second tenant becomes a single-admin tenant (synthetic setup through the owner connection).
     const ua = await member(other.admin, { tenantRoles: ['tenant_admin'], tenantCode: other.tenantCode });
     await owner.withOwner((tx) => tx.query("update members set tenant_roles = '{}' where id = $1", [other.adminId]));
-    const a = fixtureArchive('agent-preset-row');
+    // Spec 050: a configuration-only fixture intake still admits (`agent-preset-row` is now rejected as `kernel-package-row`).
+    const a = fixtureArchive('mcp-http');
     const e = await api(ua.cookie, 'POST', '/api/admin/market/entries', { packageName: a.name, title: '合成', description: '' });
     // Spec 045 decision 7: a platform admin's member id is refused; only the opaque fallback assigns one.
     const direct = await api(ua.cookie, 'POST', `/api/admin/market/entries/${e.json.entryId as string}/versions?reviewerId=${reviewer.id}`, a.bytes, 'application/octet-stream');

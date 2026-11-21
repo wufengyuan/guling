@@ -360,6 +360,35 @@ export interface FakeKernelOptions {
    * `{ op: 'add', dir }`; an absolute `dir` is a local directory, anything else is another target. Default false.
    */
   authoring?: boolean;
+  /**
+   * Spec 050: `false` builds the variant without `restrictedPluginRows` / `kernelScopePackage` (callers must fail closed:
+   * intake rejects every archive, verify refuses every non-empty plugin set). Default true.
+   */
+  rowPackageCheck?: boolean;
+}
+
+/** Spec 050: the fake kernel's own package scope and the one package of it a plugin row may load (neutral names). */
+export const FAKE_KERNEL_SCOPE = '@fake-kernel/';
+export const FAKE_ALLOWED_ROW_PACKAGES: readonly string[] = ['@fake-kernel/mcp-client'];
+
+/**
+ * Spec 050: the fake kernel's judgement over its JSON rows. A row may carry `pkg` (string, or null for a computed name);
+ * rows without `pkg` are the fake's legacy rows and are not judged. `pkg: null` → restricted; an allowed package → not;
+ * the fake kernel scope → restricted; otherwise only the composition's own (fetched, loadable) package is allowed.
+ */
+function fakeRestrictedRows(stdout: string, _policy: CompositionPolicy, own: ReadonlySet<string>): string[] {
+  const rows = JSON.parse(stdout) as (KernelRow & { pkg?: unknown })[];
+  if (!Array.isArray(rows)) throw new KernelError('invalid-profile', 'rows');
+  return rows
+    .filter((r) => {
+      if (!Object.hasOwn(r, 'pkg')) return false;
+      if (typeof r.pkg !== 'string') return true;
+      if (FAKE_ALLOWED_ROW_PACKAGES.includes(r.pkg)) return false;
+      if (r.pkg.startsWith(FAKE_KERNEL_SCOPE)) return true;
+      return !own.has(r.pkg);
+    })
+    .map((r) => r.id)
+    .toSorted();
 }
 
 /** Spec 040: the fake kernel's base rows per policy (a stand-in host's verify returns these plus each archive's rows). */
@@ -428,7 +457,8 @@ export class FakeKernelAdapter implements KernelAdapter {
     const authoring = this.personal && options.authoring === true;
     this.permissionTools = authoring ? { pluginManager: ['fake_plugins'], parseInstallTarget: fakeParseInstallTarget } : { pluginManager: ['fake_plugins'] };
     if (authoring) this.authoringEnv = (registryUrl) => ({ FAKE_REGISTRY: registryUrl });
-    if (this.personal) this.profilePreparation = authoring ? { ...FAKE_PREPARATION, mandatoryDisabledRow: (id) => id.startsWith('fake-net') } : FAKE_PREPARATION;
+    const rowCheck = options.rowPackageCheck === false ? {} : { restrictedPluginRows: fakeRestrictedRows, kernelScopePackage: (name: string) => name.startsWith(FAKE_KERNEL_SCOPE) };
+    if (this.personal) this.profilePreparation = authoring ? { ...FAKE_PREPARATION, ...rowCheck, mandatoryDisabledRow: (id) => id.startsWith('fake-net') } : { ...FAKE_PREPARATION, ...rowCheck };
     const budget = options.instructionBudgetBytes === undefined ? 65_536 : options.instructionBudgetBytes;
     this.capabilities = {
       perSessionWorkingDirectory: true,

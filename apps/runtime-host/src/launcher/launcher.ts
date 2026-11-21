@@ -119,6 +119,23 @@ export interface PrepShape {
  * Spec 041 AC13: the build argv is exactly `<command> <names…> <allowFlag><{"name@version": true, …}>` for the approved
  * packages (names and keys sorted and unique); anything else is refused.
  */
+/**
+ * Spec 050 design §5: the reference sandbox's view-registry record of served packages, checked for shape and size (≤ 256
+ * entries, npm names, short versions; anything malformed → none) and kept only for the candidate archive's own packages.
+ */
+export function servedOf(raw: unknown, candidate: ReadonlySet<string>): { name: string; version: string }[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > 256) return [];
+  const out: { name: string; version: string }[] = [];
+  for (const x of raw) {
+    const name = (x as { name?: unknown } | null)?.name;
+    const version = (x as { version?: unknown } | null)?.version;
+    if (typeof name !== 'string' || typeof version !== 'string' || name.length > 214 || version.length > 64 || !/^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/.test(name) || !/^[0-9A-Za-z.+-]{1,64}$/.test(version)) return [];
+    if (candidate.has(`${name}@${version}`) && !out.some((o) => o.name === name && o.version === version)) out.push({ name, version });
+  }
+  return out;
+}
+
 export function checkBuildExec(exec: PrepExec, shape: PrepShape, packages: readonly BuildPackage[]): void {
   const b = shape.build;
   if (b === undefined) throw bad('build');
@@ -583,6 +600,8 @@ export class Launcher {
   // ── Spec 041: intake jobs (HOST_CLASS=intake) ─────────────────────────────────────────────────────────────────────
 
   private readonly jobs = new Set<string>();
+  /** Spec 050: each open job's candidate archive packages (`name@version`, from its scan report) — the served filter. */
+  private readonly jobPackages = new Map<string, Set<string>>();
 
   private jobsRoot(): string {
     return ensureDirChain(this.cfg.root, ['i'], 0o711);
@@ -626,11 +645,16 @@ export class Launcher {
     });
     const r = await this.runAuxSandbox(job, 'intake-scan', spec, 120_000, 8 * 1024 * 1024);
     if (r.timedOut || r.code !== 0 || r.overflow === true) throw this.intakeFailure(r);
+    let report: unknown;
     try {
-      return { report: JSON.parse(r.stdout.toString('utf8')) as unknown };
+      report = JSON.parse(r.stdout.toString('utf8')) as unknown;
     } catch {
       throw new LauncherError('intake-failed', 'intake-report-invalid');
     }
+    // Spec 050: the candidate's package list (the server re-checks every package against the archive) filters `served`.
+    const pkgs = (report as { packages?: unknown })?.packages;
+    this.jobPackages.set(job, new Set(Array.isArray(pkgs) ? pkgs.flatMap((p) => (typeof p?.name === 'string' && typeof p?.version === 'string' ? [`${p.name}@${p.version}`] : [])) : []));
+    return { report };
   }
 
   private vulndbDigest: { key: string; sha256: string } | undefined;
@@ -685,7 +709,7 @@ export class Launcher {
    * no socket), the exact bootstrap / add shapes; then one verify sandbox per policy over the read-only profile entries.
    * The add's output tail is returned only for the dialect's engine-incompatibility check (never a decision basis).
    */
-  async intakeReference(job: string, runs: PrepExec[], env: Record<string, string>, verify: IntakeVerify[]): Promise<{ code: number; tail: string; verify: { policy: string; code: number; stdout: string }[] }> {
+  async intakeReference(job: string, runs: PrepExec[], env: Record<string, string>, verify: IntakeVerify[]): Promise<{ code: number; tail: string; verify: { policy: string; code: number; stdout: string }[]; served: { name: string; version: string }[] }> {
     const dir = this.jobDir(job);
     const shape = this.shape();
     for (const r of runs) checkPrepRun(r, shape, this.cfg.policy);
@@ -711,11 +735,14 @@ export class Launcher {
     const r = await this.runAuxSandbox(job, 'intake-reference', spec, runs.length * 120_000 + 30_000, 64 * 1024);
     const code = r.timedOut ? 124 : (r.code ?? 1);
     let tail = '';
+    let served: { name: string; version: string }[] = [];
     try {
-      const rep = JSON.parse(r.stdout.toString('utf8')) as { report?: { tail?: unknown }[] };
+      const rep = JSON.parse(r.stdout.toString('utf8')) as { report?: { tail?: unknown }[]; served?: unknown };
       tail = rep.report?.map((x) => String(x.tail ?? '')).join('\n').slice(-4096) ?? '';
+      served = servedOf(rep.served, this.jobPackages.get(job) ?? new Set());
     } catch {
       tail = '';
+      served = [];
     }
     const results: { policy: string; code: number; stdout: string }[] = [];
     if (code === 0) {
@@ -724,7 +751,7 @@ export class Launcher {
         results.push({ policy: v.policy, ...(await this.intakeVerify(job, dir, n, v, env)) });
       }
     }
-    return { code, tail, verify: results };
+    return { code, tail, verify: results, served };
   }
 
   private async intakeVerify(job: string, dir: string, n: number, v: IntakeVerify, env: Record<string, string>): Promise<{ code: number; stdout: string }> {
@@ -789,6 +816,7 @@ export class Launcher {
   intakeDone(job: string): undefined {
     safeRemove(join(this.jobsRoot(), job));
     this.jobs.delete(job);
+    this.jobPackages.delete(job);
     return undefined;
   }
 
@@ -797,6 +825,7 @@ export class Launcher {
     const root = this.jobsRoot();
     for (const name of readdirSync(root)) safeRemove(join(root, name));
     this.jobs.clear();
+    this.jobPackages.clear();
   }
 
   async rebuild(id: string): Promise<undefined> {

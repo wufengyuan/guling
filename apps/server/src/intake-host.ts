@@ -61,7 +61,9 @@ export class HttpIntakeHosts implements IntakeHost {
   async reference(hostId: string, r: { job: string; runs: unknown[]; env: Record<string, string>; verify: unknown[] }) {
     const b = await this.json(hostId, '/intake/reference', r, 600_000);
     if (typeof b.code !== 'number' || !Array.isArray(b.verify)) throw new IntakeHostError('intake-report-invalid');
-    return { code: b.code, tail: typeof b.tail === 'string' ? b.tail : '', verify: (b.verify as { policy: string; code: number; stdout: string }[]).map((v) => ({ policy: String(v.policy), code: Number(v.code), stdout: String(v.stdout) })) };
+    // Spec 050: the served list (launcher-filtered); the worker re-filters it to the archive's own packages.
+    const served = Array.isArray(b.served) ? (b.served as unknown[]).flatMap((x) => (typeof (x as { name?: unknown })?.name === 'string' && typeof (x as { version?: unknown })?.version === 'string' ? [{ name: (x as { name: string }).name, version: (x as { version: string }).version }] : [])) : [];
+    return { code: b.code, tail: typeof b.tail === 'string' ? b.tail : '', verify: (b.verify as { policy: string; code: number; stdout: string }[]).map((v) => ({ policy: String(v.policy), code: Number(v.code), stdout: String(v.stdout) })), served };
   }
 
   async readFile(hostId: string, r: { job: string; archive: Buffer; package: { name: string; version: string }; path: string }) {

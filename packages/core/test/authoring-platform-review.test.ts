@@ -62,6 +62,7 @@ function setup(o: { target?: PlatformReviewTrialTarget | (() => Promise<Platform
     },
   } as unknown as DraftStore;
   const ports: AuthoringPorts = {
+    kernelPreps: [],
     createSession: async () => {
       calls.push('createSession');
       if (o.createFails !== undefined) throw o.createFails;

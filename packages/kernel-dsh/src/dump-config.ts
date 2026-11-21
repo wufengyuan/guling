@@ -2,8 +2,10 @@
 // (row id, owning bundle, enabled) for the profile consistency check (spec 040 AC5). Custom tags such as `!!js` stay
 // opaque strings and are never evaluated; aliases are capped; anything unrecognised throws (the caller treats it as a hard
 // verify failure).
-import { isMap, isScalar, isSeq, parseDocument, type ScalarTag } from 'yaml';
-import { KernelError, type KernelRow, type McpServerDef } from '@guling/kernel-port';
+import { createHash } from 'node:crypto';
+import { isBuiltin } from 'node:module';
+import { isAlias, isMap, isScalar, isSeq, parseDocument, type Document, type ScalarTag } from 'yaml';
+import { KernelError, type CompositionPolicy, type KernelRow, type McpServerDef } from '@guling/kernel-port';
 
 export const DUMP_MAX_BYTES = 1024 * 1024;
 const MAX_ALIASES = 50;
@@ -19,8 +21,8 @@ const fail = (why: string): never => {
   throw new KernelError('invalid-profile', `dump-config: ${why}`);
 };
 
-/** Parsed rows with their YAML maps (shared by the row list and the MCP definitions). */
-function parseRows(stdout: string): { row: KernelRow; map: import('yaml').YAMLMap }[] {
+/** Parsed rows with their YAML maps (shared by the row list, the row shapes and the MCP definitions). */
+function parseRows(stdout: string): { row: KernelRow; map: import('yaml').YAMLMap; doc: Document }[] {
   if (Buffer.byteLength(stdout, 'utf8') > DUMP_MAX_BYTES) fail('output too large');
   // Owning bundle per offset, from the `# == <bundle>[, patched by <bundle>]` section headers DSH prints.
   const headers: { offset: number; bundle: string }[] = [];
@@ -46,7 +48,7 @@ function parseRows(stdout: string): { row: KernelRow; map: import('yaml').YAMLMa
   }
   const seq = doc.contents;
   if (!isSeq(seq)) fail('top level is not a list');
-  const rows: { row: KernelRow; map: import('yaml').YAMLMap }[] = [];
+  const rows: { row: KernelRow; map: import('yaml').YAMLMap; doc: Document }[] = [];
   const seen = new Set<string>();
   for (const item of (seq as { items: unknown[] }).items) {
     if (!isMap(item)) fail('row is not a map');
@@ -70,10 +72,15 @@ function parseRows(stdout: string): { row: KernelRow; map: import('yaml').YAMLMa
       else if (typeof v === 'string') condition = v.startsWith('!!js ') ? v : `!!opaque ${v}`;
       else fail(`row ${rowId}: unrecognised disabled value`);
     }
-    rows.push({ row: { id: rowId, bundle: header!.bundle, enabled, ...(condition !== undefined ? { condition } : {}) }, map });
+    rows.push({ row: { id: rowId, bundle: header!.bundle, enabled, ...(condition !== undefined ? { condition } : {}) }, map, doc });
     if (rows.length > MAX_ROWS) fail('too many rows');
   }
   return rows;
+}
+
+/** A literal, untagged string scalar's value; anything else (absent, non-string, `!!js`, any explicit tag) is `null`. */
+function literalString(node: unknown): string | null {
+  return isScalar(node) && typeof node.value === 'string' && !node.value.startsWith('!!js ') && node.tag === undefined ? node.value : null;
 }
 
 export function parseDumpConfig(stdout: string): KernelRow[] {
@@ -102,15 +109,146 @@ export function parseMcpServers(stdout: string, shape: McpRowShape): McpServerDe
     const name = map.get('name', true);
     if (!isScalar(name) || name.value !== shape.clientPackage) continue;
     const config = map.get('config', true);
-    const literal = (key: string): string | null => {
-      if (!isMap(config)) return null;
-      const v = (config as import('yaml').YAMLMap).get(key, true);
-      return isScalar(v) && typeof v.value === 'string' && !v.value.startsWith('!!js ') && v.tag === undefined ? v.value : null;
-    };
+    const literal = (key: string): string | null => (isMap(config) ? literalString((config as import('yaml').YAMLMap).get(key, true)) : null);
     const serverName = literal(shape.serverNameKey);
     const transport = literal(shape.transportKey);
     const mapped = transport !== null && Object.hasOwn(shape.transports, transport) ? shape.transports[transport]! : 'unknown';
     out.push({ rowId: row.id, bundle: row.bundle, serverName, transport: mapped, ...(mapped === 'http' ? { url: literal(shape.urlKey) } : {}) });
   }
   return out;
+}
+
+// ── Spec 050: row packages and shapes ─────────────────────────────────────────────────────────────────────────────────
+
+/** Spec 050 AC1: what a row loads and how it is shaped (never evaluated). */
+export interface RowShape {
+  id: string;
+  bundle: string;
+  /** The literal, untagged `name` (module specifier, subpath kept); `null` when absent, computed or tagged. */
+  pkg: string | null;
+  /** Row-level keys, sorted. */
+  keys: string[];
+  /** SHA-256 of the canonical `config` node (keys sorted, tags and `!!js` source text included); `absent` without config. */
+  configSha256: string;
+  /** Whether a mapping with an `id` or `name` key appears anywhere below the `config` node (group / include entries). */
+  nested: boolean;
+}
+
+const MAX_CANON_NODES = 200_000;
+
+/** Canonical text of a YAML node: mappings by sorted key, scalars with their type and tag, aliases resolved (capped). */
+function canonical(node: unknown, doc: Document, budget: { n: number }, depth = 0): string {
+  if (++budget.n > MAX_CANON_NODES || depth > 64) fail('config too complex');
+  if (isAlias(node)) return canonical(node.resolve(doc), doc, budget, depth + 1);
+  if (isScalar(node)) return JSON.stringify([node.tag ?? null, typeof node.value, node.value === null ? null : String(node.value)]);
+  if (isSeq(node)) return `[${node.items.map((i) => canonical(i, doc, budget, depth + 1)).join(',')}]`;
+  if (isMap(node)) {
+    const entries = node.items.map((pair) => {
+      if (!isScalar(pair.key) || typeof pair.key.value !== 'string' || pair.key.tag !== undefined) fail('config key is not a plain string');
+      return [(pair.key as import('yaml').Scalar<string>).value, canonical(pair.value, doc, budget, depth + 1)] as const;
+    });
+    entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${v}`).join(',')}}`;
+  }
+  if (node === null || node === undefined) return 'null';
+  return fail('unrecognised config node');
+}
+
+/** Whether a mapping with an `id` or `name` key appears strictly below `node`. */
+function hasNestedEntry(node: unknown, doc: Document, depth = 0): boolean {
+  if (depth > 64) fail('config too deep');
+  if (isAlias(node)) return hasNestedEntry(node.resolve(doc), doc, depth + 1);
+  const below = (child: unknown) => (isMap(child) && (child.has('id') || child.has('name'))) || hasNestedEntry(child, doc, depth + 1);
+  if (isSeq(node)) return node.items.some(below);
+  if (isMap(node)) return node.items.some((pair) => below(pair.value));
+  return false;
+}
+
+/** Spec 050 AC1: every row's package, row-level keys, config digest and nested-entry flag. */
+export function parseRowShapes(stdout: string): RowShape[] {
+  return parseRows(stdout).map(({ row, map, doc }) => {
+    const keys = map.items.map((pair) => {
+      if (!isScalar(pair.key) || typeof pair.key.value !== 'string' || pair.key.tag !== undefined) fail(`row ${row.id}: row key is not a plain string`);
+      return (pair.key as import('yaml').Scalar<string>).value;
+    });
+    const config = map.get('config', true);
+    const hasConfig = map.has('config');
+    return {
+      id: row.id,
+      bundle: row.bundle,
+      pkg: literalString(map.get('name', true)),
+      keys: keys.toSorted(),
+      configSha256: hasConfig ? createHash('sha256').update(canonical(config, doc, { n: 0 })).digest('hex') : 'absent',
+      nested: hasConfig && hasNestedEntry(config, doc),
+    };
+  });
+}
+
+/** A pristine base row's shape (generated by `pnpm kernel:base-rows`; keys without `disabled`). */
+export interface BaseRowShape {
+  keys: readonly string[];
+  configSha256: string;
+}
+
+/** Spec 050 AC2: the dialect's row-package rule (package names and generated values live only in `dialects/`). */
+export interface RowPackageRule {
+  /** The kernel's own package scope. */
+  kernelScope: RegExp;
+  /** Module specifiers a plugin row may load, matched exactly (no subpaths implied). */
+  allowed: readonly string[];
+  /** T001 E6: `--dump-config` does not expand group / include entries, so a row with nested entries is restricted. */
+  nestedRestricted: boolean;
+  /** Row-level keys allowed at all (generated from the base composition). */
+  rowKeys: readonly string[];
+  /** Rows whose config Guling's own last layer replaces as a whole, per policy (their config digest is not compared). */
+  layerOwnedConfigRows: Readonly<Partial<Record<CompositionPolicy, readonly string[]>>>;
+  /** Base row id → package (generated). */
+  basePackages: Readonly<Record<string, string>>;
+  /** Base row shapes per policy (generated). */
+  baseRowShapes: Readonly<Partial<Record<CompositionPolicy, Readonly<Record<string, BaseRowShape>>>>>;
+  /** Package names of the kernel's install tree (generated from the runtime lockfile); absent → every out-of-scope row is restricted. */
+  kernelTreePackages?: ReadonlySet<string>;
+}
+
+/** A bare module specifier: package name, optional subpath segments that never start with a dot. */
+const BARE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
+
+/** The package name of a module specifier (scoped: the first two segments). */
+export function packageOf(specifier: string): string {
+  const parts = specifier.split('/');
+  return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!;
+}
+
+const withoutDisabled = (keys: readonly string[]) => keys.filter((k) => k !== 'disabled');
+const sameKeys = (a: readonly string[], b: readonly string[]) => {
+  const x = withoutDisabled(a).toSorted();
+  const y = withoutDisabled(b).toSorted();
+  return x.length === y.length && x.every((k, i) => k === y[i]);
+};
+
+/** Spec 050 AC3 / design §4: whether one row is restricted (first matching step decides). */
+export function rowRestricted(r: RowShape, rule: RowPackageRule, policy: CompositionPolicy, ownPackages: ReadonlySet<string>): boolean {
+  const shapes = rule.baseRowShapes[policy];
+  if (shapes === undefined) fail(`no base row shapes for ${policy}`);
+  const P = r.pkg;
+  if (P === null) return true; // 1
+  if (r.keys.some((k) => !rule.rowKeys.includes(k))) return true; // 2
+  const base = Object.hasOwn(shapes!, r.id) ? shapes![r.id]! : undefined;
+  if (base !== undefined && Object.hasOwn(rule.basePackages, r.id) && P === rule.basePackages[r.id] && sameKeys(r.keys, base.keys)) {
+    if ((rule.layerOwnedConfigRows[policy] ?? []).includes(r.id) || r.configSha256 === base.configSha256) return false; // 3
+  }
+  if (rule.nestedRestricted && r.nested) return true; // 4
+  if (rule.allowed.includes(P)) return false; // 5
+  if (rule.kernelScope.test(P)) return true; // 6
+  if (rule.kernelTreePackages === undefined || rule.kernelTreePackages.has(packageOf(P))) return true; // 7
+  if (!BARE.test(P) || isBuiltin(packageOf(P))) return true; // 8
+  return !ownPackages.has(packageOf(P)); // 9, 10
+}
+
+/** Spec 050 AC3: the restricted rows' ids (sorted). Throws `invalid-profile` on output it cannot parse. */
+export function restrictedRows(stdout: string, rule: RowPackageRule, policy: CompositionPolicy, ownPackages: ReadonlySet<string>): string[] {
+  return parseRowShapes(stdout)
+    .filter((r) => rowRestricted(r, rule, policy, ownPackages))
+    .map((r) => r.id)
+    .toSorted();
 }

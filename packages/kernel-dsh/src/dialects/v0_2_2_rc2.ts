@@ -5,8 +5,8 @@
 // (ADR-0045, spec 040 AC1). Spec 047 (rc.2 parity) measured the rest on the rc.2 install (design "实测"): the
 // built-in tool names, the MCP row shape and the authoring composition with rc.2's own Creator skill.
 import type { DshDialect } from './types.ts';
-import { BASE_ROWS_V0_2_2_RC2 } from './base-rows-v0_2_2_rc2.ts';
-import { authoringLayerFor, personalLayerFor, v0_2_2 } from './v0_2_2.ts';
+import { BASE_ROW_PACKAGES_V0_2_2_RC2, BASE_ROW_SHAPES_V0_2_2_RC2, BASE_ROWS_V0_2_2_RC2, KERNEL_TREE_PACKAGES_V0_2_2_RC2, ROW_KEYS_V0_2_2_RC2 } from './base-rows-v0_2_2_rc2.ts';
+import { authoringLayerFor, KERNEL_SCOPE, LAYER_OWNED_CONFIG_ROWS, personalLayerFor, v0_2_2 } from './v0_2_2.ts';
 
 const NEW_DISABLED_ROWS = ['agent-team', 'tool-agent-team'] as const;
 const PERSONAL_ROWS = [...v0_2_2.personalRows, ...NEW_DISABLED_ROWS];
@@ -42,7 +42,19 @@ export const v0_2_2_rc2: DshDialect = {
   // Spec 047 T002 E6: rc.2 writes the MCP client rows exactly as rc.1 (package, `serverName`, `transport`, `url`) and
   // connects the same spellings (`stdio`, `streamable-http`). Rows spelled bare `http`, `sse` or a case variant still
   // appear in `--dump-config` but DSH never connects them; Guling maps them to `unknown`.
-  profilePreparation: { ...v0_2_2.profilePreparation, baseRows: BASE_ROWS_V0_2_2_RC2, mcpRows: v0_2_2.profilePreparation.mcpRows },
+  profilePreparation: {
+    ...v0_2_2.profilePreparation,
+    baseRows: BASE_ROWS_V0_2_2_RC2,
+    mcpRows: v0_2_2.profilePreparation.mcpRows,
+    // Spec 050: written out, not inherited. T001 E1 / E3–E6 and T002 E2 measured rc.2 equal to rc.1 (no recorded difference);
+    // `@deepseek-ai/dsh-mcp-manager` (new in rc.2) is restricted like every package not listed.
+    pluginRowPackages: { kernelScope: KERNEL_SCOPE, allowed: ['@deepseek-ai/dsh-mcp-client', '@deepseek-ai/dsh-skill-filesystem'], nestedRestricted: true },
+    rowKeys: ROW_KEYS_V0_2_2_RC2,
+    layerOwnedConfigRows: LAYER_OWNED_CONFIG_ROWS,
+    basePackages: BASE_ROW_PACKAGES_V0_2_2_RC2,
+    baseRowShapes: BASE_ROW_SHAPES_V0_2_2_RC2,
+    kernelTreePackages: new Set(KERNEL_TREE_PACKAGES_V0_2_2_RC2),
+  },
   // Spec 047 (decision 2): the authoring composition with rc.2's own Creator skill; the plugin_manager actions and input,
   // the registry variable, the draft row attribution and the packing shape measured equal to rc.1 (T002 E2–E4, E7(4)).
   capabilities: { ...v0_2_2.capabilities, authoringComposition: true },

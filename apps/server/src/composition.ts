@@ -83,7 +83,7 @@ import {
   DataPluginService,
   type DataInstall,
   type DataRunnerControl,
-  dataPlugins, InstallsAdmin } from '@guling/core';
+  dataPlugins, InstallsAdmin, refPackage } from '@guling/core';
 import { CheckpointKeyring, Ed25519TokenSigner, mintModelTokenV3, sealPackage, type RetiredKeys } from '@guling/crypto';
 import {
   Database,
@@ -607,7 +607,7 @@ export function composeServices(
     if (r === undefined) return undefined;
     return {
       sha256: r.sha256, label: `platform-review:${r.platformVersionId}`, root: { name: r.rootName, version: r.version ?? '0.0.0' }, executableStatic: r.executableStatic !== false, hasSkills: r.hasSkills === true, skills: r.skills,
-      packages: r.packages.map((x) => ({ name: x.name, version: x.version, integrity: x.integrity, hasInstallScript: x.hasInstallScript === true })), referenceRows: r.referenceRows as PluginArchiveRef['referenceRows'], kernelVersions: r.kernelVersions,
+      packages: r.packages.map(refPackage), referenceRows: r.referenceRows as PluginArchiveRef['referenceRows'], kernelVersions: r.kernelVersions,
       ...(r.kind === 'data' ? { kind: 'data' as const } : {}),
     };
   });
@@ -956,6 +956,11 @@ export function composeServices(
       },
       sensitive: (text) => intakeWorker?.isSensitive(text) ?? true,
       registeredRules: intakeWorker?.registeredRules() ?? new Set<string>(),
+      // Spec 050 AC6: every configured kernel version with profile preparation judges kernel-scope packages of a draft.
+      kernelPreps: kernels.versions().flatMap((v) => {
+        const prep = kernels.resolve(v, 'personal')?.adapter.profilePreparation;
+        return prep === undefined ? [] : [prep];
+      }),
       consumeTrialRequest: (tenantId, sessionId, requestId, path) => kernelPermissions.consumeTrialRequest(tenantId, sessionId, requestId, path),
       appendEvent: (tenantId, sessionId, type, payload) => sessions.events.append(tenantId, sessionId, type, payload),
       indexPlugins: async (tenantId, instanceId) => {

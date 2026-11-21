@@ -78,7 +78,8 @@ for (let i = 0; i < 3; i++) warm.push((await createSession()).ms);
 const assignmentsFile = resolve(COMPOSE_DIR, '.generated/plugin-fixtures/assignments.json');
 const originalAssignments = readFileSync(assignmentsFile, 'utf8');
 const me = (await api(doctor, 'GET', '/api/me')).json as { tenantId: string; member: { id: string } };
-const SETS = [['skills-md'], ['skills-md', 'agent-preset-row'], ['agent-preset-row', 'mcp-http'], ['mcp-http'], ['skills-md', 'mcp-http'], ['agent-preset-row']];
+// Spec 050: `agent-preset-row` is refused at verify (`kernel-package-row`), so the cycle uses the remaining configuration-only fixtures.
+const SETS = [['skills-md'], ['skills-md', 'mcp-http'], ['mcp-http'], ['skills-md'], ['mcp-http', 'skills-md'], ['mcp-http']];
 const prepareChange: number[] = [];
 const pipelineMs: number[] = [];
 try {

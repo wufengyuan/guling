@@ -7,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { KernelProfile, PACKAGE_VIEW_URL, type CompositionPolicy, type KernelAdapter, type KernelRow, type McpServerDef } from '@guling/kernel-port';
 import { dataIntakeProblems, decideDataIntake, isDeclarationRefusal, parseDataDeclaration, type DataDeclaration } from '../data-plugins/declaration.ts';
 import { directTransactor, type AuditSink, type Transactor } from '../audit.ts';
+import { kernelScopeContent, ownPackagesOf, restrictedRowsOf } from '../dsh-plugins/preparation.ts';
 import type { Clock } from '../clock.ts';
 import { compileFormats, scanRequest } from '../egress-guard.ts';
 import { sensitiveFindings } from '../workspace.ts';
@@ -328,7 +329,7 @@ export class MarketIntakeWorker {
       if (error instanceof ReportInvalid) throw new IntakeHostError('intake-report-invalid');
       throw error;
     }
-    const packages: StoredPackage[] = report.packages.map((p) => ({ name: p.name, version: p.version, integrity: p.integrity, file: p.file, offset: p.offset, length: p.length, hasInstallScript: p.hasInstallScript, installScripts: p.installScripts, dependencies: p.dependencies, bundled: p.bundled, ...(p.engines === undefined ? {} : { engines: p.engines }) }));
+    const packages: StoredPackage[] = report.packages.map((p) => ({ name: p.name, version: p.version, integrity: p.integrity, file: p.file, offset: p.offset, length: p.length, hasInstallScript: p.hasInstallScript, installScripts: p.installScripts, dependencies: p.dependencies, bundled: p.bundled, loadable: p.loadable === true, ...(p.engines === undefined ? {} : { engines: p.engines }) }));
     const files: FileItem[] = report.files.map((f) => ({ package: report.packages[f.package]!.name, version: report.packages[f.package]!.version, path: f.path, size: f.size, sha256: f.sha256 }));
     const triples = packages.map((p) => ({ name: p.name, version: p.version, integrity: p.integrity }));
     const summary: Record<string, unknown> = {
@@ -374,6 +375,8 @@ export class MarketIntakeWorker {
     const ctx = { entryPackageName: c.entryPackageName, decisions, registry, conflicts: [] as string[], registeredRules: this.registered, now: this.d.clock.now() };
     // Spec 044 AC1: a data entry's version needs a valid declaration (read in the scan sandbox, re-validated here), no
     // install script anywhere and no kernel import; `dsh` entries treat guling-data.json as an ordinary file.
+    // Spec 050: the preparation ports of the configured kernels (only kernels with profile preparation take part).
+    const preps = this.d.kernels.flatMap((k) => (k.adapter.profilePreparation === undefined ? [] : [k.adapter.profilePreparation]));
     let declaration: DataDeclaration | undefined;
     if (c.entryKind === 'data') {
       if (report.dataDeclarationError !== undefined) return reject(['data-declaration-invalid'], withVuln);
@@ -385,12 +388,17 @@ export class MarketIntakeWorker {
         summary.dataProblems = parsed.problems;
         return reject([parsed.code], withVuln);
       }
-      const problems = dataIntakeProblems({ packages: report.packages, rootIndex, hints: report.hints, ...(report.bundlePatches === undefined ? {} : { bundlePatches: report.bundlePatches }) });
+      const kernelScope = (name: string) => preps.some((prep) => prep.kernelScopePackage === undefined || prep.kernelScopePackage(name));
+      const problems = dataIntakeProblems({ packages: report.packages, rootIndex, hints: report.hints, ...(report.bundlePatches === undefined ? {} : { bundlePatches: report.bundlePatches }), kernelScope });
       if (problems.length > 0) return reject(problems, withVuln);
       declaration = parsed;
     }
     const pre = decideIntake(report, vulns, ctx);
     if (pre.outcome === 'rejected') return reject(pre.codes, withVuln);
+    // Spec 050 AC4.2 / AC4.3 (before any reference preparation): a kernel with profile preparation but no row-package
+    // check rejects every archive; a package, bundled dependency or `node_modules/<scope>/` path of a kernel's own scope
+    // rejects the version.
+    if (preps.some((prep) => prep.restrictedPluginRows === undefined) || kernelScopeContent(preps, report.packages, report.files.map((f) => f.path))) return reject(['kernel-package-row'], withVuln);
 
     // Reference preparation per supported kernel version with an intake host (AC11).
     const referenceRows: ReferenceRows = {};
@@ -399,6 +407,7 @@ export class MarketIntakeWorker {
     const mcpServers: Record<string, McpServerDef[]> = {};
     let failed = false;
     let collides = false;
+    let restricted = false;
     for (const k of this.d.kernels) {
       const prep = k.adapter.profilePreparation;
       if (prep === undefined) continue;
@@ -428,6 +437,10 @@ export class MarketIntakeWorker {
         continue;
       }
       const rows: Partial<Record<CompositionPolicy, KernelRow[]>> = {};
+      // Spec 050 design §5: own packages = loadable packages of this archive the view registry actually served (re-filtered
+      // to the archive's own name@version pairs; absent → none, so own-package rows count as restricted).
+      const served = (Array.isArray(r.served) ? r.served : []).filter((x) => packages.some((p) => p.name === x?.name && p.version === x?.version));
+      const own = ownPackagesOf([{ packages }], served);
       for (const v of r.verify) {
         if (v.code !== 0 || !policies.includes(v.policy as CompositionPolicy)) {
           failed = true;
@@ -443,6 +456,13 @@ export class MarketIntakeWorker {
         // Spec 042 (security review M5): a plugin's rows never share an id with a base row, so a member's row disable can
         // only ever reach the plugin's own rows.
         if (baseRowCollision(rows[v.policy as CompositionPolicy]!, baseRows)) collides = true;
+        // Spec 050 AC4.1: any restricted row in any policy of any kernel version rejects the whole version.
+        // An output the kernel's check cannot judge counts as restricted (fail closed).
+        try {
+          if (restrictedRowsOf(prep, v.stdout, v.policy as CompositionPolicy, own).rows.length > 0) restricted = true;
+        } catch {
+          restricted = true;
+        }
       }
       if (policies.every((p) => rows[p] !== undefined)) {
         referenceRows[k.version] = rows;
@@ -451,6 +471,7 @@ export class MarketIntakeWorker {
     }
     summary.referenceNote = '一致性数据，非审核依据';
     if (failed) return reject(['reference-failed'], withVuln);
+    if (restricted) return reject(['kernel-package-row'], withVuln);
     if (collides) return reject(['row-collides-base'], withVuln);
     if (kernelVersions.length === 0) return reject(['engines-incompatible'], withVuln);
     for (const v of Object.keys(mcpServers)) if (!kernelVersions.includes(v)) delete mcpServers[v];

@@ -38,6 +38,8 @@ export interface StoredPackage extends Triple {
   dependencies: Record<string, Record<string, string>>;
   bundled: string[];
   engines?: Record<string, string>;
+  /** Spec 050: statically loadable (from the intake report; absent on versions taken in before spec 050 → not loadable). */
+  loadable?: boolean;
 }
 
 export interface FileItem {
@@ -304,7 +306,8 @@ export interface IntakeHost {
   scan(hostId: string, r: { job: string; archive: Buffer; formats: unknown[]; pathHmacKey: Buffer }): Promise<unknown>;
   /** Trivy JSON and the digest of the trivy.db the scan used (security review L1). */
   vuln(hostId: string, r: { job: string; sbom: unknown }): Promise<{ result: unknown; vulndbSha256: string | undefined }>;
-  reference(hostId: string, r: { job: string; runs: unknown[]; env: Record<string, string>; verify: unknown[] }): Promise<{ code: number; tail: string; verify: { policy: string; code: number; stdout: string }[] }>;
+  /** Spec 050: `served` — the packages the job's view registry actually handed out (launcher-filtered; absent → none). */
+  reference(hostId: string, r: { job: string; runs: unknown[]; env: Record<string, string>; verify: unknown[] }): Promise<{ code: number; tail: string; verify: { policy: string; code: number; stdout: string }[]; served?: { name: string; version: string }[] }>;
   readFile(hostId: string, r: { job: string; archive: Buffer; package: { name: string; version: string }; path: string }): Promise<Buffer>;
   done(hostId: string, job: string): Promise<void>;
   recycle(hostId: string): Promise<void>;

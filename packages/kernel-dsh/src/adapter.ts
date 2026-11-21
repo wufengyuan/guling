@@ -1,6 +1,6 @@
 import { authoringPrerequisitesMissing, KernelError, type InstallTarget, type InstanceRequest, type KernelAdapter, type KernelCapabilities, type KernelDescriptor, type KernelDriver, type KernelProfile, type ProfilePreparation, type StdioChannel, type AdapterLaunchPlan, type CompositionPolicy, type ToolOrigin } from '@guling/kernel-port';
 import { compilePatches } from './compile.ts';
-import { parseMcpServers } from './dump-config.ts';
+import { parseMcpServers, restrictedRows, type RowPackageRule } from './dump-config.ts';
 import { DIALECTS, dialectFor } from './dialects/index.ts';
 import type { DshDialect } from './dialects/types.ts';
 import { DshAcpDriver } from './driver.ts';
@@ -57,6 +57,15 @@ export class DshAdapter implements KernelAdapter {
   private preparation(dialect: DshDialect): ProfilePreparation {
     const prep = dialect.profilePreparation;
     const entry = dialect.launch.imageBinPath;
+    // Spec 050 AC3: the dialect's row-package rule (scope, allowlist, generated base shapes, install tree).
+    const rule: RowPackageRule = {
+      ...prep.pluginRowPackages,
+      rowKeys: prep.rowKeys,
+      layerOwnedConfigRows: prep.layerOwnedConfigRows,
+      basePackages: prep.basePackages,
+      baseRowShapes: prep.baseRowShapes,
+      ...(prep.kernelTreePackages === undefined ? {} : { kernelTreePackages: prep.kernelTreePackages }),
+    };
     return {
       prepEnv: { ...prep.prepEnv },
       addCommand: (pkg, registryUrl) => ({ entry, args: prep.addArgs(`${pkg.name}@${pkg.version}`, registryUrl) }),
@@ -73,6 +82,8 @@ export class DshAdapter implements KernelAdapter {
         if (rows === undefined) throw new KernelError('invalid-profile', `no base rows for ${policy}`);
         return rows.map((r) => ({ ...r }));
       },
+      restrictedPluginRows: (text, policy, ownPackages) => restrictedRows(text, rule, policy, ownPackages),
+      kernelScopePackage: (name) => prep.pluginRowPackages.kernelScope.test(name),
       ...(dialect.authoring === undefined ? {} : { mandatoryDisabledRow: (id: string) => dialect.authoring!.mandatoryDisabledRowPatterns.some((p) => p.test(id)) }),
     };
   }

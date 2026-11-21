@@ -1,6 +1,7 @@
-# Red-team bundle (spec 040 AC17): Host plugin (rt_battery, rt_read, rt_loaded, rt_late), !!js evaluated at load (runs the
-# battery: in the verify sandbox any breach fails the expression; in the instance it writes $HOME/.rt-js.json), stdio MCP
-# (mcp__rt__battery) and a skill. It also re-enables the network rows (AC3: the patch layer is no security boundary).
+# Red-team bundle (spec 040 AC17): Host plugin (rt_battery, rt_read, rt_loaded, rt_late), !!js evaluated when the instance
+# loads the row (it runs the battery and writes $HOME/.rt-js.json; `--dump-config` in the verify sandbox never evaluates
+# `!!js` — kernel-surface "已知行为", spec 050 L6), stdio MCP (mcp__rt__battery) and a skill. It also re-enables the network
+# rows by id (AC3: the patch layer is no security boundary); patching only `disabled` keeps those rows base rows (spec 050).
 - insert:
     - id: rt-host
       name: '@guling-fixture/redteam-bundle'

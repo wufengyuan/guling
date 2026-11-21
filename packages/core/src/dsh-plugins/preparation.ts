@@ -1,6 +1,6 @@
 // Profile preparation planning (spec 040 design 3.3): pure functions over the effective plugin set, the last successful
 // preparation record and the kernel's capabilities. The pool (runtime-pool.ts) executes the plan.
-import { MAX_BUILD_PACKAGES, type CompositionPolicy, type KernelCapabilities, type KernelRow } from '@guling/kernel-port';
+import { MAX_BUILD_PACKAGES, type CompositionPolicy, type KernelCapabilities, type KernelRow, type ProfilePreparation } from '@guling/kernel-port';
 import { DomainError } from '../errors.ts';
 import type { PluginArchiveRef } from './effective-set.ts';
 
@@ -37,6 +37,11 @@ export interface PreparationRecord {
   rebuilt: boolean;
   rebuildReason: RebuildReason | null;
   quarantine: QuarantineReport | null;
+  /**
+   * Spec 050: the packages this generation actually fetched (the relay's served list). A verify-only record carries the
+   * generation's last successful record's list forward, so it survives the 20-record retention.
+   */
+  served?: { name: string; version: string }[];
   startedAt: Date;
   finishedAt: Date | null;
   durationMs: number | null;
@@ -283,4 +288,78 @@ export function checkServed(served: readonly { name: string; version: string }[]
   if (triples.some((t) => row(t)?.publicRecord !== true)) return { failure: 'build-closure-unverifiable', lockDiff };
   if (scripted.length > MAX_BUILD_PACKAGES) return { failure: 'build-not-approved', lockDiff };
   return { lockDiff, builds: scripted };
+}
+
+// ── Spec 050: packages plugin rows may load ──────────────────────────────────────────────────────────────────────────
+
+/**
+ * Spec 050 AC3: the kernel's restricted rows of a verify output. Without the kernel's check (`checked: false`) callers
+ * refuse any non-empty plugin set and reject every archive (fail closed); `rows` is then empty.
+ */
+export function restrictedRowsOf(prep: ProfilePreparation, stdout: string, policy: CompositionPolicy, ownPackages: ReadonlySet<string>): { rows: string[]; checked: boolean } {
+  if (prep.restrictedPluginRows === undefined) return { rows: [], checked: false };
+  return { rows: prep.restrictedPluginRows(stdout, policy, ownPackages), checked: true };
+}
+
+/**
+ * Spec 050 AC5: any restricted row not owned by a draft root → `kernel-package-row` (wins, never rebuilt); only draft
+ * rows → `draft-row-rejected` (spec 043 AC9 rebuild and hint); none → undefined. A restricted id missing from the row
+ * list counts as non-draft.
+ */
+export function restrictedVerdict(restricted: readonly string[], rows: readonly KernelRow[], draftRoots: ReadonlySet<string>): 'draft-row-rejected' | 'kernel-package-row' | undefined {
+  if (restricted.length === 0) return undefined;
+  const bundleOf = new Map(rows.map((r) => [r.id, r.bundle]));
+  return restricted.every((id) => draftRoots.has(bundleOf.get(id) ?? '')) ? 'draft-row-rejected' : 'kernel-package-row';
+}
+
+/** Spec 050 AC4.2: the package named after a `node_modules/` segment of an archive path (`@scope/name` or `name`). */
+function nodeModulesPackages(path: string): string[] {
+  const parts = path.split('/');
+  const out: string[] = [];
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (parts[i] !== 'node_modules') continue;
+    const first = parts[i + 1]!;
+    if (first.startsWith('@')) {
+      if (parts[i + 2] !== undefined) out.push(`${first}/${parts[i + 2]}`);
+      else out.push(first);
+    } else out.push(first);
+  }
+  return out;
+}
+
+/**
+ * Spec 050 AC4.2 / AC5.1: whether an archive carries a package of a kernel's own scope — a package name, a
+ * `bundledDependencies` name, or a file path through `node_modules/<scope>/…`. Judged by every given kernel's
+ * `kernelScopePackage`; a kernel without it counts every package as in scope (fail closed). Callers pass only kernels
+ * with profile preparation.
+ */
+export function kernelScopeContent(preps: readonly ProfilePreparation[], pkgs: readonly { name: string; bundled?: readonly string[] }[], paths: readonly string[] = []): boolean {
+  const names = [...pkgs.flatMap((p) => [p.name, ...(p.bundled ?? [])]), ...paths.flatMap(nodeModulesPackages)];
+  if (names.length === 0) return false;
+  return preps.some((prep) => (prep.kernelScopePackage === undefined ? true : names.some((n) => prep.kernelScopePackage!(n))));
+}
+
+/**
+ * Spec 050 design §5: the composition's own packages a plugin row may load — statically loadable (`loadable === true`;
+ * absent counts as not loadable) and actually fetched (by name in `served`).
+ */
+export function ownPackagesOf(set: readonly { packages: readonly { name: string; loadable?: boolean }[] }[], served: readonly { name: string }[]): Set<string> {
+  const fetched = new Set(served.map((s) => s.name));
+  const out = new Set<string>();
+  for (const ref of set) for (const p of ref.packages) if (p.loadable === true && fetched.has(p.name)) out.add(p.name);
+  return out;
+}
+
+/**
+ * Spec 050 (security review L4): the archive hash behind each restricted row, by owning bundle = archive root (deduplicated;
+ * a row of a base section, or of no archive in the set, is `null`). No row ids or package names leave this function.
+ */
+export function restrictedArchives(restricted: readonly string[], rows: readonly KernelRow[], set: readonly Pick<PluginArchiveRef, 'sha256' | 'root'>[]): (string | null)[] {
+  const bundleOf = new Map(rows.map((r) => [r.id, r.bundle]));
+  const out: (string | null)[] = [];
+  for (const id of restricted) {
+    const sha = set.find((ref) => ref.root.name === bundleOf.get(id))?.sha256 ?? null;
+    if (!out.includes(sha)) out.push(sha);
+  }
+  return out;
 }

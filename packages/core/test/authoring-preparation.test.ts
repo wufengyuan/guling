@@ -4,7 +4,7 @@
 // calls the host's build). Synthetic data only.
 import { describe, expect, it } from 'vitest';
 import type { KernelRow } from '@guling/kernel-port';
-import { checkServed, compareRows, expectedRows, needsRebuild, nextPlugins, PreparationPipeline, reviewTaintedOf, type AuthoringRebuildContext, type PluginArchiveRef, type PreparedPlugin } from '../src/index.ts';
+import { checkServed, compareRows, expectedRows, needsRebuild, nextPlugins, PreparationPipeline, restrictedRowsOf, restrictedVerdict, reviewTaintedOf, type AuthoringRebuildContext, type PluginArchiveRef, type PreparedPlugin } from '../src/index.ts';
 
 const M = 'member-1';
 const integrity = (c: string) => `sha512-${c.repeat(86)}==`;
@@ -132,3 +132,24 @@ describe('规格 049 AC4 重建豁免的市场事实（core）', () => {
   });
 });
 
+
+describe('规格 050 草稿行加载的包', () => {
+  it('REQ-PLG-005 草稿行加载受限内核包时核对为 draft-row-rejected', () => {
+    const d = draftRef('@guling-e2e/authored-echo', 'd');
+    const a = ref('@guling-x/installed', 'a');
+    const rows: KernelRow[] = [...base, { id: 'draft-web-row', bundle: d.root.name, enabled: true }, { id: 'draft-todo-row', bundle: d.root.name, enabled: false }, { id: 'a-row', bundle: a.root.name, enabled: true }];
+    const roots = new Set([d.root.name]);
+    // Only draft rows restricted (enabled or not): the draft verdict (spec 043 rebuild and hint).
+    expect(restrictedVerdict(['draft-todo-row', 'draft-web-row'], rows, roots)).toBe('draft-row-rejected');
+    // Any non-draft restricted row wins; an unknown id counts as non-draft; none → no verdict.
+    expect(restrictedVerdict(['a-row', 'draft-web-row'], rows, roots)).toBe('kernel-package-row');
+    expect(restrictedVerdict(['ghost'], rows, roots)).toBe('kernel-package-row');
+    expect(restrictedVerdict([], rows, roots)).toBeUndefined();
+    // The kernel's check is consulted with the composition's own packages; without it nothing is judged (`checked: false`).
+    const seen: unknown[] = [];
+    const prep = { restrictedPluginRows: (t: string, p: string, own: ReadonlySet<string>) => (seen.push([t, p, [...own]]), ['draft-web-row']) } as never;
+    expect(restrictedRowsOf(prep, 'dump', 'authoring', new Set([d.root.name]))).toEqual({ rows: ['draft-web-row'], checked: true });
+    expect(seen).toEqual([['dump', 'authoring', [d.root.name]]]);
+    expect(restrictedRowsOf({} as never, 'dump', 'authoring', new Set())).toEqual({ rows: [], checked: false });
+  });
+});

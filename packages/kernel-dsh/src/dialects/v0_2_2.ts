@@ -1,6 +1,6 @@
 import { KernelError, MAX_BUILD_PACKAGES, type HarnessEvent, type InstallTarget, type InstanceComposition, type KernelProfile } from '@guling/kernel-port';
 import { parseDumpConfig } from '../dump-config.ts';
-import { BASE_ROWS_V0_2_2 } from './base-rows-v0_2_2.ts';
+import { BASE_ROW_PACKAGES_V0_2_2, BASE_ROW_SHAPES_V0_2_2, BASE_ROWS_V0_2_2, KERNEL_TREE_PACKAGES_V0_2_2, ROW_KEYS_V0_2_2 } from './base-rows-v0_2_2.ts';
 import { displayText, redact, redactText } from '../redact.ts';
 import type { DshDialect, PatchEntry, RawNotification } from './types.ts';
 
@@ -287,6 +287,28 @@ function securityLayer(profile: KernelProfile): PatchEntry[] {
   return [...DISABLED_ROWS.map((id) => ({ id, disabled: true })), instructionsEntry(profile)];
 }
 
+// ── Spec 050: packages a plugin row may load ─────────────────────────────────────────────────────────────────────────
+/** The MCP client package (also the MCP row shape's `clientPackage`). */
+const MCP_CLIENT_PACKAGE = '@deepseek-ai/dsh-mcp-client';
+/** The kernel's own package scope. */
+export const KERNEL_SCOPE = /^@deepseek-ai\//;
+/**
+ * Exact module specifiers a plugin row may load (spec 050 AC2). `@deepseek-ai/dsh-agent-preset` is NOT listed: T002 E2
+ * (rc.1 and rc.2, agent-preset-row.contract.test.ts) showed a preset row's child entries load other packages once the
+ * preset registry row is present (coordinator decision 1: either version showing it excludes it on both).
+ */
+export const PLUGIN_ROW_PACKAGES = [MCP_CLIENT_PACKAGE, '@deepseek-ai/dsh-skill-filesystem'] as const;
+/**
+ * Rows whose config Guling's own last layer writes as a whole (deployment-dependent: gateway address and models, the
+ * instruction root marker, the Creator skill directory in authoring); their config digest is not compared (spec 050 AC2).
+ */
+export const LAYER_OWNED_CONFIG_ROWS = {
+  baseline: ['llm-pi-ai', 'acp', INSTRUCTIONS_ROW],
+  personal: ['llm-pi-ai', 'acp', INSTRUCTIONS_ROW],
+  'personal-no-local-tools': ['llm-pi-ai', 'acp', INSTRUCTIONS_ROW],
+  authoring: ['llm-pi-ai', 'acp', INSTRUCTIONS_ROW, SKILL_FILESYSTEM_ROW],
+} as const;
+
 const REGISTRY = /^http:\/\/127\.0\.0\.1:18082\/$/;
 const PKG_SPEC = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*@\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 const PROFILE_DIR = 'profiles/acp';
@@ -398,13 +420,21 @@ export const v0_2_2: DshDialect = {
     // Spec 044 T001 E1 (rc.1 runtime image): one server per MCP client row, `serverName` and `transport` literal or `!!js`.
     // Spec 046 T001 E1: DSH accepts exactly `stdio` and `streamable-http` (case-sensitive schema); `http`, `sse` and case
     // variants are refused by DSH (no connection, no process) and stay `unknown`. The URL of an HTTP row is `url`.
-    mcpRows: { clientPackage: '@deepseek-ai/dsh-mcp-client', serverNameKey: 'serverName', transportKey: 'transport', transports: { stdio: 'stdio', 'streamable-http': 'http' }, urlKey: 'url' },
+    mcpRows: { clientPackage: MCP_CLIENT_PACKAGE, serverNameKey: 'serverName', transportKey: 'transport', transports: { stdio: 'stdio', 'streamable-http': 'http' }, urlKey: 'url' },
     // PX-E12 (strace of a DSH start): project roots, instruction files and package-manager hooks it reads in a workspace.
     workspace: {
       quarantineNames: ['.agents', '.dsh', 'AGENTS.md', '.guling-root', '.npmrc', '.pnpmfile.cjs', '.yarnrc.yml', '.envrc'],
       projectSkillDirs: [{ path: ['.agents', 'skills'] }, { path: ['.dsh', 'skills'], flatMarkdown: true }, { path: ['.dsh', 'skills'] }],
     },
     baseRows: BASE_ROWS_V0_2_2,
+    // Spec 050 T001 E6: `--dump-config` prints a group row with its child entries unexpanded under `config` (rc.1 and
+    // rc.2), and the children load: nested entries are restricted.
+    pluginRowPackages: { kernelScope: KERNEL_SCOPE, allowed: PLUGIN_ROW_PACKAGES, nestedRestricted: true },
+    rowKeys: ROW_KEYS_V0_2_2,
+    layerOwnedConfigRows: LAYER_OWNED_CONFIG_ROWS,
+    basePackages: BASE_ROW_PACKAGES_V0_2_2,
+    baseRowShapes: BASE_ROW_SHAPES_V0_2_2,
+    kernelTreePackages: new Set(KERNEL_TREE_PACKAGES_V0_2_2),
   },
   permission: {
     allowOptionKinds: ['allow_once'],

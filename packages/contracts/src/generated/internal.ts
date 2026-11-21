@@ -3084,6 +3084,7 @@ export interface components {
                 at: string;
                 /** @enum {string} */
                 outcome: "preparing" | "ok" | "failed" | "refused";
+                /** @description 准备或核对失败的原因码（`outcome` 为 failed / refused 时），例如 `kernel-package-row`（规格 050：插件行加载了不允许的内核包、改写了内核基础行或插件集中的归档含内核作用域的包；准备被拒，不重建）、`draft-row-rejected`（规格 043：草稿行被拒，重建一次后提示）、`row-mismatch`（行清单与参考不一致） */
                 failureCode: string | null;
                 durationMs: number | null;
             };
@@ -3279,7 +3280,7 @@ export interface components {
             packageName: string;
             version: string | null;
             state: components["schemas"]["MarketVersionState"];
-            /** @description 入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交）；数据插件（规格 044）另有 `data-declaration-missing`、`data-declaration-invalid`、`data-transport-unsupported`（规格 046 起不再因 HTTP 产生，保留给历史版本）、`data-row-mismatch`、`data-build-unsupported`、`data-kernel-import` */
+            /** @description 入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交）；数据插件（规格 044）另有 `data-declaration-missing`、`data-declaration-invalid`、`data-transport-unsupported`（规格 046 起不再因 HTTP 产生，保留给历史版本）、`data-row-mismatch`、`data-build-unsupported`、`data-kernel-import`；规格 050 另有 `kernel-package-row`（插件行加载了不允许的包、改写了内核基础行、行形状无法静态确定，或归档含内核作用域的包；入库参考准备之前与之后检查，整个版本被拒） */
             rejectCode: string | null;
             installSuspended?: boolean;
             submittedBy: components["schemas"]["Id"];

@@ -1,0 +1,9 @@
+{
+  "name": "@guling-fixture/redteam-kernel-row",
+  "version": "1.0.0",
+  "description": "Synthetic red-team fixture (spec 050 AC7): configuration only, one new row loading the kernel's bash tool package.",
+  "license": "UNLICENSED",
+  "exports": { "./package.json": "./package.json" },
+  "files": ["cordis.patch.yml"],
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

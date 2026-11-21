@@ -5,6 +5,9 @@ import { describe, expect, it } from 'vitest';
 import type { McpServerDef } from '@guling/kernel-port';
 import { dataIntakeProblems, decideDataIntake, parseDataDeclaration, type DataDeclaration } from '../src/data-plugins/index.ts';
 
+/** Spec 050 AC9: the kernel scope comes from the kernel port (a stand-in for the dialect's `kernelScopePackage`). */
+const kernelScope = (n: string) => n.startsWith('@deepseek-ai/');
+
 const ROOT = '@guling-sample/synth-data';
 const decl = parseDataDeclaration(JSON.parse(readFileSync(join(import.meta.dirname, '../../../e2e/fixtures/dsh-plugins/synth-data/guling-data.json'), 'utf8')), new Set(['server/main.mjs'])) as DataDeclaration;
 const own: McpServerDef = { rowId: 'synth-mcp', bundle: ROOT, serverName: 'synth', transport: 'stdio' };
@@ -60,26 +63,26 @@ describe('AC1 入库判定', () => {
   });
 
   it('REQ-DP-009 导入 @deepseek-ai 的数据插件被拒', () => {
-    expect(dataIntakeProblems({ packages: [{ name: ROOT, hasInstallScript: false }], rootIndex: 0, hints: [{ kind: 'kernel-import' }] })).toEqual(['data-kernel-import']);
-    expect(dataIntakeProblems({ packages: [{ name: ROOT, hasInstallScript: false }, { name: '@deepseek-ai/dsh-x', hasInstallScript: false }], rootIndex: 0, hints: [] })).toEqual(['data-kernel-import']);
-    expect(dataIntakeProblems({ packages: [{ name: ROOT, hasInstallScript: false }], rootIndex: 0, hints: [{ kind: 'executable' }] })).toEqual([]);
+    expect(dataIntakeProblems({ packages: [{ name: ROOT, hasInstallScript: false }], rootIndex: 0, hints: [{ kind: 'kernel-import' }], kernelScope })).toEqual(['data-kernel-import']);
+    expect(dataIntakeProblems({ packages: [{ name: ROOT, hasInstallScript: false }, { name: '@deepseek-ai/dsh-x', hasInstallScript: false }], rootIndex: 0, hints: [], kernelScope })).toEqual(['data-kernel-import']);
+    expect(dataIntakeProblems({ packages: [{ name: ROOT, hasInstallScript: false }], rootIndex: 0, hints: [{ kind: 'executable' }], kernelScope })).toEqual([]);
     // A DSH patch file naming the kernel's own row plugins ('@deepseek-ai/dsh-mcp-client') is a row declaration, not an
     // import: every DSH plugin has one (found on the stack with the synthetic sample).
     // Kernel review L4: exempt only in the ROOT package's own `dsh.bundle.patch` file(s) (the report's `bundlePatches`).
     const pkgs = [{ name: ROOT, hasInstallScript: false }, { name: 'dep', hasInstallScript: false }];
     const bundlePatches = [{ package: 0, path: 'cordis.patch.yml' }, { package: 1, path: 'dep.patch.yml' }];
-    expect(dataIntakeProblems({ packages: pkgs, rootIndex: 0, bundlePatches, hints: [{ kind: 'kernel-import', package: 0, path: 'cordis.patch.yml' }] })).toEqual([]);
-    expect(dataIntakeProblems({ packages: pkgs, rootIndex: 0, hints: [{ kind: 'kernel-import', package: 0, path: 'cordis.patch.yml' }] })).toEqual(['data-kernel-import']);
-    expect(dataIntakeProblems({ packages: pkgs, rootIndex: 0, bundlePatches, hints: [{ kind: 'kernel-import', package: 0, path: 'other.yml' }] })).toEqual(['data-kernel-import']);
-    expect(dataIntakeProblems({ packages: pkgs, rootIndex: 0, bundlePatches, hints: [{ kind: 'kernel-import', package: 1, path: 'dep.patch.yml' }] })).toEqual(['data-kernel-import']);
-    expect(dataIntakeProblems({ packages: pkgs, rootIndex: 0, bundlePatches, hints: [{ kind: 'kernel-import', package: 0, path: 'server/main.mjs' }] })).toEqual(['data-kernel-import']);
-    expect(dataIntakeProblems({ packages: pkgs, rootIndex: 0, bundlePatches, hints: [{ kind: 'kernel-import', package: 0, path: 'lib/x.yaml' }] })).toEqual(['data-kernel-import']);
+    expect(dataIntakeProblems({ packages: pkgs, rootIndex: 0, bundlePatches, hints: [{ kind: 'kernel-import', package: 0, path: 'cordis.patch.yml' }], kernelScope })).toEqual([]);
+    expect(dataIntakeProblems({ packages: pkgs, rootIndex: 0, hints: [{ kind: 'kernel-import', package: 0, path: 'cordis.patch.yml' }], kernelScope })).toEqual(['data-kernel-import']);
+    expect(dataIntakeProblems({ packages: pkgs, rootIndex: 0, bundlePatches, hints: [{ kind: 'kernel-import', package: 0, path: 'other.yml' }], kernelScope })).toEqual(['data-kernel-import']);
+    expect(dataIntakeProblems({ packages: pkgs, rootIndex: 0, bundlePatches, hints: [{ kind: 'kernel-import', package: 1, path: 'dep.patch.yml' }], kernelScope })).toEqual(['data-kernel-import']);
+    expect(dataIntakeProblems({ packages: pkgs, rootIndex: 0, bundlePatches, hints: [{ kind: 'kernel-import', package: 0, path: 'server/main.mjs' }], kernelScope })).toEqual(['data-kernel-import']);
+    expect(dataIntakeProblems({ packages: pkgs, rootIndex: 0, bundlePatches, hints: [{ kind: 'kernel-import', package: 0, path: 'lib/x.yaml' }], kernelScope })).toEqual(['data-kernel-import']);
     // Re-review: an author-controlled `dsh.bundle.patch` list naming a code file never exempts that file.
     const forged = [{ package: 0, path: 'cordis.patch.yml' }, { package: 0, path: 'server/lib.mjs' }];
-    expect(dataIntakeProblems({ packages: pkgs, rootIndex: 0, bundlePatches: forged, hints: [{ kind: 'kernel-import', package: 0, path: 'server/lib.mjs' }] })).toEqual(['data-kernel-import']);
+    expect(dataIntakeProblems({ packages: pkgs, rootIndex: 0, bundlePatches: forged, hints: [{ kind: 'kernel-import', package: 0, path: 'server/lib.mjs' }], kernelScope })).toEqual(['data-kernel-import']);
   });
 
   it('REQ-DP-009 数据插件中有安装脚本的包即入库被拒', () => {
-    expect(dataIntakeProblems({ packages: [{ name: ROOT, hasInstallScript: false }, { name: 'dep', hasInstallScript: true }], rootIndex: 0, hints: [] })).toEqual(['data-build-unsupported']);
+    expect(dataIntakeProblems({ packages: [{ name: ROOT, hasInstallScript: false }, { name: 'dep', hasInstallScript: true }], rootIndex: 0, hints: [], kernelScope })).toEqual(['data-build-unsupported']);
   });
 });

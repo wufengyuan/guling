@@ -14,8 +14,27 @@ if (plan === null || !Array.isArray(plan.runs) || plan.runs.length === 0) {
 // Spec 041 (intake reference preparation): with GULING_VIEW_REGISTRY the loopback port is the job's own view registry
 // over the candidate archive (no socket exists in that sandbox); otherwise the instance's `pkg` relay.
 const viewRegistry = process.env.GULING_VIEW_REGISTRY;
+// Spec 050: the view registry's `served {…}` lines (name@version, at most 256), reported for the launcher to check.
+const served = new Map<string, { name: string; version: string }>();
+let viewOut = '';
 if (viewRegistry !== undefined) {
   const child = spawn(process.execPath, [viewRegistry], { env: { PATH: process.env.PATH ?? '', GULING_INTAKE_DIR: process.env.GULING_INTAKE_DIR ?? '/in', GULING_CORE_DIR: process.env.GULING_CORE_DIR ?? '' }, stdio: ['ignore', 'pipe', 'ignore'] });
+  child.stdout.on('data', (d: Buffer) => {
+    viewOut = (viewOut + d.toString('utf8')).slice(-65_536);
+    let nl = viewOut.indexOf('\n');
+    while (nl >= 0) {
+      const line = viewOut.slice(0, nl);
+      viewOut = viewOut.slice(nl + 1);
+      nl = viewOut.indexOf('\n');
+      if (!line.startsWith('served ') || served.size >= 256) continue;
+      try {
+        const p = JSON.parse(line.slice(7)) as { name?: unknown; version?: unknown };
+        if (typeof p.name === 'string' && typeof p.version === 'string') served.set(`${p.name}@${p.version}`, { name: p.name, version: p.version });
+      } catch {
+        // malformed line: ignored (the launcher re-checks the list anyway)
+      }
+    }
+  });
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('view registry not ready')), 10_000);
     child.stdout.on('data', (d: Buffer) => {
@@ -68,5 +87,7 @@ for (const [i, run] of plan.runs.entries()) {
     break;
   }
 }
-process.stdout.write(`${JSON.stringify({ report })}\n`);
+// Spec 050: let the view registry's last `served` lines arrive (it writes each before answering the request).
+if (viewRegistry !== undefined) await new Promise((r) => setTimeout(r, 200));
+process.stdout.write(`${JSON.stringify({ report, ...(viewRegistry !== undefined ? { served: [...served.values()] } : {}) })}\n`);
 process.exit(exitCode);

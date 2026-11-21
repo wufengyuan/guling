@@ -431,6 +431,7 @@ paths:
         reference 沙箱无网络，任务内新建的 profile 读写、归档只读；沙箱内回环视图库（127.0.0.1:18082）只提供该归档，依次执行 `runs`
         （须恰为方言的 bootstrap 与 `add` 形状，`--ignore-scripts`）；之后对每个 `verify` 项在另一个无网络沙箱中以只读 profile 运行方言核对命令。
         返回退出状态、`add` 输出的末尾（只供方言识别引擎不兼容，不作判定依据）与各策略的 stdout（≤ 1 MiB）。任务须由 `/intake/scan` 建立。
+        规格 050：`served` 是沙箱内回环视图库实际交出的包（名、版本），经启动器校验形状与上限、只保留候选归档包清单中的项；格式错误为空列表（自有包的行因此按受限处理）。
       requestBody:
         required: true
         content:
@@ -467,6 +468,11 @@ paths:
                 properties:
                   code: { type: integer }
                   tail: { type: string, maxLength: 4096 }
+                  served:
+                    type: array
+                    maxItems: 256
+                    description: 规格 050：回环视图库实际交出的包（只含候选归档包清单中的项）；缺失按空集
+                    items: { type: object, additionalProperties: false, required: [name, version], properties: { name: { type: string, maxLength: 214 }, version: { type: string, maxLength: 64 } } }
                   verify: { type: array, items: { type: object, required: [policy, code, stdout], properties: { policy: { type: string }, code: { type: integer }, stdout: { type: string, maxLength: 1048576 } } } }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }

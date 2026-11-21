@@ -2,6 +2,8 @@
 // and the facts the server gathered (the packing relay's served packages, the author view's triples, the dependency
 // triples whose findings were already decided at intake, reserved and colliding names). Fail closed: anything not
 // positively allowed rejects with a closed reason code. Never returns finding text — only package index, place, rule, count.
+import type { ProfilePreparation } from '@guling/kernel-port';
+import { kernelScopeContent } from '../dsh-plugins/preparation.ts';
 import { nonRegistrySpecs } from '../market/intake-decision.ts';
 import type { IntakeReport, Triple } from '../market/types.ts';
 
@@ -23,11 +25,13 @@ export interface DraftContext {
   collisions: readonly { name: string; triple?: Triple }[];
   /** Deployment-registered identifier formats (never acceptable anywhere). */
   registeredRules: ReadonlySet<string>;
+  /** Spec 050 AC6: the preparation ports of the configured kernels with profile preparation (kernel-scope package check). */
+  kernelPreps: readonly ProfilePreparation[];
 }
 
 export type DraftCode =
   | 'root-missing' | 'non-registry-spec' | 'sensitive-root' | 'sensitive-registered-format' | 'sensitive-dependency-unverifiable'
-  | 'pack-untraceable' | 'draft-install-script' | 'draft-name-collision' | 'draft-name-reserved' | (string & {});
+  | 'pack-untraceable' | 'draft-install-script' | 'draft-name-collision' | 'draft-name-reserved' | 'kernel-package-row' | (string & {});
 
 export interface DraftFinding {
   package: number;
@@ -88,6 +92,9 @@ export function decideDraft(report: IntakeReport, ctx: DraftContext): DraftDecis
     }
   }
   if (rootIndex >= 0 && ctx.reservedRootNames.has(report.packages[rootIndex]!.name.toLowerCase())) codes.add('draft-name-reserved');
+
+  // 6. Spec 050 AC6: no package, bundled dependency or `node_modules/<scope>/` path of a kernel's own scope.
+  if (kernelScopeContent(ctx.kernelPreps, report.packages, report.files.map((f) => f.path))) codes.add('kernel-package-row');
 
   const findings = report.findings.map((f) => ({ package: f.package, location: f.location, path: f.path, rule: f.rule, count: f.count }));
   return codes.size > 0 ? { outcome: 'rejected', codes: [...codes].toSorted(), findings } : { outcome: 'ready', codes: [], findings };

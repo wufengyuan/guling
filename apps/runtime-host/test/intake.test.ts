@@ -313,6 +313,13 @@ describe('展示资源、分类与审核提示', () => {
     expect(r.report!.classification.reasons.some((x) => x.startsWith('dep-b:'))).toBe(true);
     expect(r.report!.packages.map((p) => p.declaresBundle)).toEqual([true, true]);
   });
+  it('REQ-KER-011 报告按包给出静态可加载判定 loadable（规格 050：入口字段或 JS 文件）', () => {
+    const root = pkg({ name: '@acme/root', pj: { ...BUNDLE, dependencies: { 'dep-js': '1.0.0', 'dep-main': '1.0.0' } }, files: { 'cordis.patch.yml': '- insert: []\n' } });
+    const js = pkg({ name: 'dep-js', pj: {}, files: { 'lib/x.mjs': 'export {}\n' } });
+    const main = pkg({ name: 'dep-main', pj: { main: 'README.md' }, files: { 'README.md': '# x\n' } });
+    const r = run(archive([root, js, main]));
+    expect(r.report!.packages.map((p) => [p.name, p.loadable])).toEqual([['@acme/root', false], ['dep-js', true], ['dep-main', true]]);
+  });
   it('REQ-DP-009 报告列出每个包自己的 dsh.bundle.patch 文件（数据插件的内核导入豁免只认根包的），不作为审核提示', () => {
     const root = pkg({ name: '@acme/root', pj: { ...BUNDLE, dependencies: { 'dep-b': '1.0.0' } }, files: { 'cordis.patch.yml': '- insert: []\n', 'extra.yml': '- x\n' } });
     const dep = pkg({ name: 'dep-b', pj: { dsh: { manifestVersion: 1, bundle: { patch: ['./p/a.yml', 'p/../../x.yml'] } } }, files: { 'p/a.yml': '- insert: []\n' } });

@@ -1,7 +1,7 @@
 // Spec 040 design 3.4: the preparation pipeline with an in-memory host and record store. Host-side facts only.
 import { describe, expect, it } from 'vitest';
 import type { KernelAdapter, KernelRow, ProfilePreparation } from '@guling/kernel-port';
-import { PersonalHostError, PreparationPipeline, type PersonalHosts, type PipelineInput, type PluginArchiveRef, type PreparationRecord, type PreparationStore, type PrepareResult } from '../src/index.ts';
+import { PersonalHostError, PreparationPipeline, refOf, type CatalogVersion, type PersonalHosts, type PipelineInput, type PluginArchiveRef, type PreparationRecord, type PreparationStore, type PrepareResult } from '../src/index.ts';
 
 const V = '0.2.2-rc.1';
 const base: KernelRow[] = [{ id: 'tool-bash', bundle: '@deepseek-ai/dsh-base', enabled: true }];
@@ -22,10 +22,14 @@ const prep: ProfilePreparation = {
   parseRowList: (s) => JSON.parse(s) as KernelRow[],
   baseRows: () => base.map((r) => ({ ...r })),
   mandatoryDisabledRow: (id) => id.startsWith('web'),
+  // Spec 050 (test double): rows may carry `pkg`; rows without it are not judged. The kernel scope is `@deepseek-ai/`,
+  // nothing of it is allowed here; any other package must be the composition's own.
+  restrictedPluginRows: (s, _policy, own) => (JSON.parse(s) as (KernelRow & { pkg?: string })[]).filter((r) => r.pkg !== undefined && (r.pkg.startsWith('@deepseek-ai/') || !own.has(r.pkg))).map((r) => r.id).toSorted(),
+  kernelScopePackage: (n) => n.startsWith('@deepseek-ai/'),
 };
 const adapter = { profilePreparation: prep } as unknown as KernelAdapter;
 
-function rig(o: { auditFails?: string; prepareThrows?: Error; prepareExit?: number[]; verifyRows?: (gen: number) => KernelRow[]; served?: { name: string; version: string }[]; report?: string; buildOk?: boolean[]; admission?: () => Promise<{ name: string; version: string; integrity: string; approved: boolean; publicRecord: boolean }[]>; admissible?: (gen: number) => Promise<boolean> } = {}) {
+function rig(o: { prep?: ProfilePreparation; auditFails?: string; prepareThrows?: Error; prepareExit?: number[]; verifyRows?: (gen: number) => KernelRow[]; served?: { name: string; version: string }[]; report?: string; buildOk?: boolean[]; admission?: () => Promise<{ name: string; version: string; integrity: string; approved: boolean; publicRecord: boolean }[]>; admissible?: (gen: number) => Promise<boolean> } = {}) {
   const records: PreparationRecord[] = [];
   const calls: string[] = [];
   const exits = [...(o.prepareExit ?? [])];
@@ -56,7 +60,7 @@ function rig(o: { auditFails?: string; prepareThrows?: Error; prepareExit?: numb
     finish: async (_t, id, patch) => {
       const r = records.find((x) => x.id === id)!;
       if (r.outcome !== 'preparing') throw new Error('final');
-      Object.assign(r, { outcome: patch.outcome, failureCode: patch.failureCode ?? null, finishedAt: new Date(), durationMs: patch.durationMs, builds: patch.builds ?? null });
+      Object.assign(r, { outcome: patch.outcome, failureCode: patch.failureCode ?? null, finishedAt: new Date(), durationMs: patch.durationMs, builds: patch.builds ?? null, ...(patch.served === undefined ? {} : { served: patch.served }) });
     },
     latestOk: async () => records.filter((r) => r.outcome === 'ok').at(-1),
     latest: async () => records.at(-1),
@@ -67,11 +71,12 @@ function rig(o: { auditFails?: string; prepareThrows?: Error; prepareExit?: numb
     prune: async () => undefined,
   };
   const audits: string[] = [];
+  const events: { type: string; after?: Record<string, unknown> }[] = [];
   const profiles: { g: number; policy: string; exec: boolean }[] = [];
-  const pipeline = new PreparationPipeline({ hosts, store, audit: { record: (e) => { if (e.type === o.auditFails) throw new Error('audit down'); audits.push(e.type); } }, clock: { now: () => new Date() }, ...(o.admission ? { buildAdmission: o.admission } : {}), ...(o.admissible ? { admissible: async (_t: string, _i: string, g: number) => o.admissible!(g) } : {}) });
+  const pipeline = new PreparationPipeline({ hosts, store, audit: { record: (e) => { if (e.type === o.auditFails) throw new Error('audit down'); audits.push(e.type); events.push(e as { type: string; after?: Record<string, unknown> }); } }, clock: { now: () => new Date() }, ...(o.admission ? { buildAdmission: o.admission } : {}), ...(o.admissible ? { admissible: async (_t: string, _i: string, g: number) => o.admissible!(g) } : {}) });
   const run = (set: PluginArchiveRef[], extra: Partial<PipelineInput> = {}) =>
-    pipeline.run({ tenantId: 't', instanceId: 'pi-x', hostId: 'h', allocation: { spaceId: 's', memberId: 'm', purpose: 'research', quotaMiB: 256 }, kernelVersion: V, policy: 'personal', set, localTools: true, compositionHash: Buffer.alloc(32), adapter, env: {}, profileFiles: [{ name: 'p.json', content: '[]' }], deadline: Date.now() + 60_000, ...extra });
-  return { records, calls, audits, profiles, run, generation: () => generationSeen };
+    pipeline.run({ tenantId: 't', instanceId: 'pi-x', hostId: 'h', allocation: { spaceId: 's', memberId: 'm', purpose: 'research', quotaMiB: 256 }, kernelVersion: V, policy: 'personal', set, localTools: true, compositionHash: Buffer.alloc(32), adapter: o.prep === undefined ? adapter : ({ profilePreparation: o.prep } as unknown as KernelAdapter), env: {}, profileFiles: [{ name: 'p.json', content: '[]' }], deadline: Date.now() + 60_000, ...extra });
+  return { records, calls, audits, events, profiles, run, generation: () => generationSeen };
 }
 const rowsFor = (set: PluginArchiveRef[]) => [...base, ...set.map((r) => ({ id: `fx-${r.label}`, bundle: r.root.name, enabled: true }))];
 
@@ -274,5 +279,101 @@ describe('规格 043 AC9 创作实例的准备', () => {
     await p.run([ref('d')], { authoring });
     await p.run([], { authoring });
     expect(p.calls.filter((c) => c === 'rebuild')).toHaveLength(1);
+  });
+});
+
+describe('规格 050 每次核对都复查插件行加载的包', () => {
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this block
+  const kernelRow = (id: string, bundle: string, pkg = '@deepseek-ai/dsh-tool-bash') => ({ id, bundle, enabled: true, pkg });
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this block
+  const failed = (r: ReturnType<typeof rig>) => r.events.filter((e) => e.type === 'profile.preparation-failed');
+
+  it('REQ-KER-011 每次核对都复查：已入库版本的受限行使准备以 kernel-package-row 拒绝且不重建', async () => {
+    const a = ref('a');
+    const r = rig({ verifyRows: () => [...rowsFor([a]), kernelRow('rt-bash', a.root.name)] });
+    await expect(r.run([a])).rejects.toMatchObject({ publicCode: 'profile-preparation-failed', failureCode: 'kernel-package-row' });
+    expect(r.calls.filter((c) => c === 'rebuild')).toHaveLength(0);
+    expect(failed(r)).toHaveLength(1);
+    expect(failed(r)[0]!.after).toMatchObject({ failureCode: 'kernel-package-row', outcome: 'refused', restrictedArchives: [a.sha256] });
+    expect(JSON.stringify(failed(r)[0]!.after)).not.toContain('dsh-tool-bash');
+    expect(r.records.at(-1)).toMatchObject({ outcome: 'refused', failureCode: 'kernel-package-row' });
+    expect(r.profiles).toEqual([]);
+    // A restricted row in a base section (patched by an archive) has no owning archive: `null`.
+    const b = rig({ verifyRows: () => [...rowsFor([a]), kernelRow('tool-sub', '@deepseek-ai/dsh-base')] });
+    await expect(b.run([a])).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
+    expect(failed(b)[0]!.after).toMatchObject({ restrictedArchives: [null] });
+    // Decided before reference rows are needed: an archive without them (taken in before spec 050) is still refused so.
+    const noRows = ref('n', { referenceRows: {} });
+    await expect(rig({ verifyRows: () => [...base, kernelRow('n-bash', noRows.root.name)] }).run([noRows])).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
+  });
+
+  it('REQ-KER-011 草稿与非草稿受限行同时出现时以 kernel-package-row 拒绝', async () => {
+    const d = ref('d', { referenceRows: {}, trial: { origin: 'draft', trialId: 't-d', draftOwner: 'm' } });
+    const a = ref('a', { referenceRows: { [V]: { authoring: [{ id: 'fx-a', bundle: '@guling-fixture/a', enabled: true }] } } });
+    const extra = { policy: 'authoring' as const, authoring: { memberId: 'm', facts: async () => ({ market: new Set<string>(), security: new Set<string>() }) } };
+    const r = rig({ verifyRows: () => [...base, { id: 'fx-a', bundle: a.root.name, enabled: true }, kernelRow('d-web', d.root.name, '@deepseek-ai/dsh-tool-web'), kernelRow('a-bash', a.root.name)] });
+    await expect(r.run([a, d], extra)).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
+    expect(r.calls.filter((c) => c === 'rebuild')).toHaveLength(0);
+    expect(failed(r)).toHaveLength(1);
+    expect((failed(r)[0]!.after!.restrictedArchives as string[]).toSorted()).toEqual([d.sha256, a.sha256].toSorted());
+    // Only the draft's rows restricted: `draft-row-rejected` with the spec 043 rebuild (then refused when it persists).
+    const onlyDraft = rig({ verifyRows: () => [...base, { id: 'fx-a', bundle: a.root.name, enabled: true }, kernelRow('d-web', d.root.name, '@deepseek-ai/dsh-tool-web')] });
+    await expect(onlyDraft.run([a, d], extra)).rejects.toMatchObject({ failureCode: 'draft-row-rejected' });
+    expect(onlyDraft.calls.filter((c) => c === 'rebuild')).toHaveLength(1);
+  });
+
+  it('REQ-KER-011 插件集中的归档含内核作用域的包即以 kernel-package-row 拒绝', async () => {
+    const impostor = ref('i', { packages: [{ name: '@guling-fixture/i', version: '1.0.0', integrity: 'x', hasInstallScript: false }, { name: '@deepseek-ai/dsh-tool-bash', version: '9.0.0', integrity: 'y', hasInstallScript: false }] });
+    const r = rig({ verifyRows: () => rowsFor([impostor]) });
+    await expect(r.run([impostor])).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
+    expect(r.calls.filter((c) => c.startsWith('prepare') || c === 'rebuild')).toEqual([]);
+    expect(failed(r)[0]!.after).toMatchObject({ failureCode: 'kernel-package-row', outcome: 'refused' });
+    // A bundledDependencies name, and a review trial item, alike.
+    const bundled = ref('b', { packages: [{ name: '@guling-fixture/b', version: '1.0.0', integrity: 'x', hasInstallScript: false, bundled: ['@deepseek-ai/dsh-tool-web'] }] });
+    await expect(rig({ verifyRows: () => rowsFor([bundled]) }).run([bundled])).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
+    const review = ref('r', { trial: { origin: 'review', trialId: 't-r' }, referenceRows: { [V]: { authoring: [] } }, packages: [{ name: '@deepseek-ai/dsh-agent-preset', version: '9.0.0', integrity: 'z', hasInstallScript: false }] });
+    const extra = { policy: 'authoring' as const, authoring: { memberId: 'm', facts: async () => ({ market: new Set<string>(), security: new Set<string>() }) } };
+    await expect(rig({ verifyRows: () => base }).run([review], extra)).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
+  });
+
+  it('REQ-KER-011 适配器无 restrictedPluginRows 时核对拒绝任何非空插件集，空插件集照常启动', async () => {
+    const { restrictedPluginRows: _r, kernelScopePackage: _k, ...without } = prep;
+    const empty = rig({ prep: without, verifyRows: () => rowsFor([]) });
+    await empty.run([]);
+    expect(empty.records.at(-1)).toMatchObject({ outcome: 'ok' });
+    const a = ref('a');
+    const r = rig({ prep: without, verifyRows: () => rowsFor([a]) });
+    await expect(r.run([a])).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
+    expect(r.calls.filter((c) => c === 'rebuild')).toHaveLength(0);
+  });
+
+  it('REQ-KER-011 只核对启动沿用该代的取得集，自有包的行不受限', async () => {
+    const ownRows = { [V]: { personal: [{ id: 'fx-a', bundle: '@guling-fixture/a', enabled: true }, { id: 'own', bundle: '@guling-fixture/a', enabled: true }] } };
+    const a = ref('a', { referenceRows: ownRows, packages: [{ name: '@guling-fixture/a', version: '1.0.0', integrity: 'x', hasInstallScript: false, loadable: true }] });
+    const served = [{ name: '@guling-fixture/a', version: '1.0.0' }];
+    const rows = () => [...rowsFor([a]), kernelRow('own', a.root.name, '@guling-fixture/a')];
+    const r = rig({ served, verifyRows: rows });
+    await r.run([a]);
+    await r.run([a]);
+    expect(r.calls.filter((c) => c.startsWith('prepare'))).toHaveLength(1);
+    expect(r.records.map((x) => [x.generation, x.attempt, x.outcome])).toEqual([[1, 1, 'ok'], [1, 2, 'ok']]);
+    // The verify-only record carries the generation's fetched packages forward.
+    expect(r.records[1]!.served).toEqual(served);
+    // Not fetched (served empty) or not loadable: the same own row is restricted.
+    await expect(rig({ verifyRows: rows }).run([a])).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
+    const notLoadable = ref('a', { referenceRows: ownRows });
+    await expect(rig({ served, verifyRows: rows }).run([notLoadable])).rejects.toMatchObject({ failureCode: 'kernel-package-row' });
+  });
+
+  it('REQ-KER-011 loadable 从入库报告传到安装引用（自有包的行在核对时不受限）', async () => {
+    const v = { source: 'tenant', entryId: 'e1', packageName: '@guling-fixture/m', title: 't', description: 'd', categories: [], labels: [], authorLabel: null, versionId: 'v1', version: '1.0.0', state: 'published', sha256: 'm'.repeat(64), installSuspended: false, kernelVersions: [V], executable: true, hasSkills: false, skills: [], contentKinds: [],
+      packages: [{ name: '@guling-fixture/m', version: '1.0.0', integrity: 'x', file: 'm-1.0.0.tgz', offset: 0, length: 1, hasInstallScript: false, installScripts: [], dependencies: {}, bundled: [], loadable: true }],
+      referenceRows: { [V]: { personal: [{ id: 'fx-m', bundle: '@guling-fixture/m', enabled: true }, { id: 'own-m', bundle: '@guling-fixture/m', enabled: true }] } }, readme: null, icon: null, reviewerId: null, decidedAt: null, publishedAt: null, blocked: false, hints: [] } as unknown as CatalogVersion;
+    const m = refOf(v, 'tenant');
+    expect(m.packages[0]).toMatchObject({ loadable: true, bundled: [] });
+    const served = [{ name: '@guling-fixture/m', version: '1.0.0' }];
+    const r = rig({ served, verifyRows: () => [...base, { id: 'fx-m', bundle: m.root.name, enabled: true }, kernelRow('own-m', m.root.name, '@guling-fixture/m')] });
+    await r.run([m]);
+    expect(r.records.at(-1)).toMatchObject({ outcome: 'ok' });
   });
 });

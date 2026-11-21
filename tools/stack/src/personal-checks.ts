@@ -169,7 +169,7 @@ export const pluginFixturesGuard: Check = async () => {
   if ((await envOf('package-source', 'PACKAGE_SOURCE_PROFILE')) !== profile) problems.push(`包源 profile ≠ ${profile}`);
   if (profile === 'default') {
     const m = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../deploy/compose/.generated/plugin-fixtures/default/manifest.json'), 'utf8')) as { fixtures: Record<string, unknown> };
-    if ('redteam-bundle' in m.fixtures) problems.push('缺省 profile 的产物含红队夹具');
+    if (['redteam-bundle', 'redteam-kernel-row'].some((f) => f in m.fixtures)) problems.push('缺省 profile 的产物含红队夹具');
   }
   return { name, ok: problems.length === 0, detail: problems.length > 0 ? problems.join('; ') : `开发形态显式开启；生产配置与未开启时拒绝；profile ${profile}` };
 };

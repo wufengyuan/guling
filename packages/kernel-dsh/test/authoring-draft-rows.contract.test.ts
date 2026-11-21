@@ -2,8 +2,9 @@
 // composition, read back with `--dump-config` and judged by the platform's own `parseRowList` and `compareRows`:
 // a new row of the draft is attributed to the draft (`# == <draft>`) and accepted as an observed row; a row inserted with
 // the id of an existing row is refused (duplicate id); a draft patching another bundle's row leaves that row attributed to
-// its bundle with its state unchanged. Synthetic bundles from a loopback registry; only for versions whose dialect declares
-// `authoringComposition`.
+// its bundle with its state unchanged. Spec 050 AC6: a draft row loads only the draft's own package; a draft row loading a
+// kernel package (even a harmless one) is restricted and the verdict is `draft-row-rejected`. Synthetic bundles from a
+// loopback registry; only for versions whose dialect declares `authoringComposition`.
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -15,7 +16,7 @@ import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile, withInstanceSecrets, type KernelRow } from '@guling/kernel-port';
 import { buildEnv } from '@guling/runtime-launcher';
-import { compareRows } from '../../core/src/dsh-plugins/preparation.ts';
+import { compareRows, restrictedVerdict } from '../../core/src/dsh-plugins/preparation.ts';
 import { DshAdapter, dialectFor } from '../src/index.ts';
 import { launchPolicyFor, localCreatorSkillsDir, localDshBin, productionVersion } from '../src/testing.ts';
 import { removeTempRoots, tempRoot } from './temp-root.ts';
@@ -58,7 +59,8 @@ const bundle = (name: string, patch: string) => ({
   'cordis.patch.yml': patch,
 });
 const DRAFTS: Record<string, string> = {
-  '@guling-e2e/draft-fresh': '- insert:\n    - id: draft-fresh-row\n      name: "@deepseek-ai/dsh-tool-todo"\n',
+  '@guling-e2e/draft-fresh': '- insert:\n    - id: draft-fresh-row\n      name: "@guling-e2e/draft-fresh"\n',
+  '@guling-e2e/draft-restricted': '- insert:\n    - id: draft-web-row\n      name: "@deepseek-ai/dsh-tool-web"\n    - id: draft-todo-row\n      name: "@deepseek-ai/dsh-tool-todo"\n',
   '@guling-e2e/draft-dup': '- insert:\n    - id: tool-bash\n      name: "@deepseek-ai/dsh-tool-todo"\n',
   '@guling-e2e/draft-patch': '- id: tool-web\n  disabled: false\n',
 };
@@ -135,6 +137,19 @@ describe.skipIf(!supported)(`DSH ${VERSION} 创作组合中草稿行的归属（
     const verdict = judge(rows, draft);
     expect(verdict).toMatchObject({ equal: true, draftRowRejected: false });
     expect(verdict.observed[draft]).toContain('draft-fresh-row');
+    // Spec 050: the draft's own fetched package (it has `main` and `index.js`) is loadable, so the row is not restricted.
+    expect(a!.profilePreparation!.restrictedPluginRows!(text, 'authoring', new Set([draft]))).toEqual([]);
+  });
+
+  it('REQ-PLG-005 草稿以新 id 加载受限内核包即被拒', async () => {
+    const draft = '@guling-e2e/draft-restricted';
+    const text = await draftDump(draft);
+    const rows = a!.profilePreparation!.parseRowList(text);
+    expect(rows.filter((r) => r.bundle === draft).map((r) => r.id).toSorted()).toEqual(['draft-todo-row', 'draft-web-row']);
+    const restricted = a!.profilePreparation!.restrictedPluginRows!(text, 'authoring', new Set([draft]));
+    // Both the network package and the harmless todo package: the allowlist fails closed.
+    expect(restricted).toEqual(['draft-todo-row', 'draft-web-row']);
+    expect(restrictedVerdict(restricted, rows, new Set([draft]))).toBe('draft-row-rejected');
   });
 
   it('REQ-PLG-005 草稿插入与已有行相同 id 的行即被拒（重复 id）', async () => {

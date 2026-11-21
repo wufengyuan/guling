@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile, withInstanceSecrets, type CompositionPolicy, type KernelPermissionRequest } from '@guling/kernel-port';
 import { buildEnv, launchLocal, relaunchLocal } from '@guling/runtime-launcher';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
-import { DIALECTS, DshAdapter, dialectFor } from '../src/index.ts';
+import { DIALECTS, DshAdapter, dialectFor, parseRowShapes } from '../src/index.ts';
 import { launchPolicyFor, localDshBin, productionVersion } from '../src/testing.ts';
 import { removeTempRoots, tempRoot } from './temp-root.ts';
 
@@ -96,6 +96,26 @@ describe(`DSH ${VERSION} 个人能力集（规格 040 AC1、AC2）`, () => {
     for (const p of ['baseline', 'personal', 'personal-no-local-tools'] as const) expect(prep.parseRowList(dump(p)), p).toEqual(prep.baseRows(p));
     const rows = prep.parseRowList(dump('personal'));
     for (const id of dialect.personalRows) expect(rows.find((r) => r.id === id), id).toMatchObject({ enabled: true });
+  });
+
+  it('REQ-KER-006 生成的基础行包与真实 --dump-config 相同', () => {
+    // Spec 050 AC2: package, row-level keys (without `disabled`) and config digest of every base row, per policy; rows
+    // whose config Guling's last layer writes (deployment-dependent) compare package and keys only.
+    const prep = dialect.profilePreparation;
+    const policies = ['baseline', 'personal', 'personal-no-local-tools', ...(dialect.capabilities.authoringComposition ? (['authoring'] as const) : [])] as const;
+    for (const p of policies) {
+      const shapes = prep.baseRowShapes[p]!;
+      const real = parseRowShapes(dump(p));
+      expect(real.map((r) => r.id).toSorted(), p).toEqual(Object.keys(shapes).toSorted());
+      for (const r of real) {
+        expect(r.pkg, `${p} ${r.id}`).toBe(prep.basePackages[r.id]);
+        expect(r.keys.filter((k) => k !== 'disabled'), `${p} ${r.id}`).toEqual([...shapes[r.id]!.keys]);
+        if ((prep.layerOwnedConfigRows[p] ?? []).includes(r.id)) expect(shapes[r.id]!.configSha256).toBe('layer-owned');
+        else expect(r.configSha256, `${p} ${r.id}`).toBe(shapes[r.id]!.configSha256);
+        for (const k of r.keys) expect(prep.rowKeys, k).toContain(k);
+      }
+      expect(newAdapter().profilePreparation!.restrictedPluginRows!(dump(p), p, new Set()), p).toEqual([]);
+    }
   });
 
   it('NFR-SEC-008 核对命令不求值补丁中的 !!js（配置字段与 disabled 条件中写文件的表达式都不执行）', () => {

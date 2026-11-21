@@ -36,9 +36,12 @@ export function dshPluginCommandOutsideDialects(files: { file: string; source: s
 // cases and the host's own npm registry) is exempt; tests and documents are not scanned.
 // Spec 044: the MCP client row's package name is the dialect's alone (`mcpServersOf` shape). Spec 046: so is the kernel's
 // HTTP transport spelling.
-const DIALECT_ONLY_TERMS = [/\bdsh-mcp-client\b/, /\bstreamable-http\b/, /\bplugin_manager\b/, /\binstall_bundle\b/, /\bcustomSkillDirs\b/, /\bagent-experience\b/, /\bcordis-plugin-development\b/, /\bediting-cordis-compositions\b/, /\bcordis-composition-reference\b/, /\bdsh-doc\b/, /\bpnpm_config_registry\b/, /\bnpm_config_registry\b/];
+const DIALECT_ONLY_TERMS = [/\bdsh-mcp-client\b/, /\bstreamable-http\b/, /\bplugin_manager\b/, /\binstall_bundle\b/, /\bcustomSkillDirs\b/, /\bagent-experience\b/, /\bcordis-plugin-development\b/, /\bediting-cordis-compositions\b/, /\bcordis-composition-reference\b/, /\bdsh-doc\b/, /\bpnpm_config_registry\b/, /\bnpm_config_registry\b/,
+  // Spec 050 AC9: the kernel's own packages a plugin row may (or may not) load are named only in the dialects.
+  /\bdsh-skill-filesystem\b/, /\bdsh-tool-bash\b/, /\bdsh-tool-web\b/, /\bdsh-mcp-manager\b/, /\bdsh-agent-preset\b/];
 // The intake scan script names the MCP client package for its display-only content-kind hint (spec 041, never a decision).
-const TERMS_EXEMPT = /^(packages\/kernel-dsh\/src\/dialects\/|tools\/kernel-upgrade-check\/|apps\/runtime-host\/sandbox\/intake\.ts$)/;
+// Spec 050: kernel-dsh's test helper resolves the Creator skills from the local agent-preset package (development only).
+const TERMS_EXEMPT = /^(packages\/kernel-dsh\/src\/dialects\/|packages\/kernel-dsh\/src\/testing\.ts$|tools\/kernel-upgrade-check\/|apps\/runtime-host\/sandbox\/intake\.ts$)/;
 
 /** Source lines outside the dialects that spell a dialect-only term. */
 export function dialectTermsOutsideDialects(files: { file: string; source: string }[]): DshCommandProblem[] {

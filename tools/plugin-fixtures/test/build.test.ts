@@ -94,8 +94,19 @@ describe('REQ-PLG-001 / REQ-KER-011 夹具构建（规格 040 T007）', () => {
     writeArtifacts(buildAll(), readManifest(), out);
     const def = JSON.parse(readFileSync(join(out, 'default', 'manifest.json'), 'utf8'));
     const iso = JSON.parse(readFileSync(join(out, 'isolation', 'manifest.json'), 'utf8'));
-    expect(Object.keys(def.fixtures)).not.toContain('redteam-bundle');
-    expect(Object.keys(iso.fixtures)).toContain('redteam-bundle');
-    expect(Object.keys(iso.fixtures).length).toBe(Object.keys(def.fixtures).length + 1);
+    for (const f of ['redteam-bundle', 'redteam-kernel-row']) {
+      expect(Object.keys(def.fixtures)).not.toContain(f);
+      expect(Object.keys(iso.fixtures)).toContain(f);
+    }
+    expect(Object.keys(iso.fixtures).length).toBe(Object.keys(def.fixtures).length + 2);
+  });
+
+  it('NFR-SEC-008 只含配置的红队夹具静态分类为不可执行，包清单带 loadable（规格 050 AC7）', () => {
+    const byName = Object.fromEntries(buildAll().map((b) => [b.fixture, b.entry]));
+    expect(byName['redteam-kernel-row']).toMatchObject({ executableStatic: false, hasSkills: false, profiles: ['isolation'] });
+    expect(byName['redteam-kernel-row']!.packages).toEqual([expect.objectContaining({ name: '@guling-fixture/redteam-kernel-row', loadable: false, bundled: [] })]);
+    expect(byName['host-tool']!.packages[0]).toMatchObject({ loadable: true });
+    // No fixture (nor any of its dependencies) carries a package of the kernel's scope.
+    for (const b of Object.values(byName)) for (const p of b.packages) expect(p.name.startsWith('@deepseek-ai/'), p.name).toBe(false);
   });
 });

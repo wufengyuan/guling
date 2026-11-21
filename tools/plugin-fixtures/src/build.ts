@@ -2,7 +2,7 @@
 // manifest and the per-profile artifact directories. Pure Node; no registry access (every dependency is a fixture too).
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { classifyArchiveFiles } from '@guling/core';
+import { classifyArchiveFiles, classifyPackage, isStaticallyLoadable } from '@guling/core';
 import type { CompositionPolicy, KernelRow } from '@guling/kernel-port';
 import { archiveBytes, closure, packDir, type BuiltPackage } from '@guling/plugin-archive';
 import { integrityOf as integrity, readArchive as readArchiveCore, sha256Hex } from './tar.ts';
@@ -12,7 +12,7 @@ export const FIXTURES_DIR = join(REPO, 'e2e/fixtures/dsh-plugins');
 export const MANIFEST_PATH = join(FIXTURES_DIR, 'manifest.json');
 export const OUT_DIR = join(REPO, 'deploy/compose/.generated/plugin-fixtures');
 /** Fixtures that only the isolation profile gets (spec 040 AC20). */
-export const ISOLATION_ONLY = new Set(['redteam-bundle']);
+export const ISOLATION_ONLY = new Set(['redteam-bundle', 'redteam-kernel-row']);
 
 export const sha256 = sha256Hex;
 export const integrityOf = integrity;
@@ -23,6 +23,10 @@ export interface ManifestPackage {
   integrity: string;
   file: string;
   hasInstallScript: boolean;
+  /** Spec 050: statically loadable (the classifier's `isStaticallyLoadable`, as the intake report records it). */
+  loadable: boolean;
+  /** Spec 050: the package's own `bundledDependencies` names (kernel-scope check at every verify). */
+  bundled: string[];
 }
 
 export interface ManifestFixture {
@@ -69,7 +73,7 @@ export function buildArchive(fixture: string, root: BuiltPackage, deps: BuiltPac
     entry: {
       sha256: sha,
       root: { name: root.name, version: root.version },
-      packages: all.map((p) => ({ name: p.name, version: p.version, integrity: p.integrity, file: p.file, hasInstallScript: p.hasInstallScript })),
+      packages: all.map((p) => ({ name: p.name, version: p.version, integrity: p.integrity, file: p.file, hasInstallScript: p.hasInstallScript, loadable: isStaticallyLoadable(p.content.manifest, p.content.files), bundled: classifyPackage(p.content).bundled.filter((b) => b !== '*') })),
       bundled: doc.bundled,
       executableStatic: cls.executableStatic,
       hasSkills: cls.hasSkills,

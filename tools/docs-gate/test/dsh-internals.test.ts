@@ -96,3 +96,17 @@ describe('REQ-PLG-005 每个版本的 Creator skill 名只在方言中（规格 
     expect(found.map((p) => p.file)).toEqual(['apps/runtime-host/image/check.ts']);
   });
 });
+
+describe('REQ-KER-006 内核包名只在方言中（规格 050 AC9）', () => {
+  it('REQ-KER-006 内核包名只能写在方言中', () => {
+    const names = ['dsh-skill-filesystem', 'dsh-tool-bash', 'dsh-tool-web', 'dsh-mcp-manager', 'dsh-agent-preset'];
+    const found = dialectTermsOutsideDialects([
+      ...names.map((n) => ({ file: 'packages/kernel-dsh/src/dialects/v0_2_2.ts', source: `allowed: ['@deepseek-ai/${n}'],` })),
+      { file: 'packages/kernel-dsh/src/testing.ts', source: "fromDsh.resolve('@deepseek-ai/dsh-agent-preset/package.json')" },
+      { file: 'packages/core/test/x.test.ts', source: "pkg: '@deepseek-ai/dsh-tool-bash'" },
+      ...names.map((n) => ({ file: `packages/core/src/market/${n}.ts`, source: `if (name === '@deepseek-ai/${n}') deny();` })),
+      { file: 'apps/server/src/y.ts', source: '// dsh-tool-web is a kernel package (comment only)' },
+    ]);
+    expect(found.map((p) => p.file)).toEqual(names.map((n) => `packages/core/src/market/${n}.ts`));
+  });
+});

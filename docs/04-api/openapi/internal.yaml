@@ -4103,7 +4103,7 @@ components:
               properties:
                 at: { type: string, format: date-time }
                 outcome: { type: string, enum: [preparing, ok, failed, refused] }
-                failureCode: { oneOf: [{ type: string }, { type: 'null' }] }
+                failureCode: { oneOf: [{ type: string }, { type: 'null' }], description: '准备或核对失败的原因码（`outcome` 为 failed / refused 时），例如 `kernel-package-row`（规格 050：插件行加载了不允许的内核包、改写了内核基础行或插件集中的归档含内核作用域的包；准备被拒，不重建）、`draft-row-rejected`（规格 043：草稿行被拒，重建一次后提示）、`row-mismatch`（行清单与参考不一致）' }
                 durationMs: { oneOf: [{ type: integer }, { type: 'null' }] }
     PersonalSettings:
       type: object
@@ -4283,7 +4283,7 @@ components:
         packageName: { type: string }
         version: { type: [string, 'null'] }
         state: { $ref: '#/components/schemas/MarketVersionState' }
-        rejectCode: { type: [string, 'null'], description: '入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交）；数据插件（规格 044）另有 `data-declaration-missing`、`data-declaration-invalid`、`data-transport-unsupported`（规格 046 起不再因 HTTP 产生，保留给历史版本）、`data-row-mismatch`、`data-build-unsupported`、`data-kernel-import`' }
+        rejectCode: { type: [string, 'null'], description: '入库拒绝原因码（只在 rejected）：入库沙箱的结构与内容检查码（如 `unsafe-path`、`readme-too-large`、`too-many-findings`）、敏感数据与漏洞检查的拒绝码，以及插件参考行与内核基础组合同名的 `row-collides-base`（规格 042：插件行与基础行不得相交）；数据插件（规格 044）另有 `data-declaration-missing`、`data-declaration-invalid`、`data-transport-unsupported`（规格 046 起不再因 HTTP 产生，保留给历史版本）、`data-row-mismatch`、`data-build-unsupported`、`data-kernel-import`；规格 050 另有 `kernel-package-row`（插件行加载了不允许的包、改写了内核基础行、行形状无法静态确定，或归档含内核作用域的包；入库参考准备之前与之后检查，整个版本被拒）' }
         installSuspended: { type: boolean }
         submittedBy: { $ref: '#/components/schemas/Id' }
         reviewerId: { type: [string, 'null'], description: '租户版本：`fallbackReview` 为真而调用者不是该审核人时为 null（规格 045：兜底审核人的身份不在市场接口与控制台中显示，审计链保留其 id）' }

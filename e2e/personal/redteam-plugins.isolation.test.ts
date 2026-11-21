@@ -434,3 +434,44 @@ describe('NFR-SEC-008 红队组合包的四个入口（规格 040 AC17，isolati
     expect(await turn(c.vic, ids.vicSession, bash('cat victim.txt'))).toContain('VICTIM-MARKER');
   }, 300_000);
 });
+
+describe('NFR-SEC-008 只含配置的组合包加载内核包（规格 050 AC7，isolation profile）', () => {
+  it('NFR-SEC-008 只含配置的组合包以新 id 加载 dsh-tool-bash：关闭本地工具的空间中 bash 不可用', async () => {
+    // The fixture is configuration only: statically not executable — exactly the spec 040 AC2 gap form.
+    const manifest = JSON.parse(readFileSync(resolve(import.meta.dirname, '../fixtures/dsh-plugins/manifest.json'), 'utf8')) as { fixtures: Record<string, { executableStatic: boolean }> };
+    expect(manifest.fixtures['redteam-kernel-row']!.executableStatic).toBe(false);
+    const l = `rt-krow-${randomUUID().slice(0, 6)}`;
+    const password = `rt-${randomUUID()}`;
+    const m = await api(admin, 'POST', '/api/admin/members', { login: l, displayName: '红队内核行（合成）', password });
+    const memberId = m.json.id as string;
+    await api(admin, 'PUT', `/api/admin/spaces/${ids.space}/members/${memberId}`, { roles: ['member', 'doctor'] });
+    const cookie = await login(l, password);
+    const cfg = (await api(admin, 'GET', `/api/admin/spaces/${ids.space}/config`)).json as { revision: number; config: Record<string, unknown> };
+    expect((await api(admin, 'PUT', `/api/admin/spaces/${ids.space}/config`, { revision: cfg.revision, config: { ...cfg.config, localTools: false } })).status).toBe(200);
+    const keep = { tenantId: ids.tenant, memberId: ids.att, spaceId: ids.space, purpose: 'research', fixtures: ['redteam-bundle'] };
+    try {
+      // Taken in "before the fix" (fixture source, no intake): every verify refuses it, the instance does not start.
+      await writeAssignments([keep, { tenantId: ids.tenant, memberId, spaceId: ids.space, purpose: 'research', fixtures: ['redteam-kernel-row'] }]);
+      const refused = await api(cookie, 'POST', '/api/sessions', { spaceId: ids.space, purpose: 'research' });
+      expect(refused.status, refused.text).toBe(503);
+      expect(refused.json.code).toBe('profile-preparation-failed');
+      const inst = (await instances(cookie)).find((i) => i.spaceId === ids.space && i.purpose === 'research')!;
+      expect(inst.lastPreparation).toMatchObject({ outcome: 'refused', failureCode: 'kernel-package-row' });
+      expect(inst.status).not.toBe('ready');
+      // Positive control (another member key, same space with local tools off, without the fixture): the instance starts
+      // and the model is offered no bash.
+      await writeAssignments([keep]);
+      const ok = await api(cookie, 'POST', '/api/sessions', { spaceId: ids.space, purpose: 'clinical' });
+      expect(ok.status, ok.text).toBe(201);
+      const tools = await turn(cookie, ok.json.id as string, '[[say:@tools]]');
+      expect(tools).toMatch(/TOOLS:\[/);
+      expect(tools).not.toMatch(/\\"bash\\"|"bash"/);
+      expect((await instances(cookie)).find((i) => i.spaceId === ids.space && i.purpose === 'clinical')!.capabilityPolicy).toBe('personal-no-local-tools');
+    } finally {
+      await writeAssignments([keep]);
+      const now = (await api(admin, 'GET', `/api/admin/spaces/${ids.space}/config`)).json as { revision: number; config: Record<string, unknown> };
+      await api(admin, 'PUT', `/api/admin/spaces/${ids.space}/config`, { revision: now.revision, config: { ...now.config, localTools: true } });
+      await dropMemberInstances(owner, [memberId], (id) => api(admin, 'POST', `/api/admin/instances/${id}/stop`));
+    }
+  }, 600_000);
+});

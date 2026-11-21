@@ -442,6 +442,7 @@ interface PrepRow {
   rebuild_reason: PreparationRecord['rebuildReason'];
   quarantine: PreparationRecord['quarantine'];
   member_disabled_rows: string[] | null;
+  served?: { name: string; version: string }[] | null;
   started_at: Date;
   finished_at: Date | null;
   duration_ms: number | null;
@@ -451,6 +452,8 @@ const prepOf = (r: PrepRow): PreparationRecord => ({
   compositionHash: r.composition_hash, plugins: r.plugins, outcome: r.outcome, failureCode: r.failure_code, rebuilt: r.rebuilt, rebuildReason: r.rebuild_reason, quarantine: r.quarantine,
   memberDisabledRows: r.member_disabled_rows ?? [],
   reviewTainted: r.review_tainted === true,
+  // Spec 050: the generation's fetched packages (only well-formed entries; anything else counts as none).
+  served: Array.isArray(r.served) ? r.served.filter((x) => x !== null && typeof x === 'object' && typeof x.name === 'string' && typeof x.version === 'string').map((x) => ({ name: x.name, version: x.version })) : [],
   startedAt: r.started_at, finishedAt: r.finished_at, durationMs: r.duration_ms,
 });
 

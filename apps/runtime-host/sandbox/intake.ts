@@ -248,6 +248,7 @@ interface PackageContent {
 interface ClassifyModule {
   isRegistrySpec(spec: unknown): boolean;
   hasInstallScript(manifest: Record<string, unknown>, files: readonly { path: string }[]): boolean;
+  isStaticallyLoadable(manifest: Record<string, unknown>, files: readonly { path: string }[]): boolean;
   classifyPackage(p: PackageContent): { executable: boolean; reasons: string[]; hasInstallScript: boolean; bundle: boolean; skills: { name: string; description: string }[]; bundled: string[] };
   classifyArchiveFiles(ps: readonly PackageContent[]): { executableStatic: boolean; reasons: string[]; hasSkills: boolean; skills: { name: string; description: string }[] };
   skillEntries(p: PackageContent): { name: string; description: string; body: Uint8Array }[];
@@ -581,7 +582,7 @@ async function main(): Promise<void> {
     const eng = p.pj.engines;
     const engines: Record<string, string> = {};
     if (isObj(eng)) for (const [k, v] of Object.entries(eng).slice(0, 16)) if (/^[a-z0-9._-]{1,32}$/.test(k) && typeof v === 'string' && v.length <= 128) engines[k] = outString(i, 'package.json#engines', v);
-    return { name: p.name, version: p.version, integrity: p.integrity, file: p.file, offset: p.offset, length: p.length, hasInstallScript: one.hasInstallScript, installScripts, dependencies: deps, ...(Object.keys(engines).length > 0 ? { engines } : {}), bundled: one.bundled.filter((b) => b !== '*' && /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/.test(b)), declaresBundle: one.bundle };
+    return { name: p.name, version: p.version, integrity: p.integrity, file: p.file, offset: p.offset, length: p.length, hasInstallScript: one.hasInstallScript, installScripts, dependencies: deps, ...(Object.keys(engines).length > 0 ? { engines } : {}), bundled: one.bundled.filter((b) => b !== '*' && /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/.test(b)), declaresBundle: one.bundle, loadable: classify.isStaticallyLoadable(p.pj as Record<string, unknown>, p.content) };
   });
   // Spec 042: each skill's SKILL.md body (front matter removed) from the bundle packages, first by package order. Any
   // sensitive hit — exempted or not — drops the body (security review M3a); the file itself was already scanned above.

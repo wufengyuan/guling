@@ -47,6 +47,8 @@ export interface ReportPackage extends Triple {
   dependencies: Record<string, Record<string, string>>;
   bundled: string[];
   declaresBundle: boolean;
+  /** Spec 050: statically loadable (an entry field or a JS file; the classifier's `isStaticallyLoadable`). Absent: not loadable. */
+  loadable?: boolean;
   /** `engines` of package.json (the package source's metadata carries it; engineStrict). */
   engines?: Record<string, string>;
 }

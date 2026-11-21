@@ -1,6 +1,7 @@
 // The loopback view registry of an intake `reference` sandbox (spec 041 design 4.2): 127.0.0.1:18082 serves exactly the
 // candidate archive of this job (`GULING_INTAKE_DIR`/archive) with the package source's metadata rules (registry-view.ts,
 // copied into the sandbox root). Its answers are never a decision basis: reference rows are consistency data only.
+// Spec 050: every package file it hands out is reported on stdout (`served {"name","version"}`) to the prep runner.
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -41,6 +42,8 @@ const server = createServer((req, res) => {
       const p = view.viewTarball(packages.filter((x) => x.name === decodeURIComponent(t[1]!) && x.file === t[2]));
       const bytes = read.files.get(`packages/${p.file}`)!;
       if (archive.integrityOf(bytes) !== p.integrity) return send(500, '{"code":"integrity-mismatch-refused"}');
+      // Spec 050: one line per package file handed out, for the launcher's served list (never a decision on its own).
+      process.stdout.write(`served ${JSON.stringify({ name: p.name, version: p.version })}\n`);
       return send(200, bytes, 'application/octet-stream');
     }
     const name = decodeURIComponent(url.slice(1));

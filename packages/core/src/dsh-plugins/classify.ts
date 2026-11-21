@@ -101,6 +101,14 @@ export function entryPointReasons(manifest: Record<string, unknown>): string[] {
   return out;
 }
 
+/**
+ * Spec 050 design §5: whether a package is statically loadable as code — an entry-point field (as above) or any JS file.
+ * The intake report records it per package (`loadable`); only such packages may be loaded by the composition's own rows.
+ */
+export function isStaticallyLoadable(manifest: Record<string, unknown>, files: readonly { path: string }[]): boolean {
+  return entryPointReasons(manifest).length > 0 || files.some((f) => JS_EXT.test(f.path));
+}
+
 /** Install scripts by package content: an install hook, or a `binding.gyp` (an implicit `node-gyp rebuild`). */
 export function hasInstallScript(manifest: Record<string, unknown>, files: readonly { path: string }[]): boolean {
   const scripts = manifest.scripts;

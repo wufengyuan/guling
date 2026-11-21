@@ -128,7 +128,7 @@ describe('NFR-SEC-010 入库宿主（规格 041 AC5）', () => {
     const add = { entry: ENTRY, args: ['plugin', '--profile', 'acp', 'add', '@acme/root@1.0.0', '--registry=http://127.0.0.1:18082/', '--ignore-scripts'] };
     const verify = { policy: 'personal', exec: { entry: ENTRY, args: ['--profile', 'acp', '--patch', '${INSTANCE_ROOT}/profile/p.yml', '--dump-config'] }, profileFiles: [{ name: 'p.yml', content: '[]' }], profile: { generation: 1, profileDir: 'profiles/acp', entries: SHAPE.entries, present: [], homePatch: 'cordis.patch.yml' } };
     const out = await r.launcher.intakeReference('job-0000000f', [{ entry: ENTRY, args: ['--profile', 'acp', '--dump-config'] }, add], { HOME: '${INSTANCE_ROOT}/home' }, [verify]);
-    expect(out).toEqual({ code: 0, tail: 'ok', verify: [{ policy: 'personal', code: 0, stdout: 'rows' }] });
+    expect(out).toEqual({ code: 0, tail: 'ok', verify: [{ policy: 'personal', code: 0, stdout: 'rows' }], served: [] });
     // Security review L3: the reference sandbox's input holds only the archive (no path HMAC key, no formats).
     const refIn = (r.aux.specs.filter((s) => s.id.endsWith('-ir'))[0]!.spec.mounts as { destination: string; source: string }[]).find((m) => m.destination === '/in')!.source;
     expect(readdirSync(refIn)).toEqual(['archive']);
@@ -140,6 +140,25 @@ describe('NFR-SEC-010 入库宿主（规格 041 AC5）', () => {
     expect(mounts(ver!)).not.toContain('/in:ro');
     // A run outside the fixed shape is refused before any sandbox.
     expect(await code(r.launcher.intakeReference('job-0000000f', [{ entry: ENTRY, args: ['plugin', '--profile', 'acp', 'add', 'x@1.0.0', '--registry=https://registry.npmjs.org/', '--ignore-scripts'] }], {}, [verify]))).toBe('launch-invalid');
+  });
+
+  it('REQ-KER-011 参考准备的取得集经启动器校验形状、上限并只保留候选归档的包（规格 050）', async () => {
+    const r = intakeRig();
+    const pkgs = [{ name: '@acme/root', version: '1.0.0' }, { name: 'dep-a', version: '2.0.0' }];
+    r.aux.run = async () => ({ code: 0, stdout: Buffer.from(JSON.stringify({ packages: pkgs })), timedOut: false });
+    await r.launcher.intakeScan('job-00000020', Buffer.from('a'), [], KEY);
+    let served: unknown = [];
+    r.aux.run = async (id) => (id.endsWith('-ir') ? { code: 0, stdout: Buffer.from(JSON.stringify({ report: [{ run: 0, code: 0, tail: 'ok' }], served })), timedOut: false } : { code: 0, stdout: Buffer.from('rows'), timedOut: false });
+    const run = async () => (await r.launcher.intakeReference('job-00000020', [{ entry: ENTRY, args: ['--profile', 'acp', '--dump-config'] }], { HOME: '${INSTANCE_ROOT}/home' }, [])).served;
+    served = [{ name: '@acme/root', version: '1.0.0' }, { name: '@acme/root', version: '1.0.0' }, { name: 'stray', version: '1.0.0' }, { name: 'dep-a', version: '9.9.9' }];
+    expect(await run()).toEqual([{ name: '@acme/root', version: '1.0.0' }]);
+    // Malformed entries or more than 256 entries: none at all (own-package rows then count as restricted).
+    served = [{ name: '@acme/root', version: '1.0.0' }, { name: 1 }];
+    expect(await run()).toEqual([]);
+    served = Array.from({ length: 257 }, () => ({ name: '@acme/root', version: '1.0.0' }));
+    expect(await run()).toEqual([]);
+    served = 'x';
+    expect(await run()).toEqual([]);
   });
 
   it('REQ-PLG-004 读取文件的任务用后即删除', async () => {

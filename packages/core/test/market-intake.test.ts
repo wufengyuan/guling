@@ -189,3 +189,120 @@ describe('规格 042 入库记录 skill 正文与行冲突', () => {
     expect(baseRowCollision([{ id: 'tool-bash', bundle: '@x/p', enabled: false }], base)).toBe(true);
   });
 });
+
+// ── Spec 050: the intake worker's row-package checks (worker with an in-memory repository, intake host and kernel) ──────
+describe('规格 050 入库：插件行加载的包与内核作用域的包', () => {
+  const ALLOWED = ['@deepseek-ai/dsh-mcp-client', '@deepseek-ai/dsh-skill-filesystem'];
+  const BASE_ROWS = [{ id: 'tool-subagent', bundle: '@deepseek-ai/dsh-base', enabled: true }, { id: 'tool-todo', bundle: '@deepseek-ai/dsh-base', enabled: true }];
+  type Row = { id: string; bundle: string; enabled: boolean; pkg?: string; pristine?: boolean };
+  // Test double of the dialect's judgement (the real one is tested in kernel-dsh): base rows only while pristine, the
+  // allowlist exactly, the kernel scope restricted, otherwise only the composition's own packages.
+  const restrictedOf = (stdout: string, own: ReadonlySet<string>) => (JSON.parse(stdout) as Row[]).filter((r) => r.pkg !== undefined && !(BASE_ROWS.some((b) => b.id === r.id) && r.pristine !== false) && (r.pkg.startsWith('@deepseek-ai/') ? !ALLOWED.includes(r.pkg) : !own.has(r.pkg))).map((r) => r.id).toSorted();
+  const basePrep = {
+    bootstrapCommand: () => ({ entry: 'k', args: ['bootstrap'] }),
+    addCommand: (p: { name: string; version: string }) => ({ entry: 'k', args: ['add', `${p.name}@${p.version}`] }),
+    verifyCommand: (paths: string[]) => ({ entry: 'k', args: ['verify', ...paths] }),
+    buildCommand: () => ({ entry: 'k', args: [] }),
+    engineIncompatible: () => false,
+    layout: { profileDir: 'profiles/acp', readOnlyEntries: [{ name: 'package.json', kind: 'file' as const }], emptyProfileEntries: [], homePatch: 'p.yml' },
+    skillRoots: { dshHome: 'skills', agentsHome: 'skills' },
+    parseRowList: (s: string) => (JSON.parse(s) as Row[]).map(({ id, bundle, enabled }) => ({ id, bundle, enabled })),
+    baseRows: () => BASE_ROWS.map((r) => ({ ...r })),
+    restrictedPluginRows: (s: string, _p: string, own: ReadonlySet<string>) => restrictedOf(s, own),
+    kernelScopePackage: (n: string) => n.startsWith('@deepseek-ai/'),
+  };
+
+  async function intake(o: { root?: string; extraPackages?: { name: string; o?: Partial<IntakeReport['packages'][number]> }[]; rootOpts?: Partial<IntakeReport['packages'][number]>; files?: IntakeReport['files']; rows?: Row[]; served?: { name: string; version: string }[]; prep?: Record<string, unknown> }) {
+    const { MarketIntakeWorker } = await import('../src/index.ts');
+    const rootName = o.root ?? '@acme/config-only';
+    const names = [rootName, ...(o.extraPackages ?? []).map((p) => p.name)];
+    const archive = Buffer.alloc(names.length * 100 + 24, 7);
+    names.forEach((_, i) => archive.fill(i + 1, i * 100, i * 100 + 100));
+    const sha256 = createHash('sha256').update(archive).digest('hex');
+    const packages = names.map((name, i) => pkg({ name, version: '1.0.0', integrity: `sha512-${createHash('sha512').update(archive.subarray(i * 100, i * 100 + 100)).digest('base64')}` }, { offset: i * 100, length: 100, ...(i === 0 ? o.rootOpts : o.extraPackages![i - 1]!.o) }));
+    const rep = report({ archiveSha256: sha256, root: { name: rootName, version: '1.0.0' }, packages, files: o.files ?? [] });
+    const results: { rejectCode: string | null; state: string }[] = [];
+    let references = 0;
+    const clockNow = new Date();
+    const repo = {
+      pending: async () => (results.length === 0 ? [{ source: 'tenant' as const, tenantId: 't', versionId: 'v1', attempts: 0 }] : []),
+      claim: async () => ({ source: 'tenant' as const, tenantId: 't', versionId: 'v1', sha256, bytes: archive.length, entryId: 'e1', entryPackageName: rootName, attempts: 0, submittedBy: 'm1', reviewerId: 'r1', auditTenant: 't' }),
+      requeue: async () => undefined, archive: async () => archive, decisions: async () => [], registry: async () => [],
+      vulndbLatest: async () => ({ id: 'db1', updatedAt: new Date(clockNow.getTime() - 86_400_000), digest: 'dg', importedAt: clockNow }),
+      conflicts: async () => [], lock: async () => undefined, versionTaken: async () => false, request: async () => undefined,
+      finish: async (_c: unknown, r: { rejectCode: string | null; state: string }) => (results.push(r), true),
+    };
+    const rows = o.rows ?? [...BASE_ROWS];
+    const host = {
+      hosts: () => [{ hostId: 'h1', kernelVersion: 'k1' }],
+      scan: async () => rep,
+      vuln: async () => ({ result: {}, vulndbSha256: 'dg' }),
+      reference: async (_h: string, r: { verify: { policy: string }[] }) => {
+        references += 1;
+        return { code: 0, tail: '', verify: r.verify.map((x) => ({ policy: x.policy, code: 0, stdout: JSON.stringify(rows) })), ...(o.served === undefined ? {} : { served: o.served }) };
+      },
+      readFile: async () => Buffer.alloc(0), done: async () => undefined, recycle: async () => undefined, health: async () => ({ bootNonce: 'n' }),
+    };
+    const adapter = { capabilities: { authoringComposition: false }, plan: () => ({ files: [], env: {} }), profilePreparation: { ...basePrep, ...o.prep } };
+    for (const [k, val] of Object.entries(o.prep ?? {})) if (val === undefined) delete (adapter.profilePreparation as Record<string, unknown>)[k];
+    const worker = new MarketIntakeWorker({ repo: repo as never, host: host as never, audit: { record: () => undefined }, clock: { now: () => clockNow }, formats: [], pathHmacKey: Buffer.alloc(32, 1), kernels: [{ version: 'k1', adapter: adapter as never }] });
+    await worker.tick();
+    return { result: results[0]!, references };
+  }
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this block
+  const row = (id: string, p: string): Row => ({ id, bundle: '@acme/config-only', enabled: true, pkg: p });
+
+  it('REQ-PLG-004 只含配置的组合包以新 id 加载 dsh-tool-bash、dsh-tool-web 或 dsh-mcp-manager 即以 kernel-package-row 拒绝', async () => {
+    for (const p of ['@deepseek-ai/dsh-tool-bash', '@deepseek-ai/dsh-tool-web', '@deepseek-ai/dsh-mcp-manager']) {
+      const r = await intake({ rows: [...BASE_ROWS, row('cfg-row', p)] });
+      expect(r.result, p).toMatchObject({ state: 'rejected', rejectCode: 'kernel-package-row' });
+      expect(r.references).toBe(1);
+    }
+    // Control: an allowed package, and the composition's own loadable package actually served, are taken in.
+    expect((await intake({ rows: [...BASE_ROWS, row('mcp-row', '@deepseek-ai/dsh-mcp-client')] })).result.state).toBe('pending-review');
+    const own = { root: '@acme/own', rootOpts: { loadable: true }, rows: [...BASE_ROWS, { ...row('own-row', '@acme/own'), bundle: '@acme/own' }] };
+    expect((await intake({ ...own, served: [{ name: '@acme/own', version: '1.0.0' }] })).result.state).toBe('pending-review');
+    // Not served (or the host did not say), or served under another version: the own row is restricted.
+    expect((await intake(own)).result.rejectCode).toBe('kernel-package-row');
+    expect((await intake({ ...own, served: [{ name: '@acme/own', version: '9.9.9' }] })).result.rejectCode).toBe('kernel-package-row');
+  });
+
+  it('REQ-PLG-004 只含配置的组合包修补 tool-subagent 的配置即以 kernel-package-row 拒绝', async () => {
+    const r = await intake({ rows: [{ ...BASE_ROWS[0]!, pkg: '@deepseek-ai/dsh-tool-subagent', pristine: false }, BASE_ROWS[1]!] });
+    expect(r.result).toMatchObject({ state: 'rejected', rejectCode: 'kernel-package-row' });
+    expect((await intake({ rows: [{ ...BASE_ROWS[0]!, pkg: '@deepseek-ai/dsh-tool-subagent' }, BASE_ROWS[1]!] })).result.state).toBe('pending-review');
+  });
+
+  it('REQ-PLG-004 归档含内核作用域的包即以 kernel-package-row 拒绝', async () => {
+    const cases = [
+      { root: '@deepseek-ai/dsh-tool-bash' },
+      { extraPackages: [{ name: '@deepseek-ai/dsh-tool-web' }] },
+      { rootOpts: { bundled: ['@deepseek-ai/dsh-tool-bash'] } },
+      { files: [{ package: 0, path: 'node_modules/@deepseek-ai/dsh-tool-bash/index.js', size: 1, sha256: 'c'.repeat(64) }] },
+    ];
+    for (const c of cases) {
+      const r = await intake(c);
+      expect(r.result, JSON.stringify(c)).toMatchObject({ state: 'rejected', rejectCode: 'kernel-package-row' });
+      expect(r.references, JSON.stringify(c)).toBe(0);
+    }
+  });
+
+  it('REQ-KER-011 适配器无 kernelScopePackage 时入库按全部包在作用域内处理', async () => {
+    const r = await intake({ prep: { kernelScopePackage: undefined } });
+    expect(r.result).toMatchObject({ state: 'rejected', rejectCode: 'kernel-package-row' });
+    expect(r.references).toBe(0);
+  });
+
+  it('REQ-KER-011 适配器无 restrictedPluginRows 时入库拒绝每个归档', async () => {
+    const r = await intake({ prep: { restrictedPluginRows: undefined } });
+    expect(r.result).toMatchObject({ state: 'rejected', rejectCode: 'kernel-package-row' });
+    expect(r.references).toBe(0);
+  });
+
+  it('REQ-PLG-001 插入 agent 预设行的组合包以 kernel-package-row 拒绝', async () => {
+    // T002 E2: the preset row's child entries load other packages once a registry row is present (both versions), so the
+    // preset package is not allowed: the compatibility fixture `agent-preset-row` (its patch form) is rejected.
+    const r = await intake({ root: '@guling-fixture/agent-preset-row', rows: [...BASE_ROWS, { id: 'fx-agent-preset', bundle: '@guling-fixture/agent-preset-row', enabled: true, pkg: '@deepseek-ai/dsh-agent-preset' }] });
+    expect(r.result).toMatchObject({ state: 'rejected', rejectCode: 'kernel-package-row' });
+  });
+});

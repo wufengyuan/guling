@@ -1,0 +1,93 @@
+# == @deepseek-ai/dsh-base
+- id: tools
+  name: '@deepseek-ai/dsh-tools'
+- id: tool-plugin-manager
+  name: '@deepseek-ai/dsh-plugin-manager/tools'
+  disabled: true
+# == @deepseek-ai/dsh-base, patched by @guling-e2e/own
+- id: tool-subagent
+  name: '@deepseek-ai/dsh-tool-subagent'
+  config:
+    provider: fork
+    toolName: subagent
+# == @deepseek-ai/dsh-base
+- id: tool-todo
+  name: '@deepseek-ai/dsh-tool-todo'
+  inject:
+    - tools
+  config:
+    allowParallelInProgress: true
+- id: acp
+  name: '@deepseek-ai/dsh-acp'
+  config:
+    provider: guling
+    model: some-other-model
+# == @guling-e2e/own
+- id: own-main
+  name: '@guling-e2e/own'
+- id: own-sub
+  name: '@guling-e2e/own/lib/x.js'
+- id: own-dotdot
+  name: '@guling-e2e/own/../x'
+- id: own-dot
+  name: '@guling-e2e/own/./x'
+- id: own-dotx
+  name: '@guling-e2e/own/.x'
+- id: own-dotend
+  name: '@guling-e2e/own/.'
+- id: own-root-config
+  name: '@guling-e2e/own'
+  config:
+    id: synthetic
+    name: Synthetic
+- id: mcp
+  name: '@deepseek-ai/dsh-mcp-client'
+  config:
+    serverName: syn
+    transport: stdio
+- id: mcp-sub
+  name: '@deepseek-ai/dsh-mcp-client/lib/index.js'
+- id: bash
+  name: '@deepseek-ai/dsh-tool-bash'
+- id: bash-off
+  name: '@deepseek-ai/dsh-tool-bash'
+  disabled: true
+- id: web
+  name: '@deepseek-ai/dsh-tool-web'
+- id: mcp-manager
+  name: '@deepseek-ai/dsh-mcp-manager'
+- id: no-name
+  config:
+    a: 1
+- id: js-name
+  name: !!js "'@guling-e2e/own'"
+- id: str-tag
+  name: !!str '@guling-e2e/own'
+- id: abs
+  name: /tmp/synthetic/x.js
+- id: file-url
+  name: file:///tmp/synthetic/x.js
+- id: node-fs
+  name: node:fs
+- id: builtin-fs
+  name: fs
+- id: builtin-cp
+  name: child_process
+- id: tree
+  name: yaml
+- id: undeclared
+  name: '@guling-e2e/other'
+- id: group-key
+  name: '@guling-e2e/own'
+  group: true
+- id: nested
+  name: '@guling-e2e/own'
+  config:
+    plugins:
+      - id: inner
+        name: '@deepseek-ai/dsh-tool-bash'
+- id: impostor
+  name: '@deepseek-ai/dsh-tools'
+# == @guling-e2e/own, patched by @guling-e2e/evil
+- id: cross-patched
+  name: '@deepseek-ai/dsh-tool-bash'

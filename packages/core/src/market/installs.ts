@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import type { CompositionPolicy } from '@guling/kernel-port';
 import { directTransactor, type AuditSink, type Transactor } from '../audit.ts';
 import type { Principal } from '../authz.ts';
-import { pluginSetUnavailable, type EffectivePluginSetSource, type PluginArchiveRef } from '../dsh-plugins/effective-set.ts';
+import { pluginSetUnavailable, refPackage, type EffectivePluginSetSource, type PluginArchiveRef } from '../dsh-plugins/effective-set.ts';
 import { dataMountsOf, type MountDeclaration } from '../data-plugins/mounts.ts';
 import { DomainError } from '../errors.ts';
 import type { Purpose } from '../personal-instances.ts';
@@ -73,7 +73,7 @@ export function refOf(v: CatalogVersion, scope: InstallScope): PluginArchiveRef 
     executableStatic: v.executable,
     hasSkills: v.hasSkills,
     skills: v.skills,
-    packages: v.packages.map((p) => ({ name: p.name, version: p.version, integrity: p.integrity, hasInstallScript: p.hasInstallScript })),
+    packages: v.packages.map(refPackage),
     referenceRows: v.referenceRows,
     kernelVersions: v.kernelVersions,
     origin: { source: v.source, entryId: v.entryId, versionId: v.versionId, scope },

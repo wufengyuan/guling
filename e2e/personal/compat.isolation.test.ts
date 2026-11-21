@@ -23,7 +23,10 @@ const tenantCode = env.DEMO_TENANT_CODE ?? 'demo-hospital';
 const ASSIGNMENTS = resolve(COMPOSE_DIR, '.generated/plugin-fixtures/assignments.json');
 const ARCHIVES = resolve(COMPOSE_DIR, '.generated/plugin-fixtures/default');
 const VERSION = (JSON.parse(readFileSync(join(REPO, 'packages/kernel-dsh/support-matrix.json'), 'utf8')) as { production: string }).production;
-const SET = ['host-tool', 'js-patch', 'mcp-stdio', 'mcp-http', 'skills-md', 'agent-preset-row', 'probe-bundle', 'client-and-commands'];
+// Spec 050 AC8 (T002 E2): `agent-preset-row` left the compatibility set — a preset row's child entries load other packages
+// once a preset registry row is present, so the preset package is not allowed and the fixture is a rejection case
+// (market-intake.test.ts `REQ-PLG-001 插入 agent 预设行的组合包以 kernel-package-row 拒绝`; pending user confirmation).
+const SET = ['host-tool', 'js-patch', 'mcp-stdio', 'mcp-http', 'skills-md', 'probe-bundle', 'client-and-commands'];
 const PROMPTS = [
   '[[say:@tools]]',
   '[[call:fixture_echo {"text":"compat-echo"}]]',
