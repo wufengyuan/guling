@@ -51,7 +51,7 @@ spec: 035-evaluation-feedback
   - 会话仓储的默认谓词 `eval_run_id is null` 与 `EvalSessionReader`；依赖规则 `eval-session-reader`；
   - `RuntimePool.acquire` 增加可选 `pool`，`routeKeyOf` 缺省时保持不变；评测实例的单次重启与停止；`kernel_instances.eval_run_id`；执行者子会话在父会话实例上；
   - `WorkspaceService.prepareEval`（别名段 `eval-run`、用例 `workspace` 替换、成员级为空、结束删除）；
-  - 测试：`REQ-EVL-001 会话仓储默认排除评测会话`、`既有路由键不变`、`执行者子会话在父会话的评测实例上`、`评测实例崩溃不影响空间实例`；
+  - 测试：`REQ-EVL-001 会话仓储默认排除评测会话`、`既有路由键不变`、`评测会话的执行者在带 eval:<runId> 的执行者池实例上`、`评测实例崩溃不影响空间实例`；
   - 审查：`kernel-boundary-reviewer`；
   - 关联：REQ-EVL-001、NFR-UPG-001；
   - 验证：`pnpm test && pnpm test:contract`。
@@ -107,3 +107,7 @@ spec: 035-evaluation-feedback
   - ADR-0040 改为 accepted，并写入其"对既有 ADR 的修订"；
   - 运行完成的定义中的全部检查（`pnpm check`、`pnpm test:contract`、`pnpm test:isolation`、`pnpm stack:up && pnpm stack:smoke`），确认规格 029 的 `blind-guard.test.ts` 照常通过；
   - 更新路线图 6.1 状态与进展日志（附一份平台集评测报告作为完成标准"可出评测报告"的证据）。
+
+## 修订记录
+
+- 2026-11-21 注记（规格 024 审查修订，协调者决定 5；ADR-0040 注记）：评测会话的执行者不再在父会话的评测实例上，而在执行者池中池键带 `eval:<runId>` 的池实例上；`eval_run_id` 继承、回放与写不执行不变；测试改名。

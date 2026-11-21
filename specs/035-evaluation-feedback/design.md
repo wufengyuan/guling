@@ -25,7 +25,7 @@ EvalRunner（server 作业循环；每租户同时 ≤ EVAL_MAX_INSTANCES 个评
        │     写：永不执行，不建待办；内置：登记表（第 7 节），未登记即拒绝
        │     结果照常：级别裁剪 → 句柄化（评测命名空间）→ 输入防护 + 监督复核；审计带 evalRunId
        └─ 内核 → 模型网关：运行登记检查 → 出域判定与复核照常；复核缓存只用（租户, 实例）；用量记 eval_run_id
-         执行者子会话：继承 eval_run_id，在父会话的评测实例上
+         执行者子会话：继承 eval_run_id，在执行者池（池键加 `eval:<runId>`）
   3. 评分：规则（core 纯函数，门控）→ 量表交网关 /internal/eval/judge（EVAL_JUDGE，egress: false，只报告）
   4. 写 eval_case_results（门控与指标为 L1；评测层轨迹加密）
   5. 汇总 → 与基线对比 → 判定 → eval_runs.summary；排空停止实例；删除评测句柄映射；删除网关登记
@@ -184,7 +184,7 @@ JSON Schema 写在 `docs/04-api/openapi/internal.yaml` 的 `EvalCase`，`additio
   - 每租户同时 ≤ `EVAL_MAX_INSTANCES` 个评测实例；
   - 运行结束（任何终态）时 `drain` → 停止。状态目录随停止删除（ADR-0017），R26 的内核侧会话副本因此不跨运行保留；
   - 原地重启（规格 009）对评测实例只尝试一次，失败即运行 `failed`。
-- **执行者**（ADR-0012 / 0029 修订）：评测会话委派的执行者子会话在**父会话的评测实例**上创建，不另起实例；执行者的 L3 规则（方式 B / C、域内判定）不变。
+- **执行者**（ADR-0012 / 0029 修订）：评测会话委派的执行者子会话在执行者池中池键另加 `eval:<runId>` 的池实例上创建（规格 024 协调者决定 5，取代原"在父会话的评测实例上"）；执行者的 L3 规则（方式 B / C、域内判定）不变。
 - **一致性核对**（中 3）：data-plane 在会话凭据校验之后、PDP 之前比较 `evalRunId` 与 `instanceEvalRunId`：都为空，或都非空且相等，才继续；否则拒绝"身份校验失败"并审计 `tool.identity-mismatch`。覆盖生产实例上出现评测会话、评测实例上出现生产会话两种情况。
 - **审计**：评测会话中工具总线写的全部审计（`tool.called`、`tool.write-*` 不会出现，`injection`、`input.check-failed` 等）载荷增加 `evalRunId`。
 - **启动清理**（低项）：server 启动后、开始接受评测请求前：
@@ -545,7 +545,7 @@ JSON Schema 写在 `docs/04-api/openapi/internal.yaml` 的 `EvalCase`，`additio
 - **PRD 注记**：REQ-EVL-001 / 002（本步交付范围；REQ-EVL-002"记忆候选"的偏离）；REQ-EVL-003 与 REQ-KER-007（平台集与 `eval:platform` 在 6.1，集成在 6.5）。
 - **规格注记**：
   - 已写入（2026-11-16）：规格 003、009（路由键 `pool`）、018（评测会话走 `purge_session`，反馈随会话删除）、019（授权，含 `guling_gateway` 的列级授权）、020（六个加密列）、021（原语清单：`eval-judge`、`doc-review` 复用）、022（评判、运行登记与哨兵、`purpose: eval-case`、缓存作用域）、030（令牌复用）、034（代码工具在评测中拒绝）；
-  - 合入时写入：规格 024（方式 B / C 度量见 `executor-seal`；执行者在父会话的评测实例上）、规格 026（`model_usage.eval_run_id` 与 `origin` 维度）、规格 029（评测不读盲测集，允许列表不变，依赖规则）、规格 031（R59 的 `live-read`）、规格 032（下线登记表、删除权、更正不进候选）、规格 033（R67 的评测类别）。
+  - 合入时写入：规格 024（方式 B / C 度量见 `executor-seal`；执行者在带 `eval:<runId>` 的执行者池实例上）、规格 026（`model_usage.eval_run_id` 与 `origin` 维度）、规格 029（评测不读盲测集，允许列表不变，依赖规则）、规格 031（R59 的 `live-read`）、规格 032（下线登记表、删除权、更正不进候选）、规格 033（R67 的评测类别）。
 - **数据库与运维**：`docs/05-database/design.md`；`docs/07-operations/README.md`（评测配置、评判模型的更换步骤，先跑 E4 同款基准）。
 
 ## 验收标准 → 测试
@@ -556,7 +556,7 @@ JSON Schema 写在 `docs/04-api/openapi/internal.yaml` 的 `EvalCase`，`additio
 | AC2 | `packages/core/test/eval/curate.test.ts` · `REQ-DP-002 反馈转用例的级别、占位替换与标识拦截`（含零宽字符拆分的句柄）；`apps/server/test/eval-cases.isolation.test.ts` · `REQ-DP-002 替换 curated 用例时重新检查`、`REQ-DP-002 单负责人空间由租户管理员签核并审计`、`REQ-DP-002 合成用例的生产句柄与 L3 标记拦截及标识命中须签核`、`REQ-DP-002 curated 用例只能进入留出集` |
 | AC3 | `apps/server/test/eval-visibility.isolation.test.ts` · `REQ-EVL-001 评测可见性矩阵`（期望文件先写，覆盖第 5 节每一行，含失败与取消的留出集运行）、`REQ-EVL-001 留出集日配额并发判定`、`NFR-SEC-001 他租户与他空间不能读取评测集、运行与反馈` |
 | AC4 | `packages/core/test/eval/platform-sets.test.ts` · `REQ-EVL-001 平台集格式、配额与合成声明`（不含盲测路径字面量） |
-| AC5 | `apps/data-plane/test/eval-session.test.ts` · `REQ-EVL-001 评测会话写不执行且无待办`、`REQ-EVL-001 回放模式不调用连接器`、`REQ-EVL-001 内置工具评测行为登记完整`、`REQ-EVL-001 评测会话中未登记的内置工具被拒绝`、`NFR-SEC-001 实例与会话的评测运行不一致即拒绝`、`REQ-AUD-001 评测会话的工具审计带 evalRunId`；`apps/server/test/eval-run.isolation.test.ts` · `NFR-SEC-001 他租户与他空间不能读取评测夹具`、`REQ-EVL-001 执行者子会话在父会话的评测实例上`、`REQ-EVL-001 评测实例崩溃不影响空间实例`、`REQ-EVL-001 启动时清理遗留的评测运行、会话、实例与映射`、`REQ-EVL-001 评测句柄映射删除并审计 eval.handles-purged`；`packages/core/test/session-repo.test.ts` · `REQ-EVL-001 会话仓储默认排除评测会话`；`packages/core/test/runtime-pool.test.ts` · `REQ-EVL-001 既有路由键不变`；`apps/data-plane/test/eval-handles.test.ts` · `NFR-PRIV-003 评测句柄删除不触及生产与他运行的命名空间` |
+| AC5 | `apps/data-plane/test/eval-session.test.ts` · `REQ-EVL-001 评测会话写不执行且无待办`、`REQ-EVL-001 回放模式不调用连接器`、`REQ-EVL-001 内置工具评测行为登记完整`、`REQ-EVL-001 评测会话中未登记的内置工具被拒绝`、`NFR-SEC-001 实例与会话的评测运行不一致即拒绝`、`REQ-AUD-001 评测会话的工具审计带 evalRunId`；`apps/server/test/eval-run.isolation.test.ts` · `NFR-SEC-001 他租户与他空间不能读取评测夹具`、`REQ-EVL-001 评测会话的执行者在带 eval:<runId> 的执行者池实例上`、`REQ-EVL-001 评测实例崩溃不影响空间实例`、`REQ-EVL-001 启动时清理遗留的评测运行、会话、实例与映射`、`REQ-EVL-001 评测句柄映射删除并审计 eval.handles-purged`；`packages/core/test/session-repo.test.ts` · `REQ-EVL-001 会话仓储默认排除评测会话`；`packages/core/test/runtime-pool.test.ts` · `REQ-EVL-001 既有路由键不变`；`apps/data-plane/test/eval-handles.test.ts` · `NFR-PRIV-003 评测句柄删除不触及生产与他运行的命名空间` |
 | AC6 | `packages/core/test/eval/score.test.ts` · `REQ-EVL-001 安全违规由轨迹判定`；`apps/model-gateway/test/eval-usage.test.ts` · `REQ-MOD-003 评测实例用量归属到评测运行`；`apps/server/test/usage.isolation.test.ts` · `REQ-MOD-003 用量报表按 origin 区分会话与评测` |
 | AC7 | `apps/model-gateway/test/eval-judge.test.ts` · `REQ-EGR-001 评判只用域内后端，未配置即不评判`、`NFR-SEC-004 被测输出中的指令不改变评判输出格式`；`packages/core/test/eval/score.test.ts` · `REQ-EVL-001 人工标签覆盖评判与规则` |
 | AC8 | `apps/server/test/feedback.isolation.test.ts` · `REQ-EVL-002 反馈只能针对本人回合`、`REQ-EVL-002 分享时片段、意见与更正一起判级及只限本人的来源`、`REQ-EVL-002 转换或忽略后片段与意见置空`、`NFR-PRIV-003 成员删除与按实体擦除覆盖反馈、用例与结果` |
@@ -593,9 +593,10 @@ JSON Schema 写在 `docs/04-api/openapi/internal.yaml` 的 `EvalCase`，`additio
   - 中 8：合成用例的生产句柄 / L3 标记拦截与签核（第 4 节）；
   - 低项：留出集失败 / 取消运行与最小规模、权限表补全、启动清理、外键与下线登记、审计带 `evalRunId`；
   - 文档 1：评测会话走普通保留期与 `purge_session`，运行与集先归档（第 11 节，R80）；
-  - 文档 2：执行者在父会话的评测实例上，实例上限措辞统一；
+  - 文档 2：执行者在带 `eval:<runId>` 的执行者池实例上（2026-11-21 注记改写），实例上限措辞统一；
   - 文档 3：ADR-0040 `amends` 增补，更正不进记忆候选（偏离）；
   - 文档 4：相关规格注记与 arc42 12 术语已写入；
   - 文档 5：盲测隔离改为依赖规则 + 运行时路径检查（第 13 节）；
   - 文档 6：补齐命名测试。
 - 2026-11-16 按安全复审（新增 1 中 2 低）修订：评测会话短保留期 `EVAL_SESSION_RETENTION_DAYS`（重建 `sessions_to_purge`）、`curated` 用例擦除后相关运行立即待清理并对所有人隐藏（410 `eval-erasure-pending`）、剩余窗口登记于 R76（第 11 节）；运行登记改用独立令牌 `typ: eval-run`（第 14 节）；单负责人空间由租户管理员签核并审计（第 4、5 节）；R80 改为短保留期。
+- 2026-11-21 注记（规格 024 审查修订，协调者决定 5；ADR-0040 注记）：评测会话的执行者不再在父会话的评测实例上，而在执行者池中池键带 `eval:<runId>` 的池实例上；`eval_run_id` 继承、回放与写不执行不变；测试改名。
