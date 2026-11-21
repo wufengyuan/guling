@@ -74,6 +74,11 @@ export class PgLoginStore implements LoginStore {
   async recordSuccess(tenantId: string, memberId: string): Promise<void> {
     await this.db.withTenant(tenantId, (tx) => tx.query('update members set failed_logins = 0, locked_until = null where id = $1', [memberId]));
   }
+  async updatePasswordHash(tenantId: string, memberId: string, oldHash: string, newHash: string): Promise<boolean> {
+    // Compare-and-set on the hash the login verified: a password changed or cleared meanwhile is never overwritten.
+    const { rowCount } = await this.db.withTenant(tenantId, (tx) => tx.query('update members set password_hash = $3 where id = $1 and password_hash = $2', [memberId, oldHash, newHash]));
+    return rowCount === 1;
+  }
 }
 
 export class PgWebSessionStore implements WebSessionStore {

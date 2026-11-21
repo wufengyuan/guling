@@ -17,17 +17,20 @@ export interface KeySetOptions {
   log?: (e: Record<string, unknown>) => void;
 }
 
-export class RefreshingKeySet {
-  private readonly fetch: () => Promise<Map<number, Uint8Array>>;
+/** Spec 021: also used for the SM2 model-token public keys (`convert` keeps the parsed keys as they are). */
+export class RefreshingKeySet<K = KeyObject> {
+  private readonly fetch: () => Promise<Map<number, unknown>>;
+  private readonly convert: (raw: unknown) => K;
   private readonly opts: Required<Omit<KeySetOptions, 'log'>> & Pick<KeySetOptions, 'log'>;
-  private keys = new Map<number, KeyObject>();
+  private keys = new Map<number, K>();
   private timer: NodeJS.Timeout | undefined;
   private lastEarly = Number.NEGATIVE_INFINITY;
   private inflight: Promise<void> | undefined;
   private early: Promise<void> | undefined;
 
-  constructor(fetch: () => Promise<Map<number, Uint8Array>>, opts: KeySetOptions = {}) {
+  constructor(fetch: () => Promise<Map<number, unknown>>, opts: KeySetOptions & { convert?: (raw: unknown) => K } = {}) {
     this.fetch = fetch;
+    this.convert = opts.convert ?? ((raw) => ed25519FromRaw(raw as Uint8Array) as K);
     this.opts = { intervalMs: opts.intervalMs ?? 60_000, earlyMinIntervalMs: opts.earlyMinIntervalMs ?? 60_000, now: opts.now ?? Date.now, log: opts.log };
   }
 
@@ -46,7 +49,7 @@ export class RefreshingKeySet {
     this.inflight ??= (async () => {
       try {
         const raw = await this.fetch();
-        this.keys = new Map([...raw].map(([v, k]) => [v, ed25519FromRaw(k)]));
+        this.keys = new Map([...raw].map(([v, k]) => [v, this.convert(k)]));
       } catch (error) {
         this.opts.log?.({ level: 'warn', event: 'secrets.key-refresh-failed' });
         if (throwOnError) throw error;
@@ -58,7 +61,7 @@ export class RefreshingKeySet {
   }
 
   /** The key for `version`; unknown versions schedule at most one early refresh per minute and return undefined. */
-  get(version: number): KeyObject | undefined {
+  get(version: number): K | undefined {
     const k = this.keys.get(version);
     if (k === undefined) void this.refreshEarly();
     return k;
@@ -85,7 +88,7 @@ export class RefreshingKeySet {
   }
 
   /** All current keys (version → key). */
-  all(): Map<number, KeyObject> {
+  all(): Map<number, K> {
     return new Map(this.keys);
   }
 }

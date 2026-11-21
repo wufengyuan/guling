@@ -2,6 +2,7 @@
 // "POST /load", "按租户固定"). Transport-independent; control.ts and mcp.ts are thin HTTP layers over it.
 import { join, posix } from 'node:path';
 import { bundleHash, pluginBundleProblems } from '@guling/core';
+import type { HashFn } from '@guling/crypto';
 import { LOAD_TIMEOUT_MS, type SandboxOutcome } from './sandbox.ts';
 
 export type RunnerClass = 'trial' | 'production';
@@ -54,6 +55,8 @@ export interface ToolCallContext {
 }
 
 export interface RunnerDeps {
+  /** The deployment suite's hash of source bundles (spec 021 table A A8); default intl SHA-256. */
+  bundleHash: HashFn;
   /** RUNNER_CGROUP_ROOT_LIMITS as configured (reported in /state; absent = strict). */
   rootLimits?: 'strict' | 'supervised';
   /** RUNNER_KEY_CHECK as configured (reported in /state; absent = strict). */
@@ -132,7 +135,7 @@ export class Runner {
     try {
       const problems = pluginBundleProblems(request.bundle, request.pluginName);
       const bundle = request.bundle as { files: Record<string, string> };
-      if (problems.length > 0 || bundleHash(bundle) !== request.bundleHash) throw new RunnerError('bundle-invalid', 400, '源码包无效或杂凑不一致');
+      if (problems.length > 0 || bundleHash(bundle, this.deps.bundleHash) !== request.bundleHash) throw new RunnerError('bundle-invalid', 400, '源码包无效或杂凑不一致');
       this.writeBundle(bundle.files);
       const outcome = await this.deps.sandbox.run({ op: 'list', name: request.pluginName }, { timeoutMs: LOAD_TIMEOUT_MS });
       const tools = outcome.ok ? outcome.response.tools : undefined;

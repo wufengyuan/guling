@@ -13,16 +13,16 @@
 | actor      | text                     |         | false    |          |                                     | L1 加密:否 操作者：成员标识或 system                                                                                    |
 | target     | text                     |         | false    |          |                                     | L1 加密:否 对象标识                                                                                                |
 | payload    | text                     |         | false    |          |                                     | L2 加密:否 变更前后摘要（键排序的 JSON 文本，无换行；不含消息正文、问题与答复、指令原文、密码、令牌、凭据）                                                 |
-| alg        | text                     |         | false    |          |                                     | L1 加密:否 哈希算法（sha256；国密 SM3 见步骤 4.3）                                                                         |
+| alg        | text                     |         | false    |          |                                     | L1 加密:否 哈希算法（sha256 / sm3，规格 021；在哈希输入中）                                                                    |
 | prev_hash  | text                     |         | false    |          |                                     | L1 加密:否 前一条的哈希（首条为 64 个 0）                                                                                  |
-| hash       | text                     |         | false    |          |                                     | L1 加密:否 本条哈希（规格 005 设计中的 v1 输入格式）                                                                           |
+| hash       | text                     |         | false    |          |                                     | L1 加密:否 本条哈希（规格 005 设计中的 v1 输入格式；哈希函数按 alg）                                                                 |
 
 ## Constraints
 
 | Name                         | Type        | Definition                                                                                                                                                                   |
 | ---------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | audit_events_actor_check     | CHECK       | CHECK (((actor = 'system'::text) OR (actor ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text)))                                                       |
-| audit_events_alg_check       | CHECK       | CHECK ((alg = 'sha256'::text))                                                                                                                                               |
+| audit_events_alg_check       | CHECK       | CHECK ((alg = ANY (ARRAY['sha256'::text, 'sm3'::text])))                                                                                                                     |
 | audit_events_hash_check      | CHECK       | CHECK ((hash ~ '^[0-9a-f]{64}$'::text))                                                                                                                                      |
 | audit_events_payload_check   | CHECK       | CHECK (((octet_length(payload) <= 8192) AND (POSITION(('<br>'::text) IN (payload)) = 0) AND (POSITION(('<br>'::text) IN (payload)) = 0) AND ((payload)::jsonb IS NOT NULL))) |
 | audit_events_prev_hash_check | CHECK       | CHECK ((prev_hash ~ '^[0-9a-f]{64}$'::text))                                                                                                                                 |
@@ -43,10 +43,10 @@
 
 | Name                        | Definition                                                                                                                                    |
 | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| audit_events_no_truncate    | CREATE TRIGGER audit_events_no_truncate BEFORE TRUNCATE ON public.audit_events FOR EACH STATEMENT EXECUTE FUNCTION audit_events_append_only() |
-| audit_events_reserved_types | CREATE TRIGGER audit_events_reserved_types BEFORE INSERT ON public.audit_events FOR EACH ROW EXECUTE FUNCTION audit_events_reserved_types()   |
-| audit_events_no_update      | CREATE TRIGGER audit_events_no_update BEFORE DELETE OR UPDATE ON public.audit_events FOR EACH ROW EXECUTE FUNCTION audit_events_append_only() |
 | audit_events_chain          | CREATE TRIGGER audit_events_chain BEFORE INSERT ON public.audit_events FOR EACH ROW EXECUTE FUNCTION audit_events_chain()                     |
+| audit_events_no_truncate    | CREATE TRIGGER audit_events_no_truncate BEFORE TRUNCATE ON public.audit_events FOR EACH STATEMENT EXECUTE FUNCTION audit_events_append_only() |
+| audit_events_no_update      | CREATE TRIGGER audit_events_no_update BEFORE DELETE OR UPDATE ON public.audit_events FOR EACH ROW EXECUTE FUNCTION audit_events_append_only() |
+| audit_events_reserved_types | CREATE TRIGGER audit_events_reserved_types BEFORE INSERT ON public.audit_events FOR EACH ROW EXECUTE FUNCTION audit_events_reserved_types()   |
 
 ## Relations
 

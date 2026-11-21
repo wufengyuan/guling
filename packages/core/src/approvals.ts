@@ -34,6 +34,7 @@ export interface ApprovalRecord {
   agent?: { title: string; revision: number | null; trial: boolean } | null;
   /** Spec 040 AC10 (`kernel-permission` only): the correlated tool call and the SHA-256 of its frozen input. */
   kernelToolCallId?: string | null;
+  /** Column `kernel_input_sha256` (name kept): since spec 021 T024 the tenant HMAC of the frozen input's digest, never the digest. */
   kernelInputSha256?: Buffer | null;
 }
 

@@ -1189,6 +1189,25 @@ paths:
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+  /api/admin/crypto:
+    get:
+      operationId: getCryptoSuite
+      x-req: [NFR-CMP-001, REQ-OPS-004]
+      x-authz: [crypto.read, platform.crypto.provider]
+      tags: [admin]
+      description: |
+        部署的密码套件（规格 021 AC13）：平台管理员、本租户的租户管理员或审计员可读，其他成员 403，未登录 401。返回套件（`intl` /
+        `sm`）、切换与完成时间与所用算法；**只有平台管理员**的响应另含 `provider`（`transit` / `soft` / 密码机适配器名）与 `softKek`
+        （是否软件 KEK）——租户管理员与审计员的响应中没有这两个键（不是 null）。数据来自平台记录与 server 自身的提供方配置，不含任何
+        密钥或路径。
+      responses:
+        '200':
+          description: 密码套件
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CryptoSuiteInfo' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
   /api/admin/audit/forensic-packages:
     post:
       operationId: exportForensicPackage
@@ -1198,7 +1217,8 @@ paths:
       description: |
         导出审计范围的取证包（规格 018 AC8）：只有本租户审计员（且不是租户管理员、不是平台管理员）可导出，其他人 403。包中只有审计
         记录（L2，实体只以句柄出现），不含会话事件与句柄解析结果。在一个 `REPEATABLE READ READ ONLY` 事务中读取，明文超过 64 MiB 时
-        413，错误码 `package-too-large`（请缩小检查点区间）。先写审计 `audit.forensic-exported`（含包的 SHA-256），审计写入失败即
+        413，错误码 `package-too-large`（请缩小检查点区间）。先写审计 `audit.forensic-exported`（含包的摘要：`intl` 套件为 SHA-256，
+        `sm` 套件为 SM3，规格 021），审计写入失败即
         503 且不返回包。`password` 由控制台在浏览器生成（26 个 base32 字符，只显示一次），服务端不保存、不记录，校验错误不回显其值。
         检查点区间不存在或倒置 400。限流：每成员每小时 10 次；每租户同时 1 个、全局同时 2 个导出，超出 429（错误码
         `export-in-progress`）。导出不因归档滞后或断链而拒绝。
@@ -1211,8 +1231,11 @@ paths:
         '200':
           description: 取证包（`.glpkg`），文件名 `guling-forensic-<租户代码>-<时间>.glpkg`
           headers:
+            X-Guling-Package-Digest:
+              description: 包文件的摘要 `<算法>:<十六进制>`（`sha256:`（`intl`，v1 包）或 `sm3:`（`sm`，v2 包），规格 021），与审计 `audit.forensic-exported` 中的一致
+              schema: { type: string, pattern: '^(sha256|sm3):[0-9a-f]{64}$' }
             X-Guling-Package-Sha256:
-              description: 包文件的 SHA-256（十六进制），与审计 `audit.forensic-exported` 中的一致
+              description: 只在 `intl` 套件下出现：包文件的 SHA-256（十六进制），与 `X-Guling-Package-Digest` 的值相同（规格 018，保留兼容）
               schema: { type: string, pattern: '^[0-9a-f]{64}$' }
           content:
             application/octet-stream:
@@ -3890,7 +3913,7 @@ components:
         count: { type: integer, description: 本次复算的行数 }
         head: { type: string }
         seq: { type: integer }
-        reason: { type: string, enum: [gap, prev-mismatch, hash-mismatch, unknown-alg, checkpoint-signature, checkpoint-link, checkpoint-anchor, checkpoint-broken] }
+        reason: { type: string, enum: [gap, prev-mismatch, hash-mismatch, unknown-alg, alg-switch-missing, alg-downgrade, checkpoint-signature, checkpoint-link, checkpoint-anchor, checkpoint-broken] }
         checkpoint:
           oneOf:
             - type: object
@@ -3948,10 +3971,12 @@ components:
           type: array
           items:
             type: object
-            required: [kid, fingerprint]
+            required: [kid, fingerprint, alg, fingerprintAlg]
             properties:
               kid: { type: string }
               fingerprint: { type: string }
+              alg: { type: string, enum: [Ed25519, SM2], description: 公钥算法（规格 021 AC7） }
+              fingerprintAlg: { type: string, enum: [sha256, sm3], description: 指纹算法：Ed25519 公钥为 SHA-256(SPKI)，SM2 公钥为 SM3(SPKI) }
         retentionPending:
           type: object
           required: [pendingDays, purgeNotBefore]
@@ -3960,6 +3985,24 @@ components:
             purgeNotBefore: { oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
         checkpoints: { type: array, items: { $ref: '#/components/schemas/CheckpointSummary' } }
         nextBefore: { oneOf: [{ type: integer }, { type: 'null' }] }
+    CryptoSuiteInfo:
+      type: object
+      additionalProperties: false
+      required: [suite, switchedAt, finalizedAt, algorithms]
+      properties:
+        suite: { type: string, enum: [intl, sm] }
+        switchedAt: { oneOf: [{ type: string, format: date-time }, { type: 'null' }], description: 由 intl 单向切换为 sm 的时间；新装或未切换为 null }
+        finalizedAt: { oneOf: [{ type: string, format: date-time }, { type: 'null' }], description: 切换完成（OpenBao 阶段之后）的时间 }
+        algorithms:
+          type: object
+          additionalProperties: false
+          required: [signature, hash, cipher]
+          properties:
+            signature: { type: string, enum: [Ed25519, SM2] }
+            hash: { type: string, enum: [sha256, sm3] }
+            cipher: { type: string, enum: [aes-256-gcm, sm4-ctr-hmac-sm3] }
+        provider: { type: string, pattern: '^[a-z0-9-]{1,32}$', description: 只对平台管理员返回：transit / soft / 密码机适配器名 }
+        softKek: { type: boolean, description: 只对平台管理员返回：是否使用软件 KEK（GULING_ALLOW_SOFT_SM_KEK） }
     ForensicExportRequest:
       type: object
       additionalProperties: false

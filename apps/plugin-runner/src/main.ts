@@ -9,7 +9,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Ed25519TokenSigner } from '@guling/crypto';
+import { serviceTokenSignerFromPem, suiteFromEnv, type CryptoSuite, type ServiceTokenSigner } from '@guling/crypto';
 import { CGROUP_ROOT, SANDBOX_PARENT, delegateCgroups, parseRootLimitsMode } from '@guling/gvisor';
 import { createControlServer } from './control.ts';
 import { checkHardening } from '@guling/gvisor';
@@ -32,6 +32,15 @@ const fatal = (message: string): never => {
   process.exit(EXIT_CONFIG);
 };
 
+// 0. Spec 021 AC18 (NFR-SEC-003): the suite before any key is read or any listener exists (both runner classes); step
+// 4.3c part 1 refuses GULING_CRYPTO=sm (crypto.sm-not-enabled).
+let suite: CryptoSuite;
+try {
+  suite = suiteFromEnv(env);
+} catch (error) {
+  console.error(JSON.stringify({ level: 'fatal', event: (error as { code?: string }).code ?? 'crypto-suite-unknown', message: (error as Error).message }));
+  process.exit(EXIT_CONFIG);
+}
 // 1. Configuration. Spec 044: the data class has its own composition root (same image and container settings).
 if (env.RUNNER_CLASS === 'data') {
   await import('./data/main.ts');
@@ -56,11 +65,12 @@ const SANDBOX_MANIFEST = '/opt/plugin-sandbox/manifest.json';
 // 2. Control key: O_NOFOLLOW + fstat on the same descriptor, read once, kept in memory only.
 let keyCheckMode: 'strict' | 'shape' = 'strict';
 let controlKey: Buffer;
-let verifier: Ed25519TokenSigner;
+let verifier: ServiceTokenSigner;
 try {
   keyCheckMode = parseKeyCheckMode(env.RUNNER_KEY_CHECK);
   controlKey = readKeyFile(env.RUNNER_KEY_FILE ?? '/run/secrets/control_key', keyCheckMode);
-  verifier = Ed25519TokenSigner.fromPem(env.BUS_KID ?? 'data-plane', undefined, readFileSync(env.BUS_PUBLIC_KEY_FILE ?? '/run/secrets/bus_public_key', 'utf8'));
+  // Spec 021 table A A3: connector-runner tokens are verified with the suite's algorithm only (EdDSA intl).
+  verifier = serviceTokenSignerFromPem(suite!, env.BUS_KID ?? 'data-plane', undefined, readFileSync(env.BUS_PUBLIC_KEY_FILE ?? '/run/secrets/bus_public_key', 'utf8'));
 } catch (error) {
   fatal(error instanceof KeyFileError ? error.message : 'bus public key unreadable');
 }
@@ -107,10 +117,11 @@ const sandbox = new SandboxRunner({
   nodePath: process.execPath,
   exit,
   log,
-  crypto: env.GULING_CRYPTO ?? 'intl',
+  crypto: suite!.id,
 });
 
 const runner = new Runner({
+  bundleHash: suite!.hash,
   rootLimits: rootLimitsMode,
   keyCheck: keyCheckMode,
   runnerId,

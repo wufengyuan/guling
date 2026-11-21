@@ -5,7 +5,7 @@ import { createPublicKey } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { bundleHash } from '@guling/core';
-import { Ed25519TokenSigner } from '@guling/crypto';
+import { Ed25519TokenSigner, testSuite } from '@guling/crypto';
 import type { CheckEnv } from '../../image/check.ts';
 
 export const REPO = join(import.meta.dirname, '../../../..');
@@ -84,13 +84,13 @@ export async function ensureLoaded(env: CheckEnv): Promise<void> {
   }, 60_000);
   if (state.loaded !== null) return;
   const bundle = exampleBundle();
-  const res = await control(env, 'POST', '/load', { tenantId: TENANT, pluginId: PLUGIN, pluginName: 'p-bmi', bundle, bundleHash: bundleHash(bundle) });
+  const res = await control(env, 'POST', '/load', { tenantId: TENANT, pluginId: PLUGIN, pluginName: 'p-bmi', bundle, bundleHash: bundleHash(bundle, testSuite().hash) });
   if (res.status !== 200) throw new Error(`load failed: ${res.status} ${JSON.stringify(res.body)}`);
 }
 
 export async function callBmi(env: CheckEnv, heightCm: number, weightKg: number): Promise<{ status: number; body: any }> {
   const bundle = exampleBundle();
-  const token = signer(env).sign({ sub: 'data-plane', aud: PLUGIN, typ: 'connector', tool: 'p-bmi_bmi_category', runner: env.runnerId, bundle: bundleHash(bundle), tenantId: TENANT, purpose: 'clinical', scope: 'own' }, 60);
+  const token = signer(env).sign({ sub: 'data-plane', aud: PLUGIN, typ: 'connector', tool: 'p-bmi_bmi_category', runner: env.runnerId, bundle: bundleHash(bundle, testSuite().hash), tenantId: TENANT, purpose: 'clinical', scope: 'own' }, 60);
   const res = await fetch(`${url(env.runner, 8080)}/mcp`, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },

@@ -52,6 +52,10 @@ export class MemoryDekStore implements DekStore {
   rowsOf(tenantId: string, purpose: DekPurpose = 'columns'): DekRow[] {
     return this.list(tenantId, purpose);
   }
+  /** What the switch procedure does (ops_dek_retire_current, spec 021). */
+  retireAll(tenantId: string, purpose: DekPurpose = 'columns'): void {
+    for (const r of this.list(tenantId, purpose)) if (r.retiredAt === null) r.retiredAt = this.now();
+  }
 }
 
 export class MemoryDekWrapper implements DekWrapper {
@@ -65,6 +69,8 @@ export class MemoryDekWrapper implements DekWrapper {
   /** Tamper hooks for the L10 checks. */
   plaintextLength = 32;
   versionSkew = 0;
+  /** `vault:` (Transit, alg 1) or `smkek:` (spec 021 software provider, alg 2). */
+  prefix = 'vault:';
   constructor(purpose: DekPurpose = 'columns') {
     this.purpose = purpose;
   }
@@ -75,13 +81,13 @@ export class MemoryDekWrapper implements DekWrapper {
   private wrap(v: number, pt: Buffer): string {
     const n = randomBytes(12);
     const c = createCipheriv('aes-256-gcm', this.kek.get(v)!, n);
-    return `vault:v${v}:${Buffer.concat([n, c.update(pt), c.final(), c.getAuthTag()]).toString('base64')}`;
+    return `${this.prefix}v${v}:${Buffer.concat([n, c.update(pt), c.final(), c.getAuthTag()]).toString('base64')}`;
   }
   rewrap(wrapped: string): string {
     return this.wrap(this.latest, this.raw(wrapped));
   }
   private raw(wrapped: string): Buffer {
-    const m = /^vault:v(\d+):(.+)$/.exec(wrapped)!;
+    const m = /^(?:vault|smkek):v(\d+):(.+)$/.exec(wrapped)!;
     const b = Buffer.from(m[2]!, 'base64');
     const d = createDecipheriv('aes-256-gcm', this.kek.get(Number(m[1]))!, b.subarray(0, 12));
     d.setAuthTag(b.subarray(b.length - 16));
@@ -96,7 +102,7 @@ export class MemoryDekWrapper implements DekWrapper {
   async unwrap(_tenantId: string, wrapped: string): Promise<KeyObject> {
     if (this.fail === 'refuse') throw cryptoUnavailable(new Error('403'));
     this.unwraps++;
-    const m = /^vault:v(\d+):/.exec(wrapped);
+    const m = /^(?:vault|smkek):v(\d+):/.exec(wrapped);
     if (!m || Number(m[1]) < this.min) throw cryptoUnavailable(new Error('400 too old'));
     return createSecretKey(this.raw(wrapped));
   }

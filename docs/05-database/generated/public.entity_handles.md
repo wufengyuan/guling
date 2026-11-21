@@ -4,14 +4,14 @@
 
 ## Columns
 
-| Name       | Type                     | Default | Nullable | Children | Parents | Comment                                                                                                                            |
-| ---------- | ------------------------ | ------- | -------- | -------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| tenant_id  | uuid                     |         | false    |          |         | L1 加密:否 所属租户                                                                                                                       |
-| handle     | text                     |         | false    |          |         | L2 加密:否 句柄 h_…（原值的不可逆替身）                                                                                                           |
-| namespace  | text                     |         | false    |          |         | L1 加密:否 <连接器>:<实体类型>                                                                                                               |
-| scheme     | smallint                 |         | false    |          |         | L1 加密:否 方案版本（1 = HKDF-SHA256 + HMAC-SHA256（句柄）；原值加密见 sealed_enc（句柄 DEK 系列））                                                        |
-| created_at | timestamp with time zone | now()   | false    |          |         | L1 加密:否 首次写入时间                                                                                                                     |
-| sealed_enc | bytea                    |         | false    |          |         | L3 加密:是 原值的密文（句柄 DEK 系列，AES-256-GCM 信封加密，HKDF 派生密钥，附加数据绑定租户 / 表 / 列 / 句柄与命名空间，规格 020）                                              |
+| Name       | Type                     | Default | Nullable | Children | Parents | Comment                                                                                                                                               |
+| ---------- | ------------------------ | ------- | -------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| tenant_id  | uuid                     |         | false    |          |         | L1 加密:否 所属租户                                                                                                                                          |
+| handle     | text                     |         | false    |          |         | L2 加密:否 句柄 h_…（原值的不可逆替身）                                                                                                                              |
+| namespace  | text                     |         | false    |          |         | L1 加密:否 <连接器>:<实体类型>                                                                                                                                  |
+| scheme     | smallint                 |         | false    |          |         | L1 加密:否 方案版本（1 = HKDF-SHA256 + HMAC-SHA256；2 = HKDF-SM3 + HMAC-SM3）；须等于所属租户的 handle_scheme；原值加密见 sealed_enc（句柄 DEK 系列）                                |
+| created_at | timestamp with time zone | now()   | false    |          |         | L1 加密:否 首次写入时间                                                                                                                                        |
+| sealed_enc | bytea                    |         | false    |          |         | L3 加密:是 原值的密文（句柄 DEK 系列，AES-256-GCM 信封加密，HKDF 派生密钥，附加数据绑定租户 / 表 / 列 / 句柄与命名空间，规格 020）                                                                 |
 
 ## Constraints
 
@@ -28,6 +28,12 @@
 | Name                | Definition                                                                                       |
 | ------------------- | ------------------------------------------------------------------------------------------------ |
 | entity_handles_pkey | CREATE UNIQUE INDEX entity_handles_pkey ON public.entity_handles USING btree (tenant_id, handle) |
+
+## Triggers
+
+| Name                        | Definition                                                                                                                                    |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| entity_handles_scheme_check | CREATE TRIGGER entity_handles_scheme_check BEFORE INSERT ON public.entity_handles FOR EACH ROW EXECUTE FUNCTION entity_handles_scheme_check() |
 
 ## Relations
 

@@ -4,21 +4,23 @@
 
 ## Columns
 
-| Name             | Type                     | Default | Nullable | Children | Parents                                                               | Comment                                             |
-| ---------------- | ------------------------ | ------- | -------- | -------- | --------------------------------------------------------------------- | --------------------------------------------------- |
-| token_hash       | text                     |         | false    |          |                                                                       | L3 加密:否 Web 会话令牌的 SHA-256（令牌本身不存储）                  |
-| tenant_id        | uuid                     |         | false    |          | [public.members](public.members.md) [public.spaces](public.spaces.md) | L1 加密:否 所属租户                                        |
-| member_id        | uuid                     |         | false    |          | [public.members](public.members.md)                                   | L1 加密:否 成员                                          |
-| current_space_id | uuid                     |         | true     |          | [public.spaces](public.spaces.md)                                     | L1 加密:否 当前空间                                        |
-| created_at       | timestamp with time zone | now()   | false    |          |                                                                       | L1 加密:否 签发时间                                        |
-| last_seen_at     | timestamp with time zone | now()   | false    |          |                                                                       | L1 加密:否 最近使用时间（空闲过期）                                |
-| expires_at       | timestamp with time zone |         | false    |          |                                                                       | L1 加密:否 绝对过期时间                                      |
-| revoked_at       | timestamp with time zone |         | true     |          |                                                                       | L1 加密:否 吊销时间                                        |
+| Name             | Type                     | Default        | Nullable | Children | Parents                                                               | Comment                                                                                                    |
+| ---------------- | ------------------------ | -------------- | -------- | -------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| token_hash       | text                     |                | false    |          |                                                                       | L3 加密:否 Web 会话令牌的哈希（gws_：SHA-256；gws2_：SM3，按前缀选择；令牌本身不存储）                                                  |
+| tenant_id        | uuid                     |                | false    |          | [public.members](public.members.md) [public.spaces](public.spaces.md) | L1 加密:否 所属租户                                                                                               |
+| member_id        | uuid                     |                | false    |          | [public.members](public.members.md)                                   | L1 加密:否 成员                                                                                                 |
+| current_space_id | uuid                     |                | true     |          | [public.spaces](public.spaces.md)                                     | L1 加密:否 当前空间                                                                                               |
+| created_at       | timestamp with time zone | now()          | false    |          |                                                                       | L1 加密:否 签发时间                                                                                               |
+| last_seen_at     | timestamp with time zone | now()          | false    |          |                                                                       | L1 加密:否 最近使用时间（空闲过期）                                                                                       |
+| expires_at       | timestamp with time zone |                | false    |          |                                                                       | L1 加密:否 绝对过期时间                                                                                             |
+| revoked_at       | timestamp with time zone |                | true     |          |                                                                       | L1 加密:否 吊销时间                                                                                               |
+| hash_alg         | text                     | 'sha256'::text | false    |          |                                                                       | L1 加密:否 token_hash 的算法：sha256（gws_）/ sm3（gws2_）；插入时须与平台套件一致（规格 021 安全复审 M2）                                |
 
 ## Constraints
 
 | Name                                         | Type        | Definition                                                                 |
 | -------------------------------------------- | ----------- | -------------------------------------------------------------------------- |
+| web_sessions_hash_alg_check                  | CHECK       | CHECK ((hash_alg = ANY (ARRAY['sha256'::text, 'sm3'::text])))              |
 | web_sessions_tenant_id_member_id_fkey        | FOREIGN KEY | FOREIGN KEY (tenant_id, member_id) REFERENCES members(tenant_id, id)       |
 | web_sessions_tenant_id_current_space_id_fkey | FOREIGN KEY | FOREIGN KEY (tenant_id, current_space_id) REFERENCES spaces(tenant_id, id) |
 | web_sessions_pkey                            | PRIMARY KEY | PRIMARY KEY (token_hash)                                                   |
@@ -29,6 +31,12 @@
 | ------------------- | ------------------------------------------------------------------------------------------ |
 | web_sessions_pkey   | CREATE UNIQUE INDEX web_sessions_pkey ON public.web_sessions USING btree (token_hash)      |
 | web_sessions_member | CREATE INDEX web_sessions_member ON public.web_sessions USING btree (tenant_id, member_id) |
+
+## Triggers
+
+| Name                  | Definition                                                                                                                                                |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| web_sessions_hash_alg | CREATE TRIGGER web_sessions_hash_alg BEFORE INSERT OR UPDATE OF hash_alg ON public.web_sessions FOR EACH ROW EXECUTE FUNCTION credential_hash_alg_check() |
 
 ## Relations
 

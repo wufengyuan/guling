@@ -1,9 +1,9 @@
 // Startup configuration and its guards (fail closed: a refused configuration stops the server).
-import { createPublicKey, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { compileFormats, dataPlugins, DEFAULT_APPROVAL_TIMEOUTS, type ApprovalKind } from '@guling/core';
-import { CheckpointKeyring } from '@guling/crypto';
+import { CheckpointKeyring, servicePublicPem, type CheckpointSigAlg } from '@guling/crypto';
 
 /** One tenant's IdP (spec 016 AC8). The client secret is read from its file at startup. */
 export interface OidcProviderConfig {
@@ -735,6 +735,8 @@ export function validateConfig(
   env: Record<string, string | undefined>,
   secrets: ServerSecrets = {},
   readFile: Reader = (path) => readFileSync(path, 'utf8'),
+  /** Checkpoint key algorithms the suite allows (`verifiersFor(suite).checkpointSigAlgs`; default intl {Ed25519}). */
+  auditSigAlgs: ReadonlySet<CheckpointSigAlg> = new Set<CheckpointSigAlg>(['Ed25519']),
 ): ConfigResult {
   const production = env.NODE_ENV === 'production';
   const cookieSecure = env.COOKIE_SECURE !== 'false';
@@ -781,8 +783,8 @@ export function validateConfig(
   if (env.AUDIT_PUBLIC_KEYS !== undefined) return refuse('AUDIT_PUBLIC_KEYS is only accepted as a file (AUDIT_PUBLIC_KEYS_FILE)');
   if (secrets.auditPublicKeys === undefined || secrets.auditPublicKeys.trim() === '') return refuse('audit public keys are required: Transit guling-audit-checkpoint + legacy bundle (spec 018 / 019)');
   try {
-    const serverPublic = createPublicKey(secrets.serverSigningKey).export({ type: 'spki', format: 'pem' }).toString();
-    CheckpointKeyring.fromPemBundle(secrets.auditPublicKeys, [serverPublic, secrets.dataPlanePublicKey]);
+    const serverPublic = servicePublicPem(secrets.serverSigningKey);
+    CheckpointKeyring.fromPemBundle(secrets.auditPublicKeys, [serverPublic, secrets.dataPlanePublicKey], undefined, auditSigAlgs);
   } catch (error) {
     return refuse(`audit public keys are refused: ${(error as Error).message}`);
   }

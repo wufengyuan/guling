@@ -4,6 +4,7 @@
 // authoring plugin set (review item rules, `platform_market_trial_ref` errors make them inadmissible) and the review taint.
 // Synthetic data only.
 import { describe, expect, it } from 'vitest';
+import { fakeTenantHmac } from './fakes.ts';
 import {
   AuthoringPluginSet,
   AuthoringService,
@@ -109,7 +110,7 @@ function setup(o: { target?: PlatformReviewTrialTarget | (() => Promise<Platform
       throw new Error('local tools down');
     } } : {}),
   };
-  const svc = new AuthoringService({
+  const svc = new AuthoringService({ hmac: fakeTenantHmac,
     ports, drafts, market: { submitAuthoredVersion: async () => ({ versionId: 'x', entryId: 'x', fallback: false }) },
     audit: { record: (e) => {
       if (o.auditFails === true) throw new Error('audit down');
@@ -181,7 +182,7 @@ describe('规格 049 AC2 平台审核试用的判定顺序（core）', () => {
 });
 
 const repo = (calls: unknown[][]) => ({ reviewTrialVersion: async (...a: unknown[]) => (calls.push(a), target()) }) as unknown as PlatformMarketRepository;
-const svc = (platform: PlatformMarketRepository) => new MarketService({ tenant: {} as never, platform, audit: { record: () => undefined }, formats: [] } as never);
+const svc = (platform: PlatformMarketRepository) => new MarketService({ hmac: fakeTenantHmac, tenant: {} as never, platform, audit: { record: () => undefined }, formats: [] } as never);
 describe('规格 049 AC2 MarketService.platformReviewTrialTarget', () => {
 
   it('REQ-PLG-004 只有 platform.market.review 的主体，以主体为执行者查询数据库', async () => {

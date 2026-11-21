@@ -1,12 +1,12 @@
 // Console side of spec 018 (AC7, AC10): checkpoint-aware chain verification, archive status, session retention.
-import { auditHash, GENESIS_HASH, type AuditRow } from '../audit.ts';
+import { auditAlgStep, auditHash, GENESIS_HASH, INTL_AUDIT_ALGS, type AuditRow } from '../audit.ts';
 import { authorize, type Principal } from '../authz.ts';
 import { DomainError } from '../errors.ts';
-import { checkpointHash, parseCheckpointBody, type CheckpointBreak } from './checkpoint.ts';
+import { checkpointHash, checkpointHashAlg, parseCheckpointBody, type CheckpointBreak } from './checkpoint.ts';
 import type { CheckpointKeysPort, StoredCheckpoint } from './ports.ts';
 
 export type VerifyMode = 'incremental' | 'full';
-export type VerifyReason = 'gap' | 'prev-mismatch' | 'hash-mismatch' | 'unknown-alg' | 'checkpoint-signature' | 'checkpoint-link' | 'checkpoint-anchor' | 'checkpoint-broken';
+export type VerifyReason = 'gap' | 'prev-mismatch' | 'hash-mismatch' | 'unknown-alg' | 'alg-switch-missing' | 'alg-downgrade' | 'checkpoint-signature' | 'checkpoint-link' | 'checkpoint-anchor' | 'checkpoint-broken';
 
 export interface AuditVerificationResult {
   ok: boolean;
@@ -50,12 +50,15 @@ export class ArchiveConsoleService {
   private readonly store: ArchiveStatusStore;
   private readonly keys: CheckpointKeysPort;
   private readonly maxLagDays: number;
+  private readonly auditAlgs: ReadonlySet<string>;
   private readonly verifying = new Map<string, Promise<AuditVerificationResult>>();
 
-  constructor(deps: { store: ArchiveStatusStore; keys: CheckpointKeysPort; maxLagDays: number }) {
+  /** `auditAlgs`: audit-row algorithms the deployment's suite accepts (spec 021 AC5; default intl). */
+  constructor(deps: { store: ArchiveStatusStore; keys: CheckpointKeysPort; maxLagDays: number; auditAlgs?: ReadonlySet<string> }) {
     this.store = deps.store;
     this.keys = deps.keys;
     this.maxLagDays = deps.maxLagDays;
+    this.auditAlgs = deps.auditAlgs ?? INTL_AUDIT_ALGS;
   }
 
   /** Concurrent requests for one tenant and mode share a single run, bounded by a timeout. */
@@ -86,13 +89,14 @@ export class ArchiveConsoleService {
     let prev: StoredCheckpoint | undefined;
     for (const c of cps) {
       const body = parseCheckpointBody(c.body);
-      if (checkpointHash(c.body) !== c.hash || body === undefined) return { ...base, ok: false, count: 0, head: GENESIS_HASH, seq: c.seq, reason: 'checkpoint-signature', unsignedRows: 0 };
+      if (body === undefined || c.hashAlg !== checkpointHashAlg(body) || checkpointHash(c.body, c.hashAlg) !== c.hash) return { ...base, ok: false, count: 0, head: GENESIS_HASH, seq: c.seq, reason: 'checkpoint-signature', unsignedRows: 0 };
       if (c.seq !== (prev?.seq ?? 0) + 1 || body.seq !== c.seq || body.prevHash !== (prev?.hash ?? GENESIS_HASH) || c.prevHash !== body.prevHash) {
         return { ...base, ok: false, count: 0, head: GENESIS_HASH, seq: c.seq, reason: 'checkpoint-link', unsignedRows: 0 };
       }
       prev = c;
     }
     let anchor = { seq: 0, head: GENESIS_HASH };
+    let anchorAlg: string | undefined;
     let checkpoint: AuditVerificationResult['checkpoint'] = null;
     if (latest !== undefined) {
       const body = parseCheckpointBody(latest.body)!;
@@ -110,6 +114,7 @@ export class ArchiveConsoleService {
       if (anchor.seq > 0) {
         const row = await this.store.rowAt(tenantId, anchor.seq);
         if (row === undefined || row.hash !== anchor.head) return { ...base, checkpoint, ok: false, count: 0, head: GENESIS_HASH, seq: anchor.seq, reason: 'checkpoint-anchor', unsignedRows: 0 };
+        anchorAlg = row.alg;
       }
     }
     // Recompute: from the anchor (incremental) or from genesis (full; the anchor must then lie on the chain).
@@ -118,10 +123,13 @@ export class ArchiveConsoleService {
     let head = start.head;
     let count = 0;
     let unsignedRows = 0;
+    let prevAlg = mode === 'full' ? undefined : anchorAlg;
     for await (const row of this.store.rowsAfter(tenantId, start.seq)) {
       const fail = (reason: VerifyReason) => ({ ...base, checkpoint, ok: false, count, head, seq: row.seq, reason, unsignedRows });
       if (row.seq !== expect) return { ...fail('gap'), seq: expect };
-      if (row.alg !== 'sha256') return fail('unknown-alg');
+      const step = auditAlgStep(prevAlg, row, this.auditAlgs);
+      if (step !== undefined) return fail(step);
+      prevAlg = row.alg;
       if (row.prevHash !== head) return fail('prev-mismatch');
       if (auditHash(tenantId, row) !== row.hash) return fail('hash-mismatch');
       if (mode === 'full' && row.seq === anchor.seq && row.hash !== anchor.head) return fail('checkpoint-anchor');

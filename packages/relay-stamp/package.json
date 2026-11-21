@@ -3,8 +3,11 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "中继标注：格式、Ed25519 签名、上游核对与共享随机数存储（最小 RESP 客户端）（规格 039 第 6 节，ADR-0044）",
+  "description": "中继标注：格式、签名与摘要经 @guling/crypto 的套件（规格 021 表 A A1 / A2）、上游核对与共享随机数存储（最小 RESP 客户端）（规格 039 第 6 节，ADR-0044）",
   "exports": {
     ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@guling/crypto": "workspace:*"
   }
 }

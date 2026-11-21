@@ -156,6 +156,9 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     writeFileSync(priv, privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), { mode: 0o600 });
     writeFileSync(join(secrets, `${who}_public_key`), publicKey.export({ type: 'spki', format: 'pem' }).toString(), { mode: 0o600 });
   }
+  // Spec 021 AC11: the data plane's SM2 service-token public key for connectors under sm (public; pnpm stack:up writes it
+  // from OpenBao after secrets:init-sm). A placeholder keeps the compose secret mountable on intl stacks.
+  if (!existsSync(join(secrets, 'data_plane_sm2_public_key'))) writeFileSync(join(secrets, 'data_plane_sm2_public_key'), 'none\n', { mode: 0o600 });
   // Compose validates every secret file: the AppRole bootstrap files and the OpenBao CA exist (empty until the OpenBao
   // bootstrap writes them — an empty file means the service refuses to start).
   for (const name of [...APPROLE_FILES, ...DATA_RUNNER_APPROLE_FILES]) if (!existsSync(join(secrets, name))) writeFileSync(join(secrets, name), '', { mode: 0o600 });

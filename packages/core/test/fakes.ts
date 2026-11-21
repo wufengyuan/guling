@@ -1,4 +1,5 @@
 // In-memory implementations of core storage ports for unit tests.
+import { createHmac } from 'node:crypto';
 import type { CredentialContext, CredentialStore, LoginRecord, LoginStore, WebSessionRecord, WebSessionStore } from '../src/index.ts';
 
 export class MemoryCredentialStore implements CredentialStore {
@@ -87,9 +88,29 @@ export class MemoryLoginStore implements LoginStore {
   async recordSuccess(_t: string, memberId: string) {
     for (const r of this.records.values()) if (r.memberId === memberId) Object.assign(r, { failedLogins: 0, lockedUntil: null });
   }
+  failRehash = false;
+  /** Runs between the login's lookup and the rehash write (a concurrent password change in a test). */
+  beforeRehash: (() => void) | undefined;
+  async updatePasswordHash(_t: string, memberId: string, oldHash: string, newHash: string) {
+    if (this.failRehash) throw new Error('db down');
+    this.beforeRehash?.();
+    let written = false;
+    for (const r of this.records.values()) {
+      if (r.memberId === memberId && r.passwordHash === oldHash) {
+        r.passwordHash = newHash;
+        written = true;
+      }
+    }
+    return written;
+  }
 }
 
 export const fixedClock = (iso: string) => {
   let t = new Date(iso).getTime();
   return { now: () => new Date(t), advance: (ms: number) => (t += ms) };
+};
+
+/** A synthetic tenant HMAC (spec 021 T024 / review M1): HMAC-SHA256 under a per-tenant test key, version 1. */
+export const fakeTenantHmac = {
+  hmac: async (tenantId: string, data: Uint8Array) => ({ mac: createHmac('sha256', `test-key:${tenantId}`).update(data).digest(), kekVersion: 1 }),
 };

@@ -1,6 +1,6 @@
 // Admin console endpoints (spec 007). Structure is validated by the OpenAPI schemas; semantics live in core.
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
-import { authorize, type ForensicExportRequest, type ModelEntry, type SpaceConfig, type VerifyMode } from '@guling/core';
+import { authorize, cryptoSuiteInfo, type ForensicExportRequest, type ModelEntry, type SpaceConfig, type VerifyMode } from '@guling/core';
 import { requireCtx, type ServerDeps } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 
@@ -54,13 +54,15 @@ export function consoleHandlers(deps: ServerDeps): Record<string, Handler> {
     async exportForensicPackage(req: FastifyRequest, reply: FastifyReply) {
       const pkg = await deps.archive.forensic.export(requireCtx(req).principal, req.body as ForensicExportRequest);
       const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
-      return reply
+      reply
         .status(200)
         .header('content-type', 'application/octet-stream')
         .header('content-disposition', `attachment; filename="guling-forensic-${pkg.tenantCode}-${stamp}.glpkg"`)
-        .header('x-guling-package-sha256', pkg.sha256)
-        .send(pkg.bytes);
+        .header('x-guling-package-digest', `${pkg.digest.alg}:${pkg.digest.hex}`);
+      if (pkg.digest.alg === 'sha256') reply.header('x-guling-package-sha256', pkg.digest.hex);
+      return reply.send(pkg.bytes);
     },
+    getCryptoSuite: async (req) => cryptoSuiteInfo(requireCtx(req).principal, deps.crypto),
     getTenantRetention: async (req) => deps.archive.console.getRetention(requireCtx(req).principal),
     setTenantRetention: async (req) => deps.archive.console.setRetention(requireCtx(req).principal, (req.body as { sessionRetentionDays: number | null }).sessionRetentionDays),
   };

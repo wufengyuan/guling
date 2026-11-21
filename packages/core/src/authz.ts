@@ -69,6 +69,8 @@ export const ACTIONS = [
   // Spec 041 / 045: the tenant market (entries, submissions, review queue, promotion, platform openings) — the tenant
   // admin role only (spec 048 security review L4: a named action instead of a check inside the service).
   'market.tenant.manage',
+  // Spec 021 AC13: GET /api/admin/crypto (the deployment's suite, switch times and algorithms; no tenant data).
+  'crypto.read',
   // Spec 048 (D5): platform-only actions, granted by the platform flag alone (never by a tenant role).
   'platform.market.import',
   'platform.market.review',
@@ -78,6 +80,8 @@ export const ACTIONS = [
   'platform.data.allowlist',
   'platform.data.runners',
   'platform.admin-member.status',
+  // Spec 021 AC13: the provider and software-KEK fields of GET /api/admin/crypto.
+  'platform.crypto.provider',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -123,6 +127,7 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
     case 'platform.data.runners':
     // A platform-flagged member's status (spec 048 D7); the caller also needs member.status, i.e. both roles.
     case 'platform.admin-member.status':
+    case 'platform.crypto.provider':
       return holdsPlatformRole(p);
     case 'member.list':
       return holdsTenantAdminRole(p) || isAuditor(p);
@@ -199,6 +204,10 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
       return holdsTenantAdminRole(p) || ownsSpace(p, r.spaceId);
     case 'market.tenant.manage':
       return holdsTenantAdminRole(p);
+    case 'crypto.read':
+      // Spec 021 AC13: deployment-wide facts only (suite, switch times, algorithms) — like audit.read, a written exception
+      // in PLATFORM_ONLY: the platform role reads it without a tenant role.
+      return holdsTenantAdminRole(p) || isAuditor(p) || holdsPlatformRole(p);
     default: {
       const unreachable: never = action;
       return unreachable;

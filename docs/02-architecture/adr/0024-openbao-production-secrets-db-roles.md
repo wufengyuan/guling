@@ -288,3 +288,7 @@ REQ-OPS-004 要求"生产密钥全部在 KMS"。现状见规格 019 设计"现�
 - 数据源凭据路径 `kv/guling/data-sources/<租户>/<引用>`（字段 `value`）；运维以 `pnpm secrets:data-source put|list` 写入与列出（`guling-ops` 策略只有该路径的 create / update 与元数据 list，没有 read）。
 - 运行器 AppRole 策略恰为本租户路径的 read（加令牌自助续期），绑定运行器控制地址，secret-id 文件 0400；server 只读 `kv/metadata/guling/data-sources/*`（核对引用存在，从不读值）。
 - 声明令牌密钥对：私钥 `platform/data-plane/claims`，公钥 `platform/server/data-claims-public`。
+
+## 补充（2026-11-22，ADR-0026，步骤 4.3c 第一部分）
+
+按 ADR-0026（规格 021）：软件国密提供方的 KV 路径全部在已有服务子树中、按版本分路径、状态在条目数据中，服务不读 metadata；intl 策略集在第一部分即包含这些路径（每条新模式写出完整能力：server 对列 KEK 与指令 HMAC 密钥为 `["create", "read"]`，data-plane 对列 KEK 只读、对句柄 KEK 为 `["create", "read"]`，网关对 `platform/data/model-gateway/*` 只读）——这些路径在 `intl` 下不被任何代码读写；`deploy/compose/openbao/policies/sm/` 是相对 intl 只做删减的 `sm` 策略集（收回 Transit Ed25519 签名与租户 KEK 的 `datakey` / `hmac`；含 main 新增的数据源凭据路径），由第二部分的切换以根令牌应用，本地栈不加载；`ops_model_key_versions()` 按 `model_key_alg` 返回，`secrets:retire model-token` 只计 `ed25519` 实例。`secrets:init-sm` 与 `sm` 的轮换 / 退役命令在第二部分前拒绝。阶段 9 的包源**不取得**任何 OpenBao 或 Transit 权限（其成员摘要为每进程随机密钥 HMAC，规格 021 T024）。

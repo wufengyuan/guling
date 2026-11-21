@@ -28,6 +28,10 @@ import {
   type ToolDescriptor,
 } from '@guling/core';
 import type { PluginManifestTool, PluginRequest, PluginResponse } from './plugin.ts';
+import { suiteFromEnv } from '@guling/crypto';
+
+/** Spec 021 A8: the developer packs for the target deployment's suite (GULING_CRYPTO, default intl). */
+const devHash = () => suiteFromEnv(process.env).hash;
 
 export type TryPurpose = 'clinical' | 'qc_audit' | 'research';
 
@@ -140,7 +144,7 @@ export async function checkPlugin(dir: string, opts: Pick<TryOptions, 'guard' | 
     const problem = toolIntakeProblem(listed.name, t, opts.guard ?? {}) ?? pluginToolProblem(t);
     if (problem !== undefined) toolProblems.push(`${String(t.name).slice(0, 64)}: ${problem}`);
   }
-  return { bundleProblems, toolProblems, advisories: bundleAdvisories(bundle), bundle, tools: listed.tools, manifestHash: manifestHash(listed.tools) };
+  return { bundleProblems, toolProblems, advisories: bundleAdvisories(bundle), bundle, tools: listed.tools, manifestHash: manifestHash(listed.tools, devHash()) };
 }
 
 const HIDDEN_ERROR = '工具返回错误（详情超出可见级别，未展示）';
@@ -152,7 +156,7 @@ const rank = (l: DataLevel) => DATA_LEVELS.indexOf(l);
  */
 export async function tryTool(dir: string, tool: string, args: unknown, opts: TryOptions = {}): Promise<TryResult> {
   const checked = await checkPlugin(dir, opts);
-  const base = { advisories: checked.advisories, ...(checked.bundle ? { bundleHash: bundleHash(checked.bundle) } : {}), ...(checked.manifestHash ? { manifestHash: checked.manifestHash } : {}) };
+  const base = { advisories: checked.advisories, ...(checked.bundle ? { bundleHash: bundleHash(checked.bundle, devHash()) } : {}), ...(checked.manifestHash ? { manifestHash: checked.manifestHash } : {}) };
   // Like a draft check: any bundle problem, or any tool the bus would not take, stops here.
   if (checked.bundle === undefined || checked.bundleProblems.length > 0) return { ok: false, stage: 'bundle', problems: checked.bundleProblems, ...base };
   const listedTool = checked.tools?.find((t) => t.name === tool);
@@ -262,7 +266,7 @@ export async function packPlugin(dir: string, opts: { outDir?: string; runTests?
   const problems = [...checked.bundleProblems, ...checked.toolProblems];
   if (checked.bundle === undefined || problems.length > 0) throw new PackFailure('检查未通过', problems);
   if (opts.runTests !== false && !(await runPluginTests(dir))) throw new PackFailure('插件测试未通过', ['tests-failed']);
-  const hash = bundleHash(checked.bundle);
+  const hash = bundleHash(checked.bundle, devHash());
   const file = join(resolve(opts.outDir ?? dir), `${checked.bundle.name}-${hash.slice(0, 8)}.gplugin.json`);
   const { format, name, files } = checked.bundle;
   writeFileSync(file, `${JSON.stringify({ format, name, files }, null, 2)}\n`);

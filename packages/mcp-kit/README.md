@@ -13,7 +13,7 @@
    - `fieldLevels`：按路径声明字段级别（`beds[].name`；路径指向对象时覆盖整棵子树），每个都不能高于 `level`。总线按会话用途裁剪超出级别的字段；没有被路径覆盖的字段按 `level` 处理。
    - 工具名 `^[a-z][a-z0-9_]{0,47}$`，且不能是平台保留词（`bash`、`exec`、`run_code`、`read`、`write`、`edit`、`fetch`、`web_fetch`、`subagent`、`task`、`workflow`、`skill`、`schedule` 等，见 `PLATFORM_FORBIDDEN_TOOLS`）。
 3. **处理函数**：`handler(args, context)`。`context` 含 `tenantId`、`spaceId`、`memberId`、`sessionId`、`purpose`、`scope`（`own` 只返回该成员负责的对象，`space` 返回本空间）。**按 `scope` 过滤行是连接器的责任**——只有业务系统知道责任关系。`scope` 每次调用都可能不同（步骤 4.2 起紧急访问期间读工具为 `space`，规格 017）：**不得按成员缓存范围**，只认本次令牌里的值。返回对象（结构化结果，可被总线裁剪）或字符串。抛出异常时模型只看到"工具执行失败"。
-4. **启动**：`createConnector({ name, verifier, tools }).listen(port, host)`；`verifier` 用总线的公钥构造：`Ed25519TokenSigner.fromPem(kid, undefined, publicPem)`。
+4. **启动**：`createConnector({ name, verifier, tools }).listen(port, host)`；`verifier` 用总线的公钥按部署的密码套件构造：`serviceTokenSignerFromPem(suiteFromEnv(process.env), kid, undefined, publicPem)`（`@guling/crypto`；`intl` 为 EdDSA，`sm` 为 `SM2SM3`，国密模式随步骤 4.3c 第二部分启用，此前 `GULING_CRYPTO=sm` 拒绝启动）。
 5. **注册**：在 data-plane 的 `CONNECTORS` 环境变量中加入 `{ "name": "ward", "url": "http://<地址>:<端口>/mcp" }`；总线每 60 秒刷新清单。
 6. **开放**：空间负责人在空间配置的"按角色的工具白名单"中写入总线工具名（如 `doctor: ward_bed_list`）。没有写入的工具对该空间不可见、不可调用。
 

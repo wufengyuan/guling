@@ -1,5 +1,5 @@
 // Local accounts (REQ-TEN-003, spec 002 AC5). SSO goes through OidcLoginService (spec 016), not this interface.
-import { DUMMY_PASSWORD_HASH, verifyPassword } from '@guling/crypto';
+import { checkPassword, hashPassword, INTL, needsRehash, NODE_KDFS, type CryptoSuite, type PasswordKdfs } from '@guling/crypto';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 
@@ -23,6 +23,11 @@ export interface LoginStore {
   recordSuccess(tenantId: string, memberId: string): Promise<void>;
   /** One database round trip without effect, so every failure path costs the same (no timing oracle). */
   recordMiss(): Promise<void>;
+  /**
+   * Spec 021 AC11: writes a re-computed hash (sm: scrypt → pbkdf2-sm3) after a successful login — compare-and-set: only
+   * while the stored hash is still `oldHash` (a concurrent password change or reset wins). True when it was written.
+   */
+  updatePasswordHash(tenantId: string, memberId: string, oldHash: string, newHash: string): Promise<boolean>;
 }
 
 /**
@@ -47,10 +52,17 @@ export class LocalIdentityProvider implements IdentityProvider {
   private readonly clock: Clock;
   private active = 0;
   private readonly waiting: (() => void)[] = [];
+  private readonly suite: CryptoSuite;
+  private readonly kdfs: PasswordKdfs;
+  private readonly log: (e: Record<string, unknown>) => void;
 
-  constructor(store: LoginStore, clock: Clock = systemClock) {
+  /** `suite` (spec 021): the KDF of new hashes and the equalised check; `kdfs` only for the counting test. */
+  constructor(store: LoginStore, clock: Clock = systemClock, options: { suite?: CryptoSuite; kdfs?: PasswordKdfs; log?: (e: Record<string, unknown>) => void } = {}) {
     this.store = store;
     this.clock = clock;
+    this.suite = options.suite ?? INTL;
+    this.kdfs = options.kdfs ?? NODE_KDFS;
+    this.log = options.log ?? (() => undefined);
   }
 
   private async withSlot<T>(fn: () => Promise<T>): Promise<T | 'busy'> {
@@ -69,8 +81,9 @@ export class LocalIdentityProvider implements IdentityProvider {
 
   async authenticate(tenantCode: string, login: string, password: string): Promise<AuthResult> {
     const record = await this.store.lookup(tenantCode, login);
-    // Same work and the same answer whether or not the account exists (no enumeration by timing or message).
-    const matches = await this.withSlot(() => verifyPassword(password, record?.passwordHash ?? DUMMY_PASSWORD_HASH));
+    // Same work and the same answer whether or not the account exists (no enumeration by timing or message); under sm
+    // also the same PBKDF2-SM3 work for a stored scrypt hash (spec 021 N1).
+    const matches = await this.withSlot(() => checkPassword(this.suite, password, record?.passwordHash ?? undefined, this.kdfs));
     if (matches === 'busy') return { ok: false, reason: 'busy' };
     const usable = record !== undefined && record.passwordHash !== null && record.status === 'active';
     const locked = record?.lockedUntil != null && record.lockedUntil > this.clock.now();
@@ -84,6 +97,15 @@ export class LocalIdentityProvider implements IdentityProvider {
       return { ok: false, reason: 'invalid-credentials', memberId: record.memberId };
     }
     await this.store.recordSuccess(record.tenantId, record.memberId);
+    // Spec 021 AC11: a legacy hash (scrypt under sm, or fewer iterations) is re-computed now; failure only alerts.
+    if (record.passwordHash !== null && needsRehash(this.suite, record.passwordHash)) {
+      try {
+        const written = await this.store.updatePasswordHash(record.tenantId, record.memberId, record.passwordHash, await hashPassword(password, this.suite, this.kdfs));
+        if (!written) this.log({ level: 'info', event: 'password.rehash-skipped', tenantId: record.tenantId, memberId: record.memberId });
+      } catch {
+        this.log({ level: 'alert', event: 'password.rehash-failed', tenantId: record.tenantId, memberId: record.memberId });
+      }
+    }
     return { ok: true, tenantId: record.tenantId, memberId: record.memberId };
   }
 }

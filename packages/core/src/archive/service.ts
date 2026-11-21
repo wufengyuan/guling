@@ -2,7 +2,8 @@
 // WORM archiving, reconciliation, then retention purge when everything is healthy. Fail closed: any doubt skips the
 // archiving or the purge and raises an alert; nothing is ever overwritten.
 import { createHash } from 'node:crypto';
-import { auditHash, GENESIS_HASH } from '../audit.ts';
+import { INTL, verifiersFor, type CryptoSuite, type HashName } from '@guling/crypto';
+import { auditAlgStep, auditHash, GENESIS_HASH } from '../audit.ts';
 import {
   type AckRef,
   type CheckpointBody,
@@ -15,6 +16,8 @@ import {
   byteOrder,
   checkpointBody,
   checkpointHash,
+  checkpointHashAlg,
+  coverageProblem,
   dateToMicros,
   eventsRoot,
   firstGap,
@@ -94,12 +97,22 @@ class Mismatch extends Error {
   override name = 'ArchiveMismatch';
 }
 
-/** Problems of a stored checkpoint: body/hash/signature/columns/link (AC2 "签名前校验"). */
-export function checkpointProblems(cp: StoredCheckpoint, keys: CheckpointKeysPort, previous: StoredCheckpoint | undefined): string[] {
+const INTL_CHECKPOINT_VERSIONS = verifiersFor(INTL).checkpointVersions;
+
+/**
+ * Problems of a stored checkpoint: body/hash/signature/columns/link (AC2 "签名前校验"). `versions`: the body versions the
+ * deployment's suite accepts (`verifiersFor(suite).checkpointVersions`; default intl {1, 2}: v 3 exists only after a switch).
+ */
+export function checkpointProblems(cp: StoredCheckpoint, keys: CheckpointKeysPort, previous: StoredCheckpoint | undefined, versions: ReadonlySet<number> = INTL_CHECKPOINT_VERSIONS): string[] {
   const problems: string[] = [];
-  if (checkpointHash(cp.body) !== cp.hash) problems.push('body-hash');
   const body = parseCheckpointBody(cp.body);
+  // The body declares its hash algorithm (spec 021 AC7); the stored hash_alg must agree with it.
+  const alg: HashName = body === undefined ? cp.hashAlg : checkpointHashAlg(body);
+  if (cp.hashAlg !== alg || checkpointHash(cp.body, alg) !== cp.hash) problems.push('body-hash');
   if (body === undefined) return [...problems, 'body-format'];
+  if (!versions.has(body.v)) problems.push('version');
+  // A kid verifies only with its own key's algorithm; the body's sig.alg must name it (no other algorithm is tried).
+  if (keys.alg !== undefined && keys.alg(cp.kid) !== body.sig.alg) problems.push('signature');
   let sig: Buffer;
   try {
     sig = Buffer.from(cp.signature, 'base64url');
@@ -122,6 +135,9 @@ export function checkpointProblems(cp: StoredCheckpoint, keys: CheckpointKeysPor
   const expectedPrev = previous === undefined ? GENESIS_HASH : previous.hash;
   if ((previous !== undefined || cp.seq === 1) && body.prevHash !== expectedPrev) problems.push('link');
   if (previous !== undefined && previous.seq !== cp.seq - 1) problems.push('link');
+  // v never decreases (spec 021 AC5).
+  const prevBody = previous === undefined ? undefined : parseCheckpointBody(previous.body);
+  if (prevBody !== undefined && body.v < prevBody.v) problems.push('version');
   return problems;
 }
 
@@ -138,6 +154,7 @@ export class ArchiveService {
   private readonly keys: CheckpointKeysPort;
   private readonly publicKeysPem: Map<string, string>;
   private readonly config: Required<ArchiveConfig>;
+  private readonly suite: CryptoSuite;
   private readonly log: ArchiveLog;
   private probeAt = -Infinity;
   private probeOk = false;
@@ -159,6 +176,8 @@ export class ArchiveService {
     /** kid → SPKI PEM, written as `audit/v1/keys/<kid>.pem`. */
     publicKeysPem: Map<string, string>;
     config: ArchiveConfig;
+    /** The deployment's suite (spec 021): checkpoint version, digests and signature algorithm. Default intl. */
+    suite?: CryptoSuite;
     log: ArchiveLog;
   }) {
     this.tenants = deps.tenants;
@@ -175,6 +194,8 @@ export class ArchiveService {
     if (!Number.isInteger(deps.config.retentionDays) || deps.config.retentionDays < 186) throw new Error('retentionDays must be at least 186');
     if (!Number.isInteger(deps.config.maxLagDays) || deps.config.maxLagDays < 1 || deps.config.maxLagDays > 30) throw new Error('maxLagDays must be 1–30');
     this.config = { partLimit: PART_LIMIT, ...deps.config };
+    this.suite = deps.suite ?? INTL;
+    if (deps.signer.alg !== this.suite.checkpoint.sigAlg) throw new Error(`checkpoint signer ${deps.signer.alg} does not match the ${this.suite.id} suite (${this.suite.checkpoint.sigAlg})`);
     this.log = deps.log;
   }
 
@@ -204,6 +225,18 @@ export class ArchiveService {
         this.probeOk = false;
         alert(error instanceof Mismatch ? 'audit.archive-mismatch' : 'audit.archive-failed', { object: 'public-keys', error: errorText(error) });
       }
+    }
+    // Spec 021: the platform suite is read every round; a missing record or another suite stops the round (fail closed).
+    let platform: string;
+    try {
+      platform = await this.checkpoints.platformSuite();
+    } catch (error) {
+      alert('crypto.suite-mismatch', { error: errorText(error) });
+      return { probe, tenants: [], alerts };
+    }
+    if (platform !== this.suite.id) {
+      alert('crypto.suite-mismatch', { platform, process: this.suite.id });
+      return { probe, tenants: [], alerts };
     }
     const results: TenantRound[] = [];
     for (const t of await this.tenants.list()) {
@@ -278,7 +311,7 @@ export class ArchiveService {
     let c: StoredCheckpoint | undefined = cp;
     while (c !== undefined) {
       const body = parseCheckpointBody(c.body);
-      if (body !== undefined && checkpointHash(c.body) === c.hash) return body;
+      if (body !== undefined && checkpointHash(c.body, checkpointHashAlg(body)) === c.hash) return body;
       c = c.seq > 1 ? await this.checkpoints.get(tenantId, c.seq - 1) : undefined;
     }
     return undefined;
@@ -290,7 +323,7 @@ export class ArchiveService {
     let prevBody: CheckpointBody | undefined;
     if (prev !== undefined) {
       const before = prev.seq > 1 ? await this.checkpoints.get(tenantId, prev.seq - 1) : undefined;
-      if (checkpointProblems(prev, this.keys, before).length > 0) detected.push({ detectedAt: seq, auditSeq: prev.auditSeq, reason: 'signature' });
+      if (checkpointProblems(prev, this.keys, before, verifiersFor(this.suite).checkpointVersions).length > 0) detected.push({ detectedAt: seq, auditSeq: prev.auditSeq, reason: 'signature' });
       prevBody = await this.lastGoodBody(tenantId, prev);
     }
     const head = await this.audit.headAtCutoff(tenantId, cutoff);
@@ -303,30 +336,46 @@ export class ArchiveService {
     // Incremental verification from the previous head, or from a newer rebase point.
     let anchor = prev === undefined ? { seq: 0, head: GENESIS_HASH } : { seq: prev.auditSeq, head: prev.auditHead };
     for (const a of newAcks) if (a.kind === 'chain' && a.rebaseSeq !== null && a.rebaseHead !== null && a.rebaseSeq >= anchor.seq) anchor = { seq: a.rebaseSeq, head: a.rebaseHead };
+    let anchorAlg: string | undefined;
     if (anchor.seq > 0) {
       const row = await this.audit.rowAt(tenantId, anchor.seq);
+      anchorAlg = row?.alg;
       if (row === undefined || row.hash !== anchor.head) detected.push({ detectedAt: seq, auditSeq: anchor.seq, reason: 'head-mismatch' });
     }
+    const allowed = verifiersFor(this.suite).auditAlgs as ReadonlySet<string>;
     if (head.seq > anchor.seq) {
       let expectSeq = anchor.seq + 1;
       let expectPrev = anchor.head;
+      let prevAlg = anchorAlg;
       let problem: CheckpointBreak | undefined;
       for await (const row of this.audit.rows(tenantId, anchor.seq, head.seq)) {
         if (row.seq !== expectSeq) {
           problem = { detectedAt: seq, auditSeq: expectSeq, reason: 'gap' };
           break;
         }
-        if (row.alg !== 'sha256' || row.prevHash !== expectPrev || auditHash(tenantId, row) !== row.hash) {
+        // Spec 021 AC5: the row's own alg (allowed set, switch row, no downgrade) selects the hash; never another.
+        if (auditAlgStep(prevAlg, row, allowed) !== undefined || row.prevHash !== expectPrev || auditHash(tenantId, row) !== row.hash) {
           problem = { detectedAt: seq, auditSeq: row.seq, reason: 'chain-mismatch' };
           break;
         }
         expectPrev = row.hash;
+        prevAlg = row.alg;
         expectSeq++;
       }
       if (problem === undefined && expectSeq <= head.seq) problem = { detectedAt: seq, auditSeq: expectSeq, reason: 'gap' };
       if (problem !== undefined && !detected.some((d) => d.reason === 'head-mismatch' && d.auditSeq === problem.auditSeq - 1)) detected.push(problem);
     }
 
+    // Spec 021 AC5 coverage rule: audit.alg (the suite's hash) equals the alg of every covered row and of the head row.
+    const auditAlg = this.suite.checkpoint.hashAlg;
+    const coverage = coverageProblem(
+      { v: this.suite.checkpoint.version, audit: { alg: auditAlg, seq: head.seq, head: head.head } },
+      prevBody,
+      await this.audit.algs(tenantId, prev?.auditSeq ?? 0, head.seq),
+      head.seq === 0 ? undefined : (await this.audit.rowAt(tenantId, head.seq))?.alg,
+      auditAlg,
+    );
+    if (coverage !== undefined) throw new Error(`${coverage}: the rows up to audit seq ${head.seq} do not all use ${auditAlg}`);
     const digest = await this.sessionDigest(tenantId, prev, prevBody, cutoff, newAcks);
     if (digest.anomalies.length > MAX_ANOMALIES) {
       detected.push({ detectedAt: seq, auditSeq: head.seq, reason: 'too-many-anomalies' });
@@ -336,7 +385,7 @@ export class ArchiveService {
     const recorded: { keys: DekKeyRecord[] }[] = [];
     for (const text of await this.checkpoints.bodies(tenantId)) {
       const b = parseCheckpointBody(text);
-      if (b?.v === 2 && b.keys !== undefined) recorded.push({ keys: b.keys });
+      if (b !== undefined && b.v >= 2 && b.keys !== undefined) recorded.push({ keys: b.keys });
     }
     const dek = reconcileDeks({
       seq,
@@ -354,24 +403,26 @@ export class ArchiveService {
     const history = historyAfter(prevBody?.history, seq, detected.length + dek.detected.length, ackRefs.length);
     const prevHash = prev?.hash ?? GENESIS_HASH;
     await this.signer.prepare?.();
+    const v = this.suite.checkpoint.version;
     const stored = await this.checkpoints.insert(tenantId, async (createdAt) => {
       const body = checkpointBody({
-        v: 2,
+        v,
         kind: 'guling-audit-checkpoint',
         tenantId,
         seq,
         cutoff: iso(cutoff),
         createdAt: iso(createdAt),
+        ...(v === 3 ? { hashAlg: 'sm3' as const } : {}),
         prevHash,
-        audit: { alg: 'sha256', seq: head.seq, head: head.head },
-        sessionEvents: { alg: 'sha256', leaves: digest.leaves.length, rows: digest.rows, root: digest.root, anomalies: digest.anomalies },
+        audit: { alg: auditAlg, seq: head.seq, head: head.head },
+        sessionEvents: { alg: auditAlg, leaves: digest.leaves.length, rows: digest.rows, root: digest.root, anomalies: digest.anomalies },
         status,
         breaks,
         acks: ackRefs,
         history,
         keys: dek.keys,
         resolved: dek.resolved,
-        sig: { alg: 'Ed25519', kid: this.signer.kid },
+        sig: { alg: this.signer.alg, kid: this.signer.kid },
       });
       const signature = (await this.signer.sign(Buffer.from(body, 'utf8'))).toString('base64url');
       return {
@@ -387,9 +438,10 @@ export class ArchiveService {
           anomalies: digest.anomalies.length,
           prevHash,
           body,
-          hash: checkpointHash(body),
+          hash: checkpointHash(body, auditAlg),
           kid: this.signer.kid,
           signature,
+          hashAlg: auditAlg,
         },
         leaves: digest.leaves,
       };
@@ -437,7 +489,7 @@ export class ArchiveService {
         flagged.add(id);
         continue;
       }
-      leaves.push(segmentOf(tenantId, id, w, found));
+      leaves.push(segmentOf(tenantId, id, w, found, this.suite.checkpoint.hashAlg));
       rows += found.length;
     }
     if (lower !== undefined) {
@@ -449,7 +501,7 @@ export class ArchiveService {
       }
     }
     anomalies.sort((a, b) => byteOrder(a.sessionId, b.sessionId));
-    return { leaves, rows, root: eventsRoot(leaves.map((l) => l.leaf)), anomalies };
+    return { leaves, rows, root: eventsRoot(leaves.map((l) => l.leaf), this.suite.checkpoint.hashAlg), anomalies };
   }
 
   // ── archiving ───────────────────────────────────────────────────
@@ -699,17 +751,22 @@ export class ArchiveService {
     const rows = await this.events.all(tenantId, sessionId);
     const segs = await this.checkpoints.segmentsOf(tenantId, sessionId);
     const cutoffs = new Map<number, Date>();
+    const algs = new Map<number, HashName>();
     for (const seq of new Set(segs.flatMap((s) => [s.checkpointSeq, s.checkpointSeq - 1]))) {
       const cp = seq >= 1 ? await this.checkpoints.get(tenantId, seq) : undefined;
-      if (cp !== undefined) cutoffs.set(seq, cp.cutoff);
+      if (cp !== undefined) {
+        cutoffs.set(seq, cp.cutoff);
+        algs.set(seq, cp.hashAlg);
+      }
     }
-    if (sessionSegmentProblem(tenantId, sessionId, rows, segs, cutoffs) !== undefined) return false;
+    // Each segment is recomputed with its own checkpoint's algorithm (spec 021 AC7); an unknown checkpoint fails below.
+    if (sessionSegmentProblem(tenantId, sessionId, rows, segs, cutoffs, (seq) => algs.get(seq) ?? 'sha256') !== undefined) return false;
     const window = await this.checkpoints.inCutoffRange(tenantId, new Date(info.createdAt.getTime() - LOOKBACK_MS), new Date(info.closedAt.getTime() + DAY_MS));
     for (const cp of window) {
       const leaves = await this.checkpoints.leavesOf(tenantId, cp.seq);
       const body = parseCheckpointBody(cp.body);
-      const root = eventsRoot(leaves.map((l) => l.leaf));
-      if (body === undefined || root !== cp.eventsRoot || body.sessionEvents.root !== root || leaves.length !== cp.eventsLeaves || body.sessionEvents.leaves !== leaves.length) return false;
+      const root = eventsRoot(leaves.map((l) => l.leaf), body === undefined ? cp.hashAlg : checkpointHashAlg(body));
+      if (body === undefined || checkpointHashAlg(body) !== cp.hashAlg || root !== cp.eventsRoot || body.sessionEvents.root !== root || leaves.length !== cp.eventsLeaves || body.sessionEvents.leaves !== leaves.length) return false;
     }
     return true;
   }

@@ -150,3 +150,9 @@ rc.2 的 `authoringComposition` 自规格 047 起为真：上述 1–7 在 rc.2 
   - #23（新）：ACP `tool_call` / `tool_call_update` 的 `title`、`kind`、`rawInput`、`locations` 用于工具调用的类别（skill / 子 agent / 其他）、skill 名与文件位置（方言 `toolCategory`、`skillNameOf`、`locationsOf`；只用于展示，标"由实例报告"）；若 E2 表明 ACP 提示中的 `/名称` 不触发 skill，另有方言 `skillInvocationHint` 的固定模板；
   - #24（新）：各能力策略下 DSH 内置工具名清单（方言 `builtinToolNames`，契约测试锁定），供 `KernelAdapter.toolOrigin` 区分内置、古灵挂载与 `mcp__<服务器>__` 工具；
   - #20：按成员停用行从"预留"变为实际使用（`composition.memberDisabledRows` 来自成员的行停用记录，计入组合哈希）。
+
+## 密码用途（规格 021 表 A A4、A27，2026-11-22）
+
+- 内核适配层 `packages/kernel-dsh/src/driver.ts` 对内核权限请求的冻结参数（规范化 JSON）求 SHA-256，只用于**进程内**的相等比较（执行时核对参数未变），并经 `KernelPermissionRequest.inputSha256` 交给 core；假内核 `packages/kernel-contract/src/fake-kernel.ts` 相同。这是 NFR-CMP-001 的显式例外：不随部署套件、不接触任何租户密钥，`packages/kernel-dsh` 不依赖 `@guling/crypto`（依赖规则 `kernel-dsh-no-crypto`）。
+- 该值不持久化、不进日志与审计：core（`packages/core/src/kernel-permissions.ts`）在持久化与审计边界立即以 `TenantKeyring.hmac`（域分隔前缀 `kernel-input:`）换成租户 HMAC，库中 `approvals.kernel_input_sha256` 与审计 `kernel.permission-*` 的 `inputMac` 只有 HMAC 值；HMAC 不可用即拒绝该次请求（规格 021 T024）。
+- `dsh --dump-config` 的配置部分摘要（`packages/kernel-dsh/src/dump-config.ts`）是变化检测，非密码用途（表 A A27，实施中补登）。

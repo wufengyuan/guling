@@ -4,8 +4,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { CheckpointKeyring } from '@guling/crypto';
-import { deepVerify, truncationHint, verifyChainStreaming } from './audit-deep.ts';
+import { CheckpointKeyring, verifiersFor } from '@guling/crypto';
+import { deepVerify, platformSuite, truncationHint, verifyChainStreaming } from './audit-deep.ts';
 import { localDbConfig } from './local.ts';
 import { Database } from './pool.ts';
 
@@ -17,15 +17,16 @@ try {
   console.error(USAGE);
   process.exit(2);
 }
-const REASONS = { gap: '序号缺失', 'prev-mismatch': '前序哈希不符', 'hash-mismatch': '哈希不符', 'unknown-alg': '未知算法' } as const;
+const REASONS = { gap: '序号缺失', 'prev-mismatch': '前序哈希不符', 'hash-mismatch': '哈希不符', 'unknown-alg': '未知算法', 'alg-switch-missing': '切换为 SM3 时缺少算法切换记录', 'alg-downgrade': 'SM3 之后出现 SHA-256 行（算法降级）' } as const;
 const fromFile = process.env.DATABASE_URL_APP_FILE ? readFileSync(process.env.DATABASE_URL_APP_FILE, 'utf8').trim() : undefined;
 const db = new Database(fromFile ? { appUrl: fromFile } : localDbConfig());
 
-function auditKeys(): CheckpointKeyring {
+async function auditKeys(): Promise<CheckpointKeyring> {
   // Spec 019: `pnpm stack:up` exports the public bundle (Transit versions + legacy keys) to .generated/audit-public-keys.pem.
   const file = process.env.AUDIT_PUBLIC_KEYS_FILE ?? resolve(import.meta.dirname, '../../../deploy/compose/.generated/audit-public-keys.pem');
   if (!existsSync(file)) throw new Error('--deep 需要审计公钥（AUDIT_PUBLIC_KEYS_FILE）');
-  return CheckpointKeyring.fromPemBundle(readFileSync(file, 'utf8'));
+  // Spec 021 AC5: SM2 keys only when the platform record says sm.
+  return CheckpointKeyring.fromPemBundle(readFileSync(file, 'utf8'), [], undefined, verifiersFor(await platformSuite(db)).checkpointSigAlgs);
 }
 
 const flag = (n: number) => (n > 0 ? `⚠ ${n}` : String(n));
@@ -36,7 +37,7 @@ try {
     console.error(`未找到租户：${values.tenant}`);
     process.exitCode = 2;
   }
-  const keys = values.deep === true ? auditKeys() : undefined;
+  const keys = values.deep === true ? await auditKeys() : undefined;
   for (const t of tenants) {
     const chain = await verifyChainStreaming(db, t.id);
     if (chain.ok) console.log(`✔ ${t.code}：${chain.count} 条，链头 ${chain.head}`);

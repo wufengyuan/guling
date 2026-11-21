@@ -1,3 +1,4 @@
+import { testSuite } from '@guling/crypto';
 import { AuthService, OidcLoginService, RateLimiter, WebSessionService, type IdentityProvider, type Member, type TenancyService, type WebSessionRecord, type WebSessionStore } from '@guling/core';
 import type { ServerDeps } from '../src/context.ts';
 
@@ -29,7 +30,7 @@ export function stubDeps(): ServerDeps {
     principal: async () => ({ tenantId: member.tenantId, memberId: member.id, platformAdmin: false, tenantRoles: [], spaceRoles: new Map(), member }),
     mySpaces: async () => [],
   } as unknown as TenancyService;
-  const webSessions = new WebSessionService(new MemStore());
+  const webSessions = new WebSessionService(new MemStore(), undefined, testSuite());
   const audit = { record: () => undefined };
   const tenants = { byCode: async (code: string) => (code === 'demo' ? { id: member.tenantId, status: 'active' as const } : undefined) };
   const auth = new AuthService({ identity, sessions: webSessions, tenants, members: { getMember: async () => member }, audit });
@@ -52,6 +53,7 @@ export function stubDeps(): ServerDeps {
     runtime: {} as never,
     access: {} as never,
     archive: {} as never,
+    crypto: {} as never,
     // Refuses every token (the internal listener's tests only check that authentication runs first).
     internalVerifier: {
       verify: () => {

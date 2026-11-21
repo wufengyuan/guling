@@ -5,7 +5,7 @@
 // platform_admin can only be set here: the application role has no write privilege on that column.
 import { auditPayload } from '@guling/core';
 import { randomBytes } from 'node:crypto';
-import { hashPassword } from '@guling/crypto';
+import { hashPassword, suiteFromEnv } from '@guling/crypto';
 import { Database, migrate, type DbConfig, type Tx } from '@guling/db';
 import { localDbConfig } from '@guling/db/local';
 import { readSecret } from './secrets.ts';
@@ -47,7 +47,7 @@ export async function bootstrap(
       const member = await tx.query<{ id: string }>(
         // Spec 048 D7: a reset restores exactly {tenant_admin} (an auditor role is dropped: separation of duties).
         "insert into members (tenant_id, login, display_name, password_hash, tenant_roles, platform_admin) values ($1, $2, $2, $3, '{tenant_admin}', true) on conflict (tenant_id, login) do update set password_hash = excluded.password_hash, tenant_roles = '{tenant_admin}', platform_admin = true, status = 'active', failed_logins = 0, locked_until = null returning id",
-        [tenantId, input.admin, await hashPassword(input.password)],
+        [tenantId, input.admin, await hashPassword(input.password, suiteFromEnv(process.env))],
       );
       const memberId = member.rows[0]!.id;
       if (old === undefined) await audit(tenantId, 'member.bootstrapped', memberId, { platformAdmin: true });

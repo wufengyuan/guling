@@ -9,7 +9,7 @@ status: draft
 - PostgreSQL 17 + pgvector；SQL 保持 PG 兼容子集（ADR-0007）。
 - 所有业务表带 `tenant_id uuid not null`，`enable` + `force row level security`，策略 `tenant_isolation`：`using` 与 `with check` 均为 `tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid`（未设置租户时匹配 0 行）；各服务以各自的非超级用户、非表所有者角色连接（server `guling_app`、data-plane `guling_dataplane`、模型网关 `guling_gateway`、archiver `guling_archiver`，规格 019）；每个事务 `set_config('app.tenant_id', …, true)`；只用参数化 SQL（ADR-0015）。
 - 无租户上下文的查找（登录、Web 会话、内核凭据）与跨租户运维查询（server 启动对账 `ops_live_instances`、会话清扫 `ops_sessions_to_close`、待办超时清扫 `ops_approvals_to_expire`、写操作清扫 `ops_stale_tool_writes`、临时授权清扫 `ops_space_grants_to_expire`、紧急访问清扫 `ops_break_glass_to_end`）只能经 security definer 函数：固定 `search_path`、撤销 public 执行权限、只按哈希或精确键查找、只返回必要字段。
-- 平台级表（`tenants`）不带 RLS；应用角色只有列级写权限，只允许平台管理接口调用。平台管理员是 `members.platform_admin` 标记，只能由初始化命令设置。
+- 平台级表（`tenants`；规格 021 起另有单行部署事实表 `platform_crypto_suite`）不带 RLS；应用角色只有列级写权限，只允许平台管理接口调用。平台管理员是 `members.platform_admin` 标记，只能由初始化命令设置。
 - 迁移为手写 SQL（`packages/db/migrations/NNNN_<名称>.sql`），只进不退；数据字典由 tbls 生成到 `generated/`。
 - 每个字段在迁移注释中标注数据级别与是否加密，格式 `L<0-3> 加密:<是|否> <说明>`，例如 `comment on column members.password_hash is 'L3 加密:否 scrypt 哈希（不可逆）'`；docs-gate 检查。
 - 时间一律 `timestamptz`；主键默认 `uuid`（应用生成 v7）。例外：`kernel_instances.id` 为文本（它同时是 runtime-host 的实例目录名，格式受启动策略约束）；`session_events` 用复合主键 `(session_id, seq)`（序号即事件流 `id`，按会话单调）；`entity_handles` 用文本复合主键 `(tenant_id, handle)`（句柄本身就是查找键，代理键无用）；`handle_key_fingerprints` 是不含租户数据的平台元数据（无 `tenant_id`、无 RLS，只经 security definer 函数访问）。
@@ -40,6 +40,8 @@ status: draft
 | 0021_presets | Agent 工厂 preset（规格 036，ADR-0041）：`presets`（空间内命名系列；`active` → `retired` 单向，`end_sessions_requested` 只能由假变真且只在停用时为真；`current_revision_id` 可延迟外键）、`preset_revisions`（不可变：更新只允许置空人员列，拒绝删除；审核人 ≠ 作者）、`preset_drafts`（作者独享，`published` 只读）；`sessions.preset_kind / preset_revision_id / preset_draft_id / preset_hash / preset_tools / preset_routes`（快照，插入后不可改，草稿删除时只置空 `preset_draft_id`；不存草稿标题）；`kernel_instances.trial`（L0，ADR-0043 试跑池，规格 036 先于 038 实施因此由本迁移创建）；重建 `auth_tool_context`（另返回 `preset_kind`、`preset_tools`、实例 `trial`、成员是否仍持有 developer / space_owner）；`preset_sweep_tenants()`（只返回租户 id，清扫器再逐租户在 RLS 下查询）。全部新文本列 L1、不加密（经指令通道检查后渲染进 AGENTS.md）。删除权与下线的登记推迟到 5.3 恢复（R101） |
 | 0022_plugins | 连接器插件（规格 038，ADR-0043）：`plugins`、`plugin_drafts`、不可变的 `plugin_releases`、`plugin_runner_assignments`（运行容器分配，只经定义者函数 `plugin_runner_claim()` 以咨询锁原子写入）；`sessions.plugin_drafts`（草稿插件快照）；全部新表带 `tenant_id` 并强制 RLS、只授予 `guling_app`；data-plane 只经 `plugin_catalog_assignments()` 与重建的 `auth_tool_context()` 读取 |
 | 0023_personal_instances | 个人实例（规格 039，ADR-0044）：`kernel_instances.instance_class`（`space / trial / personal / executor`，`trial = (instance_class = 'trial')`）、`host_id`、`member_id`、`space_id`、`purpose`、`composition_hash`、`pending_composition`、`domain_only`、`executable_content`、`last_turn_ended_at`、`data_retained`、`data_quota_mib`（均 L1、不加密），个人键部分唯一索引与身份列不可变触发器；`sessions.turn_id / turn_started_at`；`tenants` 的四个个人实例设置与 `set_tenant_personal_settings`；`runtime_host_pins`（RLS，只经 `runtime_host_pin` 写入）、`personal_host_drop`（不授予）、`runtime_host_unpin` / `personal_host_release`（带观察到的登记，安全审查 M1）、`personal_capacity_overview`、`personal_instance_counts`（invoker）、`clear_all_turn_markers`；执行者放置触发器 `kernel_credentials_executor_placement`；重建 `auth_model_instance`（类别、只限域内、宿主）与 `auth_tool_context`（另返回类别、宿主、只限域内、30 分钟内的 `turn_active`）；`auth_stamp_host`（网关与数据平面） |
+| 0032_national_crypto | 国密模式第一部分（规格 021，ADR-0026；规格写作 0021，合入时改号——0021 已被规格 036 占用，0022–0031 为阶段 9 与 P1）：`pgcrypto` 移入专用模式（撤销 PUBLIC），所有者函数 `guling_sm3` 与按行标识分派的 `guling_digest`；平台表 `platform_crypto_suite`（单行，**无 `tenant_id`、不启用 RLS**：它是部署级事实，不属于任何租户；应用角色只读，写入只经所有者函数 `crypto_suite_init` / `crypto_suite_finalize` 与切换过程，删除与截断被触发器拒绝；有租户的数据卷由迁移插入 `intl`）；`audit_events.alg` 允许 `sm3` 与链触发器、保留类型 `audit.alg-switched`；检查点与断点确认的 `hash_alg` 与覆盖规则；`tenant_data_keys` 的 `alg = 2` 包装前缀与 `dek_insert` 按套件；`tenants.handle_scheme` 与 `handle_scheme_pin()`；`members.idp_subject_alg`；`kernel_instances.model_key_alg`，`auth_model_instance` 以 0028 的定义为起点增加 `model_key_alg`、`legacy_ok`；切换过程 `ops_crypto_switch_to_sm` 在第二部分前以 `crypto.sm-not-enabled` 拒绝。全部新列 L1、不加密 |
+| 0033_keyed_digests_free_text | 规格 021 第一部分审查修订（只改注释与数据）：`approvals.kernel_input_sha256` 自此存放租户 HMAC（T024；迁移时未决定的内核权限待办置为过期）；`data_tools.observed`、`data_sources.disabled_reason` 改标 L2（T025，外部自由文本），`data_tools.observed_signature` 注明随套件的杂凑 |
 
 ### preset 的外键（规格 036 设计第 12 节）
 
@@ -77,3 +79,8 @@ L3 自由文本列（会话标题、事件载荷）的列级加密随步骤 4.3b
 字段明细见自动生成的 [数据字典](generated/README.md)（`pnpm db:docs`）。
 
 生产部署要求：执行迁移的所有者角色须具备 `BYPASSRLS`（或为超级用户），因为 security definer 查找函数以属主身份运行，而业务表启用了 `FORCE ROW LEVEL SECURITY`。
+
+### 加密覆盖门禁（规格 021 AC19）
+
+`packages/db/test/encryption-coverage.isolation.test.ts` 在完整迁移的临时库上读取列注释：`L3` 列必须是 `_enc` 结尾的 `bytea` 且"加密:是"（例外只有三个不可逆的校验值：`members.password_hash`、`web_sessions.token_hash`、`kernel_credentials.credential_hash`）；`L2 加密:否` 的列必须恰为规格 021 设计表 B 的清单；外部自由文本列（第三方或成员写入的文本）不得是未登记检测依据的 L1。新迁移的列自动受此约束：新增明文 L2 列须同时修改清单并写明理由。
+

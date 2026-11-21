@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import pg from 'pg';
+import { hashByName } from '@guling/crypto';
 import type { Check } from './check-types.ts';
 import { adminS3, lockedPut } from './archive-setup.ts';
 import { ARCHIVE_BUCKET, auditFingerprints } from './env.ts';
@@ -135,7 +136,10 @@ export function forensicCheckFor(adminCookie: (base: string, env: Record<string,
       const res = await fetch(`${base}/api/admin/audit/forensic-packages`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ caseRef: 'SMOKE-018', password }) });
       if (res.status !== 200) return { name, ok: false, detail: `导出 HTTP ${res.status}` };
       const bytes = Buffer.from(await res.arrayBuffer());
-      const sha = createHash('sha256').update(bytes).digest('hex');
+      // Spec 021: `<alg>:<hex>` — sha256 (intl, v1 package) or sm3 (sm, v2 package), recomputed with the named hash.
+      const header = res.headers.get('x-guling-package-digest') ?? '';
+      const [digestAlg, digestHex] = header.split(':', 2) as [string, string | undefined];
+      const digestOk = hashByName(digestAlg)?.hex(bytes) === digestHex && (digestAlg !== 'sha256' || res.headers.get('x-guling-package-sha256') === digestHex);
       writeFileSync(join(work, 'p.glpkg'), bytes);
       writeFileSync(join(work, 'password'), password, { mode: 0o600 });
       const client = new pg.Client({ connectionString: ownerUrl(env) });
@@ -153,8 +157,8 @@ export function forensicCheckFor(adminCookie: (base: string, env: Record<string,
           return {};
         }
       })();
-      const ok = (r.status === 0 || r.status === 4) && res.headers.get('x-guling-package-sha256') === sha && objects > 0;
-      return { name, ok, detail: `校验退出码 ${r.status}；检查点 ${report.checkpoints?.from ?? '-'}–${report.checkpoints?.to ?? '-'}，未签名 ${report.unsignedRows ?? '-'} 条；归档对象 ${objects} 个；包哈希${res.headers.get('x-guling-package-sha256') === sha ? '一致' : '不一致'}` };
+      const ok = (r.status === 0 || r.status === 4) && digestOk && objects > 0;
+      return { name, ok, detail: `校验退出码 ${r.status}；检查点 ${report.checkpoints?.from ?? '-'}–${report.checkpoints?.to ?? '-'}，未签名 ${report.unsignedRows ?? '-'} 条；归档对象 ${objects} 个；包摘要（${digestAlg || '无'}）${digestOk ? '一致' : '不一致'}` };
     } catch (error) {
       return { name, ok: false, detail: String(error) };
     } finally {

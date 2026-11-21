@@ -1,3 +1,4 @@
+import { testSuite } from '@guling/crypto';
 import { describe, expect, it } from 'vitest';
 import { CredentialService, DomainError, TenancyService, WebSessionService, type AuditEvent, type Member, type Principal, type Space, type TenancyRepo } from '../src/index.ts';
 import { MemoryCredentialStore, MemoryWebSessionStore } from './fakes.ts';
@@ -47,7 +48,7 @@ const setup = () => {
   const sessionStore = new MemoryWebSessionStore();
   const credStore = new MemoryCredentialStore();
   const events: { type: string }[] = [];
-  const svc = new TenancyService({ repo, sessions: new WebSessionService(sessionStore), credentials: new CredentialService(credStore), audit: { record: (e) => void events.push(e) } });
+  const svc = new TenancyService({ suite: testSuite(), repo, sessions: new WebSessionService(sessionStore, undefined, testSuite()), credentials: new CredentialService(credStore, testSuite()), audit: { record: (e) => void events.push(e) } });
   const admin: Principal = { tenantId: 't1', memberId: 'admin', platformAdmin: false, tenantRoles: ['tenant_admin'], spaceRoles: new Map() };
   return { repo, svc, admin, sessionStore, credStore, events };
 };
@@ -56,11 +57,11 @@ describe('REQ-TEN-001 / REQ-TEN-002 租户管理用例', () => {
   it('disabling a member revokes all of their web sessions and kernel credentials (AC4c)', async () => {
     const { svc, admin, sessionStore, credStore, events } = setup();
     const m = await svc.createMember(admin, { login: 'bob', displayName: 'Bob', password: 'long enough pw' });
-    await new WebSessionService(sessionStore).issue('t1', m.id);
-    const cred = await new CredentialService(credStore).issue({ tenantId: 't1', memberId: m.id, spaceId: 's', sessionId: 'x', instanceId: 'i', parentSessionId: null });
+    await new WebSessionService(sessionStore, undefined, testSuite()).issue('t1', m.id);
+    const cred = await new CredentialService(credStore, testSuite()).issue({ tenantId: 't1', memberId: m.id, spaceId: 's', sessionId: 'x', instanceId: 'i', parentSessionId: null });
     await svc.setMemberStatus(admin, m.id, 'disabled');
     expect([...sessionStore.rows.values()].every((r) => r.revoked)).toBe(true);
-    expect((await new CredentialService(credStore).verify(cred, 'i')).ok).toBe(false);
+    expect((await new CredentialService(credStore, testSuite()).verify(cred, 'i')).ok).toBe(false);
     expect(events.map((e) => e.type)).toEqual(['member.created', 'member.disabled']);
   });
 
@@ -173,11 +174,11 @@ describe('REQ-TEN-003 成员单点登录开关（规格 016 AC6）', () => {
     const m = await svc.createMember(admin, { login: 'sso-doc', displayName: 'D' });
     await expect(svc.setMemberSso(admin, m.id, true)).resolves.toMatchObject({ ssoEnabled: true });
     repo.bound.add(m.id);
-    await new WebSessionService(sessionStore).issue('t1', m.id);
-    const cred = await new CredentialService(credStore).issue({ tenantId: 't1', memberId: m.id, spaceId: 's', sessionId: 'x', instanceId: 'i', parentSessionId: null });
+    await new WebSessionService(sessionStore, undefined, testSuite()).issue('t1', m.id);
+    const cred = await new CredentialService(credStore, testSuite()).issue({ tenantId: 't1', memberId: m.id, spaceId: 's', sessionId: 'x', instanceId: 'i', parentSessionId: null });
     await expect(svc.setMemberSso(admin, m.id, false)).resolves.toMatchObject({ ssoEnabled: false });
     expect([...sessionStore.rows.values()].every((r) => r.revoked)).toBe(true);
-    expect((await new CredentialService(credStore).verify(cred, 'i')).ok).toBe(false);
+    expect((await new CredentialService(credStore, testSuite()).verify(cred, 'i')).ok).toBe(false);
     expect(events.filter((e) => e.type === 'member.sso-changed').map((e) => [(e as AuditEvent).before, (e as AuditEvent).after])).toEqual([
       [{ ssoEnabled: false }, { ssoEnabled: true, bindingCleared: false, reason: 'admin' }],
       [{ ssoEnabled: true }, { ssoEnabled: false, bindingCleared: true, reason: 'admin' }],
@@ -193,7 +194,7 @@ describe('REQ-TEN-003 成员单点登录开关（规格 016 AC6）', () => {
     const { svc, admin, repo, sessionStore, events } = setup();
     // A platform-flagged member never has SSO on (trigger members_privileged_no_sso): switching it off is a no-op.
     repo.members.set('root', { id: 'root', tenantId: 't1', login: 'root', displayName: 'R', tenantRoles: [], platformAdmin: true, status: 'active', ssoEnabled: false });
-    await new WebSessionService(sessionStore).issue('t1', 'root');
+    await new WebSessionService(sessionStore, undefined, testSuite()).issue('t1', 'root');
     const before = events.length;
     await expect(svc.setMemberSso(admin, 'root', false)).resolves.toMatchObject({ ssoEnabled: false });
     expect(events.length).toBe(before);
@@ -209,7 +210,7 @@ describe('REQ-TEN-003 成员单点登录开关（规格 016 AC6）', () => {
     const m = await svc.createMember(admin, { login: 'sso-up', displayName: 'U' });
     await svc.setMemberSso(admin, m.id, true);
     repo.bound.add(m.id);
-    await new WebSessionService(sessionStore).issue('t1', m.id);
+    await new WebSessionService(sessionStore, undefined, testSuite()).issue('t1', m.id);
     await svc.setMemberTenantRoles(admin, m.id, ['tenant_admin']);
     expect(repo.members.get(m.id)).toMatchObject({ ssoEnabled: false, tenantRoles: ['tenant_admin'] });
     expect([...sessionStore.rows.values()].every((r) => r.revoked)).toBe(true);
@@ -229,10 +230,10 @@ describe('REQ-TEN-006 正式成员关系取代临时授权（规格 017 AC10）'
     const ended: string[] = [];
     const notified: string[] = [];
     const credStore = new MemoryCredentialStore();
-    const svc = new TenancyService({
+    const svc = new TenancyService({ suite: testSuite(),
       repo,
-      sessions: new WebSessionService(new MemoryWebSessionStore()),
-      credentials: new CredentialService(credStore),
+      sessions: new WebSessionService(new MemoryWebSessionStore(), undefined, testSuite()),
+      credentials: new CredentialService(credStore, testSuite()),
       audit: { record: (e) => void events.push(e) },
       grants: { endActiveFor: async (_t, s, m) => (ended.push(`${s}/${m}`), [{ id: 'g-1' }]) },
     });
@@ -240,20 +241,20 @@ describe('REQ-TEN-006 正式成员关系取代临时授权（规格 017 AC10）'
     const admin: Principal = { tenantId: 't1', memberId: 'admin', platformAdmin: false, tenantRoles: ['tenant_admin'], spaceRoles: new Map() };
     const space = await svc.createSpace(admin, 'cardio');
     const m = await svc.createMember(admin, { login: 'bob', displayName: 'Bob' });
-    const cred = await new CredentialService(credStore).issue({ tenantId: 't1', memberId: m.id, spaceId: space.id, sessionId: 'x', instanceId: 'i', parentSessionId: null });
+    const cred = await new CredentialService(credStore, testSuite()).issue({ tenantId: 't1', memberId: m.id, spaceId: space.id, sessionId: 'x', instanceId: 'i', parentSessionId: null });
     await svc.putSpaceMember(admin, space.id, m.id, ['doctor']);
     expect(ended).toEqual([`${space.id}/${m.id}`]);
     expect(events.at(-1)).toMatchObject({ type: 'space-grant.superseded', actor: 'admin', target: 'g-1', after: { endReason: 'superseded' } });
     expect(notified).toEqual([`${space.id}/${m.id}`]);
-    expect((await new CredentialService(credStore).verify(cred, 'i')).ok).toBe(true);
+    expect((await new CredentialService(credStore, testSuite()).verify(cred, 'i')).ok).toBe(true);
   });
 
   it('REQ-TEN-006 an audit failure of the supersession fails the whole change (general rule)', async () => {
     const repo = new MemoryTenancy();
-    const svc = new TenancyService({
+    const svc = new TenancyService({ suite: testSuite(),
       repo,
-      sessions: new WebSessionService(new MemoryWebSessionStore()),
-      credentials: new CredentialService(new MemoryCredentialStore()),
+      sessions: new WebSessionService(new MemoryWebSessionStore(), undefined, testSuite()),
+      credentials: new CredentialService(new MemoryCredentialStore(), testSuite()),
       audit: { record: (e) => { if (e.type === 'space-grant.superseded') throw new DomainError('unavailable', '审计暂不可用'); } },
       grants: { endActiveFor: async () => [{ id: 'g-1' }] },
     });
@@ -268,7 +269,7 @@ const make = (create: (id: string) => Promise<void>) => {
   const repo = new MemoryTenancy();
   const events: { type: string }[] = [];
   const created: string[] = [];
-  const svc = new TenancyService({ repo, sessions: new WebSessionService(new MemoryWebSessionStore()), credentials: new CredentialService(new MemoryCredentialStore()), audit: { record: (e) => void events.push(e) }, tenantKeys: { create: async (id) => (created.push(id), create(id)) } });
+  const svc = new TenancyService({ suite: testSuite(), repo, sessions: new WebSessionService(new MemoryWebSessionStore(), undefined, testSuite()), credentials: new CredentialService(new MemoryCredentialStore(), testSuite()), audit: { record: (e) => void events.push(e) }, tenantKeys: { create: async (id) => (created.push(id), create(id)) } });
   return { svc, events, created };
 };
 

@@ -3,7 +3,7 @@
 // shared Valkey stand-in (rate limit and denial throttle), handles, and an audit sink that can fail per type.
 // Synthetic data only.
 import { randomBytes } from 'node:crypto';
-import { HandleKeyring } from '@guling/crypto';
+import { HandleKeyring, testSuite } from '@guling/crypto';
 import {
   compileFormats, CredentialService, HandleService, TenantKeyring, ToolBusService, dataPlugins,
   type AuditEvent, type DataMountContext, type ExecutableContentSource, type HandleRow, type HandleStore, type ToolContext,
@@ -28,6 +28,10 @@ export const SANDBOX = dataPlugins.sandboxKeyOf(INSTALL, SHA, SERVER);
 
 class MemoryHandles implements HandleStore {
   rows = new Map<string, HandleRow>();
+  /** intl: every tenant is pinned to scheme 1 (spec 021 AC10). */
+  async scheme() {
+    return 1 as const;
+  }
   async save(tenantId: string, rows: HandleRow[]) {
     const existing: HandleRow[] = [];
     const inserted: string[] = [];
@@ -79,7 +83,7 @@ export interface DataBusOptions {
 }
 
 export async function dataBus(o: DataBusOptions = {}) {
-  const credentials = new CredentialService(new MemoryCredentialStore());
+  const credentials = new CredentialService(new MemoryCredentialStore(), testSuite());
   const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null });
   const audits: AuditEvent[] = [];
   const runnerCalls: { tool: string; args: Record<string, unknown>; claims?: string; sandboxKey?: string }[] = [];
@@ -92,7 +96,7 @@ export async function dataBus(o: DataBusOptions = {}) {
   };
   const confirmedOf = o.confirmed ?? Object.fromEntries(Object.keys(DECLS).filter((n) => n !== 'export_cohort').map((n) => [n, {}]));
   const live = new Set(o.live ?? Object.keys(DECLS));
-  const sigOf = (n: string) => o.liveSignature?.[n] ?? dataPlugins.toolSignature(observed(n));
+  const sigOf = (n: string) => o.liveSignature?.[n] ?? dataPlugins.toolSignature(observed(n), testSuite().hash);
   const valkey = o.valkey ?? fakeValkey();
   const now = o.now ?? Date.now;
   const keyring = new HandleKeyring(randomBytes(32));
@@ -137,7 +141,7 @@ export async function dataBus(o: DataBusOptions = {}) {
           const tools = Object.entries(confirmedOf).filter(([, c]) => c !== undefined).map(([n, c]) => {
             const decl = DECLS[n]!;
             const confirmation = { level: decl.level, purposes: decl.purposes, scopeSupport: decl.scopeSupport, ...(decl.identifiers ? { identifiers: decl.identifiers } : {}), ...(decl.handleParams ? { handleParams: decl.handleParams } : {}), ...(decl.fieldLevels ? { fieldLevels: decl.fieldLevels } : {}), ...c } as dataPlugins.Confirmation;
-            return dataPlugins.toolDescriptorOf(decl, confirmation, { installId: m.installId, archiveSha256: m.archiveSha256, server: m.server, mountId: id, sandboxKey: m.sandboxKey ?? '', runnerId: m.runnerId ?? '', observed: observed(n), signature: dataPlugins.toolSignature(observed(n)) });
+            return dataPlugins.toolDescriptorOf(decl, confirmation, { installId: m.installId, archiveSha256: m.archiveSha256, server: m.server, mountId: id, sandboxKey: m.sandboxKey ?? '', runnerId: m.runnerId ?? '', observed: observed(n), signature: dataPlugins.toolSignature(observed(n), testSuite().hash) });
           });
           return { generation: m.generation, tools };
         },

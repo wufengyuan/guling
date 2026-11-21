@@ -8,6 +8,7 @@
     "start": "node src/main.ts"
   },
   "dependencies": {
+    "@guling/crypto": "workspace:*",
     "@guling/gvisor": "workspace:*",
     "@guling/kernel-port": "workspace:*",
     "@guling/relay-stamp": "workspace:*",

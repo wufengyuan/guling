@@ -1,7 +1,7 @@
 // Intake decision (spec 041 design 3, AC6–AC8, AC13): pure functions over the validated report, the vulnerability list
 // and the platform's package decisions and public registry records. Fail closed: anything not positively allowed is
 // either a decision request (only for triples identical to a public registry record) or a rejection.
-import { createHash } from 'node:crypto';
+import { INTL, type HashFn } from '@guling/crypto';
 import { canonicalJson } from '../audit.ts';
 import { isRegistrySpec } from '../dsh-plugins/classify.ts';
 import type { DecisionRequest, Finding, IntakeOutcome, IntakeReport, PackageDecision, ReportPackage, Triple, Vulnerability } from './types.ts';
@@ -15,6 +15,8 @@ export interface IntakeContext {
   /** Rule names that are deployment-registered identifier formats (never exemptable). */
   registeredRules: ReadonlySet<string>;
   now: Date;
+  /** The deployment suite's hash of the decision-detail digest (spec 021 table A A21; default intl SHA-256). */
+  hash?: HashFn;
 }
 
 export interface IntakeDecision {
@@ -25,7 +27,8 @@ export interface IntakeDecision {
 
 const same = (a: Triple, b: Triple) => a.name === b.name && a.version === b.version && a.integrity === b.integrity;
 export const inRegistry = (t: Triple, registry: readonly Triple[]) => registry.some((r) => same(r, t));
-export const detailSha256 = (detail: unknown) => createHash('sha256').update(canonicalJson(detail)).digest('hex');
+/** Digest of a decision request's detail (spec 021 A21: the suite's hash — SHA-256 intl, SM3 sm). */
+export const detailSha256 = (detail: unknown, hash: HashFn = INTL.hash) => hash.hex(Buffer.from(canonicalJson(detail), 'utf8'));
 const tripleOf = (p: Triple): Triple => ({ name: p.name, version: p.version, integrity: p.integrity });
 
 /** The root package is `manifest.root` only, and its name must be the entry's root package name (ADR-0047 H2). */
@@ -56,7 +59,7 @@ export const findingDetail = (findings: readonly Finding[]) => ({
   findings: findings.map((f) => ({ location: f.location, path: f.path, rule: f.rule, count: f.count })).toSorted((a, b) => canonicalJson(a).localeCompare(canonicalJson(b))),
 });
 
-export function decideSensitive(findings: readonly Finding[], packages: readonly Triple[], rootIndex: number, decisions: readonly PackageDecision[], registry: readonly Triple[], registeredRules: ReadonlySet<string>): { codes: string[]; requests: DecisionRequest[] } {
+export function decideSensitive(findings: readonly Finding[], packages: readonly Triple[], rootIndex: number, decisions: readonly PackageDecision[], registry: readonly Triple[], registeredRules: ReadonlySet<string>, hash: HashFn = INTL.hash): { codes: string[]; requests: DecisionRequest[] } {
   const codes = new Set<string>();
   const requests: DecisionRequest[] = [];
   const byPackage = new Map<number, Finding[]>();
@@ -71,7 +74,7 @@ export function decideSensitive(findings: readonly Finding[], packages: readonly
       continue;
     }
     const detail = findingDetail(list);
-    const sha = detailSha256(detail);
+    const sha = detailSha256(detail, hash);
     if (decisions.some((d) => d.kind === 'sensitive-exemption' && same(d, p) && d.detailSha256 === sha)) continue;
     if (inRegistry(p, registry)) requests.push({ kind: 'sensitive-exemption', ...tripleOf(p), detail });
     else codes.add('sensitive-dependency-unverifiable');
@@ -100,15 +103,15 @@ export function decideBuilds(packages: readonly (Triple & { hasInstallScript: bo
  * `{ id, severity }` from the scanner, so a mislabelled or since-raised severity never matches), and for a CRITICAL finding
  * only with a second platform admin's confirmation (security review H1: the finding's severity decides, not the label).
  */
-export const acceptanceEffective = (d: PackageDecision, v: Pick<Vulnerability, 'id' | 'severity'>, now: Date) =>
-  d.kind === 'vuln-acceptance' && d.detailSha256 === detailSha256({ id: v.id, severity: v.severity }) && d.expiresAt !== null && d.expiresAt.getTime() > now.getTime() && (v.severity !== 'CRITICAL' || d.secondApprover !== null);
+export const acceptanceEffective = (d: PackageDecision, v: Pick<Vulnerability, 'id' | 'severity'>, now: Date, hash: HashFn = INTL.hash) =>
+  d.kind === 'vuln-acceptance' && d.detailSha256 === detailSha256({ id: v.id, severity: v.severity }, hash) && d.expiresAt !== null && d.expiresAt.getTime() > now.getTime() && (v.severity !== 'CRITICAL' || d.secondApprover !== null);
 
-export function decideVulns(vulns: readonly Vulnerability[], decisions: readonly PackageDecision[], registry: readonly Triple[], now: Date): { codes: string[]; requests: DecisionRequest[] } {
+export function decideVulns(vulns: readonly Vulnerability[], decisions: readonly PackageDecision[], registry: readonly Triple[], now: Date, hash: HashFn = INTL.hash): { codes: string[]; requests: DecisionRequest[] } {
   const codes = new Set<string>();
   const requests: DecisionRequest[] = [];
   for (const v of vulns) {
     if (v.severity !== 'HIGH' && v.severity !== 'CRITICAL') continue;
-    if (decisions.some((d) => same(d, v) && acceptanceEffective(d, v, now))) continue;
+    if (decisions.some((d) => same(d, v) && acceptanceEffective(d, v, now, hash))) continue;
     if (inRegistry(v, registry)) requests.push({ kind: 'vuln-acceptance', ...tripleOf(v), detail: { id: v.id, severity: v.severity } });
     else codes.add('vulnerable');
   }
@@ -121,9 +124,9 @@ export function decideIntake(report: IntakeReport, vulns: readonly Vulnerability
   if (root.code !== undefined) codes.add(root.code);
   if (nonRegistrySpecs(report.packages).length > 0) codes.add('non-registry-spec');
   if (ctx.conflicts.length > 0) codes.add('name-version-conflict');
-  const s = decideSensitive(report.findings, report.packages, root.index, ctx.decisions, ctx.registry, ctx.registeredRules);
+  const s = decideSensitive(report.findings, report.packages, root.index, ctx.decisions, ctx.registry, ctx.registeredRules, ctx.hash);
   const b = decideBuilds(report.packages, ctx.decisions, ctx.registry);
-  const v = decideVulns(vulns, ctx.decisions, ctx.registry, ctx.now);
+  const v = decideVulns(vulns, ctx.decisions, ctx.registry, ctx.now, ctx.hash);
   for (const c of [...s.codes, ...b.codes, ...v.codes]) codes.add(c);
   const requests = [...s.requests, ...b.requests, ...v.requests];
   // Defence in depth: a request is only ever for a public, identical triple.

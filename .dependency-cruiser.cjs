@@ -2,11 +2,18 @@
 module.exports = {
   forbidden: [
     {
-      name: 'legacy-handle-opener-only-in-backfill',
-      comment: '旧句柄方案解密只被一次性回填子命令引用（规格 020 M2；步骤 4.3c 删除）',
+      name: 'kernel-dsh-no-crypto',
+      comment: '内核适配层不依赖 packages/crypto：进程内冻结参数比较的 SHA-256 是登记的例外，不接触租户密钥（规格 021 表 A A4、A27）',
       severity: 'error',
-      from: { pathNot: ['^apps/data-plane/src/backfill-handles\\.ts$', '^packages/crypto/src/legacy-handles\\.ts$', '/test/'] },
-      to: { path: '^packages/crypto/src/legacy-handles\\.ts$' },
+      from: { path: '^packages/kernel-dsh/' },
+      to: { path: '^packages/crypto/' },
+    },
+    {
+      name: 'noble-only-in-crypto',
+      comment: '@noble/curves 与 @noble/hashes 只被 packages/crypto 引用（规格 021：SM2 曲线运算；离线校验工具不引入依赖）',
+      severity: 'error',
+      from: { pathNot: '^packages/crypto/' },
+      to: { path: 'node_modules/@noble/' },
     },
     {
       name: 'kernel-isolation',
@@ -58,10 +65,10 @@ module.exports = {
     },
     {
       name: 'relay-stamp-pure',
-      comment: 'packages/relay-stamp 只依赖 Node 内置模块（规格 039 T005：签名用 node:crypto，Valkey 客户端仓库内自写）',
+      comment: 'packages/relay-stamp 只依赖 Node 内置模块与 packages/crypto（规格 039 T005：Valkey 客户端仓库内自写；规格 021 表 A A1 / A2：标注签名与摘要经套件）',
       severity: 'error',
       from: { path: '^packages/relay-stamp/src/' },
-      to: { pathNot: ['^packages/relay-stamp/src/'], dependencyTypesNot: ['core'] },
+      to: { pathNot: ['^packages/relay-stamp/src/', '^packages/crypto/src/'], dependencyTypesNot: ['core'] },
     },
     {
       name: 'runtime-host-not-plugin-runner',
@@ -207,17 +214,17 @@ module.exports = {
     },
     {
       name: 'secrets-boundaries',
-      comment: 'packages/secrets 只依赖 core 的端口与 Node 内置模块，不引入第三方库（规格 019：所需接口不到十个）',
+      comment: 'packages/secrets 只依赖 core 的端口、crypto 的 CryptoProvider 端口与国密原语（规格 021 SoftSmProvider）与 Node 内置模块，不引入第三方库（规格 019：所需接口不到十个）',
       severity: 'error',
       from: { path: '^packages/secrets/src/' },
-      to: { pathNot: ['^packages/secrets/src/', '^packages/core/'], dependencyTypesNot: ['core'] },
+      to: { pathNot: ['^packages/secrets/src/', '^packages/core/', '^packages/crypto/'], dependencyTypesNot: ['core'] },
     },
     {
       name: 'package-source-boundaries',
-      comment: '包源只依赖领域、数据库、中继标注与密钥客户端（规格 040 第 5.1 节）；不得引用其他应用或内核包',
+      comment: '包源只依赖领域、数据库、中继标注、密码套件与密钥客户端（规格 040 第 5.1 节；规格 021 表 A A17）；不得引用其他应用或内核包',
       severity: 'error',
       from: { path: '^apps/package-source/src/' },
-      to: { pathNot: ['^apps/package-source/src/', '^packages/(core|db|relay-stamp|secrets)/'], dependencyTypesNot: ['core'] },
+      to: { pathNot: ['^apps/package-source/src/', '^packages/(core|crypto|db|relay-stamp|secrets)/'], dependencyTypesNot: ['core'] },
     },
     {
       name: 'core-dsh-plugins-no-kernel',

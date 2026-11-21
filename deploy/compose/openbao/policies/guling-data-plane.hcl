@@ -45,3 +45,8 @@ path "transit/datakey/plaintext/guling-handles-*" { capabilities = ["update"] }
 path "transit/decrypt/guling-handles-*" { capabilities = ["update"] }
 path "transit/keys/guling-tenant-*" { capabilities = ["read"] }
 path "transit/keys/guling-handles-*" { capabilities = ["read"] }
+# Spec 021 (sm suite, software provider): the columns KEK read only (never written: only guling_app registers columns
+# DEKs, and the data plane never creates the KEK); its own handles KEK create + read. No hmac-sm (it cannot forge
+# instruction MACs). Full capabilities per pattern (the more specific pattern wins, T001).
+path "platform/data/server/kek-sm/columns/+/+" { capabilities = ["read"] }
+path "platform/data/data-plane/kek-sm/handles/+/+" { capabilities = ["create", "read"] }

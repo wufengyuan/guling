@@ -81,6 +81,8 @@ const TIGHTENED: readonly Action[] = [
 /** Written here, never in the source (design 1: the source does not certify itself). */
 const PLATFORM_ONLY: readonly Action[] = [
   'tenant.list', 'tenant.create', 'audit.read',
+  // Spec 021 AC13: the deployment's crypto suite (no tenant data) — a second written exception; the provider fields are platform-only.
+  'crypto.read', 'platform.crypto.provider',
   'platform.market.import', 'platform.market.review', 'platform.market.package-decision', 'platform.market.revocation',
   'platform.market.fallback-review', 'platform.data.allowlist', 'platform.data.runners', 'platform.admin-member.status',
 ];
@@ -151,7 +153,8 @@ describe('REQ-TEN-002 平台角色不隐含租户角色（规格 048）', () => 
 
   it('REQ-TEN-002 平台市场与数据网络动作只授予平台身份、公开错误码不变', () => {
     const platformActions = ACTIONS.filter((a) => a.startsWith('platform.'));
-    expect(platformActions.length).toBe(8);
+    // Spec 048: eight; spec 021 AC13 adds platform.crypto.provider (the provider fields of GET /api/admin/crypto).
+    expect(platformActions.length).toBe(9);
     for (const a of platformActions) {
       expect(can(withFlag(FORMS.none!), a), a).toBe(true);
       for (const [name, x] of Object.entries(FORMS)) expect(can(x, a), `${name} ${a}`).toBe(false);

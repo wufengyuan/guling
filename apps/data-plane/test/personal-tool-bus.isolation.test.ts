@@ -1,5 +1,6 @@
 // Spec 039 AC6 / AC8 / AC9: the tool bus for personal instance sessions (one-lookup path, as in production): the
 // service-layer turn gate, ≤ L2, executor placement, no delegate_executor, and egress-flag-stale. Synthetic data only.
+import { testSuite } from '@guling/crypto';
 import { mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,7 +26,7 @@ const TOOLS: ToolDescriptor[] = [
 const noWrites: ToolWriteStore = { insert: async () => undefined, get: async () => undefined, transition: async () => false };
 
 async function setup(o: { ctx?: Partial<ToolContext>; executable?: ExecutableContentSource; allow?: string[]; writes?: string[] } = {}) {
-  const credentials = new CredentialService(new MemoryCredentialStore());
+  const credentials = new CredentialService(new MemoryCredentialStore(), testSuite());
   const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null });
   const audits: AuditEvent[] = [];
   const connectorCalls: string[] = [];

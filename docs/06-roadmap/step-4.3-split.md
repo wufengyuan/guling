@@ -12,7 +12,7 @@ status: draft
 |---|---|---|---|---|
 | 4.3a | [019](../../specs/019-openbao-secrets-db-roles/spec.md)（已批准） | OpenBao 生产形态；按服务认证与策略；平台密钥迁入 KV；快照与恢复演练；实例模型凭据改非对称签名（Transit）；检查点签名改 Transit；数据库静态角色口令轮换、SCRAM、所有者限来源；data-plane / 网关专用列级最小授权角色；SeaweedFS 4.53 gRPC mTLS 与 JWT；为每个租户创建 KEK | 4.2、4.5（规格 018，迁移 0017） | [ADR-0024](../02-architecture/adr/0024-openbao-production-secrets-db-roles.md) |
 | 4.3b | [020](../../specs/020-envelope-encryption/spec.md)（已批准，已实现，待提交） | 列级信封加密（R12 全部列）、DEK 生命周期、回填（加固）、句柄映射重加密（独立的句柄 KEK `guling-handles-<id>` 与句柄 DEK 系列，在 data-plane 身份下执行，server 不可解）、`guling-sessev-v2` 与检查点 `v: 2`、指令哈希改租户 HMAC | 4.3a | [ADR-0025](../02-architecture/adr/0025-tenant-envelope-encryption.md) |
-| 4.3c | [021](../../specs/021-national-crypto-mode/spec.md)（草案，审查中） | 国密模式 `GULING_CRYPTO=sm`：算法套件、SM2 实现、国标向量、各用途切换、单向切换与过渡、审计链 SM3、句柄方案 2、句柄 HMAC 密钥导入 Transit 的评估、密码机端口 | 4.3a、4.3b | [ADR-0026](../02-architecture/adr/0026-national-crypto-mode.md) |
+| 4.3c | [021](../../specs/021-national-crypto-mode/spec.md)（已批准；2026-11-21 修订已批准；第一部分实施中，第二部分并入 8.2） | 国密模式 `GULING_CRYPTO=sm`：算法套件、SM2 实现、国标向量、各用途切换、单向切换与过渡、审计链 SM3、句柄方案 2、句柄 HMAC 密钥导入 Transit 的评估、密码机端口 | 4.3a、4.3b | [ADR-0026](../02-architecture/adr/0026-national-crypto-mode.md) |
 
 ## 各子步骤的完成标准
 
@@ -78,3 +78,5 @@ status: draft
 - 2026-11-15 规格 020 草案已起草（审查中）：4.3b 的句柄映射重加密改用独立的句柄 KEK `guling-handles-<id>` 与句柄 DEK 系列，只有 data-plane 能创建与解包，回填在 data-plane 身份下执行；推迟项归属相应修改。
 - 2026-11-15 状态更新：规格 020 已批准、ADR-0025 已接受；规格 021（4.3c）草案已起草并按安全审查与文档审查修订（审查中），ADR-0026 仍为 proposed，正文已按规格 021 修订。
 - 2026-11-15 步骤 4.3b 已实现（规格 020，迁移 0019 / 0020，待提交）：实现审查的修订已完成——轮次中途事件无法加密时失败即中断、`wrapped` 完整格式约束、回填窗口由 `VALID UNTIL` 在数据库内强制、日志不含句柄、文件后端只在 development / test；ADR-0025 修订文本并入正文，对 ADR-0019 / 0023 / 0024 的修订已写入各 ADR。4.3c 的完成标准增加删除 `LegacyHandleOpener` 与句柄回填子命令、会话范围取证包需要密钥承诺的 `ver = 2`。
+
+- 2026-11-22 步骤 4.3c 第一部分开始（规格 021 2026-11-21 修订）：分支 `wip/4.3c-part1` 的提交 4267052 按设计"规格修订"第 6 小节在 main 上重新应用（工作分支 `feat/4.3c-part1`，原分支保留不动）；迁移改号为 **0032**（`0032_national_crypto.sql`）与 **0033**（审查修订：不带密钥的摘要改为租户 HMAC、外部自由文本列改标 L2）。第一部分只在 `intl` 下验证；`GULING_CRYPTO=sm` 在每个服务（含阶段 9 的宿主、启动器、包源与两类运行器）读取密钥与监听之前以 `crypto.sm-not-enabled` 拒绝。删除 `LegacyHandleOpener` 与句柄回填子命令（规格 020 的约定）随本步完成。

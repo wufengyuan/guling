@@ -211,7 +211,7 @@ describe('规格 049 AC3 包源视图授权与启动前复核', () => {
     ['批准（所属租户未开放该条目）', async (s) => void (await app.withTenant(B.tenantId, (tx) => tx.query("select * from platform_market_decide($1, $2, 'approve', $3, null)", [R, s.v.id, s.v.sha])))],
     ['退回', async (s) => void (await app.withTenant(B.tenantId, (tx) => tx.query("select * from platform_market_decide($1, $2, 'return', $3, '合成退回意见')", [R, s.v.id, s.v.sha])))],
     ['改派', async (s) => void (await app.withTenant(B.tenantId, (tx) => tx.query('select platform_market_assign_reviewer($1, $2, $3)', [P, s.v.id, R2])))],
-    ['全局撤回清单', async (s) => void (await owner.withOwner((tx) => tx.query('insert into revoked_archives (archive_sha256, version_id, revoked_by, reason_sha256) values ($1, $2, $3, $4)', [s.v.sha, s.v.id, P, hash32('r')])))],
+    ['全局撤回清单', async (s) => void (await owner.withOwner((tx) => tx.query('insert into revoked_archives (archive_sha256, version_id, revoked_by) values ($1, $2, $3)', [s.v.sha, s.v.id, P])))],
     ['所属租户撤回清单', async (s) => {
       const e = randomUUID();
       const tv = randomUUID();

@@ -6,9 +6,13 @@
 // alone to a machine without the Guling repository. The hash rules below are copies of packages/core/src/audit.ts and
 // packages/core/src/archive/checkpoint.ts; tools/forensics/test/kat.json keeps them in step.
 //
+// Spec 021 AC8: v1 packages (scrypt + AES-256-GCM, SHA-256, Ed25519) and v2 packages (PBKDF2-SM3 + SM4-CTR/HMAC-SM3; rows
+// and checkpoints of either algorithm, each selected only by its own identifier). SM3 / SM4 come from node:crypto; SM2
+// verification is a self-contained BigInt implementation (public data only), cross-checked with packages/crypto.
+//
 // Exit codes (priority 2 > 3 > 1 > 4 > 0): 0 all checks pass; 1 inconsistency or a `broken` checkpoint in the range;
 // 2 cannot decrypt, malformed, or unsupported runtime; 3 a checkpoint key is not trusted; 4 passes but holds unsigned rows.
-import { createDecipheriv, createHash, createPublicKey, scryptSync, verify as verifySignature, type KeyObject } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, createPublicKey, getCiphers, getHashes, hkdfSync, pbkdf2Sync, scryptSync, timingSafeEqual, verify as verifySignature, type KeyObject } from 'node:crypto';
 import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -20,7 +24,10 @@ export const EXIT_UNTRUSTED = 3;
 export const EXIT_UNSIGNED = 4;
 
 const PACKAGE_FORMAT = 'guling-forensic-package-v1';
+const PACKAGE_FORMAT_V2 = 'guling-forensic-package-v2';
 const MANIFEST_FORMAT = 'guling-forensic-v1';
+const MANIFEST_FORMAT_V2 = 'guling-forensic-v2';
+const PBKDF2_SM3_ITER = 100_000;
 const SCRYPT = { N: 32768, r: 8, p: 1 } as const;
 const SCRYPT_MAXMEM = 64 * 1024 * 1024;
 const MAX_HEADER = 4096;
@@ -55,7 +62,39 @@ export class FormatError extends Error {}
 // ---------------------------------------------------------------------------------------------------------------------
 // Hash rules (copies of packages/core; see the known-answer vectors)
 
+export type HashAlg = 'sha256' | 'sm3';
+const isHashAlg = (v: unknown): v is HashAlg => v === 'sha256' || v === 'sm3';
 const sha256hex = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
+/** The named hash (an unknown name never reaches here: identifiers are checked first). */
+const hashHex = (alg: HashAlg, data: string | Buffer) => createHash(alg).update(data).digest('hex');
+/** sm3 digests use `-sm3` version strings (spec 021 AC7). */
+const ver = (alg: HashAlg, v: string) => (alg === 'sm3' ? `${v}-sm3` : v);
+
+/** Unsupported runtime (exit code 2): the package needs SM3 / SM4-CTR and this Node / OpenSSL lacks them. */
+export class RuntimeError extends Error {}
+
+let smChecked = false;
+/**
+ * Spec 021 AC8: before any SM computation, SM3 and SM4-CTR must exist and reproduce one standard vector each (GB/T 32905
+ * example 1; GB/T 32907 example 1 as the CTR keystream of its plaintext block). Otherwise exit code 2.
+ */
+export function ensureSmRuntime(hashList?: readonly string[], cipherList?: readonly string[]): void {
+  const injected = hashList !== undefined || cipherList !== undefined;
+  if (smChecked && !injected) return;
+  const hashes = hashList ?? getHashes();
+  const ciphers = cipherList ?? getCiphers();
+  if (!hashes.includes('sm3') || !ciphers.includes('sm4-ctr')) throw new RuntimeError('运行环境缺少 SM3 或 SM4-CTR（OpenSSL 构建不含国密算法），无法校验国密格式的取证包');
+  try {
+    const sm3ok = createHash('sm3').update('abc').digest('hex') === '66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0';
+    const k = Buffer.from('0123456789abcdeffedcba9876543210', 'hex');
+    const c = createCipheriv('sm4-ctr', k, k);
+    const sm4ok = Buffer.concat([c.update(Buffer.alloc(16)), c.final()]).toString('hex') === '681edf34d206965e86b3e94f536e4246';
+    if (!sm3ok || !sm4ok) throw new Error('vector');
+  } catch {
+    throw new RuntimeError('运行环境的 SM3 或 SM4 未通过国标示例自检，无法校验国密格式的取证包');
+  }
+  if (!injected) smChecked = true;
+}
 
 /** Deterministic JSON (keys sorted at every level, no whitespace). Copy of core `canonicalJson`. */
 export function canonicalJson(value: unknown): string {
@@ -80,9 +119,18 @@ export interface AuditRow {
   hash: string;
 }
 
-/** Audit hash input v1 (spec 005; copy of core `auditHash`). */
+/** Audit hash input v1 (spec 005; copy of core `auditHash`); the function is the one the row's own `alg` names. */
 export function auditHash(tenantId: string, row: Omit<AuditRow, 'hash'>): string {
-  return sha256hex(['guling-audit-v1', row.alg, tenantId, String(row.seq), row.atMicros, row.type, row.actor, row.target, row.payload, row.prevHash].join('\n'));
+  if (!isHashAlg(row.alg)) throw new FormatError(`未知哈希算法 ${row.alg}`);
+  return hashHex(row.alg, ['guling-audit-v1', row.alg, tenantId, String(row.seq), row.atMicros, row.type, row.actor, row.target, row.payload, row.prevHash].join('\n'));
+}
+
+/** Spec 021 AC5 (same wording as the database and the core): the transition from the predecessor's alg. */
+export function auditAlgProblem(prevAlg: string | undefined, row: Pick<AuditRow, 'alg' | 'type'>, allowed: ReadonlySet<string>): string | undefined {
+  if (!isHashAlg(row.alg) || !allowed.has(row.alg)) return `未知或不允许的哈希算法 ${row.alg}`;
+  if (prevAlg === 'sm3' && row.alg !== 'sm3') return 'alg-downgrade：SM3 行之后出现 SHA-256 行';
+  if (prevAlg === 'sha256' && row.alg === 'sm3' && row.type !== 'audit.alg-switched') return 'alg-switch-missing：SHA-256 行之后的第一条 SM3 行不是 audit.alg-switched';
+  return undefined;
 }
 
 /** Legacy rows: `payload::text`; encrypted rows (spec 020): the stored ciphertext as standard base64. */
@@ -95,30 +143,188 @@ export interface SessionEventRow {
 }
 
 /** v2 over the ciphertext when the row is encrypted, v1 otherwise (copy of core `sessionEventHash`). */
-export function sessionEventHash(tenantId: string, sessionId: string, row: SessionEventRow): string {
+export function sessionEventHash(tenantId: string, sessionId: string, row: SessionEventRow, alg: HashAlg = 'sha256'): string {
   if (row.payloadB64 !== undefined && row.payloadB64 !== null) {
     if (!BASE64.test(row.payloadB64)) throw new Error('payloadB64 is not standard base64');
-    return sha256hex(canonicalJson([SESSEV_V2, tenantId.toLowerCase(), sessionId.toLowerCase(), row.seq, row.atMicros, row.type, row.payloadB64]));
+    return hashHex(alg, canonicalJson([ver(alg, SESSEV_V2), tenantId.toLowerCase(), sessionId.toLowerCase(), row.seq, row.atMicros, row.type, row.payloadB64]));
   }
   if (typeof row.payloadText !== 'string') throw new Error('session event row without payload');
-  return sha256hex(canonicalJson([SESSEV_V1, tenantId.toLowerCase(), sessionId.toLowerCase(), row.seq, row.atMicros, row.type, row.payloadText]));
+  return hashHex(alg, canonicalJson([ver(alg, SESSEV_V1), tenantId.toLowerCase(), sessionId.toLowerCase(), row.seq, row.atMicros, row.type, row.payloadText]));
 }
 
-export function segmentHash(rowHashes: readonly string[]): string {
-  return sha256hex(rowHashes.join('\n'));
+export function segmentHash(rowHashes: readonly string[], alg: HashAlg = 'sha256'): string {
+  return hashHex(alg, rowHashes.join('\n'));
 }
 
-export function leafHash(tenantId: string, sessionId: string, from: number, to: number, segment: string): string {
-  return sha256hex(canonicalJson([SESSEV_LEAF_V1, tenantId.toLowerCase(), sessionId.toLowerCase(), String(from), String(to), segment]));
+export function leafHash(tenantId: string, sessionId: string, from: number, to: number, segment: string, alg: HashAlg = 'sha256'): string {
+  return hashHex(alg, canonicalJson([ver(alg, SESSEV_LEAF_V1), tenantId.toLowerCase(), sessionId.toLowerCase(), String(from), String(to), segment]));
 }
 
 const byteOrder = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
-export function eventsRoot(leaves: readonly string[]): string {
-  return sha256hex(`${SESSEV_ROOT_V1}\n${leaves.toSorted(byteOrder).join('\n')}`);
+export function eventsRoot(leaves: readonly string[], alg: HashAlg = 'sha256'): string {
+  return hashHex(alg, `${ver(alg, SESSEV_ROOT_V1)}\n${leaves.toSorted(byteOrder).join('\n')}`);
 }
 
-export const checkpointHash = (body: string) => sha256hex(Buffer.from(body, 'utf8'));
+/** The checkpoint's own hash with the algorithm its body declares (v ≤ 2 sha256, v 3 sm3). */
+export const checkpointHash = (body: string, alg: HashAlg = 'sha256') => hashHex(alg, Buffer.from(body, 'utf8'));
+const bodyHashAlg = (b: Pick<CheckpointBody, 'v'>): HashAlg => (b.v === 3 ? 'sm3' : 'sha256');
+
+// ---------------------------------------------------------------------------------------------------------------------
+// SM2 verification (spec 021 AC8, design "校验工具"): GB/T 32918 recommended curve, default user id, public data only.
+// Jacobian coordinates; addition handles equal points (→ doubling) and opposite points (→ infinity); s·G + t·P by
+// Shamir's trick; a result at infinity is refused.
+
+const SM2 = {
+  p: BigInt('0xFFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFF'),
+  a: BigInt('0xFFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFC'),
+  b: BigInt('0x28E9FA9E9D9F5E344D5A9E4BCF6509A7F39789F515AB8F92DDBCBD414D940E93'),
+  n: BigInt('0xFFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFF7203DF6B21C6052B53BBF40939D54123'),
+  gx: BigInt('0x32C4AE2C1F1981195F9904466A39C9948FE30BBFF2660BE1715A4589334C74C7'),
+  gy: BigInt('0xBC3736A2F4F6779C59BDCEE36B692153D0A9877CC62A474002DF32E52139F0A0'),
+};
+const SM2_DEFAULT_ID = Buffer.from('1234567812345678', 'latin1');
+/** SEQUENCE { SEQUENCE { id-ecPublicKey, 1.2.156.10197.1.301 }, BIT STRING (0 unused bits) 04 … } — 91 bytes in all. */
+const SM2_SPKI_PREFIX = Buffer.from('3059301306072a8648ce3d020106082a811ccf5501822d03420004', 'hex');
+
+export interface Jac {
+  x: bigint;
+  y: bigint;
+  z: bigint;
+}
+export interface Affine {
+  x: bigint;
+  y: bigint;
+}
+const md = (v: bigint, m: bigint) => {
+  const r = v % m;
+  return r < 0n ? r + m : r;
+};
+function powMod(base: bigint, exp: bigint, m: bigint): bigint {
+  let r = 1n;
+  let b = md(base, m);
+  let e = exp;
+  while (e > 0n) {
+    if (e & 1n) r = (r * b) % m;
+    b = (b * b) % m;
+    e >>= 1n;
+  }
+  return r;
+}
+const INF: Jac = { x: 1n, y: 1n, z: 0n };
+const isInf = (P: Jac) => P.z === 0n;
+export const fromAffine = (a: Affine): Jac => ({ x: a.x, y: a.y, z: 1n });
+
+export function jacDouble(P: Jac): Jac {
+  const { p, a } = SM2;
+  if (isInf(P) || P.y === 0n) return INF;
+  const yy = (P.y * P.y) % p;
+  const zz = (P.z * P.z) % p;
+  const s = (4n * P.x * yy) % p;
+  const m = md(3n * P.x * P.x + a * zz * zz, p);
+  const x3 = md(m * m - 2n * s, p);
+  const y3 = md(m * (s - x3) - 8n * yy * yy, p);
+  const z3 = (2n * P.y * P.z) % p;
+  return { x: x3, y: y3, z: z3 };
+}
+
+export function jacAdd(P: Jac, Q: Jac): Jac {
+  const { p } = SM2;
+  if (isInf(P)) return Q;
+  if (isInf(Q)) return P;
+  const z1z1 = (P.z * P.z) % p;
+  const z2z2 = (Q.z * Q.z) % p;
+  const u1 = (P.x * z2z2) % p;
+  const u2 = (Q.x * z1z1) % p;
+  const s1 = (P.y * Q.z * z2z2) % p;
+  const s2 = (Q.y * P.z * z1z1) % p;
+  if (u1 === u2) return s1 === s2 ? jacDouble(P) : INF;
+  const h = md(u2 - u1, p);
+  const r = md(s2 - s1, p);
+  const hh = (h * h) % p;
+  const hhh = (h * hh) % p;
+  const v = (u1 * hh) % p;
+  const x3 = md(r * r - hhh - 2n * v, p);
+  const y3 = md(r * (v - x3) - s1 * hhh, p);
+  const z3 = (h * P.z * Q.z) % p;
+  return { x: x3, y: y3, z: z3 };
+}
+
+export function toAffine(P: Jac): Affine | undefined {
+  if (isInf(P)) return undefined;
+  const { p } = SM2;
+  const zi = powMod(P.z, p - 2n, p);
+  const zi2 = (zi * zi) % p;
+  return { x: (P.x * zi2) % p, y: (P.y * zi2 * zi) % p };
+}
+
+/** s·G + t·P (Shamir's trick over 256 bits). */
+export function shamir(s: bigint, t: bigint, P: Jac): Jac {
+  const G = fromAffine({ x: SM2.gx, y: SM2.gy });
+  const GP = jacAdd(G, P);
+  let R = INF;
+  for (let i = 255; i >= 0; i--) {
+    R = jacDouble(R);
+    const bs = (s >> BigInt(i)) & 1n;
+    const bt = (t >> BigInt(i)) & 1n;
+    if (bs === 1n && bt === 1n) R = jacAdd(R, GP);
+    else if (bs === 1n) R = jacAdd(R, G);
+    else if (bt === 1n) R = jacAdd(R, P);
+  }
+  return R;
+}
+
+/** Affine point check: coordinates in [0, p − 1], on the curve (an affine point is never infinity). */
+export function onCurve(a: Affine): boolean {
+  const { p, b } = SM2;
+  if (a.x < 0n || a.y < 0n || a.x >= p || a.y >= p) return false;
+  return md(a.y * a.y - (a.x * a.x * a.x + SM2.a * a.x + b), p) === 0n;
+}
+
+const be32 = (v: bigint) => Buffer.from(v.toString(16).padStart(64, '0'), 'hex');
+const toBig = (b: Uint8Array) => BigInt(`0x${Buffer.from(b).toString('hex') || '0'}`);
+
+/** e = SM3(Z_A ‖ M), Z_A = SM3(ENTL ‖ ID ‖ a ‖ b ‖ Gx ‖ Gy ‖ x_A ‖ y_A), default id. */
+export function sm2Digest(P: Affine, msg: Uint8Array, id: Uint8Array = SM2_DEFAULT_ID): bigint {
+  const bits = id.length * 8;
+  const za = createHash('sm3').update(Buffer.concat([Buffer.from([bits >> 8, bits & 0xff]), id, be32(SM2.a), be32(SM2.b), be32(SM2.gx), be32(SM2.gy), be32(P.x), be32(P.y)])).digest();
+  return toBig(createHash('sm3').update(Buffer.concat([za, msg])).digest());
+}
+
+/** Raw verification on a checked point: r, s ∈ [1, n − 1], t ≠ 0, s·G + t·P not infinity, (e + x1) mod n = r. */
+export function sm2VerifyPoint(P: Affine, e: bigint, r: bigint, s: bigint): boolean {
+  const { n } = SM2;
+  if (r < 1n || r >= n || s < 1n || s >= n) return false;
+  const t = (r + s) % n;
+  if (t === 0n) return false;
+  const R = toAffine(shamir(s, t, fromAffine(P)));
+  if (R === undefined) return false;
+  return (e + R.x) % n === r;
+}
+
+/**
+ * Strict SM2 SPKI: exactly the 91-byte DER structure with an uncompressed point (compressed 02/03, hybrid 06/07 and
+ * trailing bytes refused), the point on the curve and not ±G (keys this system never issues), and OpenSSL must parse
+ * the same DER (`createPublicKey`; Node names no key type for OpenSSL 3's SM2, so the curve is checked by the bytes).
+ */
+export function sm2PointFromSpki(der: Buffer): Affine {
+  if (der.length !== SM2_SPKI_PREFIX.length + 64 || !der.subarray(0, SM2_SPKI_PREFIX.length).equals(SM2_SPKI_PREFIX)) throw new FormatError('SM2 公钥不是规定的 SPKI 结构（须为未压缩点、曲线 OID 为 SM2、无尾随字节）');
+  const P = { x: toBig(der.subarray(SM2_SPKI_PREFIX.length, SM2_SPKI_PREFIX.length + 32)), y: toBig(der.subarray(SM2_SPKI_PREFIX.length + 32)) };
+  if (!onCurve(P)) throw new FormatError('SM2 公钥不在曲线上或坐标越界');
+  if (P.x === SM2.gx) throw new FormatError('SM2 公钥为 ±G，不是有效的公钥');
+  try {
+    createPublicKey({ key: der, format: 'der', type: 'spki' });
+  } catch {
+    throw new FormatError('SM2 公钥无法被 OpenSSL 读取');
+  }
+  return P;
+}
+
+/** SM2 signature r ‖ s (64 bytes) over `msg` with the default user id. */
+export function sm2Verify(P: Affine, msg: Uint8Array, signature: Uint8Array): boolean {
+  if (signature.length !== 64) return false;
+  return sm2VerifyPoint(P, sm2Digest(P, msg), toBig(signature.subarray(0, 32)), toBig(signature.subarray(32)));
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Checkpoint body (strict parse, same effect as core `parseCheckpointBody`)
@@ -170,22 +376,24 @@ export interface CheckpointHistory {
 }
 
 export interface CheckpointBody {
-  v: 1 | 2;
+  v: 1 | 2 | 3;
   kind: string;
   tenantId: string;
   seq: number;
   cutoff: string;
   createdAt: string;
+  /** v 3 only. */
+  hashAlg?: 'sm3';
   prevHash: string;
-  audit: { alg: 'sha256'; seq: number; head: string };
-  sessionEvents: { alg: 'sha256'; leaves: number; rows: number; root: string; anomalies: { sessionId: string; reason: string; seq: number }[] };
+  audit: { alg: HashAlg; seq: number; head: string };
+  sessionEvents: { alg: HashAlg; leaves: number; rows: number; root: string; anomalies: { sessionId: string; reason: string; seq: number }[] };
   status: 'ok' | 'broken';
   breaks: CheckpointBreak[];
   acks: AckRef[];
   history: CheckpointHistory;
   keys?: DekKeyRecord[];
   resolved?: ResolvedBreak[];
-  sig: { alg: 'Ed25519'; kid: string };
+  sig: { alg: 'Ed25519' | 'SM2'; kid: string };
 }
 
 const BREAK_REASONS = ['head-mismatch', 'chain-mismatch', 'gap', 'signature', 'too-many-anomalies'];
@@ -229,17 +437,20 @@ export function parseCheckpointBody(text: string): CheckpointBody | undefined {
   const top = ['v', 'kind', 'tenantId', 'seq', 'cutoff', 'createdAt', 'prevHash', 'audit', 'sessionEvents', 'status', 'breaks', 'acks', 'history', 'sig'];
   if (!isObject(raw)) return undefined;
   const v = raw.v;
-  if (v !== 1 && v !== 2) return undefined;
-  if (!keysExactly(raw, v === 2 ? [...top, 'keys', 'resolved'] : top)) return undefined;
+  if (v !== 1 && v !== 2 && v !== 3) return undefined;
+  if (!keysExactly(raw, v === 3 ? [...top, 'keys', 'resolved', 'hashAlg'] : v === 2 ? [...top, 'keys', 'resolved'] : top)) return undefined;
   const b = raw;
   if (b.kind !== CHECKPOINT_KIND) return undefined;
+  // Spec 021 AC7: fixed combination — v ≤ 2 sha256 / Ed25519; v 3 hashAlg, audit.alg, sessionEvents.alg sm3, SM2.
+  const alg: HashAlg = v === 3 ? 'sm3' : 'sha256';
+  if (v === 3 && b.hashAlg !== 'sm3') return undefined;
   if (!isUuid(b.tenantId) || !isInt(b.seq, 1)) return undefined;
   if (typeof b.cutoff !== 'string' || !ISO_MS.test(b.cutoff) || typeof b.createdAt !== 'string' || !ISO_MS.test(b.createdAt)) return undefined;
   if (!isHex64(b.prevHash)) return undefined;
   const audit = b.audit;
-  if (!keysExactly(audit, ['alg', 'seq', 'head']) || audit.alg !== 'sha256' || !isInt(audit.seq) || !isHex64(audit.head)) return undefined;
+  if (!keysExactly(audit, ['alg', 'seq', 'head']) || audit.alg !== alg || !isInt(audit.seq) || !isHex64(audit.head)) return undefined;
   const ev = b.sessionEvents;
-  if (!keysExactly(ev, ['alg', 'leaves', 'rows', 'root', 'anomalies']) || ev.alg !== 'sha256' || !isInt(ev.leaves) || !isInt(ev.rows) || !isHex64(ev.root)) return undefined;
+  if (!keysExactly(ev, ['alg', 'leaves', 'rows', 'root', 'anomalies']) || ev.alg !== alg || !isInt(ev.leaves) || !isInt(ev.rows) || !isHex64(ev.root)) return undefined;
   if (!Array.isArray(ev.anomalies) || ev.anomalies.length > MAX_ANOMALIES) return undefined;
   for (const a of ev.anomalies) {
     if (!keysExactly(a, ['sessionId', 'reason', 'seq']) || !isUuid(a.sessionId) || (a.reason !== 'session-stale' && a.reason !== 'session-gap') || !isInt(a.seq, 1)) return undefined;
@@ -249,13 +460,13 @@ export function parseCheckpointBody(text: string): CheckpointBody | undefined {
   for (const x of b.breaks) {
     if (keysExactly(x, ['detectedAt', 'auditSeq', 'reason'])) {
       if (!isInt(x.detectedAt, 1) || !isInt(x.auditSeq) || !BREAK_REASONS.includes(x.reason as string)) return undefined;
-    } else if (v === 2 && keysExactly(x, ['detectedAt', 'auditSeq', 'dekPurpose', 'dekVersion', 'reason'])) {
+    } else if (v >= 2 && keysExactly(x, ['detectedAt', 'auditSeq', 'dekPurpose', 'dekVersion', 'reason'])) {
       if (!isInt(x.detectedAt, 1) || !isInt(x.auditSeq) || !isPurpose(x.dekPurpose) || !isInt(x.dekVersion, 1) || !DEK_BREAK_REASONS.includes(x.reason as string)) return undefined;
     } else return undefined;
   }
   if ((b.status === 'broken') !== (b.breaks.length > 0)) return undefined;
   if (!Array.isArray(b.acks) || !b.acks.every((a) => validAck(a, v))) return undefined;
-  if (v === 2) {
+  if (v >= 2) {
     if (!Array.isArray(b.keys) || !Array.isArray(b.resolved)) return undefined;
     let lastKey: DekKeyRecord | undefined;
     for (const k of b.keys) {
@@ -275,7 +486,7 @@ export function parseCheckpointBody(text: string): CheckpointBody | undefined {
   const h = b.history;
   if (!keysExactly(h, ['breaks', 'acks', 'lastAckCheckpoint']) || !isInt(h.breaks) || !isInt(h.acks) || !(h.lastAckCheckpoint === null || isInt(h.lastAckCheckpoint, 1))) return undefined;
   const sig = b.sig;
-  if (!keysExactly(sig, ['alg', 'kid']) || sig.alg !== 'Ed25519' || typeof sig.kid !== 'string' || !KID.test(sig.kid)) return undefined;
+  if (!keysExactly(sig, ['alg', 'kid']) || sig.alg !== (v === 3 ? 'SM2' : 'Ed25519') || typeof sig.kid !== 'string' || !KID.test(sig.kid)) return undefined;
   return raw as unknown as CheckpointBody;
 }
 
@@ -294,8 +505,41 @@ function strictBase64(value: unknown, bytes: number): Buffer | undefined {
   return buf.length === bytes && buf.toString('base64') === value ? buf : undefined;
 }
 
+const u64 = (n: number) => {
+  const b = Buffer.alloc(8);
+  b.writeBigUInt64BE(BigInt(n));
+  return b;
+};
+
+/** v2 (spec 021 AC8): the header text must be exactly the canonical rendering with the fixed values. */
+function openPackageV2(h: Record<string, unknown>, header: Buffer, rest: Buffer, password: string): Buffer {
+  ensureSmRuntime();
+  if (!keysExactly(h, ['cipher', 'format', 'iter', 'iv', 'kdf', 'salt'])) throw new FormatError('v2 包头字段不符');
+  if (h.kdf !== 'pbkdf2-sm3' || h.iter !== PBKDF2_SM3_ITER) throw new FormatError('v2 包头的密钥派生参数不是固定值（pbkdf2-sm3，100000 次）');
+  if (h.cipher !== 'sm4-ctr-hmac-sm3') throw new FormatError('v2 包头的加密算法不是 sm4-ctr-hmac-sm3');
+  const salt = strictBase64(h.salt, 16);
+  const iv = strictBase64(h.iv, 12);
+  if (salt === undefined || iv === undefined) throw new FormatError('包头的 salt 或 iv 不合格');
+  if (`${canonicalJson(h)}\n` !== header.toString('utf8')) throw new FormatError('v2 包头不是规范文本');
+  if (rest.length < 32) throw new FormatError('包已截断');
+  // aead2 (ADR-0026): HKDF-SM3 subkeys; tag over the framed aad and nonce ‖ ct, checked before any decryption.
+  const ikm = pbkdf2Sync(password, salt, PBKDF2_SM3_ITER, 32, 'sm3');
+  const k = Buffer.from(hkdfSync('sm3', ikm, Buffer.alloc(32), 'guling-sm4ctr-hmacsm3-v1', 48));
+  const ct = rest.subarray(0, rest.length - 32);
+  const nonceCt = Buffer.concat([iv, ct]);
+  const tag = createHmac('sm3', k.subarray(16)).update(Buffer.concat([Buffer.from('guling-sm4ctr-v1', 'latin1'), u64(header.length), header, u64(nonceCt.length), nonceCt])).digest();
+  if (!timingSafeEqual(tag, rest.subarray(rest.length - 32))) throw new FormatError('无法解密：口令错误，或文件被改动、截断');
+  const c = createCipheriv('sm4-ctr', k.subarray(0, 16), Buffer.concat([iv, Buffer.from([0, 0, 0, 1])]));
+  return Buffer.concat([c.update(ct), c.final()]);
+}
+
 /** Reads the plaintext header, checks the fixed parameters, derives the key and decrypts. Throws FormatError. */
 export function openPackage(file: Buffer, password: string): Buffer {
+  return openPackageWithFormat(file, password).plain;
+}
+
+/** Like `openPackage`, also naming the outer format (1: v1, 2: v2); the manifest format must agree with it. */
+export function openPackageWithFormat(file: Buffer, password: string): { plain: Buffer; version: 1 | 2 } {
   const nl = file.subarray(0, MAX_HEADER).indexOf(0x0a);
   if (nl < 0) throw new FormatError('包头缺失或超过 4 KiB：不是取证包文件');
   const header = file.subarray(0, nl + 1);
@@ -305,6 +549,7 @@ export function openPackage(file: Buffer, password: string): Buffer {
   } catch {
     throw new FormatError('包头不是 JSON：不是取证包文件');
   }
+  if (isObject(h) && h.format === PACKAGE_FORMAT_V2) return { plain: openPackageV2(h, header, file.subarray(nl + 1), password), version: 2 };
   if (!keysExactly(h, ['format', 'kdf', 'N', 'r', 'p', 'salt', 'cipher', 'iv'])) throw new FormatError('包头字段不符');
   if (h.format !== PACKAGE_FORMAT) throw new FormatError(`包格式不受支持：${String(h.format)}`);
   if (h.kdf !== 'scrypt' || h.N !== SCRYPT.N || h.r !== SCRYPT.r || h.p !== SCRYPT.p) throw new FormatError('包头的密钥派生参数不是固定值（scrypt N=32768 r=8 p=1）');
@@ -319,7 +564,7 @@ export function openPackage(file: Buffer, password: string): Buffer {
     const decipher = createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAAD(header);
     decipher.setAuthTag(rest.subarray(rest.length - 16));
-    return Buffer.concat([decipher.update(rest.subarray(0, rest.length - 16)), decipher.final()]);
+    return { plain: Buffer.concat([decipher.update(rest.subarray(0, rest.length - 16)), decipher.final()]), version: 1 };
   } catch {
     throw new FormatError('无法解密：口令错误，或文件被改动、截断');
   }
@@ -329,6 +574,10 @@ export function openPackage(file: Buffer, password: string): Buffer {
 // Records
 
 export interface Manifest {
+  /** 1: guling-forensic-v1; 2: guling-forensic-v2 (spec 021). */
+  version: 1 | 2;
+  /** v2: the algorithm lists the exporter declared (checked against what the package holds). */
+  algorithms: { auditHash: string[]; checkpointSignature: string[] };
   tenantId: string;
   tenantCode: string;
   fromCheckpoint: number;
@@ -343,8 +592,11 @@ export interface Manifest {
 
 export interface PackageKey {
   kid: string;
+  alg: 'Ed25519' | 'SM2';
+  /** SHA-256(SPKI) for Ed25519, SM3(SPKI) for SM2. */
   fingerprint: string;
-  key: KeyObject;
+  fingerprintAlg: HashAlg;
+  verify(bytes: Buffer, signature: Buffer): boolean;
 }
 
 export interface PackageCheckpoint {
@@ -368,10 +620,14 @@ const RANK: Record<string, number> = { manifest: 0, key: 1, checkpoint: 2, audit
 const SESSION_TYPES = new Set(['segment', 'leaves', 'event']);
 const AUDIT_FIELDS = ['t', 'seq', 'atMicros', 'type', 'actor', 'target', 'payload', 'alg', 'prevHash', 'hash'];
 
+/** A sorted, distinct list of allowed names. */
+const sortedList = (v: unknown, allowed: string[]) => Array.isArray(v) && v.every((x) => typeof x === 'string' && allowed.includes(x)) && JSON.stringify(v) === JSON.stringify([...new Set(v as string[])].toSorted());
+
 function parseManifest(r: unknown, where: string): Manifest {
   const fields = ['t', 'format', 'tenantId', 'tenantCode', 'scope', 'fromCheckpoint', 'toCheckpoint', 'toLatest', 'includeUnsignedTail', 'caseRef', 'exportedBy', 'exportedAt', 'counts', 'algorithms', 'instructions'];
   if (!keysExactly(r, fields)) throw new FormatError(`${where}：manifest 字段不符`);
-  if (r.format !== MANIFEST_FORMAT) throw new FormatError(`${where}：manifest.format 不受支持`);
+  if (r.format !== MANIFEST_FORMAT && r.format !== MANIFEST_FORMAT_V2) throw new FormatError(`${where}：manifest.format 不受支持`);
+  const version = r.format === MANIFEST_FORMAT_V2 ? 2 : 1;
   if (r.scope !== 'audit') {
     throw new FormatError(`${where}：manifest.scope 为 ${JSON.stringify(r.scope)}；本版本校验工具只支持审计范围的取证包，不支持会话范围`);
   }
@@ -382,10 +638,22 @@ function parseManifest(r: unknown, where: string): Manifest {
   const c = r.counts;
   if (!keysExactly(c, ['keys', 'checkpoints', 'audit', 'boundary', 'unsigned']) || !Object.values(c).every((v) => isInt(v))) throw new FormatError(`${where}：manifest.counts 不合格`);
   const a = r.algorithms;
-  if (!keysExactly(a, ['auditHash', 'checkpointSignature', 'kdf', 'cipher']) || a.auditHash !== 'guling-audit-v1/sha256' || a.checkpointSignature !== 'Ed25519' || a.kdf !== 'scrypt' || a.cipher !== 'aes-256-gcm') {
-    throw new FormatError(`${where}：manifest.algorithms 不受支持`);
+  let algorithms: Manifest['algorithms'];
+  if (version === 1) {
+    if (!keysExactly(a, ['auditHash', 'checkpointSignature', 'kdf', 'cipher']) || a.auditHash !== 'guling-audit-v1/sha256' || a.checkpointSignature !== 'Ed25519' || a.kdf !== 'scrypt' || a.cipher !== 'aes-256-gcm') {
+      throw new FormatError(`${where}：manifest.algorithms 不受支持`);
+    }
+    algorithms = { auditHash: ['guling-audit-v1/sha256'], checkpointSignature: ['Ed25519'] };
+  } else {
+    // v2: sorted, distinct lists of the algorithms actually present (checked against the records later).
+    if (!keysExactly(a, ['auditHash', 'checkpointSignature', 'kdf', 'cipher']) || !sortedList(a.auditHash, ['guling-audit-v1/sha256', 'guling-audit-v1/sm3']) || !sortedList(a.checkpointSignature, ['Ed25519', 'SM2']) || a.kdf !== 'pbkdf2-sm3' || a.cipher !== 'sm4-ctr-hmac-sm3') {
+      throw new FormatError(`${where}：manifest.algorithms 不受支持`);
+    }
+    algorithms = { auditHash: a.auditHash as string[], checkpointSignature: a.checkpointSignature as string[] };
   }
   return {
+    version,
+    algorithms,
     tenantId: r.tenantId,
     tenantCode: r.tenantCode,
     fromCheckpoint: r.fromCheckpoint,
@@ -399,11 +667,24 @@ function parseManifest(r: unknown, where: string): Manifest {
   };
 }
 
-function parseKey(r: unknown, where: string): PackageKey {
-  if (!keysExactly(r, ['t', 'kid', 'alg', 'spki']) || typeof r.kid !== 'string' || !KID.test(r.kid) || r.alg !== 'Ed25519' || typeof r.spki !== 'string') throw new FormatError(`${where}：key 字段不符`);
+function parseKey(r: unknown, where: string, version: 1 | 2): PackageKey {
+  if (!keysExactly(r, ['t', 'kid', 'alg', 'spki']) || typeof r.kid !== 'string' || !KID.test(r.kid) || (r.alg !== 'Ed25519' && r.alg !== 'SM2') || typeof r.spki !== 'string') throw new FormatError(`${where}：key 字段不符`);
   if (!BASE64.test(r.spki)) throw new FormatError(`${where}：key.spki 不是 base64`);
   const der = Buffer.from(r.spki, 'base64');
   if (der.toString('base64') !== r.spki) throw new FormatError(`${where}：key.spki 不是规范 base64`);
+  if (r.alg === 'SM2') {
+    if (version !== 2) throw new FormatError(`${where}：v1 包中不能有 SM2 公钥`);
+    ensureSmRuntime();
+    let P: Affine;
+    try {
+      P = sm2PointFromSpki(der);
+    } catch (error) {
+      throw new FormatError(`${where}：${(error as Error).message}`);
+    }
+    const fingerprint = hashHex('sm3', der);
+    if (fingerprint.slice(0, 16) !== r.kid) throw new FormatError(`${where}：kid 与公钥不符（应为 ${fingerprint.slice(0, 16)}）`);
+    return { kid: r.kid, alg: 'SM2', fingerprint, fingerprintAlg: 'sm3', verify: (bytes, sig) => sm2Verify(P, bytes, sig) };
+  }
   let key: KeyObject;
   try {
     key = createPublicKey({ key: der, format: 'der', type: 'spki' });
@@ -414,7 +695,20 @@ function parseKey(r: unknown, where: string): PackageKey {
   if (!key.export({ type: 'spki', format: 'der' }).equals(der)) throw new FormatError(`${where}：key.spki 不是规范 DER`);
   const fingerprint = sha256hex(der);
   if (fingerprint.slice(0, 16) !== r.kid) throw new FormatError(`${where}：kid 与公钥不符（应为 ${fingerprint.slice(0, 16)}）`);
-  return { kid: r.kid, fingerprint, key };
+  const ed = key;
+  return {
+    kid: r.kid,
+    alg: 'Ed25519',
+    fingerprint,
+    fingerprintAlg: 'sha256',
+    verify: (bytes, sig) => {
+      try {
+        return verifySignature(null, bytes, ed, sig);
+      } catch {
+        return false;
+      }
+    },
+  };
 }
 
 function parseCheckpointRecord(r: unknown, where: string): PackageCheckpoint {
@@ -422,7 +716,11 @@ function parseCheckpointRecord(r: unknown, where: string): PackageCheckpoint {
   const parsed = parseCheckpointBody(r.body);
   if (parsed === undefined) throw new FormatError(`${where}：检查点正文不是规范格式（未知字段、类型不符或非规范 JSON）`);
   if (!BASE64URL_SIG.test(r.signature)) throw new FormatError(`${where}：检查点 #${parsed.seq} 的签名不是 64 字节 base64url`);
-  return { body: r.body, signature: Buffer.from(r.signature, 'base64url'), parsed };
+  const signature = Buffer.from(r.signature, 'base64url');
+  // Canonical base64url only (spec 021 AC8): decoding then re-encoding must give the same text.
+  if (signature.length !== 64 || signature.toString('base64url') !== r.signature) throw new FormatError(`${where}：检查点 #${parsed.seq} 的签名不是规范 base64url`);
+  if (parsed.v === 3) ensureSmRuntime();
+  return { body: r.body, signature, parsed };
 }
 
 function parseAuditRecord(r: unknown, where: string): AuditRow {
@@ -434,7 +732,7 @@ function parseAuditRecord(r: unknown, where: string): AuditRow {
 }
 
 /** Splits and parses the NDJSON plaintext. Structural problems throw FormatError; consistency is checked later. */
-export function parsePackage(plain: Buffer): ParsedPackage {
+export function parsePackage(plain: Buffer, outerVersion?: 1 | 2): ParsedPackage {
   if (plain.length === 0 || plain[plain.length - 1] !== 0x0a) throw new FormatError('明文不以换行结束');
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let manifest: Manifest | undefined;
@@ -476,17 +774,21 @@ export function parsePackage(plain: Buffer): ParsedPackage {
     switch (t) {
       case 'manifest':
         manifest = parseManifest(rec, where);
+        if (outerVersion !== undefined && manifest.version !== outerVersion) throw new FormatError(`manifest 格式（v${manifest.version}）与包头格式（v${outerVersion}）不一致`);
         break;
       case 'key': {
-        const key = parseKey(rec, where);
+        const key = parseKey(rec, where, manifest!.version);
         if (kids.has(key.kid)) throw new FormatError(`${where}：重复的 kid ${key.kid}`);
         kids.add(key.kid);
         keys.push(key);
         break;
       }
-      case 'checkpoint':
-        checkpoints.push(parseCheckpointRecord(rec, where));
+      case 'checkpoint': {
+        const cp = parseCheckpointRecord(rec, where);
+        if (cp.parsed.v === 3 && manifest!.version === 1) throw new FormatError(`${where}：v1 包中不能有 v3 检查点`);
+        checkpoints.push(cp);
         break;
+      }
       case 'audit':
         audit.push(parseAuditRecord(rec, where));
         break;
@@ -593,7 +895,9 @@ export interface Report {
   deks: (DekKeyRecord & { checkpoint: number })[];
   dekResolutions: (ResolvedBreak & { checkpoint: number })[];
   broken: number[];
-  untrusted: { seq: number; kid: string; fingerprint: string | null }[];
+  untrusted: { seq: number; kid: string; fingerprint: string | null; fingerprintAlg?: HashAlg }[];
+  /** Spec 021 AC8 "算法": package format, algorithms present, and the switch point (first sm3 row, first v 3 checkpoint). */
+  algorithms: { package: 'v1' | 'v2'; auditHash: string[]; checkpointSignature: string[]; switchAuditSeq: number | null; switchCheckpointSeq: number | null } | null;
   /** Every inconsistency found (at most 100; the text output names the first). */
   failures: Failure[];
   archive: { compared: boolean; files?: number; matched?: number[]; missing?: number[]; newer?: number[]; ignored?: string[] };
@@ -622,6 +926,7 @@ export function emptyReport(exitCode: number, error?: string): Report {
     dekResolutions: [],
     broken: [],
     untrusted: [],
+    algorithms: null,
     failures: [],
     archive: { compared: false },
   };
@@ -658,15 +963,13 @@ export function verifyPackage(pkg: ParsedPackage, trust: ReadonlySet<string>, ar
     const b = cp.parsed;
     const fp = (msg: string) => fail('checkpoint', b.seq, msg);
     const key = keys.get(b.sig.kid);
-    if (key === undefined || !trust.has(key.fingerprint)) report.untrusted.push({ seq: b.seq, kid: b.sig.kid, fingerprint: key?.fingerprint ?? null });
+    if (key === undefined || !(trust.has(key.fingerprint) || trust.has(`${key.fingerprintAlg}:${key.fingerprint}`))) {
+      report.untrusted.push({ seq: b.seq, kid: b.sig.kid, fingerprint: key?.fingerprint ?? null, ...(key === undefined ? {} : { fingerprintAlg: key.fingerprintAlg }) });
+    }
     if (key !== undefined) {
-      let ok = false;
-      try {
-        ok = verifySignature(null, Buffer.from(cp.body, 'utf8'), key.key, cp.signature);
-      } catch {
-        ok = false;
-      }
-      if (!ok) fp('签名无效');
+      // The key's own algorithm verifies; a body naming another algorithm is refused (never tried with another).
+      if (key.alg !== b.sig.alg) fp(`签名算法 ${b.sig.alg} 与公钥 ${b.sig.kid} 的算法 ${key.alg} 不符`);
+      else if (!key.verify(Buffer.from(cp.body, 'utf8'), cp.signature)) fp('签名无效');
     }
     if (b.tenantId !== m.tenantId) fp('租户与清单不一致');
     const newBreaks = b.breaks.filter((x) => x.detectedAt === b.seq).length;
@@ -686,7 +989,7 @@ export function verifyPackage(pkg: ParsedPackage, trust: ReadonlySet<string>, ar
     } else {
       const p = prev.parsed;
       if (b.seq !== p.seq + 1) fp(`检查点序号不连续：上一个为 #${p.seq}`);
-      if (b.prevHash !== checkpointHash(prev.body)) fp(`prevHash 与检查点 #${p.seq} 不衔接`);
+      if (b.prevHash !== checkpointHash(prev.body, bodyHashAlg(p))) fp(`prevHash 与检查点 #${p.seq} 不衔接`);
       if (Date.parse(b.cutoff) <= Date.parse(p.cutoff)) fp(`截止时间未递增（上一个为 ${p.cutoff}）`);
       if (b.audit.seq < p.audit.seq) fp(`audit.seq 倒退（上一个为 ${p.audit.seq}）`);
       const want = { breaks: p.history.breaks + newBreaks, acks: p.history.acks + b.acks.length, lastAckCheckpoint: b.acks.length > 0 ? b.seq : p.history.lastAckCheckpoint };
@@ -696,7 +999,7 @@ export function verifyPackage(pkg: ParsedPackage, trust: ReadonlySet<string>, ar
     }
     // Spec 020 AC12: v never goes back; DEK versions recorded per series follow on; resolutions match.
     if (prev !== undefined && b.v < prev.parsed.v) fp(`检查点格式版本回退（上一个为 v${prev.parsed.v}）`);
-    if (b.v === 2) {
+    if (b.v >= 2) {
       const keysNow = b.keys ?? [];
       for (const purpose of ['columns', 'handles']) {
         const mine = keysNow.filter((x) => x.purpose === purpose);
@@ -711,7 +1014,7 @@ export function verifyPackage(pkg: ParsedPackage, trust: ReadonlySet<string>, ar
       for (const r of resolved) {
         if (r.how === 'ack' && !b.acks.some((a) => a.kind === 'dek' && a.ackId === r.ackId && a.dekPurpose === r.dekPurpose && a.dekVersion === r.dekVersion)) fp(`DEK 断点 ${r.dekPurpose}:${r.dekVersion} 记为已确认，本期却没有对应的 dek 确认`);
       }
-      if (prev !== undefined && prev.parsed.v === 2) {
+      if (prev !== undefined && prev.parsed.v >= 2) {
         const nowKeys = new Set(b.breaks.filter((x) => x.dekPurpose !== undefined).map(dekKey));
         const gone = prev.parsed.breaks.filter((x) => x.dekPurpose !== undefined && !nowKeys.has(dekKey(x)));
         const resolvedKeys = resolved.map(dekKey).toSorted();
@@ -739,10 +1042,15 @@ export function verifyPackage(pkg: ParsedPackage, trust: ReadonlySet<string>, ar
   report.history = last?.history ?? null;
   report.historyCheckpoint = last?.seq ?? null;
 
-  // Audit rows: v1 chain from the anchor's head (k > 0) or genesis.
+  // Audit rows: v1 chain from the anchor's head (k > 0) or genesis. Spec 021 AC5: each row's own alg (v1 packages:
+  // sha256 only; v2: sha256 and sm3), the switch row rule and no downgrade.
+  const allowed = new Set<string>(m.version === 2 ? ['sha256', 'sm3'] : ['sha256']);
   const anchor = k > 0 && firstCp?.seq === k ? firstCp : undefined;
   let expectSeq = anchor ? anchor.audit.seq + 1 : 1;
   let prevHash = anchor ? anchor.audit.head : GENESIS_HASH;
+  // The anchor's head row is not in the package; by the coverage rule its alg is the anchor's audit.alg.
+  let prevAlg: string | undefined = anchor !== undefined && anchor.audit.seq > 0 ? anchor.audit.alg : undefined;
+  let switchAuditSeq: number | null = null;
   const bySeq = new Map<number, AuditRow>();
   for (const r of pkg.audit) {
     const fa = (msg: string) => fail('audit', r.seq, msg);
@@ -750,10 +1058,14 @@ export function verifyPackage(pkg: ParsedPackage, trust: ReadonlySet<string>, ar
       fa(`审计行序号不连续：应为 ${expectSeq}`);
       break;
     }
-    if (r.alg !== 'sha256') {
-      fa(`未知哈希算法 ${r.alg}`);
+    const algProblem = auditAlgProblem(prevAlg, r, allowed);
+    if (algProblem !== undefined) {
+      fa(algProblem);
       break;
     }
+    if (r.alg === 'sm3') ensureSmRuntime();
+    if (prevAlg === 'sha256' && r.alg === 'sm3') switchAuditSeq = r.seq;
+    prevAlg = r.alg;
     if (r.prevHash !== prevHash) {
       fa('prevHash 与上一行不衔接');
       break;
@@ -788,6 +1100,18 @@ export function verifyPackage(pkg: ParsedPackage, trust: ReadonlySet<string>, ar
     const nextSeq = b.audit.seq + 1;
     const next = bySeq.get(nextSeq) ?? (boundary?.seq === nextSeq ? boundary : undefined);
     if (next !== undefined && BigInt(next.atMicros) < cut) fp(`审计行 #${next.seq} 早于截止时间 ${b.cutoff}，却未被该检查点覆盖`);
+    // Spec 021 AC5 coverage rule: audit.alg equals the alg of every covered row (after the previous checkpoint's
+    // audit.seq, up to its own) and of the head row; so a v 2 / Ed25519 checkpoint cannot cover sm3 rows.
+    const fromSeq = i === 0 ? (anchor !== undefined ? b.audit.seq : 0) : cps[i - 1]!.parsed.audit.seq;
+    for (let q = fromSeq + 1; q <= b.audit.seq; q++) {
+      const row = bySeq.get(q);
+      if (row !== undefined && row.alg !== b.audit.alg) {
+        fp(`checkpoint-alg-mismatch：audit.alg 为 ${b.audit.alg}，覆盖的审计行 #${q} 为 ${row.alg}`);
+        break;
+      }
+    }
+    const headRow = bySeq.get(b.audit.seq);
+    if (headRow !== undefined && headRow.alg !== b.audit.alg) fp(`checkpoint-alg-mismatch：audit.alg 为 ${b.audit.alg}，链头审计行 #${b.audit.seq} 为 ${headRow.alg}`);
   }
 
   // Unsigned tail and boundary evidence.
@@ -803,7 +1127,8 @@ export function verifyPackage(pkg: ParsedPackage, trust: ReadonlySet<string>, ar
       if (m.includeUnsignedTail) return '清单声明了未签名尾部，不应另有 boundary 记录';
       if (last === undefined) return '包内没有检查点，不应有 boundary 记录';
       if (boundary.seq !== last.audit.seq + 1) return `boundary 应为审计行 #${last.audit.seq + 1}`;
-      if (boundary.alg !== 'sha256') return `未知哈希算法 ${boundary.alg}`;
+      const algProblem = auditAlgProblem(last.audit.seq > 0 ? last.audit.alg : undefined, boundary, allowed);
+      if (algProblem !== undefined) return algProblem;
       if (boundary.prevHash !== last.audit.head) return `prevHash 与检查点 #${last.seq} 的链头不衔接`;
       if (auditHash(m.tenantId, boundary) !== boundary.hash) return '哈希复算不符：行内容被改动';
       if (BigInt(boundary.atMicros) < cutoffMicros(last)) return `时间早于检查点 #${last.seq} 的截止时间 ${last.cutoff}`;
@@ -818,6 +1143,15 @@ export function verifyPackage(pkg: ParsedPackage, trust: ReadonlySet<string>, ar
     const reason = !linked ? `未与检查点 #${last.seq} 的链头衔接` : !timely ? `时间早于检查点 #${last.seq} 的截止时间` : undefined;
     report.boundary = { source: 'tail', seq: t0.seq, ok: reason === undefined, ...(reason === undefined ? {} : { reason }) };
   }
+
+  // Spec 021 AC8: the v2 manifest lists exactly the algorithms the package holds.
+  const auditAlgs = [...new Set([...pkg.audit, ...(boundary ? [boundary] : [])].map((r) => `guling-audit-v1/${r.alg}`))].toSorted();
+  const sigAlgs = [...new Set(cps.map((c) => c.parsed.sig.alg))].toSorted();
+  if (m.version === 2) {
+    if (JSON.stringify(m.algorithms.auditHash) !== JSON.stringify(auditAlgs)) fail('manifest', null, `algorithms.auditHash 为 ${JSON.stringify(m.algorithms.auditHash)}，包内实际为 ${JSON.stringify(auditAlgs)}`);
+    if (JSON.stringify(m.algorithms.checkpointSignature) !== JSON.stringify(sigAlgs)) fail('manifest', null, `algorithms.checkpointSignature 为 ${JSON.stringify(m.algorithms.checkpointSignature)}，包内实际为 ${JSON.stringify(sigAlgs)}`);
+  }
+  report.algorithms = { package: m.version === 2 ? 'v2' : 'v1', auditHash: auditAlgs, checkpointSignature: sigAlgs, switchAuditSeq, switchCheckpointSeq: cps.find((c, j) => c.parsed.v === 3 && (j > 0 ? cps[j - 1]!.parsed.v < 3 : false))?.parsed.seq ?? null };
 
   // Manifest counts. `audit` counts every audit record (tail included), `unsigned` the tail among them.
   const c = m.counts;
@@ -883,6 +1217,11 @@ export function formatReport(r: Report): string {
     out.push(`检查点：#${cp.from} 至 #${cp.to}，共 ${cp.count} 个`);
     for (const c of cp.list) out.push(`  #${c.seq}  截止 ${c.cutoff}  签名于 ${c.createdAt}  kid ${c.kid}${c.status === 'broken' ? '  ⚠ broken' : ''}`);
   }
+  if (r.algorithms !== null) {
+    const a = r.algorithms;
+    out.push(`算法：包格式 ${a.package}；审计行 ${a.auditHash.map((x) => x.replace('guling-audit-v1/', '')).join('、') || '无'}；检查点签名 ${a.checkpointSignature.join('、') || '无'}`);
+    if (a.switchAuditSeq !== null || a.switchCheckpointSeq !== null) out.push(`  切换点：审计行 #${a.switchAuditSeq ?? '（不在包内）'} 起为 SM3；检查点 #${a.switchCheckpointSeq ?? '（不在包内）'} 起为 v3（SM2）`);
+  }
   out.push(`审计行：${r.auditRows} 条（检查点覆盖 ${r.signedRows} 条）`);
   if (r.unsignedRows > 0 && r.unsignedRange !== null) out.push(`⚠ 以下 ${r.unsignedRows} 条未经签名：审计行 #${r.unsignedRange.from} 至 #${r.unsignedRange.to}`);
   else out.push('未签名尾部：无');
@@ -922,7 +1261,7 @@ export function formatReport(r: Report): string {
     for (const d of r.deks) out.push(`  ${d.purpose} v${d.version}  alg ${d.alg}  KCV ${d.kcv}  首次记录于检查点 #${d.checkpoint}`);
   }
   for (const x of r.dekResolutions) out.push(`  ⚠ 检查点 #${x.checkpoint} 解决 DEK 断点 ${x.dekPurpose}:${x.dekVersion} ${x.reason}（检测于 #${x.detectedAt}，${x.how === 'ack' ? `确认 ${x.ackId}` : '已恢复'}）`);
-  for (const u of r.untrusted) out.push(`⚠ 未受信任：检查点 #${u.seq} 的公钥 kid ${u.kid}${u.fingerprint === null ? '（包内没有该公钥）' : `，指纹 ${u.fingerprint} 不在 --trust 中`}`);
+  for (const u of r.untrusted) out.push(`⚠ 未受信任：检查点 #${u.seq} 的公钥 kid ${u.kid}${u.fingerprint === null ? '（包内没有该公钥）' : `，指纹 ${u.fingerprintAlg ?? 'sha256'}:${u.fingerprint} 不在 --trust 中`}`);
   const a = r.archive;
   if (!a.compared) out.push('归档比对：未与归档副本比对，无法发现检查点表被截断');
   else {
@@ -944,7 +1283,7 @@ export function formatReport(r: Report): string {
 
 const USAGE = [
   '用法：node verify.ts <取证包文件> --password-file <口令文件> --trust <指纹>[,<指纹>…] [--archive-dir <目录>] [--json]',
-  '  --trust        受信任的检查点公钥指纹（SHA-256，64 位十六进制），须取自合规登记，不得取自包内',
+  '  --trust        受信任的检查点公钥指纹（64 位十六进制；Ed25519 为 SHA-256(SPKI)、SM2 为 SM3(SPKI)，可加前缀 sha256: / sm3:），须取自合规登记，不得取自包内',
   '  --archive-dir  从归档桶下载的该租户对象（含全部版本），用于发现检查点表被截断',
   '  --json         以一个 JSON 对象输出结果',
   '退出码：0 通过；1 发现不一致或没有已签名的检查点；2 无法解密、格式错误或运行环境不符；3 有检查点的公钥未被信任；4 通过但含未签名部分',
@@ -987,9 +1326,9 @@ export function run(argv: readonly string[], io: Io = defaultIo, nodeVersion: st
     if (positionals.length !== 1 || pkgPath === undefined || values['password-file'] === undefined || values.trust === undefined) return formatFailure('缺少参数', true);
     const trust = new Set<string>();
     for (const part of values.trust.split(',')) {
-      const fp = part.trim();
-      if (!HEX64.test(fp.toLowerCase())) return formatFailure('--trust 中的指纹必须是 64 位十六进制（SHA-256）', true);
-      trust.add(fp.toLowerCase());
+      const fp = part.trim().toLowerCase();
+      if (!/^(?:(?:sha256|sm3):)?[0-9a-f]{64}$/.test(fp)) return formatFailure('--trust 中的指纹必须是 64 位十六进制（可加前缀 sha256: 或 sm3:）', true);
+      trust.add(fp);
     }
     let password: string;
     try {
@@ -1005,11 +1344,12 @@ export function run(argv: readonly string[], io: Io = defaultIo, nodeVersion: st
     } catch {
       return formatFailure('无法读取取证包文件');
     }
-    const pkg = parsePackage(openPackage(file, password));
+    const opened = openPackageWithFormat(file, password);
+    const pkg = parsePackage(opened.plain, opened.version);
     const archive = values['archive-dir'] === undefined ? undefined : readArchiveDir(values['archive-dir'], pkg.manifest.tenantId);
     return finish(verifyPackage(pkg, trust, archive));
   } catch (error) {
-    if (error instanceof FormatError) return formatFailure(error.message);
+    if (error instanceof FormatError || error instanceof RuntimeError) return formatFailure(error.message);
     return formatFailure('内部错误：无法完成校验');
   }
 }

@@ -1,4 +1,4 @@
-import { hashPassword } from '@guling/crypto';
+import { hashPassword, testSuite } from '@guling/crypto';
 import { describe, expect, it } from 'vitest';
 import { AuthService, LocalIdentityProvider, WebSessionService, type AuditEvent, type Member } from '../src/index.ts';
 import { MemoryLoginStore, MemoryWebSessionStore, fixedClock } from './fakes.ts';
@@ -21,7 +21,7 @@ async function setup(options: { failAudit?: boolean; passwordLoginDisabled?: boo
   };
   const svc = new AuthService({
     identity: new LocalIdentityProvider(logins, clock),
-    sessions: new WebSessionService(sessionStore, clock),
+    sessions: new WebSessionService(sessionStore, clock, testSuite()),
     tenants: { byCode: async (code) => (code === 'hosp' ? { id: T, status: 'active' } : undefined) },
     members: { getMember: async (_t, id) => members[id] },
     audit: {
@@ -97,7 +97,7 @@ describe('REQ-AUD-001 口令登录审计（规格 016 AC5）', () => {
 
   it('REQ-AUD-001 logout always revokes; an audit failure only raises an alert', async () => {
     const { svc, sessionStore, logs } = await setup({ failAudit: true });
-    const sessions = new WebSessionService(sessionStore);
+    const sessions = new WebSessionService(sessionStore, undefined, testSuite());
     const { token } = await sessions.issue(T, 'm1');
     const session = (await sessions.authenticate(token))!;
     await svc.logout(session);

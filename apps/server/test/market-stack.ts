@@ -16,7 +16,7 @@ import { localDbConfig } from '@guling/db/local';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
 import { buildApp } from '../src/app.ts';
 import { bootstrap } from '../src/bootstrap.ts';
-import { composeServices, databaseAuditSink, type DataRuntime } from '../src/composition.ts';
+import { composeServices, databaseAuditSink, envelopeFor, type DataRuntime } from '../src/composition.ts';
 import type { ServerDeps } from '../src/context.ts';
 import type { AuthoringLimits } from '../src/config.ts';
 import { busRuntime, testKeys } from './tool-bus-stack.ts';
@@ -152,6 +152,8 @@ export interface MarketStack {
   formatsDigest: { value: string | undefined };
   /** Audit event types whose write fails (REQ-AUD-001). */
   failAudit: Set<string>;
+  /** Spec 021 T024: true = the tenant HMAC fails (Transit unavailable). */
+  hmacDown: { value: boolean };
   /** Spec 042: the stand-in hosts' preparation behaviour (`readSkill`, `ops`). */
   prep: StandInPreparation;
   /** Spec 043: the stand-in personal hosts (`packs`, `pluginDirs`, `calls`). */
@@ -222,9 +224,14 @@ async function buildMarketStack(label: string, o: { gatewayFormats?: boolean; au
   const H = [`pm-${suffix}-1`, ...PN];
   const prep: StandInPreparation = { baseRows: fakeBaseRows, verifyRows: () => undefined as never, skills: () => [], ops: [] };
   const hosts = localPersonalHosts(rootDir, H, prep, { nonprod: PN });
+  // Spec 021 T024: the tenant HMAC can be switched off (Transit down) to check that keyed-digest call sites refuse.
+  const hmacDown = { value: false };
+  const base = envelopeFor({});
+  const envelope = { columns: base.columns, hmac: { hmac: (t: string, d: Uint8Array) => (hmacDown.value ? Promise.reject(new Error('transit down (test)')) : base.hmac.hmac(t, d)) } };
   const composed = composeServices(
     { appUrl: config.appUrl },
     {
+      envelope,
       hosts: { [KERNEL]: 'local' }, hostSecret: '', modelGatewayUrl: sim.url, workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')),
       ...busRuntime(testKeys(), { mcp: 1, mcpNonprod: 1, dataPlaneInternal: 1, serverInternal: 1 }), toolBusUrl: tools.url, adapterFor: () => new FakeKernelAdapter({ personal: true, authoring: o.authoring === true }),
       personal: {
@@ -295,7 +302,7 @@ async function buildMarketStack(label: string, o: { gatewayFormats?: boolean; au
     if (r.statusCode !== 201) throw new Error(`vulndb import: ${r.statusCode} ${r.body}`);
   };
   return {
-    app, deps, owner, intake, cookies, members, tenantId, tenantU, spaceId, clock, formatsDigest, failAudit, req, upload, intakeAll, vulndb, prep, hosts,
+    app, deps, owner, intake, cookies, members, tenantId, tenantU, spaceId, clock, formatsDigest, failAudit, hmacDown, req, upload, intakeAll, vulndb, prep, hosts,
     pinFallbackReviewer: async (t, versionId, memberId) => {
       const r = await owner.withOwner((tx) => tx.query<{ reviewer_id: string; ok: boolean }>(
         "select v.reviewer_id, (v.fallback_review and m.platform_admin and m.status = 'active' and m.id <> v.submitted_by) as ok from market_versions v join members m on m.id = v.reviewer_id where v.tenant_id = $1 and v.id = $2", [t, versionId]));

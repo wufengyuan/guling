@@ -4,7 +4,7 @@ import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:cryp
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GENESIS_HASH, auditHash, auditRecord, canonicalJson, checkpointBody, checkpointRecord, eventsRoot, historyAfter, partHeader, type AuditRow, type CheckpointBody } from '@guling/core';
-import { sealPackage } from '@guling/crypto';
+import { SM, sealPackage, Sm2PrivateKey, SM2_ID } from '@guling/crypto';
 
 export const TENANT = '00000000-0000-4000-8000-0000000f0001';
 export const MEMBER = '00000000-0000-4000-8000-0000000f0002';
@@ -16,21 +16,28 @@ const HOUR = 3_600_000;
 const T0 = Date.UTC(2026, 9, 1);
 
 export interface Signer {
-  key: KeyObject;
+  alg: 'Ed25519' | 'SM2';
+  key: KeyObject | Sm2PrivateKey;
   kid: string;
   fingerprint: string;
   spki: string;
 }
 
-export function newSigner(): Signer {
+export function newSigner(alg: 'Ed25519' | 'SM2' = 'Ed25519'): Signer {
+  if (alg === 'SM2') {
+    const k = Sm2PrivateKey.generate();
+    const fingerprint = k.publicKey.fingerprint();
+    return { alg, key: k, kid: fingerprint.slice(0, 16), fingerprint, spki: k.publicKey.spki().toString('base64') };
+  }
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const der = publicKey.export({ type: 'spki', format: 'der' });
   const fingerprint = createHash('sha256').update(der).digest('hex');
-  return { key: privateKey, kid: fingerprint.slice(0, 16), fingerprint, spki: der.toString('base64') };
+  return { alg, key: privateKey, kid: fingerprint.slice(0, 16), fingerprint, spki: der.toString('base64') };
 }
 
-export const signBody = (signer: Signer, body: string) => sign(null, Buffer.from(body, 'utf8'), signer.key).toString('base64url');
-const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+export const signBody = (signer: Signer, body: string) =>
+  (signer.key instanceof Sm2PrivateKey ? signer.key.sign(SM2_ID.checkpoint, Buffer.from(body, 'utf8')) : sign(null, Buffer.from(body, 'utf8'), signer.key)).toString('base64url');
+const digest = (alg: 'sha256' | 'sm3', text: string) => createHash(alg).update(text, 'utf8').digest('hex');
 const micros = (ms: number) => (BigInt(ms) * 1000n + 123n).toString();
 
 export interface StoredCheckpoint {
@@ -41,6 +48,8 @@ export interface StoredCheckpoint {
 
 export interface World {
   signer: Signer;
+  /** Spec 021: the SM2 signer of the checkpoints from `switchAt` on. */
+  smSigner?: Signer;
   rows: AuditRow[];
   checkpoints: StoredCheckpoint[];
 }
@@ -53,25 +62,36 @@ export interface WorldOptions {
   signer?: Signer;
   /** Adjusts a checkpoint body before its history is derived and it is signed. */
   patch?: (body: CheckpointBody) => void;
+  /**
+   * Spec 021: from this period on the deployment is sm — its first row is `audit.alg-switched`, rows are sm3, checkpoints
+   * v 3 signed by `smSigner`. 1 = an sm deployment from the start (no sha256 rows, no switch row).
+   */
+  switchAt?: number;
+  smSigner?: Signer;
 }
 
 /** One synthetic audit row at `atMs`, chained to `prev`. */
-function row(seq: number, atMs: number, prev: string): AuditRow {
-  const r = { seq, atMicros: micros(atMs), type: 'member.update', actor: MEMBER, target: `member:${MEMBER}`, payload: canonicalJson({ after: { n: seq }, before: null }), alg: 'sha256', prevHash: prev };
+function row(seq: number, atMs: number, prev: string, alg: 'sha256' | 'sm3' = 'sha256', type = 'member.update'): AuditRow {
+  const r = { seq, atMicros: micros(atMs), type, actor: MEMBER, target: `member:${MEMBER}`, payload: canonicalJson({ after: { n: seq }, before: null }), alg, prevHash: prev };
   return { ...r, hash: auditHash(TENANT, r) };
 }
 
 /** Daily cutoffs; period i holds `rowsPerPeriod` rows one hour apart after cutoff i-1; checkpoint i covers them. */
 export function makeWorld(options: WorldOptions = {}): World {
-  const { periods = 3, rowsPerPeriod = 3, tailRows = 2, signer = newSigner(), patch } = options;
+  const { periods = 3, rowsPerPeriod = 3, tailRows = 2, signer = newSigner(), patch, switchAt } = options;
+  const smSigner = switchAt === undefined ? undefined : (options.smSigner ?? newSigner('SM2'));
+  const sm = (i: number) => switchAt !== undefined && i >= switchAt;
   const rows: AuditRow[] = [];
   const checkpoints: StoredCheckpoint[] = [];
   let prevHash = GENESIS_HASH;
   for (let i = 1; i <= periods; i++) {
     for (let j = 1; j <= rowsPerPeriod; j++) {
-      rows.push(row(rows.length + 1, T0 + (i - 1) * DAY + j * HOUR, prevHash));
+      const switching = sm(i) && switchAt! > 1 && i === switchAt && j === 1;
+      rows.push(row(rows.length + 1, T0 + (i - 1) * DAY + j * HOUR, prevHash, sm(i) ? 'sm3' : 'sha256', switching ? 'audit.alg-switched' : 'member.update'));
       prevHash = rows.at(-1)!.hash;
     }
+    const alg = sm(i) ? 'sm3' : 'sha256';
+    const who = sm(i) ? smSigner! : signer;
     const cutoff = T0 + i * DAY;
     const previous = checkpoints.at(-1);
     const body: CheckpointBody = {
@@ -81,26 +101,27 @@ export function makeWorld(options: WorldOptions = {}): World {
       seq: i,
       cutoff: new Date(cutoff).toISOString(),
       createdAt: new Date(cutoff + 10 * 60_000).toISOString(),
-      prevHash: previous === undefined ? GENESIS_HASH : sha256(previous.body),
-      audit: { alg: 'sha256', seq: rows.length, head: rows.at(-1)?.hash ?? GENESIS_HASH },
-      sessionEvents: { alg: 'sha256', leaves: 0, rows: 0, root: eventsRoot([]), anomalies: [] },
+      prevHash: previous === undefined ? GENESIS_HASH : digest(previous.parsed.v === 3 ? 'sm3' : 'sha256', previous.body),
+      audit: { alg, seq: rows.length, head: rows.at(-1)?.hash ?? GENESIS_HASH },
+      sessionEvents: { alg, leaves: 0, rows: 0, root: eventsRoot([], alg), anomalies: [] },
       status: 'ok',
       breaks: [],
       acks: [],
       history: { breaks: 0, acks: 0, lastAckCheckpoint: null },
-      sig: { alg: 'Ed25519', kid: signer.kid },
+      sig: { alg: who.alg, kid: who.kid },
+      ...(sm(i) ? { v: 3 as const, hashAlg: 'sm3' as const, keys: [], resolved: [] } : {}),
     };
     patch?.(body);
     body.history = historyAfter(previous?.parsed.history, i, body.breaks.filter((b) => b.detectedAt === i).length, body.acks.length);
     const text = checkpointBody(body);
-    checkpoints.push({ body: text, signature: signBody(signer, text), parsed: body });
+    checkpoints.push({ body: text, signature: signBody(who, text), parsed: body });
   }
   const lastCutoff = T0 + periods * DAY;
   for (let j = 1; j <= tailRows; j++) {
-    rows.push(row(rows.length + 1, lastCutoff + j * HOUR, prevHash));
+    rows.push(row(rows.length + 1, lastCutoff + j * HOUR, prevHash, sm(periods) ? 'sm3' : 'sha256'));
     prevHash = rows.at(-1)!.hash;
   }
-  return { signer, rows, checkpoints };
+  return { signer, ...(smSigner ? { smSigner } : {}), rows, checkpoints };
 }
 
 export type Rec = Record<string, unknown>;
@@ -113,6 +134,8 @@ export interface PackageOptions {
   tail?: boolean;
   boundary?: boolean;
   toLatest?: boolean;
+  /** Spec 021: a v2 package (manifest v2, algorithm lists, PBKDF2-SM3 + aead2 when sealed with `seal(…, …, true)`). */
+  v2?: boolean;
 }
 
 export const auditRec = (r: AuditRow, t = 'audit'): Rec => ({ ...(JSON.parse(auditRecord(r)) as Rec), t });
@@ -141,11 +164,15 @@ export function packageRecords(world: World, options: PackageOptions = {}): Rec[
       exportedBy: MEMBER,
       exportedAt: '2026-11-15T08:00:00.000Z',
       counts: { keys: 0, checkpoints: 0, audit: 0, boundary: 0, unsigned: 0 },
-      algorithms: { auditHash: 'guling-audit-v1/sha256', checkpointSignature: 'Ed25519', kdf: 'scrypt', cipher: 'aes-256-gcm' },
+      ...(options.v2 === true
+        ? { format: 'guling-forensic-v2', algorithms: { auditHash: [], checkpointSignature: [], kdf: 'pbkdf2-sm3', cipher: 'sm4-ctr-hmac-sm3' } }
+        : { algorithms: { auditHash: 'guling-audit-v1/sha256', checkpointSignature: 'Ed25519', kdf: 'scrypt', cipher: 'aes-256-gcm' } }),
       instructions: '合成测试包：用 verify.ts 校验，指纹须取自合规登记。',
     },
   ];
-  if (cps.length > 0) records.push({ t: 'key', kid: world.signer.kid, alg: 'Ed25519', spki: world.signer.spki });
+  for (const signer of [world.signer, world.smSigner]) {
+    if (signer !== undefined && cps.some((c) => c.parsed.sig.kid === signer.kid)) records.push({ t: 'key', kid: signer.kid, alg: signer.alg, spki: signer.spki });
+  }
   for (const c of cps) records.push({ t: 'checkpoint', body: c.body, signature: c.signature });
   for (const r of rows) records.push(auditRec(r));
   const last = cps.at(-1);
@@ -163,6 +190,11 @@ export function finalize(records: Rec[]): Rec[] {
   const lastSeq = typeof lastBody === 'string' ? (JSON.parse(lastBody) as CheckpointBody).audit.seq : undefined;
   const audit = of('audit');
   const manifest = records[0]!;
+  if (manifest.format === 'guling-forensic-v2') {
+    const algs = manifest.algorithms as Rec;
+    algs.auditHash = [...new Set([...audit, ...of('boundary')].map((r) => `guling-audit-v1/${String(r.alg)}`))].toSorted();
+    algs.checkpointSignature = [...new Set(cps.map((c) => (JSON.parse(c.body as string) as CheckpointBody).sig.alg))].toSorted();
+  }
   manifest.counts = {
     keys: of('key').length,
     checkpoints: cps.length,
@@ -176,10 +208,11 @@ export function finalize(records: Rec[]): Rec[] {
 }
 
 export const plaintext = (records: readonly Rec[]) => Buffer.from(records.map((r) => `${canonicalJson(r)}\n`).join(''), 'utf8');
-export const seal = (records: readonly Rec[], password = PASSWORD) => sealPackage(plaintext(records), password);
+export const seal = (records: readonly Rec[], password = PASSWORD, v2 = records[0]?.format === 'guling-forensic-v2') => sealPackage(plaintext(records), password, v2 ? SM : undefined);
 
 /** Re-signs a checkpoint record after `mutate` changed its body (history is left as `mutate` sets it). */
 export function resign(record: Rec, signer: Signer, mutate: (body: CheckpointBody) => void): void {
+  // (the signer's own algorithm signs; spec 021 tests pass the SM2 or Ed25519 signer explicitly)
   const body = JSON.parse(record.body as string) as CheckpointBody;
   mutate(body);
   const text = checkpointBody(body);

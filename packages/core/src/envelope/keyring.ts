@@ -2,8 +2,8 @@
 // series. `prepare` (async, before the business transaction) secures a usable current version and a quota lease;
 // `seal` (sync, no I/O) encrypts inside the transaction; `open` decrypts by the header's version. Fails closed: no
 // usable version, a refusing KEK or any integrity failure throws — plaintext is never a fallback.
-import { createHash, createSecretKey, timingSafeEqual, type KeyObject } from 'node:crypto';
-import { ColumnCipherError, deriveKey, HANDLES_INFO, keyCheckValue, openColumn, parseColumnHeader, sealColumn, sessionColumnInfo, TENANT_COLUMN_INFO } from '@guling/crypto';
+import { createSecretKey, timingSafeEqual, type KeyObject } from 'node:crypto';
+import { ColumnCipherError, deriveKey, HANDLES_INFO, INTL, keyCheckValue, openColumn, parseColumnHeader, sealColumn, sessionColumnInfo, TENANT_COLUMN_INFO, type CryptoSuite } from '@guling/crypto';
 import { systemClock, type Clock } from '../clock.ts';
 import { DomainError } from '../errors.ts';
 import type { EncryptedColumn } from './columns.ts';
@@ -11,7 +11,8 @@ import { cryptoIntegrity, cryptoUnavailable, type DekAlg, type DekPurpose, type 
 
 export const RESERVE_LIMIT = 1_073_741_824; // 2^30 encryptions per version (random 96-bit nonces)
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const WRAPPED = /^vault:v([1-9][0-9]{0,8}):/;
+/** Wrapping prefix per DEK alg (0032 constraint): alg 1 Transit `vault:v<N>:`; alg 2 `smkek:v<N>:` or `hsm:<adapter>:v<N>:`. */
+const WRAPPED: Record<DekAlg, RegExp> = { 1: /^vault:v([1-9][0-9]{0,8}):/, 2: /^(?:smkek:|hsm:[a-z0-9-]{1,32}:)v([1-9][0-9]{0,8}):/ };
 
 /** The lease ran out (or the version passed not_after) inside a transaction: roll back, prepare again outside, retry. */
 export class QuotaExceeded extends Error {
@@ -56,6 +57,8 @@ export interface KeyringOptions {
   wrapper: DekWrapper;
   /** server: columns; data-plane: handles. Everyone else only uses versions created elsewhere. */
   canCreate: boolean;
+  /** The deployment suite (spec 021): new DEKs get its column alg; the DEK cache key uses its hash. Default intl. */
+  suite?: CryptoSuite;
   /** False only for the backfill identity (it must also process disabled tenants). */
   checkTenantStatus: boolean;
   clock?: Clock;
@@ -109,6 +112,7 @@ export class TenantKeyring {
   readonly canCreate: boolean;
   private readonly store: DekStore;
   private readonly wrapper: DekWrapper;
+  private readonly suite: CryptoSuite;
   private readonly checkStatus: boolean;
   private readonly clock: Clock;
   readonly log: (e: Record<string, unknown>) => void;
@@ -126,6 +130,7 @@ export class TenantKeyring {
     this.purpose = o.purpose;
     this.store = o.store;
     this.wrapper = o.wrapper;
+    this.suite = o.suite ?? INTL;
     this.canCreate = o.canCreate;
     this.checkStatus = o.checkTenantStatus;
     this.clock = o.clock ?? systemClock;
@@ -229,10 +234,10 @@ export class TenantKeyring {
   }
 
   private cacheKey(tenantId: string, row: DekRow): string {
-    return `${tenantId}|${row.purpose}|${row.version}|${createHash('sha256').update(row.wrapped).digest('hex')}`;
+    return `${tenantId}|${row.purpose}|${row.version}|${this.suite.hash.hex(row.wrapped)}`;
   }
 
-  /** Unwraps (cached 1 h by tenant / series / version / sha256(wrapped)) and checks the KCV. */
+  /** Unwraps (cached 1 h by tenant / series / version / hash(wrapped)) and checks the KCV (by the row's alg). */
   private async unwrap(tenantId: string, row: DekRow): Promise<{ key: KeyObject; cacheKey: string }> {
     const cacheKey = this.cacheKey(tenantId, row);
     const hit = this.deks.get(cacheKey);
@@ -244,7 +249,7 @@ export class TenantKeyring {
       if (error instanceof DomainError && error.publicCode === 'crypto-integrity') throw this.integrity(tenantId, {}, 'unwrap', error);
       throw this.unavailable(tenantId, 'crypto.unavailable', error);
     }
-    const kcv = keyCheckValue(key);
+    const kcv = keyCheckValue(key, row.alg);
     if (kcv.length !== row.kcv.length || !timingSafeEqual(kcv, row.kcv)) throw this.integrity(tenantId, { table: 'tenant_data_keys', rowKey: `${row.purpose}:${row.version}` }, 'kcv');
     this.derived.deleteWhere((k) => k.startsWith(`${tenantId}|${row.purpose}|${row.version}|`) && !k.startsWith(cacheKey));
     this.deks.set(cacheKey, { key, at: this.now() });
@@ -264,11 +269,12 @@ export class TenantKeyring {
       throw this.unavailable(tenantId, 'crypto.dek-create-failed', error);
     }
     try {
-      const m = WRAPPED.exec(g.wrapped);
+      const alg = this.suite.columnAlg;
+      const m = WRAPPED[alg].exec(g.wrapped);
       if (g.plaintext.length !== 32 || m === null || Number(m[1]) !== g.kekVersion) throw this.integrity(tenantId, {}, 'datakey-malformed');
-      const kcv = keyCheckValue(createSecretKey(g.plaintext));
+      const kcv = keyCheckValue(createSecretKey(g.plaintext), alg);
       try {
-        return await this.store.insert(tenantId, { purpose: this.purpose, version: observedMax + 1, alg: 1, wrapped: g.wrapped, kekVersion: g.kekVersion, kcv });
+        return await this.store.insert(tenantId, { purpose: this.purpose, version: observedMax + 1, alg, wrapped: g.wrapped, kekVersion: g.kekVersion, kcv });
       } catch (error) {
         throw this.unavailable(tenantId, 'crypto.dek-create-failed', error);
       }
@@ -324,11 +330,11 @@ export class TenantKeyring {
     throw this.unavailable(tenantId, 'crypto.dek-unavailable');
   }
 
-  private derive(cacheKey: string, dek: KeyObject, info: string): KeyObject {
+  private derive(cacheKey: string, dek: KeyObject, info: string, alg: DekAlg): KeyObject {
     const k = `${cacheKey}|${info}`;
     let d = this.derived.get(k);
     if (d === undefined) {
-      d = deriveKey(dek, info);
+      d = deriveKey(dek, info, alg);
       this.derived.set(k, d);
     }
     return d;
@@ -348,7 +354,7 @@ export class TenantKeyring {
     if (lease.remaining < 1 || this.now() >= lease.notAfter.getTime()) throw new QuotaExceeded();
     if (plaintext.length > col.maxPlaintext) throw new DomainError('too-large', '内容过长，无法保存');
     const { dek, cacheKey } = Lease.key(lease);
-    const key = this.derive(cacheKey, dek, this.info(col, sessionId));
+    const key = this.derive(cacheKey, dek, this.info(col, sessionId), lease.alg);
     lease.remaining -= 1;
     return sealColumn(key, { alg: lease.alg, dekVersion: lease.version, tenantId: lease.tenantId, table: col.table, column: col.column, rowKey }, plaintext);
   }
@@ -373,7 +379,7 @@ export class TenantKeyring {
     if (row === undefined) throw this.integrity(tenantId, where, 'dek-missing');
     if (header.alg !== row.alg) throw this.integrity(tenantId, where, 'alg');
     const { key: dek, cacheKey } = await this.unwrap(tenantId, row);
-    const key = this.derive(cacheKey, dek, this.info(col, sessionId));
+    const key = this.derive(cacheKey, dek, this.info(col, sessionId), row.alg);
     try {
       return openColumn(key, { alg: row.alg, dekVersion: row.version, tenantId, table: col.table, column: col.column, rowKey }, bytes);
     } catch (error) {

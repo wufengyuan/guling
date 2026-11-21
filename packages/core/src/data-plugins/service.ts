@@ -5,6 +5,7 @@
 // Granting actions audit inside their transaction (an audit failure undoes them); protective actions take effect and
 // retry the audit (alerting). The runner is only ever told what the database says; nothing here reads a credential.
 import { createHash, randomUUID } from 'node:crypto';
+import { INTL, type CryptoSuite } from '@guling/crypto';
 import { auditOrAlert, canonicalJson, type AuditEvent, type AuditSink, type Transactor } from '../audit.ts';
 import { can, holdsTenantAdminRole, ownsSpace, type Principal } from '../authz.ts';
 import type { Clock } from '../clock.ts';
@@ -135,6 +136,8 @@ export interface DataRunnerControl {
 
 export interface DataPluginServiceDeps {
   repo: DataPluginRepository;
+  /** The deployment suite (spec 021 table A A7: tool signatures, compared with the runner's); default intl. */
+  suite?: CryptoSuite;
   /** Data installs of the tenant (install rows ⋈ catalog, kind data, scope tenant / space). */
   installs(tenantId: string): Promise<DataInstall[]>;
   /** Configured runners (DATA_RUNNERS); one per tenant. */
@@ -925,7 +928,7 @@ export class DataPluginService {
       const prev = existing.find((t) => t.archiveSha256 === i.archiveSha256 && t.server === server.serverName && t.tool === decl.name);
       const obs = listed.find((t) => t.name === decl.name);
       const observed: ObservedTool | null = obs === undefined ? null : { name: obs.name, ...(obs.description === undefined ? {} : { description: obs.description }), ...(obs.inputSchema === undefined ? {} : { inputSchema: obs.inputSchema }) };
-      const signature = observed === null ? null : toolSignature(observed);
+      const signature = observed === null ? null : toolSignature(observed, (this.d.suite ?? INTL).hash);
       const blocked = observed === null ? undefined : obs?.tooLarge ? 'tool-metadata-too-large' as const : observedToolProblem(observed, this.d.guard);
       const base: DataToolRow = prev ?? { installId: i.installId, archiveSha256: i.archiveSha256, versionSource: i.source, versionId: i.versionId, server: server.serverName, tool: decl.name, declared: decl, observed: null, observedSignature: null, state: 'pending', blockedReason: null, confirmed: null, confirmedSignature: null, confirmedBy: null, confirmedAt: null };
       let next: DataToolRow = { ...base, observed, observedSignature: signature };

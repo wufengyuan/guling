@@ -2,10 +2,14 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { INTL, SM, verifiersFor } from '@guling/crypto';
 import {
   breaksAfter,
   canonicalJson,
   checkpointBody,
+  checkpointHash,
+  checkpointProblems,
+  coverageProblem,
   eventsRoot,
   historyAfter,
   objectKey,
@@ -19,6 +23,7 @@ import { alertsOf, DAY, FakeDb, FakeS3, keyMaterial, makeService, TENANT, TENANT
 const S1 = '00000000-0000-4000-8000-0000000000e1';
 const S2 = '00000000-0000-4000-8000-0000000000e2';
 const bodyOf = (db: FakeDb, seq: number, tenant = TENANT) => parseCheckpointBody(db.cps(tenant).find((c) => c.seq === seq)!.body)!;
+const SM_VERSIONS = verifiersFor(SM).checkpointVersions;
 
 describe('REQ-AUD-003 检查点摘要：已知答案向量与规范文本（规格 018 AC1、AC3）', () => {
   it('known-answer vectors match the verifier\'s kat.json (row hash, segment, leaf, byte-ordered root, empty root, lower-cased ids)', () => {
@@ -467,5 +472,124 @@ describe('REQ-AUD-003 WORM 归档：确定性分部分、采纳、对账（规�
     logs.length = 0;
     await service.runOnce();
     expect(alertsOf(logs)).toContain('audit.archive-lagging');
+  });
+});
+
+describe('NFR-SEC-005 v3 正文、hashAlg、组合约束、覆盖规则（规格 021 AC5、AC7）', () => {
+  it('sm suite: a fresh tenant gets v 3 checkpoints — hashAlg, audit.alg, sessionEvents.alg sm3, SM2 signature, sm3 hash column', async () => {
+    const db = new FakeDb();
+    db.suite = SM;
+    db.addAudit(TENANT);
+    db.addEvent(TENANT, S1);
+    db.advance(3_600_000);
+    const { service, keys, logs } = makeService(db, new FakeS3());
+    await service.runOnce({ cutoffNow: true });
+    expect(alertsOf(logs)).toEqual([]);
+    const cp = db.cps(TENANT)[0]!;
+    const b = bodyOf(db, 1);
+    expect(b).toMatchObject({ v: 3, hashAlg: 'sm3', audit: { alg: 'sm3' }, sessionEvents: { alg: 'sm3', leaves: 1 }, sig: { alg: 'SM2', kid: keys.signer.kid } });
+    expect(cp.hashAlg).toBe('sm3');
+    expect(cp.hash).toBe(checkpointHash(cp.body, 'sm3'));
+    expect(keys.keyring.verify(cp.kid, Buffer.from(cp.body), Buffer.from(cp.signature, 'base64url'))).toBe(true);
+    expect(b.sessionEvents.root).not.toBe(eventsRoot(db.leaves.get(TENANT)!.map((l) => l.leaf)));
+    expect(b.sessionEvents.root).toBe(eventsRoot(db.leaves.get(TENANT)!.map((l) => l.leaf), 'sm3'));
+    // the next checkpoint links to the sm3 hash
+    db.addAudit(TENANT);
+    db.advance(3_600_000);
+    await service.runOnce({ cutoffNow: true });
+    expect(bodyOf(db, 2).prevHash).toBe(cp.hash);
+    expect(bodyOf(db, 2).status).toBe('ok');
+  });
+
+  it('switch: v 2 up to the switch, then v 3 covering audit.alg-switched and later sm3 rows; prior v 2 checkpoints still verify', async () => {
+    const db = new FakeDb();
+    db.addAudit(TENANT);
+    db.advance(3_600_000);
+    const ed = keyMaterial('Ed25519');
+    const s3 = new FakeS3();
+    await makeService(db, s3, { keys: ed }).service.runOnce({ cutoffNow: true });
+    expect(bodyOf(db, 1).v).toBe(2);
+    db.suite = SM;
+    db.addAudit(TENANT, 'audit.alg-switched');
+    db.addAudit(TENANT);
+    db.advance(3_600_000);
+    const sm = keyMaterial('SM2', ed.pub);
+    const { service, logs } = makeService(db, s3, { keys: sm });
+    await service.runOnce({ cutoffNow: true });
+    expect(alertsOf(logs)).toEqual([]);
+    expect(bodyOf(db, 2)).toMatchObject({ v: 3, audit: { alg: 'sm3', seq: 3 }, status: 'ok', prevHash: db.cps(TENANT)[0]!.hash });
+    expect(checkpointProblems(db.cps(TENANT)[0]!, sm.keyring, undefined, SM_VERSIONS)).toEqual([]);
+    expect(checkpointProblems(db.cps(TENANT)[1]!, sm.keyring, db.cps(TENANT)[0]!, SM_VERSIONS)).toEqual([]);
+  });
+
+  it('coverage rule: a v 2 / sha256 checkpoint over sm3 rows, or a v 3 over sha256 rows, is refused (core)', () => {
+    const v2 = { v: 2 as const, audit: { alg: 'sha256' as const, seq: 5, head: 'a'.repeat(64) } };
+    const v3 = { v: 3 as const, audit: { alg: 'sm3' as const, seq: 5, head: 'a'.repeat(64) } };
+    expect(coverageProblem(v3, { v: 2 }, ['sm3'], 'sm3', 'sm3')).toBeUndefined();
+    expect(coverageProblem(v2, { v: 2 }, ['sha256', 'sm3'], 'sm3', 'sha256')).toBe('checkpoint-alg-mismatch');
+    expect(coverageProblem(v2, { v: 2 }, [], 'sm3', 'sha256')).toBe('checkpoint-alg-mismatch');
+    expect(coverageProblem(v3, { v: 2 }, ['sha256'], 'sha256', 'sm3')).toBe('checkpoint-alg-mismatch');
+    expect(coverageProblem(v3, undefined, [], undefined, 'sm3')).toBeUndefined();
+    expect(coverageProblem(v2, undefined, [], undefined, 'sm3')).toBe('checkpoint-alg-mismatch');
+    expect(coverageProblem(v2, { v: 3 }, ['sha256'], 'sha256', 'sha256')).toBe('checkpoint-version-downgrade');
+  });
+
+  it('the archiver refuses to cover sha256 rows with a v 3 checkpoint (switch row missing) and alerts; no Ed25519 fallback', async () => {
+    const db = new FakeDb();
+    db.addAudit(TENANT);
+    db.suite = SM;
+    db.advance(3_600_000);
+    const { service, logs } = makeService(db, new FakeS3());
+    await service.runOnce({ cutoffNow: true });
+    expect(db.cps(TENANT)).toEqual([]);
+    expect(alertsOf(logs)).toContain('audit.checkpoint-failed');
+    expect(JSON.stringify(logs)).toContain('checkpoint-alg-mismatch');
+  });
+
+  it('combination is fixed: the strict parse refuses v 3 with sha256 / Ed25519 / no hashAlg, and v 2 with sm3 or SM2', () => {
+    const kat3 = parseCheckpointBody(computeKat().sm3.checkpointBody)!;
+    expect(kat3.v).toBe(3);
+    const tweak = (f: (b: Record<string, unknown>) => void) => {
+      const b = structuredClone(kat3) as unknown as Record<string, unknown>;
+      f(b);
+      return parseCheckpointBody(canonicalJson(b));
+    };
+    expect(tweak(() => undefined)).toBeDefined();
+    expect(tweak((b) => delete b.hashAlg)).toBeUndefined();
+    expect(tweak((b) => (b.hashAlg = 'sha256'))).toBeUndefined();
+    expect(tweak((b) => ((b.audit as { alg: string }).alg = 'sha256'))).toBeUndefined();
+    expect(tweak((b) => ((b.sessionEvents as { alg: string }).alg = 'sha256'))).toBeUndefined();
+    expect(tweak((b) => ((b.sig as { alg: string }).alg = 'Ed25519'))).toBeUndefined();
+    expect(tweak((b) => (b.v = 2))).toBeUndefined();
+    expect(tweak((b) => { b.v = 2; delete b.hashAlg; (b.audit as { alg: string }).alg = 'sha256'; (b.sessionEvents as { alg: string }).alg = 'sha256'; })).toBeUndefined();
+    expect(tweak((b) => (b.v = 4))).toBeUndefined();
+  });
+
+  it('a kid verifies only with its own algorithm: an SM2 kid named under sig.alg Ed25519 is a signature problem', () => {
+    const sm = keyMaterial('SM2');
+    const body = computeKat().sm3.checkpointBody.replace('fedcba9876543210', sm.signer.kid);
+    const cp = { seq: 10, cutoff: new Date('2026-12-03T00:00:00.000Z'), status: 'broken' as const, auditSeq: 60, auditHead: 'b3'.repeat(32), eventsRoot: 'c4'.repeat(32), eventsLeaves: 2, eventsRows: 31, anomalies: 0, prevHash: 'a1'.repeat(32), body, hash: checkpointHash(body, 'sm3'), kid: sm.signer.kid, signature: sm.signer.sign(Buffer.from(body)).toString('base64url'), hashAlg: 'sm3' as const, createdAt: new Date() };
+    expect(checkpointProblems(cp, sm.keyring, undefined, SM_VERSIONS)).toEqual([]);
+    expect(checkpointProblems({ ...cp, hashAlg: 'sha256' }, sm.keyring, undefined, SM_VERSIONS)).toContain('body-hash');
+    expect(checkpointProblems({ ...cp, hash: checkpointHash(body, 'sha256') }, sm.keyring, undefined, SM_VERSIONS)).toContain('body-hash');
+    // intl (the default set, v ≤ 2): a v 3 body is a version problem even with a valid signature (spec 021 AC5).
+    expect(checkpointProblems(cp, sm.keyring, undefined)).toEqual(['version']);
+    expect(checkpointProblems(cp, sm.keyring, undefined, verifiersFor(INTL).checkpointVersions)).toEqual(['version']);
+  });
+
+  it('the service refuses a signer whose algorithm does not match the suite, and a round whose platform suite differs', async () => {
+    const db = new FakeDb();
+    db.suite = SM;
+    expect(() => makeService(db, new FakeS3(), { keys: keyMaterial('Ed25519') })).toThrow(/does not match/);
+    db.addAudit(TENANT);
+    db.advance(3_600_000);
+    db.platformSuite = 'intl';
+    const { service, logs } = makeService(db, new FakeS3());
+    await service.runOnce({ cutoffNow: true });
+    expect(alertsOf(logs)).toContain('crypto.suite-mismatch');
+    expect(db.cps(TENANT)).toEqual([]);
+    db.platformSuite = 'missing';
+    await service.runOnce({ cutoffNow: true });
+    expect(db.cps(TENANT)).toEqual([]);
   });
 });

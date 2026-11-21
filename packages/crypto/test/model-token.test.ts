@@ -2,7 +2,7 @@
 // when legacy, canonical base64url only.
 import { createHmac, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { mintModelTokenV3, modelTokenMessage, verifyModelTokenV3 } from '../src/index.ts';
+import { mintModelTokenV3, mintModelTokenV4, modelTokenMessage, modelTokenMessageV4, Sm2PrivateKey, verifyModelToken, verifyModelTokenV3, verifyModelTokenV4 } from '../src/index.ts';
 
 const ID = 'g11111111-abcdef01-a1b2c3';
 const v1 = generateKeyPairSync('ed25519');
@@ -88,5 +88,53 @@ describe('REQ-MOD-001 实例模型凭据 v3（规格 019 AC6）', () => {
     await expect(mint([])).rejects.toThrow();
     await expect(mint(Array.from({ length: 9 }, (_, i) => `m${i}`))).rejects.toThrow();
     await expect(mint(['Bad Model'])).rejects.toThrow();
+  });
+});
+
+const sm2Provider = (k: Sm2PrivateKey, version: number) => async (id: Uint8Array, m: Uint8Array) => ({ version, signature: k.sign(id, m) });
+
+describe('NFR-SEC-002 glm4_（规格 021 AC11）', () => {
+  const sm1 = Sm2PrivateKey.generate();
+  const sm2k = Sm2PrivateKey.generate();
+  const smKeys = new Map([
+    [1, sm1.publicKey],
+    [2, sm2k.publicKey],
+  ]);
+  const mint4 = (models: string[]) => mintModelTokenV4(sm2Provider(sm2k, 2), (v) => smKeys.get(v), ID, models);
+
+  it('glm4_<id>.<list>.<version>.<r ‖ s> over guling-model-token-v4; verifies with SM2 of that version only', async () => {
+    const { token, version } = await mint4(['m2', 'm1', 'm1']);
+    expect(version).toBe(2);
+    expect(token).toMatch(/^glm4_[a-z0-9-]+\.[A-Za-z0-9_-]+\.2\.[A-Za-z0-9_-]{86}$/);
+    expect(verifyModelTokenV4((v) => smKeys.get(v), token)).toEqual({ ok: true, instanceId: ID, models: ['m1', 'm2'], version: 2 });
+    expect(modelTokenMessageV4(ID, ['m2', 'm1']).message.toString()).toBe(`guling-model-token-v4\0${ID}\0m1,m2`);
+    expect(verifyModelTokenV4((v) => (v === 2 ? sm1.publicKey : undefined), token)).toEqual({ ok: false, reason: 'bad-signature' });
+    expect(verifyModelTokenV4(() => undefined, token)).toEqual({ ok: false, reason: 'unknown-version' });
+    await expect(mintModelTokenV4(sm2Provider(sm1, 2), (v) => smKeys.get(v), ID, ['m1'])).rejects.toThrow(/does not verify/);
+  });
+
+  it('tampering: other instance, list, version, flipped or non-canonical signature', async () => {
+    const { token } = await mint4(['m1']);
+    const [head, list, ver, sig] = token.split('.') as [string, string, string, string];
+    expect(verifyModelTokenV4((v) => smKeys.get(v), `glm4_other-instance.${list}.${ver}.${sig}`)).toEqual({ ok: false, reason: 'bad-signature' });
+    expect(verifyModelTokenV4((v) => smKeys.get(v), `${head}.${Buffer.from('m1,m9').toString('base64url')}.${ver}.${sig}`)).toEqual({ ok: false, reason: 'bad-signature' });
+    expect(verifyModelTokenV4((v) => smKeys.get(v), `${head}.${list}.1.${sig}`)).toEqual({ ok: false, reason: 'bad-signature' });
+    const flipped = Buffer.from(sig, 'base64url');
+    flipped[0]! ^= 1;
+    expect(verifyModelTokenV4((v) => smKeys.get(v), `${head}.${list}.${ver}.${flipped.toString('base64url')}`)).toEqual({ ok: false, reason: 'bad-signature' });
+    expect(verifyModelTokenV4((v) => smKeys.get(v), `${head}.${list}.${ver}.${sig.slice(0, -1)}B`).ok).toBe(false);
+  });
+
+  it('classification: glm_ legacy, glm3_ Ed25519, glm4_ SM2 only when SM2 keys are given, anything else malformed', async () => {
+    const v3 = (await mint(['m1'])).token;
+    const v4 = (await mint4(['m1'])).token;
+    const keysOf = { ed25519: (v: number) => keys.get(v), sm2: (v: number) => smKeys.get(v) };
+    expect(verifyModelToken(keysOf, 'glm_abc')).toEqual({ ok: false, reason: 'legacy-token' });
+    expect(verifyModelToken(keysOf, v3)).toMatchObject({ ok: true, prefix: 'glm3_' });
+    expect(verifyModelToken(keysOf, v4)).toMatchObject({ ok: true, prefix: 'glm4_' });
+    expect(verifyModelToken({ ed25519: keysOf.ed25519 }, v4)).toEqual({ ok: false, reason: 'malformed' });
+    expect(verifyModelToken(keysOf, `glm5_${v4.slice(5)}`)).toEqual({ ok: false, reason: 'malformed' });
+    // A glm4_ signature body under the glm3_ prefix is not an Ed25519 signature.
+    expect(verifyModelToken(keysOf, `glm3_${v4.slice(5)}`).ok).toBe(false);
   });
 });

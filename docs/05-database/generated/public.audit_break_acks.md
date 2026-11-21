@@ -27,6 +27,7 @@
 | dek_version    | integer                  |                   | true     |          |                                     | L1 加密:否 dek：DEK 版本                                                                              |
 | dek_alg        | smallint                 |                   | true     |          |                                     | L1 加密:否 dek：登记时该版本的 alg（为空表示不存在）                                                                |
 | dek_kcv        | bytea                    |                   | true     |          |                                     | L1 加密:否 dek：登记时该版本的 KCV（为空表示不存在）                                                                |
+| hash_alg       | text                     | 'sha256'::text    | false    |          |                                     | L1 加密:否 hash 的算法（sha256 / sm3，规格 021；sm 套件下只接受 sm3）                                             |
 
 ## Constraints
 
@@ -41,6 +42,7 @@
 | audit_break_acks_dek_kcv_check     | CHECK       | CHECK ((octet_length(dek_kcv) = 32))                                                                                                                                                                                                                                                                                                                                         |
 | audit_break_acks_dek_purpose_check | CHECK       | CHECK ((dek_purpose = ANY (ARRAY['columns'::text, 'handles'::text])))                                                                                                                                                                                                                                                                                                        |
 | audit_break_acks_dek_version_check | CHECK       | CHECK ((dek_version > 0))                                                                                                                                                                                                                                                                                                                                                    |
+| audit_break_acks_hash_alg_check    | CHECK       | CHECK ((hash_alg = ANY (ARRAY['sha256'::text, 'sm3'::text])))                                                                                                                                                                                                                                                                                                                |
 | audit_break_acks_hash_check        | CHECK       | CHECK ((hash ~ '^[0-9a-f]{64}$'::text))                                                                                                                                                                                                                                                                                                                                      |
 | audit_break_acks_kind_check        | CHECK       | CHECK ((kind = ANY (ARRAY['chain'::text, 'session'::text, 'archive'::text, 'dek'::text])))                                                                                                                                                                                                                                                                                   |
 | audit_break_acks_objects_check     | CHECK       | CHECK (((objects IS NULL) OR ((jsonb_typeof(objects) = 'array'::text) AND (octet_length((objects)::text) <= 16384))))                                                                                                                                                                                                                                                        |
@@ -63,8 +65,8 @@
 | Name                         | Definition                                                                                                                                     |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | audit_break_acks_guard       | CREATE TRIGGER audit_break_acks_guard BEFORE INSERT ON public.audit_break_acks FOR EACH ROW EXECUTE FUNCTION audit_break_acks_guard()          |
-| audit_break_acks_no_update   | CREATE TRIGGER audit_break_acks_no_update BEFORE DELETE OR UPDATE ON public.audit_break_acks FOR EACH ROW EXECUTE FUNCTION append_only_guard() |
 | audit_break_acks_no_truncate | CREATE TRIGGER audit_break_acks_no_truncate BEFORE TRUNCATE ON public.audit_break_acks FOR EACH STATEMENT EXECUTE FUNCTION append_only_guard() |
+| audit_break_acks_no_update   | CREATE TRIGGER audit_break_acks_no_update BEFORE DELETE OR UPDATE ON public.audit_break_acks FOR EACH ROW EXECUTE FUNCTION append_only_guard() |
 
 ## Relations
 

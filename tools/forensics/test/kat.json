@@ -127,5 +127,110 @@
     ],
     "checkpointBody": "{\"acks\":[{\"ackId\":\"00000000-0000-4000-8000-0000000000ac\",\"alg\":1,\"dekPurpose\":\"columns\",\"dekVersion\":1,\"hash\":\"d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4\",\"kcv\":\"e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5\",\"kind\":\"dek\"}],\"audit\":{\"alg\":\"sha256\",\"head\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\",\"seq\":57},\"breaks\":[{\"auditSeq\":57,\"dekPurpose\":\"columns\",\"dekVersion\":3,\"detectedAt\":9,\"reason\":\"dek-unaudited\"}],\"createdAt\":\"2026-12-02T00:10:02.481Z\",\"cutoff\":\"2026-12-02T00:00:00.000Z\",\"history\":{\"acks\":1,\"breaks\":2,\"lastAckCheckpoint\":9},\"keys\":[{\"alg\":1,\"kcv\":\"1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f\",\"purpose\":\"columns\",\"version\":3},{\"alg\":1,\"kcv\":\"2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e\",\"purpose\":\"handles\",\"version\":1}],\"kind\":\"guling-audit-checkpoint\",\"prevHash\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"resolved\":[{\"ackId\":\"00000000-0000-4000-8000-0000000000ac\",\"dekPurpose\":\"columns\",\"dekVersion\":1,\"detectedAt\":8,\"how\":\"ack\",\"reason\":\"dek-mismatch\"}],\"seq\":9,\"sessionEvents\":{\"alg\":\"sha256\",\"anomalies\":[],\"leaves\":2,\"root\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\",\"rows\":31},\"sig\":{\"alg\":\"Ed25519\",\"kid\":\"0123456789abcdef\"},\"status\":\"broken\",\"tenantId\":\"00000000-0000-4000-8000-00000000c0de\",\"v\":2}",
     "checkpointHash": "7cc2cabdf479bbc1997ec1b0cb5be9241cbff28b650fdd5dab688edb53107f7d"
+  },
+  "sm3": {
+    "input": {
+      "auditRow": {
+        "seq": 58,
+        "atMicros": "1794787204000000",
+        "type": "audit.alg-switched",
+        "actor": "system",
+        "target": "tenant",
+        "payload": "{\"after\":{\"from\":\"sha256\",\"to\":\"sm3\"},\"before\":null}",
+        "prevHash": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+      },
+      "body": {
+        "v": 3,
+        "kind": "guling-audit-checkpoint",
+        "tenantId": "00000000-0000-4000-8000-00000000c0de",
+        "seq": 10,
+        "cutoff": "2026-12-03T00:00:00.000Z",
+        "createdAt": "2026-12-03T00:10:02.481Z",
+        "prevHash": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "audit": {
+          "alg": "sm3",
+          "seq": 60,
+          "head": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+        },
+        "sessionEvents": {
+          "alg": "sm3",
+          "leaves": 2,
+          "rows": 31,
+          "root": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+          "anomalies": []
+        },
+        "status": "broken",
+        "breaks": [
+          {
+            "auditSeq": 57,
+            "dekPurpose": "columns",
+            "dekVersion": 3,
+            "detectedAt": 9,
+            "reason": "dek-unaudited"
+          }
+        ],
+        "acks": [
+          {
+            "ackId": "00000000-0000-4000-8000-0000000000ac",
+            "alg": 1,
+            "dekPurpose": "columns",
+            "dekVersion": 1,
+            "hash": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+            "kcv": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+            "kind": "dek"
+          }
+        ],
+        "history": {
+          "breaks": 2,
+          "acks": 1,
+          "lastAckCheckpoint": 9
+        },
+        "keys": [
+          {
+            "alg": 1,
+            "kcv": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+            "purpose": "columns",
+            "version": 3
+          },
+          {
+            "alg": 1,
+            "kcv": "2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
+            "purpose": "handles",
+            "version": 1
+          }
+        ],
+        "resolved": [
+          {
+            "ackId": "00000000-0000-4000-8000-0000000000ac",
+            "dekPurpose": "columns",
+            "dekVersion": 1,
+            "detectedAt": 8,
+            "how": "ack",
+            "reason": "dek-mismatch"
+          }
+        ],
+        "sig": {
+          "alg": "SM2",
+          "kid": "fedcba9876543210"
+        },
+        "hashAlg": "sm3"
+      }
+    },
+    "rowHashes": [
+      "06bbd8dcb213fb90dc8970b7458dd91ce14ee5a35216908244fbb485bf51e830",
+      "8bc4d4a6a0a15692f8c67cdad485e81af19fdf8bf516fcd73d1a53fefef6dd0a"
+    ],
+    "v2RowHashes": [
+      "e42be161323b7fed06c097b967bc0cb8c0083b8dfd120654e6444032dce1aca9",
+      "b080150401ad9349c9c20515b01ac7c2885c3d7bd25b4045764d7a5c29ab0f72"
+    ],
+    "segmentHash": "79b38141e28c4f19f71f53b945244ad39e022f8a677b910d1be1e8d3efdbfa7f",
+    "leaf": "0a3ff80a24248493a6b8514c5183e67c5e457229a829e17761f38619be478e70",
+    "root": "e8e19d2e9b8b54485a8331f40d9063c5b04391793b32df61edc8b46c2aeef6f9",
+    "emptyRoot": "3ce6d5850a8148bdd84494cb84a9b4313b0002210d845c227cb3e88f4fd419c7",
+    "auditHashSha256": "c4f0a85a12079bdc5b772503205f15e1d35fe2a62a4f781ceb6022604ae787ec",
+    "auditHashSm3": "895e80ea45fdc571819b5bce4e269397379309ef6af4fd4452e83363a8b6461d",
+    "checkpointBody": "{\"acks\":[{\"ackId\":\"00000000-0000-4000-8000-0000000000ac\",\"alg\":1,\"dekPurpose\":\"columns\",\"dekVersion\":1,\"hash\":\"d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4\",\"kcv\":\"e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5\",\"kind\":\"dek\"}],\"audit\":{\"alg\":\"sm3\",\"head\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"seq\":60},\"breaks\":[{\"auditSeq\":57,\"dekPurpose\":\"columns\",\"dekVersion\":3,\"detectedAt\":9,\"reason\":\"dek-unaudited\"}],\"createdAt\":\"2026-12-03T00:10:02.481Z\",\"cutoff\":\"2026-12-03T00:00:00.000Z\",\"hashAlg\":\"sm3\",\"history\":{\"acks\":1,\"breaks\":2,\"lastAckCheckpoint\":9},\"keys\":[{\"alg\":1,\"kcv\":\"1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f\",\"purpose\":\"columns\",\"version\":3},{\"alg\":1,\"kcv\":\"2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e\",\"purpose\":\"handles\",\"version\":1}],\"kind\":\"guling-audit-checkpoint\",\"prevHash\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"resolved\":[{\"ackId\":\"00000000-0000-4000-8000-0000000000ac\",\"dekPurpose\":\"columns\",\"dekVersion\":1,\"detectedAt\":8,\"how\":\"ack\",\"reason\":\"dek-mismatch\"}],\"seq\":10,\"sessionEvents\":{\"alg\":\"sm3\",\"anomalies\":[],\"leaves\":2,\"root\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"rows\":31},\"sig\":{\"alg\":\"SM2\",\"kid\":\"fedcba9876543210\"},\"status\":\"broken\",\"tenantId\":\"00000000-0000-4000-8000-00000000c0de\",\"v\":3}",
+    "checkpointHash": "d7e9596dbe736242952ee8fe92ec95ed9733409435b98dca229823bd08cc364d"
   }
 }

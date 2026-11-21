@@ -9,6 +9,7 @@ import type { AuditSink } from '../audit.ts';
 import type { Principal } from '../authz.ts';
 import type { Clock } from '../clock.ts';
 import { DomainError } from '../errors.ts';
+import { cryptoUnavailable, type TenantHmac } from '../envelope/ports.ts';
 import type { PlatformReviewTrialTarget } from '../market/ports.ts';
 import type { IntakeReport, Triple } from '../market/types.ts';
 import { decideDraft, type DraftFinding } from './draft-decision.ts';
@@ -223,6 +224,7 @@ export class AuthoringService {
   private readonly audit: AuditSink;
   private readonly clock: Clock;
   private readonly cfg: AuthoringConfig;
+  private readonly hmac: TenantHmac;
   private readonly log: (e: Record<string, unknown>) => void;
   readonly buffer: DraftByteBuffer;
   /** Background tasks (tests await them). */
@@ -230,7 +232,8 @@ export class AuthoringService {
   /** Protective audits that failed, retried by `retryAudits` (alerted). */
   private readonly pendingAudits: Parameters<AuditSink['record']>[0][] = [];
 
-  constructor(deps: { ports: AuthoringPorts; drafts: DraftStore; market: AuthoredSubmitter; audit: AuditSink; clock: Clock; config: AuthoringConfig; log?: (e: Record<string, unknown>) => void }) {
+  constructor(deps: { ports: AuthoringPorts; drafts: DraftStore; market: AuthoredSubmitter; audit: AuditSink; clock: Clock; config: AuthoringConfig; log?: (e: Record<string, unknown>) => void; /** Spec 021 review M1: the draft-packed audit's `pathMac` (unavailable → refused). */ hmac: TenantHmac }) {
+    this.hmac = deps.hmac;
     this.ports = deps.ports;
     this.drafts = deps.drafts;
     this.market = deps.market;
@@ -333,8 +336,15 @@ export class AuthoringService {
     if (!this.buffer.reserve(id)) throw new DomainError('rate-limited', '服务繁忙，请稍后再试', { publicCode: 'authoring-busy' });
     const sourcePath = this.redact(path) ?? '<redacted>';
     try {
+      // Spec 021 review M1: the path only as a tenant HMAC (domain `audit-path:`); no HMAC → refused, no keyless digest.
+      let pathMac: { mac: Buffer; kekVersion: number };
+      try {
+        pathMac = await this.hmac.hmac(p.tenantId, Buffer.from(`audit-path:${path}`, 'utf8'));
+      } catch (error) {
+        throw cryptoUnavailable(error);
+      }
       // Audit first: no audit, no draft row and no pack.
-      await this.grant({ type: 'authoring.draft-packed', tenantId: p.tenantId, actor: p.memberId, target: id, after: { draftId: id, purpose, pathSha256: sha(path), phase: 'started' } });
+      await this.grant({ type: 'authoring.draft-packed', tenantId: p.tenantId, actor: p.memberId, target: id, after: { draftId: id, purpose, pathMac: pathMac.mac.toString('hex'), macVersion: pathMac.kekVersion, phase: 'started' } });
       await this.drafts.insert({ id, tenantId: p.tenantId, memberId: p.memberId, spaceId: s.spaceId, instanceId: s.instanceId, purpose, sourcePath });
     } catch (error) {
       this.buffer.release(id);

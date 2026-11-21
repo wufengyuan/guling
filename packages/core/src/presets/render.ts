@@ -2,7 +2,7 @@
 // chain widest first and tells the model "more specific instructions take precedence", so a fourth level would win over
 // tenant and space rules. The merged file therefore restates the space and tenant rules and ends with the platform text.
 // None of this is a security control (R99): tools, data, egress and writes are enforced outside the model.
-import { createHash } from 'node:crypto';
+import type { HashFn } from '@guling/crypto';
 
 /** Part of the hash: a renderer change yields new directories, never a rewrite of an existing file. */
 export const PRESET_RENDER_VERSION = 'v2';
@@ -59,9 +59,9 @@ export function renderPresetSessionFile(input: PresetRenderInput): string {
   return `${parts.join('\n\n')}\n`;
 }
 
-/** SHA-256 of the file bytes (sessions.preset_hash). */
-export function presetFileHash(content: string): Buffer {
-  return createHash('sha256').update(content, 'utf8').digest();
+/** The suite's hash of the file bytes (sessions.preset_hash; spec 021 A9: SHA-256 intl, SM3 sm). */
+export function presetFileHash(content: string, hash: HashFn): Buffer {
+  return hash.digest(Buffer.from(content, 'utf8'));
 }
 
 /** Sibling of the member directory: `<member>~p<first 32 hex digits of the file hash>`. */

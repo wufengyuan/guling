@@ -1,7 +1,10 @@
 // Relay stamps (spec 039 design 6; from the PX-E13 prototype `experiments/px-gates/host/stamp.ts`). Each request the
-// relay forwards carries `X-Guling-Stamp: <base64url(payload JSON)>.<base64url(Ed25519 signature)>`, binding the host,
-// its pinned tenant, the instance, method, raw request target, body digest, a 16-byte nonce and the issue time.
-import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
+// relay forwards carries `X-Guling-Stamp: <base64url(payload JSON)>.<base64url(signature)>`, binding the host, its
+// pinned tenant, the instance, method, raw request target, body digest, a 16-byte nonce and the issue time. Spec 021
+// table A A1 / A2: signatures and digests go through the crypto suite; `v` is the algorithm identifier (1 Ed25519 +
+// SHA-256, intl; 2 SM2 + SM3, sm — step 4.3c part 2).
+import { randomBytes } from 'node:crypto';
+import { INTL, newStampKeyPair, stampBodyDigest, type CryptoSuite, type StampKeyPair, type StampVersion } from '@guling/crypto';
 
 export const STAMP_HEADER = 'x-guling-stamp';
 export const STAMP_TTL_MS = 30_000;
@@ -9,13 +12,14 @@ export const STAMP_SKEW_MS = 2_000;
 export const STAMP_MAX_LENGTH = 2048;
 
 export interface StampClaims {
-  v: 1;
+  /** The algorithm identifier (spec 021 A1): 1 Ed25519 / SHA-256; 2 SM2 / SM3. */
+  v: StampVersion;
   host: string;
   tenant: string;
   inst: string;
   m: string;
   p: string;
-  /** SHA-256 of the request body, hex. */
+  /** The version's digest of the request body (SHA-256 for v 1, SM3 for v 2), hex. */
   bd: string;
   /** 16 random bytes, hex. */
   n: string;
@@ -41,39 +45,34 @@ export type StampView = { vk: 'prep'; vw: string[]; gen: number } | { vk: 'autho
 
 export const STAMP_VIEW_MAX = 64;
 
-export interface StampKey {
-  keyId: string;
-  privateKey: KeyObject;
-  publicKeyPem: string;
+export type StampKey = StampKeyPair;
+
+/** A fresh key of the suite's stamp version; the host process generates one per start and never exports the private half. */
+export function newStampKey(suite: Pick<CryptoSuite, 'stampVersion'> = INTL): StampKey {
+  return newStampKeyPair(suite);
 }
 
-/** A fresh Ed25519 key; the host process generates one per start and never exports the private half. */
-export function newStampKey(): StampKey {
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
-  return { keyId: createHash('sha256').update(publicKeyPem).digest('base64url').slice(0, 16), privateKey, publicKeyPem };
-}
-
-export const sha256Hex = (b: Uint8Array | string) => createHash('sha256').update(b).digest('hex');
+/** The v 1 body digest (SHA-256 hex); kept for tests and fixtures of intl stamps. */
+export const sha256Hex = (b: Uint8Array | string) => stampBodyDigest(1, typeof b === 'string' ? Buffer.from(b, 'utf8') : b);
 const b64u = (b: Uint8Array | string) => Buffer.from(b).toString('base64url');
 
 export function signStamp(key: StampKey, claims: Omit<StampClaims, 'v' | 'n' | 'iat' | 'bd' | 'vw' | 'gen' | 'vk'> & { body: Uint8Array; now?: number; nonce?: string; view?: StampView }): string {
   if (claims.view !== undefined && claims.view.vk === 'prep' && !validView(claims.view.vw, claims.view.gen)) throw new Error('stamp view must be sorted unique sha256 hex (≤ 64) with a generation ≥ 1');
   if (claims.view !== undefined && claims.view.vk !== 'prep' && claims.view.vk !== 'author') throw new Error('stamp view kind');
   const payload: StampClaims = {
-    v: 1,
+    v: key.version,
     host: claims.host,
     tenant: claims.tenant,
     inst: claims.inst,
     m: claims.m,
     p: claims.p,
-    bd: sha256Hex(claims.body),
+    bd: stampBodyDigest(key.version, claims.body),
     n: claims.nonce ?? randomBytes(16).toString('hex'),
     iat: claims.now ?? Date.now(),
     ...(claims.view === undefined ? {} : claims.view.vk === 'prep' ? { vk: 'prep' as const, vw: [...claims.view.vw], gen: claims.view.gen } : { vk: 'author' as const }),
   };
   const enc = b64u(JSON.stringify(payload));
-  return `${enc}.${b64u(sign(null, Buffer.from(enc), key.privateKey))}`;
+  return `${enc}.${b64u(key.sign(Buffer.from(enc)))}`;
 }
 
 const HOST = /^[a-z0-9][a-z0-9-]{2,62}$/;
@@ -114,7 +113,7 @@ export function parseStamp(stamp: string): ParsedStamp | undefined {
   if (prep && (c.vk !== 'prep' || !validView(c.vw, c.gen))) return undefined;
   if (author && c.vk !== 'author') return undefined;
   const str = (k: string) => typeof c[k] === 'string';
-  if (c.v !== 1 || !str('host') || !str('tenant') || !str('inst') || !str('m') || !str('p') || !str('bd') || !str('n')) return undefined;
+  if ((c.v !== 1 && c.v !== 2) || !str('host') || !str('tenant') || !str('inst') || !str('m') || !str('p') || !str('bd') || !str('n')) return undefined;
   if (!HOST.test(c.host as string) || !UUID.test(c.tenant as string) || !HOST.test(c.inst as string)) return undefined;
   if (!/^[0-9a-f]{64}$/.test(c.bd as string) || !/^[0-9a-f]{32}$/.test(c.n as string)) return undefined;
   if (typeof c.iat !== 'number' || !Number.isSafeInteger(c.iat)) return undefined;

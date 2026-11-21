@@ -1,4 +1,5 @@
 // Ports of the archiver (spec 018 design "领域"): PostgreSQL adapters in packages/db, the S3 adapter in apps/server.
+import type { HashName } from '@guling/crypto';
 import type { AuditRow } from '../audit.ts';
 import type { AckKind, DekAuditEvent, DekLedgerRow, DekPurposeName, SessionEventRow } from './checkpoint.ts';
 import type { ArchiveLeaf } from './format.ts';
@@ -6,7 +7,7 @@ import type { ArchiveLeaf } from './format.ts';
 export interface CheckpointSignerPort {
   /** Key id of the key the next `sign` uses (stable between `prepare` and `sign`). */
   readonly kid: string;
-  readonly alg: 'Ed25519';
+  readonly alg: 'Ed25519' | 'SM2';
   /** Spec 019: a Transit signer learns the current key version (and its kid) here, before each checkpoint. */
   prepare?(): Promise<void>;
   /** May be async (Transit, spec 019 AC7); the implementation verifies its own result before returning it. */
@@ -15,7 +16,9 @@ export interface CheckpointSignerPort {
 
 export interface CheckpointKeysPort {
   verify(kid: string, bytes: Buffer, signature: Buffer): boolean;
-  fingerprints(): { kid: string; fingerprint: string }[];
+  /** Algorithm of a registered key (spec 021: must equal the body's sig.alg). */
+  alg?(kid: string): 'Ed25519' | 'SM2' | undefined;
+  fingerprints(): { kid: string; fingerprint: string; alg: 'Ed25519' | 'SM2'; fingerprintAlg: 'sha256' | 'sm3' }[];
   spki(kid: string): Buffer | undefined;
 }
 
@@ -34,6 +37,8 @@ export interface StoredCheckpoint {
   hash: string;
   kid: string;
   signature: string;
+  /** `hash_alg` (spec 021): sha256 for v ≤ 2, sm3 for v 3; must agree with the body's declaration. */
+  hashAlg: HashName;
   createdAt: Date;
 }
 
@@ -79,6 +84,8 @@ export interface Receipt {
 export interface CheckpointStore {
   /** Database `now()`. */
   now(): Promise<Date>;
+  /** The platform crypto suite as the database records it (spec 021: read every round; a missing record throws). */
+  platformSuite(): Promise<string>;
   /** Newest first. */
   latest(tenantId: string, n: number): Promise<StoredCheckpoint[]>;
   get(tenantId: string, seq: number): Promise<StoredCheckpoint | undefined>;
@@ -107,6 +114,8 @@ export interface AuditRangeReader {
   rowAt(tenantId: string, seq: number): Promise<AuditRow | undefined>;
   /** Rows (afterSeq, throughSeq] ascending, read in batches. */
   rows(tenantId: string, afterSeq: number, throughSeq: number): AsyncIterable<AuditRow>;
+  /** Distinct `alg` values of rows (afterSeq, throughSeq] (spec 021 coverage rule). */
+  algs(tenantId: string, afterSeq: number, throughSeq: number): Promise<string[]>;
   /**
    * Under the tenant's `audit:` advisory lock (no write in flight): the last row before `cutoff` and whether the boundary
    * holds (that row is before the cutoff, the next row — if any — not before it).

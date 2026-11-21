@@ -1,8 +1,8 @@
 // Upstream stamp verification (spec 039 design 6, AC5). Order: format, registration, signature, TLS client host,
 // tenant (registration = payload = credential), instance and the instance row's host, method / raw target / body,
 // issue time, and finally the shared nonce. Any mismatch is 403; an unavailable registry or nonce store is 503.
-import { createPublicKey, verify } from 'node:crypto';
-import { parseStamp, sha256Hex, STAMP_SKEW_MS, STAMP_TTL_MS, type StampClaims } from './stamp.ts';
+import { stampBodyDigest, verifyStampSignature, type StampVersion } from '@guling/crypto';
+import { parseStamp, STAMP_SKEW_MS, STAMP_TTL_MS, type StampClaims } from './stamp.ts';
 
 export interface HostRegistration {
   tenantId: string;
@@ -56,11 +56,19 @@ export type StampVerdict = { ok: true; claims: StampClaims } | { ok: false; stat
 const deny = (code: StampCode, reason: string): StampVerdict => ({ ok: false, status: 403, code, reason });
 const unavailable = (reason: string): StampVerdict => ({ ok: false, status: 503, code: 'stamp-store-unavailable', reason });
 
-export async function verifyStamp(stamp: string | undefined, ctx: VerifyContext, deps: { hosts: HostRegistry; nonces: NonceStore }): Promise<StampVerdict> {
+/** intl: only v 1 stamps (spec 021 A1); a listener passes `Verifiers.stampVersions` of its suite. */
+const INTL_STAMP_VERSIONS: ReadonlySet<StampVersion> = new Set<StampVersion>([1]);
+
+/**
+ * `deps.versions`: the stamp versions (= algorithms) this verifier's suite allows (`verifiersFor(suite).stampVersions`);
+ * the stamp's own `v` selects the algorithm and must be in the set — never retried with another (spec 021 AC5).
+ */
+export async function verifyStamp(stamp: string | undefined, ctx: VerifyContext, deps: { hosts: HostRegistry; nonces: NonceStore; versions?: ReadonlySet<StampVersion> }): Promise<StampVerdict> {
   if (stamp === undefined || stamp === '') return deny('stamp-missing', 'missing');
   const parsed = parseStamp(stamp);
   if (!parsed) return deny('stamp-invalid', 'malformed');
   const c = parsed.claims;
+  if (!(deps.versions ?? INTL_STAMP_VERSIONS).has(c.v)) return deny('stamp-invalid', 'version-not-allowed');
   const hasView = c.vw !== undefined || c.gen !== undefined || c.vk !== undefined;
   if (hasView !== (ctx.expectView === 'pkg')) return deny('stamp-invalid', hasView ? 'view-not-allowed' : 'view-missing');
   let reg: HostRegistration | undefined;
@@ -70,19 +78,13 @@ export async function verifyStamp(stamp: string | undefined, ctx: VerifyContext,
     return unavailable('registry-unavailable');
   }
   if (!reg || !(ctx.hostClasses ?? ['personal']).includes(reg.hostClass)) return deny('stamp-invalid', 'unknown-host');
-  let good = false;
-  try {
-    good = verify(null, Buffer.from(parsed.encoded), createPublicKey(reg.publicKeyPem), parsed.signature);
-  } catch {
-    good = false;
-  }
-  if (!good) return deny('stamp-invalid', 'bad-signature');
+  if (!verifyStampSignature(c.v, reg.publicKeyPem, Buffer.from(parsed.encoded), parsed.signature)) return deny('stamp-invalid', 'bad-signature');
   if (c.host !== ctx.tlsClientHost) return deny('stamp-host-mismatch', 'tls-client-mismatch');
   if (c.tenant !== reg.tenantId || ctx.credential.tenantId !== reg.tenantId) return deny('stamp-invalid', 'tenant-mismatch');
   if (c.inst !== ctx.credential.instanceId) return deny('stamp-invalid', 'instance-mismatch');
   if (ctx.credential.hostId !== c.host) return deny('stamp-host-mismatch', 'instance-host-mismatch');
   if (c.m !== ctx.method || c.p !== ctx.rawTarget) return deny('stamp-target-mismatch', 'method-target-mismatch');
-  if (c.bd !== sha256Hex(ctx.body)) return deny('stamp-invalid', 'body-digest-mismatch');
+  if (c.bd !== stampBodyDigest(c.v, ctx.body)) return deny('stamp-invalid', 'body-digest-mismatch');
   if (c.iat < ctx.now - STAMP_TTL_MS || c.iat > ctx.now + STAMP_SKEW_MS) return deny('stamp-invalid', 'expired');
   let first: boolean;
   try {

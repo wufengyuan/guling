@@ -6,7 +6,7 @@ status: approved (autonomous, 2026-11-14)
 
 会话挂载名 `guling`，模型看到的工具名为 `mcp__guling__<工具>`（DSH 方言 `toolName`）。传输：MCP Streamable HTTP（无状态、JSON 响应）。每次调用的身份只来自挂载请求头 `x-guling-session`（会话凭据，ADR-0010）；挂载地址中的实例 id 由会话代理写入，服务端与凭据绑定的实例比对。
 
-提供方：步骤 3.1 起由数据平面工具总线提供（规格 010），挂载地址 `${TOOL_BUS_URL}/i/<instanceId>`；人在回路工具与写操作审批以服务令牌转调 server 的内部接口（步骤 2.7–2.12 期间由 server 的临时 `/mcp` 提供，已删除）。
+提供方：步骤 3.1 起由数据平面工具总线提供（规格 010），挂载地址 `${TOOL_BUS_URL}/i/<instanceId>`；人在回路工具与写操作审批以服务令牌转调 server 的内部接口（步骤 2.7–2.12 期间由 server 的临时 `/mcp` 提供，已删除）。总线调用连接器所带的服务令牌在国际模式为 `EdDSA`、国密模式为 `SM2SM3`（规格 021 AC11）；连接器以 `GULING_CRYPTO` 选择校验器（`packages/mcp-kit` 的 `serviceTokenVerifier`），国密模式下不接受 `EdDSA`。
 
 ## `ask_user`（REQ-KER-004、REQ-APR-001，规格 004）
 

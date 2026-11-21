@@ -5,7 +5,7 @@
 // the trial sessions binding that draft on that runner. Eviction stops new calls, waits for in-flight ones (≤ 15 s,
 // then aborts them) and confirms (AC11).
 import { manifestHash as manifestHashOf, pluginManifestProblem, pluginToolProblem, toolIntakeProblem, type DataLevel, type GuardOptions, type ListedTool, type PluginDraftBinding, type PluginProblem, type PluginToolSource, type ToolDescriptor, type ToolKind } from '@guling/core';
-import type { Ed25519TokenSigner } from '@guling/crypto';
+import type { HashFn, ServiceTokenSigner } from '@guling/crypto';
 import { logSafe, type CatalogEntry } from './catalog.ts';
 
 /** What the data plane needs from an assignment (plugin_catalog_assignments row). */
@@ -49,17 +49,19 @@ export class PluginCatalog implements PluginToolSource {
   private timer: NodeJS.Timeout | undefined;
   private readonly source: () => Promise<PluginAssignment[]>;
   private readonly runnerUrl: (runnerId: string) => string | undefined;
-  private readonly signer: Ed25519TokenSigner;
+  private readonly signer: ServiceTokenSigner;
+  private readonly manifestHashFn: HashFn;
   private readonly rpc: Rpc;
   private readonly guard: GuardOptions;
   private readonly log: (e: Record<string, unknown>) => void;
   private readonly evictWaitMs: number;
   private readonly markAnomalous: (runnerId: string, runnerInstance: string | null) => Promise<void>;
 
-  constructor(deps: { source: () => Promise<PluginAssignment[]>; runnerUrl: (runnerId: string) => string | undefined; signer: Ed25519TokenSigner; rpc: Rpc; guard?: GuardOptions; log?: (e: Record<string, unknown>) => void; evictWaitMs?: number; markAnomalous?: (runnerId: string, runnerInstance: string | null) => Promise<void> }) {
+  constructor(deps: { source: () => Promise<PluginAssignment[]>; runnerUrl: (runnerId: string) => string | undefined; signer: ServiceTokenSigner; /** The suite's hash of manifests (spec 021 A8). */ manifestHash: HashFn; rpc: Rpc; guard?: GuardOptions; log?: (e: Record<string, unknown>) => void; evictWaitMs?: number; markAnomalous?: (runnerId: string, runnerInstance: string | null) => Promise<void> }) {
     this.source = deps.source;
     this.runnerUrl = deps.runnerUrl;
     this.signer = deps.signer;
+    this.manifestHashFn = deps.manifestHash;
     this.rpc = deps.rpc;
     this.guard = deps.guard ?? {};
     this.log = deps.log ?? (() => undefined);
@@ -129,7 +131,7 @@ export class PluginCatalog implements PluginToolSource {
         plugin: { pluginId: a.pluginId, runnerId: a.runnerId, tenantId: a.tenantId, spaceId: a.spaceId, bundleHash: a.bundleHash, trial: a.class === 'trial', ...(a.draftId ? { draftId: a.draftId } : {}), ...(a.versionId ? { versionId: a.versionId } : {}) },
       });
     }
-    const hash = manifestHashOf(tools);
+    const hash = manifestHashOf(tools, this.manifestHashFn);
     // Production: the manifest must be the approved one, else nothing is collected (plugin.manifest-mismatch).
     if (a.class === 'production' && a.manifestHash !== hash) {
       this.log({ level: 'alert', event: 'plugin.manifest-mismatch', tenantId: a.tenantId, pluginId: a.pluginId, runnerId: a.runnerId, expected: a.manifestHash, actual: hash });

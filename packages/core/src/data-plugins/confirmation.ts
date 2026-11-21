@@ -2,6 +2,7 @@
 // may only tighten the declaration, carry-over between versions of one install, role ceilings and narrowings, and the
 // bus descriptor of a confirmed data tool. Pure functions.
 import { createHash } from 'node:crypto';
+import type { HashFn } from '@guling/crypto';
 import { canonicalJson } from '../audit.ts';
 import { metadataProblem, type GuardOptions } from '../injection-guard.ts';
 import { DATA_LEVELS, toolMetaProblem, type DataLevel, type ToolDescriptor } from '../tool-policy.ts';
@@ -16,9 +17,12 @@ export interface ObservedTool {
   inputSchema?: unknown;
 }
 
-/** SHA-256 (hex) of the canonical JSON of (name, description, inputSchema). */
-export function toolSignature(t: ObservedTool): string {
-  return createHash('sha256').update(canonicalJson({ name: t.name, description: t.description ?? '', inputSchema: t.inputSchema ?? {} })).digest('hex');
+/**
+ * The suite's hash (hex) of the canonical JSON of (name, description, inputSchema) — spec 021 table A A7 (SHA-256 intl,
+ * SM3 sm). The runner (observed signature) and core (confirmation) must use the same suite.
+ */
+export function toolSignature(t: ObservedTool, hash: HashFn): string {
+  return hash.hex(Buffer.from(canonicalJson({ name: t.name, description: t.description ?? '', inputSchema: t.inputSchema ?? {} }), 'utf8'));
 }
 
 /** Why an observed tool cannot be confirmed (blocked), or undefined. */

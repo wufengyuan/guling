@@ -339,7 +339,7 @@ describe('AC17 可见性与包源函数', () => {
     expect(await visible(B.tenantId, pv.sha)).toBe(false);
     const pv2 = await pversion();
     expect(await visible(B.tenantId, pv2.sha)).toBe(true);
-    await app.withTenant(P.tenantId, (tx) => tx.query('select * from platform_market_withdraw($1, $2, $3, true, $4)', [P.p1, pv2.id, '合成原因', createHash('sha256').update('r').digest()]));
+    await app.withTenant(P.tenantId, (tx) => tx.query('select * from platform_market_withdraw($1, $2, $3, true)', [P.p1, pv2.id, '合成原因']));
     expect(await visible(B.tenantId, pv2.sha)).toBe(false);
     expect(await visible(A.tenantId, pv2.sha)).toBe(false);
     await app.withTenant(A.tenantId, (tx) => tx.query('insert into tenant_revoked_archives (tenant_id, archive_sha256, version_id, revoked_by) values ($1, $2, $3, $4)', [A.tenantId, wd.sha, wd.id, A.admin1]));

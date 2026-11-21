@@ -1,13 +1,15 @@
 // Column-level envelope encryption primitives (spec 020 AC1, ADR-0025; REQ-OPS-004). Pure functions over node:crypto.
 //
 // Ciphertext: ver(1) ‖ alg(1) ‖ dekVersion(u32 BE) ‖ nonce(12) ‖ ct ‖ tag. ver = 1; alg 1 = AES-256-GCM (tag 16,
-// overhead 34); alg 2 is reserved for step 4.3c (SM4-CTR + HMAC-SM3, tag 32, overhead 50) and refused here.
+// overhead 34); alg 2 = SM4-CTR + HMAC-SM3 (`aead2`, tag 32, overhead 50; spec 021 AC9).
 // AAD: header(6) ‖ F("guling-col-v1") ‖ F(tenant) ‖ F(table) ‖ F(column) ‖ F(rowKey), F(s) = u16 BE length ‖ UTF-8.
-// The DEK is never used directly: every use derives its own key with HKDF-SHA256 (salt = 32 zero bytes).
+// The DEK is never used directly: every use derives its own key with HKDF (salt = 32 zero bytes) — HKDF-SHA256 for an
+// alg 1 DEK row, HKDF-SM3 for an alg 2 row (the info strings are the same).
 //
 // The algorithm-specific part sits behind `ColumnAlgorithm` so spec 021's CryptoSuite can register alg 2 without
 // touching the format, binding or derivation code paths.
 import { createCipheriv, createDecipheriv, createSecretKey, hkdfSync, randomBytes, type KeyObject } from 'node:crypto';
+import { aead2Open, aead2Seal } from './aead2.ts';
 
 export const COLUMN_VER = 1;
 export type ColumnAlg = 1 | 2;
@@ -54,7 +56,7 @@ export interface ColumnHeader {
   body: Buffer;
 }
 
-/** One column algorithm (alg 1 here; alg 2 registered by step 4.3c / spec 021). */
+/** One column algorithm (alg 1 AES-256-GCM; alg 2 SM4-CTR + HMAC-SM3). */
 export interface ColumnAlgorithm {
   readonly alg: ColumnAlg;
   readonly tagLength: number;
@@ -79,9 +81,33 @@ const AES_256_GCM: ColumnAlgorithm = {
   },
 };
 
-/** Tag length per alg, for parsing (alg 2 is known so its overhead can be checked, but has no implementation). */
+/** alg 2: `aead2` over the derived key's 32 bytes; the header's nonce is aead2's nonce, body = ct ‖ tag(32). */
+const SM4_CTR_HMAC_SM3: ColumnAlgorithm = {
+  alg: 2,
+  tagLength: 32,
+  seal(key, nonce, aad, plaintext) {
+    const raw = key.export();
+    try {
+      return aead2Seal(raw, aad, plaintext, nonce).subarray(NONCE_LENGTH);
+    } finally {
+      raw.fill(0);
+    }
+  },
+  open(key, nonce, aad, body) {
+    const raw = key.export();
+    try {
+      return aead2Open(raw, aad, Buffer.concat([nonce, body]));
+    } finally {
+      raw.fill(0);
+    }
+  },
+};
+
 const TAG_LENGTH: Record<ColumnAlg, number> = { 1: 16, 2: 32 };
-const ALGORITHMS = new Map<ColumnAlg, ColumnAlgorithm>([[1, AES_256_GCM]]);
+const ALGORITHMS = new Map<ColumnAlg, ColumnAlgorithm>([
+  [1, AES_256_GCM],
+  [2, SM4_CTR_HMAC_SM3],
+]);
 
 /** Fixed overhead of a ciphertext: header + nonce + tag (alg 1: 34, alg 2: 50). */
 export function columnOverhead(alg: ColumnAlg): number {
@@ -94,10 +120,14 @@ export function sessionColumnInfo(sessionId: string): string {
   return `guling-col-v1/session/${sessionId}`;
 }
 
-/** HKDF-SHA256(IKM = DEK, salt = 32 zero bytes, info, L = 32) as a KeyObject; the intermediate buffer is zeroed. */
-export function deriveKey(dek: KeyObject, info: string): KeyObject {
+/**
+ * HKDF(IKM = DEK, salt = 32 zero bytes, info, L = 32) as a KeyObject — SHA-256 for an alg 1 DEK row, SM3 for alg 2;
+ * the intermediate buffer is zeroed.
+ */
+export function deriveKey(dek: KeyObject, info: string, alg: ColumnAlg = 1): KeyObject {
   if (dek.type !== 'secret' || dek.symmetricKeySize !== 32) throw new ColumnCipherError('binding', 'DEK must be a 32-byte secret key');
-  const raw = Buffer.from(hkdfSync('sha256', dek, SALT, Buffer.from(info, 'utf8'), 32));
+  if (alg !== 1 && alg !== 2) throw new ColumnCipherError('unsupported-alg', `alg ${String(alg)}`);
+  const raw = Buffer.from(hkdfSync(alg === 2 ? 'sm3' : 'sha256', dek, SALT, Buffer.from(info, 'utf8'), 32));
   try {
     return createSecretKey(raw);
   } finally {
@@ -105,9 +135,9 @@ export function deriveKey(dek: KeyObject, info: string): KeyObject {
   }
 }
 
-/** The full 32-byte key check value (HKDF with `guling-dek-v1/kcv`). */
-export function keyCheckValue(dek: KeyObject): Buffer {
-  const k = deriveKey(dek, KCV_INFO);
+/** The full 32-byte key check value (HKDF with `guling-dek-v1/kcv`, by the DEK row's alg). */
+export function keyCheckValue(dek: KeyObject, alg: ColumnAlg = 1): Buffer {
+  const k = deriveKey(dek, KCV_INFO, alg);
   return k.export();
 }
 

@@ -1,7 +1,7 @@
 // Spec 011 AC1/AC4/AC4b: the connector behind the real tool bus pieces (catalog intake, invoker, PEP).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { HandleService, TenantKeyring, ToolBusService, type AuditEvent, type HandleRow, type HandleStore, type Purpose } from '@guling/core';
-import { HandleKeyring } from '@guling/crypto';
+import { credentialHash, HandleKeyring, testSuite } from '@guling/crypto';
 import { RegistryCatalog } from '@guling/data-plane/catalog';
 import { HttpConnectorInvoker } from '@guling/data-plane/connectors';
 import { mcpRpc } from '@guling/data-plane/rpc';
@@ -26,6 +26,8 @@ class MemoryHandles implements HandleStore {
   }
   async load(_t: string, handles: string[]) {
     return handles.flatMap((h) => (this.rows.has(h) ? [this.rows.get(h)!] : []));
+  }  async scheme(_t: string) {
+    return testSuite().handleScheme;
   }
 }
 const store = new MemoryHandles();
@@ -52,7 +54,7 @@ beforeAll(async () => {
         instanceTrial: false,
       }),
     },
-    credentials: { verify: refuse } as never,
+    credentials: { verify: refuse, hashOf: (token: string) => credentialHash(token) } as never,
     tenancy: { principal: refuse, assertCanEnterSpace: refuse } as never,
     sessions: { get: refuse },
     configs: { read: refuse },

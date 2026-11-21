@@ -3,8 +3,8 @@
 import { ACCESS_POLICY } from './access-policy.ts';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { breakGlassCapOf, spaceConfigOf, type SpaceConfigStore } from './console.ts';
-import { HANDLE_PATTERN, sha256Hex } from '@guling/crypto';
-import { CREDENTIAL_PATTERN, type CredentialContext, type CredentialService } from './credentials.ts';
+import { HANDLE_PATTERN } from '@guling/crypto';
+import { type CredentialContext, type CredentialService } from './credentials.ts';
 import type { HandleService } from './entity-handles.ts';
 import { inspectValue, type GuardOptions, type InjectionHit } from './injection-guard.ts';
 import { DomainError } from './errors.ts';
@@ -409,10 +409,12 @@ export class ToolBusService {
       this.log({ ...(reason === 'instance-mismatch' ? { level: 'alert' } : {}), event: 'credential.rejected', reason, instanceId });
       return undefined;
     };
-    if (credential === undefined || !CREDENTIAL_PATTERN.test(credential)) return reject('malformed');
+    // Spec 021 AC11: the prefix decides the storage hash and must be accepted by the suite.
+    const hash = this.credentials.hashOf(credential);
+    if (hash === undefined) return reject('malformed');
     let found: ToolContext | undefined;
     try {
-      found = await this.contexts.lookup(sha256Hex(credential));
+      found = await this.contexts.lookup(hash);
     } catch {
       return reject('store-unavailable');
     }
@@ -924,7 +926,7 @@ export class ToolBusService {
       if (declaresIds(tool) || Object.keys(tool.handleParams ?? {}).length > 0 || resolved.size > 0) text = HIDDEN_ERROR;
       else text = DATA_LEVELS.indexOf(tool.level) <= DATA_LEVELS.indexOf(d.allowedLevel) ? result.text.slice(0, 200) : '工具返回错误（详情超出可见级别，未展示）';
     } else if (result.structured !== undefined) {
-      const collector = this.handles?.collector(state.ctx.tenantId, tool.connector!);
+      const collector = this.handles === undefined ? undefined : await this.handles.collector(state.ctx.tenantId, tool.connector!);
       const r = redact(result.structured, tool, d.allowedLevel, collector ? (type, raw) => collector.handle(type, raw) : undefined);
       if (collector !== undefined) {
         if (collector.size > MAX_HANDLES) return { refused: '结果中的标识过多' };
@@ -1061,7 +1063,8 @@ export class ToolBusService {
     const r = await this.resolve(credential, instanceId);
     if (r === undefined || r.invalid || r.mismatch || r.state?.personal === undefined || r.state.authoring !== undefined) return [];
     try {
-      const hash = sha256Hex(credential!);
+      // resolve() accepted the credential, so its suite-accepted storage hash exists (spec 021 AC11).
+      const hash = this.credentials.hashOf(credential)!;
       const m = await this.data.mounts.mount(hash, mountId);
       if (m === undefined || m.refusal !== null || m.instanceId !== instanceId) return [];
       const state = r.state;
@@ -1103,7 +1106,7 @@ export class ToolBusService {
     const tool = DATA_TOOL_NAME.test(toolName) ? toolName : '<invalid>';
     const base: Record<string, unknown> = { callId: null, sessionId: r.ctx.sessionId, instanceId, spaceId: r.ctx.spaceId, memberId: r.ctx.memberId, purpose: r.state.purpose, tool, ...(MOUNT_ID.test(mountId) ? { mountId } : {}) };
     if (this.data !== undefined && MOUNT_ID.test(mountId)) {
-      const m = await this.data.mounts.mount(sha256Hex(credential!), mountId).catch(() => undefined);
+      const m = await this.data.mounts.mount(this.credentials.hashOf(credential)!, mountId).catch(() => undefined);
       if (m !== undefined && m.instanceId === instanceId) Object.assign(base, { installId: m.installId, entryId: m.entryId, archiveSha256: m.archiveSha256, server: m.server, versionId: m.versionId });
     }
     await this.dataDenied(r.ctx, r.state, base, 'outside-turn');
@@ -1120,7 +1123,7 @@ export class ToolBusService {
     const state = r.state;
     if (state.authoring !== undefined) return this.dataDenied(ctx, state, base, 'data-not-in-authoring');
     if (state.personal === undefined || this.data === undefined || !MOUNT_ID.test(mountId)) return this.dataDenied(ctx, state, base, 'tool-not-found');
-    const hash = sha256Hex(credential!);
+    const hash = this.credentials.hashOf(credential)!;
     let m: DataMountContext | undefined;
     try {
       m = await this.data.mounts.mount(hash, mountId);
@@ -1184,9 +1187,10 @@ export class ToolBusService {
       }
       return this.finishData(ctx, state, base, started, 'deny', 'runner-error', d, fail(DATA_REFUSAL_TEXT['runner-error']));
     }
-    const collector = this.handles?.collector(ctx.tenantId, t.connector!);
     let processed: ReturnType<typeof processDataResult>;
     try {
+      // Spec 021 T019: the collector is async (the tenant's handle scheme first); a failure denies like any other.
+      const collector = this.handles === undefined ? undefined : await this.handles.collector(ctx.tenantId, t.connector!);
       processed = processDataResult(raw, t, d.allowedLevel, { formats: this.data.formats, ...(collector === undefined ? {} : { handle: (type: string, value: string) => collector.handle(type, value) }) });
       if (collector !== undefined && !('refused' in processed)) {
         if (collector.size > 200) processed = { refused: '结果中的标识过多' };

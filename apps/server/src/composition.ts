@@ -1,6 +1,6 @@
 // Wires PostgreSQL-backed services and the kernel runtime. Used by main.ts and isolation tests.
 // This file is a composition root: it may register kernel adapters (dependency rule apps-not-depend-on-kernel-dsh).
-import { createHash, createPublicKey, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -84,7 +84,7 @@ import {
   type DataInstall,
   type DataRunnerControl,
   dataPlugins, InstallsAdmin, refPackage } from '@guling/core';
-import { CheckpointKeyring, Ed25519TokenSigner, mintModelTokenV3, sealPackage, type RetiredKeys } from '@guling/crypto';
+import { CheckpointKeyring, mintModelTokenV3, mintModelTokenV4, type Sm2PublicKey, serviceTokenSignerFromPem, servicePublicPem, type ServiceTokenSigner, sealPackage, suiteFromEnv, verifiersFor, type CryptoSuite, type RetiredKeys } from '@guling/crypto';
 import {
   Database,
   PgAccessDirectory,
@@ -135,8 +135,9 @@ import {
   PgMarketAdmission,
   PgSessionDataMounts,
   PgDataPluginRepository,
+  readPlatformSuite,
 } from '@guling/db';
-import { FileDekWrapper, FileTenantHmac } from '@guling/secrets';
+import { FileDekWrapper, FileKv, FileTenantHmac, ProviderDekWrapper, ProviderTenantHmac, SoftSmProvider } from '@guling/secrets';
 import { DshAdapter, supportMatrix } from '@guling/kernel-dsh';
 import { launchRemote, listRemote, relaunchRemote } from '@guling/runtime-launcher';
 import { AUTHORING_DEFAULTS, type OidcConfig } from './config.ts';
@@ -209,15 +210,25 @@ export const nodeWorkspaceFs: WorkspaceFs = {
  * before use; its key version is recorded in `kernel_instances.model_key_version` (`secrets:retire` checks it). Signing
  * failure or a result that does not verify throws: the instance does not start (session creation 503).
  */
-export function instanceModelSecrets(tokens: RuntimeConfig['modelTokens'], store: { setModelKeyVersion(tenantId: string, id: string, version: number): Promise<void> }) {
+export function instanceModelSecrets(tokens: RuntimeConfig['modelTokens'], store: { setModelKeyVersion(tenantId: string, id: string, version: number, alg?: 'ed25519' | 'sm2'): Promise<void> }, suite: CryptoSuite = suiteFromEnv(process.env)) {
   return async (id: string, p: KernelProfile, tenantId: string): Promise<Record<string, string>> => {
-    const { token, version } = await mintModelTokenV3(tokens.sign, tokens.publicKey, id, p.modelGateway.models.map((m) => m.id));
-    await store.setModelKeyVersion(tenantId, id, version);
+    const models = p.modelGateway.models.map((m) => m.id);
+    // Spec 021 AC11: sm → glm4_ signed by the CryptoProvider's SM2 model-token key; the row records the algorithm.
+    if (suite.modelToken.keyAlg === 'sm2') {
+      if (tokens.sm2 === undefined) throw new Error('model token: the sm suite needs the SM2 model-token key (CryptoProvider)');
+      const { token, version } = await mintModelTokenV4(tokens.sm2.sign, tokens.sm2.publicKey, id, models);
+      await store.setModelKeyVersion(tenantId, id, version, 'sm2');
+      return { [p.modelGateway.apiKeyEnv]: token };
+    }
+    const { token, version } = await mintModelTokenV3(tokens.sign, tokens.publicKey, id, models);
+    await store.setModelKeyVersion(tenantId, id, version, 'ed25519');
     return { [p.modelGateway.apiKeyEnv]: token };
   };
 }
 
 export interface RuntimeConfig {
+  /** Spec 021: the crypto suite; default from GULING_CRYPTO. */
+  suite?: CryptoSuite;
   /** kernel version → runtime-host base URL */
   hosts: Record<string, string>;
   hostSecret: string;
@@ -226,7 +237,12 @@ export interface RuntimeConfig {
    * Instance-bound model gateway credentials v3 (spec 019 AC6): Transit signs (`guling-model-token`); the public key of
    * the returned version verifies the result before the credential is handed out.
    */
-  modelTokens: { sign: (message: Uint8Array) => Promise<{ version: number; signature: Uint8Array }>; publicKey: (version: number) => KeyObject | undefined | Promise<KeyObject | undefined> };
+  modelTokens: {
+    sign: (message: Uint8Array) => Promise<{ version: number; signature: Uint8Array }>;
+    publicKey: (version: number) => KeyObject | undefined | Promise<KeyObject | undefined>;
+    /** Spec 021 (sm): SM2 signing through the CryptoProvider and the published SM2 keys (glm4_). */
+    sm2?: { sign: (id: Uint8Array, message: Uint8Array) => Promise<{ version: number; signature: Uint8Array }>; publicKey: (version: number) => Sm2PublicKey | undefined | Promise<Sm2PublicKey | undefined> };
+  };
   workspaceRoot: string;
   /** The data plane's MCP endpoint, `http(s)://host[:port]/mcp` (spec 010); mounts are `${toolBusUrl}/i/<instance>`. */
   toolBusUrl: string;
@@ -364,7 +380,7 @@ export function withLapseHook(lapse: () => Promise<number>, changed: () => void)
 }
 
 /** `GET /internal/v1/spaces/{id}/data-profile` (spec 039 design 8); any failure counts as "involves patient data". */
-async function dataProfileInvolves(baseUrl: string, signer: Ed25519TokenSigner, tenantId: string, spaceId: string): Promise<boolean> {
+async function dataProfileInvolves(baseUrl: string, signer: ServiceTokenSigner, tenantId: string, spaceId: string): Promise<boolean> {
   const token = signer.sign({ sub: 'guling-server', aud: 'guling-data-plane', typ: 'internal', jti: crypto.randomUUID(), tenantId }, 60);
   const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/internal/v1/spaces/${spaceId}/data-profile`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) });
   if (res.status !== 200) return true;
@@ -396,11 +412,18 @@ export interface NonprodRuntime {
   supervisor: SupervisorClient;
 }
 
-/** The envelope KEKs: main.ts passes Transit; only the test runner falls back to a stable local file backend. */
-export function envelopeFor(runtime: Pick<RuntimeConfig, 'envelope'>, env: Record<string, string | undefined> = process.env): { columns: DekWrapper; hmac: TenantHmac } {
+/**
+ * The envelope KEKs: main.ts passes Transit (intl) or the CryptoProvider (sm); only the test runner falls back to a
+ * stable local file backend — Transit-like files (intl) or the software SM provider over files (sm, spec 021).
+ */
+export function envelopeFor(runtime: Pick<RuntimeConfig, 'envelope'>, env: Record<string, string | undefined> = process.env, suite: CryptoSuite = suiteFromEnv(env)): { columns: DekWrapper; hmac: TenantHmac } {
   if (runtime.envelope !== undefined) return runtime.envelope;
   if (env.NODE_ENV !== 'test') throw new Error('envelope KEKs are required (Transit guling-tenant-<id>)');
   const dir = env.GULING_TEST_KEK_DIR ?? join(tmpdir(), 'guling-test-kek');
+  if (suite.columnAlg === 2) {
+    const provider = new SoftSmProvider({ kv: new FileKv(dir), creates: ['columns', 'instructions'] });
+    return { columns: new ProviderDekWrapper(provider, 'columns'), hmac: new ProviderTenantHmac(provider) };
+  }
   return { columns: new FileDekWrapper(dir, 'columns'), hmac: new FileTenantHmac(dir) };
 }
 
@@ -477,8 +500,8 @@ export const DATA_PLANE_KID = 'data-plane';
 /** Calls the data plane's internal API to execute an approved write (spec 010 AC4); one-time jti per call. */
 export class DataPlaneWriteExecutor implements WriteExecutor {
   private readonly baseUrl: string;
-  private readonly signer: Ed25519TokenSigner;
-  constructor(baseUrl: string, signer: Ed25519TokenSigner) {
+  private readonly signer: ServiceTokenSigner;
+  constructor(baseUrl: string, signer: ServiceTokenSigner) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.signer = signer;
   }
@@ -498,8 +521,8 @@ export class DataPlaneWriteExecutor implements WriteExecutor {
 /** Spec 020 AC3: asks the data plane to create the tenant's handle DEK version 1 (only it can; H1). */
 export class DataPlaneHandleKeys {
   private readonly baseUrl: string;
-  private readonly signer: Ed25519TokenSigner;
-  constructor(baseUrl: string, signer: Ed25519TokenSigner) {
+  private readonly signer: ServiceTokenSigner;
+  constructor(baseUrl: string, signer: ServiceTokenSigner) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.signer = signer;
   }
@@ -515,12 +538,14 @@ export class DataPlaneHandleKeys {
  * Spec 018: the server only verifies checkpoints (public keys); it never holds the signing key or S3 credentials. Without
  * configured keys only the test runner (NODE_ENV=test) gets a throw-away key; anything else refuses to start.
  */
-export function auditKeyringFor(runtime: Pick<RuntimeConfig, 'audit' | 'serverSigningKeyPem' | 'dataPlanePublicKeyPem'>, env: Record<string, string | undefined> = process.env): CheckpointKeyring {
+export function auditKeyringFor(runtime: Pick<RuntimeConfig, 'audit' | 'serverSigningKeyPem' | 'dataPlanePublicKeyPem' | 'suite'>, env: Record<string, string | undefined> = process.env): CheckpointKeyring {
   if (runtime.audit === undefined && env.NODE_ENV !== 'test') throw new Error('audit public keys are required (AUDIT_PUBLIC_KEYS_FILE)');
   return CheckpointKeyring.fromPemBundle(
     runtime.audit?.publicKeysPem ?? generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString(),
-    [createPublicKey(runtime.serverSigningKeyPem).export({ type: 'spki', format: 'pem' }).toString(), runtime.dataPlanePublicKeyPem],
+    [servicePublicPem(runtime.serverSigningKeyPem), runtime.dataPlanePublicKeyPem],
     runtime.audit?.retired,
+    // Spec 021 AC5: an SM2 checkpoint key is accepted only under the sm suite.
+    verifiersFor(runtime.suite ?? suiteFromEnv(env)).checkpointSigAlgs,
   );
 }
 
@@ -537,19 +562,21 @@ export function composeServices(
 ): { db: Database; deps: ServerDeps; credentials: CredentialService; columnKeys: TenantKeyring; runnerPool: RunnerPool } {
   if (overrides.ssoMembers !== undefined && process.env.NODE_ENV === 'production') throw new Error('ssoMembers is a test-only override');
   const db = new Database(config);
+  // Spec 021: the deployment suite (checked against the platform record by main.ts before serving).
+  const suite = runtime.suite ?? suiteFromEnv(process.env);
   // Every business change and its audit row commit together through the ambient transaction (ADR-0016).
   const tx = db;
   const audit = overrides.audit?.(db) ?? databaseAuditSink(db, log);
-  const webSessions = new WebSessionService(new PgWebSessionStore(db));
-  const credentials = new CredentialService(new PgCredentialStore(db));
+  const webSessions = new WebSessionService(new PgWebSessionStore(db), undefined, suite);
+  const credentials = new CredentialService(new PgCredentialStore(db), suite);
   const tenancyRepo = new PgTenancyRepo(db);
   // Spec 020: the columns DEK series — the server creates versions (canCreate) and checks tenant status.
-  const envelope = envelopeFor(runtime);
-  const columnKeys = new TenantKeyring({ purpose: 'columns', store: new PgDekStore(db), wrapper: envelope.columns, canCreate: true, checkTenantStatus: true, log });
+  const envelope = envelopeFor(runtime, process.env, suite);
+  const columnKeys = new TenantKeyring({ purpose: 'columns', store: new PgDekStore(db), wrapper: envelope.columns, canCreate: true, checkTenantStatus: true, log, suite });
   const columns = new ColumnCrypto(columnKeys, db);
   const grantStore = new PgSpaceGrantStore(db, columns);
   // Membership supersedes an open grant or request in the same transaction (spec 017 AC10).
-  const tenancy = new TenancyService({ repo: tenancyRepo, sessions: webSessions, credentials, audit, tx, grants: grantStore, ...(runtime.tenantKeys ? { tenantKeys: runtime.tenantKeys } : {}) });
+  const tenancy = new TenancyService({ repo: tenancyRepo, sessions: webSessions, credentials, audit, tx, grants: grantStore, suite, ...(runtime.tenantKeys ? { tenantKeys: runtime.tenantKeys } : {}) });
   const tenants = new PgTenantDirectory(db);
   const oidcConfig = runtime.oidc ?? { providers: [], allowInsecure: false };
   const providers = new Map<string, OidcProvider>(
@@ -624,7 +651,7 @@ export function composeServices(
       store: instanceStore,
       launcher,
       kernels,
-      instanceSecrets: instanceModelSecrets(runtime.modelTokens, instanceStore),
+      instanceSecrets: instanceModelSecrets(runtime.modelTokens, instanceStore, suite),
       // R92: every nonprod host is watched by runtime-dsh-np-sup (one nonprod host per deployment in v1).
       supervisors: new Map(Object.values(runtime.nonprod?.hosts ?? {}).map((host) => [host, runtime.nonprod!.supervisor])),
       ...(personalHosts === undefined || personalStore === undefined ? {} : { personalHosts, personalStore, executableContent: pluginExecutable, ...(preparation === undefined ? {} : { preparation }) }),
@@ -667,7 +694,7 @@ export function composeServices(
     return space?.kernelVersion ?? kernels.productionVersion();
   };
   const sessionStore = new PgSessionStore(db, columns);
-  const workspace = new WorkspaceService(runtime.workspaceRoot, runtime.fs ?? nodeWorkspaceFs, instructionStore, { log, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) });
+  const workspace = new WorkspaceService(runtime.workspaceRoot, runtime.fs ?? nodeWorkspaceFs, instructionStore, { log, suite, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) });
   const sessions: SessionService = new SessionService({
     audit,
     tx,
@@ -695,7 +722,7 @@ export function composeServices(
             personal: {
               workspace: () => {
                 const fs = new HostInstructionFs(PERSONAL_WORKSPACE_ROOT);
-                return { fs, workspace: new WorkspaceService(PERSONAL_WORKSPACE_ROOT, fs, instructionStore, { log, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) }) };
+                return { fs, workspace: new WorkspaceService(PERSONAL_WORKSPACE_ROOT, fs, instructionStore, { log, suite, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) }) };
               },
               executable: pluginExecutable,
               involvesPatientData: (tenantId: string, spaceId: string) => dataProfileInvolves(runtime.dataPlaneInternalUrl, signer, tenantId, spaceId),
@@ -703,6 +730,8 @@ export function composeServices(
               plugins: pluginSet,
               localTools: localToolsFor,
               kernelPermissions: { handle: (target, request, tools, signal) => kernelPermissions.handle(target, request, tools, signal) },
+              // Spec 021 T024 (A5): the skill-read audit's name HMAC (tenant columns KEK, Transit HMAC).
+              hmac: envelope.hmac,
               toolBusUrl: runtime.personal.loopback?.toolBusUrl ?? 'http://127.0.0.1:18081/mcp',
               // Spec 042 AC10: the current generation's archives and the reviewed skill bodies (definer function).
               currentArchives: async (tenantId: string, instanceId: string) => (await preparationStore?.latestOk(tenantId, instanceId))?.plugins.map((x) => ({ sha256: x.sha256, name: x.name })),
@@ -742,6 +771,7 @@ export function composeServices(
   });
   // Spec 036: presets. Session creation resolves them; the preset service closes sessions through the session service.
   const presets = new PresetService({
+    suite,
     store: presetStore,
     configs: spaceConfigs,
     models: new PgModelCatalogStore(db),
@@ -757,7 +787,8 @@ export function composeServices(
   // Spec 038: connector plugins. Without configured runners the pool has none (every check / trial 503).
   const pluginStore = new PgPluginStore(db);
   const assignmentStore = new PgAssignmentStore(db);
-  const pluginSigner = Ed25519TokenSigner.fromPem(SERVER_KID, runtime.serverSigningKeyPem, createPublicKey(runtime.serverSigningKeyPem).export({ type: 'spki', format: 'pem' }).toString());
+  // Spec 021 table A A3: connector-runner tokens are signed by the suite's algorithm (EdDSA intl / SM2SM3 sm).
+  const pluginSigner = serviceTokenSignerFromPem(suite, SERVER_KID, runtime.serverSigningKeyPem, servicePublicPem(runtime.serverSigningKeyPem));
   let pluginService: PluginService | undefined;
   const runnerPool = new RunnerPool({
     runners: (runtime.plugins?.runners ?? []).map((r) => ({ id: r.id, class: r.class })),
@@ -783,6 +814,7 @@ export function composeServices(
     log,
   });
   pluginService = new PluginService({
+    suite,
     store: pluginStore,
     runners: runnerPool,
     tenancy,
@@ -802,7 +834,8 @@ export function composeServices(
     plugins.onSpaceRolesChanged(tenantId, spaceId, memberId, roles).catch((error: unknown) => log({ level: 'alert', event: 'plugin.trial-close-failed', tenantId, error: String(error).slice(0, 200) })),
   );
   // Registered here, before main's reconcileOnStartup(): interrupted sessions also cancel their to-dos.
-  const signer = Ed25519TokenSigner.fromPem(SERVER_KID, runtime.serverSigningKeyPem, createPublicKey(runtime.serverSigningKeyPem).export({ type: 'spki', format: 'pem' }).toString());
+  // Spec 021 AC11: EdDSA (intl) or SM2SM3 (sm); the verifiers fix the algorithm by the suite.
+  const signer = serviceTokenSignerFromPem(suite, SERVER_KID, runtime.serverSigningKeyPem, servicePublicPem(runtime.serverSigningKeyPem));
   const writes = new PgToolWriteStore(db, columns);
   // Spec 020 AC3: a new tenant gets its column DEK (server) and handle DEK (data plane) version 1; failures only alert.
   const handleKeysClient = new DataPlaneHandleKeys(runtime.dataPlaneInternalUrl, signer);
@@ -826,7 +859,7 @@ export function composeServices(
     kernelPermissions: { decide: (record, memberId, action) => kernelPermissions.decide(record, memberId, action) },
   });
   // Spec 040 AC10: native permission requests of personal instances become `kernel-permission` to-dos.
-  const kernelPermissions: KernelPermissionService = new KernelPermissionService({ store: approvalStore, audit, tx, timeoutSeconds: runtime.personal?.kernelPermissionTimeoutS ?? 600, overdueSource: new PgKernelPermissionOverdueSource(db), appendEvent: (t, sid, type, payload) => sessions.events.append(t, sid, type, payload), sensitive: (text) => intakeWorker?.isSensitive(text) ?? true, log });
+  const kernelPermissions: KernelPermissionService = new KernelPermissionService({ store: approvalStore, audit, hmac: envelope.hmac, tx, timeoutSeconds: runtime.personal?.kernelPermissionTimeoutS ?? 600, overdueSource: new PgKernelPermissionOverdueSource(db), appendEvent: (t, sid, type, payload) => sessions.events.append(t, sid, type, payload), sensitive: (text) => intakeWorker?.isSensitive(text) ?? true, log });
   // Spec 040 AC7: sessions of a rebuilt instance are interrupted; their event streams say why and where the quarantine is.
   onRebuilt = async (tenantId, _instanceId, info) => {
     for (const sid of info.sessions) {
@@ -903,10 +936,11 @@ export function composeServices(
   });
   const intakeHost = marketRt?.intake ?? (marketRt !== undefined && marketRt.intakeHosts.length > 0 ? new HttpIntakeHosts(marketRt.intakeHosts) : undefined);
   let pickIntakeHost: () => string | undefined = noHost;
-  const market = new MarketService({ tenant: marketRepo, platform: platformMarketRepo, audit, tx, formats: marketRt?.identifierFormats ?? [], ...(intakeHost === undefined ? {} : { intakeHost }), archiveMaxBytes: marketRt?.archiveMaxBytes ?? 67_108_864, revocation, log, clock: marketClock, pickHost: () => pickIntakeHost() });
+  const market = new MarketService({ suite, hmac: envelope.hmac, tenant: marketRepo, platform: platformMarketRepo, audit, tx, formats: marketRt?.identifierFormats ?? [], ...(intakeHost === undefined ? {} : { intakeHost }), archiveMaxBytes: marketRt?.archiveMaxBytes ?? 67_108_864, revocation, log, clock: marketClock, pickHost: () => pickIntakeHost() });
   let formatsMatch = marketRt?.gatewayFormatsSha256 === undefined;
   const localFormats = identifierFormatsDigest(marketRt?.identifierFormats ?? [], (t) => createHash('sha256').update(t).digest('hex'));
   const intakeWorker = intakeHost === undefined || marketRt === undefined ? undefined : new MarketIntakeWorker({
+    suite,
     repo: new PgIntakeRepository(db), host: intakeHost, audit, tx, clock: marketClock, log, formats: marketRt.identifierFormats, pathHmacKey: marketRt.pathHmacKey,
     kernels: [...new Set(intakeHost.hosts().map((h) => h.kernelVersion))].flatMap((version) => {
       try {
@@ -921,7 +955,7 @@ export function composeServices(
   if (intakeWorker !== undefined) pickIntakeHost = () => intakeWorker.pickHost();
   // Spec 043: the authoring service (packing on the instance's host, scanning on an intake host, decision on the server).
   const authoringKernel = (kernelVersion: string) => kernels.resolve(kernelVersion, 'personal')?.adapter;
-  const authoring = new AuthoringService({
+  const authoring = new AuthoringService({ hmac: envelope.hmac,
     ports: {
       createSession: async (p, spaceId) => {
         const r = await sessions.createAuthoring(p, spaceId);
@@ -1070,6 +1104,7 @@ export function composeServices(
     return out;
   };
   const dataPluginService = new DataPluginService({
+    suite,
     repo: dataRepo,
     installs: dataInstalls,
     runners: dataRt?.runners ?? [],
@@ -1157,7 +1192,7 @@ export function composeServices(
     runnerPool,
     deps: {
       auth: new AuthService({
-        identity: new LocalIdentityProvider(new PgLoginStore(db)),
+        identity: new LocalIdentityProvider(new PgLoginStore(db), undefined, { suite, log }),
         sessions: webSessions,
         tenants,
         members: tenancyRepo,
@@ -1166,7 +1201,7 @@ export function composeServices(
         log,
         passwordLoginDisabled: new Set(oidcConfig.providers.filter((p) => !p.passwordLogin).map((p) => p.tenantCode)),
       }),
-      oidc: new OidcLoginService({ providers, keys: oidcKeys, tenants, members: overrides.ssoMembers?.(db) ?? new PgSsoMemberStore(db), sessions: webSessions, audit, tx, log }),
+      oidc: new OidcLoginService({ providers, keys: oidcKeys, tenants, members: overrides.ssoMembers?.(db) ?? new PgSsoMemberStore(db), sessions: webSessions, audit, tx, log, suite }),
       loginLimiter: new RateLimiter(),
       // Two requests per SSO login, many staff behind one hospital egress address: a larger, separate bucket.
       ssoLimiter: new RateLimiter(120, 2),
@@ -1184,7 +1219,7 @@ export function composeServices(
       credentials,
       instructions: new InstructionService(instructionStore, { audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
       audit,
-      console: new ConsoleService({ configs: new PgSpaceConfigStore(db), models: new PgModelCatalogStore(db), auditQuery: new PgAuditQueryStore(db), audit, tx, auditors: directory }),
+      console: new ConsoleService({ configs: new PgSpaceConfigStore(db), models: new PgModelCatalogStore(db), auditQuery: new PgAuditQueryStore(db), audit, tx, auditors: directory, auditAlgs: verifiersFor(suite).auditAlgs }),
       runtime: {
         pool,
         reconcileTenantRoutes,
@@ -1260,12 +1295,22 @@ export function composeServices(
               },
             }),
       },
-      internalVerifier: Ed25519TokenSigner.fromPem(DATA_PLANE_KID, undefined, runtime.dataPlanePublicKeyPem),
+      internalVerifier: serviceTokenSignerFromPem(suite, DATA_PLANE_KID, undefined, runtime.dataPlanePublicKeyPem),
       access: { grants, breakGlass, todo, spaceConfig: async (tenantId, spaceId) => (await spaceConfigs.read(tenantId, spaceId))?.raw },
+      crypto: {
+        state: async () => {
+          const p = await readPlatformSuite(db);
+          if (p === undefined) throw new DomainError('unavailable', '密码套件记录缺失');
+          return p;
+        },
+        algorithms: suite.algorithms,
+        provider: suite.passwordScheme === 'pbkdf2-sm3' ? 'soft' : 'transit',
+        softKek: suite.passwordScheme === 'pbkdf2-sm3' && process.env.GULING_ALLOW_SOFT_SM_KEK === '1',
+      },
       archive: {
-        console: new ArchiveConsoleService({ store: new PgArchiveStatusStore(db), keys: auditKeys, maxLagDays: runtime.audit?.maxLagDays ?? 3 }),
+        console: new ArchiveConsoleService({ store: new PgArchiveStatusStore(db), keys: auditKeys, maxLagDays: runtime.audit?.maxLagDays ?? 3, auditAlgs: verifiersFor(suite).auditAlgs }),
         // Spec 018 AC8: 10 exports per member per hour.
-        forensic: new ForensicService({ reader: new PgForensicReader(db), keys: auditKeys, seal: sealPackage, audit, tx, limiter: new RateLimiter(10, 10 / 3600) }),
+        forensic: new ForensicService({ reader: new PgForensicReader(db), keys: auditKeys, seal: (plain, password) => sealPackage(plain, password, suite), audit, tx, limiter: new RateLimiter(10, 10 / 3600), suite }),
       },
     },
   };

@@ -1,5 +1,5 @@
 // Web sessions (spec 002 AC5): opaque tokens, stored as SHA-256, absolute 12h and idle 2h limits.
-import { randomToken, sha256Hex } from '@guling/crypto';
+import { acceptsCredential, credentialHash, randomToken, type CryptoSuite } from '@guling/crypto';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 
@@ -32,17 +32,22 @@ export interface WebSession extends WebSessionRecord {
 export class WebSessionService {
   private readonly store: WebSessionStore;
   private readonly clock: Clock;
+  private readonly suite: CryptoSuite;
 
-  constructor(store: WebSessionStore, clock: Clock = systemClock) {
+  /** `suite` (spec 021 AC11): sm issues `gws2_` (SM3 storage hash); `gws_` stays accepted until the database expires it. */
+  /** `suite`: required (spec 021 review M2); `clock` may be undefined (system clock). */
+  constructor(store: WebSessionStore, clock: Clock | undefined, suite: CryptoSuite) {
+    clock ??= systemClock;
     this.store = store;
     this.clock = clock;
+    this.suite = suite;
   }
 
   /** Always a new token (no session fixation). */
   async issue(tenantId: string, memberId: string): Promise<{ token: string; expiresAt: Date }> {
-    const token = randomToken('gws');
+    const token = randomToken(this.suite.credentialPrefixes.webSession);
     const expiresAt = new Date(this.clock.now().getTime() + SESSION_ABSOLUTE_MS);
-    await this.store.insert(sha256Hex(token), tenantId, memberId, expiresAt);
+    await this.store.insert(credentialHash(token), tenantId, memberId, expiresAt);
     return { token, expiresAt };
   }
 
@@ -51,8 +56,9 @@ export class WebSessionService {
    * keep an unattended session alive past the idle timeout.
    */
   async authenticate(token: string | undefined, options: { touch?: boolean } = {}): Promise<WebSession | undefined> {
-    if (token === undefined || !/^gws_[A-Za-z0-9_-]{43}$/.test(token)) return undefined;
-    const tokenHash = sha256Hex(token);
+    if (token === undefined || !/^gws2?_[A-Za-z0-9_-]{43}$/.test(token) || !acceptsCredential(this.suite, token, 'webSession')) return undefined;
+    // The prefix chooses the storage hash (gws_ SHA-256, gws2_ SM3); old-prefix rows expire 24 h after the switch.
+    const tokenHash = credentialHash(token);
     let record: WebSessionRecord | undefined;
     try {
       record = await this.store.lookup(tokenHash);

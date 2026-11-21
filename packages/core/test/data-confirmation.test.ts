@@ -1,4 +1,5 @@
 // Spec 044 AC5 / AC2 (design 2.3): signatures, confirmations that only tighten, carry-over per install, role ceilings.
+import { testSuite } from '@guling/crypto';
 import { describe, expect, it } from 'vitest';
 import { carriesOver, confirmationProblem, dataHandleNamespace, effectiveRoles, nextSpaceRoles, observedToolProblem, rolesAllow, toolDescriptorOf, toolSignature, type Confirmation, type DataToolDecl } from '../src/data-plugins/index.ts';
 
@@ -37,10 +38,10 @@ describe('AC5 工具确认', () => {
   });
 
   it('REQ-DP-009 签名覆盖名称、说明与输入模式且与键序无关', () => {
-    const a = toolSignature({ name: 't', description: 'd', inputSchema: { a: 1, b: 2 } });
+    const a = toolSignature({ name: 't', description: 'd', inputSchema: { a: 1, b: 2 } }, testSuite().hash);
     expect(a).toMatch(/^[0-9a-f]{64}$/);
-    expect(toolSignature({ name: 't', description: 'd', inputSchema: { b: 2, a: 1 } })).toBe(a);
-    expect(toolSignature({ name: 't', description: 'd2', inputSchema: { a: 1, b: 2 } })).not.toBe(a);
+    expect(toolSignature({ name: 't', description: 'd', inputSchema: { b: 2, a: 1 } }, testSuite().hash)).toBe(a);
+    expect(toolSignature({ name: 't', description: 'd2', inputSchema: { a: 1, b: 2 } }, testSuite().hash)).not.toBe(a);
   });
 
   it('REQ-DP-009 工具确认按安装记录，同一归档的两个安装互不沿用', () => {

@@ -196,12 +196,18 @@ export class MemorySsoStore implements SsoMemberStore {
   async findByFoldedLogin(_t: string, folded: string) {
     return this.rows.filter((r) => r.login.toLowerCase() === folded).map((r) => ({ ...r }));
   }
-  async bind(_t: string, memberId: string, issuer: string, hmac: string) {
+  async bind(_t: string, memberId: string, issuer: string, hmac: string, alg: 'sha256' | 'sm3' = 'sha256') {
     if (this.rows.some((r) => r.idpIssuer === issuer && r.idpSubjectHmac === hmac)) return 'conflict' as const;
     const m = this.rows.find((r) => r.id === memberId)!;
     if (m.idpIssuer !== null) return 'not-bound' as const;
-    Object.assign(m, { idpIssuer: issuer, idpSubjectHmac: hmac });
+    Object.assign(m, { idpIssuer: issuer, idpSubjectHmac: hmac, idpSubjectAlg: alg });
     return 'bound' as const;
+  }
+  async rebindAlg(_t: string, memberId: string, oldHmac: string, newHmac: string) {
+    const m = this.rows.find((r) => r.id === memberId);
+    if (m === undefined || (m.idpSubjectAlg ?? 'sha256') !== 'sha256' || m.idpSubjectHmac !== oldHmac) return false;
+    Object.assign(m, { idpSubjectHmac: newHmac, idpSubjectAlg: 'sm3' });
+    return true;
   }
   async lockForLogin(_t: string, memberId: string) {
     const m = this.rows.find((r) => r.id === memberId);

@@ -1,4 +1,5 @@
 // Spec 036 AC6 / ADR-0043: the tool bus in draft-preset trial sessions (one-lookup path, as in production).
+import { testSuite } from '@guling/crypto';
 import { describe, expect, it } from 'vitest';
 import { CredentialService, TRIAL_BUILTIN_BEHAVIOUR, ToolBusService, type AuditEvent, type ToolContext, type ToolDescriptor, type ToolWriteStore } from '@guling/core';
 import { MemoryCredentialStore } from '../../../packages/core/test/fakes.ts';
@@ -23,7 +24,7 @@ const strip = (a: AuditEvent[]) =>
 const noWrites: ToolWriteStore = { insert: async () => undefined, get: async () => undefined, transition: async () => false };
 
 async function setup(o: { ctx?: Partial<ToolContext> } = {}) {
-  const credentials = new CredentialService(new MemoryCredentialStore());
+  const credentials = new CredentialService(new MemoryCredentialStore(), testSuite());
   const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null });
   const audits: AuditEvent[] = [];
   const events: Record<string, unknown>[] = [];

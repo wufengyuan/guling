@@ -1,7 +1,8 @@
 // Break acknowledgements (spec 018 AC2, AC3, AC5): registered by the database owner only, append-only, with their
 // `audit.break-acked` row in the same transaction. The anomalous checkpoint stays in the WORM archive regardless.
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { canonicalJson, parseCheckpointBody } from '@guling/core';
+import { hashByName } from '@guling/crypto';
 import type { Database } from './pool.ts';
 
 export const ACK_CODE = /^[a-z][a-z0-9-]{2,40}$/;
@@ -73,11 +74,14 @@ export async function registerAck(db: Database, req: AckRequest): Promise<AckRes
       Object.assign(fields, { checkpointSeq: t.checkpointSeq, objects: JSON.parse(objects) as unknown });
     }
     const body = canonicalJson(fields);
-    const hash = createHash('sha256').update(body, 'utf8').digest('hex');
+    // Spec 021 AC7: the acknowledgement hash follows the platform suite (the trigger refuses sha256 under sm).
+    const suite = (await tx.query<{ s: string }>('select guling_crypto_suite() as s')).rows[0]!.s;
+    const hashAlg = suite === 'sm' ? 'sm3' : 'sha256';
+    const hash = hashByName(hashAlg)!.hex(Buffer.from(body, 'utf8'));
     const inserted = await tx.query<{ seq: string }>(
-      `insert into audit_break_acks (tenant_id, id, seq, kind, checkpoint_seq, session_id, watermark, objects, code, ticket, rebase_seq, rebase_head, body, hash, dek_purpose, dek_version, dek_alg, dek_kcv)
-       values ($1, $2, 0, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) returning seq::text`,
-      [tid, id, t.kind, row.checkpointSeq, row.sessionId, row.watermark, row.objects, req.code, req.ticket, row.rebaseSeq, row.rebaseHead, body, hash, dek?.purpose ?? null, dek?.version ?? null, dek?.alg ?? null, dek?.kcv ?? null],
+      `insert into audit_break_acks (tenant_id, id, seq, kind, checkpoint_seq, session_id, watermark, objects, code, ticket, rebase_seq, rebase_head, body, hash, dek_purpose, dek_version, dek_alg, dek_kcv, hash_alg)
+       values ($1, $2, 0, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) returning seq::text`,
+      [tid, id, t.kind, row.checkpointSeq, row.sessionId, row.watermark, row.objects, req.code, req.ticket, row.rebaseSeq, row.rebaseHead, body, hash, dek?.purpose ?? null, dek?.version ?? null, dek?.alg ?? null, dek?.kcv ?? null, hashAlg],
     );
     const after = {
       kind: t.kind,

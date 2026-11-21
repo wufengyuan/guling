@@ -1,3 +1,4 @@
+import { testSuite } from '@guling/crypto';
 import { describe, expect, it } from 'vitest';
 import { assertRoutesUsable, presetContentHash, validatePreset, type CatalogModel, type PresetContent } from '../../src/index.ts';
 
@@ -17,9 +18,9 @@ const codes = (c: PresetContent, s: Space = space) => validatePreset(c, s, catal
 describe('REQ-FAC-001 preset 字段校验与上限', () => {
   it('accepts a valid preset and hashes it canonically (tool order and duplicates do not matter)', () => {
     expect(validatePreset(content(), space, catalog)).toEqual([]);
-    expect(presetContentHash(content({ tools: ['b_x', 'a_y', 'a_y'] }))).toBe(presetContentHash(content({ tools: ['a_y', 'b_x'] })));
-    expect(presetContentHash(content())).toMatch(/^[0-9a-f]{64}$/);
-    expect(presetContentHash(content({ instructions: 'x' }))).not.toBe(presetContentHash(content()));
+    expect(presetContentHash(content({ tools: ['b_x', 'a_y', 'a_y'] }), testSuite().hash)).toBe(presetContentHash(content({ tools: ['a_y', 'b_x'] }), testSuite().hash));
+    expect(presetContentHash(content(), testSuite().hash)).toMatch(/^[0-9a-f]{64}$/);
+    expect(presetContentHash(content({ instructions: 'x' }), testSuite().hash)).not.toBe(presetContentHash(content(), testSuite().hash));
   });
   it('enforces title, description, instruction byte and tool count limits', () => {
     expect(codes(content({ title: '' }))).toContain('preset-content-invalid');

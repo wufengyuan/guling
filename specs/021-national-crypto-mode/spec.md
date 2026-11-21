@@ -11,7 +11,7 @@ roadmap-step: 4.3c（见 docs/06-roadmap/step-4.3-split.md）
 
 - NFR-CMP-001：国密模式下签名用 SM2、杂凑用 SM3、对称加密用 SM4，**古灵自身的每一处密码应用**都切换或列入显式例外清单；以 `GULING_CRYPTO=sm` 运行全套单元、契约、隔离测试与冒烟全部通过（路线图 4.3 原完成标准，拆分后为 4.3c 的完成标准）。
 - REQ-OPS-004 第三部分"支持国密算法切换"：部署级、安装时选定或以一次维护窗口单向切换；切换后存量数据按各自的算法标识永远可验证、可解密，不改写历史；切换后旧算法的**签名能力**被收回（只保留验证与解密）。
-- 决策依据 [ADR-0026](../../docs/02-architecture/adr/0026-national-crypto-mode.md)（proposed，已按规格 021 的实测与两轮审查修订正文；对其他 ADR 的修订写在 ADR-0026 的"对既有 ADR 的修订"一节）。
+- 决策依据 [ADR-0026](../../docs/02-architecture/adr/0026-national-crypto-mode.md)（accepted，已按规格 021 的实测与两轮审查修订正文；对其他 ADR 的修订写在 ADR-0026 的"对既有 ADR 的修订"一节，并已作为 2026-11-16 的补充写入被修订的六个 ADR，只属于切换的部分标为第二部分）。
 - 规格 018 / ADR-0023 的推迟项：SM2 / SM3 检查点、校验工具双模式。
 - 规格 012 / ADR-0019 的推迟项：句柄方案 2、存量租户例外、句柄 HMAC 密钥导入 Transit 的评估（结论：本步不采用，理由见设计）。
 - 规格 020 的推迟项：密文 `alg = 2`、SM4 DEK 的密钥包装（`KeyWrapper` 端口）、删除 `LegacyHandleOpener` 与句柄回填子命令。
@@ -186,8 +186,13 @@ roadmap-step: 4.3c（见 docs/06-roadmap/step-4.3-split.md）
 - 2026-11-15 按复审修订：口令在按前缀选择之外，`scrypt$` 情形另跑一次伪 PBKDF2-SM3 以均衡时间（N1）；切换从 `pg_roles` 枚举并锁定全部非所有者登录角色、只恢复被改动的（N2）；轮换遇到已存在的版本路径即中止告警（N3）；`provider` / `softKek` 只返回给平台管理员（N4）；OpenBao 策略写出完整能力（见设计）。
 
 - 注记（2026-11-16，[规格 036](../036-agent-factory-presets/spec.md) 实施，步骤 6.2）：规格 036 的内容杂凑与说明文件杂凑暂用 `node:crypto` SHA-256（main 尚无 `CryptoSuite`）；4.3c 合入时迁到 `CryptoSuite.hash`（国密模式 SM3）。`pr1` 的 `doc-review` 用途 `preset` 随 4.4 恢复登记。
+- 2026-11-16 步骤 4.3c 拆分（协调者按用户要求；ADR-0026 accepted，决策不变）：第一部分交付国密原语、带算法标识的格式、迁移 0021、`CryptoProvider` 与软件提供方、句柄方案 2、凭据与口令的国密路径与离线校验工具，全部经 `CryptoSuite` 抽象并有单元 / 隔离测试，但 `sm` **不可选用**（`SM_SUITE_ENABLED = false`：`GULING_CRYPTO=sm` 启动即以 `crypto.sm-not-enabled` 拒绝；`ops_crypto_switch_to_sm()`、`secrets:init-sm` 与 `sm` 的轮换 / 退役命令同样拒绝；`stack:up` 不加载 `sm` 策略集）；第二部分完成切换、控制台、全套 `sm` 测试与性能后再启用。各验收标准的归属：
+  - **第一部分交付**：AC2、AC3、AC5、AC6、AC7、AC8、AC9、AC10、AC11；AC1（套件、选择、平台记录、启动核对与 60 秒复读、`sm` 自检、源码约束均已实现，`GULING_CRYPTO=sm` 暂时以 `crypto.sm-not-enabled` 拒绝启动）。第一部分只在 `intl` 下运行全套测试；`intl` 的校验方只接受 `intl` 的标识（口令 `scrypt$`、检查点 `v ≤ 2` 与 Ed25519 公钥、句柄方案 1），`sm` 的标识在 `intl` 下一律拒绝（AC5，测试）。
+  - **第一部分部分交付**：AC4（`sm` 路径的每个用途已实现并以单元测试断言，"`intl` 与 `sm` 各断言一次"的全套运行随第二部分）；AC12（只有数据库过程 `ops_crypto_switch_to_sm()`、`ops_crypto_switch_busy`、`ops_crypto_switch_resume`，隔离测试在临时库中验证去掉守卫后的过程体；迁移后的过程第一句即以 `crypto.sm-not-enabled` 拒绝；`pnpm crypto:switch-sm` 命令、OpenBao 阶段、`sm` 策略集的应用与 `audit.alg-switched` 的实际写入随第二部分）；AC13（只有接口 `GET /api/admin/crypto`，返回 `intl` 信息；提供方告警只在 `sm` 下出现、控制台页面，均随第二部分）。
+  - **推迟到第二部分**：AC14（性能）、AC15（全套测试在 `sm` 下通过）、AC16（合规对照）与 `GULING_CRYPTO=sm` 下的 `pnpm test:contract`。
 - 2026-11-21 规格修订（阶段 9 之后，P2 准备）：本步收窄为第一部分，迁移改号，新增 AC17–AC20（阶段 9 的密码用途、阶段 9 服务拒绝 `sm`、加密覆盖门禁、合入验证），见下一节。**修订已批准（2026-11-21，文档一致性复审通过）**（文档一致性审查；AC17、AC19 另过安全审查）。
 - 2026-11-21 按审查意见修改：AC17 把 A4 的持久化 / 审计值、A5、A17 移出"逐字节一致"，改为带密钥 HMAC 且不可用即拒绝；AC17、AC18 写明测试名；AC19 增加外部自由文本列规则；协调者决定 4–7。
+- 2026-11-22 实施偏离与审查修订（步骤 4.3c 第一部分）：见设计修订记录"2026-11-22 实施偏离（步骤 4.3c 第一部分）"（迁移 0032 / 0033、表 A A27 / A28、市场与草稿打包的审计摘要改为租户 HMAC、`suite` 改为必需参数、旧前缀凭据由查找函数限定等）。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
 
@@ -200,7 +205,7 @@ roadmap-step: 4.3c（见 docs/06-roadmap/step-4.3-split.md）
 
 ### 过时与改写
 
-- "本规格的迁移：`0021_national_crypto.sql`"：0021 已被 `0021_presets.sql`（规格 036）占用，0022–0029 为阶段 9，0030 预留给规格 049（9.7a）。合入时取下一个空号（P1 完成后预计 `0031_national_crypto.sql`）；本规格、设计与任务中凡写"迁移 0021"处均按此理解。
+- "本规格的迁移：`0021_national_crypto.sql`"：0021 已被 `0021_presets.sql`（规格 036）占用，0022–0029 为阶段 9，0030 预留给规格 049（9.7a）。合入时取下一个空号（P1 完成后预计 `0031_national_crypto.sql`）；本规格、设计与任务中凡写"迁移 0021"处均按此理解。（**实际为 0032**——0031 = 规格 049 的 `0031_review_taint_persistence`——**审查修订另有 0033**）
 - 硬前置"4.3a / 4.3b 已合入"已成立（路线图 4.3a、4.3b 为 done）。
 - AC15 原为"4.3c 完成标准"，改为 8.2 的完成标准；本步完成标准为路线图 4.3c 行与 AC20。
 - 规格 036、038 实施注记中"4.3c 合入时迁到 `CryptoSuite`"由本步兑现（AC17）。

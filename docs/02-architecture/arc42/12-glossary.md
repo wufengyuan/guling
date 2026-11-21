@@ -30,3 +30,9 @@ status: approved (autonomous, 2026-11-13)
 | 反馈片段 | 成员逐次勾选分享时，服务端复制的一个回合（用户消息 + 助手回复）与其意见、更正，只对空间负责人可见，转换或忽略后置空 |
 | 试跑池 | `pool = trial` 的实例（`kernel_instances.trial`），只承载试跑会话（草稿 preset、6.4 的草稿插件）；与空间实例不共用实例，空闲即停止（ADR-0043，规格 036） |
 | 说明层 | preset 会话的 server 合并说明文件：成员目录的同级目录中一个 AGENTS.md，个人说明 → preset → 空间 / 租户规则重申 → 平台文本收尾；不是安全边界（R99，规格 036） |
+| 密码套件（CryptoSuite） | 部署级算法套件：`intl`（SHA-256、Ed25519、AES-256-GCM、scrypt）或 `sm`（SM3、SM2、SM4-CTR + HMAC-SM3、PBKDF2-SM3）；由 `GULING_CRYPTO` 选择、与平台记录 `platform_crypto_suite` 核对；业务代码按套件能力分支，不比较名称（规格 021，ADR-0026） |
+| 算法标识 | 每种持久化或跨进程格式自带的算法字段（审计行 `alg`、检查点 `v` / `hashAlg`、DEK `alg`、令牌 `alg`、凭据前缀、标注 `v` 等）；校验方只按它选择算法，且须在套件允许的集合内，从不换算法重试 |
+| `aead2` | SM4-CTR + HMAC-SM3 的先加密后认证构造（子密钥经 HKDF-SM3 派生，先校验标签再解密），列加密 `alg = 2` 与取证包 v2 使用 |
+| 句柄方案 | 实体句柄的派生方案：1 = HMAC-SHA256，2 = HKDF-SM3 每租户密钥 + HMAC-SM3；按租户首次使用时固定（`tenants.handle_scheme`） |
+| 软件 KEK | 无密码机时以 OpenBao KV 条目保存的 SM4 密钥加密密钥（`SoftSmProvider`），相对 Transit 有能力损失（R30），须显式闸门启用 |
+| 租户 HMAC 摘要 | 以租户 KEK 的 HMAC（intl 为 Transit HMAC-SHA256）对短值（内核参数杂凑、技能名、路径）求的带密钥摘要，代替可被字典还原的不带密钥 SHA-256；不可用即拒绝（规格 021 T024） |

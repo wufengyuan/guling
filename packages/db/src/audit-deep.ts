@@ -3,8 +3,10 @@
 // time rule; "leaves without rows" without a `session.purged` audit; optionally the archived leaves.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { suiteById, verifiersFor, type CryptoSuite } from '@guling/crypto';
 import {
   archivedLeaves,
+  auditAlgStep,
   auditHash,
   checkpointProblems,
   eventsRoot,
@@ -12,6 +14,7 @@ import {
   parseCheckpointBody,
   sessionSegmentProblem,
   type CheckpointBody,
+  type AlgReason,
   type CheckpointKeysPort,
   type StoredAck,
   type StoredCheckpoint,
@@ -24,7 +27,12 @@ export interface ChainSummary {
   count: number;
   head: string;
   firstType: string | undefined;
-  failure?: { seq: number; reason: 'gap' | 'prev-mismatch' | 'hash-mismatch' | 'unknown-alg' };
+  failure?: { seq: number; reason: 'gap' | 'prev-mismatch' | 'hash-mismatch' | AlgReason };
+}
+
+/** The platform record's suite (`guling_crypto_suite()`); a missing record throws. */
+export async function platformSuite(db: Database): Promise<CryptoSuite> {
+  return suiteById((await db.withPlatform((tx) => tx.query<{ s: string }>('select guling_crypto_suite() as s'))).rows[0]!.s);
 }
 
 /** Streams the chain in batches (no full read into memory). */
@@ -32,6 +40,9 @@ export async function verifyChainStreaming(db: Database, tenantId: string): Prom
   let prev = GENESIS_HASH;
   let expect = 1;
   let firstType: string | undefined;
+  let prevAlg: string | undefined;
+  // Spec 021 AC5: the platform suite decides the allowed set (intl {sha256}; sm {sha256, sm3}); a missing record throws.
+  const allowed = verifiersFor(await platformSuite(db)).auditAlgs as ReadonlySet<string>;
   for (;;) {
     const { rows } = await db.withTenant(tenantId, (tx) => tx.query<Parameters<typeof toAuditRow>[0]>(`select ${AUDIT_COLS} from audit_events where seq >= $1 order by audit_events.seq limit 5000`, [expect]));
     if (rows.length === 0) break;
@@ -39,7 +50,9 @@ export async function verifyChainStreaming(db: Database, tenantId: string): Prom
       const row = toAuditRow(raw);
       firstType ??= row.type;
       if (row.seq !== expect) return { ok: false, count: expect - 1, head: prev, firstType, failure: { seq: expect, reason: 'gap' } };
-      if (row.alg !== 'sha256') return { ok: false, count: expect - 1, head: prev, firstType, failure: { seq: row.seq, reason: 'unknown-alg' } };
+      const step = auditAlgStep(prevAlg, row, allowed);
+      if (step !== undefined) return { ok: false, count: expect - 1, head: prev, firstType, failure: { seq: row.seq, reason: step } };
+      prevAlg = row.alg;
       if (row.prevHash !== prev) return { ok: false, count: expect - 1, head: prev, firstType, failure: { seq: row.seq, reason: 'prev-mismatch' } };
       if (auditHash(tenantId, row) !== row.hash) return { ok: false, count: expect - 1, head: prev, firstType, failure: { seq: row.seq, reason: 'hash-mismatch' } };
       prev = row.hash;
@@ -85,6 +98,8 @@ function archiveLeavesFrom(dir: string): Map<number, Map<string, string[]>> {
 
 export async function deepVerify(db: Database, tenantId: string, keys: CheckpointKeysPort, archiveDir?: string): Promise<DeepReport> {
   const problems: string[] = [];
+  // Spec 021 AC5: the platform suite decides the checkpoint versions accepted (intl v ≤ 2; sm v ≤ 3).
+  const allowedVersions = verifiersFor(await platformSuite(db)).checkpointVersions;
   const notes: string[] = [];
   const acks = await readAcks(db, tenantId);
   const ackedSessions = new Set(acks.filter((a) => a.kind === 'session').map((a) => a.sessionId));
@@ -96,17 +111,18 @@ export async function deepVerify(db: Database, tenantId: string, keys: Checkpoin
   let previous: StoredCheckpoint | undefined;
   for (const cp of cps) {
     if (cp.seq !== (previous?.seq ?? 0) + 1) problems.push(`检查点 ${cp.seq}：序号不连续`);
-    for (const p of checkpointProblems(cp, keys, previous)) problems.push(`检查点 ${cp.seq}：${p}`);
+    for (const p of checkpointProblems(cp, keys, previous, allowedVersions)) problems.push(`检查点 ${cp.seq}：${p}`);
     const head = cp.auditSeq === 0 ? GENESIS_HASH : (await db.withTenant(tenantId, (tx) => tx.query<{ hash: string }>('select hash from audit_events where seq = $1', [cp.auditSeq]))).rows[0]?.hash;
     if (head !== cp.auditHead) problems.push(`检查点 ${cp.seq}：链头 ${cp.auditSeq} 已不在或被改写`);
     const own = leaves.filter((l) => l.checkpointSeq === cp.seq);
-    if (eventsRoot(own.map((l) => l.leaf)) !== cp.eventsRoot || own.length !== cp.eventsLeaves) problems.push(`检查点 ${cp.seq}：根或叶子数与数据库叶子不符`);
+    if (eventsRoot(own.map((l) => l.leaf), cp.hashAlg) !== cp.eventsRoot || own.length !== cp.eventsLeaves) problems.push(`检查点 ${cp.seq}：根或叶子数与数据库叶子不符`);
     const body = parseCheckpointBody(cp.body);
     if (body !== undefined && (body.sessionEvents.root !== cp.eventsRoot || body.sessionEvents.leaves !== own.length)) problems.push(`检查点 ${cp.seq}：签名正文中的根与叶子不符`);
     previous = cp;
   }
   // Sessions: recompute segments of every session that still has rows; leaves without rows need a session.purged audit.
   const cutoffs = new Map(cps.map((c) => [c.seq, c.cutoff]));
+  const algs = new Map(cps.map((c) => [c.seq, c.hashAlg]));
   const sessions = [...new Set(leaves.map((l) => l.sessionId))];
   const events = new PgSessionEventSource(db);
   for (const sessionId of sessions) {
@@ -123,7 +139,7 @@ export async function deepVerify(db: Database, tenantId: string, keys: Checkpoin
     }
     const segs = leaves.filter((l) => l.sessionId === sessionId);
     const covered = rows.slice(0, segs.at(-1)!.to);
-    const problem = sessionSegmentProblem(tenantId, sessionId, covered, segs, cutoffs);
+    const problem = sessionSegmentProblem(tenantId, sessionId, covered, segs, cutoffs, (seq) => algs.get(seq) ?? 'sha256');
     if (problem !== undefined) problems.push(`会话 ${sessionId}：${problem}`);
   }
   let archiveCompared = false;

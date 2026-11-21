@@ -1,6 +1,6 @@
 // Tool directory (spec 010 AC1): the built-in ask_user plus every connector tool whose `_meta.guling` is valid.
 import { toolIntakeProblem, type DataLevel, type GuardOptions, type ListedTool, type ToolCatalog, type ToolDescriptor, type ToolKind } from '@guling/core';
-import type { Ed25519TokenSigner } from '@guling/crypto';
+import type { ServiceTokenSigner } from '@guling/crypto';
 
 export interface CatalogEntry extends ToolDescriptor {
   description: string;
@@ -69,12 +69,12 @@ export class RegistryCatalog implements ToolCatalog {
   private entries = new Map<string, CatalogEntry>([[ASK_USER.name, ASK_USER]]);
   private timer: NodeJS.Timeout | undefined;
   private readonly connectors: ConnectorRegistration[];
-  private readonly signer: Ed25519TokenSigner;
+  private readonly signer: ServiceTokenSigner;
   private readonly rpc: Rpc;
   private readonly log: (e: Record<string, unknown>) => void;
   private readonly guard: GuardOptions;
 
-  constructor(deps: { connectors: ConnectorRegistration[]; signer: Ed25519TokenSigner; rpc: Rpc; log?: (e: Record<string, unknown>) => void; guard?: GuardOptions }) {
+  constructor(deps: { connectors: ConnectorRegistration[]; signer: ServiceTokenSigner; rpc: Rpc; log?: (e: Record<string, unknown>) => void; guard?: GuardOptions }) {
     this.connectors = deps.connectors;
     this.signer = deps.signer;
     this.rpc = deps.rpc;

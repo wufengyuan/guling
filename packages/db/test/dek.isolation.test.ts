@@ -6,6 +6,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Database, migrate } from '../src/index.ts';
 import { localDbConfig } from '../src/local.ts';
+import { suiteDb } from './crypto-fixtures.ts';
 
 const owner = new Database(localDbConfig());
 const app = new Database({ appUrl: localDbConfig('guling_app').appUrl, maxConnections: 2 });
@@ -158,6 +159,37 @@ describe('NFR-SEC-001 tenant_data_keys（规格 020 AC3）', () => {
     for (const d of [app, dp, gw]) {
       for (const type of ['crypto.dek-created', 'crypto.dek-rewrapped', 'data.reencrypted']) {
         await expect(d.withTenant(t, (tx) => tx.query("insert into audit_events (tenant_id, type, actor, target, payload) values ($1, $2, 'system', 'x', '{}')", [t, type]))).rejects.toThrow(/written only by the database functions/);
+      }
+    }
+  });
+});
+
+const smkek = (k = 1) => `smkek:v${k}:${randomBytes(60).toString('base64')}`;
+describe('REQ-OPS-004 dek_insert 按套件限制 alg、data-plane 不能登记列 DEK（规格 021 AC9）', () => {
+  it('intl creates only alg 1 (vault:), sm only alg 2 (smkek: / hsm:); the wrapping prefix must name the KEK version', async () => {
+    for (const suite of ['intl', 'sm'] as const) {
+      const d = await suiteDb({ init: suite });
+      try {
+        const t = await d.tenant();
+        const appx = d.as('guling_app');
+        const dpx = d.as('guling_dataplane');
+        const ins = (db: Database, purpose: string, alg: number, w: string, v = 1) =>
+          db.withTenant(t, (tx) => tx.query<{ ok: boolean }>('select dek_insert($1, $2, $3::smallint, $4, 1, $5) as ok', [purpose, v, alg, w, kcv()])).then((r) => r.rows[0]!.ok);
+        if (suite === 'intl') {
+          await expect(ins(appx, 'columns', 2, smkek())).rejects.toThrow(/creates only alg 1/);
+          expect(await ins(appx, 'columns', 1, wrapped())).toBe(true);
+        } else {
+          await expect(ins(appx, 'columns', 1, wrapped())).rejects.toThrow(/creates only alg 2/);
+          await expect(ins(appx, 'columns', 2, wrapped())).rejects.toThrow(/tenant_data_keys_wrapped/);
+          await expect(ins(appx, 'columns', 2, smkek(2))).rejects.toThrow(/tenant_data_keys_wrapped/);
+          expect(await ins(appx, 'columns', 2, smkek())).toBe(true);
+          expect(await ins(appx, 'columns', 2, `hsm:vendor-x:v1:${randomBytes(60).toString('base64')}`, 2)).toBe(true);
+          // The data plane can wrap with the columns KEK in software (R30) but cannot register a columns DEK.
+          await expect(ins(dpx, 'columns', 3, smkek())).rejects.toThrow(/may not create/);
+          expect(await ins(dpx, 'handles', 2, smkek())).toBe(true);
+        }
+      } finally {
+        await d.drop();
       }
     }
   });

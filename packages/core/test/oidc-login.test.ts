@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { INTL, SM, type CryptoSuite, testSuite } from '@guling/crypto';
 import {
   OidcFailure,
   OidcLoginService,
@@ -33,7 +34,7 @@ class MemorySsoStore implements SsoMemberStore {
   async findByFoldedLogin(_t: string, folded: string) {
     return this.rows.filter((r) => r.login.toLowerCase() === folded).map((r) => ({ ...r }));
   }
-  async bind(_t: string, memberId: string, issuer: string, hmac: string) {
+  async bind(_t: string, memberId: string, issuer: string, hmac: string, alg: 'sha256' | 'sm3' = 'sha256') {
     const m = this.rows.find((r) => r.id === memberId)!;
     if (this.raceBinding !== undefined) {
       Object.assign(m, { idpIssuer: this.raceBinding.issuer, idpSubjectHmac: this.raceBinding.subjectHmac });
@@ -41,8 +42,14 @@ class MemorySsoStore implements SsoMemberStore {
     }
     if (this.rows.some((r) => r.idpIssuer === issuer && r.idpSubjectHmac === hmac)) return 'conflict' as const;
     if (m.idpIssuer !== null || !m.ssoEnabled || m.status !== 'active') return 'not-bound' as const;
-    Object.assign(m, { idpIssuer: issuer, idpSubjectHmac: hmac });
+    Object.assign(m, { idpIssuer: issuer, idpSubjectHmac: hmac, idpSubjectAlg: alg });
     return 'bound' as const;
+  }
+  async rebindAlg(_t: string, memberId: string, oldHmac: string, newHmac: string) {
+    const m = this.rows.find((r) => r.id === memberId);
+    if (m === undefined || (m.idpSubjectAlg ?? 'sha256') !== 'sha256' || m.idpSubjectHmac !== oldHmac) return false;
+    Object.assign(m, { idpSubjectHmac: newHmac, idpSubjectAlg: 'sm3' });
+    return true;
   }
   async lockForLogin(_t: string, memberId: string) {
     const m = this.rows.find((r) => r.id === memberId);
@@ -68,7 +75,7 @@ class FakeClient implements OidcClient {
   }
 }
 
-function setup(options: { failAudit?: string; tenantStatus?: 'active' | 'disabled' } = {}) {
+function setup(options: { failAudit?: string; tenantStatus?: 'active' | 'disabled'; suite?: CryptoSuite } = {}) {
   const store = new MemorySsoStore();
   const sessionStore = new MemoryWebSessionStore();
   const client = new FakeClient();
@@ -96,7 +103,7 @@ function setup(options: { failAudit?: string; tenantStatus?: 'active' | 'disable
     keys,
     tenants: { byCode: async (code) => (code === 'demo-hospital' || code === 'other-hospital' ? { id: TENANT, status: options.tenantStatus ?? 'active' } : undefined) },
     members: store,
-    sessions: new WebSessionService(sessionStore, clock),
+    sessions: new WebSessionService(sessionStore, clock, testSuite()),
     audit: {
       record: (e) => {
         if (options.failAudit === e.type) throw new Error('audit down');
@@ -106,6 +113,7 @@ function setup(options: { failAudit?: string; tenantStatus?: 'active' | 'disable
     tx,
     log: (e) => void logs.push(e),
     clock,
+    ...(options.suite === undefined ? {} : { suite: options.suite }),
   });
   /** Runs start and builds the callback query the IdP would send. */
   const begin = async (tenantCode = 'demo-hospital') => {
@@ -335,5 +343,44 @@ describe('REQ-AUD-001 单位账号登录审计（规格 016 AC2、AC5）', () =>
     const disabled = new OidcLoginService({ ...(s.svc as unknown as { deps: ConstructorParameters<typeof OidcLoginService>[0] }).deps, tenants: { byCode: async () => ({ id: TENANT, status: 'disabled' }) } });
     await expect(disabled.finish('demo-hospital', b.cookie, b.query)).rejects.toThrow();
     expect(failedReason(s.events)).toEqual(['disabled']);
+  });
+});
+
+describe('NFR-SEC-002 状态 Cookie v2.、v1. 在 sm 下被拒、主体 HMAC-SM3 与存量绑定改写（规格 021 AC11）', () => {
+  it('sm seals v2. (aead2, HKDF-SM3 subkey); v1. is refused under sm and v2. under intl; tampering is refused', async () => {
+    const s = setup({ suite: SM });
+    const { cookie } = await s.begin();
+    expect(cookie.startsWith('v2.')).toBe(true);
+    expect(openState(keys.stateKey, cookie, SM)).toMatchObject({ tenantCode: 'demo-hospital' });
+    expect(openState(keys.stateKey, cookie, INTL)).toBeUndefined();
+    const v1 = sealState(keys.stateKey, openState(keys.stateKey, cookie, SM)!, INTL);
+    expect(openState(keys.stateKey, v1, SM)).toBeUndefined();
+    const raw = Buffer.from(cookie.slice(3), 'base64url');
+    raw[20]! ^= 1;
+    expect(openState(keys.stateKey, `v2.${raw.toString('base64url')}`, SM)).toBeUndefined();
+    expect(openState(randomBytes(32), cookie, SM)).toBeUndefined();
+  });
+
+  it('a first SSO login under sm binds HMAC-SM3 with alg sm3', async () => {
+    const s = setup({ suite: SM });
+    s.store.add('alice');
+    const c = await s.begin();
+    expect(await s.svc.finish('demo-hospital', c.cookie, c.query)).toMatchObject({ memberId: 'm-1' });
+    expect(s.store.rows[0]).toMatchObject({ idpSubjectHmac: subjectHmac(keys.subjectKey, ISSUER, 'sub-1', 'sm3'), idpSubjectAlg: 'sm3' });
+    expect(subjectHmac(keys.subjectKey, ISSUER, 'sub-1', 'sm3')).not.toBe(subjectHmac(keys.subjectKey, ISSUER, 'sub-1'));
+  });
+
+  it('an existing sha256 binding is rewritten to sm3 on the next login (audited); a different subject is refused, nothing rewritten', async () => {
+    const s = setup({ suite: SM });
+    s.store.add('alice', { idpIssuer: ISSUER, idpSubjectHmac: subjectHmac(keys.subjectKey, ISSUER, 'sub-1'), idpSubjectAlg: 'sha256' });
+    const c = await s.begin();
+    expect(await s.svc.finish('demo-hospital', c.cookie, c.query)).toMatchObject({ memberId: 'm-1' });
+    expect(s.store.rows[0]).toMatchObject({ idpSubjectHmac: subjectHmac(keys.subjectKey, ISSUER, 'sub-1', 'sm3'), idpSubjectAlg: 'sm3' });
+    expect(types(s.events)).toContain('member.idp-rebound');
+    const o = setup({ suite: SM });
+    o.store.add('alice', { idpIssuer: ISSUER, idpSubjectHmac: subjectHmac(keys.subjectKey, ISSUER, 'sub-other'), idpSubjectAlg: 'sha256' });
+    const d = await o.begin();
+    await expect(o.svc.finish('demo-hospital', d.cookie, d.query)).rejects.toThrow();
+    expect(o.store.rows[0]).toMatchObject({ idpSubjectAlg: 'sha256', idpSubjectHmac: subjectHmac(keys.subjectKey, ISSUER, 'sub-other') });
   });
 });

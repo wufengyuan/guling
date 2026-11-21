@@ -801,6 +801,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/crypto": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 部署的密码套件（规格 021 AC13）：平台管理员、本租户的租户管理员或审计员可读，其他成员 403，未登录 401。返回套件（`intl` /
+         *     `sm`）、切换与完成时间与所用算法；**只有平台管理员**的响应另含 `provider`（`transit` / `soft` / 密码机适配器名）与 `softKek`
+         *     （是否软件 KEK）——租户管理员与审计员的响应中没有这两个键（不是 null）。数据来自平台记录与 server 自身的提供方配置，不含任何
+         *     密钥或路径。
+         *      */
+        get: operations["getCryptoSuite"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/audit/forensic-packages": {
         parameters: {
             query?: never;
@@ -812,7 +833,8 @@ export interface paths {
         put?: never;
         /** @description 导出审计范围的取证包（规格 018 AC8）：只有本租户审计员（且不是租户管理员、不是平台管理员）可导出，其他人 403。包中只有审计
          *     记录（L2，实体只以句柄出现），不含会话事件与句柄解析结果。在一个 `REPEATABLE READ READ ONLY` 事务中读取，明文超过 64 MiB 时
-         *     413，错误码 `package-too-large`（请缩小检查点区间）。先写审计 `audit.forensic-exported`（含包的 SHA-256），审计写入失败即
+         *     413，错误码 `package-too-large`（请缩小检查点区间）。先写审计 `audit.forensic-exported`（含包的摘要：`intl` 套件为 SHA-256，
+         *     `sm` 套件为 SM3，规格 021），审计写入失败即
          *     503 且不返回包。`password` 由控制台在浏览器生成（26 个 base32 字符，只显示一次），服务端不保存、不记录，校验错误不回显其值。
          *     检查点区间不存在或倒置 400。限流：每成员每小时 10 次；每租户同时 1 个、全局同时 2 个导出，超出 429（错误码
          *     `export-in-progress`）。导出不因归档滞后或断链而拒绝。
@@ -2862,7 +2884,7 @@ export interface components {
             head?: string;
             seq?: number;
             /** @enum {string} */
-            reason?: "gap" | "prev-mismatch" | "hash-mismatch" | "unknown-alg" | "checkpoint-signature" | "checkpoint-link" | "checkpoint-anchor" | "checkpoint-broken";
+            reason?: "gap" | "prev-mismatch" | "hash-mismatch" | "unknown-alg" | "alg-switch-missing" | "alg-downgrade" | "checkpoint-signature" | "checkpoint-link" | "checkpoint-anchor" | "checkpoint-broken";
             checkpoint?: {
                 seq: number;
                 /** Format: date-time */
@@ -2917,6 +2939,16 @@ export interface components {
             fingerprints: {
                 kid: string;
                 fingerprint: string;
+                /**
+                 * @description 公钥算法（规格 021 AC7）
+                 * @enum {string}
+                 */
+                alg: "Ed25519" | "SM2";
+                /**
+                 * @description 指纹算法：Ed25519 公钥为 SHA-256(SPKI)，SM2 公钥为 SM3(SPKI)
+                 * @enum {string}
+                 */
+                fingerprintAlg: "sha256" | "sm3";
             }[];
             retentionPending: {
                 pendingDays: number | null;
@@ -2924,6 +2956,26 @@ export interface components {
             };
             checkpoints: components["schemas"]["CheckpointSummary"][];
             nextBefore: number | null;
+        };
+        CryptoSuiteInfo: {
+            /** @enum {string} */
+            suite: "intl" | "sm";
+            /** @description 由 intl 单向切换为 sm 的时间；新装或未切换为 null */
+            switchedAt: string | null;
+            /** @description 切换完成（OpenBao 阶段之后）的时间 */
+            finalizedAt: string | null;
+            algorithms: {
+                /** @enum {string} */
+                signature: "Ed25519" | "SM2";
+                /** @enum {string} */
+                hash: "sha256" | "sm3";
+                /** @enum {string} */
+                cipher: "aes-256-gcm" | "sm4-ctr-hmac-sm3";
+            };
+            /** @description 只对平台管理员返回：transit / soft / 密码机适配器名 */
+            provider?: string;
+            /** @description 只对平台管理员返回：是否使用软件 KEK（GULING_ALLOW_SOFT_SM_KEK） */
+            softKek?: boolean;
         };
         ForensicExportRequest: {
             /** @description 起点检查点（不含其前的行）；0 为创世，默认 0 */
@@ -5009,6 +5061,28 @@ export interface operations {
             403: components["responses"]["Error"];
         };
     };
+    getCryptoSuite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 密码套件 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CryptoSuiteInfo"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
     exportForensicPackage: {
         parameters: {
             query?: never;
@@ -5025,7 +5099,9 @@ export interface operations {
             /** @description 取证包（`.glpkg`），文件名 `guling-forensic-<租户代码>-<时间>.glpkg` */
             200: {
                 headers: {
-                    /** @description 包文件的 SHA-256（十六进制），与审计 `audit.forensic-exported` 中的一致 */
+                    /** @description 包文件的摘要 `<算法>:<十六进制>`（`sha256:`（`intl`，v1 包）或 `sm3:`（`sm`，v2 包），规格 021），与审计 `audit.forensic-exported` 中的一致 */
+                    "X-Guling-Package-Digest"?: string;
+                    /** @description 只在 `intl` 套件下出现：包文件的 SHA-256（十六进制），与 `X-Guling-Package-Digest` 的值相同（规格 018，保留兼容） */
                     "X-Guling-Package-Sha256"?: string;
                     [name: string]: unknown;
                 };

@@ -3,7 +3,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { AuditEvent, ConnectorClaims, ListedTool, SupervisorClient, ToolDescriptor, Verdict } from '@guling/core';
-import { Ed25519TokenSigner } from '@guling/crypto';
+import { Ed25519TokenSigner, testSuite } from '@guling/crypto';
 import { PluginCatalog, type PluginAssignment } from '../src/plugin-catalog.ts';
 import { PLUGIN_TEXT, PluginInvoker, routingInvoker } from '../src/plugin-invoker.ts';
 import { RpcError } from '../src/rpc.ts';
@@ -24,7 +24,7 @@ async function setup(opts: { call?: (token: string, signal?: AbortSignal) => Pro
   const audits: AuditEvent[] = [];
   const logs: Record<string, unknown>[] = [];
   let lastToken = '';
-  const catalog = new PluginCatalog({
+  const catalog = new PluginCatalog({ manifestHash: testSuite().hash,
     source: async () => [assignment],
     runnerUrl: () => 'http://plugin-runner-t1:8080/mcp',
     signer,

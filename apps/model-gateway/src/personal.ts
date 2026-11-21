@@ -22,6 +22,8 @@ export interface PersonalListenerOptions {
   hostClasses?: readonly string[];
   registry: HostRegistry;
   nonces: NonceStore;
+  /** Spec 021 A1: the stamp versions the deployment suite allows (`verifiersFor(suite).stampVersions`); default intl {1}. */
+  stampVersions?: ReadonlySet<1 | 2>;
   audit: AuditSink;
   guard: ListenerGuard;
   log: (e: Record<string, unknown>) => void;
@@ -87,7 +89,7 @@ export async function listenPersonal(svc: ModelGatewayService, backends: Backend
       tlsClientHost: clientHost,
       now: now(),
       ...(o.hostClasses === undefined ? {} : { hostClasses: o.hostClasses }),
-    }, { hosts: o.registry, nonces: o.nonces });
+    }, { hosts: o.registry, nonces: o.nonces, ...(o.stampVersions === undefined ? {} : { versions: o.stampVersions }) });
     if (verdict.ok) return;
     o.log({ level: 'warn', event: 'model.stamp-rejected', tenantId: auth.tenantId, instanceId: auth.instanceId, hostId: clientHost, code: verdict.code, reason: verdict.reason });
     await Promise.resolve().then(() => o.audit.record({ type: 'model.stamp-rejected', tenantId: auth.tenantId, actor: 'system', target: auth.instanceId, after: { reason: verdict.code, detail: verdict.reason, hostId: clientHost, instanceId: auth.instanceId } })).catch(() => o.log({ level: 'alert', event: 'audit.write-failed', type: 'model.stamp-rejected' }));

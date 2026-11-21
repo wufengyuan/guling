@@ -5,11 +5,12 @@
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { ArchiveService } from '@guling/core';
-import { Database, plaintextPayloadColumnExists, PgArchiveTenants, PgAuditRangeReader, PgCheckpointStore, PgDekLedger, PgRetentionStore, PgSessionEventSource, PgTenantLock } from '@guling/db';
+import { Database, startCryptoSuite, plaintextPayloadColumnExists, PgArchiveTenants, PgAuditRangeReader, PgCheckpointStore, PgDekLedger, PgRetentionStore, PgSessionEventSource, PgTenantLock } from '@guling/db';
 import { connectSecrets, requiredSecret } from '@guling/secrets';
 import { plaintextGate, validateArchiverConfig } from './archive/config.ts';
 import { S3ArchiveStore } from './archive/s3.ts';
-import { auditPublicKeys, type AuditKeySet, TransitCheckpointSigner } from './audit-keys.ts';
+import { suiteFromEnv, verifiersFor, type CryptoSuite } from '@guling/crypto';
+import { auditPublicKeys, type AuditKeySet, sm2CheckpointMaterial, TransitCheckpointSigner } from './audit-keys.ts';
 
 const log = (event: Record<string, unknown>) => console.log(JSON.stringify({ time: new Date().toISOString(), service: 'archiver', ...event }));
 
@@ -26,23 +27,36 @@ if (args.cutoff !== undefined && (args.cutoff !== 'now' || args.once !== true)) 
 }
 
 // Spec 019: AppRole bound to the archiver's address; every secret comes from OpenBao, nothing is mounted.
+let suite: CryptoSuite;
+try {
+  suite = suiteFromEnv(process.env);
+} catch (error) {
+  log({ level: 'fatal', event: (error as { code?: string }).code ?? 'crypto-suite-unknown', error: (error as Error).message });
+  process.exit(1);
+}
 const secrets = await connectSecrets(process.env, log);
 const platform = (path: string, field: string) => requiredSecret(secrets, 'platform', path, field, log);
 let auditKeys: AuditKeySet;
+// Spec 021 AC7: under sm the archiver signs with its SM2 key (never Transit Ed25519, whose signing is revoked).
+let sm2: Awaited<ReturnType<typeof sm2CheckpointMaterial>> | undefined;
 try {
   auditKeys = await auditPublicKeys(secrets);
+  if (suite.checkpoint.sigAlg === 'SM2') sm2 = await sm2CheckpointMaterial(secrets);
 } catch {
   log({ level: 'fatal', event: 'secrets.unavailable', category: 'audit-keys' });
   process.exit(1);
 }
 const checked = validateArchiverConfig(process.env, {
-  auditPublicKeys: auditKeys.bundle,
+  auditPublicKeys: auditKeys.bundle + (sm2?.publicKeysPem ?? ''),
   ...(auditKeys.retired ? { retired: auditKeys.retired } : {}),
   serverPublicKey: await platform('archiver/peer-public-keys', 'serverPublicKeyPem'),
   dataPlanePublicKey: await platform('archiver/peer-public-keys', 'dataPlanePublicKeyPem'),
+  ...(sm2 !== undefined
+    ? { peerSm2PublicKeys: [await platform('archiver/peer-public-keys', 'serverSm2PublicKeyPem'), await platform('archiver/peer-public-keys', 'dataPlaneSm2PublicKeyPem')] }
+    : {}),
   s3SecretKey: await platform('archiver/s3', 'secretKey'),
-  signer: (keyring) => new TransitCheckpointSigner(secrets, (kid) => keyring.has(kid)),
-});
+  signer: sm2 !== undefined ? { privatePem: sm2.privatePem, alg: 'SM2' } : (keyring) => new TransitCheckpointSigner(secrets, (kid) => keyring.has(kid)),
+}, verifiersFor(suite).checkpointSigAlgs);
 if (!checked.ok) {
   log({ level: 'fatal', event: 'archiver.config-refused', error: checked.error });
   process.exit(1);
@@ -57,6 +71,14 @@ if (args.probe === true) {
 }
 
 const db = new Database({ appUrl: config.databaseUrl, maxConnections: 4, password: () => secrets.current('guling-archiver'), onAuthFailure: () => secrets.refresh('guling-archiver') });
+// Spec 021 AC1: suite, self-test and platform record at start (each round re-reads the suite in its own transaction).
+try {
+  await startCryptoSuite(db, process.env, { log, provider: suite.columnAlg === 2 ? 'soft' : 'transit' });
+} catch (error) {
+  log({ level: 'fatal', event: (error as { code?: string }).code ?? 'crypto-suite-mismatch', error: (error as Error).message });
+  await db.close();
+  process.exit(1);
+}
 const gate = plaintextGate(await plaintextPayloadColumnExists(db), config.allowPlaintext);
 if (!gate.ok) {
   log(gate.event);
@@ -78,6 +100,7 @@ const service = new ArchiveService({
   keys: config.keyring,
   publicKeysPem: config.publicKeysPem,
   config: { retentionDays: config.retentionDays, maxLagDays: config.maxLagDays },
+  suite,
   log,
 });
 

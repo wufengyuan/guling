@@ -40,9 +40,10 @@ interface CheckpointDbRow {
   hash: string;
   kid: string;
   signature: string;
+  hash_alg: 'sha256' | 'sm3';
   created_at: Date;
 }
-export const CHECKPOINT_COLS = 'seq::text, cutoff, status, audit_seq::text, audit_head, events_root, events_leaves, events_rows::text, anomalies, prev_hash, body, hash, kid, signature, created_at';
+export const CHECKPOINT_COLS = 'seq::text, cutoff, status, audit_seq::text, audit_head, events_root, events_leaves, events_rows::text, anomalies, prev_hash, body, hash, kid, signature, hash_alg, created_at';
 export const toCheckpoint = (r: CheckpointDbRow): StoredCheckpoint => ({
   seq: Number(r.seq),
   cutoff: r.cutoff,
@@ -58,6 +59,7 @@ export const toCheckpoint = (r: CheckpointDbRow): StoredCheckpoint => ({
   hash: r.hash,
   kid: r.kid,
   signature: r.signature,
+  hashAlg: r.hash_alg,
   createdAt: r.created_at,
 });
 
@@ -147,6 +149,9 @@ export class PgCheckpointStore implements CheckpointStore {
   async now(): Promise<Date> {
     return (await this.db.withPlatform((tx) => tx.query<{ now: Date }>('select now() as now'))).rows[0]!.now;
   }
+  async platformSuite(): Promise<string> {
+    return (await this.db.withPlatform((tx) => tx.query<{ suite: string }>('select guling_crypto_suite() as suite'))).rows[0]!.suite;
+  }
   async latest(tenantId: string, n: number): Promise<StoredCheckpoint[]> {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<CheckpointDbRow>(`select ${CHECKPOINT_COLS} from audit_checkpoints order by audit_checkpoints.seq desc limit $1`, [n]));
     return rows.map(toCheckpoint);
@@ -186,9 +191,9 @@ export class PgCheckpointStore implements CheckpointStore {
       const now = (await tx.query<{ now: Date }>('select now() as now')).rows[0]!.now;
       const { checkpoint: c, leaves } = await make(now);
       await tx.query(
-        `insert into audit_checkpoints (tenant_id, seq, cutoff, status, audit_seq, audit_head, events_root, events_leaves, events_rows, anomalies, prev_hash, body, hash, kid, signature, created_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now())`,
-        [tenantId, c.seq, c.cutoff, c.status, c.auditSeq, c.auditHead, c.eventsRoot, c.eventsLeaves, c.eventsRows, c.anomalies, c.prevHash, c.body, c.hash, c.kid, c.signature],
+        `insert into audit_checkpoints (tenant_id, seq, cutoff, status, audit_seq, audit_head, events_root, events_leaves, events_rows, anomalies, prev_hash, body, hash, kid, signature, hash_alg, created_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())`,
+        [tenantId, c.seq, c.cutoff, c.status, c.auditSeq, c.auditHead, c.eventsRoot, c.eventsLeaves, c.eventsRows, c.anomalies, c.prevHash, c.body, c.hash, c.kid, c.signature, c.hashAlg],
       );
       for (let i = 0; i < leaves.length; i += BATCH) {
         const chunk = leaves.slice(i, i + BATCH);
@@ -334,6 +339,10 @@ export class PgAuditRangeReader implements AuditRangeReader {
       for (const r of rows) yield toAuditRow(r);
       after = Number(rows.at(-1)!.seq);
     }
+  }
+  async algs(tenantId: string, afterSeq: number, throughSeq: number): Promise<string[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ alg: string }>('select distinct alg from audit_events where seq > $1 and seq <= $2', [afterSeq, throughSeq]));
+    return rows.map((r) => r.alg);
   }
   async headAtCutoff(tenantId: string, cutoff: Date): Promise<{ seq: number; head: string; boundaryOk: boolean }> {
     return this.db.withTenant(tenantId, async (tx) => {

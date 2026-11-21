@@ -302,3 +302,7 @@ REQ-AUD-003 要求每日根哈希签名并归档到 WORM 存储，导出的取�
   - 数据库触发器禁止 `audit_checkpoints.v` 从 2 回到 1；校验工具（`tools/forensics`）接受 v1 与 v2，`v` 不得回退。
 - **生产闸门**：生产启用 archiver 之前，4.3b 回填须已完成；明文列仍存在时 archiver 只在 `NODE_ENV` 明确为 development / test 且 `GULING_ALLOW_PLAINTEXT_ARCHIVE=1` 时启动，否则以 `level: fatal` 拒绝（`archive.backfill-pending`）。
 - **非生产的确认路径**：已被 v1 叶子覆盖的会话事件在非生产回填后，以一次性、带工单号的会话确认（`audit:ack --session`）重置水位；生产不提供这条路径。
+
+## 补充（2026-11-22，ADR-0026，步骤 4.3c 第一部分）
+
+按 ADR-0026（规格 021，迁移 0032）：检查点 `v: 3`（在 `v: 2` 之上增加 `hashAlg`，只允许 SM3 / SM2 一组），检查点自身哈希按其声明的算法，`audit_checkpoints.hash_alg`、`audit_break_acks.hash_alg`；覆盖规则（检查点的 `audit.alg` 等于它覆盖的每一条审计行的 `alg`）由数据库触发器、核心与校验工具三处检查；会话事件摘要版本字符串加 `-sm3` 后缀；SM2 检查点签名为 `r ‖ s`，`kid` 与指纹用 SM3(SPKI DER)，审计签名公钥不得等于任何服务令牌公钥（跨算法）；取证包 `guling-forensic-package-v2` 与清单 `guling-forensic-v2`；离线校验工具仍只用 `node:` 内置模块，SM2 验签以纯 `BigInt` 实现。`intl` 的校验方只接受 `v ≤ 2` 与 Ed25519（`checkpointSigAlgs`）。只属于切换的部分（`sm` 策略集的应用、`audit.alg-switched` 的实际写入、旧签名能力的收回）随第二部分（路线图 8.2）；第一部分 `GULING_CRYPTO=sm` 在启动时拒绝（`crypto.sm-not-enabled`）。

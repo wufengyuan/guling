@@ -4,6 +4,7 @@
 // transaction under the conflict lock (AC6). A malformed report or a crash recycles the intake host (R121); results of
 // jobs still running on a recycled host are discarded and re-queued.
 import { createHash, randomUUID } from 'node:crypto';
+import { INTL, type CryptoSuite } from '@guling/crypto';
 import { KernelProfile, PACKAGE_VIEW_URL, type CompositionPolicy, type KernelAdapter, type KernelRow, type McpServerDef } from '@guling/kernel-port';
 import { dataIntakeProblems, decideDataIntake, isDeclarationRefusal, parseDataDeclaration, type DataDeclaration } from '../data-plugins/declaration.ts';
 import { directTransactor, type AuditSink, type Transactor } from '../audit.ts';
@@ -69,6 +70,8 @@ export interface IntakeWorkerDeps {
   recycleConfirmMs?: number;
   /** AC25: while the identifier formats do not match the model gateway's, intake answers `intake-unavailable`. */
   paused?: () => boolean;
+  /** The deployment suite (spec 021 table A A21 / A22: decision-detail and SBOM digests); default intl. */
+  suite?: CryptoSuite;
 }
 
 /** Spec 042 (security review M5): whether any of a plugin's reference rows has the id of a base row. */
@@ -78,7 +81,7 @@ export function baseRowCollision(pluginRows: readonly KernelRow[], baseRows: rea
 }
 
 export class MarketIntakeWorker {
-  private readonly d: Required<Omit<IntakeWorkerDeps, 'paused' | 'tx' | 'log'>> & { paused: () => boolean; tx: Transactor; log: (e: Record<string, unknown>) => void };
+  private readonly d: Required<Omit<IntakeWorkerDeps, 'paused' | 'tx' | 'log' | 'suite'>> & { paused: () => boolean; tx: Transactor; log: (e: Record<string, unknown>) => void; suite: CryptoSuite };
   private readonly hostState = new Map<string, HostState>();
   private readonly running = new Set<string>();
   private readonly registered: ReadonlySet<string>;
@@ -92,6 +95,7 @@ export class MarketIntakeWorker {
       tx: deps.tx ?? directTransactor,
       log: deps.log ?? (() => undefined),
       paused: deps.paused ?? (() => false),
+      suite: deps.suite ?? INTL,
     };
   }
 
@@ -361,7 +365,8 @@ export class MarketIntakeWorker {
       return reject(['vulndb-unavailable']);
     }
     const sbom = buildSbom(c.sha256, triples);
-    const sbomSha256 = createHash('sha256').update(JSON.stringify(sbom)).digest('hex');
+    // Spec 021 table A A22: the suite's hash (intake evidence).
+    const sbomSha256 = this.d.suite.hash.hex(Buffer.from(JSON.stringify(sbom), 'utf8'));
     const scanned = await this.d.host.vuln(hostId, { job, sbom });
     // Security review L1: the database the scan used must be the one the import record names.
     if (scanned.vulndbSha256 !== db.digest) {
@@ -372,7 +377,7 @@ export class MarketIntakeWorker {
     summary.vulns = vulns;
     const withVuln = { sbomSha256, vulndbImportId: db.id };
     const [decisions, registry] = await Promise.all([this.d.repo.decisions(triples), this.d.repo.registry(triples)]);
-    const ctx = { entryPackageName: c.entryPackageName, decisions, registry, conflicts: [] as string[], registeredRules: this.registered, now: this.d.clock.now() };
+    const ctx = { entryPackageName: c.entryPackageName, decisions, registry, conflicts: [] as string[], registeredRules: this.registered, now: this.d.clock.now(), hash: this.d.suite.hash };
     // Spec 044 AC1: a data entry's version needs a valid declaration (read in the scan sandbox, re-validated here), no
     // install script anywhere and no kernel import; `dsh` entries treat guling-data.json as an ordinary file.
     // Spec 050: the preparation ports of the configured kernels (only kernels with profile preparation take part).
@@ -511,7 +516,7 @@ export class MarketIntakeWorker {
             result = { ...result, state: 'rejected', rejectCode: 'name-version-conflict', intake: { ...result.intake, outcome: 'rejected', codes: finalCodes, conflicts } };
           }
         }
-        if (result.state === 'needs-decision') for (const q of requests) await this.d.repo.request({ ...q, detailSha256: detailSha256(q.detail) });
+        if (result.state === 'needs-decision') for (const q of requests) await this.d.repo.request({ ...q, detailSha256: detailSha256(q.detail, this.d.suite.hash) });
         const ok = await this.d.repo.finish(c, result);
         if (!ok) return;
         await this.d.audit.record({ type: 'market.intake-finished', tenantId: c.auditTenant, actor: 'system', target: c.versionId, after: { source: c.source, versionId: c.versionId, outcome: result.state, codes: finalCodes, requests: result.state === 'needs-decision' ? requests.length : 0, kernelVersions: result.kernelVersions ?? [], vulndbImportId: result.vulndbImportId ?? null } });

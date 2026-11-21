@@ -118,7 +118,9 @@ describe('REQ-TEN-001 行级安全', () => {
 
   it('spec 012 entity_handles: tenant A can neither read nor write tenant B handles; the data-plane role cannot change or delete them; the server role has no access at all (spec 019)', async () => {
     const handle = `h_${'b'.repeat(20)}`;
-    const row = [T.b.id, handle, 'synth:patient', 1, Buffer.alloc(40, 7)];
+    // Spec 021: the tenant's scheme is pinned (by the platform suite) before its first mapping.
+    const scheme = (await dp.withTenant(T.b.id, (tx) => tx.query<{ s: number }>('select handle_scheme_pin() as s'))).rows[0]!.s;
+    const row = [T.b.id, handle, 'synth:patient', scheme, Buffer.alloc(40, 7)];
     await dp.withTenant(T.b.id, (tx) => tx.query('insert into entity_handles (tenant_id, handle, namespace, scheme, sealed_enc) values ($1, $2, $3, $4, $5)', row));
     const asA = (sql: string, params: unknown[]) => dp.withTenant(T.a.id, async (tx) => (await tx.query(sql, params)).rows);
     expect(await asA('select 1 from entity_handles where handle = $1', [handle])).toEqual([]);
@@ -159,7 +161,9 @@ describe('REQ-TEN-001 行级安全', () => {
     await expect(db.withTenant(T.b.id, (tx) => tx.query("update model_usage set requests = 0"))).rejects.toThrow(/permission denied/);
     const { instance } = await newSession('b');
     const lookup = async () => (await gw.withPlatform((tx) => tx.query<{ tenant_id: string; egress_allowed: boolean; trial: boolean }>('select * from auth_model_instance($1, 30)', [instance]))).rows;
-    expect(await lookup()).toEqual([{ tenant_id: T.b.id, egress_allowed: false, trial: false, instance_class: 'space', domain_only: false, host_id: null, turn_window_open: false, kernel_version: 'v', composition_hash: null, member_id: null, space_id: null }]);
+    // Spec 021: the algorithm of the instance's model credential (none issued here) and the glm3_ window flag.
+    const intl = (await db.withOwner((tx) => tx.query<{ suite: string }>('select suite from platform_crypto_suite'))).rows[0]!.suite === 'intl';
+    expect(await lookup()).toEqual([{ tenant_id: T.b.id, egress_allowed: false, trial: false, instance_class: 'space', domain_only: false, host_id: null, turn_window_open: false, kernel_version: 'v', composition_hash: null, member_id: null, space_id: null, model_key_alg: null, legacy_ok: intl }]);
     await db.withTenant(T.b.id, (tx) => tx.query("update kernel_instances set status = 'stopped' where id = $1", [instance]));
     expect(await lookup()).toEqual([]);
     // The egress switch: only through the function, only the tenant of the current context.
@@ -284,6 +288,28 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
     expect([locked?.failedLogins, locked?.lockedUntil !== null]).toEqual([0, true]);
   });
 
+  it('the password rehash is compare-and-set on the verified hash: a concurrent change wins, one of two racing rewrites lands (spec 021 AC11)', async () => {
+    const { PgLoginStore } = await import('../src/repos.ts');
+    const store = new PgLoginStore(db);
+    const member = randomUUID();
+    await db.withOwner((tx) => tx.query("insert into members (id, tenant_id, login, display_name, password_hash) values ($1, $2, $3, 'Rehash', 'scrypt$old')", [member, T.a.id, `rehash-${suffix}`]));
+    const stored = async () => (await db.withOwner((tx) => tx.query<{ h: string | null }>('select password_hash as h from members where id = $1', [member]))).rows[0]!.h;
+    // The login verified 'scrypt$old'; meanwhile an administrator reset the password: the rewrite does not apply.
+    await db.withOwner((tx) => tx.query("update members set password_hash = 'scrypt$reset' where id = $1", [member]));
+    expect(await store.updatePasswordHash(T.a.id, member, 'scrypt$old', 'pbkdf2-sm3$stale')).toBe(false);
+    expect(await stored()).toBe('scrypt$reset');
+    // Two logins with the same verified hash rewrite concurrently: exactly one lands.
+    const results = await Promise.all([store.updatePasswordHash(T.a.id, member, 'scrypt$reset', 'pbkdf2-sm3$one'), store.updatePasswordHash(T.a.id, member, 'scrypt$reset', 'pbkdf2-sm3$two')]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(['pbkdf2-sm3$one', 'pbkdf2-sm3$two']).toContain(await stored());
+    // Another tenant's context sees no row (RLS); a cleared password is never set again.
+    const current = (await stored())!;
+    expect(await store.updatePasswordHash(T.b.id, member, current, 'pbkdf2-sm3$other')).toBe(false);
+    await db.withOwner((tx) => tx.query('update members set password_hash = null where id = $1', [member]));
+    expect(await store.updatePasswordHash(T.a.id, member, current, 'pbkdf2-sm3$after-clear')).toBe(false);
+    expect(await stored()).toBe(null);
+  });
+
   it('a credential cannot reference a session that does not exist (0003 foreign key)', async () => {
     await expect(
       db.withTenant(T.b.id, (tx) => tx.query("insert into kernel_credentials (credential_hash, tenant_id, member_id, space_id, session_id, instance_id) values ($1, $2, $3, $4, $5, 'x')", [sha(randomUUID()), T.b.id, ids.memberB, ids.spaceB, randomUUID()])),
@@ -310,8 +336,9 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
     const ops = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select p.proname, coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname like 'ops\\_%' group by p.proname")).rows);
     // + ops_stale_tool_writes (spec 010), ops_space_grants_to_expire, ops_break_glass_to_end (spec 017), ops_model_key_versions (spec 019),
     // ops_dek_rewrap, ops_dek_retire_current (spec 020), ops_kernel_permissions_overdue (spec 040); ops_crypto_plaintext_counts, ops_crypto_pending_counts and
-    // ops_backfill_window only during the backfill window (0019 → 0020).
-    expect(ops).toHaveLength((await envelopeMode(db)) === 'legacy' ? 13 : 10);
+    // ops_backfill_window only during the backfill window (0019 → 0020); ops_crypto_switch_to_sm, ops_crypto_switch_busy
+    // and ops_crypto_switch_resume (spec 021, migration 0031 — after the backfill window, so present only in the final mode).
+    expect(ops).toHaveLength((await envelopeMode(db)) === 'legacy' ? 13 : 13);
     expect(ops.every((o) => o.pub === false)).toBe(true);
     const reg = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname = 'register_handle_key' group by p.proname")).rows);
     expect(reg).toEqual([{ pub: false }]);
@@ -346,6 +373,9 @@ describe('REQ-TEN-001 迁移', () => {
 });
 
 const hmac = (c: string) => c.repeat(64);
+// Spec 021: bind_member_idp takes the subject HMAC algorithm, which must be the platform suite's.
+// (The stack's database is migrated by pnpm stack:up before any isolation test runs.)
+const A = (await db.withOwner((tx) => tx.query<{ a: string }>("select case suite when 'sm' then 'sm3' else 'sha256' end as a from platform_crypto_suite"))).rows[0]!.a;
 const member = async (tenantId: string, login: string, extra = '') => {
   const id = randomUUID();
   await db.withOwner((tx) => tx.query(`insert into members (id, tenant_id, login, display_name${extra ? ', tenant_roles' : ''}) values ($1, $2, $3, $3${extra ? ", '{tenant_admin}'" : ''})`, [id, tenantId, login]));
@@ -365,24 +395,24 @@ describe('REQ-TEN-003 成员单点登录绑定（规格 016，迁移 0014）', (
   it('enables SSO, binds once, and only in the current tenant', async () => {
     const m = await member(T.a.id, `sso-${suffix}`);
     // Not yet enabled: binding writes nothing.
-    expect((await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3) as ok', [m, 'https://idp.a', hmac('a')])).rows[0]).toEqual({ ok: false });
+    expect((await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3, $4) as ok', [m, 'https://idp.a', hmac('a'), A])).rows[0]).toEqual({ ok: false });
     expect((await asTenant(T.a.id, 'select * from set_member_sso($1, true)', [m])).rows[0]).toEqual({ before: false, cleared: false });
     // Another tenant's context cannot bind (or enable) this member.
-    expect((await asTenant(T.b.id, 'select bind_member_idp($1, $2, $3) as ok', [m, 'https://idp.b', hmac('b')])).rows[0]).toEqual({ ok: false });
+    expect((await asTenant(T.b.id, 'select bind_member_idp($1, $2, $3, $4) as ok', [m, 'https://idp.b', hmac('b'), A])).rows[0]).toEqual({ ok: false });
     await expect(asTenant(T.b.id, 'select * from set_member_sso($1, true)', [m])).rejects.toThrow(/member not found/);
     // Two concurrent first logins: exactly one binds.
     const results = await Promise.all([
-      asTenant(T.a.id, 'select bind_member_idp($1, $2, $3) as ok', [m, 'https://idp.a', hmac('a')]),
-      asTenant(T.a.id, 'select bind_member_idp($1, $2, $3) as ok', [m, 'https://idp.a', hmac('c')]),
+      asTenant(T.a.id, 'select bind_member_idp($1, $2, $3, $4) as ok', [m, 'https://idp.a', hmac('a'), A]),
+      asTenant(T.a.id, 'select bind_member_idp($1, $2, $3, $4) as ok', [m, 'https://idp.a', hmac('c'), A]),
     ]);
     expect(results.map((r) => (r.rows[0] as { ok: boolean }).ok).toSorted()).toEqual([false, true]);
     expect((await row(T.a.id, m)).idp_issuer).toBe('https://idp.a');
     // Already bound: a later bind writes nothing.
-    expect((await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3) as ok', [m, 'https://idp.a', hmac('d')])).rows[0]).toEqual({ ok: false });
+    expect((await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3, $4) as ok', [m, 'https://idp.a', hmac('d'), A])).rows[0]).toEqual({ ok: false });
     // Turning SSO off clears the binding.
     expect((await asTenant(T.a.id, 'select * from set_member_sso($1, false)', [m])).rows[0]).toEqual({ before: true, cleared: true });
     expect(await row(T.a.id, m)).toEqual({ sso_enabled: false, idp_issuer: null, idp_subject_hmac: null });
-    await expect(db.withTenant(T.a.id, (tx) => tx.query('select bind_member_idp($1, $2, $3)', [m, 'https://idp.a', hmac('a')])).then(() => db.withPlatform((tx) => tx.query('select bind_member_idp($1, $2, $3)', [m, 'i', hmac('a')])))).rejects.toThrow(/tenant context/);
+    await expect(db.withTenant(T.a.id, (tx) => tx.query('select bind_member_idp($1, $2, $3, $4)', [m, 'https://idp.a', hmac('a'), A])).then(() => db.withPlatform((tx) => tx.query('select bind_member_idp($1, $2, $3, $4)', [m, 'i', hmac('a'), A])))).rejects.toThrow(/tenant context/);
   });
 
   it('privileged members are never SSO members: refused on enable, not bindable, switched off when promoted', async () => {
@@ -390,17 +420,17 @@ describe('REQ-TEN-003 成员单点登录绑定（规格 016，迁移 0014）', (
     await expect(asTenant(T.a.id, 'select * from set_member_sso($1, true)', [admin])).rejects.toThrow(/privileged member/);
     const m = await member(T.a.id, `sso-pro-${suffix}`);
     await asTenant(T.a.id, 'select * from set_member_sso($1, true)', [m]);
-    await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3)', [m, 'https://idp.a', hmac('e')]);
+    await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3, $4)', [m, 'https://idp.a', hmac('e'), A]);
     // Promotion through the ordinary role update: the trigger switches SSO off and clears the binding.
     await asTenant(T.a.id, "update members set tenant_roles = '{tenant_admin}' where id = $1", [m]);
     expect(await row(T.a.id, m)).toEqual({ sso_enabled: false, idp_issuer: null, idp_subject_hmac: null });
-    expect((await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3) as ok', [m, 'https://idp.a', hmac('e')])).rows[0]).toEqual({ ok: false });
+    expect((await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3, $4) as ok', [m, 'https://idp.a', hmac('e'), A])).rows[0]).toEqual({ ok: false });
   });
 
   it('one (issuer, subject) binds at most one member of a tenant', async () => {
     const [m1, m2] = [await member(T.a.id, `sso-u1-${suffix}`), await member(T.a.id, `sso-u2-${suffix}`)];
     for (const m of [m1, m2]) await asTenant(T.a.id, 'select * from set_member_sso($1, true)', [m]);
-    await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3)', [m1, 'https://idp.a', hmac('f')]);
-    await expect(asTenant(T.a.id, 'select bind_member_idp($1, $2, $3)', [m2, 'https://idp.a', hmac('f')])).rejects.toThrow(/members_idp_unique/);
+    await asTenant(T.a.id, 'select bind_member_idp($1, $2, $3, $4)', [m1, 'https://idp.a', hmac('f'), A]);
+    await expect(asTenant(T.a.id, 'select bind_member_idp($1, $2, $3, $4)', [m2, 'https://idp.a', hmac('f'), A])).rejects.toThrow(/members_idp_unique/);
   });
 });

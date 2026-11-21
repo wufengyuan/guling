@@ -1,6 +1,6 @@
 // Tamper-evident audit (spec 005, ADR-0016): the database computes the chain; this module defines the hash
 // input so an independent verifier can recompute it, and the ports services use to audit atomically.
-import { createHash } from 'node:crypto';
+import { hashByName } from '@guling/crypto';
 
 /** Security-relevant event. Payload is a before/after summary: never message text, answers, secrets. */
 export interface AuditEvent {
@@ -59,30 +59,57 @@ export interface AuditRow {
   hash: string;
 }
 
-/** Hash input v1 (spec 005 design; must match the trigger in migration 0006). */
+/**
+ * Hash input v1 (spec 005 design; must match the trigger in migrations 0006 / 0032). The function is the one the row's
+ * own `alg` names (sha256 / sm3, spec 021); an unknown `alg` throws (callers check `auditAlgStep` first).
+ */
 export function auditHash(tenantId: string, row: Omit<AuditRow, 'hash'>): string {
+  const h = hashByName(row.alg);
+  if (h === undefined) throw new Error('audit row with an unknown alg');
   const input = ['guling-audit-v1', row.alg, tenantId, String(row.seq), row.atMicros, row.type, row.actor, row.target, row.payload, row.prevHash].join('\n');
-  return createHash('sha256').update(input, 'utf8').digest('hex');
+  return h.hex(Buffer.from(input, 'utf8'));
+}
+
+/** Audit-row algorithms an intl deployment accepts (spec 021 AC5: the sm suite adds sm3). */
+export const INTL_AUDIT_ALGS: ReadonlySet<string> = new Set(['sha256']);
+export const ALG_SWITCHED = 'audit.alg-switched';
+
+export type AlgReason = 'unknown-alg' | 'alg-switch-missing' | 'alg-downgrade';
+
+/**
+ * Spec 021 AC5 (same wording in the database, the core and the forensics tool): the row's `alg` must be allowed; if
+ * any sha256 row exists, the first sm3 row must be `audit.alg-switched`; no sha256 row may follow an sm3 row. Checked as
+ * a transition from the predecessor's `alg` (undefined at genesis), which is equivalent over a whole chain.
+ */
+export function auditAlgStep(prevAlg: string | undefined, row: Pick<AuditRow, 'alg' | 'type'>, allowed: ReadonlySet<string>): AlgReason | undefined {
+  if (!allowed.has(row.alg) || hashByName(row.alg) === undefined) return 'unknown-alg';
+  if (prevAlg === 'sm3' && row.alg !== 'sm3') return 'alg-downgrade';
+  if (prevAlg === 'sha256' && row.alg === 'sm3' && row.type !== ALG_SWITCHED) return 'alg-switch-missing';
+  return undefined;
 }
 
 export type ChainCheck =
   | { ok: true; count: number; head: string }
-  | { ok: false; seq: number; reason: 'gap' | 'prev-mismatch' | 'hash-mismatch' | 'unknown-alg' };
+  | { ok: false; seq: number; reason: 'gap' | 'prev-mismatch' | 'hash-mismatch' | AlgReason };
 
 /**
  * Recomputes the chain of one tenant (rows ordered by seq). Reports the first sequence number at which it breaks:
  * a modified row fails its own hash; a deleted middle row leaves a gap; an inserted or reordered row breaks the
- * link to its predecessor.
+ * link to its predecessor; an algorithm outside `allowed`, a switch without `audit.alg-switched` or a downgrade breaks
+ * it too (spec 021 AC5).
  */
-export function verifyAuditChain(tenantId: string, rows: readonly AuditRow[]): ChainCheck {
+export function verifyAuditChain(tenantId: string, rows: readonly AuditRow[], allowed: ReadonlySet<string> = INTL_AUDIT_ALGS): ChainCheck {
   let prev = GENESIS_HASH;
+  let prevAlg: string | undefined;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
     if (row.seq !== i + 1) return { ok: false, seq: i + 1, reason: 'gap' };
-    if (row.alg !== 'sha256') return { ok: false, seq: row.seq, reason: 'unknown-alg' };
+    const step = auditAlgStep(prevAlg, row, allowed);
+    if (step !== undefined) return { ok: false, seq: row.seq, reason: step };
     if (row.prevHash !== prev) return { ok: false, seq: row.seq, reason: 'prev-mismatch' };
     if (auditHash(tenantId, row) !== row.hash) return { ok: false, seq: row.seq, reason: 'hash-mismatch' };
     prev = row.hash;
+    prevAlg = row.alg;
   }
   return { ok: true, count: rows.length, head: prev };
 }

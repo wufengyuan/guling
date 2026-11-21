@@ -2,7 +2,7 @@
 import type { FastifyRequest } from 'fastify';
 import type { ServiceTokenSigner } from '@guling/crypto';
 import type { PgPersonalStore } from '@guling/db';
-import {
+import { type CryptoInfoSource,
   DomainError,
   type ArchiveConsoleService,
   type ForensicService,
@@ -103,6 +103,8 @@ export interface ServerDeps {
     /** Stored space configuration (members cannot read it through the console; getMe exposes a few keys). */
     spaceConfig(tenantId: string, spaceId: string): Promise<Record<string, unknown> | undefined>;
   };
+  /** The deployment's crypto suite for GET /api/admin/crypto (spec 021 AC13). */
+  crypto: CryptoInfoSource;
   /** Signed checkpoints, archive status, retention and forensic packages (spec 018). */
   archive: {
     console: ArchiveConsoleService;

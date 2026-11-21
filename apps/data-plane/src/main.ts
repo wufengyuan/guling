@@ -2,9 +2,10 @@
 // Data plane entry point (spec 010). Listeners bind to one network each (ADR-0018): MCP on the kernel network
 // address, the internal API on the app network address.
 import { parseInternalDomains, startDekMaintenance } from '@guling/core';
-import { allTenantIds } from '@guling/db';
+import { allTenantIds, startCryptoSuite } from '@guling/db';
+import { suiteFromEnv, type CryptoSuite } from '@guling/crypto';
 import { personalListenerConfig, type PersonalListenerConfig } from '@guling/relay-stamp';
-import { connectSecrets, requiredSecret } from '@guling/secrets';
+import { connectSecrets, ProviderDekWrapper, requiredSecret, SoftSmProvider, softKekGate } from '@guling/secrets';
 import { readFileSync } from 'node:fs';
 import { composeDataPlane, parseHandleMasterKey } from './composition.ts';
 import { dataGatewayConfig, dgateConfig, type DataGatewayConfig, type DgateConfig } from './data-config.ts';
@@ -41,7 +42,25 @@ try {
 // master key come from OpenBao (`platform/data-plane/*`), the database password from the static role guling-dataplane.
 const databaseUrl = env.DATABASE_URL ?? '';
 if (!/^postgres:\/\/guling_dataplane@[^:/@]+(:\d+)?\/guling$/.test(databaseUrl)) fail('DATABASE_URL must be postgres://guling_dataplane@<host>[:port]/guling (no password: it comes from OpenBao)');
+let suite: CryptoSuite;
+try {
+  suite = suiteFromEnv(env);
+} catch (error) {
+  // Step 4.3c part 1: GULING_CRYPTO=sm is refused (crypto.sm-not-enabled).
+  log({ level: 'fatal', event: (error as { code?: string }).code ?? 'crypto-suite-unknown', error: (error as Error).message });
+  process.exit(1);
+}
+// Spec 021 AC9: the sm suite's software KEKs need the explicit gate.
+if (suite.columnAlg === 2) {
+  try {
+    softKekGate(env, log);
+  } catch (error) {
+    fail((error as Error).message);
+  }
+}
 const secrets = await connectSecrets(env, log);
+// sm: the software provider reads the columns KEK (platform/server/kek-sm/columns, read only) and creates its handles KEK.
+const provider = suite.columnAlg === 2 ? new SoftSmProvider({ kv: secrets.softKv(), creates: ['handles'], log }) : undefined;
 const platform = (path: string, field: string) => requiredSecret(secrets, 'platform', path, field, log);
 let handleMasterKey: Buffer;
 try {
@@ -90,15 +109,16 @@ const dp = composeDataPlane(
     db: { appUrl: databaseUrl, password: () => secrets.current('guling-dataplane'), onAuthFailure: () => secrets.refresh('guling-dataplane') },
     serverInternalUrl: required('SERVER_INTERNAL_URL'),
     connectors: JSON.parse(env.CONNECTORS ?? '[]') as never,
-    signingKeyPem: await platform('data-plane/service-token', 'privateKeyPem'),
-    serverPublicKeyPem: await platform('data-plane/peer-keys', 'serverPublicKeyPem'),
+    // Spec 021 AC11: SM2SM3 service tokens under sm (keys written by secrets:init-sm).
+    signingKeyPem: await platform(suite.serviceTokenAlg === 'SM2SM3' ? 'data-plane/service-token-sm2' : 'data-plane/service-token', 'privateKeyPem'),
+    serverPublicKeyPem: await platform('data-plane/peer-keys', suite.serviceTokenAlg === 'SM2SM3' ? 'serverSm2PublicKeyPem' : 'serverPublicKeyPem'),
     mcp: { host: env.MCP_HOST ?? '127.0.0.1', port: Number(env.MCP_PORT ?? 8091) },
     // Spec 038 design 8 / 9: the kernel-np listener (trial instances), same port, bound to the kernel-np address.
     ...(mcpHostNp === undefined ? {} : { mcpNonprod: { host: mcpHostNp, port: Number(env.MCP_PORT ?? 8091) } }),
     internal: { host: env.INTERNAL_HOST ?? '127.0.0.1', port: Number(env.INTERNAL_PORT ?? 8092) },
     handleMasterKey,
     internalDomains,
-    envelope: { columns: secrets.dekWrapper('columns'), handles: secrets.dekWrapper('handles') },
+    envelope: provider !== undefined ? { columns: new ProviderDekWrapper(provider, 'columns'), handles: new ProviderDekWrapper(provider, 'handles') } : { columns: secrets.dekWrapper('columns'), handles: secrets.dekWrapper('handles') },
     ...(plugins === undefined ? {} : { plugins }),
     ...(mcpPersonal === undefined ? {} : { mcpPersonal }),
     ...(mcpAuthoring === undefined ? {} : { mcpAuthoring }),
@@ -110,9 +130,24 @@ const dp = composeDataPlane(
       if (env.NODE_ENV === 'production' && env.GULING_DEV_BUILD !== '1') fail('the fixture plugin set needs GULING_DEV_BUILD=1 under NODE_ENV=production (development build only)');
       return { assignmentsPath: env.PLUGIN_FIXTURE_ASSIGNMENTS_FILE!, manifestPath: required('PLUGIN_FIXTURE_MANIFEST') };
     })() } : {}),
+    suite,
   },
   log,
 );
+// Spec 021 AC1 / AC13: suite, self-test, platform record, 60-second re-read; refuse otherwise.
+try {
+  await startCryptoSuite(dp.db, env, {
+    log,
+    provider: (env.GULING_CRYPTO ?? 'intl') === 'sm' ? 'soft' : 'transit',
+    onMismatch: (error) => {
+      log({ level: 'alert', event: 'crypto.suite-mismatch', error: error.message });
+      process.exit(1);
+    },
+  });
+} catch (error) {
+  log({ level: 'fatal', event: (error as { code?: string }).code ?? 'crypto-suite-mismatch', error: (error as Error).message });
+  process.exit(1);
+}
 // Spec 020: handles DEK maintenance (the data plane is the only creator of that series), before listening.
 const stopDekMaintenance = await startDekMaintenance({ keyring: dp.handleKeys, tenants: () => allTenantIds(dp.db), log });
 const { mcp, mcpNonprod, internal } = await dp.start();

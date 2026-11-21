@@ -39,3 +39,6 @@ path "database/creds/*" { capabilities = ["deny"] }
 path "kv/data/guling/+/models/+" { capabilities = ["read"] }
 path "transit/keys/guling-model-token" { capabilities = ["read"] }
 path "database/static-creds/guling-gateway" { capabilities = ["read"] }
+# Spec 021 (ADR-0024 revision): the gateway's own subtree — the SM2 model-token public key set (and spec 022's peer
+# public keys and backend keys when merged). Read only.
+path "platform/data/model-gateway/*" { capabilities = ["read"] }

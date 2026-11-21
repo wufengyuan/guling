@@ -1,10 +1,13 @@
 // Spec 040 AC10 (core): automatic rules through the adapter's permissionTools, card text cleaning and truncation marks,
 // and the blocking wait with decision / timeout / abort racing on conditional updates.
+import { createHash, createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { KernelPermissionRequest } from '@guling/kernel-port';
-import { KernelPermissionService, permissionRule, resolveWorkspacePath, summarize, TRUNCATED, type ApprovalRecord, type ApprovalStore } from '../src/index.ts';
+import { AUDIT_NAME_MAC_DOMAIN, AUDIT_PATH_MAC_DOMAIN, KERNEL_INPUT_MAC_DOMAIN, KernelPermissionService, permissionRule, resolveWorkspacePath, summarize, TRUNCATED, type ApprovalRecord, type ApprovalStore } from '../src/index.ts';
 
 const tools = { pluginManager: ['plugin_manager'] };
+/** A synthetic tenant HMAC (spec 021 T024): HMAC-SHA256 under a per-tenant test key. */
+const fakeHmac = { hmac: async (tenantId: string, data: Uint8Array) => ({ mac: createHmac('sha256', `test-key:${tenantId}`).update(data).digest(), kekVersion: 1 }) };
 const req = (o: Partial<KernelPermissionRequest> = {}): KernelPermissionRequest => ({ sessionId: 'k1', toolCallId: 'call_1', toolName: 'bash', title: 'bash', input: { command: 'touch /x' }, inputSha256: 'a'.repeat(64), reportedBy: 'instance', ...o });
 
 describe('REQ-APR-005 内核权限请求（core，规格 040 AC10）', () => {
@@ -56,7 +59,7 @@ describe('REQ-APR-005 内核权限请求（core，规格 040 AC10）', () => {
     const store = memoryStore();
     const events: string[] = [];
     const audits: string[] = [];
-    const svc = new KernelPermissionService({ store, audit: { record: (e) => void audits.push(`${e.type}:${String((e.after as { result?: string })?.result ?? '')}`) }, appendEvent: async (_t, _s, type) => void events.push(type), timeoutSeconds: 60 });
+    const svc = new KernelPermissionService({ hmac: fakeHmac, store, audit: { record: (e) => void audits.push(`${e.type}:${String((e.after as { result?: string })?.result ?? '')}`) }, appendEvent: async (_t, _s, type) => void events.push(type), timeoutSeconds: 60 });
     // allow
     const p1 = svc.handle(target, req(), tools, new AbortController().signal);
     await new Promise((r) => setTimeout(r, 10));
@@ -86,7 +89,7 @@ describe('REQ-APR-005 内核权限请求（core，规格 040 AC10）', () => {
   it('REQ-APR-005 审计写入失败即拒绝', async () => {
     const store = memoryStore();
     let failRequested = true;
-    const svc = new KernelPermissionService({ store, audit: { record: (e) => { if (e.type === 'kernel.permission-requested' && failRequested) throw new Error('audit down'); if (e.type === 'kernel.permission-decided' && !failRequested) throw new Error('audit down'); } }, appendEvent: async () => undefined, timeoutSeconds: 60 });
+    const svc = new KernelPermissionService({ hmac: fakeHmac, store, audit: { record: (e) => { if (e.type === 'kernel.permission-requested' && failRequested) throw new Error('audit down'); if (e.type === 'kernel.permission-decided' && !failRequested) throw new Error('audit down'); } }, appendEvent: async () => undefined, timeoutSeconds: 60 });
     expect(await svc.handle(target, req(), tools, new AbortController().signal)).toBe('reject');
     failRequested = false;
     const p = svc.handle(target, req({ toolCallId: 'c2' }), tools, new AbortController().signal);
@@ -101,7 +104,7 @@ describe('REQ-APR-005 内核权限请求（core，规格 040 AC10）', () => {
     const events: string[] = [];
     const audits: { type: string; by: unknown }[] = [];
     const overdue: { tenantId: string; id: string }[] = [];
-    const svc = new KernelPermissionService({ store, audit: { record: (e) => void audits.push({ type: e.type, by: (e.after as { by?: unknown }).by }) }, appendEvent: async (_t, _s, type) => void events.push(type), timeoutSeconds: 60, overdueSource: { overdue: async () => overdue.splice(0) } });
+    const svc = new KernelPermissionService({ hmac: fakeHmac, store, audit: { record: (e) => void audits.push({ type: e.type, by: (e.after as { by?: unknown }).by }) }, appendEvent: async (_t, _s, type) => void events.push(type), timeoutSeconds: 60, overdueSource: { overdue: async () => overdue.splice(0) } });
     // Orphan: a row with no waiter in this process.
     await store.insert({ id: 'orphan', tenantId: 't', sessionId: 's', spaceId: 'sp', memberId: 'm', kind: 'kernel-permission', title: 'bash', question: 'q', options: ['允许一次', '拒绝'], expiresAt: new Date(Date.now() - 1000) }, 20);
     overdue.push({ tenantId: 't', id: 'orphan' });
@@ -177,7 +180,7 @@ describe('规格 043 AC6 创作实例中的 plugin_manager（core）', () => {
     const audits: string[] = [];
     let auditDown = false;
     let now = Date.parse('2026-11-19T00:00:00Z');
-    const svc = new KernelPermissionService({ store: {} as ApprovalStore, audit: { record: (e) => { if (auditDown) throw new Error('audit down'); audits.push(`${e.type}:${String((e.after as { by?: string }).by ?? '')}`); } }, clock: { now: () => new Date(now) }, appendEvent: async (_t, _s, type, payload) => void events.push({ type, payload }), timeoutSeconds: 60, sensitive: (x) => x.includes('13800138000') });
+    const svc = new KernelPermissionService({ hmac: fakeHmac, store: {} as ApprovalStore, audit: { record: (e) => { if (auditDown) throw new Error('audit down'); audits.push(`${e.type}:${String((e.after as { by?: string }).by ?? '')}`); } }, clock: { now: () => new Date(now) }, appendEvent: async (_t, _s, type, payload) => void events.push({ type, payload }), timeoutSeconds: 60, sensitive: (x) => x.includes('13800138000') });
     const t = { tenantId: 't', sessionId: 's', spaceId: 'sp', memberId: 'm', instanceClass: 'authoring' as const, workspaceRoot: root };
     expect(await svc.handle(t, install(`${root}/plugins/echo`), atools, new AbortController().signal)).toBe('reject');
     const card = events.find((e) => e.type === 'authoring.trial-requested')!;
@@ -207,5 +210,88 @@ describe('规格 043 AC6 创作实例中的 plugin_manager（core）', () => {
     const hit = events.filter((e) => e.type === 'authoring.trial-requested').at(-1)!;
     expect(hit.payload.path).toBe('<redacted-path>');
     expect(JSON.stringify(events)).not.toContain('13800138000');
+  });
+});
+
+describe('规格 021 T024 不带密钥的摘要改为租户 HMAC（协调者决定 1、4）', () => {
+  const root = '/data/ws/t/s/m/authoring';
+  const RAW = 'b'.repeat(64);
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- local to this block
+  const parse = (input: unknown) => {
+    const o = input as { action?: string; target?: string };
+    return typeof o?.target === 'string' && o.target.startsWith('/') ? { kind: 'local-dir' as const, path: o.target, base: '/' as const } : { kind: 'other' as const, reason: 'not-local-dir' as const };
+  };
+  const atools = { pluginManager: ['plugin_manager'], parseInstallTarget: parse };
+  const rows: ApprovalRecord[] = [];
+  const store: ApprovalStore = {
+    insert: async (a) => {
+      const r: ApprovalRecord = { ...a, status: 'pending', answer: null, decidedBy: null, createdAt: new Date(), decidedAt: null };
+      rows.push(r);
+      return r;
+    },
+    get: async (_t, id) => rows.find((r) => r.id === id),
+    listByMember: async () => [],
+    resolve: async (_t, id, status, by) => {
+      const r = rows.find((x) => x.id === id && x.status === 'pending');
+      if (r === undefined) return undefined;
+      Object.assign(r, { status, decidedBy: by, decidedAt: new Date() });
+      return r;
+    },
+    cancelForSession: async () => [],
+  };
+  const target = { tenantId: 't', sessionId: 's', spaceId: 'sp', memberId: 'm', instanceClass: 'personal' as const };
+
+  it('NFR-CMP-001 内核参数杂凑在持久化与审计边界改为租户 HMAC', async () => {
+    const audits: { type: string; after: Record<string, unknown> }[] = [];
+    const svc = new KernelPermissionService({ hmac: fakeHmac, store, audit: { record: (e) => void audits.push({ type: e.type, after: e.after as Record<string, unknown> }) }, appendEvent: async () => undefined, timeoutSeconds: 60 });
+    const pending = svc.handle(target, req({ toolCallId: 'call_h1', inputSha256: RAW }), tools, new AbortController().signal);
+    await new Promise((r) => setTimeout(r, 10));
+    const row = rows.find((r) => r.kernelToolCallId === 'call_h1')!;
+    const expected = createHmac('sha256', 'test-key:t').update(`kernel-input:${RAW}`).digest();
+    // The column keeps its name and length (32 bytes) but holds the tenant HMAC, never the kernel's SHA-256.
+    expect(row.kernelInputSha256).toEqual(expected);
+    expect(row.kernelInputSha256!.toString('hex')).not.toBe(RAW);
+    await svc.decide(row, 'm', 'allow-once');
+    expect(await pending).toBe('allow-once');
+    const requested = audits.find((a) => a.type === 'kernel.permission-requested')!.after;
+    expect(requested).toMatchObject({ inputMac: expected.toString('hex'), macVersion: 1 });
+    expect(requested).not.toHaveProperty('inputSha256');
+    expect(audits.find((a) => a.type === 'kernel.permission-decided')!.after).toMatchObject({ inputMac: expected.toString('hex'), result: 'allow-once' });
+    expect(JSON.stringify(audits)).not.toContain(RAW);
+    // Another tenant: another MAC for the same input (not linkable across tenants).
+    expect(createHmac('sha256', 'test-key:u').update(`kernel-input:${RAW}`).digest()).not.toEqual(expected);
+  });
+
+  it('NFR-CMP-001 技能名与路径摘要改为租户 HMAC', async () => {
+    const audits: { type: string; after: Record<string, unknown> }[] = [];
+    const svc = new KernelPermissionService({ hmac: fakeHmac, store, audit: { record: (e) => void audits.push({ type: e.type, after: e.after as Record<string, unknown> }) }, appendEvent: async () => undefined, timeoutSeconds: 60 });
+    const t = { ...target, instanceClass: 'authoring' as const, workspaceRoot: root };
+    expect(await svc.handle(t, req({ toolName: 'plugin_manager', input: { action: 'install_bundle', target: `${root}/plugins/echo` }, inputSha256: RAW }), atools, new AbortController().signal)).toBe('reject');
+    const trial = audits.find((a) => a.type === 'authoring.trial-requested')!.after;
+    expect(trial).toMatchObject({ pathMac: createHmac('sha256', 'test-key:t').update('audit-path:plugins/echo').digest('hex'), macVersion: 1 });
+    expect(trial).not.toHaveProperty('pathSha256');
+    expect(JSON.stringify(audits)).not.toContain(createHash('sha256').update('plugins/echo').digest('hex'));
+    // The skill-read audit uses the same mechanism with its own domain (sessions.ts; isolation test workbench-skills).
+    expect(AUDIT_NAME_MAC_DOMAIN).toBe('audit-name:');
+    expect(KERNEL_INPUT_MAC_DOMAIN).not.toBe(AUDIT_PATH_MAC_DOMAIN);
+  });
+
+  it('NFR-CMP-001 HMAC 不可用即拒绝且不回退', async () => {
+    const audits: { type: string; after: Record<string, unknown> }[] = [];
+    const events: string[] = [];
+    const down = { hmac: async () => Promise.reject(new Error('transit unavailable')) };
+    const svc = new KernelPermissionService({ hmac: down, store, audit: { record: (e) => void audits.push({ type: e.type, after: e.after as Record<string, unknown> }) }, appendEvent: async (_t, _s, type) => void events.push(type), timeoutSeconds: 60 });
+    const before = rows.length;
+    // A kernel permission request: rejected at once, no to-do row, no audit, no keyless digest anywhere.
+    expect(await svc.handle(target, req({ toolCallId: 'call_down', inputSha256: RAW }), tools, new AbortController().signal)).toBe('reject');
+    expect(rows).toHaveLength(before);
+    // A trial request: no card, no audit.
+    expect(await svc.handle({ ...target, instanceClass: 'authoring', workspaceRoot: root }, req({ toolName: 'plugin_manager', input: { action: 'install_bundle', target: `${root}/plugins/echo` }, inputSha256: RAW }), atools, new AbortController().signal)).toBe('reject');
+    expect(events).not.toContain('authoring.trial-requested');
+    expect(audits).toEqual([]);
+    expect(JSON.stringify(audits)).not.toContain(RAW);
+    // A malformed kernel digest is refused the same way (never MACed or stored as-is).
+    expect(await new KernelPermissionService({ hmac: fakeHmac, store, audit: { record: () => undefined }, appendEvent: async () => undefined, timeoutSeconds: 60 }).handle(target, req({ toolCallId: 'call_bad', inputSha256: 'xyz' }), tools, new AbortController().signal)).toBe('reject');
+    expect(rows.find((r) => r.kernelToolCallId === 'call_bad')).toBeUndefined();
   });
 });

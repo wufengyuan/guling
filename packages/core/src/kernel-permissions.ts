@@ -2,7 +2,7 @@
 // and freezes the request; here: automatic rules (user experience, not a security boundary), the to-do card
 // (`approvals.kind = 'kernel-permission'`, reported by the instance), a blocking wait bounded by the timeout and the
 // turn's remaining time, conditional updates racing decision / expiry / abort, and audit — any audit failure rejects.
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { InstallTarget, KernelPermissionRequest } from '@guling/kernel-port';
 import { resolveWorkspacePath } from './authoring/paths.ts';
 import type { ApprovalRecord, ApprovalStore } from './approvals.ts';
@@ -10,6 +10,7 @@ import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import { DomainError } from './errors.ts';
+import type { TenantHmac } from './envelope/ports.ts';
 import type { InstanceClass } from './personal-instances.ts';
 
 export type PermissionDecision = 'allow-once' | 'reject';
@@ -97,6 +98,17 @@ export const TRIAL_PATH_PLACEHOLDER = '<redacted-path>';
 export const TRIAL_REQUEST_TTL_MS = 10 * 60_000;
 export const TRIAL_REQUESTS_PER_SESSION = 16;
 
+/**
+ * Spec 021 table A A4 / A5 (coordinator decisions 1, 4): what leaves the process is a tenant HMAC (Transit HMAC-SHA256
+ * intl, HMAC-SM3 sm) over a domain-separated value — never the kernel's keyless SHA-256 or the path's plain digest.
+ */
+export const KERNEL_INPUT_MAC_DOMAIN = 'kernel-input:';
+export const AUDIT_PATH_MAC_DOMAIN = 'audit-path:';
+const macOf = async (hmac: TenantHmac, tenantId: string, domain: string, value: string) => {
+  const r = await hmac.hmac(tenantId, Buffer.from(`${domain}${value}`, 'utf8'));
+  return { mac: r.mac, version: r.kekVersion };
+};
+
 interface Waiter {
   tenantId: string;
   resolve: (d: PermissionDecision) => void;
@@ -115,10 +127,16 @@ export class KernelPermissionService {
   private readonly waiters = new Map<string, Waiter>();
   private readonly overdueSource: { overdue(limit: number): Promise<{ tenantId: string; id: string }[]> } | undefined;
   private readonly trials = new Map<string, TrialRequest>();
+  private readonly hmac: TenantHmac;
 
   constructor(deps: {
     store: ApprovalStore;
     audit: AuditSink;
+    /**
+     * The tenant HMAC (spec 021 T024): `approvals.kernel_input_sha256`, the audit's `inputMac` and the trial request's
+     * `pathMac`. Unavailable (Transit down, key missing, timeout) → the request is rejected; there is no keyless fallback.
+     */
+    hmac: TenantHmac;
     tx?: Transactor;
     clock?: Clock;
     /** APPROVAL_TIMEOUT_KERNEL_PERMISSION_S (60–3600, default 600). */
@@ -137,6 +155,7 @@ export class KernelPermissionService {
     if (!Number.isInteger(t) || t < 60 || t > 3600) throw new Error('APPROVAL_TIMEOUT_KERNEL_PERMISSION_S must be 60–3600');
     this.store = deps.store;
     this.audit = deps.audit;
+    this.hmac = deps.hmac;
     this.tx = deps.tx ?? directTransactor;
     this.clock = deps.clock ?? systemClock;
     this.timeoutMs = t * 1000;
@@ -148,7 +167,18 @@ export class KernelPermissionService {
 
   /** The driver's permission handler for one personal-instance session. Never throws: anything unexpected rejects. */
   async handle(target: PermissionTarget, request: KernelPermissionRequest, tools: PermissionTools, signal: AbortSignal): Promise<PermissionDecision> {
-    const base = { sessionId: target.sessionId, toolName: request.toolName, inputSha256: request.inputSha256 };
+    // Spec 021 T024 (A4): the kernel's in-process SHA-256 becomes a tenant HMAC at this boundary; the raw value is never
+    // stored, logged or audited. No HMAC → reject (fail closed), with nothing written.
+    let input: { mac: Buffer; version: number };
+    try {
+      if (!/^[0-9a-f]{64}$/.test(request.inputSha256)) throw new Error('kernel input digest malformed');
+      input = await macOf(this.hmac, target.tenantId, KERNEL_INPUT_MAC_DOMAIN, request.inputSha256);
+    } catch (error) {
+      this.log({ level: 'alert', event: 'kernel.permission-hmac-unavailable', tenantId: target.tenantId, sessionId: target.sessionId, error: String(error).slice(0, 200) });
+      await this.append(target.tenantId, target.sessionId, 'permission.decided', { result: 'reject', by: 'hmac-unavailable' }).catch(() => undefined);
+      return 'reject';
+    }
+    const base = { sessionId: target.sessionId, toolName: request.toolName, inputMac: input.mac.toString('hex'), macVersion: input.version };
     const rule = permissionRule(target.instanceClass, request, tools, target.workspaceRoot === undefined ? {} : { workspaceRoot: target.workspaceRoot });
     if (rule.decision === 'reject' && rule.rule === 'plugin-manager-trial') {
       await this.offerTrial(target, base, rule.trialPath);
@@ -168,7 +198,7 @@ export class KernelPermissionService {
     try {
       approval = await this.tx.inTenant(target.tenantId, async () => {
         const inserted = await this.store.insert(
-          { id: crypto.randomUUID(), tenantId: target.tenantId, sessionId: target.sessionId, spaceId: target.spaceId, memberId: target.memberId, kind: 'kernel-permission', title: cut(clean(request.toolName), 96), question: summary, options: ['允许一次', '拒绝'], expiresAt: deadline, kernelToolCallId: request.toolCallId, kernelInputSha256: Buffer.from(request.inputSha256, 'hex') },
+          { id: crypto.randomUUID(), tenantId: target.tenantId, sessionId: target.sessionId, spaceId: target.spaceId, memberId: target.memberId, kind: 'kernel-permission', title: cut(clean(request.toolName), 96), question: summary, options: ['允许一次', '拒绝'], expiresAt: deadline, kernelToolCallId: request.toolCallId, kernelInputSha256: input.mac },
           this.maxPending,
         );
         if (inserted === 'limit' || inserted === 'session-ended') throw new DomainError('conflict', inserted);
@@ -202,7 +232,7 @@ export class KernelPermissionService {
 
   /**
    * Spec 043 AC6: the kernel already gets "reject"; the trial request is frozen in memory (10 minutes, ≤ 16 per session), its
-   * grant and the decision audited together (the path only as SHA-256), then the "试用" card goes to the session. An audit
+   * grant and the decision audited together (the path only as a tenant HMAC, spec 021 T024), then the "试用" card goes to the session. An audit
    * failure shows no card (a grant without audit never takes effect).
    */
   private async offerTrial(target: PermissionTarget, base: Record<string, unknown>, path: string): Promise<void> {
@@ -210,12 +240,14 @@ export class KernelPermissionService {
     for (const [id, t] of this.trials) if (t.expiresAt <= now) this.trials.delete(id);
     const open = [...this.trials.values()].filter((t) => t.sessionId === target.sessionId).length;
     const requestId = randomUUID();
-    const pathSha256 = createHash('sha256').update(path).digest('hex');
     try {
       if (open >= TRIAL_REQUESTS_PER_SESSION) throw new DomainError('rate-limited', 'too many trial requests');
+      // Spec 021 T024 (A5): the path only as a tenant HMAC (`pathMac`); no HMAC → no card, no audit, no keyless digest.
+      const pathKeyed = await macOf(this.hmac, target.tenantId, AUDIT_PATH_MAC_DOMAIN, path);
+      const pathMac = pathKeyed.mac.toString('hex');
       await this.tx.inTenant(target.tenantId, async () => {
         await this.recordDecided(target.tenantId, 'system', { ...base, result: 'reject', by: 'rule:plugin-manager-trial' });
-        await this.audit.record({ type: 'authoring.trial-requested', tenantId: target.tenantId, actor: 'system', target: target.sessionId, after: { sessionId: target.sessionId, requestId, pathSha256 } });
+        await this.audit.record({ type: 'authoring.trial-requested', tenantId: target.tenantId, actor: 'system', target: target.sessionId, after: { sessionId: target.sessionId, requestId, pathMac, macVersion: pathKeyed.version } });
       });
     } catch (error) {
       this.log({ level: 'warn', event: 'authoring.trial-request-refused', tenantId: target.tenantId, sessionId: target.sessionId, error: String(error) });
@@ -253,7 +285,7 @@ export class KernelPermissionService {
     try {
       const r = await this.tx.inTenant(tenantId, async () => {
         const x = await this.store.resolve(tenantId, id, status, null, null, false);
-        if (x !== undefined) await this.recordDecided(tenantId, 'system', { sessionId: x.sessionId, approvalId: id, toolName: x.title, inputSha256: x.kernelInputSha256?.toString('hex') ?? '', result: 'reject', by });
+        if (x !== undefined) await this.recordDecided(tenantId, 'system', { sessionId: x.sessionId, approvalId: id, toolName: x.title, inputMac: x.kernelInputSha256?.toString('hex') ?? '', result: 'reject', by });
         return x;
       });
       if (r === undefined) {
@@ -285,7 +317,7 @@ export class KernelPermissionService {
       resolved = await this.tx.inTenant(record.tenantId, async () => {
         const r = await this.store.resolve(record.tenantId, record.id, status, memberId, null, true);
         if (r === undefined) return undefined;
-        await this.recordDecided(record.tenantId, memberId, { sessionId: r.sessionId, approvalId: r.id, toolName: r.title, inputSha256: r.kernelInputSha256?.toString('hex') ?? '', result: action, by: 'member' });
+        await this.recordDecided(record.tenantId, memberId, { sessionId: r.sessionId, approvalId: r.id, toolName: r.title, inputMac: r.kernelInputSha256?.toString('hex') ?? '', result: action, by: 'member' });
         return r;
       });
     } catch (error) {

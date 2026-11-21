@@ -1,6 +1,6 @@
 // Signed audit checkpoints (spec 018, ADR-0023): pure functions, no I/O. The standalone verifier
 // (tools/forensics/src/verify.ts) carries its own copy of these rules; the known-answer vectors keep both in step.
-import { createHash } from 'node:crypto';
+import { hashByName, type HashName } from '@guling/crypto';
 import { canonicalJson, GENESIS_HASH } from '../audit.ts';
 
 export const SESSEV_V1 = 'guling-sessev-v1';
@@ -11,6 +11,8 @@ export const SESSEV_ROOT_V1 = 'guling-sessev-root-v1';
 export const CHECKPOINT_KIND = 'guling-audit-checkpoint';
 /** Version the archiver writes since step 4.3b (spec 020: `keys`, `resolved`, `dek` acknowledgements). */
 export const CHECKPOINT_VERSION = 2;
+/** Spec 021 AC7: the sm suite writes v 3 — v 2 plus `hashAlg: "sm3"`, sm3 digests and an SM2 signature. */
+export const CHECKPOINT_VERSION_SM = 3;
 /** Signed text limit (AC1). */
 export const MAX_CHECKPOINT_BODY = 64 * 1024;
 /**
@@ -21,7 +23,9 @@ export const MAX_ANOMALIES = 500;
 /** Lookback for late-committed session events (AC3). */
 export const LOOKBACK_MS = 3_600_000;
 
-const sha256hex = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+/** Digest of `text` with the named algorithm; versions strings of sm3 digests carry the `-sm3` suffix (spec 021 AC7). */
+const hex = (alg: HashName, text: string) => hashByName(alg)!.hex(Buffer.from(text, 'utf8'));
+const ver = (alg: HashName, v: string) => (alg === 'sm3' ? `${v}-sm3` : v);
 const HEX64 = /^[0-9a-f]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const DECIMAL = /^(0|[1-9][0-9]{0,18})$/;
@@ -45,31 +49,32 @@ const B64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
  * `eh` of spec 018 AC3 / spec 020 AC12: identifiers lower-cased, numbers as decimal strings, JSON-array encoded (no
  * separator ambiguity). v2 when the row is encrypted (hash over the ciphertext), v1 otherwise.
  */
-export function sessionEventHash(tenantId: string, sessionId: string, row: SessionEventRow): string {
+export function sessionEventHash(tenantId: string, sessionId: string, row: SessionEventRow, alg: HashName = 'sha256'): string {
   if (row.payloadB64 !== undefined && row.payloadB64 !== null) {
     if (!B64.test(row.payloadB64)) throw new Error('payloadB64 is not standard base64');
-    return sha256hex(canonicalJson([SESSEV_V2, tenantId.toLowerCase(), sessionId.toLowerCase(), row.seq, row.atMicros, row.type, row.payloadB64]));
+    return hex(alg, canonicalJson([ver(alg, SESSEV_V2), tenantId.toLowerCase(), sessionId.toLowerCase(), row.seq, row.atMicros, row.type, row.payloadB64]));
   }
   if (typeof row.payloadText !== 'string') throw new Error('session event row without payload');
-  return sha256hex(canonicalJson([SESSEV_V1, tenantId.toLowerCase(), sessionId.toLowerCase(), row.seq, row.atMicros, row.type, row.payloadText]));
+  return hex(alg, canonicalJson([ver(alg, SESSEV_V1), tenantId.toLowerCase(), sessionId.toLowerCase(), row.seq, row.atMicros, row.type, row.payloadText]));
 }
 
-export function segmentHash(rowHashes: readonly string[]): string {
-  return sha256hex(rowHashes.join('\n'));
+export function segmentHash(rowHashes: readonly string[], alg: HashName = 'sha256'): string {
+  return hex(alg, rowHashes.join('\n'));
 }
 
-export function leafHash(tenantId: string, sessionId: string, from: number, to: number, segment: string): string {
-  return sha256hex(canonicalJson([SESSEV_LEAF_V1, tenantId.toLowerCase(), sessionId.toLowerCase(), String(from), String(to), segment]));
+export function leafHash(tenantId: string, sessionId: string, from: number, to: number, segment: string, alg: HashName = 'sha256'): string {
+  return hex(alg, canonicalJson([ver(alg, SESSEV_LEAF_V1), tenantId.toLowerCase(), sessionId.toLowerCase(), String(from), String(to), segment]));
 }
 
 /** Byte order (`collate "C"`), not locale order. */
 export const byteOrder = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
-export function eventsRoot(leaves: readonly string[]): string {
-  return sha256hex(`${SESSEV_ROOT_V1}\n${leaves.toSorted(byteOrder).join('\n')}`);
+export function eventsRoot(leaves: readonly string[], alg: HashName = 'sha256'): string {
+  return hex(alg, `${ver(alg, SESSEV_ROOT_V1)}\n${leaves.toSorted(byteOrder).join('\n')}`);
 }
 
 export const EMPTY_EVENTS_ROOT = eventsRoot([]);
+export const EMPTY_EVENTS_ROOT_SM3 = eventsRoot([], 'sm3');
 
 export type ChainBreakReason = 'head-mismatch' | 'chain-mismatch' | 'gap' | 'signature' | 'too-many-anomalies';
 export const BREAK_REASONS: readonly ChainBreakReason[] = ['head-mismatch', 'chain-mismatch', 'gap', 'signature', 'too-many-anomalies'];
@@ -148,24 +153,29 @@ export interface CheckpointHistory {
 }
 
 export interface CheckpointBody {
-  v: 1 | 2;
+  v: 1 | 2 | 3;
   kind: typeof CHECKPOINT_KIND;
   tenantId: string;
   seq: number;
   cutoff: string;
   createdAt: string;
+  /** v 3 only: "sm3" (the checkpoint's own hash, `prevHash` of the next and the session digests). */
+  hashAlg?: 'sm3';
   prevHash: string;
-  audit: { alg: 'sha256'; seq: number; head: string };
-  sessionEvents: { alg: 'sha256'; leaves: number; rows: number; root: string; anomalies: SessionAnomaly[] };
+  audit: { alg: HashName; seq: number; head: string };
+  sessionEvents: { alg: HashName; leaves: number; rows: number; root: string; anomalies: SessionAnomaly[] };
   status: 'ok' | 'broken';
   breaks: CheckpointBreak[];
   acks: AckRef[];
   history: CheckpointHistory;
-  /** v2 only (required there). */
+  /** v ≥ 2 (required there). */
   keys?: DekKeyRecord[];
   resolved?: ResolvedBreak[];
-  sig: { alg: 'Ed25519'; kid: string };
+  sig: { alg: 'Ed25519' | 'SM2'; kid: string };
 }
+
+/** The hash algorithm a checkpoint body declares (v ≤ 2: sha256; v 3: sm3). */
+export const checkpointHashAlg = (body: Pick<CheckpointBody, 'v'>): HashName => (body.v === 3 ? 'sm3' : 'sha256');
 
 export function checkpointBody(fields: CheckpointBody): string {
   const text = canonicalJson(fields);
@@ -173,7 +183,8 @@ export function checkpointBody(fields: CheckpointBody): string {
   return text;
 }
 
-export const checkpointHash = (body: string) => sha256hex(body);
+/** The checkpoint's own hash with the algorithm its body declares (`hash_alg`). */
+export const checkpointHash = (body: string, alg: HashName = 'sha256') => hex(alg, body);
 
 const ISO_MS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const isInt = (v: unknown, min = 0): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= min;
@@ -220,17 +231,20 @@ export function parseCheckpointBody(text: string): CheckpointBody | undefined {
   const top = ['v', 'kind', 'tenantId', 'seq', 'cutoff', 'createdAt', 'prevHash', 'audit', 'sessionEvents', 'status', 'breaks', 'acks', 'history', 'sig'];
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const v = (raw as { v?: unknown }).v;
-  if (v !== 1 && v !== 2) return undefined;
-  if (!keysExactly(raw, v === 2 ? [...top, 'keys', 'resolved'] : top)) return undefined;
+  if (v !== 1 && v !== 2 && v !== 3) return undefined;
+  if (!keysExactly(raw, v === 3 ? [...top, 'keys', 'resolved', 'hashAlg'] : v === 2 ? [...top, 'keys', 'resolved'] : top)) return undefined;
   const b = raw;
   if (b.kind !== CHECKPOINT_KIND) return undefined;
+  // Spec 021 AC7: the combination is fixed — v ≤ 2: sha256 / Ed25519; v 3: hashAlg, audit.alg, sessionEvents.alg sm3, SM2.
+  const alg: HashName = v === 3 ? 'sm3' : 'sha256';
+  if (v === 3 && b.hashAlg !== 'sm3') return undefined;
   if (typeof b.tenantId !== 'string' || !UUID.test(b.tenantId) || !isInt(b.seq, 1)) return undefined;
   if (typeof b.cutoff !== 'string' || !ISO_MS.test(b.cutoff) || typeof b.createdAt !== 'string' || !ISO_MS.test(b.createdAt)) return undefined;
   if (typeof b.prevHash !== 'string' || !HEX64.test(b.prevHash)) return undefined;
   const audit = b.audit;
-  if (!keysExactly(audit, ['alg', 'seq', 'head']) || audit.alg !== 'sha256' || !isInt(audit.seq) || typeof audit.head !== 'string' || !HEX64.test(audit.head)) return undefined;
+  if (!keysExactly(audit, ['alg', 'seq', 'head']) || audit.alg !== alg || !isInt(audit.seq) || typeof audit.head !== 'string' || !HEX64.test(audit.head)) return undefined;
   const ev = b.sessionEvents;
-  if (!keysExactly(ev, ['alg', 'leaves', 'rows', 'root', 'anomalies']) || ev.alg !== 'sha256' || !isInt(ev.leaves) || !isInt(ev.rows) || typeof ev.root !== 'string' || !HEX64.test(ev.root)) return undefined;
+  if (!keysExactly(ev, ['alg', 'leaves', 'rows', 'root', 'anomalies']) || ev.alg !== alg || !isInt(ev.leaves) || !isInt(ev.rows) || typeof ev.root !== 'string' || !HEX64.test(ev.root)) return undefined;
   if (!Array.isArray(ev.anomalies) || ev.anomalies.length > MAX_ANOMALIES) return undefined;
   for (const a of ev.anomalies) {
     if (!keysExactly(a, ['sessionId', 'reason', 'seq']) || typeof a.sessionId !== 'string' || !UUID.test(a.sessionId) || (a.reason !== 'session-stale' && a.reason !== 'session-gap') || !isInt(a.seq, 1)) return undefined;
@@ -240,13 +254,13 @@ export function parseCheckpointBody(text: string): CheckpointBody | undefined {
   for (const x of b.breaks) {
     if (keysExactly(x, ['detectedAt', 'auditSeq', 'reason'])) {
       if (!isInt(x.detectedAt, 1) || !isInt(x.auditSeq) || !BREAK_REASONS.includes(x.reason as ChainBreakReason)) return undefined;
-    } else if (v === 2 && keysExactly(x, ['detectedAt', 'auditSeq', 'dekPurpose', 'dekVersion', 'reason'])) {
+    } else if (v >= 2 && keysExactly(x, ['detectedAt', 'auditSeq', 'dekPurpose', 'dekVersion', 'reason'])) {
       if (!isInt(x.detectedAt, 1) || !isInt(x.auditSeq) || !isPurpose(x.dekPurpose) || !isInt(x.dekVersion, 1) || !DEK_BREAK_REASONS.includes(x.reason as DekBreakReason)) return undefined;
     } else return undefined;
   }
   if ((b.status === 'broken') !== (b.breaks.length > 0)) return undefined;
   if (!Array.isArray(b.acks) || !b.acks.every((a) => validAck(a, v))) return undefined;
-  if (v === 2) {
+  if (v >= 2) {
     if (!Array.isArray(b.keys) || !Array.isArray(b.resolved)) return undefined;
     let last: DekKeyRecord | undefined;
     for (const k of b.keys) {
@@ -266,8 +280,29 @@ export function parseCheckpointBody(text: string): CheckpointBody | undefined {
   const h = b.history;
   if (!keysExactly(h, ['breaks', 'acks', 'lastAckCheckpoint']) || !isInt(h.breaks) || !isInt(h.acks) || !(h.lastAckCheckpoint === null || isInt(h.lastAckCheckpoint, 1))) return undefined;
   const sig = b.sig;
-  if (!keysExactly(sig, ['alg', 'kid']) || sig.alg !== 'Ed25519' || typeof sig.kid !== 'string' || !/^[0-9a-f]{16}$/.test(sig.kid)) return undefined;
+  if (!keysExactly(sig, ['alg', 'kid']) || sig.alg !== (v === 3 ? 'SM2' : 'Ed25519') || typeof sig.kid !== 'string' || !/^[0-9a-f]{16}$/.test(sig.kid)) return undefined;
   return raw as unknown as CheckpointBody;
+}
+
+export type CoverageReason = 'checkpoint-alg-mismatch' | 'checkpoint-version-downgrade';
+
+/**
+ * Spec 021 AC5 coverage rule (same wording in the database trigger and the forensics tool): the checkpoint's `audit.alg`
+ * equals the `alg` of every audit row it covers (seq after the previous checkpoint's `audit.seq`, up to and including
+ * its own); covering no new rows, it equals the head row's `alg`; with no rows at all, the suite's hash. `v` never
+ * decreases. `coveredAlgs` are the algs of the covered rows; `headAlg` the alg of row `audit.seq` (undefined for 0).
+ */
+export function coverageProblem(
+  body: Pick<CheckpointBody, 'v' | 'audit'>,
+  previous: Pick<CheckpointBody, 'v'> | undefined,
+  coveredAlgs: Iterable<string>,
+  headAlg: string | undefined,
+  suiteHash: HashName,
+): CoverageReason | undefined {
+  if (previous !== undefined && body.v < previous.v) return 'checkpoint-version-downgrade';
+  for (const a of coveredAlgs) if (a !== body.audit.alg) return 'checkpoint-alg-mismatch';
+  if ((headAlg ?? suiteHash) !== body.audit.alg) return 'checkpoint-alg-mismatch';
+  return undefined;
 }
 
 /**
@@ -437,11 +472,11 @@ export interface Segment {
   leaf: string;
 }
 
-export function segmentOf(tenantId: string, sessionId: string, from: number, rows: readonly SessionEventRow[]): Segment {
-  const hashes = rows.map((r) => sessionEventHash(tenantId, sessionId, r));
-  const seg = segmentHash(hashes);
+export function segmentOf(tenantId: string, sessionId: string, from: number, rows: readonly SessionEventRow[], alg: HashName = 'sha256'): Segment {
+  const hashes = rows.map((r) => sessionEventHash(tenantId, sessionId, r, alg));
+  const seg = segmentHash(hashes, alg);
   const to = Number(rows.at(-1)!.seq);
-  return { sessionId: sessionId.toLowerCase(), from, to, segmentHash: seg, leaf: leafHash(tenantId, sessionId, from, to, seg) };
+  return { sessionId: sessionId.toLowerCase(), from, to, segmentHash: seg, leaf: leafHash(tenantId, sessionId, from, to, seg, alg) };
 }
 
 /** Rows (seq ascending) form a gap-free run directly after `watermark`. Returns the first offending seq, or undefined. */
@@ -465,13 +500,15 @@ export function sessionSegmentProblem(
   rows: readonly SessionEventRow[],
   segs: readonly { checkpointSeq: number; from: number; to: number; segmentHash: string; leaf: string }[],
   cutoffs: ReadonlyMap<number, Date>,
+  /** Hash algorithm of each segment's checkpoint (spec 021 AC7: recomputation per the owning checkpoint); default sha256. */
+  algOf: (checkpointSeq: number) => HashName = () => 'sha256',
 ): string | undefined {
   let expect = 0;
   for (const seg of segs) {
     if (seg.from !== expect) return `segment of checkpoint ${seg.checkpointSeq} starts at ${seg.from}, expected ${expect}`;
     const part = rows.slice(seg.from, seg.to);
     if (part.length !== seg.to - seg.from || part.some((r, i) => Number(r.seq) !== seg.from + i + 1)) return `rows ${seg.from + 1}..${seg.to} missing`;
-    const again = segmentOf(tenantId, sessionId, seg.from, part);
+    const again = segmentOf(tenantId, sessionId, seg.from, part, algOf(seg.checkpointSeq));
     if (again.segmentHash !== seg.segmentHash || again.leaf !== seg.leaf) return `segment of checkpoint ${seg.checkpointSeq} does not recompute`;
     const cutoff = cutoffs.get(seg.checkpointSeq);
     if (cutoff === undefined) return `checkpoint ${seg.checkpointSeq} missing`;

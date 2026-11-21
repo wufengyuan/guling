@@ -8,7 +8,8 @@ import { ensureArchiveBucket } from './archive-setup.ts';
 import { auditFingerprints, ensureEnv, restrictGenerated, setEnvValue, writeGenerated } from './env.ts';
 import { alwaysDenyFromCompose, configureDataRunner, dataDnsServersFor, demoTenantId, ensureDataTls } from './data-stack.ts';
 import { composeRunner } from './runner.ts';
-import { Bao, configureOpenBao, openbaoUp, pathsOf, rootToken } from './openbao.ts';
+import { Bao, configureOpenBao, openbaoUp, ownerSql, pathsOf, rootToken } from './openbao.ts';
+import { baoKv, initSm } from './sm-secrets.ts';
 import { REALM_FILE } from './keycloak-realm.ts';
 import { runChecks } from './smoke.ts';
 import { ensurePluginRunnerKeys, keyDirOf, KeyDirError } from './plugin-runner-keys.ts';
@@ -17,6 +18,8 @@ import { capacityWarning, cleanupSlices, waitRunnerSelfChecks } from './plugin-s
 import { PendingBackfill, upgradePlaintextVolume } from './upgrade.ts';
 import { ensurePluginFixtures, setPkgsrcPassword } from './plugin-fixtures.ts';
 import { ensureMarketVulndb } from './market-checks.ts';
+import { initCryptoSuite, policySetFor } from './crypto-suite.ts';
+import { suiteFromEnv } from '@guling/crypto';
 
 import { COMPOSE_DIR as composeDir, composeArgs, ENV_PATH as envPath, ROOT as root } from './compose.ts';
 
@@ -26,6 +29,14 @@ function compose(args: string[]): number {
     cwd: root,
   });
   return result.status ?? 1;
+}
+
+/** The platform record's suite of an existing volume (undefined before migration 0032 or before initialisation). */
+function recordedSuite(r: ReturnType<typeof composeRunner>): 'intl' | 'sm' | undefined {
+  // A subquery on a missing table fails at parse time: check the table first.
+  if (ownerSql(r, "select to_regclass('public.platform_crypto_suite') is not null;\n").trim() !== 't') return undefined;
+  const v = ownerSql(r, 'select suite from platform_crypto_suite;\n').trim();
+  return v === 'intl' || v === 'sm' ? v : undefined;
 }
 
 const [command = 'help', ...rest] = process.argv.slice(2);
@@ -77,6 +88,14 @@ switch (command) {
     if (partial) {
       process.exit(compose(['up', '-d', '--build', '--wait', ...rest]));
     }
+    // Spec 021 / step 4.3c part 1: GULING_CRYPTO=sm refuses before anything is built or changed (crypto.sm-not-enabled).
+    let suite: 'intl' | 'sm';
+    try {
+      suite = suiteFromEnv(process.env).id;
+    } catch (error) {
+      console.error(`启动失败：${(error as Error).message}（${(error as { code?: string }).code ?? 'crypto-suite-unknown'}）`);
+      process.exit(1);
+    }
     // Spec 019 design "启动顺序": every step stops the start on failure; application services start last.
     const runner = composeRunner(root, composeArgs);
     const paths = pathsOf(composeDir);
@@ -100,9 +119,26 @@ switch (command) {
       await openbaoUp(runner, paths);
       // Spec 020 AC9: up to 0019 first; an existing volume with plaintext goes through the backfill before 0020.
       if (compose(['run', '--rm', '--no-deps', '-e', 'GULING_MIGRATE_TO=0019', 'migrate']) !== 0) throw new Error('迁移失败（至 0019）');
-      const { seaweedRenewed } = configureOpenBao(runner, paths, { env, policyDir: resolve(composeDir, 'openbao/policies') });
+      // Spec 021: the policy set follows the platform record of an existing volume (a switched volume keeps the sm set);
+      // a new volume follows GULING_CRYPTO. The sm set only once the sm suite is enabled (part 2): a volume recording sm
+      // refuses the start until then. The sm suite also needs its SM2 keys (secrets:init-sm) before any service.
+      const { seaweedRenewed } = configureOpenBao(runner, paths, { env, policyDir: resolve(composeDir, policySetFor(recordedSuite(runner), suite)) });
+      if (suite === 'sm') {
+        const written = initSm(baoKv(new Bao(runner, rootToken(paths))));
+        if (written.length > 0) console.log(`国密密钥已写入 OpenBao：${written.length} 个条目（secrets:init-sm）`);
+        // The connectors verify SM2SM3 tokens with the data plane's SM2 public key (public; mounted as a compose secret).
+        const pub = baoKv(new Bao(runner, rootToken(paths))).get('server/peer-keys')?.dataPlaneSm2PublicKeyPem;
+        if (pub === undefined) throw new Error('数据平面 SM2 公钥缺失（secrets:init-sm 未完成）');
+        writeFileSync(resolve(composeDir, '.generated/secrets/data_plane_sm2_public_key'), pub, { mode: 0o600 });
+        // Local development stack only: the software KEK gate is accepted explicitly here (production: the operator's choice).
+        process.env.GULING_ALLOW_SOFT_SM_KEK ??= '1';
+        process.env.GULING_ACCEPT_SOFT_SM_KEK_RISK ??= '1';
+        console.log('本地开发栈：国密模式以软件 KEK 运行（GULING_ALLOW_SOFT_SM_KEK=1、GULING_ACCEPT_SOFT_SM_KEK_RISK=1；风险 R30）');
+      }
       upgradePlaintextVolume(runner, paths, compose);
       if (compose(['run', '--rm', '--no-deps', 'migrate']) !== 0) throw new Error('迁移失败');
+      // Spec 021 AC1: the platform crypto record before the first tenant (a new volume); an existing one must agree.
+      initCryptoSuite(runner, suite);
       // Spec 040 design 5.1: guling_pkgsrc (migration 0024) gets its password from a client-computed SCRAM verifier.
       setPkgsrcPassword(runner, env);
       // Spec 044: the data runner is statically pinned to the demo tenant (its certificate, AppRole policy and DATA_RUNNERS).

@@ -3,6 +3,7 @@
 // tool's current declaration, no identifiers / handle parameters / writes (writes skipped and audited), the L2 cap, the
 // rules applied by the instance class from the database, a session-kind mismatch refused and alerted, and the listener
 // classes (authoring credentials only on the authoring listener). Synthetic data only.
+import { testSuite } from '@guling/crypto';
 import { describe, expect, it } from 'vitest';
 import { CredentialService, ToolBusService, type AuditEvent, type ToolContext, type ToolDescriptor, type ToolWriteStore } from '@guling/core';
 import { MemoryCredentialStore } from '../../../packages/core/test/fakes.ts';
@@ -17,7 +18,7 @@ const INSTANCE = 'pa-authoring-01';
 const noWrites: ToolWriteStore = { insert: async () => undefined, get: async () => undefined, transition: async () => false };
 
 async function setup(o: { ctx?: Partial<ToolContext>; tools?: () => ToolDescriptor[]; allowlist?: unknown; listener?: ListenerClass } = {}) {
-  const credentials = new CredentialService(new MemoryCredentialStore());
+  const credentials = new CredentialService(new MemoryCredentialStore(), testSuite());
   const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null });
   const audits: AuditEvent[] = [];
   const logs: Record<string, unknown>[] = [];

@@ -1,5 +1,4 @@
 // Session proxy (spec 003 AC4–AC7): ownership, per-session queue, credentials, kernel event persistence.
-import { createHash } from 'node:crypto';
 import type { HarnessEvent, InstallTarget, KernelDriver, KernelPermissionRequest, KernelProfile, ToolMount } from '@guling/kernel-port';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { authorize, holdsPresetAuthor, type Principal } from './authz.ts';
@@ -7,6 +6,7 @@ import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import type { CredentialService } from './credentials.ts';
 import { DomainError } from './errors.ts';
+import type { TenantHmac } from './envelope/ports.ts';
 import { EVENT_PAYLOAD_LIMIT } from './envelope/columns.ts';
 import { assertPresetSupported } from './presets/capabilities.ts';
 import type { PresetRoutes, PresetSessionPlan, PresetSessionResolver } from './presets/types.ts';
@@ -23,6 +23,9 @@ import { dataDisabledRowsOf, dataMountsOf, mountUrlOf, type CompositionArchive, 
 import { toolSource, type ToolSource } from './workbench/tool-source.ts';
 
 /** Spec 039 design 9: interactive sessions on personal instances. */
+/** Spec 021 T024 (A5): domain separation of the skill-read audit's name HMAC. */
+export const AUDIT_NAME_MAC_DOMAIN = 'audit-name:';
+
 export interface PersonalSessionConfig {
   /** A WorkspaceService over a fresh HostInstructionFs rooted at /data/ws (collects the instruction files). */
   workspace(): { workspace: WorkspaceService; fs: HostInstructionFs };
@@ -49,6 +52,11 @@ export interface PersonalSessionConfig {
   toolBusUrl: string;
   /** Spec 042 AC10: archives of an instance's current generation (its last successful preparation), undefined: none. */
   currentArchives?(tenantId: string, instanceId: string): Promise<{ sha256: string; name: string }[] | undefined>;
+  /**
+   * Spec 021 T024 (A5): the tenant HMAC for the `workspace.skill-read` audit's `nameMac` (absent or unavailable: the read
+   * is refused — never a keyless digest).
+   */
+  hmac?: TenantHmac;
   /** Spec 042 AC10: `market_skill_body` (visibility, opening, block, state and revocation checked in the database). */
   skillBody?(tenantId: string, sha256: string, name: string): Promise<string | null>;
   /**
@@ -1145,9 +1153,17 @@ export class SessionService {
     let value = hit !== undefined && this.clock.now().getTime() - hit.at < (opts.cacheMs ?? 30_000) ? hit.value : undefined;
     if (value === undefined) {
       const host = (await opts.hostOf?.(s.tenantId, s.instanceId)) ?? this.pool.personalLive(s.tenantId).find((r) => r.id === s.instanceId)?.hostId ?? undefined;
-      const nameSha256 = createHash('sha256').update(q.name).digest('hex');
+      // Spec 021 T024 (A5): the name only as a tenant HMAC; no HMAC → refused before the sandbox is asked, nothing audited.
+      let name: { mac: Buffer; kekVersion: number };
+      try {
+        if (cfg.hmac === undefined) throw new Error('tenant HMAC not configured');
+        name = await cfg.hmac.hmac(s.tenantId, Buffer.from(`${AUDIT_NAME_MAC_DOMAIN}${q.name}`, 'utf8'));
+      } catch (error) {
+        throw new DomainError('unavailable', '审计暂不可用，请稍后再试', { publicCode: 'audit-unavailable', cause: error });
+      }
+      const nameMac = name.mac.toString('hex');
       const record = (result: string, bytes: number) =>
-        this.audit.record({ type: 'workspace.skill-read', tenantId: s.tenantId, actor: p.memberId, target: s.id, after: { memberId: p.memberId, sessionId: s.id, nameSha256, bytes, result } });
+        this.audit.record({ type: 'workspace.skill-read', tenantId: s.tenantId, actor: p.memberId, target: s.id, after: { memberId: p.memberId, sessionId: s.id, nameMac, macVersion: name.kekVersion, bytes, result } });
       try {
         if (host === undefined) throw new DomainError('unavailable', '工作区操作暂不可用，请稍后再试', { publicCode: 'workspace-unavailable' });
         value = await this.pool.personalReadSkill(s.tenantId, s.instanceId, host, cwd, q.name, max);

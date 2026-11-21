@@ -121,3 +121,7 @@ server 作为 OIDC 机密客户端（授权码 + PKCE，`response_mode=query`）
 - 两种模式下，状态 Cookie 的路径都由"该租户的回调路径"改为 `/`：`__Host-` 前缀要求 `Path=/`、`Secure`、无 `Domain`。`HttpOnly`、`SameSite=Lax`、10 分钟有效与加密不变。
 - 安全模式下只读取带前缀的名称，不回退读取旧名；请求带旧名时，按其原路径以 `Max-Age=0` 清除（会话为 `/`，旧状态 Cookie 为该租户的回调路径）。
 - 理由：防止兄弟主机写入 Cookie（4.1 安全审查 L4）。代价：同一浏览器的两个并发登录中，后发起者覆盖先发起者，先发起者的回调因 `state` 不符被拒；状态 Cookie 在 10 分钟内随同源请求发送。安全模式部署升级后全部用户须重新登录一次。
+
+## 补充（2026-11-22，ADR-0026，步骤 4.3c 第一部分）
+
+按 ADR-0026（规格 021）：国密模式下状态 Cookie 为 `v2.`（SM4-CTR + HMAC-SM3，附加数据 `guling-oidc-state-v2`，密钥由状态密钥经 HKDF-SM3 派生），`v1.` 被拒；主体 HMAC 为 HMAC-SM3，`members.idp_subject_alg` 记录算法（迁移 0032），存量 `sha256` 绑定在下次 SSO 登录成功时改写并审计 `member.idp-rebound`。PKCE `S256` 是协议规定，经 `INTL.hash`（协议例外）。`intl` 下格式与行为不变。只属于切换的部分（`sm` 策略集的应用、`audit.alg-switched` 的实际写入、旧签名能力的收回）随第二部分（路线图 8.2）；第一部分 `GULING_CRYPTO=sm` 在启动时拒绝（`crypto.sm-not-enabled`）。

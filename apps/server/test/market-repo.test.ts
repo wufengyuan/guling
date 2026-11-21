@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 // Spec 041 AC12 (design 6, R122): in a fallback review the repository view is bound to the assignment row's single
 // version — every other query throws. Pure unit test over a recording stand-in repository.
 import { describe, expect, it } from 'vitest';
@@ -51,7 +52,7 @@ describe('冲突锁的取得顺序（安全复审 L4）', () => {
       openingTenants: async () => [OTHER, T],
       decide: async () => ({ entryId: 'e', blocked: [] }),
     };
-    const svc = new MarketService({ tenant, platform: platform as never, audit: { record: () => undefined } });
+    const svc = new MarketService({ hmac: { hmac: async (_t: string, d: Uint8Array) => ({ mac: createHmac('sha256', 'test').update(d).digest(), kekVersion: 1 }) }, tenant, platform: platform as never, audit: { record: () => undefined } });
     const admin = { tenantId: T, memberId: 'm', platformAdmin: true, tenantRoles: ['tenant_admin'], spaceRoles: new Map() };
     await svc.openPlatformEntry(admin, { entryId: V });
     await svc.openPlatformEntry(admin, { all: true, confirm: true });

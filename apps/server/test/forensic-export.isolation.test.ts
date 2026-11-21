@@ -1,7 +1,6 @@
 // Spec 018 AC8 (T009): forensic export — auditors only, ranges, limits, audit before release, no secrets anywhere.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createHash } from 'node:crypto';
-import { openPackage } from '@guling/crypto';
+import { openPackage, testSuite } from '@guling/crypto';
 import { DomainError } from '@guling/core';
 import { addEvent, newSession } from '../../../packages/db/test/archive-fixtures.ts';
 import { archiveStack } from './archive-stack.ts';
@@ -35,12 +34,15 @@ describe('REQ-AUD-003 审计取证包导出（规格 018 AC8）', () => {
     expect(r.statusCode).toBe(200);
     expect(r.headers['content-type']).toBe('application/octet-stream');
     expect(String(r.headers['content-disposition'])).toMatch(new RegExp(`filename="guling-forensic-${s.code}-\\d{8}T\\d{6}Z\\.glpkg"`));
-    const sha = createHash('sha256').update(r.rawPayload).digest('hex');
-    expect(r.headers['x-guling-package-sha256']).toBe(sha);
+    // Spec 021: the digest follows the suite (sha256 + the legacy header under intl; sm3 under sm).
+    const suite = testSuite();
+    const sha = suite.hash.hex(r.rawPayload);
+    expect(r.headers['x-guling-package-digest']).toBe(`${suite.hash.name}:${sha}`);
+    expect(r.headers['x-guling-package-sha256']).toBe(suite.hash.name === 'sha256' ? sha : undefined);
     const audit = (await s.owner.withOwner((tx) => tx.query("select actor, payload from audit_events where tenant_id = $1 and type = 'audit.forensic-exported' order by audit_events.seq desc limit 1", [s.tenantId]))).rows[0]!;
     expect(audit.actor).toBe(auditor.id);
     const payload = JSON.parse(audit.payload as string) as { after: Record<string, unknown> };
-    expect(payload.after).toMatchObject({ sha256: sha, caseRef: 'CASE-2026/001', includeUnsignedTail: true, fromCheckpoint: 0, toCheckpoint: 2 });
+    expect(payload.after).toMatchObject({ [suite.hash.name]: sha, caseRef: 'CASE-2026/001', includeUnsignedTail: true, fromCheckpoint: 0, toCheckpoint: 2 });
     expect(audit.payload).not.toContain(PASSWORD);
     const lines = openPackage(r.rawPayload, PASSWORD).toString('utf8').trim().split('\n').map((l) => JSON.parse(l) as { t: string });
     expect(new Set(lines.map((l) => l.t))).toEqual(new Set(['manifest', 'key', 'checkpoint', 'audit', 'end']));

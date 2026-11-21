@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
-import { DUMMY_PASSWORD_HASH, Ed25519TokenSigner, TokenError, hashPassword, randomToken, sha256Hex, verifyPassword } from '../src/index.ts';
+import { generateKeyPairSync, pbkdf2Sync, sign as cryptoSign } from 'node:crypto';
+import { checkPassword, DUMMY_PASSWORD_HASH, DUMMY_PASSWORD_HASH_SM, Ed25519TokenSigner, INTL, needsRehash, SM, TokenError, hashPassword, randomToken, sha256Hex, verifyPassword } from '../src/index.ts';
 
 describe('NFR-SEC-002 随机令牌与哈希', () => {
   it('creates prefixed 256-bit tokens that never repeat', () => {
@@ -97,5 +97,46 @@ describe('NFR-SEC-002 服务令牌：受众、签发方与类型同时校验（�
     expect(() => s.verify(forge(now, now + 86_400), 'a', now)).toThrow(expect.objectContaining({ code: 'lifetime' }));
     expect(() => s.verify(forge(now + 120, now + 180), 'a', now)).toThrow(expect.objectContaining({ code: 'lifetime' }));
     expect(() => s.sign({ sub: 's', aud: 'a' }, 3600)).toThrow();
+  });
+});
+
+describe('NFR-SEC-002 口令：按前缀选择算法、pbkdf2-sm3 格式与迭代次数范围、未知前缀为假、sm 下伪哈希为 pbkdf2-sm3', () => {
+  it('sm hashes as pbkdf2-sm3$600000$salt$hash (PBKDF2-HMAC-SM3, 32 bytes) and verifies by prefix', async () => {
+    const h = await hashPassword('正确的马电池钉', SM);
+    const [kind, iter, salt, hash] = h.split('$');
+    expect([kind, iter]).toEqual(['pbkdf2-sm3', '600000']);
+    expect(Buffer.from(hash!, 'base64url').equals(pbkdf2Sync('正确的马电池钉', Buffer.from(salt!, 'base64url'), 600_000, 32, 'sm3'))).toBe(true);
+    expect(await verifyPassword('正确的马电池钉', h, SM)).toBe(true);
+    expect(await verifyPassword('wrong', h, SM)).toBe(false);
+    expect((await hashPassword('x', INTL)).startsWith('scrypt$')).toBe(true);
+  }, 60_000);
+
+  it('iterations outside [100000, 10000000], non-canonical fields and unknown prefixes verify as false', async () => {
+    const salt = Buffer.alloc(16, 1).toString('base64url');
+    const enc = (n: number) => ['pbkdf2-sm3', n, salt, pbkdf2Sync('pw', Buffer.alloc(16, 1), n, 32, 'sm3').toString('base64url')].join('$');
+    expect(await verifyPassword('pw', enc(100_000), SM)).toBe(true);
+    expect(await verifyPassword('pw', enc(99_999), SM)).toBe(false);
+    expect(await verifyPassword('pw', enc(100_000).replace('pbkdf2-sm3', 'pbkdf2-sha256'), SM)).toBe(false);
+    expect(await verifyPassword('pw', `${enc(100_000)}$`, SM)).toBe(false);
+    expect(await verifyPassword('pw', 'argon2$x$y')).toBe(false);
+    expect(await verifyPassword('pw', '')).toBe(false);
+    expect(DUMMY_PASSWORD_HASH_SM.startsWith('pbkdf2-sm3$600000$')).toBe(true);
+  });
+
+  it('intl refuses a pbkdf2-sm3 hash even with the right password (the suite gates the verifier); sm still accepts scrypt', async () => {
+    const h = await hashPassword('正确的马电池钉', SM);
+    expect(await verifyPassword('正确的马电池钉', h)).toBe(false);
+    expect(await verifyPassword('正确的马电池钉', h, INTL)).toBe(false);
+    expect(await checkPassword(INTL, '正确的马电池钉', h)).toBe(false);
+    const s = await hashPassword('正确的马电池钉', INTL);
+    expect(await verifyPassword('正确的马电池钉', s, SM)).toBe(true);
+    expect(await checkPassword(INTL, '正确的马电池钉', s)).toBe(true);
+  }, 60_000);
+
+  it('needsRehash: sm with scrypt or fewer iterations; never under intl', () => {
+    expect(needsRehash(SM, DUMMY_PASSWORD_HASH)).toBe(true);
+    expect(needsRehash(SM, DUMMY_PASSWORD_HASH_SM)).toBe(false);
+    expect(needsRehash(SM, ['pbkdf2-sm3', 100000, Buffer.alloc(16).toString('base64url'), Buffer.alloc(32).toString('base64url')].join('$'))).toBe(true);
+    expect(needsRehash(INTL, DUMMY_PASSWORD_HASH)).toBe(false);
   });
 });
