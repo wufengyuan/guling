@@ -19,7 +19,10 @@
 // a missing dependency listed by name, `index-plugins`, refused builds, the kernel's plugin CLI failing against the
 // read-only profile (profile bytes unchanged) and a draft trial (prepare through the preparation view, `--dump-config`
 // rows attributed to the draft, start).
-// Usage: node apps/runtime-host/image/check.ts [--no-build] [--keep]. Only `guling-p039-imgcheck*` resources are
+// Spec 047: `--version <v>` checks any version of the support matrix (default: the production version); the Creator skill
+// directory is compared with the image's own CREATOR_SKILLS declaration, and an image without a packing shape (a version
+// without the authoring composition) is checked for the launcher's actual behaviour instead (kernel review M1).
+// Usage: node apps/runtime-host/image/check.ts [--version <v>] [--no-build] [--keep]. Only `guling-p039-imgcheck*` resources are
 // created and removed. Docker Hub may be unreachable: the build uses a copy of the Dockerfile without the `# syntax`
 // directive (frontend selection only) in .tmp/.
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -34,7 +37,14 @@ import { packageJsonOf, readArchive, viewPackument, viewTarball, type ViewPackag
 import { buildAll } from '../../../tools/plugin-fixtures/src/build.ts';
 
 const ROOT = join(import.meta.dirname, '../../..');
-const VERSION = (JSON.parse(readFileSync(join(ROOT, 'packages/kernel-dsh/support-matrix.json'), 'utf8')) as { production: string }).production;
+const MATRIX = JSON.parse(readFileSync(join(ROOT, 'packages/kernel-dsh/support-matrix.json'), 'utf8')) as { production: string; versions: { version: string; image: string }[] };
+const versionFlag = process.argv.indexOf('--version');
+const VERSION = versionFlag < 0 ? MATRIX.production : (process.argv[versionFlag + 1] ?? '');
+const MATRIX_ENTRY = MATRIX.versions.find((v) => v.version === VERSION);
+if (MATRIX_ENTRY === undefined) {
+  console.error(`--version 只接受支持矩阵中的版本：${MATRIX.versions.map((v) => v.version).join(', ')}`);
+  process.exit(2);
+}
 const IMAGE = `guling-dsh-runtime-personal:${VERSION}-check`;
 const NAME = 'guling-p039-imgcheck';
 const TMP = join(ROOT, '.tmp/p039/imgcheck');
@@ -53,7 +63,7 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function build(): void {
-  const src = readFileSync(join(ROOT, `runtime/dsh-${VERSION}/Dockerfile`), 'utf8');
+  const src = readFileSync(join(ROOT, MATRIX_ENTRY!.image, 'Dockerfile'), 'utf8');
   mkdirSync(TMP, { recursive: true });
   const copy = join(TMP, 'Dockerfile');
   writeFileSync(copy, src.replace(/^# syntax=.*\n/, ''));
@@ -511,16 +521,21 @@ async function authoringChecks(dir: string): Promise<void> {
     await post('/host/pin', { tenantId: T });
     const imgEnv = docker(['image', 'inspect', IMAGE, '--format', '{{range .Config.Env}}{{println .}}{{end}}']).split('\n');
     const shape = JSON.parse(imgEnv.find((l) => l.startsWith('PREP_SHAPE='))!.slice('PREP_SHAPE='.length)) as { profileDir: string; entries: { name: string; kind: string }[]; homePatch: string; add: string[]; bootstrap: string[]; verify: string[]; build: { entry: string; command: string; allowFlag: string } };
-    const registryVar = imgEnv.find((l) => l.startsWith('AUTHORING_ENV='))!.slice('AUTHORING_ENV='.length);
+    const envValue = (name: string) => imgEnv.find((l) => l.startsWith(`${name}=`))?.slice(name.length + 1);
+    const registryVar = envValue('AUTHORING_ENV') ?? '';
     const DSH = imageAllowedEntries().split(',').find((e) => e.includes('dsh/lib/bin.js'))!;
-    const alaunch = (id: string, args: string[], extra: Record<string, unknown> = {}) => ({
+    const alaunch = (id: string, args: string[], extra: Record<string, unknown> = {}, env: Record<string, string> = registryVar === '' ? {} : { [registryVar]: 'http://127.0.0.1:18082/' }) => ({
       ...launch(id, '/opt/guling-redteam/probe.mjs', args, 256), instanceClass: 'authoring', capabilityPolicy: 'authoring', purpose: 'authoring',
-      exec: { entry: 'node', args: ['/opt/guling-redteam/probe.mjs', ...args], env: { HOME: '${INSTANCE_ROOT}/home', [registryVar]: 'http://127.0.0.1:18082/' } }, ...extra,
+      exec: { entry: 'node', args: ['/opt/guling-redteam/probe.mjs', ...args], env: { HOME: '${INSTANCE_ROOT}/home', ...env } }, ...extra,
     });
     check('REQ-SES-010 非生产个人宿主报告类别 personal-nonprod', health.class === 'personal-nonprod' && health.sandbox === 'available', health);
     const personal = await post('/instances', launch('pa-check-9', '/opt/guling-redteam/probe.mjs', []));
     const forgedPolicy = await post('/instances', { ...alaunch('pa-check-8', []), capabilityPolicy: 'personal' });
     check('REQ-SES-010 非生产个人宿主拒绝个人实例与策略不一致的创作实例（launch-invalid）', personal.status === 400 && forgedPolicy.status === 400, { personal: personal.status, forgedPolicy: forgedPolicy.status });
+    if (envValue('PACK_SHAPE') === undefined) {
+      await noAuthoringChecks(base, post, alaunch, registryVar, imgEnv);
+      return;
+    }
 
     // An authoring instance (running; the packing reads its workspace through a shared read-only mount).
     const ws = `/data/ws/${T}/${S}/${M}/authoring`;
@@ -622,9 +637,13 @@ async function authoringChecks(dir: string): Promise<void> {
     check('REQ-PLG-005 草稿的 --dump-config 行归属为草稿根包（观察行，E4 在 gVisor 中）', ver.status === 200 && verBody.code === 0 && draftRows.length > 0, { status: ver.status, code: verBody.code, draftRows, ms: Date.now() - t0 });
     // Kernel review L4 (partial; no model upstream here): the image's Creator skill directory holds the skills (the
     // <available_skills> catalog itself, and the row that mounts the directory: contract test with real DSH).
-    const creatorDir = imgEnv.find((l) => l.startsWith('CREATOR_SKILLS_DIR='))?.slice('CREATOR_SKILLS_DIR='.length) ?? '/opt/dsh/creator-skills';
-    const creatorList = docker(['exec', ANAME, 'sh', '-c', `for d in ${creatorDir}/*/; do test -f "$d/SKILL.md" && basename "$d"; done`]).split('\n').filter(Boolean).toSorted();
-    check('REQ-PLG-005 镜像中方言给出的 Creator 随包 skill 目录存在，每个 skill 都有 SKILL.md（<available_skills> 由真实 DSH 契约测试断言）', creatorList.length >= 4, { creatorDir, creatorList });
+    // Spec 047: the image declares its own Creator skills (equal to the dialect: runtime-images.test.ts); a missing
+    // declaration fails, and the directory holds exactly the declared skills, each with a SKILL.md.
+    const creatorDir = envValue('CREATOR_SKILLS_DIR');
+    const declared = (envValue('CREATOR_SKILLS') ?? '').split(',').filter(Boolean).toSorted();
+    const creatorList = creatorDir === undefined ? [] : docker(['exec', ANAME, 'sh', '-c', `for d in ${creatorDir}/*/; do test -f "$d/SKILL.md" && basename "$d"; done; true`]).split('\n').filter(Boolean).toSorted();
+    const creatorDirs = creatorDir === undefined ? [] : docker(['exec', ANAME, 'sh', '-c', `for d in ${creatorDir}/*/; do basename "$d"; done; true`]).split('\n').filter(Boolean).toSorted();
+    check('REQ-PLG-005 镜像声明的 Creator 随包 skill 目录恰为所声明的 skill，每个都有 SKILL.md（<available_skills> 由真实 DSH 契约测试断言）', creatorDir !== undefined && declared.length > 0 && JSON.stringify(creatorList) === JSON.stringify(declared) && JSON.stringify(creatorDirs) === JSON.stringify(declared), { creatorDir, declared, creatorList, creatorDirs });
     // Kernel review L1: no file under DSH_HOME is read — only lstat metadata (name, size, mtime, ctime, type) per entry.
     const profHash = () => docker(['exec', ANAME, 'sh', '-c', `cd /var/lib/guling/p/pa-check-2/data/prep/g1/dsh-home/${shape.profileDir} && find . | sort | xargs stat -c '%n %s %Y %Z %F'`]);
     const before = profHash();
@@ -641,6 +660,31 @@ async function authoringChecks(dir: string): Promise<void> {
     src.close();
     if (!process.argv.includes('--keep')) spawnSync('docker', ['rm', '-f', ANAME], { stdio: 'ignore' });
   }
+}
+
+/**
+ * Spec 047 (kernel review M1): an image without a packing shape is a version without the authoring composition. The
+ * launcher's actual behaviour on the non-production host is checked (the launcher is unchanged): the image declares no
+ * Creator skills and no registry variable, an authoring instance whose environment carries a registry variable that any
+ * supported version's image lets through is refused, and packing answers `sandbox-unavailable`. "No authoring offered"
+ * itself is core's capability test.
+ */
+async function noAuthoringChecks(base: string, post: (path: string, body: unknown) => Promise<Response>, alaunch: (id: string, args: string[], extra?: Record<string, unknown>, env?: Record<string, string>) => ReturnType<typeof launch>, registryVar: string, imgEnv: string[]): Promise<void> {
+  const creatorDecl = imgEnv.filter((l) => /^CREATOR_SKILLS(_DIR)?=/.test(l));
+  check('REQ-PLG-005 无打包形状的镜像不声明 Creator skill，注册表变量清单（AUTHORING_ENV）为空', creatorDecl.length === 0 && registryVar === '', { creatorDecl, registryVar });
+  const known = [...new Set(MATRIX.versions.flatMap((v) => (/AUTHORING_ENV=(\S*)/.exec(readFileSync(join(ROOT, v.image, 'Dockerfile'), 'utf8'))?.[1] ?? '').split(',').filter(Boolean)))].toSorted();
+  const refused: { name: string; status: number; code?: string }[] = [];
+  for (const [i, name] of known.entries()) {
+    const r = await post('/instances', alaunch(`pa-check-${5 + i}`, [], {}, { [name]: 'http://127.0.0.1:18082/' }));
+    refused.push({ name, status: r.status, code: ((await r.json().catch(() => ({}))) as { code?: string }).code });
+  }
+  check('REQ-PLG-005 执行环境带注册表变量的创作实例被拒（launch-invalid）', known.length > 0 && refused.every((r) => r.status === 400 && r.code === 'launch-invalid'), refused);
+  const ws = `/data/ws/${T}/${S}/${M}/authoring`;
+  const started = await startAndRead(base, alaunch('pa-check-1', [JSON.stringify({ workspace: ws, tenant: T })]) as never).catch((e: unknown) => ({ error: String(e) }));
+  const pack = await post('/instances/pa-check-1/authoring-pack', { dir: 'drafts/good', limits: { files: 5000, bytes: 16 * 1024 * 1024 } });
+  const packBody = (await pack.json().catch(() => ({}))) as { code?: string };
+  check('REQ-PLG-005 无打包形状时创作实例的打包返回 sandbox-unavailable', !('error' in started) && pack.status === 503 && packBody.code === 'sandbox-unavailable', { started: 'error' in started ? started.error : 'ok', status: pack.status, packBody });
+  await fetch(`${base}/instances/pa-check-1`, { method: 'DELETE', headers: auth });
 }
 
 let secretsDir = '';

@@ -60,5 +60,21 @@ describe('REQ-KER-006 运行时镜像与方言一致', () => {
       expect(dockerfile).toContain('pack-draft.ts');
       expect(dockerfile).toContain('archive-build.ts');
     });
+
+    it(`${entry.version}: REQ-PLG-005 镜像最后的 personal ENV 声明的 Creator skill 与目录等于方言（规格 047，无创作段则不声明）`, () => {
+      const dockerfile = readFileSync(join(repoRoot, entry.image, 'Dockerfile'), 'utf8');
+      // The personal stage (its ENV is what the image check reads; later stages only add probes or restore the default).
+      const personal = /^FROM \S+ AS personal\n([\s\S]*?)(?=^FROM )/m.exec(dockerfile)?.[1] ?? '';
+      expect(personal).not.toBe('');
+      const dir = /\bCREATOR_SKILLS_DIR=(\S+)/.exec(personal)?.[1];
+      const skills = /\bCREATOR_SKILLS=(\S+)/.exec(personal)?.[1];
+      const authoring = dialectFor(entry.version)!.authoring;
+      if (authoring === undefined) {
+        expect(dockerfile).not.toMatch(/\bCREATOR_SKILLS(_DIR)?=/);
+        return;
+      }
+      expect(dir).toBe(authoring.creatorSkillsDir);
+      expect(skills?.split(',')).toEqual([...authoring.creatorSkills]);
+    });
   }
 });

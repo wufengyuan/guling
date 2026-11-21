@@ -85,3 +85,14 @@ describe('REQ-DP-009 内核的 HTTP 传输拼写只在方言中（规格 046）'
     expect(found.map((p) => p.file)).toEqual(['packages/core/src/data-plugins/declaration.ts']);
   });
 });
+
+describe('REQ-PLG-005 每个版本的 Creator skill 名只在方言中（规格 047 AC10）', () => {
+  it('REQ-PLG-005 dsh-doc 只写在方言中', () => {
+    const found = dialectTermsOutsideDialects([
+      { file: 'packages/kernel-dsh/src/dialects/v0_2_2_rc2.ts', source: "creatorSkills: ['dsh-doc']," },
+      { file: 'apps/runtime-host/image/check.ts', source: "if (list.includes('dsh-doc')) ok();" },
+      { file: 'packages/core/src/authoring/x.ts', source: '// dsh-doc is a dialect term (comment only)' },
+    ]);
+    expect(found.map((p) => p.file)).toEqual(['apps/runtime-host/image/check.ts']);
+  });
+});

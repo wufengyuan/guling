@@ -25,7 +25,9 @@ const matrix = JSON.parse(readFileSync(join(root, 'packages/kernel-dsh/support-m
 const workDir = join(root, '.data/kernel-check', version);
 mkdirSync(workDir, { recursive: true });
 writeFileSync(join(workDir, 'package.json'), JSON.stringify({ name: `kernel-check-${version}`, private: true, dependencies: { '@deepseek-ai/dsh': version } }, null, 2));
-writeFileSync(join(workDir, 'pnpm-workspace.yaml'), readFileSync(join(root, 'runtime/dsh-0.2.2-rc.1/pnpm-workspace.yaml'), 'utf8'));
+// Spec 047 (L6): the candidate's own runtime directory when it has one, else the production version's.
+const candidateWorkspace = join(root, `runtime/dsh-${version}/pnpm-workspace.yaml`);
+writeFileSync(join(workDir, 'pnpm-workspace.yaml'), readFileSync(existsSync(candidateWorkspace) ? candidateWorkspace : join(root, `runtime/dsh-${matrix.production}/pnpm-workspace.yaml`), 'utf8'));
 console.log(`安装候选 DSH ${version} …`);
 // The candidate dir has its own pnpm-workspace.yaml (allowBuilds), so it is its own workspace root.
 const install = spawnSync('pnpm', ['install'], { cwd: workDir, encoding: 'utf8' });

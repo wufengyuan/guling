@@ -134,13 +134,16 @@ RUN node -e "const l=require('/opt/gvisor.lock.json');const b=require('/opt/gvis
  && /usr/local/bin/runsc --version | head -n 1 | grep -qx "runsc version $(node -p "require('/opt/gvisor.lock.json').version")" \
  && test -z "$(find /opt/sbxroot -xdev -perm /6000 -type f)"
 # Spec 040 design 4.2: the fixed preparation / verify command shapes of this DSH (from the dialect; the launcher accepts
-# nothing else). kernel-dsh's runtime-images test compares them with the dialect.
+# nothing else). kernel-dsh's runtime-images test compares them with the dialect. Spec 047: the image declares its own
+# Creator skills (CREATOR_SKILLS_DIR / CREATOR_SKILLS, equal to the dialect's authoring section) for the image check.
 ENV HOST_CLASS=personal \
     SANDBOX_ROOTFS=/opt/sbxroot \
     PREP_SHAPE='{"profileDir":"profiles/acp","entries":[{"name":"package.json","kind":"file"},{"name":"cordis.patch.yml","kind":"file"},{"name":"pnpm-lock.yaml","kind":"file"},{"name":"pnpm-workspace.yaml","kind":"file"},{"name":"node_modules","kind":"dir"}],"homePatch":"cordis.patch.yml","add":["plugin","--profile","acp","add","{pkg}","--registry=http://127.0.0.1:18082/","--ignore-scripts"],"bootstrap":["--profile","acp","--dump-config"],"verify":["--profile","acp","{patches}","--dump-config"],"patchFlag":"--patch","extraEnv":["npm_config_update_notifier"],"build":{"entry":"/usr/local/bin/pnpm","command":"rebuild","allowFlag":"--config.allowBuilds="}}' \
     WSOPS_SHAPE='{"quarantineNames":[".agents",".dsh","AGENTS.md",".guling-root",".npmrc",".pnpmfile.cjs",".yarnrc.yml",".envrc"],"projectSkillDirs":[{"path":[".agents","skills"]},{"path":[".dsh","skills"],"flatMarkdown":true},{"path":[".dsh","skills"]}],"dshHomeSkills":"skills","agentsHomeSkills":"skills"}' \
     PACK_SHAPE='{"bundleKey":["dsh","bundle"]}' \
-    AUTHORING_ENV=pnpm_config_registry
+    AUTHORING_ENV=pnpm_config_registry \
+    CREATOR_SKILLS_DIR=/opt/dsh/creator-skills \
+    CREATOR_SKILLS=agent-experience,cordis-composition-reference,cordis-plugin-development,editing-cordis-compositions
 USER 0:0
 HEALTHCHECK --interval=5s --timeout=3s --retries=40 CMD ["node", "-e", "fetch('http://127.0.0.1:7070/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 CMD ["node", "/app/apps/runtime-host/src/launcher/main.ts"]
