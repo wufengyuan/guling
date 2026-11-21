@@ -1,7 +1,7 @@
 // Tenancy model and use cases (REQ-TEN-001/002/004, spec 002 AC4–AC6).
 import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { hashPassword } from '@guling/crypto';
-import { authorize, isPrivileged, type Principal, type SpaceGrantRef } from './authz.ts';
+import { authorize, can, isPrivileged, type Principal, type SpaceGrantRef } from './authz.ts';
 import type { CredentialService } from './credentials.ts';
 import { DomainError } from './errors.ts';
 import type { WebSessionService } from './web-sessions.ts';
@@ -229,9 +229,13 @@ export class TenancyService {
     });
   }
 
-  /** Platform admins can only be changed by platform admins; the last active tenant admin cannot be removed. */
-  private async guardAdminChange(p: Principal, target: Member, removesTenantAdmin: boolean): Promise<void> {
-    if (target.platformAdmin && !p.platformAdmin) throw new DomainError('forbidden', '没有权限修改平台管理员');
+  /** Spec 048 (D7): a platform-flagged member's STATUS is changed only by a platform admin (who also needs member.status). */
+  private guardPlatformTarget(p: Principal, target: Member): void {
+    if (target.platformAdmin && !can(p, 'platform.admin-member.status')) throw new DomainError('forbidden', '没有权限修改平台管理员');
+  }
+
+  /** The last active tenant admin cannot be removed or disabled (status and role changes alike). */
+  private async guardLastTenantAdmin(p: Principal, target: Member, removesTenantAdmin: boolean): Promise<void> {
     if (removesTenantAdmin && target.tenantRoles.includes('tenant_admin') && target.status === 'active' && (await this.repo.countActiveTenantAdmins(p.tenantId)) <= 1) {
       throw new DomainError('invalid', '不能移除最后一个租户管理员');
     }
@@ -244,7 +248,8 @@ export class TenancyService {
       if (target === undefined) throw new DomainError('not-found', '成员不存在');
       // Compare the stored (canonical) id: the path may spell the same UUID in upper case.
       if (target.id === p.memberId && status === 'disabled') throw new DomainError('invalid', '不能停用自己');
-      await this.guardAdminChange(p, target, status === 'disabled');
+      this.guardPlatformTarget(p, target);
+      await this.guardLastTenantAdmin(p, target, status === 'disabled');
       const member = await this.repo.setMemberStatus(p.tenantId, memberId, status);
       if (member === undefined) throw new DomainError('not-found', '成员不存在');
       if (status === 'disabled') {
@@ -263,14 +268,15 @@ export class TenancyService {
   async setMemberTenantRoles(p: Principal, memberId: string, roles: string[]): Promise<Member> {
     authorize(p, 'member.tenant-roles', { grantTenantRoles: roles });
     // Nobody changes their own tenant roles (a tenant admin could otherwise make themselves auditor of
-    // their own actions); platform admins are managed outside the tenant (H1).
+    // their own actions), platform admins included (spec 048: no self-grant of tenant_admin). A platform-flagged
+    // member's tenant roles are the tenant's to govern (D7); only their status is protected.
     assertSeparationOfDuties(roles);
     return this.tx.inTenant(p.tenantId, async () => {
       const before = await this.repo.getMember(p.tenantId, memberId);
       if (before === undefined) throw new DomainError('not-found', '成员不存在');
       // Compared on the stored id, so an upper-case spelling of one's own UUID does not slip through.
-      if (before.id === p.memberId && !p.platformAdmin) throw new DomainError('forbidden', '不能修改自己的租户角色，请由其他租户管理员操作');
-      await this.guardAdminChange(p, before, !roles.includes('tenant_admin'));
+      if (before.id === p.memberId) throw new DomainError('forbidden', '不能修改自己的租户角色，请由其他租户管理员操作');
+      await this.guardLastTenantAdmin(p, before, !roles.includes('tenant_admin'));
       // An SSO session must not gain administrator rights by promotion (spec 016 AC6): SSO goes off, the binding is
       // cleared and every session of the member is revoked, in this transaction.
       // Always through set_member_sso when the new roles are privileged: it reads the SSO state under its row lock, so
@@ -307,8 +313,9 @@ export class TenancyService {
   private async switchSsoOff(p: Principal, memberId: string, reason: 'admin' | 'privileged-role'): Promise<void> {
     const r = await this.repo.setMemberSso(p.tenantId, memberId, false);
     if (r === 'not-found' || r === 'privileged') throw new DomainError('not-found', '成员不存在');
-    // A promotion of a member that never had SSO changes nothing here: no revocation, no audit row.
-    if (reason === 'privileged-role' && !r.before && !r.cleared) return;
+    // Switching off an SSO that was never on (a promotion, or an admin's no-op — e.g. a platform-flagged member, who can
+    // never have SSO on, trigger members_privileged_no_sso) changes nothing: no revocation, no audit row (spec 048).
+    if (!r.before && !r.cleared) return;
     if (r.before) {
       // Same revocation path as disabling the member (spec 002 AC4c): SSO sessions are not told apart from others.
       await this.sessions.revokeAllForMember(p.tenantId, memberId);

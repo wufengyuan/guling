@@ -109,3 +109,7 @@ adrs: [ADR-0005, ADR-0006, ADR-0007, ADR-0008, ADR-0010, ADR-0015]
   - `apps/server/test/auth.isolation.test.ts`（登录、跨租户、停用即失效、403）
 - `pnpm docs:check`：迁移列注释、数据字典哈希、Spectral。
 - `pnpm stack:up && pnpm stack:smoke`：新增登录冒烟。
+
+## 修订记录
+
+- 2026-11-22 注记（[规格 048](../048-platform-admin-authz/spec.md)，步骤 9.7b）：平台角色不隐含任何租户角色。平台标志只保护带平台标志成员的**状态**（`platform.admin-member.status`，实际需要平台身份与 `member.status` 两者）；其租户角色由租户管理员治理（写 `member.tenant-roles` 审计）；任何人不能修改自己的租户角色，平台管理员不再豁免（审查 H1 的含义随之改为此义）；`guling:bootstrap --reset` 恢复 `{tenant_admin}`（去掉审计员）并在 `member.break-glass-reset` 审计中记录前后值。AC5b（首次引导）不变。

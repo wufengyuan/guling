@@ -140,10 +140,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 租户管理员与审计员列出本租户成员。 */
+        /** @description 租户管理员与审计员列出本租户成员。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         get: operations["listMembers"];
         put?: never;
-        /** @description 租户管理员创建成员；可授予 tenant_admin、auditor。不提供口令即"仅单位账号登录"（之后需开启 SSO，规格 016 AC10）。 */
+        /** @description 租户管理员创建成员；可授予 tenant_admin、auditor。不提供口令即"仅单位账号登录"（之后需开启 SSO，规格 016 AC10）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         post: operations["createMember"];
         delete?: never;
         options?: never;
@@ -159,7 +159,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description 停用或启用成员；停用即吊销其全部 Web 会话与内核会话凭据。 */
+        /** @description 停用或启用成员；停用即吊销其全部 Web 会话与内核会话凭据。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         put: operations["setMemberStatus"];
         post?: never;
         delete?: never;
@@ -176,7 +176,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description 租户管理员开启或关闭成员的单位账号登录（规格 016 AC6）。特权成员（平台或租户管理员）不能开启（409）。 关闭时解除 IdP 绑定，并吊销该成员全部会话与内核会话凭据。写审计 `member.sso-changed`。 */
+        /** @description 租户管理员开启或关闭成员的单位账号登录（规格 016 AC6）。特权成员（平台或租户管理员）不能开启（409）。 关闭时解除 IdP 绑定，并吊销该成员全部会话与内核会话凭据。写审计 `member.sso-changed`。 只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         put: operations["setMemberSso"];
         post?: never;
         delete?: never;
@@ -193,7 +193,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description 设置租户级角色（tenant_admin、auditor）；平台管理员不可经接口授予。 */
+        /** @description 设置租户级角色（tenant_admin、auditor）；平台管理员不可经接口授予。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         put: operations["setMemberTenantRoles"];
         post?: never;
         delete?: never;
@@ -209,10 +209,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 租户管理员列出全部空间。 */
+        /** @description 租户管理员列出全部空间。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         get: operations["listSpaces"];
         put?: never;
-        /** @description 租户管理员创建空间。 */
+        /** @description 租户管理员创建空间。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         post: operations["createSpace"];
         delete?: never;
         options?: never;
@@ -228,7 +228,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description 停用或启用空间。停用后该空间的旧路由实例排空，其会话由后台清扫关闭。 */
+        /** @description 停用或启用空间。停用后该空间的旧路由实例排空，其会话由后台清扫关闭。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         put: operations["setSpaceStatus"];
         post?: never;
         delete?: never;
@@ -244,7 +244,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 空间成员及其空间级角色（含登录名与姓名，供空间负责人在控制台识别成员，规格 007）。 */
+        /** @description 空间成员及其空间级角色（含登录名与姓名，供空间负责人在控制台识别成员，规格 007）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         get: operations["listSpaceMembers"];
         put?: never;
         post?: never;
@@ -262,7 +262,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description 加入空间或修改空间级角色（space_owner、member、developer 及业务角色标签）。 */
+        /** @description 加入空间或修改空间级角色（space_owner、member、developer 及业务角色标签）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         put: operations["putSpaceMember"];
         post?: never;
         delete?: never;
@@ -386,7 +386,7 @@ export interface paths {
         };
         /** @description 读取租户、空间或本人的偏好与约定文本（渲染为 AGENTS.md）。租户级本租户成员可读；空间级该空间成员或有权维护者可读（他租户空间 404）；成员级仅本人。 */
         get: operations["getInstructions"];
-        /** @description 保存文本（≤16KB）；疑似个人信息（证件号、手机号、病历号）时拒绝。租户级仅租户管理员，空间级仅空间负责人或租户管理员（他租户空间 404），成员级仅本人。修改写入审计（只记内容哈希）。 */
+        /** @description 保存文本（≤16KB）；疑似个人信息（证件号、手机号、病历号）时拒绝。租户级仅租户管理员，空间级仅空间负责人或租户管理员（他租户空间 404），成员级仅本人。修改写入审计（只记内容哈希）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         put: operations["putInstructions"];
         post?: never;
         delete?: never;
@@ -404,6 +404,7 @@ export interface paths {
         };
         /** @description 租户管理员查看本租户内核实例；个人实例另带成员、空间、用途、组合哈希前缀、内存与磁盘用量（规格 039 AC11），并附名额摘要（只有拒绝计数，不含排队）。
          *     规格 045（安全审查 L1，行为收紧）：实例列表与个人实例列表各上限 200 行，服务端读取 201 行，超出即 503 `result-too-large`，从不截断；`personalQuota.running` 在数据库中计数，不取自列表。
+         *     只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
          *      */
         get: operations["listInstances"];
         put?: never;
@@ -425,6 +426,7 @@ export interface paths {
         put?: never;
         /** @description 共享实例：重启即排空，将实例置为 draining，新会话按需进入新实例，存量会话结束后回收；写入审计。
          *     个人实例（规格 039 AC11）：停止后以当前组合重启、保留数据，进行中的回合被取消，会话按 ADR-0017 恢复；审计 `instance.restarted`（`by: admin`），审计失败即 503 且不重启。
+         *     只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
          *      */
         post: operations["restartInstance"];
         delete?: never;
@@ -443,6 +445,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** @description 租户管理员停止本租户的个人实例（规格 039 AC11）：进行中的回合被取消，数据保留；审计 `instance.stopped`（`by: admin`），审计失败即 503 且不停止。非个人实例 404。
+         *     只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
          *      */
         post: operations["stopInstance"];
         delete?: never;
@@ -541,6 +544,7 @@ export interface paths {
         /** @description 租户管理员重置本租户任一个人实例的工作区（规格 040 AC8）：同成员重置；须带 `confirm: true`；审计 `workspace.reset`（`by: admin`），
          *     并向该成员发送通知（同步写入审计 `workspace.reset-notified`）。审计失败即 503 且不重置。非个人实例 404。管理员不能导出工作区。
          *     工作区操作繁忙 429 `workspace-ops-busy`；工作区操作失败 503 `workspace-op-failed`。
+         *     只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
          *      */
         post: operations["resetInstanceWorkspace"];
         delete?: never;
@@ -556,10 +560,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 本租户个人实例设置（只有租户管理员；规格 039 AC16）。`tenantMax` 与 `diskQuotaMiB` 为 null 时取平台缺省。 */
+        /** @description 本租户个人实例设置（只有租户管理员；规格 039 AC16）。`tenantMax` 与 `diskQuotaMiB` 为 null 时取平台缺省。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         get: operations["getTenantPersonalSettings"];
         /** @description 修改个人实例设置（只有租户管理员）。范围：`tenantMax` 1–1000 或 null，`memberMax` 1–20，`idleMinutes` 5–240，`diskQuotaMiB` 256–65536 或 null；
          *     越界 400 `personal-settings-invalid`。审计 `tenant.personal-settings-changed`（新旧值），审计失败即 503 且不生效。新值对之后启动的实例生效。
+         *     只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
          *      */
         put: operations["setTenantPersonalSettings"];
         post?: never;
@@ -577,7 +582,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description 设置空间使用的内核版本（灰度升级入口）；只接受支持矩阵中且已配置运行时的版本。旧路由键实例转为 draining。 */
+        /** @description 设置空间使用的内核版本（灰度升级入口）；只接受支持矩阵中且已配置运行时的版本。旧路由键实例转为 draining。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         put: operations["setSpaceKernel"];
         post?: never;
         delete?: never;
@@ -631,11 +636,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 空间配置与版本号；内核版本只读返回（保留键，经 setSpaceKernel 修改）。租户管理员、该空间负责人、审计员（只读）。 */
+        /** @description 空间配置与版本号；内核版本只读返回（保留键，经 setSpaceKernel 修改）。租户管理员、该空间负责人、审计员（只读）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         get: operations["getSpaceConfig"];
         /** @description 保存空间配置，须携带当前版本号；版本已变化 409；模型路由引用的虚拟名须存在于模型目录（否则 400）。保存不改变内核版本。租户管理员或该空间负责人。
          *     `breakGlassMaxMinutes` 大于 0 而租户内没有状态正常的审计员时 409，错误码 `no-auditor`（规格 017 AC11）。
          *     上限的修改人与时间由 `space.config` 审计事件推导，请求体不能携带（未知键 400）。
+         *     只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
          *      */
         put: operations["putSpaceConfig"];
         post?: never;
@@ -652,7 +658,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 本租户模型目录（租户管理员或任一空间负责人）。 */
+        /** @description 本租户模型目录（租户管理员或任一空间负责人）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         get: operations["listModels"];
         put?: never;
         post?: never;
@@ -673,10 +679,11 @@ export interface paths {
         /** @description 新增或修改模型目录条目（租户管理员）。密钥引用只接受 OpenBao 路径，不接受密钥本身。被空间引用的模型改为可能出域（标为出域，
          *     或后端不是 sim / ollama）时返回 409，`code` 为 `egress-confirmation-required`，`details` 列出受影响空间（名称与 id）；带
          *     `confirmEgress: true` 重发才保存，审计记录受影响空间（规格 013 AC6）。名称 `guling-default` 为平台保留（400）。
+         *     只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
          *      */
         put: operations["putModel"];
         post?: never;
-        /** @description 删除模型目录条目（租户管理员）；被任一空间的模型路由引用时 409。 */
+        /** @description 删除模型目录条目（租户管理员）；被任一空间的模型路由引用时 409。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         delete: operations["deleteModel"];
         options?: never;
         head?: never;
@@ -690,9 +697,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 本租户是否允许出域（租户管理员或任一空间负责人可读）。 */
+        /** @description 本租户是否允许出域（租户管理员或任一空间负责人可读）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         get: operations["getTenantEgress"];
-        /** @description 开启或关闭本租户出域（租户管理员）。关闭时出域模型的请求改用本地模型（全域内模式）。修改写入审计 `tenant.egress-changed`。 */
+        /** @description 开启或关闭本租户出域（租户管理员）。关闭时出域模型的请求改用本地模型（全域内模式）。修改写入审计 `tenant.egress-changed`。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         put: operations["setTenantEgress"];
         post?: never;
         delete?: never;
@@ -708,7 +715,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 可选的内核版本（支持矩阵中且已配置运行时）与生产版本（租户管理员）。 */
+        /** @description 可选的内核版本（支持矩阵中且已配置运行时）与生产版本（租户管理员）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         get: operations["listKernels"];
         put?: never;
         post?: never;
@@ -732,6 +739,7 @@ export interface paths {
          *     `data-allowlist.`、`data-runner.` 与完整类型 `data.called`、`data.calling`、`data.credential-leak`（`data.` 下的其他类型，如列级加密的 `data.reencrypted`，不属于任何类别）；
          *     `instance` 为前缀 `instance.`、`workspace.` 与完整类型 `tenant.personal-settings-changed`（相等匹配）。与 `type`、`actor`、`sessionId`、时间与 `before` 同时给出时取交集
          *     （不相交即空结果）；其他取值 400。
+         *     平台管理员只在所属租户内可读（规格 048 D6）。
          *      */
         get: operations["searchAudit"];
         put?: never;
@@ -774,6 +782,7 @@ export interface paths {
         /** @description 签名检查点与 WORM 归档状态（审计员、平台管理员；规格 018 AC7）。状态均由数据库推得：最新检查点与最新已归档检查点、滞后天数
          *     与是否超过阈值、最新检查点状态与未处置断点；审计公钥指纹（与合规登记比对）；待生效的会话保留期缩短；检查点按序号倒序分页
          *     （`before` 为严格小于的序号游标，每页 ≤ 100）。
+         *     平台管理员只在所属租户内可读（规格 048 D6）。
          *      */
         get: operations["getAuditArchive"];
         put?: never;
@@ -814,11 +823,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 本租户会话保留期（租户管理员、审计员；规格 018 AC10）。`sessionRetentionDays` 为当前生效值（null 为永不清理，默认）；待生效的缩短值与冷静期截止 `purgeNotBefore`（无时为 null）。 */
+        /** @description 本租户会话保留期（租户管理员、审计员；规格 018 AC10）。`sessionRetentionDays` 为当前生效值（null 为永不清理，默认）；待生效的缩短值与冷静期截止 `purgeNotBefore`（无时为 null）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         get: operations["getTenantRetention"];
         /** @description 设置会话保留期（租户管理员；186–3650 天或 null）。从 null 首次设为天数视同缩短：缩短时新值待生效、冷静期 7 天，冷静期内该租户
          *     不清理任何会话；延长（含改回 null）立即生效、不改变已有冷静期。写入与审计 `tenant.retention-changed` 在数据库函数内同事务完成，
          *     审计失败即 503 且不生效。启用清理前须取得法务对保留期的书面确认（运维文档）。
+         *     只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
          *      */
         put: operations["setTenantRetention"];
         post?: never;
@@ -872,7 +882,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description `view=mine`：本人的申请与授权；`view=managed`：本人负责的空间收到的申请与授权（租户管理员看到全部空间，只见元数据，`reason` 为 null）。
+        /** @description `view=mine`：本人的申请与授权；`view=managed`：本人负责的空间收到的申请与授权（具有租户管理员角色者看到全部空间，只见元数据，`reason` 为 null；只有平台管理员身份、不负责任何空间的成员得到空列表，规格 048）。
          *     `status` 过滤（缺省全部），最近 200 条。理由只返回给申请人与目标空间负责人（规格 017 AC19）。
          *     `grantableRoles` 只出现在负责人视图的 `pending` 项中。
          *      */
@@ -924,6 +934,7 @@ export interface paths {
         /** @description 结束授权（规格 017 AC10）。申请人本人：pending → 撤回、approved → 放弃，一定生效（审计失败只告警）。
          *     目标空间负责人或租户管理员：approved → 收回，审计写入失败 503 且授权仍有效（由请求方重试）。
          *     结束生效授权时吊销被授权人在该空间的会话凭据并关闭对应会话。其他人及他租户的授权 404；已结束（或不能由调用者结束的状态）409。
+         *     只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
          *      */
         post: operations["revokeSpaceGrant"];
         delete?: never;

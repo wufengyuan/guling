@@ -184,6 +184,17 @@ describe('REQ-AUD-003 规格 018 AC8 导出按钮只对审计员显示', () => {
     expect(consoleAccess(as([]) as never).exporter).toBe(false);
   });
 
+  it('REQ-CH-009 consoleAccess：平台角色不隐含租户角色（规格 048）', () => {
+    const platformOnly = consoleAccess(as([], true) as never);
+    expect(platformOnly).not.toHaveProperty('admin');
+    expect(platformOnly).toMatchObject({ tenantAdmin: false, platform: true, auditor: false, auditReader: true, any: true });
+    // `any` holds for the platform role itself, not through audit.read.
+    expect(consoleAccess(as(['auditor']) as never)).toMatchObject({ tenantAdmin: false, auditor: true, auditReader: true, any: true });
+    expect(consoleAccess(as(['tenant_admin']) as never)).toMatchObject({ tenantAdmin: true, auditor: false, auditReader: false, any: true });
+    expect(consoleAccess(as(['tenant_admin'], true) as never)).toMatchObject({ tenantAdmin: true, platform: true, auditor: false, auditReader: true, any: true });
+    expect(consoleAccess(as([]) as never)).toMatchObject({ tenantAdmin: false, platform: false, auditor: false, auditReader: false, any: false });
+  });
+
   it.each([
     ['auditor', ['auditor'], false, true],
     ['platform admin', [], true, false],

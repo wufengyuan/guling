@@ -73,20 +73,24 @@ export const admin = {
   setRetention: (sessionRetentionDays: number | null) => request<TenantRetention>('PUT', '/api/admin/tenant/retention', { sessionRetentionDays }),
 };
 
-/** Menu visibility only — the server decides (spec 007 AC1). */
+/**
+ * Menu visibility only — the server decides (spec 007 AC1). Spec 048: a platform role never implies a tenant role —
+ * `tenantAdmin` and `auditor` read the tenant roles only; `auditReader` is `audit.read` (auditor or platform admin).
+ */
 export function consoleAccess(me: Schemas['Me']) {
-  const isAdmin = me.member.platformAdmin || me.member.tenantRoles.includes('tenant_admin');
   const ownedSpaces = me.spaces.filter((s) => s.roles.includes('space_owner'));
-  const auditor = me.member.platformAdmin || me.member.tenantRoles.includes('auditor');
-  // Spec 018 AC8: only a tenant auditor who is neither a tenant admin nor a platform admin may export.
-  const exporter = me.member.tenantRoles.includes('auditor') && !me.member.tenantRoles.includes('tenant_admin') && !me.member.platformAdmin;
-  // Spec 018 AC10: tenant admins set the retention; auditors read it.
-  const retentionEditor = me.member.tenantRoles.includes('tenant_admin');
-  const retentionReader = me.member.tenantRoles.includes('auditor');
-  // Spec 045: the market review queue is only for tenant admins (security L12); the platform area only for platform admins.
   const tenantAdmin = me.member.tenantRoles.includes('tenant_admin');
+  const auditor = me.member.tenantRoles.includes('auditor');
+  // Spec 045: the platform area only for platform admins.
   const platform = me.member.platformAdmin;
-  return { admin: isAdmin, tenantAdmin, platform, ownedSpaces, auditor, exporter, retentionEditor, retentionReader, any: isAdmin || ownedSpaces.length > 0 || auditor };
+  // Spec 048 (D6): audit search is the one tenant interface the platform role is granted (own tenant only).
+  const auditReader = auditor || platform;
+  // Spec 018 AC8: only a tenant auditor who is neither a tenant admin nor a platform admin may export.
+  const exporter = auditor && !tenantAdmin && !platform;
+  // Spec 018 AC10: tenant admins set the retention; auditors read it.
+  const retentionEditor = tenantAdmin;
+  const retentionReader = auditor;
+  return { tenantAdmin, platform, ownedSpaces, auditor, auditReader, exporter, retentionEditor, retentionReader, any: tenantAdmin || ownedSpaces.length > 0 || auditor || platform };
 }
 
 /**

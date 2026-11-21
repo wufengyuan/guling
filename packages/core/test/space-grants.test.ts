@@ -295,6 +295,19 @@ describe('REQ-TEN-006 结束、收回与取代（规格 017 AC10）', () => {
     await expect(ok.svc.revoke(alice, id2)).rejects.toMatchObject({ status: 409 });
   });
 
+  it('REQ-TEN-002 只有平台身份的主体：管理视图为空、撤销被拒（规格 048）', async () => {
+    const s = setup();
+    const id = await approved(s);
+    const platform: Principal = { ...principal('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'), platformAdmin: true };
+    expect(await s.svc.list(platform, 'managed')).toEqual([]);
+    // Refused like any other non-owner (404, spec 017 AC10: existence is not revealed).
+    await expect(s.svc.revoke(platform, id)).rejects.toMatchObject({ status: 404 });
+    expect((await s.store.get(T, id))!.status).toBe('approved');
+    // A platform admin holding the tenant admin role keeps the tenant admin view (the role decides).
+    const both: Principal = { ...admin, platformAdmin: true };
+    expect(await s.svc.list(both, 'managed')).toHaveLength(1);
+  });
+
   it('REQ-TEN-006 sweep: expired grants end with revocation and session close; stale requests end; alerts never stop the loop', async () => {
     const s = setup({ auditFails: (e) => e.type === 'space-grant.expired' });
     const id = await approved(s);

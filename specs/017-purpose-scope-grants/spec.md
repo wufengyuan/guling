@@ -285,3 +285,5 @@ roadmap-step: 4.2
 - server 多副本之间的待办推送扇出（单副本进程内推送；多副本随 4.6 另定，30 秒拉取兜底）。
 
 - 注记（2026-11-16，[规格 036](../036-agent-factory-presets/spec.md) 实施，步骤 6.2）：会话事件与审计的原因增加工具总线产生的 `preset`（PDP 输出校验不变）；成员失去 developer / space_owner 时关闭其试跑会话；试跑会话不能发起紧急访问（409 `break-glass-not-allowed`）。
+
+- 注记（2026-11-22，[规格 048](../048-platform-admin-authz/spec.md)，步骤 9.7b）：`space-grant.revoke-any` 与访问授权管理视图（`view=managed` 的"全部"）只给租户管理员角色与空间负责人（所负责的空间）；平台管理员身份不授予（管理视图对只有平台身份的成员为空列表，撤销 404（规格 017 AC10：无权撤销者一律 404，不暴露存在性））。

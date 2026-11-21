@@ -26,45 +26,60 @@ export interface Principal {
   spaceGrants?: ReadonlyMap<string, SpaceGrantRef>;
 }
 
-export type Action =
-  | 'tenant.list'
-  | 'tenant.create'
-  | 'member.list'
-  | 'member.create'
-  | 'member.status'
-  | 'member.tenant-roles'
-  | 'member.sso'
-  | 'space.list-all'
-  | 'space.create'
-  | 'space.update'
-  | 'space.status'
-  | 'space.members.read'
-  | 'space.members.manage'
-  | 'audit.read'
-  | 'audit.export'
-  | 'tenant.retention.read'
-  | 'tenant.retention.write'
-  | 'model.list'
-  | 'model.manage'
-  | 'space.config.read'
-  | 'instance.list'
-  | 'instance.restart'
-  | 'space.kernel'
-  | 'instructions.tenant.write'
-  | 'instructions.space.write'
-  | 'space-grant.decide'
-  | 'space-grant.revoke-any'
-  | 'space-grant.read-reason'
-  | 'break-glass.list'
-  | 'break-glass.review'
-  | 'break-glass.read-reason'
-  | 'preset.author'
-  | 'preset.retire'
-  | 'preset.history'
-  | 'plugin.author'
-  | 'plugin.review'
-  | 'plugin.view'
-  | 'plugin.operate';
+/** Every authorisation action (spec 048 AC2: a runtime list, `Action` is derived from it, `can` is exhaustive). */
+export const ACTIONS = [
+  'tenant.list',
+  'tenant.create',
+  'member.list',
+  'member.create',
+  'member.status',
+  'member.tenant-roles',
+  'member.sso',
+  'space.list-all',
+  'space.create',
+  'space.update',
+  'space.status',
+  'space.members.read',
+  'space.members.manage',
+  'audit.read',
+  'audit.export',
+  'tenant.retention.read',
+  'tenant.retention.write',
+  'model.list',
+  'model.manage',
+  'space.config.read',
+  'instance.list',
+  'instance.restart',
+  'space.kernel',
+  'instructions.tenant.write',
+  'instructions.space.write',
+  'space-grant.decide',
+  'space-grant.revoke-any',
+  'space-grant.read-reason',
+  'break-glass.list',
+  'break-glass.review',
+  'break-glass.read-reason',
+  'preset.author',
+  'preset.retire',
+  'preset.history',
+  'plugin.author',
+  'plugin.review',
+  'plugin.view',
+  'plugin.operate',
+  // Spec 041 / 045: the tenant market (entries, submissions, review queue, promotion, platform openings) — the tenant
+  // admin role only (spec 048 security review L4: a named action instead of a check inside the service).
+  'market.tenant.manage',
+  // Spec 048 (D5): platform-only actions, granted by the platform flag alone (never by a tenant role).
+  'platform.market.import',
+  'platform.market.review',
+  'platform.market.package-decision',
+  'platform.market.revocation',
+  'platform.market.fallback-review',
+  'platform.data.allowlist',
+  'platform.data.runners',
+  'platform.admin-member.status',
+] as const;
+export type Action = (typeof ACTIONS)[number];
 
 export interface Resource {
   spaceId?: string;
@@ -77,7 +92,10 @@ export interface Resource {
 /** Platform or tenant administrators: never SSO members (spec 016), keep their password under `passwordLogin: false`. */
 export const isPrivileged = (m: { platformAdmin: boolean; tenantRoles: readonly string[] }): boolean => m.platformAdmin || m.tenantRoles.includes('tenant_admin');
 
-const isTenantAdmin = (p: Principal) => p.platformAdmin || p.tenantRoles.includes('tenant_admin');
+/** Spec 048 (D4): the tenant administrator ROLE only — a platform role never implies a tenant role. */
+export const holdsTenantAdminRole = (p: Pick<Principal, 'tenantRoles'>): boolean => p.tenantRoles.includes('tenant_admin');
+/** Spec 048 (D5): the platform flag — read here and nowhere else in core authorisation (source scan, AC7). */
+const holdsPlatformRole = (p: Principal): boolean => p.platformAdmin;
 /**
  * space_owner comes from regular membership only: a grant can never carry it (database constraint), and when the
  * principal says which spaces are regular memberships, a space outside them is never "owned" (defence in depth).
@@ -96,51 +114,62 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
   switch (action) {
     case 'tenant.list':
     case 'tenant.create':
-      return p.platformAdmin;
+    case 'platform.market.import':
+    case 'platform.market.review':
+    case 'platform.market.package-decision':
+    case 'platform.market.revocation':
+    case 'platform.market.fallback-review':
+    case 'platform.data.allowlist':
+    case 'platform.data.runners':
+    // A platform-flagged member's status (spec 048 D7); the caller also needs member.status, i.e. both roles.
+    case 'platform.admin-member.status':
+      return holdsPlatformRole(p);
     case 'member.list':
-      return isTenantAdmin(p) || p.tenantRoles.includes('auditor');
+      return holdsTenantAdminRole(p) || isAuditor(p);
     case 'member.create':
     case 'member.status':
     case 'member.sso':
     case 'space.list-all':
     case 'space.create':
     case 'space.status':
-      return isTenantAdmin(p);
+      return holdsTenantAdminRole(p);
     case 'member.tenant-roles':
       // Tenant admins may grant tenant roles; platform_admin is never grantable through the API.
-      return isTenantAdmin(p) && (r.grantTenantRoles ?? []).every((role) => (TENANT_ROLES as readonly string[]).includes(role));
+      return holdsTenantAdminRole(p) && (r.grantTenantRoles ?? []).every((role) => (TENANT_ROLES as readonly string[]).includes(role));
     case 'space.update':
     case 'space.members.manage':
-      return isTenantAdmin(p) || ownsSpace(p, r.spaceId);
+      return holdsTenantAdminRole(p) || ownsSpace(p, r.spaceId);
     case 'space.members.read':
-      return isTenantAdmin(p) || ownsSpace(p, r.spaceId) || p.tenantRoles.includes('auditor');
+      return holdsTenantAdminRole(p) || ownsSpace(p, r.spaceId) || isAuditor(p);
     case 'audit.read':
-      return p.tenantRoles.includes('auditor') || p.platformAdmin;
+      // Spec 048 (D6): the one tenant interface the platform role is granted — the written exception in PLATFORM_ONLY,
+      // in the admin's own tenant only (the principal's tenantId comes from the session; ADR-0023 / spec 018).
+      return isAuditor(p) || holdsPlatformRole(p);
     case 'audit.export':
       // Spec 018 AC8: the tenant's own auditor only — never a tenant admin or platform admin (also a database constraint).
-      return isAuditor(p) && !p.tenantRoles.includes('tenant_admin') && !p.platformAdmin;
+      return isAuditor(p) && !holdsTenantAdminRole(p) && !holdsPlatformRole(p);
     case 'tenant.retention.read':
-      return isTenantAdmin(p) || isAuditor(p);
+      return holdsTenantAdminRole(p) || isAuditor(p);
     case 'tenant.retention.write':
-      return isTenantAdmin(p);
+      return holdsTenantAdminRole(p);
     case 'model.list':
       // Space owners pick models for their spaces' routes.
-      return isTenantAdmin(p) || [...p.spaceRoles.values()].some((roles) => roles.includes('space_owner'));
+      return holdsTenantAdminRole(p) || [...p.spaceRoles.values()].some((roles) => roles.includes('space_owner'));
     case 'model.manage':
-      return isTenantAdmin(p);
+      return holdsTenantAdminRole(p);
     case 'space.config.read':
-      return isTenantAdmin(p) || ownsSpace(p, r.spaceId) || p.tenantRoles.includes('auditor');
+      return holdsTenantAdminRole(p) || ownsSpace(p, r.spaceId) || isAuditor(p);
     case 'instance.list':
     case 'instance.restart':
     case 'space.kernel':
     case 'instructions.tenant.write':
-      return isTenantAdmin(p);
+      return holdsTenantAdminRole(p);
     case 'instructions.space.write':
-      return isTenantAdmin(p) || ownsSpace(p, r.spaceId);
+      return holdsTenantAdminRole(p) || ownsSpace(p, r.spaceId);
     case 'space-grant.decide':
       return ownsSpace(p, r.spaceId);
     case 'space-grant.revoke-any':
-      return isTenantAdmin(p) || ownsSpace(p, r.spaceId);
+      return holdsTenantAdminRole(p) || ownsSpace(p, r.spaceId);
     case 'space-grant.read-reason':
       return (r.ownerMemberId !== undefined && r.ownerMemberId === p.memberId) || ownsSpace(p, r.spaceId);
     case 'break-glass.list':
@@ -153,9 +182,9 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
       return holdsPresetAuthor(p, r.spaceId);
     case 'preset.retire':
       // Spec 036 section 10: the tenant admin role, never the platform role.
-      return p.tenantRoles.includes('tenant_admin') || ownsSpace(p, r.spaceId);
+      return holdsTenantAdminRole(p) || ownsSpace(p, r.spaceId);
     case 'preset.history':
-      return holdsPresetAuthor(p, r.spaceId) || p.tenantRoles.includes('tenant_admin') || isAuditor(p);
+      return holdsPresetAuthor(p, r.spaceId) || holdsTenantAdminRole(p) || isAuditor(p);
     // Spec 038 design 7: the same author role as presets (developer / space_owner through regular membership).
     case 'plugin.author':
       return holdsPresetAuthor(p, r.spaceId);
@@ -164,10 +193,16 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
       return ownsSpace(p, r.spaceId);
     // Published versions: author-role holders, the space owner, tenant admins; auditors get metadata only.
     case 'plugin.view':
-      return holdsPresetAuthor(p, r.spaceId) || ownsSpace(p, r.spaceId) || p.tenantRoles.includes('tenant_admin') || isAuditor(p);
+      return holdsPresetAuthor(p, r.spaceId) || ownsSpace(p, r.spaceId) || holdsTenantAdminRole(p) || isAuditor(p);
     // Retire / resume: the space owner or the tenant admin role (never the platform role alone).
     case 'plugin.operate':
-      return p.tenantRoles.includes('tenant_admin') || ownsSpace(p, r.spaceId);
+      return holdsTenantAdminRole(p) || ownsSpace(p, r.spaceId);
+    case 'market.tenant.manage':
+      return holdsTenantAdminRole(p);
+    default: {
+      const unreachable: never = action;
+      return unreachable;
+    }
   }
 }
 

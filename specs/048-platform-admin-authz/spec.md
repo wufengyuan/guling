@@ -96,7 +96,7 @@ roadmap-step: 9.7b
   - `audit.export`：加上平台标志只可能把真变为假、从不把假变为真（规格 018 AC8）。
   - 今后新增动作若默认放行平台身份，此测试失败，须显式改常量并在规格中说明。
   - 测试：`REQ-TEN-002 只有平台身份时允许的动作集合恰为 PLATFORM_ONLY`、`REQ-TEN-002 平台标志不改变任何非平台动作的结果（audit.export 除外）`、`REQ-TEN-002 ACTIONS 覆盖全部 Action`。
-- **AC3 服务端拒绝（隔离）**：在真实数据库与服务端上，平台管理员 `u0`（租户 U，无租户角色）对影响面表"收紧的动作"中的**每个接口**逐一调用（表驱动，一个接口一行），全部得到 **403**（`getInstructions` / `putInstructions` 的租户范围对他租户 id 为 404，沿用"他租户不存在"；`listSpaceGrants?view=managed` 为 200 且空列表），并且：
+- **AC3 服务端拒绝（隔离）**：在真实数据库与服务端上，平台管理员 `u0`（租户 U，无租户角色）对影响面表"收紧的动作"中的**每个接口**逐一调用（表驱动，一个接口一行），全部得到 **403**（`getInstructions` / `putInstructions` 的租户范围对他租户 id 为 404，沿用"他租户不存在"；`listSpaceGrants?view=managed` 为 200 且空列表；`revokeSpaceGrant` 为 404——规格 017 AC10 对一切无权撤销者回答 404、不暴露存在性，T001 核对后写入），并且：
   - **无副作用**：在整批调用前后，以属主连接读取租户 U 与租户 T 的审计事件数与最大序号，两者都不变（同时捕获 `actor:'system'` 的伴随事件，如 `workspace.reset-notified`）；成员、空间、空间成员、空间配置修订号、模型目录与出域开关、保留期、名额设置、空间内核版本、租户与空间指令、实例状态、访问授权状态逐项回读不变；
   - **无成功审计**：上述审计计数不变即蕴含没有该操作的成功审计；
   - **不暴露存在性**：以租户 T 的真实资源 id（成员、空间、实例、授权、模型名）与随机 UUID 各调用一次，状态码与错误码相同；
@@ -134,7 +134,7 @@ roadmap-step: 9.7b
 - **自我授予不可能（设计如此）**：只有平台身份的成员没有 `member.tenant-roles`，自我修改的豁免也已删除；平台身份需要租户权限只能由该租户的另一名租户管理员授予，或经属主连接的紧急重置（审计）。
 - **租户开通不变**：平台管理员经 `createTenant` 创建租户（`tenant.create`）；新租户的首个管理员仍由 `pnpm guling:bootstrap` 以属主连接创建（规格 002 AC5b），带 `{tenant_admin}` 与平台标志；本规格不改该流程，也不新增"平台管理员在他租户建首个管理员"的接口。
 - **租户只剩无法行使的租户管理员**（被停用、锁定或遗失凭据）：此前平台管理员可凭平台身份代为操作；收紧后只能用紧急重置（`--reset`，审计、恢复 `{tenant_admin}`）。登记为新风险 R152（见"需要同步的文档"第 7 项）；运维手册中的紧急重置条目是 T011 的必交物。
-- **（已知缺口，不在本步）关闭带平台标志成员的单位账号登录**：`setMemberSso(false)` 会吊销该成员的全部会话与凭据，但不经状态保护（`platform.admin-member.status`），租户管理员因此可以强制平台管理员下线。本规格不改（特权成员本就不能开启 SSO，关闭只是强制下线、不提升权限）；记为进展日志后续项（"需要同步的文档"第 9 项）。
+- **关闭带平台标志成员的单位账号登录（文档审查更正 2026-11-22）**：带平台标志的成员不可能开启 SSO（迁移 0014 的触发器 `members_privileged_no_sso`），`setMemberSso(false)` 对其不改变任何东西、不吊销会话，因此不能借此强制平台管理员下线。实施时让"关闭本就未开启的 SSO"不再写 false→false 的审计行（`switchSsoOff` 在 `!before && !cleared` 时直接返回；`REQ-TEN-003 关闭本就未开启的单位账号登录不改变任何东西、不写审计（规格 048 文档审查）`）。原"已知缺口"与进展日志后续项撤销。
 - **审计员兼平台管理员**：`audit.read` 不变；`audit.export` 仍拒绝（规格 018 AC8）；收紧的动作中审计员原有的读取（成员列表、空间成员、空间配置、保留期）照常。
 - **空间负责人兼平台管理员**：只对自己负责的空间有原有权限；平台标志不扩大到其他空间。
 - **系统路径**：空闲回收、组合变化触发的重启、恢复监听等内部路径不经 `authorize`（`runtime-pool` 以 `'composition'` 等原因直接调用），不受影响；T001 以搜索确认没有以合成"平台主体"调用这些用例的系统代码（起草时搜索：源码中不存在 `platformAdmin: true` 的合成主体）。
@@ -165,3 +165,5 @@ roadmap-step: 9.7b
 - 2026-11-21 初稿（draft）：只收紧 `instance.*`、`space.kernel`、`instructions.tenant.write`。
 - 2026-11-21 重写并批准（autonomous）：按协调者决定 D4–D7 扩大为"平台角色从不隐含租户角色"；纳入安全审查 M1–M3、L2–L4、Info 与文档审查意见；新增 AC7–AC9。
 - 2026-11-21 安全复审"两处小改后批准"（仍为 approved）：F1 平台标志对非平台动作结果相等、增加两种主体形态；F2 源码扫描按记号计数、扩大到 `packages/*/src` 与 `apps/*/src`、解构与方括号访问直接失败；F3 隔离测试的接口集合由 `internal.yaml` 的 `x-authz` 推导；降级后下一请求即被拒；R152 运维条目为必交物；`setMemberSso(false)` 缺口记为后续。
+- 2026-11-22 实施（T001 核对，仍为 approved）：AC3 写明 `revokeSpaceGrant` 对平台管理员为 404（规格 017 AC10 既有行为，与随机 id 相同）；AC7 的解构检测不再用设计中的单个正则（误报允许清单中的类型注解、调用参数与箭头函数返回的对象字面量；后改为语法树检测，见下条）；`listSpaceGrants` 的 `x-authz` 含 `space-grant.revoke-any`（管理视图的可见范围即该动作覆盖的授权）；平台市场与数据网络入口的单测放在新文件 `packages/core/test/platform-actions.test.ts`（`DataPluginService` 原无单测）。
+- 2026-11-22 按安全审查（只有低项）与文档审查（修后批准）修订（仍为 approved）：租户市场 13 个操作以命名动作 `market.tenant.manage`（规则同 `holdsTenantAdminRole`）判定，`MarketService.requireTenantAdmin` 经 `authz.can`，`x-authz` 记 `[market.tenant.manage]`（安全 L4）；访问授权管理视图的"全部"改为 `can(p, 'space-grant.revoke-any', {})`（L5）；AC7 的解构与方括号访问改用 TypeScript 语法树检测，能识别跨行解构（L1）；`guling:bootstrap --reset` 一律吊销该成员的 Web 会话与内核会话凭据并在审计中记录 `sessionsRevoked` / `credentialsRevoked`（L2）；`data-gateway.yaml`、`admin-console.yaml` 的 `/api/admin/*`、`/api/platform/*` 操作也带 `x-authz`，推导测试覆盖全部 OpenAPI 文档（L3）；"关闭带平台标志成员的单位账号登录"的已知缺口更正为不存在（触发器 `members_privileged_no_sso`），关闭本就未开启的 SSO 不再写审计行。

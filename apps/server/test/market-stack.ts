@@ -274,7 +274,8 @@ async function buildMarketStack(label: string, o: { gatewayFormats?: boolean; au
   const ua1 = (await req('POST', '/api/admin/members', cookies.u0!, { login: 'mk-ua1', displayName: 'mk-ua1', password: 'market-password-1', tenantRoles: ['tenant_admin'] })).json();
   members.ua1 = ua1.id as string;
   cookies.ua1 = await login(`${tenantCode}-u`, 'mk-ua1', 'market-password-1');
-  // The API refuses changing a platform admin; the test owner connection demotes uroot (synthetic setup only).
+  // uroot becomes a platform admin without tenant roles (spec 048: a platform role never implies a tenant role); the
+  // test owner connection demotes it (synthetic setup only).
   await owner.withOwner((tx) => tx.query("update members set tenant_roles = '{}' where id = $1", [members.u0]));
   // Until two passes in a row find nothing (a recycling host re-queues jobs for a moment).
   const intakeAll = async () => {

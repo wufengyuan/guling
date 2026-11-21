@@ -157,6 +157,35 @@ describe('REQ-TEN-001 / REQ-TEN-002 租户隔离与权限（真实数据库）',
     expect((await login(A.code, A.admin, 'another-password-1')).statusCode).toBe(401);
   });
 
+  it('REQ-TEN-002 紧急重置恢复租户管理员角色并在审计中记录前后值', async () => {
+    // Spec 048 D7 / R152: a fresh synthetic tenant whose only administrator lost the tenant admin role and was disabled.
+    const code = `iso-r-${suffix}`;
+    const first = await bootstrap(localDbConfig(), { tenantCode: code, tenantName: 'R', admin: 'root', password: 'root-password-R1' });
+    expect(first.created).toBe(true);
+    const bootstrapped = (await owner.withOwner((tx) => tx.query<{ payload: string }>("select payload from audit_events where tenant_id = $1 and type = 'member.bootstrapped' and target = $2", [first.tenantId, first.memberId]))).rows;
+    // The first bootstrap is unchanged (spec 002 AC5b).
+    expect(bootstrapped.map((r) => JSON.parse(r.payload))).toEqual([{ after: { platformAdmin: true } }]);
+    // A session issued before the account was lost must not come back with the restored account (security review L2).
+    const stale = cookieOf(await login(code, 'root', 'root-password-R1'));
+    await owner.withOwner((tx) => tx.query("update members set tenant_roles = '{auditor}', status = 'disabled' where id = $1", [first.memberId]));
+    expect((await login(code, 'root', 'root-password-R1')).statusCode).toBe(401);
+    const reset = await bootstrap(localDbConfig(), { tenantCode: code, tenantName: 'R', admin: 'root', password: 'root-password-R2', reset: true });
+    expect(reset).toMatchObject({ memberId: first.memberId, created: false });
+    const row = (await owner.withOwner((tx) => tx.query<{ tenant_roles: string[]; platform_admin: boolean; status: string }>('select tenant_roles, platform_admin, status from members where id = $1', [first.memberId]))).rows[0]!;
+    // The auditor role is dropped (separation of duties), the tenant admin role and the platform flag restored.
+    expect(row).toEqual({ tenant_roles: ['tenant_admin'], platform_admin: true, status: 'active' });
+    const audit = (await owner.withOwner((tx) => tx.query<{ payload: string; actor: string }>("select payload, actor from audit_events where tenant_id = $1 and type = 'member.break-glass-reset' and target = $2", [first.tenantId, first.memberId]))).rows;
+    expect(audit).toHaveLength(1);
+    expect(audit[0]!.actor).toBe('system');
+    expect(JSON.parse(audit[0]!.payload)).toEqual({
+      before: { tenantRoles: ['auditor'], platformAdmin: true, status: 'disabled' },
+      after: { tenantRoles: ['tenant_admin'], platformAdmin: true, status: 'active', sessionsRevoked: 1, credentialsRevoked: 0 },
+    });
+    expect((await app.inject({ method: 'GET', url: '/api/me', headers: { cookie: stale } })).statusCode).toBe(401);
+    const cookie = cookieOf(await login(code, 'root', 'root-password-R2'));
+    expect((await app.inject({ method: 'GET', url: '/api/admin/members', headers: { cookie } })).statusCode).toBe(200);
+  });
+
   it('only platform admins create tenants; duplicate codes conflict', async () => {
     const adminA = cookieOf(await login(A.code, A.admin, A.password));
     const code = `iso-c-${suffix}`;

@@ -211,7 +211,7 @@ private async guardLastTenantAdmin(p: Principal, target: Member, removes: boolea
    - [规格 017](../017-purpose-scope-grants/spec.md)：`space-grant.revoke-any` 与管理视图只给租户管理员角色与空间负责人。
    - [规格 045](../045-admin-console/design.md) 2.7 与修订记录：期望表的新行、新单元格类型 `{ empty: 200 }`、两格改动；`consoleAccess` 删除 `admin`、新增 `auditReader`；L4 后续由规格 048 完成。
 7. **风险**（`docs/02-architecture/arc42/11-risks.md`）：无可关闭的风险（L4 未登记为风险）。新增 **R152**：租户的租户管理员全部不可用时平台身份不能代为操作，只能紧急重置——缓解：最后一个租户管理员不可移除 / 停用；`guling:bootstrap --reset` 经属主连接恢复并审计前后值；运维手册写明（规格 048）。**运维手册条目是 T011 的必交物**：`docs/07-operations/README.md` 新增"紧急重置租户管理员"一节——何时使用、命令（`pnpm guling:bootstrap --tenant-code <代码> --admin <账号> --reset`，可选 `--password-env <变量名>`）、它做什么（恢复 `{tenant_admin}` 与平台标志、去掉审计员、重置密码与锁定、关闭 SSO 并吊销会话）、事后核对（`member.break-glass-reset` 审计的前后值、尽快由租户补任租户管理员）。
-9. **进展日志后续项**（完成时随 9.7b 完成条目写入）：`setMemberSso(false)` 对带平台标志的成员不经状态保护（`platform.admin-member.status`），租户管理员可借此吊销平台管理员的全部会话与凭据（强制下线，不提升权限）。待评估：关闭 SSO 是否也要求 `platform.admin-member.status`，或对特权成员直接拒绝（特权成员本就不能开启 SSO）。
+9. **进展日志后续项（文档审查更正 2026-11-22：撤销）**：原担心 `setMemberSso(false)` 可强制平台管理员下线。带平台标志的成员不可能开启 SSO（迁移 0014 触发器 `members_privileged_no_sso`），关闭对其不改变任何东西、不吊销会话；实施时改为关闭本就未开启的 SSO 不写审计行。无后续项。
 8. **规格 032**（5.3，未实施）：其"租户记忆只有租户管理员（`instructions.tenant.write`）"与本规格一致，无需修改，备查。
 
 ## 修订记录
@@ -219,3 +219,4 @@ private async guardLastTenantAdmin(p: Principal, target: Member, removes: boolea
 - 2026-11-21 初稿（draft）：只收紧四个动作。
 - 2026-11-21 重写并批准（autonomous）：按 D4–D7 收紧全部租户治理动作；`platform.*` 动作；`authz.ts` 之外的调用点与源码扫描（M1）；角色治理与紧急重置（M2）；`ACTIONS` 与固定探测（M3）；控制台访问标志（L2）；审计计数快照（L3）；`restartPersonal` 先授权（L4）；期望表新行（Info）。
 - 2026-11-21 安全复审"两处小改后批准"（仍为 approved）：F1 等式探测与两种新主体形态（`authz.test.ts`）；F2 源码扫描按记号计数、范围扩大、解构与方括号访问直接失败；F3 `x-authz` 推导接口集合并记录剩余风险；降级即生效的断言；R152 运维条目为 T011 必交物；`setMemberSso(false)` 缺口列为第 9 项后续。
+- 2026-11-22 实施与审查修订（仍为 approved）：第 2 节源码扫描的解构与方括号访问检测改用 TypeScript 语法树（对象绑定模式的元素、作为赋值目标的对象字面量、键为字面量 `platformAdmin` 的元素访问），替代原单个正则（误报允许清单中的类型注解、调用参数与箭头返回的对象字面量，且不能识别跨行解构）；第 8 节路由表中 `revokeSpaceGrant` 的预期为 404（规格 017 AC10，无权撤销者一律 404，与随机 id 相同）；`listSpaceGrants` 的 `x-authz` 含 `space-grant.revoke-any`，管理视图的"全部"即 `can(p, 'space-grant.revoke-any', {})`；租户市场 13 个操作的 `x-authz` 为 `[market.tenant.manage]`（新增命名动作，`MarketService.requireTenantAdmin` 经 `authz.can`）；`x-authz` 扩展到 `data-gateway.yaml` 与 `admin-console.yaml`，推导测试遍历全部 OpenAPI 文档；第 3 节 `--reset` 另在同一事务中一律吊销该成员的 Web 会话与内核会话凭据，审计 `after` 增加 `sessionsRevoked`、`credentialsRevoked`；"需要同步的文档"第 9 项撤销（见该项）。

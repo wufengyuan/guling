@@ -43,6 +43,7 @@ paths:
     get:
       operationId: listDataAllowlist
       x-req: [REQ-DP-009, REQ-CH-009]
+      x-authz: [platform.data.allowlist]
       tags: [data-plugins]
       summary: 列出某租户的数据源允许清单（平台管理员）
       description: 平台管理员。返回该租户的全部允许清单条目。
@@ -60,6 +61,7 @@ paths:
     post:
       operationId: createDataAllowlistEntry
       x-req: [REQ-DP-009, REQ-CH-009]
+      x-authz: [platform.data.allowlist]
       tags: [data-plugins]
       summary: 新增允许清单条目（平台管理员）
       description: |
@@ -85,6 +87,7 @@ paths:
     delete:
       operationId: deleteDataAllowlistEntry
       x-req: [REQ-DP-009, REQ-CH-009]
+      x-authz: [platform.data.allowlist]
       tags: [data-plugins]
       summary: 删除允许清单条目（平台管理员）
       description: |
@@ -101,6 +104,7 @@ paths:
     get:
       operationId: listDataRunners
       x-req: [REQ-DP-009, REQ-CH-009]
+      x-authz: [platform.data.runners]
       tags: [data-plugins]
       summary: 数据插件运行器与固定的租户（平台管理员）
       description: 平台管理员。每个配置的运行器：固定的租户（首次报告时记录）、监督进程的判定、沙箱数量与固定是否一致。
@@ -116,6 +120,7 @@ paths:
     get:
       operationId: listDataSources
       x-req: [REQ-DP-009, REQ-CH-009]
+      x-authz: []
       tags: [data-plugins]
       summary: 本租户登记的数据源（租户管理员）
       description: 租户管理员。含状态、钉住的地址、覆盖它的允许清单条目与绑定数。
@@ -130,6 +135,7 @@ paths:
     post:
       operationId: registerDataSource
       x-req: [REQ-DP-009]
+      x-authz: []
       tags: [data-plugins]
       summary: 登记数据源（租户管理员）
       description: |
@@ -158,6 +164,7 @@ paths:
     delete:
       operationId: deleteDataSource
       x-req: [REQ-DP-009]
+      x-authz: []
       tags: [data-plugins]
       summary: 删除数据源（租户管理员）
       description: 租户管理员。仍有绑定时 409 `source-in-use`。写审计 `data-source.deleted`。
@@ -173,6 +180,7 @@ paths:
     post:
       operationId: refreshDataSource
       x-req: [REQ-DP-009]
+      x-authz: []
       tags: [data-plugins]
       summary: 立即重新解析并核对（租户管理员）
       description: |
@@ -194,6 +202,7 @@ paths:
     get:
       operationId: listDataPlugins
       x-req: [REQ-DP-009, REQ-CH-009]
+      x-authz: []
       tags: [data-plugins]
       summary: 本租户安装的数据插件（租户管理员）
       description: 租户管理员。每个数据插件安装：条目、版本、范围、绑定是否完整、工具确认概况、沙箱状态、最近 24 小时的调用与拒绝计数。
@@ -209,6 +218,7 @@ paths:
     get:
       operationId: getDataPlugin
       x-req: [REQ-DP-009, REQ-CH-009]
+      x-authz: []
       tags: [data-plugins]
       summary: 数据插件详情（租户管理员）
       description: 租户管理员。声明（规范化后）、逐工具的声明值、观察到的签名与元数据、确认值与状态、绑定、沙箱状态。
@@ -227,6 +237,7 @@ paths:
     put:
       operationId: putDataPluginBindings
       x-req: [REQ-DP-009]
+      x-authz: []
       tags: [data-plugins]
       summary: 设置数据源绑定（租户管理员）
       description: |
@@ -263,6 +274,7 @@ paths:
     put:
       operationId: confirmDataTool
       x-req: [REQ-DP-009, REQ-DP-010]
+      x-authz: []
       tags: [data-plugins]
       summary: 确认一个数据工具（租户管理员）
       description: |
@@ -296,6 +308,7 @@ paths:
     post:
       operationId: restartDataPlugin
       x-req: [REQ-DP-009]
+      x-authz: []
       tags: [data-plugins]
       summary: 重新启动被停用的数据插件（租户管理员）
       description: |
@@ -314,6 +327,7 @@ paths:
     put:
       operationId: putDataPluginSpaceRoles
       x-req: [REQ-DP-009, REQ-DP-003]
+      x-authz: []
       tags: [data-plugins]
       summary: 在本空间按角色收窄数据插件（租户管理员写上限，空间负责人在上限内收窄）
       description: |

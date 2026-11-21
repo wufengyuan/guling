@@ -38,6 +38,38 @@ describe('REQ-CH-002 AC1 控制台入口与菜单', () => {
   });
 });
 
+const platformOnly = () => withRoles([], [], true) as never;
+
+describe('REQ-CH-009 只有平台身份的成员（规格 048）', () => {
+  const platformRoutes = {
+    'GET /api/admin/tenants': { body: [] },
+    'GET /api/platform/market/tenant-reviews': { body: [] },
+    'GET /api/platform/market/package-requests': { body: [] },
+    'GET /api/platform/market/package-decisions': { body: [] },
+    'GET /api/platform/market/revocation-requests': { body: [] },
+  };
+
+  it('REQ-CH-009 只有平台身份的成员只看到权限说明、审计与平台区，缺省落在租户页', async () => {
+    history.replaceState(null, '', '#/console');
+    const calls = mockApi(platformRoutes);
+    renderWith(<ConsoleApp me={platformOnly()} />);
+    expect(menuLabels()).toEqual(['权限说明', '审计', '租户', '平台市场审核', '兜底审核', '包决定', '撤回请求', '数据源允许清单', '数据插件运行器']);
+    await waitFor(() => expect(calls.some((c) => c.key === 'GET /api/admin/tenants')).toBe(true));
+    expect(within(screen.getByRole('menu', { name: '管理菜单' })).getByRole('menuitem', { name: '租户' }).className).toContain('selected');
+    expect(calls.filter((c) => c.key.startsWith('GET /api/admin/') && c.key !== 'GET /api/admin/tenants')).toEqual([]);
+  });
+
+  it.each(['members', 'spaces', 'grants', 'plugins', 'models', 'presets', 'tenant', 'instances'])('REQ-CH-009 只有平台身份的成员直接访问租户治理页得到 403 页且不请求接口：%s', async (page) => {
+    history.replaceState(null, '', `#/console/${page}`);
+    const calls = mockApi(platformRoutes);
+    renderWith(<ConsoleApp me={platformOnly()} />);
+    expect(await screen.findByText('您没有该页面的权限')).toBeTruthy();
+    // Only the platform area's badge queries run; no tenant governance data is requested.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls.map((c) => c.key).filter((k) => !k.startsWith('GET /api/platform/'))).toEqual([]);
+  });
+});
+
 describe('REQ-CH-002 AC2 成员', () => {
   it('creates a member with a browser-generated initial password shown once; server errors are shown', async () => {
     const calls = mockApi({

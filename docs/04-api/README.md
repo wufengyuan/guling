@@ -18,4 +18,4 @@
 | [`mcp/guling-tools.md`](mcp/guling-tools.md) | `guling` 挂载的 MCP 工具（名称、参数、输出、错误） | 内核 |
 | `kernel/README.md` | 内核五接口在 kernel-port 中的定义 | kernel-dsh |
 
-规则：接口先改 YAML，再运行 `pnpm gen:contracts` 生成 `packages/contracts`；每个操作用 `x-req` 标注需求编号；错误统一结构 `{ code, message, details?, traceId }`。
+规则：接口先改 YAML，再运行 `pnpm gen:contracts` 生成 `packages/contracts`；每个操作用 `x-req` 标注需求编号；各文档中 `/api/admin/*`、`/api/platform/*`、`/api/space-grants*`、`/api/instructions/*` 下的每个操作另用 `x-authz` 列出处理器与用例经过的 `authz` 动作（无授权动作的写 `[]`；规格 048，隔离测试由它推导平台管理员被拒的接口集合，缺标记即失败）；错误统一结构 `{ code, message, details?, traceId }`。

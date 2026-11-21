@@ -146,6 +146,9 @@ describe('AC10 状态、canManage 与可更新版本', () => {
     expect(consoleCanManage(owner, 'tenant', null)).toBe(false);
     expect(consoleCanManage(owner, 'space', S1)).toBe(true);
     expect(consoleCanManage(owner, 'space', S2)).toBe(false);
+    // Spec 048: the platform role never implies the tenant admin role.
+    expect(consoleCanManage(principal({ platformAdmin: true }), 'tenant', null)).toBe(false);
+    expect(consoleCanManage(principal({ platformAdmin: true }), 'space', S1)).toBe(false);
   });
 
   it('REQ-PLG-003 可更新版本只取可见集合，未开放或阻断时为 null', () => {

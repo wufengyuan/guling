@@ -5,7 +5,7 @@
 // Every read error is `plugin-set-unavailable` (503); nothing partial is returned.
 import { createHash } from 'node:crypto';
 import { canonicalJson, directTransactor, type Transactor } from '../audit.ts';
-import { ownsSpace, type Principal } from '../authz.ts';
+import { holdsTenantAdminRole, ownsSpace, type Principal } from '../authz.ts';
 import { pluginSetUnavailable } from '../dsh-plugins/effective-set.ts';
 import { DomainError } from '../errors.ts';
 import type { InstallScope } from './effective.ts';
@@ -87,7 +87,7 @@ export function ownedSpaces(p: Principal): string[] {
 
 /** Design 2.1 (security L3): visibility from the role, then the filter checked against it — before any repository call. */
 export function installVisibility(p: Principal, f: Pick<AdminInstallFilter, 'scope' | 'spaceId'>): InstallVisibility {
-  if (p.tenantRoles.includes('tenant_admin')) return { all: true };
+  if (holdsTenantAdminRole(p)) return { all: true };
   const owned = ownedSpaces(p);
   if (owned.length === 0) throw forbidden();
   if (f.scope === 'member') throw forbidden();
@@ -141,7 +141,7 @@ export function installState(r: Pick<AdminInstallRecord, 'source' | 'sha256'>, v
 /** `canManage` as in `me/plugins` (spec 042); member installs are read-only in the console (spec 045 decision 5). */
 export function consoleCanManage(p: Principal, scope: InstallScope, spaceId: string | null): boolean {
   if (scope === 'member') return false;
-  if (p.tenantRoles.includes('tenant_admin')) return true;
+  if (holdsTenantAdminRole(p)) return true;
   return scope === 'space' && spaceId !== null && (p.spaceRoles.get(spaceId) ?? []).includes('space_owner');
 }
 

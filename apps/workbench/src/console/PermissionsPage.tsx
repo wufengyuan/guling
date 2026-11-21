@@ -2,12 +2,15 @@ import { Alert, Table, Typography } from 'antd';
 import { MATRIX_ROLES, MATRIX_ROLE_LABELS, PERMISSION_MATRIX, type MatrixCell, type MatrixRole, type PermissionRow } from '@guling/contracts';
 
 /**
- * A cell in words: allowed, refused, or only for the caller's own space (the exact status codes are in the table's source).
- * Security review L4: a platform admin's allowed cell on a tenant interface says it holds in the admin's own tenant only.
+ * A cell in words: allowed, refused, refused with an empty list, or only for the caller's own space (the exact status
+ * codes are in the table's source). A platform admin's allowed cell on a tenant interface (audit search and archive
+ * only, spec 048 D6) says it holds in the admin's own tenant only.
  */
 export function cellText(c: MatrixCell, role?: MatrixRole, row?: Pick<PermissionRow, 'platformAdminHomeTenantOnly'>): string {
   if ('allow' in c) return role === 'platform_admin' && row?.platformAdminHomeTenantOnly === true ? '允许（只限所属租户）' : '允许';
   if ('deny' in c) return '不允许';
+  // Spec 048: the request succeeds but nothing is visible (e.g. the managed grant view of a platform admin).
+  if ('empty' in c) return '不允许（200，空列表）';
   return '只限负责的空间';
 }
 

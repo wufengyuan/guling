@@ -253,7 +253,9 @@ export class SpaceGrantService {
   async list(p: Principal, view: 'mine' | 'managed', status?: SpaceGrantStatus): Promise<SpaceGrantView[]> {
     if (view === 'mine') return Promise.all((await this.store.listForMember(p.tenantId, p.memberId, status)).map((r) => this.view(p, r)));
     const owned = [...p.spaceRoles.keys()].filter((s) => can(p, 'space-grant.decide', { spaceId: s }));
-    const all = p.platformAdmin || p.tenantRoles.includes('tenant_admin');
+    // Spec 048 (M1, security L5): "all" exactly when space-grant.revoke-any holds without a space — the tenant admin
+    // role only (a platform role never implies it); owners see the spaces they own.
+    const all = can(p, 'space-grant.revoke-any', {});
     if (!all && owned.length === 0) return [];
     const rows = await this.store.listManaged(p.tenantId, all ? 'all' : owned, status);
     const grantable = new Map<string, string[]>();

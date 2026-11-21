@@ -151,6 +151,7 @@ paths:
     get:
       operationId: listTenants
       x-req: [REQ-TEN-001]
+      x-authz: [tenant.list]
       tags: [admin]
       description: 平台管理员列出租户。
       responses:
@@ -164,6 +165,7 @@ paths:
     post:
       operationId: createTenant
       x-req: [REQ-TEN-001]
+      x-authz: [tenant.create]
       tags: [admin]
       description: 平台管理员开通租户。同一流程中在 OpenBao Transit 创建该租户的密钥 `guling-tenant-<租户 id>`（规格 019，供 4.3b）；创建失败则租户不创建，返回 503。
       requestBody:
@@ -192,8 +194,9 @@ paths:
     get:
       operationId: listMembers
       x-req: [REQ-TEN-002]
+      x-authz: [member.list]
       tags: [admin]
-      description: 租户管理员与审计员列出本租户成员。
+      description: 租户管理员与审计员列出本租户成员。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       responses:
         '200':
           description: 成员列表
@@ -205,8 +208,9 @@ paths:
     post:
       operationId: createMember
       x-req: [REQ-TEN-002]
+      x-authz: [member.create, member.tenant-roles]
       tags: [admin]
-      description: 租户管理员创建成员；可授予 tenant_admin、auditor。不提供口令即"仅单位账号登录"（之后需开启 SSO，规格 016 AC10）。
+      description: 租户管理员创建成员；可授予 tenant_admin、auditor。不提供口令即"仅单位账号登录"（之后需开启 SSO，规格 016 AC10）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       requestBody:
         required: true
         content:
@@ -235,8 +239,9 @@ paths:
     put:
       operationId: setMemberStatus
       x-req: [REQ-TEN-001]
+      x-authz: [member.status, platform.admin-member.status]
       tags: [admin]
-      description: 停用或启用成员；停用即吊销其全部 Web 会话与内核会话凭据。
+      description: 停用或启用成员；停用即吊销其全部 Web 会话与内核会话凭据。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - $ref: '#/components/parameters/MemberId'
       requestBody:
@@ -259,10 +264,12 @@ paths:
     put:
       operationId: setMemberSso
       x-req: [REQ-TEN-003]
+      x-authz: [member.sso]
       tags: [admin]
       description: >-
         租户管理员开启或关闭成员的单位账号登录（规格 016 AC6）。特权成员（平台或租户管理员）不能开启（409）。
         关闭时解除 IdP 绑定，并吊销该成员全部会话与内核会话凭据。写审计 `member.sso-changed`。
+        只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - $ref: '#/components/parameters/MemberId'
       requestBody:
@@ -291,8 +298,9 @@ paths:
     put:
       operationId: setMemberTenantRoles
       x-req: [REQ-TEN-002]
+      x-authz: [member.tenant-roles]
       tags: [admin]
-      description: 设置租户级角色（tenant_admin、auditor）；平台管理员不可经接口授予。
+      description: 设置租户级角色（tenant_admin、auditor）；平台管理员不可经接口授予。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - $ref: '#/components/parameters/MemberId'
       requestBody:
@@ -320,8 +328,9 @@ paths:
     get:
       operationId: listSpaces
       x-req: [REQ-TEN-001]
+      x-authz: [space.list-all]
       tags: [admin]
-      description: 租户管理员列出全部空间。
+      description: 租户管理员列出全部空间。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       responses:
         '200':
           description: 空间列表
@@ -333,8 +342,9 @@ paths:
     post:
       operationId: createSpace
       x-req: [REQ-TEN-001]
+      x-authz: [space.create]
       tags: [admin]
-      description: 租户管理员创建空间。
+      description: 租户管理员创建空间。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       requestBody:
         required: true
         content:
@@ -360,8 +370,9 @@ paths:
     put:
       operationId: setSpaceStatus
       x-req: [REQ-TEN-001]
+      x-authz: [space.status]
       tags: [admin]
-      description: 停用或启用空间。停用后该空间的旧路由实例排空，其会话由后台清扫关闭。
+      description: 停用或启用空间。停用后该空间的旧路由实例排空，其会话由后台清扫关闭。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - $ref: '#/components/parameters/SpaceId'
       requestBody:
@@ -384,8 +395,9 @@ paths:
     get:
       operationId: listSpaceMembers
       x-req: [REQ-TEN-002]
+      x-authz: [space.members.read]
       tags: [admin]
-      description: 空间成员及其空间级角色（含登录名与姓名，供空间负责人在控制台识别成员，规格 007）。
+      description: 空间成员及其空间级角色（含登录名与姓名，供空间负责人在控制台识别成员，规格 007）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - $ref: '#/components/parameters/SpaceId'
       responses:
@@ -401,8 +413,9 @@ paths:
     put:
       operationId: putSpaceMember
       x-req: [REQ-TEN-002]
+      x-authz: [space.members.manage]
       tags: [admin]
-      description: 加入空间或修改空间级角色（space_owner、member、developer 及业务角色标签）。
+      description: 加入空间或修改空间级角色（space_owner、member、developer 及业务角色标签）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - $ref: '#/components/parameters/SpaceId'
         - $ref: '#/components/parameters/MemberId'
@@ -604,6 +617,7 @@ paths:
     get:
       operationId: getInstructions
       x-req: [REQ-SES-005]
+      x-authz: [instructions.space.write]
       tags: [sessions]
       description: 读取租户、空间或本人的偏好与约定文本（渲染为 AGENTS.md）。租户级本租户成员可读；空间级该空间成员或有权维护者可读（他租户空间 404）；成员级仅本人。
       parameters:
@@ -621,8 +635,9 @@ paths:
     put:
       operationId: putInstructions
       x-req: [REQ-SES-005]
+      x-authz: [instructions.tenant.write, instructions.space.write]
       tags: [sessions]
-      description: 保存文本（≤16KB）；疑似个人信息（证件号、手机号、病历号）时拒绝。租户级仅租户管理员，空间级仅空间负责人或租户管理员（他租户空间 404），成员级仅本人。修改写入审计（只记内容哈希）。
+      description: 保存文本（≤16KB）；疑似个人信息（证件号、手机号、病历号）时拒绝。租户级仅租户管理员，空间级仅空间负责人或租户管理员（他租户空间 404），成员级仅本人。修改写入审计（只记内容哈希）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - $ref: '#/components/parameters/Scope'
         - $ref: '#/components/parameters/ScopeId'
@@ -643,10 +658,12 @@ paths:
     get:
       operationId: listInstances
       x-req: [REQ-SES-008, REQ-SES-010]
+      x-authz: [instance.list]
       tags: [admin]
       description: |
         租户管理员查看本租户内核实例；个人实例另带成员、空间、用途、组合哈希前缀、内存与磁盘用量（规格 039 AC11），并附名额摘要（只有拒绝计数，不含排队）。
         规格 045（安全审查 L1，行为收紧）：实例列表与个人实例列表各上限 200 行，服务端读取 201 行，超出即 503 `result-too-large`，从不截断；`personalQuota.running` 在数据库中计数，不取自列表。
+        只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       responses:
         '200':
           description: 实例
@@ -673,10 +690,12 @@ paths:
     post:
       operationId: restartInstance
       x-req: [REQ-SES-008]
+      x-authz: [instance.restart]
       tags: [admin]
       description: |
         共享实例：重启即排空，将实例置为 draining，新会话按需进入新实例，存量会话结束后回收；写入审计。
         个人实例（规格 039 AC11）：停止后以当前组合重启、保留数据，进行中的回合被取消，会话按 ADR-0017 恢复；审计 `instance.restarted`（`by: admin`），审计失败即 503 且不重启。
+        只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
       responses:
@@ -689,9 +708,11 @@ paths:
     post:
       operationId: stopInstance
       x-req: [REQ-SES-010, REQ-TEN-002, REQ-AUD-001]
+      x-authz: [instance.restart]
       tags: [admin]
       description: |
         租户管理员停止本租户的个人实例（规格 039 AC11）：进行中的回合被取消，数据保留；审计 `instance.stopped`（`by: admin`），审计失败即 503 且不停止。非个人实例 404。
+        只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
       responses:
@@ -779,11 +800,13 @@ paths:
     post:
       operationId: resetInstanceWorkspace
       x-req: [REQ-SES-010, REQ-TEN-002, REQ-AUD-001]
+      x-authz: [instance.restart]
       tags: [admin]
       description: |
         租户管理员重置本租户任一个人实例的工作区（规格 040 AC8）：同成员重置；须带 `confirm: true`；审计 `workspace.reset`（`by: admin`），
         并向该成员发送通知（同步写入审计 `workspace.reset-notified`）。审计失败即 503 且不重置。非个人实例 404。管理员不能导出工作区。
         工作区操作繁忙 429 `workspace-ops-busy`；工作区操作失败 503 `workspace-op-failed`。
+        只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - { name: instanceId, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$' } }
       requestBody:
@@ -803,8 +826,9 @@ paths:
     get:
       operationId: getTenantPersonalSettings
       x-req: [REQ-SES-010, REQ-TEN-002]
+      x-authz: [instance.restart]
       tags: [admin]
-      description: 本租户个人实例设置（只有租户管理员；规格 039 AC16）。`tenantMax` 与 `diskQuotaMiB` 为 null 时取平台缺省。
+      description: 本租户个人实例设置（只有租户管理员；规格 039 AC16）。`tenantMax` 与 `diskQuotaMiB` 为 null 时取平台缺省。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       responses:
         '200': { description: 设置, content: { application/json: { schema: { $ref: '#/components/schemas/PersonalSettings' } } } }
         '401': { $ref: '#/components/responses/Error' }
@@ -812,10 +836,12 @@ paths:
     put:
       operationId: setTenantPersonalSettings
       x-req: [REQ-SES-010, REQ-TEN-002, REQ-AUD-001]
+      x-authz: [instance.restart]
       tags: [admin]
       description: |
         修改个人实例设置（只有租户管理员）。范围：`tenantMax` 1–1000 或 null，`memberMax` 1–20，`idleMinutes` 5–240，`diskQuotaMiB` 256–65536 或 null；
         越界 400 `personal-settings-invalid`。审计 `tenant.personal-settings-changed`（新旧值），审计失败即 503 且不生效。新值对之后启动的实例生效。
+        只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/PersonalSettings' } } }
@@ -829,8 +855,9 @@ paths:
     put:
       operationId: setSpaceKernel
       x-req: [REQ-SES-008, NFR-UPG-003]
+      x-authz: [space.kernel]
       tags: [admin]
-      description: 设置空间使用的内核版本（灰度升级入口）；只接受支持矩阵中且已配置运行时的版本。旧路由键实例转为 draining。
+      description: 设置空间使用的内核版本（灰度升级入口）；只接受支持矩阵中且已配置运行时的版本。旧路由键实例转为 draining。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - $ref: '#/components/parameters/SpaceId'
       requestBody:
@@ -912,8 +939,9 @@ paths:
     get:
       operationId: getSpaceConfig
       x-req: [REQ-TEN-004]
+      x-authz: [space.config.read]
       tags: [admin]
-      description: 空间配置与版本号；内核版本只读返回（保留键，经 setSpaceKernel 修改）。租户管理员、该空间负责人、审计员（只读）。
+      description: 空间配置与版本号；内核版本只读返回（保留键，经 setSpaceKernel 修改）。租户管理员、该空间负责人、审计员（只读）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - $ref: '#/components/parameters/SpaceId'
       responses:
@@ -928,11 +956,13 @@ paths:
     put:
       operationId: putSpaceConfig
       x-req: [REQ-TEN-004]
+      x-authz: [space.update, model.manage]
       tags: [admin]
       description: |
         保存空间配置，须携带当前版本号；版本已变化 409；模型路由引用的虚拟名须存在于模型目录（否则 400）。保存不改变内核版本。租户管理员或该空间负责人。
         `breakGlassMaxMinutes` 大于 0 而租户内没有状态正常的审计员时 409，错误码 `no-auditor`（规格 017 AC11）。
         上限的修改人与时间由 `space.config` 审计事件推导，请求体不能携带（未知键 400）。
+        只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - $ref: '#/components/parameters/SpaceId'
       requestBody:
@@ -962,8 +992,9 @@ paths:
     get:
       operationId: listModels
       x-req: [REQ-MOD-002]
+      x-authz: [model.list, model.manage]
       tags: [admin]
-      description: 本租户模型目录（租户管理员或任一空间负责人）。
+      description: 本租户模型目录（租户管理员或任一空间负责人）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       responses:
         '200':
           description: 模型目录
@@ -976,11 +1007,13 @@ paths:
     put:
       operationId: putModel
       x-req: [REQ-MOD-002]
+      x-authz: [model.manage]
       tags: [admin]
       description: |
         新增或修改模型目录条目（租户管理员）。密钥引用只接受 OpenBao 路径，不接受密钥本身。被空间引用的模型改为可能出域（标为出域，
         或后端不是 sim / ollama）时返回 409，`code` 为 `egress-confirmation-required`，`details` 列出受影响空间（名称与 id）；带
         `confirmEgress: true` 重发才保存，审计记录受影响空间（规格 013 AC6）。名称 `guling-default` 为平台保留（400）。
+        只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - $ref: '#/components/parameters/ModelName'
       requestBody:
@@ -1002,8 +1035,9 @@ paths:
     delete:
       operationId: deleteModel
       x-req: [REQ-MOD-002]
+      x-authz: [model.manage]
       tags: [admin]
-      description: 删除模型目录条目（租户管理员）；被任一空间的模型路由引用时 409。
+      description: 删除模型目录条目（租户管理员）；被任一空间的模型路由引用时 409。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - $ref: '#/components/parameters/ModelName'
       responses:
@@ -1017,8 +1051,9 @@ paths:
     get:
       operationId: getTenantEgress
       x-req: [REQ-EGR-004]
+      x-authz: [model.list]
       tags: [admin]
-      description: 本租户是否允许出域（租户管理员或任一空间负责人可读）。
+      description: 本租户是否允许出域（租户管理员或任一空间负责人可读）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       responses:
         '200':
           description: 出域开关
@@ -1030,8 +1065,9 @@ paths:
     put:
       operationId: setTenantEgress
       x-req: [REQ-EGR-004]
+      x-authz: [model.manage]
       tags: [admin]
-      description: 开启或关闭本租户出域（租户管理员）。关闭时出域模型的请求改用本地模型（全域内模式）。修改写入审计 `tenant.egress-changed`。
+      description: 开启或关闭本租户出域（租户管理员）。关闭时出域模型的请求改用本地模型（全域内模式）。修改写入审计 `tenant.egress-changed`。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       requestBody:
         required: true
         content:
@@ -1051,8 +1087,9 @@ paths:
     get:
       operationId: listKernels
       x-req: [REQ-SES-008]
+      x-authz: [instance.list]
       tags: [admin]
-      description: 可选的内核版本（支持矩阵中且已配置运行时）与生产版本（租户管理员）。
+      description: 可选的内核版本（支持矩阵中且已配置运行时）与生产版本（租户管理员）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       responses:
         '200':
           description: 内核版本
@@ -1065,6 +1102,7 @@ paths:
     get:
       operationId: searchAudit
       x-req: [REQ-AUD-002, REQ-CH-009]
+      x-authz: [audit.read]
       tags: [admin]
       description: |
         审计查询（审计员、平台管理员；租户管理员无权，职责分离）。按序号倒序；`type` 前缀匹配；`actor` 为成员标识或 system；
@@ -1074,6 +1112,7 @@ paths:
         `data-allowlist.`、`data-runner.` 与完整类型 `data.called`、`data.calling`、`data.credential-leak`（`data.` 下的其他类型，如列级加密的 `data.reencrypted`，不属于任何类别）；
         `instance` 为前缀 `instance.`、`workspace.` 与完整类型 `tenant.personal-settings-changed`（相等匹配）。与 `type`、`actor`、`sessionId`、时间与 `before` 同时给出时取交集
         （不相交即空结果）；其他取值 400。
+        平台管理员只在所属租户内可读（规格 048 D6）。
       parameters:
         - { name: type, in: query, required: false, schema: { type: string, minLength: 1, maxLength: 64, pattern: '^[a-z0-9._-]+$' } }
         - { name: category, in: query, required: false, schema: { type: string, enum: [plugin, market, data-plugin, instance] } }
@@ -1096,6 +1135,7 @@ paths:
     post:
       operationId: verifyAudit
       x-req: [REQ-AUD-002, NFR-SEC-005]
+      x-authz: [audit.read]
       tags: [admin]
       description: |
         校验本租户审计链（审计员、平台管理员）。`mode` 默认 `incremental`（规格 018 AC7）：全部检查点的序号、`prevHash` 与重算的
@@ -1122,11 +1162,13 @@ paths:
     get:
       operationId: getAuditArchive
       x-req: [REQ-AUD-003, REQ-AUD-002]
+      x-authz: [audit.read]
       tags: [admin]
       description: |
         签名检查点与 WORM 归档状态（审计员、平台管理员；规格 018 AC7）。状态均由数据库推得：最新检查点与最新已归档检查点、滞后天数
         与是否超过阈值、最新检查点状态与未处置断点；审计公钥指纹（与合规登记比对）；待生效的会话保留期缩短；检查点按序号倒序分页
         （`before` 为严格小于的序号游标，每页 ≤ 100）。
+        平台管理员只在所属租户内可读（规格 048 D6）。
       parameters:
         - { name: before, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 999999999999999 } }
         - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
@@ -1143,6 +1185,7 @@ paths:
     post:
       operationId: exportForensicPackage
       x-req: [REQ-AUD-003]
+      x-authz: [audit.export]
       tags: [admin]
       description: |
         导出审计范围的取证包（规格 018 AC8）：只有本租户审计员（且不是租户管理员、不是平台管理员）可导出，其他人 403。包中只有审计
@@ -1176,8 +1219,9 @@ paths:
     get:
       operationId: getTenantRetention
       x-req: [REQ-SES-009]
+      x-authz: [tenant.retention.read]
       tags: [admin]
-      description: 本租户会话保留期（租户管理员、审计员；规格 018 AC10）。`sessionRetentionDays` 为当前生效值（null 为永不清理，默认）；待生效的缩短值与冷静期截止 `purgeNotBefore`（无时为 null）。
+      description: 本租户会话保留期（租户管理员、审计员；规格 018 AC10）。`sessionRetentionDays` 为当前生效值（null 为永不清理，默认）；待生效的缩短值与冷静期截止 `purgeNotBefore`（无时为 null）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       responses:
         '200':
           description: 会话保留期
@@ -1189,11 +1233,13 @@ paths:
     put:
       operationId: setTenantRetention
       x-req: [REQ-SES-009]
+      x-authz: [tenant.retention.write]
       tags: [admin]
       description: |
         设置会话保留期（租户管理员；186–3650 天或 null）。从 null 首次设为天数视同缩短：缩短时新值待生效、冷静期 7 天，冷静期内该租户
         不清理任何会话；延长（含改回 null）立即生效、不改变已有冷静期。写入与审计 `tenant.retention-changed` 在数据库函数内同事务完成，
         审计失败即 503 且不生效。启用清理前须取得法务对保留期的书面确认（运维文档）。
+        只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       requestBody:
         required: true
         content:
@@ -1230,6 +1276,7 @@ paths:
     get:
       operationId: listGrantableSpaces
       x-req: [REQ-TEN-006]
+      x-authz: []
       tags: [access]
       description: 可申请临时授权的空间：本租户的活动空间中，`grantRequestsAllowed` 为真、有状态正常的负责人（不是本人）、且本人不是成员的空间（规格 017 AC7）。
       responses:
@@ -1250,9 +1297,11 @@ paths:
     get:
       operationId: listSpaceGrants
       x-req: [REQ-TEN-006, REQ-APR-001]
+      # view=managed: "all" when space-grant.revoke-any holds without a space (tenant admin role), the owned spaces otherwise (spec 048 M1 / L5).
+      x-authz: [space-grant.decide, space-grant.read-reason, space-grant.revoke-any]
       tags: [access]
       description: |
-        `view=mine`：本人的申请与授权；`view=managed`：本人负责的空间收到的申请与授权（租户管理员看到全部空间，只见元数据，`reason` 为 null）。
+        `view=mine`：本人的申请与授权；`view=managed`：本人负责的空间收到的申请与授权（具有租户管理员角色者看到全部空间，只见元数据，`reason` 为 null；只有平台管理员身份、不负责任何空间的成员得到空列表，规格 048）。
         `status` 过滤（缺省全部），最近 200 条。理由只返回给申请人与目标空间负责人（规格 017 AC19）。
         `grantableRoles` 只出现在负责人视图的 `pending` 项中。
       parameters:
@@ -1271,6 +1320,7 @@ paths:
     post:
       operationId: requestSpaceGrant
       x-req: [REQ-TEN-006]
+      x-authz: [space-grant.read-reason]
       tags: [access]
       description: |
         申请临时进入另一个空间（规格 017 AC7）。目标空间不存在、已停用、不属于本租户或未开启 `grantRequestsAllowed` 时一律 404（不泄露空间是否存在）。
@@ -1307,6 +1357,7 @@ paths:
     post:
       operationId: decideSpaceGrant
       x-req: [REQ-TEN-006, REQ-APR-001]
+      x-authz: [space-grant.decide, space-grant.read-reason]
       tags: [access]
       description: |
         目标空间负责人处理申请（规格 017 AC8）。其他任何人（含租户管理员）及他租户的授权一律 404；处理人不能是申请人。
@@ -1341,11 +1392,13 @@ paths:
     post:
       operationId: revokeSpaceGrant
       x-req: [REQ-TEN-006]
+      x-authz: [space-grant.revoke-any, space-grant.decide]
       tags: [access]
       description: |
         结束授权（规格 017 AC10）。申请人本人：pending → 撤回、approved → 放弃，一定生效（审计失败只告警）。
         目标空间负责人或租户管理员：approved → 收回，审计写入失败 503 且授权仍有效（由请求方重试）。
         结束生效授权时吊销被授权人在该空间的会话凭据并关闭对应会话。其他人及他租户的授权 404；已结束（或不能由调用者结束的状态）409。
+        只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - $ref: '#/components/parameters/GrantId'
       responses:
@@ -2581,6 +2634,7 @@ paths:
     post:
       operationId: createTenantMarketEntry
       x-req: [REQ-PLG-002, REQ-PLG-004]
+      x-authz: [market.tenant.manage]
       tags: [market]
       summary: 新建租户市场条目
       description: 租户管理员。`kind` 为 `dsh` 或 `data`（规格 044：数据插件，类别创建后不可修改）；文本含敏感数据 400 `text-sensitive`；根包名已存在 409 `entry-exists`。写审计 `market.entry-created`。
@@ -2608,6 +2662,7 @@ paths:
     post:
       operationId: submitTenantMarketVersion
       x-req: [REQ-PLG-004]
+      x-authz: [market.tenant.manage]
       tags: [market]
       summary: 上传插件归档（进入入库）
       description: |
@@ -2647,6 +2702,7 @@ paths:
     get:
       operationId: listTenantMarketVersions
       x-req: [REQ-PLG-002, REQ-PLG-004]
+      x-authz: [market.tenant.manage]
       tags: [market]
       summary: 租户市场版本（元数据行）
       description: |
@@ -2667,6 +2723,7 @@ paths:
     get:
       operationId: getTenantMarketVersion
       x-req: [REQ-PLG-002, REQ-PLG-004]
+      x-authz: [market.tenant.manage]
       tags: [market]
       summary: 版本详情
       description: 提交者与被分配的审核人得到入库报告、文件清单、参考行、兼容内核与继承的包决定；租户管理员（维护者）只得到元数据行；其他人 404。已发布版本对租户管理员给出全部内容。兜底审核人标识的隐藏（规格 045 起，行为收紧）：`fallbackReview` 为真而调用者不是该审核人时 `reviewerId` 为 `null`；兜底审核人的身份不在市场接口与控制台中显示，审计链保留其 id 以便追责（只有审计员与平台管理员可检索）。
@@ -2684,6 +2741,7 @@ paths:
     get:
       operationId: getTenantMarketVersionFile
       x-req: [REQ-PLG-004]
+      x-authz: [market.tenant.manage]
       tags: [market]
       summary: 读取版本中的一个文件
       description: 只对提交者与审核人。（包、版本、路径）须与文件清单中的一项完全一致（否则 404）；≤ 1 MiB；内容经敏感数据检测，命中或报告中有命中时只返回 `sensitive` 为真。
@@ -2705,6 +2763,7 @@ paths:
     post:
       operationId: assignTenantMarketReviewer
       x-req: [REQ-PLG-004]
+      x-authz: [market.tenant.manage]
       tags: [market]
       summary: 改派审核人
       description: |
@@ -2728,6 +2787,7 @@ paths:
     post:
       operationId: decideTenantMarketVersion
       x-req: [REQ-PLG-004, REQ-AUD-001]
+      x-authz: [market.tenant.manage]
       tags: [market]
       summary: 批准或退回
       description: 只对被分配的审核人（非提交者）。批准须携带归档杂凑，与行内杂凑不一致 409 `archive-sha-mismatch`；退回须填意见（含敏感数据 400 `comment-sensitive`）。状态不是 pending-review 409 `state-conflict`。审计写入失败 503（不生效）。
@@ -2749,6 +2809,7 @@ paths:
     post:
       operationId: recheckTenantMarketVersion
       x-req: [REQ-PLG-004]
+      x-authz: [market.tenant.manage]
       tags: [market]
       summary: 重新检查
       description: needs-decision 与可重试原因码的 rejected 回到 checking；其他 409 `state-conflict`。写审计 `market.version-rechecked`。
@@ -2765,6 +2826,7 @@ paths:
     post:
       operationId: withdrawTenantMarketVersion
       x-req: [REQ-PLG-004, REQ-SES-010]
+      x-authz: [market.tenant.manage]
       tags: [market]
       summary: 撤回或安全撤回
       description: |
@@ -2789,6 +2851,7 @@ paths:
     post:
       operationId: promoteTenantMarketVersion
       x-req: [REQ-PLG-004]
+      x-authz: [market.tenant.manage]
       tags: [market]
       summary: 签署同意晋升到平台市场
       description: 只对已发布的版本；同一归档复制为平台归档并重新入库。写审计 `market.promotion-consented`。
@@ -2825,6 +2888,7 @@ paths:
     get:
       operationId: listPlatformEntriesForTenant
       x-req: [REQ-PLG-002]
+      x-authz: [market.tenant.manage]
       tags: [market]
       summary: 平台市场条目与本租户的开放状态
       description: 租户管理员。列出平台条目（已发布 / 撤回版本的元数据）、是否已开放与本租户的阻断版本。
@@ -2845,6 +2909,7 @@ paths:
     post:
       operationId: openPlatformEntry
       x-req: [REQ-PLG-002]
+      x-authz: [market.tenant.manage]
       tags: [market]
       summary: 开放平台条目（逐条或全部）
       description: |
@@ -2882,6 +2947,7 @@ paths:
     delete:
       operationId: closePlatformOpening
       x-req: [REQ-PLG-002]
+      x-authz: [market.tenant.manage]
       tags: [market]
       summary: 关闭开放
       description: 之后新建的组合不再包含该条目的安装（安装记录保留，标 notOpened）。写审计 `market.platform-closed`。
@@ -2897,6 +2963,7 @@ paths:
     post:
       operationId: importPlatformArchive
       x-req: [REQ-PLG-006, REQ-PLG-004]
+      x-authz: [platform.market.import]
       tags: [market]
       summary: 平台导入归档
       description: 平台管理员。归档杂凑须等于 `expectSha256`（否则 409 `archive-sha-mismatch`）；`entry` 为条目 JSON（URL 编码，经敏感数据检测，命中 400 `text-sensitive`）；已有同根包名的平台条目时作为其新版本。
@@ -2930,6 +2997,7 @@ paths:
     post:
       operationId: importRegistryRecords
       x-req: [REQ-PLG-006]
+      x-authz: [platform.market.import]
       tags: [market]
       summary: 导入公共注册表记录
       description: 平台管理员。同一 name@version 已有不同完整性值即 409 `registry-record-conflict`（整批不生效）。写审计 `market.registry-records-imported`。
@@ -2959,6 +3027,7 @@ paths:
     post:
       operationId: registerVulndbImport
       x-req: [REQ-PLG-004, NFR-SEC-006]
+      x-authz: [platform.market.import]
       tags: [market]
       summary: 登记一次离线漏洞库导入
       description: 平台管理员；由 `pnpm market:vulndb import` 调用。写审计 `market.vulndb-imported`。
@@ -2987,6 +3056,7 @@ paths:
     get:
       operationId: listPlatformMarketVersions
       x-req: [REQ-PLG-002, REQ-PLG-004]
+      x-authz: [platform.market.review]
       tags: [market]
       summary: 平台市场版本（元数据行）
       description: 平台管理员。只含元数据行。上限 500 行（规格 045 起，行为收紧）：服务端读取 501 行，超出即 503 `result-too-large`，从不静默截断。
@@ -3005,6 +3075,7 @@ paths:
     get:
       operationId: getPlatformMarketVersion
       x-req: [REQ-PLG-002, REQ-PLG-004]
+      x-authz: [platform.market.review]
       tags: [market]
       summary: 平台版本详情
       description: 内容只对提交者与审核人（晋升版本另列来源与继承的包决定）；其他平台管理员只见元数据行。
@@ -3023,6 +3094,7 @@ paths:
     get:
       operationId: getPlatformMarketVersionFile
       x-req: [REQ-PLG-004]
+      x-authz: [platform.market.review]
       tags: [market]
       summary: 读取平台版本中的一个文件
       description: 只对提交者与审核人；规则同 getTenantMarketVersionFile。
@@ -3045,6 +3117,7 @@ paths:
     post:
       operationId: assignPlatformMarketReviewer
       x-req: [REQ-PLG-004]
+      x-authz: [platform.market.review]
       tags: [market]
       summary: 改派平台版本的审核人
       description: 平台管理员；审核人须是在职平台管理员且不是提交者、签署人或原提交者（400 `reviewer-invalid`）。写审计 `market.reviewer-changed`。
@@ -3067,6 +3140,7 @@ paths:
     post:
       operationId: decidePlatformMarketVersion
       x-req: [REQ-PLG-004, REQ-AUD-001]
+      x-authz: [platform.market.review]
       tags: [market]
       summary: 批准或退回平台版本
       description: 批准时在冲突锁内对开放了该条目的租户计算阻断（冲突租户中该版本不可见）。
@@ -3089,6 +3163,7 @@ paths:
     post:
       operationId: recheckPlatformMarketVersion
       x-req: [REQ-PLG-004]
+      x-authz: [platform.market.review]
       tags: [market]
       summary: 重新检查平台版本
       description: 规则同 recheckTenantMarketVersion。
@@ -3105,6 +3180,7 @@ paths:
     post:
       operationId: withdrawPlatformMarketVersion
       x-req: [REQ-PLG-004, REQ-SES-010]
+      x-authz: [platform.market.review]
       tags: [market]
       summary: 撤回或安全撤回平台版本
       description: 安全撤回写全局撤回清单，作用于所有租户中同一杂凑的行与实例，并通知同杂凑其他行的维护者。
@@ -3127,6 +3203,7 @@ paths:
     get:
       operationId: listPackageRequests
       x-req: [REQ-PLG-004, NFR-SEC-010]
+      x-authz: [platform.market.package-decision]
       tags: [market]
       summary: 待决定的包决定请求
       description: 只含规则、位置与次数（路径命中以占位与杂凑），从不含命中文本。上限 500 行（规格 045 起，行为收紧）：服务端读取 501 行，超出即 503 `result-too-large`，从不静默截断。
@@ -3143,6 +3220,7 @@ paths:
     get:
       operationId: listPackageDecisions
       x-req: [REQ-PLG-004, NFR-SEC-010, REQ-CH-009]
+      x-authz: [platform.market.package-decision]
       tags: [market]
       summary: 已建立的包决定（规格 045，控制台"包决定"页）
       description: |
@@ -3162,6 +3240,7 @@ paths:
     post:
       operationId: createPackageDecision
       x-req: [REQ-PLG-004, REQ-PLG-006, NFR-SEC-010, NFR-SEC-006]
+      x-authz: [platform.market.package-decision]
       tags: [market]
       summary: 建立包决定（豁免、漏洞接受、构建批准）
       description: |
@@ -3187,6 +3266,7 @@ paths:
     post:
       operationId: confirmPackageDecision
       x-req: [NFR-SEC-006, NFR-SEC-010]
+      x-authz: [platform.market.package-decision]
       tags: [market]
       summary: 严重漏洞接受的第二确认
       description: 确认人须是另一名在职平台管理员。写审计 `market.package-decision-confirmed`。
@@ -3204,6 +3284,7 @@ paths:
     delete:
       operationId: revokePackageDecision
       x-req: [NFR-SEC-010]
+      x-authz: [platform.market.package-decision]
       tags: [market]
       summary: 撤销包决定
       description: 立即不再被承认；依赖它的已发布版本标暂停安装并通知维护者。写审计 `market.package-decision-revoked`。
@@ -3219,6 +3300,7 @@ paths:
     get:
       operationId: listRevocationRequests
       x-req: [REQ-PLG-004]
+      x-authz: [platform.market.revocation]
       tags: [market]
       summary: 租户撤回登记的平台撤回请求
       description: 只含杂凑与次数，不含租户信息。上限 500 行（规格 045 起，行为收紧）：服务端读取 501 行，超出即 503 `result-too-large`，从不静默截断。
@@ -3246,6 +3328,7 @@ paths:
     post:
       operationId: resolveRevocationRequest
       x-req: [REQ-PLG-004]
+      x-authz: [platform.market.revocation]
       tags: [market]
       summary: 处理平台撤回请求
       description: '`revoke`：写全局撤回清单（可选一个平台版本一并安全撤回）；`dismiss`：只记为已处理。'
@@ -3275,6 +3358,7 @@ paths:
     get:
       operationId: listFallbackReviews
       x-req: [REQ-PLG-004]
+      x-authz: [platform.market.fallback-review]
       tags: [market]
       summary: 兜底审核待办（元数据行）
       description: 只列出调用者作为兜底审核人被分配、处于 pending-review 的租户版本。
@@ -3290,6 +3374,7 @@ paths:
     get:
       operationId: getFallbackReview
       x-req: [REQ-PLG-004]
+      x-authz: [platform.market.fallback-review]
       tags: [market]
       summary: 兜底审核的版本详情
       description: 租户上下文只取自分配行；不是被分配的版本即 404。
@@ -3307,6 +3392,7 @@ paths:
     get:
       operationId: getFallbackReviewFile
       x-req: [REQ-PLG-004]
+      x-authz: [platform.market.fallback-review]
       tags: [market]
       summary: 兜底审核读取文件
       description: 规则同 getTenantMarketVersionFile；租户上下文只取自分配行。
@@ -3328,6 +3414,7 @@ paths:
     post:
       operationId: decideFallbackReview
       x-req: [REQ-PLG-004, REQ-AUD-001]
+      x-authz: [platform.market.fallback-review]
       tags: [market]
       summary: 兜底审核的批准或退回
       description: 审计写入被审核版本所属租户的链（`fallback` 为真），另在平台管理员所属租户写引用。

@@ -60,10 +60,11 @@ export default function ConsoleApp({ me }: { me: Me }) {
   const groups: Group[] = [
     {
       key: 'g-members', label: '成员与权限', children: [
-        ...(access.admin ? [{ key: 'members' as const, label: '成员' }] : []),
-        ...(access.admin || owner ? [{ key: 'spaces' as const, label: access.admin ? '空间' : '我负责的空间' }] : []),
-        ...(access.admin || owner ? [{ key: 'grants' as const, label: '访问授权' }] : []),
-        ...(access.admin || owner || access.auditor ? [{ key: 'permissions' as const, label: '权限说明' }] : []),
+        // Spec 048: the tenant governance pages follow the tenant admin ROLE (a platform role never implies it).
+        ...(access.tenantAdmin ? [{ key: 'members' as const, label: '成员' }] : []),
+        ...(access.tenantAdmin || owner ? [{ key: 'spaces' as const, label: access.tenantAdmin ? '空间' : '我负责的空间' }] : []),
+        ...(access.tenantAdmin || owner ? [{ key: 'grants' as const, label: '访问授权' }] : []),
+        ...(access.tenantAdmin || owner || access.auditor || access.platform ? [{ key: 'permissions' as const, label: '权限说明' }] : []),
       ],
     },
     {
@@ -71,7 +72,7 @@ export default function ConsoleApp({ me }: { me: Me }) {
         ...(access.tenantAdmin ? [{ key: 'market-review' as const, label: count(mine, '市场审核', 'menu-count-review') }] : []),
         ...(access.tenantAdmin || owner ? [{ key: 'installs' as const, label: '已安装插件' }] : []),
         ...(access.tenantAdmin ? [{ key: 'platform-openings' as const, label: '平台市场开放' }] : []),
-        ...(access.admin || owner ? [{ key: 'plugins' as const, label: '连接器插件' }] : []),
+        ...(access.tenantAdmin || owner ? [{ key: 'plugins' as const, label: '连接器插件' }] : []),
       ],
     },
     {
@@ -80,14 +81,14 @@ export default function ConsoleApp({ me }: { me: Me }) {
         ...(owner ? [{ key: 'space-data-plugins' as const, label: '空间数据插件' }] : []),
       ],
     },
-    { key: 'g-instances', label: '实例', children: access.admin ? [{ key: 'instances' as const, label: '个人实例与名额' }] : [] },
+    { key: 'g-instances', label: '实例', children: access.tenantAdmin ? [{ key: 'instances' as const, label: '个人实例与名额' }] : [] },
     {
       key: 'g-other', label: '其他', children: [
-        ...(access.admin || owner ? [{ key: 'models' as const, label: '模型目录' }] : []),
+        ...(access.tenantAdmin || owner ? [{ key: 'models' as const, label: '模型目录' }] : []),
         // Spec 036: review and retire agents (presets).
-        ...(access.admin || owner ? [{ key: 'presets' as const, label: 'Agent 审核' }] : []),
-        ...(access.admin ? [{ key: 'tenant' as const, label: '租户设置' }] : []),
-        ...(access.auditor ? [{ key: 'audit' as const, label: '审计' }] : []),
+        ...(access.tenantAdmin || owner ? [{ key: 'presets' as const, label: 'Agent 审核' }] : []),
+        ...(access.tenantAdmin ? [{ key: 'tenant' as const, label: '租户设置' }] : []),
+        ...(access.auditReader ? [{ key: 'audit' as const, label: '审计' }] : []),
         ...(reviewer || owner ? [{ key: 'break-glass' as const, label: count(overdue, '紧急访问', 'break-glass-menu-count') }] : []),
       ],
     },
@@ -120,7 +121,8 @@ export default function ConsoleApp({ me }: { me: Me }) {
   const go = (p: ConsolePage) => navigate({ kind: 'page', page: p });
 
   if (groups.length === 0) return <Empty description="您没有管理权限" />;
-  const first = groups[0]!.children[0]!.key;
+  // Spec 048: a member with only the platform role (no tenant role, no owned space) lands on 平台 › 租户.
+  const first = access.platform && !access.tenantAdmin && !owner && !access.auditor ? 'tenants' : groups[0]!.children[0]!.key;
   const current: ConsoleRoute = route.kind === 'default' ? { kind: 'page', page: first } : route;
   const permitted =
     current.kind === 'page' ? allowed.has(current.page)
@@ -140,19 +142,19 @@ export default function ConsoleApp({ me }: { me: Me }) {
     content = (
       <>
         {p === 'members' ? <MembersPage selfId={me.member.id} /> : null}
-        {p === 'spaces' ? <SpacesPage isAdmin={access.admin} ownedSpaces={access.ownedSpaces} /> : null}
+        {p === 'spaces' ? <SpacesPage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
         {p === 'grants' ? <GrantsPage /> : null}
         {p === 'permissions' ? <PermissionsPage /> : null}
         {p === 'market-review' ? <ReviewQueue source="tenant" me={me} onOpen={openReview} /> : null}
         {p === 'installs' ? <InstallsPage me={me} access={access} /> : null}
         {p === 'platform-openings' ? <PlatformOpenings /> : null}
-        {p === 'plugins' ? <PluginsPage isAdmin={access.admin} ownedSpaces={access.ownedSpaces} /> : null}
+        {p === 'plugins' ? <PluginsPage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
         {p === 'data-plugins' ? <DataPluginsPage onOpen={(installId) => navigate({ kind: 'data-plugin', installId })} /> : null}
         {p === 'data-sources' ? <DataSourcesPage /> : null}
         {p === 'space-data-plugins' ? <SpaceDataPlugins spaces={access.ownedSpaces} /> : null}
         {p === 'instances' ? <InstancesPage /> : null}
-        {p === 'models' ? <ModelsPage canManage={access.admin} tenantId={me.tenantId} /> : null}
-        {p === 'presets' ? <PresetsPage isAdmin={access.admin} ownedSpaces={access.ownedSpaces} /> : null}
+        {p === 'models' ? <ModelsPage canManage={access.tenantAdmin} tenantId={me.tenantId} /> : null}
+        {p === 'presets' ? <PresetsPage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
         {p === 'tenant' ? <TenantSettingsPage canEdit={access.retentionEditor} /> : null}
         {p === 'audit' ? <AuditPage canExport={access.exporter} showRetention={access.retentionReader} /> : null}
         {p === 'break-glass' ? <BreakGlassPage canReview={reviewer} /> : null}

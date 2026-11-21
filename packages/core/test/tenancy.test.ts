@@ -8,7 +8,7 @@ class MemoryTenancy implements TenancyRepo {
   roles = new Map<string, string[]>(); // `${space}/${member}`
   async listTenants() { return []; }
   async createTenant(id: string, code: string, name: string) { return { id, code, name, status: 'active' as const }; }
-  async getMember(_t: string, id: string) { return this.members.get(id); }
+  async getMember(_t: string, id: string) { const m = this.members.get(id); return m && { ...m }; }
   async listMembers() { return [...this.members.values()]; }
   async createMember(tenantId: string, i: { login: string; displayName: string; tenantRoles: string[] }) {
     const m: Member = { id: `m-${this.members.size + 1}`, tenantId, login: i.login, displayName: i.displayName, tenantRoles: i.tenantRoles, platformAdmin: false, status: 'active', ssoEnabled: false };
@@ -88,15 +88,53 @@ describe('REQ-TEN-001 / REQ-TEN-002 租户管理用例', () => {
     expect(repo.spaces.get(s1.id)!.status).toBe('disabled');
   });
 
-  it('tenant admins cannot disable or demote a platform admin, nor remove the last tenant admin', async () => {
-    const { svc, admin, repo } = setup();
+  it('REQ-TEN-002 租户管理员可改带平台标志成员的租户角色、不能改其状态，最后一个租户管理员不可移除', async () => {
+    const { svc, admin, repo, events } = setup();
     repo.members.set('admin', { id: 'admin', tenantId: 't1', login: 'admin', displayName: 'A', tenantRoles: ['tenant_admin'], platformAdmin: false, status: 'active', ssoEnabled: false });
     repo.members.set('root', { id: 'root', tenantId: 't1', login: 'root', displayName: 'R', tenantRoles: ['tenant_admin'], platformAdmin: true, status: 'active', ssoEnabled: false });
+    // Status: platform.admin-member.status (spec 048 D7) — a tenant admin alone cannot disable a platform-flagged member.
     await expect(svc.setMemberStatus(admin, 'root', 'disabled')).rejects.toMatchObject({ status: 403 });
-    await expect(svc.setMemberTenantRoles(admin, 'root', [])).rejects.toMatchObject({ status: 403 });
-    repo.members.get('root')!.status = 'disabled';
-    const root: Principal = { ...admin, memberId: 'root', platformAdmin: true };
-    await expect(svc.setMemberTenantRoles(root, 'admin', [])).rejects.toMatchObject({ status: 400, message: '不能移除最后一个租户管理员' });
+    // Tenant roles: the tenant governs them (D7), audited as member.tenant-roles.
+    const rootBefore = await svc.principal('t1', 'root');
+    await expect(svc.listMembers(rootBefore)).resolves.toHaveLength(2);
+    await expect(svc.setMemberTenantRoles(admin, 'root', [])).resolves.toMatchObject({ tenantRoles: [], platformAdmin: true });
+    expect(events.at(-1)).toMatchObject({ type: 'member.tenant-roles', target: 'root', before: ['tenant_admin'], after: [] });
+    // The principal is rebuilt per request: the demoted platform admin is refused tenant governance at once.
+    const rootAfter = await svc.principal('t1', 'root');
+    await expect(svc.listMembers(rootAfter)).rejects.toMatchObject({ status: 403 });
+    await expect(svc.createSpace(rootAfter, 'icu')).rejects.toMatchObject({ status: 403 });
+    // …and cannot give the role back to themselves (no self-change, no member.tenant-roles without the role).
+    await expect(svc.setMemberTenantRoles(rootAfter, 'root', ['tenant_admin'])).rejects.toMatchObject({ status: 403 });
+    // The last active tenant admin cannot be removed, whoever asks.
+    repo.members.set('ta2', { id: 'ta2', tenantId: 't1', login: 'ta2', displayName: 'T', tenantRoles: ['tenant_admin'], platformAdmin: true, status: 'active', ssoEnabled: false });
+    await svc.setMemberTenantRoles(admin, 'ta2', []);
+    await expect(svc.setMemberTenantRoles({ ...admin, memberId: 'ta3' }, 'admin', [])).rejects.toMatchObject({ status: 400, message: '不能移除最后一个租户管理员' });
+    // A member holding both roles changes a platform-flagged member's status (unchanged behaviour).
+    repo.members.set('root2', { id: 'root2', tenantId: 't1', login: 'root2', displayName: 'R2', tenantRoles: ['tenant_admin'], platformAdmin: true, status: 'active', ssoEnabled: false });
+    const both: Principal = { ...admin, memberId: 'root2', platformAdmin: true };
+    await expect(svc.setMemberStatus(both, 'root', 'disabled')).resolves.toMatchObject({ status: 'disabled' });
+  });
+
+  it('REQ-TEN-002 只有平台身份的主体调用成员与空间用例被拒', async () => {
+    const { svc, admin } = setup();
+    const s1 = await svc.createSpace(admin, 'cardio');
+    const m = await svc.createMember(admin, { login: 'pat', displayName: 'P' });
+    const platform: Principal = { tenantId: 't1', memberId: 'p0', platformAdmin: true, tenantRoles: [], spaceRoles: new Map() };
+    const calls: [string, () => Promise<unknown>][] = [
+      ['listMembers', () => svc.listMembers(platform)],
+      ['createMember', () => svc.createMember(platform, { login: 'x', displayName: 'X' })],
+      ['setMemberStatus', () => svc.setMemberStatus(platform, m.id, 'disabled')],
+      ['setMemberSso', () => svc.setMemberSso(platform, m.id, true)],
+      ['setMemberTenantRoles', () => svc.setMemberTenantRoles(platform, m.id, ['auditor'])],
+      ['listSpaces', () => svc.listSpaces(platform)],
+      ['createSpace', () => svc.createSpace(platform, 'x')],
+      ['setSpaceStatus', () => svc.setSpaceStatus(platform, s1.id, 'disabled')],
+      ['setSpaceKernel', () => svc.setSpaceKernel(platform, s1.id, '0.0.0')],
+      ['listSpaceMembers', () => svc.listSpaceMembers(platform, s1.id)],
+      ['putSpaceMember', () => svc.putSpaceMember(platform, s1.id, m.id, ['member'])],
+    ];
+    for (const [name, call] of calls) await expect(call(), name).rejects.toMatchObject({ status: 403 });
+    await expect(svc.listTenants(platform)).resolves.toEqual([]);
   });
 
   it('separation of duties: nobody changes their own tenant roles; tenant admin and auditor are exclusive (H1)', async () => {
@@ -110,6 +148,10 @@ describe('REQ-TEN-001 / REQ-TEN-002 租户管理用例', () => {
     await expect(svc.setMemberTenantRoles(admin, 'ADMIN', ['auditor'])).rejects.toMatchObject({ status: 403 });
     await expect(svc.setMemberStatus(admin, 'ADMIN', 'disabled')).rejects.toMatchObject({ status: 400 });
     await expect(svc.createMember(admin, { login: 'both', displayName: 'B', tenantRoles: ['tenant_admin', 'auditor'] })).rejects.toMatchObject({ status: 400 });
+    // Spec 048: no platform exemption — a platform admin holding the tenant admin role cannot change their own roles either.
+    repo.members.set('root', { id: 'root', tenantId: 't1', login: 'root', displayName: 'R', tenantRoles: ['tenant_admin'], platformAdmin: true, status: 'active', ssoEnabled: false });
+    const root: Principal = { ...admin, memberId: 'root', platformAdmin: true };
+    await expect(svc.setMemberTenantRoles(root, 'root', ['tenant_admin'])).rejects.toMatchObject({ status: 403 });
     const m = await svc.createMember(admin, { login: 'carol', displayName: 'C', tenantRoles: ['auditor'] });
     await expect(svc.setMemberTenantRoles(admin, m.id, ['auditor', 'tenant_admin'])).rejects.toMatchObject({ status: 400 });
     await expect(svc.setMemberTenantRoles(admin, m.id, ['tenant_admin'])).resolves.toMatchObject({ tenantRoles: ['tenant_admin'] });
@@ -145,6 +187,21 @@ describe('REQ-TEN-003 成员单点登录开关（规格 016 AC6）', () => {
     await expect(svc.setMemberSso(admin, boss.id, true)).rejects.toMatchObject({ status: 409 });
     await expect(svc.setMemberSso({ ...admin, memberId: m.id, tenantRoles: [] }, m.id, true)).rejects.toMatchObject({ status: 403 });
     await expect(svc.setMemberSso(admin, 'missing', true)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('REQ-TEN-003 关闭本就未开启的单位账号登录不改变任何东西、不写审计（规格 048 文档审查）', async () => {
+    const { svc, admin, repo, sessionStore, events } = setup();
+    // A platform-flagged member never has SSO on (trigger members_privileged_no_sso): switching it off is a no-op.
+    repo.members.set('root', { id: 'root', tenantId: 't1', login: 'root', displayName: 'R', tenantRoles: [], platformAdmin: true, status: 'active', ssoEnabled: false });
+    await new WebSessionService(sessionStore).issue('t1', 'root');
+    const before = events.length;
+    await expect(svc.setMemberSso(admin, 'root', false)).resolves.toMatchObject({ ssoEnabled: false });
+    expect(events.length).toBe(before);
+    expect([...sessionStore.rows.values()].some((r) => r.revoked)).toBe(false);
+    const m = await svc.createMember(admin, { login: 'plain', displayName: 'P' });
+    const n = events.length;
+    await svc.setMemberSso(admin, m.id, false);
+    expect(events.length).toBe(n);
   });
 
   it('REQ-TEN-003 granting tenant_admin to an SSO member switches SSO off and revokes its sessions in the same transaction', async () => {

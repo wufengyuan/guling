@@ -1,6 +1,6 @@
 export { DomainError, type DomainErrorCode } from './errors.ts';
 export { systemClock, type Clock } from './clock.ts';
-export { PRIVILEGED_SPACE_ROLES, SPACE_ADMIN_ROLES, TENANT_ROLES, authorize, can, holdsPresetAuthor, isPrivileged, type Action, type Principal, type Resource, type SpaceGrantRef, type TenantRole } from './authz.ts';
+export { ACTIONS, PRIVILEGED_SPACE_ROLES, SPACE_ADMIN_ROLES, TENANT_ROLES, authorize, can, holdsPresetAuthor, holdsTenantAdminRole, isPrivileged, type Action, type Principal, type Resource, type SpaceGrantRef, type TenantRole } from './authz.ts';
 export { LOCK_MINUTES, LocalIdentityProvider, MAX_FAILED_LOGINS, RateLimiter, type AuthResult, type IdentityProvider, type LoginRecord, type LoginStore } from './identity.ts';
 export { SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, WebSessionService, type WebSession, type WebSessionRecord, type WebSessionStore } from './web-sessions.ts';
 export { CREDENTIAL_PATTERN, CredentialService, type CredentialCheck, type CredentialContext, type CredentialStore } from './credentials.ts';

@@ -1489,9 +1489,10 @@ export class SessionService {
 
   /** Spec 039 AC11: a member restarts their own personal instance; an administrator any of the tenant's. */
   async restartPersonal(p: Principal, instanceId: string, by: 'admin' | 'member'): Promise<void> {
+    // Spec 048 AC9: authorisation before the lookup (the same 403 for another tenant's and for a missing instance).
+    if (by === 'admin') authorize(p, 'instance.restart');
     const own = this.pool.personalLive(p.tenantId).find((r) => r.id === instanceId);
     if (own === undefined || (by === 'member' && own.personal?.memberId !== p.memberId)) throw new DomainError('not-found', '实例不存在');
-    if (by === 'admin') authorize(p, 'instance.restart');
     try {
       await this.audit.record({ type: 'instance.restarted', tenantId: p.tenantId, actor: p.memberId, target: instanceId, after: { instanceId, class: 'personal', purpose: own.personal?.purpose, compositionHash: own.compositionHash?.toString('hex').slice(0, 12), domainOnly: own.domainOnly === true, hostId: own.hostId, by } });
     } catch {

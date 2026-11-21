@@ -23,7 +23,7 @@ describe('AC2 权限期望表', () => {
       expect(row.operation.path.split('?')[0]).toBe(op!.path);
       for (const role of MATRIX_ROLES) {
         const c = row.cells[role];
-        const codes = 'allow' in c ? [c.allow] : 'deny' in c ? [c.deny] : [c.own.allow, c.own.deny];
+        const codes = 'allow' in c ? [c.allow] : 'deny' in c ? [c.deny] : 'empty' in c ? [c.empty] : [c.own.allow, c.own.deny];
         for (const code of codes) expect([200, 201, 204, 403, 404], `${row.id}/${role}`).toContain(code);
       }
     }

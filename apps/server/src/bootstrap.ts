@@ -17,7 +17,8 @@ function arg(name: string): string | undefined {
 
 /**
  * Idempotent: an existing tenant/admin is left untouched unless `reset` is set (then the password, lock state,
- * status and platform_admin flag are restored — an explicit break-glass operation).
+ * status, platform_admin flag and the tenant roles `{tenant_admin}` are restored — an explicit break-glass operation,
+ * audited with the values before and after; spec 048 D7, R152).
  */
 export async function bootstrap(
   config: DbConfig,
@@ -31,26 +32,41 @@ export async function bootstrap(
     return await db.withOwner(async (tx) => {
       // Bootstrap and break-glass resets are the most privileged changes: they enter the audit chain too (spec 005),
       // in the same owner transaction.
-      const audit = (tenantId: string, type: string, target: string, after: unknown) =>
-        tx.query('insert into audit_events (tenant_id, type, actor, target, payload) values ($1, $2, $3, $4, $5)', [tenantId, type, 'system', target, auditPayload({ after })]);
+      const audit = (tenantId: string, type: string, target: string, after: unknown, before?: unknown) =>
+        tx.query('insert into audit_events (tenant_id, type, actor, target, payload) values ($1, $2, $3, $4, $5)', [tenantId, type, 'system', target, auditPayload({ before, after })]);
       const createdTenant = await tx.query('insert into tenants (code, name) values ($1, $2) on conflict (code) do nothing', [input.tenantCode, input.tenantName]);
       const tenantId = (await tx.query<{ id: string }>('select id from tenants where code = $1', [input.tenantCode])).rows[0]!.id;
       if ((createdTenant.rowCount ?? 0) > 0) await audit(tenantId, 'tenant.bootstrapped', tenantId, { code: input.tenantCode });
       const ssoMemberId = input.ssoMember === undefined ? undefined : await provisionSsoMember(tx, tenantId, input.ssoMember, audit);
-      const existing = await tx.query<{ id: string; sso_enabled: boolean; idp_issuer: string | null }>('select id, sso_enabled, idp_issuer from members where tenant_id = $1 and login = $2', [tenantId, input.admin]);
+      const existing = await tx.query<{ id: string; sso_enabled: boolean; idp_issuer: string | null; tenant_roles: string[]; platform_admin: boolean; status: string }>(
+        'select id, sso_enabled, idp_issuer, tenant_roles, platform_admin, status from members where tenant_id = $1 and login = $2',
+        [tenantId, input.admin],
+      );
       const old = existing.rows[0];
       if (old !== undefined && !input.reset) return { tenantId, memberId: old.id, created: false, ...(ssoMemberId ? { ssoMemberId } : {}) };
       const member = await tx.query<{ id: string }>(
-        "insert into members (tenant_id, login, display_name, password_hash, tenant_roles, platform_admin) values ($1, $2, $2, $3, '{tenant_admin}', true) on conflict (tenant_id, login) do update set password_hash = excluded.password_hash, platform_admin = true, status = 'active', failed_logins = 0, locked_until = null returning id",
+        // Spec 048 D7: a reset restores exactly {tenant_admin} (an auditor role is dropped: separation of duties).
+        "insert into members (tenant_id, login, display_name, password_hash, tenant_roles, platform_admin) values ($1, $2, $2, $3, '{tenant_admin}', true) on conflict (tenant_id, login) do update set password_hash = excluded.password_hash, tenant_roles = '{tenant_admin}', platform_admin = true, status = 'active', failed_logins = 0, locked_until = null returning id",
         [tenantId, input.admin, await hashPassword(input.password)],
       );
       const memberId = member.rows[0]!.id;
-      await audit(tenantId, old === undefined ? 'member.bootstrapped' : 'member.break-glass-reset', memberId, { platformAdmin: true });
+      if (old === undefined) await audit(tenantId, 'member.bootstrapped', memberId, { platformAdmin: true });
+      else {
+        // Spec 048 (security review L2): a reset always ends every web session and kernel credential of the member in this
+        // transaction — whoever held the lost account keeps nothing; the restored account starts from a fresh login. (An
+        // SSO member made privileged here also loses its SSO sessions this way, spec 016 AC6.)
+        const sessions = await tx.query('update web_sessions set revoked_at = now() where tenant_id = $1 and member_id = $2 and revoked_at is null', [tenantId, memberId]);
+        const credentials = await tx.query('update kernel_credentials set revoked_at = now() where tenant_id = $1 and member_id = $2 and revoked_at is null', [tenantId, memberId]);
+        await audit(
+          tenantId,
+          'member.break-glass-reset',
+          memberId,
+          { tenantRoles: ['tenant_admin'], platformAdmin: true, status: 'active', sessionsRevoked: sessions.rowCount ?? 0, credentialsRevoked: credentials.rowCount ?? 0 },
+          { tenantRoles: old.tenant_roles, platformAdmin: old.platform_admin, status: old.status },
+        );
+      }
       if (old?.sso_enabled) {
-        // The reset made an SSO member privileged: the trigger (migration 0014) switched SSO off; its SSO sessions must
-        // not carry the new rights (spec 016 AC6).
-        await tx.query('update web_sessions set revoked_at = now() where tenant_id = $1 and member_id = $2 and revoked_at is null', [tenantId, memberId]);
-        await tx.query('update kernel_credentials set revoked_at = now() where tenant_id = $1 and member_id = $2 and revoked_at is null', [tenantId, memberId]);
+        // The reset made an SSO member privileged: the trigger (migration 0014) switched SSO off (sessions revoked above).
         await tx.query('insert into audit_events (tenant_id, type, actor, target, payload) values ($1, $2, $3, $4, $5)', [
           tenantId,
           'member.sso-changed',

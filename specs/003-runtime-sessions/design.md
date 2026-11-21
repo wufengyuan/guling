@@ -118,3 +118,4 @@ internal.yaml 新增上列操作（会话 6、事件流 1、实例 2、空间内
 
 - 2026-11-13（实现审查后修订，autonomous）：按安全、内核边界、文档一致性审查同步实现——重启语义、后台清扫、事件按实例路由、早到事件暂存、条件关闭、凭据会话闸门（迁移 0004）、L3 标注、心跳复核、生产配置守卫、sim-model 调试端点、`NARB_DISABLE_NATIVE_CACHE`、模块与测试文件名。
 - 2026-11-16 注记（规格 035，步骤 6.1，ADR-0040）：`sessions.eval_run_id` 非空即评测会话；会话仓储的全部既有查询默认加 `eval_run_id is null`，评测会话只经 `EvalSessionReader` 读取，`listSessions`、待办、SSE 与 `GET /api/sessions/{id}` 及其子路径对其不可见。运行时池的路由键增加可选维度 `pool`（缺省空串时与原路由键相同），评测运行以 `pool = 'eval:<runId>'` 取得专用实例（ADR-0003 修订）。
+- 2026-11-22 注记（[规格 048](../048-platform-admin-authz/spec.md)，步骤 9.7b）："实例管理接口"一行（`instance.list`、`instance.restart`、`space.kernel` 仅 tenant_admin）与指令授权"tenant → tenant_admin"由规格 048 恢复为原义：只认租户管理员角色，平台管理员身份不授予（此前共用判定把平台身份一并算入）。

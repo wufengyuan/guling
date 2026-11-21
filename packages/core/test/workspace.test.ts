@@ -71,6 +71,10 @@ describe('REQ-SES-005 工作目录与三级 AGENTS.md', () => {
       expect(can(admin, action)).toBe(true);
       expect(can(member, action)).toBe(false);
     }
+    // Spec 048: the platform role never implies the tenant admin role (instances, kernel, tenant and space instructions).
+    const platform: Principal = { ...member, memberId: 'p0', platformAdmin: true, tenantRoles: [], spaceRoles: new Map() };
+    for (const action of ['instance.list', 'instance.restart', 'space.kernel', 'instructions.tenant.write'] as const) expect(can(platform, action), action).toBe(false);
+    expect(can(platform, 'instructions.space.write', { spaceId: 's1' })).toBe(false);
   });
 });
 

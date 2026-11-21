@@ -34,6 +34,7 @@ paths:
     get:
       operationId: listTenantInstalls
       x-req: [REQ-CH-009, REQ-PLG-003]
+      x-authz: []
       tags: [admin-console]
       summary: 租户内全部插件安装与空间禁用（控制台"已安装插件"页）
       description: |
@@ -71,6 +72,7 @@ paths:
     get:
       operationId: getDataPluginSpaces
       x-req: [REQ-DP-009, REQ-CH-009]
+      x-authz: []
       tags: [admin-console]
       summary: 数据插件安装覆盖的空间与各空间的角色（控制台"数据插件"页的"启用的空间"）
       description: |
@@ -100,6 +102,7 @@ paths:
     get:
       operationId: listSpaceDataPlugins
       x-req: [REQ-DP-009, REQ-DP-003, REQ-CH-009]
+      x-authz: []
       tags: [admin-console]
       summary: 覆盖本空间的数据插件与本空间的角色（空间负责人收窄角色前查看）
       description: |

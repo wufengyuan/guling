@@ -313,6 +313,22 @@ test('REQ-CH-009 第 6 条 个人实例与名额：成员的实例与名额摘�
   }, 120_000);
 });
 
+test('REQ-CH-009 第 6 条 平台管理员（无租户角色）只看到平台区与审计，租户治理接口 403', async ({ page, fx }) => {
+  // Spec 048 (D4): a platform role never implies a tenant role. e2e-padmin2 has the platform flag and no tenant role.
+  await login(page, fx, fx.padmin2!);
+  await page.goto('/#/console');
+  await expect(page.getByTestId('console-page')).toBeVisible();
+  const menu = page.getByRole('menu', { name: '管理菜单' });
+  await expect(menu.getByRole('menuitem', { name: '租户', exact: true })).toHaveClass(/selected/);
+  for (const label of ['权限说明', '审计', '平台市场审核', '包决定']) await expect(menu.getByRole('menuitem', { name: label })).toBeVisible();
+  for (const label of ['成员', '个人实例与名额', '模型目录', '租户设置']) await expect(menu.getByRole('menuitem', { name: label, exact: true })).toHaveCount(0);
+  for (const route of ['instances', 'members']) {
+    await openConsole(page, route);
+    await expect(page.getByText('您没有该页面的权限')).toBeVisible();
+  }
+  for (const path of ['/api/admin/members', '/api/admin/instances', '/api/admin/kernels']) expect((await api(fx.padmin2!, 'GET', path)).status, path).toBe(403);
+});
+
 test('REQ-CH-009 第 7 条 审计：按插件、市场、数据插件与实例类别筛选', async ({ page, fx }) => {
   await login(page, fx, fx.auditor);
   await openConsole(page, 'audit');

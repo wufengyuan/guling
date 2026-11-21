@@ -6,7 +6,7 @@
 // session principal (R122).
 import { createHash, randomUUID } from 'node:crypto';
 import { canonicalJson, directTransactor, type AuditSink, type Transactor } from '../audit.ts';
-import type { Principal } from '../authz.ts';
+import { can, holdsTenantAdminRole, type Action, type Principal } from '../authz.ts';
 import { compileFormats, scanRequest, type IdentifierFormat } from '../egress-guard.ts';
 import { DomainError } from '../errors.ts';
 import { sensitiveFindings } from '../workspace.ts';
@@ -159,12 +159,14 @@ export class MarketService {
     return sensitiveFindings(text).length > 0 || scanRequest(text, this.formats).length > 0;
   }
 
+  /** The tenant market: `market.tenant.manage` (tenant admin role; spec 048 security review L4). */
   private requireTenantAdmin(p: Principal): void {
-    if (!p.tenantRoles.includes('tenant_admin')) throw forbidden();
+    if (!can(p, 'market.tenant.manage')) throw forbidden();
   }
 
-  private requirePlatformAdmin(p: Principal): void {
-    if (!p.platformAdmin) throw forbidden();
+  /** Spec 048 (D5): platform market entry points go through `authz.can`; the public error stays `market-forbidden`. */
+  private requirePlatform(p: Principal, action: Extract<Action, `platform.market.${string}`>): void {
+    if (!can(p, action)) throw forbidden();
   }
 
   private entryText(e: EntryInput): void {
@@ -198,7 +200,7 @@ export class MarketService {
    */
   async withUploadSlot<T>(p: Principal, kind: 'tenant' | 'platform', fn: () => Promise<T>): Promise<T> {
     if (kind === 'tenant') this.requireTenantAdmin(p);
-    else this.requirePlatformAdmin(p);
+    else this.requirePlatform(p, 'platform.market.import');
     const tenantId = p.tenantId;
     const n = this.uploads.get(tenantId) ?? 0;
     if (n >= 2 || this.uploadsTotal >= 4) throw new DomainError('rate-limited', '同时进行的上传过多，请稍后重试', { publicCode: 'upload-busy' });
@@ -610,7 +612,7 @@ export class MarketService {
         installSuspended: v.installSuspended, executable: v.executable, contentKinds: v.contentKinds, hints: v.hints,
         // Security review (info): reviewer member ids only for administrators.
         // Spec 045: a fallback reviewer's identity is never shown in market responses.
-        ...(p.tenantRoles.includes('tenant_admin') || p.platformAdmin ? {} : { reviewerId: null }), ...(v.fallbackReview === true && v.reviewerId !== p.memberId ? { reviewerId: null } : {}), notes: v.hints.filter((h) => NOTE[h] !== undefined).map((h) => NOTE[h]!), skills: v.skills,
+        ...(holdsTenantAdminRole(p) ? {} : { reviewerId: null }), ...(v.fallbackReview === true && v.reviewerId !== p.memberId ? { reviewerId: null } : {}), notes: v.hints.filter((h) => NOTE[h] !== undefined).map((h) => NOTE[h]!), skills: v.skills,
       })),
     };
   }
@@ -618,7 +620,7 @@ export class MarketService {
   // ── platform market ────────────────────────────────────────────
 
   async importPlatformArchive(p: Principal, o: { expectSha256: string; entry: string; reviewerId: string }, bytes: Buffer): Promise<{ status: 200 | 201; meta: VersionMeta }> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.import');
     const chunks = this.chunks(bytes);
     const sha = sha256Hex(bytes);
     if (sha !== o.expectSha256) throw new DomainError('conflict', '归档杂凑与期望值不一致', { publicCode: 'archive-sha-mismatch' });
@@ -644,7 +646,7 @@ export class MarketService {
   }
 
   async importRegistryRecords(p: Principal, o: { registry: string; records: Triple[] }): Promise<{ imported: number }> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.import');
     return this.tx.inTenant(p.tenantId, async () => {
       const n = await this.platform.registryImport(p.memberId, o.registry, o.records);
       await this.audit.record({ type: 'market.registry-records-imported', tenantId: p.tenantId, actor: p.memberId, target: o.registry, after: { count: n, submitted: o.records.length } });
@@ -653,7 +655,7 @@ export class MarketService {
   }
 
   async registerVulndbImport(p: Principal, o: { digest: string; updatedAt: Date }): Promise<{ id: string }> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.import');
     // Security review L1: a database claiming to be newer than now cannot have been imported now.
     if (Number.isNaN(o.updatedAt.getTime()) || o.updatedAt.getTime() > this.clock.now().getTime() + 60_000) throw new DomainError('invalid', '漏洞库的更新时间无效', { publicCode: 'vulndb-invalid' });
     return this.tx.inTenant(p.tenantId, async () => {
@@ -664,7 +666,7 @@ export class MarketService {
   }
 
   async listPlatformVersions(p: Principal, state?: string): Promise<VersionMeta[]> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.review');
     return capped(await this.platform.versions(p.memberId, state), MARKET_LIST_CAP);
   }
 
@@ -675,7 +677,7 @@ export class MarketService {
   }
 
   async getPlatformVersion(p: Principal, versionId: string): Promise<VersionView> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.review');
     return this.tx.inTenant(p.tenantId, async () => {
       const v = await this.platformVersion(p, versionId);
       const { content, ...meta } = v;
@@ -684,13 +686,13 @@ export class MarketService {
   }
 
   async getPlatformVersionFile(p: Principal, versionId: string, q: { package: string; version: string; path: string }) {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.review');
     const v = await this.platformVersion(p, versionId);
     return this.readFile(p, v, v.content, () => this.platform.archive(p.memberId, versionId), q);
   }
 
   async assignPlatformReviewer(p: Principal, versionId: string, reviewerId: string): Promise<void> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.review');
     await this.tx.inTenant(p.tenantId, async () => {
       const from = await this.platform.assignReviewer(p.memberId, versionId, reviewerId);
       await this.audit.record({ type: 'market.reviewer-changed', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, from, to: reviewerId, fallback: false } });
@@ -698,7 +700,7 @@ export class MarketService {
   }
 
   async decidePlatformVersion(p: Principal, versionId: string, d: { decision: 'approve' | 'return'; archiveSha256: string; comment?: string }): Promise<void> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.review');
     const v = await this.platformVersion(p, versionId);
     if (v.reviewerId !== p.memberId) throw versionNotFound();
     const comment = this.checkDecision(v, d);
@@ -718,7 +720,7 @@ export class MarketService {
   }
 
   async recheckPlatformVersion(p: Principal, versionId: string): Promise<void> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.review');
     const v = await this.platformVersion(p, versionId);
     if (!MarketService.recheckable(v)) throw stateConflict();
     await this.tx.inTenant(p.tenantId, async () => {
@@ -728,7 +730,7 @@ export class MarketService {
   }
 
   async withdrawPlatformVersion(p: Principal, versionId: string, w: { reason: string; security: boolean }): Promise<void> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.review');
     if (this.sensitive(w.reason)) throw textSensitive();
     const sha = await this.tx.inTenant(p.tenantId, async () => {
       const r = await this.platform.withdraw(p.memberId, versionId, w.reason, w.security, sha256Hex(w.reason));
@@ -739,13 +741,13 @@ export class MarketService {
   }
 
   async listPackageRequests(p: Principal) {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.package-decision');
     return capped(await this.platform.requests(p.memberId), MARKET_LIST_CAP);
   }
 
   /** Spec 045 design 2.4: the established package decisions (decision-level status from the database; at most 1 000). */
   async listPackageDecisions(p: Principal): Promise<PackageDecisionListRow[]> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.package-decision');
     if (this.platform.decisionsList === undefined) throw new DomainError('unavailable', '市场暂不可用', { publicCode: 'market-unavailable' });
     const rows = capped(await this.platform.decisionsList(p.memberId), PACKAGE_DECISIONS_CAP);
     // Only the allowlisted detail fields (rule / location / count, vulnerability id and severity, script keys) leave.
@@ -753,7 +755,7 @@ export class MarketService {
   }
 
   async createPackageDecision(p: Principal, d: { kind: 'sensitive-exemption' | 'vuln-acceptance' | 'build-approval'; name: string; version: string; integrity: string; detail: Record<string, unknown>; reason: string; compensatingControl?: string; expiresAt?: Date }): Promise<{ id: string; effective: boolean }> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.package-decision');
     if (this.sensitive(d.reason) || (d.compensatingControl !== undefined && this.sensitive(d.compensatingControl))) throw textSensitive();
     let severity: string | null = null;
     if (d.kind === 'vuln-acceptance') {
@@ -773,7 +775,7 @@ export class MarketService {
   }
 
   async confirmPackageDecision(p: Principal, id: string): Promise<void> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.package-decision');
     await this.tx.inTenant(p.tenantId, async () => {
       const d = await this.platform.decisionConfirm(p.memberId, id);
       await this.audit.record({ type: 'market.package-decision-confirmed', tenantId: p.tenantId, actor: p.memberId, target: id, after: { kind: d.kind, name: d.name, version: d.version, integrity: d.integrity, detailSha256: d.detailSha256 } });
@@ -781,7 +783,7 @@ export class MarketService {
   }
 
   async revokePackageDecision(p: Principal, id: string): Promise<void> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.package-decision');
     const affected = await this.tx.inTenant(p.tenantId, async () => {
       const d = await this.platform.decisionRevoke(p.memberId, id);
       const rows = await this.platform.decisionSuspend(id);
@@ -811,12 +813,12 @@ export class MarketService {
   }
 
   async listRevocationRequests(p: Principal) {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.revocation');
     return capped(await this.platform.revocationRequests(p.memberId), MARKET_LIST_CAP);
   }
 
   async resolveRevocationRequest(p: Principal, sha256: string, o: { action: 'revoke' | 'dismiss'; reason: string; versionId?: string }): Promise<void> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.revocation');
     if (this.sensitive(o.reason)) throw textSensitive();
     await this.tx.inTenant(p.tenantId, async () => {
       await this.platform.revocationResolve(p.memberId, sha256, o.action, sha256Hex(o.reason), o.versionId ?? null);
@@ -828,12 +830,12 @@ export class MarketService {
   // ── fallback review (AC12: the tenant context comes only from the assignment row) ──
 
   async listFallbackReviews(p: Principal): Promise<VersionMeta[]> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.fallback-review');
     return this.platform.fallbackAssignments(p.memberId);
   }
 
   private async fallback(p: Principal, versionId: string): Promise<{ tenantId: string; versionId: string }> {
-    this.requirePlatformAdmin(p);
+    this.requirePlatform(p, 'platform.market.fallback-review');
     const a = await this.platform.fallbackAssignment(p.memberId, versionId);
     if (a === undefined) throw versionNotFound();
     return a;

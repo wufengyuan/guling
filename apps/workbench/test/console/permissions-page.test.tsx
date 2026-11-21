@@ -21,11 +21,19 @@ describe('AC2 权限说明', () => {
     expect(cellText({ allow: 200 })).toBe('允许');
     expect(cellText({ deny: 403 })).toBe('不允许');
     expect(cellText({ own: { allow: 200, deny: 403 } })).toBe('只限负责的空间');
+    // Spec 048: a request that succeeds with nothing visible.
+    expect(cellText({ empty: 200 })).toBe('不允许（200，空列表）');
   });
 
   it('REQ-CH-009 平台管理员在租户接口上的允许格标明只限所属租户（规格 045 安全审查 L4）', () => {
+    // Spec 048: the platform role never implies a tenant role — every other tenant interface is refused or empty for it.
+    for (const id of ['members', 'spaces', 'models', 'retention', 'kernels', 'instances', 'personal-settings']) {
+      expect(PERMISSION_MATRIX.find((r) => r.id === id)?.cells.platform_admin, id).toEqual({ deny: 403 });
+    }
+    expect(PERMISSION_MATRIX.find((r) => r.id === 'grants')?.cells.platform_admin).toEqual({ empty: 200 });
     const homeOnly = PERMISSION_MATRIX.filter((r) => r.platformAdminHomeTenantOnly === true).map((r) => r.id).toSorted();
-    expect(homeOnly).toEqual(['audit', 'instances', 'personal-settings']);
+    // Spec 048 (D6): audit search and the audit archive are the only tenant interfaces the platform role is granted.
+    expect(homeOnly).toEqual(['audit', 'audit-archive']);
     renderWith(<PermissionsPage />);
     const rows = within(screen.getByTestId('permissions-table')).getAllByRole('row').slice(1);
     PERMISSION_MATRIX.forEach((row, i) => {

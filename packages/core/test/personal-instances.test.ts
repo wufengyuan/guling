@@ -6,6 +6,8 @@ import {
   allowedExecutorReturnModes, chooseHosts, compositionHash, domainOnlyRequired, evictionCandidate, involvesPatientData, isIdle, NoThirdPartyContent,
   personalLevelCap, personalRouteKey, staleFlagBlocks, type CompositionInput, type PatientDataInput, type PersonalHostState,
 } from '../src/personal-instances.ts';
+import { SessionService } from '../src/sessions.ts';
+import type { Principal } from '../src/authz.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
 const M1 = '22222222-2222-4222-8222-222222222222';
@@ -120,5 +122,28 @@ describe('hosts, idle and eviction (spec 039 AC10)', () => {
     const rows = [row('a', { updatedAt: new Date(5) }), row('b', { updatedAt: new Date(2) }), row('c', { tenantId: 'other', updatedAt: new Date(1) }), row('d', { status: 'ready', updatedAt: new Date(0) }), row('e', { hostId: 'p2' })];
     expect(evictionCandidate(rows, T, 'p1')?.id).toBe('b');
     expect(evictionCandidate(rows, 'nobody', 'p1')).toBeUndefined();
+  });
+});
+
+describe('REQ-SES-010 管理员重启个人实例（规格 048 AC9）', () => {
+  it('REQ-SES-010 管理员重启个人实例先授权后查找', async () => {
+    const lookups: string[] = [];
+    const audits: unknown[] = [];
+    // Only the members restartPersonal touches before the restart itself; nothing is found for anyone.
+    const fake = { pool: { personalLive: (tenantId: string) => (lookups.push(tenantId), []) }, audit: { record: (e: unknown) => void audits.push(e) }, config: {} };
+    const restart = (p: Principal, id: string, by: 'admin' | 'member') => SessionService.prototype.restartPersonal.call(fake as unknown as SessionService, p, id, by);
+    const platform: Principal = { tenantId: T, memberId: M1, platformAdmin: true, tenantRoles: [], spaceRoles: new Map() };
+    const member: Principal = { ...platform, platformAdmin: false };
+    for (const who of [platform, member]) {
+      for (const id of ['55555555-5555-4555-8555-555555555555', 'not-an-instance']) {
+        await expect(restart(who, id, 'admin')).rejects.toMatchObject({ status: 403 });
+      }
+    }
+    expect(lookups).toEqual([]);
+    // A tenant admin passes authorisation and then gets the lookup's 404; a member's own restart is not an admin action.
+    await expect(restart({ ...member, tenantRoles: ['tenant_admin'] }, 'missing', 'admin')).rejects.toMatchObject({ status: 404 });
+    await expect(restart(member, 'missing', 'member')).rejects.toMatchObject({ status: 404 });
+    expect(lookups).toEqual([T, T]);
+    expect(audits).toEqual([]);
   });
 });

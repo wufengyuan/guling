@@ -6,7 +6,7 @@
 // retry the audit (alerting). The runner is only ever told what the database says; nothing here reads a credential.
 import { createHash, randomUUID } from 'node:crypto';
 import { auditOrAlert, canonicalJson, type AuditEvent, type AuditSink, type Transactor } from '../audit.ts';
-import { ownsSpace, type Principal } from '../authz.ts';
+import { can, holdsTenantAdminRole, ownsSpace, type Principal } from '../authz.ts';
 import type { Clock } from '../clock.ts';
 import { DomainError } from '../errors.ts';
 import type { GuardOptions } from '../injection-guard.ts';
@@ -178,7 +178,6 @@ const CRASH_WINDOW_MS = 10 * 60_000;
 const CRASH_LIMIT = 5;
 export const EVIDENCE_NOTE = '实例报告的调用与网关记录按工具名与时间对应，对应关系不可验证；来自个人实例的调用无法区分是成员、模型还是插件代码发起';
 
-const isTenantAdmin = (p: Principal) => p.tenantRoles.includes('tenant_admin');
 const forbidden = () => new DomainError('forbidden', '无权执行此操作', { publicCode: 'data-plugin-forbidden' });
 const notFound = () => new DomainError('not-found', '对象不存在', { publicCode: 'not-found' });
 const runnerUnavailable = () => new DomainError('unavailable', '数据插件运行器暂不可用', { publicCode: 'data-runner-unavailable' });
@@ -223,8 +222,9 @@ export class DataPluginService {
 
   // ── Platform: allowlist and runners ─────────────────────────────────────────────────────────────────────────────
 
-  private requirePlatform(p: Principal): void {
-    if (!p.platformAdmin) throw forbidden();
+  /** Spec 048 (D5): the platform data network actions go through `authz.can`; the public error stays `data-plugin-forbidden`. */
+  private requirePlatform(p: Principal, action: 'platform.data.allowlist' | 'platform.data.runners'): void {
+    if (!can(p, action)) throw forbidden();
   }
 
   private denied(runnerId?: string) {
@@ -233,12 +233,12 @@ export class DataPluginService {
   }
 
   async listAllowlist(p: Principal, tenantId: string): Promise<AllowlistRow[]> {
-    this.requirePlatform(p);
+    this.requirePlatform(p, 'platform.data.allowlist');
     return this.d.repo.allowlistList(p.memberId, tenantId);
   }
 
   async createAllowlistEntry(p: Principal, input: { tenantId: string; cidr: string; ports: number[]; hostSuffix?: string; note?: string }): Promise<AllowlistRow> {
-    this.requirePlatform(p);
+    this.requirePlatform(p, 'platform.data.allowlist');
     const entry = { cidr: input.cidr.trim(), ports: [...new Set(input.ports)].toSorted((a, b) => a - b), hostSuffix: input.hostSuffix?.trim().toLowerCase() || null, note: input.note ?? '' };
     const problem = allowlistEntryProblem(entry, this.denied());
     if (problem !== undefined) throw new DomainError('invalid', '允许清单条目不合法', { publicCode: 'allowlist-entry-invalid', details: [problem] });
@@ -254,7 +254,7 @@ export class DataPluginService {
   }
 
   async deleteAllowlistEntry(p: Principal, id: string): Promise<void> {
-    this.requirePlatform(p);
+    this.requirePlatform(p, 'platform.data.allowlist');
     const gone = await this.d.repo.allowlistDelete(p.memberId, id);
     if (gone === undefined) throw notFound();
     await this.protective({ type: 'data-allowlist.changed', tenantId: gone.tenantId, actor: p.memberId, target: id, after: { entryId: id, cidr: gone.cidr, ports: gone.ports, op: 'delete' } });
@@ -269,7 +269,7 @@ export class DataPluginService {
   }
 
   async listRunners(p: Principal): Promise<{ runnerId: string; tenantId: string | null; verdict: DataRunnerVerdict; sandboxes: number; pinMatches: boolean }[]> {
-    this.requirePlatform(p);
+    this.requirePlatform(p, 'platform.data.runners');
     const out = [];
     for (const r of this.d.runners) {
       const seen = this.runnerSeen.get(r.runnerId);
@@ -282,7 +282,7 @@ export class DataPluginService {
   // ── Tenant admin: data sources ──────────────────────────────────────────────────────────────────────────────────
 
   private requireAdmin(p: Principal): void {
-    if (!isTenantAdmin(p)) throw forbidden();
+    if (!holdsTenantAdminRole(p)) throw forbidden();
   }
 
   private runnerOf(tenantId: string) {
@@ -536,7 +536,7 @@ export class DataPluginService {
   }
 
   async putSpaceRoles(p: Principal, spaceId: string, installId: string, put: { ceilingRoles?: string[] | null; roles?: string[] | null }): Promise<{ installId: string; spaceId: string; ceilingRoles: string[] | null; roles: string[] | null; effectiveRoles: string[] | null }> {
-    const admin = isTenantAdmin(p);
+    const admin = holdsTenantAdminRole(p);
     const owner = (p.spaceRoles.get(spaceId) ?? []).includes('space_owner');
     if (!admin && !owner) throw forbidden();
     const i = await this.install(p.tenantId, installId).catch(() => undefined);
@@ -596,7 +596,7 @@ export class DataPluginService {
    * tools whose signature still matches (name, level, purposes only), disable, ceiling, narrowing and effective roles.
    */
   async forSpace(p: Principal, spaceId: string): Promise<Record<string, unknown>[]> {
-    const admin = isTenantAdmin(p);
+    const admin = holdsTenantAdminRole(p);
     // Security review L3: `authz.ownsSpace` semantics (regular membership only), before any lookup.
     if (!admin && !ownsSpace(p, spaceId)) throw forbidden();
     try {
