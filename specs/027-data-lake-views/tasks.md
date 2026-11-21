@@ -109,3 +109,11 @@ spec: 027-data-lake-views
 - [ ] T018 `bench:pep` 基线修复（AC20）：plain 场景改为以个人监听凭据直接驱动 PEP；记录修复后同机基线（默认、`handles`），再测 `statistical`。若 4.4 已先完成同一测试辅助，复用之。
 
   NFR-PERF-002。验证：`pnpm bench:pep`（三个场景）数值记入进展日志。
+
+## 实施状态
+
+（实施代理维护；新代理从这里接续。最近更新：2026-11-22）
+
+- **已完成并提交**：T001 / T002 总线部分（提交 ea6189f）——core `statistical.ts`、`statistical-budget.ts`、`tool-bus.ts` 的复核与审计字段、`tool-policy.ts` 的 aggregate / revision 校验；mcp-kit `level`、`ToolFailure(message, code)`、`withResultMeta`；data-plane `CONNECTORS.statistical` / `l0Tools`、结果元数据、`PgConnectorUsageStore`、`lake-telemetry.ts`（T013 进程内部分）；迁移 `0036_connector_usage.sql`；T015 的总线允许清单与测试。
+- **进行中**：T003–T006 连接器包 `apps/connectors/data-lake`。
+- **待执行（磁盘）**：见下文，随进展补充。
