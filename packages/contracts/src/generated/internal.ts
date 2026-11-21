@@ -524,6 +524,7 @@ export interface paths {
         /** @description 成员重置本人个人实例的工作区（规格 040 AC8）：停止实例（进行中的回合被取消）后删除工作区与 preset 工作目录的全部内容并重建为空；
          *     须带 `confirm: true`（否则 400）；审计 `workspace.reset`（`by: member`），审计失败即 503 且不重置。不是本人的实例 404。
          *     工作区操作繁忙 429 `workspace-ops-busy`；工作区操作失败 503 `workspace-op-failed`。
+         *     也适用于本人的创作实例；重置后清除该实例工作区的审核污染标记（规格 049 安全审查 M1：之后打包的草稿不再带污染标记）。
          *      */
         post: operations["resetMyWorkspace"];
         delete?: never;
@@ -543,6 +544,7 @@ export interface paths {
         put?: never;
         /** @description 租户管理员重置本租户任一个人实例的工作区（规格 040 AC8）：同成员重置；须带 `confirm: true`；审计 `workspace.reset`（`by: admin`），
          *     并向该成员发送通知（同步写入审计 `workspace.reset-notified`）。审计失败即 503 且不重置。非个人实例 404。管理员不能导出工作区。
+         *     重置后清除该实例工作区的审核污染标记（规格 049 安全审查 M1）。
          *     工作区操作繁忙 429 `workspace-ops-busy`；工作区操作失败 503 `workspace-op-failed`。
          *     只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
          *      */
@@ -3299,7 +3301,7 @@ export interface components {
              * @enum {string}
              */
             origin?: "upload" | "authoring" | "import" | "promotion";
-            /** @description 规格 049：租户版本（对话创作）打包时作者的创作实例挂载的代装有审核试用项（审核污染）；只在租户版本中给出 */
+            /** @description 规格 049：对话创作版本打包时作者的创作实例被审核污染（挂载的代装有审核试用项，或工作区曾被审核污染、尚未重置）；平台版本为晋升自这样的租户版本（安全审查 L2） */
             readonly sourceReviewTainted?: boolean;
         };
         MarketVersionView: {

@@ -117,13 +117,15 @@ export class PgDraftRepository implements AuthoringTrialSource {
   }
 
   /**
-   * Spec 049 AC4 (security L6): the draft records whether the instance's mounted generation is review-tainted when packing
-   * starts (no mounted generation: no plugin ran, false; a failing read fails the insert, so no draft is packed).
+   * Spec 049 AC4 (security L6, review M1): the draft is review-tainted when the instance's mounted generation is, or its
+   * workspace ever was (sticky until a workspace reset); an unreadable instance row counts as tainted, a failing read fails the insert.
    */
   async insert(d: { id: string; tenantId: string; memberId: string; spaceId: string; instanceId: string; purpose: 'trial' | 'submit'; sourcePath: string }): Promise<void> {
     await this.one(d.tenantId, d.memberId, (q) => q(`insert into authoring_drafts (id, tenant_id, member_id, space_id, instance_id, purpose, source_path, review_tainted) values ($1, $2, $3, $4, $5, $6, $7,
-      coalesce((select p.review_tainted from kernel_instances i join profile_preparations p on p.tenant_id = i.tenant_id and p.instance_id = i.id and p.generation = i.profile_generation and p.outcome = 'ok'
-                where i.id = $5 order by p.attempt desc limit 1), false))`, [d.id, d.tenantId, d.memberId, d.spaceId, d.instanceId, d.purpose, d.sourcePath]));
+      coalesce((select i.workspace_review_tainted
+                       or coalesce((select p.review_tainted from profile_preparations p where p.tenant_id = i.tenant_id and p.instance_id = i.id and p.generation = i.profile_generation and p.outcome = 'ok'
+                                    order by p.attempt desc limit 1), false)
+                  from kernel_instances i where i.id = $5), true))`, [d.id, d.tenantId, d.memberId, d.spaceId, d.instanceId, d.purpose, d.sourcePath]));
   }
 
   async scanning(tenantId: string, memberId: string, id: string, sha256: string, bytes: number, rootName: string | null, rootVersion: string | null): Promise<void> {

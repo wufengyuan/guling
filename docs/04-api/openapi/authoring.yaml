@@ -337,6 +337,7 @@ paths:
     post:
       operationId: createAuthoringReviewTrial
       x-req: [REQ-PLG-004, REQ-PLG-005, REQ-CH-009]
+      x-authz: [platform.market.review]
       tags: [authoring]
       summary: 审核人在自己的创作实例中试用待审版本
       description: |

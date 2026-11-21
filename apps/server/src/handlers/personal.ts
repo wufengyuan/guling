@@ -43,6 +43,10 @@ export function personalHandlers(deps: ServerDeps): Record<string, Handler> {
       };
     }));
   };
+  /** Spec 049 security review M1: after a workspace reset the sticky review taint is cleared (a failure keeps it: conservative). */
+  const clearTaint = async (tenantId: string, instanceId: string) => {
+    await personal().store.clearWorkspaceReviewTaint?.(tenantId, instanceId, 'workspace-reset').catch(() => undefined);
+  };
   /** The caller's own personal instance (members) or any instance of the tenant (administrators); others are 404. */
   const ownedInstance = async (tenantId: string, instanceId: string, memberId?: string) => {
     const row = (await personal().store.list(tenantId, memberId)).find((r) => r.id === instanceId);
@@ -102,6 +106,7 @@ export function personalHandlers(deps: ServerDeps): Record<string, Handler> {
         throw new DomainError('unavailable', '审计暂不可用，请稍后再试', { publicCode: 'audit-unavailable' });
       }
       await deps.runtime.pool.personalWorkspace(principal.tenantId, row.id, row.hostId, 'reset');
+      await clearTaint(principal.tenantId, row.id);
       return reply.status(204).send();
     },
     async resetInstanceWorkspace(req: FastifyRequest, reply: FastifyReply) {
@@ -114,6 +119,7 @@ export function personalHandlers(deps: ServerDeps): Record<string, Handler> {
         throw new DomainError('unavailable', '审计暂不可用，请稍后再试', { publicCode: 'audit-unavailable' });
       }
       await deps.runtime.pool.personalWorkspace(principal.tenantId, row.id, row.hostId, 'reset');
+      await clearTaint(principal.tenantId, row.id);
       // The member is told through the interrupted sessions' events and the audit trail (the to-do center has no kind for it yet).
       await auditOrAlert(deps.audit, { type: 'workspace.reset-notified', tenantId: principal.tenantId, actor: 'system', target: row.memberId, after: { instanceId: row.id } }, () => undefined);
       return reply.status(204).send();

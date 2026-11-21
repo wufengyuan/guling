@@ -336,17 +336,31 @@ export interface PersonalRuntime {
  */
 export const REVIEW_CHANGING_OPS = ['decideTenantMarketVersion', 'assignTenantMarketReviewer', 'withdrawTenantMarketVersion', 'decidePlatformMarketVersion', 'assignPlatformMarketReviewer', 'withdrawPlatformMarketVersion', 'decideFallbackReview', 'recheckTenantMarketVersion',
   'recheckPlatformMarketVersion', 'resolveRevocationRequest', 'revokePackageDecision'] as const;
-function withReviewHooks(api: import('./market-api.ts').MarketApi, changed: () => void): import('./market-api.ts').MarketApi {
+export function withReviewHooks(api: import('./market-api.ts').MarketApi, changed: () => void): import('./market-api.ts').MarketApi {
   const out = { ...api };
   for (const op of REVIEW_CHANGING_OPS) {
     const fn = api[op];
+    // Spec 049 security review L5: also when the operation fails (it may have committed part of its effect).
     if (fn !== undefined) out[op] = async (c) => {
-      const r = await fn(c);
-      changed();
-      return r;
+      try {
+        return await fn(c);
+      } finally {
+        changed();
+      }
     };
   }
   return out;
+}
+
+/** Spec 049 security review L5: the lapse job (lapsed package decisions) re-judges review trials as well, also on failure. */
+export function withLapseHook(lapse: () => Promise<number>, changed: () => void): () => Promise<number> {
+  return async () => {
+    try {
+      return await lapse();
+    } finally {
+      changed();
+    }
+  };
 }
 
 /** `GET /internal/v1/spaces/{id}/data-profile` (spec 039 design 8); any failure counts as "involves patient data". */
@@ -984,6 +998,8 @@ export function composeServices(
         if (pool.personalLive(tenantId).some((r) => r.id === instanceId)) await pool.stopPersonal(tenantId, instanceId);
         await pool.removePersonalData(tenantId, instanceId, row.hostId);
         await personalStore.markStopped(tenantId, instanceId, false);
+        // Spec 049 security review M1: the workspace is gone with the data.
+        await personalStore.clearWorkspaceReviewTaint(tenantId, instanceId, 'instance-dropped').catch((error: unknown) => log({ level: 'alert', event: 'authoring.taint-clear-failed', tenantId, instanceId, error: String(error).slice(0, 200) }));
       },
       // ── Spec 049: platform review trials ──
       platformReviewTarget: (p, versionId) => market.platformReviewTrialTarget(p, versionId),
@@ -1000,10 +1016,11 @@ export function composeServices(
       // recomputed (the item has left) and the instance restarts now — the running turn ends with the kernel's shutdown.
       restartNow: async (tenantId, instanceId, reason) => {
         const live = pool.personalLive(tenantId).find((r) => r.id === instanceId && r.instanceClass === 'authoring');
-        if (live?.personal === undefined) return;
+        if (live?.personal === undefined) return false;
         for (const sid of (await sessionStore.activeOnInstance(tenantId, instanceId)).map((r) => r.id)) await sessions.events.append(tenantId, sid, 'authoring.closed', { reason }).catch(() => undefined);
         await sessions.recomposeAuthoring(tenantId, live.personal.memberId, live.personal.spaceId, instanceId);
         await pool.restartPersonal(tenantId, instanceId, 'composition');
+        return true;
       },
       reviewMounted: () => platformMarketRepo.reviewMounted(),
     },
@@ -1170,7 +1187,7 @@ export function composeServices(
         market: {
           checkFormats,
           intake: () => intakeWorker?.tick() ?? Promise.resolve(0),
-          lapse: () => market.lapseDecisions(),
+          lapse: withLapseHook(() => market.lapseDecisions(), () => authoring.versionChanged()),
           sweep: () => revocation.sweep(),
           sweepIntervalMs: (marketRt?.revokeSweepS ?? 60) * 1000,
         },

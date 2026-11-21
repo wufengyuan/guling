@@ -79,7 +79,7 @@ export interface ServerDeps {
     data?: { reconcile(): Promise<void>; pending(): boolean; refresh(): Promise<void>; unmatched(): Promise<number>; refreshMinutes: number; enabled: boolean };
     /** Spec 039: the personal side (absent without personal hosts). */
     personal?: {
-      store: Pick<PgPersonalStore, 'list' | 'settings' | 'setSettings' | 'runningCount'> & Partial<Pick<PgPersonalStore, 'grantPlatformReviewTrial' | 'revokePlatformReviewTrial'>>;
+      store: Pick<PgPersonalStore, 'list' | 'settings' | 'setSettings' | 'runningCount'> & Partial<Pick<PgPersonalStore, 'grantPlatformReviewTrial' | 'revokePlatformReviewTrial' | 'clearWorkspaceReviewTaint'>>;
       defaults: { tenantMax: number };
       /** Server start: every tenant's turn markers belong to processes that no longer exist (design 9). */
       clearTurnMarkers(): Promise<number>;

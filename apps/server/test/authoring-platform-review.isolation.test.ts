@@ -292,4 +292,37 @@ describe('规格 049 AC5、AC7 状态变化、停止、对账与审计', () => {
     expect(await trialRows(v.id)).toBe(0);
     await svc().retryAudits();
   });
+
+  it('REQ-PLG-005 平台审核项离开并重建后打包的草稿仍带污染标记，直到重置工作区', async () => {
+    const v = await pver(pr);
+    const t = await trialRequest(s.cookies.pr!, v.id);
+    expect(t.statusCode, t.body).toBe(202);
+    const inst = (await instanceOf(v.id))!;
+    await mount(inst, v.sha);
+    expect((await s.owner.withOwner((tx) => tx.query<{ t: boolean }>('select workspace_review_tainted t from kernel_instances where id = $1', [inst]))).rows[0]!.t).toBe(true);
+    // the item leaves and a clean generation is mounted (a rebuild)
+    expect((await s.req('DELETE', `/api/authoring/review-trials/${(t.json() as { id: string }).id}`, s.cookies.pr!)).statusCode).toBe(204);
+    await s.owner.withOwner(async (tx) => {
+      const g = 990_000 + Math.floor(Math.random() * 9_000);
+      const id = randomUUID();
+      await tx.query(`insert into profile_preparations (id, tenant_id, instance_id, generation, attempt, kernel_version, capability_policy, composition_hash, plugins, review_tainted, rebuilt, rebuild_reason, outcome, finished_at)
+        values ($1, $2, $3, $4, 1, $5, 'authoring', $6, '[]', false, true, 'executable-left', 'ok', now())`, [id, s.tenantId, inst, g, KERNEL, randomBytes(32)]);
+      await tx.query('update kernel_instances set profile_generation = $2 where id = $1', [inst, g]);
+    });
+    const sid = (await s.owner.withOwner((tx) => tx.query<{ id: string }>("select id from sessions where instance_id = $1 and session_kind = 'authoring' and status = 'active' order by created_at desc limit 1", [inst]))).rows[0]!.id;
+    const pack = async (path: string) => {
+      s.hosts.packs.set(path, { ok: false, code: 'pack-failed', items: [] });
+      const r = await s.req('POST', `/api/authoring/sessions/${sid}/trials`, s.cookies.pr!, { path });
+      expect(r.statusCode, r.body).toBe(202);
+      while (svc().tasks.size > 0) await Promise.all(svc().tasks);
+      return (await s.owner.withOwner((tx) => tx.query<{ t: boolean }>('select review_tainted t from authoring_drafts where id = $1', [(r.json() as { id: string }).id]))).rows[0]!.t;
+    };
+    expect(await pack('plugins/after-rebuild')).toBe(true);
+    // the workspace reset (the member's own endpoint) clears it: later drafts are clean
+    const reset = await s.req('POST', `/api/me/instances/${inst}/workspace/reset`, s.cookies.pr!, { confirm: true });
+    expect(reset.statusCode, reset.body).toBe(204);
+    expect((await s.owner.withOwner((tx) => tx.query<{ t: boolean }>('select workspace_review_tainted t from kernel_instances where id = $1', [inst]))).rows[0]!.t).toBe(false);
+    expect(await pack('plugins/after-reset')).toBe(false);
+  });
 });
+

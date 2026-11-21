@@ -58,6 +58,20 @@ describe('规格 049 AC6 平台审核页的试用', () => {
   });
 });
 
+describe('规格 049 安全审查 L2 晋升版本的污染标记', () => {
+  it('REQ-PLG-005 晋升审核污染的创作版本时平台审核页显示污染标记', async () => {
+    mockApi({ [`GET ${URL}`]: { body: { meta: meta({ source: 'platform', origin: 'promotion', sourceReviewTainted: true }), content: content() } } });
+    const r = renderWith(<ReviewPage source="platform" versionId={VID} me={platformMe as never} access={platformAccess} />);
+    expect((await screen.findByTestId('review-tainted')).textContent).toContain('晋升自审核污染期间打包的对话创作版本');
+    r.unmount();
+    vi.unstubAllGlobals();
+    mockApi({ [`GET ${URL}`]: { body: { meta: meta({ source: 'platform', origin: 'promotion', sourceReviewTainted: false }), content: content() } } });
+    renderWith(<ReviewPage source="platform" versionId={VID} me={platformMe as never} access={platformAccess} />);
+    await screen.findByTestId('review-page');
+    expect(screen.queryByTestId('review-tainted')).toBeNull();
+  });
+});
+
 describe('规格 049 AC6 租户审核页的污染标记', () => {
   it('REQ-CH-009 租户审核页显示审核污染期间打包的标记', async () => {
     const asAdmin = { ...me, member: { ...me.member, id: ME, tenantRoles: ['tenant_admin'], platformAdmin: false } };

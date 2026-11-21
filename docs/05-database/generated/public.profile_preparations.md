@@ -70,9 +70,10 @@
 
 ## Triggers
 
-| Name                               | Definition                                                                                                                                                        |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| profile_preparations_outcome_guard | CREATE TRIGGER profile_preparations_outcome_guard BEFORE UPDATE ON public.profile_preparations FOR EACH ROW EXECUTE FUNCTION profile_preparations_outcome_guard() |
+| Name                               | Definition                                                                                                                                                                                 |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| profile_preparations_outcome_guard | CREATE TRIGGER profile_preparations_outcome_guard BEFORE UPDATE ON public.profile_preparations FOR EACH ROW EXECUTE FUNCTION profile_preparations_outcome_guard()                          |
+| profile_preparations_review_taint  | CREATE TRIGGER profile_preparations_review_taint AFTER INSERT OR UPDATE OF review_tainted ON public.profile_preparations FOR EACH ROW EXECUTE FUNCTION profile_preparations_review_taint() |
 
 ## Relations
 

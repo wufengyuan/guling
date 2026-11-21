@@ -79,7 +79,7 @@ export interface AuthoringPorts {
    * "立即重启" of an authoring instance (protective): running turns are interrupted, every session gets `authoring.closed
    * { reason }` and the instance restarts with a newly computed composition.
    */
-  restartNow?(tenantId: string, instanceId: string, reason: 'review-item-invalid'): Promise<void>;
+  restartNow?(tenantId: string, instanceId: string, reason: 'review-item-invalid'): Promise<boolean>;
   /** `platform_market_review_mounted`: running authoring instances holding a platform review item no longer admissible. */
   reviewMounted?(): Promise<{ tenantId: string; memberId: string; instanceId: string; platformVersionId: string; reason: 'consent' | 'role' | 'review' }[]>;
 }
@@ -194,7 +194,7 @@ export class DraftByteBuffer {
   }
 }
 
-export type AuthoringClosedReason = 'member-removed' | 'tenant-offboarded' | 'local-tools-off' | 'retention-expired' | 'platform-review-consent-removed' | 'platform-role-removed';
+export type AuthoringClosedReason = 'member-removed' | 'tenant-offboarded' | 'local-tools-off' | 'retention-expired' | 'platform-review-consent-removed' | 'platform-role-removed' | 'review-item-invalid';
 const CLOSED_MESSAGES: Record<AuthoringClosedReason, string> = {
   'member-removed': '你已不在该空间，创作会话已关闭',
   'tenant-offboarded': '本单位已停用，创作会话已关闭',
@@ -202,6 +202,7 @@ const CLOSED_MESSAGES: Record<AuthoringClosedReason, string> = {
   'retention-expired': '创作实例数据已过保留期，创作会话已关闭',
   'platform-review-consent-removed': '本单位已把你移出平台审核试用名单，创作实例已停止',
   'platform-role-removed': '你已不是平台管理员，创作实例已停止',
+  'review-item-invalid': '审核项已失效，创作实例已停止，请重新开始创作会话',
 };
 
 const reviewTrialForbidden = () => new DomainError('forbidden', '只有被分配的审核人可以试用待审版本', { publicCode: 'review-trial-forbidden' });
@@ -624,7 +625,8 @@ export class AuthoringService {
    * Spec 049 AC5 (security M1 / L4): running authoring instances whose mounted or preparing generation holds a platform review
    * item no longer admissible — found from the preparation records. Consent removed or platform identity lost: stopped at
    * once (data kept); anything else (returned, approved, reassigned, a package decision revoked): restarted at once with a
-   * new composition. Each instance on its own (a failure is alerted, the rest continue); protective.
+   * new composition — when the restart fails or did not happen, the instance is stopped instead (data kept; security review
+   * L1), and only what actually happened is audited. Each instance on its own (a failure is alerted, the rest continue).
    */
   async sweepPlatformReviewMounted(): Promise<number> {
     if (this.ports.reviewMounted === undefined) return 0;
@@ -646,13 +648,17 @@ export class AuthoringService {
     let n = 0;
     for (const r of byInstance.values()) {
       if (r.reason === 'review') {
+        let restarted = false;
         try {
-          if (this.ports.restartNow === undefined) continue;
-          await this.ports.restartNow(r.tenantId, r.instanceId, 'review-item-invalid');
-          await this.protect({ type: 'authoring.closed', tenantId: r.tenantId, actor: 'system', target: r.instanceId, after: { instanceId: r.instanceId, reason: 'review-item-invalid', platformVersionId: r.platformVersionId, restarted: true } });
-          n++;
+          restarted = (await this.ports.restartNow?.(r.tenantId, r.instanceId, 'review-item-invalid')) === true;
         } catch (error) {
           this.log({ level: 'alert', event: 'authoring.restart-failed', tenantId: r.tenantId, instanceId: r.instanceId, error: String(error).slice(0, 200) });
+        }
+        if (restarted) {
+          await this.protect({ type: 'authoring.closed', tenantId: r.tenantId, actor: 'system', target: r.instanceId, after: { instanceId: r.instanceId, reason: 'review-item-invalid', platformVersionId: r.platformVersionId, restarted: true } });
+          n++;
+        } else if (await this.close(r.tenantId, r.instanceId, 'review-item-invalid', false)) {
+          n++;
         }
         continue;
       }
@@ -695,65 +701,96 @@ export class AuthoringService {
     const now = this.clock.now().getTime();
     if (o.startup !== true && o.force !== true && now - this.lastReconcile < 600_000) return 0;
     this.lastReconcile = now;
-    if (this.drafts.systemDrafts === undefined || this.drafts.systemCleanup === undefined || this.drafts.systemTrials === undefined) return 0;
     let n = 0;
-    const stale = now - 3 * (this.cfg.packTimeoutMs ?? 120_000);
-    const all = await this.drafts.systemDrafts(null);
-    // AC8: per instance at most AUTHORING_DRAFTS_PER_INSTANCE drafts; the oldest outside the trial set go first.
-    const overflow = new Set<string>();
-    const perInstance = new Map<string, typeof all>();
-    for (const d of all) if (d.state !== 'packing' && d.state !== 'scanning') perInstance.set(`${d.tenantId}|${d.instanceId}`, [...(perInstance.get(`${d.tenantId}|${d.instanceId}`) ?? []), d]);
-    const cap = this.cfg.draftsPerInstance ?? 10;
-    for (const list of perInstance.values()) {
-      let excess = list.length - cap;
-      for (const d of list.toSorted((a, b) => a.createdAt.getTime() - b.createdAt.getTime())) {
-        if (excess <= 0) break;
-        if (d.inTrial) continue;
-        overflow.add(d.draftId);
-        excess--;
+    // Spec 049 security review M2: the stop / restart of invalid platform review items runs first, and every later step (and
+    // each per-row recomposition) is isolated — a failing step is alerted and never keeps the others from running.
+    const step = async (name: string, fn: () => Promise<number>): Promise<void> => {
+      try {
+        n += await fn();
+      } catch (error) {
+        this.log({ level: 'alert', event: 'authoring.reconcile-step-failed', step: name, error: String(error).slice(0, 200) });
       }
-    }
-    const retainedSince = now - (this.cfg.draftRetentionDays ?? 30) * 86_400_000;
-    for (const d of all) {
-      const inFlight = d.state === 'packing' || d.state === 'scanning';
-      let action: 'delete-draft' | 'reject-draft' | undefined;
-      if (inFlight && this.buffer.get(d.draftId) === undefined && (o.startup === true || d.createdAt.getTime() < stale)) action = 'reject-draft';
-      else if (!d.memberInSpace) action = 'delete-draft';
-      else if (d.state === 'discarded' || (d.state === 'rejected' && d.decidedAt !== null && d.decidedAt.getTime() < now - 7 * 86_400_000)) action = 'delete-draft';
-      else if (!inFlight && !d.inTrial && (overflow.has(d.draftId) || d.lastUsedAt.getTime() < retainedSince)) action = 'delete-draft';
-      if (action === undefined) continue;
-      if (await this.drafts.systemCleanup(action, d.tenantId, d.draftId, action === 'reject-draft' ? 'pack-interrupted' : undefined)) {
-        n++;
-        await this.protect({ type: 'authoring.reconciled', tenantId: d.tenantId, actor: 'system', target: d.draftId, after: { action, draftId: d.draftId, reason: action === 'reject-draft' ? 'pack-interrupted' : d.memberInSpace ? 'retention' : 'member-left' } });
-      }
-    }
-    for (const t of await this.drafts.systemTrials()) {
-      if (t.admissible) continue;
-      if (await this.drafts.systemCleanup('delete-trial', t.tenantId, t.trialId)) {
-        n++;
-        const spaceId = this.ports.instanceSpace?.(t.tenantId, t.instanceId);
-        if (spaceId !== undefined) await this.ports.recompose(t.tenantId, t.memberId, spaceId, t.instanceId);
-        await this.protect({ type: 'authoring.trial-removed', tenantId: t.tenantId, actor: 'system', target: t.instanceId, after: { instanceId: t.instanceId, origin: t.origin, ...(t.origin === 'review' ? { source: t.platform === true ? 'platform' : 'tenant' } : {}), reason: 'not-admissible' } });
-      }
-    }
-    n += await this.sweepPlatformReviewMounted();
-    // AC12: chunks nothing may read any more (finished submissions, drafts not ready / submitted) are deleted.
-    if (await this.drafts.systemCleanup('orphan-chunks', '00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000')) {
-      n++;
-      this.log({ level: 'alert', event: 'authoring.orphan-chunks-deleted' });
+    };
+    await step('platform-review-mounted', () => this.sweepPlatformReviewMounted());
+    const { systemDrafts, systemCleanup, systemTrials } = this.drafts;
+    if (systemDrafts !== undefined && systemCleanup !== undefined && systemTrials !== undefined) {
+      await step('drafts', async () => {
+        let k = 0;
+        const stale = now - 3 * (this.cfg.packTimeoutMs ?? 120_000);
+        const all = await systemDrafts.call(this.drafts, null);
+        // AC8: per instance at most AUTHORING_DRAFTS_PER_INSTANCE drafts; the oldest outside the trial set go first.
+        const overflow = new Set<string>();
+        const perInstance = new Map<string, typeof all>();
+        for (const d of all) if (d.state !== 'packing' && d.state !== 'scanning') perInstance.set(`${d.tenantId}|${d.instanceId}`, [...(perInstance.get(`${d.tenantId}|${d.instanceId}`) ?? []), d]);
+        const cap = this.cfg.draftsPerInstance ?? 10;
+        for (const list of perInstance.values()) {
+          let excess = list.length - cap;
+          for (const d of list.toSorted((a, b) => a.createdAt.getTime() - b.createdAt.getTime())) {
+            if (excess <= 0) break;
+            if (d.inTrial) continue;
+            overflow.add(d.draftId);
+            excess--;
+          }
+        }
+        const retainedSince = now - (this.cfg.draftRetentionDays ?? 30) * 86_400_000;
+        for (const d of all) {
+          const inFlight = d.state === 'packing' || d.state === 'scanning';
+          let action: 'delete-draft' | 'reject-draft' | undefined;
+          if (inFlight && this.buffer.get(d.draftId) === undefined && (o.startup === true || d.createdAt.getTime() < stale)) action = 'reject-draft';
+          else if (!d.memberInSpace) action = 'delete-draft';
+          else if (d.state === 'discarded' || (d.state === 'rejected' && d.decidedAt !== null && d.decidedAt.getTime() < now - 7 * 86_400_000)) action = 'delete-draft';
+          else if (!inFlight && !d.inTrial && (overflow.has(d.draftId) || d.lastUsedAt.getTime() < retainedSince)) action = 'delete-draft';
+          if (action === undefined) continue;
+          if (await systemCleanup.call(this.drafts, action, d.tenantId, d.draftId, action === 'reject-draft' ? 'pack-interrupted' : undefined)) {
+            k++;
+            await this.protect({ type: 'authoring.reconciled', tenantId: d.tenantId, actor: 'system', target: d.draftId, after: { action, draftId: d.draftId, reason: action === 'reject-draft' ? 'pack-interrupted' : d.memberInSpace ? 'retention' : 'member-left' } });
+          }
+        }
+        return k;
+      });
+      await step('trials', async () => {
+        let k = 0;
+        for (const t of await systemTrials.call(this.drafts)) {
+          if (t.admissible) continue;
+          if (await systemCleanup.call(this.drafts, 'delete-trial', t.tenantId, t.trialId)) {
+            k++;
+            const spaceId = this.ports.instanceSpace?.(t.tenantId, t.instanceId);
+            if (spaceId !== undefined) {
+              try {
+                await this.ports.recompose(t.tenantId, t.memberId, spaceId, t.instanceId);
+              } catch (error) {
+                this.log({ level: 'alert', event: 'authoring.recompose-failed', tenantId: t.tenantId, instanceId: t.instanceId, error: String(error).slice(0, 200) });
+              }
+            }
+            await this.protect({ type: 'authoring.trial-removed', tenantId: t.tenantId, actor: 'system', target: t.instanceId, after: { instanceId: t.instanceId, origin: t.origin, ...(t.origin === 'review' ? { source: t.platform === true ? 'platform' : 'tenant' } : {}), reason: 'not-admissible' } });
+          }
+        }
+        return k;
+      });
+      // AC12: chunks nothing may read any more (finished submissions, drafts not ready / submitted) are deleted.
+      await step('orphan-chunks', async () => {
+        if (!(await systemCleanup.call(this.drafts, 'orphan-chunks', '00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000'))) return 0;
+        this.log({ level: 'alert', event: 'authoring.orphan-chunks-deleted' });
+        return 1;
+      });
     }
     // Design 2.4: the member left the space (or the tenant was offboarded) without the hook having run: the backstop.
-    if (this.ports.orphanedInstances !== undefined) {
-      for (const i of await this.ports.orphanedInstances()) {
-        if (await this.close(i.tenantId, i.instanceId, i.reason, true)) {
-          n++;
-          await this.protect({ type: 'authoring.reconciled', tenantId: i.tenantId, actor: 'system', target: i.instanceId, after: { action: 'drop-instance', instanceId: i.instanceId, reason: i.reason } });
+    const orphaned = this.ports.orphanedInstances;
+    if (orphaned !== undefined) {
+      await step('orphaned-instances', async () => {
+        let k = 0;
+        for (const i of await orphaned.call(this.ports)) {
+          if (await this.close(i.tenantId, i.instanceId, i.reason, true)) {
+            k++;
+            await this.protect({ type: 'authoring.reconciled', tenantId: i.tenantId, actor: 'system', target: i.instanceId, after: { action: 'drop-instance', instanceId: i.instanceId, reason: i.reason } });
+          }
         }
-      }
+        return k;
+      });
     }
-    n += await this.sweepLocalToolsOff();
+    await step('local-tools-off', () => this.sweepLocalToolsOff());
     if (n > 0) this.log({ level: 'alert', event: 'authoring.reconciled', corrections: n });
-    await this.retryAudits();
+    await step('retry-audits', async () => (await this.retryAudits(), 0));
     return n;
   }
 }

@@ -16,8 +16,8 @@ const fail = (e: unknown) => void message.error(e instanceof ApiError ? e.messag
 
 /**
  * Spec 049 AC4 / AC6 (security L6): platform review items are labelled "平台待审"; once one has left the trial set (removed,
- * reconciled away, or the instance closed / restarted for it: `closedReason`), a note says its traces stay in the instance
- * and points at "重置创作实例".
+ * reconciled away, or the instance closed / restarted for it: `closedReason`), a note says its traces stay in the workspace
+ * (later drafts stay review-tainted) and offers "重置工作区" (security review M1: resetting the instance keeps the workspace).
  */
 export function DraftsPanel({ sessionId, spaceId, updates, closedReason }: { sessionId: string; spaceId: string; updates?: ReadonlyMap<string, { state: string; codes?: string[]; seq: number }>; closedReason?: string }) {
   const qc = useQueryClient();
@@ -74,6 +74,18 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason }: { ses
     try {
       await authoring.reset(sessionId);
       void message.success(T.resetDone);
+      refresh();
+    } catch (e) {
+      fail(e);
+    }
+  };
+  // Spec 049 security review M1: a platform review item's traces stay in the workspace (sticky taint) until it is reset.
+  const resetWorkspace = async () => {
+    if (inst === undefined) return;
+    try {
+      await market.resetWorkspace(inst.id);
+      setPlatformLeft(false);
+      void message.success(T.workspaceResetDone);
       refresh();
     } catch (e) {
       fail(e);
@@ -150,7 +162,14 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason }: { ses
           </div>
         ))
       )}
-      {showLeft ? <Alert style={{ marginTop: 12 }} type="warning" showIcon title={<span data-testid="platform-review-left">{T.platformReviewLeft}</span>} /> : null}
+      {showLeft ? (
+        <Alert style={{ marginTop: 12 }} type="warning" showIcon title={<span data-testid="platform-review-left">{T.platformReviewLeft}</span>}
+          action={
+            <Popconfirm title={T.workspaceResetConfirm} okText={T.workspaceReset} cancelText={zh.cancel} onConfirm={() => void resetWorkspace()} okButtonProps={{ danger: true, 'data-testid': 'workspace-reset-confirm' } as never}>
+              <Button danger size="small" disabled={inst === undefined} data-testid="workspace-reset">{T.workspaceReset}</Button>
+            </Popconfirm>
+          } />
+      ) : null}
       <Alert style={{ marginTop: 12 }} type="warning" showIcon title={<span data-testid="residue-note">{T.residue}</span>} />
       <Space style={{ marginTop: 8 }} wrap>
         <Popconfirm title={T.resetConfirm} okText="继续重置" cancelText={zh.cancel} onConfirm={() => setConfirm2(true)}>

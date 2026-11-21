@@ -290,6 +290,14 @@ export class PgPersonalStore implements PersonalStore {
     }
   }
 
+  /**
+   * Spec 049 security review M1: clears the instance's sticky workspace review taint — only after its workspace was reset or
+   * its data deleted (`workspace_review_taint_clear`, definer; the application role cannot clear it directly).
+   */
+  async clearWorkspaceReviewTaint(tenantId: string, instanceId: string, reason: 'workspace-reset' | 'instance-dropped'): Promise<boolean> {
+    return (await this.db.withTenant(tenantId, (tx) => tx.query<{ ok: boolean }>('select workspace_review_taint_clear($1, $2) as ok', [instanceId, reason]))).rows[0]!.ok;
+  }
+
   /** Spec 049 AC1 (protective, security L2): removes a member from the list; no audit here (the caller audits after the commit). */
   async revokePlatformReviewTrial(tenantId: string, actor: string, memberId: string): Promise<boolean> {
     try {

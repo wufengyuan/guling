@@ -229,6 +229,41 @@ describe('REQ-PLG-004 平台待审归档的包源视图（规格 049 AC3）', ()
     expect(await store.packageFile(theirs, hex, a.packages[0]!.name, '1.0.0')).toBeUndefined();
   });
 
+  it('REQ-PLG-004 待审平台归档不在审核人本人的个人实例与另一空间中无试用行的创作实例的视图中（安全审查 L6）', async () => {
+    const hex = a.sha.toString('hex');
+    // the reviewer's own personal instance listing the hash
+    const pid = `ps-${randomUUID().slice(0, 12)}`;
+    await app.withTenant(A.tenantId, async (tx) => {
+      await tx.query("update kernel_instances set status = 'stopped' where instance_class = 'personal' and member_id = $1 and space_id = $2 and purpose = 'clinical' and status in ('starting', 'ready', 'draining')", [reviewer, A.spaceId]);
+      await tx.query(`insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, instance_class, host_id, member_id, space_id, purpose, composition_hash, status, capability_policy)
+        values ($1, $2, 'pk', 'v', 'd', 'http://h', 'personal', $3, $4, $5, 'clinical', $6, 'ready', 'personal')`, [pid, A.tenantId, HOST, reviewer, A.spaceId, createHash('sha256').update(pid).digest()]);
+      const prep = randomUUID();
+      await tx.query(`insert into profile_preparations (id, tenant_id, instance_id, generation, attempt, kernel_version, capability_policy, composition_hash, plugins)
+        values ($1, $2, $3, 1, 1, '0.2.2-rc.1', 'personal', $4, $5)`, [prep, A.tenantId, pid, createHash('sha256').update(prep).digest(), JSON.stringify([{ sha256: hex, name: 'n', version: '1.0.0', executable: false }])]);
+    });
+    const personalCtx = { tenantId: A.tenantId, instanceId: pid, hostId: HOST, generation: 1 };
+    expect(await store.visibleTo(personalCtx, hex)).toBe(false);
+    expect(await store.packageFile(personalCtx, hex, a.packages[0]!.name, '1.0.0')).toBeUndefined();
+    // the reviewer's own authoring instance in a second space, without a trial row there (the row of the first space does not count)
+    await authoringPreparing(A, reviewer, HOST_PN, [a.sha], { platformVersionId: versionId, sha: a.sha, name: a.packages[0]!.name });
+    const space2 = randomUUID();
+    await owner.withOwner(async (tx) => {
+      await tx.query("insert into spaces (id, tenant_id, name) values ($1, $2, 'synthetic-2')", [space2, A.tenantId]);
+      await tx.query("insert into space_members (tenant_id, space_id, member_id, roles) values ($1, $2, $3, '{member}')", [A.tenantId, space2, reviewer]);
+    });
+    const aid = `ps-${randomUUID().slice(0, 12)}`;
+    await app.withTenant(A.tenantId, async (tx) => {
+      await tx.query(`insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, instance_class, host_id, member_id, space_id, composition_hash, status, capability_policy)
+        values ($1, $2, 'ak', 'v', 'd', 'http://h', 'authoring', $3, $4, $5, $6, 'ready', 'authoring')`, [aid, A.tenantId, HOST_PN, reviewer, space2, createHash('sha256').update(aid).digest()]);
+      const prep = randomUUID();
+      await tx.query(`insert into profile_preparations (id, tenant_id, instance_id, generation, attempt, kernel_version, capability_policy, composition_hash, plugins, review_tainted)
+        values ($1, $2, $3, 1, 1, '0.2.2-rc.1', 'authoring', $4, $5, true)`, [prep, A.tenantId, aid, createHash('sha256').update(prep).digest(), JSON.stringify([{ sha256: hex, origin: 'review' }])]);
+    });
+    const secondCtx = { tenantId: A.tenantId, instanceId: aid, hostId: HOST_PN, generation: 1 };
+    expect(await store.visibleTo(secondCtx, hex)).toBe(false);
+    expect(await store.packageFile(secondCtx, hex, a.packages[0]!.name, '1.0.0')).toBeUndefined();
+  });
+
   it('REQ-KER-011 租户版本审核试用与个人实例准备路径不变', async () => {
     const pub = archive(`ps-k-${tag}`);
     await version(A, 'published', pub);

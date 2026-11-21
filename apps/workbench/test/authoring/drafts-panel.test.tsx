@@ -50,6 +50,7 @@ describe('规格 043 工作台：草稿面板', () => {
       ...routes,
       [`GET /api/authoring/sessions/${SESSION}/trials`]: () => ({ body: trialSet(withItem ? { trials: [...trialSet().trials, platformItem] } : {}) }),
       [`DELETE /api/authoring/review-trials/${PTRIAL}`]: { status: 204 },
+      'POST /api/me/instances/pa-1/workspace/reset': { status: 204 },
     });
     renderWith(<DraftsPanel sessionId={SESSION} spaceId={SPACE} />);
     expect((await screen.findByTestId('platform-review-tag')).textContent).toBe('平台待审');
@@ -59,13 +60,17 @@ describe('规格 043 工作台：草稿面板', () => {
     withItem = false;
     await userEvent.click(within(screen.getByTestId('trial-set')).getAllByRole('button', { name: '移除' })[0]!);
     await vi.waitFor(() => expect(calls.some((c) => c.key === `DELETE /api/authoring/review-trials/${PTRIAL}`)).toBe(true));
-    expect((await screen.findByTestId('platform-review-left')).textContent).toContain('平台待审项已离开；它在创作实例中留下的内容不会自动清理');
-    expect(screen.getByTestId('reset-authoring')).toBeTruthy();
+    expect((await screen.findByTestId('platform-review-left')).textContent).toContain('平台待审项已离开；它在工作区中留下的内容不会自动清理');
+    // security review M1: the offer is the workspace reset (resetting the instance keeps the workspace)
+    expect(screen.getByTestId('platform-review-left').textContent).toContain('请重置工作区');
+    await userEvent.click(screen.getByTestId('workspace-reset'));
+    await userEvent.click(await screen.findByTestId('workspace-reset-confirm'));
+    await vi.waitFor(() => expect(calls.find((c) => c.key === 'POST /api/me/instances/pa-1/workspace/reset')?.body).toEqual({ confirm: true }));
   });
 
   it('REQ-CH-008 创作实例因平台审核项失效而关闭或重启时草稿面板说明残留', async () => {
     mockApi(routes);
     renderWith(<DraftsPanel sessionId={SESSION} spaceId={SPACE} closedReason="review-item-invalid" />);
-    expect((await screen.findByTestId('platform-review-left')).textContent).toContain('请重置创作实例');
+    expect((await screen.findByTestId('platform-review-left')).textContent).toContain('请重置工作区');
   });
 });

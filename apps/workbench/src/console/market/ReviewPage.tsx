@@ -203,8 +203,9 @@ export function ReviewPage({ source, versionId, me, access }: { source: ReviewSo
           { key: 'dec', label: '决定时间', children: meta.decidedAt ? formatDateTime(meta.decidedAt) : '—' },
           { key: 'sha', label: '归档杂凑', children: <Typography.Text className="gl-mono" copyable={{ text: meta.sha256 }}>{meta.sha256.slice(0, 12)}</Typography.Text> },
         ]} />
-      {source === 'tenant' && meta.sourceReviewTainted === true ? (
-        <Alert type="warning" showIcon style={{ marginTop: 12 }} data-testid="review-tainted" title="该版本打包时作者的创作实例装有审核试用项，打包内容可能被审核中的代码改写过" />
+      {source !== 'fallback' && meta.sourceReviewTainted === true ? (
+        <Alert type="warning" showIcon style={{ marginTop: 12 }} data-testid="review-tainted"
+          title={source === 'platform' ? '该版本晋升自审核污染期间打包的对话创作版本：打包时作者的创作实例装有审核试用项，打包内容可能被审核中的代码改写过' : '该版本打包时作者的创作实例装有审核试用项，打包内容可能被审核中的代码改写过'} />
       ) : null}
       <Space wrap style={{ margin: '12px 0' }} data-testid="review-actions">
         <Tooltip title={block}><Button type="primary" disabled={block !== undefined} onClick={() => setDialog('approve')} data-testid="approve">批准</Button></Tooltip>

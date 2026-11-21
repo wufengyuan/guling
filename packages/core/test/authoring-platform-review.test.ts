@@ -33,7 +33,7 @@ const PLAIN: Principal = { ...PLATFORM, platformAdmin: false };
 const KERNEL = '0.2.2-rc.1';
 const target = (o: Partial<PlatformReviewTrialTarget> = {}): PlatformReviewTrialTarget => ({ admissible: true, allowed: true, rootName: '@guling-e2e/platform-review-echo', sha256: SHA, kernelVersions: [KERNEL], authoringKernels: [KERNEL], buildRequired: false, conflicts: [], ...o });
 
-function setup(o: { target?: PlatformReviewTrialTarget | (() => Promise<PlatformReviewTrialTarget>); enter?: boolean; kernel?: string; auditFails?: boolean; createFails?: DomainError; mounted?: Awaited<ReturnType<NonNullable<AuthoringPorts['reviewMounted']>>>; restartFails?: string } = {}) {
+function setup(o: { target?: PlatformReviewTrialTarget | (() => Promise<PlatformReviewTrialTarget>); enter?: boolean; kernel?: string; auditFails?: boolean; createFails?: DomainError; mounted?: Awaited<ReturnType<NonNullable<AuthoringPorts['reviewMounted']>>>; restartFails?: string; restartNoop?: string; stepsFail?: boolean } = {}) {
   const calls: string[] = [];
   const rows: { platformVersionId?: string; versionId?: string; instanceId: string }[] = [];
   const audits: AuditEvent[] = [];
@@ -46,9 +46,20 @@ function setup(o: { target?: PlatformReviewTrialTarget | (() => Promise<Platform
       rows.push(t);
     },
     reviewVersion: async () => undefined,
-    systemDrafts: async () => [],
-    systemTrials: async () => [],
-    systemCleanup: async () => false,
+    systemDrafts: async () => {
+      calls.push('systemDrafts');
+      if (o.stepsFail === true) throw new Error('drafts down');
+      return [];
+    },
+    systemTrials: async () => {
+      calls.push('systemTrials');
+      if (o.stepsFail === true) throw new Error('trials down');
+      return [];
+    },
+    systemCleanup: async () => {
+      if (o.stepsFail === true) throw new Error('cleanup down');
+      return false;
+    },
   } as unknown as DraftStore;
   const ports: AuthoringPorts = {
     createSession: async () => {
@@ -86,9 +97,16 @@ function setup(o: { target?: PlatformReviewTrialTarget | (() => Promise<Platform
     stopInstance: async (_t, i) => void calls.push(`stop:${i}`),
     restartNow: async (_t, i) => {
       if (o.restartFails === i) throw new Error('host down');
+      if (o.restartNoop === i) return false;
       calls.push(`restart:${i}`);
+      return true;
     },
-    reviewMounted: async () => o.mounted ?? [],
+    reviewMounted: async () => (calls.push('reviewMounted'), o.mounted ?? []),
+    ...(o.stepsFail === true ? { orphanedInstances: async () => {
+      throw new Error('orphans down');
+    }, localToolsOff: async () => {
+      throw new Error('local tools down');
+    } } : {}),
   };
   const svc = new AuthoringService({
     ports, drafts, market: { submitAuthoredVersion: async () => ({ versionId: 'x', entryId: 'x', fallback: false }) },
@@ -188,7 +206,9 @@ describe('规格 049 AC5 对账：挂载的平台审核项失效即停或立即�
       { tenantId: T, memberId: M, instanceId: 'pa-5', platformVersionId: V, reason: 'consent' },
     ], restartFails: 'pa-4' });
     const n = await s.svc.sweepPlatformReviewMounted();
-    expect(n).toBe(4);
+    // pa-4: the restart failed, so it is stopped instead (security review L1)
+    expect(n).toBe(5);
+    expect(s.calls).toContain('stop:pa-4');
     expect(s.calls).toContain('stop:pa-1');
     expect(s.calls).toContain('stop:pa-2');
     expect(s.calls).toContain('restart:pa-3');
@@ -201,6 +221,32 @@ describe('规格 049 AC5 对账：挂载的平台审核项失效即停或立即�
     const closed = s.audits.filter((a) => a.type === 'authoring.closed').map((a) => (a.after as { reason: string; homeDeleted?: boolean }));
     expect(closed).toEqual(expect.arrayContaining([expect.objectContaining({ reason: 'platform-review-consent-removed', homeDeleted: false }), expect.objectContaining({ reason: 'platform-role-removed' }), expect.objectContaining({ reason: 'review-item-invalid' })]));
     expect(s.logs).toEqual(expect.arrayContaining([expect.objectContaining({ event: 'authoring.restart-failed', instanceId: 'pa-4' })]));
+  });
+
+  it('REQ-PLG-004 立即重启失败时停止受影响的创作实例', async () => {
+    const s = setup({ restartFails: 'pa-1', restartNoop: 'pa-2', mounted: [
+      { tenantId: T, memberId: M, instanceId: 'pa-1', platformVersionId: V, reason: 'review' },
+      { tenantId: T, memberId: M, instanceId: 'pa-2', platformVersionId: V, reason: 'review' },
+    ] });
+    expect(await s.svc.sweepPlatformReviewMounted()).toBe(2);
+    expect(s.calls).toEqual(expect.arrayContaining(['stop:pa-1', 'stop:pa-2']));
+    // only what happened is audited: a stop (data kept), never a restart
+    const closed = s.audits.filter((a) => a.type === 'authoring.closed').map((a) => a.after as { instanceId: string; reason: string; restarted?: boolean; homeDeleted?: boolean });
+    expect(closed.map((c) => c.instanceId).toSorted()).toEqual(['pa-1', 'pa-2']);
+    for (const c of closed) expect(c).toMatchObject({ reason: 'review-item-invalid', homeDeleted: false });
+    expect(closed.some((c) => c.restarted === true)).toBe(false);
+    expect(s.events.filter((e) => e.type === 'authoring.closed').map((e) => e.payload.reason)).toEqual(['review-item-invalid', 'review-item-invalid']);
+  });
+
+  it('REQ-PLG-004 对账中其他步骤失败时仍立即停止失效的平台审核实例', async () => {
+    const s = setup({ stepsFail: true, mounted: [{ tenantId: T, memberId: M, instanceId: 'pa-1', platformVersionId: V, reason: 'consent' }] });
+    await expect(s.svc.reconcile({ force: true })).resolves.toBeGreaterThanOrEqual(1);
+    expect(s.calls).toContain('stop:pa-1');
+    // the platform review sweep runs first; the failing steps are each alerted and the later ones still run
+    expect(s.calls.indexOf('reviewMounted')).toBeLessThan(s.calls.indexOf('systemDrafts'));
+    expect(s.calls).toContain('systemTrials');
+    const failed = s.logs.filter((l) => l.event === 'authoring.reconcile-step-failed').map((l) => l.step);
+    expect(failed).toEqual(expect.arrayContaining(['drafts', 'trials', 'orphan-chunks', 'orphaned-instances']));
   });
 
   it('REQ-AUD-001 审计失败时停止照常执行（审计重试）', async () => {

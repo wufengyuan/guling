@@ -4,7 +4,7 @@
 // Synthetic data only.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Database, migrate, type Tx } from '../src/index.ts';
+import { Database, migrate, PgDraftRepository, type Tx } from '../src/index.ts';
 import { localDbConfig } from '../src/local.ts';
 import { seedTenant, type Seed } from './envelope-fixtures.ts';
 import { effectivePrivileges } from './privileges.ts';
@@ -346,6 +346,12 @@ describe('规格 049 组合与对账的系统函数', () => {
     // stopped instances and installed (non-review) items are not listed
     await app.withTenant(A.tenantId, (tx) => tx.query("update kernel_instances set status = 'stopped' where id = $1", [i2]));
     expect(await mounted([i2])).toEqual([]);
+    // security review L3: a member who never held a platform trial row and is no platform admin (a forged record listing the
+    // platform hash as a review item) is never stopped for "role" or "consent" — only `review` (restart)
+    const v3 = await pver();
+    const plainInst = await authoringInstance(A, A.plain);
+    await prep(A, plainInst, [{ sha256: v3.hex, origin: 'review' }], 'ok');
+    expect((await mounted([plainInst])).map((x) => x.reason)).toEqual(['review']);
   });
 
   it('REQ-PLG-005 重建豁免的市场事实包含任何状态的平台版本与审核试用行的杂凑', async () => {
@@ -428,3 +434,68 @@ describe('规格 049 授权', () => {
     expect((await reviewTrialCall(A, R, v.id)).rows[0]).toMatchObject({ admissible: true, allowed: false });
   });
 });
+
+const taintOf = async (id: string) => (await owner.withOwner((tx) => tx.query<{ t: boolean }>('select review_tainted t from authoring_drafts where id = $1', [id]))).rows[0]!.t;
+describe('规格 049 安全审查 M1、L2 污染的持久化与晋升', () => {
+  it('REQ-PLG-005 平台审核项离开并重建后打包的草稿仍带污染标记，直到重置工作区', async () => {
+    const drafts = new PgDraftRepository(app);
+    const inst = await authoringInstance(A, A.admin);
+    const tainted = async () => (await owner.withOwner((tx) => tx.query<{ t: boolean }>('select workspace_review_tainted t from kernel_instances where id = $1', [inst]))).rows[0]!.t;
+    const draft = async () => {
+      const id = randomUUID();
+      await drafts.insert({ id, tenantId: A.tenantId, memberId: A.admin, spaceId: A.spaceId, instanceId: inst, purpose: 'trial', sourcePath: 'plugins/x' });
+      return (await drafts.get(A.tenantId, A.admin, id)) as unknown as { id: string } & Record<string, unknown>;
+    };
+    expect(await tainted()).toBe(false);
+    expect(await taintOf((await draft()).id)).toBe(false);
+    // a tainted generation is recorded: the instance's flag is set in the same transaction
+    const v = await pver();
+    await prep(A, inst, [{ sha256: v.hex, origin: 'review' }], 'ok');
+    expect(await tainted()).toBe(true);
+    // the item left and the instance was rebuilt: the mounted generation is clean, the workspace is not
+    const clean = randomUUID();
+    const g = Math.floor(Math.random() * 100000) + 200000;
+    await app.withTenant(A.tenantId, async (tx) => {
+      await tx.query(`insert into profile_preparations (id, tenant_id, instance_id, generation, attempt, kernel_version, capability_policy, composition_hash, plugins, review_tainted, rebuilt, rebuild_reason)
+        values ($1, $2, $3, $4, 1, $5, 'authoring', $6, '[]', false, true, 'executable-left')`, [clean, A.tenantId, inst, g, KERNEL, hash32(clean)]);
+      await tx.query("update profile_preparations set outcome = 'ok', finished_at = now() where id = $1", [clean]);
+      await tx.query('update kernel_instances set profile_generation = $2 where id = $1', [inst, g]);
+    });
+    expect(await taintOf((await draft()).id)).toBe(true);
+    // the application role cannot clear the flag directly
+    await expect(app.withTenant(A.tenantId, (tx) => tx.query('update kernel_instances set workspace_review_tainted = false where id = $1', [inst]))).rejects.toThrow(/workspace-review-taint-sticky/);
+    await expect(app.withTenant(A.tenantId, (tx) => tx.query("select workspace_review_taint_clear($1, 'because')", [inst]))).rejects.toMatchObject({ code: '22023' });
+    // another tenant's context cannot clear it
+    expect((await app.withTenant(B.tenantId, (tx) => tx.query<{ ok: boolean }>("select workspace_review_taint_clear($1, 'workspace-reset') ok", [inst]))).rows[0]!.ok).toBe(false);
+    expect(await tainted()).toBe(true);
+    // the workspace reset clears it: later drafts are clean
+    expect((await app.withTenant(A.tenantId, (tx) => tx.query<{ ok: boolean }>("select workspace_review_taint_clear($1, 'workspace-reset') ok", [inst]))).rows[0]!.ok).toBe(true);
+    expect(await taintOf((await draft()).id)).toBe(false);
+  });
+
+  it('REQ-PLG-005 晋升审核污染的创作版本时平台审核页显示污染标记', async () => {
+    const inst = await authoringInstance(A, A.admin);
+    const draftId = randomUUID();
+    await asMember(A, A.admin, (tx) => tx.query("insert into authoring_drafts (id, tenant_id, member_id, space_id, instance_id, purpose, source_path, review_tainted) values ($1, $2, $3, $4, $5, 'submit', 'plugins/p', true)", [draftId, A.tenantId, A.admin, A.spaceId, inst]));
+    const e = randomUUID();
+    const tv = randomUUID();
+    const sha = randomBytes(32);
+    const name = `@guling-prt/promo-${e.slice(0, 6)}`;
+    await asMember(A, A.admin, async (tx) => {
+      await tx.query('insert into market_entries (id, tenant_id, package_name, title, created_by, author_member_id) values ($1, $2, $3, $4, $5, $5)', [e, A.tenantId, name, '合成插件', A.admin]);
+      await tx.query("insert into market_versions (id, tenant_id, entry_id, archive_sha256, archive_bytes, submitted_by, origin, source_draft_id, source_review_tainted) values ($1, $2, $3, $4, 10, $5, 'authoring', $6, true)", [tv, A.tenantId, e, sha, A.admin, draftId]);
+      await tx.query('insert into market_archive_chunks (tenant_id, archive_sha256, seq, data) values ($1, $2, 0, $3)', [A.tenantId, sha, Buffer.from('promo')]);
+    });
+    const reviewer = await member(A, { tenantAdmin: true });
+    await owner.withOwner(async (tx) => {
+      await tx.query("update market_versions set reviewer_id = $2, state = 'pending-review', version = '1.0.0', packages = '[]' where id = $1", [tv, reviewer]);
+      await tx.query("update market_versions set state = 'published', decided_by = $2, decided_at = now(), published_at = now() where id = $1", [tv, reviewer]);
+    });
+    const pv = randomUUID();
+    await app.withTenant(A.tenantId, (tx) => tx.query('select * from market_platform_promote($1, $2, $3, $4)', [reviewer, tv, 'neutral', pv]));
+    expect((await owner.withOwner((tx) => tx.query<{ t: boolean }>('select source_review_tainted t from platform_plugin_versions where id = $1', [pv]))).rows[0]!.t).toBe(true);
+    expect((await app.withTenant(B.tenantId, (tx) => tx.query<{ source_review_tainted: boolean }>('select source_review_tainted from platform_market_version($1, $2)', [P, pv]))).rows[0]!.source_review_tainted).toBe(true);
+    await expect(owner.withOwner((tx) => tx.query('update platform_plugin_versions set source_review_tainted = false where id = $1', [pv]))).rejects.toThrow(/immutable/);
+  });
+});
+

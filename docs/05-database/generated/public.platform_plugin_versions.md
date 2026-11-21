@@ -51,6 +51,7 @@
 | skill_bodies          | jsonb                    |                  | true     |                                                       |                                                                     | L1 加密:否 入库记录的 SKILL.md 正文 { skill 名: 正文 }（经敏感数据检测，命中即不记录；每版本合计 ≤ 1 MiB；不进入任何投影，只经 market_skill_body 读取；撤回清单写入时清空）                                                           |
 | data_declaration      | jsonb                    |                  | true     |                                                       |                                                                     | L1 加密:否 规范化后的数据声明 guling-data.json（只在 data 条目；≤ 64 KiB；写入后不可修改）                                                                                                             |
 | data_admitted_kernels | text[]                   |                  | true     |                                                       |                                                                     | L1 加密:否 decideDataIntake 接受的内核版本（只在 data 条目）                                                                                                                                |
+| source_review_tainted | boolean                  | false            | false    |                                                       |                                                                     | L1 加密:否 晋升自审核污染期间打包的创作版本（插入时由触发器从来源版本复制，不可修改）                                                                                                                               |
 
 ## Constraints
 
@@ -95,11 +96,12 @@
 
 ## Triggers
 
-| Name                             | Definition                                                                                                                                                                                 |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| platform_versions_reviewer_guard | CREATE TRIGGER platform_versions_reviewer_guard BEFORE INSERT OR UPDATE OF reviewer_id ON public.platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION platform_versions_reviewer_guard() |
-| market_version_state_guard       | CREATE TRIGGER market_version_state_guard BEFORE DELETE OR UPDATE ON public.platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION market_version_state_guard()                            |
-| market_version_data_guard        | CREATE TRIGGER market_version_data_guard BEFORE INSERT OR UPDATE ON public.platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION market_version_data_guard()                              |
+| Name                             | Definition                                                                                                                                                                                       |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| platform_versions_reviewer_guard | CREATE TRIGGER platform_versions_reviewer_guard BEFORE INSERT OR UPDATE OF reviewer_id ON public.platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION platform_versions_reviewer_guard()       |
+| market_version_state_guard       | CREATE TRIGGER market_version_state_guard BEFORE DELETE OR UPDATE ON public.platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION market_version_state_guard()                                  |
+| market_version_data_guard        | CREATE TRIGGER market_version_data_guard BEFORE INSERT OR UPDATE ON public.platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION market_version_data_guard()                                    |
+| platform_versions_review_taint   | CREATE TRIGGER platform_versions_review_taint BEFORE INSERT OR UPDATE OF source_review_tainted ON public.platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION platform_versions_review_taint() |
 
 ## Relations
 
