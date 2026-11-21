@@ -10,6 +10,7 @@ import { join, resolve } from 'node:path';
 import { DIALECTS, compilePatches, dialectFor } from '@guling/kernel-dsh';
 import { KernelProfile } from '@guling/kernel-port';
 import { composedRows, diffRows } from './rows.ts';
+import { prepareCandidateDir } from './candidate.ts';
 
 const root = resolve(import.meta.dirname, '../../..');
 const args = process.argv.slice(2);
@@ -21,16 +22,12 @@ if (version === undefined || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(version)) 
 const forcedDialect = args.includes('--dialect') ? args[args.indexOf('--dialect') + 1] : undefined;
 const matrix = JSON.parse(readFileSync(join(root, 'packages/kernel-dsh/support-matrix.json'), 'utf8')) as { production: string };
 
-// 1. install candidate
+// 1. install candidate (spec 047 M2: from the candidate's runtime lockfile when it has one)
 const workDir = join(root, '.data/kernel-check', version);
-mkdirSync(workDir, { recursive: true });
-writeFileSync(join(workDir, 'package.json'), JSON.stringify({ name: `kernel-check-${version}`, private: true, dependencies: { '@deepseek-ai/dsh': version } }, null, 2));
-// Spec 047 (L6): the candidate's own runtime directory when it has one, else the production version's.
-const candidateWorkspace = join(root, `runtime/dsh-${version}/pnpm-workspace.yaml`);
-writeFileSync(join(workDir, 'pnpm-workspace.yaml'), readFileSync(existsSync(candidateWorkspace) ? candidateWorkspace : join(root, `runtime/dsh-${matrix.production}/pnpm-workspace.yaml`), 'utf8'));
-console.log(`安装候选 DSH ${version} …`);
+const candidate = prepareCandidateDir(root, workDir, version, matrix.production);
+console.log(`安装候选 DSH ${version}（锁文件：${candidate.lockfile === 'runtime' ? `runtime/dsh-${version}/pnpm-lock.yaml，--frozen-lockfile` : '重新解析'}）…`);
 // The candidate dir has its own pnpm-workspace.yaml (allowBuilds), so it is its own workspace root.
-const install = spawnSync('pnpm', ['install'], { cwd: workDir, encoding: 'utf8' });
+const install = spawnSync('pnpm', candidate.installArgs, { cwd: workDir, encoding: 'utf8' });
 if (install.status !== 0) {
   console.error(install.stdout.slice(-2000), install.stderr.slice(-2000));
   process.exit(1);
