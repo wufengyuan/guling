@@ -16,7 +16,7 @@ const keys = generateKeyPairSync('ed25519');
 const signer = Ed25519TokenSigner.fromPem('data-plane', keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), keys.publicKey.export({ type: 'spki', format: 'pem' }).toString());
 const assignment: PluginAssignment = { runnerId: 'plugin-runner-t1', tenantId: T, spaceId: SPACE, class: 'trial', pluginId: PLUGIN, pluginName: 'p-bmi', draftId: 'd1', versionId: null, bundleHash: HASH, manifestHash: null, runnerInstance: '42', status: 'ready' };
 const listed: ListedTool[] = [{ name: 'bmi_category', title: 'BMI', description: '合成', inputSchema: { type: 'object' }, _meta: { guling: { kind: 'read', level: 'L0' } } }];
-const claims: ConnectorClaims = { tenantId: T, spaceId: SPACE, memberId: 'm1', sessionId: 's1', purpose: 'clinical', scope: 'own', tool: 'p-bmi_bmi_category' };
+const claims: ConnectorClaims = { tenantId: T, spaceId: SPACE, memberId: 'm1', sessionId: 's1', purpose: 'clinical', scope: 'own', tool: 'p-bmi_bmi_category', level: 'L2' };
 
 const verdict = (over: Partial<Verdict> = {}): Verdict => ({ clean: true, processCount: 2, residualCgroups: 0, callsDirEmpty: true, runscStateEmpty: true, limitsMatch: true, runnerInstance: '42', observedAt: new Date().toISOString(), ...over });
 

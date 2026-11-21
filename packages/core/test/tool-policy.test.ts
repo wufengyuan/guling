@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { rulePdp as decide, forbiddenTool, redact, toolMetaProblem, type PolicyInput, type ToolDescriptor } from '../src/index.ts';
+import { rulePdp as decide, forbiddenTool, redact, statisticalIntakeProblem, toolMetaProblem, type PolicyInput, type ToolDescriptor } from '../src/index.ts';
 
 const tool = (over: Partial<ToolDescriptor> = {}): ToolDescriptor => ({ name: 'his_lab_query', connector: 'his', tool: 'lab_query', title: '检验查询', kind: 'read', level: 'L2', ...over });
 const input = (over: Partial<PolicyInput> = {}): PolicyInput => ({
@@ -158,5 +158,77 @@ describe('REQ-DP-004 标识声明与句柄化（规格 012 AC1/AC2）', () => {
     const onlyIds = tool({ level: 'L3', identifiers: { mrn: 'patient' } });
     expect(decide(input({ tool: onlyIds })).decision).toBe('redact');
     expect(decide(input({ tool: onlyIds, purpose: 'research' })).decision).toBe('deny');
+  });
+});
+
+const agg = (over: Record<string, unknown> = {}) => ({
+  cells: 'cells',
+  count: 'n',
+  grid: [{ key: 'ward', values: ['C3', 'R2', 'E5'], collapsedBy: 'ward' }, { key: 'month', months: ['from', 'to'] }],
+  totals: ['total'],
+  minCell: 10,
+  base: 5,
+  ...over,
+});
+const meta = (over: Record<string, unknown> = {}, aggOver: Record<string, unknown> = {}) => ({ kind: 'read', level: 'L1', aggregate: agg(aggOver), ...over });
+// Spec 027 AC8 / AC10: the aggregate declaration, the revision and the statistical connector intake.
+describe('REQ-DP-002 统计型连接器的声明（规格 027 AC8）', () => {
+  const params = ['from', 'to', 'ward', 'dx_group'];
+
+  it('REQ-DP-002 aggregate 声明要求最小格为取整基数的整数倍', () => {
+    expect(toolMetaProblem(meta(), params)).toBeUndefined();
+    expect(toolMetaProblem(meta({}, { minCell: 12, base: 5 }), params)).toMatch(/multiple/);
+    expect(toolMetaProblem(meta({}, { minCell: 9 }), params)).toMatch(/minCell/);
+    expect(toolMetaProblem(meta({}, { minCell: 1005, base: 5 }), params)).toMatch(/minCell/);
+    expect(toolMetaProblem(meta({}, { base: 4, minCell: 12 }), params)).toMatch(/base/);
+    expect(toolMetaProblem(meta({}, { base: 5.5 }), params)).toMatch(/base/);
+  });
+
+  it('checks the grid, the key names, the parameter references and the limits', () => {
+    expect(toolMetaProblem(meta({}, { grid: [] }), params)).toMatch(/grid/);
+    expect(toolMetaProblem(meta({}, { grid: [1, 2, 3, 4].map((i) => ({ key: `d${i}`, values: ['a'] })) }), params)).toMatch(/grid/);
+    expect(toolMetaProblem(meta({}, { grid: [{ key: 'ward', values: [] }] }), params)).toMatch(/values/);
+    expect(toolMetaProblem(meta({}, { grid: [{ key: 'ward', values: Array.from({ length: 65 }, (_, i) => `v${i}`) }] }), params)).toMatch(/values/);
+    expect(toolMetaProblem(meta({}, { grid: [{ key: 'ward', values: ['C3'], collapsedBy: 'nope' }] }), params)).toMatch(/parameter/);
+    expect(toolMetaProblem(meta({}, { grid: [{ key: 'month', months: ['from', 'until'] }] }), params)).toMatch(/parameter/);
+    expect(toolMetaProblem(meta({}, { grid: [{ key: 'month', values: ['a'], months: ['from', 'to'] }] }), params)).toMatch(/grid/);
+    expect(toolMetaProblem(meta({}, { count: 'ward' }), params)).toMatch(/distinct/);
+    expect(toolMetaProblem(meta({}, { metrics: ['n'] }), params)).toMatch(/distinct/);
+    expect(toolMetaProblem(meta({}, { metrics: Array.from({ length: 9 }, (_, i) => `m${i}`) }), params)).toMatch(/metrics/);
+    expect(toolMetaProblem(meta({}, { totals: ['a', 'b', 'c', 'd', 'e'] }), params)).toMatch(/totals/);
+    expect(toolMetaProblem(meta({}, { cells: 'a..b' }), params)).toMatch(/cells/);
+    expect(toolMetaProblem(meta({}, { extra: 1 }), params)).toMatch(/unknown key/);
+    // Without the input schema the references cannot be checked: refused (fail closed).
+    expect(toolMetaProblem(meta())).toMatch(/input schema/);
+  });
+
+  it('an aggregate tool is a read tool without identifiers or handle parameters', () => {
+    expect(toolMetaProblem(meta({ kind: 'write' }), params)).toMatch(/read/);
+    expect(toolMetaProblem(meta({ level: 'L2', identifiers: { 'cells[].x': 'patient' } }), params)).toMatch(/identifiers/);
+    expect(toolMetaProblem(meta({ handleParams: { ward: 'patient' } }), params)).toMatch(/identifiers/);
+  });
+
+  it('REQ-AUD-001 revision 格式', () => {
+    expect(toolMetaProblem({ kind: 'read', level: 'L0', revision: 'syn-1' })).toBeUndefined();
+    expect(toolMetaProblem({ kind: 'read', level: 'L0', revision: 'a b' })).toMatch(/revision/);
+    expect(toolMetaProblem({ kind: 'read', level: 'L0', revision: 'x'.repeat(33) })).toMatch(/revision/);
+    expect(toolMetaProblem({ kind: 'read', level: 'L0', revision: 1 })).toMatch(/revision/);
+  });
+
+  it('REQ-DP-002 统计型连接器的 L1 工具必须声明 aggregate', () => {
+    const reg = { statistical: true, l0Tools: ['icd_lookup'] };
+    expect(statisticalIntakeProblem('admission_stats', meta(), reg)).toBeUndefined();
+    expect(statisticalIntakeProblem('admission_stats', { kind: 'read', level: 'L1' }, reg)).toBe('statistical-without-aggregate');
+    // Row-level tools (L2, L3) are not aggregate tools: the PDP and redaction govern them.
+    expect(statisticalIntakeProblem('encounter_list', { kind: 'read', level: 'L3' }, reg)).toBeUndefined();
+    // Not statistical: nothing extra.
+    expect(statisticalIntakeProblem('admission_stats', { kind: 'read', level: 'L1' }, {})).toBeUndefined();
+  });
+
+  it('REQ-DP-002 统计型连接器只收录部署清单中的 L0 工具', () => {
+    const reg = { statistical: true, l0Tools: ['icd_lookup'] };
+    expect(statisticalIntakeProblem('icd_lookup', { kind: 'read', level: 'L0' }, reg)).toBeUndefined();
+    expect(statisticalIntakeProblem('patient_dump', { kind: 'read', level: 'L0' }, reg)).toBe('statistical-l0-not-allowed');
+    expect(statisticalIntakeProblem('icd_lookup', { kind: 'read', level: 'L0' }, { statistical: true })).toBe('statistical-l0-not-allowed');
   });
 });

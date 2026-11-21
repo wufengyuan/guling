@@ -18,7 +18,7 @@ afterAll(async () => c.close());
 const memberIn = (tenantId: string, team: number) => {
   for (let i = 0; ; i++) if (teamOf(tenantId, `member-${i}`) === team) return `member-${i}`;
 };
-const ctx = (over: Partial<CallerContext> = {}): CallerContext => ({ tenantId: A, spaceId: 's', memberId: memberIn(A, 0), sessionId: 'x', purpose: 'clinical', scope: 'own', ...over });
+const ctx = (over: Partial<CallerContext> = {}): CallerContext => ({ tenantId: A, spaceId: 's', memberId: memberIn(A, 0), sessionId: 'x', purpose: 'clinical', scope: 'own', level: 'L2', ...over });
 async function call(tool: string, args: Record<string, unknown>, context = ctx()) {
   const r = await rpc(c.url, callToken(c.signer, 'synth', tool, context), 'tools/call', { name: tool, arguments: args });
   return r.body.result as { isError?: boolean; structuredContent?: any; content: { text: string }[] };

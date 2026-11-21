@@ -21,18 +21,18 @@ export const TOOL_NAME = /^[a-z][a-z0-9_]{0,47}$/;
 /** Why a listed tool cannot enter the directory, or undefined. Strings are for logs (connector-provided text inside). */
 export function toolIntakeProblem(connector: string, t: ListedTool, guard: GuardOptions): string | undefined {
   const meta = t._meta?.guling as { handleParams?: Record<string, string> } | undefined;
+  const props = (t.inputSchema as { properties?: unknown } | undefined)?.properties;
+  const names = props !== null && typeof props === 'object' && !Array.isArray(props) ? Object.keys(props) : [];
   let problem = typeof t.name !== 'string' || !TOOL_NAME.test(t.name)
     ? 'bad tool name'
     : (t.title !== undefined && (typeof t.title !== 'string' || t.title.length > 100)) || (t.description !== undefined && typeof t.description !== 'string')
       ? 'bad title or description'
-      : forbiddenTool(t.name) || forbiddenTool(`${connector}_${t.name}`) ? 'platform-forbidden tool' : toolMetaProblem(meta);
+      : forbiddenTool(t.name) || forbiddenTool(`${connector}_${t.name}`) ? 'platform-forbidden tool' : toolMetaProblem(meta, names);
   // Spec 014 AC3: titles, descriptions and schemas reach the model as they are — bounded, no instructions in them.
   if (problem === undefined && ((t.description ?? '').length > 1000 || JSON.stringify(t.inputSchema ?? {}).length > 8 * 1024)) problem = 'metadata-too-large';
   // Spec 017 AC4 (heuristic, top-level parameters only): an identifying-looking parameter must be declared, or research
   // calls carrying it could not be refused.
   if (problem === undefined) {
-    const props = (t.inputSchema as { properties?: unknown } | undefined)?.properties;
-    const names = props !== null && typeof props === 'object' && !Array.isArray(props) ? Object.keys(props) : [];
     const undeclared = undeclaredIdentifyingParamNames(names, meta!.handleParams);
     if (undeclared.length > 0) problem = `undeclared identifying parameter ${undeclared.join(',').slice(0, 100)}`;
   }

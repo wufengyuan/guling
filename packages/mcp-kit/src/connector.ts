@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { ZodRawShape, z } from 'zod';
-import { IDENTIFYING_PARAM_WORDS, forbiddenTool, normaliseParamName, toolMetaProblem, undeclaredIdentifyingParamNames, type DataLevel, type ToolKind } from '@guling/core';
+import { CONNECTOR_ERROR_CODE, DATA_LEVELS, IDENTIFYING_PARAM_WORDS, SOURCE_ROLES, forbiddenTool, normaliseParamName, toolMetaProblem, undeclaredIdentifyingParamNames, type AggregateDecl, type DataLevel, type ToolKind } from '@guling/core';
 import { TokenError, type ServiceTokenSigner, type VerifiedClaims } from '@guling/crypto';
 import { ToolFailure, type DefinedConnector } from './plugin.ts';
 
@@ -20,8 +20,20 @@ export interface CallerContext {
   purpose: 'clinical' | 'qc_audit' | 'research';
   /** Data scope: `own` = only objects the member is responsible for (the connector knows who that is). */
   scope: 'own' | 'space';
+  /** Spec 027 AC6: the allowed level of this call's decision (required in call tokens; missing or invalid → 401). */
+  level: DataLevel;
   /** Present when executing an approved write. */
   approvalId?: string;
+}
+
+const RESULT_META = Symbol('guling.resultMeta');
+/** A handler result with result metadata (spec 027 AC6: the data source role the connector used). */
+export interface ResultWithMeta {
+  readonly [RESULT_META]: { value: unknown; sourceRole: DataLevel };
+}
+/** Wraps a handler result so that `_meta.guling.sourceRole` is returned with it. */
+export function withResultMeta(value: unknown, meta: { sourceRole: DataLevel }): ResultWithMeta {
+  return { [RESULT_META]: { value, sourceRole: meta.sourceRole } };
 }
 
 export interface ConnectorTool<S extends ZodRawShape = ZodRawShape> {
@@ -37,6 +49,10 @@ export interface ConnectorTool<S extends ZodRawShape = ZodRawShape> {
   identifiers?: Record<string, string>;
   /** Top-level parameters that accept handles → entity type: only these are resolved by the bus (spec 012). */
   handleParams?: Record<string, string>;
+  /** Spec 027 AC8: the aggregate grid declaration (statistical connectors' L1 tools). */
+  aggregate?: AggregateDecl;
+  /** Spec 027 AC10: catalog revision. */
+  revision?: string;
   inputSchema: S;
   /** Return an object (structured result, redactable by the bus) or a string. Throwing reports a tool error. */
   handler(args: z.infer<z.ZodObject<S>>, context: CallerContext): Promise<unknown> | unknown;
@@ -74,7 +90,7 @@ export function definitionProblems(def: Pick<ConnectorDefinition, 'name' | 'tool
     if (forbiddenTool(t.name) || forbiddenTool(`${def.name}_${t.name}`)) out.push(`tool name is platform-reserved: ${t.name}`);
     if (seen.has(t.name)) out.push(`duplicate tool: ${t.name}`);
     seen.add(t.name);
-    const problem = toolMetaProblem(metaOf(t));
+    const problem = toolMetaProblem(metaOf(t), Object.keys(t.inputSchema));
     if (problem !== undefined) out.push(`${t.name}: ${problem}`);
     for (const param of Object.keys(t.handleParams ?? {})) if (!Object.hasOwn(t.inputSchema, param)) out.push(`${t.name}: handle parameter ${param} is not in the input schema`);
     // Spec 017 AC4: research calls with any value in an identifying parameter are denied by the bus — only if declared.
@@ -91,6 +107,8 @@ function metaOf(t: ConnectorTool): Record<string, unknown> {
     ...(t.fieldLevels ? { fieldLevels: t.fieldLevels } : {}),
     ...(t.identifiers ? { identifiers: t.identifiers } : {}),
     ...(t.handleParams ? { handleParams: t.handleParams } : {}),
+    ...(t.aggregate ? { aggregate: t.aggregate } : {}),
+    ...(t.revision ? { revision: t.revision } : {}),
   };
 }
 
@@ -105,10 +123,15 @@ function contextOf(claims: VerifiedClaims): CallerContext | undefined {
   const c = claims as VerifiedClaims & Partial<CallerContext>;
   if (![c.tenantId, c.spaceId, c.memberId, c.sessionId].every(str)) return undefined;
   if (!['clinical', 'qc_audit', 'research'].includes(String(c.purpose)) || !['own', 'space'].includes(String(c.scope))) return undefined;
-  return { tenantId: c.tenantId!, spaceId: c.spaceId!, memberId: c.memberId!, sessionId: c.sessionId!, purpose: c.purpose!, scope: c.scope!, ...(str(c.approvalId) ? { approvalId: c.approvalId! } : {}) };
+  if (!(DATA_LEVELS as readonly unknown[]).includes(c.level)) return undefined;
+  return { tenantId: c.tenantId!, spaceId: c.spaceId!, memberId: c.memberId!, sessionId: c.sessionId!, purpose: c.purpose!, scope: c.scope!, level: c.level!, ...(str(c.approvalId) ? { approvalId: c.approvalId! } : {}) };
 }
 
-const toolError = (text: string) => ({ isError: true, content: [{ type: 'text' as const, text }] });
+const toolError = (text: string, code?: string) => ({
+  isError: true,
+  content: [{ type: 'text' as const, text }],
+  ...(code !== undefined && CONNECTOR_ERROR_CODE.test(code) ? { _meta: { guling: { errorCode: code } } } : {}),
+});
 
 function buildServer(def: ConnectorDefinition, claims: VerifiedClaims): McpServer {
   const server = new McpServer({ name: def.name, version: '0.1.0' });
@@ -121,11 +144,17 @@ function buildServer(def: ConnectorDefinition, claims: VerifiedClaims): McpServe
         const context = claims.typ === 'connector' && claims.tool === `${def.name}_${t.name}` ? contextOf(claims) : undefined;
         if (context === undefined) return toolError('身份校验失败');
         try {
-          const out = await t.handler(args as never, context);
-          if (typeof out === 'string') return { content: [{ type: 'text' as const, text: out }] };
-          return { structuredContent: out as Record<string, unknown>, content: [{ type: 'text' as const, text: JSON.stringify(out) }] };
+          let out = await t.handler(args as never, context);
+          let meta: Record<string, unknown> | undefined;
+          if (out !== null && typeof out === 'object' && RESULT_META in out) {
+            const m = (out as ResultWithMeta)[RESULT_META];
+            out = m.value;
+            if (SOURCE_ROLES.includes(m.sourceRole)) meta = { _meta: { guling: { sourceRole: m.sourceRole } } };
+          }
+          if (typeof out === 'string') return { content: [{ type: 'text' as const, text: out }], ...meta };
+          return { structuredContent: out as Record<string, unknown>, content: [{ type: 'text' as const, text: JSON.stringify(out) }], ...meta };
         } catch (error) {
-          if (error instanceof ToolFailure) return toolError(error.message.slice(0, 200));
+          if (error instanceof ToolFailure) return toolError(error.message.slice(0, 200), error.code);
           return toolError('工具执行失败'); // never echo internal errors to the kernel
         }
       },
@@ -171,6 +200,8 @@ export function createConnector(def: ConnectorDefinition | (DefinedConnector & {
       try {
         claims = def.verifier.verify(bearer(req) ?? '', { aud: def.name, sub: TOKEN_SUBJECT });
         if (claims.typ !== 'connector' && claims.typ !== 'catalog') throw new TokenError('type');
+        // Spec 027 AC6: a call token without a valid level never reaches the MCP layer.
+        if (claims.typ === 'connector' && !(DATA_LEVELS as readonly unknown[]).includes((claims as { level?: unknown }).level)) throw new TokenError('type');
       } catch {
         return send(res, 401, { code: 'unauthorized', message: '未认证' }); // never reaches the MCP layer
       }

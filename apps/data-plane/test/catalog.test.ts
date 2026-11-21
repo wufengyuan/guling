@@ -153,3 +153,40 @@ describe('NFR-SEC-001 日志中插件字符串被截断并去掉控制字符', (
     expect(logSafe('x'.repeat(100))).toBe(`${'x'.repeat(64)}…`);
   });
 });
+
+describe('REQ-DP-002 统计型连接器的收录（规格 027 AC8）', () => {
+  it('validates statistical and l0Tools (only together, tool names only)', () => {
+    expect(validateRegistrations([{ name: 'lake', url: 'http://lake/mcp', statistical: true, l0Tools: ['icd_lookup'] }])).toEqual([{ name: 'lake', url: 'http://lake/mcp', statistical: true, l0Tools: ['icd_lookup'] }]);
+    expect(() => validateRegistrations([{ name: 'lake', url: 'http://lake/mcp', statistical: 'yes' }])).toThrow(/statistical/);
+    expect(() => validateRegistrations([{ name: 'lake', url: 'http://lake/mcp', l0Tools: ['icd_lookup'] }])).toThrow(/l0Tools/);
+    expect(() => validateRegistrations([{ name: 'lake', url: 'http://lake/mcp', statistical: true, l0Tools: ['Bad Name'] }])).toThrow(/l0Tools/);
+  });
+
+  it('takes aggregate tools and listed L0 tools; skips L1 tools without aggregate and unlisted L0 tools', async () => {
+    const aggregate = { cells: 'cells', count: 'n', grid: [{ key: 'month', months: ['from', 'to'] }], totals: ['total'], minCell: 10, base: 5 };
+    const logs: Record<string, unknown>[] = [];
+    const catalog = new RegistryCatalog({
+      connectors: [{ name: 'lake', url: 'http://lake.local/mcp', statistical: true, l0Tools: ['icd_lookup'] }],
+      signer,
+      rpc: async () => ({
+        tools: [
+          tool('icd_lookup', { kind: 'read', level: 'L0', revision: 'syn-1' }),
+          tool('other_dict', { kind: 'read', level: 'L0' }),
+          tool('stats', { kind: 'read', level: 'L1', aggregate, revision: 'syn-1' }, schema({ from: { type: 'string' }, to: { type: 'string' } })),
+          tool('plain_l1', { kind: 'read', level: 'L1' }),
+          tool('bad_agg', { kind: 'read', level: 'L1', aggregate: { ...aggregate, minCell: 12 } }, schema({ from: { type: 'string' }, to: { type: 'string' } })),
+        ],
+      }),
+      log: (e) => void logs.push(e),
+    });
+    await catalog.refresh();
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'lake_icd_lookup', 'lake_stats']);
+    expect(catalog.get('lake_stats')).toMatchObject({ statistical: true, aggregate, revision: 'syn-1' });
+    expect(catalog.get('lake_icd_lookup')).toMatchObject({ statistical: true, revision: 'syn-1' });
+    expect(logs.map((l) => [l.tool, l.problem])).toEqual([
+      ['other_dict', 'statistical-l0-not-allowed'],
+      ['plain_l1', 'statistical-without-aggregate'],
+      ['bad_agg', 'aggregate: minCell must be a multiple of base'],
+    ]);
+  });
+});

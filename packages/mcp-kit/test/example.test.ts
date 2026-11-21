@@ -8,7 +8,7 @@ describe('REQ-DP-008 README 示例连接器可用（规格 010 AC5）', () => {
     const signer = testSigner();
     const running = await wardConnector(signer.exportPem().publicPem, signer.kid).listen();
     try {
-      const base = { tenantId: 't', spaceId: 's', sessionId: 'x', purpose: 'clinical' as const };
+      const base = { tenantId: 't', spaceId: 's', sessionId: 'x', purpose: 'clinical' as const, level: 'L2' as const };
       const own = await rpc(running.url, callToken(signer, 'ward', 'bed_list', { ...base, memberId: 'dr-a', scope: 'own' }), 'tools/call', { name: 'bed_list', arguments: { ward: '3 病区' } });
       expect(own.body.result.structuredContent.beds.map((b: { bed: string }) => b.bed)).toEqual(['3-01']);
       const space = await rpc(running.url, callToken(signer, 'ward', 'bed_list', { ...base, memberId: 'dr-a', scope: 'space' }), 'tools/call', { name: 'bed_list', arguments: { ward: '3 病区' } });

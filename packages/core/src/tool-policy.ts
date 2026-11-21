@@ -2,6 +2,7 @@
 // orchestration lives in tool-bus.ts; the policy data in access-policy.ts.
 import { ACCESS_POLICY, isChecked, type AccessPolicy, type PurposeRule } from './access-policy.ts';
 import { forbiddenTool } from './console.ts';
+import { aggregateDeclProblem, REVISION, type AggregateDecl } from './statistical.ts';
 
 export const DATA_LEVELS = ['L0', 'L1', 'L2', 'L3'] as const;
 export type DataLevel = (typeof DATA_LEVELS)[number];
@@ -26,6 +27,12 @@ export interface ToolDescriptor {
   handleParams?: Record<string, string>;
   /** Spec 038: a plugin tool — which runner serves it and what it binds (never part of the PDP input). */
   plugin?: PluginToolRef;
+  /** Spec 027 AC8: the deployment declares the connector statistical (`CONNECTORS[].statistical`; never self-reported). */
+  statistical?: boolean;
+  /** Spec 027 AC8: the cell grid the PEP reviews before redaction. */
+  aggregate?: AggregateDecl;
+  /** Spec 027 AC10: catalog revision (`^[A-Za-z0-9._-]{1,32}$`), audited on `tool.called`. */
+  revision?: string;
 }
 
 /** Where a plugin tool runs (spec 038 design 5): one assignment of a tenant-pinned runner. */
@@ -223,10 +230,18 @@ function mapProblem(name: string, value: unknown, keyOk: (k: string) => boolean,
 }
 const PATH = /^(?:\[\]|[A-Za-z0-9_-]+(?:\[\])*)(?:\.[A-Za-z0-9_-]+(?:\[\])*)*$/;
 
-/** Problem with a connector's `_meta.guling` declaration, or undefined when it is acceptable (spec 010 AC1). */
-export function toolMetaProblem(meta: unknown): string | undefined {
+/**
+ * Problem with a connector's `_meta.guling` declaration, or undefined when it is acceptable (spec 010 AC1). `params`: the
+ * tool's top-level input parameter names, needed to check an `aggregate` declaration (spec 027 AC8).
+ */
+export function toolMetaProblem(meta: unknown, params?: readonly string[]): string | undefined {
   if (meta === null || typeof meta !== 'object') return 'missing _meta.guling';
-  const m = meta as { kind?: unknown; level?: unknown; fieldLevels?: unknown; identifiers?: unknown; handleParams?: unknown };
+  const m = meta as { kind?: unknown; level?: unknown; fieldLevels?: unknown; identifiers?: unknown; handleParams?: unknown; revision?: unknown; aggregate?: unknown };
+  if (m.revision !== undefined && (typeof m.revision !== 'string' || !REVISION.test(m.revision))) return 'bad revision';
+  if (m.aggregate !== undefined) {
+    const agg = aggregateDeclProblem(m.aggregate, m, params);
+    if (agg !== undefined) return agg;
+  }
   if (m.kind !== 'read' && m.kind !== 'write') return `unknown kind ${String(m.kind)}`;
   if (!(DATA_LEVELS as readonly unknown[]).includes(m.level)) return `unknown level ${String(m.level)}`;
   const ids = mapProblem('identifiers', m.identifiers, (k) => PATH.test(k), 'path') ?? mapProblem('handleParams', m.handleParams, (k) => PARAM_NAME.test(k), 'param');

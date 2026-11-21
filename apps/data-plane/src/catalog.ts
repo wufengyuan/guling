@@ -1,5 +1,5 @@
 // Tool directory (spec 010 AC1): the built-in ask_user plus every connector tool whose `_meta.guling` is valid.
-import { toolIntakeProblem, type DataLevel, type GuardOptions, type ListedTool, type ToolCatalog, type ToolDescriptor, type ToolKind } from '@guling/core';
+import { statisticalIntakeProblem, toolIntakeProblem, type AggregateDecl, type DataLevel, type GuardOptions, type ListedTool, type ToolCatalog, type ToolDescriptor, type ToolKind } from '@guling/core';
 import type { ServiceTokenSigner } from '@guling/crypto';
 
 export interface CatalogEntry extends ToolDescriptor {
@@ -10,7 +10,13 @@ export interface CatalogEntry extends ToolDescriptor {
 export interface ConnectorRegistration {
   name: string;
   url: string;
+  /** Spec 027 AC8: a deployment fact (never self-reported) — L1 tools must aggregate, L0 tools only from `l0Tools`. */
+  statistical?: boolean;
+  /** Only with `statistical`: the L0 tools taken in. */
+  l0Tools?: string[];
 }
+
+const TOOL_NAME = /^[a-z][a-z0-9_]{0,47}$/;
 
 export const CONNECTOR_NAME = /^[a-z][a-z0-9-]{1,30}$/;
 const RESERVED = (name: string) => name.startsWith('guling') || name === 'ask';
@@ -38,7 +44,7 @@ export const ASK_USER: CatalogEntry = {
 export function validateRegistrations(list: unknown): ConnectorRegistration[] {
   if (!Array.isArray(list)) throw new Error('CONNECTORS must be a JSON array');
   const seen = new Set<string>();
-  return list.map((c: { name?: unknown; url?: unknown }) => {
+  return list.map((c: { name?: unknown; url?: unknown; statistical?: unknown; l0Tools?: unknown }) => {
     const name = String(c.name);
     if (!CONNECTOR_NAME.test(name) || RESERVED(name)) throw new Error(`connector name not allowed: ${name}`);
     // `p-` is the plugin namespace (spec 038 AC2): an operator-deployed connector can never take a plugin's name.
@@ -49,7 +55,9 @@ export function validateRegistrations(list: unknown): ConnectorRegistration[] {
     seen.add(name);
     const url = new URL(String(c.url));
     if (!['http:', 'https:'].includes(url.protocol) || url.username !== '' || url.password !== '' || url.search !== '') throw new Error(`connector url not allowed: ${name}`);
-    return { name, url: url.toString() };
+    if (c.statistical !== undefined && typeof c.statistical !== 'boolean') throw new Error(`connector statistical must be a boolean: ${name}`);
+    if (c.l0Tools !== undefined && (c.statistical !== true || !Array.isArray(c.l0Tools) || c.l0Tools.length > 16 || !c.l0Tools.every((t) => typeof t === 'string' && TOOL_NAME.test(t)))) throw new Error(`connector l0Tools not allowed: ${name}`);
+    return { name, url: url.toString(), ...(c.statistical === true ? { statistical: true, ...(c.l0Tools === undefined ? {} : { l0Tools: [...(c.l0Tools as string[])] }) } : {}) };
   });
 }
 
@@ -102,8 +110,8 @@ export class RegistryCatalog implements ToolCatalog {
         const token = this.signer.sign({ sub: 'data-plane', aud: c.name, typ: 'catalog' }, 60);
         const result = (await this.rpc(c.url, token, 'tools/list')) as { tools?: ListedTool[] };
         for (const t of result.tools ?? []) {
-          const meta = t._meta?.guling as { kind: ToolKind; level: DataLevel; fieldLevels?: Record<string, DataLevel>; identifiers?: Record<string, string>; handleParams?: Record<string, string> } | undefined;
-          const problem = toolIntakeProblem(c.name, t, this.guard);
+          const meta = t._meta?.guling as { kind: ToolKind; level: DataLevel; fieldLevels?: Record<string, DataLevel>; identifiers?: Record<string, string>; handleParams?: Record<string, string>; aggregate?: AggregateDecl; revision?: string } | undefined;
+          const problem = toolIntakeProblem(c.name, t, this.guard) ?? statisticalIntakeProblem(t.name, meta, c);
           if (problem !== undefined) {
             this.log({ level: 'warn', event: 'catalog.tool-skipped', connector: c.name, tool: logSafe(t.name), problem: logSafe(problem) });
             continue;
@@ -118,6 +126,9 @@ export class RegistryCatalog implements ToolCatalog {
             ...(meta!.fieldLevels ? { fieldLevels: meta!.fieldLevels } : {}),
             ...(meta!.identifiers ? { identifiers: meta!.identifiers } : {}),
             ...(meta!.handleParams ? { handleParams: meta!.handleParams } : {}),
+            ...(meta!.aggregate ? { aggregate: meta!.aggregate } : {}),
+            ...(meta!.revision ? { revision: meta!.revision } : {}),
+            ...(c.statistical === true ? { statistical: true } : {}),
             description: t.description ?? '',
             inputSchema: t.inputSchema ?? { type: 'object' },
           });

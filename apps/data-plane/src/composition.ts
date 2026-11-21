@@ -2,12 +2,13 @@
 import { CredentialService, FixturePluginSet, HandleService, localToolsOf, PluginSetExecutable, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, WebSessionService, type AuditSink, type DekWrapper, type InputGuard } from '@guling/core';
 import { readFileSync, statSync } from 'node:fs';
 import { Ed25519TokenSigner, HandleKeyring, serviceTokenSignerFromPem, servicePublicPem, suiteFromEnv, verifiersFor, type CryptoSuite } from '@guling/crypto';
-import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgCredentialStore, PgDataPlaneSessionReader, PgHostRegistry, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
+import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgConnectorUsageStore, PgCredentialStore, PgDataPlaneSessionReader, PgHostRegistry, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileDekWrapper, FileKv, ProviderDekWrapper, SoftSmProvider } from '@guling/secrets';
 import { RegistryCatalog, validateRegistrations, type ConnectorRegistration } from './catalog.ts';
 import { HttpConnectorInvoker } from './connectors.ts';
+import { LakeTelemetry } from './lake-telemetry.ts';
 import { PluginCatalog } from './plugin-catalog.ts';
 import { PluginInvoker, routingInvoker } from './plugin-invoker.ts';
 import { HttpSupervisorClient } from './supervisor-client.ts';
@@ -167,6 +168,8 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     maxChars: dg.maxChars,
     ...(claimsSigner === undefined ? {} : { claims: (c: Record<string, unknown>) => claimsSigner.sign({ ...c, sub: 'data-plane', typ: 'data-claims', aud: String(c.aud) }, 60) }),
   };
+  const usage = new PgConnectorUsageStore(db);
+  const lakeTelemetry = new LakeTelemetry({ log });
   const busFor = (listener: ListenerClass, scoped = contextsFor(listener)) => new ToolBusService({
     ...((listener === 'personal' || listener === 'authoring') && rateLimiter !== undefined ? { rateLimiter, denialThrottle } : {}),
     ...(listener === 'personal' && dataGateway !== undefined ? { data: dataGateway } : {}),
@@ -192,6 +195,9 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     // Slow path (write execution) only; tool calls get break-glass from auth_tool_context. No `pdp` here: production
     // uses the rule PDP over ACCESS_POLICY (ADR-0022; composition.test.ts asserts it).
     breakGlass: new PgBreakGlassStore(db),
+    // Spec 027 AC9 / AC16: daily caps of statistical connectors and the lake metrics (in-process until 4.7).
+    usage,
+    observe: (o) => lakeTelemetry.observe(o),
   });
   const bus = busFor('production');
   const busNonprod = config.mcpNonprod === undefined ? undefined : busFor('nonprod');
@@ -209,6 +215,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     catalog,
     pluginCatalog,
     signer,
+    lakeTelemetry,
     async start(): Promise<{ mcp: Listening; mcpNonprod?: Listening; internal: Listening }> {
       // A master key other than the registered one would make every existing handle unresolvable: refuse to start.
       // Spec 021 AC10: under sm both schemes' fingerprints are registered (scheme 1 tenants keep their handles).

@@ -158,6 +158,8 @@ export class PgToolContextSource implements ToolContextSource {
       presetAuthor: r.preset_author === true,
       pluginDrafts: r.plugin_drafts,
       instanceClass: r.instance_class,
+      // Spec 027 AC17: no evaluation instances exist before spec 035; 035 must return the evaluation flag from auth_tool_context.
+      evaluation: false,
       hostId: r.host_id,
       domainOnly: r.domain_only === true,
       turnActive: r.turn_active === true,

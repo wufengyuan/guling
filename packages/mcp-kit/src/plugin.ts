@@ -56,9 +56,12 @@ export function defineConnector(def: { name: string; tools: readonly ToolDefinit
  * arguments, upstream errors or personal data. The bus shows it only when the tool's level is visible to the session.
  */
 export class ToolFailure extends Error {
-  constructor(message: string) {
+  /** Spec 027 AC10: optional fixed code (`^[a-z][a-z0-9-]{0,47}$`), returned as `_meta.guling.errorCode` and audited. */
+  readonly code: string | undefined;
+  constructor(message: string, code?: string) {
     super(message);
     this.name = 'ToolFailure';
+    this.code = code;
   }
 }
 

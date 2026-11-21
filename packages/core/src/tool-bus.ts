@@ -22,6 +22,8 @@ import { DATA_REFUSAL_TEXT, DATA_RESULT_MAX_CHARS_DEFAULT, DATA_TOOL_ERROR_TEXT,
 import { MOUNT_ID } from './data-plugins/mounts.ts';
 import { processDataResult } from './data-plugins/result.ts';
 import { TOOL_NAME as DATA_TOOL_NAME } from './data-plugins/declaration.ts';
+import { AGGREGATE_REASON, checkAggregate, CONNECTOR_ERROR_CODE, sourceRoleProblem, statisticalAllowed, STATISTICAL_NONPROD_TEXT } from './statistical.ts';
+import { dailyRefusal, type ConnectorUsageStore } from './statistical-budget.ts';
 
 export type ToolWriteStatus = 'awaiting' | 'approved' | 'executing' | 'executed' | 'failed' | 'unknown' | 'void';
 
@@ -103,6 +105,8 @@ export interface ToolContext {
   compositionHash?: string;
   /** Spec 044: the session's current turn start (ms); the per-turn rate limit key. */
   turnStartedAt?: number;
+  /** Spec 027 AC17: the instance runs an evaluation (spec 035). Absent = unknown = treated as an evaluation instance. */
+  evaluation?: boolean;
 }
 
 /** Active break-glass access of a session (slow path, spec 017); elapsed seconds computed by the database. */
@@ -127,6 +131,8 @@ export interface ConnectorClaims {
   purpose: Purpose;
   scope: 'own' | 'space';
   tool: string;
+  /** Spec 027 AC6: the decision's allowed level (after the personal cap); connectors choose their data source role by it. */
+  level: DataLevel;
   approvalId?: string;
 }
 
@@ -135,6 +141,21 @@ export interface ConnectorResult {
   text: string;
   /** The tool itself reported an error (no side effect assumed). */
   isError?: boolean;
+  /** Spec 027 AC10: `_meta.guling.errorCode` (already checked against CONNECTOR_ERROR_CODE by the invoker). */
+  errorCode?: string;
+  /** Spec 027 AC6: `_meta.guling.sourceRole` — the data source role the connector used (checked by the PEP). */
+  sourceRole?: string;
+}
+
+/** Spec 027 AC16: one call of a statistical connector, for the data plane's metrics and events (never values or SQL). */
+export interface StatisticalObservation {
+  tenantId: string;
+  memberId: string;
+  connector: string;
+  tool: string;
+  /** `ok`, the connector's error code, or the PEP's own: `budget-daily`, `paused-daily`, `aggregate-violation`, `source-role-invalid`, `usage-unavailable`. */
+  outcome: string;
+  nullCells?: number;
 }
 
 export interface ConnectorInvoker {
@@ -201,6 +222,12 @@ interface AuditBasis {
   compositionHash?: string;
   domainOnly?: boolean;
   suppressed?: number;
+  /** Spec 027 AC10: connector reads — the token's level, the catalog revision, the connector's error code and source role. */
+  level?: DataLevel;
+  revision?: string;
+  connectorError?: string;
+  sourceRole?: string;
+  aggregate?: { cells: number; nullCells: number } | { violation: true };
 }
 
 export interface DecisionEvents {
@@ -270,6 +297,9 @@ interface CallState {
    * handle parameters, no writes; the level cap L2 of `personal` applies).
    */
   authoring?: { allowlist: readonly { entryId: string; tool: string }[] };
+  /** Spec 027 AC17: the instance class and evaluation flag (fast path only; the slow path knows neither: statistical tools refuse). */
+  instanceClass?: string;
+  evaluation?: boolean;
 }
 
 /** Spec 043 AC4: the space's authoring allow list (`authoringToolAllowlist`), malformed items dropped (fail closed). */
@@ -331,6 +361,8 @@ export class ToolBusService {
   private readonly executable: ExecutableContentSource;
   private readonly rateLimiter: RateLimiter | undefined;
   private readonly denialThrottle: DenialThrottle | undefined;
+  private readonly usage: ConnectorUsageStore | undefined;
+  private readonly observe: ((o: StatisticalObservation) => void) | undefined;
   private readonly data: { mounts: DataMountSource; invoker: DataInvoker; formats: readonly IdentifierFormat[]; maxChars: number; claims?: (claims: Record<string, unknown>) => string } | undefined;
   /** Spec 044 security L4: catalog cache by mount and generation. */
   private readonly dataCatalogs = new Map<string, { generation: number; tools: DataToolDescriptor[] }>();
@@ -367,6 +399,10 @@ export class ToolBusService {
     rateLimiter?: RateLimiter;
     /** Spec 044 (security L3): first denial per (session, reason) per minute is audited, the rest counted. */
     denialThrottle?: DenialThrottle;
+    /** Spec 027 AC9: daily caps of statistical connectors (absent = their calls refuse). */
+    usage?: ConnectorUsageStore;
+    /** Spec 027 AC16: called once per statistical connector call (the data plane's lake metrics). */
+    observe?: (o: StatisticalObservation) => void;
     /** Spec 044: the data gateway (personal listener only). */
     data?: { mounts: DataMountSource; invoker: DataInvoker; formats: readonly IdentifierFormat[]; maxChars?: number; claims?: (claims: Record<string, unknown>) => string };
   }) {
@@ -393,6 +429,8 @@ export class ToolBusService {
     this.executable = deps.executable ?? new NoThirdPartyContent();
     this.rateLimiter = deps.rateLimiter;
     this.denialThrottle = deps.denialThrottle;
+    this.usage = deps.usage;
+    this.observe = deps.observe;
     this.data = deps.data === undefined ? undefined : { ...deps.data, maxChars: deps.data.maxChars ?? DATA_RESULT_MAX_CHARS_DEFAULT };
   }
 
@@ -462,6 +500,8 @@ export class ToolBusService {
         pluginDrafts,
         ...(personal ? { personal: { turnActive: found.turnActive === true, domainOnly: authoring || found.domainOnly === true, executableSinceRebuild: found.executableSinceRebuild === true, ...(found.kernelVersion === undefined ? {} : { kernelVersion: found.kernelVersion }), ...(found.compositionHash === undefined ? {} : { compositionHash: found.compositionHash }), ...(found.turnStartedAt === undefined ? {} : { turnStartedAt: found.turnStartedAt }) } } : {}),
         ...(authoring ? { authoring: { allowlist: authoringAllowlistOf(found.config) } } : {}),
+        ...(typeof found.instanceClass === 'string' ? { instanceClass: found.instanceClass } : {}),
+        ...(typeof found.evaluation === 'boolean' ? { evaluation: found.evaluation } : {}),
       },
     };
   }
@@ -601,7 +641,7 @@ export class ToolBusService {
       const state = r.state ?? (await this.stateOf(r.ctx));
       // No arguments here: the identifying-parameter rule does not apply, every call is decided again (spec 017 AC4).
       // Spec 036 AC4: a preset narrows the list (platform tools aside); the PDP input stays the space allowlist.
-      return this.toolsFor(state).filter((t) => this.decideFor(state, t, undefined).decision !== 'deny' && this.presetAllows(state, t) && !(state.trial && trialActionOf(t, 'allow') === 'refuse-builtin'));
+      return this.toolsFor(state).filter((t) => this.statisticalAllows(state, t) && this.decideFor(state, t, undefined).decision !== 'deny' && this.presetAllows(state, t) && !(state.trial && trialActionOf(t, 'allow') === 'refuse-builtin'));
     } catch {
       return [];
     }
@@ -664,6 +704,8 @@ export class ToolBusService {
     }
     const tool = this.toolFor(state, toolName);
     if (tool === undefined) return this.denied(ctx, toolName, '工具不存在或暂不可用');
+    // Spec 027 AC17: statistical connectors only in personal, production space and executor instances (before anything else).
+    if (!this.statisticalAllows(state, tool)) return this.personalDenied(ctx, toolName, 'statistical-nonprod', STATISTICAL_NONPROD_TEXT, state);
     if (state.personal !== undefined && (await this.egressFlagStale(state, tool))) return this.personalDenied(ctx, toolName, 'egress-flag-stale', EGRESS_FLAG_STALE_TEXT);
     const d = this.personalCap(state, this.decideFor(state, tool, args));
     // Spec 043 AC4: an authoring session never writes (no approval, no connector call): audited like a trial write.
@@ -683,7 +725,7 @@ export class ToolBusService {
   }
 
   /** Spec 039: `tool.denied` with a reason (audit first, fail closed), then the fixed text. */
-  private async personalDenied(ctx: CredentialContext, tool: string, reason: 'outside-turn' | 'egress-flag-stale' | 'executor-in-personal-instance' | 'rate-limited' | 'rate-unavailable', text: string, state?: CallState): Promise<ToolCallResult> {
+  private async personalDenied(ctx: CredentialContext, tool: string, reason: 'outside-turn' | 'egress-flag-stale' | 'executor-in-personal-instance' | 'rate-limited' | 'rate-unavailable' | 'statistical-nonprod', text: string, state?: CallState): Promise<ToolCallResult> {
     // Spec 044 security L3: a storm of the same denial is audited once per minute; the rest is counted and summarised.
     if (await this.throttled(ctx, reason, 'guling')) return fail(text);
     try {
@@ -790,6 +832,11 @@ export class ToolBusService {
     const state = { ctx: { tenantId, memberId: '', spaceId, sessionId: '', instanceId: '', parentSessionId: null }, toolAllowlist: config.toolAllowlist, pluginDrafts: null } as unknown as CallState;
     const r = this.dataProfileOf(state);
     return { involvesPatientData: r.involved, reasons: r.reasons };
+  }
+
+  /** Spec 027 AC17: a statistical connector's tool in this instance (non-statistical tools are always allowed here). */
+  private statisticalAllows(state: CallState, tool: ToolDescriptor): boolean {
+    return tool.statistical !== true || statisticalAllowed({ instanceClass: state.instanceClass, trial: state.trial, evaluation: state.evaluation });
   }
 
   /** Platform tools (connector null) are not governed by the allowlist, so not by a preset either. */
@@ -987,16 +1034,21 @@ export class ToolBusService {
   /** The scope comes from the decision only (spec 017 AC5); the purpose was accepted by the PDP. */
   private claimsOf(state: CallState, tool: ToolDescriptor, d: Decision, approvalId?: string): ConnectorClaims {
     const c = state.ctx;
-    return { tenantId: c.tenantId, spaceId: c.spaceId, memberId: c.memberId, sessionId: c.sessionId, purpose: state.purpose as Purpose, scope: d.scope, tool: tool.name, ...(approvalId ? { approvalId } : {}) };
+    return { tenantId: c.tenantId, spaceId: c.spaceId, memberId: c.memberId, sessionId: c.sessionId, purpose: state.purpose as Purpose, scope: d.scope, tool: tool.name, level: d.allowedLevel, ...(approvalId ? { approvalId } : {}) };
   }
 
   private async read(state: CallState, tool: ToolDescriptor, args: Record<string, unknown>, d: Decision): Promise<ToolCallResult> {
-    const basis = this.basisOf(state, d);
+    // Spec 027 AC10: connector reads audit the token's level and the catalog revision.
+    const basis: AuditBasis = { ...this.basisOf(state, d), level: d.allowedLevel, ...(tool.revision === undefined ? {} : { revision: tool.revision }) };
     let call: { args: Record<string, unknown>; resolved: Map<string, string> };
     try {
       call = await this.resolveHandles(state, tool, args);
     } catch (error) {
       return this.denied(state.ctx, tool.name, this.handleRefusal(error), basis);
+    }
+    if (tool.statistical === true) {
+      const refused = await this.dailyBudget(state, tool);
+      if (refused !== undefined) return this.statisticalDenied(state, tool, refused.code, refused.text, basis);
     }
     let result: ConnectorResult;
     try {
@@ -1004,6 +1056,10 @@ export class ToolBusService {
     } catch (error) {
       return this.denied(state.ctx, tool.name, error instanceof ToolCallRefusal ? error.text : '工具暂不可用', basis);
     }
+    if (typeof result.errorCode === 'string' && CONNECTOR_ERROR_CODE.test(result.errorCode)) basis.connectorError = result.errorCode;
+    if (result.sourceRole !== undefined && typeof result.sourceRole === 'string' && result.sourceRole.length <= 8) basis.sourceRole = result.sourceRole;
+    const review = await this.statisticalReview(state, tool, d, result, call.args, basis);
+    if (review !== undefined) return review;
     let shaped: Shaped;
     try {
       shaped = await this.shape(state, tool, d, result, call.resolved);
@@ -1022,7 +1078,60 @@ export class ToolBusService {
       return fail('服务暂不可用');
     }
     this.emit(state.ctx, payload);
+    if (tool.statistical === true) this.observed(state, tool, result.errorCode ?? (result.isError === true ? 'error' : 'ok'), basis);
     return { isError: result.isError === true, text: truncate(shaped.text) };
+  }
+
+  /** Spec 027 AC9: the daily caps (one counting statement before the connector); a counting failure refuses. */
+  private async dailyBudget(state: CallState, tool: ToolDescriptor): Promise<{ code: string; text: string } | undefined> {
+    if (this.usage === undefined) return { code: 'usage-unavailable', text: REASON.unavailable };
+    try {
+      return dailyRefusal(await this.usage.count(state.ctx.tenantId, tool.connector!, state.ctx.memberId), tool.aggregate !== undefined);
+    } catch {
+      this.log({ level: 'alert', event: 'pep.usage-unavailable', tenantId: state.ctx.tenantId, connector: tool.connector });
+      return { code: 'usage-unavailable', text: REASON.unavailable };
+    }
+  }
+
+  /**
+   * Spec 027 AC6 / AC8 / AC9, after the connector call and before redaction: narrow answers are counted; a statistical
+   * connector's successful result must name its source role within max(L1, level); an aggregate result must pass the
+   * grid review. A refusal is returned (and audited); undefined lets the result through.
+   */
+  private async statisticalReview(state: CallState, tool: ToolDescriptor, d: Decision, result: ConnectorResult, args: Record<string, unknown>, basis: AuditBasis): Promise<ToolCallResult | undefined> {
+    if (tool.statistical === true && result.errorCode === `${tool.connector}-narrow`) {
+      await this.usage?.narrow(state.ctx.tenantId, tool.connector!, state.ctx.memberId).catch(() => this.log({ level: 'alert', event: 'pep.usage-unavailable', tenantId: state.ctx.tenantId, connector: tool.connector }));
+    }
+    if (result.isError === true) return undefined;
+    if (tool.statistical === true && sourceRoleProblem(result.sourceRole, d.allowedLevel) !== undefined) {
+      this.log({ level: 'alert', event: 'lake.source-role-invalid', tenantId: state.ctx.tenantId, connector: tool.connector, tool: tool.name });
+      return this.statisticalDenied(state, tool, 'source-role-invalid', REASON.unavailable, basis);
+    }
+    if (tool.aggregate !== undefined) {
+      const check = checkAggregate(result.structured, tool.aggregate, args);
+      if (!check.ok) {
+        this.log({ level: 'alert', event: 'pep.aggregate-violation', tenantId: state.ctx.tenantId, connector: tool.connector, tool: tool.name, problem: check.problem });
+        basis.aggregate = { violation: true };
+        return this.statisticalDenied(state, tool, 'aggregate-violation', AGGREGATE_REASON, basis);
+      }
+      basis.aggregate = { cells: check.cells, nullCells: check.nullCells };
+    }
+    return undefined;
+  }
+
+  private statisticalDenied(state: CallState, tool: ToolDescriptor, outcome: string, text: string, basis: AuditBasis): Promise<ToolCallResult> {
+    if (tool.statistical === true) this.observed(state, tool, outcome, basis);
+    return this.denied(state.ctx, tool.name, text, basis);
+  }
+
+  private observed(state: CallState, tool: ToolDescriptor, outcome: string, basis: AuditBasis): void {
+    if (this.observe === undefined) return;
+    const a = basis.aggregate;
+    try {
+      this.observe({ tenantId: state.ctx.tenantId, memberId: state.ctx.memberId, connector: tool.connector!, tool: tool.name, outcome, ...(a !== undefined && 'nullCells' in a ? { nullCells: a.nullCells } : {}) });
+    } catch {
+      // Telemetry never changes a result.
+    }
   }
 
   // ── Data gateway (spec 044 design 2.7) ────────────────────────────────────────────────────────────────────────

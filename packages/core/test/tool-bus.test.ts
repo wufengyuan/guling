@@ -142,8 +142,8 @@ describe('REQ-DP-002 PEP 流水线（规格 010 AC2）', () => {
     const { call, calls, audits, events } = await setup({ connector: async () => ({ structured: { wards: ['3 病区'] }, text: '连接器自带的文本' }) });
     const r = await call('his_ward_list', { q: 1 });
     expect(r).toEqual({ isError: false, text: '{"wards":["3 病区"]}' });
-    expect(calls[0]!.claims).toEqual({ tenantId: T, spaceId: SPACE, memberId: MEMBER, sessionId: SESSION, purpose: 'clinical', scope: 'own', tool: 'his_ward_list' });
-    expect(called(audits)).toEqual([{ tool: 'his_ward_list', decision: 'allow', reason: '允许', scope: 'own', policy: 1 }]);
+    expect(calls[0]!.claims).toEqual({ tenantId: T, spaceId: SPACE, memberId: MEMBER, sessionId: SESSION, purpose: 'clinical', scope: 'own', tool: 'his_ward_list', level: 'L2' });
+    expect(called(audits)).toEqual([{ tool: 'his_ward_list', decision: 'allow', reason: '允许', scope: 'own', policy: 1, level: 'L2' }]);
     expect(audits[0]).toMatchObject({ actor: MEMBER, target: SESSION });
     expect(events).toEqual([{ tool: 'his_ward_list', decision: 'allow', reason: '允许' }]);
   });
@@ -726,7 +726,7 @@ describe('REQ-TEN-006 / REQ-TEN-007 数据范围义务与审计载荷（规格 0
     const b = await bus17({ ctx: { grantId: '77777777-7777-4777-8777-777777777777', regularMember: false } });
     await b.call('his_ward_list');
     expect(b.claims[0]!.scope).toBe('own');
-    expect(called(b.audits)[0]).toEqual({ tool: 'his_ward_list', decision: 'allow', reason: '允许', scope: 'own', policy: 1, grantId: '77777777-7777-4777-8777-777777777777' });
+    expect(called(b.audits)[0]).toEqual({ tool: 'his_ward_list', decision: 'allow', reason: '允许', scope: 'own', policy: 1, level: 'L2', grantId: '77777777-7777-4777-8777-777777777777' });
     expect(b.events[0]).not.toHaveProperty('breakGlass');
   });
 

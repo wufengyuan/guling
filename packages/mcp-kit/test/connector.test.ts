@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { IDENTIFYING_PARAM_WORDS, ToolFailure, normaliseParamName, createConnector, definitionProblems, type CallerContext } from '../src/index.ts';
+import { IDENTIFYING_PARAM_WORDS, ToolFailure, normaliseParamName, createConnector, definitionProblems, withResultMeta, type CallerContext } from '../src/index.ts';
 import { callToken, catalogToken, rpc, startTestConnector, testSigner } from '../src/testing.ts';
 
-const context: CallerContext = { tenantId: 't-1', spaceId: 's-1', memberId: 'm-1', sessionId: 'sess-1', purpose: 'clinical', scope: 'own' };
+const context: CallerContext = { tenantId: 't-1', spaceId: 's-1', memberId: 'm-1', sessionId: 'sess-1', purpose: 'clinical', scope: 'own', level: 'L2' };
 let c: Awaited<ReturnType<typeof startTestConnector>>;
 const seen: CallerContext[] = [];
 
@@ -23,6 +23,9 @@ beforeAll(async () => {
       },
     },
     { name: 'not_found', title: '未找到', description: '声明的失败', kind: 'read', level: 'L2', inputSchema: {}, handler: () => { throw new ToolFailure(`未找到患者${'。'.repeat(300)}`); } },
+    { name: 'coded', title: '带码', description: '带错误码的失败', kind: 'read', level: 'L1', inputSchema: {}, handler: () => { throw new ToolFailure('数据湖暂不可用', 'lake-unavailable'); } },
+    { name: 'badcode', title: '坏码', description: '错误码不合规', kind: 'read', level: 'L1', inputSchema: {}, handler: () => { throw new ToolFailure('失败', 'Bad Code!'); } },
+    { name: 'role', title: '角色', description: '报告所用角色', kind: 'read', level: 'L1', revision: 'syn-1', inputSchema: {}, handler: () => withResultMeta({ rows: [] }, { sourceRole: 'L1' }) },
     { name: 'boom', title: '出错', description: '总是出错', kind: 'read', level: 'L0', inputSchema: {}, handler: () => Promise.reject(new Error('internal db password=x')) },
   ]);
 });
@@ -116,5 +119,41 @@ describe('REQ-DP-008 mcp-kit 连接器模板（规格 010 AC5/AC6）', () => {
       expect(definitionProblems({ name: 'lab', tools: [{ ...tool, inputSchema: { [param]: z.string() } }] }), param).toEqual([]);
     }
     expect(normaliseParamName('Id_Card-No. x')).toBe('idcardnox');
+  });
+});
+
+describe('REQ-DP-002 令牌 level、错误码与结果元数据（规格 027 AC6 / AC10）', () => {
+  it('REQ-DP-002 连接器令牌缺少 level 即拒绝', async () => {
+    const { level: _l, ...noLevel } = context;
+    for (const claims of [noLevel, { ...noLevel, level: 'L4' }, { ...noLevel, level: 2 }]) {
+      const token = c.signer.sign({ sub: 'data-plane', aud: 'lab', typ: 'connector', tool: 'lab_query', ...claims }, 60);
+      expect((await rpc(c.url, token, 'tools/call', { name: 'query', arguments: { code: 'K' } })).status).toBe(401);
+    }
+    // A directory token carries no level and still lists the tools.
+    expect((await rpc(c.url, catalogToken(c.signer, 'lab'), 'tools/list')).status).toBe(200);
+  });
+
+  it('a ToolFailure code goes back as _meta.guling.errorCode; a malformed code is dropped', async () => {
+    const coded = await rpc(c.url, callToken(c.signer, 'lab', 'coded', context), 'tools/call', { name: 'coded', arguments: {} });
+    expect(coded.body.result).toMatchObject({ isError: true, content: [{ text: '数据湖暂不可用' }], _meta: { guling: { errorCode: 'lake-unavailable' } } });
+    const bad = await rpc(c.url, callToken(c.signer, 'lab', 'badcode', context), 'tools/call', { name: 'badcode', arguments: {} });
+    expect(bad.body.result.isError).toBe(true);
+    expect(bad.body.result._meta).toBeUndefined();
+  });
+
+  it('withResultMeta reports the source role; the revision is published in _meta.guling', async () => {
+    const r = await rpc(c.url, callToken(c.signer, 'lab', 'role', context), 'tools/call', { name: 'role', arguments: {} });
+    expect(r.body.result).toMatchObject({ structuredContent: { rows: [] }, _meta: { guling: { sourceRole: 'L1' } } });
+    const list = await rpc(c.url, catalogToken(c.signer, 'lab'), 'tools/list');
+    expect(list.body.result.tools.find((t: { name: string }) => t.name === 'role')._meta.guling).toMatchObject({ revision: 'syn-1' });
+  });
+
+  it('definitionProblems checks aggregate and revision declarations', () => {
+    const base = { title: 't', description: 'd', kind: 'read' as const, level: 'L1' as const, handler: () => ({}) };
+    const aggregate = { cells: 'cells', count: 'n', grid: [{ key: 'month', months: ['from', 'to'] as [string, string] }], minCell: 10, base: 5 };
+    expect(definitionProblems({ name: 'lake', tools: [{ ...base, name: 'stats', aggregate, inputSchema: { from: z.string(), to: z.string() } }] })).toEqual([]);
+    expect(definitionProblems({ name: 'lake', tools: [{ ...base, name: 'stats', aggregate, inputSchema: { from: z.string() } }] })[0]).toMatch(/parameter/);
+    expect(definitionProblems({ name: 'lake', tools: [{ ...base, name: 'stats', aggregate: { ...aggregate, minCell: 12 }, inputSchema: { from: z.string(), to: z.string() } }] })[0]).toMatch(/multiple/);
+    expect(definitionProblems({ name: 'lake', tools: [{ ...base, name: 'stats', revision: 'bad revision', inputSchema: {} }] })[0]).toMatch(/revision/);
   });
 });
