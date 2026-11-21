@@ -96,7 +96,7 @@ spec: 049-platform-review-trial
     3. T009（未开始）：合成夹具 `e2e/fixtures/dsh-plugins/platform-review-echo`（`pnpm plugin-fixtures:build --write`，含参考准备，需要镜像）、`e2e/authoring/platform-review-trial.isolation.test.ts`（AC8）、`e2e/browser/platform-review-trial.spec.ts`（AC9）；镜像按 `.tmp/p044/build-images.sh all`（`TRIVY_DIST_DIR=.tmp/p041/t001/e1/dl`，不重新下载 Trivy 库）。
     4. `pnpm stack:smoke`、`pnpm e2e`（全量）、`pnpm docs:check`、`pnpm test:contract`（回归）。
     5. 审查：实施后的安全审查（必须）、文档一致性审查。
-  - **未做的规格测试项**：AC4 `REQ-PLG-005 平台审核项的创作实例准备只从准备视图取得包且可追溯`（`authoring-market-rows.isolation.test.ts`，替身宿主）与 `REQ-PLG-005 组合时平台标志被去掉或成员停用的平台审核项被移除且组合不失败`（server 隔离）尚未编写——core 层由 `withPlatformReviewRefs` 的单测覆盖（报错 / 无行即移除、其余照常），server 隔离用例留给栈可用时补写。
+  - **AC4 的两个 server 隔离用例已补写（未运行，待执行（磁盘））**：`apps/server/test/authoring-market-rows.isolation.test.ts` 新增 `REQ-PLG-005 平台审核项的创作实例准备只从准备视图取得包且可追溯` 与 `REQ-PLG-005 组合时平台标志被去掉或成员停用的平台审核项被移除且组合不失败`（以 `/api/platform/market/imports` 导入合成归档，审核人 p2 经名单同意）；随第 2 步的隔离测试一起运行。
   - **与设计的偏离**（交协调者）：见进展日志与本步报告——草稿污染标记在仓储 SQL 中读取挂载代（不经 `ports.mountedReviewTainted`），版本的 `source_review_tainted` 在插入时由 SQL 从草稿复制（不经 `submitAuthoredVersion` 参数），并以 `market_versions_origin_guard` 拒绝去掉污染的创作版本；`authoring_system_trials` 替换为另返回 `platform`（设计写"不改"，审计 `source` 需要它）；`platform_market_trial_ref` 直接以 `platform_review_trial_admissible_internal` 判定（比经 `authoring_trial_admissible` 更窄，避免同杂凑的租户审核行放行）；`platform_market_review_mounted` 只看准备记录中 `origin = review` 的项，并排除同杂凑且该成员仍可试用的租户审核项；包决定失效另含"漏洞接受已过期但尚未做过期处理"；"立即重启"不另标会话中断（沿用成员"立即重启"路径：先发 `authoring.closed { review-item-invalid }`，再以新组合重启）。
-  - **交协调者（共享文件，本步未改）**：规格 043 修订记录注记（设计"需要同步的文档"第 8 项：AC11 / 设计第 6 节"审核项"含平台审核项；`exemptionFacts` 修正；租户审核项的同一缺口——不核对包决定撤销 / 失效、离开待审不立即重启）；`docs/07-operations/plugin-market.md`"平台审核试用"一节（第 11 项）。两者都有 9.5a 的未提交改动，未触碰。
+  - **共享文件（规格 047 提交后由协调者放行，已写入）**：规格 043 修订记录注记（第 8 项，含租户审核项的同一缺口）、`docs/07-operations/plugin-market.md`"平台审核试用"一节（第 11 项）；租户审核项缺口另记入进展日志后续。
 
