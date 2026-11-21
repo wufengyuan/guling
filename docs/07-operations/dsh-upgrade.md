@@ -33,6 +33,8 @@ pnpm kernel:check <版本>
 
 每次升级都要更新 [DSH 接触面清单](../02-architecture/kernel-surface.md)。
 
+规格 050（插件行可加载的内核包）：每次升级另按接触面清单的「规格 050 的升级复核」一节逐项核对——以 `pnpm kernel:base-rows <版本> [--bin <dsh>]` 重新生成基础行的包、形状、行级键与安装树包名，核对允许清单与新随带的包（缺省受限，开放须改方言并经安全审查），并在候选版本上复跑 `plugin-row-packages` 与 `agent-preset-row` 契约（E1–E6）。
+
 ## 4 证明零改动
 
 ```bash

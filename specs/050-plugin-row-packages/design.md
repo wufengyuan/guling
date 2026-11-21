@@ -266,6 +266,17 @@ if (verdict.code === 'kernel-package-row') return await fail('verify', 'kernel-p
 | E5 | 行 `name` 的解析基准、顺序与回落 | 同 E1 | kernel-surface 记录；`kernelTreePackages` 规则不依赖其结论 |
 | E6 | 分组 / 包含行是否被展开 | 同 E1 | 第 4 节第 4 步是否启用 |
 
+**结果（2026-11-22，rc.1 本机 `pnpm test:contract` 与 rc.2 `KERNEL_CHECK_VERSION=0.2.2-rc.2` 下的同一契约，两版本相同）**：
+
+| 编号 | 结论 |
+|---|---|
+| E1 | DSH 跳过改 `name` 的补丁（stderr `patch: name mismatch for "tool-todo" … skipping`），行保持原样、未加载新包；判定无受限行 |
+| E2 | 单独的预设行：不开启被禁用的行，子项不加载；与预设注册表行同在：子项的包代码**被加载**（标记文件写出；`personal-no-local-tools` 与 `authoring` 两种策略、两版本），但没有 ACP 会话绑定该预设，子项工具不到达模型（会话与子 agent 回合的工具清单不变）。配置键取自已安装预设包的模式：`id`、`name`、`description`、`order`、`plugins`。→ 协调者决定 1：两个版本都**不列入**允许清单 |
+| E3 | 绝对路径的 `name` 被打印为 `file://` URL 且**被加载**；相对路径按组合包自己的目录解析为 `file://`；`node:fs` 原样；三者均受限 |
+| E4 | 两版本阳性：关闭本地工具（`personal-no-local-tools`）时，不含代码的组合包以新 id 加载 `dsh-tool-bash` 使模型可见 `bash`；`dsh-tool-web`（两版本）与 `dsh-mcp-manager`（rc.2）的行出现在输出中；全部受限 |
+| E5 | profile `node_modules` 中的同名副本遮蔽安装树（副本的工具出现、`bash` 不出现）；副本加载失败时不回落到安装树；本组合自己的包从 profile 加载 |
+| E6 | 分组行不展开（子项留在 `config` 下，行级键 `group`），子项照常加载 → 第 4 步启用（方言 `nestedRestricted: true`）；`nested` 的定义取 `config` 节点**之下**的映射项（`config` 本身带 `id` / `name` 不算） |
+
 ## 修订记录
 
 - 2026-11-22 初稿（待审）。
