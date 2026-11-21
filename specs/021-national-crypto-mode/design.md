@@ -628,3 +628,91 @@ export function suiteFromEnv(env: NodeJS.ProcessEnv): CryptoSuite; // throws on 
 - 2026-11-15 注记（规格 034，步骤 5.5）：原语清单增补三行，合入时写入本设计的表格——沙箱工作区文件名与内容的加密（`sandbox_files.path_enc` / `content_enc`，租户 `columns` DEK，行键 `<文件 id>:name` / `<文件 id>:content`，随套件 alg 1 / 2）；沙箱审计的 `codeMac` / `textMac`（`TenantKeyring.hmac`，Transit HMAC，intl 为 HMAC-SHA256、sm 为 HMAC-SM3，与指令哈希同一机制）；server 复核令牌 `typ: doc-review` 的用途扩大到 `purpose: sandbox-file`（签名随 `CryptoSuite.serviceTokens`，不新增原语）。副本内比较文件变化用的 SHA-256 不是密码用途，不入清单。server ↔ 沙箱副本 / 监督进程的 TLS 1.3 归入"服务之间"行（规格 028 第 34、35 行）。
 - 2026-11-16 注记（规格 035，步骤 6.1）：原语清单增加——服务令牌 `typ: eval-judge`（server → 模型网关，评判与评测运行登记，`CryptoSuite.serviceTokens`，intl EdDSA / sm `SM2SM3`）；`/internal/review` 的 `purpose: eval-case` 复用规格 030 的 `typ: doc-review`（不新增令牌类型）；评测集版本内容杂凑经 `CryptoSuite.hash`；评测工作目录别名段 `eval-run` 经 `CryptoSuite.hmac`（同规格 026 第 6.5 节）；六个评测与反馈加密列随套件切换。
 - 2026-11-16 注记（规格 035，安全复审修订）：原语清单再增加服务令牌 `typ: eval-run`（server → 模型网关，只用于 `/internal/eval/runs/*` 评测运行登记，`CryptoSuite.serviceTokens`，intl EdDSA / sm `SM2SM3`）；`typ: eval-judge` 只用于 `/internal/eval/judge`，两者互不通用。
+- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：阶段 9 的原语清单（表 A）、明文 L2 例外清单（表 B）、阶段 9 服务拒绝 `sm` 的做法、分支 `wip/4.3c-part1` 的变基方案与待决事项，见下一节。**修订待审**（文档一致性审查；表 A、表 B 与第 4 小节另过安全审查）。
+
+## 规格修订（2026-11-21，阶段 9 之后）
+
+本节补阶段 9（规格 039–045，迁移 0021–0029）带来的变化。分支 `wip/4.3c-part1` 上本设计另有"T001 复核""实现中的偏离""2026-11-16 步骤 4.3c 拆分""第一部分审查修订"等修订记录，变基时原样带入；本节不重复。
+
+### 1 迁移与依赖
+
+- **改号**：分支上的 `0021_national_crypto.sql` 改为合入时的下一个空号（P1 之后预计 `0031`；0030 预留给规格 049）。文件内容不能原样改名：
+  - `auth_model_instance`：分支以单参数 `auth_model_instance($1)` 重建并返回 `model_key_alg`、`legacy_ok`；main 上该函数已经 0022、0023、0024、0028 四次重建，现为两参数、返回 `trial`、`instance_class`、`domain_only`、`host_id`、`kernel_version`、`composition_hash`、`member_id`、`space_id` 与回合窗口字段。改号后的迁移以 0028 的定义为起点，在其返回列上**增加** `model_key_alg`、`legacy_ok`（返回类型变化须先 `drop` 再 `create`，并恢复 0028 的授权）；`PgModelInstanceAuth.lookup` 与 `ModelInstanceAuth` 端口在 main 的 `InstanceFacts` 上增加这两个可选字段，而不是采用分支的窄类型。
+  - 授权矩阵：分支新增 `guling_sm3`、`handle_scheme_pin`、`crypto_suite_*` 等授权；main 的 `grants.isolation.test.ts` / `rls.isolation.test.ts` 已加入 `auth_data_mount`、`data_tool_catalog`、`data_report_credential_leak`、`auth_stamp_host`、`plugin_catalog_as…`、`ops_kernel_permissions_overdue` 等。两边求并，`ops` 计数按 main 的 13 / 10 再加分支的三个切换过程。
+  - `tenants_require_crypto_suite`（无平台记录即拒绝建租户）：核对阶段 9 新增的建租户路径（`bootstrap`、e2e 运行租户、隔离测试夹具）都在 `crypto_suite_init` 之后。
+  - `audit_events_reserved_types`、`audit_events_chain`：阶段 9 未重建，按分支原样；新增的审计类型（`workspace.skill-read`、`model.requested`、`data.*` 等）不受影响（只保留 `audit.alg-switched` 一类）。
+- **依赖**：`@noble/curves@2.4.0`（分支已写理由）。`pnpm-lock.yaml` 不手工合并：取 main 的锁文件后在分支的 `packages/crypto/package.json`、`packages/secrets/package.json` 上重新 `pnpm install`，核对 `minimumReleaseAge` 例外不变。
+
+### 2 表 A：阶段 9 的密码用途（AC17）
+
+"随套件"= 经 `CryptoSuite`，`intl` 行为与现状逐字节一致；`sm` 列只在第二部分启用。"例外"须交密评确认。
+
+| # | 用途 | 位置 | intl | sm | 结论与说明 |
+|---|---|---|---|---|---|
+| A1 | 中继标注签名（规格 039：个人 / 创作 / 入库宿主每次启动生成，私钥不导出；server 经固定关系登记公钥；data-plane、模型网关、包源校验） | `packages/relay-stamp`（`stamp.ts`、`verify.ts`） | Ed25519 | SM2SM3 | 随套件。标注增加算法标识（`v: 2` 或 `alg`），校验方按套件的允许集合（`Verifiers`）判定；第一部分只有 intl 路径与接口 |
+| A2 | 标注请求体摘要 `bd`、标注公钥 `keyId` | 同上 | SHA-256 | SM3 | 随套件，随 A1 的版本 |
+| A3 | 数据插件运行器调用令牌（`typ: data-call`，data-plane → 运行器）与 server → 运行器控制令牌（`typ: internal`）；连接器插件运行器的同类令牌（规格 038） | `apps/data-plane/src/data-runner-client.ts`、`plugin-invoker.ts`、`plugin-catalog.ts`、`apps/server/src/plugins.ts`、`apps/plugin-runner/src/data/api.ts`、`apps/plugin-runner/src/main.ts` | EdDSA | `SM2SM3` | 随套件（`serviceTokenSignerFromPem(suite, …)`）；运行器的校验器按套件 |
+| A4 | 内核权限待办冻结参数杂凑 `approvals.kernel_input_sha256`（规格 040） | `packages/core/src/kernel-permissions.ts`；`packages/kernel-dsh/src/driver.ts` | SHA-256 | SM3 | 随套件（持久化、绑定待办与执行）。kernel-dsh 内的冻结比较由 kernel-port 注入杂凑函数，或登记为"进程内相等比较"的例外——实现时二选一，写入 kernel-surface；`kernel-dsh` 不直接依赖 `@guling/crypto` |
+| A5 | 审计中的名称 / 路径摘要（`workspace.skill-read` 的 `nameSha256`，内核权限试用的 `pathSha256`） | `packages/core/src/sessions.ts`、`kernel-permissions.ts` | SHA-256 | SM3 | 随套件；不带密钥的摘要可被字典还原，见第 5 小节待决 1 |
+| A6 | `model.requested` 审计中的转发请求体杂凑（规格 044，NFR-SEC-009） | `apps/model-gateway/src/http.ts` | SHA-256 | SM3 | 随套件（审计证据） |
+| A7 | 数据插件工具定义指纹（确认的"签名一致"，规格 044）与声明、目录代次的规范 JSON 摘要 | `packages/core/src/data-plugins/confirmation.ts`、`service.ts` | SHA-256 | SM3 | 随套件。切换后已存指纹全部不一致，工具回到"待确认"（失败即拒绝方向；第二部分写入切换手册） |
+| A8 | 插件源码包与清单杂凑、规则摘要（规格 038） | `packages/core/src/plugins/rules.ts` | SHA-256 | SM3 | 随套件（兑现规格 038 设计第 850 行的注记） |
+| A9 | preset 内容杂凑、说明文件杂凑与工作目录段 `~p<h>`（规格 036） | `packages/core/src/presets/*` | SHA-256 | SM3 | 随套件（兑现规格 036 注记） |
+| A10 | 入库报告中被裁剪路径的 HMAC（每任务密钥，规格 041） | `apps/runtime-host/sandbox/intake.ts` | HMAC-SHA256 | HMAC-SM3 | 随套件：入库宿主把套件标识随任务传入沙箱脚本（沙箱内只有 `node:crypto`，OpenSSL 提供 SM3） |
+| A11 | 市场 / 平台归档内容地址与完整性 `archive_sha256`、创作草稿归档杂凑；包源路径、标注视图 `vw`、入库核对、`market:import --expect-sha` | `packages/core/src/market/*`、`dsh-plugins/*`、`authoring/authoring-service.ts`、`apps/package-source`、`apps/runtime-host/sandbox/intake.ts`、`tools/plugin-archive` | SHA-256 | **待决**（第 5 小节待决 2） | 第一部分登记为"例外候选（外部格式）"，不改；`--expect-sha` 由域外的 `plugin-archive:pack` 计算，公共注册表记录也以它为键 |
+| A12 | npm 完整性值 `sha512-…` | `intake-worker.ts`、`intake.ts`、`dsh-plugins/archive.ts` | SHA-512 | **例外（外部格式）** | npm 规定的格式 |
+| A13 | 外部发布物的固定杂凑：gVisor（SHA-512）、pnpm 二进制、Trivy 漏洞库、启动器白名单、seccomp 生成 | `apps/runtime-host/src/launcher/main.ts`、`apps/runtime-host/image/*`、`apps/plugin-runner/image/*`、`tools/plugin-archive/src/vulndb.ts` | SHA-256 / SHA-512 | **例外（外部格式）** | 发布方给出的杂凑 |
+| A14 | 个人 / 创作实例键、组合哈希与 profile 杂凑 | `packages/core/src/personal-instances.ts` | SHA-256 | **例外（非密码用途）** | 路由与变化检测，比较双方都是古灵；与"实例路由键"同类 |
+| A15 | 数据插件句柄命名空间 `dp-…`、数据沙箱 id、挂载 id | `packages/core/src/data-plugins/confirmation.ts`、`mounts.ts` | SHA-256 | **例外（非密码用途）** | 标识派生，已持久化于句柄命名空间，不随套件变化 |
+| A16 | 有效插件集缓存键、市场冲突咨询锁键、沙箱规格摘要、标识格式摘要 | `dsh-plugins/effective-set.ts`、`market/conflicts.ts`、`apps/plugin-runner/src/data/sandboxes.ts`、`apps/model-gateway/src/main.ts` | SHA-256 | **例外（非密码用途）** | 缓存与一致性核对 |
+| A17 | 包源日志中的成员摘要 `memberSha`（12 位） | `apps/package-source/src/server.ts` | SHA-256 | **例外（非密码用途）** | 日志关联；见第 5 小节待决 1 |
+| A18 | 插件运行器控制密钥的等长比较 | `apps/plugin-runner/src/auth.ts`、`apps/runtime-host/src/personal/host.ts` | SHA-256 | **例外（非密码用途）** | 与"runtime-host 共享密钥比较"同类 |
+| A19 | 个人监听 mTLS（中继 → 模型网关 / 数据平面 / 包源，开发 CA） | `packages/relay-stamp`、`packages/tls` | TLS 1.3 | 例外（同"服务之间"行） | TLCP 随 8.2；证书由 4.12 改为 `pki-internal/` 签发 |
+
+随机数（`randomBytes`、`randomUUID`）归入已有"随机数"行；数据源凭据只存于 OpenBao KV，古灵不做密码运算。
+
+### 3 表 B：阶段 9 的 `L2 加密:否` 列（AC19 的例外清单）
+
+`platform_plugin_versions.decision_comment`、`withdrawn_reason`；`platform_archive_chunks.data`；`plugin_package_decisions.reason`、`compensating_control`；`market_versions.decision_comment`、`withdrawn_reason`；`market_archive_chunks.data`；`authoring_drafts.source_path`、`root_name`、`root_version`、`details`；`authoring_draft_chunks.data`（共 13 列）。
+
+- 不加密的理由（迁移注释原文）：写入前经敏感数据检测、命中即为占位；归档分块是插件代码，入库扫描通过后才写入。它们由平台或租户的审核流程读取，列加密不改变谁能读。
+- 阶段 9 没有新增 L3 列。阶段 9 中可能含 L3 的内容都落在已加密的列里：个人实例上报的工具事件与数据插件结果进入 `session_events.payload_enc`；内核权限待办的标题与问题进入 `approvals.*_enc`；数据网关的审计不含参数值与结果（规格 044 设计"审计"）。
+- 0001–0020 中仍为 `L2 加密:否` 的列（如 `members.login`、`entity_handles.handle`）在实现时由测试列出，一并写入清单。
+
+### 4 阶段 9 服务拒绝 `sm`（AC18）
+
+| 进程 | 做法 |
+|---|---|
+| 个人 / 创作 / 入库宿主（`apps/runtime-host` 的 personal host 与中继）、启动器 | 入口读取 `GULING_CRYPTO`，经 `suiteFromEnv` 拒绝；它们签发标注（A1），因此必须读 |
+| 包源 `apps/package-source` | 同上（校验标注） |
+| 插件运行器与数据插件运行器 `apps/plugin-runner` | 同上（校验令牌，A3） |
+| 入库沙箱脚本、数据沙箱内进程 | 不读该变量；由宿主传入的套件标识决定（A10），宿主已拒绝 `sm` |
+
+compose 向以上服务传入 `GULING_CRYPTO`（分支已对 server、archiver、data-plane、连接器、网关这样做）。
+
+### 5 待决事项（交协调者）
+
+1. **不带密钥的摘要**（A4 的持久化值、A5、A17）：参数、技能名、路径可能很短，SHA-256 / SM3 可被字典还原。建议与指令哈希一样改为租户密钥 HMAC（`TenantKeyring.hmac`）；这是行为变化，须安全审查，不在第一部分的"逐字节一致"范围内。缺省：第一部分只经套件，登记为风险，待安全审查决定。
+2. **市场归档内容地址在 `sm` 下**（A11）：（a）登记为外部格式例外，完整性另由入库时的 npm 完整性值与审核记录保证；（b）增加 SM3 摘要列，二者并存。第二部分（8.2）决定；建议（a），因为 `--expect-sha` 与公共注册表记录都在域外生成。
+3. **阶段 9 的密钥轮换**：中继标注密钥每次启动生成、不轮换；数据插件运行器与插件运行器的控制密钥在 `tools/stack/src/plugin-runner-keys.ts`。`sm` 下的生成与分发随第二部分。
+
+### 6 分支 `wip/4.3c-part1` 的变基方案
+
+分支只有一个提交（4267052，219 个文件）。以 `git merge-tree ed8c772 main wip/4.3c-part1`（只读）核对：
+
+- **无冲突、可直接带入（144 个只在分支改动的文件）**：`packages/crypto/**`（main 自分支点以来未改动该包）；`packages/secrets` 的新增文件（`kv-store.ts`、`provider-keys.ts`、`soft-sm-provider.ts`、`soft-kek-gate.ts`）；`tools/forensics/**`；`deploy/compose/openbao/policies/sm/*.hcl`；`packages/db/src/crypto-suite.ts`、`audit-*.ts`、`archive.ts`、`backfill.ts`、`sso.ts`、`entity-handles.ts`；`packages/core` 的 `audit.ts`、`credentials.ts`、`entity-handles.ts`、`identity.ts`、`oidc-login.ts`、`web-sessions.ts`、`archive/*`、`envelope/*`、`crypto-info.ts`；三个删除（`apps/data-plane/src/backfill-handles.ts` 及其测试、`packages/crypto/src/legacy-handles.ts`）；分支的全部新测试。
+- **文本冲突（须手工合并）**：`.dependency-cruiser.cjs`；`apps/data-plane/src/{catalog,composition,main}.ts`；`apps/model-gateway/src/main.ts`；`apps/server/src/{composition,config,context,main}.ts`；`deploy/compose/docker-compose.yml`；`docs/07-operations/README.md`；`package.json`（脚本两处）；`packages/core/src/{console,index,model-gateway}.ts`；`packages/core/test/workspace.test.ts`；`packages/db/src/{index,model-gateway}.ts`；`packages/db/test/{grants,rls}.isolation.test.ts`；`tools/stack/src/cli.ts`；`docs/04-api/openapi/model-gateway.yaml`；本规格 `spec.md` 的修订记录。原则：保留 main 的阶段 9 接线，再把分支的套件注入（`suite`、`serviceTokenSignerFromPem`、`startCryptoSuite`、`ProviderDekWrapper`）加到 main 的形态上；冲突的两边都是"新增"，没有一处需要舍弃 main 的行为。
+- **重新生成、不手工合并**：`docs/05-database/generated/**`（`pnpm db:docs`）；`packages/contracts/src/generated/**`（`pnpm gen:contracts`，YAML 由协调者合并）；`pnpm-lock.yaml`（第 1 小节）。
+- **文本无冲突、语义须改**：
+  - 迁移改号与 `auth_model_instance`（第 1 小节）；
+  - `HandleService.collector` 在分支上改为异步：main 的 `tool-bus.ts` 第 927 行（分支已改）之外，数据插件路径第 1187 行是 main 新增的同步调用，须加 `await`；
+  - main 新增的 `Ed25519TokenSigner` 直接使用者（`apps/data-plane/src/plugin-catalog.ts`、`plugin-invoker.ts`、`apps/plugin-runner/src/main.ts`、`apps/plugin-runner/src/data/main.ts`、`apps/server/src/plugins.ts`）与表 A 的各行改为经套件；
+  - `sm` 策略集：main 在 `guling-ops.hcl` 与 `guling-server.hcl` 增加了数据源凭据路径（`kv/data/guling/data-sources/+/+` 等），`policies/sm/` 的对应文件同步增加；分支的策略矩阵测试 `openbao-policies.isolation.test.ts` 加入这些路径与阶段 9 的主体（运行器、个人宿主）；
+  - 分支的 `tools/stack/test/crypto-usage.test.ts` 会因阶段 9 的直接调用失败，按表 A 扩展例外清单；
+  - main 的 `e2e/bench/pep.bench.ts` 自 9.1 起 plain 场景无法建会话（进展日志 9.6），分支对该文件的改动只是导入，合并后仍须修复该场景才能作 4.4 / 4.8 / 4.11 / 4.10 的基线。
+- **本地环境**：进展日志 2026-11-16 记录本地开发库曾应用分支的 0021；合入后的验证一律 `pnpm stack:reset` 全新栈。
+
+### 7 分支遗留的审查项
+
+- **代码安全审查低项**（进展日志 2026-11-16）：intl 校验方按套件拒绝 SM 格式、`ops_crypto_switch_to_sm` 在第二部分前拒绝、口令重算改为比较并替换、`sm` 工具按开关拒绝——分支设计的"第一部分审查修订"记录与代码中均已出现（`checkpointSigAlgs`、`handleSchemes`、`crypto.sm-not-enabled` 守卫、`password.rehash-skipped`、`policySetFor`），但提交说明写明修复未跑完测试：合入时逐项复核并补跑。
+- **文档一致性 9 项**：原审查清单未入库；按分支 tasks T016 标为已完成、而分支上实际没有改动的文件重建为：ADR-0016、ADR-0019、ADR-0021、ADR-0023、ADR-0024、ADR-0025 的"补充（ADR-0026，4.3c 第一部分）"（6 项，ADR-0019 / 0025 另记句柄回填子命令已删除）；ADR-0020 修订记录的 `glm4_` 行与 ADR-0026 的 accepted / 两部分实施行；arc42（11 的 R30 与 R10 / R14 / R19、05 的 `CryptoProvider`、07 的 `GULING_CRYPTO`、12 术语）；`docs/05-database/design.md` 的迁移与 `platform_crypto_suite` 与 `docs/06-roadmap/step-4.3-split.md`。实施代理须向协调者核对原清单。

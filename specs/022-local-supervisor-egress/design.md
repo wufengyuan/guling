@@ -502,3 +502,49 @@ Ollama 宿主进程，`qwen2.5:7b` Q4，`format: json`、`temperature 0`、`num_
   - **收紧（合入时写入第 1 节）**：生产中被 `KB_EMBEDDER`、`KB_RERANKER` 或 `SUPERVISOR` 引用的 `egress: false` 后端必须为 `https` 且配置 `caFile`（只信任该文件中的 CA，不用系统信任库），否则网关拒绝启动；对应规格 028 连接清单新增的第 33 行。本地栈的宿主 Ollama（`http://host.docker.internal:11434`）只在非生产允许。
 - 2026-11-15 注记（规格 034，步骤 5.5）：复核接口 `/internal/review` 的 server 请求体形态 `purpose` 由 `document | artifact` 扩为 `document | artifact | sandbox-file`（沙箱工作区的用户上传文件）：只经 server 的 `typ: doc-review` 令牌、只用域内监督后端、不读写复核缓存、截止 30 s、低优先级类、单次 ≤ 2,000,000 码点（分批），返回的 `identifiers` 非空即把文件判为 L3 并拒绝接收；复核不可用即拒绝上传。沙箱代码输出按普通工具结果经 data-plane 的 AC6 注入复核，不新增形态。
 - 2026-11-16 注记（规格 035，步骤 6.1，ADR-0040 对 ADR-0020 / 0027 的修订）：网关内部监听新增 `POST /internal/eval/judge`（`EVAL_JUDGE` 只能引用 `egress: false` 且通过域内地址校验的后端，生产须 `https` + `caFile`，未配置 404，不改投、不缓存）与 `/internal/eval/runs/{runId}`（登记 `cloudForbidden` 与哨兵、删除、计数；对 `kernel_instances.eval_run_id` 非空的实例，未登记即拒绝，`cloudForbidden` 时拒绝 `egress: true` 后端）；`/internal/review` 的 `purpose` 增加 `eval-case`（server 令牌 `typ: doc-review`，不读写复核缓存）；评测实例的出域复核缓存只用（租户, 实例）作用域，不读写（租户, 空间）作用域。
+- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：监听覆盖、数据网关复核接线、preset 复核、负载生成器、迁移号与测试，见下一节。**修订待审**（文档一致性与安全审查）。
+
+## 规格修订（2026-11-21，阶段 9 之后）
+
+对应规格同名一节的 AC12–AC16。
+
+### 1 监听与管线（AC12）
+
+- 出域管线（规则 → `l3-marker` 预留位 → 监督复核 → 别名 → 转发 → 还原）放在 `ModelGatewayService` 中，四类监听（`listenGateway` 的生产 / 非生产两种、`listenPersonal` 的个人 / 创作两种）共用；不在监听层复制。监听层只负责认证（凭据、mTLS、中继标注、`ListenerGuard`），之后把同一个请求对象交给服务。
+- 别名锚点 = 套件杂凑(租户 ‖ 实例 ‖ 规范化前缀) 不变。个人实例按（租户、成员、空间、用途）划分，因此"同前缀会话共用别名"的剩余收窄到同一成员、同一用途的会话（R19 (b) 改写）。
+- 复核缓存作用域：个人与创作实例只用（租户, 实例）作用域，不读写（租户, 空间）作用域（与评测实例相同的理由：实例里可能有第三方插件，不让一个实例的判定结果惠及他人）。
+- `/internal/*` 只在内部监听（`MODEL_GATEWAY_INTERNAL_HOST`，app 网络）；生产、非生产、个人、创作四类监听对该前缀一律 404（测试逐类断言）。
+- ADR-0045 的"改投域内"：路由决策先于出域管线；被改投的请求不进入复核与别名，`model.requested` 记 `rerouted: true`（字段名由实现定，登记 AsyncAPI / 审计类别）。
+
+### 2 后端配置（AC1 修订）
+
+- `MODEL_BACKENDS_FILE` 由 server 与网关挂载；网关删除 `BACKENDS` 环境变量，compose 与 `tools/stack` 同步；`DEFAULT_LOCAL` 必须 `egress: false`，同时作为个人实例"改投域内"的目标。
+- 迁移（下一个空号）只改 `model_catalog.backend` 与 `model_usage.backend` 的约束；阶段 9 未改这两列（核对 0021–0029）。
+
+### 3 数据网关（AC13）
+
+- 位置：`packages/core` 的数据插件结果处理（`processDataResult` 之后、`ToolBusService.callData` 返回之前），由 data-plane 组合根注入复核客户端（与连接器结果同一个客户端与令牌 `typ: review`）。本步由数据平面（DP 文件集）实施；`packages/core/src/data-plugins/**` 在规格 046 实施期间由其实施代理改动，本步须在 9.6a 合入后开始（P1 已完成即满足）。
+- 复核单元的提取复用 AC5；结果以字段为准，非 JSON 部分已被规格 044 丢弃，不另处理。
+- 截止时间：`SUPERVISOR_TOOL_DEADLINE_MS`（默认 15000）与数据挂载的调用时限取小；超时即拒绝。
+- 元数据：数据插件 `tools/list` 的观察（`observedToolProblem`）增加复核；结果写入既有的 `blocked` 原因。
+- 测试：`packages/core/test/data-plugins-review.test.ts` · `REQ-DP-005 数据插件结果：监督标记替换、复核失败拒绝且审计照写、元数据标记不收录、复核失败不改已确认工具`；`apps/data-plane/test/data-gateway-review.isolation.test.ts` · `NFR-SEC-004 数据插件结果经复核接口、实例查找接受个人实例且校验租户`。
+
+### 4 preset 复核（AC14）
+
+- 网关 `apps/model-gateway/src/review.ts` 按规格 036 设计"`pr1` 复核"实现（含规格 037 注记的第 6 类，若 6.3 尚未实施则不含）。server 的 preset 提交接线在 `packages/core/src/presets/service.ts`。
+- 测试：`apps/model-gateway/test/review-preset.test.ts` · `REQ-EGR-003 pr1：严格输出、类别表外即不可用、不读写缓存、只用 SUPERVISOR`；`packages/core/test/presets.test.ts` · `REQ-FAC-002 提交：flagged 退回、不可用 503 且保持 editing、ok 只到 submitted`。
+
+### 5 基准（AC15）
+
+- `e2e/bench/egress.bench.ts` 增加 `--listener personal | production`（缺省 personal）。个人监听的客户端：以开发 CA 签发的测试宿主证书（`stack:up` 已生成个人宿主证书的同一机制），以测试宿主密钥签中继标注；测试宿主经 server 的固定关系登记接口登记（只在 `NODE_ENV` 非生产时可用的测试路径，或直接经运维函数写入固定行——实现时二选一，须安全审查）。不启动 DSH。
+- `e2e/bench/pep.bench.ts` 的 plain 场景自 9.1 起无法建会话（进展日志 9.6）；本步不依赖它，但 4.8 / 4.11 / 4.10 依赖，修复归入 4.8 的任务。
+
+### 6 测试名（增补"验收标准 → 测试"）
+
+| AC | 测试 |
+|---|---|
+| AC12 | `apps/model-gateway/test/listeners.isolation.test.ts` · `REQ-EGR-003 四类监听：出域请求同一管线、监督标记拒绝、别名判据 (a)、/internal 404、改投域内不复核` |
+| AC13 | 见第 3 小节 |
+| AC14 | 见第 4 小节 |
+| AC15 | `pnpm bench:egress --listener personal` 与 `--listener production` · `NFR-PERF-003` |
+| AC16 | `experiments/presets-6.2/e1f-conflicts.ts`（C2）结果写入 R99；external-verification 条目 |

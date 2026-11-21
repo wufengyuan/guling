@@ -99,3 +99,36 @@ spec: 022-local-supervisor-egress
   - 运行完成的定义中的全部检查：`pnpm check`、`pnpm test:contract`、`pnpm test:isolation`、`pnpm stack:up && pnpm stack:smoke`。4.3c 已合入时，另以 `GULING_CRYPTO=sm` 各跑一次。
   - 送安全、内核边界、文档一致性三项审查。
   - 更新路线图与进展日志。
+
+## 规格修订（2026-11-21，阶段 9 之后）
+
+前置更新：4.3a、4.3b 已完成；4.3c 第一部分已合入（`CryptoSuite` 直接使用，不再提供临时实现；`GULING_CRYPTO=sm` 的重跑随 8.2，T014 中该项删除）；P1 已完成（9.6a 合入后才改数据网关的结果路径）。本步与 4.8 并行（文件集 GW ∥ DP 连接器部分）；T017 改 `packages/core` 的数据插件结果处理，与 4.8 / 4.11 无交叉，但须与协调者确认当时没有其他实施代理在改 `packages/core/src/data-plugins/**`。
+
+改动的既有任务：
+
+- T001 增加：个人监听与创作监听上真实 DSH 请求的回放行为（同 T001 原项，经 sim-model 记录观察）；宿主 Ollama `qwen2.5:7b` 是否仍可用（`ollama list`）。
+- T002 增加：删除网关的 `BACKENDS` 环境变量，改读 `MODEL_BACKENDS_FILE`（个人与创作监听同用）；`DEFAULT_LOCAL` 作为 ADR-0045 改投域内的目标；迁移取下一个空号（不是 0022）。
+- T009 增加：`/internal/review` 的实例查找接受 `personal`（及 4.10 之后的 `executor`）类别并校验租户。
+- T012 按规格 AC15：负载生成器经个人监听（缺省）与生产监听各跑一次。
+- T014 删除"另以 `GULING_CRYPTO=sm` 各跑一次"；增加 `pnpm e2e` 与 `pnpm runtime-personal:image:check`（个人监听改动）。
+
+新增任务：
+
+- [ ] T015 四类监听共用出域管线（AC12）——测试先行：`listeners.isolation.test.ts`；个人与创作实例的复核缓存只用实例作用域；四类监听 `/internal/*` 404；改投域内不复核。
+
+  验证：`pnpm test`；`pnpm test:isolation`。
+- [ ] T016 preset 复核 `pr1`（AC14，R100）——测试先行：`review-preset.test.ts`、`presets.test.ts`；R100 改写（协调者登记风险表）。
+
+  验证：`pnpm test`；`pnpm stack:smoke` 增加 `presetReviewCheck`（脚本化监督标记一个 preset 提交）。
+- [ ] T017 数据网关结果与元数据复核（AC13）——测试先行：`data-plugins-review.test.ts`、`data-gateway-review.isolation.test.ts`；冒烟增加 `dataSupervisorInjectionCheck`（合成数据插件返回含注入标记的值，被替换）。
+
+  验证：`pnpm test`；`pnpm test:isolation`；`pnpm stack:smoke`；`pnpm plugin-runner:image:check`（运行器未改则 `--no-build`）。
+- [ ] T018 R99 重测（AC16）：在本地 `qwen2.5:7b` 上重跑规格 036 的 E1(f) C2，数值写入进展日志与 R99；生产编排模型上的重跑登记 external-verification（协调者）。
+
+  验证：进展日志条目；external-verification 条目。
+- [ ] T019 完成即 `done (emulated)`：生产推理硬件、生产监督模型、R99 生产重跑登记 external-verification；更大的本地监督模型（下载 > 5 GB）须先征得用户同意。
+
+## 修订记录
+
+- 2026-11-15 初稿与审查修订（见设计修订记录）。
+- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：前置更新，T001 / T002 / T009 / T012 / T014 改动，新增 T015–T019。**修订待审**。

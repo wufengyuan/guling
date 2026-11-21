@@ -427,3 +427,43 @@ catalog/synthetic.json
 - 2026-11-15 起草（draft）。
 - 2026-11-15 按文档审查（9 项）与安全审查（2 高 4 中 4 低）修订（对应关系见规格修订记录）：完整格表与 `grid`；`space-only` 只限合成；过滤与排序列限制；`statistical` 声明与格键检查；每日上限（迁移 0026）、单副本、互补保护；事务内 `SET LOCAL` 并核对；每个数据集独立角色与扩展、成员关系、`TEMP` 自检、启动即停用；生产拒绝合成与通配；截顶平均；审计 `level` / `sourceRole`；遥测由 data-plane 代生成、`lake-narrow-burst` 为指标规则；OpenBao 专用监听；`minCell % base === 0` 与反例；TLS 1.3；假名改为种子化排列；验收标准 → 测试表带需求列。
 - 2026-11-15 按复审（均通过）的收尾修改：统计型连接器的 `l0Tools` 清单与收录测试；R50 增加专用监听暴露的未认证端点与 T001 核实项；遥测表改用告警目录级别 C / W，每个告警只有一条规则；验收标准 → 测试表增加 NFR-CMP-001 行。
+- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：实例类别上限的接线、非生产实例排除、OpenBao 专用监听沿用规格 044 的先例、网络地址核对、迁移号、`bench:pep` 修复与测试，见下一节。**修订待审**（文档一致性与安全审查）。
+
+## 规格修订（2026-11-21，阶段 9 之后）
+
+对应规格同名一节的 AC17–AC20。
+
+### 1 总线改动（补充"总线改动"一节）
+
+- **实例类别上限**：`ConnectorClaims.level` 取 PEP 最终的允许级别。个人与创作实例的上限已由 `personal-instances.ts` 的 `personalLevelCap`（`PERSONAL_MAX_LEVEL`）施加，本步只加测试，不另写一处上限。
+- **非生产实例排除**：`CatalogEntry.statistical` 为真的连接器，其工具在 `instance_class ∈ {authoring, trial}` 的会话中不进入 `tools/list`，调用 deny（新原因 `statistical-nonprod`，"该实例不能访问数据湖"）。判断取 `auth_tool_context` 已返回的实例类别（规格 039 / 043 已有），不新增查询。创作工具允许清单的合并在此之后，不能放宽。
+- 个人总线（`mcpPersonal`）与生产总线共用 `ToolBusService`；`checkAggregate`、`sourceRole` 核对与每日上限对两者同样生效（测试各一）。
+
+### 2 部署（补充"数据湖替身"与"生产连接"）
+
+- **OpenBao 专用监听**：规格 044 已为数据插件运行器加了同形的专用监听（`deploy/compose/openbao/config.hcl` 中 `172.30.140.73:8200`，与主监听共用证书、SAN 含两个 IP）。`connsecrets` 监听按同一做法加入：同一证书的 SAN 增加 `172.30.71.73`，`tools/stack` 的证书生成在 SAN 变化时重签（规格 043 的"证书 SAN 变化即重签"）。AppRole 绑定 `/32` 与只读自己前缀的策略不变。
+- **网络地址**：`lake`（172.30.70.0/24）与 `connsecrets`（172.30.71.0/24）与 main 现有网络（172.30.10–50、110–128、140–144 段）不冲突；实现时以 compose 文件为准复核。
+- `connector-lake` 的进程数、内存上限与阶段 9 的服务无关；compose profile 仍为 `dev`。
+
+### 3 基准（AC20）
+
+- `e2e/bench/pep.bench.ts`：plain 场景改为直接以个人监听凭据驱动工具总线 PEP（测试宿主证书与测试标注密钥，与规格 022 修订第 5 小节的负载生成器共用同一测试辅助），不经 server 建会话、不启动 DSH。修复后先记录同机基线（默认、`handles`），再测 `statistical`。该修复由先开始的步骤（4.8 或 4.4）实施，另一方复用。
+
+### 4 与数据插件的边界（AC19，交协调者）
+
+- 选项 a（缺省，本规格采用）：只写运维约束——数据湖服务视图的主机与端口不登记为数据插件的数据源；租户管理员登记数据源时由平台允许清单（规格 044）把关。
+- 选项 b：server 在登记数据源时读取 `LAKE_SOURCES` 的主机清单（部署配置），主机与端口相同即拒绝（`data-source-is-lake`）。需要 server 读取连接器配置，增加耦合，且主机别名可以绕过；只是辅助手段。
+- 选项 c：数据湖方为 `lake` 以外的任何登录角色都不授服务视图权限——这是数据湖侧的授权，古灵无法验证，只能写入运维手册（与选项 a 一起）。
+
+### 5 测试名（增补"验收标准 → 测试"）
+
+| AC | 需求 | 测试（文件 · 测试名） |
+|---|---|---|
+| AC17 | REQ-DP-002、REQ-DP-007 | `test/decision-matrix.test.ts` · `REQ-DP-007 判定正确：实例类别 × 模板 × 范围`（个人实例 L3 列裁剪、令牌 level ≤ L2、L3 角色从不被选；创作与试跑不在 tools/list 且调用拒绝） |
+| AC18 | REQ-DP-001、NFR-SEC-001 | `test/lake.isolation.test.ts` 第 10 组 · `REQ-DP-001 个人实例经个人监听调用 lake：回合外拒绝、按会话限速、egress-flag-stale 只拒绝 L2 与带标识的模板` |
+| AC19 | REQ-DP-007 | 运维手册条目（文档一致性审查核对）；选项 b 时另加 `apps/server/test/data-sources.test.ts` · `REQ-DP-009 与数据湖同主机的数据源登记被拒` |
+| AC20 | NFR-PERF-002 | `pnpm bench:pep`（默认、`handles`、`statistical`），修复后的基线记入进展日志 |
+
+### 6 迁移
+
+- `00NN_connector_usage.sql`：合入时取下一个空号；表结构与授权不变。阶段 9 的服务角色（如 `guling_pkgsrc`）对该表无任何权限（`grants.isolation.test.ts` 增补）。

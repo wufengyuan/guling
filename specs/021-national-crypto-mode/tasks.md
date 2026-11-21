@@ -90,3 +90,38 @@ spec: 021-national-crypto-mode
 - 2026-11-15 初稿。
 - 2026-11-15 按安全审查与文档审查修订：前置列出六个被修订的 ADR；新增控制台任务 T013；迁移与切换任务覆盖记录缺失、`NOLOGIN`、覆盖规则与 OpenBao 阶段；KV 任务改为按版本分路径与销毁。
 - 2026-11-15 按复审修订：策略完整能力与 `read` 断言；口令时间均衡；锁定名单枚举；轮换冲突中止；接口字段按角色。
+- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：新增 T018–T023（变基、改号、阶段 9 用途、服务拒绝 `sm`、加密覆盖门禁、审查遗留与验证）；T012–T015、T017 改归路线图 8.2。**修订待审**。
+
+## 规格修订（2026-11-21，阶段 9 之后）
+
+本节的任务在分支 `wip/4.3c-part1` 变基后执行；分支上本文件的"2026-11-16 拆分"与"文档一致性审查"修订记录及 T001–T011、T016 的勾选原样带入，但 T016 中分支上实际未改动的文档项以 T022 重做。T012–T015、T017 改归路线图 8.2（第二部分），不在本步。
+
+前置：P1（9.5a、9.6a、9.7a、9.7b）已合入（迁移 0030 为规格 049）；协调者在开始前冻结 `docs/04-api` 的 YAML 合并与迁移号。本步单独进行（触及所有包），期间不并行其他实施代理。
+
+- [ ] T018 变基与改号（设计"规格修订"第 1、6 小节）：
+  - 从 main 新建工作分支，带入分支提交的内容；按设计第 6 小节的分类处理：直接带入、文本冲突手工合并（保留 main 的阶段 9 接线，再加套件注入）、生成物重新生成；
+  - 迁移改为下一个空号（预计 `0031_national_crypto.sql`），以 0028 的 `auth_model_instance` 为起点增加 `model_key_alg`、`legacy_ok`；授权矩阵求并；`pnpm db:docs`；
+  - `pnpm-lock.yaml` 取 main 后重新安装；
+  - 本地 `pnpm stack:reset`。
+
+  验证：`pnpm typecheck`；`pnpm lint`；`pnpm gen:contracts:check`；`pnpm test:isolation` 中的 `crypto-*`、`grants`、`rls`、`migrate-*` 文件。
+- [ ] T019 阶段 9 的密码用途（AC17，设计表 A）——测试先行，每行一个 `NFR-CMP-001 原语清单：<用途>` 测试：
+  - `relay-stamp` 的签名与摘要经套件，标注带算法标识，校验方按 `Verifiers`；
+  - 运行器令牌（数据插件与连接器插件）经 `serviceTokenSignerFromPem(suite, …)`；
+  - A4–A10 的杂凑 / HMAC 经套件，`intl` 结果与现状逐字节一致（以现有数据与夹具断言）；
+  - 例外行写入源码约束测试 `crypto-usage.test.ts` 的允许清单；
+  - `tool-bus.ts` 数据插件路径的 `collector` 改为 `await`。
+
+  验证：`pnpm test`；`pnpm test:contract`（kernel-dsh 改动时）；`pnpm runtime-personal:image:check`、`pnpm plugin-runner:image:check`。
+- [ ] T020 阶段 9 服务拒绝 `sm`（AC18，设计第 4 小节）——测试先行：每个阶段 9 进程在 `GULING_CRYPTO=sm` 下于读密钥与建立监听之前退出（`crypto.sm-not-enabled`）；compose 传入该变量；`sm` 策略集补 main 新增的数据源凭据路径，策略矩阵测试补阶段 9 主体。
+
+  验证：`pnpm test`；`pnpm test:isolation`（`openbao-policies`）。
+- [ ] T021 加密覆盖门禁（AC19，设计表 B）——`packages/db/test/encryption-coverage.isolation.test.ts`：`REQ-OPS-004 L3 列必须为 _enc 密文列`、`REQ-OPS-004 L2 明文列必须在例外清单中`；清单含阶段 9 的 13 列与 0001–0020 的既有 L2 明文列。
+
+  验证：`pnpm test:isolation`。
+- [ ] T022 分支遗留的审查项（设计"规格修订"第 7 小节）：逐项复核安全审查低项的修复并补测试；文档一致性 9 项（ADR-0016 / 0019 / 0021 / 0023 / 0024 / 0025 补充、ADR-0020 与 ADR-0026 修订记录、arc42 11 / 05 / 07 / 12、`docs/05-database/design.md`、`step-4.3-split.md`）；kernel-surface（A4 若涉及 kernel-dsh）；设计"原语清单"各表并入表 A 的行。
+
+  验证：`pnpm docs:check`；文档一致性审查。
+- [ ] T023 第一部分完成（AC20）：全新栈上按 AC20 的命令全部通过（`intl`），复现或排除分支全量隔离中的 PostgreSQL 后端退出码 2；安全、内核边界、文档一致性三项审查；路线图 4.3c 与进展日志由协调者更新。
+
+  验证：AC20 所列命令的输出记录（`.tmp/` 下，不进仓库）。

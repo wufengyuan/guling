@@ -493,3 +493,66 @@ disc as (
 
 - "后续"一节为合规确认后开放 qc_audit `reveal` 预留的 `version: 3` 已被规格 024（步骤 4.10，在 4.11 之后实现）占用：v3 增加 `executorMaxLevel`、`domainMaxLevel` 与 `l3FreeTextToEgressParent`。qc_audit 的开放改为"下一个策略版本"；"后续"正文在规格 024 批准时改写。本规格的判定、`reveal` 列与期望表不受影响。
 - 执行者会话的披露按本设计的统一路径登记在子会话名下，仍不能显示（AC3 第 1 条），也不归父会话（规格 024 AC16）。
+
+### 规格修订记录（2026-11-21，阶段 9 之后）
+
+- 数据网关的披露登记与复判、实例类别、规格 042 的界面位置、泄漏测试链路、迁移基线与测试名，见下一节。**修订待审**（文档一致性与安全审查）。
+
+## 规格修订（2026-11-21，阶段 9 之后）
+
+对应规格同名一节的 AC15–AC19。
+
+### 1 披露登记的两条路径（AC15）
+
+- 连接器路径：`ToolBusService` 的 `shape`（不变）。
+- 数据网关路径：`ToolBusService.callData` 中 `processDataResult` 之后的收集器调用（main 的 `tool-bus.ts` 中数据插件分支，4.3c 第一部分合入后为异步）改为与连接器路径相同的 `collector(tenantId, connector, disclosure)` 与 `flush(disclosed)`：`connector` 为数据挂载的连接器标识（`dp-…`），`tool` 为总线内部名，`scope` 与 `identifyingArgs` 取本次数据网关的判定（规格 044 的 PEP 顺序中的数据范围与个体标识参数）。`disclosed` 的计算与 AC2 相同；数据网关丢弃非 JSON 部分之后的最终返回值才参与 `appearsIn`。
+- 这一改动位于 `packages/core/src/tool-bus.ts` 与 `packages/core/src/entity-handles.ts`，不改 `packages/core/src/data-plugins/**`；若需要数据插件模块导出新的判定函数（见第 2 小节），在 9.6a（规格 046）合入之后改。
+
+### 2 显示时的复判（AC3 第 5 条的扩展）
+
+`RevealContextPort` 增加 `dataToolNow(tenantId, sessionId, connector, tool)`，在 data-plane 内一次查询返回：
+
+- 安装状态（有效、未撤回、未被安全撤回）；
+- 该工具在 `data_tools` 中的确认状态、签名是否一致、确认级别、声明的 `identifiers` 实体类型；
+- 会话的数据挂载（`session_data_mounts`）是否仍含该挂载、绑定是否有效；
+- 角色上限与空间收窄、preset 的数据工具集合。
+
+再以 `decideFor`（规格 044 的数据网关 PDP 输入，按调用者当前角色）复判。查询只读，授权写入规格 019 的按服务授权矩阵（只给 `guling_dataplane`）。任一缺失 → `not-permitted`，不区分原因（与连接器路径一致）。
+
+### 3 实例类别（AC16）
+
+- `auth_tool_context` / 显示上下文查询已返回实例类别（0023 起）。显示服务在 AC3 第 1 条之后增加：`instance_class ∈ {authoring, trial, executor}` → `reveal-forbidden`。
+- `no-human-turn`：个人实例会话读 `sessions.turn_started_at` / `turn_seen_at`（0023 / 0024 已有列，data-plane 列级读，授权矩阵增补）；共享实例会话仍读 `session_events` 的类型与时间。
+
+### 4 工作台（AC17）
+
+| 位置（规格 042） | 识别与按钮 | 自动显示 |
+|---|---|---|
+| 对话消息（`components/Conversation.tsx`） | 有 | 否 |
+| 工具卡片输入 / 输出（`components/Timeline.tsx`，含"由实例报告"） | 有 | 否 |
+| 写操作待办卡片（`ApprovalCard`，对话内与待办列表共用） | 有 | 是（AC4） |
+| 内核权限卡片（同 `ApprovalCard`，`kind` 为内核权限） | 有 | 否 |
+| 证据面板（`components/EvidencePanel.tsx`） | 列出本会话已显示的值与剩余时间 | — |
+
+- `RevealedValue` 品牌类型放在 `apps/workbench/src/evidence/`（与 `DataEvidence` 同一模块约束）；构造函数只在显示接口的客户端模块中，类型测试以 `@ts-expect-error` 锁定"事件文本不能转换为 `RevealedValue`"。
+- 渲染仍经纯文本节点（`SafeMarkdown` 不处理句柄标记；标记组件在其外层按文本切分）。
+
+### 5 泄漏测试（AC18）
+
+- 在 `leak.isolation.test.ts` 的录制代理清单中加入：中继（个人宿主 ↔ 模型网关 / 数据平面）、数据平面 ↔ 数据插件运行器（mTLS，录制在数据平面一侧的解密后报文）、server ↔ 个人宿主控制通道。
+- 工作区扫描只在宿主侧以只读方式进行（不进入实例，不读 `DSH_HOME`，遵守 CLAUDE.md"不碰 DSH 内部"）。
+- 夹具：合成数据插件 `synth-data`（规格 044 的样例）与合成连接器；哨兵为本次运行新生成的 `SYN…` 值。
+
+### 6 迁移
+
+- `00NN_handle_disclosures.sql`（下一个空号，4.8 之后）：表与授权不变；`auth_tool_context` 以 0028 的定义为基线重建；数据平面对 `sessions.turn_started_at`、`turn_seen_at`、`session_data_mounts`、`data_tools`、`data_plugin_bindings` 相关列的读授权若不在 0028 中，列入本迁移。
+
+### 7 测试名（增补"验收标准 → 测试"）
+
+| AC | 测试 |
+|---|---|
+| AC15 | `packages/core/test/handle-reveal.test.ts` · `REQ-DP-004 数据插件结果只为新生成且交出的句柄登记披露`、`REQ-DP-004 数据插件工具撤回、签名变化、绑定失效或角色收窄后不再显示`；`apps/data-plane/test/handle-reveal.isolation.test.ts` · `REQ-DP-004 dp 命名空间的显示复判` |
+| AC16 | `packages/core/test/handle-reveal.test.ts` · `NFR-SEC-001 创作、试跑与执行者会话的显示请求整体拒绝`、`REQ-DP-004 个人实例会话以回合记录判定 no-human-turn` |
+| AC17 | `apps/workbench/test/reveal/cards.test.tsx` · `REQ-DP-004 写操作待办自动显示、内核权限卡片只可点击显示`；`apps/workbench/test/reveal/brand.test.ts` · `REQ-DP-004 事件文本不能构造 RevealedValue` |
+| AC18 | `apps/server/test/leak.isolation.test.ts` · `NFR-PRIV-001 个人实例与数据插件链路中哨兵只出现在允许位置` |
+| AC19 | 规格 039 / 043 / 044 既有隔离测试全部通过 |

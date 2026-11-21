@@ -184,3 +184,54 @@ spec: 024-executor-sessions
     - `pnpm stack:up && pnpm stack:smoke`；
     - `pnpm e2e`。
   - 更新路线图 4.10 的状态与进展日志。
+
+## 规格修订（2026-11-21，阶段 9 之后）
+
+前置更新：4.3a、4.3b、4.3c 第一部分、4.4、4.8、4.11 都已合入；P1 已完成（9.6a 合入后才改数据插件代码）。删除"若 4.3c 已合入，T012 另以 `GULING_CRYPTO=sm` 运行"（随 8.2）。迁移取下一个空号（P2 中最后一个）。`bench:pep` 基线使用 4.8 T018 修复后的场景，开始前记录默认、`handles`、`statistical` 三个场景的同机基线。
+
+实施分两个批次：**A** = 原 T001–T013（按下列改动）+ T014–T018；**B** = T019–T021，在 A 合入后开始。协调者可在路线图中拆为 4.10a / 4.10b。
+
+改动的既有任务（批次 A）：
+
+- T001：`sessions_child_matches_parent` 删去"实例一致"、改为"子会话实例为 `executor` 类别"；`auth_tool_context` 以 4.11 重建后的定义为基线，删去 `p.instance_id = c.instance_id`、增加执行者实例类别条件；`sessions_to_purge` / `purge_session` 以当时最新定义为基线；授权矩阵断言阶段 9 服务角色对 `executor_tasks` 无权限。
+- T003：契约测试中"同一实例开第二个会话"改为"在执行者池实例上开会话"；"全域内"退化改为池实例缺省模型（设计"规格修订"第 1 小节）；`perSessionModel` 仍从 `REQUIRED_CAPABILITIES` 移除。
+- T009：`executors.ts` 改为经执行者池取得实例（不在父会话实例上开会话）；一次性工作目录；结果投递在个人实例父会话中开回合；父会话实例类别判定。
+- T010：工作台按规格 042 的 `Timeline.tsx` 实现执行者卡片，与 DSH 子 agent 卡片区分。
+- T011：红队与泄漏测试增加个人实例父会话（见 T018）；"全域内"退化组改写为池实例。
+- T012：compose 增加执行者池的配置（`EXECUTOR_POOL_MAX_INSTANCES`、`EXECUTOR_POOL_IDLE_MINUTES`），`CONNECTORS` 的 `lake` 也加 `domain: in-domain`（规格 027 T012）；冒烟 `executorCheck` 的父会话改为个人实例。
+- T013：另加 ADR-0044 / 0046 注记、`docs/07-operations` 的执行者池运维；完成的定义另加 `pnpm runtime-personal:image:check`。
+
+新增任务（批次 A）：
+
+- [ ] T014 执行者池（AC21）——测试先行：`runtime-pool-executor.test.ts`、`executor.isolation.test.ts`、网关监听测试；池实例启动组合为 ADR-0014 基线（契约测试断言没有第三方插件与本地工具）。
+
+  需求：REQ-KER-003、NFR-SEC-001。验证：`pnpm test`；`pnpm test:contract`；`pnpm test:isolation`。
+- [ ] T015 父会话实例类别与封装方式（AC22）——测试先行；`delegate_executor` 不出现在创作与试跑实例的 `tools/list` 中。
+
+  需求：REQ-KER-003、REQ-DP-002。验证：`pnpm test`；`pnpm test:isolation`。
+- [ ] T016 结果投递与回合（AC23）——测试先行。
+
+  需求：REQ-SES-006。验证：`pnpm test`。
+- [ ] T017 preset 执行者（规格 036 AC12）：执行模型取 `routes.executor`，工具继承 `preset_tools`；执行者说明不含 preset 文本。
+
+  需求：REQ-FAC-002、REQ-KER-003。验证：`pnpm test`。
+- [ ] T018 PX-E14 用例 2 端到端（AC25）：`redteam-bundle` 装在父会话的个人实例中；录制中继两侧、模型请求与工作区（宿主侧只读扫描）；断言只有方式 C、L3 与标记出现次数为 0。
+
+  需求：NFR-SEC-008。验证：`COMPOSE_PROFILES=isolation pnpm test:isolation`（全新栈）；`security-reviewer`。
+
+新增任务（批次 B：执行者的 L3 数据访问）：
+
+- [ ] T019 执行者的数据挂载（AC26）——测试先行：`executor-data-mounts.isolation.test.ts`；数据网关在生产监听上接受执行者凭据的数据挂载，个人 / 创作 / 试跑规则不变；按会话限速覆盖执行者。
+
+  需求：REQ-DP-009。验证：`pnpm test`；`pnpm test:isolation`。
+- [ ] T020 确认级别 L3 的数据工具与标记（AC27）——测试先行：L3 数据工具只对满足条件的执行者可见；标记、台账与参数核对沿用 T006；所有会话的数据插件结果中和标记字符。
+
+  需求：REQ-DP-002、NFR-SEC-003。验证：`pnpm test`；`pnpm test:isolation`。
+- [ ] T021 数据沙箱分层（AC28）：沙箱键增加层级；运行器上限按 E8 重算；`plugin-runner:image:check` 增加两层沙箱共存项；ADR-0046 / 0044 注记（安全审查）。
+
+  需求：NFR-SEC-009。验证：`pnpm plugin-runner:image:check`；`pnpm test:isolation`；`security-reviewer`。
+
+## 修订记录
+
+- 2026-11-15 初稿与审查修订（见设计修订记录）。
+- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：前置更新，T001 / T003 / T009–T013 改动，新增批次 A 的 T014–T018 与批次 B 的 T019–T021。**修订待审**。

@@ -646,3 +646,70 @@ type SealOutcome =
     - 封装异常即 `unavailable`；
     - server 读库判定根会话。
 - 2026-11-15（安全复审通过后，协调者）：R36 改写为"方式 C 的属性信道"——按 L3 属性筛选的 `task` 使返回句柄隐含该属性，是预期用途而非低带宽泄漏；该剩余风险以自主模式明确接受。R12 补"方式 B 结果文本（L3 派生）进入 `session_events` 与取证包"。"全域内"退化的隔离测试须断言子会话从不收到非默认模型。
+- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：执行者池、数据改动的改写、父会话实例类别、回合、工作台、数据挂载与 L3 数据工具、沙箱分层与测试，见下一节。**修订待审**（文档一致性、安全与内核边界审查）。
+
+## 规格修订（2026-11-21，阶段 9 之后）
+
+对应规格同名一节（AC21–AC28 与改写项）。本节只写与原设计不同之处；未提到的部分（策略 v3、PDP 规则顺序、台账与纪元、封装算法、`l3-marker`）不变。
+
+### 1 执行者池（AC21）
+
+- **池管理**：`packages/core` 的 `RuntimePool` 增加 `executor` 类别的取得与回收：键（租户、内核版本、执行模型路由）；选择池中会话数未满的实例，否则在共享运行时宿主上启动新实例（每租户上限 `EXECUTOR_POOL_MAX_INSTANCES`，缺省 2；每实例会话上限沿用 `maxSessionsPerInstance`）；闲置 `EXECUTOR_POOL_IDLE_MINUTES`（缺省 10）后停止。不复用个人实例的宿主与启动器。
+- **启动组合**：ADR-0014 基线，经 `packages/kernel-dsh` 的既有共享实例 profile 编译；profile 的模型列表只含该执行模型（`perSessionModel` 为假时它就是缺省模型）。按 `KernelCapabilities` 分支，不按版本号。kernel-surface 无新增接触面（共享实例已有）。
+- **工作目录**：`<workspaces>/<tenant>/_executors/<executorId>`（池实例可见的目录，不在任何成员目录下）；只写执行者说明（AGENTS.md，固定文本 + `task`），结束时由 server 删除。规格 036 AC12 的"执行者不读 preset 说明"因此自然成立。
+- **执行模型**：preset 会话取 `routes.executor`，否则取空间 `modelRoute.executor`；工具 = 白名单 ∩ `preset_tools` ∩ 委派的 `tools` ∩ 读工具。
+- **模型网关**：池实例的类别为 `executor`，`ListenerGuard('production')` 接受、其他三类监听拒绝；`auth_model_instance`（以当时最新的定义为基线）已返回实例类别，网关只加测试。
+
+### 2 数据改动的改写（"数据"一节）
+
+- 迁移取下一个空号（P2 中最后一个）。
+- `sessions_child_matches_parent`：删去"实例与父行一致"；改为"子会话的实例类别为 `executor`、且与父会话同租户"，成员、空间、用途一致与深度 1 不变。例外：父会话在共享或评测实例中时，子会话可以在父会话本实例上（ADR-0044 保留原有行为）——实现时可只支持执行者池（更简单），若如此，在本节记为偏离。
+- `auth_tool_context`（以 0028 之后、4.11 重建后的定义为基线）：执行者条件中删去 `p.instance_id = c.instance_id`，增加 `ki.instance_class = 'executor'`（凭据绑定的实例）；其余不变。
+- `kernel_instances.executor_routing`：只对 `executor` 类别（与保留原有行为的共享实例）写入；个人与创作实例恒为 `none`。
+- `sessions_to_purge`、`purge_session`：以当时最新的定义为基线重建（阶段 9 可能已改动个人实例的清理），只增加子会话的级联删除。
+- 授权矩阵增补阶段 9 的服务角色（`guling_pkgsrc` 等）对 `executor_tasks` 无任何权限。
+
+### 3 委派与父会话（AC22、AC23）
+
+- `delegate_executor` 由工具总线的内置工具提供；个人实例中它经 `guling` 挂载（个人总线），受回合门控与按会话限速约束。
+- 可否委派的判定放在 data-plane 的委派入口：父会话实例类别为 `authoring` 或 `trial` → 拒绝并审计（`executor-unsupported-instance`），工具不出现在这些实例的 `tools/list` 中。
+- 封装方式：`allowedExecutorReturnModes(parentClass, policy)`（`packages/core/src/personal-instances.ts`，已实现并有单测）是唯一来源；`executor-seal.ts` 只在其返回集合内选择。
+- 结果投递：`SessionService.deliver` 的 `executor` 来源对个人实例父会话走与用户消息相同的开回合路径（`turn_id` / `turn_started_at`），并在事件中标 `origin: executor`。
+
+### 4 工作台（AC24）
+
+- `components/Timeline.tsx`：执行者卡片只由 server 写的 `executor.*` 事件构造（新增卡片类型，带"古灵执行者"标签）；"由实例报告"的 `subagent` 工具卡片（规格 042）保留原样并增加说明文案。
+- 不新增右侧面板。
+
+### 5 数据挂载与 L3 数据工具（AC26–AC28，批次 B）
+
+- **挂载**：server 在开执行者会话时，按父会话的 `session_data_mounts` ∩ 委派工具生成执行者的挂载清单，作为 ACP `session/new` 的 MCP 挂载（与 `guling` 挂载同一方式，挂载地址为数据平面在 kernel 网络上的数据网关端点）。数据平面的数据网关：执行者凭据在生产监听上可用；个人监听仍只接受个人实例。
+- **判定**：规格 044 的 PEP 顺序中"确认级别 L3 → `level-exceeds-personal-instance`"改为：会话为执行者且满足 AC27 条件时继续，进入 AC7 的 L3 呈现；否则按原因拒绝。改动位于 `packages/core/src/data-plugins/**` 与 `tool-bus.ts` 的数据分支，须在 9.6a（规格 046）合入后、且没有其他实施代理改动该目录时进行。
+- **标记与台账**：数据网关的结果处理在字段裁剪之后调用与连接器路径相同的 `markL3` / 台账函数；中和 U+27E6 / U+27E7 对所有会话的数据插件结果生效（个人实例会话也中和，防止伪造标记造成拒绝循环）。
+- **沙箱分层**：`sandboxKeyOf` 增加层级（`personal` / `executor`）；同一（安装、杂凑、服务器）在两个层级各有沙箱，运行器内存与进程上限按 E8 实测（每沙箱约 70 MiB、约 50 个进程与线程）重算 `data-runner-*` 的 `mem_limit` 与 `pids_limit`。
+- **ADR**：ADR-0046 注记"执行者的数据挂载与沙箱分层"；ADR-0044 注记"数据插件运行器读到 L3 的界定"。
+
+### 6 被否决的更简单方案（增补）
+
+- 执行者在父会话的个人实例中运行：ADR-0044 已否决（插件可去掉标记后外带）。
+- 执行者池不按执行模型路由分池、只按租户：须 `perSessionModel`，且模型切换的错误会在同一实例中混用路由；按路由分池更简单、也让"全域内"退化不再需要。
+- 执行者与个人实例共用数据沙箱：一个见过 L3 的第三方进程会为 ≤ L2 会话服务，否决（AC28）。
+
+### 7 风险（交协调者登记到 arc42 第 11 章）
+
+- 执行者池在共享运行时宿主上（同 uid 残余，ADR-0014，根治随 4.6 的每实例 Pod / 用户命名空间）。
+- 方式 C 的属性信道（R36）在个人实例父会话中同样存在（不变）。
+- 数据插件声明的字段级别由插件作者给出、租户管理员确认：把 L3 字段声明为 L2 的插件会让该字段进入个人实例。与连接器的声明同等信任，靠市场审核与确认流程。
+
+### 8 测试名（增补"验收标准 → 测试"）
+
+| AC | 测试 |
+|---|---|
+| AC21 | `packages/core/test/runtime-pool-executor.test.ts` · `REQ-KER-003 执行者池按租户、内核版本与执行模型路由取得实例，名额满即 503`；`packages/db/test/executor.isolation.test.ts` · `REQ-KER-003 执行者凭据只能绑定执行者类别实例`；`apps/model-gateway/test/listeners.isolation.test.ts` · `REQ-KER-003 执行者池的模型凭据只在生产监听有效` |
+| AC22 | `packages/core/test/executors.test.ts` · `REQ-KER-003 创作与试跑实例的父会话不能委派`、`REQ-DP-002 个人实例父会话只得到方式 C` |
+| AC23 | `packages/core/test/sessions-executor-events.test.ts` · `REQ-SES-006 执行者结果在个人实例父会话中开启回合且标记来源` |
+| AC24 | `apps/workbench/test/Timeline.test.tsx` · `REQ-KER-003 古灵执行者卡片只由 server 事件构造并与 DSH 子 agent 卡片区分` |
+| AC25 | `e2e/personal/px-e14.isolation.test.ts`（增加用例 2）· `NFR-SEC-008 PX-E14 用例 2：红队插件所在个人实例只收到结构化结果，中继与模型请求中没有 L3 与标记` |
+| AC26 | `apps/data-plane/test/executor-data-mounts.isolation.test.ts` · `REQ-DP-009 执行者的数据挂载为父会话挂载与委派工具的交集，只在生产监听上可用` |
+| AC27 | `packages/core/test/tool-bus.test.ts` · `REQ-DP-002 确认级别 L3 的数据工具只对域内正式成员的执行者可见并带标记`、`NFR-SEC-003 数据插件结果中的标记字符被中和` |
+| AC28 | `packages/core/test/data-mounts.test.ts` · `NFR-SEC-009 执行者层与个人层的数据沙箱键不同`；`pnpm plugin-runner:image:check` 新增两层沙箱共存项 |

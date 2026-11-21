@@ -80,3 +80,34 @@ spec: 023-handle-reveal
   - 规格 021 原语清单增补：句柄列表杂凑 `hs`，SHA-256 / SM3，经 `CryptoSuite.hash`（测试 `NFR-CMP-001 原语清单：句柄列表杂凑 hs`）。
   - ADR-0028 与本规格改为 accepted / approved；路线图 4.11 状态与进展日志。
   - 运行完成的定义中的全部检查：`pnpm check`、`pnpm test:isolation`、`pnpm stack:up && pnpm stack:smoke`、`pnpm e2e`。
+
+## 规格修订（2026-11-21，阶段 9 之后）
+
+前置更新：4.3a、4.3b 已完成；4.3c 第一部分已合入（`hs` 经 `CryptoSuite.hash`，`sm` 运行随 8.2，删除"T010 另以 `GULING_CRYPTO=sm` 运行"）；4.8 已合入（本步在其后，两者都改数据平面），T011（规格 027）在本步中完成；P1（含 9.6a）已完成。迁移取下一个空号，`auth_tool_context` 以 0028 为基线。`bench:pep` 使用 4.8 T018 修复后的基线。
+
+改动的既有任务：
+
+- T001：迁移号；`auth_tool_context` 基线为 0028；数据平面对回合列、数据挂载与数据工具相关列的读授权。
+- T004：登记路径同时覆盖数据网关（设计"规格修订"第 1 小节）；在 4.3c 合入后的异步收集器上实现。
+- T006：显示服务增加实例类别拒绝与 `dataToolNow` 复判（第 2、3 小节）。
+- T009：按设计"规格修订"第 4 小节改到规格 042 的组件；`RevealedValue` 品牌类型。
+- T010：泄漏测试链路扩展（第 5 小节）。
+- T011：完成定义另加 `pnpm runtime-personal:image:check`、`pnpm plugin-runner:image:check`。
+- T012：规格 027 T011（`lake:` 句柄的披露断言）在本步完成。
+
+新增任务：
+
+- [ ] T013 数据插件结果的披露与复判（AC15）——测试先行：`handle-reveal.test.ts` 两项、`handle-reveal.isolation.test.ts` 的 `dp` 命名空间项。
+
+  验证：`pnpm test`；`pnpm test:isolation`。
+- [ ] T014 实例类别与回合信号（AC16）——测试先行。
+
+  验证：`pnpm test`；`pnpm test:isolation`。
+- [ ] T015 冒烟 `handleRevealCheck` 增加个人实例经合成数据插件得到句柄、本人显示、创作实例会话 403。
+
+  验证：`pnpm stack:up && pnpm stack:smoke`；`pnpm e2e`。
+
+## 修订记录
+
+- 2026-11-15 初稿与审查修订（见设计修订记录）。
+- 2026-11-21 规格修订（阶段 9 之后，P2 准备）：前置更新，T001 / T004 / T006 / T009–T012 改动，新增 T013–T015。**修订待审**。
