@@ -1,0 +1,10 @@
+{
+  "name": "@guling-e2e/platform-review-echo",
+  "version": "1.0.0",
+  "description": "Synthetic platform review fixture (spec 049 AC8 / AC9): one Host tool row and one skill row, no install script; the suites repack it with a per-run version.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": { ".": "./index.js", "./package.json": "./package.json" },
+  "files": ["index.js", "cordis.patch.yml", "skills", "README.md"],
+  "dsh": { "manifestVersion": 1, "bundle": { "patch": "./cordis.patch.yml" } }
+}

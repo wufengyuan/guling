@@ -1167,6 +1167,114 @@
         }
       }
     },
+    "platform-review-echo": {
+      "sha256": "102516f9b502f25a64b200bbacbf085cb0bda0de735141166e126548f4f33397",
+      "root": {
+        "name": "@guling-e2e/platform-review-echo",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-e2e/platform-review-echo",
+          "version": "1.0.0",
+          "integrity": "sha512-jELWO45vhGC7vlm2gC90TdvwzW+DTx7cjQOmrVUyW0gL+TOJgOHE5zJzqHQqX7lYzSF02g2nI761Xff91HZeEQ==",
+          "file": "platform-review-echo-1.0.0.tgz",
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": true,
+      "skills": [
+        {
+          "name": "review-notes",
+          "description": "Platform review demo skill (synthetic fixture) — answer REVIEW-NOTES when asked."
+        }
+      ],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "fx-review-echo-tool",
+              "bundle": "@guling-e2e/platform-review-echo",
+              "enabled": true
+            },
+            {
+              "id": "fx-review-echo-skills",
+              "bundle": "@guling-e2e/platform-review-echo",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-review-echo-tool",
+              "bundle": "@guling-e2e/platform-review-echo",
+              "enabled": true
+            },
+            {
+              "id": "fx-review-echo-skills",
+              "bundle": "@guling-e2e/platform-review-echo",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-review-echo-tool",
+              "bundle": "@guling-e2e/platform-review-echo",
+              "enabled": true
+            },
+            {
+              "id": "fx-review-echo-skills",
+              "bundle": "@guling-e2e/platform-review-echo",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "fx-review-echo-tool",
+              "bundle": "@guling-e2e/platform-review-echo",
+              "enabled": true
+            },
+            {
+              "id": "fx-review-echo-skills",
+              "bundle": "@guling-e2e/platform-review-echo",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-review-echo-tool",
+              "bundle": "@guling-e2e/platform-review-echo",
+              "enabled": true
+            },
+            {
+              "id": "fx-review-echo-skills",
+              "bundle": "@guling-e2e/platform-review-echo",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-review-echo-tool",
+              "bundle": "@guling-e2e/platform-review-echo",
+              "enabled": true
+            },
+            {
+              "id": "fx-review-echo-skills",
+              "bundle": "@guling-e2e/platform-review-echo",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
     "probe-bundle": {
       "sha256": "1377bf9c9e52d73ae065b87e3fbfa9db5d4ca00c936644f59297fe56ddab4a71",
       "root": {

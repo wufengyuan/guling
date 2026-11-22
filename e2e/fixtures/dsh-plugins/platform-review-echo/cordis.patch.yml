@@ -1,0 +1,11 @@
+- insert:
+    - id: fx-review-echo-tool
+      name: '@guling-e2e/platform-review-echo'
+    - id: fx-review-echo-skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: platform-review-echo
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@guling-e2e/platform-review-echo/package.json')), 'skills')
