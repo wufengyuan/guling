@@ -302,11 +302,11 @@ pnpm audit:ack --tenant <租户代码> --archive <序号> --objects-file <文件
 ## 数据湖连接器（规格 027，步骤 4.8，ADR-0032）
 
 - **服务**：`connector-lake`（单副本；网络 `connectors` .41、`lake` .20、`connsecrets` .20）；本地另有合成数据湖 `lake-synthetic`（只在 `lake`，只含合成数据，`pnpm stack:reset` 后按种子重建）。
-- **配置**：`LAKE_SOURCES`（主机、库、`svc_<数据集>`、每个数据集自己的 L1 / L2 / L3 角色、TLS；非合成数据源必须 TLS 1.3 并校验主机名）、`LAKE_TENANTS`（租户 → 数据源 + 行级范围模式；非合成数据源只能 `none`、只绑定一个租户）、`LAKE_CATALOG_FILE`（视图目录，带 `revision`）。`LAKE_ALLOW_SYNTHETIC=1` 只在本地 compose；生产出现合成数据源或通配绑定 `*` 即拒绝启动。data-plane 的 `CONNECTORS` 中 `lake` 写死 `statistical: true` 与 `l0Tools: ["icd_lookup"]`。
+- **配置**：`LAKE_SOURCES`（主机、库、`svc_<数据集>`、每个数据集自己的 L1 / L2 / L3 角色、TLS；非合成数据源必须 TLS 1.3 并校验主机名）、`LAKE_TENANTS`（租户 → 数据源 + 行级范围模式；非合成数据源只能 `none`、只绑定一个租户）、`LAKE_CATALOG_FILE`（视图目录，带 `revision`）。`LAKE_ALLOW_SYNTHETIC=1` 只在本地 compose；生产出现合成数据源或通配绑定 `*` 即拒绝启动。data-plane 的 `CONNECTORS` 中 `lake` 写死 `statistical: true` 与 `l0Tools: ["icd_lookup"]`；data-plane 拒绝启动的情形：`lake` 缺少这两项、或任何其他名称的条目指向 `lake` 的 URL 主机（数据湖连接器只能以 `lake` 登记，不得以别名再登记一次）；统计型连接器的写工具不收录。
 - **口令**：只在 OpenBao `platform/connector-lake/sources/<数据源>`（字段 `L1`、`L2`、`L3?`）。写入：`pnpm secrets:lake-source put <数据源>`，从标准输入读入 JSON `{"L1":"…","L2":"…","L3":"…"}`（交互输入时先 `stty -echo`，或从只读文件重定向 `< 文件`，不要写在命令行或 shell 历史中；命令不回显）；查看版本：`pnpm secrets:lake-source show-version <数据源>`。`connector-lake` 的 AppRole 绑定 `172.30.71.20/32`、策略只读自己的前缀，经 OpenBao 在 `connsecrets` 上的专用监听（`172.30.71.73:8200`，证书 SAN 含该地址）取得。OpenBao 2.4 的监听不能按路径限制：未认证端点在专用监听同样可达，审计设备记录调用，告警随 4.7（R50）。
 - **授权自检**：启动与每 10 分钟以每个角色核对（超级用户 / `BYPASSRLS`、任何角色成员关系、库级 `CREATE` / `TEMP`、写类权限、他 schema 的 `USAGE`、`dblink` / `postgres_fdw` / `file_fdw`、列级 `SELECT` 与目录一致）。不一致即停用该数据源（调用返回"数据湖数据源已停用"，首次调用时告警 `lake.source-disabled`），一致后自动恢复。处置：按连接器日志 `lake.source-check-failed` 的 `problems` 修正数据湖侧授权，不要放宽目录。
 - **目录变更**：数据湖方维护视图、列分级与各数据集角色的列级授权；古灵部署方维护目录文件。修改须经数据治理签认与安全审查并提升 `revision`。
-- **统计查询的拒绝**：连接器小时预算（每会话 100 / 每成员 300 次，过窄 5 次暂停聚合 60 分钟，重启清零）；数据库每日上限（每成员 300、每租户 5000、过窄 10 次暂停当天聚合；表 `connector_usage`，保留 31 天）。告警 `lake-narrow-burst`（同一成员 10 分钟内过窄 ≥ 5 次）。4.7 之前 `guling_lake_*` 指标只在 data-plane 进程内。
+- **统计查询的拒绝**：连接器小时预算（每会话 100 / 每成员 300 次，过窄 5 次暂停聚合 60 分钟，重启清零）；数据库每日上限（每成员 300、每租户 5000、过窄 10 次暂停当天聚合；表 `connector_usage`，保留 31 天）。过窄计数写入失败时该成员的聚合暂停直至计数写入成功；该暂停只在 data-plane 进程内存中（重启即丢失），暂停集合满时一律拒绝聚合并告警 `pep.narrow-pause-full`（重启 data-plane 前先确认数据库计数可写）。告警 `lake-narrow-burst`（同一成员 10 分钟内过窄 ≥ 5 次）。4.7 之前 `guling_lake_*` 指标只在 data-plane 进程内。
 - **与数据插件的边界**：见 [data-plugins.md](data-plugins.md)"数据湖服务视图与数据插件的边界"（允许清单检查表第 2 项，R163）。
 
 ## 密码套件（规格 021，步骤 4.3c 第一部分，ADR-0026）

@@ -174,7 +174,7 @@ status: approved (autonomous, 2026-11-14)
 
 ### 统计型连接器（`CONNECTORS[].statistical`，部署事实）
 
-- **收录**：统计型连接器的 L1 工具必须声明 `_meta.guling.aggregate`（`{ cells, count, grid, metrics?, totals?, minCell, base }`，`minCell` 10–1000、`base` 5–100 且 `minCell % base === 0`，维度 1–3 个），否则不收录（`statistical-without-aggregate`）；L0 工具只收录 `l0Tools` 中列出的（`lake` 为 `["icd_lookup"]`），其他不收录（`statistical-l0-not-allowed`）。
+- **收录**：统计型连接器只收录读工具（`statistical-not-read`）；`lake` 的 URL 主机不得以其他名称登记（data-plane 拒绝启动）。L1 工具必须声明 `_meta.guling.aggregate`（`{ cells, count, grid, metrics?, totals?, minCell, base }`，`minCell` 10–1000、`base` 5–100 且 `minCell % base === 0`，维度 1–3 个），否则不收录（`statistical-without-aggregate`）；L0 工具只收录 `l0Tools` 中列出的（`lake` 为 `["icd_lookup"]`），其他不收录（`statistical-l0-not-allowed`）。
 - **实例类别允许清单**：统计型连接器的工具只对个人实例、生产空间实例（非试跑、非评测）与执行者实例的会话可用；其他实例（创作、试跑池、评测、实例类别缺失或未知）不在 `tools/list` 中，调用返回"该实例不能访问数据湖"（原因 `statistical-nonprod`，审计 `tool.denied`）。评测标记查不到即按评测处理。
 - **每日上限**（调用连接器之前计数，迁移 0036 `connector_usage`）：每成员每天 300 次、每租户每天 5000 次 → "今日数据湖查询已达上限"；成员当天过窄 10 次后其聚合工具 → "今日过窄查询次数过多，统计查询已暂停"；计数失败 → "服务暂不可用"。
 - **结果复核**（裁剪之前）：结果对象只能含 `cells` 与 `totals` 路径上的键（顶层与每个中间层），度量至多 1 位小数；成功结果必须带 `sourceRole` 且 ≤ max(L1, `level`)，否则"服务暂不可用"（告警 `lake.source-role-invalid`）；聚合工具的格表必须恰为本次参数的完整格表（格数、维度取值、组合不重复、键名恰为维度 + 计数 + 度量、计数为 `null` 或 ≥ `minCell` 且为 `base` 倍数、计数为 `null` 时度量为 `null`、`totals` 同样），否则"聚合结果未满足最小格要求"（告警 `pep.aggregate-violation`）。

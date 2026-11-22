@@ -213,3 +213,13 @@ describe('REQ-DP-007 lake 未声明 statistical 即拒绝启动', () => {
     expect(catalog.get('lake_icd_lookup')!.inputParams).toEqual(['prefix']);
   });
 });
+
+describe('REQ-DP-007 以其他名称登记数据湖连接器即拒绝启动', () => {
+  it('another registration pointing at the lake connector\'s host refuses to start', () => {
+    const lake = { name: 'lake', url: 'http://172.30.30.41:9102/mcp', statistical: true, l0Tools: ['icd_lookup'] };
+    expect(() => validateRegistrations([lake, { name: 'lake2', url: 'http://172.30.30.41:9102/mcp' }])).toThrow(/lake connector/);
+    expect(() => validateRegistrations([lake, { name: 'stats', url: 'https://172.30.30.41:9999/other' }])).toThrow(/lake connector/);
+    expect(() => validateRegistrations([{ name: 'alias', url: 'http://172.30.30.41:9102/mcp' }, lake])).toThrow(/lake connector/);
+    expect(validateRegistrations([lake, { name: 'synth', url: 'http://172.30.30.40:9101/mcp' }])).toHaveLength(2);
+  });
+});

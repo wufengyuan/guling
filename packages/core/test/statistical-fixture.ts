@@ -48,7 +48,7 @@ export interface Fixture {
   ctx: Partial<ToolContext>;
 }
 
-export async function statisticalBus(over: { connector?: (tool: string, claims: ConnectorClaims, args: Record<string, unknown>) => ConnectorResult | Promise<ConnectorResult>; ctx?: Partial<ToolContext>; usage?: ConnectorUsageStore | null } = {}): Promise<Fixture> {
+export async function statisticalBus(over: { connector?: (tool: string, claims: ConnectorClaims, args: Record<string, unknown>) => ConnectorResult | Promise<ConnectorResult>; ctx?: Partial<ToolContext>; usage?: ConnectorUsageStore | null; lostNarrowCap?: number } = {}): Promise<Fixture> {
   const credentials = new CredentialService(new MemoryCredentialStore(), testSuite());
   const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null });
   const audits: AuditEvent[] = [];
@@ -84,6 +84,7 @@ export async function statisticalBus(over: { connector?: (tool: string, claims: 
     audit: { record: (e) => void audits.push(e) },
     log: (e) => void logs.push(e),
     observe: (o) => void observed.push(o as unknown as Record<string, unknown>),
+    ...(over.lostNarrowCap === undefined ? {} : { lostNarrowCap: over.lostNarrowCap }),
     ...(over.usage === null ? {} : { usage: over.usage ?? usage }),
   });
   return {

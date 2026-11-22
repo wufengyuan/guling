@@ -44,6 +44,15 @@ export const ASK_USER: CatalogEntry = {
 export function validateRegistrations(list: unknown): ConnectorRegistration[] {
   if (!Array.isArray(list)) throw new Error('CONNECTORS must be a JSON array');
   const seen = new Set<string>();
+  // Security re-review: the lake connector's host is served under the name `lake` only (another name would escape the
+  // statistical declaration that M3 forces on `lake`).
+  const lakeEntry = (list as { name?: unknown; url?: unknown }[]).find((c) => c !== null && typeof c === 'object' && c.name === 'lake');
+  const lakeHost = lakeEntry === undefined ? undefined : new URL(String(lakeEntry.url)).hostname;
+  if (lakeHost !== undefined) {
+    for (const c of list as { name?: unknown; url?: unknown }[]) {
+      if (c?.name !== 'lake' && new URL(String(c?.url)).hostname === lakeHost) throw new Error(`connector ${String(c?.name)} points at the lake connector's host (register it only as lake)`);
+    }
+  }
   return list.map((c: { name?: unknown; url?: unknown; statistical?: unknown; l0Tools?: unknown }) => {
     const name = String(c.name);
     if (!CONNECTOR_NAME.test(name) || RESERVED(name)) throw new Error(`connector name not allowed: ${name}`);

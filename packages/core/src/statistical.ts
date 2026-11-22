@@ -100,6 +100,8 @@ export function aggregateDeclProblem(agg: unknown, meta: { kind?: unknown; ident
 /** Statistical connector intake (spec 027 AC8): L1 tools must aggregate; L0 tools only from the deployment's list. */
 export function statisticalIntakeProblem(tool: string, meta: unknown, reg: { statistical?: boolean; l0Tools?: readonly string[] }): string | undefined {
   if (reg.statistical !== true || !isObject(meta)) return undefined;
+  // Security re-review: statistical connectors are read-only (a write tool would bypass the aggregate review entirely).
+  if (meta.kind !== 'read') return 'statistical-not-read';
   if (meta.level === 'L1' && meta.aggregate === undefined) return 'statistical-without-aggregate';
   if (meta.level === 'L0' && !(reg.l0Tools ?? []).includes(tool)) return 'statistical-l0-not-allowed';
   return undefined;

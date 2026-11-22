@@ -82,4 +82,26 @@ describe('REQ-TEN-005 统计型连接器的每日上限（规格 027 AC9）', ()
     expect((await f.call('lake_admission_stats', months)).isError).toBe(false);
     expect(store.get(T, 'lake', `member:${MEMBER}`)).toMatchObject({ narrow: 1 });
   });
+
+  it('REQ-DP-007 暂停集合满时聚合一律拒绝', async () => {
+    const store = new MemoryConnectorUsageStore();
+    let failing = true;
+    const flaky: ConnectorUsageStore = { count: (t, c, m) => store.count(t, c, m), narrow: async (t, c, m) => (failing ? Promise.reject(new Error('db down')) : store.narrow(t, c, m)) };
+    let narrowNext = true;
+    const answerFor = (tool: string) => (tool === 'admission_stats' && narrowNext ? { text: 'x', isError: true, errorCode: 'lake-narrow' } : tool === 'admission_stats' ? ok() : okRows());
+    // Capacity 1: member A's lost count fills the set — every member's aggregates refuse (nobody is evicted to make room).
+    const f = await statisticalBus({ usage: flaky, lostNarrowCap: 1, connector: answerFor });
+    await f.call('lake_admission_stats', months);
+    narrowNext = false;
+    expect(f.logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'pep.narrow-pause-full' }));
+    const other = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    f.ctx.ctx = { tenantId: T, memberId: other, spaceId: '33333333-3333-4333-8333-333333333333', sessionId: '55555555-5555-4555-8555-555555555555', instanceId: 'g1111-inst-1', parentSessionId: null };
+    expect(await f.call('lake_admission_stats', months)).toEqual({ isError: true, text: '今日过窄查询次数过多，统计查询已暂停' });
+    expect(await f.call('lake_los_stats', {})).toEqual({ isError: true, text: '今日过窄查询次数过多，统计查询已暂停' });
+    expect((await f.call('lake_icd_lookup', {})).isError).toBe(false);
+    // Member A's count is written once the store is back: the set drains and aggregates resume.
+    failing = false;
+    delete f.ctx.ctx;
+    expect((await f.call('lake_admission_stats', months)).isError).toBe(false);
+  });
 });

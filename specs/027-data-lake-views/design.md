@@ -435,7 +435,7 @@ catalog/synthetic.json
   - "视图目录"：去标识视图中个人级类别下限 L1，未登记取值域者不能作过滤或维度、不能用编码前缀（L4）。
   - "模板编译"：全集改为同一时间段不带其他过滤（L2），按（数据源、时间段）缓存。
   - "连接器结构"：错误码增加 `lake-invalid`。
-  - "总线改动"：`checkAggregate` 的顶层与中间层键名、度量 1 位小数（H1）；统计型连接器错误文本按码给总线固定文本（M1）；`auth_tool_context.instance_evaluation`（迁移 0037，M2）；`lake` 必须为统计型、带 `aggregate` 的工具只在统计型连接器上收录（M3）；过窄计数失败即暂停（L1）；未声明的参数拒绝（`inputParams`，L8）；每日上限迁移为 0036。
+  - "总线改动"：`checkAggregate` 的顶层与中间层键名、度量 1 位小数（H1）；统计型连接器错误文本按码给总线固定文本（M1）；`auth_tool_context.instance_evaluation`（迁移 0037，M2）；`lake` 必须为统计型、带 `aggregate` 的工具只在统计型连接器上收录（M3）；过窄计数失败即暂停（L1；暂停集合只在 data-plane 进程内存中、重启即丢失，满时一律拒绝聚合、从不逐出——偏离 17）；统计型连接器只收录读工具；以其他名称指向数据湖连接器主机的登记拒绝启动；未声明的参数拒绝（`inputParams`，L8）；每日上限迁移为 0036。
   - "验收标准 → 测试"：总线测试在 `tool-bus-statistical.test.ts` / `statistical-budget.test.ts`；AC11 / AC13 行已更正；第 10 组在总线层；`bench:pep` 个人实例替身。
   - 偏离全表见 spec.md 修订记录 2026-11-22 与 tasks.md"实施状态"。
 

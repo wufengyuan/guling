@@ -375,6 +375,9 @@ export class ToolBusService {
   private readonly usage: ConnectorUsageStore | undefined;
   /** Security review L1: members whose narrow count could not be written (their aggregates pause until a count succeeds). */
   private readonly lostNarrow = new Set<string>();
+  /** In process memory only (lost on restart). Full or overflowed: every aggregate call refuses; nothing is ever evicted. */
+  private readonly lostNarrowCap: number;
+  private lostNarrowOverflow = false;
   private readonly observe: ((o: StatisticalObservation) => void) | undefined;
   private readonly data: { mounts: DataMountSource; invoker: DataInvoker; formats: readonly IdentifierFormat[]; maxChars: number; claims?: (claims: Record<string, unknown>) => string } | undefined;
   /** Spec 044 security L4: catalog cache by mount and generation. */
@@ -416,6 +419,8 @@ export class ToolBusService {
     usage?: ConnectorUsageStore;
     /** Spec 027 AC16: called once per statistical connector call (the data plane's lake metrics). */
     observe?: (o: StatisticalObservation) => void;
+    /** Security re-review: capacity of the paused-member set (default 10 000; tests only). */
+    lostNarrowCap?: number;
     /** Spec 044: the data gateway (personal listener only). */
     data?: { mounts: DataMountSource; invoker: DataInvoker; formats: readonly IdentifierFormat[]; maxChars?: number; claims?: (claims: Record<string, unknown>) => string };
   }) {
@@ -444,6 +449,7 @@ export class ToolBusService {
     this.denialThrottle = deps.denialThrottle;
     this.usage = deps.usage;
     this.observe = deps.observe;
+    this.lostNarrowCap = deps.lostNarrowCap ?? 10_000;
     this.data = deps.data === undefined ? undefined : { ...deps.data, maxChars: deps.data.maxChars ?? DATA_RESULT_MAX_CHARS_DEFAULT };
   }
 
@@ -1112,6 +1118,8 @@ export class ToolBusService {
         return { code: 'paused-daily', text: DAILY_PAUSED_TEXT };
       }
     }
+    // The set is full, or a lost count could not even be recorded: refuse every aggregate (fail closed, never evict).
+    if (tool.aggregate !== undefined && (this.lostNarrowOverflow || this.lostNarrow.size >= this.lostNarrowCap)) return { code: 'paused-daily', text: DAILY_PAUSED_TEXT };
     try {
       return dailyRefusal(await this.usage.count(state.ctx.tenantId, tool.connector!, state.ctx.memberId), tool.aggregate !== undefined);
     } catch {
@@ -1128,8 +1136,11 @@ export class ToolBusService {
   private async statisticalReview(state: CallState, tool: ToolDescriptor, d: Decision, result: ConnectorResult, args: Record<string, unknown>, basis: AuditBasis): Promise<ToolCallResult | undefined> {
     if (tool.statistical === true && result.errorCode === `${tool.connector}-narrow`) {
       await this.usage?.narrow(state.ctx.tenantId, tool.connector!, state.ctx.memberId).catch(() => {
-        this.lostNarrow.add(`${state.ctx.tenantId}|${tool.connector}|${state.ctx.memberId}`);
-        if (this.lostNarrow.size > 10_000) this.lostNarrow.delete(this.lostNarrow.values().next().value!);
+        const key = `${state.ctx.tenantId}|${tool.connector}|${state.ctx.memberId}`;
+        if (this.lostNarrow.has(key) || this.lostNarrow.size < this.lostNarrowCap) this.lostNarrow.add(key);
+        // Not recordable (a concurrent call while full): from now on, until a restart, every aggregate call refuses.
+        else this.lostNarrowOverflow = true;
+        if (this.lostNarrowOverflow || this.lostNarrow.size >= this.lostNarrowCap) this.log({ level: 'alert', event: 'pep.narrow-pause-full', tenantId: state.ctx.tenantId, connector: tool.connector });
         this.log({ level: 'alert', event: 'pep.usage-unavailable', tenantId: state.ctx.tenantId, connector: tool.connector });
       });
     }

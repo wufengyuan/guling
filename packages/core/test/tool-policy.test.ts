@@ -232,3 +232,12 @@ describe('REQ-DP-002 统计型连接器的声明（规格 027 AC8）', () => {
     expect(statisticalIntakeProblem('icd_lookup', { kind: 'read', level: 'L0' }, { statistical: true })).toBe('statistical-l0-not-allowed');
   });
 });
+
+describe('REQ-DP-007 统计型连接器不能登记写工具', () => {
+  it('any tool of a statistical connector whose kind is not read is refused at intake', () => {
+    const reg = { statistical: true, l0Tools: ['icd_lookup'] };
+    for (const level of ['L0', 'L1', 'L2', 'L3']) expect(statisticalIntakeProblem('icd_lookup', { kind: 'write', level }, reg), level).toBe('statistical-not-read');
+    expect(statisticalIntakeProblem('encounter_list', { kind: 'read', level: 'L3' }, reg)).toBeUndefined();
+    expect(statisticalIntakeProblem('order', { kind: 'write', level: 'L2' }, {})).toBeUndefined();
+  });
+});
