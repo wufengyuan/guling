@@ -76,6 +76,7 @@ import {
   UnionPluginSet,
   RevocationService,
   identifierFormatsDigest,
+  serverModelBackends,
   memberInstallsOf,
   type IntakeHost,
   auditOrAlert as auditOrAlertData,
@@ -1219,7 +1220,8 @@ export function composeServices(
       credentials,
       instructions: new InstructionService(instructionStore, { audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
       audit,
-      console: new ConsoleService({ configs: new PgSpaceConfigStore(db), models: new PgModelCatalogStore(db), auditQuery: new PgAuditQueryStore(db), audit, tx, auditors: directory, auditAlgs: verifiersFor(suite).auditAlgs }),
+      // Spec 022 AC1: the deployment's backends by name (MODEL_BACKENDS_FILE, shared with the gateway; malformed: refuse to start).
+      console: new ConsoleService({ configs: new PgSpaceConfigStore(db), models: new PgModelCatalogStore(db), auditQuery: new PgAuditQueryStore(db), audit, tx, auditors: directory, auditAlgs: verifiersFor(suite).auditAlgs, ...(() => { const b = serverModelBackends(process.env, (f) => readFileSync(f, 'utf8')); return b === undefined ? {} : { backends: b }; })() }),
       runtime: {
         pool,
         reconcileTenantRoutes,

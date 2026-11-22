@@ -67,6 +67,9 @@ export function ensureEnv(envPath: string, secret: () => string = randomSecret):
   // Spec 016 (profile sso): demo IdP passwords, the client secret, the state-cookie key and the subject HMAC key. The
   // subject key is effectively not rotatable (a new one means every SSO member re-binds): generated once, kept.
   for (const key of SSO_HEX_KEYS) merged[key] ??= randomBytes(32).toString('hex');
+  // Spec 022 (N1): the deployment canary seed of the supervisor, seeded into OpenBao (platform/model-gateway/canary-seed)
+  // and shared with the local stack's scripted supervisor (sim-model) only. Generated once, kept.
+  merged.SUPERVISOR_CANARY_SEED ??= randomBytes(32).toString('hex');
   const changed = Object.keys(merged).some((k) => current[k] !== merged[k]);
   if (changed) {
     mkdirSync(dirname(envPath), { recursive: true });

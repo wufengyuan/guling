@@ -41,7 +41,7 @@
 
 - **开始**：9.7a（规格 049，提交 93aeef6、03af48c、49cf6bd）已合入；按已批准的规格 050（提交 3a5dc08）实施，任务 T001–T012 按 tasks 的执行顺序、测试先行；路线图 9.5b 改为 doing，行描述按设计"需要同步的文档"第 7 项更新（链接规格 050、缺省时的失败即拒绝措辞、需求列）。无 SQL 迁移（设计"数据改动"）。
 - **磁盘**：数据卷余量约 12 GiB，低于镜像构建与全栈验证门槛（15 GiB）——先做实测契约（真实 DSH，不需新镜像）、代码、单元与 web 测试、`pnpm check`、`kernel:check 0.2.2-rc.2` 与文档；`runtime-personal:image:check`、夹具参考行重新生成（`plugin-fixtures:build`）、`stack:up` / `stack:smoke` / `test:isolation` / `e2e` 与存量演练待磁盘清理后执行（见规格 050 tasks"实施状态"）。
-- **协调者决定（待用户确认）：agent 预设行不受支持**：规格 050 T002 E2 在 rc.1 与 rc.2 上实测，预设行与预设注册表行同在时会加载其子项列出的其他包（子项代码运行；无 ACP 会话绑定该预设）。按规格 050 协调者决定 1（任一版本具备该能力即两版本都不列入，拿不准就拒绝），`@deepseek-ai/dsh-agent-preset` 不列入插件行可加载的内核包；兼容样例 `agent-preset-row` 移出兼容样例集（`compat.isolation.test.ts`），改为拒绝用例（`REQ-PLG-001 插入 agent 预设行的组合包以 kernel-package-row 拒绝`）；REQ-PLG-001 第 1 条写偏离注记。若用户希望支持预设行，需另立规格：例如只允许 `plugins` 为空的预设行，或对子项逐个套用同一判定。
+- **协调者决定（用户已确认 2026-11-22）：agent 预设行不受支持**：规格 050 T002 E2 在 rc.1 与 rc.2 上实测，预设行与预设注册表行同在时会加载其子项列出的其他包（子项代码运行；无 ACP 会话绑定该预设）。按规格 050 协调者决定 1（任一版本具备该能力即两版本都不列入，拿不准就拒绝），`@deepseek-ai/dsh-agent-preset` 不列入插件行可加载的内核包；兼容样例 `agent-preset-row` 移出兼容样例集（`compat.isolation.test.ts`），改为拒绝用例（`REQ-PLG-001 插入 agent 预设行的组合包以 kernel-package-row 拒绝`）；REQ-PLG-001 第 1 条写偏离注记。若用户希望支持预设行，需另立规格：例如只允许 `plugins` 为空的预设行，或对子项逐个套用同一判定。
 - **偏离**：kernel-dsh 的判定单测与实现同一轮编写并一起转绿（未单独提交"先红"状态）；core 用例先写后实现。方言 `layerOwnedConfigRows` 为按策略的记录（设计写作 `string[]`；创作层的 `skill-filesystem` 只在 `authoring` 策略豁免配置杂凑）。需求注记（REQ-KER-011、REQ-PLG-004、REQ-KER-010、REQ-PLG-005、REQ-PLG-001 偏离）与 ADR-0045 / ADR-0047 注记由实施代理写入（tasks 前置写明由协调者写入，实际此前未写）。
 
 ## 2026-11-22 · 步骤 9.7a 开始：平台市场版本的审核试用（规格 049）

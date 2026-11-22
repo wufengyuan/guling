@@ -349,6 +349,10 @@ export function platformSeeds(src: SeedSource): { mount: 'platform' | 'kv'; path
     { mount: 'platform', path: 'data-plane/service-token', fields: () => ({ privateKeyPem: file('data_plane_signing_key')() }) },
     { mount: 'platform', path: 'data-plane/peer-keys', fields: () => ({ serverPublicKeyPem: file('server_public_key')() }) },
     { mount: 'platform', path: 'data-plane/handles', fields: () => ({ masterKey: env('HANDLE_MASTER_KEY') }) },
+    // Spec 022: the model gateway's peer public keys (data-plane review tokens; server doc-review tokens) and the
+    // supervisor's canary seed. Rotation: pnpm secrets:peer-keys model-gateway.
+    { mount: 'platform', path: 'model-gateway/peer-public-keys', fields: () => ({ ed25519: file('data_plane_public_key')(), serverEd25519: file('server_public_key')() }) },
+    { mount: 'platform', path: 'model-gateway/canary-seed', fields: () => ({ seed: env('SUPERVISOR_CANARY_SEED') }) },
     { mount: 'platform', path: 'archiver/s3', fields: () => ({ accessKey: src.env.ARCHIVE_S3_ACCESS_KEY ?? 'guling-archiver', secretKey: env('ARCHIVE_S3_SECRET_KEY') }) },
     { mount: 'platform', path: 'archiver/peer-public-keys', fields: () => ({ serverPublicKeyPem: file('server_public_key')(), dataPlanePublicKeyPem: file('data_plane_public_key')() }) },
     // Spec 018's file key: its public key stays forever (old checkpoints); "none" on deployments that never had one.

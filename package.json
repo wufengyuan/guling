@@ -35,6 +35,7 @@
     "secrets:data-source": "node tools/stack/src/secrets-cli.ts data-source",
     "secrets:lake-source": "node tools/stack/src/secrets-cli.ts lake-source",
     "secrets:init-sm": "node tools/stack/src/secrets-cli.ts init-sm",
+    "secrets:peer-keys": "node tools/stack/src/secrets-cli.ts peer-keys",
     "kernel:check": "node tools/kernel-upgrade-check/src/cli.ts",
     "kernel:base-rows": "node tools/kernel-upgrade-check/src/base-rows.ts",
     "kernel:watch": "node tools/kernel-upgrade-check/src/watch.ts",
