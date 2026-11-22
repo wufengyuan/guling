@@ -69,6 +69,7 @@ spec: 027-data-lake-views
 - [ ] T011 披露列（4.11 合入后）。
   - 期望表增加披露断言；`handle_disclosures` 隔离测试覆盖 `lake:` 命名空间与显示复核。
   - REQ-DP-004。验证：`pnpm test`；`pnpm test:isolation`。
+  - **状态（2026-11-22，随步骤 4.11）**：单元部分完成——`apps/connectors/data-lake/test/disclosures.test.ts`（`encounter_list` 根会话为每个新生成并交出的 `lake:` 句柄登记披露，`discharge_notes`、聚合与字典不登记；提交 0733460）；`lake:` 命名空间的显示复判由规格 023 的 `RevealService` 统一处理（连接器路径，`packages/core/test/handle-reveal.test.ts`），真实数据库部分随 4.11 的隔离测试待栈。勾选待栈上验证通过后进行。
 - [ ] T012 执行者列（4.10 合入后）。
   - `CONNECTORS` 中 `lake` 为 `domain: in-domain`；期望表增加执行者部分；规格 024 的期望表增加 `lake_*` 行；冒烟增加域内执行者调用 `lake_discharge_notes`。
   - REQ-DP-002、REQ-DP-007。验证：`pnpm test`；`pnpm test:isolation`；`pnpm stack:smoke`。

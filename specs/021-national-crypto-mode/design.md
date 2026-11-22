@@ -748,6 +748,8 @@ export function suiteFromEnv(env: NodeJS.ProcessEnv): CryptoSuite; // throws on 
 - **T025 的选择（2026-11-22）**：`data_tools.observed` 与 `data_sources.disabled_reason` 改标 L2（迁移 0033 只改注释），进入本清单（共 13 + 2 + 5 = 20 列）；不加密的理由同上（由租户的审核与管理流程读取，列加密不改变谁能读）。门禁的"外部自由文本列"清单首批即此两列。
 - **L3 的不可逆校验值（实施偏离，2026-11-22）**：`members.password_hash`、`web_sessions.token_hash`、`kernel_credentials.credential_hash` 是 L3、`加密:否` 的不可逆哈希（校验秘密，不可解密），AC19 第一条的字面规则会拒绝它们；门禁把这三列列为唯一的 L3 例外，其余 L3 列必须是 `_enc` 密文列。
 
+- **规格 023 注记（2026-11-22，迁移 0038）**：`handle_disclosures.handle` 与 `handle_reveal_budget.handle` 为 `L2 加密:否`，进入本清单（`encryption-coverage.isolation.test.ts` 的 `L2_PLAINTEXT`）。理由：与 `entity_handles.handle` 相同，是不可逆假名，且是两表的查找键（加密须引入带密钥的索引）；两表只授予数据平面。两表其他列均为 L1。
+
 ### 4 阶段 9 服务拒绝 `sm`（AC18）
 
 | 进程 | 做法 |

@@ -336,7 +336,7 @@ describe('REQ-AUD-001 显示审计（规格 023 AC8）', () => {
 });
 
 describe('REQ-DP-004 显示限流与告警接入（规格 023 AC9）', () => {
-  it('rate limited requests are refused with Retry-After and a limit-hit audit at most every 10 minutes; anomalies are audited', async () => {
+  it('REQ-DP-004 rate limited requests are refused with Retry-After and a limit-hit audit at most every 10 minutes; anomalies are audited', async () => {
     const s = await setup();
     const a = await s.mint('SYN00000081');
     for (let i = 0; i < 20; i++) await s.reveal([a]);
@@ -345,6 +345,12 @@ describe('REQ-DP-004 显示限流与告警接入（规格 023 AC9）', () => {
     expect(e).toMatchObject({ code: 'rate-limited', retryAfter: 3 });
     await s.reveal([a]).catch(() => undefined);
     expect(s.ofType('handle.reveal-limit-hit')).toEqual([{ budget: 'request-rate', window: 'rate' }]);
+    // A full per-tenant bucket map: refused with its own alert name (design "限流").
+    const fresh = await setup();
+    (fresh.limiter as unknown as { maxPerTenant: number }).maxPerTenant = 0;
+    const b0 = await fresh.mint('SYN00000083');
+    expect(await code(fresh.reveal([b0]))).toBe('rate-limited');
+    expect(fresh.logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'handle.reveal-bucket-full' }));
     // no-human-turn: no user message in the last 30 minutes → signal only (the value is still shown).
     const q = await setup();
     q.state.lastUserMessage = q.clock.t - 31 * 60_000;

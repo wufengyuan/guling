@@ -44,7 +44,7 @@ describe('REQ-DP-004 句柄标记（规格 023 AC11）', () => {
     }
   });
 
-  it('withheld handles keep the marker with the reason; a page hidden clears shown values', async () => {
+  it('REQ-DP-004 withheld handles keep the marker with the reason; a page hidden clears shown values', async () => {
     mockApi({ [`POST /api/sessions/${S}/handle-reveals`]: (b) => ((b as { handles: string[] }).handles[0] === H1 ? { body: revealedBody(H1, 'SYN00000001') } : { body: { results: [{ handle: H2, status: 'withheld', reason: 'not-permitted' }], hideAfterSeconds: 120 } }) });
     render(
       <RevealProvider sessionId={S} purpose="clinical">
@@ -94,7 +94,7 @@ describe('REQ-APR-001 写操作待办（规格 023 AC4 / AC11）', () => {
     await waitFor(() => expect(qc.find((c) => c.key.endsWith('/decision'))?.body).toEqual({ action: 'approve', attestation: 'verified-in-source-system' }));
   });
 
-  it('a failed reveal (429 / 503) requires the attestation too', async () => {
+  it('REQ-APR-001 a failed reveal (429 / 503) requires the attestation too', async () => {
     const F = '7a7a7a7a-7a7a-47a7-87a7-7a7a7a7a7a7a';
     mockApi({ [`POST /api/approvals/${F}/handle-reveals`]: { status: 503, body: { code: 'unavailable', message: '服务暂不可用' } } });
     render(<ApprovalCard a={approval({ id: F, kind: 'write', question: `{"patient":"${H1}"}` }) as never} now={Date.now()} onDone={() => undefined} purpose="clinical" />);

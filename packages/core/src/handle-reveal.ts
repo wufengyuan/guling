@@ -442,7 +442,8 @@ export class RevealService {
   }
 
   private async limitHit(tenantId: string, memberId: string, target: string, budget: string): Promise<void> {
-    this.log({ level: 'alert', event: 'handle.reveal-limit-hit', tenantId, memberId, budget });
+    // Design "限流": a full per-tenant bucket map is its own alert (refuses new keys, never evicts).
+    this.log({ level: 'alert', event: budget === 'bucket-full' ? 'handle.reveal-bucket-full' : 'handle.reveal-limit-hit', tenantId, memberId, budget });
     if (!this.limiter.shouldAlert(`limit:${budget}`, tenantId, memberId, 600)) return;
     try {
       await this.audit.record({ type: 'handle.reveal-limit-hit', tenantId, actor: memberId, target, after: { budget, window: budget === 'member-day' ? '24h' : budget === 'request-rate' || budget === 'bucket-full' ? 'rate' : '1h' } });

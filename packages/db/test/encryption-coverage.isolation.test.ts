@@ -23,6 +23,9 @@ export const L2_PLAINTEXT: readonly string[] = [
   // 0001–0020 (security review of each step; unchanged by spec 021): the audit payload (L2, entities only as handles,
   // spec 005 / 012), the handle itself, the member's login and display name, and the SSO subject's HMAC.
   'audit_events.payload', 'entity_handles.handle', 'members.display_name', 'members.idp_subject_hmac', 'members.login',
+  // Spec 023 (0038): the handle itself in the disclosure records and the reveal budget — an irreversible pseudonym like
+  // entity_handles.handle, and the lookup key of both tables (encrypting it would need a keyed index); data plane only.
+  'handle_disclosures.handle', 'handle_reveal_budget.handle',
 ];
 
 /**

@@ -333,6 +333,7 @@ pnpm audit:ack --tenant <租户代码> --archive <序号> --objects-file <文件
   - `burst`（成员 10 分钟内显示 ≥ 50 个去重句柄）、`probing`（10 分钟内 ≥ 10 个不显示）：联系该成员核实用途；必要时在控制台停用成员（下一次请求即拒绝）。
   - `tenant-volume`（租户 1 小时内 ≥ 200 对）与 `no-human-turn`（显示前 30 分钟内没有人工轮次）：可能是被攻破的 server 驱动会话（R35）——核对 server 镜像与配置完整性、近期部署与登录记录，必要时停止 server 并轮换服务令牌密钥。
   - `handle.reveal-precheck-limited`（按令牌租户的预检限流）：同上，先查 server。
+  - `handle.reveal-bucket-full`（某租户的成员频率桶达到 5000 个上限，拒绝新成员的显示请求、不淘汰已有桶）：通常意味着异常的成员数量或伪造的成员身份，先查 server，再核对该租户的在职成员数。
   - `handle.reveal-budget-rebuild-failed`：启动时预算重建失败，显示路由返回 503（工具总线不受影响）；维护任务每 10 分钟重试。
 - **数据**：`handle_disclosures` 随会话清理级联删除；`handle_reveal_budget` 中超过 24 小时的行由数据平面每 10 分钟删除。
 - **多副本**：每个副本独立的内存镜像，最坏为副本数倍的预算（4.6 另定）。

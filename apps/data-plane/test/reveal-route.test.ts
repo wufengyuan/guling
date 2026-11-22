@@ -94,7 +94,7 @@ describe('REQ-DP-004 显示内部接口（规格 023 AC7）', () => {
     expect((await post(sessionTok({}, [H2, H1]), sessionBody([H1, H2]))).status).toBe(200);
   });
 
-  it('error codes map to statuses; rate limits carry Retry-After; not ready → 503', async () => {
+  it('REQ-DP-004 error codes map to statuses; rate limits carry Retry-After; not ready → 503', async () => {
     const cases: [RevealError, number, string][] = [
       [new RevealError('not-found'), 404, 'not-found'],
       [new RevealError('reveal-purpose'), 403, 'reveal-purpose'],

@@ -285,14 +285,14 @@ describe('REQ-DP-004 披露参数与显示解密（规格 023 AC2、AC3 第 6 �
     await expect(e.flush([h])).rejects.toThrow('db down');
   });
 
-  it('handlesIn: string leaves and keys, boundary rule (spec 022), no partial or adjacent matches', () => {
+  it('REQ-DP-004 handlesIn: string leaves and keys, boundary rule (spec 022), no partial or adjacent matches', () => {
     const h = `h_${'a'.repeat(20)}`;
     const k = `h_${'b'.repeat(20)}`;
     expect(handlesIn({ x: [`见 ${h}。`], [k]: 1, y: `x${h}`, z: `${h}_2`, n: 3 })).toEqual(new Set([h, k]));
     expect(handlesIn(`${h.slice(0, 15)}…`)).toEqual(new Set());
   });
 
-  it('reveal decrypts and checks like resolveArgs: missing and unavailable (not re-encrypted, integrity)', async () => {
+  it('REQ-DP-004 reveal decrypts and checks like resolveArgs: missing and unavailable (not re-encrypted, integrity)', async () => {
     const { svc, store, logs, deks } = setup();
     const h = await withHandle(svc, 'synth', 'patient', 'SYN00000001');
     const g = await withHandle(svc, 'synth', 'patient', 'SYN00000002');

@@ -6,7 +6,9 @@ info:
     只在 app 网络地址监听（ADR-0018）。调用方 server 以服务令牌认证：EdDSA（Ed25519）或 SM2SM3（SM2，`r ‖ s`），由部署套件决定、校验方固定（规格 021 AC11），`aud: guling-data-plane`、`sub: guling-server`、
     `typ: internal`，有效期 60 秒；令牌的 `jti` 只能使用一次（防重放，规格 010）；写执行令牌还须带 `approvalId` 与 `tenantId`
     两个 claim，分别与路径和请求体一致（不一致：前者 401，后者 400）；句柄 DEK 令牌须带 `tenantId` claim 并与路径一致（不一致 401）。
-    带 `act` 声明的令牌（如句柄显示令牌 `act: handle-reveal`）不能用于写执行（401，规格 023）。
+    带 `act` 声明的令牌（如句柄显示令牌 `act: handle-reveal`）不能用于写执行、句柄 DEK、数据画像与插件接口（401，规格 023）。
+    句柄显示令牌另须：`act: handle-reveal`、有效期 `exp − iat ≤ 60` 秒（一次性 `jti` 的记忆窗口 120 秒覆盖有效期加时钟偏差）、
+    `tenantId` / `memberId` / `sessionId` 或 `approvalId` 与请求体逐项一致、会话路径的 `hs` 与请求体的句柄列表一致（见 `revealHandles`）。
     实现为手写校验（node:http），
     `apps/data-plane/test/internal.test.ts` 按本文件比对状态码与响应结构。
 servers:

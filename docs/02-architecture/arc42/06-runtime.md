@@ -127,3 +127,32 @@ sequenceDiagram
 1. 工具结果：连接器 / 数据插件结果 → 数据平面规则检测（规格 014）→ 未替换的复核单元经 `POST /internal/review`（数据平面服务令牌，带租户、空间、实例）→ 网关在（租户, 空间）作用域查缓存，未命中的经监督复核 → 结论写入（租户, 空间）与（租户, 实例）两个作用域（个人、创作实例只写实例作用域）→ 被标记的单元替换 → 审计后返回内核。复核失败即拒绝。
 2. 出域请求（四类监听同一管线，只有后端 `egress: false` 才跳过）：规则（增量）→ 监督复核（扣除提供方来源与缓存命中）→ 句柄别名与出站复查 → `egress.allowed`（只含计数）→ 转发 → 响应别名还原（流式逐分片）→ 记录提供方来源。
 3. preset 提交：规则检查 → server 以 `typ: doc-review` 调用 `pr1` → `flagged` 退回、不可用 503、`ok` 进入待审核。
+
+## 句柄显示（步骤 4.11，规格 023，ADR-0028）
+
+登记（读调用，工具总线或数据网关）：结果按声明字段句柄化（新生成的句柄只在内存）→ 回显检测、大小检查、输入防护 → 映射写入 → `tool.called` / `data.called` 审计 → 之后再登记披露（只为交出的、本次新生成的句柄；解析过输入句柄的调用与写执行不登记）→ 结果交给内核。
+
+```mermaid
+sequenceDiagram
+  participant B as 浏览器（会话本人）
+  participant S as server
+  participant D as data-plane（RevealService）
+  participant P as PostgreSQL
+  B->>S: POST /api/sessions/{id}/handle-reveals 或 /api/approvals/{id}/handle-reveals
+  S->>S: 登录、会话归属预检；签一次性令牌（act、租户、成员、会话或待办、hs，≤ 60 秒）
+  S->>D: POST /internal/v1/handles/reveal（app 网络）
+  D->>D: 验签 → act → jti 一次性 → 按令牌租户预检限流 → 请求体 ≤ 2 KiB → 声明与 hs 绑定
+  D->>P: 显示上下文（会话、成员、空间、授权、紧急访问、实例类别、凭据）
+  D->>D: 允许清单（个人 / 生产空间根会话）→ 可进入空间 → 用途 reveal → 频率桶
+  D->>P: 披露记录（本会话、近 24 小时）；待办路径先取 tool_writes.args（列密钥解密）
+  D->>D: 按原调用 identifyingArgs 重判 PDP、范围比较；数据插件经 reveal_data_tool 复判
+  D->>P: 去重预算（先同步预占，再写 handle_reveal_budget）
+  D->>P: 读映射 → 句柄 DEK 解密 → 重算 HMAC
+  D->>P: handle.revealed 审计（失败即 503，丢弃明文）
+  D-->>S: 结果（no-store）
+  S-->>B: 原样转发（no-store、pragma，不记录）
+  B->>B: 内存显示 120 秒；页面隐藏、登出、401、离开会话即清除
+```
+
+- 授权在数据平面；server 只做早返回的归属预检（会话路径），不缓存、不写库、不记录。
+- 显示不进入内核、模型网关与会话事件；总线不提供显示工具。

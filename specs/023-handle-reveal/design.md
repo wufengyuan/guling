@@ -499,7 +499,21 @@ disc as (
 - 数据网关的披露登记与复判、实例类别、规格 042 的界面位置、泄漏测试链路、迁移基线与测试名，见下一节。**修订已批准（2026-11-21，文档一致性复审通过）**（文档一致性与安全审查）。
 - 2026-11-21 按审查意见修改：第 3 小节改为允许清单（个人与生产空间的根会话）；第 5 小节扫描器不跟随符号链接；测试名增补。
 
-### 实施偏离（步骤 4.11，2026-11-22；协调者接受）
+### 实施审查修订（步骤 4.11，2026-11-22）
+
+- **M1**：`RevealLimiter.reveal` 在写表之前同步预占镜像中的计数（检查与预占之间没有 `await`），写表失败即回滚；测试 `REQ-DP-004 并发显示不能超出去重预算（成员 1 小时 / 24 小时与租户 1 小时）`。
+- **M2**：取代偏离 10，见下。测试 `REQ-APR-001 参数被截断、句柄不在问题文本中时仍自动显示，显示不出即须勾选核实`。
+- **M3**：偏离 11 改写，见下；测试录制器 `testRecorderFile`、`recordResponse`、`recordingInvoker` 与模型网关个人监听的入站录制。
+- **L1**：偏离 12；测试 `REQ-DP-004 审计写入失败或既有映射不可读时不登记披露`。
+- **L2**：根会话须有正证据（至少一个凭据且都不带父会话）；个人实例要求 `instanceTrial === false`；评测常量守卫测试 `NFR-SEC-001 规格 035 增加评测列后显示上下文不得仍取常量 false`；测试 `NFR-SEC-001 没有任何凭据的会话不按根会话处理`。
+- **L3**：启动时未重建的租户在首次显示前按表重建；测试 `REQ-DP-004 启动时非 active 的租户首次显示前按表重建`。
+- **L4**：待办卡片显示的值进入同一 `RevealStore`，`ask_user` 答复发送前同样替换；测试 `REQ-DP-004 待办卡片显示的值与 ask_user 回答同样在发送前替换回句柄`。
+- **L5**：显示令牌 `exp − iat ≤ 60`；测试 `NFR-SEC-002 显示令牌有效期超过 60 秒即 401`。
+- **L6**：工作区归档流在内存中扫描；测试 `NFR-PRIV-001 工作区归档流扫描不落盘、不跟随链接、特殊文件计数`。
+- **L7**：待办问题文本按该待办自己的会话与用途渲染（嵌套 `RevealProvider`）。
+- **文档 7**：每租户频率桶满时发出 `handle.reveal-bucket-full` 告警（与设计一致），运维手册补处置。
+
+### 实施偏离（步骤 4.11，2026-11-22；1–9 协调者接受，10 被安全审查 M2 取代，11–12 为审查修订）
 
 1. 迁移号 0038（设计写 0023）。`auth_tool_context` 不重建：显示上下文按设计"显示服务"一节是数据平面在租户上下文中的普通查询（`PgRevealContextSource`），所需列以列级授权补上；规格 039 / 043 / 044 的基线不变（AC19 由既有隔离测试复核）。
 2. 根会话：`sessions.parent_session_id` 由规格 024 增加，现以"该会话有带 `parent_session_id` 的内核凭据"判定（列级读 `kernel_credentials` 的三列，不含杂凑）；规格 024 落地时显示上下文须同时检查新列。
@@ -508,9 +522,11 @@ disc as (
 5. 披露登记语句只为命名空间与已有映射一致的句柄写披露；已有映射命名空间不同属碰撞，随后由碰撞路径拒绝结果。
 6. 句柄是否"交出"按会话实际收到的文本判定（连接器路径 2000 字截断、数据网关长度上限之后），比"最终返回值"更严。
 7. 待办路径的 `no-human-turn` 对个人实例会话只看最近一次回合开始时间（`turn_started_at`）；待办之后又开始新回合时可能误报（只是信号）。
-8. 测试文件位置与设计不同：数据网关登记在 `apps/data-plane/test/data-disclosure.test.ts`，data-plane 路由在 `apps/data-plane/test/reveal-route.test.ts`，工作台在 `apps/workbench/test/reveal/`，真实数据库测试在 `packages/db/test/handle-disclosures.isolation.test.ts`，AC18 链路在 `e2e/data-plugins/handle-reveal-leak.isolation.test.ts`。
-9. server 的错误响应只透传已知错误码，消息用 server 自己的固定文本，不透传数据平面的消息。
-10. 写操作待办卡片只在问题文本（即参数 JSON）中出现句柄时请求显示；没有句柄就没有可显示的对象，也不要求核实声明；会话不在列表中时按 clinical 处理（服务端决定）。
+8. 测试文件位置与设计不同：数据网关登记在 `apps/data-plane/test/data-disclosure.test.ts`，data-plane 路由在 `apps/data-plane/test/reveal-route.test.ts`（设计写 `internal.test.ts`），工作台在 `apps/workbench/test/reveal/`（`store.test.ts`、`brand.test.ts`、`cards.test.tsx`），数据库角色与语句在 `packages/db/test/handle-disclosures.isolation.test.ts`，AC15 的真实数据库复判在 `packages/db/test/data-plugins.isolation.test.ts`，AC4 / AC6 / AC8 / AC12 的真实数据库断言是 `apps/server/test/leak.isolation.test.ts` 中以验收标题拆出的测试（共用同一次完整运行；设计写 `handle-reveal.isolation.test.ts` 与 `handle-reveal-leak.isolation.test.ts`），AC18 链路在 `e2e/data-plugins/handle-reveal-leak.isolation.test.ts`，AC10 的日志测试 `NFR-PRIV-001 显示路由的请求体与响应体不进日志` 在 `apps/server/test/handle-reveal.test.ts`（设计写 `log-redaction.test.ts`）。
+9. server 的错误响应只透传已知错误码，消息用 server 自己的固定文本，不透传数据平面的消息。待办路径不做 server 侧归属预检（设计写两条路由都做）：归属与状态只由数据平面判定（他人或非写操作 404、非待处理 409），预检只为早返回，省略不放宽授权；会话路径保留预检。
+10. （已被安全审查 M2 取代，2026-11-22）原为"写操作待办卡片只在问题文本中出现句柄时请求显示"。现在每张待处理的写操作卡片（可显示的用途；会话不在列表中时按 clinical 处理，服务端决定）都请求待办显示接口，句柄由数据平面从 `tool_writes.args` 取出；没有显示出任何值（失败、结果为空、全部不显示）或有任何不显示时，都须勾选核实才可同意。
+11. AC18 的中继两侧：以 isolation profile 专用的测试录制器记录数据平面经个人监听发往中继的响应体、运行器 → 数据平面的结果（阳性对照）与模型网关在 EgressGuard 之前收到的入站请求（`GULING_TEST_RECORDER=isolation` 且 `GULING_DEPLOYMENT=compose-dev`，文件在 `/run/guling-record/` tmpfs；其他任何设置启动即拒绝，测试 `NFR-PRIV-001 测试录制器在生产形态不可启用：任何其他组合拒绝启动`），并断言本实例在运行窗口内没有 `egress.*` 审计、`model.requested` 没有命中且为域内路由（无别名）；不在中继进程内逐包录制。工作区以 tar 流在内存中扫描（不落盘、不跟随链接、特殊文件计数）。
+12. （安全审查 L1，设计修订）披露不再与映射同一语句写入：映射在全部检查之后写入，披露在该次调用的 `tool.called` / `data.called` 审计写入成功之后以第二条语句登记，只为映射可读（`sealed_enc` 非空）且命名空间连接器一致的句柄登记；登记失败只告警（结果已审计交出，该句柄不可显示）。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
 
