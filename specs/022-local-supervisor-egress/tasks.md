@@ -162,7 +162,8 @@ spec: 022-local-supervisor-egress
   - T016：pr1（0dc59a5）与 preset 提交接线（7c3e714）。
   - T017：数据网关结果复核、元数据复核、只用已确认定义（3fe3d2c、7c3e714）。
   - T013（部分）：NFR、运维手册、MCP 工具说明（aac71fc）。
-- **待做（代码 / 文档）**：冒烟检查 `supervisorEgressCheck`、`reviewEndpointIsolationCheck`、`aliasCheck`、`supervisorInjectionCheck`、`presetReviewCheck`、`dataSupervisorInjectionCheck`；契约测试"还原后的工具调用句柄可被数据平面解析"；T013 其余（ADR-0027 接受与 ADR-0019 / 0020 / 0024 的修订、arc42 05 / 06 / 07 / 08 / 11、kernel-surface 的 T001 观察项、PRD 注记、风险：网关是工具结果路径的依赖、共用实例的空间在出域侧共用缓存；R19 (b) / R20 / R22 / R100 改写——风险表由协调者登记）；T014 三项审查；T019。
+- **2026-11-22 第二轮（协调者决定之后）**：AC7 / AC11 复核部分移到 4.9（规格修订记录偏离、external-verification 行，d3b4ae9）；review-3.5-fresh 的读取与既有 `injection-guard.test.ts` 一致（字符串或 `text` 字段），规则本身在该文件上误报 24/27，不是解析错误；六项冒烟检查已编写未运行（aa2503e，合成数据源加 W9 一行标记）；契约测试"还原后的工具调用句柄可被数据平面解析"通过（79e6667，真实 DSH）；T013：ADR-0027 接受并写入 ADR-0019 / 0020 / 0024，R19 (b) / R20 / R22 / R100 改写、新增 R164 / R165（5c9efbc），arc42 05–08、kernel-surface、PRD（d5578a4）；B1 / B2 改为进程 CPU 时间与不同切片（9bc97d4、4bcff2e）。`pnpm check`：只剩预期的"数据字典已过期"；`lint:api` 因 spectral 镜像不在本机且拉取超时未能运行（环境问题）。
+- **待做**：T014 三项审查（协调者）；T019（`done (emulated)`，待栈项通过后）。
 - **待执行（栈；协调者 2026-11-22：栈由验证代理占用，本代理不运行 `stack:*`、`test:isolation`、`e2e` 与镜像构建）**：
   - 迁移 0034 应用与 `pnpm db:docs`——在此之前 `pnpm docs:check` 报"数据字典已过期"（`pnpm check` 因此不通过）；
   - `COMPOSE_PROFILES=isolation pnpm test:isolation`（含 `model-backend-names`、`grants` 增补；进程内的 `listeners`、`data-gateway-review` 已单独运行通过）；
