@@ -16,6 +16,7 @@ import { approleBindingCheck, authMembersCheck, dataRunnerPolicyCheck, openbaoPo
 import type { Check, CheckContext, CheckResult } from './check-types.ts';
 import { backfillIdentityCheck, envelopeCheck } from './envelope-checks.ts';
 import { presetCheckFor } from './preset-checks.ts';
+import { aliasCheckFor, dataSupervisorInjectionCheckFor, presetReviewCheckFor, reviewEndpointIsolationCheck, supervisorEgressCheckFor, supervisorInjectionCheckFor } from './supervisor-checks.ts';
 import { runnerLimitsCheck, runnerNetworkCheck, runtimeClassesCheck } from './plugin-checks.ts';
 import { packageSourceProbe, personalHostCheck, personalHostManifest, personalNetworkProbe, pluginFixturesGuard, valkeyStampAcl } from './personal-checks.ts';
 
@@ -687,6 +688,13 @@ export const FINAL_CHECKS: Check[] = [
   synthDataPluginChainFor(adminCookie, 'http'),
   outsideTurnRefused,
   dataSourceNetworkIsolated,
+  // Spec 022 (T010 / T016 / T017, AC11).
+  reviewEndpointIsolationCheck,
+  supervisorEgressCheckFor(adminCookie, readEvents),
+  aliasCheckFor(adminCookie, readEvents),
+  supervisorInjectionCheckFor(adminCookie, readEvents),
+  presetReviewCheckFor(adminCookie),
+  dataSupervisorInjectionCheckFor(adminCookie, readEvents),
   // Spec 027 (T010, AC15).
   lakeBusCheckFor(adminCookie, readEvents),
   lakeNetworkCheck,

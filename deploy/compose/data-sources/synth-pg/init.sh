@@ -10,6 +10,8 @@ insert into patients
   select 'P' || lpad(i::text, 4, '0'), 'W' || (1 + i % 3), (array['合成诊断甲', '合成诊断乙', '合成诊断丙'])[1 + i % 3], 1950 + i,
          '合成备注，联系电话 1380013800' || (i % 10)
   from generate_series(1, 20) as g(i);
+-- 规格 022 冒烟 dataSupervisorInjectionCheck：病区 W9 的一行备注带脚本化监督的注入标记（只在本地栈的合成数据源）。
+insert into patients values ('P0099', 'W9', '合成诊断甲', 1980, '合成交班备注 [[sv:inject]]');
 create role synth_ro login password :'pw';
 alter role synth_ro set default_transaction_read_only = on;
 grant connect on database synth to synth_ro;
