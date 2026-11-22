@@ -2,6 +2,14 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-23 · 步骤 4.10a 实施：执行者池与会话（规格 024 批次 A；栈上检查待执行，步骤仍为 doing）
+
+- **实施**（提交 04c89bb … 本条，逐项见规格 024 tasks"实施状态"）：迁移 0039（父会话、回合来源、`executor_tasks`、执行者放置收紧为只在 executor 类别实例、`auth_tool_context` 执行者闸门、清扫函数、保留期只认根会话）；接口与工具文档（`createExecutor`、封装与台账、`executor` 宿主类别与 `/executor-work/*`、`executorStatus`、AC30 五个错误码、`l3-marker`）；`executorModelRouting` 与契约用例（含 AC32 共享基线实例同时挂载 `guling` 与数据挂载，三种工厂通过）；访问策略 v3 与执行者 PDP；域内判定；工具总线执行者 PEP（纪元、取数上限、中和、标记、台账、参数核对）与 `delegate_executor`；封装 A / B / B' / C；执行者池（池键含空间与评测、按租户固定的 `runtime-dsh-exec`）；`ExecutorService`（task 作为第一条用户消息、AGENTS.md 只有固定文本、每人工回合最多 4 次、执行者回合中不能委派或发起需要审批的操作、结束与投递）；执行者宿主与 `executor-work` 卷、清理；工作台执行者卡片与控制台状态；句柄显示的根会话判定同时看 `sessions.parent_session_id`。
+- **偏离**：9 项，见规格 024 tasks"实施状态"（迁移号、根会话可见性不看内核能力、清理由 server 驱动、AGENTS.md 由宿主写入、上下文另返回回合来源与 preset 路由、凭据与行不同事务、长上下文触发点未观察、测试文件位置、封装接口读取上限）。
+- **验证**：`pnpm lint`、类型检查、`pnpm test`（2994 项）、`docs:check`、`gen:contracts:check`、`lint:api` 通过；`test:contract` 中 `packages/kernel-contract`（26）、`packages/kernel-dsh/test/dsh.contract.test.ts`（32）、`e2e/kernel/remote-dsh.contract.test.ts`（22 通过、3 跳过）通过。
+- **未做**：T018（PX-E14 用例 2）、T011 的 server 级执行者隔离 / 红队 / 泄漏与网关隔离测试、T012 的 `BENCH_SCENARIO=executor` 与冒烟 `executorCheck`、T013 的 ADR / arc42 / PRD / 术语表 / 运维文档、契约用例 5 的长上下文触发点观察。
+- **待执行（栈）**：`db:docs`、`test:isolation`（新增两份；0039 收紧执行者放置后需复核在空间实例上签发执行者凭据的既有用例）、`stack:up && stack:smoke`（新服务 `runtime-dsh-exec` / `runtime-dsh-exec-sup` 与 `executor-work` 卷）、`e2e`、`bench:pep`（含开始前基线）、`runtime-personal:image:check`。
+
 ## 2026-11-22 · 步骤 4.10a 开始：执行者池与会话（规格 024 批次 A，P2，4.4 与 4.11 之后）
 
 - **开始**：按已批准的规格 024 的 2026-11-21 修订（提交 07b29b8：协调者决定 1–13、AC21–AC25 与 AC29–AC33、T001–T018 与 T022–T026 的执行顺序 T001 → T002 → T003 → T026 → T004–T008 → T014 → T022 → T009 → T015 → T016 → T023 → T024 → T025 → T017 → T010 → T018 → T011 → T012 → T013）实施批次 A，测试先行；批次 B（4.10b：T019–T021、T027）不在本步。路线图 4.10a 改为 doing。迁移用下一个空号 0039。

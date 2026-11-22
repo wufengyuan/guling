@@ -262,14 +262,48 @@ spec: 024-executor-sessions
 
 ## 实施状态（4.10a，2026-11-23 起）
 
-- T001 迁移：`0039_executor_sessions.sql` 已写（数据级别逐列标注）；`db:docs` 与数据库测试待栈。
-- T002 接口：`server-internal.yaml`（`createExecutor`、`postSessionEvent` 说明、`PepDecision.executorId`）、`data-plane-internal.yaml`（`sealExecutorResult`、`dropExecutorLedger`、令牌 claim）、`internal.yaml`（`executorStatus`、执行者错误码含 AC30 五个、子会话不可寻址）、`runtime-host.yaml`（`executor` 宿主类别与 `/executor-work/*`）、`session-events.yaml`、`model-gateway.yaml`（`l3-marker`）、`guling-tools.md`、`README.md`；`gen:contracts` 与 `lint:api` 通过。
-- 其余任务：进行中，逐项见下文更新。
+批次 A 的代码、单元与契约测试已提交；栈上检查待执行（见"待执行（栈）"）。步骤 4.10a 保持 doing。
+
+| 任务 | 状态 | 说明 |
+|---|---|---|
+| T001 迁移 | 已完成（待栈） | `0039_executor_sessions.sql`：`sessions.parent_session_id` / `turn_origin`、触发器 `sessions_child_matches_parent`（无条件 executor 类别、同租户、深度 1、成员 / 空间 / 用途一致；执行者实例上不能有根会话）、`executor_tasks`（含 `human_turn_id`）、`kernel_instances.executor_routing`、`kernel_credentials_executor_placement` 收紧、`auth_tool_context` 执行者闸门（凭据—会话—实例一致、池实例租户 = 凭据租户、用途取自父会话、目录行、纪元、回合来源、preset 路由）、清扫函数、`sessions_to_purge` / `purge_session` 只认根会话；`packages/db/test/executor.isolation.test.ts` 已写（待栈） |
+| T002 接口 | 已完成 | 见上一版说明；另 `runtime-host.yaml`（`executor` 类别、`/executor-work/*`） |
+| T003 内核能力与契约 | 已完成 | `executorModelRouting`、`perSessionModel` 不再必需；契约用例（执行者池实例上并发开子会话、互不影响、不指定模型、48 KiB 标记保持原样、`perSessionModel: false` 假内核）在假内核、本机 DSH、经 runtime-host 通过 |
+| T026 共享基线实例的数据挂载契约 | 已完成 | `REQ-KER-003 共享基线实例同时挂载 guling 与数据挂载`（在通用契约套件中，三种工厂通过） |
+| T004 策略 v3 与 PDP | 已完成 | 84 格执行者期望表；规格 017 的 66 格与规格 023 的 `reveal` 列不变（版本号改为 3） |
+| T005 域内判定 | 已完成 | `model-domain.ts`；控制台"可能出域"改用同一函数；`CONNECTORS.domain`（缺省 external） |
+| T006 PEP | 已完成 | 纪元、取数上限、中和（所有会话）、L3 标记与可交回值、台账与全局上限、`markServed` 同事务、参数核对、`delegate_executor`（中和、输入防护与复核、经 server） |
+| T007 封装 | 已完成 | `executor-seal.ts`；数据平面内部接口两条路由 |
+| T008 `l3-marker` | 已完成（网关隔离测试待栈） | 规则阶段命中即拒（规则名表已登记） |
+| T014 执行者池 | 已完成 | `RuntimePool.acquireExecutor`：池键（租户、空间、内核版本、执行模型路由，评测另加 `eval:<runId>`），只在执行者宿主，按租户固定（与 R92 相同的回收与监督），每租户上限、闲置停止，执行者实例不原地恢复 |
+| T022 执行者宿主与卷 | 已完成（镜像与栈待执行） | runtime-host `HOST_CLASS=executor`、compose `runtime-dsh-exec` / `runtime-dsh-exec-sup` / `executor-work` 卷、server 配置与密钥、静态 compose 检查；栈上 `executor-host.isolation.test.ts` 待栈 |
+| T009 server | 已完成 | `ExecutorService`、`PgExecutorStore`、内部接口 `createExecutor`、判定改写到父会话、级联、路由变化、启动收尾与清扫、`executorStatus` |
+| T015 父会话实例类别 | 已完成 | 创作 / 试跑 / 未知类别 409 `executor-unsupported-instance` 并审计；工具不列出；个人实例父会话只得到方式 C（封装按 `allowedExecutorReturnModes`） |
+| T016 结果投递与回合 | 已完成 | `deliver(..., 'executor')` 以执行者来源开回合；个人实例写 `turn_origin` |
+| T023 执行者回合限制 | 已完成 | 数据平面（`turn_origin`）与 server（`turnOf`）两处拒绝委派；写操作待办与内核权限请求在执行者回合中拒绝；每人工回合 4 次 |
+| T024 `task` 投递 | 已完成 | 第一条用户消息；AGENTS.md 只写常量 `EXECUTOR_INSTRUCTIONS` |
+| T025 清理 | 已完成 | 宿主启动清空、server 每 10 分钟按未结束清单调用 `/executor-work/purge`（lstat、不跟随链接） |
+| T017 preset 执行者 | 已完成 | `routes.executor` 优先；工具继承 `preset_tools`；说明不含 preset 文本 |
+| T010 工作台与控制台 | 已完成（e2e 待栈） | 执行者卡片、方式 C 表格、方式 B 去标记、与 DSH 子 agent 区分；空间配置页状态；审计页摘要 |
+| T018 PX-E14 用例 2 | 未开始 | 需全新栈（`COMPOSE_PROFILES=isolation`） |
+| T011 隔离、红队与泄漏 | 部分 | 已写数据库与执行者宿主两份隔离测试；`apps/server/test/executor.isolation.test.ts`（第 1–8、10、12 组）、红队、泄漏与网关隔离测试未写 |
+| T012 基准、冒烟与部署 | 部分 | compose 已改（`CONNECTORS` 的 `synth` / `lake` 在域内、执行者池配置）；`BENCH_SCENARIO=executor` 与冒烟 `executorCheck` 未写 |
+| T013 文档与收尾 | 部分 | 接口与工具文档、kernel-surface 契约注记、本节；ADR-0029 / 0044 / 0046 注记、arc42、PRD、术语表、运维文档未改 |
 
 ### 待执行（栈）
 
-- `pnpm db:docs`（0039）、`pnpm test:isolation`（含 `packages/db/test/executor.isolation.test.ts` 等新隔离测试）、`pnpm stack:up && pnpm stack:smoke`、`pnpm e2e`、`pnpm bench:pep`（开始前的同机基线：默认、`handles`、`statistical`，及 `executor` 场景）、`pnpm runtime-personal:image:check`、`runtime-dsh-exec` 镜像构建。
+- `pnpm db:docs`（0039）；`pnpm test:isolation`（含 `packages/db/test/executor.isolation.test.ts`、`apps/server/test/executor-host.isolation.test.ts`，以及因 0039 收紧执行者放置而需复核的既有用例，如 `apps/server/test/break-glass.isolation.test.ts` 在空间实例上签发执行者凭据的那一段）；`GULING_CRYPTO=sm` 随 8.2。
+- `pnpm stack:up && pnpm stack:smoke`（新服务 `runtime-dsh-exec`、`runtime-dsh-exec-sup`、`executor-work` 卷；`stack:up` 生成 `RUNTIME_HOST_SECRET_EXEC`、`runtime-dsh-exec-sup.key` 与 cgroup slice `guling-runtime-exec.slice`）。
+- `pnpm e2e`（执行者卡片）；`pnpm bench:pep`（开始前的同机基线：默认、`handles`、`statistical`；`executor` 场景待写）；`pnpm runtime-personal:image:check`。
 
 ### 偏离
 
-（随实施记录）
+1. 迁移号 0039（设计写 0024）。
+2. 根会话的 `delegate_executor` 可见性不看内核能力：设计"规格修订"第 2 小节要求空间 / 个人实例的 `executor_routing` 恒为 `none`，能力只属于执行者池实例；因此数据平面只按实例类别、是否评测 / 试跑 / 创作与是否配置执行模型（preset `routes.executor` 或空间 `modelRoute.executor`）判定，内核不支持时由 server 以 409 `executor-unsupported` 兜底（工具文本"当前会话不提供执行者"）。
+3. 工作目录清理由 server 驱动：server 每 10 分钟（及启动收尾后）以未结束执行者的完整清单调用执行者宿主 `POST /executor-work/purge`，宿主启动时清空工作卷；没有新增"宿主 → server"的认证通道。server 不可达即不清理，与设计第 9 小节"server 不可达时不删除"一致。
+4. 执行者池实例的 AGENTS.md 与根标记由执行者宿主写入（server 不挂载 `executor-work`）；宿主只写请求给出的说明（≤ 4 KiB），server 只发送常量 `EXECUTOR_INSTRUCTIONS`。个人实例父会话的执行者另被告知只交回结构化结果（方式 C 是它唯一的方式）。
+5. `auth_tool_context` 另返回 `turn_origin` 与 `preset_routes`（数据平面判定执行者回合与执行模型是否配置）。
+6. 执行者凭据与子会话行 / `executor_tasks` 不在同一事务：凭据经 `CredentialStore` 自己的连接签发；失败即走清理路径（吊销、`failed`、释放名额）。
+7. 契约用例 5 只断言生产 `contextWindow` 下 48 KiB 取数时标记逐字保留；以较小 `contextWindow` 观察长上下文处理触发点、写入 kernel-surface 的部分未做。
+8. 测试文件位置：工具总线执行者用例在 `packages/core/test/tool-bus-executor.test.ts`（设计写 `tool-bus.test.ts`）；工作台卡片用例在 `apps/workbench/test/timeline-executor.test.tsx`；AC33 另有静态检查 `tools/stack/test/compose-executor.test.ts`。`REQ-SES-006 执行者结果在个人实例父会话中开启回合且标记来源` 在单元测试中以共享实例会话验证内存回合，个人实例的 `turn_origin` 列写入由 `PgTurnMarkers` 完成（待栈验证）。
+9. 封装请求体上限按 `text` ≤ 64 KiB 字节；数据平面内部接口读取上限放宽到 80 KiB（其余接口仍为 16 KiB）。
