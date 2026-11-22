@@ -26,6 +26,29 @@ describe('REQ-TEN-001 接口由 OpenAPI 文档驱动（ADR-0015）', () => {
     expect(operations(doc).filter((op) => op.path.startsWith('/api/sessions/{sessionId}') && (op.method === 'put' || op.method === 'patch'))).toEqual([]);
   });
 
+  it('REQ-EGR-003 server 不暴露测试宿主登记路由', async () => {
+    // Spec 022 AC15 (coordinator decision 3): the benchmark host is registered only by the ops function through
+    // tools/stack — no documented operation and no registered route writes a host or stamp-key registration, under
+    // NODE_ENV=test or a production configuration alike.
+    const words = /bench|stamp|host-?pins?|pin-?host|register-?host|host-?regist/i;
+    for (const name of ['internal', 'server-internal'] as const) {
+      const writes = operations(loadOpenApi(name)).filter((op) => op.method !== 'get' && (words.test(op.path) || words.test(op.operation.operationId ?? '')));
+      expect(writes.map((op) => `${op.method} ${op.path}`), name).toEqual([]);
+    }
+    const before = process.env.NODE_ENV;
+    try {
+      for (const env of ['test', 'production']) {
+        process.env.NODE_ENV = env;
+        const app = await buildApp(stubDeps(), { cookieSecure: false, logLevel: 'silent' });
+        const routes = app.printRoutes({ commonPrefix: false });
+        expect(routes, env).not.toMatch(/bench|host-pin|stamp-key|runtime-host/i);
+        await app.close();
+      }
+    } finally {
+      process.env.NODE_ENV = before;
+    }
+  });
+
   it('fails fast when a handler is missing or extra', () => {
     const doc = loadOpenApi('internal');
     expect(() => registerOpenApi(Fastify(), doc, { extraOne: async () => 1 }, async () => undefined)).toThrow(/missing=.*extra=extraOne/);
