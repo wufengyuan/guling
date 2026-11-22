@@ -191,3 +191,9 @@ spec: 021-national-crypto-mode
 
 **审查（T023）**：安全复审与内核边界 / 文档一致性复审已由协调者完成（2026-11-22，通过附修订，见上）。
 
+**全栈验证（2026-11-22，验证代理；从 `main` 的干净 worktree `.tmp/verify-p1/wt` 构建与运行；日志 `.tmp/verify-p1/logs/`）**
+
+- 运行时镜像的 `packages/crypto`：`/app/packages/crypto` 含 `package.json`、`src`、`node_modules`（`@noble/curves` 为指向 `/app/node_modules/.pnpm/@noble+curves@2.4.0` 的链接），在 `guling-dsh-runtime` 与个人镜像中 `@noble/curves` 与 `@guling/crypto` 均可解析（`02-crypto-image.log`）——偏离 L4 已确认。
+- `pnpm runtime-personal:image:check`（rc.1，全新构建）43/43（`08-imgcheck-rc1-main.log`）。
+- `pnpm plugin-runner:image:check`：首次 7/9 失败——镜像检查 `apps/plugin-runner/test/image/data.test.ts` 在容器内构造 `SandboxManager` 时未传本步改为必需的 `toolHash`（`toolSignature` 抛 TypeError），残留的数据沙箱进程又使运行器退出，连带其余文件失败。只改测试（`suiteFromEnv({}).hash`），提交 **bd3a44f**；重跑 9/9（`12c-plugin-runner-check.log`）。另：检查读取的 moby seccomp 缓存在 `.tmp/plugin-runner/`（worktree 中以链接提供，未重新下载）。
+
