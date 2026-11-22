@@ -9,3 +9,13 @@ describe('REQ-OPS-004 指令审计显示', () => {
     expect(payloadText('member.created', '{"after":{"login":"doc"}}')).toBe('{"after":{"login":"doc"}}');
   });
 });
+
+describe('REQ-AUD-001 审计页显示执行者事件与 l3 / l3Args', () => {
+  it('REQ-AUD-001 审计页显示执行者事件与 l3 / l3Args', () => {
+    const x = '00000000-0000-4000-8000-0000000000e1';
+    const p = '55555555-5555-4555-8555-555555555555';
+    expect(payloadText('executor.ended', JSON.stringify({ after: { executorId: x, parentSessionId: p, status: 'completed', reason: 'sealed' } }))).toBe('执行者 00000000 · 父会话 55555555 · completed · sealed');
+    expect(payloadText('tool.called', JSON.stringify({ after: { tool: 'synth_patient_search', decision: 'allow', executorId: x, parentSessionId: p, l3: true, l3Args: true } }))).toBe('synth_patient_search：allow · 执行者 00000000 · 父会话 55555555 · 交出 L3 · 参数含 L3');
+    expect(payloadText('tool.called', '{"after":{"tool":"x"}}')).toBe('{"after":{"tool":"x"}}');
+  });
+});

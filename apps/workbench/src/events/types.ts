@@ -32,6 +32,9 @@ export const EVENT_TYPES = [
   'authoring.trial-requested',
   'authoring.draft-updated',
   'authoring.closed',
+  'executor.started',
+  'executor.step',
+  'executor.ended',
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];
@@ -52,7 +55,7 @@ type ApprovalOutcome = 'answered' | 'approved' | 'rejected' | 'expired';
 export interface Payloads {
   'session.started': { purpose?: string; kind?: 'standard' | 'authoring' };
   'session.domain-only': { domainOnly: boolean };
-  'user.message': { text: string; origin?: 'approval' };
+  'user.message': { text: string; origin?: 'approval' | 'executor'; executorId?: string; mode?: 'A' | 'B' | 'B2' | 'C' };
   'message.delta': { text: string };
   'thought.delta': { text: string };
   'tool.call': {
@@ -79,7 +82,7 @@ export interface Payloads {
   'workspace.quarantined': { dir: string; moved: number; gitConfigs?: number; fallbackDirs?: number };
   'instance.preparing': { phase: string; step?: number; total?: number };
   'kernel.unknown': { kind?: string; raw?: unknown };
-  'pep.decision': { tool: string; server?: string; decision: 'allow' | 'redact' | 'deny' | 'needs_approval'; reason: string; redacted?: number; approvalId?: string; breakGlass?: boolean };
+  'pep.decision': { tool: string; server?: string; decision: 'allow' | 'redact' | 'deny' | 'needs_approval'; reason: string; redacted?: number; approvalId?: string; breakGlass?: boolean; executorId?: string };
   'session.interrupted': { reason?: string };
   'session.recovering': { reason?: string };
   'session.recovered': { reason?: string };
@@ -91,6 +94,10 @@ export interface Payloads {
   // Spec 043 AC6 / AC9 / AC12: authoring sessions.
   'authoring.trial-requested': { requestId: string; path: string; reportedBy: 'instance'; expiresAt: string };
   'authoring.draft-updated': { draftId: string; state: 'packing' | 'scanning' | 'ready' | 'rejected' | 'submitted' | 'discarded'; phase?: 'pack' | 'scan' | 'decide' | 'done'; purpose?: 'trial' | 'submit'; codes?: string[]; versionId?: string };
+  // Spec 024: Guling executors (server-written; never the DSH in-process subagents reported by an instance).
+  'executor.started': { executorId: string; number: number; model: string; ceiling: 'L1' | 'L2' | 'L3' };
+  'executor.step': { executorId: string; kind?: 'tool' | 'permission' | 'unknown'; toolCallId?: string; tool?: string; status?: string; unknownKind?: string };
+  'executor.ended': { executorId: string; number?: number; status: 'completed' | 'failed' | 'expired' | 'cancelled' | 'interrupted'; reason: string; l3Served?: boolean; mode?: 'A' | 'B' | 'B2' | 'C'; replaced?: number };
   'authoring.closed': { reason: 'member-removed' | 'tenant-offboarded' | 'local-tools-off' | 'retention-expired' | 'reset' | 'platform-review-consent-removed' | 'platform-role-removed' | 'review-item-invalid'; restarted?: boolean };
 }
 

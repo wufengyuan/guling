@@ -2,7 +2,7 @@ import { Think } from '@ant-design/x';
 import { Tag, Tooltip } from 'antd';
 import { useState, type ReactNode } from 'react';
 import { zh } from '../i18n/zh.ts';
-import type { Mark, PepView, Step, Timeline as TimelineModel, ToolCall, Turn } from '../timeline/model.ts';
+import type { ExecutorView, Mark, PepView, Step, Timeline as TimelineModel, ToolCall, Turn } from '../timeline/model.ts';
 import { HandleText } from './HandleText.tsx';
 
 /** Spec 042 AC12: the mark on content reported by a personal instance (plugin code can forge or hide it). */
@@ -96,6 +96,55 @@ export interface TurnExtras {
   renderTrial?: (step: Extract<Step, { kind: 'trial' }>) => ReactNode;
 }
 
+/** Spec 024 AC13 / AC24: a Guling executor card — model, level label, status, steps (structure only), end reason. */
+export function ExecutorCard({ x }: { x: ExecutorView }) {
+  return (
+    <div className="gl-step is-executor" data-testid="executor-card">
+      <Tag color="geekblue">{zh.executor.title(x.number)}</Tag>
+      <span className="gl-mono">{x.model}</span>
+      <Tag color={x.ceiling === 'L3' ? 'purple' : 'default'} data-testid="executor-ceiling">{zh.executor.ceiling(x.ceiling)}</Tag>
+      <Tag color={x.status === 'running' ? 'processing' : x.status === 'completed' ? 'success' : 'default'}>{zh.executor.status[x.status] ?? x.status}</Tag>
+      {x.replaced !== undefined && x.replaced > 0 ? <span className="gl-meta">{zh.executor.replaced(x.replaced)}</span> : null}
+      <div className="gl-meta">{zh.executor.note}</div>
+      <div data-testid="executor-steps">
+        {x.steps.map((s, i) => (
+          <div key={`${s.toolCallId ?? s.kind}-${i}`} className="gl-step">
+            <span className="gl-mono">{s.tool ?? s.kind}</span>
+            {s.status !== undefined ? <Tag color={TOOL_COLOR[s.status]}>{zh.tool[s.status as keyof typeof zh.tool] ?? s.status}</Tag> : null}
+            {s.pep !== undefined ? <PepTag pep={s.pep} /> : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Spec 024 AC13: mode C results (the data plane's `{"rows":[…]}`) as a table; anything else as plain text. */
+export function ExecutorResult({ text }: { text: string }) {
+  const body = text.replace(/^\[古灵执行者 #\d+\] 结果：/, '');
+  let rows: Record<string, unknown>[] | undefined;
+  try {
+    const parsed = JSON.parse(body) as { rows?: unknown };
+    if (Array.isArray(parsed.rows) && parsed.rows.every((r) => r !== null && typeof r === 'object' && !Array.isArray(r))) rows = parsed.rows as Record<string, unknown>[];
+  } catch {
+    rows = undefined;
+  }
+  if (rows === undefined) return <HandleText text={text} />;
+  const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  return (
+    <table className="gl-table" data-testid="executor-rows">
+      <thead>
+        <tr>{cols.map((c) => <th key={c}>{c}</th>)}</tr>
+      </thead>
+      <tbody>
+        {rows.map((r, i) => (
+          <tr key={i}>{cols.map((c) => <td key={c}><HandleText text={r[c] === undefined ? '' : String(r[c])} /></td>)}</tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 /** Spec 042 AC10: a prompt that starts with `/name` shows the skill name as a link to its SKILL.md. */
 function Prompt({ text, onOpenSkill }: { text: string; onOpenSkill?: (name: string) => void }) {
   const m = /^\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(\s|$)/.exec(text);
@@ -116,9 +165,10 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
   const [open, setOpen] = useState(true);
   return (
     <div className={`gl-turn${turn.done ? '' : ' is-open'}`} data-testid="turn">
-      <div className={`gl-prompt${turn.fromApproval ? ' from-approval' : ''}`}>
+      <div className={`gl-prompt${turn.fromApproval ? ' from-approval' : ''}${turn.fromExecutor ? ' from-executor' : ''}`}>
         {turn.fromApproval ? <Tag color="volcano">{zh.approvalResult}</Tag> : null}
-        <Prompt text={turn.prompt} {...(props.onOpenSkill === undefined ? {} : { onOpenSkill: props.onOpenSkill })} />
+        {turn.fromExecutor ? <Tag color="geekblue" data-testid="executor-result-tag">{zh.executor.result(turn.fromExecutor.number)}</Tag> : null}
+        {turn.fromExecutor?.mode === 'C' ? <ExecutorResult text={turn.prompt} /> : <Prompt text={turn.prompt} {...(props.onOpenSkill === undefined ? {} : { onOpenSkill: props.onOpenSkill })} />}
       </div>
       {turn.thought ? (
         <Think title={zh.thinking} defaultExpanded={false}>
@@ -182,6 +232,10 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
                   <span className="gl-meta">{step.title}</span>
                 </div>
               );
+            }
+            if (step.kind === 'executor') {
+              const x = turn.executors.get(step.executorId);
+              return x === undefined ? null : <ExecutorCard key={`x-${step.executorId}`} x={x} />;
             }
             if (step.kind === 'trial') {
               if (props.renderTrial !== undefined) return <div key={`t-${step.requestId}`}>{props.renderTrial(step)}</div>;

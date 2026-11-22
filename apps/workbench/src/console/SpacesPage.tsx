@@ -18,6 +18,8 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
   if (!current.data) return null;
   const { revision, kernelVersion, config } = current.data;
   const executableMembers = (current.data as { executablePluginMembers?: number }).executablePluginMembers;
+  // Spec 024 AC14: read-only executor status (absent when the server could not compute it).
+  const executor = (current.data as { executorStatus?: { state: string; ceiling?: string; parentRouteInDomain?: boolean } }).executorStatus;
   const modelOptions = [{ value: '', label: '（未设置）' }, ...(models.data ?? []).map((m) => ({ value: m.name, label: `${m.name}（${m.backend}${m.egress ? '，出域' : ''}）` }))];
   const save = async (v: { orchestrator?: string; executor?: string; toolAllowlist: string; defaultScope: 'own' | 'space'; defaultPurpose: SpaceConfig['defaultPurpose']; breakGlassMaxMinutes?: number | null; grantRequestsAllowed?: boolean; localTools?: boolean; allowMemberPluginInstalls?: boolean }) => {
     const toolAllowlist: Record<string, string[]> = {};
@@ -134,6 +136,16 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
         <Form.Item noStyle shouldUpdate={(a, b) => a.allowMemberPluginInstalls !== b.allowMemberPluginInstalls}>
           {({ getFieldValue }) => (getFieldValue('allowMemberPluginInstalls') === false && config.allowMemberPluginInstalls !== false ? <Alert type="warning" showIcon title="关闭后本空间成员的个人安装不生效、也不能新装" style={{ marginBottom: 12 }} data-testid="member-installs-impact" /> : null)}
         </Form.Item>
+        {executor !== undefined ? (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 12 }}
+            data-testid="executor-status"
+            title={zh.executorStatus.state(executor.state, executor.ceiling)}
+            {...(executor.parentRouteInDomain === false && (executor.state === 'per-session-ready' || executor.state === 'shared-ready') ? { description: zh.executorStatus.structuredOnly } : {})}
+          />
+        ) : null}
         {config.localTools === false && (executableMembers ?? 0) > 0 ? <Alert type="info" showIcon title={zh.localTools.executableMembers(executableMembers!)} style={{ marginBottom: 12 }} data-testid="executable-members" /> : null}
         <Form.Item label="紧急访问时长上限（分钟，0–240；0 表示不允许）" name="breakGlassMaxMinutes" extra="大于 0 时租户内须有状态正常的审计员；调低即时生效">
           <InputNumber min={0} max={240} precision={0} />

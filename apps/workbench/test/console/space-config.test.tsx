@@ -37,3 +37,14 @@ describe('AC2 空间配置', () => {
     expect(screen.queryByRole('button', { name: '保存配置' })).toBeNull();
   });
 });
+
+describe('REQ-KER-003 控制台按 executorStatus 显示执行者状态', () => {
+  it('REQ-KER-003 空间配置页的执行者状态文案', async () => {
+    const base = { modelRoute: { executor: 'local-exec' }, toolAllowlist: {}, defaultScope: 'own', defaultPurpose: 'clinical' };
+    mockApi({ [`GET /api/admin/spaces/${SPACE}/config`]: { body: { revision: 1, kernelVersion: null, config: base, executorStatus: { state: 'per-session-ready', ceiling: 'L3', parentRouteInDomain: false, model: 'local-exec' } } } });
+    renderWith(<SpaceConfigForm spaceId={SPACE} canWrite={false} />);
+    const box = await screen.findByTestId('executor-status');
+    expect(box.textContent).toContain('执行模型在域内：执行者可见 L3（按用途）');
+    expect(box.textContent).toContain('执行者看过高敏数据后只交回结构化结果');
+  });
+});

@@ -49,6 +49,27 @@ export const zh = {
   pickSession: '从左侧选择一个会话，或新建会话',
   thinking: '思考过程',
   approvalResult: '待办处理结果',
+  // Spec 024 AC14: the space's executor status (console, read-only).
+  executorStatus: {
+    state: (state: string, ceiling?: string): string =>
+      ({
+        unsupported: '执行者：内核不支持',
+        'shared-not-in-domain': '执行者：不能单独选模型，且执行模型可能出域，不可用',
+        'shared-ready': '执行者：不能单独选模型，以域内执行模型运行',
+        'not-configured': '执行者：未配置执行模型',
+        'per-session-ready': ceiling === 'L3' ? '执行模型在域内：执行者可见 L3（按用途）' : `执行模型可能出域：执行者最高 ${ceiling ?? 'L2'}`,
+      })[state] ?? '执行者：状态未知',
+    structuredOnly: '编排模型可能出域：执行者看过高敏数据后只交回结构化结果',
+  },
+  // Spec 024 AC13 / AC24: Guling executors (server-written cards; never the instance-reported DSH subagents).
+  executor: {
+    title: (n: number) => `古灵执行者 #${n}`,
+    result: (n: number | undefined) => (n === undefined ? '执行者的结果' : `执行者 #${n} 的结果`),
+    ceiling: (c: string) => (c === 'L3' ? '域内 · 可见高敏' : `最高 ${c}`),
+    status: { running: '运行中', completed: '已完成', failed: '未完成', expired: '已超时', cancelled: '已停止', interrupted: '已中断' } as Record<string, string>,
+    replaced: (k: number) => `已隐去 ${k} 处高敏信息`,
+    note: '古灵执行者在执行者池中只读取数；它的模型输出、工具参数与结果不保存、不显示',
+  },
   stopReason: { cancelled: '已取消', refusal: '模型拒绝回答', max_tokens: '达到长度上限', error: '出错' } as Record<string, string>,
   steps: '执行过程',
   showAll: '显示全部事件',
@@ -222,7 +243,7 @@ export const zh = {
     replyNotice: '本会话在你的个人实例中运行：工具、skill 与子 agent 的记录由实例报告',
     domainOnly: '本会话只使用域内模型',
     domainOnlyHint: '已安装的插件含可执行代码，且本空间涉及患者数据',
-    subagentNote: '子 agent 在本实例进程内运行，不能使用古灵的数据工具（工具总线与数据网关）；需要数据时请让主 agent 处理',
+    subagentNote: 'DSH 子 agent 不是古灵执行者，看不到高敏数据：它在本实例进程内运行，不能使用古灵的数据工具（工具总线与数据网关）；需要数据时请让主 agent 处理',
     source: {
       builtin: 'DSH 内置',
       guling: '古灵工具',

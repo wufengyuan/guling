@@ -55,6 +55,19 @@ export function payloadText(type: string, payload: string): string {
       // fall through to the raw (truncated) text
     }
   }
+  // Spec 024 AC14: executor events show the parent and the executor; executor tool calls show the executor, l3 and l3Args.
+  if (type.startsWith('executor.') || type === 'tool.called') {
+    try {
+      const a = (JSON.parse(payload) as { after?: Record<string, unknown> }).after ?? {};
+      if (typeof a.executorId === 'string') {
+        const parts = [`执行者 ${a.executorId.slice(0, 8)}`, ...(typeof a.parentSessionId === 'string' ? [`父会话 ${a.parentSessionId.slice(0, 8)}`] : []), ...(typeof a.status === 'string' ? [String(a.status)] : []), ...(typeof a.reason === 'string' ? [String(a.reason)] : []), ...(typeof a.mode === 'string' ? [`方式 ${a.mode}`] : []), ...(a.l3 === true ? ['交出 L3'] : []), ...(a.l3Args === true ? ['参数含 L3'] : [])];
+        if (type === 'tool.called' && typeof a.tool === 'string') parts.unshift(`${a.tool}：${String(a.decision ?? '')}`);
+        return parts.join(' · ');
+      }
+    } catch {
+      // fall through
+    }
+  }
   return payload.length > 120 ? `${payload.slice(0, 120)}…` : payload;
 }
 

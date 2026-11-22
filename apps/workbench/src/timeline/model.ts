@@ -52,13 +52,32 @@ export type Step =
   /** A decision whose tool call is not (yet) in the timeline. */
   | { kind: 'pep'; tool: string; server?: string; pep: PepView; at: string }
   /** Spec 043 AC6: a plugin-manager install of a workspace directory, offered as a non-blocking "试用" card. */
-  | { kind: 'trial'; requestId: string; path: string; expiresAt: string; at: string };
+  | { kind: 'trial'; requestId: string; path: string; expiresAt: string; at: string }
+  /** Spec 024 AC13 / AC24: a Guling executor card (built from server events only). */
+  | { kind: 'executor'; executorId: string };
+
+/** Spec 024 AC13: what the workbench shows of an executor — structure only (its content is never stored). */
+export interface ExecutorView {
+  executorId: string;
+  number: number;
+  model: string;
+  ceiling: 'L1' | 'L2' | 'L3';
+  status: 'running' | 'completed' | 'failed' | 'expired' | 'cancelled' | 'interrupted';
+  steps: { toolCallId?: string; tool?: string; status?: string; kind: string; pep?: PepView }[];
+  reason?: string;
+  mode?: 'A' | 'B' | 'B2' | 'C';
+  replaced?: number;
+}
 
 export interface Turn {
   seq: number;
   /** The message that opened the turn; `fromApproval` when it is a delivered to-do result. */
   prompt: string;
   fromApproval: boolean;
+  /** Spec 024 AC13: the turn was opened by an executor's result ("执行者 #n 的结果"). */
+  fromExecutor?: { executorId: string; number?: number; mode?: 'A' | 'B' | 'B2' | 'C' };
+  /** Spec 024: executors started in this turn, by id. */
+  executors: Map<string, ExecutorView>;
   at: string;
   reply: string;
   thought: string;
@@ -114,9 +133,13 @@ const newTurn = (seq: number, prompt: string, fromApproval: boolean, at: string)
   thought: '',
   tools: new Map(),
   approvals: new Map(),
+  executors: new Map(),
   steps: [],
   done: false,
 });
+
+/** Spec 024 AC13: mode B results are wrapped in markers — shown without them. */
+export const stripL3Markers = (text: string): string => text.replaceAll('⟦L3⟧', '').replaceAll('⟦/L3⟧', '');
 
 /** Spec 044: with a source computed by core, match on its server and tool (a data mount decision names its server). */
 const sourceMatches = (source: ToolSource | undefined, pep: { tool: string; server?: string }) => source?.server !== undefined && source.server === (pep.server ?? 'guling') && (source.tool === undefined || source.tool === pep.tool);
@@ -132,14 +155,46 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
   const t: Timeline = { turns: [], notices: [], hidden: [], marks: [], breakGlass: undefined, ended: false, files: [], approvalOutcomes: new Map(), drafts: new Map() };
   const current = (): Turn | undefined => t.turns.find((x) => !x.done) ?? t.turns.at(-1);
   const byApproval = new Map<string, Turn>();
+  const byExecutor = new Map<string, Turn>();
+  const executorNumbers = new Map<string, number>();
   for (const e of events) {
     switch (e.type) {
       case 'session.started':
         t.hidden.push({ seq: e.seq, type: e.type, at: e.at });
         break;
-      case 'user.message':
-        t.turns.push(newTurn(e.seq, e.text, e.origin === 'approval', e.at));
+      case 'user.message': {
+        const turn = newTurn(e.seq, e.mode === 'B' ? stripL3Markers(e.text) : e.text, e.origin === 'approval', e.at);
+        if (e.origin === 'executor' && e.executorId !== undefined) turn.fromExecutor = { executorId: e.executorId, ...(executorNumbers.has(e.executorId) ? { number: executorNumbers.get(e.executorId)! } : {}), ...(e.mode === undefined ? {} : { mode: e.mode }) };
+        t.turns.push(turn);
         break;
+      }
+      // Spec 024 AC13 / AC24: executor cards, from server events only; their steps never enter the parent's tool list.
+      case 'executor.started': {
+        const turn = current();
+        executorNumbers.set(e.executorId, e.number);
+        if (turn === undefined) {
+          t.hidden.push({ seq: e.seq, type: e.type, at: e.at });
+          break;
+        }
+        turn.executors.set(e.executorId, { executorId: e.executorId, number: e.number, model: e.model, ceiling: e.ceiling, status: 'running', steps: [] });
+        turn.steps.push({ kind: 'executor', executorId: e.executorId });
+        byExecutor.set(e.executorId, turn);
+        break;
+      }
+      case 'executor.step': {
+        const x = byExecutor.get(e.executorId)?.executors.get(e.executorId);
+        if (x === undefined) break;
+        const existing = e.toolCallId === undefined ? undefined : x.steps.find((s) => s.toolCallId === e.toolCallId);
+        if (existing !== undefined) existing.status = e.status ?? existing.status;
+        else x.steps.push({ kind: e.kind ?? 'tool', ...(e.toolCallId === undefined ? {} : { toolCallId: e.toolCallId }), ...(e.tool === undefined ? {} : { tool: e.tool }), ...(e.status === undefined ? {} : { status: e.status }) });
+        break;
+      }
+      case 'executor.ended': {
+        const x = byExecutor.get(e.executorId)?.executors.get(e.executorId);
+        if (x === undefined) break;
+        Object.assign(x, { status: e.status, reason: e.reason, ...(e.mode === undefined ? {} : { mode: e.mode }), ...(e.replaced === undefined ? {} : { replaced: e.replaced }) });
+        break;
+      }
       case 'message.delta': {
         const turn = current();
         if (turn) turn.reply += e.text;
@@ -171,6 +226,15 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
         break;
       }
       case 'pep.decision': {
+        // Spec 024 AC11: an executor's decision belongs to its card, never to the parent's tool calls.
+        if (e.executorId !== undefined) {
+          const x = byExecutor.get(e.executorId)?.executors.get(e.executorId);
+          const target = x?.steps.toReversed().find((s) => s.pep === undefined && s.tool === e.tool);
+          const pv: PepView = { decision: e.decision, reason: e.reason, ...(e.redacted !== undefined ? { redacted: e.redacted } : {}) };
+          if (target !== undefined) target.pep = pv;
+          else x?.steps.push({ kind: 'pep', tool: e.tool, pep: pv });
+          break;
+        }
         const turn = current();
         if (turn === undefined) break;
         const pep: PepView = { decision: e.decision, reason: e.reason, ...(e.redacted !== undefined ? { redacted: e.redacted } : {}), ...(e.breakGlass === true ? { breakGlass: true } : {}) };
