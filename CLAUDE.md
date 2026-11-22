@@ -72,6 +72,7 @@ pnpm bench:pep        # PEP 性能基准（NFR-PERF-002，需本地数据库）
 BENCH_SCENARIO=data pnpm bench:pep   # 数据网关自身开销基准（规格 044 E8，需本地数据库）
 pnpm secrets:data-source put <租户代码> <引用>   # 从标准输入把数据源凭据写入 OpenBao（不回显；规格 044）
 pnpm secrets:data-source list <租户代码>         # 只列出该租户的数据源凭据引用（从不显示值）
+pnpm secrets:lake-source put|show-version <数据源>   # 数据湖连接器各分级角色口令写入 OpenBao（标准输入，不回显；规格 027）
 pnpm stack:reset      # 清空数据卷
 pnpm kernel:check <版本>   # DSH 升级检查
 pnpm kernel:base-rows <版本> [--bin <dsh>] [--out <文件>]   # 重新生成方言的基础行清单（规格 040）
