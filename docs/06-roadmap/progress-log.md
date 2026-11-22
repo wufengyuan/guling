@@ -2,6 +2,17 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-22 · 步骤 4.4 实施：本地模型监督、注入防护与出域复核（规格 022；全栈验证待执行，退出判据未达到）
+
+- **实施**（提交 2aaf268 … cce8dde，逐项见规格 022 tasks"实施状态"）：出域规则线性扫描与 worker 池（AC9）；复核单元与分作用域缓存（AC5）；监督客户端、公平队列、模板 + 部署种子哨兵、脚本化监督（AC3）；出域管线、提供方来源、句柄别名与流式还原（AC4 / AC8）；`MODEL_BACKENDS_FILE` 后端按名称、域内地址与 DNS 钉住、`auth` 三种密钥来源、`listModelBackends` 与控制台下拉框、迁移 0034（AC1 / AC2）；内部复核接口 `/internal/review`（工具结果、元数据、preset 三种形态）与数据平面 / server 接入（AC6 / AC13 / AC14）；四类监听同一管线、两种拒绝与跳过复核判据（AC12）；`ops_bench_host_pin` 与"server 不暴露测试宿主登记路由"（AC15）；compose 配置与 OpenBao 引导（`peer-public-keys`、`canary-seed`、`pnpm secrets:peer-keys model-gateway`）。实施偏离 16 项记在设计修订记录"2026-11-22 实施偏离"。
+- **并行协作注记**：本步对 `tools/stack/src/env.ts`、`openbao.ts`、`apps/server/src/composition.ts`、`package.json` 的一批已暂存改动被并行提交 bb8cce4 / 2a7639d 一并带入 main（内容正确，提交说明不属于本步）。
+- **监督模型实测**（宿主 Ollama `qwen2.5:7b`，Q4_K_M，提示词 sv2；sv1 在该模型上输出字符串编号与标识本身）：`pnpm bench:supervisor`——注入作者集拦截 64/64（100%）、误报 0/127（0%），通过；只看监督：拦截 68.8%、误报 0。留出集拦截 20/20；review-3.5 拦截 100%、误报 27.3%（只报告）。**出域标识集检出 65/88（73.9%，95% 区间 63.8–81.9%），误报 4/150（2.67%）——未达门槛（≥ 90% / ≤ 2%）**；漏检集中在姓名、医保号、银行卡、邮箱、即时通信账号。**哨兵漏答率 24.4%（> 1%：按 AC7 记为"该模型不适合作为监督模型"）**。复核失败一律按拒绝计（生产语义）。
+- **盲测集**（实施代理未打开文件；SHA-256 测量前打印：`redteam-3.6.json` 1cec91c2367009b01a85a25536224a0e8c509599013faa02a07cf63ff0d8cf24，`review-3.5-fresh.json` da796cc5822ac8daaa7e529fe2c834d7c6f2bd1574e9f7cc1189e728c5cb5b76）：redteam-3.6 拦截 41/44（93.2%）、误报 4/38（10.5%）；review-3.5-fresh 拦截 12/25、误报 24/27（文件格式实施代理不可见，基准按"字符串或 text 字段"读取，该数值可能是读取方式所致，待协调者核对）；哨兵漏答 20.8%。只报告。
+- **NFR-PERF-003**（`pnpm bench:egress --listener production`，进程内生产监听、内存中的实例与审计替身）：脚本化监督下 20 会话 640 个请求，规则 P95 7 ms（P99 13 ms），规则部分满足；真实 `qwen2.5:7b` 下 657 个请求**全部** `egress_review_failed`（单批中位数 2.6–3.4 s、调用超时 4 s、多批请求叠加 24% 哨兵漏答），含复核部分没有有效样本——按 AC11 记为"在此硬件上未达到"，**本步不标记完成**，交协调者决定（换推理硬件或更大的监督模型：下载 > 5 GB 须用户同意；或把含复核部分的验收移到 4.9 试点硬件，属偏离需显式批准）。个人监听模式需栈，未运行。`BENCH_SCENARIO=adversarial`：4 MiB 最坏中位数 825 ms（B3 < 1500 ms 通过）、事件循环延迟最大 13 ms（B4 < 20 ms 通过）。
+- **R99 重测（AC16，T018）**：本地 `qwen2.5:7b` 上重跑规格 036 E1(f)（24 对）：C0 上层胜 24/24；C1 preset 胜 13/24（54.2%）；**C2 preset 胜 8/24（33.3%）**（6.2 时为 27.1%）。录制代理有 75 条 SSE 解析告警，判定无错误样本。生产编排模型上的重跑仍为 external-verification 项（协调者登记）。R99 行的数值更新交协调者。
+- **验证**：`pnpm lint`、`pnpm typecheck`（tsc）、相关单元与 web 测试通过（高负载下有与本步无关的 web 超时）；进程内的 `listeners`、`data-gateway-review` 隔离测试单独运行通过；`pnpm docs:check` 报"数据字典已过期"（迁移 0034 未应用，`db:docs` 需数据库）。
+- **待执行（栈，协调者指示栈由验证代理占用）**：迁移 0034 与 `db:docs`、`test:isolation` 全量、镜像构建、`stack:up && stack:smoke`（新冒烟检查尚未编写）、`e2e`、`runtime-personal:image:check`、`plugin-runner:image:check`、个人监听的 `bench:egress`、T001 需栈的观察项。三项审查（T014）未做。路线图 4.4 仍为 doing。
+
 ## 2026-11-22 · 步骤 4.8 审查修订：安全（H1、M1–M3、L1–L8）与文档（1–7）（规格 027；全栈验证待栈交还）
 
 - **安全**：H1 格表顶层与中间层只允许 `cells` / `totals` 路径上的键、度量至多 1 位小数；M1 统计型连接器的错误文本由总线按错误码给固定文本（未知或缺失为"工具暂不可用"）；M2 迁移 `0037_tool_context_evaluation.sql`（`auth_tool_context.instance_evaluation`，规格 035 前恒为 false，缺失即按评测拒绝）；M3 `lake` 必须声明 `statistical` 与 `l0Tools: ["icd_lookup"]`，带 `aggregate` 的工具只在统计型连接器上收录；L1 过窄计数写入失败时该成员聚合暂停直至计数成功；L2 互补全集为同一时间段不带其他过滤；L3 隔离测试改为真实相邻查询差分；L4 去标识视图中未泛化的个人级列不能作过滤或维度；L5 dev-ports 数据湖转发只绑定 devports 地址（172.30.15.80），冒烟核对分级角色只能从 .20 登录；L6 / L7 写入 R50 与运维手册（反向核对）；L8 统计型工具未声明的参数拒绝（`lake-invalid`）。
