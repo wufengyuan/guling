@@ -19,22 +19,90 @@ export interface HandleRow {
 /** Originals are 1–1,071 bytes (the old mapping limit 1,100 minus its 29-byte overhead; spec 020 domain check). */
 export const MAX_ORIGINAL_BYTES = 1071;
 
+/**
+ * Spec 023 AC2 / AC15 (ADR-0028): the basis on which a read call's result handed handles to a session. Registered in the
+ * same statement as the mappings, only for the handles minted from this result and present in the value handed over.
+ */
+export interface Disclosure {
+  sessionId: string;
+  /** Connector-internal tool name (connector path) or the bus internal name `dp.<mount>.<tool>` (data gateway). */
+  tool: string;
+  scope: 'own' | 'space';
+  /** The PDP input of the original call (security review L3): reveal re-judges with this value. */
+  identifyingArgs: boolean;
+  grantId?: string | null;
+  /** Only when the read's scope was raised by break-glass. */
+  breakGlassId?: string | null;
+}
+
+/** One disclosure write: the basis, the minting connector and the handles to register (may be empty). */
+export interface DisclosureWrite extends Disclosure {
+  connector: string;
+  handles: string[];
+}
+
+/** A disclosure row as read back for reveal (within the 24-hour window, database time). */
+export interface DisclosureRow {
+  handle: string;
+  connector: string;
+  tool: string;
+  scope: 'own' | 'space';
+  identifyingArgs: boolean;
+  grantId: string | null;
+  breakGlassId: string | null;
+}
+
 export interface HandleStore {
-  /** Inserts new rows; returns the rows that existed before this statement and the handles it inserted. */
-  save(tenantId: string, rows: HandleRow[]): Promise<{ existing: HandleRow[]; inserted: string[] }>;
+  /**
+   * Inserts new rows (and, in the same statement, the disclosures); returns the rows that existed before this statement and
+   * the handles it inserted.
+   */
+  save(tenantId: string, rows: HandleRow[], disclosure?: DisclosureWrite): Promise<{ existing: HandleRow[]; inserted: string[] }>;
   load(tenantId: string, handles: string[]): Promise<HandleRow[]>;
   /**
    * The tenant's handle scheme (spec 021 AC10): `handle_scheme_pin()` fixes it before the tenant's first handle by the
    * platform suite (intl → 1, sm → 2) and returns the pinned value ever after.
    */
   scheme(tenantId: string): Promise<HandleScheme>;
+  /**
+   * Spec 023: this session's disclosures of `handles` whose last disclosure is strictly within the last 24 hours (database
+   * time, no tolerance). Optional: a store without it reveals nothing.
+   */
+  disclosures?(tenantId: string, sessionId: string, handles: string[]): Promise<DisclosureRow[]>;
 }
 
 export interface HandleCollector {
   handle(type: string, raw: string): string;
   readonly size: number;
-  /** Writes the new mappings (one batch) and checks existing ones; throws on a store failure or a collision. */
-  flush(): Promise<void>;
+  /** Handles minted by this collector (in memory only until flush). */
+  readonly minted: ReadonlySet<string>;
+  /**
+   * Writes the new mappings (one batch) and checks existing ones; throws on a store failure or a collision. With a
+   * disclosure basis, registers `disclosed ∩ minted` in the same statement (spec 023 AC2).
+   */
+  flush(disclosed?: Iterable<string>): Promise<void>;
+}
+
+/** Spec 023 AC11 / spec 022: a handle not adjacent to `[a-z2-7_]` on either side. */
+export const HANDLE_IN_TEXT = /(?<![a-z2-7_])h_[a-z2-7]{20}(?![a-z2-7_])/g;
+
+/** Handles appearing in a value (string leaves and object keys, before serialisation): what is actually handed over. */
+export function handlesIn(value: unknown): Set<string> {
+  const out = new Set<string>();
+  const scan = (s: string) => {
+    for (const m of s.matchAll(HANDLE_IN_TEXT)) out.add(m[0]);
+  };
+  const walk = (v: unknown, depth: number): void => {
+    if (depth > 64) return;
+    if (typeof v === 'string') scan(v);
+    else if (Array.isArray(v)) for (const x of v) walk(x, depth + 1);
+    else if (v !== null && typeof v === 'object') for (const [k, x] of Object.entries(v)) {
+      scan(k);
+      walk(x, depth + 1);
+    }
+  };
+  walk(value, 0);
+  return out;
 }
 
 /** Originals shorter than this are not checked for echoes (would hit unrelated short numbers). */
@@ -100,7 +168,7 @@ export class HandleService {
     return raw;
   }
 
-  async collector(tenantId: string, connector: string): Promise<HandleCollector> {
+  async collector(tenantId: string, connector: string, disclosure?: Disclosure): Promise<HandleCollector> {
     const scheme = await this.schemeOf(tenantId);
     const keys = this.keyring.forTenant(tenantId, scheme);
     const pending = new Map<string, { namespace: string; raw: string }>();
@@ -126,7 +194,10 @@ export class HandleService {
       get size() {
         return pending.size;
       },
-      async flush(): Promise<void> {
+      get minted(): ReadonlySet<string> {
+        return new Set(pending.keys());
+      },
+      async flush(disclosed?: Iterable<string>): Promise<void> {
         if (collided !== undefined) {
           log({ level: 'alert', event: 'handle.collision', tenantId, namespace: collided, count: 1 });
           throw new Error('handle collision');
@@ -143,7 +214,8 @@ export class HandleService {
           if (!(error instanceof Error) || error.name !== 'QuotaExceeded') throw error;
           rows = seal(await deks.prepare(tenantId, entries.length));
         }
-        const { existing, inserted } = await store.save(tenantId, rows);
+        const register = disclosure === undefined ? [] : [...new Set(disclosed ?? [])].filter((h) => pending.has(h));
+        const { existing, inserted } = disclosure === undefined ? await store.save(tenantId, rows) : await store.save(tenantId, rows, { ...disclosure, connector, handles: register });
         const done = new Set(inserted);
         const found = new Map(existing.map((r) => [r.handle, r]));
         // Inserted concurrently by another statement (invisible to ours): load and compare too.
@@ -191,6 +263,35 @@ export class HandleService {
       resolved.set(raw, handle);
     }
     return { args: out, resolved };
+  }
+
+  /**
+   * Spec 023 AC3 item 6 / AC4: decrypts the mappings of `handles` for the reveal path (same decryption and HMAC check as
+   * resolveArgs). Per handle: the namespace and original, `missing` (no row) or `unavailable` (not re-encrypted, scheme or
+   * integrity failure — alerted by the shared code). A key service outage (`crypto-unavailable`) throws: the whole request
+   * is unavailable. The originals are never logged.
+   */
+  async reveal(tenantId: string, handles: readonly string[]): Promise<Map<string, { namespace: string; value: string } | 'missing' | 'unavailable'>> {
+    const out = new Map<string, { namespace: string; value: string } | 'missing' | 'unavailable'>();
+    const wanted = [...new Set(handles)].filter((h) => HANDLE_PATTERN.test(h));
+    if (wanted.length === 0) return out;
+    const scheme = await this.schemeOf(tenantId);
+    const rows = new Map((await this.store.load(tenantId, wanted)).map((r) => [r.handle, r]));
+    for (const h of wanted) {
+      const row = rows.get(h);
+      if (row === undefined) {
+        out.set(h, 'missing');
+        continue;
+      }
+      try {
+        this.checkScheme(tenantId, row, scheme);
+        out.set(h, { namespace: row.namespace, value: await this.original(tenantId, row, scheme) });
+      } catch (error) {
+        if (isCryptoError(error) && error.publicCode === 'crypto-unavailable') throw error;
+        out.set(h, 'unavailable');
+      }
+    }
+    return out;
   }
 
   /**

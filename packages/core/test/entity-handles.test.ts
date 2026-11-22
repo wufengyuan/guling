@@ -3,7 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { HandleKeyring, INTL, SM, testSuite, verifiersFor, type HandleScheme } from '@guling/crypto';
-import { COLUMNS, HandleService, rowKeys, TenantKeyring, type HandleRow, type HandleStore } from '../src/index.ts';
+import { COLUMNS, HandleService, handlesIn, rowKeys, TenantKeyring, type DisclosureWrite, type HandleRow, type HandleStore } from '../src/index.ts';
 import { MemoryDekStore, MemoryDekWrapper } from './envelope-fakes.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
@@ -15,9 +15,11 @@ class MemoryHandles implements HandleStore {
   failSave = false;
   /** Simulates a concurrent first insert: the row exists, but this statement's snapshot did not see it. */
   hideOnSave = new Set<string>();
-  async save(tenantId: string, rows: HandleRow[]) {
+  written: DisclosureWrite[] = [];
+  async save(tenantId: string, rows: HandleRow[], disclosure?: DisclosureWrite) {
     this.saves++;
     if (this.failSave) throw new Error('db down');
+    if (disclosure !== undefined) this.written.push(disclosure);
     const existing: HandleRow[] = [];
     const inserted: string[] = [];
     for (const r of rows) {
@@ -250,5 +252,59 @@ describe('REQ-OPS-004 切换前后句柄不变 / 方案 2（规格 021 AC10）',
     await expect(x.svc.resolveArgs(T, 'synth', { patient: 'patient' }, { patient: 'h_aaaaaaaaaaaaaaaaaaaa' })).rejects.toMatchObject({ publicCode: 'crypto-integrity' });
     expect(x.logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'handle.integrity-failed', reason: 'scheme-not-allowed' }));
     expect(x.store.rows.size).toBe(0);
+  });
+});
+
+describe('REQ-DP-004 披露参数与显示解密（规格 023 AC2、AC3 第 6 条）', () => {
+  const basis = { sessionId: '55555555-5555-4555-8555-555555555555', tool: 'patient_find', scope: 'own' as const, identifyingArgs: false };
+
+  it('REQ-DP-004 收集器带披露参数、同一批写入映射与披露、写入失败即拒绝', async () => {
+    const { svc, store } = setup();
+    const c = await svc.collector(T, 'synth', basis);
+    const a = c.handle('patient', 'SYN00000001');
+    const b = c.handle('patient', 'SYN00000002');
+    expect(c.minted).toEqual(new Set([a, b]));
+    // Only the minted handles that were handed over (b dropped; a foreign handle ignored).
+    await c.flush([a, `h_${'q'.repeat(20)}`]);
+    expect(store.saves).toBe(1);
+    expect(store.written).toEqual([{ ...basis, connector: 'synth', handles: [a] }]);
+    expect(store.rows.size).toBe(2);
+    // Without a basis: mappings only, no disclosure argument at all.
+    const plain = await svc.collector(T, 'synth');
+    plain.handle('patient', 'SYN00000003');
+    await plain.flush([a]);
+    expect(store.written).toHaveLength(1);
+    store.failSave = true;
+    const e = await svc.collector(T, 'synth', basis);
+    const h = e.handle('patient', 'SYN00000004');
+    await expect(e.flush([h])).rejects.toThrow('db down');
+  });
+
+  it('handlesIn: string leaves and keys, boundary rule (spec 022), no partial or adjacent matches', () => {
+    const h = `h_${'a'.repeat(20)}`;
+    const k = `h_${'b'.repeat(20)}`;
+    expect(handlesIn({ x: [`见 ${h}。`], [k]: 1, y: `x${h}`, z: `${h}_2`, n: 3 })).toEqual(new Set([h, k]));
+    expect(handlesIn(`${h.slice(0, 15)}…`)).toEqual(new Set());
+  });
+
+  it('reveal decrypts and checks like resolveArgs: missing and unavailable (not re-encrypted, integrity)', async () => {
+    const { svc, store, logs, deks } = setup();
+    const h = await withHandle(svc, 'synth', 'patient', 'SYN00000001');
+    const g = await withHandle(svc, 'synth', 'patient', 'SYN00000002');
+    const n = await withHandle(svc, 'synth', 'patient', 'SYN00000003');
+    store.rows.set(`${T}:${n}`, { ...store.rows.get(`${T}:${n}`)!, sealedEnc: null });
+    // A row whose ciphertext opens to another value: integrity failure (alerted, value not logged).
+    store.rows.set(`${T}:${g}`, { ...store.rows.get(`${T}:${g}`)!, sealedEnc: deks.seal(await deks.prepare(T, 1), COLUMNS.handleSealed, rowKeys.handle(g, 'synth:patient'), null, Buffer.from('SYN99999999')) });
+    const missing = `h_${'z'.repeat(20)}`;
+    const r = await svc.reveal(T, [h, g, n, missing, 'not-a-handle']);
+    expect(r.get(h)).toEqual({ namespace: 'synth:patient', value: 'SYN00000001' });
+    expect(r.get(g)).toBe('unavailable');
+    expect(r.get(n)).toBe('unavailable');
+    expect(r.get(missing)).toBe('missing');
+    expect(r.has('not-a-handle')).toBe(false);
+    expect(logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'handle.integrity-failed' }));
+    expect(JSON.stringify(logs)).not.toContain('SYN');
+    // Another tenant sees nothing.
+    expect((await svc.reveal(U, [h])).get(h)).toBe('missing');
   });
 });

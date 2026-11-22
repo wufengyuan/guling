@@ -21,7 +21,7 @@ import {
 } from '../src/index.ts';
 import { randomBytes } from 'node:crypto';
 import { HandleKeyring, testSuite } from '@guling/crypto';
-import { HandleService, TenantKeyring, type HandleRow, type HandleStore } from '../src/index.ts';
+import { HandleService, TenantKeyring, type DisclosureWrite, type HandleRow, type HandleStore } from '../src/index.ts';
 import { MemoryDekStore, MemoryDekWrapper } from './envelope-fakes.ts';
 import { MemoryCredentialStore } from './fakes.ts';
 import { createSupervisedInputGuard } from '../src/index.ts';
@@ -380,11 +380,14 @@ describe('NFR-PERF-002 单次上下文查询（规格 010 AC9）', () => {
 class MemoryHandles implements HandleStore {
   rows = new Map<string, HandleRow>();
   failSave = false;
+  /** Spec 023: every disclosure write (same statement as the mappings). */
+  written: DisclosureWrite[] = [];
   async scheme(_t: string) {
     return testSuite().handleScheme;
   }
-  async save(_t: string, rows: HandleRow[]) {
+  async save(_t: string, rows: HandleRow[], disclosure?: DisclosureWrite) {
     if (this.failSave) throw new Error('db down');
+    if (disclosure !== undefined) this.written.push(disclosure);
     const inserted: string[] = [];
     const existing: HandleRow[] = [];
     for (const r of rows) {
@@ -614,7 +617,7 @@ const T17: ToolDescriptor[] = [
 const ALL17 = T17.filter((t) => t.connector !== null).map((t) => t.name);
 
 /** A bus on the one-lookup path; every field of the context can be set. */
-async function bus17(o: { purpose?: string; config?: Record<string, unknown>; ctx?: Partial<ToolContext>; parent?: string | null; pdp?: Pdp; auditFails?: (e: AuditEvent) => boolean } = {}) {
+async function bus17(o: { purpose?: string; config?: Record<string, unknown>; ctx?: Partial<ToolContext>; parent?: string | null; pdp?: Pdp; auditFails?: (e: AuditEvent) => boolean; handles?: HandleService; connector?: (tool: string) => ConnectorResult } = {}) {
   const credentials = new CredentialService(new MemoryCredentialStore(), testSuite());
   const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: o.parent ?? null });
   const audits: AuditEvent[] = [];
@@ -644,9 +647,9 @@ async function bus17(o: { purpose?: string; config?: Record<string, unknown>; ct
     configs: { read: () => Promise.reject(new Error('unused')) },
     catalog: { list: () => T17, get: (n) => T17.find((t) => t.name === n) },
     connectors: {
-      call: async (_c, _t, _a, c) => {
+      call: async (_c, t, _a, c) => {
         claims.push(c);
-        return { structured: { total: 3 }, text: '' };
+        return o.connector ? o.connector(t) : { structured: { total: 3 }, text: '' };
       },
     },
     approvals: { ask: async () => undefined, requestWrite: async () => undefined, withdraw: async () => undefined },
@@ -660,6 +663,7 @@ async function bus17(o: { purpose?: string; config?: Record<string, unknown>; ct
     },
     log: (e) => void logs.push(e),
     ...(o.pdp ? { pdp: o.pdp } : {}),
+    ...(o.handles ? { handles: o.handles } : {}),
   });
   const call = (tool: string, args: Record<string, unknown> = {}) => bus.call(INSTANCE, credential, tool, args);
   return { bus, credential, call, audits, claims, events, logs };
@@ -912,5 +916,103 @@ describe('REQ-DP-005 监督复核（规格 022 AC6）', () => {
     const s = await approved({ connector: async () => ({ structured: { orderId: 'O-9', note: '已提交' }, text: '' }) });
     (s.bus as unknown as { guard: unknown }).guard = createSupervisedInputGuard({ review: port([], true), deadlineMs: 5000 });
     expect(await s.bus.executeWrite(T, s.id)).toEqual({ status: 'executed', text: '结果暂无法展示，请到业务系统核实' });
+  });
+});
+
+// ── Spec 023 AC2: disclosures registered with the mappings, only for minted handles actually handed over ──────────────
+
+describe('REQ-DP-004 披露登记（规格 023 AC2）', () => {
+  const GRANT = '77777777-7777-4777-8777-777777777777';
+  const finder = (t: string) => (t === 'patient_find' ? patients(2) : { structured: { total: 3 }, text: '' });
+
+  it('REQ-DP-004 读调用登记披露：范围、identifyingArgs、scopeRaised 时带 breakGlassId、授权带 grantId、research 不登记', async () => {
+    const own = handleSetup();
+    const s = await setup({ handles: own.handles, connector: async () => patients(2) });
+    const items = JSON.parse((await s.call('his_patient_find', { query: 'C3' })).text).items as { mrn: string }[];
+    expect(own.store.written).toHaveLength(1);
+    const d = own.store.written[0]!;
+    expect(d).toEqual({ sessionId: SESSION, tool: 'patient_find', connector: 'his', scope: 'own', identifyingArgs: true, handles: expect.any(Array) });
+    expect(new Set(d.handles)).toEqual(new Set(items.map((i) => i.mrn)));
+    await s.call('his_patient_find');
+    expect(own.store.written[1]).toMatchObject({ identifyingArgs: false });
+
+    const g = handleSetup();
+    const b = await bus17({ handles: g.handles, connector: finder, ctx: { grantId: GRANT, regularMember: false } });
+    await b.call('his_patient_find');
+    expect(g.store.written[0]).toMatchObject({ scope: 'own', grantId: GRANT });
+    expect(g.store.written[0]).not.toHaveProperty('breakGlassId');
+
+    const bg = handleSetup();
+    const c = await bus17({ handles: bg.handles, connector: finder, ctx: BG });
+    await c.call('his_patient_find');
+    expect(bg.store.written[0]).toMatchObject({ scope: 'space', breakGlassId: BG.breakGlassId });
+
+    // research: L2 identifiers are redacted (no handle minted), so nothing is registered.
+    const r = handleSetup();
+    const res = await bus17({ handles: r.handles, connector: finder, purpose: 'research' });
+    await res.call('his_patient_find');
+    expect(r.store.written.flatMap((x) => x.handles)).toEqual([]);
+  });
+
+  it('REQ-DP-004 不洗白：以句柄为输入的读调用返回的关联标识（同一患者的身份证号）不登记且不可显示、写执行结果不登记任何披露、回显检测 / 输入防护 / 结果过大被拒的结果不登记披露也不写映射', async () => {
+    const { handles, store } = handleSetup();
+    let mode: 'plain' | 'related' | 'echo' | 'huge' = 'plain';
+    const s = await setup({
+      handles,
+      connector: async (tool) => {
+        if (tool !== 'patient_find') return { structured: { orderId: 'O-1', items: [{ mrn: 'SYN77777777' }] }, text: '' };
+        if (mode === 'related') return { structured: { items: [{ mrn: 'SYN55555555', bed: 'C3-9', note: '身份证 关联' }] }, text: '' };
+        if (mode === 'echo') return { structured: { items: [{ mrn: 'SYN66666666', bed: 'C3-8', note: '原值 SYN00000000' }] }, text: '' };
+        if (mode === 'huge') return { structured: { items: [{ mrn: 'SYN88888888', bed: 'C3-7', note: 'x'.repeat(70_000) }] }, text: '' };
+        return patients(1);
+      },
+    });
+    const h = JSON.parse((await s.call('his_patient_find')).text).items[0].mrn as string;
+    expect(store.written.at(-1)!.handles).toEqual([h]);
+    const before = store.written.length;
+
+    // A handle as input: the result is delivered (with a new handle) but registers nothing.
+    mode = 'related';
+    const related = await s.call('his_patient_find', { query: h });
+    expect(related.isError).toBe(false);
+    const minted = JSON.parse(related.text).items[0].mrn as string;
+    expect(minted).toMatch(HANDLE);
+    expect(store.rows.has(minted)).toBe(true); // the mapping is written (the session holds the handle)
+    expect(store.written.slice(before).flatMap((x) => x.handles)).toEqual([]);
+
+    // Refused results: neither the mapping nor any disclosure is written.
+    const rows = store.rows.size;
+    const n = store.written.length;
+    mode = 'echo';
+    expect(await s.call('his_patient_find', { query: h })).toEqual({ isError: true, text: '结果无法按字段裁剪' });
+    mode = 'huge';
+    expect(await s.call('his_patient_find')).toEqual({ isError: true, text: '结果过大' });
+    expect(store.rows.size).toBe(rows);
+    expect(store.written.length).toBe(n);
+
+    // A write's result registers nothing (the write tool temporarily declares identifiers).
+    const tool = tools.find((t) => t.name === 'his_order_create')!;
+    tool.identifiers = { 'items[].mrn': 'patient' };
+    tool.level = 'L3';
+    try {
+      const id = crypto.randomUUID();
+      await s.writes.insert(T, id, { connector: 'his', tool: 'order_create', args: { patient: h } });
+      await s.writes.transition(T, id, ['awaiting'], 'approved');
+      expect((await s.bus.executeWrite(T, id)).status).toBe('executed');
+      expect(store.written.slice(n).flatMap((x) => x.handles)).toEqual([]);
+    } finally {
+      delete tool.identifiers;
+      tool.level = 'L2';
+    }
+  });
+
+  it('REQ-DP-004 只登记最终交出的句柄：输入防护替换掉的句柄不登记', async () => {
+    const { handles, store } = handleSetup();
+    // A guard that drops the second item (what an injection replacement would do to a field).
+    const s = await setup({ handles, connector: async () => patients(2) });
+    (s.bus as unknown as { guard: { inspect: (v: unknown) => Promise<unknown> } }).guard = { inspect: async (v: unknown) => ({ value: { items: [(v as { items: unknown[] }).items[0]] }, hits: [] }) };
+    const r = JSON.parse((await s.call('his_patient_find')).text).items as { mrn: string }[];
+    expect(r).toHaveLength(1);
+    expect(store.written[0]!.handles).toEqual([r[0]!.mrn]);
   });
 });

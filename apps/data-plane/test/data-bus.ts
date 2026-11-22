@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { HandleKeyring, testSuite } from '@guling/crypto';
 import {
   compileFormats, CredentialService, HandleService, TenantKeyring, ToolBusService, dataPlugins,
-  type AuditEvent, type DataMountContext, type InputGuard, type ExecutableContentSource, type HandleRow, type HandleStore, type ToolContext,
+  type AuditEvent, type DataMountContext, type DisclosureWrite, type InputGuard, type ExecutableContentSource, type HandleRow, type HandleStore, type ToolContext,
 } from '@guling/core';
 import { MemoryCredentialStore } from '../../../packages/core/test/fakes.ts';
 import { MemoryDekStore, MemoryDekWrapper } from '../../../packages/core/test/envelope-fakes.ts';
@@ -26,13 +26,16 @@ export const SERVER = 'synth';
 export const MOUNT = dataPlugins.mountIdOf(INSTALL, SERVER);
 export const SANDBOX = dataPlugins.sandboxKeyOf(INSTALL, SHA, SERVER);
 
-class MemoryHandles implements HandleStore {
+export class MemoryHandles implements HandleStore {
   rows = new Map<string, HandleRow>();
+  /** Spec 023 AC15: disclosure writes (same statement as the mappings). */
+  written: DisclosureWrite[] = [];
   /** intl: every tenant is pinned to scheme 1 (spec 021 AC10). */
   async scheme() {
     return 1 as const;
   }
-  async save(tenantId: string, rows: HandleRow[]) {
+  async save(tenantId: string, rows: HandleRow[], disclosure?: DisclosureWrite) {
+    if (disclosure !== undefined) this.written.push(disclosure);
     const existing: HandleRow[] = [];
     const inserted: string[] = [];
     for (const r of rows) {
@@ -105,7 +108,8 @@ export async function dataBus(o: DataBusOptions = {}) {
   const now = o.now ?? Date.now;
   const keyring = new HandleKeyring(randomBytes(32));
   const deks = new TenantKeyring({ purpose: 'handles', store: new MemoryDekStore(), wrapper: new MemoryDekWrapper('handles'), canCreate: true, checkTenantStatus: false });
-  const handles = new HandleService({ keyring, deks, store: new MemoryHandles(), log: () => undefined });
+  const handleStore = new MemoryHandles();
+  const handles = new HandleService({ keyring, deks, store: handleStore, log: () => undefined });
   const listener = o.listener ?? 'personal';
   const audit = { record: (e: AuditEvent) => (o.failAudit?.has(e.type) ? Promise.reject(new Error('audit down (test)')) : void audits.push(e)) };
   const bus = new ToolBusService({
@@ -162,7 +166,7 @@ export async function dataBus(o: DataBusOptions = {}) {
     },
   });
   return {
-    bus, credential, audits, runnerCalls, catalogReads, leakReports, mount, valkey, handles,
+    bus, credential, audits, runnerCalls, catalogReads, leakReports, mount, valkey, handles, handleStore,
     call: (tool: string, args: Record<string, unknown> = {}, mountId = MOUNT) => bus.callData(INSTANCE, credential, mountId, tool, args),
     list: (mountId = MOUNT) => bus.visibleDataTools(INSTANCE, credential, mountId),
     reasons: (type = 'data.called') => audits.filter((a) => a.type === type).map((a) => (a.after as { reason: string }).reason),

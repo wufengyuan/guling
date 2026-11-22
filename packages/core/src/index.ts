@@ -89,7 +89,7 @@ export { DATA_LEVELS, DECISION_KINDS, HANDLE_LEVEL, REASON, IDENTIFYING_PARAM_WO
 export * from './statistical.ts';
 export * from './statistical-budget.ts';
 export { EGRESS_FLAG_STALE_TEXT, GatewayRefusal, OUTSIDE_TURN_TEXT, ToolBusService, ToolCallRefusal, type PluginToolSource, createRuleInputGuard, createSupervisedInputGuard, passThroughGuard, ruleInputGuard, type ApprovalGateway, type BreakGlassLookup, type ConnectorClaims, type ConnectorInvoker, type ConnectorResult, type DecisionEvents, type InputGuard, type PepDecisionPayload, type StatisticalObservation, type ToolCallResult, type ToolCatalog, type ToolContext, type ToolContextSource, type ToolWriteRecord, type ToolWriteStatus, type ToolWriteStore, type ToolWriteSweepSource, type WriteExecutor, type WriteOutcome } from './tool-bus.ts';
-export { HandleService, MAX_ORIGINAL_BYTES, type HandleCollector, type HandleRow, type HandleStore } from './entity-handles.ts';
+export { HANDLE_IN_TEXT, HandleService, MAX_ORIGINAL_BYTES, handlesIn, type Disclosure, type DisclosureRow, type DisclosureWrite, type HandleCollector, type HandleRow, type HandleStore } from './entity-handles.ts';
 export { combinePlan, compileFormats, idCardCheckDigit, identifierFormatsDigest, normaliseText, planScan, scanRequest, scanRequestCached, scanText, type EgressHit, type IdentifierFormat, type RuleResultCache, type ScanNode, type ScanPlan, type TextHits } from './egress-guard.ts';
 export { UNIT_OVERLAP, UNIT_WINDOW, UnitCollector, parseNestedJson, rawJsonView, reviewUnits, windows, type ReviewUnit } from './review-units.ts';
 export { CACHE_GLOBAL, CACHE_PER_SCOPE, CACHE_TTL_MS, ScopedCache, scopeKey } from './review-cache.ts';

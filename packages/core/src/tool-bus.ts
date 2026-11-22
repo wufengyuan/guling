@@ -5,7 +5,7 @@ import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from 
 import { breakGlassCapOf, spaceConfigOf, type SpaceConfigStore } from './console.ts';
 import { HANDLE_PATTERN, INTL, type HashFn } from '@guling/crypto';
 import { type CredentialContext, type CredentialService } from './credentials.ts';
-import type { HandleService } from './entity-handles.ts';
+import { handlesIn, type Disclosure, type HandleCollector, type HandleService } from './entity-handles.ts';
 import { inspectValue, type GuardOptions, type InjectionHit } from './injection-guard.ts';
 import { supervisedInspect, type ReviewContext, type ReviewPort } from './review-guard.ts';
 import { DomainError } from './errors.ts';
@@ -984,7 +984,7 @@ export class ToolBusService {
    * Result for the kernel (spec 010 AC3, spec 011, spec 012 AC2/AC5): identifiers become handles in the same pass as
    * field redaction and are written before anything is returned; nothing with identifiers leaves unstructured.
    */
-  private async shape(state: CallState, tool: ToolDescriptor, d: Decision, result: ConnectorResult, resolved: Map<string, string>): Promise<Shaped> {
+  private async shape(state: CallState, tool: ToolDescriptor, d: Decision, result: ConnectorResult, resolved: Map<string, string>, disclosure?: Disclosure): Promise<Shaped> {
     let text: string;
     let redacted = 0;
     let injection: InjectionHit[] = [];
@@ -994,24 +994,27 @@ export class ToolBusService {
       if (declaresIds(tool) || Object.keys(tool.handleParams ?? {}).length > 0 || resolved.size > 0) text = HIDDEN_ERROR;
       else text = DATA_LEVELS.indexOf(tool.level) <= DATA_LEVELS.indexOf(d.allowedLevel) ? result.text.slice(0, 200) : '工具返回错误（详情超出可见级别，未展示）';
     } else if (result.structured !== undefined) {
-      const collector = this.handles === undefined ? undefined : await this.handles.collector(state.ctx.tenantId, tool.connector!);
+      // Spec 023 AC2: with a disclosure basis (a read that resolved no input handle), the handles minted here and present in
+      // the final value are registered with the mappings; both are written only after every check below has passed.
+      const collector = this.handles === undefined ? undefined : await this.handles.collector(state.ctx.tenantId, tool.connector!, disclosure);
       const r = redact(result.structured, tool, d.allowedLevel, collector ? (type, raw) => collector.handle(type, raw) : undefined);
-      if (collector !== undefined) {
-        if (collector.size > MAX_HANDLES) return { refused: '结果中的标识过多' };
-        try {
-          await collector.flush();
-        } catch (error) {
-          // Collisions are alerted by the collector; a store failure is logged here (no values, no row data).
-          if (!String(error).includes('collision')) this.log({ level: 'alert', event: 'handle.store-failed', tenantId: state.ctx.tenantId, tool: tool.name });
-          return { refused: '服务暂不可用' };
-        }
-      }
+      if (collector !== undefined && collector.size > MAX_HANDLES) return { refused: '结果中的标识过多' };
       if (this.handles?.echoes(r.value, resolved)) return this.echoRefusal(state, tool);
       // Spec 014: injection check on the structured value, before serialisation (escapes would hide matches);
       // the size is bounded first so the check never runs over an unbounded input.
       if (JSON.stringify(r.value).length > MAX_INSPECTED) return { refused: '结果过大' };
       const g = await this.guard.inspect(r.value, { tenantId: state.ctx.tenantId, spaceId: state.ctx.spaceId, instanceId: state.ctx.instanceId });
       if (g.tooLarge === true) return { refused: '结果过大' };
+      if (collector !== undefined) {
+        try {
+          // What the session receives is the truncated text (read): only handles present in it are disclosed.
+          await collector.flush(handlesIn(truncate(JSON.stringify(g.value))));
+        } catch (error) {
+          // Collisions are alerted by the collector; a store failure is logged here (no values, no row data).
+          if (!String(error).includes('collision')) this.log({ level: 'alert', event: 'handle.store-failed', tenantId: state.ctx.tenantId, tool: tool.name });
+          return { refused: '服务暂不可用' };
+        }
+      }
       text = JSON.stringify(g.value);
       injection = g.hits;
       redacted = r.redacted;
@@ -1035,6 +1038,18 @@ export class ToolBusService {
   private echoRefusal(state: CallState, tool: ToolDescriptor): Shaped {
     this.log({ level: 'alert', event: 'handle.echo', tenantId: state.ctx.tenantId, tool: tool.name });
     return { refused: '结果无法按字段裁剪' };
+  }
+
+  /** Spec 023 AC2 / AC15: the disclosure basis of a read (scope from the decision; break-glass only when it raised the scope). */
+  private disclosureOf(state: CallState, tool: ToolDescriptor, name: string, d: Decision, args: Record<string, unknown>): Disclosure {
+    return {
+      sessionId: state.ctx.sessionId,
+      tool: name,
+      scope: d.scope,
+      identifyingArgs: identifyingArgsOf(tool, args),
+      ...(state.grantId !== null ? { grantId: state.grantId } : {}),
+      ...(d.scopeRaised && state.breakGlassId !== null ? { breakGlassId: state.breakGlassId } : {}),
+    };
   }
 
   /** Spec 012 AC4/AC8: handles in declared parameters → originals; anything doubtful refuses. */
@@ -1085,7 +1100,8 @@ export class ToolBusService {
     if (review !== undefined) return review;
     let shaped: Shaped;
     try {
-      shaped = await this.shape(state, tool, d, result, call.resolved);
+      // Spec 023 AC2 (security review H1 residual, strict): a call that resolved any input handle registers no disclosure.
+      shaped = await this.shape(state, tool, d, result, call.resolved, call.resolved.size === 0 ? this.disclosureOf(state, tool, tool.tool, d, args) : undefined);
     } catch (error) {
       // Spec 014 AC6: the check itself failed — nothing unchecked reaches the model. Logged without any text.
       this.log({ level: 'warn', event: 'input.check-failed', tenantId: state.ctx.tenantId, tool: tool.name, error: error instanceof Error ? error.name : 'unknown' });
@@ -1342,14 +1358,14 @@ export class ToolBusService {
       return this.finishData(ctx, state, base, started, 'deny', 'runner-error', d, fail(DATA_REFUSAL_TEXT['runner-error']));
     }
     let processed: ReturnType<typeof processDataResult>;
+    let collector: HandleCollector | undefined;
     try {
       // Spec 021 T019: the collector is async (the tenant's handle scheme first); a failure denies like any other.
-      const collector = this.handles === undefined ? undefined : await this.handles.collector(ctx.tenantId, t.connector!);
-      processed = processDataResult(raw, t, d.allowedLevel, { formats: this.data.formats, ...(collector === undefined ? {} : { handle: (type: string, value: string) => collector.handle(type, value) }) });
-      if (collector !== undefined && !('refused' in processed)) {
-        if (collector.size > 200) processed = { refused: '结果中的标识过多' };
-        else await collector.flush();
-      }
+      // Spec 023 AC15: the same collector and registration statement as the connector path; written only after the checks.
+      collector = this.handles === undefined ? undefined : await this.handles.collector(ctx.tenantId, t.connector!, call.resolved.size === 0 ? this.disclosureOf(state, t, t.name, d, args) : undefined);
+      const c = collector;
+      processed = processDataResult(raw, t, d.allowedLevel, { formats: this.data.formats, ...(c === undefined ? {} : { handle: (type: string, value: string) => c.handle(type, value) }) });
+      if (collector !== undefined && !('refused' in processed) && collector.size > 200) processed = { refused: '结果中的标识过多' };
     } catch {
       return this.finishData(ctx, state, base, started, 'deny', 'result-unavailable', d, fail('服务暂不可用'));
     }
@@ -1372,6 +1388,14 @@ export class ToolBusService {
     const text = typeof g.value === 'string' ? g.value : JSON.stringify(g.value);
     const max = this.data.maxChars;
     const out = text.length > max ? `${text.slice(0, max - 1)}…` : text;
+    if (collector !== undefined) {
+      try {
+        // Only handles present in what the session receives (after the length cap) are disclosed.
+        await collector.flush(handlesIn(out));
+      } catch {
+        return this.finishData(ctx, state, base, started, 'deny', 'result-unavailable', d, fail('服务暂不可用'));
+      }
+    }
     const decision = processed.redacted > 0 ? 'redact' : d.decision;
     return this.finishData(ctx, state, base, started, decision, decision === 'redact' ? 'redact' : 'allow', d, { isError: false, text: out }, { redacted: processed.redacted, handles: processed.handles, undeclared: processed.undeclared, dropped: processed.dropped, resultBytes: Buffer.byteLength(out), ...(g.hits.length > 0 ? { injection: g.hits } : {}) });
   }
