@@ -119,6 +119,8 @@ const serverCallbackLog: Record<string, unknown>[] = [];
 const dataPlaneLog: Record<string, unknown>[] = [];
 const gatewayLog: Record<string, unknown>[] = [];
 const responses: string[] = [];
+/** Spec 023 AC12: the two reveal responses (server → client) are an allowed place for the real identifier. */
+const revealResponses: string[] = [];
 const sse = new Map<string, string>();
 const cookies = new Set<string>();
 const gwLog = (e: Record<string, unknown>) => void gatewayLog.push(e);
@@ -295,11 +297,27 @@ describe('NFR-SEC-002 全链路泄漏扫描（规格 015 AC3，真实数据库 +
     const handle = JSON.parse(String(found!.output)).patients[0].mrn as string;
     expect(handle).toMatch(/^h_/);
 
+    // 3b. Spec 023 AC12: the session owner reveals the handle (session route); the value is kept apart from `responses`.
+    const realIds = new Set<string>();
+    const revealSession = await app.inject({ method: 'POST', url: `/api/sessions/${s}/handle-reveals`, headers: { cookie: doctor }, payload: { handles: [handle] } });
+    revealResponses.push(revealSession.body);
+    expect(revealSession.statusCode).toBe(200);
+    expect(revealSession.headers['cache-control']).toBe('no-store');
+    expect(revealSession.headers.pragma).toBe('no-cache');
+    const shown = revealSession.json().results[0] as { status: string; value: string };
+    expect(shown.status).toBe('revealed');
+    realIds.add(shown.value);
+
     // 4. A write: to-do → approve → executed by the data plane with the server's write-execute token.
     const before = proxies.dataPlaneInternal.tap.headers.length;
     await api('POST', `/api/sessions/${s}/messages`, doctor, { text: `[[call:mcp__guling__synth_order_draft {"patient":"${handle}","drug":"氯化钾缓释片","dose":"1g","frequency":"tid"}]]` });
     let todos: { id: string }[] = [];
     await expect.poll(async () => (todos = (await api('GET', '/api/approvals', doctor)).json()).length, { timeout: 20_000 }).toBe(1);
+    // Spec 023 AC12: the approver sees what the write will run with (to-do route).
+    const revealTodo = await app.inject({ method: 'POST', url: `/api/approvals/${todos[0]!.id}/handle-reveals`, headers: { cookie: doctor } });
+    revealResponses.push(revealTodo.body);
+    expect(revealTodo.statusCode).toBe(200);
+    expect(revealTodo.json().results[0]).toMatchObject({ param: 'patient', handle, status: 'revealed', value: shown.value });
     expect((await api('POST', `/api/approvals/${todos[0]!.id}/decision`, doctor, { action: 'approve' })).json()).toMatchObject({ status: 'approved' });
     await expect.poll(async () => (await eventsOf(s)).some((e) => e.type === 'user.message' && String(e.text).includes('已同意，执行结果')), { timeout: 20_000 }).toBe(true);
     expect(proxies.dataPlaneInternal.tap.headers.length).toBeGreaterThan(before);
@@ -361,7 +379,8 @@ describe('NFR-SEC-002 全链路泄漏扫描（规格 015 AC3，真实数据库 +
         add('DEK or derived key', k.export().toString('base64'));
       }
     }
-    const kinds = ['session cookie', 'password', 'gls_ session credential', 'glm_ instance model credential', 'connector token (signed by data plane)', 'internal token (signed by data plane → server)', 'write-execute token (signed by server → data plane)', 'deployment key', 'DEK or derived key'];
+    for (const v of realIds) add('real identifier (revealed)', v);
+    const kinds = ['real identifier (revealed)', 'session cookie', 'password', 'gls_ session credential', 'glm_ instance model credential', 'connector token (signed by data plane)', 'internal token (signed by data plane → server)', 'write-execute token (signed by server → data plane)', 'deployment key', 'DEK or derived key'];
     // The scan only means something if every kind was actually seen.
     for (const kind of kinds) expect(secrets.get(kind)?.size ?? 0, kind).toBeGreaterThan(0);
     expect([...secrets.get('gls_ session credential')!].every((v) => v.startsWith('gls_'))).toBe(true);
@@ -419,15 +438,34 @@ describe('NFR-SEC-002 全链路泄漏扫描（规格 015 AC3，真实数据库 +
     expect(sim.requests.length).toBeGreaterThanOrEqual(5);
     expect(auditRows.length).toBeGreaterThan(10);
 
+    // Spec 023 AC12: every table's rows (owner) and pg_stats, scanned for the real identifier only.
+    const tables = (await owner.withOwner((tx) => tx.query<{ t: string }>("select tablename as t from pg_tables where schemaname = 'public'"))).rows.map((r) => r.t);
+    let dbText = '';
+    for (const t of tables) dbText += (await owner.withOwner((tx) => tx.query<{ x: string | null }>(`select string_agg(r::text, E'\\n') as x from public."${t}" r`))).rows[0]?.x ?? '';
+    const stats = (await owner.withOwner((tx) => tx.query<{ x: string | null }>("select string_agg(coalesce(most_common_vals::text, '') || coalesce(histogram_bounds::text, ''), E'\\n') as x from pg_stats where schemaname = 'public'"))).rows[0]?.x ?? '';
+    haystacks.push(['database rows (every table, owner)', dbText], ['pg_stats', stats], ['response headers (all hops)', JSON.stringify(Object.values(proxies).map((p) => p.tap.headers))]);
+    // Allowed places of the real identifier (spec 023 AC12): connector → data plane results, data plane → connector resolved
+    // arguments, data plane → server reveal responses (the server → client ones are kept out of `responses`).
+    const ALLOWED: Record<string, string[]> = { 'real identifier (revealed)': ['connector hop request bodies', 'connector hop response bodies', 'dataPlaneInternal hop response bodies'] };
+    const DB_ONLY = new Set(['database rows (every table, owner)', 'pg_stats', 'response headers (all hops)']);
+    // Variants of the sentinel: case, full width, inserted separators.
+    const full = (v: string) => v.replace(/[!-~]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
+    const variants = (v: string) => [v, v.toLowerCase(), v.toUpperCase(), full(v), [...v].join('-'), [...v].join(' ')];
     // ---- Scan: only "<haystack>: <kind>" is reported, never the value. ----
-    const findings = (text: string) => [
-      ...[...secrets].filter(([, values]) => [...values].some((v) => text.includes(v))).map(([kind]) => kind),
-      ...SHAPES.filter(([, re]) => re.test(text)).map(([shape]) => shape),
+    const findings = (text: string, haystack = '') => [
+      ...[...secrets]
+        .filter(([kind]) => !(ALLOWED[kind] ?? []).includes(haystack) && (kind === 'real identifier (revealed)' || !DB_ONLY.has(haystack)))
+        .filter(([kind, values]) => [...values].some((v) => (kind === 'real identifier (revealed)' ? variants(v) : [v]).some((x) => text.includes(x))))
+        .map(([kind]) => kind),
+      ...(DB_ONLY.has(haystack) ? [] : SHAPES.filter(([, re]) => re.test(text)).map(([shape]) => shape)),
     ];
     // Positive control: the hop headers, where the credentials legitimately travel, must trip the scanner.
     const control = findings(JSON.stringify(Object.values(proxies).map((p) => p.tap.headers)));
-    expect(control.toSorted()).toEqual([...kinds.filter((k) => k !== 'session cookie' && k !== 'password' && k !== 'deployment key' && k !== 'DEK or derived key'), ...SHAPES.map(([shape]) => shape)].toSorted());
-    const leaks = haystacks.flatMap(([name, text]) => findings(text).map((what) => `${name}: ${what}`));
+    expect(control.toSorted()).toEqual([...kinds.filter((k) => k !== 'real identifier (revealed)' && k !== 'session cookie' && k !== 'password' && k !== 'deployment key' && k !== 'DEK or derived key'), ...SHAPES.map(([shape]) => shape)].toSorted());
+    const leaks = haystacks.flatMap(([name, text]) => findings(text, name).map((what) => `${name}: ${what}`));
+    // Positive control for the identifier: it did travel where it is allowed.
+    expect(findings(bodies(proxies.connector.tap.responseBodies))).toContain('real identifier (revealed)');
+    expect(revealResponses.join('\n').includes(shown.value)).toBe(true);
     const counts = Object.fromEntries([...secrets].map(([k, v]) => [k, v.size]));
     const sizes = Object.fromEntries(haystacks.map(([n, t]) => [n, t.length]));
     console.info(`NFR-SEC-002 leak scan: secrets ${JSON.stringify(counts)}; haystacks (chars) ${JSON.stringify(sizes)}`);
