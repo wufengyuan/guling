@@ -7,6 +7,7 @@ import { HANDLE_PATTERN } from '@guling/crypto';
 import { type CredentialContext, type CredentialService } from './credentials.ts';
 import type { HandleService } from './entity-handles.ts';
 import { inspectValue, type GuardOptions, type InjectionHit } from './injection-guard.ts';
+import { supervisedInspect, type ReviewContext, type ReviewPort } from './review-guard.ts';
 import { DomainError } from './errors.ts';
 import type { PluginDraftBinding } from './plugins/types.ts';
 import { domainOnlyRequired, involvesPatientData, NoThirdPartyContent, PERSONAL_MAX_LEVEL, staleFlagBlocks, type DataLevel, type ExecutableContentSource } from './personal-instances.ts';
@@ -239,8 +240,11 @@ export interface DecisionEvents {
  * before serialisation, plain text as a string; matched fragments are replaced, hits counted per rule.
  */
 export interface InputGuard {
-  /** `tooLarge`: too many strings and keys to check — the result is refused. */
-  inspect(value: unknown): { value: unknown; hits: InjectionHit[]; tooLarge?: boolean };
+  /**
+   * `tooLarge`: too many strings and keys to check — the result is refused. Spec 022 AC6: the supervised guard is
+   * asynchronous and needs the instance (`ctx`); a rejection means the check failed (the caller refuses).
+   */
+  inspect(value: unknown, ctx?: ReviewContext): { value: unknown; hits: InjectionHit[]; tooLarge?: boolean } | Promise<{ value: unknown; hits: InjectionHit[]; tooLarge?: boolean }>;
 }
 
 /** The rule-based guard (spec 014). */
@@ -248,6 +252,13 @@ export const createRuleInputGuard = (opts: GuardOptions = {}): InputGuard => ({ 
 export const ruleInputGuard: InputGuard = createRuleInputGuard();
 /** Unit tests only: lets everything through. */
 export const passThroughGuard: InputGuard = { inspect: (value) => ({ value, hits: [] }) };
+/** Spec 022 AC6: the rules, then the local supervisor through the model gateway's review endpoint. */
+export const createSupervisedInputGuard = (o: { rules?: GuardOptions; review: ReviewPort; deadlineMs: number }): InputGuard => ({
+  inspect: (value, ctx) => {
+    if (ctx === undefined) return Promise.reject(new Error('the supervised guard needs the instance'));
+    return supervisedInspect(value, ctx, o);
+  },
+});
 
 export interface ToolCallResult {
   isError: boolean;
@@ -989,7 +1000,7 @@ export class ToolBusService {
       // Spec 014: injection check on the structured value, before serialisation (escapes would hide matches);
       // the size is bounded first so the check never runs over an unbounded input.
       if (JSON.stringify(r.value).length > MAX_INSPECTED) return { refused: '结果过大' };
-      const g = this.guard.inspect(r.value);
+      const g = await this.guard.inspect(r.value, { tenantId: state.ctx.tenantId, spaceId: state.ctx.spaceId, instanceId: state.ctx.instanceId });
       if (g.tooLarge === true) return { refused: '结果过大' };
       text = JSON.stringify(g.value);
       injection = g.hits;
@@ -1002,7 +1013,7 @@ export class ToolBusService {
     }
     if (result.structured === undefined || result.isError === true) {
       if (text.length > MAX_INSPECTED) return { refused: '结果过大' };
-      const g = this.guard.inspect(text);
+      const g = await this.guard.inspect(text, { tenantId: state.ctx.tenantId, spaceId: state.ctx.spaceId, instanceId: state.ctx.instanceId });
       text = String(g.value);
       injection = g.hits;
     }
@@ -1315,7 +1326,14 @@ export class ToolBusService {
       return this.finishData(ctx, state, base, started, 'deny', 'handle-echo', d, fail('结果无法按字段裁剪'));
     }
     if (processed.text.length > MAX_INSPECTED) return this.finishData(ctx, state, base, started, 'deny', 'result-too-large', d, fail('结果过大'));
-    const g = this.guard.inspect(processed.value);
+    // Spec 022 AC13: rules and the local supervisor; a failed review refuses the call (the audit rows are still written).
+    let g: Awaited<ReturnType<InputGuard['inspect']>>;
+    try {
+      g = await this.guard.inspect(processed.value, { tenantId: ctx.tenantId, spaceId: ctx.spaceId, instanceId: ctx.instanceId });
+    } catch {
+      this.log({ level: 'warn', event: 'input.check-failed', tenantId: ctx.tenantId, tool: t.name });
+      return this.finishData(ctx, state, base, started, 'deny', 'review-failed', d, fail('服务暂不可用'));
+    }
     if (g.tooLarge === true) return this.finishData(ctx, state, base, started, 'deny', 'result-too-large', d, fail('结果过大'));
     const text = typeof g.value === 'string' ? g.value : JSON.stringify(g.value);
     const max = this.data.maxChars;

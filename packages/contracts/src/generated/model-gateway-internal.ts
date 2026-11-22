@@ -57,6 +57,11 @@ export interface components {
             instanceId: string;
             units: string[];
         };
+        MetadataReviewRequest: {
+            /** @enum {string} */
+            purpose: "metadata";
+            units: string[];
+        };
         PresetReviewRequest: {
             /** Format: uuid */
             tenantId: string;
@@ -139,7 +144,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ToolReviewRequest"] | components["schemas"]["PresetReviewRequest"];
+                "application/json": components["schemas"]["ToolReviewRequest"] | components["schemas"]["MetadataReviewRequest"] | components["schemas"]["PresetReviewRequest"];
             };
         };
         responses: {

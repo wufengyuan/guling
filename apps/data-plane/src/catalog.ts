@@ -1,5 +1,5 @@
 // Tool directory (spec 010 AC1): the built-in ask_user plus every connector tool whose `_meta.guling` is valid.
-import { statisticalIntakeProblem, toolIntakeProblem, type AggregateDecl, type DataLevel, type GuardOptions, type ListedTool, type ToolCatalog, type ToolDescriptor, type ToolKind } from '@guling/core';
+import { reviewUnits, statisticalIntakeProblem, toolIntakeProblem, type AggregateDecl, type DataLevel, type GuardOptions, type ListedTool, type ToolCatalog, type ToolDescriptor, type ToolKind } from '@guling/core';
 import type { ServiceTokenSigner } from '@guling/crypto';
 
 export interface CatalogEntry extends ToolDescriptor {
@@ -81,8 +81,11 @@ export class RegistryCatalog implements ToolCatalog {
   private readonly rpc: Rpc;
   private readonly log: (e: Record<string, unknown>) => void;
   private readonly guard: GuardOptions;
+  /** Spec 022 AC6: the local supervisor on tool metadata (per unit: injection); rejects when unavailable. */
+  private readonly review: ((units: string[]) => Promise<boolean[]>) | undefined;
 
-  constructor(deps: { connectors: ConnectorRegistration[]; signer: ServiceTokenSigner; rpc: Rpc; log?: (e: Record<string, unknown>) => void; guard?: GuardOptions }) {
+  constructor(deps: { connectors: ConnectorRegistration[]; signer: ServiceTokenSigner; rpc: Rpc; log?: (e: Record<string, unknown>) => void; guard?: GuardOptions; review?: (units: string[]) => Promise<boolean[]> }) {
+    this.review = deps.review;
     this.connectors = deps.connectors;
     this.signer = deps.signer;
     this.rpc = deps.rpc;
@@ -106,6 +109,7 @@ export class RegistryCatalog implements ToolCatalog {
   async refresh(): Promise<void> {
     const found: CatalogEntry[] = [];
     for (const c of this.connectors) {
+      const before = found.length;
       try {
         const token = this.signer.sign({ sub: 'data-plane', aud: c.name, typ: 'catalog' }, 60);
         const result = (await this.rpc(c.url, token, 'tools/list')) as { tools?: ListedTool[] };
@@ -133,7 +137,9 @@ export class RegistryCatalog implements ToolCatalog {
             inputSchema: t.inputSchema ?? { type: 'object' },
           });
         }
+        if (this.review !== undefined) await this.supervise(c.name, found, before);
       } catch (error) {
+        found.length = before;
         this.log({ level: 'warn', event: 'catalog.connector-unavailable', connector: c.name, error: logSafe(error, 200) });
       }
     }
@@ -142,6 +148,26 @@ export class RegistryCatalog implements ToolCatalog {
     for (const e of [ASK_USER, ...found]) count.set(e.name, (count.get(e.name) ?? 0) + 1);
     for (const [name, n] of count) if (n > 1) this.log({ level: 'alert', event: 'catalog.duplicate-name', tool: name });
     this.entries = new Map([ASK_USER, ...found.filter((e) => count.get(e.name) === 1)].map((e) => [e.name, e]));
+  }
+
+  /**
+   * Spec 022 AC6: the connector's new entries (found[from…]) after the rules — title, description and input schema
+   * through the supervisor. A flagged tool is not taken (`injection:supervisor`); a failed review throws, so this round
+   * takes none of the connector's tools.
+   */
+  private async supervise(connector: string, found: CatalogEntry[], from: number): Promise<void> {
+    const entries = found.slice(from);
+    const perTool = entries.map((e) => reviewUnits({ title: e.title, description: e.description, inputSchema: e.inputSchema }).map((u) => u.text));
+    const all = [...new Set(perTool.flat())];
+    const flags = await this.review!(all);
+    if (flags.length !== all.length) throw new Error('review answer count');
+    const flagged = new Set(all.filter((_, i) => flags[i]));
+    const kept = entries.filter((e, i) => {
+      if (!perTool[i]!.some((u) => flagged.has(u))) return true;
+      this.log({ level: 'warn', event: 'catalog.tool-skipped', connector, tool: logSafe(e.tool), problem: 'injection:supervisor' });
+      return false;
+    });
+    found.splice(from, entries.length, ...kept);
   }
 
   start(intervalMs = 60_000): void {

@@ -9,8 +9,10 @@ info:
     `aud: model-gateway`，有效期 ≤ 300 秒；对端公钥取自 OpenBao `platform/model-gateway/peer-public-keys`（每 60 秒整体替换），
     不挂载公钥文件。两种请求形态：
     - 工具结果与元数据（data-plane，`sub: data-plane`、`typ: review`）：`{ tenantId, spaceId, instanceId, units }`。网关以实例查找确认
-      `instanceId` 是 `tenantId` 下仍存活的实例（接受 `space`、`trial`、`personal`、`executor` 类别），否则 400。结论按（租户, 空间）与
+      `instanceId` 是 `tenantId` 下仍存活的实例（接受 `space`、`trial`、`personal`、`executor`、`authoring` 类别），否则 400。结论按（租户, 空间）与
       （租户, 实例）写入复核缓存；个人、创作与评测实例只用（租户, 实例）作用域。
+    - 连接器工具元数据（data-plane，`sub: data-plane`、`typ: review`）：`{ purpose: "metadata", units }`。数据平面的目录不属于任何租户，
+      因此不带租户与实例，不读写缓存，在公平队列中以 `platform` 份额排队（规格 022 实施偏离：设计第 7 节只有前两种形态）。
     - preset 复核（server，`sub: server`、`typ: doc-review`）：`{ tenantId, purpose: "preset", text }`，提示词 `pr1`（规格 036），
       只用 `SUPERVISOR`，不读写缓存，截止 30 秒，审计 `review.preset`（计数与提示词版本）。只能否决。
     日志与审计不含单元内容与模型输出。
@@ -50,6 +52,7 @@ paths:
             schema:
               oneOf:
                 - $ref: '#/components/schemas/ToolReviewRequest'
+                - $ref: '#/components/schemas/MetadataReviewRequest'
                 - $ref: '#/components/schemas/PresetReviewRequest'
       responses:
         '200':
@@ -77,6 +80,13 @@ components:
         tenantId: { type: string, format: uuid }
         spaceId: { type: string, format: uuid }
         instanceId: { type: string, minLength: 1, maxLength: 128 }
+        units: { type: array, maxItems: 4000, items: { type: string, maxLength: 2000 } }
+    MetadataReviewRequest:
+      type: object
+      additionalProperties: false
+      required: [purpose, units]
+      properties:
+        purpose: { type: string, enum: [metadata] }
         units: { type: array, maxItems: 4000, items: { type: string, maxLength: 2000 } }
     PresetReviewRequest:
       type: object

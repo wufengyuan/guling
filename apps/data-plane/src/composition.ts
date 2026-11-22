@@ -1,5 +1,5 @@
 // Composition root of the data plane (spec 010): core PEP + PostgreSQL stores + HTTP clients.
-import { CredentialService, FixturePluginSet, HandleService, localToolsOf, PluginSetExecutable, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, WebSessionService, type AuditSink, type DekWrapper, type InputGuard } from '@guling/core';
+import { CredentialService, FixturePluginSet, HandleService, localToolsOf, PluginSetExecutable, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, createSupervisedInputGuard, WebSessionService, type AuditSink, type DekWrapper, type InputGuard } from '@guling/core';
 import { readFileSync, statSync } from 'node:fs';
 import { Ed25519TokenSigner, HandleKeyring, serviceTokenSignerFromPem, servicePublicPem, suiteFromEnv, verifiersFor, type CryptoSuite } from '@guling/crypto';
 import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgConnectorUsageStore, PgCredentialStore, PgDataPlaneSessionReader, PgHostRegistry, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
@@ -22,6 +22,7 @@ import { PgDataMountSource } from '@guling/db';
 import type { DataGatewayConfig, DgateConfig } from './data-config.ts';
 import { DataRunnerClient } from './data-runner-client.ts';
 import { DgateClient, replicaIdOf, ValkeyDenialThrottle, ValkeyRateLimiter } from './rate-limit.ts';
+import { ReviewClient } from './review-client.ts';
 
 export const DATA_PLANE_KID = 'data-plane';
 export const SERVER_KID = 'server';
@@ -34,6 +35,11 @@ export interface DataPlaneConfig {
   signingKeyPem: string;
   /** Public key of the server (verifies the server's internal tokens). */
   serverPublicKeyPem: string;
+  /**
+   * Spec 022 AC6: the model gateway's internal review endpoint (MODEL_GATEWAY_REVIEW_URL). Present: tool results,
+   * data plugin results and connector metadata are reviewed by the local supervisor after the rules (failure refuses).
+   */
+  review?: { url: string; deadlineMs?: number };
   mcp: { host: string; port: number };
   /** Spec 038 design 8: the kernel-np MCP listener (trial instances); absent = none (trial tool calls fail closed). */
   mcpNonprod?: { host: string; port: number };
@@ -111,7 +117,9 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   // Spec 021 AC11: EdDSA (intl) or SM2SM3 (sm), fixed by the suite on both sides.
   const signer = serviceTokenSignerFromPem(suite, DATA_PLANE_KID, config.signingKeyPem, servicePublicPem(config.signingKeyPem));
   const serverVerifier = serviceTokenSignerFromPem(suite, SERVER_KID, undefined, config.serverPublicKeyPem);
-  const catalog = new RegistryCatalog({ connectors: validateRegistrations(config.connectors), signer, rpc: (url, token, method, params) => mcpRpc(url, token, method, params, 10_000), log, guard: { internalDomains: config.internalDomains ?? [] } });
+  const reviewClient = config.review === undefined ? undefined : new ReviewClient({ url: config.review.url, signer });
+  const reviewDeadlineMs = config.review?.deadlineMs ?? 15_000;
+  const catalog = new RegistryCatalog({ connectors: validateRegistrations(config.connectors), signer, rpc: (url, token, method, params) => mcpRpc(url, token, method, params, 10_000), log, guard: { internalDomains: config.internalDomains ?? [] }, ...(reviewClient === undefined ? {} : { review: (units: string[]) => reviewClient.reviewMetadata(units, reviewDeadlineMs) }) });
   const gateway = new ServerGateway({ baseUrl: config.serverInternalUrl, signer });
   // Spec 021 AC5: scheme 2 only under sm (intl refuses a tenant pinned to scheme 2).
   const keyring = new HandleKeyring(config.handleMasterKey, verifiersFor(suite).handleSchemes);
@@ -191,7 +199,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     tx: db,
     log,
     handles,
-    guard: overrides.guard ?? createRuleInputGuard({ internalDomains: config.internalDomains ?? [] }),
+    guard: overrides.guard ?? (reviewClient === undefined ? createRuleInputGuard({ internalDomains: config.internalDomains ?? [] }) : createSupervisedInputGuard({ rules: { internalDomains: config.internalDomains ?? [] }, review: reviewClient.review, deadlineMs: reviewDeadlineMs })),
     // Slow path (write execution) only; tool calls get break-glass from auth_tool_context. No `pdp` here: production
     // uses the rule PDP over ACCESS_POLICY (ADR-0022; composition.test.ts asserts it).
     breakGlass: new PgBreakGlassStore(db),

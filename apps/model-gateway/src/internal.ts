@@ -136,6 +136,25 @@ export async function listenInternal(o: InternalOptions): Promise<Listening> {
     return { results, version: SUPERVISOR_PROMPT_VERSION };
   };
 
+  /**
+   * Connector tool metadata (catalog intake, AC6): not bound to a tenant — the data plane's catalog is shared. No
+   * cache; queued under the `platform` share of the fair queue. (Deviation from design 7: a third request shape.)
+   */
+  const metadataReview = async (req: IncomingMessage, body: Record<string, unknown>) => {
+    verify(req, 'data-plane');
+    const { units } = body;
+    if (Object.keys(body).some((k) => !['purpose', 'units'].includes(k))) throw bad();
+    if (!Array.isArray(units) || !units.every((u) => typeof u === 'string' && u.length <= 2000)) throw bad();
+    if (units.length > REVIEW_MAX_UNITS || units.reduce((n: number, u: string) => n + u.length, 0) > REVIEW_BODY_LIMIT_CHARS) throw new HttpError(413, 'request_too_large', '请求过大');
+    if (units.length === 0) return { results: [], version: SUPERVISOR_PROMPT_VERSION };
+    try {
+      const v = await o.supervisor.review('platform', units as string[], now() + toolMax);
+      return { results: v.map((x) => ({ injection: x.injection, identifiers: x.identifiers })), version: SUPERVISOR_PROMPT_VERSION };
+    } catch {
+      throw new HttpError(503, 'review_failed', '复核暂不可用');
+    }
+  };
+
   const presetReview = async (req: IncomingMessage, body: Record<string, unknown>) => {
     verify(req, 'server');
     const { tenantId, text } = body;
@@ -166,7 +185,7 @@ export async function listenInternal(o: InternalOptions): Promise<Listening> {
       const body = await readBody(req);
       if (body === null || typeof body !== 'object' || Array.isArray(body)) throw bad();
       const b = body as Record<string, unknown>;
-      return send(res, 200, b.purpose === 'preset' ? await presetReview(req, b) : b.purpose === undefined ? await toolReview(req, b) : (() => { throw bad(); })());
+      return send(res, 200, b.purpose === 'preset' ? await presetReview(req, b) : b.purpose === 'metadata' ? await metadataReview(req, b) : b.purpose === undefined ? await toolReview(req, b) : (() => { throw bad(); })());
     })().catch((error: unknown) => {
       if (error instanceof HttpError) return send(res, error.status, { error: { code: error.code, message: error.message } });
       o.log({ level: 'alert', event: 'review.internal-error', error: error instanceof Error ? error.name : 'unknown' });

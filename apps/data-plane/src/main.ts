@@ -112,6 +112,8 @@ const dp = composeDataPlane(
     // Spec 021 AC11: SM2SM3 service tokens under sm (keys written by secrets:init-sm).
     signingKeyPem: await platform(suite.serviceTokenAlg === 'SM2SM3' ? 'data-plane/service-token-sm2' : 'data-plane/service-token', 'privateKeyPem'),
     serverPublicKeyPem: await platform('data-plane/peer-keys', suite.serviceTokenAlg === 'SM2SM3' ? 'serverSm2PublicKeyPem' : 'serverPublicKeyPem'),
+    // Spec 022 AC6: required in production (REQ-DP-005 holds in all-in-domain deployments too).
+    ...(env.MODEL_GATEWAY_REVIEW_URL !== undefined ? { review: { url: env.MODEL_GATEWAY_REVIEW_URL, deadlineMs: Number(env.SUPERVISOR_TOOL_DEADLINE_MS ?? 15_000) } } : env.NODE_ENV === 'production' ? fail('MODEL_GATEWAY_REVIEW_URL is required (spec 022: tool results are reviewed by the local supervisor)') : {}),
     mcp: { host: env.MCP_HOST ?? '127.0.0.1', port: Number(env.MCP_PORT ?? 8091) },
     // Spec 038 design 8 / 9: the kernel-np listener (trial instances), same port, bound to the kernel-np address.
     ...(mcpHostNp === undefined ? {} : { mcpNonprod: { host: mcpHostNp, port: Number(env.MCP_PORT ?? 8091) } }),
