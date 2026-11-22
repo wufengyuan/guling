@@ -181,7 +181,8 @@ test('REQ-CH-009 多用户 DSH 端到端演示：平台与租户市场、安装�
     await page.getByRole('button', { name: /^登\s*录$/ }).click();
     await openConsole(page, 'platform-review');
     await page.getByTestId('queue-mine').getByRole('row', { name: new RegExp(a.version.replaceAll('.', '\\.')) }).click();
-    await expect(page.getByTestId('no-trial')).toBeVisible();
+    // Spec 049: the assigned reviewer of a pending platform version is offered the authoring trial (only fallback reviews are not).
+    await expect(page.getByTestId('trial')).toBeVisible();
     await page.getByTestId('approve').click();
     await page.getByTestId('approve-confirm').click();
     await expect(page.getByTestId('review-state')).toHaveText('已发布');
