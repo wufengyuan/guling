@@ -176,7 +176,7 @@ describe('REQ-DP-007 连接池丢弃 SET LOCAL 时查询不执行', () => {
     await expect(dropping.driver.query(SOURCES[0]!, 'L1', [{ sql: 'select count(*) from svc_demo1.icd_dictionary', values: [] }])).rejects.toThrow('数据湖暂不可用');
     expect(dropping.sent.some((s) => s.includes('icd_dictionary'))).toBe(false);
     await ownerQuery('create schema if not exists svc_fault');
-    await ownerQuery('create or replace view svc_fault.slow as select pg_sleep(10) as x');
+    await ownerQuery('create or replace view svc_fault.slow as select 1 as x from pg_sleep(10)');
     await ownerQuery('grant usage on schema svc_fault to lake_demo1_r1');
     await ownerQuery('grant select on svc_fault.slow to lake_demo1_r1');
     try {
