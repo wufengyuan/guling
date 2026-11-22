@@ -16,6 +16,8 @@ export interface PurposeRule {
   handleArgs: 'allow' | 'deny';
   /** Whether a session of this purpose may start break-glass access. */
   breakGlass: boolean;
+  /** Spec 023 AC1 (policy v2): whether the session owner may see the real identifier behind a handle (reveal path). */
+  reveal: 'identifiers' | 'none';
 }
 
 export interface AccessPolicy {
@@ -65,12 +67,13 @@ export function checkPolicy(p: AccessPolicy): AccessPolicy {
     if (!isPlain(r)) fail(`${name}: rule must be an object`);
     const rule = r as Record<string, unknown>;
     const ruleKeys = Object.keys(rule);
-    if (ruleKeys.length !== 4 || !['maxLevel', 'write', 'handleArgs', 'breakGlass'].every((k) => Object.hasOwn(rule, k))) fail(`${name}: unexpected rule keys`);
+    if (ruleKeys.length !== 5 || !['maxLevel', 'write', 'handleArgs', 'breakGlass', 'reveal'].every((k) => Object.hasOwn(rule, k))) fail(`${name}: unexpected rule keys`);
     if (!isLevel(rule.maxLevel)) fail(`${name}: unknown level ${String(rule.maxLevel)}`);
     if (rank(rule.maxLevel as Level) > rank(p.kernelMaxLevel)) fail(`${name}: maxLevel above kernelMaxLevel`);
     if (rule.write !== 'needs_approval' && rule.write !== 'deny') fail(`${name}: unknown write rule ${String(rule.write)}`);
     if (rule.handleArgs !== 'allow' && rule.handleArgs !== 'deny') fail(`${name}: unknown handleArgs rule ${String(rule.handleArgs)}`);
     if (typeof rule.breakGlass !== 'boolean') fail(`${name}: breakGlass must be a boolean`);
+    if (rule.reveal !== 'identifiers' && rule.reveal !== 'none') fail(`${name}: unknown reveal rule ${String(rule.reveal)}`);
   }
   deepFreeze(p);
   CHECKED.add(p);
@@ -80,13 +83,27 @@ export function checkPolicy(p: AccessPolicy): AccessPolicy {
 /** Whether the object went through `checkPolicy` (identity, not structure: a copy is not registered). */
 export const isChecked = (p: AccessPolicy): boolean => CHECKED.has(p);
 
-/** Policy version 1 (spec 017 AC2). */
+/**
+ * Policy version 2 (spec 017 AC2; spec 023 AC1 adds `reveal`, the 66 decision cells are unchanged). qc_audit is `none`
+ * until compliance confirms it (coordinator decision 2026-11-15; opening it needs the next policy version).
+ */
 export const ACCESS_POLICY: AccessPolicy = checkPolicy({
-  version: 1,
+  version: 2,
   kernelMaxLevel: 'L2',
   purposes: {
-    clinical: { maxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: true },
-    qc_audit: { maxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: false },
-    research: { maxLevel: 'L1', write: 'deny', handleArgs: 'deny', breakGlass: false },
+    clinical: { maxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: true, reveal: 'identifiers' },
+    qc_audit: { maxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: false, reveal: 'none' },
+    research: { maxLevel: 'L1', write: 'deny', handleArgs: 'deny', breakGlass: false, reveal: 'none' },
   },
 });
+
+/**
+ * Spec 023 AC1: the reveal rule of a registered policy; an unknown purpose is `none` (fail closed).
+ */
+export function createRevealRule(policy: AccessPolicy): (purpose: string) => 'identifiers' | 'none' {
+  if (!isChecked(policy)) throw new Error('access policy is not registered');
+  const purposes = policy.purposes as Record<string, PurposeRule>;
+  return (purpose) => (typeof purpose === 'string' && Object.hasOwn(purposes, purpose) && purposes[purpose]!.reveal === 'identifiers' ? 'identifiers' : 'none');
+}
+
+export const ruleReveal = createRevealRule(ACCESS_POLICY);

@@ -84,7 +84,7 @@ export {
   type SpaceConfigStore,
   type SpaceConfigVersion,
 } from './console.ts';
-export { ACCESS_POLICY, POLICY_PURPOSES, checkPolicy, isChecked, type AccessPolicy, type PurposeRule } from './access-policy.ts';
+export { ACCESS_POLICY, POLICY_PURPOSES, checkPolicy, createRevealRule, isChecked, ruleReveal, type AccessPolicy, type PurposeRule } from './access-policy.ts';
 export { DATA_LEVELS, DECISION_KINDS, HANDLE_LEVEL, REASON, IDENTIFYING_PARAM_WORDS, createPdp, identifyingArgsOf, normaliseParamName, redact, undeclaredIdentifyingParamNames, rulePdp, toolMetaProblem, type DataLevel, type Decision, type DecisionKind, type Pdp, type PolicyInput, type Scope, type PluginToolRef, type ToolDescriptor, type ToolKind } from './tool-policy.ts';
 export * from './statistical.ts';
 export * from './statistical-budget.ts';

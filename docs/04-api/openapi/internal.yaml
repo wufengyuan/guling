@@ -28,6 +28,11 @@ info:
     DSH 式工作台（规格 042）新增的错误码：400 `row-disable-member-only`（按行停用只能用于成员本人范围）、`row-not-found`（行不属于该插件当前生效版本的参考行）、
     `skill-name-invalid`；404 `skill-not-found`；409 `row-disable-limit`（每成员行停用上限）、`skill-content-unavailable`（个人 skill 的正文不读取）；
     429 `rate-limited`（skill 内容读取过于频繁）；503 `workspace-unavailable`（工作区操作暂不可用）。
+
+    句柄显示（tag `handles`，规格 023，ADR-0028）的错误码：403 `reveal-purpose`（research 或 qc_audit 会话）、`reveal-forbidden`（执行者或子会话、
+    已不能进入空间、实例类别不在允许清单中：只有个人实例与生产空间实例的根会话可以显示）；404 `not-found`；409 `approval-not-pending`；
+    429 `reveal-rate-limited`（带 `Retry-After`）；503 `unavailable`（审计失败、data-plane 不可达、密钥不可用）。全部响应（含错误）带
+    `Cache-Control: no-store` 与 `Pragma: no-cache`，错误消息不含任何句柄或值。
 servers:
   - url: /
 security:
@@ -41,6 +46,7 @@ tags:
   - name: presets
   - name: plugins
   - name: market
+  - name: handles
 paths:
   /api/auth/login:
     post:
@@ -907,6 +913,39 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '500': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /api/approvals/{approvalId}/handle-reveals:
+    post:
+      operationId: revealApprovalHandles
+      x-req: [REQ-DP-004, REQ-APR-001]
+      tags: [handles]
+      summary: 写操作待办的审批人（会话本人）显示执行时会被解析成的真实标识（规格 023 AC4、AC7）
+      description: |
+        只对本人待处理的写操作待办（`kind = write`、`status = pending`、未过期；他人或非写操作 404，非待处理 409 `approval-not-pending`）。
+        句柄由 data-plane 按写工具当前声明的 `handleParams` 从该待办的参数中自行取出（server 不提供句柄列表），先查本会话披露记录再读映射，
+        按执行时相同的命名空间规则解析（所见即所执行）。结果按参数名返回，至多 10 项。无请求体（或 `{}`）。
+      parameters:
+        - { name: approvalId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, maxProperties: 0 }
+      responses:
+        '200':
+          description: 逐个参数的显示结果
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+            Pragma: { $ref: '#/components/headers/NoCache' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApprovalHandleRevealResult' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RevealRateLimited' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/approvals/{approvalId}/decision:
     post:
       operationId: decideApproval
@@ -930,6 +969,12 @@ paths:
               properties:
                 action: { type: string, enum: [answer, reject, approve, allow-once] }
                 text: { type: string, minLength: 1, maxLength: 2000 }
+                attestation:
+                  type: string
+                  enum: [verified-in-source-system]
+                  description: |
+                    规格 023 AC7（安全审查 M5）：审批人勾选"我已在业务系统中核实"。只与写操作待办的 `approve` 同用，否则 400；
+                    记入 `approval.decided` 审计载荷。它是审批人的声明，不是控制：server 不知道显示结果，不据此放行或拒绝。
       responses:
         '200':
           description: 已处理
@@ -1533,6 +1578,39 @@ paths:
         '409': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /api/sessions/{sessionId}/handle-reveals:
+    post:
+      operationId: revealSessionHandles
+      x-req: [REQ-DP-004, REQ-APR-001]
+      tags: [handles]
+      summary: 会话本人显示本会话近 24 小时披露过的句柄对应的真实标识（规格 023 AC3、AC7）
+      description: |
+        server 校验登录与会话归属后签一次性内部令牌转发给 data-plane（`POST /internal/v1/handles/reveal`），原样回传状态码与响应体，
+        不缓存、不写库、不记录。授权在 data-plane：只有个人实例与生产空间实例的根会话（AC16 允许清单）、用途规则 `reveal` 为 `identifiers`
+        （只有 clinical）、成员当前能进入空间；每个句柄另须本会话近 24 小时的披露记录并按当前权限重判。每次请求一条 `handle.revealed`
+        审计（data-plane 写，先审计后返回）。用 POST：句柄不进入 URL 与访问日志。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HandleRevealRequest' }
+      responses:
+        '200':
+          description: 逐个句柄的显示结果
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+            Pragma: { $ref: '#/components/headers/NoCache' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HandleRevealResult' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RevealRateLimited' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/sessions/{sessionId}/break-glass:
     post:
       operationId: startBreakGlass
@@ -1611,7 +1689,7 @@ paths:
       operationId: getBreakGlassAudit
       x-req: [REQ-TEN-007]
       tags: [access]
-      description: 审查用：该会话从首次紧急访问开始直至会话结束的全部工具调用审计（`tool.called`、`tool.write-*`）。只有审计员（他人 403）；不存在或他租户 404。
+      description: 审查用：该会话从首次紧急访问开始直至会话结束的全部工具调用审计（`tool.called`、`tool.write-*`）与句柄显示审计（`handle.revealed`，规格 023 AC5）。只有审计员（他人 403）；不存在或他租户 404。
       parameters:
         - $ref: '#/components/parameters/BreakGlassId'
       responses:
@@ -3501,14 +3579,56 @@ components:
     DryRun: { name: dryRun, in: query, description: '规格 042 AC7：只接受字面值 true / false（其他值 400 `invalid`）；授权最先执行，只做与实际操作相同的授权、校验与影响计算，返回 200 `{ impact, dryRun: true }`；不写任何数据、不写审计、不发事件', schema: { type: string, enum: ['true', 'false'] } }
     DecisionId: { name: decisionId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
     MarketSourcePath: { name: source, in: path, required: true, schema: { $ref: '#/components/schemas/MarketSource' } }
+  headers:
+    NoStore: { description: 固定 `no-store`（规格 023 AC10）, schema: { type: string, enum: [no-store] } }
+    NoCache: { description: 固定 `no-cache`（规格 023 AC10）, schema: { type: string, enum: [no-cache] } }
   responses:
     Error:
       description: 错误
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
+    RevealRateLimited:
+      description: 显示过于频繁或超出预算（`reveal-rate-limited`，规格 023 AC9），不显示任何值
+      headers:
+        Retry-After: { description: 最近可用的秒数, schema: { type: integer, minimum: 1 } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
   schemas:
     Id: { type: string, format: uuid }
+    Handle: { type: string, pattern: '^h_[a-z2-7]{20}$', description: 实体句柄（L2 假名，规格 012） }
+    HandleRevealRequest:
+      type: object
+      additionalProperties: false
+      required: [handles]
+      properties:
+        handles: { type: array, minItems: 1, maxItems: 20, uniqueItems: true, items: { $ref: '#/components/schemas/Handle' } }
+    HandleRevealItem:
+      type: object
+      additionalProperties: false
+      required: [handle, status]
+      properties:
+        param: { type: string, maxLength: 64, description: 写操作参数名（只在待办接口） }
+        handle: { $ref: '#/components/schemas/Handle' }
+        status: { type: string, enum: [revealed, withheld] }
+        entityType: { type: string, maxLength: 32, description: 实体类型（只在 revealed，取自命名空间的类型部分，如 patient） }
+        value: { type: string, maxLength: 1024, description: 真实标识（只在 revealed；不缓存、不落盘） }
+        reason: { type: string, enum: [not-disclosed, not-permitted, scope-narrowed, unavailable], description: 不显示的原因（只在 withheld） }
+    HandleRevealResult:
+      type: object
+      additionalProperties: false
+      required: [results, hideAfterSeconds]
+      properties:
+        results: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/HandleRevealItem' } }
+        hideAfterSeconds: { type: integer, enum: [120], description: 界面据此自动隐藏 }
+    ApprovalHandleRevealResult:
+      type: object
+      additionalProperties: false
+      required: [results, hideAfterSeconds]
+      properties:
+        results: { type: array, maxItems: 10, items: { $ref: '#/components/schemas/HandleRevealItem' } }
+        hideAfterSeconds: { type: integer, enum: [120] }
     Status: { type: string, enum: [active, disabled] }
     StatusChange:
       type: object

@@ -146,7 +146,7 @@ describe('NFR-SEC-001 授权的效果与同租户隔离（规格 017 AC9）', ()
     expect(String(await s.call(s.cookies.x!, inB.id, 'rec_l3'))).not.toContain('合成姓名甲');
     expect(s.seen.filter((c) => c.tool === 'l3').length).toBe(l3Before);
     const audits = await s.toolAudits(inB.id);
-    expect(audits[0]).toMatchObject({ tool: 'rec_rows', decision: 'allow', scope: 'own', policy: 1, grantId: g.id });
+    expect(audits[0]).toMatchObject({ tool: 'rec_rows', decision: 'allow', scope: 'own', policy: 2, grantId: g.id });
     expect(audits[0]).not.toHaveProperty('breakGlassId');
     // A grant session cannot start break-glass.
     await s.setConfig(s.B, { breakGlassMaxMinutes: 30 });
@@ -193,7 +193,7 @@ describe('NFR-SEC-001 授权的效果与同租户隔离（规格 017 AC9）', ()
     const before = s.seen.filter((c) => c.tool === 'note_save').length;
     expect(await s.bus.dp.bus.executeWrite(s.tenantId, approvalId)).toEqual({ status: 'failed', text: '执行前校验未通过，未执行' });
     expect(s.seen.filter((c) => c.tool === 'note_save').length).toBe(before);
-    expect((await s.audits('tool.write-started')).at(-1)).toMatchObject({ target: approvalId, after: { policy: 1 } });
+    expect((await s.audits('tool.write-started')).at(-1)).toMatchObject({ target: approvalId, after: { policy: 2 } });
     await s.deps.access.grants.sweep();
   });
 });

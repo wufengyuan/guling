@@ -42,7 +42,7 @@ describe('REQ-TEN-007 紧急访问提升什么、不提升什么（规格 017 AC
     expect(JSON.stringify(await s.audits('break-glass.started'))).not.toContain(REASON);
 
     expect(await rows(s.cookies.x!, s1.id)).toMatchObject({ scope: 'space', rows: 12 });
-    expect((await s.toolAudits(s1.id)).at(-1)).toMatchObject({ tool: 'rec_rows', decision: 'allow', scope: 'space', policy: 1, breakGlassId: bg.id });
+    expect((await s.toolAudits(s1.id)).at(-1)).toMatchObject({ tool: 'rec_rows', decision: 'allow', scope: 'space', policy: 2, breakGlassId: bg.id });
     await expect.poll(async () => (await s.eventsOf(s1.id)).filter((e) => e.type === 'pep.decision').at(-1)).toMatchObject({ tool: 'rec_rows', breakGlass: true });
     // Levels are not raised: L3 still redacted.
     expect(JSON.parse((await s.call(s.cookies.x!, s1.id, 'rec_l3'))!)).toEqual({ ward: 'C3', secret: '[已裁剪：L3]' });
@@ -58,7 +58,7 @@ describe('REQ-TEN-007 紧急访问提升什么、不提升什么（规格 017 AC
     await expect.poll(async () => (await s.audits('tool.write-executed')).filter((a) => a.target === todo.approvalId).length, { timeout: 10_000 }).toBe(1);
     for (const type of ['tool.write-started', 'tool.write-executed']) {
       const a = (await s.audits(type)).find((x) => x.target === todo.approvalId)!;
-      expect(a.after).toMatchObject({ scope: 'own', policy: 1 });
+      expect(a.after).toMatchObject({ scope: 'own', policy: 2 });
       expect(a.after).not.toHaveProperty('breakGlassId');
     }
     // Same member, other session: not raised. Executor credential of this session: not raised (database join).

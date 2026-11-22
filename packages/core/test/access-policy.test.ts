@@ -3,10 +3,13 @@
 // review (arc42 8.3) and a version bump on both sides.
 import { describe, expect, it } from 'vitest';
 import * as core from '../src/index.ts';
-import { ACCESS_POLICY, checkPolicy, createPdp, isChecked, redact, rulePdp, type AccessPolicy, type DataLevel, type PolicyInput, type ToolDescriptor } from '../src/index.ts';
+import { ACCESS_POLICY, checkPolicy, createPdp, createRevealRule, isChecked, ruleReveal, redact, rulePdp, type AccessPolicy, type DataLevel, type PolicyInput, type ToolDescriptor } from '../src/index.ts';
 
 /** Policy version the expectation table describes. */
-const EXPECTED_POLICY_VERSION = 1;
+const EXPECTED_POLICY_VERSION = 2;
+
+/** Spec 023 AC1: the reveal column of policy v2 (written independently of access-policy.ts). */
+const EXPECTED_REVEAL = { clinical: 'identifiers', qc_audit: 'none', research: 'none' } as const;
 
 const R = { ALLOW: '允许', REDACT: '超出可见级别的字段已裁剪', APPROVAL: '写操作需要用户确认', LEVEL: '用途不允许访问该级别的数据', WRITE: '该用途不允许写操作' };
 type Shape = 'F0' | 'F1' | 'F2' | 'F3';
@@ -176,7 +179,7 @@ describe('REQ-TEN-006 / REQ-TEN-007 数据范围义务表（规格 017 AC5）', 
   });
 });
 
-const valid = (): AccessPolicy => structuredClone({ version: 1, kernelMaxLevel: 'L2', purposes: { clinical: { maxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: true }, qc_audit: { maxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: false }, research: { maxLevel: 'L1', write: 'deny', handleArgs: 'deny', breakGlass: false } } }) as AccessPolicy;
+const valid = (): AccessPolicy => structuredClone({ version: 1, kernelMaxLevel: 'L2', purposes: { clinical: { maxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: true, reveal: 'identifiers' }, qc_audit: { maxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: false, reveal: 'none' }, research: { maxLevel: 'L1', write: 'deny', handleArgs: 'deny', breakGlass: false, reveal: 'none' } } }) as AccessPolicy;
 
 describe('NFR-SEC-003 策略自检、冻结与登记（规格 017 AC6）', () => {
   const broken: [string, (p: any) => void][] = [
@@ -191,6 +194,9 @@ describe('NFR-SEC-003 策略自检、冻结与登记（规格 017 AC6）', () =>
     ['unknown handleArgs rule', (p) => (p.purposes.research.handleArgs = 'maybe')],
     ['breakGlass not boolean', (p) => (p.purposes.clinical.breakGlass = 'yes')],
     ['extra rule key', (p) => (p.purposes.clinical.scope = 'space')],
+    ['missing reveal (spec 023 AC1)', (p) => delete p.purposes.qc_audit.reveal],
+    ['unknown reveal value (spec 023 AC1)', (p) => (p.purposes.clinical.reveal = 'partial')],
+    ['reveal not a string (spec 023 AC1)', (p) => (p.purposes.research.reveal = true)],
     ['version zero', (p) => (p.version = 0)],
     ['version not an integer', (p) => (p.version = 1.5)],
     ['extra top-level key', (p) => (p.override = true)],
@@ -226,5 +232,23 @@ describe('NFR-SEC-003 策略自检、冻结与登记（规格 017 AC6）', () =>
     expect('allowedLevelFor' in core).toBe(false);
     expect(typeof core.rulePdp).toBe('function');
     expect(typeof core.createPdp).toBe('function');
+  });
+});
+
+describe('REQ-DP-002 策略 v2 的 reveal 列（规格 023 AC1）', () => {
+  it('REQ-DP-002 策略 v2 的 reveal 列：clinical identifiers、qc_audit 与 research none，66 格判定不变、版本号 2', () => {
+    expect(ACCESS_POLICY.version).toBe(2);
+    for (const purpose of ['clinical', 'qc_audit', 'research'] as const) {
+      expect(ACCESS_POLICY.purposes[purpose].reveal).toBe(EXPECTED_REVEAL[purpose]);
+      expect(ruleReveal(purpose)).toBe(EXPECTED_REVEAL[purpose]);
+    }
+  });
+
+  it('REQ-DP-002 策略自检拒绝缺少或未知的 reveal 取值、createRevealRule 只接受已登记策略、未知用途为 none', () => {
+    expect(() => createRevealRule(structuredClone(ACCESS_POLICY))).toThrow(/not registered/);
+    const own = createRevealRule(checkPolicy(valid()));
+    expect(own('clinical')).toBe('identifiers');
+    for (const p of ['marketing', '', 'toString', '__proto__', 'constructor', undefined as unknown as string, null as unknown as string]) expect(own(p)).toBe('none');
+    expect(ruleReveal('hasOwnProperty')).toBe('none');
   });
 });

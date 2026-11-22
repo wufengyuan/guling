@@ -616,6 +616,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/{approvalId}/handle-reveals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 写操作待办的审批人（会话本人）显示执行时会被解析成的真实标识（规格 023 AC4、AC7）
+         * @description 只对本人待处理的写操作待办（`kind = write`、`status = pending`、未过期；他人或非写操作 404，非待处理 409 `approval-not-pending`）。
+         *     句柄由 data-plane 按写工具当前声明的 `handleParams` 从该待办的参数中自行取出（server 不提供句柄列表），先查本会话披露记录再读映射，
+         *     按执行时相同的命名空间规则解析（所见即所执行）。结果按参数名返回，至多 10 项。无请求体（或 `{}`）。
+         *
+         */
+        post: operations["revealApprovalHandles"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals/{approvalId}/decision": {
         parameters: {
             query?: never;
@@ -1040,6 +1063,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{sessionId}/handle-reveals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 会话本人显示本会话近 24 小时披露过的句柄对应的真实标识（规格 023 AC3、AC7）
+         * @description server 校验登录与会话归属后签一次性内部令牌转发给 data-plane（`POST /internal/v1/handles/reveal`），原样回传状态码与响应体，
+         *     不缓存、不写库、不记录。授权在 data-plane：只有个人实例与生产空间实例的根会话（AC16 允许清单）、用途规则 `reveal` 为 `identifiers`
+         *     （只有 clinical）、成员当前能进入空间；每个句柄另须本会话近 24 小时的披露记录并按当前权限重判。每次请求一条 `handle.revealed`
+         *     审计（data-plane 写，先审计后返回）。用 POST：句柄不进入 URL 与访问日志。
+         *
+         */
+        post: operations["revealSessionHandles"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{sessionId}/break-glass": {
         parameters: {
             query?: never;
@@ -1091,7 +1138,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 审查用：该会话从首次紧急访问开始直至会话结束的全部工具调用审计（`tool.called`、`tool.write-*`）。只有审计员（他人 403）；不存在或他租户 404。 */
+        /** @description 审查用：该会话从首次紧急访问开始直至会话结束的全部工具调用审计（`tool.called`、`tool.write-*`）与句柄显示审计（`handle.revealed`，规格 023 AC5）。只有审计员（他人 403）；不存在或他租户 404。 */
         get: operations["getBreakGlassAudit"];
         put?: never;
         post?: never;
@@ -2483,6 +2530,40 @@ export interface components {
     schemas: {
         /** Format: uuid */
         Id: string;
+        /** @description 实体句柄（L2 假名，规格 012） */
+        Handle: string;
+        HandleRevealRequest: {
+            handles: components["schemas"]["Handle"][];
+        };
+        HandleRevealItem: {
+            /** @description 写操作参数名（只在待办接口） */
+            param?: string;
+            handle: components["schemas"]["Handle"];
+            /** @enum {string} */
+            status: "revealed" | "withheld";
+            /** @description 实体类型（只在 revealed，取自命名空间的类型部分，如 patient） */
+            entityType?: string;
+            /** @description 真实标识（只在 revealed；不缓存、不落盘） */
+            value?: string;
+            /**
+             * @description 不显示的原因（只在 withheld）
+             * @enum {string}
+             */
+            reason?: "not-disclosed" | "not-permitted" | "scope-narrowed" | "unavailable";
+        };
+        HandleRevealResult: {
+            results: components["schemas"]["HandleRevealItem"][];
+            /**
+             * @description 界面据此自动隐藏
+             * @enum {integer}
+             */
+            hideAfterSeconds: 120;
+        };
+        ApprovalHandleRevealResult: {
+            results: components["schemas"]["HandleRevealItem"][];
+            /** @enum {integer} */
+            hideAfterSeconds: 120;
+        };
         /** @enum {string} */
         Status: "active" | "disabled";
         StatusChange: {
@@ -3633,6 +3714,17 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
+        /** @description 显示过于频繁或超出预算（`reveal-rate-limited`，规格 023 AC9），不显示任何值 */
+        RevealRateLimited: {
+            headers: {
+                /** @description 最近可用的秒数 */
+                "Retry-After"?: number;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
     };
     parameters: {
         SpaceId: components["schemas"]["Id"];
@@ -3655,7 +3747,12 @@ export interface components {
         MarketSourcePath: components["schemas"]["MarketSource"];
     };
     requestBodies: never;
-    headers: never;
+    headers: {
+        /** @description 固定 `no-store`（规格 023 AC10） */
+        NoStore: "no-store";
+        /** @description 固定 `no-cache`（规格 023 AC10） */
+        NoCache: "no-cache";
+    };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
@@ -4751,6 +4848,41 @@ export interface operations {
             503: components["responses"]["Error"];
         };
     };
+    revealApprovalHandles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                approvalId: components["schemas"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description 逐个参数的显示结果 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    Pragma: components["headers"]["NoCache"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalHandleRevealResult"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            429: components["responses"]["RevealRateLimited"];
+            503: components["responses"]["Error"];
+        };
+    };
     decideApproval: {
         parameters: {
             query?: never;
@@ -4766,6 +4898,13 @@ export interface operations {
                     /** @enum {string} */
                     action: "answer" | "reject" | "approve" | "allow-once";
                     text?: string;
+                    /**
+                     * @description 规格 023 AC7（安全审查 M5）：审批人勾选"我已在业务系统中核实"。只与写操作待办的 `approve` 同用，否则 400；
+                     *     记入 `approval.decided` 审计载荷。它是审批人的声明，不是控制：server 不知道显示结果，不据此放行或拒绝。
+                     *
+                     * @enum {string}
+                     */
+                    attestation?: "verified-in-source-system";
                 };
             };
         };
@@ -5456,6 +5595,40 @@ export interface operations {
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
             429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    revealSessionHandles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandleRevealRequest"];
+            };
+        };
+        responses: {
+            /** @description 逐个句柄的显示结果 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    Pragma: components["headers"]["NoCache"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandleRevealResult"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            429: components["responses"]["RevealRateLimited"];
             503: components["responses"]["Error"];
         };
     };

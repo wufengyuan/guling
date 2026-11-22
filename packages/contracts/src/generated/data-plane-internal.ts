@@ -43,6 +43,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/internal/v1/handles/reveal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 句柄显示（规格 023 AC3、AC4、AC7、AC16）
+         * @description server 代会话本人转发。令牌另须：`act: handle-reveal`；`tenantId`、`memberId` 与 `sessionId` 或 `approvalId` 声明与请求体逐项一致；
+         *     会话路径带 `hs` = 排序后的句柄列表以换行连接的杂凑（十六进制，经部署套件：SHA-256 或 SM3），data-plane 按请求体重算；待办路径的令牌
+         *     不得带 `hs`；任何不符 401。验证签名后、读请求体之前按令牌租户预检限流（超限 429，不查数据库、不写审计）。请求体 ≤ 2 KiB。
+         *     授权、审计与限流都在 data-plane（`RevealService`）；响应与公共接口同构，带 `Cache-Control: no-store`。
+         *     错误码：400 `invalid`、401 `unauthorized`、403 `reveal-purpose` / `reveal-forbidden`、404 `not-found`、409 `approval-not-pending`、
+         *     429 `reveal-rate-limited`（`Retry-After`）、503 `unavailable`。
+         *
+         */
+        post: operations["revealHandles"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/internal/v1/tenants/{tenantId}/handle-keys": {
         parameters: {
             query?: never;
@@ -164,6 +190,20 @@ export interface components {
                 message: string;
             }[];
         };
+        HandleRevealResult: {
+            results: {
+                param?: string;
+                handle: string;
+                /** @enum {string} */
+                status: "revealed" | "withheld";
+                entityType?: string;
+                value?: string;
+                /** @enum {string} */
+                reason?: "not-disclosed" | "not-permitted" | "scope-narrowed" | "unavailable";
+            }[];
+            /** @enum {integer} */
+            hideAfterSeconds: 120;
+        };
         HandleKeys: {
             /** @description 当前句柄 DEK 版本 */
             version: number;
@@ -254,6 +294,64 @@ export interface operations {
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
             500: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    revealHandles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    tenantId: string;
+                    /** Format: uuid */
+                    memberId: string;
+                    /** Format: uuid */
+                    sessionId: string;
+                    handles: string[];
+                } | {
+                    /** Format: uuid */
+                    tenantId: string;
+                    /** Format: uuid */
+                    memberId: string;
+                    /** Format: uuid */
+                    approvalId: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 逐个句柄（待办路径按参数）的显示结果 */
+            200: {
+                headers: {
+                    /** @description 固定 no-store */
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandleRevealResult"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            /** @description 超出限流或预算（`reveal-rate-limited`） */
+            429: {
+                headers: {
+                    /** @description 最近可用的秒数 */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             503: components["responses"]["Error"];
         };
     };

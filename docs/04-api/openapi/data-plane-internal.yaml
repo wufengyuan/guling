@@ -6,6 +6,7 @@ info:
     只在 app 网络地址监听（ADR-0018）。调用方 server 以服务令牌认证：EdDSA（Ed25519）或 SM2SM3（SM2，`r ‖ s`），由部署套件决定、校验方固定（规格 021 AC11），`aud: guling-data-plane`、`sub: guling-server`、
     `typ: internal`，有效期 60 秒；令牌的 `jti` 只能使用一次（防重放，规格 010）；写执行令牌还须带 `approvalId` 与 `tenantId`
     两个 claim，分别与路径和请求体一致（不一致：前者 401，后者 400）；句柄 DEK 令牌须带 `tenantId` claim 并与路径一致（不一致 401）。
+    带 `act` 声明的令牌（如句柄显示令牌 `act: handle-reveal`）不能用于写执行（401，规格 023）。
     实现为手写校验（node:http），
     `apps/data-plane/test/internal.test.ts` 按本文件比对状态码与响应结构。
 servers:
@@ -52,6 +53,58 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /internal/v1/handles/reveal:
+    post:
+      operationId: revealHandles
+      x-req: [REQ-DP-004]
+      summary: 句柄显示（规格 023 AC3、AC4、AC7、AC16）
+      description: |
+        server 代会话本人转发。令牌另须：`act: handle-reveal`；`tenantId`、`memberId` 与 `sessionId` 或 `approvalId` 声明与请求体逐项一致；
+        会话路径带 `hs` = 排序后的句柄列表以换行连接的杂凑（十六进制，经部署套件：SHA-256 或 SM3），data-plane 按请求体重算；待办路径的令牌
+        不得带 `hs`；任何不符 401。验证签名后、读请求体之前按令牌租户预检限流（超限 429，不查数据库、不写审计）。请求体 ≤ 2 KiB。
+        授权、审计与限流都在 data-plane（`RevealService`）；响应与公共接口同构，带 `Cache-Control: no-store`。
+        错误码：400 `invalid`、401 `unauthorized`、403 `reveal-purpose` / `reveal-forbidden`、404 `not-found`、409 `approval-not-pending`、
+        429 `reveal-rate-limited`（`Retry-After`）、503 `unavailable`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [tenantId, memberId, sessionId, handles]
+                  properties:
+                    tenantId: { type: string, format: uuid }
+                    memberId: { type: string, format: uuid }
+                    sessionId: { type: string, format: uuid }
+                    handles: { type: array, minItems: 1, maxItems: 20, uniqueItems: true, items: { type: string, pattern: '^h_[a-z2-7]{20}$' } }
+                - type: object
+                  additionalProperties: false
+                  required: [tenantId, memberId, approvalId]
+                  properties:
+                    tenantId: { type: string, format: uuid }
+                    memberId: { type: string, format: uuid }
+                    approvalId: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 逐个句柄（待办路径按参数）的显示结果
+          headers:
+            Cache-Control: { description: 固定 no-store, schema: { type: string, enum: [no-store] } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HandleRevealResult' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429':
+          description: 超出限流或预算（`reveal-rate-limited`）
+          headers:
+            Retry-After: { description: 最近可用的秒数, schema: { type: integer, minimum: 1 } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '503': { $ref: '#/components/responses/Error' }
   /internal/v1/tenants/{tenantId}/handle-keys:
     post:
@@ -191,6 +244,26 @@ components:
               code: { type: string }
               tool: { type: string }
               message: { type: string, description: 中文原因（固定文本） }
+    HandleRevealResult:
+      type: object
+      additionalProperties: false
+      required: [results, hideAfterSeconds]
+      properties:
+        results:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [handle, status]
+            properties:
+              param: { type: string, maxLength: 64 }
+              handle: { type: string, pattern: '^h_[a-z2-7]{20}$' }
+              status: { type: string, enum: [revealed, withheld] }
+              entityType: { type: string, maxLength: 32 }
+              value: { type: string, maxLength: 1024 }
+              reason: { type: string, enum: [not-disclosed, not-permitted, scope-narrowed, unavailable] }
+        hideAfterSeconds: { type: integer, enum: [120] }
     HandleKeys:
       type: object
       additionalProperties: false

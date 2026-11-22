@@ -37,9 +37,15 @@ export const MATRIX: Record<'guling_dataplane' | 'guling_gateway' | 'guling_arch
       audit_events: { select: '*', insert: '*' },
       // Spec 027 AC9 (migration 0036): daily counts of statistical connectors.
       connector_usage: { select: '*', insert: '*', update: ['calls', 'narrow'], delete: true },
+      // Spec 023 (migration 0038): disclosures (no delete: cascade with the session), reveal budget, and the reveal context.
+      handle_disclosures: { select: '*', insert: '*', update: ['last_at'] },
+      handle_reveal_budget: { select: '*', insert: '*', update: ['counted_at'], delete: true },
+      session_events: { select: ['tenant_id', 'session_id', 'seq', 'type', 'created_at'] },
+      kernel_instances: { select: ['tenant_id', 'id', 'instance_class', 'trial'] },
+      kernel_credentials: { select: ['tenant_id', 'session_id', 'parent_session_id'] },
     },
     // backfill_entity_handles_sealed / backfill_audit exist from 0019 until 0020 (N4); filtered below once dropped.
-    execute: ['auth_kernel_credential', 'auth_tool_context', 'auth_data_mount', 'data_tool_catalog', 'data_report_credential_leak', 'auth_stamp_host', 'plugin_catalog_assignments', 'plugin_runner_mark_anomalous', 'register_handle_key', 'dek_insert', 'dek_reserve', 'dek_mark_verified', 'guling_sm3', 'handle_scheme_pin', 'backfill_entity_handles_sealed', 'backfill_audit'],
+    execute: ['auth_kernel_credential', 'auth_tool_context', 'auth_data_mount', 'data_tool_catalog', 'data_report_credential_leak', 'auth_stamp_host', 'plugin_catalog_assignments', 'plugin_runner_mark_anomalous', 'register_handle_key', 'dek_insert', 'dek_reserve', 'dek_mark_verified', 'guling_sm3', 'handle_scheme_pin', 'reveal_data_tool', 'backfill_entity_handles_sealed', 'backfill_audit'],
   },
   guling_gateway: {
     tables: {
