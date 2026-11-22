@@ -296,3 +296,7 @@ roadmap-step: 4.3a（拟议，见 docs/06-roadmap/step-4.3-split.md）
   - AC11：进程表与容器 `/proc` 并发采样的测试位于 `packages/secrets/test/cmdline-leak.isolation.test.ts`（需要本地栈）。
   - 安全审查 L1 / L2：历史审计公钥钉住并只验证切换前的检查点；检查点签名密钥的运维配置只允许 `min_encryption_version`。
 - 2026-11-15 规格 020（步骤 4.3b）的连带修订：AC13 文件后端只在 `NODE_ENV` 明确为 development / test 时可用（未设置视为生产）；AC3 策略矩阵按规格 020 扩展（server 保留 `transit/keys/+`，增加列 DEK 的 `datakey` / `decrypt` / `hmac`；data-plane 的句柄 KEK 权限；`guling-ops` 的 `rewrap`；一次性 AppRole `guling-backfill`），详见设计修订记录。
+
+## 注记（2026-11-22，规格 023，步骤 4.11）
+
+- 按服务授权矩阵增补（迁移 0038）：`handle_disclosures`（`guling_dataplane` select、insert、update `last_at`）、`handle_reveal_budget`（select、insert、update `counted_at`、delete），`guling_app` 无任何权限；`guling_dataplane` 另有 `session_events` 的类型与时间列、`kernel_instances` 的类别与试跑列、`kernel_credentials` 的父会话列的列级 select，以及只读函数 `reveal_data_tool` 的执行权（`packages/db/test/grants.isolation.test.ts`）。

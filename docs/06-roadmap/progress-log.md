@@ -2,6 +2,12 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-22 · 步骤 4.11 补齐：冒烟、AC18 泄漏链路、端到端、基准与文档同步（规格 023；栈上检查待执行，步骤仍为 doing）
+
+- **补齐**：冒烟 `personalRevealCheck`（T015）；`e2e/data-plugins/handle-reveal-leak.isolation.test.ts`（AC18，个人实例 + 合成数据插件，新生成 `SYN` 哨兵）；`e2e/browser/handle-reveal.spec.ts`；`BENCH_SCENARIO=reveal pnpm bench:pep`；T012 文档：ADR-0019 / 0022 / 0025 补充与 ADR-0028 实施注记，arc42 05 / 08 / 11（R19 (c) 改写、新增 R35），PRD REQ-DP-004，术语表，运维与合规 README，规格 010 / 012 / 017 / 019 / 021 注记；测试 `NFR-CMP-001 原语清单：句柄列表杂凑 hs`。
+- **协调者决定**：实施偏离 1–10 接受，已记入规格与设计修订记录；新增偏离 11（AC18 中继两侧报文以容器日志代替逐包录制）待确认。安全、内核边界与文档一致性三项审查由协调者安排。
+- **验证**：`pnpm lint`、类型检查、`pnpm test`（340 个文件、2813 项全部通过；一次全量运行中 `ApprovalList.test.tsx` 报告一个测试结束后的 `window is not defined` 未处理错误，单独与 web 全量各重跑两次未复现，记为负载下的偶发）、`gen:contracts:check`、`lint:api` 通过；`docs:check` 只因数据字典过期失败。新写的栈上检查全部待执行。
+
 ## 2026-11-22 · 步骤 4.11 实施：句柄解析显示（规格 023；栈上检查待执行，步骤仍为 doing）
 
 - **实施**（提交 a2b50b3 … 本条，逐项见规格 023 tasks"实施状态"）：策略 v2（`reveal` 列；qc_audit 与 research 为 `none`）；迁移 `0038_handle_disclosures.sql`（`handle_disclosures`、`handle_reveal_budget` 只授予数据平面，显示上下文的列级读，`reveal_data_tool`）；披露登记（映射与披露同一语句，移到回显、大小与输入防护之后；解析过输入句柄的调用与写执行不登记；数据网关同一路径）；`RevealService`（AC3–AC6、AC8、AC15 复判、AC16 允许清单）与 `RevealLimiter`（租户预检、频率桶、持久化去重预算、告警）；data-plane 显示路由（`act` / 声明 / `hs` 绑定、一次性 jti、带 `act` 的令牌不能写执行）；server 两个公共路由与 `attestation`、`getBreakGlassAudit` 含 `handle.revealed`；工作台 `RevealedValue` 品牌类型、`HandleText`、待办自动显示与核实声明、发送前替换；宿主侧工作区扫描器（不跟随符号链接）；泄漏测试加入两条显示路径；冒烟 `handleRevealCheck`；规格 027 T011。

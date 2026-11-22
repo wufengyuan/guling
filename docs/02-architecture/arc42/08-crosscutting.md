@@ -56,6 +56,8 @@ HTTP 数据 MCP 服务器（规格 046，步骤 9.6a）：数据声明 `transpor
 - **会话数据**：按租户配置 `sessionRetentionDays`（186–3650 天，或 null = 永不清理，默认 null）。从 `sessions.closed_at`（首次进入 `closed` 或 `interrupted` 时由数据库触发器写入，此后不变）起算；迁移前已中断、`closed_at` 为空的会话永远不清理。首次设置与每次缩短都要 7 天冷静期才生效（冷静期内不清理该租户任何会话，待生效值对审计员可见），延长与改回 null 立即生效。到期后由 archiver 经 `purge_session` 删除该会话的 `session_events`、`approvals`、`tool_writes`、`break_glass`、`kernel_credentials` 与 `sessions` 行，同事务写 `session.purged`。保留不删：审计链、检查点、叶子（会话标识与段哈希）、归档回执与归档对象、实体句柄映射（随 5.3）、用户工作目录；内核侧会话副本不触碰（以 4.6 池回收约束实例存活时间）。启用前须取得法务书面确认（上线前置条件）。
 - **审计记录**：数据库内永久保留；归档对象的对象锁保留期可配（`AUDIT_ARCHIVE_RETENTION_DAYS`，默认且至少 186 天），满足 NFR-CMP-002。
 
+- **句柄显示（规格 023，ADR-0028，步骤 4.11）**：L3 直接标识可经显示路径向域内会话本人显示——只对个人实例与生产空间实例的根会话、用途规则 `reveal` 为 `identifiers`（只有 clinical）、本会话近 24 小时有披露记录且按当前权限重判通过的句柄；解析在数据平面，先写 `handle.revealed` 审计再返回；明文只经 server 内存转发到浏览器，不进入内核、模型、日志与任何存储。
+
 ## 8.5 出域
 
 模型网关是唯一外网出口。EgressGuard：规则（句柄格式、证件号 / 手机号 / 病历号等模式、连接器登记的标识格式）→ 本地监督模型复核 → 失败即拒绝；同一会话历史消息按哈希缓存判定结果，只检查增量。全域内版关闭出域。
@@ -84,6 +86,8 @@ HTTP 数据 MCP 服务器（规格 046，步骤 9.6a）：数据声明 `transpor
 - **会话保留期清理**：见 8.4"数据保留"；清理只在 archiver 中、检查点归档且租户健康之后执行。
 - **审计类别**（规格 045 设计 2.6）：审计检索的 `category`（插件 / 市场 / 数据插件 / 实例）是服务端固定的前缀、完整类型与排除表（`packages/core/src/audit/categories.ts`），SQL 以 `starts_with` 与 `= any` 组合，从不用 `LIKE`；"插件"含 DSH 插件的安装与停用、对话创作与审核试用、规格 038 连接器插件的 `plugin.*`；"数据插件"只含规格 044 的类型族与 `data.called`、`data.calling`、`data.credential-leak`（列级加密的 `data.reencrypted` 不属于任何类别）；"实例"含 `instance.*`、`workspace.*` 与完整类型 `tenant.personal-settings-changed`。覆盖扫描（core 单元）要求代码与迁移中这些类型族的每个审计类型都有类别，且审计类型不得以模板或拼接构造。
 
+- **句柄显示审计**（规格 023 AC8，步骤 4.11）：数据平面写 `handle.revealed`（一次请求一条，全部不显示也写；载荷只有句柄与原因码，不含真实标识；写入失败即不返回任何值）、`handle.reveal-denied`、`handle.reveal-limit-hit`、`handle.reveal-anomaly`；`getBreakGlassAudit` 包含该会话的 `handle.revealed`；同意写操作时的核实声明记入 `approval.decided` 的 `attestation`。
+
 ## 8.7a 前端安全约定（规格 006）
 
 - 模型输出、工具输出、问题与答复一律按纯文本渲染（React 文本节点）；禁止 `dangerouslySetInnerHTML`（lint 规则 `react/no-danger`）；本阶段不渲染 Markdown。
@@ -92,6 +96,8 @@ HTTP 数据 MCP 服务器（规格 046，步骤 9.6a）：数据声明 `transpor
 - 登出、任何 401 都清空前端接口缓存（共享工位上下一位医生不会看到上一位的数据）；登出接口失败时界面不假装已退出。
 - 浏览器 EventSource 只投递已注册监听的事件类型：新增会话事件必须先登记 AsyncAPI，工作台的事件清单测试随之失败并同步更新。
 - **共享的不可见字符处理**（规格 045，R145）：`apps/workbench/src/text/invisible.ts` 是唯一的不可见码位清单（C0 / C1 控制字符除制表与换行、软连字符、组合字形连接符、阿拉伯字母标记、谚文填充、蒙古文变体选择符、零宽与双向控制、行 / 段分隔符、变体选择符、BOM、行间注释锚点、标签字符等）；受限 Markdown、文件查看器（`\u{…}` 显示）、连接器插件审核页与控制台的第三方文本都经它处理。文件内容只以 UTF-8 严格解码后按纯文本显示，解码失败按二进制显示，从不按 Markdown 或 HTML 渲染。
+
+- **句柄标记与显示（规格 023 AC11 / AC17）**：`HandleText` 把 `h_[a-z2-7]{20}`（前后不与 `[a-z2-7_]` 相邻）切成纯文本标记，仍不使用 `dangerouslySetInnerHTML`；显示出的值只能由显示接口的客户端模块构造（品牌类型 `RevealedValue`，文档门禁限定 `mintRevealed(` 的位置）；只保存在组件内存，120 秒、页面隐藏、登出、任何 401 与离开会话时清除，从不进入 Web Storage、IndexedDB、URL 与浏览历史状态；发送前把本页已显示的值替换回句柄（便利，不是控制）。
 
 ## 8.8 密钥与加密
 

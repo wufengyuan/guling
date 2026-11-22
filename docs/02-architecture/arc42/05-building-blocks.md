@@ -52,7 +52,7 @@ flowchart TB
 | 部署单元 | 代码 | 职责 | 为什么独立进程 |
 |---|---|---|---|
 | server | `apps/server` | 接入网关、会话代理、控制面 API、运行时池管理（模块化单体） | — |
-| data-plane | `apps/data-plane` | MCP 工具总线、PEP（规则 PDP，规格 010）、写操作执行；实体句柄（规格 012：结果标识换句柄、声明参数中的句柄解析、加密映射表）；输入防护规则版（规格 014：工具结果与连接器工具元数据检测，命中整串替换并审计） | 权限执行点，故障域与控制面分开；MCP 端口只在 kernel 网络、内部接口只在 app 网络（ADR-0018） |
+| data-plane | `apps/data-plane` | MCP 工具总线、PEP（规则 PDP，规格 010）、写操作执行；实体句柄（规格 012：结果标识换句柄、声明参数中的句柄解析、加密映射表）；输入防护规则版（规格 014：工具结果与连接器工具元数据检测，命中整串替换并审计）；句柄显示服务（规格 023，ADR-0028：披露记录、`RevealService` 与 `RevealLimiter`，内部接口 `POST /internal/v1/handles/reveal`，先审计后返回） | 权限执行点，故障域与控制面分开；MCP 端口只在 kernel 网络、内部接口只在 app 网络（ADR-0018） |
 | model-gateway | `apps/model-gateway` | 模型网关 + 出域网关（规格 013：实例绑定凭据、按目录路由、规则版出域判定、全域内模式、计量） | 唯一接入 egress 网络的服务，只在 kernel 网络地址监听；依赖规则 `model-gateway-boundaries`：只依赖 core、db、crypto |
 | archiver（步骤 4.5，规格 018，ADR-0023） | `apps/server/src/archiver-main.ts`（server 镜像，换启动命令） | 每轮逐租户：签名检查点（审计链头 + `session_events` 摘要）、写入 S3 对象锁归档、对账、会话保留期清理；`--once [--cutoff now]` 供冒烟与将来的 CronJob，`--probe` 只跑 WORM 探针 | 签名私钥、归档写凭据、`guling_archiver` 连接串与清理权限不进入面向用户的进程；不监听任何端口；只接 app 与 internal 网络 `archive`（ADR-0006 之外的第四类进程） |
 | runtime-host | `apps/runtime-host` + DSH | 在内核网络中托管 DSH 实例进程，转发其 stdio | 第三方内核，网络隔离 |

@@ -499,6 +499,19 @@ disc as (
 - 数据网关的披露登记与复判、实例类别、规格 042 的界面位置、泄漏测试链路、迁移基线与测试名，见下一节。**修订已批准（2026-11-21，文档一致性复审通过）**（文档一致性与安全审查）。
 - 2026-11-21 按审查意见修改：第 3 小节改为允许清单（个人与生产空间的根会话）；第 5 小节扫描器不跟随符号链接；测试名增补。
 
+### 实施偏离（步骤 4.11，2026-11-22；协调者接受）
+
+1. 迁移号 0038（设计写 0023）。`auth_tool_context` 不重建：显示上下文按设计"显示服务"一节是数据平面在租户上下文中的普通查询（`PgRevealContextSource`），所需列以列级授权补上；规格 039 / 043 / 044 的基线不变（AC19 由既有隔离测试复核）。
+2. 根会话：`sessions.parent_session_id` 由规格 024 增加，现以"该会话有带 `parent_session_id` 的内核凭据"判定（列级读 `kernel_credentials` 的三列，不含杂凑）；规格 024 落地时显示上下文须同时检查新列。
+3. 评测标记：规格 035 未实施，与 0037 的 `auth_tool_context` 一致取常量 `false`；为 null 时按评测拒绝。
+4. 数据插件复判（AC15）经新的只读 security definer 函数 `reveal_data_tool`（租户取自 `app.tenant_id`，只授予数据平面）：数据平面不能直接读绑定与数据源；拒绝判定与 `auth_data_mount` 相同；"签名一致"按库中确认签名 = 观察签名判定，不实时询问运行器。
+5. 披露登记语句只为命名空间与已有映射一致的句柄写披露；已有映射命名空间不同属碰撞，随后由碰撞路径拒绝结果。
+6. 句柄是否"交出"按会话实际收到的文本判定（连接器路径 2000 字截断、数据网关长度上限之后），比"最终返回值"更严。
+7. 待办路径的 `no-human-turn` 对个人实例会话只看最近一次回合开始时间（`turn_started_at`）；待办之后又开始新回合时可能误报（只是信号）。
+8. 测试文件位置与设计不同：数据网关登记在 `apps/data-plane/test/data-disclosure.test.ts`，data-plane 路由在 `apps/data-plane/test/reveal-route.test.ts`，工作台在 `apps/workbench/test/reveal/`，真实数据库测试在 `packages/db/test/handle-disclosures.isolation.test.ts`，AC18 链路在 `e2e/data-plugins/handle-reveal-leak.isolation.test.ts`。
+9. server 的错误响应只透传已知错误码，消息用 server 自己的固定文本，不透传数据平面的消息。
+10. 写操作待办卡片只在问题文本（即参数 JSON）中出现句柄时请求显示；没有句柄就没有可显示的对象，也不要求核实声明；会话不在列表中时按 clinical 处理（服务端决定）。
+
 ## 规格修订（2026-11-21，阶段 9 之后）
 
 对应规格同名一节的 AC15–AC19。

@@ -128,17 +128,17 @@ spec: 023-handle-reveal
 | T013 | 完成（单元），待栈 | 2d91c4d、119379f | 数据网关同一登记路径；`dataToolNow` 实现为 `reveal_data_tool` + `PgRevealDataToolSource` |
 | T014 | 完成（单元），待栈 | 119379f | 允许清单 `revealAllowed`；个人实例 `no-human-turn` 读 `turn_started_at` |
 | T016 | 完成 | abd1469 | `apps/server/test/leak-scan.ts` 与 `leak-scan.test.ts`（通过） |
-| T010 | 部分，待栈 | 920d8d0 | 在既有 `leak.isolation.test.ts` 的完整链路中加入两条显示路径、允许位置白名单、全库与 `pg_stats` 扫描、哨兵变体；AC18 的"个人实例 + 数据插件"链路（中继、个人宿主、运行器、工作区扫描）**未编写** |
-| T015 | 未做 | — | 冒烟的个人实例与创作实例部分 |
-| T011 | 部分，待栈 | bda8709 | 冒烟 `handleRevealCheck` 已编写未运行；`e2e/browser/handle-reveal.spec.ts` 与 `bench:pep` 的 `reveal` 场景**未编写** |
-| T012 | 部分 | 本文件 | 实施状态、偏离与进展日志；ADR / arc42 / PRD / 术语表 / 运维与合规 / 其他规格注记**未改**（交协调者或后续） |
+| T010 | 已编写，待栈 | 920d8d0、AC18 链路提交 | 既有 `leak.isolation.test.ts` 加入两条显示路径、允许位置白名单、全库与 `pg_stats` 扫描、哨兵变体；AC18：`e2e/data-plugins/handle-reveal-leak.isolation.test.ts`（个人实例 + 合成数据插件，新生成 `SYN` 哨兵写入合成 PostgreSQL 源；容器日志含标准错误、审计含 `model.requested`、全库、`pg_stats`、sim-model 请求、宿主侧工作区扫描）。中继两侧的报文以中继与宿主容器日志代替逐包录制（偏离，见下） |
+| T015 | 已编写，待栈 | personalRevealCheck 提交 | 冒烟 `personalRevealCheck`：个人实例经合成数据插件得到 `dp-` 句柄、本人显示、创作实例会话被拒、审计无原值 |
+| T011 | 已编写，待栈 | bda8709 及后续 | 冒烟 `handleRevealCheck`；`e2e/browser/handle-reveal.spec.ts`（假时钟 120 秒）；`BENCH_SCENARIO=reveal pnpm bench:pep`（20 个句柄，P95 ≤ 50 ms，绕过内存频率桶） |
+| T012 | 完成（文档），三项审查待协调者安排 | 文档提交 | ADR-0019 / 0022 / 0025 补充、ADR-0028 实施注记；arc42 05、08（8.4、8.7、8.7a）、11（R19 (c) 改写、新增 R35）；PRD REQ-DP-004；术语表"披露记录""显示"；运维 README 告警处置；合规 README 证据项与对照；规格 010 / 012 / 017 / 019 注记、规格 021 原语清单（`hs`，测试 `NFR-CMP-001 原语清单：句柄列表杂凑 hs`） |
 | 规格 027 T011 | 完成（单元） | 0733460 | `apps/connectors/data-lake/test/disclosures.test.ts` |
 
 **已通过**：`pnpm check` 中的 lint、依赖边界、类型检查、`pnpm test`（unit + web）、`gen:contracts:check`、`lint:api`；`docs:check` 只因数据字典过期失败（迁移 0034 / 0036 / 0037 / 0038 未应用到开发库，`db:docs` 需数据库）。
 
-**待执行（栈）**：迁移 0038 应用与 `pnpm db:docs`；`COMPOSE_PROFILES=isolation pnpm test:isolation`（含 `grants`、`handle-disclosures`、`leak`、`break-glass`、`space-grants`、规格 039 / 043 / 044 既有隔离测试即 AC19）；`pnpm test:contract`；`pnpm stack:up && pnpm stack:smoke`（`handleRevealCheck`）；`pnpm e2e`；`pnpm runtime-personal:image:check`、`pnpm plugin-runner:image:check`；`pnpm bench:pep`（`handles` 场景对比基线）。
+**待执行（栈）**：`e2e/data-plugins/handle-reveal-leak.isolation.test.ts`；`e2e/browser/handle-reveal.spec.ts`；`BENCH_SCENARIO=reveal pnpm bench:pep`；冒烟 `personalRevealCheck`；迁移 0038 应用与 `pnpm db:docs`；`COMPOSE_PROFILES=isolation pnpm test:isolation`（含 `grants`、`handle-disclosures`、`leak`、`break-glass`、`space-grants`、规格 039 / 043 / 044 既有隔离测试即 AC19）；`pnpm test:contract`；`pnpm stack:up && pnpm stack:smoke`（`handleRevealCheck`）；`pnpm e2e`；`pnpm runtime-personal:image:check`、`pnpm plugin-runner:image:check`；`pnpm bench:pep`（`handles` 场景对比基线）。
 
-**实施偏离**：
+**实施偏离**（协调者 2026-11-22 接受，已同时记入规格与设计修订记录）：
 
 1. 迁移号 0038（设计写 0023）。`auth_tool_context` **不重建**：显示上下文按主设计"显示服务"一节是数据平面在租户上下文中的普通查询（`PgRevealContextSource`），所需列以列级授权补上；规格 039 / 043 / 044 的基线因此不变。
 2. "根会话"：`sessions.parent_session_id` 尚不存在（规格 024 增加），现以"该会话是否有带 `parent_session_id` 的内核凭据"判定（列级读 `kernel_credentials` 三列，不含杂凑）；规格 024 落地时显示上下文须同时检查新列（已写入代码注释）。
@@ -150,6 +150,7 @@ spec: 023-handle-reveal
 8. 测试文件位置：`handle-reveal` 的数据插件复判单元测试在 `packages/core/test/handle-reveal.test.ts`；数据网关登记测试在 `apps/data-plane/test/data-disclosure.test.ts`（设计写在 `handle-reveal.test.ts`）；data-plane 路由测试在 `apps/data-plane/test/reveal-route.test.ts`（设计写在 `internal.test.ts`）；工作台测试在 `apps/workbench/test/reveal/`（`store.test.ts`、`brand.test.ts`、`cards.test.tsx`）；`handle-reveal.isolation.test.ts`（server / data-plane 真实数据库）改为 `packages/db/test/handle-disclosures.isolation.test.ts`。
 9. server 的错误响应不透传数据平面的消息文本：只透传已知错误码，消息用 server 自己的固定文本。
 10. 写操作待办卡片只在问题文本中出现句柄时请求显示（问题文本即参数 JSON；没有句柄就没有可显示的对象，也不要求核实声明）；会话不在列表中时按 clinical 处理（服务端决定）。
+11. （AC18，待协调者确认）中继两侧报文未逐包录制：以中继、个人宿主、运行器容器日志（含标准错误）、sim-model 请求与审计代替；数据平面 ↔ 运行器的结果只在允许位置。
 
 ## 修订记录
 

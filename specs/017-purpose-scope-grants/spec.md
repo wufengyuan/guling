@@ -287,3 +287,9 @@ roadmap-step: 4.2
 - 注记（2026-11-16，[规格 036](../036-agent-factory-presets/spec.md) 实施，步骤 6.2）：会话事件与审计的原因增加工具总线产生的 `preset`（PDP 输出校验不变）；成员失去 developer / space_owner 时关闭其试跑会话；试跑会话不能发起紧急访问（409 `break-glass-not-allowed`）。
 
 - 注记（2026-11-22，[规格 048](../048-platform-admin-authz/spec.md)，步骤 9.7b）：`space-grant.revoke-any` 与访问授权管理视图（`view=managed` 的"全部"）只给租户管理员角色与空间负责人（所负责的空间）；平台管理员身份不授予（管理视图对只有平台身份的成员为空列表，撤销 404（规格 017 AC10：无权撤销者一律 404，不暴露存在性））。
+
+## 注记（2026-11-22，规格 023，步骤 4.11）
+
+- 访问策略升为版本 2：每个用途规则增加 `reveal`（clinical `identifiers`，qc_audit 与 research `none`），66 格判定不变（规格 023 AC1）。
+- `getBreakGlassAudit` 包含该会话的 `handle.revealed` 事件（规格 023 AC5）。
+- "不做"中"紧急访问时查看真实值"改由规格 023 AC5 交付：紧急访问期间以 `space` 范围披露的句柄只在紧急访问仍有效时可显示，显示审计带 `breakGlassId`。

@@ -165,3 +165,8 @@ npm 现状（2026-11-14 查询，未安装）：
 - 依赖边界：`package.json` 无 OPA 相关包，core 不新增运行期依赖。
 - 隔离测试（NFR-SEC-001）：授权到期、收回、紧急访问到期后的下一次调用即被拒绝或恢复默认范围，不等清扫；同租户内跨空间、跨成员、跨会话互不影响。
 - 基准：`pnpm bench:pep` 三个场景，P95 < 20 ms，且同一次运行中紧急访问场景与默认场景的 P95 相差 ≤ 3 ms（与主机负载无关的判据）。
+
+## 补充（2026-11-22，ADR-0028，步骤 4.11，规格 023）
+
+- 策略升为版本 2：每个用途规则增加 `reveal: 'identifiers' | 'none'`（clinical 为 `identifiers`；qc_audit 与 research 为 `none`，qc_audit 待合规确认后在下一个策略版本开放）。66 格判定不变。
+- PDP 仍为同步纯函数。句柄显示的授权复用同一 PDP，对产生句柄的工具按当前状态、沿用原调用的 `identifyingArgs` 重新判定；PDP 输入的组装与输出校验抽为 `policyInputFor` / `decisionProblemFor`，工具总线与显示服务共用。

@@ -448,3 +448,16 @@ describe('REQ-DP-004 数据插件句柄的显示复判（规格 023 AC15）', ()
     expect((await q.reveal([b])).results[0]!.reason).toBe('not-permitted');
   });
 });
+
+describe('NFR-CMP-001 原语清单（规格 021 / 规格 023 AC7）', () => {
+  it('NFR-CMP-001 原语清单：句柄列表杂凑 hs', async () => {
+    const { INTL, SM } = await import('@guling/crypto');
+    const { createHash } = await import('node:crypto');
+    const { handleListDigest } = await import('../src/index.ts');
+    const a = `h_${'a'.repeat(20)}`;
+    const b = `h_${'b'.repeat(20)}`;
+    expect(handleListDigest(INTL.hash, [b, a])).toBe(createHash('sha256').update(`${a}\n${b}`).digest('hex'));
+    expect(handleListDigest(SM.hash, [b, a])).toBe(SM.hash.hex(`${a}\n${b}`));
+    expect(handleListDigest(SM.hash, [a, b])).not.toBe(handleListDigest(INTL.hash, [a, b]));
+  });
+});

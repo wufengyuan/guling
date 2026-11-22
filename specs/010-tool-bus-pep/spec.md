@@ -62,3 +62,8 @@ roadmap-step: 3.1
 - 2026-11-14（规格 017，ADR-0022）：AC3 两处收紧——research 的写工具由 needs_approval 改为 deny；research 在工具声明的个体标识参数（`handleParams`）中带任何非空值即 deny（连接器不被调用）。用途 × 级别的对应改为版本化策略表 `ACCESS_POLICY`，数据范围改由 PDP 作为义务输出（连接器令牌的 `scope` 取自判定，紧急访问期间读为 `space`）；`executeWrite` 以待办保存的参数复核。
 
 - 注记（2026-11-16，[规格 036](../036-agent-factory-presets/spec.md) 实施，步骤 6.2）：preset 的收窄在 PDP 之后由工具总线执行（原因 `preset`），`tools/list` 另按会话的 preset 工具快照过滤；试跑会话的写操作不执行（ADR-0043）。
+
+## 注记（2026-11-22，规格 023，步骤 4.11）
+
+- 写执行接口拒绝带 `act` 声明的令牌（401）：句柄显示令牌（`act: handle-reveal`）带 `approvalId`，不能被拿去执行写操作（规格 023 AC7）。
+- `decideApproval` 增加可选 `attestation: verified-in-source-system`：只与写操作的 approve 同用，记入 `approval.decided`，是审批人的声明，不是控制（规格 023 AC7，M5）。

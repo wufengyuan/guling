@@ -287,3 +287,9 @@ REQ-OPS-004 要求"按租户信封加密"。
 ## 补充（2026-11-22，ADR-0026，步骤 4.3c 第一部分）
 
 按 ADR-0026（规格 021，迁移 0032）：密文 `alg = 2` = SM4-CTR + HMAC-SM3；DEK 派生（含 KCV）按 DEK 行 `alg` 选择 HKDF-SHA256 或 HKDF-SM3；`alg = 2` 的 DEK 经 `CryptoProvider`（软件 SM4 KEK `SoftSmProvider` 或将来的密码机）包装，前缀 `smkek:v<N>:` / `hsm:<适配器>:v<N>:`；`dek_insert` 按平台套件限制 `alg`；国密模式下指令 HMAC 为 HMAC-SM3，密钥独立于列 KEK、只给 server。软件 KEK 须显式闸门 `GULING_ALLOW_SOFT_SM_KEK=1`（生产另需 `GULING_ACCEPT_SOFT_SM_KEK_RISK=1`），相对 Transit 的四项能力损失见 R30。**一次性句柄回填子命令与旧方案的解密 `LegacyHandleOpener` 已删除**（本 ADR 正文"4.3c 删除"的兑现）。规格 021 T024 起，内核权限待办的冻结参数杂凑、技能名与路径摘要在持久化与审计边界改用本 ADR 的租户 HMAC（`TenantKeyring.hmac`），HMAC 不可用即拒绝。只属于切换的部分（`sm` 策略集的应用、`audit.alg-switched` 的实际写入、旧签名能力的收回）随第二部分（路线图 8.2）；第一部分 `GULING_CRYPTO=sm` 在启动时拒绝（`crypto.sm-not-enabled`）。
+
+## 补充（2026-11-22，ADR-0028，步骤 4.11，规格 023）
+
+- "server 读不到真实标识"精确化为：server 不能解密句柄映射，也不保存任何真实标识；它只在内存中转发数据平面已授权并已审计的显示结果（不缓存、不写库、不记录）。
+- 数据平面对 server 而言是**受预算限制的解密服务**：被攻破的 server 能以任一在职成员身份驱动会话产生披露并请求显示，因此其可取得的范围是"每个租户、任一在职成员当前范围内、预算以内"的真实标识，而不是原先的"完全不可解"。限制与发现手段：持久化去重预算、租户预检限流、`tenant-volume` 与 `no-human-turn` 告警、数据平面写的审计（arc42 R35）。
+- 新增两张只属于数据平面的表 `handle_disclosures`、`handle_reveal_budget`（迁移 0038），均不含 L3，不在列加密清单中。
