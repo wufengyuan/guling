@@ -7,6 +7,7 @@ export { PgAuditQueryStore, PgModelCatalogStore, PgSpaceConfigStore } from './co
 export { PgToolContextSource, PgToolWriteStore, PgToolWriteSweepSource } from './tool-writes.ts';
 export { PgConnectorUsageStore } from './connector-usage.ts';
 export { PgHandleKeyRegistry, PgHandleStore } from './entity-handles.ts';
+export { PgHumanTurnSource, PgPendingWriteSource, PgRevealBudgetStore, PgRevealContextSource, PgRevealDataToolSource } from './handle-reveal.ts';
 export { PgModelInstanceAuth, PgModelRouteSource, PgTurnWindow, PgUsageSink } from './model-gateway.ts';
 export { PgSsoMemberStore, PgTenantDirectory } from './sso.ts';
 export { PgAccessDirectory, PgBreakGlassStore, PgBreakGlassSweepSource, PgGrantSweepSource, PgSpaceGrantStore } from './access.ts';

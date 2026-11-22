@@ -921,9 +921,10 @@ describe('REQ-DP-005 监督复核（规格 022 AC6）', () => {
 
 // ── Spec 023 AC2: disclosures registered with the mappings, only for minted handles actually handed over ──────────────
 
+const finder = (t: string) => (t === 'patient_find' ? patients(2) : { structured: { total: 3 }, text: '' });
+
 describe('REQ-DP-004 披露登记（规格 023 AC2）', () => {
   const GRANT = '77777777-7777-4777-8777-777777777777';
-  const finder = (t: string) => (t === 'patient_find' ? patients(2) : { structured: { total: 3 }, text: '' });
 
   it('REQ-DP-004 读调用登记披露：范围、identifyingArgs、scopeRaised 时带 breakGlassId、授权带 grantId、research 不登记', async () => {
     const own = handleSetup();

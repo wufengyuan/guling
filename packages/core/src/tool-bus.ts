@@ -15,7 +15,7 @@ import { TRIAL_BUILTIN_REFUSED_TEXT, TRIAL_WRITE_SKIPPED_TEXT, trialActionOf } f
 import { AUTHORING_GULING_TOOLS } from './personal-instances.ts';
 import type { Purpose, SessionStore } from './sessions.ts';
 import type { TenancyService } from './tenancy.ts';
-import { DATA_LEVELS, DECISION_KINDS, identifyingArgsOf, REASON, redact, rulePdp, type Decision, type DecisionKind, type Pdp, type ToolDescriptor } from './tool-policy.ts';
+import { DATA_LEVELS, DECISION_KINDS, identifyingArgsOf, REASON, redact, rulePdp, type Decision, type DecisionKind, type Pdp, type PolicyInput, type ToolDescriptor } from './tool-policy.ts';
 import type { IdentifierFormat } from './egress-guard.ts';
 import { DataInvokerError, type DataMountContext, type DataMountSource, type DataInvoker, type DenialThrottle, type RateLimiter } from './data-plugins/bus-ports.ts';
 import { effectiveRoles, toolSignature, type DataToolDescriptor } from './data-plugins/confirmation.ts';
@@ -313,6 +313,66 @@ interface CallState {
   evaluation?: boolean;
 }
 
+/** The parts of a call state the PDP input and its output validation use (shared with the reveal service, spec 023). */
+export interface PolicyBasis {
+  spaceRoles: readonly string[];
+  toolAllowlist: Record<string, string[]>;
+  purpose: string;
+  defaultScope: string;
+  breakGlassCap: number;
+  regularMember: boolean;
+  grantId: string | null;
+  breakGlassId: string | null;
+  breakGlassMinutes: number | null;
+  breakGlassElapsedSeconds: number | null;
+}
+
+/** The PDP input (spec 017 AC4 / AC5) from a call state; `identifyingArgs` as computed for the call. */
+export function policyInputFor(s: PolicyBasis, tool: ToolDescriptor, executor: boolean, identifyingArgs: boolean): PolicyInput {
+  return {
+    tool,
+    roles: s.spaceRoles,
+    toolAllowlist: s.toolAllowlist,
+    purpose: s.purpose,
+    executor,
+    identifyingArgs,
+    scope: {
+      space: s.defaultScope,
+      breakGlass: s.breakGlassId !== null,
+      breakGlassElapsedSeconds: s.breakGlassElapsedSeconds ?? Number.POSITIVE_INFINITY,
+      breakGlassMinutes: s.breakGlassMinutes ?? 0,
+      breakGlassCap: s.breakGlassCap,
+      regularMember: s.regularMember,
+      viaGrant: s.grantId !== null,
+    },
+  };
+}
+
+/** Validation of the PDP output (spec 017 AC6); a problem code, or undefined when the decision is acceptable. */
+export function decisionProblemFor(s: PolicyBasis, tool: ToolDescriptor, d: Decision, executor: boolean): string | undefined {
+  if (d === null || typeof d !== 'object') return 'not-an-object';
+  if (!DECISION_KINDS.includes(d.decision)) return 'decision';
+  if (d.scope !== 'own' && d.scope !== 'space') return 'scope';
+  const level = rankOf(d.allowedLevel);
+  if (level < 0 || level > rankOf(ACCESS_POLICY.kernelMaxLevel)) return 'allowed-level';
+  if (d.policy !== ACCESS_POLICY.version) return 'policy-version';
+  if (typeof d.scopeRaised !== 'boolean') return 'scope-raised';
+  if (typeof d.reason !== 'string') return 'reason';
+  const read = d.decision === 'allow' || d.decision === 'redact';
+  // A write is never let through as a read (it would skip approval).
+  if (tool.connector !== null && tool.kind === 'write' && d.decision !== 'deny' && d.decision !== 'needs_approval') return 'write-not-gated';
+  // The allowed level never exceeds the purpose's maximum; an unknown purpose may only be denied.
+  const purposes = ACCESS_POLICY.purposes as Record<string, { maxLevel: string }>;
+  const rule = Object.hasOwn(purposes, s.purpose) ? purposes[s.purpose] : undefined;
+  if (rule === undefined ? d.decision !== 'deny' && tool.connector !== null : level > rankOf(rule.maxLevel)) return 'allowed-level-above-purpose';
+  // Consistency: a scope wider than the space's default needs a break-glass basis (spec 017 design).
+  if (d.scope === 'space' && s.defaultScope !== 'space' && !(read && s.breakGlassId !== null && !executor && d.scopeRaised)) return 'scope-unfounded';
+  if (d.scopeRaised && (d.scope !== 'space' || s.breakGlassId === null || executor || !read)) return 'scope-raised-unfounded';
+  // Break-glass only for regular members without a grant in the space.
+  if ((d.scopeRaised || (d.scope === 'space' && s.defaultScope !== 'space')) && !(s.regularMember && s.grantId === null)) return 'scope-raised-not-regular';
+  return undefined;
+}
+
 /** Spec 043 AC4: the space's authoring allow list (`authoringToolAllowlist`), malformed items dropped (fail closed). */
 export function authoringAllowlistOf(config: unknown): { entryId: string; tool: string }[] {
   const list = config !== null && typeof config === 'object' ? (config as { authoringToolAllowlist?: unknown }).authoringToolAllowlist : undefined;
@@ -569,52 +629,13 @@ export class ToolBusService {
   /** PDP, then validation of its output (spec 017 AC6): anything out of range is a deny ("服务暂不可用"). */
   private decideFor(state: CallState, tool: ToolDescriptor, args: Record<string, unknown> | undefined): Decision {
     const executor = state.ctx.parentSessionId !== null;
-    const d = this.pdp({
-      tool,
-      roles: state.spaceRoles,
-      // Spec 038 design 5: a trial session's role allowlist = the space allowlist ∪ the bound draft tools.
-      toolAllowlist: tool.plugin?.trial === true ? withBoundTool(state.toolAllowlist, state.spaceRoles, tool.name) : state.toolAllowlist,
-      purpose: state.purpose,
-      executor,
-      identifyingArgs: args === undefined ? false : identifyingArgsOf(tool, args),
-      scope: {
-        space: state.defaultScope,
-        breakGlass: state.breakGlassId !== null,
-        breakGlassElapsedSeconds: state.breakGlassElapsedSeconds ?? Number.POSITIVE_INFINITY,
-        breakGlassMinutes: state.breakGlassMinutes ?? 0,
-        breakGlassCap: state.breakGlassCap,
-        regularMember: state.regularMember,
-        viaGrant: state.grantId !== null,
-      },
-    });
-    const problem = this.decisionProblem(state, tool, d, executor);
+    // Spec 038 design 5: a trial session's role allowlist = the space allowlist ∪ the bound draft tools.
+    const basis = tool.plugin?.trial === true ? { ...state, toolAllowlist: withBoundTool(state.toolAllowlist, state.spaceRoles, tool.name) } : state;
+    const d = this.pdp(policyInputFor(basis, tool, executor, args === undefined ? false : identifyingArgsOf(tool, args)));
+    const problem = decisionProblemFor(state, tool, d, executor);
     if (problem === undefined) return d;
     this.log({ level: 'alert', event: 'pep.pdp-invalid', tenantId: state.ctx.tenantId, tool: tool.name, problem });
     return UNAVAILABLE_DECISION();
-  }
-
-  private decisionProblem(state: CallState, tool: ToolDescriptor, d: Decision, executor: boolean): string | undefined {
-    if (d === null || typeof d !== 'object') return 'not-an-object';
-    if (!DECISION_KINDS.includes(d.decision)) return 'decision';
-    if (d.scope !== 'own' && d.scope !== 'space') return 'scope';
-    const level = rankOf(d.allowedLevel);
-    if (level < 0 || level > rankOf(ACCESS_POLICY.kernelMaxLevel)) return 'allowed-level';
-    if (d.policy !== ACCESS_POLICY.version) return 'policy-version';
-    if (typeof d.scopeRaised !== 'boolean') return 'scope-raised';
-    if (typeof d.reason !== 'string') return 'reason';
-    const read = d.decision === 'allow' || d.decision === 'redact';
-    // A write is never let through as a read (it would skip approval).
-    if (tool.connector !== null && tool.kind === 'write' && d.decision !== 'deny' && d.decision !== 'needs_approval') return 'write-not-gated';
-    // The allowed level never exceeds the purpose's maximum; an unknown purpose may only be denied.
-    const purposes = ACCESS_POLICY.purposes as Record<string, { maxLevel: string }>;
-    const rule = Object.hasOwn(purposes, state.purpose) ? purposes[state.purpose] : undefined;
-    if (rule === undefined ? d.decision !== 'deny' && tool.connector !== null : level > rankOf(rule.maxLevel)) return 'allowed-level-above-purpose';
-    // Consistency: a scope wider than the space's default needs a break-glass basis (spec 017 design).
-    if (d.scope === 'space' && state.defaultScope !== 'space' && !(read && state.breakGlassId !== null && !executor && d.scopeRaised)) return 'scope-unfounded';
-    if (d.scopeRaised && (d.scope !== 'space' || state.breakGlassId === null || executor || !read)) return 'scope-raised-unfounded';
-    // Break-glass only for regular members without a grant in the space.
-    if ((d.scopeRaised || (d.scope === 'space' && state.defaultScope !== 'space')) && !(state.regularMember && state.grantId === null)) return 'scope-raised-not-regular';
-    return undefined;
   }
 
   /** Audit-only basis of a decision (spec 017 AC5): scope, policy version, grant; break-glass only when raised. */
