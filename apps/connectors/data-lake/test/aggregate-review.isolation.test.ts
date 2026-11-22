@@ -32,6 +32,18 @@ describe('NFR-SEC-003 故障注入的连接器返回违规格表，PEP 拒绝', 
     expect(b.logs).toContainEqual(expect.objectContaining({ event: 'pep.aggregate-violation' }));
   });
 
+  it('REQ-DP-002 聚合结果的顶层多余键即拒绝：an extra top-level key or a metric with two decimals', async () => {
+    const extra = lakeFixture().tools.map((t) => (t.name === 'admission_stats' ? { ...t, handler: () => withResultMeta({ cells: good(), total: null, rows: [{ name: '测试甲01' }] }, { sourceRole: 'L1' }) } : t));
+    b = await lakeBus({ tools: extra });
+    expect(await b.call('lake_admission_stats', months)).toEqual({ isError: true, text: REASON });
+    await b.close();
+    const cells = ['心衰', '冠心病', '肺炎', '慢阻肺', '糖尿病', '脑卒中'].flatMap((dxGroup) => ['18-39', '40-59', '60-79', '80+'].map((ageBand) => ({ dxGroup, ageBand, n: 20, avgLos: 4.5 })));
+    cells[0]!.avgLos = 4.55;
+    const decimals = lakeFixture().tools.map((t) => (t.name === 'los_stats' ? { ...t, handler: () => withResultMeta({ cells, total: 480 }, { sourceRole: 'L1' }) } : t));
+    b = await lakeBus({ tools: decimals });
+    expect(await b.call('lake_los_stats', { from: '2026-01', to: '2026-02' })).toEqual({ isError: true, text: REASON });
+  });
+
   it('a compliant answer passes', async () => {
     b = await lakeBus({ tools: faulty(good()) });
     expect((await b.call('lake_admission_stats', months)).isError).toBe(false);

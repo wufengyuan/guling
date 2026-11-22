@@ -126,3 +126,26 @@ describe('REQ-DP-007 模板规则（规格 027 AC5）', () => {
     ['a bad revision', (c: any) => (c.revision = 'a b'), /revision/],
   ])('%s', (_n, fn, re) => expect(mutate(fn)).toThrow(re));
 });
+
+describe('REQ-DP-007 去标识视图中未泛化的个人级列不能作过滤或维度', () => {
+  it.each([
+    ['a personal column without a domain as a filter', (c: any) => {
+      c.views.deid_encounters.columns.dx_code = { level: 'L1', category: 'diagnosis' };
+      c.templates.los_stats.params.dx = { kind: 'enum', values: ['I50.0'], required: false };
+      c.templates.los_stats.filters.push({ param: 'dx', column: 'dx_code', op: 'eq' });
+    }],
+    ['a code prefix on a personal column', (c: any) => {
+      c.views.deid_encounters.columns.dx_code = { level: 'L1', category: 'diagnosis', values: ['I50.0'] };
+      c.templates.los_stats.params.dx = { kind: 'codePrefix', required: false };
+      c.templates.los_stats.filters.push({ param: 'dx', column: 'dx_code', op: 'prefix' });
+    }],
+    ['a personal column without a domain as a dimension', (c: any) => {
+      c.views.deid_encounters.columns.los_band = { level: 'L1', category: 'encounter' };
+      c.templates.los_stats.dims[1] = { key: 'losBand', column: 'los_band' };
+    }],
+  ])('%s', (_n, fn) => expect(mutate(fn)).toThrow(/generalised|domain/));
+
+  it('the month column and columns with a domain stay allowed (the synthetic catalog passes)', () => {
+    expect(() => checkCatalog(raw())).not.toThrow();
+  });
+});

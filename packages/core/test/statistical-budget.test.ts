@@ -66,4 +66,20 @@ describe('REQ-TEN-005 统计型连接器的每日上限（规格 027 AC9）', ()
     await s.narrow(T, 'lake', MEMBER);
     expect(await s.count(T, 'lake', MEMBER)).toEqual({ memberCalls: 2, memberNarrow: 1, tenantCalls: 2 });
   });
+
+  it('REQ-DP-007 过窄计数写入失败时当日聚合暂停不被绕过', async () => {
+    let failing = true;
+    const store = new MemoryConnectorUsageStore();
+    const flaky: ConnectorUsageStore = { count: (t, c, m) => store.count(t, c, m), narrow: async (t, c, m) => (failing ? Promise.reject(new Error('db down')) : store.narrow(t, c, m)) };
+    let narrowNext = true;
+    const f = await statisticalBus({ usage: flaky, connector: (tool) => (tool === 'admission_stats' && narrowNext ? { text: 'x', isError: true, errorCode: 'lake-narrow' } : tool === 'admission_stats' ? ok() : okRows()) });
+    await f.call('lake_admission_stats', months);
+    narrowNext = false;
+    // The narrow count was lost: the member's next aggregate call is refused until a count succeeds.
+    expect(await f.call('lake_admission_stats', months)).toEqual({ isError: true, text: '今日过窄查询次数过多，统计查询已暂停' });
+    expect((await f.call('lake_icd_lookup', {})).isError).toBe(false);
+    failing = false;
+    expect((await f.call('lake_admission_stats', months)).isError).toBe(false);
+    expect(store.get(T, 'lake', `member:${MEMBER}`)).toMatchObject({ narrow: 1 });
+  });
 });

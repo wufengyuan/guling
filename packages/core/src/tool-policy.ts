@@ -33,6 +33,8 @@ export interface ToolDescriptor {
   aggregate?: AggregateDecl;
   /** Spec 027 AC10: catalog revision (`^[A-Za-z0-9._-]{1,32}$`), audited on `tool.called`. */
   revision?: string;
+  /** Spec 027 (security L8): a statistical tool's declared top-level parameters; any other argument is refused. */
+  inputParams?: string[];
 }
 
 /** Where a plugin tool runs (spec 038 design 5): one assignment of a tenant-pinned runner. */

@@ -103,7 +103,30 @@ describe('REQ-DP-007 固定错误与错误码（规格 027 设计"错误码"）'
     expect(off.driver.calls).toEqual([]);
     await offC.close();
     fx.driver.population = 7;
-    expect(await call('admission_stats', { from: '2026-01', to: '2026-02' })).toMatchObject({ isError: true, _meta: { guling: { errorCode: 'lake-narrow' } } });
+    expect(await call('admission_stats', { from: '2026-01', to: '2026-02', ward: 'E5' })).toMatchObject({ isError: true, _meta: { guling: { errorCode: 'lake-narrow' } } });
     fx.driver.population = 500;
+  });
+});
+
+describe('REQ-TEN-005 同一时间段内互补过窄即拒绝', () => {
+  it('the universe is the same month range without other filters (cached per source and range)', async () => {
+    const f = lakeFixture({ tenants });
+    const conn = await startTestConnector('lake', f.tools);
+    try {
+      f.driver.universe = 2000;
+      f.driver.population = 1995; // everyone in the range but 5 people: the complement would pin them
+      const r = (await rpc(conn.url, callToken(conn.signer, 'lake', 'admission_stats', ctx()), 'tools/call', { name: 'admission_stats', arguments: { from: '2026-01', to: '2026-02', ward: 'C3' } })).body.result;
+      expect(r).toMatchObject({ isError: true, _meta: { guling: { errorCode: 'lake-narrow' } } });
+      const universe = f.driver.calls.at(-1)!.sql.at(-1)!;
+      expect(universe).toContain('"adm_month" >= $1::date and "adm_month" <= $2::date');
+      expect(universe).not.toContain('"ward"');
+      // Another range is a different cache entry: the universe is queried again.
+      await rpc(conn.url, callToken(conn.signer, 'lake', 'admission_stats', ctx()), 'tools/call', { name: 'admission_stats', arguments: { from: '2026-03', to: '2026-04' } });
+      expect(f.driver.calls.at(-1)!.sql).toHaveLength(3);
+      await rpc(conn.url, callToken(conn.signer, 'lake', 'admission_stats', ctx()), 'tools/call', { name: 'admission_stats', arguments: { from: '2026-03', to: '2026-04', dx_group: '心衰' } });
+      expect(f.driver.calls.at(-1)!.sql).toHaveLength(2);
+    } finally {
+      await conn.close();
+    }
   });
 });

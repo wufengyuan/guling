@@ -124,6 +124,9 @@ export function compileAggregate(catalog: Catalog, name: string, schema: string,
   const popValues: unknown[] = [];
   const popConds = where(t, args, popValues);
   const population = { sql: `select count(distinct ${unit})::integer as "n" from ${from}${popConds.length > 0 ? ` where ${popConds.join(' and ')}` : ''}`, values: popValues };
-  const universe = { sql: `select count(distinct ${unit})::integer as "n" from ${from}`, values: [] };
+  // Security review L2: the complement's universe is the same month range with no other filter.
+  const uniValues: unknown[] = [];
+  const uniConds = where({ ...t, filters: t.filters.filter((f) => t.params[f.param]?.kind === 'month') }, args, uniValues);
+  const universe = { sql: `select count(distinct ${unit})::integer as "n" from ${from}${uniConds.length > 0 ? ` where ${uniConds.join(' and ')}` : ''}`, values: uniValues };
   return { cells, population, universe };
 }

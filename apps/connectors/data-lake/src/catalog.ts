@@ -320,6 +320,14 @@ function checkTemplate(name: string, raw: unknown, views: Record<string, View>):
   if ((t.minCell as number) % (t.base as number) !== 0) fail(`${where}: minCell must be a multiple of base`);
   const largest = dims.reduce((n, d) => n * (d.months !== undefined ? 12 : view.columns[d.column]!.values!.length), 1);
   if (!posInt(t.maxCells, 60) || largest > (t.maxCells as number)) fail(`${where}: the largest grid (${largest}) must be ≤ maxCells ≤ 60`);
+  // Security review L4: in a deidentified view a personal-category column filters or groups only with a registered domain
+  // (generalised values) or as the month column; never with a code prefix.
+  const monthColumn = months[0]?.column;
+  for (const col of [...filters.map((f) => f.column), ...dims.map((d) => d.column)]) {
+    const c = view.columns[col]!;
+    if (PERSONAL.includes(c.category) && c.values === undefined && col !== monthColumn) fail(`${where}: personal column ${col} is not generalised (no domain)`);
+  }
+  for (const f of filters) if (f.op === 'prefix' && PERSONAL.includes(view.columns[f.column]!.category)) fail(`${where}: no code prefix on the personal column ${f.column} (not generalised)`);
   const agg: AggregateTemplate = { mode: 'aggregate', view: t.view as string, title: t.title as string, description: t.description as string, params, filters, dims, metrics, minCell: t.minCell as number, base: t.base as number, maxCells: t.maxCells as number };
   for (const f of filters) checkFilterColumn(agg, view, f.column, `${where}.filters`, false);
   for (const d of dims) checkFilterColumn(agg, view, d.column, `${where}.dims`, false);

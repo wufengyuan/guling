@@ -62,6 +62,13 @@ export const lakeNetworkCheck: Check = async () => {
   }
   const lake = await docker(['exec', 'guling-connector-lake-1', 'node', '-e', probe(['1.1.1.1:443', '172.30.10.70:5432', '172.30.10.20:8080', '172.30.10.73:8200', '172.30.70.10:5432', '172.30.71.73:8200'])]);
   if (lake.stdout.trim() !== '[false,false,false,false,true,true]') problems.push(`connector-lake 可达性 ${lake.stdout.trim() || lake.stderr.slice(0, 80)}`);
+  // Security review L5: a graded role logs in only from connector-lake (.20) — from the lake host itself (.10) and through
+  // dev-ports (.80) pg_hba rejects it before any password is checked.
+  const fromLake = await docker(['exec', 'guling-lake-synthetic-1', 'psql', '-h', '172.30.70.10', '-U', 'lake_demo1_r1', '-d', 'lake', '-w', '-c', 'select 1']);
+  if (!/pg_hba\.conf/i.test(fromLake.stdout + fromLake.stderr)) problems.push(`lake_demo1_r1 从 172.30.70.10 登录未被 pg_hba 拒绝：${(fromLake.stdout + fromLake.stderr).slice(0, 80)}`);
+  const hba = (await docker(['exec', 'guling-lake-synthetic-1', 'cat', '/etc/postgresql/pg_hba.conf'])).stdout;
+  const roleLines = hba.split('\n').filter((l) => /^host\s+lake\s+lake_demo/.test(l));
+  if (roleLines.length !== 1 || !roleLines[0]!.includes('172.30.70.20/32')) problems.push('pg_hba 中分级角色的来源不只 172.30.70.20/32');
   return { name, ok: problems.length === 0, detail: problems.length > 0 ? problems.join('; ') : 'lake / connsecrets 成员与可达性符合设计' };
 };
 

@@ -58,9 +58,48 @@ describe('NFR-SEC-003 聚合结果格数、键名或计数不合规即拒绝', (
     expect((await h.call('lake_los_stats', {})).isError).toBe(false);
   });
 
-  it('an error result is not reviewed (the connector refused: nothing to disclose)', async () => {
-    const f = await statisticalBus({ connector: () => ({ text: '查询范围过窄，结果不予返回', isError: true, errorCode: 'lake-narrow' }) });
+  it('an error result carries no grid to review; its text is the bus\'s fixed text for the code (security M1)', async () => {
+    const f = await statisticalBus({ connector: () => ({ text: '任意连接器文本', isError: true, errorCode: 'lake-narrow' }) });
     expect(await f.call('lake_admission_stats', months)).toEqual({ isError: true, text: '查询范围过窄，结果不予返回' });
+  });
+});
+
+describe('REQ-DP-002 聚合结果的顶层多余键即拒绝', () => {
+  it('an extra top-level key next to cells and total → deny', async () => {
+    const f = await statisticalBus({ connector: () => answer({ ...admissionCells(), rows: [{ name: '测试甲01' }] }) });
+    expect(await f.call('lake_admission_stats', months)).toEqual({ isError: true, text: AGG_REASON });
+  });
+
+  it('a nested extra key on the cells path → deny; the exact nested shape passes', async () => {
+    const cells = [{ sex: '男', n: 20 }, { sex: '女', n: null }];
+    const bad = await statisticalBus({ connector: () => answer({ data: { cells, total: null, note: 'x' } }) });
+    expect(await bad.call('lake_nested_stats', {})).toEqual({ isError: true, text: AGG_REASON });
+    const top = await statisticalBus({ connector: () => answer({ data: { cells, total: null }, extra: 1 }) });
+    expect(await top.call('lake_nested_stats', {})).toEqual({ isError: true, text: AGG_REASON });
+    const good = await statisticalBus({ connector: () => answer({ data: { cells, total: null } }) });
+    expect((await good.call('lake_nested_stats', {})).isError).toBe(false);
+  });
+
+  it('a metric with more than one decimal → deny (a channel for hidden values)', async () => {
+    const cells = losCells();
+    cells[0] = { ...cells[0], avgLos: 4.55 };
+    const f = await statisticalBus({ connector: () => answer({ cells, total: 80 }) });
+    expect(await f.call('lake_los_stats', {})).toEqual({ isError: true, text: AGG_REASON });
+  });
+});
+
+describe('REQ-DP-002 统计型连接器的错误文本不进入模型（只按错误码给固定文本）', () => {
+  it('known codes → the bus\'s fixed texts; unknown or missing codes → "工具暂不可用"; the connector text never passes', async () => {
+    const leak = '测试甲01 SYN10000001 详情';
+    for (const [errorCode, text] of [['lake-narrow', '查询范围过窄，结果不予返回'], ['lake-unavailable', '数据湖暂不可用'], ['lake-invented', '工具暂不可用'], [undefined, '工具暂不可用']] as const) {
+      const f = await statisticalBus({ connector: () => ({ text: leak, isError: true, ...(errorCode === undefined ? {} : { errorCode }) }) });
+      const r = await f.call('lake_icd_lookup', {});
+      expect(r, String(errorCode)).toEqual({ isError: true, text });
+      expect(JSON.stringify(f.audits)).not.toContain('SYN10000001');
+    }
+    // A plain connector keeps the spec 011 behaviour (its fixed text shown when the level is visible).
+    const plain = await statisticalBus({ connector: () => ({ text: '未找到患者', isError: true }) });
+    expect(await plain.call('his_ward_list', {})).toEqual({ isError: true, text: '未找到患者' });
   });
 });
 
@@ -148,5 +187,14 @@ describe('REQ-DP-007 统计型连接器只对个人、生产空间与执行者�
     expect(await trial.list()).not.toContain('lake_icd_lookup');
     expect(await trial.call('lake_icd_lookup', {})).toEqual({ isError: true, text: '该实例不能访问数据湖' });
     expect(trial.calls).toEqual([]);
+  });
+});
+
+describe('REQ-DP-007 未声明的参数即校验失败', () => {
+  it('a statistical tool called with an undeclared argument is refused before the connector', async () => {
+    const f = await statisticalBus({ connector: () => answer({ rows: [] }) });
+    expect(await f.call('lake_icd_lookup', { prefix: 'I', sql: 'select 1' })).toEqual({ isError: true, text: '参数不正确' });
+    expect(f.calls).toEqual([]);
+    expect((await f.call('lake_icd_lookup', { prefix: 'I' })).isError).toBe(false);
   });
 });

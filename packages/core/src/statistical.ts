@@ -29,6 +29,24 @@ export const SOURCE_ROLES: readonly DataLevel[] = ['L1', 'L2', 'L3'];
 export const MAX_GRID_CELLS = 500;
 export const STATISTICAL_NONPROD_TEXT = '该实例不能访问数据湖';
 export const AGGREGATE_REASON = '聚合结果未满足最小格要求';
+/**
+ * Security review M1: a statistical connector's error text never reaches the model — the bus maps the error code to its
+ * own fixed text (the lake connector's codes, docs/04-api/mcp/guling-tools.md); unknown or missing codes are generic.
+ */
+export const STATISTICAL_ERROR_TEXT: Readonly<Record<string, string>> = {
+  'lake-unbound': '本租户未接入数据湖',
+  'lake-source-disabled': '数据湖数据源已停用',
+  'lake-unavailable': '数据湖暂不可用',
+  'lake-scope': '数据湖未配置本人负责范围',
+  'lake-narrow': '查询范围过窄，结果不予返回',
+  'lake-too-large': '结果过大，请缩小时间范围',
+  'lake-budget': '数据湖查询过于频繁，请稍后再试',
+  'lake-paused': '过窄查询次数过多，统计查询已暂停一小时',
+  'lake-not-found': '未找到患者',
+  'lake-invalid': '参数不正确',
+};
+export const STATISTICAL_ERROR_FALLBACK = '工具暂不可用';
+export const statisticalErrorText = (code: string | undefined): string => (code !== undefined && Object.hasOwn(STATISTICAL_ERROR_TEXT, code) ? STATISTICAL_ERROR_TEXT[code]! : STATISTICAL_ERROR_FALLBACK);
 
 const KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
 const PATH = /^[A-Za-z][A-Za-z0-9_]{0,31}(?:\.[A-Za-z][A-Za-z0-9_]{0,31}){0,3}$/;
@@ -117,6 +135,31 @@ function at(value: unknown, path: string): unknown {
 }
 
 const bad = (problem: string) => ({ ok: false as const, problem });
+/**
+ * Security review H1: the result holds exactly the declared paths — at the top level only the first segments of `cells`
+ * and `totals`, and at every intermediate level only the next segments (no side channel next to the grid).
+ */
+function shapeProblem(structured: unknown, d: AggregateDecl): string | undefined {
+  const paths = [d.cells, ...(d.totals ?? [])].map((p) => p.split('.'));
+  const walk = (node: unknown, depth: number, prefix: string[]): string | undefined => {
+    const below = paths.filter((p) => p.length > depth && prefix.every((seg, i) => p[i] === seg));
+    if (below.length === 0) return undefined;
+    if (!isObject(node)) return 'shape';
+    const allowed = new Set(below.map((p) => p[depth]!));
+    if (Object.keys(node).some((k) => !allowed.has(k))) return 'extra-key';
+    for (const k of allowed) {
+      const deeper = below.filter((p) => p[depth] === k && p.length > depth + 1);
+      if (deeper.length > 0) {
+        const r = walk(node[k], depth + 1, [...prefix, k]);
+        if (r !== undefined) return r;
+      }
+    }
+    return undefined;
+  };
+  return walk(structured, 0, []);
+}
+
+const oneDecimal = (v: number) => Math.round(v * 10) / 10 === v;
 const countOk = (n: unknown, d: AggregateDecl) => n === null || (typeof n === 'number' && Number.isSafeInteger(n) && n >= d.minCell && n % d.base === 0);
 
 /**
@@ -140,6 +183,8 @@ export function checkAggregate(structured: unknown, d: AggregateDecl, args: Reco
       } else domains.push(dim.values);
     }
   }
+  const shape = shapeProblem(structured, d);
+  if (shape !== undefined) return bad(shape);
   const expected = domains.reduce((n, v) => n * v.length, 1);
   if (expected > MAX_GRID_CELLS) return bad('grid-too-large');
   const cells = at(structured, d.cells);
@@ -164,7 +209,7 @@ export function checkAggregate(structured: unknown, d: AggregateDecl, args: Reco
     if (!countOk(n, d)) return bad('count');
     for (const m of d.metrics ?? []) {
       const v = cell[m];
-      if (n === null ? v !== null : !(v === null || (typeof v === 'number' && Number.isFinite(v)))) return bad('metric');
+      if (n === null ? v !== null : !(v === null || (typeof v === 'number' && Number.isFinite(v) && oneDecimal(v)))) return bad('metric');
     }
     if (n === null) nullCells++;
   }

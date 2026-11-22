@@ -132,11 +132,12 @@ export class PgToolContextSource implements ToolContextSource {
       kernel_version: string | null;
       composition_hash: Buffer | null;
       turn_started_at: Date | null;
+      instance_evaluation?: boolean | null;
     }>(
       `select tenant_id, member_id, space_id, session_id, instance_id, parent_session_id, purpose, space_roles, config,
               regular_member, grant_id, break_glass_id, break_glass_minutes, break_glass_elapsed_s,
               preset_kind, preset_tools, instance_trial, preset_author, plugin_drafts, instance_class, host_id, domain_only, turn_active, executable_since_rebuild, session_kind,
-              kernel_version, composition_hash, turn_started_at
+              kernel_version, composition_hash, turn_started_at, instance_evaluation
          from auth_tool_context($1)`,
       [credentialHash],
     );
@@ -158,8 +159,9 @@ export class PgToolContextSource implements ToolContextSource {
       presetAuthor: r.preset_author === true,
       pluginDrafts: r.plugin_drafts,
       instanceClass: r.instance_class,
-      // Spec 027 AC17: no evaluation instances exist before spec 035; 035 must return the evaluation flag from auth_tool_context.
-      evaluation: false,
+      // Spec 027 AC17 / security M2: the evaluation flag from auth_tool_context (migration 0037; false until spec 035). NULL or
+      // absent stays undefined, which the tool bus treats as an evaluation instance for statistical connectors.
+      ...(typeof r.instance_evaluation === 'boolean' ? { evaluation: r.instance_evaluation } : {}),
       hostId: r.host_id,
       domainOnly: r.domain_only === true,
       turnActive: r.turn_active === true,

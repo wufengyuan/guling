@@ -12,18 +12,27 @@ export const INSTANCE = 'g1111-inst-1';
 export const ADMISSION: ToolDescriptor = {
   name: 'lake_admission_stats', connector: 'lake', tool: 'admission_stats', title: '入院统计', kind: 'read', level: 'L1', statistical: true, revision: 'syn-1',
   aggregate: { cells: 'cells', count: 'n', grid: [{ key: 'ward', values: ['C3', 'R2', 'E5'], collapsedBy: 'ward' }, { key: 'month', months: ['from', 'to'] }], totals: ['total'], minCell: 10, base: 5 },
+  inputParams: ['from', 'to', 'ward', 'dx_group'],
 };
 export const LOS: ToolDescriptor = {
   name: 'lake_los_stats', connector: 'lake', tool: 'los_stats', title: '住院日', kind: 'read', level: 'L1', statistical: true, revision: 'syn-1',
   aggregate: { cells: 'cells', count: 'n', grid: [{ key: 'dxGroup', values: ['a', 'b'] }, { key: 'ageBand', values: ['18-39', '40-59'] }], metrics: ['avgLos'], totals: ['total'], minCell: 10, base: 5 },
+  inputParams: ['from', 'to', 'sex'],
 };
-export const ICD: ToolDescriptor = { name: 'lake_icd_lookup', connector: 'lake', tool: 'icd_lookup', title: '字典', kind: 'read', level: 'L0', statistical: true, revision: 'syn-1' };
+export const ICD: ToolDescriptor = { name: 'lake_icd_lookup', connector: 'lake', tool: 'icd_lookup', title: '字典', kind: 'read', level: 'L0', statistical: true, revision: 'syn-1', inputParams: ['prefix'] };
 export const ENCOUNTERS: ToolDescriptor = {
   name: 'lake_encounter_list', connector: 'lake', tool: 'encounter_list', title: '就诊', kind: 'read', level: 'L3', statistical: true, revision: 'syn-1',
   fieldLevels: { 'rows[].name': 'L3', 'rows[].ward': 'L2', truncated: 'L2' }, identifiers: { 'rows[].patient': 'patient' },
+  inputParams: ['ward', 'from', 'to', 'dx_group'],
+};
+/** A grid under a dotted path (`data.cells`, `data.total`): intermediate levels are checked too (security H1). */
+export const NESTED: ToolDescriptor = {
+  name: 'lake_nested_stats', connector: 'lake', tool: 'nested_stats', title: '嵌套', kind: 'read', level: 'L1', statistical: true,
+  aggregate: { cells: 'data.cells', count: 'n', grid: [{ key: 'sex', values: ['男', '女'] }], totals: ['data.total'], minCell: 10, base: 5 },
+  inputParams: [],
 };
 export const WARDS: ToolDescriptor = { name: 'his_ward_list', connector: 'his', tool: 'ward_list', title: '病区', kind: 'read', level: 'L1' };
-export const ALL = [ADMISSION, LOS, ICD, ENCOUNTERS, WARDS];
+export const ALL = [ADMISSION, LOS, ICD, ENCOUNTERS, NESTED, WARDS];
 
 const refuse = () => Promise.reject(new Error('not used: the context source answers'));
 

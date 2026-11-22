@@ -57,6 +57,8 @@ export function validateRegistrations(list: unknown): ConnectorRegistration[] {
     if (!['http:', 'https:'].includes(url.protocol) || url.username !== '' || url.password !== '' || url.search !== '') throw new Error(`connector url not allowed: ${name}`);
     if (c.statistical !== undefined && typeof c.statistical !== 'boolean') throw new Error(`connector statistical must be a boolean: ${name}`);
     if (c.l0Tools !== undefined && (c.statistical !== true || !Array.isArray(c.l0Tools) || c.l0Tools.length > 16 || !c.l0Tools.every((t) => typeof t === 'string' && TOOL_NAME.test(t)))) throw new Error(`connector l0Tools not allowed: ${name}`);
+    // Spec 027 security M3: `lake` is always statistical with exactly its dictionary as L0 tool (deployment fact).
+    if (name === 'lake' && !(c.statistical === true && Array.isArray(c.l0Tools) && c.l0Tools.length === 1 && c.l0Tools[0] === 'icd_lookup')) throw new Error('connector lake must be statistical with l0Tools ["icd_lookup"]');
     return { name, url: url.toString(), ...(c.statistical === true ? { statistical: true, ...(c.l0Tools === undefined ? {} : { l0Tools: [...(c.l0Tools as string[])] }) } : {}) };
   });
 }
@@ -69,6 +71,12 @@ export function logSafe(value: unknown, max = 64): string {
   // eslint-disable-next-line no-control-regex
   const text = String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '');
   return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+/** Top-level parameter names of a listed tool's input schema. */
+function inputParamsOf(t: ListedTool): string[] {
+  const props = (t.inputSchema as { properties?: unknown } | undefined)?.properties;
+  return props !== null && typeof props === 'object' && !Array.isArray(props) ? Object.keys(props) : [];
 }
 
 type Rpc = (url: string, token: string, method: string, params?: Record<string, unknown>) => Promise<unknown>;
@@ -115,7 +123,7 @@ export class RegistryCatalog implements ToolCatalog {
         const result = (await this.rpc(c.url, token, 'tools/list')) as { tools?: ListedTool[] };
         for (const t of result.tools ?? []) {
           const meta = t._meta?.guling as { kind: ToolKind; level: DataLevel; fieldLevels?: Record<string, DataLevel>; identifiers?: Record<string, string>; handleParams?: Record<string, string>; aggregate?: AggregateDecl; revision?: string } | undefined;
-          const problem = toolIntakeProblem(c.name, t, this.guard) ?? statisticalIntakeProblem(t.name, meta, c);
+          const problem = toolIntakeProblem(c.name, t, this.guard) ?? statisticalIntakeProblem(t.name, meta, c) ?? (meta?.aggregate !== undefined && c.statistical !== true ? 'aggregate-not-statistical' : undefined);
           if (problem !== undefined) {
             this.log({ level: 'warn', event: 'catalog.tool-skipped', connector: c.name, tool: logSafe(t.name), problem: logSafe(problem) });
             continue;
@@ -132,7 +140,7 @@ export class RegistryCatalog implements ToolCatalog {
             ...(meta!.handleParams ? { handleParams: meta!.handleParams } : {}),
             ...(meta!.aggregate ? { aggregate: meta!.aggregate } : {}),
             ...(meta!.revision ? { revision: meta!.revision } : {}),
-            ...(c.statistical === true ? { statistical: true } : {}),
+            ...(c.statistical === true ? { statistical: true, inputParams: inputParamsOf(t) } : {}),
             description: t.description ?? '',
             inputSchema: t.inputSchema ?? { type: 'object' },
           });

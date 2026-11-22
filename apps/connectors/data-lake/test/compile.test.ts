@@ -28,7 +28,8 @@ describe('REQ-DP-007 模板 SQL（快照）', () => {
     const a = compileAggregate(catalog, 'admission_stats', S, { from: '2026-01', to: '2026-02', ward: 'C3' });
     expect(a.cells).toEqual({ sql: `select "ward"::text as "d0", to_char("adm_month", 'YYYY-MM') as "d1", count(distinct "pid")::integer as "n" from "svc_demo1"."deid_encounters" where "adm_month" >= $1::date and "adm_month" <= $2::date and "ward" = $3 group by 1, 2`, values: ['2026-01-01', '2026-02-28', 'C3'] });
     expect(a.population).toEqual({ sql: `select count(distinct "pid")::integer as "n" from "svc_demo1"."deid_encounters" where "adm_month" >= $1::date and "adm_month" <= $2::date and "ward" = $3`, values: ['2026-01-01', '2026-02-28', 'C3'] });
-    expect(a.universe).toEqual({ sql: `select count(distinct "pid")::integer as "n" from "svc_demo1"."deid_encounters"`, values: [] });
+    // Security review L2: the complement universe covers the same month range with no other filter.
+    expect(a.universe).toEqual({ sql: `select count(distinct "pid")::integer as "n" from "svc_demo1"."deid_encounters" where "adm_month" >= $1::date and "adm_month" <= $2::date`, values: ['2026-01-01', '2026-02-28'] });
     // Top-coded average: least(los_days, 30), the cap a placeholder too.
     expect(compileAggregate(catalog, 'los_stats', S, { from: '2026-01', to: '2026-06' }).cells).toEqual({
       sql: `select "dx_group"::text as "d0", "age_band"::text as "d1", count(distinct "pid")::integer as "n", avg(least("los_days", $3))::float8 as "m0" from "svc_demo1"."deid_encounters" where "adm_month" >= $1::date and "adm_month" <= $2::date group by 1, 2`,

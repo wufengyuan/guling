@@ -87,7 +87,7 @@ describe('NFR-PRIV-002 外网探测判定（规格 015 AC5）', () => {
 });
 
 describe('NFR-PRIV-002 dev-ports 不是通用中继（规格 015 AC5）', () => {
-  const fixed = 'stream {\n server { listen 5432; proxy_pass 172.30.10.70:5432; }\n server { listen 6379; proxy_pass 172.30.10.71:6379; }\n server { listen 8333; proxy_pass 172.30.50.10:8333; }\n server { listen 5433; proxy_pass 172.30.70.10:5432; }\n}';
+  const fixed = 'stream {\n server { listen 5432; proxy_pass 172.30.10.70:5432; }\n server { listen 6379; proxy_pass 172.30.10.71:6379; }\n server { listen 8333; proxy_pass 172.30.50.10:8333; }\n server { listen 172.30.15.80:5433; proxy_pass 172.30.70.10:5432; }\n}';
   it('accepts the fixed targets only', () => {
     expect(devPortsProblems(fixed)).toEqual([]);
     expect(devPortsProblems(`# 无 resolver、无 http 块\n${fixed}`)).toEqual([]);

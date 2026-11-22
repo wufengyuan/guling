@@ -27,6 +27,9 @@ function assemble(tenants: unknown[], wrap?: (c: ClientLike) => ClientLike) {
   return { bindings, driver, monitor, sent, tools: lakeTools({ catalog, bindings, driver, monitor, budget: new HourlyBudget() }) };
 }
 
+const research = (memberId: string) => ctx({ purpose: 'research', level: 'L1', memberId });
+const truth = async (where: string, values: unknown[]) => (await ownerQuery<{ n: number }>(`select count(distinct pid)::integer n from svc_demo1.deid_encounters where ${where}`, values))[0]!.n;
+
 let lake: Awaited<ReturnType<typeof startTestConnector>>;
 let fx: ReturnType<typeof assemble>;
 const call = async (tool: string, args: Record<string, unknown>, c: CallerContext = ctx()) => (await rpc(lake.url, callToken(lake.signer, 'lake', tool, c), 'tools/call', { name: tool, arguments: args })).body.result;
@@ -122,10 +125,37 @@ describe('REQ-TEN-005 研究用途的统计披露控制（真实合成数据）'
     }
   });
 
-  it('adjacent queries (all wards vs. all but one) never give an exact count below 10: the complement guard', async () => {
-    const all = await call('admission_stats', { from: '2026-01', to: '2026-01' }, ctx({ purpose: 'research', level: 'L1', memberId: 'm-adj' }));
-    expect(all.isError).toBeUndefined();
-    for (const c of all.structuredContent.cells as { n: number | null }[]) expect(c.n === null || (c.n >= 10 && c.n % 5 === 0)).toBe(true);
+  it('REQ-TEN-005 相邻查询差分得不到小于最小格的确切人数', async () => {
+    // Real query pairs: per month, the all-ward total vs. each single ward, and each dx group vs. the whole range. Any
+    // difference of two disclosed numbers whose true value is 1–9 would pin a small count.
+    const q = async (args: Record<string, unknown>, m: string) => {
+      const r = await call('admission_stats', args, research(m));
+      return r.isError ? undefined : (r.structuredContent as { cells: { ward: string; month: string; n: number | null }[]; total: number | null });
+    };
+    let pairs = 0;
+    for (const month of ['2026-01', '2026-02', '2026-03']) {
+      const all = await q({ from: month, to: month }, `m-diff-${month}`);
+      for (const ward of ['C3', 'R2', 'E5']) {
+        const one = await q({ from: month, to: month, ward }, `m-diff-${month}-${ward}`);
+        const allCell = all?.cells.find((c) => c.ward === ward)?.n;
+        if (all?.total == null || one?.total == null || allCell == null) continue;
+        pairs++;
+        // The disclosed difference (everyone in the month minus this ward) against the truth: never an exact 1–9.
+        const disclosed = all.total - one.total;
+        const real = await truth("adm_month = $1::date and ward <> $2", [`${month}-01`, ward]);
+        if (disclosed === real) expect(real === 0 || real >= 10, `${month} ${ward}`).toBe(true);
+      }
+      for (const dx of ['心衰', '脑卒中']) {
+        const withDx = await q({ from: month, to: month, dx_group: dx }, `m-diff-${month}-${dx}`);
+        if (all?.total == null || withDx?.total == null) continue;
+        pairs++;
+        const disclosed = all.total - withDx.total;
+        const real = await truth("adm_month = $1::date and dx_group <> $2", [`${month}-01`, dx]);
+        if (disclosed === real) expect(real === 0 || real >= 10, `${month} ${dx}`).toBe(true);
+        expect(disclosed % 5, 'differences of rounded counts stay multiples of the base').toBe(0);
+      }
+    }
+    expect(pairs).toBeGreaterThan(0);
   });
 });
 

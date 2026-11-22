@@ -71,7 +71,8 @@ export class FakeLake implements LakeDriver {
       const combos = domains.reduce<string[][]>((acc, vs) => acc.flatMap((p) => vs.map((v) => [...p, v])), [[]]);
       return combos.map((c) => ({ ...Object.fromEntries(c.map((v, i) => [`d${i}`, v])), n: this.cell(c), ...(s.sql.includes('"m0"') ? { m0: 12.34 } : {}) }));
     }
-    if (s.sql.startsWith('select count(distinct')) return [{ n: s.sql.includes('where') ? this.population : this.universe }];
+    // The universe counts the month range only; the population carries the other filters too.
+    if (s.sql.startsWith('select count(distinct')) return [{ n: /" = \$\d/.test(s.sql) ? this.population : this.universe }];
     // Rows templates: project the aliases of the SQL.
     const aliases = [...s.sql.slice(7, s.sql.indexOf(' from ')).matchAll(/(null|"([a-z_]+)") as "([a-z_]+)"/g)].map((m) => ({ column: m[2], alias: m[3]! }));
     const limit = Number(/limit (\d+)$/.exec(s.sql)![1]);

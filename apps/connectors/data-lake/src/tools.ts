@@ -70,11 +70,15 @@ export function lakeTools(deps: LakeDeps): ConnectorTool[] {
 
   async function aggregate(name: string, args: Record<string, unknown>, ctx: CallerContext, source: LakeSource): Promise<unknown> {
     const c = compileAggregate(catalog, name, source.schema, args);
-    const cached = universes.get(source.name);
+    const rangeKey = `${source.name}|${JSON.stringify(c.universe.values)}`;
+    const cached = universes.get(rangeKey);
     const fresh = cached !== undefined && now() - cached.at < UNIVERSE_TTL_MS;
     const result = await deps.driver.query(source, 'L1', fresh ? [c.cells, c.population] : [c.cells, c.population, c.universe]);
     const universe = fresh ? cached.n : n(result[2]);
-    if (!fresh) universes.set(source.name, { n: universe, at: now() });
+    if (!fresh) {
+      universes.set(rangeKey, { n: universe, at: now() });
+      if (universes.size > 1000) universes.delete(universes.keys().next().value!);
+    }
     const population = n(result[1]);
     if (!Number.isFinite(population) || !Number.isFinite(universe)) throw lakeFailure('lake-unavailable');
     let d;

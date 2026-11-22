@@ -190,3 +190,26 @@ describe('REQ-DP-002 统计型连接器的收录（规格 027 AC8）', () => {
     ]);
   });
 });
+
+describe('REQ-DP-007 lake 未声明 statistical 即拒绝启动', () => {
+  it('lake must be statistical with l0Tools exactly ["icd_lookup"]', () => {
+    expect(() => validateRegistrations([{ name: 'lake', url: 'http://lake/mcp' }])).toThrow(/lake/);
+    expect(() => validateRegistrations([{ name: 'lake', url: 'http://lake/mcp', statistical: true }])).toThrow(/lake/);
+    expect(() => validateRegistrations([{ name: 'lake', url: 'http://lake/mcp', statistical: true, l0Tools: ['icd_lookup', 'other'] }])).toThrow(/lake/);
+    expect(validateRegistrations([{ name: 'lake', url: 'http://lake/mcp', statistical: true, l0Tools: ['icd_lookup'] }])).toHaveLength(1);
+  });
+
+  it('an aggregate tool of a non-statistical connector is not taken in', async () => {
+    const aggregate = { cells: 'cells', count: 'n', grid: [{ key: 'month', months: ['from', 'to'] }], totals: ['total'], minCell: 10, base: 5 };
+    const { catalog, logs } = catalogWith({ his: [tool('stats', { kind: 'read', level: 'L1', aggregate }, schema({ from: { type: 'string' }, to: { type: 'string' } }))] });
+    await catalog.refresh();
+    expect(catalog.get('his_stats')).toBeUndefined();
+    expect(logs.map((l) => l.problem)).toContain('aggregate-not-statistical');
+  });
+
+  it('statistical entries carry their declared input parameters (the bus refuses others)', async () => {
+    const catalog = new RegistryCatalog({ connectors: [{ name: 'lake', url: 'http://lake.local/mcp', statistical: true, l0Tools: ['icd_lookup'] }], signer, rpc: async () => ({ tools: [tool('icd_lookup', { kind: 'read', level: 'L0' }, schema({ prefix: { type: 'string' } }))] }) });
+    await catalog.refresh();
+    expect(catalog.get('lake_icd_lookup')!.inputParams).toEqual(['prefix']);
+  });
+});

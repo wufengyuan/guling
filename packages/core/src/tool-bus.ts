@@ -23,8 +23,8 @@ import { DATA_REFUSAL_TEXT, DATA_RESULT_MAX_CHARS_DEFAULT, DATA_TOOL_ERROR_TEXT,
 import { MOUNT_ID } from './data-plugins/mounts.ts';
 import { processDataResult } from './data-plugins/result.ts';
 import { TOOL_NAME as DATA_TOOL_NAME } from './data-plugins/declaration.ts';
-import { AGGREGATE_REASON, checkAggregate, CONNECTOR_ERROR_CODE, sourceRoleProblem, statisticalAllowed, STATISTICAL_NONPROD_TEXT } from './statistical.ts';
-import { dailyRefusal, type ConnectorUsageStore } from './statistical-budget.ts';
+import { AGGREGATE_REASON, checkAggregate, CONNECTOR_ERROR_CODE, sourceRoleProblem, statisticalAllowed, statisticalErrorText, STATISTICAL_NONPROD_TEXT } from './statistical.ts';
+import { DAILY_PAUSED_TEXT, dailyRefusal, type ConnectorUsageStore } from './statistical-budget.ts';
 
 export type ToolWriteStatus = 'awaiting' | 'approved' | 'executing' | 'executed' | 'failed' | 'unknown' | 'void';
 
@@ -373,6 +373,8 @@ export class ToolBusService {
   private readonly rateLimiter: RateLimiter | undefined;
   private readonly denialThrottle: DenialThrottle | undefined;
   private readonly usage: ConnectorUsageStore | undefined;
+  /** Security review L1: members whose narrow count could not be written (their aggregates pause until a count succeeds). */
+  private readonly lostNarrow = new Set<string>();
   private readonly observe: ((o: StatisticalObservation) => void) | undefined;
   private readonly data: { mounts: DataMountSource; invoker: DataInvoker; formats: readonly IdentifierFormat[]; maxChars: number; claims?: (claims: Record<string, unknown>) => string } | undefined;
   /** Spec 044 security L4: catalog cache by mount and generation. */
@@ -717,6 +719,8 @@ export class ToolBusService {
     if (tool === undefined) return this.denied(ctx, toolName, '工具不存在或暂不可用');
     // Spec 027 AC17: statistical connectors only in personal, production space and executor instances (before anything else).
     if (!this.statisticalAllows(state, tool)) return this.personalDenied(ctx, toolName, 'statistical-nonprod', STATISTICAL_NONPROD_TEXT, state);
+    // Security review L8: a statistical tool takes only its declared parameters (an unknown list refuses every argument).
+    if (tool.statistical === true && Object.keys(args).some((k) => !(tool.inputParams ?? []).includes(k))) return this.denied(ctx, toolName, statisticalErrorText('lake-invalid'));
     if (state.personal !== undefined && (await this.egressFlagStale(state, tool))) return this.personalDenied(ctx, toolName, 'egress-flag-stale', EGRESS_FLAG_STALE_TEXT);
     const d = this.personalCap(state, this.decideFor(state, tool, args));
     // Spec 043 AC4: an authoring session never writes (no approval, no connector call): audited like a trial write.
@@ -1069,6 +1073,8 @@ export class ToolBusService {
     }
     if (typeof result.errorCode === 'string' && CONNECTOR_ERROR_CODE.test(result.errorCode)) basis.connectorError = result.errorCode;
     if (result.sourceRole !== undefined && typeof result.sourceRole === 'string' && result.sourceRole.length <= 8) basis.sourceRole = result.sourceRole;
+    // Security review M1: a statistical connector's error text never passes; the bus's fixed text for the code replaces it.
+    if (tool.statistical === true && result.isError === true) result = { ...result, text: statisticalErrorText(basis.connectorError) };
     const review = await this.statisticalReview(state, tool, d, result, call.args, basis);
     if (review !== undefined) return review;
     let shaped: Shaped;
@@ -1096,6 +1102,16 @@ export class ToolBusService {
   /** Spec 027 AC9: the daily caps (one counting statement before the connector); a counting failure refuses. */
   private async dailyBudget(state: CallState, tool: ToolDescriptor): Promise<{ code: string; text: string } | undefined> {
     if (this.usage === undefined) return { code: 'usage-unavailable', text: REASON.unavailable };
+    const key = `${state.ctx.tenantId}|${tool.connector}|${state.ctx.memberId}`;
+    if (tool.aggregate !== undefined && this.lostNarrow.has(key)) {
+      // Retry the lost narrow count first; until it is written the member's aggregates stay paused (fail closed).
+      try {
+        await this.usage.narrow(state.ctx.tenantId, tool.connector!, state.ctx.memberId);
+        this.lostNarrow.delete(key);
+      } catch {
+        return { code: 'paused-daily', text: DAILY_PAUSED_TEXT };
+      }
+    }
     try {
       return dailyRefusal(await this.usage.count(state.ctx.tenantId, tool.connector!, state.ctx.memberId), tool.aggregate !== undefined);
     } catch {
@@ -1111,7 +1127,11 @@ export class ToolBusService {
    */
   private async statisticalReview(state: CallState, tool: ToolDescriptor, d: Decision, result: ConnectorResult, args: Record<string, unknown>, basis: AuditBasis): Promise<ToolCallResult | undefined> {
     if (tool.statistical === true && result.errorCode === `${tool.connector}-narrow`) {
-      await this.usage?.narrow(state.ctx.tenantId, tool.connector!, state.ctx.memberId).catch(() => this.log({ level: 'alert', event: 'pep.usage-unavailable', tenantId: state.ctx.tenantId, connector: tool.connector }));
+      await this.usage?.narrow(state.ctx.tenantId, tool.connector!, state.ctx.memberId).catch(() => {
+        this.lostNarrow.add(`${state.ctx.tenantId}|${tool.connector}|${state.ctx.memberId}`);
+        if (this.lostNarrow.size > 10_000) this.lostNarrow.delete(this.lostNarrow.values().next().value!);
+        this.log({ level: 'alert', event: 'pep.usage-unavailable', tenantId: state.ctx.tenantId, connector: tool.connector });
+      });
     }
     if (result.isError === true) return undefined;
     if (tool.statistical === true && sourceRoleProblem(result.sourceRole, d.allowedLevel) !== undefined) {
