@@ -24,6 +24,6 @@ export function writeGatewayPeerKeys(kv: OpsKv): { fields: string[]; changed: bo
   if (serverSm !== undefined) fields.serverSm2 = Sm2PrivateKey.fromPem(serverSm).publicKey.pem();
   const cur = kv.get(GATEWAY_PEER_KEYS_PATH);
   const changed = cur === null || Object.keys(fields).some((k) => cur[k] !== fields[k]);
-  if (changed) kv.put(GATEWAY_PEER_KEYS_PATH, { ...(cur ?? {}), ...fields });
+  if (changed) kv.put(GATEWAY_PEER_KEYS_PATH, { ...cur, ...fields });
   return { fields: Object.keys(fields), changed };
 }

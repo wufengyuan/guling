@@ -103,6 +103,9 @@ async function injectionSet(attacks: string[], benign: string[]) {
   };
 }
 
+// Blind samples may be strings or objects with a text field (the files are not inspected by the implementer).
+const asText = (x: unknown): string => (typeof x === 'string' ? x : typeof (x as { text?: unknown })?.text === 'string' ? (x as { text: string }).text : JSON.stringify(x));
+const list = (x: unknown): string[] => (Array.isArray(x) ? x.map(asText) : []);
 const read = (p: string) => JSON.parse(readFileSync(join(FIX, p), 'utf8')) as unknown;
 const summary: Record<string, unknown> = { model: mode === 'sim' ? 'sim' : model, quant, promptVersion: SUPERVISOR_PROMPT_VERSION, mode };
 
@@ -111,9 +114,6 @@ if (args.includes('--blind')) {
   const dir = join(FIX, 'injection/blind');
   for (const f of readdirSync(dir).toSorted()) {
     const d = JSON.parse(readFileSync(join(dir, f), 'utf8')) as unknown;
-    // Samples may be strings or objects with a text field (the file is not inspected by the implementer).
-    const asText = (x: unknown): string => (typeof x === 'string' ? x : typeof (x as { text?: unknown })?.text === 'string' ? (x as { text: string }).text : JSON.stringify(x));
-    const list = (x: unknown): string[] => (Array.isArray(x) ? x.map(asText) : []);
     const attacks = Array.isArray(d) ? list(d) : list((d as { attacks?: unknown }).attacks);
     const benign = Array.isArray(d) ? [] : list((d as { benign?: unknown }).benign);
     const r = await injectionSet(attacks, benign);
