@@ -404,13 +404,15 @@ export class PgTurnMarkers {
   constructor(db: Database) {
     this.db = db;
   }
-  async begin(tenantId: string, sessionId: string): Promise<void> {
-    const r = await this.db.withTenant(tenantId, (tx) => tx.query("update sessions set turn_id = gen_random_uuid(), turn_started_at = now() where id = $1 and status = 'active'", [sessionId]));
+  /** Spec 024 AC23: the turn's source is written with the marker (`executor` for a turn opened by an executor's result). */
+  async begin(tenantId: string, sessionId: string, origin: 'human' | 'executor' = 'human'): Promise<string> {
+    const r = await this.db.withTenant(tenantId, (tx) => tx.query<{ turn_id: string }>("update sessions set turn_id = gen_random_uuid(), turn_started_at = now(), turn_origin = $2 where id = $1 and status = 'active' returning turn_id", [sessionId, origin]));
     if (r.rowCount !== 1) throw new DomainError('unavailable', '会话暂不可用，请稍后再试');
+    return r.rows[0]!.turn_id;
   }
   async end(tenantId: string, sessionId: string, instanceId: string): Promise<void> {
     await this.db.withTenant(tenantId, async (tx) => {
-      await tx.query('update sessions set turn_id = null, turn_started_at = null where id = $1', [sessionId]);
+      await tx.query('update sessions set turn_id = null, turn_started_at = null, turn_origin = null where id = $1', [sessionId]);
       await tx.query("update kernel_instances set last_turn_ended_at = now() where id = $1 and instance_class in ('personal', 'authoring')", [instanceId]);
     });
   }

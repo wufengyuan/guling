@@ -16,7 +16,9 @@ import { AUTHORING_GULING_TOOLS } from './personal-instances.ts';
 import type { Purpose, SessionStore } from './sessions.ts';
 import type { TenancyService } from './tenancy.ts';
 import { DATA_LEVELS, DECISION_KINDS, identifyingArgsOf, REASON, redact, rulePdp, type Decision, type DecisionKind, type Pdp, type PolicyInput, type ToolDescriptor } from './tool-policy.ts';
-import type { IdentifierFormat } from './egress-guard.ts';
+import { L3_CLOSE, L3_OPEN, type IdentifierFormat } from './egress-guard.ts';
+import { argsCarryLedgerValue, EXECUTOR_LIMITS, markL3, neutraliseMarkers, neutraliseValue, type ExecutorLedger, type LedgerBatch } from './executor-ledger.ts';
+import { classifyModelDomain, type BackendDomains } from './model-domain.ts';
 import { DataInvokerError, type DataMountContext, type DataMountSource, type DataInvoker, type DenialThrottle, type RateLimiter } from './data-plugins/bus-ports.ts';
 import { effectiveRoles, toolSignature, type DataToolDescriptor } from './data-plugins/confirmation.ts';
 import { DATA_REFUSAL_TEXT, DATA_RESULT_MAX_CHARS_DEFAULT, DATA_TOOL_ERROR_TEXT, dataAllowlist, dataPostChecks, dataPreChecks, type DataRefusalCode } from './data-plugins/gateway.ts';
@@ -108,7 +110,57 @@ export interface ToolContext {
   turnStartedAt?: number;
   /** Spec 027 AC17: the instance runs an evaluation (spec 035). Absent = unknown = treated as an evaluation instance. */
   evaluation?: boolean;
+  /** Spec 024 AC4: the executor of an executor credential (null / absent for a root session); from the database gate. */
+  executor?: ExecutorContext | null;
+  /** Spec 024 AC1: `kernel_instances.executor_routing` of the credential's instance (absent = none). */
+  executorRouting?: string;
+  /** Spec 024 AC23: the source of the session's current turn (null outside a turn). */
+  turnOrigin?: 'human' | 'executor' | null;
+  /** Spec 036 / 024 T017: the root session's preset routes (its `executor` names the execution model). */
+  presetRoutes?: { orchestrator?: string; executor?: string } | null;
 }
+
+/** Spec 024 AC4: what the database gate returns about a running executor (never cached; re-read on every call). */
+export interface ExecutorContext {
+  id: string;
+  /** The delegation's tool subset (null = none given). */
+  tools: string[] | null;
+  /** Execution model name and its catalog row (null when the row is missing: maybe egress). */
+  model: string;
+  modelEgress: boolean | null;
+  modelBackend: string | null;
+  l3Served: boolean;
+  ledgerEpoch: string | null;
+}
+
+/** Spec 024 AC2: the server's `createExecutor` (service token; idempotent on the pre-generated executor id). */
+export interface ExecutorGateway {
+  create(executorId: string, context: CredentialContext, input: { task: string; tools?: string[] }): Promise<{ number: number }>;
+}
+
+/** Spec 024 AC7: the data plane's writes to `executor_tasks` (three columns only, AC17 group 11). */
+export interface ExecutorLedgerStore {
+  /** `l3_served_at` / `ledger_epoch` set once, re-checking `running`; the stored epoch, or undefined when no row changed. */
+  markServed(tenantId: string, executorId: string, epoch: string): Promise<string | undefined>;
+  markUnverifiable(tenantId: string, executorId: string): Promise<void>;
+}
+
+/** Spec 024 fixed texts (docs/04-api/mcp/guling-tools.md). */
+export const EXECUTOR_TEXT = {
+  unverifiable: '执行者状态无法核验，已停止',
+  fetchLimit: '执行者本次取数已达上限',
+  args: '参数含本次可见的高敏数据',
+  injection: '委派内容含疑似指令注入',
+  turnRestricted: '执行者回合中不能再委派或发起需要审批的操作',
+  unsupported: '当前会话不提供执行者',
+  delegated: (n: number) => `已交给执行者 #${n}，完成后结果会作为新消息发给你；在此之前不要假设结果，可以先结束本轮。`,
+  invalid: '委派参数不正确',
+} as const;
+
+/** The platform built-in that delegates to an executor (spec 024 AC2). */
+export const DELEGATE_EXECUTOR = 'delegate_executor';
+/** Parent instance classes that may delegate (AC22): personal and shared space instances (evaluation: spec 035). */
+const DELEGATING_CLASSES = new Set(['personal', 'space']);
 
 /** Active break-glass access of a session (slow path, spec 017); elapsed seconds computed by the database. */
 export interface BreakGlassLookup {
@@ -182,10 +234,13 @@ export interface PluginToolSource {
 /** Errors the server's internal API answers with a client status (400, 403, 429) — mapped to tool errors. */
 export class GatewayRefusal extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** The server's public error code, when it gave one (spec 024: `executor-*`). */
+  readonly code: string | undefined;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.name = 'GatewayRefusal';
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -229,6 +284,14 @@ interface AuditBasis {
   connectorError?: string;
   sourceRole?: string;
   aggregate?: { cells: number; nullCells: number } | { violation: true };
+  /** Spec 024 AC15: executor calls. */
+  parentSessionId?: string;
+  executorId?: string;
+  allowedLevel?: DataLevel;
+  l3?: true;
+  l3Args?: true;
+  /** Spec 024 AC23: refusal code of the executor rules (`executor-turn-restricted`, …). */
+  code?: string;
 }
 
 export interface DecisionEvents {
@@ -272,7 +335,7 @@ const MAX_HANDLES = 200;
 const HIDDEN_ERROR = '工具返回错误（详情已隐藏）';
 /** Spec 014: results above this size (characters, serialised) are refused before the injection check. */
 const MAX_INSPECTED = 64 * 1024;
-type Shaped = { text: string; redacted: number; injection: InjectionHit[]; disclosure?: DisclosureWrite } | { refused: string };
+type Shaped = { text: string; redacted: number; injection: InjectionHit[]; disclosure?: DisclosureWrite; batch?: LedgerBatch; l3?: number } | { refused: string };
 const declaresIds = (tool: ToolDescriptor) => Object.keys(tool.identifiers ?? {}).length > 0;
 const shortId = (id: string) => id.replace(/-/g, '').slice(0, 8);
 const fail = (text: string): ToolCallResult => ({ isError: true, text });
@@ -311,6 +374,12 @@ interface CallState {
   /** Spec 027 AC17: the instance class and evaluation flag (fast path only; the slow path knows neither: statistical tools refuse). */
   instanceClass?: string;
   evaluation?: boolean;
+  /** Spec 024: the running executor (executor credentials only). */
+  executor?: ExecutorContext;
+  executorRouting?: string;
+  turnOrigin?: 'human' | 'executor' | null;
+  /** The execution model the session would delegate to (preset routes, else the space's modelRoute). */
+  executorModel?: string;
 }
 
 /** The parts of a call state the PDP input and its output validation use (shared with the reveal service, spec 023). */
@@ -328,7 +397,7 @@ export interface PolicyBasis {
 }
 
 /** The PDP input (spec 017 AC4 / AC5) from a call state; `identifyingArgs` as computed for the call. */
-export function policyInputFor(s: PolicyBasis, tool: ToolDescriptor, executor: boolean, identifyingArgs: boolean): PolicyInput {
+export function policyInputFor(s: PolicyBasis, tool: ToolDescriptor, executor: PolicyInput['executor'], identifyingArgs: boolean): PolicyInput {
   return {
     tool,
     roles: s.spaceRoles,
@@ -349,12 +418,24 @@ export function policyInputFor(s: PolicyBasis, tool: ToolDescriptor, executor: b
 }
 
 /** Validation of the PDP output (spec 017 AC6); a problem code, or undefined when the decision is acceptable. */
-export function decisionProblemFor(s: PolicyBasis, tool: ToolDescriptor, d: Decision, executor: boolean): string | undefined {
+export function decisionProblemFor(s: PolicyBasis, tool: ToolDescriptor, d: Decision, executorInput: PolicyInput['executor']): string | undefined {
+  const executor = executorInput !== null;
   if (d === null || typeof d !== 'object') return 'not-an-object';
   if (!DECISION_KINDS.includes(d.decision)) return 'decision';
   if (d.scope !== 'own' && d.scope !== 'space') return 'scope';
   const level = rankOf(d.allowedLevel);
-  if (level < 0 || level > rankOf(ACCESS_POLICY.kernelMaxLevel)) return 'allowed-level';
+  if (level < 0 || level > rankOf(executor ? ACCESS_POLICY.executorMaxLevel : ACCESS_POLICY.kernelMaxLevel)) return 'allowed-level';
+  if (executorInput !== null) {
+    // Spec 024 AC7: the PEP's own judgement bounds the PDP's executor output.
+    if (!executorInput.inDomain && level > rankOf(ACCESS_POLICY.kernelMaxLevel)) return 'executor-egress-level';
+    const ps = ACCESS_POLICY.purposes as Record<string, { maxLevel: string; domainMaxLevel: string }>;
+    const r = Object.hasOwn(ps, s.purpose) ? ps[s.purpose] : undefined;
+    if (r !== undefined && s.grantId !== null && !s.regularMember && level > rankOf(r.maxLevel)) return 'executor-grant-level';
+    if (d.decision === 'needs_approval') return 'executor-approval';
+    if (tool.connector === null && d.decision !== 'deny') return 'executor-builtin';
+    if (d.scopeRaised) return 'executor-scope-raised';
+    if (executorInput.l3Served && !executorInput.connectorInDomain && d.decision !== 'deny') return 'executor-external-after-l3';
+  }
   if (d.policy !== ACCESS_POLICY.version) return 'policy-version';
   if (typeof d.scopeRaised !== 'boolean') return 'scope-raised';
   if (typeof d.reason !== 'string') return 'reason';
@@ -362,9 +443,9 @@ export function decisionProblemFor(s: PolicyBasis, tool: ToolDescriptor, d: Deci
   // A write is never let through as a read (it would skip approval).
   if (tool.connector !== null && tool.kind === 'write' && d.decision !== 'deny' && d.decision !== 'needs_approval') return 'write-not-gated';
   // The allowed level never exceeds the purpose's maximum; an unknown purpose may only be denied.
-  const purposes = ACCESS_POLICY.purposes as Record<string, { maxLevel: string }>;
+  const purposes = ACCESS_POLICY.purposes as Record<string, { maxLevel: string; domainMaxLevel: string }>;
   const rule = Object.hasOwn(purposes, s.purpose) ? purposes[s.purpose] : undefined;
-  if (rule === undefined ? d.decision !== 'deny' && tool.connector !== null : level > rankOf(rule.maxLevel)) return 'allowed-level-above-purpose';
+  if (rule === undefined ? d.decision !== 'deny' && tool.connector !== null : level > rankOf(executor ? rule.domainMaxLevel : rule.maxLevel)) return 'allowed-level-above-purpose';
   // Consistency: a scope wider than the space's default needs a break-glass basis (spec 017 design).
   if (d.scope === 'space' && s.defaultScope !== 'space' && !(read && s.breakGlassId !== null && !executor && d.scopeRaised)) return 'scope-unfounded';
   if (d.scopeRaised && (d.scope !== 'space' || s.breakGlassId === null || executor || !read)) return 'scope-raised-unfounded';
@@ -409,6 +490,32 @@ function withBoundTool(allowlist: Record<string, string[]>, roles: readonly stri
 /** Any bus tool name (`<connector>_<tool>` ≤ 80 characters, or a built-in). */
 const BUS_TOOL_NAME = /^[a-z][a-z0-9_-]{0,95}$/;
 
+/** Spec 024 AC30: the tool text of a server refusal of `createExecutor` (by public code, then status). */
+export function executorRefusalText(r: GatewayRefusal | undefined): string {
+  switch (r?.code) {
+    case 'executor-turn-restricted':
+      return EXECUTOR_TEXT.turnRestricted;
+    case 'executor-delegation-limit':
+      return '本回合委派次数已达上限';
+    case 'executor-limit':
+      return '同时运行的执行者过多，请稍后再试';
+    case 'executor-tools-invalid':
+      return '委派的工具都不可用';
+    case 'executor-unavailable':
+      return '执行者暂不可用，请稍后再试';
+    case 'executor-nested':
+      return '执行者会话不能使用该工具';
+    case 'executor-unsupported-instance':
+    case 'executor-unsupported':
+    case 'executor-not-configured':
+    case 'executor-route-not-in-domain':
+      return EXECUTOR_TEXT.unsupported;
+    default:
+      if (r === undefined) return '服务暂不可用';
+      return r.status === 400 ? EXECUTOR_TEXT.invalid : r.status === 429 ? '同时运行的执行者过多，请稍后再试' : r.status === 409 ? EXECUTOR_TEXT.unsupported : r.status === 503 ? '执行者暂不可用，请稍后再试' : '身份校验失败';
+  }
+}
+
 export class ToolBusService {
   private readonly credentials: CredentialService;
   private readonly tenancy: TenancyService;
@@ -440,6 +547,10 @@ export class ToolBusService {
   private lostNarrowOverflow = false;
   private readonly observe: ((o: StatisticalObservation) => void) | undefined;
   private readonly data: { mounts: DataMountSource; invoker: DataInvoker; formats: readonly IdentifierFormat[]; maxChars: number; claims?: (claims: Record<string, unknown>) => string; toolHash?: HashFn } | undefined;
+  /** Spec 024: the executor ports (absent: executor credentials are refused, delegation is unavailable). */
+  private readonly executors: { gateway: ExecutorGateway; ledgerStore: ExecutorLedgerStore; ledger: ExecutorLedger; epoch: string } | undefined;
+  /** Spec 024 AC6: the deployment's backends (MODEL_BACKENDS_FILE); empty = every catalog model may leave the domain. */
+  private readonly backends: BackendDomains;
   /** Spec 044 security L4: catalog cache by mount and generation. */
   private readonly dataCatalogs = new Map<string, { generation: number; tools: DataToolDescriptor[] }>();
 
@@ -483,7 +594,13 @@ export class ToolBusService {
     lostNarrowCap?: number;
     /** Spec 044: the data gateway (personal listener only). */
     data?: { mounts: DataMountSource; invoker: DataInvoker; formats: readonly IdentifierFormat[]; maxChars?: number; claims?: (claims: Record<string, unknown>) => string; /** Spec 022 review L8: the suite hash of tool signatures (default intl). */ toolHash?: HashFn };
+    /** Spec 024: delegation through the server, the ledger store, the in-memory ledger and this process's epoch. */
+    executors?: { gateway: ExecutorGateway; ledgerStore: ExecutorLedgerStore; ledger: ExecutorLedger; epoch: string };
+    /** Spec 024 AC6: MODEL_BACKENDS_FILE names and egress (the data plane refuses to start without it). */
+    backends?: BackendDomains;
   }) {
+    this.executors = deps.executors;
+    this.backends = deps.backends ?? new Map();
     this.credentials = deps.credentials;
     this.tenancy = deps.tenancy;
     this.sessions = deps.sessions;
@@ -517,7 +634,7 @@ export class ToolBusService {
    * Verified context (and, with a context source, the whole call state) or undefined. Rejections are logged,
    * never the credential itself. No caching: revocation takes effect on the next call.
    */
-  private async resolve(credential: string | undefined, instanceId: string): Promise<{ ctx: CredentialContext; state?: CallState; invalid?: true; mismatch?: 'trial' | 'author' | 'executor' | 'kind' } | undefined> {
+  private async resolve(credential: string | undefined, instanceId: string): Promise<{ ctx: CredentialContext; state?: CallState; invalid?: true; mismatch?: 'trial' | 'author' | 'executor' | 'kind' | 'pool' } | undefined> {
     if (this.contexts === undefined) {
       const ctx = await this.verify(credential, instanceId);
       return ctx === undefined ? undefined : { ctx };
@@ -559,6 +676,10 @@ export class ToolBusService {
     if ((found.sessionKind === 'authoring') !== authoring) return { ctx: found.ctx, mismatch: 'kind' };
     const personal = found.instanceClass === 'personal' || authoring;
     if (personal && executor) return { ctx: found.ctx, mismatch: 'executor' };
+    // Spec 024 AC21 (coordinator decision 5): an executor credential only ever on an executor-pool instance (the database
+    // gate says the same); an executor-pool instance never hosts a root session.
+    if (executor && (found.instanceClass !== 'executor' || found.executor == null)) return { ctx: found.ctx, mismatch: 'pool' };
+    if (!executor && found.instanceClass === 'executor') return { ctx: found.ctx, mismatch: 'pool' };
     if (trial && found.presetAuthor !== true) return { ctx: found.ctx, mismatch: 'author' };
     return {
       ctx: found.ctx,
@@ -581,6 +702,13 @@ export class ToolBusService {
         ...(authoring ? { authoring: { allowlist: authoringAllowlistOf(found.config) } } : {}),
         ...(typeof found.instanceClass === 'string' ? { instanceClass: found.instanceClass } : {}),
         ...(typeof found.evaluation === 'boolean' ? { evaluation: found.evaluation } : {}),
+        ...(executor && found.executor != null ? { executor: found.executor } : {}),
+        ...(typeof found.executorRouting === 'string' ? { executorRouting: found.executorRouting } : {}),
+        turnOrigin: found.turnOrigin ?? null,
+        ...((): { executorModel?: string } => {
+          const m = found.presetRoutes?.executor ?? config.modelRoute.executor;
+          return typeof m === 'string' ? { executorModel: m } : {};
+        })(),
       },
     };
   }
@@ -594,6 +722,8 @@ export class ToolBusService {
   }
 
   private async stateOf(ctx: CredentialContext, allowStarting = true): Promise<CallState> {
+    // Spec 024: the slow path cannot see the executor gate — an executor credential is refused here (fail closed).
+    if (ctx.parentSessionId !== null) throw new DomainError('unauthenticated', '身份校验失败');
     const principal = await this.tenancy.principal(ctx.tenantId, ctx.memberId);
     await this.tenancy.assertCanEnterSpace(principal, ctx.spaceId);
     const session = await this.sessions.get(ctx.tenantId, ctx.sessionId);
@@ -627,8 +757,18 @@ export class ToolBusService {
   }
 
   /** PDP, then validation of its output (spec 017 AC6): anything out of range is a deny ("服务暂不可用"). */
+  /** Spec 024 AC5 / AC6: the executor part of the PDP input, judged here (never taken from the PDP). */
+  private executorInput(state: CallState, tool: ToolDescriptor): PolicyInput['executor'] {
+    if (state.ctx.parentSessionId === null) return null;
+    const ex = state.executor;
+    // A credential with a parent but no running executor never gets here (resolve); fail closed anyway.
+    if (ex === undefined) return { inDomain: false, tools: [], l3Served: true, connectorInDomain: false };
+    const row = ex.modelEgress === null || ex.modelBackend === null ? undefined : { egress: ex.modelEgress, backend: ex.modelBackend };
+    return { inDomain: classifyModelDomain(ex.model, row, this.backends) === 'in-domain', tools: ex.tools, l3Served: ex.l3Served, connectorInDomain: tool.connectorInDomain === true };
+  }
+
   private decideFor(state: CallState, tool: ToolDescriptor, args: Record<string, unknown> | undefined): Decision {
-    const executor = state.ctx.parentSessionId !== null;
+    const executor = this.executorInput(state, tool);
     // Spec 038 design 5: a trial session's role allowlist = the space allowlist ∪ the bound draft tools.
     const basis = tool.plugin?.trial === true ? { ...state, toolAllowlist: withBoundTool(state.toolAllowlist, state.spaceRoles, tool.name) } : state;
     const d = this.pdp(policyInputFor(basis, tool, executor, args === undefined ? false : identifyingArgsOf(tool, args)));
@@ -681,7 +821,7 @@ export class ToolBusService {
       const state = r.state ?? (await this.stateOf(r.ctx));
       // No arguments here: the identifying-parameter rule does not apply, every call is decided again (spec 017 AC4).
       // Spec 036 AC4: a preset narrows the list (platform tools aside); the PDP input stays the space allowlist.
-      return this.toolsFor(state).filter((t) => this.statisticalAllows(state, t) && this.decideFor(state, t, undefined).decision !== 'deny' && this.presetAllows(state, t) && !(state.trial && trialActionOf(t, 'allow') === 'refuse-builtin'));
+      return this.toolsFor(state).filter((t) => this.statisticalAllows(state, t) && (t.name !== DELEGATE_EXECUTOR || this.delegationProblem(state) === undefined) && this.decideFor(state, t, undefined).decision !== 'deny' && this.presetAllows(state, t) && !(state.trial && trialActionOf(t, 'allow') === 'refuse-builtin'));
     } catch {
       return [];
     }
@@ -712,6 +852,16 @@ export class ToolBusService {
     if (r.mismatch === 'executor') {
       this.log({ level: 'alert', event: 'tool.denied', reason: 'executor-in-personal-instance', tenantId: ctx.tenantId, instanceId });
       return this.personalDenied(ctx, toolName, 'executor-in-personal-instance', '身份校验失败');
+    }
+    if (r.mismatch === 'pool') {
+      // Spec 024 AC21: an executor credential off the executor pool, or a root credential on it.
+      this.log({ level: 'alert', event: 'tool.identity-mismatch', tenantId: ctx.tenantId, instanceId, kind: 'executor-pool' });
+      await auditOrAlert(this.audit, { type: 'tool.identity-mismatch', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { kind: 'executor-pool', tool: toolName } }, this.log);
+      return fail('身份校验失败');
+    }
+    if (r.state?.executor !== undefined) {
+      const refused = await this.executorPrecheck(r.state, toolName);
+      if (refused !== undefined) return refused;
     }
     // Spec 039 AC9: the service-layer turn gate is authoritative (the MCP transport gate is only a first filter).
     if (r.state?.personal !== undefined && !r.state.personal.turnActive) return this.personalDenied(ctx, toolName, 'outside-turn', OUTSIDE_TURN_TEXT, r.state);
@@ -761,9 +911,113 @@ export class ToolBusService {
       if (action === 'refuse-builtin') return this.denied(ctx, toolName, TRIAL_BUILTIN_REFUSED_TEXT, this.basisOf(state, d), d.decision);
       if (action === 'skip-write') return this.skipTrialWrite(state, tool, d);
     }
+    // Spec 024 AC23 (review H1): nothing that needs an approval in a turn opened by an executor's result.
+    if (d.decision === 'needs_approval' && state.turnOrigin === 'executor') return this.denied(ctx, toolName, EXECUTOR_TEXT.turnRestricted, { ...this.basisOf(state, d), code: 'executor-turn-restricted' });
     if (d.decision === 'needs_approval') return this.toApproval(state, tool, args, d);
+    if (tool.connector === null && tool.name === DELEGATE_EXECUTOR) return this.delegate(state, args, d);
     if (tool.connector === null) return this.askUser(ctx, args);
     return this.read(state, tool, args, d);
+  }
+
+  // ── Executors (spec 024) ─────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Spec 024 AC1 / AC22: why this session cannot delegate (undefined = it can). A capability, not a permission: it hides
+   * the tool and refuses the call; the server's 409 stays the backstop.
+   */
+  private delegationProblem(state: CallState): 'executor-nested' | 'executor-unsupported-instance' | 'executor-unsupported' | 'executor-not-configured' | undefined {
+    if (state.ctx.parentSessionId !== null) return 'executor-nested';
+    if (this.executors === undefined) return 'executor-unsupported';
+    if (state.trial || state.authoring !== undefined || state.instanceClass === undefined || !DELEGATING_CLASSES.has(state.instanceClass)) return 'executor-unsupported-instance';
+    // The kernel capability (executorModelRouting) is the pool instance's, unknown here (root instances keep executor_routing
+    // 'none', design revision 2): a kernel without it is refused by the server's 409 executor-unsupported at call time.
+    if (state.executorModel === undefined) return 'executor-not-configured';
+    return undefined;
+  }
+
+  /**
+   * Spec 024 AC7 (H1) and AC3, the first step of every executor call: the ledger epoch must be this process's (otherwise the
+   * executor is marked unverifiable, audited and refused), and the fetch limit must not be reached.
+   */
+  private async executorPrecheck(state: CallState, toolName: string): Promise<ToolCallResult | undefined> {
+    const ex = state.executor!;
+    const ctx = state.ctx;
+    const x = this.executors;
+    const verifiable = x !== undefined && (ex.ledgerEpoch === null || ex.ledgerEpoch === x.epoch) && (!ex.l3Served || x.ledger.has(ctx.tenantId, ex.id));
+    if (!verifiable) {
+      this.log({ level: 'alert', event: 'executor.unverifiable', tenantId: ctx.tenantId, executorId: ex.id });
+      await x?.ledgerStore.markUnverifiable(ctx.tenantId, ex.id).catch((error: unknown) => this.log({ level: 'alert', event: 'executor.mark-unverifiable-failed', tenantId: ctx.tenantId, executorId: ex.id, error: String(error) }));
+      await auditOrAlert(this.audit, { type: 'executor.unverifiable', tenantId: ctx.tenantId, actor: 'system', target: ctx.sessionId, after: { executorId: ex.id, parentSessionId: ctx.parentSessionId } }, this.log);
+      return this.denied(ctx, toolName, EXECUTOR_TEXT.unverifiable, this.executorAudit(state));
+    }
+    if (x.ledger.resultBytes(ctx.tenantId, ex.id) >= EXECUTOR_LIMITS.fetchBytes) return this.denied(ctx, toolName, EXECUTOR_TEXT.fetchLimit, this.executorAudit(state));
+    return undefined;
+  }
+
+  /** Spec 024 AC15: the executor fields of `tool.called`. */
+  private executorAudit(state: CallState, d?: Decision): AuditBasis {
+    if (state.executor === undefined || state.ctx.parentSessionId === null) return { policy: ACCESS_POLICY.version };
+    return { policy: ACCESS_POLICY.version, parentSessionId: state.ctx.parentSessionId, executorId: state.executor.id, ...(d === undefined ? {} : { allowedLevel: d.allowedLevel }) };
+  }
+
+  /**
+   * Spec 024 AC2 / AC23 / AC29: `delegate_executor` — capability and turn checks, arguments, neutralised `task` through the
+   * input guard and the supervisor review, then the server (idempotent on the executor id). `task` never reaches the audit.
+   */
+  private async delegate(state: CallState, args: Record<string, unknown>, d: Decision): Promise<ToolCallResult> {
+    const ctx = state.ctx;
+    const basis = this.basisOf(state, d);
+    const problem = this.delegationProblem(state);
+    if (problem !== undefined) return this.denied(ctx, DELEGATE_EXECUTOR, EXECUTOR_TEXT.unsupported, { ...basis, code: problem });
+    if (state.turnOrigin === 'executor') return this.denied(ctx, DELEGATE_EXECUTOR, EXECUTOR_TEXT.turnRestricted, { ...basis, code: 'executor-turn-restricted' });
+    const task = args.task;
+    const toolsArg = args.tools;
+    const toolsOk = toolsArg === undefined || (Array.isArray(toolsArg) && toolsArg.length <= 20 && toolsArg.every((t) => typeof t === 'string' && BUS_TOOL_NAME.test(t)));
+    if (typeof task !== 'string' || task.length < 1 || task.length > 4000 || !toolsOk || Object.keys(args).some((k) => k !== 'task' && k !== 'tools')) return this.denied(ctx, DELEGATE_EXECUTOR, EXECUTOR_TEXT.invalid, basis);
+    const tools = toolsArg === undefined ? undefined : [...new Set(toolsArg as string[])];
+    // AC2 step 1: markers only ever come from the data plane.
+    const neutral = neutraliseMarkers(task);
+    let g: Awaited<ReturnType<InputGuard['inspect']>>;
+    try {
+      g = await this.guard.inspect(neutral, { tenantId: ctx.tenantId, spaceId: ctx.spaceId, instanceId: ctx.instanceId });
+    } catch {
+      this.log({ level: 'warn', event: 'input.check-failed', tenantId: ctx.tenantId, tool: DELEGATE_EXECUTOR });
+      return this.denied(ctx, DELEGATE_EXECUTOR, '服务暂不可用', basis);
+    }
+    if (g.tooLarge === true) return this.denied(ctx, DELEGATE_EXECUTOR, EXECUTOR_TEXT.invalid, basis);
+    if (g.hits.length > 0) {
+      this.log({ level: 'warn', event: 'input.injection', tenantId: ctx.tenantId, tool: DELEGATE_EXECUTOR, rules: g.hits.map((h) => h.rule) });
+      const payload: PepDecisionPayload = { tool: DELEGATE_EXECUTOR, decision: 'deny', reason: EXECUTOR_TEXT.injection };
+      try {
+        await this.record(ctx, payload, g.hits, { ...basis, code: 'injection' });
+      } catch {
+        return fail('服务暂不可用');
+      }
+      this.emit(ctx, payload);
+      return fail(EXECUTOR_TEXT.injection);
+    }
+    const executorId = crypto.randomUUID();
+    try {
+      await this.record(ctx, { tool: DELEGATE_EXECUTOR, decision: 'allow', reason: d.reason }, [], { ...basis, executorId });
+    } catch {
+      return fail('服务暂不可用');
+    }
+    let number: number;
+    try {
+      const send = () => this.executors!.gateway.create(executorId, ctx, { task: neutral, ...(tools === undefined ? {} : { tools }) });
+      number = (await send().catch((error: unknown) => {
+        if (error instanceof GatewayRefusal) throw error;
+        return send(); // one retry with the same idempotency key
+      })).number;
+    } catch (error) {
+      const refusal = error instanceof GatewayRefusal ? error : undefined;
+      const text = executorRefusalText(refusal);
+      await this.recordQuietly(ctx, { tool: DELEGATE_EXECUTOR, decision: 'deny', reason: text }, { ...basis, executorId, ...(refusal?.code === undefined ? {} : { code: refusal.code }) });
+      this.emit(ctx, { tool: DELEGATE_EXECUTOR, decision: 'deny', reason: text });
+      return fail(text);
+    }
+    this.emit(ctx, { tool: DELEGATE_EXECUTOR, decision: 'allow', reason: d.reason });
+    return { isError: false, text: EXECUTOR_TEXT.delegated(number), structured: { status: 'delegated', executorId, number } };
   }
 
   /** Spec 039: `tool.denied` with a reason (audit first, fail closed), then the fixed text. */
@@ -1005,21 +1259,45 @@ export class ToolBusService {
    * Result for the kernel (spec 010 AC3, spec 011, spec 012 AC2/AC5): identifiers become handles in the same pass as
    * field redaction and are written before anything is returned; nothing with identifiers leaves unstructured.
    */
-  private async shape(state: CallState, tool: ToolDescriptor, d: Decision, result: ConnectorResult, resolved: Map<string, string>, disclosure?: Disclosure): Promise<Shaped> {
+  private async shape(state: CallState, tool: ToolDescriptor, d: Decision, connectorResult: ConnectorResult, resolved: Map<string, string>, disclosure?: Disclosure): Promise<Shaped> {
+    // Spec 024 AC7: markers only come from the data plane — U+27E6 / U+27E7 in any connector string become [ / ] (every session).
+    const result: ConnectorResult = { ...connectorResult, text: neutraliseMarkers(String(connectorResult.text ?? '')), ...(connectorResult.structured === undefined ? {} : { structured: neutraliseValue(connectorResult.structured) }) };
+    const ex = state.executor;
     let text: string;
     let redacted = 0;
     let injection: InjectionHit[] = [];
     let registration: DisclosureWrite | undefined;
+    // Spec 024 AC7: an executor's visible leaves — L3 values marked and staged for the ledger (redacted once it is full),
+    // values at or below the parent's maxLevel staged as releasable for mode C.
+    const batch: LedgerBatch | undefined = ex === undefined ? undefined : { l3: [], releasable: [], resultBytes: 0 };
+    let l3 = 0;
+    const purposes = ACCESS_POLICY.purposes as Record<string, { maxLevel: string }>;
+    const parentMax = rankOf(Object.hasOwn(purposes, state.purpose) ? purposes[state.purpose]!.maxLevel : 'L0');
+    const leaf = batch === undefined ? undefined : (node: string | number | boolean, level: string, key: string | null, isHandle: boolean): unknown => {
+      if (isHandle) {
+        if (key !== null) batch.releasable.push([key, String(node)]);
+        return node;
+      }
+      if (level === 'L3') {
+        const v = String(node);
+        if (d.allowedLevel !== 'L3' || !this.executors!.ledger.fits(state.ctx.tenantId, ex!.id, v, batch)) return undefined;
+        batch.l3.push(v);
+        l3++;
+        return markL3(v);
+      }
+      if (rankOf(level) <= parentMax && key !== null) batch.releasable.push([key, String(node)]);
+      return node;
+    };
     if (result.isError === true) {
       // Connector error text is free text: never shown when it may carry identifiers (the tool declares identifiers or
-      // handle parameters, or a handle was resolved).
-      if (declaresIds(tool) || Object.keys(tool.handleParams ?? {}).length > 0 || resolved.size > 0) text = HIDDEN_ERROR;
+      // handle parameters, or a handle was resolved). Spec 024: an executor's L3 tool error text could carry unmarked L3.
+      if (declaresIds(tool) || Object.keys(tool.handleParams ?? {}).length > 0 || resolved.size > 0 || (ex !== undefined && tool.level === 'L3')) text = HIDDEN_ERROR;
       else text = DATA_LEVELS.indexOf(tool.level) <= DATA_LEVELS.indexOf(d.allowedLevel) ? result.text.slice(0, 200) : '工具返回错误（详情超出可见级别，未展示）';
     } else if (result.structured !== undefined) {
       // Spec 023 AC2: with a disclosure basis (a read that resolved no input handle), the handles minted here and present in
       // the final value are registered with the mappings; both are written only after every check below has passed.
       const collector = this.handles === undefined ? undefined : await this.handles.collector(state.ctx.tenantId, tool.connector!, disclosure);
-      const r = redact(result.structured, tool, d.allowedLevel, collector ? (type, raw) => collector.handle(type, raw) : undefined);
+      const r = redact(result.structured, tool, d.allowedLevel, collector ? (type, raw) => collector.handle(type, raw) : undefined, leaf);
       if (collector !== undefined && collector.size > MAX_HANDLES) return { refused: '结果中的标识过多' };
       if (this.handles?.echoes(r.value, resolved)) return this.echoRefusal(state, tool);
       // Spec 014: injection check on the structured value, before serialisation (escapes would hide matches);
@@ -1040,7 +1318,8 @@ export class ToolBusService {
       text = JSON.stringify(g.value);
       injection = g.hits;
       redacted = r.redacted;
-    } else if (declaresIds(tool) || d.decision === 'redact') {
+    } else if (declaresIds(tool) || d.decision === 'redact' || (ex !== undefined && tool.level === 'L3')) {
+      // Spec 024 AC7: unstructured L3 text cannot be marked — never handed to an executor.
       return { refused: '结果无法按字段裁剪' };
     } else {
       if (this.handles?.echoes(result.text, resolved)) return this.echoRefusal(state, tool);
@@ -1053,7 +1332,8 @@ export class ToolBusService {
       injection = g.hits;
     }
     if (injection.length > 0) this.log({ level: 'warn', event: 'input.injection', tenantId: state.ctx.tenantId, tool: tool.name, rules: injection.map((h) => h.rule) });
-    return { text, redacted, injection, ...(registration === undefined ? {} : { disclosure: registration }) };
+    // Ledger values over the cap were redacted by the hook: counted like any other redaction (AC7 台账上限).
+    return { text, redacted, injection, ...(registration === undefined ? {} : { disclosure: registration }), ...(batch === undefined ? {} : { batch, l3 }) };
   }
 
   /** The connector echoed a resolved original: a contract breach or a probe. Refuse the whole result and alert. */
@@ -1106,7 +1386,15 @@ export class ToolBusService {
 
   private async read(state: CallState, tool: ToolDescriptor, args: Record<string, unknown>, d: Decision): Promise<ToolCallResult> {
     // Spec 027 AC10: connector reads audit the token's level and the catalog revision.
-    const basis: AuditBasis = { ...this.basisOf(state, d), level: d.allowedLevel, ...(tool.revision === undefined ? {} : { revision: tool.revision }) };
+    const basis: AuditBasis = { ...this.basisOf(state, d), level: d.allowedLevel, ...(tool.revision === undefined ? {} : { revision: tool.revision }), ...(state.executor === undefined ? {} : this.executorAudit(state, d)) };
+    // Spec 024 AC7 "参数核对": an argument carrying a value this executor saw as L3 only goes to an in-domain connector.
+    if (state.executor !== undefined) {
+      const entry = this.executors?.ledger.get(state.ctx.tenantId, state.executor.id);
+      if (entry !== undefined && argsCarryLedgerValue(args, entry.l3)) {
+        if (tool.connectorInDomain !== true) return this.denied(state.ctx, tool.name, EXECUTOR_TEXT.args, basis);
+        basis.l3Args = true;
+      }
+    }
     let call: { args: Record<string, unknown>; resolved: Map<string, string> };
     try {
       call = await this.resolveHandles(state, tool, args);
@@ -1141,17 +1429,31 @@ export class ToolBusService {
     // Refused before anything is returned (the read had no side effect): audited as a deny.
     if ('refused' in shaped) return this.denied(state.ctx, tool.name, shaped.refused, basis);
     const payload: PepDecisionPayload = { tool: tool.name, decision: d.decision, reason: d.reason, ...(shaped.redacted > 0 ? { redacted: shaped.redacted } : {}), ...(d.scopeRaised ? { breakGlass: true as const } : {}) };
+    const out = truncate(shaped.text);
     // Audit after the (side-effect-free) read; when it fails the result is discarded (fail closed).
     try {
-      await this.record(state.ctx, payload, shaped.injection, basis);
+      if (state.executor !== undefined && (shaped.l3 ?? 0) > 0) {
+        // Spec 024 AC7 (H1): the first L3 served sets l3_served_at / ledger_epoch in the same transaction as the audit row,
+        // re-checking `running`; no row or another epoch voids the result (the staged ledger values are never committed).
+        const ex = state.executor;
+        const x = this.executors!;
+        await this.tx.inTenant(state.ctx.tenantId, async () => {
+          const stored = await x.ledgerStore.markServed(state.ctx.tenantId, ex.id, x.epoch);
+          if (stored !== x.epoch) throw new Error('executor not running or epoch mismatch');
+          await this.record(state.ctx, payload, shaped.injection, { ...basis, l3: true });
+        });
+      } else {
+        await this.record(state.ctx, payload, shaped.injection, basis);
+      }
     } catch {
       return fail('服务暂不可用');
     }
+    if (state.executor !== undefined && shaped.batch !== undefined) this.executors!.ledger.commit(state.ctx.tenantId, state.executor.id, { ...shaped.batch, resultBytes: Buffer.byteLength(out, 'utf8') });
     // Spec 023 (security review L1): the disclosure is registered only after the audit row has been written.
     await this.discloseQuietly(state.ctx.tenantId, tool.name, shaped.disclosure);
     this.emit(state.ctx, payload);
     if (tool.statistical === true) this.observed(state, tool, result.errorCode ?? (result.isError === true ? 'error' : 'ok'), basis);
-    return { isError: result.isError === true, text: truncate(shaped.text) };
+    return { isError: result.isError === true, text: out };
   }
 
   /** Spec 027 AC9: the daily caps (one counting statement before the connector); a counting failure refuses. */

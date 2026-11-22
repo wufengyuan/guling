@@ -21,7 +21,8 @@ interface Body {
 export async function buildInternalApp(deps: ServerDeps, options: { logLevel?: string } = {}): Promise<FastifyInstance> {
   const app = Fastify({ logger: { level: options.logLevel ?? 'info' }, bodyLimit: 64 * 1024, ajv: { customOptions: { removeAdditional: false } } });
   app.setErrorHandler((error, request, reply) => {
-    if (error instanceof DomainError) return reply.status(error.status).send({ code: error.code, message: error.message, traceId: request.id });
+    // Spec 024 AC30: the public code (e.g. `executor-limit`) reaches the data plane, which maps it to the tool's text.
+    if (error instanceof DomainError) return reply.status(error.status).send({ code: error.publicCode, message: error.message, traceId: request.id });
     const e = error as { validation?: unknown; statusCode?: number };
     if (e.validation !== undefined) return reply.status(400).send({ code: 'invalid', message: '请求参数无效', traceId: request.id });
     if (e.statusCode !== undefined && e.statusCode < 500) return reply.status(e.statusCode).send({ code: 'invalid', message: '请求无效', traceId: request.id });
@@ -66,8 +67,23 @@ export async function buildInternalApp(deps: ServerDeps, options: { logLevel?: s
       postSessionEvent: async (req, reply) => {
         const b = req.body as { tenantId: string; sessionId: string; type: 'pep.decision'; payload: Record<string, unknown> };
         if (!(await deps.sessions.isActive(b.tenantId, b.sessionId))) throw new DomainError('not-found', '会话不存在或已结束');
+        // Spec 024 AC11: an executor's decision goes to its parent's stream with the executor id; the child writes none.
+        const child = await deps.executors?.parentOf(b.tenantId, b.sessionId);
+        if (child !== undefined) {
+          if (!(await deps.sessions.isActive(b.tenantId, child.parentSessionId))) throw new DomainError('not-found', '会话不存在或已结束');
+          await deps.sessions.events.append(b.tenantId, child.parentSessionId, b.type, { ...b.payload, executorId: child.executorId });
+          return reply.status(204).send();
+        }
         await deps.sessions.events.append(b.tenantId, b.sessionId, b.type, b.payload);
         return reply.status(204).send();
+      },
+      createExecutor: async (req, reply) => {
+        const b = req.body as { context: CredentialContext; executorId: string; task: string; tools?: string[] };
+        if (deps.executors === undefined) throw new DomainError('unavailable', '执行者暂不可用，请稍后再试', { publicCode: 'executor-unavailable' });
+        // The context's parentSessionId is never used: the executor service reads the caller's row (AC2).
+        await live(b.context);
+        const out = await deps.executors.start(b.context, { executorId: b.executorId, task: b.task, ...(b.tools === undefined ? {} : { tools: b.tools }) });
+        return reply.status(201).send(out);
       },
     },
     authenticate,

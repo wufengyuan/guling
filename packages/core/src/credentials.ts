@@ -11,7 +11,8 @@ export interface CredentialContext {
 }
 
 export interface CredentialStore {
-  insert(hash: string, ctx: CredentialContext): Promise<void>;
+  /** `expiresAt` (spec 024 AC4): an executor credential expires at the executor's deadline; absent = the store default. */
+  insert(hash: string, ctx: CredentialContext, expiresAt?: Date): Promise<void>;
   /** Unrevoked credentials of active members/spaces/tenants; no tenant context needed. */
   lookup(hash: string): Promise<CredentialContext | undefined>;
   revoke(tenantId: string, hash: string): Promise<void>;
@@ -46,9 +47,9 @@ export class CredentialService {
     return credentialHash(credential);
   }
 
-  async issue(ctx: CredentialContext): Promise<string> {
+  async issue(ctx: CredentialContext, opts: { expiresAt?: Date } = {}): Promise<string> {
     const credential = randomToken(this.suite.credentialPrefixes.kernel);
-    await this.store.insert(credentialHash(credential), ctx);
+    await this.store.insert(credentialHash(credential), ctx, opts.expiresAt);
     return credential;
   }
 

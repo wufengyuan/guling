@@ -7,7 +7,7 @@ const input = (over: Partial<PolicyInput> = {}): PolicyInput => ({
   roles: ['member', 'doctor'],
   toolAllowlist: { doctor: ['his_lab_query', 'his_order_draft'] },
   purpose: 'clinical',
-  executor: false,
+  executor: null,
   identifyingArgs: false,
   scope: { space: 'own', breakGlass: false, breakGlassElapsedSeconds: 0, breakGlassMinutes: 0, breakGlassCap: 0, regularMember: true, viaGrant: false },
   ...over,
@@ -34,8 +34,18 @@ describe('REQ-DP-002 / REQ-DP-003 规则 PDP（规格 010 AC3）', () => {
     expect(forbiddenTool('mcp__guling__his_lab_query')).toBe(false);
   });
 
-  it('executor sessions may not call connector tools yet (step 4.10)', () => {
-    expect(decide(input({ executor: true })).decision).toBe('deny');
+  it('REQ-DP-002 执行者规则：内置、写、工具子集、交出 L3 后的域外连接器、级别上限', () => {
+    const ex = (over: Partial<NonNullable<PolicyInput['executor']>> = {}) => ({ inDomain: true, tools: null, l3Served: false, connectorInDomain: true, ...over });
+    expect(decide(input({ executor: ex(), tool: tool({ name: 'ask_user', connector: null, tool: 'ask_user', level: 'L0' }) })).decision).toBe('deny');
+    expect(decide(input({ executor: ex(), tool: tool({ name: 'his_order_draft', tool: 'order_draft', kind: 'write' }) })).reason).toBe('执行者会话只能读取');
+    expect(decide(input({ executor: ex({ tools: ['his_other'] }) })).reason).toBe('不在本次委派的工具范围内');
+    expect(decide(input({ executor: ex({ tools: ['his_lab_query'] }) })).decision).toBe('allow');
+    expect(decide(input({ executor: ex({ l3Served: true, connectorInDomain: false }) })).reason).toBe('执行者已看过高敏数据，不能调用域外连接器');
+    expect(decide(input({ executor: ex({ l3Served: true }) })).decision).toBe('allow');
+    // Allowlist still applies to executors.
+    expect(decide(input({ executor: ex(), roles: ['member'] })).reason).toContain('未对你的角色开放');
+    expect(decide(input({ executor: ex(), tool: tool({ level: 'L3' }) }))).toMatchObject({ decision: 'allow', allowedLevel: 'L3' });
+    expect(decide(input({ executor: ex({ inDomain: false }), tool: tool({ level: 'L3' }) }))).toMatchObject({ decision: 'deny', allowedLevel: 'L2' });
   });
 
   it('purpose × level: research up to L1, clinical and qc_audit up to L2, L3 never in this step', () => {

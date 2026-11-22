@@ -118,9 +118,10 @@ export class PgCredentialStore implements CredentialStore {
   constructor(db: Database) {
     this.db = db;
   }
-  async insert(hash: string, c: CredentialContext): Promise<void> {
+  async insert(hash: string, c: CredentialContext, expiresAt?: Date): Promise<void> {
     await this.db.withTenant(c.tenantId, (tx) =>
-      tx.query('insert into kernel_credentials (credential_hash, tenant_id, member_id, space_id, session_id, instance_id, parent_session_id) values ($1, $2, $3, $4, $5, $6, $7)', [
+      // Spec 024 AC4: an executor credential expires at its deadline (otherwise the column default).
+      tx.query('insert into kernel_credentials (credential_hash, tenant_id, member_id, space_id, session_id, instance_id, parent_session_id, expires_at) values ($1, $2, $3, $4, $5, $6, $7, coalesce($8, now() + interval \'7 days\'))', [
         hash,
         c.tenantId,
         c.memberId,
@@ -128,6 +129,7 @@ export class PgCredentialStore implements CredentialStore {
         c.sessionId,
         c.instanceId,
         c.parentSessionId,
+        expiresAt ?? null,
       ]),
     );
   }

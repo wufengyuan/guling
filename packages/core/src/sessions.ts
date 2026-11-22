@@ -32,7 +32,8 @@ export interface PersonalSessionConfig {
   executable: ExecutableContentSource;
   /** `GET /internal/v1/spaces/{id}/data-profile` (asked only with executable content); any failure counts as involved. */
   involvesPatientData?(tenantId: string, spaceId: string): Promise<boolean>;
-  turns: { begin(tenantId: string, sessionId: string): Promise<void>; end(tenantId: string, sessionId: string, instanceId: string): Promise<void>; seen?(tenantId: string, sessionId: string): Promise<void> };
+  /** `begin` may return the turn id it wrote; `origin` (spec 024 AC23) marks a turn opened by an executor's result. */
+  turns: { begin(tenantId: string, sessionId: string, origin?: 'human' | 'executor'): Promise<string | void>; end(tenantId: string, sessionId: string, instanceId: string): Promise<void>; seen?(tenantId: string, sessionId: string): Promise<void> };
   /** Spec 040: the effective plugin set (production default: none), the space's "本地工具" switch, the permission service. */
   plugins?: EffectivePluginSetSource;
   localTools?(tenantId: string, spaceId: string): Promise<boolean>;
@@ -135,6 +136,8 @@ export interface SessionRecord {
   presetRevision?: number | null;
   /** Spec 038 snapshot (immutable after insert): the bound plugin drafts; non-null = plugin trial session. */
   pluginDrafts?: PluginDraftBinding[] | null;
+  /** Spec 024: an executor's child session names its parent (immutable). Children are never addressable through this service. */
+  parentSessionId?: string | null;
 }
 
 /** Why the platform closes a session on its own (closeSessions); the code reaches the audit row. */
@@ -330,6 +333,9 @@ export class SessionService {
   /** Spec 040 AC10: the end of each running personal turn (permission waits never outlive it). */
   private readonly turnDeadlines = new Map<string, Date>();
   private readonly endedListeners: ((tenantId: string, sessionId: string) => Promise<void> | void)[] = [];
+  private readonly cancelListeners: ((tenantId: string, sessionId: string) => Promise<void> | void)[] = [];
+  /** Spec 024 AC23: the running turn of each session (id and source); a personal turn's id is its turn marker. */
+  private readonly currentTurns = new Map<string, { id: string; origin: 'human' | 'executor' }>();
   private breakGlass: SessionBreakGlass | undefined;
   private presets: PresetSessionResolver | undefined;
   private plugins: PluginSessionResolver | undefined;
@@ -436,7 +442,7 @@ export class SessionService {
   }
 
   private async onRecovering(tenantId: string, instanceId: string): Promise<void> {
-    for (const s of await this.store.activeOnInstance(tenantId, instanceId)) {
+    for (const s of (await this.store.activeOnInstance(tenantId, instanceId)).filter((x) => (x.parentSessionId ?? null) === null)) {
       if (!this.recovering.has(s.id)) {
         let settle!: (ok: boolean) => void;
         const done = new Promise<boolean>((r) => (settle = r));
@@ -486,7 +492,8 @@ export class SessionService {
   }
 
   private async resumeAll(tenantId: string, instanceId: string, driver: KernelDriver): Promise<void> {
-    for (const s of await this.store.activeOnInstance(tenantId, instanceId)) {
+    // Spec 024 AC10: executor children never resume (the executor service interrupts them).
+    for (const s of (await this.store.activeOnInstance(tenantId, instanceId)).filter((x) => (x.parentSessionId ?? null) === null)) {
       let ok: boolean | SystemCloseReason = false;
       try {
         ok = await this.resumeOne(s, driver);
@@ -608,6 +615,8 @@ export class SessionService {
 
   private async onKernelEvent(instanceId: string, event: HarnessEvent): Promise<void> {
     if (event.sessionId === '*') return;
+    // Spec 024 AC11: executor-pool sessions are the executor service's (their content is never stored).
+    if (this.pool.instanceClassOf(instanceId) === 'executor') return;
     const key = mapKey(instanceId, event.sessionId);
     const target = this.byKernelSession.get(key);
     if (target === undefined) {
@@ -682,7 +691,7 @@ export class SessionService {
   }
 
   private async interruptInstance(tenantId: string, instanceId: string): Promise<void> {
-    for (const s of await this.store.activeOnInstance(tenantId, instanceId)) await this.interruptSession(tenantId, instanceId, s, false);
+    for (const s of (await this.store.activeOnInstance(tenantId, instanceId)).filter((x) => (x.parentSessionId ?? null) === null)) await this.interruptSession(tenantId, instanceId, s, false);
     for (const [sessionId, entry] of Array.from(this.recovering)) if (entry.instanceId === instanceId) this.settleRecovery(sessionId, false);
   }
 
@@ -1030,6 +1039,11 @@ export class SessionService {
       if (target === undefined) return 'reject';
       const s = await this.store.get(target.tenantId, target.sessionId).catch(() => undefined);
       if (s === undefined || s.status !== 'active') return 'reject';
+      // Spec 024 AC23 (review H1): nothing needing an approval in a turn opened by an executor's result.
+      if (this.currentTurns.get(s.id)?.origin === 'executor') {
+        await auditOrAlert(this.audit, { type: 'tool.denied', tenantId: s.tenantId, actor: 'system', target: s.id, after: { tool: 'kernel-permission', decision: 'deny', reason: 'executor-turn-restricted' } }, this.log);
+        return 'reject';
+      }
       const turnDeadline = this.turnDeadlines.get(s.id);
       // The class comes from the session row (database-guarded to match the instance), never from the driver alone.
       const cls = s.kind === 'authoring' ? 'authoring' : 'personal';
@@ -1233,7 +1247,8 @@ export class SessionService {
   /** Ownership only: closing must stay possible after access to the space ended. */
   private async owned(p: Principal, sessionId: string): Promise<SessionRecord> {
     const s = await this.store.get(p.tenantId, sessionId);
-    if (s === undefined || s.memberId !== p.memberId) throw new DomainError('not-found', '会话不存在');
+    // Spec 024 AC3: an executor's child session is not addressable (404 for its owner too).
+    if (s === undefined || s.memberId !== p.memberId || (s.parentSessionId ?? null) !== null) throw new DomainError('not-found', '会话不存在');
     if (s.status === 'active' && s.expiresAt <= this.clock.now()) {
       await this.closeRecord(s, '会话已到期，请新建会话', 'system');
       return { ...s, status: 'closed' };
@@ -1247,7 +1262,7 @@ export class SessionService {
     for (const spaceId of new Set(all.map((s) => s.spaceId))) {
       if (await this.tenancy.assertCanEnterSpace(p, spaceId).then(() => true, () => false)) allowed.add(spaceId);
     }
-    return all.filter((s) => allowed.has(s.spaceId));
+    return all.filter((s) => allowed.has(s.spaceId) && (s.parentSessionId ?? null) === null);
   }
 
   /** Whether an open event stream may keep running (re-checked on every heartbeat). */
@@ -1274,14 +1289,19 @@ export class SessionService {
    * Internal entry without a principal (spec 004: approval results). Queues the text like a user message when
    * the session is active; returns false when it is not, or when the queue is full.
    */
-  async deliver(tenantId: string, sessionId: string, text: string, origin: 'approval'): Promise<boolean> {
+  async deliver(tenantId: string, sessionId: string, text: string, origin: 'approval' | 'executor', extra: { executorId?: string; mode?: string } = {}): Promise<boolean> {
     const s = await this.store.get(tenantId, sessionId);
-    if (s === undefined || s.status !== 'active' || s.expiresAt <= this.clock.now() || this.recovering.has(s.id) || this.pool.driverOf(s.instanceId) === undefined) return false;
-    return (await this.enqueue(s, text, origin)) !== undefined;
+    if (s === undefined || (s.parentSessionId ?? null) !== null || s.status !== 'active' || s.expiresAt <= this.clock.now() || this.recovering.has(s.id) || this.pool.driverOf(s.instanceId) === undefined) return false;
+    return (await this.enqueue(s, text, origin, extra)) !== undefined;
+  }
+
+  /** Spec 024 AC23: the running turn of a session (id and source), undefined outside a turn. */
+  turnOf(sessionId: string): { id: string; origin: 'human' | 'executor' } | undefined {
+    return this.currentTurns.get(sessionId);
   }
 
   /** Serial per-session queue (bounded). Returns the queue depth, or undefined when full. */
-  private async enqueue(s: SessionRecord, text: string, origin: 'approval' | undefined): Promise<number | undefined> {
+  private async enqueue(s: SessionRecord, text: string, origin: 'approval' | 'executor' | undefined, extra: { executorId?: string; mode?: string } = {}): Promise<number | undefined> {
     const driver = this.driverFor(s);
     // Spec 020 M6: no message reaches the kernel unless its events can be encrypted (503 crypto-unavailable).
     await this.cryptoGate?.(s.tenantId);
@@ -1290,7 +1310,7 @@ export class SessionService {
     q.depth++;
     this.queues.set(s.id, q);
     try {
-      await this.events.append(s.tenantId, s.id, 'user.message', origin === undefined ? { text } : { text, origin });
+      await this.events.append(s.tenantId, s.id, 'user.message', origin === undefined ? { text } : { text, origin, ...(extra.executorId === undefined ? {} : { executorId: extra.executorId }), ...(extra.mode === undefined ? {} : { mode: extra.mode }) });
     } catch (error) {
       q.depth--; // the slot was never used: do not leak it
       throw error;
@@ -1298,7 +1318,7 @@ export class SessionService {
     if (s.title === null && origin === undefined) await this.store.setTitle(s.tenantId, s.id, titleFrom(text)).catch(() => undefined);
     q.tail = q.tail
       .catch(() => undefined)
-      .then(() => this.runTurn(s, driver, text))
+      .then(() => this.runTurn(s, driver, text, origin === 'executor' ? 'executor' : 'human'))
       .catch(async () => {
         await this.events.append(s.tenantId, s.id, 'turn.failed', { message: '本轮处理失败' }).catch(() => undefined);
       })
@@ -1313,14 +1333,21 @@ export class SessionService {
    * write does not start the turn), the turn is bounded to 30 minutes (cancelled, audited `session.turn-timeout`) and the
    * marker is cleared at the end together with the instance's `last_turn_ended_at`.
    */
-  private async runTurn(s: SessionRecord, driver: KernelDriver, text: string): Promise<void> {
+  private async runTurn(s: SessionRecord, driver: KernelDriver, text: string, origin: 'human' | 'executor' = 'human'): Promise<void> {
     const cfg = typeof this.config.personal === 'object' && personalHostClass(this.pool.instanceClassOf(s.instanceId)) ? this.config.personal : undefined;
     if (cfg === undefined) {
-      await driver.prompt(s.kernelSessionId!, text);
+      // Spec 024 AC23: shared-instance sessions have no turn marker; the server keeps the turn (id, source) in memory.
+      this.currentTurns.set(s.id, { id: crypto.randomUUID(), origin });
+      try {
+        await driver.prompt(s.kernelSessionId!, text);
+      } finally {
+        this.currentTurns.delete(s.id);
+      }
       return;
     }
     try {
-      await cfg.turns.begin(s.tenantId, s.id);
+      const turnId = await cfg.turns.begin(s.tenantId, s.id, origin);
+      this.currentTurns.set(s.id, { id: typeof turnId === 'string' ? turnId : crypto.randomUUID(), origin });
     } catch (error) {
       this.log({ level: 'alert', event: 'session.turn-marker-failed', tenantId: s.tenantId, sessionId: s.id });
       throw error;
@@ -1341,6 +1368,7 @@ export class SessionService {
       clearTimeout(timer);
       if (seen !== undefined) clearInterval(seen);
       this.turnDeadlines.delete(s.id);
+      this.currentTurns.delete(s.id);
       await this.endTurn(cfg, s);
     }
   }
@@ -1384,6 +1412,13 @@ export class SessionService {
   async cancel(p: Principal, sessionId: string): Promise<void> {
     const s = await this.get(p, sessionId);
     await this.driverFor(s).cancel(s.kernelSessionId!);
+    // Spec 024 AC10: "停止" in the parent cascades to its running executors.
+    for (const listener of this.cancelListeners) await Promise.resolve(listener(s.tenantId, s.id)).catch((error: unknown) => this.log({ level: 'alert', event: 'session.cancel-listener-failed', tenantId: s.tenantId, sessionId: s.id, error: String(error) }));
+  }
+
+  /** Called after the user cancelled a session's turn (spec 024: the executors of the session are cancelled too). */
+  onSessionCancelled(listener: (tenantId: string, sessionId: string) => Promise<void> | void): void {
+    this.cancelListeners.push(listener);
   }
 
   async close(p: Principal, sessionId: string): Promise<void> {
@@ -1435,7 +1470,7 @@ export class SessionService {
     for (const id of new Set(sessionIds)) {
       try {
         const s = await this.store.get(tenantId, id);
-        if (s === undefined || (s.status !== 'active' && s.status !== 'starting')) continue;
+        if (s === undefined || (s.status !== 'active' && s.status !== 'starting') || (s.parentSessionId ?? null) !== null) continue;
         await this.closeRecord(s, text, 'system', reason === 'grant-ended' ? undefined : reason);
         closed++;
       } catch (error) {
@@ -1456,7 +1491,8 @@ export class SessionService {
       try {
         const s = await this.store.get(item.tenantId, item.id);
         // Starting sessions too (spec 017 review L4): a member who lost access must not keep a session being opened.
-        if (s === undefined || (s.status !== 'active' && s.status !== 'starting')) continue;
+        // Spec 024: an executor's child session is ended by the executor service only (it writes no events).
+        if (s === undefined || (s.status !== 'active' && s.status !== 'starting') || (s.parentSessionId ?? null) !== null) continue;
         await this.closeRecord(s, item.reason === 'expired' ? '会话已到期，请新建会话' : '账号或空间已停用、或已无权进入该空间，会话已关闭', 'system');
         closed++;
       } catch (error) {

@@ -43,7 +43,7 @@ describe('AC12 数据网关的判定', () => {
     const t = toolOf();
     const allow = dataAllowlist({ member: ['synth_x'] }, ['member', 'doctor'], t);
     expect(allow).toEqual({ member: ['synth_x', 'dp.abcdefghijklmnop.count_by_ward'], doctor: ['dp.abcdefghijklmnop.count_by_ward'] });
-    const d = rulePdp({ tool: t, roles: ['member'], toolAllowlist: allow, purpose: 'clinical', executor: false, identifyingArgs: false, scope: { space: 'space', breakGlass: false, breakGlassElapsedSeconds: 0, breakGlassMinutes: 0, breakGlassCap: 0, regularMember: true, viaGrant: false } });
+    const d = rulePdp({ tool: t, roles: ['member'], toolAllowlist: allow, purpose: 'clinical', executor: null, identifyingArgs: false, scope: { space: 'space', breakGlass: false, breakGlassElapsedSeconds: 0, breakGlassMinutes: 0, breakGlassCap: 0, regularMember: true, viaGrant: false } });
     expect(d.decision).toBe('allow');
   });
 

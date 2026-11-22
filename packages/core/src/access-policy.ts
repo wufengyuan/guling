@@ -8,8 +8,10 @@ const LEVELS = ['L0', 'L1', 'L2', 'L3'] as const;
 type Level = (typeof LEVELS)[number];
 
 export interface PurposeRule {
-  /** Highest level the purpose may see (allowed level). */
+  /** Highest level the purpose may see in a root session (allowed level; ≤ kernelMaxLevel). */
   maxLevel: Level;
+  /** Spec 024 AC5 (policy v3): an executor's entitlement ceiling (maxLevel ≤ domainMaxLevel ≤ executorMaxLevel). */
+  domainMaxLevel: Level;
   /** Decision for write tools whose level is visible. */
   write: 'needs_approval' | 'deny';
   /** Calls carrying any non-empty value in a declared identifying parameter (`handleParams`). */
@@ -22,8 +24,12 @@ export interface PurposeRule {
 
 export interface AccessPolicy {
   version: number;
-  /** L3 is never open to the kernel (only to in-domain executors, step 4.10). */
+  /** Root sessions only: L3 is never open to them (≤ L2). */
   kernelMaxLevel: Level;
+  /** Spec 024 AC5: executors whose execution model is in the domain (kernelMaxLevel ≤ executorMaxLevel ≤ L3). */
+  executorMaxLevel: Level;
+  /** Free text from an executor that was served L3 may reach a parent whose route may leave the domain. Needs security approval. */
+  l3FreeTextToEgressParent: boolean;
   purposes: Record<Purpose, PurposeRule>;
 }
 
@@ -54,10 +60,13 @@ const fail = (why: string): never => {
 export function checkPolicy(p: AccessPolicy): AccessPolicy {
   if (!isPlain(p)) fail('not an object');
   const keys = Object.keys(p);
-  if (keys.length !== 3 || !['version', 'kernelMaxLevel', 'purposes'].every((k) => Object.hasOwn(p, k))) fail('unexpected top-level keys');
+  if (keys.length !== 5 || !['version', 'kernelMaxLevel', 'executorMaxLevel', 'l3FreeTextToEgressParent', 'purposes'].every((k) => Object.hasOwn(p, k))) fail('unexpected top-level keys');
   if (typeof p.version !== 'number' || !Number.isInteger(p.version) || p.version < 1) fail('version must be a positive integer');
   if (!isLevel(p.kernelMaxLevel)) fail(`unknown kernelMaxLevel ${String(p.kernelMaxLevel)}`);
   if (rank(p.kernelMaxLevel) > rank('L2')) fail('kernelMaxLevel above L2');
+  if (!isLevel(p.executorMaxLevel)) fail(`unknown executorMaxLevel ${String(p.executorMaxLevel)}`);
+  if (rank(p.executorMaxLevel) < rank(p.kernelMaxLevel)) fail('executorMaxLevel below kernelMaxLevel');
+  if (typeof p.l3FreeTextToEgressParent !== 'boolean') fail('l3FreeTextToEgressParent must be a boolean');
   if (!isPlain(p.purposes)) fail('purposes must be an object');
   const names = Object.keys(p.purposes);
   for (const name of POLICY_PURPOSES) if (!Object.hasOwn(p.purposes, name)) fail(`missing purpose ${name}`);
@@ -67,9 +76,12 @@ export function checkPolicy(p: AccessPolicy): AccessPolicy {
     if (!isPlain(r)) fail(`${name}: rule must be an object`);
     const rule = r as Record<string, unknown>;
     const ruleKeys = Object.keys(rule);
-    if (ruleKeys.length !== 5 || !['maxLevel', 'write', 'handleArgs', 'breakGlass', 'reveal'].every((k) => Object.hasOwn(rule, k))) fail(`${name}: unexpected rule keys`);
+    if (ruleKeys.length !== 6 || !['maxLevel', 'domainMaxLevel', 'write', 'handleArgs', 'breakGlass', 'reveal'].every((k) => Object.hasOwn(rule, k))) fail(`${name}: unexpected rule keys`);
     if (!isLevel(rule.maxLevel)) fail(`${name}: unknown level ${String(rule.maxLevel)}`);
     if (rank(rule.maxLevel as Level) > rank(p.kernelMaxLevel)) fail(`${name}: maxLevel above kernelMaxLevel`);
+    if (!isLevel(rule.domainMaxLevel)) fail(`${name}: unknown domainMaxLevel ${String(rule.domainMaxLevel)}`);
+    if (rank(rule.domainMaxLevel as Level) < rank(rule.maxLevel as Level)) fail(`${name}: domainMaxLevel below maxLevel`);
+    if (rank(rule.domainMaxLevel as Level) > rank(p.executorMaxLevel)) fail(`${name}: domainMaxLevel above executorMaxLevel`);
     if (rule.write !== 'needs_approval' && rule.write !== 'deny') fail(`${name}: unknown write rule ${String(rule.write)}`);
     if (rule.handleArgs !== 'allow' && rule.handleArgs !== 'deny') fail(`${name}: unknown handleArgs rule ${String(rule.handleArgs)}`);
     if (typeof rule.breakGlass !== 'boolean') fail(`${name}: breakGlass must be a boolean`);
@@ -84,16 +96,19 @@ export function checkPolicy(p: AccessPolicy): AccessPolicy {
 export const isChecked = (p: AccessPolicy): boolean => CHECKED.has(p);
 
 /**
- * Policy version 2 (spec 017 AC2; spec 023 AC1 adds `reveal`, the 66 decision cells are unchanged). qc_audit is `none`
- * until compliance confirms it (coordinator decision 2026-11-15; opening it needs the next policy version).
+ * Policy version 3 (spec 017 AC2; spec 023 AC1 `reveal`; spec 024 AC5 executor ceilings — the 66 root decision cells and
+ * the reveal column are unchanged). qc_audit `reveal` stays `none` and its domainMaxLevel L2 until compliance confirms it
+ * (opening either needs the next policy version).
  */
 export const ACCESS_POLICY: AccessPolicy = checkPolicy({
-  version: 2,
+  version: 3,
   kernelMaxLevel: 'L2',
+  executorMaxLevel: 'L3',
+  l3FreeTextToEgressParent: false,
   purposes: {
-    clinical: { maxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: true, reveal: 'identifiers' },
-    qc_audit: { maxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: false, reveal: 'none' },
-    research: { maxLevel: 'L1', write: 'deny', handleArgs: 'deny', breakGlass: false, reveal: 'none' },
+    clinical: { maxLevel: 'L2', domainMaxLevel: 'L3', write: 'needs_approval', handleArgs: 'allow', breakGlass: true, reveal: 'identifiers' },
+    qc_audit: { maxLevel: 'L2', domainMaxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: false, reveal: 'none' },
+    research: { maxLevel: 'L1', domainMaxLevel: 'L1', write: 'deny', handleArgs: 'deny', breakGlass: false, reveal: 'none' },
   },
 });
 

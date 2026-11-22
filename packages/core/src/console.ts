@@ -4,6 +4,7 @@ import { auditCategoryRule, type AuditCategoryRule } from './audit/categories.ts
 import { INTL_AUDIT_ALGS, verifyAuditChain, type AuditRow, type AuditSink, type ChainCheck, directTransactor, type Transactor } from './audit.ts';
 import { authorize, can, type Principal } from './authz.ts';
 import { DomainError } from './errors.ts';
+import { classifyModelDomain } from './model-domain.ts';
 import type { Purpose } from './sessions.ts';
 
 export interface SpaceConfig {
@@ -227,8 +228,9 @@ export function spaceConfigOf(raw: Record<string, unknown>): SpaceConfig {
  * OR a backend name the file does not have — by name, no longer by kind. Without a backends file (older call sites,
  * spec 013): anything not one of the in-domain kinds sim / ollama.
  */
+// Spec 024 AC6: with a backends file, the same judgement as the executor PEP (classifyModelDomain).
 export const possiblyEgress = (m: { egress: boolean; backend: string }, backends?: ReadonlyMap<string, { egress: boolean }>): boolean =>
-  m.egress || (backends === undefined ? m.backend !== 'sim' && m.backend !== 'ollama' : backends.get(m.backend)?.egress !== false);
+  backends === undefined ? m.egress || (m.backend !== 'sim' && m.backend !== 'ollama') : classifyModelDomain('', m, backends) === 'maybe-egress';
 
 const changedKeys = (before: SpaceConfig, after: SpaceConfig): string[] =>
   (Object.keys(DEFAULT_SPACE_CONFIG) as (keyof SpaceConfig)[]).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));

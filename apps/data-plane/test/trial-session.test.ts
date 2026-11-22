@@ -101,7 +101,7 @@ describe('REQ-FAC-002 试跑会话写不执行且无待办', () => {
   it('a write tool the policy would let through as allow is still not executed (write category OR needs_approval)', async () => {
     const s = await setup();
     const bus = s.bus as unknown as { pdp: unknown };
-    bus.pdp = () => ({ decision: 'needs_approval', reason: 'x', allowedLevel: 'L1', scope: 'own', scopeRaised: false, policy: 2 });
+    bus.pdp = () => ({ decision: 'needs_approval', reason: 'x', allowedLevel: 'L1', scope: 'own', scopeRaised: false, policy: 3 });
     // A read-kind tool decided needs_approval is skipped too.
     const r = await s.call('synth_lab_results');
     expect(r.text).toBe('试跑会话不执行写操作，未创建待办');

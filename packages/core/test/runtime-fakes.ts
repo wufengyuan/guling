@@ -129,9 +129,12 @@ export class MemoryKernels implements KernelRegistry {
   nonprodAdapter: HangableAdapter | undefined;
   /** false: no nonprod host is configured (trial sessions are unavailable, never placed on a production host). */
   nonprod = true;
+  /** Spec 024: a tenant-pinned executor host per version (runtime-dsh-exec); off by default. */
+  executor = false;
   resolve(v: string, hostClass: HostClass = 'production') {
     if (v !== '1.0.0' && v !== '2.0.0') return undefined;
     if (hostClass === 'personal') return { adapter: this.adapter as KernelAdapter, host: 'personal' };
+    if (hostClass === 'executor') return this.executor ? { adapter: this.adapter as KernelAdapter, host: `http://rh-exec-${v}` } : undefined;
     if (hostClass === 'production') return { adapter: this.adapter as KernelAdapter, host: `http://rh-${v}` };
     return this.nonprod ? { adapter: (this.nonprodAdapter ?? this.adapter) as KernelAdapter, host: `http://rh-np-${v}`, modelGatewayUrl: 'http://gw-np/v1' } : undefined;
   }
@@ -142,7 +145,7 @@ export class MemoryKernels implements KernelRegistry {
     return ['1.0.0', '2.0.0'];
   }
   hosts() {
-    return this.versions().flatMap((v) => [{ host: `http://rh-${v}`, hostClass: 'production' as const }, ...(this.nonprod ? [{ host: `http://rh-np-${v}`, hostClass: 'nonprod' as const }] : [])]);
+    return this.versions().flatMap((v) => [{ host: `http://rh-${v}`, hostClass: 'production' as const }, ...(this.nonprod ? [{ host: `http://rh-np-${v}`, hostClass: 'nonprod' as const }] : []), ...(this.executor ? [{ host: `http://rh-exec-${v}`, hostClass: 'executor' as const }] : [])]);
   }
 }
 

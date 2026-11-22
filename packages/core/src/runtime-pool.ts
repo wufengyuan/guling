@@ -1,6 +1,6 @@
 // Runtime pool (ADR-0003, spec 003 AC1–AC3, AC8, AC9b): space-config-keyed DSH instances behind runtime-host.
 import { createHash, randomBytes } from 'node:crypto';
-import { withInstanceSecrets, type CompositionPolicy, type HarnessEvent, type KernelAdapter, type KernelDriver, type KernelProfile, type LaunchPlan, type StdioChannel } from '@guling/kernel-port';
+import { executorModelRouting, withInstanceSecrets, type CompositionPolicy, type HarnessEvent, type KernelAdapter, type KernelDriver, type KernelProfile, type LaunchPlan, type StdioChannel } from '@guling/kernel-port';
 import type { PluginArchiveRef } from './dsh-plugins/effective-set.ts';
 import { PreparationFailed, type PreparationPipeline } from './dsh-plugins/pipeline.ts';
 import { pluginSetUnavailable } from './dsh-plugins/effective-set.ts';
@@ -30,6 +30,8 @@ export interface InstanceRecord {
   trial?: boolean;
   /** Spec 039: absent = 'space' (or 'trial' when `trial`). */
   instanceClass?: InstanceClass;
+  /** Spec 024 AC1: the executor form of an executor-pool instance (`executorModelRouting` of its adapter). */
+  executorRouting?: 'per-session' | 'shared' | 'none';
   /** Personal instances: the personal host id (also in `host`). */
   hostId?: string;
   personal?: PersonalKey;
@@ -41,10 +43,10 @@ export interface InstanceRecord {
 }
 
 /** Routing dimension (ADR-0043): '' = space instances, 'trial' = the trial pool, 'personal' = personal instances (spec 039). */
-export type InstancePool = '' | 'trial' | 'personal' | 'authoring';
+export type InstancePool = '' | 'trial' | 'personal' | 'authoring' | `executor:${string}`;
 
 /** Runtime host class (ADR-0043 "非生产运行时宿主"): trial instances run only on non-production hosts; personal instances only on personal hosts. */
-export type HostClass = 'production' | 'nonprod' | 'personal' | 'personal-nonprod';
+export type HostClass = 'production' | 'nonprod' | 'personal' | 'personal-nonprod' | 'executor';
 
 /** `trial` → nonprod; `personal` → personal; `''` and `release:<id>` → production; anything else is refused (never a silent default). */
 export function hostClassOf(pool: string): HostClass {
@@ -52,6 +54,8 @@ export function hostClassOf(pool: string): HostClass {
   if (pool === 'personal') return 'personal';
   // Spec 043 AC2: authoring instances only on non-production personal hosts; no fallback to any other class.
   if (pool === 'authoring') return 'personal-nonprod';
+  // Spec 024 AC21: executor-pool instances only on the dedicated executor host class (runtime-dsh-exec).
+  if (pool.startsWith('executor:')) return 'executor';
   if (pool === '' || /^release:[0-9a-z-]{1,64}$/.test(pool)) return 'production';
   throw new DomainError('invalid', '实例池无效');
 }
@@ -59,8 +63,11 @@ export function hostClassOf(pool: string): HostClass {
 /** Spec 043: personal and authoring instances share the personal pool machinery (sandbox hosts, preparation). */
 const personalLike = (c: InstanceClass | undefined): boolean => c === 'personal' || c === 'authoring';
 export const authoringUnavailable = () => new DomainError('unavailable', '对话内创作暂不可用，请稍后再试', { publicCode: 'authoring-unavailable' });
-const classOfRecord = (r: Pick<InstanceRecord, 'trial' | 'instanceClass'>): HostClass => (r.instanceClass === 'authoring' ? 'personal-nonprod' : r.instanceClass === 'personal' ? 'personal' : r.trial === true ? 'nonprod' : 'production');
+const classOfRecord = (r: Pick<InstanceRecord, 'trial' | 'instanceClass'>): HostClass => (r.instanceClass === 'authoring' ? 'personal-nonprod' : r.instanceClass === 'personal' ? 'personal' : r.instanceClass === 'executor' ? 'executor' : r.trial === true ? 'nonprod' : 'production');
 const trialUnavailable = () => new DomainError('unavailable', '试跑实例暂不可用，请稍后再试', { publicCode: 'trial-unavailable' });
+export const executorUnavailable = () => new DomainError('unavailable', '执行者暂不可用，请稍后再试', { publicCode: 'executor-unavailable' });
+/** Spec 024 AC21: the executor pool key (space and execution model; an evaluation run gets its own instances). */
+export const executorPoolKey = (spaceId: string, model: string, evalRunId?: string): `executor:${string}` => `executor:${spaceId}:${model}${evalRunId === undefined ? '' : `:eval:${evalRunId}`}`;
 export const personalUnavailable = () => new DomainError('unavailable', '个人实例暂不可用，请稍后再试', { publicCode: 'personal-unavailable' });
 export const personalCapacity = () => new DomainError('rate-limited', '个人实例宿主容量不足，请稍后再试', { publicCode: 'personal-capacity' });
 export const personalLimit = () => new DomainError('rate-limited', '已达到个人实例名额上限，请关闭不用的会话后再试', { publicCode: 'personal-instance-limit' });
@@ -94,6 +101,15 @@ export interface RuntimeLauncher {
    * starts a fresh one. Rejects when the host refuses (409 instances-running, 404 on production hosts) or is unreachable.
    */
   recycle?(host: string): Promise<void>;
+  /**
+   * Spec 024 AC21 / AC29 / AC31: the executor host's one-shot working directories (`executor-work/<tenant>/<executor>`; the
+   * fixed AGENTS.md only). Absent: executors are unavailable.
+   */
+  executorWork?: {
+    prepare(host: string, tenantId: string, executorId: string, input: { instructions: string; rootMarker: string }): Promise<string>;
+    remove(host: string, tenantId: string, executorId: string): Promise<void>;
+    purge(host: string, keep: readonly { tenantId: string; executorId: string }[]): Promise<number>;
+  };
 }
 
 export interface KernelBinding {
@@ -149,6 +165,10 @@ export interface PoolOptions {
   /** How long to wait for the supervisor to observe a recycled nonprod host (default 30 s) and how often to ask. */
   recycleTimeoutMs?: number;
   recyclePollMs?: number;
+  /** Spec 024 AC21: live executor-pool instances per tenant (EXECUTOR_POOL_MAX_INSTANCES, default 2). */
+  executorMaxInstances?: number;
+  /** An executor-pool instance without sessions this long is stopped (EXECUTOR_POOL_IDLE_MINUTES, default 10 min). */
+  executorIdleMs?: number;
   /** Spec 039: bound on a personal cold start (PERSONAL_START_TIMEOUT_MS, default 30 s). */
   personalStartTimeoutMs?: number;
   /** PERSONAL_TENANT_MAX_DEFAULT (default 8). */
@@ -283,6 +303,8 @@ export class RuntimePool {
   private readonly trialMax: number;
   private readonly trialIdleMs: number;
   private readonly trialCooldownMs: number;
+  private readonly executorMax: number;
+  private readonly executorIdleMs: number;
   /** Trial routes given up: route key → until (ms). */
   private readonly cooldowns = new Map<string, number>();
   private readonly personalHosts: PersonalHosts | undefined;
@@ -339,6 +361,8 @@ export class RuntimePool {
     this.trialMax = options.trialMaxInstances ?? 2;
     this.trialIdleMs = options.trialIdleMs ?? 5 * 60_000;
     this.trialCooldownMs = options.trialCooldownMs ?? 5 * 60_000;
+    this.executorMax = options.executorMaxInstances ?? 2;
+    this.executorIdleMs = options.executorIdleMs ?? 10 * 60_000;
     this.launchTimeoutMs = options.launchTimeoutMs ?? 60_000;
     this.recycleTimeoutMs = options.recycleTimeoutMs ?? 30_000;
     this.recyclePollMs = options.recyclePollMs ?? 500;
@@ -513,15 +537,67 @@ export class RuntimePool {
           const cooling = until !== undefined && until > now;
           const running = [...this.live.values()].filter((l) => l.record.trial === true).length;
           if (cooling || running >= this.trialMax) throw trialUnavailable();
-          await this.ensurePinned(binding.host, tenantId);
-          return this.start(tenantId, kernelVersion, routeKey, profile, 0, true);
+          await this.ensurePinned(binding.host, tenantId, trialUnavailable);
+          return this.start(tenantId, kernelVersion, routeKey, profile, 0, 'nonprod');
         });
       }
-      chosen ??= await this.start(tenantId, kernelVersion, routeKey, profile, 0, false);
+      chosen ??= await this.start(tenantId, kernelVersion, routeKey, profile, 0, 'production');
       chosen.record.activeSessions++;
       await this.store.setSessions(tenantId, chosen.record.id, chosen.record.activeSessions);
       return { instanceId: chosen.record.id, driver: chosen.driver };
     });
+  }
+
+  /**
+   * Spec 024 AC21 (ADR-0044, coordinator decisions 5, 7, 8): one session slot on an executor-pool instance keyed by
+   * (tenant, space, kernel version, execution model route[, evaluation run]), started on demand on the tenant-pinned
+   * executor host only. No room, no executor host, another tenant on it, or the tenant's instance cap: 503
+   * `executor-unavailable` (no queueing, 7.1). Never a space, trial or personal instance.
+   */
+  async acquireExecutor(input: { tenantId: string; spaceId: string; kernelVersion: string; profile: KernelProfile; model: string; evalRunId?: string }): Promise<{ instanceId: string; driver: KernelDriver; routing: 'per-session' | 'shared' | 'none'; host: string }> {
+    const { tenantId, kernelVersion, profile } = input;
+    const routeKey = routeKeyOf(tenantId, kernelVersion, profile, executorPoolKey(input.spaceId, input.model, input.evalRunId));
+    return this.withRouteLock(routeKey, async () => {
+      let chosen = [...this.live.values()]
+        .filter((l) => l.record.tenantId === tenantId && l.record.routeKey === routeKey && l.record.instanceClass === 'executor' && l.record.status === 'ready' && l.record.activeSessions < this.max && l.recovering === undefined)
+        .toSorted((a, b) => a.record.activeSessions - b.record.activeSessions)[0];
+      if (chosen === undefined) {
+        const binding = this.kernels.resolve(kernelVersion, 'executor');
+        if (binding === undefined || this.launcher.executorWork === undefined) throw executorUnavailable();
+        chosen = await this.withRouteLock(`host:${binding.host}`, async () => {
+          const mine = [...this.live.values()].filter((l) => l.record.instanceClass === 'executor' && l.record.tenantId === tenantId).length;
+          if (mine >= this.executorMax) throw executorUnavailable();
+          await this.ensurePinned(binding.host, tenantId, executorUnavailable);
+          return this.start(tenantId, kernelVersion, routeKey, profile, 0, 'executor');
+        });
+      }
+      chosen.record.activeSessions++;
+      await this.store.setSessions(tenantId, chosen.record.id, chosen.record.activeSessions);
+      return { instanceId: chosen.record.id, driver: chosen.driver, routing: chosen.record.executorRouting ?? 'none', host: chosen.record.host };
+    });
+  }
+
+  /** Spec 024 AC21: the executor's working directory on its instance's host (fixed AGENTS.md only). */
+  async prepareExecutorWork(instanceId: string, tenantId: string, executorId: string, input: { instructions: string; rootMarker: string }): Promise<string> {
+    const l = this.live.get(instanceId);
+    if (l === undefined || l.record.tenantId !== tenantId || l.record.instanceClass !== 'executor' || this.launcher.executorWork === undefined) throw executorUnavailable();
+    return this.launcher.executorWork.prepare(l.record.host, tenantId, executorId, input);
+  }
+
+  /** Removes an executor's working directory (failures are left to the purge job, AC31). */
+  async removeExecutorWork(host: string, tenantId: string, executorId: string): Promise<void> {
+    await this.launcher.executorWork?.remove(host, tenantId, executorId);
+  }
+
+  /** Spec 024 AC31: every executor host drops working directories not in `keep` (the unfinished executors). */
+  async purgeExecutorWork(keep: readonly { tenantId: string; executorId: string }[]): Promise<number> {
+    const work = this.launcher.executorWork;
+    if (work === undefined) return 0;
+    let removed = 0;
+    for (const { host } of this.kernels.hosts().filter((h) => h.hostClass === 'executor')) {
+      removed += await work.purge(host, keep).catch((error: unknown) => (this.log({ level: 'warn', event: 'executor.work-purge-failed', host, error: String(error) }), 0));
+    }
+    return removed;
   }
 
   // ── Personal instances (spec 039 design 2, 3.6) ──────────────────────────────────────────────────────────────
@@ -1309,11 +1385,11 @@ export class RuntimePool {
    * 503 trial-unavailable. Host idle → `POST /host/recycle`, then pin only once the supervisor observes a new instance
    * id with nothing but the baseline processes. Anything unverifiable refuses (constitution 4).
    */
-  private async ensurePinned(host: string, tenantId: string): Promise<void> {
+  private async ensurePinned(host: string, tenantId: string, unavailable: () => DomainError): Promise<void> {
     const supervisor = this.supervisors.get(host);
     if (supervisor === undefined) {
-      this.log({ level: 'alert', event: 'runtime.nonprod-unsupervised', host, instanceClass: 'nonprod' });
-      throw trialUnavailable();
+      this.log({ level: 'alert', event: 'runtime.nonprod-unsupervised', host, instanceClass: this.hostClassOfHost(host) });
+      throw unavailable();
     }
     const pin = this.pins.get(host);
     if (pin !== undefined && pin.tenantId === tenantId) {
@@ -1321,27 +1397,27 @@ export class RuntimePool {
       try {
         observed = (await this.verifyBounded(supervisor)).runnerInstance;
       } catch (error) {
-        this.log({ level: 'warn', event: 'runtime.supervisor-unavailable', host, instanceClass: 'nonprod', error: String(error) });
-        throw trialUnavailable();
+        this.log({ level: 'warn', event: 'runtime.supervisor-unavailable', host, instanceClass: this.hostClassOfHost(host), error: String(error) });
+        throw unavailable();
       }
       if (observed === pin.instance) return;
       await this.hostRestarted(host, observed);
     } else if (this.onHost(host).length > 0) {
-      throw trialUnavailable();
+      throw unavailable();
     }
-    await this.recycleAndPin(host, tenantId, supervisor);
+    await this.recycleAndPin(host, tenantId, supervisor, unavailable);
   }
 
-  private async recycleAndPin(host: string, tenantId: string, supervisor: SupervisorClient): Promise<void> {
-    if (this.launcher.recycle === undefined) throw trialUnavailable();
+  private async recycleAndPin(host: string, tenantId: string, supervisor: SupervisorClient, unavailable: () => DomainError): Promise<void> {
+    if (this.launcher.recycle === undefined) throw unavailable();
     this.pins.delete(host);
     let before: string;
     try {
       before = (await this.verifyBounded(supervisor)).runnerInstance;
       await this.launcher.recycle(host);
     } catch (error) {
-      this.log({ level: 'alert', event: 'runtime.nonprod-recycle-failed', host, instanceClass: 'nonprod', error: String(error) });
-      throw trialUnavailable();
+      this.log({ level: 'alert', event: 'runtime.nonprod-recycle-failed', host, instanceClass: this.hostClassOfHost(host), error: String(error) });
+      throw unavailable();
     }
     const deadline = Date.now() + this.recycleTimeoutMs;
     while (Date.now() < deadline) {
@@ -1356,8 +1432,8 @@ export class RuntimePool {
         return;
       }
     }
-    this.log({ level: 'alert', event: 'runtime.nonprod-recycle-unobserved', host, instanceClass: 'nonprod' });
-    throw trialUnavailable();
+    this.log({ level: 'alert', event: 'runtime.nonprod-recycle-unobserved', host, instanceClass: this.hostClassOfHost(host) });
+    throw unavailable();
   }
 
   /** The supervisor saw a new host instance under a pin: every instance on the host is treated as failed. */
@@ -1378,17 +1454,19 @@ export class RuntimePool {
     if (l.record.status === 'draining' && l.record.activeSessions === 0 && l.recovering === undefined) await this.stop(l, 'stopped');
   }
 
-  private async start(tenantId: string, kernelVersion: string, routeKey: string, requested: KernelProfile, restarts: number, trial = false): Promise<Live> {
-    const instanceClass: HostClass = trial ? 'nonprod' : 'production';
+  private async start(tenantId: string, kernelVersion: string, routeKey: string, requested: KernelProfile, restarts: number, instanceClass: 'production' | 'nonprod' | 'executor' = 'production'): Promise<Live> {
+    const trial = instanceClass === 'nonprod';
+    const executor = instanceClass === 'executor';
     const binding = this.kernels.resolve(kernelVersion, instanceClass);
     if (binding === undefined) {
       if (trial) throw trialUnavailable();
+      if (executor) throw executorUnavailable();
       throw new DomainError('invalid', `内核版本 ${kernelVersion} 不可用`);
     }
     // REQ-KER-005: the two classes differ only in the model gateway address (kernel-np listener for nonprod).
     const profile: KernelProfile = binding.modelGatewayUrl === undefined ? requested : { ...requested, modelGateway: { ...requested.modelGateway, baseUrl: binding.modelGatewayUrl } };
     const id = instanceIdOf(tenantId, routeKey);
-    const record: InstanceRecord = { id, tenantId, routeKey, kernelVersion, dialect: binding.adapter.descriptor.dialect, host: binding.host, status: 'starting', activeSessions: 0, restarts, trial };
+    const record: InstanceRecord = { id, tenantId, routeKey, kernelVersion, dialect: binding.adapter.descriptor.dialect, host: binding.host, status: 'starting', activeSessions: 0, restarts, trial, ...(executor ? { instanceClass: 'executor' as const, executorRouting: executorModelRouting(binding.adapter.capabilities) } : {}) };
     await this.store.insert(record);
     let plan: LaunchPlan;
     let channel: StdioChannel;
@@ -1420,6 +1498,7 @@ export class RuntimePool {
       await this.store.setStatus(tenantId, id, 'failed');
       await this.launcher.remove(binding.host, id).catch((e: unknown) => this.removeFailed(tenantId, id, binding.host, e, instanceClass));
       this.log({ event: 'instance.start-failed', tenantId, instanceId: id, instanceClass, error: String(error) });
+      if (executor) throw executorUnavailable();
       throw new DomainError('unavailable', '内核运行时暂不可用，请稍后再试');
     }
     const live: Live = {
@@ -1460,6 +1539,8 @@ export class RuntimePool {
   }
 
   private canRecoverInPlace(l: Live): boolean {
+    // Spec 024 AC10: executor sessions never resume — a crashed executor-pool instance fails and its executors are interrupted.
+    if (l.record.instanceClass === 'executor') return false;
     return l.adapter.capabilities.resume && l.plan.stateDirs.length > 0;
   }
 
@@ -1608,7 +1689,8 @@ export class RuntimePool {
     // ADR-0043: a failed trial instance is not restarted; its route cools down.
     if (l.record.trial === true) this.cooldowns.set(l.record.routeKey, this.clock.now().getTime() + this.trialCooldownMs);
     // Personal instances start on demand (the next session cold-starts the key); they are never restarted here.
-    else if (hadSessions && !this.stopped && !personalLike(l.record.instanceClass)) void this.restartRoute(l, 0);
+    // Spec 024: executor-pool instances start on demand (executors never resume, AC10).
+    else if (hadSessions && !this.stopped && !personalLike(l.record.instanceClass) && l.record.instanceClass !== 'executor') void this.restartRoute(l, 0);
   }
 
   private async restartRoute(l: Live, attempt: number): Promise<void> {
@@ -1703,8 +1785,9 @@ export class RuntimePool {
     let stopped = 0;
     for (const l of Array.from(this.live.values())) {
       if (host !== undefined && l.record.host !== host) continue;
-      if (l.record.trial !== true || l.record.activeSessions > 0 || l.recovering !== undefined || l.record.status !== 'ready' || now - l.idleSince < this.trialIdleMs) continue;
-      this.log({ event: 'instance.trial-idle-stopped', tenantId: l.record.tenantId, instanceId: l.record.id, instanceClass: 'nonprod' });
+      const executor = l.record.instanceClass === 'executor';
+      if ((l.record.trial !== true && !executor) || l.record.activeSessions > 0 || l.recovering !== undefined || l.record.status !== 'ready' || now - l.idleSince < (executor ? this.executorIdleMs : this.trialIdleMs)) continue;
+      this.log({ event: executor ? 'instance.executor-idle-stopped' : 'instance.trial-idle-stopped', tenantId: l.record.tenantId, instanceId: l.record.id, instanceClass: executor ? 'executor' : 'nonprod' });
       await this.stop(l, 'stopped');
       stopped++;
     }
@@ -1736,7 +1819,7 @@ export class RuntimePool {
   async reconcileRoutes(tenantId: string, liveRouteKeys: ReadonlySet<string>): Promise<void> {
     for (const l of Array.from(this.live.values())) {
       // Trial instances are keyed by draft routes and the pool, not by a space profile: they stop when idle instead.
-      if (l.record.tenantId === tenantId && l.record.status === 'ready' && l.record.trial !== true && !liveRouteKeys.has(l.record.routeKey)) await this.drain(tenantId, l.record.id);
+      if (l.record.tenantId === tenantId && l.record.status === 'ready' && l.record.trial !== true && l.record.instanceClass !== 'executor' && !liveRouteKeys.has(l.record.routeKey)) await this.drain(tenantId, l.record.id);
     }
   }
 

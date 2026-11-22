@@ -3,24 +3,25 @@ import { createHmac } from 'node:crypto';
 import type { CredentialContext, CredentialStore, LoginRecord, LoginStore, WebSessionRecord, WebSessionStore } from '../src/index.ts';
 
 export class MemoryCredentialStore implements CredentialStore {
-  rows = new Map<string, CredentialContext & { revoked: boolean }>();
+  rows = new Map<string, CredentialContext & { revoked: boolean; expiresAt?: Date }>();
   failNext = false;
-  async insert(hash: string, ctx: CredentialContext) {
-    this.rows.set(hash, { ...ctx, revoked: false });
+  async insert(hash: string, ctx: CredentialContext, expiresAt?: Date) {
+    this.rows.set(hash, { ...ctx, revoked: false, ...(expiresAt === undefined ? {} : { expiresAt }) });
   }
   async lookup(hash: string) {
     if (this.failNext) throw new Error('db down');
     const r = this.rows.get(hash);
     if (r === undefined || r.revoked) return undefined;
-    const { revoked: _r, ...ctx } = r;
+    const { revoked: _r, expiresAt: _e, ...ctx } = r;
     return ctx;
   }
   async revoke(_t: string, hash: string) {
     const r = this.rows.get(hash);
     if (r) r.revoked = true;
   }
+  /** Like PgCredentialStore: the session's own credentials and its executors' (spec 024 AC4 cascade). */
   async revokeSession(_t: string, sessionId: string) {
-    for (const r of this.rows.values()) if (r.sessionId === sessionId) r.revoked = true;
+    for (const r of this.rows.values()) if (r.sessionId === sessionId || r.parentSessionId === sessionId) r.revoked = true;
   }
   async revokeAllForMember(_t: string, memberId: string) {
     for (const r of this.rows.values()) if (r.memberId === memberId) r.revoked = true;

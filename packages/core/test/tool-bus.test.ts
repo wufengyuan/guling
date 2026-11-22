@@ -144,7 +144,7 @@ describe('REQ-DP-002 PEP 流水线（规格 010 AC2）', () => {
     const r = await call('his_ward_list', { q: 1 });
     expect(r).toEqual({ isError: false, text: '{"wards":["3 病区"]}' });
     expect(calls[0]!.claims).toEqual({ tenantId: T, spaceId: SPACE, memberId: MEMBER, sessionId: SESSION, purpose: 'clinical', scope: 'own', tool: 'his_ward_list', level: 'L2' });
-    expect(called(audits)).toEqual([{ tool: 'his_ward_list', decision: 'allow', reason: '允许', scope: 'own', policy: 2, level: 'L2' }]);
+    expect(called(audits)).toEqual([{ tool: 'his_ward_list', decision: 'allow', reason: '允许', scope: 'own', policy: 3, level: 'L2' }]);
     expect(audits[0]).toMatchObject({ actor: MEMBER, target: SESSION });
     expect(events).toEqual([{ tool: 'his_ward_list', decision: 'allow', reason: '允许' }]);
   });
@@ -172,7 +172,7 @@ describe('REQ-DP-002 PEP 流水线（规格 010 AC2）', () => {
     const id = (r.structured as { approvalId: string }).approvalId;
     expect(r.structured).toEqual({ status: 'pending_approval', approvalId: id });
     expect(r.text).toContain('已提交审批');
-    expect(called(audits)).toEqual([{ tool: 'his_order_draft', decision: 'needs_approval', reason: '写操作需要用户确认', approvalId: id, scope: 'own', policy: 2 }]);
+    expect(called(audits)).toEqual([{ tool: 'his_order_draft', decision: 'needs_approval', reason: '写操作需要用户确认', approvalId: id, scope: 'own', policy: 3 }]);
     expect(gatewayCalls).toEqual([`write:${id}`]);
     expect(calls).toEqual([]); // never executed before approval
   });
@@ -371,8 +371,8 @@ describe('NFR-PERF-002 单次上下文查询（规格 010 AC9）', () => {
     config = { toolAllowlist: { doctor: ['his_ward_list'] } };
     await bus.call(INSTANCE, credential, '张某 身份证 110…'.repeat(20), {});
     expect(audits.slice(1).map((a) => a.after)).toEqual([
-      { tool: 'his_ward_list', decision: 'deny', reason: '服务暂不可用', policy: 2 },
-      { tool: '<invalid>', decision: 'deny', reason: '工具不存在或暂不可用', policy: 2 },
+      { tool: 'his_ward_list', decision: 'deny', reason: '服务暂不可用', policy: 3 },
+      { tool: '<invalid>', decision: 'deny', reason: '工具不存在或暂不可用', policy: 3 },
     ]);
   });
 });
@@ -687,7 +687,7 @@ describe('REQ-TEN-005 research 的个体标识参数（规格 017 AC4）', () =>
       const b = await bus17({ purpose: 'research' });
       expect(await b.call('his_ward_stats', args)).toEqual({ isError: true, text: '该用途不能按个体标识查询' });
       expect(b.claims).toEqual([]);
-      expect(called(b.audits)).toEqual([{ tool: 'his_ward_stats', decision: 'deny', reason: '该用途不能按个体标识查询', scope: 'own', policy: 2 }]);
+      expect(called(b.audits)).toEqual([{ tool: 'his_ward_stats', decision: 'deny', reason: '该用途不能按个体标识查询', scope: 'own', policy: 3 }]);
     });
   }
 
@@ -733,7 +733,7 @@ describe('REQ-TEN-006 / REQ-TEN-007 数据范围义务与审计载荷（规格 0
     const b = await bus17({ ctx: { grantId: '77777777-7777-4777-8777-777777777777', regularMember: false } });
     await b.call('his_ward_list');
     expect(b.claims[0]!.scope).toBe('own');
-    expect(called(b.audits)[0]).toEqual({ tool: 'his_ward_list', decision: 'allow', reason: '允许', scope: 'own', policy: 2, level: 'L2', grantId: '77777777-7777-4777-8777-777777777777' });
+    expect(called(b.audits)[0]).toEqual({ tool: 'his_ward_list', decision: 'allow', reason: '允许', scope: 'own', policy: 3, level: 'L2', grantId: '77777777-7777-4777-8777-777777777777' });
     expect(b.events[0]).not.toHaveProperty('breakGlass');
   });
 
@@ -741,7 +741,7 @@ describe('REQ-TEN-006 / REQ-TEN-007 数据范围义务与审计载荷（规格 0
     const b = await bus17({ ctx: BG });
     await b.call('his_ward_list');
     expect(b.claims[0]!.scope).toBe('space');
-    expect(called(b.audits)[0]).toMatchObject({ scope: 'space', policy: 2, breakGlassId: BG.breakGlassId });
+    expect(called(b.audits)[0]).toMatchObject({ scope: 'space', policy: 3, breakGlassId: BG.breakGlassId });
     expect(b.events[0]).toEqual({ tool: 'his_ward_list', decision: 'allow', reason: '允许', breakGlass: true });
   });
 
@@ -749,14 +749,13 @@ describe('REQ-TEN-006 / REQ-TEN-007 数据范围义务与审计载荷（规格 0
     const b = await bus17({ ctx: BG });
     await b.call('his_order_draft', { drug: 'x' });
     const a = called(b.audits)[0]!;
-    expect(a).toMatchObject({ decision: 'needs_approval', scope: 'own', policy: 2 });
+    expect(a).toMatchObject({ decision: 'needs_approval', scope: 'own', policy: 3 });
     expect(a).not.toHaveProperty('breakGlassId');
     expect(b.events[0]).not.toHaveProperty('breakGlass');
   });
 
   it('no raise: executor credential, grant-only member, past min(duration, cap), cap 0, space default already space', async () => {
     for (const o of [
-      { parent: '88888888-8888-4888-8888-888888888888', ctx: BG },
       { ctx: { ...BG, regularMember: false, grantId: '77777777-7777-4777-8777-777777777777' } },
       { ctx: { ...BG, breakGlassElapsedSeconds: 30 * 60 } },
       { ctx: { ...BG, breakGlassMinutes: 120, breakGlassElapsedSeconds: 60 * 60 }, config: { breakGlassMaxMinutes: 60 } },
@@ -823,7 +822,6 @@ describe('NFR-SEC-003 PDP 故障注入与输出校验（规格 017 AC6）', () =
   const unfounded: [string, Parameters<typeof bus17>[0], string][] = [
     ['no break-glass', {}, 'his_ward_list'],
     ['write decision', { ctx: BG }, 'his_order_draft'],
-    ['executor session', { ctx: BG, parent: '88888888-8888-4888-8888-888888888888' }, 'his_ward_list'],
     ['scopeRaised false', { ctx: BG }, 'his_ward_list'],
   ];
   for (const [label, o, tool] of unfounded) {

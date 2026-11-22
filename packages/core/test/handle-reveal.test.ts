@@ -326,7 +326,7 @@ describe('REQ-AUD-001 显示审计（规格 023 AC8）', () => {
     await s.reveal([unknown]);
     const rows = s.ofType('handle.revealed');
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toEqual({ path: 'session', purpose: 'clinical', policy: 2, scope: 'own', revealed: [a], withheld: [{ handle: unknown, reason: 'not-disclosed' }] });
+    expect(rows[0]).toEqual({ path: 'session', purpose: 'clinical', policy: 3, scope: 'own', revealed: [a], withheld: [{ handle: unknown, reason: 'not-disclosed' }] });
     expect(rows[1]).toMatchObject({ revealed: [], withheld: [{ handle: unknown, reason: 'not-disclosed' }] });
     expect(s.audits.every((e) => e.actor === M && e.target === S)).toBe(true);
     expect(JSON.stringify(s.audits)).not.toContain('SYN00000071');

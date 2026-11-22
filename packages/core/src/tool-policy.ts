@@ -27,6 +27,8 @@ export interface ToolDescriptor {
   handleParams?: Record<string, string>;
   /** Spec 038: a plugin tool — which runner serves it and what it binds (never part of the PDP input). */
   plugin?: PluginToolRef;
+  /** Spec 024 AC5 / AC7: the deployment declares the connector in the domain (`CONNECTORS[].domain`; never self-reported). */
+  connectorInDomain?: boolean;
   /** Spec 027 AC8: the deployment declares the connector statistical (`CONNECTORS[].statistical`; never self-reported). */
   statistical?: boolean;
   /** Spec 027 AC8: the cell grid the PEP reviews before redaction. */
@@ -62,8 +64,12 @@ export interface PolicyInput {
   toolAllowlist: Record<string, string[]>;
   /** From the database, taken as a string: an unknown purpose is denied. */
   purpose: string;
-  /** Executor session (credential with a parent session, ADR-0012). */
-  executor: boolean;
+  /**
+   * Executor session (credential with a parent session, ADR-0012; spec 024 AC5), null for a root session. `inDomain`: the
+   * execution model is in the domain (AC6, judged by the PEP); `tools`: the delegation's tool subset (null = none given);
+   * `l3Served`: the executor was served L3 before; `connectorInDomain`: the deployment declares the tool's connector in-domain.
+   */
+  executor: null | { inDomain: boolean; tools: readonly string[] | null; l3Served: boolean; connectorInDomain: boolean };
   /** A declared `handleParams` key carries a non-empty value (null, undefined and '' are empty); false for tools/list. */
   identifyingArgs: boolean;
   scope: {
@@ -102,10 +108,14 @@ export type Pdp = (input: PolicyInput) => Decision;
 const rank = (l: DataLevel) => DATA_LEVELS.indexOf(l);
 const isLevel = (l: unknown): l is DataLevel => (DATA_LEVELS as readonly unknown[]).includes(l);
 const max = (a: DataLevel, b: DataLevel): DataLevel => (rank(a) >= rank(b) ? a : b);
+const min = (a: DataLevel, b: DataLevel): DataLevel => (rank(a) <= rank(b) ? a : b);
 
 export const REASON = {
   builtin: '平台内置工具',
-  executor: '执行者会话尚未开放数据工具',
+  executorBuiltin: '执行者会话不能使用该工具',
+  executorWrite: '执行者会话只能读取',
+  executorSubset: '不在本次委派的工具范围内',
+  executorExternal: '执行者已看过高敏数据，不能调用域外连接器',
   forbidden: '平台禁止开放此工具',
   allowlist: '空间未对你的角色开放此工具',
   unavailable: '服务暂不可用',
@@ -127,22 +137,33 @@ function decide(input: PolicyInput, policy: AccessPolicy): Decision {
   if (!isChecked(policy)) throw new Error('access policy not registered');
   const purposes = policy.purposes as Record<string, PurposeRule>;
   const rule = typeof input.purpose === 'string' && Object.hasOwn(purposes, input.purpose) ? purposes[input.purpose]! : undefined;
+  const ex = input.executor;
   // Before the purpose is known the level is the most restrictive one (it is only informative on a deny).
-  const allowedLevel: DataLevel = rule?.maxLevel ?? 'L0';
+  // Spec 024 AC5 rule 6: an executor's limit is min(domainMaxLevel, in-domain ? executorMaxLevel : kernelMaxLevel), capped
+  // at maxLevel for a member who entered the space through a grant only.
+  let allowedLevel: DataLevel = rule?.maxLevel ?? 'L0';
+  if (ex !== null && rule !== undefined) {
+    allowedLevel = min(rule.domainMaxLevel, ex.inDomain ? policy.executorMaxLevel : policy.kernelMaxLevel);
+    if (input.scope.viaGrant && !input.scope.regularMember) allowedLevel = min(allowedLevel, rule.maxLevel);
+  }
   const space = input.scope.space === 'own' || input.scope.space === 'space' ? input.scope.space : 'own';
   const out = (decision: DecisionKind, reason: string, scope: Scope = space, scopeRaised = false): Decision => ({ decision, reason, allowedLevel, scope, scopeRaised, policy: policy.version });
   const t = input.tool;
-  if (t.connector === null) return out('allow', REASON.builtin);
-  if (input.executor) return out('deny', REASON.executor);
+  if (t.connector === null) return ex === null ? out('allow', REASON.builtin) : out('deny', REASON.executorBuiltin);
+  if (ex !== null) {
+    if (t.kind === 'write') return out('deny', REASON.executorWrite);
+    if (ex.tools !== null && !ex.tools.includes(t.name)) return out('deny', REASON.executorSubset);
+    if (ex.l3Served && !ex.connectorInDomain) return out('deny', REASON.executorExternal);
+  }
   if (forbiddenTool(t.name) || forbiddenTool(t.tool)) return out('deny', REASON.forbidden);
   if (!input.roles.some((role) => (input.toolAllowlist[role] ?? []).includes(t.name))) return out('deny', REASON.allowlist);
   if (rule === undefined || (input.scope.space !== 'own' && input.scope.space !== 'space')) return out('deny', REASON.unavailable);
   if (input.identifyingArgs && rule.handleArgs === 'deny') return out('deny', REASON.identifying);
   let redacting = false;
-  if (rank(t.level) > rank(rule.maxLevel)) {
+  if (rank(t.level) > rank(allowedLevel)) {
     // Identifier fields become handles, visible at L2 (spec 012).
-    const idsAllowed = Object.keys(t.identifiers ?? {}).length > 0 && rank(HANDLE_LEVEL) <= rank(rule.maxLevel);
-    const someFieldAllowed = idsAllowed || Object.values(t.fieldLevels ?? {}).some((l) => isLevel(l) && rank(l) <= rank(rule.maxLevel));
+    const idsAllowed = Object.keys(t.identifiers ?? {}).length > 0 && rank(HANDLE_LEVEL) <= rank(allowedLevel);
+    const someFieldAllowed = idsAllowed || Object.values(t.fieldLevels ?? {}).some((l) => isLevel(l) && rank(l) <= rank(allowedLevel));
     if (!someFieldAllowed) return out('deny', REASON.level);
     redacting = true;
   }
@@ -150,7 +171,7 @@ function decide(input: PolicyInput, policy: AccessPolicy): Decision {
   if (t.kind === 'write') return rule.write === 'deny' ? out('deny', REASON.write) : out('needs_approval', REASON.approval);
   const s = input.scope;
   const raise =
-    s.breakGlass && rule.breakGlass && s.regularMember && !s.viaGrant && !input.executor &&
+    s.breakGlass && rule.breakGlass && s.regularMember && !s.viaGrant && ex === null &&
     Number.isFinite(s.breakGlassCap) && s.breakGlassCap > 0 &&
     Number.isFinite(s.breakGlassElapsedSeconds) && Number.isFinite(s.breakGlassMinutes) &&
     s.breakGlassElapsedSeconds < 60 * Math.min(s.breakGlassMinutes, s.breakGlassCap);
@@ -173,27 +194,38 @@ export const rulePdp: Pdp = createPdp(ACCESS_POLICY);
  * (its own path or an ancestor's); uncovered leaves count at the tool level, so same-named keys elsewhere never
  * borrow a lower level.
  */
-export function redact(value: unknown, tool: ToolDescriptor, allowed: DataLevel, handle?: (type: string, raw: string) => string): { value: unknown; redacted: number } {
+/**
+ * Spec 024 AC7: called for every scalar leaf that stays visible (and every handle, `handle: true`, at HANDLE_LEVEL) with its
+ * level and the last segment of its declared path (null below undeclarable keys); returns the leaf to keep, or
+ * `undefined` to redact it instead.
+ */
+export type LeafHook = (node: string | number | boolean, level: DataLevel, key: string | null, handle: boolean) => unknown;
+
+const lastSegment = (path: string | null): string | null => (path === null || path === '' ? null : (path.split('.').at(-1) ?? '').replace(/\[\]/g, '') || null);
+
+export function redact(value: unknown, tool: ToolDescriptor, allowed: DataLevel, handle?: (type: string, raw: string) => string, leaf?: LeafHook): { value: unknown; redacted: number } {
   const ids = new Map(Object.entries(tool.identifiers ?? {}));
   // A tool declaring identifiers never takes the shortcut: its identifiers must become handles.
-  if (ids.size === 0 && rank(tool.level) <= rank(allowed)) return { value, redacted: 0 };
+  if (ids.size === 0 && rank(tool.level) <= rank(allowed) && leaf === undefined) return { value, redacted: 0 };
   // Own, valid entries only: a plain-object lookup would find `constructor`, `__proto__`… on the prototype.
   const levels = new Map(Object.entries(tool.fieldLevels ?? {}).filter((e): e is [string, DataLevel] => isLevel(e[1])));
   let redacted = 0;
   // path === null: below a key that cannot appear in a declared path (`a.b`, `x[]`…) — no lookups, so a literal key
   // never borrows the level of a declared path; only an ancestor's cover (or the tool level) applies.
-  const identifier = (node: unknown, type: string): unknown => {
+  const identifier = (node: unknown, type: string, path: string): unknown => {
     const scalar = (typeof node === 'string' && node !== '' && Buffer.byteLength(node) <= MAX_IDENTIFIER_BYTES) || (typeof node === 'number' && Number.isFinite(node));
     redacted++;
     if (!scalar || handle === undefined) return '[已裁剪：L3]';
     if (rank(HANDLE_LEVEL) > rank(allowed)) return `[已裁剪：${HANDLE_LEVEL}]`;
     redacted--;
-    return handle(type, String(node));
+    const h = handle(type, String(node));
+    if (leaf !== undefined) leaf(h, HANDLE_LEVEL, lastSegment(path), true);
+    return h;
   };
   const walk = (node: unknown, path: string | null, covering: DataLevel | undefined): unknown => {
     // Identifiers win over field levels and covering paths.
     const type = path === null || path === '' ? undefined : ids.get(path);
-    if (type !== undefined) return identifier(node, type);
+    if (type !== undefined) return identifier(node, type, path!);
     const own = path === null || path === '' ? undefined : levels.get(path);
     const cover = own === undefined ? covering : covering === undefined ? own : max(covering, own);
     if (Array.isArray(node)) return node.map((item) => walk(item, path === null ? null : `${path}[]`, cover));
@@ -205,6 +237,14 @@ export function redact(value: unknown, tool: ToolDescriptor, allowed: DataLevel,
     if (rank(level) > rank(allowed)) {
       redacted++;
       return `[已裁剪：${level}]`;
+    }
+    if (leaf !== undefined && (typeof node === 'string' || typeof node === 'boolean' || (typeof node === 'number' && Number.isFinite(node)))) {
+      const kept = leaf(node, level, lastSegment(path), false);
+      if (kept === undefined) {
+        redacted++;
+        return `[已裁剪：${level}]`;
+      }
+      return kept;
     }
     return node;
   };

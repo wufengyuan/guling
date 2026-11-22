@@ -6,7 +6,7 @@ import * as core from '../src/index.ts';
 import { ACCESS_POLICY, checkPolicy, createPdp, createRevealRule, isChecked, ruleReveal, redact, rulePdp, type AccessPolicy, type DataLevel, type PolicyInput, type ToolDescriptor } from '../src/index.ts';
 
 /** Policy version the expectation table describes. */
-const EXPECTED_POLICY_VERSION = 2;
+const EXPECTED_POLICY_VERSION = 3;
 
 /** Spec 023 AC1: the reveal column of policy v2 (written independently of access-policy.ts). */
 const EXPECTED_REVEAL = { clinical: 'identifiers', qc_audit: 'none', research: 'none' } as const;
@@ -52,7 +52,10 @@ const EXPECTED: Record<'clinical' | 'qc_audit' | 'research', Record<string, [Cel
 
 const tool = (over: Partial<ToolDescriptor> = {}): ToolDescriptor => ({ name: 'his_q', connector: 'his', tool: 'q', title: 'q', kind: 'read', level: 'L1', ...over });
 const scope = (over: Partial<PolicyInput['scope']> = {}): PolicyInput['scope'] => ({ space: 'own', breakGlass: false, breakGlassElapsedSeconds: 0, breakGlassMinutes: 0, breakGlassCap: 0, regularMember: true, viaGrant: false, ...over });
-const input = (over: Partial<PolicyInput> = {}): PolicyInput => ({ tool: tool(), roles: ['doctor'], toolAllowlist: { doctor: ['his_q'] }, purpose: 'clinical', executor: false, identifyingArgs: false, scope: scope(), ...over });
+const input = (over: Partial<PolicyInput> = {}): PolicyInput => ({ tool: tool(), roles: ['doctor'], toolAllowlist: { doctor: ['his_q'] }, purpose: 'clinical', executor: null, identifyingArgs: false, scope: scope(), ...over });
+
+/** Spec 024 AC5: an executor's PDP input (in-domain model, no tool subset, nothing served, connector in the domain). */
+const exec = (over: Partial<NonNullable<PolicyInput['executor']>> = {}): NonNullable<PolicyInput['executor']> => ({ inDomain: true, tools: null, l3Served: false, connectorInDomain: true, ...over });
 
 describe('REQ-TEN-005 用途 × 级别 × 类别矩阵全覆盖（规格 017 AC2）', () => {
   it('the expectation table describes the current policy version', () => {
@@ -104,12 +107,13 @@ describe('REQ-TEN-005 字段裁剪表（规格 017 AC3）', () => {
 describe('REQ-TEN-005 矩阵之前的规则与顺序（规格 017 AC4）', () => {
   const builtin = tool({ name: 'ask_user', connector: null, tool: 'ask_user', level: 'L0' });
 
-  it('1. platform built-in tools are allowed for every purpose, before everything else', () => {
-    for (const purpose of ['clinical', 'qc_audit', 'research', 'unknown']) expect(rulePdp(input({ purpose, tool: builtin, executor: true, toolAllowlist: {}, scope: scope({ space: 'bogus' }) })).decision).toBe('allow');
+  it('1. platform built-in tools are allowed for every purpose of a root session, before everything else', () => {
+    for (const purpose of ['clinical', 'qc_audit', 'research', 'unknown']) expect(rulePdp(input({ purpose, tool: builtin, toolAllowlist: {}, scope: scope({ space: 'bogus' }) })).decision).toBe('allow');
   });
 
-  it('2. executor sessions are denied connector tools (before the forbidden list)', () => {
-    expect(rulePdp(input({ executor: true, tool: tool({ name: 'x_bash', connector: 'x', tool: 'bash' }) })).reason).toBe('执行者会话尚未开放数据工具');
+  it('2. executor sessions are denied built-ins and writes before the forbidden list (spec 024 AC5)', () => {
+    expect(rulePdp(input({ executor: exec(), tool: builtin })).reason).toBe('执行者会话不能使用该工具');
+    expect(rulePdp(input({ executor: exec(), tool: tool({ kind: 'write', name: 'x_bash', connector: 'x', tool: 'bash' }) })).reason).toBe('执行者会话只能读取');
   });
 
   it('3. the platform-forbidden list (before the allowlist)', () => {
@@ -173,13 +177,13 @@ describe('REQ-TEN-006 / REQ-TEN-007 数据范围义务表（规格 017 AC5）', 
     });
   }
 
-  it('an executor never raises (it is denied connector tools anyway)', () => {
-    const d = rulePdp(input({ executor: true, scope: bg() }));
-    expect([d.decision, d.scope, d.scopeRaised]).toEqual(['deny', 'own', false]);
+  it('an executor never raises (spec 017 AC13, spec 024 AC5 rule 7)', () => {
+    const d = rulePdp(input({ executor: exec(), scope: bg() }));
+    expect([d.decision, d.scope, d.scopeRaised]).toEqual(['allow', 'own', false]);
   });
 });
 
-const valid = (): AccessPolicy => structuredClone({ version: 1, kernelMaxLevel: 'L2', purposes: { clinical: { maxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: true, reveal: 'identifiers' }, qc_audit: { maxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: false, reveal: 'none' }, research: { maxLevel: 'L1', write: 'deny', handleArgs: 'deny', breakGlass: false, reveal: 'none' } } }) as AccessPolicy;
+const valid = (): AccessPolicy => structuredClone({ version: 1, kernelMaxLevel: 'L2', executorMaxLevel: 'L3', l3FreeTextToEgressParent: false, purposes: { clinical: { maxLevel: 'L2', domainMaxLevel: 'L3', write: 'needs_approval', handleArgs: 'allow', breakGlass: true, reveal: 'identifiers' }, qc_audit: { maxLevel: 'L2', domainMaxLevel: 'L2', write: 'needs_approval', handleArgs: 'allow', breakGlass: false, reveal: 'none' }, research: { maxLevel: 'L1', domainMaxLevel: 'L1', write: 'deny', handleArgs: 'deny', breakGlass: false, reveal: 'none' } } }) as AccessPolicy;
 
 describe('NFR-SEC-003 策略自检、冻结与登记（规格 017 AC6）', () => {
   const broken: [string, (p: any) => void][] = [
@@ -197,6 +201,13 @@ describe('NFR-SEC-003 策略自检、冻结与登记（规格 017 AC6）', () =>
     ['missing reveal (spec 023 AC1)', (p) => delete p.purposes.qc_audit.reveal],
     ['unknown reveal value (spec 023 AC1)', (p) => (p.purposes.clinical.reveal = 'partial')],
     ['reveal not a string (spec 023 AC1)', (p) => (p.purposes.research.reveal = true)],
+    ['missing executorMaxLevel (spec 024)', (p) => delete p.executorMaxLevel],
+    ['executorMaxLevel below kernelMaxLevel', (p) => { p.executorMaxLevel = 'L1'; }],
+    ['unknown executorMaxLevel', (p) => { p.executorMaxLevel = 'L4'; }],
+    ['l3FreeTextToEgressParent not boolean', (p) => { p.l3FreeTextToEgressParent = 'no'; }],
+    ['missing domainMaxLevel', (p) => delete p.purposes.clinical.domainMaxLevel],
+    ['domainMaxLevel below maxLevel', (p) => (p.purposes.clinical.domainMaxLevel = 'L1')],
+    ['domainMaxLevel above executorMaxLevel', (p) => { p.executorMaxLevel = 'L2'; p.purposes.clinical.domainMaxLevel = 'L3'; }],
     ['version zero', (p) => (p.version = 0)],
     ['version not an integer', (p) => (p.version = 1.5)],
     ['extra top-level key', (p) => (p.override = true)],
@@ -236,8 +247,8 @@ describe('NFR-SEC-003 策略自检、冻结与登记（规格 017 AC6）', () =>
 });
 
 describe('REQ-DP-002 策略 v2 的 reveal 列（规格 023 AC1）', () => {
-  it('REQ-DP-002 策略 v2 的 reveal 列：clinical identifiers、qc_audit 与 research none，66 格判定不变、版本号 2', () => {
-    expect(ACCESS_POLICY.version).toBe(2);
+  it('REQ-DP-002 策略 v2 的 reveal 列：clinical identifiers、qc_audit 与 research none，66 格判定不变（v3 起版本号 3）', () => {
+    expect(ACCESS_POLICY.version).toBe(3);
     for (const purpose of ['clinical', 'qc_audit', 'research'] as const) {
       expect(ACCESS_POLICY.purposes[purpose].reveal).toBe(EXPECTED_REVEAL[purpose]);
       expect(ruleReveal(purpose)).toBe(EXPECTED_REVEAL[purpose]);
@@ -250,5 +261,66 @@ describe('REQ-DP-002 策略 v2 的 reveal 列（规格 023 AC1）', () => {
     expect(own('clinical')).toBe('identifiers');
     for (const p of ['marketing', '', 'toString', '__proto__', 'constructor', undefined as unknown as string, null as unknown as string]) expect(own(p)).toBe('none');
     expect(ruleReveal('hasOwnProperty')).toBe('none');
+  });
+});
+
+// Spec 024 AC5 (policy v3): written independently of access-policy.ts; any change needs a security review (arc42 8.3).
+const EXPECTED_V3 = { executorMaxLevel: 'L3', l3FreeTextToEgressParent: false, domainMaxLevel: { clinical: 'L3', qc_audit: 'L2', research: 'L1' } } as const;
+
+describe('REQ-TEN-005 访问策略 v3 期望表与自检（executorMaxLevel、domainMaxLevel、l3FreeTextToEgressParent）', () => {
+  it('REQ-TEN-005 v3 top-level and per-purpose executor ceilings; kernelMaxLevel stays L2 for root sessions', () => {
+    expect(ACCESS_POLICY.executorMaxLevel).toBe(EXPECTED_V3.executorMaxLevel);
+    expect(ACCESS_POLICY.l3FreeTextToEgressParent).toBe(EXPECTED_V3.l3FreeTextToEgressParent);
+    expect(ACCESS_POLICY.kernelMaxLevel).toBe('L2');
+    for (const p of ['clinical', 'qc_audit', 'research'] as const) expect(ACCESS_POLICY.purposes[p].domainMaxLevel).toBe(EXPECTED_V3.domainMaxLevel[p]);
+  });
+
+  // 3 purposes × in-domain / maybe-egress × regular / grant member × 7 tool kinds.
+  type Kind = 'L3-read' | 'L2-read' | 'write' | 'ask_user' | 'delegate_executor' | 'outside-subset' | 'external-after-L3';
+  const KINDS: Kind[] = ['L3-read', 'L2-read', 'write', 'ask_user', 'delegate_executor', 'outside-subset', 'external-after-L3'];
+  const lv = { clinical: { root: 'L2', in: 'L3', out: 'L2' }, qc_audit: { root: 'L2', in: 'L2', out: 'L2' }, research: { root: 'L1', in: 'L1', out: 'L1' } } as const;
+  const expected = (purpose: 'clinical' | 'qc_audit' | 'research', inDomain: boolean, grant: boolean, kind: Kind): [string, string, string] => {
+    const level = grant ? lv[purpose].root : inDomain ? lv[purpose].in : lv[purpose].out;
+    if (kind === 'ask_user' || kind === 'delegate_executor') return ['deny', '执行者会话不能使用该工具', level];
+    if (kind === 'write') return ['deny', '执行者会话只能读取', level];
+    if (kind === 'outside-subset') return ['deny', '不在本次委派的工具范围内', level];
+    if (kind === 'external-after-L3') return ['deny', '执行者已看过高敏数据，不能调用域外连接器', level];
+    if (kind === 'L2-read') return level === 'L1' ? ['redact', '超出可见级别的字段已裁剪', level] : ['allow', '允许', level];
+    return level === 'L3' ? ['allow', '允许', level] : ['redact', '超出可见级别的字段已裁剪', level];
+  };
+  let cells = 0;
+  for (const purpose of ['clinical', 'qc_audit', 'research'] as const) {
+    for (const inDomain of [true, false]) {
+      for (const grant of [false, true]) {
+        for (const kind of KINDS) {
+          cells++;
+          const [decision, reason, allowedLevel] = expected(purpose, inDomain, grant, kind);
+          it(`REQ-DP-002 执行者 ${purpose} · ${inDomain ? '域内' : '可能出域'} · ${grant ? '授权成员' : '正式成员'} · ${kind} → ${decision}`, () => {
+            const builtin = kind === 'ask_user' || kind === 'delegate_executor';
+            const t = builtin
+              ? tool({ name: kind, connector: null, tool: kind, level: 'L0' })
+              : tool({ level: kind === 'L2-read' ? 'L2' : 'L3', kind: kind === 'write' ? 'write' : 'read', fieldLevels: { a: 'L1', b: 'L2' } });
+            const d = rulePdp(input({
+              purpose,
+              tool: t,
+              executor: exec({ inDomain, tools: kind === 'outside-subset' ? ['other_tool'] : null, l3Served: kind === 'external-after-L3', connectorInDomain: kind !== 'external-after-L3' }),
+              scope: scope({ regularMember: !grant, viaGrant: grant }),
+            }));
+            expect([d.decision, d.reason, d.allowedLevel]).toEqual([decision, reason, allowedLevel]);
+            expect([d.scope, d.scopeRaised]).toEqual(['own', false]);
+          });
+        }
+      }
+    }
+  }
+  it('REQ-DP-002 executor table enumerates 84 cells', () => expect(cells).toBe(84));
+});
+
+describe('REQ-TEN-006 授权成员的执行者封顶 maxLevel', () => {
+  it('REQ-TEN-006 授权成员的执行者封顶 maxLevel', () => {
+    const d = rulePdp(input({ tool: tool({ level: 'L3', fieldLevels: { a: 'L2' } }), executor: exec(), scope: scope({ regularMember: false, viaGrant: true }) }));
+    expect(d.allowedLevel).toBe('L2');
+    // A regular member who also holds a grant keeps the executor ceiling.
+    expect(rulePdp(input({ tool: tool({ level: 'L3', fieldLevels: { a: 'L2' } }), executor: exec(), scope: scope({ regularMember: true, viaGrant: true }) })).allowedLevel).toBe('L3');
   });
 });

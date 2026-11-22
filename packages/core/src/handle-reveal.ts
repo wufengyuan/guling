@@ -280,8 +280,8 @@ export class RevealService {
 
   /** The PDP with the tool bus's input assembly and output validation; an invalid output fails the whole request. */
   private decide(ctx: RevealContext, tool: ToolDescriptor, identifyingArgs: boolean, basis: PolicyBasis = this.basisOf(ctx)): Decision {
-    const d = this.pdp(policyInputFor(basis, tool, false, identifyingArgs));
-    const problem = decisionProblemFor(basis, tool, d, false);
+    const d = this.pdp(policyInputFor(basis, tool, null, identifyingArgs));
+    const problem = decisionProblemFor(basis, tool, d, null);
     if (problem !== undefined) {
       this.log({ level: 'alert', event: 'handle.reveal-pdp-invalid', tool: tool.name, problem });
       throw new Error('pdp output invalid');

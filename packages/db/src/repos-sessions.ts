@@ -28,7 +28,8 @@ export class PgInstanceStore implements InstanceStore {
   async insert(r: InstanceRecord): Promise<void> {
     await this.db.withTenant(r.tenantId, (tx) =>
       // Migration 0023: `trial = (instance_class = 'trial')`; personal rows are inserted by PgPersonalStore only.
-      tx.query("insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, status, active_sessions, restarts, trial, instance_class) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $10 then 'trial' else 'space' end)", [
+      // Spec 024 AC21: executor-pool instances carry their class and executor form (migration 0039).
+      tx.query("insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, status, active_sessions, restarts, trial, instance_class, executor_routing) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $10 then 'trial' when $11 then 'executor' else 'space' end, $12)", [
         r.id,
         r.tenantId,
         r.routeKey,
@@ -39,6 +40,8 @@ export class PgInstanceStore implements InstanceStore {
         r.activeSessions,
         r.restarts,
         r.trial === true,
+        r.instanceClass === 'executor',
+        r.instanceClass === 'executor' ? (r.executorRouting ?? 'none') : 'none',
       ]),
     );
   }
@@ -111,10 +114,11 @@ interface SessionRow {
   preset_routes: { orchestrator?: string; executor?: string } | null;
   plugin_drafts: PluginDraftBinding[] | null;
   session_kind?: 'standard' | 'authoring';
+  parent_session_id?: string | null;
   preset_title?: string | null;
   preset_revision?: number | null;
 }
-const SESSION_COLS = 'id, tenant_id, space_id, member_id, instance_id, kernel_session_id, purpose, preset, status, title, title_enc, created_at, expires_at, preset_kind, preset_revision_id, preset_draft_id, preset_hash, preset_tools, preset_routes, plugin_drafts, session_kind';
+const SESSION_COLS = 'id, tenant_id, space_id, member_id, instance_id, kernel_session_id, purpose, preset, status, title, title_enc, created_at, expires_at, preset_kind, preset_revision_id, preset_draft_id, preset_hash, preset_tools, preset_routes, plugin_drafts, session_kind, parent_session_id';
 const toSession = (r: SessionRow): SessionRecord => ({
   id: r.id,
   tenantId: r.tenant_id,
@@ -136,6 +140,7 @@ const toSession = (r: SessionRow): SessionRecord => ({
   presetRoutes: r.preset_routes,
   pluginDrafts: r.plugin_drafts,
   kind: r.session_kind ?? 'standard',
+  parentSessionId: r.parent_session_id ?? null,
   ...(r.preset_title === undefined ? {} : { presetTitle: r.preset_title ?? null, presetRevision: r.preset_revision ?? null }),
   ...(r.bg_used === undefined ? {} : { breakGlass: r.bg_id ? { id: r.bg_id, expiresAt: r.bg_expires_at! } : null, breakGlassUsed: r.bg_used === true }),
   ...(r.domain_only === undefined ? {} : { instanceClass: r.instance_class ?? null, domainOnly: r.domain_only === true }),
@@ -198,8 +203,8 @@ export class PgSessionStore implements SessionStore {
     await this.crypto.ready();
     const { rows } = await this.db.withTenant(r.tenantId, (tx) =>
       tx.query<SessionRow>(
-        `insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, preset, preset_kind, preset_revision_id, preset_draft_id, preset_hash, preset_tools, preset_routes, expires_at, plugin_drafts, session_kind)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, coalesce($14::timestamptz, now() + interval '7 days'), $15::jsonb, $16) returning ${this.cols()}`,
+        `insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, preset, preset_kind, preset_revision_id, preset_draft_id, preset_hash, preset_tools, preset_routes, expires_at, plugin_drafts, session_kind, parent_session_id)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, coalesce($14::timestamptz, now() + interval '7 days'), $15::jsonb, $16, $17) returning ${this.cols()}`,
         [
           r.id,
           r.tenantId,
@@ -217,6 +222,7 @@ export class PgSessionStore implements SessionStore {
           r.expiresAt ?? null,
           r.pluginDrafts === undefined || r.pluginDrafts === null ? null : JSON.stringify(r.pluginDrafts),
           r.kind ?? 'standard',
+          r.parentSessionId ?? null,
         ],
       ),
     );
@@ -249,7 +255,7 @@ export class PgSessionStore implements SessionStore {
   }
   async listByMember(tenantId: string, memberId: string): Promise<SessionRecord[]> {
     await this.crypto.ready();
-    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SessionRow>(`${this.select()} where ss.member_id = $1 order by ss.created_at desc limit 100`, [memberId]));
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SessionRow>(`${this.select()} where ss.member_id = $1 and ss.parent_session_id is null order by ss.created_at desc limit 100`, [memberId]));
     return Promise.all(rows.map((r) => this.toRecord(r)));
   }
   /**

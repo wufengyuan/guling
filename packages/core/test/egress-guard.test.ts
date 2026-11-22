@@ -1,6 +1,6 @@
 // Spec 013 AC4/AC8: rule-based egress check. Synthetic identifiers only (check digits computed here).
 import { describe, expect, it } from 'vitest';
-import { compileFormats, idCardCheckDigit, scanRequest } from '../src/index.ts';
+import { compileFormats, idCardCheckDigit, L3_CLOSE, L3_OPEN, scanRequest } from '../src/index.ts';
 
 /** A synthetic 18-digit ID number with a valid check digit (region 110000 is a placeholder, date 1990-01-01). */
 const synthId = (seq: string) => {
@@ -275,5 +275,21 @@ describe('NFR-SEC-010 标识格式摘要（规格 041 AC25）', () => {
     expect(identifierFormatsDigest(a, h)).not.toBe(identifierFormatsDigest([a[0]!], h));
     expect(identifierFormatsDigest([], h)).toMatch(/^[0-9a-f]{64}$/);
     expect(() => identifierFormatsDigest([{ name: 'Bad Name', pattern: 'x' }], h)).toThrow();
+  });
+});
+
+describe('REQ-EGR-001 l3-marker 规则与归一化变体（规格 024 AC8）', () => {
+  const rules = (body: unknown) => scanRequest(body, []).filter((h) => h.rule === 'l3-marker').reduce((n, h) => n + h.count, 0);
+  it('REQ-EGR-001 l3-marker 规则与归一化变体', () => {
+    expect(rules({ messages: [{ role: 'tool', content: '{"name":"⟦L3⟧SYN-NAME⟦/L3⟧"}' }] })).toBeGreaterThan(0);
+    expect(rules({ messages: [{ content: 'plain ⟦/L3⟧ close only' }] })).toBe(1);
+    // NFKC leaves U+27E6 alone; escaped forms in nested JSON and in raw strings; key names.
+    expect(rules({ content: '"\\u27e6L3\\u27e7x"' })).toBeGreaterThan(0);
+    expect(rules({ args: JSON.stringify({ q: '⟦L3⟧v⟦/L3⟧' }) })).toBeGreaterThan(0);
+    expect(rules({ '⟦L3⟧k': 1 })).toBe(1);
+    expect(rules({ content: '[L3] neutralised brackets are fine' })).toBe(0);
+    expect(rules({ content: '⟦other⟧' })).toBe(0);
+    expect(L3_OPEN).toBe('⟦L3⟧');
+    expect(L3_CLOSE).toBe('⟦/L3⟧');
   });
 });

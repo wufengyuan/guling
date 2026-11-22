@@ -6,6 +6,14 @@
 // digit groups joined by separators, and only the usual written layouts are combined (e.g. 3-4-4 for a mobile number):
 // a number written in groups is found even when another group follows, without sliding windows over long digit runs.
 
+/**
+ * Spec 024 AC7 / AC8: the L3 markers. Only the data plane writes them (every connector string is neutralised first); any
+ * of them in an egress request is the rule `l3-marker`.
+ */
+export const L3_OPEN = '\u27E6L3\u27E7';
+export const L3_CLOSE = '\u27E6/L3\u27E7';
+const L3_MARKER = /\u27E6\/?L3\u27E7/g;
+
 export interface IdentifierFormat {
   name: string;
   pattern: RegExp;
@@ -415,6 +423,7 @@ export function scanText(raw: string, formats: IdentifierFormat[]): TextHits {
   const decoded = raw.includes('\\u') ? unescaped(raw) : raw;
   const text = normaliseText(decoded);
   scanChains(text, add);
+  add('l3-marker', count(L3_MARKER, text));
   // Registered formats: on the text and on the separator-free view; per format the larger count.
   const flat = stripped(text);
   for (const f of formats) add(f.name, Math.max(count(f.pattern, text), flat === text ? 0 : count(f.pattern, flat)));
