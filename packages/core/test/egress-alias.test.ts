@@ -13,6 +13,12 @@ const aliases = (s = suite, k = key) => new EgressAliases({ suite: s, key: k });
 const msgs = (...contents: string[]) => ({ model: 'm', messages: contents.map((content, i) => ({ role: i % 2 === 0 ? 'user' : 'assistant', content })) });
 const json = (v: unknown) => JSON.stringify(v);
 const set = (r: { map: Map<string, string> }) => new Set(r.map.keys());
+const cpu = (f: () => void) => {
+  const t0 = process.cpuUsage();
+  f();
+  const d = process.cpuUsage(t0);
+  return (d.user + d.system) / 1000;
+};
 
 describe('REQ-DP-004 句柄别名（规格 022 AC8）', () => {
   it('REQ-DP-004 句柄别名：改写后不含真实句柄、同形别名、映射可还原', () => {
@@ -165,12 +171,6 @@ describe('REQ-DP-004 句柄别名（规格 022 AC8）', () => {
   it('REQ-EGR-002 出站复查耗时随长度线性（2000 句柄 × 4 MiB）', () => {
     const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
     const hs = Array.from({ length: 2000 }, (_, i) => `h_${[...i.toString(32).padStart(20, '0')].map((d) => B32[Number.parseInt(d, 32)]).join('')}`);
-    const cpu = (f: () => void) => {
-      const t0 = process.cpuUsage();
-      f();
-      const d = process.cpuUsage(t0);
-      return (d.user + d.system) / 1000;
-    };
     const run = (mib: number) => {
       const filler = '病程记录：血压平稳，继续观察。'.repeat(Math.ceil((mib * 1024 * 1024) / 16)).slice(0, mib * 1024 * 1024);
       const body = msgs(hs.join(' '), filler);
