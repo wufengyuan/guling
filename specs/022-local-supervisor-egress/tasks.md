@@ -147,6 +147,12 @@ spec: 022-local-supervisor-egress
 （实施代理维护；新会话从这里恢复。）
 
 - 2026-11-22：开始（路线图 4.4 doing）。迁移号 0034（`0034_model_backend_names.sql`，含 `ops_bench_host_pin`）；0035 备用；0036 起归 4.8。
-- 已完成：（无）
-- 进行中：T004
-- 待执行（磁盘）：（见下文逐项更新）
+- **已完成（提交）**：
+  - T004：线性扫描（2aaf268）、worker 池 `apps/model-gateway/src/scan-pool.ts`（6889a66）。
+  - T005：`review-units.ts`、`review-cache.ts`、规则增量 `scanRequestCached`（a514d58、2aaf268）。
+  - T006：`review-supervisor.ts`（文件名避开已有的插件 `supervisor.ts`）、`review-canaries.ts`、sim-model `sim-supervisor`（a514d58）；`apps/model-gateway/src/supervisor-client.ts`（6b6c62e）。
+  - T002（部分）：`model-backends.ts`、`backend-address.ts`、网关改读 `MODEL_BACKENDS_FILE`（6b6c62e）。
+  - T007 / T008：`checkEgress` 新管线、提供方来源、`egress-alias.ts`、HTTP 还原（6b6c62e）。
+- **进行中**：T002 余项（接口 YAML、迁移 0034、server `listModelBackends` 与 `putModel` 校验、控制台下拉框）。
+- **待做**：T003（引导写 `canary-seed` 与 `peer-public-keys`、`secrets:peer-keys`）、T009、T010、T015、T016、T017、T020、T011、T012、T018、T013、T014、T019。
+- **待执行（磁盘）**：（随任务补充）
