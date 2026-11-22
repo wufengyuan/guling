@@ -1186,9 +1186,14 @@ services:
       GULING_DEPLOYMENT: compose-dev
       GULING_DEV_DATA_CARVEOUT: "1" # 仅开发 compose：DATA_ALWAYS_DENY 不含 dsnet-*（其他形态出现即拒绝启动）
       DATA_ALWAYS_DENY: ${DATA_ALWAYS_DENY:-}
+      # 规格 022：后端名称（目录校验、可能出域、listModelBackends）与 preset / 数据工具元数据的监督复核
+      MODEL_BACKENDS_FILE: /run/guling/model-backends.json
+      GULING_ALLOW_SIM_MODEL: "1"
+      MODEL_GATEWAY_REVIEW_URL: http://172.30.10.60:8094
     secrets: [openbao_ca, server_approle_role_id, server_approle_secret_id, data_ca, data_server_cert, data_server_key]
     volumes:
       - workspaces:/data/ws
+      - ./model-backends.json:/run/guling/model-backends.json:ro
       - ./.generated/personal-tls/personal-hosts.json:/run/personal/personal-hosts.json:ro
       - ./.generated/plugin-fixtures/assignments.json:/run/plugin-fixtures/assignments.json:ro
       - ../../e2e/fixtures/dsh-plugins/manifest.json:/run/plugin-fixtures/manifest.json:ro
@@ -1321,6 +1326,9 @@ services:
       OPENBAO_ROLE_ID_FILE: /run/secrets/data_plane_approle_role_id
       OPENBAO_SECRET_ID_FILE: /run/secrets/data_plane_approle_secret_id
       SERVER_INTERNAL_URL: http://172.30.10.20:8081
+      # 规格 022 AC6：工具结果、数据插件结果与连接器元数据经网关内部复核接口（app 网络）
+      MODEL_GATEWAY_REVIEW_URL: http://172.30.10.60:8094
+      SUPERVISOR_TOOL_DEADLINE_MS: "15000"
       MCP_HOST: 172.30.20.30
       MCP_PORT: "8091"
       INTERNAL_HOST: 172.30.10.30
@@ -1512,8 +1520,18 @@ services:
       MODEL_GATEWAY_HOST: 172.30.20.40
       MODEL_GATEWAY_PORT: "8090"
       MODEL_GATEWAY_HOST_NP: 172.30.21.40 # 规格 038：kernel-np 监听器（试跑实例；监听类别核对、并发上限 8）
-      # 每个后端必须声明是否在域外（部署事实）。本地栈中"云端"（openai-compatible）也由脚本化模型扮演，但按出域处理、逐次检查。
-      BACKENDS: '{"sim":{"url":"http://172.30.10.50:18900/v1","egress":false},"openai-compatible":{"url":"http://172.30.10.50:18900/v1","egress":true}}'
+      # 规格 022 AC1：后端按名称登记在 model-backends.json（与 server 共用；每个后端声明是否在域外与密钥来源）。本地栈中"云端"
+      # （openai-compatible、cloud-keyed）也由脚本化模型扮演，但按出域处理：规则、监督复核、句柄别名。
+      MODEL_BACKENDS_FILE: /run/guling/model-backends.json
+      IN_DOMAIN_HOSTS: host.docker.internal # 宿主 Ollama（GULING_SUPERVISOR=ollama）；Docker Desktop 解析到私有地址
+      # 规格 022 AC3：本地监督（缺省脚本化 sim-supervisor；GULING_SUPERVISOR=ollama 时 stack 设为宿主 qwen2.5:7b）
+      SUPERVISOR: '{"backend":"${SUPERVISOR_BACKEND:-sim}","model":"${SUPERVISOR_MODEL:-sim-supervisor}","callTimeoutMs":${SUPERVISOR_CALL_TIMEOUT_MS:-4000}}'
+      SUPERVISOR_EGRESS_DEADLINE_MS: "5000"
+      SUPERVISOR_TOOL_DEADLINE_MS: "15000"
+      EGRESS_SCAN_WORKERS: "2"
+      # 规格 022 AC6：内部复核接口只在 app 网络地址（内核侧监听对 /internal/* 一律 404）
+      MODEL_GATEWAY_INTERNAL_HOST: 172.30.10.60
+      MODEL_GATEWAY_INTERNAL_PORT: "8094"
       DEFAULT_LOCAL: '{"backend":"sim","model":"sim-orchestrator"}'
       IDENTIFIER_FORMATS: '[{"name":"synth-mrn","pattern":"SYN\\d{8}","ignoreCase":true}]'
       GULING_ALLOW_SIM_MODEL: "1" # 仅本地 compose：生产环境拒绝脚本化模型后端
@@ -1531,6 +1549,8 @@ services:
       VALKEY_STAMP_PASSWORD_FILE: /run/secrets/valkey_stamp_password
     volumes:
       - ./.generated/personal-tls/personal-hosts.json:/run/personal/personal-hosts.json:ro
+      - ./model-backends.json:/run/guling/model-backends.json:ro
+    extra_hosts: ["host.docker.internal:host-gateway"]
     secrets: [openbao_ca, model_gateway_approle_role_id, model_gateway_approle_secret_id, personal_ca, gateway_personal_cert, gateway_personal_key, valkey_stamp_password]
     depends_on:
       openbao: { condition: service_healthy }
@@ -1549,7 +1569,7 @@ services:
       app: { ipv4_address: 172.30.10.60 }
       egress: {}
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://172.30.20.40:8090/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "Promise.all(['http://172.30.20.40:8090/healthz','http://172.30.10.60:8094/healthz'].map((u)=>fetch(u))).then((rs)=>process.exit(rs.every((r)=>r.ok)?0:1)).catch(()=>process.exit(1))"]
       interval: 3s
       timeout: 3s
       retries: 40
@@ -1622,6 +1642,8 @@ services:
       # 镜像缺省 NODE_ENV=production 时拒绝开启，生产构建不可能带上它
       SIM_MODEL_DEBUG: "1"
       NODE_ENV: development
+      # 规格 022：脚本化监督与本地栈网关共用哨兵种子（仅本地栈）
+      SIM_SUPERVISOR_SEED: ${SUPERVISOR_CANARY_SEED:-}
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

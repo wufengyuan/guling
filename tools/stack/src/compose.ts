@@ -11,6 +11,14 @@ export const ENV_PATH = resolve(COMPOSE_DIR, '.env');
 // The DSH runtime version always follows the support matrix's production version (ADR-0004); compose needs it set.
 process.env.DSH_VERSION ??= (JSON.parse(readFileSync(resolve(ROOT, 'packages/kernel-dsh/support-matrix.json'), 'utf8')) as { production: string }).production;
 
+// Spec 022 AC3: GULING_SUPERVISOR=ollama — the gateway's supervisor is the host's Ollama (default qwen2.5:7b) instead of
+// the scripted sim-supervisor.
+if (process.env.GULING_SUPERVISOR === 'ollama') {
+  process.env.SUPERVISOR_BACKEND ??= 'ollama-host';
+  process.env.SUPERVISOR_MODEL ??= 'qwen2.5:7b';
+  process.env.SUPERVISOR_CALL_TIMEOUT_MS ??= '30000';
+}
+
 export function composeArgs(args: string[]): string[] {
   return ['compose', '-f', resolve(COMPOSE_DIR, 'docker-compose.yml'), '--env-file', ENV_PATH, ...args];
 }
