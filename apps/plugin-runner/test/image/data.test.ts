@@ -73,10 +73,11 @@ import { spawn, execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { CredentialStore } from '/app/apps/plugin-runner/src/data/credentials.ts';
 import { SandboxManager } from '/app/apps/plugin-runner/src/data/sandboxes.ts';
+import { suiteFromEnv } from '@guling/crypto';
 const fix = (args) => args.map((a) => (a === '--ignore-cgroups=false' ? '--ignore-cgroups=true' : a));
 mkdirSync('${WORK}/work', { recursive: true }); writeFileSync('${WORK}/ds-ca.pem', '');
 const T = '11111111-1111-4111-8111-111111111111';
-const m = new SandboxManager({ tenantId: T, installRoot: '${WORK}/installs', workRoot: '${WORK}/work', runscRoot: '${WORK}/runsc', caFile: '${WORK}/ds-ca.pem',
+const m = new SandboxManager({ toolHash: suiteFromEnv({}).hash, tenantId: T, installRoot: '${WORK}/installs', workRoot: '${WORK}/work', runscRoot: '${WORK}/runsc', caFile: '${WORK}/ds-ca.pem',
   maxSandboxes: 2, concurrency: 2, callTimeoutMs: 15000, credentials: new CredentialStore({ read: async () => '${SENTINEL}' }, T),
   relay: { deployment: [], interfaces: () => ({ addresses: ['172.17.0.2'], controlSubnets: [] }) },
   spawn: (f, a, o) => spawn(f, a, o), command: (args) => ({ file: '/usr/local/bin/runsc', args: fix(args) }),
@@ -119,11 +120,12 @@ import { spawn, execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { CredentialStore } from '/app/apps/plugin-runner/src/data/credentials.ts';
 import { SandboxManager } from '/app/apps/plugin-runner/src/data/sandboxes.ts';
+import { suiteFromEnv } from '@guling/crypto';
 const fix = (args) => args.map((a) => (a === '--ignore-cgroups=false' ? '--ignore-cgroups=true' : a));
 mkdirSync('${WORK}/work', { recursive: true }); writeFileSync('${WORK}/ds-ca.pem', '');
 const T = '11111111-1111-4111-8111-111111111111';
 const log = [];
-const m = new SandboxManager({ tenantId: T, installRoot: '${WORK}/installs', workRoot: '${WORK}/work', runscRoot: '${WORK}/runsc', caFile: '${WORK}/ds-ca.pem',
+const m = new SandboxManager({ toolHash: suiteFromEnv({}).hash, tenantId: T, installRoot: '${WORK}/installs', workRoot: '${WORK}/work', runscRoot: '${WORK}/runsc', caFile: '${WORK}/ds-ca.pem',
   maxSandboxes: 2, concurrency: 4, callTimeoutMs: 15000, credentials: new CredentialStore({ read: async () => '${SENTINEL}' }, T),
   relay: { deployment: [], interfaces: () => ({ addresses: ['172.17.0.2'], controlSubnets: [] }) },
   spawn: (f, a, o) => spawn(f, a, o), command: (args) => ({ file: '/usr/local/bin/runsc', args: fix(args) }),
