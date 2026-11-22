@@ -57,6 +57,9 @@ describe('REQ-MOD-001 后端配置（规格 022 AC1）', () => {
     expect(() => parseSupervisorConfig({ backend: 'sim', model: 'x', extra: 1 }, m, { production: false })).toThrow();
     expect(() => parseSupervisorConfig({ backend: 'sim', model: 'x', concurrency: 0 }, m, { production: false })).toThrow();
     expect(() => parseSupervisorConfig({ backend: 'sim', model: 'sim-supervisor' }, m, { production: true })).toThrow(/sim/);
+    // The local compose stack (GULING_ALLOW_SIM_MODEL=1) only.
+    expect(parseSupervisorConfig({ backend: 'sim', model: 'sim-supervisor' }, m, { production: true, allowSim: true }).backend).toBe('sim');
+    expect(parseModelBackends({ cloud: { ...ok['cloud-keyed'], url: 'http://172.30.10.50:18900/v1' } }, { production: true, allowSim: true }).size).toBe(1);
     // Production: the supervisor backend is https with its own CA file (spec 031 tightening of design 1).
     const { caFile: _ca, ...hospNoCa } = ok['hosp-infer'];
     const noCa = parseModelBackends({ hosp: hospNoCa }, dev);

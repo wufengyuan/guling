@@ -46,7 +46,8 @@ export function parseModelBackends(raw: unknown, env: { production: boolean; all
       throw new Error(`model backend ${name}: url must be an http(s) URL`);
     }
     if (!['http:', 'https:'].includes(u.protocol) || u.username !== '' || u.password !== '' || u.search !== '' || u.hash !== '' || (url as string).includes('?') || (url as string).includes('#')) throw new Error(`model backend ${name}: url must be a plain http(s) URL (no user info, query or fragment)`);
-    if (env.production && (egress || auth !== 'none') && u.protocol !== 'https:') throw new Error(`model backend ${name}: https is required in production for an egress backend or one with a key`);
+    // GULING_ALLOW_SIM_MODEL=1 marks the local compose stack (spec 013): its scripted "cloud" backends are plain http.
+    if (env.production && !env.allowSim && (egress || auth !== 'none') && u.protocol !== 'https:') throw new Error(`model backend ${name}: https is required in production for an egress backend or one with a key`);
     if (caFile !== undefined && (typeof caFile !== 'string' || !caFile.startsWith('/'))) throw new Error(`model backend ${name}: caFile must be an absolute path`);
     out.set(name, { kind: kind as BackendKind, url: url as string, egress, auth: auth as BackendAuth, ...(caFile === undefined ? {} : { caFile }) });
   }
@@ -70,7 +71,7 @@ export interface SupervisorConfig {
 }
 
 /** SUPERVISOR (AC3): required; an in-domain backend; never sim in production; production https with its own CA. */
-export function parseSupervisorConfig(raw: unknown, backends: ModelBackends, env: { production: boolean }): SupervisorConfig {
+export function parseSupervisorConfig(raw: unknown, backends: ModelBackends, env: { production: boolean; allowSim?: boolean }): SupervisorConfig {
   if (!isObject(raw)) throw new Error('SUPERVISOR is required: { "backend", "model", "concurrency"?, "callTimeoutMs"? }');
   for (const k of Object.keys(raw)) if (!['backend', 'model', 'concurrency', 'callTimeoutMs'].includes(k)) throw new Error(`SUPERVISOR: unknown field ${k.slice(0, 40)}`);
   const { backend, model, concurrency = 1, callTimeoutMs = 4000 } = raw;
@@ -80,8 +81,9 @@ export function parseSupervisorConfig(raw: unknown, backends: ModelBackends, env
   const b = backends.get(backend);
   if (b === undefined) throw new Error(`SUPERVISOR: backend ${backend.slice(0, 40)} is not configured`);
   if (b.egress) throw new Error('SUPERVISOR: the backend must be egress: false');
-  if (env.production && b.kind === 'sim') throw new Error('SUPERVISOR: the scripted supervisor (sim) is refused in production');
-  if (env.production && (!b.url.startsWith('https:') || b.caFile === undefined)) throw new Error('SUPERVISOR: in production the backend must be https with caFile');
+  // The local compose stack (GULING_ALLOW_SIM_MODEL=1) uses the scripted supervisor or the host's Ollama over http.
+  if (env.production && env.allowSim !== true && b.kind === 'sim') throw new Error('SUPERVISOR: the scripted supervisor (sim) is refused in production');
+  if (env.production && env.allowSim !== true && (!b.url.startsWith('https:') || b.caFile === undefined)) throw new Error('SUPERVISOR: in production the backend must be https with caFile');
   return { backend, model, concurrency: concurrency as number, callTimeoutMs: callTimeoutMs as number };
 }
 

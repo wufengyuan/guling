@@ -88,7 +88,7 @@ try {
   modelBackends = parseModelBackends(JSON.parse(readFileSync(file, 'utf8')), { production, allowSim: env.GULING_ALLOW_SIM_MODEL === '1' });
   inDomainHosts = parseInDomainHosts(env.IN_DOMAIN_HOSTS);
   defaultLocal = parseDefaultLocal(json('DEFAULT_LOCAL'), modelBackends);
-  supervisorConfig = parseSupervisorConfig(json('SUPERVISOR'), modelBackends, { production });
+  supervisorConfig = parseSupervisorConfig(json('SUPERVISOR'), modelBackends, { production, allowSim: env.GULING_ALLOW_SIM_MODEL === '1' });
 } catch (error) {
   fail(String((error as Error).message));
 }
