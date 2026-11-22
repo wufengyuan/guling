@@ -676,6 +676,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/model-backends": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 部署登记的模型后端（规格 022 AC1）：只返回名称与是否出域，不返回地址与密钥来源。控制台目录页的后端下拉框使用。 */
+        get: operations["listModelBackends"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/models/{name}": {
         parameters: {
             query?: never;
@@ -685,8 +702,9 @@ export interface paths {
         };
         get?: never;
         /** @description 新增或修改模型目录条目（租户管理员）。密钥引用只接受 OpenBao 路径，不接受密钥本身。被空间引用的模型改为可能出域（标为出域，
-         *     或后端不是 sim / ollama）时返回 409，`code` 为 `egress-confirmation-required`，`details` 列出受影响空间（名称与 id）；带
-         *     `confirmEgress: true` 重发才保存，审计记录受影响空间（规格 013 AC6）。名称 `guling-default` 为平台保留（400）。
+         *     或部署的后端配置声明该后端出域，或后端名不在配置中；规格 022 AC1）时返回 409，`code` 为 `egress-confirmation-required`，
+         *     `details` 列出受影响空间（名称与 id）；带 `confirmEgress: true` 重发才保存，审计记录受影响空间（规格 013 AC6）。名称
+         *     `guling-default` 为平台保留（400）。后端名不在部署的后端配置（MODEL_BACKENDS_FILE）中时返回 400，`code` 为 `unknown-backend`。
          *     只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
          *      */
         put: operations["putModel"];
@@ -2828,8 +2846,8 @@ export interface components {
             readonly executablePluginMembers?: number;
         };
         ModelInput: {
-            /** @enum {string} */
-            backend: "sim" | "ollama" | "deepseek" | "openai-compatible";
+            /** @description 部署后端配置中的名称（规格 022 AC1） */
+            backend: string;
             backendModel: string;
             egress: boolean;
             /** @description 本租户的 OpenBao 路径 openbao:kv/guling/<tenant_id>/models/<名称>（服务端核对 tenant_id）；null 表示不需要密钥 */
@@ -2837,14 +2855,18 @@ export interface components {
             /** @description 确认被空间引用的模型改为可能出域（见 409 egress-confirmation-required） */
             confirmEgress?: boolean;
         };
+        ModelBackendInfo: {
+            name: string;
+            /** @description 部署声明该后端在域外 */
+            egress: boolean;
+        };
         TenantEgress: {
             /** @description 是否允许出域（默认否） */
             allowed: boolean;
         };
         ModelEntry: {
             name: components["schemas"]["ModelName"];
-            /** @enum {string} */
-            backend: "sim" | "ollama" | "deepseek" | "openai-compatible";
+            backend: string;
             backendModel: string;
             egress: boolean;
             /** @description 只有租户管理员能看到；其他角色恒为 null */
@@ -4841,6 +4863,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelEntry"][];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    listModelBackends: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 后端列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelBackendInfo"][];
                 };
             };
             401: components["responses"]["Error"];

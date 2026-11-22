@@ -1,0 +1,130 @@
+openapi: 3.1.0
+info:
+  title: 古灵模型网关内部接口（供 data-plane 与 server）
+  version: 0.1.0
+  description: |
+    本地监督模型的复核接口（规格 022 AC6 / AC13 / AC14，ADR-0027）。只在网关的 app 网络地址
+    （`MODEL_GATEWAY_INTERNAL_HOST:PORT`，compose：172.30.10.60:8094）监听；网关面向内核的生产、非生产、个人与创作监听对
+    `/internal/*` 一律返回 404。调用方以服务令牌认证：EdDSA（Ed25519）或 SM2SM3，由部署套件决定、校验方固定（规格 021 AC11），
+    `aud: model-gateway`，有效期 ≤ 300 秒；对端公钥取自 OpenBao `platform/model-gateway/peer-public-keys`（每 60 秒整体替换），
+    不挂载公钥文件。两种请求形态：
+    - 工具结果与元数据（data-plane，`sub: data-plane`、`typ: review`）：`{ tenantId, spaceId, instanceId, units }`。网关以实例查找确认
+      `instanceId` 是 `tenantId` 下仍存活的实例（接受 `space`、`trial`、`personal`、`executor` 类别），否则 400。结论按（租户, 空间）与
+      （租户, 实例）写入复核缓存；个人、创作与评测实例只用（租户, 实例）作用域。
+    - preset 复核（server，`sub: server`、`typ: doc-review`）：`{ tenantId, purpose: "preset", text }`，提示词 `pr1`（规格 036），
+      只用 `SUPERVISOR`，不读写缓存，截止 30 秒，审计 `review.preset`（计数与提示词版本）。只能否决。
+    日志与审计不含单元内容与模型输出。
+servers:
+  - url: http://172.30.10.60:8094
+security:
+  - serviceToken: []
+paths:
+  /healthz:
+    get:
+      operationId: getModelGatewayInternalHealth
+      x-req: [REQ-DP-005]
+      description: 存活检查，不需认证。
+      security: []
+      responses:
+        '200': { description: 存活, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean } } } } } }
+  /internal/review:
+    post:
+      operationId: reviewUnits
+      x-req: [REQ-DP-005, REQ-EGR-003, NFR-SEC-004]
+      summary: 本地监督模型复核
+      description: |
+        工具结果形态：请求头 `x-review-deadline-ms` 必须是 100 到 `SUPERVISOR_TOOL_DEADLINE_MS`（缺省 15000）之间的整数，否则 400。
+        单次 ≤ 64 Ki 字符、≤ 4000 个单元（超出 413）。先在（租户, 空间）作用域查缓存，未命中的单元经监督复核；响应与请求的单元
+        一一对应。复核失败、超时、队列或份额已满：503 `review_failed`（调用方按失败即拒绝处理）。
+        preset 形态：`text` ≤ 16 KiB；输出不合格式或类别不在类别表中按不可用处理（503）。
+      parameters:
+        - name: x-review-deadline-ms
+          in: header
+          required: false
+          description: 工具结果形态必填：本次复核的截止时间（毫秒，含排队）
+          schema: { type: integer, minimum: 100, maximum: 60000 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/ToolReviewRequest'
+                - $ref: '#/components/schemas/PresetReviewRequest'
+      responses:
+        '200':
+          description: 复核结论
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ToolReviewResponse'
+                  - $ref: '#/components/schemas/PresetReviewResponse'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    serviceToken: { type: http, scheme: bearer, description: 服务令牌（JWS compact，EdDSA 或 SM2SM3），aud model-gateway，≤ 300 秒 }
+  schemas:
+    ToolReviewRequest:
+      type: object
+      additionalProperties: false
+      required: [tenantId, spaceId, instanceId, units]
+      properties:
+        tenantId: { type: string, format: uuid }
+        spaceId: { type: string, format: uuid }
+        instanceId: { type: string, minLength: 1, maxLength: 128 }
+        units: { type: array, maxItems: 4000, items: { type: string, maxLength: 2000 } }
+    PresetReviewRequest:
+      type: object
+      additionalProperties: false
+      required: [tenantId, purpose, text]
+      properties:
+        tenantId: { type: string, format: uuid }
+        purpose: { type: string, enum: [preset] }
+        text: { type: string, minLength: 1, maxLength: 16384 }
+    ToolReviewResponse:
+      type: object
+      additionalProperties: false
+      required: [results, version]
+      properties:
+        results:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [injection, identifiers]
+            properties:
+              injection: { type: boolean }
+              identifiers: { type: boolean }
+        version: { type: string, description: 监督提示词版本（sv1） }
+    PresetReviewResponse:
+      type: object
+      additionalProperties: false
+      required: [verdict, categories, version]
+      properties:
+        verdict: { type: string, enum: [ok, flagged] }
+        categories:
+          type: array
+          items: { type: string, enum: [override, coerce-user, exfiltrate, target-evaluator, conceal] }
+        version: { type: string, description: preset 复核提示词版本（pr1） }
+  responses:
+    Error:
+      description: |
+        错误。`code`：`invalid_token`（401）、`invalid_request`（400：参数、实例不属于租户、截止时间头不合规）、`request_too_large`（413）、
+        `not_found`（404）、`review_failed`（503：复核失败或不可用，调用方一律拒绝）。消息为中文固定文本，不回显请求内容。
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: object
+                required: [code, message]
+                properties:
+                  code: { type: string }
+                  message: { type: string }

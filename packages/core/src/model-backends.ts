@@ -84,3 +84,15 @@ export function parseSupervisorConfig(raw: unknown, backends: ModelBackends, env
   if (env.production && (!b.url.startsWith('https:') || b.caFile === undefined)) throw new Error('SUPERVISOR: in production the backend must be https with caFile');
   return { backend, model, concurrency: concurrency as number, callTimeoutMs: callTimeoutMs as number };
 }
+
+/**
+ * The server's view (spec 022 AC1): names and egress from MODEL_BACKENDS_FILE, validated like the gateway. Unset: undefined
+ * (the spec 013 kind rule). Anything malformed throws (refuse to start).
+ */
+export function serverModelBackends(env: Record<string, string | undefined>, read: (path: string) => string): Map<string, { egress: boolean }> | undefined {
+  const file = env.MODEL_BACKENDS_FILE;
+  if (file === undefined || file === '') return undefined;
+  if (!file.startsWith('/')) throw new Error('MODEL_BACKENDS_FILE must be an absolute path');
+  const all = parseModelBackends(JSON.parse(read(file)) as unknown, { production: env.NODE_ENV === 'production', allowSim: env.GULING_ALLOW_SIM_MODEL === '1' });
+  return new Map([...all].map(([name, b]) => [name, { egress: b.egress }]));
+}

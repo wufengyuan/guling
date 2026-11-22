@@ -21,6 +21,7 @@ export function consoleHandlers(deps: ServerDeps): Record<string, Handler> {
     getTenantEgress: async (req) => ({ allowed: await c.getEgress(requireCtx(req).principal) }),
     setTenantEgress: async (req) => ({ allowed: await c.setEgress(requireCtx(req).principal, (req.body as { allowed: boolean }).allowed) }),
     listModels: async (req) => (await c.listModels(requireCtx(req).principal)).map(modelDto),
+    listModelBackends: async (req) => c.listModelBackends(requireCtx(req).principal),
     putModel: async (req) => {
       const body = req.body as { backend: ModelEntry['backend']; backendModel: string; egress: boolean; keyRef?: string | null; confirmEgress?: boolean };
       return modelDto(await c.putModel(requireCtx(req).principal, { name: (req.params as { name: string }).name, backend: body.backend, backendModel: body.backendModel, egress: body.egress, keyRef: body.keyRef ?? null }, body.confirmEgress === true));

@@ -8,6 +8,7 @@ export type SpaceConfig = Schemas['SpaceConfig'];
 export type SpaceConfigVersion = Schemas['SpaceConfigVersion'];
 export type ModelEntry = Schemas['ModelEntry'];
 export type ModelInput = Schemas['ModelInput'];
+export type ModelBackendInfo = Schemas['ModelBackendInfo'];
 export type Instance = Schemas['Instance'];
 export type AuditEntry = Schemas['AuditEntry'];
 export type AuditVerification = Schemas['AuditVerification'];
@@ -56,6 +57,8 @@ export const admin = {
   setSpaceKernel: (id: string, kernelVersion: string) => request<Space>('PUT', `/api/admin/spaces/${enc(id)}/kernel`, { kernelVersion }),
   kernels: () => request<KernelVersions>('GET', '/api/admin/kernels'),
   models: () => request<ModelEntry[]>('GET', '/api/admin/models'),
+  /** Spec 022 AC1: the deployment's backends (names and egress only). */
+  modelBackends: () => request<ModelBackendInfo[]>('GET', '/api/admin/model-backends'),
   putModel: (name: string, input: ModelInput) => request<ModelEntry>('PUT', `/api/admin/models/${enc(name)}`, input),
   deleteModel: (name: string) => request<void>('DELETE', `/api/admin/models/${enc(name)}`),
   egress: () => request<{ allowed: boolean }>('GET', '/api/admin/tenant/egress'),

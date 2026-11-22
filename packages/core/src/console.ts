@@ -87,7 +87,8 @@ export interface SpaceConfigStore {
 
 export interface ModelEntry {
   name: string;
-  backend: 'sim' | 'ollama' | 'deepseek' | 'openai-compatible';
+  /** A backend name of the deployment's MODEL_BACKENDS_FILE (spec 022 AC1; the four former kinds stay valid names). */
+  backend: string;
   backendModel: string;
   egress: boolean;
   keyRef: string | null;
@@ -222,10 +223,12 @@ export function spaceConfigOf(raw: Record<string, unknown>): SpaceConfig {
 }
 
 /**
- * The server does not know the gateway's backend declarations (spec 013): anything flagged egress, or any backend
- * that is not one of the in-domain kinds, may leave the domain.
+ * "Possibly egress" (spec 022 AC1): flagged egress by the catalog, OR declared egress by the deployment's backends file,
+ * OR a backend name the file does not have — by name, no longer by kind. Without a backends file (older call sites,
+ * spec 013): anything not one of the in-domain kinds sim / ollama.
  */
-export const possiblyEgress = (m: { egress: boolean; backend: ModelEntry['backend'] }): boolean => m.egress || (m.backend !== 'sim' && m.backend !== 'ollama');
+export const possiblyEgress = (m: { egress: boolean; backend: string }, backends?: ReadonlyMap<string, { egress: boolean }>): boolean =>
+  m.egress || (backends === undefined ? m.backend !== 'sim' && m.backend !== 'ollama' : backends.get(m.backend)?.egress !== false);
 
 const changedKeys = (before: SpaceConfig, after: SpaceConfig): string[] =>
   (Object.keys(DEFAULT_SPACE_CONFIG) as (keyof SpaceConfig)[]).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
@@ -239,9 +242,12 @@ export class ConsoleService {
   private readonly auditors: AuditorDirectory | undefined;
 
   private readonly auditAlgs: ReadonlySet<string>;
+  /** Spec 022 AC1: the deployment's backends by name (MODEL_BACKENDS_FILE: names and egress only). */
+  private readonly backends: ReadonlyMap<string, { egress: boolean }> | undefined;
   /** `auditAlgs`: audit-row algorithms the deployment's suite accepts (spec 021 AC5; default intl). */
-  constructor(deps: { configs: SpaceConfigStore; models: ModelCatalogStore; auditQuery: AuditQueryStore; audit: AuditSink; tx?: Transactor; auditors?: AuditorDirectory; auditAlgs?: ReadonlySet<string> }) {
+  constructor(deps: { configs: SpaceConfigStore; models: ModelCatalogStore; auditQuery: AuditQueryStore; audit: AuditSink; tx?: Transactor; auditors?: AuditorDirectory; auditAlgs?: ReadonlySet<string>; backends?: ReadonlyMap<string, { egress: boolean }> }) {
     this.auditAlgs = deps.auditAlgs ?? INTL_AUDIT_ALGS;
+    this.backends = deps.backends;
     this.auditors = deps.auditors;
     this.configs = deps.configs;
     this.models = deps.models;
@@ -279,7 +285,7 @@ export class ConsoleService {
       const before = normaliseConfig(row.raw);
       // Newly routing a role to a possibly-egress model may send space data out of the domain: tenant admins only
       // (spec 007 M3; spec 013: "possibly" — the server does not know the gateway's backend declarations).
-      const egress = new Set(found.filter(possiblyEgress).map((m) => m.name));
+      const egress = new Set(found.filter((m) => possiblyEgress(m, this.backends)).map((m) => m.name));
       for (const role of ['orchestrator', 'executor'] as const) {
         const target = config.modelRoute[role];
         if (target !== undefined && target !== before.modelRoute[role] && egress.has(target)) authorize(p, 'model.manage');
@@ -313,13 +319,24 @@ export class ConsoleService {
     return can(p, 'model.manage') ? all : all.map((m) => ({ ...m, keyRef: null }));
   }
 
+  /** Spec 022 AC1: the deployment's backends — names and whether each is outside the domain, never URLs. */
+  listModelBackends(p: Principal): { name: string; egress: boolean }[] {
+    authorize(p, 'model.list');
+    return [...(this.backends ?? new Map<string, { egress: boolean }>())].map(([name, b]) => ({ name, egress: b.egress }));
+  }
+
   async putModel(p: Principal, entry: Omit<ModelEntry, 'updatedAt'>, confirmEgress = false): Promise<ModelEntry> {
     authorize(p, 'model.manage');
     // The platform default model name is the gateway's own (spec 013): a catalog entry would be shadowed by it.
     if (entry.name === 'guling-default') throw new DomainError('invalid', '模型名 guling-default 为平台保留');
-    // Semantic check first (clear 400); the database constraints stay as the second line.
-    if ((entry.backend === 'sim' || entry.backend === 'ollama') && entry.egress) throw new DomainError('invalid', `${entry.backend} 后端在域内运行，不能标为出域`);
-    if (entry.backend === 'deepseek' && !entry.egress) throw new DomainError('invalid', 'deepseek 后端是云端模型，必须标为出域');
+    if (this.backends !== undefined) {
+      // Spec 022 AC1: only a backend the deployment configured.
+      if (!this.backends.has(entry.backend)) throw new DomainError('invalid', `部署未配置后端 ${entry.backend.slice(0, 32)}`, { publicCode: 'unknown-backend' });
+    } else {
+      // Semantic check first (clear 400); the database constraints stay as the second line (spec 013, no backends file).
+      if ((entry.backend === 'sim' || entry.backend === 'ollama') && entry.egress) throw new DomainError('invalid', `${entry.backend} 后端在域内运行，不能标为出域`);
+      if (entry.backend === 'deepseek' && !entry.egress) throw new DomainError('invalid', 'deepseek 后端是云端模型，必须标为出域');
+    }
     if (entry.keyRef !== null) {
       const prefix = keyRefPrefix(p.tenantId);
       if (!entry.keyRef.startsWith(prefix) || !KEY_REF_TAIL.test(entry.keyRef.slice(prefix.length))) {
@@ -330,7 +347,7 @@ export class ConsoleService {
       // Spec 013 AC6: a routed model becoming possibly-egress takes the spaces using it along — confirm first.
       const before = await this.models.lockForDelete(p.tenantId, entry.name);
       let affected: { id: string; name: string }[] = [];
-      if (possiblyEgress(entry) && (before === undefined || !possiblyEgress(before))) affected = await this.models.referencedBy(p.tenantId, entry.name);
+      if (possiblyEgress(entry, this.backends) && (before === undefined || !possiblyEgress(before, this.backends))) affected = await this.models.referencedBy(p.tenantId, entry.name);
       if (affected.length > 0 && !confirmEgress) {
         throw new DomainError('conflict', '该模型改为可能出域后，以下空间的数据可能发往域外；确认后才会保存', { publicCode: 'egress-confirmation-required', details: affected.map((s) => `${s.name}（${s.id}）`) });
       }

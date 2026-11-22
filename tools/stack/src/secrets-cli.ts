@@ -10,6 +10,7 @@ import { ensureEnv, SERVICES } from './env.ts';
 import { composeRunner } from './runner.ts';
 import { retireTenantKek, sqlLiteral } from './crypto-cli.ts';
 import { baoKv, initSm, retireModelTokenSm2, retireSoftKek, rotateSm2, rotateSoftKey } from './sm-secrets.ts';
+import { GATEWAY_PEER_KEYS_PATH, writeGatewayPeerKeys } from './peer-keys.ts';
 import { COMPOSE_DIR, composeArgs, ENV_PATH, ROOT } from './compose.ts';
 import { assertSmSecretCommandAllowed } from './crypto-suite.ts';
 
@@ -361,6 +362,13 @@ async function main(): Promise<void> {
         if (meta > 1) bao.must(['kv', 'destroy', `-mount=platform`, `-versions=${Array.from({ length: meta - 1 }, (_, i) => i + 1).join(',')}`, target]);
       }
       console.log(`已写入 platform/${target}#${field}；重启使用它的服务后确认，再以 --destroy-old 销毁旧版本`);
+      break;
+    }
+    case 'peer-keys': {
+      // Spec 022 T003: the model gateway's copy of its peers' service-token public keys (after a rotation).
+      if (target !== 'model-gateway') throw new BaoError('用法：secrets:peer-keys model-gateway');
+      const r2 = writeGatewayPeerKeys(baoKv(ops()));
+      console.log(r2.changed ? `已更新 platform/${GATEWAY_PEER_KEYS_PATH}（字段：${r2.fields.join(', ')}）；网关 60 秒内重新读取` : '对端公钥未变化，未写入');
       break;
     }
     case 'init-sm': {

@@ -96,6 +96,8 @@ export function initSm(kv: OpsKv): string[] {
   addFields('server/peer-keys', { dataPlaneSm2PublicKeyPem: dataPlane.publicKey.pem() });
   addFields('data-plane/peer-keys', { serverSm2PublicKeyPem: server.publicKey.pem() });
   addFields('archiver/peer-public-keys', { serverSm2PublicKeyPem: server.publicKey.pem(), dataPlaneSm2PublicKeyPem: dataPlane.publicKey.pem() });
+  // Spec 022: the model gateway verifies data-plane review and server doc-review tokens.
+  addFields('model-gateway/peer-public-keys', { sm2: dataPlane.publicKey.pem(), serverSm2: server.publicKey.pem() });
   for (const [base, extra] of [
     ['server/model-token-sm2', 'model-gateway/model-token-sm2-public'],
     ['archiver/checkpoint-sm2', 'server/audit-public-sm2'],

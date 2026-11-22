@@ -148,6 +148,7 @@ describe('REQ-MOD-002 AC5 模型目录', () => {
     const calls = mockApi({
       'GET /api/admin/models': { body: [entry] },
       'GET /api/admin/tenant/egress': { body: { allowed: false } },
+      'GET /api/admin/model-backends': { body: [{ name: 'ollama', egress: false }, { name: 'openai-compatible', egress: true }] },
       'PUT /api/admin/models/compat': (b) =>
         (b as { confirmEgress?: boolean }).confirmEgress
           ? { body: { ...entry, backend: 'openai-compatible' } }
@@ -157,7 +158,7 @@ describe('REQ-MOD-002 AC5 模型目录', () => {
     await userEvent.click(await screen.findByRole('button', { name: /修\s*改/ }));
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(within(dialog).getByText('ollama'));
-    await userEvent.click(await screen.findByTitle('openai-compatible'));
+    await userEvent.click(await screen.findByTitle('openai-compatible（出域）'));
     await userEvent.click(within(dialog).getByRole('button', { name: /保\s*存/ }));
     expect(await screen.findByText(/心内科/)).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: '确认保存' }));

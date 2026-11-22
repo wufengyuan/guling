@@ -11,6 +11,9 @@ export function ModelsPage({ canManage, tenantId }: { canManage: boolean; tenant
   const qc = useQueryClient();
   const models = useQuery({ queryKey: ['admin', 'models'], queryFn: admin.models });
   const egress = useQuery({ queryKey: ['admin', 'egress'], queryFn: admin.egress });
+  // Spec 022 AC1: the backend choices are the deployment's configured backends (names and egress, never URLs).
+  const backends = useQuery({ queryKey: ['admin', 'model-backends'], queryFn: admin.modelBackends });
+  const configured = new Set((backends.data ?? []).map((b) => b.name));
   const toggleEgress = async (allowed: boolean) => {
     if (await attempt(() => admin.setEgress(allowed))) void qc.invalidateQueries({ queryKey: ['admin', 'egress'] });
   };
@@ -51,7 +54,7 @@ export function ModelsPage({ canManage, tenantId }: { canManage: boolean; tenant
       void message.error(e instanceof ApiError ? e.message : String(e));
     }
   };
-  const initial = editing === 'new' || editing === undefined ? { backend: 'ollama', egress: false } : { ...editing, keyRef: editing.keyRef?.startsWith(keyPrefix) ? editing.keyRef.slice(keyPrefix.length) : '' };
+  const initial = editing === 'new' || editing === undefined ? { backend: backends.data?.find((b) => !b.egress)?.name, egress: false } : { ...editing, keyRef: editing.keyRef?.startsWith(keyPrefix) ? editing.keyRef.slice(keyPrefix.length) : '' };
   return (
     <div>
       <Space style={{ marginBottom: 12 }}>
@@ -82,7 +85,7 @@ export function ModelsPage({ canManage, tenantId }: { canManage: boolean; tenant
         pagination={false}
         columns={[
           { title: '虚拟名', dataIndex: 'name', render: (n: string) => <span className="gl-mono">{n}</span> },
-          { title: '后端', dataIndex: 'backend' },
+          { title: '后端', dataIndex: 'backend', render: (b: string) => (backends.data !== undefined && !configured.has(b) ? <Space size={4}>{b}<Tag color="red">后端未配置</Tag></Space> : b) },
           { title: '后端模型', dataIndex: 'backendModel' },
           { title: '出域', dataIndex: 'egress', render: (e: boolean) => (e ? <Tag color="volcano">出域</Tag> : <Tag>域内</Tag>) },
           { title: '密钥引用', dataIndex: 'keyRef', render: (k: string | null) => <span className="gl-mono">{k ?? '—'}</span> },
@@ -113,7 +116,7 @@ export function ModelsPage({ canManage, tenantId }: { canManage: boolean; tenant
             <Input disabled={editing !== 'new'} />
           </Form.Item>
           <Form.Item label="后端" name="backend">
-            <Select options={['sim', 'ollama', 'deepseek', 'openai-compatible'].map((b) => ({ value: b, label: b }))} />
+            <Select options={(backends.data ?? []).map((b) => ({ value: b.name, label: b.egress ? `${b.name}（出域）` : b.name }))} notFoundContent="部署未配置模型后端" />
           </Form.Item>
           <Form.Item label="后端模型名" name="backendModel" rules={[{ required: true, message: '请输入后端模型名' }]}>
             <Input />

@@ -65,7 +65,8 @@ export interface components {
     responses: {
         /** @description 错误。`code`：`invalid_credential`（401；旧格式凭据 `glm_` 另附 `reason: legacy-token`，实例须重启以取得 `glm3_` 或 `glm4_`；国密模式下过渡窗口外的 `glm3_` 同样为 `legacy-token`；
          *     监听类别与实例类别不一致也是此码，不另附原因）、`instance-busy`（429：非生产实例的并发超过上限）、
-         *     `egress_denied` / `egress_check_failed`（403，前者附 `rules`）、`model_not_found`（404）、`invalid_request`（400）、
+         *     `egress_denied` / `egress_check_failed` / `egress_review_failed`（403，附 `rules`：规则名，或 `supervisor-identifier`、`review-failed`、
+         *     `alias-check`、`domain-only-egress-backend`；规格 022）、`instance-facts-unavailable`（503，规格 022 AC12）、`model_not_found`（404）、`invalid_request`（400）、
          *     `request_too_large`（413）、`outside-turn`（409，只在个人监听：实例不在回合窗口内，"当前不在对话回合中，模型请求被拒绝"）、标注核对失败（403，只在个人监听：`stamp-missing`、`stamp-invalid`、`stamp-replayed`、
          *     `stamp-host-mismatch`、`stamp-target-mismatch`，审计 `model.stamp-rejected`）、`stamp-store-unavailable`（503：随机数存储不可用、超时或回复异常）、
          *     `backend_error`（502；后端重定向不跟随，也按此返回）、`key_unavailable`（503：模型密钥不可用——
@@ -82,7 +83,7 @@ export interface components {
                         type: string;
                         code: string;
                         message: string;
-                        /** @description 命中的出域规则名（只有规则名，不含命中文本） */
+                        /** @description 命中的出域规则名（只有规则名，不含命中文本；规格 022 另有 supervisor-identifier / review-failed / alias-check / domain-only-egress-backend） */
                         rules?: string[];
                         /**
                          * @description 只用于 401：旧格式实例凭据（规格 019）

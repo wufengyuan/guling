@@ -29,6 +29,13 @@ info:
     （实例、成员、空间、用途（实例级不可得，恒为 null）、实例类别、内核版本、组合杂凑、`domainOnly`、虚拟模型、路由、`requestSha256`（转发给后端的请求体的 SHA-256：
     同一次序列化的字符串既计算杂凑又被转发）、出域判定发现的规则类别与位置 ≤ 32 条，不含请求内容与命中文本，`origin` 按实例类别为 `personal-instance` 或
     `authoring-instance`）；写入失败即 503 `audit_unavailable`，请求不转发。共享实例的监听不变。
+    出域复核与句柄别名（规格 022，ADR-0027）：四类监听共用同一出域管线——是否进入管线只取决于解析后的后端在部署的后端配置
+    （`MODEL_BACKENDS_FILE`）中是否 `egress: false`。出域请求在规则判定之后由本地监督模型复核（已判定的内容按租户与实例缓存，
+    只复核增量），复核失败或超时即 403 `egress_review_failed`；监督标记含直接标识即 403 `egress_denied`（`rules` 含
+    `supervisor-identifier`）。转发前请求中的真实句柄 `h_…` 改写为按会话前缀派生的同形别名，出站复查发现残留的真实句柄或其片段即
+    403 `egress_check_failed`（`rules` 含 `alias-check`）；**出域后端收到的句柄是别名**，响应（含流式分片）中本次请求的别名还原为真实句柄后
+    才交给内核。创作实例与只限域内的个人实例解析到出域后端时 403 `egress_denied`（`rules` 含 `domain-only-egress-backend`），不转发；
+    实例信息查找失败或超时 503 `instance-facts-unavailable`。内部复核接口 `/internal/*` 不在任何内核侧监听上提供（404）。
 servers:
   - url: http://172.30.20.40:8090
     description: kernel 监听器（空间实例）
@@ -69,7 +76,7 @@ paths:
   /v1/chat/completions:
     post:
       operationId: createChatCompletion
-      x-req: [REQ-MOD-001, REQ-EGR-002, REQ-EGR-004, REQ-MOD-003]
+      x-req: [REQ-MOD-001, REQ-EGR-002, REQ-EGR-003, REQ-EGR-004, REQ-MOD-003, REQ-DP-004]
       description: |
         OpenAI 兼容的对话补全（流式与非流式）。请求体 ≤ 4 MiB；`model` 为目录虚拟名或 `guling-default`，转发时改写为后端
         模型名。流式请求由网关补 `stream_options.include_usage` 用于计量；客户端未要求时不转发只含用量的块。租户或全局
@@ -107,7 +114,8 @@ components:
       description: |
         错误。`code`：`invalid_credential`（401；旧格式凭据 `glm_` 另附 `reason: legacy-token`，实例须重启以取得 `glm3_` 或 `glm4_`；国密模式下过渡窗口外的 `glm3_` 同样为 `legacy-token`；
         监听类别与实例类别不一致也是此码，不另附原因）、`instance-busy`（429：非生产实例的并发超过上限）、
-        `egress_denied` / `egress_check_failed`（403，前者附 `rules`）、`model_not_found`（404）、`invalid_request`（400）、
+        `egress_denied` / `egress_check_failed` / `egress_review_failed`（403，附 `rules`：规则名，或 `supervisor-identifier`、`review-failed`、
+        `alias-check`、`domain-only-egress-backend`；规格 022）、`instance-facts-unavailable`（503，规格 022 AC12）、`model_not_found`（404）、`invalid_request`（400）、
         `request_too_large`（413）、`outside-turn`（409，只在个人监听：实例不在回合窗口内，"当前不在对话回合中，模型请求被拒绝"）、标注核对失败（403，只在个人监听：`stamp-missing`、`stamp-invalid`、`stamp-replayed`、
         `stamp-host-mismatch`、`stamp-target-mismatch`，审计 `model.stamp-rejected`）、`stamp-store-unavailable`（503：随机数存储不可用、超时或回复异常）、
         `backend_error`（502；后端重定向不跟随，也按此返回）、`key_unavailable`（503：模型密钥不可用——
@@ -126,5 +134,5 @@ components:
                   type: { type: string }
                   code: { type: string }
                   message: { type: string }
-                  rules: { type: array, items: { type: string }, description: 命中的出域规则名（只有规则名，不含命中文本） }
+                  rules: { type: array, items: { type: string }, description: 命中的出域规则名（只有规则名，不含命中文本；规格 022 另有 supervisor-identifier / review-failed / alias-check / domain-only-egress-backend） }
                   reason: { type: string, enum: [legacy-token], description: 只用于 401：旧格式实例凭据（规格 019） }

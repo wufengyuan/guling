@@ -1011,6 +1011,21 @@ paths:
               schema: { type: array, items: { $ref: '#/components/schemas/ModelEntry' } }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+  /api/admin/model-backends:
+    get:
+      operationId: listModelBackends
+      x-req: [REQ-MOD-002]
+      x-authz: [model.list]
+      tags: [admin]
+      description: 部署登记的模型后端（规格 022 AC1）：只返回名称与是否出域，不返回地址与密钥来源。控制台目录页的后端下拉框使用。
+      responses:
+        '200':
+          description: 后端列表
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/ModelBackendInfo' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
   /api/admin/models/{name}:
     put:
       operationId: putModel
@@ -1019,8 +1034,9 @@ paths:
       tags: [admin]
       description: |
         新增或修改模型目录条目（租户管理员）。密钥引用只接受 OpenBao 路径，不接受密钥本身。被空间引用的模型改为可能出域（标为出域，
-        或后端不是 sim / ollama）时返回 409，`code` 为 `egress-confirmation-required`，`details` 列出受影响空间（名称与 id）；带
-        `confirmEgress: true` 重发才保存，审计记录受影响空间（规格 013 AC6）。名称 `guling-default` 为平台保留（400）。
+        或部署的后端配置声明该后端出域，或后端名不在配置中；规格 022 AC1）时返回 409，`code` 为 `egress-confirmation-required`，
+        `details` 列出受影响空间（名称与 id）；带 `confirmEgress: true` 重发才保存，审计记录受影响空间（规格 013 AC6）。名称
+        `guling-default` 为平台保留（400）。后端名不在部署的后端配置（MODEL_BACKENDS_FILE）中时返回 400，`code` 为 `unknown-backend`。
         只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
       parameters:
         - $ref: '#/components/parameters/ModelName'
@@ -3853,7 +3869,7 @@ components:
       additionalProperties: false
       required: [backend, backendModel, egress]
       properties:
-        backend: { type: string, enum: [sim, ollama, deepseek, openai-compatible] }
+        backend: { type: string, pattern: '^[a-z][a-z0-9-]{1,31}$', description: 部署后端配置中的名称（规格 022 AC1） }
         backendModel: { type: string, minLength: 1, maxLength: 128 }
         egress: { type: boolean }
         keyRef:
@@ -3863,6 +3879,13 @@ components:
           description: 本租户的 OpenBao 路径 openbao:kv/guling/<tenant_id>/models/<名称>（服务端核对 tenant_id）；null 表示不需要密钥
           pattern: '^openbao:kv/guling/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/models/[a-z0-9-]{1,64}$'
         confirmEgress: { type: boolean, description: 确认被空间引用的模型改为可能出域（见 409 egress-confirmation-required） }
+    ModelBackendInfo:
+      type: object
+      additionalProperties: false
+      required: [name, egress]
+      properties:
+        name: { type: string, pattern: '^[a-z][a-z0-9-]{1,31}$' }
+        egress: { type: boolean, description: 部署声明该后端在域外 }
     TenantEgress:
       type: object
       additionalProperties: false
@@ -3875,7 +3898,7 @@ components:
       required: [name, backend, backendModel, egress, keyRef, updatedAt]
       properties:
         name: { $ref: '#/components/schemas/ModelName' }
-        backend: { type: string, enum: [sim, ollama, deepseek, openai-compatible] }
+        backend: { type: string, pattern: '^[a-z][a-z0-9-]{1,31}$' }
         backendModel: { type: string }
         egress: { type: boolean }
         keyRef:
