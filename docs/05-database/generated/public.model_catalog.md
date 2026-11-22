@@ -8,7 +8,7 @@
 | ------------- | ------------------------ | ------- | -------- | -------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | tenant_id     | uuid                     |         | false    |          | [public.tenants](public.tenants.md) [public.members](public.members.md) | L1 加密:否 所属租户                                                                           |
 | name          | text                     |         | false    |          |                                                                         | L1 加密:否 虚拟模型名（空间模型路由引用它）                                                               |
-| backend       | text                     |         | false    |          |                                                                         | L1 加密:否 后端：sim / ollama / deepseek / openai-compatible                                 |
+| backend       | text                     |         | false    |          |                                                                         | L1 加密:否 后端名称（部署 MODEL_BACKENDS_FILE 中的名称，规格 022 AC1）                                   |
 | backend_model | text                     |         | false    |          |                                                                         | L1 加密:否 后端的模型名                                                                         |
 | egress        | boolean                  |         | false    |          |                                                                         | L1 加密:否 是否出域（出域请求经模型网关的 EgressGuard，步骤 3.4）                                            |
 | key_ref       | text                     |         | true     |          |                                                                         | L1 加密:否 密钥引用：openbao:kv/guling/<tenant_id>/models/<名称>（路径，不是密钥本身）                      |
@@ -20,10 +20,8 @@
 | Name                                    | Type        | Definition                                                                                                   |
 | --------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------ |
 | key_ref_is_tenant_path                  | CHECK       | CHECK ((key_ref ~ (('^openbao:kv/guling/'::text || (tenant_id)::text) || '/models/[a-z0-9-]{1,64}$'::text))) |
-| model_catalog_backend_check             | CHECK       | CHECK ((backend = ANY (ARRAY['sim'::text, 'ollama'::text, 'deepseek'::text, 'openai-compatible'::text])))    |
 | model_catalog_backend_model_check       | CHECK       | CHECK (((length(backend_model) >= 1) AND (length(backend_model) <= 128)))                                    |
-| model_catalog_check                     | CHECK       | CHECK (((backend <> ALL (ARRAY['sim'::text, 'ollama'::text])) OR (NOT egress)))                              |
-| model_catalog_check1                    | CHECK       | CHECK (((backend <> 'deepseek'::text) OR egress))                                                            |
+| model_catalog_backend_name              | CHECK       | CHECK ((backend ~ '^[a-z][a-z0-9-]{1,31}$'::text))                                                           |
 | model_catalog_name_check                | CHECK       | CHECK ((name ~ '^[a-z0-9][a-z0-9._-]{1,63}$'::text))                                                         |
 | model_catalog_reserved_name             | CHECK       | CHECK ((name <> 'guling-default'::text))                                                                     |
 | model_catalog_tenant_id_fkey            | FOREIGN KEY | FOREIGN KEY (tenant_id) REFERENCES tenants(id)                                                               |

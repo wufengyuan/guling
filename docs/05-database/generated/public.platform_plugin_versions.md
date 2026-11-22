@@ -98,10 +98,10 @@
 
 | Name                             | Definition                                                                                                                                                                                       |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| market_version_data_guard        | CREATE TRIGGER market_version_data_guard BEFORE INSERT OR UPDATE ON public.platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION market_version_data_guard()                                    |
-| market_version_state_guard       | CREATE TRIGGER market_version_state_guard BEFORE DELETE OR UPDATE ON public.platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION market_version_state_guard()                                  |
-| platform_versions_review_taint   | CREATE TRIGGER platform_versions_review_taint BEFORE INSERT OR UPDATE OF source_review_tainted ON public.platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION platform_versions_review_taint() |
 | platform_versions_reviewer_guard | CREATE TRIGGER platform_versions_reviewer_guard BEFORE INSERT OR UPDATE OF reviewer_id ON public.platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION platform_versions_reviewer_guard()       |
+| market_version_state_guard       | CREATE TRIGGER market_version_state_guard BEFORE DELETE OR UPDATE ON public.platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION market_version_state_guard()                                  |
+| market_version_data_guard        | CREATE TRIGGER market_version_data_guard BEFORE INSERT OR UPDATE ON public.platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION market_version_data_guard()                                    |
+| platform_versions_review_taint   | CREATE TRIGGER platform_versions_review_taint BEFORE INSERT OR UPDATE OF source_review_tainted ON public.platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION platform_versions_review_taint() |
 
 ## Relations
 

@@ -33,9 +33,9 @@
 
 | Name                       | Definition                                                                                                                                    |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| session_events_stamp       | CREATE TRIGGER session_events_stamp BEFORE INSERT ON public.session_events FOR EACH ROW EXECUTE FUNCTION session_events_stamp()               |
 | session_events_guard       | CREATE TRIGGER session_events_guard BEFORE DELETE OR UPDATE ON public.session_events FOR EACH ROW EXECUTE FUNCTION session_events_guard()     |
 | session_events_no_truncate | CREATE TRIGGER session_events_no_truncate BEFORE TRUNCATE ON public.session_events FOR EACH STATEMENT EXECUTE FUNCTION session_events_guard() |
-| session_events_stamp       | CREATE TRIGGER session_events_stamp BEFORE INSERT ON public.session_events FOR EACH ROW EXECUTE FUNCTION session_events_stamp()               |
 
 ## Relations
 

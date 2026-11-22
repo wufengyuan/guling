@@ -4,31 +4,31 @@
 
 ## Columns
 
-| Name              | Type                     | Default | Nullable | Children | Parents                             | Comment                                                |
-| ----------------- | ------------------------ | ------- | -------- | -------- | ----------------------------------- | ------------------------------------------------------ |
-| tenant_id         | uuid                     |         | false    |          | [public.tenants](public.tenants.md) | L1 加密:否 所属租户                                           |
-| day               | date                     |         | false    |          |                                     | L1 加密:否 日期（UTC）                                        |
-| model             | text                     |         | false    |          |                                     | L1 加密:否 请求的虚拟模型名（目录名或 guling-default）                  |
-| backend           | text                     |         | false    |          |                                     | L1 加密:否 实际使用的后端                                        |
-| egress            | boolean                  |         | false    |          |                                     | L1 加密:否 是否出域                                           |
-| outcome           | text                     |         | false    |          |                                     | L1 加密:否 ok / denied / error / rerouted                 |
-| requests          | bigint                   | 0       | false    |          |                                     | L1 加密:否 请求数                                            |
-| prompt_tokens     | bigint                   | 0       | false    |          |                                     | L1 加密:否 输入 token 累计                                    |
-| completion_tokens | bigint                   | 0       | false    |          |                                     | L1 加密:否 输出 token 累计                                    |
-| updated_at        | timestamp with time zone | now()   | false    |          |                                     | L1 加密:否 最后更新时间                                         |
+| Name              | Type                     | Default | Nullable | Children | Parents                             | Comment                                                                |
+| ----------------- | ------------------------ | ------- | -------- | -------- | ----------------------------------- | ---------------------------------------------------------------------- |
+| tenant_id         | uuid                     |         | false    |          | [public.tenants](public.tenants.md) | L1 加密:否 所属租户                                                           |
+| day               | date                     |         | false    |          |                                     | L1 加密:否 日期（UTC）                                                        |
+| model             | text                     |         | false    |          |                                     | L1 加密:否 请求的虚拟模型名（目录名或 guling-default）                                  |
+| backend           | text                     |         | false    |          |                                     | L1 加密:否 后端名称（部署 MODEL_BACKENDS_FILE 中的名称，规格 022 AC1）                   |
+| egress            | boolean                  |         | false    |          |                                     | L1 加密:否 是否出域                                                           |
+| outcome           | text                     |         | false    |          |                                     | L1 加密:否 ok / denied / error / rerouted                                 |
+| requests          | bigint                   | 0       | false    |          |                                     | L1 加密:否 请求数                                                            |
+| prompt_tokens     | bigint                   | 0       | false    |          |                                     | L1 加密:否 输入 token 累计                                                    |
+| completion_tokens | bigint                   | 0       | false    |          |                                     | L1 加密:否 输出 token 累计                                                    |
+| updated_at        | timestamp with time zone | now()   | false    |          |                                     | L1 加密:否 最后更新时间                                                         |
 
 ## Constraints
 
-| Name                                | Type        | Definition                                                                                                |
-| ----------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------- |
-| model_usage_backend_check           | CHECK       | CHECK ((backend = ANY (ARRAY['sim'::text, 'ollama'::text, 'deepseek'::text, 'openai-compatible'::text]))) |
-| model_usage_completion_tokens_check | CHECK       | CHECK ((completion_tokens >= 0))                                                                          |
-| model_usage_model_check             | CHECK       | CHECK ((model ~ '^[a-z0-9][a-z0-9._-]{1,63}$'::text))                                                     |
-| model_usage_outcome_check           | CHECK       | CHECK ((outcome = ANY (ARRAY['ok'::text, 'denied'::text, 'error'::text, 'rerouted'::text])))              |
-| model_usage_prompt_tokens_check     | CHECK       | CHECK ((prompt_tokens >= 0))                                                                              |
-| model_usage_requests_check          | CHECK       | CHECK ((requests >= 0))                                                                                   |
-| model_usage_tenant_id_fkey          | FOREIGN KEY | FOREIGN KEY (tenant_id) REFERENCES tenants(id)                                                            |
-| model_usage_pkey                    | PRIMARY KEY | PRIMARY KEY (tenant_id, day, model, backend, egress, outcome)                                             |
+| Name                                | Type        | Definition                                                                                   |
+| ----------------------------------- | ----------- | -------------------------------------------------------------------------------------------- |
+| model_usage_backend_name            | CHECK       | CHECK ((backend ~ '^[a-z][a-z0-9-]{1,31}$'::text))                                           |
+| model_usage_completion_tokens_check | CHECK       | CHECK ((completion_tokens >= 0))                                                             |
+| model_usage_model_check             | CHECK       | CHECK ((model ~ '^[a-z0-9][a-z0-9._-]{1,63}$'::text))                                        |
+| model_usage_outcome_check           | CHECK       | CHECK ((outcome = ANY (ARRAY['ok'::text, 'denied'::text, 'error'::text, 'rerouted'::text]))) |
+| model_usage_prompt_tokens_check     | CHECK       | CHECK ((prompt_tokens >= 0))                                                                 |
+| model_usage_requests_check          | CHECK       | CHECK ((requests >= 0))                                                                      |
+| model_usage_tenant_id_fkey          | FOREIGN KEY | FOREIGN KEY (tenant_id) REFERENCES tenants(id)                                               |
+| model_usage_pkey                    | PRIMARY KEY | PRIMARY KEY (tenant_id, day, model, backend, egress, outcome)                                |
 
 ## Indexes
 

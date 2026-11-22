@@ -32,8 +32,8 @@
 
 | Name                              | Definition                                                                                                                                               |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| tenant_data_key_wraps_no_truncate | CREATE TRIGGER tenant_data_key_wraps_no_truncate BEFORE TRUNCATE ON public.tenant_data_key_wraps FOR EACH STATEMENT EXECUTE FUNCTION append_only_guard() |
 | tenant_data_key_wraps_no_update   | CREATE TRIGGER tenant_data_key_wraps_no_update BEFORE DELETE OR UPDATE ON public.tenant_data_key_wraps FOR EACH ROW EXECUTE FUNCTION append_only_guard() |
+| tenant_data_key_wraps_no_truncate | CREATE TRIGGER tenant_data_key_wraps_no_truncate BEFORE TRUNCATE ON public.tenant_data_key_wraps FOR EACH STATEMENT EXECUTE FUNCTION append_only_guard() |
 
 ## Relations
 

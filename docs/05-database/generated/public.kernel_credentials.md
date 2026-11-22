@@ -38,10 +38,10 @@
 
 ## Triggers
 
-| Name                                  | Definition                                                                                                                                                                                                        |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| kernel_credentials_executor_placement | CREATE TRIGGER kernel_credentials_executor_placement BEFORE INSERT OR UPDATE OF instance_id, parent_session_id ON public.kernel_credentials FOR EACH ROW EXECUTE FUNCTION kernel_credentials_executor_placement() |
-| kernel_credentials_hash_alg           | CREATE TRIGGER kernel_credentials_hash_alg BEFORE INSERT OR UPDATE OF hash_alg ON public.kernel_credentials FOR EACH ROW EXECUTE FUNCTION credential_hash_alg_check()                                             |
+| Name                                  | Definition                                                                                                                                                                                                                    |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| kernel_credentials_hash_alg           | CREATE TRIGGER kernel_credentials_hash_alg BEFORE INSERT OR UPDATE OF hash_alg ON public.kernel_credentials FOR EACH ROW EXECUTE FUNCTION credential_hash_alg_check()                                                         |
+| kernel_credentials_executor_placement | CREATE TRIGGER kernel_credentials_executor_placement BEFORE INSERT OR UPDATE OF instance_id, parent_session_id, session_id ON public.kernel_credentials FOR EACH ROW EXECUTE FUNCTION kernel_credentials_executor_placement() |
 
 ## Relations
 

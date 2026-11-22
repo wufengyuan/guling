@@ -1,0 +1,48 @@
+# public.handle_disclosures
+
+## Description
+
+句柄披露记录：某句柄已按某会话当时的权限交给该会话（规格 023 AC2，ADR-0028）
+
+## Columns
+
+| Name             | Type                     | Default | Nullable | Children | Parents                               | Comment                                                                             |
+| ---------------- | ------------------------ | ------- | -------- | -------- | ------------------------------------- | ----------------------------------------------------------------------------------- |
+| tenant_id        | uuid                     |         | false    |          | [public.sessions](public.sessions.md) | L1 加密:否 所属租户（RLS 键）                                                                 |
+| session_id       | uuid                     |         | false    |          | [public.sessions](public.sessions.md) | L1 加密:否 披露给的会话（会话清理时级联删除）                                                           |
+| handle           | text                     |         | false    |          |                                       | L2 加密:否 句柄 h_…（不可逆假名，同 entity_handles.handle）                                       |
+| connector        | text                     |         | false    |          |                                       | L1 加密:否 产生它的连接器（数据插件为 dp-<安装杂凑前缀>）                                                  |
+| tool             | text                     |         | false    |          |                                       | L1 加密:否 产生它的工具（连接器内名称；数据插件为总线内部名 dp.<挂载 id>.<工具名>）                                  |
+| scope            | text                     |         | false    |          |                                       | L1 加密:否 披露时的数据范围 own / space                                                        |
+| identifying_args | boolean                  |         | false    |          |                                       | L1 加密:否 原调用 PDP 输入的 identifyingArgs（显示时按原值重判，安全审查 L3）                               |
+| grant_id         | uuid                     |         | true     |          |                                       | L1 加密:否 披露时成员关系来自的临时授权（可空）                                                          |
+| break_glass_id   | uuid                     |         | true     |          |                                       | L1 加密:否 范围被紧急访问提升时的紧急访问 id（可空，只与 scope = space 同用）                                  |
+| first_at         | timestamp with time zone | now()   | false    |          |                                       | L1 加密:否 首次披露（数据库时间）                                                                 |
+| last_at          | timestamp with time zone | now()   | false    |          |                                       | L1 加密:否 最近披露（数据库时间，每次披露都更新，无精度放宽）                                                   |
+
+## Constraints
+
+| Name                                         | Type        | Definition                                                                               |
+| -------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------- |
+| handle_disclosures_check                     | CHECK       | CHECK (((break_glass_id IS NULL) OR (scope = 'space'::text)))                            |
+| handle_disclosures_check1                    | CHECK       | CHECK ((last_at >= first_at))                                                            |
+| handle_disclosures_connector_check           | CHECK       | CHECK ((connector ~ '^[a-z][a-z0-9-]{1,30}$'::text))                                     |
+| handle_disclosures_handle_check              | CHECK       | CHECK ((handle ~ '^h_[a-z2-7]{20}$'::text))                                              |
+| handle_disclosures_scope_check               | CHECK       | CHECK ((scope = ANY (ARRAY['own'::text, 'space'::text])))                                |
+| handle_disclosures_tool_check                | CHECK       | CHECK ((tool ~ '^[A-Za-z0-9_.-]{1,120}$'::text))                                         |
+| handle_disclosures_tenant_id_session_id_fkey | FOREIGN KEY | FOREIGN KEY (tenant_id, session_id) REFERENCES sessions(tenant_id, id) ON DELETE CASCADE |
+| handle_disclosures_pkey                      | PRIMARY KEY | PRIMARY KEY (tenant_id, session_id, handle, connector, tool, scope, identifying_args)    |
+
+## Indexes
+
+| Name                    | Definition                                                                                                                                                     |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| handle_disclosures_pkey | CREATE UNIQUE INDEX handle_disclosures_pkey ON public.handle_disclosures USING btree (tenant_id, session_id, handle, connector, tool, scope, identifying_args) |
+
+## Relations
+
+![er](public.handle_disclosures.svg)
+
+---
+
+> Generated by [tbls](https://github.com/k1LoW/tbls)

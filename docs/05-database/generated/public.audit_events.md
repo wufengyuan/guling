@@ -44,8 +44,8 @@
 | Name                        | Definition                                                                                                                                    |
 | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | audit_events_chain          | CREATE TRIGGER audit_events_chain BEFORE INSERT ON public.audit_events FOR EACH ROW EXECUTE FUNCTION audit_events_chain()                     |
-| audit_events_no_truncate    | CREATE TRIGGER audit_events_no_truncate BEFORE TRUNCATE ON public.audit_events FOR EACH STATEMENT EXECUTE FUNCTION audit_events_append_only() |
 | audit_events_no_update      | CREATE TRIGGER audit_events_no_update BEFORE DELETE OR UPDATE ON public.audit_events FOR EACH ROW EXECUTE FUNCTION audit_events_append_only() |
+| audit_events_no_truncate    | CREATE TRIGGER audit_events_no_truncate BEFORE TRUNCATE ON public.audit_events FOR EACH STATEMENT EXECUTE FUNCTION audit_events_append_only() |
 | audit_events_reserved_types | CREATE TRIGGER audit_events_reserved_types BEFORE INSERT ON public.audit_events FOR EACH ROW EXECUTE FUNCTION audit_events_reserved_types()   |
 
 ## Relations

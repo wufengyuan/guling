@@ -61,8 +61,8 @@
 | Name                          | Definition                                                                                                                                                                          |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | audit_checkpoints_chain       | CREATE TRIGGER audit_checkpoints_chain BEFORE INSERT ON public.audit_checkpoints FOR EACH ROW EXECUTE FUNCTION audit_checkpoints_chain()                                            |
-| audit_checkpoints_no_truncate | CREATE TRIGGER audit_checkpoints_no_truncate BEFORE TRUNCATE ON public.audit_checkpoints FOR EACH STATEMENT EXECUTE FUNCTION append_only_guard()                                    |
 | audit_checkpoints_no_update   | CREATE TRIGGER audit_checkpoints_no_update BEFORE DELETE OR UPDATE ON public.audit_checkpoints FOR EACH ROW EXECUTE FUNCTION append_only_guard()                                    |
+| audit_checkpoints_no_truncate | CREATE TRIGGER audit_checkpoints_no_truncate BEFORE TRUNCATE ON public.audit_checkpoints FOR EACH STATEMENT EXECUTE FUNCTION append_only_guard()                                    |
 | audit_checkpoints_root        | CREATE CONSTRAINT TRIGGER audit_checkpoints_root AFTER INSERT ON public.audit_checkpoints DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION audit_checkpoint_root_check() |
 | audit_checkpoints_v_monotonic | CREATE TRIGGER audit_checkpoints_v_monotonic BEFORE INSERT ON public.audit_checkpoints FOR EACH ROW EXECUTE FUNCTION audit_checkpoints_v_monotonic()                                |
 

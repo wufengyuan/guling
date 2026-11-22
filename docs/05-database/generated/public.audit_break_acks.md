@@ -65,8 +65,8 @@
 | Name                         | Definition                                                                                                                                     |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | audit_break_acks_guard       | CREATE TRIGGER audit_break_acks_guard BEFORE INSERT ON public.audit_break_acks FOR EACH ROW EXECUTE FUNCTION audit_break_acks_guard()          |
-| audit_break_acks_no_truncate | CREATE TRIGGER audit_break_acks_no_truncate BEFORE TRUNCATE ON public.audit_break_acks FOR EACH STATEMENT EXECUTE FUNCTION append_only_guard() |
 | audit_break_acks_no_update   | CREATE TRIGGER audit_break_acks_no_update BEFORE DELETE OR UPDATE ON public.audit_break_acks FOR EACH ROW EXECUTE FUNCTION append_only_guard() |
+| audit_break_acks_no_truncate | CREATE TRIGGER audit_break_acks_no_truncate BEFORE TRUNCATE ON public.audit_break_acks FOR EACH STATEMENT EXECUTE FUNCTION append_only_guard() |
 
 ## Relations
 
