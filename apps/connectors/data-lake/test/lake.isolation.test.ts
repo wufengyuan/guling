@@ -30,6 +30,11 @@ function assemble(tenants: unknown[], wrap?: (c: ClientLike) => ClientLike) {
 const research = (memberId: string) => ctx({ purpose: 'research', level: 'L1', memberId });
 const truth = async (where: string, values: unknown[]) => (await ownerQuery<{ n: number }>(`select count(distinct pid)::integer n from svc_demo1.deid_encounters where ${where}`, values))[0]!.n;
 
+async function q(args: Record<string, unknown>, m: string) {
+  const r = await call('admission_stats', args, research(m));
+  return r.isError ? undefined : (r.structuredContent as { cells: { ward: string; month: string; n: number | null }[]; total: number | null });
+}
+
 let lake: Awaited<ReturnType<typeof startTestConnector>>;
 let fx: ReturnType<typeof assemble>;
 const call = async (tool: string, args: Record<string, unknown>, c: CallerContext = ctx()) => (await rpc(lake.url, callToken(lake.signer, 'lake', tool, c), 'tools/call', { name: tool, arguments: args })).body.result;
@@ -117,9 +122,9 @@ describe('REQ-TEN-005 研究用途的统计披露控制（真实合成数据）'
       expect(r._meta.guling.errorCode).toBe('lake-narrow');
       return;
     }
-    const truth = await ownerQuery<{ month: string; n: number }>("select to_char(adm_month, 'YYYY-MM') as month, count(distinct pid)::integer as n from svc_demo1.deid_encounters where ward = 'E5' and dx_group = '脑卒中' group by 1");
+    const byMonth = await ownerQuery<{ month: string; n: number }>("select to_char(adm_month, 'YYYY-MM') as month, count(distinct pid)::integer as n from svc_demo1.deid_encounters where ward = 'E5' and dx_group = '脑卒中' group by 1");
     for (const cell of r.structuredContent.cells as { month: string; n: number | null }[]) {
-      const real = truth.find((t) => t.month === cell.month)?.n ?? 0;
+      const real = byMonth.find((t) => t.month === cell.month)?.n ?? 0;
       if (real < 10) expect(cell.n).toBeNull();
       else expect(cell.n! % 5 === 0 && cell.n! >= 10).toBe(true);
     }
@@ -128,10 +133,6 @@ describe('REQ-TEN-005 研究用途的统计披露控制（真实合成数据）'
   it('REQ-TEN-005 相邻查询差分得不到小于最小格的确切人数', async () => {
     // Real query pairs: per month, the all-ward total vs. each single ward, and each dx group vs. the whole range. Any
     // difference of two disclosed numbers whose true value is 1–9 would pin a small count.
-    const q = async (args: Record<string, unknown>, m: string) => {
-      const r = await call('admission_stats', args, research(m));
-      return r.isError ? undefined : (r.structuredContent as { cells: { ward: string; month: string; n: number | null }[]; total: number | null });
-    };
     let pairs = 0;
     for (const month of ['2026-01', '2026-02', '2026-03']) {
       const all = await q({ from: month, to: month }, `m-diff-${month}`);
