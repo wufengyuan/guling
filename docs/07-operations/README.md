@@ -298,6 +298,16 @@ pnpm audit:ack --tenant <租户代码> --archive <序号> --objects-file <文件
 - **误入真实数据**（R97）：停用该插件（版本不可变）；由平台管理员按事件流程在数据库中清除相应草稿与版本行，审计中只有杂凑与长度。
 - **故障注入**：`pnpm stack:fault`（约 15 分钟，会重启容器；不放进冒烟）。
 - **新环境变量**：server `PLUGINS_ENABLED`、`PLUGIN_RUNNERS`、`PLUGIN_SUPERVISORS`、`PLUGIN_SUPERVISOR_GID`、`PLUGIN_PRODUCTION_CLASS`、`PLUGIN_TRIAL_IDLE_MINUTES`、`PLUGIN_HOST_PRECONDITIONS`、`GULING_ALLOW_DEV_PLUGIN_HOST`、`RUNTIME_HOSTS_NONPROD`、`MODEL_GATEWAY_URL_NONPROD`、`TOOL_BUS_URL_NONPROD`、`RUNTIME_HOST_SUPERVISOR_NONPROD`、`RUNTIME_LAUNCH_TIMEOUT_MS`、`NONPROD_CRASH_COOLDOWN_MINUTES`；data-plane `MCP_HOST_NP`、`PLUGIN_RUNNERS`、`PLUGIN_SUPERVISORS`；模型网关 `MODEL_GATEWAY_HOST_NP`；runtime-host `HOST_CLASS`（必填）、`INSTANCE_MAX_RSS_MB`、`INSTANCE_MAX_STDOUT_BYTES_PER_SEC`；运行器 `RUNNER_CLASS`、`RUNNER_ID`、`RUNNER_KEY_CHECK`、`RUNNER_CGROUP_ROOT_LIMITS`；监督进程 `SUP_MODE`、`SUP_BASELINE`、`SUP_EXPECT_*`。
+## 数据湖连接器（规格 027，步骤 4.8，ADR-0032）
+
+- **服务**：`connector-lake`（单副本；网络 `connectors` .41、`lake` .20、`connsecrets` .20）；本地另有合成数据湖 `lake-synthetic`（只在 `lake`，只含合成数据，`pnpm stack:reset` 后按种子重建）。
+- **配置**：`LAKE_SOURCES`（主机、库、`svc_<数据集>`、每个数据集自己的 L1 / L2 / L3 角色、TLS；非合成数据源必须 TLS 1.3 并校验主机名）、`LAKE_TENANTS`（租户 → 数据源 + 行级范围模式；非合成数据源只能 `none`、只绑定一个租户）、`LAKE_CATALOG_FILE`（视图目录，带 `revision`）。`LAKE_ALLOW_SYNTHETIC=1` 只在本地 compose；生产出现合成数据源或通配绑定 `*` 即拒绝启动。data-plane 的 `CONNECTORS` 中 `lake` 写死 `statistical: true` 与 `l0Tools: ["icd_lookup"]`。
+- **口令**：只在 OpenBao `platform/connector-lake/sources/<数据源>`（字段 `L1`、`L2`、`L3?`）。写入：`printf '{"L1":"…","L2":"…"}' | pnpm secrets:lake-source put <数据源>`（不回显）；查看版本：`pnpm secrets:lake-source show-version <数据源>`。`connector-lake` 的 AppRole 绑定 `172.30.71.20/32`、策略只读自己的前缀，经 OpenBao 在 `connsecrets` 上的专用监听（`172.30.71.73:8200`，证书 SAN 含该地址）取得。OpenBao 2.4 的监听不能按路径限制：未认证端点在专用监听同样可达，以审计设备监控（R50）。
+- **授权自检**：启动与每 10 分钟以每个角色核对（超级用户 / `BYPASSRLS`、任何角色成员关系、库级 `CREATE` / `TEMP`、写类权限、他 schema 的 `USAGE`、`dblink` / `postgres_fdw` / `file_fdw`、列级 `SELECT` 与目录一致）。不一致即停用该数据源（调用返回"数据湖数据源已停用"，首次调用时告警 `lake.source-disabled`），一致后自动恢复。处置：按连接器日志 `lake.source-check-failed` 的 `problems` 修正数据湖侧授权，不要放宽目录。
+- **目录变更**：数据湖方维护视图、列分级与各数据集角色的列级授权；古灵部署方维护目录文件。修改须经数据治理签认与安全审查并提升 `revision`。
+- **统计查询的拒绝**：连接器小时预算（每会话 100 / 每成员 300 次，过窄 5 次暂停聚合 60 分钟，重启清零）；数据库每日上限（每成员 300、每租户 5000、过窄 10 次暂停当天聚合；表 `connector_usage`，保留 31 天）。告警 `lake-narrow-burst`（同一成员 10 分钟内过窄 ≥ 5 次）。4.7 之前 `guling_lake_*` 指标只在 data-plane 进程内。
+- **与数据插件的边界**：见 [data-plugins.md](data-plugins.md)"数据湖服务视图与数据插件的边界"（允许清单检查表第 2 项，R163）。
+
 ## 密码套件（规格 021，步骤 4.3c 第一部分，ADR-0026）
 
 - **只支持 `intl`**：`GULING_CRYPTO` 缺省为 `intl`。第一部分只交付国密原语、带算法标识的格式、迁移 0032（国密模式）与 0033（审计摘要改为租户 HMAC、旧前缀凭据限定、外部自由文本列改标 L2）、`CryptoProvider` 与软件提供方、离线校验工具的国密路径与各适配器，均有单元测试，但**不可选用**：`GULING_CRYPTO=sm` 时 server、archiver、data-plane、模型网关、连接器、migrate、个人 / 创作 / 入库宿主（含中继）与启动器、包源、插件运行器、数据插件运行器与 `pnpm stack:up` 在读取任何密钥、建立任何监听、构建任何镜像之前以 `crypto.sm-not-enabled`（"国密模式尚未启用（4.3c 第二部分）"）拒绝启动。单向切换 `crypto:switch-sm`、`sm` 新装与国密模式的运维手册随第二部分交付。

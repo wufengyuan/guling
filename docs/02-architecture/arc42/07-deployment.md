@@ -59,6 +59,7 @@ status: approved (autonomous, 2026-11-13)
 - `DATA_ALWAYS_DENY` 由 `tools/stack` 从 compose 文件逐个列出除 `dsnet-*` 外的全部网段；开发例外标记 `GULING_DEV_DATA_CARVEOUT=1` 只在 `GULING_DEPLOYMENT=compose-dev` 时允许；种子允许清单只有两个 `/32`。
 - 运行器容量：每个就绪数据沙箱约 70 MiB 与约 50 个进程与线程；`data-runner-t1` 的 `pids_limit` 为 768（`DATA_SANDBOX_MAX` 缺省 8 加一个安装沙箱与运行器），监督进程 `SUP_EXPECT_PIDS_MAX` 同步。
 - isolation profile（红队）另有：可控 DNS `ds-dns`（`dsnet-t1` `.53`，运行器以 `DATA_DNS_SERVERS` 指向它，覆盖记录之外转给 Docker 内置 DNS）、允许清单外的诱饵 `ds-decoy`（`.40`）与第二租户的数据源网络 `dsnet-t2`（172.30.144.0/24，只有合成数据源 `ds-t2-source` `.30`；没有第二个运行器）。
+- **数据湖（规格 027，步骤 4.8）**：`connector-lake`（单副本）在 `connectors`（`.41:9102` 监听，只被 data-plane 访问）、合成数据湖网络 `lake`（172.30.70.0/24，`.20` 只出站到 `lake-synthetic` `.10`；dev-ports `.80` 只为宿主转发数据湖 5432，仅本地，R21 扩充）与连接器专用的 OpenBao 网络 `connsecrets`（172.30.71.0/24，`.20` 只出站到 OpenBao `.73` 的专用 TLS 监听；证书 SAN 含该地址）。两个网络都是 internal；kernel、合成连接器与 data-plane 到不了数据湖与专用监听。本地数据湖连接不加密（只含合成数据，R17 扩充），非合成数据源强制 TLS 1.3。
 
 ### 个人实例、数据插件与内部包源（ADR-0044–0047，2026-11-17 接受，阶段 9 实施，9.3 起尚未部署的部分）
 

@@ -2,6 +2,14 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-22 · 步骤 4.8 实施：数据湖连接器 `lake`、统计型连接器的总线复核（规格 027；全栈验证待栈交还）
+
+- **实施**（提交 ea6189f、c86728a、bb8cce4、265a870、4be4a13 与本次文档提交）：总线——令牌 `level`、`aggregate` 收录与格表复核、`sourceRole` 上界、每日上限（迁移 `0036_connector_usage.sql`，只授予 `guling_dataplane`）、`statistical-nonprod` 实例类别允许清单、`tool.called` 的 `level` / `revision` / `connectorError` / `sourceRole` / `aggregate`；mcp-kit `level` 必需、`ToolFailure(文本, 码)`、`withResultMeta`；连接器包 `apps/connectors/data-lake`（目录自检、编译、统计披露控制、小时预算、只读事务内 `SET LOCAL` 读回核对、授权自检、绑定、口令只从 OpenBao）；合成数据湖与 compose（网络 `lake` / `connsecrets`、OpenBao 专用监听、AppRole 绑定 172.30.71.20/32、`secrets:lake-source`）；隔离测试与冒烟检查；`bench:pep` plain 场景修复与 `statistical` 场景；运维手册（方案 a + 方案 c + 允许清单检查表）。
+- **偏离**：14 项，见规格 027 tasks"实施状态"（迁移 0036、测试文件拆分、去标识视图类别下限、`lake-invalid`、`svc_fault` 由测试建立、无 profile `dev`、第 10 组在总线层、基准替身上下文、OpenBao 监听不能按路径限制、Helm 随 4.6 等）。
+- **验证**：单元测试（core / mcp-kit / data-plane / 连接器 / tools/stack）与类型检查通过；临时库上的 `connector-usage.isolation` 与不需栈的隔离组（第 8、10 组）通过。`pnpm docs:check` 只因数据字典过期失败（需在开发库应用 0036 后 `pnpm db:docs`）。
+- **待执行（栈由验证代理占用）**：`stack:up` / `stack:smoke`、`COMPOSE_PROFILES=isolation pnpm test:isolation`、`e2e`、镜像构建与 `runtime-personal:image:check`、`db:docs`、`bench:pep`（三个场景）、`test:contract` 复跑；安全与文档一致性审查。路线图 4.8 仍为 doing。
+- **交协调者**：arc42 第 11 章 R49 / R50 / R17 / R21，arc42 05 / 08，规格 019 / 025 / 026 修订记录；`crypto-usage` / `crypto-table-a` 两个测试因 4.4 的 `sim-model` 新调用点失败（非本步）。
+
 ## 2026-11-22 · 步骤 4.4 开始：本地模型监督、注入防护与出域复核（规格 022，P2，与 4.8 并行）
 
 - **开始**：4.3c 第一部分已合入（af37f66，`CryptoSuite` 直接使用）；按已批准的规格 022 的 2026-11-21 修订（提交 07b29b8：AC12–AC16、协调者决定 1–5、T015–T020 与执行顺序 T001–T011 → T015 → T016 → T017 → T020 → T012 → T018 → T013 → T014 → T019）实施，测试先行；路线图 4.4 改为 doing。迁移用 0034（及 0035），0036 起归 4.8。

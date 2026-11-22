@@ -71,3 +71,11 @@ const r = await rpc(c.url, callToken(c.signer, 'ward', 'bed_list', context), 'to
 ```
 
 只用合成数据。
+
+## 允许级别、错误码与统计型连接器（规格 027）
+
+- **`context.level`**：本次判定的允许级别（L0–L3；个人实例 ≤ L2），来自服务令牌、签名覆盖。调用令牌缺失或非法即 HTTP 401。按 `level` 选择业务系统一侧的只读身份（如数据湖的分级角色），只取可见的列。
+- **`ToolFailure(text, code?)`**：可选的固定错误码（`^[a-z][a-z0-9-]{0,47}$`）随 `_meta.guling.errorCode` 返回，总线写入审计 `connectorError`（不记文本）；不合规的码被丢弃。统计型连接器以 `<连接器>-narrow` 报告"查询范围过窄"时，总线为该成员计一次过窄。
+- **`withResultMeta(value, { sourceRole })`**：报告本次取数所用的角色（L1–L3）。统计型连接器的成功结果必须带它，且总线核对它 ≤ max(L1, `level`)。
+- **`revision`**：工具声明的目录修订号（`^[A-Za-z0-9._-]{1,32}$`），审计 `tool.called` 记录。
+- **`aggregate`**：统计型连接器（部署声明 `CONNECTORS[].statistical: true`）的 L1 工具必须声明格表（`{ cells, count, grid, metrics?, totals?, minCell, base }`，`grid` 的 `collapsedBy` / `months` 引用输入参数，`minCell % base === 0`）；总线在裁剪前逐格复核（完整格表、键名、最小格与取整），不合规即拒绝整个结果。见 `docs/04-api/mcp/guling-tools.md`"统计型连接器"。

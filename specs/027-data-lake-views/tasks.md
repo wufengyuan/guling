@@ -114,6 +114,53 @@ spec: 027-data-lake-views
 
 （实施代理维护；新代理从这里接续。最近更新：2026-11-22）
 
-- **已完成并提交**：T001 / T002 总线部分（提交 ea6189f）——core `statistical.ts`、`statistical-budget.ts`、`tool-bus.ts` 的复核与审计字段、`tool-policy.ts` 的 aggregate / revision 校验；mcp-kit `level`、`ToolFailure(message, code)`、`withResultMeta`；data-plane `CONNECTORS.statistical` / `l0Tools`、结果元数据、`PgConnectorUsageStore`、`lake-telemetry.ts`（T013 进程内部分）；迁移 `0036_connector_usage.sql`；T015 的总线允许清单与测试。
-- **进行中**：T003–T006 连接器包 `apps/connectors/data-lake`。
-- **待执行（磁盘）**：见下文，随进展补充。
+### 已完成并提交
+
+| 任务 | 状态 | 提交 |
+|---|---|---|
+| T001 / T002 总线、mcp-kit、data-plane、迁移 0036 | 代码与单测完成；`connector-usage.isolation`（临时库）已通过 | ea6189f |
+| T015 实例类别允许清单 | 总线实现与测试（`tool-bus-statistical.test.ts`、`decision-matrix.test.ts`）完成 | ea6189f、c86728a |
+| T003–T006 连接器包、目录、编译、披露控制、预算、驱动、授权自检、绑定、凭据装配、工具、期望表 | 完成（单测 + 期望表） | c86728a |
+| T007 合成数据湖（`deploy/compose/lake/`） | 脚本完成；静态测试 `synthetic-grants.test.ts` 通过；运行待栈 | bb8cce4 |
+| T008 compose、OpenBao 专用监听、AppRole、播种、`secrets:lake-source` | 完成；`docker compose config` 通过；运行待栈 | bb8cce4 |
+| T009 隔离测试 | 已编写；第 8 组（`aggregate-review.isolation`）与第 10 组（`lake-personal.isolation`）不需栈、已通过；第 1–7 组与 `synthetic-data.isolation` 待栈 | 265a870 |
+| T010 冒烟 `lakeBusCheck` / `lakeNetworkCheck` / `lakeHardeningCheck` / `lakeSecretsCheck` | 已编写并登记；运行待栈 | 265a870 |
+| T013 遥测 | 进程内（`apps/data-plane/src/lake-telemetry.ts`，4.7 之前不导出）；`lake-telemetry.test.ts` 通过 | ea6189f |
+| T016 个人实例路径（第 10 组） | 总线层（`listenerContexts('personal')`）完成并通过 | 265a870 |
+| T017 运维手册（方案 a + 方案 c + 允许清单检查表） | 完成：`docs/07-operations/data-plugins.md`、`README.md` | 本次文档提交 |
+| T018 `bench:pep` 修复与 `statistical` 场景 | 代码完成；运行待栈 | 4be4a13 |
+| T014 文档同步 | 接口文档、mcp-kit README、连接器 README、运维、arc42 07、PRD 注记完成；见下"交协调者" | 本次文档提交 |
+
+### 待执行（栈 / 磁盘；验证代理交还栈之后）
+
+- `pnpm stack:up`（新服务 `lake-synthetic`、`connector-lake`；OpenBao 证书因 SAN 增加 172.30.71.73 重签）与 `pnpm stack:smoke`（含四个 lake 检查）。
+- 迁移 0036 应用到开发库后 `pnpm db:docs`（数据字典；`pnpm docs:check` 目前只因字典过期失败）；`connector-usage.isolation` 已在临时库通过。
+- `COMPOSE_PROFILES=isolation pnpm test:isolation`：重点 `apps/connectors/data-lake/test/lake.isolation.test.ts`、`synthetic-data.isolation.test.ts`、`packages/secrets/test/openbao-policies.isolation.test.ts`（connector-lake 一行）、`packages/db/test/grants.isolation.test.ts`（`connector_usage` 一行）。
+- `pnpm e2e`、`pnpm runtime-personal:image:check`、镜像构建（`.tmp/p044/build-images.sh all`，新镜像 `guling-connector-lake:dev`）。
+- `pnpm bench:pep`（默认 plain、`handles`、`statistical`），基线记入进展日志。
+- `pnpm test:contract` 复跑（未改内核适配层）。
+- 安全、文档一致性审查。
+
+### 偏离（规格 / 设计 → 实现）
+
+1. 迁移号 0036（协调者分配；设计写 0026）。
+2. 总线测试放在新文件 `packages/core/test/tool-bus-statistical.test.ts`、`statistical-budget.test.ts`（设计写在 `tool-bus.test.ts`）：与并行的 4.4 少冲突；`tool-bus.test.ts` 只为令牌与审计新增的 `level` 改了三处期望。
+3. 去标识视图中个人级类别（`demographic`、`encounter`、`diagnosis`…）的下限按 L1（AC4"已泛化的值"），其他视图按原表。
+4. 新增错误码 `lake-invalid`（起始月份晚于截止月份、月份格式不合法），设计错误码表没有。
+5. 未声明的参数由 zod 丢弃（不报错），不进入 SQL。
+6. `svc_fault.slow` 不在初始化脚本中建立（否则 `lake_demo1_r1` 的 schema 自检永远不通过），由隔离测试第 7 组临时建立并删除。
+7. 合成数据湖两个数据集在同一个库 `lake`（`svc_demo1` / `svc_demo2`），不是各自一库。
+8. 本地 compose 没有 profile `dev`：`lake-synthetic` 与 `connector-lake` 在缺省 compose（只用于本地开发）；生产单机 compose 与 Helm 随 4.6。
+9. 隔离测试以所有者登录后 `SET ROLE` 检验各分级角色（`pg_hba` 只允许角色从 connector-lake 地址登录）。
+10. 第 10 组在总线层（`listenerContexts('personal')`）验证；监听层的 mTLS、标注与传输门控由 `apps/data-plane/test/personal-listener.isolation.test.ts` 对所有工具覆盖。
+11. `bench:pep` 的 plain / handles / statistical 改在个人实例上下文上驱动 PEP：`auth_tool_context` 用缓存应答的替身（与 data 场景相同），PDP、审计链、句柄库与每日计数语句为真实数据库；statistical 场景执行真实计数语句但不应用计数结果（同一成员 5 500 次超过每日 300 的设计上限）。
+12. OpenBao 2.4 的 tcp 监听没有按路径限制的选项（T008 核实项）：专用监听同样暴露未认证端点，以审计设备监控（写入 `config.hcl` 注释与运维手册）。
+13. Helm（T008 后半）未做：4.6 尚未开始，写入规格 025 的实现清单由 4.6 承担。
+14. 遥测：`Server-Timing` 时长直方图随 4.7；指标只在进程内。
+
+### 交协调者（共享文档）
+
+- arc42 第 11 章：R49、R50（设计"风险"一节）、R17 / R21 扩充；R50 补"OpenBao 2.4 不能按路径限制监听"。
+- arc42 05 / 08（连接器行与 `connectors-boundaries-lake` 例外、8.4 数据湖分区与类别下限、8.8 密钥分布增加 connector-lake）。
+- 规格 019 / 025 / 026 设计的修订记录（专用监听、授权矩阵 `connector_usage`、Helm 清单、指标白名单）。
+- 发现：`tools/stack/test/crypto-usage.test.ts` 与 `crypto-table-a.test.ts` 因 4.4 的 `packages/sim-model/src/server.ts`（提交 a514d58）新增 `node:crypto` 调用点而失败，非本步引入。

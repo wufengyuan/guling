@@ -161,3 +161,46 @@ status: approved (autonomous, 2026-11-14)
 
 结果：标识字段替换为句柄（命名空间 `dp-<安装>`）；超出会话可见级别的字段与未登记的标识按 L3 裁剪；有 JSON 部分或字段声明时非 JSON 内容部分全部丢弃；
 交给模型的文本 ≤ `DATA_GATEWAY_RESULT_MAX_CHARS`（缺省 8 000，可在 2 000–16 000 之间配置），处理后超过 64 KiB 即"结果过大"。创作实例的数据挂载请求一律 403 `data-not-in-authoring`。
+
+## 统计型连接器与数据湖连接器 `lake`（规格 027，ADR-0032）
+
+### 总线的通用增强（所有连接器）
+
+- **令牌 `level`**：连接器服务令牌增加 `level`（本次判定的允许级别，个人实例 ≤ L2）。mcp-kit 的 `CallerContext.level` 为必需，调用令牌缺失或非法即 HTTP 401。
+- **结果元数据**：连接器以 `ToolFailure(文本, 错误码)` 返回的错误码随 `_meta.guling.errorCode`（`^[a-z][a-z0-9-]{0,47}$`）返回；`withResultMeta(结果, { sourceRole })` 报告所用的数据源角色 `_meta.guling.sourceRole`（L1–L3）。
+- **`_meta.guling.revision`**（`^[A-Za-z0-9._-]{1,32}$`）：目录修订号。
+- **审计**：`tool.called` 对连接器读另记 `level`、`revision`、`connectorError`（只记错误码，不记文本）、`sourceRole`，聚合工具另记 `aggregate: { cells, nullCells }` 或 `{ violation: true }`。
+
+### 统计型连接器（`CONNECTORS[].statistical`，部署事实）
+
+- **收录**：统计型连接器的 L1 工具必须声明 `_meta.guling.aggregate`（`{ cells, count, grid, metrics?, totals?, minCell, base }`，`minCell` 10–1000、`base` 5–100 且 `minCell % base === 0`，维度 1–3 个），否则不收录（`statistical-without-aggregate`）；L0 工具只收录 `l0Tools` 中列出的（`lake` 为 `["icd_lookup"]`），其他不收录（`statistical-l0-not-allowed`）。
+- **实例类别允许清单**：统计型连接器的工具只对个人实例、生产空间实例（非试跑、非评测）与执行者实例的会话可用；其他实例（创作、试跑池、评测、实例类别缺失或未知）不在 `tools/list` 中，调用返回"该实例不能访问数据湖"（原因 `statistical-nonprod`，审计 `tool.denied`）。评测标记查不到即按评测处理。
+- **每日上限**（调用连接器之前计数，迁移 0036 `connector_usage`）：每成员每天 300 次、每租户每天 5000 次 → "今日数据湖查询已达上限"；成员当天过窄 10 次后其聚合工具 → "今日过窄查询次数过多，统计查询已暂停"；计数失败 → "服务暂不可用"。
+- **结果复核**（裁剪之前）：成功结果必须带 `sourceRole` 且 ≤ max(L1, `level`)，否则"服务暂不可用"（告警 `lake.source-role-invalid`）；聚合工具的格表必须恰为本次参数的完整格表（格数、维度取值、组合不重复、键名恰为维度 + 计数 + 度量、计数为 `null` 或 ≥ `minCell` 且为 `base` 倍数、计数为 `null` 时度量为 `null`、`totals` 同样），否则"聚合结果未满足最小格要求"（告警 `pep.aggregate-violation`）。
+
+### `lake` 的工具（合成目录 `syn-1`）
+
+| 总线工具名 | 类型 / 级别 | 参数 | 结果（字段级别） |
+|---|---|---|---|
+| `lake_icd_lookup` | 读 / L0 | `prefix`（编码前缀，必填） | `{ rows[≤20]: { code, title }, truncated }` |
+| `lake_admission_stats` | 读 / L1，聚合 | `from`、`to`（`YYYY-MM`，必填，≤ 12 个月）、`ward?`（`C3` / `R2` / `E5`）、`dx_group?` | `{ cells: [{ ward, month, n }], total }`：完整格表，`n` 不足 10（含 0）为 `null`，其余按 5 取整；任一格被抑制时 `total` 为 `null` |
+| `lake_los_stats` | 读 / L1，聚合 | `from`、`to`、`sex?` | `{ cells: [{ dxGroup, ageBand, n, avgLos }], total }`；`avgLos` 对截顶为 30 天的住院日计算，1 位小数 |
+| `lake_encounter_list` | 读 / L3 | `ward`、`from`、`to`（必填）、`dx_group?` | `{ rows[≤8]: { patient, encounter, name, sex, ageBand, ward, admittedOn, losDays, dxCode }, truncated }`；`patient` / `encounter` 为 `lake:` 句柄（L2），`name` L3，其余 L2 |
+| `lake_discharge_notes` | 读 / L3 | `patient`（患者句柄，必填） | `{ rows[≤3]: { encounter, dischargedOn, note }, truncated }`；`note` L3（≤ 300 字），`dischargedOn` L2 |
+
+参数只有枚举、月份、编码前缀与句柄（无自由文本）；未声明的参数被丢弃。research 只能用字典与两个统计模板（行级模板按级别拒绝，带 `patient` 先按"该用途不能按个体标识查询"拒绝）。
+
+| 错误码 | 文本 |
+|---|---|
+| `lake-unbound` | 本租户未接入数据湖 |
+| `lake-source-disabled` | 数据湖数据源已停用 |
+| `lake-unavailable` | 数据湖暂不可用 |
+| `lake-scope` | 数据湖未配置本人负责范围 |
+| `lake-narrow` | 查询范围过窄，结果不予返回 |
+| `lake-too-large` | 结果过大，请缩小时间范围 |
+| `lake-budget` | 数据湖查询过于频繁，请稍后再试 |
+| `lake-paused` | 过窄查询次数过多，统计查询已暂停一小时 |
+| `lake-not-found` | 未找到患者 |
+| `lake-invalid` | 参数不正确（如起始月份晚于截止月份） |
+
+声明了标识或句柄参数的行级模板，错误文本照常隐藏为"工具返回错误（详情已隐藏）"，审计只记错误码。
