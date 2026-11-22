@@ -542,12 +542,20 @@ async function authoringChecks(dir: string): Promise<void> {
     // Kernel review L3: the registry variable is effective — pnpm in the instance, with nothing but the variable pointing
     // it at 127.0.0.1:18082, reaches the author view (the stand-in package source records the request, vk: author).
     const seenFirst = seen.length;
-    const first = await startAndRead(base, alaunch('pa-check-1', [JSON.stringify({ workspace: ws, tenant: T, targets: [['127.0.0.1', 18082]] }), JSON.stringify({ execs: [['/usr/local/bin/pnpm', ['view', '@guling-fixture/mcp-util', 'version'], {}]] })]) as never);
+    // Spec 047 T008 (b): no egress from the authoring instance under runsc — an external address and the stand-in package
+    // source itself (the host gateway address, bypassing the relay) are unreachable, and pnpm pointed straight at the
+    // package source fails without the source ever seeing an unstamped request.
+    const gw = docker(['exec', ANAME, 'getent', 'hosts', 'package-source.kernel-pn1']).split(/\s+/)[0] ?? '';
+    const outside: [string, number][] = [['1.1.1.1', 443], [gw, port]];
+    const first = await startAndRead(base, alaunch('pa-check-1', [JSON.stringify({ workspace: ws, tenant: T, targets: [['127.0.0.1', 18082], ...outside] }), JSON.stringify({ execs: [['/usr/local/bin/pnpm', ['view', '@guling-fixture/mcp-util', 'version'], {}], ['/usr/local/bin/pnpm', ['view', '@guling-fixture/mcp-util', 'version', `--registry=https://${gw}:${port}/`, '--fetch-retries=0', '--fetch-timeout=5000'], {}]] })]) as never);
     const viewReqs = seen.slice(seenFirst).filter((x) => x.url.includes('mcp-util'));
     check('REQ-PLG-005 注册表指向变量生效：实例内的 pnpm view 经 18082 到达作者视图', viewReqs.length > 0 && viewReqs.every((x) => x.vk === 'author' && !x.vw), { viewReqs: viewReqs.slice(0, 3), execs: (first.probe as { execs?: unknown } | undefined)?.execs });
     const net = (first.probe as { net?: Record<string, { connected: boolean }> } | undefined)?.net ?? {};
     const envKeys = ((first.probe as { env?: string[] } | undefined)?.env ?? []);
     check('REQ-EGR-005 创作实例只有模型、工具总线与作者视图三个回环上游', net['127.0.0.1:18080']?.connected === true && net['127.0.0.1:18081']?.connected === true && net['127.0.0.1:18082']?.connected === true && envKeys.includes(registryVar), { net, registryVar, has: envKeys.includes(registryVar) });
+    const directExec = ((first.probe as { execs?: { status: number | null }[] } | undefined)?.execs ?? [])[1];
+    const unstamped = seen.slice(seenFirst).filter((x) => x.vk === 'none');
+    check('NFR-SEC-010 创作实例（runsc）无出域：外部地址与包源直连不可达，直连包源的 pnpm 失败且包源未收到未经中继的请求', gw !== '' && outside.every(([h, p]) => net[`${h}:${p}`]?.connected === false) && directExec !== undefined && directExec.status !== 0 && unstamped.length === 0, { gw, outside: outside.map(([h, p]) => net[`${h}:${p}`]), directExec, unstamped: unstamped.slice(0, 3) });
     const wsHost = '/var/lib/guling/p/pa-check-1/data/ws';
     const files = fixtureFiles();
     plant(ANAME, `${wsHost}/drafts/good`, files);
