@@ -175,6 +175,11 @@ describe('NFR-SEC-001 授权矩阵（规格 019 AC9）', () => {
     }
   });
 
+  it('REQ-KER-003 server (guling_app) may insert sessions.parent_session_id (spec 024 executor children, migration 0042)', async () => {
+    const ok = (await db.withOwner((tx) => tx.query<{ ok: boolean }>("select has_column_privilege('guling_app', 'sessions', 'parent_session_id', 'INSERT') as ok"))).rows[0]!.ok;
+    expect(ok).toBe(true);
+  });
+
   it('RLS applies to the new roles: without a tenant context they read no tenant rows', async () => {
     expect((await dataPlane.withPlatform((tx) => tx.query('select id from members'))).rows).toEqual([]);
     expect((await gateway.withPlatform((tx) => tx.query('select name from model_catalog'))).rows).toEqual([]);
