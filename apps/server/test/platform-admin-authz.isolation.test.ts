@@ -68,6 +68,7 @@ const ROUTES: readonly Row[] = [
   { op: 'getTenantRetention', method: 'GET', path: () => '/api/admin/tenant/retention', expect: 403 },
   { op: 'setTenantRetention', method: 'PUT', path: () => '/api/admin/tenant/retention', body: () => ({ sessionRetentionDays: null }), expect: 403 },
   { op: 'listModels', method: 'GET', path: () => '/api/admin/models', expect: 403 },
+  { op: 'listModelBackends', method: 'GET', path: () => '/api/admin/model-backends', expect: 403 }, // spec 022 AC1 (model.list)
   { op: 'getTenantEgress', method: 'GET', path: () => '/api/admin/tenant/egress', expect: 403 },
   { op: 'putModel', method: 'PUT', path: (c) => `/api/admin/models/${c.model}`, body: () => ({ backend: 'sim', backendModel: 'sim-orchestrator', egress: false }), expect: 403 },
   { op: 'deleteModel', method: 'DELETE', path: (c) => `/api/admin/models/${c.model}`, expect: 403, control: (c) => ({ path: `/api/admin/models/${c.deleteModel}` }) },
@@ -216,7 +217,7 @@ describe('REQ-TEN-002 平台管理员不隐含租户管理员（规格 048 AC3�
     expect(names).toEqual(expect.arrayContaining(['internal', 'admin-console', 'data-gateway']));
     expect(unmarked).toEqual([]);
     expect([...derived].toSorted()).toEqual([...new Set(ROUTES.map((r) => r.op))].toSorted());
-    expect(ROUTES).toHaveLength(32);
+    expect(ROUTES).toHaveLength(33); // 32 rows of spec 048 + listModelBackends (spec 022 AC1)
   });
 
   it('REQ-TEN-002 平台管理员（无租户角色）对所属租户的每个租户治理接口一律 403 且无副作用', async () => {

@@ -338,7 +338,9 @@ describe('NFR-SEC-002 无租户上下文的查找函数', () => {
     // ops_dek_rewrap, ops_dek_retire_current (spec 020), ops_kernel_permissions_overdue (spec 040); ops_crypto_plaintext_counts, ops_crypto_pending_counts and
     // ops_backfill_window only during the backfill window (0019 → 0020); ops_crypto_switch_to_sm, ops_crypto_switch_busy
     // and ops_crypto_switch_resume (spec 021, migration 0031 — after the backfill window, so present only in the final mode).
-    expect(ops).toHaveLength((await envelopeMode(db)) === 'legacy' ? 13 : 13);
+    // + ops_bench_host_pin (spec 022, migration 0034: the benchmark host registration, owner connection only);
+    // + ops_executors_to_expire, ops_executors_unfinished (spec 024, migration 0039).
+    expect(ops).toHaveLength((await envelopeMode(db)) === 'legacy' ? 16 : 16);
     expect(ops.every((o) => o.pub === false)).toBe(true);
     const reg = await db.withOwner(async (tx) => (await tx.query<{ pub: boolean }>("select coalesce(bool_or(a.grantee = 0), false) as pub from pg_proc p left join lateral aclexplode(p.proacl) a on true where p.proname = 'register_handle_key' group by p.proname")).rows);
     expect(reg).toEqual([{ pub: false }]);

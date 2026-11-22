@@ -164,7 +164,9 @@ describe('REQ-MOD-002 AC5 模型目录（真实数据库）', () => {
     // sim / ollama can never be marked egress; deepseek always is (semantic 400; database constraints behind it).
     expect((await put('sim1', { backend: 'sim', backendModel: 'sim', egress: true })).statusCode).toBe(400);
     expect((await put('ds2', { backend: 'deepseek', backendModel: 'm', egress: false })).statusCode).toBe(400);
-    // Second line: the database itself refuses an untied or foreign key reference, and a mismatched egress flag.
+    // Second line: the database itself refuses an untied or foreign key reference and a malformed backend name. Since
+    // spec 022 AC1 (migration 0034) the backend is a deployment-configured name and whether it egresses is the deployment's
+    // declaration: the per-name egress constraints were dropped, the semantic check above is the server's (backends file).
     const ownerDb = new Database(localDbConfig());
     try {
       const insert = (keyRef: string | null, backend = 'deepseek', egress = true) =>
@@ -174,8 +176,7 @@ describe('REQ-MOD-002 AC5 模型目录（真实数据库）', () => {
       for (const bad of ['openbao:kv/models/deepseek', `openbao:kv/guling/${tenantB}/models/deepseek`, `openbao:kv/guling/${tenantA}/models/a/b`]) {
         await expect(insert(bad), bad).rejects.toThrow(/key_ref_is_tenant_path/);
       }
-      await expect(insert(null, 'sim', true)).rejects.toThrow(/check/);
-      await expect(insert(null, 'deepseek', false)).rejects.toThrow(/check/);
+      await expect(insert(null, 'Bad Name', true)).rejects.toThrow(/model_catalog_backend_name/);
     } finally {
       await ownerDb.close();
     }
