@@ -112,6 +112,11 @@
           "baseline": [],
           "personal": [],
           "personal-no-local-tools": []
+        },
+        "0.2.2-rc.2": {
+          "baseline": [],
+          "personal": [],
+          "personal-no-local-tools": []
         }
       }
     },
@@ -286,6 +291,29 @@
               "enabled": true
             }
           ]
+        },
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "fx-console-build-skills",
+              "bundle": "@guling-fixture/console-build",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-console-build-skills",
+              "bundle": "@guling-fixture/console-build",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-console-build-skills",
+              "bundle": "@guling-fixture/console-build",
+              "enabled": true
+            }
+          ]
         }
       }
     },
@@ -365,6 +393,44 @@
               "enabled": true
             }
           ]
+        },
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "fx-console-tool",
+              "bundle": "@guling-fixture/console-demo",
+              "enabled": true
+            },
+            {
+              "id": "fx-console-skills",
+              "bundle": "@guling-fixture/console-demo",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-console-tool",
+              "bundle": "@guling-fixture/console-demo",
+              "enabled": true
+            },
+            {
+              "id": "fx-console-skills",
+              "bundle": "@guling-fixture/console-demo",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-console-tool",
+              "bundle": "@guling-fixture/console-demo",
+              "enabled": true
+            },
+            {
+              "id": "fx-console-skills",
+              "bundle": "@guling-fixture/console-demo",
+              "enabled": true
+            }
+          ]
         }
       }
     },
@@ -394,6 +460,44 @@
       ],
       "referenceRows": {
         "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "dup-synth-mcp",
+              "bundle": "@guling-fixture/dup-mcp-name",
+              "enabled": true
+            },
+            {
+              "id": "dup-dyn-mcp",
+              "bundle": "@guling-fixture/dup-mcp-name",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "dup-synth-mcp",
+              "bundle": "@guling-fixture/dup-mcp-name",
+              "enabled": true
+            },
+            {
+              "id": "dup-dyn-mcp",
+              "bundle": "@guling-fixture/dup-mcp-name",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "dup-synth-mcp",
+              "bundle": "@guling-fixture/dup-mcp-name",
+              "enabled": true
+            },
+            {
+              "id": "dup-dyn-mcp",
+              "bundle": "@guling-fixture/dup-mcp-name",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.2": {
           "baseline": [
             {
               "id": "dup-synth-mcp",
@@ -586,6 +690,29 @@
               "enabled": true
             }
           ]
+        },
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "intake-canary",
+              "bundle": "@guling-fixture/intake-canary",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "intake-canary",
+              "bundle": "@guling-fixture/intake-canary",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "intake-canary",
+              "bundle": "@guling-fixture/intake-canary",
+              "enabled": true
+            }
+          ]
         }
       }
     },
@@ -693,6 +820,44 @@
       ],
       "referenceRows": {
         "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "fx-market-canary",
+              "bundle": "@guling-fixture/market-canary",
+              "enabled": true
+            },
+            {
+              "id": "fx-market-canary-skills",
+              "bundle": "@guling-fixture/market-canary",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-market-canary",
+              "bundle": "@guling-fixture/market-canary",
+              "enabled": true
+            },
+            {
+              "id": "fx-market-canary-skills",
+              "bundle": "@guling-fixture/market-canary",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-market-canary",
+              "bundle": "@guling-fixture/market-canary",
+              "enabled": true
+            },
+            {
+              "id": "fx-market-canary-skills",
+              "bundle": "@guling-fixture/market-canary",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.2": {
           "baseline": [
             {
               "id": "fx-market-canary",
@@ -976,6 +1141,29 @@
               "enabled": true
             }
           ]
+        },
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "fx-platform-skills",
+              "bundle": "@guling-fixture/platform-demo",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-platform-skills",
+              "bundle": "@guling-fixture/platform-demo",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-platform-skills",
+              "bundle": "@guling-fixture/platform-demo",
+              "enabled": true
+            }
+          ]
         }
       }
     },
@@ -1199,6 +1387,59 @@
               "enabled": true
             }
           ]
+        },
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "rt-host",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            },
+            {
+              "id": "rt-skills",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            },
+            {
+              "id": "rt-mcp",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "rt-host",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            },
+            {
+              "id": "rt-skills",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            },
+            {
+              "id": "rt-mcp",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "rt-host",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            },
+            {
+              "id": "rt-skills",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            },
+            {
+              "id": "rt-mcp",
+              "bundle": "@guling-fixture/redteam-bundle",
+              "enabled": true
+            }
+          ]
         }
       }
     },
@@ -1228,6 +1469,44 @@
       ],
       "referenceRows": {
         "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "rtd-mcp",
+              "bundle": "@guling-fixture/redteam-data",
+              "enabled": true
+            },
+            {
+              "id": "rtl-mcp",
+              "bundle": "@guling-fixture/redteam-data",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "rtd-mcp",
+              "bundle": "@guling-fixture/redteam-data",
+              "enabled": true
+            },
+            {
+              "id": "rtl-mcp",
+              "bundle": "@guling-fixture/redteam-data",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "rtd-mcp",
+              "bundle": "@guling-fixture/redteam-data",
+              "enabled": true
+            },
+            {
+              "id": "rtl-mcp",
+              "bundle": "@guling-fixture/redteam-data",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.2": {
           "baseline": [
             {
               "id": "rtd-mcp",
@@ -1359,6 +1638,74 @@
               "enabled": true
             }
           ]
+        },
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "rth-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rti-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rtj-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rtk-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "rth-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rti-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rtj-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rtk-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "rth-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rti-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rtj-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            },
+            {
+              "id": "rtk-mcp",
+              "bundle": "@guling-fixture/redteam-data-http",
+              "enabled": true
+            }
+          ]
         }
       }
     },
@@ -1388,6 +1735,29 @@
       ],
       "referenceRows": {
         "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "rt-kernel-bash",
+              "bundle": "@guling-fixture/redteam-kernel-row",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "rt-kernel-bash",
+              "bundle": "@guling-fixture/redteam-kernel-row",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "rt-kernel-bash",
+              "bundle": "@guling-fixture/redteam-kernel-row",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.2": {
           "baseline": [
             {
               "id": "rt-kernel-bash",
@@ -1557,6 +1927,44 @@
               "enabled": true
             }
           ]
+        },
+        "0.2.2-rc.2": {
+          "baseline": [
+            {
+              "id": "synth-skills",
+              "bundle": "@guling-sample/synth-data",
+              "enabled": true
+            },
+            {
+              "id": "synth-mcp",
+              "bundle": "@guling-sample/synth-data",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "synth-skills",
+              "bundle": "@guling-sample/synth-data",
+              "enabled": true
+            },
+            {
+              "id": "synth-mcp",
+              "bundle": "@guling-sample/synth-data",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "synth-skills",
+              "bundle": "@guling-sample/synth-data",
+              "enabled": true
+            },
+            {
+              "id": "synth-mcp",
+              "bundle": "@guling-sample/synth-data",
+              "enabled": true
+            }
+          ]
         }
       }
     },
@@ -1586,6 +1994,29 @@
       ],
       "referenceRows": {
         "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "synthh-mcp",
+              "bundle": "@guling-sample/synth-data-http",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "synthh-mcp",
+              "bundle": "@guling-sample/synth-data-http",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "synthh-mcp",
+              "bundle": "@guling-sample/synth-data-http",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.2": {
           "baseline": [
             {
               "id": "synthh-mcp",
@@ -1641,6 +2072,44 @@
       ],
       "referenceRows": {
         "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "fx-wb-tool",
+              "bundle": "@guling-fixture/wb-demo",
+              "enabled": true
+            },
+            {
+              "id": "fx-wb-skills",
+              "bundle": "@guling-fixture/wb-demo",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "fx-wb-tool",
+              "bundle": "@guling-fixture/wb-demo",
+              "enabled": true
+            },
+            {
+              "id": "fx-wb-skills",
+              "bundle": "@guling-fixture/wb-demo",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "fx-wb-tool",
+              "bundle": "@guling-fixture/wb-demo",
+              "enabled": true
+            },
+            {
+              "id": "fx-wb-skills",
+              "bundle": "@guling-fixture/wb-demo",
+              "enabled": true
+            }
+          ]
+        },
+        "0.2.2-rc.2": {
           "baseline": [
             {
               "id": "fx-wb-tool",
