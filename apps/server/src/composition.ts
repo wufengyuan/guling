@@ -5,8 +5,14 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/p
 import { readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
+import { executorModelRouting, KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
 import {
+  ACCESS_POLICY,
+  classifyModelDomain,
+  ExecutorService,
+  routeInDomain,
+  type ExecutorStatusView,
+  type SealOutcome,
   AuthoringPluginSet,
   AuthoringService,
   ArchiveConsoleService,
@@ -98,6 +104,7 @@ import {
   PgSpaceGrantStore,
   PgAuditQueryStore,
   PgModelCatalogStore,
+  PgExecutorStore,
   PgSpaceConfigStore,
   PgAuditSink,
   PgApprovalSweepSource,
@@ -280,6 +287,8 @@ export interface RuntimeConfig {
    * (503 trial-unavailable), never a fallback to a production host.
    */
   nonprod?: NonprodRuntime;
+  /** Spec 024 AC21 / AC33: the tenant-pinned executor host; absent = no executor pool (createExecutor answers 503). */
+  executor?: ExecutorRuntime;
   fs?: WorkspaceFs;
   /** Connector plugins (spec 038 design 4); absent = no runners (plugin features 503 plugins-unavailable). */
   plugins?: PluginsRuntime;
@@ -403,6 +412,16 @@ export interface PluginsRuntime {
   catalog?: PluginCatalogControl;
 }
 
+export interface ExecutorRuntime {
+  /** kernel version → executor runtime-host base URL. */
+  hosts: Record<string, string>;
+  hostSecret: string;
+  /** `runtime-dsh-exec-sup`: confirms host restarts before the tenant pin changes (R161, same as R92). */
+  supervisor: SupervisorClient;
+  maxInstances?: number;
+  idleMinutes?: number;
+}
+
 export interface NonprodRuntime {
   /** kernel version → nonprod runtime-host base URL. */
   hosts: Record<string, string>;
@@ -440,7 +459,7 @@ export function dshRegistry(config: RuntimeConfig, log: (event: Record<string, u
     resolve(version, hostClass: HostClass = 'production') {
       // No fallback between classes (ADR-0043): a version without a nonprod host has no nonprod binding; a personal
       // binding needs a personal host of that version (spec 039).
-      const host = hostClass === 'nonprod' ? config.nonprod?.hosts[version] : hostClass === 'personal' ? config.personal?.hosts.find((h) => h.kernelVersion === version)?.hostId : config.hosts[version];
+      const host = hostClass === 'nonprod' ? config.nonprod?.hosts[version] : hostClass === 'executor' ? config.executor?.hosts[version] : hostClass === 'personal' ? config.personal?.hosts.find((h) => h.kernelVersion === version)?.hostId : config.hosts[version];
       if (host === undefined || !usable(version)) return undefined;
       let adapter = adapters.get(version);
       if (adapter === undefined) {
@@ -462,6 +481,7 @@ export function dshRegistry(config: RuntimeConfig, log: (event: Record<string, u
     hosts: () => [
       ...Object.entries(config.hosts).filter(([v]) => usable(v)).map(([, host]) => ({ host, hostClass: 'production' as const })),
       ...Object.entries(config.nonprod?.hosts ?? {}).filter(([v]) => usable(v)).map(([, host]) => ({ host, hostClass: 'nonprod' as const })),
+      ...Object.entries(config.executor?.hosts ?? {}).filter(([v]) => usable(v)).map(([, host]) => ({ host, hostClass: 'executor' as const })),
     ],
   };
 }
@@ -470,10 +490,41 @@ export function dshRegistry(config: RuntimeConfig, log: (event: Record<string, u
  * runtime-host client. Each host class has its own secret (spec 038 design 8): nonprod hosts get the nonprod secret,
  * every other host the production one — a nonprod host never sees the production secret.
  */
-export function remoteLauncher(secret: string, nonprod?: { hosts: Iterable<string>; secret: string }): RuntimeLauncher {
+export function remoteLauncher(secret: string, nonprod?: { hosts: Iterable<string>; secret: string }, executor?: { hosts: Iterable<string>; secret: string }): RuntimeLauncher {
   const nonprodHosts = new Set(nonprod?.hosts ?? []);
-  const secretOf = (host: string) => (nonprodHosts.has(host) ? nonprod!.secret : secret);
+  const executorHosts = new Set(executor?.hosts ?? []);
+  const secretOf = (host: string) => (nonprodHosts.has(host) ? nonprod!.secret : executorHosts.has(host) ? executor!.secret : secret);
+  /** Spec 024: the executor host's working directories (bounded; anything but the expected status throws). */
+  const work = async (host: string, method: string, path: string, body: unknown, expect: number[]) => {
+    if (!executorHosts.has(host)) throw new Error('executor work only on executor runtime hosts');
+    const res = await fetch(`${host}${path}`, { method, headers: { authorization: `Bearer ${secretOf(host)}`, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), redirect: 'error', signal: AbortSignal.timeout(10_000) });
+    if (!expect.includes(res.status)) {
+      await res.body?.cancel();
+      throw new Error(`runtime-host ${method} ${path.split('/').slice(0, 2).join('/')}: HTTP ${res.status}`);
+    }
+    return res;
+  };
   return {
+    ...(executor === undefined
+      ? {}
+      : {
+          executorWork: {
+            async prepare(host: string, tenantId: string, executorId: string, input: { instructions: string; rootMarker: string }) {
+              const res = await work(host, 'PUT', `/executor-work/${tenantId}/${executorId}`, input, [201]);
+              const out = (await res.json()) as { workingDirectory?: unknown };
+              if (typeof out.workingDirectory !== 'string' || !out.workingDirectory.startsWith('/')) throw new Error('runtime-host executor work: malformed response');
+              return out.workingDirectory;
+            },
+            async remove(host: string, tenantId: string, executorId: string) {
+              await (await work(host, 'DELETE', `/executor-work/${tenantId}/${executorId}`, undefined, [204])).body?.cancel();
+            },
+            async purge(host: string, keep: readonly { tenantId: string; executorId: string }[]) {
+              const res = await work(host, 'POST', '/executor-work/purge', { keep }, [200]);
+              const out = (await res.json()) as { removed?: unknown };
+              return typeof out.removed === 'number' ? out.removed : 0;
+            },
+          },
+        }),
     launch: (host, plan) => launchRemote({ baseUrl: host, secret: secretOf(host) }, plan),
     // runtime-host reuses the plan it validated at creation (spec 009); ours is not sent.
     relaunch: (host, instanceId) => relaunchRemote({ baseUrl: host, secret: secretOf(host) }, instanceId),
@@ -485,8 +536,8 @@ export function remoteLauncher(secret: string, nonprod?: { hosts: Iterable<strin
       if (!res.ok && res.status !== 404) throw new Error(`runtime-host DELETE ${instanceId}: HTTP ${res.status}`);
     },
     async recycle(host) {
-      // Only nonprod hosts accept it (404 elsewhere); 409 instances-running while any instance runs.
-      if (!nonprodHosts.has(host)) throw new Error('recycle is only for nonprod runtime hosts');
+      // Only nonprod and executor hosts accept it (404 elsewhere); 409 instances-running while any instance runs.
+      if (!nonprodHosts.has(host) && !executorHosts.has(host)) throw new Error('recycle is only for nonprod and executor runtime hosts');
       const res = await fetch(`${host}/host/recycle`, { method: 'POST', headers: { authorization: `Bearer ${secretOf(host)}` }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
       await res.body?.cancel();
       if (res.status !== 202) throw new Error(`runtime-host recycle: HTTP ${res.status}`);
@@ -499,6 +550,34 @@ const MODEL_NAME = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 
 export const SERVER_KID = 'server';
 export const DATA_PLANE_KID = 'data-plane';
+
+/** Spec 024 AC9: the data plane's sealing and ledger endpoints (claims executorId + tenantId, one-time jti). */
+export class DataPlaneExecutorClient {
+  private readonly baseUrl: string;
+  private readonly signer: ServiceTokenSigner;
+  constructor(baseUrl: string, signer: ServiceTokenSigner) {
+    this.baseUrl = baseUrl.replace(/\/+$/, '');
+    this.signer = signer;
+  }
+  private token(tenantId: string, executorId: string): string {
+    return this.signer.sign({ sub: 'guling-server', aud: 'guling-data-plane', typ: 'internal', jti: crypto.randomUUID(), executorId, tenantId }, 60);
+  }
+  /** 30-second bound; a network error or another status is `refused/unavailable` (fail closed). */
+  async seal(tenantId: string, executorId: string, text: string): Promise<SealOutcome> {
+    try {
+      const res = await fetch(`${this.baseUrl}/internal/v1/executors/${executorId}/seal`, { method: 'POST', headers: { authorization: `Bearer ${this.token(tenantId, executorId)}`, 'content-type': 'application/json' }, body: JSON.stringify({ tenantId, text }), signal: AbortSignal.timeout(30_000) });
+      if (res.status !== 200 && res.status !== 409) return { status: 'refused', reason: 'unavailable' };
+      const out = (await res.json()) as SealOutcome;
+      return out.status === 'sealed' || out.status === 'refused' ? out : { status: 'refused', reason: 'unavailable' };
+    } catch {
+      return { status: 'refused', reason: 'unavailable' };
+    }
+  }
+  async dropLedger(tenantId: string, executorId: string): Promise<void> {
+    const res = await fetch(`${this.baseUrl}/internal/v1/executors/${executorId}/ledger`, { method: 'DELETE', headers: { authorization: `Bearer ${this.token(tenantId, executorId)}`, 'content-type': 'application/json' }, body: JSON.stringify({ tenantId }), signal: AbortSignal.timeout(10_000) });
+    if (res.status !== 204) throw new Error(`data plane HTTP ${res.status}`);
+  }
+}
 
 /** Calls the data plane's internal API to execute an approved write (spec 010 AC4); one-time jti per call. */
 export class DataPlaneWriteExecutor implements WriteExecutor {
@@ -560,7 +639,7 @@ export function composeServices(
   config: DbConfig,
   runtime: RuntimeConfig,
   log: (e: Record<string, unknown>) => void = () => undefined,
-  launcher: RuntimeLauncher = remoteLauncher(runtime.hostSecret, runtime.nonprod && { hosts: Object.values(runtime.nonprod.hosts), secret: runtime.nonprod.hostSecret }),
+  launcher: RuntimeLauncher = remoteLauncher(runtime.hostSecret, runtime.nonprod && { hosts: Object.values(runtime.nonprod.hosts), secret: runtime.nonprod.hostSecret }, runtime.executor && { hosts: Object.values(runtime.executor.hosts), secret: runtime.executor.hostSecret }),
   overrides: { audit?: (db: Database) => AuditSink; pool?: Omit<PoolOptions, 'log'>; ssoMembers?: (db: Database) => SsoMemberStore } = {},
 ): { db: Database; deps: ServerDeps; credentials: CredentialService; columnKeys: TenantKeyring; runnerPool: RunnerPool } {
   if (overrides.ssoMembers !== undefined && process.env.NODE_ENV === 'production') throw new Error('ssoMembers is a test-only override');
@@ -656,7 +735,8 @@ export function composeServices(
       kernels,
       instanceSecrets: instanceModelSecrets(runtime.modelTokens, instanceStore, suite),
       // R92: every nonprod host is watched by runtime-dsh-np-sup (one nonprod host per deployment in v1).
-      supervisors: new Map(Object.values(runtime.nonprod?.hosts ?? {}).map((host) => [host, runtime.nonprod!.supervisor])),
+      // R161: the executor host is watched by runtime-dsh-exec-sup the same way (tenant pin, recycle).
+      supervisors: new Map([...Object.values(runtime.nonprod?.hosts ?? {}).map((host) => [host, runtime.nonprod!.supervisor] as const), ...Object.values(runtime.executor?.hosts ?? {}).map((host) => [host, runtime.executor!.supervisor] as const)]),
       ...(personalHosts === undefined || personalStore === undefined ? {} : { personalHosts, personalStore, executableContent: pluginExecutable, ...(preparation === undefined ? {} : { preparation }) }),
     },
     {
@@ -667,6 +747,8 @@ export function composeServices(
       ...(runtime.presets?.trialIdleMinutes !== undefined ? { trialIdleMs: runtime.presets.trialIdleMinutes * 60_000 } : {}),
       ...(runtime.launchTimeoutMs !== undefined ? { launchTimeoutMs: runtime.launchTimeoutMs } : {}),
       ...(runtime.nonprodCrashCooldownMinutes !== undefined ? { trialCooldownMs: runtime.nonprodCrashCooldownMinutes * 60_000 } : {}),
+      ...(runtime.executor?.maxInstances !== undefined ? { executorMaxInstances: runtime.executor.maxInstances } : {}),
+      ...(runtime.executor?.idleMinutes !== undefined ? { executorIdleMs: runtime.executor.idleMinutes * 60_000 } : {}),
       ...overrides.pool,
       log,
     },
@@ -865,6 +947,72 @@ export function composeServices(
   });
   // Spec 040 AC10: native permission requests of personal instances become `kernel-permission` to-dos.
   const kernelPermissions: KernelPermissionService = new KernelPermissionService({ store: approvalStore, audit, hmac: envelope.hmac, tx, timeoutSeconds: runtime.personal?.kernelPermissionTimeoutS ?? 600, overdueSource: new PgKernelPermissionOverdueSource(db), appendEvent: (t, sid, type, payload) => sessions.events.append(t, sid, type, payload), sensitive: (text) => intakeWorker?.isSensitive(text) ?? true, log });
+  // Spec 024: executors — only in the executor pool (createExecutor answers 503 without an executor host).
+  const modelCatalog = new PgModelCatalogStore(db);
+  const executorBackends = serverModelBackends(process.env, (f) => readFileSync(f, 'utf8')) ?? new Map<string, { egress: boolean }>();
+  const catalogRows = async (tenantId: string) => new Map((await modelCatalog.list(tenantId)).map((m) => [m.name, { egress: m.egress, backend: m.backend }]));
+  const executors = runtime.executor === undefined ? undefined : new ExecutorService({
+    store: new PgExecutorStore(db),
+    sessions: sessionStore,
+    events: sessions.events,
+    pool,
+    kernels,
+    credentials,
+    env: {
+      kernelVersionFor,
+      spaceConfig: async (tenantId, spaceId) => {
+        const raw = await spaceConfigs.read(tenantId, spaceId);
+        if (raw === undefined) return undefined;
+        const c = spaceConfigOf(raw.raw);
+        return { modelRoute: c.modelRoute, toolAllowlist: c.toolAllowlist };
+      },
+      rolesOf: async (tenantId, memberId, spaceId) => {
+        const p = await tenancy.principal(tenantId, memberId).catch(() => undefined);
+        if (p === undefined || !(await tenancy.assertCanEnterSpace(p, spaceId).then(() => true, () => false))) return undefined;
+        return p.spaceRoles.get(spaceId) ?? [];
+      },
+      // Design revision 1: the pool instance's profile lists only the execution model, as its default.
+      executorProfile: async (_tenantId, _spaceId, model) => {
+        if (model !== DEFAULT_MODEL && !MODEL_NAME.test(model)) throw new DomainError('invalid', '空间的模型路由无效');
+        return KernelProfile.parse({ modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: model, contextWindow: 131072 }], defaultModel: model } });
+      },
+      catalog: catalogRows,
+      backends: executorBackends,
+      toolBusUrl: runtime.toolBusUrl,
+      credentialHeader: CREDENTIAL_HEADER,
+      instructionRootMarker: KernelProfile.parse({ modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: DEFAULT_MODEL }], defaultModel: DEFAULT_MODEL } }).instructionRootMarker,
+    },
+    parents: {
+      turnOf: (sessionId) => sessions.turnOf(sessionId),
+      recovering: (tenantId, sessionId) => sessions.recoveryPending(tenantId, sessionId),
+      deliver: (tenantId, sessionId, text, extra) => sessions.deliver(tenantId, sessionId, text, 'executor', extra),
+    },
+    dataPlane: new DataPlaneExecutorClient(runtime.dataPlaneInternalUrl, signer),
+    audit,
+    tx,
+    log,
+  });
+  if (executors !== undefined) {
+    // AC10: the parent's end (closed, expired, interrupted, grant ended, member deactivated) and its "停止" cascade.
+    sessions.onSessionEnded((tenantId, sessionId) => executors.endForParent(tenantId, sessionId, 'parent-ended'));
+    sessions.onSessionCancelled((tenantId, sessionId) => executors.endForParent(tenantId, sessionId, 'user-cancel'));
+  }
+  /** Spec 024 AC14: the space's executor status (display only; capability of the executor host's adapter). */
+  const executorStatus = async (tenantId: string, spaceId: string, config: { modelRoute: { orchestrator?: string; executor?: string } }, kernelVersion: string | null): Promise<ExecutorStatusView> => {
+    const binding = kernels.resolve(kernelVersion ?? kernels.productionVersion(), 'executor');
+    const routing = binding === undefined ? 'none' : executorModelRouting(binding.adapter.capabilities);
+    if (routing === 'none') return { state: 'unsupported' };
+    const model = config.modelRoute.executor;
+    if (model === undefined) return { state: 'not-configured' };
+    const rows = await catalogRows(tenantId);
+    const inDomain = classifyModelDomain(model, rows.get(model), executorBackends) === 'in-domain';
+    const parentRouteInDomain = routeInDomain(config.modelRoute, rows, executorBackends);
+    const levels = Object.values(ACCESS_POLICY.purposes).map((r) => r.domainMaxLevel);
+    const ceiling = inDomain ? (levels.includes('L3') ? 'L3' : levels.includes('L2') ? 'L2' : 'L1') : (ACCESS_POLICY.kernelMaxLevel as 'L1' | 'L2');
+    const state = routing === 'shared' ? (inDomain ? 'shared-ready' : 'shared-not-in-domain') : 'per-session-ready';
+    void spaceId;
+    return { state, ceiling, parentRouteInDomain, model };
+  };
   // Spec 040 AC7: sessions of a rebuilt instance are interrupted; their event streams say why and where the quarantine is.
   onRebuilt = async (tenantId, _instanceId, info) => {
     for (const sid of info.sessions) {
@@ -1192,6 +1340,14 @@ export function composeServices(
     },
   }, installs);
   const auditKeys = auditKeyringFor(runtime);
+  // Spec 022 AC1: the deployment's backends by name (MODEL_BACKENDS_FILE, shared with the gateway; malformed: refuse to start).
+  const consoleService = new ConsoleService({ configs: new PgSpaceConfigStore(db), models: new PgModelCatalogStore(db), auditQuery: new PgAuditQueryStore(db), audit, tx, auditors: directory, auditAlgs: verifiersFor(suite).auditAlgs, ...(() => { const b = serverModelBackends(process.env, (f) => readFileSync(f, 'utf8')); return b === undefined ? {} : { backends: b }; })() });
+  // Spec 024 AC6 / AC14: executor status on getSpaceConfig; catalog or route changes end running executors.
+  consoleService.attachExecutors({
+    status: executorStatus,
+    modelChanged: async (tenantId, name) => executors?.modelChanged(tenantId, name).catch((error: unknown) => log({ level: 'alert', event: 'executor.route-change-failed', tenantId, error: String(error) })),
+    spaceRouteChanged: async (tenantId, spaceId) => executors?.spaceRouteChanged(tenantId, spaceId).catch((error: unknown) => log({ level: 'alert', event: 'executor.route-change-failed', tenantId, error: String(error) })),
+  });
   return {
     db,
     credentials,
@@ -1226,8 +1382,8 @@ export function composeServices(
       credentials,
       instructions: new InstructionService(instructionStore, { audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
       audit,
-      // Spec 022 AC1: the deployment's backends by name (MODEL_BACKENDS_FILE, shared with the gateway; malformed: refuse to start).
-      console: new ConsoleService({ configs: new PgSpaceConfigStore(db), models: new PgModelCatalogStore(db), auditQuery: new PgAuditQueryStore(db), audit, tx, auditors: directory, auditAlgs: verifiersFor(suite).auditAlgs, ...(() => { const b = serverModelBackends(process.env, (f) => readFileSync(f, 'utf8')); return b === undefined ? {} : { backends: b }; })() }),
+      console: consoleService,
+      ...(executors === undefined ? {} : { executors }),
       runtime: {
         pool,
         reconcileTenantRoutes,

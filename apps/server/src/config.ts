@@ -53,6 +53,8 @@ export interface ServerConfig {
   nonprodCrashCooldownMinutes: number;
   /** The non-production runtime host (spec 038 design 8, ADR-0043); absent = trial sessions are 503 trial-unavailable. */
   nonprod?: NonprodHostConfig;
+  /** Spec 024 AC21 / AC33: the tenant-pinned executor host (runtime-dsh-exec); absent = no executors (503). */
+  executor?: ExecutorHostConfig;
   /** Connector plugins (spec 038 design 4); absent = plugin features answer 503 plugins-unavailable. */
   plugins?: PluginsConfig;
   /** Personal runtime hosts (spec 039 design 9); absent = interactive sessions answer 503 personal-unavailable. */
@@ -233,6 +235,18 @@ export interface PluginsConfig {
   devHost: boolean;
 }
 
+export interface ExecutorHostConfig {
+  /** kernel version → executor runtime-host base URL (a subset of the production versions, disjoint addresses). */
+  hosts: Record<string, string>;
+  /** OpenBao `platform/server/runtime-host-exec`, different from every other host secret. */
+  hostSecret: string;
+  /** `runtime-dsh-exec-sup` and its key (`platform/server/plugin-supervisor/runtime-dsh-exec`). */
+  supervisor: { url: string; key: string };
+  /** EXECUTOR_POOL_MAX_INSTANCES (1–16, default 2) and EXECUTOR_POOL_IDLE_MINUTES (1–120, default 10). */
+  maxInstances: number;
+  idleMinutes: number;
+}
+
 export interface NonprodHostConfig {
   /** kernel version → nonprod runtime-host base URL (a subset of the production versions). */
   hosts: Record<string, string>;
@@ -320,6 +334,9 @@ export interface ServerSecrets {
   runtimeHostSecretNonprod?: string;
   /** `platform/server/plugin-supervisor/runtime-dsh-np` (read only when RUNTIME_HOSTS_NONPROD is set). */
   nonprodSupervisorKey?: string;
+  /** Spec 024: `platform/server/runtime-host-exec` and `platform/server/plugin-supervisor/runtime-dsh-exec`. */
+  runtimeHostSecretExecutor?: string;
+  executorSupervisorKey?: string;
   /** Spec 038: `platform/server/plugin-runner/<id>` and `platform/server/plugin-supervisor/<id>` per configured runner. */
   pluginRunnerKeys?: Record<string, string>;
   pluginSupervisorKeys?: Record<string, string>;
@@ -468,6 +485,46 @@ function validateNonprod(env: Record<string, string | undefined>, hosts: Record<
   if (supervisorKey === hostSecret || supervisorKey === npSecret) return 'the supervisor key of runtime-dsh-np must differ from both runtime host secrets';
   if ([...productionOrigins, ...Object.values(np).map(originOf)].includes(originOf(supervisorUrl))) return 'RUNTIME_HOST_SUPERVISOR_NONPROD must not be a runtime host address';
   return { hosts: np, hostSecret: npSecret, modelGatewayUrl, toolBusUrl, supervisor: { url: supervisorUrl, key: supervisorKey } };
+}
+
+/**
+ * Spec 024 AC21 / AC33 (review M3): the executor host — like the nonprod host (one container, tenant-pinned, its own
+ * secret and supervisor), on the kernel network (production listeners). Any executor setting without RUNTIME_HOSTS_EXECUTOR
+ * is a configuration error.
+ */
+function validateExecutor(env: Record<string, string | undefined>, hosts: Record<string, string>, otherSecrets: string[], secrets: ServerSecrets): ExecutorHostConfig | string | undefined {
+  if (env.RUNTIME_HOST_SECRET_EXECUTOR !== undefined) return 'RUNTIME_HOST_SECRET_EXECUTOR is read from OpenBao (platform/server/runtime-host-exec), not from the environment';
+  const names = ['RUNTIME_HOST_SUPERVISOR_EXECUTOR', 'EXECUTOR_POOL_MAX_INSTANCES', 'EXECUTOR_POOL_IDLE_MINUTES'];
+  if (env.RUNTIME_HOSTS_EXECUTOR === undefined || env.RUNTIME_HOSTS_EXECUTOR.trim() === '') {
+    const stray = names.find((n) => env[n] !== undefined);
+    return stray === undefined ? undefined : `${stray} is set but RUNTIME_HOSTS_EXECUTOR is not`;
+  }
+  const ex = hostsOf(env.RUNTIME_HOSTS_EXECUTOR);
+  const productionOrigins = new Set(Object.values(hosts).map(originOf));
+  for (const [version, url] of Object.entries(ex)) {
+    if (version === '' || !plainHttpUrl(url, true)) return `RUNTIME_HOSTS_EXECUTOR: ${version || '(empty version)'} needs a plain http(s) base URL`;
+    if (!(version in hosts)) return `RUNTIME_HOSTS_EXECUTOR: version ${version} is not in RUNTIME_HOSTS (the executor versions must be a subset)`;
+    if (productionOrigins.has(originOf(url))) return `RUNTIME_HOSTS_EXECUTOR: ${url} is also a production runtime host (the addresses must be disjoint)`;
+  }
+  if (new Set(Object.values(ex).map(originOf)).size !== 1) return 'RUNTIME_HOSTS_EXECUTOR must name exactly one runtime host (runtime-dsh-exec-sup observes one container)';
+  const exSecret = secrets.runtimeHostSecretExecutor ?? '';
+  if (exSecret.length < 16) return 'RUNTIME_HOSTS_EXECUTOR is set but the executor host secret (OpenBao platform/server/runtime-host-exec) is missing or shorter than 16 characters';
+  if (otherSecrets.includes(exSecret)) return 'the executor runtime host secret must differ from every other runtime host secret';
+  const supervisorUrl = env.RUNTIME_HOST_SUPERVISOR_EXECUTOR;
+  if (supervisorUrl === undefined || !plainHttpUrl(supervisorUrl, true)) return 'RUNTIME_HOST_SUPERVISOR_EXECUTOR is required with RUNTIME_HOSTS_EXECUTOR: the base URL of runtime-dsh-exec-sup';
+  if ([...productionOrigins, ...Object.values(ex).map(originOf)].includes(originOf(supervisorUrl))) return 'RUNTIME_HOST_SUPERVISOR_EXECUTOR must not be a runtime host address';
+  const supervisorKey = secrets.executorSupervisorKey ?? '';
+  if (supervisorKey.length < 16) return 'the supervisor key of runtime-dsh-exec (OpenBao platform/server/plugin-supervisor/runtime-dsh-exec) is missing or shorter than 16 characters';
+  if (supervisorKey === exSecret || otherSecrets.includes(supervisorKey)) return 'the supervisor key of runtime-dsh-exec must differ from the runtime host secrets';
+  const limits = { maxInstances: 2, idleMinutes: 10 };
+  for (const [key, name, min, max] of [['maxInstances', 'EXECUTOR_POOL_MAX_INSTANCES', 1, 16], ['idleMinutes', 'EXECUTOR_POOL_IDLE_MINUTES', 1, 120]] as const) {
+    const raw = env[name];
+    if (raw === undefined) continue;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < min || n > max) return `${name} must be an integer between ${min} and ${max}`;
+    limits[key] = n;
+  }
+  return { hosts: ex, hostSecret: exSecret, supervisor: { url: supervisorUrl, key: supervisorKey }, ...limits };
 }
 
 const RUNNER_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -792,6 +849,8 @@ export function validateConfig(
   if (!Number.isInteger(lag) || lag < 1 || lag > 30) return refuse('AUDIT_ARCHIVE_MAX_LAG_DAYS must be an integer between 1 and 30');
   const nonprod = validateNonprod(env, hosts, hostSecret, { modelGatewayUrl, toolBusUrl }, secrets);
   if (typeof nonprod === 'string') return refuse(nonprod);
+  const executor = validateExecutor(env, hosts, [hostSecret, nonprod?.hostSecret ?? '', secrets.nonprodSupervisorKey ?? ''].filter((x) => x !== ''), secrets);
+  if (typeof executor === 'string') return refuse(executor);
   // ADR-0043 trial pool and the spec 036 instruction budget margin (1,024–16,384). Trial instances run only on the
   // non-production runtime host (spec 038 design 6 and 8): with RUNTIME_HOSTS_NONPROD, TRIAL_MAX_INSTANCES defaults to
   // 2; without it the default stays 0 and, whatever the value, trial sessions are 503 trial-unavailable (the pool never
@@ -848,6 +907,7 @@ export function validateConfig(
       presets,
       ...timing,
       ...(nonprod === undefined ? {} : { nonprod }),
+      ...(executor === undefined ? {} : { executor }),
       ...(plugins === undefined ? {} : { plugins }),
       ...(personal === undefined ? {} : { personal }),
       ...(data === undefined ? {} : { data }),

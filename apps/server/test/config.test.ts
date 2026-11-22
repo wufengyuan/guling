@@ -442,3 +442,23 @@ describe('规格 044 数据插件运行器配置（server）', () => {
     expect(dataConfigOf({ GULING_DEPLOYMENT: 'k8s', GULING_DEV_DATA_CARVEOUT: '1' }, {}, readFake)).toEqual(expect.stringContaining('GULING_DEV_DATA_CARVEOUT'));
   });
 });
+
+describe('REQ-KER-003 执行者宿主配置检查（规格 024 AC21 / AC33）', () => {
+  const env = { NODE_ENV: 'production', COOKIE_SECURE: 'false', GULING_ALLOW_INSECURE_COOKIE: '1', GULING_ALLOW_SIM_MODEL: '1', RUNTIME_HOSTS: '0.2.2-rc.1=http://runtime-dsh:7070', MODEL_GATEWAY_URL: 'http://172.30.20.40:8090/v1', ...bus };
+  const ex = { RUNTIME_HOSTS_EXECUTOR: '0.2.2-rc.1=http://runtime-dsh-exec:7070', RUNTIME_HOST_SUPERVISOR_EXECUTOR: 'http://172.30.120.20:7172' };
+  const exSecrets = { ...secret, ...keys, runtimeHostSecretExecutor: 'e'.repeat(16), executorSupervisorKey: 'v'.repeat(16) };
+  const check = (over: Record<string, string | undefined> = {}, secretsOver: Record<string, string | undefined> = {}) => validateConfig({ ...env, ...ex, ...over }, { ...exSecrets, ...secretsOver });
+
+  it('REQ-KER-003 执行者宿主配置检查：独立地址、独立密钥、监督进程与池上限', () => {
+    expect(check()).toMatchObject({ ok: true, config: { executor: { hosts: { '0.2.2-rc.1': 'http://runtime-dsh-exec:7070' }, hostSecret: 'e'.repeat(16), supervisor: { url: ex.RUNTIME_HOST_SUPERVISOR_EXECUTOR, key: 'v'.repeat(16) }, maxInstances: 2, idleMinutes: 10 } } });
+    expect(check({ EXECUTOR_POOL_MAX_INSTANCES: '4', EXECUTOR_POOL_IDLE_MINUTES: '30' })).toMatchObject({ ok: true, config: { executor: { maxInstances: 4, idleMinutes: 30 } } });
+    for (const bad of [{ EXECUTOR_POOL_MAX_INSTANCES: '0' }, { EXECUTOR_POOL_IDLE_MINUTES: '0' }, { RUNTIME_HOSTS_EXECUTOR: '0.2.2-rc.1=http://runtime-dsh:7070' }, { RUNTIME_HOSTS_EXECUTOR: '0.2.2-rc.9=http://runtime-dsh-exec:7070' }, { RUNTIME_HOST_SUPERVISOR_EXECUTOR: undefined }, { RUNTIME_HOST_SECRET_EXECUTOR: 'x'.repeat(16) }]) expect(check(bad), JSON.stringify(bad)).toMatchObject({ ok: false });
+    expect(check({}, { runtimeHostSecretExecutor: undefined })).toMatchObject({ ok: false, error: expect.stringContaining('runtime-host-exec') });
+    expect(check({}, { runtimeHostSecretExecutor: 'x'.repeat(16) })).toMatchObject({ ok: false, error: expect.stringContaining('differ') });
+    expect(check({}, { executorSupervisorKey: 'e'.repeat(16) })).toMatchObject({ ok: false, error: expect.stringContaining('differ') });
+    // Without an executor host there is no executor pool (createExecutor answers 503), never a fallback.
+    const none = validateConfig(env, { ...secret, ...keys });
+    expect(none.ok && none.config.executor).toBeUndefined();
+    expect(validateConfig({ ...env, EXECUTOR_POOL_MAX_INSTANCES: '3' }, { ...secret, ...keys })).toMatchObject({ ok: false, error: expect.stringContaining('RUNTIME_HOSTS_EXECUTOR') });
+  });
+});

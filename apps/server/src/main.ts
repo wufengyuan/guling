@@ -68,6 +68,8 @@ try {
 }
 // Spec 038 design 8: the nonprod runtime host's secret and its supervisor's key, only when that host is configured.
 const withNonprod = (env.RUNTIME_HOSTS_NONPROD ?? '').trim() !== '';
+// Spec 024 AC21 / AC33: the executor host's secret and its supervisor's key, only when that host is configured.
+const withExecutor = (env.RUNTIME_HOSTS_EXECUTOR ?? '').trim() !== '';
 // Spec 039 design 9: one secret and one supervisor key per personal host.
 const personalHostIds = personalHostsOf(env.RUNTIME_HOSTS_PERSONAL).map((h) => h.hostId).filter((id) => /^[a-z0-9][a-z0-9-]{2,62}$/.test(id));
 // Spec 043 AC2: non-production personal hosts (authoring instances) have their own secrets (platform/server/runtime-host-pn/<id>).
@@ -99,6 +101,7 @@ const checked = validateConfig(env, {
       }
     : {}),
   ...(withNonprod ? { runtimeHostSecretNonprod: await platform('server/runtime-host-np', 'secret'), nonprodSupervisorKey: await platform('server/plugin-supervisor/runtime-dsh-np', 'secret') } : {}),
+  ...(withExecutor ? { runtimeHostSecretExecutor: await platform('server/runtime-host-exec', 'secret'), executorSupervisorKey: await platform('server/plugin-supervisor/runtime-dsh-exec', 'secret') } : {}),
   // Spec 021 AC11: the sm suite signs and verifies service tokens with SM2 (written by secrets:init-sm).
   serverSigningKey: await platform(suite.serviceTokenAlg === 'SM2SM3' ? 'server/service-token-sm2' : 'server/service-token', 'privateKeyPem'),
   // Spec 041: the intake's path HMAC key (absent in OpenBao: development builds generate one per process).
@@ -157,6 +160,10 @@ const { db, deps, columnKeys, runnerPool } = composeServices(
             supervisor: new HttpSupervisorClient(config.nonprod.supervisor.url, config.nonprod.supervisor.key),
           },
         }),
+    // Spec 024: executors only on the tenant-pinned executor host; without it createExecutor answers 503.
+    ...(config.executor === undefined
+      ? {}
+      : { executor: { hosts: config.executor.hosts, hostSecret: config.executor.hostSecret, supervisor: new HttpSupervisorClient(config.executor.supervisor.url, config.executor.supervisor.key), maxInstances: config.executor.maxInstances, idleMinutes: config.executor.idleMinutes } }),
     ...(config.personal === undefined
       ? {}
       : {
@@ -260,6 +267,12 @@ if (config.plugins !== undefined) {
   runnerPool.start();
 }
 deps.sessions.startSweeper();
+// Spec 024 AC10 / AC31: unfinished executors of the previous process are interrupted; deadlines and the work purge.
+if (deps.executors !== undefined) {
+  const interrupted = await deps.executors.startup().catch((error: unknown) => (bootLog({ level: 'alert', event: 'executor.startup-failed', error: String(error) }), 0));
+  if (interrupted > 0) bootLog({ level: 'warn', event: 'executor.interrupted-at-startup', count: interrupted });
+  deps.executors.startSweeper();
+}
 deps.approvals.startSweeper();
 // Security re-review N2: kernel permission rows left pending past their deadline by a previous process.
 const sweepKernelPermissions = () => void deps.kernelPermissions?.sweepOverdue().catch((error: unknown) => log({ level: 'alert', event: 'kernel.permission-sweep-failed', error: String(error).slice(0, 200) }));

@@ -76,6 +76,23 @@ export interface SpaceConfigVersion {
   revision: number;
   kernelVersion: string | null;
   config: SpaceConfig;
+  /** Spec 024 AC14: read-only executor status of the space (getSpaceConfig only). */
+  executorStatus?: ExecutorStatusView;
+}
+
+/** Spec 024 AC14 (internal.yaml `executorStatus`). */
+export interface ExecutorStatusView {
+  state: 'unsupported' | 'shared-not-in-domain' | 'shared-ready' | 'not-configured' | 'per-session-ready';
+  ceiling?: 'L1' | 'L2' | 'L3';
+  parentRouteInDomain?: boolean;
+  model?: string;
+}
+
+/** Spec 024: the console's executor hooks (status for getSpaceConfig; route changes end running executors, AC6). */
+export interface ConsoleExecutorHooks {
+  status(tenantId: string, spaceId: string, config: SpaceConfig, kernelVersion: string | null): Promise<ExecutorStatusView | undefined>;
+  modelChanged(tenantId: string, name: string): Promise<void>;
+  spaceRouteChanged(tenantId: string, spaceId: string): Promise<void>;
 }
 
 export interface SpaceConfigStore {
@@ -246,6 +263,15 @@ export class ConsoleService {
   private readonly auditAlgs: ReadonlySet<string>;
   /** Spec 022 AC1: the deployment's backends by name (MODEL_BACKENDS_FILE: names and egress only). */
   private readonly backends: ReadonlyMap<string, { egress: boolean }> | undefined;
+  private executorHooks: ConsoleExecutorHooks | undefined;
+  /** Spec 024: attached after construction (the executor service is built later). */
+  attachExecutors(hooks: ConsoleExecutorHooks): void {
+    this.executorHooks = hooks;
+  }
+  /** Route-change hooks run after the commit; a failure is logged by the caller's hook, never undoes the change. */
+  private async afterRouteChange(fn: (h: ConsoleExecutorHooks) => Promise<void>): Promise<void> {
+    if (this.executorHooks !== undefined) await fn(this.executorHooks).catch(() => undefined);
+  }
   /** `auditAlgs`: audit-row algorithms the deployment's suite accepts (spec 021 AC5; default intl). */
   constructor(deps: { configs: SpaceConfigStore; models: ModelCatalogStore; auditQuery: AuditQueryStore; audit: AuditSink; tx?: Transactor; auditors?: AuditorDirectory; auditAlgs?: ReadonlySet<string>; backends?: ReadonlyMap<string, { egress: boolean }> }) {
     this.auditAlgs = deps.auditAlgs ?? INTL_AUDIT_ALGS;
@@ -262,13 +288,18 @@ export class ConsoleService {
     authorize(p, 'space.config.read', { spaceId });
     const row = await this.configs.read(p.tenantId, spaceId);
     if (row === undefined) throw new DomainError('not-found', '空间不存在');
-    return { revision: row.revision, kernelVersion: typeof row.raw.kernelVersion === 'string' ? row.raw.kernelVersion : null, config: normaliseConfig(row.raw) };
+    const config = normaliseConfig(row.raw);
+    const kernelVersion = typeof row.raw.kernelVersion === 'string' ? row.raw.kernelVersion : null;
+    // Spec 024 AC14: display only; a failure leaves the field out (the page shows nothing rather than a guess).
+    const executorStatus = await this.executorHooks?.status(p.tenantId, spaceId, config, kernelVersion).catch(() => undefined);
+    return { revision: row.revision, kernelVersion, config, ...(executorStatus === undefined ? {} : { executorStatus }) };
   }
 
   /** Spec 007 AC4: optimistic concurrency on the revision; model routes must exist; kernelVersion is preserved. */
   async putSpaceConfig(p: Principal, spaceId: string, input: { revision: number; config: SpaceConfig }): Promise<SpaceConfigVersion> {
     authorize(p, 'space.update', { spaceId });
-    return this.tx.inTenant(p.tenantId, async () => {
+    let routeChanged = false;
+    const out = await this.tx.inTenant(p.tenantId, async () => {
       const row = await this.configs.lockForUpdate(p.tenantId, spaceId);
       if (row === undefined) throw new DomainError('not-found', '空间不存在');
       if (row.revision !== input.revision) throw new DomainError('conflict', '配置已被他人修改，请刷新后重试');
@@ -295,8 +326,12 @@ export class ConsoleService {
       const revision = row.revision + 1;
       await this.configs.write(p.tenantId, spaceId, config, revision);
       await this.audit.record({ type: 'space.config', tenantId: p.tenantId, actor: p.memberId, target: spaceId, before: { revision: row.revision }, after: { revision, changedKeys: changedKeys(before, config) } });
+      routeChanged = JSON.stringify(before.modelRoute) !== JSON.stringify(config.modelRoute);
       return { revision, kernelVersion: typeof row.raw.kernelVersion === 'string' ? row.raw.kernelVersion : null, config };
     });
+    // Spec 024 AC6: after the commit, running executors of the space stop (`route-changed`).
+    if (routeChanged) await this.afterRouteChange((h) => h.spaceRouteChanged(p.tenantId, spaceId));
+    return out;
   }
 
   /** Spec 013 AC5: whether the tenant lets requests leave the domain (default no: all-in-domain). */
@@ -356,6 +391,10 @@ export class ConsoleService {
       const saved = await this.models.upsert(p.tenantId, entry, p.memberId);
       await this.audit.record({ type: 'model.upserted', tenantId: p.tenantId, actor: p.memberId, target: entry.name, after: { backend: entry.backend, egress: entry.egress, keyRef: entry.keyRef, ...(affected.length > 0 ? { affectedSpaces: affected.map((s) => s.id) } : {}) } });
       return saved;
+    }).then(async (saved) => {
+      // Spec 024 AC6: a catalog entry changed — executors on it stop after the commit.
+      await this.afterRouteChange((h) => h.modelChanged(p.tenantId, entry.name));
+      return saved;
     });
   }
 
@@ -370,6 +409,7 @@ export class ConsoleService {
       await this.models.remove(p.tenantId, name);
       await this.audit.record({ type: 'model.removed', tenantId: p.tenantId, actor: p.memberId, target: name, before: { backend: existing.backend, egress: existing.egress, keyRef: existing.keyRef } });
     });
+    await this.afterRouteChange((h) => h.modelChanged(p.tenantId, name));
   }
 
   async searchAudit(p: Principal, input: Omit<AuditFilter, 'category'> & { category?: string }): Promise<AuditEntryDto[]> {

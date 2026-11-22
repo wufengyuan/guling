@@ -286,3 +286,30 @@ describe('REQ-TEN-007 紧急访问上限与临时授权开关（规格 017 AC11�
     expect(breakGlassCapOf({})).toBe(0);
   });
 });
+
+describe('REQ-DP-002 目录项或空间路由变化即结束执行者并审计（规格 024 AC6、AC14）', () => {
+  it('REQ-DP-002 目录项或空间路由变化即结束执行者并审计', async () => {
+    const { svc } = setup();
+    const calls: string[] = [];
+    svc.attachExecutors({
+      status: async () => ({ state: 'per-session-ready', ceiling: 'L3', parentRouteInDomain: true, model: 'local-qwen' }),
+      modelChanged: async (_t, name) => void calls.push(`model:${name}`),
+      spaceRouteChanged: async (_t, space) => void calls.push(`space:${space}`),
+    });
+    const before = await svc.getSpaceConfig(admin, S);
+    expect(before.executorStatus).toEqual({ state: 'per-session-ready', ceiling: 'L3', parentRouteInDomain: true, model: 'local-qwen' });
+    // A config change without a route change ends nothing; a route change ends the space's executors after the commit.
+    await svc.putSpaceConfig(admin, S, { revision: before.revision, config: cfg({ defaultScope: 'space' }) });
+    expect(calls).toEqual([]);
+    const r2 = await svc.getSpaceConfig(admin, S);
+    await svc.putSpaceConfig(admin, S, { revision: r2.revision, config: cfg({ defaultScope: 'space', modelRoute: { executor: 'local-qwen' } }) });
+    expect(calls).toEqual([`space:${S}`]);
+    await svc.putModel(admin, { name: 'local-qwen', backend: 'ollama', backendModel: 'qwen2.5:14b', egress: false, keyRef: null });
+    expect(calls.at(-1)).toBe('model:local-qwen');
+    await svc.removeModel(admin, 'ds-chat');
+    expect(calls.at(-1)).toBe('model:ds-chat');
+    // A failing status hook leaves the field out.
+    svc.attachExecutors({ status: () => Promise.reject(new Error('x')), modelChanged: async () => undefined, spaceRouteChanged: async () => undefined });
+    expect((await svc.getSpaceConfig(admin, S)).executorStatus).toBeUndefined();
+  });
+});
