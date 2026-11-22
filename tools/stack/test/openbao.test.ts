@@ -103,6 +103,8 @@ describe('REQ-OPS-004 播种清单（规格 019 AC4）', () => {
       'platform:data-plane/service-token',
       'platform:data-plane/peer-keys',
       'platform:data-plane/handles',
+      'platform:model-gateway/peer-public-keys',
+      'platform:model-gateway/canary-seed',
       'platform:archiver/s3',
       'platform:archiver/peer-public-keys',
       'platform:archiver/legacy-audit-keys',
