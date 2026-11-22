@@ -259,3 +259,17 @@ spec: 024-executor-sessions
 - 2026-11-15 初稿与审查修订（见设计修订记录）。
 - 2026-11-21 规格修订（阶段 9 之后，P2 准备）：前置更新，T001 / T003 / T009–T013 改动，新增批次 A 的 T014–T018 与批次 B 的 T019–T021。**修订已批准（2026-11-21，文档一致性复审通过）**。
 - 2026-11-21 按审查意见修改：批次对应 4.10a / 4.10b；T001 / T002 / T009 改动（无条件执行者池、错误码）；新增 T022–T026（4.10a）与 T027（4.10b）；写明执行顺序。
+
+## 实施状态（4.10a，2026-11-23 起）
+
+- T001 迁移：`0039_executor_sessions.sql` 已写（数据级别逐列标注）；`db:docs` 与数据库测试待栈。
+- T002 接口：`server-internal.yaml`（`createExecutor`、`postSessionEvent` 说明、`PepDecision.executorId`）、`data-plane-internal.yaml`（`sealExecutorResult`、`dropExecutorLedger`、令牌 claim）、`internal.yaml`（`executorStatus`、执行者错误码含 AC30 五个、子会话不可寻址）、`runtime-host.yaml`（`executor` 宿主类别与 `/executor-work/*`）、`session-events.yaml`、`model-gateway.yaml`（`l3-marker`）、`guling-tools.md`、`README.md`；`gen:contracts` 与 `lint:api` 通过。
+- 其余任务：进行中，逐项见下文更新。
+
+### 待执行（栈）
+
+- `pnpm db:docs`（0039）、`pnpm test:isolation`（含 `packages/db/test/executor.isolation.test.ts` 等新隔离测试）、`pnpm stack:up && pnpm stack:smoke`、`pnpm e2e`、`pnpm bench:pep`（开始前的同机基线：默认、`handles`、`statistical`，及 `executor` 场景）、`pnpm runtime-personal:image:check`、`runtime-dsh-exec` 镜像构建。
+
+### 偏离
+
+（随实施记录）

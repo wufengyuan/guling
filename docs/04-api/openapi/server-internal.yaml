@@ -71,7 +71,9 @@ paths:
       operationId: postSessionEvent
       x-req: [REQ-DP-002]
       summary: 时间线中的 PEP 判定
-      description: 尽力而为（审计才是记录）；会话不属于该租户或已结束时 404。
+      description: |
+        尽力而为（审计才是记录）；会话不属于该租户或已结束时 404。
+        规格 024 AC11：`sessionId` 为执行者子会话时，server 把判定改写到父会话的事件流，载荷另加 `executorId`；子会话本身不写事件。
       requestBody:
         required: true
         content:
@@ -90,6 +92,63 @@ paths:
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /internal/v1/executors:
+    post:
+      operationId: createExecutor
+      x-req: [REQ-KER-003, REQ-DP-002, REQ-SES-006]
+      summary: 创建执行者（规格 024 AC2、AC21–AC23）
+      description: |
+        data-plane 在 `delegate_executor` 判定为 allow、`task` 经中和、输入防护与监督复核之后调用。`executorId` 由 data-plane 预先生成，作为幂等键：
+        同一父会话的同一 `executorId` 返回原结果，属于他会话 409 `executor-id-conflict`。
+        server **以数据库中的会话行判定根会话**，不使用 `context.parentSessionId`：调用者会话行的 `parent_session_id` 非空即 403 `executor-nested`。
+        执行者只在执行者池中运行（池键：租户、空间、内核版本、执行模型路由；评测运行另加 `eval:<runId>`），不在父会话实例上，任何父会话类别都一样。
+        父会话在创作实例或试跑池实例上 409 `executor-unsupported-instance`；父会话当前回合来源为执行者 403 `executor-turn-restricted`；
+        同一人工回合内委派超过 `MAX_DELEGATIONS_PER_HUMAN_TURN`（4）次 429 `executor-delegation-limit`；
+        同时运行的执行者每父会话 > 2、每成员 > 4，或每父会话累计 > 20 时 429 `executor-limit`；执行者池没有可用名额、执行者宿主正为其他租户服务、
+        实例正在排空或恢复中 503 `executor-unavailable`（不排队）。`task` 作为执行者会话的第一条用户消息投递，从不写入工作目录（AC29）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [context, executorId, task]
+              properties:
+                context: { $ref: '#/components/schemas/Context' }
+                executorId: { $ref: '#/components/schemas/Id' }
+                task: { type: string, minLength: 1, maxLength: 4000 }
+                tools: { type: array, maxItems: 20, uniqueItems: true, items: { type: string, pattern: '^[a-z][a-z0-9_-]{0,95}$' } }
+      responses:
+        '201':
+          description: 已委派（或幂等返回）
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [executorId, number, status]
+                properties:
+                  executorId: { $ref: '#/components/schemas/Id' }
+                  number: { type: integer, minimum: 1, maximum: 20 }
+                  status: { type: string, enum: [delegated] }
+        '400':
+          description: 参数不正确；`executor-tools-invalid`（给出的工具与成员当前白名单的交集为空）
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403':
+          description: '`executor-nested`（调用者是执行者）、`executor-turn-restricted`（执行者来源的回合中不能委派）'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '404': { $ref: '#/components/responses/Error' }
+        '409':
+          description: '`executor-unsupported`、`executor-not-configured`、`executor-route-not-in-domain`、`executor-unsupported-instance`、`executor-id-conflict`'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '429':
+          description: '`executor-limit`、`executor-delegation-limit`'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '503':
+          description: '`executor-unavailable`；审计写入失败（不创建）'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
 components:
   securitySchemes:
     serviceToken: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -151,3 +210,4 @@ components:
         approvalId: { $ref: '#/components/schemas/Id' }
         breakGlass: { type: boolean, description: 本次读工具的数据范围因紧急访问被提升（规格 017；只在提升时出现） }
         pdpDecision: { type: string, enum: [allow, redact, deny, needs_approval], description: 工具总线在 PDP 之后改判时 PDP 的原判定（规格 036：preset 未启用的工具、试跑会话的写操作；只在改判时出现） }
+        executorId: { $ref: '#/components/schemas/Id', description: 执行者子会话的判定（规格 024；由 server 在改写到父会话时填写，data-plane 不发送） }

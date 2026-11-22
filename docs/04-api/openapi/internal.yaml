@@ -33,6 +33,13 @@ info:
     已不能进入空间、实例类别不在允许清单中：只有个人实例与生产空间实例的根会话可以显示）；404 `not-found`；409 `approval-not-pending`；
     429 `reveal-rate-limited`（带 `Retry-After`）；503 `unavailable`（审计失败、data-plane 不可达、密钥不可用）。全部响应（含错误）带
     `Cache-Control: no-store` 与 `Pragma: no-cache`，错误消息不含任何句柄或值。
+
+    执行者（规格 024，步骤 4.10a）的错误码：执行者子会话不可寻址——`getSession`、`listSessions`（不列出）、`closeSession`、`sendMessage`、
+    `cancelSession` 与事件流对子会话一律 404。委派经工具总线的 `delegate_executor`（server 内部接口 `createExecutor`），其错误以中文原因返回给模型，
+    错误码登记如下：400 `executor-tools-invalid`；403 `executor-nested`、`executor-turn-restricted`（执行者来源的回合中不能委派或发起需要审批的操作）、
+    `level-exceeds-executor`（批次 B：执行者不满足确认级别 L3 数据工具的条件）；409 `executor-unsupported`、`executor-not-configured`、
+    `executor-route-not-in-domain`、`executor-unsupported-instance`（父会话在创作实例或试跑池中）、`executor-id-conflict`；429 `executor-limit`、
+    `executor-delegation-limit`（每人工回合最多委派 4 次）；503 `executor-unavailable`（执行者池没有可用名额、执行者宿主正为其他租户服务）。
 servers:
   - url: /
 security:
@@ -3985,6 +3992,17 @@ components:
         kernelVersion: { oneOf: [{ type: string }, { type: 'null' }], description: 只读；经 setSpaceKernel 修改 }
         config: { $ref: '#/components/schemas/SpaceConfig' }
         executablePluginMembers: { type: integer, minimum: 0, readOnly: true, description: 只读（规格 040 AC2）：本空间个人实例有效插件集中有可执行归档的成员数（只计数）；插件集来源出错时不返回 }
+        executorStatus:
+          type: object
+          readOnly: true
+          additionalProperties: false
+          required: [state]
+          description: 只读（规格 024 AC14）：执行者状态。`unsupported` 内核不支持执行者会话；`shared-not-in-domain` 不能单独选模型且池实例的缺省模型可能出域；`shared-ready` 不能单独选模型、以池实例的缺省（执行）模型运行；`not-configured` 未配置执行模型；`per-session-ready` 已配置
+          properties:
+            state: { type: string, enum: [unsupported, shared-not-in-domain, shared-ready, not-configured, per-session-ready] }
+            ceiling: { type: string, enum: [L1, L2, L3], description: 执行模型在域内时为各用途 domainMaxLevel 的最高者，否则为 kernelMaxLevel（仅供参考） }
+            parentRouteInDomain: { type: boolean, description: 编排模型与执行模型都在域内（为假时另显示"执行者看过高敏数据后只交回结构化结果"） }
+            model: { type: string, description: 执行模型名 }
     ModelInput:
       type: object
       additionalProperties: false

@@ -32,11 +32,59 @@ export interface paths {
         put?: never;
         /**
          * 回收非生产宿主或个人宿主（换租户前，规格 038 AC14、规格 039 第 3.6 节）
-         * @description 只在 `HOST_CLASS=nonprod` 或 `personal` 时启用，否则 404。个人宿主上有运行中实例或保留数据时 409 `instances-running`。没有运行中的实例时返回 202，随后宿主进程退出，由重启策略拉起；有实例时 409 `instances-running`。
+         * @description 只在 `HOST_CLASS=nonprod`、`executor` 或 `personal` 时启用，否则 404。个人宿主上有运行中实例或保留数据时 409 `instances-running`。没有运行中的实例时返回 202，随后宿主进程退出，由重启策略拉起；有实例时 409 `instances-running`。
          *     是否已重启、是否只剩基线进程，由 `runtime-dsh-np-sup` 的 `Verdict`（实例标识改变且 `clean`）确认，server 之后才为新租户启动实例。
          *
          */
         post: operations["recycleHost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/executor-work/{tenantId}/{executorId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * 建立一个执行者的一次性工作目录（规格 024 AC21、AC29）
+         * @description 只在 `HOST_CLASS=executor` 时启用。在 `executor-work/<租户>/<执行者>` 下建立目录，写入根标记与 AGENTS.md（只有请求给出的固定说明，
+         *     ≤ 4096 字节；server 只发送常量 `EXECUTOR_INSTRUCTIONS`，`task` 从不写入，AC29）。目录已存在 409 `exists`。响应给出内核使用的工作目录路径。
+         *
+         */
+        put: operations["prepareExecutorWork"];
+        post?: never;
+        /**
+         * 删除一个执行者的工作目录（执行者结束时）
+         * @description 只在 `HOST_CLASS=executor` 时启用。以 `lstat` 遍历删除、不跟随链接；目录不存在同样 204。
+         */
+        delete: operations["removeExecutorWork"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/executor-work/purge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 删除不属于任何未结束执行者的工作目录（规格 024 AC31，审查修订 L6）
+         * @description 只在 `HOST_CLASS=executor` 时启用。server 每 10 分钟（及启动收尾后）以未结束执行者的完整清单调用（server 不可达即不调用，宿主不自行删除）；
+         *     宿主以 `lstat` 遍历 `executor-work/<租户>/<执行者>`，不跟随链接，删除清单之外的目录与任何非目录项。
+         *
+         */
+        post: operations["purgeExecutorWork"];
         delete?: never;
         options?: never;
         head?: never;
@@ -684,7 +732,7 @@ export interface operations {
                         ok: boolean;
                         instances: number;
                         /** @enum {string} */
-                        class: "production" | "nonprod" | "personal" | "personal-nonprod" | "intake";
+                        class: "production" | "nonprod" | "personal" | "personal-nonprod" | "intake" | "executor";
                         bootNonce: string;
                         /**
                          * Format: uuid
@@ -747,6 +795,101 @@ export interface operations {
             401: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
+        };
+    };
+    prepareExecutorWork: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenantId: string;
+                executorId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    instructions: string;
+                    rootMarker: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 已建立 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        workingDirectory: string;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    removeExecutorWork: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenantId: string;
+                executorId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已删除或不存在 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    purgeExecutorWork: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    keep: {
+                        /** Format: uuid */
+                        tenantId: string;
+                        /** Format: uuid */
+                        executorId: string;
+                    }[];
+                };
+            };
+        };
+        responses: {
+            /** @description 已清理 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        removed: number;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
         };
     };
     pinHost: {

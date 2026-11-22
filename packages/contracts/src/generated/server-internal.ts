@@ -76,8 +76,38 @@ export interface paths {
         /**
          * 时间线中的 PEP 判定
          * @description 尽力而为（审计才是记录）；会话不属于该租户或已结束时 404。
+         *     规格 024 AC11：`sessionId` 为执行者子会话时，server 把判定改写到父会话的事件流，载荷另加 `executorId`；子会话本身不写事件。
+         *
          */
         post: operations["postSessionEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/v1/executors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 创建执行者（规格 024 AC2、AC21–AC23）
+         * @description data-plane 在 `delegate_executor` 判定为 allow、`task` 经中和、输入防护与监督复核之后调用。`executorId` 由 data-plane 预先生成，作为幂等键：
+         *     同一父会话的同一 `executorId` 返回原结果，属于他会话 409 `executor-id-conflict`。
+         *     server **以数据库中的会话行判定根会话**，不使用 `context.parentSessionId`：调用者会话行的 `parent_session_id` 非空即 403 `executor-nested`。
+         *     执行者只在执行者池中运行（池键：租户、空间、内核版本、执行模型路由；评测运行另加 `eval:<runId>`），不在父会话实例上，任何父会话类别都一样。
+         *     父会话在创作实例或试跑池实例上 409 `executor-unsupported-instance`；父会话当前回合来源为执行者 403 `executor-turn-restricted`；
+         *     同一人工回合内委派超过 `MAX_DELEGATIONS_PER_HUMAN_TURN`（4）次 429 `executor-delegation-limit`；
+         *     同时运行的执行者每父会话 > 2、每成员 > 4，或每父会话累计 > 20 时 429 `executor-limit`；执行者池没有可用名额、执行者宿主正为其他租户服务、
+         *     实例正在排空或恢复中 503 `executor-unavailable`（不排队）。`task` 作为执行者会话的第一条用户消息投递，从不写入工作目录（AC29）。
+         *
+         */
+        post: operations["createExecutor"];
         delete?: never;
         options?: never;
         head?: never;
@@ -137,6 +167,8 @@ export interface components {
              * @enum {string}
              */
             pdpDecision?: "allow" | "redact" | "deny" | "needs_approval";
+            /** @description 执行者子会话的判定（规格 024；由 server 在改写到父会话时填写，data-plane 不发送） */
+            executorId?: components["schemas"]["Id"];
         };
     };
     responses: {
@@ -277,6 +309,87 @@ export interface operations {
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             404: components["responses"]["Error"];
+        };
+    };
+    createExecutor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    context: components["schemas"]["Context"];
+                    executorId: components["schemas"]["Id"];
+                    task: string;
+                    tools?: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description 已委派（或幂等返回） */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        executorId: components["schemas"]["Id"];
+                        number: number;
+                        /** @enum {string} */
+                        status: "delegated";
+                    };
+                };
+            };
+            /** @description 参数不正确；`executor-tools-invalid`（给出的工具与成员当前白名单的交集为空） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Error"];
+            /** @description `executor-nested`（调用者是执行者）、`executor-turn-restricted`（执行者来源的回合中不能委派） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            404: components["responses"]["Error"];
+            /** @description `executor-unsupported`、`executor-not-configured`、`executor-route-not-in-domain`、`executor-unsupported-instance`、`executor-id-conflict` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `executor-limit`、`executor-delegation-limit` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `executor-unavailable`；审计写入失败（不创建） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
 }

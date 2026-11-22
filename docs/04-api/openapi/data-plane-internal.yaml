@@ -7,6 +7,7 @@ info:
     `typ: internal`，有效期 60 秒；令牌的 `jti` 只能使用一次（防重放，规格 010）；写执行令牌还须带 `approvalId` 与 `tenantId`
     两个 claim，分别与路径和请求体一致（不一致：前者 401，后者 400）；句柄 DEK 令牌须带 `tenantId` claim 并与路径一致（不一致 401）。
     带 `act` 声明的令牌（如句柄显示令牌 `act: handle-reveal`）不能用于写执行、句柄 DEK、数据画像与插件接口（401，规格 023）。
+    执行者接口（规格 024）的令牌须带 `executorId` 与 `tenantId` 两个 claim，分别与路径和请求体一致（不一致 401），不能带 `act`。
     句柄显示令牌另须：`act: handle-reveal`、有效期 `exp − iat ≤ 60` 秒（一次性 `jti` 的记忆窗口 120 秒覆盖有效期加时钟偏差）、
     `tenantId` / `memberId` / `sessionId` 或 `approvalId` 与请求体逐项一致、会话路径的 `hs` 与请求体的句柄列表一致（见 `revealHandles`）。
     实现为手写校验（node:http），
@@ -205,6 +206,60 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /internal/v1/executors/{executorId}/seal:
+    post:
+      operationId: sealExecutorResult
+      x-req: [REQ-DP-002, REQ-DP-004, REQ-DP-005]
+      summary: 封装执行者结果（规格 024 AC9、AC22）
+      description: |
+        server 在执行者一轮结束、状态改为 `sealing` 后调用。按是否交出过 L3、父会话实例类别（`allowedExecutorReturnModes`：个人实例父会话只有 C）
+        与父会话路由选择方式 A / B / B2（B'）/ C；台账在本次调用中取出并丢弃。任何异常为 `refused/unavailable`。审计
+        `executor.result-sealed` / `executor.result-refused`（不含文本），审计失败即 `refused/unavailable`。
+        执行者不存在或不在 `sealing` 409 `not-found`（响应体仍为 `refused`）。请求体 `text` ≤ 65536 字节。
+      parameters:
+        - { name: executorId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tenantId, text]
+              properties:
+                tenantId: { type: string, format: uuid }
+                text: { type: string, maxLength: 65536 }
+      responses:
+        '200':
+          description: 封装结论
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExecutorSealOutcome' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409':
+          description: 执行者不存在或不在 sealing
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExecutorSealOutcome' }
+        '503': { $ref: '#/components/responses/Error' }
+  /internal/v1/executors/{executorId}/ledger:
+    delete:
+      operationId: dropExecutorLedger
+      x-req: [REQ-DP-002]
+      summary: 丢弃执行者台账（取消路径，规格 024 设计"finish"第 7 步）
+      description: 幂等：没有台账时同样 204。令牌 claim 同封装接口；请求体只有 `tenantId`。
+      parameters:
+        - { name: executorId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [tenantId], properties: { tenantId: { type: string, format: uuid } } }
+      responses:
+        '204': { description: 已丢弃或没有台账 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     serviceToken: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -266,6 +321,24 @@ components:
               value: { type: string, maxLength: 1024 }
               reason: { type: string, enum: [not-disclosed, not-permitted, scope-narrowed, unavailable] }
         hideAfterSeconds: { type: integer, enum: [120] }
+    ExecutorSealOutcome:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [status, mode, text, replaced, truncated]
+          properties:
+            status: { type: string, enum: [sealed] }
+            mode: { type: string, enum: [A, B, B2, C] }
+            text: { type: string, maxLength: 8192, description: 投递给父会话的文本（方式 B 整体包在 ⟦L3⟧…⟦/L3⟧ 中；方式 C 为数据平面重新序列化的 rows JSON） }
+            replaced: { type: integer, minimum: 0 }
+            truncated: { type: boolean }
+            rows: { type: integer, minimum: 0, maximum: 50 }
+        - type: object
+          additionalProperties: false
+          required: [status, reason]
+          properties:
+            status: { type: string, enum: [refused] }
+            reason: { type: string, enum: [unverifiable, residual-l3, identifier, injection, structured-invalid, unavailable, not-found] }
     HandleKeys:
       type: object
       additionalProperties: false

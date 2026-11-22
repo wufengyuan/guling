@@ -2926,6 +2926,20 @@ export interface components {
             config: components["schemas"]["SpaceConfig"];
             /** @description 只读（规格 040 AC2）：本空间个人实例有效插件集中有可执行归档的成员数（只计数）；插件集来源出错时不返回 */
             readonly executablePluginMembers?: number;
+            /** @description 只读（规格 024 AC14）：执行者状态。`unsupported` 内核不支持执行者会话；`shared-not-in-domain` 不能单独选模型且池实例的缺省模型可能出域；`shared-ready` 不能单独选模型、以池实例的缺省（执行）模型运行；`not-configured` 未配置执行模型；`per-session-ready` 已配置 */
+            readonly executorStatus?: {
+                /** @enum {string} */
+                state: "unsupported" | "shared-not-in-domain" | "shared-ready" | "not-configured" | "per-session-ready";
+                /**
+                 * @description 执行模型在域内时为各用途 domainMaxLevel 的最高者，否则为 kernelMaxLevel（仅供参考）
+                 * @enum {string}
+                 */
+                ceiling?: "L1" | "L2" | "L3";
+                /** @description 编排模型与执行模型都在域内（为假时另显示"执行者看过高敏数据后只交回结构化结果"） */
+                parentRouteInDomain?: boolean;
+                /** @description 执行模型名 */
+                model?: string;
+            };
         };
         ModelInput: {
             /** @description 部署后端配置中的名称（规格 022 AC1） */

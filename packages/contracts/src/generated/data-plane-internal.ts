@@ -160,6 +160,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/internal/v1/executors/{executorId}/seal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 封装执行者结果（规格 024 AC9、AC22）
+         * @description server 在执行者一轮结束、状态改为 `sealing` 后调用。按是否交出过 L3、父会话实例类别（`allowedExecutorReturnModes`：个人实例父会话只有 C）
+         *     与父会话路由选择方式 A / B / B2（B'）/ C；台账在本次调用中取出并丢弃。任何异常为 `refused/unavailable`。审计
+         *     `executor.result-sealed` / `executor.result-refused`（不含文本），审计失败即 `refused/unavailable`。
+         *     执行者不存在或不在 `sealing` 409 `not-found`（响应体仍为 `refused`）。请求体 `text` ≤ 65536 字节。
+         *
+         */
+        post: operations["sealExecutorResult"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/v1/executors/{executorId}/ledger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * 丢弃执行者台账（取消路径，规格 024 设计"finish"第 7 步）
+         * @description 幂等：没有台账时同样 204。令牌 claim 同封装接口；请求体只有 `tenantId`。
+         */
+        delete: operations["dropExecutorLedger"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -203,6 +247,22 @@ export interface components {
             }[];
             /** @enum {integer} */
             hideAfterSeconds: 120;
+        };
+        ExecutorSealOutcome: {
+            /** @enum {string} */
+            status: "sealed";
+            /** @enum {string} */
+            mode: "A" | "B" | "B2" | "C";
+            /** @description 投递给父会话的文本（方式 B 整体包在 ⟦L3⟧…⟦/L3⟧ 中；方式 C 为数据平面重新序列化的 rows JSON） */
+            text: string;
+            replaced: number;
+            truncated: boolean;
+            rows?: number;
+        } | {
+            /** @enum {string} */
+            status: "refused";
+            /** @enum {string} */
+            reason: "unverifiable" | "residual-l3" | "identifier" | "injection" | "structured-invalid" | "unavailable" | "not-found";
         };
         HandleKeys: {
             /** @description 当前句柄 DEK 版本 */
@@ -487,6 +547,77 @@ export interface operations {
             401: components["responses"]["Error"];
             404: components["responses"]["Error"];
             503: components["responses"]["Error"];
+        };
+    };
+    sealExecutorResult: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                executorId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    tenantId: string;
+                    text: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 封装结论 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutorSealOutcome"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            /** @description 执行者不存在或不在 sealing */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutorSealOutcome"];
+                };
+            };
+            503: components["responses"]["Error"];
+        };
+    };
+    dropExecutorLedger: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                executorId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    tenantId: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 已丢弃或没有台账 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
         };
     };
 }

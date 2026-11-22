@@ -21,6 +21,10 @@ info:
     规格 044（数据插件）：个人实例 `dp` 上游的路径允许清单为 `/mcp/i/<实例>` 加该实例**确切的**数据挂载路径列表 `/mcp/i/<实例>/d/<挂载 id>`（由 server 经
     `PUT /instances/{instanceId}/data-mounts` 在实例启动与会话创建时下发，逐个全等比较；后缀、查询串与未列出的挂载 id 一律拒绝），另设每实例的请求速率上限
     `RELAY_DP_RPM_PER_INSTANCE`（缺省 600 次/分钟，超出 429）。创作实例（`personal-nonprod`）没有数据挂载路径（该操作 409 `authoring-instance`）。
+    `executor`（`runtime-dsh-exec`，规格 024 AC21 / AC33，审查修订 M3）：执行者池的专用宿主。启动策略与 `production` 逐项相同（ADR-0014 基线，
+    不加载第三方代码），与 `nonprod` 一样按租户固定（server 侧固定，宿主仍有其他租户的实例时不接受新租户；空闲时 `POST /host/recycle` 后由
+    `runtime-dsh-exec-sup` 观察到新实例才换租户），只挂载 `executor-work` 卷（不挂载 `workspaces`）。执行者工作目录接口 `/executor-work/*` 只在本类别启用，
+    其他类别 404。宿主启动时清空 `executor-work`（新进程上不可能有存活的执行者）。
 servers:
   - url: http://runtime-dsh:7070
 security:
@@ -42,7 +46,7 @@ paths:
                 properties:
                   ok: { type: boolean }
                   instances: { type: integer }
-                  class: { type: string, enum: [production, nonprod, personal, personal-nonprod, intake] }
+                  class: { type: string, enum: [production, nonprod, personal, personal-nonprod, intake, executor] }
                   bootNonce: { type: string }
                   pinnedTenant: { type: [string, 'null'], format: uuid, description: 只有 `personal` 且请求带宿主密钥时返回：本次启动固定的租户（未认证的请求不披露） }
                   stampKeyId: { type: string, description: 只有 `personal` 且请求带宿主密钥时返回：本次启动生成的标注密钥 id }
@@ -67,7 +71,7 @@ paths:
       x-req: [REQ-TEN-002, REQ-FAC-004]
       summary: 回收非生产宿主或个人宿主（换租户前，规格 038 AC14、规格 039 第 3.6 节）
       description: |
-        只在 `HOST_CLASS=nonprod` 或 `personal` 时启用，否则 404。个人宿主上有运行中实例或保留数据时 409 `instances-running`。没有运行中的实例时返回 202，随后宿主进程退出，由重启策略拉起；有实例时 409 `instances-running`。
+        只在 `HOST_CLASS=nonprod`、`executor` 或 `personal` 时启用，否则 404。个人宿主上有运行中实例或保留数据时 409 `instances-running`。没有运行中的实例时返回 202，随后宿主进程退出，由重启策略拉起；有实例时 409 `instances-running`。
         是否已重启、是否只剩基线进程，由 `runtime-dsh-np-sup` 的 `Verdict`（实例标识改变且 `clean`）确认，server 之后才为新租户启动实例。
       responses:
         '202':
@@ -78,6 +82,86 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
+  /executor-work/{tenantId}/{executorId}:
+    put:
+      operationId: prepareExecutorWork
+      x-req: [REQ-KER-003, NFR-SEC-004]
+      summary: 建立一个执行者的一次性工作目录（规格 024 AC21、AC29）
+      description: |
+        只在 `HOST_CLASS=executor` 时启用。在 `executor-work/<租户>/<执行者>` 下建立目录，写入根标记与 AGENTS.md（只有请求给出的固定说明，
+        ≤ 4096 字节；server 只发送常量 `EXECUTOR_INSTRUCTIONS`，`task` 从不写入，AC29）。目录已存在 409 `exists`。响应给出内核使用的工作目录路径。
+      parameters:
+        - { name: tenantId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: executorId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [instructions, rootMarker]
+              properties:
+                instructions: { type: string, minLength: 1, maxLength: 4096 }
+                rootMarker: { type: string, pattern: '^\.[a-z][a-z0-9-]{0,31}$' }
+      responses:
+        '201':
+          description: 已建立
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: false, required: [workingDirectory], properties: { workingDirectory: { type: string } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: removeExecutorWork
+      x-req: [REQ-KER-003]
+      summary: 删除一个执行者的工作目录（执行者结束时）
+      description: 只在 `HOST_CLASS=executor` 时启用。以 `lstat` 遍历删除、不跟随链接；目录不存在同样 204。
+      parameters:
+        - { name: tenantId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: executorId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: 已删除或不存在 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /executor-work/purge:
+    post:
+      operationId: purgeExecutorWork
+      x-req: [REQ-KER-003]
+      summary: 删除不属于任何未结束执行者的工作目录（规格 024 AC31，审查修订 L6）
+      description: |
+        只在 `HOST_CLASS=executor` 时启用。server 每 10 分钟（及启动收尾后）以未结束执行者的完整清单调用（server 不可达即不调用，宿主不自行删除）；
+        宿主以 `lstat` 遍历 `executor-work/<租户>/<执行者>`，不跟随链接，删除清单之外的目录与任何非目录项。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [keep]
+              properties:
+                keep:
+                  type: array
+                  maxItems: 10000
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [tenantId, executorId]
+                    properties:
+                      tenantId: { type: string, format: uuid }
+                      executorId: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 已清理
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: false, required: [removed], properties: { removed: { type: integer, minimum: 0 } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /host/pin:
     post:
       operationId: pinHost
