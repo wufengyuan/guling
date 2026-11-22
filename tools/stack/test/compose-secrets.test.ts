@@ -126,6 +126,26 @@ describe('REQ-OPS-004 数据湖的密钥分布（规格 027 AC3 / T008）', () =
     expect(service('lake-synthetic')).not.toMatch(/\n {6}(app|connectors|kernel|connsecrets):/);
   });
 
+  it('lake-synthetic: pg_hba lets the image initialisation reach the maintenance database over the socket only; graded roles unchanged', () => {
+    const hba = readFileSync(join(import.meta.dirname, '../../../deploy/compose/lake/pg_hba.conf'), 'utf8').split('\n').map((l) => l.replace(/#.*/, '').trim()).filter(Boolean).map((l) => l.split(/\s+/).join(' '));
+    // The entrypoint creates POSTGRES_DB from the `postgres` database (socket, lake_owner); nothing else is added.
+    expect(hba).toEqual([
+      'local lake lake_owner trust',
+      'local postgres lake_owner trust',
+      'local all all reject',
+      'host lake lake_owner 172.30.70.80/32 scram-sha-256',
+      'host lake lake_demo1_r1,lake_demo1_r2,lake_demo1_r3,lake_demo2_r1,lake_demo2_r2,lake_demo2_r3 172.30.70.20/32 scram-sha-256',
+      'host all all 0.0.0.0/0 reject',
+      'host all all ::/0 reject',
+    ]);
+  });
+
+  it('lake-synthetic: healthy only once the initialisation completed (listener up and the last grant of the role script present)', () => {
+    const s = service('lake-synthetic');
+    expect(s).toContain('pg_isready -h 172.30.70.10');
+    expect(s).toContain("has_column_privilege('lake_demo2_r3', 'svc_demo2.discharge_notes', 'note', 'select')");
+  });
+
   it('connector-lake: no password file and no password variable; only its AppRole files, the CA and the public bus keys', () => {
     expect(secretsOf('connector-lake').toSorted()).toEqual(['connector_lake_approle_role_id', 'connector_lake_approle_secret_id', 'data_plane_public_key', 'data_plane_sm2_public_key', 'openbao_ca'].toSorted());
     const s = service('connector-lake');

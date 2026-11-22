@@ -1457,7 +1457,8 @@ services:
     networks:
       lake: { ipv4_address: 172.30.70.10 }
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 172.30.70.10 -U lake_owner -d lake"]
+      # 规格 027：初始化完成才健康——TCP 监听只在初始化之后出现，且角色脚本的最后一条授权已存在（初始化中途失败、重启后跳过初始化的数据目录不会被判健康）。
+      test: ["CMD-SHELL", "pg_isready -h 172.30.70.10 -U lake_owner -d lake && test \"$$(psql -h /var/run/postgresql -U lake_owner -d lake -Atc \"select has_column_privilege('lake_demo2_r3', 'svc_demo2.discharge_notes', 'note', 'select')\")\" = t"]
       interval: 3s
       timeout: 3s
       retries: 40
