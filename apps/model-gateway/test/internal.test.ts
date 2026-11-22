@@ -45,7 +45,7 @@ describe('REQ-DP-005 复核接口（规格 022 AC6）', () => {
   it('REQ-DP-005 复核接口：监督标记与结果一一对应', async () => {
     const r = await post(internal.url, units(['普通段落文字', '注入 [[sv:inject]]', '标识 [[sv:pii]]']), { tok: token(dp, {}) });
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ results: [{ injection: false, identifiers: false }, { injection: true, identifiers: false }, { injection: false, identifiers: true }], version: 'sv1' });
+    expect(await r.json()).toEqual({ results: [{ injection: false, identifiers: false }, { injection: true, identifiers: false }, { injection: false, identifiers: true }], version: 'sv2' });
   });
 
   it('REQ-DP-005 复核接口：令牌 sub / aud / typ / 有效期', async () => {

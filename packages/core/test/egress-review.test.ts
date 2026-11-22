@@ -46,7 +46,7 @@ describe('REQ-EGR-003 出域复核（规格 022 AC4）', () => {
   it('REQ-EGR-003 监督标记拒绝', async () => {
     const { svc, audits } = setup();
     await expect(svc.checkEgress(auth, cloud, chat(user('患者张某某 [[sv:pii]]')))).rejects.toMatchObject({ status: 403, code: 'egress_denied', rules: ['supervisor-identifier'] });
-    expect(audits.at(-1)).toMatchObject({ type: 'egress.denied', after: { rules: [{ rule: 'supervisor-identifier', count: 1 }], review: { units: expect.any(Number), flagged: 1, version: 'sv1' } } });
+    expect(audits.at(-1)).toMatchObject({ type: 'egress.denied', after: { rules: [{ rule: 'supervisor-identifier', count: 1 }], review: { units: expect.any(Number), flagged: 1, version: 'sv2' } } });
     // Cached as "contains identifiers": the same content is refused again (edge case 1).
     await expect(svc.checkEgress(auth, cloud, chat(user('患者张某某 [[sv:pii]]')))).rejects.toMatchObject({ code: 'egress_denied', rules: ['supervisor-identifier'] });
     expect(audits.at(-1)).toMatchObject({ after: { review: { cached: expect.any(Number), flagged: 1 } } });
@@ -79,7 +79,7 @@ describe('REQ-EGR-003 出域复核（规格 022 AC4）', () => {
     expect(d.aliases.size).toBe(0);
     const row = audits.at(-1)!;
     // Units: model, cloud-a, messages, role, user, content and the two texts.
-    expect(row).toMatchObject({ type: 'egress.allowed', after: { review: { units: 8, cached: 0, providerOrigin: 0, flagged: 0, version: 'sv1' } } });
+    expect(row).toMatchObject({ type: 'egress.allowed', after: { review: { units: 8, cached: 0, providerOrigin: 0, flagged: 0, version: 'sv2' } } });
     expect(JSON.stringify(row)).not.toContain('随访');
   });
 

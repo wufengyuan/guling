@@ -198,6 +198,7 @@ export class PresetService implements PresetSessionResolver {
   private sweeper: ReturnType<typeof setInterval> | undefined;
   private lastCleanup = 0;
   private readonly suite: CryptoSuite;
+  private readonly presetReview: ((tenantId: string, text: string) => Promise<{ verdict: 'ok' | 'flagged'; categories: string[] }>) | undefined;
 
   constructor(deps: {
     store: PresetStore;
@@ -213,8 +214,14 @@ export class PresetService implements PresetSessionResolver {
     capabilitiesFor: (tenantId: string, spaceId: string) => Promise<KernelCapabilities | undefined>;
     /** The deployment suite (spec 021 table A A9: preset content digests); default intl. */
     suite?: CryptoSuite;
+    /**
+     * Spec 022 AC14 (R100): the local supervisor's `pr1` review through the model gateway; rejects when unavailable.
+     * It can only veto: `ok` lets the draft be submitted, approval stays human.
+     */
+    presetReview?: (tenantId: string, text: string) => Promise<{ verdict: 'ok' | 'flagged'; categories: string[] }>;
   }) {
     this.suite = deps.suite ?? INTL;
+    this.presetReview = deps.presetReview;
     this.store = deps.store;
     this.configs = deps.configs;
     this.models = deps.models;
@@ -312,11 +319,25 @@ export class PresetService implements PresetSessionResolver {
     return validatePreset(d.content, await this.spaceOf(p.tenantId, d.spaceId), await this.catalogOf(p.tenantId));
   }
 
-  /** AC8: hash, every AC1 check (incl. reviewer-directed text), the revised preset still active, daily limit. No pr1 (R100). */
+  /**
+   * AC8: hash, every AC1 check (incl. reviewer-directed text), the revised preset still active, daily limit; then (spec
+   * 022 AC14) the `pr1` review outside the transaction: flagged → back to the author with the categories, unavailable →
+   * 503 and the draft stays editing. `ok` only lets the draft into `submitted`.
+   */
   async submit(p: Principal, draftId: string, contentHash: string): Promise<PresetDraftRecord> {
     const pre = await this.ownDraft(p, draftId);
     const space = await this.spaceOf(p.tenantId, pre.spaceId);
     const catalog = await this.catalogOf(p.tenantId);
+    if (this.presetReview !== undefined && pre.status === 'editing' && pre.contentHash === contentHash) {
+      assertPresetValid(pre.content, space, catalog);
+      let verdict: { verdict: 'ok' | 'flagged'; categories: string[] };
+      try {
+        verdict = await this.presetReview(p.tenantId, `标题：${pre.content.title}\n描述：${pre.content.description}\n说明：\n${pre.content.instructions}`);
+      } catch {
+        throw new DomainError('unavailable', 'preset 复核暂不可用，草稿仍可编辑，请稍后再提交', { publicCode: 'preset-review-unavailable' });
+      }
+      if (verdict.verdict === 'flagged') throw new DomainError('invalid', `preset 复核未通过，请修改说明后再提交（类别：${verdict.categories.join('、')}）`, { publicCode: 'preset-review-flagged', details: verdict.categories });
+    }
     return this.tx.inTenant(p.tenantId, async () => {
       const d = await this.ownDraft(p, draftId, true);
       if (d.status !== 'editing') throw new DomainError('conflict', '只有编辑中的草稿可以提交', { publicCode: 'preset-draft-locked' });

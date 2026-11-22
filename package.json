@@ -52,6 +52,8 @@
     "e2e": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.tools/ms-playwright pnpm --filter @guling/e2e exec playwright test -c browser/playwright.config.ts",
     "bench:pep": "node e2e/bench/pep.bench.ts",
     "bench:crypto": "node e2e/bench/crypto.bench.ts",
+    "bench:supervisor": "node e2e/bench/supervisor.bench.ts",
+    "bench:egress": "node e2e/bench/egress.bench.ts",
     "crypto:backfill": "node tools/stack/src/crypto-cli.ts backfill",
     "crypto:rewrap": "node tools/stack/src/crypto-cli.ts rewrap",
     "crypto:verify-keys": "node tools/stack/src/crypto-cli.ts verify-keys",

@@ -1188,7 +1188,8 @@ export interface paths {
         get?: never;
         put?: never;
         /** @description 提交审核（规格 036 AC8）：`contentHash` 须与当前草稿一致，否则 409 `preset-hash-mismatch`；只有 `editing` 可提交（409 `preset-draft-locked`）。
-         *     依次执行 AC1 的全部检查（400 同新建，含"面向复核器的指令"词表）、修订对象仍为 `active`（409 `preset-retired`）。本步不经监督复核（`pr1` 推迟到 4.4 恢复，R100）。
+         *     依次执行 AC1 的全部检查（400 同新建，含"面向复核器的指令"词表）、修订对象仍为 `active`（409 `preset-retired`）。随后经本地监督模型的 `pr1` 复核（规格 022 AC14，R100，只能否决）：
+         *     标记即 400 `preset-review-flagged`（`details` 为类别，草稿保持 editing），复核不可用 503 `preset-review-unavailable`（草稿保持 editing）；`ok` 只让草稿进入 submitted，批准仍须人工。
          *     每位作者每日 ≤ 20 次，超出 429 `preset-limit`。他人 404。审计写入失败 503。
          *      */
         post: operations["submitPresetDraft"];

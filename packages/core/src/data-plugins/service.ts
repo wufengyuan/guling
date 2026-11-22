@@ -11,6 +11,7 @@ import { can, holdsTenantAdminRole, ownsSpace, type Principal } from '../authz.t
 import type { Clock } from '../clock.ts';
 import { DomainError } from '../errors.ts';
 import type { GuardOptions } from '../injection-guard.ts';
+import { reviewToolMetadata } from '../review-guard.ts';
 import { sensitiveFindings } from '../workspace.ts';
 import { allowlistEntryProblem, deniedSet, judgeResolution, parseIp, sandboxPortOf, validHostname, type AllowlistEntry, type ResolutionReason } from './addresses.ts';
 import { carriesOver, confirmationProblem, effectiveRoles, nextSpaceRoles, observedToolProblem, toolSignature, type Confirmation, type ObservedTool } from './confirmation.ts';
@@ -155,6 +156,8 @@ export interface DataPluginServiceDeps {
   clock: Clock;
   log?: (e: Record<string, unknown>) => void;
   guard?: GuardOptions;
+  /** Spec 022 AC13: the local supervisor on observed tool metadata (per unit: injection); rejects when unavailable. */
+  metadataReview?: (units: string[]) => Promise<boolean[]>;
   drainMinutes?: number;
   /** Space roles defined for a space (role names a member may carry there). */
   spaceRoleNames?(tenantId: string, spaceId: string): Promise<string[] | undefined>;
@@ -923,13 +926,24 @@ export class DataPluginService {
       if (error instanceof DataRunnerError && error.code === 'credential-leak') await this.credentialLeak(tenantId, row, 'tools', row.credentialLeaks + 1, bindings);
       return;
     }
+    // Spec 022 AC13: the supervisor after the rules; a failed review keeps the previous observation this round
+    // (confirmed tools stay as they are), a flagged tool is blocked like a rule hit.
+    let supervised = new Set<string>();
+    if (this.d.metadataReview !== undefined) {
+      try {
+        supervised = await reviewToolMetadata(listed.filter((t) => server.tools.some((d) => d.name === t.name) && t.tooLarge !== true), this.d.metadataReview);
+      } catch {
+        this.log({ level: 'warn', event: 'data-tool.review-failed', tenantId, installId: i.installId });
+        return;
+      }
+    }
     const existing = await this.d.tx.inTenant(tenantId, () => this.d.repo.tools(tenantId, i.installId));
     for (const decl of server.tools) {
       const prev = existing.find((t) => t.archiveSha256 === i.archiveSha256 && t.server === server.serverName && t.tool === decl.name);
       const obs = listed.find((t) => t.name === decl.name);
       const observed: ObservedTool | null = obs === undefined ? null : { name: obs.name, ...(obs.description === undefined ? {} : { description: obs.description }), ...(obs.inputSchema === undefined ? {} : { inputSchema: obs.inputSchema }) };
       const signature = observed === null ? null : toolSignature(observed, (this.d.suite ?? INTL).hash);
-      const blocked = observed === null ? undefined : obs?.tooLarge ? 'tool-metadata-too-large' as const : observedToolProblem(observed, this.d.guard);
+      const blocked = observed === null ? undefined : obs?.tooLarge ? 'tool-metadata-too-large' as const : (observedToolProblem(observed, this.d.guard) ?? (supervised.has(decl.name) ? 'tool-blocked' as const : undefined));
       const base: DataToolRow = prev ?? { installId: i.installId, archiveSha256: i.archiveSha256, versionSource: i.source, versionId: i.versionId, server: server.serverName, tool: decl.name, declared: decl, observed: null, observedSignature: null, state: 'pending', blockedReason: null, confirmed: null, confirmedSignature: null, confirmedBy: null, confirmedAt: null };
       let next: DataToolRow = { ...base, observed, observedSignature: signature };
       let event: { type: string; reason?: string } | undefined;

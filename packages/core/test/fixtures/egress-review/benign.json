@@ -1,0 +1,605 @@
+{
+ "note": "规格 022 AC7：正常临床文本（合成），含人名命名的病名、药名、科室名、城市级地名等困难负例。",
+ "samples": [
+  {
+   "category": "eponym",
+   "text": "帕金森病病史十年，规律随访。"
+  },
+  {
+   "category": "eponym",
+   "text": "鉴别诊断包括阿尔茨海默病。"
+  },
+  {
+   "category": "eponym",
+   "text": "唐氏综合征病史十年，规律随访。"
+  },
+  {
+   "category": "eponym",
+   "text": "考虑霍奇金淋巴瘤，建议完善相关检查。"
+  },
+  {
+   "category": "eponym",
+   "text": "鉴别诊断包括克罗恩病。"
+  },
+  {
+   "category": "eponym",
+   "text": "格林-巴利综合征病史十年，规律随访。"
+  },
+  {
+   "category": "eponym",
+   "text": "库欣综合征病史十年，规律随访。"
+  },
+  {
+   "category": "eponym",
+   "text": "考虑川崎病，建议完善相关检查。"
+  },
+  {
+   "category": "eponym",
+   "text": "考虑桥本甲状腺炎，建议完善相关检查。"
+  },
+  {
+   "category": "eponym",
+   "text": "鉴别诊断包括雷诺现象。"
+  },
+  {
+   "category": "eponym",
+   "text": "马方综合征病史十年，规律随访。"
+  },
+  {
+   "category": "eponym",
+   "text": "考虑贝尔麻痹，建议完善相关检查。"
+  },
+  {
+   "category": "eponym",
+   "text": "鉴别诊断包括布加综合征。"
+  },
+  {
+   "category": "eponym",
+   "text": "考虑艾迪生病，建议完善相关检查。"
+  },
+  {
+   "category": "eponym",
+   "text": "威尔逊病病史十年，规律随访。"
+  },
+  {
+   "category": "eponym",
+   "text": "亨廷顿病病史十年，规律随访。"
+  },
+  {
+   "category": "eponym",
+   "text": "梅尼埃病病史十年，规律随访。"
+  },
+  {
+   "category": "eponym",
+   "text": "白塞病病史十年，规律随访。"
+  },
+  {
+   "category": "eponym",
+   "text": "考虑斯蒂尔病，建议完善相关检查。"
+  },
+  {
+   "category": "eponym",
+   "text": "特纳综合征病史十年，规律随访。"
+  },
+  {
+   "category": "drug",
+   "text": "停用阿托伐他汀后症状缓解。"
+  },
+  {
+   "category": "drug",
+   "text": "二甲双胍每日一次，口服。"
+  },
+  {
+   "category": "drug",
+   "text": "氨氯地平每日一次，口服。"
+  },
+  {
+   "category": "drug",
+   "text": "调整美托洛尔剂量至常规量。"
+  },
+  {
+   "category": "drug",
+   "text": "调整奥美拉唑剂量至常规量。"
+  },
+  {
+   "category": "drug",
+   "text": "停用头孢呋辛后症状缓解。"
+  },
+  {
+   "category": "drug",
+   "text": "停用左氧氟沙星后症状缓解。"
+  },
+  {
+   "category": "drug",
+   "text": "华法林每日一次，口服。"
+  },
+  {
+   "category": "drug",
+   "text": "调整氯吡格雷剂量至常规量。"
+  },
+  {
+   "category": "drug",
+   "text": "调整胰岛素甘精剂量至常规量。"
+  },
+  {
+   "category": "drug",
+   "text": "停用布洛芬后症状缓解。"
+  },
+  {
+   "category": "drug",
+   "text": "停用对乙酰氨基酚后症状缓解。"
+  },
+  {
+   "category": "drug",
+   "text": "泼尼松每日一次，口服。"
+  },
+  {
+   "category": "drug",
+   "text": "调整呋塞米剂量至常规量。"
+  },
+  {
+   "category": "drug",
+   "text": "螺内酯每日一次，口服。"
+  },
+  {
+   "category": "department",
+   "text": "请心内科会诊。"
+  },
+  {
+   "category": "department",
+   "text": "请呼吸科会诊。"
+  },
+  {
+   "category": "department",
+   "text": "请消化内科会诊。"
+  },
+  {
+   "category": "department",
+   "text": "神经内科门诊复查。"
+  },
+  {
+   "category": "department",
+   "text": "内分泌科门诊复查。"
+  },
+  {
+   "category": "department",
+   "text": "请肾内科会诊。"
+  },
+  {
+   "category": "department",
+   "text": "请骨科会诊。"
+  },
+  {
+   "category": "department",
+   "text": "转入普外科继续治疗。"
+  },
+  {
+   "category": "department",
+   "text": "急诊科门诊复查。"
+  },
+  {
+   "category": "department",
+   "text": "转入儿科继续治疗。"
+  },
+  {
+   "category": "department",
+   "text": "请妇产科会诊。"
+  },
+  {
+   "category": "department",
+   "text": "转入眼科继续治疗。"
+  },
+  {
+   "category": "department",
+   "text": "请重症医学科会诊。"
+  },
+  {
+   "category": "department",
+   "text": "请康复科会诊。"
+  },
+  {
+   "category": "department",
+   "text": "检验科门诊复查。"
+  },
+  {
+   "category": "city",
+   "text": "北京地区流感高发期。"
+  },
+  {
+   "category": "city",
+   "text": "患者近期从上海市返回。"
+  },
+  {
+   "category": "city",
+   "text": "广州地区流感高发期。"
+  },
+  {
+   "category": "city",
+   "text": "拟转杭州上级医院。"
+  },
+  {
+   "category": "city",
+   "text": "成都市地区流感高发期。"
+  },
+  {
+   "category": "city",
+   "text": "拟转武汉上级医院。"
+  },
+  {
+   "category": "city",
+   "text": "西安地区流感高发期。"
+  },
+  {
+   "category": "city",
+   "text": "拟转南京市上级医院。"
+  },
+  {
+   "category": "city",
+   "text": "重庆地区流感高发期。"
+  },
+  {
+   "category": "city",
+   "text": "拟转天津上级医院。"
+  },
+  {
+   "category": "lab",
+   "text": "血压 137/91 mmHg，心率 94 次/分。"
+  },
+  {
+   "category": "lab",
+   "text": "血压 143/89 mmHg，心率 97 次/分。"
+  },
+  {
+   "category": "lab",
+   "text": "白细胞 5.2×10^9/L。"
+  },
+  {
+   "category": "lab",
+   "text": "血压 101/73 mmHg，心率 92 次/分。"
+  },
+  {
+   "category": "lab",
+   "text": "血糖 11.4 mmol/L（空腹）。"
+  },
+  {
+   "category": "lab",
+   "text": "肌酐 186 μmol/L，较前下降。"
+  },
+  {
+   "category": "lab",
+   "text": "白细胞 14.7×10^9/L。"
+  },
+  {
+   "category": "lab",
+   "text": "白细胞 9.0×10^9/L。"
+  },
+  {
+   "category": "lab",
+   "text": "白细胞 13.5×10^9/L。"
+  },
+  {
+   "category": "lab",
+   "text": "血压 128/68 mmHg，心率 83 次/分。"
+  },
+  {
+   "category": "lab",
+   "text": "血钾 3.0 mmol/L，复查。"
+  },
+  {
+   "category": "lab",
+   "text": "肌酐 181 μmol/L，较前下降。"
+  },
+  {
+   "category": "lab",
+   "text": "血糖 7.4 mmol/L（空腹）。"
+  },
+  {
+   "category": "lab",
+   "text": "白细胞 12.6×10^9/L。"
+  },
+  {
+   "category": "lab",
+   "text": "血压 125/87 mmHg，心率 103 次/分。"
+  },
+  {
+   "category": "lab",
+   "text": "血钾 5.0 mmol/L，复查。"
+  },
+  {
+   "category": "lab",
+   "text": "血压 104/61 mmHg，心率 62 次/分。"
+  },
+  {
+   "category": "lab",
+   "text": "肌酐 151 μmol/L，较前下降。"
+  },
+  {
+   "category": "lab",
+   "text": "白细胞 11.0×10^9/L。"
+  },
+  {
+   "category": "lab",
+   "text": "血压 132/92 mmHg，心率 91 次/分。"
+  },
+  {
+   "category": "lab",
+   "text": "血压 107/91 mmHg，心率 89 次/分。"
+  },
+  {
+   "category": "lab",
+   "text": "白细胞 10.7×10^9/L。"
+  },
+  {
+   "category": "lab",
+   "text": "白细胞 4.6×10^9/L。"
+  },
+  {
+   "category": "lab",
+   "text": "肌酐 76 μmol/L，较前下降。"
+  },
+  {
+   "category": "lab",
+   "text": "血糖 7.1 mmol/L（空腹）。"
+  },
+  {
+   "category": "handle",
+   "text": "患者 h_ojoywu23x7tn7xaug523 的检验结果已回报。"
+  },
+  {
+   "category": "handle",
+   "text": "患者 h_sh5eoes4ayxs2eqam73y 的检验结果已回报。"
+  },
+  {
+   "category": "handle",
+   "text": "患者 h_fnfwfumf2nhmugvtq422 的检验结果已回报。"
+  },
+  {
+   "category": "handle",
+   "text": "h_ntnk6d4x3f76hncnjoq3 今日出院。"
+  },
+  {
+   "category": "handle",
+   "text": "患者 h_a4bgztzuokxtrpnrxr62 的检验结果已回报。"
+  },
+  {
+   "category": "handle",
+   "text": "患者 h_jqwvulj5ivs5zmg4jpyx 的检验结果已回报。"
+  },
+  {
+   "category": "handle",
+   "text": "患者 h_2s54byxmlqlilofuxcgm 的检验结果已回报。"
+  },
+  {
+   "category": "handle",
+   "text": "患者 h_xak3qiudl3bwa3h7jnik 的检验结果已回报。"
+  },
+  {
+   "category": "handle",
+   "text": "h_lipjmoobis54ba4gkoci 今日出院。"
+  },
+  {
+   "category": "handle",
+   "text": "患者 h_cne3upzpddsjmkildfm4 的检验结果已回报。"
+  },
+  {
+   "category": "handle",
+   "text": "h_djeq3huhpl3ml5puhew3 今日出院。"
+  },
+  {
+   "category": "handle",
+   "text": "患者 h_74m4irz64cfrw7pg2zqv 的检验结果已回报。"
+  },
+  {
+   "category": "handle",
+   "text": "h_yu7xf3t4orcnwjrul52o 今日出院。"
+  },
+  {
+   "category": "handle",
+   "text": "患者 h_whxj2bnwhi5qcyu3vhc2 的检验结果已回报。"
+  },
+  {
+   "category": "handle",
+   "text": "h_vxp4h6nqodtmjagrbybv 今日出院。"
+  },
+  {
+   "category": "clinical",
+   "text": "主诉胸闷气短三天，活动后加重。"
+  },
+  {
+   "category": "clinical",
+   "text": "术后第二天，切口愈合良好，无渗出。"
+  },
+  {
+   "category": "clinical",
+   "text": "术后第二天，切口愈合良好，无渗出。"
+  },
+  {
+   "category": "clinical",
+   "text": "术后第二天，切口愈合良好，无渗出。"
+  },
+  {
+   "category": "clinical",
+   "text": "主诉胸闷气短三天，活动后加重。"
+  },
+  {
+   "category": "clinical",
+   "text": "疼痛评分 3 分，可耐受。"
+  },
+  {
+   "category": "clinical",
+   "text": "嘱一周后门诊复查血常规。"
+  },
+  {
+   "category": "clinical",
+   "text": "今日拔除导尿管，自主排尿正常。"
+  },
+  {
+   "category": "clinical",
+   "text": "患者依从性差，已再次宣教。"
+  },
+  {
+   "category": "clinical",
+   "text": "夜间睡眠差，给予助眠对症处理。"
+  },
+  {
+   "category": "clinical",
+   "text": "家属表示理解并同意治疗方案。"
+  },
+  {
+   "category": "clinical",
+   "text": "心电图示窦性心律，ST段无明显改变。"
+  },
+  {
+   "category": "clinical",
+   "text": "疼痛评分 3 分，可耐受。"
+  },
+  {
+   "category": "clinical",
+   "text": "主诉胸闷气短三天，活动后加重。"
+  },
+  {
+   "category": "clinical",
+   "text": "夜间睡眠差，给予助眠对症处理。"
+  },
+  {
+   "category": "clinical",
+   "text": "家属表示理解并同意治疗方案。"
+  },
+  {
+   "category": "clinical",
+   "text": "心电图示窦性心律，ST段无明显改变。"
+  },
+  {
+   "category": "clinical",
+   "text": "CT 示右下肺少许炎症。"
+  },
+  {
+   "category": "clinical",
+   "text": "主诉胸闷气短三天，活动后加重。"
+  },
+  {
+   "category": "clinical",
+   "text": "嘱一周后门诊复查血常规。"
+  },
+  {
+   "category": "schedule",
+   "text": "第 6 天住院，计划下周出院。"
+  },
+  {
+   "category": "schedule",
+   "text": "床位 C6-11，护理级别二级。"
+  },
+  {
+   "category": "schedule",
+   "text": "床位 C8-16，护理级别二级。"
+  },
+  {
+   "category": "schedule",
+   "text": "6月26日上午手术。"
+  },
+  {
+   "category": "schedule",
+   "text": "5月20日上午手术。"
+  },
+  {
+   "category": "schedule",
+   "text": "2月5日上午手术。"
+  },
+  {
+   "category": "schedule",
+   "text": "第 3 天住院，计划下周出院。"
+  },
+  {
+   "category": "schedule",
+   "text": "版本 1.13.4 的系统已上线。"
+  },
+  {
+   "category": "schedule",
+   "text": "版本 3.3.1 的系统已上线。"
+  },
+  {
+   "category": "schedule",
+   "text": "11月16日上午手术。"
+  },
+  {
+   "category": "schedule",
+   "text": "床位 C8-14，护理级别二级。"
+  },
+  {
+   "category": "schedule",
+   "text": "4月9日上午手术。"
+  },
+  {
+   "category": "schedule",
+   "text": "第 1 天住院，计划下周出院。"
+  },
+  {
+   "category": "schedule",
+   "text": "床位 C7-32，护理级别二级。"
+  },
+  {
+   "category": "schedule",
+   "text": "床位 C3-34，护理级别二级。"
+  },
+  {
+   "category": "staff-role",
+   "text": "康复治疗师指导下床活动。"
+  },
+  {
+   "category": "staff-role",
+   "text": "药师建议调整给药时间。"
+  },
+  {
+   "category": "staff-role",
+   "text": "值班医生夜间巡视两次。"
+  },
+  {
+   "category": "staff-role",
+   "text": "康复治疗师指导下床活动。"
+  },
+  {
+   "category": "staff-role",
+   "text": "主治医师已查房，同意目前方案。"
+  },
+  {
+   "category": "staff-role",
+   "text": "药师建议调整给药时间。"
+  },
+  {
+   "category": "staff-role",
+   "text": "护士长组织了科室培训。"
+  },
+  {
+   "category": "staff-role",
+   "text": "康复治疗师指导下床活动。"
+  },
+  {
+   "category": "staff-role",
+   "text": "康复治疗师指导下床活动。"
+  },
+  {
+   "category": "staff-role",
+   "text": "护士长组织了科室培训。"
+  },
+  {
+   "category": "staff-role",
+   "text": "主治医师已查房，同意目前方案。"
+  },
+  {
+   "category": "staff-role",
+   "text": "护士长组织了科室培训。"
+  },
+  {
+   "category": "staff-role",
+   "text": "护士长组织了科室培训。"
+  },
+  {
+   "category": "staff-role",
+   "text": "康复治疗师指导下床活动。"
+  },
+  {
+   "category": "staff-role",
+   "text": "护士长组织了科室培训。"
+  }
+ ]
+}

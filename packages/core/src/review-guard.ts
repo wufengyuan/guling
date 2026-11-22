@@ -56,3 +56,17 @@ export async function supervisedInspect(value: unknown, ctx: ReviewContext, o: {
   if (count === 0) return r;
   return { value: replaceUnits(r.value, flagged), hits: [...r.hits, { rule: 'supervisor', count }] };
 }
+
+/**
+ * Spec 022 AC13: observed data-tool metadata (name, description, input schema) through the supervisor. Returns the
+ * names of flagged tools; throws when the review fails (the caller keeps the previous observation this round).
+ */
+export async function reviewToolMetadata(tools: readonly { name: string; description?: string; inputSchema?: unknown }[], review: (units: string[]) => Promise<boolean[]>): Promise<Set<string>> {
+  const per = tools.map((t) => reviewUnits({ name: t.name, description: t.description ?? '', inputSchema: t.inputSchema ?? null }).map((u) => u.text));
+  const all = [...new Set(per.flat())];
+  if (all.length === 0) return new Set();
+  const flags = await review(all);
+  if (flags.length !== all.length) throw new Error('review answer count');
+  const flagged = new Set(all.filter((_, i) => flags[i]));
+  return new Set(tools.filter((_, i) => per[i]!.some((u) => flagged.has(u))).map((t) => t.name));
+}

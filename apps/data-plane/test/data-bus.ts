@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { HandleKeyring, testSuite } from '@guling/crypto';
 import {
   compileFormats, CredentialService, HandleService, TenantKeyring, ToolBusService, dataPlugins,
-  type AuditEvent, type DataMountContext, type ExecutableContentSource, type HandleRow, type HandleStore, type ToolContext,
+  type AuditEvent, type DataMountContext, type InputGuard, type ExecutableContentSource, type HandleRow, type HandleStore, type ToolContext,
 } from '@guling/core';
 import { MemoryCredentialStore } from '../../../packages/core/test/fakes.ts';
 import { MemoryDekStore, MemoryDekWrapper } from '../../../packages/core/test/envelope-fakes.ts';
@@ -80,6 +80,8 @@ export interface DataBusOptions {
   valkey?: ReturnType<typeof fakeValkey>;
   now?: () => number;
   claims?: (c: Record<string, unknown>) => string;
+  /** Spec 022 AC13: another input guard (the supervised one). */
+  guard?: InputGuard;
 }
 
 export async function dataBus(o: DataBusOptions = {}) {
@@ -125,6 +127,7 @@ export async function dataBus(o: DataBusOptions = {}) {
     writes: { insert: async () => undefined, get: async () => undefined, transition: async () => false },
     audit,
     handles,
+    ...(o.guard === undefined ? {} : { guard: o.guard }),
     ...(o.executable === undefined ? {} : { executable: o.executable }),
     rateLimiter: new ValkeyRateLimiter(valkey, { rpm: 60, perTurn: 200, now }),
     denialThrottle: new ValkeyDenialThrottle(valkey, now),

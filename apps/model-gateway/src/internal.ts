@@ -137,11 +137,16 @@ export async function listenInternal(o: InternalOptions): Promise<Listening> {
   };
 
   /**
-   * Connector tool metadata (catalog intake, AC6): not bound to a tenant — the data plane's catalog is shared. No
+   * Connector tool metadata (catalog intake, AC6) and data plugin tool metadata (server, AC13): not bound to a tenant — the data plane's catalog is shared. No
    * cache; queued under the `platform` share of the fair queue. (Deviation from design 7: a third request shape.)
    */
   const metadataReview = async (req: IncomingMessage, body: Record<string, unknown>) => {
-    verify(req, 'data-plane');
+    // The data plane (connector catalog) or the server (data plugin tool observation, AC13).
+    try {
+      verify(req, 'data-plane');
+    } catch {
+      verify(req, 'server');
+    }
     const { units } = body;
     if (Object.keys(body).some((k) => !['purpose', 'units'].includes(k))) throw bad();
     if (!Array.isArray(units) || !units.every((u) => typeof u === 'string' && u.length <= 2000)) throw bad();

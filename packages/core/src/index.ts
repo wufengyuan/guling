@@ -96,7 +96,7 @@ export { CACHE_GLOBAL, CACHE_PER_SCOPE, CACHE_TTL_MS, ScopedCache, scopeKey } fr
 export { AliasCheckFailed, AliasStreamRestorer, EgressAliases, MAX_REQUEST_HANDLES, recheckView, restoreAliases, type AliasRewrite } from './egress-alias.ts';
 export { BACKEND_NAME, MAX_BACKENDS, parseDefaultLocal, parseModelBackends, parseSupervisorConfig, serverModelBackends, type BackendAuth, type BackendKind, type ModelBackend, type ModelBackends, type SupervisorConfig } from './model-backends.ts';
 export { canaryText, scriptedPresetReply, scriptedSupervisorReply, type CanaryHmac } from './review-canaries.ts';
-export { replaceUnits, supervisedInspect, type GuardResult, type ReviewContext, type ReviewPort } from './review-guard.ts';
+export { replaceUnits, reviewToolMetadata, supervisedInspect, type GuardResult, type ReviewContext, type ReviewPort } from './review-guard.ts';
 export { BATCH_MAX_CHARS, BATCH_MAX_UNITS, QUEUE_GLOBAL_LIMIT, ReviewFailed, SUPERVISOR_PROMPT_VERSION, SUPERVISOR_SYSTEM_PROMPT, Supervisor, batchesOf, parseReviewOutput, type ReviewFailure, type SupervisorBackend, type SupervisorOptions, type UnitVerdict } from './review-supervisor.ts';
 export { DEFAULT_MODEL, GatewayError, MAIN_THREAD_SCAN_CHARS, ModelGatewayService, ModelKeySource, type EgressDecision, type EgressTiming, type ReviewCounts, type GatewayAuth, type InstanceFacts, type ModelKeyReader, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type ResolvedRoute, type UsageOutcome, type UsageRow, type UsageSink } from './model-gateway.ts';
 export { INJECTION_PLACEHOLDER, INJECTION_RULES, MAX_INSPECTED_PARTS, inspectText, inspectValue, metadataProblem, parseInternalDomains, type GuardOptions, type InjectionHit } from './injection-guard.ts';
