@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 // Model gateway entry point (spec 013, ADR-0020). Listens on the kernel network address only; the only service on the
 // egress network. Every configuration error refuses to start.
-import { createHash } from 'node:crypto';
-import { MODEL_TOKEN_KEY, ModelGatewayService, ModelKeySource, compileFormats, identifierFormatsDigest } from '@guling/core';
+import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { MODEL_TOKEN_KEY, ModelGatewayService, ModelKeySource, Supervisor, compileFormats, identifierFormatsDigest, parseDefaultLocal, parseModelBackends, parseSupervisorConfig, type ModelBackends } from '@guling/core';
 import { Database, startCryptoSuite, PgAuditSink, PgHostRegistry, PgModelInstanceAuth, PgModelRouteSource, PgTurnWindow, PgUsageSink } from '@guling/db';
 import { suiteFromEnv, verifiersFor, type CryptoSuite, type Sm2PublicKey } from '@guling/crypto';
 import { CachedHostRegistry, personalListenerConfig, ValkeyNonceStore, type PersonalListenerConfig } from '@guling/relay-stamp';
 import { connectSecrets, parseVersionedPems, RefreshingKeySet } from '@guling/secrets';
+import { checkedAddresses, parseInDomainHosts } from './backend-address.ts';
 import { listenGateway, type Backends, type Listening } from './http.ts';
+import { ScanPool } from './scan-pool.ts';
+import { httpSupervisorBackend } from './supervisor-client.ts';
 import { ListenerGuard, PgInstanceClassSource } from './listener-class.ts';
 import { listenPersonal } from './personal.ts';
 
@@ -70,21 +74,60 @@ try {
 }
 const databaseUrl = env.DATABASE_URL;
 if (databaseUrl === undefined || !/^postgres:\/\/guling_gateway@[^:/]+(:\d+)?\/guling$/.test(databaseUrl)) fail('DATABASE_URL must be postgres://guling_gateway@<host>[:port]/guling (no password: it comes from OpenBao)');
-const backends = json('BACKENDS') as Record<string, { url: string; egress: boolean }>;
 const production = env.NODE_ENV === 'production';
-for (const [name, b] of Object.entries(backends ?? {})) {
-  if (!['sim', 'ollama', 'deepseek', 'openai-compatible'].includes(name)) fail(`unknown backend ${name}`);
-  // Whether a backend is outside the domain is a deployment fact the gateway must be told (spec 013 AC4).
-  if (typeof b.egress !== 'boolean') fail(`backend ${name}: egress (true / false) is required`);
-  // Kept consistent with the console's "possibly egress" rule: sim and ollama are in-domain kinds.
-  if ((name === 'sim' || name === 'ollama') && b.egress) fail(`backend ${name} runs in the domain: declare it egress: false (use openai-compatible for remote endpoints)`);
-  if (name === 'sim' && production && env.GULING_ALLOW_SIM_MODEL !== '1') fail('the scripted model (sim) is refused in production (set GULING_ALLOW_SIM_MODEL=1 only for the local compose stack)');
+// Spec 022 AC1: model backends by name from MODEL_BACKENDS_FILE (shared with the server; replaces BACKENDS).
+let modelBackends: ModelBackends;
+let inDomainHosts: ReadonlySet<string>;
+let defaultLocal: { backend: string; model: string };
+let supervisorConfig: ReturnType<typeof parseSupervisorConfig>;
+try {
+  if (env.BACKENDS !== undefined) throw new Error('BACKENDS is replaced by MODEL_BACKENDS_FILE (spec 022)');
+  const file = env.MODEL_BACKENDS_FILE;
+  if (file === undefined || !file.startsWith('/')) throw new Error('MODEL_BACKENDS_FILE must be an absolute path');
+  modelBackends = parseModelBackends(JSON.parse(readFileSync(file, 'utf8')), { production, allowSim: env.GULING_ALLOW_SIM_MODEL === '1' });
+  inDomainHosts = parseInDomainHosts(env.IN_DOMAIN_HOSTS);
+  defaultLocal = parseDefaultLocal(json('DEFAULT_LOCAL'), modelBackends);
+  supervisorConfig = parseSupervisorConfig(json('SUPERVISOR'), modelBackends, { production });
+} catch (error) {
+  fail(String((error as Error).message));
+}
+// Security review H3: every in-domain backend must resolve only to in-domain addresses — else refuse to start.
+for (const [name, b] of modelBackends) {
+  if (b.egress) continue;
   try {
-    const u = new URL(b.url);
-    if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) throw new Error();
-  } catch {
-    fail(`backend ${name}: url must be a plain http(s) URL`);
+    await checkedAddresses(new URL(b.url).hostname, inDomainHosts);
+  } catch (error) {
+    fail(`backend ${name}: ${(error as Error).message}`);
   }
+}
+const intEnv = (name: string, fallback: number, min: number, max: number): number => {
+  const v = Number(env[name] ?? fallback);
+  if (!Number.isInteger(v) || v < min || v > max) fail(`${name} must be an integer ${min}–${max}`);
+  return v;
+};
+const egressDeadlineMs = intEnv('SUPERVISOR_EGRESS_DEADLINE_MS', 5000, 100, 60_000);
+const scanWorkers = intEnv('EGRESS_SCAN_WORKERS', 2, 1, 16);
+const backends: Backends = Object.fromEntries([...modelBackends].map(([name, b]) => [name, { url: b.url, ...(b.egress ? {} : { inDomain: { allow: inDomainHosts } }), ...(b.caFile === undefined ? {} : { ca: readFileSync(b.caFile, 'utf8') }) }]));
+// Spec 022 AC2: `auth: platform` backend keys, read once at start-up (memory only); any failure refuses to start.
+const platformKeys = new Map<string, string>();
+for (const [name, b] of modelBackends) {
+  if (b.auth !== 'platform') continue;
+  try {
+    platformKeys.set(name, await secrets.read('platform', `model-gateway/backends/${name}`, 'api_key'));
+  } catch {
+    log({ level: 'fatal', event: 'secrets.unavailable', category: 'backend-key', backend: name });
+    process.exit(1);
+  }
+}
+// Spec 022 AC3 (N1): the deployment canary seed (written by the bootstrap at installation); missing → refuse to start.
+let canarySeed: Buffer;
+try {
+  const hex = await secrets.read('platform', 'model-gateway/canary-seed', 'seed');
+  if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error('bad seed');
+  canarySeed = Buffer.from(hex, 'hex');
+} catch {
+  log({ level: 'fatal', event: 'secrets.unavailable', category: 'canary-seed' });
+  process.exit(1);
 }
 // Strict: only unset, "true" or "false" (a typo must not silently leave egress on, security review M3).
 if (env.EGRESS_ENABLED !== undefined && env.EGRESS_ENABLED !== 'true' && env.EGRESS_ENABLED !== 'false') fail('EGRESS_ENABLED must be true or false');
@@ -113,6 +156,19 @@ try {
   log({ level: 'fatal', event: (error as { code?: string }).code ?? 'crypto-suite-mismatch', error: (error as Error).message });
   process.exit(1);
 }
+// Spec 022 AC3: one supervisor client per gateway (in-domain, pinned); AC9: the rule worker pool.
+const supervisorBackend = modelBackends.get(supervisorConfig.backend)!;
+const supervisor = new Supervisor({
+  backend: httpSupervisorBackend({ url: supervisorBackend.url, model: supervisorConfig.model, allow: inDomainHosts, ...(supervisorBackend.caFile === undefined ? {} : { ca: readFileSync(supervisorBackend.caFile, 'utf8') }), ...(platformKeys.has(supervisorConfig.backend) ? { apiKey: platformKeys.get(supervisorConfig.backend)! } : {}) }),
+  canarySeed,
+  suite,
+  concurrency: supervisorConfig.concurrency,
+  callTimeoutMs: supervisorConfig.callTimeoutMs,
+  log,
+});
+// Unreachable at start-up: the gateway starts and warns; reviews fail (refused) until it answers (edge case 8).
+void supervisor.calibrate().then((ms) => log({ event: 'supervisor.calibrated', ms: Math.round(ms) }), (error: unknown) => log({ level: 'warn', event: 'supervisor.unavailable', reason: (error as { reason?: string }).reason ?? 'backend' }));
+const scanPool = new ScanPool({ formats: json('IDENTIFIER_FORMATS', '[]'), workers: scanWorkers, log });
 let svc: ModelGatewayService;
 try {
   svc = new ModelGatewayService({
@@ -126,9 +182,14 @@ try {
     usage: new PgUsageSink(db),
     audit: new PgAuditSink(db),
     formats: compileFormats(json('IDENTIFIER_FORMATS', '[]')),
-    backends: new Map(Object.entries(backends).map(([name, b]) => [name, { egress: b.egress }])),
+    backends: new Map([...modelBackends].map(([name, b]) => [name, { egress: b.egress, auth: b.auth, kind: b.kind }])),
+    platformKeys,
+    supervisor,
+    egressDeadlineMs,
+    scanOffload: (texts) => scanPool.scan(texts),
+    aliasKey: randomBytes(32),
     egressEnabled,
-    defaultLocal: json('DEFAULT_LOCAL') as { backend: string; model: string },
+    defaultLocal,
     log,
   });
 } catch (error) {
@@ -141,20 +202,20 @@ const port = Number(env.MODEL_GATEWAY_PORT ?? 8090);
 const npHost = env.MODEL_GATEWAY_HOST_NP;
 if (npHost !== undefined && (npHost === '' || npHost === (env.MODEL_GATEWAY_HOST ?? '127.0.0.1'))) fail('MODEL_GATEWAY_HOST_NP must be the kernel-np address, different from MODEL_GATEWAY_HOST');
 const formatsSha256 = identifierFormatsDigest(json('IDENTIFIER_FORMATS', '[]'), (t) => createHash('sha256').update(t).digest('hex'));
-const listeners: Listening[] = [await listenGateway(svc, backends as Backends, port, env.MODEL_GATEWAY_HOST ?? '127.0.0.1', log, { guard: new ListenerGuard('production', classes, { log }), identifierFormatsSha256: formatsSha256 })];
-if (npHost !== undefined) listeners.push(await listenGateway(svc, backends as Backends, port, npHost, log, { guard: new ListenerGuard('nonprod', classes, { log }), identifierFormatsSha256: formatsSha256 }));
+const listeners: Listening[] = [await listenGateway(svc, backends, port, env.MODEL_GATEWAY_HOST ?? '127.0.0.1', log, { guard: new ListenerGuard('production', classes, { log }), identifierFormatsSha256: formatsSha256 })];
+if (npHost !== undefined) listeners.push(await listenGateway(svc, backends, port, npHost, log, { guard: new ListenerGuard('nonprod', classes, { log }), identifierFormatsSha256: formatsSha256 }));
 if (personal !== undefined) {
   const registry = new CachedHostRegistry(new PgHostRegistry(db));
   const nonces = new ValkeyNonceStore(personal.valkey);
   const guard = new ListenerGuard('personal', classes, { log });
   const turns = new PgTurnWindow(db, grace);
-  for (const host of personal.bind) listeners.push(await listenPersonal(svc, backends as Backends, { host, port: personal.port, tls: personal.tls, hosts: personal.hosts, registry, nonces, audit: new PgAuditSink(db), guard, log, turns, stampVersions: verifiersFor(suite).stampVersions }));
+  for (const host of personal.bind) listeners.push(await listenPersonal(svc, backends, { host, port: personal.port, tls: personal.tls, hosts: personal.hosts, registry, nonces, audit: new PgAuditSink(db), guard, log, turns, stampVersions: verifiersFor(suite).stampVersions }));
   if (authoring !== undefined) {
     const aguard = new ListenerGuard('authoring', classes, { log });
-    for (const host of authoring.bind) listeners.push(await listenPersonal(svc, backends as Backends, { host, port: authoring.port, tls: authoring.tls, hosts: authoring.hosts, hostClasses: ['personal-nonprod'], registry, nonces, audit: new PgAuditSink(db), guard: aguard, log, turns, stampVersions: verifiersFor(suite).stampVersions }));
+    for (const host of authoring.bind) listeners.push(await listenPersonal(svc, backends, { host, port: authoring.port, tls: authoring.tls, hosts: authoring.hosts, hostClasses: ['personal-nonprod'], registry, nonces, audit: new PgAuditSink(db), guard: aguard, log, turns, stampVersions: verifiersFor(suite).stampVersions }));
   }
 }
-log({ event: 'model-gateway.ready', urls: listeners.map((l) => l.url), backends: Object.keys(backends) });
-const shutdown = () => void Promise.all(listeners.map((l) => l.close())).then(() => db.close()).then(() => process.exit(0));
+log({ event: 'model-gateway.ready', urls: listeners.map((l) => l.url), backends: [...modelBackends.keys()] });
+const shutdown = () => void Promise.all(listeners.map((l) => l.close())).then(() => scanPool.close()).then(() => supervisor.close()).then(() => db.close()).then(() => process.exit(0));
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);

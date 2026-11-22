@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ModelGatewayService, compileFormats, type AuditEvent, type UsageRow } from '@guling/core';
 import { mintTestToken, testTokenKey } from './token.ts';
 import { BODY_LIMIT, listenGateway, type Listening } from '../src/http.ts';
+import { testSupervisor } from './supervisor-fixture.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
 const KEY = testTokenKey();
@@ -49,6 +50,7 @@ beforeAll(async () => {
     formats: compileFormats([{ name: 'synth-mrn', pattern: 'SYN\\d{8}' }]),
     backends: new Map([['sim', { egress: false }], ['openai-compatible', { egress: true }]]),
     defaultLocal: { backend: 'sim', model: 'sim-orchestrator' },
+    supervisor: testSupervisor(),
   });
   gw = await listenGateway(svc, { sim: { url }, 'openai-compatible': { url } }, 0, '127.0.0.1');
 });

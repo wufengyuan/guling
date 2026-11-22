@@ -3,6 +3,7 @@ import { createHmac, generateKeyPairSync, randomBytes, sign, type KeyObject } fr
 import { describe, expect, it } from 'vitest';
 import { modelTokenMessage } from '@guling/crypto';
 import { DEFAULT_MODEL, GatewayError, ModelGatewayService, ModelKeySource, compileFormats, type AuditEvent, type ModelRoute, type UsageRow } from '../src/index.ts';
+import { scriptedSupervisor } from './supervisor-fixture.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
 const KEY = generateKeyPairSync('ed25519');
@@ -43,6 +44,7 @@ function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boo
     backends: new Map([['sim', { egress: false }], ['ollama', { egress: false }], ['openai-compatible', { egress: true }]]),
     ...(over.egressEnabled !== undefined ? { egressEnabled: over.egressEnabled } : {}),
     defaultLocal: { backend: 'sim', model: 'sim-orchestrator' },
+    supervisor: scriptedSupervisor().supervisor,
     log: (e) => void logs.push(e),
   });
   const bearer = `Bearer ${mintModelToken(KEY.privateKey, INSTANCE, MODELS)}`;

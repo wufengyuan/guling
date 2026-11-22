@@ -2,7 +2,8 @@
 // passed through chunk by chunk. Decisions are in core's ModelGatewayService; this file only moves bytes.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { GatewayError, type GatewayAuth, type ModelGatewayService, type ResolvedRoute } from '@guling/core';
+import { AliasStreamRestorer, GatewayError, restoreAliases, type EgressDecision, type GatewayAuth, type ModelGatewayService, type ResolvedRoute } from '@guling/core';
+import { backendRequest, readBody, type Resolver } from './backend-address.ts';
 import type { ListenerGuard } from './listener-class.ts';
 
 export const BODY_LIMIT = 4 * 1024 * 1024;
@@ -13,7 +14,11 @@ const RESPONSE_LIMIT = 16 * 1024 * 1024;
 const EVENT_LIMIT = 1024 * 1024;
 
 export interface Backends {
-  [backend: string]: { url: string };
+  /**
+   * `inDomain` (spec 022 AC1): an `egress: false` backend — every connection resolves again and uses only checked
+   * in-domain addresses (IN_DOMAIN_HOSTS). `ca`: the only CA trusted for its certificate.
+   */
+  [backend: string]: { url: string; inDomain?: { allow: ReadonlySet<string>; resolve?: Resolver }; ca?: string };
 }
 export interface Listening {
   url: string;
@@ -59,30 +64,68 @@ export function parseCompletionBody(raw: Buffer): Record<string, unknown> {
 
 type Usage = { prompt_tokens?: number; completion_tokens?: number };
 
+/** The assistant message a stream carried (restored), for the provider-origin record (spec 022 AC5). */
+interface Assembled {
+  content: string;
+  calls: Map<number, { name: string; arguments: string }>;
+  finished: boolean;
+}
+
 /**
  * Passes an SSE stream through event by event; returns the usage it carried. When the client did not ask for usage
- * (the gateway added `include_usage` for metering), the usage-only event is not forwarded.
+ * (the gateway added `include_usage` for metering), the usage-only event is not forwarded. With aliases (spec 022 AC8)
+ * every JSON event is restored and re-serialised; any failure throws (the caller ends the stream).
  */
-async function pipeStream(upstream: Response, res: ServerResponse, dropUsageOnly: boolean, touch: () => void): Promise<Usage | undefined> {
+async function pipeStream(upstream: IncomingMessage, res: ServerResponse, dropUsageOnly: boolean, touch: () => void, aliases: Map<string, string>, assembled: Assembled): Promise<Usage | undefined> {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
   let usage: Usage | undefined;
   let carry = '';
   const decoder = new TextDecoder();
+  const restorer = aliases.size > 0 ? new AliasStreamRestorer(aliases) : undefined;
+  const collect = (chunk: unknown) => {
+    for (const ch of ((chunk as { choices?: unknown[] }).choices ?? []) as { index?: number; delta?: { content?: unknown; tool_calls?: unknown }; finish_reason?: unknown }[]) {
+      if ((ch.index ?? 0) !== 0) continue;
+      if (typeof ch.delta?.content === 'string') assembled.content += ch.delta.content;
+      if (Array.isArray(ch.delta?.tool_calls))
+        for (const t of ch.delta.tool_calls as { index?: number; function?: { name?: unknown; arguments?: unknown } }[]) {
+          const c = assembled.calls.get(t.index ?? 0) ?? { name: '', arguments: '' };
+          if (typeof t.function?.name === 'string') c.name += t.function.name;
+          if (typeof t.function?.arguments === 'string') c.arguments += t.function.arguments;
+          assembled.calls.set(t.index ?? 0, c);
+        }
+      if (ch.finish_reason !== undefined && ch.finish_reason !== null) assembled.finished = true;
+    }
+  };
   const handle = (event: string) => {
     let skip = false;
+    const out: string[] = [];
     for (const line of event.split('\n')) {
-      if (!line.startsWith('data: ') || line === 'data: [DONE]') continue;
-      try {
-        const chunk = JSON.parse(line.slice(6)) as { usage?: Usage; choices?: unknown[] };
-        if (chunk.usage) usage = chunk.usage;
-        if (dropUsageOnly && chunk.usage && (chunk.choices ?? []).length === 0) skip = true;
-      } catch {
-        // not JSON: passed through, nothing to count
+      if (!line.startsWith('data: ') || line === 'data: [DONE]') {
+        if (line === 'data: [DONE]' && restorer !== undefined) {
+          const tail = restorer.flush();
+          if (tail !== undefined) out.push(`data: ${JSON.stringify(tail)}`, '');
+        }
+        out.push(line);
+        continue;
       }
+      let chunk: { usage?: Usage; choices?: unknown[] };
+      try {
+        chunk = JSON.parse(line.slice(6)) as { usage?: Usage; choices?: unknown[] };
+      } catch {
+        // Not JSON: with aliases nothing unrestorable may pass; otherwise passed through, nothing to count.
+        if (restorer !== undefined) throw new Error('unparseable stream event');
+        out.push(line);
+        continue;
+      }
+      if (chunk.usage) usage = chunk.usage;
+      if (dropUsageOnly && chunk.usage && (chunk.choices ?? []).length === 0) skip = true;
+      const restored = restorer === undefined ? chunk : (restorer.restore(chunk) as typeof chunk);
+      collect(restored);
+      out.push(restorer === undefined ? line : `data: ${JSON.stringify(restored)}`);
     }
-    if (!skip) res.write(`${event}\n\n`);
+    if (!skip) res.write(`${out.join('\n')}\n\n`);
   };
-  for await (const chunk of upstream.body as unknown as AsyncIterable<Uint8Array>) {
+  for await (const chunk of upstream as AsyncIterable<Buffer>) {
     touch();
     carry += decoder.decode(chunk, { stream: true });
     if (carry.length > EVENT_LIMIT) throw new Error('stream event too large');
@@ -91,6 +134,10 @@ async function pipeStream(upstream: Response, res: ServerResponse, dropUsageOnly
     for (const e of events) handle(e);
   }
   if (carry.trim() !== '') handle(carry);
+  if (restorer !== undefined) {
+    const tail = restorer.flush();
+    if (tail !== undefined) res.write(`data: ${JSON.stringify(tail)}\n\n`);
+  }
   res.end();
   return usage;
 }
@@ -100,7 +147,7 @@ async function pipeStream(upstream: Response, res: ServerResponse, dropUsageOnly
  * refused as an invalid credential, and nonprod instances get at most 8 concurrent requests.
  */
 /** The two OpenAI-compatible operations once the caller is authorized (shared by every listener). */
-export function gatewayHandlers(svc: ModelGatewayService, backends: Backends) {
+export function gatewayHandlers(svc: ModelGatewayService, backends: Backends, log: (e: Record<string, unknown>) => void = () => undefined) {
   const models = async (auth: GatewayAuth, res: ServerResponse): Promise<void> => {
     const data = (await svc.listModels(auth)).map((id) => ({ id, object: 'model', owned_by: 'guling' }));
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ object: 'list', data }));
@@ -109,14 +156,18 @@ export function gatewayHandlers(svc: ModelGatewayService, backends: Backends) {
     const route: ResolvedRoute = await svc.route(auth, body.model as string);
     if (route.reroutedReason !== undefined) res.setHeader('x-guling-rerouted', route.reroutedReason);
     const stream = body.stream === true;
-    const outgoing = { ...body, model: route.backendModel, ...(stream ? { stream_options: { ...(body.stream_options as object | undefined), include_usage: true } } : {}) };
-    // Serialised once (security re-review 6): `model.requested.requestSha256` is the digest (the suite's hash; spec 021 A6)
-    // of exactly the forwarded body.
-    const forwarded = JSON.stringify(outgoing);
+    let decision: EgressDecision;
+    let forwarded: string;
     try {
-      await svc.checkEgress(auth, route, body);
+      // Spec 022: rules → supervisor review → handle aliases (egress routes); the forwarded body is the aliased one.
+      decision = await svc.checkEgress(auth, route, body);
+      const forward = decision.forward as Record<string, unknown>;
+      const outgoing = { ...forward, model: route.backendModel, ...(stream ? { stream_options: { ...(forward.stream_options as object | undefined), include_usage: true } } : {}) };
+      // Serialised once (security re-review 6): `model.requested.requestSha256` is the digest (the suite's hash; spec 021 A6)
+      // of exactly the forwarded body.
+      forwarded = JSON.stringify(outgoing);
       // Spec 044 (NFR-SEC-009): personal / authoring requests are audited before forwarding (failure: 503).
-      await svc.recordModelRequest(auth, route, body, svc.requestDigest(forwarded));
+      await svc.recordModelRequest(auth, route, body, svc.requestDigest(forwarded), undefined, decision.findings);
     } catch (error) {
       await svc.meter(auth, route, 'denied');
       throw error;
@@ -132,35 +183,45 @@ export function gatewayHandlers(svc: ModelGatewayService, backends: Backends) {
       idle = setTimeout(() => ctrl.abort(), BACKEND_IDLE_MS);
     };
     res.on('close', () => ctrl.abort());
-    let upstream: Response;
+    const backend = backends[route.backend];
+    let upstream: IncomingMessage;
     try {
-      upstream = await fetch(`${backends[route.backend]!.url.replace(/\/+$/, '')}/chat/completions`, {
+      if (backend === undefined) throw new Error('backend not configured');
+      // node:http(s): never follows a backend redirect (spec 019 AC5); in-domain backends are pinned (spec 022 AC1).
+      upstream = await backendRequest(`${backend.url.replace(/\/+$/, '')}/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(apiKey === undefined ? {} : { authorization: `Bearer ${apiKey}` }) },
         body: forwarded,
         signal: ctrl.signal,
-        // Never follow a backend redirect (spec 019 AC5, an existing defect fixed here): a 3xx would carry the key elsewhere.
-        redirect: 'error',
+        ...(backend.inDomain === undefined ? {} : { inDomain: backend.inDomain }),
+        ...(backend.ca === undefined ? {} : { ca: backend.ca }),
       });
     } catch {
       clearTimeout(idle);
       await svc.meter(auth, route, 'error');
       throw new GatewayError(502, 'backend_error', '模型后端暂不可用');
     }
-    if (!upstream.ok) {
+    const status = upstream.statusCode ?? 0;
+    if (status < 200 || status >= 300) {
       clearTimeout(idle);
-      // Never forward the backend's error body (it may echo the request).
-      await upstream.body?.cancel();
+      // Never forward the backend's error body (it may echo the request); 3xx included (never followed).
+      upstream.destroy();
       await svc.meter(auth, route, 'error');
       throw new GatewayError(502, 'backend_error', '模型后端返回错误');
     }
     if (stream) {
+      const assembled: Assembled = { content: '', calls: new Map(), finished: false };
       try {
         const asked = (body.stream_options as { include_usage?: unknown } | undefined)?.include_usage === true;
-        const usage = await pipeStream(upstream, res, !asked, touch);
+        const usage = await pipeStream(upstream, res, !asked, touch, decision.aliases, assembled);
         await svc.meter(auth, route, 'ok', usage);
+        // Provider origin (spec 022 AC5): only a complete egress stream with a finish_reason.
+        if (assembled.finished) svc.recordProviderOrigin(auth, route, { content: assembled.content, tool_calls: [...assembled.calls.entries()].toSorted((x, y) => x[0] - y[0]).map(([, c]) => ({ function: c })) });
       } catch {
+        // Includes a failed alias restoration (spec 022 AC8): the stream ends, metered as an error.
+        if (decision.aliases.size > 0) log({ level: 'alert', event: 'egress.restore-failed', tenantId: auth.tenantId, instanceId: auth.instanceId });
         ctrl.abort();
+        upstream.destroy();
         res.end();
         await svc.meter(auth, route, 'error');
       } finally {
@@ -168,19 +229,12 @@ export function gatewayHandlers(svc: ModelGatewayService, backends: Backends) {
       }
       return;
     }
-    let json: { usage?: Usage };
+    let json: { usage?: Usage; choices?: { message?: { content?: unknown; tool_calls?: unknown } }[] };
     try {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      for await (const chunk of upstream.body as unknown as AsyncIterable<Uint8Array>) {
-        touch();
-        size += chunk.length;
-        if (size > RESPONSE_LIMIT) throw new Error('response too large');
-        chunks.push(Buffer.from(chunk));
-      }
-      json = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { usage?: Usage };
+      json = JSON.parse((await readBody(upstream, RESPONSE_LIMIT, touch)).toString('utf8')) as typeof json;
+      if (decision.aliases.size > 0) json = restoreAliases(json, decision.aliases) as typeof json;
     } catch {
-      // Not JSON, too large or cut off: the text is never logged (it may hold model output).
+      // Not JSON, too large, cut off or not restorable: the text is never logged (it may hold model output).
       ctrl.abort();
       await svc.meter(auth, route, 'error');
       throw new GatewayError(502, 'backend_error', '模型后端返回的结果无法读取');
@@ -188,6 +242,8 @@ export function gatewayHandlers(svc: ModelGatewayService, backends: Backends) {
       clearTimeout(idle);
     }
     await svc.meter(auth, route, 'ok', json.usage);
+    const message = json.choices?.[0]?.message;
+    if (message !== undefined) svc.recordProviderOrigin(auth, route, message);
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(json));
   };
   return { models, complete: completeAuthorized };
@@ -201,7 +257,7 @@ export function sendGatewayError(res: ServerResponse, error: unknown, log: (e: R
 }
 
 export async function listenGateway(svc: ModelGatewayService, backends: Backends, port: number, host: string, log: (e: Record<string, unknown>) => void = () => undefined, opts: { guard?: ListenerGuard; identifierFormatsSha256?: string } = {}): Promise<Listening> {
-  const handlers = gatewayHandlers(svc, backends);
+  const handlers = gatewayHandlers(svc, backends, log);
   const authorize = async (req: IncomingMessage): Promise<GatewayAuth> => {
     const auth = await svc.authorize(req.headers.authorization);
     await opts.guard?.check(auth);

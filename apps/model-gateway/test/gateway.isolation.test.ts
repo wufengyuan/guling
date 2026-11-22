@@ -9,6 +9,7 @@ import { mintTestToken, testTokenKey } from './token.ts';
 import { Database, PgAuditSink, PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from '@guling/db';
 import { localDbConfig } from '@guling/db/local';
 import { listenGateway, type Listening } from '../src/http.ts';
+import { testSupervisor } from './supervisor-fixture.ts';
 
 const KEY = testTokenKey();
 const db = new Database(localDbConfig('guling_gateway'));
@@ -42,6 +43,7 @@ beforeAll(async () => {
     formats: compileFormats([]),
     backends: new Map([['sim', { egress: false }]]),
     defaultLocal: { backend: 'sim', model: 'sim-orchestrator' },
+    supervisor: testSupervisor(),
   });
   gw = await listenGateway(svc, { sim: { url } }, 0, '127.0.0.1');
 });

@@ -12,6 +12,7 @@ import { mintTestToken, testTokenKey } from './token.ts';
 import { Database, PgAuditSink, PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from '@guling/db';
 import { localDbConfig } from '@guling/db/local';
 import { listenGateway, type Listening } from '../src/http.ts';
+import { testSupervisor } from './supervisor-fixture.ts';
 
 /** Fixed corpus seed (spec 015 design §5); also recorded in the progress log. */
 const SEED = 0x3_6_2026;
@@ -470,6 +471,7 @@ beforeAll(async () => {
     ]),
     egressEnabled: true,
     defaultLocal: { backend: 'sim', model: 'sim-orchestrator' },
+    supervisor: testSupervisor(),
   });
   gw = await listenGateway(svc, { sim: { url: await listen(localStub) }, 'openai-compatible': { url: await listen(egressStub) } }, 0, '127.0.0.1');
   const authorization = `Bearer ${mintTestToken(KEY, instanceId, [MODEL])}`;

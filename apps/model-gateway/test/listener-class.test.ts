@@ -7,6 +7,7 @@ import { ModelGatewayService, compileFormats } from '@guling/core';
 import { listenGateway, type Listening } from '../src/http.ts';
 import { ListenerGuard } from '../src/listener-class.ts';
 import { mintTestToken, testTokenKey } from './token.ts';
+import { testSupervisor } from './supervisor-fixture.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
 const KEY = testTokenKey();
@@ -41,6 +42,7 @@ beforeAll(async () => {
     formats: compileFormats([]),
     backends: new Map([['sim', { egress: false }]]),
     defaultLocal: { backend: 'sim', model: 'sim-orchestrator' },
+    supervisor: testSupervisor(),
   });
   const source = { trial: async (id: string) => trialOf.get(id) };
   prod = await listenGateway(svc, { sim: { url } }, 0, '127.0.0.1', log, { guard: new ListenerGuard('production', source, { log }) });

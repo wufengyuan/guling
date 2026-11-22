@@ -15,6 +15,7 @@ import { listenGateway, type Listening } from '../src/http.ts';
 import { ListenerGuard, PgInstanceClassSource } from '../src/listener-class.ts';
 import { listenPersonal, OutsideTurnAudit } from '../src/personal.ts';
 import { mintTestToken, testTokenKey } from './token.ts';
+import { testSupervisor } from './supervisor-fixture.ts';
 
 const KEY = testTokenKey();
 const owner = new Database(localDbConfig());
@@ -101,6 +102,7 @@ beforeAll(async () => {
     formats: compileFormats([]),
     backends: new Map([['sim', { egress: false }], ['openai-compatible', { egress: true }]]),
     defaultLocal: { backend: 'sim', model: 'sim-orchestrator' },
+    supervisor: testSupervisor(),
   });
   const backends = { sim: { url: urlOf(local) }, 'openai-compatible': { url: urlOf(cloud) } };
   const classes = new PgInstanceClassSource(db);

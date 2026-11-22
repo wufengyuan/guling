@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { ModelGatewayService, compileFormats } from '@guling/core';
 import { mintModelTokenV4, Sm2PrivateKey } from '@guling/crypto';
 import { mintTestToken, testTokenKey } from './token.ts';
+import { testSupervisor } from './supervisor-fixture.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
 const ID = 'g11111111-abcdef01-a1b2c3';
@@ -24,6 +25,7 @@ function gateway(row: { modelKeyAlg: 'ed25519' | 'sm2' | null; legacyOk: boolean
     formats: compileFormats([]),
     backends: new Map([['sim', { egress: false }]]),
     defaultLocal: { backend: 'sim', model: 'sim-orchestrator' },
+    supervisor: testSupervisor(),
     log: (e) => void logs.push(e),
   });
   return { svc, logs };

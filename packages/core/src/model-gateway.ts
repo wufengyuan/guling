@@ -4,7 +4,12 @@
 import type { KeyObject } from 'node:crypto';
 import { INTL, verifyModelToken, type CryptoSuite, type Sm2PublicKey } from '@guling/crypto';
 import type { AuditSink } from './audit.ts';
-import { scanRequest, type IdentifierFormat } from './egress-guard.ts';
+import { AliasCheckFailed, EgressAliases, sortedJson } from './egress-alias.ts';
+import { combinePlan, planScan, scanText, type EgressHit, type IdentifierFormat, type TextHits } from './egress-guard.ts';
+import type { BackendAuth, BackendKind } from './model-backends.ts';
+import { ScopedCache, scopeKey } from './review-cache.ts';
+import { ReviewFailed, SUPERVISOR_PROMPT_VERSION, type UnitVerdict } from './review-supervisor.ts';
+import { UnitCollector } from './review-units.ts';
 
 export const DEFAULT_MODEL = 'guling-default';
 
@@ -142,7 +147,63 @@ export class GatewayError extends Error {
   }
 }
 
-const LOCAL_BACKENDS = new Set(['sim', 'ollama']);
+/** Rule judgements above this many uncached characters leave the event loop (spec 022 AC9). */
+export const MAIN_THREAD_SCAN_CHARS = 64 * 1024;
+
+export interface EgressTiming {
+  ruleMs: number;
+  reviewMs: number;
+  auditMs: number;
+  units: number;
+  cached: number;
+  providerOrigin: number;
+}
+
+/** Spec 022 AC4: review counts of `egress.*` audit rows (counts and prompt version only). */
+export interface ReviewCounts {
+  units: number;
+  cached: number;
+  providerOrigin: number;
+  flagged: number;
+  version: string;
+}
+
+/** What `checkEgress` decided: the body to forward (aliased on egress routes) and the aliases to restore. */
+export interface EgressDecision {
+  forward: unknown;
+  aliases: Map<string, string>;
+  /** Rule findings (spec 044 `model.requested`), when the rules ran. */
+  findings?: EgressHit[];
+}
+
+interface Origin {
+  /** Suite digests of each tool call's raw arguments, in order (security review N2). */
+  args: string[];
+}
+
+/** The parts of an assistant message that the provider-origin digest covers (spec 022 AC5): content and tool calls. */
+function originForm(m: { content?: unknown; tool_calls?: unknown }): { form: string; rawArgs: string[] } | undefined {
+  const content = typeof m.content === 'string' ? m.content.trim() : m.content === null || m.content === undefined ? '' : undefined;
+  if (content === undefined) return undefined;
+  const calls = Array.isArray(m.tool_calls) ? m.tool_calls : m.tool_calls === undefined || m.tool_calls === null ? [] : undefined;
+  if (calls === undefined) return undefined;
+  const rawArgs: string[] = [];
+  const tools: { name: string; arguments: string }[] = [];
+  for (const c of calls as { function?: { name?: unknown; arguments?: unknown } }[]) {
+    const name = c?.function?.name;
+    const args = c?.function?.arguments;
+    if (typeof name !== 'string' || typeof args !== 'string') return undefined;
+    rawArgs.push(args);
+    let norm = args;
+    try {
+      norm = sortedJson(JSON.parse(args));
+    } catch {
+      // not JSON: the raw text is the form
+    }
+    tools.push({ name, arguments: norm });
+  }
+  return { form: sortedJson({ content, tool_calls: tools }), rawArgs };
+}
 
 /** Message content parts other than text (image_url, input_audio, file…), which the rules cannot inspect. */
 function unscannableParts(body: unknown): number {
@@ -155,6 +216,17 @@ function unscannableParts(body: unknown): number {
   }
   return n;
 }
+const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('timeout')), ms);
+    p.then((v) => {
+      clearTimeout(t);
+      resolve(v);
+    }, (e: unknown) => {
+      clearTimeout(t);
+      reject(e instanceof Error ? e : new Error('lookup failed'));
+    });
+  });
 const refuse = (reason?: string) => new GatewayError(401, 'invalid_credential', '模型凭据无效', undefined, reason);
 /** A token count from a backend's usage, or 0. */
 const tokens = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
@@ -175,8 +247,26 @@ export class ModelGatewayService {
     usage: UsageSink;
     audit: AuditSink;
     formats: IdentifierFormat[];
-    /** Configured backends and whether each one is outside the domain — a deployment fact, not the tenant's word. */
-    backends: Map<string, { egress: boolean }>;
+    /**
+     * Configured backends (MODEL_BACKENDS_FILE, spec 022 AC1) and whether each one is outside the domain — a deployment
+     * fact, not the tenant's word. `auth` absent (older call sites): a catalog key_ref is used when present.
+     */
+    backends: Map<string, { egress: boolean; auth?: BackendAuth; kind?: BackendKind }>;
+    /** Spec 022 AC2: `auth: platform` keys read from OpenBao at start-up (memory only). */
+    platformKeys?: ReadonlyMap<string, string>;
+    /** Spec 022 AC3 / AC4: the local supervisor. Absent: every egress review fails (refused). */
+    supervisor?: { review(tenantId: string, units: string[], deadline: number): Promise<UnitVerdict[]> };
+    /** Egress review deadline including queueing (SUPERVISOR_EGRESS_DEADLINE_MS, default 5000). */
+    egressDeadlineMs?: number;
+    /** Spec 022 AC9: rule judgements over more than 64 Ki uncached characters go to the worker pool. */
+    scanOffload?: (texts: string[]) => Promise<TextHits[]>;
+    /** Spec 022 AC8: the per-process alias key (default: 32 random bytes). */
+    aliasKey?: Uint8Array;
+    /** Spec 022 AC12: instance fact lookups slower than this refuse (default 5000 ms). */
+    instanceLookupTimeoutMs?: number;
+    /** Benchmark only (design 4): per-request timings; never set by the production composition root. */
+    onTiming?: (t: EgressTiming) => void;
+    now?: () => number;
     defaultLocal: { backend: string; model: string };
     /** Global switch (all-in-domain deployment): false reroutes every egress request to the local default. */
     egressEnabled?: boolean;
@@ -185,10 +275,32 @@ export class ModelGatewayService {
     suite?: CryptoSuite;
   };
 
+  /** Spec 022 AC5: rule results per (tenant, instance); supervisor verdicts per (tenant, space) and (tenant, instance); provider origin per (tenant, instance, backend). */
+  readonly ruleCache: ScopedCache<TextHits>;
+  readonly reviewCache: ScopedCache<{ injection: boolean; identifiers: boolean }>;
+  readonly originCache: ScopedCache<Origin>;
+  private readonly aliases: EgressAliases;
+
   constructor(deps: ModelGatewayService['deps']) {
     const local = deps.backends.get(deps.defaultLocal.backend);
-    if (!LOCAL_BACKENDS.has(deps.defaultLocal.backend) || local === undefined || local.egress) throw new Error('the default model must use a configured in-domain backend (sim / ollama)');
+    // Legacy maps without `kind`: only the in-domain kinds by name (spec 013); with kind: any configured egress: false backend.
+    const legacyLocal = local !== undefined && local.kind === undefined && (deps.defaultLocal.backend === 'sim' || deps.defaultLocal.backend === 'ollama');
+    if (local === undefined || local.egress !== false || (local.kind === undefined && !legacyLocal)) throw new Error('the default model must use a configured in-domain backend (egress: false)');
     this.deps = deps;
+    const suite = deps.suite ?? INTL;
+    this.ruleCache = new ScopedCache({ suite, ...(deps.now ? { now: deps.now } : {}) });
+    this.reviewCache = new ScopedCache({ suite, ...(deps.now ? { now: deps.now } : {}) });
+    this.originCache = new ScopedCache({ suite, ...(deps.now ? { now: deps.now } : {}) });
+    this.aliases = new EgressAliases({ suite, key: deps.aliasKey ?? globalThis.crypto.getRandomValues(new Uint8Array(32)) });
+  }
+
+  private now(): number {
+    return (this.deps.now ?? Date.now)();
+  }
+
+  /** Spec 022 AC12: whether a backend is in-domain — only `egress === false` in the backends file counts. */
+  private inDomain(backend: string): boolean {
+    return this.deps.backends.get(backend)?.egress === false;
   }
 
   private log(e: Record<string, unknown>): void {
@@ -209,8 +321,19 @@ export class ModelGatewayService {
       this.log({ level: 'warn', event: 'model.auth-refused', reason: token.reason });
       throw refuse(token.reason === 'legacy-token' ? 'legacy-token' : undefined);
     }
-    const found = await this.deps.instances.lookup(token.instanceId);
+    // Spec 022 AC12: a failed or slow instance-facts lookup refuses (never a default class or domain flag).
+    let found: InstanceFacts | undefined;
+    try {
+      found = await withTimeout(this.deps.instances.lookup(token.instanceId), this.deps.instanceLookupTimeoutMs ?? 5000);
+    } catch {
+      this.log({ level: 'alert', event: 'model.instance-facts-unavailable', instanceId: token.instanceId });
+      throw new GatewayError(503, 'instance-facts-unavailable', '实例信息暂不可用，已拒绝');
+    }
     if (found === undefined) throw refuse();
+    if (found.instanceClass === 'personal' && typeof found.domainOnly !== 'boolean') {
+      this.log({ level: 'alert', event: 'model.instance-facts-unavailable', instanceId: token.instanceId, detail: 'incomplete' });
+      throw new GatewayError(503, 'instance-facts-unavailable', '实例信息暂不可用，已拒绝');
+    }
     // Spec 021 AC11: the prefix must match the instance row's algorithm (else malformed); a glm3_ credential needs the
     // database's transition verdict (intl, or an ed25519 instance within 24 h of the switch), else legacy-token.
     const alg = token.prefix === 'glm4_' ? 'sm2' : 'ed25519';
@@ -235,11 +358,8 @@ export class ModelGatewayService {
   async route(auth: GatewayAuth, model: string): Promise<ResolvedRoute> {
     const local = (rerouted: boolean): ResolvedRoute => ({ model, backend: this.deps.defaultLocal.backend, backendModel: this.deps.defaultLocal.model, egress: false, rerouted, keyRef: null });
     // Spec 043 AC2: an authoring instance only ever uses an in-domain backend; without one it is refused, never rerouted out.
-    if (auth.instanceClass === 'authoring') {
-      const b = this.deps.backends.get(this.deps.defaultLocal.backend);
-      if (b === undefined || b.egress) throw new GatewayError(503, 'domain-backend-unavailable', '没有可用的域内模型，创作会话暂不可用');
-    }
-    if (model === DEFAULT_MODEL) return local(false);
+    if (auth.instanceClass === 'authoring' && !this.inDomain(this.deps.defaultLocal.backend)) throw new GatewayError(503, 'domain-backend-unavailable', '没有可用的域内模型，创作会话暂不可用');
+    if (model === DEFAULT_MODEL) return this.domainOnlyCheck(auth, local(false));
     // Spec 039 AC7: a domain-only instance (patient data + executable content) never leaves the domain, whatever it
     // asks for. Audited before the request goes on (ADR-0016: an audit failure refuses).
     if (auth.domainOnly === true) {
@@ -250,7 +370,7 @@ export class ModelGatewayService {
         this.log({ level: 'alert', event: 'egress.check-failed', tenantId: auth.tenantId, instanceId: auth.instanceId });
         throw new GatewayError(503, 'audit_unavailable', '审计暂不可用，已拒绝');
       }
-      return { ...local(true), reroutedReason: 'domain-only' };
+      return this.domainOnlyCheck(auth, { ...local(true), reroutedReason: 'domain-only' });
     }
     // Only the models the instance's space routes to (security review M2): another model of the tenant's catalog —
     // say an egress model routed to another space — is refused.
@@ -262,13 +382,35 @@ export class ModelGatewayService {
     if (r.egress && egressOff) return local(true);
     const backend = this.deps.backends.get(r.backend);
     if (backend === undefined) throw new GatewayError(503, 'backend_unavailable', '模型后端暂不可用');
-    // Actual egress: the backend's declared location OR the catalog flag — never the tenant's word alone.
-    const egress = backend.egress || r.egress;
+    // Actual egress: the backend's declared location OR the catalog flag — never the tenant's word alone. Spec 022 AC12:
+    // only `egress === false` in the backends file is in-domain.
+    const egress = backend.egress !== false || r.egress;
     // All-in-domain mode (REQ-EGR-004): nothing leaves; the request goes to the local default instead.
     if (egress && egressOff) return local(true);
+    // Spec 022 AC2: the backend's `auth` decides the key source; the two sources never mix.
+    if (backend.auth === 'none' && r.keyRef !== null) throw this.keyUnavailable(auth, model);
+    if (backend.auth === 'tenant' && r.keyRef === null) throw this.keyUnavailable(auth, model);
+    if (backend.auth === 'platform' && (r.keyRef !== null || this.deps.platformKeys?.get(r.backend) === undefined)) throw this.keyUnavailable(auth, model);
     // Key references resolve through OpenBao (spec 019 AC5): only a path naming this tenant, else unavailable.
     if (r.keyRef !== null && (this.deps.modelKeys === undefined || ModelKeySource.pathFor(auth.tenantId, r.keyRef) === undefined)) throw this.keyUnavailable(auth, model);
-    return { model, backend: r.backend, backendModel: r.backendModel, egress, rerouted: false, keyRef: r.keyRef };
+    return this.domainOnlyCheck(auth, { model, backend: r.backend, backendModel: r.backendModel, egress, rerouted: false, keyRef: r.keyRef });
+  }
+
+  /**
+   * Spec 022 AC12: an authoring or domain-only instance whose request resolves to an egress backend is refused (never
+   * reviewed and sent out); the refusal is audited in `model.requested`.
+   */
+  private async domainOnlyCheck(auth: GatewayAuth, route: ResolvedRoute): Promise<ResolvedRoute> {
+    if (!(auth.instanceClass === 'authoring' || auth.domainOnly === true) || (this.inDomain(route.backend) && !route.egress)) return route;
+    this.log({ level: 'alert', event: 'egress.domain-only-refused', tenantId: auth.tenantId, instanceId: auth.instanceId, backend: route.backend });
+    try {
+      await this.deps.audit.record({ type: 'model.requested', tenantId: auth.tenantId, actor: auth.memberId ?? 'system', target: auth.instanceId, after: {
+        instanceId: auth.instanceId, memberId: auth.memberId ?? null, spaceId: auth.spaceId ?? null, instanceClass: auth.instanceClass ?? 'space', domainOnly: auth.domainOnly === true, model: route.model, route: 'egress', backend: route.backend, result: 'denied', reason: 'domain-only-egress-backend',
+      } });
+    } catch {
+      throw new GatewayError(503, 'audit_unavailable', '审计暂不可用，已拒绝');
+    }
+    throw new GatewayError(403, 'egress_denied', '该实例只能使用域内模型，已拒绝', ['domain-only-egress-backend']);
   }
 
   private keyUnavailable(auth: GatewayAuth, model: string): GatewayError {
@@ -279,6 +421,12 @@ export class ModelGatewayService {
 
   /** The provider key for the route (undefined without a key_ref). Any failure is 503 key_unavailable. */
   async backendKey(auth: GatewayAuth, route: ResolvedRoute): Promise<string | undefined> {
+    const b = this.deps.backends.get(route.backend);
+    if (b?.auth === 'platform') {
+      const key = this.deps.platformKeys?.get(route.backend);
+      if (key === undefined) throw this.keyUnavailable(auth, route.model);
+      return key;
+    }
     if (route.keyRef === null) return undefined;
     try {
       if (this.deps.modelKeys === undefined) throw new Error('no key source');
@@ -298,18 +446,19 @@ export class ModelGatewayService {
     return (this.deps.suite ?? INTL).hash.hex(Buffer.from(forwarded, 'utf8'));
   }
 
-  async recordModelRequest(auth: GatewayAuth, route: ResolvedRoute, body: unknown, rawSha256: string, purpose?: string | null): Promise<void> {
+  async recordModelRequest(auth: GatewayAuth, route: ResolvedRoute, body: unknown, rawSha256: string, purpose?: string | null, known?: EgressHit[]): Promise<void> {
     if (auth.instanceClass !== 'personal' && auth.instanceClass !== 'authoring') return;
     let findings: { rule: string; count: number }[] = [];
     try {
-      findings = scanRequest(body, this.deps.formats).slice(0, 32);
+      // Spec 022 AC9: the rule findings of the egress check when it ran; otherwise the cached / worker path.
+      findings = (known ?? (await this.ruleScan(auth, body))).slice(0, 32);
     } catch {
       findings = [{ rule: 'scan-failed', count: 1 }];
     }
     try {
       await this.deps.audit.record({ type: 'model.requested', tenantId: auth.tenantId, actor: auth.memberId ?? 'system', target: auth.instanceId, after: {
         instanceId: auth.instanceId, memberId: auth.memberId ?? null, spaceId: auth.spaceId ?? null, purpose: purpose ?? null, instanceClass: auth.instanceClass, kernelVersion: auth.kernelVersion ?? null,
-        compositionHash: auth.compositionHash ?? null, domainOnly: auth.domainOnly === true, model: route.model, route: route.egress ? 'egress' : 'domain', backend: route.backend, requestSha256: rawSha256, findings, origin: auth.instanceClass === 'authoring' ? 'authoring-instance' : 'personal-instance',
+        compositionHash: auth.compositionHash ?? null, domainOnly: auth.domainOnly === true, model: route.model, route: route.egress ? 'egress' : 'domain', backend: route.backend, requestSha256: rawSha256, findings, ...(route.rerouted ? { rerouted: true } : {}), origin: auth.instanceClass === 'authoring' ? 'authoring-instance' : 'personal-instance',
       } });
     } catch {
       this.log({ level: 'alert', event: 'model.request-audit-failed', tenantId: auth.tenantId, instanceId: auth.instanceId });
@@ -317,22 +466,145 @@ export class ModelGatewayService {
     }
   }
 
-  /** Egress routes only: refuse on any identifier; every decision is audited first (fail closed). */
-  async checkEgress(auth: GatewayAuth, route: ResolvedRoute, body: unknown): Promise<void> {
-    if (!route.egress) return;
+  /** Rule findings with the (tenant, instance) rule cache; more than 64 Ki uncached characters go to the worker pool. */
+  private async ruleScan(auth: GatewayAuth, body: unknown): Promise<EgressHit[]> {
+    const plan = planScan(body);
+    const scope = scopeKey({ tenantId: auth.tenantId, instanceId: auth.instanceId });
+    const keys = plan.texts.map((t) => this.ruleCache.key(t));
+    const results: (TextHits | undefined)[] = keys.map((k) => this.ruleCache.getByKey(scope, k));
+    const missing = plan.texts.flatMap((t, i) => (results[i] === undefined ? [i] : []));
+    const chars = missing.reduce((n, i) => n + plan.texts[i]!.length, 0);
+    const scanned = chars > MAIN_THREAD_SCAN_CHARS && this.deps.scanOffload !== undefined ? await this.deps.scanOffload(missing.map((i) => plan.texts[i]!)) : missing.map((i) => scanText(plan.texts[i]!, this.deps.formats));
+    if (scanned.length !== missing.length) throw new Error('scan result count');
+    missing.forEach((i, k) => {
+      results[i] = scanned[k]!;
+      this.ruleCache.setByKey(scope, keys[i]!, scanned[k]!);
+    });
+    return combinePlan(plan, results as TextHits[]);
+  }
+
+  /**
+   * Review units of an egress request (spec 022 AC5): every unit except those of assistant messages this backend itself
+   * produced for this instance (provider origin) — content and tool call names / arguments only; a tool call's raw
+   * arguments view only when its digest equals the recorded raw arguments.
+   */
+  private egressUnits(auth: GatewayAuth, route: ResolvedRoute, body: unknown): { units: string[]; providerOrigin: number } {
+    const c = new UnitCollector();
+    let providerOrigin = 0;
+    const scope = scopeKey({ tenantId: auth.tenantId, instanceId: auth.instanceId, backend: route.backend });
+    const b = body as { messages?: unknown };
+    const rest: Record<string, unknown> = { ...(b as Record<string, unknown>) };
+    const extra: string[] = [];
+    if (Array.isArray(b.messages)) {
+      rest.messages = b.messages.map((m: unknown) => {
+        const msg = m as { role?: unknown; content?: unknown; tool_calls?: unknown } | null;
+        if (msg?.role !== 'assistant') return m;
+        const f = originForm(msg);
+        if (f === undefined) return m;
+        const origin = this.originCache.get(scope, f.form);
+        if (origin === undefined) return m;
+        providerOrigin++;
+        const { content: _c, tool_calls: _t, ...others } = msg as Record<string, unknown>;
+        f.rawArgs.forEach((raw, k) => {
+          if (origin.args[k] !== this.originCache.key(raw)) extra.push(raw);
+        });
+        return others;
+      });
+    }
+    c.value(rest);
+    for (const raw of extra) c.string(raw, { rawView: 'only' });
+    return { units: c.units().map((u) => u.text), providerOrigin };
+  }
+
+  /**
+   * Egress routes (spec 013 AC4, spec 022 AC4 / AC8): non-text content → rules (cached, worker above 64 Ki) → supervisor
+   * review of the uncached units → handle aliases with the outbound re-check → `egress.allowed`. Every refusal is audited
+   * first; an audit failure, and any other exception (cache, units, aliases, stack overflow), refuses (fail closed).
+   */
+  async checkEgress(auth: GatewayAuth, route: ResolvedRoute, body: unknown): Promise<EgressDecision> {
+    if (!route.egress) return { forward: body, aliases: new Map() };
+    const base = { instanceId: auth.instanceId, model: route.model, backend: route.backend };
+    const deny = async (rules: EgressHit[], code: string, message: string, review?: ReviewCounts) => {
+      await this.deps.audit.record({ type: 'egress.denied', tenantId: auth.tenantId, actor: 'system', target: auth.instanceId, after: { ...base, rules, ...(review ? { review } : {}) } });
+      this.log({ level: 'warn', event: 'egress.denied', tenantId: auth.tenantId, instanceId: auth.instanceId, model: route.model, rules: rules.map((h) => h.rule) });
+      return new GatewayError(403, code, message, rules.map((h) => h.rule));
+    };
     try {
+      const t0 = this.now();
       // Content the rules cannot read (images, audio, files: base64) never leaves (security review M1).
-      const hits = unscannableParts(body) > 0 ? [{ rule: 'non-text-content', count: unscannableParts(body) }] : scanRequest(body, this.deps.formats);
-      const after = { instanceId: auth.instanceId, model: route.model, backend: route.backend, ...(hits.length > 0 ? { rules: hits } : {}) };
-      await this.deps.audit.record({ type: hits.length > 0 ? 'egress.denied' : 'egress.allowed', tenantId: auth.tenantId, actor: 'system', target: auth.instanceId, after });
-      if (hits.length > 0) {
-        this.log({ level: 'warn', event: 'egress.denied', tenantId: auth.tenantId, instanceId: auth.instanceId, model: route.model, rules: hits.map((h) => h.rule) });
-        throw new GatewayError(403, 'egress_denied', '请求包含真实标识，已拒绝出域', hits.map((h) => h.rule));
+      const unscannable = unscannableParts(body);
+      if (unscannable > 0) throw await deny([{ rule: 'non-text-content', count: unscannable }], 'egress_denied', '请求包含真实标识，已拒绝出域');
+      const findings = await this.ruleScan(auth, body);
+      const ruleMs = this.now() - t0;
+      if (findings.length > 0) throw await deny(findings, 'egress_denied', '请求包含真实标识，已拒绝出域');
+
+      // Supervisor review of what neither the provider produced nor the cache knows.
+      const t1 = this.now();
+      const { units, providerOrigin } = this.egressUnits(auth, route, body);
+      const scope = scopeKey({ tenantId: auth.tenantId, instanceId: auth.instanceId });
+      const review: ReviewCounts = { units: units.length, cached: 0, providerOrigin, flagged: 0, version: SUPERVISOR_PROMPT_VERSION };
+      const todo: string[] = [];
+      let flagged = false;
+      for (const u of units) {
+        const hit = this.reviewCache.get(scope, u);
+        if (hit === undefined) todo.push(u);
+        else {
+          review.cached++;
+          if (hit.identifiers) {
+            flagged = true;
+            review.flagged++;
+          }
+        }
       }
+      if (!flagged && todo.length > 0) {
+        let verdicts: UnitVerdict[];
+        try {
+          if (this.deps.supervisor === undefined) throw new ReviewFailed('backend');
+          verdicts = await this.deps.supervisor.review(auth.tenantId, todo, t1 + (this.deps.egressDeadlineMs ?? 5000));
+          if (verdicts.length !== todo.length) throw new ReviewFailed('malformed');
+        } catch (error) {
+          if (!(error instanceof ReviewFailed)) throw error;
+          throw await deny([{ rule: 'review-failed', count: 1 }], 'egress_review_failed', '出域复核失败，已拒绝', review);
+        }
+        verdicts.forEach((v, i) => {
+          if (v.cacheable) this.reviewCache.set(scope, todo[i]!, { injection: v.injection, identifiers: v.identifiers });
+          if (v.identifiers) review.flagged++;
+        });
+      }
+      const reviewMs = this.now() - t1;
+      if (review.flagged > 0) throw await deny([{ rule: 'supervisor-identifier', count: review.flagged }], 'egress_denied', '请求包含真实标识，已拒绝出域', review);
+
+      // Handle aliases and the outbound re-check (R19 (b)).
+      let rewritten: ReturnType<EgressAliases['rewrite']>;
+      try {
+        rewritten = this.aliases.rewrite(auth.tenantId, auth.instanceId, body);
+      } catch (error) {
+        if (!(error instanceof AliasCheckFailed)) throw error;
+        throw await deny([{ rule: 'alias-check', count: 1 }], 'egress_check_failed', '出域检查失败，已拒绝', review);
+      }
+      const t2 = this.now();
+      await this.deps.audit.record({ type: 'egress.allowed', tenantId: auth.tenantId, actor: 'system', target: auth.instanceId, after: { ...base, review } });
+      this.deps.onTiming?.({ ruleMs, reviewMs, auditMs: this.now() - t2, units: review.units, cached: review.cached, providerOrigin });
+      return { forward: rewritten.body, aliases: rewritten.map, findings };
     } catch (error) {
       if (error instanceof GatewayError) throw error;
-      this.log({ level: 'alert', event: 'egress.check-failed', tenantId: auth.tenantId, instanceId: auth.instanceId });
+      this.log({ level: 'alert', event: 'egress.check-failed', tenantId: auth.tenantId, instanceId: auth.instanceId, error: error instanceof Error ? error.name : 'unknown' });
       throw new GatewayError(403, 'egress_check_failed', '出域检查失败，已拒绝');
+    }
+  }
+
+  /**
+   * Spec 022 AC5 (security review H1 / M5 / N2): after an egress route completed successfully, the assistant message it
+   * returned (aliases restored) is recorded as this backend's own output for this instance. Domain routes never record.
+   */
+  recordProviderOrigin(auth: GatewayAuth, route: ResolvedRoute, message: { content?: unknown; tool_calls?: unknown }): void {
+    if (!route.egress) return;
+    try {
+      const f = originForm(message);
+      if (f === undefined) return;
+      this.originCache.set(scopeKey({ tenantId: auth.tenantId, instanceId: auth.instanceId, backend: route.backend }), f.form, { args: f.rawArgs.map((a) => this.originCache.key(a)) });
+    } catch {
+      // Not recording only means the next request reviews these units again.
     }
   }
 

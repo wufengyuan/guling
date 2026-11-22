@@ -26,6 +26,7 @@ const callCount = (text: string) => (text.split('\n').filter((l) => !/^\s*(impor
  */
 export const EXCEPTIONS: Record<string, { reason: string; calls: number }> = {
   'apps/connectors/synthetic-clinical/src/data.ts': { reason: '非密码用途：合成连接器的数据种子', calls: 2 },
+  'apps/connectors/data-lake/src/compile.ts': { reason: '非密码用途：合成数据源的诊疗组分配（规格 027，规格 021 原语清单登记的例外）', calls: 1 },
   'apps/runtime-host/src/host.ts': { reason: '非密码用途：共享密钥与附着令牌等长后 timingSafeEqual（DSH 镜像内，不访问数据库）', calls: 1 },
   'packages/core/src/runtime-pool.ts': { reason: '非密码用途：实例路由键', calls: 1 },
   'packages/db/src/migrate.ts': { reason: '非密码用途：迁移文件校验和', calls: 2 },
@@ -34,6 +35,7 @@ export const EXCEPTIONS: Record<string, { reason: string; calls: number }> = {
   'packages/db/src/role-password.ts': { reason: '协议：PostgreSQL SCRAM-SHA-256 验证子', calls: 4 },
   'tools/forensics/src/verify.ts': { reason: '离线校验工具：单文件、只用 node: 内置模块，按包内算法标识分派（含 SM 全部路径）', calls: 13 },
   'packages/secrets/src/file.ts': { reason: '只在 NODE_ENV=development / test：本地 Transit 替身（intl）', calls: 5 },
+  'packages/sim-model/src/server.ts': { reason: '测试替身：脚本化监督按本地栈的哨兵种子重新生成哨兵（规格 022，intl HMAC，仅本地栈与测试）', calls: 1 },
   'packages/kernel-contract/src/tool-server.ts': { reason: '测试替身：契约测试的工具服务器（凭据的短摘要只用于日志比较）', calls: 1 },
   'tools/stack/src/env.ts': { reason: '运维工具：intl 审计公钥（Ed25519）的 SHA-256 指纹显示', calls: 1 },
   'tools/stack/src/openbao.ts': { reason: '运维工具：intl 审计公钥指纹与快照文件校验和', calls: 2 },

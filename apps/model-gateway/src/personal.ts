@@ -74,7 +74,7 @@ export class OutsideTurnAudit {
 const stampError = (status: number, code: string) => new GatewayError(status, code, status === 503 ? '标注核对暂不可用' : '请求标注无效');
 
 export async function listenPersonal(svc: ModelGatewayService, backends: Backends, o: PersonalListenerOptions): Promise<Listening> {
-  const handlers = gatewayHandlers(svc, backends);
+  const handlers = gatewayHandlers(svc, backends, o.log);
   const now = o.now ?? Date.now;
   const outside = new OutsideTurnAudit(o.audit, o.log, now);
   const flushTimer = setInterval(() => void outside.flush(), 60_000);

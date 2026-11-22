@@ -11,8 +11,8 @@ import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { ModelGatewayService, RateLimiter, compileFormats, idCardCheckDigit } from '@guling/core';
-import { deriveKey, Ed25519TokenSigner, HANDLES_INFO, sessionColumnInfo, TENANT_COLUMN_INFO } from '@guling/crypto';
+import { ModelGatewayService, RateLimiter, Supervisor, compileFormats, idCardCheckDigit, scriptedSupervisorReply } from '@guling/core';
+import { deriveKey, Ed25519TokenSigner, HANDLES_INFO, sessionColumnInfo, TENANT_COLUMN_INFO, testSuite } from '@guling/crypto';
 import { FileDekWrapper } from '@guling/secrets';
 import { Database, PgAuditSink, PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from '@guling/db';
 import { localDbConfig, localHandleMasterKey, localKekDir } from '@guling/db/local';
@@ -144,6 +144,8 @@ beforeAll(async () => {
     ]),
     egressEnabled: true,
     defaultLocal: { backend: 'sim', model: 'sim-orchestrator' },
+    // Spec 022: egress is reviewed by the (scripted, in-process) supervisor.
+    supervisor: new Supervisor({ backend: { complete: async (req) => scriptedSupervisorReply(req.user, new Uint8Array(32).fill(7), (k, d) => testSuite().hmac(k, d)).text }, canarySeed: new Uint8Array(32).fill(7), suite: testSuite(), initialServiceMs: 5 }),
     log: gwLog,
   });
   gateway = await listenGateway(svc, { sim: { url: sim.url }, 'openai-compatible': { url: sim.url } }, 0, '127.0.0.1', gwLog);
