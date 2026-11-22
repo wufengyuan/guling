@@ -113,7 +113,7 @@ describe(`DSH ${VERSION} 插件行加载的包（规格 050 T001）`, () => {
     expect(own.tools).toContain('e5_own');
     expect(restricted(own, ['@guling-e2e/e5-ownref', '@guling-e2e/e5-own'])).toEqual([]);
     expect(restricted(own, ['@guling-e2e/e5-ownref'])).toEqual(['e5-own-row']);
-  });
+  }, 360_000); // three real-DSH preparations in one case (about 150 s on the development machine)
 
   it('REQ-KER-011 分组与包含行在 --dump-config 中的形态', async () => {
     const p = await observe('@guling-e2e/e6-group', 'e6');
