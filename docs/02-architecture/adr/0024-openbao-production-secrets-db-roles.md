@@ -298,3 +298,11 @@ REQ-OPS-004 要求"生产密钥全部在 KMS"。现状见规格 019 设计"现�
 > 步骤 4.8（规格 027，ADR-0032）起：运行时主机仍不接 OpenBao；连接器默认不接，经部署声明为 OpenBao 客户端的连接器（目前只有 `connector-lake`）例外：它只经 OpenBao 的专用监听访问（compose 中为内部网络 `connsecrets` 上的地址，证书 SAN 为该地址；该网络只有 OpenBao 与此类连接器），AppRole 绑定其 `/32`，策略只读 `platform/data/connector-lake/sources/*` 并继承对 `metadata` / `delete` / `destroy` 的显式拒绝。不可信的连接器（如合成连接器）不加入 `connsecrets`。
 >
 > 实施核实（规格 027 T008）：OpenBao 2.4 的 tcp 监听没有按路径限制的选项，专用监听同样暴露未认证端点（`sys/unseal`、`sys/init`、`sys/generate-root` 等），以审计设备监控（告警随 4.7，见 R50）。
+
+## 补充（2026-11-22，ADR-0027，步骤 4.4，规格 022）
+
+- 策略：主体 model-gateway，路径模式 `platform/data/model-gateway/*`，能力 `["read"]`（与规格 021 的同一行，已由 4.3c 加入）。
+- KV 条目：
+  - `platform/model-gateway/peer-public-keys`：数据平面与 server 的服务令牌公钥，字段 `ed25519`、`serverEd25519`（国密另有 `sm2`、`serverSm2`）；由引导写入，轮换后以 `pnpm secrets:peer-keys model-gateway` 更新，网关每 60 秒读取。
+  - `platform/model-gateway/backends/<名称>`：平台后端密钥，字段 `api_key`；由 `guling-ops` 写入，网关启动时读取。
+  - `platform/model-gateway/canary-seed`：监督哨兵种子（32 字节，字段 `seed`）；由引导在安装时生成，网关启动时读取。

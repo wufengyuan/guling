@@ -103,3 +103,10 @@ related: [REQ-MOD-001, REQ-MOD-002, REQ-MOD-003, REQ-EGR-001, REQ-EGR-002, REQ-E
 ## 修订（ADR-0026，规格 021，2026-11-22）
 
 实例模型凭据增加 `glm4_<实例 id>.<模型列表>.<版本>.<SM2 签名 r ‖ s>`（国密模式，签名对象 `guling-model-token-v4\0<id>\0<list>`）；`kernel_instances.model_key_alg` 记录实例所用算法，网关要求凭据前缀与之一致；切换后 24 小时内仍接受切换前签发、实例行为 `ed25519` 的 `glm3_`（窗口由数据库时间判定，`auth_model_instance` 的 `legacy_ok`），之后为 `legacy-token`。不改变本 ADR 的决策，只改变凭据格式；第一部分（步骤 4.3c）`intl` 下只签发 `glm3_`。
+
+## 补充（ADR-0027，规格 022，2026-11-22）
+
+- 网关对内核的接口只在内核侧网络地址上监听；另有复核接口 `POST /internal/review` 只在 app 网络地址上监听，只接受数据平面（`typ: review`）与 server（`typ: doc-review`）的服务令牌，生产、非生产、个人与创作监听对 `/internal/*` 一律返回 404。
+- 后端由固定的四个种类改为部署按名称登记（`MODEL_BACKENDS_FILE`：`kind`、`url`、`egress`、`auth`，取代 `BACKENDS`）。`egress: false` 的后端地址必须解析为环回、私有网段或允许名单中的主机，连接时钉住。"实际出域 = 后端声明 ∪ 目录标志"不变；是否进入出域管线只取决于解析后的后端在该文件中是否 `egress: false`。
+- 出域判定的顺序为：规则 → 本地监督复核 → 句柄别名与出站复查 → 审计 → 转发。监督复核失败或超时即拒绝（403 `egress_review_failed`）。
+- 网关对后端的请求改用 `node:http(s)`（自定义 `lookup`），不跟随重定向。

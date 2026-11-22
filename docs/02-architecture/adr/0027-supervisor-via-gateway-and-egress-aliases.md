@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-11-15
+date: 2026-11-22
 related: [REQ-EGR-003, REQ-DP-005, NFR-SEC-004, NFR-PERF-003, REQ-MOD-001, REQ-DP-004, NFR-CMP-001, ADR-0018, ADR-0019, ADR-0020, ADR-0024, ADR-0026]
 amends: [ADR-0019, ADR-0020, ADR-0024]
 ---
@@ -94,7 +94,7 @@ amends: [ADR-0019, ADR-0020, ADR-0024]
   - 对端公钥条目 `platform/model-gateway/peer-public-keys`（字段 `ed25519`，4.3c 之后另有 `sm2`）由 4.4 的引导与运维命令写入。
   - 平台后端密钥放在 `platform/model-gateway/backends/<名称>`。
 
-## 对既有 ADR 的修订（本 ADR 接受时写入被修订的 ADR）
+## 对既有 ADR 的修订（已写入：ADR-0019、ADR-0020、ADR-0024 的"补充（ADR-0027）"节，2026-11-22）
 
 - **ADR-0019**（后果一节增加一条）："步骤 4.4 起（ADR-0027）：句柄只在域内以原值出现。发往域外模型的请求中，句柄由模型网关按会话改写为别名，响应中的别名还原后才交给内核。同一实例上前缀逐字节相同的会话共用别名；内容本身的准标识关联不受影响（R19 (b) 剩余）。"
 - **ADR-0020**（增加补充节"补充（ADR-0027，规格 022）"），共四条：
