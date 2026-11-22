@@ -70,6 +70,9 @@ pnpm e2e:install      # 首次：把 Chromium 装到仓库内 .tools/ms-playwrig
 pnpm e2e              # 浏览器端到端（需已 stack:up）
 pnpm bench:pep        # PEP 性能基准（NFR-PERF-002，需本地数据库）
 BENCH_SCENARIO=data pnpm bench:pep   # 数据网关自身开销基准（规格 044 E8，需本地数据库）
+pnpm bench:supervisor      # 本地监督模型的注入 / 出域标识检出与误报（规格 022 AC7）
+pnpm bench:egress [--listener personal|production]   # NFR-PERF-003 出域复核并发基准（规格 022 AC11）
+pnpm secrets:peer-keys model-gateway   # 写入网关对端公钥（规格 022）
 pnpm secrets:data-source put <租户代码> <引用>   # 从标准输入把数据源凭据写入 OpenBao（不回显；规格 044）
 pnpm secrets:data-source list <租户代码>         # 只列出该租户的数据源凭据引用（从不显示值）
 pnpm secrets:lake-source put|show-version <数据源>   # 数据湖连接器各分级角色口令写入 OpenBao（标准输入，不回显；规格 027）
