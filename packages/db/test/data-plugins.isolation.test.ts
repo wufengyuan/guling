@@ -4,7 +4,8 @@
 // data_tool_catalog, the evidence and reconciliation functions and the role grants. Synthetic data only.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Database, migrate, type Tx } from '../src/index.ts';
+import { dataPlugins } from '@guling/core';
+import { Database, migrate, PgRevealDataToolSource, type Tx } from '../src/index.ts';
 import { localDbConfig } from '../src/local.ts';
 import { seedTenant, type Seed } from './envelope-fixtures.ts';
 
@@ -436,5 +437,34 @@ describe('替换的函数与授予', () => {
       expect(r.rows[0]!.cfg, fn).toEqual(['search_path=pg_catalog, public, pg_temp']);
       expect(r.rows.filter((x) => x.ok).map((x) => x.role).toSorted(), fn).toEqual(granted);
     }
+  });
+});
+
+describe('AC15 数据插件句柄的显示复判（规格 023，迁移 0038 reveal_data_tool）', () => {
+  it('REQ-DP-004 dp 命名空间的显示复判', async () => {
+    const h = await healthy(A);
+    const declared = { name: 'list_ward_patients', kind: 'read', level: 'L2', purposes: ['clinical'], identifiers: { 'rows[].patient_id': 'patient' }, scopeSupport: 'none', resultFormat: 'structured' };
+    const confirmed = { level: 'L2', purposes: ['clinical'], scopeSupport: 'none', identifiers: { 'rows[].patient_id': 'patient' } };
+    const sig = hash32('list_ward_patients-sig');
+    await asTenant(A, (tx) =>
+      tx.query(
+        `insert into data_tools (id, tenant_id, install_id, archive_sha256, version_source, version_id, server, tool, declared, observed, observed_signature, observed_at, state, confirmed, confirmed_signature, confirmed_by, confirmed_at)
+         values ($1, $2, $3, $4, 'tenant', $5, 'synth', 'list_ward_patients', $6, $7, $8, now(), 'confirmed', $9, $8, $10, now())`,
+        [randomUUID(), A.tenantId, h.installId, h.e.sha, h.e.versionId, JSON.stringify(declared), JSON.stringify({ name: 'list_ward_patients', description: '合成', inputSchema: {} }), sig, JSON.stringify(confirmed), A.admin],
+      ),
+    );
+    const src = new PgRevealDataToolSource(dataPlane);
+    const now = await src.now(A.tenantId, h.s.sessionId, h.m, 'list_ward_patients');
+    expect(now).toMatchObject({ refusal: null, descriptor: { connector: dataPlugins.dataHandleNamespace(h.installId), name: dataPlugins.dataToolInternalName(h.m, 'list_ward_patients'), identifiers: { 'rows[].patient_id': 'patient' } } });
+    // Another tenant's context sees nothing; an unknown tool or mount is undefined.
+    expect(await src.now(B.tenantId, h.s.sessionId, h.m, 'list_ward_patients')).toBeUndefined();
+    expect(await src.now(A.tenantId, h.s.sessionId, h.m, 'nope')).toBeUndefined();
+    // Source disabled → the definer function's refusal (not permitted at reveal).
+    await asTenant(A, (tx) => tx.query("update data_sources set state = 'disabled', disabled_reason = 'outside-allowlist' where id = $1", [h.src]));
+    expect((await src.now(A.tenantId, h.s.sessionId, h.m, 'list_ward_patients'))?.refusal).toBe('data-plugin-unavailable');
+    await asTenant(A, (tx) => tx.query("update data_sources set state = 'active', disabled_reason = null where id = $1", [h.src]));
+    // Signature changed (observation no longer the confirmed one) → no tool.
+    await owner.withOwner((tx) => tx.query("update data_tools set observed_signature = $2 where install_id = $1 and tool = 'list_ward_patients'", [h.installId, hash32('changed')]));
+    expect(await src.now(A.tenantId, h.s.sessionId, h.m, 'list_ward_patients')).toBeUndefined();
   });
 });

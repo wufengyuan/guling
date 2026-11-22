@@ -16,6 +16,24 @@ describe('REQ-TEN-001 接口由 OpenAPI 文档驱动（ADR-0015）', () => {
     await app.close();
   });
 
+  it('REQ-DP-004 显示路由按 internal.yaml 注册与校验', async () => {
+    const app = await buildApp(stubDeps(), { cookieSecure: false, logLevel: 'silent' });
+    const doc = loadOpenApi('internal');
+    const ops = operations(doc).filter((op) => op.operation.operationId === 'revealSessionHandles' || op.operation.operationId === 'revealApprovalHandles');
+    expect(ops.map((op) => `${op.method} ${op.path}`).toSorted()).toEqual(['post /api/approvals/{approvalId}/handle-reveals', 'post /api/sessions/{sessionId}/handle-reveals']);
+    for (const op of ops) expect(app.hasRoute({ method: 'POST', url: op.path.replace(/\{([^}]+)\}/g, ':$1') })).toBe(true);
+    // Unauthenticated: 401; logged in, a body outside the schema is 400 before the handler runs.
+    const sid = '00000000-0000-4000-8000-000000000000';
+    expect((await app.inject({ method: 'POST', url: `/api/sessions/${sid}/handle-reveals`, payload: { handles: [`h_${'a'.repeat(20)}`] } })).statusCode).toBe(401);
+    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { tenantCode: 'demo', login: 'alice', password: 'secret-password-1' } });
+    const cookie = `guling_session=${login.cookies.find((c) => c.name === 'guling_session')!.value}`;
+    for (const payload of [{}, { handles: [] }, { handles: ['h_bad'] }, { handles: [`h_${'a'.repeat(20)}`], extra: 1 }, { handles: Array.from({ length: 21 }, (_, i) => `h_${'abcdefghijklmnopqrstu'[i]!.repeat(20)}`) }]) {
+      expect((await app.inject({ method: 'POST', url: `/api/sessions/${sid}/handle-reveals`, headers: { cookie }, payload })).statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    expect((await app.inject({ method: 'POST', url: `/api/approvals/${sid}/handle-reveals`, headers: { cookie }, payload: { handles: [] } })).statusCode).toBe(400);
+    await app.close();
+  });
+
   it('REQ-TEN-005 a session purpose cannot be changed: no operation writes a purpose except creating a session (spec 017 AC1)', () => {
     const doc = loadOpenApi('internal');
     const writers = operations(doc).filter((op) => {

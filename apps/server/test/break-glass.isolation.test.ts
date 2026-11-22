@@ -3,7 +3,7 @@
 import { localDbConfig } from '@guling/db/local';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sha256Hex } from '@guling/crypto';
-import { Database, PgBreakGlassStore, PgToolContextSource } from '@guling/db';
+import { Database, PgAuditSink, PgBreakGlassStore, PgToolContextSource } from '@guling/db';
 import { accessStack, type AccessStack } from './access-stack.ts';
 
 // auth_tool_context belongs to the data plane's role (spec 019).
@@ -187,7 +187,6 @@ describe('REQ-TEN-007 事后审查与报表（规格 017 AC16）', () => {
     expect(trail.some((e) => e.type === 'tool.called' && e.target === session.id)).toBe(true);
     expect((await s.req('GET', `/api/break-glass/${bg.id}/audit`, s.cookies.oa!)).statusCode).toBe(403);
     expect((await s.req('GET', `/api/break-glass/${crypto.randomUUID()}/audit`, s.cookies.aud!)).statusCode).toBe(404);
-
     const leaked = await s.req('POST', `/api/break-glass/${bg.id}/review`, s.cookies.aud!, { outcome: 'appropriate', note: '电话 13800000000 合成' });
     expect([leaked.statusCode, leaked.json().code]).toEqual([400, 'reason-has-identifier']);
     expect(leaked.body).not.toContain('13800000000');
@@ -205,5 +204,20 @@ describe('REQ-TEN-007 事后审查与报表（规格 017 AC16）', () => {
     // Other tenants see nothing.
     expect((await s.db.withTenant(s.otherTenantId, (tx) => tx.query('select 1 from break_glass where id = $1', [bg.id]))).rows).toEqual([]);
     await s.req('DELETE', `/api/sessions/${session.id}`, s.cookies.y!);
+  });
+});
+
+describe('REQ-TEN-007 显示审计进入紧急访问审查（规格 023 AC5）', () => {
+  it('REQ-TEN-007 getBreakGlassAudit 包含 handle.revealed', async () => {
+    const session = await s.session(s.cookies.x!, s.A);
+    const started = await start(s.cookies.x!, session.id);
+    expect(started.statusCode, started.body).toBe(201);
+    const bg = started.json() as { id: string };
+    // As the data plane writes it (its own role, the tenant's chain).
+    await new PgAuditSink(dataPlaneDb).record({ type: 'handle.revealed', tenantId: s.tenantId, actor: s.ids.x!, target: session.id, after: { path: 'session', purpose: 'clinical', policy: 2, scope: 'space', breakGlassId: bg.id, revealed: [`h_${'a'.repeat(20)}`], withheld: [] } });
+    const trail = (await s.req('GET', `/api/break-glass/${bg.id}/audit`, s.cookies.aud!)).json() as { type: string; target: string }[];
+    expect(trail.some((e) => e.type === 'handle.revealed' && e.target === session.id)).toBe(true);
+    await s.req('DELETE', `/api/sessions/${session.id}/break-glass`, s.cookies.x!);
+    await s.req('DELETE', `/api/sessions/${session.id}`, s.cookies.x!);
   });
 });

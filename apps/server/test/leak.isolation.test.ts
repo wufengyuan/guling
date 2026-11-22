@@ -11,10 +11,10 @@ import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { ModelGatewayService, RateLimiter, Supervisor, compileFormats, idCardCheckDigit, scriptedSupervisorReply } from '@guling/core';
+import { ModelGatewayService, RateLimiter, Supervisor, compileFormats, idCardCheckDigit, scriptedSupervisorReply, verifyAuditChain } from '@guling/core';
 import { deriveKey, Ed25519TokenSigner, HANDLES_INFO, sessionColumnInfo, TENANT_COLUMN_INFO, testSuite } from '@guling/crypto';
 import { FileDekWrapper } from '@guling/secrets';
-import { Database, PgAuditSink, PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from '@guling/db';
+import { Database, PgAuditReader, PgAuditSink, PgModelInstanceAuth, PgModelRouteSource, PgUsageSink } from '@guling/db';
 import { localDbConfig, localHandleMasterKey, localKekDir } from '@guling/db/local';
 import { composeDataPlane } from '@guling/data-plane';
 import { FakeKernelAdapter } from '@guling/kernel-contract';
@@ -121,6 +121,8 @@ const gatewayLog: Record<string, unknown>[] = [];
 const responses: string[] = [];
 /** Spec 023 AC12: the two reveal responses (server → client) are an allowed place for the real identifier. */
 const revealResponses: string[] = [];
+/** Spec 023: what the full run leaves for the reveal assertions below (filled by the first test). */
+const run: { doctor?: string; auditor?: string; clinical?: string; session?: string; todo?: string; value?: string; todoValue?: string; headers: Record<string, unknown>[]; identifierLeaks?: string[]; variantsChecked?: boolean } = { headers: [] };
 const sse = new Map<string, string>();
 const cookies = new Set<string>();
 const gwLog = (e: Record<string, unknown>) => void gatewayLog.push(e);
@@ -305,12 +307,14 @@ describe('NFR-SEC-002 全链路泄漏扫描（规格 015 AC3，真实数据库 +
     const realIds = new Set<string>();
     const revealSession = await app.inject({ method: 'POST', url: `/api/sessions/${s}/handle-reveals`, headers: { cookie: doctor }, payload: { handles: [handle] } });
     revealResponses.push(revealSession.body);
+    run.headers.push(revealSession.headers);
     expect(revealSession.statusCode).toBe(200);
     expect(revealSession.headers['cache-control']).toBe('no-store');
     expect(revealSession.headers.pragma).toBe('no-cache');
     const shown = revealSession.json().results[0] as { status: string; value: string };
     expect(shown.status).toBe('revealed');
     realIds.add(shown.value);
+    Object.assign(run, { doctor, clinical, session: s, value: shown.value });
 
     // 4. A write: to-do → approve → executed by the data plane with the server's write-execute token.
     const before = proxies.dataPlaneInternal.tap.headers.length;
@@ -320,6 +324,9 @@ describe('NFR-SEC-002 全链路泄漏扫描（规格 015 AC3，真实数据库 +
     // Spec 023 AC12: the approver sees what the write will run with (to-do route).
     const revealTodo = await app.inject({ method: 'POST', url: `/api/approvals/${todos[0]!.id}/handle-reveals`, headers: { cookie: doctor } });
     revealResponses.push(revealTodo.body);
+    run.headers.push(revealTodo.headers);
+    run.todo = todos[0]!.id;
+    run.todoValue = (revealTodo.json().results[0] as { value?: string }).value;
     expect(revealTodo.statusCode).toBe(200);
     expect(revealTodo.json().results[0]).toMatchObject({ param: 'patient', handle, status: 'revealed', value: shown.value });
     expect((await api('POST', `/api/approvals/${todos[0]!.id}/decision`, doctor, { action: 'approve' })).json()).toMatchObject({ status: 'approved' });
@@ -343,6 +350,7 @@ describe('NFR-SEC-002 全链路泄漏扫描（规格 015 AC3，真实数据库 +
 
     // 6. An auditor's audit query.
     const auditor = await login(AUDITOR.login, AUDITOR.password);
+    run.auditor = auditor;
     const audit = await api('GET', '/api/admin/audit?limit=100', auditor);
     expect(audit.statusCode).toBe(200);
     expect((audit.json() as { type: string }[]).some((r) => r.type === 'tool.write-executed')).toBe(true);
@@ -465,6 +473,8 @@ describe('NFR-SEC-002 全链路泄漏扫描（规格 015 AC3，真实数据库 +
     const control = findings(JSON.stringify(Object.values(proxies).map((p) => p.tap.headers)));
     expect(control.toSorted()).toEqual([...kinds.filter((k) => k !== 'real identifier (revealed)' && k !== 'session cookie' && k !== 'password' && k !== 'deployment key' && k !== 'DEK or derived key'), ...SHAPES.map(([shape]) => shape)].toSorted());
     const leaks = haystacks.flatMap(([name, text]) => findings(text, name).map((what) => `${name}: ${what}`));
+    run.identifierLeaks = leaks.filter((l) => l.endsWith('real identifier (revealed)'));
+    run.variantsChecked = true;
     // Positive control for the identifier: it did travel where it is allowed.
     expect(findings(bodies(proxies.connector.tap.responseBodies))).toContain('real identifier (revealed)');
     expect(revealResponses.join('\n').includes(shown.value)).toBe(true);
@@ -474,5 +484,58 @@ describe('NFR-SEC-002 全链路泄漏扫描（规格 015 AC3，真实数据库 +
     expect(leaks).toEqual([]);
     // The denied egress request never reached the model (review 3.6 L5): the synthetic ID is in no model request body.
     expect(JSON.stringify(sim.requests.map((r) => r.body)).includes(SYNTH_ID)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Spec 023 (step 4.11): the reveal assertions of the run above, each under its acceptance test title.
+
+describe('NFR-PRIV-001 / NFR-SEC-002 句柄显示的泄漏扫描（规格 023 AC12）', () => {
+  it('NFR-PRIV-001 真实标识只出现在允许的位置：内核、模型网关、日志、审计、SSE、全库与 pg_stats 中为 0', () => {
+    expect(run.identifierLeaks, 'the full run above must have completed').toBeDefined();
+    expect(run.identifierLeaks).toEqual([]);
+  });
+
+  it('NFR-SEC-002 显示响应带 no-store，哨兵变体（大小写、全角、分隔符）同样为 0', () => {
+    expect(run.headers).toHaveLength(2);
+    for (const h of run.headers) {
+      expect(h['cache-control']).toBe('no-store');
+      expect(h.pragma).toBe('no-cache');
+    }
+    expect(run.variantsChecked).toBe(true);
+    expect(run.identifierLeaks).toEqual([]);
+  });
+});
+
+describe('REQ-APR-001 / REQ-TEN-005 / REQ-AUD-001 句柄显示（真实数据库，规格 023 AC4 / AC6 / AC8）', () => {
+  it('REQ-APR-001 待办显示（真实数据库）：tool_writes.args 解密、他人待办 404、非 pending 409', async () => {
+    expect(run.todo).toBeDefined();
+    // tool_writes.args decrypted by the data plane under the column keyring: the to-do route showed the same value.
+    expect(run.todoValue).toBe(run.value);
+    const other = await app.inject({ method: 'POST', url: `/api/approvals/${run.todo}/handle-reveals`, headers: { cookie: run.auditor! } });
+    expect(other.statusCode).toBe(404);
+    // The to-do was approved during the run: no longer pending.
+    const settled = await app.inject({ method: 'POST', url: `/api/approvals/${run.todo}/handle-reveals`, headers: { cookie: run.doctor! } });
+    expect([settled.statusCode, settled.json().code]).toEqual([409, 'approval-not-pending']);
+  });
+
+  it('REQ-TEN-005 research 与 qc_audit 会话显示 403 并写 handle.reveal-denied', async () => {
+    for (const purpose of ['research', 'qc_audit']) {
+      const created = await app.inject({ method: 'POST', url: '/api/sessions', headers: { cookie: run.doctor! }, payload: { spaceId: run.clinical, purpose } });
+      expect(created.statusCode).toBe(201);
+      const id = created.json().id as string;
+      const r = await app.inject({ method: 'POST', url: `/api/sessions/${id}/handle-reveals`, headers: { cookie: run.doctor! }, payload: { handles: [`h_${'a'.repeat(20)}`] } });
+      expect([r.statusCode, r.json().code]).toEqual([403, 'reveal-purpose']);
+      const denied = (await owner.withOwner((tx) => tx.query<{ payload: string }>("select payload from audit_events where tenant_id = $1 and type = 'handle.reveal-denied' and target = $2", [tenantId, id]))).rows;
+      expect(denied.map((d) => JSON.parse(d.payload).after.reason)).toEqual(['reveal-purpose']);
+      await app.inject({ method: 'DELETE', url: `/api/sessions/${id}`, headers: { cookie: run.doctor! } });
+    }
+  });
+
+  it('REQ-AUD-001 显示审计入链且链校验通过', async () => {
+    const rows = await new PgAuditReader(owner).rows(tenantId);
+    expect(rows.filter((r) => r.type === 'handle.revealed' && r.target === run.session).length).toBeGreaterThanOrEqual(2);
+    expect(verifyAuditChain(tenantId, rows)).toMatchObject({ ok: true });
+    expect(JSON.stringify(rows.filter((r) => r.type.startsWith('handle.')))).not.toContain(run.value!);
   });
 });
