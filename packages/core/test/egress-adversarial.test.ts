@@ -53,9 +53,11 @@ describe('REQ-EGR-002 对抗语料（规格 022 AC9）', () => {
     // its equal elements scanned once, while 4 MiB exceeds the nested-JSON limit and is read as text — the request-level
     // times of that construct compare two different paths.
     for (const c of CONSTRUCTS) {
-      const small = plain(c, 128 * KIB);
       const large = plain(c, 4 * KIB * KIB);
-      scanText(small, FORMATS);
+      // The 128 KiB side is 32 different slices of the same text (one 128 KiB string scanned 32 times would stay in the
+      // CPU caches and make the comparison about memory, not about the algorithm).
+      const smalls = Array.from({ length: 32 }, (_, k) => large.slice(k * 128 * KIB, (k + 1) * 128 * KIB));
+      scanText(smalls[0]!, FORMATS);
       // Interleaved rounds — one 4 MiB scan, then 32 scans of 128 KiB — so both sides see the same host load (this file
       // runs beside other test files and agents); the ratio of the least disturbed round counts.
       // Up to 5 rounds, stopping at the first round within the bound: host load only ever lengthens one side of a round,
@@ -64,7 +66,7 @@ describe('REQ-EGR-002 对抗语料（规格 022 AC9）', () => {
       for (let round = 0; round < 5 && !ratios.some((r) => r <= 48); round++) {
         const l = time(() => scanText(large, FORMATS));
         let s = 0;
-        for (let k = 0; k < 32; k++) s += time(() => scanText(small, FORMATS));
+        for (const small of smalls) s += time(() => scanText(small, FORMATS));
         ratios.push(l / Math.max(s / 32, 0.05));
       }
       expect(Math.min(...ratios), c.name).toBeLessThanOrEqual(48);
