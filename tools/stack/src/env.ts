@@ -12,7 +12,7 @@ import { CONNECTOR_LAKE_APPROLE_FILES, LAKE_SECRET_KEYS, lakeSecretFiles } from 
  */
 // RUNTIME_HOST_SECRET_NP: the non-production runtime host (spec 038 design 8), different from RUNTIME_HOST_SECRET.
 // Spec 039: one secret per personal host (p1, p2, the red-team prt) and the Valkey `stamp` user's password.
-const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY', 'RUNTIME_HOST_SECRET_P1', 'RUNTIME_HOST_SECRET_P2', 'RUNTIME_HOST_SECRET_PRT', 'VALKEY_STAMP_PASSWORD', 'VALKEY_PKGSTAMP_PASSWORD', 'PG_PKGSRC_PASSWORD', 'RUNTIME_HOST_SECRET_PI', 'MARKET_PATH_HMAC_KEY', 'RUNTIME_HOST_SECRET_PN1', 'VALKEY_DGATE_PASSWORD', 'SYNTH_PG_RO_PASSWORD', 'SYNTH_FHIR_TOKEN', ...LAKE_SECRET_KEYS] as const;
+const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'RUNTIME_HOST_SECRET_EXEC', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY', 'RUNTIME_HOST_SECRET_P1', 'RUNTIME_HOST_SECRET_P2', 'RUNTIME_HOST_SECRET_PRT', 'VALKEY_STAMP_PASSWORD', 'VALKEY_PKGSTAMP_PASSWORD', 'PG_PKGSRC_PASSWORD', 'RUNTIME_HOST_SECRET_PI', 'MARKET_PATH_HMAC_KEY', 'RUNTIME_HOST_SECRET_PN1', 'VALKEY_DGATE_PASSWORD', 'SYNTH_PG_RO_PASSWORD', 'SYNTH_FHIR_TOKEN', ...LAKE_SECRET_KEYS] as const;
 export const RETIRED_ENV_KEYS = ['PG_APP_PASSWORD', 'MODEL_TOKEN_KEY', 'BAO_ROOT_TOKEN', 'GULING_TOKEN_SECRET'] as const;
 
 /** Spec 016: 64 hex characters each, generated once into .env and never overwritten. */
@@ -130,6 +130,8 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     demo_admin_password: env.DEMO_ADMIN_PASSWORD!,
     runtime_host_secret: env.RUNTIME_HOST_SECRET!,
     runtime_host_secret_np: env.RUNTIME_HOST_SECRET_NP!,
+    // Spec 024: the executor host's own secret (OpenBao platform/server/runtime-host-exec).
+    runtime_host_secret_exec: env.RUNTIME_HOST_SECRET_EXEC!,
     runtime_host_secret_p1: env.RUNTIME_HOST_SECRET_P1!,
     runtime_host_secret_p2: env.RUNTIME_HOST_SECRET_P2!,
     runtime_host_secret_prt: env.RUNTIME_HOST_SECRET_PRT!,

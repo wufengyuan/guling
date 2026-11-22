@@ -363,3 +363,44 @@ describe('REQ-FAC-004 / REQ-TEN-002 非生产运行时宿主（规格 038 设计
     await remove(np.url, 'np-flood-1');
   }, 15_000);
 });
+
+describe('REQ-KER-003 执行者宿主（规格 024 AC21 / AC31 / AC33）', () => {
+  const started: RuntimeHost[] = [];
+  afterAll(async () => {
+    for (const h of started) await h.close();
+  });
+  const T = '11111111-1111-4111-8111-111111111111';
+  const X = '00000000-0000-4000-8000-0000000000e1';
+  const auth = { authorization: `Bearer ${SECRET}`, 'content-type': 'application/json' };
+
+  it('REQ-KER-003 执行者宿主：类别、工作目录接口只在执行者宿主上、启动时清空工作卷、可回收', async () => {
+    expect(parseHostClass('executor')).toBe('executor');
+    const work = mkdtempSync(join(tmpdir(), 'rh-exec-work-'));
+    mkdirSync(join(work, T, '00000000-0000-4000-8000-0000000000aa'), { recursive: true });
+    const base = { secret: SECRET, secrets: {}, rootDir: mkdtempSync(join(tmpdir(), 'rh-exec-')), allowedCommands: [], allowedEntries: [], allowedFlags: [], allowedEnv: [] };
+    await expect(startRuntimeHost({ ...base, hostClass: 'executor' })).rejects.toThrow(/EXECUTOR_WORK_DIR/);
+    await expect(startRuntimeHost({ ...base, hostClass: 'production', executorWorkDir: work })).rejects.toThrow(/EXECUTOR_WORK_DIR/);
+    const ex = await startRuntimeHost({ ...base, hostClass: 'executor', executorWorkDir: work, onRecycle: () => undefined });
+    started.push(ex);
+    // Leftovers of a previous process are gone before the host serves anyone.
+    expect(existsSync(join(work, T, '00000000-0000-4000-8000-0000000000aa'))).toBe(false);
+    expect(((await (await fetch(`${ex.url}/healthz`)).json()) as { class: string }).class).toBe('executor');
+    const put = await fetch(`${ex.url}/executor-work/${T}/${X}`, { method: 'PUT', headers: auth, body: JSON.stringify({ instructions: '固定说明', rootMarker: '.guling-root' }) });
+    expect(put.status).toBe(201);
+    expect(await put.json()).toEqual({ workingDirectory: join(work, T, X) });
+    expect(readFileSync(join(work, T, X, 'AGENTS.md'), 'utf8')).toBe('固定说明');
+    expect((await fetch(`${ex.url}/executor-work/${T}/${X}`, { method: 'PUT', headers: auth, body: JSON.stringify({ instructions: 'x', rootMarker: '.guling-root' }) })).status).toBe(409);
+    expect((await fetch(`${ex.url}/executor-work/${T}/${X}`, { method: 'PUT', headers: auth, body: JSON.stringify({ instructions: 'x', rootMarker: '.guling-root', task: 'x' }) })).status).toBe(400);
+    const purge = await fetch(`${ex.url}/executor-work/purge`, { method: 'POST', headers: auth, body: JSON.stringify({ keep: [] }) });
+    expect(await purge.json()).toEqual({ removed: 1 });
+    expect((await fetch(`${ex.url}/executor-work/${T}/${X}`, { method: 'DELETE', headers: auth })).status).toBe(204);
+    expect((await fetch(`${ex.url}/executor-work/purge`, { method: 'POST' })).status).toBe(401);
+    // Tenant-pinned like the nonprod host: recycle is accepted while nothing runs.
+    expect((await fetch(`${ex.url}/host/recycle`, { method: 'POST', headers: auth })).status).toBe(202);
+    // Other classes never serve the executor work interface.
+    const prod = await startRuntimeHost({ ...base, rootDir: mkdtempSync(join(tmpdir(), 'rh-prod-')), hostClass: 'production' });
+    started.push(prod);
+    expect((await fetch(`${prod.url}/executor-work/purge`, { method: 'POST', headers: auth, body: JSON.stringify({ keep: [] }) })).status).toBe(404);
+    expect((await fetch(`${prod.url}/host/recycle`, { method: 'POST', headers: auth })).status).toBe(404);
+  });
+});

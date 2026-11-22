@@ -74,6 +74,10 @@ networks:
   runtime-dsh-np-sup:
     internal: true
     ipam: { config: [{ subnet: 172.30.124.0/24, ip_range: 172.30.124.128/25 }] }
+  # 规格 024 AC33：执行者宿主 runtime-dsh-exec 的外部监督进程（同 runtime-dsh-np-sup 的形态，R161）
+  runtime-dsh-exec-sup:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.129.0/24, ip_range: 172.30.129.128/25 }] }
   # 规格 039 第 11 节：每个个人运行时宿主独占一个网络（宿主 .20、data-plane .30、模型网关 .40；server 只出站），无外网，
   # 两个个人宿主互相不可达（审查 C1）。isolation profile 的红队宿主在自己的 kernel-prt 上（N3）。
   kernel-p1:
@@ -185,6 +189,9 @@ secrets:
   plugin_runner_p1_sup_key: { file: ./.generated/plugin-runner/plugin-runner-p1-sup.key }
   plugin_runner_p2_sup_key: { file: ./.generated/plugin-runner/plugin-runner-p2-sup.key }
   runtime_dsh_np_sup_key: { file: ./.generated/plugin-runner/runtime-dsh-np-sup.key }
+  # 规格 024：执行者宿主自己的宿主密钥与其监督进程的密钥（stack:up 生成；server 另从 OpenBao 读取）
+  runtime_host_secret_exec: { file: ./.generated/secrets/runtime_host_secret_exec }
+  runtime_dsh_exec_sup_key: { file: ./.generated/plugin-runner/runtime-dsh-exec-sup.key }
   data_plane_public_key: { file: ./.generated/secrets/data_plane_public_key }
   # 规格 044：数据插件运行器（控制密钥、监督密钥、自己的 AppRole、服务端证书含固定的租户）、server / data-plane 的客户端证书、
   # 合成数据源的 CA、证书与凭据（stack:up 生成；数据源凭据另写入 OpenBao 供运行器读取）、data-plane 的 Valkey 用户 dgate。
@@ -239,6 +246,8 @@ volumes:
   seaweed-archive: {}
   dsh-instances: {}
   dsh-instances-np: {} # 规格 038：非生产运行时宿主自己的实例目录（与空间实例分开）
+  dsh-instances-exec: {} # 规格 024：执行者宿主自己的实例目录
+  executor-work: {} # 规格 024 AC21 / AC33：执行者的一次性工作目录，只由 runtime-dsh-exec 挂载（不在 workspaces 中）
   # 规格 038 第 3a 节：每个运行容器的调用目录与 runsc 状态目录（tmpfs 命名卷；root 读写，监督进程经 gid 10002 只读列出）
   plugin-t1-calls: { driver_opts: { type: tmpfs, device: tmpfs, o: "size=32m,uid=0,gid=10002,mode=0750,nosuid,nodev,noexec" } }
   plugin-t1-runsc: { driver_opts: { type: tmpfs, device: tmpfs, o: "size=32m,uid=0,gid=10002,mode=0750,nosuid,nodev,noexec" } }
@@ -598,6 +607,59 @@ services:
       - { source: runtime_dsh_np_sup_key, target: supervisor_key }
     networks:
       runtime-dsh-np-sup: { ipv4_address: 172.30.124.10 }
+
+  # 规格 024 AC21 / AC33（审查修订 M3）：执行者宿主——同一镜像、同一 ADR-0014 基线（不加载第三方代码），在 kernel 网络上
+  # （模型网关与数据平面的生产监听）；按租户固定，POST /host/recycle 后由重启策略拉起，runtime-dsh-exec-sup 确认；
+  # 只挂载 executor-work（不挂载 workspaces）。server 不以 depends_on 等待它。
+  runtime-dsh-exec:
+    image: guling-dsh-runtime:${DSH_VERSION}-dev
+    environment:
+      RUNTIME_HOST_SECRET_FILE: /run/secrets/runtime_host_secret_exec
+      ALLOWED_INSTANCE_SECRETS: GULING_MODEL_KEY
+      HOST_CLASS: executor
+      EXECUTOR_WORK_DIR: /var/lib/guling/executor-work
+      MAX_INSTANCES: "2"
+    secrets:
+      - { source: runtime_host_secret_exec, target: runtime_host_secret_exec }
+    volumes:
+      - dsh-instances-exec:/var/lib/guling/instances
+      - executor-work:/var/lib/guling/executor-work
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=256m"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cgroup_parent: guling-runtime-exec.slice
+    pids_limit: 512
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 2
+    networks: [kernel]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:7070/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: always
+
+  runtime-dsh-exec-sup:
+    <<: *plugin-supervisor
+    depends_on: [runtime-dsh-exec]
+    environment:
+      SUP_MODE: host
+      SUP_BASELINE: "1" # 只有 runtime-host（PID 1）
+      RUNNER_KEY_CHECK: shape
+      SUP_KEY_FILE: /run/secrets/supervisor_key
+      SUP_EXPECT_MEMORY_MAX: "2147483648"
+      SUP_EXPECT_SWAP_MAX: "0"
+      SUP_EXPECT_PIDS_MAX: "512"
+      SUP_EXPECT_CPU_MAX: "200000 100000"
+      LISTEN_HOST: 172.30.129.10
+    volumes:
+      - { type: bind, source: /sys/fs/cgroup/guling-runtime-exec.slice, target: /obs/slice, read_only: true }
+    secrets:
+      - { source: runtime_dsh_exec_sup_key, target: supervisor_key }
+    networks:
+      runtime-dsh-exec-sup: { ipv4_address: 172.30.129.10 }
 
   # 规格 039 第 11 节：个人运行时宿主 p1、p2（各自网络、各自密钥与证书、各自的外部监督进程）；isolation profile 另有红队宿主 prt。
   runtime-dsh-p1:
@@ -1137,6 +1199,11 @@ services:
       MODEL_GATEWAY_URL_NONPROD: http://172.30.21.40:8090/v1
       TOOL_BUS_URL_NONPROD: http://172.30.21.30:8091/mcp
       RUNTIME_HOST_SUPERVISOR_NONPROD: http://172.30.124.10:9444
+      # 规格 024 AC21 / AC33：执行者只在按租户固定的执行者宿主上（宿主密钥经 OpenBao platform/server/runtime-host-exec）
+      RUNTIME_HOSTS_EXECUTOR: ${DSH_VERSION}=http://runtime-dsh-exec:7070
+      RUNTIME_HOST_SUPERVISOR_EXECUTOR: http://172.30.129.10:9444
+      EXECUTOR_POOL_MAX_INSTANCES: "2"
+      EXECUTOR_POOL_IDLE_MINUTES: "10"
       # 规格 039：交互会话只在个人实例上（每宿主密钥经 OpenBao platform/server/runtime-host-p/<宿主 id>）；宿主清单由 stack:up 按 profile 生成
       RUNTIME_HOSTS_PERSONAL: ${RUNTIME_HOSTS_PERSONAL:-runtime-dsh-p1=${DSH_VERSION}@http://172.30.22.20:7070,runtime-dsh-p2=${DSH_VERSION}@http://172.30.23.20:7070}
       RUNTIME_HOST_SUPERVISOR_PERSONAL: ${RUNTIME_HOST_SUPERVISOR_PERSONAL:-runtime-dsh-p1=http://172.30.125.10:9444,runtime-dsh-p2=http://172.30.126.10:9444}
@@ -1219,6 +1286,7 @@ services:
       plugin-t1-sup: {}
       plugin-t2-sup: {}
       runtime-dsh-np-sup: {}
+      runtime-dsh-exec-sup: {} # 规格 024：只出站访问执行者宿主的监督进程
       # 规格 039：只出站访问个人宿主的控制接口与各自的监督进程；固定地址（.10）供冒烟确认 server 在这些网络上不监听（安全审查 L2）
       kernel-p1: { ipv4_address: 172.30.22.10 }
       kernel-p2: { ipv4_address: 172.30.23.10 }
@@ -1343,7 +1411,8 @@ services:
       INTERNAL_HOST: 172.30.10.30
       INTERNAL_PORT: "8092"
       # 规格 027：lake 为统计型连接器（部署事实，写死 statistical 与 l0Tools；4.10 合入时另加 domain: in-domain）
-      CONNECTORS: '[{"name":"synth","url":"http://172.30.30.40:9101/mcp"},{"name":"lake","url":"http://172.30.30.41:9102/mcp","statistical":true,"l0Tools":["icd_lookup"]}]'
+      # 规格 024：连接器是否在域内是部署事实（缺省 external）；合成连接器与合成数据湖都在域内（规格 027 T012）
+      CONNECTORS: '[{"name":"synth","url":"http://172.30.30.40:9101/mcp","domain":"in-domain"},{"name":"lake","url":"http://172.30.30.41:9102/mcp","statistical":true,"l0Tools":["icd_lookup"],"domain":"in-domain"}]'
       # 规格 038：kernel-np 上的第二个 MCP 监听器（试跑实例，监听类别核对）；插件运行容器与监督进程（密钥经 OpenBao）
       MCP_HOST_NP: 172.30.21.30
       PLUGIN_RUNNERS: '[{"id":"plugin-runner-t1","mcp":"http://172.30.110.10:8080/mcp"},{"id":"plugin-runner-t2","mcp":"http://172.30.111.10:8080/mcp"}]'

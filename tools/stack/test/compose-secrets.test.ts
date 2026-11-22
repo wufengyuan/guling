@@ -172,6 +172,6 @@ describe('REQ-OPS-004 数据湖的密钥分布（规格 027 AC3 / T008）', () =
   });
 
   it('data-plane registers lake as statistical with its L0 list fixed', () => {
-    expect(service('data-plane')).toContain('{"name":"lake","url":"http://172.30.30.41:9102/mcp","statistical":true,"l0Tools":["icd_lookup"]}');
+    expect(service('data-plane')).toContain('{"name":"lake","url":"http://172.30.30.41:9102/mcp","statistical":true,"l0Tools":["icd_lookup"],"domain":"in-domain"}');
   });
 });

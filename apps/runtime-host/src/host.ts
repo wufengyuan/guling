@@ -9,18 +9,22 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { KernelError, LaunchPlan, type StdioChannel } from '@guling/kernel-port';
 import { launchLocal, relaunchLocal, resolveInside, type LaunchPolicy } from '@guling/runtime-launcher';
 import { ProcFs } from './procfs.ts';
+import { clearExecutorWork, ExecutorWorkError, prepareExecutorWork, purgeExecutorWork, removeExecutorWork } from './executor-work.ts';
 
 /**
  * Spec 038 design 8: every runtime-host declares its class (`/healthz.class`, checked by the smoke test). The classes
  * are kept apart by separate host secrets, distinct addresses (server startup checks) and the listener-class checks.
  */
-export type HostClass = 'production' | 'nonprod';
+export type HostClass = 'production' | 'nonprod' | 'executor';
 
 /** HOST_CLASS is required: a missing or unknown value refuses to start (fail closed). */
 export function parseHostClass(value: string | undefined): HostClass {
-  if (value === 'production' || value === 'nonprod') return value;
-  throw new Error('HOST_CLASS is required: production or nonprod');
+  if (value === 'production' || value === 'nonprod' || value === 'executor') return value;
+  throw new Error('HOST_CLASS is required: production, nonprod or executor');
 }
+
+/** Spec 024 AC21: the tenant-pinned classes (one tenant at a time, `POST /host/recycle`). */
+const pinnedClass = (c: HostClass) => c === 'nonprod' || c === 'executor';
 
 /** Why the host stopped an instance (`Exit.limit`). */
 export type ExitLimit = 'memory' | 'stdout-rate' | 'output-buffer';
@@ -45,8 +49,10 @@ export interface HostConfig extends LaunchPolicy {
   /** Per-instance stdout rate cap (bytes per second, averaged over a burst of `stdoutBurstSeconds`, default 8). */
   maxStdoutBytesPerSec?: number;
   stdoutBurstSeconds?: number;
-  /** `POST /host/recycle` accepted (nonprod only): called after the response is sent; main exits the process. */
+  /** `POST /host/recycle` accepted (nonprod and executor only): called after the response is sent; main exits the process. */
   onRecycle?: () => void;
+  /** Spec 024 AC21: the executor host's `executor-work` volume (required for HOST_CLASS=executor, absent otherwise). */
+  executorWorkDir?: string;
   /** Process information (default `/proc`; tests pass a fake). */
   proc?: Pick<ProcFs, 'childrenOf' | 'treeRssBytes' | 'readSelf' | 'writeSelf'>;
   log?: (e: Record<string, unknown>) => void;
@@ -156,9 +162,13 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
   const burst = rate === undefined ? 0 : rate * (config.stdoutBurstSeconds ?? 8);
   let recycling = false;
 
-  // A nonprod host serves one tenant at a time (R92): whatever a previous tenant's instances left in the instance root
-  // is removed before this process serves anyone.
-  if (hostClass === 'nonprod') {
+  if (hostClass === 'executor' && config.executorWorkDir === undefined) throw new Error('HOST_CLASS=executor needs EXECUTOR_WORK_DIR (the executor-work volume)');
+  if (hostClass !== 'executor' && config.executorWorkDir !== undefined) throw new Error('EXECUTOR_WORK_DIR is only for HOST_CLASS=executor');
+  // Spec 024 AC31: nothing on a freshly started executor host belongs to a live executor.
+  if (config.executorWorkDir !== undefined) clearExecutorWork(config.executorWorkDir);
+  // A nonprod (or executor) host serves one tenant at a time (R92, R161): whatever a previous tenant's instances left in
+  // the instance root is removed before this process serves anyone.
+  if (pinnedClass(hostClass)) {
     let entries: string[] = [];
     try {
       entries = readdirSync(config.rootDir);
@@ -320,7 +330,7 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
 
       // Spec 038 design 8 (R92): a nonprod host with no instance exits so its restart policy starts a fresh process; the
       // server pins the next tenant only after the supervisor observes the new instance. Production hosts: 404.
-      if (url.pathname === '/host/recycle' && hostClass === 'nonprod') {
+      if (url.pathname === '/host/recycle' && pinnedClass(hostClass)) {
         if (req.method !== 'POST') return send(res, 405, { code: 'method-not-allowed', message: '方法不允许' });
         if (instances.size > 0) return send(res, 409, { code: 'instances-running', message: '宿主上仍有实例' });
         recycling = true;
@@ -329,6 +339,38 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
         return send(res, 202, { recycling: true });
       }
       if (recycling) return send(res, 503, { code: 'recycling', message: '宿主正在重启' });
+
+      // Spec 024 AC21 / AC29 / AC31: the executor host's working directories (other classes: 404).
+      if (url.pathname.startsWith('/executor-work/')) {
+        const dir = config.executorWorkDir;
+        if (hostClass !== 'executor' || dir === undefined) return send(res, 404, { code: 'not-found', message: '接口不存在' });
+        try {
+          if (url.pathname === '/executor-work/purge' && req.method === 'POST') {
+            const body = (await readJson(req, 2_000_000)) as { keep?: unknown };
+            const keep = Array.isArray(body.keep) && body.keep.length <= 10_000 && body.keep.every((k) => k !== null && typeof k === 'object' && typeof (k as { tenantId?: unknown }).tenantId === 'string' && typeof (k as { executorId?: unknown }).executorId === 'string') ? (body.keep as { tenantId: string; executorId: string }[]) : undefined;
+            if (keep === undefined || Object.keys(body).length !== 1) return send(res, 400, { code: 'invalid', message: '请求参数无效' });
+            const removed = purgeExecutorWork(dir, keep);
+            if (removed > 0) log({ msg: 'executor work purged', removed, hostClass });
+            return send(res, 200, { removed });
+          }
+          const m = /^\/executor-work\/([0-9a-f-]{36})\/([0-9a-f-]{36})$/.exec(url.pathname);
+          if (m === null) return send(res, 404, { code: 'not-found', message: '接口不存在' });
+          if (req.method === 'PUT') {
+            const body = (await readJson(req, 16_384)) as { instructions: unknown; rootMarker: unknown };
+            if (Object.keys(body).length !== 2) return send(res, 400, { code: 'invalid', message: '请求参数无效' });
+            return send(res, 201, { workingDirectory: prepareExecutorWork(dir, m[1]!, m[2]!, body) });
+          }
+          if (req.method === 'DELETE') {
+            removeExecutorWork(dir, m[1]!, m[2]!);
+            return send(res, 204);
+          }
+          return send(res, 405, { code: 'method-not-allowed', message: '方法不允许' });
+        } catch (error) {
+          if (error instanceof ExecutorWorkError) return send(res, error.code === 'exists' ? 409 : 400, { code: error.code, message: error.code === 'exists' ? '目录已存在' : '请求参数无效' });
+          if (error instanceof SyntaxError || String(error).includes('body too large')) return send(res, 400, { code: 'invalid', message: '请求参数无效' });
+          throw error;
+        }
+      }
 
       if (req.method === 'POST' && url.pathname === '/instances') {
         const parsed = LaunchPlan.safeParse(await readJson(req).catch(() => undefined));

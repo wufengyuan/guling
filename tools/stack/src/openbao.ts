@@ -332,6 +332,8 @@ export function platformSeeds(src: SeedSource): { mount: 'platform' | 'kv'; path
     { mount: 'platform', path: 'server/runtime-host', fields: () => ({ secret: env('RUNTIME_HOST_SECRET') }) },
     // Spec 038 design 8: the nonprod runtime host's own secret.
     { mount: 'platform', path: 'server/runtime-host-np', fields: () => ({ secret: env('RUNTIME_HOST_SECRET_NP') }) },
+    // Spec 024 AC33: the executor host's own secret.
+    { mount: 'platform', path: 'server/runtime-host-exec', fields: () => ({ secret: env('RUNTIME_HOST_SECRET_EXEC') }) },
     // Spec 039: one secret per personal host.
     { mount: 'platform', path: 'server/runtime-host-p/runtime-dsh-p1', fields: () => ({ secret: env('RUNTIME_HOST_SECRET_P1') }) },
     { mount: 'platform', path: 'server/runtime-host-p/runtime-dsh-p2', fields: () => ({ secret: env('RUNTIME_HOST_SECRET_P2') }) },

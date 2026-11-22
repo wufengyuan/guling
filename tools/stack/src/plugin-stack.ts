@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 const PROJECT = 'guling';
 /** Slices created by cgroup_parent (deploy/compose/docker-compose.yml); only these names are ever removed. */
-export const PROJECT_SLICES = ['guling-plugin-t1.slice', 'guling-plugin-t2.slice', 'guling-plugin-p1.slice', 'guling-plugin-p2.slice', 'guling-runtime-np.slice', 'guling-runtime-p1.slice', 'guling-runtime-p2.slice', 'guling-runtime-pn1.slice', 'guling-runtime-prt.slice', 'guling-data-t1.slice'];
+export const PROJECT_SLICES = ['guling-plugin-t1.slice', 'guling-plugin-t2.slice', 'guling-plugin-p1.slice', 'guling-plugin-p2.slice', 'guling-runtime-np.slice', 'guling-runtime-exec.slice', 'guling-runtime-p1.slice', 'guling-runtime-p2.slice', 'guling-runtime-pn1.slice', 'guling-runtime-prt.slice', 'guling-data-t1.slice'];
 const SLICE_NAME = /^guling-(plugin-[tp][12]|runtime-(np|p1|p2|prt)|data-t1)\.slice$/;
 
 /** Memory the stack's limits add up to (runtime hosts, runners, the rest roughly), in bytes. */

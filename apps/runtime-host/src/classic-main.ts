@@ -24,7 +24,8 @@ const optionalInt = (name: string, fallback: number | undefined, min: number, ma
   }
   return n;
 };
-const nonprod = hostClass === 'nonprod';
+// Spec 024: the executor host is tenant-pinned like the nonprod host (same per-instance limits and /proc requirement).
+const nonprod = hostClass === 'nonprod' || hostClass === 'executor';
 // E1 (g): kernels get oom_score_adj 1000 so a cgroup OOM kills a kernel, never the host. Linux only; elsewhere
 // (non-container development) the setting is skipped with a warning — a nonprod host refuses to start without it.
 const oomAvailable = existsSync('/proc/self/oom_score_adj');
@@ -72,10 +73,12 @@ const host = await startRuntimeHost({
   port: Number(env.PORT ?? 7070),
   host: env.HOST ?? '0.0.0.0',
   hostClass,
+  // Spec 024 AC21: only the executor host mounts the executor-work volume.
+  ...(hostClass === 'executor' ? { executorWorkDir: env.EXECUTOR_WORK_DIR ?? '/var/lib/guling/executor-work' } : {}),
   ...(childOomScoreAdj === undefined ? {} : { childOomScoreAdj }),
   ...(maxRssMb === undefined ? {} : { maxRssBytes: maxRssMb * 1024 * 1024 }),
   ...(maxStdoutBytesPerSec === undefined ? {} : { maxStdoutBytesPerSec }),
-  // POST /host/recycle (nonprod only): exit after the response; the container's restart policy starts a fresh host.
+  // POST /host/recycle (nonprod and executor only): exit after the response; the restart policy starts a fresh host.
   onRecycle: () => void host.close().finally(() => process.exit(0)),
 });
 console.log(JSON.stringify({ msg: 'runtime-host listening', port: host.port, hostClass, bootNonce: host.bootNonce }));

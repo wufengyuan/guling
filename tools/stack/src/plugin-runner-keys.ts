@@ -13,7 +13,7 @@ export const PLUGIN_RUNNER_IDS = ['plugin-runner-t1', 'plugin-runner-t2', 'plugi
 /** Everything with an external supervisor: the runners and the nonprod runtime host. */
 /** Spec 044: data plugin runners (statically pinned to a tenant), with a control key and a supervisor each. */
 export const DATA_RUNNER_IDS = ['data-runner-t1'] as const;
-export const SUPERVISED_IDS = [...PLUGIN_RUNNER_IDS, 'runtime-dsh-np', 'runtime-dsh-p1', 'runtime-dsh-p2', 'runtime-dsh-prt', 'runtime-dsh-pn1', ...DATA_RUNNER_IDS] as const;
+export const SUPERVISED_IDS = [...PLUGIN_RUNNER_IDS, 'runtime-dsh-np', 'runtime-dsh-exec', 'runtime-dsh-p1', 'runtime-dsh-p2', 'runtime-dsh-prt', 'runtime-dsh-pn1', ...DATA_RUNNER_IDS] as const;
 
 export const keyDirOf = (composeDir: string) => join(composeDir, '.generated', 'plugin-runner');
 export const controlKeyFile = (id: string) => `${id}.key`;

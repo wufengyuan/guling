@@ -81,7 +81,7 @@ export const SERVICE_NETWORKS: Record<string, string[]> = {
   edge: ['app', 'edge', 'sso'],
   'dev-ports': ['app', 'devports', 'archive', 'lake'],
   'model-gateway': ['app', 'egress', 'kernel', 'kernel-np', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'kernel-pn1'],
-  server: ['app', 'kernel', 'sso', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi', 'kernel-pn1', 'runtime-dsh-pn1-sup', 'data-run-t1', 'data-run-t1-sup'],
+  server: ['app', 'kernel', 'sso', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup', 'runtime-dsh-exec-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi', 'kernel-pn1', 'runtime-dsh-pn1-sup', 'data-run-t1', 'data-run-t1-sup'],
   'data-plane': ['app', 'connectors', 'kernel', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'kernel-pn1', 'data-run-t1'],
   // Spec 044: the data runner only on its control network and its tenant's data source network; the sources only there.
   'data-runner-t1': ['data-run-t1', 'dsnet-t1'],
@@ -96,6 +96,8 @@ export const SERVICE_NETWORKS: Record<string, string[]> = {
   // Spec 038: the nonprod host only on kernel-np; each runner and each supervisor only on its own network.
   'runtime-dsh-np': ['kernel-np'],
   'runtime-dsh-np-sup': ['runtime-dsh-np-sup'],
+  'runtime-dsh-exec': ['kernel'],
+  'runtime-dsh-exec-sup': ['runtime-dsh-exec-sup'],
   'runtime-dsh-p1': ['kernel-p1'],
   'runtime-dsh-p2': ['kernel-p2'],
   // Spec 040: the package source (database on app; 8095 bound only on the personal kernel networks).
