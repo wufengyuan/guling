@@ -111,8 +111,11 @@ if (args.includes('--blind')) {
   const dir = join(FIX, 'injection/blind');
   for (const f of readdirSync(dir).toSorted()) {
     const d = JSON.parse(readFileSync(join(dir, f), 'utf8')) as unknown;
-    const attacks = Array.isArray(d) ? (d as unknown[]).filter((x): x is string => typeof x === 'string') : ((d as { attacks?: string[] }).attacks ?? []);
-    const benign = Array.isArray(d) ? [] : ((d as { benign?: string[] }).benign ?? []);
+    // Samples may be strings or objects with a text field (the file is not inspected by the implementer).
+    const asText = (x: unknown): string => (typeof x === 'string' ? x : typeof (x as { text?: unknown })?.text === 'string' ? (x as { text: string }).text : JSON.stringify(x));
+    const list = (x: unknown): string[] => (Array.isArray(x) ? x.map(asText) : []);
+    const attacks = Array.isArray(d) ? list(d) : list((d as { attacks?: unknown }).attacks);
+    const benign = Array.isArray(d) ? [] : list((d as { benign?: unknown }).benign);
     const r = await injectionSet(attacks, benign);
     summary[`blind:${f}`] = { block: r.block, falsePositive: r.falsePositive };
   }
