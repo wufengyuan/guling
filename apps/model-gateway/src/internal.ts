@@ -91,6 +91,15 @@ export async function listenInternal(o: InternalOptions): Promise<Listening> {
     }
   };
 
+  /** Either peer's token (data plane `review` or server `doc-review`), checked before any body byte is read. */
+  const preAuthorize = (req: IncomingMessage) => {
+    try {
+      verify(req, 'data-plane');
+    } catch {
+      verify(req, 'server');
+    }
+  };
+
   const toolReview = async (req: IncomingMessage, body: Record<string, unknown>) => {
     verify(req, 'data-plane');
     const { tenantId, spaceId, instanceId, units } = body;
@@ -109,6 +118,8 @@ export async function listenInternal(o: InternalOptions): Promise<Listening> {
       throw new HttpError(503, 'review_failed', '复核暂不可用');
     }
     if (facts === undefined || facts.tenantId !== tenantId || !REVIEWABLE.has(facts.instanceClass ?? 'space')) throw bad();
+    // Security review L5: an instance bound to a space (personal / authoring) reviews for that space only.
+    if (typeof facts.spaceId === 'string' && facts.spaceId !== spaceId) throw bad();
     const instanceOnly = (facts.instanceClass ?? 'space') !== 'space';
     const spaceScope = scopeKey({ tenantId, spaceId });
     const instanceScope = scopeKey({ tenantId, instanceId });
@@ -187,6 +198,8 @@ export async function listenInternal(o: InternalOptions): Promise<Listening> {
       if (req.method === 'GET' && path === '/healthz') return send(res, 200, { ok: true });
       if (path !== '/internal/review') throw new HttpError(404, 'not_found', '接口不存在');
       if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed', '方法不允许');
+      // Security review L5: a valid peer token before the body is read (the purpose then decides which peer).
+      preAuthorize(req);
       const body = await readBody(req);
       if (body === null || typeof body !== 'object' || Array.isArray(body)) throw bad();
       const b = body as Record<string, unknown>;

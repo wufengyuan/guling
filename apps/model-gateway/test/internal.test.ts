@@ -13,7 +13,7 @@ const S = '33333333-3333-4333-8333-333333333333';
 const suite = testSuite();
 const dp = generateServiceTokenSigner(suite, 'data-plane');
 const server = generateServiceTokenSigner(suite, 'server');
-const facts: Record<string, InstanceFacts> = { 'i-space': { tenantId: T, egressAllowed: true, instanceClass: 'space' }, 'i-personal': { tenantId: T, egressAllowed: true, instanceClass: 'personal', domainOnly: false } };
+const facts: Record<string, InstanceFacts> = { 'i-space': { tenantId: T, egressAllowed: true, instanceClass: 'space' }, 'i-personal': { tenantId: T, egressAllowed: true, instanceClass: 'personal', domainOnly: false }, 'i-other-space': { tenantId: T, egressAllowed: true, instanceClass: 'personal', domainOnly: false, spaceId: '44444444-4444-4444-8444-444444444444' } };
 const audits: AuditEvent[] = [];
 const seen: string[] = [];
 let svc: ModelGatewayService;
@@ -92,5 +92,23 @@ describe('REQ-DP-005 复核接口（规格 022 AC6）', () => {
     expect(header.alg).toBe(suite.serviceTokenAlg);
     const forged = [Buffer.from(JSON.stringify({ ...header, alg: 'none' })).toString('base64url'), parts[1], ''].join('.');
     expect((await post(internal.url, units(['x']), { tok: forged })).status).toBe(401);
+  });
+
+  it('REQ-DP-005 复核接口：未认证请求不读取请求体、spaceId 与实例空间不符 400', async () => {
+    // Without a valid token the answer comes before the body is read: a request that never finishes its body still gets 401.
+    const { request } = await import('node:http');
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = request(`${internal.url}/internal/review`, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': '100000' } }, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+        req.destroy();
+      });
+      req.on('error', () => undefined);
+      req.write('{"tenantId":');
+      setTimeout(() => reject(new Error('the endpoint waited for the body')), 2000);
+    });
+    expect(status).toBe(401);
+    // The instance's space is known: another space in the request is refused.
+    expect((await post(internal.url, units(['x'], 'i-other-space'), { tok: token(dp, {}) })).status).toBe(400);
   });
 });

@@ -122,6 +122,7 @@ export class Supervisor {
   private order: string[] = [];
   private rr = 0;
   private running = 0;
+  private directRunning = 0;
   private serviceMs: number;
   private readonly sweep: NodeJS.Timeout;
 
@@ -212,8 +213,13 @@ export class Supervisor {
    * AC14): no canary, no cache; the caller parses the answer strictly. Throws ReviewFailed on timeout or backend error.
    */
   async direct(system: string, user: string, maxTokens: number, deadline: number): Promise<string> {
+    // Security review L4: one low-priority slot, counted in `running`, so document reviews never oversubscribe the
+    // backend nor take more than one of its slots from the unit queue.
+    if (this.directRunning >= 1 || this.running >= this.o.concurrency) throw new ReviewFailed('busy');
     const left = deadline - this.o.now();
     if (left <= 0) throw new ReviewFailed('deadline');
+    this.directRunning++;
+    this.running++;
     const ctrl = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -226,6 +232,9 @@ export class Supervisor {
       throw new ReviewFailed(timedOut ? 'timeout' : 'backend');
     } finally {
       clearTimeout(timer);
+      this.directRunning--;
+      this.running--;
+      this.pump();
     }
   }
 
@@ -329,6 +338,7 @@ export class Supervisor {
   }
 
   private observe(ms: number): void {
-    this.serviceMs = 0.8 * this.serviceMs + 0.2 * Math.max(1, ms);
+    // Security review L4: one slow answer counts at most callTimeoutMs.
+    this.serviceMs = 0.8 * this.serviceMs + 0.2 * Math.min(this.o.callTimeoutMs, Math.max(1, ms));
   }
 }

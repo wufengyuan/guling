@@ -79,37 +79,40 @@ export class UnitCollector {
     if (codePoints(s) >= 2 && LETTER.test(s)) this.add(s, source);
   }
 
-  /** A value; `source` (nested JSON) names the outer string that holds it. */
+  /**
+   * A value; `source` (nested JSON) names the outer string that holds it. Single letters anywhere in the value (any
+   * container depth, keys included) are joined in document order into one unit (security review L3).
+   */
   value(v: unknown, source?: string): void {
+    // Two joins: values only (a name split over fields) and keys with values (a name split over keys).
     const singles: string[] = [];
-    const visit = (x: string) => {
+    const all: string[] = [];
+    const visit = (x: string, key = false) => {
       if (codePoints(x) === 1) {
-        if (LETTER.test(x)) singles.push(x);
+        if (LETTER.test(x)) {
+          all.push(x);
+          if (!key) singles.push(x);
+        }
         return;
       }
       this.string(x, source === undefined ? {} : { source });
     };
-    if (Array.isArray(v)) {
-      for (const x of v) {
-        if (typeof x === 'string') visit(x);
-        else this.value(x, source);
-      }
-    } else if (v !== null && typeof v === 'object') {
-      for (const [k, x] of Object.entries(v)) {
-        visit(k);
-        if (typeof x === 'string') visit(x);
-        else this.value(x, source);
-      }
-    } else if (typeof v === 'string') {
-      visit(v);
-      return;
-    } else return;
-    if (singles.length >= 2) {
-      const joined = singles.join(' ');
+    const walk = (x: unknown): void => {
+      if (typeof x === 'string') visit(x);
+      else if (Array.isArray(x)) for (const y of x) walk(y);
+      else if (x !== null && typeof x === 'object')
+        for (const [k, y] of Object.entries(x)) {
+          visit(k, true);
+          walk(y);
+        }
+    };
+    walk(v);
+    for (const list of [singles, all]) {
+      if (list.length < 2) continue;
       // The merged unit replaces the single letters themselves.
-      for (const w of windows(joined)) {
+      for (const w of windows(list.join(' '))) {
         const u = this.byText.get(w);
-        if (u === undefined) this.byText.set(w, { text: w, sources: source === undefined ? [...new Set(singles)] : [source] });
+        if (u === undefined) this.byText.set(w, { text: w, sources: source === undefined ? [...new Set(list)] : [source] });
       }
     }
   }

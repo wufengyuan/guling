@@ -58,13 +58,12 @@ const lengthPrefixed = (parts: string[]): Buffer => Buffer.concat(parts.flatMap(
 /** `\uXXXX` escapes decoded (JSON text inside strings). */
 const unescaped = (text: string) => text.replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
 
-/** The re-check view of one string: NFKC, format characters and marks removed, lower case, separators between letters / digits removed. */
+/** A string decoded and normalised: `\uXXXX` escapes, NFKC, format characters and marks removed, lower case. */
+const normalisedView = (s: string) => unescaped(s).normalize('NFKC').replace(/[\p{Cf}\p{M}]/gu, '').toLowerCase();
+
+/** The re-check view of one string: the normalised view with separators between letters / digits removed. */
 export function recheckView(s: string): string {
-  return unescaped(s)
-    .normalize('NFKC')
-    .replace(/[\p{Cf}\p{M}]/gu, '')
-    .toLowerCase()
-    .replace(/(?<=[\p{L}\p{N}])[^\p{L}\p{N}]+(?=[\p{L}\p{N}])/gu, '');
+  return normalisedView(s).replace(/(?<=[\p{L}\p{N}])[^\p{L}\p{N}]+(?=[\p{L}\p{N}])/gu, '');
 }
 
 /** Every string and key of a value, nested JSON text decoded (its strings and the raw text itself). */
@@ -157,6 +156,18 @@ export class EgressAliases {
       return v;
     };
     const out = rw(body, 0);
+    // Security review M3: handles written only in a variant form (upper case, full width, zero-width or combining
+    // characters, `\u` escapes) are never rewritten — refuse them (they also join the re-check needles).
+    const original: string[] = [];
+    strings(body, original);
+    for (const str of original) {
+      for (const m of normalisedView(str).matchAll(HANDLE_ANY)) {
+        if (!seen.has(m[0])) {
+          seen.add(m[0]);
+          throw new AliasCheckFailed('handle in a variant form');
+        }
+      }
+    }
     // Collisions: an alias equal to a real handle of this request.
     for (const a of map.keys()) if (seen.has(a)) throw new AliasCheckFailed('alias equals a real handle');
     this.recheck(out, seen);
@@ -174,9 +185,10 @@ export class EgressAliases {
       const b = h.slice(2);
       for (let i = 0; i + 12 <= b.length; i++) needles.add(b.slice(i, i + 12));
     }
+    // Security review L2: one pass per string over its 12-character windows (O(bytes)), not windows × needles.
     for (const s of all) {
       const view = recheckView(s);
-      for (const n of needles) if (view.includes(n)) throw new AliasCheckFailed('real handle in outbound request');
+      for (let i = 0; i + 12 <= view.length; i++) if (needles.has(view.slice(i, i + 12))) throw new AliasCheckFailed('real handle in outbound request');
     }
   }
 }

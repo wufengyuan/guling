@@ -224,7 +224,7 @@ if (personal !== undefined) {
 // /internal/*). Peer public keys from OpenBao, replaced as a whole every 60 s; a missing entry refuses every request.
 const internalHost = env.MODEL_GATEWAY_INTERNAL_HOST;
 if (internalHost !== undefined) {
-  if (internalHost === '' || internalHost === (env.MODEL_GATEWAY_HOST ?? '127.0.0.1') || internalHost === npHost) fail('MODEL_GATEWAY_INTERNAL_HOST must be the app network address, different from every kernel listener');
+  if (internalHost === '' || internalHost === (env.MODEL_GATEWAY_HOST ?? '127.0.0.1') || internalHost === npHost || (personal?.bind ?? []).includes(internalHost) || (authoring?.bind ?? []).includes(internalHost)) fail('MODEL_GATEWAY_INTERNAL_HOST must be the app network address, different from every kernel listener');
   const fieldNames = suite.serviceTokenAlg === 'SM2SM3' ? ['sm2', 'serverSm2'] : ['ed25519', 'serverEd25519'];
   let peerFields: Record<string, string> | undefined;
   const loadPeers = async () => {

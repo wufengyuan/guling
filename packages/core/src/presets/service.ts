@@ -328,8 +328,13 @@ export class PresetService implements PresetSessionResolver {
     const pre = await this.ownDraft(p, draftId);
     const space = await this.spaceOf(p.tenantId, pre.spaceId);
     const catalog = await this.catalogOf(p.tenantId);
-    if (this.presetReview !== undefined && pre.status === 'editing' && pre.contentHash === contentHash) {
+    let reviewedHash: string | undefined;
+    if (this.presetReview !== undefined) {
+      // Security review M2: a failed precondition is a conflict, never a submission without review.
+      if (pre.status !== 'editing') throw new DomainError('conflict', '只有编辑中的草稿可以提交', { publicCode: 'preset-draft-locked' });
+      if (pre.contentHash !== contentHash) throw new DomainError('conflict', '草稿已被修改，请刷新后再提交', { publicCode: 'preset-hash-mismatch' });
       assertPresetValid(pre.content, space, catalog);
+      reviewedHash = pre.contentHash;
       let verdict: { verdict: 'ok' | 'flagged'; categories: string[] };
       try {
         verdict = await this.presetReview(p.tenantId, `标题：${pre.content.title}\n描述：${pre.content.description}\n说明：\n${pre.content.instructions}`);
@@ -342,6 +347,8 @@ export class PresetService implements PresetSessionResolver {
       const d = await this.ownDraft(p, draftId, true);
       if (d.status !== 'editing') throw new DomainError('conflict', '只有编辑中的草稿可以提交', { publicCode: 'preset-draft-locked' });
       if (d.contentHash !== contentHash) throw new DomainError('conflict', '草稿已被修改，请刷新后再提交', { publicCode: 'preset-hash-mismatch' });
+      // The content the supervisor reviewed is the content submitted (security review M2).
+      if (reviewedHash !== undefined && d.contentHash !== reviewedHash) throw new DomainError('conflict', '草稿在复核期间被修改，请重新提交', { publicCode: 'preset-hash-mismatch' });
       assertPresetValid(d.content, space, catalog);
       if (d.presetId !== null) {
         const preset = await this.store.getPreset(p.tenantId, d.spaceId, d.presetId);

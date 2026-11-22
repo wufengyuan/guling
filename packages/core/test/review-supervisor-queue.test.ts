@@ -67,3 +67,30 @@ describe('REQ-EGR-003 公平队列（规格 022 AC3）', () => {
     s.close();
   });
 });
+
+describe('REQ-EGR-003 文档复核与单元队列（规格 022 安全审查 L4）', () => {
+  it('REQ-EGR-003 pr1 不挤占出域复核并发', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const backend = {
+      async complete(req: { user: string }) {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        await new Promise((r) => setTimeout(r, 80));
+        inFlight--;
+        return req.user.includes('preset') ? '{"verdict":"ok","categories":[]}' : scriptedSupervisorReply(req.user, SEED, (k, d) => suite.hmac(k, d)).text;
+      },
+    };
+    const s = new Supervisor({ backend, canarySeed: SEED, suite, concurrency: 2, initialServiceMs: 1, callTimeoutMs: 1000 });
+    const doc = s.direct('pr1', 'preset 文本', 64, Date.now() + 5000);
+    // A second document review while one runs: refused at once (one low-priority slot).
+    await expect(s.direct('pr1', 'preset 文本', 64, Date.now() + 5000)).rejects.toMatchObject({ reason: 'busy' });
+    await s.review(A, units(3, '租户A'), Date.now() + 5000);
+    await doc;
+    // The backend never had more calls in flight than the configured concurrency.
+    expect(peak).toBeLessThanOrEqual(2);
+    // A very slow answer counts at most callTimeoutMs in the service-time average.
+    expect(s.batchServiceMs).toBeLessThanOrEqual(1000);
+    s.close();
+  });
+});

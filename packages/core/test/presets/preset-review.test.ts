@@ -8,14 +8,14 @@ const S = '33333333-3333-4333-8333-333333333333';
 const M = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const author: Principal = { tenantId: T, memberId: M, platformAdmin: false, tenantRoles: [], spaceRoles: new Map([[S, ['developer']]]), memberships: new Map([[S, 'member']]) } as unknown as Principal;
 
-function setup(review?: (t: string, text: string) => Promise<{ verdict: 'ok' | 'flagged'; categories: string[] }>) {
-  const draft = { id: 'd1', tenantId: T, spaceId: S, authorId: M, presetId: null, name: 'qc', content: { title: '质控助手', description: '整理质控指标', instructions: '帮助科室整理质控指标，结论由人工确认。', tools: [], routes: {} }, contentHash: 'h1', status: 'editing' as const, submittedHash: null, reviewNote: null, createdAt: new Date(), updatedAt: new Date(), submittedAt: null };
+function setup(review?: (t: string, text: string) => Promise<{ verdict: 'ok' | 'flagged'; categories: string[] }>, o: { lockedHash?: string; status?: 'editing' | 'submitted' } = {}) {
+  const draft = { id: 'd1', tenantId: T, spaceId: S, authorId: M, presetId: null, name: 'qc', content: { title: '质控助手', description: '整理质控指标', instructions: '帮助科室整理质控指标，结论由人工确认。', tools: [], routes: {} }, contentHash: 'h1', status: (o.status ?? 'editing') as 'editing', submittedHash: null, reviewNote: null, createdAt: new Date(), updatedAt: new Date(), submittedAt: null };
   const states: string[] = [];
   const texts: string[] = [];
   const svc = new PresetService({
     store: {
       getDraft: async () => draft,
-      lockOwnDraft: async () => draft,
+      lockOwnDraft: async () => ({ ...draft, contentHash: o.lockedHash ?? draft.contentHash }),
       submissionsSince: async () => 0,
       setDraftState: async (_t: string, _d: string, st: { status: string }) => (states.push(st.status), { ...draft, status: st.status }),
     } as never,
@@ -49,5 +49,20 @@ describe('REQ-FAC-002 preset 提交的监督复核（规格 022 AC14）', () => 
     const d = await s.svc.submit(author, 'd1', 'h1');
     expect(d.status).toBe('submitted');
     expect(s.states).toEqual(['submitted']);
+  });
+
+  it('REQ-FAC-002 提交：哈希与复核时内容不一致即冲突、不跳过复核', async () => {
+    const reviewed: string[] = [];
+    // The caller's hash is stale: a conflict, never a submission without review.
+    const stale = setup(async (_t, text) => (reviewed.push(text), { verdict: 'ok', categories: [] }));
+    await expect(stale.svc.submit(author, 'd1', 'old-hash')).rejects.toMatchObject({ status: 409 });
+    expect(stale.states).toEqual([]);
+    // Not editing any more: a conflict too.
+    const locked = setup(async () => ({ verdict: 'ok', categories: [] }), { status: 'submitted' });
+    await expect(locked.svc.submit(author, 'd1', 'h1')).rejects.toMatchObject({ status: 409 });
+    // The draft changed between the review and the transaction: the reviewed hash no longer matches.
+    const raced = setup(async () => ({ verdict: 'ok', categories: [] }), { lockedHash: 'h2' });
+    await expect(raced.svc.submit(author, 'd1', 'h1')).rejects.toMatchObject({ status: 409 });
+    expect(raced.states).toEqual([]);
   });
 });

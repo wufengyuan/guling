@@ -52,4 +52,11 @@ describe('REQ-EGR-003 复核单元（规格 022 AC5）', () => {
     const u = reviewUnits({ a: '同一句话', b: ['同一句话'] }).filter((x) => x.text === '同一句话');
     expect(u).toHaveLength(1);
   });
+
+  it('REQ-EGR-003 复核单元：跨容器单字拆分的姓名成为单元', () => {
+    expect(texts({ a: { x: '张' }, b: ['三'], c: [{ d: '丰' }] })).toContain('张 三 丰');
+    // Nested JSON text: its own single letters in document order, sourced to the outer string.
+    const raw = JSON.stringify({ p: ['李'], q: { r: '四' } });
+    expect(reviewUnits({ args: raw }).find((u) => u.text === '李 四')?.sources).toEqual([raw]);
+  });
 });
