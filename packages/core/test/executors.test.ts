@@ -41,6 +41,7 @@ class MemoryExecutors implements ExecutorStore {
   }
   async lockAndCount(_t: string, memberId: string, parent: string, turn: string | null) {
     const all = [...this.rows.values()];
+    // oxlint-disable-next-line unicorn/consistent-function-scoping
     const live = (r: ExecutorRecord) => ['starting', 'running', 'sealing'].includes(r.status);
     return {
       runningParent: all.filter((r) => r.parentSessionId === parent && live(r)).length,
@@ -174,6 +175,7 @@ async function setup(o: Opts = {}) {
   const ctx = { tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: PARENT, instanceId: PARENT_INSTANCE };
   const start = (over: { executorId?: string; task?: string; tools?: string[] } = {}) => svc.start(ctx, { executorId: over.executorId ?? crypto.randomUUID(), task: over.task ?? '整理 3 病区新入院', ...(over.tools ? { tools: over.tools } : {}) });
   const emit = (e: HarnessEvent) => listeners.forEach((l) => l(POOL, e));
+  // oxlint-disable-next-line unicorn/consistent-function-scoping
   const settle = () => new Promise((r) => setTimeout(r, 5));
   return { svc, start, store, sessions, eventStore, credStore, driver, work, released, audits, delivered, sealed, dropped, emit, settle, failures, logs };
 }

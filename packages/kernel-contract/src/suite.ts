@@ -394,6 +394,7 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
       afterAll(async () => {
         await pool?.driver.shutdown().catch(() => undefined);
       });
+      // oxlint-disable-next-line unicorn/consistent-function-scoping
       const execDir = () => {
         const dir = join(rig.workspace, '..', `exec-${randomBytes(4).toString('hex')}`);
         mkdirSync(dir, { recursive: true });

@@ -279,16 +279,17 @@ describe('NFR-SEC-010 标识格式摘要（规格 041 AC25）', () => {
 });
 
 describe('REQ-EGR-001 l3-marker 规则与归一化变体（规格 024 AC8）', () => {
-  const rules = (body: unknown) => scanRequest(body, []).filter((h) => h.rule === 'l3-marker').reduce((n, h) => n + h.count, 0);
+  // oxlint-disable-next-line unicorn/consistent-function-scoping
+  const markers = (body: unknown) => scanRequest(body, []).filter((h) => h.rule === 'l3-marker').reduce((n, h) => n + h.count, 0);
   it('REQ-EGR-001 l3-marker 规则与归一化变体', () => {
-    expect(rules({ messages: [{ role: 'tool', content: '{"name":"⟦L3⟧SYN-NAME⟦/L3⟧"}' }] })).toBeGreaterThan(0);
-    expect(rules({ messages: [{ content: 'plain ⟦/L3⟧ close only' }] })).toBe(1);
+    expect(markers({ messages: [{ role: 'tool', content: '{"name":"⟦L3⟧SYN-NAME⟦/L3⟧"}' }] })).toBeGreaterThan(0);
+    expect(markers({ messages: [{ content: 'plain ⟦/L3⟧ close only' }] })).toBe(1);
     // NFKC leaves U+27E6 alone; escaped forms in nested JSON and in raw strings; key names.
-    expect(rules({ content: '"\\u27e6L3\\u27e7x"' })).toBeGreaterThan(0);
-    expect(rules({ args: JSON.stringify({ q: '⟦L3⟧v⟦/L3⟧' }) })).toBeGreaterThan(0);
-    expect(rules({ '⟦L3⟧k': 1 })).toBe(1);
-    expect(rules({ content: '[L3] neutralised brackets are fine' })).toBe(0);
-    expect(rules({ content: '⟦other⟧' })).toBe(0);
+    expect(markers({ content: '"\\u27e6L3\\u27e7x"' })).toBeGreaterThan(0);
+    expect(markers({ args: JSON.stringify({ q: '⟦L3⟧v⟦/L3⟧' }) })).toBeGreaterThan(0);
+    expect(markers({ '⟦L3⟧k': 1 })).toBe(1);
+    expect(markers({ content: '[L3] neutralised brackets are fine' })).toBe(0);
+    expect(markers({ content: '⟦other⟧' })).toBe(0);
     expect(L3_OPEN).toBe('⟦L3⟧');
     expect(L3_CLOSE).toBe('⟦/L3⟧');
   });

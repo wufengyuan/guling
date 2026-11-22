@@ -16,7 +16,7 @@ import { AUTHORING_GULING_TOOLS } from './personal-instances.ts';
 import type { Purpose, SessionStore } from './sessions.ts';
 import type { TenancyService } from './tenancy.ts';
 import { DATA_LEVELS, DECISION_KINDS, identifyingArgsOf, REASON, redact, rulePdp, type Decision, type DecisionKind, type Pdp, type PolicyInput, type ToolDescriptor } from './tool-policy.ts';
-import { L3_CLOSE, L3_OPEN, type IdentifierFormat } from './egress-guard.ts';
+import type { IdentifierFormat } from './egress-guard.ts';
 import { argsCarryLedgerValue, EXECUTOR_LIMITS, markL3, neutraliseMarkers, neutraliseValue, type ExecutorLedger, type LedgerBatch } from './executor-ledger.ts';
 import { classifyModelDomain, type BackendDomains } from './model-domain.ts';
 import { DataInvokerError, type DataMountContext, type DataMountSource, type DataInvoker, type DenialThrottle, type RateLimiter } from './data-plugins/bus-ports.ts';

@@ -22,6 +22,7 @@ describe('REQ-KER-001 内核契约', () => {
   });
 
   it('REQ-KER-003 executorModelRouting：none / shared / per-session；perSessionModel 不再是必需能力', () => {
+    // oxlint-disable-next-line unicorn/consistent-function-scoping
     const caps = (over: Partial<KernelCapabilities>): KernelCapabilities => ({
       perSessionWorkingDirectory: true, contextPropagation: 'session-tool-headers', perSessionModel: true, cancel: true, resume: true, externalPermissionRequests: true,
       subagentsInheritSessionTools: false, instructionFiles: true, healthCheck: false, personalComposition: false, profilePreparation: 'none', externalProfileDir: 'none',

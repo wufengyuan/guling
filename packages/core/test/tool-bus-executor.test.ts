@@ -260,6 +260,7 @@ describe('REQ-DP-002 执行者 PEP（AC5、AC7）', () => {
   });
 
   it('REQ-DP-002 故障注入的 PDP 给出 L3 时 PEP 拒绝（执行模型可能出域）', async () => {
+    // oxlint-disable-next-line unicorn/consistent-function-scoping
     const pdp: Pdp = () => ({ decision: 'allow', reason: '允许', allowedLevel: 'L3', scope: 'own', scopeRaised: false, policy: 3 });
     const b = await setup({ executor: { modelBackend: 'cloud' }, pdp });
     expect(await b.call('synth_patient_search', {})).toEqual({ isError: true, text: '服务暂不可用' });

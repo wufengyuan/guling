@@ -280,13 +280,13 @@ describe('REQ-TEN-005 访问策略 v3 期望表与自检（executorMaxLevel、do
   const KINDS: Kind[] = ['L3-read', 'L2-read', 'write', 'ask_user', 'delegate_executor', 'outside-subset', 'external-after-L3'];
   const lv = { clinical: { root: 'L2', in: 'L3', out: 'L2' }, qc_audit: { root: 'L2', in: 'L2', out: 'L2' }, research: { root: 'L1', in: 'L1', out: 'L1' } } as const;
   const expected = (purpose: 'clinical' | 'qc_audit' | 'research', inDomain: boolean, grant: boolean, kind: Kind): [string, string, string] => {
-    const level = grant ? lv[purpose].root : inDomain ? lv[purpose].in : lv[purpose].out;
-    if (kind === 'ask_user' || kind === 'delegate_executor') return ['deny', '执行者会话不能使用该工具', level];
-    if (kind === 'write') return ['deny', '执行者会话只能读取', level];
-    if (kind === 'outside-subset') return ['deny', '不在本次委派的工具范围内', level];
-    if (kind === 'external-after-L3') return ['deny', '执行者已看过高敏数据，不能调用域外连接器', level];
-    if (kind === 'L2-read') return level === 'L1' ? ['redact', '超出可见级别的字段已裁剪', level] : ['allow', '允许', level];
-    return level === 'L3' ? ['allow', '允许', level] : ['redact', '超出可见级别的字段已裁剪', level];
+    const lvl = grant ? lv[purpose].root : inDomain ? lv[purpose].in : lv[purpose].out;
+    if (kind === 'ask_user' || kind === 'delegate_executor') return ['deny', '执行者会话不能使用该工具', lvl];
+    if (kind === 'write') return ['deny', '执行者会话只能读取', lvl];
+    if (kind === 'outside-subset') return ['deny', '不在本次委派的工具范围内', lvl];
+    if (kind === 'external-after-L3') return ['deny', '执行者已看过高敏数据，不能调用域外连接器', lvl];
+    if (kind === 'L2-read') return lvl === 'L1' ? ['redact', '超出可见级别的字段已裁剪', lvl] : ['allow', '允许', lvl];
+    return lvl === 'L3' ? ['allow', '允许', lvl] : ['redact', '超出可见级别的字段已裁剪', lvl];
   };
   let cells = 0;
   for (const purpose of ['clinical', 'qc_audit', 'research'] as const) {

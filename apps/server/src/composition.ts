@@ -998,15 +998,15 @@ export function composeServices(
     sessions.onSessionCancelled((tenantId, sessionId) => executors.endForParent(tenantId, sessionId, 'user-cancel'));
   }
   /** Spec 024 AC14: the space's executor status (display only; capability of the executor host's adapter). */
-  const executorStatus = async (tenantId: string, spaceId: string, config: { modelRoute: { orchestrator?: string; executor?: string } }, kernelVersion: string | null): Promise<ExecutorStatusView> => {
+  const executorStatus = async (tenantId: string, spaceId: string, spaceConfig: { modelRoute: { orchestrator?: string; executor?: string } }, kernelVersion: string | null): Promise<ExecutorStatusView> => {
     const binding = kernels.resolve(kernelVersion ?? kernels.productionVersion(), 'executor');
     const routing = binding === undefined ? 'none' : executorModelRouting(binding.adapter.capabilities);
     if (routing === 'none') return { state: 'unsupported' };
-    const model = config.modelRoute.executor;
+    const model = spaceConfig.modelRoute.executor;
     if (model === undefined) return { state: 'not-configured' };
     const rows = await catalogRows(tenantId);
     const inDomain = classifyModelDomain(model, rows.get(model), executorBackends) === 'in-domain';
-    const parentRouteInDomain = routeInDomain(config.modelRoute, rows, executorBackends);
+    const parentRouteInDomain = routeInDomain(spaceConfig.modelRoute, rows, executorBackends);
     const levels = Object.values(ACCESS_POLICY.purposes).map((r) => r.domainMaxLevel);
     const ceiling = inDomain ? (levels.includes('L3') ? 'L3' : levels.includes('L2') ? 'L2' : 'L1') : (ACCESS_POLICY.kernelMaxLevel as 'L1' | 'L2');
     const state = routing === 'shared' ? (inDomain ? 'shared-ready' : 'shared-not-in-domain') : 'per-session-ready';

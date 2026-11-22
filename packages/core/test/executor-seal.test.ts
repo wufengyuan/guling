@@ -55,6 +55,7 @@ describe('REQ-DP-002 封装方式 A / B / B\' / C 的选择与各步、拒绝原
   });
 
   it('REQ-DP-002 父会话路由可能出域：方式 C；不在可交回值中的值、多余的键、自由文本都被拒', async () => {
+    // oxlint-disable-next-line unicorn/consistent-function-scoping
     const r = () => rig({ ctx: { route: { orchestrator: 'cloud-a', executor: 'local-a' } } });
     expect(await r().svc.seal(T, X, '{"rows":[{"diagnosis":"肺炎","bed":"3-12"}]}')).toEqual({ status: 'sealed', mode: 'C', text: '{"rows":[{"bed":"3-12","diagnosis":"肺炎"}]}', replaced: 0, truncated: false, rows: 1 });
     expect(await r().svc.seal(T, X, '```json\n{"rows":[]}\n```')).toMatchObject({ status: 'sealed', mode: 'C', rows: 0 });

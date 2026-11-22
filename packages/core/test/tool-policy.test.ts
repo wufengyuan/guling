@@ -35,6 +35,7 @@ describe('REQ-DP-002 / REQ-DP-003 规则 PDP（规格 010 AC3）', () => {
   });
 
   it('REQ-DP-002 执行者规则：内置、写、工具子集、交出 L3 后的域外连接器、级别上限', () => {
+    // oxlint-disable-next-line unicorn/consistent-function-scoping
     const ex = (over: Partial<NonNullable<PolicyInput['executor']>> = {}) => ({ inDomain: true, tools: null, l3Served: false, connectorInDomain: true, ...over });
     expect(decide(input({ executor: ex(), tool: tool({ name: 'ask_user', connector: null, tool: 'ask_user', level: 'L0' }) })).decision).toBe('deny');
     expect(decide(input({ executor: ex(), tool: tool({ name: 'his_order_draft', tool: 'order_draft', kind: 'write' }) })).reason).toBe('执行者会话只能读取');

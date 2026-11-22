@@ -169,7 +169,12 @@ export function argsCarryLedgerValue(args: unknown, l3: ReadonlyMap<string, stri
     if (typeof v === 'string') strings.push(v);
     else if (typeof v === 'number' || typeof v === 'boolean') strings.push(String(v));
     else if (Array.isArray(v)) for (const x of v) walk(x);
-    else if (v !== null && typeof v === 'object') for (const [k, x] of Object.entries(v)) (strings.push(k), walk(x));
+    else if (v !== null && typeof v === 'object') {
+      for (const [k, x] of Object.entries(v)) {
+        strings.push(k);
+        walk(x);
+      }
+    }
   };
   walk(args);
   const compacts = strings.map((s) => compactView(normaliseText(s)));
