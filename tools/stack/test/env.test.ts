@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { APPROLE_FILES, ensureEnv, parseEnv, RETIRED_ENV_KEYS, writeGenerated } from '../src/env.ts';
+import { APPROLE_FILES, ensureEnv, FORBIDDEN_ENV_KEYS, parseEnv, RETIRED_ENV_KEYS, writeGenerated } from '../src/env.ts';
 
 describe('REQ-OPS-001 本地部署密钥生成', () => {
   it('generates missing secrets with private file mode and keeps existing values', () => {
@@ -16,6 +16,14 @@ describe('REQ-OPS-001 本地部署密钥生成', () => {
     expect(env.VALKEY_PASSWORD).toMatch(/^gen-/);
     expect(parseEnv(readFileSync(envPath, 'utf8')).VALKEY_PASSWORD).toBe(env.VALKEY_PASSWORD);
     expect(statSync(envPath).mode & 0o777).toBe(0o600);
+  });
+
+  it('NFR-PRIV-001 环境文件不得设置 GULING_TEST_RECORDER（规格 023 AC18，按 compose 调用决定）', () => {
+    expect(FORBIDDEN_ENV_KEYS).toContain('GULING_TEST_RECORDER');
+    const dir = mkdtempSync(join(tmpdir(), 'stack-env-'));
+    const envPath = join(dir, '.env');
+    writeFileSync(envPath, 'PG_PORT=25432\nGULING_TEST_RECORDER=isolation\n');
+    expect(() => ensureEnv(envPath)).toThrow(/GULING_TEST_RECORDER must not be set/);
   });
 
   it('is idempotent once all keys exist', () => {

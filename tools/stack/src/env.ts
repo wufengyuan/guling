@@ -55,8 +55,12 @@ export function randomSecret(): string {
  * Ensures the env file exists and contains every required key. Missing secrets are generated;
  * existing values are never overwritten. Returns the merged values.
  */
+/** Keys the env file must never set: they are decided per compose call (spec 023 AC18: the leak run's recorders). */
+export const FORBIDDEN_ENV_KEYS = ['GULING_TEST_RECORDER'] as const;
+
 export function ensureEnv(envPath: string, secret: () => string = randomSecret): Record<string, string> {
   const current = existsSync(envPath) ? parseEnv(readFileSync(envPath, 'utf8')) : {};
+  for (const key of FORBIDDEN_ENV_KEYS) if (Object.hasOwn(current, key)) throw new Error(`${key} must not be set in the env file (it is decided per compose call from COMPOSE_PROFILES)`);
   const merged: Record<string, string> = { ...DEFAULTS, ...current };
   for (const key of SECRET_KEYS) {
     merged[key] ??= secret();

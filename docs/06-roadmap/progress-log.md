@@ -2,10 +2,17 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-22 · 步骤 4.10a 开始：执行者池与会话（规格 024 批次 A，P2，4.4 与 4.11 之后）
+
+- **开始**：按已批准的规格 024 的 2026-11-21 修订（提交 07b29b8：协调者决定 1–13、AC21–AC25 与 AC29–AC33、T001–T018 与 T022–T026 的执行顺序 T001 → T002 → T003 → T026 → T004–T008 → T014 → T022 → T009 → T015 → T016 → T023 → T024 → T025 → T017 → T010 → T018 → T011 → T012 → T013）实施批次 A，测试先行；批次 B（4.10b：T019–T021、T027）不在本步。路线图 4.10a 改为 doing。迁移用下一个空号 0039。
+- **前置**：4.3c 第一部分已合入；4.4、4.8、4.11 代码已合入，栈上检查待执行。4.11 的根会话判定当前只看 `kernel_credentials.parent_session_id`，本步增加 `sessions.parent_session_id` 后两者都判定。
+- **栈**：docker 栈由验证代理占用——本步只做代码、单元与契约测试、`pnpm check`；`stack:*`、`test:isolation`、`e2e`、镜像构建、`db:docs` 与 `bench:pep`（含开始前的同机基线）列入规格 024 tasks"实施状态"的"待执行（栈）"。新宿主类别 `runtime-dsh-exec` 的 compose 与镜像改动只编写、不构建。
+
 ## 2026-11-22 · 步骤 4.11 审查修订（规格 023；安全有条件不通过、文档不批准 → 全部修改，栈上检查待执行）
 
 - **安全**：M1 去重预算在写表前同步预占、失败回滚；M2 每张待处理写操作卡片都请求待办显示（句柄只由数据平面从 `tool_writes.args` 取出），显示不出即须核实；M3 isolation profile 专用测试录制器（数据平面 → 中继响应体、运行器结果、模型网关 EgressGuard 之前的入站；只在 `compose-dev` + `GULING_TEST_RECORDER=isolation`，其他设置拒绝启动），AC18 增加录制件、阳性对照与"无出域命中 / 别名"断言；L1 披露在审计之后单独登记并跳过不可读映射；L2 根会话正证据、个人实例试跑标记、评测常量守卫；L3 未重建租户首次显示前重建；L4 卡片值进同一 RevealStore、`ask_user` 答复发送前替换；L5 显示令牌 ≤ 60 秒；L6 工作区 tar 流内存扫描；L7 待办按自己的会话与用途渲染。
 - **文档**：补齐设计列出的验收测试（AC4 / AC5 / AC6 / AC7 / AC8 / AC12 / AC15）、六个测试标题加需求前缀、偏离 8–12 改写（10 被 M2 取代）并记入规格与设计、`L2_PLAINTEXT` 与规格 021 表 B、`docs/05-database/design.md`（主键例外、0038 行、数据平面授权）、arc42 06 显示时序、`handle.reveal-bucket-full` 告警与运维处置、规格 027 T011 状态、API README 与 `data-plane-internal.yaml` 说明；ADR-0019 / 0028、术语表与规格 012 的"同一语句"改为"审计之后第二条语句"。
+- **安全复审（2026-11-22）**：M1、M2、L1–L7 关闭；M3 录制器的门控改为 `GULING_DEV_BUILD=1`（镜像统一设 `NODE_ENV=production`，原条件会使 isolation profile 下数据平面与模型网关拒绝启动），模型网关补该变量，`ensureEnv` 拒绝环境文件中的 `GULING_TEST_RECORDER`；测试按镜像默认加 compose `environment:` 构造两服务的实际环境。
 - **协调者决定（2026-11-22）**：偏离 12（披露在审计之后以第二条语句登记）与偏离 9 的补充（待办路径不做 server 归属预检）接受；安全复审进行中。plugin-runner 端口 3000 的失败判为验证代理的栈占用端口，不处理。
 - **验证**：`pnpm lint`、类型检查、`gen:contracts:check`、`lint:api` 通过；`pnpm test` 2828 项中 2827 通过，唯一失败为 `apps/plugin-runner/test/data-http-bridge.test.ts` 的 `REQ-DP-010 HTTP 桥在运行器回环上的真实监听收到的连接数为 0`（本机 127.0.0.1:3000 不能绑定，与本步无关，本步未改 plugin-runner）；`docs:check` 只因数据字典过期失败。新增隔离与栈上测试待栈。
 

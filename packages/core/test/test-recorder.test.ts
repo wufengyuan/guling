@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { testRecorderFile } from '../src/index.ts';
 
-const ok = { GULING_TEST_RECORDER: 'isolation', GULING_DEPLOYMENT: 'compose-dev', GULING_TEST_RECORDER_FILE: '/run/guling-record/dp.ndjson' };
+const ok = { GULING_TEST_RECORDER: 'isolation', GULING_DEPLOYMENT: 'compose-dev', GULING_DEV_BUILD: '1', NODE_ENV: 'production', GULING_TEST_RECORDER_FILE: '/run/guling-record/dp.ndjson' };
 
 describe('NFR-PRIV-001 测试录制器只在 compose-dev 的 isolation profile 中可用（规格 023 安全审查 M3）', () => {
   it('NFR-PRIV-001 测试录制器在生产形态不可启用：任何其他组合拒绝启动', () => {
@@ -13,7 +13,9 @@ describe('NFR-PRIV-001 测试录制器只在 compose-dev 的 isolation profile �
       { ...ok, GULING_DEPLOYMENT: undefined },
       { ...ok, GULING_DEPLOYMENT: 'production' },
       { ...ok, GULING_DEPLOYMENT: 'k8s' },
-      { ...ok, NODE_ENV: 'production' },
+      { ...ok, GULING_DEV_BUILD: undefined },
+      { ...ok, GULING_DEV_BUILD: '0' },
+      { ...ok, GULING_DEV_BUILD: 'true' },
       { ...ok, GULING_TEST_RECORDER: '1' },
       { ...ok, GULING_TEST_RECORDER: 'true' },
       { ...ok, GULING_TEST_RECORDER_FILE: '/tmp/x.ndjson' },

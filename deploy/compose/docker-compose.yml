@@ -1330,7 +1330,8 @@ services:
       MODEL_GATEWAY_REVIEW_URL: http://172.30.10.60:8094
       SUPERVISOR_TOOL_DEADLINE_MS: "15000"
       GULING_DEPLOYMENT: compose-dev
-      # 规格 023 AC18（安全审查 M3）：泄漏测试的录制器，只在 isolation profile 由 tools/stack 设为 isolation（其他形态启动即拒绝）
+      # 规格 023 AC18（安全审查 M3）：泄漏测试的录制器，只在 isolation profile 由 tools/stack 按 COMPOSE_PROFILES 设为 isolation；
+      # 还要求 GULING_DEPLOYMENT=compose-dev 与 GULING_DEV_BUILD=1（其他形态启动即拒绝）。deploy/compose/.env 不得设置 GULING_TEST_RECORDER（ensureEnv 拒绝）。
       GULING_TEST_RECORDER: ${GULING_TEST_RECORDER:-}
       GULING_TEST_RECORDER_FILE: /run/guling-record/data-plane.ndjson
       MCP_HOST: 172.30.20.30
@@ -1541,9 +1542,11 @@ services:
       IDENTIFIER_FORMATS: '[{"name":"synth-mrn","pattern":"SYN\\d{8}","ignoreCase":true}]'
       GULING_ALLOW_SIM_MODEL: "1" # 仅本地 compose：生产环境拒绝脚本化模型后端
       GULING_DEPLOYMENT: compose-dev # 规格 022 安全审查 M1：只有本地 compose 形态允许 sim 监督与明文的出域 / 带密钥后端（启动时告警）
-      # 规格 023 AC18（安全审查 M3）：泄漏测试的录制器，只在 isolation profile 由 tools/stack 设为 isolation（其他形态启动即拒绝）
+      # 规格 023 AC18（安全审查 M3）：泄漏测试的录制器，只在 isolation profile 由 tools/stack 按 COMPOSE_PROFILES 设为 isolation；
+      # 还要求 GULING_DEPLOYMENT=compose-dev 与 GULING_DEV_BUILD=1（其他形态启动即拒绝）。deploy/compose/.env 不得设置 GULING_TEST_RECORDER（ensureEnv 拒绝）。
       GULING_TEST_RECORDER: ${GULING_TEST_RECORDER:-}
       GULING_TEST_RECORDER_FILE: /run/guling-record/model-gateway.ndjson
+      GULING_DEV_BUILD: "1" # 开发构建标记：生产部署从不设置；测试录制器（规格 023）只在它为 1 时可启用
       # 规格 039 第 7 节：个人监听（mTLS + 中继标注，共享随机数在 valkey）
       MODEL_GATEWAY_HOSTS_P: ${MODEL_GATEWAY_HOSTS_P:-172.30.22.40,172.30.23.40}
       MODEL_GATEWAY_HOSTS_PN: ${MODEL_GATEWAY_HOSTS_PN:-172.30.26.40} # 规格 043：创作监听（domainOnly 由数据库实例类别推出）

@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { testRecorderFile } from '@guling/core';
 import { alwaysDenyFromCompose, DATA_ALLOWLIST_SEED, DATA_SOURCE_HOSTS, dataDnsServersFor, DS_DNS_IP, testRecorderFor } from '../src/data-stack.ts';
 import { SERVICE_NETWORKS } from '../src/network-checks.ts';
 
@@ -73,6 +74,35 @@ describe('规格 044 数据插件运行器与合成数据源的 compose 拓扑',
     expect(testRecorderFor('sso, isolation')).toBe('isolation');
     expect(testRecorderFor('')).toBe('');
     expect(testRecorderFor('sso')).toBe('');
+  });
+
+  it('NFR-PRIV-001 isolation profile 下数据平面与模型网关的实际环境（镜像默认 + compose environment）启用录制器，其他 profile 不启用', () => {
+    // The image default (deploy/docker/node-app.Dockerfile) plus the service's `environment:` block, interpolated with the
+    // profile's per-call value as tools/stack sets it.
+    const dockerfile = readFileSync(join(import.meta.dirname, '../../../deploy/docker/node-app.Dockerfile'), 'utf8');
+    const imageEnv = Object.fromEntries([...dockerfile.matchAll(/^ENV (\w+)=(\S+)$/gm)].map((m) => [m[1]!, m[2]!]));
+    expect(imageEnv.NODE_ENV).toBe('production');
+    const envOf = (svc: string, vars: Record<string, string>): Record<string, string> => {
+      const lines = service(svc).split('\n');
+      const start = lines.findIndex((l) => l === '    environment:');
+      const out: Record<string, string> = { ...imageEnv };
+      for (const l of lines.slice(start + 1)) {
+        if (!l.startsWith('      ')) break;
+        const m = /^ {6}([A-Z0-9_]+): (.*)$/.exec(l);
+        if (m === null) continue;
+        let v = m[2]!.replace(/\s+#.*$/, '').trim();
+        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+        out[m[1]!] = v.replace(/\$\{(\w+):-([^}]*)\}/g, (_, k: string, d: string) => vars[k] ?? d);
+      }
+      return out;
+    };
+    for (const svc of ['data-plane', 'model-gateway']) {
+      const isolation = envOf(svc, { GULING_TEST_RECORDER: testRecorderFor('isolation') });
+      expect(testRecorderFile(isolation), svc).toBe(`/run/guling-record/${svc}.ndjson`);
+      expect(testRecorderFile(envOf(svc, { GULING_TEST_RECORDER: testRecorderFor('sso') })), svc).toBeUndefined();
+      // A production deployment never sets GULING_DEV_BUILD: the same setting would refuse to start.
+      expect(() => testRecorderFile({ ...isolation, GULING_DEV_BUILD: '' })).toThrow(/only allowed/);
+    }
   });
 
   it('REQ-DP-010 运行器的控制监听只在控制网络地址上，证书身份中的租户被核对', () => {
