@@ -2,7 +2,7 @@
 // server with an internal service token whose jti may be used once (spec 010 AC6).
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { DomainError, type ToolBusService } from '@guling/core';
+import { DomainError, type ExecutorLedger, type ExecutorSealService, type ToolBusService } from '@guling/core';
 import type { ServiceTokenSigner, VerifiedClaims } from '@guling/crypto';
 import type { Listening } from './mcp.ts';
 import type { PluginCatalog } from './plugin-catalog.ts';
@@ -13,18 +13,19 @@ const EXECUTE = /^\/internal\/v1\/writes\/([0-9a-f-]{36})\/execute$/;
 const HANDLE_KEYS = /^\/internal\/v1\/tenants\/([0-9a-f-]{36})\/handle-keys$/;
 const DATA_PROFILE = /^\/internal\/v1\/spaces\/([0-9a-f-]{36})\/data-profile$/;
 const RUNNER_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const EXECUTOR = /^\/internal\/v1\/executors\/([0-9a-f-]{36})\/(seal|ledger)$/;
 
 const send = (res: ServerResponse, status: number, body?: unknown) => {
   if (body === undefined) res.writeHead(status).end();
   else res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
 };
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
+async function readJson(req: IncomingMessage, limit = 16 * 1024): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > 16 * 1024) throw new Error('body too large');
+    if (size > limit) throw new Error('body too large');
     chunks.push(chunk as Buffer);
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -51,7 +52,7 @@ export interface HandleKeyCreator {
 }
 
 export async function listenInternal(
-  deps: { bus: ToolBusService; verifier: ServiceTokenSigner; handleKeys?: HandleKeyCreator; log?: (e: Record<string, unknown>) => void; plugins?: PluginCatalog; reveal?: Omit<RevealRouteDeps, 'verifier' | 'log'> },
+  deps: { bus: ToolBusService; verifier: ServiceTokenSigner; handleKeys?: HandleKeyCreator; log?: (e: Record<string, unknown>) => void; plugins?: PluginCatalog; reveal?: Omit<RevealRouteDeps, 'verifier' | 'log'>; executors?: { seal: Pick<ExecutorSealService, 'seal'>; ledger: Pick<ExecutorLedger, 'drop'> } },
   port: number,
   host: string,
 ): Promise<Listening> {
@@ -86,6 +87,37 @@ export async function listenInternal(
           if (error instanceof DomainError && error.status === 404) return send(res, 404, { code: 'not-found', message: '空间不存在' });
           return send(res, 503, { code: 'unavailable', message: '服务暂不可用' });
         }
+      }
+      // Spec 024 AC9: sealing an executor's result and dropping its ledger (claims executorId + tenantId, one-time jti, no act).
+      const exec = EXECUTOR.exec(path);
+      if (exec !== null) {
+        const [, executorId, op] = exec as unknown as [string, string, 'seal' | 'ledger'];
+        if (deps.executors === undefined || (op === 'seal' && req.method !== 'POST') || (op === 'ledger' && req.method !== 'DELETE')) return send(res, 404, { code: 'not-found', message: '接口不存在' });
+        let claims: VerifiedClaims;
+        try {
+          const header = req.headers.authorization;
+          claims = deps.verifier.verify(header?.startsWith('Bearer ') ? header.slice(7) : '', { aud: 'guling-data-plane', sub: 'guling-server', typ: 'internal' });
+          if (claims.executorId !== executorId || claims.act !== undefined || claims.approvalId !== undefined || !UUID.test(executorId)) throw new Error('executor mismatch');
+          if (!ids.use(claims.jti)) throw new Error('replayed');
+        } catch {
+          log({ level: 'alert', event: 'internal.token-rejected', path: `/internal/v1/executors/:executorId/${op}` });
+          return send(res, 401, { code: 'unauthorized', message: '未认证' });
+        }
+        let body: { tenantId?: unknown; text?: unknown };
+        try {
+          body = (await readJson(req, 80 * 1024)) as { tenantId?: unknown; text?: unknown };
+        } catch {
+          return send(res, 400, { code: 'invalid', message: '请求体无效' });
+        }
+        const keysOk = op === 'seal' ? Object.keys(body).length === 2 && typeof body.text === 'string' && Buffer.byteLength(body.text, 'utf8') <= 65536 : Object.keys(body).length === 1;
+        if (typeof body.tenantId !== 'string' || !UUID.test(body.tenantId) || !keysOk) return send(res, 400, { code: 'invalid', message: '请求参数无效' });
+        if (claims.tenantId !== body.tenantId) return send(res, 401, { code: 'unauthorized', message: '未认证' });
+        if (op === 'ledger') {
+          deps.executors.ledger.drop(body.tenantId, executorId);
+          return send(res, 204);
+        }
+        const outcome = await deps.executors.seal.seal(body.tenantId, executorId, body.text as string);
+        return send(res, outcome.status === 'refused' && outcome.reason === 'not-found' ? 409 : 200, outcome);
       }
       const keys = HANDLE_KEYS.exec(path);
       if (keys !== null && req.method === 'POST' && deps.handleKeys !== undefined) {

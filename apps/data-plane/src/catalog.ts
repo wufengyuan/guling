@@ -14,6 +14,8 @@ export interface ConnectorRegistration {
   statistical?: boolean;
   /** Only with `statistical`: the L0 tools taken in. */
   l0Tools?: string[];
+  /** Spec 024 AC5 / AC7: a deployment fact (never self-reported); absent = `external`. */
+  domain?: 'in-domain' | 'external';
 }
 
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,47}$/;
@@ -40,6 +42,26 @@ export const ASK_USER: CatalogEntry = {
   },
 };
 
+/** Spec 024 AC2: the built-in that delegates to a Guling-hosted executor (hidden where delegation is not offered). */
+export const DELEGATE_EXECUTOR: CatalogEntry = {
+  name: 'delegate_executor',
+  connector: null,
+  tool: 'delegate_executor',
+  title: '委派古灵执行者',
+  kind: 'read',
+  level: 'L0',
+  description: '把只读取数与整理交给古灵托管的执行者。立即返回执行者编号，不等待结果；结果稍后作为新消息发给你。',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task: { type: 'string', minLength: 1, maxLength: 4000 },
+      tools: { type: 'array', maxItems: 20, items: { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,95}$' } },
+    },
+    required: ['task'],
+    additionalProperties: false,
+  },
+};
+
 /** Refuses bad registrations at start (fail fast); reserved names would let a connector impersonate a service. */
 export function validateRegistrations(list: unknown): ConnectorRegistration[] {
   if (!Array.isArray(list)) throw new Error('CONNECTORS must be a JSON array');
@@ -53,7 +75,7 @@ export function validateRegistrations(list: unknown): ConnectorRegistration[] {
       if (c?.name !== 'lake' && new URL(String(c?.url)).hostname === lakeHost) throw new Error(`connector ${String(c?.name)} points at the lake connector's host (register it only as lake)`);
     }
   }
-  return list.map((c: { name?: unknown; url?: unknown; statistical?: unknown; l0Tools?: unknown }) => {
+  return list.map((c: { name?: unknown; url?: unknown; statistical?: unknown; l0Tools?: unknown; domain?: unknown }) => {
     const name = String(c.name);
     if (!CONNECTOR_NAME.test(name) || RESERVED(name)) throw new Error(`connector name not allowed: ${name}`);
     // `p-` is the plugin namespace (spec 038 AC2): an operator-deployed connector can never take a plugin's name.
@@ -68,7 +90,9 @@ export function validateRegistrations(list: unknown): ConnectorRegistration[] {
     if (c.l0Tools !== undefined && (c.statistical !== true || !Array.isArray(c.l0Tools) || c.l0Tools.length > 16 || !c.l0Tools.every((t) => typeof t === 'string' && TOOL_NAME.test(t)))) throw new Error(`connector l0Tools not allowed: ${name}`);
     // Spec 027 security M3: `lake` is always statistical with exactly its dictionary as L0 tool (deployment fact).
     if (name === 'lake' && !(c.statistical === true && Array.isArray(c.l0Tools) && c.l0Tools.length === 1 && c.l0Tools[0] === 'icd_lookup')) throw new Error('connector lake must be statistical with l0Tools ["icd_lookup"]');
-    return { name, url: url.toString(), ...(c.statistical === true ? { statistical: true, ...(c.l0Tools === undefined ? {} : { l0Tools: [...(c.l0Tools as string[])] }) } : {}) };
+    // Spec 024: `domain` is in-domain or external (default external); anything else refuses to start.
+    if (c.domain !== undefined && c.domain !== 'in-domain' && c.domain !== 'external') throw new Error(`connector domain must be in-domain or external: ${name}`);
+    return { name, url: url.toString(), ...(c.domain === 'in-domain' ? { domain: 'in-domain' as const } : {}), ...(c.statistical === true ? { statistical: true, ...(c.l0Tools === undefined ? {} : { l0Tools: [...(c.l0Tools as string[])] }) } : {}) };
   });
 }
 
@@ -91,7 +115,7 @@ function inputParamsOf(t: ListedTool): string[] {
 type Rpc = (url: string, token: string, method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
 export class RegistryCatalog implements ToolCatalog {
-  private entries = new Map<string, CatalogEntry>([[ASK_USER.name, ASK_USER]]);
+  private entries = new Map<string, CatalogEntry>([[ASK_USER.name, ASK_USER], [DELEGATE_EXECUTOR.name, DELEGATE_EXECUTOR]]);
   private timer: NodeJS.Timeout | undefined;
   private readonly connectors: ConnectorRegistration[];
   private readonly signer: ServiceTokenSigner;
@@ -150,6 +174,7 @@ export class RegistryCatalog implements ToolCatalog {
             ...(meta!.aggregate ? { aggregate: meta!.aggregate } : {}),
             ...(meta!.revision ? { revision: meta!.revision } : {}),
             ...(c.statistical === true ? { statistical: true, inputParams: inputParamsOf(t) } : {}),
+            connectorInDomain: c.domain === 'in-domain',
             description: t.description ?? '',
             inputSchema: t.inputSchema ?? { type: 'object' },
           });
@@ -162,9 +187,9 @@ export class RegistryCatalog implements ToolCatalog {
     }
     // Two entries resolving to one bus name: keep neither (never guess which one the model meant).
     const count = new Map<string, number>();
-    for (const e of [ASK_USER, ...found]) count.set(e.name, (count.get(e.name) ?? 0) + 1);
+    for (const e of [ASK_USER, DELEGATE_EXECUTOR, ...found]) count.set(e.name, (count.get(e.name) ?? 0) + 1);
     for (const [name, n] of count) if (n > 1) this.log({ level: 'alert', event: 'catalog.duplicate-name', tool: name });
-    this.entries = new Map([ASK_USER, ...found.filter((e) => count.get(e.name) === 1)].map((e) => [e.name, e]));
+    this.entries = new Map([ASK_USER, DELEGATE_EXECUTOR, ...found.filter((e) => count.get(e.name) === 1)].map((e) => [e.name, e]));
   }
 
   /**

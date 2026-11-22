@@ -133,11 +133,23 @@ export class PgToolContextSource implements ToolContextSource {
       composition_hash: Buffer | null;
       turn_started_at: Date | null;
       instance_evaluation?: boolean | null;
+      executor_id: string | null;
+      executor_tools: string[] | null;
+      executor_model: string | null;
+      executor_model_egress: boolean | null;
+      executor_model_backend: string | null;
+      executor_l3_served: boolean | null;
+      executor_ledger_epoch: string | null;
+      executor_routing: string | null;
+      turn_origin: 'human' | 'executor' | null;
+      preset_routes: { orchestrator?: string; executor?: string } | null;
     }>(
       `select tenant_id, member_id, space_id, session_id, instance_id, parent_session_id, purpose, space_roles, config,
               regular_member, grant_id, break_glass_id, break_glass_minutes, break_glass_elapsed_s,
               preset_kind, preset_tools, instance_trial, preset_author, plugin_drafts, instance_class, host_id, domain_only, turn_active, executable_since_rebuild, session_kind,
-              kernel_version, composition_hash, turn_started_at, instance_evaluation
+              kernel_version, composition_hash, turn_started_at, instance_evaluation,
+              executor_id, executor_tools, executor_model, executor_model_egress, executor_model_backend, executor_l3_served, executor_ledger_epoch,
+              executor_routing, turn_origin, preset_routes
          from auth_tool_context($1)`,
       [credentialHash],
     );
@@ -171,6 +183,14 @@ export class PgToolContextSource implements ToolContextSource {
       ...(r.kernel_version === null ? {} : { kernelVersion: r.kernel_version }),
       ...(r.composition_hash === null ? {} : { compositionHash: r.composition_hash.toString('hex') }),
       ...(r.turn_started_at === null ? {} : { turnStartedAt: r.turn_started_at.getTime() }),
+      // Spec 024 AC4: the running executor of an executor credential (the database gate already held).
+      executor:
+        r.parent_session_id === null || r.executor_id === null || r.executor_model === null
+          ? null
+          : { id: r.executor_id, tools: r.executor_tools, model: r.executor_model, modelEgress: r.executor_model_egress, modelBackend: r.executor_model_backend, l3Served: r.executor_l3_served === true, ledgerEpoch: r.executor_ledger_epoch },
+      ...(r.executor_routing === null ? {} : { executorRouting: r.executor_routing }),
+      turnOrigin: r.turn_origin === 'executor' || r.turn_origin === 'human' ? r.turn_origin : null,
+      presetRoutes: r.preset_routes,
     };
   }
 }

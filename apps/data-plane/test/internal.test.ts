@@ -101,3 +101,48 @@ describe('REQ-DP-002 写执行内部接口（规格 010 AC4/AC6）', () => {
     expect(ids.use(undefined)).toBe(false);
   });
 });
+
+describe('REQ-DP-002 封装接口令牌 claim 与状态码（按 data-plane-internal.yaml 比对）', () => {
+  const X = '00000000-0000-4000-8000-0000000000e1';
+  const seals: string[] = [];
+  const drops: string[] = [];
+  let e: Listening;
+  beforeAll(async () => {
+    e = await listenInternal({
+      bus,
+      verifier,
+      executors: {
+        seal: { seal: async (_t, id, text) => (seals.push(text), id === X ? { status: 'sealed', mode: 'A', text: 'ok', replaced: 0, truncated: false } : { status: 'refused', reason: 'not-found' }) },
+        ledger: { drop: (_t, id) => void drops.push(id) },
+      },
+    }, 0, '127.0.0.1');
+  });
+  afterAll(async () => e.close());
+  const tok = (over: Record<string, unknown> = {}) => server.sign({ sub: 'guling-server', aud: 'guling-data-plane', typ: 'internal', jti: crypto.randomUUID(), executorId: X, tenantId: T, ...over }, 60);
+  const docs = loadOpenApi('data-plane-internal').paths;
+  const seal = (t: string, body: unknown, id = X) => fetch(`${e.url}/internal/v1/executors/${id}/seal`, { method: 'POST', headers: { authorization: `Bearer ${t}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+  it('REQ-DP-002 封装接口令牌 claim 与状态码（按 data-plane-internal.yaml 比对）', async () => {
+    const ok = await seal(tok(), { tenantId: T, text: 'hello' });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ status: 'sealed', mode: 'A', text: 'ok', replaced: 0, truncated: false });
+    // Another executor in the claim, an act token, a replayed jti, another tenant: 401.
+    expect((await seal(tok({ executorId: '00000000-0000-4000-8000-0000000000e2' }), { tenantId: T, text: 'x' })).status).toBe(401);
+    expect((await seal(tok({ act: 'handle-reveal' }), { tenantId: T, text: 'x' })).status).toBe(401);
+    const once = tok();
+    expect((await seal(once, { tenantId: T, text: 'x' })).status).toBe(200);
+    expect((await seal(once, { tenantId: T, text: 'x' })).status).toBe(401);
+    expect((await seal(tok({ tenantId: '22222222-2222-4222-8222-222222222222' }), { tenantId: T, text: 'x' })).status).toBe(401);
+    expect((await seal(tok(), { tenantId: T, text: 'x', extra: 1 })).status).toBe(400);
+    expect((await seal(tok(), { tenantId: T, text: 'x'.repeat(65537) })).status).toBe(400);
+    const other = '00000000-0000-4000-8000-0000000000e3';
+    const missing = await seal(tok({ executorId: other }), { tenantId: T, text: 'x' }, other);
+    expect(missing.status).toBe(409);
+    expect(await missing.json()).toEqual({ status: 'refused', reason: 'not-found' });
+    const del = await fetch(`${e.url}/internal/v1/executors/${X}/ledger`, { method: 'DELETE', headers: { authorization: `Bearer ${tok()}`, 'content-type': 'application/json' }, body: JSON.stringify({ tenantId: T }) });
+    expect(del.status).toBe(204);
+    expect(drops).toEqual([X]);
+    for (const s of ['200', '400', '401', '409']) expect(Object.keys(docs['/internal/v1/executors/{executorId}/seal']!.post!.responses)).toContain(s);
+    expect(Object.keys(docs['/internal/v1/executors/{executorId}/ledger']!.delete!.responses)).toContain('204');
+  });
+});

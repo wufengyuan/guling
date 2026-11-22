@@ -126,6 +126,8 @@ const dp = composeDataPlane(
     internal: { host: env.INTERNAL_HOST ?? '127.0.0.1', port: Number(env.INTERNAL_PORT ?? 8092) },
     handleMasterKey,
     internalDomains,
+    // Spec 024 AC9: identifier formats checked when sealing executor results (same list as the gateway's).
+    identifierFormats: JSON.parse(env.IDENTIFIER_FORMATS ?? '[]') as unknown,
     envelope: provider !== undefined ? { columns: new ProviderDekWrapper(provider, 'columns'), handles: new ProviderDekWrapper(provider, 'handles') } : { columns: secrets.dekWrapper('columns'), handles: secrets.dekWrapper('handles') },
     ...(plugins === undefined ? {} : { plugins }),
     ...(mcpPersonal === undefined ? {} : { mcpPersonal }),

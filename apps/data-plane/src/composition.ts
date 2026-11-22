@@ -1,9 +1,9 @@
 // Composition root of the data plane (spec 010): core PEP + PostgreSQL stores + HTTP clients.
 import { appendFileSync } from 'node:fs';
-import { CredentialService, FixturePluginSet, testRecorderFile, HandleService, localToolsOf, PluginSetExecutable, RevealLimiter, RevealService, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, createSupervisedInputGuard, WebSessionService, type AuditSink, type DataInvoker, type DekWrapper, type InputGuard } from '@guling/core';
+import { compileFormats, ExecutorLedger, ExecutorSealService, newLedgerEpoch, serverModelBackends, ACCESS_POLICY, CredentialService, FixturePluginSet, testRecorderFile, HandleService, localToolsOf, PluginSetExecutable, RevealLimiter, RevealService, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, createSupervisedInputGuard, WebSessionService, type AuditSink, type DataInvoker, type DekWrapper, type InputGuard } from '@guling/core';
 import { readFileSync, statSync } from 'node:fs';
 import { Ed25519TokenSigner, HandleKeyring, serviceTokenSignerFromPem, servicePublicPem, suiteFromEnv, verifiersFor, type CryptoSuite } from '@guling/crypto';
-import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgHumanTurnSource, PgPendingWriteSource, PgRevealBudgetStore, PgRevealContextSource, PgRevealDataToolSource, PgConnectorUsageStore, PgCredentialStore, PgDataPlaneSessionReader, PgHostRegistry, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
+import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgHumanTurnSource, PgPendingWriteSource, PgRevealBudgetStore, PgRevealContextSource, PgRevealDataToolSource, PgConnectorUsageStore, PgCredentialStore, PgDataPlaneSessionReader, PgHostRegistry, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, PgExecutorLedgerStore, PgExecutorSealStore, type DbConfig } from '@guling/db';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileDekWrapper, FileKv, ProviderDekWrapper, SoftSmProvider } from '@guling/secrets';
@@ -73,6 +73,13 @@ export interface DataPlaneConfig {
   claimsKeyPem?: string;
   /** Spec 021: the deployment suite; default from GULING_CRYPTO. */
   suite?: CryptoSuite;
+  /**
+   * Spec 024 AC6: the deployment's backends (MODEL_BACKENDS_FILE: names and egress). Absent: read from the environment
+   * (required in production); without any, every catalog model counts as maybe-egress (executors see at most L2).
+   */
+  backends?: ReadonlyMap<string, { egress: boolean }>;
+  /** Spec 024 AC9: the registered identifier formats used when sealing (IDENTIFIER_FORMATS; default none). */
+  identifierFormats?: unknown;
 }
 
 function envelopeOf(config: DataPlaneConfig, suite: CryptoSuite, env: Record<string, string | undefined> = process.env): { columns: DekWrapper; handles: DekWrapper } {
@@ -202,6 +209,14 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   };
   const usage = new PgConnectorUsageStore(db);
   const lakeTelemetry = new LakeTelemetry({ log });
+  // Spec 024: one ledger and one epoch per process (a restart makes served executors unverifiable, H1); the backends file
+  // judges whether an execution model is in the domain (read failure refuses to start).
+  const backends = config.backends ?? serverModelBackends(process.env, (f) => readFileSync(f, 'utf8')) ?? new Map<string, { egress: boolean }>();
+  const executorLedger = new ExecutorLedger();
+  const ledgerEpoch = newLedgerEpoch();
+  const executors = { gateway, ledgerStore: new PgExecutorLedgerStore(db), ledger: executorLedger, epoch: ledgerEpoch };
+  const inputGuard: InputGuard = overrides.guard ?? (reviewClient === undefined ? createRuleInputGuard({ internalDomains: config.internalDomains ?? [] }) : createSupervisedInputGuard({ rules: { internalDomains: config.internalDomains ?? [] }, review: reviewClient.review, deadlineMs: reviewDeadlineMs }));
+  const sealService = new ExecutorSealService({ store: new PgExecutorSealStore(db), ledger: executorLedger, epoch: ledgerEpoch, guard: inputGuard, formats: compileFormats(config.identifierFormats ?? []), backends, audit, l3FreeTextToEgressParent: ACCESS_POLICY.l3FreeTextToEgressParent, log });
   const busFor = (listener: ListenerClass, scoped = contextsFor(listener)) => new ToolBusService({
     ...((listener === 'personal' || listener === 'authoring') && rateLimiter !== undefined ? { rateLimiter, denialThrottle } : {}),
     ...(listener === 'personal' && dataGateway !== undefined ? { data: dataGateway } : {}),
@@ -223,7 +238,11 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     tx: db,
     log,
     handles,
-    guard: overrides.guard ?? (reviewClient === undefined ? createRuleInputGuard({ internalDomains: config.internalDomains ?? [] }) : createSupervisedInputGuard({ rules: { internalDomains: config.internalDomains ?? [] }, review: reviewClient.review, deadlineMs: reviewDeadlineMs })),
+    guard: inputGuard,
+    // Spec 024: executors on the production listener (the executor pool reaches it on the kernel network) and delegation
+    // from personal and space sessions; every bus judges domain with the same backends file.
+    backends,
+    ...(listener === 'production' || listener === 'personal' ? { executors } : {}),
     // Slow path (write execution) only; tool calls get break-glass from auth_tool_context. No `pdp` here: production
     // uses the rule PDP over ACCESS_POLICY (ADR-0022; composition.test.ts asserts it).
     breakGlass: new PgBreakGlassStore(db),
@@ -306,7 +325,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
         })().catch(() => log({ level: 'alert', event: 'handle.reveal-maintenance-failed' }));
       }, 10 * 60_000);
       revealMaintenance.unref();
-      const internal = await listenInternal({ bus, verifier: serverVerifier, handleKeys, log, ...(pluginCatalog === undefined ? {} : { plugins: pluginCatalog }), reveal: { service: revealService, limiter: revealLimiter, hash: suite.hash, ready: () => revealReady } }, config.internal.port, config.internal.host);
+      const internal = await listenInternal({ bus, verifier: serverVerifier, handleKeys, log, executors: { seal: sealService, ledger: executorLedger }, ...(pluginCatalog === undefined ? {} : { plugins: pluginCatalog }), reveal: { service: revealService, limiter: revealLimiter, hash: suite.hash, ready: () => revealReady } }, config.internal.port, config.internal.host);
       const personal: Listening[] = [];
       if (busPersonal !== undefined) {
         const p = config.mcpPersonal!;
