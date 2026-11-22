@@ -163,6 +163,12 @@ describe('NFR-SEC-001 授权矩阵（规格 019 AC9）', () => {
     }
   });
 
+  it('REQ-EGR-003 ops_bench_host_pin 只有运维角色可执行（规格 022 AC15）', async () => {
+    for (const role of ['guling_app', 'guling_dataplane', 'guling_gateway', 'guling_archiver', 'guling_bao', 'guling_pkgsrc']) {
+      expect((await effectivePrivileges(db, role)).has('execute:ops_bench_host_pin'), role).toBe(false);
+    }
+  });
+
   it('RLS applies to the new roles: without a tenant context they read no tenant rows', async () => {
     expect((await dataPlane.withPlatform((tx) => tx.query('select id from members'))).rows).toEqual([]);
     expect((await gateway.withPlatform((tx) => tx.query('select name from model_catalog'))).rows).toEqual([]);
