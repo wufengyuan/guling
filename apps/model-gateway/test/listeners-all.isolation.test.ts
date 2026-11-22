@@ -41,6 +41,8 @@ let cloud: Server;
 const L: Record<string, Listening> = {};
 let backends: Map<string, { egress: boolean; auth?: 'none'; kind?: 'sim' | 'openai-compatible' }>;
 
+const url = (s: Server) => `http://127.0.0.1:${(s.address() as AddressInfo).port}/v1`;
+
 class Nonces implements NonceStore {
   private readonly seen = new Set<string>();
   async claim(host: string, n: string): Promise<boolean> {
@@ -65,7 +67,6 @@ beforeAll(async () => {
   local = backend('local');
   cloud = backend('cloud');
   for (const s of [local, cloud]) await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
-  const url = (s: Server) => `http://127.0.0.1:${(s.address() as AddressInfo).port}/v1`;
   backends = new Map([['sim', { egress: false, auth: 'none', kind: 'sim' }], ['cloud', { egress: true, auth: 'none', kind: 'openai-compatible' }]]);
   const svc = new ModelGatewayService({
     suite: testSuite(),
@@ -102,9 +103,9 @@ function send(listener: string, instance: string, content: string, model = 'clou
     return fetch(`${L[listener]!.url}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: auth }, body }).then(async (r) => ({ status: r.status, body: await r.text(), headers: Object.fromEntries(r.headers) }));
   const host = listener === 'personal' ? HP : HN;
   const stamp = signStamp(keys[host]!, { host, tenant: T, inst: instance, m: 'POST', p: '/v1/chat/completions', body });
-  const url = new URL(L[listener]!.url);
+  const target = new URL(L[listener]!.url);
   return new Promise((resolve, reject) => {
-    const req = request({ host: url.hostname, port: url.port, method: 'POST', path: '/v1/chat/completions', servername: 'localhost', ca: pki.ca, ...certs[listener === 'personal' ? 'p' : 'n'], agent: false, headers: { authorization: auth, 'content-type': 'application/json', 'content-length': body.length, [STAMP_HEADER]: stamp } }, (res) => {
+    const req = request({ host: target.hostname, port: target.port, method: 'POST', path: '/v1/chat/completions', servername: 'localhost', ca: pki.ca, ...certs[listener === 'personal' ? 'p' : 'n'], agent: false, headers: { authorization: auth, 'content-type': 'application/json', 'content-length': body.length, [STAMP_HEADER]: stamp } }, (res) => {
       let text = '';
       res.on('data', (d) => (text += d));
       res.on('end', () => resolve({ status: res.statusCode ?? 0, body: text, headers: res.headers }));
