@@ -6,6 +6,7 @@
 
 - **安全**：M1 去重预算在写表前同步预占、失败回滚；M2 每张待处理写操作卡片都请求待办显示（句柄只由数据平面从 `tool_writes.args` 取出），显示不出即须核实；M3 isolation profile 专用测试录制器（数据平面 → 中继响应体、运行器结果、模型网关 EgressGuard 之前的入站；只在 `compose-dev` + `GULING_TEST_RECORDER=isolation`，其他设置拒绝启动），AC18 增加录制件、阳性对照与"无出域命中 / 别名"断言；L1 披露在审计之后单独登记并跳过不可读映射；L2 根会话正证据、个人实例试跑标记、评测常量守卫；L3 未重建租户首次显示前重建；L4 卡片值进同一 RevealStore、`ask_user` 答复发送前替换；L5 显示令牌 ≤ 60 秒；L6 工作区 tar 流内存扫描；L7 待办按自己的会话与用途渲染。
 - **文档**：补齐设计列出的验收测试（AC4 / AC5 / AC6 / AC7 / AC8 / AC12 / AC15）、六个测试标题加需求前缀、偏离 8–12 改写（10 被 M2 取代）并记入规格与设计、`L2_PLAINTEXT` 与规格 021 表 B、`docs/05-database/design.md`（主键例外、0038 行、数据平面授权）、arc42 06 显示时序、`handle.reveal-bucket-full` 告警与运维处置、规格 027 T011 状态、API README 与 `data-plane-internal.yaml` 说明；ADR-0019 / 0028、术语表与规格 012 的"同一语句"改为"审计之后第二条语句"。
+- **协调者决定（2026-11-22）**：偏离 12（披露在审计之后以第二条语句登记）与偏离 9 的补充（待办路径不做 server 归属预检）接受；安全复审进行中。plugin-runner 端口 3000 的失败判为验证代理的栈占用端口，不处理。
 - **验证**：`pnpm lint`、类型检查、`gen:contracts:check`、`lint:api` 通过；`pnpm test` 2828 项中 2827 通过，唯一失败为 `apps/plugin-runner/test/data-http-bridge.test.ts` 的 `REQ-DP-010 HTTP 桥在运行器回环上的真实监听收到的连接数为 0`（本机 127.0.0.1:3000 不能绑定，与本步无关，本步未改 plugin-runner）；`docs:check` 只因数据字典过期失败。新增隔离与栈上测试待栈。
 
 ## 2026-11-22 · 步骤 4.11 补齐：冒烟、AC18 泄漏链路、端到端、基准与文档同步（规格 023；栈上检查待执行，步骤仍为 doing）
