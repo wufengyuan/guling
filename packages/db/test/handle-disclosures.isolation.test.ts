@@ -13,6 +13,8 @@ const dataPlane = new Database(localDbConfig('guling_dataplane'));
 let A: Seed;
 let B: Seed;
 const h = (c: string) => `h_${c.repeat(20)}`;
+/** The tenant's own handle scheme (spec 021: rows must carry it; pinned in beforeAll). */
+const schemeOf = async (tenantId: string) => (await owner.withOwner((tx) => tx.query<{ s: number }>('select handle_scheme::int as s from tenants where id = $1', [tenantId]))).rows[0]!.s;
 
 async function session(seed: Seed, o: { purpose?: string; parent?: string } = {}): Promise<string> {
   const id = randomUUID();
@@ -29,6 +31,8 @@ beforeAll(async () => {
   await migrate(owner);
   A = await seedTenant(owner, 'hd');
   B = await seedTenant(owner, 'hd');
+  // Spec 021: a tenant stores handles only once its scheme is pinned (the data plane pins it on first use).
+  for (const t of [A, B]) await dataPlane.withTenant(t.tenantId, (tx) => tx.query('select handle_scheme_pin()'));
 }, 120_000);
 afterAll(async () => {
   await Promise.all([owner.close(), dataPlane.close()]);
@@ -59,7 +63,7 @@ describe('NFR-SEC-001 handle_disclosures 与 handle_reveal_budget（规格 023 T
   it('REQ-DP-004 披露在映射之后登记、每次披露更新 last_at、窗口按数据库时间', async () => {
     const s = await session(A);
     const store = new PgHandleStore(dataPlane);
-    const row = { handle: h('c'), namespace: 'his:patient', scheme: 1, sealedEnc: randomBytes(64) };
+    const row = { handle: h('c'), namespace: 'his:patient', scheme: await schemeOf(A.tenantId), sealedEnc: randomBytes(64) };
     const d = { sessionId: s, connector: 'his', tool: 'patient_find', scope: 'own' as const, identifyingArgs: false, handles: [h('c')] };
     await store.save(A.tenantId, [row]);
     await store.disclose(A.tenantId, d);
@@ -97,9 +101,9 @@ describe('NFR-SEC-001 handle_disclosures 与 handle_reveal_budget（规格 023 T
   it('REQ-DP-004 审计写入失败或既有映射不可读时不登记披露（数据库部分：映射不可读、命名空间不符）', async () => {
     const s = await session(A);
     const store = new PgHandleStore(dataPlane);
-    // A legacy row (sealed_enc null, written by the owner as before 4.3b) and a row of another connector.
-    await owner.withOwner((tx) => tx.query("insert into entity_handles (tenant_id, handle, namespace, scheme, sealed_enc) values ($1, $2, 'his:patient', 1, null) on conflict do nothing", [A.tenantId, h('f')]));
-    await store.save(A.tenantId, [{ handle: h('g'), namespace: 'lis:sample', scheme: 1, sealedEnc: randomBytes(64) }]);
+    // A handle without a readable mapping (legacy rows with sealed_enc null can no longer exist: the column is not null
+    // since spec 021) and a row of another connector.
+    await store.save(A.tenantId, [{ handle: h('g'), namespace: 'lis:sample', scheme: await schemeOf(A.tenantId), sealedEnc: randomBytes(64) }]);
     await store.disclose(A.tenantId, { sessionId: s, connector: 'his', tool: 'patient_find', scope: 'own', identifyingArgs: false, handles: [h('f'), h('g')] });
     expect(await store.disclosures(A.tenantId, s, [h('f'), h('g')])).toEqual([]);
   });
