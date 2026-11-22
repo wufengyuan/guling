@@ -2,7 +2,7 @@
 // passed through chunk by chunk. Decisions are in core's ModelGatewayService; this file only moves bytes.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { AliasStreamRestorer, GatewayError, restoreAliases, type EgressDecision, type GatewayAuth, type ModelGatewayService, type ResolvedRoute } from '@guling/core';
+import { AliasStreamRestorer, GatewayError, restoreAliasText, restoreAliases, type EgressDecision, type GatewayAuth, type ModelGatewayService, type ResolvedRoute } from '@guling/core';
 import { backendRequest, readBody, type Resolver } from './backend-address.ts';
 import type { ListenerGuard } from './listener-class.ts';
 
@@ -105,7 +105,8 @@ async function pipeStream(upstream: IncomingMessage, res: ServerResponse, dropUs
           const tail = restorer.flush();
           if (tail !== undefined) out.push(`data: ${JSON.stringify(tail)}`, '');
         }
-        out.push(line);
+        // Security review L7: comments, event names and ids are restored too.
+        out.push(restorer === undefined ? line : restoreAliasText(line, aliases));
         continue;
       }
       let chunk: { usage?: Usage; choices?: unknown[] };

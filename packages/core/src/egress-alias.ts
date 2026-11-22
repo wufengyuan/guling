@@ -195,6 +195,9 @@ export class EgressAliases {
 
 const restoreText = (s: string, map: ReadonlyMap<string, string>) => (map.size === 0 ? s : s.replace(HANDLE_ANY, (a) => map.get(a) ?? a));
 
+/** One text with the request's aliases restored (e.g. a non-data SSE line). */
+export const restoreAliasText = (s: string, map: ReadonlyMap<string, string>): string => restoreText(s, map);
+
 /** Non-streamed response: every string (and key) with the request's aliases restored. */
 export function restoreAliases(v: unknown, map: ReadonlyMap<string, string>): unknown {
   if (typeof v === 'string') return restoreText(v, map);
@@ -207,8 +210,8 @@ export function restoreAliases(v: unknown, map: ReadonlyMap<string, string>): un
   return v;
 }
 
-type Delta = { content?: unknown; reasoning_content?: unknown; tool_calls?: unknown };
-type ToolCallDelta = { index?: unknown; function?: { arguments?: unknown } };
+type Delta = { content?: unknown; reasoning_content?: unknown; refusal?: unknown; tool_calls?: unknown };
+type ToolCallDelta = { index?: unknown; function?: { name?: unknown; arguments?: unknown } };
 
 /**
  * Streamed response: aliases in `content`, `reasoning_content` and tool call arguments restored even when a chunk
@@ -244,12 +247,14 @@ export class AliasStreamRestorer {
       if (text === '') continue;
       const [ci, kind, tc] = key.split('|');
       if (Number(ci) !== index) continue;
-      if (kind === 'content' || kind === 'reasoning_content') delta[kind] = `${typeof delta[kind] === 'string' ? delta[kind] : ''}${text}`;
+      if (kind === 'content' || kind === 'reasoning_content' || kind === 'refusal') delta[kind] = `${typeof delta[kind] === 'string' ? delta[kind] : ''}${text}`;
       else {
+        const field = kind === 'name' ? 'name' : 'arguments';
         const calls = (Array.isArray(delta.tool_calls) ? delta.tool_calls : []) as ToolCallDelta[];
         let call = calls.find((c) => c.index === Number(tc));
-        if (call === undefined) calls.push((call = { index: Number(tc), function: { arguments: '' } }));
-        call.function = { ...call.function, arguments: `${typeof call.function?.arguments === 'string' ? call.function.arguments : ''}${text}` };
+        if (call === undefined) calls.push((call = { index: Number(tc), function: {} }));
+        const cur = call.function?.[field];
+        call.function = { ...call.function, [field]: `${typeof cur === 'string' ? cur : ''}${text}` };
         delta.tool_calls = calls;
       }
       this.carry.set(key, '');
@@ -267,12 +272,13 @@ export class AliasStreamRestorer {
       if (typeof index !== 'number' || !Number.isInteger(index)) throw new Error('choice index');
       const d = choice.delta;
       if (d !== undefined) {
-        for (const kind of ['content', 'reasoning_content'] as const) if (d[kind] !== undefined && d[kind] !== null) d[kind] = this.field(`${index}|${kind}`, d[kind]);
+        for (const kind of ['content', 'reasoning_content', 'refusal'] as const) if (d[kind] !== undefined && d[kind] !== null) d[kind] = this.field(`${index}|${kind}`, d[kind]);
         if (d.tool_calls !== undefined && d.tool_calls !== null) {
           if (!Array.isArray(d.tool_calls)) throw new Error('tool_calls is not an array');
           for (const t of d.tool_calls as ToolCallDelta[]) {
             const ti = t.index ?? 0;
             if (typeof ti !== 'number' || !Number.isInteger(ti)) throw new Error('tool call index');
+            if (t.function?.name !== undefined && t.function.name !== null) t.function.name = this.field(`${index}|name|${ti}`, t.function.name);
             if (t.function?.arguments !== undefined && t.function.arguments !== null) t.function.arguments = this.field(`${index}|args|${ti}`, t.function.arguments);
           }
         }
