@@ -1454,7 +1454,7 @@ services:
       openbao: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
     read_only: true
-    tmpfs: ["/run/guling-record:size=16m,noexec,nosuid"] # 规格 023 AC18：录制器文件（未启用时为空）
+    tmpfs: ["/run/guling-record:size=16m,noexec,nosuid,uid=999,gid=999,mode=0700"] # 规格 023 AC18：录制器文件（未启用时为空）；属主为服务用户 guling（uid 999），否则录制器无法创建文件
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     networks:
@@ -1644,7 +1644,7 @@ services:
       migrate: { condition: service_completed_successfully }
       sim-model: { condition: service_healthy }
     read_only: true
-    tmpfs: ["/run/guling-record:size=16m,noexec,nosuid"] # 规格 023 AC18：录制器文件（未启用时为空）
+    tmpfs: ["/run/guling-record:size=16m,noexec,nosuid,uid=999,gid=999,mode=0700"] # 规格 023 AC18：录制器文件（未启用时为空）；属主为服务用户 guling（uid 999），否则录制器无法创建文件
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     networks:

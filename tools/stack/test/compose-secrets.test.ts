@@ -134,6 +134,10 @@ describe('REQ-OPS-004 数据湖的密钥分布（规格 027 AC3 / T008）', () =
     expect(text).toContain('supervisor_canary_seed: { file: ./.generated/secrets/supervisor_canary_seed }');
   });
 
+  it('spec 023 AC18: the test recorder directory is a tmpfs writable by the service user (uid 999) only', () => {
+    for (const svc of ['data-plane', 'model-gateway']) expect(service(svc), svc).toContain('"/run/guling-record:size=16m,noexec,nosuid,uid=999,gid=999,mode=0700"');
+  });
+
   it('lake-synthetic: pg_hba lets the image initialisation reach the maintenance database over the socket only; graded roles unchanged', () => {
     const hba = readFileSync(join(import.meta.dirname, '../../../deploy/compose/lake/pg_hba.conf'), 'utf8').split('\n').map((l) => l.replace(/#.*/, '').trim()).filter(Boolean).map((l) => l.split(/\s+/).join(' '));
     // The entrypoint creates POSTGRES_DB from the `postgres` database (socket, lake_owner); nothing else is added.

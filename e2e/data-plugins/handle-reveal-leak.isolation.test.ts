@@ -116,7 +116,12 @@ describe('NFR-PRIV-001 个人实例与数据插件链路中哨兵只出现在允
     haystacks.push(['sim-model requests', sim.stdout]);
     // The member's workspace: a tar stream out of the personal host (links stay links), scanned in memory, never on disk
     // (security review L6).
-    const tar = spawnSync('docker', ['exec', `guling-${hostId}-1`, 'tar', '-C', `/var/lib/guling/p/${instanceId}/data/ws`, '-cf', '-', '.'], { maxBuffer: 512 * 1024 * 1024, timeout: 120_000 });
+    // Positive control for the scan itself: the scripted turns write nothing into the workspace, so one synthetic file is
+    // placed there first (and removed afterwards); the scan must see it.
+    const ws = `/var/lib/guling/p/${instanceId}/data/ws`;
+    expect(spawnSync('docker', ['exec', `guling-${hostId}-1`, 'sh', '-c', `printf 'synthetic control\\n' > ${ws}/leak-scan-control.txt`]).status).toBe(0);
+    const tar = spawnSync('docker', ['exec', `guling-${hostId}-1`, 'tar', '-C', ws, '-cf', '-', '.'], { maxBuffer: 512 * 1024 * 1024, timeout: 120_000 });
+    spawnSync('docker', ['exec', `guling-${hostId}-1`, 'rm', '-f', `${ws}/leak-scan-control.txt`]);
     expect(tar.status, String(tar.stderr)).toBe(0);
     const scan = scanTarStream(tar.stdout, variants(SENTINEL));
     expect(scan.hits).toEqual([]);
