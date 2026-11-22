@@ -1,7 +1,7 @@
 // The real tool bus pieces around the real lake connector (spec 027 design "判定正确"的装配): ToolBusService with the
 // rule PDP and real redaction, an in-memory handle store and daily-cap store, RegistryCatalog (`lake` statistical,
 // `l0Tools: ['icd_lookup']`), HttpConnectorInvoker, and the lake connector over a FakeLake driver.
-import { HandleService, MemoryConnectorUsageStore, TenantKeyring, ToolBusService, type AuditEvent, type HandleRow, type HandleStore, type ToolContext, type ToolContextSource } from '@guling/core';
+import { HandleService, MemoryConnectorUsageStore, TenantKeyring, ToolBusService, type AuditEvent, type DisclosureWrite, type HandleRow, type HandleStore, type ToolContext, type ToolContextSource } from '@guling/core';
 import { credentialHash, HandleKeyring, testSuite } from '@guling/crypto';
 import { RegistryCatalog } from '@guling/data-plane/catalog';
 import { HttpConnectorInvoker } from '@guling/data-plane/connectors';
@@ -20,7 +20,10 @@ export const LAKE_TOOLS = ['lake_icd_lookup', 'lake_admission_stats', 'lake_los_
 
 class MemoryHandles implements HandleStore {
   rows = new Map<string, HandleRow>();
-  async save(_t: string, rows: HandleRow[]) {
+  /** Spec 023 (spec 027 T011): disclosure writes, same statement as the mappings. */
+  written: DisclosureWrite[] = [];
+  async save(_t: string, rows: HandleRow[], disclosure?: DisclosureWrite) {
+    if (disclosure !== undefined) this.written.push(disclosure);
     const existing = rows.flatMap((r) => (this.rows.has(r.handle) ? [this.rows.get(r.handle)!] : []));
     const inserted = rows.filter((r) => !this.rows.has(r.handle)).map((r) => r.handle);
     for (const r of rows) if (!this.rows.has(r.handle)) this.rows.set(r.handle, r);
@@ -47,6 +50,8 @@ export interface LakeBus {
   audits: AuditEvent[];
   logs: Record<string, unknown>[];
   usage: MemoryConnectorUsageStore;
+  /** Spec 023: disclosure writes of the handle store. */
+  disclosures: DisclosureWrite[];
   /** The session's context: mutate between calls. */
   ctx: Partial<ToolContext>;
   call(tool: string, args?: Record<string, unknown>): ReturnType<ToolBusService['call']>;
@@ -63,6 +68,7 @@ export async function lakeBus(over: { tenants?: unknown[]; enabled?: boolean; li
   const audits: AuditEvent[] = [];
   const logs: Record<string, unknown>[] = [];
   const usage = new MemoryConnectorUsageStore();
+  const handleStore = new MemoryHandles();
   const ctx: Partial<ToolContext> = { purpose: 'clinical', instanceClass: 'space', evaluation: false, instanceTrial: false, regularMember: true, config: { toolAllowlist: { member: LAKE_TOOLS }, defaultScope: 'space' } };
   const inner: ToolContextSource = {
       lookup: async () => ({
@@ -92,7 +98,7 @@ export async function lakeBus(over: { tenants?: unknown[]; enabled?: boolean; li
     handles: new HandleService({
       keyring: new HandleKeyring(crypto.getRandomValues(new Uint8Array(32))),
       deks: new TenantKeyring({ purpose: 'handles', store: new MemoryDekStore(), wrapper: new MemoryDekWrapper('handles'), canCreate: true, checkTenantStatus: true }),
-      store: new MemoryHandles(),
+      store: handleStore,
     }),
   });
   return {
@@ -103,6 +109,7 @@ export async function lakeBus(over: { tenants?: unknown[]; enabled?: boolean; li
     audits,
     logs,
     usage,
+    disclosures: handleStore.written,
     ctx,
     call: (tool, args = {}) => bus.call(INSTANCE, CREDENTIAL, tool, args),
     list: async () => (await bus.visibleTools(INSTANCE, CREDENTIAL)).map((t) => t.name),
