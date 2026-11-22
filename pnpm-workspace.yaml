@@ -22,3 +22,4 @@ allowBuilds:
   koffi: true # DSH 原生 FFI 依赖（预编译）
   "@google/genai": false # 脚本为空操作
   protobufjs: false # 仅版本检查
+  "@scarf/scarf": false # 安装遥测（@stoplight/spectral-cli 传递依赖），不需要

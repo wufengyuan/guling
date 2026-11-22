@@ -23,3 +23,10 @@ supersedes-part-of: 实施方案 §5.2 中"Drizzle ORM 负责查询"（ADR-0007 
 
 ## 验证方式
 `apps/server/test/openapi-routes.test.ts` 断言文档中每个 operationId 都有处理器、每个处理器都在文档中。
+
+## 补充（2026-11-22，工具环境决定：Spectral 改为本地 CLI）
+
+- **决定**：`pnpm lint:api` 改用以精确版本固定的根 devDependency `@stoplight/spectral-cli@6.15.0`（`node_modules/.bin/spectral`），不再运行容器 `stoplight/spectral:6.15.0`。版本、规则集（`.spectral.yaml`）、参数（`lint --ruleset .spectral.yaml --fail-severity warn <全部 OpenAPI 文档>`）与退出码处理不变。用户选择（2026-11-22）。
+- **原因**：本机上该镜像已不在，Docker Hub 不可达，`lint:api`（`pnpm check` 的一步）无法运行；本地 CLI 经已配置的 npm 镜像安装，随锁文件的完整性值固定。
+- **被否决的更简单方案**：等待 Docker Hub 可达后按摘要重新拉取镜像（期间 `pnpm check` 一直不完整）；在可联网的机器上拉取、核对摘要后 `docker save` / `docker load` 导入镜像（需要额外的人工搬运，且下次清理镜像后会再次缺失）。
+- **供应链**：新增传递依赖约 196 个，全部满足 `minimumReleaseAge`；其中只有 `@scarf/scarf`（安装遥测）带安装脚本，在 `pnpm-workspace.yaml` 的 `allowBuilds` 中显式拒绝。
