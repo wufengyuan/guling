@@ -2,6 +2,14 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-22 · 步骤 4.11 实施：句柄解析显示（规格 023；栈上检查待执行，步骤仍为 doing）
+
+- **实施**（提交 a2b50b3 … 本条，逐项见规格 023 tasks"实施状态"）：策略 v2（`reveal` 列；qc_audit 与 research 为 `none`）；迁移 `0038_handle_disclosures.sql`（`handle_disclosures`、`handle_reveal_budget` 只授予数据平面，显示上下文的列级读，`reveal_data_tool`）；披露登记（映射与披露同一语句，移到回显、大小与输入防护之后；解析过输入句柄的调用与写执行不登记；数据网关同一路径）；`RevealService`（AC3–AC6、AC8、AC15 复判、AC16 允许清单）与 `RevealLimiter`（租户预检、频率桶、持久化去重预算、告警）；data-plane 显示路由（`act` / 声明 / `hs` 绑定、一次性 jti、带 `act` 的令牌不能写执行）；server 两个公共路由与 `attestation`、`getBreakGlassAudit` 含 `handle.revealed`；工作台 `RevealedValue` 品牌类型、`HandleText`、待办自动显示与核实声明、发送前替换；宿主侧工作区扫描器（不跟随符号链接）；泄漏测试加入两条显示路径；冒烟 `handleRevealCheck`；规格 027 T011。
+- **偏离**：10 项，见规格 023 tasks"实施状态"（迁移号 0038、`auth_tool_context` 不重建、根会话暂以凭据的父会话列判定、评测标记常量 false、`reveal_data_tool`、测试文件位置等）。
+- **验证**：`pnpm lint`、类型检查、`pnpm test`（unit + web；全量运行中两个与本步无关的计时测试在高负载下偶发失败，单独重跑通过）、`gen:contracts:check`、`lint:api` 通过；`docs:check` 只因数据字典过期失败（0034 / 0036 / 0037 / 0038 需数据库）。
+- **未做**：T015（冒烟的个人实例、数据插件与创作实例部分）、AC18 的个人实例 + 数据插件泄漏链路、`e2e/browser/handle-reveal.spec.ts`、`bench:pep` 的 `reveal` 场景、T012 的 ADR / arc42 / PRD / 术语表 / 运维与合规 / 其他规格注记、T003 要求的安全审查。
+- **待执行（栈）**：`db:docs`、`COMPOSE_PROFILES=isolation pnpm test:isolation`、`test:contract`、`stack:up && stack:smoke`、`e2e`、两个镜像检查、`bench:pep`。路线图 4.11 仍为 doing。
+
 ## 2026-11-22 · 步骤 4.11 开始：句柄解析显示（规格 023，P2，4.8 之后、与 4.4 并行）
 
 - **开始**：4.3c 第一部分已合入（构造函数要求 `suite`，测试用 `testSuite()`）；4.4 与 4.8 代码已合入、栈上检查待执行。按已批准的规格 023 的 2026-11-21 修订（提交 07b29b8：AC15–AC19、AC16 允许清单、工作区扫描 `lstat` / `O_NOFOLLOW`、数据网关披露登记、规格 042 工作台位置、T013–T016 与执行顺序 T001–T009 → T013 → T014 → T016 → T010 → T015 → T011 → T012）实施，测试先行；路线图 4.11 改为 doing。迁移用 0038。

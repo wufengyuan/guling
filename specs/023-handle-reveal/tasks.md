@@ -112,6 +112,45 @@ spec: 023-handle-reveal
 
   验证：`pnpm stack:up && pnpm stack:smoke`；`pnpm e2e`。
 
+## 实施状态（步骤 4.11，2026-11-22；栈由验证代理占用，栈上检查待执行）
+
+| 任务 | 状态 | 提交 | 说明 |
+|---|---|---|---|
+| T001 | 代码完成，待栈 | a2b50b3 | 迁移 `0038_handle_disclosures.sql`（两表、RLS、只授予 `guling_dataplane`、`session_events` / `kernel_instances` / `kernel_credentials` 列级读、`reveal_data_tool`）；按服务授权矩阵（`grants.isolation.test.ts`）与 `packages/db/test/handle-disclosures.isolation.test.ts` 已写未运行；`pnpm db:docs` 需数据库 |
+| T002 | 完成 | a2b50b3 | `internal.yaml` 两个操作（tag `handles`）、Schema、错误码、响应头、`decideApproval.attestation`、`getBreakGlassAudit` 描述；`data-plane-internal.yaml` `revealHandles`；`pnpm gen:contracts` |
+| T003 | 完成 | a2b50b3 | 策略 v2（`reveal` 列、自检恰 5 键、`createRevealRule` / `ruleReveal`）；期望表；审计 `policy` 由 1 改 2 的既有测试同步更新。**安全审查未做**（arc42 8.3 要求，交协调者） |
+| T004 | 完成（单元），待栈 | 2d91c4d | 收集器 `minted` 与 `flush(disclosed)`；映射与披露同一语句（`HandleStore.save` 的数据修改 CTE），写入移到回显、大小、输入防护之后；登记集合 = 新生成 ∩ 最终交出（连接器路径按截断后的文本，数据网关按长度上限后的文本）；解析过输入句柄与写执行不登记 |
+| T005 | 完成（单元），待栈 | 119379f | `RevealLimiter`、`PgRevealBudgetStore`、`PgHumanTurnSource` |
+| T006 | 完成（单元） | 119379f | `RevealService.inSession` / `forApproval`；`policyInputFor` / `decisionProblemFor` 与工具总线共用 |
+| T007 | 完成（单元） | f02a063 | `reveal-route.ts`（顺序：签名 → act → jti → 租户预检 → 请求体 ≤ 2 KiB → 声明绑定与 `hs` → 服务）；写执行、句柄 DEK、数据画像、插件路由拒绝带 `act` 的令牌；组合根装配、启动重建预算、每 10 分钟清理 |
+| T008 | 完成（单元） | 5982f63 | 两个公共路由、`DataPlaneRevealClient`、`attestation`、`getBreakGlassAudit` 含 `handle.revealed`、`REDACT_PATHS` |
+| T009 | 完成（web 单元） | 2cb09cc | `RevealedValue`（`src/evidence/revealed.ts`，唯一构造处即显示接口客户端）、`RevealStore`、`RevealProvider`、`HandleText`、`RevealedList`、待办卡片自动显示与核实复选框、发送前替换 |
+| T013 | 完成（单元），待栈 | 2d91c4d、119379f | 数据网关同一登记路径；`dataToolNow` 实现为 `reveal_data_tool` + `PgRevealDataToolSource` |
+| T014 | 完成（单元），待栈 | 119379f | 允许清单 `revealAllowed`；个人实例 `no-human-turn` 读 `turn_started_at` |
+| T016 | 完成 | abd1469 | `apps/server/test/leak-scan.ts` 与 `leak-scan.test.ts`（通过） |
+| T010 | 部分，待栈 | 920d8d0 | 在既有 `leak.isolation.test.ts` 的完整链路中加入两条显示路径、允许位置白名单、全库与 `pg_stats` 扫描、哨兵变体；AC18 的"个人实例 + 数据插件"链路（中继、个人宿主、运行器、工作区扫描）**未编写** |
+| T015 | 未做 | — | 冒烟的个人实例与创作实例部分 |
+| T011 | 部分，待栈 | bda8709 | 冒烟 `handleRevealCheck` 已编写未运行；`e2e/browser/handle-reveal.spec.ts` 与 `bench:pep` 的 `reveal` 场景**未编写** |
+| T012 | 部分 | 本文件 | 实施状态、偏离与进展日志；ADR / arc42 / PRD / 术语表 / 运维与合规 / 其他规格注记**未改**（交协调者或后续） |
+| 规格 027 T011 | 完成（单元） | 0733460 | `apps/connectors/data-lake/test/disclosures.test.ts` |
+
+**已通过**：`pnpm check` 中的 lint、依赖边界、类型检查、`pnpm test`（unit + web）、`gen:contracts:check`、`lint:api`；`docs:check` 只因数据字典过期失败（迁移 0034 / 0036 / 0037 / 0038 未应用到开发库，`db:docs` 需数据库）。
+
+**待执行（栈）**：迁移 0038 应用与 `pnpm db:docs`；`COMPOSE_PROFILES=isolation pnpm test:isolation`（含 `grants`、`handle-disclosures`、`leak`、`break-glass`、`space-grants`、规格 039 / 043 / 044 既有隔离测试即 AC19）；`pnpm test:contract`；`pnpm stack:up && pnpm stack:smoke`（`handleRevealCheck`）；`pnpm e2e`；`pnpm runtime-personal:image:check`、`pnpm plugin-runner:image:check`；`pnpm bench:pep`（`handles` 场景对比基线）。
+
+**实施偏离**：
+
+1. 迁移号 0038（设计写 0023）。`auth_tool_context` **不重建**：显示上下文按主设计"显示服务"一节是数据平面在租户上下文中的普通查询（`PgRevealContextSource`），所需列以列级授权补上；规格 039 / 043 / 044 的基线因此不变。
+2. "根会话"：`sessions.parent_session_id` 尚不存在（规格 024 增加），现以"该会话是否有带 `parent_session_id` 的内核凭据"判定（列级读 `kernel_credentials` 三列，不含杂凑）；规格 024 落地时显示上下文须同时检查新列（已写入代码注释）。
+3. 评测标记：规格 035 尚未实施，与 0037 的 `auth_tool_context` 一致取常量 `false`；字段为 null 时按评测拒绝。
+4. 数据插件复判（AC15）用新的 security definer 函数 `reveal_data_tool`（只读、租户取自 `app.tenant_id`、只授予数据平面）：数据平面不能直接读绑定与数据源。拒绝判定与 `auth_data_mount` 相同；"签名一致"按库中确认签名 = 观察签名判定，不实时询问运行器。
+5. 披露登记语句只为命名空间与已有映射一致的句柄写披露（已有映射命名空间不同的属碰撞，碰撞路径随后拒绝结果）；同值碰撞在 HMAC 下不可行，未额外处理。
+6. 句柄出现集合按会话实际收到的文本计算（连接器路径的 2000 字截断、数据网关的长度上限之后），比"最终返回值"更严。
+7. 待办路径的 `no-human-turn` 对个人实例会话只能看最近一次回合开始时间（`turn_started_at`）：若待办之后又开始了新回合，信号可能误报（只是信号）。
+8. 测试文件位置：`handle-reveal` 的数据插件复判单元测试在 `packages/core/test/handle-reveal.test.ts`；数据网关登记测试在 `apps/data-plane/test/data-disclosure.test.ts`（设计写在 `handle-reveal.test.ts`）；data-plane 路由测试在 `apps/data-plane/test/reveal-route.test.ts`（设计写在 `internal.test.ts`）；工作台测试在 `apps/workbench/test/reveal/`（`store.test.ts`、`brand.test.ts`、`cards.test.tsx`）；`handle-reveal.isolation.test.ts`（server / data-plane 真实数据库）改为 `packages/db/test/handle-disclosures.isolation.test.ts`。
+9. server 的错误响应不透传数据平面的消息文本：只透传已知错误码，消息用 server 自己的固定文本。
+10. 写操作待办卡片只在问题文本中出现句柄时请求显示（问题文本即参数 JSON；没有句柄就没有可显示的对象，也不要求核实声明）；会话不在列表中时按 clinical 处理（服务端决定）。
+
 ## 修订记录
 
 - 2026-11-15 初稿与审查修订（见设计修订记录）。
