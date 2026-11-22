@@ -193,7 +193,7 @@ async function resumeStackServer(): Promise<void> {
   }
 }
 
-export async function marketStack(label: string, o: { gatewayFormats?: boolean; authoring?: boolean; authoringLimits?: Partial<AuthoringLimits>; data?: (clock: { now(): Date }) => DataRuntime } = {}): Promise<MarketStack> {
+export async function marketStack(label: string, o: { gatewayFormats?: boolean; authoring?: boolean; authoringLimits?: Partial<AuthoringLimits>; data?: (clock: { now(): Date }) => DataRuntime; personalHosts?: number } = {}): Promise<MarketStack> {
   const paused = pauseStackServer();
   try {
     return await buildMarketStack(label, o, paused);
@@ -204,7 +204,7 @@ export async function marketStack(label: string, o: { gatewayFormats?: boolean; 
   }
 }
 
-async function buildMarketStack(label: string, o: { gatewayFormats?: boolean; authoring?: boolean; authoringLimits?: Partial<AuthoringLimits>; data?: (clock: { now(): Date }) => DataRuntime }, paused: boolean): Promise<MarketStack> {
+async function buildMarketStack(label: string, o: { gatewayFormats?: boolean; authoring?: boolean; authoringLimits?: Partial<AuthoringLimits>; data?: (clock: { now(): Date }) => DataRuntime; personalHosts?: number }, paused: boolean): Promise<MarketStack> {
   const suffix = randomUUID().slice(0, 8);
   const tenantCode = `${label}-${suffix}`;
   const sim: SimModelServer = await startSimModel();
@@ -221,7 +221,8 @@ async function buildMarketStack(label: string, o: { gatewayFormats?: boolean; au
   const rootDir = mkdtempSync(join(tmpdir(), 'guling-personal-'));
   // Spec 043: with `authoring`, a second, non-production personal host carries the authoring instances.
   const PN = o.authoring === true ? [`pn-${suffix}-1`] : [];
-  const H = [`pm-${suffix}-1`, ...PN];
+  // One production personal host unless the suite needs instances in two tenants at once (hosts are pinned per tenant).
+  const H = [...Array.from({ length: o.personalHosts ?? 1 }, (_, i) => `pm-${suffix}-${i + 1}`), ...PN];
   const prep: StandInPreparation = { baseRows: fakeBaseRows, verifyRows: () => undefined as never, skills: () => [], ops: [] };
   const hosts = localPersonalHosts(rootDir, H, prep, { nonprod: PN });
   // Spec 021 T024: the tenant HMAC can be switched off (Transit down) to check that keyed-digest call sites refuse.

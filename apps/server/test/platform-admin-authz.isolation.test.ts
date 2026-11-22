@@ -177,8 +177,12 @@ async function seedTenant(admin: string, code: string, tenantId: string, spaceId
   };
 }
 
+/** Rows acting on U's personal instances (the control runs them first, see below). */
+const instanceRow = (r: (typeof ROUTES)[number]) => ['restartInstance', 'stopInstance', 'resetInstanceWorkspace'].includes(r.op);
+
 beforeAll(async () => {
-  s = await marketStack('pa48');
+  // Personal instances in both tenants U and T at once: one personal host per tenant (hosts are pinned per tenant).
+  s = await marketStack('pa48', { personalHosts: 2 });
   uCode = await tenantCodeOf(s, s.tenantU);
   const tCode = await tenantCodeOf(s, s.tenantId);
   const u = await seedTenant(s.cookies.ua1!, uCode, s.tenantU, undefined, 'u');
@@ -252,7 +256,9 @@ describe('REQ-TEN-002 平台管理员不隐含租户管理员（规格 048 AC3�
 
   it('REQ-TEN-002 租户管理员（对照）可执行同样的操作', async () => {
     const failed: string[] = [];
-    for (const row of ROUTES) {
+    // The instance rows first: the control's putSpaceConfig (a new revision of U's space configuration) stops U's
+    // personal instances, after which restart / stop / workspace reset of them answer 404.
+    for (const row of [...ROUTES.filter(instanceRow), ...ROUTES.filter((r) => !instanceRow(r))]) {
       const c = { ...U, ...victims };
       const ctl = row.control?.(c);
       const r = await s.req(row.method, ctl?.path ?? row.path(U), s.cookies.ua1!, ctl === undefined ? row.body?.(U) : ctl.body);
