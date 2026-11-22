@@ -248,6 +248,10 @@ async function readSse(sessionId: string, cookie: string): Promise<string> {
   return res.text();
 }
 
+/** Spec 023 AC12: variants of the real identifier — case, full width, inserted separators. */
+const fullWidth = (v: string) => v.replace(/[!-~]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
+const variants = (v: string) => [v, v.toLowerCase(), v.toUpperCase(), fullWidth(v), [...v].join('-'), [...v].join(' ')];
+
 const SHAPES: [string, RegExp][] = [
   ['gls_ shape', /gls_[A-Za-z0-9_-]{16,}/],
   ['glm_ shape', /glm3?_[A-Za-z0-9-]{4,}\.[A-Za-z0-9_-]{4,}\.(?:[0-9]{1,6}\.)?[A-Za-z0-9_-]{16,}/],
@@ -449,8 +453,6 @@ describe('NFR-SEC-002 全链路泄漏扫描（规格 015 AC3，真实数据库 +
     const ALLOWED: Record<string, string[]> = { 'real identifier (revealed)': ['connector hop request bodies', 'connector hop response bodies', 'dataPlaneInternal hop response bodies'] };
     const DB_ONLY = new Set(['database rows (every table, owner)', 'pg_stats', 'response headers (all hops)']);
     // Variants of the sentinel: case, full width, inserted separators.
-    const full = (v: string) => v.replace(/[!-~]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
-    const variants = (v: string) => [v, v.toLowerCase(), v.toUpperCase(), full(v), [...v].join('-'), [...v].join(' ')];
     // ---- Scan: only "<haystack>: <kind>" is reported, never the value. ----
     const findings = (text: string, haystack = '') => [
       ...[...secrets]
