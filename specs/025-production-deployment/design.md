@@ -1007,3 +1007,4 @@ export const LEGACY_COOKIES = ['guling_session', 'guling_oidc', '__Secure-guling
   - **schema**：拒绝 `sources[].synthetic: true` 与 `tenants[].tenant: "*"`（`ci/invalid/` 各一个负例）；非合成数据源必须给出 TLS CA 与 `servername`。
   - **流量矩阵**：增加 `connector-lake → openbao:8203`（专用监听，TLS，SAN 为 OpenBao 的固定 ClusterIP）与 `connector-lake → connectors[].egress`（数据湖地址）；其他连接器到 OpenBao 不通，`connector-lake` 不能访问 `openbao:8200`。
   - **单机生产 compose**：不含 `lake-synthetic`；`connector-lake` 不设置 `LAKE_ALLOW_SYNTHETIC`。
+- 2026-11-22 注记（规格 027 实施，步骤 4.8）：4.8 只交付本地 compose（`lake-synthetic`、`connector-lake`、网络 `lake` / `connsecrets`、OpenBao 专用监听）；上一条修订记录中的 Helm 部分（`connectors[]` 的 `lake` 配置、ConfigMap、服务账号、`openbao:8203` 与 NetworkPolicy、副本 1、`statistical` 按名强制、schema 拒绝合成与通配）由 4.6 实施。data-plane 启动时另拒绝未声明 `statistical: true` 与 `l0Tools: ["icd_lookup"]` 的 `lake`（安全审查 M3）。本地 dev-ports 的数据湖转发只绑定 devports 地址；单机生产 compose 不含 dev-ports。

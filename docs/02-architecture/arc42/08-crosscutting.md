@@ -47,6 +47,8 @@ HTTP 数据 MCP 服务器（规格 046，步骤 9.6a）：数据声明 `transpor
 
 架构 v0.5 未定义各级内容（修正项），此定义需合规确认。
 
+数据湖（步骤 4.8，规格 027，ADR-0032）：贴源区 `ods` → 标准区 `std` → 服务视图 `svc_<数据集>`；古灵只读服务视图。视图目录为每列登记级别、类别、标识与准标识，类别决定级别下限（`reference` L0；`organisation`、`pseudonym` L1；人口学、就诊、诊断、检验、用药 L2，去标识视图中为已泛化的值、下限 L1，未登记取值域者不能作过滤或维度；`identity`、`special`、`free_text` L3）；过滤与排序列不高于模板的服务级别。连接器按本次允许级别选择每个数据集独立的分级只读角色并只投影可见列；聚合模板在去标识视图上按人计数，返回完整格表（不足 10 人含 0 人为 `null`，其余按 5 取整，任一格被抑制时总数为 `null`），查询集与互补（同一时间段的全集）不足 10 即拒绝，平均值截顶；总线独立复核格表并执行每日上限。阈值待合规确认（R49）。
+
 静态加密（步骤 4.3b，规格 020，ADR-0025）：数据库中的 L3 自由文本列（`sessions.title`、`session_events.payload`、`approvals` 的标题 / 问题 / 候选答案 / 答复、`tool_writes` 的参数 / 结果、`space_grants.reason`、`break_glass` 的理由 / 审查说明）与句柄映射原值一律**加密:是**——`<列>_enc`（AES-256-GCM，`ver ‖ alg ‖ dekVersion ‖ nonce ‖ 密文 ‖ tag`，附加数据绑定租户 / 表 / 列 / 行键与密文头），迁移 0020 之后明文列不存在。审计链、指令文本与归档对象设计上不含 L3，不加密（无密钥离线可校验）。用途 `research` 只能访问去标识视图。
 
 数据保留（步骤 4.5，规格 018，ADR-0023）：
@@ -105,6 +107,7 @@ HTTP 数据 MCP 服务器（规格 046，步骤 9.6a）：数据声明 `transpor
 | data-plane | AppRole（.30/32） | `platform/data-plane/*`（服务令牌私钥、server 公钥、句柄主密钥）；`guling-dataplane` 口令 | 模型密钥、OIDC 密钥、任何 Transit |
 | 模型网关 | AppRole（.60/32） | `kv/guling/+/models/*`（只取 RLS 下本租户目录行的 `key_ref` 并校验前缀）；`guling-model-token` 公钥；`guling-gateway` 口令 | 签名、平台密钥 |
 | archiver | AppRole（.25/32） | `platform/archiver/*`（S3、服务令牌公钥、历史审计公钥）；Transit `guling-audit-checkpoint` 签名；`guling-archiver` 口令 | 模型密钥、模型凭据签名 |
+| connector-lake（步骤 4.8，规格 027） | AppRole（172.30.71.20/32，只经 `connsecrets` 上的专用监听 172.30.71.73） | `platform/data/connector-lake/sources/*` 只读（数据湖各数据集的分级角色口令） | 其他平台路径、`kv`、元数据 / 删除 / 销毁、Transit；app 网络上的 OpenBao 监听不可达 |
 | 运维 | `guling-ops` 15 分钟令牌 | 轮换（Transit、静态角色、AppRole `secret_id`）、最低版本白名单、模型密钥写入与销毁、raft 快照 | 策略、挂载、角色定义（只在仪式中以根令牌修改） |
 
 **租户密钥与 DEK（步骤 4.3b，规格 020，ADR-0025）**：

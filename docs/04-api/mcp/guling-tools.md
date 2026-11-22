@@ -176,7 +176,7 @@ status: approved (autonomous, 2026-11-14)
 - **收录**：统计型连接器的 L1 工具必须声明 `_meta.guling.aggregate`（`{ cells, count, grid, metrics?, totals?, minCell, base }`，`minCell` 10–1000、`base` 5–100 且 `minCell % base === 0`，维度 1–3 个），否则不收录（`statistical-without-aggregate`）；L0 工具只收录 `l0Tools` 中列出的（`lake` 为 `["icd_lookup"]`），其他不收录（`statistical-l0-not-allowed`）。
 - **实例类别允许清单**：统计型连接器的工具只对个人实例、生产空间实例（非试跑、非评测）与执行者实例的会话可用；其他实例（创作、试跑池、评测、实例类别缺失或未知）不在 `tools/list` 中，调用返回"该实例不能访问数据湖"（原因 `statistical-nonprod`，审计 `tool.denied`）。评测标记查不到即按评测处理。
 - **每日上限**（调用连接器之前计数，迁移 0036 `connector_usage`）：每成员每天 300 次、每租户每天 5000 次 → "今日数据湖查询已达上限"；成员当天过窄 10 次后其聚合工具 → "今日过窄查询次数过多，统计查询已暂停"；计数失败 → "服务暂不可用"。
-- **结果复核**（裁剪之前）：成功结果必须带 `sourceRole` 且 ≤ max(L1, `level`)，否则"服务暂不可用"（告警 `lake.source-role-invalid`）；聚合工具的格表必须恰为本次参数的完整格表（格数、维度取值、组合不重复、键名恰为维度 + 计数 + 度量、计数为 `null` 或 ≥ `minCell` 且为 `base` 倍数、计数为 `null` 时度量为 `null`、`totals` 同样），否则"聚合结果未满足最小格要求"（告警 `pep.aggregate-violation`）。
+- **结果复核**（裁剪之前）：结果对象只能含 `cells` 与 `totals` 路径上的键（顶层与每个中间层），度量至多 1 位小数；成功结果必须带 `sourceRole` 且 ≤ max(L1, `level`)，否则"服务暂不可用"（告警 `lake.source-role-invalid`）；聚合工具的格表必须恰为本次参数的完整格表（格数、维度取值、组合不重复、键名恰为维度 + 计数 + 度量、计数为 `null` 或 ≥ `minCell` 且为 `base` 倍数、计数为 `null` 时度量为 `null`、`totals` 同样），否则"聚合结果未满足最小格要求"（告警 `pep.aggregate-violation`）。
 
 ### `lake` 的工具（合成目录 `syn-1`）
 
@@ -188,7 +188,7 @@ status: approved (autonomous, 2026-11-14)
 | `lake_encounter_list` | 读 / L3 | `ward`、`from`、`to`（必填）、`dx_group?` | `{ rows[≤8]: { patient, encounter, name, sex, ageBand, ward, admittedOn, losDays, dxCode }, truncated }`；`patient` / `encounter` 为 `lake:` 句柄（L2），`name` L3，其余 L2 |
 | `lake_discharge_notes` | 读 / L3 | `patient`（患者句柄，必填） | `{ rows[≤3]: { encounter, dischargedOn, note }, truncated }`；`note` L3（≤ 300 字），`dischargedOn` L2 |
 
-参数只有枚举、月份、编码前缀与句柄（无自由文本）；未声明的参数被丢弃。research 只能用字典与两个统计模板（行级模板按级别拒绝，带 `patient` 先按"该用途不能按个体标识查询"拒绝）。
+参数只有枚举、月份、编码前缀与句柄（无自由文本）；未声明的参数由总线拒绝（`lake-invalid`）。research 只能用字典与两个统计模板（行级模板按级别拒绝，带 `patient` 先按"该用途不能按个体标识查询"拒绝）。
 
 | 错误码 | 文本 |
 |---|---|
@@ -201,6 +201,6 @@ status: approved (autonomous, 2026-11-14)
 | `lake-budget` | 数据湖查询过于频繁，请稍后再试 |
 | `lake-paused` | 过窄查询次数过多，统计查询已暂停一小时 |
 | `lake-not-found` | 未找到患者 |
-| `lake-invalid` | 参数不正确（如起始月份晚于截止月份） |
+| `lake-invalid` | 参数不正确 |
 
-声明了标识或句柄参数的行级模板，错误文本照常隐藏为"工具返回错误（详情已隐藏）"，审计只记错误码。
+`lake-invalid` 用于起始月份晚于截止月份、月份格式不合法与未声明的参数。统计型连接器的错误文本由总线按错误码给出（上表），连接器自己的文本从不进入模型；未知或缺失的错误码为“工具暂不可用”。声明了标识或句柄参数的行级模板，错误文本照常隐藏为"工具返回错误（详情已隐藏）"，审计只记错误码。

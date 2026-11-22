@@ -109,3 +109,9 @@ amends: [ADR-0014, ADR-0021]
 ## 修订（ADR-0043，规格 038，2026-11-16）
 
 - 新服务与网络的 Helm / NetworkPolicy / 单机生产形态交接给 4.6：插件运行容器在 Kubernetes 中的形态、监督进程的形态 B 边车（`set*id` 参数过滤的 seccomp、不可转储）与 `hostPath` 规则沿用规格 034 第 4.2 节；单机生产要求 `userns-remap`；chart 禁止 `RUNNER_KEY_CHECK=shape` 与 `GULING_ALLOW_DEV_PLUGIN_HOST`。
+
+## 补充（2026-11-22，步骤 4.8，规格 027，ADR-0032）
+
+> 步骤 4.8（规格 027，ADR-0032）起：连接器分区到 OpenBao 只允许 `connector-lake` → `openbao` 的专用端口 `8203`（TLS，SAN 为 OpenBao 的固定 ClusterIP），不允许访问 `8200`；其他连接器到 OpenBao 一律不通。`connector-lake` 以自己的服务账号经 Kubernetes 认证；其配置（`LAKE_SOURCES`、`LAKE_TENANTS`、目录文件）以 ConfigMap 渲染，不含口令；values schema 拒绝 `synthetic: true` 与通配租户绑定，副本固定为 1，`statistical` 按连接器名强制。
+>
+> 4.8 只交付本地 compose；上述 Helm 部分由 4.6 实施（规格 025 实现清单）。

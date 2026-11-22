@@ -153,7 +153,7 @@ REQ-OPS-004 要求"生产密钥全部在 KMS"。现状见规格 019 设计"现�
 - **认证**：
   - server、data-plane、模型网关、archiver 各一个 AppRole，地址绑定，`token_no_default_policy`；
   - CA 只给 OpenBao 客户端；
-  - 运行时主机、连接器不接 OpenBao。
+  - 运行时主机不接 OpenBao；连接器默认不接，经部署声明的例外见文末“补充（2026-11-22）”（`connector-lake`，ADR-0032）。
 - **KV v2**：
   - 平台密钥在 `platform/`：生产在 OpenBao 内生成，宿主上没有文件；本地从 `.env` / `.generated` 播种（值只经标准输入），这些副本保留为不挂载、不重写的仅本地托管副本；
   - 模型提供方密钥在 `kv/guling/<tenant_id>/models/<名称>`。
@@ -292,3 +292,9 @@ REQ-OPS-004 要求"生产密钥全部在 KMS"。现状见规格 019 设计"现�
 ## 补充（2026-11-22，ADR-0026，步骤 4.3c 第一部分）
 
 按 ADR-0026（规格 021）：软件国密提供方的 KV 路径全部在已有服务子树中、按版本分路径、状态在条目数据中，服务不读 metadata；intl 策略集在第一部分即包含这些路径（每条新模式写出完整能力：server 对列 KEK 与指令 HMAC 密钥为 `["create", "read"]`，data-plane 对列 KEK 只读、对句柄 KEK 为 `["create", "read"]`，网关对 `platform/data/model-gateway/*` 只读）——这些路径在 `intl` 下不被任何代码读写；`deploy/compose/openbao/policies/sm/` 是相对 intl 只做删减的 `sm` 策略集（收回 Transit Ed25519 签名与租户 KEK 的 `datakey` / `hmac`；含 main 新增的数据源凭据路径），由第二部分的切换以根令牌应用，本地栈不加载；`ops_model_key_versions()` 按 `model_key_alg` 返回，`secrets:retire model-token` 只计 `ed25519` 实例。`secrets:init-sm` 与 `sm` 的轮换 / 退役命令在第二部分前拒绝。阶段 9 的包源**不取得**任何 OpenBao 或 Transit 权限（其成员摘要为每进程随机密钥 HMAC，规格 021 T024）。
+
+## 补充（2026-11-22，步骤 4.8，规格 027，ADR-0032）
+
+> 步骤 4.8（规格 027，ADR-0032）起：运行时主机仍不接 OpenBao；连接器默认不接，经部署声明为 OpenBao 客户端的连接器（目前只有 `connector-lake`）例外：它只经 OpenBao 的专用监听访问（compose 中为内部网络 `connsecrets` 上的地址，证书 SAN 为该地址；该网络只有 OpenBao 与此类连接器），AppRole 绑定其 `/32`，策略只读 `platform/data/connector-lake/sources/*` 并继承对 `metadata` / `delete` / `destroy` 的显式拒绝。不可信的连接器（如合成连接器）不加入 `connsecrets`。
+>
+> 实施核实（规格 027 T008）：OpenBao 2.4 的 tcp 监听没有按路径限制的选项，专用监听同样暴露未认证端点（`sys/unseal`、`sys/init`、`sys/generate-root` 等），以审计设备监控（告警随 4.7，见 R50）。

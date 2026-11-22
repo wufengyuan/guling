@@ -81,3 +81,9 @@ PEP 每种判定的单测与故障注入（凭据、PDP、审计、server 不可
 - 数据挂载入口为个人监听上的 `/mcp/i/<实例>/d/<挂载 id>`（运行时宿主中继按确切路径列表放行；创作监听 403 `data-not-in-authoring`）。
 - 按会话限速覆盖个人与创作实例的全部工具调用（Valkey 用户 `dgate`，键 `dg:*`）；拒绝风暴节流（同一原因每窗口只审计第一条）与汇总行（`suppressed`）；每次数据调用先写意图行 `data.calling`，失败即不调用，结果行 `data.called`。
 - 回合外的数据挂载 `tools/call` 在传输层回合门控被拒，并以 `outside-turn` 经上述节流写审计。
+
+## 补充（2026-11-22，步骤 4.8，规格 027，ADR-0032）
+
+> 步骤 4.8（规格 027，ADR-0032）起：`CONNECTORS` 条目可声明 `statistical: true`，该连接器的 L0 工具只收录部署清单 `l0Tools` 中列出的，L1 工具必须声明 `_meta.guling.aggregate`（含 `grid`），PEP 在裁剪前复核格表大小、取值域、键名、最小格与取整，不满足即拒绝，并在数据库中执行每日上限；`_meta.guling.revision` 进审计；连接器服务令牌增加 `level`（mcp-kit 缺失即拒绝）；连接器可在 `ToolFailure` 中给出错误码（`tool.called` 的 `connectorError`，错误文本不进审计），统计型连接器另报告 `sourceRole`，越级即拒绝。
+>
+> 另（规格 027 AC17 审查修订 M9）：统计型连接器的工具只对个人实例、生产空间实例（非试跑、非评测）与执行者实例的会话可用；其他实例（创作、试跑池、评测、实例类别缺失或未知）不在 `tools/list`，调用拒绝（原因 `statistical-nonprod`）。评测标记来自 `auth_tool_context.instance_evaluation`（迁移 0037），缺失即按评测处理。统计型连接器的错误文本不进入模型：总线按错误码给固定文本，未知或缺失的码为“工具暂不可用”；未声明的参数一律拒绝（`lake-invalid`）。

@@ -59,7 +59,7 @@ flowchart TB
 | 非生产运行时宿主（步骤 6.4，规格 038） | `apps/runtime-host`（`HOST_CLASS=nonprod`）+ DSH | 试跑池实例（`kernel-np`）；按租户固定，`POST /host/recycle` 后由重启策略拉起 | 试跑故障不影响空间实例（ADR-0043） |
 | 插件运行容器（步骤 6.4，规格 038） | `apps/plugin-runner`（`src/main.ts`） | 受信运行器：控制接口、按租户固定、令牌校验的 MCP 接口；每次调用经 `choom` 启动一个新的 `runsc --network=none` 沙箱执行插件代码，调用前后核对残留 | 插件代码不可信（gVisor 沙箱、4 项能力 + 定制 seccomp） |
 | 外部监督进程（步骤 6.4，规格 038） | `apps/plugin-runner`（`src/supervisor-main.ts`，同一镜像） | 从容器外观察运行容器与非生产宿主（cgroup inode、进程数、残留 cgroup、卷、上限）并给出 `Verdict` | 失陷的运行器不能伪报重启与残留 |
-| 连接器 | `apps/connectors/*` | 业务系统 / 数据湖的 MCP 服务；`synthetic-clinical`（`synth`）为只含合成数据的演示与测试连接器（规格 011） | 各自部署、各自凭据；依赖规则 `connectors-boundaries`：`src` 只依赖 mcp-kit、crypto、zod 与 Node 内置模块 |
+| 连接器 | `apps/connectors/*` | 业务系统 / 数据湖的 MCP 服务；`synthetic-clinical`（`synth`）为只含合成数据的演示与测试连接器（规格 011）；`data-lake`（`lake`，步骤 4.8，规格 027）为数据湖服务视图上的参数化模板、分级只读角色与统计披露控制（统计型连接器，单副本） | 各自部署、各自凭据；依赖规则 `connectors-boundaries`：`src` 只依赖 mcp-kit、crypto、zod 与 Node 内置；例外 `connectors-boundaries-lake`：`data-lake` 另可依赖 `pg` 与 `@guling/secrets`（数据湖驱动、经 OpenBao 专用监听取口令）模块 |
 | 前端 | `apps/workbench`（2.9 起：React 19 + Vite + antd 6 + Ant Design X，只依赖 `contracts` 的类型，依赖规则 `workbench-only-contracts`）；管理控制台（2.10 起）并入同一 Web 应用的 `src/console/`（`React.lazy` 单独成包，偏离原 `apps/console` 规划，规格 007）；9.4 起 DSH 式工作台布局（左侧栏插件 / 设置、右侧 skill / 证据 / 文件 / 待办，`src/plugins/`、`src/settings/`、`src/right/`，规格 042，只经本源 `/api/*`，不加载 DSH Web 界面）、`apps/mobile`、`apps/embed-sdk` | 用户界面 | 静态资源（edge 镜像内构建） |
 | Python 服务 | `services/doc-parser`、`services/kb-ingest` | 文档解析、知识入库 | Python 生态 |
 | 沙箱服务 | `apps/sandbox-service` | 每会话一个代码执行沙箱 | 需要特权创建隔离环境 |

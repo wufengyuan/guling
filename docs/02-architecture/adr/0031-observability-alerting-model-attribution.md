@@ -160,3 +160,7 @@ ADR-0016、ADR-0018 不修订：审计表不变；Collector 的接收端只绑�
   - 工作目录别名；
   - 对 ADR-0020 / 0024 / 0030 的修订文本。
 - 2026-11-15 按复审修订：增加对 ADR-0014 的修订（工作目录别名）。
+
+## 注记（2026-11-22，步骤 4.8，规格 027）
+
+- 连接器不导出遥测：数据湖指标 `guling_lake_*` 与事件 `lake.*`、`pep.aggregate-violation` 由 data-plane 依据错误码与调用上下文代生成（`apps/data-plane/src/lake-telemetry.ts`）；4.7 之前只在进程内，导出、`Server-Timing` 时长与告警规则（`lake-narrow-burst`、`lake-source-disabled`、`pep-aggregate-violation`、OpenBao 专用监听上未认证端点的调用）随 4.7。

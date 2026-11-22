@@ -216,7 +216,7 @@ catalog/synthetic.json
 - 依赖：`@guling/mcp-kit`、`@guling/secrets`、`zod`、`pg`（工作区已锁定 8.16.3）。不新增第三方包。`connectors-boundaries` 只对该包另允许 `pg` 与 `@guling/secrets`。
 - `LakeDriver` 端口：`query(source, role, statements, signal)`、`checkGrants(source, role, expected)`；单测以假驱动注入。
 - **处理顺序**：令牌上下文（含 `level`）→ 租户绑定 → 数据源启用 → 小时预算 → 范围模式 → 编译 → 选角色 → 查询（M6）→ 截断标记 / 统计披露控制 → 返回结构化结果与 `_meta.guling.sourceRole`。失败抛带码 `ToolFailure`。
-- **错误码**：`lake-unbound`、`lake-source-disabled`、`lake-unavailable`、`lake-scope`、`lake-narrow`、`lake-too-large`、`lake-budget`、`lake-paused`、`lake-not-found`；参数校验失败由 mcp-kit 返回（`invalid`）。
+- **错误码**：`lake-unbound`、`lake-source-disabled`、`lake-unavailable`、`lake-scope`、`lake-narrow`、`lake-too-large`、`lake-budget`、`lake-paused`、`lake-not-found`、`lake-invalid`（月份区间不合法、未声明的参数；2026-11-22 实施增加）；参数类型校验失败由 mcp-kit 返回（`invalid`）。
 - 加固：只读根文件系统、非 root、`cap_drop: [ALL]`、`no-new-privileges`、`mem_limit: 256m`、`pids_limit: 128`、副本 1。
 
 ### 总线改动（`packages/core`、`packages/mcp-kit`、`apps/data-plane`）
@@ -406,9 +406,9 @@ catalog/synthetic.json
 | AC8 | REQ-DP-002、NFR-SEC-003 | `packages/core/test/tool-policy.test.ts` · `REQ-DP-002 aggregate 声明要求最小格为取整基数的整数倍`、`REQ-DP-002 统计型连接器的 L1 工具必须声明 aggregate`；`packages/core/test/tool-bus.test.ts` · `NFR-SEC-003 聚合结果格数、键名或计数不合规即拒绝` |
 | AC9 | REQ-TEN-005、NFR-SEC-003 | `packages/core/test/statistical-budget.test.ts` · `NFR-SEC-003 每日计数失败即拒绝`；`packages/db/test/connector-usage.isolation.test.ts` · `NFR-SEC-001 每日计数表按租户隔离且只有数据平面可访问` |
 | AC10 | REQ-AUD-001 | `packages/core/test/tool-bus.test.ts` · `REQ-AUD-001 tool.called 记录 level、sourceRole、revision 与连接器错误码`、`REQ-DP-002 越级的 sourceRole 即拒绝` |
-| AC11 | REQ-DP-002、REQ-DP-004、REQ-TEN-005、REQ-TEN-006、REQ-TEN-007 | `test/decision-matrix.test.ts` · `REQ-DP-007 判定正确：根会话 × 模板 × 范围` |
+| AC11 | REQ-DP-002、REQ-DP-004、REQ-TEN-005、REQ-TEN-006、REQ-TEN-007 | `test/decision-matrix.test.ts` · `REQ-DP-007 判定正确：实例类别 × 模板 × 范围`、`REQ-TEN-006 / REQ-TEN-007 范围列（encounter_list，synthetic-team）`、`REQ-TEN-006 rowScope 列（space-only / none）` |
 | AC12 | REQ-DP-004、REQ-DP-002 | `test/decision-matrix.test.ts` · `REQ-DP-004 行级结果只为新生成的句柄登记披露`（T011）、`REQ-DP-002 域内执行者以 L3 角色取数并得到带标记的值`（T012） |
-| AC13 | REQ-DP-007、NFR-SEC-001 | `test/decision-matrix.test.ts`（全部）；`test/sdc.test.ts` |
+| AC13 | REQ-DP-007、NFR-SEC-001 | `test/decision-matrix.test.ts`（全部，期望表 `test/decision-matrix.expected.ts`）；`test/sdc.test.ts` · `REQ-TEN-005 完整格表中 0 人格与不足最小格的格结果相同`、`REQ-TEN-005 查询集或其补集不足最小格即拒绝` |
 | AC14 | REQ-DP-007、REQ-TEN-006、NFR-SEC-001、NFR-SEC-003 | `test/lake.isolation.test.ts` · 第 1–8 组各一个 `describe`（`REQ-DP-007 分级角色读不到高级别列与其他分区` 等）；`test/synthetic-data.isolation.test.ts` · `NFR-PRIV-001 合成数据湖不含证件号与手机号模式`；`packages/db/test/connector-usage.isolation.test.ts`（第 9 组） |
 | AC15 | REQ-DP-001、REQ-DP-007 | `tools/stack` 冒烟 `lakeBusCheck`、`lakeNetworkCheck`、`lakeHardeningCheck` |
 | AC4、AC7（原语） | NFR-CMP-001 | `test/compile.test.ts` · `NFR-CMP-001 原语清单：数据湖诊疗组分配为非密码例外`；`test/driver.test.ts` · `NFR-CMP-001 数据湖 TLS 下限为 1.3`；`test/synthetic-data.isolation.test.ts` · `NFR-CMP-001 合成数据湖的假名不使用杂凑` |
@@ -429,7 +429,15 @@ catalog/synthetic.json
 - 2026-11-15 按复审（均通过）的收尾修改：统计型连接器的 `l0Tools` 清单与收录测试；R50 增加专用监听暴露的未认证端点与 T001 核实项；遥测表改用告警目录级别 C / W，每个告警只有一条规则；验收标准 → 测试表增加 NFR-CMP-001 行。
 - 2026-11-21 规格修订（阶段 9 之后，P2 准备）：实例类别上限的接线、非生产实例排除、OpenBao 专用监听沿用规格 044 的先例、网络地址核对、迁移号、`bench:pep` 修复与测试，见下一节。**修订已批准（2026-11-21，文档一致性复审通过）**（文档一致性与安全审查）。
 - 2026-11-21 按审查意见修改：第 1 小节改为实例类别允许清单；第 4 小节定为选项 a 并写入选项 c 与允许清单核对项、提议风险 R163；第 5 小节测试名。
-- 2026-11-22 实施（步骤 4.8）：偏离 1–14 见 tasks.md"实施状态"（迁移 0036、去标识视图的类别下限、`lake-invalid`、`svc_fault` 由测试建立、单库两数据集、无 profile `dev`、第 10 组在总线层、`bench:pep` 个人实例替身、OpenBao 监听不能按路径限制、Helm 随 4.6）。
+- 2026-11-22 实施（步骤 4.8）与安全审查修订，按设计各节：
+  - "数据湖替身"：单库 `lake` 两个 schema；`svc_fault` 由隔离测试建立；无 profile `dev`；dev-ports 转发只绑定 devports 地址（L5）。
+  - "生产连接"：OpenBao 2.4 监听不能按路径限制（R50 处置改为审计 + 4.7 告警）。
+  - "视图目录"：去标识视图中个人级类别下限 L1，未登记取值域者不能作过滤或维度、不能用编码前缀（L4）。
+  - "模板编译"：全集改为同一时间段不带其他过滤（L2），按（数据源、时间段）缓存。
+  - "连接器结构"：错误码增加 `lake-invalid`。
+  - "总线改动"：`checkAggregate` 的顶层与中间层键名、度量 1 位小数（H1）；统计型连接器错误文本按码给总线固定文本（M1）；`auth_tool_context.instance_evaluation`（迁移 0037，M2）；`lake` 必须为统计型、带 `aggregate` 的工具只在统计型连接器上收录（M3）；过窄计数失败即暂停（L1）；未声明的参数拒绝（`inputParams`，L8）；每日上限迁移为 0036。
+  - "验收标准 → 测试"：总线测试在 `tool-bus-statistical.test.ts` / `statistical-budget.test.ts`；AC11 / AC13 行已更正；第 10 组在总线层；`bench:pep` 个人实例替身。
+  - 偏离全表见 spec.md 修订记录 2026-11-22 与 tasks.md"实施状态"。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
 
