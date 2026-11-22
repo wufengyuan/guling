@@ -10,6 +10,10 @@
 // plain / handles / statistical drive the PEP directly on a personal-instance context (listenerContexts 'personal', the
 // cached auth_tool_context answer as a stand-in, an in-memory credential); the PDP, the audit chain, the handle store and
 // the daily counts are the real database ones. break-glass keeps its shared-session fixture.
+// BENCH_SCENARIO=reveal (spec 023 AC13): the data plane's reveal of 20 disclosed handles of a root session in a production
+// space instance — context query, disclosure query, PDP re-judgement, the persisted budget (counted once), mapping read with
+// decryption and HMAC check, and the `handle.revealed` audit row, all in the real database. The in-memory request-rate
+// bucket is bypassed (its cost is a map lookup; 500 calls/s would exceed it by design). Fails at P95 ≥ 50 ms.
 // BENCH_SCENARIO=break-glass (spec 017 AC20): the session is in break-glass access and the member holds a valid grant in
 // another space; calls alternate with a plain session in the same run, and the run fails when the two P95 differ by
 // more than 3 ms (a criterion independent of host load) or either P95 ≥ 20 ms.
@@ -17,9 +21,9 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compileFormats, CredentialService, MemoryConnectorUsageStore, dataPlugins, HandleService, TenantKeyring, RateLimiter, TenancyService, ToolBusService, WebSessionService, type ConnectorInvoker, type RuntimeLauncher, type ToolDescriptor } from '@guling/core';
+import { compileFormats, CredentialService, MemoryConnectorUsageStore, dataPlugins, HandleService, RevealLimiter, RevealService, TenantKeyring, RateLimiter, TenancyService, ToolBusService, WebSessionService, type ConnectorInvoker, type RuntimeLauncher, type ToolDescriptor } from '@guling/core';
 import { Ed25519TokenSigner, HandleKeyring, testSuite } from '@guling/crypto';
-import { ColumnCrypto, Database, PgAuditSink, PgConnectorUsageStore, PgDekStore, PgCredentialStore, PgDataPlaneSessionReader, PgHandleStore, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore } from '@guling/db';
+import { ColumnCrypto, Database, PgAuditSink, PgConnectorUsageStore, PgDekStore, PgCredentialStore, PgDataPlaneSessionReader, PgHandleStore, PgHumanTurnSource, PgPendingWriteSource, PgRevealBudgetStore, PgRevealContextSource, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore } from '@guling/db';
 import { localDbConfig, localHandleMasterKey, localKekDir } from '@guling/db/local';
 import { FileDekWrapper, FileTenantHmac } from '@guling/secrets';
 import { FakeKernelAdapter, startToolServer } from '@guling/kernel-contract';
@@ -31,7 +35,7 @@ import { startSimModel } from '@guling/sim-model';
 const RATE = Number(process.env.BENCH_RATE ?? 500);
 const WARMUP = 500;
 const CALLS = 5000;
-const LIMIT_MS = 20;
+const LIMIT_MS = process.env.BENCH_SCENARIO === 'reveal' ? 50 : 20;
 const MAX_DIFF_MS = 3;
 const SCENARIO = process.env.BENCH_SCENARIO ?? 'plain';
 const BREAK_GLASS = SCENARIO === 'break-glass';
@@ -106,7 +110,8 @@ const fixtures: Awaited<ReturnType<typeof fixture>>[] = [];
 for (let i = 0; i < TENANTS; i++) fixtures.push(await fixture());
 const { tenantId, p, space, session, credential } = fixtures[0]!;
 
-const HANDLES = process.env.BENCH_SCENARIO === 'handles';
+const REVEAL = SCENARIO === 'reveal';
+const HANDLES = process.env.BENCH_SCENARIO === 'handles' || REVEAL;
 const STATISTICAL = SCENARIO === 'statistical';
 const DATA = SCENARIO === 'data';
 // The PEP runs in the data plane under its own role (spec 019): guling_dataplane, as in production.
@@ -240,6 +245,39 @@ if (DATA) {
   });
 }
 
+// Spec 023 AC13: a root session of a production space instance with 20 handles disclosed to it (bench_query, own scope).
+let reveal: { svc: RevealService; sessionId: string; handles: string[] } | undefined;
+if (REVEAL) {
+  const instanceId = `bench-rv-${crypto.randomUUID().slice(0, 12)}`;
+  const sessionId = crypto.randomUUID();
+  await db.withTenant(tenantId, async (tx) => {
+    await tx.query("insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host) values ($1, $2, 'bench', '1.0.0', 'd', 'h')", [instanceId, tenantId]);
+    await tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, status) values ($1, $2, $3, $4, $5, 'clinical', 'active')", [sessionId, tenantId, space.id, p.memberId, instanceId]);
+  });
+  const c = await handles.collector(tenantId, 'bench', { sessionId, tool: 'query', scope: 'own', identifyingArgs: false });
+  const hs = Array.from({ length: 20 }, (_, i) => c.handle('patient', `SYNR${String(i).padStart(7, '0')}`));
+  await c.flush(hs);
+  class NoRateLimiter extends RevealLimiter {
+    override request(): { ok: true } {
+      return { ok: true };
+    }
+  }
+  reveal = {
+    sessionId,
+    handles: hs,
+    svc: new RevealService({
+      contexts: new PgRevealContextSource(dpDb),
+      writes: new PgPendingWriteSource(dpDb, new PgToolWriteStore(dpDb, new ColumnCrypto(columnKeys, dpDb))),
+      store: new PgHandleStore(dpDb),
+      handles,
+      tools: (_t, _s, conn, tool) => (conn === 'bench' && tool === 'query' ? benchTool : undefined),
+      humanTurns: new PgHumanTurnSource(dpDb),
+      limiter: new NoRateLimiter({ store: new PgRevealBudgetStore(dpDb) }),
+      audit: dpAudit,
+    }),
+  };
+}
+
 let turn = 0;
 let bgTurn = 0;
 /** In the break-glass scenario odd calls go to the break-glass session (same run, alternating). */
@@ -247,6 +285,11 @@ async function one(breakGlass = false): Promise<number> {
   const f = fixtures[(breakGlass ? bgTurn++ : turn++) % fixtures.length]!;
   const target = breakGlass ? f.bg! : f;
   const t0 = performance.now();
+  if (reveal !== undefined) {
+    const out = await reveal.svc.inSession({ tenantId, memberId: p.memberId, sessionId: reveal.sessionId, handles: reveal.handles });
+    if (out.results.some((x) => x.status !== 'revealed')) throw new Error(`reveal withheld: ${out.results.map((x) => x.reason).join(',')}`);
+    return performance.now() - t0;
+  }
   const r = DATA ? await dataBus!.callData(session.instanceId, dataCredential, dataMount, 'list_ward_patients', {}) : await bus.call(target.session.instanceId, target.credential, 'bench_query', HANDLES ? { patient: args[f.tenantId]! } : STATISTICAL ? { from: '2026-01', to: '2026-12' } : {});
   if (r.isError) throw new Error(`call failed: ${r.text}`);
   return performance.now() - t0;
@@ -325,7 +368,7 @@ if (BREAK_GLASS) {
   ok = ok && bg.p95 < LIMIT_MS && diff <= MAX_DIFF_MS;
   console.log(JSON.stringify({ benchmark: 'pep', scenario: SCENARIO, tenants: TENANTS, ...result, breakGlass: bg, p95DiffMs: diff, limitP95Ms: LIMIT_MS, maxDiffMs: MAX_DIFF_MS }));
 } else {
-  console.log(JSON.stringify({ benchmark: 'pep', scenario: DATA ? 'data' : HANDLES ? 'handles' : STATISTICAL ? 'statistical' : 'plain', tenants: TENANTS, ...result, limitP95Ms: LIMIT_MS, ...(DATA ? { targetP95Ms: 5 } : {}) }));
+  console.log(JSON.stringify({ benchmark: 'pep', scenario: DATA ? 'data' : REVEAL ? 'reveal' : HANDLES ? 'handles' : STATISTICAL ? 'statistical' : 'plain', tenants: TENANTS, ...result, limitP95Ms: LIMIT_MS, ...(DATA ? { targetP95Ms: 5 } : {}) }));
 }
 for (const f of BREAK_GLASS ? fixtures : []) {
   await deps.sessions.close(f.p, f.session.id);
