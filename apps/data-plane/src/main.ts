@@ -12,6 +12,11 @@ import { dataGatewayConfig, dgateConfig, type DataGatewayConfig, type DgateConfi
 
 const env = process.env;
 const log = (e: Record<string, unknown>) => console.log(JSON.stringify({ time: new Date().toISOString(), ...e }));
+function toolDeadline(): number {
+  const v = Number(process.env.SUPERVISOR_TOOL_DEADLINE_MS ?? 15_000);
+  if (!Number.isInteger(v) || v < 100 || v > 60_000) fail('SUPERVISOR_TOOL_DEADLINE_MS must be an integer 100–60000');
+  return v;
+}
 function fail(message: string): never {
   console.error(message);
   process.exit(1);
@@ -113,7 +118,8 @@ const dp = composeDataPlane(
     signingKeyPem: await platform(suite.serviceTokenAlg === 'SM2SM3' ? 'data-plane/service-token-sm2' : 'data-plane/service-token', 'privateKeyPem'),
     serverPublicKeyPem: await platform('data-plane/peer-keys', suite.serviceTokenAlg === 'SM2SM3' ? 'serverSm2PublicKeyPem' : 'serverPublicKeyPem'),
     // Spec 022 AC6: required in production (REQ-DP-005 holds in all-in-domain deployments too).
-    ...(env.MODEL_GATEWAY_REVIEW_URL !== undefined ? { review: { url: env.MODEL_GATEWAY_REVIEW_URL, deadlineMs: Number(env.SUPERVISOR_TOOL_DEADLINE_MS ?? 15_000) } } : env.NODE_ENV === 'production' ? fail('MODEL_GATEWAY_REVIEW_URL is required (spec 022: tool results are reviewed by the local supervisor)') : {}),
+    // Spec 022 security review M2 / L7: required in production unless GULING_DEPLOYMENT=compose-dev; the deadline is validated.
+    ...(env.MODEL_GATEWAY_REVIEW_URL !== undefined ? { review: { url: env.MODEL_GATEWAY_REVIEW_URL, deadlineMs: toolDeadline() } } : env.NODE_ENV === 'production' && env.GULING_DEPLOYMENT !== 'compose-dev' ? fail('MODEL_GATEWAY_REVIEW_URL is required (spec 022: tool results are reviewed by the local supervisor)') : {}),
     mcp: { host: env.MCP_HOST ?? '127.0.0.1', port: Number(env.MCP_PORT ?? 8091) },
     // Spec 038 design 8 / 9: the kernel-np listener (trial instances), same port, bound to the kernel-np address.
     ...(mcpHostNp === undefined ? {} : { mcpNonprod: { host: mcpHostNp, port: Number(env.MCP_PORT ?? 8091) } }),

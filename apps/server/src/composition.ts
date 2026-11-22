@@ -152,7 +152,7 @@ import { HttpDataRunnerControl } from './data-runners.ts';
 
 export { CREDENTIAL_HEADER } from './context.ts';
 import { CREDENTIAL_HEADER } from './context.ts';
-import { metadataReviewer, presetReviewer } from './review-client.ts';
+import { metadataReviewer, presetReviewer, reviewUrlOf } from './review-client.ts';
 
 /**
  * The tamper-evident audit log (spec 005) plus a one-line structured log entry (type and target only) so operators
@@ -784,7 +784,7 @@ export function composeServices(
     log,
     capabilitiesFor: async (tenantId, spaceId) => kernels.resolve(await kernelVersionFor(tenantId, spaceId))?.adapter.capabilities,
     // Spec 022 AC14 (R100): the pr1 review through the model gateway (veto only).
-    ...(process.env.MODEL_GATEWAY_REVIEW_URL === undefined ? {} : { presetReview: presetReviewer({ url: process.env.MODEL_GATEWAY_REVIEW_URL, signer: serviceTokenSignerFromPem(suite, SERVER_KID, runtime.serverSigningKeyPem, servicePublicPem(runtime.serverSigningKeyPem)) }) }),
+    ...(reviewUrlOf(process.env) === undefined ? {} : { presetReview: presetReviewer({ url: reviewUrlOf(process.env)!, signer: serviceTokenSignerFromPem(suite, SERVER_KID, runtime.serverSigningKeyPem, servicePublicPem(runtime.serverSigningKeyPem)) }) }),
   });
   sessions.attachPresets(presets);
   presets.attach(sessions, workspace);
@@ -1123,7 +1123,7 @@ export function composeServices(
     log,
     drainMinutes: dataRt?.drainMinutes ?? 30,
     // Spec 022 AC13: observed data tool metadata through the local supervisor (MODEL_GATEWAY_REVIEW_URL; production: required).
-    ...(process.env.MODEL_GATEWAY_REVIEW_URL === undefined ? {} : { metadataReview: metadataReviewer({ url: process.env.MODEL_GATEWAY_REVIEW_URL, signer: serviceTokenSignerFromPem(suite, SERVER_KID, runtime.serverSigningKeyPem, servicePublicPem(runtime.serverSigningKeyPem)) }) }),
+    ...(reviewUrlOf(process.env) === undefined ? {} : { metadataReview: metadataReviewer({ url: reviewUrlOf(process.env)!, signer: serviceTokenSignerFromPem(suite, SERVER_KID, runtime.serverSigningKeyPem, servicePublicPem(runtime.serverSigningKeyPem)) }) }),
     spaceRoleNames: async (tenantId, spaceId) => {
       const r = await db.withTenant(tenantId, (t) => t.query<{ exists: boolean; roles: string[] | null }>(
         'select exists (select 1 from spaces where id = $1) as exists, (select array_agg(distinct x) from space_members m, unnest(m.roles) x where m.space_id = $1) as roles', [spaceId]));

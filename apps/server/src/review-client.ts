@@ -37,3 +37,18 @@ export function presetReviewer(o: { url: string; signer: ServiceTokenSigner }): 
     return { verdict: j.verdict, categories: j.categories as string[] };
   };
 }
+
+/**
+ * MODEL_GATEWAY_REVIEW_URL (spec 022 security review M2): required under NODE_ENV=production unless
+ * GULING_DEPLOYMENT=compose-dev — without it preset submissions and data-plugin metadata would skip the supervisor.
+ */
+export function reviewUrlOf(env: Record<string, string | undefined>): string | undefined {
+  const url = env.MODEL_GATEWAY_REVIEW_URL;
+  if (url === undefined || url === '') {
+    if (env.NODE_ENV === 'production' && env.GULING_DEPLOYMENT !== 'compose-dev') throw new Error('MODEL_GATEWAY_REVIEW_URL is required (spec 022: the local supervisor reviews presets and data tool metadata)');
+    return undefined;
+  }
+  const u = new URL(url);
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('MODEL_GATEWAY_REVIEW_URL must be http(s)');
+  return url;
+}

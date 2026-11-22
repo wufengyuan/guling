@@ -23,7 +23,17 @@ const KEYS = new Set(['kind', 'url', 'egress', 'auth', 'caFile']);
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** MODEL_BACKENDS_FILE content (parsed JSON). Throws with the backend's name and the rule broken. */
-export function parseModelBackends(raw: unknown, env: { production: boolean; allowSim: boolean }): ModelBackends {
+/** `deployment`: GULING_DEPLOYMENT — only `compose-dev` (the local compose stack) relaxes the plain-http and sim rules. */
+export interface BackendEnv {
+  production: boolean;
+  allowSim: boolean;
+  deployment?: string;
+}
+
+export function parseModelBackends(raw: unknown, env: BackendEnv): ModelBackends {
+  const dev = env.deployment === 'compose-dev';
+  // Security review M1 (spec 022): GULING_ALLOW_SIM_MODEL=1 under NODE_ENV=production only on the local compose stack.
+  if (env.production && env.allowSim && !dev) throw new Error('GULING_ALLOW_SIM_MODEL=1 is refused under NODE_ENV=production (only GULING_DEPLOYMENT=compose-dev)');
   if (!isObject(raw)) throw new Error('model backends: a JSON object { "<name>": { kind, url, egress, auth } }');
   const entries = Object.entries(raw);
   if (entries.length === 0 || entries.length > MAX_BACKENDS) throw new Error(`model backends: 1 to ${MAX_BACKENDS} backends`);
@@ -46,8 +56,8 @@ export function parseModelBackends(raw: unknown, env: { production: boolean; all
       throw new Error(`model backend ${name}: url must be an http(s) URL`);
     }
     if (!['http:', 'https:'].includes(u.protocol) || u.username !== '' || u.password !== '' || u.search !== '' || u.hash !== '' || (url as string).includes('?') || (url as string).includes('#')) throw new Error(`model backend ${name}: url must be a plain http(s) URL (no user info, query or fragment)`);
-    // GULING_ALLOW_SIM_MODEL=1 marks the local compose stack (spec 013): its scripted "cloud" backends are plain http.
-    if (env.production && !env.allowSim && (egress || auth !== 'none') && u.protocol !== 'https:') throw new Error(`model backend ${name}: https is required in production for an egress backend or one with a key`);
+    // Security review M1: plain http on an egress or keyed backend only on the local compose stack, in every NODE_ENV.
+    if (!dev && (egress || auth !== 'none') && u.protocol !== 'https:') throw new Error(`model backend ${name}: https is required for an egress backend or one with a key (plain http only with GULING_DEPLOYMENT=compose-dev)`);
     if (caFile !== undefined && (typeof caFile !== 'string' || !caFile.startsWith('/'))) throw new Error(`model backend ${name}: caFile must be an absolute path`);
     out.set(name, { kind: kind as BackendKind, url: url as string, egress, auth: auth as BackendAuth, ...(caFile === undefined ? {} : { caFile }) });
   }
@@ -71,7 +81,8 @@ export interface SupervisorConfig {
 }
 
 /** SUPERVISOR (AC3): required; an in-domain backend; never sim in production; production https with its own CA. */
-export function parseSupervisorConfig(raw: unknown, backends: ModelBackends, env: { production: boolean; allowSim?: boolean }): SupervisorConfig {
+export function parseSupervisorConfig(raw: unknown, backends: ModelBackends, env: { production: boolean; deployment?: string }): SupervisorConfig {
+  const dev = env.deployment === 'compose-dev';
   if (!isObject(raw)) throw new Error('SUPERVISOR is required: { "backend", "model", "concurrency"?, "callTimeoutMs"? }');
   for (const k of Object.keys(raw)) if (!['backend', 'model', 'concurrency', 'callTimeoutMs'].includes(k)) throw new Error(`SUPERVISOR: unknown field ${k.slice(0, 40)}`);
   const { backend, model, concurrency = 1, callTimeoutMs = 4000 } = raw;
@@ -81,9 +92,9 @@ export function parseSupervisorConfig(raw: unknown, backends: ModelBackends, env
   const b = backends.get(backend);
   if (b === undefined) throw new Error(`SUPERVISOR: backend ${backend.slice(0, 40)} is not configured`);
   if (b.egress) throw new Error('SUPERVISOR: the backend must be egress: false');
-  // The local compose stack (GULING_ALLOW_SIM_MODEL=1) uses the scripted supervisor or the host's Ollama over http.
-  if (env.production && env.allowSim !== true && b.kind === 'sim') throw new Error('SUPERVISOR: the scripted supervisor (sim) is refused in production');
-  if (env.production && env.allowSim !== true && (!b.url.startsWith('https:') || b.caFile === undefined)) throw new Error('SUPERVISOR: in production the backend must be https with caFile');
+  // Security review M1: the scripted supervisor only on the local compose stack, in every NODE_ENV; production needs https + caFile.
+  if (!dev && b.kind === 'sim') throw new Error('SUPERVISOR: the scripted supervisor (sim) is refused outside GULING_DEPLOYMENT=compose-dev');
+  if (env.production && !dev && (!b.url.startsWith('https:') || b.caFile === undefined)) throw new Error('SUPERVISOR: in production the backend must be https with caFile');
   return { backend, model, concurrency: concurrency as number, callTimeoutMs: callTimeoutMs as number };
 }
 
@@ -93,8 +104,12 @@ export function parseSupervisorConfig(raw: unknown, backends: ModelBackends, env
  */
 export function serverModelBackends(env: Record<string, string | undefined>, read: (path: string) => string): Map<string, { egress: boolean }> | undefined {
   const file = env.MODEL_BACKENDS_FILE;
-  if (file === undefined || file === '') return undefined;
+  // Security review L6: required in production (the compose stack sets it too); development and tests may omit it.
+  if (file === undefined || file === '') {
+    if (env.NODE_ENV === 'production') throw new Error('MODEL_BACKENDS_FILE is required (spec 022)');
+    return undefined;
+  }
   if (!file.startsWith('/')) throw new Error('MODEL_BACKENDS_FILE must be an absolute path');
-  const all = parseModelBackends(JSON.parse(read(file)) as unknown, { production: env.NODE_ENV === 'production', allowSim: env.GULING_ALLOW_SIM_MODEL === '1' });
+  const all = parseModelBackends(JSON.parse(read(file)) as unknown, { production: env.NODE_ENV === 'production', allowSim: env.GULING_ALLOW_SIM_MODEL === '1', ...(env.GULING_DEPLOYMENT === undefined ? {} : { deployment: env.GULING_DEPLOYMENT }) });
   return new Map([...all].map(([name, b]) => [name, { egress: b.egress }]));
 }

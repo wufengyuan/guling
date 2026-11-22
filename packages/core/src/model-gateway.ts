@@ -166,6 +166,8 @@ export interface ReviewCounts {
   providerOrigin: number;
   flagged: number;
   version: string;
+  /** Security review M1: the supervisor's backend kind and model. */
+  supervisor?: { kind: string; model: string };
 }
 
 /** What `checkEgress` decided: the body to forward (aliased on egress routes) and the aliases to restore. */
@@ -256,6 +258,8 @@ export class ModelGatewayService {
     platformKeys?: ReadonlyMap<string, string>;
     /** Spec 022 AC3 / AC4: the local supervisor. Absent: every egress review fails (refused). */
     supervisor?: { review(tenantId: string, units: string[], deadline: number): Promise<UnitVerdict[]> };
+    /** Security review M1: which supervisor reviewed (kind and model), written into the `review` audit payload. */
+    supervisorInfo?: { kind: BackendKind; model: string };
     /** Egress review deadline including queueing (SUPERVISOR_EGRESS_DEADLINE_MS, default 5000). */
     egressDeadlineMs?: number;
     /** Spec 022 AC9: rule judgements over more than 64 Ki uncached characters go to the worker pool. */
@@ -542,7 +546,7 @@ export class ModelGatewayService {
       const t1 = this.now();
       const { units, providerOrigin } = this.egressUnits(auth, route, body);
       const scope = scopeKey({ tenantId: auth.tenantId, instanceId: auth.instanceId });
-      const review: ReviewCounts = { units: units.length, cached: 0, providerOrigin, flagged: 0, version: SUPERVISOR_PROMPT_VERSION };
+      const review: ReviewCounts = { units: units.length, cached: 0, providerOrigin, flagged: 0, version: SUPERVISOR_PROMPT_VERSION, ...(this.deps.supervisorInfo === undefined ? {} : { supervisor: this.deps.supervisorInfo }) };
       const todo: string[] = [];
       let flagged = false;
       for (const u of units) {

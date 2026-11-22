@@ -85,13 +85,15 @@ try {
   if (env.BACKENDS !== undefined) throw new Error('BACKENDS is replaced by MODEL_BACKENDS_FILE (spec 022)');
   const file = env.MODEL_BACKENDS_FILE;
   if (file === undefined || !file.startsWith('/')) throw new Error('MODEL_BACKENDS_FILE must be an absolute path');
-  modelBackends = parseModelBackends(JSON.parse(readFileSync(file, 'utf8')), { production, allowSim: env.GULING_ALLOW_SIM_MODEL === '1' });
+  modelBackends = parseModelBackends(JSON.parse(readFileSync(file, 'utf8')), { production, allowSim: env.GULING_ALLOW_SIM_MODEL === '1', ...(env.GULING_DEPLOYMENT === undefined ? {} : { deployment: env.GULING_DEPLOYMENT }) });
   inDomainHosts = parseInDomainHosts(env.IN_DOMAIN_HOSTS);
   defaultLocal = parseDefaultLocal(json('DEFAULT_LOCAL'), modelBackends);
-  supervisorConfig = parseSupervisorConfig(json('SUPERVISOR'), modelBackends, { production, allowSim: env.GULING_ALLOW_SIM_MODEL === '1' });
+  supervisorConfig = parseSupervisorConfig(json('SUPERVISOR'), modelBackends, { production, ...(env.GULING_DEPLOYMENT === undefined ? {} : { deployment: env.GULING_DEPLOYMENT }) });
 } catch (error) {
   fail(String((error as Error).message));
 }
+// Security review M1: the local compose stack's relaxations (sim supervisor, plain-http egress backends) are announced.
+if (env.GULING_DEPLOYMENT === 'compose-dev') log({ level: 'alert', event: 'model-gateway.compose-dev', detail: 'sim supervisor and plain-http backends allowed (local compose only)', supervisor: modelBackends.get(supervisorConfig.backend)?.kind });
 // Security review H3: every in-domain backend must resolve only to in-domain addresses — else refuse to start.
 for (const [name, b] of modelBackends) {
   if (b.egress) continue;
@@ -187,6 +189,7 @@ try {
     backends: new Map([...modelBackends].map(([name, b]) => [name, { egress: b.egress, auth: b.auth, kind: b.kind }])),
     platformKeys,
     supervisor,
+    supervisorInfo: { kind: modelBackends.get(supervisorConfig.backend)!.kind, model: supervisorConfig.model },
     egressDeadlineMs,
     scanOffload: (texts) => scanPool.scan(texts),
     aliasKey: randomBytes(32),

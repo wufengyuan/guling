@@ -1,6 +1,6 @@
 // Spec 022 AC1 / AC3 (REQ-MOD-001 / REQ-MOD-002): model backends by name, one file for server and gateway.
 import { describe, expect, it } from 'vitest';
-import { parseModelBackends, parseSupervisorConfig, parseDefaultLocal } from '../src/index.ts';
+import { parseModelBackends, parseSupervisorConfig, parseDefaultLocal, serverModelBackends } from '../src/index.ts';
 
 const ok = {
   sim: { kind: 'sim', url: 'http://sim-model:18900/v1', egress: false, auth: 'none' },
@@ -39,7 +39,7 @@ describe('REQ-MOD-001 后端配置（规格 022 AC1）', () => {
 
   it('REQ-MOD-001 后端配置：生产 https、sim 生产拒绝', () => {
     expect(() => parseModelBackends({ sim: ok.sim }, { production: true, allowSim: false })).toThrow(/sim/);
-    expect(parseModelBackends({ sim: ok.sim }, { production: true, allowSim: true }).size).toBe(1);
+    expect(parseModelBackends({ sim: ok.sim }, { production: true, allowSim: true, deployment: 'compose-dev' }).size).toBe(1);
     expect(() => parseModelBackends({ cloud: { ...ok['cloud-keyed'], url: 'http://api.example.test/v1' } }, { production: true, allowSim: false })).toThrow();
     expect(() => parseModelBackends({ hosp: { ...ok['hosp-infer'], url: 'http://infer.hosp.internal/v1' } }, { production: true, allowSim: false })).toThrow(/https/);
     // In-domain, no key: http is allowed in production (an in-domain endpoint without credentials).
@@ -58,11 +58,42 @@ describe('REQ-MOD-001 后端配置（规格 022 AC1）', () => {
     expect(() => parseSupervisorConfig({ backend: 'sim', model: 'x', concurrency: 0 }, m, { production: false })).toThrow();
     expect(() => parseSupervisorConfig({ backend: 'sim', model: 'sim-supervisor' }, m, { production: true })).toThrow(/sim/);
     // The local compose stack (GULING_ALLOW_SIM_MODEL=1) only.
-    expect(parseSupervisorConfig({ backend: 'sim', model: 'sim-supervisor' }, m, { production: true, allowSim: true }).backend).toBe('sim');
-    expect(parseModelBackends({ cloud: { ...ok['cloud-keyed'], url: 'http://172.30.10.50:18900/v1' } }, { production: true, allowSim: true }).size).toBe(1);
+    expect(parseSupervisorConfig({ backend: 'sim', model: 'sim-supervisor' }, m, { production: true, deployment: 'compose-dev' }).backend).toBe('sim');
+    expect(parseModelBackends({ cloud: { ...ok['cloud-keyed'], url: 'http://172.30.10.50:18900/v1' } }, { production: true, allowSim: true, deployment: 'compose-dev' }).size).toBe(1);
     // Production: the supervisor backend is https with its own CA file (spec 031 tightening of design 1).
     const { caFile: _ca, ...hospNoCa } = ok['hosp-infer'];
     const noCa = parseModelBackends({ hosp: hospNoCa }, dev);
     expect(() => parseSupervisorConfig({ backend: 'hosp', model: 'x' }, noCa, { production: true })).toThrow(/caFile/);
+  });
+});
+
+describe('REQ-MOD-001 部署形态（规格 022 安全审查 M1 / L6）', () => {
+  const sim = { sim: { kind: 'sim', url: 'http://sim:18900/v1', egress: false, auth: 'none' } };
+  const plainCloud = { cloud: { kind: 'openai-compatible', url: 'http://172.30.10.50:18900/v1', egress: true, auth: 'none' } };
+  const keyedHttp = { hosp: { kind: 'openai-compatible', url: 'http://10.0.0.5/v1', egress: false, auth: 'tenant' } };
+
+  it('REQ-MOD-001 sim 监督与明文出域后端只在 compose-dev 形态', () => {
+    for (const nodeEnv of [false, true]) {
+      // Plain http on an egress or keyed backend: refused in every NODE_ENV outside compose-dev.
+      expect(() => parseModelBackends(plainCloud, { production: nodeEnv, allowSim: false })).toThrow(/https/);
+      expect(() => parseModelBackends(keyedHttp, { production: nodeEnv, allowSim: false })).toThrow(/https/);
+      expect(parseModelBackends(plainCloud, { production: nodeEnv, allowSim: nodeEnv, deployment: 'compose-dev' }).size).toBe(1);
+      const m = parseModelBackends(sim, { production: nodeEnv, allowSim: nodeEnv, deployment: 'compose-dev' });
+      expect(() => parseSupervisorConfig({ backend: 'sim', model: 'sim-supervisor' }, m, { production: nodeEnv })).toThrow(/sim/);
+      expect(parseSupervisorConfig({ backend: 'sim', model: 'sim-supervisor' }, m, { production: nodeEnv, deployment: 'compose-dev' }).backend).toBe('sim');
+    }
+  });
+
+  it('REQ-MOD-001 生产环境设置 GULING_ALLOW_SIM_MODEL 拒绝启动', () => {
+    expect(() => parseModelBackends(sim, { production: true, allowSim: true })).toThrow(/GULING_ALLOW_SIM_MODEL/);
+    expect(() => serverModelBackends({ NODE_ENV: 'production', GULING_ALLOW_SIM_MODEL: '1', MODEL_BACKENDS_FILE: '/x.json' }, () => JSON.stringify(sim))).toThrow(/GULING_ALLOW_SIM_MODEL/);
+    expect(serverModelBackends({ NODE_ENV: 'production', GULING_ALLOW_SIM_MODEL: '1', GULING_DEPLOYMENT: 'compose-dev', MODEL_BACKENDS_FILE: '/x.json' }, () => JSON.stringify(sim))!.size).toBe(1);
+  });
+
+  it('REQ-MOD-002 server 缺少后端配置拒绝启动', () => {
+    expect(() => serverModelBackends({ NODE_ENV: 'production' }, () => '')).toThrow(/MODEL_BACKENDS_FILE/);
+    expect(() => serverModelBackends({ NODE_ENV: 'production', GULING_DEPLOYMENT: 'compose-dev' }, () => '')).toThrow(/MODEL_BACKENDS_FILE/);
+    // Development and tests without a file keep the spec 013 kind rule.
+    expect(serverModelBackends({ NODE_ENV: 'test' }, () => '')).toBeUndefined();
   });
 });
