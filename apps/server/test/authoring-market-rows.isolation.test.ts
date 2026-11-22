@@ -10,7 +10,8 @@ let s: MarketStack;
 const uniq = () => randomBytes(4).toString('hex');
 
 beforeAll(async () => {
-  s = await marketStack('amrows', { authoring: true });
+  // The spec 045 cases leave two members' authoring instances running; the spec 049 cases start p2's (tenant quota 4).
+  s = await marketStack('amrows', { authoring: true, authoringLimits: { tenantMax: 4, memberMax: 1 } });
   await s.vulndb();
   for (const m of ['ta1', 'ta2'] as const) await s.req('PUT', `/api/admin/spaces/${s.spaceId}/members/${s.members[m]}`, s.cookies.p1!, { roles: ['member'] });
 }, 300_000);

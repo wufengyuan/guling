@@ -220,7 +220,7 @@ describe('REQ-SES-010 个人实例（规格 039，server 与真实数据库）',
   it('REQ-TEN-002 只有租户管理员能读写个人实例设置', async () => {
     expect((await app.inject({ method: 'GET', url: '/api/admin/tenant/personal-instances', headers: { cookie: cookies['a-dr-a']! } })).statusCode).toBe(403);
     expect((await app.inject({ method: 'PUT', url: '/api/admin/tenant/personal-instances', headers: { cookie: cookies['a-dr-a']! }, payload: { tenantMax: 2, memberMax: 1, idleMinutes: 5, diskQuotaMiB: null } })).statusCode).toBe(403);
-    expect((await app.inject({ method: 'GET', url: '/api/admin/tenant/personal-instances', headers: { cookie: cookies.adminA } })).json()).toEqual({ tenantMax: null, memberMax: 3, idleMinutes: 30, diskQuotaMiB: null });
+    expect((await app.inject({ method: 'GET', url: '/api/admin/tenant/personal-instances', headers: { cookie: cookies.adminA } })).json()).toEqual({ tenantMax: null, memberMax: 3, idleMinutes: 30, diskQuotaMiB: null, platformReviewTrialMembers: [] });
   });
 
   it('REQ-SES-010 个人实例设置的范围校验', async () => {
@@ -231,7 +231,7 @@ describe('REQ-SES-010 个人实例（规格 039，server 与真实数据库）',
 
   it('REQ-AUD-001 个人实例设置修改写审计，失败即拒绝', async () => {
     const r = await app.inject({ method: 'PUT', url: '/api/admin/tenant/personal-instances', headers: { cookie: cookies.adminA }, payload: { tenantMax: 6, memberMax: 2, idleMinutes: 45, diskQuotaMiB: 1024 } });
-    expect(r.json()).toEqual({ tenantMax: 6, memberMax: 2, idleMinutes: 45, diskQuotaMiB: 1024 });
+    expect(r.json()).toEqual({ tenantMax: 6, memberMax: 2, idleMinutes: 45, diskQuotaMiB: 1024, platformReviewTrialMembers: [] });
     const audit = await owner.withOwner((tx) => tx.query<{ payload: string }>("select payload from audit_events where tenant_id = $1 and type = 'tenant.personal-settings-changed' order by seq desc limit 1", [tenantA]));
     expect(JSON.parse(audit.rows[0]!.payload)).toMatchObject({ before: { memberMax: 3, idleMinutes: 30 }, after: { tenantMax: 6, memberMax: 2, idleMinutes: 45, diskQuotaMiB: 1024 } });
   });

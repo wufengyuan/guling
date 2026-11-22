@@ -20,6 +20,8 @@ const putList = async (list: string[], cookie = s.cookies.p1!) => {
   const { platformReviewTrialMembers: _old, ...cur } = await settings();
   return s.req('PUT', '/api/admin/tenant/personal-instances', cookie, { ...cur, platformReviewTrialMembers: list });
 };
+/** The public error (code and message); the trace id differs per request. */
+const body = (r: { json(): unknown }) => { const { traceId: _t, ...rest } = r.json() as Record<string, unknown>; return rest; };
 const trialRequest = (cookie: string, versionId: string, spaceId = s.spaceId, source: 'platform' | 'tenant' | undefined = 'platform') =>
   s.req('POST', '/api/authoring/review-trials', cookie, { spaceId, versionId, ...(source === undefined ? {} : { source }) });
 
@@ -144,12 +146,12 @@ describe('规格 049 AC2 创建平台审核试用', () => {
     const missing = await trialRequest(s.cookies.pr!, randomUUID());
     const notMine = await trialRequest(s.cookies.pr!, v.id);
     for (const r of [missing, notMine]) expect(r.statusCode, r.body).toBe(403);
-    expect(missing.json()).toEqual(notMine.json());
+    expect(body(missing)).toEqual(body(notMine));
     expect(notMine.json()).toMatchObject({ code: 'review-trial-forbidden' });
     expect((await trialRequest(s.cookies.a!, v.id)).json()).toMatchObject({ code: 'review-trial-forbidden' });
     const returned = await pver(pr);
     await s.owner.withOwner((tx) => tx.query("select * from platform_market_decide($1, $2, 'return', $3, '合成退回意见')", [pr, returned.id, returned.sha]));
-    expect((await trialRequest(s.cookies.pr!, returned.id)).json()).toEqual(notMine.json());
+    expect(body(await trialRequest(s.cookies.pr!, returned.id))).toEqual(body(notMine));
     for (const id of [v.id, returned.id]) expect(await trialRows(id)).toBe(0);
   });
 
