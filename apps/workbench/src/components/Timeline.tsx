@@ -3,6 +3,7 @@ import { Tag, Tooltip } from 'antd';
 import { useState, type ReactNode } from 'react';
 import { zh } from '../i18n/zh.ts';
 import type { Mark, PepView, Step, Timeline as TimelineModel, ToolCall, Turn } from '../timeline/model.ts';
+import { HandleText } from './HandleText.tsx';
 
 /** Spec 042 AC12: the mark on content reported by a personal instance (plugin code can forge or hide it). */
 export function ReportedTag() {
@@ -98,13 +99,13 @@ export interface TurnExtras {
 /** Spec 042 AC10: a prompt that starts with `/name` shows the skill name as a link to its SKILL.md. */
 function Prompt({ text, onOpenSkill }: { text: string; onOpenSkill?: (name: string) => void }) {
   const m = /^\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(\s|$)/.exec(text);
-  if (m === null || onOpenSkill === undefined) return <>{text}</>;
+  if (m === null || onOpenSkill === undefined) return <HandleText text={text} />;
   return (
     <>
       <button type="button" className="gl-link-button gl-mono" data-testid="prompt-skill" onClick={() => onOpenSkill(m[1]!)}>
         /{m[1]}
       </button>
-      {text.slice(m[0].length - m[2]!.length)}
+      <HandleText text={text.slice(m[0].length - m[2]!.length)} />
     </>
   );
 }
@@ -196,7 +197,9 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
             return (
               <div key={step.approvalId} className="gl-step">
                 <Tag color="volcano">{zh.byAgent}</Tag>
-                <span>{a.question}</span>
+                <span>
+                  <HandleText text={a.question} />
+                </span>
                 <span className="gl-meta">{zh.approvalState[a.status]}</span>
               </div>
             );
@@ -206,7 +209,7 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
         </div>
       ) : null}
       <div className="gl-reply" data-testid="reply">
-        {turn.reply}
+        <HandleText text={turn.reply} />
       </div>
       <div className="gl-meta">
         {!turn.done ? zh.replying : null}

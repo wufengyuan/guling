@@ -33,6 +33,7 @@ import { TERMINAL_EVENTS, type SessionEvent, type TodoKind } from '../events/typ
 import { useSessionEvents } from '../events/useSessionEvents.ts';
 import { zh } from '../i18n/zh.ts';
 import { reduceEvents } from '../timeline/model.ts';
+import { RevealProvider } from '../reveal/context.tsx';
 
 /** Spec 044 AC15: the session page's data evidence comes only from the data gateway's audit (evidence endpoint). */
 const DATA_EVIDENCE = gatewayEvidence((sessionId, toolCallId) => dataGateway.evidence(sessionId, toolCallId));
@@ -158,7 +159,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   const renderPermission = (step: { approvalId?: string; toolName?: string; summary?: string; title: string }) => {
     const a = (approvals.data ?? []).find((x) => x.id === step.approvalId);
     const outcome = step.approvalId === undefined ? undefined : timeline.approvalOutcomes.get(step.approvalId);
-    if (a !== undefined && a.status === 'pending') return <ApprovalCard a={a} now={now} onDone={() => void approvals.refetch()} />;
+    if (a !== undefined && a.status === 'pending') return <ApprovalCard a={a} now={now} onDone={() => void approvals.refetch()} {...(session?.purpose === undefined ? {} : { purpose: session.purpose })} />;
     return (
       <div className="gl-step" data-testid="permission-result">
         <Tag color="purple">{zh.kernelPermission.tool(step.toolName ?? step.title)}</Tag>
@@ -340,6 +341,9 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
           {todoPanel}
         </Layout>
       ) : (
+        // Spec 023 AC10 / AC17: one reveal store per session view (keyed: leaving the session drops every shown value; the
+        // right-hand panel's tabs share it, so switching tabs does not).
+        <RevealProvider key={sessionId ?? 'none'} sessionId={sessionId ?? ''} purpose={session?.purpose ?? ''} {...(session?.kind === undefined ? {} : { kind: session.kind })}>
         <Layout>
           <Layout.Sider width={260} style={{ padding: 12, overflow: 'auto', borderRight: '1px solid var(--rule)' }} data-testid="left-nav">
             <Space direction="vertical" style={{ width: '100%', marginBottom: 8 }}>
@@ -432,6 +436,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
           </Layout.Content>
           {todoPanel}
         </Layout>
+        </RevealProvider>
       )}
       {creating ? (
         <NewSessionDialog

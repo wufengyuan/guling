@@ -65,3 +65,7 @@ body {
 .gl-session-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #cf1322; margin-right: 6px; box-shadow: 0 0 0 3px rgba(207, 19, 34, 0.18); }
 .gl-row-overdue > td { background: #fff1f0 !important; }
 .gl-row-active > td { background: #fff7e6 !important; }
+
+/* Spec 023 AC11: handle markers and revealed values (a distinct background so a value is never mistaken for a handle). */
+.gl-handle { padding: 0 2px; border-bottom: 1px dotted var(--rule); }
+.gl-revealed-value { background: #fff1b8; color: inherit; padding: 0 3px; border-radius: 2px; font-weight: 600; }

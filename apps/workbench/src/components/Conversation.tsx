@@ -1,12 +1,13 @@
 import { Sender } from '@ant-design/x';
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Empty, Switch } from 'antd';
+import { Alert, Empty, Switch, message } from 'antd';
 import { useMemo, useState, type KeyboardEvent } from 'react';
 import { ApiError, api, type Session } from '../api/client.ts';
 import { market, type SessionSkill } from '../api/market.ts';
 import type { SessionEvent } from '../events/types.ts';
 import { zh } from '../i18n/zh.ts';
 import { reduceEvents } from '../timeline/model.ts';
+import { useRevealView } from '../reveal/context.tsx';
 import { HiddenEvents, MarkView, TurnView, type TurnExtras } from './Timeline.tsx';
 
 const MENU_MAX = 50;
@@ -22,6 +23,7 @@ export function filterSkills(skills: readonly SessionSkill[], query: string): Se
 /** AC5/AC6: the session record — turns, steps, notices — and the input. */
 export function Conversation(props: { session: Session; events: SessionEvent[]; selectedTool: string | undefined; onSelectTool(id: string): void; onSkillsLoaded?: (skills: SessionSkill[]) => void } & TurnExtras) {
   const timeline = useMemo(() => reduceEvents(props.events), [props.events]);
+  const reveal = useRevealView();
   const [text, setText] = useState('');
   const [error, setError] = useState<string>();
   const [showAll, setShowAll] = useState(false);
@@ -42,11 +44,15 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
     [timeline],
   );
 
-  const send = async (value: string) => {
-    if (value.trim() === '') return;
+  const send = async (raw: string) => {
+    if (raw.trim() === '') return;
     setError(undefined);
+    // Spec 023 AC11: values shown on this page go back to their handles before sending (convenience, not a control).
+    const swapped = reveal?.store.replaceInText(raw) ?? { text: raw, replaced: false };
+    const value = swapped.text;
     try {
       await api.send(props.session.id, value);
+      if (swapped.replaced) void message.info(zh.reveal.replaced);
       setText('');
     } catch (e) {
       setError(e instanceof ApiError ? (e.status === 429 ? zh.queueFull : e.message) : String(e));

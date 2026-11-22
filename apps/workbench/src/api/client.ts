@@ -41,10 +41,20 @@ export class ApiError extends Error {
   }
 }
 
-let onUnauthenticated: () => void = () => undefined;
+let unauthenticatedHandler: () => void = () => undefined;
+const unauthenticatedListeners = new Set<() => void>();
+const onUnauthenticated = () => {
+  for (const fn of unauthenticatedListeners) fn();
+  unauthenticatedHandler();
+};
 /** Called on any 401 (AC1): the app returns to the login page. */
 export function setUnauthenticatedHandler(fn: () => void): void {
-  onUnauthenticated = fn;
+  unauthenticatedHandler = fn;
+}
+/** Spec 023 AC10: extra listeners for any 401 (revealed values are cleared at once); returns the unsubscribe function. */
+export function addUnauthenticatedListener(fn: () => void): () => void {
+  unauthenticatedListeners.add(fn);
+  return () => void unauthenticatedListeners.delete(fn);
 }
 
 export async function request<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown, options: { quiet401?: boolean } = {}): Promise<T> {
@@ -134,8 +144,9 @@ export const api = {
   send: (id: string, text: string) => request<{ queued: number }>('POST', `/api/sessions/${id}/messages`, { text }),
   cancel: (id: string) => request<void>('POST', `/api/sessions/${id}/cancel`),
   approvals: (status: ApprovalStatus = 'pending') => request<Approval[]>('GET', `/api/approvals?status=${status}`),
-  decide: (id: string, action: 'answer' | 'reject' | 'approve' | 'allow-once', text?: string) =>
-    request<Approval>('POST', `/api/approvals/${id}/decision`, action === 'answer' ? { action, text } : { action }),
+  /** Spec 023 AC11 (M5): `attestation` only with approving a write — the approver's statement, recorded in the audit. */
+  decide: (id: string, action: 'answer' | 'reject' | 'approve' | 'allow-once', text?: string, attestation?: 'verified-in-source-system') =>
+    request<Approval>('POST', `/api/approvals/${id}/decision`, action === 'answer' ? { action, text } : action === 'approve' && attestation !== undefined ? { action, attestation } : { action }),
   // Spec 017. Reasons and review notes are L3 free text: they travel only in request bodies, never in a URL or a log.
   grantableSpaces: () => request<{ id: string; name: string }[]>('GET', '/api/space-grants/spaces'),
   spaceGrants: (view: 'mine' | 'managed', status?: SpaceGrantStatus) => request<SpaceGrant[]>('GET', `/api/space-grants?view=${view}${status ? `&status=${status}` : ''}`),

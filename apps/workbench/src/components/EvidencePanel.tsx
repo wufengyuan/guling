@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { isDataEvidence, noEvidence, type DataEvidence, type EvidenceSource } from '../evidence/source.ts';
 import { zh } from '../i18n/zh.ts';
 import type { ToolCall } from '../timeline/model.ts';
+import { HandleText } from './HandleText.tsx';
+import { RevealedList } from './RevealedList.tsx';
 import { ReportedTag } from './Timeline.tsx';
 
 const LIMIT = 2000;
@@ -24,12 +26,18 @@ export function EvidencePanel({ tool, personal: personalSession = false, session
     enabled: personal && tool !== undefined && sessionId !== undefined,
     retry: false,
   });
-  if (tool === undefined) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={zh.evidenceEmpty} />;
+  if (tool === undefined) return (
+    <>
+      <RevealedList />
+      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={zh.evidenceEmpty} />
+    </>
+  );
   const output = tool.output ?? '';
   const long = output.length > LIMIT;
   const records: DataEvidence[] = (data.data ?? []).filter(isDataEvidence);
   return (
     <div data-testid="evidence">
+      <RevealedList />
       {personal ? (
         <div className="gl-meta" data-testid="evidence-tool-section">
           {zh.wb.evidence.toolSection} <ReportedTag />
@@ -43,10 +51,12 @@ export function EvidencePanel({ tool, personal: personalSession = false, session
         {new Date(tool.startedAt).toLocaleString('zh-CN', { hour12: false })} – {new Date(tool.updatedAt).toLocaleTimeString('zh-CN', { hour12: false })}
       </div>
       <div className="gl-meta">{zh.input}</div>
-      <pre className="gl-pre">{text(tool.input)}</pre>
+      <pre className="gl-pre">
+        <HandleText text={text(tool.input)} />
+      </pre>
       <div className="gl-meta">{zh.output}</div>
       <pre className="gl-pre" data-testid="evidence-output">
-        {long && !expanded ? `${output.slice(0, LIMIT)}…` : output}
+        <HandleText text={long && !expanded ? `${output.slice(0, LIMIT)}…` : output} />
       </pre>
       {long ? (
         <Button size="small" type="link" onClick={() => setExpanded((v) => !v)}>

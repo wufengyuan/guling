@@ -1,17 +1,76 @@
 import { Alert, Button, Checkbox, Empty, Input, Space, Tag, message } from 'antd';
-import { useState } from 'react';
-import { ApiError, api, type Approval, type BreakGlassReport, type Session, type SpaceGrant } from '../api/client.ts';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError, addUnauthenticatedListener, api, type Approval, type BreakGlassReport, type Session, type SpaceGrant } from '../api/client.ts';
+import { revealApi, type RevealOutcome } from '../evidence/revealed.ts';
 import { zh } from '../i18n/zh.ts';
+import { REVEAL_PURPOSES } from '../reveal/context.tsx';
+import { HandleText } from './HandleText.tsx';
 import { formatDateTime, formatMinutes, useNow } from './time.ts';
 
-export function ApprovalCard({ a, now, onDone }: { a: Approval; now: number; onDone(): void }) {
+const HANDLE = /(?<![a-z2-7_])h_[a-z2-7]{20}(?![a-z2-7_])/;
+const CARD_SHOW_MS = 10 * 60_000;
+/** Spec 023 AC11: a write card requests the reveal once per 10 minutes (refreshes and pushes do not repeat it). */
+const requestedAt = new Map<string, number>();
+
+/**
+ * Spec 023 AC4 / AC11: the approver (the session owner) of a pending write sees the real identifiers the write will run
+ * with. qc_audit / research sessions do not ask; whenever something cannot be shown, approval needs the attestation.
+ */
+function useWriteReveal(a: Approval, purpose: string | undefined) {
+  const relevant = a.kind === 'write' && a.status === 'pending' && HANDLE.test(a.question);
+  const revealable = relevant && (purpose === undefined || REVEAL_PURPOSES.includes(purpose));
+  const due = () => {
+    const last = requestedAt.get(a.id);
+    return last === undefined || Date.now() - last >= CARD_SHOW_MS;
+  };
+  const [state, setState] = useState<{ outcomes: RevealOutcome[]; until: number } | 'failed' | 'loading' | undefined>(() => (revealable && due() ? 'loading' : undefined));
+  const fetchNow = useCallback(async () => {
+    requestedAt.set(a.id, Date.now());
+    try {
+      const outcomes = await revealApi.approval(a.id);
+      setState({ outcomes, until: Date.now() + CARD_SHOW_MS });
+    } catch {
+      setState('failed');
+    }
+  }, [a.id]);
+  const started = useRef(false);
+  useEffect(() => {
+    if (state !== 'loading' || started.current) return;
+    started.current = true;
+    void fetchNow().finally(() => {
+      started.current = false;
+    });
+  }, [state, fetchNow]);
+  const load = () => setState('loading');
+  useEffect(() => {
+    if (state === undefined || state === 'failed' || state === 'loading') return;
+    // Cleared when the time is up, the page is hidden, or on any 401 (AC10); the card's unmount drops it as well.
+    const t = setTimeout(() => setState(undefined), Math.max(0, state.until - Date.now()));
+    const hidden = () => document.visibilityState === 'hidden' && setState(undefined);
+    document.addEventListener('visibilitychange', hidden);
+    const off = addUnauthenticatedListener(() => setState(undefined));
+    return () => {
+      clearTimeout(t);
+      document.removeEventListener('visibilitychange', hidden);
+      off();
+    };
+  }, [state]);
+  const shown = typeof state === 'object' ? state.outcomes : [];
+  const loading = state === 'loading';
+  const mustVerify = relevant && !loading && (!revealable || state === undefined || state === 'failed' || shown.some((o) => 'withheld' in o));
+  return { relevant, revealable, shown, mustVerify, loading, reload: load };
+}
+
+export function ApprovalCard({ a, now, onDone, purpose }: { a: Approval; now: number; onDone(): void; purpose?: string }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [verified, setVerified] = useState(false);
+  const reveal = useWriteReveal(a, purpose);
   const minutes = Math.floor((Date.parse(a.expiresAt) - now) / 60_000);
   const decide = async (action: 'answer' | 'reject' | 'approve' | 'allow-once', answer?: string) => {
     setBusy(true);
     try {
-      await api.decide(a.id, action, answer);
+      await api.decide(a.id, action, answer, action === 'approve' && reveal.mustVerify && verified ? 'verified-in-source-system' : undefined);
     } catch (e) {
       void message.error(e instanceof ApiError ? e.message : String(e));
     } finally {
@@ -28,7 +87,34 @@ export function ApprovalCard({ a, now, onDone }: { a: Approval; now: number; onD
           {a.agent.trial ? zh.preset.todoTrial(a.agent.title) : zh.preset.todoAgent(a.agent.title, a.agent.revision)}
         </div>
       ) : null}
-      <div style={{ whiteSpace: 'pre-wrap', margin: '4px 0' }}>{a.question}</div>
+      {reveal.relevant && reveal.shown.some((o) => 'revealed' in o) ? (
+        <div className="gl-meta" data-testid="todo-involved" style={{ margin: '4px 0' }}>
+          {zh.reveal.involved}：
+          {reveal.shown.map((o) =>
+            'revealed' in o ? (
+              <span key={o.handle} style={{ marginRight: 8 }}>
+                <span className="gl-mono">{o.param ?? ''}</span> = <mark className="gl-revealed-value">{o.revealed.value}</mark>（{zh.reveal.entity[o.revealed.entityType] ?? o.revealed.entityType} · <span className="gl-mono">{o.handle}</span>）
+              </span>
+            ) : null,
+          )}
+        </div>
+      ) : null}
+      <div style={{ whiteSpace: 'pre-wrap', margin: '4px 0' }}>
+        <HandleText text={a.question} />
+      </div>
+      {reveal.mustVerify ? (
+        <div data-testid="todo-verify">
+          <Alert type="warning" showIcon title={zh.reveal.mustVerify} style={{ marginBottom: 6 }} />
+          <Checkbox checked={verified} onChange={(e) => setVerified(e.target.checked)} data-testid="todo-verified">
+            {zh.reveal.verified}
+          </Checkbox>
+          {reveal.revealable ? (
+            <Button size="small" type="link" onClick={() => void reveal.reload()}>
+              {zh.reveal.reshow}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {a.sensitiveHint ? <Alert type="warning" showIcon title={zh.sensitive} style={{ marginBottom: 8 }} data-testid="sensitive" /> : null}
       {a.kind === 'kernel-permission' ? (
         // Spec 040 AC10: a native permission request of the personal instance; its content is reported by the instance.
@@ -47,7 +133,7 @@ export function ApprovalCard({ a, now, onDone }: { a: Approval; now: number; onD
         // Spec 010 AC8: the write runs only after this approval; its result arrives in the session.
         <Space style={{ marginTop: 6 }}>
           <Tag color="orange">{zh.writeApproval}</Tag>
-          <Button type="primary" size="small" disabled={busy} onClick={() => void decide('approve')}>
+          <Button type="primary" size="small" disabled={busy || reveal.loading || (reveal.mustVerify && !verified)} onClick={() => void decide('approve')}>
             {zh.approve}
           </Button>
           <Button size="small" danger disabled={busy} onClick={() => void decide('reject')}>
@@ -174,6 +260,7 @@ export function ApprovalList(props: {
   if (approvals.length === 0 && grants.length === 0 && reviews.length === 0) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={zh.noTodos} />;
   const groups = new Map<string, Approval[]>();
   for (const a of approvals) groups.set(a.sessionId, [...(groups.get(a.sessionId) ?? []), a]);
+  const purposeOf = (id: string): string | undefined => sessions.find((s) => s.id === id)?.purpose;
   const titleOf = (id: string) => sessions.find((s) => s.id === id)?.title ?? (sessions.some((s) => s.id === id) ? zh.untitled : zh.sessionLabel(id));
   return (
     <div>
@@ -181,7 +268,7 @@ export function ApprovalList(props: {
         <div key={sessionId} data-testid="todo-group">
           {heading(titleOf(sessionId))}
           {items.map((a) => (
-            <ApprovalCard key={a.id} a={a} now={now} onDone={onChanged} />
+            <ApprovalCard key={a.id} a={a} now={now} onDone={onChanged} {...(purposeOf(a.sessionId) === undefined ? {} : { purpose: purposeOf(a.sessionId)! })} />
           ))}
         </div>
       ))}

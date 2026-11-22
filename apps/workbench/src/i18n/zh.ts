@@ -126,6 +126,28 @@ export const zh = {
   reject: '拒绝',
   remaining: (min: number) => (min <= 0 ? '即将超时' : `剩余 ${min} 分钟`),
   writeApproval: '写操作审批',
+  // Spec 023 AC3 / AC11: handle reveal.
+  reveal: {
+    entity: { patient: '患者', order: '医嘱', sample: '标本', visit: '就诊', person: '人员', bed: '床位' } as Record<string, string>,
+    show: '显示',
+    showAll: '显示本条全部',
+    hide: '隐藏',
+    shown: (mmss: string) => `已显示 · 剩余 ${mmss}`,
+    purposeNone: '该用途不显示真实标识',
+    reason: {
+      'not-disclosed': '未在本会话近 24 小时的查询结果中出现，无法显示',
+      'not-permitted': '你当前的权限不能查看该对象的真实标识',
+      'scope-narrowed': '该对象是在紧急访问期间查到的，紧急访问已结束',
+      unavailable: '暂时无法显示，请稍后再试',
+    } as Record<string, string>,
+    failed: '暂时无法显示，请稍后再试',
+    involved: '涉及对象',
+    reshow: '重新显示',
+    mustVerify: '无法显示该写操作涉及的真实标识，请到业务系统核实后再批准',
+    verified: '我已在业务系统中核实',
+    replaced: '已将真实标识替换为句柄',
+    evidenceTitle: '本会话已显示的真实标识',
+  },
   kernelPermission: {
     tool: (name: string) => `内核权限请求：${name}`,
     reported: '由实例报告',
