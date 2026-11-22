@@ -316,6 +316,17 @@ pnpm audit:ack --tenant <租户代码> --archive <序号> --objects-file <文件
 - **策略**：intl 策略集已包含软件提供方的 KV 路径（`platform/data/server/kek-sm/…`、`hmac-sm/…`、`data-plane/kek-sm/…`、网关 `platform/data/model-gateway/*` 只读）；`deploy/compose/openbao/policies/sm/` 为第二部分切换时应用的删减版，本地栈不应用。
 - **新命令**（第二部分前不在常规运维中使用）：`pnpm secrets:init-sm`（写 SM2 密钥与各公钥副本，幂等）、`secrets:rotate tenant-kek-sm | instruction-hmac-sm | model-token-sm2 | checkpoint-sm2`（版本路径只写一次；`v<N+1>` 已存在即中止并告警 `crypto.kek-version-conflict`）、`secrets:retire tenant-kek-sm | model-token-sm2`（以 KV `destroy` 销毁旧版本）、`pnpm crypto:legacy-report`（剩余 scrypt 口令、sha256 主体绑定、alg 1 DEK、方案 1 租户的计数）。`secrets:retire model-token` 只计 `model_key_alg = 'ed25519'` 的运行中实例。
 
+## 本地模型监督、出域复核与后端按名称（规格 022，步骤 4.4，ADR-0027）
+
+- **后端配置** `MODEL_BACKENDS_FILE`（JSON，server 与模型网关挂载同一文件；取代 `BACKENDS`，出现 `BACKENDS` 即拒绝启动）：`{ "<名称>": { "kind": "openai-compatible" | "ollama" | "sim", "url", "egress", "auth": "none" | "tenant" | "platform", "caFile"? } }`，名称 `^[a-z][a-z0-9-]{1,31}$`、至多 16 个。`egress` 必填（部署事实）；`ollama` / `sim` 必须 `egress: false`；生产中出域或带密钥的后端必须 https（本地 compose 以 `GULING_ALLOW_SIM_MODEL=1` 标识，放宽此项）。`auth: platform` 的密钥由 `pnpm secrets:platform put model-gateway/backends/<名称> api_key` 写入 OpenBao，网关启动时读取，读取失败即拒绝启动；目录项带 `key_ref` 时两种来源不混用（503 `key_unavailable`）。
+- **域内地址**：`egress: false` 的后端只能解析到环回或私有地址（主机名在 `IN_DOMAIN_HOSTS` 中时另允许 100.64/10）；链路本地（含云元数据地址）、未指定与公网地址一律拒绝启动。每次连接重新解析并只用校验过的地址。
+- **监督模型** `SUPERVISOR`（必填）：`{ "backend", "model", "concurrency"?, "callTimeoutMs"? }`，后端必须域内；生产拒绝 `sim`，且须 https + `caFile`。`SUPERVISOR_EGRESS_DEADLINE_MS`（缺省 5000，含排队）、`SUPERVISOR_TOOL_DEADLINE_MS`（缺省 15000）、`EGRESS_SCAN_WORKERS`（缺省 2）。哨兵种子在 OpenBao `platform/model-gateway/canary-seed#seed`（安装时由引导生成，缺失即拒绝启动）。
+- **内部复核接口**：`MODEL_GATEWAY_INTERNAL_HOST` / `MODEL_GATEWAY_INTERNAL_PORT`（compose `172.30.10.60:8094`，只在 app 网络地址）；data-plane 与 server 以 `MODEL_GATEWAY_REVIEW_URL` 访问（data-plane 在生产必填）。对端公钥在 OpenBao `platform/model-gateway/peer-public-keys`（`ed25519` / `serverEd25519`，国密另有 `sm2` / `serverSm2`），轮换 data-plane 或 server 的服务令牌密钥后运行 `pnpm secrets:peer-keys model-gateway`，网关 60 秒内重新读取。
+- **本地栈**：缺省为脚本化监督（sim-model 的 `sim-supervisor`，与网关共用 `.env` 的 `SUPERVISOR_CANARY_SEED`）；`GULING_SUPERVISOR=ollama pnpm stack:up` 改用宿主 Ollama `qwen2.5:7b`（`ollama-host`，`host.docker.internal`）。
+- **更换监督模型**：先在部署环境中运行 `pnpm bench:supervisor`（真实模型；作者集门槛、哨兵漏答率 ≤ 1%），结果记入进展日志后再改 `SUPERVISOR`；生产推理硬件与生产监督模型的验证见 external-verification。
+- **基准**：`pnpm bench:egress`（NFR-PERF-003；个人监听的测试宿主只经 `tools/stack/src/bench-egress.ts` 以运维连接调用 `ops_bench_host_pin` 登记，server 没有任何测试宿主登记路由）；`BENCH_SCENARIO=adversarial` 测出域规则对抗输入。
+- **告警**：`supervisor.failed`（原因 busy / share / estimate / deadline / timeout / backend / malformed / canary）、`egress.check-failed`、`egress.scan-timeout` / `egress.scan-worker-failed`、`egress.restore-failed`、`egress.domain-only-refused`、`model.instance-facts-unavailable`、`review.token-refused`、`supervisor.unavailable`（启动时监督后端不可达：网关照常启动，复核按失败处理）。日志与审计只含规则名、计数、提示词版本与原因，从不含内容或模型输出。
+
 ## 配置项
 
 四个 OpenBao 客户端（server、data-plane、模型网关、archiver，规格 019）共用：
