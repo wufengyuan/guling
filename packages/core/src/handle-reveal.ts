@@ -116,7 +116,7 @@ export function revealAllowed(ctx: Pick<RevealContext, 'parentSessionId' | 'sess
  * Spec 023 AC7 (security review L1): the session-path token's `hs` claim — the suite hash (SHA-256 / SM3) of the sorted
  * handle list joined by newlines, hex. Computed by the server, recomputed by the data plane from the request body.
  */
-export const handleListDigest = (hash: HashFn, handles: readonly string[]): string => hash.hex([...handles].sort().join('\n'));
+export const handleListDigest = (hash: HashFn, handles: readonly string[]): string => hash.hex(handles.toSorted().join('\n'));
 
 const DATA_TOOL = /^dp\.([a-z2-7]{16})\.([A-Za-z0-9_-]{1,64})$/;
 const rank = (l: unknown) => (DATA_LEVELS as readonly unknown[]).indexOf(l);
