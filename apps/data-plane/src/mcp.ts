@@ -133,6 +133,8 @@ export interface PersonalMcpOptions {
   now?: () => number;
   /** Spec 044: `serve` data mounts (personal listener) or `refuse` them with 403 `data-not-in-authoring` (authoring). */
   dataMounts?: 'serve' | 'refuse';
+  /** Spec 023 AC18 (M3): test-only recorder of response bodies sent to the relay (compose-dev isolation profile only). */
+  record?: (e: { kind: 'relay-response'; tenantId: string; sessionId: string; instanceId: string; path: string; body: string }) => void;
 }
 
 /**
@@ -163,6 +165,27 @@ export function toolsCallName(raw: Buffer): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Spec 023 AC18 (M3): copies what is written to the response (test-only recorder); never changes the response. */
+export function recordResponse(res: ServerResponse, sink: (body: string) => void): void {
+  const chunks: Buffer[] = [];
+  const write = res.write.bind(res) as (...a: unknown[]) => boolean;
+  const end = res.end.bind(res) as (...a: unknown[]) => ServerResponse;
+  const keep = (c: unknown) => {
+    if (typeof c === 'string') chunks.push(Buffer.from(c));
+    else if (c instanceof Uint8Array) chunks.push(Buffer.from(c));
+  };
+  (res as unknown as { write: (...a: unknown[]) => boolean }).write = (...a: unknown[]) => (keep(a[0]), write(...a));
+  (res as unknown as { end: (...a: unknown[]) => ServerResponse }).end = (...a: unknown[]) => {
+    if (typeof a[0] !== 'function') keep(a[0]);
+    try {
+      sink(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      // A recorder failure never affects the response.
+    }
+    return end(...a);
+  };
 }
 
 export async function listenMcpPersonal(bus: ToolBusService, o: PersonalMcpOptions): Promise<Listening> {
@@ -222,6 +245,7 @@ export async function listenMcpPersonal(bus: ToolBusService, o: PersonalMcpOptio
         void mcp.close();
       });
       await mcp.connect(transport);
+      if (o.record !== undefined) recordResponse(res, (body) => o.record!({ kind: 'relay-response', tenantId: found.ctx.tenantId, sessionId: found.ctx.sessionId, instanceId: found.ctx.instanceId, path: req.url ?? '', body }));
       await transport.handleRequest(req, res, gate.body);
     })().catch(() => {
       if (!res.headersSent) send(res, 500, { code: 'internal', message: '内部错误' });

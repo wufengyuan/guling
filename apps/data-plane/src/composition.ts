@@ -1,5 +1,6 @@
 // Composition root of the data plane (spec 010): core PEP + PostgreSQL stores + HTTP clients.
-import { CredentialService, FixturePluginSet, HandleService, localToolsOf, PluginSetExecutable, RevealLimiter, RevealService, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, createSupervisedInputGuard, WebSessionService, type AuditSink, type DekWrapper, type InputGuard } from '@guling/core';
+import { appendFileSync } from 'node:fs';
+import { CredentialService, FixturePluginSet, testRecorderFile, HandleService, localToolsOf, PluginSetExecutable, RevealLimiter, RevealService, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, createSupervisedInputGuard, WebSessionService, type AuditSink, type DataInvoker, type DekWrapper, type InputGuard } from '@guling/core';
 import { readFileSync, statSync } from 'node:fs';
 import { Ed25519TokenSigner, HandleKeyring, serviceTokenSignerFromPem, servicePublicPem, suiteFromEnv, verifiersFor, type CryptoSuite } from '@guling/crypto';
 import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgHumanTurnSource, PgPendingWriteSource, PgRevealBudgetStore, PgRevealContextSource, PgRevealDataToolSource, PgConnectorUsageStore, PgCredentialStore, PgDataPlaneSessionReader, PgHostRegistry, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
@@ -108,6 +109,22 @@ export function auditSinkWithLog(db: Database, log: (e: Record<string, unknown>)
   };
 }
 
+/** Spec 023 AC18 (M3, test-only): records the runner → data plane raw results (the leak run's positive control). */
+export function recordingInvoker(inner: DataInvoker, record: (e: Record<string, unknown>) => void): DataInvoker {
+  return {
+    toolsLive: (target) => inner.toolsLive(target),
+    call: async (target, tool, args, meta) => {
+      const r = await inner.call(target, tool, args, meta);
+      try {
+        record({ kind: 'runner-result', tenantId: target.tenantId, tool, body: JSON.stringify(r) });
+      } catch {
+        // A recorder failure never affects the call.
+      }
+      return r;
+    },
+  };
+}
+
 export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string, unknown>) => void = () => undefined, overrides: { guard?: InputGuard; audit?: (db: Database) => AuditSink } = {}) {
   const db = new Database(config.db);
   const audit = overrides.audit?.(db) ?? auditSinkWithLog(db, log);
@@ -170,9 +187,14 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   // Security review L7: claims per replica (container hostname).
   const denialThrottle = dgate === undefined ? undefined : new ValkeyDenialThrottle(dgate, Date.now, replicaIdOf(hostname()));
   const claimsSigner = config.claimsKeyPem === undefined ? undefined : Ed25519TokenSigner.fromPem('data-claims', config.claimsKeyPem, servicePublicPem(config.claimsKeyPem));
+  // Spec 023 AC18 (M3): the leak run's recorder; any setting outside the compose-dev isolation profile refuses to start.
+  const recordFile = testRecorderFile(process.env);
+  const record = recordFile === undefined ? undefined : (e: Record<string, unknown>) => appendFileSync(recordFile, `${JSON.stringify(e)}\n`);
+  if (recordFile !== undefined) log({ level: 'warn', event: 'test-recorder.enabled', file: recordFile });
+  const runnerClient = dg === undefined ? undefined : new DataRunnerClient({ runners: dg.runners, tls: dg.tls, signer, timeoutMs: dg.callTimeoutMs });
   const dataGateway = dg === undefined ? undefined : {
     mounts: new PgDataMountSource(db),
-    invoker: new DataRunnerClient({ runners: dg.runners, tls: dg.tls, signer, timeoutMs: dg.callTimeoutMs }),
+    invoker: record === undefined ? runnerClient! : recordingInvoker(runnerClient!, record),
     formats: dg.formats,
     maxChars: dg.maxChars,
     toolHash: suite.hash,
@@ -290,7 +312,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
         const p = config.mcpPersonal!;
         const registry = new CachedHostRegistry(new PgHostRegistry(db));
         const nonces = new ValkeyNonceStore(p.valkey);
-        for (const host of p.bind) personal.push(await listenMcpPersonal(busPersonal, { host, port: p.port, tls: p.tls, hosts: p.hosts, contexts: personalContexts, registry, nonces, audit, log, dataMounts: 'serve', stampVersions: verifiersFor(suite).stampVersions }));
+        for (const host of p.bind) personal.push(await listenMcpPersonal(busPersonal, { host, port: p.port, tls: p.tls, hosts: p.hosts, contexts: personalContexts, registry, nonces, audit, log, dataMounts: 'serve', stampVersions: verifiersFor(suite).stampVersions, ...(record === undefined ? {} : { record }) }));
       }
       if (busAuthoring !== undefined) {
         const a = config.mcpAuthoring!;

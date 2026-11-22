@@ -30,6 +30,8 @@ export interface PersonalListenerOptions {
   now?: () => number;
   /** Spec 040 AC14: the instance's turn window (database, ≤ 1 s cache); throws when unavailable. */
   turns: { open(instanceId: string): Promise<boolean> };
+  /** Spec 023 AC18 (M3): test-only recorder of inbound request bodies before EgressGuard (compose-dev isolation only). */
+  record?: (e: { tenantId: string; instanceId: string; body: string }) => void;
 }
 
 /**
@@ -111,6 +113,13 @@ export async function listenPersonal(svc: ModelGatewayService, backends: Backend
       res.once('close', release);
       const raw = await readRaw(req);
       await verify(req, auth, clientHost, raw);
+      if (o.record !== undefined) {
+        try {
+          o.record({ tenantId: auth.tenantId, instanceId: auth.instanceId, body: raw.toString('utf8') });
+        } catch {
+          // A recorder failure never affects the request.
+        }
+      }
       if (isModels) return handlers.models(auth, res);
       // Spec 040 AC14 (R103): model requests only inside the instance's turn window; the database decides, never the relay.
       let open: boolean;

@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { ensureArchiveBucket } from './archive-setup.ts';
 import { auditFingerprints, ensureEnv, restrictGenerated, setEnvValue, writeGenerated } from './env.ts';
 import { configureLake } from './lake-stack.ts';
-import { alwaysDenyFromCompose, configureDataRunner, dataDnsServersFor, demoTenantId, ensureDataTls } from './data-stack.ts';
+import { alwaysDenyFromCompose, configureDataRunner, dataDnsServersFor, demoTenantId, ensureDataTls, testRecorderFor } from './data-stack.ts';
 import { composeRunner } from './runner.ts';
 import { Bao, configureOpenBao, openbaoUp, ownerSql, pathsOf, rootToken } from './openbao.ts';
 import { baoKv, initSm } from './sm-secrets.ts';
@@ -69,6 +69,9 @@ process.env.DATA_ALWAYS_DENY = alwaysDeny;
 // Spec 044 AC17: in the isolation profile the runner resolves through the controllable DNS ds-dns (red-team rebinding);
 // otherwise the container resolver. Set per compose call from COMPOSE_PROFILES (never persisted in the env file).
 process.env.DATA_DNS_SERVERS = dataDnsServersFor(process.env.COMPOSE_PROFILES ?? '');
+// Spec 023 AC18 (security review M3): the leak run's recorders (data plane → relay responses, model gateway inbound) only in
+// the isolation profile; per compose call, never persisted (the services refuse any other setting outside compose-dev).
+process.env.GULING_TEST_RECORDER = testRecorderFor(process.env.COMPOSE_PROFILES ?? '');
 ensureDataTls(composeDir, env.DATA_RUNNER_T1_TENANT ?? '00000000-0000-4000-8000-000000000000');
 if (env.DATA_RUNNER_T1_TENANT !== undefined) process.env.DATA_RUNNER_T1_TENANT ??= env.DATA_RUNNER_T1_TENANT;
 Object.assign(process.env, personalComposeEnv(personalHosts, matrix.production));

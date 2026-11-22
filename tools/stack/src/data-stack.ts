@@ -143,3 +143,6 @@ export function configureDataRunner(r: Runner, p: Paths, rootToken: string, tena
   if (field('data-plane/claims', 'privateKeyPem') !== priv.trim()) bao.must(['kv', 'put', '-mount=platform', 'data-plane/claims', 'privateKeyPem=-'], priv.trim());
   if (field('server/data-claims-public', 'publicKeyPem') !== pub.trim()) bao.must(['kv', 'put', '-mount=platform', 'server/data-claims-public', 'publicKeyPem=-'], pub.trim());
 }
+
+/** Spec 023 AC18 (M3): `isolation` only when COMPOSE_PROFILES includes the isolation profile; otherwise empty (off). */
+export const testRecorderFor = (profiles: string): string => (profiles.split(',').map((p) => p.trim()).includes('isolation') ? 'isolation' : '');

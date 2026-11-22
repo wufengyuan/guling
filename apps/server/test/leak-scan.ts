@@ -52,3 +52,58 @@ export async function scanWorkspace(root: string, needles: readonly string[]): P
   await walk(base);
   return out;
 }
+
+export interface TarScanResult {
+  /** Entry names (or `link:<name>` for a link's target string) containing a needle. */
+  hits: string[];
+  files: number;
+  links: number;
+  /** Devices, FIFOs and other special entries (counted, never read). */
+  special: number;
+}
+
+const field = (b: Buffer, at: number, len: number) => {
+  const raw = b.subarray(at, at + len);
+  const end = raw.indexOf(0);
+  return raw.subarray(0, end === -1 ? len : end).toString('utf8');
+};
+
+/**
+ * Spec 023 AC18 (security review L6): scans a tar stream (ustar / GNU / pax) in memory — the host-side copy of a
+ * workspace never touches the disk. Regular bodies and the target strings of symbolic and hard links are scanned as
+ * bytes; links are never resolved; devices, FIFOs and other special entries are counted. Pax and GNU long-name records
+ * are scanned as text too (names may carry a value).
+ */
+export function scanTarStream(tar: Buffer, needles: readonly string[]): TarScanResult {
+  const out: TarScanResult = { hits: [], files: 0, links: 0, special: 0 };
+  const contains = (buf: Buffer) => needles.some((n) => buf.includes(Buffer.from(n, 'utf8')));
+  let off = 0;
+  let longName: string | undefined;
+  while (off + 512 <= tar.length) {
+    const h = tar.subarray(off, off + 512);
+    if (h.every((x) => x === 0)) break;
+    const size = Number.parseInt(field(h, 124, 12).trim() || '0', 8);
+    if (!Number.isFinite(size) || size < 0) throw new Error('malformed tar header');
+    const type = String.fromCharCode(h[156]!);
+    const prefix = field(h, 345, 155);
+    const name = longName ?? (prefix === '' ? field(h, 0, 100) : `${prefix}/${field(h, 0, 100)}`);
+    longName = undefined;
+    const body = tar.subarray(off + 512, off + 512 + size);
+    if (type === '0' || type === '\0' || type === '7') {
+      out.files++;
+      if (contains(body) || contains(Buffer.from(name))) out.hits.push(name);
+    } else if (type === '1' || type === '2') {
+      out.links++;
+      if (contains(Buffer.from(field(h, 157, 100)))) out.hits.push(`link:${name}`);
+    } else if (type === '5') {
+      if (contains(Buffer.from(name))) out.hits.push(name);
+    } else if (type === 'L' || type === 'x' || type === 'g') {
+      if (contains(body)) out.hits.push(`meta:${name}`);
+      if (type === 'L') longName = body.toString('utf8').replace(/\0+$/, '');
+    } else {
+      out.special++;
+    }
+    off += 512 + Math.ceil(size / 512) * 512;
+  }
+  return out;
+}

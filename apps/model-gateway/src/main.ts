@@ -2,8 +2,8 @@
 // Model gateway entry point (spec 013, ADR-0020). Listens on the kernel network address only; the only service on the
 // egress network. Every configuration error refuses to start.
 import { createHash, randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { MODEL_TOKEN_KEY, ModelGatewayService, ModelKeySource, Supervisor, compileFormats, identifierFormatsDigest, parseDefaultLocal, parseModelBackends, parseSupervisorConfig, type ModelBackends } from '@guling/core';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { MODEL_TOKEN_KEY, ModelGatewayService, testRecorderFile, ModelKeySource, Supervisor, compileFormats, identifierFormatsDigest, parseDefaultLocal, parseModelBackends, parseSupervisorConfig, type ModelBackends } from '@guling/core';
 import { Database, startCryptoSuite, PgAuditSink, PgHostRegistry, PgModelInstanceAuth, PgModelRouteSource, PgTurnWindow, PgUsageSink } from '@guling/db';
 import { suiteFromEnv, verifiersFor, type CryptoSuite, type Sm2PublicKey } from '@guling/crypto';
 import { CachedHostRegistry, personalListenerConfig, ValkeyNonceStore, type PersonalListenerConfig } from '@guling/relay-stamp';
@@ -205,6 +205,9 @@ const port = Number(env.MODEL_GATEWAY_PORT ?? 8090);
 const npHost = env.MODEL_GATEWAY_HOST_NP;
 if (npHost !== undefined && (npHost === '' || npHost === (env.MODEL_GATEWAY_HOST ?? '127.0.0.1'))) fail('MODEL_GATEWAY_HOST_NP must be the kernel-np address, different from MODEL_GATEWAY_HOST');
 const formatsSha256 = identifierFormatsDigest(json('IDENTIFIER_FORMATS', '[]'), (t) => createHash('sha256').update(t).digest('hex'));
+// Spec 023 AC18 (M3): the leak run's inbound recorder (before EgressGuard); any setting outside the compose-dev isolation
+// profile refuses to start.
+const recordFile = testRecorderFile(env);
 const listeners: Listening[] = [await listenGateway(svc, backends, port, env.MODEL_GATEWAY_HOST ?? '127.0.0.1', log, { guard: new ListenerGuard('production', classes, { log }), identifierFormatsSha256: formatsSha256 })];
 if (npHost !== undefined) listeners.push(await listenGateway(svc, backends, port, npHost, log, { guard: new ListenerGuard('nonprod', classes, { log }), identifierFormatsSha256: formatsSha256 }));
 if (personal !== undefined) {
@@ -212,7 +215,9 @@ if (personal !== undefined) {
   const nonces = new ValkeyNonceStore(personal.valkey);
   const guard = new ListenerGuard('personal', classes, { log });
   const turns = new PgTurnWindow(db, grace);
-  for (const host of personal.bind) listeners.push(await listenPersonal(svc, backends, { host, port: personal.port, tls: personal.tls, hosts: personal.hosts, registry, nonces, audit: new PgAuditSink(db), guard, log, turns, stampVersions: verifiersFor(suite).stampVersions }));
+  const record = recordFile === undefined ? undefined : (e: Record<string, unknown>) => appendFileSync(recordFile, `${JSON.stringify(e)}\n`);
+  if (recordFile !== undefined) log({ level: 'warn', event: 'test-recorder.enabled', file: recordFile });
+  for (const host of personal.bind) listeners.push(await listenPersonal(svc, backends, { host, port: personal.port, tls: personal.tls, hosts: personal.hosts, registry, nonces, audit: new PgAuditSink(db), guard, log, turns, stampVersions: verifiersFor(suite).stampVersions, ...(record === undefined ? {} : { record }) }));
   if (authoring !== undefined) {
     const aguard = new ListenerGuard('authoring', classes, { log });
     for (const host of authoring.bind) listeners.push(await listenPersonal(svc, backends, { host, port: authoring.port, tls: authoring.tls, hosts: authoring.hosts, hostClasses: ['personal-nonprod'], registry, nonces, audit: new PgAuditSink(db), guard: aguard, log, turns, stampVersions: verifiersFor(suite).stampVersions }));

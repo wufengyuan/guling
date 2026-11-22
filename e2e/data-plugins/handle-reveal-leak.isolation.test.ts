@@ -10,11 +10,9 @@
 // was held by the verification agent: not run yet. Synthetic tenants, members and data only.
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { caller, ensureConfigured, ensureInstalled, SAMPLES } from '../../tools/stack/src/data-plugin-checks.ts';
-import { scanWorkspace } from '../../apps/server/test/leak-scan.ts';
+import { scanTarStream } from '../../apps/server/test/leak-scan.ts';
 import { dropMemberInstances } from '../personal/cleanup.ts';
 import { adminLogin, api, base, owner } from '../market/harness.ts';
 import { call, turnRaw } from './harness.ts';
@@ -105,7 +103,7 @@ describe('NFR-PRIV-001 个人实例与数据插件链路中哨兵只出现在允
       const logs = docker(['logs', '--since', started.toISOString(), c]);
       haystacks.push([`logs ${c} (stdout + stderr)`, `${logs.stdout}\n${logs.stderr}`]);
     }
-    const audits = (await owner.withOwner((tx) => tx.query<{ type: string }>('select * from audit_events where tenant_id = $1 and created_at >= $2', [tenantId, started]))).rows;
+    const audits = (await owner.withOwner((tx) => tx.query<{ type: string; target: string; payload: string }>('select * from audit_events where tenant_id = $1 and created_at >= $2', [tenantId, started]))).rows;
     expect(audits.some((a) => a.type === 'model.requested')).toBe(true);
     expect(audits.some((a) => a.type === 'handle.revealed')).toBe(true);
     haystacks.push(['audit_events (incl. model.requested)', JSON.stringify(audits)]);
@@ -116,18 +114,38 @@ describe('NFR-PRIV-001 个人实例与数据插件链路中哨兵只出现在允
     haystacks.push(['pg_stats', (await owner.withOwner((tx) => tx.query<{ x: string | null }>("select string_agg(coalesce(most_common_vals::text, '') || coalesce(histogram_bounds::text, ''), E'\\n') as x from pg_stats where schemaname = 'public'"))).rows[0]?.x ?? '']);
     const sim = docker(['exec', 'guling-sim-model-1', 'node', '-e', "fetch('http://127.0.0.1:18900/_sim/requests').then(r=>r.text()).then(t=>process.stdout.write(t))"]);
     haystacks.push(['sim-model requests', sim.stdout]);
-    // The member's workspace, copied out of the personal host as a tar (links stay links) and scanned without following.
-    const scratch = resolve(import.meta.dirname, '../../.tmp/p023');
-    mkdirSync(scratch, { recursive: true });
-    const dir = mkdtempSync(join(scratch, 'ws-'));
-    try {
-      const tar = spawnSync('docker', ['exec', `guling-${hostId}-1`, 'tar', '-C', `/var/lib/guling/p/${instanceId}/data/ws`, '-cf', '-', '.'], { maxBuffer: 512 * 1024 * 1024, timeout: 120_000 });
-      expect(tar.status, String(tar.stderr)).toBe(0);
-      expect(spawnSync('tar', ['-C', dir, '-xf', '-'], { input: tar.stdout }).status).toBe(0);
-      const scan = await scanWorkspace(dir, variants(SENTINEL));
-      expect(scan.hits).toEqual([]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+    // The member's workspace: a tar stream out of the personal host (links stay links), scanned in memory, never on disk
+    // (security review L6).
+    const tar = spawnSync('docker', ['exec', `guling-${hostId}-1`, 'tar', '-C', `/var/lib/guling/p/${instanceId}/data/ws`, '-cf', '-', '.'], { maxBuffer: 512 * 1024 * 1024, timeout: 120_000 });
+    expect(tar.status, String(tar.stderr)).toBe(0);
+    const scan = scanTarStream(tar.stdout, variants(SENTINEL));
+    expect(scan.hits).toEqual([]);
+    expect(scan.files + scan.links).toBeGreaterThan(0);
+
+    // Security review M3 (a)/(b): the isolation profile's test-only recorders (GULING_TEST_RECORDER=isolation, compose-dev).
+    const records = (container: string, file: string) =>
+      docker(['exec', container, 'cat', file]).stdout.split('\n').filter((l) => l.trim() !== '').map((l) => JSON.parse(l) as Record<string, unknown>);
+    const dp = records('guling-data-plane-1', '/run/guling-record/data-plane.ndjson').filter((r) => r.tenantId === tenantId);
+    const relay = dp.filter((r) => r.kind === 'relay-response' && r.sessionId === sessionId);
+    const runner = dp.filter((r) => r.kind === 'runner-result');
+    const inbound = records('guling-model-gateway-1', '/run/guling-record/model-gateway.ndjson').filter((r) => r.instanceId === instanceId);
+    expect(relay.length, 'data plane → relay responses recorded').toBeGreaterThan(0);
+    expect(inbound.length, 'model gateway inbound requests recorded').toBeGreaterThan(0);
+    haystacks.push(['data plane → relay response bodies (personal MCP)', relay.map((r) => String(r.body)).join('\n')]);
+    haystacks.push(['model gateway inbound requests (before EgressGuard)', inbound.map((r) => String(r.body)).join('\n')]);
+    // Positive control: the sentinel did travel from the runner to the data plane (the only allowed hop besides reveal).
+    expect(runner.some((r) => String(r.body).includes(SENTINEL)), 'runner → data plane result carries the sentinel').toBe(true);
+    // Security review M3 (c): no EgressGuard hit and no alias for this instance in the run window — the sentinel never
+    // reached the gateway, so there was nothing to stop or to alias.
+    const egress = audits.filter((a) => a.type.startsWith('egress.') && a.target === instanceId);
+    expect(egress.map((a) => a.type)).toEqual([]);
+    const requested = audits.filter((a) => a.type === 'model.requested' && a.target === instanceId);
+    expect(requested.length).toBeGreaterThan(0);
+    for (const r of requested) {
+      const after = (JSON.parse(r.payload) as { after?: Record<string, unknown> }).after;
+      const findings = after?.findings;
+      expect(findings === undefined || findings === null || (Array.isArray(findings) && findings.length === 0) || (typeof findings === 'object' && Object.keys(findings as object).length === 0), JSON.stringify(findings)).toBe(true);
+      expect(after?.route).toBe('domain');
     }
 
     // Positive control: the sentinel did travel where it is allowed (the reveal responses).

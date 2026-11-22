@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { alwaysDenyFromCompose, DATA_ALLOWLIST_SEED, DATA_SOURCE_HOSTS, dataDnsServersFor, DS_DNS_IP } from '../src/data-stack.ts';
+import { alwaysDenyFromCompose, DATA_ALLOWLIST_SEED, DATA_SOURCE_HOSTS, dataDnsServersFor, DS_DNS_IP, testRecorderFor } from '../src/data-stack.ts';
 import { SERVICE_NETWORKS } from '../src/network-checks.ts';
 
 const text = readFileSync(join(import.meta.dirname, '../../../deploy/compose/docker-compose.yml'), 'utf8');
@@ -61,6 +61,18 @@ describe('规格 044 数据插件运行器与合成数据源的 compose 拓扑',
     expect(dataDnsServersFor('')).toBe('');
     expect(dataDnsServersFor('sso')).toBe('');
     expect(service('ds-dns')).toContain(`ipv4_address: ${DS_DNS_IP}`);
+  });
+
+  it('NFR-PRIV-001 泄漏测试录制器只在 isolation profile 开启，数据平面与模型网关的录制文件在 tmpfs（规格 023 安全审查 M3）', () => {
+    for (const svc of ['data-plane', 'model-gateway']) {
+      expect(service(svc)).toContain('GULING_TEST_RECORDER: ${GULING_TEST_RECORDER:-}');
+      expect(service(svc)).toContain('GULING_DEPLOYMENT: compose-dev');
+      expect(service(svc)).toContain('/run/guling-record:size=16m,noexec,nosuid');
+    }
+    expect(testRecorderFor('isolation')).toBe('isolation');
+    expect(testRecorderFor('sso, isolation')).toBe('isolation');
+    expect(testRecorderFor('')).toBe('');
+    expect(testRecorderFor('sso')).toBe('');
   });
 
   it('REQ-DP-010 运行器的控制监听只在控制网络地址上，证书身份中的租户被核对', () => {
