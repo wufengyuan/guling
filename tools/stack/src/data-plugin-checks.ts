@@ -116,7 +116,7 @@ export async function ensureConfigured(admin: Call, tenantId: string, installId:
 }
 
 /** Reads the session's SSE stream until `turn.end` (or the timeout). */
-async function untilTurnEnd(base: string, cookie: string, sessionId: string, ms = 120_000): Promise<string> {
+export async function untilTurnEnd(base: string, cookie: string, sessionId: string, ms = 120_000): Promise<string> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
   let text = '';

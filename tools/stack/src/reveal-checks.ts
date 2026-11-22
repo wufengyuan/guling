@@ -5,6 +5,7 @@
 // agent: not run yet (spec 023 tasks "实施状态"). Synthetic data only; the detail never prints the value.
 import { randomBytes } from 'node:crypto';
 import type { Check } from './check-types.ts';
+import { caller, ensureConfigured, ensureInstalled, SAMPLES, untilTurnEnd } from './data-plugin-checks.ts';
 
 type Cookie = (base: string, env: Record<string, string>) => Promise<string>;
 type Events = (base: string, cookie: string, sessionId: string, until: (text: string) => boolean, timeoutMs: number) => Promise<string>;
@@ -68,6 +69,58 @@ export function handleRevealCheckFor(adminCookie: Cookie, readEvents: Events): C
       if (row === undefined) return { name, ok: false, detail: 'no handle.revealed row for the session' };
       if (row.payload.includes(value)) return { name, ok: false, detail: 'the audit row holds the record number' };
       return { name, ok: true, detail: `owner revealed via ${handle.slice(0, 8)}…; other 404; research / qc_audit 403; audit without value` };
+    } catch (error) {
+      return { name, ok: false, detail: String(error instanceof Error ? error.message : error).slice(0, 300) };
+    }
+  };
+}
+
+/**
+ * Spec 023 T015 (AC14 / AC15 / AC16): in a personal instance, a synthetic data plugin's `list_ward_patients` returns
+ * `dp-…` handles; the session owner reveals one through the session route (200, a synthetic patient id, `no-store`);
+ * an authoring session asking for the same handle is refused with 403 `reveal-forbidden`. Written in step 4.11 while
+ * the stack was held by the verification agent: not run yet.
+ */
+export function personalRevealCheckFor(adminCookie: Cookie): Check {
+  return async (env) => {
+    const name = 'REQ-DP-004 personalRevealCheck：个人实例经合成数据插件得到句柄、本人显示、创作实例会话 403';
+    const base = `http://127.0.0.1:${env.EDGE_PORT}`;
+    try {
+      const cookie = await adminCookie(base, env);
+      const admin = caller(base, cookie);
+      const me = (await (await admin('GET', '/api/me')).json()) as { tenantId: string; member: { id: string } };
+      const { installId, spaceId } = await ensureInstalled(base, env, admin, SAMPLES.stdio);
+      await ensureConfigured(admin, me.tenantId, installId, SAMPLES.stdio);
+      await admin('PUT', `/api/admin/spaces/${spaceId}/members/${me.member.id}`, { roles: ['member'] });
+      const cfg = (await (await admin('GET', `/api/admin/spaces/${spaceId}/config`)).json()) as { revision: number; config: Record<string, unknown> };
+      await admin('PUT', `/api/admin/spaces/${spaceId}/config`, { revision: cfg.revision, config: { ...cfg.config, defaultScope: 'space' } });
+      const created = await admin('POST', '/api/sessions', { spaceId, purpose: 'clinical' });
+      if (created.status !== 201) return { name, ok: false, detail: `create ${created.status}` };
+      const session = (await created.json()) as { id: string; instanceClass?: string };
+      if (session.instanceClass !== undefined && session.instanceClass !== 'personal') return { name, ok: false, detail: `instance class ${session.instanceClass}` };
+      await admin('POST', `/api/sessions/${session.id}/messages`, { text: `[[call:mcp__${SAMPLES.stdio.server}__list_ward_patients {"ward":"W1"}]]` });
+      const events = await untilTurnEnd(base, cookie, session.id);
+      const handle = /h_[a-z2-7]{20}/.exec(events)?.[0];
+      if (handle === undefined) return { name, ok: false, detail: `no handle: ${events.slice(-200)}` };
+      const mine = await admin('POST', `/api/sessions/${session.id}/handle-reveals`, { handles: [handle] });
+      const body = (await mine.json()) as { results?: { status: string; value?: string; entityType?: string }[] };
+      const r0 = body.results?.[0];
+      if (mine.status !== 200 || mine.headers.get('cache-control') !== 'no-store' || r0?.status !== 'revealed' || r0.entityType !== 'patient' || (r0.value ?? '').length === 0) return { name, ok: false, detail: `owner ${mine.status} ${r0?.status ?? ''}` };
+      // An authoring session of the same member and space: the instance class is not on the allowlist.
+      const authoring = await admin('POST', '/api/authoring/sessions', { spaceId });
+      let authoringStatus = 'skipped';
+      if (authoring.status === 201) {
+        const a = (await authoring.json()) as { id: string };
+        const r = await admin('POST', `/api/sessions/${a.id}/handle-reveals`, { handles: [handle] });
+        authoringStatus = `${r.status} ${((await r.json().catch(() => ({}))) as { code?: string }).code ?? ''}`;
+        await admin('DELETE', `/api/sessions/${a.id}`);
+        if (r.status !== 403 && r.status !== 404) return { name, ok: false, detail: `authoring ${authoringStatus}` };
+      }
+      await admin('DELETE', `/api/sessions/${session.id}`);
+      const audit = (await (await admin('GET', '/api/admin/audit?type=handle.revealed&limit=20')).json()) as { target: string; payload: string }[];
+      const row = audit.find((x) => x.target === session.id);
+      if (row === undefined || row.payload.includes(r0.value!)) return { name, ok: false, detail: row === undefined ? 'no handle.revealed row' : 'the audit row holds the value' };
+      return { name, ok: authoring.status === 201, detail: `personal reveal ok (${handle.slice(0, 8)}…); authoring ${authoring.status === 201 ? authoringStatus : `not created (${authoring.status})`}` };
     } catch (error) {
       return { name, ok: false, detail: String(error instanceof Error ? error.message : error).slice(0, 300) };
     }

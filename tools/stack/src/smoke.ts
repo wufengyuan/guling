@@ -16,7 +16,7 @@ import { approleBindingCheck, authMembersCheck, dataRunnerPolicyCheck, openbaoPo
 import type { Check, CheckContext, CheckResult } from './check-types.ts';
 import { backfillIdentityCheck, envelopeCheck } from './envelope-checks.ts';
 import { presetCheckFor } from './preset-checks.ts';
-import { handleRevealCheckFor } from './reveal-checks.ts';
+import { handleRevealCheckFor, personalRevealCheckFor } from './reveal-checks.ts';
 import { aliasCheckFor, dataSupervisorInjectionCheckFor, presetReviewCheckFor, reviewEndpointIsolationCheck, supervisorEgressCheckFor, supervisorInjectionCheckFor } from './supervisor-checks.ts';
 import { runnerLimitsCheck, runnerNetworkCheck, runtimeClassesCheck } from './plugin-checks.ts';
 import { packageSourceProbe, personalHostCheck, personalHostManifest, personalNetworkProbe, pluginFixturesGuard, valkeyStampAcl } from './personal-checks.ts';
@@ -698,6 +698,7 @@ export const FINAL_CHECKS: Check[] = [
   dataSupervisorInjectionCheckFor(adminCookie, readEvents),
   // Spec 023 (T011, AC14).
   handleRevealCheckFor(adminCookie, readEvents),
+  personalRevealCheckFor(adminCookie),
   // Spec 027 (T010, AC15).
   lakeBusCheckFor(adminCookie, readEvents),
   lakeNetworkCheck,
