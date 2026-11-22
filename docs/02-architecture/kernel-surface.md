@@ -162,4 +162,5 @@ rc.2 的 `authoringComposition` 自规格 047 起为真：上述 1–7 在 rc.2 
 - 古灵不读取 DSH 内部文件；以下只经网关与录制后端观察。
 - Ollama 的 OpenAI 兼容端点支持 `response_format: { type: "json_object" }`（宿主 `qwen2.5:7b`，Q4_K_M 实测）。
 - `node:http(s)` 的自定义 `lookup` 在每次新建连接时调用；网关对域内后端每个请求新建连接，一个主机名解析出的多个地址中任一不在域内即拒绝（`backend-address.test.ts`）。
-- 待栈可用时补测：真实 DSH 经网关时工具结果是否原样出现在下一次请求的 `tool` 消息中、助手消息（内容与工具调用参数）是否原样回放（个人与创作监听同样）；compose 中 `host.docker.internal` 的解析结果。回放不成立只损失缓存命中，复核照常执行。
+- 真实 DSH（生产版本，本地无 gVisor）经网关实测（`e2e/kernel/egress-alias.contract.test.ts`，提交 79e6667、3e903fa，同一契约夹具：`launchLocal` + sim-model 的请求记录）：工具结果文本原样出现在下一次请求的 `tool` 消息中；助手消息的工具调用名称与参数原样回放；出域请求中的句柄改写为别名，网关还原后内核以真实句柄调用工具（契约工具服务器充当数据平面）。
+- 以同一契约夹具补测（待栈）：个人与创作监听上的回放行为；compose 中 `host.docker.internal` 的解析结果。回放不成立只损失缓存命中，复核照常执行。

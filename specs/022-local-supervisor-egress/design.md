@@ -522,6 +522,28 @@ Ollama 宿主进程，`qwen2.5:7b` Q4，`format: json`、`temperature 0`、`num_
   14. `bench:egress` 的个人监听模式需要栈（测试宿主经运维函数登记、mTLS、中继标注），本代理只实现并运行了 `--listener production`（进程内、内存中的实例与审计替身，不含 `model.requested` 的数据库写入）与 `adversarial`；个人监听的测量待栈可用。
   15. 隔离测试 `listeners.isolation.test.ts` 在进程内以服务与生产监听验证 AC12（含别名判据 (a)），`alias.isolation.test.ts` 未单列。
   16. 迁移只用 0034（0035 未用）。
+  17. 测试文件位置（文档审查 M2）：设计"验收标准 → 测试"表中的路径与实际文件的对应——
+
+      | 设计中的测试 | 实际文件 |
+      |---|---|
+      | `packages/core/test/supervisor.test.ts` / `supervisor-queue.test.ts` | `packages/core/test/review-supervisor.test.ts` / `review-supervisor-queue.test.ts` |
+      | `packages/core/test/model-gateway.test.ts`（AC4、AC5 提供方来源） | `packages/core/test/egress-review.test.ts`（既有 `model-gateway.test.ts` 接入脚本化监督） |
+      | `apps/server/test/console-models.test.ts` | `packages/core/test/console-model-backends.test.ts` |
+      | `packages/db/test/model-catalog.isolation.test.ts` | `packages/db/test/model-backend-names.isolation.test.ts` |
+      | `apps/workbench/test/console/models.test.tsx` | 同名 |
+      | `packages/core/test/egress-guard.test.ts`（AC9 对抗语料、规则增量） | `packages/core/test/egress-adversarial.test.ts`（规格 013 / 015 的回归仍在 `egress-guard.test.ts`） |
+      | `apps/model-gateway/test/alias.isolation.test.ts` | `apps/model-gateway/test/listeners.isolation.test.ts` 与 `listeners-all.isolation.test.ts`（判据 (a)） |
+      | `apps/data-plane/test/catalog.test.ts`（元数据复核） | `apps/data-plane/test/catalog-supervisor.test.ts` |
+      | `packages/core/test/tool-bus.test.ts` | 同名（追加） |
+      | `packages/kernel-contract`（真实 DSH）`还原后的工具调用句柄可被数据平面解析` | `e2e/kernel/egress-alias.contract.test.ts`（契约工具服务器充当数据平面，见注 18） |
+      | `tools/stack/test/secrets-cli.test.ts`（peer-public-keys） | `tools/stack/test/peer-keys.test.ts` |
+      | `test/isolation/openbao-policies.isolation.test.ts` | `packages/secrets/test/openbao-policies.isolation.test.ts` |
+      | `packages/core/test/presets.test.ts` | `packages/core/test/presets/preset-review.test.ts` |
+      | 其余（`model-backends`、`backend-address`、`backend-auth`、`review-units`、`review-cache`、`egress-alias`、`scan-pool`、`internal`、`review-preset`、`data-plugins-review`、`data-gateway-review.isolation`、`openapi-routes`） | 同名 |
+  18. 契约测试 `egress-alias.contract.test.ts` 中，`@guling/kernel-contract` 的契约工具服务器充当数据平面：它收到的工具参数即数据平面将要解析的句柄。
+  19. 域内地址：允许名单 `IN_DOMAIN_HOSTS` 中的主机另允许解析到 100.64/10（运营商级共享地址）；第 1 小节写作"主机名在允许名单中"，未限定地址类别——实现把允许名单收窄为"环回、私有网段或 100.64/10"，链路本地、未指定与公网地址即使在名单中也拒绝（与 AC1 一致）。
+  20. 审查修订（2026-11-22，安全审查有条件通过、内核通过、文档有条件通过）：sim 监督与明文的出域 / 带密钥后端只在 `GULING_DEPLOYMENT=compose-dev`（任何 NODE_ENV），生产中 `GULING_ALLOW_SIM_MODEL=1` 而非 compose-dev 即拒绝启动（M1）；`review` 审计载荷含监督种类与模型；pr1 前置条件不符即冲突、事务内比对复核时的哈希（M2）；server / data-plane 生产缺少 `MODEL_GATEWAY_REVIEW_URL`、server 缺少 `MODEL_BACKENDS_FILE` 拒绝启动（M2 / L6）；只以变体出现的句柄即拒绝（M3）；出站复查按 12 位窗口集合（L2）；单字母跨容器合并（L3）；`direct()` 计入并发、服务时间样本截断（L4）；复核接口先验令牌、实例空间核对、内部地址与个人 / 创作监听地址不同（L5）；流式非 data 行、工具名与拒答还原（L7）；数据工具只提供确认签名覆盖的定义（L8）。
+- 2026-11-22 协调者决定（按用户 2026-11-19 的缺省）：AC7 出域标识集门槛与哨兵漏答率、AC11 NFR-PERF-003 含监督复核部分的验收移到 4.9 试点 / 生产推理硬件与选定的生产监督模型（external-verification）；开发宿主 `qwen2.5:7b` 的实测为基线；其余通过后以 `done (emulated)` 结束。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
 
