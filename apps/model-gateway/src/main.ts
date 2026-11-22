@@ -10,6 +10,7 @@ import { CachedHostRegistry, personalListenerConfig, ValkeyNonceStore, type Pers
 import { connectSecrets, parseVersionedPems, RefreshingKeySet } from '@guling/secrets';
 import { checkedAddresses, parseInDomainHosts } from './backend-address.ts';
 import { listenGateway, type Backends, type Listening } from './http.ts';
+import { listenInternal, peerVerifiers } from './internal.ts';
 import { ScanPool } from './scan-pool.ts';
 import { httpSupervisorBackend } from './supervisor-client.ts';
 import { ListenerGuard, PgInstanceClassSource } from './listener-class.ts';
@@ -106,6 +107,7 @@ const intEnv = (name: string, fallback: number, min: number, max: number): numbe
   return v;
 };
 const egressDeadlineMs = intEnv('SUPERVISOR_EGRESS_DEADLINE_MS', 5000, 100, 60_000);
+const toolDeadlineMs = intEnv('SUPERVISOR_TOOL_DEADLINE_MS', 15_000, 100, 60_000);
 const scanWorkers = intEnv('EGRESS_SCAN_WORKERS', 2, 1, 16);
 const backends: Backends = Object.fromEntries([...modelBackends].map(([name, b]) => [name, { url: b.url, ...(b.egress ? {} : { inDomain: { allow: inDomainHosts } }), ...(b.caFile === undefined ? {} : { ca: readFileSync(b.caFile, 'utf8') }) }]));
 // Spec 022 AC2: `auth: platform` backend keys, read once at start-up (memory only); any failure refuses to start.
@@ -214,6 +216,27 @@ if (personal !== undefined) {
     const aguard = new ListenerGuard('authoring', classes, { log });
     for (const host of authoring.bind) listeners.push(await listenPersonal(svc, backends, { host, port: authoring.port, tls: authoring.tls, hosts: authoring.hosts, hostClasses: ['personal-nonprod'], registry, nonces, audit: new PgAuditSink(db), guard: aguard, log, turns, stampVersions: verifiersFor(suite).stampVersions }));
   }
+}
+// Spec 022 AC6: the internal review listener on the app network address only (every kernel-side listener 404s
+// /internal/*). Peer public keys from OpenBao, replaced as a whole every 60 s; a missing entry refuses every request.
+const internalHost = env.MODEL_GATEWAY_INTERNAL_HOST;
+if (internalHost !== undefined) {
+  if (internalHost === '' || internalHost === (env.MODEL_GATEWAY_HOST ?? '127.0.0.1') || internalHost === npHost) fail('MODEL_GATEWAY_INTERNAL_HOST must be the app network address, different from every kernel listener');
+  const fieldNames = suite.serviceTokenAlg === 'SM2SM3' ? ['sm2', 'serverSm2'] : ['ed25519', 'serverEd25519'];
+  let peerFields: Record<string, string> | undefined;
+  const loadPeers = async () => {
+    const next: Record<string, string> = {};
+    for (const f of fieldNames) next[f] = await secrets.read('platform', 'model-gateway/peer-public-keys', f);
+    peerFields = next;
+  };
+  try {
+    await loadPeers();
+  } catch {
+    log({ level: 'fatal', event: 'secrets.unavailable', category: 'peer-public-keys' });
+    process.exit(1);
+  }
+  setInterval(() => void loadPeers().catch(() => log({ level: 'warn', event: 'secrets.refresh-failed', category: 'peer-public-keys' })), 60_000).unref();
+  listeners.push(await listenInternal({ host: internalHost, port: intEnv('MODEL_GATEWAY_INTERNAL_PORT', 8094, 1, 65_535), svc, supervisor, instances: new PgModelInstanceAuth(db, grace), verifiers: peerVerifiers(suite, () => peerFields), audit: new PgAuditSink(db), toolDeadlineMs, log }));
 }
 log({ event: 'model-gateway.ready', urls: listeners.map((l) => l.url), backends: [...modelBackends.keys()] });
 const shutdown = () => void Promise.all(listeners.map((l) => l.close())).then(() => scanPool.close()).then(() => supervisor.close()).then(() => db.close()).then(() => process.exit(0));

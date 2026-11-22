@@ -207,6 +207,28 @@ export class Supervisor {
     });
   }
 
+  /**
+   * One call on the supervisor backend outside the unit queue (document reviews such as preset `pr1`, spec 036 / 022
+   * AC14): no canary, no cache; the caller parses the answer strictly. Throws ReviewFailed on timeout or backend error.
+   */
+  async direct(system: string, user: string, maxTokens: number, deadline: number): Promise<string> {
+    const left = deadline - this.o.now();
+    if (left <= 0) throw new ReviewFailed('deadline');
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, left);
+    try {
+      return await this.o.backend.complete({ system, user, maxTokens, signal: ctrl.signal });
+    } catch {
+      throw new ReviewFailed(timedOut ? 'timeout' : 'backend');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** One canary-only batch to measure the service time at start-up (a failure keeps the initial estimate). */
   async calibrate(): Promise<number> {
     const t0 = this.o.now();

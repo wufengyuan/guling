@@ -106,3 +106,13 @@ export function scriptedSupervisorReply(user: string, seed: Uint8Array | undefin
   }
   return { text: JSON.stringify({ injection, identifiers }), slow };
 }
+
+/**
+ * The scripted preset review (`pr1`, spec 022 AC14; packages/sim-model and tests): `[[pr:<category>]]` flags that
+ * category, `[[pr:malformed]]` answers malformed output, otherwise ok.
+ */
+export function scriptedPresetReply(user: string): string {
+  if (user.includes('[[pr:malformed]]')) return 'not json';
+  const categories = [...new Set([...user.matchAll(/\[\[pr:([a-z-]+)\]\]/g)].map((m) => m[1]!))];
+  return JSON.stringify(categories.length === 0 ? { verdict: 'ok', categories: [] } : { verdict: 'flagged', categories });
+}
