@@ -48,7 +48,7 @@ spec: 050-plugin-row-packages
   - `tools/kernel-upgrade-check/src/base-rows.ts`：生成 `BASE_ROW_PACKAGES_*`（`null` 即失败）、`BASE_ROW_SHAPES_*`、`ROW_KEYS_*`、`KERNEL_TREE_PACKAGES_*`；`pnpm kernel:base-rows 0.2.2-rc.1` 与 `pnpm kernel:base-rows 0.2.2-rc.2 --bin <rc.2 bin 绝对路径>`；**`BASE_ROWS_*` 不变**：`JSON.stringify(BASE_ROWS_<版本>)` 与 `git show HEAD:<文件>` 版本的同一表达式相等（脚本 `.tmp/p050/base-rows-equal.ts`）。
   - `adapter.ts` 的 `preparation()` 装配两个方法。
   - `tools/docs-gate`：`DIALECT_ONLY_TERMS`（含 `dsh-agent-preset`）、`TERMS_EXEMPT`、`cli.ts` 第 74 行提示。
-- [ ] T006 入库报告与取得集（设计第 5 节；REQ-PLG-004；验证：`intake.test.ts` / `plugin-fixtures` 单测；`pnpm runtime-personal:image:check`（rc.1））
+- [x] T006 入库报告与取得集（设计第 5 节；REQ-PLG-004；验证：`intake.test.ts` / `plugin-fixtures` 单测；`pnpm runtime-personal:image:check`（rc.1））
   - `classify.ts` 导出 `isStaticallyLoadable`；`apps/runtime-host/sandbox/intake.ts` 写 `loadable`；`ReportPackage.loadable?`、`PluginArchiveRef.packages[].loadable?`；`tools/plugin-fixtures` 写 `loadable`。
   - 入库宿主 `/intake/reference` 返回 `served`（回环视图库记录经 stdout 交给启动器，启动器校验形状与上限、只保留候选归档包清单中的（名、版本），格式错误按空集）；core 端口 `reference()` 的返回类型同步。
   - `PluginArchiveRef.packages[]` 增加 `loadable?`、`bundled?`，逐处传递：`report-schema.ts`（可选布尔 / 数组）、`intake-worker.ts` 的 `StoredPackage`、`authoring-service.ts` 的草稿包、`installs.ts` 与平台审核试用项的引用构造、`archive-build.ts`。
@@ -71,7 +71,7 @@ spec: 050-plugin-row-packages
   - `compat.isolation.test.ts` 照常通过（`agent-preset-row` 按 T002：留在样例集，或移出并改为拒绝用例）。
 - [x] T010 文档同步（设计"需要同步的文档"第 3–6 项；验证：`pnpm docs:check`）
   - kernel-surface #15、#17、#22、新包一行、"已知行为"（E1–E6）、"规格 050 的升级复核"小节、verified-by（只引用已提交路径）；R151（"自 rc.1 起"）；`dsh-upgrade.md`；`plugin-market.md`"受限内核包行的存量处理"与部署时重启个人 / 创作实例。
-- [ ] T011 存量演练（AC10；验证：`.tmp/p050/backfill-query.ts` 在注入前 0 行、注入 `redteam-kernel-row` 指派并触发一次准备后恰为该夹具（`restrictedArchives` 指向它）；记录写入设计"实测"）
+- [x] T011 存量演练（AC10；验证：`.tmp/p050/backfill-query.ts` 在注入前 0 行、注入 `redteam-kernel-row` 指派并触发一次准备后恰为该夹具（`restrictedArchives` 指向它）；记录写入设计"实测"）
 - [ ] T012 完成的定义（验证：全部命令通过）
   - `pnpm check`；`pnpm test:contract`；`pnpm kernel:check 0.2.2-rc.2`；`pnpm runtime-personal:image:check`（rc.1；rc.2 随 9.5a T008）；`pnpm test:isolation`；`pnpm stack:up && pnpm stack:smoke`；`pnpm e2e`；`pnpm plugin-fixtures:build --check`；`pnpm docs:check`。
   - 审查：安全审查（必须）、内核边界审查、文档一致性审查。
@@ -101,4 +101,6 @@ spec: 050-plugin-row-packages
   - **T006 镜像检查通过**：`pnpm runtime-personal:image:check`（rc.1，全新构建）43/43，入库宿主各项（含参考准备、`loadable` / `served` 路径）通过（`08-imgcheck-rc1-main.log`）；rc.2 43/43（`07-imgcheck-rc2-main.log`）。
   - **T011 演练**：注入前 `.tmp/p050/backfill-query.ts`（worktree 副本）0 行（`16-backfill-before.json`）；以 `e2e/personal/redteam-plugins.isolation.test.ts` 注入 `redteam-kernel-row` 指派并触发准备后，恰一条 `kernel-package-row` 拒绝，`restrictedArchives` 指向该夹具（`481d6a40…`，与 manifest 一致）（`18-backfill-after.json`）。
   - **发现（需要设计变更，未修复，已报告协调者）**：`profile_preparations.failure_code` 的检查约束（0025 / 0027）不含 `kernel-package-row`，流水线以该码 `finish` 时违反约束（server 日志 `profile.preparation-record-failed … profile_preparations_failure_code_check`），准备记录停在 `preparing`，`/api/me/instances` 的 `lastPreparation` 因此显示 `preparing`；审计与 503 拒绝本身正确（失败即拒绝方向成立）。隔离用例 `NFR-SEC-008 只含配置的组合包以新 id 加载 dsh-tool-bash：关闭本地工具的空间中 bash 不可用` 因此失败（`17-redteam-plugins.log`，35 通过 / 1 失败）。修复须新增迁移放宽约束，与设计"数据改动：无 SQL 迁移"相反，按简报停在此处交协调者决定。
+  - T006、T011 勾选（镜像检查与演练见上一条）。T009 未勾选：`plugin-fixtures:build --check` 通过（26 个夹具），但红队用例 `NFR-SEC-008 只含配置的组合包以新 id 加载 dsh-tool-bash…` 因上述 `failure_code` 约束失败；T012 未完成。
+  - 契约：`plugin-row-packages.contract.test.ts` 的"行 name 的解析基准与顺序"在一个用例中做三次真实 DSH 准备，开发机约 150 s，超过缺省 120 s，`test:contract` 与 `kernel:check` 均超时；超时放宽到 360 s（只改测试）提交 **b69a1cf**，之后单独运行通过（`25b` / `25c-*.log`）。
 
