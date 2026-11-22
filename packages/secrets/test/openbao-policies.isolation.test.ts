@@ -108,6 +108,14 @@ describe('REQ-OPS-004 策略矩阵（规格 019 AC3）', () => {
     expect(read(g, 'database/static-creds/guling-app')).toBe('denied');
   });
 
+  it('REQ-MOD-002 网关可读 platform/data/model-gateway/*、不可读其他平台子树', () => {
+    // Spec 022 T003: peer public keys, the canary seed and platform backend keys live in the gateway's own subtree.
+    const g = tokens['guling-model-gateway']!;
+    for (const path of ['model-gateway/peer-public-keys', 'model-gateway/canary-seed', 'model-gateway/backends/none-such']) expect(['allowed', 'other:2']).toContain(read(g, `platform/data/${path}`));
+    for (const path of ['data-plane/service-token', 'data-plane/handles', 'server/oidc-keys', 'archiver/s3']) expect(read(g, `platform/data/${path}`), path).toBe('denied');
+    expect(write(g, 'platform/data/model-gateway/canary-seed', { data: { seed: 'x' } })).toBe('denied');
+  });
+
   it('archiver: its platform paths, checkpoint signing and its static role; no model keys, no model-token signing', () => {
     const a = tokens['guling-archiver']!;
     expect(read(a, 'platform/data/archiver/s3')).toBe('allowed');
