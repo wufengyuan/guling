@@ -14,6 +14,7 @@ import { keycloakRunning, ssoEdgeCheck, ssoLogin } from './sso-checks.ts';
 import { approleBindingCheck, authMembersCheck, dataRunnerPolicyCheck, openbaoPoliciesCheck, capabilitiesCheck, modelKeyRefCheck, openbaoAuditFailClosedCheck, openbaoCheck, openbaoSealCheck, rotationCheck, seaweedGrpcMtlsCheck } from './openbao-checks.ts';
 
 import type { Check, CheckContext, CheckResult } from './check-types.ts';
+import { releasingPersonal } from './check-release.ts';
 import { backfillIdentityCheck, envelopeCheck } from './envelope-checks.ts';
 import { presetCheckFor } from './preset-checks.ts';
 import { handleRevealCheckFor, personalRevealCheckFor } from './reveal-checks.ts';
@@ -44,6 +45,15 @@ function adminCookie(base: string, env: Record<string, string>): Promise<string>
     });
   return adminLogin;
 }
+
+/** Stops the demo tenant's running personal instances (data kept): the capacity release between sequential checks. */
+async function stopDemoPersonal(env: Record<string, string>): Promise<void> {
+  const base = `http://127.0.0.1:${env.EDGE_PORT}`;
+  const cookie = await adminCookie(base, env);
+  const listed = (await (await fetch(`${base}/api/admin/instances`, { headers: { cookie } })).json().catch(() => ({ instances: [] }))) as { instances?: { id: string; status: string; instanceClass?: string }[] };
+  for (const i of (listed.instances ?? []).filter((x) => x.instanceClass === 'personal' && x.status === 'ready')) await fetch(`${base}/api/admin/instances/${i.id}/stop`, { method: 'POST', headers: { cookie } }).catch(() => undefined);
+}
+const released = (c: Check): Check => releasingPersonal(c, stopDemoPersonal);
 
 export const runtimeHealthCheck: Check = async (_env, ctx) => {
   const r = ctx.exec('runtime-dsh', nodeEval("fetch('http://127.0.0.1:7070/healthz').then(r=>r.json()).then(j=>{console.log(JSON.stringify(j));process.exit(j.ok?0:1)}).catch(()=>process.exit(1))"));
@@ -670,6 +680,8 @@ export const CHECKS: Check[] = [workbenchCheck, loginCheck, consoleCheck, sessio
  * they wrote; the network checks start containers and exec into others (kept out of the concurrent batch); the log
  * scan comes last so every credential the run produced has had the chance to leak.
  */
+// Checks wrapped in `released` open personal instances of their own and stop them afterwards (host capacity, see
+// check-release.ts).
 export const FINAL_CHECKS: Check[] = [
   runtimeClassesCheck,
   // Spec 039 (T014, AC13).
@@ -685,22 +697,22 @@ export const FINAL_CHECKS: Check[] = [
   packageSourceDbProbe,
   intakeHostIsolated,
   // Spec 044 (T013, AC18): after the market probe (the vulnerability database import).
-  synthDataPluginChainFor(adminCookie),
-  synthDataPluginChainFor(adminCookie, 'http'),
+  released(synthDataPluginChainFor(adminCookie)),
+  released(synthDataPluginChainFor(adminCookie, 'http')),
   outsideTurnRefused,
   dataSourceNetworkIsolated,
   // Spec 022 (T010 / T016 / T017, AC11).
   reviewEndpointIsolationCheck,
-  supervisorEgressCheckFor(adminCookie, readEvents),
-  aliasCheckFor(adminCookie, readEvents),
-  supervisorInjectionCheckFor(adminCookie, readEvents),
+  released(supervisorEgressCheckFor(adminCookie, readEvents)),
+  released(aliasCheckFor(adminCookie, readEvents)),
+  released(supervisorInjectionCheckFor(adminCookie, readEvents)),
   presetReviewCheckFor(adminCookie),
-  dataSupervisorInjectionCheckFor(adminCookie, readEvents),
+  released(dataSupervisorInjectionCheckFor(adminCookie, readEvents)),
   // Spec 023 (T011, AC14).
-  handleRevealCheckFor(adminCookie, readEvents),
-  personalRevealCheckFor(adminCookie),
+  released(handleRevealCheckFor(adminCookie, readEvents)),
+  released(personalRevealCheckFor(adminCookie)),
   // Spec 027 (T010, AC15).
-  lakeBusCheckFor(adminCookie, readEvents),
+  released(lakeBusCheckFor(adminCookie, readEvents)),
   lakeNetworkCheck,
   lakeHardeningCheck,
   lakeSecretsCheck,

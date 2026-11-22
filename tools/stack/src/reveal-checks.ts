@@ -110,10 +110,11 @@ export function personalRevealCheckFor(adminCookie: Cookie): Check {
       const authoring = await admin('POST', '/api/authoring/sessions', { spaceId });
       let authoringStatus = 'skipped';
       if (authoring.status === 201) {
-        const a = (await authoring.json()) as { id: string };
-        const r = await admin('POST', `/api/sessions/${a.id}/handle-reveals`, { handles: [handle] });
+        // createAuthoringSession answers `sessionId` (authoring.yaml AuthoringSession), not `id`.
+        const a = (await authoring.json()) as { sessionId: string };
+        const r = await admin('POST', `/api/sessions/${a.sessionId}/handle-reveals`, { handles: [handle] });
         authoringStatus = `${r.status} ${((await r.json().catch(() => ({}))) as { code?: string }).code ?? ''}`;
-        await admin('DELETE', `/api/sessions/${a.id}`);
+        await admin('DELETE', `/api/sessions/${a.sessionId}`);
         if (r.status !== 403 && r.status !== 404) return { name, ok: false, detail: `authoring ${authoringStatus}` };
       }
       await admin('DELETE', `/api/sessions/${session.id}`);

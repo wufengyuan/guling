@@ -51,7 +51,10 @@ export function aliasCheckFor(adminCookie: Cookie, readEvents: Events): Check {
       const text = await readEvents(`http://127.0.0.1:${env.EDGE_PORT}`, s.cookie, s.id, ended, 60000);
       if (!text.includes('event: turn.end')) return `turn: ${text.slice(-200)}`;
       const rec = await docker(['exec', 'guling-sim-model-1', 'node', '-e', "fetch('http://127.0.0.1:18900/_sim/requests').then(r=>r.text()).then(t=>process.stdout.write(t))"]);
-      const body = rec.stdout;
+      // sim-model also serves the in-domain scripted supervisor (model sim-supervisor), which legitimately reviews the
+      // original text: only the egress route's requests (cloud-sim → sim-orchestrator) are the egress backend's view.
+      const all = JSON.parse(rec.stdout || '[]') as { body?: { model?: string } }[];
+      const body = JSON.stringify((Array.isArray(all) ? all : []).filter((q) => q.body?.model === 'sim-orchestrator'));
       if (!body.includes('句柄别名')) return 'the egress request was not recorded by sim-model';
       const body20 = handle.slice(2);
       for (let i = 0; i + 12 <= body20.length; i++) if (body.includes(body20.slice(i, i + 12))) return 'a real handle (or a 12-character run of it) reached the egress backend';

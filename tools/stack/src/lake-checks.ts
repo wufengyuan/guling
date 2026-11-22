@@ -3,6 +3,8 @@
 // container hardening and the secret distribution. Synthetic data only.
 import type { Check } from './check-types.ts';
 import { docker } from './network-checks.ts';
+import { stackPaths, stackRunner } from './compose.ts';
+import { Bao, rootToken } from './openbao.ts';
 
 type Cookie = (base: string, env: Record<string, string>) => Promise<string>;
 type Events = (base: string, cookie: string, sessionId: string, until: (text: string) => boolean, timeoutMs: number) => Promise<string>;
@@ -29,7 +31,9 @@ export function lakeBusCheckFor(adminCookie: Cookie, readEvents: Events): Check 
         if (created.status !== 201) throw new Error(`create ${purpose} ${created.status}`);
         const s = (await created.json()) as { id: string };
         await fetch(`${base}/api/sessions/${s.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: call }) });
-        const text = await readEvents(base, cookie, s.id, (t) => until(t) && turns(t) >= 1, 90000);
+        // Tool results travel JSON-encoded inside the event data (quotes escaped): match on the unescaped text.
+        const unescape = (t: string) => t.replaceAll('\\"', '"');
+        const text = unescape(await readEvents(base, cookie, s.id, (t) => until(unescape(t)) && turns(t) >= 1, 90000));
         await fetch(`${base}/api/sessions/${s.id}`, { method: 'DELETE', headers: { cookie } });
         return text;
       };
@@ -88,12 +92,18 @@ export const lakeHardeningCheck: Check = async () => {
 };
 
 /** The lake passwords live in OpenBao under connector-lake's own prefix and are read through the connsecrets listener. */
-export const lakeSecretsCheck: Check = async (_env, ctx) => {
+export const lakeSecretsCheck: Check = async () => {
   const name = 'REQ-OPS-004 lakeSecretsCheck：数据湖口令只在 OpenBao（connector-lake 前缀），连接器经专用监听取得并启用数据源';
-  const listed = ctx.exec('openbao', ['sh', '-c', 'BAO_ADDR=http://127.0.0.1:8201 bao kv list -mount=platform connector-lake/sources 2>&1 | tail -n +3']);
-  const sources = listed.stdout.split('\n').map((l) => l.trim()).filter(Boolean).toSorted();
+  // The listing needs a token (the local stack's root token, as the other OpenBao checks): unauthenticated it is a 403.
+  let sources: string[] = [];
+  let listError = '';
+  try {
+    sources = (JSON.parse(new Bao(stackRunner(), rootToken(stackPaths())).must(['kv', 'list', '-mount=platform', '-format=json', 'connector-lake/sources']).stdout) as string[]).toSorted();
+  } catch (error) {
+    listError = String(error).slice(0, 80);
+  }
   const logs = (await docker(['logs', '--since', '24h', 'guling-connector-lake-1'])).stdout;
   const enabled = logs.includes('"event":"lake.source-enabled"');
   const ok = JSON.stringify(sources) === JSON.stringify(['synthetic-demo1', 'synthetic-demo2']) && enabled;
-  return { name, ok, detail: ok ? 'OpenBao 中两个合成数据源；连接器已启用数据源' : `sources=${sources.join(',') || listed.stdout.slice(0, 80)} enabled=${enabled}` };
+  return { name, ok, detail: ok ? 'OpenBao 中两个合成数据源；连接器已启用数据源' : `sources=${sources.join(',') || listError} enabled=${enabled}` };
 };
