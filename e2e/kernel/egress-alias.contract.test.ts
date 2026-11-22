@@ -81,4 +81,36 @@ describe('REQ-DP-004 出域句柄别名与真实 DSH（规格 022 AC8）', () =>
       rmSync(rootDir, { recursive: true, force: true });
     }
   }, 120_000);
+
+  it('REQ-EGR-003 真实 DSH 原样回放工具结果与助手消息（规格 022 T001，提供方来源与缓存命中的前提）', async () => {
+    const { list, message } = modelTokenMessage(INSTANCE, ['cloud-a']);
+    const token = `glm3_${INSTANCE}.${Buffer.from(list).toString('base64url')}.1.${sign(null, message, keys.privateKey).toString('base64url')}`;
+    const adapter = new DshAdapter({ version: VERSION, binPath: BIN, nodeCommand: process.execPath });
+    const profile = KernelProfile.parse({ modelGateway: { baseUrl: `${gw.url}/v1`, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'cloud-a' }], defaultModel: 'cloud-a' } });
+    const rootDir = join(tmpdir(), `guling-replay-${process.pid}-${Date.now()}`);
+    const ws = join(rootDir, 'ws', 'u');
+    mkdirSync(ws, { recursive: true });
+    const channel = launchLocal(withInstanceSecrets(adapter.plan({ instanceId: INSTANCE, profile }), { GULING_MODEL_KEY: token }), { rootDir, secrets: {}, ...policy });
+    const driver = await adapter.connect(channel, profile);
+    try {
+      const from = sim.requests.length;
+      const s = await driver.openSession({ workingDirectory: ws, toolMounts: [{ name: 'guling', url: tools.url, headers: { 'x-guling-session': `gls_${'b'.repeat(43)}` } }] });
+      await driver.prompt(s.sessionId, `[[call:${adapter.mountedToolName('guling', 'whoami')} {}]]`);
+      const reqs = sim.requests.slice(from).map((q) => q.body as { messages?: { role: string; content?: unknown; tool_calls?: { function: { name: string; arguments: string } }[] }[] });
+      expect(reqs.length).toBeGreaterThanOrEqual(2);
+      const next = reqs.at(-1)!.messages ?? [];
+      // The tool result text appears verbatim in the next request's `tool` message …
+      const toolMsg = next.find((m) => m.role === 'tool');
+      const toolText = typeof toolMsg?.content === 'string' ? toolMsg.content : JSON.stringify(toolMsg?.content);
+      expect(toolText).toContain('identity=');
+      // … and the assistant message (tool call name and arguments) is replayed as the model returned it.
+      const assistant = next.find((m) => m.role === 'assistant' && (m.tool_calls?.length ?? 0) > 0);
+      expect(assistant?.tool_calls?.[0]?.function.name).toContain('whoami');
+      expect(JSON.parse(assistant!.tool_calls![0]!.function.arguments || '{}')).toEqual({});
+    } finally {
+      await driver.shutdown().catch(() => undefined);
+      await channel.kill();
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  }, 120_000);
 });
