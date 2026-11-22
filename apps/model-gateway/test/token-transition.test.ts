@@ -55,6 +55,11 @@ describe('NFR-SEC-002 glm3_ 过渡与实例行算法', () => {
     expect(await outcome(gateway({ modelKeyAlg: 'sm2', legacyOk: true }, false).svc, await glm4())).toBe('401:');
     expect(await outcome(gateway({ modelKeyAlg: 'ed25519', legacyOk: true }).svc, 'glm_abc.def')).toBe('401:legacy-token');
     const t = await glm4();
-    expect(await outcome(gateway({ modelKeyAlg: 'sm2', legacyOk: false }).svc, `${t.slice(0, -2)}AA`)).toBe('401:');
+    // Flip one signature character well inside the last segment (never a no-op: the replacement always differs, and
+    // it is not the final character, whose low bits may be padding).
+    const at = t.length - 10;
+    const tampered = `${t.slice(0, at)}${t[at] === 'A' ? 'B' : 'A'}${t.slice(at + 1)}`;
+    expect(tampered).not.toBe(t);
+    expect(await outcome(gateway({ modelKeyAlg: 'sm2', legacyOk: false }).svc, tampered)).toBe('401:');
   });
 });
