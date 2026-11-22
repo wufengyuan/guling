@@ -127,8 +127,12 @@ export const approleBindingCheck: Check = async () => {
 /** AC5: a catalog model with key_ref works through the gateway; a missing key is 503 key_unavailable. */
 export const modelKeyRefCheck: Check = async (env) => {
   const name = '模型网关：带 key_ref 的模型可用，缺失的密钥 503（规格 019 AC5）';
+  // Spec 022 AC1: a key_ref is used only on a backend declared `auth: tenant` (the local stack's `cloud-keyed`, egress); a
+  // key_ref on an `auth: none` backend such as `sim` is refused as key_unavailable.
   const r = runner();
   const instance = `gsmoke-${randomBytes(4).toString('hex')}-keyref`;
+  let egressBefore = '';
+  let tenantId = '';
   try {
     const code = env.DEMO_TENANT_CODE ?? 'demo-hospital';
     if (!/^[a-z0-9-]+$/.test(code)) throw new Error('bad tenant code');
@@ -136,11 +140,16 @@ export const modelKeyRefCheck: Check = async (env) => {
     if (!/^[0-9a-f-]{36}$/.test(tenant)) throw new Error('demo tenant missing');
     const admin = ownerSql(r, `select id from members where tenant_id = '${tenant}' and login = 'admin';\n`).trim();
     if (!/^[0-9a-f-]{36}$/.test(admin)) throw new Error('demo admin missing');
+    // `cloud-keyed` is an egress backend: with the tenant's egress off the gateway reroutes to the local model (no key read
+    // at all), so the check allows egress for its duration and restores the tenant's setting afterwards.
+    egressBefore = ownerSql(r, `select egress_allowed from tenants where id = '${tenant}';\n`).trim();
+    tenantId = tenant;
+    ownerSql(r, `update tenants set egress_allowed = true where id = '${tenant}';\n`);
     ownerSql(
       r,
       `insert into model_catalog (tenant_id, name, backend, backend_model, egress, key_ref, updated_by) values
-         ('${tenant}', 'smoke-keyed', 'sim', 'sim-orchestrator', false, 'openbao:kv/guling/${tenant}/models/${DEMO_MODEL_KEY_NAME}', '${admin}'),
-         ('${tenant}', 'smoke-keyed-missing', 'sim', 'sim-orchestrator', false, 'openbao:kv/guling/${tenant}/models/vendor-missing', '${admin}')
+         ('${tenant}', 'smoke-keyed', 'cloud-keyed', 'sim-orchestrator', true, 'openbao:kv/guling/${tenant}/models/${DEMO_MODEL_KEY_NAME}', '${admin}'),
+         ('${tenant}', 'smoke-keyed-missing', 'cloud-keyed', 'sim-orchestrator', true, 'openbao:kv/guling/${tenant}/models/vendor-missing', '${admin}')
        on conflict (tenant_id, name) do nothing;
        insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, status) values ('${instance}', '${tenant}', 'smoke', 'smoke', 'smoke', 'smoke', 'ready');\n`,
     );
@@ -158,6 +167,7 @@ export const modelKeyRefCheck: Check = async (env) => {
   } finally {
     try {
       ownerSql(r, `delete from kernel_instances where id = '${instance}';\n`);
+      if (tenantId !== '' && (egressBefore === 't' || egressBefore === 'f')) ownerSql(r, `update tenants set egress_allowed = ${egressBefore === 't'} where id = '${tenantId}';\n`);
     } catch {
       // best effort
     }
