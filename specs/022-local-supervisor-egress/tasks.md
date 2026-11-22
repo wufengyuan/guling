@@ -169,4 +169,5 @@ spec: 022-local-supervisor-egress
   - 镜像构建（`.tmp/p044/build-images.sh all`，`TRIVY_DIST_DIR=.tmp/p041/t001/e1/dl`）、`pnpm stack:up && pnpm stack:smoke`、`pnpm e2e`、`pnpm runtime-personal:image:check`、`pnpm plugin-runner:image:check`；
   - `pnpm bench:egress`（个人监听，测试宿主经 `ops_bench_host_pin`；含 `model.requested` 的数据库写入）；
   - T001 需栈的观察项（真实 DSH 经网关的回放、compose 中 `host.docker.internal` 的解析结果）。
+- **契约测试（2026-11-22）**：`pnpm test:contract` 113 通过、7 跳过、3 失败 + 1 文件加载失败，全部在 `packages/kernel-dsh`（规格 044 / 050 的插件行与数据挂载：`dsh plugin add @guling-sample/*` 失败与 120 s 超时，并行栈活动期间），本步未改动 kernel-dsh；待栈空闲时重跑确认。
 - **需协调者决定**：本机 `qwen2.5:7b`（Q4_K_M）哨兵漏答率约 21–24%（> 1%：按 AC7 记为"该模型不适合作为监督模型"），出域标识集检出 73.9%（< 90%），NFR-PERF-003 含复核部分在本机因复核失败无有效样本——按 AC11 退出判据本步不能标记完成；换更大的本地监督模型需下载 > 5 GB，须用户同意。
