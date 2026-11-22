@@ -81,6 +81,18 @@ describe('数据证据只在证据来源中构造（规格 044 T011）', () => {
   });
 });
 
+describe('显示值只在显示接口客户端中构造（规格 023 AC17）', () => {
+  it('REQ-DP-004 mintRevealed( 只出现在 apps/workbench/src/evidence/revealed.ts', async () => {
+    const { mintOutsideEvidenceSource } = await import('../src/platform-functions.ts');
+    const found = mintOutsideEvidenceSource([
+      { file: 'apps/workbench/src/evidence/revealed.ts', source: 'return { revealed: mintRevealed(h, t, v, at) };' },
+      { file: 'apps/workbench/src/components/HandleText.tsx', source: 'const v = mintRevealed(h, "patient", text, 0);' },
+      { file: 'apps/workbench/src/evidence/source.ts', source: 'mintRevealed(h, t, v, 0)' },
+    ]);
+    expect(found.map((p) => p.file)).toEqual(['apps/workbench/src/components/HandleText.tsx', 'apps/workbench/src/evidence/source.ts']);
+  });
+});
+
 describe('平台包决定的列表（规格 045 T003）', () => {
   it('REQ-PLG-004 platform_market_decisions_list 只在市场仓储中调用', () => {
     const found = platformCallsOutsideAllowed([

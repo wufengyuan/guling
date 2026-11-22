@@ -31,6 +31,18 @@ export const oidcStateCookie = (secure: boolean) => (secure ? '__Secure-guling_o
 /** Header carrying the opaque session credential on the `guling` tool mount (ADR-0010). */
 export const CREDENTIAL_HEADER = 'x-guling-session';
 
+/** Spec 023: the server's view of the data plane's reveal endpoint (handle-reveal.ts implements it). */
+export interface RevealAnswer {
+  status: number;
+  /** 200: the data plane's result as is; otherwise `{ code, message }` with fixed texts. */
+  body: unknown;
+  retryAfter?: string;
+}
+export interface RevealClient {
+  session(tenantId: string, memberId: string, sessionId: string, handles: string[]): Promise<RevealAnswer>;
+  approval(tenantId: string, memberId: string, approvalId: string): Promise<RevealAnswer>;
+}
+
 export interface ServerDeps {
   /** Password login, logout and their audit (spec 016 AC5). */
   auth: AuthService;
@@ -56,7 +68,7 @@ export interface ServerDeps {
   installsAdmin?: import('@guling/core').InstallsAdmin;
   approvals: ApprovalService;
   /** Spec 023: the data plane's reveal endpoint (absent → both reveal routes answer 503). */
-  reveal?: import('./handle-reveal.ts').RevealClient;
+  reveal?: RevealClient;
   /** Spec 040 AC10: overdue kernel permission rows are expired at startup and every minute (security re-review N2). */
   kernelPermissions?: { sweepOverdue(limit?: number): Promise<number> };
   console: ConsoleService;

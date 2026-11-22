@@ -4,7 +4,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { DomainError, handleListDigest } from '@guling/core';
 import type { HashFn, ServiceTokenSigner } from '@guling/crypto';
-import { requireCtx, type ServerDeps } from './context.ts';
+import { requireCtx, type RevealAnswer, type RevealClient, type ServerDeps } from './context.ts';
 import type { Handler } from './openapi-routes.ts';
 
 const PASSED = new Set([200, 400, 403, 404, 409, 429, 503]);
@@ -18,17 +18,7 @@ const FIXED: Record<number, { code: string; message: string }> = {
 };
 const KNOWN_CODES = new Set(['invalid', 'not-found', 'reveal-purpose', 'reveal-forbidden', 'approval-not-pending', 'reveal-rate-limited', 'unavailable']);
 
-export interface RevealAnswer {
-  status: number;
-  /** 200: the data plane's result as is; otherwise `{ code, message }` with fixed texts. */
-  body: unknown;
-  retryAfter?: string;
-}
-
-export interface RevealClient {
-  session(tenantId: string, memberId: string, sessionId: string, handles: string[]): Promise<RevealAnswer>;
-  approval(tenantId: string, memberId: string, approvalId: string): Promise<RevealAnswer>;
-}
+export type { RevealAnswer, RevealClient };
 
 /** Same signer and data-plane address as the write executor; 5-second timeout. */
 export class DataPlaneRevealClient implements RevealClient {

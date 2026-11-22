@@ -9,7 +9,7 @@ export type RevealedValue = { readonly [brand]: true; readonly handle: string; r
 
 const minted = new WeakSet<object>();
 
-function mint(handle: string, entityType: string, value: string, hideAt: number): RevealedValue {
+function mintRevealed(handle: string, entityType: string, value: string, hideAt: number): RevealedValue {
   const out = Object.freeze({ handle, entityType, value, hideAt }) as unknown as RevealedValue;
   minted.add(out);
   return out;
@@ -30,7 +30,7 @@ function outcomes(r: Schemas['HandleRevealResult'] | Schemas['ApprovalHandleReve
     .filter((x) => HANDLE.test(x.handle))
     .map((x) => {
       const base = { handle: x.handle, ...(typeof x.param === 'string' ? { param: x.param } : {}) };
-      if (x.status === 'revealed' && typeof x.value === 'string' && x.value.length > 0) return { ...base, revealed: mint(x.handle, String(x.entityType ?? ''), x.value.slice(0, 1024), hideAt) };
+      if (x.status === 'revealed' && typeof x.value === 'string' && x.value.length > 0) return { ...base, revealed: mintRevealed(x.handle, String(x.entityType ?? ''), x.value.slice(0, 1024), hideAt) };
       return { ...base, withheld: (x.reason ?? 'unavailable') as RevealReason };
     });
 }

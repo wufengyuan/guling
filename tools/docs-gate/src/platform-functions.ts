@@ -66,14 +66,16 @@ export function archiveParsingOnHost(files: { file: string; source: string }[]):
   return problems;
 }
 
-/** Spec 044 AC15: only the workbench's evidence sources may construct data evidence (`mint(`). */
+/** Spec 044 AC15: only the workbench's evidence sources may construct data evidence (`mint(`); spec 023 AC17: `mintRevealed(` only in the reveal client. */
 export function mintOutsideEvidenceSource(files: { file: string; source: string }[]): PlatformCallProblem[] {
   const problems: PlatformCallProblem[] = [];
   for (const { file, source } of files) {
-    if (!file.startsWith('apps/workbench/src/') || file === 'apps/workbench/src/evidence/source.ts') continue;
+    if (!file.startsWith('apps/workbench/src/')) continue;
     for (const [i, line] of source.split('\n').entries()) {
       const code = line.replace(/^\s*(\/\/|\*|\/\*).*$/, '');
-      if (/\bmint\s*\(/.test(code)) problems.push({ file, line: i + 1, text: line.trim().slice(0, 120), kind: 'function' });
+      if (file !== 'apps/workbench/src/evidence/source.ts' && /\bmint\s*\(/.test(code)) problems.push({ file, line: i + 1, text: line.trim().slice(0, 120), kind: 'function' });
+      // Spec 023 AC17: a revealed value is constructed only by the reveal API client.
+      if (file !== 'apps/workbench/src/evidence/revealed.ts' && /\bmintRevealed\s*\(/.test(code)) problems.push({ file, line: i + 1, text: line.trim().slice(0, 120), kind: 'function' });
     }
   }
   return problems;

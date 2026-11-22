@@ -6,7 +6,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handleListDigest, RevealError, type RevealErrorCode, type RevealResult, type RevealService } from '@guling/core';
 import type { HashFn, ServiceTokenSigner, VerifiedClaims } from '@guling/crypto';
-import type { OneTimeIds } from './internal.ts';
 
 export const REVEAL_PATH = '/internal/v1/handles/reveal';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -73,7 +72,7 @@ function parseBody(b: unknown): Body | undefined {
   return undefined;
 }
 
-export async function handleReveal(req: IncomingMessage, res: ServerResponse, deps: RevealRouteDeps, ids: OneTimeIds): Promise<void> {
+export async function handleReveal(req: IncomingMessage, res: ServerResponse, deps: RevealRouteDeps, ids: { use(jti: unknown): boolean }): Promise<void> {
   const header = req.headers.authorization;
   let claims: VerifiedClaims;
   try {
