@@ -118,3 +118,26 @@ describe('REQ-OPS-004 数据库与 OpenBao 的部署形态（规格 019 AC1、AC
     ]);
   });
 });
+
+describe('REQ-OPS-004 数据湖的密钥分布（规格 027 AC3 / T008）', () => {
+  it('lake-synthetic: the registered /run/secrets exception — owner and six role passwords (synthetic data only, local compose)', () => {
+    expect(secretsOf('lake-synthetic').toSorted()).toEqual(['lake_owner_password', 'lake_demo1_r1', 'lake_demo1_r2', 'lake_demo1_r3', 'lake_demo2_r1', 'lake_demo2_r2', 'lake_demo2_r3'].toSorted());
+    expect(service('lake-synthetic')).toMatch(/lake: \{ ipv4_address: 172\.30\.70\.10 \}\n/);
+    expect(service('lake-synthetic')).not.toMatch(/\n {6}(app|connectors|kernel|connsecrets):/);
+  });
+
+  it('connector-lake: no password file and no password variable; only its AppRole files, the CA and the public bus keys', () => {
+    expect(secretsOf('connector-lake').toSorted()).toEqual(['connector_lake_approle_role_id', 'connector_lake_approle_secret_id', 'data_plane_public_key', 'data_plane_sm2_public_key', 'openbao_ca'].toSorted());
+    const s = service('connector-lake');
+    expect(s).toContain('OPENBAO_ADDR: https://172.30.71.73:8200');
+    expect(s).not.toMatch(/PASSWORD|lake_owner|secrets\/lake_|- lake_demo/); // role names appear in LAKE_SOURCES; passwords never
+    expect(s).toMatch(/read_only: true/);
+    expect(s).toMatch(/replicas: 1/);
+    // Networks: connectors, lake, connsecrets only.
+    expect([...s.matchAll(/\n {6}([a-z0-9-]+): \{ ipv4_address/g)].map((m) => m[1]).toSorted()).toEqual(['connectors', 'connsecrets', 'lake']);
+  });
+
+  it('data-plane registers lake as statistical with its L0 list fixed', () => {
+    expect(service('data-plane')).toContain('{"name":"lake","url":"http://172.30.30.41:9102/mcp","statistical":true,"l0Tools":["icd_lookup"]}');
+  });
+});

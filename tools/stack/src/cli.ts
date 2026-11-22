@@ -6,6 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ensureArchiveBucket } from './archive-setup.ts';
 import { auditFingerprints, ensureEnv, restrictGenerated, setEnvValue, writeGenerated } from './env.ts';
+import { configureLake } from './lake-stack.ts';
 import { alwaysDenyFromCompose, configureDataRunner, dataDnsServersFor, demoTenantId, ensureDataTls } from './data-stack.ts';
 import { composeRunner } from './runner.ts';
 import { Bao, configureOpenBao, openbaoUp, ownerSql, pathsOf, rootToken } from './openbao.ts';
@@ -147,6 +148,8 @@ switch (command) {
       process.env.DATA_RUNNER_T1_TENANT = t1;
       ensureDataTls(composeDir, t1);
       configureDataRunner(runner, paths, rootToken(paths), t1, env);
+      // Spec 027: connector-lake's AppRole (connsecrets) and the synthetic lake's role passwords in OpenBao.
+      configureLake(runner, paths, rootToken(paths), env);
       let code = compose(['up', '-d', '--wait', '--remove-orphans', '--scale', 'archiver=0', ...rest]);
       if (code !== 0) throw new Error('服务启动失败');
       // Spec 041: the offline vulnerability database into the intake host's read-only volume (only when it changed).

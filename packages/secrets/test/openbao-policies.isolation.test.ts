@@ -365,3 +365,20 @@ describe('REQ-OPS-004 sm 策略集下 Transit Ed25519 签名与 datakey 被拒',
     expect(dec(sm['guling-data-plane']!, `guling-handles-${kekTenant}`, c)).toBe('allowed');
   });
 });
+
+describe('REQ-OPS-004 connector-lake 只能读取自己的前缀且只能经专用监听', () => {
+  it('reads platform/data/connector-lake/sources/* only; no other platform path, no kv, no metadata / delete / destroy', () => {
+    const lake = tokenFor('guling-connector-lake');
+    expect(read(lake, 'platform/data/connector-lake/sources/synthetic-demo1')).toBe('allowed');
+    for (const p of ['platform/data/data-plane/handles', 'platform/data/server/peer-keys', 'platform/data/data-plane/claims', `kv/data/guling/data-sources/${demo}/synth-pg-ro`, 'platform/metadata/connector-lake/sources/synthetic-demo1']) expect(read(lake, p), p).toBe('denied');
+    expect(outcome(lake, ['kv', 'put', '-mount=platform', 'connector-lake/sources/synthetic-demo1', 'L1=x'])).toBe('denied');
+    expect(outcome(lake, ['kv', 'destroy', '-mount=platform', '-versions=1', 'connector-lake/sources/synthetic-demo1'])).toBe('denied');
+    expect(dk(lake, `guling-tenant-${kekTenant}`)).toBe('denied');
+  });
+
+  it('its AppRole: no default policy, secret_id and token bound to 172.30.71.20 (connsecrets only, never the app network)', () => {
+    const r = root.json<{ data: { token_no_default_policy: boolean; token_policies: string[]; secret_id_bound_cidrs: string[]; token_bound_cidrs: string[] } }>(['read', 'auth/approle/role/guling-connector-lake']).data;
+    expect(r).toMatchObject({ token_no_default_policy: true, token_policies: ['guling-connector-lake'] });
+    expect([one(r.secret_id_bound_cidrs), one(r.token_bound_cidrs)]).toEqual([['172.30.71.20'], ['172.30.71.20']]);
+  });
+});

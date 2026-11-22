@@ -2,6 +2,7 @@ import { createHash, createPublicKey, generateKeyPairSync, randomBytes } from 'n
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { writeKeycloakRealm } from './keycloak-realm.ts';
+import { CONNECTOR_LAKE_APPROLE_FILES, LAKE_SECRET_KEYS, lakeSecretFiles } from './lake-secrets.ts';
 
 /**
  * Secrets generated once per machine and stored in deploy/compose/.env (gitignored): the local custody copy and the
@@ -11,7 +12,7 @@ import { writeKeycloakRealm } from './keycloak-realm.ts';
  */
 // RUNTIME_HOST_SECRET_NP: the non-production runtime host (spec 038 design 8), different from RUNTIME_HOST_SECRET.
 // Spec 039: one secret per personal host (p1, p2, the red-team prt) and the Valkey `stamp` user's password.
-const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY', 'RUNTIME_HOST_SECRET_P1', 'RUNTIME_HOST_SECRET_P2', 'RUNTIME_HOST_SECRET_PRT', 'VALKEY_STAMP_PASSWORD', 'VALKEY_PKGSTAMP_PASSWORD', 'PG_PKGSRC_PASSWORD', 'RUNTIME_HOST_SECRET_PI', 'MARKET_PATH_HMAC_KEY', 'RUNTIME_HOST_SECRET_PN1', 'VALKEY_DGATE_PASSWORD', 'SYNTH_PG_RO_PASSWORD', 'SYNTH_FHIR_TOKEN'] as const;
+const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY', 'RUNTIME_HOST_SECRET_P1', 'RUNTIME_HOST_SECRET_P2', 'RUNTIME_HOST_SECRET_PRT', 'VALKEY_STAMP_PASSWORD', 'VALKEY_PKGSTAMP_PASSWORD', 'PG_PKGSRC_PASSWORD', 'RUNTIME_HOST_SECRET_PI', 'MARKET_PATH_HMAC_KEY', 'RUNTIME_HOST_SECRET_PN1', 'VALKEY_DGATE_PASSWORD', 'SYNTH_PG_RO_PASSWORD', 'SYNTH_FHIR_TOKEN', ...LAKE_SECRET_KEYS] as const;
 export const RETIRED_ENV_KEYS = ['PG_APP_PASSWORD', 'MODEL_TOKEN_KEY', 'BAO_ROOT_TOKEN', 'GULING_TOKEN_SECRET'] as const;
 
 /** Spec 016: 64 hex characters each, generated once into .env and never overwritten. */
@@ -139,6 +140,9 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     valkey_dgate_password: env.VALKEY_DGATE_PASSWORD!,
     synth_pg_ro_password: env.SYNTH_PG_RO_PASSWORD!,
     synth_fhir_token: env.SYNTH_FHIR_TOKEN!,
+    // Spec 027: the synthetic lake's owner and role passwords (lake-synthetic's init; the role passwords also go to OpenBao
+    // platform/connector-lake/sources/<source>, which only connector-lake reads).
+    ...lakeSecretFiles(env),
   };
   for (const [name, value] of Object.entries(files)) {
     writeFileSync(join(secrets, name), value, { mode: 0o600 });
@@ -161,7 +165,7 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
   if (!existsSync(join(secrets, 'data_plane_sm2_public_key'))) writeFileSync(join(secrets, 'data_plane_sm2_public_key'), 'none\n', { mode: 0o600 });
   // Compose validates every secret file: the AppRole bootstrap files and the OpenBao CA exist (empty until the OpenBao
   // bootstrap writes them — an empty file means the service refuses to start).
-  for (const name of [...APPROLE_FILES, ...DATA_RUNNER_APPROLE_FILES]) if (!existsSync(join(secrets, name))) writeFileSync(join(secrets, name), '', { mode: 0o600 });
+  for (const name of [...APPROLE_FILES, ...DATA_RUNNER_APPROLE_FILES, ...CONNECTOR_LAKE_APPROLE_FILES]) if (!existsSync(join(secrets, name))) writeFileSync(join(secrets, name), '', { mode: 0o600 });
   // SeaweedFS (spec 019 AC12): the bootstrap renders security.toml and the gRPC certificates; placeholders keep the bind
   // mounts valid before the first bootstrap (seaweedfs starts only after it).
   const seaweed = join(dir, 'seaweedfs');

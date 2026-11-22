@@ -79,7 +79,7 @@ async function listNetworks(): Promise<NetworkInfo[]> {
 /** Networks each service may join (security review 3.6 M4): exited containers (migrate) and unlabelled networks too. */
 export const SERVICE_NETWORKS: Record<string, string[]> = {
   edge: ['app', 'edge', 'sso'],
-  'dev-ports': ['app', 'devports', 'archive'],
+  'dev-ports': ['app', 'devports', 'archive', 'lake'],
   'model-gateway': ['app', 'egress', 'kernel', 'kernel-np', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'kernel-pn1'],
   server: ['app', 'kernel', 'sso', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi', 'kernel-pn1', 'runtime-dsh-pn1-sup', 'data-run-t1', 'data-run-t1-sup'],
   'data-plane': ['app', 'connectors', 'kernel', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'kernel-pn1', 'data-run-t1'],
@@ -118,6 +118,9 @@ export const SERVICE_NETWORKS: Record<string, string[]> = {
   'plugin-runner-p1-sup': ['plugin-p1-sup'],
   'plugin-runner-p2-sup': ['plugin-p2-sup'],
   'connector-synthetic': ['connectors'],
+  // Spec 027: the lake connector on connectors, lake and connsecrets; the synthetic lake only on lake.
+  'connector-lake': ['connectors', 'lake', 'connsecrets'],
+  'lake-synthetic': ['lake'],
   migrate: ['app'],
   'sim-model': ['app'],
   postgres: ['app'],
@@ -125,7 +128,7 @@ export const SERVICE_NETWORKS: Record<string, string[]> = {
   // Spec 018: object storage only on the internal archive network; the archiver reaches the database and the archive.
   seaweedfs: ['archive'],
   archiver: ['app', 'archive'],
-  openbao: ['app', 'data-run-t1'],
+  openbao: ['app', 'data-run-t1', 'connsecrets'],
   // Spec 016 (profile sso): the demo IdP, on the internal sso network only.
   keycloak: ['sso'],
 };
@@ -255,7 +258,7 @@ const parseJsonString = (out: string) => {
 };
 
 // Spec 019: OpenBao is no longer forwarded (the host reaches only its in-container listener through docker compose exec).
-export const DEV_PORTS_TARGETS = ['172.30.10.70:5432', '172.30.10.71:6379', '172.30.50.10:8333'];
+export const DEV_PORTS_TARGETS = ['172.30.10.70:5432', '172.30.10.71:6379', '172.30.50.10:8333', '172.30.70.10:5432'];  // spec 027: the synthetic lake (local only)
 
 /** Every `proxy_pass` of the dev-ports config is a fixed target; no resolver. */
 export function devPortsProblems(raw: string): string[] {

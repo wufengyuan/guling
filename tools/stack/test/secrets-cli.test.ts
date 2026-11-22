@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Bao, pathsOf, type ExecResult, type Runner } from '../src/openbao.ts';
-import { dataSourcePath, deleteModelKey, listDataSourceRefs, modelKeyPath, putDataSource, putModelKey, retire, rotateAppRole, rotateDb, snapshot } from '../src/secrets-cli.ts';
+import { dataSourcePath, lakeSourcePath, lakeSourceVersion, putLakeSource, deleteModelKey, listDataSourceRefs, modelKeyPath, putDataSource, putModelKey, retire, rotateAppRole, rotateDb, snapshot } from '../src/secrets-cli.ts';
 
 interface Call {
   args: string[];
@@ -114,6 +114,24 @@ describe('REQ-DP-009 数据源凭据命令（规格 044 AC4）', () => {
     expect(() => dataSourcePath('11111111-1111-4111-8111-111111111111', '../x')).toThrow();
     expect(() => dataSourcePath('x', 'synth-pg-ro')).toThrow();
     expect(listDataSourceRefs(bao, '11111111-1111-4111-8111-111111111111')).toEqual(['synth-fhir-ro', 'synth-pg-ro']);
+  });
+});
+
+describe('REQ-OPS-004 数据湖口令命令（规格 027 AC3）', () => {
+  it('REQ-OPS-004 secrets:lake-source put 只从标准输入读取 JSON（L1、L2、可选 L3，各至少 16 字符）且不回显；show-version 只给版本', () => {
+    const { bao, calls } = fake((args) => (args[0] === 'kv' && args[1] === 'metadata' ? { code: 0, stdout: JSON.stringify({ data: { current_version: 3 } }), stderr: '' } : undefined));
+    const path = lakeSourcePath('synthetic-demo1');
+    expect(path).toBe('connector-lake/sources/synthetic-demo1');
+    putLakeSource(bao, path, JSON.stringify({ L1: 'synthetic-lake-role-pass-1', L2: 'synthetic-lake-role-pass-2' }));
+    expect(calls[0]!.args).toEqual(['kv', 'put', '-mount=platform', path, '-']);
+    expect(calls[0]!.args.join(' ')).not.toContain('synthetic-lake');
+    expect(JSON.parse(calls[0]!.input!)).toEqual({ L1: 'synthetic-lake-role-pass-1', L2: 'synthetic-lake-role-pass-2' });
+    expect(() => putLakeSource(bao, path, JSON.stringify({ L1: 'short', L2: 'synthetic-lake-role-pass-2' }))).toThrow();
+    expect(() => putLakeSource(bao, path, JSON.stringify({ L2: 'synthetic-lake-role-pass-2' }))).toThrow();
+    expect(() => putLakeSource(bao, path, JSON.stringify({ L1: 'synthetic-lake-role-pass-1', L2: 'synthetic-lake-role-pass-2', admin: 'synthetic-lake-role-pass-3' }))).toThrow();
+    expect(() => putLakeSource(bao, path, 'not json')).toThrow();
+    expect(() => lakeSourcePath('../x')).toThrow();
+    expect(lakeSourceVersion(bao, path)).toBe(3);
   });
 });
 

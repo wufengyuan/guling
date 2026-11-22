@@ -127,6 +127,31 @@ export function listDataSourceRefs(bao: Bao, tenantId: string): string[] {
   return (JSON.parse(r.stdout) as string[]).filter((k) => /^[a-z0-9][a-z0-9-]{2,62}$/.test(k)).toSorted();
 }
 
+/** Spec 027 AC3: KV v2 path of a lake source's role passwords (`platform/connector-lake/sources/<source>`, fields L1, L2, L3?). */
+export function lakeSourcePath(source: string): string {
+  if (!/^[a-z][a-z0-9-]{1,30}$/.test(source)) throw new BaoError('invalid lake source name');
+  return `connector-lake/sources/${source}`;
+}
+/** `lake-source put <source>`: a JSON object `{ "L1": "…", "L2": "…", "L3"?: "…" }` from stdin (each ≥ 16 characters); never printed. */
+export function putLakeSource(bao: Bao, path: string, raw: string): void {
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    throw new BaoError('stdin must be a JSON object with L1, L2 and optionally L3');
+  }
+  const o = v as Record<string, unknown>;
+  const keys = v !== null && typeof v === 'object' && !Array.isArray(v) ? Object.keys(o) : [];
+  const ok = keys.includes('L1') && keys.includes('L2') && keys.every((k) => ['L1', 'L2', 'L3'].includes(k) && typeof o[k] === 'string' && (o[k] as string).length >= 16 && !/\s/.test(o[k] as string));
+  if (!ok) throw new BaoError('stdin must be a JSON object with L1, L2 and optionally L3 (each ≥ 16 characters, no whitespace)');
+  bao.must(['kv', 'put', '-mount=platform', path, '-'], JSON.stringify(Object.fromEntries(keys.map((k) => [k, o[k]]))));
+}
+/** `lake-source show-version <source>`: the current version only (never a value). */
+export function lakeSourceVersion(bao: Bao, path: string): number | undefined {
+  const r = bao.run(['kv', 'metadata', 'get', '-format=json', '-mount=platform', path]);
+  return r.code === 0 ? (JSON.parse(r.stdout) as { data: { current_version: number } }).data.current_version : undefined;
+}
+
 /** `snapshot --out <dir>`: raft snapshot through the in-container listener; returns the file and its SHA-256. */
 export function snapshot(r: Runner, bao: Bao, outDir: string): { file: string; sha256: string; bytes: number } {
   const name = `/tmp/snap-${randomBytes(4).toString('hex')}.bin`;
@@ -307,6 +332,20 @@ async function main(): Promise<void> {
       const path = dataSourcePath(tenantId, ref);
       putDataSource(ops(), path, await stdin());
       console.log(`已写入 kv/${path}（凭据引用：${ref}）`);
+      break;
+    }
+    case 'lake-source': {
+      // Spec 027 AC3: the operator writes a lake source's role passwords; only connector-lake's AppRole reads them.
+      const source = rest[0] ?? '';
+      if (target !== 'put' && target !== 'show-version') throw new BaoError('用法：secrets:lake-source put <数据源>（标准输入 JSON：{"L1":…,"L2":…,"L3"?:…}）| show-version <数据源>');
+      const path = lakeSourcePath(source);
+      if (target === 'show-version') {
+        const v = lakeSourceVersion(ops(), path);
+        console.log(v === undefined ? `platform/${path} 不存在` : `platform/${path} 当前版本 ${v}`);
+        break;
+      }
+      putLakeSource(ops(), path, await stdin());
+      console.log(`已写入 platform/${path}；connector-lake 下次建立连接池时生效（重启连接器以立即生效）`);
       break;
     }
     case 'platform': {

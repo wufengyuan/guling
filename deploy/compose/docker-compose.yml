@@ -121,6 +121,14 @@ networks:
   dsnet-t2:
     internal: true
     ipam: { config: [{ subnet: 172.30.144.0/24, ip_range: 172.30.144.128/25 }] }
+  # 规格 027：合成数据湖网络 lake（lake-synthetic .10、connector-lake .20、dev-ports .80 只转发数据湖 5432 到宿主，仅本地）；
+  # 连接器专用的 OpenBao 网络 connsecrets（openbao .73 的专用监听、connector-lake .20）。两个都是 internal，无外网。
+  lake:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.70.0/24, ip_range: 172.30.70.128/25 }] }
+  connsecrets:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.71.0/24, ip_range: 172.30.71.128/25 }] }
 
 # 文件挂载（/run/secrets），不出现在容器环境变量与 docker inspect 中；文件由 pnpm stack:up 生成。规格 019 之后只剩：所有者口令
 # （postgres 初始化与 migrate）、演示管理员口令、运行时主机密钥（runtime-dsh 不能访问 OpenBao）、公开的服务令牌公钥（连接器）、
@@ -197,6 +205,17 @@ secrets:
   synth_pg_ro_password: { file: ./.generated/secrets/synth_pg_ro_password }
   synth_fhir_token: { file: ./.generated/secrets/synth_fhir_token }
   valkey_dgate_password: { file: ./.generated/secrets/valkey_dgate_password }
+  # 规格 027：合成数据湖的所有者与六个分级角色口令（只在本地 compose、只含合成数据的数据湖；同一口令另写入 OpenBao
+  # platform/connector-lake/sources/<数据源> 供 connector-lake 读取）与 connector-lake 的 AppRole 引导文件（绑定 172.30.71.20/32）。
+  lake_owner_password: { file: ./.generated/secrets/lake_owner_password }
+  lake_demo1_r1: { file: ./.generated/secrets/lake_demo1_r1 }
+  lake_demo1_r2: { file: ./.generated/secrets/lake_demo1_r2 }
+  lake_demo1_r3: { file: ./.generated/secrets/lake_demo1_r3 }
+  lake_demo2_r1: { file: ./.generated/secrets/lake_demo2_r1 }
+  lake_demo2_r2: { file: ./.generated/secrets/lake_demo2_r2 }
+  lake_demo2_r3: { file: ./.generated/secrets/lake_demo2_r3 }
+  connector_lake_approle_role_id: { file: ./.generated/secrets/connector_lake_approle_role_id }
+  connector_lake_approle_secret_id: { file: ./.generated/secrets/connector_lake_approle_secret_id }
   data_plane_sm2_public_key: { file: ./.generated/secrets/data_plane_sm2_public_key } # 规格 021：国密模式下连接器校验 SM2SM3 令牌的公钥（公开）
   openbao_ca: { file: ./.generated/secrets/openbao_ca }
   server_approle_role_id: { file: ./.generated/secrets/server_approle_role_id }
@@ -229,6 +248,7 @@ volumes:
   workspaces: {} # /data/ws：server 读写，运行时只读（规格 003 AC5）
   baodata: {} # OpenBao raft 存储与 TLS 证书（规格 019）
   baoaudit: {} # OpenBao 审计设备（值以 HMAC 记录，保留 ≥ 186 天）
+  lakedata: {} # 规格 027：合成数据湖（只含合成数据；stack:reset 后按种子重建）
   market-vulndb: {} # 规格 041：离线 Trivy 漏洞库（stack:up 从 MARKET_VULNDB_DIR 导入；入库宿主只读挂载）
 
 # 规格 038：插件运行容器（受信运行器 + 每次调用一个 runsc 沙箱）与外部监督进程的公共部分。不使用 Docker 级 runtime: runsc。
@@ -426,6 +446,7 @@ services:
     networks:
       app: { ipv4_address: 172.30.10.73 }
       data-run-t1: { ipv4_address: 172.30.140.73 } # 规格 044：只为数据插件运行器的 AppRole 读取（同一监听证书含此 IP SAN）
+      connsecrets: { ipv4_address: 172.30.71.73 } # 规格 027：只为 connector-lake 的 AppRole 读取数据湖口令（同一证书含此 IP SAN）
     healthcheck:
       test: ["CMD", "bao", "status", "-address=http://127.0.0.1:8201"]
       interval: 3s
@@ -444,10 +465,12 @@ services:
       - "127.0.0.1:${PG_PORT:-15432}:5432"
       - "127.0.0.1:${VALKEY_PORT:-16379}:6379"
       - "127.0.0.1:${S3_PORT:-18333}:8333"
+      - "127.0.0.1:${LAKE_PG_PORT:-15433}:5433" # 规格 027：合成数据湖（隔离测试以所有者连接后 SET ROLE；仅本地）
     networks:
       devports: {}
       app: { ipv4_address: 172.30.10.80 }
       archive: { ipv4_address: 172.30.50.80 } # 只为宿主转发 S3 端口（规格 018；仅本地开发，生产拓扑不含 dev-ports）
+      lake: { ipv4_address: 172.30.70.80 } # 规格 027：只为宿主转发合成数据湖 5432（仅本地；R21 扩充）
     read_only: true
     tmpfs: ["/var/run:noexec,nosuid", "/var/cache/nginx:noexec,nosuid", "/tmp:noexec,nosuid"]
     security_opt: ["no-new-privileges:true"]
@@ -1300,7 +1323,8 @@ services:
       MCP_PORT: "8091"
       INTERNAL_HOST: 172.30.10.30
       INTERNAL_PORT: "8092"
-      CONNECTORS: '[{"name":"synth","url":"http://172.30.30.40:9101/mcp"}]'
+      # 规格 027：lake 为统计型连接器（部署事实，写死 statistical 与 l0Tools；4.10 合入时另加 domain: in-domain）
+      CONNECTORS: '[{"name":"synth","url":"http://172.30.30.40:9101/mcp"},{"name":"lake","url":"http://172.30.30.41:9102/mcp","statistical":true,"l0Tools":["icd_lookup"]}]'
       # 规格 038：kernel-np 上的第二个 MCP 监听器（试跑实例，监听类别核对）；插件运行容器与监督进程（密钥经 OpenBao）
       MCP_HOST_NP: 172.30.21.30
       PLUGIN_RUNNERS: '[{"id":"plugin-runner-t1","mcp":"http://172.30.110.10:8080/mcp"},{"id":"plugin-runner-t2","mcp":"http://172.30.111.10:8080/mcp"}]'
@@ -1389,6 +1413,79 @@ services:
       connectors: { ipv4_address: 172.30.30.40 }
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://172.30.30.40:9101/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  # 合成数据湖（规格 027 AC1，只含合成数据，只在本地 compose）：与平台数据库同一镜像，只接 lake 网络；初始化脚本建立分区、两个
+  # 合成数据集 demo1 / demo2（各自的服务视图 schema 与三个分级只读角色）与列级授权，并以固定种子生成数据（只在空数据卷时执行）。
+  lake-synthetic:
+    image: pgvector/pgvector:0.8.1-pg17
+    command: ["postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf", "-c", "password_encryption=scram-sha-256", "-c", "listen_addresses=172.30.70.10"]
+    environment:
+      POSTGRES_DB: lake
+      POSTGRES_USER: lake_owner
+      POSTGRES_PASSWORD_FILE: /run/secrets/lake_owner_password
+    secrets: [lake_owner_password, lake_demo1_r1, lake_demo1_r2, lake_demo1_r3, lake_demo2_r1, lake_demo2_r2, lake_demo2_r3]
+    volumes:
+      - lakedata:/var/lib/postgresql/data
+      - ./lake/init:/docker-entrypoint-initdb.d:ro
+      - ./lake/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    read_only: true
+    tmpfs: ["/var/run/postgresql:size=4m", "/tmp:size=16m,noexec,nosuid"]
+    mem_limit: 256m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      lake: { ipv4_address: 172.30.70.10 }
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 172.30.70.10 -U lake_owner -d lake"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  # 数据湖连接器 lake（规格 027）：单副本（小时预算在内存中）；只在 connectors（.41，只被 data-plane 访问）、lake（.20，只出站到
+  # lake-synthetic）与 connsecrets（.20，只出站到 OpenBao 的专用监听）；口令只从 OpenBao 取得，不挂载口令文件、不进环境变量。
+  connector-lake:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/node-app.Dockerfile
+      args: { APP: "@guling/connector-data-lake", APP_DIR: apps/connectors/data-lake }
+    image: guling-connector-lake:dev
+    environment:
+      GULING_CRYPTO: ${GULING_CRYPTO:-intl}
+      BUS_PUBLIC_KEY_FILE: /run/secrets/data_plane_public_key
+      BUS_SM2_PUBLIC_KEY_FILE: /run/secrets/data_plane_sm2_public_key
+      BUS_KID: data-plane
+      HOST: 172.30.30.41
+      PORT: "9102"
+      LAKE_CATALOG_FILE: /app/apps/connectors/data-lake/catalog/synthetic.json
+      LAKE_ALLOW_SYNTHETIC: "1" # 只在本地 compose：合成数据源与通配绑定（生产配置拒绝两者）
+      LAKE_SOURCES: '[{"name":"synthetic-demo1","synthetic":true,"host":"172.30.70.10","port":5432,"database":"lake","schema":"svc_demo1","tls":null,"roles":{"L1":"lake_demo1_r1","L2":"lake_demo1_r2","L3":"lake_demo1_r3"}},{"name":"synthetic-demo2","synthetic":true,"host":"172.30.70.10","port":5432,"database":"lake","schema":"svc_demo2","tls":null,"roles":{"L1":"lake_demo2_r1","L2":"lake_demo2_r2","L3":"lake_demo2_r3"}}]'
+      LAKE_TENANTS: '[{"tenant":"*","source":"synthetic-demo1","rowScope":"synthetic-team"}]'
+      OPENBAO_ADDR: https://172.30.71.73:8200
+      OPENBAO_CA_FILE: /run/secrets/openbao_ca
+      OPENBAO_ROLE_ID_FILE: /run/secrets/connector_lake_approle_role_id
+      OPENBAO_SECRET_ID_FILE: /run/secrets/connector_lake_approle_secret_id
+    secrets: [data_plane_public_key, data_plane_sm2_public_key, openbao_ca, connector_lake_approle_role_id, connector_lake_approle_secret_id]
+    depends_on:
+      openbao: { condition: service_healthy }
+      lake-synthetic: { condition: service_healthy }
+    deploy: { replicas: 1 }
+    mem_limit: 256m
+    pids_limit: 128
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      connectors: { ipv4_address: 172.30.30.41 }
+      lake: { ipv4_address: 172.30.70.20 }
+      connsecrets: { ipv4_address: 172.30.71.20 }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://172.30.30.41:9102/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 3s
       timeout: 3s
       retries: 40
