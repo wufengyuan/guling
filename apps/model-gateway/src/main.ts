@@ -11,6 +11,7 @@ import { connectSecrets, parseVersionedPems, RefreshingKeySet } from '@guling/se
 import { checkedAddresses, parseInDomainHosts } from './backend-address.ts';
 import { listenGateway, type Backends, type Listening } from './http.ts';
 import { listenInternal, peerVerifiers } from './internal.ts';
+import { loadPlatformKeys } from './platform-keys.ts';
 import { ScanPool } from './scan-pool.ts';
 import { httpSupervisorBackend } from './supervisor-client.ts';
 import { ListenerGuard, PgInstanceClassSource } from './listener-class.ts';
@@ -113,15 +114,12 @@ const toolDeadlineMs = intEnv('SUPERVISOR_TOOL_DEADLINE_MS', 15_000, 100, 60_000
 const scanWorkers = intEnv('EGRESS_SCAN_WORKERS', 2, 1, 16);
 const backends: Backends = Object.fromEntries([...modelBackends].map(([name, b]) => [name, { url: b.url, ...(b.egress ? {} : { inDomain: { allow: inDomainHosts } }), ...(b.caFile === undefined ? {} : { ca: readFileSync(b.caFile, 'utf8') }) }]));
 // Spec 022 AC2: `auth: platform` backend keys, read once at start-up (memory only); any failure refuses to start.
-const platformKeys = new Map<string, string>();
-for (const [name, b] of modelBackends) {
-  if (b.auth !== 'platform') continue;
-  try {
-    platformKeys.set(name, await secrets.read('platform', `model-gateway/backends/${name}`, 'api_key'));
-  } catch {
-    log({ level: 'fatal', event: 'secrets.unavailable', category: 'backend-key', backend: name });
-    process.exit(1);
-  }
+let platformKeys: Map<string, string>;
+try {
+  platformKeys = await loadPlatformKeys(modelBackends, (path) => secrets.read('platform', path, 'api_key'));
+} catch (error) {
+  log({ level: 'fatal', event: 'secrets.unavailable', category: 'backend-key', backend: (error as { backend?: string }).backend });
+  process.exit(1);
 }
 // Spec 022 AC3 (N1): the deployment canary seed (written by the bootstrap at installation); missing → refuse to start.
 let canarySeed: Buffer;
