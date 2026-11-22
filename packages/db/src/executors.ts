@@ -73,15 +73,27 @@ export class PgExecutorStore implements ExecutorStore {
       return { runningParent: r.running_parent, runningMember: r.running_member, totalParent: r.total_parent, inTurn: r.in_turn, nextNumber: r.next_number };
     });
   }
-  async insert(r: Omit<ExecutorRecord, 'status' | 'deadlineAt' | 'l3Served'>): Promise<{ deadlineAt: Date }> {
+  /** Security review L3 / L6: the column-level insert (migration 0043); an existing id (or number) answers undefined. */
+  async insert(r: Omit<ExecutorRecord, 'status' | 'deadlineAt' | 'l3Served'>): Promise<{ deadlineAt: Date } | undefined> {
     const { rows } = await this.db.withTenant(r.tenantId, (tx) =>
       tx.query<{ deadline_at: Date }>(
         `insert into executor_tasks (id, tenant_id, parent_session_id, child_session_id, number, member_id, space_id, routing, model, in_domain_at_start, parent_route_in_domain_at_start, tools, human_turn_id)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning deadline_at`,
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) on conflict do nothing returning deadline_at`,
         [r.id, r.tenantId, r.parentSessionId, r.childSessionId, r.number, r.memberId, r.spaceId, r.routing, r.model, r.inDomainAtStart, r.parentRouteInDomainAtStart, r.tools, r.humanTurnId],
       ),
     );
-    return { deadlineAt: rows[0]!.deadline_at };
+    return rows[0] === undefined ? undefined : { deadlineAt: rows[0].deadline_at };
+  }
+  /** Security review M3 (migration 0043): set once, never cleared. */
+  async markParentWrapped(tenantId: string, parentSessionId: string): Promise<void> {
+    const { rowCount } = await this.db.withTenant(tenantId, (tx) => tx.query('update sessions set l3_wrapped_at = coalesce(l3_wrapped_at, now()) where id = $1 and parent_session_id is null', [parentSessionId]));
+    if ((rowCount ?? 0) !== 1) throw new Error('parent session not found');
+  }
+  async wrappedParents(tenantId: string, spaceId?: string): Promise<string[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ id: string }>("select id from sessions where l3_wrapped_at is not null and status in ('starting', 'active') and ($1::uuid is null or space_id = $1::uuid) order by created_at limit 10000", [spaceId ?? null]),
+    );
+    return rows.map((r) => r.id);
   }
   async setStatus(tenantId: string, id: string, from: readonly ExecutorStatus[], to: ExecutorStatus, end?: ExecutorEnd): Promise<boolean> {
     const terminal = !['starting', 'running', 'sealing'].includes(to);

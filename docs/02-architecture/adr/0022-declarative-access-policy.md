@@ -170,3 +170,11 @@ npm 现状（2026-11-14 查询，未安装）：
 
 - 策略升为版本 2：每个用途规则增加 `reveal: 'identifiers' | 'none'`（clinical 为 `identifiers`；qc_audit 与 research 为 `none`，qc_audit 待合规确认后在下一个策略版本开放）。66 格判定不变。
 - PDP 仍为同步纯函数。句柄显示的授权复用同一 PDP，对产生句柄的工具按当前状态、沿用原调用的 `identifyingArgs` 重新判定；PDP 输入的组装与输出校验抽为 `policyInputFor` / `decisionProblemFor`，工具总线与显示服务共用。
+
+## 修订（ADR-0029，规格 024，2026-11-23 写入）
+
+按 [ADR-0029](0029-executor-sessions-l3-domain-gating.md)"对既有 ADR 的修订"原文写入（属于"决策"一节末尾，原文不改）：
+
+> 策略数据还规定内核会话的级别上限：`kernelMaxLevel`（≤ L2）约束根会话；执行者会话另受 `executorMaxLevel`（≤ L3）与用途规则 `domainMaxLevel` 约束，只在执行模型在域内、成员为正式成员时可以超过 `kernelMaxLevel`。是否允许交出过 L3 的执行者向路由可能出域的父会话返回自由文本，由策略项 `l3FreeTextToEgressParent` 决定（默认否）。修改这些项须经安全审查（ADR-0029）。
+
+实施（步骤 4.10a）：访问策略第 3 版（`packages/core/src/access-policy.ts`）。

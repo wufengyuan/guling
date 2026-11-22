@@ -110,17 +110,20 @@ describe('NFR-SEC-001 执行者隔离', () => {
       expect(inDomain.row.seal_mode).toBe('B');
       expect(inDomain.result).not.toContain(NAME);
       expect(inDomain.result).toContain('〔已隐去〕');
-      // A maybe-egress execution model: L3 redacted, nothing served.
+      // A maybe-egress execution model: L3 redacted, nothing served. (The parent above received mode B, so this route
+      // change ends it — the route lock, security review M3; a fresh parent continues.)
+      const q = await s.session(x, s.A);
       expect((await s.setConfig(s.A, { modelRoute: { executor: 'cloud-exec' } })).statusCode).toBe(200);
-      const cloud = await delegate(p.id, '[[call:mcp__guling__rec_l3 {}]] [[say:完成]]');
+      const cloud = await delegate(q.id, '[[call:mcp__guling__rec_l3 {}]] [[say:完成]]');
       expect(cloud.row.l3_served_at).toBeNull();
       expect((await childAudits(cloud.row.child_session_id)).find((a) => a.tool === 'rec_l3')).toMatchObject({ allowedLevel: 'L2' });
       expect((await s.setConfig(s.A, { modelRoute: { executor: 'local-exec' } })).statusCode).toBe(200);
       // A running executor is ended when its catalog entry changes (route-changed).
-      await s.call(x, p.id, 'delegate_executor', { task: '[[wait:5000]] [[say:慢]]' });
-      await expect.poll(async () => (await s.owner.withOwner((tx) => tx.query("select 1 from executor_tasks where parent_session_id = $1 and status = 'running'", [p.id]))).rowCount, { timeout: 10_000 }).toBe(1);
+      await s.call(x, q.id, 'delegate_executor', { task: '[[wait:5000]] [[say:慢]]' });
+      await expect.poll(async () => (await s.owner.withOwner((tx) => tx.query("select 1 from executor_tasks where parent_session_id = $1 and status = 'running'", [q.id]))).rowCount, { timeout: 10_000 }).toBe(1);
       expect((await s.req('PUT', '/api/admin/models/local-exec', s.cookies.admin!, { backend: 'sim', backendModel: 'sim-executor-2', egress: false, keyRef: null })).statusCode).toBeLessThan(300);
-      await expect.poll(async () => (await s.owner.withOwner((tx) => tx.query<{ end_reason: string }>("select end_reason from executor_tasks where parent_session_id = $1 order by created_at desc limit 1", [p.id]))).rows[0]?.end_reason, { timeout: 10_000 }).toBe('route-changed');
+      await expect.poll(async () => (await s.owner.withOwner((tx) => tx.query<{ end_reason: string }>("select end_reason from executor_tasks where parent_session_id = $1 order by created_at desc limit 1", [q.id]))).rows[0]?.end_reason, { timeout: 10_000 }).toBe('route-changed');
+      expect((await s.owner.withOwner((tx) => tx.query<{ status: string }>('select status from sessions where id = $1', [p.id]))).rows[0]!.status).toBe('closed');
     });
   });
 
@@ -130,6 +133,18 @@ describe('NFR-SEC-001 执行者隔离', () => {
       const r = await delegate(p.id, `[[call:mcp__guling__rec_l3 {}]] [[say:${NAME} 已出院]]`);
       expect(r.result!.includes('⟦L3⟧') && r.result!.includes('⟦/L3⟧')).toBe(true);
       expect(r.result).not.toContain(NAME);
+      // Security review M3: the delivery is recorded on the parent; a route that is no longer all in the domain ends it.
+      const wrapped = async () => (await s.owner.withOwner((tx) => tx.query<{ l3_wrapped_at: Date | null; status: string }>('select l3_wrapped_at, status from sessions where id = $1', [p.id]))).rows[0]!;
+      expect((await wrapped()).l3_wrapped_at).not.toBeNull();
+      const other = await s.session(x, s.A); // never received mode B: untouched
+      try {
+        expect((await s.setConfig(s.A, { modelRoute: { executor: 'cloud-exec' } })).statusCode).toBe(200);
+        await expect.poll(async () => (await wrapped()).status, { timeout: 10_000 }).toBe('closed');
+        expect((await s.owner.withOwner((tx) => tx.query<{ status: string }>('select status from sessions where id = $1', [other.id]))).rows[0]!.status).toBe('active');
+        expect((await s.audits('session.closed')).find((a) => a.target === p.id)?.after).toMatchObject({ code: 'l3-route-locked' });
+      } finally {
+        expect((await s.setConfig(s.A, { modelRoute: { executor: 'local-exec' } })).statusCode).toBe(200);
+      }
     });
   });
 
@@ -174,6 +189,29 @@ describe('NFR-SEC-001 执行者隔离', () => {
       const running = (await s.owner.withOwner((tx) => tx.query<{ n: number }>("select count(*)::int as n from executor_tasks where member_id = $1 and status in ('starting', 'running', 'sealing')", [s.ids.x]))).rows[0]!.n;
       expect(running).toBeLessThanOrEqual(4);
     });
+  });
+
+  it('REQ-SES-006 执行者回合中需要审批的操作被拒绝（共享实例父会话，经真实 auth_tool_context）', async () => {
+    const p = await s.session(x, s.A);
+    const ends = async () => (await s.eventsOf(p.id)).filter((e) => e.type === 'turn.end').length;
+    const before = await ends();
+    // A result delivered as an executor turn whose text makes the scripted model call a write tool (needs approval).
+    expect(await s.deps.sessions.deliver(s.tenantId, p.id, '[古灵执行者 #1] 结果：[[call:mcp__guling__rec_note_save {"text":"合成"}]]', 'executor', { executorId: crypto.randomUUID(), mode: 'A' })).toBe(true);
+    await expect.poll(ends, { timeout: 15_000 }).toBe(before + 1);
+    // The data plane read the turn's source from auth_tool_context (the marker the server wrote): refused, nothing created.
+    const decision = (await s.eventsOf(p.id)).filter((e) => e.type === 'pep.decision').at(-1);
+    expect(decision).toMatchObject({ tool: 'rec_note_save', decision: 'deny', reason: '执行者回合中不能再委派或发起需要审批的操作' });
+    const approvals = (await s.owner.withOwner((tx) => tx.query<{ n: number }>('select count(*)::int as n from approvals where session_id = $1', [p.id]))).rows[0]!.n;
+    expect(approvals).toBe(0);
+    expect(s.seen.filter((c) => c.context.sessionId === p.id && c.tool === 'note_save')).toEqual([]);
+    // The marker is cleared with the turn; a human turn asks for the approval as before.
+    expect((await s.owner.withOwner((tx) => tx.query<{ turn_id: string | null; turn_origin: string | null }>('select turn_id, turn_origin from sessions where id = $1', [p.id]))).rows[0]).toEqual({ turn_id: null, turn_origin: null });
+    await s.call(x, p.id, 'rec_note_save', { text: '合成' });
+    expect((await s.owner.withOwner((tx) => tx.query<{ n: number }>('select count(*)::int as n from approvals where session_id = $1', [p.id]))).rows[0]!.n).toBe(1);
+  });
+
+  it('REQ-KER-003 执行者 AGENTS.md 不含 L3 标记字符（执行者宿主一侧）', () => {
+    for (const w of s.executorWork!) expect(w.instructions).not.toMatch(/[⟦⟧]/u);
   });
 
   it('REQ-KER-003 执行者 AGENTS.md 只含固定文本（执行者宿主一侧）', () => {

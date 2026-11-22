@@ -28,6 +28,7 @@ paths:
         `approvalId` 由 data-plane 预先生成，作为幂等键：同一 `approvalId` 已存在时直接返回该待办（规格 010）。
         `write` 类在同一事务中保存写操作参数（`tool_writes`）并写审计。
         规格 020：标题、问题、候选答案与写操作参数以租户列 DEK 加密后入库；租户密钥不可用时返回 503 `crypto-unavailable`，什么也不写。
+        规格 024 AC23（安全审查 M1，2026-11-23）：上下文是执行者会话，或该会话当前回合由执行者结果开启时，403 `executor-turn-restricted`，什么也不建。
       requestBody:
         required: true
         content:
@@ -103,6 +104,7 @@ paths:
         server **以数据库中的会话行判定根会话**，不使用 `context.parentSessionId`：调用者会话行的 `parent_session_id` 非空即 403 `executor-nested`。
         执行者只在执行者池中运行（池键：租户、空间、内核版本、执行模型路由；评测运行另加 `eval:<runId>`），不在父会话实例上，任何父会话类别都一样。
         父会话在创作实例或试跑池实例上 409 `executor-unsupported-instance`；父会话当前回合来源为执行者 403 `executor-turn-restricted`；
+        父会话不在本 server 已知的回合中（来源未知，安全审查 L4）503 `executor-unavailable`；限额先粗查、在取得池名额之前即可 429（安全审查 L5）；
         同一人工回合内委派超过 `MAX_DELEGATIONS_PER_HUMAN_TURN`（4）次 429 `executor-delegation-limit`；
         同时运行的执行者每父会话 > 2、每成员 > 4，或每父会话累计 > 20 时 429 `executor-limit`；执行者池没有可用名额、执行者宿主正为其他租户服务、
         实例正在排空或恢复中 503 `executor-unavailable`（不排队）。`task` 作为执行者会话的第一条用户消息投递，从不写入工作目录（AC29）。
@@ -141,7 +143,7 @@ paths:
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '404': { $ref: '#/components/responses/Error' }
         '409':
-          description: '`executor-unsupported`、`executor-not-configured`、`executor-route-not-in-domain`、`executor-unsupported-instance`、`executor-id-conflict`'
+          description: '`executor-unsupported`、`executor-not-configured`、`executor-unsupported-instance`、`executor-id-conflict`；`executor-route-not-in-domain` 为预留码（执行者池起不再产生）'
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '429':
           description: '`executor-limit`、`executor-delegation-limit`'

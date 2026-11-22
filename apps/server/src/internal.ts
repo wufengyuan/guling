@@ -54,6 +54,9 @@ export async function buildInternalApp(deps: ServerDeps, options: { logLevel?: s
       createApproval: async (req, reply) => {
         const b = req.body as Body;
         await live(b.context);
+        // Spec 024 AC23 / security review M1: the server's own check — no approval from an executor session or in a turn
+        // opened by an executor's result, whatever the data plane decided.
+        if ((b.context.parentSessionId ?? null) !== null || deps.sessions.turnOf(b.context.sessionId)?.origin === 'executor') throw new DomainError('forbidden', '执行者回合中不能再委派或发起需要审批的操作', { publicCode: 'executor-turn-restricted' });
         const a =
           b.kind === 'question'
             ? await deps.approvals.ask(b.context, { question: b.question!, ...(b.options ? { options: b.options } : {}) }, b.approvalId)

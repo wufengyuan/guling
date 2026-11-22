@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile, executorModelRouting, missingCapabilities, withInstanceSecrets, type HarnessEvent, type PermissionHandler, type KernelAdapter, type KernelDriver, type LaunchPlan, type StdioChannel, type ToolMount } from '@guling/kernel-port';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
-import { CREDENTIAL_HEADER, credentialLabel, markedValues, startToolServer, type ContractToolServer } from './tool-server.ts';
+import { CREDENTIAL_HEADER, credentialLabel, markedText, markedValues, startToolServer, type ContractToolServer } from './tool-server.ts';
 
 export interface ContractFactory {
   adapter: KernelAdapter;
@@ -441,7 +441,11 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
         const s = await pool!.driver.openSession({ workingDirectory: execDir(), toolMounts: rig.mount(newCredential()) });
         const tool = factory.adapter.mountedToolName(MOUNT, 'marked');
         const from = rig.sim.requests.length;
-        const calls = [0, 1, 2, 3].map((i) => `[[call:${tool} {"i":${i},"kib":12}]]`).join(' ');
+        // Kernel review M2: at least 48 KiB of marked results in one turn (4 × 13 KiB; the cap is checked before each call,
+        // so an executor can receive 48 KiB plus one more result).
+        const kib = 13;
+        expect([0, 1, 2, 3].reduce((n, i) => n + Buffer.byteLength(markedText(i, kib), 'utf8'), 0)).toBeGreaterThanOrEqual(48 * 1024);
+        const calls = [0, 1, 2, 3].map((i) => `[[call:${tool} {"i":${i},"kib":${kib}}]]`).join(' ');
         expect((await pool!.driver.prompt(s.sessionId, `${calls} [[say:marked-done]] marked-run`)).stopReason).toBe('end_turn');
         const requests = rig.sim.requests.slice(from).filter((r) => JSON.stringify(r.body).includes('marked-run'));
         // Request j (j ≥ 1) follows tool results 0 … j−1: each must still carry every marker and marked value verbatim.
@@ -449,7 +453,7 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
         for (const [j, r] of requests.entries()) {
           const body = JSON.stringify(r.body);
           for (let i = 0; i < Math.min(j, 4); i++) {
-            for (const v of markedValues(i, 12)) expect(body.includes(`⟦L3⟧${v}⟦/L3⟧`), `request ${j} value ${v}`).toBe(true);
+            for (const v of markedValues(i, kib)) expect(body.includes(`⟦L3⟧${v}⟦/L3⟧`), `request ${j} value ${v}`).toBe(true);
             checked++;
           }
         }
@@ -488,6 +492,59 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
         }
       });
 
+      // Security review M3 (observation): a parent that received mode-B results (marked values in USER messages) keeps
+      // working until the kernel's long-context handling triggers. Recorded: whether a summarisation request is made (its
+      // last message asks the model to condense the conversation), and that no request — the summarisation request
+      // included — carries a value without its markers. The summary itself is written by the model: outside the kernel's
+      // guarantee and not verified here (the scripted model's reply is not accepted as a checkpoint); the server's route
+      // lock covers it (kernel-surface.md).
+      it('REQ-KER-003 父会话收到方式 B 后经内核压缩标记仍在（含摘要阶段）', async () => {
+        const small = KernelProfile.parse({ modelGateway: { baseUrl: rig.sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: EXEC, contextWindow: 8192 }], defaultModel: EXEC } });
+        const id = `contract-mb-${randomBytes(3).toString('hex')}`;
+        const plan = withInstanceSecrets(factory.adapter.plan({ instanceId: id, profile: small }), keyFor(id));
+        const driver = await factory.adapter.connect(await factory.launch(plan, SECRETS), small);
+        try {
+          const s = await driver.openSession({ workingDirectory: execDir(), toolMounts: rig.mount(newCredential()) });
+          const tool = factory.adapter.mountedToolName(MOUNT, 'marked');
+          const from = rig.sim.requests.length;
+          const rounds = [20, 21, 22, 23, 24, 25, 26, 27];
+          const outcomes: string[] = [];
+          for (const i of rounds) {
+            // A delivered mode-B result (user message, every value marked), then a tool result in the same turn.
+            const text = `[古灵执行者 #${i}] 结果：${markedText(i, 6)} [[call:${tool} {"i":${i + 100},"kib":4}]] [[say:mb-ack-${i}]] mb-run`;
+            outcomes.push(await driver.prompt(s.sessionId, text).then((r) => r.stopReason, (e: unknown) => `rejected:${String(e).slice(0, 80)}`));
+          }
+          const all = rounds.flatMap((i) => [...markedValues(i, 6), ...markedValues(i + 100, 4)]);
+          const requests = rig.sim.requests.slice(from);
+          const SUMMARY = /summar|compact|condense|总结|摘要|压缩|概括/iu;
+          const perRequest = requests.map((r) => {
+            const body = JSON.stringify(r.body);
+            const msgs = (r.body.messages ?? []) as { role: string; content?: unknown }[];
+            const last = msgs.at(-1);
+            const lastText = JSON.stringify(last?.content ?? '');
+            const continuation = body.includes('mb-run');
+            return {
+              chars: body.length,
+              messages: msgs.length,
+              continuation,
+              summaryLike: !continuation || SUMMARY.test(lastText),
+              valuesPresent: all.filter((v) => body.includes(v)).length,
+              valuesWithoutMarkers: all.filter((v) => body.includes(v) && !body.includes(`⟦L3⟧${v}⟦/L3⟧`)).length,
+              // The last message's role and opening (synthetic text only) — how a summarisation request would show itself.
+              last: `${last?.role ?? '-'}:${lastText.replace(/⟦L3⟧SYN-L3-[\d-]+⟦\/L3⟧/gu, '<v>').slice(0, 120)}`,
+            };
+          });
+          const summaries = perRequest.filter((r) => r.summaryLike).length;
+          console.log(JSON.stringify({ contract: 'executor-mode-b-parent', kernel: factory.adapter.descriptor.kind, contextWindow: 8192, outcomes, summaryRequests: summaries, maxChars: Math.max(...perRequest.map((r) => r.chars)), requests: perRequest }));
+          expect(requests.length).toBeGreaterThan(0);
+          // Whatever the kernel keeps of a marked value — user message or tool result, before or after compaction — it keeps
+          // with its markers; values in a model-written summary (if any) are counted the same way.
+          expect(perRequest.every((r) => r.valuesWithoutMarkers === 0)).toBe(true);
+        } finally {
+          await driver.shutdown().catch(() => undefined);
+        }
+      });
+
       it('REQ-KER-003 共享基线实例同时挂载 guling 与数据挂载', async () => {
         const data = await startToolServer({ toolNames: ['syn_query', 'syn_count'] });
         try {
@@ -501,8 +558,12 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
           expect(seen.filter((t) => !prefixes.some((p) => t.startsWith(p)) && !factory.adapter.nativeTools.includes(t))).toEqual([]);
           await pool!.driver.prompt(s.sessionId, `[[call:${factory.adapter.mountedToolName('synth-data', 'syn_count')} {}]]`);
           expect(data.calls.map((c) => c.tool)).toEqual(['syn_count']);
-          // No third-party row: the pool instance's plan is the baseline composition (the data mount exists only per session).
+          // No third-party row: the pool instance's plan is the baseline composition (the data mount exists only per session) —
+          // the same files, command and arguments as an ordinary shared instance's plan (kernel review low: compared with it).
           expect(JSON.stringify(pool!.plan.files)).not.toContain('synth-data');
+          const baseline = factory.adapter.plan({ instanceId: pool!.plan.instanceId, profile });
+          expect(pool!.plan.files.map((f) => f.path).toSorted()).toEqual(baseline.files.map((f) => f.path).toSorted());
+          expect({ command: pool!.plan.command, args: pool!.plan.args, dirs: pool!.plan.dirs }).toEqual({ command: baseline.command, args: baseline.args, dirs: baseline.dirs });
           await pool!.driver.closeSession(s.sessionId);
         } finally {
           await data.close();

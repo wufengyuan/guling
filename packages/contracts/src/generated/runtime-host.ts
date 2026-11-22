@@ -82,6 +82,8 @@ export interface paths {
          * 删除不属于任何未结束执行者的工作目录（规格 024 AC31，审查修订 L6）
          * @description 只在 `HOST_CLASS=executor` 时启用。server 每 10 分钟（及启动收尾后）以未结束执行者的完整清单调用（server 不可达即不调用，宿主不自行删除）；
          *     宿主以 `lstat` 遍历 `executor-work/<租户>/<执行者>`，不跟随链接，删除清单之外的目录与任何非目录项。
+         *     安全审查 L8（2026-11-23）：`before` 必填（毫秒时间戳；server 取读取清单前 60 秒）；租户目录内最后修改时间不早于
+         *     `min(before, 本请求开始时间)` 的条目一律保留（可能属于读取清单之后才创建的执行者），留到下一次清理。
          *
          */
         post: operations["purgeExecutorWork"];
@@ -866,6 +868,8 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @description 只删除最后修改早于此时刻（毫秒时间戳）的条目 */
+                    before: number;
                     keep: {
                         /** Format: uuid */
                         tenantId: string;

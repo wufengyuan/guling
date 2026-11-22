@@ -43,6 +43,8 @@ status: draft
 | 0032_national_crypto | 国密模式第一部分（规格 021，ADR-0026；规格写作 0021，合入时改号——0021 已被规格 036 占用，0022–0031 为阶段 9 与 P1）：`pgcrypto` 移入专用模式（撤销 PUBLIC），所有者函数 `guling_sm3` 与按行标识分派的 `guling_digest`；平台表 `platform_crypto_suite`（单行，**无 `tenant_id`、不启用 RLS**：它是部署级事实，不属于任何租户；应用角色只读，写入只经所有者函数 `crypto_suite_init` / `crypto_suite_finalize` 与切换过程，删除与截断被触发器拒绝；有租户的数据卷由迁移插入 `intl`）；`audit_events.alg` 允许 `sm3` 与链触发器、保留类型 `audit.alg-switched`；检查点与断点确认的 `hash_alg` 与覆盖规则；`tenant_data_keys` 的 `alg = 2` 包装前缀与 `dek_insert` 按套件；`tenants.handle_scheme` 与 `handle_scheme_pin()`；`members.idp_subject_alg`；`kernel_instances.model_key_alg`，`auth_model_instance` 以 0028 的定义为起点增加 `model_key_alg`、`legacy_ok`；切换过程 `ops_crypto_switch_to_sm` 在第二部分前以 `crypto.sm-not-enabled` 拒绝。全部新列 L1、不加密 |
 | 0033_keyed_digests_free_text | 规格 021 第一部分审查修订（只改注释与数据）：`approvals.kernel_input_sha256` 自此存放租户 HMAC（T024；迁移时未决定的内核权限待办置为过期）；`data_tools.observed`、`data_sources.disabled_reason` 改标 L2（T025，外部自由文本），`data_tools.observed_signature` 注明随套件的杂凑 |
 | 0038_handle_disclosures | 句柄显示（规格 023，ADR-0028）：`handle_disclosures`（披露记录，文本复合主键，随会话级联删除，无 delete 授权）、`handle_reveal_budget`（每成员每句柄的去重预算，超过 24 小时的行由数据平面删除），两表 RLS 并只授予 `guling_dataplane`；`guling_dataplane` 另得 `session_events` 的 `tenant_id, session_id, seq, type, created_at`（不含 `payload`）、`kernel_instances` 的 `tenant_id, id, instance_class, trial`、`kernel_credentials` 的 `tenant_id, session_id, parent_session_id`（不含杂凑）的列级 select；只读 security definer 函数 `reveal_data_tool`（租户取自 `app.tenant_id`，只授予数据平面）。不重建 `auth_tool_context`。 |
+| 0039_executor_sessions | 执行者会话（规格 024 批次 A）：`sessions.parent_session_id`、`sessions.turn_origin`、`executor_tasks`、`kernel_instances.executor_routing`、执行者放置触发器收紧、`auth_tool_context` 执行者闸门、`ops_executors_to_expire` / `ops_executors_unfinished`、`sessions_to_purge` / `purge_session` 处理子会话（见"执行者"一节） |
+| 0043_executor_review_fixes | 规格 024 安全审查修订：`executor_tasks` 的 server insert 改为列级；`sessions.l3_wrapped_at`（路由锁）；共享实例会话也写回合标记（无 DDL） |
 
 ### preset 的外键（规格 036 设计第 12 节）
 
@@ -55,6 +57,15 @@ status: draft
 | `preset_drafts.preset_id`、`preset_drafts.published_revision_id` | set null（只置空该列） |
 
 L3 自由文本列（会话标题、事件载荷）的列级加密随步骤 4.3b（规格 020，OpenBao 信封加密）落地；在此之前为明文存储，只有行级安全、按服务的列级授权（data-plane 读不到除 `tool_writes.args / result` 外的 L3 列，步骤 4.3a）与数据库网络隔离（只对 app 网段开放、`pg_hba` 按来源）作为补偿，登记为残余风险 R12（[11 风险](../02-architecture/arc42/11-risks.md)）。生产部署要求启用数据盘加密（见[运维文档](../07-operations/README.md#配置项)）。
+
+## 执行者（规格 024，步骤 4.10a；迁移 0039、0042、0043）
+
+- **子会话**：`sessions.parent_session_id`（根会话为空，创建后不可改）；触发器 `sessions_child_matches_parent` 要求子会话与父会话同租户、同成员、同空间、同用途，实例类别为 `executor`，父会话本身是根会话（深度 1）。server 对该列只有列级 insert（0042），没有 update。
+- **回合标记**：`sessions.turn_id / turn_started_at / turn_seen_at / turn_origin`。个人实例与共享实例的会话都由 server 在回合开始时写、结束时清（0043 起共享实例也写，安全审查 M1）；`auth_tool_context` 在有回合时返回 `turn_origin`（缺省 `human`），数据平面据此拒绝执行者回合中的委派与需要审批的操作。
+- **`sessions.l3_wrapped_at`**（0043）：父会话首次收到方式 B 结果的时间；只设一次。server 在模型目录或空间路由变化后，对仍活动、且路由中有可能出域模型的这类会话执行系统关闭（`l3-route-locked`，路由锁）。
+- **`executor_tasks`**（RLS force）：执行者编号、父 / 子会话、序号、成员、空间、模型与路由方式、创建时的域内判定、委派工具子集、发起的人工回合、状态与截止时间、结束原因与封装统计（方式、替换数、是否截断、行数）、`l3_served_at` / `ledger_epoch` / `unverifiable_at`。不含 `task`、模型输出与工具结果。
+- **授权**：server（`guling_app`）select；insert 为列级（0043，只含创建时的列）；update 只含状态与结束列。数据平面（`guling_dataplane`）select，update 只含 `l3_served_at`、`ledger_epoch`、`unverifiable_at`（`markServed` 与 `tool.called` 审计同一事务）。`ops_executors_to_expire` / `ops_executors_unfinished` 为跨租户清扫函数，只返回编号，只授予 `guling_app`。
+- **清理**：`sessions_to_purge` 只返回根会话，`purge_session` 先删子会话。执行者工作目录不在数据库中（执行者宿主的 `executor-work` 卷，见运维文档）。
 
 ## 数据库角色
 

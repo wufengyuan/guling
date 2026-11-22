@@ -346,10 +346,13 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
         if (hostClass !== 'executor' || dir === undefined) return send(res, 404, { code: 'not-found', message: '接口不存在' });
         try {
           if (url.pathname === '/executor-work/purge' && req.method === 'POST') {
-            const body = (await readJson(req, 2_000_000)) as { keep?: unknown };
+            const started = Date.now();
+            const body = (await readJson(req, 2_000_000)) as { keep?: unknown; before?: unknown };
             const keep = Array.isArray(body.keep) && body.keep.length <= 10_000 && body.keep.every((k) => k !== null && typeof k === 'object' && typeof (k as { tenantId?: unknown }).tenantId === 'string' && typeof (k as { executorId?: unknown }).executorId === 'string') ? (body.keep as { tenantId: string; executorId: string }[]) : undefined;
-            if (keep === undefined || Object.keys(body).length !== 1) return send(res, 400, { code: 'invalid', message: '请求参数无效' });
-            const removed = purgeExecutorWork(dir, keep);
+            const before = body.before;
+            if (keep === undefined || !Number.isSafeInteger(before) || (before as number) < 0 || Object.keys(body).some((k) => k !== 'keep' && k !== 'before')) return send(res, 400, { code: 'invalid', message: '请求参数无效' });
+            // Security review L8: never later than this request's own start (a cutoff in the future keeps nothing safe).
+            const removed = purgeExecutorWork(dir, keep, Math.min(before as number, started));
             if (removed > 0) log({ msg: 'executor work purged', removed, hostClass });
             return send(res, 200, { removed });
           }

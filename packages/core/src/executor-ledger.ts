@@ -20,8 +20,12 @@ export const EXECUTOR_LIMITS = {
 /** The marker form of an L3 value (AC7): only the data plane writes it. */
 export const markL3 = (value: string): string => `${L3_OPEN}${value}${L3_CLOSE}`;
 
-/** U+27E6 / U+27E7 neutralised to `[` / `]` (AC7: every connector string, every session). */
-export const neutraliseMarkers = (text: string): string => text.replace(/⟦/g, '[').replace(/⟧/g, ']');
+/**
+ * U+27E6 / U+27E7 neutralised to `[` / `]` (AC7: every connector string, every session) — also in their `\uXXXX` escape
+ * form (security review L2: the gateway decodes those escapes before its `l3-marker` rule, so an escaped bracket in a
+ * connector string must not become a marker on that view).
+ */
+export const neutraliseMarkers = (text: string): string => text.replace(/⟦|\\u27e6/giu, '[').replace(/⟧|\\u27e7/giu, ']');
 
 /** `neutraliseMarkers` over every string value and key of a JSON-like value. */
 export function neutraliseValue(value: unknown): unknown {

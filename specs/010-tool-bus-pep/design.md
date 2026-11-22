@@ -247,3 +247,6 @@ redact(structured: unknown, tool, allowedLevel): { value: unknown; redacted: num
 
 `pnpm check`、`pnpm test:isolation`、`pnpm test:contract`、`pnpm bench:pep`、`pnpm stack:up && pnpm stack:smoke`、`pnpm e2e`。
 - 2026-11-16 注记（规格 038 / 步骤 6.4）：插件目录（`PluginCatalog`）与运维连接器目录分开刷新；`mcpRpc` 对所有连接器禁止重定向并按流限制字节数（4 MiB，插件 256 KiB / 目录 128 KiB）；`catalog.tool-skipped` 等日志中的连接器字符串去掉控制字符并截断到 64 个字符（`logSafe`）；`CONNECTORS` 拒绝 `p-` 前缀。
+- 2026-11-23 注记（规格 024，步骤 4.10a，ADR-0029）：
+  - `auth_tool_context` 对执行者凭据返回执行者闸门字段（执行者编号、委派工具子集、执行模型及其目录 `egress` / `backend`、是否交出过 L3、台账纪元）与回合来源 `turn_origin`；父会话的用途、preset 快照与插件草稿取自根会话（迁移 0039）；共享实例会话也写回合标记，回合来源对共享与个人实例一致（安全审查 M1，迁移 0043）；
+  - 每个连接器字符串（任何会话）把 U+27E6 / U+27E7 及其 `\uXXXX` 转义形式中和为 `[` / `]`；带 L3 标记的参数不发往未声明在域内的连接器（`l3-marker-args`）；`delegate_executor` 为平台内置工具（规格 024 AC2）。

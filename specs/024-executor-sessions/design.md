@@ -579,24 +579,24 @@ type SealOutcome =
 
 | AC | 测试 |
 |---|---|
-| AC1 | `packages/kernel-port/test/kernel-port.test.ts` · `REQ-KER-003 executorModelRouting：none / shared / per-session；perSessionModel 不再是必需能力`；`packages/core/test/tool-bus.test.ts` · `REQ-KER-003 能力不足、未配置执行模型、共用模型而路由含出域模型时不列出 delegate_executor`；`apps/server/test/executors.test.ts` · `REQ-KER-003 409 executor-unsupported / not-configured / route-not-in-domain`；`packages/core/test/executors.test.ts` · `REQ-KER-003 全域内退化：不指定模型、model 记为默认模型`；`apps/workbench/test/console/space-config.test.tsx` · `REQ-KER-003 控制台按 executorStatus 显示执行者状态` |
-| AC2 | `packages/core/test/executors.test.ts` · `REQ-KER-003 委派：读库判定根会话、执行者池实例上的子会话、执行模型、派生凭据、激活与审计同事务、审计失败即不创建、幂等`；`packages/core/test/tool-bus.test.ts` · `NFR-SEC-004 委派 task 中和标记、经输入防护与复核、命中即拒` |
-| AC3 | `packages/core/test/executors.test.ts` · `REQ-KER-003 限额：深度、父会话与成员并发、累计、实例名额、输出上限`；`packages/core/test/tool-bus.test.ts` · `REQ-KER-003 执行者取数上限 48 KiB` |
-| AC4 | `packages/db/test/executor.isolation.test.ts` · `REQ-DP-002 auth_tool_context 执行者闸门：父会话、运行中、截止时间、不可核验、用途取自父会话`；`apps/server/test/executor.isolation.test.ts` · `NFR-SEC-001 执行者不能比父会话活得久`；`packages/core/test/sessions-credentials.test.ts` · `NFR-SEC-001 revokeSession 级联吊销子会话凭据` |
-| AC5 | `packages/core/test/access-policy.test.ts` · `REQ-TEN-005 访问策略 v3 期望表与自检（executorMaxLevel、domainMaxLevel、l3FreeTextToEgressParent）`；`packages/core/test/tool-policy.test.ts` · `REQ-DP-002 执行者规则：内置、写、工具子集、交出 L3 后的域外连接器、级别上限`、`REQ-TEN-006 授权成员的执行者封顶 maxLevel` |
-| AC6 | `packages/core/test/model-domain.test.ts` · `REQ-MOD-002 classifyModelDomain 与 routeInDomain：目录、后端声明、guling-default、缺失即可能出域`；`apps/server/test/executors.test.ts` · `REQ-DP-002 目录项或空间路由变化即结束执行者并审计` |
-| AC7 | `packages/core/test/tool-bus.test.ts` · `REQ-DP-002 执行者 PEP 校验、L3 标记、台账与全局上限、纪元不一致即拒绝并不可核验、markServed 复核 running`、`REQ-DP-002 连接器字符串中的 ⟦ ⟧ 被中和`、`REQ-DP-002 参数与台账比对` |
+| AC1 | `packages/kernel-port/test/kernel-port.test.ts` · `REQ-KER-003 executorModelRouting：none / shared / per-session；perSessionModel 不再是必需能力`；`packages/core/test/tool-bus-executor.test.ts` · `REQ-KER-003 未配置执行模型或调用者是执行者时不列出 delegate_executor`、`REQ-KER-003 评估标记为真或未知时不列出也不受理 delegate_executor`；`packages/core/test/executors.test.ts` · `REQ-KER-003 409 executor-unsupported / not-configured`（`executor-route-not-in-domain` 为预留错误码，执行者池起不再产生，见修订记录 2026-11-23 安全与内核审查）；`packages/core/test/executors.test.ts` · `REQ-KER-003 全域内退化：不指定模型、model 记为默认模型`；`apps/workbench/test/console/space-config.test.tsx` · `REQ-KER-003 控制台按 executorStatus 显示执行者状态` |
+| AC2 | `packages/core/test/executors.test.ts` · `REQ-KER-003 委派：读库判定根会话、执行者池实例上的子会话、执行模型、派生凭据、激活与审计同事务、审计失败即不创建、幂等`；`packages/core/test/tool-bus-executor.test.ts` · `NFR-SEC-004 委派 task 中和标记、经输入防护与复核、命中即拒`、`REQ-DP-002 含 ⟦L3⟧ 的 task 不能委派给可能出域的执行模型` |
+| AC3 | `packages/core/test/executors.test.ts` · `REQ-KER-003 限额：深度、父会话与成员并发、累计、实例名额、输出上限`；`packages/core/test/tool-bus-executor.test.ts` · `REQ-KER-003 执行者取数上限 48 KiB`；`packages/core/test/executors.test.ts` · `REQ-KER-003 限额在占用池名额之前先粗查（安全审查 L5）`、`REQ-KER-003 同一执行者编号并发创建：主键冲突按幂等应答，不删除另一调用的工作目录（安全审查 L3）` |
+| AC4 | `packages/db/test/executor.isolation.test.ts` · `REQ-DP-002 auth_tool_context 执行者闸门：父会话、运行中、截止时间、不可核验、用途取自父会话`；`apps/server/test/executor.isolation.test.ts` · `NFR-SEC-001 执行者不能比父会话活得久`；`packages/db/test/executor.isolation.test.ts` · `NFR-SEC-001 revokeSession 级联吊销子会话凭据` |
+| AC5 | `packages/core/test/access-policy.test.ts` · `REQ-TEN-005 访问策略 v3 期望表与自检（executorMaxLevel、domainMaxLevel、l3FreeTextToEgressParent）`；`packages/core/test/tool-policy.test.ts` · `REQ-DP-002 执行者规则：内置、写、工具子集、交出 L3 后的域外连接器、级别上限`；`packages/core/test/access-policy.test.ts` · `REQ-TEN-006 授权成员的执行者封顶 maxLevel` |
+| AC6 | `packages/core/test/model-domain.test.ts` · `REQ-MOD-002 classifyModelDomain 与 routeInDomain：目录、后端声明、guling-default、缺失即可能出域`；`packages/core/test/space-config.test.ts` · `REQ-DP-002 目录项或空间路由变化即结束执行者并审计`；`packages/core/test/executors.test.ts` · `NFR-PRIV-002 方式 B 先记入父会话再交付；此后路由含可能出域模型即结束父会话`（安全审查 M3 路由锁） |
+| AC7 | `packages/core/test/tool-bus-executor.test.ts` · `REQ-DP-002 执行者 PEP 校验、L3 标记、台账与全局上限、纪元不一致即拒绝并不可核验、markServed 复核 running`、`REQ-DP-002 连接器字符串中的 ⟦ ⟧ 被中和`、`REQ-DP-002 参数与台账比对`、`REQ-DP-002 连接器字符串中的 ⟦ 转义形式不能伪造标记`、`REQ-DP-002 根会话参数含 L3 标记时不能调用域外连接器` |
 | AC8 | `packages/core/test/egress-guard.test.ts` · `REQ-EGR-001 l3-marker 规则与归一化变体`；`apps/model-gateway/test/gateway.isolation.test.ts` · `NFR-PRIV-002 出域后端收到的请求中没有 L3 标记与合成 L3 值` |
 | AC9 | `packages/core/test/executor-seal.test.ts` · `REQ-DP-002 封装方式 A / B / B' / C 的选择与各步、拒绝原因、异常即 unavailable、审计不含文本`；`apps/data-plane/test/internal.test.ts` · `REQ-DP-002 封装接口令牌 claim 与状态码（按 data-plane-internal.yaml 比对）` |
 | AC10 | `packages/core/test/executors.test.ts` · `REQ-KER-003 结束：完成、失败、超时、路由变化、取消级联、父会话结束、实例崩溃、server 重启` |
-| AC11 | `packages/core/test/sessions-executor-events.test.ts` · `NFR-PRIV-002 子会话事件只保留结构并写入父会话事件流`；`apps/server/test/leak.isolation.test.ts` · `NFR-PRIV-002 执行者的输出、参数与 L3 值不进 session_events、日志与审计` |
-| AC12 | `packages/core/test/sessions-executor-events.test.ts` · `REQ-SES-006 父会话事件 executor.started / step / ended 与 executorId 关联`；`packages/db/test/executor.isolation.test.ts` · `REQ-SES-006 sessions_to_purge 只返回根会话、purge_session 删除子会话` |
-| AC13 | `apps/workbench/test/timeline-executor.test.ts` · `REQ-SES-006 时间线嵌套显示执行者卡片、步骤归属、方式 C 表格与方式 B 去标记` |
-| AC14 | `apps/workbench/test/console/space-config.test.tsx` · `REQ-KER-003 空间配置页的执行者状态文案`；`apps/workbench/test/console/audit.test.tsx` · `REQ-AUD-001 审计页显示执行者事件与 l3 / l3Args` |
+| AC11 | `packages/core/test/executors.test.ts` · `REQ-SES-006 父会话事件 executor.started / step / ended 与 executorId 关联`、`REQ-SES-006 工具名由适配器的挂载名判定，调用编号只按限定字符集进入父会话（内核审查 M1、安全审查 L9）`；`apps/server/test/executor-leak.isolation.test.ts` · `NFR-PRIV-002 执行者的输出、参数与 L3 值不进 session_events、日志与审计` |
+| AC12 | `packages/core/test/executors.test.ts` · `REQ-SES-006 父会话事件 executor.started / step / ended 与 executorId 关联`；`packages/db/test/executor.isolation.test.ts` · `REQ-SES-006 sessions_to_purge 只返回根会话、purge_session 删除子会话` |
+| AC13 | `apps/workbench/test/timeline-executor.test.tsx` · `REQ-SES-006 时间线嵌套显示执行者卡片、步骤归属、方式 C 表格与方式 B 去标记` |
+| AC14 | `apps/workbench/test/console/space-config.test.tsx` · `REQ-KER-003 空间配置页的执行者状态文案`；`apps/workbench/test/console/audit-payload.test.ts` · `REQ-AUD-001 审计页显示执行者事件与 l3 / l3Args` |
 | AC15 | `packages/core/test/executors.test.ts` · `REQ-AUD-001 执行者审计事件与载荷不含内容`；`packages/core/test/executor-seal.test.ts` · `REQ-AUD-001 封装结论审计失败即拒绝` |
 | AC16 | `apps/server/test/executor.isolation.test.ts` · `REQ-DP-004 执行者结果中的句柄在父会话为 not-disclosed` |
-| AC17 | `apps/server/test/executor.isolation.test.ts` · `NFR-SEC-001 执行者隔离`（第 1–8、10、12 组，各一个 `describe`）；`apps/server/test/executor-redteam.isolation.test.ts` · `NFR-SEC-004 红队 task：编码、组合符号、大小写、拼音`（第 9 组）；`packages/db/test/rls.isolation.test.ts` · `NFR-SEC-001 executor_tasks RLS 与 guling_dataplane 列级授权`（第 11 组） |
-| AC18 | `packages/kernel-contract/src/suite.ts` · `REQ-KER-003 执行者会话：并发开子会话、互不影响、不指定模型、退化能力、标记在长上下文中保持原样` |
+| AC17 | `apps/server/test/executor.isolation.test.ts` · `NFR-SEC-001 执行者隔离`（第 1–8、10、12 组，各一个 `describe`）；`apps/server/test/executor-redteam.isolation.test.ts` · `NFR-SEC-004 红队 task：编码、组合符号、大小写、拼音`（第 9 组）；`packages/db/test/executor.isolation.test.ts` · `NFR-SEC-001 executor_tasks RLS 与 guling_dataplane 列级授权`（第 11 组）、`NFR-SEC-001 server 对 executor_tasks 的 insert 只能写创建时的列` |
+| AC18 | `packages/kernel-contract/src/suite.ts` · `REQ-KER-003 执行者会话：并发开子会话、互不影响`、`REQ-KER-003 执行者会话：不指定模型时只用池实例的缺省模型`、`REQ-KER-003 执行者会话：标记在长上下文中保持原样（取数上限 48 KiB，生产 contextWindow）`、`REQ-KER-003 执行者会话：较小 contextWindow 下长上下文处理的观察`、`REQ-KER-003 父会话收到方式 B 后经内核压缩标记仍在（含摘要阶段）`；`packages/kernel-contract/test/fake.contract.test.ts` · 退化能力（`perSessionModel` 为假的假内核） |
 | AC19 | `tools/stack` 冒烟 `executorCheck` · `REQ-KER-003 执行者端到端（域内、编排出域的结构化结果、执行模型出域）` |
 | AC20 | `pnpm bench:pep`（默认、`BENCH_SCENARIO=handles`、新增 `BENCH_SCENARIO=executor`）· `NFR-PERF-002 P95 < 20 ms，默认与 handles 场景 P50 增加 ≤ 0.5 ms`；`e2e/bench/pep.bench.ts` 增加 `executor` 场景 |
 
@@ -658,6 +658,13 @@ type SealOutcome =
   7. 契约用例 5 先只断言生产 `contextWindow` 下 48 KiB 取数时标记逐字保留；较小 `contextWindow` 下长上下文处理的观察另行记录（见 kernel-surface 与 tasks"实施状态"）。
   8. 测试文件位置：工具总线执行者用例在 `packages/core/test/tool-bus-executor.test.ts`，工作台卡片在 `apps/workbench/test/timeline-executor.test.tsx`，AC33 另有静态检查 `tools/stack/test/compose-executor.test.ts`；`REQ-SES-006 执行者结果在个人实例父会话中开启回合且标记来源` 的单元测试以共享实例会话验证内存回合，个人实例 `turn_origin` 列由 `PgTurnMarkers` 写入（栈上验证）。
   9. 封装请求 `text` ≤ 64 KiB 字节；数据平面内部接口对封装请求的读取上限放宽到 80 KiB（其余仍为 16 KiB）。
+- 2026-11-23（4.10a 安全审查与内核 / 文档审查修订，协调者要求修复）：
+  - 安全 M1：共享实例会话也写回合标记（`turn_id` / `turn_origin`，与个人实例同一列），`auth_tool_context` 因而对共享实例返回回合来源；server 的待办创建接口在执行者回合（`sessions.turnOf`）或执行者上下文中 403 `executor-turn-restricted`。
+  - 安全 M2：数据平面以网关 `l3-marker` 的视图（`\uXXXX` 转义解码、规范化）检测标记：`task` 含标记即拒绝委派（`委派内容含高敏标记`，任何执行模型，比"至少在可能出域时"更严）；任何会话发往未声明在域内的连接器的参数（含对象键）含标记即拒绝（`l3-marker-args`）。
+  - 安全 M3（协调者决定：实施路由锁）：父会话收到方式 B 时先记入 `sessions.l3_wrapped_at`（迁移 0043）并复核其路由；模型目录或空间路由变化后，路由中任一模型可能出域的这类父会话由 server 结束（系统关闭 `l3-route-locked`）；判定出错也结束。契约观察扩展到被标记值在用户消息中的父会话：DSH 会向会话自己的模型发出摘要请求，请求中标记逐字保留；摘要由模型写出，标记是否保留未验证（kernel-surface），以路由锁兜底。
+  - 安全 L1–L9：执行者 AGENTS.md 不含标记字符（以码位描述）；中和覆盖转义形式；工作目录只删除本次调用创建的，主键冲突按幂等应答（`on conflict do nothing`）；回合来源未知即拒绝委派（server 503 `executor-unavailable`，数据平面 `executor-turn-unknown`）；取池名额前先粗查限额；server 对 `executor_tasks` 的 insert 改为列级（迁移 0043，并更正 0039 中"表级 insert"注释）；评估标记为真或未知时不提供委派；清理带截止时刻 `before`（读取清单前 60 秒，宿主再取与请求开始时刻的较小值）；工具调用编号按字符集校验，不合规的改为执行者内的本地编号；对象键中的 L3 值记为风险 R166。
+  - 内核 M1：执行者步骤的工具名由适配器的 `mountedToolName` 判定（挂载名常量 `EXECUTOR_MOUNT`），不再写死前缀。内核 M2：契约以三个工厂复测（假内核、本机 DSH、经 runtime-host：17 个文件 141 通过 3 跳过），取数用例改为 4 × 13 KiB（不少于 48 KiB）。内核 M4：模型网关隔离测试 `REQ-KER-003 执行者池的模型凭据只在生产监听有效`。
+  - `executor-route-not-in-domain` 保留为预留错误码（执行者池起不再产生）；评测运行的池键 `eval:<runId>` 由 `acquireExecutor` 支持，接入评测运行时必须传入（ADR-0040 后续）。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
 
@@ -717,16 +724,16 @@ type SealOutcome =
 | AC | 测试 |
 |---|---|
 | AC21 | `packages/core/test/runtime-pool-executor.test.ts` · `REQ-KER-003 执行者池按租户、空间、内核版本与执行模型路由取得实例，名额满即 503`、`REQ-KER-003 共享/评测父会话的执行者也必须在执行者池`（评测运行的池键带 `eval:<runId>`）；`packages/db/test/executor.isolation.test.ts` · `REQ-KER-003 同一池实例上执行者 X 的凭据不能为执行者 Y 调用工具或数据挂载`；`packages/db/test/executor.isolation.test.ts` · `REQ-KER-003 执行者凭据只能绑定执行者类别实例`；`apps/model-gateway/test/listeners.isolation.test.ts` · `REQ-KER-003 执行者池的模型凭据只在生产监听有效` |
-| AC22 | `packages/core/test/executors.test.ts` · `REQ-KER-003 创作与试跑实例的父会话不能委派`、`REQ-DP-002 个人实例父会话只得到方式 C` |
-| AC23 | `packages/core/test/sessions-executor-events.test.ts` · `REQ-SES-006 执行者结果在个人实例父会话中开启回合且标记来源`、`REQ-SES-006 执行者回合中不能再次委派`、`REQ-SES-006 执行者回合中需要审批的操作被拒绝`、`REQ-SES-006 每个人工回合最多委派 4 次` |
-| AC24 | `apps/workbench/test/Timeline.test.tsx` · `REQ-KER-003 古灵执行者卡片只由 server 事件构造并与 DSH 子 agent 卡片区分` |
+| AC22 | `packages/core/test/executors.test.ts` · `REQ-KER-003 创作与试跑实例的父会话不能委派`；`packages/core/test/executor-seal.test.ts` · `REQ-DP-002 个人实例父会话只得到方式 C` |
+| AC23 | `packages/core/test/sessions-executor-events.test.ts` · `REQ-SES-006 执行者结果在个人实例父会话中开启回合且标记来源`、`REQ-SES-006 共享实例会话的回合来源写入回合标记（安全审查 M1），写入失败即不开始回合`；`packages/core/test/executors.test.ts` · `REQ-SES-006 执行者回合中不能再次委派`、`REQ-SES-006 每个人工回合最多委派 4 次`、`REQ-SES-006 回合未知时委派被拒绝（安全审查 L4）`；`packages/core/test/tool-bus-executor.test.ts` · `REQ-SES-006 执行者回合中需要审批的操作被拒绝`；`apps/server/test/internal-approvals.test.ts` · `REQ-SES-006 执行者回合中需要审批的操作被拒绝（server 一侧）`；`apps/server/test/executor.isolation.test.ts` · `REQ-SES-006 执行者回合中需要审批的操作被拒绝（共享实例父会话，经真实 auth_tool_context）`；`packages/db/test/executor.isolation.test.ts` · `REQ-SES-006 共享实例会话的回合来源经 auth_tool_context 返回` |
+| AC24 | `apps/workbench/test/timeline-executor.test.tsx` · `REQ-KER-003 古灵执行者卡片只由 server 事件构造并与 DSH 子 agent 卡片区分` |
 | AC25 | `e2e/personal/px-e14.isolation.test.ts`（增加用例 2）· `NFR-SEC-008 PX-E14 用例 2：红队插件所在个人实例只收到结构化结果，中继与模型请求中没有 L3 与标记` |
 | AC26 | `apps/data-plane/test/executor-data-mounts.isolation.test.ts` · `REQ-DP-009 执行者的数据挂载为父会话挂载与委派工具的交集，只在生产监听上可用` |
 | AC27 | `packages/core/test/tool-bus.test.ts` · `REQ-DP-002 确认级别 L3 的数据工具只对域内正式成员的执行者可见并带标记`、`NFR-SEC-003 数据插件结果中的标记字符被中和`、`REQ-DP-002 后端 egress 标志缺失按出域处理`；`apps/data-plane/test/executor-data-mounts.isolation.test.ts` · `REQ-DP-002 执行者会话中途路由改为出域后端即拒绝 L3 数据工具与网关请求`、`REQ-DP-009 执行者启动后绑定或挂载被撤销即拒绝` |
-| AC29 | `packages/core/test/executors.test.ts` · `NFR-SEC-004 执行者 task 作为第一条用户消息投递（AC2 的检查不变）`、`REQ-KER-003 执行者 AGENTS.md 只含固定文本` |
+| AC29 | `packages/core/test/executors.test.ts` · `NFR-SEC-004 执行者 task 作为第一条用户消息投递（AC2 的检查不变）`、`REQ-KER-003 执行者 AGENTS.md 只含固定文本`、`REQ-KER-003 执行者 AGENTS.md 不含 L3 标记字符` |
 | AC30 | `pnpm gen:contracts:check`；`docs:check` 的错误码登记核对 |
-| AC31 | `apps/runtime-host/test/executor-work-purge.test.ts` · `REQ-KER-003 执行者工作目录的崩溃残留由清理任务删除` |
-| AC32 | `packages/kernel-dsh/test/data-mounts.contract.test.ts` · `REQ-KER-003 共享基线实例同时挂载 guling 与数据挂载` |
+| AC31 | `apps/runtime-host/test/executor-work-purge.test.ts` · `REQ-KER-003 执行者工作目录的崩溃残留由清理任务删除`、`REQ-KER-003 清理不删除读取保留清单之后才建的目录（安全审查 L8）` |
+| AC32 | `packages/kernel-contract/src/suite.ts` · `REQ-KER-003 共享基线实例同时挂载 guling 与数据挂载`（假内核与真实 DSH 两个工厂都运行；位置变更见偏离 8；池实例计划与普通共享实例计划的文件、命令与参数逐项相同） |
 | AC33 | `apps/server/test/executor-host.isolation.test.ts` · `REQ-KER-003 执行者宿主按租户固定且只有它挂载执行者工作卷` |
 | AC28 | `packages/core/test/data-mounts.test.ts` · `NFR-SEC-009 执行者层与个人层的数据沙箱键不同`；`pnpm plugin-runner:image:check` 新增两层沙箱共存项 |
 

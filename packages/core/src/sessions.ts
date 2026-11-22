@@ -141,13 +141,15 @@ export interface SessionRecord {
 }
 
 /** Why the platform closes a session on its own (closeSessions); the code reaches the audit row. */
-export type SystemCloseReason = 'grant-ended' | 'preset-retired' | 'trial-author-lost' | 'draft-deleted' | 'plugin-retired';
+export type SystemCloseReason = 'grant-ended' | 'preset-retired' | 'trial-author-lost' | 'draft-deleted' | 'plugin-retired' | 'l3-route-locked';
 const SYSTEM_CLOSE_TEXT: Record<SystemCloseReason, string> = {
   'grant-ended': '临时授权已结束，会话已关闭',
   'preset-retired': '该 agent（preset）已被停用，本会话已结束',
   'trial-author-lost': '你已不是本空间的开发者或负责人，试跑会话已结束',
   'draft-deleted': '草稿已删除，试跑会话已结束',
   'plugin-retired': '插件已停用，试跑会话已结束',
+  // Spec 024 security review M3: the session holds marked L3 values (an executor's mode-B result) and its route changed.
+  'l3-route-locked': '模型路由已包含可能出域的模型，本会话含有执行者交回的高敏结果，已结束；请新建会话',
 };
 
 /** Break-glass hooks of session closing (spec 017 AC14), attached after construction (no construction cycle). */
@@ -290,6 +292,11 @@ export interface SessionConfig {
    * personal-unavailable, never a shared instance. Absent (test runner only): the shared space instances.
    */
   personal?: PersonalSessionConfig | 'unavailable';
+  /**
+   * Spec 024 security review M1: turn markers of sessions on shared instances (the same columns as personal ones), so
+   * `auth_tool_context` returns the turn's source to the data plane. Absent (core unit tests): the source stays in memory.
+   */
+  sharedTurns?: { begin(tenantId: string, sessionId: string, origin?: 'human' | 'executor'): Promise<string | void>; end(tenantId: string, sessionId: string, instanceId: string): Promise<void> };
 }
 
 const PURPOSES: Purpose[] = ['clinical', 'qc_audit', 'research'];
@@ -1336,12 +1343,24 @@ export class SessionService {
   private async runTurn(s: SessionRecord, driver: KernelDriver, text: string, origin: 'human' | 'executor' = 'human'): Promise<void> {
     const cfg = typeof this.config.personal === 'object' && personalHostClass(this.pool.instanceClassOf(s.instanceId)) ? this.config.personal : undefined;
     if (cfg === undefined) {
-      // Spec 024 AC23: shared-instance sessions have no turn marker; the server keeps the turn (id, source) in memory.
-      this.currentTurns.set(s.id, { id: crypto.randomUUID(), origin });
+      // Spec 024 AC23 / security review M1: the turn (id, source) is kept in memory and, when configured, written as the
+      // session's turn marker (a failed write does not start the turn), so the data plane sees an executor-opened turn.
+      const shared = this.config.sharedTurns;
+      let turnId: string | void = undefined;
+      if (shared !== undefined) {
+        try {
+          turnId = await shared.begin(s.tenantId, s.id, origin);
+        } catch (error) {
+          this.log({ level: 'alert', event: 'session.turn-marker-failed', tenantId: s.tenantId, sessionId: s.id });
+          throw error;
+        }
+      }
+      this.currentTurns.set(s.id, { id: typeof turnId === 'string' ? turnId : crypto.randomUUID(), origin });
       try {
         await driver.prompt(s.kernelSessionId!, text);
       } finally {
         this.currentTurns.delete(s.id);
+        if (shared !== undefined) await this.endTurn({ turns: shared }, s);
       }
       return;
     }
@@ -1379,7 +1398,7 @@ export class SessionService {
    * database also bounds a marker to 30 minutes). Note: `clear_all_turn_markers` at start assumes one server process;
    * running several server replicas requires revisiting it (markers per process, roadmap 7.1).
    */
-  private async endTurn(cfg: PersonalSessionConfig, s: SessionRecord): Promise<void> {
+  private async endTurn(cfg: Pick<PersonalSessionConfig, 'turns' | 'turnRetryMs'>, s: SessionRecord): Promise<void> {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         await cfg.turns.end(s.tenantId, s.id, s.instanceId);

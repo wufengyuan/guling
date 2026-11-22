@@ -403,6 +403,16 @@ const stripped = (text: string) => text.replace(STRIP, '');
 /** `\uXXXX` escapes (JSON text inside strings, e.g. tool call arguments) decoded. */
 const unescaped = (text: string) => text.replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
 
+const markerInView = (s: string) => count(L3_MARKER, normaliseText(s.includes('\\u') ? unescaped(s) : s)) > 0;
+/**
+ * Spec 024 security review M2: whether `raw` carries an L3 marker on the gateway's own view (`\uXXXX` escapes decoded,
+ * normalised like `scanText`) — the data plane refuses on at least what the egress rule `l3-marker` would see. Runs of
+ * backslashes are also read as one (JSON text nested at any depth, or `JSON.stringify` of the arguments), a superset view.
+ */
+export function containsL3Marker(raw: string): boolean {
+  return markerInView(raw) || (raw.includes('\\\\') && markerInView(raw.replace(/\\+/g, '\\')));
+}
+
 type Add = (rule: string, n: number) => void;
 const into =
   (map: Map<string, number>): Add =>

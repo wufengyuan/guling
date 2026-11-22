@@ -55,11 +55,22 @@ export function removeExecutorWork(root: string, tenantId: string, executorId: s
   rmSync(join(root, tenantId, executorId), { recursive: true, force: true });
 }
 
+/** Last modification of an entry (lstat, links never followed); unreadable counts as new (kept). */
+const modifiedAt = (path: string): number => {
+  try {
+    return lstatSync(path).mtimeMs;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+};
+
 /**
  * AC31: removes every entry of `root` that is not the directory of an unfinished executor in `keep` — crash leftovers,
- * planted files and links (removed as links, never followed). Returns how many entries were removed.
+ * planted files and links (removed as links, never followed). Security review L8: an entry inside a tenant directory
+ * last modified at or after `before` (epoch ms) is kept — it may belong to an executor created after `keep` was read.
+ * Returns how many entries were removed.
  */
-export function purgeExecutorWork(root: string, keep: readonly { tenantId: string; executorId: string }[]): number {
+export function purgeExecutorWork(root: string, keep: readonly { tenantId: string; executorId: string }[], before = Number.POSITIVE_INFINITY): number {
   const keepSet = new Set(keep.map((k) => `${k.tenantId}/${k.executorId}`));
   let removed = 0;
   let tenants: string[];
@@ -77,6 +88,7 @@ export function purgeExecutorWork(root: string, keep: readonly { tenantId: strin
     }
     for (const e of readdirSync(tenantPath)) {
       if (UUID.test(e) && isDir(join(tenantPath, e)) && keepSet.has(`${t}/${e}`)) continue;
+      if (modifiedAt(join(tenantPath, e)) >= before) continue;
       rmSync(join(tenantPath, e), { recursive: true, force: true });
       removed++;
     }

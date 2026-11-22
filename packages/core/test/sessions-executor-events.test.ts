@@ -21,7 +21,8 @@ afterEach(async () => {
   for (const p of pools.splice(0)) await p.shutdown();
 });
 
-function setup() {
+type Marks = { begin: (t: string, id: string, origin?: 'human' | 'executor') => Promise<string>; end: (t: string, id: string, i: string) => Promise<void> };
+function setup(sharedTurns?: Marks) {
   const pool = new RuntimePool({ store: new MemoryInstances(), launcher: new MemoryLauncher(), kernels: new MemoryKernels() }, { backoffMs: [10] });
   pools.push(pool);
   const sessions = new MemorySessions();
@@ -37,7 +38,7 @@ function setup() {
     store: sessions,
     events: new EventLog(events),
     audit: { record: () => undefined },
-    config: { profileFor: async () => profile, kernelVersionFor: async () => '1.0.0', credentialHeader: 'x-guling-session', maxQueuedPrompts: 2 },
+    config: { profileFor: async () => profile, kernelVersionFor: async () => '1.0.0', credentialHeader: 'x-guling-session', maxQueuedPrompts: 2, ...(sharedTurns === undefined ? {} : { sharedTurns }) },
   });
   return { svc, sessions, events };
 }
@@ -54,6 +55,33 @@ describe('REQ-SES-006 执行者结果与回合（AC23）', () => {
     expect(msg.payload).toEqual({ text: '[古灵执行者 #1] 结果：[[wait:400]] [[say:执行者结果已收到]]', origin: 'executor', executorId: '00000000-0000-4000-8000-0000000000e1', mode: 'C' });
     await expect.poll(() => svc.turnOf(s.id), { timeout: 5000 }).toBeUndefined();
     void events;
+  });
+
+  it('REQ-SES-006 共享实例会话的回合来源写入回合标记（安全审查 M1），写入失败即不开始回合', async () => {
+    const log: string[] = [];
+    let failBegin = false;
+    const marks: Marks = {
+      begin: async (_t, id, origin) => {
+        if (failBegin) throw new Error('db down');
+        log.push(`begin:${id}:${origin}`);
+        return '00000000-0000-4000-8000-00000000aaaa';
+      },
+      end: async (_t, id) => void log.push(`end:${id}`),
+    };
+    const { svc, events } = setup(marks);
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    expect(await svc.deliver(T, s.id, '[古灵执行者 #1] 结果：[[wait:300]] [[say:收到]]', 'executor', { executorId: '00000000-0000-4000-8000-0000000000e1', mode: 'B' })).toBe(true);
+    await expect.poll(() => svc.turnOf(s.id), { interval: 5 }).toEqual({ id: '00000000-0000-4000-8000-00000000aaaa', origin: 'executor' });
+    await expect.poll(() => log, { timeout: 5000 }).toEqual([`begin:${s.id}:executor`, `end:${s.id}`]);
+    await svc.prompt(alice, s.id, '[[say:人工]]');
+    await expect.poll(() => log.length, { timeout: 5000 }).toBe(4);
+    expect(log[2]).toBe(`begin:${s.id}:human`);
+    // The marker cannot be written: the turn never reaches the kernel.
+    failBegin = true;
+    const before = sim.requests.length;
+    await svc.prompt(alice, s.id, '[[say:不应发出]] marker-failed');
+    await expect.poll(() => events.rows.filter((e) => e.type === 'turn.failed').length, { timeout: 5000 }).toBe(1);
+    expect(sim.requests.slice(before).some((r) => JSON.stringify(r.body).includes('marker-failed'))).toBe(false);
   });
 
   it('REQ-SES-006 子会话不可寻址、不出现在列表中，取消级联到监听者', async () => {

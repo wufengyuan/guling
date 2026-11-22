@@ -2,7 +2,7 @@
 // the executor pool only (coordinator decision 5), on a one-shot working directory whose AGENTS.md holds fixed text; its
 // `task` is the session's first user message (AC29). Its content (model output, tool arguments and results) is never
 // stored: the parent's event stream gets structure only (AC11), the sealed result arrives as a new parent turn (AC23).
-import { executorModelRouting, type HarnessEvent, type KernelDriver, type KernelProfile, type ToolMount } from '@guling/kernel-port';
+import { executorModelRouting, type HarnessEvent, type KernelAdapter, type KernelDriver, type KernelProfile, type ToolMount } from '@guling/kernel-port';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
@@ -39,8 +39,13 @@ export const EXECUTOR_INSTRUCTIONS = {
     '用句柄（h_ 开头）指代患者；不要复述姓名、证件号、联系方式等标识。',
     '完成后直接给出整理结果。',
   ].join('\n'),
-  structured: '看到带 ⟦L3⟧ 标记的数据后，最终只输出 {"rows":[…]} 形式的 JSON：键用工具结果中的字段名，值原样取自工具结果，不写任何其他文字。',
+  // Security review L1: the marker itself never appears here (described by its code points), so AGENTS.md can never be
+  // the source of a marker in any request.
+  structured: '看到工具结果中用 L3 括号（U+27E6 与 U+27E7 两个白方括号）标出的数据后，最终只输出 {"rows":[…]} 形式的 JSON：键用工具结果中的字段名，值原样取自工具结果，不写任何其他文字。',
 } as const;
+
+/** The executor's only tool mount (the data plane's tool bus); model-facing names come from the adapter (kernel review M1). */
+export const EXECUTOR_MOUNT = 'guling';
 
 export const executorInstructions = (parentRouteInDomain: boolean, structuredOnly: boolean): string => (parentRouteInDomain && !structuredOnly ? EXECUTOR_INSTRUCTIONS.base : `${EXECUTOR_INSTRUCTIONS.base}\n${EXECUTOR_INSTRUCTIONS.structured}`);
 
@@ -83,10 +88,15 @@ export interface ExecutorStore {
    * parent and member, total per parent, delegations in the human turn) and the next number.
    */
   lockAndCount(tenantId: string, memberId: string, parentSessionId: string, humanTurnId: string | null): Promise<{ runningParent: number; runningMember: number; totalParent: number; inTurn: number; nextNumber: number }>;
-  insert(r: Omit<ExecutorRecord, 'status' | 'deadlineAt' | 'l3Served'>): Promise<{ deadlineAt: Date }>;
+  /** Undefined when the id (or another unique key) already exists — the caller answers idempotently (security review L3). */
+  insert(r: Omit<ExecutorRecord, 'status' | 'deadlineAt' | 'l3Served'>): Promise<{ deadlineAt: Date } | undefined>;
   /** Conditional update; false when the status is not in `from`. */
   setStatus(tenantId: string, id: string, from: readonly ExecutorStatus[], to: ExecutorStatus, end?: ExecutorEnd): Promise<boolean>;
   running(tenantId: string, by: { parentSessionId: string } | { model: string } | { spaceId: string }): Promise<ExecutorRecord[]>;
+  /** Security review M3: the parent received a mode-B result (`sessions.l3_wrapped_at`, set once). */
+  markParentWrapped(tenantId: string, parentSessionId: string): Promise<void>;
+  /** Live (starting / active) root sessions that received a mode-B result, optionally of one space. */
+  wrappedParents(tenantId: string, spaceId?: string): Promise<string[]>;
   /** Cross-tenant (security definer, ids only). */
   toExpire(limit: number): Promise<{ tenantId: string; id: string }[]>;
   unfinished(limit: number): Promise<{ tenantId: string; id: string }[]>;
@@ -117,6 +127,8 @@ export interface ExecutorParentPort {
   recovering(tenantId: string, sessionId: string): Promise<boolean>;
   /** Queues the result as a new parent turn (`origin: executor`); false when the parent is not active or the queue is full. */
   deliver(tenantId: string, sessionId: string, text: string, extra: { executorId: string; mode?: ReturnMode }): Promise<boolean>;
+  /** Security review M3: ends the parent (system close `l3-route-locked`). */
+  closeForRouteLock(tenantId: string, sessionId: string): Promise<void>;
 }
 
 /** The data plane's sealing and ledger endpoints (service token with executorId / tenantId claims). */
@@ -135,11 +147,45 @@ interface Running {
   outputBytes: number;
   overflow: boolean;
   steps: Map<string, string>;
+  /** Kernel tool-call ids outside the allowed shape → their local stand-ins (L9). */
+  callIds: Map<string, string>;
+  /** The bus tool a model-facing name names (the adapter's own mounted name), or undefined. */
+  busTool: (name: string) => string | undefined;
   timer?: NodeJS.Timeout;
   finishing?: Promise<void>;
 }
 
 const BUS_TOOL = /^[a-z][a-z0-9_-]{0,95}$/;
+/** Security review L9: a kernel tool-call id reaches the parent's stream only in this shape; anything else is renumbered. */
+const CALL_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+function callIdOf(run: Running, id: string, create: boolean): string | undefined {
+  if (CALL_ID.test(id)) return id;
+  const known = run.callIds.get(id);
+  if (known !== undefined || !create || run.steps.size >= 1000) return known;
+  const local = `x-${run.callIds.size + 1}`;
+  run.callIds.set(id, local);
+  return local;
+}
+
+/** Kernel review M1: the adapter decides how a mounted tool is named; never parse kernel-style names here. */
+function busToolOf(adapter: Pick<KernelAdapter, 'mountedToolName'>): (name: string) => string | undefined {
+  const prefix = adapter.mountedToolName(EXECUTOR_MOUNT, '');
+  return (name) => {
+    if (!name.startsWith(prefix)) return undefined;
+    const tool = name.slice(prefix.length);
+    return BUS_TOOL.test(tool) && adapter.mountedToolName(EXECUTOR_MOUNT, tool) === name ? tool : undefined;
+  };
+}
+
+type Counts = Awaited<ReturnType<ExecutorStore['lockAndCount']>>;
+/** AC3 / AC23 limits over one count (the cheap pre-check before the pool slot and the locked check use the same rule). */
+function limitProblem(c: Counts): DomainError | undefined {
+  if (c.inTurn >= MAX_DELEGATIONS_PER_HUMAN_TURN) return new DomainError('rate-limited', '本回合委派次数已达上限', { publicCode: 'executor-delegation-limit' });
+  if (c.runningParent >= EXECUTOR_RUN_LIMITS.runningPerParent || c.runningMember >= EXECUTOR_RUN_LIMITS.runningPerMember || c.totalParent >= EXECUTOR_RUN_LIMITS.totalPerParent) return new DomainError('rate-limited', '同时运行的执行者过多，请稍后再试', { publicCode: 'executor-limit' });
+  return undefined;
+}
+/** Thrown inside the creation transaction when the id already exists (rolls the child session back). */
+class IdTaken extends Error {}
 const fail = (code: ConstructorParameters<typeof DomainError>[0], message: string, publicCode: string) => new DomainError(code, message, { publicCode });
 
 /** Delivered texts (AC10). */
@@ -150,6 +196,7 @@ export const EXECUTOR_DELIVERY = {
   refused: (n: number, reason: string) => `${prefix(n)} 未能返回结果：${reason}`,
   expired: (n: number) => `${prefix(n)} 已超时`,
   routeChanged: (n: number) => `${prefix(n)} 执行者因模型路由变化已停止`,
+  notDeliverable: (n: number) => `${prefix(n)} 未能返回结果：结果暂时无法安全交付`,
   crashed: (n: number) => `${prefix(n)} 执行者 #${n} 因内核实例异常中断`,
 } as const;
 
@@ -197,15 +244,20 @@ export class ExecutorService {
     if ((parent.parentSessionId ?? null) !== null) throw fail('forbidden', '执行者会话不能使用该工具', 'executor-nested');
     if (parent.status !== 'active' || parent.expiresAt <= this.clock.now()) throw new DomainError('not-found', '会话不存在或已结束');
     if (await this.d.parents.recovering(tenantId, parent.id)) throw executorUnavailable();
-    const existing = await this.d.store.get(tenantId, input.executorId);
-    if (existing !== undefined) {
+    const existingAnswer = async () => {
+      const existing = await this.d.store.get(tenantId, input.executorId);
+      if (existing === undefined) return undefined;
       if (existing.parentSessionId !== parent.id) throw fail('conflict', '执行者编号冲突', 'executor-id-conflict');
-      return { executorId: existing.id, number: existing.number, status: 'delegated' };
-    }
+      return { executorId: existing.id, number: existing.number, status: 'delegated' as const };
+    };
+    const existing = await existingAnswer();
+    if (existing !== undefined) return existing;
     // AC22: authoring and trial parents never delegate (no same-instance exception for any class).
     if (parent.instanceClass !== 'personal' && parent.instanceClass !== 'space') return this.refuseAudited(parent, input.executorId, fail('conflict', '当前会话不提供执行者', 'executor-unsupported-instance'));
     const turn = this.d.parents.turnOf(parent.id);
     if (turn?.origin === 'executor') return this.refuseAudited(parent, input.executorId, fail('forbidden', '执行者回合中不能再委派或发起需要审批的操作', 'executor-turn-restricted'));
+    // Security review L4: outside a known turn of this server (e.g. after a restart) nothing is delegated.
+    if (turn === undefined) return this.refuseAudited(parent, input.executorId, executorUnavailable());
     const config = await this.d.env.spaceConfig(tenantId, parent.spaceId);
     if (config === undefined) throw new DomainError('not-found', '空间不存在');
     // T017 (spec 036 AC12): a preset session's executor route wins; tools inherit the preset snapshot.
@@ -215,6 +267,7 @@ export class ExecutorService {
     const binding = this.d.kernels.resolve(kernelVersion, 'executor');
     if (binding === undefined) throw executorUnavailable();
     const routing = executorModelRouting(binding.adapter.capabilities);
+    const busTool = busToolOf(binding.adapter);
     if (routing === 'none') throw fail('conflict', '当前会话不提供执行者', 'executor-unsupported');
     // AC2 tools: the requested subset, kept as asked; it must meet the member's current allowlist (∩ preset tools).
     const roles = await this.d.env.rolesOf(tenantId, parent.memberId, parent.spaceId);
@@ -231,11 +284,17 @@ export class ExecutorService {
     const parentRouteInDomain = routeInDomain(route, catalog, this.d.env.backends);
     const profile = await this.d.env.executorProfile(tenantId, parent.spaceId, model);
 
+    const humanTurnId = turn.origin === 'human' ? turn.id : null;
+    // Security review L5: a cheap pre-check of the limits before taking a pool slot (re-checked under the lock below).
+    const early = limitProblem(await this.d.store.lockAndCount(tenantId, parent.memberId, parent.id, humanTurnId));
+    if (early !== undefined) throw early;
     // Pool slot first (AC21: 503 without room, never another class), then the rows under the member lock.
     const slot = await this.d.pool.acquireExecutor({ tenantId, spaceId: parent.spaceId, kernelVersion, profile, model });
     const childId = crypto.randomUUID();
     let rec: ExecutorRecord | undefined;
     let kernelSessionId: string | null = null;
+    // Security review L3: only a directory this call created is removed (another call's directory with the same id stays).
+    let prepared = false;
     const cleanup = async () => {
       if (kernelSessionId !== null) await slot.driver.closeSession(kernelSessionId).catch(() => undefined);
       if (rec !== undefined) {
@@ -243,24 +302,26 @@ export class ExecutorService {
         await this.d.store.setStatus(tenantId, rec.id, LIVE, 'failed', { reason: 'start-failed' }).catch(() => undefined);
         await this.d.sessions.setStatus(tenantId, childId, 'closed').catch(() => undefined);
       }
-      await this.d.pool.removeExecutorWork(slot.host, tenantId, input.executorId).catch(() => undefined);
+      if (prepared) await this.d.pool.removeExecutorWork(slot.host, tenantId, input.executorId).catch(() => undefined);
       await this.d.pool.release(tenantId, slot.instanceId);
     };
     try {
       rec = await this.tx.inTenant(tenantId, async () => {
-        const c = await this.d.store.lockAndCount(tenantId, parent.memberId, parent.id, turn?.id ?? null);
-        if (turn !== undefined && c.inTurn >= MAX_DELEGATIONS_PER_HUMAN_TURN) throw fail('rate-limited', '本回合委派次数已达上限', 'executor-delegation-limit');
-        if (c.runningParent >= EXECUTOR_RUN_LIMITS.runningPerParent || c.runningMember >= EXECUTOR_RUN_LIMITS.runningPerMember || c.totalParent >= EXECUTOR_RUN_LIMITS.totalPerParent) throw fail('rate-limited', '同时运行的执行者过多，请稍后再试', 'executor-limit');
+        const c = await this.d.store.lockAndCount(tenantId, parent.memberId, parent.id, humanTurnId);
+        const problem = limitProblem(c);
+        if (problem !== undefined) throw problem;
         await this.d.sessions.insert({ id: childId, tenantId, spaceId: parent.spaceId, memberId: parent.memberId, instanceId: slot.instanceId, purpose: parent.purpose as Purpose, preset: null, parentSessionId: parent.id, expiresAt: new Date(this.clock.now().getTime() + EXECUTOR_RUN_LIMITS.deadlineMs) });
-        const row = { id: input.executorId, tenantId, parentSessionId: parent.id, childSessionId: childId, number: c.nextNumber, memberId: parent.memberId, spaceId: parent.spaceId, routing, model, inDomainAtStart: inDomain, parentRouteInDomainAtStart: parentRouteInDomain, tools, humanTurnId: turn?.origin === 'human' ? turn.id : null };
-        const { deadlineAt } = await this.d.store.insert(row);
-        return { ...row, status: 'starting' as const, deadlineAt };
+        const row = { id: input.executorId, tenantId, parentSessionId: parent.id, childSessionId: childId, number: c.nextNumber, memberId: parent.memberId, spaceId: parent.spaceId, routing, model, inDomainAtStart: inDomain, parentRouteInDomainAtStart: parentRouteInDomain, tools, humanTurnId };
+        const inserted = await this.d.store.insert(row);
+        if (inserted === undefined) throw new IdTaken();
+        return { ...row, status: 'starting' as const, deadlineAt: inserted.deadlineAt };
       });
       const r = rec;
       const credential = await this.d.credentials.issue({ tenantId, memberId: parent.memberId, spaceId: parent.spaceId, sessionId: childId, instanceId: slot.instanceId, parentSessionId: parent.id }, { expiresAt: r.deadlineAt });
       // AC29: fixed AGENTS.md (the personal parent only ever gets mode C, so its executor is told to answer structured).
       const workingDirectory = await this.d.pool.prepareExecutorWork(slot.instanceId, tenantId, r.id, { instructions: executorInstructions(parentRouteInDomain, parent.instanceClass === 'personal'), rootMarker: this.d.env.instructionRootMarker });
-      const mounts: ToolMount[] = [{ name: 'guling', url: `${this.d.env.toolBusUrl.replace(/\/+$/, '')}/i/${slot.instanceId}`, headers: { [this.d.env.credentialHeader]: credential } }];
+      prepared = true;
+      const mounts: ToolMount[] = [{ name: EXECUTOR_MOUNT, url: `${this.d.env.toolBusUrl.replace(/\/+$/, '')}/i/${slot.instanceId}`, headers: { [this.d.env.credentialHeader]: credential } }];
       kernelSessionId = (await slot.driver.openSession({ workingDirectory, toolMounts: mounts, ...(routing === 'per-session' ? { model } : {}) })).sessionId;
       const ksid = kernelSessionId;
       // Activation and its audit commit together: no audit, no executor (AC2).
@@ -270,7 +331,7 @@ export class ExecutorService {
         await this.d.audit.record({ type: 'executor.started', tenantId, actor: parent.memberId, target: childId, after: { parentSessionId: parent.id, executorId: r.id, number: r.number, model, inDomain, routing, toolsRequested: tools ?? [], deadlineAt: r.deadlineAt.toISOString() } });
       });
       r.status = 'running';
-      const run: Running = { rec: r, instanceId: slot.instanceId, host: slot.host, kernelSessionId: ksid, driver: slot.driver, output: [], outputBytes: 0, overflow: false, steps: new Map() };
+      const run: Running = { rec: r, instanceId: slot.instanceId, host: slot.host, kernelSessionId: ksid, driver: slot.driver, output: [], outputBytes: 0, overflow: false, steps: new Map(), callIds: new Map(), busTool };
       this.running.set(r.id, run);
       this.byKernel.set(`${slot.instanceId}\u0000${ksid}`, r.id);
       const ceiling = this.ceilingOf(parent.purpose, inDomain, roles);
@@ -281,6 +342,14 @@ export class ExecutorService {
       void this.run(run, input.task);
       return { executorId: r.id, number: r.number, status: 'delegated' };
     } catch (error) {
+      if (error instanceof IdTaken) {
+        // Security review L3: a concurrent call with the same id won the insert — the same answer as the idempotent path.
+        rec = undefined;
+        await cleanup();
+        const answer = await existingAnswer();
+        if (answer !== undefined) return answer;
+        throw executorUnavailable();
+      }
       await cleanup();
       if (error instanceof DomainError) throw error;
       this.log({ level: 'alert', event: 'executor.start-failed', tenantId, error: String(error) });
@@ -359,8 +428,16 @@ export class ExecutorService {
       }
       if (!sealed) await this.d.dataPlane.dropLedger(tenantId, rec.id).catch(() => this.log({ level: 'warn', event: 'executor.ledger-drop-failed', tenantId, executorId: rec.id }));
       if (!moved) return;
+      // Security review M3: a mode-B result is recorded on the parent first; the parent is ended instead of receiving it
+      // when the record fails or its route is (now) not all in the domain.
+      let text = deliver;
+      let textMode = mode;
+      if (text !== null && mode === 'B' && !(await this.lockForWrapped(rec))) {
+        text = (await this.parentLive(rec)) ? EXECUTOR_DELIVERY.notDeliverable(rec.number) : null;
+        textMode = undefined;
+      }
       await this.d.events.append(tenantId, rec.parentSessionId, 'executor.ended', { executorId: rec.id, number: rec.number, status, reason: end.reason, ...(rec.l3Served === undefined ? {} : { l3Served: rec.l3Served }), ...(end.mode === undefined ? {} : { mode: end.mode }), ...(end.replaced === undefined ? {} : { replaced: end.replaced }) }).catch(() => undefined);
-      if (deliver !== null) await this.deliver(rec, deliver, mode);
+      if (text !== null) await this.deliver(rec, text, textMode);
     })();
     if (run !== undefined) run.finishing = work;
     return work;
@@ -400,15 +477,16 @@ export class ExecutorService {
         return;
       }
       case 'tool.call': {
-        const raw = event.toolName ?? event.title;
-        const name = raw.replace(/^mcp__guling__/, '');
-        run.steps.set(event.toolCallId, event.status);
-        return step({ kind: 'tool', toolCallId: event.toolCallId.slice(0, 128), tool: BUS_TOOL.test(name) ? name : '<other>', status: event.status });
+        const callId = callIdOf(run, event.toolCallId, true);
+        if (callId === undefined || (!run.steps.has(callId) && run.steps.size >= 1000)) return; // bounded (AC3)
+        run.steps.set(callId, event.status);
+        return step({ kind: 'tool', toolCallId: callId, tool: run.busTool(event.toolName ?? event.title) ?? '<other>', status: event.status });
       }
       case 'tool.update': {
-        if (event.status === undefined || run.steps.get(event.toolCallId) === event.status) return;
-        run.steps.set(event.toolCallId, event.status);
-        return step({ kind: 'tool', toolCallId: event.toolCallId.slice(0, 128), status: event.status });
+        const callId = callIdOf(run, event.toolCallId, false);
+        if (callId === undefined || event.status === undefined || !run.steps.has(callId) || run.steps.get(callId) === event.status) return;
+        run.steps.set(callId, event.status);
+        return step({ kind: 'tool', toolCallId: callId, status: event.status });
       }
       case 'permission.requested':
         await auditOrAlert(this.d.audit, { type: 'kernel.permission-rejected', tenantId, actor: 'system', target: run.rec.childSessionId, after: { decision: event.decision, executorId: run.rec.id } }, this.log);
@@ -438,14 +516,73 @@ export class ExecutorService {
     for (const rec of await this.d.store.running(tenantId, { parentSessionId }).catch(() => [])) await this.finish(this.running.get(rec.id)?.rec ?? rec, 'cancelled', { reason }, null);
   }
 
-  /** AC6: a catalog entry of the model changed or was removed. */
+  /** AC6: a catalog entry of the model changed or was removed; then the route lock over every wrapped parent (M3). */
   async modelChanged(tenantId: string, model: string): Promise<void> {
     for (const rec of await this.d.store.running(tenantId, { model })) await this.finish(this.running.get(rec.id)?.rec ?? rec, 'cancelled', { reason: 'route-changed' }, EXECUTOR_DELIVERY.routeChanged(rec.number));
+    await this.routeLock(tenantId);
   }
 
-  /** AC6: the space's modelRoute changed (the orchestrator affects the mode, the executor model the level). */
+  /** AC6: the space's modelRoute changed (the orchestrator affects the mode, the executor model the level); route lock (M3). */
   async spaceRouteChanged(tenantId: string, spaceId: string): Promise<void> {
     for (const rec of await this.d.store.running(tenantId, { spaceId })) await this.finish(this.running.get(rec.id)?.rec ?? rec, 'cancelled', { reason: 'route-changed' }, EXECUTOR_DELIVERY.routeChanged(rec.number));
+    await this.routeLock(tenantId, spaceId);
+  }
+
+  /**
+   * Security review M3 ("路由锁"): a parent that received a mode-B result (its history now holds marked L3 values) is
+   * ended as soon as any model of its route is not in the domain — independent of the kernel's compaction and of the
+   * gateway's `l3-marker` rule. A failed judgement ends it too (constitution 4).
+   */
+  async routeLock(tenantId: string, spaceId?: string): Promise<number> {
+    let ended = 0;
+    for (const id of await this.d.store.wrappedParents(tenantId, spaceId)) {
+      const parent = await this.d.sessions.get(tenantId, id).catch(() => undefined);
+      if (parent === undefined || (parent.status !== 'active' && parent.status !== 'starting')) continue;
+      if (await this.parentRouteInDomain(parent)) continue;
+      await this.lockParent(parent);
+      ended++;
+    }
+    return ended;
+  }
+
+  /** `[orchestrator ?? 'guling-default', executor?]` of the parent (preset routes first) all in the domain; errors: false. */
+  private async parentRouteInDomain(parent: SessionRecord): Promise<boolean> {
+    try {
+      const config = await this.d.env.spaceConfig(parent.tenantId, parent.spaceId);
+      if (config === undefined) return false;
+      const orchestrator = parent.presetRoutes?.orchestrator ?? config.modelRoute.orchestrator ?? 'guling-default';
+      const executor = parent.presetRoutes?.executor ?? config.modelRoute.executor;
+      const catalog = await this.d.env.catalog(parent.tenantId);
+      return [orchestrator, ...(executor === undefined ? [] : [executor])].every((m) => classifyModelDomain(m, catalog.get(m), this.d.env.backends) === 'in-domain');
+    } catch {
+      return false;
+    }
+  }
+
+  private async lockParent(parent: SessionRecord): Promise<void> {
+    this.log({ level: 'warn', event: 'executor.route-locked', tenantId: parent.tenantId, sessionId: parent.id });
+    await this.endForParent(parent.tenantId, parent.id, 'parent-ended').catch(() => undefined);
+    await this.d.parents.closeForRouteLock(parent.tenantId, parent.id).catch((e: unknown) => this.log({ level: 'alert', event: 'executor.route-lock-failed', tenantId: parent.tenantId, sessionId: parent.id, error: String(e) }));
+  }
+
+  /** Before a mode-B delivery: record it on the parent, then re-check the route (closes the race with a route change). */
+  private async lockForWrapped(rec: ExecutorRecord): Promise<boolean> {
+    try {
+      await this.d.store.markParentWrapped(rec.tenantId, rec.parentSessionId);
+    } catch (e) {
+      this.log({ level: 'alert', event: 'executor.wrap-mark-failed', tenantId: rec.tenantId, executorId: rec.id, error: String(e) });
+      return false;
+    }
+    const parent = await this.d.sessions.get(rec.tenantId, rec.parentSessionId).catch(() => undefined);
+    if (parent === undefined) return false;
+    if (await this.parentRouteInDomain(parent)) return true;
+    await this.lockParent(parent);
+    return false;
+  }
+
+  private async parentLive(rec: ExecutorRecord): Promise<boolean> {
+    const parent = await this.d.sessions.get(rec.tenantId, rec.parentSessionId).catch(() => undefined);
+    return parent?.status === 'active';
   }
 
   /** AC10: the executor-pool instance crashed — executors never resume. */
@@ -475,8 +612,10 @@ export class ExecutorService {
 
   /** AC31: keep only the unfinished executors' directories on every executor host (server unreachable → no call at all). */
   async purgeWork(): Promise<number> {
+    // Security review L8: directories modified within a minute before the list was read are left to the next run.
+    const before = this.clock.now().getTime() - 60_000;
     const keep = (await this.d.store.unfinished(10_000)).map((r) => ({ tenantId: r.tenantId, executorId: r.id }));
-    return this.d.pool.purgeExecutorWork(keep);
+    return this.d.pool.purgeExecutorWork(keep, before);
   }
 
   startSweeper(intervalMs = 60_000, purgeEvery = 10): void {

@@ -58,7 +58,9 @@ status: approved (autonomous, 2026-11-14)
 
 - 输入：`{ "task": string (1–4000 字符), "tools"?: string[] (≤ 20 个总线工具名) }`。
 - 只有根会话可以调用；不出现在执行者、创作实例与试跑池会话的 `tools/list` 中，内核不支持执行者会话或空间未配置执行模型时也不出现。
-- 数据平面先中和 `task` 中的 `⟦` `⟧`，再经输入防护与本地监督复核：命中注入即拒绝（`委派内容含疑似指令注入`，审计 `injection`），复核不可用即拒绝（`服务暂不可用`）。
+- `task` 中含 L3 标记（按网关 `l3-marker` 的视图：`\uXXXX` 转义解码、规范化之后）即拒绝（`委派内容含高敏标记`，审计 `task-l3-marker`，安全审查 M2）；
+  只在人工回合中受理（执行者回合 `executor-turn-restricted`；回合来源未知 `执行者暂不可用，请稍后再试`，审计 `executor-turn-unknown`）；评估实例或评估标记未知时不列出、不受理。
+- 数据平面再中和 `task` 中其余的 `⟦` `⟧`（含转义形式），再经输入防护与本地监督复核：命中注入即拒绝（`委派内容含疑似指令注入`，审计 `injection`），复核不可用即拒绝（`服务暂不可用`）。
   `task` 作为执行者会话的第一条用户消息投递，从不写入执行者工作目录（AC29）。
 - 立即返回：文本 `已交给执行者 #<编号>，完成后结果会作为新消息发给你；在此之前不要假设结果，可以先结束本轮。`，结构化结果 `{ "status": "delegated", "executorId": "<uuid>", "number": <编号> }`。
 - 错误文本（`isError: true`）与错误码：
@@ -69,11 +71,14 @@ status: approved (autonomous, 2026-11-14)
   | `执行者回合中不能再委派或发起需要审批的操作` | `executor-turn-restricted`（403） |
   | `本回合委派次数已达上限` | `executor-delegation-limit`（429，每个人工回合最多 4 次） |
   | `同时运行的执行者过多，请稍后再试` | `executor-limit`（429） |
-  | `当前会话不提供执行者` | `executor-unsupported-instance`（409，创作实例、试跑池）、`executor-unsupported`、`executor-not-configured`、`executor-route-not-in-domain`（409） |
+  | `当前会话不提供执行者` | `executor-unsupported-instance`（409，创作实例、试跑池、评估实例）、`executor-unsupported`、`executor-not-configured`；`executor-route-not-in-domain`（409，预留，执行者池起不再产生） |
+  | `委派内容含高敏标记` | `task-l3-marker`（只在审计中，不经 server） |
   | `执行者暂不可用，请稍后再试` | `executor-unavailable`（503） |
   | `委派的工具都不可用` | `executor-tools-invalid`（400） |
 
-- 执行者回合（结果以 `origin: executor` 投递所开启的回合）中，`delegate_executor`、写工具与内核权限请求一律拒绝（`executor-turn-restricted`）。
+- 执行者回合（结果以 `origin: executor` 投递所开启的回合）中，`delegate_executor`、写工具与内核权限请求一律拒绝（`executor-turn-restricted`）；server 的待办创建接口另行拒绝（安全审查 M1）。
+- 任何会话调用未声明在域内的连接器工具时，参数（含对象键）中带 L3 标记即拒绝：`参数含高敏标记，不能发往域外连接器`（审计 `l3-marker-args`，安全审查 M2）。
+- 父会话收到方式 B 的结果后，其模型路由一旦含可能出域的模型，server 结束该会话（系统关闭 `l3-route-locked`，安全审查 M3）。
 - 结果消息（新的一轮）：`[古灵执行者 #<编号>] 结果：<文本>`，文本为下列之一：自由文本（方式 A）；整体包在 `⟦L3⟧…⟦/L3⟧` 中、高敏值替换为
   `〔已隐去〕` 的文本（方式 B，父会话路由全部在域内）；数据平面重新序列化的 `{"rows":[…]}`（方式 C：父会话路由可能出域或父会话在个人实例中，
   键为执行者收到的、级别不超过父会话的字段名，值原样取自工具结果或为句柄）。未能返回时：`[古灵执行者 #<编号>] 未能返回结果：<中文原因>`；

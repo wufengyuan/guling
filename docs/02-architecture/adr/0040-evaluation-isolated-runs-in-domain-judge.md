@@ -169,3 +169,4 @@ amends: [ADR-0003, ADR-0012, ADR-0013, ADR-0017, ADR-0018, ADR-0019, ADR-0020, A
 - 评测隔离与回放不变：执行者子会话继承 `eval_run_id`；回放模式不调用连接器；评测会话写不执行。
 - 测试 `REQ-EVL-001 执行者子会话在父会话的评测实例上` 改为 `REQ-KER-003 共享/评测父会话的执行者也必须在执行者池`（评测运行的池键带 `eval:<runId>`）。
 - 这是对本 ADR 的偏离，由规格 024 协调者决定 5 记录。
+- 后续（步骤 4.10a 审查，2026-11-23）：`RuntimePool.acquireExecutor` 支持 `evalRunId`（池键带 `eval:<runId>`），但 4.10a 中没有任何调用方传入它——评测运行尚未接入执行者（规格 035）。4.10a 同时让评估实例（`auth_tool_context.instance_evaluation` 为真或未知）不列出、不受理 `delegate_executor`（安全审查 L7）。**评测运行接入执行者时必须**：由 server 从评测运行登记取得 `runId` 并传给 `acquireExecutor`（不从请求取），子会话继承 `eval_run_id`，并解除上述评估实例的拒绝；在此之前评测父会话不委派。

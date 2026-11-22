@@ -685,3 +685,6 @@ adrs: [ADR-0022, ADR-0016, ADR-0018, ADR-0010, ADR-0019]
   - 工具总线在 PDP 判定之后，对使用 preset 的会话拒绝不在 `preset_tools` 中的工具，原因代码 `preset`。该原因由工具总线产生，不是 PDP 的输出：本规格的 PDP 输出校验（原因集合）不变，会话事件 `tool.decision` 与审计的原因枚举增加 `preset`，并带 `pdpDecision`；
   - 新动作 `preset.author`（本空间正式成员关系中的 `developer` / `space_owner`，临时授权不带这两个角色，与本规格 AC8 一致）；成员失去该角色或离开空间的事务中，关闭其在该空间的草稿试跑会话（与"只关闭本事务吊销的会话"同一模式）；
   - 试跑会话不能发起紧急访问（409 `break-glass-not-allowed`）。
+- 2026-11-23 注记（规格 024，步骤 4.10a，ADR-0029 对 ADR-0022 的修订）：
+  - 访问策略第 3 版：新增 `executorMaxLevel`（L3）、按用途的 `domainMaxLevel` 与 `l3FreeTextToEgressParent`（默认否）；本规格"策略自检"中的 `kernelMaxLevel ≤ L2` 不变，只约束根会话；执行者会话只在执行模型在域内、成员为正式成员时可以超过它（临时授权成员仍以 `maxLevel` 为上限）；
+  - PDP 输入增加 `executor`（`inDomain`、委派子集、是否交出过 L3、连接器是否声明在域内）；原因集合增加执行者规则（写、子集外、交出 L3 后的域外连接器）；紧急访问不提升执行者范围。

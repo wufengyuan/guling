@@ -110,3 +110,11 @@ related: [REQ-MOD-001, REQ-MOD-002, REQ-MOD-003, REQ-EGR-001, REQ-EGR-002, REQ-E
 - 后端由固定的四个种类改为部署按名称登记（`MODEL_BACKENDS_FILE`：`kind`、`url`、`egress`、`auth`，取代 `BACKENDS`）。`egress: false` 的后端地址必须解析为环回、私有网段或允许名单中的主机，连接时钉住。"实际出域 = 后端声明 ∪ 目录标志"不变；是否进入出域管线只取决于解析后的后端在该文件中是否 `egress: false`。
 - 出域判定的顺序为：规则 → 本地监督复核 → 句柄别名与出站复查 → 审计 → 转发。监督复核失败或超时即拒绝（403 `egress_review_failed`）。
 - 网关对后端的请求改用 `node:http(s)`（自定义 `lookup`），不跟随重定向。
+
+## 修订（ADR-0029，规格 024，2026-11-23 写入）
+
+按 [ADR-0029](0029-executor-sessions-l3-domain-gating.md)"对既有 ADR 的修订"原文写入（属于"补充"一节）：
+
+> 出域规则增加 `l3-marker`（ADR-0029）：出域路由的请求中出现 L3 标记即拒绝。规则阶段执行，命中不调用监督模型。标记只由数据平面产生。
+
+实施（步骤 4.10a）：`packages/core/src/egress-guard.ts` 的 `scanText`（`\uXXXX` 转义解码、规范化之后计数）；数据平面以同一视图（`containsL3Marker`）拒绝含标记的委派 `task` 与发往域外连接器的含标记参数（规格 024 安全审查 M2）。

@@ -512,6 +512,13 @@ roadmap-step: 4.10
   7. 契约用例 5 先只断言生产 `contextWindow` 下 48 KiB 取数时标记逐字保留；较小 `contextWindow` 下长上下文处理的观察另行记录（见 kernel-surface 与 tasks"实施状态"）。
   8. 测试文件位置：工具总线执行者用例在 `packages/core/test/tool-bus-executor.test.ts`，工作台卡片在 `apps/workbench/test/timeline-executor.test.tsx`，AC33 另有静态检查 `tools/stack/test/compose-executor.test.ts`；`REQ-SES-006 执行者结果在个人实例父会话中开启回合且标记来源` 的单元测试以共享实例会话验证内存回合，个人实例 `turn_origin` 列由 `PgTurnMarkers` 写入（栈上验证）。
   9. 封装请求 `text` ≤ 64 KiB 字节；数据平面内部接口对封装请求的读取上限放宽到 80 KiB（其余仍为 16 KiB）。
+- 2026-11-23（4.10a 安全审查与内核 / 文档审查修订，协调者要求修复）：
+  - 安全 M1：共享实例会话也写回合标记（`turn_id` / `turn_origin`，与个人实例同一列），`auth_tool_context` 因而对共享实例返回回合来源；server 的待办创建接口在执行者回合（`sessions.turnOf`）或执行者上下文中 403 `executor-turn-restricted`。
+  - 安全 M2：数据平面以网关 `l3-marker` 的视图（`\uXXXX` 转义解码、规范化）检测标记：`task` 含标记即拒绝委派（`委派内容含高敏标记`，任何执行模型，比"至少在可能出域时"更严）；任何会话发往未声明在域内的连接器的参数（含对象键）含标记即拒绝（`l3-marker-args`）。
+  - 安全 M3（协调者决定：实施路由锁）：父会话收到方式 B 时先记入 `sessions.l3_wrapped_at`（迁移 0043）并复核其路由；模型目录或空间路由变化后，路由中任一模型可能出域的这类父会话由 server 结束（系统关闭 `l3-route-locked`）；判定出错也结束。契约观察扩展到被标记值在用户消息中的父会话：DSH 会向会话自己的模型发出摘要请求，请求中标记逐字保留；摘要由模型写出，标记是否保留未验证（kernel-surface），以路由锁兜底。
+  - 安全 L1–L9：执行者 AGENTS.md 不含标记字符（以码位描述）；中和覆盖转义形式；工作目录只删除本次调用创建的，主键冲突按幂等应答（`on conflict do nothing`）；回合来源未知即拒绝委派（server 503 `executor-unavailable`，数据平面 `executor-turn-unknown`）；取池名额前先粗查限额；server 对 `executor_tasks` 的 insert 改为列级（迁移 0043，并更正 0039 中"表级 insert"注释）；评估标记为真或未知时不提供委派；清理带截止时刻 `before`（读取清单前 60 秒，宿主再取与请求开始时刻的较小值）；工具调用编号按字符集校验，不合规的改为执行者内的本地编号；对象键中的 L3 值记为风险 R166。
+  - 内核 M1：执行者步骤的工具名由适配器的 `mountedToolName` 判定（挂载名常量 `EXECUTOR_MOUNT`），不再写死前缀。内核 M2：契约以三个工厂复测（假内核、本机 DSH、经 runtime-host：17 个文件 141 通过 3 跳过），取数用例改为 4 × 13 KiB（不少于 48 KiB）。内核 M4：模型网关隔离测试 `REQ-KER-003 执行者池的模型凭据只在生产监听有效`。
+  - `executor-route-not-in-domain` 保留为预留错误码（执行者池起不再产生）；评测运行的池键 `eval:<runId>` 由 `acquireExecutor` 支持，接入评测运行时必须传入（ADR-0040 后续）。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
 

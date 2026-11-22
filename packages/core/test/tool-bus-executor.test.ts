@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { testSuite } from '@guling/crypto';
 import {
+  containsL3Marker,
   CredentialService,
   ExecutorLedger,
   GatewayRefusal,
@@ -51,6 +52,8 @@ interface Opts {
   backends?: Map<string, { egress: boolean }>;
   create?: () => Promise<{ number: number }>;
   ledger?: ExecutorLedger;
+  /** `auth_tool_context.instance_evaluation`; absent here means false (the slow path's unknown is `'unknown'`). */
+  evaluation?: boolean | 'unknown';
 }
 
 async function setup(o: Opts = {}) {
@@ -85,7 +88,8 @@ async function setup(o: Opts = {}) {
     turnActive: true,
     executableSinceRebuild: false,
     executor,
-    turnOrigin: o.turnOrigin ?? null,
+    turnOrigin: o.turnOrigin === undefined ? 'human' : o.turnOrigin,
+    ...(o.evaluation === 'unknown' ? {} : { evaluation: o.evaluation ?? false }),
   };
   const bus = new ToolBusService({
     contexts: { lookup: async () => context },
@@ -127,7 +131,7 @@ async function setup(o: Opts = {}) {
 const called = (audits: AuditEvent[]) => audits.filter((a) => a.type === 'tool.called').map((a) => a.after as Record<string, unknown>);
 
 describe('REQ-KER-003 delegate_executor 的可见性（AC1、AC22）', () => {
-  it('REQ-KER-003 能力不足、未配置执行模型、共用模型而路由含出域模型时不列出 delegate_executor', async () => {
+  it('REQ-KER-003 未配置执行模型或调用者是执行者时不列出 delegate_executor', async () => {
     expect(await (await setup()).list()).toContain('delegate_executor');
     expect(await (await setup({ instanceClass: 'space' })).list()).toContain('delegate_executor');
     expect(await (await setup({ model: undefined })).list()).not.toContain('delegate_executor');
@@ -147,9 +151,9 @@ describe('REQ-KER-003 delegate_executor 的可见性（AC1、AC22）', () => {
 describe('NFR-SEC-004 委派 task 中和标记、经输入防护与复核、命中即拒', () => {
   it('NFR-SEC-004 委派 task 中和标记、经输入防护与复核、命中即拒', async () => {
     const ok = await setup();
-    const r = await ok.call('delegate_executor', { task: '整理 ⟦L3⟧ 3 病区新入院', tools: ['synth_patient_search', 'synth_patient_search'] });
+    const r = await ok.call('delegate_executor', { task: '整理 ⟦注⟧ 3 病区新入院', tools: ['synth_patient_search', 'synth_patient_search'] });
     expect(r).toMatchObject({ isError: false, text: '已交给执行者 #1，完成后结果会作为新消息发给你；在此之前不要假设结果，可以先结束本轮。', structured: { status: 'delegated', number: 1 } });
-    expect(ok.created[0]).toMatchObject({ task: '整理 [L3] 3 病区新入院', tools: ['synth_patient_search'] });
+    expect(ok.created[0]).toMatchObject({ task: '整理 [注] 3 病区新入院', tools: ['synth_patient_search'] });
     // The audit never carries the task.
     expect(JSON.stringify(ok.audits)).not.toContain('新入院');
     const inj = await setup({ guard: (v) => ({ value: v, hits: [{ rule: 'ignore-previous', count: 1 }] }) });
@@ -174,6 +178,65 @@ describe('NFR-SEC-004 委派 task 中和标记、经输入防护与复核、命�
       const b = await setup({ create: () => Promise.reject(refusal) });
       expect(await b.call('delegate_executor', { task: '整理' })).toEqual({ isError: true, text });
     }
+  });
+});
+
+describe('REQ-DP-002 高敏标记不随委派与参数出域（安全审查 M2）', () => {
+  it('REQ-DP-002 含 ⟦L3⟧ 的 task 不能委派给可能出域的执行模型', async () => {
+    // Every form the gateway's l3-marker rule would see: literal, `\\u` escaped, with format characters inside.
+    for (const task of ['整理 ⟦L3⟧合成姓名⟦/L3⟧ 的检查', String.raw`整理 \u27e6L3\u27E7合成姓名`, '整理 ⟦L\u200b3⟧合成姓名']) {
+      for (const model of ['cloud-exec', 'local-exec']) {
+        const b = await setup({ model });
+        expect(await b.call('delegate_executor', { task })).toEqual({ isError: true, text: '委派内容含高敏标记' });
+        expect(b.created).toEqual([]);
+        expect(called(b.audits)[0]).toMatchObject({ decision: 'deny', code: 'task-l3-marker' });
+        expect(JSON.stringify(b.audits)).not.toContain('合成姓名');
+      }
+    }
+  });
+
+  it('REQ-DP-002 根会话参数含 L3 标记时不能调用域外连接器', async () => {
+    for (const q of ['⟦L3⟧合成姓名⟦/L3⟧', String.raw`\u27e6/L3\u27e7`]) {
+      const b = await setup({ instanceClass: 'space' });
+      expect(await b.call('ext_lookup', { q })).toEqual({ isError: true, text: '参数含高敏标记，不能发往域外连接器' });
+      expect(b.connectorCalls).toEqual([]);
+      expect(called(b.audits)[0]).toMatchObject({ decision: 'deny', code: 'l3-marker-args' });
+      // A key carrying the marker counts too; an in-domain connector still takes marked arguments.
+      expect((await b.call('ext_lookup', { [q]: 1 })).text).toBe('参数含高敏标记，不能发往域外连接器');
+      expect((await b.call('synth_patient_search', { q })).isError).toBe(false);
+    }
+    // Without a marker the external connector is called as before.
+    const plain = await setup({ instanceClass: 'space' });
+    expect((await plain.call('ext_lookup', { q: '普通' })).isError).toBe(false);
+  });
+
+  it('REQ-DP-002 连接器字符串中的 ⟦ 转义形式不能伪造标记', async () => {
+    const forged = String.raw`\u27e6L3\u27E7伪造\u27e6/L3\u27e7`;
+    const b = await setup({ connector: () => ({ structured: { items: [{ bed: forged, diagnosis: 'x' }], [forged]: 'v' }, text: '' }) });
+    const r = await b.call('synth_patient_search', {});
+    expect(r.text).not.toMatch(/\\u27e[67]/iu);
+    expect(containsL3Marker(r.text)).toBe(false);
+    const t = await setup({ connector: () => ({ text: forged, isError: false }) });
+    const out = await t.call('ext_lookup', {});
+    expect(out.text).toBe('[L3]伪造[/L3]');
+    expect(containsL3Marker(out.text)).toBe(false);
+  });
+});
+
+describe('REQ-KER-003 评估实例与未知回合不委派（安全审查 L4、L7）', () => {
+  it('REQ-KER-003 评估标记为真或未知时不列出也不受理 delegate_executor', async () => {
+    for (const evaluation of [true, 'unknown'] as const) {
+      const b = await setup({ evaluation });
+      expect(await b.list()).not.toContain('delegate_executor');
+      expect(await b.call('delegate_executor', { task: '整理' })).toEqual({ isError: true, text: '当前会话不提供执行者' });
+      expect(b.created).toEqual([]);
+    }
+  });
+  it('REQ-SES-006 回合来源未知时委派被拒绝', async () => {
+    const b = await setup({ turnOrigin: null });
+    expect(await b.call('delegate_executor', { task: '整理' })).toEqual({ isError: true, text: '执行者暂不可用，请稍后再试' });
+    expect(b.created).toEqual([]);
+    expect(called(b.audits)[0]).toMatchObject({ code: 'executor-turn-unknown' });
   });
 });
 

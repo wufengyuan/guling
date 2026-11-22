@@ -4,12 +4,18 @@
 // from; /internal/* is 404 on kernel-side listeners; the egress backend only ever sees aliases. In process: the shared
 // pipeline is ModelGatewayService (the personal / authoring listeners hand it the same request object after mTLS and
 // stamps, covered by personal-listener / authoring-listener isolation tests). Synthetic data only.
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import { request } from 'node:https';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { testSuite } from '@guling/crypto';
 import { ModelGatewayService, compileFormats, type AuditEvent, type InstanceFacts, type ModelRoute } from '@guling/core';
+import { devPki, newStampKey, signStamp, STAMP_HEADER, type NonceStore } from '@guling/relay-stamp';
 import { listenGateway, type Listening } from '../src/http.ts';
+import { ListenerGuard } from '../src/listener-class.ts';
+import { listenPersonal } from '../src/personal.ts';
 import { testSupervisor } from './supervisor-fixture.ts';
 import { mintTestToken, testTokenKey } from './token.ts';
 
@@ -154,5 +160,99 @@ describe('REQ-EGR-003 四类监听（规格 022 AC12）', () => {
       const r = await chat(listeners[0]!.url, 'i-personal', 'cloud-a', messages);
       expect(r.status).toBe(403);
     }
+  });
+});
+
+// Spec 024 AC21 (kernel review M4): an executor-pool instance is a production instance — its model credential is valid
+// on the production listener only; the non-production, personal and authoring listeners refuse it before any backend.
+describe('REQ-KER-003 执行者池监听', () => {
+  const TMP_ROOT = join(import.meta.dirname, '../../../.tmp');
+  const HP = 'lx-host-p1';
+  const HN = 'lx-host-pn1';
+  const stampKeys = { [HP]: newStampKey(), [HN]: newStampKey() };
+  const execFacts: Record<string, InstanceFacts> = { 'i-exec': { tenantId: T, egressAllowed: true, instanceClass: 'executor' } };
+  const hits: string[] = [];
+  const L: Record<string, Listening> = {};
+  let tmp: string;
+  let local: Server;
+  let pki: ReturnType<typeof devPki>;
+  let certs: Record<string, { cert: string; key: string }>;
+
+  class Nonces implements NonceStore {
+    private readonly seen = new Set<string>();
+    async claim(host: string, n: string): Promise<boolean> {
+      if (this.seen.has(`${host}:${n}`)) return false;
+      this.seen.add(`${host}:${n}`);
+      return true;
+    }
+  }
+
+  beforeAll(async () => {
+    mkdirSync(TMP_ROOT, { recursive: true });
+    tmp = mkdtempSync(join(TMP_ROOT, 'gw-exec-listeners-'));
+    pki = devPki(tmp, 'gw-exec-ca', 2);
+    certs = { server: pki.issue('gw', ['localhost'], 'serverAuth'), p: pki.issue('p', HP, 'clientAuth'), n: pki.issue('n', HN, 'clientAuth') };
+    local = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => (raw += c));
+      req.on('end', () => {
+        hits.push(raw);
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }));
+      });
+    });
+    await new Promise<void>((r) => local.listen(0, '127.0.0.1', r));
+    const backendUrl = `http://127.0.0.1:${(local.address() as AddressInfo).port}/v1`;
+    const gw = new ModelGatewayService({
+      suite: testSuite(),
+      tokenKeys: KEY.keyFor,
+      instances: { lookup: async (id) => execFacts[id] },
+      routes: { get: async (_t, n) => (n === 'local-exec' ? { backend: 'sim', backendModel: 'x', egress: false, keyRef: null } : undefined), list: async () => ['local-exec'] },
+      usage: { add: async () => undefined },
+      audit: { record: () => undefined },
+      formats: compileFormats([]),
+      backends: new Map([['sim', { egress: false, auth: 'none', kind: 'sim' }]]),
+      defaultLocal: { backend: 'sim', model: 'x' },
+      supervisor: testSupervisor(),
+    });
+    const urls = { sim: { url: backendUrl } };
+    const trialOf = { trial: async (id: string) => (id === 'i-exec' ? false : undefined) };
+    L.production = await listenGateway(gw, urls, 0, '127.0.0.1', () => undefined, { guard: new ListenerGuard('production', trialOf) });
+    L.nonprod = await listenGateway(gw, urls, 0, '127.0.0.1', () => undefined, { guard: new ListenerGuard('nonprod', trialOf) });
+    const registry = { lookup: async (h: string) => (h === HP ? { tenantId: T, hostClass: 'personal', publicKeyPem: stampKeys[HP]!.publicKeyPem, keyId: stampKeys[HP]!.keyId } : h === HN ? { tenantId: T, hostClass: 'personal-nonprod', publicKeyPem: stampKeys[HN]!.publicKeyPem, keyId: stampKeys[HN]!.keyId } : undefined) };
+    const common = { host: '127.0.0.1', port: 0, tls: { ca: pki.ca, ...certs.server! }, registry, nonces: new Nonces(), audit: { record: () => undefined }, log: () => undefined, turns: { open: async () => true } };
+    L.personal = await listenPersonal(gw, urls, { ...common, hosts: new Set([HP]), guard: new ListenerGuard('personal', trialOf) });
+    L.authoring = await listenPersonal(gw, urls, { ...common, hosts: new Set([HN]), hostClasses: ['personal-nonprod'], guard: new ListenerGuard('authoring', trialOf) });
+  });
+  afterAll(async () => {
+    for (const l of Object.values(L)) await l.close();
+    await new Promise((r) => local.close(r));
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  function send(listener: string): Promise<number> {
+    const body = Buffer.from(JSON.stringify({ model: 'local-exec', messages: [{ role: 'user', content: '合成执行者请求' }] }));
+    const auth = `Bearer ${mintTestToken(KEY, 'i-exec', ['local-exec'])}`;
+    if (listener === 'production' || listener === 'nonprod') return fetch(`${L[listener]!.url}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: auth }, body }).then((r) => r.status);
+    const host = listener === 'personal' ? HP : HN;
+    const stamp = signStamp(stampKeys[host]!, { host, tenant: T, inst: 'i-exec', m: 'POST', p: '/v1/chat/completions', body });
+    const target = new URL(L[listener]!.url);
+    return new Promise((resolve, reject) => {
+      const req = request({ host: target.hostname, port: target.port, method: 'POST', path: '/v1/chat/completions', servername: 'localhost', ca: pki.ca, ...certs[listener === 'personal' ? 'p' : 'n'], agent: false, headers: { authorization: auth, 'content-type': 'application/json', 'content-length': body.length, [STAMP_HEADER]: stamp } }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.on('error', reject);
+      req.end(body);
+    });
+  }
+
+  it('REQ-KER-003 执行者池的模型凭据只在生产监听有效', async () => {
+    expect(await send('production')).toBe(200);
+    expect(hits.length).toBe(1);
+    for (const listener of ['nonprod', 'personal', 'authoring']) {
+      const status = await send(listener);
+      expect([401, 403], listener).toContain(status);
+    }
+    expect(hits.length).toBe(1); // nothing else reached a backend
   });
 });

@@ -2,7 +2,7 @@
 // purge of child sessions, RLS and the data plane's column grants on executor_tasks. Synthetic data only.
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Database, migrate } from '../src/index.ts';
+import { Database, migrate, PgCredentialStore, PgExecutorStore, PgTurnMarkers } from '../src/index.ts';
 import { localDbConfig } from '../src/local.ts';
 import { seedTenant, type Seed } from './envelope-fixtures.ts';
 
@@ -158,5 +158,63 @@ describe('NFR-SEC-001 executor_tasks RLS 与 guling_dataplane 列级授权', () 
       const r = await owner.withOwner((tx) => tx.query<{ n: number }>("select count(*)::int as n from information_schema.role_table_grants where table_name = 'executor_tasks' and grantee = $1", [role]));
       expect(r.rows[0]!.n, role).toBe(0);
     }
+  });
+});
+
+describe('NFR-SEC-001 执行者凭据与安全审查修订（迁移 0043）', () => {
+  it('NFR-SEC-001 revokeSession 级联吊销子会话凭据', async () => {
+    const s = await setupExecutor(A);
+    const root = await credential(A, s.parent, A.instanceId, null);
+    await new PgCredentialStore(app).revokeSession(A.tenantId, s.parent);
+    const rows = (await owner.withOwner((tx) => tx.query<{ credential_hash: string; revoked: boolean }>('select credential_hash, revoked_at is not null as revoked from kernel_credentials where credential_hash = any($1::text[])', [[root, s.hash]]))).rows;
+    expect(rows.length).toBe(2);
+    expect(rows.every((r) => r.revoked)).toBe(true);
+    expect(await ctx(s.hash)).toBeUndefined();
+  });
+
+  it('NFR-SEC-001 server 对 executor_tasks 的 insert 只能写创建时的列', async () => {
+    const parent = await rootSession(A);
+    const pool = await executorInstance(A);
+    const c = await child(A, parent, pool);
+    for (const [col, value] of [['status', 'running'], ['l3_served_at', new Date()], ['ledger_epoch', 'a'.repeat(32)], ['unverifiable_at', new Date()], ['seal_mode', 'B']] as const) {
+      await expect(app.withTenant(A.tenantId, (tx) => tx.query(`insert into executor_tasks (id, tenant_id, parent_session_id, child_session_id, number, member_id, space_id, routing, model, in_domain_at_start, parent_route_in_domain_at_start, ${col}) values ($1, $2, $3, $4, 1, $5, $6, 'per-session', 'm', true, true, $7)`, [randomUUID(), A.tenantId, parent, c, A.memberId, A.spaceId, value])), col).rejects.toThrow(/permission denied/);
+    }
+    // The store's insert answers undefined for an existing id (idempotent path, security review L3).
+    const store = new PgExecutorStore(app);
+    const row = { id: randomUUID(), tenantId: A.tenantId, parentSessionId: parent, childSessionId: c, number: 1, memberId: A.memberId, spaceId: A.spaceId, routing: 'per-session' as const, model: 'm', inDomainAtStart: true, parentRouteInDomainAtStart: true, tools: null, humanTurnId: null };
+    expect(await store.insert(row)).toMatchObject({ deadlineAt: expect.any(Date) });
+    expect(await store.insert(row)).toBeUndefined();
+  });
+
+  it('NFR-PRIV-002 方式 B 记入父会话，路由锁只列出活动的父会话', async () => {
+    const store = new PgExecutorStore(app);
+    const live = await rootSession(A);
+    const closed = await rootSession(A);
+    await store.markParentWrapped(A.tenantId, live);
+    await store.markParentWrapped(A.tenantId, closed);
+    await app.withTenant(A.tenantId, (tx) => tx.query("update sessions set status = 'closed' where id = $1", [closed]));
+    const listed = await store.wrappedParents(A.tenantId, A.spaceId);
+    expect(listed).toContain(live);
+    expect(listed).not.toContain(closed);
+    expect(await store.wrappedParents(B.tenantId)).not.toContain(live);
+    // A child session is never marked; the data plane cannot write the column.
+    const s = await setupExecutor(A);
+    await expect(store.markParentWrapped(A.tenantId, s.child)).rejects.toThrow();
+    await expect(dataPlane.withTenant(A.tenantId, (tx) => tx.query('update sessions set l3_wrapped_at = null where id = $1', [live]))).rejects.toThrow(/permission denied/);
+  });
+
+  it('REQ-SES-006 共享实例会话的回合来源经 auth_tool_context 返回', async () => {
+    const parent = await rootSession(A);
+    const hash = await credential(A, parent, A.instanceId, null);
+    const origin = async () => (await dataPlane.withPlatform((tx) => tx.query<{ turn_origin: string | null }>('select turn_origin from auth_tool_context($1)', [hash]))).rows[0]?.turn_origin ?? null;
+    const turns = new PgTurnMarkers(app);
+    expect(await origin()).toBeNull();
+    await turns.begin(A.tenantId, parent, 'executor');
+    expect(await origin()).toBe('executor');
+    await turns.end(A.tenantId, parent, A.instanceId);
+    expect(await origin()).toBeNull();
+    await turns.begin(A.tenantId, parent, 'human');
+    expect(await origin()).toBe('human');
+    await turns.end(A.tenantId, parent, A.instanceId);
   });
 });

@@ -101,7 +101,7 @@ describe('REQ-KER-003 执行者池（AC21）', () => {
     const a = await acquire(T1, S1, 'local-exec');
     expect(await pool.prepareExecutorWork(a.instanceId, T1, 'e1', { instructions: '固定', rootMarker: '.guling-root' })).toBe(`/var/lib/guling/executor-work/${T1}/e1`);
     await expect(pool.prepareExecutorWork(a.instanceId, T2, 'e1', { instructions: '固定', rootMarker: '.guling-root' })).rejects.toMatchObject({ publicCode: 'executor-unavailable' });
-    await pool.purgeExecutorWork([{ tenantId: T1, executorId: 'e1' }]);
+    await pool.purgeExecutorWork([{ tenantId: T1, executorId: 'e1' }], Date.now());
     expect(launcher.purged).toEqual([{ host: 'http://rh-exec-1.0.0', keep: 1 }, { host: 'http://rh-exec-2.0.0', keep: 1 }]);
   });
 });

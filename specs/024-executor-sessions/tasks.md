@@ -268,14 +268,14 @@ spec: 024-executor-sessions
 |---|---|---|
 | T001 迁移 | 已完成（待栈） | `0039_executor_sessions.sql`：`sessions.parent_session_id` / `turn_origin`、触发器 `sessions_child_matches_parent`（无条件 executor 类别、同租户、深度 1、成员 / 空间 / 用途一致；执行者实例上不能有根会话）、`executor_tasks`（含 `human_turn_id`）、`kernel_instances.executor_routing`、`kernel_credentials_executor_placement` 收紧、`auth_tool_context` 执行者闸门（凭据—会话—实例一致、池实例租户 = 凭据租户、用途取自父会话、目录行、纪元、回合来源、preset 路由）、清扫函数、`sessions_to_purge` / `purge_session` 只认根会话；`packages/db/test/executor.isolation.test.ts` 已写（待栈） |
 | T002 接口 | 已完成 | 见上一版说明；另 `runtime-host.yaml`（`executor` 类别、`/executor-work/*`） |
-| T003 内核能力与契约 | 已完成 | `executorModelRouting`、`perSessionModel` 不再必需；契约用例（执行者池实例上并发开子会话、互不影响、不指定模型、48 KiB 标记保持原样、`perSessionModel: false` 假内核）在假内核、本机 DSH、经 runtime-host 通过 |
+| T003 内核能力与契约 | 已完成 | `executorModelRouting`、`perSessionModel` 不再必需；契约用例（执行者池实例上并发开子会话、互不影响、不指定模型、不少于 48 KiB 标记保持原样、`perSessionModel: false` 假内核、较小 `contextWindow` 观察、方式 B 父会话的压缩与摘要请求观察、池实例计划与普通共享实例计划逐项相同）。2026-11-23 审查后复测（内核审查 M2）：`pnpm test:contract` 三个工厂（假内核、本机 DSH 0.2.2-rc.1、经 runtime-host 的远端 DSH）17 个文件 141 通过、3 跳过；取数用例 4 × 13 KiB |
 | T026 共享基线实例的数据挂载契约 | 已完成 | `REQ-KER-003 共享基线实例同时挂载 guling 与数据挂载`（在通用契约套件中，三种工厂通过） |
 | T004 策略 v3 与 PDP | 已完成 | 84 格执行者期望表；规格 017 的 66 格与规格 023 的 `reveal` 列不变（版本号改为 3） |
 | T005 域内判定 | 已完成 | `model-domain.ts`；控制台"可能出域"改用同一函数；`CONNECTORS.domain`（缺省 external） |
 | T006 PEP | 已完成 | 纪元、取数上限、中和（所有会话）、L3 标记与可交回值、台账与全局上限、`markServed` 同事务、参数核对、`delegate_executor`（中和、输入防护与复核、经 server） |
 | T007 封装 | 已完成 | `executor-seal.ts`；数据平面内部接口两条路由 |
 | T008 `l3-marker` | 已完成（网关隔离测试待栈） | 规则阶段命中即拒（规则名表已登记） |
-| T014 执行者池 | 已完成 | `RuntimePool.acquireExecutor`：池键（租户、空间、内核版本、执行模型路由，评测另加 `eval:<runId>`），只在执行者宿主，按租户固定（与 R92 相同的回收与监督），每租户上限、闲置停止，执行者实例不原地恢复 |
+| T014 执行者池 | 已完成 | `RuntimePool.acquireExecutor`：池键（租户、空间、内核版本、执行模型路由；`eval:<runId>` 维度由函数支持，评测运行接入执行者时必须传入——4.10a 无调用方，评估实例不委派，见 ADR-0040 后续），只在执行者宿主，按租户固定（与 R92 相同的回收与监督），每租户上限、闲置停止，执行者实例不原地恢复 |
 | T022 执行者宿主与卷 | 已完成（镜像与栈待执行） | runtime-host `HOST_CLASS=executor`、compose `runtime-dsh-exec` / `runtime-dsh-exec-sup` / `executor-work` 卷、server 配置与密钥、静态 compose 检查；栈上 `executor-host.isolation.test.ts` 待栈 |
 | T009 server | 已完成 | `ExecutorService`、`PgExecutorStore`、内部接口 `createExecutor`、判定改写到父会话、级联、路由变化、启动收尾与清扫、`executorStatus` |
 | T015 父会话实例类别 | 已完成 | 创作 / 试跑 / 未知类别 409 `executor-unsupported-instance` 并审计；工具不列出；个人实例父会话只得到方式 C（封装按 `allowedExecutorReturnModes`） |
@@ -290,6 +290,28 @@ spec: 024-executor-sessions
 | T012 基准、冒烟与部署 | 已写（待栈） | `BENCH_SCENARIO=executor`（真实 `auth_tool_context` 执行者闸门、域内模型、L3 标记与台账、参数核对、首次 `markServed`；取数上限在基准中解除）；冒烟 `executorCheck`（`tools/stack/src/executor-checks.ts`，三种路由组合，已登记到 `FINAL_CHECKS`）；compose 已改 |
 | T013 文档与收尾 | 已完成（路线图状态仍 doing） | ADR-0029 / 0044 / 0046 实施注记；arc42 05 / 07 / 08（R11、R36、R92、R161 与已批准文本一致，未改）；PRD REQ-KER-003 / REQ-DP-002 注记；术语表；运维文档（执行者宿主、`executor-work` 卷、清理、密钥与 slice、告警与审计）；kernel-surface 长上下文观察；偏离 1–9 记入规格与设计修订记录 |
 
+### 安全与内核 / 文档审查修订（2026-11-23）
+
+| 项 | 修复 | 测试（单元已运行；隔离待栈的标注"待栈"） |
+|---|---|---|
+| 安全 M1 | 共享实例会话写回合标记（`sharedTurns` = `PgTurnMarkers`），写入失败即不开始回合；server `createApproval` 在执行者回合或执行者上下文中 403 | `REQ-SES-006 共享实例会话的回合来源写入回合标记（安全审查 M1），写入失败即不开始回合`；`REQ-SES-006 执行者回合中需要审批的操作被拒绝（server 一侧）`；`REQ-SES-006 执行者回合中需要审批的操作被拒绝（共享实例父会话，经真实 auth_tool_context）`（待栈）；`REQ-SES-006 共享实例会话的回合来源经 auth_tool_context 返回`（待栈） |
+| 安全 M2 | `containsL3Marker`（网关视图）；`task` 含标记即拒（任何执行模型）；参数含标记不发往域外连接器 | `REQ-DP-002 含 ⟦L3⟧ 的 task 不能委派给可能出域的执行模型`、`REQ-DP-002 根会话参数含 L3 标记时不能调用域外连接器` |
+| 安全 M3 | 路由锁：`sessions.l3_wrapped_at`（0043），方式 B 先记再交付并复核路由；`modelChanged` / `spaceRouteChanged` 后结束路由含可能出域模型的父会话（`l3-route-locked`） | `NFR-PRIV-002 方式 B 先记入父会话再交付；此后路由含可能出域模型即结束父会话` 等 3 个单元用例；第 4、5 组隔离用例扩展（待栈）；`NFR-PRIV-002 方式 B 记入父会话，路由锁只列出活动的父会话`（待栈）；契约 `REQ-KER-003 父会话收到方式 B 后经内核压缩标记仍在（含摘要阶段）`（已运行；摘要产出未验证，见 kernel-surface） |
+| 安全 L1 | AGENTS.md 以码位描述标记 | `REQ-KER-003 执行者 AGENTS.md 不含 L3 标记字符`（单元与宿主侧隔离） |
+| 安全 L2 | 中和 `\u27e6` / `\u27e7` 转义 | `REQ-DP-002 连接器字符串中的 ⟦ 转义形式不能伪造标记` |
+| 安全 L3 | 只删本次创建的工作目录；`insert … on conflict do nothing` → 幂等应答 | `REQ-KER-003 同一执行者编号并发创建：主键冲突按幂等应答，不删除另一调用的工作目录（安全审查 L3）`；`NFR-SEC-001 server 对 executor_tasks 的 insert 只能写创建时的列`（待栈） |
+| 安全 L4 | 回合未知即拒（server 503、数据平面 `executor-turn-unknown`） | `REQ-SES-006 回合未知时委派被拒绝（安全审查 L4）`、`REQ-SES-006 回合来源未知时委派被拒绝` |
+| 安全 L5 | 取名额前粗查限额 | `REQ-KER-003 限额在占用池名额之前先粗查（安全审查 L5）` |
+| 安全 L6 | 迁移 0043：列级 insert；更正 0039 注释（0039 按校验和锁定，更正写在 0043） | 同 L3 的隔离用例（待栈） |
+| 安全 L7 | 评估标记为真或未知不提供委派 | `REQ-KER-003 评估标记为真或未知时不列出也不受理 delegate_executor` |
+| 安全 L8 | 清理截止时刻 `before`（runtime-host 接口必填） | `REQ-KER-003 清理不删除读取保留清单之后才建的目录（安全审查 L8）`；宿主接口测试 |
+| 安全 L9 | 工具调用编号字符集；对象键风险 R166 | `REQ-SES-006 工具名由适配器的挂载名判定，调用编号只按限定字符集进入父会话（内核审查 M1、安全审查 L9）` |
+| 内核 M1 | `EXECUTOR_MOUNT` + 适配器 `mountedToolName` | 同上 |
+| 内核 M2 | 契约三个工厂复测，4 × 13 KiB | T003 行 |
+| 内核 M3 | ADR-0012 / 0020 / 0022 写入 ADR-0029 修订原文；规格 010、017 设计注记；arc42 06 委派场景、08 §8.5 `l3-marker`、11 R2 处置与 R18 扩展、R166；数据库设计"执行者"一节；PRD 步骤行加 4.10a 与"池实例缺省模型"修订注记；路线图 4.10a 需求列加 REQ-DP-002 | `pnpm docs:check` |
+| 内核 M4 | — | `REQ-KER-003 执行者池的模型凭据只在生产监听有效`（进程内，已运行） |
+| 内核低项 | 偏离 7、8 措辞；kernel-surface 结论改为推断并写明上限语义（48 KiB 加一次结果）、第 20 行与 verified-by；AC32 与普通共享实例计划比对；新增 `NFR-SEC-001 revokeSession 级联吊销子会话凭据`（待栈）与 `REQ-DP-002 个人实例父会话只得到方式 C`，设计测试表逐项核对改正；`executor-route-not-in-domain` 标为预留并改名误导的用例；评测池键措辞与 ADR-0040 后续 | — |
+
 ### 待执行（栈）
 
 由验证代理执行，按此顺序：
@@ -298,9 +320,9 @@ spec: 024-executor-sessions
    - `.env` 中的 `RUNTIME_HOST_SECRET_EXEC` → `.generated/secrets/runtime_host_secret_exec` 与 OpenBao `platform/server/runtime-host-exec`；
    - `.generated/plugin-runner/runtime-dsh-exec-sup.key` → OpenBao `platform/server/plugin-supervisor/runtime-dsh-exec`（`SUPERVISED_IDS`）；
    - cgroup slice `guling-runtime-exec.slice` 由 Docker 在 `runtime-dsh-exec` 启动时创建（`stack:reset` 的清理名单已含）。
-   新服务 `runtime-dsh-exec`、`runtime-dsh-exec-sup`，新卷 `dsh-instances-exec`、`executor-work`，新网络 `runtime-dsh-exec-sup`（172.30.129.0/24）。迁移 0039 随 `migrate` 应用。
-2. `pnpm db:docs`（0039 数据字典）。
-3. `pnpm test:isolation`，其中本步新增或改动：`packages/db/test/executor.isolation.test.ts`、`apps/server/test/executor.isolation.test.ts`、`apps/server/test/executor-redteam.isolation.test.ts`、`apps/server/test/executor-leak.isolation.test.ts`、`apps/server/test/executor-host.isolation.test.ts`、`apps/model-gateway/test/gateway.isolation.test.ts`（新增一组）、`apps/server/test/break-glass.isolation.test.ts`（执行者段改写、策略版本 3）、`apps/server/test/space-grants.isolation.test.ts`（策略版本 3）。
+   新服务 `runtime-dsh-exec`、`runtime-dsh-exec-sup`，新卷 `dsh-instances-exec`、`executor-work`，新网络 `runtime-dsh-exec-sup`（172.30.129.0/24）。迁移 0039 与 0043 随 `migrate` 应用。
+2. `pnpm db:docs`（0039、0043 数据字典；本机运行需栈上数据库，未运行）。
+3. `pnpm test:isolation`，其中本步新增或改动：`packages/db/test/executor.isolation.test.ts`、`apps/server/test/executor.isolation.test.ts`、`apps/server/test/executor-redteam.isolation.test.ts`、`apps/server/test/executor-leak.isolation.test.ts`、`apps/server/test/executor-host.isolation.test.ts`、`apps/model-gateway/test/gateway.isolation.test.ts`（新增一组）、`apps/server/test/break-glass.isolation.test.ts`（执行者段改写、策略版本 3）、`apps/server/test/space-grants.isolation.test.ts`（策略版本 3）。审查修订（2026-11-23）新增：`packages/db/test/executor.isolation.test.ts` 的"执行者凭据与安全审查修订（迁移 0043）"一组（4 个用例）；`apps/server/test/executor.isolation.test.ts` 的执行者回合待办用例、AGENTS.md 标记字符用例与第 4、5 组路由锁断言（第 4 组改用新父会话继续）。`apps/model-gateway/test/listeners.isolation.test.ts` 的执行者池监听用例为进程内测试，已在本机运行通过。
 4. `COMPOSE_PROFILES=isolation`（全新栈）下的 `e2e/personal/px-e14.isolation.test.ts` 用例 2（T018）。
 5. `pnpm stack:smoke`（含新检查 `REQ-KER-003 executorCheck`）。
 6. `pnpm e2e`（执行者卡片未写浏览器用例，现有用例回归）。
@@ -315,6 +337,6 @@ spec: 024-executor-sessions
 4. 执行者池实例的 AGENTS.md 与根标记由执行者宿主写入（server 不挂载 `executor-work`）；宿主只写请求给出的说明（≤ 4 KiB），server 只发送常量 `EXECUTOR_INSTRUCTIONS`。个人实例父会话的执行者另被告知只交回结构化结果（方式 C 是它唯一的方式）。
 5. `auth_tool_context` 另返回 `turn_origin` 与 `preset_routes`（数据平面判定执行者回合与执行模型是否配置）。
 6. 执行者凭据与子会话行 / `executor_tasks` 不在同一事务：凭据经 `CredentialStore` 自己的连接签发；失败即走清理路径（吊销、`failed`、释放名额）。
-7. 契约用例 5 只断言生产 `contextWindow` 下 48 KiB 取数时标记逐字保留；以较小 `contextWindow` 观察长上下文处理触发点、写入 kernel-surface 的部分未做。
-8. 测试文件位置：工具总线执行者用例在 `packages/core/test/tool-bus-executor.test.ts`（设计写 `tool-bus.test.ts`）；工作台卡片用例在 `apps/workbench/test/timeline-executor.test.tsx`；AC33 另有静态检查 `tools/stack/test/compose-executor.test.ts`。`REQ-SES-006 执行者结果在个人实例父会话中开启回合且标记来源` 在单元测试中以共享实例会话验证内存回合，个人实例的 `turn_origin` 列写入由 `PgTurnMarkers` 完成（待栈验证）。
+7. 契约用例 5 为观察用例：较小 `contextWindow` 下长上下文处理的触发点与对标记的影响已写入 kernel-surface，断言只限"没有去掉标记而保留的值"；生产 `contextWindow` 下不少于 48 KiB 的标记逐字保留另有断言。摘要阶段（DSH 向会话模型发出摘要请求）的产出未验证，以路由锁兜底（审查修订 M3）。
+8. 测试文件位置：工具总线执行者用例在 `packages/core/test/tool-bus-executor.test.ts`（设计写 `tool-bus.test.ts`）；AC32 的契约用例在通用契约套件 `packages/kernel-contract/src/suite.ts`（设计写 `packages/kernel-dsh/test/data-mounts.contract.test.ts`；套件对假内核与 DSH 两个工厂都运行）；工作台卡片用例在 `apps/workbench/test/timeline-executor.test.tsx`；AC33 另有静态检查 `tools/stack/test/compose-executor.test.ts`。`REQ-SES-006 执行者结果在个人实例父会话中开启回合且标记来源` 在单元测试中以共享实例会话验证内存回合，个人实例的 `turn_origin` 列写入由 `PgTurnMarkers` 完成（待栈验证）。
 9. 封装请求体上限按 `text` ≤ 64 KiB 字节；数据平面内部接口读取上限放宽到 80 KiB（其余接口仍为 16 KiB）。

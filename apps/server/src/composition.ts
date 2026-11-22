@@ -518,8 +518,8 @@ export function remoteLauncher(secret: string, nonprod?: { hosts: Iterable<strin
             async remove(host: string, tenantId: string, executorId: string) {
               await (await work(host, 'DELETE', `/executor-work/${tenantId}/${executorId}`, undefined, [204])).body?.cancel();
             },
-            async purge(host: string, keep: readonly { tenantId: string; executorId: string }[]) {
-              const res = await work(host, 'POST', '/executor-work/purge', { keep }, [200]);
+            async purge(host: string, keep: readonly { tenantId: string; executorId: string }[], before: number) {
+              const res = await work(host, 'POST', '/executor-work/purge', { keep, before }, [200]);
               const out = (await res.json()) as { removed?: unknown };
               return typeof out.removed === 'number' ? out.removed : 0;
             },
@@ -799,6 +799,8 @@ export function composeServices(
       kernelVersionFor,
       credentialHeader: CREDENTIAL_HEADER,
       toolBusUrl: runtime.toolBusUrl,
+      // Spec 024 security review M1: shared-instance turns are written too (auth_tool_context returns their source).
+      sharedTurns: new PgTurnMarkers(db),
       ...(runtime.nonprod === undefined ? {} : { toolBusUrlNonprod: runtime.nonprod.toolBusUrl }),
       ...(runtime.presets?.trialSessionTtlHours !== undefined ? { trialSessionTtlHours: runtime.presets.trialSessionTtlHours } : {}),
       // Spec 039: interactive sessions on personal instances; none configured → 503 (the test runner keeps shared ones).
@@ -986,6 +988,7 @@ export function composeServices(
       turnOf: (sessionId) => sessions.turnOf(sessionId),
       recovering: (tenantId, sessionId) => sessions.recoveryPending(tenantId, sessionId),
       deliver: (tenantId, sessionId, text, extra) => sessions.deliver(tenantId, sessionId, text, 'executor', extra),
+      closeForRouteLock: async (tenantId, sessionId) => void (await sessions.closeSessions(tenantId, [sessionId], 'l3-route-locked')),
     },
     dataPlane: new DataPlaneExecutorClient(runtime.dataPlaneInternalUrl, signer),
     audit,

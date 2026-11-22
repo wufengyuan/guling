@@ -16,7 +16,7 @@ import { AUTHORING_GULING_TOOLS } from './personal-instances.ts';
 import type { Purpose, SessionStore } from './sessions.ts';
 import type { TenancyService } from './tenancy.ts';
 import { DATA_LEVELS, DECISION_KINDS, identifyingArgsOf, REASON, redact, rulePdp, type Decision, type DecisionKind, type Pdp, type PolicyInput, type ToolDescriptor } from './tool-policy.ts';
-import type { IdentifierFormat } from './egress-guard.ts';
+import { containsL3Marker, type IdentifierFormat } from './egress-guard.ts';
 import { argsCarryLedgerValue, EXECUTOR_LIMITS, markL3, neutraliseMarkers, neutraliseValue, type ExecutorLedger, type LedgerBatch } from './executor-ledger.ts';
 import { classifyModelDomain, type BackendDomains } from './model-domain.ts';
 import { DataInvokerError, type DataMountContext, type DataMountSource, type DataInvoker, type DenialThrottle, type RateLimiter } from './data-plugins/bus-ports.ts';
@@ -151,6 +151,11 @@ export const EXECUTOR_TEXT = {
   fetchLimit: '执行者本次取数已达上限',
   args: '参数含本次可见的高敏数据',
   injection: '委派内容含疑似指令注入',
+  /** Security review M2: `task` carries an L3 marker on the gateway's view (refused before neutralising). */
+  taskMarked: '委派内容含高敏标记',
+  /** Security review M2: arguments with an L3 marker never go to a connector not declared in the domain. */
+  argsMarked: '参数含高敏标记，不能发往域外连接器',
+  unavailable: '执行者暂不可用，请稍后再试',
   turnRestricted: '执行者回合中不能再委派或发起需要审批的操作',
   unsupported: '当前会话不提供执行者',
   delegated: (n: number) => `已交给执行者 #${n}，完成后结果会作为新消息发给你；在此之前不要假设结果，可以先结束本轮。`,
@@ -911,6 +916,9 @@ export class ToolBusService {
       if (action === 'refuse-builtin') return this.denied(ctx, toolName, TRIAL_BUILTIN_REFUSED_TEXT, this.basisOf(state, d), d.decision);
       if (action === 'skip-write') return this.skipTrialWrite(state, tool, d);
     }
+    // Spec 024 security review M2: arguments carrying an L3 marker (gateway view) never reach a connector that is not
+    // declared in the domain — any session, any decision (an approved write would call the connector later).
+    if (tool.connector !== null && tool.connectorInDomain !== true && containsL3Marker(JSON.stringify(args))) return this.denied(ctx, toolName, EXECUTOR_TEXT.argsMarked, { ...this.basisOf(state, d), code: 'l3-marker-args' });
     // Spec 024 AC23 (review H1): nothing that needs an approval in a turn opened by an executor's result.
     if (d.decision === 'needs_approval' && state.turnOrigin === 'executor') return this.denied(ctx, toolName, EXECUTOR_TEXT.turnRestricted, { ...this.basisOf(state, d), code: 'executor-turn-restricted' });
     if (d.decision === 'needs_approval') return this.toApproval(state, tool, args, d);
@@ -929,6 +937,8 @@ export class ToolBusService {
     if (state.ctx.parentSessionId !== null) return 'executor-nested';
     if (this.executors === undefined) return 'executor-unsupported';
     if (state.trial || state.authoring !== undefined || state.instanceClass === undefined || !DELEGATING_CLASSES.has(state.instanceClass)) return 'executor-unsupported-instance';
+    // Security review L7: an evaluation instance (spec 035), or one whose flag is unknown (slow path), never delegates.
+    if (state.evaluation !== false) return 'executor-unsupported-instance';
     // The kernel capability (executorModelRouting) is the pool instance's, unknown here (root instances keep executor_routing
     // 'none', design revision 2): a kernel without it is refused by the server's 409 executor-unsupported at call time.
     if (state.executorModel === undefined) return 'executor-not-configured';
@@ -970,11 +980,16 @@ export class ToolBusService {
     const problem = this.delegationProblem(state);
     if (problem !== undefined) return this.denied(ctx, DELEGATE_EXECUTOR, EXECUTOR_TEXT.unsupported, { ...basis, code: problem });
     if (state.turnOrigin === 'executor') return this.denied(ctx, DELEGATE_EXECUTOR, EXECUTOR_TEXT.turnRestricted, { ...basis, code: 'executor-turn-restricted' });
+    // Security review L4: a turn of unknown source (no turn marker) never delegates.
+    if (state.turnOrigin !== 'human') return this.denied(ctx, DELEGATE_EXECUTOR, EXECUTOR_TEXT.unavailable, { ...basis, code: 'executor-turn-unknown' });
     const task = args.task;
     const toolsArg = args.tools;
     const toolsOk = toolsArg === undefined || (Array.isArray(toolsArg) && toolsArg.length <= 20 && toolsArg.every((t) => typeof t === 'string' && BUS_TOOL_NAME.test(t)));
     if (typeof task !== 'string' || task.length < 1 || task.length > 4000 || !toolsOk || Object.keys(args).some((k) => k !== 'task' && k !== 'tools')) return this.denied(ctx, DELEGATE_EXECUTOR, EXECUTOR_TEXT.invalid, basis);
     const tools = toolsArg === undefined ? undefined : [...new Set(toolsArg as string[])];
+    // Security review M2: a `task` carrying an L3 marker (as the gateway would see it) is refused outright — whatever the
+    // execution model, so marked values never reach an executor's model as plain text.
+    if (containsL3Marker(task)) return this.denied(ctx, DELEGATE_EXECUTOR, EXECUTOR_TEXT.taskMarked, { ...basis, code: 'task-l3-marker' });
     // AC2 step 1: markers only ever come from the data plane.
     const neutral = neutraliseMarkers(task);
     let g: Awaited<ReturnType<InputGuard['inspect']>>;

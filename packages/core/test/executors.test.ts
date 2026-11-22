@@ -5,6 +5,7 @@ import { testSuite } from '@guling/crypto';
 import { FakeKernelAdapter } from '@guling/kernel-contract';
 import { KernelProfile, type HarnessEvent, type KernelDriver, type OpenSessionRequest } from '@guling/kernel-port';
 import {
+  containsL3Marker,
   CredentialService,
   EventLog,
   EXECUTOR_INSTRUCTIONS,
@@ -32,6 +33,11 @@ const POOL = 'g1111-exec-1';
 
 class MemoryExecutors implements ExecutorStore {
   rows = new Map<string, ExecutorRecord & { end?: ExecutorEnd }>();
+  wrapped = new Set<string>();
+  sessions?: MemorySessions;
+  /** Called inside `insert` (a concurrent call winning the same id, security review L3). */
+  beforeInsert?: (r: Omit<ExecutorRecord, 'status' | 'deadlineAt' | 'l3Served'>) => void;
+  counted = 0;
   async get(_t: string, id: string) {
     const r = this.rows.get(id);
     return r && { ...r };
@@ -40,6 +46,7 @@ class MemoryExecutors implements ExecutorStore {
     return [...this.rows.values()].find((r) => r.childSessionId === child);
   }
   async lockAndCount(_t: string, memberId: string, parent: string, turn: string | null) {
+    this.counted++;
     const all = [...this.rows.values()];
     // oxlint-disable-next-line unicorn/consistent-function-scoping
     const live = (r: ExecutorRecord) => ['starting', 'running', 'sealing'].includes(r.status);
@@ -52,6 +59,8 @@ class MemoryExecutors implements ExecutorStore {
     };
   }
   async insert(r: Omit<ExecutorRecord, 'status' | 'deadlineAt' | 'l3Served'>) {
+    this.beforeInsert?.(r);
+    if (this.rows.has(r.id)) return undefined;
     const deadlineAt = new Date(Date.now() + 600_000);
     this.rows.set(r.id, { ...r, status: 'starting', deadlineAt });
     return { deadlineAt };
@@ -65,6 +74,15 @@ class MemoryExecutors implements ExecutorStore {
   }
   async running(_t: string, by: { parentSessionId: string } | { model: string } | { spaceId: string }) {
     return [...this.rows.values()].filter((r) => ['starting', 'running', 'sealing'].includes(r.status) && ('parentSessionId' in by ? r.parentSessionId === by.parentSessionId : 'model' in by ? r.model === by.model : r.spaceId === by.spaceId));
+  }
+  async markParentWrapped(_t: string, parent: string) {
+    this.wrapped.add(parent);
+  }
+  async wrappedParents(_t: string, spaceId?: string) {
+    return [...this.wrapped].filter((id) => {
+      const p = this.sessions?.rows.get(id);
+      return p !== undefined && ['starting', 'active'].includes(p.status) && (spaceId === undefined || p.spaceId === spaceId);
+    });
   }
   async toExpire() {
     return [...this.rows.values()].filter((r) => ['starting', 'running'].includes(r.status) && r.deadlineAt.getTime() <= Date.now()).map((r) => ({ tenantId: r.tenantId, id: r.id }));
@@ -103,7 +121,10 @@ interface Opts {
   parentClass?: SessionRecord['instanceClass'];
   model?: string | undefined;
   presetRoutes?: { executor?: string };
-  turn?: { id: string; origin: 'human' | 'executor' };
+  /** Absent: a human turn `turn-0`; `null`: no known turn. */
+  turn?: { id: string; origin: 'human' | 'executor' } | null;
+  /** Model-facing names of mounted tools (kernel review M1: another dialect's naming). */
+  naming?: (mount: string, tool: string) => string;
   auditFails?: (e: AuditEvent) => boolean;
   perSessionModel?: boolean;
   seal?: (text: string) => SealOutcome;
@@ -117,6 +138,9 @@ async function setup(o: Opts = {}) {
   await sessions.activate(T, PARENT, 'kp');
   sessions.rows.get(PARENT)!.instanceClass = o.parentClass === undefined ? 'personal' : o.parentClass;
   const store = new MemoryExecutors();
+  store.sessions = sessions;
+  const catalog = new Map([['local-exec', { egress: o.catalogEgress ?? false, backend: 'local' }], ['local-orch', { egress: false, backend: 'local' }]]);
+  const closed: string[] = [];
   const eventStore = new MemoryEvents();
   const events = new EventLog(eventStore);
   const credStore = new MemoryCredentialStore();
@@ -135,7 +159,8 @@ async function setup(o: Opts = {}) {
     onInstanceFailure: (l: (t: string, i: string) => Promise<void> | void) => void failures.push(l),
     purgeExecutorWork: async () => 0,
   } as unknown as RuntimePool;
-  const adapter = new FakeKernelAdapter({ perSessionModel: o.perSessionModel ?? true });
+  const fake = new FakeKernelAdapter({ perSessionModel: o.perSessionModel ?? true });
+  const adapter = o.naming === undefined ? fake : Object.assign(Object.create(fake) as FakeKernelAdapter, { mountedToolName: o.naming });
   const kernels = { resolve: (_v: string, cls?: string) => (cls === 'executor' ? { adapter, host: 'http://rh-exec-1.0.0' } : undefined) } as unknown as KernelRegistry;
   const audits: AuditEvent[] = [];
   const delivered: { text: string; extra: unknown }[] = [];
@@ -154,16 +179,20 @@ async function setup(o: Opts = {}) {
       spaceConfig: async () => ({ modelRoute: 'model' in o && o.model === undefined ? {} : { executor: o.model ?? 'local-exec', orchestrator: 'local-orch' }, toolAllowlist: { doctor: ['synth_patient_search'] } }),
       rolesOf: async () => ['member', 'doctor'],
       executorProfile: async (_t, _s, m) => KernelProfile.parse({ modelGateway: { baseUrl: 'http://gw/v1', apiKeyEnv: 'K', models: [{ id: m }], defaultModel: m } }),
-      catalog: async () => new Map([['local-exec', { egress: o.catalogEgress ?? false, backend: 'local' }], ['local-orch', { egress: false, backend: 'local' }]]),
+      catalog: async () => catalog,
       backends: new Map([['local', { egress: false }]]),
       toolBusUrl: 'http://172.30.20.30:8091/mcp',
       credentialHeader: 'x-guling-session',
       instructionRootMarker: '.guling-root',
     },
     parents: {
-      turnOf: () => o.turn,
+      turnOf: () => (o.turn === null ? undefined : (o.turn ?? { id: 'turn-0', origin: 'human' })),
       recovering: async () => false,
       deliver: async (_t, _s, text, extra) => (delivered.push({ text, extra }), o.deliverOk ?? true),
+      closeForRouteLock: async (_t, id) => {
+        closed.push(id);
+        sessions.rows.get(id)!.status = 'closed';
+      },
     },
     dataPlane: {
       seal: async (_t, _id, text) => (sealed.push(text), o.seal ? o.seal(text) : { status: 'sealed', mode: 'C', text: '{"rows":[]}', replaced: 0, truncated: false, rows: 0 }),
@@ -177,7 +206,7 @@ async function setup(o: Opts = {}) {
   const emit = (e: HarnessEvent) => listeners.forEach((l) => l(POOL, e));
   // oxlint-disable-next-line unicorn/consistent-function-scoping
   const settle = () => new Promise((r) => setTimeout(r, 5));
-  return { svc, start, store, sessions, eventStore, credStore, driver, work, released, audits, delivered, sealed, dropped, emit, settle, failures, logs };
+  return { svc, start, store, sessions, eventStore, credStore, driver, work, released, audits, delivered, sealed, dropped, emit, settle, failures, logs, catalog, closed };
 }
 
 describe('REQ-KER-003 委派（AC2、AC21、AC29）', () => {
@@ -220,6 +249,16 @@ describe('REQ-KER-003 委派（AC2、AC21、AC29）', () => {
     expect(JSON.stringify(r.audits)).not.toContain('3 病区');
   });
 
+  it('REQ-KER-003 执行者 AGENTS.md 不含 L3 标记字符', async () => {
+    for (const text of [EXECUTOR_INSTRUCTIONS.base, EXECUTOR_INSTRUCTIONS.structured]) {
+      expect(text).not.toMatch(/[\u27E6\u27E7]/u);
+      expect(containsL3Marker(text)).toBe(false);
+    }
+    const r = await setup();
+    await r.start();
+    expect(r.work.prepared[0]!.instructions).not.toMatch(/[\u27E6\u27E7]/u);
+  });
+
   it('REQ-KER-003 执行者 AGENTS.md 只含固定文本', async () => {
     const shared = await setup({ parentClass: 'space' });
     await shared.start({ task: 'TASK-SENTINEL' });
@@ -260,7 +299,7 @@ describe('REQ-KER-003 限额（AC3）与回合（AC23）', () => {
     await r.start();
     await r.start();
     await expect(r.start()).rejects.toMatchObject({ status: 429, publicCode: 'executor-limit' });
-    expect(r.released).toEqual([POOL]); // the slot of the refused one was returned
+    expect(r.released).toEqual([]); // security review L5: refused before any pool slot was taken
     // Output above 64 KiB: cancelled and failed (output-too-large).
     const o = await setup();
     const { executorId } = await o.start();
@@ -275,6 +314,41 @@ describe('REQ-KER-003 限额（AC3）与回合（AC23）', () => {
     const r = await setup({ turn: { id: 't1', origin: 'executor' } });
     await expect(r.start()).rejects.toMatchObject({ status: 403, publicCode: 'executor-turn-restricted' });
     expect(r.store.rows.size).toBe(0);
+  });
+
+  it('REQ-SES-006 回合未知时委派被拒绝（安全审查 L4）', async () => {
+    const r = await setup({ turn: null });
+    await expect(r.start()).rejects.toMatchObject({ status: 503, publicCode: 'executor-unavailable' });
+    expect(r.store.rows.size).toBe(0);
+    expect(r.driver.opened).toEqual([]);
+    expect(r.audits.map((a) => a.type)).toEqual(['executor.refused']);
+  });
+
+  it('REQ-KER-003 限额在占用池名额之前先粗查（安全审查 L5）', async () => {
+    const r = await setup();
+    let acquired = 0;
+    const pool = (r.svc as unknown as { d: { pool: { acquireExecutor: (...a: unknown[]) => Promise<unknown> } } }).d.pool;
+    const original = pool.acquireExecutor.bind(pool);
+    pool.acquireExecutor = async (...a: unknown[]) => (acquired++, original(...a));
+    await r.start();
+    await r.start();
+    expect(acquired).toBe(2);
+    await expect(r.start()).rejects.toMatchObject({ status: 429, publicCode: 'executor-limit' });
+    expect(acquired).toBe(2); // refused before any slot was taken
+  });
+
+  it('REQ-KER-003 同一执行者编号并发创建：主键冲突按幂等应答，不删除另一调用的工作目录（安全审查 L3）', async () => {
+    const r = await setup();
+    const id = crypto.randomUUID();
+    // Another call inserts the same id between this call's existence check and its insert.
+    r.store.beforeInsert = (row) => {
+      r.store.beforeInsert = undefined;
+      r.store.rows.set(row.id, { ...row, number: 7, status: 'running', deadlineAt: new Date(Date.now() + 600_000) });
+    };
+    expect(await r.start({ executorId: id })).toEqual({ executorId: id, number: 7, status: 'delegated' });
+    expect(r.work.removed).toEqual([]);
+    expect(r.work.prepared).toEqual([]);
+    expect(r.released).toEqual([POOL]);
   });
 
   it('REQ-SES-006 每个人工回合最多委派 4 次', async () => {
@@ -365,6 +439,58 @@ describe('REQ-KER-003 结束（AC10）', () => {
   });
 });
 
+const sealB = () => ({ status: 'sealed' as const, mode: 'B' as const, text: '⟦L3⟧〔已隐去〕⟦/L3⟧', replaced: 1, truncated: false });
+async function deliveredB(o: Opts = {}) {
+  const r = await setup({ parentClass: 'space', seal: sealB, ...o });
+  const { executorId } = await r.start();
+  r.driver.pending.get('k1')!('end_turn');
+  await r.settle();
+  await r.settle();
+  return { r, executorId };
+}
+describe('NFR-PRIV-002 父会话收到方式 B 后的路由锁（安全审查 M3）', () => {
+
+  it('NFR-PRIV-002 方式 B 先记入父会话再交付；此后路由含可能出域模型即结束父会话', async () => {
+    const { r } = await deliveredB();
+    expect(r.store.wrapped).toEqual(new Set([PARENT]));
+    expect(r.delivered[0]).toMatchObject({ extra: { mode: 'B' } });
+    // A route change that keeps everything in the domain leaves the parent alone.
+    await r.svc.spaceRouteChanged(T, SPACE);
+    expect(r.closed).toEqual([]);
+    // The orchestrator's catalog entry turns maybe-egress: the parent is ended (modelChanged and spaceRouteChanged alike).
+    r.catalog.set('local-orch', { egress: true, backend: 'local' });
+    await r.svc.modelChanged(T, 'local-orch');
+    expect(r.closed).toEqual([PARENT]);
+    expect(r.logs.some((l) => l.event === 'executor.route-locked')).toBe(true);
+  });
+
+  it('NFR-PRIV-002 未收到方式 B 的父会话不受路由锁影响；判定出错即结束', async () => {
+    const c = await setup({ parentClass: 'space' });
+    await c.start();
+    c.driver.pending.get('k1')!('end_turn');
+    await c.settle();
+    c.catalog.set('local-orch', { egress: true, backend: 'local' });
+    await c.svc.modelChanged(T, 'local-orch');
+    expect(c.closed).toEqual([]);
+    // A failing catalog read while locking: ended (fail closed).
+    const { r } = await deliveredB();
+    (r.svc as unknown as { d: { env: { catalog: () => Promise<never> } } }).d.env.catalog = () => Promise.reject(new Error('db down'));
+    await r.svc.spaceRouteChanged(T, SPACE);
+    expect(r.closed).toEqual([PARENT]);
+  });
+
+  it('NFR-PRIV-002 交付前路由已变为可能出域：不交付方式 B 的结果并结束父会话', async () => {
+    const r = await setup({ parentClass: 'space', seal: sealB });
+    await r.start();
+    r.catalog.set('local-exec', { egress: true, backend: 'local' }); // changed after creation, before the result
+    r.driver.pending.get('k1')!('end_turn');
+    await r.settle();
+    await r.settle();
+    expect(r.closed).toEqual([PARENT]);
+    expect(r.delivered).toEqual([]);
+  });
+});
+
 describe('NFR-PRIV-002 / REQ-SES-006 子会话事件只保留结构并写入父会话事件流（AC11、AC12）', () => {
   it('REQ-SES-006 父会话事件 executor.started / step / ended 与 executorId 关联', async () => {
     const r = await setup();
@@ -386,6 +512,21 @@ describe('NFR-PRIV-002 / REQ-SES-006 子会话事件只保留结构并写入父�
     const all = JSON.stringify(rows);
     for (const s of ['INPUT-SENTINEL', 'OUTPUT-SENTINEL', 'THOUGHT-SENTINEL', 'MESSAGE-SENTINEL', 'RAW-SENTINEL']) expect(all).not.toContain(s);
     expect(await r.svc.parentOf(T, child)).toEqual({ parentSessionId: PARENT, executorId });
+  });
+
+  it('REQ-SES-006 工具名由适配器的挂载名判定，调用编号只按限定字符集进入父会话（内核审查 M1、安全审查 L9）', async () => {
+    const r = await setup({ naming: (m, t) => `${m}.${t}` });
+    const { executorId } = await r.start();
+    r.emit({ type: 'tool.call', sessionId: 'k1', toolCallId: 'c1', title: 'x', toolName: 'guling.synth_patient_search', status: 'pending' });
+    r.emit({ type: 'tool.call', sessionId: 'k1', toolCallId: 'c2', title: 'x', toolName: 'mcp__guling__synth_patient_search', status: 'pending' });
+    r.emit({ type: 'tool.call', sessionId: 'k1', toolCallId: '合成姓名 ⟦L3⟧', title: 'x', toolName: 'guling.synth_note', status: 'pending' });
+    r.emit({ type: 'tool.update', sessionId: 'k1', toolCallId: '合成姓名 ⟦L3⟧', status: 'completed' });
+    await r.settle();
+    const steps = r.eventStore.rows.filter((e) => e.type === 'executor.step').map((e) => e.payload as Record<string, unknown>);
+    expect(steps.map((p) => p.tool)).toEqual(['synth_patient_search', '<other>', 'synth_note', undefined]);
+    expect(steps.every((p) => p.executorId === executorId && /^[A-Za-z0-9._:-]{1,128}$/u.test(String(p.toolCallId)))).toBe(true);
+    expect(steps[2]!.toolCallId).toBe(steps[3]!.toolCallId);
+    expect(JSON.stringify(steps)).not.toContain('合成姓名');
   });
 
   it('REQ-AUD-001 执行者审计事件与载荷不含内容', async () => {

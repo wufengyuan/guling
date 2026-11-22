@@ -56,6 +56,17 @@ describe('REQ-KER-003 执行者工作目录', () => {
     expect(purgeExecutorWork(join(root, 'missing'), [])).toBe(0);
   });
 
+  it('REQ-KER-003 清理不删除读取保留清单之后才建的目录（安全审查 L8）', () => {
+    const root = fresh();
+    prepareExecutorWork(root, T, X1, { instructions: 'a', rootMarker: '.guling-root' });
+    const cutoff = lstatSync(join(root, T, X1)).mtimeMs;
+    // X1 is not in `keep` (created after the server read it): kept while its mtime is not before the cutoff.
+    expect(purgeExecutorWork(root, [], cutoff)).toBe(0);
+    expect(readdirSync(join(root, T))).toEqual([X1]);
+    expect(purgeExecutorWork(root, [], cutoff + 1)).toBe(1);
+    expect(readdirSync(join(root, T))).toEqual([]);
+  });
+
   it('REQ-KER-003 租户目录被换成链接时从不经它写入', () => {
     const root = fresh();
     const outside = fresh();

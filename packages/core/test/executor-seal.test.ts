@@ -72,6 +72,20 @@ describe('REQ-DP-002 封装方式 A / B / B\' / C 的选择与各步、拒绝原
     expect(await rig({ ctx: { parentInstanceClass: 'personal', l3Served: false, ledgerEpoch: null } }).svc.seal(T, X, '{"rows":[{"bed":"3-12"}]}')).toMatchObject({ status: 'sealed', mode: 'C' });
   });
 
+  it('REQ-DP-002 个人实例父会话只得到方式 C', async () => {
+    // Whatever the route, the L3 flag and the policy flag: structured only; free text (with or without L3) is refused.
+    for (const l3Served of [true, false]) {
+      for (const route of [{ orchestrator: 'local-a', executor: 'local-a' }, { orchestrator: 'cloud-a', executor: 'local-a' }]) {
+        for (const flag of [true, false]) {
+          const ctx = { parentInstanceClass: 'personal' as const, l3Served, route, ...(l3Served ? {} : { ledgerEpoch: null }) };
+          expect(await rig({ flag, ctx }).svc.seal(T, X, '{"rows":[{"bed":"3-12"}]}')).toMatchObject({ status: 'sealed', mode: 'C' });
+          expect(await rig({ flag, ctx }).svc.seal(T, X, `${NAME} 已出院`)).toEqual({ status: 'refused', reason: 'structured-invalid' });
+          expect(await rig({ flag, ctx }).svc.seal(T, X, '一段普通文字')).toEqual({ status: 'refused', reason: 'structured-invalid' });
+        }
+      }
+    }
+  });
+
   it('REQ-DP-002 不可核验：纪元不一致、标记为不可核验、交出过 L3 而没有台账', async () => {
     expect(await rig({ ctx: { ledgerEpoch: 'b'.repeat(32) } }).svc.seal(T, X, 'x')).toEqual({ status: 'refused', reason: 'unverifiable' });
     expect(await rig({ ctx: { unverifiable: true } }).svc.seal(T, X, 'x')).toEqual({ status: 'refused', reason: 'unverifiable' });
