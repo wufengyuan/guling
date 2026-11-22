@@ -55,6 +55,8 @@ export interface ServerDeps {
   /** Spec 045: the console's tenant-wide install list (absent → 503 `market-unavailable`). */
   installsAdmin?: import('@guling/core').InstallsAdmin;
   approvals: ApprovalService;
+  /** Spec 023: the data plane's reveal endpoint (absent → both reveal routes answer 503). */
+  reveal?: import('./handle-reveal.ts').RevealClient;
   /** Spec 040 AC10: overdue kernel permission rows are expired at startup and every minute (security re-review N2). */
   kernelPermissions?: { sweepOverdue(limit?: number): Promise<number> };
   console: ConsoleService;

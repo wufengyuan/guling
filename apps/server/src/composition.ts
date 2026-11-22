@@ -146,6 +146,7 @@ import type { ServerDeps } from './context.ts';
 import { OpenIdClientAdapter } from './oidc-client.ts';
 import { HttpPersonalHosts, type PersonalHostEntry } from './personal-hosts.ts';
 import { DataPlanePluginCatalog, HttpRunnerControl } from './plugins.ts';
+import { DataPlaneRevealClient } from './handle-reveal.ts';
 import { HttpIntakeHosts, type IntakeHostEntry } from './intake-host.ts';
 import { marketApi } from './market.ts';
 import { HttpDataRunnerControl } from './data-runners.ts';
@@ -1303,6 +1304,7 @@ export function composeServices(
             }),
       },
       internalVerifier: serviceTokenSignerFromPem(suite, DATA_PLANE_KID, undefined, runtime.dataPlanePublicKeyPem),
+      reveal: new DataPlaneRevealClient(runtime.dataPlaneInternalUrl, signer, suite.hash),
       access: { grants, breakGlass, todo, spaceConfig: async (tenantId, spaceId) => (await spaceConfigs.read(tenantId, spaceId))?.raw },
       crypto: {
         state: async () => {

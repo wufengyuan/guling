@@ -38,10 +38,12 @@ function setup(options: { auditFails?: (type: string) => boolean; resumable?: bo
     principal: async (_t: string, m: string) => principals.get(m)!,
   } as unknown as TenancyService;
   const audits: { type: string; target: string }[] = [];
+  const payloads: { type: string; after: unknown }[] = [];
   const audit: AuditSink = {
     record: (e) => {
       if (options.auditFails?.(e.type)) throw new DomainError('unavailable', '审计暂不可用');
       audits.push({ type: e.type, target: e.target });
+      payloads.push({ type: e.type, after: e.after });
     },
   };
   const credStore = new MemoryCredentialStore();
@@ -81,7 +83,7 @@ function setup(options: { auditFails?: (type: string) => boolean; resumable?: bo
     const s = await sessions.create(p, { spaceId: SPACE, purpose: 'clinical' });
     return { tenantId: T, memberId: p.memberId, spaceId: SPACE, sessionId: s.id, instanceId: s.instanceId, parentSessionId: null };
   };
-  return { approvals, sessions, store, events, audits, due, principals, sessionStore, contextOf, launcher, pool, writes, executed };
+  return { approvals, sessions, store, events, audits, payloads, due, principals, sessionStore, contextOf, launcher, pool, writes, executed };
 }
 
 describe('REQ-APR-001 敏感提示（规格 006 AC9）', () => {
@@ -353,6 +355,25 @@ describe('REQ-APR-001/002 写操作审批（规格 010 AC4）', () => {
     expect(writes.rows.get(a.id)!.status).toBe('approved');
     await expect.poll(() => delivered(events)).toContainEqual(expect.stringContaining('已同意，执行结果：{"orderId":"O-1"}'));
     expect(executed).toEqual([a.id]);
+  });
+
+  it('REQ-APR-002 核实声明：只与写操作 approve 同用否则 400、记入 approval.decided、不改变处理结果', async () => {
+    const { approvals, contextOf, payloads, executed } = setup();
+    const ctx = await contextOf(alice);
+    const a = await approvals.requestWrite(ctx, write, crypto.randomUUID());
+    const attestation = 'verified-in-source-system' as const;
+    await expect(approvals.decide(alice, a.id, { action: 'reject', attestation })).rejects.toMatchObject({ status: 400 });
+    await expect(approvals.decide(alice, a.id, { action: 'approve', attestation: 'something-else' as never })).rejects.toMatchObject({ status: 400 });
+    const q = await approvals.ask(ctx, { question: '请确认就诊科室' });
+    await expect(approvals.decide(alice, q.id, { action: 'answer', text: '心内科', attestation })).rejects.toMatchObject({ status: 400 });
+    const r = await approvals.decide(alice, a.id, { action: 'approve', attestation });
+    expect(r.status).toBe('approved');
+    expect(payloads.find((p) => p.type === 'approval.decided')!.after).toMatchObject({ status: 'approved', attestation });
+    await expect.poll(() => executed).toEqual([a.id]);
+    // Without the statement the write is approved just the same (a statement, not a control).
+    const b = await approvals.requestWrite(ctx, write, crypto.randomUUID());
+    expect((await approvals.decide(alice, b.id, { action: 'approve' })).status).toBe('approved');
+    expect(payloads.filter((p) => p.type === 'approval.decided').at(-1)!.after).not.toHaveProperty('attestation');
   });
 
   it('rejecting voids the write and delivers 已拒绝; questions still cannot be approved', async () => {

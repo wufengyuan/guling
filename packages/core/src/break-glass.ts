@@ -86,7 +86,7 @@ export interface BreakGlassStore extends BreakGlassLookup {
    * inside the statement). False when nothing changed.
    */
   review(tenantId: string, id: string, reviewerId: string, outcome: ReviewOutcome, note: string | null): Promise<boolean>;
-  /** `tool.called` / `tool.write-*` audit of the session from the first break-glass start to the session's end. */
+  /** `tool.called` / `tool.write-*` / `handle.revealed` (spec 023 AC5) audit of the session from the first break-glass start to the session's end. */
   sessionAudit(tenantId: string, id: string): Promise<AuditEntryDto[]>;
 }
 

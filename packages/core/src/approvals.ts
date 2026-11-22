@@ -236,9 +236,11 @@ export class ApprovalService {
   }
 
   /** Answer or reject one of the member's own pending approvals (spec 004 AC3). */
-  async decide(p: Principal, id: string, input: { action: 'answer' | 'reject' | 'approve' | 'allow-once'; text?: string }): Promise<ApprovalRecord> {
+  async decide(p: Principal, id: string, input: { action: 'answer' | 'reject' | 'approve' | 'allow-once'; text?: string; attestation?: 'verified-in-source-system' }): Promise<ApprovalRecord> {
     const current = await this.store.get(p.tenantId, id);
     if (current === undefined || current.memberId !== p.memberId) throw new DomainError('not-found', '待办不存在');
+    // Spec 023 AC7 (M5): the approver's statement, only with approving a write; recorded, never a control.
+    if (input.attestation !== undefined && (input.attestation !== 'verified-in-source-system' || current.kind !== 'write' || input.action !== 'approve')) throw new DomainError('invalid', '核实声明只能在同意写操作时提交');
     await this.tenancy.assertCanEnterSpace(p, current.spaceId);
     // Spec 040 AC10: the member of the session row answers a native permission request (allow once / reject).
     if (current.kind === 'kernel-permission') {
@@ -259,7 +261,7 @@ export class ApprovalService {
       if (r.kind === 'write' && !(await this.writes!.transition(p.tenantId, id, ['awaiting'], status === 'approved' ? 'approved' : 'void'))) {
         throw new DomainError('conflict', '待办已被处理');
       }
-      await this.audit.record({ type: 'approval.decided', tenantId: p.tenantId, actor: p.memberId, target: id, after: { status, sessionId: r.sessionId } });
+      await this.audit.record({ type: 'approval.decided', tenantId: p.tenantId, actor: p.memberId, target: id, after: { status, sessionId: r.sessionId, ...(input.attestation === undefined ? {} : { attestation: input.attestation }) } });
       return r;
     });
     // After commit (ADR-0016: no background work spawned inside a transaction). An approved write runs in the

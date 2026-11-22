@@ -500,7 +500,7 @@ export class PgBreakGlassStore implements BreakGlassStore {
             group by b.session_id)
          select e.seq::text, e.created_at, e.type, e.actor, e.target, e.payload from audit_events e, s
           where e.tenant_id = $1 and e.created_at >= s.first
-            and ((e.type = 'tool.called' and e.target = s.sid) or (starts_with(e.type, 'tool.write-') and (e.payload::jsonb -> 'after' ->> 'sessionId') = s.sid))
+            and ((e.type in ('tool.called', 'handle.revealed') and e.target = s.sid) or (starts_with(e.type, 'tool.write-') and (e.payload::jsonb -> 'after' ->> 'sessionId') = s.sid))
           order by e.seq limit 1000`,
         [tenantId, id],
       ),

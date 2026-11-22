@@ -18,6 +18,7 @@ import { authoringHandlers } from './handlers/authoring.ts';
 import { dataPluginHandlers } from './handlers/data-plugins.ts';
 import { adminConsoleHandlers } from './handlers/admin-console.ts';
 import { sessionHandlers } from './handlers/sessions.ts';
+import { revealHandlers } from './handle-reveal.ts';
 import { registerOpenApi } from './openapi-routes.ts';
 
 export { SESSION_COOKIE, oidcStateCookie, requireCtx, type RequestContext, type ServerDeps, type ServerOptions } from './context.ts';
@@ -32,6 +33,9 @@ export const REDACT_PATHS = [
   '*.token',
   '*.credential',
   'body.password',
+  // Spec 023 AC10 (defence in depth): reveal requests and responses are never logged; these paths stay redacted anyway.
+  '*.value',
+  '*.handles',
 ];
 
 /**
@@ -120,7 +124,7 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
   registerOpenApi(
     app,
     loadOpenApi('internal'),
-    { ...authHandlers(deps, options), ...oidcHandlers(deps, options), ...adminHandlers(deps), ...personalHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...consoleHandlers(deps), ...accessHandlers(deps, options.sseHeartbeatMs), ...presetHandlers(deps), ...pluginHandlers(deps), ...marketHandlers(deps) },
+    { ...authHandlers(deps, options), ...oidcHandlers(deps, options), ...adminHandlers(deps), ...personalHandlers(deps), ...sessionHandlers(deps, options.sseHeartbeatMs), ...approvalHandlers(deps), ...revealHandlers(deps), ...consoleHandlers(deps), ...accessHandlers(deps, options.sseHeartbeatMs), ...presetHandlers(deps), ...pluginHandlers(deps), ...marketHandlers(deps) },
     authenticate,
     // No automatic HEAD routes on the SSO endpoints (review L5): a HEAD must not start a login or spend a code.
     {

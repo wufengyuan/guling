@@ -30,7 +30,7 @@ export function approvalHandlers(deps: ServerDeps): Record<string, Handler> {
       return (await deps.approvals.list(requireCtx(req).principal, status as ApprovalStatus)).map(approvalDto);
     },
     decideApproval: async (req: FastifyRequest) => {
-      const body = req.body as { action: 'answer' | 'reject' | 'approve' | 'allow-once'; text?: string };
+      const body = req.body as { action: 'answer' | 'reject' | 'approve' | 'allow-once'; text?: string; attestation?: 'verified-in-source-system' };
       return approvalDto(await deps.approvals.decide(requireCtx(req).principal, (req.params as { approvalId: string }).approvalId, body));
     },
   };
