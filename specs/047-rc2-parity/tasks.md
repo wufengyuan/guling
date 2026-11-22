@@ -53,7 +53,7 @@ spec: 047-rc2-parity
 - [x] T007 `pnpm kernel:check 0.2.2-rc.2`（AC2、AC3、AC4、AC7，REQ-KER-006 / 007；验证：报告契约全部通过、创作行如结论）
   - 失败即拒绝分支：创作用例不过、或 E1 功能结论不成立 → 回退为 `authoringComposition: false`、`authoring: undefined`（T004 期望同步回退），Dockerfile 回退 T006；`mcp-servers` / `data-mounts` 不过 → `mcpRows: undefined`。原因写入"实测"与报告。
   - 更新 `support-matrix.json` 的 `checkedAt`；`pnpm test:contract`（rc.1）通过。
-- [ ] T008 构建 rc.2 个人镜像并运行镜像检查（AC5，REQ-KER-008；验证：`pnpm runtime-personal:image:check --version 0.2.2-rc.2` 全部通过；记录实际下载量，> 1 GB 即中止询问；之后复核磁盘余量）
+- [x] T008 构建 rc.2 个人镜像并运行镜像检查（AC5，REQ-KER-008；验证：`pnpm runtime-personal:image:check --version 0.2.2-rc.2` 全部通过；记录实际下载量，> 1 GB 即中止询问；之后复核磁盘余量）
   - 个人宿主、入库宿主（扫描 / 漏洞 / 参考 / 读文件沙箱、金丝雀）、批准构建、非生产宿主（创作为真：打包与草稿试用；为假：M1 的三项断言）。
   - 再跑一次 rc.1（`--no-build`）确认 42/42。
   - 若需修 `check.ts`：另起只含工具的提交，不放进本任务的提交。
@@ -63,7 +63,7 @@ spec: 047-rc2-parity
     - (c) rc.1 镜像**全新重建**（不用 `--no-build`；最后的 `personal` ENV 新增两项）后 42/42；
     - (d) 以 `git worktree` 在 `.tmp/` 下检出 40652a7，用其中（无创作内容）的 rc.2 Dockerfile 构建一次，核对 `check.ts` 的无创作分支通过；完成后移除该 worktree。
   - **T008 通过之前不部署任何 rc.2 宿主**（开发栈与生产都只部署 rc.1 宿主）。
-- [ ] T009 夹具参考行（AC6，REQ-PLG-001；单独提交，除非协调者已把 `manifest.json` 加入 `dsh-upgrade.md` 允许清单；验证：`pnpm plugin-fixtures:build --check`）
+- [x] T009 夹具参考行（AC6，REQ-PLG-001；单独提交，除非协调者已把 `manifest.json` 加入 `dsh-upgrade.md` 允许清单；验证：`pnpm plugin-fixtures:build --check`）
   - `PLUGIN_FIXTURES_IMAGE_0_2_2_rc_2=guling-dsh-runtime-personal:0.2.2-rc.2-check pnpm plugin-fixtures:build --write`（含已合入的 `synth-data-http`）；核对 rc.1 行逐字节不变、rc.2 的 `prepareFails` 只在 `engines-mismatch`。
 - [x] T010 创作参考行回填演练（AC9，REQ-PLG-005；设计第 8 节；验证：查询前 4 行、处理后租户与平台均 0 行）
   - `pnpm stack:up`；`.tmp/p047/backfill-rehearsal.ts` 按第 1–6 步执行（决定 3：发布新版本后撤回旧的已发布版本）；记录写入"实测"。
@@ -96,4 +96,11 @@ spec: 047-rc2-parity
   - 非镜像验证（2026-11-22）：`pnpm check` 通过（单元 + web 2161、docs 门禁、契约生成与 API lint）；`pnpm test:contract`（rc.1）108 通过 / 3 跳过；`kernel:check 0.2.2-rc.2` 68/68；AC8 的 `grep` 为空；`git diff --stat -- packages/core apps` 为空。运行后 `$TMPDIR/guling-dsh-*` 与 `guling-contract-*` 计数不变。
   - **停止点**：做完非镜像工作时数据卷余量降到约 5.3 GiB（本步产生的文件未增长：`.tmp` 2.9 GB、`$TMPDIR` 16 GB 均不变，Docker 用量不变；下降来自宿主上的其他写入），低于 AC1 的 10 GiB——按简报停止，待用户清理后从上面"待执行（磁盘）"一项接续。
 - 2026-11-22 审查修订（内核、安全审查均为"修后批准"，协调者决定为最终）：内核 M2——kernel-check 目录改用运行时锁文件（`--frozen-lockfile`），`kernel:check 0.2.2-rc.2` 重新运行仍 68/68、创作 9/9；工具改动另行提交 **7317757**（`tools/kernel-upgrade-check/src/candidate.ts` 与测试）。措辞修正（方言注释、kernel-surface #15 / 新包一行 / verified-by、设计 E1 / E4 / E7、报告运行记录）。安全 M1——R151 改写并写入 arc42 第 11 章；路线图新增 9.5b（协调者提交路线图与进展日志）。T008 追加 (a)–(d)。仓库中另有提交：测试卫生 6e7957c、`testing.ts` b9b6586（协调者）。
+- 2026-11-22 全栈验证（验证代理，磁盘约 99 GiB；镜像与检查从 `main` 的干净 worktree `.tmp/verify-p1/wt` 构建与运行，避免并行代理未提交的改动进入镜像；日志 `.tmp/verify-p1/logs/`）：
+  - **T008 完成**：`runtime-personal:image:check --version 0.2.2-rc.2`（全新构建）**43/43**（`07-imgcheck-rc2-main.log`）；rc.2 构建实际下载约 0.25 GB（605 个包，进度中列出的大包合计 144 MB，< 1 GB）。第一次运行（`03-imgcheck-rc2.log`）主节一项以 `fetch failed` 失败：旧开发栈仍在运行、Docker 虚拟机过载（宿主启动 > 2 分钟）；停栈后重跑通过，非代码问题。
+    - (a) rc.2 镜像上以 runsc strace 复跑 PX-E12（`experiments/px-gates` 的 `e12.ts`，实验镜像改以 `guling-dsh-runtime:0.2.2-rc.2-dev` 为底，Dockerfile 副本 `.tmp/verify-p1/px-rc2/`）：启动读取清单 52 项，与 PX-E12（rc.1，`.tmp/px-gates/e12-cwd-reads.txt`）**逐项相同**（`.tmp/verify-p1/px-e12-diff.txt` 为空）；残留、隔离与重建后的 skill / AGENTS 结果也相同（`.tmp/verify-p1/px-e12-rc2/`）。
+    - (b) 创作一节在 runsc 中无出域：`check.ts` 新增检查（只含工具的提交 **837454d**）——外部地址与包源直连不可达、直连包源的 pnpm 失败、替身包源未收到未经中继的请求；rc.1 与 rc.2 均通过。因此镜像检查由 42 项变为 43 项。
+    - (c) rc.1 全新构建（含两项新 ENV）**43/43**（42 + (b) 新增 1 项，`08-imgcheck-rc1-main.log`）。
+    - (d) 40652a7 的 worktree 中（无创作内容）的 rc.2 Dockerfile 构建，以当前 `check.ts --no-build` 运行：**29/29**，无创作分支三项通过（`06-imgcheck-rc2-noauthoring-40652a7.log`）；worktree 已移除。
+  - **T009 完成**：`PLUGIN_FIXTURES_IMAGE_0_2_2_rc_2=guling-dsh-runtime-personal:0.2.2-rc.2-check pnpm plugin-fixtures:build --write` 后 `--check` 通过；rc.1 行与条目逐字节不变，rc.2 的 `prepareFails` 只在 `engines-mismatch`；单独提交 **455a26d**。
 
