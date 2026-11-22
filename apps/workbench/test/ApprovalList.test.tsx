@@ -43,13 +43,19 @@ describe('REQ-CH-001 AC8 待办', () => {
 
   it('REQ-APR-001 写操作待办（规格 010 AC8）: approve or reject, no free-text answer', async () => {
     const W = '77777777-7777-4777-8777-777777777777';
-    const calls = mockApi({ [`POST /api/approvals/${W}/decision`]: { body: approval({ id: W, kind: 'write', status: 'approved' }) } });
+    const calls = mockApi({
+      [`POST /api/approvals/${W}/decision`]: { body: approval({ id: W, kind: 'write', status: 'approved' }) },
+      // Spec 023 (security review M2): every pending write card asks; nothing to show → the approver attests.
+      [`POST /api/approvals/${W}/handle-reveals`]: { body: { results: [], hideAfterSeconds: 120 } },
+    });
     const changed = vi.fn();
     render(<ApprovalList approvals={[approval({ id: W, kind: 'write', question: '工具：医嘱草稿\n参数：{"drug":"阿司匹林"}' })] as never} sessions={[]} onChanged={changed} />);
     expect(screen.getByText('写操作审批')).toBeTruthy();
     expect(screen.queryByPlaceholderText('输入答复（1–2000 字）')).toBeNull();
+    await screen.findByTestId('todo-verify');
+    await userEvent.click(screen.getByRole('checkbox'));
     await userEvent.click(screen.getByRole('button', { name: '同意执行' }));
-    await waitFor(() => expect(calls.find((c) => c.key === `POST /api/approvals/${W}/decision`)?.body).toEqual({ action: 'approve' }));
+    await waitFor(() => expect(calls.find((c) => c.key === `POST /api/approvals/${W}/decision`)?.body).toEqual({ action: 'approve', attestation: 'verified-in-source-system' }));
     expect(changed).toHaveBeenCalled();
   });
 });

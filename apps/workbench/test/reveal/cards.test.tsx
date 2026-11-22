@@ -118,3 +118,56 @@ describe('REQ-DP-004 工作台位置（规格 023 AC17）', () => {
     expect((await screen.findByTestId('revealed')).textContent).toContain('SYN00000003');
   });
 });
+
+describe('REQ-APR-001 待办显示不依赖问题文本（规格 023 安全审查 M2、L4、L7）', () => {
+  it('REQ-APR-001 参数被截断、句柄不在问题文本中时仍自动显示，显示不出即须勾选核实', async () => {
+    const W = '7c7c7c7c-7c7c-47c7-87c7-7c7c7c7c7c7c';
+    let body: unknown = revealedBody(H1, 'SYN00000021', 'patient');
+    const calls = mockApi({ [`POST /api/approvals/${W}/handle-reveals`]: () => ({ body }) });
+    const truncated = approval({ id: W, kind: 'write', question: '工具：医嘱草稿\n参数：{"note":"很长的备注……（已截断）' });
+    const { unmount } = render(<ApprovalCard a={truncated as never} now={Date.now()} onDone={() => undefined} purpose="clinical" />);
+    expect((await screen.findByTestId('todo-involved')).textContent).toContain('SYN00000021');
+    expect(calls.filter((c) => c.key.endsWith('/handle-reveals'))).toHaveLength(1);
+    expect(screen.queryByTestId('todo-verify')).toBeNull();
+    unmount();
+    // Nothing to reveal (empty result): the approver must attest.
+    const E = '7d7d7d7d-7d7d-47d7-87d7-7d7d7d7d7d7d';
+    mockApi({ [`POST /api/approvals/${E}/handle-reveals`]: () => ({ body }) });
+    body = { results: [], hideAfterSeconds: 120 };
+    render(<ApprovalCard a={approval({ id: E, kind: 'write', question: '参数：{}' }) as never} now={Date.now()} onDone={() => undefined} purpose="clinical" />);
+    expect(await screen.findByTestId('todo-verify')).toBeTruthy();
+    expect((screen.getByRole('button', { name: '同意执行' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('REQ-DP-004 待办卡片显示的值与 ask_user 回答同样在发送前替换回句柄', async () => {
+    const W = '7e7e7e7e-7e7e-47e7-87e7-7e7e7e7e7e7e';
+    const Q = '7f7f7f7f-7f7f-47f7-87f7-7f7f7f7f7f7f';
+    const calls = mockApi({
+      [`POST /api/approvals/${W}/handle-reveals`]: { body: revealedBody(H1, 'SYN00000031', 'patient') },
+      [`POST /api/approvals/${Q}/decision`]: { body: approval({ id: Q, status: 'answered' }) },
+    });
+    render(
+      <RevealProvider sessionId={S} purpose="clinical">
+        <ApprovalCard a={approval({ id: W, sessionId: S, kind: 'write', question: '参数' }) as never} now={Date.now()} onDone={() => undefined} purpose="clinical" />
+        <ApprovalCard a={approval({ id: Q, sessionId: S, options: [] }) as never} now={Date.now()} onDone={() => undefined} purpose="clinical" />
+      </RevealProvider>,
+    );
+    await screen.findByTestId('todo-involved');
+    await userEvent.type(screen.getByPlaceholderText('输入答复（1–2000 字）'), '病历号 SYN00000031 已核对');
+    await userEvent.click(screen.getByRole('button', { name: '提交答复' }));
+    await waitFor(() => expect(calls.find((c) => c.key === `POST /api/approvals/${Q}/decision`)?.body).toEqual({ action: 'answer', text: `病历号 ${H1} 已核对` }));
+  });
+
+  it('REQ-DP-004 待办问题文本按待办自己的会话与用途渲染', () => {
+    const OTHER = '58585858-5858-4585-8585-585858585858';
+    mockApi({});
+    render(
+      <RevealProvider sessionId={S} purpose="clinical">
+        <ApprovalCard a={approval({ sessionId: OTHER, question: `请确认 ${H1}` }) as never} now={Date.now()} onDone={() => undefined} purpose="research" />
+      </RevealProvider>,
+    );
+    // The open session offers reveal, but this to-do belongs to a research session: no button.
+    expect(screen.queryByTestId('reveal-one')).toBeNull();
+    expect(screen.getByTestId('handle').getAttribute('title')).toBe('该用途不显示真实标识');
+  });
+});

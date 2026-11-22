@@ -3,11 +3,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, addUnauthenticatedListener, api, type Approval, type BreakGlassReport, type Session, type SpaceGrant } from '../api/client.ts';
 import { revealApi, type RevealOutcome } from '../evidence/revealed.ts';
 import { zh } from '../i18n/zh.ts';
-import { REVEAL_PURPOSES } from '../reveal/context.tsx';
+import { REVEAL_PURPOSES, RevealProvider, useRevealView } from '../reveal/context.tsx';
 import { HandleText } from './HandleText.tsx';
 import { formatDateTime, formatMinutes, useNow } from './time.ts';
 
-const HANDLE = /(?<![a-z2-7_])h_[a-z2-7]{20}(?![a-z2-7_])/;
 const CARD_SHOW_MS = 10 * 60_000;
 /** Spec 023 AC11: a write card requests the reveal once per 10 minutes (refreshes and pushes do not repeat it). */
 const requestedAt = new Map<string, number>();
@@ -17,7 +16,10 @@ const requestedAt = new Map<string, number>();
  * with. qc_audit / research sessions do not ask; whenever something cannot be shown, approval needs the attestation.
  */
 function useWriteReveal(a: Approval, purpose: string | undefined) {
-  const relevant = a.kind === 'write' && a.status === 'pending' && HANDLE.test(a.question);
+  // Security review M2: every pending write card asks (the question text may be truncated; the data plane takes the
+  // handles from the stored arguments, never from this text).
+  const relevant = a.kind === 'write' && a.status === 'pending';
+  const view = useRevealView();
   const revealable = relevant && (purpose === undefined || REVEAL_PURPOSES.includes(purpose));
   const due = () => {
     const last = requestedAt.get(a.id);
@@ -28,11 +30,13 @@ function useWriteReveal(a: Approval, purpose: string | undefined) {
     requestedAt.set(a.id, Date.now());
     try {
       const outcomes = await revealApi.approval(a.id);
+      // Security review L4: the values also go to the view's store (send-time replacement, evidence list, clearing).
+      view?.store.put(outcomes);
       setState({ outcomes, until: Date.now() + CARD_SHOW_MS });
     } catch {
       setState('failed');
     }
-  }, [a.id]);
+  }, [a.id, view]);
   const started = useRef(false);
   useEffect(() => {
     if (state !== 'loading' || started.current) return;
@@ -57,11 +61,27 @@ function useWriteReveal(a: Approval, purpose: string | undefined) {
   }, [state]);
   const shown = typeof state === 'object' ? state.outcomes : [];
   const loading = state === 'loading';
-  const mustVerify = relevant && !loading && (!revealable || state === undefined || state === 'failed' || shown.some((o) => 'withheld' in o));
+  // Nothing revealed (failure, empty result, all withheld) or anything withheld: the approver must attest.
+  const mustVerify = relevant && !loading && (!revealable || state === undefined || state === 'failed' || shown.length === 0 || shown.some((o) => 'withheld' in o));
   return { relevant, revealable, shown, mustVerify, loading, reload: load };
 }
 
-export function ApprovalCard({ a, now, onDone, purpose }: { a: Approval; now: number; onDone(): void; purpose?: string }) {
+/**
+ * Security review L7: a card renders inside its own session's reveal view (its session id and purpose); a card of the
+ * session currently open shares that session's store.
+ */
+export function ApprovalCard(props: { a: Approval; now: number; onDone(): void; purpose?: string }) {
+  const outer = useRevealView();
+  if (outer !== undefined && outer.sessionId === props.a.sessionId) return <CardBody {...props} />;
+  return (
+    <RevealProvider sessionId={props.a.sessionId} purpose={props.purpose ?? ''}>
+      <CardBody {...props} />
+    </RevealProvider>
+  );
+}
+
+function CardBody({ a, now, onDone, purpose }: { a: Approval; now: number; onDone(): void; purpose?: string }) {
+  const view = useRevealView();
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [verified, setVerified] = useState(false);
@@ -70,7 +90,10 @@ export function ApprovalCard({ a, now, onDone, purpose }: { a: Approval; now: nu
   const decide = async (action: 'answer' | 'reject' | 'approve' | 'allow-once', answer?: string) => {
     setBusy(true);
     try {
-      await api.decide(a.id, action, answer, action === 'approve' && reveal.mustVerify && verified ? 'verified-in-source-system' : undefined);
+      // Security review L4: an answer goes out with shown values replaced by their handles, like a message.
+      const swapped = answer === undefined ? undefined : (view?.store.replaceInText(answer) ?? { text: answer, replaced: false });
+      await api.decide(a.id, action, swapped?.text, action === 'approve' && reveal.mustVerify && verified ? 'verified-in-source-system' : undefined);
+      if (swapped?.replaced) void message.info(zh.reveal.replaced);
     } catch (e) {
       void message.error(e instanceof ApiError ? e.message : String(e));
     } finally {
