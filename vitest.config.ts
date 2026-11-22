@@ -34,7 +34,7 @@ export default defineConfig({
       {
         test: {
           name: 'isolation',
-          include: ['e2e/**/*.isolation.test.ts', 'packages/*/test/**/*.isolation.test.ts', 'apps/*/test/**/*.isolation.test.ts'],
+          include: ['e2e/**/*.isolation.test.ts', 'packages/*/test/**/*.isolation.test.ts', 'apps/*/test/**/*.isolation.test.ts', 'apps/connectors/*/test/**/*.isolation.test.ts'],
           testTimeout: 180_000,
           hookTimeout: 180_000,
           fileParallelism: false,

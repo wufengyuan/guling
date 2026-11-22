@@ -1,0 +1,25 @@
+{
+  "name": "@guling/connector-data-lake",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "数据湖连接器 lake：服务视图上的参数化查询模板、分级只读角色与统计披露控制（规格 027）",
+  "exports": {
+    ".": "./src/tools.ts"
+  },
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@guling/crypto": "workspace:*",
+    "@guling/mcp-kit": "workspace:*",
+    "@guling/secrets": "workspace:*",
+    "pg": "8.16.3",
+    "zod": "4.1.12"
+  },
+  "devDependencies": {
+    "@guling/core": "workspace:*",
+    "@guling/data-plane": "workspace:*",
+    "@types/pg": "8.15.5"
+  }
+}

@@ -129,9 +129,19 @@ module.exports = {
       name: 'connectors-boundaries',
       comment: '连接器只依赖 mcp-kit、crypto 与 zod（规格 011）；不得引用领域、数据库、server、数据平面或内核',
       severity: 'error',
-      from: { path: '^apps/connectors/[^/]+/src/' },
+      from: { path: '^apps/connectors/[^/]+/src/', pathNot: '^apps/connectors/data-lake/src/' },
       to: {
         pathNot: ['^apps/connectors/[^/]+/src/', '^packages/(mcp-kit|crypto)/', 'node_modules/zod/'],
+        dependencyTypesNot: ['core'],
+      },
+    },
+    {
+      name: 'connectors-boundaries-lake',
+      comment: '数据湖连接器另可依赖 pg 与 @guling/secrets（规格 027 设计"连接器结构"：数据湖驱动与 OpenBao 专用监听取口令）',
+      severity: 'error',
+      from: { path: '^apps/connectors/data-lake/src/' },
+      to: {
+        pathNot: ['^apps/connectors/data-lake/src/', '^packages/(mcp-kit|crypto|secrets)/', 'node_modules/zod/', 'node_modules/(\\.pnpm/)?pg', 'node_modules/@types/pg'],
         dependencyTypesNot: ['core'],
       },
     },

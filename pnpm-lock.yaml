@@ -182,6 +182,34 @@ importers:
         specifier: 5.1.0
         version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(jsdom@31.0.0(@noble/hashes@2.4.0))(vite@8.3.7(@types/node@24.19.2)(yaml@2.9.1))
 
+  apps/connectors/data-lake:
+    dependencies:
+      '@guling/crypto':
+        specifier: workspace:*
+        version: link:../../../packages/crypto
+      '@guling/mcp-kit':
+        specifier: workspace:*
+        version: link:../../../packages/mcp-kit
+      '@guling/secrets':
+        specifier: workspace:*
+        version: link:../../../packages/secrets
+      pg:
+        specifier: 8.16.3
+        version: 8.16.3
+      zod:
+        specifier: 4.1.12
+        version: 4.1.12
+    devDependencies:
+      '@guling/core':
+        specifier: workspace:*
+        version: link:../../../packages/core
+      '@guling/data-plane':
+        specifier: workspace:*
+        version: link:../../data-plane
+      '@types/pg':
+        specifier: 8.15.5
+        version: 8.15.5
+
   apps/connectors/synthetic-clinical:
     dependencies:
       '@guling/crypto':

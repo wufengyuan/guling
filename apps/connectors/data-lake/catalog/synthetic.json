@@ -1,0 +1,158 @@
+{
+  "revision": "syn-1",
+  "views": {
+    "icd_dictionary": {
+      "subject": "reference",
+      "columns": {
+        "code": { "level": "L0", "category": "reference" },
+        "title": { "level": "L0", "category": "reference" },
+        "chapter": { "level": "L0", "category": "reference" }
+      }
+    },
+    "deid_encounters": {
+      "subject": "deidentified",
+      "unit": "pid",
+      "columns": {
+        "pid": { "level": "L1", "category": "pseudonym" },
+        "ward": { "level": "L1", "category": "organisation", "quasi": true, "values": ["C3", "R2", "E5"] },
+        "adm_month": { "level": "L1", "category": "encounter", "quasi": true },
+        "age_band": { "level": "L1", "category": "demographic", "quasi": true, "values": ["18-39", "40-59", "60-79", "80+"] },
+        "sex": { "level": "L1", "category": "demographic", "quasi": true, "values": ["男", "女"] },
+        "dx_group": { "level": "L1", "category": "diagnosis", "values": ["心衰", "冠心病", "肺炎", "慢阻肺", "糖尿病", "脑卒中"] },
+        "los_days": { "level": "L1", "category": "encounter" }
+      }
+    },
+    "encounters": {
+      "subject": "person",
+      "scopeColumn": "care_team",
+      "columns": {
+        "patient_key": { "level": "L3", "category": "identity", "identifier": "patient" },
+        "encounter_key": { "level": "L3", "category": "identity", "identifier": "encounter" },
+        "name": { "level": "L3", "category": "identity" },
+        "sex": { "level": "L2", "category": "demographic", "quasi": true, "values": ["男", "女"] },
+        "age_band": { "level": "L2", "category": "demographic", "quasi": true, "values": ["18-39", "40-59", "60-79", "80+"] },
+        "ward": { "level": "L2", "category": "organisation", "quasi": true, "values": ["C3", "R2", "E5"] },
+        "admitted_on": { "level": "L2", "category": "encounter", "quasi": true },
+        "los_days": { "level": "L2", "category": "encounter" },
+        "dx_code": { "level": "L2", "category": "diagnosis" },
+        "dx_group": { "level": "L2", "category": "diagnosis", "values": ["心衰", "冠心病", "肺炎", "慢阻肺", "糖尿病", "脑卒中"] },
+        "special_flag": { "level": "L3", "category": "special" },
+        "care_team": { "level": "L2", "category": "organisation" }
+      }
+    },
+    "discharge_notes": {
+      "subject": "person",
+      "scopeColumn": "care_team",
+      "columns": {
+        "patient_key": { "level": "L3", "category": "identity", "identifier": "patient" },
+        "encounter_key": { "level": "L3", "category": "identity", "identifier": "encounter" },
+        "discharged_on": { "level": "L2", "category": "encounter" },
+        "note": { "level": "L3", "category": "free_text" },
+        "care_team": { "level": "L2", "category": "organisation" }
+      }
+    }
+  },
+  "templates": {
+    "icd_lookup": {
+      "mode": "rows",
+      "view": "icd_dictionary",
+      "title": "诊断编码字典",
+      "description": "按编码前缀查询诊断编码与名称（公开字典，不含个人数据）。",
+      "params": { "prefix": { "kind": "codePrefix", "required": true } },
+      "filters": [{ "param": "prefix", "column": "code", "op": "prefix" }],
+      "output": { "code": { "column": "code" }, "title": { "column": "title" } },
+      "orderBy": ["code"],
+      "maxRows": 20
+    },
+    "admission_stats": {
+      "mode": "aggregate",
+      "view": "deid_encounters",
+      "title": "入院人数统计",
+      "description": "按病区与入院月份统计入院人数（去标识视图；不足 10 人的格显示为 null，其余按 5 取整）。时间范围至多 12 个月。",
+      "params": {
+        "from": { "kind": "month", "required": true },
+        "to": { "kind": "month", "required": true },
+        "ward": { "kind": "enum", "values": ["C3", "R2", "E5"], "required": false },
+        "dx_group": { "kind": "enum", "values": ["心衰", "冠心病", "肺炎", "慢阻肺", "糖尿病", "脑卒中"], "required": false }
+      },
+      "filters": [
+        { "param": "from", "column": "adm_month", "op": "gte" },
+        { "param": "to", "column": "adm_month", "op": "lte" },
+        { "param": "ward", "column": "ward", "op": "eq" },
+        { "param": "dx_group", "column": "dx_group", "op": "eq" }
+      ],
+      "dims": [{ "key": "ward", "column": "ward" }, { "key": "month", "column": "adm_month", "months": ["from", "to"] }],
+      "metrics": {},
+      "minCell": 10,
+      "base": 5,
+      "maxCells": 36
+    },
+    "los_stats": {
+      "mode": "aggregate",
+      "view": "deid_encounters",
+      "title": "住院日统计",
+      "description": "按诊断组与年龄段统计人数与平均住院日（住院日 ≥ 30 记为 30；不足 10 人的格显示为 null）。时间范围至多 12 个月。",
+      "params": {
+        "from": { "kind": "month", "required": true },
+        "to": { "kind": "month", "required": true },
+        "sex": { "kind": "enum", "values": ["男", "女"], "required": false }
+      },
+      "filters": [
+        { "param": "from", "column": "adm_month", "op": "gte" },
+        { "param": "to", "column": "adm_month", "op": "lte" },
+        { "param": "sex", "column": "sex", "op": "eq" }
+      ],
+      "dims": [{ "key": "dxGroup", "column": "dx_group" }, { "key": "ageBand", "column": "age_band" }],
+      "metrics": { "avgLos": { "fn": "avg", "column": "los_days", "topCode": 30 } },
+      "minCell": 10,
+      "base": 5,
+      "maxCells": 24
+    },
+    "encounter_list": {
+      "mode": "rows",
+      "view": "encounters",
+      "title": "就诊列表",
+      "description": "列出某病区某段时间内的就诊（至多 8 条，患者与就诊以句柄出现）。时间范围至多 12 个月。",
+      "params": {
+        "ward": { "kind": "enum", "values": ["C3", "R2", "E5"], "required": true },
+        "from": { "kind": "month", "required": true },
+        "to": { "kind": "month", "required": true },
+        "dx_group": { "kind": "enum", "values": ["心衰", "冠心病", "肺炎", "慢阻肺", "糖尿病", "脑卒中"], "required": false }
+      },
+      "filters": [
+        { "param": "ward", "column": "ward", "op": "eq" },
+        { "param": "from", "column": "admitted_on", "op": "gte" },
+        { "param": "to", "column": "admitted_on", "op": "lte" },
+        { "param": "dx_group", "column": "dx_group", "op": "eq" }
+      ],
+      "output": {
+        "patient": { "column": "patient_key" },
+        "encounter": { "column": "encounter_key" },
+        "name": { "column": "name" },
+        "sex": { "column": "sex" },
+        "ageBand": { "column": "age_band" },
+        "ward": { "column": "ward" },
+        "admittedOn": { "column": "admitted_on" },
+        "losDays": { "column": "los_days" },
+        "dxCode": { "column": "dx_code" }
+      },
+      "orderBy": ["admitted_on", "encounter_key"],
+      "maxRows": 8
+    },
+    "discharge_notes": {
+      "mode": "rows",
+      "view": "discharge_notes",
+      "title": "出院小结",
+      "description": "按患者句柄查看出院小结（至多 3 份；正文为 L3，按会话可见级别裁剪）。",
+      "params": { "patient": { "kind": "handle", "entity": "patient", "required": true } },
+      "filters": [{ "param": "patient", "column": "patient_key", "op": "eq" }],
+      "output": {
+        "encounter": { "column": "encounter_key" },
+        "dischargedOn": { "column": "discharged_on" },
+        "note": { "column": "note", "maxChars": 300 }
+      },
+      "orderBy": ["discharged_on desc"],
+      "maxRows": 3
+    }
+  }
+}
