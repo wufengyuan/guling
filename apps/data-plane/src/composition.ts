@@ -174,6 +174,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     invoker: new DataRunnerClient({ runners: dg.runners, tls: dg.tls, signer, timeoutMs: dg.callTimeoutMs }),
     formats: dg.formats,
     maxChars: dg.maxChars,
+    toolHash: suite.hash,
     ...(claimsSigner === undefined ? {} : { claims: (c: Record<string, unknown>) => claimsSigner.sign({ ...c, sub: 'data-plane', typ: 'data-claims', aud: String(c.aud) }, 60) }),
   };
   const usage = new PgConnectorUsageStore(db);

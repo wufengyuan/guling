@@ -3,7 +3,7 @@
 import { ACCESS_POLICY } from './access-policy.ts';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { breakGlassCapOf, spaceConfigOf, type SpaceConfigStore } from './console.ts';
-import { HANDLE_PATTERN } from '@guling/crypto';
+import { HANDLE_PATTERN, INTL, type HashFn } from '@guling/crypto';
 import { type CredentialContext, type CredentialService } from './credentials.ts';
 import type { HandleService } from './entity-handles.ts';
 import { inspectValue, type GuardOptions, type InjectionHit } from './injection-guard.ts';
@@ -18,7 +18,7 @@ import type { TenancyService } from './tenancy.ts';
 import { DATA_LEVELS, DECISION_KINDS, identifyingArgsOf, REASON, redact, rulePdp, type Decision, type DecisionKind, type Pdp, type ToolDescriptor } from './tool-policy.ts';
 import type { IdentifierFormat } from './egress-guard.ts';
 import { DataInvokerError, type DataMountContext, type DataMountSource, type DataInvoker, type DenialThrottle, type RateLimiter } from './data-plugins/bus-ports.ts';
-import { effectiveRoles, type DataToolDescriptor } from './data-plugins/confirmation.ts';
+import { effectiveRoles, toolSignature, type DataToolDescriptor } from './data-plugins/confirmation.ts';
 import { DATA_REFUSAL_TEXT, DATA_RESULT_MAX_CHARS_DEFAULT, DATA_TOOL_ERROR_TEXT, dataAllowlist, dataPostChecks, dataPreChecks, type DataRefusalCode } from './data-plugins/gateway.ts';
 import { MOUNT_ID } from './data-plugins/mounts.ts';
 import { processDataResult } from './data-plugins/result.ts';
@@ -379,7 +379,7 @@ export class ToolBusService {
   private readonly lostNarrowCap: number;
   private lostNarrowOverflow = false;
   private readonly observe: ((o: StatisticalObservation) => void) | undefined;
-  private readonly data: { mounts: DataMountSource; invoker: DataInvoker; formats: readonly IdentifierFormat[]; maxChars: number; claims?: (claims: Record<string, unknown>) => string } | undefined;
+  private readonly data: { mounts: DataMountSource; invoker: DataInvoker; formats: readonly IdentifierFormat[]; maxChars: number; claims?: (claims: Record<string, unknown>) => string; toolHash?: HashFn } | undefined;
   /** Spec 044 security L4: catalog cache by mount and generation. */
   private readonly dataCatalogs = new Map<string, { generation: number; tools: DataToolDescriptor[] }>();
 
@@ -422,7 +422,7 @@ export class ToolBusService {
     /** Security re-review: capacity of the paused-member set (default 10 000; tests only). */
     lostNarrowCap?: number;
     /** Spec 044: the data gateway (personal listener only). */
-    data?: { mounts: DataMountSource; invoker: DataInvoker; formats: readonly IdentifierFormat[]; maxChars?: number; claims?: (claims: Record<string, unknown>) => string };
+    data?: { mounts: DataMountSource; invoker: DataInvoker; formats: readonly IdentifierFormat[]; maxChars?: number; claims?: (claims: Record<string, unknown>) => string; /** Spec 022 review L8: the suite hash of tool signatures (default intl). */ toolHash?: HashFn };
   }) {
     this.credentials = deps.credentials;
     this.tenancy = deps.tenancy;
@@ -1205,7 +1205,10 @@ export class ToolBusService {
     const tools = await this.dataCatalog(hash, mountId, m);
     const live = await this.data!.invoker.toolsLive({ tenantId: m.tenantId, installId: m.installId, sandboxKey: m.sandboxKey, runnerId: m.runnerId });
     const sig = new Map(live.filter((t) => !t.tooLarge).map((t) => [t.name, t.signatureSha256]));
-    return tools.filter((t) => t.data.signature !== undefined && sig.get(t.tool) === t.data.signature);
+    // Spec 022 AC13 / review L8: the model is served only the definition the confirmed signature covers — a stored
+    // definition that no longer hashes to it (or a live one that differs) withholds the tool.
+    const hashFn = this.data!.toolHash ?? INTL.hash;
+    return tools.filter((t) => t.data.signature !== undefined && sig.get(t.tool) === t.data.signature && toolSignature(t.data.observed, hashFn) === t.data.signature);
   }
 
   /** `tools/list` of a data mount: confirmed, signature-matching tools the caller's roles, purpose and preset allow. */
