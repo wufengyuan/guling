@@ -91,7 +91,7 @@ export class StandInIntake implements IntakeHost {
     writeFileSync(join(dir, 'archive'), r.archive);
     writeFileSync(join(dir, 'formats.json'), JSON.stringify(r.formats));
     writeFileSync(join(dir, 'path-hmac.key'), r.pathHmacKey);
-    const out = spawnSync(process.execPath, [SCRIPT], { env: { PATH: process.env.PATH, GULING_CORE_DIR: join(ROOT, 'packages/core/src'), GULING_INTAKE_DIR: dir }, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 120_000 });
+    const out = spawnSync(process.execPath, [SCRIPT], { env: { PATH: process.env.PATH, GULING_CORE_DIR: join(ROOT, 'packages/core/src'), GULING_INTAKE_DIR: dir, GULING_INTAKE_HMAC_ALG: 'sha256' }, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 120_000 });
     if (out.status !== 0) throw new IntakeHostError(out.stdout.trim() || 'intake-crash');
     const report = JSON.parse(out.stdout) as Record<string, unknown>;
     const name = (report.root as { name?: string } | null)?.name ?? '';
