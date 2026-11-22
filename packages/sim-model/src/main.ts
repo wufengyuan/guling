@@ -9,5 +9,11 @@ if (process.env.SIM_MODEL_DEBUG === '1' && process.env.NODE_ENV !== 'development
   console.error('SIM_MODEL_DEBUG needs NODE_ENV=development or NODE_ENV=test');
   process.exit(1);
 }
-const server = await startSimModel({ port, host: process.env.SIM_MODEL_HOST ?? '127.0.0.1', debugEndpoints: process.env.SIM_MODEL_DEBUG === '1' });
+// Spec 022: the scripted supervisor's canary seed (64 hex characters), shared with the local stack's gateway only.
+const seedHex = process.env.SIM_SUPERVISOR_SEED;
+if (seedHex !== undefined && !/^[0-9a-f]{64}$/.test(seedHex)) {
+  console.error('SIM_SUPERVISOR_SEED must be 64 lower-case hex characters');
+  process.exit(1);
+}
+const server = await startSimModel({ port, host: process.env.SIM_MODEL_HOST ?? '127.0.0.1', debugEndpoints: process.env.SIM_MODEL_DEBUG === '1', ...(seedHex === undefined ? {} : { supervisorSeed: Buffer.from(seedHex, 'hex') }) });
 console.log(`sim-model listening on ${server.url}`);

@@ -642,7 +642,11 @@ importers:
         specifier: workspace:*
         version: link:../crypto
 
-  packages/sim-model: {}
+  packages/sim-model:
+    dependencies:
+      '@guling/core':
+        specifier: workspace:*
+        version: link:../core
 
   tools/docs-gate:
     dependencies:

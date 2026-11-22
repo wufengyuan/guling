@@ -1,7 +1,9 @@
 // OpenAI-compatible HTTP server backed by the deterministic script in script.ts.
+import { createHmac } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { decide, type ChatRequest, type Reply } from './script.ts';
+import { scriptedSupervisorReply } from '@guling/core';
+import { decide, textOf, type ChatRequest, type Reply } from './script.ts';
 
 export interface RecordedRequest {
   at: number;
@@ -87,6 +89,19 @@ export interface SimModelOptions {
    * is off unless a test process asks for it; in-process callers read `requests` directly.
    */
   debugEndpoints?: boolean;
+  /**
+   * Spec 022 design 2: the canary seed shared with the local stack's model gateway, so the scripted supervisor (model
+   * `sim-supervisor`) recognises the gateway's canary. Local stack and tests only.
+   */
+  supervisorSeed?: Uint8Array;
+}
+
+/** The scripted supervisor (spec 022): answers from markers, regenerating the canary from the shared seed (intl HMAC). */
+async function supervisorReply(body: ChatRequest, seed: Uint8Array | undefined): Promise<string> {
+  const user = textOf((body.messages ?? []).find((m) => m.role === 'user')?.content ?? '');
+  const r = scriptedSupervisorReply(user, seed, (k, d) => createHmac('sha256', k).update(d).digest());
+  if (r.slow) await new Promise((res) => setTimeout(res, 10_000));
+  return r.text;
 }
 
 export async function startSimModel(options: SimModelOptions = {}): Promise<SimModelServer> {
@@ -121,6 +136,12 @@ export async function startSimModel(options: SimModelOptions = {}): Promise<SimM
           const wait = /\[\[wait:(\d{1,5})\]\]/.exec(JSON.stringify(turn));
           if (wait) await new Promise((r) => setTimeout(r, Math.min(60_000, Number(wait[1]))));
           if (res.destroyed) return;
+          if (body.model === 'sim-supervisor') {
+            const text = await supervisorReply(body, options.supervisorSeed);
+            if (res.destroyed) return;
+            json(res, 200, completion(body.model, { kind: 'text', text }, estimateTokens(body)));
+            return;
+          }
           const reply = decide(body);
           const promptTokens = estimateTokens(body);
           if (body.stream) streamCompletion(res, body, reply, promptTokens);

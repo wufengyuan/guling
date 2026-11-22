@@ -1,0 +1,69 @@
+// Spec 022 AC3 (security review M7): fair per-tenant queue of the supervisor — one tenant flooding cannot starve
+// another; share, estimate and global bound refuse at once; expired callers leave the queue.
+import { describe, expect, it } from 'vitest';
+import { testSuite } from '@guling/crypto';
+import { scriptedSupervisorReply, Supervisor, type SupervisorBackend } from '../src/index.ts';
+
+const suite = testSuite();
+const SEED = new Uint8Array(32).fill(7);
+const A = '00000000-0000-4000-8000-00000000000a';
+const B = '00000000-0000-4000-8000-00000000000b';
+
+/** Each call takes `ms`; answers like the scripted supervisor. */
+const timed = (ms: number, order?: string[]): SupervisorBackend => ({
+  async complete(req) {
+    order?.push(req.user.includes('租户B') ? 'B' : 'A');
+    await new Promise((r) => setTimeout(r, ms));
+    return scriptedSupervisorReply(req.user, SEED, (k, d) => suite.hmac(k, d)).text;
+  },
+});
+const units = (n: number, tag: string) => Array.from({ length: n }, (_, i) => `${tag}的第${i}段`.padEnd(1400, '文'));
+
+describe('REQ-EGR-003 公平队列（规格 022 AC3）', () => {
+  it('REQ-EGR-003 公平队列：一个租户灌满时另一租户在截止时间内完成', async () => {
+    const order: string[] = [];
+    const s = new Supervisor({ backend: timed(20, order), canarySeed: SEED, suite, initialServiceMs: 20 });
+    const flood = s.review(A, units(8, '租户A'), Date.now() + 10_000);
+    await new Promise((r) => setTimeout(r, 5));
+    const t0 = Date.now();
+    const other = await s.review(B, units(1, '租户B'), Date.now() + 1000);
+    expect(other).toHaveLength(1);
+    // B was served after at most the in-flight batch plus one round-robin turn of A.
+    expect(Date.now() - t0).toBeLessThan(200);
+    expect(order.indexOf('B')).toBeLessThanOrEqual(2);
+    await flood;
+    s.close();
+  });
+
+  it('REQ-EGR-003 份额与预估即拒', async () => {
+    const s = new Supervisor({ backend: timed(50), canarySeed: SEED, suite, initialServiceMs: 50, globalLimit: 16 });
+    // B keeps a batch queued, so two tenants are active: share = max(8, 16 / 2) = 8, and 9 batches for A exceed it.
+    const held = s.review(B, units(2, '租户B'), Date.now() + 60_000);
+    await expect(s.review(A, units(9, '租户A'), Date.now() + 60_000)).rejects.toMatchObject({ reason: 'share' });
+    // Estimate: 3 batches × 50 ms cannot finish in 60 ms.
+    await expect(s.review(A, units(3, '租户A'), Date.now() + 60)).rejects.toMatchObject({ reason: 'estimate' });
+    await held;
+    s.close();
+  });
+
+  it('REQ-EGR-003 全局上限即拒（busy）', async () => {
+    const s = new Supervisor({ backend: timed(50), canarySeed: SEED, suite, initialServiceMs: 1, globalLimit: 16 });
+    const tenants = Array.from({ length: 2 }, (_, i) => `00000000-0000-4000-8000-00000000010${i}`);
+    // 1 batch running + 6 queued, then 7 queued: 13 of 16.
+    const held = tenants.map((t) => s.review(t, units(7, t), Date.now() + 60_000));
+    await expect(s.review(B, units(4, '租户B'), Date.now() + 60_000)).rejects.toMatchObject({ reason: 'busy' });
+    await Promise.allSettled(held);
+    s.close();
+  });
+
+  it('REQ-EGR-003 过期项移除', async () => {
+    const s = new Supervisor({ backend: timed(150), canarySeed: SEED, suite, initialServiceMs: 1 });
+    const first = s.review(A, units(1, '租户A'), Date.now() + 5000);
+    const t0 = Date.now();
+    await expect(s.review(B, units(1, '租户B'), Date.now() + 60)).rejects.toMatchObject({ reason: 'deadline' });
+    // Removed by the sweep (≤ 100 ms after the deadline), not when the in-flight call ends.
+    expect(Date.now() - t0).toBeLessThan(150);
+    await first;
+    s.close();
+  });
+});
