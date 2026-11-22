@@ -177,3 +177,9 @@ ADR-0012 决定由古灵托管的关联会话承担执行者，并写明"执行�
 
 - 按 [ADR-0044](0044-personal-instances-gvisor-network-boundary.md)"对既有 ADR 的修订"写入。原决策正文保留供追溯；新决策随步骤 9.1 实施落地，落地前现有实现的行为不变。Linux / 生产形态的前提见上述 ADR 的"前提"一节。
 - ADR-0044：方案 3（执行者使用专门的域内实例）被采用为执行者池；L3 值只交给执行者池中的会话，个人实例中的会话按 ≤ L2 判定；父会话在个人实例或创作实例中时只允许封装方式 C（结构化结果），方式 A、B、B' 与策略标志 `l3FreeTextToEgressParent` 对这类父会话停用（标志打开也不生效）。评测与共享实例中的父会话保持原有行为。
+
+## 实施注记（规格 024 批次 A，步骤 4.10a，2026-11-23）
+
+- 落地：访问策略 v3（`executorMaxLevel` L3、各用途 `domainMaxLevel`、`l3FreeTextToEgressParent` 为否）；`classifyModelDomain`（目录 `egress = false` 且后端在 `MODEL_BACKENDS_FILE` 中 `egress: false`，或 `guling-default`；其余可能出域）；工具总线的执行者规则、PEP 校验、所有会话的 U+27E6 / U+27E7 中和、L3 标记与台账、台账纪元（`ledger_epoch`，不一致即不可核验）、参数核对；网关规则 `l3-marker`；封装 A / B / B' / C（方式只取自 `allowedExecutorReturnModes`）。
+- 执行者只在执行者池中（ADR-0044 修订，协调者决定 5）；`task` 作为执行者会话的第一条用户消息，执行者工作目录的 AGENTS.md 只有固定文本。
+- 实施偏离 1–9 见规格 024 规格与设计的修订记录（2026-11-23）。契约观察（本机 DSH 0.2.2-rc.1，`contextWindow` 8192）：内核的长上下文处理在约 50 000 字符的请求之后压缩历史，被压缩掉的工具结果整体丢弃；保留下来的被标记值仍带标记，没有出现去掉标记而保留值的改写（见 kernel-surface）。

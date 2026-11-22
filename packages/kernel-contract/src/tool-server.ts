@@ -29,8 +29,9 @@ export function credentialLabel(credential: string | undefined): string {
 
 /** The synthetic values `marked` returns for call `i` (also used by the assertions). */
 export function markedValues(i: number, kib: number): string[] {
-  const one = `⟦L3⟧SYN-L3-${i}-0000⟦/L3⟧ `.length;
-  const n = Math.max(1, Math.floor((kib * 1024) / (one * 3)));
+  // About `kib` KiB of UTF-8 in the serialised result (`{"name":"⟦L3⟧SYN-L3-i-kkkk⟦/L3⟧"},` per value).
+  const one = Buffer.byteLength(`{"name":"⟦L3⟧SYN-L3-${i}-0000⟦/L3⟧"},`, 'utf8');
+  const n = Math.max(1, Math.floor((kib * 1024) / one));
   return Array.from({ length: n }, (_, k) => `SYN-L3-${i}-${String(k).padStart(4, '0')}`);
 }
 

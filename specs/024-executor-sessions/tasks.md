@@ -285,16 +285,27 @@ spec: 024-executor-sessions
 | T025 清理 | 已完成 | 宿主启动清空、server 每 10 分钟按未结束清单调用 `/executor-work/purge`（lstat、不跟随链接） |
 | T017 preset 执行者 | 已完成 | `routes.executor` 优先；工具继承 `preset_tools`；说明不含 preset 文本 |
 | T010 工作台与控制台 | 已完成（e2e 待栈） | 执行者卡片、方式 C 表格、方式 B 去标记、与 DSH 子 agent 区分；空间配置页状态；审计页摘要 |
-| T018 PX-E14 用例 2 | 未开始 | 需全新栈（`COMPOSE_PROFILES=isolation`） |
-| T011 隔离、红队与泄漏 | 部分 | 已写数据库与执行者宿主两份隔离测试；`apps/server/test/executor.isolation.test.ts`（第 1–8、10、12 组）、红队、泄漏与网关隔离测试未写 |
-| T012 基准、冒烟与部署 | 部分 | compose 已改（`CONNECTORS` 的 `synth` / `lake` 在域内、执行者池配置）；`BENCH_SCENARIO=executor` 与冒烟 `executorCheck` 未写 |
-| T013 文档与收尾 | 部分 | 接口与工具文档、kernel-surface 契约注记、本节；ADR-0029 / 0044 / 0046 注记、arc42、PRD、术语表、运维文档未改 |
+| T018 PX-E14 用例 2 | 已写（待全新栈） | `e2e/personal/px-e14.isolation.test.ts` 用例 2：红队插件所在个人实例的父会话只收到方式 C，个人实例的模型请求中没有 L3 与标记，执行者宿主进程中没有第三方插件代码；工作区宿主侧扫描与中继两侧录制未包含（只看模型请求与投递结果） |
+| T011 隔离、红队与泄漏 | 已写（待栈） | `apps/server/test/executor.isolation.test.ts`（第 1–8、10、12 组，执行者宿主替身 `localExecutor`）、`executor-redteam.isolation.test.ts`（第 9 组，7 种编码）、`executor-leak.isolation.test.ts`（AC11 / AC15，单独文件）、`apps/model-gateway/test/gateway.isolation.test.ts`（NFR-PRIV-002 出域后端无标记与合成 L3 值）、`packages/db/test/executor.isolation.test.ts`、`apps/server/test/executor-host.isolation.test.ts`；`break-glass.isolation.test.ts` 在空间实例上签发执行者凭据的那一段改为执行者池实例上的真实子会话，`space-grants` / `break-glass` 的策略版本号改为 3。第 6 组以改写 `ledger_epoch` 模拟另一进程（没有真正重启数据平面） |
+| T012 基准、冒烟与部署 | 已写（待栈） | `BENCH_SCENARIO=executor`（真实 `auth_tool_context` 执行者闸门、域内模型、L3 标记与台账、参数核对、首次 `markServed`；取数上限在基准中解除）；冒烟 `executorCheck`（`tools/stack/src/executor-checks.ts`，三种路由组合，已登记到 `FINAL_CHECKS`）；compose 已改 |
+| T013 文档与收尾 | 已完成（路线图状态仍 doing） | ADR-0029 / 0044 / 0046 实施注记；arc42 05 / 07 / 08（R11、R36、R92、R161 与已批准文本一致，未改）；PRD REQ-KER-003 / REQ-DP-002 注记；术语表；运维文档（执行者宿主、`executor-work` 卷、清理、密钥与 slice、告警与审计）；kernel-surface 长上下文观察；偏离 1–9 记入规格与设计修订记录 |
 
 ### 待执行（栈）
 
-- `pnpm db:docs`（0039）；`pnpm test:isolation`（含 `packages/db/test/executor.isolation.test.ts`、`apps/server/test/executor-host.isolation.test.ts`，以及因 0039 收紧执行者放置而需复核的既有用例，如 `apps/server/test/break-glass.isolation.test.ts` 在空间实例上签发执行者凭据的那一段）；`GULING_CRYPTO=sm` 随 8.2。
-- `pnpm stack:up && pnpm stack:smoke`（新服务 `runtime-dsh-exec`、`runtime-dsh-exec-sup`、`executor-work` 卷；`stack:up` 生成 `RUNTIME_HOST_SECRET_EXEC`、`runtime-dsh-exec-sup.key` 与 cgroup slice `guling-runtime-exec.slice`）。
-- `pnpm e2e`（执行者卡片）；`pnpm bench:pep`（开始前的同机基线：默认、`handles`、`statistical`；`executor` 场景待写）；`pnpm runtime-personal:image:check`。
+由验证代理执行，按此顺序：
+
+1. `pnpm stack:up`。会自动生成并播种（无需手工）：
+   - `.env` 中的 `RUNTIME_HOST_SECRET_EXEC` → `.generated/secrets/runtime_host_secret_exec` 与 OpenBao `platform/server/runtime-host-exec`；
+   - `.generated/plugin-runner/runtime-dsh-exec-sup.key` → OpenBao `platform/server/plugin-supervisor/runtime-dsh-exec`（`SUPERVISED_IDS`）；
+   - cgroup slice `guling-runtime-exec.slice` 由 Docker 在 `runtime-dsh-exec` 启动时创建（`stack:reset` 的清理名单已含）。
+   新服务 `runtime-dsh-exec`、`runtime-dsh-exec-sup`，新卷 `dsh-instances-exec`、`executor-work`，新网络 `runtime-dsh-exec-sup`（172.30.129.0/24）。迁移 0039 随 `migrate` 应用。
+2. `pnpm db:docs`（0039 数据字典）。
+3. `pnpm test:isolation`，其中本步新增或改动：`packages/db/test/executor.isolation.test.ts`、`apps/server/test/executor.isolation.test.ts`、`apps/server/test/executor-redteam.isolation.test.ts`、`apps/server/test/executor-leak.isolation.test.ts`、`apps/server/test/executor-host.isolation.test.ts`、`apps/model-gateway/test/gateway.isolation.test.ts`（新增一组）、`apps/server/test/break-glass.isolation.test.ts`（执行者段改写、策略版本 3）、`apps/server/test/space-grants.isolation.test.ts`（策略版本 3）。
+4. `COMPOSE_PROFILES=isolation`（全新栈）下的 `e2e/personal/px-e14.isolation.test.ts` 用例 2（T018）。
+5. `pnpm stack:smoke`（含新检查 `REQ-KER-003 executorCheck`）。
+6. `pnpm e2e`（执行者卡片未写浏览器用例，现有用例回归）。
+7. `pnpm bench:pep`：开始前的同机基线（默认、`handles`、`statistical`）与 `BENCH_SCENARIO=executor`。
+8. `pnpm runtime-personal:image:check`。
 
 ### 偏离
 

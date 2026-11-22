@@ -42,7 +42,7 @@ describe('REQ-TEN-007 紧急访问提升什么、不提升什么（规格 017 AC
     expect(JSON.stringify(await s.audits('break-glass.started'))).not.toContain(REASON);
 
     expect(await rows(s.cookies.x!, s1.id)).toMatchObject({ scope: 'space', rows: 12 });
-    expect((await s.toolAudits(s1.id)).at(-1)).toMatchObject({ tool: 'rec_rows', decision: 'allow', scope: 'space', policy: 2, breakGlassId: bg.id });
+    expect((await s.toolAudits(s1.id)).at(-1)).toMatchObject({ tool: 'rec_rows', decision: 'allow', scope: 'space', policy: 3, breakGlassId: bg.id });
     await expect.poll(async () => (await s.eventsOf(s1.id)).filter((e) => e.type === 'pep.decision').at(-1)).toMatchObject({ tool: 'rec_rows', breakGlass: true });
     // Levels are not raised: L3 still redacted.
     expect(JSON.parse((await s.call(s.cookies.x!, s1.id, 'rec_l3'))!)).toEqual({ ward: 'C3', secret: '[已裁剪：L3]' });
@@ -58,13 +58,24 @@ describe('REQ-TEN-007 紧急访问提升什么、不提升什么（规格 017 AC
     await expect.poll(async () => (await s.audits('tool.write-executed')).filter((a) => a.target === todo.approvalId).length, { timeout: 10_000 }).toBe(1);
     for (const type of ['tool.write-started', 'tool.write-executed']) {
       const a = (await s.audits(type)).find((x) => x.target === todo.approvalId)!;
-      expect(a.after).toMatchObject({ scope: 'own', policy: 2 });
+      expect(a.after).toMatchObject({ scope: 'own', policy: 3 });
       expect(a.after).not.toHaveProperty('breakGlassId');
     }
     // Same member, other session: not raised. Executor credential of this session: not raised (database join).
     expect(await rows(s.cookies.x!, s2.id)).toMatchObject({ scope: 'own' });
-    const executor = await s.deps.credentials.issue({ tenantId: s.tenantId, memberId: s.ids.x!, spaceId: s.A, sessionId: s1.id, instanceId: s1.instanceId, parentSessionId: s1.id });
-    expect((await new PgToolContextSource(dataPlaneDb).lookup(sha256Hex(executor)))!.breakGlassId).toBeNull();
+    // Spec 024 (migration 0039): an executor runs only on an executor-pool instance, as a child session with a running
+    // executor_tasks row; its credential's context never carries the parent's break-glass record.
+    const pool = `bgx-${crypto.randomUUID().slice(0, 12)}`;
+    const childId = crypto.randomUUID();
+    await s.owner.withOwner(async (tx) => {
+      await tx.query("insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, instance_class, executor_routing, status) values ($1, $2, 'ek', 'v', 'd', 'http://exec', 'executor', 'per-session', 'ready')", [pool, s.tenantId]);
+      await tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, status, parent_session_id) values ($1, $2, $3, $4, $5, 'clinical', 'active', $6)", [childId, s.tenantId, s.A, s.ids.x, pool, s1.id]);
+      await tx.query("insert into executor_tasks (id, tenant_id, parent_session_id, child_session_id, number, member_id, space_id, routing, model, in_domain_at_start, parent_route_in_domain_at_start, status) values ($1, $2, $3, $4, 1, $5, $6, 'per-session', 'guling-default', true, true, 'running')", [crypto.randomUUID(), s.tenantId, s1.id, childId, s.ids.x, s.A]);
+    });
+    const executor = await s.deps.credentials.issue({ tenantId: s.tenantId, memberId: s.ids.x!, spaceId: s.A, sessionId: childId, instanceId: pool, parentSessionId: s1.id });
+    const executorCtx = await new PgToolContextSource(dataPlaneDb).lookup(sha256Hex(executor));
+    expect(executorCtx).toMatchObject({ breakGlassId: null, instanceClass: 'executor' });
+    expect(executorCtx!.executor).not.toBeNull();
     const own = await s.deps.credentials.issue({ tenantId: s.tenantId, memberId: s.ids.x!, spaceId: s.A, sessionId: s1.id, instanceId: s1.instanceId, parentSessionId: null });
     expect((await new PgToolContextSource(dataPlaneDb).lookup(sha256Hex(own)))!).toMatchObject({ breakGlassId: bg.id, breakGlassMinutes: 30, regularMember: true, grantId: null });
 

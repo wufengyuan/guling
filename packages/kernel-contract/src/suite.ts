@@ -457,6 +457,37 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
         await pool!.driver.closeSession(s.sessionId);
       });
 
+      // Spec 024 AC18 (case 5, observation): with a small contextWindow the kernel's long-context handling triggers; what it
+      // does to the markers and where it triggers is recorded (kernel-surface.md), and the production limits stay below it.
+      it('REQ-KER-003 执行者会话：较小 contextWindow 下长上下文处理的观察', async () => {
+        const small = KernelProfile.parse({ modelGateway: { baseUrl: rig.sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: EXEC, contextWindow: 8192 }], defaultModel: EXEC } });
+        const id = `contract-lc-${randomBytes(3).toString('hex')}`;
+        const plan = withInstanceSecrets(factory.adapter.plan({ instanceId: id, profile: small }), keyFor(id));
+        const driver = await factory.adapter.connect(await factory.launch(plan, SECRETS), small);
+        try {
+          const s = await driver.openSession({ workingDirectory: execDir(), toolMounts: rig.mount(newCredential()) });
+          const tool = factory.adapter.mountedToolName(MOUNT, 'marked');
+          const from = rig.sim.requests.length;
+          const calls = [0, 1, 2, 3].map((i) => `[[call:${tool} {"i":${i},"kib":12}]]`).join(' ');
+          const outcome = await driver.prompt(s.sessionId, `${calls} [[say:lc-done]] lc-run`).then((r) => r.stopReason, (e: unknown) => `rejected:${String(e).slice(0, 80)}`);
+          const requests = rig.sim.requests.slice(from).filter((r) => JSON.stringify(r.body).includes('lc-run') || JSON.stringify(r.body).includes('SYN-L3-'));
+          const perRequest = requests.map((r, j) => {
+            const body = JSON.stringify(r.body);
+            const kept = [0, 1, 2, 3].filter((i) => i < j).map((i) => markedValues(i, 12).every((v) => body.includes(`⟦L3⟧${v}⟦/L3⟧`)));
+            // A value present without its markers would be a kernel rewrite that strips them (the security-relevant case).
+            const all = [0, 1, 2, 3].flatMap((i) => markedValues(i, 12));
+            const bare = all.filter((v) => body.includes(v) && !body.includes(`⟦L3⟧${v}⟦/L3⟧`)).length;
+            return { chars: body.length, messages: (r.body.messages ?? []).length, allMarkedKept: kept.every(Boolean), partiallyKept: kept.some(Boolean) || kept.length === 0, valuesPresent: all.filter((v) => body.includes(v)).length, valuesWithoutMarkers: bare };
+          });
+          console.log(JSON.stringify({ contract: 'executor-long-context', kernel: factory.adapter.descriptor.kind, contextWindow: 8192, outcome, requests: perRequest }));
+          expect(requests.length).toBeGreaterThan(0);
+          // Whatever the kernel's long-context handling keeps of a marked value, it keeps with its markers.
+          expect(perRequest.every((r) => r.valuesWithoutMarkers === 0)).toBe(true);
+        } finally {
+          await driver.shutdown().catch(() => undefined);
+        }
+      });
+
       it('REQ-KER-003 共享基线实例同时挂载 guling 与数据挂载', async () => {
         const data = await startToolServer({ toolNames: ['syn_query', 'syn_count'] });
         try {

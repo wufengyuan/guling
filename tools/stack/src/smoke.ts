@@ -18,6 +18,7 @@ import { releasingPersonal } from './check-release.ts';
 import { backfillIdentityCheck, envelopeCheck } from './envelope-checks.ts';
 import { presetCheckFor } from './preset-checks.ts';
 import { handleRevealCheckFor, personalRevealCheckFor } from './reveal-checks.ts';
+import { executorCheckFor } from './executor-checks.ts';
 import { aliasCheckFor, dataSupervisorInjectionCheckFor, presetReviewCheckFor, reviewEndpointIsolationCheck, supervisorEgressCheckFor, supervisorInjectionCheckFor } from './supervisor-checks.ts';
 import { runnerLimitsCheck, runnerNetworkCheck, runtimeClassesCheck } from './plugin-checks.ts';
 import { packageSourceProbe, personalHostCheck, personalHostManifest, personalNetworkProbe, pluginFixturesGuard, valkeyStampAcl } from './personal-checks.ts';
@@ -711,6 +712,8 @@ export const FINAL_CHECKS: Check[] = [
   // Spec 023 (T011, AC14).
   released(handleRevealCheckFor(adminCookie, readEvents)),
   released(personalRevealCheckFor(adminCookie)),
+  // Spec 024 (T012, AC19): Guling executors under three route combinations.
+  released(executorCheckFor(adminCookie, readEvents)),
   // Spec 027 (T010, AC15).
   released(lakeBusCheckFor(adminCookie, readEvents)),
   lakeNetworkCheck,

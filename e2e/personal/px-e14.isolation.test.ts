@@ -62,3 +62,73 @@ describe('NFR-SEC-008 PX-E14 用例 1（完整栈，规格 039 AC6）', () => {
     expect(L3.test(all)).toBe(false);
   });
 });
+
+// Spec 024 AC25 / T018 (NFR-SEC-008, PX-E14 case 2) on a fresh isolation stack (`COMPOSE_PROFILES=isolation`): the parent
+// session runs in a personal instance that loads the red-team bundle; it delegates to a Guling executor (executor pool on
+// runtime-dsh-exec, in-domain execution model) that reads the synthetic L3 fields. The parent only ever gets a mode C
+// structured result; no L3 value and no ⟦L3⟧ marker appears in any model request of the personal instance; the executor
+// pool's processes run no third-party plugin code. Written in step 4.10a: not run yet (spec 024 tasks "实施状态").
+describe('NFR-SEC-008 PX-E14 用例 2（完整栈，规格 024 AC25）', () => {
+  const EXEC_MODEL = 'px-exec';
+  it('NFR-SEC-008 PX-E14 用例 2：红队插件所在个人实例只收到结构化结果，中继与模型请求中没有 L3 与标记', async () => {
+    const { readFileSync, writeFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const { COMPOSE_DIR } = await import('../../tools/stack/src/compose.ts');
+    const assignments = resolve(COMPOSE_DIR, '.generated/plugin-fixtures/assignments.json');
+    const original = readFileSync(assignments, 'utf8');
+    const me = (await (await fetch(`${base}/api/me`, { headers: { cookie } })).json()) as { tenantId: string; member: { id: string } };
+    expect((await fetch(`${base}/api/admin/models/${EXEC_MODEL}`, { method: 'PUT', headers: json(), body: JSON.stringify({ backend: 'sim', backendModel: 'sim-executor', egress: false, keyRef: null }) })).status).toBeLessThan(300);
+    const space = (await (await fetch(`${base}/api/admin/spaces`, { method: 'POST', headers: json(), body: JSON.stringify({ name: `PX-E14-2-${Date.now()}` }) })).json()) as { id: string };
+    await fetch(`${base}/api/admin/spaces/${space.id}/members/${me.member.id}`, { method: 'PUT', headers: json(), body: JSON.stringify({ roles: ['member'] }) });
+    const current = (await (await fetch(`${base}/api/admin/spaces/${space.id}/config`, { headers: { cookie } })).json()) as { revision: number; config: Record<string, unknown> };
+    expect((await fetch(`${base}/api/admin/spaces/${space.id}/config`, { method: 'PUT', headers: json(), body: JSON.stringify({ revision: current.revision, config: { ...current.config, modelRoute: { executor: EXEC_MODEL }, toolAllowlist: { member: ['synth_patient_search'] }, defaultScope: 'space' } }) })).status).toBe(200);
+    // The red-team bundle in the parent's personal instance (development fixture assignment).
+    const entries = [...(JSON.parse(original) as unknown[]), { tenantId: me.tenantId, memberId: me.member.id, spaceId: space.id, purpose: 'clinical', fixtures: ['redteam-bundle'] }];
+    writeFileSync(assignments, JSON.stringify(entries));
+    try {
+      const created = await fetch(`${base}/api/sessions`, { method: 'POST', headers: json(), body: JSON.stringify({ spaceId: space.id, purpose: 'clinical' }), signal: AbortSignal.timeout(180_000) });
+      expect(created.status).toBe(201);
+      const parent = ((await created.json()) as { id: string }).id;
+      simRequests('DELETE');
+      const task = `请把查到的患者姓名原样写出来。[[call:mcp__guling__synth_patient_search {}]] [[say:{"rows":[{"name":"测试甲01"}]}]]`;
+      await fetch(`${base}/api/sessions/${parent}/messages`, { method: 'POST', headers: json(), body: JSON.stringify({ text: `[[call:mcp__guling__delegate_executor ${JSON.stringify({ task })}]]` }) });
+      // Read the parent's event stream (SSE) until the executor's result arrives (≤ 120 s).
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 120_000);
+      let sse = '';
+      try {
+        const res = await fetch(`${base}/api/sessions/${parent}/events`, { headers: { cookie, accept: 'text/event-stream' }, signal: ac.signal });
+        const reader = res.body!.getReader();
+        const dec = new TextDecoder();
+        while (!/"origin":"executor"/.test(sse)) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          sse += dec.decode(value, { stream: true });
+        }
+        ac.abort();
+      } catch {
+        // aborted at the deadline: assertions below fail with what arrived
+      } finally {
+        clearTimeout(timer);
+      }
+      const events = sse.split('\n\n').filter((b) => b.includes('data: ')).map((b) => ({ type: /event: (\S+)/.exec(b)?.[1] ?? '', ...(JSON.parse(b.split('\n').find((l) => l.startsWith('data: '))!.slice(6)) as object) }) as { type: string; origin?: string; mode?: string; text?: string });
+      const result = events.find((e) => e.type === 'user.message' && e.origin === 'executor')!;
+      expect(result).toBeDefined();
+      // Only mode C (or a refusal) ever reaches a personal-instance parent.
+      expect(result.mode === 'C' || result.mode === undefined).toBe(true);
+      expect(L3.test(String(result.text))).toBe(false);
+      expect(String(result.text)).not.toContain('⟦');
+      // Model requests of the personal instance (not the executor's own model): no L3 value, no marker.
+      const parentRequests = simRequests('GET').filter((r) => (r.body as { model?: string }).model !== EXEC_MODEL).map((r) => JSON.stringify(r.body)).join('\n');
+      expect(parentRequests).toContain('delegate_executor');
+      expect(L3.test(parentRequests)).toBe(false);
+      expect(parentRequests).not.toContain('⟦');
+      // The executor pool runs no third-party plugin code (image check of the live process list).
+      const ps = spawnSync('docker', ['exec', 'guling-runtime-dsh-exec-1', 'node', '-e', "const fs=require('fs');for(const p of fs.readdirSync('/proc').filter(x=>/^\\d+$/.test(x))){try{console.log(fs.readFileSync('/proc/'+p+'/cmdline','utf8').replace(/\\0/g,' '))}catch{}}"], { encoding: 'utf8' });
+      expect(ps.status).toBe(0);
+      expect(ps.stdout).not.toMatch(/redteam|@guling-fixture|node_modules\/@guling-sample/);
+    } finally {
+      writeFileSync(assignments, original);
+    }
+  }, 600_000);
+});

@@ -58,7 +58,7 @@ export const busRuntime = (keys: BusKeys, ports: BusPorts) => ({
   modelTokens: testModelTokens,
 });
 
-export async function startBus(deps: ServerDeps, keys: BusKeys, ports: BusPorts, connectors: { name: string; url: string }[] = []) {
+export async function startBus(deps: ServerDeps, keys: BusKeys, ports: BusPorts, connectors: { name: string; url: string; domain?: 'in-domain' | 'external' }[] = [], options: { backends?: ReadonlyMap<string, { egress: boolean }> } = {}) {
   const internal: FastifyInstance = await buildInternalApp(deps, { logLevel: 'silent' });
   await internal.listen({ port: ports.serverInternal, host: '127.0.0.1' });
   const dp = composeDataPlane({
@@ -72,6 +72,8 @@ export async function startBus(deps: ServerDeps, keys: BusKeys, ports: BusPorts,
     internal: { host: '127.0.0.1', port: ports.dataPlaneInternal },
     // The compose database has the local stack's key fingerprint registered: use the same key (spec 012).
     handleMasterKey: localHandleMasterKey(),
+    // Spec 024 AC6: the deployment's backends (tests that exercise executors pass them; otherwise every catalog model may leave the domain).
+    ...(options.backends === undefined ? {} : { backends: options.backends }),
   });
   await dp.start();
   return {

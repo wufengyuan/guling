@@ -1,6 +1,8 @@
 // Local runtime launcher for server isolation tests: the fake kernel's placeholder processes run on this
 // machine; in-place restarts keep the plan's state dirs (spec 009) like runtime-host does.
 import { generateKeyPairSync } from 'node:crypto';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { PersonalHostError, type PersonalHosts, type PersonalLaunchSpec, type RuntimeLauncher, type SupervisorClient, type Verdict } from '@guling/core';
 import type { CompositionPolicy, KernelRow } from '@guling/kernel-port';
 
@@ -22,6 +24,46 @@ export function localNonprod(launcher: RuntimeLauncher, opts: { host?: string; t
   return { hosts: { '1.0.0': host }, hostSecret: 'n'.repeat(16), modelGatewayUrl: opts.modelGatewayUrl, toolBusUrl: opts.toolBusUrl, supervisor };
 }
 import type { LaunchPlan, StdioChannel } from '@guling/kernel-port';
+/**
+ * Spec 024 AC21 / AC33: a stand-in for runtime-dsh-exec and its supervisor — tenant-pinned like the nonprod stand-in,
+ * with the executor working directories under `root` (the fixed AGENTS.md and the root marker only).
+ */
+export function localExecutor(launcher: RuntimeLauncher, opts: { root: string; host?: string }) {
+  const host = opts.host ?? 'local-exec';
+  let instance = 1;
+  const supervisor: SupervisorClient = {
+    verify: async (): Promise<Verdict> => ({ clean: true, processCount: 1, residualCgroups: 0, callsDirEmpty: true, runscStateEmpty: true, limitsMatch: true, runnerInstance: String(instance), observedAt: new Date().toISOString() }),
+  };
+  const previous = launcher.recycle;
+  launcher.recycle = async (h) => {
+    if (h !== host) {
+      if (previous === undefined) throw new Error('recycle is only for pinned hosts');
+      return previous(h);
+    }
+    if ((await launcher.list(h)).length > 0) throw new Error('409 instances-running');
+    instance++;
+  };
+  const written: { tenantId: string; executorId: string; instructions: string }[] = [];
+  launcher.executorWork = {
+    async prepare(h, tenantId, executorId, input) {
+      if (h !== host) throw new Error('executor work only on the executor host');
+      const dir = join(opts.root, tenantId, executorId);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, input.rootMarker), '');
+      writeFileSync(join(dir, 'AGENTS.md'), input.instructions);
+      written.push({ tenantId, executorId, instructions: input.instructions });
+      return dir;
+    },
+    async remove(_h, tenantId, executorId) {
+      rmSync(join(opts.root, tenantId, executorId), { recursive: true, force: true });
+    },
+    async purge() {
+      return 0;
+    },
+  };
+  return { hosts: { '1.0.0': host }, hostSecret: 'e'.repeat(16), supervisor, written };
+}
+
 import { launchLocal, relaunchLocal } from '@guling/runtime-launcher';
 
 export function localTestLauncher(rootDir: string, secrets: Record<string, string> = { K: 'k' }): RuntimeLauncher & { channels: Map<string, StdioChannel> } {

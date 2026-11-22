@@ -502,6 +502,16 @@ roadmap-step: 4.10
 - 2026-11-17（规格 039 实施）：迁移编号 `0024` 恢复时顺延（`0023` 已被个人实例占用，规格 023 也顺延）。4.10 恢复时：执行者实例须使用 `kernel_instances.instance_class = 'executor'`（0023 已预留该值），执行者会话只在执行者池（共享运行时宿主），从不在个人实例中（触发器 `kernel_credentials_executor_placement` 与数据平面的 `executor-in-personal-instance` 已就位）；个人实例父会话的结果只用结构化方式（`allowedExecutorReturnModes('personal', …)` 返回 `['C']`）；`delegate_executor` 接入时须接上放置约束与封装策略，并补 PX-E14 用例 2 的端到端测试。
 - 2026-11-21 规格修订（阶段 9 之后，P2 准备）：执行者改在执行者池中运行（ADR-0044），父会话按实例类别决定可否委派与封装方式，合并执行者的 L3 数据访问（规格 044 协调者决定 2），PX-E14 用例 2 端到端，preset 执行者（规格 036 AC12）；新增 AC21–AC28，AC1–AC4、AC9、AC11–AC13、AC17–AC20 部分改写，见下一节。**修订已批准（2026-11-21，文档一致性复审通过）**（文档一致性、安全与内核边界审查）。
 - 2026-11-21 按审查意见修改：执行者只在执行者池（取消共享 / 评测父会话的同实例例外，评测池键加 `eval:<runId>`）；AC21 增加空间维度、专用执行者宿主与单独工作卷；AC23 执行者回合限制与委派上限；AC27 逐次判定域内与撤销；AC28 分层只是纵深防御；新增 AC29–AC33；协调者决定 5 定稿并增补 6–13。
+- 2026-11-23（4.10a 实施偏离 1–9，协调者接受）：
+  1. 迁移号 0039（原写 0024；P2 中最后一个空号）。
+  2. 根会话的 `delegate_executor` 可见性不看内核能力：空间 / 个人实例的 `executor_routing` 恒为 `none`（设计"规格修订"第 2 小节），能力只属于执行者池实例；数据平面只按父会话实例类别、评测 / 试跑 / 创作与是否配置执行模型（preset `routes.executor` 或空间 `modelRoute.executor`）判定，内核不支持时由 server 以 409 `executor-unsupported` 兜底。
+  3. 工作目录清理由 server 驱动：server 每 10 分钟（及启动收尾后）以未结束执行者的完整清单调用执行者宿主 `POST /executor-work/purge`，宿主启动时清空工作卷；不新增"宿主 → server"认证通道；server 不可达即不清理。
+  4. 执行者工作目录的 AGENTS.md 与根标记由执行者宿主写入（server 不挂载 `executor-work`）；宿主只写请求给出的说明（≤ 4 KiB），server 只发送常量 `EXECUTOR_INSTRUCTIONS`；个人实例父会话的执行者另被告知只交回结构化结果。
+  5. `auth_tool_context` 另返回 `turn_origin` 与 `preset_routes`（执行者回合判定与执行模型是否配置）。
+  6. 执行者凭据经 `CredentialStore` 自己的连接签发，不与子会话行、`executor_tasks` 同一事务；失败即走清理（吊销、`failed`、释放名额）。
+  7. 契约用例 5 先只断言生产 `contextWindow` 下 48 KiB 取数时标记逐字保留；较小 `contextWindow` 下长上下文处理的观察另行记录（见 kernel-surface 与 tasks"实施状态"）。
+  8. 测试文件位置：工具总线执行者用例在 `packages/core/test/tool-bus-executor.test.ts`，工作台卡片在 `apps/workbench/test/timeline-executor.test.tsx`，AC33 另有静态检查 `tools/stack/test/compose-executor.test.ts`；`REQ-SES-006 执行者结果在个人实例父会话中开启回合且标记来源` 的单元测试以共享实例会话验证内存回合，个人实例 `turn_origin` 列由 `PgTurnMarkers` 写入（栈上验证）。
+  9. 封装请求 `text` ≤ 64 KiB 字节；数据平面内部接口对封装请求的读取上限放宽到 80 KiB（其余仍为 16 KiB）。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
 

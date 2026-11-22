@@ -20,7 +20,7 @@ import { buildApp } from '../src/app.ts';
 import { bootstrap } from '../src/bootstrap.ts';
 import { composeServices, databaseAuditSink, type PluginsRuntime } from '../src/composition.ts';
 import type { ServerDeps } from '../src/context.ts';
-import { localNonprod, localTestLauncher } from './local-launcher.ts';
+import { localExecutor, localNonprod, localTestLauncher } from './local-launcher.ts';
 import { busPorts, busRuntime, startBus, testKeys } from './tool-bus-stack.ts';
 
 export type Res = { statusCode: number; body: string; json(): any };
@@ -60,13 +60,15 @@ export interface AccessStack {
   sim: SimModelServer;
   /** Spec 038: the plugin runner pool (background loops are not started in tests). */
   runnerPool: RunnerPool;
+  /** Spec 024: the executor host stand-in's AGENTS.md writes (only with `executor`). */
+  executorWork?: { tenantId: string; executorId: string; instructions: string }[];
   /** Kills an instance's process, keeping its directory (a crash; the pool recovers it in place). */
   crash(instanceId: string): Promise<void>;
   close(): Promise<void>;
 }
 
 /** Members: oa (owner A), ob / ob2 (owners B), x and y (members of A), aud (auditor), plus root (tenant admin). */
-export async function accessStack(label: string, options: { heartbeatMs?: number; plugins?: PluginsRuntime } = {}): Promise<AccessStack> {
+export async function accessStack(label: string, options: { heartbeatMs?: number; plugins?: PluginsRuntime; executor?: { perSessionModel?: boolean; recDomain?: 'in-domain' | 'external' } } = {}): Promise<AccessStack> {
   const suffix = randomUUID().slice(0, 8);
   const T = { code: `${label}-${suffix}`, admin: 'root', password: 'root-password-A1' };
   const O = { code: `${label}-o-${suffix}`, admin: 'root', password: 'root-password-O1' };
@@ -125,6 +127,7 @@ export async function accessStack(label: string, options: { heartbeatMs?: number
   const logs: string[] = [];
   const failAudit = new Set<string>();
   const launcher = localTestLauncher(mkdtempSync(join(tmpdir(), 'guling-access-instances-')));
+  let executorHost: ReturnType<typeof localExecutor> | undefined;
   const composed = composeServices(
     { appUrl: config.appUrl },
     {
@@ -133,9 +136,11 @@ export async function accessStack(label: string, options: { heartbeatMs?: number
       modelGatewayUrl: sim.url,
       workspaceRoot: mkdtempSync(join(tmpdir(), 'guling-ws-')),
       ...busRuntime(keys, ports),
-      adapterFor: () => new FakeKernelAdapter(),
+      adapterFor: () => new FakeKernelAdapter(options.executor?.perSessionModel === false ? { perSessionModel: false } : {}),
       // Spec 038 design 8: trial instances run on the nonprod stand-in; their tools go to the kernel-np listener.
       nonprod: localNonprod(launcher, { toolBusUrl: `http://127.0.0.1:${ports.mcpNonprod}/mcp`, modelGatewayUrl: sim.url }),
+      // Spec 024: the executor host stand-in (tests that exercise executors pass `executor`).
+      ...(options.executor === undefined ? {} : { executor: (executorHost = localExecutor(launcher, { root: mkdtempSync(join(tmpdir(), 'guling-executor-work-')) })) }),
       // Spec 038: plugin runner fakes (tests that exercise plugins pass them).
       ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     },
@@ -163,7 +168,8 @@ export async function accessStack(label: string, options: { heartbeatMs?: number
     },
   });
   const app = await buildApp(deps, { cookieSecure: false, logLevel: 'info', logStream, ...(options.heartbeatMs ? { sseHeartbeatMs: options.heartbeatMs } : {}) });
-  const bus = await startBus(deps, keys, ports, [{ name: 'rec', url: connector.url }]);
+  // Spec 024: with executors, `rec` is declared in or out of the domain and the backend `sim` is in the domain.
+  const bus = await startBus(deps, keys, ports, [{ name: 'rec', url: connector.url, ...(options.executor?.recDomain === undefined ? {} : { domain: options.executor.recDomain }) }], options.executor === undefined ? {} : { backends: new Map([['sim', { egress: false }], ['cloud-sim', { egress: true }]]) });
 
   const login = async (l: string, tenant: 'main' | 'other' = 'main') => {
     const t = tenant === 'main' ? T : O;
@@ -275,6 +281,7 @@ export async function accessStack(label: string, options: { heartbeatMs?: number
     eventsOf,
     sha: (text) => createHash('sha256').update(text).digest('hex'),
     sim,
+    ...(executorHost === undefined ? {} : { executorWork: executorHost.written }),
     crash: async (instanceId) => void (await launcher.channels.get(instanceId)?.kill()),
     async close() {
       await bus.close();

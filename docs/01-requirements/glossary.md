@@ -72,7 +72,7 @@ status: approved (autonomous, 2026-11-13)
 | skill | skill | DSH 的说明包：`<名称>/SKILL.md`（frontmatter 含 `name`、`description`）及可选的脚本与资源；模型经 `skill` 工具加载，用户以 `/名称` 调用 |
 | 个人实例 | personal instance | （ADR-0044）每（租户、成员、空间、用途）一个 DSH 进程，以组合哈希区分组合，在按租户固定的个人运行时宿主 `runtime-dsh-p-*` 中以 gVisor 长驻沙箱运行，没有网络，只经中继到达古灵网关；成员的交互会话只在本人的个人实例上运行 |
 | 创作实例 | authoring instance | （ADR-0045）键为（租户、成员、空间、`authoring`）的实例，运行在非生产个人宿主 `runtime-dsh-pn-*`，另显式启用 `plugin_manager` 并挂上 Creator 随包 skill（PX-E7：ACP 下没有 Creator 预设，`tool-cordis` 暂不提供）；数据 ≤ L2、不含标识、写不执行 |
-| 执行者池 | executor pool | （ADR-0044）只运行执行者会话的共享实例，键为（租户、内核版本、执行模型路由），使用 ADR-0014 基线、从不加载第三方插件、只用域内执行模型；L3 值只交给其中的会话 |
+| 执行者池 | executor pool | （ADR-0044；规格 024 审查修订）只运行执行者会话的共享实例，键为（租户、空间、内核版本、执行模型路由；评测运行另加 `eval:<runId>`），只在按租户固定的执行者宿主 `runtime-dsh-exec` 上，使用 ADR-0014 基线、从不加载第三方插件；L3 值只交给其中执行模型在域内的会话 |
 | 共享实例 | shared instance | 多个会话（可能属于不同成员）共用的 DSH 进程，使用 ADR-0014 的安全基线、不加载第三方插件；ADR-0044 之后只有执行者池、评测实例与试跑池（连接器插件试跑、草稿 preset 试跑） |
 | 出域限制标志 | in-domain-only flag | （ADR-0044）在涉及患者数据的空间（任何数据源或允许级别超出 L0 合成或公开数据）中，个人实例的有效插件集含可执行的第三方内容时，该实例的模型凭据只能使用域内模型；标志过期时工具总线与数据网关以 `egress-flag-stale` 拒绝 ≥ L2 与带标识的工具 |
 | 中继 | instance relay | （ADR-0044）沙箱外、运行时宿主内的受信 HTTP 转发：每实例每上游一个 Unix 套接字，只转发到固定上游的允许方法与路径，经 mTLS 到上游 |
@@ -104,3 +104,14 @@ status: approved (autonomous, 2026-11-13)
 | 所属租户 | home tenant | （规格 049）平台管理员的成员行所在的租户（每个成员恰属一个租户）；平台审核试用只在所属租户中、本人的创作实例里进行 |
 | 平台审核项 | platform review item | （规格 049）创作实例试用集中 `origin = review` 且引用平台版本的试用行；与引用本租户市场版本的租户审核项同为"审核项"，审核污染、组合移除与重建规则相同 |
 | 平台审核试用名单 | platform review trial members | （规格 049）租户设置 `platformReviewTrialMembers`：本租户中被租户管理员同意在本人创作实例中试用待审平台版本的平台管理员，缺省为空；加入须确认代码可能经晋升来自其他单位，移出立即停止相关创作实例 |
+| 执行者会话 | executor session | （规格 024，ADR-0012 / ADR-0029）由根会话委派、在执行者池中运行的只读取数子会话；深度 1，不写、不提问、不再委派，结束即失效 |
+| 父会话 | parent session | （规格 024）发起委派的根会话；执行者的用途、成员与空间取自它，它结束时执行者一并结束 |
+| 派生凭据 | derived credential | （规格 024）执行者子会话的 `gls_` 凭据：绑定执行者池实例与子会话，到期 = 执行者截止时间，每次调用由数据库闸门要求父会话活动、执行者运行中且可核验 |
+| 域内执行模型 | in-domain execution model | （规格 024 AC6）目录条目 `egress = false` 且后端在 `MODEL_BACKENDS_FILE` 中声明 `egress: false` 的执行模型，或 `guling-default`；其余一律按可能出域处理 |
+| L3 标记 | L3 marker | （规格 024）`⟦L3⟧…⟦/L3⟧`：只由数据平面写在交给域内执行者的 L3 值两侧；出域请求中出现即被模型网关拒绝（规则 `l3-marker`） |
+| 结果封装 | result sealing | （规格 024 AC9）执行者结果交回父会话前在数据平面的处理：方式 A（自由文本）、B（替换后包在标记中）、B'（替换后不包标记，须安全审批）、C（结构化结果） |
+| 结构化结果 | structured result | （规格 024 方式 C）`{"rows":[…]}`：键与值只能是执行者实际收到的、级别不超过父会话的字段值或句柄，由数据平面重新序列化 |
+| 台账 / 台账纪元 | ledger / ledger epoch | （规格 024）数据平面内存中每个执行者收到的 L3 值与可交回值；纪元是数据平面进程启动时的随机值，首次交出 L3 时写入数据库，不一致即不可核验 |
+| 执行者回合 | executor turn | （规格 024 AC23）执行者结果以 `origin: executor` 开启的父会话回合；其中不能委派、不能发起需要审批的操作 |
+| 执行者宿主 | executor host | （规格 024 AC21 / AC33）运行时宿主类别 `executor`（`runtime-dsh-exec`）：按租户固定、只挂载 `executor-work` 卷 |
+| "全域内"退化 | all-in-domain degradation | （规格 024 AC1）内核不能按会话选模型时，执行者以执行者池实例的缺省（执行）模型运行 |

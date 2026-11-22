@@ -14,6 +14,9 @@
 // space instance — context query, disclosure query, PDP re-judgement, the persisted budget (counted once), mapping read with
 // decryption and HMAC check, and the `handle.revealed` audit row, all in the real database. The in-memory request-rate
 // bucket is bypassed (its cost is a map lookup; 500 calls/s would exceed it by design). Fails at P95 ≥ 50 ms.
+// BENCH_SCENARIO=executor (spec 024 AC20): an executor credential through the real auth_tool_context (executor gate,
+// catalog row, epoch), an in-domain execution model, an L3 field marked and put in the ledger, the argument check, and
+// `markServed` on the first L3 call. Fails at P95 ≥ 20 ms. (The per-executor fetch limit is lifted for the run.)
 // BENCH_SCENARIO=break-glass (spec 017 AC20): the session is in break-glass access and the member holds a valid grant in
 // another space; calls alternate with a plain session in the same run, and the run fails when the two P95 differ by
 // more than 3 ms (a criterion independent of host load) or either P95 ≥ 20 ms.
@@ -21,9 +24,9 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compileFormats, CredentialService, MemoryConnectorUsageStore, dataPlugins, HandleService, RevealLimiter, RevealService, TenantKeyring, RateLimiter, TenancyService, ToolBusService, WebSessionService, type ConnectorInvoker, type RuntimeLauncher, type ToolDescriptor } from '@guling/core';
+import { compileFormats, ExecutorLedger, newLedgerEpoch, CredentialService, MemoryConnectorUsageStore, dataPlugins, HandleService, RevealLimiter, RevealService, TenantKeyring, RateLimiter, TenancyService, ToolBusService, WebSessionService, type ConnectorInvoker, type RuntimeLauncher, type ToolDescriptor } from '@guling/core';
 import { Ed25519TokenSigner, HandleKeyring, testSuite } from '@guling/crypto';
-import { ColumnCrypto, Database, PgAuditSink, PgConnectorUsageStore, PgDekStore, PgCredentialStore, PgDataPlaneSessionReader, PgHandleStore, PgHumanTurnSource, PgPendingWriteSource, PgRevealBudgetStore, PgRevealContextSource, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore } from '@guling/db';
+import { ColumnCrypto, Database, PgAuditSink, PgConnectorUsageStore, PgDekStore, PgCredentialStore, PgDataPlaneSessionReader, PgHandleStore, PgHumanTurnSource, PgPendingWriteSource, PgRevealBudgetStore, PgRevealContextSource, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, PgExecutorLedgerStore } from '@guling/db';
 import { localDbConfig, localHandleMasterKey, localKekDir } from '@guling/db/local';
 import { FileDekWrapper, FileTenantHmac } from '@guling/secrets';
 import { FakeKernelAdapter, startToolServer } from '@guling/kernel-contract';
@@ -39,6 +42,9 @@ const LIMIT_MS = process.env.BENCH_SCENARIO === 'reveal' ? 50 : 20;
 const MAX_DIFF_MS = 3;
 const SCENARIO = process.env.BENCH_SCENARIO ?? 'plain';
 const BREAK_GLASS = SCENARIO === 'break-glass';
+const EXECUTOR = SCENARIO === 'executor';
+/** Scenarios that use the real auth_tool_context and server-issued credentials. */
+const REAL_CONTEXT = BREAK_GLASS || EXECUTOR;
 
 const sim = await startSimModel();
 // The fake kernel mounts the tool bus at session creation; any MCP endpoint will do for the benchmark fixture.
@@ -89,6 +95,24 @@ async function fixture() {
   await deps.tenancy.setSpaceKernel(rootP, space.id, '1.0.0');
   await db.withTenant(tenantId, (tx) => tx.query('update spaces set config = config || $2::jsonb where id = $1', [space.id, JSON.stringify({ toolAllowlist: { member: ['bench_query'] }, defaultScope: 'own', breakGlassMaxMinutes: 60 })]));
   const p = await deps.tenancy.principal(tenantId, rootP.memberId);
+  // Spec 024: an executor on an executor-pool instance (child session of a root session, running, in-domain model).
+  if (EXECUTOR) {
+    const parentInstance = `bench-sp-${crypto.randomUUID().slice(0, 12)}`;
+    const pool = `bench-ex-${crypto.randomUUID().slice(0, 12)}`;
+    const parentId = crypto.randomUUID();
+    const childId = crypto.randomUUID();
+    await db.withTenant(tenantId, async (tx) => {
+      await tx.query("insert into model_catalog (tenant_id, name, backend, backend_model, egress, updated_by) values ($1, 'local-exec', 'sim', 'sim-executor', false, $2)", [tenantId, p.memberId]);
+      await tx.query("insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, status) values ($1, $2, 'bench', '1.0.0', 'd', 'h', 'ready')", [parentInstance, tenantId]);
+      await tx.query("insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, status, instance_class, executor_routing) values ($1, $2, 'bench-ex', '1.0.0', 'd', 'h', 'ready', 'executor', 'per-session')", [pool, tenantId]);
+      await tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, status) values ($1, $2, $3, $4, $5, 'clinical', 'active')", [parentId, tenantId, space.id, p.memberId, parentInstance]);
+      await tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, status, parent_session_id) values ($1, $2, $3, $4, $5, 'clinical', 'active', $6)", [childId, tenantId, space.id, p.memberId, pool, parentId]);
+      await tx.query("insert into executor_tasks (id, tenant_id, parent_session_id, child_session_id, number, member_id, space_id, routing, model, in_domain_at_start, parent_route_in_domain_at_start, deadline_at) values ($1, $2, $3, $4, 1, $5, $6, 'per-session', 'local-exec', true, true, now() + interval '1 hour')", [crypto.randomUUID(), tenantId, parentId, childId, p.memberId, space.id]);
+    });
+    await db.withTenant(tenantId, (tx) => tx.query("update executor_tasks set status = 'running' where child_session_id = $1", [childId]));
+    const credential = await deps.credentials.issue({ tenantId, memberId: p.memberId, spaceId: space.id, sessionId: childId, instanceId: pool, parentSessionId: parentId }, { expiresAt: new Date(Date.now() + 3_600_000) });
+    return { tenantId, p, space, session: { id: childId, instanceId: pool }, credential };
+  }
   // Personal-instance scenarios (data; plain, handles and statistical since spec 027 T018): no shared session is created.
   if (!BREAK_GLASS) return { tenantId, p, space, session: { id: crypto.randomUUID(), instanceId: `pi-bench-${crypto.randomUUID()}` }, credential: '' };
   const session = await deps.sessions.create(p, { spaceId: space.id, purpose: 'clinical' });
@@ -130,13 +154,17 @@ const MONTHS = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padSta
 const statCells = ['C3', 'R2', 'E5'].flatMap((ward, w) => MONTHS.map((month, m) => ({ ward, month, n: (w + m) % 3 === 0 ? null : 25 })));
 const connector: ConnectorInvoker = {
   call: async () =>
-    HANDLES
+    EXECUTOR
+      ? { structured: { items: [{ name: '合成姓名丙', bed: '3-12', diagnosis: '肺炎' }] }, text: '' }
+      : HANDLES
       ? { structured: { items: [...known, ...Array.from({ length: 5 }, () => `SYNN${String(fresh++).padStart(7, '0')}`)].map((mrn, i) => ({ mrn, v: i })) }, text: '' }
       : STATISTICAL
         ? { structured: { cells: statCells, total: null }, text: '', sourceRole: 'L1' }
         : { structured: { ok: true }, text: '' },
 };
-const benchTool: ToolDescriptor = HANDLES
+const benchTool: ToolDescriptor = EXECUTOR
+  ? { name: 'bench_query', connector: 'bench', connectorInDomain: true, tool: 'query', title: '基准', kind: 'read', level: 'L3', fieldLevels: { 'items[].bed': 'L2', 'items[].diagnosis': 'L2', 'items[].name': 'L3' } }
+  : HANDLES
   ? { name: 'bench_query', connector: 'bench', tool: 'query', title: '基准', kind: 'read', level: 'L2', fieldLevels: { 'items[].v': 'L1' }, identifiers: { 'items[].mrn': 'patient' }, handleParams: { patient: 'patient' } }
   : STATISTICAL
     ? { name: 'bench_query', connector: 'bench', tool: 'query', title: '基准', kind: 'read', level: 'L1', statistical: true, revision: 'bench-1', aggregate: { cells: 'cells', count: 'n', grid: [{ key: 'ward', values: ['C3', 'R2', 'E5'], collapsedBy: 'ward' }, { key: 'month', months: ['from', 'to'] }], totals: ['total'], minCell: 10, base: 5 } }
@@ -153,12 +181,12 @@ const { listenerContexts: personalContexts } = await import('../../apps/data-pla
 const { MemoryCredentialStore: BenchCredentialStore } = await import('../../packages/core/test/fakes.ts');
 const personalCredentials = new CredentialService(new BenchCredentialStore(), testSuite());
 /** Per fixture: a personal-instance session id and credential (spec 027 T018). */
-for (const f of fixtures) if (!BREAK_GLASS) f.credential = await personalCredentials.issue({ tenantId: f.tenantId, memberId: f.p.memberId, spaceId: f.space.id, sessionId: f.session.id, instanceId: f.session.instanceId, parentSessionId: null });
+for (const f of fixtures) if (!REAL_CONTEXT) f.credential = await personalCredentials.issue({ tenantId: f.tenantId, memberId: f.p.memberId, spaceId: f.space.id, sessionId: f.session.id, instanceId: f.session.instanceId, parentSessionId: null });
 const pgUsage = new PgConnectorUsageStore(dpDb);
 const byInstance = new Map(fixtures.map((f) => [f.session.instanceId, f]));
 const bus = new ToolBusService({
   // break-glass: the shared-session path with the real auth_tool_context; otherwise the personal-instance stand-in.
-  contexts: BREAK_GLASS ? new PgToolContextSource(dpDb) : personalContexts({
+  contexts: REAL_CONTEXT ? new PgToolContextSource(dpDb) : personalContexts({
     lookup: async (hash) => {
       const f = [...byInstance.values()].find((x) => personalCredentials.hashOf(x.credential) === hash);
       if (f === undefined) return undefined;
@@ -169,7 +197,9 @@ const bus = new ToolBusService({
       } as never;
     },
   }, 'personal', dpAudit, () => undefined),
-  credentials: BREAK_GLASS ? dpCredentials : personalCredentials,
+  credentials: REAL_CONTEXT ? dpCredentials : personalCredentials,
+  // Spec 024: the executor ports (the ledger's per-executor fetch limit is lifted so every call takes the full path).
+  ...(EXECUTOR ? { backends: new Map([['sim', { egress: false }]]), executors: { gateway: { create: async () => ({ number: 1 }) }, ledgerStore: new PgExecutorLedgerStore(dpDb), ledger: Object.assign(new ExecutorLedger(), { resultBytes: () => 0 }), epoch: newLedgerEpoch() } } : {}),
   // The real counting statement runs on every call (its cost is what is measured); the bench's 5 500 calls of one member
   // exceed the daily cap of 300 by design, so the counted values are not applied here.
   usage: STATISTICAL ? { count: async (t: string, c: string, m: string) => (await pgUsage.count(t, c, m), { memberCalls: 1, memberNarrow: 0, tenantCalls: 1 }), narrow: (t: string, c: string, m: string) => pgUsage.narrow(t, c, m) } : new MemoryConnectorUsageStore(),
@@ -290,7 +320,7 @@ async function one(breakGlass = false): Promise<number> {
     if (out.results.some((x) => x.status !== 'revealed')) throw new Error(`reveal withheld: ${out.results.map((x) => x.reason).join(',')}`);
     return performance.now() - t0;
   }
-  const r = DATA ? await dataBus!.callData(session.instanceId, dataCredential, dataMount, 'list_ward_patients', {}) : await bus.call(target.session.instanceId, target.credential, 'bench_query', HANDLES ? { patient: args[f.tenantId]! } : STATISTICAL ? { from: '2026-01', to: '2026-12' } : {});
+  const r = DATA ? await dataBus!.callData(session.instanceId, dataCredential, dataMount, 'list_ward_patients', {}) : await bus.call(target.session.instanceId, target.credential, 'bench_query', HANDLES ? { patient: args[f.tenantId]! } : STATISTICAL ? { from: '2026-01', to: '2026-12' } : EXECUTOR ? { q: '3 病区' } : {});
   if (r.isError) throw new Error(`call failed: ${r.text}`);
   return performance.now() - t0;
 }

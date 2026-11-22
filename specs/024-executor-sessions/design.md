@@ -648,6 +648,16 @@ type SealOutcome =
 - 2026-11-15（安全复审通过后，协调者）：R36 改写为"方式 C 的属性信道"——按 L3 属性筛选的 `task` 使返回句柄隐含该属性，是预期用途而非低带宽泄漏；该剩余风险以自主模式明确接受。R12 补"方式 B 结果文本（L3 派生）进入 `session_events` 与取证包"。"全域内"退化的隔离测试须断言子会话从不收到非默认模型。
 - 2026-11-21 规格修订（阶段 9 之后，P2 准备）：执行者池、数据改动的改写、父会话实例类别、回合、工作台、数据挂载与 L3 数据工具、沙箱分层与测试，见下一节。**修订已批准（2026-11-21，文档一致性复审通过）**（文档一致性、安全与内核边界审查）。
 - 2026-11-21 按审查意见修改：第 1、2 小节取消共享 / 评测父会话的同实例例外、池键加空间与 `eval:<runId>`、工作目录改到单独卷；第 7 小节风险编号；第 8 小节测试名；新增第 9 小节（执行者宿主、执行者回合、`task` 投递、逐次域内判定、清理、内核边界项）。
+- 2026-11-23（4.10a 实施偏离 1–9，协调者接受）：
+  1. 迁移号 0039（原写 0024；P2 中最后一个空号）。
+  2. 根会话的 `delegate_executor` 可见性不看内核能力：空间 / 个人实例的 `executor_routing` 恒为 `none`（设计"规格修订"第 2 小节），能力只属于执行者池实例；数据平面只按父会话实例类别、评测 / 试跑 / 创作与是否配置执行模型（preset `routes.executor` 或空间 `modelRoute.executor`）判定，内核不支持时由 server 以 409 `executor-unsupported` 兜底。
+  3. 工作目录清理由 server 驱动：server 每 10 分钟（及启动收尾后）以未结束执行者的完整清单调用执行者宿主 `POST /executor-work/purge`，宿主启动时清空工作卷；不新增"宿主 → server"认证通道；server 不可达即不清理。
+  4. 执行者工作目录的 AGENTS.md 与根标记由执行者宿主写入（server 不挂载 `executor-work`）；宿主只写请求给出的说明（≤ 4 KiB），server 只发送常量 `EXECUTOR_INSTRUCTIONS`；个人实例父会话的执行者另被告知只交回结构化结果。
+  5. `auth_tool_context` 另返回 `turn_origin` 与 `preset_routes`（执行者回合判定与执行模型是否配置）。
+  6. 执行者凭据经 `CredentialStore` 自己的连接签发，不与子会话行、`executor_tasks` 同一事务；失败即走清理（吊销、`failed`、释放名额）。
+  7. 契约用例 5 先只断言生产 `contextWindow` 下 48 KiB 取数时标记逐字保留；较小 `contextWindow` 下长上下文处理的观察另行记录（见 kernel-surface 与 tasks"实施状态"）。
+  8. 测试文件位置：工具总线执行者用例在 `packages/core/test/tool-bus-executor.test.ts`，工作台卡片在 `apps/workbench/test/timeline-executor.test.tsx`，AC33 另有静态检查 `tools/stack/test/compose-executor.test.ts`；`REQ-SES-006 执行者结果在个人实例父会话中开启回合且标记来源` 的单元测试以共享实例会话验证内存回合，个人实例 `turn_origin` 列由 `PgTurnMarkers` 写入（栈上验证）。
+  9. 封装请求 `text` ≤ 64 KiB 字节；数据平面内部接口对封装请求的读取上限放宽到 80 KiB（其余仍为 16 KiB）。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
 

@@ -69,6 +69,13 @@ status: approved (autonomous, 2026-11-13)
 - `package-source`：只读，只经运行时宿主的中继可达，不接入 `kernel` 网络。
 - 开发阶段只用 compose（Docker Desktop）；生产形态（Linux 用户命名空间加 Yama，或 Kubernetes 每实例一个 Pod 加 gVisor RuntimeClass）、持久磁盘配额与实例卷静态加密是 ADR-0044"生产与 Linux 前提"，试点前选定并实测。
 
+### 执行者宿主（规格 024 批次 A，步骤 4.10a，已写入 compose、待栈验证）
+
+- `runtime-dsh-exec`：与 `runtime-dsh` 同一镜像与 ADR-0014 基线，`HOST_CLASS=executor`，在 `kernel` 网络上（模型网关与数据平面的生产监听）；按租户固定（`POST /host/recycle` 后由 `runtime-dsh-exec-sup` 在网络 `runtime-dsh-exec-sup`（172.30.129.0/24）上确认重启，cgroup slice `guling-runtime-exec.slice`）；`MAX_INSTANCES` 2、`mem_limit` 2g、`pids_limit` 512、`cpus` 2。
+- 卷：`dsh-instances-exec`（实例目录）与 `executor-work`（执行者工作目录，**只由 `runtime-dsh-exec` 挂载**；空间、非生产与个人宿主都不挂载它；执行者宿主不挂载 `workspaces`）。
+- server：`RUNTIME_HOSTS_EXECUTOR`、`RUNTIME_HOST_SUPERVISOR_EXECUTOR`、`EXECUTOR_POOL_MAX_INSTANCES`（缺省 2）、`EXECUTOR_POOL_IDLE_MINUTES`（缺省 10）；宿主密钥 OpenBao `platform/server/runtime-host-exec`，监督密钥 `platform/server/plugin-supervisor/runtime-dsh-exec`。
+- data-plane：读取 `MODEL_BACKENDS_FILE`（域内判定）；`CONNECTORS[].domain`（缺省 `external`；compose 中 `synth` 与 `lake` 为 `in-domain`）。
+
 ## 7.3 Kubernetes
 
 Helm chart（`deploy/helm/guling`）：同样的部署单元（archiver 以 CronJob 调用 `--once`，ADR-0023）；runtime-host 以每实例一个 Pod 运行，DSH_HOME 用持久卷；NetworkPolicy 实现 7.1 的分区；数据库主从由客户方案或 CloudNativePG 提供。

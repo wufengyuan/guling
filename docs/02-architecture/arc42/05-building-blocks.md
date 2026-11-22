@@ -209,3 +209,12 @@ flowchart TB
 - **出域管线**（`ModelGatewayService.checkEgress`）：规则（未命中缓存超过 64 Ki 字符时交 `scan-pool.ts` 的 worker）→ 监督复核 → 句柄别名与出站复查（`egress-alias.ts`）→ 审计 → 转发；响应还原后交给内核。
 - **内部复核接口**（`apps/model-gateway/src/internal.ts`）：只在 app 网络地址监听；工具结果、元数据与 preset（`review.ts` 的 `pr1`）三种形态。
 - **后端按名称**（`model-backends.ts`、`backend-address.ts`）：`MODEL_BACKENDS_FILE`，域内地址校验与连接时钉住。
+
+## 执行者（步骤 4.10a，规格 024 批次 A，ADR-0029 / ADR-0044）
+
+- **server**：`ExecutorService`（`packages/core/src/executors.ts`）——读库判定根会话、父会话实例类别（创作 / 试跑不提供）、回合来源与每人工回合委派上限、限额（成员级事务咨询锁）、执行者池取名额、子会话行与 `executor_tasks`、派生凭据（到期 = 截止时间）、在执行者池实例上开会话（`task` 为第一条用户消息）、结束（吊销、关会话、释放名额、删工作目录、`executor.ended`）、向父会话投递（`origin: executor`，开回合）、截止清扫、路由变化即结束、启动收尾；内部接口 `createExecutor`；子会话的判定改写到父会话事件流。
+- **运行时池**：`RuntimePool.acquireExecutor`（池键：租户、空间、内核版本、执行模型路由，评测另加 `eval:<runId>`），只在按租户固定的执行者宿主上启动；`prepareExecutorWork` / `purgeExecutorWork`。
+- **data-plane**：工具总线的执行者 PEP（`auth_tool_context` 的执行者闸门、纪元、取数上限 48 KiB、L3 标记与台账 `ExecutorLedger`、参数核对、`markServed` 与审计同事务）、`delegate_executor` 内置工具（中和、输入防护与监督复核）、封装 `ExecutorSealService`（内部接口 `sealExecutorResult` / `dropExecutorLedger`）。台账只在数据平面进程内存中（每执行者 4096 值 / 512 KiB，全局 64 MiB，30 分钟无访问即清除）。
+- **runtime-host**：类别 `executor`（`runtime-dsh-exec`），`/executor-work/*`（固定 AGENTS.md、lstat 遍历的清理）。
+- **模型网关**：出域规则 `l3-marker`。
+- **工作台**：父会话时间线中的"古灵执行者 #n"卡片（只由 server 事件构造），控制台空间配置页的执行者状态。

@@ -338,6 +338,21 @@ pnpm audit:ack --tenant <租户代码> --archive <序号> --objects-file <文件
 - **数据**：`handle_disclosures` 随会话清理级联删除；`handle_reveal_budget` 中超过 24 小时的行由数据平面每 10 分钟删除。
 - **多副本**：每个副本独立的内存镜像，最坏为副本数倍的预算（4.6 另定）。
 
+## 执行者池与执行者宿主（规格 024 批次 A，步骤 4.10a，ADR-0029 / ADR-0044）
+
+- **组件**：`runtime-dsh-exec`（运行时宿主，`HOST_CLASS=executor`，kernel 网络）与其外部监督进程 `runtime-dsh-exec-sup`（网络 `runtime-dsh-exec-sup`，172.30.129.10:9444）。执行者只在这里运行；没有执行者宿主时 `delegate_executor` 返回"执行者暂不可用"（503 `executor-unavailable`），从不回退到其他宿主。
+- **按租户固定**：宿主同一时刻只服务一个租户；其他租户仍有执行者实例时新租户 503；宿主空闲时 server 先 `POST /host/recycle`，待监督进程观察到新的宿主实例且只剩基线进程，再固定给新租户（与 `runtime-dsh-np` 相同，R92 / R161）。
+- **卷**：`dsh-instances-exec`（实例目录）；`executor-work`（执行者的一次性工作目录 `<租户>/<执行者>`，只含固定 AGENTS.md 与根标记）**只由 `runtime-dsh-exec` 挂载**——核对：`docker inspect` 中空间、非生产与个人宿主都没有该卷，执行者宿主没有 `workspaces`（`tools/stack/test/compose-executor.test.ts` 静态检查，`apps/server/test/executor-host.isolation.test.ts` 栈上检查）。
+- **清理（AC31）**：宿主启动时清空 `executor-work`；server 每 10 分钟（及启动收尾后）以未结束执行者的完整清单调用 `POST /executor-work/purge`，宿主以 `lstat` 遍历、不跟随链接，删除清单之外的目录与任何非目录项。server 不可达时不清理（残留直到下次调用或宿主重启）。告警 `executor.work-purge-failed`、`executor.work-remove-failed` 为 warn：残留目录只含固定说明，不含 `task` 与结果。
+- **配置**（server）：`RUNTIME_HOSTS_EXECUTOR`（`<内核版本>=<基址>`，只能一个宿主、版本须是 `RUNTIME_HOSTS` 的子集、地址不与生产宿主相同）、`RUNTIME_HOST_SUPERVISOR_EXECUTOR`、`EXECUTOR_POOL_MAX_INSTANCES`（1–16，缺省 2，每租户池实例上限）、`EXECUTOR_POOL_IDLE_MINUTES`（1–120，缺省 10）。只设后三项而不设 `RUNTIME_HOSTS_EXECUTOR` 即拒绝启动。data-plane：`MODEL_BACKENDS_FILE`（域内判定）、`CONNECTORS[].domain`（`in-domain` / `external`，缺省 `external`，其他值拒绝启动）、`IDENTIFIER_FORMATS`（封装时的标识检查）。
+- **密钥与 cgroup**：
+  - `RUNTIME_HOST_SECRET_EXEC`（宿主密钥；compose 文件 `.generated/secrets/runtime_host_secret_exec`；OpenBao `platform/server/runtime-host-exec`）；
+  - `runtime-dsh-exec-sup.key`（监督密钥；`.generated/plugin-runner/runtime-dsh-exec-sup.key`；OpenBao `platform/server/plugin-supervisor/runtime-dsh-exec`）；
+  - cgroup slice `guling-runtime-exec.slice`（由 `cgroup_parent` 创建，`stack:reset` 清理）。
+  - 本地栈：`pnpm stack:up` 自动生成前两项（`.env` 中缺失的密钥、`plugin-runner` 目录中缺失的密钥文件）并把缺失的 OpenBao 路径播种进去（已有路径不覆盖）；slice 由 Docker 在容器启动时创建。生产：两个值由 `secrets:bootstrap`（4.6）写入 OpenBao，宿主与监督进程以文件挂载读取。
+- **告警**：`executor.unverifiable`（数据平面重启或请求落到另一副本，执行者被标为不可核验、不返回结果——多副本部署须会话粘滞，7.1）、`executor.seal-error`、`pep.pdp-invalid`、`executor.start-failed`、`executor.end-failed`、`executor.route-change-failed`、`runtime.nonprod-recycle-*`（执行者宿主同用）。数据平面重启会使交出过 L3 的运行中执行者无法返回结果（可用性，不影响安全）。
+- **审计事件**：`executor.started`、`executor.refused`、`executor.unverifiable`、`executor.result-sealed` / `executor.result-refused`、`executor.ended`；执行者的 `tool.called` 带 `parentSessionId`、`executorId`、`allowedLevel`、`l3`、`l3Args`。都不含 `task`、输出与 L3 值。
+
 ## 配置项
 
 四个 OpenBao 客户端（server、data-plane、模型网关、archiver，规格 019）共用：

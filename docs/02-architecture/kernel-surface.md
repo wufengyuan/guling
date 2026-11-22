@@ -39,6 +39,12 @@ verified-by: experiments/src/v1-token.ts, v2-models.ts, v2b-executor.ts, v4-base
 | 23 | ACP `tool_call` 的 `title`（即工具名）与 `rawInput`：`skill` 工具的 `rawInput.name`、`subagent` / `subagent_fork`、文件工具的 `file_path`（`glob` / `grep` 的 `path`）；DSH 不报告 `locations`、`kind` 恒为 `other`、没有插件或行归属（规格 042 T001 E1）；会话提示行首的 `/名称` 由 DSH 展开为 `<skill_content>`（E2） | 工具调用事件的类别、skill 名与文件位置（只用于展示，标"由实例报告"；标题与工具名去除控制、双向与零宽字符并截到 256 字符）；`/` 菜单插入 `/名称 ` | rc.1 实测；rc.2 经 `kernel:check 0.2.2-rc.2` 的 `tool-events.contract.test.ts` 实测相同（规格 047） | 方言 `tools`（`skillTool`、`subagentTools`、`fileFields`、`slashSkillInvocation: 'kernel-expands'`——`none` 为写明的回退：须先实现规格 042 设计 3.6 的固定提示模板才能发布这样的方言）、`normalizeEvent`；契约 `tool-events.contract.test.ts`（含 `REQ-PLG-001 行首 /skill 名由内核展开进第一个模型请求`） |
 | 24 | 各能力策略下（无插件）模型可见的 DSH 自带工具名，及存在 MCP 服务器时的 `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`（规格 042 T001 E4） | `KernelAdapter.toolOrigin` 区分内核自带、MCP 服务器与其他（插件）工具，工作台推定来源 | rc.1 实测；rc.2 实测（规格 047 T002 E5）：相对 rc.1 多 `wait_agent`、少 `interrupt_agent`（rc.2 的 `tool-subagent-control` 缺省不提供），方言有 rc.2 自己的常量。**rc.2 Team 模式（未实测于产品路径，保留）**：Team 模式不能经 ACP 开启（`session/new` 只有 `model` 配置项、没有 modes 与命令；只有 DSH Web 界面菜单与行配置 `defaultEnabled` 能开启，古灵都不使用），`tool-agent-team` 的四个任务板工具（实验专用补丁下名为 `team_task_create`、`team_task_get`、`team_task_list`、`team_task_update`）因此在古灵实例中从不出现、不在 `builtinNames` 中——万一出现，`toolOrigin` 把它们归为"其他"，来源推定落到候选规则（只用于展示、始终标"由实例报告"，不参与任何权限、出域或审计判定）；DSH 若提供经 ACP 开启 Team 模式的途径，须重新实测并补入 | 方言 `tools.builtinNames`、`mcpHelperNames`、`mcpServerOf`（`v0_2_2_rc2.ts` 注释记有 Team 模式工具的处理）；契约 `tool-events.contract.test.ts`（`REQ-CH-008 无插件时模型可见的工具恰为方言登记的内核自带工具`：三种策略逐一断言工具集 = `builtinNames[策略]`，MCP 辅助名除外）。规格 043：`builtinNames['authoring']` 含 `plugin_manager`（rc.1 实测）；`authoringComposition` 为真时契约测试的策略循环加入 `authoring`（适配器带 `creatorSkillsDir`），断言该策略的自带工具集 = `builtinNames['authoring']` |
 
+### 执行者会话的长上下文观察（规格 024 AC18 用例 5，2026-11-23，本机 DSH 0.2.2-rc.1）
+
+- 生产 `contextWindow`（131072）：子会话一轮内收到合计 48 KiB、逐值带 `⟦L3⟧…⟦/L3⟧` 的工具结果（4 次各 12 KiB），其后发往模型端的每一次请求都逐字包含全部标记与被标记的值（未压缩、未改写）。
+- 较小 `contextWindow`（8192）：请求长到约 50 000 字符（12 条消息）后，内核在同一轮中压缩历史（下一次请求降到约 24 600 字符、11 条消息）；被压缩掉的工具结果整体丢弃，保留下来的被标记值仍带标记——没有出现"去掉标记而保留值"的改写（契约断言 `valuesWithoutMarkers = 0`）。
+- 结论：生产配置下取数上限 48 KiB + 输出上限 64 KiB + 说明与 `task` 远低于触发点；即使触发，内核也不会剥离标记。`REQ-KER-003 执行者会话：较小 contextWindow 下长上下文处理的观察` 每次升级重跑。
+
 ## 安全基线禁用的行（ADR-0014）
 
 只适用于共享实例（执行者池、评测、试跑池）；个人实例与创作实例的组合见 #17（ADR-0044 / ADR-0045）。
