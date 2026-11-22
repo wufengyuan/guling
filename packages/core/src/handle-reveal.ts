@@ -1,7 +1,7 @@
 // Handle reveal (spec 023, ADR-0028): the session owner sees the real identifier behind a handle the session was disclosed
 // under the owner's current permissions. Runs in the data plane only; the plaintext lives in this call's locals and the
 // response; audit before return, fail closed everywhere. Never called by the kernel or the model (no bus tool, no event).
-import { HANDLE_PATTERN } from '@guling/crypto';
+import { HANDLE_PATTERN, type HashFn } from '@guling/crypto';
 import { ACCESS_POLICY, ruleReveal as defaultRuleReveal } from './access-policy.ts';
 import { systemClock, type Clock } from './clock.ts';
 import type { AuditSink } from './audit.ts';
@@ -111,6 +111,12 @@ export function revealAllowed(ctx: Pick<RevealContext, 'parentSessionId' | 'sess
   if (ctx.instanceClass === 'personal') return true;
   return ctx.instanceClass === 'space' && ctx.instanceTrial === false && ctx.evaluation === false;
 }
+
+/**
+ * Spec 023 AC7 (security review L1): the session-path token's `hs` claim — the suite hash (SHA-256 / SM3) of the sorted
+ * handle list joined by newlines, hex. Computed by the server, recomputed by the data plane from the request body.
+ */
+export const handleListDigest = (hash: HashFn, handles: readonly string[]): string => hash.hex([...handles].sort().join('\n'));
 
 const DATA_TOOL = /^dp\.([a-z2-7]{16})\.([A-Za-z0-9_-]{1,64})$/;
 const rank = (l: unknown) => (DATA_LEVELS as readonly unknown[]).indexOf(l);

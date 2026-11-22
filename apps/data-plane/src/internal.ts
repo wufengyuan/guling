@@ -6,6 +6,7 @@ import { DomainError, type ToolBusService } from '@guling/core';
 import type { ServiceTokenSigner, VerifiedClaims } from '@guling/crypto';
 import type { Listening } from './mcp.ts';
 import type { PluginCatalog } from './plugin-catalog.ts';
+import { handleReveal, REVEAL_PATH, type RevealRouteDeps } from './reveal-route.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const EXECUTE = /^\/internal\/v1\/writes\/([0-9a-f-]{36})\/execute$/;
@@ -50,7 +51,7 @@ export interface HandleKeyCreator {
 }
 
 export async function listenInternal(
-  deps: { bus: ToolBusService; verifier: ServiceTokenSigner; handleKeys?: HandleKeyCreator; log?: (e: Record<string, unknown>) => void; plugins?: PluginCatalog },
+  deps: { bus: ToolBusService; verifier: ServiceTokenSigner; handleKeys?: HandleKeyCreator; log?: (e: Record<string, unknown>) => void; plugins?: PluginCatalog; reveal?: Omit<RevealRouteDeps, 'verifier' | 'log'> },
   port: number,
   host: string,
 ): Promise<Listening> {
@@ -60,6 +61,11 @@ export async function listenInternal(
     void (async () => {
       const path = new URL(req.url ?? '/', 'http://dp').pathname;
       if (req.method === 'GET' && path === '/healthz') return send(res, 200, { ok: true });
+      // Spec 023: handle reveal (same listener as write execution; its own token kind, `act: handle-reveal`).
+      if (path === REVEAL_PATH) {
+        if (req.method !== 'POST' || deps.reveal === undefined) return send(res, 404, { code: 'not-found', message: '接口不存在' });
+        return handleReveal(req, res, { ...deps.reveal, verifier: deps.verifier, log }, ids);
+      }
       // Spec 039 design 8: whether a space involves patient data (the server asks only with executable content).
       const profile = DATA_PROFILE.exec(path);
       if (req.method === 'GET' && profile !== null) {
@@ -67,7 +73,7 @@ export async function listenInternal(
         let tenantId: string;
         try {
           const c = deps.verifier.verify(header?.startsWith('Bearer ') ? header.slice(7) : '', { aud: 'guling-data-plane', sub: 'guling-server', typ: 'internal' });
-          if (c.approvalId !== undefined || !UUID.test(String(c.tenantId))) throw new Error('claims');
+          if (c.approvalId !== undefined || c.act !== undefined || !UUID.test(String(c.tenantId))) throw new Error('claims');
           tenantId = String(c.tenantId);
         } catch {
           log({ level: 'alert', event: 'internal.token-rejected', path: '/internal/v1/spaces/:spaceId/data-profile' });
@@ -87,7 +93,7 @@ export async function listenInternal(
         try {
           const header = req.headers.authorization;
           const c = deps.verifier.verify(header?.startsWith('Bearer ') ? header.slice(7) : '', { aud: 'guling-data-plane', sub: 'guling-server', typ: 'internal' });
-          if (c.tenantId !== tenantId || c.approvalId !== undefined) throw new Error('tenant mismatch');
+          if (c.tenantId !== tenantId || c.approvalId !== undefined || c.act !== undefined) throw new Error('tenant mismatch');
           if (!ids.use(c.jti)) throw new Error('replayed');
         } catch {
           log({ level: 'alert', event: 'internal.token-rejected', path: '/internal/v1/tenants/:tenantId/handle-keys' });
@@ -109,7 +115,7 @@ export async function listenInternal(
         try {
           const header = req.headers.authorization;
           const c = deps.verifier.verify(header?.startsWith('Bearer ') ? header.slice(7) : '', { aud: 'guling-data-plane', sub: 'guling-server', typ: 'internal' });
-          if (!ids.use(c.jti)) throw new Error('replayed');
+          if (c.act !== undefined || !ids.use(c.jti)) throw new Error('replayed');
           const body = (await readJson(req)) as { runnerId?: unknown };
           if (typeof body.runnerId !== 'string' || !RUNNER_ID.test(body.runnerId) || Object.keys(body).length !== 1 || c.runnerId !== body.runnerId) throw new Error('runner mismatch');
           runnerId = body.runnerId;
@@ -136,6 +142,8 @@ export async function listenInternal(
         claims = deps.verifier.verify(header?.startsWith('Bearer ') ? header.slice(7) : '', { aud: 'guling-data-plane', sub: 'guling-server', typ: 'internal' });
         // Bound to one approval: an intercepted token cannot be redirected to another to-do (R17 defence in depth).
         if (claims.approvalId !== match[1]) throw new Error('approval mismatch');
+        // Spec 023: a token with `act` (e.g. a to-do reveal token, which carries an approvalId) never executes a write.
+        if (claims.act !== undefined) throw new Error('act token');
         if (!ids.use(claims.jti)) throw new Error('replayed');
       } catch {
         log({ level: 'alert', event: 'internal.token-rejected', path });

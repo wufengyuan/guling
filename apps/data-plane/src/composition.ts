@@ -1,8 +1,8 @@
 // Composition root of the data plane (spec 010): core PEP + PostgreSQL stores + HTTP clients.
-import { CredentialService, FixturePluginSet, HandleService, localToolsOf, PluginSetExecutable, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, createSupervisedInputGuard, WebSessionService, type AuditSink, type DekWrapper, type InputGuard } from '@guling/core';
+import { CredentialService, FixturePluginSet, HandleService, localToolsOf, PluginSetExecutable, RevealLimiter, RevealService, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, createSupervisedInputGuard, WebSessionService, type AuditSink, type DekWrapper, type InputGuard } from '@guling/core';
 import { readFileSync, statSync } from 'node:fs';
 import { Ed25519TokenSigner, HandleKeyring, serviceTokenSignerFromPem, servicePublicPem, suiteFromEnv, verifiersFor, type CryptoSuite } from '@guling/crypto';
-import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgConnectorUsageStore, PgCredentialStore, PgDataPlaneSessionReader, PgHostRegistry, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
+import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgHumanTurnSource, PgPendingWriteSource, PgRevealBudgetStore, PgRevealContextSource, PgRevealDataToolSource, PgConnectorUsageStore, PgCredentialStore, PgDataPlaneSessionReader, PgHostRegistry, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, type DbConfig } from '@guling/db';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileDekWrapper, FileKv, ProviderDekWrapper, SoftSmProvider } from '@guling/secrets';
@@ -128,7 +128,8 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   const dekStore = new PgDekStore(db);
   const columnKeys = new TenantKeyring({ purpose: 'columns', store: dekStore, wrapper: envelope.columns, canCreate: false, checkTenantStatus: true, log, suite });
   const handleKeys = new TenantKeyring({ purpose: 'handles', store: dekStore, wrapper: envelope.handles, canCreate: true, checkTenantStatus: true, log, suite });
-  const handles = new HandleService({ keyring, deks: handleKeys, store: new PgHandleStore(db), log });
+  const handleStore = new PgHandleStore(db);
+  const handles = new HandleService({ keyring, deks: handleKeys, store: handleStore, log });
   // Spec 038 design 5: plugin catalog and invoker (only with configured runners).
   const runnerUrls = new Map((config.plugins?.runners ?? []).map((r) => [r.id, r.mcp]));
   const catalogSource = new PgPluginCatalogSource(db);
@@ -209,6 +210,27 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     observe: (o) => lakeTelemetry.observe(o),
   });
   const bus = busFor('production');
+  // Spec 023: handle reveal — the rule PDP and the policy's reveal rule only (no injected PDP, as for the bus).
+  const budgetStore = new PgRevealBudgetStore(db);
+  const revealLimiter = new RevealLimiter({ store: budgetStore });
+  const revealService = new RevealService({
+    contexts: new PgRevealContextSource(db),
+    writes: new PgPendingWriteSource(db, new PgToolWriteStore(db, new ColumnCrypto(columnKeys, db))),
+    store: handleStore,
+    handles,
+    tools: (tenantId, spaceId, connector, tool) => {
+      const base = catalog.get(`${connector}_${tool}`);
+      if (base !== undefined) return base.connector === connector && base.tool === tool ? base : undefined;
+      return pluginCatalog?.entries({ tenantId, spaceId, pluginDrafts: null }).find((t) => t.connector === connector && t.tool === tool && t.plugin?.trial !== true);
+    },
+    dataTools: new PgRevealDataToolSource(db),
+    humanTurns: new PgHumanTurnSource(db),
+    limiter: revealLimiter,
+    audit,
+    log,
+  });
+  let revealReady = false;
+  let revealMaintenance: NodeJS.Timeout | undefined;
   const busNonprod = config.mcpNonprod === undefined ? undefined : busFor('nonprod');
   const personalContexts = contextsFor('personal');
   const busPersonal = config.mcpPersonal === undefined ? undefined : busFor('personal', personalContexts);
@@ -225,6 +247,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     pluginCatalog,
     signer,
     lakeTelemetry,
+    revealService,
     async start(): Promise<{ mcp: Listening; mcpNonprod?: Listening; internal: Listening }> {
       // A master key other than the registered one would make every existing handle unresolvable: refuse to start.
       // Spec 021 AC10: under sm both schemes' fingerprints are registered (scheme 1 tenants keep their handles).
@@ -243,7 +266,25 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
       }
       const mcp = await listenMcp(bus, config.mcp.port, config.mcp.host);
       const mcpNonprod = busNonprod === undefined ? undefined : await listenMcp(busNonprod, config.mcpNonprod!.port, config.mcpNonprod!.host);
-      const internal = await listenInternal({ bus, verifier: serverVerifier, handleKeys, log, ...(pluginCatalog === undefined ? {} : { plugins: pluginCatalog }) }, config.internal.port, config.internal.host);
+      // Spec 023 AC9 (M3): rebuild the reveal budget mirrors before serving reveals; a failure keeps the route at 503.
+      try {
+        await revealLimiter.rebuildAll(await budgetStore.tenants());
+        revealReady = true;
+      } catch {
+        log({ level: 'alert', event: 'handle.reveal-budget-rebuild-failed' });
+      }
+      revealMaintenance = setInterval(() => {
+        void (async () => {
+          const tenants = await budgetStore.tenants();
+          if (!revealReady) {
+            await revealLimiter.rebuildAll(tenants);
+            revealReady = true;
+          }
+          await revealLimiter.purge(tenants);
+        })().catch(() => log({ level: 'alert', event: 'handle.reveal-maintenance-failed' }));
+      }, 10 * 60_000);
+      revealMaintenance.unref();
+      const internal = await listenInternal({ bus, verifier: serverVerifier, handleKeys, log, ...(pluginCatalog === undefined ? {} : { plugins: pluginCatalog }), reveal: { service: revealService, limiter: revealLimiter, hash: suite.hash, ready: () => revealReady } }, config.internal.port, config.internal.host);
       const personal: Listening[] = [];
       if (busPersonal !== undefined) {
         const p = config.mcpPersonal!;
@@ -271,6 +312,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     },
     async close(): Promise<void> {
       if (sweeper !== undefined) clearInterval(sweeper);
+      if (revealMaintenance !== undefined) clearInterval(revealMaintenance);
       dgate?.close();
       catalog.stop();
       pluginCatalog?.stop();
