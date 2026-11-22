@@ -150,6 +150,8 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     // Spec 027: the synthetic lake's owner and role passwords (lake-synthetic's init; the role passwords also go to OpenBao
     // platform/connector-lake/sources/<source>, which only connector-lake reads).
     ...lakeSecretFiles(env),
+    // Spec 022: the scripted supervisor's canary seed for sim-model (a file, never an environment variable: NFR-SEC-002).
+    supervisor_canary_seed: env.SUPERVISOR_CANARY_SEED!,
   };
   for (const [name, value] of Object.entries(files)) {
     writeFileSync(join(secrets, name), value, { mode: 0o600 });

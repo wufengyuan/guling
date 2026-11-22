@@ -220,6 +220,7 @@ secrets:
   connector_lake_approle_secret_id: { file: ./.generated/secrets/connector_lake_approle_secret_id }
   data_plane_sm2_public_key: { file: ./.generated/secrets/data_plane_sm2_public_key } # 规格 021：国密模式下连接器校验 SM2SM3 令牌的公钥（公开）
   openbao_ca: { file: ./.generated/secrets/openbao_ca }
+  supervisor_canary_seed: { file: ./.generated/secrets/supervisor_canary_seed } # 规格 022：脚本化监督的哨兵种子（仅本地栈的 sim-model；网关从 OpenBao 读取同一值）
   server_approle_role_id: { file: ./.generated/secrets/server_approle_role_id }
   server_approle_secret_id: { file: ./.generated/secrets/server_approle_secret_id }
   data_plane_approle_role_id: { file: ./.generated/secrets/data_plane_approle_role_id }
@@ -1656,8 +1657,9 @@ services:
       # 镜像缺省 NODE_ENV=production 时拒绝开启，生产构建不可能带上它
       SIM_MODEL_DEBUG: "1"
       NODE_ENV: development
-      # 规格 022：脚本化监督与本地栈网关共用哨兵种子（仅本地栈）
-      SIM_SUPERVISOR_SEED: ${SUPERVISOR_CANARY_SEED:-}
+      # 规格 022：脚本化监督与本地栈网关共用哨兵种子（仅本地栈）；只以挂载文件交付，不进环境变量与 docker inspect（NFR-SEC-002）
+      SIM_SUPERVISOR_SEED_FILE: /run/secrets/supervisor_canary_seed
+    secrets: [supervisor_canary_seed]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

@@ -126,6 +126,14 @@ describe('REQ-OPS-004 数据湖的密钥分布（规格 027 AC3 / T008）', () =
     expect(service('lake-synthetic')).not.toMatch(/\n {6}(app|connectors|kernel|connsecrets):/);
   });
 
+  it('NFR-SEC-002 sim-model: the supervisor canary seed only as a mounted file, never in the environment (docker inspect)', () => {
+    const s = service('sim-model');
+    expect(secretsOf('sim-model')).toEqual(['supervisor_canary_seed']);
+    expect(s).toContain('SIM_SUPERVISOR_SEED_FILE: /run/secrets/supervisor_canary_seed');
+    expect(s).not.toMatch(/SIM_SUPERVISOR_SEED:|SUPERVISOR_CANARY_SEED/);
+    expect(text).toContain('supervisor_canary_seed: { file: ./.generated/secrets/supervisor_canary_seed }');
+  });
+
   it('lake-synthetic: pg_hba lets the image initialisation reach the maintenance database over the socket only; graded roles unchanged', () => {
     const hba = readFileSync(join(import.meta.dirname, '../../../deploy/compose/lake/pg_hba.conf'), 'utf8').split('\n').map((l) => l.replace(/#.*/, '').trim()).filter(Boolean).map((l) => l.split(/\s+/).join(' '));
     // The entrypoint creates POSTGRES_DB from the `postgres` database (socket, lake_owner); nothing else is added.
