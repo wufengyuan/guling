@@ -45,7 +45,7 @@ spec: 048-platform-admin-authz
   - 按设计第 5 节改表：`area` 新值、`{ empty: 200 }` 单元格、7 个新行、`instances` / `personal-settings` 两格、`platformAdminHomeTenantOnly` 注释改写。
   - `permissions-page.test.tsx`：只限所属租户的行期望改为 `['audit', 'audit-archive']`；新单元格的文案断言。
   - `packages/contracts/test/permission-matrix.test.ts` 不改代码（新行自动校验接口存在）；如校验不认 `{ empty: 200 }`，补上。
-- [ ] T005 （测试已写，待磁盘允许后在隔离栈上运行）隔离测试先行（REQ-TEN-002；验证：`COMPOSE_PROFILES=isolation pnpm vitest run --project isolation apps/server/test/platform-admin-authz.isolation.test.ts apps/server/test/permission-matrix.isolation.test.ts apps/server/test/auth.isolation.test.ts` 在预期处失败）
+- [x] T005 （2026-11-22 已在全新隔离栈运行，见实施状态）隔离测试先行（REQ-TEN-002；验证：`COMPOSE_PROFILES=isolation pnpm vitest run --project isolation apps/server/test/platform-admin-authz.isolation.test.ts apps/server/test/permission-matrix.isolation.test.ts apps/server/test/auth.isolation.test.ts` 在预期处失败）
   - 新文件 `apps/server/test/platform-admin-authz.isolation.test.ts`（设计第 8 节）：`REQ-TEN-002 平台管理员（无租户角色）对所属租户的每个租户治理接口一律 403 且无副作用`、`REQ-TEN-002 平台管理员对他租户资源同样被拒且不暴露存在性`、`REQ-TEN-002 租户管理员（对照）可执行同样的操作`、`REQ-TEN-002 被收回租户管理员角色的平台管理员下一次请求即被拒`；路由表的 operationId 集合与 `internal.yaml` 的 `x-authz` 推导集合相等、相关前缀下的操作都带 `x-authz`（F3）；整批前后快照 U 与 T 的审计计数与最大序号（L3）。
   - `permission-matrix.isolation.test.ts`：支持 `{ empty: 200 }`（状态 200 且空数组）；为 `grants` 行在 T 与 U 各建一条合成授权。
   - `auth.isolation.test.ts`：`REQ-TEN-002 紧急重置恢复租户管理员角色并在审计中记录前后值`（先把被重置成员改为 `{auditor}` 或 `{}`，`--reset` 后为 `{tenant_admin}`，审计载荷的 `before` / `after` 正确；首次引导不变）。
@@ -62,7 +62,7 @@ spec: 048-platform-admin-authz
   - `apps/server/src/bootstrap.ts`：`--reset` 设 `{tenant_admin}`，审计 `before` / `after`。
 - [x] T009 实现期望表与控制台（设计第 5、6 节；验证：T004、T006 转绿；隔离测试 T005 全部转绿：`COMPOSE_PROFILES=isolation pnpm vitest run --project isolation apps/server/test/platform-admin-authz.isolation.test.ts apps/server/test/permission-matrix.isolation.test.ts apps/server/test/auth.isolation.test.ts`）
   - `api/admin.ts` `consoleAccess`；`ConsoleApp.tsx` 菜单、页面属性与缺省落地页；`PermissionsPage.tsx` 新单元格文案。
-- [ ] T010 （e2e 用例已写，待运行）e2e（`e2e/browser/admin-console.spec.ts`；验证：`pnpm stack:up` 后 `pnpm e2e admin-console multiuser-demo` 通过）
+- [x] T010 （2026-11-22 已运行通过）e2e（`e2e/browser/admin-console.spec.ts`；验证：`pnpm stack:up` 后 `pnpm e2e admin-console multiuser-demo` 通过）
   - `REQ-CH-009 第 6 条 平台管理员（无租户角色）只看到平台区与审计，租户治理接口 403`（`e2e-padmin2`：缺省落地页为"租户"、菜单、直接访问 `#/console/instances` 与 `#/console/members` 得到 403 页、`GET /api/admin/members`、`/api/admin/instances`、`/api/admin/kernels` 为 403）。
   - 既有 `e2e-padmin2` 步骤（平台市场审核、包决定）照常通过。
 - [ ] T011 完成的定义（验证：全部通过）
@@ -99,4 +99,8 @@ spec: 048-platform-admin-authz
   - **审查**：安全审查通过（只有低项 L1–L5，均已修复）；文档审查修后批准（第 1–5 项已修）。
   - **待办（非磁盘）**：完成时交协调者：进展日志完成条目、路线图 9.7b 状态（第 9 项后续经文档审查更正后撤销）。
 - 2026-11-22 审查修订（实施代理）：安全 L1（语法树检测解构与元素访问，含跨行反例）、L2（`--reset` 一律吊销会话与凭据，审计 `sessionsRevoked` / `credentialsRevoked`，运维手册与 `auth.isolation` 用例同步）、L3（`data-gateway.yaml`、`admin-console.yaml` 的 `x-authz`；推导测试遍历全部文档；新增单测 `packages/contracts/test/x-authz.test.ts`）、L4（`market.tenant.manage`）、L5（管理视图经 `can`）；文档审查 1–5（规格 017 注记撤销为 404、规格 / 设计修订记录、`setMemberSso` 更正与"关闭本就未开启的 SSO 不写审计"、`listSpaceGrants` 描述）。`pnpm check` 通过；全栈检查仍待磁盘（见上）。
+- **2026-11-22 全栈验证（验证代理；镜像从 `main` 的干净 worktree 构建，全新隔离栈；日志 `.tmp/verify-p1/logs/`）**：
+  - T005：`permission-matrix.isolation`、`auth.isolation` 通过；`platform-admin-authz.isolation` 首次整文件跳过（只有一台替身个人宿主，T 的种子会话 429 `personal-capacity`），对照用例另有 putSpaceConfig 先停止 U 实例的顺序问题；修正提交 **22c696d**（`market-stack` 可选 `personalHosts`，本文件 2 台；对照中实例三行先执行）。之后 4 / 5 通过；余下 `REQ-TEN-002 接口集合由 OpenAPI 文档的 x-authz 推导…` 失败于 4.4 新增的 `listModelBackends` 不在本用例路由表中——属 4.4，未改（`23c-iso-pa48.log`）。
+  - T010：`pnpm e2e` 全量中 `admin-console.spec.ts` 全部通过（含"第 6 条 平台管理员（无租户角色）……"），既有 `e2e-padmin2` 步骤照常（`24-e2e.log`）。
+  - T011 未完成：全量隔离未达零失败（不属于本步的项见验证报告）。
 
