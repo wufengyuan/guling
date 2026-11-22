@@ -6,10 +6,16 @@ import { CONSTRUCTS, nested, plain, requestOf, toolRequestOf } from './fixtures/
 
 const FORMATS = compileFormats([{ name: 'synth-mrn', pattern: 'SYN\\d{8}' }]);
 const KIB = 1024;
+/**
+ * CPU time of this process in ms (user + system): unlike wall time it does not grow while other processes (parallel test
+ * files, other agents) hold the cores, so the bounds measure the scan, not the host. Test files run in their own
+ * process (vitest forks pool).
+ */
 const time = (f: () => void) => {
-  const t0 = performance.now();
+  const t0 = process.cpuUsage();
   f();
-  return performance.now() - t0;
+  const d = process.cpuUsage(t0);
+  return (d.user + d.system) / 1000;
 };
 const sorted = (h: { rule: string; count: number }[]) => h.toSorted((a, b) => a.rule.localeCompare(b.rule));
 const median = (xs: number[]) => xs.toSorted((a, b) => a - b)[Math.floor(xs.length / 2)]!;
