@@ -1,0 +1,162 @@
+// Spec 024 (migration 0039): the executor gate of auth_tool_context, the child-session trigger, the executor placement,
+// purge of child sessions, RLS and the data plane's column grants on executor_tasks. Synthetic data only.
+import { createHash, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Database, migrate } from '../src/index.ts';
+import { localDbConfig } from '../src/local.ts';
+import { seedTenant, type Seed } from './envelope-fixtures.ts';
+
+const owner = new Database(localDbConfig());
+const app = new Database(localDbConfig('guling_app'));
+const dataPlane = new Database(localDbConfig('guling_dataplane'));
+let A: Seed;
+let B: Seed;
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+
+async function executorInstance(seed: Seed): Promise<string> {
+  const id = `px-${randomUUID().slice(0, 12)}`;
+  await app.withTenant(seed.tenantId, (tx) => tx.query("insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, instance_class, executor_routing) values ($1, $2, 'ek', 'v', 'd', 'http://exec', 'executor', 'per-session')", [id, seed.tenantId]));
+  return id;
+}
+
+async function rootSession(seed: Seed, purpose = 'clinical'): Promise<string> {
+  const id = randomUUID();
+  await app.withTenant(seed.tenantId, (tx) => tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, status) values ($1, $2, $3, $4, $5, $6, 'active')", [id, seed.tenantId, seed.spaceId, seed.memberId, seed.instanceId, purpose]));
+  return id;
+}
+
+async function child(seed: Seed, parent: string, instance: string, over: { member?: string; purpose?: string } = {}): Promise<string> {
+  const id = randomUUID();
+  await app.withTenant(seed.tenantId, (tx) => tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, status, parent_session_id) values ($1, $2, $3, $4, $5, $6, 'active', $7)", [id, seed.tenantId, seed.spaceId, over.member ?? seed.memberId, instance, over.purpose ?? 'clinical', parent]));
+  return id;
+}
+
+async function executor(seed: Seed, parent: string, childId: string, over: { status?: string; model?: string } = {}): Promise<string> {
+  const id = randomUUID();
+  await app.withTenant(seed.tenantId, async (tx) => {
+    const n = (await tx.query<{ n: number }>('select coalesce(max(number), 0)::int + 1 as n from executor_tasks where parent_session_id = $1', [parent])).rows[0]!.n;
+    await tx.query("insert into executor_tasks (id, tenant_id, parent_session_id, child_session_id, number, member_id, space_id, routing, model, in_domain_at_start, parent_route_in_domain_at_start) values ($1, $2, $3, $4, $5, $6, $7, 'per-session', $8, true, true)", [id, seed.tenantId, parent, childId, n, seed.memberId, seed.spaceId, over.model ?? 'local-exec']);
+    if ((over.status ?? 'running') !== 'starting') await tx.query('update executor_tasks set status = $2 where id = $1', [id, over.status ?? 'running']);
+  });
+  return id;
+}
+
+async function credential(seed: Seed, session: string, instance: string, parent: string | null): Promise<string> {
+  const raw = randomUUID();
+  await app.withTenant(seed.tenantId, (tx) => tx.query('insert into kernel_credentials (credential_hash, tenant_id, member_id, space_id, session_id, instance_id, parent_session_id) values ($1, $2, $3, $4, $5, $6, $7)', [sha(raw), seed.tenantId, seed.memberId, seed.spaceId, session, instance, parent]));
+  return sha(raw);
+}
+
+const ctx = async (hash: string) => (await dataPlane.withPlatform((tx) => tx.query<{ session_id: string; purpose: string; executor_id: string | null; executor_model: string | null; instance_class: string }>('select session_id, purpose, executor_id, executor_model, instance_class from auth_tool_context($1)', [hash]))).rows[0];
+
+async function setupExecutor(seed: Seed, purpose = 'clinical') {
+  const parent = await rootSession(seed, purpose);
+  const pool = await executorInstance(seed);
+  const c = await child(seed, parent, pool, { purpose });
+  const x = await executor(seed, parent, c);
+  const hash = await credential(seed, c, pool, parent);
+  return { parent, pool, child: c, executor: x, hash };
+}
+
+beforeAll(async () => {
+  await migrate(owner);
+  A = await seedTenant(owner, 'exa');
+  B = await seedTenant(owner, 'exb');
+});
+afterAll(async () => {
+  await Promise.all([owner.close(), app.close(), dataPlane.close()]);
+});
+
+describe('REQ-DP-002 auth_tool_context 执行者闸门', () => {
+  it('REQ-DP-002 auth_tool_context 执行者闸门：父会话、运行中、截止时间、不可核验、用途取自父会话', async () => {
+    const s = await setupExecutor(A, 'qc_audit');
+    const c = await ctx(s.hash);
+    expect(c).toMatchObject({ session_id: s.child, purpose: 'qc_audit', executor_id: s.executor, executor_model: 'local-exec', instance_class: 'executor' });
+    const gates: [string, string][] = [
+      ['executor not running', "update executor_tasks set status = 'sealing' where id = $X"],
+      ['past the deadline', "update executor_tasks set deadline_at = now() - interval '1 second' where id = $X"],
+      ['unverifiable', 'update executor_tasks set unverifiable_at = now() where id = $X'],
+      ['parent closed', "update sessions set status = 'closed' where id = $P"],
+      ['parent expired', "update sessions set expires_at = now() - interval '1 second' where id = $P"],
+    ];
+    for (const [label, sql] of gates) {
+      const t = await setupExecutor(A);
+      expect(await ctx(t.hash), `${label} (before)`).toBeDefined();
+      await owner.withOwner((tx) => tx.query(sql.replace('$X', `'${t.executor}'`).replace('$P', `'${t.parent}'`)));
+      expect(await ctx(t.hash), label).toBeUndefined();
+    }
+    // The member is deactivated: no context (the root gate already did this; the executor follows).
+    const m = await setupExecutor(B);
+    await owner.withOwner((tx) => tx.query("update members set status = 'disabled' where id = $1", [B.memberId]));
+    expect(await ctx(m.hash)).toBeUndefined();
+    await owner.withOwner((tx) => tx.query("update members set status = 'active' where id = $1", [B.memberId]));
+  });
+
+  it('REQ-KER-003 同一池实例上执行者 X 的凭据不能为执行者 Y 调用工具或数据挂载', async () => {
+    const x = await setupExecutor(A);
+    const y = await child(A, x.parent, x.pool);
+    await executor(A, x.parent, y);
+    // A credential naming Y's session but issued for X's parent on X's instance resolves to Y only (never X), and a
+    // credential whose parent does not match its session is refused by the placement trigger.
+    expect((await ctx(x.hash))!.session_id).toBe(x.child);
+    const other = await rootSession(A);
+    await expect(credential(A, y, x.pool, other)).rejects.toThrow(/executor-credential-session-mismatch/);
+  });
+
+  it('REQ-KER-003 执行者凭据只能绑定执行者类别实例', async () => {
+    const parent = await rootSession(A);
+    await expect(child(A, parent, A.instanceId)).rejects.toThrow(/executor-not-in-pool/);
+    const pool = await executorInstance(A);
+    // A root session or root credential on an executor-pool instance is refused.
+    await expect(app.withTenant(A.tenantId, (tx) => tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, status) values ($1, $2, $3, $4, $5, 'clinical', 'active')", [randomUUID(), A.tenantId, A.spaceId, A.memberId, pool]))).rejects.toThrow(/executor-pool-root-session/);
+    await expect(credential(A, parent, pool, null)).rejects.toThrow(/executor-pool-root-session/);
+    // An executor credential on the space instance is refused.
+    const c = await child(A, parent, pool);
+    await expect(credential(A, c, A.instanceId, parent)).rejects.toThrow(/executor-not-in-pool/);
+  });
+});
+
+describe('REQ-KER-003 子会话触发器', () => {
+  it('REQ-KER-003 触发器拒绝深度 2，以及成员 / 空间 / 用途不一致', async () => {
+    const s = await setupExecutor(A);
+    await expect(child(A, s.child, s.pool)).rejects.toThrow(/executor-nested/);
+    await expect(child(A, s.parent, s.pool, { purpose: 'research' })).rejects.toThrow(/executor-parent-mismatch/);
+    await expect(child(A, s.parent, s.pool, { member: A.auditorId })).rejects.toThrow(/executor-parent-mismatch|foreign key|violates/);
+    await expect(child(A, randomUUID(), s.pool)).rejects.toThrow();
+    await expect(app.withTenant(A.tenantId, (tx) => tx.query('update sessions set parent_session_id = null where id = $1', [s.child]))).rejects.toThrow();
+  });
+});
+
+describe('REQ-SES-006 会话保留期只认根会话', () => {
+  it('REQ-SES-006 sessions_to_purge 只返回根会话、purge_session 删除子会话', async () => {
+    const s = await setupExecutor(A);
+    await owner.withOwner(async (tx) => {
+      await tx.query("update executor_tasks set status = 'completed' where id = $1", [s.executor]);
+      await tx.query("update sessions set status = 'closed', closed_at = now() - interval '400 days' where id = any($1)", [[s.parent, s.child]]);
+      await tx.query('update tenants set session_retention_days = 30 where id = $1', [A.tenantId]);
+    });
+    const listed = await owner.withTenant(A.tenantId, (tx) => tx.query<{ id: string }>('select id from sessions_to_purge(500)'));
+    expect(listed.rows.map((r) => r.id)).not.toContain(s.child);
+    const direct = await owner.withTenant(A.tenantId, (tx) => tx.query<{ outcome: string }>('select outcome from purge_session($1, 30)', [s.child]));
+    expect(direct.rows[0]!.outcome).toBe('not-found');
+  });
+});
+
+describe('NFR-SEC-001 executor_tasks RLS 与 guling_dataplane 列级授权', () => {
+  it('NFR-SEC-001 executor_tasks RLS 与 guling_dataplane 列级授权', async () => {
+    const s = await setupExecutor(A);
+    expect((await app.withTenant(B.tenantId, (tx) => tx.query('select id from executor_tasks where id = $1', [s.executor]))).rows).toEqual([]);
+    // The data plane may write exactly the three ledger columns.
+    await dataPlane.withTenant(A.tenantId, (tx) => tx.query("update executor_tasks set l3_served_at = now(), ledger_epoch = $2 where id = $1", [s.executor, 'a'.repeat(32)]));
+    await dataPlane.withTenant(A.tenantId, (tx) => tx.query('update executor_tasks set unverifiable_at = now() where id = $1', [s.executor]));
+    for (const set of ["status = 'completed'", 'deadline_at = now()', "model = 'x'"]) await expect(dataPlane.withTenant(A.tenantId, (tx) => tx.query(`update executor_tasks set ${set} where id = $1`, [s.executor]))).rejects.toThrow(/permission denied/);
+    await expect(dataPlane.withTenant(A.tenantId, (tx) => tx.query('delete from executor_tasks where id = $1', [s.executor]))).rejects.toThrow(/permission denied/);
+    // The server cannot touch the ledger columns.
+    await expect(app.withTenant(A.tenantId, (tx) => tx.query('update executor_tasks set ledger_epoch = null where id = $1', [s.executor]))).rejects.toThrow(/permission denied/);
+    // Other service roles have no privilege at all.
+    for (const role of ['guling_gateway', 'guling_archiver', 'guling_pkgsrc']) {
+      const r = await owner.withOwner((tx) => tx.query<{ n: number }>("select count(*)::int as n from information_schema.role_table_grants where table_name = 'executor_tasks' and grantee = $1", [role]));
+      expect(r.rows[0]!.n, role).toBe(0);
+    }
+  });
+});

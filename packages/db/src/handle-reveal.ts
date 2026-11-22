@@ -83,8 +83,8 @@ interface ContextRow {
 
 /**
  * AC3 items 1–2, AC5 and AC16 in one query, by (member, session), not by kernel credential and whatever the session status
- * (same conditions as auth_tool_context otherwise). The root-session test reads kernel_credentials.parent_session_id (any
- * credential of the session issued as a child); spec 024 adds sessions.parent_session_id and this query must check both.
+ * (same conditions as auth_tool_context otherwise). The root-session test checks both sessions.parent_session_id (spec 024,
+ * migration 0039) and kernel_credentials.parent_session_id (any credential of the session issued as a child).
  * The evaluation flag is false until spec 035 (as in auth_tool_context, migration 0037); NULL counts as an evaluation.
  */
 export class PgRevealContextSource implements RevealContextSource {
@@ -97,8 +97,8 @@ export class PgRevealContextSource implements RevealContextSource {
       tx.query<ContextRow>(
         `select s.member_id as session_member_id, s.space_id, s.purpose, s.session_kind, s.preset_kind, s.preset_tools, s.turn_started_at,
                 ki.instance_class, ki.trial as instance_trial, false as instance_evaluation,
-                (select c.parent_session_id from kernel_credentials c
-                  where c.tenant_id = s.tenant_id and c.session_id = s.id and c.parent_session_id is not null limit 1) as parent_session_id,
+                coalesce(s.parent_session_id, (select c.parent_session_id from kernel_credentials c
+                  where c.tenant_id = s.tenant_id and c.session_id = s.id and c.parent_session_id is not null limit 1)) as parent_session_id,
                 (select count(*) from kernel_credentials c where c.tenant_id = s.tenant_id and c.session_id = s.id) as credentials,
                 sp.config,
                 (m.status = 'active' and sp.status = 'active' and t.status = 'active' and (sm.member_id is not null or g.id is not null)) as active,
