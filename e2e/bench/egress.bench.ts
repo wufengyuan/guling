@@ -177,11 +177,14 @@ async function session(s: number): Promise<void> {
     if (JSON.stringify(body).length > 128 * 1024) return;
     const res = await fetch(`${gw.url}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token(id)}` }, body: JSON.stringify(body) });
     const j = (await res.json()) as { choices?: { message?: Record<string, unknown> }[] };
-    if (res.status !== 200) failures++;
+    if (res.status !== 200) {
+      if (failures++ < 3) process.stderr.write(`request failed: ${res.status} ${JSON.stringify((j as { error?: { code?: string } }).error?.code)}\n`);
+    }
     messages.push(j.choices?.[0]?.message ?? { role: 'assistant', content: '（复核未通过）' });
   }
 }
-await Promise.all(Array.from({ length: 20 }, (_, s) => session(s)));
+const SESSIONS = Number(process.env.BENCH_SESSIONS ?? 20);
+await Promise.all(Array.from({ length: SESSIONS }, (_, s) => session(s)));
 const seconds = (Date.now() - started) / 1000;
 idle.disable();
 const S1 = await calibrate();
@@ -191,8 +194,9 @@ const check = timings.map((t) => t.ruleMs + t.reviewMs);
 const batches = timings.reduce((n, t) => n + Math.ceil((t.units - t.cached) / 40), 0);
 const rho = ((batches / seconds) * ((S0 + S1) / 2)) / 1000;
 const hostOk = loadStart <= 0.5 && loadEnd <= 0.5 && idle.percentile(99) / 1e6 <= 5 && Math.abs(S1 - S0) / Math.max(S0, 1) <= 0.3;
-const rulePass = rank(rule, 0.95) < 30;
-const checkPass = rank(check, 0.95) < 1500;
+// No measured request (all refused) is never a pass.
+const rulePass = rule.length > 0 && failures === 0 && rank(rule, 0.95) < 30;
+const checkPass = check.length > 0 && failures === 0 && rank(check, 0.95) < 1500;
 const part = (pass: boolean, capacity = false) => (mode === 'sim' ? 'not-applicable' : pass ? 'pass' : capacity ? 'capacity-bound' : hostOk ? 'fail-conclusive' : 'inconclusive');
 let quant = process.env.BENCH_SUPERVISOR_QUANT ?? 'unknown';
 if (mode === 'ollama') quant = ((await (await fetch(supUrl.replace(/\/v1\/?$/, '/api/show'), { method: 'POST', body: JSON.stringify({ model: supModel }) })).json()) as { details?: { quantization_level?: string } }).details?.quantization_level ?? quant;

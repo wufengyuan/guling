@@ -505,6 +505,24 @@ Ollama 宿主进程，`qwen2.5:7b` Q4，`format: json`、`temperature 0`、`num_
 - 2026-11-21 规格修订（阶段 9 之后，P2 准备）：监听覆盖、数据网关复核接线、preset 复核、负载生成器、迁移号与测试，见下一节。**修订已批准（2026-11-21，文档一致性复审通过）**（文档一致性与安全审查）。
 - 2026-11-21 按审查意见修改：第 1 小节写明跳过复核的唯一判据、两种拒绝与"与内容来源无关"；第 3 小节只用已确认的工具定义；第 5 小节基准宿主只经运维函数登记（否决 `NODE_ENV` 测试路径）。
 
+- 2026-11-22 实施偏离（步骤 4.4，实施代理；待文档一致性与安全审查）：
+  1. 监督客户端与哨兵的文件名为 `packages/core/src/review-supervisor.ts`、`review-canaries.ts`（`supervisor.ts` 已是规格 038 的插件监督端口）；输出解析函数为 `parseReviewOutput`。
+  2. 提示词版本 `sv2`（不是 `sv1`）：`qwen2.5:7b` 在 `sv1` 下把编号写成字符串或写出标识本身；`sv2` 写明"编号是段落编号"、给出整数示例，用户消息前加"共 N 段（编号 1 到 N）"。只用作者集与探针调整，未用盲测集。
+  3. 内部复核接口端口为 8094（第 7 节写 8091；8091 在数据平面上已用于 MCP，网关上改用未占用的端口以免混淆）。
+  4. `/internal/review` 增加第三种请求形态 `{ purpose: "metadata", units }`：数据平面的连接器目录不属于任何租户，server 的数据插件工具观察（AC13）以 `typ: doc-review` 调用；不读写缓存，以 `platform` 份额排队。复核接口另接受 `authoring` 实例类别（只用实例作用域）。
+  5. 入队预估的初值为 `callTimeoutMs / 4`，网关启动时以一个只含哨兵的批次标定（初值取 `callTimeoutMs` 时，第一批 2 个批次的请求在 5 s 截止下永远被预估拒绝、指数平均无从更新）。
+  6. preset `pr1` 经 `Supervisor.direct` 调用监督后端，不进单元队列、不另设低优先级类（preset 提交频率低：每作者每日 ≤ 20 次）。
+  7. 脚本化监督（sim-model）依赖 `@guling/core` 以同一种子重新生成哨兵；其 intl HMAC 登记在 `crypto-usage` 例外（测试替身，仅本地栈）。
+  8. 域内后端每个请求新建连接（不复用 keep-alive），保证每次请求都重新解析与校验地址。
+  9. 本地 compose 栈以 `GULING_ALLOW_SIM_MODEL=1`（规格 013 已有的本地标识）放宽"生产中出域或带密钥的后端须 https"与"监督后端不得为 sim、须 https + caFile"两项；生产部署不设置该变量。
+  10. 单个字母的兄弟字段至少 2 个才合并为单元（单独一个字母不成单元）。
+  11. AC9 B1 以单个字符串的扫描（主线程与 worker 的同一单位）测量，4 MiB 一次与 128 KiB 三十二次交替进行、取扰动最小的一轮：128 KiB 的 JSON 数组会被解析且相同元素只扫描一次，与 4 MiB 按文本读取不可比；并行测试负载下按请求计时的比值不稳定。
+  12. 数据插件结果复核的截止时间取 `SUPERVISOR_TOOL_DEADLINE_MS`，未与数据挂载的调用时限取小。
+  13. 创作实例在默认域内后端被误配为出域时仍按规格 043 返回 503 `domain-backend-unavailable`（不转发）；只限域内的个人实例为 403 `egress_denied`（`domain-only-egress-backend`），两者都写 `model.requested`。
+  14. `bench:egress` 的个人监听模式需要栈（测试宿主经运维函数登记、mTLS、中继标注），本代理只实现并运行了 `--listener production`（进程内、内存中的实例与审计替身，不含 `model.requested` 的数据库写入）与 `adversarial`；个人监听的测量待栈可用。
+  15. 隔离测试 `listeners.isolation.test.ts` 在进程内以服务与生产监听验证 AC12（含别名判据 (a)），`alias.isolation.test.ts` 未单列。
+  16. 迁移只用 0034（0035 未用）。
+
 ## 规格修订（2026-11-21，阶段 9 之后）
 
 对应规格同名一节的 AC12–AC16。
