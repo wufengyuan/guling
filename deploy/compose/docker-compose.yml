@@ -1331,6 +1331,9 @@ services:
       MODEL_GATEWAY_REVIEW_URL: http://172.30.10.60:8094
       SUPERVISOR_TOOL_DEADLINE_MS: "15000"
       GULING_DEPLOYMENT: compose-dev
+      # 规格 024：组合根读取后端名称（与 server、网关共用 model-backends.json；生产镜像缺失即拒绝启动）
+      MODEL_BACKENDS_FILE: /run/guling/model-backends.json
+      GULING_ALLOW_SIM_MODEL: "1"
       # 规格 023 AC18（安全审查 M3）：泄漏测试的录制器，只在 isolation profile 由 tools/stack 按 COMPOSE_PROFILES 设为 isolation；
       # 还要求 GULING_DEPLOYMENT=compose-dev 与 GULING_DEV_BUILD=1（其他形态启动即拒绝）。deploy/compose/.env 不得设置 GULING_TEST_RECORDER（ensureEnv 拒绝）。
       GULING_TEST_RECORDER: ${GULING_TEST_RECORDER:-}
@@ -1376,6 +1379,7 @@ services:
       - ./.generated/personal-tls/personal-hosts.json:/run/personal/personal-hosts.json:ro
       - ./.generated/plugin-fixtures/assignments.json:/run/plugin-fixtures/assignments.json:ro
       - ../../e2e/fixtures/dsh-plugins/manifest.json:/run/plugin-fixtures/manifest.json:ro
+      - ./model-backends.json:/run/guling/model-backends.json:ro
     secrets: [openbao_ca, data_plane_approle_role_id, data_plane_approle_secret_id, personal_ca, dp_personal_cert, dp_personal_key, valkey_stamp_password, data_ca, data_dp_cert, data_dp_key, valkey_dgate_password]
     depends_on:
       openbao: { condition: service_healthy }

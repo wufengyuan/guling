@@ -165,6 +165,12 @@ describe('REQ-OPS-004 数据湖的密钥分布（规格 027 AC3 / T008）', () =
     expect([...s.matchAll(/\n {6}([a-z0-9-]+): \{ ipv4_address/g)].map((m) => m[1]).toSorted()).toEqual(['connectors', 'connsecrets', 'lake']);
   });
 
+  it('data-plane reads the model backends file (spec 024 composition, required in production images)', () => {
+    const s = service('data-plane');
+    expect(s).toContain('MODEL_BACKENDS_FILE: /run/guling/model-backends.json');
+    expect(s).toContain('- ./model-backends.json:/run/guling/model-backends.json:ro');
+  });
+
   it('data-plane registers lake as statistical with its L0 list fixed', () => {
     expect(service('data-plane')).toContain('{"name":"lake","url":"http://172.30.30.41:9102/mcp","statistical":true,"l0Tools":["icd_lookup"]}');
   });
