@@ -543,6 +543,7 @@ Ollama 宿主进程，`qwen2.5:7b` Q4，`format: json`、`temperature 0`、`num_
   18. 契约测试 `egress-alias.contract.test.ts` 中，`@guling/kernel-contract` 的契约工具服务器充当数据平面：它收到的工具参数即数据平面将要解析的句柄。
   19. 域内地址：允许名单 `IN_DOMAIN_HOSTS` 中的主机另允许解析到 100.64/10（运营商级共享地址）；第 1 小节写作"主机名在允许名单中"，未限定地址类别——实现把允许名单收窄为"环回、私有网段或 100.64/10"，链路本地、未指定与公网地址即使在名单中也拒绝（与 AC1 一致）。
   20. 审查修订（2026-11-22，安全审查有条件通过、内核通过、文档有条件通过）：sim 监督与明文的出域 / 带密钥后端只在 `GULING_DEPLOYMENT=compose-dev`（任何 NODE_ENV），生产中 `GULING_ALLOW_SIM_MODEL=1` 而非 compose-dev 即拒绝启动（M1）；`review` 审计载荷含监督种类与模型；pr1 前置条件不符即冲突、事务内比对复核时的哈希（M2）；server / data-plane 生产缺少 `MODEL_GATEWAY_REVIEW_URL`、server 缺少 `MODEL_BACKENDS_FILE` 拒绝启动（M2 / L6）；只以变体出现的句柄即拒绝（M3）；出站复查按 12 位窗口集合（L2）；单字母跨容器合并（L3）；`direct()` 计入并发、服务时间样本截断（L4）；复核接口先验令牌、实例空间核对、内部地址与个人 / 创作监听地址不同（L5）；流式非 data 行、工具名与拒答还原（L7）；数据工具只提供确认签名覆盖的定义（L8）。
+  21. 审查 L1 偏离（协调者已接受，2026-11-22）：创作实例请求目录中的出域模型时按规格 043 与 AC12 改投域内后端（响应头 `X-Guling-Rerouted: domain-only`，不复核、不改写别名，从不出域），不是审查意见所写的 403；只有默认域内后端被误配为出域时才拒绝（创作 503 `domain-backend-unavailable`、只限域内的个人实例 403 `domain-only-egress-backend`）。测试 `apps/model-gateway/test/listeners-all.isolation.test.ts`。
 - 2026-11-22 协调者决定（按用户 2026-11-19 的缺省）：AC7 出域标识集门槛与哨兵漏答率、AC11 NFR-PERF-003 含监督复核部分的验收移到 4.9 试点 / 生产推理硬件与选定的生产监督模型（external-verification）；开发宿主 `qwen2.5:7b` 的实测为基线；其余通过后以 `done (emulated)` 结束。
 
 ## 规格修订（2026-11-21，阶段 9 之后）
