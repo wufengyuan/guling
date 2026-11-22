@@ -129,3 +129,12 @@ describe('REQ-DP-004 显示内部接口（规格 023 AC7）', () => {
     expect(prechecked.at(-1)).toBe(third);
   });
 });
+
+describe('NFR-SEC-002 显示令牌有效期（规格 023 安全审查 L5）', () => {
+  it('NFR-SEC-002 显示令牌有效期超过 60 秒即 401', async () => {
+    const long = server.sign({ sub: 'guling-server', aud: 'guling-data-plane', typ: 'internal', jti: crypto.randomUUID(), act: 'handle-reveal', tenantId: T, memberId: M, sessionId: S, hs: handleListDigest(hash, [H1, H2]) }, 61);
+    expect((await post(long, sessionBody())).status).toBe(401);
+    const sixty = server.sign({ sub: 'guling-server', aud: 'guling-data-plane', typ: 'internal', jti: crypto.randomUUID(), act: 'handle-reveal', tenantId: T, memberId: M, sessionId: S, hs: handleListDigest(hash, [H1, H2]) }, 60);
+    expect((await post(sixty, sessionBody())).status).toBe(200);
+  });
+});

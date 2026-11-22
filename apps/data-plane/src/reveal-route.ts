@@ -11,6 +11,7 @@ export const REVEAL_PATH = '/internal/v1/handles/reveal';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HANDLE = /^h_[a-z2-7]{20}$/;
 const MAX_BODY = 2 * 1024;
+const MAX_TOKEN_SECONDS = 60;
 
 export interface RevealRouteDeps {
   service: Pick<RevealService, 'inSession' | 'forApproval'>;
@@ -77,6 +78,8 @@ export async function handleReveal(req: IncomingMessage, res: ServerResponse, de
   let claims: VerifiedClaims;
   try {
     claims = deps.verifier.verify(header?.startsWith('Bearer ') ? header.slice(7) : '', { aud: 'guling-data-plane', sub: 'guling-server', typ: 'internal' });
+    // Security review L5: a reveal token lives at most 60 seconds (the one-time jti window, 120 s, covers that plus skew).
+    if (typeof claims.exp !== 'number' || typeof claims.iat !== 'number' || claims.exp - claims.iat > MAX_TOKEN_SECONDS) throw new Error('lifetime');
     if (claims.act !== 'handle-reveal' || typeof claims.tenantId !== 'string' || !UUID.test(claims.tenantId) || typeof claims.memberId !== 'string' || !UUID.test(claims.memberId)) throw new Error('claims');
     if (!ids.use(claims.jti)) throw new Error('replayed');
   } catch {

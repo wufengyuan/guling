@@ -20,10 +20,12 @@ export const LAKE_TOOLS = ['lake_icd_lookup', 'lake_admission_stats', 'lake_los_
 
 class MemoryHandles implements HandleStore {
   rows = new Map<string, HandleRow>();
-  /** Spec 023 (spec 027 T011): disclosure writes, same statement as the mappings. */
+  /** Spec 023 (spec 027 T011): disclosure writes, second statement after the audit. */
   written: DisclosureWrite[] = [];
-  async save(_t: string, rows: HandleRow[], disclosure?: DisclosureWrite) {
-    if (disclosure !== undefined) this.written.push(disclosure);
+  async disclose(_d: string, d: DisclosureWrite) {
+    this.written.push(d);
+  }
+  async save(_t: string, rows: HandleRow[]) {
     const existing = rows.flatMap((r) => (this.rows.has(r.handle) ? [this.rows.get(r.handle)!] : []));
     const inserted = rows.filter((r) => !this.rows.has(r.handle)).map((r) => r.handle);
     for (const r of rows) if (!this.rows.has(r.handle)) this.rows.set(r.handle, r);

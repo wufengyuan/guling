@@ -380,14 +380,16 @@ describe('NFR-PERF-002 单次上下文查询（规格 010 AC9）', () => {
 class MemoryHandles implements HandleStore {
   rows = new Map<string, HandleRow>();
   failSave = false;
-  /** Spec 023: every disclosure write (same statement as the mappings). */
+  /** Spec 023: every disclosure write (a second statement, after the audit; security review L1). */
   written: DisclosureWrite[] = [];
   async scheme(_t: string) {
     return testSuite().handleScheme;
   }
-  async save(_t: string, rows: HandleRow[], disclosure?: DisclosureWrite) {
+  async disclose(_d: string, d: DisclosureWrite) {
+    this.written.push(d);
+  }
+  async save(_t: string, rows: HandleRow[]) {
     if (this.failSave) throw new Error('db down');
-    if (disclosure !== undefined) this.written.push(disclosure);
     const inserted: string[] = [];
     const existing: HandleRow[] = [];
     for (const r of rows) {
@@ -1015,5 +1017,20 @@ describe('REQ-DP-004 披露登记（规格 023 AC2）', () => {
     const r = JSON.parse((await s.call('his_patient_find')).text).items as { mrn: string }[];
     expect(r).toHaveLength(1);
     expect(store.written[0]!.handles).toEqual([r[0]!.mrn]);
+  });
+});
+
+describe('REQ-DP-004 披露只在审计之后登记（规格 023 安全审查 L1）', () => {
+  it('REQ-DP-004 审计写入失败或既有映射不可读时不登记披露', async () => {
+    const { handles, store } = handleSetup();
+    let auditDown = true;
+    const s = await setup({ handles, connector: async () => patients(2), auditFails: (e) => auditDown && e.type === 'tool.called' });
+    expect(await s.call('his_patient_find')).toEqual({ isError: true, text: '服务暂不可用' });
+    expect(store.written).toEqual([]);
+    auditDown = false;
+    const ok = await s.call('his_patient_find');
+    expect(ok.isError).toBe(false);
+    expect(store.written).toHaveLength(1);
+    // The data gateway path: apps/data-plane/test/data-disclosure.test.ts.
   });
 });

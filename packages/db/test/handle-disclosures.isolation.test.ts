@@ -56,17 +56,18 @@ describe('NFR-SEC-001 handle_disclosures 与 handle_reveal_budget（规格 023 T
     expect((await owner.withOwner((tx) => tx.query('select 1 from handle_disclosures where session_id = $1', [s]))).rowCount).toBe(0);
   });
 
-  it('REQ-DP-004 披露与映射同一语句写入、每次披露更新 last_at、窗口按数据库时间', async () => {
+  it('REQ-DP-004 披露在映射之后登记、每次披露更新 last_at、窗口按数据库时间', async () => {
     const s = await session(A);
     const store = new PgHandleStore(dataPlane);
     const row = { handle: h('c'), namespace: 'his:patient', scheme: 1, sealedEnc: randomBytes(64) };
     const d = { sessionId: s, connector: 'his', tool: 'patient_find', scope: 'own' as const, identifyingArgs: false, handles: [h('c')] };
-    await store.save(A.tenantId, [row], d);
+    await store.save(A.tenantId, [row]);
+    await store.disclose(A.tenantId, d);
     const first = await owner.withOwner((tx) => tx.query<{ last_at: Date }>('select last_at from handle_disclosures where session_id = $1', [s]));
     expect(first.rowCount).toBe(1);
     await owner.withOwner((tx) => tx.query("update handle_disclosures set first_at = first_at - interval '25 hours', last_at = last_at - interval '25 hours' where session_id = $1", [s]));
     expect(await store.disclosures(A.tenantId, s, [h('c')])).toEqual([]);
-    await store.save(A.tenantId, [row], d);
+    await store.disclose(A.tenantId, d);
     expect((await store.disclosures(A.tenantId, s, [h('c')])).map((r) => r.tool)).toEqual(['patient_find']);
     expect(await store.disclosures(B.tenantId, s, [h('c')])).toEqual([]);
   });
@@ -91,5 +92,15 @@ describe('NFR-SEC-001 handle_disclosures 与 handle_reveal_budget（规格 023 T
     expect(await src.load(B.tenantId, A.memberId, root)).toBeUndefined();
     const turns = new PgHumanTurnSource(dataPlane);
     expect(await turns.lastUserMessageAt(A.tenantId, root)).toBeUndefined();
+  });
+
+  it('REQ-DP-004 审计写入失败或既有映射不可读时不登记披露（数据库部分：映射不可读、命名空间不符）', async () => {
+    const s = await session(A);
+    const store = new PgHandleStore(dataPlane);
+    // A legacy row (sealed_enc null, written by the owner as before 4.3b) and a row of another connector.
+    await owner.withOwner((tx) => tx.query("insert into entity_handles (tenant_id, handle, namespace, scheme, sealed_enc) values ($1, $2, 'his:patient', 1, null) on conflict do nothing", [A.tenantId, h('f')]));
+    await store.save(A.tenantId, [{ handle: h('g'), namespace: 'lis:sample', scheme: 1, sealedEnc: randomBytes(64) }]);
+    await store.disclose(A.tenantId, { sessionId: s, connector: 'his', tool: 'patient_find', scope: 'own', identifyingArgs: false, handles: [h('f'), h('g')] });
+    expect(await store.disclosures(A.tenantId, s, [h('f'), h('g')])).toEqual([]);
   });
 });

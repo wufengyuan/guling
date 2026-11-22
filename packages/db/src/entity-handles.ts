@@ -22,22 +22,7 @@ export class PgHandleStore implements HandleStore {
    * One statement: inserts what is new and returns, besides the inserted handles, the rows that existed before the
    * statement (a statement does not see its own inserts, nor rows committed concurrently after its snapshot).
    */
-  async save(tenantId: string, rows: HandleRow[], disclosure?: DisclosureWrite): Promise<{ existing: HandleRow[]; inserted: string[] }> {
-    const params: unknown[] = [tenantId, rows.map((r) => r.handle), rows.map((r) => r.namespace), rows.map((r) => r.scheme), rows.map((r) => Buffer.from(r.sealedEnc!))];
-    // Spec 023 AC2: the disclosures in the same statement (a data-modifying CTE); a repeated disclosure only moves last_at to
-    // the database's now(). An existing mapping with another namespace is not registered (the collision path refuses it).
-    let disc = '';
-    if (disclosure !== undefined && disclosure.handles.length > 0) {
-      params.push(disclosure.sessionId, disclosure.handles, disclosure.connector, disclosure.tool, disclosure.scope, disclosure.identifyingArgs, disclosure.grantId ?? null, disclosure.breakGlassId ?? null);
-      disc = `, disc as (
-           insert into handle_disclosures (tenant_id, session_id, handle, connector, tool, scope, identifying_args, grant_id, break_glass_id)
-           select $1, $6, d.h, $8, $9, $10, $11, $12, $13
-           from unnest($7::text[]) as d(h)
-           join unnest($2::text[], $3::text[]) as t(h, n) on t.h = d.h
-           where not exists (select 1 from entity_handles e where e.tenant_id = $1 and e.handle = d.h and e.namespace <> t.n)
-           on conflict (tenant_id, session_id, handle, connector, tool, scope, identifying_args) do update set last_at = now()
-         )`;
-    }
+  async save(tenantId: string, rows: HandleRow[]): Promise<{ existing: HandleRow[]; inserted: string[] }> {
     const { rows: out } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<Row>(
         `with ins as (
@@ -45,11 +30,11 @@ export class PgHandleStore implements HandleStore {
            select $1, h, n, s, b from unnest($2::text[], $3::text[], $4::smallint[], $5::bytea[]) as t(h, n, s, b)
            on conflict (tenant_id, handle) do nothing
            returning handle
-         )${disc}
+         )
          select handle, namespace, scheme, sealed_enc, false as inserted from entity_handles where tenant_id = $1 and handle = any($2)
          union all
          select handle, null, null, null, true from ins`,
-        params,
+        [tenantId, rows.map((r) => r.handle), rows.map((r) => r.namespace), rows.map((r) => r.scheme), rows.map((r) => Buffer.from(r.sealedEnc!))],
       ),
     );
     return {
@@ -64,6 +49,24 @@ export class PgHandleStore implements HandleStore {
       tx.query<{ handle: string; namespace: string; scheme: number; sealed_enc: Buffer | null }>('select handle, namespace, scheme, sealed_enc from entity_handles where tenant_id = $1 and handle = any($2)', [tenantId, handles]),
     );
     return rows.map((r) => ({ handle: r.handle, namespace: r.namespace, scheme: r.scheme, sealedEnc: r.sealed_enc }));
+  }
+
+  /**
+   * Spec 023 AC2 (security review L1): registers disclosures after the call's audit row — only for handles whose mapping
+   * exists under the minting connector and is readable (`sealed_enc` not null); a repeated disclosure only moves `last_at`.
+   */
+  async disclose(tenantId: string, d: DisclosureWrite): Promise<void> {
+    if (d.handles.length === 0) return;
+    await this.db.withTenant(tenantId, (tx) =>
+      tx.query(
+        `insert into handle_disclosures (tenant_id, session_id, handle, connector, tool, scope, identifying_args, grant_id, break_glass_id)
+         select $1, $2, e.handle, $4, $5, $6, $7, $8, $9
+           from entity_handles e
+          where e.tenant_id = $1 and e.handle = any($3::text[]) and split_part(e.namespace, ':', 1) = $4 and e.sealed_enc is not null
+         on conflict (tenant_id, session_id, handle, connector, tool, scope, identifying_args) do update set last_at = now()`,
+        [tenantId, d.sessionId, d.handles, d.connector, d.tool, d.scope, d.identifyingArgs, d.grantId ?? null, d.breakGlassId ?? null],
+      ),
+    );
   }
 
   /** Spec 023 AC3 item 4: this session's disclosures whose last disclosure is strictly within 24 hours (database time). */

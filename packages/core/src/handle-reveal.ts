@@ -53,6 +53,8 @@ export interface RevealContext {
   active: boolean;
   /** Non-null when the session is a child (executor or any child); unknown counts as a child (the source decides). */
   parentSessionId: string | null;
+  /** Security review L2: positive evidence of a root session — at least one credential was issued and none with a parent. */
+  rootEvidence: boolean;
   sessionKind: string | null;
   presetKind: string | null;
   instanceClass: string | null;
@@ -106,9 +108,9 @@ export type RevealToolLookup = (tenantId: string, spaceId: string, connector: st
  * AC16 allowlist (review revision): root sessions of a personal instance or of a production space instance (not a trial,
  * not an evaluation); standard session kind, not a preset draft trial. Anything missing or unknown is false.
  */
-export function revealAllowed(ctx: Pick<RevealContext, 'parentSessionId' | 'sessionKind' | 'presetKind' | 'instanceClass' | 'instanceTrial' | 'evaluation'>): boolean {
-  if (ctx.parentSessionId !== null || ctx.sessionKind !== 'standard' || ctx.presetKind === 'draft') return false;
-  if (ctx.instanceClass === 'personal') return true;
+export function revealAllowed(ctx: Pick<RevealContext, 'parentSessionId' | 'rootEvidence' | 'sessionKind' | 'presetKind' | 'instanceClass' | 'instanceTrial' | 'evaluation'>): boolean {
+  if (ctx.rootEvidence !== true || ctx.parentSessionId !== null || ctx.sessionKind !== 'standard' || ctx.presetKind === 'draft') return false;
+  if (ctx.instanceClass === 'personal') return ctx.instanceTrial === false;
   return ctx.instanceClass === 'space' && ctx.instanceTrial === false && ctx.evaluation === false;
 }
 

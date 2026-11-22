@@ -53,11 +53,14 @@ export interface DisclosureRow {
 }
 
 export interface HandleStore {
+  /** Inserts new rows; returns the rows that existed before this statement and the handles it inserted. */
+  save(tenantId: string, rows: HandleRow[]): Promise<{ existing: HandleRow[]; inserted: string[] }>;
   /**
-   * Inserts new rows (and, in the same statement, the disclosures); returns the rows that existed before this statement and
-   * the handles it inserted.
+   * Spec 023 AC2 (security review L1): registers disclosures — called only after the call's audit row is written; only for
+   * handles whose mapping exists under the minting connector and is readable (`sealed_enc` not null). Optional: a store
+   * without it registers nothing (nothing can be revealed).
    */
-  save(tenantId: string, rows: HandleRow[], disclosure?: DisclosureWrite): Promise<{ existing: HandleRow[]; inserted: string[] }>;
+  disclose?(tenantId: string, write: DisclosureWrite): Promise<void>;
   load(tenantId: string, handles: string[]): Promise<HandleRow[]>;
   /**
    * The tenant's handle scheme (spec 021 AC10): `handle_scheme_pin()` fixes it before the tenant's first handle by the
@@ -78,9 +81,10 @@ export interface HandleCollector {
   readonly minted: ReadonlySet<string>;
   /**
    * Writes the new mappings (one batch) and checks existing ones; throws on a store failure or a collision. With a
-   * disclosure basis, registers `disclosed ∩ minted` in the same statement (spec 023 AC2).
+   * disclosure basis, returns the disclosure of `disclosed ∩ minted` for the caller to register after its audit row
+   * (spec 023 AC2, security review L1); otherwise undefined.
    */
-  flush(disclosed?: Iterable<string>): Promise<void>;
+  flush(disclosed?: Iterable<string>): Promise<DisclosureWrite | undefined>;
 }
 
 /** Spec 023 AC11 / spec 022: a handle not adjacent to `[a-z2-7_]` on either side. */
@@ -197,13 +201,13 @@ export class HandleService {
       get minted(): ReadonlySet<string> {
         return new Set(pending.keys());
       },
-      async flush(disclosed?: Iterable<string>): Promise<void> {
+      async flush(disclosed?: Iterable<string>): Promise<DisclosureWrite | undefined> {
         if (collided !== undefined) {
           log({ level: 'alert', event: 'handle.collision', tenantId, namespace: collided, count: 1 });
           throw new Error('handle collision');
         }
         if (tooLong) throw new DomainError('invalid', '标识长度超出范围');
-        if (pending.size === 0) return;
+        if (pending.size === 0) return undefined;
         const entries = [...pending];
         const seal = (lease: Awaited<ReturnType<TenantKeyring['prepare']>>) =>
           entries.map(([handle, p]): HandleRow => ({ handle, namespace: p.namespace, scheme, sealedEnc: deks.seal(lease, COLUMNS.handleSealed, rowKeys.handle(handle, p.namespace), null, Buffer.from(p.raw, 'utf8')) }));
@@ -215,7 +219,7 @@ export class HandleService {
           rows = seal(await deks.prepare(tenantId, entries.length));
         }
         const register = disclosure === undefined ? [] : [...new Set(disclosed ?? [])].filter((h) => pending.has(h));
-        const { existing, inserted } = disclosure === undefined ? await store.save(tenantId, rows) : await store.save(tenantId, rows, { ...disclosure, connector, handles: register });
+        const { existing, inserted } = await store.save(tenantId, rows);
         const done = new Set(inserted);
         const found = new Map(existing.map((r) => [r.handle, r]));
         // Inserted concurrently by another statement (invisible to ours): load and compare too.
@@ -237,6 +241,7 @@ export class HandleService {
             throw new Error('handle collision or unreadable mapping');
           }
         }
+        return disclosure === undefined || register.length === 0 ? undefined : { ...disclosure, connector, handles: register };
       },
     };
   }
@@ -263,6 +268,12 @@ export class HandleService {
       resolved.set(raw, handle);
     }
     return { args: out, resolved };
+  }
+
+  /** Spec 023 AC2 (L1): registers a disclosure after the audit row; a store without disclosures registers nothing. */
+  async disclose(tenantId: string, write: DisclosureWrite | undefined): Promise<void> {
+    if (write === undefined || write.handles.length === 0 || this.store.disclose === undefined) return;
+    await this.store.disclose(tenantId, write);
   }
 
   /**

@@ -70,6 +70,7 @@ interface ContextRow {
   instance_trial: boolean | null;
   instance_evaluation: boolean | null;
   parent_session_id: string | null;
+  credentials: number | string | null;
   config: Record<string, unknown> | null;
   active: boolean | null;
   roles: string[] | null;
@@ -98,6 +99,7 @@ export class PgRevealContextSource implements RevealContextSource {
                 ki.instance_class, ki.trial as instance_trial, false as instance_evaluation,
                 (select c.parent_session_id from kernel_credentials c
                   where c.tenant_id = s.tenant_id and c.session_id = s.id and c.parent_session_id is not null limit 1) as parent_session_id,
+                (select count(*) from kernel_credentials c where c.tenant_id = s.tenant_id and c.session_id = s.id) as credentials,
                 sp.config,
                 (m.status = 'active' and sp.status = 'active' and t.status = 'active' and (sm.member_id is not null or g.id is not null)) as active,
                 coalesce(sm.roles, '{}'::text[]) || coalesce(g.roles, '{}'::text[]) as roles,
@@ -130,6 +132,8 @@ export class PgRevealContextSource implements RevealContextSource {
       spaceId: r.space_id,
       active: r.active === true,
       parentSessionId: r.parent_session_id,
+      // Security review L2: no credential at all is no evidence of a root session (refused).
+      rootEvidence: Number(r.credentials ?? 0) > 0 && r.parent_session_id === null,
       sessionKind: r.session_kind ?? null,
       presetKind: r.preset_kind,
       instanceClass: r.instance_class,

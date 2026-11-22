@@ -39,7 +39,15 @@ class Store implements HandleStore {
   async scheme() {
     return testSuite().handleScheme;
   }
-  async save(_t: string, rows: HandleRow[], d?: DisclosureWrite) {
+  async disclose(_t: string, d: DisclosureWrite) {
+    for (const h of d.handles) {
+      const key = (x: DisclosureRow & { sessionId: string }) => x.sessionId === d.sessionId && x.handle === h && x.connector === d.connector && x.tool === d.tool && x.scope === d.scope && x.identifyingArgs === d.identifyingArgs;
+      const found = this.disc.find(key);
+      if (found) found.lastAt = this.clock.t;
+      else this.disc.push({ sessionId: d.sessionId, handle: h, connector: d.connector, tool: d.tool, scope: d.scope, identifyingArgs: d.identifyingArgs, grantId: d.grantId ?? null, breakGlassId: d.breakGlassId ?? null, lastAt: this.clock.t });
+    }
+  }
+  async save(_t: string, rows: HandleRow[]) {
     const inserted: string[] = [];
     const existing: HandleRow[] = [];
     for (const r of rows) {
@@ -49,12 +57,6 @@ class Store implements HandleStore {
         this.rows.set(r.handle, r);
         inserted.push(r.handle);
       }
-    }
-    for (const h of d?.handles ?? []) {
-      const key = (x: DisclosureRow & { sessionId: string }) => x.sessionId === d!.sessionId && x.handle === h && x.connector === d!.connector && x.tool === d!.tool && x.scope === d!.scope && x.identifyingArgs === d!.identifyingArgs;
-      const found = this.disc.find(key);
-      if (found) found.lastAt = this.clock.t;
-      else this.disc.push({ sessionId: d!.sessionId, handle: h, connector: d!.connector, tool: d!.tool, scope: d!.scope, identifyingArgs: d!.identifyingArgs, grantId: d!.grantId ?? null, breakGlassId: d!.breakGlassId ?? null, lastAt: this.clock.t });
     }
     return { existing, inserted };
   }
@@ -71,7 +73,7 @@ class Store implements HandleStore {
 
 function ctxOf(over: Partial<RevealContext> = {}): RevealContext {
   return {
-    sessionMemberId: M, spaceId: 'sp', active: true, parentSessionId: null, sessionKind: 'standard', presetKind: null, instanceClass: 'personal', instanceTrial: false, evaluation: false,
+    sessionMemberId: M, spaceId: 'sp', active: true, parentSessionId: null, rootEvidence: true, sessionKind: 'standard', presetKind: null, instanceClass: 'personal', instanceTrial: false, evaluation: false,
     purpose: 'clinical', roles: ['doctor'], config: { toolAllowlist: { doctor: ['his_patient_find', 'his_order_create', 'lis_sample_find'] }, defaultScope: 'own', breakGlassMaxMinutes: 60 }, presetTools: null,
     regularMember: true, grantId: null, breakGlass: null, turnStartedAt: null, ...over,
   };
@@ -119,7 +121,7 @@ async function setup(o: { ctx?: Partial<RevealContext>; pdp?: Pdp; dataTools?: R
     const connector = d.connector ?? 'his';
     const c = await handles.collector(T, connector, d.disclose === false ? undefined : { sessionId: d.sessionId ?? S, tool: d.tool ?? 'patient_find', scope: d.scope ?? 'own', identifyingArgs: d.identifyingArgs ?? false, ...(d.breakGlassId ? { breakGlassId: d.breakGlassId } : {}), ...(d.grantId ? { grantId: d.grantId } : {}) });
     const h = c.handle(d.handles?.[0] ?? 'patient', raw);
-    await c.flush([h]);
+    await handles.disclose(T, await c.flush([h]));
     return h;
   };
   const reveal = (hs: string[], sessionId = S, memberId = M) => svc.inSession({ tenantId: T, memberId, sessionId, handles: hs });
@@ -361,6 +363,7 @@ describe('NFR-SEC-001 实例类别允许清单（规格 023 AC16）', () => {
     ['带 parent_session_id 的会话', { parentSessionId: S2 }],
     ['preset 草稿试跑会话', { presetKind: 'draft' }],
     ['session_kind 不是 standard', { sessionKind: 'authoring' }],
+    ['个人实例试跑标记未知', { instanceClass: 'personal', instanceTrial: null }],
   ];
   it('NFR-SEC-001 未知实例类别与评测会话拒绝显示', async () => {
     for (const [label, over] of cases) {
@@ -371,6 +374,13 @@ describe('NFR-SEC-001 实例类别允许清单（规格 023 AC16）', () => {
       expect(await code(s.forApproval()), label).toBe('reveal-forbidden');
       expect(s.ofType('handle.reveal-denied').map((x) => x.reason), label).toEqual(['instance-not-allowed', 'instance-not-allowed']);
     }
+  });
+
+  it('NFR-SEC-001 没有任何凭据的会话不按根会话处理', async () => {
+    const s = await setup({ ctx: { rootEvidence: false } });
+    const a = await s.mint('SYN00000096');
+    expect(await code(s.reveal([a]))).toBe('reveal-forbidden');
+    expect(s.ofType('handle.reveal-denied').map((x) => x.reason)).toEqual(['instance-not-allowed']);
   });
 
   it('NFR-SEC-001 创作、试跑与执行者会话的显示请求整体拒绝', async () => {

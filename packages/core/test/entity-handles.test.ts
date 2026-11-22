@@ -16,10 +16,12 @@ class MemoryHandles implements HandleStore {
   /** Simulates a concurrent first insert: the row exists, but this statement's snapshot did not see it. */
   hideOnSave = new Set<string>();
   written: DisclosureWrite[] = [];
-  async save(tenantId: string, rows: HandleRow[], disclosure?: DisclosureWrite) {
+  async disclose(_d: string, d: DisclosureWrite) {
+    this.written.push(d);
+  }
+  async save(tenantId: string, rows: HandleRow[]) {
     this.saves++;
     if (this.failSave) throw new Error('db down');
-    if (disclosure !== undefined) this.written.push(disclosure);
     const existing: HandleRow[] = [];
     const inserted: string[] = [];
     for (const r of rows) {
@@ -258,21 +260,24 @@ describe('REQ-OPS-004 切换前后句柄不变 / 方案 2（规格 021 AC10）',
 describe('REQ-DP-004 披露参数与显示解密（规格 023 AC2、AC3 第 6 条）', () => {
   const basis = { sessionId: '55555555-5555-4555-8555-555555555555', tool: 'patient_find', scope: 'own' as const, identifyingArgs: false };
 
-  it('REQ-DP-004 收集器带披露参数、同一批写入映射与披露、写入失败即拒绝', async () => {
+  it('REQ-DP-004 收集器带披露参数、映射写入后返回待登记的披露、写入失败即拒绝', async () => {
     const { svc, store } = setup();
     const c = await svc.collector(T, 'synth', basis);
     const a = c.handle('patient', 'SYN00000001');
     const b = c.handle('patient', 'SYN00000002');
     expect(c.minted).toEqual(new Set([a, b]));
     // Only the minted handles that were handed over (b dropped; a foreign handle ignored).
-    await c.flush([a, `h_${'q'.repeat(20)}`]);
+    const w = await c.flush([a, `h_${'q'.repeat(20)}`]);
     expect(store.saves).toBe(1);
-    expect(store.written).toEqual([{ ...basis, connector: 'synth', handles: [a] }]);
+    expect(w).toEqual({ ...basis, connector: 'synth', handles: [a] });
+    expect(store.written).toEqual([]); // registered only by the caller, after its audit row (security review L1)
+    await svc.disclose(T, w);
+    expect(store.written).toEqual([w]);
     expect(store.rows.size).toBe(2);
     // Without a basis: mappings only, no disclosure argument at all.
     const plain = await svc.collector(T, 'synth');
     plain.handle('patient', 'SYN00000003');
-    await plain.flush([a]);
+    expect(await plain.flush([a])).toBeUndefined();
     expect(store.written).toHaveLength(1);
     store.failSave = true;
     const e = await svc.collector(T, 'synth', basis);

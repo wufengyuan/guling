@@ -140,6 +140,8 @@ export class RevealLimiter {
    * new counts are written to the table first (throws on failure: the caller answers `unavailable`), then mirrored.
    */
   async reveal(tenantId: string, memberId: string, handles: readonly string[]): Promise<{ ok: true } | { ok: false; budget: RevealBudgetName; retryAfter: number }> {
+    // Security review L3: a tenant not rebuilt at start (inactive then, or new) is rebuilt from the table first.
+    if (!this.rebuilt.has(tenantId)) await this.ensureRebuilt(tenantId);
     const now = this.now();
     const t = this.tenant(tenantId);
     this.prune(t, now);
@@ -158,15 +160,49 @@ export class RevealLimiter {
       return { ok: false, budget: 'tenant-hour', retryAfter: oldest(HOUR, all) };
     }
     if (newHour.length > 0) {
-      await this.store.record(tenantId, memberId, newHour);
+      // Security review M1: reserve in the mirror synchronously (no await between the check and the reservation, so
+      // concurrent requests see each other's counts), then write the table; a failed write releases the reservation.
+      const before = new Map(newHour.map((h) => [h, mine.get(h)]));
       for (const h of newHour) mine.set(h, now);
       t.counted.set(memberId, mine);
+      try {
+        await this.store.record(tenantId, memberId, newHour);
+      } catch (error) {
+        for (const [h, at] of before) {
+          if (mine.get(h) !== now) continue;
+          if (at === undefined) mine.delete(h);
+          else mine.set(h, at);
+        }
+        if (mine.size === 0) t.counted.delete(memberId);
+        throw error;
+      }
     }
     return { ok: true };
   }
 
+  private readonly rebuilt = new Set<string>();
+  private readonly rebuilding = new Map<string, Promise<void>>();
+
+  private ensureRebuilt(tenantId: string): Promise<void> {
+    let p = this.rebuilding.get(tenantId);
+    if (p === undefined) {
+      p = this.store.snapshot(tenantId).then(
+        (rows) => {
+          if (!this.rebuilt.has(tenantId)) this.rebuild(tenantId, rows);
+        },
+        (error: unknown) => {
+          this.rebuilding.delete(tenantId);
+          throw error;
+        },
+      );
+      this.rebuilding.set(tenantId, p);
+    }
+    return p;
+  }
+
   /** Start-up rebuild from the table (rows of the last 24 hours). */
   rebuild(tenantId: string, rows: readonly { memberId: string; handle: string; countedAt: number }[]): void {
+    this.rebuilt.add(tenantId);
     const t = this.tenant(tenantId);
     t.counted.clear();
     const now = this.now();

@@ -28,14 +28,16 @@ export const SANDBOX = dataPlugins.sandboxKeyOf(INSTALL, SHA, SERVER);
 
 export class MemoryHandles implements HandleStore {
   rows = new Map<string, HandleRow>();
-  /** Spec 023 AC15: disclosure writes (same statement as the mappings). */
+  /** Spec 023 AC15: disclosure writes (a second statement, after the audit; security review L1). */
   written: DisclosureWrite[] = [];
   /** intl: every tenant is pinned to scheme 1 (spec 021 AC10). */
   async scheme() {
     return 1 as const;
   }
-  async save(tenantId: string, rows: HandleRow[], disclosure?: DisclosureWrite) {
-    if (disclosure !== undefined) this.written.push(disclosure);
+  async disclose(_d: string, d: DisclosureWrite) {
+    this.written.push(d);
+  }
+  async save(tenantId: string, rows: HandleRow[]) {
     const existing: HandleRow[] = [];
     const inserted: string[] = [];
     for (const r of rows) {

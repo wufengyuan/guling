@@ -5,7 +5,7 @@ import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from 
 import { breakGlassCapOf, spaceConfigOf, type SpaceConfigStore } from './console.ts';
 import { HANDLE_PATTERN, INTL, type HashFn } from '@guling/crypto';
 import { type CredentialContext, type CredentialService } from './credentials.ts';
-import { handlesIn, type Disclosure, type HandleCollector, type HandleService } from './entity-handles.ts';
+import { handlesIn, type Disclosure, type DisclosureWrite, type HandleCollector, type HandleService } from './entity-handles.ts';
 import { inspectValue, type GuardOptions, type InjectionHit } from './injection-guard.ts';
 import { supervisedInspect, type ReviewContext, type ReviewPort } from './review-guard.ts';
 import { DomainError } from './errors.ts';
@@ -272,7 +272,7 @@ const MAX_HANDLES = 200;
 const HIDDEN_ERROR = '工具返回错误（详情已隐藏）';
 /** Spec 014: results above this size (characters, serialised) are refused before the injection check. */
 const MAX_INSPECTED = 64 * 1024;
-type Shaped = { text: string; redacted: number; injection: InjectionHit[] } | { refused: string };
+type Shaped = { text: string; redacted: number; injection: InjectionHit[]; disclosure?: DisclosureWrite } | { refused: string };
 const declaresIds = (tool: ToolDescriptor) => Object.keys(tool.identifiers ?? {}).length > 0;
 const shortId = (id: string) => id.replace(/-/g, '').slice(0, 8);
 const fail = (text: string): ToolCallResult => ({ isError: true, text });
@@ -1009,6 +1009,7 @@ export class ToolBusService {
     let text: string;
     let redacted = 0;
     let injection: InjectionHit[] = [];
+    let registration: DisclosureWrite | undefined;
     if (result.isError === true) {
       // Connector error text is free text: never shown when it may carry identifiers (the tool declares identifiers or
       // handle parameters, or a handle was resolved).
@@ -1029,7 +1030,7 @@ export class ToolBusService {
       if (collector !== undefined) {
         try {
           // What the session receives is the truncated text (read): only handles present in it are disclosed.
-          await collector.flush(handlesIn(truncate(JSON.stringify(g.value))));
+          registration = await collector.flush(handlesIn(truncate(JSON.stringify(g.value))));
         } catch (error) {
           // Collisions are alerted by the collector; a store failure is logged here (no values, no row data).
           if (!String(error).includes('collision')) this.log({ level: 'alert', event: 'handle.store-failed', tenantId: state.ctx.tenantId, tool: tool.name });
@@ -1052,13 +1053,22 @@ export class ToolBusService {
       injection = g.hits;
     }
     if (injection.length > 0) this.log({ level: 'warn', event: 'input.injection', tenantId: state.ctx.tenantId, tool: tool.name, rules: injection.map((h) => h.rule) });
-    return { text, redacted, injection };
+    return { text, redacted, injection, ...(registration === undefined ? {} : { disclosure: registration }) };
   }
 
   /** The connector echoed a resolved original: a contract breach or a probe. Refuse the whole result and alert. */
   private echoRefusal(state: CallState, tool: ToolDescriptor): Shaped {
     this.log({ level: 'alert', event: 'handle.echo', tenantId: state.ctx.tenantId, tool: tool.name });
     return { refused: '结果无法按字段裁剪' };
+  }
+
+  /**
+   * A failed registration does not withdraw the delivered result (its audit row exists): the handle simply cannot be
+   * revealed (fail closed for reveal). Alerted without values.
+   */
+  private async discloseQuietly(tenantId: string, tool: string, write: DisclosureWrite | undefined): Promise<void> {
+    if (write === undefined || this.handles === undefined) return;
+    await this.handles.disclose(tenantId, write).catch(() => this.log({ level: 'alert', event: 'handle.disclosure-failed', tenantId, tool, count: write.handles.length }));
   }
 
   /** Spec 023 AC2 / AC15: the disclosure basis of a read (scope from the decision; break-glass only when it raised the scope). */
@@ -1137,6 +1147,8 @@ export class ToolBusService {
     } catch {
       return fail('服务暂不可用');
     }
+    // Spec 023 (security review L1): the disclosure is registered only after the audit row has been written.
+    await this.discloseQuietly(state.ctx.tenantId, tool.name, shaped.disclosure);
     this.emit(state.ctx, payload);
     if (tool.statistical === true) this.observed(state, tool, result.errorCode ?? (result.isError === true ? 'error' : 'ok'), basis);
     return { isError: result.isError === true, text: truncate(shaped.text) };
@@ -1409,25 +1421,27 @@ export class ToolBusService {
     const text = typeof g.value === 'string' ? g.value : JSON.stringify(g.value);
     const max = this.data.maxChars;
     const out = text.length > max ? `${text.slice(0, max - 1)}…` : text;
+    let disclosure: DisclosureWrite | undefined;
     if (collector !== undefined) {
       try {
         // Only handles present in what the session receives (after the length cap) are disclosed.
-        await collector.flush(handlesIn(out));
+        disclosure = await collector.flush(handlesIn(out));
       } catch {
         return this.finishData(ctx, state, base, started, 'deny', 'result-unavailable', d, fail('服务暂不可用'));
       }
     }
     const decision = processed.redacted > 0 ? 'redact' : d.decision;
-    return this.finishData(ctx, state, base, started, decision, decision === 'redact' ? 'redact' : 'allow', d, { isError: false, text: out }, { redacted: processed.redacted, handles: processed.handles, undeclared: processed.undeclared, dropped: processed.dropped, resultBytes: Buffer.byteLength(out), ...(g.hits.length > 0 ? { injection: g.hits } : {}) });
+    return this.finishData(ctx, state, base, started, decision, decision === 'redact' ? 'redact' : 'allow', d, { isError: false, text: out }, { redacted: processed.redacted, handles: processed.handles, undeclared: processed.undeclared, dropped: processed.dropped, resultBytes: Buffer.byteLength(out), ...(g.hits.length > 0 ? { injection: g.hits } : {}) }, () => this.discloseQuietly(ctx.tenantId, t.name, disclosure));
   }
 
   /** Result row `data.called` (synchronous; a failure voids the result) and the timeline decision. */
-  private async finishData(ctx: CredentialContext, state: CallState, base: Record<string, unknown>, started: number, decision: string, reason: string, d: Decision, result: ToolCallResult, extra: Record<string, unknown> = {}): Promise<ToolCallResult> {
+  private async finishData(ctx: CredentialContext, state: CallState, base: Record<string, unknown>, started: number, decision: string, reason: string, d: Decision, result: ToolCallResult, extra: Record<string, unknown> = {}, afterAudit?: () => Promise<void>): Promise<ToolCallResult> {
     try {
       await this.audit.record({ type: 'data.called', tenantId: ctx.tenantId, actor: ctx.memberId, target: ctx.sessionId, after: { ...base, decision, reason, allowedLevel: d.allowedLevel, scope: d.scope, policy: d.policy, redacted: 0, handles: 0, undeclared: {}, dropped: 0, resultBytes: 0, ...extra, durationMs: Date.now() - started, ...this.personalAudit(state) } });
     } catch {
       return fail('服务暂不可用');
     }
+    await afterAudit?.();
     const redacted = typeof extra.redacted === 'number' ? extra.redacted : 0;
     this.emit(ctx, { tool: String(base.tool), server: String(base.server), decision: decision === 'redact' ? 'redact' : decision === 'deny' ? 'deny' : 'allow', reason: result.isError && decision === 'deny' ? result.text : decision === 'redact' ? REASON.redact : REASON.allow, ...(redacted > 0 ? { redacted } : {}) });
     return result;

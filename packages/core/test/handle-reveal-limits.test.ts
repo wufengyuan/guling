@@ -144,3 +144,54 @@ describe('REQ-DP-004 显示限流（规格 023 AC9）', () => {
     expect(h(1)).toMatch(/^h_[a-z2-7]{20}$/);
   });
 });
+
+describe('REQ-DP-004 并发与重建（规格 023 安全审查 M1、L3）', () => {
+  it('REQ-DP-004 并发显示不能超出去重预算（成员 1 小时 / 24 小时与租户 1 小时）', async () => {
+    const clock = { t: 1_800_000_000_000 };
+    const rows: string[] = [];
+    let fail = false;
+    const slow: RevealBudgetStore = {
+      record: async (_t, _m, handles) => {
+        await new Promise((r) => setTimeout(r, 5));
+        if (fail) throw new Error('db down');
+        rows.push(...handles);
+      },
+      snapshot: async () => [],
+      purge: async () => 0,
+    };
+    const limiter = new RevealLimiter({ store: slow, clock: { now: () => new Date(clock.t) } });
+    // 20 concurrent requests of 10 distinct handles each by one member: at most 100 may pass in the hour.
+    const results = await Promise.all(Array.from({ length: 20 }, (_, i) => limiter.reveal(T, M, hs(i * 10, 10))));
+    expect(results.filter((r) => r.ok)).toHaveLength(10);
+    expect(rows).toHaveLength(100);
+    // Tenant hour (2000): 25 members × 100 concurrently → 20 members pass.
+    const tenant = await Promise.all(Array.from({ length: 25 }, (_, m) => limiter.reveal(U, `m${m}`, hs(10_000 + m * 100, 100))));
+    expect(tenant.filter((r) => r.ok)).toHaveLength(20);
+    // Member day (300): over three hours, concurrency never exceeds it either.
+    clock.t += 3_601_000;
+    await Promise.all(Array.from({ length: 20 }, (_, i) => limiter.reveal(T, M, hs(1_000 + i * 10, 10))));
+    clock.t += 3_601_000;
+    const third = await Promise.all(Array.from({ length: 20 }, (_, i) => limiter.reveal(T, M, hs(2_000 + i * 10, 10))));
+    expect(third.filter((r) => r.ok)).toHaveLength(10);
+    expect(rows).toHaveLength(300 + 2000);
+    // A failed write releases the reservation.
+    const other = new RevealLimiter({ store: slow, clock: { now: () => new Date(clock.t) } });
+    fail = true;
+    await expect(other.reveal(T, N, hs(50_000, 100))).rejects.toThrow('db down');
+    fail = false;
+    expect(await other.reveal(T, N, hs(60_000, 100))).toEqual({ ok: true });
+  });
+
+  it('REQ-DP-004 启动时非 active 的租户首次显示前按表重建', async () => {
+    const clock = { t: 1_800_000_000_000 };
+    const stored = hs(0, 100).map((handle) => ({ memberId: M, handle, countedAt: clock.t - 60_000 }));
+    let snapshots = 0;
+    const store: RevealBudgetStore = { record: async () => undefined, snapshot: async (t) => (snapshots++, t === T ? stored : []), purge: async () => 0 };
+    const limiter = new RevealLimiter({ store, clock: { now: () => new Date(clock.t) } });
+    await limiter.rebuildAll([U]); // T was not active at start
+    expect(await limiter.reveal(T, M, hs(500, 1))).toMatchObject({ ok: false, budget: 'member-hour' });
+    expect(snapshots).toBe(2);
+    await limiter.reveal(T, M, hs(501, 1));
+    expect(snapshots).toBe(2); // rebuilt once
+  });
+});

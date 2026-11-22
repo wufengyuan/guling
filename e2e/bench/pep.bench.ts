@@ -256,7 +256,7 @@ if (REVEAL) {
   });
   const c = await handles.collector(tenantId, 'bench', { sessionId, tool: 'query', scope: 'own', identifyingArgs: false });
   const hs = Array.from({ length: 20 }, (_, i) => c.handle('patient', `SYNR${String(i).padStart(7, '0')}`));
-  await c.flush(hs);
+  await handles.disclose(tenantId, await c.flush(hs));
   class NoRateLimiter extends RevealLimiter {
     override request(): { ok: true } {
       return { ok: true };

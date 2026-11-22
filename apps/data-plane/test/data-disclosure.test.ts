@@ -45,3 +45,11 @@ describe('REQ-DP-004 数据插件结果的披露（规格 023 AC15）', () => {
     expect(s.handleStore.written.length).toBe(registered);
   });
 });
+
+describe('REQ-DP-004 数据网关的披露只在审计之后登记（规格 023 安全审查 L1）', () => {
+  it('REQ-DP-004 审计写入失败或既有映射不可读时不登记披露（数据网关）', async () => {
+    const d = await dataBus({ result: () => rows(['P0001']), failAudit: new Set(['data.called']) });
+    expect((await d.call('list_ward_patients', { ward: 'W1' })).isError).toBe(true);
+    expect(d.handleStore.written).toEqual([]);
+  });
+});
