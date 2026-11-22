@@ -146,20 +146,27 @@ spec: 022-local-supervisor-egress
 
 （实施代理维护；新会话从这里恢复。）
 
-- 2026-11-22：开始（路线图 4.4 doing）。迁移号 0034（`0034_model_backend_names.sql`，含 `ops_bench_host_pin`）；0035 未用；0036 起归 4.8。
+- 2026-11-22：开始（路线图 4.4 doing）。迁移号 0034（`0034_model_backend_names.sql`，含 `ops_bench_host_pin`）；0035 未用；0036 起归 4.8。实施偏离见设计修订记录"2026-11-22 实施偏离"。
 - **已完成（提交）**：
-  - T004：线性扫描（2aaf268）、worker 池 `apps/model-gateway/src/scan-pool.ts`（6889a66）。
-  - T005：`review-units.ts`、`review-cache.ts`、规则增量 `scanRequestCached`（a514d58、2aaf268）。
-  - T006：`review-supervisor.ts`（文件名避开已有的插件 `supervisor.ts`）、`review-canaries.ts`、sim-model `sim-supervisor`（a514d58）；`apps/model-gateway/src/supervisor-client.ts`（6b6c62e）。
-  - T002：`model-backends.ts`、`backend-address.ts`、网关改读 `MODEL_BACKENDS_FILE`（6b6c62e）；接口 YAML、server `listModelBackends` 与 `unknown-backend`、控制台下拉框（d6d8ecf）；迁移 0034（11eea6f）。
-  - T003：引导写 `model-gateway/peer-public-keys` 与 `canary-seed`、`pnpm secrets:peer-keys model-gateway`（d6d8ecf；env.ts / openbao.ts / composition.ts / package.json 的改动随并行提交 bb8cce4 / 2a7639d 进入 main）。OpenBao 策略行已由 4.3c 加入。
-  - T007 / T008：`checkEgress` 新管线、提供方来源、`egress-alias.ts`、HTTP 还原（6b6c62e）。
-  - T009：网关 `internal.ts`（0dc59a5）、数据平面 `ReviewClient`、异步 `InputGuard`、元数据复核（3fe3d2c）。
-  - T016（网关侧）：`review.ts` 的 `pr1`（0dc59a5）。
-- **进行中 / 待做**：T016 server 侧 preset 提交接线、T017、T020（openapi-routes 测试、`tools/stack/src/bench-egress.ts`）、T015（隔离测试编写）、T010（compose、冒烟检查编写）、T011（`bench:supervisor`，宿主 Ollama）、T012（`bench:egress`）、T018（R99 重测，宿主 Ollama）、T013、T014、T019。
+  - T004：线性扫描（2aaf268）、worker 池（6889a66）；B1 / B2 / B5 单测，B3 / B4 `bench:egress` adversarial 通过（最坏中位数 825 ms、事件循环延迟 13 ms）。
+  - T005：`review-units.ts`、`review-cache.ts`、规则增量（a514d58、2aaf268）。
+  - T006：`review-supervisor.ts`、`review-canaries.ts`、sim-model `sim-supervisor`（a514d58）、`supervisor-client.ts`（6b6c62e）；提示词 sv2（7c3e714）。
+  - T002：后端按名称、域内地址钉住、接口、server 与控制台、迁移 0034（6b6c62e、d6d8ecf、11eea6f、428ad27）。
+  - T003：`peer-public-keys` / `canary-seed` 引导、`pnpm secrets:peer-keys model-gateway`（d6d8ecf；env.ts / openbao.ts / composition.ts / package.json 的同批改动随并行提交 bb8cce4 / 2a7639d 进入 main）。
+  - T007 / T008：出域管线、提供方来源、别名与还原（6b6c62e）。
+  - T009：内部复核接口（0dc59a5）、数据平面接入与元数据复核（3fe3d2c）。
+  - T010：compose 配置（2e1e5e4、428ad27）。冒烟新增检查**未编写**（见待做）。
+  - T011：`bench:supervisor` 与合成样本集（7c3e714、0690630）；结果见进展日志（注入作者集通过；出域标识集与哨兵漏答率未达标）。
+  - T012：`bench:egress`（0690630、a3fcd10）；生产监听进程内结果见进展日志（含复核部分在本机全部复核失败）。
+  - T015 / T020：`listeners.isolation.test.ts`（进程内，ae3b365）、`openapi-routes` 测试与 `tools/stack/src/bench-egress.ts`（9680ed7）、授权矩阵增补（11eea6f）。
+  - T016：pr1（0dc59a5）与 preset 提交接线（7c3e714）。
+  - T017：数据网关结果复核、元数据复核、只用已确认定义（3fe3d2c、7c3e714）。
+  - T013（部分）：NFR、运维手册、MCP 工具说明（aac71fc）。
+- **待做（代码 / 文档）**：冒烟检查 `supervisorEgressCheck`、`reviewEndpointIsolationCheck`、`aliasCheck`、`supervisorInjectionCheck`、`presetReviewCheck`、`dataSupervisorInjectionCheck`；契约测试"还原后的工具调用句柄可被数据平面解析"；T013 其余（ADR-0027 接受与 ADR-0019 / 0020 / 0024 的修订、arc42 05 / 06 / 07 / 08 / 11、kernel-surface 的 T001 观察项、PRD 注记、风险：网关是工具结果路径的依赖、共用实例的空间在出域侧共用缓存；R19 (b) / R20 / R22 / R100 改写——风险表由协调者登记）；T014 三项审查；T019。
 - **待执行（栈；协调者 2026-11-22：栈由验证代理占用，本代理不运行 `stack:*`、`test:isolation`、`e2e` 与镜像构建）**：
-  - 迁移 0034 应用与 `pnpm db:docs`（数据字典）——在此之前 `pnpm docs:check` 报"数据字典已过期"；
-  - `COMPOSE_PROFILES=isolation pnpm test:isolation`（含新增 `model-backend-names`、`grants` 增补、`listeners`、`alias`、`data-gateway-review` 隔离测试）；
-  - 镜像构建（`.tmp/p044/build-images.sh all`，`TRIVY_DIST_DIR=.tmp/p041/t001/e1/dl`）、`pnpm stack:up && pnpm stack:smoke`（新增冒烟检查）、`pnpm e2e`、`pnpm runtime-personal:image:check`、`pnpm plugin-runner:image:check`；
-  - `pnpm bench:egress`（个人监听与 `--listener production`，需本地数据库，NFR-PERF-003 退出判据）；
-  - T001 中需栈的观察项（真实 DSH 经网关的回放、compose 中 `host.docker.internal` 解析）。
+  - 迁移 0034 应用与 `pnpm db:docs`——在此之前 `pnpm docs:check` 报"数据字典已过期"（`pnpm check` 因此不通过）；
+  - `COMPOSE_PROFILES=isolation pnpm test:isolation`（含 `model-backend-names`、`grants` 增补；进程内的 `listeners`、`data-gateway-review` 已单独运行通过）；
+  - 镜像构建（`.tmp/p044/build-images.sh all`，`TRIVY_DIST_DIR=.tmp/p041/t001/e1/dl`）、`pnpm stack:up && pnpm stack:smoke`、`pnpm e2e`、`pnpm runtime-personal:image:check`、`pnpm plugin-runner:image:check`；
+  - `pnpm bench:egress`（个人监听，测试宿主经 `ops_bench_host_pin`；含 `model.requested` 的数据库写入）；
+  - T001 需栈的观察项（真实 DSH 经网关的回放、compose 中 `host.docker.internal` 的解析结果）。
+- **需协调者决定**：本机 `qwen2.5:7b`（Q4_K_M）哨兵漏答率约 21–24%（> 1%：按 AC7 记为"该模型不适合作为监督模型"），出域标识集检出 73.9%（< 90%），NFR-PERF-003 含复核部分在本机因复核失败无有效样本——按 AC11 退出判据本步不能标记完成；换更大的本地监督模型需下载 > 5 GB，须用户同意。
