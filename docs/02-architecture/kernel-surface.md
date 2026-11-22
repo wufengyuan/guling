@@ -156,3 +156,10 @@ rc.2 的 `authoringComposition` 自规格 047 起为真：上述 1–7 在 rc.2 
 - 内核适配层 `packages/kernel-dsh/src/driver.ts` 对内核权限请求的冻结参数（规范化 JSON）求 SHA-256，只用于**进程内**的相等比较（执行时核对参数未变），并经 `KernelPermissionRequest.inputSha256` 交给 core；假内核 `packages/kernel-contract/src/fake-kernel.ts` 相同。这是 NFR-CMP-001 的显式例外：不随部署套件、不接触任何租户密钥，`packages/kernel-dsh` 不依赖 `@guling/crypto`（依赖规则 `kernel-dsh-no-crypto`）。
 - 该值不持久化、不进日志与审计：core（`packages/core/src/kernel-permissions.ts`）在持久化与审计边界立即以 `TenantKeyring.hmac`（域分隔前缀 `kernel-input:`）换成租户 HMAC，库中 `approvals.kernel_input_sha256` 与审计 `kernel.permission-*` 的 `inputMac` 只有 HMAC 值；HMAC 不可用即拒绝该次请求（规格 021 T024）。
 - `dsh --dump-config` 的配置部分摘要（`packages/kernel-dsh/src/dump-config.ts`）是变化检测，非密码用途（表 A A27，实施中补登）。
+
+## 观察项（规格 022 T001，2026-11-22）
+
+- 古灵不读取 DSH 内部文件；以下只经网关与录制后端观察。
+- Ollama 的 OpenAI 兼容端点支持 `response_format: { type: "json_object" }`（宿主 `qwen2.5:7b`，Q4_K_M 实测）。
+- `node:http(s)` 的自定义 `lookup` 在每次新建连接时调用；网关对域内后端每个请求新建连接，一个主机名解析出的多个地址中任一不在域内即拒绝（`backend-address.test.ts`）。
+- 待栈可用时补测：真实 DSH 经网关时工具结果是否原样出现在下一次请求的 `tool` 消息中、助手消息（内容与工具调用参数）是否原样回放（个人与创作监听同样）；compose 中 `host.docker.internal` 的解析结果。回放不成立只损失缓存命中，复核照常执行。

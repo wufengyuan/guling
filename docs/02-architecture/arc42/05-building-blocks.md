@@ -201,3 +201,11 @@ flowchart TB
 - `packages/core/src/envelope/`：列注册表 `columns.ts`（唯一来源）、`TenantKeyring`（每进程每系列一个：`prepare` 租约在业务事务之外、事务内同步 `seal`、`open` 校验 KCV 与 GCM）、维护任务、`BackfillService` 与句柄回填；端口 `DekStore`、`DekWrapper`、`TenantHmac`。
 - 适配器：`packages/db/src/envelope.ts`（`PgDekStore`、`ColumnCrypto`，`legacy` / `sealed` 模式）、`packages/db/src/backfill.ts`；`packages/secrets/src/transit-data-keys.ts`（Transit `datakey` / `decrypt` / `hmac`，返回值校验）与文件后端（只在宿主机开发与测试运行器）。
 - archiver：`DekLedger`（列级只读 `tenant_data_keys`、DEK 审计）供检查点 v2 的 DEK 核对；校验工具兼容 v1 / v2。
+
+## 模型网关的监督复核构件（步骤 4.4，规格 022，ADR-0027）
+
+- **监督客户端**（`packages/core/src/review-supervisor.ts`，HTTP 实现 `apps/model-gateway/src/supervisor-client.ts`）：每个网关一个；按租户公平排队、份额与预估即拒；每批一个现场生成的哨兵（`review-canaries.ts`，模板 + OpenBao 中的部署种子）；严格输出。
+- **复核单元与缓存**（`review-units.ts`、`review-cache.ts`）：数据平面与出域复核按同一规则切单元；规则判定、监督判定与提供方来源三类缓存按（租户, 空间）/（租户, 实例）/（租户, 实例, 后端）作用域，只存套件杂凑。
+- **出域管线**（`ModelGatewayService.checkEgress`）：规则（未命中缓存超过 64 Ki 字符时交 `scan-pool.ts` 的 worker）→ 监督复核 → 句柄别名与出站复查（`egress-alias.ts`）→ 审计 → 转发；响应还原后交给内核。
+- **内部复核接口**（`apps/model-gateway/src/internal.ts`）：只在 app 网络地址监听；工具结果、元数据与 preset（`review.ts` 的 `pr1`）三种形态。
+- **后端按名称**（`model-backends.ts`、`backend-address.ts`）：`MODEL_BACKENDS_FILE`，域内地址校验与连接时钉住。

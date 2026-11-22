@@ -102,3 +102,9 @@ Helm chart（`deploy/helm/guling`）：同样的部署单元（archiver 以 Cron
 - 干净数据卷一次迁移到 0020。存量数据卷：`migrate --to 0019` → 只启动 server 与 data-plane（archiver 停止）→ data-plane 容器内的句柄子命令 → `pnpm crypto:backfill prepare / run / finish`（一次性身份 `guling_backfill` + AppRole `guling-backfill`，都绑定 172.30.10.16，`pg_hba` 行只在窗口内）→ 停止 → 0020 → 启动全部服务。本地 `pnpm stack:up` 自动执行；生产按运维手册的仪式执行。
 - compose 服务 `backfill`（profile `backfill`，server 镜像，只读根文件系统、去掉全部能力）只在窗口内运行。
 - archiver 的严格闸门：明文列存在时默认拒绝启动（`archive.backfill-pending`，`level: fatal`）；`GULING_ALLOW_PLAINTEXT_ARCHIVE=1` 只在 `NODE_ENV` 明确为 development / test 时生效。
+
+## 监督复核的部署（步骤 4.4，规格 022）
+
+- 模型网关新增 app 网络上的内部监听 `172.30.10.60:8094`（只承载 `/internal/review` 与健康检查）；data-plane 与 server 经 `MODEL_GATEWAY_REVIEW_URL` 访问。
+- 后端配置文件 `deploy/compose/model-backends.json` 由网关与 server 只读挂载；`IN_DOMAIN_HOSTS=host.docker.internal`。
+- 本地栈缺省使用脚本化监督（sim-model 的 `sim-supervisor`，与网关共用哨兵种子）；`GULING_SUPERVISOR=ollama` 时网关经 egress 网络访问宿主上的 Ollama（`qwen2.5:7b`）。生产推理硬件与生产监督模型见 4.9 与 external-verification。
