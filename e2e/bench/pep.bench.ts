@@ -4,6 +4,12 @@
 // write; the connector answers in-process and its (zero) time is not counted. Exits non-zero when P95 ≥ 20 ms.
 // BENCH_SCENARIO=handles (spec 012 AC9): each result carries 10 identifiers (5 known, 5 new) and one handle is resolved.
 // BENCH_SCENARIO=data (spec 044 E8): the data gateway's overhead on a data mount (see below).
+// BENCH_SCENARIO=statistical (spec 027 AC16): a statistical connector's aggregate tool — the daily-cap statement in the
+// real database (connector_usage), the source-role bound and the aggregate grid review on top of the plain path.
+// Spec 027 AC20 (T018): since 9.1 a member session lands in a personal instance and cannot be created without DSH, so
+// plain / handles / statistical drive the PEP directly on a personal-instance context (listenerContexts 'personal', the
+// cached auth_tool_context answer as a stand-in, an in-memory credential); the PDP, the audit chain, the handle store and
+// the daily counts are the real database ones. break-glass keeps its shared-session fixture.
 // BENCH_SCENARIO=break-glass (spec 017 AC20): the session is in break-glass access and the member holds a valid grant in
 // another space; calls alternate with a plain session in the same run, and the run fails when the two P95 differ by
 // more than 3 ms (a criterion independent of host load) or either P95 ≥ 20 ms.
@@ -11,9 +17,9 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compileFormats, CredentialService, dataPlugins, HandleService, TenantKeyring, RateLimiter, TenancyService, ToolBusService, WebSessionService, type ConnectorInvoker, type RuntimeLauncher, type ToolDescriptor } from '@guling/core';
+import { compileFormats, CredentialService, MemoryConnectorUsageStore, dataPlugins, HandleService, TenantKeyring, RateLimiter, TenancyService, ToolBusService, WebSessionService, type ConnectorInvoker, type RuntimeLauncher, type ToolDescriptor } from '@guling/core';
 import { Ed25519TokenSigner, HandleKeyring, testSuite } from '@guling/crypto';
-import { ColumnCrypto, Database, PgAuditSink, PgDekStore, PgCredentialStore, PgDataPlaneSessionReader, PgHandleStore, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore } from '@guling/db';
+import { ColumnCrypto, Database, PgAuditSink, PgConnectorUsageStore, PgDekStore, PgCredentialStore, PgDataPlaneSessionReader, PgHandleStore, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore } from '@guling/db';
 import { localDbConfig, localHandleMasterKey, localKekDir } from '@guling/db/local';
 import { FileDekWrapper, FileTenantHmac } from '@guling/secrets';
 import { FakeKernelAdapter, startToolServer } from '@guling/kernel-contract';
@@ -79,11 +85,10 @@ async function fixture() {
   await deps.tenancy.setSpaceKernel(rootP, space.id, '1.0.0');
   await db.withTenant(tenantId, (tx) => tx.query('update spaces set config = config || $2::jsonb where id = $1', [space.id, JSON.stringify({ toolAllowlist: { member: ['bench_query'] }, defaultScope: 'own', breakGlassMaxMinutes: 60 })]));
   const p = await deps.tenancy.principal(tenantId, rootP.memberId);
-  // The data scenario measures the gateway on a personal-instance context (stand-in): no shared session is created.
-  if (process.env.BENCH_SCENARIO === 'data') return { tenantId, p, space, session: { id: crypto.randomUUID(), instanceId: `pi-bench-${crypto.randomUUID()}` }, credential: '' };
+  // Personal-instance scenarios (data; plain, handles and statistical since spec 027 T018): no shared session is created.
+  if (!BREAK_GLASS) return { tenantId, p, space, session: { id: crypto.randomUUID(), instanceId: `pi-bench-${crypto.randomUUID()}` }, credential: '' };
   const session = await deps.sessions.create(p, { spaceId: space.id, purpose: 'clinical' });
   const credential = await deps.credentials.issue({ tenantId, memberId: p.memberId, spaceId: space.id, sessionId: session.id, instanceId: session.instanceId, parentSessionId: null });
-  if (!BREAK_GLASS) return { tenantId, p, space, session, credential };
   // Spec 017: a second session of the same member in break-glass access, and a valid grant in another space.
   await deps.tenancy.createMember(rootP, { login: 'bench-auditor', displayName: '基准审计员', password: 'bench-password-1', tenantRoles: ['auditor'] });
   const owner = await deps.tenancy.createMember(rootP, { login: 'bench-owner', displayName: '基准负责人', password: 'bench-password-1' });
@@ -102,6 +107,7 @@ for (let i = 0; i < TENANTS; i++) fixtures.push(await fixture());
 const { tenantId, p, space, session, credential } = fixtures[0]!;
 
 const HANDLES = process.env.BENCH_SCENARIO === 'handles';
+const STATISTICAL = SCENARIO === 'statistical';
 const DATA = SCENARIO === 'data';
 // The PEP runs in the data plane under its own role (spec 019): guling_dataplane, as in production.
 const dpDb = new Database({ appUrl: localDbConfig('guling_dataplane').appUrl, maxConnections: 20 });
@@ -114,15 +120,22 @@ const columnKeys = new TenantKeyring({ purpose: 'columns', store: dekStore, wrap
 const handles = new HandleService({ keyring: new HandleKeyring(localHandleMasterKey()), deks: handleKeys, store: new PgHandleStore(dpDb) });
 let fresh = 0;
 const known = Array.from({ length: 5 }, (_, i) => `SYNB${String(i).padStart(7, '0')}`);
+// Spec 027: a 3 × 12 grid (the synthetic admission_stats at its largest), a third of the cells suppressed.
+const MONTHS = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`);
+const statCells = ['C3', 'R2', 'E5'].flatMap((ward, w) => MONTHS.map((month, m) => ({ ward, month, n: (w + m) % 3 === 0 ? null : 25 })));
 const connector: ConnectorInvoker = {
   call: async () =>
     HANDLES
       ? { structured: { items: [...known, ...Array.from({ length: 5 }, () => `SYNN${String(fresh++).padStart(7, '0')}`)].map((mrn, i) => ({ mrn, v: i })) }, text: '' }
-      : { structured: { ok: true }, text: '' },
+      : STATISTICAL
+        ? { structured: { cells: statCells, total: null }, text: '', sourceRole: 'L1' }
+        : { structured: { ok: true }, text: '' },
 };
 const benchTool: ToolDescriptor = HANDLES
   ? { name: 'bench_query', connector: 'bench', tool: 'query', title: '基准', kind: 'read', level: 'L2', fieldLevels: { 'items[].v': 'L1' }, identifiers: { 'items[].mrn': 'patient' }, handleParams: { patient: 'patient' } }
-  : { name: 'bench_query', connector: 'bench', tool: 'query', title: '基准', kind: 'read', level: 'L1' };
+  : STATISTICAL
+    ? { name: 'bench_query', connector: 'bench', tool: 'query', title: '基准', kind: 'read', level: 'L1', statistical: true, revision: 'bench-1', aggregate: { cells: 'cells', count: 'n', grid: [{ key: 'ward', values: ['C3', 'R2', 'E5'], collapsedBy: 'ward' }, { key: 'month', months: ['from', 'to'] }], totals: ['total'], minCell: 10, base: 5 } }
+    : { name: 'bench_query', connector: 'bench', tool: 'query', title: '基准', kind: 'read', level: 'L1' };
 const args: Record<string, string> = {};
 if (HANDLES) {
   for (const f of fixtures) {
@@ -131,9 +144,30 @@ if (HANDLES) {
     await c.flush();
   }
 }
+const { listenerContexts: personalContexts } = await import('../../apps/data-plane/src/listener-class.ts');
+const { MemoryCredentialStore: BenchCredentialStore } = await import('../../packages/core/test/fakes.ts');
+const personalCredentials = new CredentialService(new BenchCredentialStore(), testSuite());
+/** Per fixture: a personal-instance session id and credential (spec 027 T018). */
+for (const f of fixtures) if (!BREAK_GLASS) f.credential = await personalCredentials.issue({ tenantId: f.tenantId, memberId: f.p.memberId, spaceId: f.space.id, sessionId: f.session.id, instanceId: f.session.instanceId, parentSessionId: null });
+const pgUsage = new PgConnectorUsageStore(dpDb);
+const byInstance = new Map(fixtures.map((f) => [f.session.instanceId, f]));
 const bus = new ToolBusService({
-  contexts: new PgToolContextSource(dpDb),
-  credentials: dpCredentials,
+  // break-glass: the shared-session path with the real auth_tool_context; otherwise the personal-instance stand-in.
+  contexts: BREAK_GLASS ? new PgToolContextSource(dpDb) : personalContexts({
+    lookup: async (hash) => {
+      const f = [...byInstance.values()].find((x) => personalCredentials.hashOf(x.credential) === hash);
+      if (f === undefined) return undefined;
+      return {
+        ctx: { tenantId: f.tenantId, memberId: f.p.memberId, spaceId: f.space.id, sessionId: f.session.id, instanceId: f.session.instanceId, parentSessionId: null },
+        purpose: 'clinical', spaceRoles: ['member'], config: { toolAllowlist: { member: ['bench_query'] }, defaultScope: 'own', breakGlassMaxMinutes: 60 }, regularMember: true, presetKind: null, instanceTrial: false,
+        instanceClass: 'personal', hostId: 'runtime-dsh-p1', domainOnly: true, turnActive: true, evaluation: false, kernelVersion: '0.2.2-rc.1', compositionHash: 'c'.repeat(64), turnStartedAt: Date.now(),
+      } as never;
+    },
+  }, 'personal', dpAudit, () => undefined),
+  credentials: BREAK_GLASS ? dpCredentials : personalCredentials,
+  // The real counting statement runs on every call (its cost is what is measured); the bench's 5 500 calls of one member
+  // exceed the daily cap of 300 by design, so the counted values are not applied here.
+  usage: STATISTICAL ? { count: async (t: string, c: string, m: string) => (await pgUsage.count(t, c, m), { memberCalls: 1, memberNarrow: 0, tenantCalls: 1 }), narrow: (t: string, c: string, m: string) => pgUsage.narrow(t, c, m) } : new MemoryConnectorUsageStore(),
   tenancy: dpTenancy,
   sessions: new PgDataPlaneSessionReader(dpDb),
   configs: new PgSpaceConfigStore(dpDb),
@@ -213,7 +247,7 @@ async function one(breakGlass = false): Promise<number> {
   const f = fixtures[(breakGlass ? bgTurn++ : turn++) % fixtures.length]!;
   const target = breakGlass ? f.bg! : f;
   const t0 = performance.now();
-  const r = DATA ? await dataBus!.callData(session.instanceId, dataCredential, dataMount, 'list_ward_patients', {}) : await bus.call(target.session.instanceId, target.credential, 'bench_query', HANDLES ? { patient: args[f.tenantId]! } : {});
+  const r = DATA ? await dataBus!.callData(session.instanceId, dataCredential, dataMount, 'list_ward_patients', {}) : await bus.call(target.session.instanceId, target.credential, 'bench_query', HANDLES ? { patient: args[f.tenantId]! } : STATISTICAL ? { from: '2026-01', to: '2026-12' } : {});
   if (r.isError) throw new Error(`call failed: ${r.text}`);
   return performance.now() - t0;
 }
@@ -291,9 +325,9 @@ if (BREAK_GLASS) {
   ok = ok && bg.p95 < LIMIT_MS && diff <= MAX_DIFF_MS;
   console.log(JSON.stringify({ benchmark: 'pep', scenario: SCENARIO, tenants: TENANTS, ...result, breakGlass: bg, p95DiffMs: diff, limitP95Ms: LIMIT_MS, maxDiffMs: MAX_DIFF_MS }));
 } else {
-  console.log(JSON.stringify({ benchmark: 'pep', scenario: DATA ? 'data' : HANDLES ? 'handles' : 'plain', tenants: TENANTS, ...result, limitP95Ms: LIMIT_MS, ...(DATA ? { targetP95Ms: 5 } : {}) }));
+  console.log(JSON.stringify({ benchmark: 'pep', scenario: DATA ? 'data' : HANDLES ? 'handles' : STATISTICAL ? 'statistical' : 'plain', tenants: TENANTS, ...result, limitP95Ms: LIMIT_MS, ...(DATA ? { targetP95Ms: 5 } : {}) }));
 }
-for (const f of DATA ? [] : fixtures) {
+for (const f of BREAK_GLASS ? fixtures : []) {
   await deps.sessions.close(f.p, f.session.id);
   if (f.bg) await deps.sessions.close(f.p, f.bg.session.id);
 }
