@@ -1,5 +1,6 @@
 import { intakeHostIsolated, marketIntakeProbeFor, packageSourceDbProbe } from './market-checks.ts';
 import { dataSourceNetworkIsolated, outsideTurnRefused, synthDataPluginChainFor } from './data-plugin-checks.ts';
+import { lakeBusCheckFor, lakeHardeningCheck, lakeNetworkCheck, lakeSecretsCheck } from './lake-checks.ts';
 import { authoringHostIsolated, authoringViewProbe } from './authoring-checks.ts';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -686,6 +687,11 @@ export const FINAL_CHECKS: Check[] = [
   synthDataPluginChainFor(adminCookie, 'http'),
   outsideTurnRefused,
   dataSourceNetworkIsolated,
+  // Spec 027 (T010, AC15).
+  lakeBusCheckFor(adminCookie, readEvents),
+  lakeNetworkCheck,
+  lakeHardeningCheck,
+  lakeSecretsCheck,
   // Spec 043 (T011, AC17).
   authoringHostIsolated,
   authoringViewProbe,

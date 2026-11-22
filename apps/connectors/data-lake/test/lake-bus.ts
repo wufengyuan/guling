@@ -1,13 +1,15 @@
 // The real tool bus pieces around the real lake connector (spec 027 design "判定正确"的装配): ToolBusService with the
 // rule PDP and real redaction, an in-memory handle store and daily-cap store, RegistryCatalog (`lake` statistical,
 // `l0Tools: ['icd_lookup']`), HttpConnectorInvoker, and the lake connector over a FakeLake driver.
-import { HandleService, MemoryConnectorUsageStore, TenantKeyring, ToolBusService, type AuditEvent, type HandleRow, type HandleStore, type ToolContext } from '@guling/core';
+import { HandleService, MemoryConnectorUsageStore, TenantKeyring, ToolBusService, type AuditEvent, type HandleRow, type HandleStore, type ToolContext, type ToolContextSource } from '@guling/core';
 import { credentialHash, HandleKeyring, testSuite } from '@guling/crypto';
 import { RegistryCatalog } from '@guling/data-plane/catalog';
 import { HttpConnectorInvoker } from '@guling/data-plane/connectors';
 import { mcpRpc } from '@guling/data-plane/rpc';
 import { startTestConnector } from '@guling/mcp-kit/testing';
+import type { ConnectorTool } from '@guling/mcp-kit';
 import { MemoryDekStore, MemoryDekWrapper } from '../../../../packages/core/test/envelope-fakes.ts';
+import { listenerContexts } from '../../../data-plane/src/listener-class.ts';
 import { FakeLake, lakeFixture } from './fake-lake.ts';
 
 export const T = '11111111-1111-4111-8111-111111111111';
@@ -32,6 +34,9 @@ class MemoryHandles implements HandleStore {
   }
 }
 
+/** The data gateway's per-session limiter port (spec 044). */
+export type BusRateLimiter = NonNullable<ConstructorParameters<typeof ToolBusService>[0]['rateLimiter']>;
+
 const refuse = () => Promise.reject(new Error('not used: the context source answers'));
 
 export interface LakeBus {
@@ -49,9 +54,9 @@ export interface LakeBus {
   close(): Promise<void>;
 }
 
-export async function lakeBus(over: { tenants?: unknown[]; enabled?: boolean } = {}): Promise<LakeBus> {
+export async function lakeBus(over: { tenants?: unknown[]; enabled?: boolean; listener?: 'personal'; rateLimiter?: BusRateLimiter; tools?: ConnectorTool[] } = {}): Promise<LakeBus> {
   const fx = lakeFixture(over);
-  const c = await startTestConnector('lake', fx.tools);
+  const c = await startTestConnector('lake', over.tools ?? fx.tools);
   const skipped: Record<string, unknown>[] = [];
   const catalog = new RegistryCatalog({ connectors: [{ name: 'lake', url: c.url, statistical: true, l0Tools: ['icd_lookup'] }], signer: c.signer, rpc: mcpRpc, log: (e) => void skipped.push(e) });
   await catalog.refresh();
@@ -59,8 +64,7 @@ export async function lakeBus(over: { tenants?: unknown[]; enabled?: boolean } =
   const logs: Record<string, unknown>[] = [];
   const usage = new MemoryConnectorUsageStore();
   const ctx: Partial<ToolContext> = { purpose: 'clinical', instanceClass: 'space', evaluation: false, instanceTrial: false, regularMember: true, config: { toolAllowlist: { member: LAKE_TOOLS }, defaultScope: 'space' } };
-  const bus = new ToolBusService({
-    contexts: {
+  const inner: ToolContextSource = {
       lookup: async () => ({
         ctx: { tenantId: T, memberId: MEMBER, spaceId: 'space-1', sessionId: 'session-1', instanceId: INSTANCE, parentSessionId: null },
         purpose: 'clinical',
@@ -68,7 +72,11 @@ export async function lakeBus(over: { tenants?: unknown[]; enabled?: boolean } =
         config: {},
         ...ctx,
       }) as ToolContext,
-    },
+  };
+  const bus = new ToolBusService({
+    // Spec 039: the personal listener's context checks when asked (personal credentials only there).
+    contexts: over.listener === 'personal' ? listenerContexts(inner, 'personal', { record: (e) => void audits.push(e) }, (e) => void logs.push(e)) : inner,
+    ...(over.rateLimiter === undefined ? {} : { rateLimiter: over.rateLimiter }),
     credentials: { verify: refuse, hashOf: (token: string) => credentialHash(token) } as never,
     tenancy: { principal: refuse, assertCanEnterSpace: refuse } as never,
     sessions: { get: refuse },
