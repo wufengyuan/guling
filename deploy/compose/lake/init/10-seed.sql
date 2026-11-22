@@ -20,10 +20,11 @@ begin
     base := case ds when 'demo1' then 10000000 else 20000000 end;
     perform setseed(case ds when 'demo1' then 0.27 else 0.72 end);
     insert into std.patient (dataset, patient_key, pid, name, sex, birth_year, care_team, special_flag)
-    select ds, 'SYN' || (base + i)::text, 0, '测试' || stems[1 + (i % 10)] || lpad((i % 100)::text, 2, '0'),
+    select ds, 'SYN' || (base + i)::text, -i, '测试' || stems[1 + (i % 10)] || lpad((i % 100)::text, 2, '0'),
            case when random() < 0.5 then '男' else '女' end, 1940 + floor(random() * 66)::integer, i % 3, random() < 0.03
       from generate_series(1, 2000) i;
-    -- The pseudonym: the rank in a seeded random permutation (never derived from the record number).
+    -- The pseudonym: the rank in a seeded random permutation (never derived from the record number). The insert above
+    -- holds distinct negative placeholders (unique (dataset, pid) is checked per row), replaced here by ranks 1..2000.
     update std.patient p set pid = s.rn
       from (select patient_key, row_number() over (order by random()) as rn from std.patient where dataset = ds) s
      where p.patient_key = s.patient_key;
