@@ -1,4 +1,4 @@
-export { CREDENTIAL_HEADER, credentialLabel, startToolServer, type ContractToolServer, type ToolCallRecord } from './tool-server.ts';
+export { CREDENTIAL_HEADER, credentialLabel, markedText, markedValues, startToolServer, type ContractToolServer, type ToolCallRecord } from './tool-server.ts';
 export { FAKE_NATIVE_WRITE, FakeKernelAdapter, fakeBaseRows, instructionChain, type FakeKernelOptions } from './fake-kernel.ts';
 export { newCredential, runContractSuite, type ContractFactory, type ContractRig } from './suite.ts';
 /**

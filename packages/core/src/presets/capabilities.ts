@@ -8,7 +8,7 @@ export type PresetUnavailableReason = 'route-unsupported' | 'instructions-unsupp
 export function presetUnavailableReason(caps: KernelCapabilities, defaultModel: string, routes: { orchestrator?: string }): PresetUnavailableReason | undefined {
   // Every preset session uses the server-rendered instruction file: the kernel must read the chain and declare its budget.
   if (!caps.instructionFiles || caps.instructionBudgetBytes === undefined) return 'instructions-unsupported';
-  // perSessionModel is still a required capability (spec 024 AC1 plans to drop it): unreachable today, kept for then.
+  // Spec 024 AC1: perSessionModel is no longer required; a kernel without it cannot route a preset orchestrator.
   if (routes.orchestrator !== undefined && routes.orchestrator !== defaultModel && !caps.perSessionModel) return 'route-unsupported';
   return undefined;
 }

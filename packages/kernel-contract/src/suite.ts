@@ -5,9 +5,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { KernelProfile, missingCapabilities, withInstanceSecrets, type HarnessEvent, type PermissionHandler, type KernelAdapter, type KernelDriver, type LaunchPlan, type StdioChannel, type ToolMount } from '@guling/kernel-port';
+import { KernelProfile, executorModelRouting, missingCapabilities, withInstanceSecrets, type HarnessEvent, type PermissionHandler, type KernelAdapter, type KernelDriver, type LaunchPlan, type StdioChannel, type ToolMount } from '@guling/kernel-port';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
-import { CREDENTIAL_HEADER, credentialLabel, startToolServer, type ContractToolServer } from './tool-server.ts';
+import { CREDENTIAL_HEADER, credentialLabel, markedValues, startToolServer, type ContractToolServer } from './tool-server.ts';
 
 export interface ContractFactory {
   adapter: KernelAdapter;
@@ -377,6 +377,105 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
       );
       expect(outcomes.filter(Boolean).length).toBeGreaterThanOrEqual(19);
       await driver.shutdown();
+    });
+
+    // ── Spec 024 AC18 / AC21 / AC32: executor sessions on an executor pool instance (ADR-0014 baseline, its own profile) ──
+    describe('REQ-KER-003 执行者会话（执行者池实例）', () => {
+      let pool: { driver: KernelDriver; channel: StdioChannel; plan: LaunchPlan } | undefined;
+      let poolProfile: KernelProfile;
+      beforeAll(async () => {
+        // The pool instance's profile lists only the execution model (design revision 1): its default is that model.
+        poolProfile = KernelProfile.parse({ modelGateway: { baseUrl: rig.sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: EXEC, contextWindow: 131072 }], defaultModel: EXEC } });
+        const id = `contract-x-${randomBytes(3).toString('hex')}`;
+        const plan = withInstanceSecrets(factory.adapter.plan({ instanceId: id, profile: poolProfile }), keyFor(id));
+        const ch = await factory.launch(plan, SECRETS);
+        pool = { driver: await factory.adapter.connect(ch, poolProfile), channel: ch, plan };
+      });
+      afterAll(async () => {
+        await pool?.driver.shutdown().catch(() => undefined);
+      });
+      const execDir = () => {
+        const dir = join(rig.workspace, '..', `exec-${randomBytes(4).toString('hex')}`);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, profile.instructionRootMarker), '');
+        writeFileSync(join(dir, 'AGENTS.md'), 'EXECUTOR-FIXED-CONTRACT');
+        return dir;
+      };
+
+      it('REQ-KER-003 执行者会话：并发开子会话、互不影响', async () => {
+        expect(executorModelRouting(factory.adapter.capabilities)).not.toBe('none');
+        const parentCred = newCredential();
+        const parent = await rig.driver.openSession({ workingDirectory: userDir('u1'), toolMounts: rig.mount(parentCred) });
+        // The parent's tool call is still pending while the child is opened on the pool instance.
+        const pending = rig.driver.prompt(parent.sessionId, `[[call:${factory.adapter.mountedToolName(MOUNT, 'slow')} {"ms":3000}]] parent-pending`);
+        await new Promise((r) => setTimeout(r, 300));
+        const childCred = newCredential();
+        const child = await pool!.driver.openSession({ workingDirectory: execDir(), toolMounts: rig.mount(childCred), ...(factory.adapter.capabilities.perSessionModel ? { model: EXEC } : {}) });
+        const before = rig.tools.calls.length;
+        expect((await pool!.driver.prompt(child.sessionId, `${whoami()} child-exec`)).stopReason).toBe('end_turn');
+        expect(lastRequestFor(rig.sim, 'child-exec')?.body.model).toBe(EXEC);
+        expect(rig.tools.calls.slice(before).filter((c) => c.tool === 'whoami').map((c) => c.credential)).toEqual([childCred]);
+        // Cancelling the child stops only the child; closing it leaves the parent usable.
+        const childSlow = pool!.driver.prompt(child.sessionId, `[[call:${factory.adapter.mountedToolName(MOUNT, 'slow')} {"ms":20000}]]`);
+        await new Promise((r) => setTimeout(r, 500));
+        await pool!.driver.cancel(child.sessionId);
+        expect((await childSlow).stopReason).toBe('cancelled');
+        expect((await pending).stopReason).toBe('end_turn');
+        await pool!.driver.closeSession(child.sessionId);
+        expect((await rig.driver.prompt(parent.sessionId, '[[say:parent-after-child]]')).stopReason).toBe('end_turn');
+        await rig.driver.closeSession(parent.sessionId);
+      });
+
+      it('REQ-KER-003 执行者会话：不指定模型时只用池实例的缺省模型', async () => {
+        const s = await pool!.driver.openSession({ workingDirectory: execDir(), toolMounts: rig.mount(newCredential()) });
+        const from = rig.sim.requests.length;
+        await pool!.driver.prompt(s.sessionId, '[[say:pool-default]] pool-default');
+        const models = rig.sim.requests.slice(from).filter((r) => JSON.stringify(r.body).includes('pool-default')).map((r) => r.body.model);
+        expect(models.length).toBeGreaterThan(0);
+        expect(new Set(models)).toEqual(new Set([EXEC]));
+        await pool!.driver.closeSession(s.sessionId);
+      });
+
+      it('REQ-KER-003 执行者会话：标记在长上下文中保持原样（取数上限 48 KiB，生产 contextWindow）', async () => {
+        const s = await pool!.driver.openSession({ workingDirectory: execDir(), toolMounts: rig.mount(newCredential()) });
+        const tool = factory.adapter.mountedToolName(MOUNT, 'marked');
+        const from = rig.sim.requests.length;
+        const calls = [0, 1, 2, 3].map((i) => `[[call:${tool} {"i":${i},"kib":12}]]`).join(' ');
+        expect((await pool!.driver.prompt(s.sessionId, `${calls} [[say:marked-done]] marked-run`)).stopReason).toBe('end_turn');
+        const requests = rig.sim.requests.slice(from).filter((r) => JSON.stringify(r.body).includes('marked-run'));
+        // Request j (j ≥ 1) follows tool results 0 … j−1: each must still carry every marker and marked value verbatim.
+        let checked = 0;
+        for (const [j, r] of requests.entries()) {
+          const body = JSON.stringify(r.body);
+          for (let i = 0; i < Math.min(j, 4); i++) {
+            for (const v of markedValues(i, 12)) expect(body.includes(`⟦L3⟧${v}⟦/L3⟧`), `request ${j} value ${v}`).toBe(true);
+            checked++;
+          }
+        }
+        expect(checked).toBeGreaterThanOrEqual(4);
+        await pool!.driver.closeSession(s.sessionId);
+      });
+
+      it('REQ-KER-003 共享基线实例同时挂载 guling 与数据挂载', async () => {
+        const data = await startToolServer({ toolNames: ['syn_query', 'syn_count'] });
+        try {
+          const dataMount: ToolMount = { name: 'synth-data', url: data.url, headers: { [CREDENTIAL_HEADER]: newCredential() } };
+          const s = await pool!.driver.openSession({ workingDirectory: execDir(), toolMounts: [...rig.mount(newCredential()), dataMount] });
+          await pool!.driver.prompt(s.sessionId, '[[say:dual-mount]] dual-mount');
+          const seen = toolNames(lastRequestFor(rig.sim, 'dual-mount')!.body);
+          for (const t of ['whoami', 'slow']) expect(seen).toContain(factory.adapter.mountedToolName(MOUNT, t));
+          for (const t of ['syn_query', 'syn_count']) expect(seen).toContain(factory.adapter.mountedToolName('synth-data', t));
+          const prefixes = [factory.adapter.mountedToolName(MOUNT, ''), factory.adapter.mountedToolName('synth-data', '')];
+          expect(seen.filter((t) => !prefixes.some((p) => t.startsWith(p)) && !factory.adapter.nativeTools.includes(t))).toEqual([]);
+          await pool!.driver.prompt(s.sessionId, `[[call:${factory.adapter.mountedToolName('synth-data', 'syn_count')} {}]]`);
+          expect(data.calls.map((c) => c.tool)).toEqual(['syn_count']);
+          // No third-party row: the pool instance's plan is the baseline composition (the data mount exists only per session).
+          expect(JSON.stringify(pool!.plan.files)).not.toContain('synth-data');
+          await pool!.driver.closeSession(s.sessionId);
+        } finally {
+          await data.close();
+        }
+      });
     });
 
     it('REQ-SES-006 实例退出时上报 instance.exited 且挂起调用失败', async () => {

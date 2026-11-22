@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HarnessEvent, KernelError, KernelProfile, LaunchPlan, isKernelError, missingCapabilities, withInstanceSecrets } from '../src/index.ts';
+import { HarnessEvent, KernelError, KernelProfile, LaunchPlan, REQUIRED_CAPABILITIES, executorModelRouting, isKernelError, missingCapabilities, withInstanceSecrets, type KernelCapabilities } from '../src/index.ts';
 
 describe('REQ-KER-001 内核契约', () => {
   it('rejects launch plans with absolute or escaping paths', () => {
@@ -21,13 +21,27 @@ describe('REQ-KER-001 内核契约', () => {
     expect(event.type).toBe('kernel.unknown');
   });
 
+  it('REQ-KER-003 executorModelRouting：none / shared / per-session；perSessionModel 不再是必需能力', () => {
+    const caps = (over: Partial<KernelCapabilities>): KernelCapabilities => ({
+      perSessionWorkingDirectory: true, contextPropagation: 'session-tool-headers', perSessionModel: true, cancel: true, resume: true, externalPermissionRequests: true,
+      subagentsInheritSessionTools: false, instructionFiles: true, healthCheck: false, personalComposition: false, profilePreparation: 'none', externalProfileDir: 'none',
+      permissionForwarding: false, authoringComposition: false, ...over,
+    });
+    expect(executorModelRouting(caps({}))).toBe('per-session');
+    expect(executorModelRouting(caps({ perSessionModel: false }))).toBe('shared');
+    expect(executorModelRouting(caps({ cancel: false }))).toBe('none');
+    expect(executorModelRouting(caps({ contextPropagation: 'context-plugin' }))).toBe('none');
+    expect(Object.keys(REQUIRED_CAPABILITIES)).not.toContain('perSessionModel');
+    expect(missingCapabilities(caps({ perSessionModel: false }))).toEqual([]);
+  });
+
   it('reports missing required capabilities', () => {
     expect(
       missingCapabilities({
         perSessionWorkingDirectory: true,
         contextPropagation: 'session-tool-headers',
         perSessionModel: false,
-        cancel: true,
+        cancel: false,
         resume: true,
         externalPermissionRequests: true,
         subagentsInheritSessionTools: false,
@@ -39,7 +53,7 @@ describe('REQ-KER-001 内核契约', () => {
         permissionForwarding: false,
         authoringComposition: false,
       }),
-    ).toEqual(['perSessionModel']);
+    ).toEqual(['cancel']);
   });
 
   it('REQ-MOD-001 instance secrets must be named in secretEnv, never in env, with a narrow value alphabet (spec 013 AC2)', () => {

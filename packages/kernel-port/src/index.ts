@@ -1,4 +1,4 @@
-export { KernelCapabilities, KernelDescriptor, REQUIRED_CAPABILITIES, authoringPrerequisitesMissing, missingCapabilities } from './capabilities.ts';
+export { KernelCapabilities, KernelDescriptor, REQUIRED_CAPABILITIES, authoringPrerequisitesMissing, executorModelRouting, missingCapabilities, type ExecutorModelRouting } from './capabilities.ts';
 export { KernelProfile, ModelSpec, ToolMount, type KernelProfileInput } from './profile.ts';
 export { INSTANCE_ROOT_TOKEN, LaunchPlan, withInstanceSecrets, type AdapterLaunchPlan, type LaunchPlanInput, type StdioChannel } from './launch.ts';
 export { HarnessEvent, SKILL_NAME, TOOL_TITLE_MAX, type HarnessEventType } from './events.ts';

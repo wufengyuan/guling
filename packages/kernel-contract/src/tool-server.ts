@@ -27,6 +27,18 @@ export function credentialLabel(credential: string | undefined): string {
   return credential === undefined ? 'none' : `sha-${createHash('sha256').update(credential).digest('hex').slice(0, 8)}`;
 }
 
+/** The synthetic values `marked` returns for call `i` (also used by the assertions). */
+export function markedValues(i: number, kib: number): string[] {
+  const one = `⟦L3⟧SYN-L3-${i}-0000⟦/L3⟧ `.length;
+  const n = Math.max(1, Math.floor((kib * 1024) / (one * 3)));
+  return Array.from({ length: n }, (_, k) => `SYN-L3-${i}-${String(k).padStart(4, '0')}`);
+}
+
+/** `{"rows":[…]}`-like text whose values are each wrapped in L3 markers. */
+export function markedText(i: number, kib: number): string {
+  return JSON.stringify({ rows: markedValues(i, kib).map((v) => ({ name: `⟦L3⟧${v}⟦/L3⟧` })) });
+}
+
 function headerOf(req: IncomingMessage): string | undefined {
   const value = req.headers[CREDENTIAL_HEADER];
   return Array.isArray(value) ? value[0] : value;
@@ -51,6 +63,11 @@ function buildServer(credential: string | undefined, calls: ToolCallRecord[], to
   server.registerTool('lookup_patient', { description: '按句柄查询合成患者', inputSchema: { handle: z.string() } }, async ({ handle }) => {
     calls.push({ tool: 'lookup_patient', credential, args: { handle } });
     return { content: [{ type: 'text', text: `patient ${handle} visible to ${credentialLabel(credential)}` }] };
+  });
+  // Spec 024 AC18: a tool result carrying L3-marked synthetic values (`⟦L3⟧SYN-L3-<i>-<k>⟦/L3⟧`), about `kib` KiB of text.
+  server.registerTool('marked', { description: '返回带 L3 标记的合成值（测试标记在长上下文中保持原样）', inputSchema: { i: z.number(), kib: z.number() } }, async ({ i, kib }) => {
+    calls.push({ tool: 'marked', credential, args: { i, kib } });
+    return { content: [{ type: 'text', text: markedText(i, kib) }] };
   });
   server.registerTool('slow', { description: '等待指定毫秒（测试取消）', inputSchema: { ms: z.number() } }, async ({ ms }, extra) => {
     calls.push({ tool: 'slow', credential, args: { ms } });

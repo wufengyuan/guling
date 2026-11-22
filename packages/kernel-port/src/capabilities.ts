@@ -16,7 +16,10 @@ export const KernelCapabilities = z.object({
   perSessionWorkingDirectory: z.boolean(),
   /** How the per-session context token reaches the tool bus (ADR-0010). */
   contextPropagation: z.enum(['session-tool-headers', 'context-plugin']),
-  /** Sessions can switch model independently (ADR-0012 executor sessions need this). */
+  /**
+   * Sessions can switch model independently. Only executor sessions use it (root sessions never name a model): `false`
+   * runs executors in the "全域内" degraded form on the executor pool instance's default model (ADR-0029, spec 024 AC1).
+   */
   perSessionModel: z.boolean(),
   cancel: z.boolean(),
   /**
@@ -76,7 +79,6 @@ export function authoringPrerequisitesMissing(caps: KernelCapabilities): string[
 /** Minimum capabilities the platform requires to start (fail fast otherwise). */
 export const REQUIRED_CAPABILITIES: Partial<KernelCapabilities> = {
   perSessionWorkingDirectory: true,
-  perSessionModel: true,
   cancel: true,
   instructionFiles: true,
 };
@@ -85,4 +87,13 @@ export function missingCapabilities(caps: KernelCapabilities, required: Partial<
   return Object.entries(required)
     .filter(([key, value]) => caps[key as keyof KernelCapabilities] !== value)
     .map(([key]) => key);
+}
+
+/** How executor sessions get their model (spec 024 AC1); judged on capabilities only, never on a version number. */
+export type ExecutorModelRouting = 'per-session' | 'shared' | 'none';
+
+/** ADR-0012 / ADR-0029: executor sessions need cancel and per-session tool headers; per-session model decides the form. */
+export function executorModelRouting(caps: KernelCapabilities): ExecutorModelRouting {
+  if (!caps.cancel || caps.contextPropagation !== 'session-tool-headers') return 'none';
+  return caps.perSessionModel ? 'per-session' : 'shared';
 }
