@@ -299,3 +299,18 @@ describe('REQ-DP-002 已交出 L3 的执行者所在池实例的出域请求被�
     expect((await plain.svc.route(await plain.svc.authorize(plain.bearer), 'exec-m')).egress).toBe(true);
   });
 });
+
+describe('REQ-MOD-002 只限域内的实例使用两层都在域内的目录模型（规格 043 修订 2026-11-23）', () => {
+  it('REQ-MOD-002 创作与只限域内的个人实例：域内目录模型照路由使用；出域、伪装与带密钥的模型仍改投本地缺省', async () => {
+    for (const facts of [{ instanceClass: 'authoring' as const }, { instanceClass: 'personal' as const, domainOnly: true }]) {
+      const { svc, bearer, audits } = setup({ facts });
+      const auth = await svc.authorize(bearer);
+      expect(await svc.route(auth, 'local-a')).toMatchObject({ backend: 'ollama', backendModel: 'qwen2.5:7b', egress: false, rerouted: false, keyRef: null });
+      expect(audits.filter((a) => a.type === 'egress.rerouted')).toHaveLength(0);
+      for (const model of ['cloud-a', 'disguised', 'keyed', 'nowhere']) {
+        expect(await svc.route(auth, model)).toMatchObject({ backend: 'sim', backendModel: 'sim-orchestrator', egress: false, rerouted: true });
+      }
+      expect(audits.filter((a) => a.type === 'egress.rerouted')).toHaveLength(4);
+    }
+  });
+});

@@ -382,6 +382,14 @@ export class ModelGatewayService {
     // asks for. Audited before the request goes on (ADR-0016: an audit failure refuses).
     if (auth.domainOnly === true) {
       if (!auth.models.includes(model)) throw new GatewayError(403, 'model_not_allowed', '该模型未分配给本空间');
+      // Spec 043 revision (2026-11-23): a catalog model that is in the domain on both layers (backend `egress: false`,
+      // catalog flag false) and needs no key is used as routed — the request still never leaves the domain. Anything else
+      // (egress on either layer, a keyed backend, a missing row or backend) is rerouted to the local default as before.
+      const own = await this.deps.routes.get(auth.tenantId, model);
+      const ownBackend = own === undefined ? undefined : this.deps.backends.get(own.backend);
+      if (own !== undefined && !own.egress && own.keyRef === null && ownBackend?.egress === false && (ownBackend.auth ?? 'none') === 'none') {
+        return this.domainOnlyCheck(auth, { model, backend: own.backend, backendModel: own.backendModel, egress: false, rerouted: false, keyRef: null });
+      }
       try {
         await this.deps.audit.record({ type: 'egress.rerouted', tenantId: auth.tenantId, actor: 'system', target: auth.instanceId, after: { instanceId: auth.instanceId, model, reason: 'domain-only' } });
       } catch {
