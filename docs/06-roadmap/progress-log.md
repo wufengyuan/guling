@@ -2,6 +2,19 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-23 · 原型期待办（验证）
+
+演示栈已从 main（ced7f97）起栈并保持运行；演示路径的浏览器端到端（multiuser-demo、dsh-workbench、plugins、authoring、data-plugin、admin-console）全部通过，`stack:smoke` 73 / 76。以下为按用户决定暂停、尚未处理的验证项（日志 `.tmp/verify-p1/logs/`）：
+
+- **冒烟**：`supervisorInjectionCheck` 前提不成立（合成临床连接器不回显参数、草稿备注按设计不返回；需要在本地合成数据加一个标记行，待决定）；`executorCheck`（规格 024，"in-domain: undefined mode undefined"）未查；`egressCheck` 在并发批中偶发失败，单独运行通过。
+- **起栈**：全新数据卷上第一次 `stack:up` 常因 seaweedfs 重启后的超时失败，第二次通过。
+- **e2e**：冒烟之后立即跑 e2e 会撞上每地址登录限流（容量 10、每 6 s 补 1），出现 429；间隔后重跑通过。
+- **隔离（未完成全量）**：上一轮全量（1c90947）余 15 项失败，均与规格 024 的 0039–0045 有关——`grants` 数据平面矩阵缺 `executor_tasks`、`executor-not-in-pool`（data-plugins / personal-instances / handle-disclosures 的种子）、`executor` 保留期用例（`tenants_session_retention_days_check`）、`legacy-read` 中不存在的 `parent_session_id` 列、`break-glass` / `space-grants` 的 `rec_rows` 判定；之后的全量运行按决定中止。
+- **文档门禁**：0043–0045 之后数据字典过期（需在栈上 `pnpm db:docs`）；`pnpm check` 未在最新 main 上重跑。
+- **契约 / 升级检查**：`kernel:check 0.2.2-rc.2` 每次全量都有不同用例在负载下超时（单独运行通过）；rc.2 `data-mounts` 偶发失败（固定端口 127.0.0.1:3000 被占用时）。
+- **迁移号**：规格 024 的部署缺口用了 0042（server 对 `sessions.parent_session_id` 的 insert），待协调者确认。
+- **任务未勾选**：047 T011、048 T011、049 T010、050 T009 / T012、021 T023；镜像检查与基准（`bench:pep`、`bench:egress`）按决定未做。
+
 ## 2026-11-23 · 用户决定：进入原型期，暂停 P2–P7
 
 - **决定**：用户认为进度不可见、无法及时纠偏。即日起按 CLAUDE.md"当前工作方式：原型期"推进：先做可见功能；每完成一个可见功能即演示并等待反馈；审查、验证与文档同步从简，集中到里程碑；安全加固与上线任务（P2–P7）推后。
