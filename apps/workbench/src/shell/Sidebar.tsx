@@ -5,7 +5,7 @@ import { Dropdown, Input, Tooltip } from 'antd';
 import { useState, type ReactNode } from 'react';
 import type { Me, Session } from '../api/client.ts';
 import { SessionList } from '../components/SessionList.tsx';
-import { IconApps, IconConsole, IconFactory, IconFolder, IconLogo, IconPlugin, IconPlusCircle, IconSearch, IconSettings, IconSidebar } from '../components/icons.tsx';
+import { IconApps, IconClock, IconConsole, IconFactory, IconFolder, IconLogo, IconPlugin, IconPlusCircle, IconSearch, IconSettings, IconSidebar } from '../components/icons.tsx';
 import { formatUntil } from '../components/time.ts';
 import { zh } from '../i18n/zh.ts';
 
@@ -16,7 +16,7 @@ export interface SidebarProps {
   spaceId: string | undefined;
   sessions: Session[];
   selectedSessionId: string | undefined;
-  active: 'chat' | 'plugins' | 'factory' | 'console' | 'settings';
+  active: 'chat' | 'plugins' | 'automation' | 'factory' | 'console' | 'settings';
   now: number;
   canFactory: boolean;
   canConsole: boolean;
@@ -24,6 +24,7 @@ export interface SidebarProps {
   onCollapse(): void;
   onNewSession(): void;
   onPlugins(): void;
+  onAutomation(): void;
   onDiscover(): void;
   onCreatePlugin?: () => void;
   createPluginDisabledReason?: string;
@@ -104,6 +105,7 @@ export function Sidebar(p: SidebarProps) {
         <kbd>{S.newSessionKey}</kbd>
       </button>
       <NavItem icon={<IconPlugin />} label={zh.wb.nav.plugins} active={p.active === 'plugins'} onClick={p.onPlugins} testId="nav-plugins" />
+      <NavItem icon={<IconClock />} label="自动化任务" active={p.active === 'automation'} onClick={p.onAutomation} testId="nav-automation" />
       {p.canFactory ? <NavItem icon={<IconFactory />} label={S.factory} active={p.active === 'factory'} onClick={p.onFactory} testId="nav-factory" /> : null}
       {p.canConsole ? <NavItem icon={<IconConsole />} label={S.console} active={p.active === 'console'} onClick={p.onConsole} testId="nav-console" /> : null}
       <Dropdown trigger={['click']} placement="bottomLeft" menu={{ items: moreItems }}>

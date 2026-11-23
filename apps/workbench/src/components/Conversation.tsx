@@ -1,6 +1,6 @@
 import { Sender } from '@ant-design/x';
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Empty, Switch, message } from 'antd';
+import { Alert, Dropdown, Empty, Switch, Tooltip, message } from 'antd';
 import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ApiError, api, type Session } from '../api/client.ts';
 import { market, type SessionSkill } from '../api/market.ts';
@@ -9,6 +9,45 @@ import { zh } from '../i18n/zh.ts';
 import { reduceEvents } from '../timeline/model.ts';
 import { useRevealView } from '../reveal/context.tsx';
 import { HiddenEvents, MarkView, TurnView, type TurnExtras } from './Timeline.tsx';
+import { IconPlus, IconShield } from './icons.tsx';
+
+/**
+ * Spec 042 2026-11-23 (DSH composer): "+" (insert a skill; attachments later), the permission mode, the model of the
+ * session's route, and the round send button (Sender's own).
+ */
+function ComposerFoot(p: { personal: boolean; onSkill(): void; model?: { name: string; egress: boolean }; permissionMode?: string }) {
+  return (
+    <div className="gl-composer-foot" data-testid="composer-foot">
+      <Dropdown
+        trigger={['click']}
+        menu={{
+          items: [
+            { key: 'skill', label: '插入 skill', disabled: !p.personal, onClick: p.onSkill },
+            { key: 'file', label: '添加附件（即将提供）', disabled: true },
+          ],
+        }}
+      >
+        <button type="button" className="gl-round-btn" aria-label="添加" data-testid="composer-plus">
+          <IconPlus size={16} />
+        </button>
+      </Dropdown>
+      <Tooltip title={p.personal ? '工具在你的个人实例沙箱中运行，文件改动只在你的工作区内' : '只使用古灵登记的工具，写操作需要审批'}>
+        <span className="gl-chip" data-testid="permission-mode">
+          <IconShield size={12} />
+          {p.permissionMode ?? (p.personal ? '工作区内修改' : '写操作需审批')}
+        </span>
+      </Tooltip>
+      <span style={{ flex: 1 }} />
+      {p.model !== undefined ? (
+        <Tooltip title={p.model.egress ? '该模型可能在域外，请求经出域网关复核' : '域内模型，请求不离开本单位'}>
+          <span className="gl-meta" data-testid="composer-model">
+            {p.model.name} · {p.model.egress ? zh.preset.mayEgress : zh.preset.inDomain}
+          </span>
+        </Tooltip>
+      ) : null}
+    </div>
+  );
+}
 
 const MENU_MAX = 50;
 
@@ -25,7 +64,7 @@ export function filterSkills(skills: readonly SessionSkill[], query: string): Se
  * (name, description, plugin title), the composer is DSH-style with a status line; `trace` (the header's "轨迹" tab) shows
  * every event; without it the "显示全部事件" switch stays in the record. `welcome` is shown before the first turn.
  */
-export function Conversation(props: { session: Session; events: SessionEvent[]; selectedTool: string | undefined; onSelectTool(id: string): void; onSkillsLoaded?: (skills: SessionSkill[]) => void; trace?: boolean; welcome?: string; banner?: ReactNode; hideDomainOnlyNotice?: boolean } & TurnExtras) {
+export function Conversation(props: { session: Session; events: SessionEvent[]; selectedTool: string | undefined; onSelectTool(id: string): void; onSkillsLoaded?: (skills: SessionSkill[]) => void; trace?: boolean; welcome?: string; banner?: ReactNode; hideDomainOnlyNotice?: boolean; model?: { name: string; egress: boolean }; permissionMode?: string } & TurnExtras) {
   const timeline = useMemo(() => reduceEvents(props.events), [props.events]);
   const reveal = useRevealView();
   const [text, setText] = useState('');
@@ -116,6 +155,7 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
               {...(props.onOpenSkill === undefined ? {} : { onOpenSkill: props.onOpenSkill })}
               {...(props.renderPermission === undefined ? {} : { renderPermission: props.renderPermission })}
               {...(props.renderTrial === undefined ? {} : { renderTrial: props.renderTrial })}
+              sessionId={props.session.id}
             />
           ) : (
             <MarkView key={`m${r.mark.seq}`} mark={r.mark} />
@@ -164,11 +204,25 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
               {skills.data?.partial ? <div className="gl-meta" style={{ padding: '4px 10px' }}>{zh.wb.skills.partial}</div> : null}
             </div>
           ) : null}
-          <Sender value={text} onChange={(v) => setText(v)} onSubmit={(v) => void send(v)} loading={running} onCancel={() => void cancel()} placeholder={zh.placeholder} />
-          <div className="gl-status-line" data-testid="status-line">
-            {zh.shell.rounds(timeline.turns.length)}
-            {lastUsage?.used !== undefined && lastUsage.size ? ` · ${zh.shell.context(Math.round((lastUsage.used / lastUsage.size) * 100))}` : ''}
-          </div>
+          <Sender
+            value={text}
+            onChange={(v) => setText(v)}
+            onSubmit={(v) => void send(v)}
+            loading={running}
+            onCancel={() => void cancel()}
+            placeholder={zh.placeholder}
+            autoSize={{ minRows: 2, maxRows: 8 }}
+            // Spec 042 2026-11-23 (DSH composer): "+" (insert a skill; attachments later), the permission mode, the model
+            // of the session's route, and the round send button (Sender's own).
+            footer={<ComposerFoot personal={personal} onSkill={() => setText('/')} {...(props.model === undefined ? {} : { model: props.model })} {...(props.permissionMode === undefined ? {} : { permissionMode: props.permissionMode })} />}
+          />
+          {timeline.turns.length > 0 ? (
+            <div className="gl-status-line" data-testid="status-line">
+              {zh.shell.rounds(timeline.turns.length)}
+              {lastUsage?.used !== undefined ? ` · ${lastUsage.used.toLocaleString('zh-CN')} tok` : ''}
+              {lastUsage?.used !== undefined && lastUsage.size ? ` · ${zh.shell.context(Math.round((lastUsage.used / lastUsage.size) * 100))}` : ''}
+            </div>
+          ) : null}
         </div>
       )}
     </div>

@@ -80,3 +80,15 @@ export const IconLogo = ({ size = 22 }: { size?: number }) => (
     <path d="M12 12h4" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
   </svg>
 );
+export const IconThumbUp = (p: P) => (
+  <svg {...base(p)}><path d="M7 11v9H4.5A1.5 1.5 0 0 1 3 18.5v-6A1.5 1.5 0 0 1 4.5 11zM7 11l4-7a2 2 0 0 1 2 2v4h5.2a2 2 0 0 1 2 2.3l-1.1 6.5a2 2 0 0 1-2 1.7H7" /></svg>
+);
+export const IconThumbDown = (p: P) => (
+  <svg {...base(p)}><path d="M17 13V4h2.5A1.5 1.5 0 0 1 21 5.5v6a1.5 1.5 0 0 1-1.5 1.5zM17 13l-4 7a2 2 0 0 1-2-2v-4H5.8a2 2 0 0 1-2-2.3l1.1-6.5a2 2 0 0 1 2-1.7H17" /></svg>
+);
+export const IconShare = (p: P) => (
+  <svg {...base(p)}><circle cx="18" cy="5.5" r="2.5" /><circle cx="6" cy="12" r="2.5" /><circle cx="18" cy="18.5" r="2.5" /><path d="m8.2 10.8 7.6-4M8.2 13.2l7.6 4" /></svg>
+);
+export const IconClock = (p: P) => (
+  <svg {...base(p)}><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></svg>
+);

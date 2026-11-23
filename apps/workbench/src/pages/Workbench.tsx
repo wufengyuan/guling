@@ -69,13 +69,18 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
     history.replaceState(null, '', formatRoute(r));
   }, []);
   const switchView = (v: 'workbench' | 'console' | 'factory', page?: string) => go(v === 'console' ? { view: 'console', ...(page ? { page } : {}) } : v === 'factory' ? { view: 'factory' } : { view: 'chat' });
+  const [spaceId, setSpaceId] = useState<string | undefined>(me.currentSpaceId ?? me.spaces[0]?.id);
+  const [sessionId, setSessionId] = useState<string | undefined>(() => (route.view === 'chat' ? route.session : undefined));
   useEffect(() => {
-    const onHash = () => setRoute(parseRoute(location.hash));
+    const onHash = () => {
+      const r = parseRoute(location.hash);
+      setRoute(r);
+      // A shared link (#/s/<id>) opens the session (only the member's own sessions are listed; others are not found).
+      if (r.view === 'chat' && r.session !== undefined) setSessionId(r.session);
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
-  const [spaceId, setSpaceId] = useState<string | undefined>(me.currentSpaceId ?? me.spaces[0]?.id);
-  const [sessionId, setSessionId] = useState<string>();
   const [creating, setCreating] = useState(false);
   const [requesting, setRequesting] = useState(false);
   const [selectedTool, setSelectedTool] = useState<string>();
@@ -130,6 +135,9 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
     }
   }, [stream.ended, onLogout, qc]);
   const session = sessions.data?.find((s) => s.id === sessionId);
+  // The space's agent routes: the composer shows the model of the session's agent (or the default).
+  const presets = useQuery({ queryKey: ['space-presets', session?.spaceId], queryFn: () => api.spacePresets(session!.spaceId), enabled: session !== undefined, retry: false, staleTime: 60_000 });
+  const route0 = (presets.data ?? []).find((p) => (session?.presetTitle ? p.title === session.presetTitle : p.name === 'default'))?.routes.orchestrator;
   const timeline = useMemo(() => reduceEvents(stream.events), [stream.events]);
   const tool = selectedTool === undefined ? undefined : timeline.turns.find((t) => t.tools.has(selectedTool))?.tools.get(selectedTool);
   const currentSpace = me.spaces.find((s) => s.id === spaceId);
@@ -349,7 +357,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       spaceId={spaceId}
       sessions={sessions.data ?? []}
       selectedSessionId={route.view === 'chat' || route.view === 'settings' ? sessionId : undefined}
-      active={view === 'factory' ? 'factory' : route.view === 'plugins' || route.view === 'plugin' ? 'plugins' : route.view === 'settings' ? 'settings' : 'chat'}
+      active={view === 'factory' ? 'factory' : route.view === 'automation' ? 'automation' : route.view === 'plugins' || route.view === 'plugin' ? 'plugins' : route.view === 'settings' ? 'settings' : 'chat'}
       now={now}
       canFactory={canFactory}
       canConsole={canManage}
@@ -357,6 +365,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       onCollapse={() => setSideCollapsed((v) => !v)}
       onNewSession={newSession}
       onPlugins={() => go({ view: 'plugins', tab: 'installed' })}
+      onAutomation={() => go({ view: 'automation' })}
       onDiscover={() => go({ view: 'plugins', tab: 'discover' })}
       {...(authoringEntry.enabled ? { onCreatePlugin: () => void authoringEntry.start() } : {})}
       {...(authoringEntry.reason === undefined ? {} : { createPluginDisabledReason: authoringEntry.reason })}
@@ -430,6 +439,12 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
     main = (
       <div style={{ display: 'grid', placeItems: 'center', flex: 1 }}>
         <Empty description={zh.noSpace} />
+      </div>
+    );
+  } else if (route.view === 'automation') {
+    main = (
+      <div style={{ display: 'grid', placeItems: 'center', flex: 1 }} data-testid="automation-page">
+        <Empty description={<><div style={{ fontWeight: 600 }}>自动化任务即将推出</div><div className="gl-meta">将来可以让 Agent 按计划或在事件发生时自动执行任务（只在你的个人实例与古灵的审批边界内）。</div></>} />
       </div>
     );
   } else if (route.view === 'plugins') {
@@ -509,6 +524,8 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
             trace={convTab === 'trace'}
             hideDomainOnlyNotice={domainOnly}
             {...(authoringSession ? { welcome: zh.authoring.welcome } : {})}
+            {...(route0 === undefined ? {} : { model: { name: route0.name, egress: route0.egress } })}
+            {...(personal && sessionInstance?.capabilityPolicy === 'personal-no-local-tools' ? { permissionMode: '只读工作区（本地工具关闭）' } : {})}
             banner={
               pendingRestart ? (
                 <div className="gl-banner" data-testid="session-restart-banner">
@@ -543,7 +560,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       <div className="gl-app">
         {sidebar}
         <main className="gl-main">
-          {route.view === 'plugins' || route.view === 'plugin' || view === 'factory' ? (
+          {route.view === 'plugins' || route.view === 'plugin' || route.view === 'automation' || view === 'factory' ? (
             <div className="gl-head" style={{ paddingTop: 8 }}>
               <span style={{ flex: 1 }} />
               {panelToggle}

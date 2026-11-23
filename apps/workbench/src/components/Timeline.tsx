@@ -3,7 +3,8 @@ import { Tag, Tooltip, message } from 'antd';
 import { useState, type ReactNode } from 'react';
 import { zh } from '../i18n/zh.ts';
 import { cleanReply, parseSkillLoad } from '../text/skillContent.ts';
-import { IconCopy } from './icons.tsx';
+import { IconCopy, IconShare, IconThumbDown, IconThumbUp } from './icons.tsx';
+import { SafeMarkdown } from './SafeMarkdown.tsx';
 import type { ExecutorView, Mark, PepView, Step, Timeline as TimelineModel, ToolCall, Turn } from '../timeline/model.ts';
 import { HandleText } from './HandleText.tsx';
 
@@ -131,6 +132,8 @@ export interface TurnExtras {
   onOpenSkill?: (name: string) => void;
   /** Spec 042 AC11: the in-conversation card of a forwarded kernel permission request. */
   renderPermission?: (step: Extract<Step, { kind: 'permission' }>) => ReactNode;
+  /** Spec 042 2026-11-23: the session (feedback is kept locally per session and turn; "分享" copies its link). */
+  sessionId?: string;
   /** Spec 043 AC6: the "试用" card of a plugin-manager install request in an authoring session. */
   renderTrial?: (step: Extract<Step, { kind: 'trial' }>) => ReactNode;
 }
@@ -181,6 +184,57 @@ export function ExecutorResult({ text }: { text: string }) {
         ))}
       </tbody>
     </table>
+  );
+}
+
+type Feedback = 'up' | 'down';
+const feedbackKey = (sessionId: string, seq: number) => `gl-feedback:${sessionId}:${seq}`;
+/** Like / dislike are recorded in this browser only for now (no server interface yet). */
+export function readFeedback(sessionId: string, seq: number): Feedback | undefined {
+  try {
+    const v = localStorage.getItem(feedbackKey(sessionId, seq));
+    return v === 'up' || v === 'down' ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** The link of a session ("分享"): it opens only for its own member (sessions are private; others get 404). */
+export const sessionLink = (sessionId: string) => `${location.origin}${location.pathname}#/s/${sessionId}`;
+
+const copy = (text: string, done: string) => void navigator.clipboard?.writeText(text).then(() => void message.success(done), () => undefined);
+
+function ReplyActions({ sessionId, seq, reply }: { sessionId: string | undefined; seq: number; reply: string }) {
+  const [fb, setFb] = useState<Feedback | undefined>(() => (sessionId === undefined ? undefined : readFeedback(sessionId, seq)));
+  const vote = (v: Feedback) => {
+    if (sessionId === undefined) return;
+    const next = fb === v ? undefined : v;
+    try {
+      if (next === undefined) localStorage.removeItem(feedbackKey(sessionId, seq));
+      else localStorage.setItem(feedbackKey(sessionId, seq), next);
+    } catch {
+      // storage unavailable: the choice stays on screen only
+    }
+    setFb(next);
+  };
+  return (
+    <>
+      <button type="button" className="gl-icon-btn" aria-label={zh.shell.copy} title={zh.shell.copy} onClick={() => copy(reply, zh.shell.copied)}>
+        <IconCopy size={14} />
+      </button>
+      {sessionId !== undefined ? (
+        <>
+          <button type="button" className={`gl-icon-btn${fb === 'up' ? ' is-on' : ''}`} aria-label="有帮助" title="有帮助" aria-pressed={fb === 'up'} onClick={() => vote('up')} data-testid="feedback-up">
+            <IconThumbUp size={14} />
+          </button>
+          <button type="button" className={`gl-icon-btn${fb === 'down' ? ' is-on' : ''}`} aria-label="没帮助" title="没帮助" aria-pressed={fb === 'down'} onClick={() => vote('down')} data-testid="feedback-down">
+            <IconThumbDown size={14} />
+          </button>
+          <button type="button" className="gl-icon-btn" aria-label="分享" title="复制会话链接（只有你本人能打开）" onClick={() => copy(sessionLink(sessionId), '已复制会话链接')} data-testid="share">
+            <IconShare size={14} />
+          </button>
+        </>
+      ) : null}
+    </>
   );
 }
 
@@ -309,20 +363,11 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
         </div>
       ) : null}
       <div className="gl-reply" data-testid="reply">
-        <HandleText text={reply} />
+        {/* Spec 042 2026-11-23: a finished reply is Markdown (restricted renderer, handles kept); streaming stays plain. */}
+        {turn.done ? <SafeMarkdown text={reply} breaks testId="reply-md" renderText={(t, k) => <HandleText key={k} text={t} />} /> : <HandleText text={reply} />}
       </div>
       <div className="gl-reply-foot">
-        {turn.done && reply !== '' ? (
-          <button
-            type="button"
-            className="gl-icon-btn"
-            aria-label={zh.shell.copy}
-            title={zh.shell.copy}
-            onClick={() => void navigator.clipboard?.writeText(reply).then(() => void message.success(zh.shell.copied), () => undefined)}
-          >
-            <IconCopy size={14} />
-          </button>
-        ) : null}
+        {turn.done && reply !== '' ? <ReplyActions sessionId={props.sessionId} seq={turn.seq} reply={reply} /> : null}
         {!turn.done ? <span>{zh.replying}</span> : null}
         {turn.stopReason && turn.stopReason !== 'end_turn' ? <Tag>{zh.stopReason[turn.stopReason] ?? turn.stopReason}</Tag> : null}
         {turn.failed ? <Tag color="error">{turn.failed}</Tag> : null}

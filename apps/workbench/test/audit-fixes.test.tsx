@@ -180,3 +180,59 @@ describe('规格 042 2026-11-23 提交到市场（P1-5）', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 3000 });
   });
 });
+
+describe('规格 042 2026-11-23 回复与输入框（DSH 式）', () => {
+  it('REQ-CH-008 回复按受限 Markdown 渲染，词内下划线保持原样，代码原样显示', async () => {
+    const { SafeMarkdown } = await import('../src/components/SafeMarkdown.tsx');
+    const { container } = renderWith(<SafeMarkdown breaks text={'工具 mcp__guling__kb 与 snake_case_name，_强调_ 与 **加粗**\n第二行 `a_b_c`\n\n```\nx__y <b>z</b>\n```'} />);
+    expect(container.textContent).toContain('mcp__guling__kb');
+    expect(container.textContent).toContain('snake_case_name');
+    expect(container.querySelectorAll('em').length).toBe(1);
+    expect(container.querySelector('em')!.textContent).toBe('强调');
+    expect(container.querySelector('strong')!.textContent).toBe('加粗');
+    expect(container.querySelector('code')!.textContent).toBe('a_b_c');
+    expect(container.querySelector('pre')!.textContent).toBe('x__y <b>z</b>');
+    expect(container.querySelector('b')).toBeNull();
+  });
+
+  it('REQ-CH-008 回复下有复制、赞、踩与分享；输入框下有加号、权限模式、模型与发送', async () => {
+    seq = 0;
+    localStorage.clear();
+    const write = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: write }, configurable: true });
+    const s = session({ instanceClass: 'personal' });
+    renderWith(
+      <Conversation
+        session={s as never}
+        selectedTool={undefined}
+        onSelectTool={() => undefined}
+        model={{ name: 'qwen-local', egress: false }}
+        events={[ev({ type: 'user.message', text: '问' }), ev({ type: 'message.delta', text: '**答**' }), ev({ type: 'usage', used: 2000, size: 100000 }), ev({ type: 'turn.end', stopReason: 'end_turn' })]}
+      />,
+    );
+    expect(screen.getByTestId('reply').querySelector('strong')!.textContent).toBe('答');
+    await userEvent.click(screen.getByTestId('feedback-up'));
+    expect(screen.getByTestId('feedback-up').getAttribute('aria-pressed')).toBe('true');
+    expect(localStorage.getItem(`gl-feedback:${s.id}:1`)).toBe('up');
+    await userEvent.click(screen.getByTestId('feedback-down'));
+    expect(localStorage.getItem(`gl-feedback:${s.id}:1`)).toBe('down');
+    await userEvent.click(screen.getByTestId('share'));
+    expect(write).toHaveBeenCalledWith(expect.stringContaining(`#/s/${s.id}`));
+    expect(screen.getByTestId('permission-mode').textContent).toContain('工作区内修改');
+    expect(screen.getByTestId('composer-model').textContent).toBe('qwen-local · 域内');
+    expect(screen.getByTestId('status-line').textContent).toBe('1 轮 · 2,000 tok · 上下文 2%');
+  });
+
+  it('REQ-CH-008 侧栏有自动化任务入口（即将推出），会话链接可直接打开', async () => {
+    const { parseRoute, formatRoute } = await import('../src/nav/route.ts');
+    const id = '55555555-5555-4555-8555-555555555555';
+    expect(parseRoute(`#/s/${id}`)).toEqual({ view: 'chat', session: id });
+    expect(formatRoute({ view: 'automation' })).toBe('#/automation');
+    vi.stubGlobal('EventSource', FakeEventSource);
+    mockApi({ 'GET /api/me': { body: me }, 'GET /api/approvals?status=pending': { body: [] }, 'GET /api/sessions': { body: [] } });
+    render(<App client={new QueryClient({ defaultOptions: { queries: { retry: false } } })} />);
+    await userEvent.click(await screen.findByTestId('nav-automation'));
+    expect((await screen.findByTestId('automation-page')).textContent).toContain('自动化任务即将推出');
+    expect(location.hash).toBe('#/automation');
+  });
+});
