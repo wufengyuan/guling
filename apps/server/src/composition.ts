@@ -518,8 +518,8 @@ export function remoteLauncher(secret: string, nonprod?: { hosts: Iterable<strin
             async remove(host: string, tenantId: string, executorId: string) {
               await (await work(host, 'DELETE', `/executor-work/${tenantId}/${executorId}`, undefined, [204])).body?.cancel();
             },
-            async purge(host: string, keep: readonly { tenantId: string; executorId: string }[], before: number) {
-              const res = await work(host, 'POST', '/executor-work/purge', { keep, before }, [200]);
+            async purge(host: string, keep: readonly { tenantId: string; executorId: string }[], keepNewerThanMs: number) {
+              const res = await work(host, 'POST', '/executor-work/purge', { keep, keepNewerThanMs }, [200]);
               const out = (await res.json()) as { removed?: unknown };
               return typeof out.removed === 'number' ? out.removed : 0;
             },

@@ -17,7 +17,7 @@ class ExecLauncher extends MemoryLauncher {
   sups = new Map<string, Sup>();
   recycles: string[] = [];
   work: string[] = [];
-  purged: { host: string; keep: number }[] = [];
+  purged: { host: string; keep: number; keepNewerThanMs: number }[] = [];
   override async launch(host: string, plan: Parameters<MemoryLauncher['launch']>[1]) {
     this.hostOf.set(plan.instanceId, host);
     return super.launch(host, plan);
@@ -30,7 +30,7 @@ class ExecLauncher extends MemoryLauncher {
   executorWork = {
     prepare: async (host: string, t: string, e: string, input: { instructions: string; rootMarker: string }) => (this.work.push(`${host}|${t}|${e}|${input.instructions.length > 0}`), `/var/lib/guling/executor-work/${t}/${e}`),
     remove: async () => undefined,
-    purge: async (host: string, keep: readonly unknown[]) => (this.purged.push({ host, keep: keep.length }), 0),
+    purge: async (host: string, keep: readonly unknown[], keepNewerThanMs: number) => (this.purged.push({ host, keep: keep.length, keepNewerThanMs }), 0),
   };
 }
 
@@ -101,7 +101,8 @@ describe('REQ-KER-003 执行者池（AC21）', () => {
     const a = await acquire(T1, S1, 'local-exec');
     expect(await pool.prepareExecutorWork(a.instanceId, T1, 'e1', { instructions: '固定', rootMarker: '.guling-root' })).toBe(`/var/lib/guling/executor-work/${T1}/e1`);
     await expect(pool.prepareExecutorWork(a.instanceId, T2, 'e1', { instructions: '固定', rootMarker: '.guling-root' })).rejects.toMatchObject({ publicCode: 'executor-unavailable' });
-    await pool.purgeExecutorWork([{ tenantId: T1, executorId: 'e1' }], Date.now());
-    expect(launcher.purged).toEqual([{ host: 'http://rh-exec-1.0.0', keep: 1 }, { host: 'http://rh-exec-2.0.0', keep: 1 }]);
+    // 4.10a re-review 4: an age, never an absolute time (each host computes the cutoff from its own clock).
+    await pool.purgeExecutorWork([{ tenantId: T1, executorId: 'e1' }], 60_000);
+    expect(launcher.purged).toEqual([{ host: 'http://rh-exec-1.0.0', keep: 1, keepNewerThanMs: 60_000 }, { host: 'http://rh-exec-2.0.0', keep: 1, keepNewerThanMs: 60_000 }]);
   });
 });

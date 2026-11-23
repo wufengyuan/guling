@@ -2,7 +2,7 @@
 // replacement, residual and argument checks), the values it may hand back in a structured result (mode C), and its
 // fetch total. Never persisted, never logged. Bounded per executor and globally; idle entries are dropped after 30 min.
 import { randomBytes } from 'node:crypto';
-import { L3_CLOSE, L3_OPEN, normaliseText } from './egress-guard.ts';
+import { containsL3Marker, L3_CLOSE, L3_OPEN, normaliseText } from './egress-guard.ts';
 
 export const EXECUTOR_LIMITS = {
   /** L3 values per executor. */
@@ -25,7 +25,12 @@ export const markL3 = (value: string): string => `${L3_OPEN}${value}${L3_CLOSE}`
  * form (security review L2: the gateway decodes those escapes before its `l3-marker` rule, so an escaped bracket in a
  * connector string must not become a marker on that view).
  */
-export const neutraliseMarkers = (text: string): string => text.replace(/⟦|\\u27e6/giu, '[').replace(/⟧|\\u27e7/giu, ']');
+export const neutraliseMarkers = (text: string): string => {
+  const out = text.replace(/⟦|\\u27e6/giu, '[').replace(/⟧|\\u27e7/giu, ']');
+  // 4.10a re-review 1: a deeper escaping (e.g. an escaped backslash before `u27e6`) still forms a marker on the gateway's
+  // round-by-round view — every backslash is then replaced, so no escape is left to decode.
+  return containsL3Marker(out) ? out.replaceAll('\\', '/') : out;
+};
 
 /** `neutraliseMarkers` over every string value and key of a JSON-like value. */
 export function neutraliseValue(value: unknown): unknown {

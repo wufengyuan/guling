@@ -2,7 +2,7 @@
 import { createHmac, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { modelTokenMessage } from '@guling/crypto';
-import { DEFAULT_MODEL, GatewayError, ModelGatewayService, ModelKeySource, compileFormats, type AuditEvent, type ModelRoute, type UsageRow } from '../src/index.ts';
+import { DEFAULT_MODEL, GatewayError, ModelGatewayService, ModelKeySource, compileFormats, type AuditEvent, type InstanceFacts, type ModelRoute, type UsageRow } from '../src/index.ts';
 import { scriptedSupervisor } from './supervisor-fixture.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
@@ -16,7 +16,7 @@ function mintModelToken(priv: KeyObject, id: string, models: string[], version =
 const INSTANCE = 'g11111111-abcdef01-a1b2c3';
 const MODELS = ['guling-default', 'cloud-a', 'local-a', 'keyed', 'nowhere', 'disguised', 'missing'];
 
-function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boolean; usageFails?: boolean; egressEnabled?: boolean; routes?: Record<string, ModelRoute>; modelKeys?: ModelKeySource } = {}) {
+function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boolean; usageFails?: boolean; egressEnabled?: boolean; routes?: Record<string, ModelRoute>; modelKeys?: ModelKeySource; facts?: Partial<InstanceFacts> } = {}) {
   const audits: AuditEvent[] = [];
   const usage: UsageRow[] = [];
   const logs: Record<string, unknown>[] = [];
@@ -31,7 +31,7 @@ function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boo
   const svc = new ModelGatewayService({
     tokenKeys: (v) => KEYS.get(v),
     ...(over.modelKeys ? { modelKeys: over.modelKeys } : {}),
-    instances: { lookup: async (id) => (over.live === false || id !== INSTANCE ? undefined : { tenantId: T, egressAllowed: over.egressAllowed ?? true }) },
+    instances: { lookup: async (id) => (over.live === false || id !== INSTANCE ? undefined : { tenantId: T, egressAllowed: over.egressAllowed ?? true, ...over.facts }) },
     routes: { get: async (_t, name) => routes[name], list: async () => Object.keys(routes) },
     usage: { add: async (row) => (over.usageFails ? Promise.reject(new Error('db down')) : void usage.push(row)) },
     audit: {
@@ -254,5 +254,28 @@ describe('NFR-SEC-009 个人与创作实例的模型请求审计（规格 044 AC
   it('NFR-SEC-009 审计写入失败时数据调用与模型请求均被拒绝', async () => {
     const { svc } = setup({ auditFails: true });
     await expect(svc.recordModelRequest({ ...personal, instanceClass: 'authoring' }, route, {}, 'f'.repeat(64))).rejects.toMatchObject({ status: 503, code: 'audit_unavailable' });
+  });
+});
+
+describe('NFR-PRIV-002 方式 B 父会话所在实例的出域请求被拒（4.10a 复审修订 2，纵深防御）', () => {
+  it('NFR-PRIV-002 实例上有收到过方式 B 的活动会话时，目标可能出域的请求被拒并审计；域内与改道本地的请求不受影响', async () => {
+    const { svc, bearer, audits } = setup({ facts: { l3Wrapped: true } });
+    const auth = await svc.authorize(bearer);
+    expect(auth.l3Wrapped).toBe(true);
+    for (const model of ['cloud-a', 'disguised']) {
+      await expect(svc.route(auth, model)).rejects.toMatchObject({ status: 403, code: 'egress_denied', rules: ['l3-wrapped-session'] });
+      expect(audits.at(-1)).toMatchObject({ type: 'egress.denied', target: INSTANCE, after: { model, rules: [{ rule: 'l3-wrapped-session', count: 1 }] } });
+    }
+    expect((await svc.route(auth, 'local-a')).egress).toBe(false);
+    expect((await svc.route(auth, DEFAULT_MODEL)).egress).toBe(false);
+    // Egress off for the tenant: rerouted to the local default as before.
+    const off = setup({ egressAllowed: false, facts: { l3Wrapped: true } });
+    expect((await off.svc.route(await off.svc.authorize(off.bearer), 'cloud-a')).rerouted).toBe(true);
+    // The audit of the refusal fails: still refused (503).
+    const down = setup({ facts: { l3Wrapped: true }, auditFails: true });
+    await expect(down.svc.route(await down.svc.authorize(down.bearer), 'cloud-a')).rejects.toMatchObject({ status: 503 });
+    // Without the flag the egress route is unchanged.
+    const plain = setup();
+    expect((await plain.svc.route(await plain.svc.authorize(plain.bearer), 'cloud-a')).egress).toBe(true);
   });
 });

@@ -134,8 +134,9 @@ paths:
       description: |
         只在 `HOST_CLASS=executor` 时启用。server 每 10 分钟（及启动收尾后）以未结束执行者的完整清单调用（server 不可达即不调用，宿主不自行删除）；
         宿主以 `lstat` 遍历 `executor-work/<租户>/<执行者>`，不跟随链接，删除清单之外的目录与任何非目录项。
-        安全审查 L8（2026-11-23）：`before` 必填（毫秒时间戳；server 取读取清单前 60 秒）；租户目录内最后修改时间不早于
-        `min(before, 本请求开始时间)` 的条目一律保留（可能属于读取清单之后才创建的执行者），留到下一次清理。
+        安全审查 L8（2026-11-23）与复审修订 4：`keepNewerThanMs` 必填（保留时长，毫秒，60 000–86 400 000；server 固定发送 60 000）；
+        宿主以自己的时钟取本请求开始时刻减去该时长为截止时刻，租户目录内最后修改时间不早于截止时刻的条目一律保留（可能属于读取清单
+        之后才创建的执行者），留到下一次清理。不再接受绝对时刻 `before`（server 与宿主时钟不一致时会误删）。
       requestBody:
         required: true
         content:
@@ -143,9 +144,9 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [keep, before]
+              required: [keep, keepNewerThanMs]
               properties:
-                before: { type: integer, minimum: 0, description: 只删除最后修改早于此时刻（毫秒时间戳）的条目 }
+                keepNewerThanMs: { type: integer, minimum: 60000, maximum: 86400000, description: 保留最后修改在本请求开始前这段时长内的条目（毫秒，宿主时钟） }
                 keep:
                   type: array
                   maxItems: 10000

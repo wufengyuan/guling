@@ -116,6 +116,11 @@ export class PgExecutorStore implements ExecutorStore {
     const { rows } = await this.db.withPlatform((tx) => tx.query<{ tenant_id: string; id: string }>('select tenant_id, id from ops_executors_to_expire($1)', [limit]));
     return rows.map((r) => ({ tenantId: r.tenant_id, id: r.id }));
   }
+  /** 4.10a re-review 2 (migration 0044): live wrapped root sessions of every tenant, ids only. */
+  async wrappedAll(limit: number): Promise<{ tenantId: string; id: string }[]> {
+    const { rows } = await this.db.withPlatform((tx) => tx.query<{ tenant_id: string; id: string }>('select tenant_id, id from ops_l3_wrapped_sessions($1)', [limit]));
+    return rows.map((r) => ({ tenantId: r.tenant_id, id: r.id }));
+  }
   async unfinished(limit: number): Promise<{ tenantId: string; id: string }[]> {
     const { rows } = await this.db.withPlatform((tx) => tx.query<{ tenant_id: string; id: string }>('select tenant_id, id from ops_executors_unfinished($1)', [limit]));
     return rows.map((r) => ({ tenantId: r.tenant_id, id: r.id }));

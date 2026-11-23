@@ -303,6 +303,20 @@ describe('REQ-DP-002 / REQ-APR-002 写操作执行（规格 010 AC4）', () => {
     expect(starting.calls).toHaveLength(0);
   });
 
+  it('NFR-PRIV-002 存储的写参数含 L3 标记且连接器不在域内时执行前校验不通过、不调用连接器（4.10a 复审修订 3）', async () => {
+    const BS = '\\';
+    for (const drug of ['⟦L3⟧合成姓名⟦/L3⟧', `${BS}u005cu27e6L3${BS}u005cu27e7合成姓名${BS}u005cu27e6/L3${BS}u005cu27e7`]) {
+      const s = await setup();
+      const r = await s.call('his_order_draft', { drug: '阿司匹林' });
+      const id = (r.structured as { approvalId: string }).approvalId;
+      // Arguments stored before the marker rule existed (or written by another path): only the stored ones count.
+      await s.writes.insert(T, id, { connector: 'his', tool: 'order_draft', args: { drug } });
+      await s.writes.transition(T, id, ['awaiting'], 'approved');
+      expect(await s.bus.executeWrite(T, id)).toEqual({ status: 'failed', text: '执行前校验未通过，未执行' });
+      expect(s.calls.filter((c) => c.claims.approvalId === id)).toEqual([]);
+    }
+  });
+
   it('a write error above the visible level is reported as failed without its details (spec 011)', async () => {
     const s = await approved({ connector: async () => ({ isError: true, text: '张某的医嘱签署失败' }) }, 'order_sign');
     expect(await s.bus.executeWrite(T, s.id)).toEqual({ status: 'failed', text: '详情超出可见级别，未展示' });

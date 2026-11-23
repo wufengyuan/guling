@@ -108,8 +108,8 @@ export interface RuntimeLauncher {
   executorWork?: {
     prepare(host: string, tenantId: string, executorId: string, input: { instructions: string; rootMarker: string }): Promise<string>;
     remove(host: string, tenantId: string, executorId: string): Promise<void>;
-    /** `before` (epoch ms, security review L8): only entries last modified before it may be removed. */
-    purge(host: string, keep: readonly { tenantId: string; executorId: string }[], before: number): Promise<number>;
+    /** `keepNewerThanMs` (4.10a re-review 4): entries modified within this age before the request (host clock) are kept. */
+    purge(host: string, keep: readonly { tenantId: string; executorId: string }[], keepNewerThanMs: number): Promise<number>;
   };
 }
 
@@ -592,14 +592,15 @@ export class RuntimePool {
 
   /**
    * Spec 024 AC31: every executor host drops working directories not in `keep` (the unfinished executors) that were last
-   * modified before `before` (security review L8: a directory created after `keep` was read is never purged).
+   * modified more than `keepNewerThanMs` before the host received the request (security review L8, 4.10a re-review 4: the
+   * host's own clock decides; a directory created after `keep` was read is never purged).
    */
-  async purgeExecutorWork(keep: readonly { tenantId: string; executorId: string }[], before: number): Promise<number> {
+  async purgeExecutorWork(keep: readonly { tenantId: string; executorId: string }[], keepNewerThanMs: number): Promise<number> {
     const work = this.launcher.executorWork;
     if (work === undefined) return 0;
     let removed = 0;
     for (const { host } of this.kernels.hosts().filter((h) => h.hostClass === 'executor')) {
-      removed += await work.purge(host, keep, before).catch((error: unknown) => (this.log({ level: 'warn', event: 'executor.work-purge-failed', host, error: String(error) }), 0));
+      removed += await work.purge(host, keep, keepNewerThanMs).catch((error: unknown) => (this.log({ level: 'warn', event: 'executor.work-purge-failed', host, error: String(error) }), 0));
     }
     return removed;
   }

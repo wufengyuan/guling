@@ -1778,6 +1778,9 @@ export class ToolBusService {
     let pre: { state: CallState; d: Decision; call: { args: Record<string, unknown>; resolved: Map<string, string> } } | undefined;
     try {
       if (tool === undefined) throw new Error('tool unavailable');
+      // 4.10a re-review 3: the stored arguments are checked again before the claim — an L3 marker (gateway view) never
+      // reaches a connector that is not declared in the domain, whenever and however the arguments were stored.
+      if (tool.connectorInDomain !== true && containsL3Marker(JSON.stringify(w.args))) throw new Error('l3-marker-args');
       const state = await this.stateOf(ctx, false);
       const d = this.decideFor(state, tool, w.args);
       if (d.decision !== 'needs_approval') throw new Error(d.reason);

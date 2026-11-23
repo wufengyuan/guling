@@ -218,3 +218,33 @@ describe('NFR-SEC-001 执行者凭据与安全审查修订（迁移 0043）', ()
     await turns.end(A.tenantId, parent, A.instanceId);
   });
 });
+
+describe('NFR-PRIV-002 方式 B 标记的复审修订（迁移 0044）', () => {
+  const gateway = new Database(localDbConfig('guling_gateway'));
+  afterAll(async () => gateway.close());
+  const facts = async (instanceId: string) => (await gateway.platformQuery<{ l3_wrapped: boolean }>('select l3_wrapped from auth_model_instance($1, 0)', [instanceId])).rows[0]?.l3_wrapped;
+
+  it('NFR-PRIV-002 数据平面不能读取 l3_wrapped_at，任何角色都不能把它清空', async () => {
+    const store = new PgExecutorStore(app);
+    const parent = await rootSession(A);
+    await store.markParentWrapped(A.tenantId, parent);
+    await expect(dataPlane.withTenant(A.tenantId, (tx) => tx.query('select l3_wrapped_at from sessions where id = $1', [parent]))).rejects.toThrow(/permission denied/);
+    await expect(app.withTenant(A.tenantId, (tx) => tx.query('update sessions set l3_wrapped_at = null where id = $1', [parent]))).rejects.toThrow(/l3-wrapped-immutable/);
+    await expect(owner.withOwner((tx) => tx.query('update sessions set l3_wrapped_at = null where id = $1', [parent]))).rejects.toThrow(/l3-wrapped-immutable/);
+  });
+
+  it('NFR-PRIV-002 跨租户清扫只返回活动的方式 B 根会话 id；网关的实例事实带 l3_wrapped', async () => {
+    const store = new PgExecutorStore(app);
+    const live = await rootSession(A);
+    const closed = await rootSession(B);
+    await store.markParentWrapped(A.tenantId, live);
+    await store.markParentWrapped(B.tenantId, closed);
+    await app.withTenant(B.tenantId, (tx) => tx.query("update sessions set status = 'closed' where id = $1", [closed]));
+    const all = await store.wrappedAll(1000);
+    expect(all).toContainEqual({ tenantId: A.tenantId, id: live });
+    expect(all.map((r) => r.id)).not.toContain(closed);
+    await expect(dataPlane.withPlatform((tx) => tx.query('select * from ops_l3_wrapped_sessions(10)'))).rejects.toThrow(/permission denied/);
+    expect(await facts(A.instanceId)).toBe(true);
+    expect(await facts(B.instanceId)).toBe(false);
+  });
+});

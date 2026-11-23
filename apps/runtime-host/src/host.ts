@@ -10,6 +10,8 @@ import { KernelError, LaunchPlan, type StdioChannel } from '@guling/kernel-port'
 import { launchLocal, relaunchLocal, resolveInside, type LaunchPolicy } from '@guling/runtime-launcher';
 import { ProcFs } from './procfs.ts';
 import { clearExecutorWork, ExecutorWorkError, prepareExecutorWork, purgeExecutorWork, removeExecutorWork } from './executor-work.ts';
+/** 4.10a re-review 4: the smallest age a purge may keep (directories younger than this always survive). */
+const EXECUTOR_WORK_MIN_AGE_MS = 60_000;
 
 /**
  * Spec 038 design 8: every runtime-host declares its class (`/healthz.class`, checked by the smoke test). The classes
@@ -347,12 +349,12 @@ export async function startRuntimeHost(config: HostConfig): Promise<RuntimeHost>
         try {
           if (url.pathname === '/executor-work/purge' && req.method === 'POST') {
             const started = Date.now();
-            const body = (await readJson(req, 2_000_000)) as { keep?: unknown; before?: unknown };
+            const body = (await readJson(req, 2_000_000)) as { keep?: unknown; keepNewerThanMs?: unknown };
             const keep = Array.isArray(body.keep) && body.keep.length <= 10_000 && body.keep.every((k) => k !== null && typeof k === 'object' && typeof (k as { tenantId?: unknown }).tenantId === 'string' && typeof (k as { executorId?: unknown }).executorId === 'string') ? (body.keep as { tenantId: string; executorId: string }[]) : undefined;
-            const before = body.before;
-            if (keep === undefined || !Number.isSafeInteger(before) || (before as number) < 0 || Object.keys(body).some((k) => k !== 'keep' && k !== 'before')) return send(res, 400, { code: 'invalid', message: '请求参数无效' });
-            // Security review L8: never later than this request's own start (a cutoff in the future keeps nothing safe).
-            const removed = purgeExecutorWork(dir, keep, Math.min(before as number, started));
+            const age = body.keepNewerThanMs;
+            if (keep === undefined || !Number.isSafeInteger(age) || (age as number) < EXECUTOR_WORK_MIN_AGE_MS || (age as number) > 86_400_000 || Object.keys(body).some((k) => k !== 'keep' && k !== 'keepNewerThanMs')) return send(res, 400, { code: 'invalid', message: '请求参数无效' });
+            // Security review L8 / 4.10a re-review 4: the cutoff from this host's own clock at the request's start.
+            const removed = purgeExecutorWork(dir, keep, started - (age as number));
             if (removed > 0) log({ msg: 'executor work purged', removed, hostClass });
             return send(res, 200, { removed });
           }

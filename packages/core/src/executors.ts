@@ -18,6 +18,11 @@ import { SEAL_REFUSAL_TEXT, type SealOutcome } from './executor-seal.ts';
 /** AC23 (review H1): delegations per human turn (that turn and the executor turns it causes together). */
 export const MAX_DELEGATIONS_PER_HUMAN_TURN = 4;
 
+/** AC31: the cap of `ops_executors_unfinished` (migration 0039) — a list this long is treated as possibly cut short. */
+export const EXECUTOR_UNFINISHED_READ_CAP = 1000;
+/** AC31 (security review L8, 4.10a re-review 4): directories modified within this age before the purge request are kept. */
+export const EXECUTOR_WORK_KEEP_NEWER_THAN_MS = 60_000;
+
 /** AC3 fixed limits (not configurable per space, spec "不做"). */
 export const EXECUTOR_RUN_LIMITS = {
   runningPerParent: 2,
@@ -97,6 +102,8 @@ export interface ExecutorStore {
   markParentWrapped(tenantId: string, parentSessionId: string): Promise<void>;
   /** Live (starting / active) root sessions that received a mode-B result, optionally of one space. */
   wrappedParents(tenantId: string, spaceId?: string): Promise<string[]>;
+  /** 4.10a re-review 2: live wrapped root sessions of every tenant (security definer, ids only; startup and periodic sweep). */
+  wrappedAll(limit: number): Promise<{ tenantId: string; id: string }[]>;
   /** Cross-tenant (security definer, ids only). */
   toExpire(limit: number): Promise<{ tenantId: string; id: string }[]>;
   unfinished(limit: number): Promise<{ tenantId: string; id: string }[]>;
@@ -516,16 +523,21 @@ export class ExecutorService {
     for (const rec of await this.d.store.running(tenantId, { parentSessionId }).catch(() => [])) await this.finish(this.running.get(rec.id)?.rec ?? rec, 'cancelled', { reason }, null);
   }
 
-  /** AC6: a catalog entry of the model changed or was removed; then the route lock over every wrapped parent (M3). */
+  /**
+   * AC6: a catalog entry of the model changed or was removed. The route lock over every wrapped parent (M3) runs first
+   * (4.10a re-review 2), then the executors of the model are cancelled; a lock failure is rethrown afterwards.
+   */
   async modelChanged(tenantId: string, model: string): Promise<void> {
+    const locked = await this.routeLock(tenantId).then(() => undefined, (e: unknown) => e);
     for (const rec of await this.d.store.running(tenantId, { model })) await this.finish(this.running.get(rec.id)?.rec ?? rec, 'cancelled', { reason: 'route-changed' }, EXECUTOR_DELIVERY.routeChanged(rec.number));
-    await this.routeLock(tenantId);
+    if (locked !== undefined) throw locked;
   }
 
-  /** AC6: the space's modelRoute changed (the orchestrator affects the mode, the executor model the level); route lock (M3). */
+  /** AC6: the space's modelRoute changed (the orchestrator affects the mode, the executor model the level); route lock first (M3). */
   async spaceRouteChanged(tenantId: string, spaceId: string): Promise<void> {
+    const locked = await this.routeLock(tenantId, spaceId).then(() => undefined, (e: unknown) => e);
     for (const rec of await this.d.store.running(tenantId, { spaceId })) await this.finish(this.running.get(rec.id)?.rec ?? rec, 'cancelled', { reason: 'route-changed' }, EXECUTOR_DELIVERY.routeChanged(rec.number));
-    await this.routeLock(tenantId, spaceId);
+    if (locked !== undefined) throw locked;
   }
 
   /**
@@ -534,14 +546,37 @@ export class ExecutorService {
    * gateway's `l3-marker` rule. A failed judgement ends it too (constitution 4).
    */
   async routeLock(tenantId: string, spaceId?: string): Promise<number> {
+    return this.lockAll((await this.d.store.wrappedParents(tenantId, spaceId)).map((id) => ({ tenantId, id })));
+  }
+
+  /** 4.10a re-review 2: the same lock over every tenant's wrapped live parents (server start and every sweep). */
+  async routeLockSweep(limit = 1000): Promise<number> {
+    return this.lockAll(await this.d.store.wrappedAll(limit));
+  }
+
+  /** Judges each parent and ends those whose route is not all in the domain; failures are collected and thrown at the end. */
+  private async lockAll(ids: readonly { tenantId: string; id: string }[]): Promise<number> {
     let ended = 0;
-    for (const id of await this.d.store.wrappedParents(tenantId, spaceId)) {
-      const parent = await this.d.sessions.get(tenantId, id).catch(() => undefined);
-      if (parent === undefined || (parent.status !== 'active' && parent.status !== 'starting')) continue;
-      if (await this.parentRouteInDomain(parent)) continue;
-      await this.lockParent(parent);
-      ended++;
+    let failed = 0;
+    for (const { tenantId, id } of ids) {
+      try {
+        let parent: SessionRecord | undefined;
+        let judged = true;
+        try {
+          parent = await this.d.sessions.get(tenantId, id);
+        } catch {
+          judged = false; // unreadable: a judgement error ends it (constitution 4)
+        }
+        if (judged && (parent === undefined || (parent.status !== 'active' && parent.status !== 'starting'))) continue;
+        if (judged && (await this.parentRouteInDomain(parent!))) continue;
+        await this.lockParent(tenantId, id);
+        ended++;
+      } catch (e) {
+        failed++;
+        this.log({ level: 'alert', event: 'executor.route-lock-failed', tenantId, sessionId: id, error: String(e) });
+      }
     }
+    if (failed > 0) throw new Error(`route lock failed for ${failed} session(s)`);
     return ended;
   }
 
@@ -559,10 +594,16 @@ export class ExecutorService {
     }
   }
 
-  private async lockParent(parent: SessionRecord): Promise<void> {
-    this.log({ level: 'warn', event: 'executor.route-locked', tenantId: parent.tenantId, sessionId: parent.id });
-    await this.endForParent(parent.tenantId, parent.id, 'parent-ended').catch(() => undefined);
-    await this.d.parents.closeForRouteLock(parent.tenantId, parent.id).catch((e: unknown) => this.log({ level: 'alert', event: 'executor.route-lock-failed', tenantId: parent.tenantId, sessionId: parent.id, error: String(e) }));
+  /**
+   * Ends the parent first (4.10a re-review 2), then verifies it is no longer live — anything else throws (never silently
+   * open); its executors are cancelled afterwards.
+   */
+  private async lockParent(tenantId: string, id: string): Promise<void> {
+    this.log({ level: 'warn', event: 'executor.route-locked', tenantId, sessionId: id });
+    await this.d.parents.closeForRouteLock(tenantId, id);
+    const after = await this.d.sessions.get(tenantId, id);
+    if (after !== undefined && (after.status === 'active' || after.status === 'starting')) throw new Error('route lock: the session is still live');
+    await this.endForParent(tenantId, id, 'parent-ended').catch(() => undefined);
   }
 
   /** Before a mode-B delivery: record it on the parent, then re-check the route (closes the race with a route change). */
@@ -576,7 +617,7 @@ export class ExecutorService {
     const parent = await this.d.sessions.get(rec.tenantId, rec.parentSessionId).catch(() => undefined);
     if (parent === undefined) return false;
     if (await this.parentRouteInDomain(parent)) return true;
-    await this.lockParent(parent);
+    await this.lockParent(parent.tenantId, parent.id).catch((e: unknown) => this.log({ level: 'alert', event: 'executor.route-lock-failed', tenantId: parent.tenantId, sessionId: parent.id, error: String(e) }));
     return false;
   }
 
@@ -595,6 +636,8 @@ export class ExecutorService {
 
   /** AC10: at server start every unfinished executor is interrupted (its kernel session died with the old process). */
   async startup(limit = 1000): Promise<number> {
+    // 4.10a re-review 2: a route may have changed while no change hook ran (server down): sweep the wrapped parents first.
+    await this.routeLockSweep().catch((e: unknown) => this.log({ level: 'alert', event: 'executor.route-lock-sweep-failed', error: String(e) }));
     let n = 0;
     for (const { tenantId, id } of await this.d.store.unfinished(limit)) {
       const rec = await this.d.store.get(tenantId, id).catch(() => undefined);
@@ -607,15 +650,21 @@ export class ExecutorService {
 
   /** Every 60 s (with the session sweep): past-deadline executors; every 10 minutes the working-directory purge (AC31). */
   async sweep(): Promise<void> {
+    await this.routeLockSweep().catch((e: unknown) => this.log({ level: 'alert', event: 'executor.route-lock-sweep-failed', error: String(e) }));
     for (const { tenantId, id } of await this.d.store.toExpire(200)) await this.expire(tenantId, id).catch((e: unknown) => this.log({ level: 'alert', event: 'executor.sweep-failed', tenantId, executorId: id, error: String(e) }));
   }
 
   /** AC31: keep only the unfinished executors' directories on every executor host (server unreachable → no call at all). */
   async purgeWork(): Promise<number> {
     // Security review L8: directories modified within a minute before the list was read are left to the next run.
-    const before = this.clock.now().getTime() - 60_000;
-    const keep = (await this.d.store.unfinished(10_000)).map((r) => ({ tenantId: r.tenantId, executorId: r.id }));
-    return this.d.pool.purgeExecutorWork(keep, before);
+    // 4.10a re-review 4: an age only — each executor host computes the cutoff from its own clock.
+    const keep = (await this.d.store.unfinished(EXECUTOR_UNFINISHED_READ_CAP)).map((r) => ({ tenantId: r.tenantId, executorId: r.id }));
+    // A list as long as the read cap may be cut short: purging would remove a live executor's directory (fail closed).
+    if (keep.length >= EXECUTOR_UNFINISHED_READ_CAP) {
+      this.log({ level: 'alert', event: 'executor.work-purge-skipped', count: keep.length });
+      return 0;
+    }
+    return this.d.pool.purgeExecutorWork(keep, EXECUTOR_WORK_KEEP_NEWER_THAN_MS);
   }
 
   startSweeper(intervalMs = 60_000, purgeEvery = 10): void {

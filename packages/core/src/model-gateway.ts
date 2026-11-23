@@ -41,6 +41,11 @@ export interface InstanceFacts {
    */
   modelKeyAlg?: 'ed25519' | 'sm2' | null;
   legacyOk?: boolean;
+  /**
+   * 4.10a re-review 2 (defence in depth behind the route lock): a live session on the instance received a mode-B executor
+   * result (`sessions.l3_wrapped_at`); its possibly-egress requests are refused. Absent = false.
+   */
+  l3Wrapped?: boolean;
 }
 
 export interface ModelInstanceAuth {
@@ -117,6 +122,8 @@ export interface GatewayAuth {
   compositionHash?: string | null;
   memberId?: string | null;
   spaceId?: string | null;
+  /** 4.10a re-review 2: see InstanceFacts.l3Wrapped. */
+  l3Wrapped?: boolean;
 }
 export interface ResolvedRoute {
   model: string;
@@ -351,7 +358,7 @@ export class ModelGatewayService {
     }
     // Spec 043 AC2: an authoring instance is domain-only by its class in the database (never the row flag or a header).
     return { tenantId: found.tenantId, instanceId: token.instanceId, egressAllowed: found.egressAllowed, models: token.models, instanceClass: found.instanceClass ?? 'space', domainOnly: found.instanceClass === 'authoring' || found.domainOnly === true, hostId: found.hostId ?? null,
-      ...(found.kernelVersion === undefined ? {} : { kernelVersion: found.kernelVersion }), ...(found.compositionHash ? { compositionHash: found.compositionHash } : {}), ...(found.memberId ? { memberId: found.memberId } : {}), ...(found.spaceId ? { spaceId: found.spaceId } : {}) };
+      ...(found.kernelVersion === undefined ? {} : { kernelVersion: found.kernelVersion }), ...(found.compositionHash ? { compositionHash: found.compositionHash } : {}), ...(found.memberId ? { memberId: found.memberId } : {}), ...(found.spaceId ? { spaceId: found.spaceId } : {}), ...(found.l3Wrapped === true ? { l3Wrapped: true } : {}) };
   }
 
   async listModels(auth: GatewayAuth): Promise<string[]> {
@@ -397,7 +404,23 @@ export class ModelGatewayService {
     if (backend.auth === 'platform' && (r.keyRef !== null || this.deps.platformKeys?.get(r.backend) === undefined)) throw this.keyUnavailable(auth, model);
     // Key references resolve through OpenBao (spec 019 AC5): only a path naming this tenant, else unavailable.
     if (r.keyRef !== null && (this.deps.modelKeys === undefined || ModelKeySource.pathFor(auth.tenantId, r.keyRef) === undefined)) throw this.keyUnavailable(auth, model);
-    return this.domainOnlyCheck(auth, { model, backend: r.backend, backendModel: r.backendModel, egress, rerouted: false, keyRef: r.keyRef });
+    return this.l3Check(auth, await this.domainOnlyCheck(auth, { model, backend: r.backend, backendModel: r.backendModel, egress, rerouted: false, keyRef: r.keyRef }));
+  }
+
+  /**
+   * 4.10a re-review 2 (defence in depth): an instance with a live session whose history holds marked L3 values (mode B)
+   * never sends a request to a possibly-egress route — independent of the route lock and of the `l3-marker` rule. Audited
+   * before refusing (an audit failure refuses with 503).
+   */
+  private async l3Check(auth: GatewayAuth, route: ResolvedRoute): Promise<ResolvedRoute> {
+    if (auth.l3Wrapped !== true || (!route.egress && this.inDomain(route.backend))) return route;
+    this.log({ level: 'alert', event: 'egress.l3-wrapped-refused', tenantId: auth.tenantId, instanceId: auth.instanceId, model: route.model });
+    try {
+      await this.deps.audit.record({ type: 'egress.denied', tenantId: auth.tenantId, actor: 'system', target: auth.instanceId, after: { instanceId: auth.instanceId, model: route.model, backend: route.backend, rules: [{ rule: 'l3-wrapped-session', count: 1 }] } });
+    } catch {
+      throw new GatewayError(503, 'audit_unavailable', '审计暂不可用，已拒绝');
+    }
+    throw new GatewayError(403, 'egress_denied', '该实例上的会话含高敏数据，不能使用可能出域的模型', ['l3-wrapped-session']);
   }
 
   /**

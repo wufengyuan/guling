@@ -84,10 +84,14 @@ class MemoryExecutors implements ExecutorStore {
       return p !== undefined && ['starting', 'active'].includes(p.status) && (spaceId === undefined || p.spaceId === spaceId);
     });
   }
+  /** 4.10a re-review 2: the cross-tenant sweep of wrapped live root sessions (ids only). */
+  async wrappedAll(limit: number) {
+    return [...this.wrapped].filter((id) => ['starting', 'active'].includes(this.sessions?.rows.get(id)?.status ?? '')).slice(0, limit).map((id) => ({ tenantId: T, id }));
+  }
   async toExpire() {
     return [...this.rows.values()].filter((r) => ['starting', 'running'].includes(r.status) && r.deadlineAt.getTime() <= Date.now()).map((r) => ({ tenantId: r.tenantId, id: r.id }));
   }
-  async unfinished() {
+  async unfinished(_limit?: number) {
     return [...this.rows.values()].filter((r) => ['starting', 'running', 'sealing'].includes(r.status)).map((r) => ({ tenantId: r.tenantId, id: r.id }));
   }
 }
@@ -479,6 +483,66 @@ describe('NFR-PRIV-002 父会话收到方式 B 后的路由锁（安全审查 M3
     expect(r.closed).toEqual([PARENT]);
   });
 
+  it('NFR-PRIV-002 路由锁关闭会话失败或会话仍在即报错，不静默放过（4.10a 复审修订 2）', async () => {
+    const { r } = await deliveredB();
+    r.catalog.set('local-orch', { egress: true, backend: 'local' });
+    const parents = (r.svc as unknown as { d: { parents: { closeForRouteLock: (t: string, id: string) => Promise<void> } } }).d.parents;
+    // The close "succeeds" but the session is still active: the lock reports failure.
+    parents.closeForRouteLock = async () => undefined;
+    await expect(r.svc.routeLock(T)).rejects.toThrow(/route lock/);
+    await expect(r.svc.modelChanged(T, 'local-orch')).rejects.toThrow(/route lock/);
+    // The close itself fails: the error surfaces too.
+    parents.closeForRouteLock = async () => Promise.reject(new Error('db down'));
+    await expect(r.svc.spaceRouteChanged(T, SPACE)).rejects.toThrow(/route lock/);
+    expect(r.logs.some((l) => l.event === 'executor.route-lock-failed')).toBe(true);
+  });
+
+  it('NFR-PRIV-002 路由变化时先结束方式 B 父会话，再取消执行者（4.10a 复审修订 2）', async () => {
+    const { r } = await deliveredB();
+    // A second executor of the same (wrapped) parent is still running.
+    await r.start();
+    const order: string[] = [];
+    const parents = (r.svc as unknown as { d: { parents: { closeForRouteLock: (t: string, id: string) => Promise<void> } } }).d.parents;
+    const close = parents.closeForRouteLock;
+    parents.closeForRouteLock = async (t, id) => (order.push('lock'), close(t, id));
+    const setStatus = r.store.setStatus.bind(r.store);
+    r.store.setStatus = async (t, id, from, to, end) => (to === 'cancelled' && order.push('cancel'), setStatus(t, id, from, to, end));
+    r.catalog.set('local-exec', { egress: true, backend: 'local' });
+    await r.svc.modelChanged(T, 'local-exec');
+    expect(order[0]).toBe('lock');
+    expect(order).toContain('cancel');
+    expect(r.closed).toEqual([PARENT]);
+  });
+
+  it('NFR-PRIV-002 启动与定期清扫结束路由已变为可能出域的方式 B 父会话，判定出错同样结束（4.10a 复审修订 2）', async () => {
+    // The catalog changed while no change hook ran (e.g. the server was down): the startup sweep ends the parent.
+    const { r } = await deliveredB();
+    r.catalog.set('local-orch', { egress: true, backend: 'local' });
+    const fresh = new ExecutorService({ ...(r.svc as unknown as { d: ConstructorParameters<typeof ExecutorService>[0] }).d });
+    await fresh.startup();
+    expect(r.closed).toEqual([PARENT]);
+    // The periodic sweep does the same.
+    const { r: p } = await deliveredB();
+    await p.svc.sweep();
+    expect(p.closed).toEqual([]); // still all in the domain
+    p.catalog.set('local-exec', { egress: true, backend: 'local' });
+    await p.svc.sweep();
+    expect(p.closed).toEqual([PARENT]);
+    // A judgement error (the session cannot be read) ends it too.
+    const { r: e } = await deliveredB();
+    const get = e.sessions.get.bind(e.sessions);
+    let failOnce = true;
+    e.sessions.get = async (t, id) => {
+      if (failOnce && id === PARENT) {
+        failOnce = false;
+        throw new Error('db down');
+      }
+      return get(t, id);
+    };
+    await e.svc.sweep();
+    expect(e.closed).toEqual([PARENT]);
+  });
+
   it('NFR-PRIV-002 交付前路由已变为可能出域：不交付方式 B 的结果并结束父会话', async () => {
     const r = await setup({ parentClass: 'space', seal: sealB });
     await r.start();
@@ -539,5 +603,23 @@ describe('NFR-PRIV-002 / REQ-SES-006 子会话事件只保留结构并写入父�
     const all = JSON.stringify(r.audits);
     expect(all).not.toContain('TASK-SENTINEL');
     expect(all).not.toContain('MESSAGE-SENTINEL');
+  });
+});
+
+describe('REQ-KER-003 工作目录清理的截止时刻（4.10a 复审修订 4）', () => {
+  it('REQ-KER-003 清理只发送保留时长（宿主按自己的时钟算截止时刻），未结束清单达到读取上限时不清理', async () => {
+    const r = await setup();
+    const { executorId } = await r.start();
+    const calls: unknown[][] = [];
+    const pool = (r.svc as unknown as { d: { pool: { purgeExecutorWork: (...a: unknown[]) => Promise<number> } } }).d.pool;
+    pool.purgeExecutorWork = async (...a: unknown[]) => (calls.push(a), 0);
+    await r.svc.purgeWork();
+    expect(calls).toEqual([[[{ tenantId: T, executorId }], 60_000]]);
+    // A list as long as the read cap may have been cut short: nothing is purged (fail closed).
+    r.store.unfinished = async (limit: number) => Array.from({ length: limit }, (_, k) => ({ tenantId: T, id: `00000000-0000-4000-8000-${String(k).padStart(12, '0')}` }));
+    calls.length = 0;
+    expect(await r.svc.purgeWork()).toBe(0);
+    expect(calls).toEqual([]);
+    expect(r.logs.some((l) => l.event === 'executor.work-purge-skipped')).toBe(true);
   });
 });

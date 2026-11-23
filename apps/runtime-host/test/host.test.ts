@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
@@ -391,13 +391,18 @@ describe('REQ-KER-003 执行者宿主（规格 024 AC21 / AC31 / AC33）', () =>
     expect(readFileSync(join(work, T, X, 'AGENTS.md'), 'utf8')).toBe('固定说明');
     expect((await fetch(`${ex.url}/executor-work/${T}/${X}`, { method: 'PUT', headers: bearer, body: JSON.stringify({ instructions: 'x', rootMarker: '.guling-root' }) })).status).toBe(409);
     expect((await fetch(`${ex.url}/executor-work/${T}/${X}`, { method: 'PUT', headers: bearer, body: JSON.stringify({ instructions: 'x', rootMarker: '.guling-root', task: 'x' }) })).status).toBe(400);
-    // Security review L8: the cutoff is required; a request without it (or with anything else) is refused.
-    expect((await fetch(`${ex.url}/executor-work/purge`, { method: 'POST', headers: bearer, body: JSON.stringify({ keep: [] }) })).status).toBe(400);
-    expect((await fetch(`${ex.url}/executor-work/purge`, { method: 'POST', headers: bearer, body: JSON.stringify({ keep: [], before: 1, x: 1 }) })).status).toBe(400);
-    // A cutoff before the directory was made keeps it; a later one (clamped to the request start) removes it.
-    expect(await (await fetch(`${ex.url}/executor-work/purge`, { method: 'POST', headers: bearer, body: JSON.stringify({ keep: [], before: 0 }) })).json()).toEqual({ removed: 0 });
-    const purge = await fetch(`${ex.url}/executor-work/purge`, { method: 'POST', headers: bearer, body: JSON.stringify({ keep: [], before: Date.now() + 3_600_000 }) });
-    expect(await purge.json()).toEqual({ removed: 1 });
+    // 4.10a re-review 4: the server sends an age (keepNewerThanMs ≥ 60 000), the host computes the cutoff from its own
+    // clock; anything else (the old absolute `before`, extra keys, a smaller age) is refused.
+    const purgeWith = (body: unknown) => fetch(`${ex.url}/executor-work/purge`, { method: 'POST', headers: bearer, body: JSON.stringify(body) });
+    expect((await purgeWith({ keep: [] })).status).toBe(400);
+    expect((await purgeWith({ keep: [], before: Date.now() + 3_600_000 })).status).toBe(400);
+    expect((await purgeWith({ keep: [], keepNewerThanMs: 60_000, x: 1 })).status).toBe(400);
+    expect((await purgeWith({ keep: [], keepNewerThanMs: 59_999 })).status).toBe(400);
+    // A directory modified within the age is kept; one older than it is removed.
+    expect(await (await purgeWith({ keep: [], keepNewerThanMs: 60_000 })).json()).toEqual({ removed: 0 });
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(join(work, T, X), old, old);
+    expect(await (await purgeWith({ keep: [], keepNewerThanMs: 60_000 })).json()).toEqual({ removed: 1 });
     expect((await fetch(`${ex.url}/executor-work/${T}/${X}`, { method: 'DELETE', headers: bearer })).status).toBe(204);
     expect((await fetch(`${ex.url}/executor-work/purge`, { method: 'POST' })).status).toBe(401);
     // Tenant-pinned like the nonprod host: recycle is accepted while nothing runs.
@@ -405,7 +410,7 @@ describe('REQ-KER-003 执行者宿主（规格 024 AC21 / AC31 / AC33）', () =>
     // Other classes never serve the executor work interface.
     const prod = await startRuntimeHost({ ...base, rootDir: mkdtempSync(join(tmpdir(), 'rh-prod-')), hostClass: 'production' });
     started.push(prod);
-    expect((await fetch(`${prod.url}/executor-work/purge`, { method: 'POST', headers: bearer, body: JSON.stringify({ keep: [], before: 0 }) })).status).toBe(404);
+    expect((await fetch(`${prod.url}/executor-work/purge`, { method: 'POST', headers: bearer, body: JSON.stringify({ keep: [], keepNewerThanMs: 60_000 }) })).status).toBe(404);
     expect((await fetch(`${prod.url}/host/recycle`, { method: 'POST', headers: bearer })).status).toBe(404);
   });
 });

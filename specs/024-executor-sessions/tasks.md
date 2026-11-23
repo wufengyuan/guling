@@ -312,6 +312,18 @@ spec: 024-executor-sessions
 | 内核 M4 | — | `REQ-KER-003 执行者池的模型凭据只在生产监听有效`（进程内，已运行） |
 | 内核低项 | 偏离 7、8 措辞；kernel-surface 结论改为推断并写明上限语义（48 KiB 加一次结果）、第 20 行与 verified-by；AC32 与普通共享实例计划比对；新增 `NFR-SEC-001 revokeSession 级联吊销子会话凭据`（待栈）与 `REQ-DP-002 个人实例父会话只得到方式 C`，设计测试表逐项核对改正；`executor-route-not-in-domain` 标为预留并改名误导的用例；评测池键措辞与 ADR-0040 后续 | — |
 
+### 安全复审修订（2026-11-23，4.10a 复审修订）
+
+| 项 | 修复 | 测试（单元已运行；隔离待栈的标注"待栈"） |
+|---|---|---|
+| 复审 1 | `containsL3Marker` 逐轮解码（折叠反斜杠后解开 `\uXXXX`），每轮检查，最多 8 轮，仍在变化按含标记处理；`neutraliseMarkers` 中和后若网关视图仍成标记，则把全部反斜杠换成 `/` | `REQ-DP-002 标记检测逐轮解码…`、`REQ-DP-002 嵌套 JSON 字符串中的 \\u27e6 标记：参数发往域外连接器与委派 task 都被拒绝`、`REQ-DP-002 中和覆盖多层转义…`（`tool-bus-executor.test.ts`） |
+| 复审 2 | 路由锁不再静默放过：先关闭父会话并复读核实（仍 active / starting 即抛错）、再取消执行者；`modelChanged` / `spaceRouteChanged` 先路由锁后取消执行者，锁失败在取消后重抛；server 启动与每次清扫（60 秒）经定义者函数 `ops_l3_wrapped_sessions`（迁移 0044，只返回 id）跨租户执行路由锁，读不到会话也结束；模型网关纵深防御：`auth_model_instance.l3_wrapped` 为真（含未知）时目标可能出域的请求 403 `egress_denied`（规则 `l3-wrapped-session`，审计失败 503） | `NFR-PRIV-002 路由锁关闭会话失败或会话仍在即报错…`、`NFR-PRIV-002 路由变化时先结束方式 B 父会话，再取消执行者…`、`NFR-PRIV-002 启动与定期清扫结束路由已变为可能出域的方式 B 父会话…`（`executors.test.ts`）；`NFR-PRIV-002 实例上有收到过方式 B 的活动会话时…`（`model-gateway.test.ts`）；`NFR-PRIV-002 跨租户清扫只返回活动的方式 B 根会话 id；网关的实例事实带 l3_wrapped`（待栈） |
+| 复审 3 | `executeWrite` 在认领前复核存储的参数：连接器未声明在域内且参数含标记即执行前校验不通过 | `NFR-PRIV-002 存储的写参数含 L3 标记且连接器不在域内时执行前校验不通过、不调用连接器…`（`tool-bus.test.ts`） |
+| 复审 4 | 清理只发送保留时长 `keepNewerThanMs: 60000`，宿主以自己的时钟取请求开始时刻减该时长（< 60 000 或带 `before` 即 400）；未结束清单达到读取上限（1000）时不清理并告警；`runtime-host.yaml` 已改 | `REQ-KER-003 执行者宿主：类别、工作目录接口…`（`host.test.ts`）、`REQ-KER-003 清理只发送保留时长…`（`executors.test.ts`）、`runtime-pool-executor.test.ts` |
+| 复审 5 | 迁移 0044：收回 `guling_dataplane` 对 `sessions.l3_wrapped_at` 的 select；触发器 `sessions_l3_wrapped_keep` 拒绝非空 → 空；`e2e/bench/pep.bench.ts` 不再经应用连接写 `deadline_at`（取缺省 10 分钟） | `NFR-PRIV-002 数据平面不能读取 l3_wrapped_at，任何角色都不能把它清空`（待栈） |
+
+待执行（栈）另加：迁移 0044 随 `migrate` 应用、`db:docs`（0044 无新列，只有函数与触发器）、`packages/db/test/executor.isolation.test.ts` 的"方式 B 标记的复审修订（迁移 0044）"一组。
+
 ### 待执行（栈）
 
 由验证代理执行，按此顺序：

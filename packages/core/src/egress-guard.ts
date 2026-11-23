@@ -403,6 +403,8 @@ const stripped = (text: string) => text.replace(STRIP, '');
 /** `\uXXXX` escapes (JSON text inside strings, e.g. tool call arguments) decoded. */
 const unescaped = (text: string) => text.replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
 
+/** Decoding rounds of `containsL3Marker` (each removes one escaping layer). */
+export const MARKER_DECODE_ROUNDS = 8;
 const markerInView = (s: string) => count(L3_MARKER, normaliseText(s.includes('\\u') ? unescaped(s) : s)) > 0;
 /**
  * Spec 024 security review M2: whether `raw` carries an L3 marker on the gateway's own view (`\uXXXX` escapes decoded,
@@ -410,8 +412,18 @@ const markerInView = (s: string) => count(L3_MARKER, normaliseText(s.includes('\
  * backslashes are also read as one (JSON text nested at any depth, or `JSON.stringify` of the arguments), a superset view.
  */
 export function containsL3Marker(raw: string): boolean {
-  return markerInView(raw) || (raw.includes('\\\\') && markerInView(raw.replace(/\\+/g, '\\')));
+  // 4.10a re-review 1: decode round by round (runs of backslashes collapsed, then `\uXXXX` escapes decoded) until nothing
+  // changes, checking after each round; still changing after MARKER_DECODE_ROUNDS rounds counts as a marker (fail closed).
+  let s = raw;
+  for (let round = 0; round < MARKER_DECODE_ROUNDS; round++) {
+    if (markerInView(s)) return true;
+    const next = unescaped(s.replace(/\\+/g, '\\'));
+    if (next === s) return false;
+    s = next;
+  }
+  return true;
 }
+
 
 type Add = (rule: string, n: number) => void;
 const into =

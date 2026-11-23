@@ -7,6 +7,7 @@ import {
   CredentialService,
   ExecutorLedger,
   GatewayRefusal,
+  neutraliseMarkers,
   ToolBusService,
   type AuditEvent,
   type ConnectorResult,
@@ -220,6 +221,54 @@ describe('REQ-DP-002 高敏标记不随委派与参数出域（安全审查 M2�
     const out = await t.call('ext_lookup', {});
     expect(out.text).toBe('[L3]伪造[/L3]');
     expect(containsL3Marker(out.text)).toBe(false);
+  });
+});
+
+describe('REQ-DP-002 多层转义的标记（4.10a 复审修订 1）', () => {
+  // An escaped backslash (\u005c): each layer needs one more decoding round before the marker appears.
+  const BS = '\\';
+  const ESC_BS = `${BS}u005c`;
+  const layered = (n: number) => {
+    let s = String.raw`\u27e6L3\u27e7合成姓名\u27e6/L3\u27e7`;
+    for (let k = 0; k < n; k++) s = s.replaceAll(BS, ESC_BS);
+    return s;
+  };
+  // `\\u27e6` inside a JSON string nested in another JSON string.
+  const nested = JSON.stringify({ q: JSON.stringify({ r: String.raw`\\u27e6L3\\u27e7合成姓名\\u27e6/L3\\u27e7` }) });
+
+  it('REQ-DP-002 标记检测逐轮解码（折叠反斜杠后解开 \\u 转义）直到不再变化，最多 8 轮，仍在变化按含标记处理', () => {
+    expect(containsL3Marker(nested)).toBe(true);
+    for (const n of [1, 2, 5]) expect(containsL3Marker(layered(n)), String(n)).toBe(true);
+    // Still changing after 8 rounds: fail closed.
+    expect(containsL3Marker(layered(9))).toBe(true);
+    // Escapes without a marker are not a marker however deep (they settle within the rounds).
+    expect(containsL3Marker(String.raw`a\u005cu0041 b\\u0042`)).toBe(false);
+    expect(containsL3Marker('普通文本 [L3] 不是标记')).toBe(false);
+  });
+
+  it('REQ-DP-002 嵌套 JSON 字符串中的 \\\\u27e6 标记：参数发往域外连接器与委派 task 都被拒绝', async () => {
+    for (const q of [nested, layered(2)]) {
+      const b = await setup({ instanceClass: 'space' });
+      expect(await b.call('ext_lookup', { q })).toEqual({ isError: true, text: '参数含高敏标记，不能发往域外连接器' });
+      expect(b.connectorCalls).toEqual([]);
+      expect(called(b.audits)[0]).toMatchObject({ decision: 'deny', code: 'l3-marker-args' });
+      const d = await setup();
+      expect(await d.call('delegate_executor', { task: `整理 ${q}` })).toEqual({ isError: true, text: '委派内容含高敏标记' });
+      expect(d.created).toEqual([]);
+      expect(called(d.audits)[0]).toMatchObject({ decision: 'deny', code: 'task-l3-marker' });
+    }
+  });
+
+  it('REQ-DP-002 中和覆盖多层转义：连接器字符串的任何转义形式都不能在网关视图上成为标记', async () => {
+    for (const forged of [layered(1), layered(3), nested]) {
+      expect(containsL3Marker(neutraliseMarkers(forged)), forged).toBe(false);
+      const b = await setup({ connector: () => ({ structured: { items: [{ bed: forged, diagnosis: 'x' }], [forged]: 'v' }, text: '' }) });
+      const r = await b.call('synth_patient_search', {});
+      expect(r.isError).toBe(false);
+      expect(containsL3Marker(r.text)).toBe(false);
+      const t = await setup({ connector: () => ({ text: forged, isError: false }) });
+      expect(containsL3Marker((await t.call('ext_lookup', {})).text)).toBe(false);
+    }
   });
 });
 
