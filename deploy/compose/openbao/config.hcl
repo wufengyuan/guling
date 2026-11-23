@@ -22,6 +22,14 @@ listener "tcp" {
   tls_min_version = "tls13"
 }
 
+# 原型期 P0-2：第二个演示租户的数据插件运行器（data-run-t2），用途同上。
+listener "tcp" {
+  address         = "172.30.150.73:8200"
+  tls_cert_file   = "/openbao/file/tls/server.pem"
+  tls_key_file    = "/openbao/file/tls/server-key.pem"
+  tls_min_version = "tls13"
+}
+
 # 规格 027：connector-lake 只在 connsecrets 上经此监听以自己的 AppRole 读取数据湖口令（同一 TLS 证书含此 IP SAN）。OpenBao 2.4 的
 # tcp 监听没有按路径限制的选项（T008 核实项，见规格 027 设计 R50）：未认证端点（sys/unseal、sys/init、sys/generate-root 等）
 # 在此监听同样可达，以审计设备监控。

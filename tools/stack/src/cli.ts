@@ -7,7 +7,8 @@ import { resolve } from 'node:path';
 import { ensureArchiveBucket } from './archive-setup.ts';
 import { auditFingerprints, ensureEnv, restrictGenerated, setEnvValue, writeGenerated } from './env.ts';
 import { configureLake } from './lake-stack.ts';
-import { alwaysDenyFromCompose, configureDataRunner, dataDnsServersFor, demoTenantId, ensureDataTls, testRecorderFor } from './data-stack.ts';
+import { alwaysDenyFromCompose, configureDataRunner, dataDnsServersFor, demoTenantId, DEV_DATA_RUNNERS, ensureDataTls, testRecorderFor } from './data-stack.ts';
+import { bootstrapDemo2, seedDemo } from './demo-seed.ts';
 import { composeRunner } from './runner.ts';
 import { Bao, configureOpenBao, openbaoUp, ownerSql, pathsOf, rootToken } from './openbao.ts';
 import { baoKv, initSm } from './sm-secrets.ts';
@@ -72,8 +73,8 @@ process.env.DATA_DNS_SERVERS = dataDnsServersFor(process.env.COMPOSE_PROFILES ??
 // Spec 023 AC18 (security review M3): the leak run's recorders (data plane → relay responses, model gateway inbound) only in
 // the isolation profile; per compose call, never persisted (the services refuse any other setting outside compose-dev).
 process.env.GULING_TEST_RECORDER = testRecorderFor(process.env.COMPOSE_PROFILES ?? '');
-ensureDataTls(composeDir, env.DATA_RUNNER_T1_TENANT ?? '00000000-0000-4000-8000-000000000000');
-if (env.DATA_RUNNER_T1_TENANT !== undefined) process.env.DATA_RUNNER_T1_TENANT ??= env.DATA_RUNNER_T1_TENANT;
+ensureDataTls(composeDir, Object.fromEntries(DEV_DATA_RUNNERS.flatMap((r) => (env[r.envKey] === undefined ? [] : [[r.envKey, env[r.envKey]!]]))));
+for (const r of DEV_DATA_RUNNERS) if (env[r.envKey] !== undefined) process.env[r.envKey] ??= env[r.envKey];
 Object.assign(process.env, personalComposeEnv(personalHosts, matrix.production));
 // Spec 040 T016: the fixture archives must match the committed manifest; the assignments file exists (empty by default).
 if (command === 'up') ensurePluginFixtures(root, composeDir);
@@ -146,11 +147,17 @@ switch (command) {
       // Spec 040 design 5.1: guling_pkgsrc (migration 0024) gets its password from a client-computed SCRAM verifier.
       setPkgsrcPassword(runner, env);
       // Spec 044: the data runner is statically pinned to the demo tenant (its certificate, AppRole policy and DATA_RUNNERS).
-      const t1 = demoTenantId(runner, env);
-      setEnvValue(envPath, 'DATA_RUNNER_T1_TENANT', t1);
-      process.env.DATA_RUNNER_T1_TENANT = t1;
-      ensureDataTls(composeDir, t1);
-      configureDataRunner(runner, paths, rootToken(paths), t1, env);
+      // Prototype P0-2: the second demo tenant (pure tenant administrator) is bootstrapped here and gets its own runner t2.
+      bootstrapDemo2(runner, paths, env, compose);
+      const pinned: Record<string, string> = {};
+      for (const r of DEV_DATA_RUNNERS) {
+        const tenantId = demoTenantId(runner, env, r.tenantCodeKey);
+        setEnvValue(envPath, r.envKey, tenantId);
+        process.env[r.envKey] = tenantId;
+        pinned[r.envKey] = tenantId;
+      }
+      ensureDataTls(composeDir, pinned);
+      for (const r of DEV_DATA_RUNNERS) configureDataRunner(runner, paths, rootToken(paths), pinned[r.envKey]!, env, console.log, r);
       // Spec 027: connector-lake's AppRole (connsecrets) and the synthetic lake's role passwords in OpenBao.
       configureLake(runner, paths, rootToken(paths), env);
       let code = compose(['up', '-d', '--wait', '--remove-orphans', '--scale', 'archiver=0', ...rest]);
@@ -172,6 +179,8 @@ switch (command) {
       restrictGenerated(resolve(composeDir, '.generated'));
       // Spec 038 T010: the runners' runsc self-check (per-sandbox cgroup included); plugins stay disabled when it fails.
       for (const line of await waitRunnerSelfChecks(keyDirOf(composeDir))) console.log(line);
+      // Prototype P0-2: the second demo tenant's allowlist (never fatal).
+      await seedDemo(env).catch((error: unknown) => console.warn(`演示数据未全部就绪（不影响栈）：${(error as Error).message}`));
       if (existsSync(resolve(composeDir, '.generated/secrets/audit_signing_key'))) console.log('提示：.generated/secrets/audit_signing_key 是规格 018 的文件签名私钥，已不再使用；按运维文档"旧审计签名私钥的销毁"处理（本命令不自动删除）。');
     } catch (error) {
       console.error(`启动失败：${(error as Error).message}`);
@@ -203,6 +212,17 @@ switch (command) {
   case 'ps':
     process.exit(compose(['--profile', '*', 'ps', ...rest]));
     break;
+  // Prototype P0-2: re-run the demo seed on a running stack (second tenant's allowlist).
+  case 'demo': {
+    try {
+      await seedDemo(env);
+      process.exit(0);
+    } catch (error) {
+      console.error(`演示数据失败：${(error as Error).message}`);
+      process.exit(1);
+    }
+    break;
+  }
   case 'smoke': {
     const results = await runChecks(env, {
       exec(service, args) {

@@ -40,7 +40,7 @@ export const PLUGIN_NETWORKS = ['kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t
 // Spec 043: the non-production personal host pn1 (authoring instances) and its supervisor, each on its own network.
 export const PERSONAL_NETWORKS = ['kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi', 'kernel-pn1', 'runtime-dsh-pn1-sup'];
 // Spec 044: the data runner's control network, its tenant's data source network and its supervisor's network.
-export const DATA_NETWORKS = ['data-run-t1', 'dsnet-t1', 'data-run-t1-sup'];
+export const DATA_NETWORKS = ['data-run-t1', 'dsnet-t1', 'data-run-t1-sup', 'data-run-t2', 'dsnet-d2', 'data-run-t2-sup'];
 export const INTERNAL_NETWORKS = [`${PROJECT}_app`, `${PROJECT}_kernel`, `${PROJECT}_connectors`, `${PROJECT}_sso`, `${PROJECT}_archive`, ...PLUGIN_NETWORKS.map((n) => `${PROJECT}_${n}`), ...PERSONAL_NETWORKS.map((n) => `${PROJECT}_${n}`), ...DATA_NETWORKS.map((n) => `${PROJECT}_${n}`)];
 
 /** `guling-model-gateway-1` → `model-gateway`. */
@@ -81,10 +81,15 @@ export const SERVICE_NETWORKS: Record<string, string[]> = {
   edge: ['app', 'edge', 'sso'],
   'dev-ports': ['app', 'devports', 'archive', 'lake'],
   'model-gateway': ['app', 'egress', 'kernel', 'kernel-np', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'kernel-pn1'],
-  server: ['app', 'kernel', 'sso', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup', 'runtime-dsh-exec-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi', 'kernel-pn1', 'runtime-dsh-pn1-sup', 'data-run-t1', 'data-run-t1-sup'],
-  'data-plane': ['app', 'connectors', 'kernel', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'kernel-pn1', 'data-run-t1'],
+  server: ['app', 'kernel', 'sso', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'runtime-dsh-np-sup', 'runtime-dsh-exec-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'runtime-dsh-p1-sup', 'runtime-dsh-p2-sup', 'runtime-dsh-prt-sup', 'kernel-pi', 'kernel-pn1', 'runtime-dsh-pn1-sup', 'data-run-t1', 'data-run-t1-sup', 'data-run-t2', 'data-run-t2-sup'],
+  'data-plane': ['app', 'connectors', 'kernel', 'kernel-np', 'plugin-t1', 'plugin-t2', 'plugin-t1-sup', 'plugin-t2-sup', 'kernel-p1', 'kernel-p2', 'kernel-prt', 'kernel-pn1', 'data-run-t1', 'data-run-t2'],
   // Spec 044: the data runner only on its control network and its tenant's data source network; the sources only there.
   'data-runner-t1': ['data-run-t1', 'dsnet-t1'],
+  // Prototype P0-2: the second demo tenant's runner and its own sources (dsnet-d2), same shape.
+  'data-runner-t2': ['data-run-t2', 'dsnet-d2'],
+  'data-runner-t2-sup': ['data-run-t2-sup'],
+  'synth-pg-d2': ['dsnet-d2'],
+  'synth-fhir-d2': ['dsnet-d2'],
   'data-runner-t1-sup': ['data-run-t1-sup'],
   'synth-pg': ['dsnet-t1'],
   'synth-fhir': ['dsnet-t1'],
@@ -130,7 +135,7 @@ export const SERVICE_NETWORKS: Record<string, string[]> = {
   // Spec 018: object storage only on the internal archive network; the archiver reaches the database and the archive.
   seaweedfs: ['archive'],
   archiver: ['app', 'archive'],
-  openbao: ['app', 'data-run-t1', 'connsecrets'],
+  openbao: ['app', 'data-run-t1', 'data-run-t2', 'connsecrets'],
   // Spec 016 (profile sso): the demo IdP, on the internal sso network only.
   keycloak: ['sso'],
 };

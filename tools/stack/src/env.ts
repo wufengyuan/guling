@@ -12,7 +12,7 @@ import { CONNECTOR_LAKE_APPROLE_FILES, LAKE_SECRET_KEYS, lakeSecretFiles } from 
  */
 // RUNTIME_HOST_SECRET_NP: the non-production runtime host (spec 038 design 8), different from RUNTIME_HOST_SECRET.
 // Spec 039: one secret per personal host (p1, p2, the red-team prt) and the Valkey `stamp` user's password.
-const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'RUNTIME_HOST_SECRET_EXEC', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY', 'RUNTIME_HOST_SECRET_P1', 'RUNTIME_HOST_SECRET_P2', 'RUNTIME_HOST_SECRET_PRT', 'VALKEY_STAMP_PASSWORD', 'VALKEY_PKGSTAMP_PASSWORD', 'PG_PKGSRC_PASSWORD', 'RUNTIME_HOST_SECRET_PI', 'MARKET_PATH_HMAC_KEY', 'RUNTIME_HOST_SECRET_PN1', 'VALKEY_DGATE_PASSWORD', 'SYNTH_PG_RO_PASSWORD', 'SYNTH_FHIR_TOKEN', ...LAKE_SECRET_KEYS] as const;
+const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'RUNTIME_HOST_SECRET_EXEC', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY', 'RUNTIME_HOST_SECRET_P1', 'RUNTIME_HOST_SECRET_P2', 'RUNTIME_HOST_SECRET_PRT', 'VALKEY_STAMP_PASSWORD', 'VALKEY_PKGSTAMP_PASSWORD', 'PG_PKGSRC_PASSWORD', 'RUNTIME_HOST_SECRET_PI', 'MARKET_PATH_HMAC_KEY', 'RUNTIME_HOST_SECRET_PN1', 'VALKEY_DGATE_PASSWORD', 'SYNTH_PG_RO_PASSWORD', 'SYNTH_FHIR_TOKEN', 'DEMO2_ADMIN_PASSWORD', ...LAKE_SECRET_KEYS] as const;
 export const RETIRED_ENV_KEYS = ['PG_APP_PASSWORD', 'MODEL_TOKEN_KEY', 'BAO_ROOT_TOKEN', 'GULING_TOKEN_SECRET'] as const;
 
 /** Spec 016: 64 hex characters each, generated once into .env and never overwritten. */
@@ -29,6 +29,8 @@ const DEFAULTS: Record<string, string> = {
   // Spec 018: the archiver's own S3 identity (archive bucket only, no Admin).
   ARCHIVE_S3_ACCESS_KEY: 'guling-archiver',
   DEMO_TENANT_CODE: 'demo-hospital',
+  // Prototype P0-2: the second demo tenant (its own data runner data-runner-t2; a pure tenant administrator `admin`).
+  DEMO2_TENANT_CODE: 'demo-clinic',
   // Spec 018 plaintext gate: the local stack acknowledges plaintext session payloads for the archiver (compose defaults
   // to production and an empty flag, i.e. refuse). Added to an existing .env that lacks them, like every default.
   ARCHIVER_NODE_ENV: 'development',
@@ -128,6 +130,7 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     pg_owner_password: env.PG_OWNER_PASSWORD!,
     database_url_owner: `postgres://guling_owner:${encodeURIComponent(env.PG_OWNER_PASSWORD!)}@postgres:5432/guling`,
     demo_admin_password: env.DEMO_ADMIN_PASSWORD!,
+    demo2_admin_password: env.DEMO2_ADMIN_PASSWORD!,
     runtime_host_secret: env.RUNTIME_HOST_SECRET!,
     runtime_host_secret_np: env.RUNTIME_HOST_SECRET_NP!,
     // Spec 024: the executor host's own secret (OpenBao platform/server/runtime-host-exec).
@@ -212,7 +215,7 @@ export function restrictGenerated(dir: string): void {
     }
     if (entry.isDirectory()) restrictGenerated(p);
     // Spec 044 security re-review 7: the data runner's secret_id stays read-only (0400).
-    else if (entry.isFile()) chmodSync(p, entry.name === 'data_runner_t1_approle_secret_id' ? 0o400 : 0o600);
+    else if (entry.isFile()) chmodSync(p, /^data_runner_t[12]_approle_secret_id$/.test(entry.name) ? 0o400 : 0o600);
   }
 }
 
@@ -221,7 +224,7 @@ export const RETIRED_FILES = ['database_url_app', 'model_token_key'];
 export const SERVICES = ['server', 'data_plane', 'model_gateway', 'archiver'] as const;
 export const APPROLE_FILES = ['openbao_ca', ...SERVICES.flatMap((s) => [`${s}_approle_role_id`, `${s}_approle_secret_id`])];
 /** Spec 044: the data runner's own AppRole bootstrap files (written by stack:up after the migrations). */
-export const DATA_RUNNER_APPROLE_FILES = ['data_runner_t1_approle_role_id', 'data_runner_t1_approle_secret_id'];
+export const DATA_RUNNER_APPROLE_FILES = ['data_runner_t1_approle_role_id', 'data_runner_t1_approle_secret_id', 'data_runner_t2_approle_role_id', 'data_runner_t2_approle_secret_id'];
 
 export const ARCHIVE_BUCKET = 'guling-audit-archive';
 

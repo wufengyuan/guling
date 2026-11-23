@@ -134,7 +134,7 @@ describe('REQ-OPS-004 本地托管副本与已迁移项（规格 019 AC4）', ()
       expect(statSync(d).mode & 0o777, d).toBe(0o700);
       for (const e of readdirSync(d, { withFileTypes: true })) {
         if (e.isDirectory()) walk(join(d, e.name));
-        else expect(statSync(join(d, e.name)).mode & 0o777, e.name).toBe(e.name === 'data_runner_t1_approle_secret_id' ? 0o400 : 0o600);
+        else expect(statSync(join(d, e.name)).mode & 0o777, e.name).toBe(/^data_runner_t[12]_approle_secret_id$/.test(e.name) ? 0o400 : 0o600);
       }
     };
     walk(join(compose, '.generated'));

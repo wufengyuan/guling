@@ -33,7 +33,7 @@ export interface Runner {
 export const BAO_IP = '172.30.10.73';
 /** Spec 044: OpenBao also listens on the data runner's control network (the runner reaches nothing else). */
 /** Spec 044: the data runner's listener; spec 027: connector-lake's listener on connsecrets (one certificate, all SANs). */
-export const BAO_IPS = [BAO_IP, '172.30.140.73', '172.30.71.73'];
+export const BAO_IPS = [BAO_IP, '172.30.140.73', '172.30.71.73', '172.30.150.73'];
 const BAO_SH = 'umask 077; d=$(mktemp -d /tmp/bao.XXXXXX); IFS= read -r t; printf %s "$t" > "$d/.vault-token"; HOME=$d BAO_ADDR=http://127.0.0.1:8201 bao "$@"; rc=$?; rm -rf "$d"; exit $rc';
 export const DB_ROLES = { 'guling-app': 'guling_app', 'guling-dataplane': 'guling_dataplane', 'guling-gateway': 'guling_gateway', 'guling-archiver': 'guling_archiver' } as const;
 /** AppRole per service: address on the app network (secret_id and token bound to it, /32). */

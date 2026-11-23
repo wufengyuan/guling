@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// pnpm guling:bootstrap --tenant-code <c> --tenant-name <n> --admin <login> [--password-env VAR] [--sso-member <login>]
+// pnpm guling:bootstrap --tenant-code <c> --tenant-name <n> --admin <login> [--password-env VAR] [--sso-member <login>] [--tenant-admin-only]
 // Creates the first tenant and its first administrator with the OWNER connection (spec 002 AC5b). Optionally
 // (`--sso-member` or DEMO_SSO_MEMBER, spec 016) provisions a non-privileged, passwordless, SSO-enabled demo member.
-// platform_admin can only be set here: the application role has no write privilege on that column.
+// platform_admin can only be set here: the application role has no write privilege on that column. `--tenant-admin-only`
+// (prototype P0-2: the second demo tenant) creates a pure tenant administrator — never a platform administrator.
 import { auditPayload } from '@guling/core';
 import { randomBytes } from 'node:crypto';
 import { hashPassword, suiteFromEnv } from '@guling/crypto';
@@ -22,7 +23,7 @@ function arg(name: string): string | undefined {
  */
 export async function bootstrap(
   config: DbConfig,
-  input: { tenantCode: string; tenantName: string; admin: string; password: string; reset?: boolean; ssoMember?: string; migrateTo?: string },
+  input: { tenantCode: string; tenantName: string; admin: string; password: string; reset?: boolean; ssoMember?: string; migrateTo?: string; tenantAdminOnly?: boolean },
 ): Promise<{ tenantId: string; memberId: string; created: boolean; ssoMemberId?: string }> {
   if (input.ssoMember !== undefined && (!/^[A-Za-z0-9._@-]{2,64}$/.test(input.ssoMember) || input.ssoMember === input.admin)) throw new Error('the SSO demo member needs its own valid login');
   const db = new Database(config);
@@ -46,11 +47,11 @@ export async function bootstrap(
       if (old !== undefined && !input.reset) return { tenantId, memberId: old.id, created: false, ...(ssoMemberId ? { ssoMemberId } : {}) };
       const member = await tx.query<{ id: string }>(
         // Spec 048 D7: a reset restores exactly {tenant_admin} (an auditor role is dropped: separation of duties).
-        "insert into members (tenant_id, login, display_name, password_hash, tenant_roles, platform_admin) values ($1, $2, $2, $3, '{tenant_admin}', true) on conflict (tenant_id, login) do update set password_hash = excluded.password_hash, tenant_roles = '{tenant_admin}', platform_admin = true, status = 'active', failed_logins = 0, locked_until = null returning id",
-        [tenantId, input.admin, await hashPassword(input.password, suiteFromEnv(process.env))],
+        "insert into members (tenant_id, login, display_name, password_hash, tenant_roles, platform_admin) values ($1, $2, $2, $3, '{tenant_admin}', $4) on conflict (tenant_id, login) do update set password_hash = excluded.password_hash, tenant_roles = '{tenant_admin}', platform_admin = excluded.platform_admin, status = 'active', failed_logins = 0, locked_until = null returning id",
+        [tenantId, input.admin, await hashPassword(input.password, suiteFromEnv(process.env)), input.tenantAdminOnly !== true],
       );
       const memberId = member.rows[0]!.id;
-      if (old === undefined) await audit(tenantId, 'member.bootstrapped', memberId, { platformAdmin: true });
+      if (old === undefined) await audit(tenantId, 'member.bootstrapped', memberId, { platformAdmin: input.tenantAdminOnly !== true });
       else {
         // Spec 048 (security review L2): a reset always ends every web session and kernel credential of the member in this
         // transaction — whoever held the lost account keeps nothing; the restored account starts from a fresh login. (An
@@ -61,7 +62,7 @@ export async function bootstrap(
           tenantId,
           'member.break-glass-reset',
           memberId,
-          { tenantRoles: ['tenant_admin'], platformAdmin: true, status: 'active', sessionsRevoked: sessions.rowCount ?? 0, credentialsRevoked: credentials.rowCount ?? 0 },
+          { tenantRoles: ['tenant_admin'], platformAdmin: input.tenantAdminOnly !== true, status: 'active', sessionsRevoked: sessions.rowCount ?? 0, credentialsRevoked: credentials.rowCount ?? 0 },
           { tenantRoles: old.tenant_roles, platformAdmin: old.platform_admin, status: old.status },
         );
       }
@@ -114,7 +115,7 @@ if (import.meta.main) {
   }
   const ownerUrl = readSecret('DATABASE_URL_OWNER');
   const ssoMember = arg('sso-member') ?? process.env.DEMO_SSO_MEMBER;
-  const ids = await bootstrap(ownerUrl ? { appUrl: ownerUrl, ownerUrl } : localDbConfig(), { tenantCode, tenantName: arg('tenant-name') ?? tenantCode, admin, password, reset, ...(ssoMember ? { ssoMember } : {}), ...(process.env.GULING_MIGRATE_TO ? { migrateTo: process.env.GULING_MIGRATE_TO } : {}) });
+  const ids = await bootstrap(ownerUrl ? { appUrl: ownerUrl, ownerUrl } : localDbConfig(), { tenantCode, tenantName: arg('tenant-name') ?? tenantCode, admin, password, reset, ...(ssoMember ? { ssoMember } : {}), ...(process.env.GULING_MIGRATE_TO ? { migrateTo: process.env.GULING_MIGRATE_TO } : {}), ...(process.argv.includes('--tenant-admin-only') ? { tenantAdminOnly: true } : {}) });
   console.log(ids.created || reset ? `租户 ${tenantCode} 管理员 ${admin} 已${reset ? '重置' : '创建'}。` : `租户 ${tenantCode} 与管理员 ${admin} 已存在，未做修改（如需重置请加 --reset）。`);
   if (!fromEnv && (ids.created || reset)) console.log(`初始密码（只显示一次）：${password}`);
   if (ssoMember) console.log(`单位账号登录演示成员 ${ssoMember} 已开通（无口令，已开启单位账号登录）。`);

@@ -37,7 +37,12 @@ describe('规格 044 数据插件运行器与合成数据源的 compose 拓扑',
     expect(text).toMatch(/\n {2}dsnet-t1:\n {4}internal: true\n/);
     expect(text).toMatch(/\n {2}data-run-t1:\n {4}internal: true\n/);
     const onDsnet = serviceNames.filter((n) => networksOf(n).some((x) => x.startsWith('dsnet-'))).toSorted();
-    expect(onDsnet).toEqual(['data-runner-t1', 'ds-decoy', 'ds-dns', 'ds-t2-source', 'synth-fhir', 'synth-pg']);
+    expect(onDsnet).toEqual(['data-runner-t1', 'data-runner-t2', 'ds-decoy', 'ds-dns', 'ds-t2-source', 'synth-fhir', 'synth-fhir-d2', 'synth-pg', 'synth-pg-d2']);
+    // Prototype P0-2: the second demo tenant's runner and its own sources are alone on dsnet-d2 (never on dsnet-t1).
+    expect(serviceNames.filter((n) => networksOf(n).includes('dsnet-d2')).toSorted()).toEqual(['data-runner-t2', 'synth-fhir-d2', 'synth-pg-d2']);
+    expect(networksOf('data-runner-t2').toSorted()).toEqual(['data-run-t2', 'dsnet-d2']);
+    expect(text).toMatch(/\n {2}dsnet-d2:\n {4}internal: true\n/);
+    expect(text).toMatch(/\n {2}data-run-t2:\n {4}internal: true\n/);
     // The red-team helpers exist only in the isolation profile; the second tenant's source is alone on dsnet-t2.
     for (const n of ['ds-dns', 'ds-decoy', 'ds-t2-source']) expect(service(n), n).toContain('profiles: [isolation]');
     expect(networksOf('ds-t2-source')).toEqual(['dsnet-t2']);
