@@ -5,8 +5,8 @@
 import { randomBytes } from 'node:crypto';
 import { HandleKeyring, testSuite } from '@guling/crypto';
 import {
-  compileFormats, CredentialService, HandleService, TenantKeyring, ToolBusService, dataPlugins,
-  type AuditEvent, type DataMountContext, type DisclosureWrite, type InputGuard, type ExecutableContentSource, type HandleRow, type HandleStore, type ToolContext,
+  compileFormats, CredentialService, ExecutorLedger, HandleService, TenantKeyring, ToolBusService, dataPlugins,
+  type AuditEvent, type DataMountContext, type ExecutorContext, type DisclosureWrite, type InputGuard, type ExecutableContentSource, type HandleRow, type HandleStore, type ToolContext,
 } from '@guling/core';
 import { MemoryCredentialStore } from '../../../packages/core/test/fakes.ts';
 import { MemoryDekStore, MemoryDekWrapper } from '../../../packages/core/test/envelope-fakes.ts';
@@ -25,6 +25,12 @@ export const SHA = 'a'.repeat(64);
 export const SERVER = 'synth';
 export const MOUNT = dataPlugins.mountIdOf(INSTALL, SERVER);
 export const SANDBOX = dataPlugins.sandboxKeyOf(INSTALL, SHA, SERVER);
+/** Spec 024 batch B: the executor tier's sandbox of the same server (AC28). */
+export const EXEC_SANDBOX = dataPlugins.sandboxKeyOf(INSTALL, SHA, SERVER, 'executor');
+export const PARENT = '88888888-8888-4888-8888-888888888888';
+export const EXEC_ID = '99999999-9999-4999-8999-999999999999';
+export const POOL_INSTANCE = 'g1111-exec-0001';
+export const EPOCH = 'e'.repeat(32);
 
 export class MemoryHandles implements HandleStore {
   rows = new Map<string, HandleRow>();
@@ -64,13 +70,20 @@ export const DECLS: Record<string, Decl> = {
   list_ward_patients: { name: 'list_ward_patients', kind: 'read', level: 'L2', purposes: ['clinical'], identifiers: { 'rows[].patient_id': 'patient' }, scopeSupport: 'none', resultFormat: 'structured' },
   get_observations: { name: 'get_observations', kind: 'read', level: 'L2', purposes: ['clinical'], handleParams: { patient: 'patient' }, scopeSupport: 'none', resultFormat: 'structured' },
   export_cohort: { name: 'export_cohort', kind: 'read', level: 'L3', purposes: ['research'], scopeSupport: 'none', resultFormat: 'structured' },
+  /** Spec 024 batch B: a confirmed-L3 tool (clinical, so the purpose's domainMaxLevel is L3). */
+  patient_names: { name: 'patient_names', kind: 'read', level: 'L3', purposes: ['clinical'], fieldLevels: { 'rows[].name': 'L3', 'rows[].bed': 'L2' }, identifiers: { 'rows[].patient_id': 'patient' }, scopeSupport: 'none', resultFormat: 'structured' },
   my_notes: { name: 'my_notes', kind: 'read', level: 'L1', purposes: ['clinical'], scopeSupport: 'claims', resultFormat: 'structured' },
 };
 const observed = (name: string): dataPlugins.ObservedTool => ({ name, description: `合成工具 ${name}`, inputSchema: { type: 'object', properties: {} } });
 
 export interface DataBusOptions {
   ctx?: Partial<ToolContext>;
-  listener?: 'personal' | 'authoring';
+  listener?: 'personal' | 'authoring' | 'production';
+  /** Spec 024 batch B: an executor credential on an executor-pool instance (production listener). */
+  executor?: Partial<ExecutorContext>;
+  backends?: Map<string, { egress: boolean }>;
+  markServed?: (epoch: string) => string | undefined;
+  ledger?: ExecutorLedger;
   mount?: Partial<DataMountContext> | null;
   /** Confirmations (default: the declaration itself) per tool; absent tool names are not confirmed. */
   confirmed?: Record<string, Partial<dataPlugins.Confirmation> | undefined>;
@@ -93,17 +106,22 @@ export interface DataBusOptions {
 
 export async function dataBus(o: DataBusOptions = {}) {
   const credentials = new CredentialService(new MemoryCredentialStore(), testSuite());
-  const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null });
+  const ex = o.executor === undefined ? undefined : { id: EXEC_ID, tools: null, model: 'local-exec', modelEgress: false, modelBackend: 'local', l3Served: false, ledgerEpoch: null, ...o.executor };
+  const instanceId = ex === undefined ? INSTANCE : POOL_INSTANCE;
+  const credential = await credentials.issue({ tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId, parentSessionId: ex === undefined ? null : PARENT });
+  const ledger = o.ledger ?? new ExecutorLedger();
+  const marks: string[] = [];
   const audits: AuditEvent[] = [];
   const runnerCalls: { tool: string; args: Record<string, unknown>; claims?: string; sandboxKey?: string }[] = [];
   const catalogReads: number[] = [];
   const leakReports: string[] = [];
   const mount: DataMountContext | undefined = o.mount === null ? undefined : {
-    tenantId: T, sessionId: SESSION, instanceId: INSTANCE, spaceId: SPACE, installId: INSTALL, entryId: '66666666-6666-4666-8666-666666666666', versionSource: 'tenant',
-    versionId: '77777777-7777-4777-8777-777777777777', archiveSha256: SHA, server: SERVER, kernelVersion: '0.2.2-rc.1', sandboxKey: SANDBOX, runnerId: 'data-runner-t1',
+    tenantId: T, sessionId: SESSION, instanceId, spaceId: SPACE, installId: INSTALL, entryId: '66666666-6666-4666-8666-666666666666', versionSource: 'tenant',
+    versionId: '77777777-7777-4777-8777-777777777777', archiveSha256: SHA, server: SERVER, kernelVersion: '0.2.2-rc.1', sandboxKey: ex === undefined ? SANDBOX : EXEC_SANDBOX, runnerId: 'data-runner-t1',
     ceilingRoles: null, roles: null, generation: 1, refusal: null, ...o.mount,
   };
-  const confirmedOf = o.confirmed ?? Object.fromEntries(Object.keys(DECLS).filter((n) => n !== 'export_cohort').map((n) => [n, {}]));
+  const holder: { mount: DataMountContext | undefined } = { mount };
+  const confirmedOf = o.confirmed ?? Object.fromEntries(Object.keys(DECLS).filter((n) => n !== 'export_cohort' && n !== 'patient_names').map((n) => [n, {}]));
   const live = new Set(o.live ?? Object.keys(DECLS));
   const sigOf = (n: string) => o.liveSignature?.[n] ?? dataPlugins.toolSignature(observed(n), testSuite().hash);
   const valkey = o.valkey ?? fakeValkey();
@@ -112,14 +130,16 @@ export async function dataBus(o: DataBusOptions = {}) {
   const deks = new TenantKeyring({ purpose: 'handles', store: new MemoryDekStore(), wrapper: new MemoryDekWrapper('handles'), canCreate: true, checkTenantStatus: false });
   const handleStore = new MemoryHandles();
   const handles = new HandleService({ keyring, deks, store: handleStore, log: () => undefined });
-  const listener = o.listener ?? 'personal';
+  const listener = o.listener ?? (ex === undefined ? 'personal' : 'production');
   const audit = { record: (e: AuditEvent) => (o.failAudit?.has(e.type) ? Promise.reject(new Error('audit down (test)')) : void audits.push(e)) };
   const bus = new ToolBusService({
     contexts: listenerContexts({
       lookup: async () => ({
-        ctx: { tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId: INSTANCE, parentSessionId: null },
+        ctx: { tenantId: T, memberId: MEMBER, spaceId: SPACE, sessionId: SESSION, instanceId, parentSessionId: ex === undefined ? null : PARENT },
         purpose: 'clinical', spaceRoles: ['doctor'], config: { toolAllowlist: { doctor: [] }, defaultScope: 'space' }, regularMember: true, presetKind: null, instanceTrial: false,
-        instanceClass: listener, hostId: 'runtime-dsh-p1', domainOnly: true, turnActive: true, kernelVersion: '0.2.2-rc.1', compositionHash: 'c'.repeat(64), turnStartedAt: 1_700_000_000_000,
+        ...(ex === undefined
+          ? { instanceClass: listener, hostId: 'runtime-dsh-p1', domainOnly: true, turnActive: true, kernelVersion: '0.2.2-rc.1', compositionHash: 'c'.repeat(64), turnStartedAt: 1_700_000_000_000 }
+          : { instanceClass: 'executor', executor: ex, turnOrigin: null, evaluation: false }),
         ...(listener === 'authoring' ? { sessionKind: 'authoring' } : {}),
         ...o.ctx,
       } as ToolContext),
@@ -134,7 +154,15 @@ export async function dataBus(o: DataBusOptions = {}) {
     events: { emit: async () => undefined },
     writes: { insert: async () => undefined, get: async () => undefined, transition: async () => false },
     audit,
+    tx: { inTenant: async (_t, fn) => fn() },
     handles,
+    backends: o.backends ?? new Map([['local', { egress: false }], ['cloud', { egress: true }]]),
+    executors: {
+      gateway: { create: async () => ({ number: 1 }) },
+      ledgerStore: { markServed: async (_t, _id, epoch) => (marks.push(epoch), o.markServed ? o.markServed(epoch) : epoch), markUnverifiable: async () => undefined },
+      ledger,
+      epoch: EPOCH,
+    },
     ...(o.guard === undefined ? {} : { guard: o.guard }),
     ...(o.executable === undefined ? {} : { executable: o.executable }),
     rateLimiter: new ValkeyRateLimiter(valkey, { rpm: 60, perTurn: 200, now }),
@@ -144,7 +172,7 @@ export async function dataBus(o: DataBusOptions = {}) {
       maxChars: 8000,
       ...(o.claims === undefined ? {} : { claims: o.claims }),
       mounts: {
-        mount: async (_h, id) => (id === MOUNT ? mount : undefined),
+        mount: async (_h, id) => (id === MOUNT ? holder.mount : undefined),
         reportLeak: async (_h, id) => (leakReports.push(id), id === MOUNT),
         catalog: async (_h, id, m) => {
           catalogReads.push(m.generation);
@@ -168,9 +196,11 @@ export async function dataBus(o: DataBusOptions = {}) {
     },
   });
   return {
-    bus, credential, audits, runnerCalls, catalogReads, leakReports, mount, valkey, handles, handleStore,
-    call: (tool: string, args: Record<string, unknown> = {}, mountId = MOUNT) => bus.callData(INSTANCE, credential, mountId, tool, args),
-    list: (mountId = MOUNT) => bus.visibleDataTools(INSTANCE, credential, mountId),
+    bus, credential, audits, runnerCalls, catalogReads, leakReports, mount, valkey, handles, handleStore, ledger, marks, instanceId, executor: ex,
+    /** Spec 024 batch B: the mount as auth_data_mount answers now (undefined: revoked / gone). */
+    setMount: (m: DataMountContext | undefined) => void (holder.mount = m),
+    call: (tool: string, args: Record<string, unknown> = {}, mountId = MOUNT) => bus.callData(instanceId, credential, mountId, tool, args),
+    list: (mountId = MOUNT) => bus.visibleDataTools(instanceId, credential, mountId),
     reasons: (type = 'data.called') => audits.filter((a) => a.type === type).map((a) => (a.after as { reason: string }).reason),
   };
 }

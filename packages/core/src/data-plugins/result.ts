@@ -4,7 +4,8 @@
 // a mantissa of ≥ 12 significant digits or an integer beyond the safe range counts as an identifier and is redacted at L3.
 // Undeclared identifier detection runs over every string value, every object key and every number.
 import type { IdentifierFormat } from '../egress-guard.ts';
-import { redact, type DataLevel } from '../tool-policy.ts';
+import { neutraliseMarkers, neutraliseValue } from '../executor-ledger.ts';
+import { redact, type DataLevel, type LeafHook } from '../tool-policy.ts';
 import { sensitiveFindings } from '../workspace.ts';
 import type { DataToolDescriptor } from './confirmation.ts';
 
@@ -123,6 +124,21 @@ function undeclaredScan(value: unknown, formats: readonly IdentifierFormat[], co
   return walk(value, 0);
 }
 
+/** Objects with a key outside `KEY` become REDACTED_L3 (counted as `key-shape`). */
+function unsafeKeys(value: unknown, counts: Record<string, number>, depth = 0): unknown {
+  if (depth > MAX_DEPTH) throw new TooLarge();
+  if (Array.isArray(value)) return value.map((x) => unsafeKeys(x, counts, depth + 1));
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.some(([k]) => !KEY.test(k))) {
+      counts['key-shape'] = (counts['key-shape'] ?? 0) + 1;
+      return REDACTED_L3;
+    }
+    return Object.fromEntries(entries.map(([k, v]) => [k, unsafeKeys(v, counts, depth + 1)]));
+  }
+  return value;
+}
+
 const fieldsDeclared = (t: DataToolDescriptor) =>
   Object.keys(t.identifiers ?? {}).length > 0 || Object.keys(t.fieldLevels ?? {}).length > 0 || Object.keys(t.handleParams ?? {}).length > 0;
 
@@ -130,7 +146,11 @@ const fieldsDeclared = (t: DataToolDescriptor) =>
  * Processes one raw result (design 2.5). `handle` turns an identifier into a handle (namespace `dp-<install>`); it may
  * throw (the caller refuses). Errors carry no text: an `isError` result is the fixed hidden-error text.
  */
-export function processDataResult(raw: RawDataResult, tool: DataToolDescriptor, allowed: DataLevel, ctx: { handle?: (type: string, raw: string) => string; formats: readonly IdentifierFormat[]; maxJsonBytes?: number }): ProcessedDataResult {
+/**
+ * Spec 024 AC27: every string value, key and text part has U+27E6 / U+27E7 neutralised first (every session: markers only
+ * ever come from the data plane); `leaf` (executors) marks L3 leaves and stages ledger values, see `redact`.
+ */
+export function processDataResult(raw: RawDataResult, tool: DataToolDescriptor, allowed: DataLevel, ctx: { handle?: (type: string, raw: string) => string; formats: readonly IdentifierFormat[]; maxJsonBytes?: number; leaf?: LeafHook }): ProcessedDataResult {
   const maxJson = ctx.maxJsonBytes ?? MAX_JSON_PART_BYTES;
   const content = Array.isArray(raw.content) ? raw.content : [];
   if (content.length > MAX_CONTENT_PARTS) return { refused: '结果过大' };
@@ -164,9 +184,9 @@ export function processDataResult(raw: RawDataResult, tool: DataToolDescriptor, 
         dropped++;
         continue;
       }
-      nonJson.push(p.text);
+      nonJson.push(neutraliseMarkers(p.text));
     } else if (p?.type === 'resource' && p.resource !== null && typeof p.resource === 'object' && typeof p.resource.text === 'string' && p.resource.blob === undefined) {
-      nonJson.push(p.resource.text);
+      nonJson.push(neutraliseMarkers(p.resource.text));
     } else dropped++; // blob, image, audio, resource_link, unknown types
   }
   const hasJson = jsonTexts.length > 0;
@@ -193,10 +213,13 @@ export function processDataResult(raw: RawDataResult, tool: DataToolDescriptor, 
         dropped++;
         continue;
       }
-      const prepared = unwrapLong(parsed, '', ids);
-      const r = redact(prepared, tool, allowed, handle);
+      const prepared = neutraliseValue(unwrapLong(parsed, '', ids));
+      const r = redact(prepared, tool, allowed, handle, ctx.leaf);
       redacted += r.redacted;
-      values.push(undeclaredScan(r.value, ctx.formats, counts));
+      // R166 (spec 024 review L9, batch B): an executor's confirmed-L3 result — an object key outside the declarable key
+      // shape could carry an L3 value no marker covers: the whole object is redacted instead.
+      const keyed = ctx.leaf !== undefined && allowed === 'L3' ? unsafeKeys(r.value, counts) : r.value;
+      values.push(undeclaredScan(keyed, ctx.formats, counts));
     }
   } catch (error) {
     if (error instanceof TooLarge) return { refused: '结果过大' };

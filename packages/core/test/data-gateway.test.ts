@@ -65,3 +65,19 @@ describe('AC2 可执行内容', () => {
     expect(domainOnlyRequired(involved.involved, executableWithDataMounts(false, 1))).toBe(true);
   });
 });
+
+describe('REQ-DP-002 执行者的确认级别 L3 数据工具（规格 024 AC27）', () => {
+  it('REQ-DP-002 L3 数据工具只在执行模型域内、正式成员、用途 domainMaxLevel 为 L3 时通过，否则 level-exceeds-executor', () => {
+    const t = toolOf({ level: 'L3', identifiers: { 'rows[].id': 'patient' } });
+    const base = { effectiveRoles: null, callerRoles: ['member'], purpose: 'clinical' };
+    const ok = { inDomain: true, regularMember: true, domainMaxLevel: 'L3' as const };
+    expect(dataPreChecks(t, { ...base, executor: ok })).toBeUndefined();
+    for (const bad of [{ ...ok, inDomain: false }, { ...ok, regularMember: false }, { ...ok, domainMaxLevel: 'L2' as const }]) expect(dataPreChecks(t, { ...base, executor: bad })).toBe('level-exceeds-executor');
+    // A personal-instance session (no executor) is unchanged; lower levels are never affected.
+    expect(dataPreChecks(t, base)).toBe('level-exceeds-personal-instance');
+    expect(dataPreChecks(toolOf(), { ...base, executor: { ...ok, inDomain: false } })).toBeUndefined();
+    expect(DATA_REFUSAL_TEXT['level-exceeds-executor']).toBe('该工具的数据级别超出执行者的上限');
+    // Data plugins count as in-domain connectors (AC27): usable after L3 was handed out.
+    expect(t.connectorInDomain).toBe(true);
+  });
+});

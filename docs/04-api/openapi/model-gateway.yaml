@@ -39,6 +39,9 @@ info:
     L3 标记（规格 024 AC8，REQ-EGR-001）：出域请求的任一扫描单元（规格 013 / 022 的归一化视图，含嵌套 JSON 与 `\u` 转义解码、键名）在规范化后含
     `⟦L3⟧` 或 `⟦/L3⟧` 即 403 `egress_denied`（`rules` 含 `l3-marker`）。该规则在规则阶段执行（先于监督复核，命中不调用监督模型、不写入"通过"缓存），
     对域内后端不生效。标记只由数据平面产生：所有连接器结果中的 U+27E6 / U+27E7 在交给内核之前已中和为 `[` / `]`。
+    高敏会话的出域拒绝（纵深防御，每次请求按实例当时的事实判定）：实例上有收到过方式 B 执行者结果的活动会话时（4.10a 复审修订 2，`rules` 含 `l3-wrapped-session`），
+    或执行者池实例上有已交出 L3 的执行者时（规格 024 AC27 审查修订 M6，`rules` 含 `executor-l3-served`），解析到可能出域的路由即 403 `egress_denied`，
+    审计 `egress.denied` 后不转发；审计失败 503 `audit_unavailable`。后端不在 `MODEL_BACKENDS_FILE` 中即 503 `backend_unavailable`（按出域处理，从不转发）。
 servers:
   - url: http://172.30.20.40:8090
     description: kernel 监听器（空间实例）
@@ -137,5 +140,5 @@ components:
                   type: { type: string }
                   code: { type: string }
                   message: { type: string }
-                  rules: { type: array, items: { type: string }, description: 命中的出域规则名（只有规则名，不含命中文本；规格 022 另有 supervisor-identifier / review-failed / alias-check / domain-only-egress-backend；规格 024 另有 l3-marker） }
+                  rules: { type: array, items: { type: string }, description: 命中的出域规则名（只有规则名，不含命中文本；规格 022 另有 supervisor-identifier / review-failed / alias-check / domain-only-egress-backend；规格 024 另有 l3-marker、l3-wrapped-session、executor-l3-served） }
                   reason: { type: string, enum: [legacy-token], description: 只用于 401：旧格式实例凭据（规格 019） }

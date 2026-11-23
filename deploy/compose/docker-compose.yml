@@ -996,16 +996,17 @@ services:
     <<: *plugin-runner
     cgroup_parent: guling-data-t1.slice
     tmpfs:
-      - /run/data:size=1536m,mode=0755,nosuid,nodev # 安装输出、沙箱工作目录与 runsc 状态（大小受限，安全复审 2）
+      - /run/data:size=2048m,mode=0755,nosuid,nodev # 安装输出、沙箱工作目录与 runsc 状态（大小受限，安全复审 2；规格 024 AC28 两层沙箱）
       - /tmp:size=4m,mode=0755,noexec,nosuid,nodev
-    mem_limit: 2560m
-    memswap_limit: 2560m
+    mem_limit: 3584m
+    memswap_limit: 3584m
     cpus: 2
-    pids_limit: 768 # E8：每个就绪数据沙箱约 50 个进程与线程；DATA_SANDBOX_MAX=8 加安装沙箱与运行器
+    pids_limit: 1024 # E8：每个就绪数据沙箱约 50 个进程与线程、约 70 MiB；规格 024 AC28 两层沙箱：DATA_SANDBOX_MAX=16 加安装沙箱与运行器
     environment:
       RUNNER_CLASS: data
       GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021 AC18：阶段 9 服务在读密钥与监听之前核对套件（第一部分只接受 intl）
       RUNNER_ID: data-runner-t1
+      DATA_SANDBOX_MAX: "16" # 规格 024 AC28：每个服务器个人层与执行者层各一个沙箱
       RUNNER_TENANT_ID: ${DATA_RUNNER_T1_TENANT:-00000000-0000-4000-8000-000000000000}
       RUNNER_KEY_CHECK: shape # compose 的文件 secret 不能保证 uid 0、0400（规格 038 E1 (c)）
       RUNNER_CGROUP_ROOT_LIMITS: supervised # Docker Desktop 的 cgroup2 没有 nsdelegate；只在 compose-dev 允许（R102）
@@ -1045,8 +1046,8 @@ services:
       <<: *plugin-supervisor-env
       SUP_MODE: data
       LISTEN_HOST: 172.30.142.10
-      SUP_EXPECT_PIDS_MAX: "768"
-      SUP_EXPECT_MEMORY_MAX: "2684354560"
+      SUP_EXPECT_PIDS_MAX: "1024"
+      SUP_EXPECT_MEMORY_MAX: "3758096384"
       SUP_EXPECT_CPU_MAX: "200000 100000"
     volumes:
       - { type: bind, source: /sys/fs/cgroup/guling-data-t1.slice, target: /obs/slice, read_only: true }

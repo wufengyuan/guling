@@ -7,7 +7,7 @@ import { rolesAllow, type DataToolDescriptor } from './confirmation.ts';
 
 export type DataRefusalCode =
   | 'outside-turn' | 'rate-limited' | 'rate-unavailable' | 'data-plugin-unavailable' | 'data-version-retired' | 'egress-flag-stale'
-  | 'role-not-allowed' | 'purpose-not-allowed' | 'level-exceeds-personal-instance' | 'preset' | 'scope-unsupported' | 'bad-handle'
+  | 'role-not-allowed' | 'purpose-not-allowed' | 'level-exceeds-personal-instance' | 'level-exceeds-executor' | 'executor-unverifiable' | 'executor-fetch-limit' | 'preset' | 'scope-unsupported' | 'bad-handle'
   | 'data-mount-not-found' | 'tool-not-found' | 'runner-error' | 'credential-leak' | 'audit-unavailable' | 'data-not-in-authoring' | 'pdp';
 
 /** Fixed texts returned to the model (docs/04-api/mcp/guling-tools.md "数据挂载"). */
@@ -22,6 +22,10 @@ export const DATA_REFUSAL_TEXT: Readonly<Record<Exclude<DataRefusalCode, 'pdp'>,
   'role-not-allowed': '空间未对你的角色开放此工具',
   'purpose-not-allowed': '该工具不允许用于本会话的用途',
   'level-exceeds-personal-instance': '该工具的数据级别超出个人实例的上限',
+  // Spec 024 AC27 / AC30.
+  'level-exceeds-executor': '该工具的数据级别超出执行者的上限',
+  'executor-unverifiable': '执行者状态无法核验，已停止',
+  'executor-fetch-limit': '执行者本次取数已达上限',
   preset: '本 agent 未启用此工具',
   'scope-unsupported': '该工具只能在全空间数据范围下使用',
   'bad-handle': '句柄无效',
@@ -47,11 +51,28 @@ export function dataResultMaxChars(raw: string | undefined): number {
 
 const rank = (l: unknown) => (DATA_LEVELS as readonly unknown[]).indexOf(l);
 
-/** Checks before the PDP (design 2.7 step 5): roles (ceiling ∩ narrowing), purpose, confirmed level L3 (never calls the runner). */
-export function dataPreChecks(tool: DataToolDescriptor, input: { effectiveRoles: readonly string[] | null; callerRoles: readonly string[]; purpose: string }): DataRefusalCode | undefined {
+/** Spec 024 AC27: what the executor rule of a confirmed-L3 data tool needs, judged afresh on every call. */
+export interface ExecutorLevelInput {
+  /** The execution model's backend is `egress: false` in MODEL_BACKENDS_FILE now (missing / unknown = egress, review M6). */
+  inDomain: boolean;
+  regularMember: boolean;
+  /** The session purpose's `domainMaxLevel` (access policy v3). */
+  domainMaxLevel: string;
+}
+
+/**
+ * Checks before the PDP (design 2.7 step 5): roles (ceiling ∩ narrowing), purpose, confirmed level L3 (never calls the
+ * runner). Spec 024 AC27: a confirmed-L3 tool passes only for an executor whose model is in the domain, a regular member,
+ * and a purpose whose domainMaxLevel is L3 (`level-exceeds-executor`); a personal-instance session keeps its refusal.
+ */
+export function dataPreChecks(tool: DataToolDescriptor, input: { effectiveRoles: readonly string[] | null; callerRoles: readonly string[]; purpose: string; executor?: ExecutorLevelInput }): DataRefusalCode | undefined {
   if (!rolesAllow(input.effectiveRoles, input.callerRoles)) return 'role-not-allowed';
   if (!(tool.data.purposes as readonly string[]).includes(input.purpose)) return 'purpose-not-allowed';
-  if (rank(tool.level) > rank(PERSONAL_MAX_LEVEL)) return 'level-exceeds-personal-instance';
+  if (rank(tool.level) > rank(PERSONAL_MAX_LEVEL)) {
+    const ex = input.executor;
+    if (ex === undefined) return 'level-exceeds-personal-instance';
+    if (!ex.inDomain || !ex.regularMember || ex.domainMaxLevel !== 'L3' || rank(tool.level) > rank('L3')) return 'level-exceeds-executor';
+  }
   return undefined;
 }
 

@@ -31,8 +31,31 @@ export const SANDBOX_KEY = /^sb-[a-z2-7]{20}$/;
 
 /** Deterministic mount id of (install, server): 16 base32 characters. */
 export const mountIdOf = (installId: string, serverName: string): string => digest(['dm1', installId, serverName]).slice(0, 16);
-/** Deterministic sandbox key of (install, archive hash, server). */
-export const sandboxKeyOf = (installId: string, archiveSha256: string, serverName: string): string => `sb-${digest(['sb1', installId, archiveSha256, serverName]).slice(0, 20)}`;
+/**
+ * Spec 024 AC28 (defence in depth): a data sandbox serves one tier only — `personal` (personal-instance sessions, ≤ L2) or
+ * `executor` (executor sessions, which may be served confirmed-L3 tools). A process that saw L3 never serves ≤ L2 sessions.
+ */
+export type SandboxTier = 'personal' | 'executor';
+export const SANDBOX_TIERS: readonly SandboxTier[] = ['personal', 'executor'];
+/** Deterministic sandbox key of (install, archive hash, server, tier); the personal tier keeps its original key. */
+export const sandboxKeyOf = (installId: string, archiveSha256: string, serverName: string, tier: SandboxTier = 'personal'): string =>
+  `sb-${digest(tier === 'personal' ? ['sb1', installId, archiveSha256, serverName] : ['sb1', installId, archiveSha256, serverName, tier]).slice(0, 20)}`;
+
+/** Bus internal name of a data tool (`dp.<mount id>.<tool>`, see confirmation.ts). */
+export const DATA_TOOL_INTERNAL = /^dp\.([a-z2-7]{16})\.([A-Za-z0-9_-]{1,64})$/;
+
+/**
+ * Spec 024 AC26: an executor's data mounts — the parent's current mounts ∩ the delegation's tools (when given, a mount is
+ * kept only if some listed internal name `dp.<mount id>.<tool>` names it; the PDP's subset rule then narrows the tools).
+ */
+export function executorDataMountsOf<M extends { mountId: string }>(parent: readonly M[], tools: readonly string[] | null): M[] {
+  if (tools === null) return [...parent];
+  const named = new Set(tools.flatMap((t) => {
+    const m = DATA_TOOL_INTERNAL.exec(t);
+    return m === null ? [] : [m[1]!];
+  }));
+  return parent.filter((m) => named.has(m.mountId));
+}
 /** `<toolBusUrl>/i/<instance>/d/<mount id>` (kernel L5): derived from the same base as the `guling` mount. */
 export const mountUrlOf = (toolBusUrl: string, instanceId: string, mountId: string): string => `${toolBusUrl.replace(/\/+$/, '')}/i/${instanceId}/d/${mountId}`;
 /** The relay's exact path of a mount (security L6). */

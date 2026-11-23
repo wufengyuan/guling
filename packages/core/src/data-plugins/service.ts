@@ -16,7 +16,7 @@ import { sensitiveFindings } from '../workspace.ts';
 import { allowlistEntryProblem, deniedSet, judgeResolution, parseIp, sandboxPortOf, validHostname, type AllowlistEntry, type ResolutionReason } from './addresses.ts';
 import { carriesOver, confirmationProblem, effectiveRoles, nextSpaceRoles, observedToolProblem, toolSignature, type Confirmation, type ObservedTool } from './confirmation.ts';
 import type { DataDeclaration, DataServerDecl, DataToolDecl } from './declaration.ts';
-import { dataSandboxIdOf, installSandboxIdOf, sandboxKeyOf } from './mounts.ts';
+import { dataSandboxIdOf, installSandboxIdOf, SANDBOX_TIERS, sandboxKeyOf, type SandboxTier } from './mounts.ts';
 import { dataRunnerVerdict, type DataRunnerVerdict, type SupervisorVerdict } from './verdict.ts';
 
 // ── Rows and ports ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -43,6 +43,8 @@ export interface RuntimeRow {
   credentialLeaks: number; leakedRefs: string[]; specSha256: string | null; retireAfter: Date | null;
   /** Security review L5: when the data plane reported a credential echo (read-only here; cleared by a restart). */
   leakReportedAt?: Date | null;
+  /** Spec 024 AC28: the tier the sandbox serves (absent = personal). */
+  tier?: SandboxTier;
 }
 export interface SpaceRolesRow { ceiling: string[] | null; roles: string[] | null }
 export interface EvidenceRow { at: Date; callId: string | null; installId: string | null; entryId: string | null; archiveSha256: string | null; server: string | null; tool: string | null; decision: string | null; reason: string | null; level: string | null; redacted: number; handles: number; undeclared: number; resultBytes: number; durationMs: number; kernelVersion: string | null }
@@ -774,9 +776,11 @@ export class DataPluginService {
       else if ((r.leakReportedAt ?? null) !== null && r.disabledReason !== 'credential-leak') await this.credentialLeak(tenantId, r, 'call', Math.max(r.credentialLeaks + 1, v?.credentialLeaks ?? 0), bindings);
     }
     const fresh = await this.d.tx.inTenant(tenantId, () => this.d.repo.runtime(tenantId));
-    const desired = new Map<string, { i: DataInstall; server: DataServerDecl }>();
+    // Spec 024 AC28 (coordinator decision 3): every server runs one sandbox per tier — a process that served an executor
+    // (possibly L3) never serves a personal-instance session.
+    const desired = new Map<string, { i: DataInstall; server: DataServerDecl; tier: SandboxTier }>();
     for (const i of installs) {
-      for (const server of i.declaration.servers) desired.set(sandboxKeyOf(i.installId, i.archiveSha256, server.serverName), { i, server });
+      for (const server of i.declaration.servers) for (const tier of SANDBOX_TIERS) desired.set(sandboxKeyOf(i.installId, i.archiveSha256, server.serverName, tier), { i, server, tier });
     }
     // Old versions and removed installs: drain, then stop.
     for (const r of fresh) {
@@ -791,10 +795,10 @@ export class DataPluginService {
       if (retire.getTime() <= now.getTime() || mounts === 0) await this.stopSandbox(tenantId, r, 'drained');
       else if (r.state !== 'draining' || r.retireAfter === null) await this.d.tx.inTenant(tenantId, () => this.d.repo.putRuntime(tenantId, { ...r, state: 'draining', retireAfter: retire }));
     }
-    for (const [key, { i, server }] of desired) {
+    for (const [key, { i, server, tier }] of desired) {
       const row = fresh.find((r) => r.sandboxKey === key);
       try {
-        await this.reconcileSandbox(tenantId, runner.runnerId, key, i, server, row, live.get(key), bindings, sources, now);
+        await this.reconcileSandbox(tenantId, runner.runnerId, key, i, server, row, live.get(key), bindings, sources, now, tier);
       } catch (error) {
         this.log({ level: 'warn', event: 'data-plugin.sandbox-reconcile-failed', tenantId, sandboxKey: key, error: String(error).slice(0, 200) });
       }
@@ -828,7 +832,7 @@ export class DataPluginService {
     };
   }
 
-  private async reconcileSandbox(tenantId: string, runnerId: string, key: string, i: DataInstall, server: DataServerDecl, row: RuntimeRow | undefined, live: RunnerSandboxView | undefined, bindings: readonly BindingRow[], sources: readonly DataSourceRow[], now: Date): Promise<void> {
+  private async reconcileSandbox(tenantId: string, runnerId: string, key: string, i: DataInstall, server: DataServerDecl, row: RuntimeRow | undefined, live: RunnerSandboxView | undefined, bindings: readonly BindingRow[], sources: readonly DataSourceRow[], now: Date, tier: SandboxTier = 'personal'): Promise<void> {
     if (row?.state === 'disabled') {
       if (live !== undefined && live.state !== 'exited') await this.d.control.deleteSandbox(runnerId, key).catch(() => undefined);
       return;
@@ -837,7 +841,7 @@ export class DataPluginService {
     const complete = this.bindingsComplete(i, bindings, server.serverName);
     const sourcesActive = mine.every((b) => sources.find((s) => s.id === b.dataSourceId)?.state === 'active');
     const usable = complete && sourcesActive && i.versionState !== 'revoked' && !i.installSuspended;
-    const base: RuntimeRow = row ?? { sandboxKey: key, installId: i.installId, archiveSha256: i.archiveSha256, server: server.serverName, runnerId, state: 'starting', failures: 0, failureTimes: [], nextAttemptAt: null, lastFailureCode: null, disabledReason: null, credentialLeaks: 0, leakedRefs: [], specSha256: null, retireAfter: null };
+    const base: RuntimeRow = row ?? { sandboxKey: key, installId: i.installId, archiveSha256: i.archiveSha256, server: server.serverName, runnerId, state: 'starting', failures: 0, failureTimes: [], nextAttemptAt: null, lastFailureCode: null, disabledReason: null, credentialLeaks: 0, leakedRefs: [], specSha256: null, retireAfter: null, ...(tier === 'personal' ? {} : { tier }) };
     if (!usable) {
       const reason = i.versionState === 'revoked' ? 'revoked' : i.installSuspended ? 'suspended' : sourcesActive ? 'unbound' : 'source-disabled';
       if (row !== undefined && row.state !== 'stopped') await this.stopSandbox(tenantId, row, reason);
@@ -856,7 +860,9 @@ export class DataPluginService {
     const specSha = sha({ ...withoutPins, sources: pinnedSources.map(({ pins: _p, ...s }) => s) });
     const running = live !== undefined && live.state === 'ready';
     if (running && row?.state === 'ready' && row.specSha256 === specSha) {
-      await this.observeTools(tenantId, runnerId, key, i, server, row, bindings);
+      // Tool observation (and confirmation signatures) from the personal tier only; each call still compares the serving
+      // sandbox's live list with the confirmed signature.
+      if (tier === 'personal') await this.observeTools(tenantId, runnerId, key, i, server, row, bindings);
       return;
     }
     if (row?.state === 'ready' && !running) {
@@ -898,8 +904,8 @@ export class DataPluginService {
     }
     const ready: RuntimeRow = { ...base, state: 'ready', specSha256: specSha, nextAttemptAt: null, lastFailureCode: null, retireAfter: null };
     await this.d.tx.inTenant(tenantId, () => this.d.repo.putRuntime(tenantId, ready));
-    await this.protective({ type: 'data-plugin.sandbox-started', tenantId, actor: 'system', target: key, after: { sandboxKey: key, installId: i.installId, archiveSha256: i.archiveSha256, server: server.serverName, reason: row === undefined ? 'new' : 'rebuild' } });
-    await this.observeTools(tenantId, runnerId, key, i, server, ready, bindings);
+    await this.protective({ type: 'data-plugin.sandbox-started', tenantId, actor: 'system', target: key, after: { sandboxKey: key, installId: i.installId, archiveSha256: i.archiveSha256, server: server.serverName, reason: row === undefined ? 'new' : 'rebuild', ...(tier === 'personal' ? {} : { tier }) } });
+    if (tier === 'personal') await this.observeTools(tenantId, runnerId, key, i, server, ready, bindings);
   }
 
   private async crashed(tenantId: string, r: RuntimeRow, now: Date, code: string): Promise<void> {

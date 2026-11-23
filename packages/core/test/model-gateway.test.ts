@@ -14,7 +14,7 @@ function mintModelToken(priv: KeyObject, id: string, models: string[], version =
   return `glm3_${id}.${Buffer.from(list).toString('base64url')}.${version}.${sign(null, message, priv).toString('base64url')}`;
 }
 const INSTANCE = 'g11111111-abcdef01-a1b2c3';
-const MODELS = ['guling-default', 'cloud-a', 'local-a', 'keyed', 'nowhere', 'disguised', 'missing'];
+const MODELS = ['guling-default', 'cloud-a', 'local-a', 'keyed', 'nowhere', 'disguised', 'missing', 'exec-m'];
 
 function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boolean; usageFails?: boolean; egressEnabled?: boolean; routes?: Record<string, ModelRoute>; modelKeys?: ModelKeySource; facts?: Partial<InstanceFacts> } = {}) {
   const audits: AuditEvent[] = [];
@@ -277,5 +277,25 @@ describe('NFR-PRIV-002 方式 B 父会话所在实例的出域请求被拒（4.1
     // Without the flag the egress route is unchanged.
     const plain = setup();
     expect((await plain.svc.route(await plain.svc.authorize(plain.bearer), 'cloud-a')).egress).toBe(true);
+  });
+});
+
+describe('REQ-DP-002 已交出 L3 的执行者所在池实例的出域请求被拒（规格 024 AC27，审查修订 M6）', () => {
+  it('REQ-DP-002 执行者会话中途路由改为出域后端即拒绝 L3 数据工具与网关请求（网关一侧，逐次按后端 egress 标志）', async () => {
+    const routes: Record<string, ModelRoute> = { 'exec-m': { backend: 'ollama', backendModel: 'qwen2.5:7b', egress: false, keyRef: null } };
+    const g = setup({ facts: { instanceClass: 'executor', executorL3Served: true }, routes });
+    const auth = await g.svc.authorize(g.bearer);
+    expect(auth.executorL3Served).toBe(true);
+    expect((await g.svc.route(auth, 'exec-m')).egress).toBe(false);
+    // Mid-session the catalog row names a backend declared egress: refused on the next request (never cached).
+    routes['exec-m'] = { backend: 'openai-compatible', backendModel: 'gpt-x', egress: false, keyRef: null };
+    await expect(g.svc.route(auth, 'exec-m')).rejects.toMatchObject({ status: 403, code: 'egress_denied', rules: ['executor-l3-served'] });
+    expect(g.audits.at(-1)).toMatchObject({ type: 'egress.denied', after: { rules: [{ rule: 'executor-l3-served', count: 1 }] } });
+    // A backend missing from MODEL_BACKENDS_FILE: unavailable, never forwarded.
+    routes['exec-m'] = { backend: 'deepseek', backendModel: 'x', egress: false, keyRef: null };
+    await expect(g.svc.route(auth, 'exec-m')).rejects.toMatchObject({ status: 503 });
+    // Without L3 handed out, an executor instance's egress route is unchanged (the PEP then withholds L3).
+    const plain = setup({ facts: { instanceClass: 'executor' }, routes: { 'exec-m': { backend: 'openai-compatible', backendModel: 'gpt-x', egress: true, keyRef: null } } });
+    expect((await plain.svc.route(await plain.svc.authorize(plain.bearer), 'exec-m')).egress).toBe(true);
   });
 });

@@ -190,6 +190,9 @@ status: approved (autonomous, 2026-11-14)
 | `role-not-allowed` | 空间未对你的角色开放此工具 |
 | `purpose-not-allowed` | 该工具不允许用于本会话的用途 |
 | `level-exceeds-personal-instance` | 该工具的数据级别超出个人实例的上限 |
+| `level-exceeds-executor` | 该工具的数据级别超出执行者的上限 |
+| `executor-unverifiable` | 执行者状态无法核验，已停止 |
+| `executor-fetch-limit` | 执行者本次取数已达上限 |
 | `preset` | 本 agent 未启用此工具 |
 | `scope-unsupported` | 该工具只能在全空间数据范围下使用 |
 | `bad-handle` | 句柄无效 |
@@ -199,6 +202,20 @@ status: approved (autonomous, 2026-11-14)
 
 结果：标识字段替换为句柄（命名空间 `dp-<安装>`）；超出会话可见级别的字段与未登记的标识按 L3 裁剪；有 JSON 部分或字段声明时非 JSON 内容部分全部丢弃；
 交给模型的文本 ≤ `DATA_GATEWAY_RESULT_MAX_CHARS`（缺省 8 000，可在 2 000–16 000 之间配置），处理后超过 64 KiB 即"结果过大"。创作实例的数据挂载请求一律 403 `data-not-in-authoring`。
+所有会话的数据插件结果中的 U+27E6 / U+27E7（含 `\uXXXX` 转义形式）在处理之前中和为 `[` / `]`（规格 024 AC27）。
+
+### 执行者的数据挂载（规格 024 批次 B，AC26–AC28）
+
+- 执行者会话的数据挂载 = 父会话当时的数据挂载 ∩ 委派的 `tools`（给出时，按内部名 `dp.<挂载 id>.<工具>` 选挂载；`delegate_executor` 的 `tools` 接受这种名字，
+  父会话没有的挂载即 `executor-tools-invalid`）。server 在 `session/new` 时把它们与 `guling` 一同挂载（同名、同一执行者凭据），端点为数据平面**生产监听**上的
+  `/mcp/i/<执行者池实例>/d/<挂载 id>`。生产监听只为执行者凭据提供这一路径，其他凭据（共享、试跑实例）404；个人监听不接受执行者凭据；创作 403 不变。
+- 每次调用逐次复判：执行者 running、未过截止时间、可核验，父会话 active，**父会话当时仍有同一挂载与同一归档**，安装、空间停用、吊销、运行状态、绑定数据源与角色
+  按当前状态——任一不满足即拒绝（撤销即生效，不以启动时的清单为准）。按会话限速同样覆盖执行者会话。
+- 确认级别 L3 的数据工具只在执行者会话中、执行模型在域内（每次调用按执行模型目录行当时的后端在 `MODEL_BACKENDS_FILE` 中的 `egress` 判定，缺失 / 未知即出域）、
+  成员为正式成员、用途的 `domainMaxLevel` 为 L3 时可见、可调用，否则 `level-exceeds-executor`；个人实例仍为 `level-exceeds-personal-instance`。
+- 结果：标识字段句柄化；其他 L3 字段写成 `⟦L3⟧<值>⟦/L3⟧` 并入台账（首次交出 L3 与结果审计同一事务写入 `l3_served_at`，失败即作废结果）；
+  数据插件视为域内连接器：交出 L3 后仍可调用，以台账值作参数时 `data.called` 带 `l3Args: true`。执行者的 `data.called` 带 `origin: executor`、`executorId` 与 `parentSessionId`。
+- 数据沙箱按层分开（AC28，纵深防御）：执行者会话只由执行者层沙箱服务，个人实例会话只由个人层沙箱服务。
 
 ## 统计型连接器与数据湖连接器 `lake`（规格 027，ADR-0032）
 

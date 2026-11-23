@@ -314,3 +314,16 @@ describe('AC11 运行器传输（规格 046）', () => {
     expect(await runtimeRow(f.installId)).toMatchObject({ state: 'ready' });
   });
 });
+
+describe('NFR-SEC-009 数据沙箱按层分开（规格 024 AC28）', () => {
+  it('NFR-SEC-009 每个服务器在个人层与执行者层各有一个沙箱，规格相同、键不同、运行时行带层级', async () => {
+    const f = await fresh();
+    const personal = keyOf(f.installId, f.sha, f.server);
+    const executor = dataPlugins.sandboxKeyOf(f.installId, f.sha, f.server, 'executor');
+    expect(s.runner.sandboxes.get(personal)?.state).toBe('ready');
+    expect(s.runner.sandboxes.get(executor)?.state).toBe('ready');
+    expect(s.runner.sandboxes.get(executor)!.spec).toEqual(s.runner.sandboxes.get(personal)!.spec);
+    const rows = (await s.owner.withOwner((tx) => tx.query<{ sandbox_key: string; tier: string }>('select sandbox_key, tier from data_plugin_runtime where tenant_id = $1 and install_id = $2', [s.tenantId, f.installId]))).rows;
+    expect(rows.map((r) => [r.sandbox_key, r.tier]).toSorted()).toEqual([[personal, 'personal'], [executor, 'executor']].toSorted());
+  });
+});

@@ -51,8 +51,13 @@ describe('规格 044 数据插件运行器与合成数据源的 compose 拓扑',
   it('REQ-DP-009 运行器的进程数上限容纳 DATA_SANDBOX_MAX 个数据沙箱（E8：每个就绪沙箱约 50 个进程与线程），监督进程按同一上限核对', () => {
     // Found on the full stack (T014): with the plugin runner's pids_limit 256 only four data sandboxes started; the fifth
     // runsc exited 2. 8 sandboxes × ~50 + one install sandbox + the runner fit in 768.
-    expect(service('data-runner-t1')).toMatch(/\n {4}pids_limit: 768 /);
-    expect(service('data-runner-t1-sup')).toContain('SUP_EXPECT_PIDS_MAX: "768"');
+    // Spec 024 AC28 (T021): two tiers per server double the sandboxes — DATA_SANDBOX_MAX 16, 16 × ~50 + install + runner
+    // fit in 1024 pids; memory 16 × ~70 MiB + the 1 GiB install sandbox + the runner within 3584m.
+    expect(service('data-runner-t1')).toContain('DATA_SANDBOX_MAX: "16"');
+    expect(service('data-runner-t1')).toMatch(/\n {4}pids_limit: 1024 /);
+    expect(service('data-runner-t1')).toMatch(/\n {4}mem_limit: 3584m\n/);
+    expect(service('data-runner-t1-sup')).toContain('SUP_EXPECT_PIDS_MAX: "1024"');
+    expect(service('data-runner-t1-sup')).toContain('SUP_EXPECT_MEMORY_MAX: "3758096384"');
   });
 
   it('NFR-SEC-008 isolation profile 中运行器经可控 DNS 解析，其他 profile 用容器解析器', () => {

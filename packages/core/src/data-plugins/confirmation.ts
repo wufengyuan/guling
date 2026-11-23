@@ -139,6 +139,8 @@ export function toolDescriptorOf(declared: DataToolDecl, confirmed: Confirmation
   return {
     name: dataToolInternalName(ref.mountId, declared.name),
     connector: dataHandleNamespace(ref.installId),
+    // Spec 024 AC27: a data plugin (runner without outbound network, only to its pinned sources) is an in-domain connector.
+    connectorInDomain: true,
     tool: declared.name,
     title: declared.name,
     kind: 'read',

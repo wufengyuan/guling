@@ -217,9 +217,10 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   const executors = { gateway, ledgerStore: new PgExecutorLedgerStore(db), ledger: executorLedger, epoch: ledgerEpoch };
   const inputGuard: InputGuard = overrides.guard ?? (reviewClient === undefined ? createRuleInputGuard({ internalDomains: config.internalDomains ?? [] }) : createSupervisedInputGuard({ rules: { internalDomains: config.internalDomains ?? [] }, review: reviewClient.review, deadlineMs: reviewDeadlineMs }));
   const sealService = new ExecutorSealService({ store: new PgExecutorSealStore(db), ledger: executorLedger, epoch: ledgerEpoch, guard: inputGuard, formats: compileFormats(config.identifierFormats ?? []), backends, audit, l3FreeTextToEgressParent: ACCESS_POLICY.l3FreeTextToEgressParent, log });
+  // Spec 024 AC26: executors reach the data gateway on the production listener (same limits as personal sessions).
   const busFor = (listener: ListenerClass, scoped = contextsFor(listener)) => new ToolBusService({
-    ...((listener === 'personal' || listener === 'authoring') && rateLimiter !== undefined ? { rateLimiter, denialThrottle } : {}),
-    ...(listener === 'personal' && dataGateway !== undefined ? { data: dataGateway } : {}),
+    ...((listener === 'personal' || listener === 'authoring' || listener === 'production') && rateLimiter !== undefined ? { rateLimiter, denialThrottle } : {}),
+    ...((listener === 'personal' || listener === 'production') && dataGateway !== undefined ? { data: dataGateway } : {}),
     ...(executable === undefined ? {} : { executable }),
     contexts: scoped,
     credentials,
@@ -305,7 +306,15 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
         await pluginCatalog.refresh();
         pluginCatalog.start();
       }
-      const mcp = await listenMcp(bus, config.mcp.port, config.mcp.host);
+      // Spec 024 AC26: data mount paths on the production listener for executor credentials only (the bus re-checks).
+      const productionContexts = contextsFor('production');
+      const executorDataMounts = dataGateway === undefined ? undefined : async (credential: string, instanceId: string) => {
+        const hash = credentials.hashOf(credential);
+        if (hash === undefined) return false;
+        const found = await productionContexts.lookup(hash);
+        return found !== undefined && found.ctx.instanceId === instanceId && found.ctx.parentSessionId !== null && found.instanceClass === 'executor' && found.executor != null;
+      };
+      const mcp = await listenMcp(bus, config.mcp.port, config.mcp.host, executorDataMounts === undefined ? {} : { executorDataMounts });
       const mcpNonprod = busNonprod === undefined ? undefined : await listenMcp(busNonprod, config.mcpNonprod!.port, config.mcpNonprod!.host);
       // Spec 023 AC9 (M3): rebuild the reveal budget mirrors before serving reveals; a failure keeps the route at 503.
       try {

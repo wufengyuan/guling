@@ -103,7 +103,7 @@ const inetText = (a: string) => a.replace(/\/(32|128)$/, '');
 
 interface SourceRowDb { id: string; name: string; protocol: 'postgresql' | 'https' | 'tls'; hostname: string; port: number; state: 'active' | 'disabled'; disabled_reason: dataPlugins.SourceDisabledReason | null; pinned: string[]; pinned_at: Date; allowlist_entry_id: string | null; bindings: string | number }
 interface ToolRowDb { install_id: string; archive_sha256: Buffer; version_source: 'platform' | 'tenant'; version_id: string; server: string; tool: string; declared: dataPlugins.DataToolDecl; observed: dataPlugins.ObservedTool | null; observed_signature: Buffer | null; state: dataPlugins.ToolState; blocked_reason: 'tool-blocked' | 'tool-metadata-too-large' | null; confirmed: dataPlugins.Confirmation | null; confirmed_signature: Buffer | null; confirmed_by: string | null; confirmed_at: Date | null }
-interface RuntimeRowDb { sandbox_key: string; install_id: string; archive_sha256: Buffer; server: string; runner_id: string; state: dataPlugins.RuntimeState; failures: number; failure_times: Date[]; next_attempt_at: Date | null; last_failure_code: string | null; disabled_reason: dataPlugins.RuntimeDisabledReason | null; credential_leaks: number; leaked_refs: string[]; spec_sha256: Buffer | null; leak_reported_at?: Date | null; retire_after: Date | null }
+interface RuntimeRowDb { sandbox_key: string; install_id: string; archive_sha256: Buffer; server: string; runner_id: string; state: dataPlugins.RuntimeState; failures: number; failure_times: Date[]; next_attempt_at: Date | null; last_failure_code: string | null; disabled_reason: dataPlugins.RuntimeDisabledReason | null; credential_leaks: number; leaked_refs: string[]; spec_sha256: Buffer | null; leak_reported_at?: Date | null; retire_after: Date | null; tier?: 'personal' | 'executor' }
 
 const toTool = (r: ToolRowDb): dataPlugins.DataToolRow => ({
   installId: r.install_id, archiveSha256: r.archive_sha256.toString('hex'), versionSource: r.version_source, versionId: r.version_id, server: r.server, tool: r.tool, declared: r.declared,
@@ -113,6 +113,7 @@ const toRuntime = (r: RuntimeRowDb): dataPlugins.RuntimeRow => ({
   sandboxKey: r.sandbox_key, installId: r.install_id, archiveSha256: r.archive_sha256.toString('hex'), server: r.server, runnerId: r.runner_id, state: r.state, failures: r.failures, failureTimes: r.failure_times ?? [],
   nextAttemptAt: r.next_attempt_at, lastFailureCode: r.last_failure_code, disabledReason: r.disabled_reason, credentialLeaks: r.credential_leaks, leakedRefs: r.leaked_refs ?? [], specSha256: hex(r.spec_sha256), retireAfter: r.retire_after,
   leakReportedAt: r.leak_reported_at ?? null,
+  ...(r.tier === 'executor' ? { tier: 'executor' as const } : {}),
 });
 
 export class PgDataPluginRepository implements R {
@@ -240,12 +241,12 @@ export class PgDataPluginRepository implements R {
 
   async putRuntime(tenantId: string, r: dataPlugins.RuntimeRow) {
     await this.db.withTenant(tenantId, (tx) => tx.query(
-      `insert into data_plugin_runtime (tenant_id, sandbox_key, install_id, archive_sha256, server, runner_id, state, failures, failure_times, next_attempt_at, last_failure_code, disabled_reason, credential_leaks, leaked_refs, spec_sha256, retire_after, updated_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())
+      `insert into data_plugin_runtime (tenant_id, sandbox_key, install_id, archive_sha256, server, runner_id, state, failures, failure_times, next_attempt_at, last_failure_code, disabled_reason, credential_leaks, leaked_refs, spec_sha256, retire_after, tier, updated_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, now())
        on conflict (tenant_id, sandbox_key) do update set runner_id = excluded.runner_id, state = excluded.state, failures = excluded.failures, failure_times = excluded.failure_times,
          next_attempt_at = excluded.next_attempt_at, last_failure_code = excluded.last_failure_code, disabled_reason = excluded.disabled_reason, credential_leaks = excluded.credential_leaks,
          leaked_refs = excluded.leaked_refs, spec_sha256 = excluded.spec_sha256, retire_after = excluded.retire_after, updated_at = now()`,
-      [tenantId, r.sandboxKey, r.installId, bin(r.archiveSha256), r.server, r.runnerId, r.state, r.failures, r.failureTimes.slice(-16), r.nextAttemptAt, r.lastFailureCode, r.disabledReason, r.credentialLeaks, r.leakedRefs.slice(0, 16), r.specSha256 === null ? null : bin(r.specSha256), r.retireAfter]));
+      [tenantId, r.sandboxKey, r.installId, bin(r.archiveSha256), r.server, r.runnerId, r.state, r.failures, r.failureTimes.slice(-16), r.nextAttemptAt, r.lastFailureCode, r.disabledReason, r.credentialLeaks, r.leakedRefs.slice(0, 16), r.specSha256 === null ? null : bin(r.specSha256), r.retireAfter, r.tier ?? 'personal']));
   }
 
   /** Security review L5: a restart clears the data plane's leak mark (never written by `putRuntime`). */

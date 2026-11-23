@@ -105,6 +105,51 @@ process.exit(0);
     expect(createHash('sha256').update(sample.bytes).digest('hex')).toBe(sample.sha256);
   });
 
+  it('NFR-SEC-009 同一服务器的个人层与执行者层两个数据沙箱在真实 runsc 中共存：各自就绪、进程互不相同、停止一个不影响另一个（规格 024 AC28）', () => {
+    const script = `
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { CredentialStore } from '/app/apps/plugin-runner/src/data/credentials.ts';
+import { SandboxManager } from '/app/apps/plugin-runner/src/data/sandboxes.ts';
+import { dataPlugins } from '@guling/core';
+import { suiteFromEnv } from '@guling/crypto';
+const fix = (args) => args.map((a) => (a === '--ignore-cgroups=false' ? '--ignore-cgroups=true' : a));
+mkdirSync('${WORK}/work2', { recursive: true }); writeFileSync('${WORK}/ds-ca.pem', '');
+const T = '11111111-1111-4111-8111-111111111111';
+const I = '22222222-2222-4222-8222-222222222222';
+const m = new SandboxManager({ toolHash: suiteFromEnv({}).hash, tenantId: T, installRoot: '${WORK}/installs', workRoot: '${WORK}/work2', runscRoot: '${WORK}/runsc', caFile: '${WORK}/ds-ca.pem',
+  maxSandboxes: 2, concurrency: 2, callTimeoutMs: 15000, credentials: new CredentialStore({ read: async () => '${SENTINEL}' }, T),
+  relay: { deployment: [], interfaces: () => ({ addresses: ['172.17.0.2'], controlSubnets: [] }) },
+  spawn: (f, a, o) => spawn(f, a, o), command: (args) => ({ file: '/usr/local/bin/runsc', args: fix(args) }),
+  runsc: (args) => new Promise((r) => spawn('/usr/local/bin/runsc', fix(args), { stdio: 'ignore' }).on('close', r)),
+  installed: () => true, log: () => undefined });
+const spec = { installId: I, tenantId: T, archiveSha256: '${sample.sha256}', server: 'synth', rootPackage: '@guling-sample/synth-data',
+  launch: { runtime: 'node', entry: 'server/main.mjs', args: [], cwd: '.' }, env: { PGHOST: 'synth-pg.example.internal', PGPORT: '5432', PGUSER: 'synth_ro', PGDATABASE: 'synth', FHIR_BASE_URL: 'https://synth-fhir.example.internal:8443/fhir' },
+  sources: [{ index: 0, hostname: 'synth-pg.example.internal', port: 5432, pins: ['10.213.1.10'] }], credentials: [{ env: 'PGPASSWORD', ref: 'pg-ro-1' }], claimsKeys: {} };
+const personal = dataPlugins.sandboxKeyOf(I, '${sample.sha256}', 'synth', 'personal');
+const executor = dataPlugins.sandboxKeyOf(I, '${sample.sha256}', 'synth', 'executor');
+const a = await m.put(personal, spec);
+const b = await m.put(executor, spec);
+const ids = execFileSync('/usr/local/bin/runsc', ['--root', '${WORK}/runsc', 'list', '-quiet']).toString().split('\\n').filter(Boolean).sort();
+const toolsA = (await m.tools(personal)).map((t) => t.name).sort();
+await m.stop(executor);
+const after = (await m.tools(personal)).map((t) => t.name).sort();
+await m.stop(personal);
+console.log(JSON.stringify({ states: [a.state, b.state], keys: [personal, executor], ids, toolsA, after, sandboxIds: [dataPlugins.dataSandboxIdOf(personal), dataPlugins.dataSandboxIdOf(executor)] }));
+process.exit(0);
+`;
+    const r = execNode(env.runner, script);
+    expect(r.status, r.stderr).toBe(0);
+    const out = JSON.parse(r.stdout.trim().split('\n').at(-1)!) as { states: string[]; keys: string[]; ids: string[]; toolsA: string[]; after: string[]; sandboxIds: string[] };
+    expect(out.states).toEqual(['ready', 'ready']);
+    expect(out.keys[0]).not.toBe(out.keys[1]);
+    expect(out.sandboxIds[0]).not.toBe(out.sandboxIds[1]);
+    // Two separate gVisor sandboxes, one per tier.
+    for (const id of out.sandboxIds) expect(out.ids).toContain(id);
+    expect(out.toolsA).toEqual(['count_by_ward', 'export_cohort', 'get_observations', 'list_ward_patients']);
+    expect(out.after).toEqual(out.toolsA);
+  });
+
   it('REQ-DP-009 合成 HTTP 样例在真实 runsc 中经隧道就绪并列出工具', () => {
     // Spec 046 (T006, T001 E3 / E5): the HTTP sample and the red-team HTTP fixture installed from their archives; an HTTP data
     // sandbox per server with the read-only tunnel mount; SSE answers stream through the tunnel (progress first), a

@@ -248,3 +248,22 @@ describe('NFR-PRIV-002 方式 B 标记的复审修订（迁移 0044）', () => {
     expect(await facts(B.instanceId)).toBe(false);
   });
 });
+
+describe('REQ-DP-002 已交出 L3 的执行者所在池实例（迁移 0045，规格 024 AC27 审查修订 M6）', () => {
+  const gateway = new Database(localDbConfig('guling_gateway'));
+  afterAll(async () => gateway.close());
+  const served = async (instanceId: string) => (await gateway.platformQuery<{ executor_l3_served: boolean }>('select executor_l3_served from auth_model_instance($1, 0)', [instanceId])).rows[0]?.executor_l3_served;
+
+  it('REQ-DP-002 auth_model_instance 在池实例上有已交出 L3 的未结束执行者时返回 executor_l3_served', async () => {
+    const s = await setupExecutor(A);
+    expect(await served(s.pool)).toBe(false);
+    await dataPlane.withTenant(A.tenantId, (tx) => tx.query('update executor_tasks set l3_served_at = now(), ledger_epoch = $2 where id = $1', [s.executor, 'a'.repeat(32)]));
+    expect(await served(s.pool)).toBe(true);
+    // Ended executor whose child session is closed: no longer counted.
+    await owner.withOwner(async (tx) => {
+      await tx.query("update executor_tasks set status = 'completed', ended_at = now() where id = $1", [s.executor]);
+      await tx.query("update sessions set status = 'closed' where id = $1", [s.child]);
+    });
+    expect(await served(s.pool)).toBe(false);
+  });
+});

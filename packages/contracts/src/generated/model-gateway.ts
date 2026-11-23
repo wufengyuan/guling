@@ -83,7 +83,7 @@ export interface components {
                         type: string;
                         code: string;
                         message: string;
-                        /** @description 命中的出域规则名（只有规则名，不含命中文本；规格 022 另有 supervisor-identifier / review-failed / alias-check / domain-only-egress-backend；规格 024 另有 l3-marker） */
+                        /** @description 命中的出域规则名（只有规则名，不含命中文本；规格 022 另有 supervisor-identifier / review-failed / alias-check / domain-only-egress-backend；规格 024 另有 l3-marker、l3-wrapped-session、executor-l3-served） */
                         rules?: string[];
                         /**
                          * @description 只用于 401：旧格式实例凭据（规格 019）

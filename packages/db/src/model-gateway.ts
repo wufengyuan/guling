@@ -11,12 +11,12 @@ export class PgModelInstanceAuth implements ModelInstanceAuth {
   }
   /** Spec 021: also the instance's credential algorithm and the database's glm3_ transition verdict (legacy_ok). */
   async lookup(instanceId: string): Promise<InstanceFacts | undefined> {
-    const { rows } = await this.db.platformQuery<{ tenant_id: string; egress_allowed: boolean; instance_class: string; domain_only: boolean; host_id: string | null; kernel_version: string; composition_hash: Buffer | null; member_id: string | null; space_id: string | null; model_key_alg: 'ed25519' | 'sm2' | null; legacy_ok: boolean | null; l3_wrapped: boolean | null }>(
-      'select tenant_id, egress_allowed, instance_class, domain_only, host_id, kernel_version, composition_hash, member_id, space_id, model_key_alg, legacy_ok, l3_wrapped from auth_model_instance($1, $2)',
+    const { rows } = await this.db.platformQuery<{ tenant_id: string; egress_allowed: boolean; instance_class: string; domain_only: boolean; host_id: string | null; kernel_version: string; composition_hash: Buffer | null; member_id: string | null; space_id: string | null; model_key_alg: 'ed25519' | 'sm2' | null; legacy_ok: boolean | null; l3_wrapped: boolean | null; executor_l3_served: boolean | null }>(
+      'select tenant_id, egress_allowed, instance_class, domain_only, host_id, kernel_version, composition_hash, member_id, space_id, model_key_alg, legacy_ok, l3_wrapped, executor_l3_served from auth_model_instance($1, $2)',
       [instanceId, this.graceSeconds],
     );
     const r = rows[0];
-    return r && { tenantId: r.tenant_id, egressAllowed: r.egress_allowed, instanceClass: r.instance_class, domainOnly: r.domain_only, hostId: r.host_id, kernelVersion: r.kernel_version, compositionHash: r.composition_hash?.toString('hex') ?? null, memberId: r.member_id, spaceId: r.space_id, modelKeyAlg: r.model_key_alg, legacyOk: r.legacy_ok === true, ...(r.l3_wrapped === false ? {} : { l3Wrapped: true }) };
+    return r && { tenantId: r.tenant_id, egressAllowed: r.egress_allowed, instanceClass: r.instance_class, domainOnly: r.domain_only, hostId: r.host_id, kernelVersion: r.kernel_version, compositionHash: r.composition_hash?.toString('hex') ?? null, memberId: r.member_id, spaceId: r.space_id, modelKeyAlg: r.model_key_alg, legacyOk: r.legacy_ok === true, ...(r.l3_wrapped === false ? {} : { l3Wrapped: true }), ...(r.executor_l3_served === false ? {} : { executorL3Served: true }) };
   }
 }
 

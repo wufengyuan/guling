@@ -134,6 +134,8 @@ interface Opts {
   seal?: (text: string) => SealOutcome;
   deliverOk?: boolean;
   catalogEgress?: boolean;
+  /** Spec 024 batch B: the parent's recorded data mounts (absent: no data mount source). */
+  parentMounts?: { mountId: string; installId: string; versionSource: 'platform' | 'tenant'; versionId: string; archiveSha256: string; server: string; row: string }[];
 }
 
 async function setup(o: Opts = {}) {
@@ -145,6 +147,7 @@ async function setup(o: Opts = {}) {
   store.sessions = sessions;
   const catalog = new Map([['local-exec', { egress: o.catalogEgress ?? false, backend: 'local' }], ['local-orch', { egress: false, backend: 'local' }]]);
   const closed: string[] = [];
+  const recordedMounts: { sessionId: string; mounts: { mountId: string; server: string }[]; kernelVersion: string }[] = [];
   const eventStore = new MemoryEvents();
   const events = new EventLog(eventStore);
   const credStore = new MemoryCredentialStore();
@@ -188,6 +191,12 @@ async function setup(o: Opts = {}) {
       toolBusUrl: 'http://172.30.20.30:8091/mcp',
       credentialHeader: 'x-guling-session',
       instructionRootMarker: '.guling-root',
+      ...(o.parentMounts === undefined ? {} : {
+        dataMounts: {
+          recorded: async (_t: string, sessionId: string) => (sessionId === PARENT ? o.parentMounts! : []),
+          record: async (_t: string, sessionId: string, mounts: readonly { mountId: string; server: string }[], kernelVersion: string) => void recordedMounts.push({ sessionId, mounts: [...mounts], kernelVersion }),
+        },
+      }),
     },
     parents: {
       turnOf: () => (o.turn === null ? undefined : (o.turn ?? { id: 'turn-0', origin: 'human' })),
@@ -210,7 +219,7 @@ async function setup(o: Opts = {}) {
   const emit = (e: HarnessEvent) => listeners.forEach((l) => l(POOL, e));
   // oxlint-disable-next-line unicorn/consistent-function-scoping
   const settle = () => new Promise((r) => setTimeout(r, 5));
-  return { svc, start, store, sessions, eventStore, credStore, driver, work, released, audits, delivered, sealed, dropped, emit, settle, failures, logs, catalog, closed };
+  return { svc, start, store, sessions, eventStore, credStore, driver, work, released, audits, delivered, sealed, dropped, emit, settle, failures, logs, catalog, closed, recordedMounts };
 }
 
 describe('REQ-KER-003 委派（AC2、AC21、AC29）', () => {
@@ -621,5 +630,42 @@ describe('REQ-KER-003 工作目录清理的截止时刻（4.10a 复审修订 4�
     expect(await r.svc.purgeWork()).toBe(0);
     expect(calls).toEqual([]);
     expect(r.logs.some((l) => l.event === 'executor.work-purge-skipped')).toBe(true);
+  });
+});
+
+describe('REQ-DP-009 执行者的数据挂载（规格 024 AC26，server 一侧）', () => {
+  const m1 = { mountId: 'abcdefghijklmnop', installId: 'i1', versionSource: 'tenant' as const, versionId: 'v1', archiveSha256: 'a'.repeat(64), server: 'synth', row: 'r1' };
+  const m2 = { mountId: 'qrstuvwxyz234567', installId: 'i2', versionSource: 'tenant' as const, versionId: 'v2', archiveSha256: 'b'.repeat(64), server: 'lab', row: 'r2' };
+
+  it('REQ-DP-009 执行者的数据挂载为父会话挂载与委派工具的交集：记入子会话并在执行者池实例上与 guling 一同挂载', async () => {
+    const r = await setup({ parentMounts: [m1, m2] });
+    const { executorId } = await r.start();
+    const child = r.store.rows.get(executorId)!.childSessionId;
+    expect(r.recordedMounts).toEqual([{ sessionId: child, mounts: [m1, m2], kernelVersion: '1.0.0' }]);
+    const mounts = r.driver.opened[0]!.toolMounts;
+    expect(mounts.map((m) => m.name)).toEqual(['guling', 'synth', 'lab']);
+    expect(mounts[1]!.url).toBe(`http://172.30.20.30:8091/mcp/i/${POOL}/d/${m1.mountId}`);
+    // Every mount carries the executor's own credential.
+    expect(new Set(mounts.map((m) => JSON.stringify(m.headers))).size).toBe(1);
+    // A delegation subset naming one data tool: only that mount; a data tool of a mount the parent does not have is refused.
+    const sub = await setup({ parentMounts: [m1, m2] });
+    await sub.start({ tools: [`dp.${m1.mountId}.count_by_ward`] });
+    expect(sub.recordedMounts[0]!.mounts).toEqual([m1]);
+    expect(sub.driver.opened[0]!.toolMounts.map((m) => m.name)).toEqual(['guling', 'synth']);
+    const bad = await setup({ parentMounts: [m1] });
+    await expect(bad.start({ tools: ['dp.zzzzzzzzzzzzzzzz.x'] })).rejects.toMatchObject({ publicCode: 'executor-tools-invalid' });
+    // Without a data mount source the executor has the guling mount only.
+    const none = await setup();
+    await none.start();
+    expect(none.driver.opened[0]!.toolMounts.map((m) => m.name)).toEqual(['guling']);
+  });
+
+  it('REQ-SES-006 执行者步骤中数据挂载的工具名按适配器的挂载名判定', async () => {
+    const r = await setup({ parentMounts: [m1] });
+    await r.start();
+    r.emit({ type: 'tool.call', sessionId: 'k1', toolCallId: 'c1', title: 'x', toolName: 'mcp__synth__count_by_ward', status: 'pending' });
+    await r.settle();
+    const steps = r.eventStore.rows.filter((e) => e.type === 'executor.step');
+    expect(steps.at(-1)).toMatchObject({ payload: { tool: `dp.${m1.mountId}.count_by_ward` } });
   });
 });

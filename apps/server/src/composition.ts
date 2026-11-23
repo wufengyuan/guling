@@ -983,6 +983,8 @@ export function composeServices(
       toolBusUrl: runtime.toolBusUrl,
       credentialHeader: CREDENTIAL_HEADER,
       instructionRootMarker: KernelProfile.parse({ modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: DEFAULT_MODEL }], defaultModel: DEFAULT_MODEL } }).instructionRootMarker,
+      // Spec 024 AC26: the parent's data mounts (read) and the executor's own rows (written in its creation transaction).
+      dataMounts: { recorded: (tenantId, sessionId) => sessionDataMounts.recorded(tenantId, sessionId), record: (tenantId, sessionId, mounts, kernelVersion) => sessionDataMounts.record(tenantId, sessionId, mounts, kernelVersion) },
     },
     parents: {
       turnOf: (sessionId) => sessions.turnOf(sessionId),

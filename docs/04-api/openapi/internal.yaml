@@ -37,7 +37,7 @@ info:
     执行者（规格 024，步骤 4.10a）的错误码：执行者子会话不可寻址——`getSession`、`listSessions`（不列出）、`closeSession`、`sendMessage`、
     `cancelSession` 与事件流对子会话一律 404。委派经工具总线的 `delegate_executor`（server 内部接口 `createExecutor`），其错误以中文原因返回给模型，
     错误码登记如下：400 `executor-tools-invalid`；403 `executor-nested`、`executor-turn-restricted`（执行者来源的回合中不能委派或发起需要审批的操作）、
-    `level-exceeds-executor`（批次 B：执行者不满足确认级别 L3 数据工具的条件）；409 `executor-unsupported`、`executor-not-configured`、
+    `level-exceeds-executor`（批次 B，步骤 4.10b：执行者不满足确认级别 L3 数据工具的条件——执行模型不在域内、非正式成员或用途 domainMaxLevel 不是 L3；以数据挂载的固定文本返回）；409 `executor-unsupported`、`executor-not-configured`、
     `executor-route-not-in-domain`（预留，执行者池起不再产生）、`executor-unsupported-instance`（父会话在创作实例或试跑池中，或评估实例）、`executor-id-conflict`；429 `executor-limit`、
     `executor-delegation-limit`（每人工回合最多委派 4 次）；503 `executor-unavailable`（执行者池没有可用名额、执行者宿主正为其他租户服务）。
 servers:

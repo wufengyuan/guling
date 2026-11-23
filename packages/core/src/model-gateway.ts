@@ -46,6 +46,11 @@ export interface InstanceFacts {
    * result (`sessions.l3_wrapped_at`); its possibly-egress requests are refused. Absent = false.
    */
   l3Wrapped?: boolean;
+  /**
+   * Spec 024 AC27 (review M6): an executor-pool instance hosts an executor that was served L3 (its executor unfinished or
+   * its session live); its possibly-egress requests are refused, judged on every request. Absent = false.
+   */
+  executorL3Served?: boolean;
 }
 
 export interface ModelInstanceAuth {
@@ -124,6 +129,8 @@ export interface GatewayAuth {
   spaceId?: string | null;
   /** 4.10a re-review 2: see InstanceFacts.l3Wrapped. */
   l3Wrapped?: boolean;
+  /** Spec 024 AC27: see InstanceFacts.executorL3Served. */
+  executorL3Served?: boolean;
 }
 export interface ResolvedRoute {
   model: string;
@@ -358,7 +365,7 @@ export class ModelGatewayService {
     }
     // Spec 043 AC2: an authoring instance is domain-only by its class in the database (never the row flag or a header).
     return { tenantId: found.tenantId, instanceId: token.instanceId, egressAllowed: found.egressAllowed, models: token.models, instanceClass: found.instanceClass ?? 'space', domainOnly: found.instanceClass === 'authoring' || found.domainOnly === true, hostId: found.hostId ?? null,
-      ...(found.kernelVersion === undefined ? {} : { kernelVersion: found.kernelVersion }), ...(found.compositionHash ? { compositionHash: found.compositionHash } : {}), ...(found.memberId ? { memberId: found.memberId } : {}), ...(found.spaceId ? { spaceId: found.spaceId } : {}), ...(found.l3Wrapped === true ? { l3Wrapped: true } : {}) };
+      ...(found.kernelVersion === undefined ? {} : { kernelVersion: found.kernelVersion }), ...(found.compositionHash ? { compositionHash: found.compositionHash } : {}), ...(found.memberId ? { memberId: found.memberId } : {}), ...(found.spaceId ? { spaceId: found.spaceId } : {}), ...(found.l3Wrapped === true ? { l3Wrapped: true } : {}), ...(found.executorL3Served === true ? { executorL3Served: true } : {}) };
   }
 
   async listModels(auth: GatewayAuth): Promise<string[]> {
@@ -413,14 +420,17 @@ export class ModelGatewayService {
    * before refusing (an audit failure refuses with 503).
    */
   private async l3Check(auth: GatewayAuth, route: ResolvedRoute): Promise<ResolvedRoute> {
-    if (auth.l3Wrapped !== true || (!route.egress && this.inDomain(route.backend))) return route;
-    this.log({ level: 'alert', event: 'egress.l3-wrapped-refused', tenantId: auth.tenantId, instanceId: auth.instanceId, model: route.model });
+    // Spec 024 AC27 (review M6): the same for an executor-pool instance with an executor that was served L3 (the route is
+    // resolved afresh on every request: a catalog row moved to an egress backend mid-session is caught here).
+    const rule = auth.executorL3Served === true ? 'executor-l3-served' : auth.l3Wrapped === true ? 'l3-wrapped-session' : undefined;
+    if (rule === undefined || (!route.egress && this.inDomain(route.backend))) return route;
+    this.log({ level: 'alert', event: 'egress.l3-refused', tenantId: auth.tenantId, instanceId: auth.instanceId, model: route.model, rule });
     try {
-      await this.deps.audit.record({ type: 'egress.denied', tenantId: auth.tenantId, actor: 'system', target: auth.instanceId, after: { instanceId: auth.instanceId, model: route.model, backend: route.backend, rules: [{ rule: 'l3-wrapped-session', count: 1 }] } });
+      await this.deps.audit.record({ type: 'egress.denied', tenantId: auth.tenantId, actor: 'system', target: auth.instanceId, after: { instanceId: auth.instanceId, model: route.model, backend: route.backend, rules: [{ rule, count: 1 }] } });
     } catch {
       throw new GatewayError(503, 'audit_unavailable', '审计暂不可用，已拒绝');
     }
-    throw new GatewayError(403, 'egress_denied', '该实例上的会话含高敏数据，不能使用可能出域的模型', ['l3-wrapped-session']);
+    throw new GatewayError(403, 'egress_denied', '该实例上的会话含高敏数据，不能使用可能出域的模型', [rule]);
   }
 
   /**

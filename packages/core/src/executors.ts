@@ -14,6 +14,7 @@ import type { KernelRegistry, RuntimePool } from './runtime-pool.ts';
 import { executorUnavailable } from './runtime-pool.ts';
 import type { EventLog, Purpose, SessionRecord, SessionStore } from './sessions.ts';
 import { SEAL_REFUSAL_TEXT, type SealOutcome } from './executor-seal.ts';
+import { DATA_TOOL_INTERNAL, executorDataMountsOf, mountUrlOf, type DataMount } from './data-plugins/mounts.ts';
 
 /** AC23 (review H1): delegations per human turn (that turn and the executor turns it causes together). */
 export const MAX_DELEGATIONS_PER_HUMAN_TURN = 4;
@@ -125,6 +126,14 @@ export interface ExecutorEnvironment {
   toolBusUrl: string;
   credentialHeader: string;
   instructionRootMarker: string;
+  /**
+   * Spec 024 AC26: the sessions' data mounts (`session_data_mounts`): the parent's are read, the executor's (parent ∩
+   * delegated tools) recorded with its session. Absent: executors have the guling mount only.
+   */
+  dataMounts?: {
+    recorded(tenantId: string, sessionId: string): Promise<DataMount[]>;
+    record(tenantId: string, sessionId: string, mounts: readonly DataMount[], kernelVersion: string): Promise<void>;
+  };
 }
 
 /** The session layer's view of the parent (implemented by SessionService). */
@@ -174,13 +183,26 @@ function callIdOf(run: Running, id: string, create: boolean): string | undefined
   return local;
 }
 
-/** Kernel review M1: the adapter decides how a mounted tool is named; never parse kernel-style names here. */
-function busToolOf(adapter: Pick<KernelAdapter, 'mountedToolName'>): (name: string) => string | undefined {
-  const prefix = adapter.mountedToolName(EXECUTOR_MOUNT, '');
-  return (name) => {
+const DATA_TOOL = /^[A-Za-z0-9_-]{1,64}$/;
+/**
+ * Kernel review M1: the adapter decides how a mounted tool is named; never parse kernel-style names here. Spec 024 AC26:
+ * a data mount's tool is reported by its internal name `dp.<mount id>.<tool>`.
+ */
+function busToolOf(adapter: Pick<KernelAdapter, 'mountedToolName'>, data: readonly DataMount[] = []): (name: string) => string | undefined {
+  const named = (mount: string, re: RegExp, name: string): string | undefined => {
+    const prefix = adapter.mountedToolName(mount, '');
     if (!name.startsWith(prefix)) return undefined;
     const tool = name.slice(prefix.length);
-    return BUS_TOOL.test(tool) && adapter.mountedToolName(EXECUTOR_MOUNT, tool) === name ? tool : undefined;
+    return re.test(tool) && adapter.mountedToolName(mount, tool) === name ? tool : undefined;
+  };
+  return (name) => {
+    const own = named(EXECUTOR_MOUNT, BUS_TOOL, name);
+    if (own !== undefined) return own;
+    for (const m of data) {
+      const tool = named(m.server, DATA_TOOL, name);
+      if (tool !== undefined) return `dp.${m.mountId}.${tool}`;
+    }
+    return undefined;
   };
 }
 
@@ -274,17 +296,23 @@ export class ExecutorService {
     const binding = this.d.kernels.resolve(kernelVersion, 'executor');
     if (binding === undefined) throw executorUnavailable();
     const routing = executorModelRouting(binding.adapter.capabilities);
-    const busTool = busToolOf(binding.adapter);
     if (routing === 'none') throw fail('conflict', '当前会话不提供执行者', 'executor-unsupported');
     // AC2 tools: the requested subset, kept as asked; it must meet the member's current allowlist (∩ preset tools).
     const roles = await this.d.env.rolesOf(tenantId, parent.memberId, parent.spaceId);
     if (roles === undefined) throw new DomainError('not-found', '会话不存在或已结束');
     const tools = input.tools === undefined ? null : [...new Set(input.tools)];
+    // AC26: the parent's data mounts now (a data tool is named `dp.<mount id>.<tool>`; allowed for every role, spec 044).
+    const parentMounts = this.d.env.dataMounts === undefined ? [] : await this.d.env.dataMounts.recorded(tenantId, parent.id);
     if (tools !== null) {
       const allowed = new Set(roles.flatMap((r) => config.toolAllowlist[r] ?? []));
-      const usable = tools.filter((t) => allowed.has(t) && (parent.presetTools == null || parent.presetTools.includes(t)));
-      if (tools.length === 0 || tools.length > 20 || usable.length === 0) throw fail('invalid', '委派的工具都不可用', 'executor-tools-invalid');
+      const mountIds = new Set(parentMounts.map((m) => m.mountId));
+      const listed = (t: string) => allowed.has(t) || mountIds.has(DATA_TOOL_INTERNAL.exec(t)?.[1] ?? '');
+      const usable = tools.filter((t) => listed(t) && (parent.presetTools == null || parent.presetTools.includes(t)));
+      const unknownData = tools.some((t) => t.startsWith('dp.') && !mountIds.has(DATA_TOOL_INTERNAL.exec(t)?.[1] ?? ''));
+      if (tools.length === 0 || tools.length > 20 || usable.length === 0 || unknownData) throw fail('invalid', '委派的工具都不可用', 'executor-tools-invalid');
     }
+    const dataMounts = executorDataMountsOf(parentMounts, tools);
+    const busTool = busToolOf(binding.adapter, dataMounts);
     const catalog = await this.d.env.catalog(tenantId);
     const inDomain = classifyModelDomain(model, catalog.get(model), this.d.env.backends) === 'in-domain';
     const route = { ...(parent.presetRoutes?.orchestrator ?? config.modelRoute.orchestrator) === undefined ? {} : { orchestrator: parent.presetRoutes?.orchestrator ?? config.modelRoute.orchestrator }, executor: model };
@@ -321,6 +349,8 @@ export class ExecutorService {
         const row = { id: input.executorId, tenantId, parentSessionId: parent.id, childSessionId: childId, number: c.nextNumber, memberId: parent.memberId, spaceId: parent.spaceId, routing, model, inDomainAtStart: inDomain, parentRouteInDomainAtStart: parentRouteInDomain, tools, humanTurnId };
         const inserted = await this.d.store.insert(row);
         if (inserted === undefined) throw new IdTaken();
+        // AC26: the executor's data mounts are its own rows (auth_data_mount re-judges each against the parent's current one).
+        if (dataMounts.length > 0) await this.d.env.dataMounts!.record(tenantId, childId, dataMounts, kernelVersion);
         return { ...row, status: 'starting' as const, deadlineAt: inserted.deadlineAt };
       });
       const r = rec;
@@ -328,7 +358,12 @@ export class ExecutorService {
       // AC29: fixed AGENTS.md (the personal parent only ever gets mode C, so its executor is told to answer structured).
       const workingDirectory = await this.d.pool.prepareExecutorWork(slot.instanceId, tenantId, r.id, { instructions: executorInstructions(parentRouteInDomain, parent.instanceClass === 'personal'), rootMarker: this.d.env.instructionRootMarker });
       prepared = true;
-      const mounts: ToolMount[] = [{ name: EXECUTOR_MOUNT, url: `${this.d.env.toolBusUrl.replace(/\/+$/, '')}/i/${slot.instanceId}`, headers: { [this.d.env.credentialHeader]: credential } }];
+      const headers = { [this.d.env.credentialHeader]: credential };
+      const mounts: ToolMount[] = [
+        { name: EXECUTOR_MOUNT, url: `${this.d.env.toolBusUrl.replace(/\/+$/, '')}/i/${slot.instanceId}`, headers },
+        // AC26 / AC32: the data mounts beside `guling` (the data gateway on the production listener; same credential).
+        ...dataMounts.map((m) => ({ name: m.server, url: mountUrlOf(this.d.env.toolBusUrl, slot.instanceId, m.mountId), headers })),
+      ];
       kernelSessionId = (await slot.driver.openSession({ workingDirectory, toolMounts: mounts, ...(routing === 'per-session' ? { model } : {}) })).sessionId;
       const ksid = kernelSessionId;
       // Activation and its audit commit together: no audit, no executor (AC2).

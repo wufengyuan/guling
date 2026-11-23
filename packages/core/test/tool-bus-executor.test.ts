@@ -167,6 +167,13 @@ describe('NFR-SEC-004 委派 task 中和标记、经输入防护与复核、命�
     for (const bad of [{}, { task: '' }, { task: 'x'.repeat(4001) }, { task: 'x', tools: ['Bad Name'] }, { task: 'x', extra: 1 }]) expect((await ok.call('delegate_executor', bad)).isError).toBe(true);
   });
 
+  it('REQ-DP-009 委派的工具可以列出数据工具的内部名 dp.<挂载>.<工具>（规格 024 AC26）', async () => {
+    const ok = await setup();
+    expect((await ok.call('delegate_executor', { task: '整理', tools: ['dp.abcdefghijklmnop.count_by_ward', 'synth_patient_search'] })).isError).toBe(false);
+    expect(ok.created[0]).toMatchObject({ tools: ['dp.abcdefghijklmnop.count_by_ward', 'synth_patient_search'] });
+    for (const bad of ['dp.ABC.x', 'dp.abcdefghijklmnop.', 'dp.abcdefghijklmnop.a b']) expect((await ok.call('delegate_executor', { task: 'x', tools: [bad] })).isError).toBe(true);
+  });
+
   it('NFR-SEC-004 server 的拒绝按错误码转成中文原因', async () => {
     const cases: [GatewayRefusal, string][] = [
       [new GatewayRefusal(429, 'x', 'executor-delegation-limit'), '本回合委派次数已达上限'],

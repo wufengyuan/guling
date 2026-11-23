@@ -107,14 +107,29 @@ async function bind(seed: S, installId: string, sourceId: string, ref = `ref-${r
   return ref;
 }
 
-async function runtime(seed: S, installId: string, sha: Buffer, o: { state?: string; retireAfter?: string } = {}): Promise<string> {
+async function runtime(seed: S, installId: string, sha: Buffer, o: { state?: string; retireAfter?: string; tier?: 'personal' | 'executor' } = {}): Promise<string> {
   const key = sandboxKey();
   await asTenant(seed, (tx) =>
-    tx.query('insert into data_plugin_runtime (tenant_id, sandbox_key, install_id, archive_sha256, server, runner_id, state, retire_after) values ($1, $2, $3, $4, $5, $6, $7, $8)', [
-      seed.tenantId, key, installId, sha, 'synth', 'runner-t1', o.state ?? 'ready', o.retireAfter ?? null,
+    tx.query('insert into data_plugin_runtime (tenant_id, sandbox_key, install_id, archive_sha256, server, runner_id, state, retire_after, tier) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)', [
+      seed.tenantId, key, installId, sha, 'synth', 'runner-t1', o.state ?? 'ready', o.retireAfter ?? null, o.tier ?? 'personal',
     ]),
   );
   return key;
+}
+
+/** Spec 024 batch B: a running executor of the healthy mount's personal session, on an executor-pool instance. */
+async function executorOf(seed: S, h: { s: { sessionId: string; memberId: string } }): Promise<{ pool: string; child: string; executorId: string; credential: string }> {
+  const pool = iid();
+  const child = randomUUID();
+  const executorId = randomUUID();
+  const credential = createHash('sha256').update(randomUUID()).digest('hex');
+  await owner.withOwner(async (tx) => {
+    await tx.query("insert into kernel_instances (id, tenant_id, route_key, kernel_version, dialect, host, status, instance_class, executor_routing) values ($1, $2, 'ex', '0.2.2-rc.1', 'd', 'http://h', 'ready', 'executor', 'per-session')", [pool, seed.tenantId]);
+    await tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, status, parent_session_id) values ($1, $2, $3, $4, $5, 'clinical', 'active', $6)", [child, seed.tenantId, seed.spaceId, h.s.memberId, pool, h.s.sessionId]);
+    await tx.query("insert into executor_tasks (id, tenant_id, parent_session_id, child_session_id, number, member_id, space_id, routing, model, in_domain_at_start, parent_route_in_domain_at_start, status) values ($1, $2, $3, $4, 1, $5, $6, 'per-session', 'local-exec', true, true, 'running')", [executorId, seed.tenantId, h.s.sessionId, child, h.s.memberId, seed.spaceId]);
+    await tx.query('insert into kernel_credentials (credential_hash, tenant_id, member_id, space_id, session_id, instance_id, parent_session_id) values ($1, $2, $3, $4, $5, $6, $7)', [credential, seed.tenantId, h.s.memberId, seed.spaceId, child, pool, h.s.sessionId]);
+  });
+  return { pool, child, executorId, credential };
 }
 
 async function mount(seed: S, sessionId: string, installId: string, e: { versionId: string; sha: Buffer }, id = mountId()): Promise<string> {
@@ -308,15 +323,62 @@ describe('AC10 / AC11 会话数据挂载与 auth_data_mount', () => {
     expect((await authMount(h.s.credential, 'not-a-mount-id!')).rows).toHaveLength(0);
   });
 
-  it('REQ-DP-010 执行者会话的凭据没有数据挂载', async () => {
+  it('REQ-DP-010 执行者会话的凭据没有父会话的数据挂载（自己的挂载行之外一律为空）', async () => {
     const h = await healthy(A);
-    const child = randomUUID();
-    const cred = createHash('sha256').update(randomUUID()).digest('hex');
-    await owner.withOwner(async (tx) => {
-      await tx.query("insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, status) values ($1, $2, $3, $4, $5, 'clinical', 'active')", [child, A.tenantId, A.spaceId, h.s.memberId, A.instanceId]);
-      await tx.query('insert into kernel_credentials (credential_hash, tenant_id, member_id, space_id, session_id, instance_id, parent_session_id) values ($1, $2, $3, $4, $5, $6, $7)', [cred, A.tenantId, h.s.memberId, A.spaceId, child, A.instanceId, h.s.sessionId]);
-    });
-    expect((await authMount(cred, h.m)).rows).toHaveLength(0);
+    const x = await executorOf(A, h);
+    // Without its own row (the server copies the parent's mounts when it opens the executor): nothing.
+    expect((await authMount(x.credential, h.m)).rows).toHaveLength(0);
+  });
+
+  it('REQ-DP-009 执行者的数据挂载为父会话挂载与委派工具的交集，只在生产监听上可用（数据库一侧：执行者层沙箱、逐次复判）', async () => {
+    const h = await healthy(A);
+    const execKey = await runtime(A, h.installId, h.e.sha, { tier: 'executor' });
+    const x = await executorOf(A, h);
+    await mount(A, x.child, h.installId, h.e, h.m);
+    const r = await authMount(x.credential, h.m);
+    expect(r.rows).toHaveLength(1);
+    // The executor tier's sandbox, never the personal one (AC28); the personal credential keeps the personal sandbox.
+    expect(r.rows[0]).toMatchObject({ refusal: null, sandbox_key: execKey, session_id: x.child, instance_id: x.pool });
+    expect((await authMount(h.s.credential, h.m)).rows[0]).toMatchObject({ sandbox_key: h.key });
+    // Not running / past the deadline / unverifiable: no row.
+    for (const set of ["status = 'completed'", "deadline_at = now() - interval '1 second'", 'unverifiable_at = now()']) {
+      await owner.withOwner((tx) => tx.query(`update executor_tasks set ${set} where id = $1`, [x.executorId]));
+      expect((await authMount(x.credential, h.m)).rows, set).toHaveLength(0);
+      await owner.withOwner((tx) => tx.query("update executor_tasks set status = 'running', deadline_at = now() + interval '10 minutes', unverifiable_at = null where id = $1", [x.executorId]));
+    }
+    expect((await authMount(x.credential, h.m)).rows).toHaveLength(1);
+  });
+
+  it('REQ-DP-009 执行者启动后绑定或挂载被撤销即拒绝（数据库一侧）', async () => {
+    const h = await healthy(A);
+    await runtime(A, h.installId, h.e.sha, { tier: 'executor' });
+    const x = await executorOf(A, h);
+    await mount(A, x.child, h.installId, h.e, h.m);
+    expect((await authMount(x.credential, h.m)).rows[0]).toMatchObject({ refusal: null });
+    // A data source of the binding disabled: refused on the next call.
+    await asTenant(A, (tx) => tx.query("update data_sources set state = 'disabled', disabled_reason = 'outside-allowlist' where id = $1", [h.src]));
+    expect((await authMount(x.credential, h.m)).rows[0]).toMatchObject({ refusal: 'data-plugin-unavailable' });
+    await asTenant(A, (tx) => tx.query("update data_sources set state = 'active', disabled_reason = null where id = $1", [h.src]));
+    // The parent's session closed: nothing.
+    await owner.withOwner((tx) => tx.query("update sessions set status = 'closed' where id = $1", [h.s.sessionId]));
+    expect((await authMount(x.credential, h.m)).rows).toHaveLength(0);
+  });
+
+  it('REQ-DP-009 父会话的挂载已不同（另一个归档）即拒绝', async () => {
+    const h = await healthy(A);
+    await runtime(A, h.installId, h.e.sha, { tier: 'executor' });
+    const x = await executorOf(A, h);
+    // The child's row names another archive than the parent's current one.
+    await asTenant(A, (tx) => tx.query("insert into session_data_mounts (tenant_id, session_id, mount_id, install_id, version_source, version_id, archive_sha256, server, kernel_version) values ($1, $2, $3, $4, 'tenant', $5, $6, 'synth', '0.2.2-rc.1')", [A.tenantId, x.child, h.m, h.installId, h.e.versionId, hash32('other-archive')]));
+    expect((await authMount(x.credential, h.m)).rows).toHaveLength(0);
+  });
+
+  it('NFR-SEC-009 显示复判只看个人层；运行时行的层级唯一约束', async () => {
+    const h = await healthy(A);
+    await runtime(A, h.installId, h.e.sha, { tier: 'executor', state: 'stopped' });
+    const rows = (await dataPlane.withTenant(A.tenantId, (tx) => tx.query<{ refusal: string | null }>('select refusal from reveal_data_tool($1, $2, $3)', [h.s.sessionId, h.m, 'count_by_ward']))).rows;
+    expect(rows[0]?.refusal ?? null).toBeNull();
+    await expect(runtime(A, h.installId, h.e.sha, { tier: 'executor' })).rejects.toThrow(/duplicate|unique/);
   });
 
   it('NFR-SEC-008 数据平面报告的凭据回显只标记本凭据挂载的运行时行，之后挂载被拒（安全审查 L5）', async () => {

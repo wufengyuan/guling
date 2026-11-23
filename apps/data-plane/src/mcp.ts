@@ -70,11 +70,21 @@ export interface Listening {
   close(): Promise<void>;
 }
 
-export async function listenMcp(bus: ToolBusService, port: number, host: string): Promise<Listening> {
+export interface McpOptions {
+  /**
+   * Spec 024 AC26: the production listener serves data mount paths (`/mcp/i/<instance>/d/<mount>`) to executor credentials
+   * only — true when the credential resolves to a running executor on this executor-pool instance. Absent: 404 as before.
+   */
+  executorDataMounts?: (credential: string, instanceId: string) => Promise<boolean>;
+}
+
+export async function listenMcp(bus: ToolBusService, port: number, host: string, o: McpOptions = {}): Promise<Listening> {
   const http: Server = createServer((req, res) => {
     void (async () => {
+      // Raw target for data mounts (never normalised, like the personal listener).
+      const dataMatch = o.executorDataMounts === undefined ? null : DATA_MOUNT.exec(req.url ?? '');
       const path = new URL(req.url ?? '/', 'http://bus').pathname;
-      const match = INSTANCE.exec(path);
+      const match = dataMatch ?? INSTANCE.exec(path);
       if (match === null) return send(res, 404, { code: 'not-found', message: '接口不存在' });
       if (req.method !== 'POST') return send(res, 405, { code: 'invalid', message: '方法不允许' }, { allow: 'POST' });
       let body: unknown;
@@ -86,7 +96,13 @@ export async function listenMcp(bus: ToolBusService, port: number, host: string)
       // One message per request: a JSON-RPC batch would let one request fan out into many tool calls.
       if (Array.isArray(body)) return send(res, 400, { code: 'invalid', message: '不支持批量请求' });
       const raw = req.headers[CREDENTIAL_HEADER];
-      const server = buildServer(bus, match[1]!, Array.isArray(raw) ? raw[0] : raw);
+      const credential = Array.isArray(raw) ? raw[0] : raw;
+      if (dataMatch !== null) {
+        // Anything but an executor credential of this instance sees the path as absent (shared / trial instances: 404).
+        const ok = credential !== undefined && (await o.executorDataMounts!(credential, dataMatch[1]!).catch(() => false));
+        if (!ok) return send(res, 404, { code: 'not-found', message: '接口不存在' });
+      }
+      const server = dataMatch !== null ? buildDataServer(bus, match[1]!, credential, dataMatch[2]!) : buildServer(bus, match[1]!, credential);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => {
         void transport.close();

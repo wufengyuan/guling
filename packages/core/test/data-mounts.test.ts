@@ -5,7 +5,7 @@ import { KernelProfile, type McpServerDef } from '@guling/kernel-port';
 import { compositionHash } from '../src/personal-instances.ts';
 import { compositionArchivesOf, resumeDataMountsOf, runningDataMountsOf } from '../src/sessions.ts';
 import type { PluginArchiveRef } from '../src/dsh-plugins/effective-set.ts';
-import { dataDisabledRowsOf, dataMountsOf, MOUNT_ID, mountIdOf, mountPathOf, mountUrlOf, SANDBOX_KEY, sandboxKeyOf, type CompositionArchive, type DataDeclaration } from '../src/data-plugins/index.ts';
+import { dataDisabledRowsOf, dataMountsOf, executorDataMountsOf, MOUNT_ID, mountIdOf, mountPathOf, mountUrlOf, SANDBOX_KEY, sandboxKeyOf, type CompositionArchive, type DataDeclaration } from '../src/data-plugins/index.ts';
 
 const V = '0.2.2-rc.1';
 const decl = (server: string, row: string): DataDeclaration => ({ format: 1, servers: [{ row, serverName: server, transport: 'stdio', launch: { runtime: 'node', entry: 'server/main.mjs', args: [], cwd: '.' }, env: {}, sources: [], credentials: [], tools: [] }] });
@@ -112,4 +112,25 @@ describe('AC10 挂载与键', () => {
     expect(compositionHash({ ...c, dataDisabledRows: ['b', 'a'] }).equals(compositionHash({ ...c, dataDisabledRows: ['a', 'b'] }))).toBe(true);
   });
 
+});
+
+describe('NFR-SEC-009 数据沙箱按层分开（规格 024 AC28）', () => {
+  it('NFR-SEC-009 执行者层与个人层的数据沙箱键不同', () => {
+    const personal = sandboxKeyOf('i1', 'a'.repeat(64), 'synth');
+    // The personal tier keeps the key it always had (no rebuild of running sandboxes).
+    expect(sandboxKeyOf('i1', 'a'.repeat(64), 'synth', 'personal')).toBe(personal);
+    const executor = sandboxKeyOf('i1', 'a'.repeat(64), 'synth', 'executor');
+    expect(executor).toMatch(SANDBOX_KEY);
+    expect(executor).not.toBe(personal);
+  });
+
+  it('REQ-DP-009 执行者的数据挂载 = 父会话挂载 ∩ 委派工具（未给出工具即父会话的全部挂载）', () => {
+    const a = { mountId: mountIdOf('i1', 'synth'), installId: 'i1', versionSource: 'tenant' as const, versionId: 'v', archiveSha256: 'a'.repeat(64), server: 'synth', row: '' };
+    const b = { ...a, mountId: mountIdOf('i2', 'lab'), installId: 'i2', server: 'lab' };
+    expect(executorDataMountsOf([a, b], null)).toEqual([a, b]);
+    expect(executorDataMountsOf([a, b], [`dp.${a.mountId}.count_by_ward`, 'synth_patient_search'])).toEqual([a]);
+    expect(executorDataMountsOf([a, b], ['synth_patient_search'])).toEqual([]);
+    // A malformed internal name or another mount's id never selects a mount.
+    expect(executorDataMountsOf([a], [`dp.${a.mountId}.`, `dp.${b.mountId}.x`, `dp.${a.mountId.toUpperCase()}.x`])).toEqual([]);
+  });
 });
