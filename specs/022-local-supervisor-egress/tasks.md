@@ -173,3 +173,9 @@ spec: 022-local-supervisor-egress
   - T001 需栈的观察项（真实 DSH 经网关的回放、compose 中 `host.docker.internal` 的解析结果）。
 - **契约测试（2026-11-22）**：`pnpm test:contract` 113 通过、7 跳过、3 失败 + 1 文件加载失败，全部在 `packages/kernel-dsh`（规格 044 / 050 的插件行与数据挂载：`dsh plugin add @guling-sample/*` 失败与 120 s 超时，并行栈活动期间），本步未改动 kernel-dsh；待栈空闲时重跑确认。
 - **需协调者决定**：本机 `qwen2.5:7b`（Q4_K_M）哨兵漏答率约 21–24%（> 1%：按 AC7 记为"该模型不适合作为监督模型"），出域标识集检出 73.9%（< 90%），NFR-PERF-003 含复核部分在本机因复核失败无有效样本——按 AC11 退出判据本步不能标记完成；换更大的本地监督模型需下载 > 5 GB，须用户同意。
+- **全栈验证（2026-11-23，P2 栈由验证代理统一执行；镜像从 `main` 的干净 worktree 构建；日志 `.tmp/verify-p1/logs/`）**：
+  - 迁移 0034 已在全新栈应用，数据字典重新生成（提交 4e15be3、1c90947）。
+  - 冒烟修复：key_ref / 轮换检查改用 `auth: tenant` 的 `cloud-keyed` 并在检查期间开启演示租户出域（**51ffc50**）；`aliasCheck` 只检查出域路由（sim-orchestrator）的请求——sim-model 同时承担域内脚本化监督，其复核请求合法地含原文（**6ebad49**）；顺序检查后释放个人实例容量（**6ebad49**）。
+  - 安全修复：sim-model 的哨兵种子不再经环境变量（`docker inspect` 可见，冒烟 NFR-SEC-002 失败），改为 compose secret 文件 `SIM_SUPERVISOR_SEED_FILE`（**41e1ad9**）。
+  - 隔离测试跟上 0034：`console.isolation`（按名称的出域约束已删，改断言名称格式）、`rls.isolation` 的 ops_ 计数、规格 048 路由表加 `listModelBackends`（**21bb039**）。
+  - **未解决（需决定）**：`supervisorInjectionCheck` 的前提不成立——合成临床连接器从不回显参数（枚举校验错误不带值；草稿备注按设计"保存但从不返回"），连接器结果里没有可带标记的字段；数据插件路径的同类检查 `dataSupervisorInjectionCheck` 通过。可选做法：在合成数据（如数据湖种子或合成临床数据的一个字段）加一个只在本地栈的标记行，交协调者决定。

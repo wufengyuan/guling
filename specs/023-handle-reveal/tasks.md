@@ -160,3 +160,8 @@ spec: 023-handle-reveal
 - 2026-11-15 初稿与审查修订（见设计修订记录）。
 - 2026-11-21 规格修订（阶段 9 之后，P2 准备）：前置更新，T001 / T004 / T006 / T009–T012 改动，新增 T013–T015。**修订已批准（2026-11-21，文档一致性复审通过）**。
 - 2026-11-21 按审查意见修改：T014 改为允许清单并写明测试名；新增 T016（扫描器不跟随符号链接）；写明执行顺序。
+- **全栈验证（2026-11-23，验证代理；日志 `.tmp/verify-p1/logs/`）**：
+  - 迁移 0038 已在全新栈应用、数据字典重新生成（4e15be3）；`pnpm check` 的依赖环与 `mint(` 门禁已由 7e846d9 等修复，重跑通过。
+  - 冒烟 `personalRevealCheck`：创作会话响应字段为 `sessionId`（**6ebad49**）；`handleRevealCheck` 与 `personalRevealCheck` 在全新栈通过。
+  - AC18 泄漏测试：录制器 tmpfs 为 root 所有、服务用户无法写入，录制为 0；tmpfs 改为 uid 999、0700，工作区扫描加阳性对照（**93bdc02**），之后通过（`50b-leak.log`）。
+  - `handle-disclosures.isolation`：方案固定（`handle_scheme_pin()`）与 `sealed_enc` 非空的变化（**ec23852**）；余下"子会话的 parent_session_id"一例因 0039 的执行者放置收紧失败，属规格 024。

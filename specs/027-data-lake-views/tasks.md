@@ -168,3 +168,7 @@ spec: 027-data-lake-views
 
 - 文档审查修订 3–6 已由本步写入（arc42 05 / 07 / 08 / 11，规格 019 / 025 / 026 注记，ADR-0018 / 0024 / 0030 补充、0031 注记、0032 修订记录）；CLAUDE.md 的命令行由协调者加入。
 - 发现：`tools/stack/test/crypto-usage.test.ts` 与 `crypto-table-a.test.ts` 因 4.4 的 `packages/sim-model/src/server.ts`（提交 a514d58）新增 `node:crypto` 调用点而失败，非本步引入。
+- **全栈验证（2026-11-23，验证代理；日志 `.tmp/verify-p1/logs/`）**：
+  - `lake-synthetic` 初始化：pg_hba 不允许镜像初始化连 `postgres` 库，初始化失败、数据目录半成品而健康检查仍报健康；加 `local postgres lake_owner trust`（仅套接字），健康检查改为 TCP 监听 + 角色脚本最后一条授权存在（**ce3d75a**）。种子脚本以 pid = 0 占位违反 unique (dataset, pid)，改为负数占位（**2fa14be**）。
+  - 冒烟：`lakeSecretsCheck` 未带令牌列 KV（403）、`lakeBusCheck` 按转义前的字面量匹配（**6ebad49**）；`plugins.isolation` 跟上 0037 的 `auth_tool_context`（**ce3d75a**、**21bb039**）；`lake.isolation` 故障用例的 void 视图列（**45e5cb6**）。
+  - 全新栈上冒烟的四项数据湖检查、`lake.isolation` 与 `synthetic-data.isolation`（17 / 17）通过。
