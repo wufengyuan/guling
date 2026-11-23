@@ -341,6 +341,24 @@ spec: 024-executor-sessions
 7. `pnpm bench:pep`：开始前的同机基线（默认、`handles`、`statistical`）与 `BENCH_SCENARIO=executor`。
 8. `pnpm runtime-personal:image:check`。
 
+## 实施状态（4.10b，2026-11-23）
+
+**已暂停（用户决定，2026-11-23）**：用户暂停 P2、改为原型优先，4.10b 停在下列状态，不再继续；路线图 4.10b 保持 doing，恢复时从"未完成"一栏接着做。
+
+| 任务 | 状态 | 说明 |
+|---|---|---|
+| T019 执行者的数据挂载（AC26） | 代码已提交（df28f98，待栈） | 迁移 `0045_executor_data_access.sql`（`auth_data_mount` 执行者分支、`data_plugin_runtime.tier`、`reveal_data_tool` 只看个人层、`auth_model_instance.executor_l3_served`）；server 挂载 = 父会话挂载 ∩ 委派工具并记入子会话；生产监听只为执行者凭据提供数据挂载路径；限速覆盖执行者 |
+| T020 确认级别 L3 数据工具与标记（AC27） | 代码已提交（df28f98） | `level-exceeds-executor`；标记、台账、`markServed` 同事务、`l3Args`；所有会话的数据插件结果中和标记；执行者 L3 结果中键形不合规的对象整体裁剪（R166） |
+| T027 逐次域内判定与撤销（M6） | 代码已提交（df28f98，待栈） | 数据网关每次调用按目录行当时的后端与 `MODEL_BACKENDS_FILE` 判定；模型网关拒绝 `executor_l3_served` 实例的可能出域请求（`executor-l3-served`） |
+| T021 数据沙箱分层（AC28） | 代码已提交（df28f98，镜像检查待执行） | 每个服务器个人层与执行者层各一个沙箱；compose 运行器 `DATA_SANDBOX_MAX` 16、pids 1024、内存 3584m；`plugin-runner:image:check` 新增两层共存项 |
+| 收尾 | **未完成（暂停）** | ADR-0046 / 0044 实施注记、arc42（R162、R166、07 部署容量）、运维文档容量、数据库设计 `tier`、PRD REQ-DP-002 / 009 步骤行、kernel-surface 注记、进展日志实施条目（开始条目写的迁移号 0044 已被复审修订占用，批次 B 用 0045）、安全与内核审查 |
+
+已运行：lint、typecheck、depcruise、`pnpm test`（354 文件 3033 通过）、`lint:api`、`gen:contracts`；进程内隔离用例 `apps/data-plane/test/executor-data-mounts.isolation.test.ts`（8）与数据网关既有用例。
+
+待执行（栈，由验证代理）：迁移 0045 与 `db:docs`；`packages/db/test/data-plugins.isolation.test.ts`（执行者分支 4 个用例，"执行者会话的凭据没有数据挂载"改写为在执行者池实例上建子会话）、`packages/db/test/executor.isolation.test.ts`（`executor_l3_served`）、`apps/server/test/data-runtime.isolation.test.ts`（两层沙箱）；`pnpm plugin-runner:image:check`（两层共存项）；`stack:smoke`。
+
+偏离（待协调者确认）：AC27 的工具总线用例放在 `apps/data-plane/test/executor-data-mounts.isolation.test.ts`（进程内，设计写 `packages/core/test/tool-bus.test.ts`）；R166 的数据插件键校验以"执行者 L3 结果中键不合 `^[A-Za-z0-9_-]+$` 的对象整体裁剪"实现；执行者层沙箱不观察工具（签名只由个人层观察，调用时仍逐次比对所服务沙箱的实时清单）。
+
 ### 偏离
 
 1. 迁移号 0039（设计写 0024）。
