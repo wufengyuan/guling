@@ -16,7 +16,7 @@ function mintModelToken(priv: KeyObject, id: string, models: string[], version =
 const INSTANCE = 'g11111111-abcdef01-a1b2c3';
 const MODELS = ['guling-default', 'cloud-a', 'local-a', 'keyed', 'nowhere', 'disguised', 'missing', 'exec-m'];
 
-function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boolean; usageFails?: boolean; egressEnabled?: boolean; routes?: Record<string, ModelRoute>; modelKeys?: ModelKeySource; facts?: Partial<InstanceFacts> } = {}) {
+function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boolean; usageFails?: boolean; egressEnabled?: boolean; routes?: Record<string, ModelRoute>; modelKeys?: ModelKeySource; facts?: Partial<InstanceFacts>; backends?: [string, { egress: boolean; auth?: 'none' | 'tenant' | 'platform' }][] } = {}) {
   const audits: AuditEvent[] = [];
   const usage: UsageRow[] = [];
   const logs: Record<string, unknown>[] = [];
@@ -41,7 +41,7 @@ function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boo
       },
     },
     formats: compileFormats([{ name: 'synth-mrn', pattern: 'SYN\\d{8}' }]),
-    backends: new Map([['sim', { egress: false }], ['ollama', { egress: false }], ['openai-compatible', { egress: true }]]),
+    backends: new Map([['sim', { egress: false }], ['ollama', { egress: false }], ['openai-compatible', { egress: true }], ...(over.backends ?? [])]),
     ...(over.egressEnabled !== undefined ? { egressEnabled: over.egressEnabled } : {}),
     defaultLocal: { backend: 'sim', model: 'sim-orchestrator' },
     supervisor: scriptedSupervisor().supervisor,
@@ -301,7 +301,7 @@ describe('REQ-DP-002 已交出 L3 的执行者所在池实例的出域请求被�
 });
 
 describe('REQ-MOD-002 只限域内的实例使用两层都在域内的目录模型（规格 043 修订 2026-11-23）', () => {
-  it('REQ-MOD-002 创作与只限域内的个人实例：域内目录模型照路由使用；出域、伪装与带密钥的模型仍改投本地缺省', async () => {
+  it('REQ-MOD-002 创作与只限域内的个人实例：域内目录模型照路由使用；出域与伪装的模型仍改投本地缺省', async () => {
     for (const facts of [{ instanceClass: 'authoring' as const }, { instanceClass: 'personal' as const, domainOnly: true }]) {
       const { svc, bearer, audits } = setup({ facts });
       const auth = await svc.authorize(bearer);
@@ -312,5 +312,23 @@ describe('REQ-MOD-002 只限域内的实例使用两层都在域内的目录模�
       }
       expect(audits.filter((a) => a.type === 'egress.rerouted')).toHaveLength(4);
     }
+  });
+});
+
+describe('REQ-MOD-002 只限域内的实例使用带密钥的域内后端（规格 043 修订 2026-11-23）', () => {
+  it('REQ-MOD-002 域内 OpenAI 兼容后端（auth=tenant）按本租户 key_ref 使用；缺 key_ref 或他租户路径 503，不改投', async () => {
+    const own = `openbao:kv/guling/${T}/models/qwen`;
+    const keyed = { backend: 'qwen-domain', backendModel: 'qwen-max', egress: false, keyRef: own };
+    const keys = new ModelKeySource({ read: async () => 'synthetic-provider-key' });
+    const { svc, bearer, audits } = setup({ facts: { instanceClass: 'authoring' }, backends: [['qwen-domain', { egress: false, auth: 'tenant' }]], routes: { 'local-a': keyed }, modelKeys: keys });
+    const auth = await svc.authorize(bearer);
+    const route = await svc.route(auth, 'local-a');
+    expect(route).toMatchObject({ backend: 'qwen-domain', backendModel: 'qwen-max', egress: false, rerouted: false, keyRef: own });
+    expect(await svc.backendKey(auth, route)).toBe('synthetic-provider-key');
+    expect(audits.filter((a) => a.type === 'egress.rerouted')).toHaveLength(0);
+    const missing = setup({ facts: { instanceClass: 'authoring' }, backends: [['qwen-domain', { egress: false, auth: 'tenant' }]], routes: { 'local-a': { ...keyed, keyRef: null } }, modelKeys: keys });
+    await expect(missing.svc.route(await missing.svc.authorize(missing.bearer), 'local-a')).rejects.toMatchObject({ status: 503, code: 'key_unavailable' });
+    const foreign = setup({ facts: { instanceClass: 'authoring' }, backends: [['qwen-domain', { egress: false, auth: 'tenant' }]], routes: { 'local-a': { ...keyed, keyRef: 'openbao:kv/guling/22222222-2222-4222-8222-222222222222/models/qwen' } }, modelKeys: keys });
+    await expect(foreign.svc.route(await foreign.svc.authorize(foreign.bearer), 'local-a')).rejects.toMatchObject({ status: 503, code: 'key_unavailable' });
   });
 });
