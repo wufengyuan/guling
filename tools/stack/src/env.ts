@@ -12,7 +12,7 @@ import { CONNECTOR_LAKE_APPROLE_FILES, LAKE_SECRET_KEYS, lakeSecretFiles } from 
  */
 // RUNTIME_HOST_SECRET_NP: the non-production runtime host (spec 038 design 8), different from RUNTIME_HOST_SECRET.
 // Spec 039: one secret per personal host (p1, p2, the red-team prt) and the Valkey `stamp` user's password.
-const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'RUNTIME_HOST_SECRET_EXEC', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY', 'RUNTIME_HOST_SECRET_P1', 'RUNTIME_HOST_SECRET_P2', 'RUNTIME_HOST_SECRET_PRT', 'VALKEY_STAMP_PASSWORD', 'VALKEY_PKGSTAMP_PASSWORD', 'PG_PKGSRC_PASSWORD', 'RUNTIME_HOST_SECRET_PI', 'MARKET_PATH_HMAC_KEY', 'RUNTIME_HOST_SECRET_PN1', 'VALKEY_DGATE_PASSWORD', 'SYNTH_PG_RO_PASSWORD', 'SYNTH_FHIR_TOKEN', 'DEMO2_ADMIN_PASSWORD', ...LAKE_SECRET_KEYS] as const;
+const SECRET_KEYS = ['PG_OWNER_PASSWORD', 'VALKEY_PASSWORD', 'S3_SECRET_KEY', 'RUNTIME_HOST_SECRET', 'RUNTIME_HOST_SECRET_NP', 'RUNTIME_HOST_SECRET_EXEC', 'DEMO_ADMIN_PASSWORD', 'ARCHIVE_S3_SECRET_KEY', 'RUNTIME_HOST_SECRET_P1', 'RUNTIME_HOST_SECRET_P2', 'RUNTIME_HOST_SECRET_PRT', 'VALKEY_STAMP_PASSWORD', 'VALKEY_PKGSTAMP_PASSWORD', 'PG_PKGSRC_PASSWORD', 'RUNTIME_HOST_SECRET_PI', 'MARKET_PATH_HMAC_KEY', 'RUNTIME_HOST_SECRET_PN1', 'VALKEY_DGATE_PASSWORD', 'SYNTH_PG_RO_PASSWORD', 'SYNTH_FHIR_TOKEN', 'DEMO2_ADMIN_PASSWORD', 'SYNTH_PG_RO_PASSWORD_D2', 'SYNTH_FHIR_TOKEN_D2', ...LAKE_SECRET_KEYS] as const;
 export const RETIRED_ENV_KEYS = ['PG_APP_PASSWORD', 'MODEL_TOKEN_KEY', 'BAO_ROOT_TOKEN', 'GULING_TOKEN_SECRET'] as const;
 
 /** Spec 016: 64 hex characters each, generated once into .env and never overwritten. */
@@ -152,6 +152,9 @@ export function writeGenerated(composeDir: string, env: Record<string, string>):
     valkey_dgate_password: env.VALKEY_DGATE_PASSWORD!,
     synth_pg_ro_password: env.SYNTH_PG_RO_PASSWORD!,
     synth_fhir_token: env.SYNTH_FHIR_TOKEN!,
+    // Prototype P0-2: the second demo tenant's synthetic sources have their own credentials.
+    synth_pg_ro_password_d2: env.SYNTH_PG_RO_PASSWORD_D2!,
+    synth_fhir_token_d2: env.SYNTH_FHIR_TOKEN_D2!,
     // Spec 027: the synthetic lake's owner and role passwords (lake-synthetic's init; the role passwords also go to OpenBao
     // platform/connector-lake/sources/<source>, which only connector-lake reads).
     ...lakeSecretFiles(env),

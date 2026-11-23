@@ -232,6 +232,9 @@ secrets:
   synth_fhir_key: { file: ./.generated/data-tls/synth-fhir.key }
   synth_pg_ro_password: { file: ./.generated/secrets/synth_pg_ro_password }
   synth_fhir_token: { file: ./.generated/secrets/synth_fhir_token }
+  # 原型期 P0-2：第二个演示租户的合成数据源自己的凭据（租户管理员在控制台写入；不预置到 OpenBao）
+  synth_pg_ro_password_d2: { file: ./.generated/secrets/synth_pg_ro_password_d2 }
+  synth_fhir_token_d2: { file: ./.generated/secrets/synth_fhir_token_d2 }
   valkey_dgate_password: { file: ./.generated/secrets/valkey_dgate_password }
   # 规格 027：合成数据湖的所有者与六个分级角色口令（只在本地 compose、只含合成数据的数据湖；同一口令另写入 OpenBao
   # platform/connector-lake/sources/<数据源> 供 connector-lake 读取）与 connector-lake 的 AppRole 引导文件（绑定 172.30.71.20/32）。
@@ -1159,7 +1162,7 @@ services:
       PGDATA: /var/lib/postgresql/data
     volumes:
       - ./data-sources/synth-pg/init.sh:/docker-entrypoint-initdb.d/10-synth.sh:ro
-    secrets: [synth_pg_crt, synth_pg_key, synth_pg_ro_password]
+    secrets: [synth_pg_crt, synth_pg_key, { source: synth_pg_ro_password_d2, target: synth_pg_ro_password }] # 自己的只读口令（SYNTH_PG_RO_PASSWORD_D2）
     tmpfs:
       - /var/lib/postgresql:size=256m,mode=0755
       - /var/run/postgresql:size=4m
@@ -1183,7 +1186,7 @@ services:
       LISTEN_HOST: 172.30.151.31
     volumes:
       - ./data-sources/synth-fhir/server.mjs:/srv/server.mjs:ro
-    secrets: [synth_fhir_crt, synth_fhir_key, synth_fhir_token]
+    secrets: [synth_fhir_crt, synth_fhir_key, { source: synth_fhir_token_d2, target: synth_fhir_token }] # 自己的令牌（SYNTH_FHIR_TOKEN_D2）
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

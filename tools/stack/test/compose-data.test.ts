@@ -43,6 +43,10 @@ describe('规格 044 数据插件运行器与合成数据源的 compose 拓扑',
     expect(networksOf('data-runner-t2').toSorted()).toEqual(['data-run-t2', 'dsnet-d2']);
     expect(text).toMatch(/\n {2}dsnet-d2:\n {4}internal: true\n/);
     expect(text).toMatch(/\n {2}data-run-t2:\n {4}internal: true\n/);
+    // Security review L1: the second tenant's sources have their own credentials (never t1's).
+    expect(service('synth-pg-d2')).toContain('{ source: synth_pg_ro_password_d2, target: synth_pg_ro_password }');
+    expect(service('synth-fhir-d2')).toContain('{ source: synth_fhir_token_d2, target: synth_fhir_token }');
+    for (const n of ['synth-pg-d2', 'synth-fhir-d2']) expect(service(n)).not.toMatch(/[, \[]synth_(pg_ro_password|fhir_token)[,\]]/);
     // The red-team helpers exist only in the isolation profile; the second tenant's source is alone on dsnet-t2.
     for (const n of ['ds-dns', 'ds-decoy', 'ds-t2-source']) expect(service(n), n).toContain('profiles: [isolation]');
     expect(networksOf('ds-t2-source')).toEqual(['dsnet-t2']);
