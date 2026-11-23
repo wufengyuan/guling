@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Collapse, Form, Modal, Radio, Select, Space, Tag, Typography } from 'antd';
 import { useState } from 'react';
-import { ApiError, api, type PresetSummary, type Purpose, type Session } from '../api/client.ts';
+import { api, type PresetSummary, type Purpose, type Session } from '../api/client.ts';
 import { zh } from '../i18n/zh.ts';
+import { useCreateSession } from '../shell/useCreateSession.ts';
 
 /** Model tag: in-domain or possibly leaving the domain (spec 036 AC11). */
 function ModelTags({ p }: { p: PresetSummary }) {
@@ -27,8 +28,8 @@ function ModelTags({ p }: { p: PresetSummary }) {
 export function NewSessionDialog(props: { open: boolean; spaceId: string; defaultPurpose: Purpose; onCreated(s: Session): void; onCancel(): void }) {
   const [purpose, setPurpose] = useState<Purpose>(props.defaultPurpose);
   const [preset, setPreset] = useState('default');
-  const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
+  // Spec 042 2026-11-23 (P0-3): the create call may first apply plugin changes to the personal instance; progress shown.
+  const creation = useCreateSession(props.spaceId);
   const presets = useQuery({ queryKey: ['space-presets', props.spaceId], queryFn: () => api.spacePresets(props.spaceId), retry: false });
   // Spec 038 AC6: the author's checked draft plugins can be bound (trial session, at most 3).
   const plugins = useQuery({ queryKey: ['plugins', props.spaceId], queryFn: () => api.plugins(props.spaceId), retry: false });
@@ -37,15 +38,8 @@ export function NewSessionDialog(props: { open: boolean; spaceId: string; defaul
   const list = presets.data ?? [];
   const selected = list.find((p) => p.name === preset);
   const submit = async () => {
-    setBusy(true);
-    setError(undefined);
-    try {
-      props.onCreated(await api.createSession(props.spaceId, purpose, { ...(preset === 'default' ? {} : { preset }), ...(pluginIds.length > 0 ? { pluginDraftIds: pluginIds } : {}) }));
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
+    const s = await creation.create(purpose, { preset, pluginDraftIds: pluginIds });
+    if (s !== undefined) props.onCreated(s);
   };
   const options = presets.isError
     ? [{ value: 'default', label: zh.presetDefault }]
@@ -56,7 +50,7 @@ export function NewSessionDialog(props: { open: boolean; spaceId: string; defaul
         title: p.available ? undefined : zh.preset.unavailable[p.unavailableReason ?? ''],
       }));
   return (
-    <Modal open={props.open} title={<span className="gl-serif">{zh.newSession}</span>} okText={zh.create} cancelText={zh.cancel} confirmLoading={busy} onOk={() => void submit()} onCancel={props.onCancel} destroyOnHidden>
+    <Modal open={props.open} title={<span className="gl-serif">{zh.newSession}</span>} okText={zh.create} cancelText={zh.cancel} confirmLoading={creation.busy} onOk={() => void submit()} onCancel={props.onCancel} destroyOnHidden>
       <Form layout="vertical">
         <Form.Item label={zh.purposeLabel} required>
           <Radio.Group value={purpose} onChange={(e) => setPurpose(e.target.value as Purpose)}>
@@ -108,7 +102,8 @@ export function NewSessionDialog(props: { open: boolean; spaceId: string; defaul
           </div>
         ) : null}
       </Form>
-      {error ? <Alert type="error" showIcon title={error} /> : null}
+      {creation.progress !== undefined ? <Alert type="info" showIcon title={creation.progress} data-testid="create-progress" /> : null}
+      {creation.error ? <Alert type="error" showIcon title={creation.error} /> : null}
     </Modal>
   );
 }

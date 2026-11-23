@@ -19,15 +19,34 @@ const fail = (e: unknown) => void message.error(e instanceof ApiError ? e.messag
  * reconciled away, or the instance closed / restarted for it: `closedReason`), a note says its traces stay in the workspace
  * (later drafts stay review-tainted) and offers "重置工作区" (security review M1: resetting the instance keeps the workspace).
  */
-export function DraftsPanel({ sessionId, spaceId, updates, closedReason }: { sessionId: string; spaceId: string; updates?: ReadonlyMap<string, { state: string; codes?: string[]; seq: number }>; closedReason?: string }) {
+/**
+ * Spec 042 2026-11-23 (P1-4): drafts of the same directory are one row (the most advanced state; the others behind
+ * "显示全部"); a trial item still waiting for a restart is refetched every few seconds so it turns "已生效" once the
+ * instance is back; the path input defaults to the directory the instance last asked to try.
+ */
+const RANK: Record<string, number> = { submitted: 5, ready: 4, scanning: 3, packing: 3, rejected: 2, discarded: 1 };
+export function primaryDrafts<T extends { path: string; state: string }>(drafts: readonly T[]): { rows: T[]; hidden: number } {
+  const best = new Map<string, T>();
+  for (const d of drafts) {
+    const cur = best.get(d.path);
+    if (cur === undefined || (RANK[d.state] ?? 0) > (RANK[cur.state] ?? 0)) best.set(d.path, d);
+  }
+  const rows = drafts.filter((d) => best.get(d.path) === d);
+  return { rows, hidden: drafts.length - rows.length };
+}
+
+export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggestedPath }: { sessionId: string; spaceId: string; updates?: ReadonlyMap<string, { state: string; codes?: string[]; seq: number }>; closedReason?: string; suggestedPath?: string }) {
   const qc = useQueryClient();
   // Refetch whenever a draft event arrives (the latest event seq is part of the key).
   const latest = Math.max(0, ...[...(updates?.values() ?? [])].map((u) => u.seq));
-  const set = useQuery({ queryKey: ['authoring-trials', sessionId, latest], queryFn: () => authoring.trials(sessionId) });
-  const subs = useQuery({ queryKey: ['authoring-submissions', latest], queryFn: authoring.submissions });
+  const set = useQuery({ queryKey: ['authoring-trials', sessionId, latest], queryFn: () => authoring.trials(sessionId), refetchInterval: (q) => ((q.state.data?.trials ?? []).some((t) => !t.effective) ? 4000 : false) });
+  const subs = useQuery({ queryKey: ['authoring-submissions', latest], queryFn: authoring.submissions, refetchInterval: (q) => ((q.state.data?.submissions ?? []).some((x) => x.state === 'packing' || x.state === 'scanning' || x.state === 'checking') ? 5000 : false) });
   const instances = useQuery({ queryKey: ['my-instances'], queryFn: market.myInstances });
   const inst = (instances.data ?? []).find((i) => i.instanceClass === 'authoring' && i.spaceId === spaceId && (i.status === 'ready' || i.status === 'starting'));
-  const [path, setPath] = useState('');
+  // The input shows the directory the instance last asked to try until the member types something else.
+  const [typed, setPath] = useState<string>();
+  const path = typed ?? suggestedPath ?? '';
+  const [showAllDrafts, setShowAllDrafts] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [confirm2, setConfirm2] = useState(false);
   const seenPlatform = useRef(new Set<string>());
@@ -92,6 +111,8 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason }: { ses
     }
   };
   const data = set.data;
+  const grouped = primaryDrafts(data?.drafts ?? []);
+  const draftRows = showAllDrafts ? (data?.drafts ?? []) : grouped.rows;
   useEffect(() => {
     if (data === undefined) return;
     const now = new Set(data.trials.filter((t) => t.origin === 'review' && t.reviewSource === 'platform').map((t) => t.id));
@@ -147,7 +168,7 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason }: { ses
       {(data?.drafts ?? []).length === 0 ? (
         <Empty description={T.noDrafts} image={Empty.PRESENTED_IMAGE_SIMPLE} />
       ) : (
-        (data?.drafts ?? []).map((d) => (
+        draftRows.map((d) => (
           <div key={d.id} data-testid="draft-row" style={{ borderBottom: '1px solid var(--rule)', padding: '6px 0' }}>
             <Space size={4} wrap>
               <span className="gl-mono">{d.path}</span>
@@ -162,6 +183,11 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason }: { ses
           </div>
         ))
       )}
+      {grouped.hidden > 0 ? (
+        <Button size="small" type="link" onClick={() => setShowAllDrafts((v) => !v)} data-testid="drafts-show-all">
+          {showAllDrafts ? '只显示每个目录的最新状态' : `显示全部（另有 ${grouped.hidden} 条同目录的草稿）`}
+        </Button>
+      ) : null}
       {showLeft ? (
         <Alert style={{ marginTop: 12 }} type="warning" showIcon title={<span data-testid="platform-review-left">{T.platformReviewLeft}</span>}
           action={
@@ -196,7 +222,7 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason }: { ses
               <Space size={4} wrap>
                 <span>{s.title ?? ''}</span>
                 <span className="gl-mono">{s.version ?? ''}</span>
-                <Tag>{s.state}</Tag>
+                <Tag data-testid="submission-state">{T.submissionState[s.state] ?? s.state}</Tag>
                 {s.reviewerName ? <span>{s.reviewerName}</span> : null}
                 {s.decisionComment ? <span>{s.decisionComment}</span> : null}
                 {(s.codes ?? []).length > 0 ? <DraftFailure d={s} /> : null}
@@ -205,7 +231,7 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason }: { ses
           ))
         )}
       </div>
-      {submitting ? <SubmitDialog open sessionId={sessionId} spaceId={spaceId} onClose={() => setSubmitting(false)} {...(updates === undefined ? {} : { updates })} /> : null}
+      {submitting ? <SubmitDialog open sessionId={sessionId} spaceId={spaceId} onClose={() => (setSubmitting(false), void qc.invalidateQueries({ queryKey: ['authoring-submissions'] }))} {...(updates === undefined ? {} : { updates })} /> : null}
     </div>
   );
 }

@@ -2,7 +2,7 @@
 // on the server), entry text, the reviewer (other tenant administrators, or one opaque "平台审核（兜底）"), the source
 // visibility notice, then the progress (打包 → 扫描 → 入库 → 待审核) and, on failure, the reasons and locations only.
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Input, Modal, Select, Space, Steps, Tag } from 'antd';
+import { Alert, Input, Modal, Select, Space, Steps, Tag, message } from 'antd';
 import { useEffect, useState } from 'react';
 import { authoring, codeText, type Draft } from '../api/authoring.ts';
 import { ApiError } from '../api/client.ts';
@@ -54,6 +54,13 @@ export function SubmitDialog({ open, sessionId, spaceId, onClose, updates, pollM
     }, pollMs);
     return () => clearTimeout(t);
   }, [draft, final, afterScanCodes, pollMs]);
+  // Spec 042 2026-11-23 (P1-5): a successful submission closes the dialog; a toast confirms it and "我的提交" lists it.
+  const submitted = draft?.state === 'submitted';
+  useEffect(() => {
+    if (!submitted) return;
+    void message.success({ content: <span data-testid="submit-done">{T.submitDone}</span>, duration: 5 });
+    onClose();
+  }, [submitted, onClose]);
   const submit = async () => {
     if (path === undefined || reviewer === undefined || title.trim() === '') return;
     setBusy(true);
@@ -103,7 +110,6 @@ export function SubmitDialog({ open, sessionId, spaceId, onClose, updates, pollM
         {draft !== undefined && failed ? (
           <Alert type="error" showIcon title={T.submitFailed} description={<DraftFailure d={afterScanCodes !== undefined ? { codes: afterScanCodes } : draft} testId="submit-failed" />} />
         ) : null}
-        {draft?.state === 'submitted' ? <Alert type="success" showIcon title={<span data-testid="submit-done">{T.submitDone}</span>} /> : null}
       </Space>
     </Modal>
   );

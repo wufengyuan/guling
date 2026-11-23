@@ -16,7 +16,9 @@ describe('REQ-CH-001 AC3 会话列表', () => {
     ];
     render(<SessionList sessions={sessions as never} spaceId={SPACE} selectedId={undefined} onSelect={() => undefined} onClose={onClose} />);
     expect(screen.queryByText('别的空间')).toBeNull();
-    for (const t of ['启动中', '进行中', '已中断', '已结束', '新会话']) expect(screen.getByText(t)).toBeTruthy();
+    for (const t of ['启动中', '已中断', '已结束', '新会话']) expect(screen.getByText(t)).toBeTruthy();
+    // An active session is a green dot (DSH), named for assistive technology.
+    expect(screen.getAllByRole('img', { name: '进行中' })).toHaveLength(1);
     const closeButtons = screen.getAllByRole('button', { name: '关闭会话' });
     expect(closeButtons).toHaveLength(2); // starting + active
     await userEvent.click(closeButtons[1]!);
@@ -34,8 +36,9 @@ describe('REQ-TEN-005 REQ-TEN-007 规格 017 AC1 / AC15 用途与紧急访问标
       session({ id: 'b', title: '已过期', purpose: 'research', breakGlass: { id: 'b2', sessionId: 'b', expiresAt: past }, breakGlassUsed: true }),
       session({ id: 'c', title: '质控', purpose: 'qc_audit' }),
     ];
-    render(<SessionList sessions={sessions as never} spaceId={SPACE} selectedId={undefined} onSelect={() => undefined} onClose={() => undefined} />);
-    expect(screen.getAllByTestId('session-purpose').map((t) => t.textContent)).toEqual(['临床诊疗', '科研', '质控审计']);
+    render(<SessionList sessions={sessions as never} spaceId={SPACE} selectedId={undefined} onSelect={() => undefined} onClose={() => undefined} defaultPurpose="clinical" />);
+    // Spec 042 2026-11-23: the purpose is shown only where it differs from the space's default.
+    expect(screen.getAllByTestId('session-purpose').map((t) => t.textContent)).toEqual(['科研', '质控审计']);
     const marks = screen.getAllByTestId('session-break-glass');
     expect(marks).toHaveLength(1);
     expect(marks[0]!.closest('[role="listitem"]')!.textContent).toContain('抢救');

@@ -1,18 +1,32 @@
 // Spec 042 AC5–AC7: plugin detail (介绍, 来源, 组合包与行, 版本, 卸载, 内容类别与提示) and the install dialog with the
 // server's impact preview (`dryRun`) before every write.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Descriptions, Modal, Radio, Select, Space, Switch, Tag, Typography, message } from 'antd';
+import { Alert, Button, Collapse, Descriptions, Modal, Radio, Select, Space, Switch, Tag, Tooltip, Typography, message } from 'antd';
 import { useEffect, useState } from 'react';
 import { ApiError } from '../api/client.ts';
 import { market, type EntryDetail, type InstallImpact, type InstallScope, type MyPlugins } from '../api/market.ts';
 import { SafeMarkdown } from '../components/SafeMarkdown.tsx';
 import { zh } from '../i18n/zh.ts';
 import { ImpactNotice, RestartControl } from './common.tsx';
-import { useMyPlugins } from './PluginsPage.tsx';
+import { DataBadge, useMyPlugins } from './PluginsPage.tsx';
 
 const T = zh.wb.plugins;
 const fail = (e: unknown) => void message.error(e instanceof ApiError ? e.message : String(e));
 const time = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString('zh-CN', { hour12: false }) : '');
+
+/** Spec 042 2026-11-23 (P0-4): intake hints as Chinese labels with a short explanation on hover. */
+export function HintTags({ hints }: { hints: readonly string[] }) {
+  if (hints.length === 0) return null;
+  return (
+    <Space size={4} wrap data-testid="hint-tags">
+      {hints.map((h) => (
+        <Tooltip key={h} title={T.hintHelp[h]}>
+          <Tag color="orange">{T.hintLabel[h] ?? h}</Tag>
+        </Tooltip>
+      ))}
+    </Space>
+  );
+}
 
 /** Preview first (server `dryRun`), then confirm. The confirm callback runs the real write. */
 function useConfirmWithImpact() {
@@ -52,7 +66,8 @@ export function InstallDialog({ entry, mine, spaceId, open, onClose }: { entry: 
   const qc = useQueryClient();
   const installable = entry.versions.filter((v) => v.state === 'published' && !v.installSuspended);
   const [versionId, setVersionId] = useState<string | undefined>(installable[0]?.versionId);
-  const scopes = (mine?.installScopes ?? []) as InstallScope[];
+  // Spec 044 / 042 2026-11-23 (P1-3): a data plugin is never installed for one member.
+  const scopes = ((mine?.installScopes ?? []) as InstallScope[]).filter((s) => !(entry.kind === 'data' && s === 'member'));
   const [scope, setScope] = useState<InstallScope | undefined>(scopes[0]);
   const [impact, setImpact] = useState<InstallImpact>();
   const [done, setDone] = useState(false);
@@ -103,7 +118,18 @@ export function InstallDialog({ entry, mine, spaceId, open, onClose }: { entry: 
                 ))}
               </Radio.Group>
             )}
-            {version !== undefined && version.hints.length > 0 ? <Alert style={{ marginTop: 8 }} type="info" title={`${T.hints}：${version.hints.join('、')}`} /> : null}
+            {entry.kind === 'data' ? <Alert style={{ marginTop: 8 }} type="info" showIcon title={T.dataPluginHint} data-testid="data-plugin-note" /> : null}
+            {version !== undefined && version.hints.length > 0 ? (
+              <div style={{ marginTop: 8 }}>
+                <div className="gl-meta">{T.hints}</div>
+                <HintTags hints={version.hints} />
+                <ul className="gl-meta" style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                  {version.hints.filter((h) => T.hintHelp[h] !== undefined).map((h) => (
+                    <li key={h}>{T.hintHelp[h]}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             {version !== undefined ? <div className="gl-meta" style={{ marginTop: 6 }}>{T.contentKinds}：{version.contentKinds.map((k) => T.kinds[k] ?? k).join('、')}</div> : null}
             {version?.executable ? <Alert style={{ marginTop: 8 }} type="warning" showIcon title={T.domainOnlyWarn} /> : null}
             <div style={{ marginTop: 8 }}>
@@ -116,7 +142,7 @@ export function InstallDialog({ entry, mine, spaceId, open, onClose }: { entry: 
   );
 }
 
-export function PluginDetail({ source, entryId, spaceId, onBack }: { source: 'platform' | 'tenant'; entryId: string; spaceId: string; onBack(): void }) {
+export function PluginDetail({ source, entryId, spaceId, onBack, canInstallData = false }: { source: 'platform' | 'tenant'; entryId: string; spaceId: string; onBack(): void; canInstallData?: boolean }) {
   const qc = useQueryClient();
   const detail = useQuery({ queryKey: ['market-entry', source, entryId], queryFn: () => market.entry(source, entryId) });
   const mine = useMyPlugins(spaceId);
@@ -148,44 +174,71 @@ export function PluginDetail({ source, entryId, spaceId, onBack }: { source: 'pl
       : confirm.ask(rowId, () => market.disablePreview({ scope: 'member', spaceId, packageName: e.packageName, rowId }), async () => (await market.disable({ scope: 'member', spaceId, packageName: e.packageName, rowId }), refresh()));
   };
   return (
-    <div style={{ padding: 16, overflow: 'auto', height: '100%' }} data-testid="plugin-detail">
-      <Button size="small" onClick={onBack}>
+    <div style={{ padding: '8px 24px 24px', overflow: 'auto', height: '100%', boxSizing: 'border-box' }} data-testid="plugin-detail">
+      <Button size="small" type="text" onClick={onBack}>
         ← {T.back}
       </Button>
-      <Space align="center" style={{ margin: '12px 0' }}>
-        {e.icon !== null && e.icon !== undefined ? <img alt="" width={40} height={40} src={`data:image/${e.icon.type === 'svg' ? 'svg+xml' : 'png'};base64,${e.icon.base64}`} /> : <div className="gl-badge">{[...e.title][0]}</div>}
-        <div>
-          <div className="gl-serif" style={{ fontSize: 18 }}>
-            {e.title}
+      {/* Spec 042 2026-11-23 (P2): header with room to breathe; the install action on the right. */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 16, margin: '16px 0 20px' }}>
+        {e.icon !== null && e.icon !== undefined ? <img alt="" width={48} height={48} style={{ borderRadius: 10 }} src={`data:image/${e.icon.type === 'svg' ? 'svg+xml' : 'png'};base64,${e.icon.base64}`} /> : <div className="gl-badge" style={{ width: 48, height: 48 }}>{[...e.title][0]}</div>}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 20, fontWeight: 600 }}>
+            {e.title} {e.kind === 'data' ? <DataBadge /> : null}
           </div>
-          <div className="gl-meta">{e.description}</div>
+          <div className="gl-meta" style={{ fontSize: 13, marginTop: 2 }}>{e.description}</div>
         </div>
         {installed === undefined && offCard === undefined ? (
-          <Button type="primary" onClick={() => setInstalling(true)} data-testid="detail-install">
-            {T.install}
-          </Button>
+          e.kind === 'data' && !canInstallData ? (
+            <Tooltip title={T.dataPluginHint}>
+              <span className="gl-meta" data-testid="detail-admin-only">
+                {T.byAdmin}
+              </span>
+            </Tooltip>
+          ) : (
+            <Button type="primary" onClick={() => setInstalling(true)} data-testid="detail-install">
+              {T.install}
+            </Button>
+          )
         ) : null}
-      </Space>
+      </div>
 
       <Typography.Title level={5}>{T.origin}</Typography.Title>
       <Descriptions size="small" column={1} data-testid="detail-origin">
         <Descriptions.Item label="市场">{T.market[e.source]}</Descriptions.Item>
-        <Descriptions.Item label="根包">
-          <span className="gl-mono">{e.packageName}</span>
-        </Descriptions.Item>
         {shown !== undefined ? (
           <>
             <Descriptions.Item label={T.version}>{shown.version}</Descriptions.Item>
-            <Descriptions.Item label={T.hash}>
-              <Typography.Text className="gl-mono" copyable={{ text: shown.sha256 }}>
-                {shown.sha256.slice(0, 12)}
-              </Typography.Text>
-            </Descriptions.Item>
             <Descriptions.Item label="审核">{T.reviewed(time(shown.decidedAt), reviewer)}</Descriptions.Item>
             <Descriptions.Item label={T.published}>{time(shown.publishedAt)}</Descriptions.Item>
           </>
         ) : null}
       </Descriptions>
+      {/* Spec 042 2026-11-23 (P2): the root package and the content hash under "高级". */}
+      <Collapse
+        size="small"
+        ghost
+        data-testid="detail-advanced"
+        items={[
+          {
+            key: 'adv',
+            label: T.advanced,
+            children: (
+              <Descriptions size="small" column={1}>
+                <Descriptions.Item label={T.packageName}>
+                  <span className="gl-mono">{e.packageName}</span>
+                </Descriptions.Item>
+                {shown !== undefined ? (
+                  <Descriptions.Item label={T.hash}>
+                    <Typography.Text className="gl-mono" copyable={{ text: shown.sha256 }}>
+                      {shown.sha256.slice(0, 12)}
+                    </Typography.Text>
+                  </Descriptions.Item>
+                ) : null}
+              </Descriptions>
+            ),
+          },
+        ]}
+      />
 
       {shown !== undefined ? (
         <div data-testid="detail-kinds">
@@ -195,7 +248,12 @@ export function PluginDetail({ source, entryId, spaceId, onBack }: { source: 'pl
               <Tag key={k}>{T.kinds[k] ?? k}</Tag>
             ))}
           </Space>
-          {shown.hints.length > 0 ? <div className="gl-meta">{T.hints}：{shown.hints.join('、')}</div> : null}
+          {shown.hints.length > 0 ? (
+            <div style={{ marginTop: 8 }}>
+              <span className="gl-meta">{T.hints}：</span>
+              <HintTags hints={shown.hints} />
+            </div>
+          ) : null}
           {(shown.notes ?? []).length > 0 ? <Alert style={{ marginTop: 8 }} type="warning" showIcon data-testid="detail-notes" title={`${T.notes}：${(shown.notes ?? []).join('；')}`} /> : null}
         </div>
       ) : null}
@@ -248,7 +306,7 @@ export function PluginDetail({ source, entryId, spaceId, onBack }: { source: 'pl
           <div key={v.versionId} className="gl-step">
             <span>{v.version}</span> <Tag>{v.installSuspended ? T.versionState.suspended : T.versionState[v.state]}</Tag>
             <span className="gl-meta">
-              {time(v.publishedAt)} · {T.kernels} {v.kernelVersions.join('、')} · {v.sha256.slice(0, 12)}
+              {time(v.publishedAt)} · {T.kernels} {v.kernelVersions.join('、')}
             </span>
             {installed !== undefined && installed.canManage && v.versionId !== installed.versionId && v.state === 'published' && !v.installSuspended ? (
               <Button size="small" type="link" onClick={() => void confirm.ask(T.updateTo, () => market.updatePreview(installed.installId, v.versionId), async () => (await market.update(installed.installId, v.versionId), refresh()))}>

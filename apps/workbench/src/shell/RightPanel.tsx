@@ -1,0 +1,115 @@
+// Spec 042 2026-11-23 (DSH reference screenshots): the right panel — tabs with "+", a wide view and close. "+" opens the
+// "开始" page: 工作区文件, one tile per installed plugin (opens the plugin in a tab: its description, skills and a
+// placeholder for the plugin's own UI, which is not rendered yet), and 更多工具 (the plugin market). Guling's own tabs
+// (待办, 证据, 技能, 文件, 草稿) live here too.
+import { Button, Empty, Tag } from 'antd';
+import type { ReactNode } from 'react';
+import type { MyPlugin } from '../api/market.ts';
+import { IconApps, IconClose, IconCompass, IconExpand, IconFolder, IconPlugin, IconPlus } from '../components/icons.tsx';
+import { zh } from '../i18n/zh.ts';
+
+export interface PanelTab {
+  key: string;
+  label: ReactNode;
+  closable?: boolean;
+  content: ReactNode;
+}
+
+export function RightPanel(props: { tabs: PanelTab[]; active: string; onActive(key: string): void; onCloseTab(key: string): void; onAdd(): void; wide: boolean; onWide(): void; onClose(): void }) {
+  const current = props.tabs.find((t) => t.key === props.active) ?? props.tabs[0];
+  return (
+    <aside className={`gl-right${props.wide ? ' is-wide' : ''}`} data-testid="right-panel" aria-label={zh.shell.rightPanel}>
+      <div className="gl-right-tabs" role="tablist">
+        {props.tabs.map((t) => (
+          <button key={t.key} type="button" role="tab" aria-selected={t.key === current?.key} className={`gl-right-tab${t.key === current?.key ? ' is-active' : ''}`} onClick={() => props.onActive(t.key)}>
+            {t.label}
+            {t.closable ? (
+              <span
+                className="gl-tab-close"
+                role="button"
+                tabIndex={-1}
+                aria-label={`关闭 ${typeof t.label === 'string' ? t.label : ''}`}
+                onClick={(e) => (e.stopPropagation(), props.onCloseTab(t.key))}
+              >
+                <IconClose size={12} />
+              </span>
+            ) : null}
+          </button>
+        ))}
+        <button type="button" className="gl-icon-btn" aria-label={zh.shell.openTab} title={zh.shell.openTab} onClick={props.onAdd} data-testid="right-add">
+          <IconPlus size={16} />
+        </button>
+        <span style={{ flex: 1 }} />
+        <button type="button" className="gl-icon-btn" aria-label={props.wide ? zh.shell.narrow : zh.shell.wide} title={props.wide ? zh.shell.narrow : zh.shell.wide} onClick={props.onWide}>
+          <IconExpand size={15} />
+        </button>
+        <button type="button" className="gl-icon-btn" aria-label={zh.shell.closePanel} title={zh.shell.closePanel} onClick={props.onClose}>
+          <IconClose size={15} />
+        </button>
+      </div>
+      <div className="gl-right-body" role="tabpanel">
+        {current?.content}
+      </div>
+    </aside>
+  );
+}
+
+/** The "开始" page: one tile per tool (DSH). */
+export function StartPage(props: { plugins: readonly MyPlugin[]; onFiles(): void; onPlugin(p: MyPlugin): void; onMore(): void }) {
+  return (
+    <div data-testid="start-page">
+      <div style={{ display: 'grid', placeItems: 'center', margin: '8px 0 16px', color: '#c3c9d4' }}>
+        <IconCompass size={44} />
+      </div>
+      <div className="gl-tiles">
+        <button type="button" className="gl-tile" onClick={props.onFiles} data-testid="tile-files">
+          <IconFolder size={20} /> {zh.shell.workspaceFiles}
+        </button>
+        {props.plugins.map((p) => (
+          <button key={p.installId} type="button" className="gl-tile" onClick={() => props.onPlugin(p)} data-testid="tile-plugin">
+            <IconPlugin size={20} /> {p.title ?? p.packageName}
+          </button>
+        ))}
+        <button type="button" className="gl-tile" onClick={props.onMore} data-testid="tile-more">
+          <IconApps size={20} /> {zh.shell.moreTools}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** A plugin opened in a tab: what it brings, and the placeholder of its own UI (not rendered yet). */
+export function PluginTab({ plugin, onOpenSkill, onDetail }: { plugin: MyPlugin; onOpenSkill?: (name: string) => void; onDetail(): void }) {
+  const skills = plugin.skills ?? [];
+  return (
+    <div data-testid="plugin-tab">
+      <div style={{ fontSize: 18, fontWeight: 600 }}>{plugin.title ?? plugin.packageName}</div>
+      {plugin.description ? <div className="gl-meta" style={{ margin: '4px 0 8px' }}>{plugin.description}</div> : null}
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+        <Tag>{plugin.version}</Tag>
+        <Tag>{zh.wb.plugins.scope[plugin.scope]}</Tag>
+        {(plugin.dataServers ?? []).length > 0 ? <Tag color="cyan">{zh.wb.plugins.dataPlugin}</Tag> : null}
+        {plugin.status === 'pending-restart' ? <Tag color="gold">{zh.wb.plugins.status['pending-restart']}</Tag> : null}
+      </div>
+      <div className="gl-placeholder" data-testid="plugin-app-placeholder">
+        <div style={{ fontWeight: 600, color: '#3d4451', marginBottom: 4 }}>{zh.shell.pluginApp}</div>
+        {zh.shell.pluginAppHint}
+      </div>
+      <div style={{ fontWeight: 600, margin: '16px 0 6px' }}>{zh.shell.pluginSkills}</div>
+      {skills.length === 0 ? (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={zh.shell.pluginNoSkills} />
+      ) : (
+        skills.map((s) => (
+          <div key={s}>
+            <button type="button" className="gl-link-button gl-mono" onClick={() => onOpenSkill?.(s)} disabled={onOpenSkill === undefined}>
+              /{s}
+            </button>
+          </div>
+        ))
+      )}
+      <Button style={{ marginTop: 12 }} onClick={onDetail}>
+        {zh.shell.pluginDetail}
+      </Button>
+    </div>
+  );
+}

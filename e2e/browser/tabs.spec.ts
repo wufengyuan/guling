@@ -8,7 +8,8 @@ test.afterAll(async () => releaseSuiteHosts());
 
 test('REQ-CH-001 AC5 多标签一致：另一标签不刷新即收到，两边事件一致', async ({ context, page, fx }) => {
   await login(page, fx, fx.doctor);
-  await page.getByRole('button', { name: '新建会话' }).click();
+  await page.getByTestId('nav-new-session').click();
+  await page.getByTestId('landing-options').click();
   await page.getByRole('dialog').getByRole('button', { name: cjk('创建') }).click();
   const prefix = `E2E-${randomBytes(3).toString('hex')}`;
   const inputA = page.getByPlaceholder('描述您的问题');

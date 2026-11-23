@@ -24,14 +24,15 @@ test('REQ-TEN-007 紧急访问：发起 → 红色横幅与倒计时 → 结束 
 
   // Member: a clinical session in that space.
   await login(page, fx, fx.doctor);
-  await page.getByRole('button', { name: '新建会话' }).click();
+  await page.getByTestId('nav-new-session').click();
+  await page.getByTestId('landing-options').click();
   await page.getByRole('dialog').getByRole('button', { name: cjk('创建') }).click();
   const prefix = `E2E-BG-${randomBytes(3).toString('hex')}`;
   const input = page.getByPlaceholder('描述您的问题');
   await input.fill(`${prefix} 急诊会话`);
   await input.press('Enter');
   await expect(page.getByTestId('reply').first()).toContainText('收到');
-  await expect(page.getByTestId('session-header-purpose')).toHaveText('用途：临床诊疗');
+  await expect(page.getByTestId('session-header-purpose')).toHaveText('临床诊疗');
 
   // Start with a reason; the dialog shows the space's cap.
   await page.getByRole('button', { name: '紧急访问', exact: true }).click();
@@ -58,7 +59,8 @@ test('REQ-TEN-007 紧急访问：发起 → 红色横幅与倒计时 → 结束 
   await expect(page.getByTestId('break-glass-used')).toHaveText('本会话曾使用紧急访问');
   const suggestion = page.getByTestId('break-glass-ended');
   await expect(suggestion).toContainText('紧急访问期间获取的数据仍在本会话中，建议新建会话继续');
-  await suggestion.getByRole('button', { name: '新建会话' }).click();
+  await suggestion.getByTestId('nav-new-session').click();
+  await suggestion.getByTestId('landing-options').click();
   const next = page.getByRole('dialog', { name: '新建会话' });
   await expect(next).toBeVisible();
   await next.getByRole('button', { name: cjk('取消') }).click();

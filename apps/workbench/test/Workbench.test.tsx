@@ -115,7 +115,8 @@ describe('REQ-CH-001 AC8 / AC10 / AC1 刷新、断开与登出', () => {
     });
     app();
     expect(await screen.findByText('甲的会话')).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: '退出登录' }));
+    await userEvent.click(screen.getByTestId('user-menu'));
+    await userEvent.click(await screen.findByText('退出登录'));
     await userEvent.type(await screen.findByLabelText('租户代码'), 't');
     await userEvent.type(screen.getByLabelText('账号'), 'b');
     await userEvent.type(screen.getByLabelText('密码'), 'p');
@@ -138,7 +139,7 @@ describe('REQ-CH-002 AC1 管理入口', () => {
     ['tenant admin', { ...me, member: { ...me.member, tenantRoles: ['tenant_admin'] } }, true],
     ['auditor', { ...me, member: { ...me.member, tenantRoles: ['auditor'] } }, true],
     ['space owner', { ...me, spaces: [{ ...me.spaces[0]!, roles: ['space_owner'] }] }, true],
-  ])('header shows 管理 only to those with a console page (%s)', async (_who, who, shown) => {
+  ])('the sidebar shows 管理 only to those with a console page (%s)', async (_who, who, shown) => {
     mockApi({ 'GET /api/me': { body: who }, 'GET /api/sessions': { body: [] }, 'GET /api/approvals?status=pending': { body: [] } });
     app();
     expect(await screen.findByText(me.member.displayName)).toBeTruthy();

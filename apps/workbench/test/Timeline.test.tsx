@@ -108,7 +108,7 @@ describe('规格 042 时间线卡片', () => {
         ]}
       />,
     );
-    expect(screen.getAllByTestId('tool-source').map((e) => e.textContent)).toEqual(['插件 示例插件', 'DSH 内置', '插件（@demo/a、B 插件 之一）', '来源未知', '古灵工具']);
+    expect(screen.getAllByTestId('tool-source').map((e) => e.textContent)).toEqual(['插件 示例插件', 'DSH 内置', '插件 @demo/a 或 B 插件', '来源未知', '古灵工具']);
     expect(screen.getAllByTestId('reported').length).toBeGreaterThanOrEqual(5);
   });
 
@@ -130,9 +130,9 @@ describe('规格 042 时间线卡片', () => {
       />,
     );
     const card = screen.getByTestId('instructions-card');
-    expect(card.textContent).toContain('Instructions');
+    expect(card.textContent).toContain('已加载 skill');
     expect(screen.queryByTestId('instructions-body')).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: /Instructions/ }));
+    await userEvent.click(screen.getByRole('button', { name: /已加载 skill/ }));
     const body = screen.getByTestId('instructions-body');
     expect(body.textContent).toContain('<b>说明</b>');
     expect(body.querySelector('b')).toBeNull();

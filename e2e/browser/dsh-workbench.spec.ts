@@ -73,7 +73,8 @@ function watchRequests(page: Page): { bad: string[] } {
 }
 
 const newSession = async (page: Page) => {
-  await page.getByRole('button', { name: '新建会话' }).click();
+  await page.getByTestId('nav-new-session').click();
+  await page.getByTestId('landing-options').click();
   const created = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/sessions');
   await page.getByRole('dialog').getByRole('button', { name: cjk('创建') }).click();
   expect((await created).status()).toBe(201);
@@ -110,8 +111,8 @@ test('REQ-CH-008 浏览并安装插件、调用工具与 skill、停用一行、
   await expect(page.getByTestId('install-progress')).toContainText('已记录安装');
   await page.getByRole('dialog').getByRole('button', { name: '返回插件' }).click();
 
-  // 2. A new session on the personal instance with the plugin: the `/` menu lists its skill and inserts `/wb-notes `.
-  await page.getByTestId('nav-settings').click();
+  // 2. A new session on the personal instance with the plugin (no turn runs: the session start applies the install first,
+  //    spec 042 2026-11-23): the `/` menu lists its skill and inserts `/wb-notes `.
   await newSession(page);
   const input = page.getByPlaceholder('描述您的问题');
   await expect(page.getByTestId('reply-notice')).toBeVisible({ timeout: 300_000 });
@@ -150,6 +151,7 @@ test('REQ-CH-008 浏览并安装插件、调用工具与 skill、停用一行、
   await page.getByTestId('restart-now').click();
   await page.getByRole('button', { name: /立即重启/ }).last().click();
   await expect(page.getByTestId('restart-ready')).toBeVisible({ timeout: 300_000 });
+  await page.keyboard.press('Escape'); // settings is a modal (spec 042 2026-11-23)
   await newSession(page);
   await send(page, `[[say:@tools]] ${tag}-t`);
   const toolsTurn = page.getByTestId('turn').filter({ hasText: `${tag}-t` });

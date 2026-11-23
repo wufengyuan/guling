@@ -60,7 +60,8 @@ test('REQ-FAC-001 / REQ-FAC-002 Agent 工厂：草稿 → 试跑 → 提交 → 
   const member = await memberContext.newPage();
   await login(member, fx, fx.doctor);
   expect(((await (await member.request.get('/api/me/preset-drafts')).json()) as unknown[]).length).toBe(0);
-  await member.getByRole('button', { name: '新建会话' }).click();
+  await member.getByTestId('nav-new-session').click();
+  await member.getByTestId('landing-options').click();
   const dialog = member.getByRole('dialog', { name: '新建会话' });
   await dialog.getByLabel('Agent（preset）').click();
   await expect(member.locator('.ant-select-item-option', { hasText: title })).toHaveCount(0);
@@ -83,7 +84,8 @@ test('REQ-FAC-001 / REQ-FAC-002 Agent 工厂：草稿 → 试跑 → 提交 → 
 
   // Member: the published preset is listed with its full instructions; a session with it shows agent and version.
   await member.reload();
-  await member.getByRole('button', { name: '新建会话' }).click();
+  await member.getByTestId('nav-new-session').click();
+  await member.getByTestId('landing-options').click();
   await dialog.getByLabel('Agent（preset）').click();
   await member.locator('.ant-select-item-option', { hasText: `${title} · 第 1 版` }).click();
   await dialog.getByText('查看说明').click();

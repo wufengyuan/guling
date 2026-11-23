@@ -1,7 +1,7 @@
 import { Sender } from '@ant-design/x';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Empty, Switch, message } from 'antd';
-import { useMemo, useState, type KeyboardEvent } from 'react';
+import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ApiError, api, type Session } from '../api/client.ts';
 import { market, type SessionSkill } from '../api/market.ts';
 import type { SessionEvent } from '../events/types.ts';
@@ -20,17 +20,23 @@ export function filterSkills(skills: readonly SessionSkill[], query: string): Se
   return [...prefix, ...rest].slice(0, MENU_MAX);
 }
 
-/** AC5/AC6: the session record — turns, steps, notices — and the input. */
-export function Conversation(props: { session: Session; events: SessionEvent[]; selectedTool: string | undefined; onSelectTool(id: string): void; onSkillsLoaded?: (skills: SessionSkill[]) => void } & TurnExtras) {
+/**
+ * AC5/AC6: the session record — turns, steps, notices — and the input. Spec 042 2026-11-23: the `/` menu is a popover
+ * (name, description, plugin title), the composer is DSH-style with a status line; `trace` (the header's "轨迹" tab) shows
+ * every event; without it the "显示全部事件" switch stays in the record. `welcome` is shown before the first turn.
+ */
+export function Conversation(props: { session: Session; events: SessionEvent[]; selectedTool: string | undefined; onSelectTool(id: string): void; onSkillsLoaded?: (skills: SessionSkill[]) => void; trace?: boolean; welcome?: string; banner?: ReactNode; hideDomainOnlyNotice?: boolean } & TurnExtras) {
   const timeline = useMemo(() => reduceEvents(props.events), [props.events]);
   const reveal = useRevealView();
   const [text, setText] = useState('');
   const [error, setError] = useState<string>();
-  const [showAll, setShowAll] = useState(false);
+  const [showAllLocal, setShowAll] = useState(false);
+  const showAll = props.trace ?? showAllLocal;
   const [active, setActive] = useState(0);
   const readonly = timeline.ended || props.session.status === 'closed' || props.session.status === 'interrupted';
   const running = timeline.turns.some((t) => !t.done);
   const personal = props.session.instanceClass === 'personal';
+  const lastUsage = timeline.turns.toReversed().find((t) => t.usage?.used !== undefined && t.usage.size)?.usage;
   // Spec 042 AC10: the session's skills (personal instances only; the list is the member's own).
   const skills = useQuery({ queryKey: ['skills', props.session.id], queryFn: () => market.skills(props.session.id), enabled: personal, staleTime: 30_000 });
   const slash = /^\/([^\s]*)$/.exec(text);
@@ -85,13 +91,20 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      <div style={{ flex: 1, overflow: 'auto', padding: '16px 8px' }} data-testid="conversation">
+      {props.banner}
+      <div style={{ flex: 1, overflow: 'auto' }} data-testid="conversation">
+        <div className="gl-conv">
         {personal ? (
-          <div className="gl-meta" data-testid="reply-notice" style={{ marginLeft: 24 }}>
+          <div className="gl-meta" data-testid="reply-notice" style={{ marginBottom: 8 }}>
             {zh.wb.replyNotice}
           </div>
         ) : null}
-        {timeline.turns.length === 0 && !readonly ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={zh.emptyConversation} /> : null}
+        {props.welcome !== undefined && timeline.turns.length === 0 ? (
+          <div className="gl-card" data-testid="welcome" style={{ lineHeight: 1.8 }}>
+            {props.welcome}
+          </div>
+        ) : null}
+        {timeline.turns.length === 0 && !readonly && props.welcome === undefined ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={zh.emptyConversation} /> : null}
         {records.map((r) =>
           r.kind === 'turn' ? (
             <TurnView
@@ -108,24 +121,32 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
             <MarkView key={`m${r.mark.seq}`} mark={r.mark} />
           ),
         )}
-        {timeline.notices.map((n) => (
+        {/* Spec 042 2026-11-23 (P1-7): the domain-only notice is the header chip; it is not repeated in the record. */}
+        {timeline.notices.filter((n) => !(props.hideDomainOnlyNotice === true && n.type === 'session.domain-only')).map((n) => (
           <div key={n.seq} className="gl-notice" data-testid="notice">
             {n.text}
           </div>
         ))}
-        <div className="gl-meta" style={{ marginLeft: 24 }}>
-          <Switch size="small" checked={showAll} onChange={setShowAll} /> {zh.showAll}
-        </div>
+        {props.trace === undefined ? (
+          <div className="gl-meta">
+            <Switch size="small" checked={showAll} onChange={setShowAll} /> {zh.showAll}
+          </div>
+        ) : null}
         <HiddenEvents timeline={timeline} show={showAll} />
+        </div>
       </div>
       {error ? <Alert type="error" showIcon closable title={error} onClose={() => setError(undefined)} style={{ margin: '0 8px 8px' }} /> : null}
       {readonly ? (
         <Alert type="info" title={zh.readonly} style={{ margin: 8 }} data-testid="readonly" />
       ) : (
-        <div style={{ padding: 8, position: 'relative' }} onKeyDownCapture={onKeyDownCapture}>
+        <div className="gl-composer" onKeyDownCapture={onKeyDownCapture}>
           {menu !== undefined ? (
             <div className="gl-skill-menu" role="listbox" aria-label="skill" data-testid="skill-menu">
-              {menu.length === 0 ? <div className="gl-meta">{zh.wb.skills.menuEmpty}</div> : null}
+              <div className="gl-skill-menu-head">
+                <span>skill{slash?.[1] ? ` · 筛选 “${slash[1]}”` : ''}</span>
+                <span>↑↓ 选择 · Enter 插入</span>
+              </div>
+              {menu.length === 0 ? <div className="gl-meta" style={{ padding: '4px 10px' }}>{(skills.data?.skills ?? []).length === 0 ? zh.wb.skills.menuEmpty : '没有匹配的 skill'}</div> : null}
               {menu.map((s, i) => (
                 <div
                   key={`${s.source}:${s.plugin ?? ''}:${s.name}`}
@@ -133,16 +154,21 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
                   aria-selected={i === active}
                   className={`gl-skill-option${i === active ? ' is-active' : ''}`}
                   data-testid="skill-option"
+                  onMouseEnter={() => setActive(i)}
                   onMouseDown={(e) => (e.preventDefault(), pick(s))}
                 >
-                  <span className="gl-mono">/{s.name}</span> <span className="gl-meta">{s.description}</span>{' '}
-                  <span className="gl-meta">{s.source === 'plugin' ? s.plugin : zh.wb.skills.source[s.source]}</span>
+                  <span className="gl-skill-name">/{s.name}</span> <span className="gl-skill-desc">{s.description}</span>{' '}
+                  <span className="gl-skill-from">{s.source === 'plugin' ? (props.titles?.get(s.plugin ?? '') ?? s.plugin) : zh.wb.skills.source[s.source]}</span>
                 </div>
               ))}
-              {skills.data?.partial ? <div className="gl-meta">{zh.wb.skills.partial}</div> : null}
+              {skills.data?.partial ? <div className="gl-meta" style={{ padding: '4px 10px' }}>{zh.wb.skills.partial}</div> : null}
             </div>
           ) : null}
           <Sender value={text} onChange={(v) => setText(v)} onSubmit={(v) => void send(v)} loading={running} onCancel={() => void cancel()} placeholder={zh.placeholder} />
+          <div className="gl-status-line" data-testid="status-line">
+            {zh.shell.rounds(timeline.turns.length)}
+            {lastUsage?.used !== undefined && lastUsage.size ? ` · ${zh.shell.context(Math.round((lastUsage.used / lastUsage.size) * 100))}` : ''}
+          </div>
         </div>
       )}
     </div>

@@ -1,12 +1,13 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Dropdown, Empty, Layout, Select, Space, Tabs, Tag, Tooltip, message } from 'antd';
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
-import { market, type SessionSkill } from '../api/market.ts';
+import { Badge, Button, Dropdown, Empty, Modal, Tabs, Tag, Tooltip, message } from 'antd';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { market, type MyPlugin, type SessionSkill } from '../api/market.ts';
 import { ApprovalCard } from '../components/ApprovalList.tsx';
 import { ReportedTag } from '../components/Timeline.tsx';
 import { formatRoute, parseRoute, type Route } from '../nav/route.ts';
 import { PluginDetail } from '../plugins/PluginDetail.tsx';
 import { PluginsPage, useAuthoringEntry, useMyPlugins } from '../plugins/PluginsPage.tsx';
+import { RestartControl } from '../plugins/common.tsx';
 import { AuthoringLabel } from '../authoring/AuthoringLabel.tsx';
 import { DraftsPanel } from '../authoring/DraftsPanel.tsx';
 import { TrialCard } from '../authoring/TrialCard.tsx';
@@ -18,14 +19,14 @@ import { ApiError, api, type Me, type Session } from '../api/client.ts';
 import { ApprovalList } from '../components/ApprovalList.tsx';
 import { useBreakGlass } from '../components/BreakGlass.tsx';
 import { SpaceGrantDialog } from '../components/SpaceGrantDialog.tsx';
-import { formatUntil, useNow } from '../components/time.ts';
+import { useNow } from '../components/time.ts';
 import { ConnectionBadge } from '../components/ConnectionBadge.tsx';
 import { Conversation } from '../components/Conversation.tsx';
 import { EvidencePanel } from '../components/EvidencePanel.tsx';
+import { IconMore, IconPanelRight, IconShield } from '../components/icons.tsx';
 import { dataGateway } from '../api/data-gateway.ts';
 import { gatewayEvidence } from '../evidence/source.ts';
 import { NewSessionDialog } from '../components/NewSessionDialog.tsx';
-import { SessionList } from '../components/SessionList.tsx';
 import { FactoryPage } from '../factory/FactoryPage.tsx';
 import { PluginsTab } from '../factory/PluginsTab.tsx';
 import { useTodoEvents } from '../events/todoStream.ts';
@@ -34,6 +35,10 @@ import { useSessionEvents } from '../events/useSessionEvents.ts';
 import { zh } from '../i18n/zh.ts';
 import { reduceEvents } from '../timeline/model.ts';
 import { RevealProvider } from '../reveal/context.tsx';
+import { Landing } from '../shell/Landing.tsx';
+import { PluginTab, RightPanel, StartPage, type PanelTab } from '../shell/RightPanel.tsx';
+import { Sidebar } from '../shell/Sidebar.tsx';
+import { displayTitle } from '../text/sessionTitle.ts';
 
 /** Spec 044 AC15: the session page's data evidence comes only from the data gateway's audit (evidence endpoint). */
 const DATA_EVIDENCE = gatewayEvidence((sessionId, toolCallId) => dataGateway.evidence(sessionId, toolCallId));
@@ -44,6 +49,11 @@ const PLACEHOLDER_SESSION = { id: '', spaceId: '', purpose: 'clinical', status: 
 // Spec 007: the console is a separate bundle; ordinary members never download it.
 const ConsoleApp = lazy(() => import('../console/ConsoleApp.tsx'));
 
+/**
+ * The workbench shell, laid out after the DSH reference screenshots (spec 042 2026-11-23): a light sidebar (no top bar),
+ * the main column (session header, 对话 / 轨迹, record and composer; or the plugins pages), the right panel (tabs with
+ * "+" and the "开始" page) and settings as a modal.
+ */
 export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): void }) {
   const qc = useQueryClient();
   // Spec 017: spaces change while signed in (a grant approved, expired or revoked; a cap changed) — refetched on signals.
@@ -71,9 +81,16 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   const [selectedTool, setSelectedTool] = useState<string>();
   const [tab, setTab] = useState('todos');
   const [skill, setSkill] = useState<SessionSkill>();
+  const [sideCollapsed, setSideCollapsed] = useState(false);
+  const [rightOpen, setRightOpen] = useState(true);
+  const [rightWide, setRightWide] = useState(false);
+  const [pluginTabs, setPluginTabs] = useState<MyPlugin[]>([]);
+  const [startOpen, setStartOpen] = useState(false);
+  const [convTab, setConvTab] = useState<'chat' | 'trace'>('chat');
   const now = useNow(30_000);
 
-  const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.sessions });
+  // P1-11: refreshed every 30 s too, so sessions interrupted by a restart elsewhere do not keep showing "进行中".
+  const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.sessions, refetchInterval: 30_000 });
   // AC8: refresh every 30 s, on window focus, and on to-do events of the open session.
   const approvals = useQuery({ queryKey: ['approvals'], queryFn: () => api.approvals('pending'), refetchInterval: 30_000, refetchOnWindowFocus: true });
   // Spec 017 AC17: grant requests (space owners) and break-glass reviews (auditors), same 30 s fallback polling.
@@ -116,6 +133,22 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   const timeline = useMemo(() => reduceEvents(stream.events), [stream.events]);
   const tool = selectedTool === undefined ? undefined : timeline.turns.find((t) => t.tools.has(selectedTool))?.tools.get(selectedTool);
   const currentSpace = me.spaces.find((s) => s.id === spaceId);
+  const newSession = useCallback(() => {
+    go({ view: 'chat' });
+    setSessionId(undefined);
+    setSelectedTool(undefined);
+  }, [go]);
+  // DSH's ⌘N is taken by the browser; ⌥N opens the new-session landing.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && !e.metaKey && !e.ctrlKey && e.code === 'KeyN') {
+        e.preventDefault();
+        newSession();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [newSession]);
   const breakGlass = useBreakGlass({
     session: session ?? PLACEHOLDER_SESSION,
     space: me.spaces.find((s) => s.id === session?.spaceId),
@@ -136,6 +169,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       go({ view: 'chat' });
       setSessionId(id);
       setSelectedTool(undefined);
+      setRightOpen(true);
       setTab('drafts');
     },
     [qc, go],
@@ -143,15 +177,19 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   const authoringEntry = useAuthoringEntry(spaceId ?? '', openAuthoring);
   const reviewerId = me.member.tenantRoles.includes('tenant_admin') ? me.member.id : undefined;
   // Spec 042: plugin titles for tool cards, the session's skills for `/name` links, the instance for "导出工作区".
-  const mine = useMyPlugins(spaceId ?? '', personal);
+  const mine = useMyPlugins(spaceId ?? '', spaceId !== undefined && (personal || startOpen));
   const titles = useMemo(() => new Map((mine.data?.plugins ?? []).map((p) => [p.packageName, p.title ?? p.packageName])), [mine.data]);
   const sessionSkills = useQuery({ queryKey: ['skills', sessionId], queryFn: () => market.skills(sessionId!), enabled: personal && sessionId !== undefined, staleTime: 30_000 });
   const instances = useQuery({ queryKey: ['my-instances'], queryFn: market.myInstances, enabled: personal });
-  const instanceId = instances.data?.find((i) => (authoringSession ? i.instanceClass === 'authoring' && i.spaceId === session?.spaceId : i.instanceClass === 'personal' && i.spaceId === session?.spaceId && i.purpose === session?.purpose))?.id;
+  const sessionInstance = instances.data?.find((i) => (authoringSession ? i.instanceClass === 'authoring' && i.spaceId === session?.spaceId : i.instanceClass === 'personal' && i.spaceId === session?.spaceId && i.purpose === session?.purpose));
+  const instanceId = sessionInstance?.id;
+  // P0-3: changes that wait for a restart (another session runs a turn, or the change came after this session opened).
+  const pendingRestart = personal && !authoringSession && (sessionInstance?.pendingComposition === true || sessionInstance?.pendingRebuild === true || (mine.data?.plugins ?? []).some((p) => p.status === 'pending-restart'));
   const openSkill = useCallback(
     (name: string) => {
       const found = (sessionSkills.data?.skills ?? []).find((x) => x.name === name);
       setSkill(found ?? { name, description: '', source: 'workspace' });
+      setRightOpen(true);
       setTab('skill');
     },
     [sessionSkills.data],
@@ -168,53 +206,91 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       </div>
     );
   };
-  const todoPanel = (
-    <Layout.Sider width={360} style={{ padding: '0 12px', overflow: 'auto', borderLeft: '1px solid var(--rule)' }}>
-      <Tabs
-        activeKey={tab}
-        onChange={setTab}
-        items={[
-          // Spec 043 AC13: the drafts panel, only in an authoring session.
-          ...(authoringSession && sessionId !== undefined && spaceId !== undefined ? [{ key: 'drafts', label: <span data-testid="tab-drafts">{zh.authoring.panel}</span>, children: <DraftsPanel sessionId={sessionId} spaceId={session!.spaceId} updates={timeline.drafts} {...(timeline.authoringClosed === undefined ? {} : { closedReason: timeline.authoringClosed })} /> }] : []),
-          { key: 'skill', label: zh.wb.right.skill, children: <SkillPanel sessionId={personal ? sessionId : undefined} skill={skill} /> },
-          { key: 'evidence', label: zh.evidence, children: <EvidencePanel tool={tool} personal={personal} source={DATA_EVIDENCE} {...(sessionId === undefined ? {} : { sessionId })} /> },
-          {
-            key: 'files',
-            label: zh.wb.right.files,
-            children: (
-              <FilesPanel
-                files={timeline.files}
-                instanceId={instanceId}
-                onLocate={(id) => {
-                  setSelectedTool(id);
-                  setTab('evidence');
-                }}
-              />
-            ),
-          },
-          {
-            key: 'todos',
-            label: (
-              <Badge count={todoCount} size="small" offset={[8, 0]} color="var(--cinnabar)">
-                {zh.todos}
-              </Badge>
-            ),
-            children: (
-              <ApprovalList
-                approvals={approvals.data ?? []}
-                sessions={sessions.data ?? []}
-                onChanged={() => void approvals.refetch()}
-                grants={grants}
-                onGrantsChanged={refreshGrants}
-                reviews={reviews}
-                onOpenReview={() => switchView('console', 'break-glass')}
-              />
-            ),
-          },
-        ]}
-      />
-    </Layout.Sider>
-  );
+
+  const panelTabs: PanelTab[] = [
+    // Spec 043 AC13: the drafts panel, only in an authoring session.
+    ...(authoringSession && sessionId !== undefined && spaceId !== undefined
+      ? [{ key: 'drafts', label: <span data-testid="tab-drafts">{zh.authoring.panel}</span>, content: <DraftsPanel sessionId={sessionId} spaceId={session!.spaceId} updates={timeline.drafts} suggestedPath={timeline.turns.flatMap((t) => t.steps.flatMap((s) => (s.kind === 'trial' ? [s.path] : []))).at(-1)} {...(timeline.authoringClosed === undefined ? {} : { closedReason: timeline.authoringClosed })} /> }]
+      : []),
+    {
+      key: 'todos',
+      label: (
+        <Badge count={todoCount} size="small" offset={[8, 0]} color="var(--cinnabar)">
+          {zh.todos}
+        </Badge>
+      ),
+      content: (
+        <ApprovalList
+          approvals={approvals.data ?? []}
+          sessions={sessions.data ?? []}
+          onChanged={() => void approvals.refetch()}
+          grants={grants}
+          onGrantsChanged={refreshGrants}
+          reviews={reviews}
+          onOpenReview={() => switchView('console', 'break-glass')}
+        />
+      ),
+    },
+    { key: 'evidence', label: zh.evidence, content: <EvidencePanel tool={tool} personal={personal} source={DATA_EVIDENCE} {...(sessionId === undefined ? {} : { sessionId })} /> },
+    { key: 'skill', label: zh.wb.right.skill, content: <SkillPanel sessionId={personal ? sessionId : undefined} skill={skill} titles={titles} /> },
+    {
+      key: 'files',
+      label: zh.wb.right.files,
+      content: (
+        <FilesPanel
+          files={timeline.files}
+          instanceId={instanceId}
+          onLocate={(id) => {
+            setSelectedTool(id);
+            setTab('evidence');
+          }}
+        />
+      ),
+    },
+    ...pluginTabs.map((p) => ({
+      key: `plugin:${p.installId}`,
+      label: p.title ?? p.packageName,
+      closable: true,
+      content: <PluginTab plugin={p} {...(personal ? { onOpenSkill: openSkill } : {})} onDetail={() => go({ view: 'plugin', source: p.source as 'platform' | 'tenant', entryId: p.entryId })} />,
+    })),
+    ...(startOpen
+      ? [{
+          key: 'start',
+          label: zh.wb.right.start,
+          closable: true,
+          content: (
+            <StartPage
+              plugins={mine.data?.plugins ?? []}
+              onFiles={() => setTab('files')}
+              onPlugin={(p) => {
+                setPluginTabs((list) => (list.some((x) => x.installId === p.installId) ? list : [...list, p]));
+                setTab(`plugin:${p.installId}`);
+              }}
+              onMore={() => go({ view: 'plugins', tab: 'discover' })}
+            />
+          ),
+        }]
+      : []),
+  ];
+  const rightPanel = rightOpen ? (
+    <RightPanel
+      tabs={panelTabs}
+      active={tab}
+      onActive={setTab}
+      onCloseTab={(key) => {
+        if (key === 'start') setStartOpen(false);
+        else setPluginTabs((list) => list.filter((p) => `plugin:${p.installId}` !== key));
+        if (tab === key) setTab('todos');
+      }}
+      onAdd={() => {
+        setStartOpen(true);
+        setTab('start');
+      }}
+      wide={rightWide}
+      onWide={() => setRightWide((v) => !v)}
+      onClose={() => setRightOpen(false)}
+    />
+  ) : null;
 
   const switchSpace = async (id: string) => {
     try {
@@ -244,200 +320,243 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       void qc.invalidateQueries({ queryKey: ['sessions'] });
     }
   };
+  const canFactory = currentSpace !== undefined && currentSpace.grantExpiresAt === null && currentSpace.roles.some((r) => r === 'developer' || r === 'space_owner');
 
-  return (
-    <Layout style={{ height: '100%' }}>
-      <Layout.Header style={{ display: 'flex', alignItems: 'center', gap: 24, paddingInline: 20 }}>
-        <span className="gl-brand">
-          {zh.product}
-          <small>{zh.productSub}</small>
-        </span>
-        <span style={{ flex: 1 }} />
-        {me.spaces.length > 0 ? (
-          <Select
-            data-testid="space-select"
-            value={spaceId}
-            style={{ minWidth: 180 }}
-            options={me.spaces.map((s) => ({ value: s.id, label: s.grantExpiresAt ? `${s.name}（${zh.grant.temporary(formatUntil(s.grantExpiresAt, now))}）` : s.name }))}
-            onChange={(v) => void switchSpace(v)}
-            aria-label={zh.space}
-          />
-        ) : null}
-        {currentSpace?.grantExpiresAt ? (
-          <Tag color="gold" data-testid="grant-expiry">
-            {zh.grant.temporary(formatUntil(currentSpace.grantExpiresAt, now))}
-          </Tag>
-        ) : null}
-        <Button size="small" onClick={() => setRequesting(true)}>
-          {zh.grant.request}
-        </Button>
-        {/* Spec 036: the Agent factory, for developers and owners of the current space (regular membership). */}
-        {currentSpace && currentSpace.grantExpiresAt === null && currentSpace.roles.some((r) => r === 'developer' || r === 'space_owner') ? (
-          <Button size="small" onClick={() => switchView(view === 'factory' ? 'workbench' : 'factory')}>
-            {view === 'factory' ? '返回工作台' : 'Agent 工厂'}
+  // The console keeps its own navigation: full width with a way back.
+  if (view === 'console' && canManage) {
+    return (
+      <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+        <div className="gl-head" style={{ paddingBottom: 8, borderBottom: '1px solid var(--rule)' }}>
+          <Button size="small" onClick={() => switchView('workbench')}>
+            ← {zh.shell.backToWorkbench}
           </Button>
-        ) : null}
-        {canManage ? (
-          <Button size="small" onClick={() => switchView(view === 'console' ? 'workbench' : 'console')}>
-            {view === 'console' ? '返回工作台' : '管理'}
-          </Button>
-        ) : null}
-        <span style={{ color: '#d9e3df' }}>{me.member.displayName}</span>
-        <Button size="small" onClick={() => void logout()}>
-          {zh.logout}
-        </Button>
-      </Layout.Header>
-      {view === 'console' && canManage ? (
-        <Layout.Content style={{ minHeight: 0 }}>
+          <span className="gl-head-title">{zh.shell.console}</span>
+          <span style={{ flex: 1 }} />
+          <span className="gl-meta">{me.member.displayName}</span>
+        </div>
+        <div style={{ flex: 1, minHeight: 0 }}>
           <Suspense fallback={null}>
             <ConsoleApp me={me} />
           </Suspense>
-        </Layout.Content>
-      ) : view === 'factory' && spaceId !== undefined && currentSpace !== undefined ? (
-        <Layout.Content style={{ minHeight: 0 }}>
-          {/* Spec 038: connector plugins next to presets in the Agent factory. */}
-          <Tabs
-            style={{ padding: '0 16px' }}
-            items={[
-              {
-                key: 'presets',
-                label: 'Agent',
-                children: (
-                  <FactoryPage
-                    spaceId={spaceId}
-                    defaultPurpose={currentSpace.defaultPurpose}
-                    onTrial={(s) => {
-                      void qc.invalidateQueries({ queryKey: ['sessions'] });
-                      switchView('workbench');
-                      setSessionId(s.id);
-                    }}
-                  />
-                ),
-              },
-              {
-                key: 'plugins',
-                label: <span data-testid="factory-plugins-tab">插件</span>,
-                children: (
-                  <PluginsTab
-                    spaceId={spaceId}
-                    defaultPurpose={currentSpace.defaultPurpose}
-                    onTrial={(s) => {
-                      void qc.invalidateQueries({ queryKey: ['sessions'] });
-                      switchView('workbench');
-                      setSessionId(s.id);
-                    }}
-                  />
-                ),
-              },
-            ]}
-          />
-        </Layout.Content>
-      ) : me.spaces.length === 0 || spaceId === undefined || currentSpace === undefined ? (
-        // Auditors and owners may have no space of their own: the to-do centre stays reachable.
-        <Layout>
-          <Layout.Content style={{ display: 'grid', placeItems: 'center' }}>
-            <Empty description={zh.noSpace} />
-          </Layout.Content>
-          {todoPanel}
-        </Layout>
-      ) : (
-        // Spec 023 AC10 / AC17: one reveal store per session view (keyed: leaving the session drops every shown value; the
-        // right-hand panel's tabs share it, so switching tabs does not).
-        <RevealProvider key={sessionId ?? 'none'} sessionId={sessionId ?? ''} purpose={session?.purpose ?? ''} {...(session?.kind === undefined ? {} : { kind: session.kind })}>
-        <Layout>
-          <Layout.Sider width={260} style={{ padding: 12, overflow: 'auto', borderRight: '1px solid var(--rule)' }} data-testid="left-nav">
-            <Space direction="vertical" style={{ width: '100%', marginBottom: 8 }}>
-              <Button type="primary" block onClick={() => (go({ view: 'chat' }), setCreating(true))}>
-                {zh.newSession}
-              </Button>
-              <Button block type={route.view === 'plugins' || route.view === 'plugin' ? 'default' : 'text'} onClick={() => go({ view: 'plugins', tab: 'installed' })} data-testid="nav-plugins">
-                {zh.wb.nav.plugins}
-              </Button>
-              <Button block type={route.view === 'settings' ? 'default' : 'text'} onClick={() => go({ view: 'settings' })} data-testid="nav-settings">
-                {zh.wb.nav.settings}
-              </Button>
-            </Space>
-            <span className="gl-serif" style={{ color: 'var(--ink)' }}>
-              {zh.sessions}
+        </div>
+      </div>
+    );
+  }
+
+  const sidebar = (
+    <Sidebar
+      me={me}
+      spaceId={spaceId}
+      sessions={sessions.data ?? []}
+      selectedSessionId={route.view === 'chat' || route.view === 'settings' ? sessionId : undefined}
+      active={view === 'factory' ? 'factory' : route.view === 'plugins' || route.view === 'plugin' ? 'plugins' : route.view === 'settings' ? 'settings' : 'chat'}
+      now={now}
+      canFactory={canFactory}
+      canConsole={canManage}
+      collapsed={sideCollapsed}
+      onCollapse={() => setSideCollapsed((v) => !v)}
+      onNewSession={newSession}
+      onPlugins={() => go({ view: 'plugins', tab: 'installed' })}
+      onDiscover={() => go({ view: 'plugins', tab: 'discover' })}
+      {...(authoringEntry.enabled ? { onCreatePlugin: () => void authoringEntry.start() } : {})}
+      {...(authoringEntry.reason === undefined ? {} : { createPluginDisabledReason: authoringEntry.reason })}
+      onFactory={() => switchView(view === 'factory' ? 'workbench' : 'factory')}
+      onConsole={() => switchView('console')}
+      onSettings={() => go({ view: 'settings' })}
+      onRequestAccess={() => setRequesting(true)}
+      onLogout={() => void logout()}
+      onSpace={(id) => void switchSpace(id)}
+      onSession={(id) => {
+        go({ view: 'chat' });
+        setSessionId(id);
+        setSelectedTool(undefined);
+        setConvTab('chat');
+      }}
+      onCloseSession={(id) => void closeSession(id)}
+    />
+  );
+  const panelToggle = (
+    <Tooltip title={zh.shell.rightPanel}>
+      <Badge count={rightOpen ? 0 : todoCount} size="small" color="var(--cinnabar)">
+        <button type="button" className={`gl-icon-btn${rightOpen ? ' is-on' : ''}`} aria-label={zh.shell.rightPanel} onClick={() => setRightOpen((v) => !v)} data-testid="right-toggle">
+          <IconPanelRight size={18} />
+        </button>
+      </Badge>
+    </Tooltip>
+  );
+
+  let main: ReactNode;
+  if (view === 'factory' && spaceId !== undefined && currentSpace !== undefined) {
+    main = (
+      // Spec 038: connector plugins next to presets in the Agent factory.
+      <Tabs
+        style={{ padding: '0 16px', overflow: 'auto' }}
+        items={[
+          {
+            key: 'presets',
+            label: 'Agent',
+            children: (
+              <FactoryPage
+                spaceId={spaceId}
+                defaultPurpose={currentSpace.defaultPurpose}
+                onTrial={(s) => {
+                  void qc.invalidateQueries({ queryKey: ['sessions'] });
+                  switchView('workbench');
+                  setSessionId(s.id);
+                }}
+              />
+            ),
+          },
+          {
+            key: 'plugins',
+            label: <span data-testid="factory-plugins-tab">插件</span>,
+            children: (
+              <PluginsTab
+                spaceId={spaceId}
+                defaultPurpose={currentSpace.defaultPurpose}
+                onTrial={(s) => {
+                  void qc.invalidateQueries({ queryKey: ['sessions'] });
+                  switchView('workbench');
+                  setSessionId(s.id);
+                }}
+              />
+            ),
+          },
+        ]}
+      />
+    );
+  } else if (me.spaces.length === 0 || spaceId === undefined || currentSpace === undefined) {
+    // Auditors and owners may have no space of their own: the to-do centre stays reachable.
+    main = (
+      <div style={{ display: 'grid', placeItems: 'center', flex: 1 }}>
+        <Empty description={zh.noSpace} />
+      </div>
+    );
+  } else if (route.view === 'plugins') {
+    main = <PluginsPage spaceId={spaceId} tab={route.tab} onTab={(t) => go({ view: 'plugins', tab: t })} onOpen={(source, entryId) => go({ view: 'plugin', source: source as 'platform' | 'tenant', entryId })} onAuthoring={openAuthoring} {...(reviewerId === undefined ? {} : { reviewerId })} canInstallData={me.member.tenantRoles.includes('tenant_admin')} />;
+  } else if (route.view === 'plugin') {
+    main = <PluginDetail source={route.source} entryId={route.entryId} spaceId={spaceId} onBack={() => go({ view: 'plugins', tab: 'installed' })} canInstallData={me.member.tenantRoles.includes('tenant_admin')} />;
+  } else if (session) {
+    const domainOnly = session.domainOnly === true || timeline.notices.some((n) => n.type === 'session.domain-only');
+    main = (
+      <>
+        <div className="gl-head" data-testid="session-header">
+          <span className="gl-head-title" title={session.title ?? undefined}>
+            {displayTitle(session.title)}
+          </span>
+          {authoringSession ? (
+            <AuthoringLabel />
+          ) : (
+            <Tooltip title={zh.shell.purposeHint}>
+              <span className="gl-chip" data-testid="session-header-purpose">
+                {zh.purpose[session.purpose]}
+              </span>
+            </Tooltip>
+          )}
+          {/* Spec 036 AC11: the agent (preset) and version; a trial session is marked as such. */}
+          {session.presetTitle ? (
+            <span className="gl-chip is-blue" data-testid="session-header-preset">
+              {session.trial ? zh.preset.trialHeader(session.presetTitle) : zh.preset.revisionLabel(session.presetTitle, session.presetRevision)}
             </span>
-            <SessionList
-              sessions={sessions.data ?? []}
-              spaceId={spaceId}
-              selectedId={sessionId}
-              onSelect={(id) => {
-                go({ view: 'chat' });
-                setSessionId(id);
-                setSelectedTool(undefined);
-              }}
-              onClose={(id) => void closeSession(id)}
-            />
-          </Layout.Sider>
-          <Layout.Content style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-            {route.view === 'plugins' ? (
-              <PluginsPage spaceId={spaceId} tab={route.tab} onTab={(t) => go({ view: 'plugins', tab: t })} onOpen={(source, entryId) => go({ view: 'plugin', source: source as 'platform' | 'tenant', entryId })} onAuthoring={openAuthoring} {...(reviewerId === undefined ? {} : { reviewerId })} />
-            ) : route.view === 'plugin' ? (
-              <PluginDetail source={route.source} entryId={route.entryId} spaceId={spaceId} onBack={() => go({ view: 'plugins', tab: 'installed' })} />
-            ) : route.view === 'settings' ? (
-              <SettingsPage spaceId={spaceId} />
-            ) : session ? (
-              <>
-                <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--rule)', display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span className="gl-serif">{session.title ?? zh.untitled}</span>
-                  {authoringSession ? <AuthoringLabel /> : null}
-                  {/* Spec 036 AC11: the agent (preset) and version; a trial session is marked as such. */}
-                  {session.presetTitle ? (
-                    <Tag color={session.trial ? 'orange' : 'geekblue'} data-testid="session-header-preset">
-                      {session.trial ? zh.preset.trialHeader(session.presetTitle) : zh.preset.revisionLabel(session.presetTitle, session.presetRevision)}
-                    </Tag>
-                  ) : null}
-                  <Tag data-testid="session-header-purpose">
-                    {zh.purposeLabel}：{zh.purpose[session.purpose]}
-                  </Tag>
-                  {/* Spec 042 AC12: a domain-only session is marked for as long as it is open (persisted mark or its event; M3). */}
-                  {session.domainOnly === true || timeline.notices.some((n) => n.type === 'session.domain-only') ? (
-                    <Tooltip title={zh.wb.domainOnlyHint}>
-                      <Tag color="geekblue" data-testid="domain-only">
-                        {zh.wb.domainOnly}
-                      </Tag>
-                    </Tooltip>
-                  ) : null}
-                  <span style={{ flex: 1 }} />
-                  {/* Spec 043 AC1: the session header's "更多" menu carries the same authoring entry. */}
-                  <Dropdown trigger={['click']} menu={{ items: [{ key: 'agent', label: <span data-testid="more-by-agent">{zh.authoring.entry}</span>, disabled: !authoringEntry.enabled, onClick: () => void authoringEntry.start() }] }}>
-                    <Button size="small" data-testid="session-more">
-                      {zh.authoring.more} ▾
-                    </Button>
-                  </Dropdown>
-                  {breakGlass.actions}
-                  <ConnectionBadge status={stream.status} ended={stream.ended} onReconnect={stream.reconnect} />
+          ) : null}
+          {/* Spec 042 AC12 / 2026-11-23 P1-7: a subtle, persistent chip (persisted mark or its event; M3). */}
+          {domainOnly ? (
+            <Tooltip title={zh.wb.domainOnlyHint}>
+              <span className="gl-chip" data-testid="domain-only">
+                <IconShield size={12} />
+                {zh.wb.domainOnly}
+              </span>
+            </Tooltip>
+          ) : null}
+          <span style={{ flex: 1 }} />
+          <ConnectionBadge status={stream.status} ended={stream.ended} onReconnect={stream.reconnect} />
+          {breakGlass.actions}
+          {/* Spec 043 AC1: the session menu carries the authoring entry. */}
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                { key: 'agent', label: <span data-testid="more-by-agent">{zh.authoring.entry}</span>, disabled: !authoringEntry.enabled, onClick: () => void authoringEntry.start() },
+                ...(session.status === 'active' || session.status === 'starting' ? [{ key: 'close', label: zh.shell.closeSession, onClick: () => void closeSession(session.id) }] : []),
+              ],
+            }}
+          >
+            <button type="button" className="gl-icon-btn" aria-label={zh.shell.sessionMenu} data-testid="session-more">
+              <IconMore size={18} />
+            </button>
+          </Dropdown>
+          {panelToggle}
+        </div>
+        <div className="gl-head-tabs" role="tablist">
+          {(['chat', 'trace'] as const).map((k) => (
+            <button key={k} type="button" role="tab" aria-selected={convTab === k} className={`gl-head-tab${convTab === k ? ' is-active' : ''}`} onClick={() => setConvTab(k)}>
+              {k === 'chat' ? zh.shell.conversation : zh.shell.trace}
+            </button>
+          ))}
+        </div>
+        {breakGlass.banner}
+        <div style={{ flex: 1, minHeight: 0 }}>
+          <Conversation
+            session={session}
+            events={stream.events}
+            selectedTool={selectedTool}
+            onSelectTool={(id) => {
+              setSelectedTool(id);
+              setRightOpen(true);
+              setTab('evidence');
+            }}
+            titles={titles}
+            trace={convTab === 'trace'}
+            hideDomainOnlyNotice={domainOnly}
+            {...(authoringSession ? { welcome: zh.authoring.welcome } : {})}
+            banner={
+              pendingRestart ? (
+                <div className="gl-banner" data-testid="session-restart-banner">
+                  <span>{zh.wb.settings.pendingBanner}</span>
+                  <RestartControl spaceId={session.spaceId} compact />
                 </div>
-                {breakGlass.banner}
-                <div style={{ flex: 1, minHeight: 0 }}>
-                  <Conversation
-                    session={session}
-                    events={stream.events}
-                    selectedTool={selectedTool}
-                    onSelectTool={(id) => {
-                      setSelectedTool(id);
-                      setTab('evidence');
-                    }}
-                    titles={titles}
-                    renderPermission={renderPermission}
-                    {...(authoringSession && sessionId !== undefined ? { renderTrial: (step: { requestId: string; path: string; expiresAt: string }) => <TrialCard sessionId={sessionId} step={step} onStarted={() => setTab('drafts')} /> } : {})}
-                    {...(personal ? { onOpenSkill: openSkill } : {})}
-                  />
-                </div>
-              </>
-            ) : (
-              <div style={{ display: 'grid', placeItems: 'center', flex: 1 }}>
-                <Empty description={zh.pickSession} />
-              </div>
-            )}
-          </Layout.Content>
-          {todoPanel}
-        </Layout>
-        </RevealProvider>
-      )}
+              ) : null
+            }
+            renderPermission={renderPermission}
+            {...(authoringSession && sessionId !== undefined ? { renderTrial: (step: { requestId: string; path: string; expiresAt: string }) => <TrialCard sessionId={sessionId} step={step} onStarted={() => (setRightOpen(true), setTab('drafts'))} /> } : {})}
+            {...(personal ? { onOpenSkill: openSkill } : {})}
+          />
+        </div>
+      </>
+    );
+  } else {
+    main = (
+      <>
+        <div className="gl-head">
+          <span style={{ flex: 1 }} />
+          {panelToggle}
+        </div>
+        <Landing key={spaceId} me={me} spaceId={spaceId} now={now} onSpace={(id) => void switchSpace(id)} onOptions={() => setCreating(true)} onCreated={(s) => setSessionId(s.id)} />
+      </>
+    );
+  }
+
+  return (
+    // Spec 023 AC10 / AC17: one reveal store per session view (keyed: leaving the session drops every shown value; the
+    // right-hand panel's tabs share it, so switching tabs does not).
+    <RevealProvider key={sessionId ?? 'none'} sessionId={sessionId ?? ''} purpose={session?.purpose ?? ''} {...(session?.kind === undefined ? {} : { kind: session.kind })}>
+      <div className="gl-app">
+        {sidebar}
+        <main className="gl-main">
+          {route.view === 'plugins' || route.view === 'plugin' || view === 'factory' ? (
+            <div className="gl-head" style={{ paddingTop: 8 }}>
+              <span style={{ flex: 1 }} />
+              {panelToggle}
+            </div>
+          ) : null}
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: route.view === 'plugins' || route.view === 'plugin' ? 'auto' : undefined }}>{main}</div>
+        </main>
+        {rightPanel}
+      </div>
+      {/* Spec 042 2026-11-23: settings is a modal over the current view (DSH). */}
+      <Modal open={route.view === 'settings'} title={zh.shell.settings} footer={null} width={880} onCancel={() => go({ view: 'chat' })} destroyOnHidden>
+        {spaceId !== undefined ? <SettingsPage spaceId={spaceId} me={me} /> : <Empty description={zh.noSpace} />}
+      </Modal>
       {creating ? (
         <NewSessionDialog
           open
@@ -447,11 +566,12 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
           onCreated={(s) => {
             setCreating(false);
             void qc.invalidateQueries({ queryKey: ['sessions'] });
+            go({ view: 'chat' });
             setSessionId(s.id);
           }}
         />
       ) : null}
       <SpaceGrantDialog open={requesting} onClose={() => setRequesting(false)} onChanged={refreshGrants} />
-    </Layout>
+    </RevealProvider>
   );
 }

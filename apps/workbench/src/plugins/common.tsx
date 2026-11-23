@@ -58,6 +58,8 @@ export function RestartControl({ spaceId, compact = false }: { spaceId: string; 
       .then(() => {
         setReturnedAt(Date.now());
         void qc.invalidateQueries({ queryKey: ['my-plugins'] });
+        // Spec 042 2026-11-23 (P1-11): sessions a restart interrupted must not keep showing "进行中".
+        void qc.invalidateQueries({ queryKey: ['sessions'] });
       })
       .catch((e: unknown) => {
         setWatching(false);

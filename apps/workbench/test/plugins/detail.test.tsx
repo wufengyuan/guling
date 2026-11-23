@@ -22,8 +22,10 @@ describe('规格 042 插件详情', () => {
     expect((await screen.findByTestId('detail-readme')).querySelector('strong')?.textContent).toBe('加粗');
     const origin = screen.getByTestId('detail-origin');
     expect(origin.textContent).toContain('本单位市场');
-    expect(origin.textContent).toContain('@demo/wb');
-    expect(origin.textContent).toContain('abababababab');
+    // Spec 042 2026-11-23 (P2): the root package and hash are folded under "高级".
+    await userEvent.click(within(screen.getByTestId('detail-advanced')).getByText('高级'));
+    expect(screen.getByTestId('detail-advanced').textContent).toContain('@demo/wb');
+    expect(screen.getByTestId('detail-advanced').textContent).toContain('abababababab');
     expect(origin.textContent).toContain('本单位租户管理员');
     expect(screen.getByTestId('detail-kinds').textContent).toContain('Host 代码');
     expect(screen.getAllByTestId('row-item').map((r) => r.textContent?.trim())).toEqual(['fx-wb-tool', 'fx-wb-skills']);

@@ -56,7 +56,8 @@ test('REQ-DP-009 合成数据插件经数据网关返回结果、显示数据证
   await page.getByLabel('密码').fill(who.password);
   await page.getByRole('button', { name: /^登\s*录$/ }).click();
   await expect(page.getByText(who.displayName)).toBeVisible();
-  await page.getByRole('button', { name: '新建会话' }).click();
+  await page.getByTestId('nav-new-session').click();
+  await page.getByTestId('landing-options').click();
   const created = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/sessions');
   await page.getByRole('dialog').getByRole('button', { name: /^\s*创\s*建\s*$/ }).click();
   const res = await created;

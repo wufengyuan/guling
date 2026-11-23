@@ -12,7 +12,8 @@ test.afterAll(async () => releaseSuiteHosts());
 test('REQ-APR-005 内核权限请求以卡片出现在对话中并可允许一次或拒绝', async ({ page, fx }) => {
   test.setTimeout(240_000);
   await login(page, fx, fx.doctor);
-  await page.getByRole('button', { name: '新建会话' }).click();
+  await page.getByTestId('nav-new-session').click();
+  await page.getByTestId('landing-options').click();
   const created = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/sessions');
   await page.getByRole('dialog').getByRole('button', { name: cjk('创建') }).click();
   expect((await created).status()).toBe(201);
@@ -26,7 +27,7 @@ test('REQ-APR-005 内核权限请求以卡片出现在对话中并可允许一�
   await input.fill(write('allowed'));
   await input.press('Enter');
   const inline = page.getByTestId('conversation').getByTestId('todo').filter({ has: page.getByTestId('kernel-permission') }).filter({ hasText: `e2e-${tag}-allowed` });
-  const todo = page.locator('.ant-layout-sider').getByTestId('todo').filter({ has: page.getByTestId('kernel-permission') }).filter({ hasText: `e2e-${tag}-allowed` });
+  const todo = page.getByTestId('right-panel').getByTestId('todo').filter({ has: page.getByTestId('kernel-permission') }).filter({ hasText: `e2e-${tag}-allowed` });
   await expect(inline).toBeVisible({ timeout: 60_000 });
   await expect(inline).toContainText('内核权限请求：bash');
   await expect(inline).toContainText('由实例报告');
@@ -39,7 +40,7 @@ test('REQ-APR-005 内核权限请求以卡片出现在对话中并可允许一�
   await input.fill(write('rejected'));
   await input.press('Enter');
   // 2. Reject from the to-do panel.
-  const second = page.locator('.ant-layout-sider').getByTestId('todo').filter({ has: page.getByTestId('kernel-permission') }).filter({ hasText: `e2e-${tag}-rejected` });
+  const second = page.getByTestId('right-panel').getByTestId('todo').filter({ has: page.getByTestId('kernel-permission') }).filter({ hasText: `e2e-${tag}-rejected` });
   await expect(second).toBeVisible({ timeout: 60_000 });
   await second.getByRole('button', { name: cjk('拒绝') }).click();
   await expect(second).toHaveCount(0);

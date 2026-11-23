@@ -1,7 +1,9 @@
 import { Think } from '@ant-design/x';
-import { Tag, Tooltip } from 'antd';
+import { Tag, Tooltip, message } from 'antd';
 import { useState, type ReactNode } from 'react';
 import { zh } from '../i18n/zh.ts';
+import { cleanReply, parseSkillLoad } from '../text/skillContent.ts';
+import { IconCopy } from './icons.tsx';
 import type { ExecutorView, Mark, PepView, Step, Timeline as TimelineModel, ToolCall, Turn } from '../timeline/model.ts';
 import { HandleText } from './HandleText.tsx';
 
@@ -12,6 +14,27 @@ export function ReportedTag() {
       <Tag data-testid="reported">{zh.kernelPermission.reported}</Tag>
     </Tooltip>
   );
+}
+
+const normal = (x: string) => x.toLowerCase().replace(/^@[^/]+\//, '').replace(/[^a-z0-9]/g, '');
+const tokens = (x: string) => x.toLowerCase().replace(/^@[^/]+\//, '').split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+
+/**
+ * Spec 042 2026-11-23 (product audit P1-1): among several candidate plugins, the one whose package name matches the tool
+ * name (whole name first, then the leading word) when exactly one does. Display only — like the candidates themselves it
+ * is an inference shown under "由实例报告", never a decision.
+ */
+export function narrowCandidates<T extends { packageName: string }>(toolName: string, candidates: readonly T[]): T[] {
+  const t = normal(toolName);
+  if (t === '' || candidates.length < 2) return [...candidates];
+  const whole = candidates.filter((c) => {
+    const n = normal(c.packageName);
+    return n.length >= 3 && (t === n || t.includes(n) || n.includes(t));
+  });
+  if (whole.length === 1) return whole;
+  const lead = tokens(toolName)[0];
+  const byLead = lead === undefined ? [] : candidates.filter((c) => tokens(c.packageName)[0] === lead);
+  return byLead.length === 1 ? byLead : [...candidates];
 }
 
 /** Spec 042 AC8: the display label of a tool's inferred source ("古灵工具" only with the tool bus's own PEP record). */
@@ -30,30 +53,46 @@ export function sourceLabel(tool: ToolCall, titles: ReadonlyMap<string, string> 
       return zh.wb.source.personalSkill;
     case 'plugin':
       if (s.packageName !== undefined) return zh.wb.source.plugin(name({ packageName: s.packageName, ...(s.title === undefined ? {} : { title: s.title }) }));
-      return s.candidates !== undefined && s.candidates.length > 0 ? zh.wb.source.candidates(s.candidates.map(name)) : zh.wb.source.unknown;
+      if (s.candidates === undefined || s.candidates.length === 0) return zh.wb.source.unknown;
+      {
+        const narrowed = narrowCandidates(tool.name, s.candidates);
+        return narrowed.length === 1 ? zh.wb.source.plugin(name(narrowed[0]!)) : zh.wb.source.candidates(narrowed.map(name));
+      }
     default:
       return zh.wb.source.unknown;
   }
 }
 
-/** Spec 042 AC9: a model's skill load as an expandable "Instructions" card; its output is plain text. */
+/**
+ * Spec 042 AC9: a model's skill load as an expandable card ("Instructions" in DSH). Spec 042 2026-11-23 (P0-4): the card
+ * shows "已加载 skill /name" with the skill's title and first paragraph; the `<skill_content>` wrapper, DSH's resources
+ * block and instance-internal paths are never shown. `/name` opens the reviewed SKILL.md in the right panel.
+ */
 function InstructionsCard({ tool, onOpenSkill }: { tool: ToolCall; onOpenSkill?: (name: string) => void }) {
   const [open, setOpen] = useState(false);
-  const name = tool.skillName ?? '';
+  const load = parseSkillLoad(tool.output, tool.skillName ?? '');
+  const name = tool.skillName ?? load?.name ?? '';
+  const body = load?.instructions ?? cleanReply(tool.output ?? '');
   return (
     <div className="gl-step is-skill" data-testid="instructions-card">
       <button type="button" className="gl-toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        {open ? '▾' : '▸'} Instructions
+        {open ? '▾' : '▸'} 已加载 skill
       </button>
       {name !== '' ? (
-        <button type="button" className="gl-link-button gl-mono" data-testid="skill-link" onClick={() => onOpenSkill?.(name)}>
+        <button type="button" className="gl-link-button gl-mono" data-testid="skill-link" title="在右侧查看 SKILL.md" onClick={() => onOpenSkill?.(name)}>
           /{name}
         </button>
       ) : null}
+      {load?.title !== undefined ? <span data-testid="skill-title">{load.title}</span> : null}
       {tool.reportedBy === 'instance' ? <ReportedTag /> : null}
+      {load?.summary !== undefined ? (
+        <span className="gl-skill-summary" data-testid="skill-summary">
+          {load.summary}
+        </span>
+      ) : null}
       {open ? (
-        <pre className="gl-pre" data-testid="instructions-body">
-          {tool.output ?? ''}
+        <pre className="gl-pre" style={{ flexBasis: '100%' }} data-testid="instructions-body">
+          {body}
         </pre>
       ) : null}
     </div>
@@ -163,6 +202,7 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
   const { turn } = props;
   // AC6: each turn's steps can be folded; open by default.
   const [open, setOpen] = useState(true);
+  const reply = cleanReply(turn.reply);
   return (
     <div className={`gl-turn${turn.done ? '' : ' is-open'}`} data-testid="turn">
       <div className={`gl-prompt${turn.fromApproval ? ' from-approval' : ''}${turn.fromExecutor ? ' from-executor' : ''}`}>
@@ -170,6 +210,7 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
         {turn.fromExecutor ? <Tag color="geekblue" data-testid="executor-result-tag">{zh.executor.result(turn.fromExecutor.number)}</Tag> : null}
         {turn.fromExecutor?.mode === 'C' ? <ExecutorResult text={turn.prompt} /> : <Prompt text={turn.prompt} {...(props.onOpenSkill === undefined ? {} : { onOpenSkill: props.onOpenSkill })} />}
       </div>
+      <div className="gl-turn-body">
       {turn.thought ? (
         <Think title={zh.thinking} defaultExpanded={false}>
           <div className="gl-reply gl-meta">{turn.thought}</div>
@@ -187,6 +228,11 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
               const tool = turn.tools.get(step.toolCallId)!;
               if (tool.category === 'skill') return <InstructionsCard key={step.toolCallId} tool={tool} {...(props.onOpenSkill === undefined ? {} : { onOpenSkill: props.onOpenSkill })} />;
               const label = sourceLabel(tool, props.titles);
+              // Spec 042 2026-11-23 (P1-4): in an authoring session the kernel's own install is refused and becomes Guling's
+              // trial request (the very next step) — not a contradictory "失败". Matched by position, never by tool name
+              // (kernel tool names live only in the dialects).
+              const next = turn.steps[turn.steps.indexOf(step) + 1];
+              const converted = tool.status === 'failed' && next?.kind === 'trial';
               return (
                 <div
                   key={step.toolCallId}
@@ -197,7 +243,7 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
                   onKeyDown={(e) => e.key === 'Enter' && props.onSelectTool(step.toolCallId)}
                 >
                   <span className="gl-mono">{tool.name}</span>
-                  <Tag color={TOOL_COLOR[tool.status]}>{zh.tool[tool.status]}</Tag>
+                  <Tag color={converted ? 'processing' : TOOL_COLOR[tool.status]} data-testid="tool-status">{converted ? '已转为试用请求' : zh.tool[tool.status]}</Tag>
                   {tool.pep ? <PepTag pep={tool.pep} /> : null}
                   {label !== undefined ? (
                     <span className="gl-meta" data-testid="tool-source">
@@ -263,13 +309,26 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
         </div>
       ) : null}
       <div className="gl-reply" data-testid="reply">
-        <HandleText text={turn.reply} />
+        <HandleText text={reply} />
       </div>
-      <div className="gl-meta">
-        {!turn.done ? zh.replying : null}
+      <div className="gl-reply-foot">
+        {turn.done && reply !== '' ? (
+          <button
+            type="button"
+            className="gl-icon-btn"
+            aria-label={zh.shell.copy}
+            title={zh.shell.copy}
+            onClick={() => void navigator.clipboard?.writeText(reply).then(() => void message.success(zh.shell.copied), () => undefined)}
+          >
+            <IconCopy size={14} />
+          </button>
+        ) : null}
+        {!turn.done ? <span>{zh.replying}</span> : null}
         {turn.stopReason && turn.stopReason !== 'end_turn' ? <Tag>{zh.stopReason[turn.stopReason] ?? turn.stopReason}</Tag> : null}
         {turn.failed ? <Tag color="error">{turn.failed}</Tag> : null}
-        {turn.usage?.used !== undefined && turn.usage.size ? <span>{` ${zh.usage} ${Math.round((turn.usage.used / turn.usage.size) * 100)}%`}</span> : null}
+        {turn.usage?.used !== undefined && turn.usage.size ? <span>{`${zh.usage} ${Math.round((turn.usage.used / turn.usage.size) * 100)}%`}</span> : null}
+        {turn.done ? <span>{clock(turn.at)}</span> : null}
+      </div>
       </div>
     </div>
   );

@@ -34,7 +34,8 @@ describe('REQ-CH-001 AC1 登录与登出', () => {
     expect(await screen.findByText('李医生')).toBeTruthy();
     expect(calls.find((c) => c.key === 'POST /api/auth/login')?.body).toEqual({ tenantCode: 'demo-hospital', login: 'dr', password: 'secret-password' });
     expect(cookie).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('button', { name: '退出登录' }));
+    await userEvent.click(screen.getByTestId('user-menu'));
+    await userEvent.click(await screen.findByText('退出登录'));
     await waitFor(() => expect(screen.getByLabelText('租户代码')).toBeTruthy());
     expect(calls.some((c) => c.key === 'POST /api/auth/logout')).toBe(true);
   });

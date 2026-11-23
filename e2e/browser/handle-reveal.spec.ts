@@ -13,7 +13,8 @@ test.afterAll(async () => releaseSuiteHosts());
 const TOOLS = ['synth_patient_search', 'synth_order_draft'];
 
 async function newSession(page: Page, purpose?: string): Promise<string> {
-  await page.getByRole('button', { name: '新建会话' }).click();
+  await page.getByTestId('nav-new-session').click();
+  await page.getByTestId('landing-options').click();
   const dialog = page.getByRole('dialog');
   if (purpose !== undefined) await dialog.getByText(purpose, { exact: true }).click();
   const created = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/sessions');
@@ -73,7 +74,7 @@ test('REQ-DP-004 待办卡片显示病历号、时间线显示后 120 秒自动�
   // 4. A write to-do with that handle: its card shows the record number by itself.
   await input.fill(`[[call:mcp__guling__synth_order_draft ${JSON.stringify({ patient: handle, drug: '合成药品', dose: '1g', frequency: 'qd' })}]]`);
   await input.press('Enter');
-  const card = page.locator('.ant-layout-sider').getByTestId('todo').filter({ hasText: handle }).first();
+  const card = page.getByTestId('right-panel').getByTestId('todo').filter({ hasText: handle }).first();
   await expect(card).toBeVisible({ timeout: 90_000 });
   await expect(card.getByTestId('todo-involved')).toContainText(value, { timeout: 30_000 });
   await card.getByRole('button', { name: cjk('拒绝') }).click();

@@ -20,16 +20,27 @@ describe('规格 042 布局', () => {
     mockApi({ ...base, 'GET /api/sessions': { body: [session({ title: '会话甲' })] }, [`GET /api/me/plugins?spaceId=${SPACE}`]: { body: myPlugins() }, 'GET /api/me/instances': { body: [] } });
     app();
     const nav = await screen.findByTestId('left-nav');
-    expect(within(nav).getByRole('button', { name: '新建会话' })).toBeTruthy();
+    // Spec 042 2026-11-23 (DSH reference): 新会话, nav items with icons, spaces as folders, settings at the bottom.
+    expect(within(nav).getByTestId('nav-new-session').textContent).toContain('新会话');
     expect(within(nav).getByTestId('nav-plugins').textContent).toBe('插件');
-    expect(within(nav).getByTestId('nav-settings').textContent).toBe('设置');
+    expect(within(nav).getByTestId('nav-settings').getAttribute('aria-label')).toBe('设置');
+    expect(within(nav).getAllByTestId('space-folder')[0]!.textContent).toContain('心内科');
     expect(await within(nav).findByText('会话甲')).toBeTruthy();
-    for (const tab of ['skill', '证据', '文件', '待办']) expect(screen.getByRole('tab', { name: new RegExp(tab) })).toBeTruthy();
+    expect(screen.getByTestId('landing')).toBeTruthy();
+    for (const tab of ['待办', '证据', '技能', '文件']) expect(screen.getByRole('tab', { name: new RegExp(tab) })).toBeTruthy();
+    // "+" opens the 开始 page: workspace files, one tile per installed plugin, more tools.
+    await userEvent.click(screen.getByTestId('right-add'));
+    expect(screen.getByTestId('start-page')).toBeTruthy();
+    expect(screen.getAllByTestId('tile-plugin').length).toBe(myPlugins().plugins.length);
+    await userEvent.click(screen.getAllByTestId('tile-plugin')[0]!);
+    expect(screen.getByTestId('plugin-app-placeholder').textContent).toContain('插件界面');
     await userEvent.click(within(nav).getByTestId('nav-plugins'));
     expect(await screen.findByTestId('plugins-page')).toBeTruthy();
     expect(location.hash).toBe('#/plugins/installed');
+    // Settings is a modal with the DSH sections.
     await userEvent.click(within(nav).getByTestId('nav-settings'));
-    expect(await screen.findByTestId('settings-page')).toBeTruthy();
+    const settings = await screen.findByTestId('settings-page');
+    for (const s of ['账号', '通用设置', '模型', '内置插件', 'Agent 预设']) expect(within(settings).getByRole('tab', { name: s })).toBeTruthy();
     expect(location.hash).toBe('#/settings');
   });
 
@@ -40,5 +51,9 @@ describe('规格 042 布局', () => {
     await userEvent.click((await screen.findAllByText('域内会话'))[0]!);
     expect((await screen.findByTestId('domain-only')).textContent).toBe('本会话只使用域内模型');
     expect(screen.getByTestId('reply-notice')).toBeTruthy();
+    // P1-7: one notice only — the header chip; the record does not repeat it.
+    FakeEventSource.last!.emit('session.domain-only', 1, { domainOnly: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryAllByTestId('notice').filter((n) => n.textContent?.includes('域内模型'))).toHaveLength(0);
   });
 });

@@ -16,7 +16,8 @@ test('REQ-CH-001 REQ-APR-001 AC2 主链路：对话 → agent 提问 → 医生�
   expect(index.headers()['content-security-policy']).toContain("default-src 'self'");
 
   await login(page, fx, fx.doctor);
-  await page.getByRole('button', { name: '新建会话' }).click();
+  await page.getByTestId('nav-new-session').click();
+  await page.getByTestId('landing-options').click();
   const created = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/sessions');
   await page.getByRole('dialog').getByRole('button', { name: cjk('创建') }).click();
   sessionId = ((await (await created).json()) as { id: string }).id;

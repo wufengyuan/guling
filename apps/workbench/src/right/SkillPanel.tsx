@@ -7,7 +7,7 @@ import { market, type SessionSkill } from '../api/market.ts';
 import { SafeMarkdown } from '../components/SafeMarkdown.tsx';
 import { zh } from '../i18n/zh.ts';
 
-export function SkillPanel({ sessionId, skill }: { sessionId: string | undefined; skill: SessionSkill | undefined }) {
+export function SkillPanel({ sessionId, skill, titles }: { sessionId: string | undefined; skill: SessionSkill | undefined; titles?: ReadonlyMap<string, string> }) {
   const personal = skill?.source === 'personal';
   const q = useQuery({
     queryKey: ['skill-content', sessionId, skill?.source, skill?.name, skill?.plugin],
@@ -21,7 +21,7 @@ export function SkillPanel({ sessionId, skill }: { sessionId: string | undefined
     <div data-testid="skill-panel">
       <div style={{ margin: '4px 0 8px' }}>
         <span className="gl-mono">/{skill.name}</span> <Tag>{zh.wb.skills.source[skill.source]}</Tag>
-        {skill.plugin !== undefined ? <span className="gl-meta">{skill.plugin}</span> : null}
+        {skill.plugin !== undefined ? <span className="gl-meta">{titles?.get(skill.plugin) ?? skill.plugin}</span> : null}
       </div>
       {personal ? (
         <Alert type="info" showIcon title={zh.wb.skills.personal} data-testid="skill-personal" />

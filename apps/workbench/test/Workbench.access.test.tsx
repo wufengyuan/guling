@@ -43,7 +43,7 @@ describe('REQ-TEN-007 规格 017 AC15 会话中的紧急访问', () => {
     );
     app();
     await userEvent.click((await screen.findAllByText('抢救'))[0]!);
-    expect(screen.getByTestId('session-header-purpose').textContent).toBe('用途：临床诊疗');
+    expect(screen.getByTestId('session-header-purpose').textContent).toBe('临床诊疗');
     expect(await screen.findByTestId('break-glass-banner')).toBeTruthy();
     expect(screen.getByTestId('break-glass-countdown').textContent).toMatch(/^剩余 (09:5\d|10:00)$/);
     expect(screen.getByTestId('session-break-glass')).toBeTruthy(); // red mark in the list
@@ -94,7 +94,8 @@ describe('REQ-TEN-004 规格 017 AC1 新建会话默认用途', () => {
   it("the new-session dialog preselects the current space's defaultPurpose", async () => {
     mockApi(base({ ...me, spaces: [{ ...me.spaces[0]!, defaultPurpose: 'qc_audit' }] }));
     app();
-    await userEvent.click(await screen.findByRole('button', { name: '新建会话' }));
+    // Spec 042 2026-11-23: the landing's "更多选项…" opens the full dialog.
+    await userEvent.click(await screen.findByTestId('landing-options'));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getAllByRole('radio').filter((r) => (r as HTMLInputElement).checked).map((r) => r.closest('label')!.textContent)).toEqual(['质控审计']);
   });

@@ -15,13 +15,13 @@ export function useMyPlugins(spaceId: string, enabled = true) {
   return useQuery({ queryKey: ['my-plugins', spaceId], queryFn: () => market.myPlugins(spaceId), enabled: enabled && spaceId !== '' });
 }
 
-type Card = { key: string; scope: string; title: string; description: string; version: string; status: string; newVersion?: boolean; open?: { source: string; entryId: string } };
+type Card = { key: string; scope: string; title: string; description: string; version: string; status: string; newVersion?: boolean; data?: boolean; open?: { source: string; entryId: string } };
 
 /** Every card of AC3 from `me/plugins` itself: effective, overridden and disabled installs (docs review M1). */
 export function installedCards(m: MyPlugins): Card[] {
   const cards: Card[] = [];
   for (const p of m.plugins) {
-    cards.push({ key: p.installId, scope: p.scope, title: p.title ?? p.packageName, description: p.description ?? '', version: p.version, status: p.withdrawn ? 'withdrawn' : (p.status ?? 'active'), newVersion: (p.latestVersion ?? null) !== null, open: { source: p.source, entryId: p.entryId } });
+    cards.push({ key: p.installId, scope: p.scope, title: p.title ?? p.packageName, description: p.description ?? '', version: p.version, status: p.withdrawn ? 'withdrawn' : (p.status ?? 'active'), newVersion: (p.latestVersion ?? null) !== null, data: (p.dataServers ?? []).length > 0, open: { source: p.source, entryId: p.entryId } });
   }
   for (const d of m.disabledPlugins ?? []) {
     cards.push({ key: `${d.installId}-off`, scope: d.scope, title: d.title, description: d.description, version: d.version, status: d.disabledBy === 'member' ? 'disabledMember' : 'disabledSpace', open: { source: d.source, entryId: d.entryId } });
@@ -65,6 +65,7 @@ function InstalledList({ spaceId, onOpen }: { spaceId: string; onOpen(source: st
                       {statusText(c.status)}
                     </Tag>
                     {c.newVersion ? <Tag color="blue">{T.newVersion}</Tag> : null}
+                    {c.data ? <Tag color="cyan" data-testid="data-plugin-tag">{T.dataPlugin}</Tag> : null}
                   </Space>
                 </Card>
               ))}
@@ -78,7 +79,18 @@ function InstalledList({ spaceId, onOpen }: { spaceId: string; onOpen(source: st
 
 const STATE_TYPE: Record<string, 'primary' | 'default'> = { install: 'primary', update: 'primary', installed: 'default', incompatible: 'default' };
 
-function DiscoverList({ spaceId, onOpen }: { spaceId: string; onOpen(source: string, entryId: string): void }) {
+/** Spec 042 2026-11-23 (P1-3): a data plugin is badged; members see "由管理员安装" instead of an install button. */
+export function DataBadge() {
+  return (
+    <Tooltip title={T.dataPluginHint}>
+      <Tag color="cyan" data-testid="data-plugin-tag">
+        {T.dataPlugin}
+      </Tag>
+    </Tooltip>
+  );
+}
+
+function DiscoverList({ spaceId, onOpen, canInstallData }: { spaceId: string; onOpen(source: string, entryId: string): void; canInstallData: boolean }) {
   const [text, setText] = useState('');
   const [q, setQ] = useState('');
   const [source, setSource] = useState('');
@@ -103,9 +115,19 @@ function DiscoverList({ spaceId, onOpen }: { spaceId: string; onOpen(source: str
         <Select value={sort} onChange={setSort} style={{ width: 120 }} options={[{ value: 'updated', label: T.sortUpdated }, { value: 'title', label: T.sortTitle }]} aria-label="排序" />
       </Space>
       {pages.isError ? <Alert type="error" showIcon title={String((pages.error as Error).message)} /> : null}
+      {/* Spec 042 2026-11-23 (P1-10): an empty catalog says why and what the administrator can do. */}
+      {pages.isSuccess && entries.length === 0 ? (
+        q === '' && source === '' ? (
+          <Empty data-testid="discover-empty" description={<><div style={{ fontWeight: 600 }}>{T.discoverEmpty}</div><div className="gl-meta" style={{ maxWidth: 460, margin: '6px auto 0' }}>{T.discoverEmptyHint}</div></>} />
+        ) : (
+          <Empty data-testid="discover-empty" description={T.discoverNoMatch} />
+        )
+      ) : null}
       <Space wrap align="start">
         {entries.map((e) => {
           const state = e.installState ?? 'install';
+          const data = e.kind === 'data';
+          const adminOnly = data && !canInstallData && state === 'install';
           return (
             <Card key={`${e.source}:${e.entryId}`} size="small" style={{ width: 280, cursor: 'pointer' }} data-testid="market-card" onClick={() => onOpen(e.source, e.entryId)}>
               <Space align="start">
@@ -113,7 +135,9 @@ function DiscoverList({ spaceId, onOpen }: { spaceId: string; onOpen(source: str
                   {[...e.title][0] ?? '·'}
                 </div>
                 <div>
-                  <div className="gl-serif">{e.title}</div>
+                  <div className="gl-serif">
+                    {e.title} {data ? <DataBadge /> : null}
+                  </div>
                   <div className="gl-meta">{e.description}</div>
                   <div className="gl-meta">
                     {e.authorLabel ?? (e.source === 'platform' ? T.sourcePlatform : T.sourceTenant)} · {e.latestVersion ?? ''}
@@ -121,9 +145,15 @@ function DiscoverList({ spaceId, onOpen }: { spaceId: string; onOpen(source: str
                 </div>
               </Space>
               <div style={{ marginTop: 8 }}>
-                <Button size="small" type={STATE_TYPE[state]} disabled={state === 'incompatible' || state === 'installed'} data-testid="market-state" onClick={(ev) => (ev.stopPropagation(), onOpen(e.source, e.entryId))}>
-                  {T.state[state]}
-                </Button>
+                {adminOnly ? (
+                  <span className="gl-meta" data-testid="market-state">
+                    {T.byAdmin}
+                  </span>
+                ) : (
+                  <Button size="small" type={STATE_TYPE[state]} disabled={state === 'incompatible' || state === 'installed'} data-testid="market-state" onClick={(ev) => (ev.stopPropagation(), onOpen(e.source, e.entryId))}>
+                    {T.state[state]}
+                  </Button>
+                )}
               </div>
             </Card>
           );
@@ -163,14 +193,14 @@ export function useAuthoringEntry(spaceId: string, onAuthoring?: (sessionId: str
   return { reason, busy, start, enabled: onAuthoring !== undefined && reason === undefined };
 }
 
-export function PluginsPage({ spaceId, tab, onTab, onOpen, onAuthoring, reviewerId }: { spaceId: string; tab: 'installed' | 'discover'; onTab(t: 'installed' | 'discover'): void; onOpen(source: string, entryId: string): void; onAuthoring?: (sessionId: string) => void; reviewerId?: string }) {
+export function PluginsPage({ spaceId, tab, onTab, onOpen, onAuthoring, reviewerId, canInstallData = false }: { spaceId: string; tab: 'installed' | 'discover'; onTab(t: 'installed' | 'discover'): void; onOpen(source: string, entryId: string): void; onAuthoring?: (sessionId: string) => void; reviewerId?: string; canInstallData?: boolean }) {
   const qc = useQueryClient();
   const entry = useAuthoringEntry(spaceId, onAuthoring);
   const mine = useMyPlugins(spaceId);
   const instances = useMyInstances(spaceId);
   const pending = (mine.data?.plugins ?? []).some((p) => p.status === 'pending-restart') || mine.data?.pendingRebuild === true || (instances.data ?? []).some((i) => i.pendingComposition === true);
   return (
-    <div style={{ padding: 16 }} data-testid="plugins-page">
+    <div style={{ padding: '8px 24px 24px' }} data-testid="plugins-page">
       <Space style={{ width: '100%', justifyContent: 'space-between' }}>
         <span className="gl-serif" style={{ fontSize: 18 }}>
           {T.title}
@@ -211,7 +241,7 @@ export function PluginsPage({ spaceId, tab, onTab, onOpen, onAuthoring, reviewer
         onChange={(k) => onTab(k as 'installed' | 'discover')}
         items={[
           { key: 'installed', label: T.installed, children: <InstalledList spaceId={spaceId} onOpen={onOpen} /> },
-          { key: 'discover', label: T.discover, children: <DiscoverList spaceId={spaceId} onOpen={onOpen} /> },
+          { key: 'discover', label: T.discover, children: <DiscoverList spaceId={spaceId} onOpen={onOpen} canInstallData={canInstallData} /> },
         ]}
       />
     </div>
