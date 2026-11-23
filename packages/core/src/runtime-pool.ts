@@ -673,6 +673,20 @@ export class RuntimePool {
             const { plan, ...parts } = await this.personalSpecParts(a, running.record.id);
             running.personal!.pending = { spec: { ...running.personal!.spec, ...parts, kernelVersion: a.kernelVersion, presets: [...(a.presets ?? [])] }, plan, kernelVersion: a.kernelVersion, profile: this.personalProfile(a.profile), hash, domainOnly: a.domainOnly, executableContent: a.executableContent, acquire: a };
             await this.personalStore!.setPendingComposition(a.tenantId, running.record.id, true);
+            // Spec 042 2026-11-23 (DSH parity): a new session applies the change at once when no turn runs on the instance —
+            // what the idle loop would do within a minute (design 2.1) — so the session opens on the new composition.
+            if (await this.applyPendingNow(running)) {
+              const rebuilt = this.rebuiltAt.get(running.record.id);
+              this.rebuiltAt.delete(running.record.id);
+              const presetMounted = a.presetFile !== undefined && (running.personal!.spec.presets ?? []).includes(a.presetFile.hash32);
+              const files = presetMounted ? [...a.files, a.presetFile!.file] : a.files;
+              if (files.length > 0) await this.personalHosts!.instructions(running.record.host, running.record.id, files).catch((e: unknown) => {
+                throw new DomainError('unavailable', '个人实例暂不可用，请稍后再试', { publicCode: 'personal-unavailable', cause: e });
+              });
+              running.record.activeSessions++;
+              await this.store.setSessions(a.tenantId, running.record.id, running.record.activeSessions);
+              return { instanceId: running.record.id, driver: running.driver, started: true, presetMounted, ...(rebuilt === undefined ? {} : { rebuilt }) };
+            }
           }
           // AC15: the preset is usable only when the RUNNING composition holds it (a pending one waits for the idle restart).
           const presetMounted = a.presetFile !== undefined && (running.personal!.spec.presets ?? []).includes(a.presetFile.hash32);
@@ -707,6 +721,24 @@ export class RuntimePool {
 
   private normalisedAcquire(input: PersonalAcquire): PersonalAcquire {
     return input.plugins === undefined ? input : { ...input, plugins: this.compatiblePlugins(input.plugins, input.kernelVersion) };
+  }
+
+  /**
+   * Spec 042 2026-11-23: restarts a live personal instance with its pending composition when no turn runs on any of its
+   * sessions (the idle loop's rule, design 2.1, applied at once for a new session). Another kernel version, a recovering
+   * instance or an unknown turn state keep the old behaviour (pending until idle). A failed restart refuses the session
+   * (503 personal-unavailable), never falls back to the old composition.
+   */
+  private async applyPendingNow(l: Live): Promise<boolean> {
+    const pending = l.personal?.pending;
+    if (pending === undefined || pending.kernelVersion !== l.record.kernelVersion || l.record.status !== 'ready' || l.recovering !== undefined) return false;
+    const state = await this.personalStore!.idleState(l.record.tenantId, l.record.id).catch(() => undefined);
+    if (state === undefined || state.anyTurnActive) return false;
+    this.log({ event: 'instance.apply-pending', tenantId: l.record.tenantId, instanceId: l.record.id });
+    await this.restartPersonal(l.record.tenantId, l.record.id, 'composition');
+    const after = this.live.get(l.record.id);
+    if (after !== l || l.record.status !== 'ready' || l.personal?.pending !== undefined) throw personalUnavailable();
+    return true;
   }
 
   /** Drops a pending composition of a live personal instance (its running one is current). */

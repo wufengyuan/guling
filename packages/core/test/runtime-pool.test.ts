@@ -849,13 +849,51 @@ describe('REQ-SES-010 个人实例（规格 039）', () => {
     const a = await pool.acquirePersonal(req());
     const planOf = (id: string) => (pool as unknown as { live: Map<string, { plan: unknown; personal?: { pending?: { plan: unknown } } }> }).live.get(id);
     const before = planOf(a.instanceId)!.plan;
+    personalStore.turns.add(a.instanceId); // a turn runs: the change stays pending until the idle loop
     await pool.acquirePersonal(req({ domainOnly: true }));
     expect(personalStore.rows.get(a.instanceId)!.pending).toBe(true);
     const pendingPlan = planOf(a.instanceId)!.personal!.pending!.plan;
     expect(pendingPlan).toBeDefined();
+    personalStore.turns.clear();
     await pool.stopIdlePersonal();
     expect(planOf(a.instanceId)!.plan).toBe(pendingPlan);
     expect(planOf(a.instanceId)!.plan).not.toBe(before);
+  });
+
+  it('REQ-SES-010 新会话在没有进行中回合时先以新组合重启实例再进入（规格 042 2026-11-23）', async () => {
+    const { pool, personalHosts, personalStore, recovery, logs } = personalSetup();
+    const a = await pool.acquirePersonal(req());
+    // An open session without a running turn: the new session applies the change before it opens.
+    const b = await pool.acquirePersonal(req({ domainOnly: true }));
+    expect(b.instanceId).toBe(a.instanceId);
+    expect(b.started).toBe(true);
+    expect(personalHosts.restarts).toHaveLength(1);
+    expect(personalStore.rows.get(a.instanceId)!.pending).toBe(false);
+    expect(recovery).toEqual([`recovering:${a.instanceId}`, `recovered:${a.instanceId}`]);
+    expect(logs.find((e) => e.event === 'instance.apply-pending')).toMatchObject({ instanceId: a.instanceId });
+    expect(await pool.acquirePersonal(req({ domainOnly: true }))).toMatchObject({ instanceId: a.instanceId, started: false });
+    expect(personalHosts.restarts).toHaveLength(1); // same composition: no further restart
+  });
+
+  it('REQ-SES-010 新会话时立即重启失败即 503，不回退到旧组合（规格 042 2026-11-23）', async () => {
+    const { pool, personalHosts } = personalSetup();
+    await pool.acquirePersonal(req());
+    personalHosts.restart = async () => {
+      throw new Error('synthetic restart failure');
+    };
+    await expect(pool.acquirePersonal(req({ domainOnly: true }))).rejects.toMatchObject({ publicCode: 'personal-unavailable' });
+  });
+
+  it('REQ-SES-010 回合状态未知时新会话不重启实例，组合保持待生效（规格 042 2026-11-23）', async () => {
+    const { pool, personalHosts, personalStore } = personalSetup();
+    const a = await pool.acquirePersonal(req());
+    personalStore.idleState = async () => {
+      throw new Error('db down');
+    };
+    const b = await pool.acquirePersonal(req({ domainOnly: true }));
+    expect(b.started).toBe(false);
+    expect(personalHosts.restarts).toHaveLength(0);
+    expect(personalStore.rows.get(a.instanceId)!.pending).toBe(true);
   });
 
   it('REQ-SES-010 以新参数重启重新执行 create 的全部核对', async () => {
@@ -999,11 +1037,12 @@ describe('REQ-KER-011 重启路径不变式（规格 040 设计 3.4）', () => {
   }
 
   it('REQ-KER-011 崩溃恢复只用当前挂载的组合与代', async () => {
-    const { pool, personalHosts, calls, recovery } = pipelineSetup();
+    const { pool, personalHosts, personalStore, calls, recovery } = pipelineSetup();
     const a = await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [exe] }));
     expect(calls).toEqual(['prepare g1', 'verify g1']);
     expect(personalHosts.launches.at(-1)?.profile?.generation).toBe(1);
-    // A new composition without the archive is only marked pending while the instance runs.
+    // A new composition without the archive is only marked pending while a turn runs on the instance.
+    personalStore.turns.add(a.instanceId);
     await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [] }));
     // Crash: recovery restarts in place with the mounted composition and generation — no pipeline, no pending spec.
     personalHosts.state.get([...personalHosts.state.keys()].find((h) => personalHosts.state.get(h)!.running.has(a.instanceId))!)!.running.get(a.instanceId)!.crash();
@@ -1029,8 +1068,9 @@ describe('REQ-KER-011 重启路径不变式（规格 040 设计 3.4）', () => {
   });
 
   it('REQ-KER-011 待生效组合移除可执行归档后的崩溃恢复先重建再启动', async () => {
-    const { pool, personalHosts, calls, recovery, records } = pipelineSetup();
+    const { pool, personalHosts, personalStore, calls, recovery, records } = pipelineSetup();
     const a = await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [exe] }));
+    personalStore.turns.add(a.instanceId); // busy: the change stays pending
     await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [] }));
     personalHosts.state.get([...personalHosts.state.keys()].find((h) => personalHosts.state.get(h)!.running.has(a.instanceId))!)!.running.get(a.instanceId)!.crash();
     await expect.poll(() => recovery.filter((r) => r.startsWith('recovered:'))).toHaveLength(1);
@@ -1048,6 +1088,7 @@ describe('REQ-KER-011 重启路径不变式（规格 040 设计 3.4）', () => {
     const { pool, personalStore, personalHosts, calls, records } = pipelineSetup();
     const a = await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [] }));
     // Installed meanwhile; a session opened while the instance is busy only marks the composition pending.
+    personalStore.turns.add(a.instanceId);
     await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [exe] }));
     expect(pool.pendingAcquire(a.instanceId)?.plugins).toEqual([exe]);
     expect(personalStore.rows.get(a.instanceId)?.pending).toBe(true);
@@ -1065,6 +1106,7 @@ describe('REQ-KER-011 重启路径不变式（规格 040 设计 3.4）', () => {
   it('REQ-SES-010 会话开启时插件集回到运行中的组合即清除待生效组合（规格 042 T013）', async () => {
     const { pool, personalStore } = pipelineSetup();
     const a = await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [] }));
+    personalStore.turns.add(a.instanceId); // busy: the change stays pending
     await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [exe] }));
     expect(personalStore.rows.get(a.instanceId)?.pending).toBe(true);
     await pool.acquirePersonal(req({ capabilityPolicy: 'personal', plugins: [] }));

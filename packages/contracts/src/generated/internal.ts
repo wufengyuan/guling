@@ -3407,6 +3407,11 @@ export interface components {
              * @enum {string}
              */
             installState?: "install" | "installed" | "update" | "incompatible";
+            /**
+             * @description 条目类别：`data` 为数据插件（规格 044，只能由租户管理员装到空间或租户；规格 042 2026-11-23 工作台据此标注并隐藏成员的安装按钮）
+             * @enum {string}
+             */
+            kind?: "dsh" | "data";
         };
         MarketVersionPublic: {
             versionId: components["schemas"]["Id"];

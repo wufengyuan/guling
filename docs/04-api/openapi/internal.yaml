@@ -4450,6 +4450,7 @@ components:
         updatedAt: { type: string, format: date-time }
         latestVersion: { type: [string, 'null'] }
         installState: { type: string, enum: [install, installed, update, incompatible], description: 只在目录请求带 `spaceId` 时出现（规格 042 设计 3.2）；被本人或空间停用的已安装插件也为 `installed` }
+        kind: { type: string, enum: [dsh, data], description: 条目类别：`data` 为数据插件（规格 044，只能由租户管理员装到空间或租户；规格 042 2026-11-23 工作台据此标注并隐藏成员的安装按钮） }
     MarketVersionPublic:
       type: object
       required: [versionId, version, state, sha256, kernelVersions, publishedAt, reviewerId, decidedAt, installSuspended, executable, contentKinds, hints]

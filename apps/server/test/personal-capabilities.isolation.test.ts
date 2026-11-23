@@ -106,17 +106,14 @@ describe('REQ-KER-010 本地工具开关（规格 040 AC2）', () => {
     expect((await s.req('PUT', `/api/admin/spaces/${s.spaceId}/config`, s.cookies.admin!, { revision: c.revision, config: { ...c.config, localTools: 'off' } })).statusCode).toBe(400);
   });
 
-  it('REQ-KER-010 本地工具开关计入组合并在空闲后以新组合重启', async () => {
+  it('REQ-KER-010 本地工具开关计入组合，没有进行中回合时新会话先以新组合重启（规格 042 2026-11-23）', async () => {
     const before = (await mine('a'))!;
     await setLocalTools(false);
     try {
       expect((await create('a')).statusCode).toBe(201);
-      // Never changed in place: the running instance is marked pending.
-      expect((await mine('a'))!).toMatchObject({ id: before.id, capabilityPolicy: 'personal', pendingComposition: true });
-      await stop(before.id);
-      expect((await create('a')).statusCode).toBe(201);
+      // Never changed in place: no turn runs, so the new session restarted the instance with the new composition first.
       const after = (await mine('a'))!;
-      expect(after.capabilityPolicy).toBe('personal-no-local-tools');
+      expect(after).toMatchObject({ id: before.id, capabilityPolicy: 'personal-no-local-tools', pendingComposition: false });
       // Same plugin set: verify only, same generation (next attempt number), no new prepare.
       const rec = await records(after.id);
       expect(rec.at(-1)).toMatchObject({ generation: after.profileGeneration, outcome: 'ok', capability_policy: 'personal-no-local-tools' });
@@ -190,20 +187,18 @@ describe('REQ-PLG-007 粘滞重建与工作区隔离（规格 040 AC7、AC8）',
     // A session open on the instance before the change (docs review M4: it ends up interrupted).
     const earlier = (await create('a', 'research')).json() as { id: string };
     s.assign([{ memberId: s.members.a!, purpose: 'research', fixtures: ['notes'] }]);
-    expect((await create('a', 'research')).statusCode).toBe(201);
-    expect((await mine('a', 'research'))!).toMatchObject({ id: inst.id, pendingComposition: true, pendingRebuild: true });
-    await stop(inst.id);
+    // Spec 042 2026-11-23: no turn runs, so the new session restarts (and rebuilds) the instance before it opens.
     const next = await create('a', 'research');
     expect(next.statusCode).toBe(201);
     const after = (await mine('a', 'research'))!;
+    expect(after).toMatchObject({ id: inst.id, pendingComposition: false, pendingRebuild: false });
     expect(after.lastRebuild).toMatchObject({ reason: 'executable-left', quarantineDir: '.guling-quarantine-test' });
     expect(s.hosts.calls).toContain(`rebuild ${inst.id}`);
     expect(s.prep.ops).toContain(`${inst.id} quarantine`);
     // The member is told in the session whose start rebuilt the instance.
     expect(await events(next.json().id, 'instance.rebuilt')).toBe(1);
     // The earlier session cannot continue on the rebuilt instance.
-    const status = (await s.owner.withOwner((tx) => tx.query<{ status: string }>('select status from sessions where id = $1', [earlier.id]))).rows[0]!.status;
-    expect(status).toBe('interrupted');
+    await until(async () => ((await s.owner.withOwner((tx) => tx.query<{ status: string }>('select status from sessions where id = $1', [earlier.id]))).rows[0]!.status === 'interrupted' ? true : undefined), 15_000, 'earlier session interrupted');
     // Rebuilt: the sticky executable judgement is cleared (notes has skills; local tools are on → still executable).
     const rec = await records(after.id);
     expect(rec.at(-1)).toMatchObject({ rebuilt: true, rebuild_reason: 'executable-left', outcome: 'ok' });
@@ -249,15 +244,14 @@ describe('REQ-PLG-007 skill 清单（规格 040 AC12）', () => {
 });
 
 describe('REQ-SES-010 个人实例的 preset 会话（规格 040 AC15）', () => {
-  it('REQ-SES-010 preset 集合计入组合，新 preset 在空闲重启前沿用只读工作目录', async () => {
+  it('REQ-SES-010 preset 集合计入组合，没有进行中回合时新会话先以含新 preset 的组合重启（规格 042 2026-11-23）', async () => {
     const running = (await mine('a'))!;
     await publish();
-    const fallback = await create('a', 'clinical', { preset: 'discharge' });
-    expect(fallback.statusCode, fallback.body).toBe(201);
-    // The running composition does not hold the new preset: pending, and the 9.1 read-only directory.
-    expect((await mine('a'))!).toMatchObject({ id: running.id, pendingComposition: true });
-    expect(await cwdOf(running.id, fallback.json().id)).toMatch(new RegExp(`/${s.members.a}~p[0-9a-f]{32}$`));
-    expect(s.hosts.instructionPaths.some((p) => p.startsWith(running.id) && p.includes('.guling-presets'))).toBe(false);
+    const r = await create('a', 'clinical', { preset: 'discharge' });
+    expect(r.statusCode, r.body).toBe(201);
+    // The running composition did not hold the new preset: restarted first, so the session works in the preset's work/.
+    expect((await mine('a'))!).toMatchObject({ id: running.id, pendingComposition: false });
+    expect(await cwdOf(running.id, r.json().id)).toMatch(/\/\.guling-presets\/clinical-[0-9a-f]+\/work$/);
   });
 
   it('REQ-SES-010 个人实例 preset 会话的工作目录可写且读到只读的 preset 说明', async () => {

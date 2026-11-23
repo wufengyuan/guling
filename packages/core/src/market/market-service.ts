@@ -78,6 +78,8 @@ export interface CatalogEntry {
   labels: string[];
   updatedAt: Date;
   latestVersion: string | null;
+  /** Spec 042 2026-11-23: `data` = a data plugin (spec 044), labelled in the workbench. */
+  kind: 'dsh' | 'data';
 }
 
 /** Called after a committed security revoke (spec 041 AC18; the revocation service locates and stops instances). */
@@ -627,7 +629,7 @@ export class MarketService {
       if (!vs.some((v) => v.state === 'published' || v.state === 'withdrawn')) continue;
       const first = vs[0]!;
       const published = vs.filter((v) => v.state === 'published').toSorted((a, b) => (b.publishedAt?.getTime() ?? 0) - (a.publishedAt?.getTime() ?? 0));
-      entries.push({ source: first.source, entryId: first.entryId, packageName: first.packageName, title: first.title, description: first.description, authorLabel: first.authorLabel, categories: first.categories, labels: first.labels, updatedAt: new Date(Math.max(...vs.map((v) => v.publishedAt?.getTime() ?? 0))), latestVersion: published[0]?.version ?? null });
+      entries.push({ source: first.source, entryId: first.entryId, packageName: first.packageName, title: first.title, description: first.description, authorLabel: first.authorLabel, categories: first.categories, labels: first.labels, updatedAt: new Date(Math.max(...vs.map((v) => v.publishedAt?.getTime() ?? 0))), latestVersion: published[0]?.version ?? null, kind: first.kind ?? 'dsh' });
     }
     const needle = q.q?.toLowerCase();
     entries = entries.filter((e) => (q.source === undefined || e.source === q.source) && (q.category === undefined || e.categories.includes(q.category)) && (q.label === undefined || e.labels.includes(q.label))
@@ -644,7 +646,7 @@ export class MarketService {
     const sorted = vs.toSorted((a, b) => (b.publishedAt?.getTime() ?? 0) - (a.publishedAt?.getTime() ?? 0));
     const latest = sorted.find((v) => v.state === 'published') ?? sorted[0]!;
     return {
-      source, entryId, packageName: latest.packageName, title: latest.title, description: latest.description, authorLabel: latest.authorLabel, categories: latest.categories, labels: latest.labels,
+      source, entryId, packageName: latest.packageName, title: latest.title, description: latest.description, authorLabel: latest.authorLabel, categories: latest.categories, labels: latest.labels, kind: latest.kind ?? 'dsh',
       updatedAt: new Date(Math.max(...vs.map((v) => v.publishedAt?.getTime() ?? 0))), latestVersion: sorted.find((v) => v.state === 'published')?.version ?? null,
       readme: latest.readme, icon: latest.icon,
       versions: sorted.map((v) => ({
