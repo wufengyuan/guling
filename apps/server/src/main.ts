@@ -210,6 +210,9 @@ const { db, deps, columnKeys, runnerPool } = composeServices(
             supervisors: new Map(config.data.supervisors.map((x) => [x.runnerId, new HttpSupervisorClient(x.url, x.key)])),
             // AC4: metadata only (the server never reads a data source credential).
             credentialExists: (tenantId: string, ref: string) => secrets.exists('kv', `guling/data-sources/${tenantId}/${ref}`),
+            // Prototype P0-2: write-only console entry (the policy grants create/update on the data path, never read).
+            ...(secrets.writeDataSourceCredential === undefined ? {} : { credentialWrite: (t: string, r: string, v: string) => secrets.writeDataSourceCredential!(t, r, v) }),
+            ...(secrets.listDataSourceCredentialRefs === undefined ? {} : { credentialRefs: (t: string) => secrets.listDataSourceCredentialRefs!(t) }),
             // Design 6: the claims verification public key only (its own path; the private key is the data plane's).
             claimsKeys: async (): Promise<Record<string, string>> => {
               const pem = await secrets.read('platform', 'server/data-claims-public', 'publicKeyPem').catch(() => undefined);

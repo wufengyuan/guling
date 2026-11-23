@@ -309,6 +309,9 @@ export interface DataRuntime {
   supervisors: ReadonlyMap<string, { verify(): Promise<dataPlugins.SupervisorVerdict> }>;
   /** OpenBao metadata of `kv/guling/data-sources/<tenant>/<ref>` (never the value). */
   credentialExists(tenantId: string, ref: string): Promise<boolean>;
+  /** Prototype P0-2: write-only credential entry and reference list (OpenBao backend only). */
+  credentialWrite?(tenantId: string, ref: string, value: string): Promise<void>;
+  credentialRefs?(tenantId: string): Promise<string[]>;
   /** Claims verification public keys (kid → key). */
   claimsKeys(): Promise<Record<string, string>>;
   deploymentDenied: string[];
@@ -1269,6 +1272,8 @@ export function composeServices(
     control: dataRt?.control ?? new HttpDataRunnerControl({ runners: dataRt?.runners ?? [], keys: dataRt?.keys ?? {}, tls: dataRt?.tls ?? { ca: '', cert: '', key: '' } }),
     supervisors: dataRt?.supervisors ?? new Map(),
     credentialExists: dataRt?.credentialExists ?? (async () => false),
+    ...(dataRt?.credentialWrite === undefined ? {} : { credentialWrite: dataRt.credentialWrite }),
+    ...(dataRt?.credentialRefs === undefined ? {} : { credentialRefs: dataRt.credentialRefs }),
     claimsKeys: dataRt?.claimsKeys ?? (async () => ({})),
     deploymentDenied: dataRt?.deploymentDenied ?? [],
     audit,

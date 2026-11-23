@@ -163,5 +163,16 @@ describe('NFR-SEC-005 历史审计公钥在切换时钉住（安全审查 L1）'
     expect(ops).toContain('path "kv/metadata/guling/data-sources/+" { capabilities = ["list"] }');
     expect(ops).not.toMatch(/data-sources[^\n]*"read"/);
   });
+
+  it('REQ-DP-009 原型期 P0-2：server 只写数据源凭据（新建 / 更新版本、列引用名），从不读取值（两套策略）', () => {
+    for (const set of ['', 'sm/']) {
+      const server = readFileSync(join(import.meta.dirname, `../../../deploy/compose/openbao/policies/${set}guling-server.hcl`), 'utf8');
+      expect(server).toContain('path "kv/data/guling/data-sources/+/+" { capabilities = ["create", "update"] }');
+      expect(server).toContain('path "kv/metadata/guling/data-sources/+" { capabilities = ["list"] }');
+      const dataLines = server.split('\n').filter((l) => l.startsWith('path "kv/data/guling/data-sources'));
+      expect(dataLines.every((l) => !/"(read|delete|list|sudo)"/.test(l))).toBe(true);
+      expect(server).not.toMatch(/path "kv\/(destroy|delete)\/guling\/data-sources/);
+    }
+  });
 });
 

@@ -22,7 +22,7 @@ export const AUDIT_CATEGORY_RULES: Readonly<Record<AuditCategory, AuditCategoryR
   market: { prefixes: ['market.'], exact: [], exclude: ['market.install-', 'market.row-'] },
   // Spec 044 type families and three exact `data.` types; other `data.` types (e.g. column re-encryption) are in no category.
   'data-plugin': {
-    prefixes: ['data-source.', 'data-binding.', 'data-tool.', 'data-plugin.', 'data-allowlist.', 'data-runner.'],
+    prefixes: ['data-source.', 'data-binding.', 'data-credential.', 'data-tool.', 'data-plugin.', 'data-allowlist.', 'data-runner.'],
     exact: ['data.called', 'data.calling', 'data.credential-leak'],
     exclude: [],
   },

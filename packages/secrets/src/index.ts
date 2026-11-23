@@ -13,7 +13,11 @@ export { ed25519FromRaw, RefreshingKeySet, type KeySetOptions } from './key-set.
 export { BaoTransportError, httpsTransport, type BaoResponse, type Transport } from './transport.ts';
 
 /** `dekWrapper(purpose)` / `tenantHmac()` (spec 020): one instance per series, memoised; Transit or the file backend. */
-export type ServiceSecrets = SecretSource & { exists(mount: 'platform' | 'kv', path: string): Promise<boolean> } & TransitSigner & TransitKeys & DbPassword & SecretsHealth & EnvelopeKeys & { start(): Promise<void>; stop(): void; readonly backend: 'openbao' | 'file' };
+export type ServiceSecrets = SecretSource & { exists(mount: 'platform' | 'kv', path: string): Promise<boolean> } & TransitSigner & TransitKeys & DbPassword & SecretsHealth & EnvelopeKeys & { start(): Promise<void>; stop(): void; readonly backend: 'openbao' | 'file' } & {
+  /** Prototype P0-2: data source credentials, write-only (OpenBao backend only; absent on the file backend). */
+  writeDataSourceCredential?(tenantId: string, ref: string, value: string): Promise<void>;
+  listDataSourceCredentialRefs?(tenantId: string): Promise<string[]>;
+};
 
 export function createSecrets(config: SecretsConfig, log: Log = () => undefined): ServiceSecrets {
   if (config.backend === 'file') {

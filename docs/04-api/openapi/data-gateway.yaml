@@ -11,8 +11,8 @@ info:
     **角色**：`/api/platform/*` 只限平台管理员；`/api/admin/data-*` 只限本租户的租户管理员；空间的角色收窄限该空间负责人或租户管理员；
     证据接口只限会话本人。越权 403，他租户对象 404（与不存在无法区分）。
 
-    **凭据**：接口只接收与返回凭据**引用**（OpenBao `guling/data-sources/<租户>/<引用>` 的末段），从不接收或返回凭据值；凭据由运维以
-    `pnpm secrets:data-source put` 写入。
+    **凭据**：除 `putDataCredential` 外，接口只接收与返回凭据**引用**（OpenBao `guling/data-sources/<租户>/<引用>` 的末段），从不返回凭据值；
+    凭据由租户管理员在控制台经 `putDataCredential` 只写写入（原型期 P0-2，规格 044 修订 2026-11-23），或由运维以 `pnpm secrets:data-source put` 写入。
 
     **数据挂载（MCP，非本文件的 REST 操作）**：个人实例会话的会话级 MCP 服务器，名称为数据声明中的服务器名，地址为数据平面个人监听上的
     `POST|GET|DELETE /mcp/i/{instanceId}/d/{mountId}`（`mountId` 为 16 个 `[a-z2-7]` 字符），经运行时宿主的中继（签名标注、mTLS），请求头
@@ -29,7 +29,7 @@ info:
     错误码：400 `invalid`、`allowlist-entry-invalid`、`hostname-invalid`、`account-ack-required`、`confirmation-loosens`、`roles-invalid`、`text-sensitive`；
     401 未登录；403 `data-plugin-forbidden`；404 `not-found`、`session-not-found`；409 `source-exists`、`source-in-use`、`credential-shared`、`signature-changed`、
     `write-unsupported`、`tool-blocked`、`tool-metadata-too-large`、`credential-rotation-required`、`state-conflict`；422 `source-not-allowed`（通用原因，
-    不给出细节；具体原因只写审计 `data-source.rejected`）、`credential-missing`；503 `data-runner-unavailable`（管理接口；数据挂载对应 `data-plugin-unavailable`）。授予性动作（允许清单新增、登记、绑定、确认、角色收窄、重新启动）审计写入失败 503（操作不生效）；
+    不给出细节；具体原因只写审计 `data-source.rejected`）、`credential-missing`；503 `data-runner-unavailable`、`credential-store-unavailable`、`audit-unavailable`；400 `credential-invalid`（管理接口；数据挂载对应 `data-plugin-unavailable`）。授予性动作（允许清单新增、登记、绑定、确认、角色收窄、重新启动）审计写入失败 503（操作不生效）；
     保护性动作（删除允许清单条目、删除数据源、刷新导致的停用）在审计失败时照常执行并重试审计。
 servers:
   - url: /
@@ -116,6 +116,58 @@ paths:
               schema: { type: array, items: { $ref: '#/components/schemas/DataRunner' } }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+  /api/admin/data-credentials:
+    get:
+      operationId: listDataCredentialRefs
+      x-req: [REQ-DP-009]
+      x-authz: []
+      tags: [data-plugins]
+      summary: 本租户已写入的数据源凭据引用（租户管理员）
+      description: 租户管理员。只返回 OpenBao `guling/data-sources/<本租户>/` 下的引用名（KV 元数据列表），从不读取或返回任何值。凭据服务不可用 503 `credential-store-unavailable`。
+      responses:
+        '200':
+          description: 引用
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [refs]
+                properties:
+                  refs: { type: array, maxItems: 500, items: { $ref: '#/components/schemas/CredentialRef' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/data-credentials/{ref}:
+    put:
+      operationId: putDataCredential
+      x-req: [REQ-DP-009]
+      x-authz: []
+      tags: [data-plugins]
+      summary: 写入或轮换一个数据源凭据（租户管理员，只写）
+      description: |
+        原型期 P0-2（规格 044 修订 2026-11-23）。租户管理员把凭据值写入 OpenBao `kv/guling/data-sources/<本租户>/<ref>`（字段 `value`；已存在即写入新版本，
+        用于轮换）。值只写不读：响应、日志与审计都不含值；审计 `data-credential.written` 只记引用（授予性动作：审计与写入在同一租户事务中，审计写入
+        失败 503 `audit-unavailable`、不写入）。值须 8–4096 个字符、不含空白与控制字符，否则 400 `credential-invalid`。凭据服务不可用
+        503 `credential-store-unavailable`。已绑定该引用的数据沙箱在下次重新启动时使用新值。
+      parameters:
+        - { name: ref, in: path, required: true, schema: { $ref: '#/components/schemas/CredentialRef' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [value]
+              properties:
+                value: { type: string, minLength: 8, maxLength: 4096, writeOnly: true, description: 凭据值（只写，从不返回） }
+      responses:
+        '204': { description: 已写入 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/admin/data-sources:
     get:
       operationId: listDataSources
@@ -404,6 +456,7 @@ components:
           schema: { $ref: '#/components/schemas/Error' }
   schemas:
     Id: { type: string, format: uuid }
+    CredentialRef: { type: string, pattern: '^[a-z0-9][a-z0-9-]{2,62}$', description: OpenBao 路径末段（不是凭据） }
     Sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
     ServerName: { type: string, pattern: '^[a-z][a-z0-9_-]{0,31}$' }
     ToolName: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }

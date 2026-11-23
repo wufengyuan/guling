@@ -42,6 +42,10 @@ path "database/creds/*" { capabilities = ["deny"] }
 path "platform/data/server/*" { capabilities = ["read"] }
 # Spec 044 AC4: data source credential references — metadata only (exists or not); never kv/data/guling/data-sources.
 path "kv/metadata/guling/data-sources/*" { capabilities = ["read"] }
+# 原型期 P0-2（规格 044 修订 2026-11-23）：租户管理员在控制台只写写入数据源凭据——只能新建 / 更新版本（不能读、删、列值），
+# 引用名只经元数据 LIST（不含值）。server 以调用者所在租户拼接路径。
+path "kv/data/guling/data-sources/+/+" { capabilities = ["create", "update"] }
+path "kv/metadata/guling/data-sources/+" { capabilities = ["list"] }
 path "platform/data/archiver/legacy-audit-keys" { capabilities = ["read"] }
 path "transit/keys/guling-model-token" { capabilities = ["read"] }
 path "transit/keys/guling-audit-checkpoint" { capabilities = ["read"] }

@@ -149,6 +149,13 @@ export interface DataPluginServiceDeps {
   supervisors: ReadonlyMap<string, { verify(): Promise<SupervisorVerdict> }>;
   /** OpenBao metadata only: does `guling/data-sources/<tenant>/<ref>` exist (never reads the value). */
   credentialExists(tenantId: string, ref: string): Promise<boolean>;
+  /**
+   * Prototype P0-2 (spec 044 revision 2026-11-23): writes `guling/data-sources/<tenant>/<ref>` (field `value`, a new KV
+   * version) — write-only, never read back; absent: the console entry answers 503. Errors must never carry the value.
+   */
+  credentialWrite?(tenantId: string, ref: string, value: string): Promise<void>;
+  /** The reference names under `guling/data-sources/<tenant>/` (KV metadata list; never a value). */
+  credentialRefs?(tenantId: string): Promise<string[]>;
   /** Claims verification public keys (kid → key; non-secret). */
   claimsKeys(): Promise<Record<string, string>>;
   /** DATA_ALWAYS_DENY (explicit service ranges and host addresses). */
@@ -188,7 +195,14 @@ export const EVIDENCE_NOTE = '实例报告的调用与网关记录按工具名�
 
 const forbidden = () => new DomainError('forbidden', '无权执行此操作', { publicCode: 'data-plugin-forbidden' });
 const notFound = () => new DomainError('not-found', '对象不存在', { publicCode: 'not-found' });
-const runnerUnavailable = () => new DomainError('unavailable', '数据插件运行器暂不可用', { publicCode: 'data-runner-unavailable' });
+const runnerUnavailable = () => new DomainError('unavailable', '本单位的数据插件运行器暂时不可用，数据源未登记或刷新。请稍后重试；持续出现请联系平台管理员在控制台"数据插件运行器"页查看监督判定', { publicCode: 'data-runner-unavailable' });
+/** Prototype P0-2 (b): no runner is pinned to the tenant at all — a deployment step, not a transient failure. */
+const runnerUnassigned = () => new DomainError('unavailable', '本单位还没有分配数据插件运行器，暂时不能登记数据源。请联系平台管理员为本单位部署并固定一个运行器（运行器按单位静态固定，控制台"数据插件运行器"页可查看）', { publicCode: 'data-runner-unavailable' });
+const credentialStoreUnavailable = () => new DomainError('unavailable', '凭据服务暂不可用，凭据未写入；请稍后重试，持续出现请联系运维检查 OpenBao', { publicCode: 'credential-store-unavailable' });
+export const CREDENTIAL_REF = /^[a-z0-9][a-z0-9-]{2,62}$/;
+/** 8–4096 characters, no whitespace or control characters (the CLI's rule, relaxed in length for real accounts). */
+export const credentialValueOk = (v: unknown): v is string => typeof v === 'string' && v.length >= 8 && v.length <= 4096 && !/[\s\p{Cc}\p{Cf}]/u.test(v);
+export const CREDENTIAL_REFS_CAP = 500;
 const auditFailed = () => new DomainError('unavailable', '审计暂不可用，操作未生效', { publicCode: 'audit-unavailable' });
 const normBindings = (l: readonly { server: string; source: string; dataSourceId: string; credentialRef: string }[]) => canonicalJson(l.map((b) => [b.server, b.source, b.dataSourceId, b.credentialRef]).toSorted());
 const sha = (v: unknown) => createHash('sha256').update(canonicalJson(v)).digest('hex');
@@ -304,6 +318,42 @@ export class DataPluginService {
     return { hostname, port, a, aaaa };
   }
 
+  // ── Tenant admin: data source credentials (write-only) ──────────────────────────────────────────────────────────
+
+  async listCredentialRefs(p: Principal): Promise<string[]> {
+    this.requireAdmin(p);
+    if (this.d.credentialRefs === undefined) throw credentialStoreUnavailable();
+    let refs: string[];
+    try {
+      refs = await this.d.credentialRefs(p.tenantId);
+    } catch {
+      throw credentialStoreUnavailable();
+    }
+    const valid = refs.filter((r) => CREDENTIAL_REF.test(r)).toSorted();
+    if (valid.length > CREDENTIAL_REFS_CAP) throw tooLarge();
+    return valid;
+  }
+
+  /**
+   * Grant (fail closed): the audit row (reference only) and the OpenBao write in one tenant transaction — an audit failure
+   * writes nothing, a write failure rolls the audit back. The value never reaches a log, an error or the audit.
+   */
+  async putCredential(p: Principal, ref: string, value: unknown): Promise<void> {
+    this.requireAdmin(p);
+    if (!CREDENTIAL_REF.test(ref) || !credentialValueOk(value)) throw new DomainError('invalid', '凭据引用或凭据值不合法：引用为 3–63 位小写字母、数字或连字符；值为 8–4096 个字符，不含空格、换行等空白或控制字符', { publicCode: 'credential-invalid' });
+    const write = this.d.credentialWrite;
+    if (write === undefined) throw credentialStoreUnavailable();
+    await this.granting(p.tenantId, async () => {
+      await this.d.audit.record({ type: 'data-credential.written', tenantId: p.tenantId, actor: p.memberId, target: ref, after: { credentialRef: ref } });
+      try {
+        await write(p.tenantId, ref, value);
+      } catch {
+        throw credentialStoreUnavailable();
+      }
+    });
+    this.log({ event: 'data-credential.written', tenantId: p.tenantId, credentialRef: ref });
+  }
+
   async listSources(p: Principal): Promise<DataSourceRow[]> {
     this.requireAdmin(p);
     return this.d.tx.inTenant(p.tenantId, () => this.d.repo.sources(p.tenantId));
@@ -335,6 +385,7 @@ export class DataPluginService {
     const existing = await this.d.tx.inTenant(p.tenantId, () => this.d.repo.sources(p.tenantId));
     if (existing.some((s) => s.hostname === hostname && s.port === input.port)) throw new DomainError('conflict', '该数据源已登记', { publicCode: 'source-exists' });
     if (existing.some((s) => s.name === input.name)) throw new DomainError('conflict', '名称已被使用', { publicCode: 'source-exists' });
+    if (this.runnerOf(p.tenantId) === undefined) throw runnerUnassigned();
     const j = await this.resolveAndJudge(p.tenantId, hostname, input.port);
     if (j === 'runner-unavailable') throw runnerUnavailable();
     if (!j.ok) {
@@ -362,6 +413,7 @@ export class DataPluginService {
     this.requireAdmin(p);
     const s = (await this.d.tx.inTenant(p.tenantId, () => this.d.repo.sources(p.tenantId))).find((x) => x.id === id);
     if (s === undefined) throw notFound();
+    if (this.runnerOf(p.tenantId) === undefined) throw runnerUnassigned();
     if ((await this.refreshOne(p.tenantId, s, p.memberId)) === 'runner-unavailable') throw runnerUnavailable();
     return (await this.d.tx.inTenant(p.tenantId, () => this.d.repo.sources(p.tenantId))).find((x) => x.id === id)!;
   }

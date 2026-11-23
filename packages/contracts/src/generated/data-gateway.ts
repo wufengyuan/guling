@@ -72,6 +72,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/data-credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 本租户已写入的数据源凭据引用（租户管理员）
+         * @description 租户管理员。只返回 OpenBao `guling/data-sources/<本租户>/` 下的引用名（KV 元数据列表），从不读取或返回任何值。凭据服务不可用 503 `credential-store-unavailable`。
+         */
+        get: operations["listDataCredentialRefs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/data-credentials/{ref}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * 写入或轮换一个数据源凭据（租户管理员，只写）
+         * @description 原型期 P0-2（规格 044 修订 2026-11-23）。租户管理员把凭据值写入 OpenBao `kv/guling/data-sources/<本租户>/<ref>`（字段 `value`；已存在即写入新版本，
+         *     用于轮换）。值只写不读：响应、日志与审计都不含值；审计 `data-credential.written` 只记引用（授予性动作：审计与写入在同一租户事务中，审计写入
+         *     失败 503 `audit-unavailable`、不写入）。值须 8–4096 个字符、不含空白与控制字符，否则 400 `credential-invalid`。凭据服务不可用
+         *     503 `credential-store-unavailable`。已绑定该引用的数据沙箱在下次重新启动时使用新值。
+         *
+         */
+        put: operations["putDataCredential"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/data-sources": {
         parameters: {
             query?: never;
@@ -308,6 +352,8 @@ export interface components {
     schemas: {
         /** Format: uuid */
         Id: string;
+        /** @description OpenBao 路径末段（不是凭据） */
+        CredentialRef: string;
         Sha256: string;
         ServerName: string;
         ToolName: string;
@@ -618,6 +664,62 @@ export interface operations {
             };
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+        };
+    };
+    listDataCredentialRefs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 引用 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        refs: components["schemas"]["CredentialRef"][];
+                    };
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    putDataCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: components["schemas"]["CredentialRef"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description 凭据值（只写，从不返回） */
+                    value: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 已写入 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     listDataSources: {

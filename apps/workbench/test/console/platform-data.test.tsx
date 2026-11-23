@@ -152,10 +152,63 @@ describe('AC11 数据插件与数据源', () => {
   });
 
   it('REQ-CH-009 数据源登记被拒只显示通用原因', async () => {
-    expect(registerErrorText(new ApiError(422, 'source-not-allowed', '具体原因：resolve-failed'))).toBe('数据源不在平台为本单位维护的允许范围内或无法解析（具体原因已记入审计）');
+    const text = registerErrorText(new ApiError(422, 'source-not-allowed', '具体原因：resolve-failed'));
+    expect(text).toContain('数据源不在平台为本单位维护的允许范围内，或无法解析（具体原因已记入审计）');
+    expect(text).toContain('请联系平台管理员');
+    expect(text).not.toContain('resolve-failed');
     mockApi({ 'GET /api/admin/data-sources': { body: [{ sourceId: VID, name: '合成库', protocol: 'postgresql', hostname: 'pg.synth-data.example', port: 5432, state: 'active', pinned: ['10.77.0.30'], bindings: 1 }] } });
     renderWith(<DataSourcesPage />);
     expect(((await screen.findByTestId('source-delete')) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('REQ-DP-009 原型期 P0-2：登记失败在对话框内显示中文原因与下一步（运行器未分配）', async () => {
+    const msg = '本单位还没有分配数据插件运行器，暂时不能登记数据源。请联系平台管理员为本单位部署并固定一个运行器';
+    mockApi({ 'GET /api/admin/data-sources': { body: [] }, 'GET /api/admin/data-credentials': { body: { refs: [] } }, 'POST /api/admin/data-sources': { status: 503, body: { code: 'data-runner-unavailable', message: msg, traceId: 't' } } });
+    renderWith(<DataSourcesPage />);
+    await userEvent.click(await screen.findByTestId('source-new'));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('名称'), '合成库');
+    await userEvent.type(within(dialog).getByLabelText('主机名'), 'synth-pg.example.internal');
+    await userEvent.click(within(dialog).getByTestId('source-submit'));
+    expect((await within(dialog).findByTestId('source-error')).textContent).toContain(msg);
+  });
+
+  it('REQ-DP-009 原型期 P0-2：凭据只写——列表只有引用名；写入发送一次值，之后不显示；错误显示下一步', async () => {
+    let writes = 0;
+    const calls = mockApi({
+      'GET /api/admin/data-sources': { body: [] },
+      'GET /api/admin/data-credentials': { body: { refs: ['synth-pg-ro'] } },
+      'PUT /api/admin/data-credentials/his-db-ro': () => (++writes === 1 ? { status: 503, body: { code: 'audit-unavailable', message: '审计暂不可用', traceId: 't' } } : { status: 204 }),
+    });
+    renderWith(<DataSourcesPage />);
+    const card = await screen.findByTestId('data-credentials');
+    expect(await within(card).findByText('synth-pg-ro')).toBeTruthy();
+    expect(card.textContent).toContain('已写入（不可查看）');
+    await userEvent.click(within(card).getByTestId('credential-new'));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByTestId('credential-ref'), 'his-db-ro');
+    await userEvent.type(within(dialog).getByTestId('credential-value'), 'synthetic-Value-012345');
+    expect((within(dialog).getByTestId('credential-value') as HTMLInputElement).type).toBe('password');
+    await userEvent.click(within(dialog).getByTestId('credential-submit'));
+    expect((await within(dialog).findByTestId('credential-error')).textContent).toContain('审计暂时不可用，操作没有生效');
+    await userEvent.click(within(dialog).getByTestId('credential-submit'));
+    await waitFor(() => expect(writes).toBe(2));
+    expect(calls.filter((c) => c.key === 'PUT /api/admin/data-credentials/his-db-ro').map((c) => c.body)).toEqual([{ value: 'synthetic-Value-012345' }, { value: 'synthetic-Value-012345' }]);
+    // Nothing that came back from the server carries the value; the page never renders it.
+    await waitFor(() => expect(document.body.textContent).not.toContain('synthetic-Value-012345'));
+  });
+
+  it('REQ-DP-009 原型期 P0-2：凭据值不合规时前端即提示，不发送', async () => {
+    const calls = mockApi({ 'GET /api/admin/data-sources': { body: [] }, 'GET /api/admin/data-credentials': { body: { refs: [] } } });
+    renderWith(<DataSourcesPage />);
+    await userEvent.click(within(await screen.findByTestId('data-credentials')).getByTestId('credential-new'));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByTestId('credential-ref'), 'Bad Ref');
+    await userEvent.type(within(dialog).getByTestId('credential-value'), 'has space x');
+    await userEvent.click(within(dialog).getByTestId('credential-submit'));
+    expect(await within(dialog).findByText(/只能是 3–63 位小写字母/)).toBeTruthy();
+    expect(await within(dialog).findByText('不能含空格、换行等空白字符')).toBeTruthy();
+    expect(calls.some((c) => c.key.startsWith('PUT'))).toBe(false);
   });
 
   it('REQ-DP-003 空间负责人没有上限编辑控件', async () => {

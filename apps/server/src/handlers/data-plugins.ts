@@ -27,6 +27,12 @@ export function dataPluginHandlers(deps: ServerDeps): Record<string, Handler> {
       return reply.status(204).send();
     },
     listDataRunners: async (req) => svc().listRunners(p(req)),
+    listDataCredentialRefs: async (req) => ({ refs: await svc().listCredentialRefs(p(req)) }),
+    // Write-only: the body's value goes to OpenBao and nowhere else (never echoed, logged or audited).
+    putDataCredential: async (req, reply: FastifyReply) => {
+      await svc().putCredential(p(req), params(req).ref!, (req.body as { value?: unknown }).value);
+      return reply.status(204).send();
+    },
     listDataSources: async (req) => (await svc().listSources(p(req))).map(sourceDto),
     registerDataSource: async (req, reply: FastifyReply) => reply.status(201).send(sourceDto(await svc().registerSource(p(req), req.body as never))),
     deleteDataSource: async (req, reply: FastifyReply) => {

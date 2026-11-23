@@ -1,16 +1,16 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Checkbox, Descriptions, Form, Input, Modal, Radio, Select, Space, Table, Tag, Typography, message } from 'antd';
+import { Alert, AutoComplete, Button, Checkbox, Descriptions, Form, Modal, Radio, Input, Select, Space, Table, Tag, Typography, message } from 'antd';
+import { CREDENTIAL_REFS_KEY, CredentialDialog } from './DataCredentials.tsx';
+import { credentialsApi } from './credentials-api.ts';
+import { dataAttempt, dataErrorText } from './errors.ts';
 import { useState } from 'react';
 import { consoleApi, type DataPluginSpace, type DataTool } from '../../api/admin-console.ts';
-import { ApiError } from '../../api/client.ts';
 import { dataGateway } from '../../api/data-gateway.ts';
 import { displayText, escapeInvisible } from '../../text/invisible.ts';
 import { RUNTIME_DISABLED_TEXT, SANDBOX_TEXT, codeText } from '../codes.ts';
-import { attemptOk } from '../shared.tsx';
 import { roleModeOf, roleSetOf, tighteningOptions, type DeclaredTool, type RoleMode } from './tightening.ts';
 
 const PURPOSE_TEXT: Record<string, string> = { clinical: '临床', qc_audit: '质控', research: '科研' };
-const CONFIRM_ERROR: Record<string, string> = { 'confirmation-loosens': '确认值只能收紧声明', 'signature-changed': '工具已变化，请刷新后重新确认', 'tool-blocked': '该工具被拦截，不能确认', 'write-unsupported': '写工具暂不支持' };
 
 /** AC11: the confirmation form offers only tightening choices and carries the observed signature. */
 export function ConfirmToolForm({ installId, tool, onDone }: { installId: string; tool: DataTool; onDone: () => void }) {
@@ -30,7 +30,7 @@ export function ConfirmToolForm({ installId, tool, onDone }: { installId: string
       });
       onDone();
     } catch (e) {
-      void message.error(e instanceof ApiError ? (CONFIRM_ERROR[e.code] ?? e.message) : String(e));
+      void message.error(dataErrorText(e));
     }
   };
   return (
@@ -57,7 +57,7 @@ function toolRow(installId: string, t: DataTool, refresh: () => void) {
 function RolesEditor({ installId, space, onDone }: { installId: string; space: DataPluginSpace; onDone: () => void }) {
   const [mode, setMode] = useState<RoleMode>(roleModeOf(space.ceilingRoles));
   const [roles, setRoles] = useState<string>((space.ceilingRoles ?? []).join(', '));
-  const save = () => void attemptOk(() => consoleApi.putSpaceRoles(space.spaceId, installId, { ceilingRoles: roleSetOf(mode, roles.split(/[,，]/).map((x) => x.trim()).filter(Boolean)) })).then((ok) => ok && onDone());
+  const save = () => void dataAttempt(() => consoleApi.putSpaceRoles(space.spaceId, installId, { ceilingRoles: roleSetOf(mode, roles.split(/[,，]/).map((x) => x.trim()).filter(Boolean)) })).then((ok) => ok && onDone());
   return (
     <Space data-testid="roles-editor">
       <Radio.Group size="small" value={mode} onChange={(e) => setMode(e.target.value as RoleMode)} options={[{ value: 'any', label: '不限' }, { value: 'some', label: '指定角色' }, { value: 'none', label: '全部禁止' }]} />
@@ -74,9 +74,12 @@ export function DataPluginDetail({ installId }: { installId: string }) {
   const spaces = useQuery({ queryKey: ['console', 'data-plugin-spaces', installId], queryFn: () => consoleApi.dataSpaces(installId), retry: false });
   const sources = useQuery({ queryKey: ['console', 'data-sources'], queryFn: dataGateway.sources, retry: false });
   const [binding, setBinding] = useState(false);
+  const [bindError, setBindError] = useState<string | undefined>();
+  const [writingRef, setWritingRef] = useState(false);
+  const refs = useQuery({ queryKey: CREDENTIAL_REFS_KEY, queryFn: credentialsApi.refs, retry: false, enabled: binding });
   const [form] = Form.useForm<Record<string, { dataSourceId?: string; credentialRef?: string; ack?: boolean }>>();
   const refresh = () => void qc.invalidateQueries({ queryKey: ['console'] });
-  if (detail.isError) return <Alert type="error" showIcon title={detail.error instanceof Error ? detail.error.message : '读取失败'} action={<Button size="small" onClick={() => void detail.refetch()}>重试</Button>} />;
+  if (detail.isError) return <Alert type="error" showIcon title={dataErrorText(detail.error)} action={<Button size="small" onClick={() => void detail.refetch()}>重试</Button>} />;
   const d = detail.data;
   if (d === undefined) return null;
   const decl = d.declaration as { servers?: { serverName: string; sources: { name: string }[] }[] };
@@ -86,10 +89,10 @@ export function DataPluginDetail({ installId }: { installId: string }) {
     const list = pairs.map((p) => ({ server: p.server, source: p.source, dataSourceId: v[p.key]!.dataSourceId!, credentialRef: v[p.key]!.credentialRef!.trim(), accountAck: v[p.key]!.ack === true }));
     Modal.confirm({
       title: '保存绑定', content: '绑定变化将重建数据沙箱，全部已确认的工具回到待确认。', okText: '保存',
-      onOk: () => attemptOk(() => consoleApi.putBindings(installId, list)).then((ok) => { if (ok) { setBinding(false); refresh(); } }),
+      onOk: () => consoleApi.putBindings(installId, list).then(() => { setBindError(undefined); setBinding(false); refresh(); }, (e: unknown) => setBindError(dataErrorText(e))),
     });
   };
-  const restart = () => void consoleApi.restartData(installId).then(refresh, (e: unknown) => void message.error(e instanceof ApiError && e.code === 'credential-rotation-required' ? '凭据曾被回显，请先由运维轮换凭据并更新绑定的引用' : e instanceof Error ? e.message : String(e)));
+  const restart = () => void consoleApi.restartData(installId).then(refresh, (e: unknown) => void message.error(dataErrorText(e)));
   return (
     <div data-testid="data-plugin-detail">
       <Typography.Title level={4} className="gl-serif">{displayText(d.title, 60)}</Typography.Title>
@@ -116,7 +119,7 @@ export function DataPluginDetail({ installId }: { installId: string }) {
           { title: '观察到的说明', render: (_: unknown, t: DataTool) => displayText(t.observedDescription, 200) },
         ]} />
       <Typography.Title level={5}>启用的空间</Typography.Title>
-      {spaces.isError ? <Alert type="error" showIcon title={spaces.error instanceof Error ? spaces.error.message : '读取失败'} action={<Button size="small" onClick={() => void spaces.refetch()}>重试</Button>} data-testid="data-spaces-error" /> : (
+      {spaces.isError ? <Alert type="error" showIcon title={dataErrorText(spaces.error)} action={<Button size="small" onClick={() => void spaces.refetch()}>重试</Button>} data-testid="data-spaces-error" /> : (
         <Table<DataPluginSpace> rowKey="spaceId" size="small" pagination={false} dataSource={spaces.data?.spaces ?? []} data-testid="data-spaces"
           columns={[
             { title: '空间', render: (_: unknown, s: DataPluginSpace) => <>{displayText(s.spaceName, 40)}{s.spaceStatus === 'disabled' ? <Tag style={{ marginLeft: 4 }}>空间已停用</Tag> : null}</> },
@@ -126,8 +129,12 @@ export function DataPluginDetail({ installId }: { installId: string }) {
             { title: '生效角色', render: (_: unknown, s: DataPluginSpace) => (s.effectiveRoles === null ? '不限' : s.effectiveRoles.length === 0 ? '全部禁止' : s.effectiveRoles.join('、')) },
           ]} />
       )}
-      <Modal open={binding} title="绑定数据源" width={720} okText="保存" onCancel={() => setBinding(false)} onOk={() => void saveBindings()}>
-        <Typography.Paragraph type="secondary">凭据值由运维写入，控制台从不接收；这里只填写 OpenBao 路径末段（凭据引用）。</Typography.Paragraph>
+      <Modal open={binding} title="绑定数据源" width={720} okText="保存" onCancel={() => { setBinding(false); setBindError(undefined); }} onOk={() => void saveBindings()}>
+        <Typography.Paragraph type="secondary">
+          这里只填写凭据引用（不是凭据值）。还没有凭据？<Button type="link" size="small" onClick={() => setWritingRef(true)} data-testid="bindings-write-credential">写入凭据</Button>（写入后不可查看）。
+        </Typography.Paragraph>
+        {bindError ? <Alert type="error" showIcon title={bindError} style={{ marginBottom: 12 }} data-testid="bindings-error" /> : null}
+        {(sources.data ?? []).filter((s) => s.state === 'active').length === 0 ? <Alert type="warning" showIcon title='还没有可用的数据源。请先到"数据源"页登记数据源。' style={{ marginBottom: 12 }} /> : null}
         <Form form={form} layout="vertical">
           {pairs.map((p) => (
             <Space key={p.key} align="start" wrap>
@@ -135,7 +142,7 @@ export function DataPluginDetail({ installId }: { installId: string }) {
               <Form.Item name={[p.key, 'dataSourceId']} rules={[{ required: true, message: '请选择数据源' }]}>
                 <Select aria-label={`数据源 ${p.key}`} style={{ width: 200 }} options={(sources.data ?? []).filter((s) => s.state === 'active').map((s) => ({ value: s.sourceId, label: displayText(s.name, 40) }))} />
               </Form.Item>
-              <Form.Item name={[p.key, 'credentialRef']} rules={[{ required: true, message: '请填写凭据引用' }]}><Input aria-label={`凭据引用 ${p.key}`} placeholder="凭据引用" /></Form.Item>
+              <Form.Item name={[p.key, 'credentialRef']} rules={[{ required: true, message: '请填写凭据引用' }]}><AutoComplete aria-label={`凭据引用 ${p.key}`} placeholder="凭据引用" style={{ width: 180 }} options={(refs.data ?? []).map((r) => ({ value: r }))} /></Form.Item>
               <Form.Item name={[p.key, 'ack']} valuePropName="checked" rules={[{ validator: (_r, v) => (v === true ? Promise.resolve() : Promise.reject(new Error('请确认'))) }]}>
                 <Checkbox>已确认该账号为最小权限的只读账号</Checkbox>
               </Form.Item>
@@ -143,6 +150,7 @@ export function DataPluginDetail({ installId }: { installId: string }) {
           ))}
         </Form>
       </Modal>
+      <CredentialDialog open={writingRef} onClose={(written) => { setWritingRef(false); if (written !== undefined) void qc.invalidateQueries({ queryKey: CREDENTIAL_REFS_KEY }); }} />
     </div>
   );
 }

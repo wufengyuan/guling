@@ -1,3 +1,4 @@
+import { dataErrorText } from './errors.ts';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, Space, Table, Tag, Typography } from 'antd';
 import { dataGateway, type DataPluginSummary } from '../../api/data-gateway.ts';
@@ -15,7 +16,7 @@ export function DataPluginsPage({ onOpen }: { onOpen: (installId: string) => voi
       </Space>
       <Typography.Paragraph type="secondary">数据插件只能由租户管理员以租户或空间范围安装。</Typography.Paragraph>
       {q.isError ? (
-        <Alert type="error" showIcon title={q.error instanceof Error ? q.error.message : '读取失败'} action={<Button size="small" onClick={() => void q.refetch()}>重试</Button>} data-testid="data-plugins-error" />
+        <Alert type="error" showIcon title={dataErrorText(q.error)} action={<Button size="small" onClick={() => void q.refetch()}>重试</Button>} data-testid="data-plugins-error" />
       ) : (
         <Table<DataPluginSummary> rowKey="installId" size="small" loading={q.isLoading} dataSource={q.data ?? []} pagination={false} data-testid="data-plugins"
           onRow={(r) => ({ onClick: () => onOpen(r.installId), style: { cursor: 'pointer' } })}

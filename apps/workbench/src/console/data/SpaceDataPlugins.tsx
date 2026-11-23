@@ -3,7 +3,7 @@ import { Alert, Button, Input, Radio, Select, Space, Table, Tag, Typography } fr
 import { useState } from 'react';
 import { consoleApi, type SpaceDataPlugin } from '../../api/admin-console.ts';
 import { displayText } from '../../text/invisible.ts';
-import { attemptOk } from '../shared.tsx';
+import { dataAttempt, dataErrorText } from './errors.ts';
 import { roleModeOf, roleSetOf, type RoleMode } from './tightening.ts';
 
 const PURPOSE_TEXT: Record<string, string> = { clinical: '临床', qc_audit: '质控', research: '科研' };
@@ -16,7 +16,7 @@ function NarrowEditor({ spaceId, p, onDone }: { spaceId: string; p: SpaceDataPlu
     <Space data-testid="narrow-editor">
       <Radio.Group size="small" value={mode} onChange={(e) => setMode(e.target.value as RoleMode)} options={[{ value: 'any', label: '不限' }, { value: 'some', label: '指定角色' }, { value: 'none', label: '全部禁止' }]} />
       {mode === 'some' ? <Input size="small" aria-label="本空间角色" value={roles} onChange={(e) => setRoles(e.target.value)} style={{ width: 160 }} placeholder="如 doctor" /> : null}
-      <Button size="small" onClick={() => void attemptOk(() => consoleApi.putSpaceRoles(spaceId, p.installId, { roles: roleSetOf(mode, roles.split(/[,，]/).map((x) => x.trim()).filter(Boolean)) })).then((ok) => ok && onDone())} data-testid="narrow-save">保存</Button>
+      <Button size="small" onClick={() => void dataAttempt(() => consoleApi.putSpaceRoles(spaceId, p.installId, { roles: roleSetOf(mode, roles.split(/[,，]/).map((x) => x.trim()).filter(Boolean)) })).then((ok) => ok && onDone())} data-testid="narrow-save">保存</Button>
     </Space>
   );
 }
@@ -36,7 +36,7 @@ export function SpaceDataPlugins({ spaces }: { spaces: { id: string; name: strin
         <Typography.Title level={4} className="gl-serif" style={{ margin: 0 }}>空间数据插件</Typography.Title>
         <Select aria-label="空间" style={{ width: 200 }} value={spaceId} onChange={setSpaceId} options={spaces.map((s) => ({ value: s.id, label: displayText(s.name, 40) }))} />
       </Space>
-      {q.isError ? <Alert type="error" showIcon title={q.error instanceof Error ? q.error.message : '读取失败'} action={<Button size="small" onClick={() => void q.refetch()}>重试</Button>} data-testid="space-data-error" /> : (
+      {q.isError ? <Alert type="error" showIcon title={dataErrorText(q.error)} action={<Button size="small" onClick={() => void q.refetch()}>重试</Button>} data-testid="space-data-error" /> : (
         <Table<SpaceDataPlugin> rowKey="installId" size="small" loading={q.isLoading} pagination={false} dataSource={q.data ?? []} data-testid="space-data-plugins"
           columns={[
             { title: '数据插件', render: (_: unknown, p: SpaceDataPlugin) => (p.title === null ? <span className="gl-mono">{p.installId.slice(0, 8)}</span> : displayText(p.title, 60)) },

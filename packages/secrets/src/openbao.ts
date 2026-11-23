@@ -33,6 +33,8 @@ export function classifyHealth(status: number | 'error'): HealthClass {
 }
 
 const PATH = /^[A-Za-z0-9][A-Za-z0-9_.\-/]{0,200}$/;
+const DS_TENANT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const DS_REF = /^[a-z0-9][a-z0-9-]{2,62}$/;
 const KEY = /^guling-[a-z0-9-]{1,80}$/;
 const DB_ROLES: readonly DbRole[] = ['guling-app', 'guling-dataplane', 'guling-gateway', 'guling-archiver', 'guling-backfill'];
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -237,6 +239,28 @@ export class OpenBaoClient implements SecretSource, TransitSigner, TransitKeys, 
       return typeof data.current_version === 'number' && data.current_version > 0;
     } catch (error) {
       if (error instanceof SecretsUnavailableError && error.category === 'missing') return false;
+      throw error;
+    }
+  }
+
+  /**
+   * Prototype P0-2 (spec 044 revision 2026-11-23): writes a data source credential, `kv/guling/data-sources/<tenant>/<ref>`
+   * field `value` (a new KV v2 version). Write-only: nothing is read back; errors name the mount only, never the value.
+   */
+  async writeDataSourceCredential(tenantId: string, ref: string, value: string): Promise<void> {
+    if (!DS_TENANT.test(tenantId) || !DS_REF.test(ref)) throw new SecretsUnavailableError('malformed', 'kv:guling');
+    await this.call('POST', `kv/data/guling/data-sources/${tenantId}/${ref}`, 'kv:guling', { data: { value } });
+  }
+
+  /** The reference names under `kv/guling/data-sources/<tenant>/` (metadata list, `?list=true`; never a value). None yet: []. */
+  async listDataSourceCredentialRefs(tenantId: string): Promise<string[]> {
+    if (!DS_TENANT.test(tenantId)) throw new SecretsUnavailableError('malformed', 'kv:guling');
+    try {
+      // `GET …?list=true` is OpenBao's documented equivalent of LIST (Node's HTTP parsers do not accept the LIST verb).
+      const data = await this.call('GET', `kv/metadata/guling/data-sources/${tenantId}?list=true`, 'kv:guling');
+      return Array.isArray(data.keys) ? data.keys.filter((k): k is string => typeof k === 'string' && DS_REF.test(k)) : [];
+    } catch (error) {
+      if (error instanceof SecretsUnavailableError && error.category === 'missing') return [];
       throw error;
     }
   }
