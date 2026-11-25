@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Composition root of the server.
-import { MODEL_TOKEN_KEY, startDekMaintenance } from '@guling/core';
+import { MODEL_TOKEN_KEY, parseDomainOnlyEgressOverride, startDekMaintenance } from '@guling/core';
 import { allTenantIds, backfillIdentityState, startCryptoSuite } from '@guling/db';
 import { suiteFromEnv, verifiersFor, type CryptoSuite } from '@guling/crypto';
 import { connectSecrets, ProviderDekWrapper, ProviderTenantHmac, RefreshingKeySet, requiredSecret, SoftSmProvider, softKekGate } from '@guling/secrets';
@@ -182,6 +182,15 @@ const { db, deps, columnKeys, runnerPool } = composeServices(
           },
         }),
     toolBusUrl: config.toolBusUrl,
+    // Prototype period: the gateway's development override (compose-dev only; anything else refuses to start), display only here.
+    devDomainOnlyEgress: (() => {
+      try {
+        return parseDomainOnlyEgressOverride(process.env);
+      } catch (error) {
+        console.error((error as Error).message);
+        process.exit(1);
+      }
+    })(),
     dataPlaneInternalUrl: config.dataPlaneInternalUrl,
     serverSigningKeyPem: config.serverSigningKeyPem,
     dataPlanePublicKeyPem: config.dataPlanePublicKeyPem,

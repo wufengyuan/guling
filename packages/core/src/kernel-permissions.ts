@@ -18,6 +18,8 @@ export type PermissionDecision = 'allow-once' | 'reject';
 export type TrialRefusal = 'not-local-dir' | 'outside-workspace' | 'path-invalid' | 'unparseable';
 export type PermissionRuleResult =
   | { decision: 'ask' }
+  /** Authoring: a read-only plugin-manager listing of the instance's own profile, allowed without asking. */
+  | { decision: 'allow'; rule: 'plugin-manager-list' }
   | { decision: 'reject'; rule: 'not-personal' | 'plugin-manager' | 'unparseable' | `plugin-manager-${TrialRefusal}` }
   /** Answered "reject" to the kernel; the workspace directory is offered to the member as a "试用" card instead. */
   | { decision: 'reject'; rule: 'plugin-manager-trial'; trialPath: string };
@@ -47,6 +49,7 @@ export function permissionRule(instanceClass: InstanceClass, request: Pick<Kerne
     if (instanceClass === 'personal') return { decision: 'reject', rule: 'plugin-manager' };
     const target = tools.parseInstallTarget?.(request.input) ?? { kind: 'other', reason: 'unparseable' };
     if (target.kind === 'other') return { decision: 'reject', rule: `plugin-manager-${target.reason}` };
+    if (target.kind === 'read-only') return { decision: 'allow', rule: 'plugin-manager-list' };
     if (ctx.workspaceRoot === undefined) return { decision: 'reject', rule: 'plugin-manager-outside-workspace' };
     const resolved = resolveWorkspacePath(target.base, target.path, ctx.workspaceRoot);
     return resolved.ok ? { decision: 'reject', rule: 'plugin-manager-trial', trialPath: resolved.path } : { decision: 'reject', rule: `plugin-manager-${resolved.reason}` };
@@ -183,6 +186,17 @@ export class KernelPermissionService {
     if (rule.decision === 'reject' && rule.rule === 'plugin-manager-trial') {
       await this.offerTrial(target, base, rule.trialPath);
       return 'reject';
+    }
+    if (rule.decision === 'allow') {
+      // An allow without its audit never takes effect (fail closed).
+      try {
+        await this.recordDecided(target.tenantId, 'system', { ...base, result: 'allow-once', by: `rule:${rule.rule}` });
+      } catch {
+        await this.append(target.tenantId, target.sessionId, 'permission.decided', { result: 'reject', by: 'audit-unavailable' }).catch(() => undefined);
+        return 'reject';
+      }
+      await this.append(target.tenantId, target.sessionId, 'permission.decided', { result: 'allow-once', by: `rule:${rule.rule}` }).catch(() => undefined);
+      return 'allow-once';
     }
     if (rule.decision === 'reject') {
       await this.recordDecided(target.tenantId, 'system', { ...base, result: 'reject', by: `rule:${rule.rule}` }).catch(() => undefined);

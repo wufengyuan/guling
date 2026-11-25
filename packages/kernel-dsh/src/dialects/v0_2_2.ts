@@ -198,10 +198,14 @@ const PACK_SHAPE = { bundleKey: ['dsh', 'bundle'] } as const;
  * the workspace); a bare name is an npm package; `file:` / `link:` specs are local directories by the same rules; `git+`, URLs and
  * tarballs are other targets.
  */
+const READ_ONLY_ACTIONS = new Set(['list_plugins', 'list_bundles']);
+
 export function parseInstallTargetV0_2_2(input: unknown): InstallTarget {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) return { kind: 'other', reason: 'unparseable' };
   const { action, target } = input as { action?: unknown; target?: unknown };
   if (typeof action !== 'string') return { kind: 'other', reason: 'unparseable' };
+  // Read-only listings of the instance's own profile (plugin rows with their load phase and startup diagnostic).
+  if (READ_ONLY_ACTIONS.has(action)) return Object.keys(input).every((k) => k === 'action' || k === 'offset' || k === 'limit') ? { kind: 'read-only' } : { kind: 'other', reason: 'unparseable' };
   if (action !== 'install_bundle') return { kind: 'other', reason: 'not-local-dir' };
   if (typeof target !== 'string' || target.length === 0 || target.length > 4096) return { kind: 'other', reason: 'unparseable' };
   // Kernel review L2: pnpm also takes local directories as `file:` / `link:` specs; their absolute form is a local

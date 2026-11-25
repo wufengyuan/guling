@@ -297,6 +297,12 @@ export interface SessionConfig {
    * `auth_tool_context` returns the turn's source to the data plane. Absent (core unit tests): the source stays in memory.
    */
   sharedTurns?: { begin(tenantId: string, sessionId: string, origin?: 'human' | 'executor'): Promise<string | void>; end(tenantId: string, sessionId: string, instanceId: string): Promise<void> };
+  /**
+   * Prototype period (GULING_DEV_DOMAIN_ONLY_EGRESS=1, compose-dev only): the model gateway lets domain-only instances use
+   * egress catalog models, so the "only domain models" label would be false — it is not shown (no `session.domain-only`
+   * notice, `domainOnly: false` in the session view). The instance's composition and the gateway's audit are unchanged.
+   */
+  devDomainOnlyEgress?: boolean;
 }
 
 const PURPOSES: Purpose[] = ['clinical', 'qc_audit', 'research'];
@@ -852,7 +858,7 @@ export class SessionService {
       // open at the time get the same event through the pipeline's interruption).
       if ('rebuilt' in acquired && acquired.rebuilt) await this.events.append(p.tenantId, record.id, 'instance.rebuilt', { reason: (acquired.rebuilt as { reason: string }).reason, quarantineDir: (acquired.rebuilt as { quarantineDir: string | null }).quarantineDir, message: '已隔离可能被插件改写的项目配置，请检查后自行恢复' });
       // Spec 039 AC7: the member sees that this session only uses in-domain models.
-      if (personalCfg !== undefined && this.pool.personalLive(p.tenantId).find((r) => r.id === instanceId)?.domainOnly === true) await this.events.append(p.tenantId, record.id, 'session.domain-only', { domainOnly: true });
+      if (personalCfg !== undefined && this.config.devDomainOnlyEgress !== true && this.pool.personalLive(p.tenantId).find((r) => r.id === instanceId)?.domainOnly === true) await this.events.append(p.tenantId, record.id, 'session.domain-only', { domainOnly: true });
       await this.mapKernelSession(instanceId, kernelSessionId, { tenantId: p.tenantId, sessionId: record.id });
       return { ...record, kernelSessionId, status: 'active', ...(plan === undefined ? {} : { presetTitle: plan.content.title, presetRevision: plan.revision ?? null }) };
     } catch (error) {
@@ -946,8 +952,9 @@ export class SessionService {
       });
       await this.events.append(p.tenantId, record.id, 'session.started', { purpose, kind: 'authoring' });
       if (acquired.rebuilt) await this.events.append(p.tenantId, record.id, 'instance.rebuilt', { reason: acquired.rebuilt.reason, quarantineDir: acquired.rebuilt.quarantineDir, message: '已隔离可能被插件改写的项目配置，请检查后自行恢复' });
-      await this.events.append(p.tenantId, record.id, 'session.domain-only', { domainOnly: true });
+      if (this.config.devDomainOnlyEgress !== true) await this.events.append(p.tenantId, record.id, 'session.domain-only', { domainOnly: true });
       await this.mapKernelSession(instanceId, kernelSessionId, { tenantId: p.tenantId, sessionId: record.id });
+      this.announceTrials(p.tenantId, record.id, instanceId, inputs.plugins ?? []);
       return { ...record, kernelSessionId, status: 'active', kind: 'authoring' };
     } catch (error) {
       if (kernelSessionId) await driver.closeSession(kernelSessionId).catch(() => undefined);
@@ -1070,6 +1077,29 @@ export class SessionService {
    * Plugin skills from the archives' reference metadata (never the profile); workspace and personal skills from the
    * read-only index in the workspace sandbox. Cleaned and truncated; cached per instance for SKILL_INDEX_CACHE_S.
    */
+  /** Authoring instance id → trial archive digests already announced to a session of that instance. */
+  private readonly announcedTrials = new Map<string, Set<string>>();
+
+  /**
+   * Prototype period: the first authoring session on an instance that now loads new trial plugins is asked, in a platform
+   * message (like an approval result), to check them the kernel's native way — `plugin_manager list_plugins` (load phase and
+   * startup diagnostic, allowed read-only in authoring) — and to tell the member; tools run only after the member asks. In DSH an
+   * installed bundle is applied live and checked in the same conversation; here the trial needs a rebuild, which ends it.
+   */
+  private announceTrials(tenantId: string, sessionId: string, instanceId: string, plugins: readonly { sha256: string; root: { name: string; version: string }; trial?: unknown }[]): void {
+    // Only once the running instance has applied its composition (a pending one does not load the trials yet).
+    if (this.pool.personalLive(tenantId).find((r) => r.id === instanceId)?.pendingComposition !== false) return;
+    const seen = this.announcedTrials.get(instanceId) ?? new Set<string>();
+    const fresh = plugins.filter((x) => x.trial !== undefined && !seen.has(x.sha256));
+    if (fresh.length === 0) return;
+    for (const x of fresh) seen.add(x.sha256);
+    if (this.announcedTrials.size >= 1024 && !this.announcedTrials.has(instanceId)) this.announcedTrials.delete(this.announcedTrials.keys().next().value!);
+    this.announcedTrials.set(instanceId, seen);
+    const names = fresh.slice(0, 8).map((x) => `${x.root.name}@${x.root.version}`).join('、');
+    const text = `[古灵试用] 创作实例已重建并加载试用插件：${names}。请只用 plugin_manager 的 list_plugins 查看这些插件的加载状态（fiberPhase 应为 active，且没有 diagnostic），并确认它们的工具出现在你的工具列表中；不要自行调用这些工具。用中文简短告诉用户结果：加载成功时列出可用的工具并询问用户是否要试用；加载失败时说明 diagnostic，并提出修改方案。`;
+    void this.deliver(tenantId, sessionId, text, 'approval').catch(() => undefined);
+  }
+
   /**
    * Spec 042 AC12: the session's instance class and domain-only flag for the workbench (Session.instanceClass /
    * domainOnly). Persisted first (security review M3): the instance row's class and the session's own `session.domain-only`
@@ -1083,7 +1113,7 @@ export class SessionService {
       const c = this.pool.instanceClassOf(s.instanceId);
       instanceClass = c === 'personal' ? 'personal' : c === 'nonprod' ? 'trial' : c === 'production' ? 'space' : null;
     }
-    const domainOnly = instanceClass === 'personal' && (s.domainOnly ?? this.pool.personalLive(s.tenantId).find((r) => r.id === s.instanceId)?.domainOnly === true);
+    const domainOnly = this.config.devDomainOnlyEgress !== true && instanceClass === 'personal' && (s.domainOnly ?? this.pool.personalLive(s.tenantId).find((r) => r.id === s.instanceId)?.domainOnly === true);
     return { instanceClass, domainOnly };
   }
 

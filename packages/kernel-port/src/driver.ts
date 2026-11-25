@@ -44,7 +44,12 @@ export type CompositionPolicy = 'baseline' | 'personal' | 'personal-no-local-too
  * a directory path and the base it is resolved against (`/` for an absolute path; `process-cwd` for a relative one, which the
  * kernel resolves against its own start directory, never the workspace — T001 E1). `other`: a closed, neutral reason.
  */
-export type InstallTarget = { kind: 'local-dir'; path: string; base: '/' | 'process-cwd' } | { kind: 'other'; reason: 'not-local-dir' | 'unparseable' };
+/**
+ * A plugin-manager request in an authoring instance: an install of a local directory (a trial request), a read-only listing
+ * of the instance's own profile (the kernel's native way to see whether a plugin loaded; answered without asking), or
+ * anything else (refused).
+ */
+export type InstallTarget = { kind: 'local-dir'; path: string; base: '/' | 'process-cwd' } | { kind: 'read-only' } | { kind: 'other'; reason: 'not-local-dir' | 'unparseable' };
 
 export interface InstanceComposition {
   policy: CompositionPolicy;

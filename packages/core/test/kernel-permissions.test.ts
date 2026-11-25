@@ -19,6 +19,14 @@ describe('REQ-APR-005 内核权限请求（core，规格 040 AC10）', () => {
     for (const bad of [req({ toolName: '' }), req({ input: 'string' }), req({ input: null }), req({ input: [1, 2] })]) expect(permissionRule('personal', bad, tools)).toMatchObject({ decision: 'reject', rule: 'unparseable' });
   });
 
+  it('REQ-APR-005 创作实例：只读的 plugin_manager 列表（本实例 profile 的加载状态）自动允许；个人实例仍拒绝', () => {
+    const authoringTools = { pluginManager: ['plugin_manager'], parseInstallTarget: (i: unknown) => ((i as { action?: string }).action === 'list_plugins' ? { kind: 'read-only' as const } : { kind: 'other' as const, reason: 'not-local-dir' as const }) };
+    const list = req({ toolName: 'plugin_manager', input: { action: 'list_plugins' } });
+    expect(permissionRule('authoring', list, authoringTools, { workspaceRoot: '/ws' })).toEqual({ decision: 'allow', rule: 'plugin-manager-list' });
+    expect(permissionRule('personal', list, authoringTools)).toEqual({ decision: 'reject', rule: 'plugin-manager' });
+    expect(permissionRule('authoring', req({ toolName: 'plugin_manager', input: { action: 'set_plugin' } }), authoringTools, { workspaceRoot: '/ws' })).toEqual({ decision: 'reject', rule: 'plugin-manager-not-local-dir' });
+  });
+
   it('REQ-APR-005 卡片去掉双向与零宽字符并标注截断', () => {
     const s = summarize({ command: 'rm‮ -rf​ /\u0007x', note: 'n'.repeat(500) })!;
     expect(s).not.toMatch(/[\u202e\u200b]/);
@@ -159,6 +167,21 @@ describe('规格 043 AC6 创作实例中的 plugin_manager（core）', () => {
     expect(permissionRule('authoring', install(`${root}/x`), atools)).toEqual({ decision: 'reject', rule: 'plugin-manager-outside-workspace' });
     // the rule name never carries the input
     for (const t of ['/etc/13800138000', '13800138000']) expect(JSON.stringify(permissionRule('authoring', install(t), atools, { workspaceRoot: root }))).not.toContain('13800138000');
+  });
+
+  it('REQ-APR-005 创作实例的只读列表请求：自动允许并审计；审计失败即拒绝', async () => {
+    const lparse = (i: unknown) => ((i as { action?: string }).action === 'list_plugins' ? { kind: 'read-only' as const } : parse(i));
+    const ltools = { pluginManager: ['plugin_manager'], parseInstallTarget: lparse };
+    const list = req({ toolName: 'plugin_manager', input: { action: 'list_plugins' } });
+    const audits: string[] = [];
+    let down = false;
+    const svc = new KernelPermissionService({ hmac: fakeHmac, store: {} as ApprovalStore, audit: { record: (e) => { if (down) throw new Error('audit down'); audits.push(`${e.type}:${String((e.after as { by?: string; result?: string }).result)}:${String((e.after as { by?: string }).by)}`); } }, appendEvent: async () => undefined, timeoutSeconds: 60 });
+    const t = { tenantId: 't', sessionId: 's', spaceId: 'sp', memberId: 'm', instanceClass: 'authoring' as const, workspaceRoot: root };
+    expect(await svc.handle(t, list, ltools, new AbortController().signal)).toBe('allow-once');
+    expect(audits).toEqual(['kernel.permission-decided:allow-once:rule:plugin-manager-list']);
+    down = true;
+    expect(await svc.handle(t, list, ltools, new AbortController().signal)).toBe('reject');
+    expect(await svc.handle({ ...t, instanceClass: 'personal' as const }, list, ltools, new AbortController().signal)).toBe('reject');
   });
 
   it('REQ-APR-005 个人实例中 plugin_manager 仍一律拒绝', () => {

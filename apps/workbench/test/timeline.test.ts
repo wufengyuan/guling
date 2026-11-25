@@ -170,3 +170,19 @@ describe('规格 049 安全审查 L1 审核项失效的通知', () => {
     expect(stopped.notices.map((n) => n.text).at(-1)).toBe('审核项已失效，创作实例已停止');
   });
 });
+
+describe('原型期：规则自动允许的只读请求', () => {
+  it('marks the instance-reported request a rule allowed (no approval card)', () => {
+    seq = 0;
+    const t = reduceEvents([
+      ev({ type: 'session.started', purpose: 'clinical' }),
+      ev({ type: 'user.message', text: 'x' }),
+      ev({ type: 'permission.requested', toolName: 'plugin_manager', summary: 'action: list_plugins', reportedBy: 'instance' }),
+      ev({ type: 'permission.decided', result: 'allow-once', by: 'rule:plugin-manager-list' }),
+      ev({ type: 'permission.requested', toolName: 'plugin_manager', summary: 'action: set_plugin', reportedBy: 'instance' }),
+      ev({ type: 'permission.decided', result: 'reject', by: 'rule:plugin-manager-not-local-dir' }),
+    ]);
+    const steps = t.turns[0]!.steps.filter((s) => s.kind === 'permission');
+    expect(steps.map((s) => (s.kind === 'permission' ? s.autoAllowed === true : null))).toEqual([true, false]);
+  });
+});

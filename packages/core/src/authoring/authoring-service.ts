@@ -28,6 +28,20 @@ export interface AuthoringSessionRef {
   status: string;
 }
 
+/** Why a trial was rejected, in words the agent can act on (codes are fixed identifiers; no content of the draft). */
+const TRIAL_CODE_HINTS: Record<string, string> = {
+  'icon-unsafe': '图标不合规：SVG 只允许 svg、g、path、rect、circle、ellipse、line、polyline、polygon、title、desc、defs、linearGradient、radialGradient、stop 元素（不能用 text、image、style、script），属性中不能有 url()（#引用除外）、data:、javascript: 与字符引用；PNG 只能含 IHDR、PLTE、IDAT、IEND、tRNS 块，边长 ≤ 1024',
+  'sensitive-root': '包名、版本或文件中命中了敏感数据规则（例如手机号、身份证号）：请只用合成示例数据',
+  'pack-dependency-unavailable': '依赖不在内部包源中：请去掉该依赖，或只用内部包源已有的包',
+  'pack-forbidden-file': '目录中有不允许打包的文件（例如 .csv 等数据文件）',
+  'pack-failed': '打包失败：请检查 package.json（name、version、files、exports）是否完整',
+};
+export function trialRejectedNotice(codes: readonly string[]): string {
+  const shown = [...new Set(codes)].slice(0, 8);
+  const lines = shown.map((c) => `- ${c}：${Object.hasOwn(TRIAL_CODE_HINTS, c) ? TRIAL_CODE_HINTS[c] : '见草稿面板中的说明'}`);
+  return `[古灵试用] 你请求试用的插件没有通过打包或入库扫描，没有加入试用集：\n${lines.join('\n')}\n请按上面的原因修改后，再次用 plugin_manager install_bundle 请求试用。`;
+}
+
 export interface AuthoringPorts {
   /** Creates the authoring session (SessionService: instance class authoring, the space's default purpose). */
   createSession(p: Principal, spaceId: string): Promise<{ sessionId: string; instanceId: string; purpose: string }>;
@@ -48,6 +62,11 @@ export interface AuthoringPorts {
   kernelPreps: readonly ProfilePreparation[];
   consumeTrialRequest(tenantId: string, sessionId: string, requestId: string, path: string): boolean;
   appendEvent(tenantId: string, sessionId: string, type: string, payload: Record<string, unknown>): Promise<unknown>;
+  /**
+   * Prototype period: tells the agent of the authoring session that requested a trial why the trial failed (fixed text with
+   * the rejection codes only; delivered like an approval result). Absent: the drafts panel is the only place.
+   */
+  notifyAgent?(tenantId: string, sessionId: string, text: string): Promise<unknown>;
   /** Read-only index of plugin directories in the instance's workspace (workspace sandbox `index-plugins`). */
   indexPlugins(tenantId: string, instanceId: string): Promise<{ dirs: { path: string; name: string; version: string }[]; partial: boolean }>;
   /** The member's authoring instance in the space (live), if any. */
@@ -367,6 +386,7 @@ export class AuthoringService {
     await this.drafts.reject(p.tenantId, p.memberId, id, codes, this.redactList(details), findings.map((f) => ({ package: f.package, location: f.location, path: f.location === 'path' || this.ports.sensitive(f.path) ? '<redacted-path>' : f.path.slice(0, 512), rule: f.rule, count: f.count })));
     await this.protect({ type: 'authoring.draft-decided', tenantId: p.tenantId, actor: 'system', target: id, after: { draftId: id, outcome: 'rejected', codes, findings: findings.length } });
     await this.emit(s, { draftId: id, state: 'rejected', phase: 'done', purpose, codes });
+    if (purpose === 'trial') await this.ports.notifyAgent?.(p.tenantId, s.id, trialRejectedNotice(codes)).catch(() => undefined);
   }
 
   private async run(p: Principal, s: AuthoringSessionRef, id: string, path: string, purpose: 'trial' | 'submit', submit: { entry: { title: string; description: string; categories: string[]; labels: string[] }; reviewer: string } | undefined): Promise<void> {

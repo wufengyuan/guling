@@ -47,7 +47,7 @@ export interface TurnApproval {
 export type Step =
   | { kind: 'tool'; toolCallId: string }
   /** Spec 042 AC11: a forwarded request carries its approval id (card in the conversation); others were refused. */
-  | { kind: 'permission'; title: string; at: string; approvalId?: string; toolName?: string; summary?: string; reportedBy?: 'instance' }
+  | { kind: 'permission'; title: string; at: string; approvalId?: string; toolName?: string; summary?: string; reportedBy?: 'instance'; autoAllowed?: boolean }
   | { kind: 'approval'; approvalId: string }
   /** A decision whose tool call is not (yet) in the timeline. */
   | { kind: 'pep'; tool: string; server?: string; pep: PepView; at: string }
@@ -325,10 +325,16 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
       case 'plugin.revoked':
         t.notices.push({ seq: e.seq, type: e.type, text: `插件「${e.entryTitle}」${e.versionLabel} 已被安全撤回，个人实例将停止，本会话随后中断`, at: e.at });
         break;
-      case 'permission.decided':
+      case 'permission.decided': {
         if (e.approvalId !== undefined) t.approvalOutcomes.set(e.approvalId, e.result);
+        // A rule's automatic allow (authoring: read-only plugin-manager listing) marks the request it answered.
+        else if (e.result === 'allow-once') {
+          const step = current()?.steps.findLast((s) => s.kind === 'permission' && s.approvalId === undefined);
+          if (step?.kind === 'permission') step.autoAllowed = true;
+        }
         t.hidden.push({ seq: e.seq, type: e.type, at: e.at });
         break;
+      }
       case 'workspace.quarantined':
       case 'instance.preparing':
         t.hidden.push({ seq: e.seq, type: e.type, at: e.at });

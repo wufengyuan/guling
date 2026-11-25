@@ -328,7 +328,7 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
               if (step.approvalId !== undefined && props.renderPermission !== undefined) return <div key={`p-${step.at}`}>{props.renderPermission(step)}</div>;
               return (
                 <div key={`p-${step.at}`} className="gl-step">
-                  <Tag color="error">{zh.permissionRejected}</Tag>
+                  {step.autoAllowed === true ? <Tag color="success">{zh.permissionAutoAllowed}</Tag> : <Tag color="error">{zh.permissionRejected}</Tag>}
                   <span className="gl-meta">{step.title}</span>
                 </div>
               );

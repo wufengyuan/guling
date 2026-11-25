@@ -87,8 +87,15 @@ describe('规格 043 AC6 plugin_manager 的参数解析', () => {
     for (const target of ['echo', '@guling-e2e/authored-echo@1.0.0', 'git+https://example.invalid/x.git', 'https://example.invalid/x.tgz', 'github:org/repo']) {
       expect(parse({ action: 'install_bundle', target }), target).toEqual({ kind: 'other', reason: 'not-local-dir' });
     }
-    for (const action of ['list_plugins', 'list_bundles', 'set_plugin', 'set_bundle', 'remove_bundle', 'list_version_exemptions', 'set_version_exemption']) {
+    for (const action of ['set_plugin', 'set_bundle', 'remove_bundle', 'list_version_exemptions', 'set_version_exemption']) {
       expect(parse({ action, target: '/ws/x' }), action).toEqual({ kind: 'other', reason: 'not-local-dir' });
+    }
+    // Read-only listings of the instance's own profile (load phase and startup diagnostic): only action, offset, limit.
+    for (const action of ['list_plugins', 'list_bundles']) {
+      expect(parse({ action }), action).toEqual({ kind: 'read-only' });
+      expect(parse({ action, offset: 0, limit: 25 }), action).toEqual({ kind: 'read-only' });
+      expect(parse({ action, target: '/ws/x' }), action).toEqual({ kind: 'other', reason: 'unparseable' });
+      expect(parse({ action, registry: 'https://example.invalid/' }), action).toEqual({ kind: 'other', reason: 'unparseable' });
     }
     for (const bad of [null, 'install_bundle', [], {}, { action: 7 }, { action: 'install_bundle' }, { action: 'install_bundle', target: '' }, { action: 'install_bundle', target: 'x'.repeat(5000) }]) {
       expect(parse(bad), JSON.stringify(bad)?.slice(0, 40)).toEqual({ kind: 'other', reason: 'unparseable' });

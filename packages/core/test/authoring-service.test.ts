@@ -6,7 +6,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { fakeTenantHmac } from './fakes.ts';
-import { AuthoringService, DomainError, type AuditEvent, type AuthoringPorts, type DraftStore, type DraftView, type IntakeReport, type Principal, type ReportPackage, type Triple } from '../src/index.ts';
+import { AuthoringService, DomainError, trialRejectedNotice, type AuditEvent, type AuthoringPorts, type DraftStore, type DraftView, type IntakeReport, type Principal, type ReportPackage, type Triple } from '../src/index.ts';
 
 const T = '11111111-1111-4111-8111-111111111111';
 const M = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -97,6 +97,7 @@ function setup(o: { pack?: AuthoringPorts['pack']; scan?: AuthoringPorts['scan']
   const logs: Record<string, unknown>[] = [];
   const submitted: unknown[] = [];
   const resets: string[] = [];
+  const notices: { sid: string; text: string }[] = [];
   const ports: AuthoringPorts = {
     createSession: async () => ({ sessionId: S, instanceId: 'pa-1', purpose: 'research' }),
     session: async (_p, id) => (id === S ? { id: S, tenantId: T, memberId: o.owner ?? M, spaceId: SPACE, instanceId: 'pa-1', kind: 'authoring', status: 'active' } : undefined),
@@ -114,6 +115,7 @@ function setup(o: { pack?: AuthoringPorts['pack']; scan?: AuthoringPorts['scan']
     authoringInstance: async () => 'pa-1',
     preparing: () => o.preparing === true,
     reset: async (_t, _m, _s, i) => void resets.push(i),
+    notifyAgent: async (_t, sid, text) => void notices.push({ sid, text }),
   };
   const svc = new AuthoringService({ hmac: o.hmac ?? fakeTenantHmac,
     ports,
@@ -132,7 +134,7 @@ function setup(o: { pack?: AuthoringPorts['pack']; scan?: AuthoringPorts['scan']
   const settle = async () => {
     while (svc.tasks.size > 0) await Promise.all(svc.tasks);
   };
-  return { svc, drafts, audits, events, recomposed, logs, submitted, settle, resets };
+  return { svc, drafts, audits, events, recomposed, logs, submitted, settle, resets, notices };
 }
 
 describe('规格 043 AC8 / AC9 创作服务（core）', () => {
@@ -202,6 +204,18 @@ describe('规格 043 AC8 / AC9 创作服务（core）', () => {
     await u.settle();
     expect(u.drafts.rows.get(d2.id)).toMatchObject({ state: 'rejected', codes: ['intake-unavailable'] });
     expect(u.drafts.rows.get(d2.id)!.chunks).toBeUndefined();
+    // Prototype period: the requesting session's agent learns why (fixed text, codes only).
+    expect(s.notices).toEqual([{ sid: S, text: expect.stringContaining('pack-outside-workspace') }]);
+    expect(u.notices[0]!.text).toContain('[古灵试用]');
+  });
+
+  it('原型期：试用被拒的原因告诉创作会话的 agent（图标不合规给出可用元素）', () => {
+    const t = trialRejectedNotice(['icon-unsafe', 'icon-unsafe']);
+    expect(t).toContain('icon-unsafe：图标不合规');
+    expect(t).toContain('不能用 text');
+    expect(t.match(/icon-unsafe/g)).toHaveLength(1);
+    expect(trialRejectedNotice(['x-unknown'])).toContain('x-unknown：见草稿面板中的说明');
+    expect(trialRejectedNotice(['constructor'])).toContain('constructor：见草稿面板中的说明');
   });
 
   it('REQ-PLG-005 只有本人的创作会话可用；路径须在工作区内', async () => {

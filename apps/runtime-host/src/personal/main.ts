@@ -51,7 +51,11 @@ const host = await startPersonalHost({
   },
   port: Number(env.PORT ?? 7070),
   host: env.HOST ?? '0.0.0.0',
-  connMax: Number(env.RELAY_CONN_MAX ?? 16),
+  connMax: (() => {
+    const n = Number(env.RELAY_CONN_MAX ?? 16);
+    if (!Number.isInteger(n) || n < 1 || n > 256) throw new Error('RELAY_CONN_MAX must be an integer 1–256');
+    return n;
+  })(),
   dpRpm: (() => {
     const n = Number(env.RELAY_DP_RPM_PER_INSTANCE ?? 600);
     if (!Number.isInteger(n) || n < 1 || n > 100_000) throw new Error('RELAY_DP_RPM_PER_INSTANCE must be a positive integer');

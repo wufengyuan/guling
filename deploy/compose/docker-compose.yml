@@ -354,6 +354,8 @@ x-runtime-personal-env: &runtime-personal-env
   GULING_CRYPTO: ${GULING_CRYPTO:-intl}  # 规格 021 AC18：阶段 9 服务在读密钥与监听之前核对套件（第一部分只接受 intl）
   HOST_CLASS: personal
   MAX_INSTANCES: "4"
+  # 每个实例经中继的并发连接上限（缺省 16）：每个会话常驻约 4 条 MCP 流（每个挂载一条），16 只够 4 个会话；开发栈放宽到 64。
+  RELAY_CONN_MAX: "64"
   HOST_DATA_BUDGET_MIB: "2048"
   DEV_QUOTA_CAP_MIB: "512"
   PERSONAL_FORM: dev
@@ -436,7 +438,8 @@ services:
   # WORM 归档存储（规格 018，T001：4.53 通过全部对象锁探针，按摘要锁定）。master / volume / filer 只绑定 127.0.0.1，只有 S3 网关
   # 绑定 0.0.0.0；18333（S3 gRPC IAM 缓存端口）无法关闭、与 8333 同绑定，由只含 archiver 与 dev-ports 的 internal 网络约束（冒烟例外）。
   seaweedfs:
-    image: chrislusf/seaweedfs:4.53@sha256:ccad23e18639c8b98cee17e7100b95830a06077b56d8e5b006d6dcf8ec5e94a0
+    # 按摘要锁定；本机只有同一摘要的按标签副本时（例如经镜像源拉取），tools/stack 核对其 RepoDigests 后改用本地标签，不联网拉取。
+    image: ${SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.53@sha256:ccad23e18639c8b98cee17e7100b95830a06077b56d8e5b006d6dcf8ec5e94a0}
     command: ["server", "-dir=/data", "-s3", "-s3.config=/etc/seaweedfs/s3.json", "-s3.allowDeleteBucketNotEmpty=false", "-s3.autoCreateBucket=false", "-s3.iam=false", "-s3.port.iceberg=0", "-s3.port.lance=0", "-ip=127.0.0.1", "-ip.bind=127.0.0.1", "-s3.ip.bind=0.0.0.0", "-master.volumeSizeLimitMB=256", "-volume.max=8"]
     user: "1000:1000"
     volumes:
@@ -1396,6 +1399,7 @@ services:
       DATA_RUNNER_CERT_FILE: /run/secrets/data_server_cert
       DATA_RUNNER_KEY_FILE: /run/secrets/data_server_key
       GULING_DEPLOYMENT: compose-dev
+      GULING_DEV_DOMAIN_ONLY_EGRESS: ${GULING_DEV_DOMAIN_ONLY_EGRESS:-0} # 与 model-gateway 同一开关：打开时界面不显示"本会话只使用域内模型"（只影响显示）
       GULING_DEV_DATA_CARVEOUT: "1" # 仅开发 compose：DATA_ALWAYS_DENY 不含 dsnet-*（其他形态出现即拒绝启动）
       DATA_ALWAYS_DENY: ${DATA_ALWAYS_DENY:-}
       # 规格 022：后端名称（目录校验、可能出域、listModelBackends）与 preset / 数据工具元数据的监督复核

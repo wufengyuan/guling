@@ -120,6 +120,7 @@ export const zh = {
   showAll: '显示全部事件',
   tool: { pending: '等待', in_progress: '执行中', completed: '完成', failed: '失败' } as Record<string, string>,
   permissionRejected: '内核权限请求已拒绝',
+  permissionAutoAllowed: '只读请求已自动允许',
   authoring: {
     trialRequested: '请求试用工作区插件',
     label: '创作（仅你可见）',

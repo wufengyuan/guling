@@ -256,6 +256,8 @@ export interface RuntimeConfig {
   workspaceRoot: string;
   /** The data plane's MCP endpoint, `http(s)://host[:port]/mcp` (spec 010); mounts are `${toolBusUrl}/i/<instance>`. */
   toolBusUrl: string;
+  /** Prototype period: GULING_DEV_DOMAIN_ONLY_EGRESS=1 (compose-dev only) — the "only domain models" label is not shown. */
+  devDomainOnlyEgress?: boolean;
   /** Base URL of the data plane's internal API (write execution). */
   dataPlaneInternalUrl: string;
   /** Server's Ed25519 private key (PEM): signs internal tokens to the data plane. */
@@ -804,6 +806,7 @@ export function composeServices(
       toolBusUrl: runtime.toolBusUrl,
       // Spec 024 security review M1: shared-instance turns are written too (auth_tool_context returns their source).
       sharedTurns: new PgTurnMarkers(db),
+      ...(runtime.devDomainOnlyEgress === true ? { devDomainOnlyEgress: true } : {}),
       ...(runtime.nonprod === undefined ? {} : { toolBusUrlNonprod: runtime.nonprod.toolBusUrl }),
       ...(runtime.presets?.trialSessionTtlHours !== undefined ? { trialSessionTtlHours: runtime.presets.trialSessionTtlHours } : {}),
       // Spec 039: interactive sessions on personal instances; none configured → 503 (the test runner keeps shared ones).
@@ -1158,6 +1161,7 @@ export function composeServices(
       }),
       consumeTrialRequest: (tenantId, sessionId, requestId, path) => kernelPermissions.consumeTrialRequest(tenantId, sessionId, requestId, path),
       appendEvent: (tenantId, sessionId, type, payload) => sessions.events.append(tenantId, sessionId, type, payload),
+      notifyAgent: (tenantId, sessionId, text) => sessions.deliver(tenantId, sessionId, text, 'approval'),
       indexPlugins: async (tenantId, instanceId) => {
         const live = pool.personalLive(tenantId).find((r) => r.id === instanceId && r.instanceClass === 'authoring');
         if (live === undefined || personalHosts?.indexPlugins === undefined) throw new DomainError('unavailable', '创作实例未运行', { publicCode: 'authoring-unavailable' });

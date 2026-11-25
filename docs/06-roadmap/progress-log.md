@@ -2,7 +2,13 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
-## 2026-11-25 · 原型期：开发栈接入真实 Claude（对话创作插件与运行）
+## 2026-11-26 · 原型期：创作插件的加载失败可见、试用原因告诉 agent、若干修复
+
+- **`@deepseek-ai/dsh-tools` 不是解析问题**：DSH 的运行时解析器把安装树的全部传递依赖（含 dsh-tools）作为 installation 条目，对 profile 内的插件按名路由（`dsh-app-boot` profile-resolution）；ADR-0045 / kernel-surface 早已实测"装进 profile 的组合包能解析 `import '@deepseek-ai/dsh-tools'`"。上次插件没注册工具，是插件自己的 `output.schema` 用了值 DSL 不支持的 `required`，`defineTool` 抛错（用仓库内 dsh-tools 0.2.2-rc.1 复现），在 DSH 里同样失败；Claude 当时"缺依赖"的诊断不对。不需要改解析。
+- **加载失败可见（DSH 原生方式）**：创作实例中 `plugin_manager` 的只读列表（`list_plugins`、`list_bundles`，只允许 action / offset / limit）自动允许并审计（审计失败即拒绝；个人实例仍一律拒绝）——DSH 的列表带每个插件的 `fiberPhase` 与启动 `diagnostic`。试用插件加载后的第一个创作会话收到一条平台消息，请 agent 只用 list_plugins 核对加载状态并告诉用户（不自行调用工具）。界面上该步骤显示"只读请求已自动允许"。插件页与试用卡片上的加载状态未做（古灵侧没有不解析实例输出就能取得加载状态的通道）。
+- **试用被拒的原因告诉 agent**：试用草稿被拒时，向发起会话投递固定文本 + 原因码（`icon-unsafe` 附允许的 SVG 元素等说明）；实测 agent 收到后自行改掉了 `<text>` 并重新请求试用。
+- **其他**：个人宿主中继每实例连接上限 16 → 64（`RELAY_CONN_MAX`，校验 1–256）；开发开关打开时不再显示"本会话只使用域内模型"（server 读同一开关，只影响显示）；seaweedfs 按摘要锁定的镜像在本机只有同摘要的按标签副本时，tools/stack 核对 RepoDigests 后改用本地镜像 id（手工设置的变量必须带锁定摘要），`pnpm stack:up --no-build` 离线可用。安全审查一次：无高；中 M1（平台消息让 agent 自行调用未审工具）已改为只列状态；低 L1（去掉 list_version_exemptions）、L2、L3（用镜像 id）、L4、L6 已修，L5（开关打开时改显示"开发模式：可能使用域外模型"）、L7、平台消息回合记为 human 来源记待办。
+- **验证（无纠正追问）**：同一句"帮我做一个插件：输入一段文字，返回字数统计"——第一次试用因 `<text>` 图标被拒，agent 收到原因后自行修复，第二次扫描通过；重建后新创作会话里 agent 用 list_plugins 确认插件 active、无 diagnostic、工具已出现。但 Claude 这次仍按 Creator 模板做了"输入框装饰"客户端部分（同时也有 Host 工具）；古灵工作台不渲染 DSH 客户端 UI 插件，这一项与"DSH 支持的古灵都支持"不符，需要另立规格（规格 051 正在做插件应用）。
 
 - **端点**：用户提供的 Anthropic 兼容网关 `https://gate.zivodigital.cloud`（第三方中转，非官方端点）同时提供 OpenAI 兼容的 `/v1/chat/completions`（流式与工具调用均实测可用），所以模型网关不需要新的后端类型；在 `deploy/compose/model-backends.json` 登记出域后端 `claude-gate`（`openai-compatible`、`egress: true`、`auth: tenant`）。密钥只经 `pnpm secrets:model-key put` 写入 OpenBao（两个演示租户各一份，`kv/guling/<租户>/models/claude-gate`），目录条目只存 key_ref。可用模型 id：`claude-sonnet-4-5`、`claude-sonnet-4-6`、`claude-opus-4-7`、`claude-sonnet-5`（另有列表中的其他 id，未逐一试）；演示用 `claude-sonnet-4-6`（`CLAUDE_MODEL` 可改）。
 - **开发开关（只在 compose-dev）**：`GULING_DEV_DOMAIN_ONLY_EGRESS=1`（本地 `deploy/compose/.env`，compose 缺省 0）让只用域内模型的实例（创作实例、含数据插件的个人实例）使用出域目录模型；其余规则不变（租户出域开关、模型白名单、密钥、L3、EgressGuard 规则、监督复核、别名），每次先审计 `egress.domain-only-override`，`model.requested` 带 `override`。`GULING_DEPLOYMENT` 不是 `compose-dev` 或没有 `GULING_DEV_BUILD=1` 时网关拒绝启动。安全审查（一次）：无高；中 M1（本地栈监督是脚本化的，真正过滤的只有标识规则 → 启动告警与 compose 注释写明"只用于全合成数据的栈，接入真实数据源前必须关闭"）、中 M2（第三方中转端点登记在受控文件中 → 本条记录供应方与理由：用户指定、只用于本地开发栈、只发合成数据）；低 L1（开关打开且出域关闭时补审计改投）、L2（L3 拒绝先于开关审计）已修，L3（只靠环境变量判定形态）、L4（目录行读两次）记待办。
