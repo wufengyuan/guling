@@ -1,5 +1,5 @@
 {
-  "comment": "SHA-512 of every extracted file (runsc and gvisor-bin/*), per architecture, recorded from the signature- and SHA-512-verified .deb (spec 039 security review M3). The plugin runner's gvisor stage, the personal host image stage and the personal launcher at start compare against these; an architecture without an entry fails closed (amd64: record on the first amd64 build, review the diff).",
+  "comment": "SHA-512 of every extracted file (runsc and gvisor-bin/*), per architecture, recorded from the signature- and SHA-512-verified .deb (spec 039 security review M3). The plugin runner's gvisor stage, the personal host image stage and the personal launcher at start compare against these; an architecture without an entry fails closed (amd64 recorded 2026-11-26 on the first amd64 build: the verified .deb extracted on the build server with dpkg and independently on a second machine with bsdtar, identical).",
   "arm64": [
     "627552b5368d51a576c4a571fc2a6584524bf700c9c094a9d7103fef32125b1b8c04327cf8779238608ccd16e569ef1671d16ec353fb1b18d9d76560352cf803  gvisor-bin/checkpointgofer",
     "6a7a82e9c566eb7e5dd1181fc2eede3016b7fadc1ae0dcbb6654818902485a60f31e655cfba484bde0c87383df7e898ff7c60102d8b728176fe77b1cc2af86ba  gvisor-bin/gvisor-proc-umounter",
@@ -8,6 +8,15 @@
     "f778f0d838baf73f33377c64a1358991b3711af07fe60f7f0ec02bfcf7c9b4011e71b9596633be24991798fa26ec16f526bea0f250ff0786f38cb7a45451cfc4  gvisor-bin/runsc-fd-parking",
     "c845bc785f459d56649986d5e692be764fdb1ffa540a44c4ac334a645d277ce17fd3a7cfd81434e82fd1101a12624b28e63b91dac9802f71b77d3cbfaa9546e7  gvisor-bin/runsc-metric-server",
     "d289a5801a88b2c4e94c9b1259f3fc9c957abc56126ad2125426bc358d47fa34fd90ed1bf43e6437e40dace4f210f39473eff96a6f7633b19b6994d4669f0288  runsc"
+  ],
+  "amd64": [
+    "a645f38d062228031213cf9b3e590d71774a05a0809824e89d74606a15edfe58a081bfd16ea177654f0b1fbf3e01d509de0ca4ea1fc20c061ad9bc8d32590745  gvisor-bin/checkpointgofer",
+    "d921da15d7c1822ebf5a3e0753854e2ff96533e37673ed624f71493a2a805acce9d2d9fa1538b47c7673cd813e6f3fe1a224640ec0ec8ec2f034ef58abb94892  gvisor-bin/gvisor-proc-umounter",
+    "e634bd1ad061072f409f5445bf05df293d674dfbf62219b573cc26c1f27180c0f6c2d0013e5585e450af5b03362e2166e1273c2107924de35fe44e2b9bdff0b2  gvisor-bin/gvisor-sentry-prewarmer",
+    "2e30fb09fa43a5703c95f86feb785440a0770ae3697b3957392fbddabc063d3c276fc2fc561d05c98ecc726f20cd889380969916121d09e768c8f55e7d944b68  gvisor-bin/gvisor_sentry",
+    "bdcb8034e31250379e24e40399b62c66be88318d969c462fe065a8a785c83d3a638214685ae04d7ee09f7a66695f6381635f989271ad8f0a23ee6e08040b3454  gvisor-bin/runsc-fd-parking",
+    "ffedfd380873f54a772e56516dac4e9fd842eb1abe30a85532f068ef3d7aebbe50a111b852266589c2bc115b11fcefb96a1ef32875aaca3a68d0e87fa0ee1151  gvisor-bin/runsc-metric-server",
+    "2c0a480d677b8802667e50353e29f26884cd48a20a5edfa4b0e05ad66799fa36916f5fad676016b8f872c327859061544f22b996f01bfdf9a618a22ac243e31a  runsc"
   ],
   "version": "release-20261102.0"
 }
