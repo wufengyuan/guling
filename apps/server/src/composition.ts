@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { executorModelRouting, KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
 import {
   ACCESS_POLICY,
+  PluginAppService,
   classifyModelDomain,
   ExecutorService,
   routeInDomain,
@@ -1117,6 +1118,37 @@ export function composeServices(
     paused: () => !formatsMatch,
   });
   if (intakeWorker !== undefined) pickIntakeHost = () => intakeWorker.pickHost();
+  // Spec 051: DSH plugin apps — browser modules from the instance's current-generation archives (definer function), read in
+  // the intake host's read-file sandbox (the server never unpacks); HTTP to plugin Host routes through the app tunnel.
+  const pluginAppHosts = personalHosts as { appHttp?: HttpPersonalHosts['appHttp'] } | undefined;
+  const pluginApps = runtime.personal === undefined ? undefined : new PluginAppService({
+    session: async (p, sessionId) => {
+      const s = await sessions.get(p, sessionId);
+      return { id: s.id, status: s.status, tenantId: s.tenantId, memberId: s.memberId, instanceId: s.instanceId };
+    },
+    instanceClass: (instanceId) => pool.instanceClassOf(instanceId),
+    hostOf: async (tenantId, instanceId) => pool.personalLive(tenantId).find((r) => r.id === instanceId)?.host,
+    currentArchives: async (tenantId, instanceId) => (await preparationStore?.latestOk(tenantId, instanceId))?.plugins.map((x) => ({ sha256: x.sha256, name: x.name })),
+    catalog: (tenantId) => tx.inTenant(tenantId, () => marketRepo.catalog(tenantId)),
+    archive: (tenantId, instanceId, sha256) => tx.inTenant(tenantId, () => marketRepo.pluginAppArchive(tenantId, instanceId, sha256)),
+    visible: (tenantId, instanceId, sha256) => tx.inTenant(tenantId, () => marketRepo.pluginAppVisible(tenantId, instanceId, sha256)),
+    ...(intakeHost === undefined
+      ? {}
+      : {
+          readFile: async (archive: Buffer, pkg: { name: string; version: string }, path: string) => {
+            const hostId = pickIntakeHost() ?? intakeHost.hosts()[0]?.hostId;
+            if (hostId === undefined) throw new Error('no intake host');
+            const job = `pa-${crypto.randomUUID()}`;
+            try {
+              return await intakeHost.readFile(hostId, { job, archive, package: pkg, path });
+            } finally {
+              await intakeHost.done(hostId, job).catch(() => undefined);
+            }
+          },
+        }),
+    ...(pluginAppHosts?.appHttp === undefined ? {} : { appHttp: (hostId: string, instanceId: string, r: Parameters<HttpPersonalHosts['appHttp']>[2]) => pluginAppHosts.appHttp!.call(personalHosts, hostId, instanceId, r) }),
+    audit,
+  });
   // Spec 043: the authoring service (packing on the instance's host, scanning on an intake host, decision on the server).
   const authoringKernel = (kernelVersion: string) => kernels.resolve(kernelVersion, 'personal')?.adapter;
   const authoring = new AuthoringService({ hmac: envelope.hmac,
@@ -1392,6 +1424,7 @@ export function composeServices(
       approvals,
       dataPlugins: dataPluginService,
       installsAdmin: new InstallsAdmin({ repo: new PgAdminInstallsRepository(db), market: marketRepo, tx }),
+      ...(pluginApps === undefined ? {} : { pluginApps }),
       kernelPermissions,
       credentials,
       instructions: new InstructionService(instructionStore, { audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),

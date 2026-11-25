@@ -216,6 +216,16 @@ export class HttpPersonalHosts implements PersonalHosts {
     await res.body?.cancel();
   }
 
+  /** Spec 051: one plugin-app HTTP request through the instance's app tunnel; the envelope's shape is checked strictly. */
+  async appHttp(hostId: string, instanceId: string, r: { method: string; path: string; headers: Record<string, string>; bodyBase64: string }): Promise<{ status: number; headers: [string, string][]; bodyBase64: string }> {
+    const res = await this.call(hostId, 'POST', `/instances/${id(instanceId)}/app-http`, r, 70_000);
+    if (res.status !== 200) return this.fail(res, 'app-http');
+    const v = JSON.parse(await boundedText(res, 48 * 1024 * 1024, 'app-http')) as { status?: unknown; headers?: unknown; bodyBase64?: unknown };
+    const okHeaders = Array.isArray(v.headers) && v.headers.length <= 256 && v.headers.every((h) => Array.isArray(h) && h.length === 2 && typeof h[0] === 'string' && typeof h[1] === 'string');
+    if (typeof v.status !== 'number' || !okHeaders || typeof v.bodyBase64 !== 'string') throw new PersonalHostError('unavailable', 'app-http: bad response');
+    return { status: v.status, headers: v.headers as [string, string][], bodyBase64: v.bodyBase64 };
+  }
+
   /** Spec 044 AC10 (security L6): replaces the instance's exact data mount path list on its relay. */
   async putDataMounts(hostId: string, instanceId: string, paths: readonly string[]): Promise<void> {
     const res = await this.call(hostId, 'PUT', `/instances/${id(instanceId)}/data-mounts`, { paths });

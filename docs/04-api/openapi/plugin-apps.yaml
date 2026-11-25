@@ -1,0 +1,160 @@
+openapi: 3.1.0
+info:
+  title: 古灵 DSH 插件应用接口（插件界面模块与插件 Host 路由）
+  version: 0.1.0
+  description: |
+    规格 051（原型期）。让为 DSH 写的插件原样运行：右侧"开始"页的磁贴、插件自己的界面（`package.json` 的 `dsh.client` 与
+    `exports["./client"]`）、以及界面经插件 Host 部分注册的 `ctx.webServer` 路由调用的后端。认证、错误结构与中文消息同 `internal.yaml`
+    （HttpOnly Cookie `guling_session`；错误统一为 `Error`）。单独成文件以免与其他规格对 `internal.yaml` 的改动交叉。
+
+    **执行位置**：插件界面模块只在工作台的沙箱 iframe（`/plugin-frame/`，不透明源，只 `allow-scripts`）中执行，从不在古灵源中执行；
+    iframe 读不到 Cookie，不能直接请求本接口——它经 `postMessage` 交给工作台，由工作台以本人的 Cookie 调用 `fetchPluginApp`。
+
+    **授权**：只对会话本人且仍能进入该空间时可见，其他人（含同空间成员与管理员）一律 404。会话的实例须为个人或创作实例；应用须是该实例
+    **当前代**（最近一次成功准备）插件集中带界面模块（入库提示 `dsh-client`）的插件。没有应用的会话返回空清单。
+
+    错误码：400 `invalid`、`plugin-app-request-invalid`；401 未登录；404 `not-found`（会话）、`plugin-app-not-found`、`plugin-app-no-module`；
+    413 `plugin-app-too-large`（界面模块超过 1 MiB）；429 `rate-limited`（每成员每分钟 600 次请求）；
+    503 `plugin-app-unavailable`（读文件沙箱不可用）、`plugin-app-instance-stopped`（实例未运行）、`plugin-app-backend-unavailable`（插件后端无响应、超时或响应过大）、
+    `audit-unavailable`（打开界面的审计写入失败，界面不交出）。
+servers:
+  - url: /
+security:
+  - cookieAuth: []
+tags:
+  - name: plugin-apps
+    description: DSH 插件应用（规格 051）
+paths:
+  /api/sessions/{sessionId}/plugin-apps:
+    get:
+      operationId: listPluginApps
+      x-req: [REQ-PLG-001, REQ-CH-008]
+      x-authz: []
+      tags: [plugin-apps]
+      summary: 会话所在实例中带界面模块的插件（右侧"开始"页的插件应用）
+      description: 会话实例当前代插件集中，入库提示含 `dsh-client` 的插件（按标题排序；按实例缓存 15 s）。不是个人或创作实例的会话返回空清单。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: 插件应用清单
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [apps]
+                properties:
+                  apps: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/PluginApp' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/sessions/{sessionId}/plugin-app-module:
+    get:
+      operationId: getPluginAppModule
+      x-req: [REQ-PLG-001, REQ-AUD-001]
+      x-authz: []
+      tags: [plugin-apps]
+      summary: 插件的界面模块源码（只交给工作台的沙箱 iframe 执行）
+      description: |
+        取自该会话实例当前代中该插件的审核归档：server 以定义者函数 `plugin_app_archive` 取回归档（须属于该实例当前代且对本租户仍可见），
+        在入库宿主的 read-file 沙箱中读出根包的 `package.json` 与 `exports["./client"]` 指向的文件（server 不解包）；按归档杂凑缓存。
+        每次打开写审计 `plugin-app.opened`（会话、实例、包名、版本、归档杂凑；不含源码），审计写入失败 503 且不交出源码。
+        源码是不可信文本：响应为 JSON（`Cache-Control: no-store`），工作台只把它交给沙箱 iframe。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - { name: app, in: query, required: true, schema: { $ref: '#/components/schemas/NpmPackageName' } }
+      responses:
+        '200':
+          description: 界面模块
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, version, source]
+                properties:
+                  id: { $ref: '#/components/schemas/NpmPackageName' }
+                  version: { type: string, maxLength: 64 }
+                  source: { type: string, maxLength: 1048576, description: 不可信源码，只在沙箱 iframe 中执行 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/sessions/{sessionId}/plugin-app-fetch:
+    post:
+      operationId: fetchPluginApp
+      x-req: [REQ-PLG-001, REQ-EGR-005]
+      x-authz: []
+      tags: [plugin-apps]
+      summary: 插件界面对其 Host 路由的一次 HTTP 请求（经实例的应用隧道）
+      description: |
+        server 校验会话本人、实例与应用后，经运行时宿主 `POST /instances/{id}/app-http` 把请求送到该成员沙箱内 DSH 的 `dsh-host-webserver`
+        （插件 Host 以 `ctx.webServer.register` 注册的路由）。只转发请求头 `content-type`、`accept`；路径须为以 `/` 开头的可打印 ASCII（不得以 `//` 开头，≤ 2048）。
+        请求体（base64 解码后）≤ 16 MiB，响应体 ≤ 32 MiB，60 s 超时。响应以 JSON 包络返回（状态码、白名单响应头 `content-type`、
+        `content-disposition`、`cache-control`、`etag`、`last-modified`，base64 体），从不以插件给出的类型直接返回，工作台不渲染，只转交 iframe。
+        不审计请求内容；每成员每分钟 600 次。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [app, method, path, headers, bodyBase64]
+              properties:
+                app: { $ref: '#/components/schemas/NpmPackageName' }
+                method: { type: string, enum: [GET, HEAD, POST, PUT, PATCH, DELETE] }
+                path: { type: string, minLength: 1, maxLength: 2048 }
+                headers: { type: object, maxProperties: 32, additionalProperties: { type: string, maxLength: 1024 } }
+                bodyBase64: { type: string, maxLength: 22369624 }
+      responses:
+        '200':
+          description: 插件 Host 路由的响应（任意状态码，包络）
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, headers, bodyBase64]
+                properties:
+                  status: { type: integer, minimum: 100, maximum: 599 }
+                  headers: { type: array, maxItems: 16, items: { type: array, minItems: 2, maxItems: 2, items: { type: string, maxLength: 1024 } } }
+                  bodyBase64: { type: string }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: guling_session }
+  parameters:
+    SessionId: { name: sessionId, in: path, required: true, schema: { type: string, format: uuid } }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    NpmPackageName: { type: string, maxLength: 214, pattern: '^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$' }
+    PluginApp:
+      type: object
+      additionalProperties: false
+      required: [id, title, version]
+      properties:
+        id: { $ref: '#/components/schemas/NpmPackageName' }
+        title: { type: string, maxLength: 200 }
+        version: { type: string, maxLength: 64 }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, traceId]
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        details: { type: array, items: { type: string } }
+        traceId: { type: string }

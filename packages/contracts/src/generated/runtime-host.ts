@@ -514,6 +514,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/instances/{instanceId}/app-http": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 一次插件应用 HTTP 请求经实例的应用隧道到达沙箱内内核的 Web 服务（规格 051）
+         * @description 只在 `personal` 与 `personal-nonprod` 宿主上有实例。宿主在实例的 `up/` 中监听 `app.sock`，沙箱内 forwarder 主动拨出并保持 ≤ 4 条空闲连接；
+         *     每次请求取一条空闲连接写入一条 HTTP/1.1 请求（`Host: 127.0.0.1`、`Connection: close`），送到沙箱回环上的 `dsh-host-webserver`（插件 Host 注册的路由），
+         *     读回响应后关闭连接。请求只带调用方给出的头（名称小写、值为可打印 ASCII）；路径须为可打印 ASCII 的绝对路径（≤ 2048）。
+         *     上限：请求体（base64 解码后）≤ 16 MiB，响应体 ≤ 32 MiB，整次 60 s。实例不存在或已退出 404；没有空闲连接（3 s 内）503 `app-no-tunnel`；
+         *     每实例同时进行的请求 ≤ 4（含等待），超出 503 `app-busy`；超时 504 `app-timeout`；响应过大 502 `app-too-large`；连接中断 502 `app-bad-response`。只记录状态码、大小与耗时，不记录内容。
+         *
+         */
+        post: operations["postInstanceAppHttp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/instances/{instanceId}/stdio": {
         parameters: {
             query?: never;
@@ -1610,6 +1635,51 @@ export interface operations {
             401: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
+        };
+    };
+    postInstanceAppHttp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+                    path: string;
+                    headers: {
+                        [key: string]: string;
+                    };
+                    bodyBase64: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 沙箱内 Web 服务的响应（任意状态码） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        status: number;
+                        /** @description [小写名称, 值] */
+                        headers: string[][];
+                        bodyBase64: string;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            502: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+            504: components["responses"]["Error"];
         };
     };
     attachStdio: {

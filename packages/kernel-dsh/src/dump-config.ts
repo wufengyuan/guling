@@ -13,6 +13,13 @@ const MAX_ROWS = 5000;
 const ROW_ID = /^[A-Za-z0-9][A-Za-z0-9._@/:-]{0,127}$/;
 const BUNDLE = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const HEADER = /^# == (.+)$/;
+/**
+ * Spec 051: rows inserted by Guling's own last layer (`compilePatches`: `patches/NN-<kind>.json`, flattened to
+ * `patches-NN-<kind>.json` in instance profiles) sit in a section headed by that patch file's absolute path, which differs
+ * per run; they are attributed to one stable label.
+ */
+const OWN_LAYER = /^\/(?:[^/\n,]+\/)*patches[/-]\d{2}-(personal|authoring)\.json$/;
+export const OWN_LAYER_BUNDLE = 'guling-layer';
 
 /** `!!js <expr>` stays the literal source text, tagged so a row's static state and an expression never compare equal. */
 const opaqueJs: ScalarTag = { tag: 'tag:yaml.org,2002:js', resolve: (source: string) => `!!js ${source}` };
@@ -30,7 +37,8 @@ function parseRows(stdout: string): { row: KernelRow; map: import('yaml').YAMLMa
   for (const line of stdout.split('\n')) {
     const m = HEADER.exec(line);
     if (m) {
-      const bundle = m[1]!.split(', patched by ')[0]!.trim();
+      const raw = m[1]!.split(', patched by ')[0]!.trim();
+      const bundle = OWN_LAYER.test(raw) ? OWN_LAYER_BUNDLE : raw;
       if (!BUNDLE.test(bundle)) fail('unrecognised bundle header');
       headers.push({ offset, bundle });
     }

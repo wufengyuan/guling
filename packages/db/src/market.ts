@@ -354,6 +354,20 @@ export class PgTenantMarketRepository implements TenantMarketRepository {
     const r = await this.run<{ b: string | null }>(tenantId, 'select market_skill_body($1, $2) as b', [buf(sha256), name]);
     return r[0]?.b ?? null;
   }
+
+  /** Spec 051 (security review M1): whether the archive is still in the instance's current generation and visible. */
+  async pluginAppVisible(tenantId: string, instanceId: string, sha256: string): Promise<boolean> {
+    if (!/^[0-9a-f]{64}$/.test(sha256)) return false;
+    const r = await this.run<{ v: boolean }>(tenantId, 'select plugin_app_visible($1, $2) as v', [instanceId, sha256]);
+    return r[0]?.v === true;
+  }
+
+  /** Spec 051: an archive of the instance's current generation, still visible to the tenant (`plugin_app_archive`). */
+  async pluginAppArchive(tenantId: string, instanceId: string, sha256: string): Promise<Buffer | null> {
+    if (!/^[0-9a-f]{64}$/.test(sha256)) return null;
+    const r = await this.run<{ a: Buffer | null }>(tenantId, 'select plugin_app_archive($1, $2) as a', [instanceId, sha256]);
+    return r[0]?.a ?? null;
+  }
 }
 
 const PLATFORM_META = (r: Record<string, unknown>) => toMeta('platform', r as unknown as MetaRow);

@@ -2,6 +2,14 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-26 · 原型期：DSH 插件应用原样运行（规格 051）
+
+- **结论**：此前不能运行（工作台只有占位，ACP 组合没有 `dsh-host-webserver`，沙箱没有 Python）。现在为 DSH 写的插件的界面模块（`dsh.client`）在工作台的沙箱 iframe（不透明源、只 `allow-scripts`、`connect-src 'none'`）中原样执行，右侧"开始"页出现它的 guide 磁贴；界面经插件 Host 的 `ctx.webServer` 路由调用插件后端：工作台 → server（会话本人 + 实例 + 应用绑定，JSON 包络）→ 个人宿主 `app-http` → 沙箱主动拨出的应用隧道 → 沙箱回环上的 DSH Web 服务。个人 / 创作层插入 `dsh-host-webserver` 行（基础行，两版重新生成；规格 050 插件行允许清单不变）。沙箱根加 Debian python3 3.11.2（逐包固定）。
+- **验证**：本地栈 demo-hospital / doctor：插件 → 发现 → 安装合成样例"医疗数据治理流水线（演示）"（经平台入库）→ 新会话 → "开始"磁贴 → 面板"后端就绪 · Python 3.11.2"→"示例数据演示"→ 8 阶段、采集 251 / 去重 11 / 隔离 18 / 入库 222 / 质量 97.3。外部公开插件 `flying-ovaltine/chronic-care-workbench`（MIT，只含客户端）原样打包入库、安装、在右侧面板渲染。用户本人的 `dsh-chronic-care-pipeline` 在 GitHub 搜不到（仓库与 topic 搜索均无），需用户提供包。
+- **决策**：界面模块取自实例当前代的审核归档，经入库宿主 read-file 沙箱读出（server 不解包；新增定义者函数 `plugin_app_archive` / `plugin_app_visible`，迁移 0046，无新列）；不读 `DSH_HOME`。React 18.3.1（DSH 0.2.2 网页端版本）以别名依赖只打进框架包。Typert `ctx.remote` 形态（如 dsh-flp-studio）不支持。
+- **偏离 / 修复**：`--dump-config` 中古灵层插入的行以补丁文件路径为段标题（入库与实例中为压平的 `patches-01-personal.json`），解析器归为固定标签 `guling-layer`；首轮遗漏压平形式导致入库 `intake-unavailable`，已修。安全审查一次（无高，中 4 项已修，详见规格 051）。
+- **待办**：创作草稿未入库时没有磁贴（P1）；`ctx.remote`、XHR / EventSource、插件资源路由（P1）；WebRTC 外带的部署侧兜底、定义者函数的数据库测试、Python 传递依赖固定（P2）。
+
 ## 2026-11-26 · 原型期：创作插件的加载失败可见、试用原因告诉 agent、若干修复
 
 - **`@deepseek-ai/dsh-tools` 不是解析问题**：DSH 的运行时解析器把安装树的全部传递依赖（含 dsh-tools）作为 installation 条目，对 profile 内的插件按名路由（`dsh-app-boot` profile-resolution）；ADR-0045 / kernel-surface 早已实测"装进 profile 的组合包能解析 `import '@deepseek-ai/dsh-tools'`"。上次插件没注册工具，是插件自己的 `output.schema` 用了值 DSL 不支持的 `required`，`defineTool` 抛错（用仓库内 dsh-tools 0.2.2-rc.1 复现），在 DSH 里同样失败；Claude 当时"缺依赖"的诊断不对。不需要改解析。

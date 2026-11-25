@@ -6,7 +6,7 @@
   "description": "古灵 Web 工作台（规格 006）：会话、执行时间线、证据、待办",
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "build": "vite build && vite build -c vite.frame.config.ts"
   },
   "dependencies": {
     "@ant-design/x": "2.10.0",
@@ -24,6 +24,8 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",
     "jsdom": "31.0.0",
+    "react-18": "npm:react@18.3.1",
+    "react-dom-18": "npm:react-dom@18.3.1",
     "vite": "8.3.7",
     "yaml": "2.8.1"
   }

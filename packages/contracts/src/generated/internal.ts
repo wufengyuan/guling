@@ -3430,7 +3430,7 @@ export interface components {
             executable: boolean;
             contentKinds: ("host-code" | "mcp" | "skill" | "preset" | "browser-module" | "native")[];
             hints: string[];
-            /** @description 例如"此插件的界面部分暂不支持""斜杠命令不可用" */
+            /** @description 例如"插件界面在右侧「开始」页打开（沙箱中运行）""斜杠命令不可用" */
             notes?: string[];
             skills?: {
                 name: string;

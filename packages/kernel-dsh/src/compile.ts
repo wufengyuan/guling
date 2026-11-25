@@ -1,5 +1,5 @@
 import { KernelError, type InstanceComposition, type KernelProfile } from '@guling/kernel-port';
-import type { DshDialect, PatchEntry } from './dialects/types.ts';
+import type { DshDialect, LayerEntry } from './dialects/types.ts';
 
 export interface PatchFile {
   name: string;
@@ -18,7 +18,7 @@ export function compilePatches(dialect: DshDialect, profile: KernelProfile, comp
   // Spec 043 AC3: the authoring layer (personal set + plugin manager + Creator skills) replaces the personal layer, last.
   const authoring = composition?.policy === 'authoring';
   if (authoring && dialect.authoring === undefined) throw new KernelError('invalid-profile', 'authoring composition unsupported');
-  const layers: [string, PatchEntry[]][] = [
+  const layers: [string, LayerEntry[]][] = [
     ['provider', dialect.providerLayer(profile)],
     authoring
       ? ['authoring', dialect.authoring!.layer(profile, composition, options.creatorSkillsDir ?? dialect.authoring!.creatorSkillsDir)]

@@ -37,6 +37,7 @@ import { reduceEvents } from '../timeline/model.ts';
 import { RevealProvider } from '../reveal/context.tsx';
 import { Landing } from '../shell/Landing.tsx';
 import { PluginTab, RightPanel, StartPage, type PanelTab } from '../shell/RightPanel.tsx';
+import { usePluginApps } from '../plugin-apps/usePluginApps.tsx';
 import { Sidebar } from '../shell/Sidebar.tsx';
 import { displayTitle } from '../text/sessionTitle.ts';
 
@@ -187,6 +188,8 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   // Spec 042: plugin titles for tool cards, the session's skills for `/name` links, the instance for "导出工作区".
   const mine = useMyPlugins(spaceId ?? '', spaceId !== undefined && (personal || startOpen));
   const titles = useMemo(() => new Map((mine.data?.plugins ?? []).map((p) => [p.packageName, p.title ?? p.packageName])), [mine.data]);
+  // Spec 051: DSH plugin apps (the plugins' own browser modules, in sandboxed frames) in the right panel.
+  const apps = usePluginApps({ sessionId, enabled: personal, probing: startOpen, onActivate: (key) => (setRightOpen(true), setTab(key)) });
   const sessionSkills = useQuery({ queryKey: ['skills', sessionId], queryFn: () => market.skills(sessionId!), enabled: personal && sessionId !== undefined, staleTime: 30_000 });
   const instances = useQuery({ queryKey: ['my-instances'], queryFn: market.myInstances, enabled: personal });
   const sessionInstance = instances.data?.find((i) => (authoringSession ? i.instanceClass === 'authoring' && i.spaceId === session?.spaceId : i.instanceClass === 'personal' && i.spaceId === session?.spaceId && i.purpose === session?.purpose));
@@ -261,6 +264,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       closable: true,
       content: <PluginTab plugin={p} {...(personal ? { onOpenSkill: openSkill } : {})} onDetail={() => go({ view: 'plugin', source: p.source as 'platform' | 'tenant', entryId: p.entryId })} />,
     })),
+    ...apps.tabs,
     ...(startOpen
       ? [{
           key: 'start',
@@ -275,6 +279,11 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
                 setTab(`plugin:${p.installId}`);
               }}
               onMore={() => go({ view: 'plugins', tab: 'discover' })}
+              appTiles={apps.tiles}
+              onAppTile={apps.open}
+              appIds={new Set(apps.tiles.map((t) => t.appId))}
+              appFailures={apps.failed}
+              probes={apps.probes}
             />
           ),
         }]
@@ -287,6 +296,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       onActive={setTab}
       onCloseTab={(key) => {
         if (key === 'start') setStartOpen(false);
+        else if (apps.isAppTab(key)) apps.close(key);
         else setPluginTabs((list) => list.filter((p) => `plugin:${p.installId}` !== key));
         if (tab === key) setTab('todos');
       }}

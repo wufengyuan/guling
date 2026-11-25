@@ -17,6 +17,7 @@ import { marketHandlers } from './handlers/market.ts';
 import { authoringHandlers } from './handlers/authoring.ts';
 import { dataPluginHandlers } from './handlers/data-plugins.ts';
 import { adminConsoleHandlers } from './handlers/admin-console.ts';
+import { PLUGIN_APP_FETCH_BODY_LIMIT, pluginAppHandlers } from './handlers/plugin-apps.ts';
 import { sessionHandlers } from './handlers/sessions.ts';
 import { revealHandlers } from './handle-reveal.ts';
 import { registerOpenApi } from './openapi-routes.ts';
@@ -141,6 +142,8 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
   registerOpenApi(app, loadOpenApi('data-gateway'), dataPluginHandlers(deps), authenticate);
   // Spec 045: the console's read-only routes (their own document, same authentication and error conventions).
   registerOpenApi(app, loadOpenApi('admin-console'), adminConsoleHandlers(deps), authenticate);
+  // Spec 051: DSH plugin apps (their own document, same authentication and error conventions).
+  registerOpenApi(app, loadOpenApi('plugin-apps'), pluginAppHandlers(deps), authenticate, { fetchPluginApp: { bodyLimit: PLUGIN_APP_FETCH_BODY_LIMIT } });
   app.get('/healthz', async () => ({ ok: true }));
   return app;
 }

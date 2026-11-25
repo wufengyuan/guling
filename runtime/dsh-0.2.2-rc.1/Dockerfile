@@ -91,9 +91,19 @@ RUN A=$( [ "$TARGETARCH" = amd64 ] && echo 64bit || echo ARM64 ) \
  && YAML_TGZ="${NPM_REGISTRY}/yaml/-/yaml-2.8.1.tgz" node -e "const c=require('crypto'),f=require('fs');fetch(process.env.YAML_TGZ).then(r=>r.arrayBuffer()).then(a=>{const b=Buffer.from(a);if('sha512-'+c.createHash('sha512').update(b).digest('base64')!==process.env.YAML_INTEGRITY){console.error('yaml integrity mismatch');process.exit(1)}f.writeFileSync('/yaml.tgz',b)})" \
  && mkdir -p /opt/yaml && tar -xzf /yaml.tgz -C /opt/yaml --strip-components=1 --no-same-owner && rm /yaml.tgz
 
-# 专用只读沙箱根：DSH 运行时阶段的文件系统，去掉 /app、实例目录与工作区，去掉全部 setuid / setgid 位。
+# 规格 051：插件 Host 拉起的 Python 后端（"后端就绪 · Python 3.x"）。沙箱根带 Debian bookworm 的 python3 3.11.2：逐包固定版本、
+# 取自镜像已信任的 Debian 签名源（不新增下载渠道，随 Debian 安全更新升级时改这里的版本）。只有标准库；沙箱无网络，运行时没有 pip。
+FROM runtime AS sbxbase
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      python3=3.11.2-1+b1 python3-minimal=3.11.2-1+b1 libpython3-stdlib=3.11.2-1+b1 \
+      python3.11=3.11.2-6+deb12u9 python3.11-minimal=3.11.2-6+deb12u9 libpython3.11-stdlib=3.11.2-6+deb12u9 libpython3.11-minimal=3.11.2-6+deb12u9 \
+ && rm -rf /var/lib/apt/lists/* \
+ && python3 --version | grep -qx 'Python 3.11.2'
+
+# 专用只读沙箱根：DSH 运行时阶段的文件系统（另加上面的 python3），去掉 /app、实例目录与工作区，去掉全部 setuid / setgid 位。
 FROM ${NODE_IMAGE} AS sbxroot
-COPY --from=runtime / /opt/sbxroot/
+COPY --from=sbxbase / /opt/sbxroot/
 COPY --from=sbxtools /usr/bin/bwrap /opt/sbxroot/usr/bin/bwrap
 COPY --from=sbxtools /opt/pnpm-exe/pnpm /opt/sbxroot/usr/local/bin/pnpm
 COPY apps/runtime-host/sandbox/forwarder.ts apps/runtime-host/sandbox/prep-runner.ts apps/runtime-host/sandbox/wsops.ts /opt/sbxroot/opt/guling/

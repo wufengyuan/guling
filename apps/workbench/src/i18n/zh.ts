@@ -377,7 +377,7 @@ export const zh = {
       hintLabel: { executable: '含可执行代码', 'dsh-client': '含 DSH 界面模块', 'dsh-commands': '含斜杠命令', 'network-address': '含网络地址', 'child-process': '启动子进程', 'node-vm': '动态执行代码', 'kernel-import': '引用内核模块', 'build-script': '含构建脚本', unscannable: '部分内容无法扫描', 'bundled-code': '含打包后的代码' } as Record<string, string>,
       hintHelp: {
         executable: '插件包含会在你的个人实例沙箱中运行的代码',
-        'dsh-client': 'DSH 的浏览器界面部分在古灵中暂不支持',
+        'dsh-client': '插件自带的浏览器界面在右侧"开始"页打开，只在隔离的沙箱框架中运行',
         'dsh-commands': 'DSH 的斜杠命令在古灵中不可用',
         'network-address': '代码中出现了网络地址；实例只能访问古灵允许的地址',
         'child-process': '代码会启动子进程（只在实例沙箱内）',

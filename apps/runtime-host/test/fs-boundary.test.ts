@@ -13,10 +13,13 @@ describe('REQ-KER-011 宿主侧文件系统边界（规格 040 AC9）', () => {
     const importing = files(SRC).filter((f) => /from 'node:fs(\/promises)?'/.test(readFileSync(f, 'utf8'))).map(rel).toSorted();
     // classic host (non-personal hosts) and procfs predate spec 040; the relay only chmods / unlinks its own sockets;
     // executor-work (spec 024, executor host only) creates, lstat's and removes executor directories, never reads them.
-    expect(importing).toEqual(['classic-main.ts', 'executor-work.ts', 'host.ts', 'launcher/fsops.ts', 'launcher/launcher.ts', 'launcher/main.ts', 'launcher/paths.ts', 'procfs.ts', 'relay/relay.ts'].filter((f) => importing.includes(f)));
+    expect(importing).toEqual(['classic-main.ts', 'executor-work.ts', 'host.ts', 'launcher/fsops.ts', 'launcher/launcher.ts', 'launcher/main.ts', 'launcher/paths.ts', 'procfs.ts', 'relay/app-tunnel.ts', 'relay/relay.ts'].filter((f) => importing.includes(f)));
     expect(importing.filter((f) => f.startsWith('personal/'))).toEqual([]);
     const relay = readFileSync(join(SRC, 'relay/relay.ts'), 'utf8');
     expect(/import \{([^}]*)\} from 'node:fs'/.exec(relay)![1]!.split(',').map((s) => s.trim()).toSorted()).toEqual(['chmodSync', 'lstatSync', 'unlinkSync']);
+    // Spec 051: the app tunnel, like the relay, only chmods / unlinks its own socket.
+    const tunnel = readFileSync(join(SRC, 'relay/app-tunnel.ts'), 'utf8');
+    expect(/import \{([^}]*)\} from 'node:fs'/.exec(tunnel)![1]!.split(',').map((s) => s.trim()).toSorted()).toEqual(['chmodSync', 'lstatSync', 'unlinkSync']);
   });
 
   it('REQ-KER-003 执行者工作目录模块不读取任何文件内容（规格 024 AC31）', () => {

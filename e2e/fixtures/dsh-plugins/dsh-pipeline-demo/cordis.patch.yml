@@ -1,0 +1,3 @@
+- insert:
+    - id: guling-demo-pipeline
+      name: '@guling-fixture/dsh-pipeline-demo'

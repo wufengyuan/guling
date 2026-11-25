@@ -31,6 +31,8 @@ const PLUGINS: { fixture: string; title: string; description: string }[] = [
   { fixture: 'skills-md', title: 'Markdown 技能示例', description: '合成：只含 Markdown skill' },
   { fixture: 'platform-demo', title: '平台演示插件', description: '合成：只含 skill 的平台插件' },
   { fixture: 'mcp-stdio', title: 'MCP stdio 示例', description: '合成：一个 stdio MCP 服务器（带注册表依赖）' },
+  // Spec 051: a DSH plugin app (right-panel page + Python backend through ctx.webServer routes).
+  { fixture: 'dsh-pipeline-demo', title: '医疗数据治理流水线（演示）', description: '合成：DSH 插件应用——右侧面板页面与插件自带的 Python 后端' },
 ];
 const DOCTOR_PLUGIN = 'wb-demo';
 /** Claude via the egress gateway (catalog name, deployment backend, OpenBao key name, backend model id). */

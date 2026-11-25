@@ -5,6 +5,7 @@
 import { Button, Empty, Tag } from 'antd';
 import type { ReactNode } from 'react';
 import type { MyPlugin } from '../api/market.ts';
+import { tileIcon, type AppTile } from '../plugin-apps/usePluginApps.tsx';
 import { IconApps, IconClose, IconCompass, IconExpand, IconFolder, IconPlugin, IconPlus } from '../components/icons.tsx';
 import { zh } from '../i18n/zh.ts';
 
@@ -55,7 +56,19 @@ export function RightPanel(props: { tabs: PanelTab[]; active: string; onActive(k
 }
 
 /** The "开始" page: one tile per tool (DSH). */
-export function StartPage(props: { plugins: readonly MyPlugin[]; onFiles(): void; onPlugin(p: MyPlugin): void; onMore(): void }) {
+export function StartPage(props: {
+  plugins: readonly MyPlugin[];
+  onFiles(): void;
+  onPlugin(p: MyPlugin): void;
+  onMore(): void;
+  /** Spec 051: guide entries of the plugins' own browser modules (DSH plugin apps), and their hidden probe frames. */
+  appTiles?: readonly AppTile[];
+  onAppTile?(t: AppTile): void;
+  appIds?: ReadonlySet<string>;
+  appFailures?: readonly { appId: string; title: string; message: string }[];
+  probes?: ReactNode;
+}) {
+  const appIds = props.appIds ?? new Set<string>();
   return (
     <div data-testid="start-page">
       <div style={{ display: 'grid', placeItems: 'center', margin: '8px 0 16px', color: '#c3c9d4' }}>
@@ -65,7 +78,13 @@ export function StartPage(props: { plugins: readonly MyPlugin[]; onFiles(): void
         <button type="button" className="gl-tile" onClick={props.onFiles} data-testid="tile-files">
           <IconFolder size={20} /> {zh.shell.workspaceFiles}
         </button>
-        {props.plugins.map((p) => (
+        {(props.appTiles ?? []).map((t) => (
+          <button key={t.key} type="button" className="gl-tile" onClick={() => props.onAppTile?.(t)} data-testid="tile-plugin-app" title={t.description}>
+            {tileIcon(t.iconSvg) !== undefined ? <img src={tileIcon(t.iconSvg)} alt="" width={20} height={20} /> : <IconPlugin size={20} />} {t.title}
+            <span className="gl-meta" style={{ marginLeft: 'auto', fontSize: 11 }}>插件</span>
+          </button>
+        ))}
+        {props.plugins.filter((p) => !appIds.has(p.packageName)).map((p) => (
           <button key={p.installId} type="button" className="gl-tile" onClick={() => props.onPlugin(p)} data-testid="tile-plugin">
             <IconPlugin size={20} /> {p.title ?? p.packageName}
           </button>
@@ -74,6 +93,12 @@ export function StartPage(props: { plugins: readonly MyPlugin[]; onFiles(): void
           <IconApps size={20} /> {zh.shell.moreTools}
         </button>
       </div>
+      {(props.appFailures ?? []).map((f) => (
+        <div key={f.appId} className="gl-meta" data-testid="plugin-app-failure" style={{ marginTop: 8 }}>
+          {f.title}：界面未能加载（{f.message}）
+        </div>
+      ))}
+      {props.probes}
     </div>
   );
 }

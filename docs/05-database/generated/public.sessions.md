@@ -33,6 +33,7 @@
 | session_kind       | text                     | 'standard'::text             | false    |                                                                                                                                                                                                                                                                                                                                                                                                               |                                                                                                                                                                                                                                                                         | L1 加密:否 会话类别：standard / authoring（创作会话，只对本人可见；与实例类别双向一致，写入后不可修改）                                                                 |
 | parent_session_id  | uuid                     |                              | true     |                                                                                                                                                                                                                                                                                                                                                                                                               | [public.sessions](public.sessions.md)                                                                                                                                                                                                                                   | L1 加密:否 执行者子会话的父会话（规格 024；根会话为空；创建后不可改）                                                                                          |
 | turn_origin        | text                     |                              | true     |                                                                                                                                                                                                                                                                                                                                                                                                               |                                                                                                                                                                                                                                                                         | L1 加密:否 进行中回合的来源：human（用户消息、审批结果）/ executor（执行者结果）；server 开回合时写入，只在 turn_id 非空时有意义                                               |
+| l3_wrapped_at      | timestamp with time zone |                              | true     |                                                                                                                                                                                                                                                                                                                                                                                                               |                                                                                                                                                                                                                                                                         | L1 加密:否 首次收到方式 B（包在 L3 标记中）的执行者结果的时间（规格 024 安全审查 M3：此后路由含可能出域模型即结束会话）                                                            |
 
 ## Constraints
 
@@ -64,17 +65,18 @@
 
 ## Indexes
 
-| Name                      | Definition                                                                                                                                  |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| sessions_pkey             | CREATE UNIQUE INDEX sessions_pkey ON public.sessions USING btree (id)                                                                       |
-| sessions_tenant_id_id_key | CREATE UNIQUE INDEX sessions_tenant_id_id_key ON public.sessions USING btree (tenant_id, id)                                                |
-| sessions_member           | CREATE INDEX sessions_member ON public.sessions USING btree (tenant_id, member_id, created_at DESC)                                         |
-| sessions_instance         | CREATE INDEX sessions_instance ON public.sessions USING btree (tenant_id, instance_id, status)                                              |
-| sessions_active_expiry    | CREATE INDEX sessions_active_expiry ON public.sessions USING btree (expires_at) WHERE (status = 'active'::text)                             |
-| sessions_owner_unique     | CREATE UNIQUE INDEX sessions_owner_unique ON public.sessions USING btree (tenant_id, id, space_id, member_id)                               |
-| sessions_preset_revision  | CREATE INDEX sessions_preset_revision ON public.sessions USING btree (tenant_id, preset_revision_id) WHERE (preset_revision_id IS NOT NULL) |
-| sessions_preset_draft     | CREATE INDEX sessions_preset_draft ON public.sessions USING btree (tenant_id, preset_draft_id) WHERE (preset_draft_id IS NOT NULL)          |
-| sessions_children         | CREATE INDEX sessions_children ON public.sessions USING btree (tenant_id, parent_session_id) WHERE (parent_session_id IS NOT NULL)          |
+| Name                      | Definition                                                                                                                                                                             |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| sessions_pkey             | CREATE UNIQUE INDEX sessions_pkey ON public.sessions USING btree (id)                                                                                                                  |
+| sessions_tenant_id_id_key | CREATE UNIQUE INDEX sessions_tenant_id_id_key ON public.sessions USING btree (tenant_id, id)                                                                                           |
+| sessions_member           | CREATE INDEX sessions_member ON public.sessions USING btree (tenant_id, member_id, created_at DESC)                                                                                    |
+| sessions_instance         | CREATE INDEX sessions_instance ON public.sessions USING btree (tenant_id, instance_id, status)                                                                                         |
+| sessions_active_expiry    | CREATE INDEX sessions_active_expiry ON public.sessions USING btree (expires_at) WHERE (status = 'active'::text)                                                                        |
+| sessions_owner_unique     | CREATE UNIQUE INDEX sessions_owner_unique ON public.sessions USING btree (tenant_id, id, space_id, member_id)                                                                          |
+| sessions_preset_revision  | CREATE INDEX sessions_preset_revision ON public.sessions USING btree (tenant_id, preset_revision_id) WHERE (preset_revision_id IS NOT NULL)                                            |
+| sessions_preset_draft     | CREATE INDEX sessions_preset_draft ON public.sessions USING btree (tenant_id, preset_draft_id) WHERE (preset_draft_id IS NOT NULL)                                                     |
+| sessions_children         | CREATE INDEX sessions_children ON public.sessions USING btree (tenant_id, parent_session_id) WHERE (parent_session_id IS NOT NULL)                                                     |
+| sessions_l3_wrapped       | CREATE INDEX sessions_l3_wrapped ON public.sessions USING btree (tenant_id, space_id) WHERE ((l3_wrapped_at IS NOT NULL) AND (status = ANY (ARRAY['starting'::text, 'active'::text]))) |
 
 ## Triggers
 
@@ -85,6 +87,7 @@
 | sessions_turn_seen_sync       | CREATE TRIGGER sessions_turn_seen_sync BEFORE INSERT OR UPDATE ON public.sessions FOR EACH ROW EXECUTE FUNCTION sessions_turn_seen_sync()                                                                             |
 | sessions_kind_guard           | CREATE TRIGGER sessions_kind_guard BEFORE INSERT OR UPDATE OF session_kind, instance_id ON public.sessions FOR EACH ROW EXECUTE FUNCTION sessions_kind_guard()                                                        |
 | sessions_child_matches_parent | CREATE TRIGGER sessions_child_matches_parent BEFORE INSERT OR UPDATE OF parent_session_id, instance_id, member_id, space_id, purpose ON public.sessions FOR EACH ROW EXECUTE FUNCTION sessions_child_matches_parent() |
+| sessions_l3_wrapped_keep      | CREATE TRIGGER sessions_l3_wrapped_keep BEFORE UPDATE OF l3_wrapped_at ON public.sessions FOR EACH ROW EXECUTE FUNCTION sessions_l3_wrapped_keep()                                                                    |
 
 ## Relations
 

@@ -109,7 +109,7 @@ export function fallbackScope(repo: TenantMarketRepository, a: { tenantId: strin
   };
 }
 
-const NOTE: Record<string, string> = { 'dsh-client': '此插件的界面部分暂不支持', 'dsh-commands': '斜杠命令不可用' };
+const NOTE: Record<string, string> = { 'dsh-client': '插件界面在右侧"开始"页打开（沙箱中运行）', 'dsh-commands': '斜杠命令不可用' };
 /** Compatibility notes of a version's hints (REQ-PLG-001 第 3、5 条), shared with the workbench's `me/plugins` (spec 042). */
 export const notesOf = (hints: readonly string[]): string[] => hints.filter((h) => NOTE[h] !== undefined).map((h) => NOTE[h]!);
 

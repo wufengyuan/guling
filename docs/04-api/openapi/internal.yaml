@@ -4467,7 +4467,7 @@ components:
         executable: { type: boolean }
         contentKinds: { type: array, items: { type: string, enum: [host-code, mcp, skill, preset, browser-module, native] } }
         hints: { type: array, items: { type: string } }
-        notes: { type: array, items: { type: string }, description: 例如"此插件的界面部分暂不支持""斜杠命令不可用" }
+        notes: { type: array, items: { type: string }, description: 例如"插件界面在右侧「开始」页打开（沙箱中运行）""斜杠命令不可用" }
         skills: { type: array, items: { type: object, required: [name, description], properties: { name: { type: string }, description: { type: string } } } }
     MarketEntryDetail:
       allOf:

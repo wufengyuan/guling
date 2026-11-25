@@ -35,6 +35,47 @@ await Promise.all(
       }),
   ),
 );
+// Spec 051: the app tunnel. The host process listens on /run/up/app.sock; this side dials out and keeps up to
+// APP_IDLE idle connections. The host writes one HTTP/1.1 request (Connection: close) on an idle connection; on its
+// first byte the connection is piped to the kernel's web server on the sandbox loopback (plugin Host routes) and a
+// replacement is dialled. Nothing here parses or logs the bytes.
+const APP_SOCK = '/run/up/app.sock';
+const APP_PORT = 18090;
+const APP_IDLE = 4;
+if (existsSync(APP_SOCK)) {
+  let idle = 0;
+  let backoff = 0;
+  const dial = (): void => {
+    if (idle >= APP_IDLE) return;
+    idle++;
+    const up = connect(APP_SOCK);
+    let used = false;
+    const release = () => {
+      if (used) return;
+      used = true;
+      idle--;
+    };
+    up.once('connect', () => (backoff = 0));
+    up.once('data', (first: Buffer) => {
+      release();
+      dial();
+      const local = connect(APP_PORT, '127.0.0.1');
+      local.write(first);
+      up.pipe(local);
+      local.pipe(up);
+      local.on('error', () => up.destroy());
+    });
+    up.on('error', () => undefined);
+    up.once('close', () => {
+      const wasIdle = !used;
+      release();
+      // An idle connection closed by the host (or a failed dial): dial again after a growing pause.
+      if (wasIdle) setTimeout(dial, (backoff = Math.min(backoff * 2 + 100, 5_000))).unref();
+    });
+  };
+  for (let i = 0; i < APP_IDLE; i++) dial();
+}
+
 const env = { ...process.env };
 delete env.GULING_EXEC;
 // The working directory is the launch directory the launcher set in the OCI spec (kernel review 2).

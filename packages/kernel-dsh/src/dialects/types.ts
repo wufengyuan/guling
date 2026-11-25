@@ -18,6 +18,13 @@ export interface PatchEntry {
   config?: Record<string, unknown>;
 }
 
+/** Spec 051: a patch-layer entry that appends rows (the loader's `insert`); only Guling's own personal / authoring layers. */
+export interface InsertEntry {
+  insert: readonly { id: string; name: string; config: Record<string, unknown> }[];
+}
+
+export type LayerEntry = PatchEntry | InsertEntry;
+
 /**
  * Everything that differs between DSH versions lives here (ADR-0004). Generic code (compile.ts, driver.ts,
  * adapter.ts) only orchestrates; it must not contain row ids, config keys, CLI flags or protocol constants.
@@ -75,7 +82,7 @@ export interface DshDialect {
   /** Kept across restarts under a personal composition (HOME, DSH_AGENTS_HOME and DSH_HOME, user decision). */
   personalStateDirs: readonly string[];
   /** Personal layer: always the LAST patch of a personal composition (not a security boundary there, ADR-0045). */
-  personalLayer(profile: KernelProfile, composition: InstanceComposition): PatchEntry[];
+  personalLayer(profile: KernelProfile, composition: InstanceComposition): LayerEntry[];
   /**
    * Spec 043 AC3 (ADR-0045 "创作实例"): present only when the version supports the authoring composition
    * (`capabilities.authoringComposition`). Everything kernel-specific about it lives here: the complete row configuration,
@@ -86,7 +93,7 @@ export interface DshDialect {
     creatorSkills: readonly string[];
     creatorSkillsDir: string;
     /** Always the LAST patch of an authoring composition. */
-    layer(profile: KernelProfile, composition: InstanceComposition, creatorSkillsDir: string): PatchEntry[];
+    layer(profile: KernelProfile, composition: InstanceComposition, creatorSkillsDir: string): LayerEntry[];
     mandatoryDisabledRowPatterns: readonly RegExp[];
     parseInstallTarget(input: unknown): InstallTarget;
     /** T001 E1: every action of the plugin-management tool (each one asks before it runs; contract-pinned). */

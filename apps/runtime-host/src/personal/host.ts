@@ -12,6 +12,7 @@ import { INTL, type CryptoSuite } from '@guling/crypto';
 import { newStampKey, type StampKey } from '@guling/relay-stamp';
 import { LauncherError, parseCreateParams, parseInstructionFiles, parseProfileMount, type CreateParams, type LauncherErrorCode } from '../launcher-protocol.ts';
 import { InstanceRelays, type UpstreamTarget } from '../relay/relay.ts';
+import { APP_METHODS, APP_PATH, AppTunnel, AppTunnelError } from '../relay/app-tunnel.ts';
 import { DP_UPSTREAM, MODEL_UPSTREAM, PKG_UPSTREAM } from '../relay/upstreams.ts';
 import type { InitEvent, LauncherLink, SandboxStdio } from './link.ts';
 
@@ -54,6 +55,8 @@ interface Inst {
   buffered: number;
   exit?: { code: number | null; signal: string | null };
   relays?: InstanceRelays;
+  /** Spec 051: the app tunnel (plugin Host routes inside the sandbox), same lifetime as the relays. */
+  apps?: AppTunnel;
 }
 
 export interface PersonalHost {
@@ -64,6 +67,10 @@ export interface PersonalHost {
 }
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest();
+/** Spec 051: app-http caps (request envelope: 16 MiB body as base64 plus headroom; response body; whole exchange). */
+const APP_HTTP_BODY_MAX = 23 * 1024 * 1024;
+const APP_RESPONSE_MAX = 32 * 1024 * 1024;
+const APP_TIMEOUT_MS = 60_000;
 const equalSecret = (given: string | undefined, expected: Buffer) => given !== undefined && timingSafeEqual(sha256(given), expected);
 
 function send(res: ServerResponse, status: number, body?: unknown): void {
@@ -155,6 +162,22 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
       dataMountPaths: () => (authoring ? [] : (dataMounts.get(inst.id) ?? [])), ...(cfg.dpRpm === undefined ? {} : { dpRpm: cfg.dpRpm }) });
     await relays.start();
     inst.relays = relays;
+    // Spec 051: `up/app.sock` exists before the sandbox starts; the forwarder dials it only when present.
+    const apps = new AppTunnel({ path: join(cfg.root, inst.id, 'up', 'app.sock'), log });
+    try {
+      await apps.start();
+    } catch (error) {
+      await relays.close();
+      inst.relays = undefined;
+      throw error;
+    }
+    inst.apps = apps;
+  };
+  const closeRelays = async (inst: Inst) => {
+    await inst.relays?.close();
+    inst.relays = undefined;
+    await inst.apps?.close();
+    inst.apps = undefined;
   };
 
   const attachStdio = (inst: Inst, s: SandboxStdio) => {
@@ -241,8 +264,7 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
             await ensureRelays(inst);
             attachStdio(inst, await link.start(params.id));
           } catch (error) {
-            await inst.relays?.close();
-            inst.relays = undefined;
+            await closeRelays(inst);
             instances.delete(params.id);
             await link.stop(params.id, true).catch(() => undefined);
             throw error;
@@ -271,7 +293,7 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
         return r === undefined ? send(res, 204) : send(res, 200, r);
       }
       if (cfg.hostClass === 'intake' && url.pathname.startsWith('/instances')) return send(res, 409, { code: 'intake-host', message: '入库宿主不承载实例' });
-      const m = /^\/instances\/([a-z0-9][a-z0-9-]{2,62})(\/restart|\/instructions|\/prepare|\/verify|\/build|\/rebuild|\/workspace-ops|\/drop-generations|\/authoring-pack|\/data-mounts)?$/.exec(url.pathname);
+      const m = /^\/instances\/([a-z0-9][a-z0-9-]{2,62})(\/restart|\/instructions|\/prepare|\/verify|\/build|\/rebuild|\/workspace-ops|\/drop-generations|\/authoring-pack|\/data-mounts|\/app-http)?$/.exec(url.pathname);
       if (m === null) return send(res, 404, { code: 'not-found', message: '接口不存在' });
       const id = m[1]!;
       if (req.method === 'DELETE' && m[2] === undefined) {
@@ -284,8 +306,7 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
           // Security re-review NL1: the recycle wipe deletes retained data only; a running instance is refused untouched.
           if (onlyRetained === '1' && (await link.stats()).some((s) => s.id === id && s.running)) return send(res, 409, { code: 'instance-running', message: '实例正在运行' });
           inst?.socket?.close(4001, 'deleted');
-          await inst?.relays?.close();
-          if (inst !== undefined) inst.relays = undefined;
+          if (inst !== undefined) await closeRelays(inst);
           await link.stop(id, keep === '1');
           if (keep !== '1') instances.delete(id);
           return send(res, 204);
@@ -360,6 +381,24 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
           return void res.end(bytes);
         } finally {
           await relays.close();
+        }
+      }
+      // ── Spec 051: one plugin-app HTTP request through the instance's app tunnel (JSON envelope both ways) ──
+      if (req.method === 'POST' && m[2] === '/app-http') {
+        const body = (await readBody(req, APP_HTTP_BODY_MAX)) as Record<string, unknown> | undefined;
+        const headers = body?.headers;
+        if (body === undefined || Object.keys(body).toSorted().join(',') !== 'bodyBase64,headers,method,path' || typeof body.method !== 'string' || !(APP_METHODS as readonly string[]).includes(body.method) || typeof body.path !== 'string' || !APP_PATH.test(body.path) || typeof body.bodyBase64 !== 'string' || headers === null || typeof headers !== 'object' || Array.isArray(headers) || Object.values(headers).some((v) => typeof v !== 'string')) return send(res, 400, { code: 'launch-invalid', message: '请求无效' });
+        const inst = instances.get(id);
+        if (inst?.apps === undefined || inst.exit !== undefined) return send(res, 404, { code: 'not-found', message: '实例不存在' });
+        const t0 = Date.now();
+        try {
+          const r = await inst.apps.request({ method: body.method, path: body.path, headers: headers as Record<string, string>, body: Buffer.from(body.bodyBase64, 'base64') }, { maxBytes: APP_RESPONSE_MAX, timeoutMs: APP_TIMEOUT_MS });
+          log({ msg: 'app request', instanceId: id, method: body.method, status: r.status, bytes: r.body.length, ms: Date.now() - t0 });
+          return send(res, 200, { status: r.status, headers: r.headers, bodyBase64: r.body.toString('base64') });
+        } catch (error) {
+          const code = error instanceof AppTunnelError ? error.code : 'bad-response';
+          log({ level: 'warn', msg: 'app request failed', instanceId: id, code, ms: Date.now() - t0 });
+          return send(res, code === 'invalid' ? 400 : code === 'no-tunnel' || code === 'busy' ? 503 : code === 'timeout' ? 504 : 502, { code: `app-${code}`, message: code === 'no-tunnel' ? '插件后端尚未就绪' : code === 'busy' ? '插件请求过多' : '插件后端无响应' });
         }
       }
       if (req.method === 'PUT' && m[2] === '/data-mounts') {
@@ -443,7 +482,7 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
     port,
     stampKey,
     async close() {
-      for (const i of instances.values()) await i.relays?.close();
+      for (const i of instances.values()) await closeRelays(i);
       wss.close();
       http.closeAllConnections();
       await new Promise<void>((r) => http.close(() => r()));

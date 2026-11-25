@@ -64,6 +64,8 @@ export interface ServerDeps {
   authoring?: import('./authoring-api.ts').AuthoringApi;
   /** Spec 044: data plugins (allowlist, sources, bindings, confirmation, roles, orchestration, evidence). */
   dataPlugins?: import('@guling/core').dataPlugins.DataPluginService;
+  /** Spec 051: DSH plugin apps (absent → no apps; module and fetch answer 503 `plugin-app-unavailable`). */
+  pluginApps?: import('@guling/core').PluginAppService;
   /** Spec 045: the console's tenant-wide install list (absent → 503 `market-unavailable`). */
   installsAdmin?: import('@guling/core').InstallsAdmin;
   approvals: ApprovalService;

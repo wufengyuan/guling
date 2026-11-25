@@ -39,13 +39,13 @@ describe('规格 042 插件详情', () => {
 
   it('REQ-PLG-001 带浏览器模块与斜杠命令的插件在详情页标明不支持', async () => {
     mockApi({
-      [`GET /api/market/entries/tenant/${ENTRY}`]: { body: detail({ versions: [version({ contentKinds: ['browser-module', 'host-code'], hints: ['dsh-client', 'dsh-commands'], notes: ['此插件的界面部分暂不支持', '斜杠命令不可用'] })] }) },
+      [`GET /api/market/entries/tenant/${ENTRY}`]: { body: detail({ versions: [version({ contentKinds: ['browser-module', 'host-code'], hints: ['dsh-client', 'dsh-commands'], notes: ['插件界面在右侧"开始"页打开（沙箱中运行）', '斜杠命令不可用'] })] }) },
       [`GET /api/me/plugins?spaceId=${SPACE}`]: { body: myPlugins({ plugins: [] }) },
       'GET /api/me/instances': { body: [] },
     });
     view();
     const notes = await screen.findByTestId('detail-notes');
-    expect(notes.textContent).toContain('此插件的界面部分暂不支持');
+    expect(notes.textContent).toContain('插件界面在右侧"开始"页打开（沙箱中运行）');
     expect(notes.textContent).toContain('斜杠命令不可用');
     expect(screen.getByTestId('detail-kinds').textContent).toContain('浏览器模块');
   });

@@ -21,7 +21,7 @@ type Build = { name: string; version: string; integrity: string; scripts?: strin
 type Decision = { id?: string; kind?: string; name?: string; version?: string; integrity?: string; [k: string]: unknown };
 
 const HINT_TEXT: Record<string, string> = {
-  executable: '含可执行内容', 'dsh-client': '使用 dsh.client（界面部分暂不支持）', 'dsh-commands': '斜杠命令', 'network-address': '网络地址或主机名', 'child-process': '子进程',
+  executable: '含可执行内容', 'dsh-client': '使用 dsh.client（界面在工作台沙箱框架中运行）', 'dsh-commands': '斜杠命令', 'network-address': '网络地址或主机名', 'child-process': '子进程',
   'node-vm': 'node:vm', 'kernel-import': '导入 @deepseek-ai/*', 'build-script': '构建脚本', unscannable: '无法扫描的文件', 'bundled-code': '随包代码',
 };
 const same = (d: Decision, t: Triple) => d.name === t.name && d.version === t.version && d.integrity === t.integrity;

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Medical data pipeline (demo)",
+    "description": "Runs a CSV of records through eight stages (collect, profile, map, clean, standardize, QC, de-identify, load) in a right-panel page; the backend is the plugin's own Python process. Sample data is generated and fictional.",
+    "detail": "docs/DETAIL.md"
+  }
+}

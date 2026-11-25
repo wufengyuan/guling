@@ -434,6 +434,56 @@
         }
       }
     },
+    "dsh-pipeline-demo": {
+      "sha256": "6d747d12e7c4370d72ebe2d76cd1424022e7e78e020b854be3ba0051242451de",
+      "root": {
+        "name": "@guling-fixture/dsh-pipeline-demo",
+        "version": "1.0.0"
+      },
+      "packages": [
+        {
+          "name": "@guling-fixture/dsh-pipeline-demo",
+          "version": "1.0.0",
+          "integrity": "sha512-vGt35/W+/dgtb79ItRixjtngShoQ12j9jbsx7diHLADl/QEXcKhU6C3+UAMcUlIFYPUdtHhnJyyyMUYcWBNvDQ==",
+          "file": "dsh-pipeline-demo-1.0.0.tgz",
+          "hasInstallScript": false,
+          "loadable": true,
+          "bundled": []
+        }
+      ],
+      "bundled": [],
+      "executableStatic": true,
+      "hasSkills": false,
+      "skills": [],
+      "profiles": [
+        "default"
+      ],
+      "referenceRows": {
+        "0.2.2-rc.1": {
+          "baseline": [
+            {
+              "id": "guling-demo-pipeline",
+              "bundle": "@guling-fixture/dsh-pipeline-demo",
+              "enabled": true
+            }
+          ],
+          "personal": [
+            {
+              "id": "guling-demo-pipeline",
+              "bundle": "@guling-fixture/dsh-pipeline-demo",
+              "enabled": true
+            }
+          ],
+          "personal-no-local-tools": [
+            {
+              "id": "guling-demo-pipeline",
+              "bundle": "@guling-fixture/dsh-pipeline-demo",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
     "dup-mcp-name": {
       "sha256": "80288eb6459bee9e8123091fdfccadc3b8af85557607f0e07571a99dc90d451c",
       "root": {
