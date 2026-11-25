@@ -1,0 +1,19 @@
+# Remote single-host test deployment (docs/07-operations/remote-dev-deploy.md). Used only with
+# GULING_COMPOSE_OVERRIDES=docker-compose.remote.yml; the local stack never loads it.
+# Only the edge workbench listener is published on every interface (EDGE_PORT); the Keycloak origin stays on loopback.
+# Every other dev port keeps the base file's 127.0.0.1 binding. Synthetic data only (GULING_DEPLOYMENT=compose-dev).
+services:
+  edge:
+    ports: !override
+      - "${EDGE_PORT:-18180}:80"
+      - "127.0.0.1:${SSO_PORT:-18181}:8081"
+  # Spec 041: the personal image takes the verified Trivy release from a local directory instead of GitHub (often
+  # unreachable from the test server). The Dockerfile checks its SHA-256 either way.
+  runtime-dsh-p1:
+    build:
+      additional_contexts:
+        trivy-dist: ${TRIVY_DIST_DIR:-/opt/guling/trivy-dist}
+  runtime-dsh-p2:
+    build:
+      additional_contexts:
+        trivy-dist: ${TRIVY_DIST_DIR:-/opt/guling/trivy-dist}

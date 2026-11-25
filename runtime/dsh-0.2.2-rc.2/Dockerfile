@@ -82,6 +82,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap=0.8.
 # github.com/aquasecurity/trivy/.github/workflows/…@refs/tags/v0.76.2，签发者 token.actions.githubusercontent.com；T001 E1），
 # 这里按其中的 SHA-256 核对 tar 包；升级时重新做 cosign 验证并更新锁定值。分类器依赖的 yaml 2.8.1 按 npm 完整性值核对。
 ENV TRIVY_SHA256_arm64=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3 \
+    TRIVY_SHA256_amd64=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf \
     YAML_INTEGRITY=sha512-lcYcMxX2PO9XMGvAJkJ3OsNMw+/7FKes7/hgerGUYWIoWu5j/+YQqcZr5JnPZWzOsEBgMbSbiSTn/dv/69Mkpw==
 COPY --from=trivy-dist / /trivy-dist/
 RUN A=$( [ "$TARGETARCH" = amd64 ] && echo 64bit || echo ARM64 ) \

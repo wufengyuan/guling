@@ -19,8 +19,12 @@ if (process.env.GULING_SUPERVISOR === 'ollama') {
   process.env.SUPERVISOR_CALL_TIMEOUT_MS ??= '30000';
 }
 
+// Remote single-host deployments (docs/07-operations/remote-dev-deploy.md): extra compose override files, colon-separated,
+// relative to deploy/compose (e.g. published ports for a shared test server). Unset locally.
+const overrides = (process.env.GULING_COMPOSE_OVERRIDES ?? '').split(':').filter((f) => f !== '');
+
 export function composeArgs(args: string[]): string[] {
-  return ['compose', '-f', resolve(COMPOSE_DIR, 'docker-compose.yml'), '--env-file', ENV_PATH, ...args];
+  return ['compose', '-f', resolve(COMPOSE_DIR, 'docker-compose.yml'), ...overrides.flatMap((f) => ['-f', resolve(COMPOSE_DIR, f)]), '--env-file', ENV_PATH, ...args];
 }
 
 export const stackRunner = () => composeRunner(ROOT, composeArgs);
