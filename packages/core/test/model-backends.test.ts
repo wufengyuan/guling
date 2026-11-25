@@ -1,6 +1,6 @@
 // Spec 022 AC1 / AC3 (REQ-MOD-001 / REQ-MOD-002): model backends by name, one file for server and gateway.
 import { describe, expect, it } from 'vitest';
-import { parseModelBackends, parseSupervisorConfig, parseDefaultLocal, serverModelBackends } from '../src/index.ts';
+import { parseDomainOnlyEgressOverride, parseModelBackends, parseSupervisorConfig, parseDefaultLocal, serverModelBackends } from '../src/index.ts';
 
 const ok = {
   sim: { kind: 'sim', url: 'http://sim-model:18900/v1', egress: false, auth: 'none' },
@@ -95,5 +95,25 @@ describe('REQ-MOD-001 部署形态（规格 022 安全审查 M1 / L6）', () => 
     expect(() => serverModelBackends({ NODE_ENV: 'production', GULING_DEPLOYMENT: 'compose-dev' }, () => '')).toThrow(/MODEL_BACKENDS_FILE/);
     // Development and tests without a file keep the spec 013 kind rule.
     expect(serverModelBackends({ NODE_ENV: 'test' }, () => '')).toBeUndefined();
+  });
+});
+
+describe('原型期开发开关 GULING_DEV_DOMAIN_ONLY_EGRESS', () => {
+  const devEnv = { GULING_DEPLOYMENT: 'compose-dev', GULING_DEV_BUILD: '1' };
+  it('缺省关闭；只有 compose-dev 且开发构建时 1 才生效；其他形态或取值拒绝启动', () => {
+    expect(parseDomainOnlyEgressOverride({})).toBe(false);
+    expect(parseDomainOnlyEgressOverride({ ...devEnv })).toBe(false);
+    expect(parseDomainOnlyEgressOverride({ ...devEnv, GULING_DEV_DOMAIN_ONLY_EGRESS: '' })).toBe(false);
+    expect(parseDomainOnlyEgressOverride({ ...devEnv, GULING_DEV_DOMAIN_ONLY_EGRESS: '0' })).toBe(false);
+    expect(parseDomainOnlyEgressOverride({ GULING_DEPLOYMENT: 'production', GULING_DEV_DOMAIN_ONLY_EGRESS: '0' })).toBe(false);
+    expect(parseDomainOnlyEgressOverride({ ...devEnv, GULING_DEV_DOMAIN_ONLY_EGRESS: '1' })).toBe(true);
+    for (const env of [
+      { GULING_DEV_DOMAIN_ONLY_EGRESS: '1' },
+      { GULING_DEPLOYMENT: 'production', GULING_DEV_BUILD: '1', GULING_DEV_DOMAIN_ONLY_EGRESS: '1' },
+      { GULING_DEPLOYMENT: 'compose-dev', GULING_DEV_DOMAIN_ONLY_EGRESS: '1' },
+      { GULING_DEPLOYMENT: 'Compose-Dev', GULING_DEV_BUILD: '1', GULING_DEV_DOMAIN_ONLY_EGRESS: '1' },
+      { ...devEnv, GULING_DEV_DOMAIN_ONLY_EGRESS: 'true' },
+      { ...devEnv, GULING_DEV_DOMAIN_ONLY_EGRESS: ' 1' },
+    ]) expect(() => parseDomainOnlyEgressOverride(env)).toThrow(/GULING_DEV_DOMAIN_ONLY_EGRESS/);
   });
 });

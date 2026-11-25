@@ -100,7 +100,7 @@ export { combinePlan, compileFormats, containsL3Marker, idCardCheckDigit, L3_CLO
 export { UNIT_OVERLAP, UNIT_WINDOW, UnitCollector, parseNestedJson, rawJsonView, reviewUnits, windows, type ReviewUnit } from './review-units.ts';
 export { CACHE_GLOBAL, CACHE_PER_SCOPE, CACHE_TTL_MS, ScopedCache, scopeKey } from './review-cache.ts';
 export { AliasCheckFailed, AliasStreamRestorer, EgressAliases, MAX_REQUEST_HANDLES, recheckView, restoreAliasText, restoreAliases, type AliasRewrite } from './egress-alias.ts';
-export { BACKEND_NAME, MAX_BACKENDS, parseDefaultLocal, parseModelBackends, parseSupervisorConfig, serverModelBackends, type BackendAuth, type BackendEnv, type BackendKind, type ModelBackend, type ModelBackends, type SupervisorConfig } from './model-backends.ts';
+export { BACKEND_NAME, MAX_BACKENDS, parseDefaultLocal, parseDomainOnlyEgressOverride, parseModelBackends, parseSupervisorConfig, serverModelBackends, type BackendAuth, type BackendEnv, type BackendKind, type ModelBackend, type ModelBackends, type SupervisorConfig } from './model-backends.ts';
 export { classifyModelDomain, routeInDomain, type BackendDomains, type CatalogDomainRow, type ModelDomain } from './model-domain.ts';
 export { canaryText, scriptedPresetReply, scriptedSupervisorReply, type CanaryHmac } from './review-canaries.ts';
 export { replaceUnits, reviewToolMetadata, supervisedInspect, type GuardResult, type ReviewContext, type ReviewPort } from './review-guard.ts';

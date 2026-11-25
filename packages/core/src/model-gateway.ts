@@ -140,6 +140,8 @@ export interface ResolvedRoute {
   rerouted: boolean;
   /** Spec 039 AC7: set when the instance is domain-only (response header `X-Guling-Rerouted: domain-only`). */
   reroutedReason?: 'domain-only';
+  /** Dev-only switch (compose-dev): a domain-only instance's egress catalog model used as routed; audited. */
+  override?: 'domain-only-override';
   /** The catalog row's key reference (validated for this tenant), resolved by `backendKey` right before the call. */
   keyRef: string | null;
 }
@@ -288,6 +290,14 @@ export class ModelGatewayService {
     defaultLocal: { backend: string; model: string };
     /** Global switch (all-in-domain deployment): false reroutes every egress request to the local default. */
     egressEnabled?: boolean;
+    /**
+     * Development only (prototype period): GULING_DEV_DOMAIN_ONLY_EGRESS=1, honoured only with GULING_DEPLOYMENT=compose-dev
+     * (`parseDomainOnlyEgressOverride`). A domain-only or authoring instance may then use an egress catalog model of its
+     * own space routes instead of being rerouted / refused. Everything else is unchanged: tenant egress switch, keys,
+     * L3 checks, EgressGuard rules, supervisor review, aliases; each such route is audited `egress.domain-only-override`
+     * before it is used (an audit failure refuses).
+     */
+    domainOnlyEgressOverride?: boolean;
     log?: (e: Record<string, unknown>) => void;
     /** The deployment suite (spec 021 table A A6: the forwarded body's digest in `model.requested`); default intl. */
     suite?: CryptoSuite;
@@ -386,16 +396,14 @@ export class ModelGatewayService {
     // layer, a missing row or backend) is rerouted to the local default as before.
     const own = auth.domainOnly === true ? await this.deps.routes.get(auth.tenantId, model) : undefined;
     const ownInDomain = own !== undefined && !own.egress && this.deps.backends.get(own.backend)?.egress === false;
-    if (auth.domainOnly === true && !ownInDomain) {
+    // Development override: an existing catalog row goes through the common path below (and domainOnlyCheck audits it).
+    const overridden = this.deps.domainOnlyEgressOverride === true && own !== undefined;
+    if (auth.domainOnly === true && !ownInDomain && !overridden) {
       if (!auth.models.includes(model)) throw new GatewayError(403, 'model_not_allowed', '该模型未分配给本空间');
-      try {
-        await this.deps.audit.record({ type: 'egress.rerouted', tenantId: auth.tenantId, actor: 'system', target: auth.instanceId, after: { instanceId: auth.instanceId, model, reason: 'domain-only' } });
-      } catch {
-        this.log({ level: 'alert', event: 'egress.check-failed', tenantId: auth.tenantId, instanceId: auth.instanceId });
-        throw new GatewayError(503, 'audit_unavailable', '审计暂不可用，已拒绝');
-      }
-      return this.domainOnlyCheck(auth, { ...local(true), reroutedReason: 'domain-only' });
+      return this.domainOnlyReroute(auth, local(true));
     }
+    // Development override with egress off (security review L1): the same reroute audit and header as without it.
+    const offLocal = () => (overridden && auth.domainOnly === true ? this.domainOnlyReroute(auth, local(true)) : local(true));
     // Only the models the instance's space routes to (security review M2): another model of the tenant's catalog —
     // say an egress model routed to another space — is refused.
     if (!auth.models.includes(model)) throw new GatewayError(403, 'model_not_allowed', '该模型未分配给本空间');
@@ -403,21 +411,33 @@ export class ModelGatewayService {
     if (r === undefined) throw new GatewayError(404, 'model_not_found', '模型不存在');
     const egressOff = !auth.egressAllowed || this.deps.egressEnabled === false;
     // REQ-EGR-004: with egress off, a model the catalog marks as egress goes local even if its backend is missing.
-    if (r.egress && egressOff) return local(true);
+    if (r.egress && egressOff) return offLocal();
     const backend = this.deps.backends.get(r.backend);
     if (backend === undefined) throw new GatewayError(503, 'backend_unavailable', '模型后端暂不可用');
     // Actual egress: the backend's declared location OR the catalog flag — never the tenant's word alone. Spec 022 AC12:
     // only `egress === false` in the backends file is in-domain.
     const egress = backend.egress !== false || r.egress;
     // All-in-domain mode (REQ-EGR-004): nothing leaves; the request goes to the local default instead.
-    if (egress && egressOff) return local(true);
+    if (egress && egressOff) return offLocal();
     // Spec 022 AC2: the backend's `auth` decides the key source; the two sources never mix.
     if (backend.auth === 'none' && r.keyRef !== null) throw this.keyUnavailable(auth, model);
     if (backend.auth === 'tenant' && r.keyRef === null) throw this.keyUnavailable(auth, model);
     if (backend.auth === 'platform' && (r.keyRef !== null || this.deps.platformKeys?.get(r.backend) === undefined)) throw this.keyUnavailable(auth, model);
     // Key references resolve through OpenBao (spec 019 AC5): only a path naming this tenant, else unavailable.
     if (r.keyRef !== null && (this.deps.modelKeys === undefined || ModelKeySource.pathFor(auth.tenantId, r.keyRef) === undefined)) throw this.keyUnavailable(auth, model);
-    return this.l3Check(auth, await this.domainOnlyCheck(auth, { model, backend: r.backend, backendModel: r.backendModel, egress, rerouted: false, keyRef: r.keyRef }));
+    // Security review L2: the L3 refusals come before the domain-only decision (no override audit for a refused route).
+    return this.domainOnlyCheck(auth, await this.l3Check(auth, { model, backend: r.backend, backendModel: r.backendModel, egress, rerouted: false, keyRef: r.keyRef }));
+  }
+
+  /** Spec 039 AC7: a domain-only instance's request goes to the local default, audited first (an audit failure refuses). */
+  private async domainOnlyReroute(auth: GatewayAuth, local: ResolvedRoute): Promise<ResolvedRoute> {
+    try {
+      await this.deps.audit.record({ type: 'egress.rerouted', tenantId: auth.tenantId, actor: 'system', target: auth.instanceId, after: { instanceId: auth.instanceId, model: local.model, reason: 'domain-only' } });
+    } catch {
+      this.log({ level: 'alert', event: 'egress.check-failed', tenantId: auth.tenantId, instanceId: auth.instanceId });
+      throw new GatewayError(503, 'audit_unavailable', '审计暂不可用，已拒绝');
+    }
+    return this.domainOnlyCheck(auth, { ...local, reroutedReason: 'domain-only' });
   }
 
   /**
@@ -445,6 +465,19 @@ export class ModelGatewayService {
    */
   private async domainOnlyCheck(auth: GatewayAuth, route: ResolvedRoute): Promise<ResolvedRoute> {
     if (!(auth.instanceClass === 'authoring' || auth.domainOnly === true) || (this.inDomain(route.backend) && !route.egress)) return route;
+    // Development override (compose-dev only): used as routed — never rerouted — and still reviewed by checkEgress.
+    // Only a configured backend; audited first (an audit failure refuses).
+    if (this.deps.domainOnlyEgressOverride === true && !route.rerouted && this.deps.backends.has(route.backend)) {
+      this.log({ level: 'alert', event: 'egress.domain-only-override', tenantId: auth.tenantId, instanceId: auth.instanceId, backend: route.backend, model: route.model });
+      try {
+        await this.deps.audit.record({ type: 'egress.domain-only-override', tenantId: auth.tenantId, actor: auth.memberId ?? 'system', target: auth.instanceId, after: {
+          instanceId: auth.instanceId, memberId: auth.memberId ?? null, spaceId: auth.spaceId ?? null, instanceClass: auth.instanceClass ?? 'space', domainOnly: auth.domainOnly === true, model: route.model, backend: route.backend, reason: 'domain-only-override',
+        } });
+      } catch {
+        throw new GatewayError(503, 'audit_unavailable', '审计暂不可用，已拒绝');
+      }
+      return { ...route, egress: true, override: 'domain-only-override' };
+    }
     this.log({ level: 'alert', event: 'egress.domain-only-refused', tenantId: auth.tenantId, instanceId: auth.instanceId, backend: route.backend });
     try {
       await this.deps.audit.record({ type: 'model.requested', tenantId: auth.tenantId, actor: auth.memberId ?? 'system', target: auth.instanceId, after: {
@@ -501,7 +534,7 @@ export class ModelGatewayService {
     try {
       await this.deps.audit.record({ type: 'model.requested', tenantId: auth.tenantId, actor: auth.memberId ?? 'system', target: auth.instanceId, after: {
         instanceId: auth.instanceId, memberId: auth.memberId ?? null, spaceId: auth.spaceId ?? null, purpose: purpose ?? null, instanceClass: auth.instanceClass, kernelVersion: auth.kernelVersion ?? null,
-        compositionHash: auth.compositionHash ?? null, domainOnly: auth.domainOnly === true, model: route.model, route: route.egress ? 'egress' : 'domain', backend: route.backend, requestSha256: rawSha256, findings, ...(route.rerouted ? { rerouted: true } : {}), origin: auth.instanceClass === 'authoring' ? 'authoring-instance' : 'personal-instance',
+        compositionHash: auth.compositionHash ?? null, domainOnly: auth.domainOnly === true, model: route.model, route: route.egress ? 'egress' : 'domain', backend: route.backend, requestSha256: rawSha256, findings, ...(route.rerouted ? { rerouted: true } : {}), ...(route.override === undefined ? {} : { override: route.override }), origin: auth.instanceClass === 'authoring' ? 'authoring-instance' : 'personal-instance',
       } });
     } catch {
       this.log({ level: 'alert', event: 'model.request-audit-failed', tenantId: auth.tenantId, instanceId: auth.instanceId });

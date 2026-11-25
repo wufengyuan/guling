@@ -9,13 +9,20 @@
 // - the synthetic data plugin installed at space scope in 演示内科, sources bound to the OpenBao references the stack
 //   wrote, read tools confirmed (tools/stack/src/data-plugin-checks.ts);
 // - one sample plugin installed for the doctor, and one doctor session that queries the data plugin.
-// Synthetic data only. Usage: node tools/stack/src/demo-showcase.ts [--no-session]
+// - Claude for the demo (prototype period): the catalog entry `claude` (Claude via the egress gateway: backend `claude-gate`
+//   of deploy/compose/model-backends.json, CLAUDE_MODEL) in both demo tenants, with the key reference of the OpenBao entry
+//   written beforehand by `pnpm secrets:model-key put --tenant <code> --name claude-gate` (the key is never handled here);
+//   the tenants' egress switch on; 演示内科's default model (also the authoring model) routed to it. Authoring instances
+//   use it only with GULING_DEV_DOMAIN_ONLY_EGRESS=1 in the local env file (compose-dev only). Skipped without the key.
+// Synthetic data only. Usage: node tools/stack/src/demo-showcase.ts [--no-session] [--no-claude]
 import { spawnSync } from 'node:child_process';
 import { buildAll } from '../../plugin-fixtures/src/build.ts';
-import { ENV_PATH } from './compose.ts';
 import { caller, ensureConfigured, ensureInstalled, SAMPLES, untilTurnEnd } from './data-plugin-checks.ts';
 import { ensureEnv, randomSecret, setEnvValue } from './env.ts';
 import { vulndbRecord } from './market-checks.ts';
+import { Bao, opsToken } from './openbao.ts';
+import { modelKeyPath, tenantIdOf } from './secrets-cli.ts';
+import { ENV_PATH, stackPaths, stackRunner } from './compose.ts';
 
 const SPACE = '演示内科';
 /** Sample plugins for the platform market (synthetic fixtures). */
@@ -26,6 +33,8 @@ const PLUGINS: { fixture: string; title: string; description: string }[] = [
   { fixture: 'mcp-stdio', title: 'MCP stdio 示例', description: '合成：一个 stdio MCP 服务器（带注册表依赖）' },
 ];
 const DOCTOR_PLUGIN = 'wb-demo';
+/** Claude via the egress gateway (catalog name, deployment backend, OpenBao key name, backend model id). */
+const CLAUDE = { name: 'claude', backend: 'claude-gate', keyName: 'claude-gate', model: process.env.CLAUDE_MODEL ?? 'claude-sonnet-4-6' };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const psql = (sql: string) => spawnSync('docker', ['exec', '-i', 'guling-postgres-1', 'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'guling_owner', '-d', 'guling', '-Atq'], { input: sql, encoding: 'utf8' });
@@ -45,6 +54,32 @@ function demoPassword(key: string): string {
   const env = ensureEnv(ENV_PATH);
   if (env[key] === undefined) setEnvValue(ENV_PATH, key, `Demo-${randomSecret()}`);
   return ensureEnv(ENV_PATH)[key]!;
+}
+
+type Caller = ReturnType<typeof caller>;
+/**
+ * The `claude` catalog entry of a tenant (idempotent) with the key reference of its OpenBao entry, and the tenant's egress
+ * switch on. Returns false (logged) when the key was never loaded. The key itself is never read here.
+ */
+async function ensureClaude(admin: Caller, tenantCode: string): Promise<boolean> {
+  const r = stackRunner();
+  const tenantId = tenantIdOf(r, tenantCode);
+  const path = modelKeyPath(tenantId, CLAUDE.keyName);
+  if (!new Bao(r, opsToken(r, stackPaths())).kvExists('kv', path)) {
+    log(`${tenantCode}：OpenBao 中没有 Claude 密钥，跳过（先运行 pnpm secrets:model-key put --tenant ${tenantCode} --name ${CLAUDE.keyName}，密钥从标准输入读入）`);
+    return false;
+  }
+  const backends = (await (await admin('GET', '/api/admin/model-backends')).json()) as { name: string; egress: boolean }[];
+  if (!backends.some((b) => b.name === CLAUDE.backend && b.egress)) {
+    log(`${tenantCode}：部署未登记出域后端 ${CLAUDE.backend}（deploy/compose/model-backends.json；改后重启 server 与 model-gateway），跳过`);
+    return false;
+  }
+  const e = await admin('PUT', '/api/admin/tenant/egress', { allowed: true });
+  if (e.status !== 200) throw new Error(`${tenantCode} 出域开关：${e.status} ${(await e.text()).slice(0, 160)}`);
+  const m = await admin('PUT', `/api/admin/models/${CLAUDE.name}`, { backend: CLAUDE.backend, backendModel: CLAUDE.model, egress: true, keyRef: `openbao:kv/${path}`, confirmEgress: true });
+  if (m.status !== 200) throw new Error(`${tenantCode} 模型目录 ${CLAUDE.name}：${m.status} ${(await m.text()).slice(0, 160)}`);
+  log(`${tenantCode}：模型目录已有 ${CLAUDE.name}（Claude，经出域网关；${CLAUDE.backend} / ${CLAUDE.model}），租户出域已开启`);
+  return true;
 }
 
 async function main(): Promise<void> {
@@ -88,6 +123,25 @@ async function main(): Promise<void> {
   if (cfg.config.defaultScope !== 'space') {
     const r = await admin('PUT', `/api/admin/spaces/${spaceId}/config`, { revision: cfg.revision, config: { ...cfg.config, defaultScope: 'space' } });
     if (r.status !== 200) log(`空间默认范围未设置：${r.status}`);
+  }
+
+  // Claude (prototype period): catalog entry in both demo tenants; 演示内科's default (and authoring) model.
+  if (!process.argv.includes('--no-claude')) {
+    if (await ensureClaude(admin, tenantCode)) {
+      const now = (await (await admin('GET', `/api/admin/spaces/${spaceId}/config`)).json()) as { revision: number; config: { modelRoute?: Record<string, unknown> } & Record<string, unknown> };
+      if (now.config.modelRoute?.orchestrator !== CLAUDE.name) {
+        const r = await admin('PUT', `/api/admin/spaces/${spaceId}/config`, { revision: now.revision, config: { ...now.config, modelRoute: { ...now.config.modelRoute, orchestrator: CLAUDE.name } } });
+        log(r.status === 200 ? `${SPACE} 的缺省模型（也是创作模型）已设为 ${CLAUDE.name}` : `${SPACE} 的缺省模型未设置：${r.status} ${(await r.text()).slice(0, 160)}`);
+      }
+    }
+    const code2 = env.DEMO2_TENANT_CODE ?? 'demo-clinic';
+    if (env.DEMO2_ADMIN_PASSWORD !== undefined) {
+      try {
+        await ensureClaude(caller(base, await loginCookie(base, code2, 'admin', env.DEMO2_ADMIN_PASSWORD)), code2);
+      } catch (error) {
+        log(`${code2} 的 Claude 未就绪：${(error as Error).message}`);
+      }
+    }
   }
 
   // Platform market: vulnerability database record, registry records of dependencies, import, review, opening.

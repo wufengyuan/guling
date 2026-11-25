@@ -64,6 +64,19 @@ export function parseModelBackends(raw: unknown, env: BackendEnv): ModelBackends
   return out;
 }
 
+/**
+ * GULING_DEV_DOMAIN_ONLY_EGRESS (prototype period, development only): `1` lets domain-only and authoring instances use an
+ * egress catalog model (still through EgressGuard and review, audited `egress.domain-only-override`). Unset, empty or `0`:
+ * off. `1` is refused unless GULING_DEPLOYMENT=compose-dev and GULING_DEV_BUILD=1; any other value is refused.
+ */
+export function parseDomainOnlyEgressOverride(env: Record<string, string | undefined>): boolean {
+  const v = env.GULING_DEV_DOMAIN_ONLY_EGRESS;
+  if (v === undefined || v === '' || v === '0') return false;
+  if (v !== '1') throw new Error('GULING_DEV_DOMAIN_ONLY_EGRESS must be 1, 0 or unset');
+  if (env.GULING_DEPLOYMENT !== 'compose-dev' || env.GULING_DEV_BUILD !== '1') throw new Error('GULING_DEV_DOMAIN_ONLY_EGRESS=1 is refused outside GULING_DEPLOYMENT=compose-dev with GULING_DEV_BUILD=1');
+  return true;
+}
+
 /** DEFAULT_LOCAL: a configured in-domain backend (also the ADR-0045 reroute target). */
 export function parseDefaultLocal(raw: unknown, backends: ModelBackends): { backend: string; model: string } {
   if (!isObject(raw) || typeof raw.backend !== 'string' || typeof raw.model !== 'string' || raw.model.length === 0 || raw.model.length > 128) throw new Error('DEFAULT_LOCAL must be { "backend", "model" }');

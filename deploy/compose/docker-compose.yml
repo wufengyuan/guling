@@ -1764,6 +1764,10 @@ services:
       IDENTIFIER_FORMATS: '[{"name":"synth-mrn","pattern":"SYN\\d{8}","ignoreCase":true}]'
       GULING_ALLOW_SIM_MODEL: "1" # 仅本地 compose：生产环境拒绝脚本化模型后端
       GULING_DEPLOYMENT: compose-dev # 规格 022 安全审查 M1：只有本地 compose 形态允许 sim 监督与明文的出域 / 带密钥后端（启动时告警）
+      # 原型期开发开关（缺省关闭）：只有在本地 deploy/compose/.env 显式设为 1 时，只用域内模型的实例（创作实例、含数据插件的个人
+      # 实例）才可使用出域目录模型；仍经 EgressGuard 规则与监督复核，审计 egress.domain-only-override。非 compose-dev 拒绝启动。
+      # 只用于全部是合成数据的本地栈：本地栈的监督是脚本化的（sim），真正过滤的只有标识规则；接入任何真实数据源前必须关闭。
+      GULING_DEV_DOMAIN_ONLY_EGRESS: ${GULING_DEV_DOMAIN_ONLY_EGRESS:-0}
       # 规格 023 AC18（安全审查 M3）：泄漏测试的录制器，只在 isolation profile 由 tools/stack 按 COMPOSE_PROFILES 设为 isolation；
       # 还要求 GULING_DEPLOYMENT=compose-dev 与 GULING_DEV_BUILD=1（其他形态启动即拒绝）。deploy/compose/.env 不得设置 GULING_TEST_RECORDER（ensureEnv 拒绝）。
       GULING_TEST_RECORDER: ${GULING_TEST_RECORDER:-}

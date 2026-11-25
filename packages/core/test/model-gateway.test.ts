@@ -16,7 +16,7 @@ function mintModelToken(priv: KeyObject, id: string, models: string[], version =
 const INSTANCE = 'g11111111-abcdef01-a1b2c3';
 const MODELS = ['guling-default', 'cloud-a', 'local-a', 'keyed', 'nowhere', 'disguised', 'missing', 'exec-m'];
 
-function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boolean; usageFails?: boolean; egressEnabled?: boolean; routes?: Record<string, ModelRoute>; modelKeys?: ModelKeySource; facts?: Partial<InstanceFacts>; backends?: [string, { egress: boolean; auth?: 'none' | 'tenant' | 'platform' }][] } = {}) {
+function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boolean; usageFails?: boolean; egressEnabled?: boolean; routes?: Record<string, ModelRoute>; modelKeys?: ModelKeySource; facts?: Partial<InstanceFacts>; backends?: [string, { egress: boolean; auth?: 'none' | 'tenant' | 'platform' }][]; override?: boolean } = {}) {
   const audits: AuditEvent[] = [];
   const usage: UsageRow[] = [];
   const logs: Record<string, unknown>[] = [];
@@ -43,6 +43,7 @@ function setup(over: { egressAllowed?: boolean; live?: boolean; auditFails?: boo
     formats: compileFormats([{ name: 'synth-mrn', pattern: 'SYN\\d{8}' }]),
     backends: new Map([['sim', { egress: false }], ['ollama', { egress: false }], ['openai-compatible', { egress: true }], ...(over.backends ?? [])]),
     ...(over.egressEnabled !== undefined ? { egressEnabled: over.egressEnabled } : {}),
+    ...(over.override === undefined ? {} : { domainOnlyEgressOverride: over.override }),
     defaultLocal: { backend: 'sim', model: 'sim-orchestrator' },
     supervisor: scriptedSupervisor().supervisor,
     log: (e) => void logs.push(e),
@@ -330,5 +331,52 @@ describe('REQ-MOD-002 只限域内的实例使用带密钥的域内后端（规�
     await expect(missing.svc.route(await missing.svc.authorize(missing.bearer), 'local-a')).rejects.toMatchObject({ status: 503, code: 'key_unavailable' });
     const foreign = setup({ facts: { instanceClass: 'authoring' }, backends: [['qwen-domain', { egress: false, auth: 'tenant' }]], routes: { 'local-a': { ...keyed, keyRef: 'openbao:kv/guling/22222222-2222-4222-8222-222222222222/models/qwen' } }, modelKeys: keys });
     await expect(foreign.svc.route(await foreign.svc.authorize(foreign.bearer), 'local-a')).rejects.toMatchObject({ status: 503, code: 'key_unavailable' });
+  });
+});
+
+describe('原型期开发开关：只限域内的实例使用出域目录模型（GULING_DEV_DOMAIN_ONLY_EGRESS，仅 compose-dev）', () => {
+  const clean = { model: 'cloud-a', messages: [{ role: 'user', content: '帮我做一个插件：输入一段文字，返回字数统计' }] };
+  it('开关打开：创作与只限域内的个人实例照路由使用出域模型，先审计 egress.domain-only-override，仍经规则与监督复核', async () => {
+    for (const facts of [{ instanceClass: 'authoring' as const }, { instanceClass: 'personal' as const, domainOnly: true }]) {
+      const { svc, bearer, audits } = setup({ facts, override: true });
+      const auth = await svc.authorize(bearer);
+      const route = await svc.route(auth, 'cloud-a');
+      expect(route).toMatchObject({ backend: 'openai-compatible', backendModel: 'gpt-x', egress: true, rerouted: false, override: 'domain-only-override' });
+      expect(route.reroutedReason).toBeUndefined();
+      expect(audits.filter((a) => a.type === 'egress.domain-only-override')).toHaveLength(1);
+      expect(audits.find((a) => a.type === 'egress.domain-only-override')).toMatchObject({ target: INSTANCE, after: { model: 'cloud-a', backend: 'openai-compatible', reason: 'domain-only-override', instanceClass: facts.instanceClass } });
+      expect(audits.filter((a) => a.type === 'egress.rerouted')).toHaveLength(0);
+      // EgressGuard rules and the supervisor still decide.
+      await expect(svc.checkEgress(auth, route, { ...clean, messages: [{ role: 'user', content: '患者 SYN12345678' }] })).rejects.toMatchObject({ status: 403, code: 'egress_denied' });
+      await expect(svc.checkEgress(auth, route, { ...clean, messages: [{ role: 'user', content: '标识 [[sv:pii]]' }] })).rejects.toMatchObject({ status: 403, rules: ['supervisor-identifier'] });
+      const ok = await svc.checkEgress(auth, route, clean);
+      expect(ok.forward).toBeDefined();
+      expect(audits.filter((a) => a.type === 'egress.allowed')).toHaveLength(1);
+      // The per-request audit carries the override.
+      await svc.recordModelRequest({ ...auth, instanceClass: auth.instanceClass === 'authoring' ? 'authoring' : 'personal' }, route, clean, 'f'.repeat(64));
+      expect(audits.at(-1)).toMatchObject({ type: 'model.requested', after: { route: 'egress', override: 'domain-only-override' } });
+    }
+  });
+  it('开关打开：租户关闭出域时仍改投本地；目录中没有的模型仍改投；后端未配置 503；L3 会话仍拒绝；审计失败 503', async () => {
+    const off = setup({ facts: { instanceClass: 'authoring' }, override: true, egressAllowed: false });
+    expect(await off.svc.route(await off.svc.authorize(off.bearer), 'cloud-a')).toMatchObject({ backend: 'sim', egress: false, rerouted: true, reroutedReason: 'domain-only' });
+    expect(off.audits.filter((a) => a.type === 'egress.domain-only-override')).toHaveLength(0);
+    expect(off.audits.filter((a) => a.type === 'egress.rerouted')).toHaveLength(1);
+    const g = setup({ facts: { instanceClass: 'authoring' }, override: true });
+    const auth = await g.svc.authorize(g.bearer);
+    expect(await g.svc.route(auth, 'missing')).toMatchObject({ backend: 'sim', rerouted: true, reroutedReason: 'domain-only' });
+    await expect(g.svc.route(auth, 'nowhere')).rejects.toMatchObject({ status: 503, code: 'backend_unavailable' });
+    const l3 = setup({ facts: { instanceClass: 'personal', domainOnly: true, l3Wrapped: true }, override: true });
+    await expect(l3.svc.route(await l3.svc.authorize(l3.bearer), 'cloud-a')).rejects.toMatchObject({ status: 403, rules: ['l3-wrapped-session'] });
+    expect(l3.audits.filter((a) => a.type === 'egress.domain-only-override')).toHaveLength(0);
+    const broken = setup({ facts: { instanceClass: 'authoring' }, override: true });
+    const bauth = await broken.svc.authorize(broken.bearer);
+    const failing = setup({ facts: { instanceClass: 'authoring' }, override: true, auditFails: true });
+    await expect(failing.svc.route({ ...bauth }, 'cloud-a')).rejects.toMatchObject({ status: 503, code: 'audit_unavailable' });
+  });
+  it('开关关闭（缺省）：行为不变——出域模型改投本地缺省', async () => {
+    const { svc, bearer, audits } = setup({ facts: { instanceClass: 'authoring' }, override: false });
+    expect(await svc.route(await svc.authorize(bearer), 'cloud-a')).toMatchObject({ backend: 'sim', rerouted: true, reroutedReason: 'domain-only' });
+    expect(audits.filter((a) => a.type === 'egress.domain-only-override')).toHaveLength(0);
   });
 });

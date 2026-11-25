@@ -3,7 +3,7 @@
 // egress network. Every configuration error refuses to start.
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
-import { MODEL_TOKEN_KEY, ModelGatewayService, testRecorderFile, ModelKeySource, Supervisor, compileFormats, identifierFormatsDigest, parseDefaultLocal, parseModelBackends, parseSupervisorConfig, type ModelBackends } from '@guling/core';
+import { MODEL_TOKEN_KEY, ModelGatewayService, testRecorderFile, ModelKeySource, Supervisor, compileFormats, identifierFormatsDigest, parseDefaultLocal, parseDomainOnlyEgressOverride, parseModelBackends, parseSupervisorConfig, type ModelBackends } from '@guling/core';
 import { Database, startCryptoSuite, PgAuditSink, PgHostRegistry, PgModelInstanceAuth, PgModelRouteSource, PgTurnWindow, PgUsageSink } from '@guling/db';
 import { suiteFromEnv, verifiersFor, type CryptoSuite, type Sm2PublicKey } from '@guling/crypto';
 import { CachedHostRegistry, personalListenerConfig, ValkeyNonceStore, type PersonalListenerConfig } from '@guling/relay-stamp';
@@ -93,6 +93,15 @@ try {
 } catch (error) {
   fail(String((error as Error).message));
 }
+// Prototype period: the development-only domain-only egress override (compose-dev + dev build only; else refuse to start).
+let domainOnlyEgressOverride: boolean;
+try {
+  domainOnlyEgressOverride = parseDomainOnlyEgressOverride(env);
+} catch (error) {
+  fail(String((error as Error).message));
+}
+// Security review M1 (override): with the scripted supervisor only the identifier rules really filter — synthetic data only.
+if (domainOnlyEgressOverride) log({ level: 'alert', event: 'model-gateway.domain-only-override', detail: 'domain-only and authoring instances may use egress catalog models (reviewed, audited egress.domain-only-override; local compose only; synthetic data only, never with a real data source connected)', supervisorKind: modelBackends.get(supervisorConfig.backend)?.kind, ...(modelBackends.get(supervisorConfig.backend)?.kind === 'sim' ? { warning: 'scripted supervisor: only IDENTIFIER_FORMATS and built-in rules filter egress' } : {}) });
 // Security review M1: the local compose stack's relaxations (sim supervisor, plain-http egress backends) are announced.
 if (env.GULING_DEPLOYMENT === 'compose-dev') log({ level: 'alert', event: 'model-gateway.compose-dev', detail: 'sim supervisor and plain-http backends allowed (local compose only)', supervisor: modelBackends.get(supervisorConfig.backend)?.kind });
 // Security review H3: every in-domain backend must resolve only to in-domain addresses — else refuse to start.
@@ -192,6 +201,7 @@ try {
     scanOffload: (texts) => scanPool.scan(texts),
     aliasKey: randomBytes(32),
     egressEnabled,
+    domainOnlyEgressOverride,
     defaultLocal,
     log,
   });

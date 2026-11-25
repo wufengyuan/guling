@@ -175,6 +175,12 @@ describe('REQ-OPS-004 数据湖的密钥分布（规格 027 AC3 / T008）', () =
     expect(s).toContain('- ./model-backends.json:/run/guling/model-backends.json:ro');
   });
 
+  it('the development domain-only egress override is only on the gateway and off unless set in the local env file', () => {
+    expect(service('model-gateway')).toContain('GULING_DEV_DOMAIN_ONLY_EGRESS: ${GULING_DEV_DOMAIN_ONLY_EGRESS:-0}');
+    expect(service('model-gateway')).toContain('GULING_DEPLOYMENT: compose-dev');
+    for (const other of ['server', 'data-plane']) expect(service(other)).not.toContain('GULING_DEV_DOMAIN_ONLY_EGRESS');
+  });
+
   it('data-plane registers lake as statistical with its L0 list fixed', () => {
     expect(service('data-plane')).toContain('{"name":"lake","url":"http://172.30.30.41:9102/mcp","statistical":true,"l0Tools":["icd_lookup"],"domain":"in-domain"}');
   });

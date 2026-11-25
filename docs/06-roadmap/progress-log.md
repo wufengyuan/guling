@@ -2,6 +2,14 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-25 · 原型期：开发栈接入真实 Claude（对话创作插件与运行）
+
+- **端点**：用户提供的 Anthropic 兼容网关 `https://gate.zivodigital.cloud`（第三方中转，非官方端点）同时提供 OpenAI 兼容的 `/v1/chat/completions`（流式与工具调用均实测可用），所以模型网关不需要新的后端类型；在 `deploy/compose/model-backends.json` 登记出域后端 `claude-gate`（`openai-compatible`、`egress: true`、`auth: tenant`）。密钥只经 `pnpm secrets:model-key put` 写入 OpenBao（两个演示租户各一份，`kv/guling/<租户>/models/claude-gate`），目录条目只存 key_ref。可用模型 id：`claude-sonnet-4-5`、`claude-sonnet-4-6`、`claude-opus-4-7`、`claude-sonnet-5`（另有列表中的其他 id，未逐一试）；演示用 `claude-sonnet-4-6`（`CLAUDE_MODEL` 可改）。
+- **开发开关（只在 compose-dev）**：`GULING_DEV_DOMAIN_ONLY_EGRESS=1`（本地 `deploy/compose/.env`，compose 缺省 0）让只用域内模型的实例（创作实例、含数据插件的个人实例）使用出域目录模型；其余规则不变（租户出域开关、模型白名单、密钥、L3、EgressGuard 规则、监督复核、别名），每次先审计 `egress.domain-only-override`，`model.requested` 带 `override`。`GULING_DEPLOYMENT` 不是 `compose-dev` 或没有 `GULING_DEV_BUILD=1` 时网关拒绝启动。安全审查（一次）：无高；中 M1（本地栈监督是脚本化的，真正过滤的只有标识规则 → 启动告警与 compose 注释写明"只用于全合成数据的栈，接入真实数据源前必须关闭"）、中 M2（第三方中转端点登记在受控文件中 → 本条记录供应方与理由：用户指定、只用于本地开发栈、只发合成数据）；低 L1（开关打开且出域关闭时补审计改投）、L2（L3 拒绝先于开关审计）已修，L3（只靠环境变量判定形态）、L4（目录行读两次）记待办。
+- **演示数据**：`tools/stack/src/demo-showcase.ts` 新增目录条目 `claude`（名称只能是小写 ASCII；界面显示为"claude · 可能出域"）、两个演示租户开启出域、演示内科缺省模型（也是创作模型）设为 `claude`；OpenBao 中没有密钥时跳过。
+- **浏览器验证（demo-hospital，医生 / reviewer，Playwright 脚本在 .tmp/claude/）**：普通会话真实 Claude 回答（约 8 s）；创作会话一句话"帮我做一个插件：输入一段文字，返回字数统计"——Claude 用 Creator skill 写出插件并请求 plugin_manager 安装，试用卡片 → 打包扫描 → 自动重建；提交到本单位市场（打包 + 入库约 12 s）→ reviewer 在控制台批准（约 3 s）→ 医生安装 / 更新版本 → 新会话中 `word_count` 由"插件 字数统计"执行。全程没有出域拒绝（规则与脚本化监督都放行合成内容）。
+- **发现（未修，待用户决定）**：(1) Claude 第一次按 DSH Creator skill 的样板做成了输入框 UI 插件；(2) 图标用了 `<text>`，入库按 SVG 白名单拒绝 `icon-unsafe`（规则正确，但 agent 看不到原因）；(3) 样板 `import { defineTool } from '@deepseek-ai/dsh-tools'` 在个人实例的 profile 安装位置解析不到，插件显示"已生效"但工具没有注册，创作会话里 agent 用 bash 跑逻辑"验证"而没调用工具——三项都靠用户在对话中追加说明后 Claude 自行修好；(4) 同一实例上 4–5 个活动会话后，新会话创建 503（中继 dp `connection-limit`）；(5) 只用域内实例在开关打开时界面仍显示"本会话只使用域内模型"。
+
 ## 2026-11-23 · 原型期待办（验证）
 
 演示栈已从 main（ced7f97）起栈并保持运行；演示路径的浏览器端到端（multiuser-demo、dsh-workbench、plugins、authoring、data-plugin、admin-console）全部通过，`stack:smoke` 73 / 76。以下为按用户决定暂停、尚未处理的验证项（日志 `.tmp/verify-p1/logs/`）：
