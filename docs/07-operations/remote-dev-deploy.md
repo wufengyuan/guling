@@ -31,6 +31,13 @@
 6. 演示数据：`node tools/stack/src/demo-showcase.ts`。
 7. 云安全组放行 `EDGE_PORT/TCP`。
 
+## 原生 Linux 与 Docker Desktop 的差异（2026-11-26 在 Ubuntu 24.04 测试服务器上实测）
+
+- **compose 文件密钥的权限**：原生 Linux 上文件密钥与 `.generated/` 下的绑定挂载保留宿主属主与 0600/0700，非 root 容器用户读不到（Docker Desktop 不检查）。测试服务器上用不进 git 的 `docker` 包装脚本（`/opt/guling/bin/docker`，由 `/opt/guling/up.sh` 放到 PATH 最前），在每次 `docker compose` 前把 `.generated/` 下的文件改为所有人可读、把 `seaweedfs/tls` 与 `plugin-fixtures` 目录改为可进入；`.generated/` 本身保持 root 0700，宿主上的其他用户仍进不去。
+- **AppArmor**：Ubuntu 的 `docker-default` 配置拒绝 runsc 与启动器需要的挂载（cgroup 重新挂载、`/run/secrets` 上的 tmpfs），插件运行器、数据运行器的沙箱自检失败并按设计关闭；个人宿主（p1、p2、pi、pn1）以 `launcher.secrets-not-hidden` 退出。Docker Desktop 虚拟机没有 AppArmor。是否为这些服务设 `apparmor=unconfined` 或加载专用 AppArmor 配置，属于安全取舍，待用户决定。
+- **构建加速（只在服务器的构建上下文副本里改，不进 git）**：apt 指向 `mirrors.aliyun.com`；仓库根目录写 `.npmrc`（`registry=https://registry.npmmirror.com/`）。镜像内的 pnpm 12 不读 `npm_config_registry`，不写 `.npmrc` 时会回退到 registry.npmjs.org。
+- **amd64 锁定值**：首次 amd64 构建时登记了 Trivy、pnpm 原生二进制与 gVisor 二进制的杂凑（各锁文件注释写明方法）。
+
 ## 回退
 
 ```
