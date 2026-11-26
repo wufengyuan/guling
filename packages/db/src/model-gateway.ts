@@ -25,12 +25,27 @@ export class PgModelRouteSource implements ModelRouteSource {
   constructor(db: Database) {
     this.db = db;
   }
+  /** Spec 054: a `tp-` backend's provider row comes with the catalog row (same query, same tenant, RLS) — never cached. */
   async get(tenantId: string, name: string): Promise<ModelRoute | undefined> {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<{ backend: string; backend_model: string; egress: boolean; key_ref: string | null }>('select backend, backend_model, egress, key_ref from model_catalog where tenant_id = $1 and name = $2', [tenantId, name]),
+      tx.query<{ backend: string; backend_model: string; egress: boolean; key_ref: string | null; p_url: string | null; p_kind: string | null; p_key_version: number | null }>(
+        `select c.backend, c.backend_model, c.egress, c.key_ref, p.base_url as p_url, p.kind as p_kind, p.key_version as p_key_version
+           from model_catalog c left join model_providers p on p.tenant_id = c.tenant_id and c.backend = 'tp-' || p.id
+          where c.tenant_id = $1 and c.name = $2`,
+        [tenantId, name],
+      ),
     );
     const r = rows[0];
-    return r && { backend: r.backend, backendModel: r.backend_model, egress: r.egress, keyRef: r.key_ref };
+    return r && { backend: r.backend, backendModel: r.backend_model, egress: r.egress, keyRef: r.key_ref, ...(r.p_url === null || r.p_kind === null || r.p_key_version === null ? {} : { provider: { url: r.p_url, kind: r.p_kind, keyVersion: r.p_key_version } }) };
+  }
+
+  /** Spec 054 (`/internal/providers` op `models`): one provider of the tenant (RLS), or undefined. */
+  async provider(tenantId: string, id: string): Promise<{ url: string; kind: string; keyVersion: number } | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ base_url: string; kind: string; key_version: number }>('select base_url, kind, key_version from model_providers where tenant_id = $1 and id = $2', [tenantId, id]),
+    );
+    const r = rows[0];
+    return r && { url: r.base_url, kind: r.kind, keyVersion: r.key_version };
   }
   async list(tenantId: string): Promise<string[]> {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ name: string }>('select name from model_catalog where tenant_id = $1 order by name', [tenantId]));

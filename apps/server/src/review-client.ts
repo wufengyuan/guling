@@ -1,6 +1,7 @@
 // Server-side client of the model gateway's review endpoint (spec 022 AC13): observed data plugin tool metadata goes to
 // POST /internal/review (`purpose: metadata`) with a short-lived server token (`typ: doc-review`, `aud: model-gateway`).
 // Any non-200 or malformed answer rejects (the caller keeps the previous observation). No text is logged.
+import type { ProviderProbeResult } from '@guling/core';
 import type { ServiceTokenSigner } from '@guling/crypto';
 
 export function metadataReviewer(o: { url: string; signer: ServiceTokenSigner; deadlineMs?: number }): (units: string[]) => Promise<boolean[]> {
@@ -36,6 +37,28 @@ export function presetReviewer(o: { url: string; signer: ServiceTokenSigner }): 
     if ((j.verdict !== 'ok' && j.verdict !== 'flagged') || !Array.isArray(j.categories) || !j.categories.every((c) => typeof c === 'string')) throw new Error('malformed review answer');
     return { verdict: j.verdict, categories: j.categories as string[] };
   };
+}
+
+/**
+ * Spec 054: model discovery and connection tests through the gateway's internal listener (`POST /internal/providers`,
+ * `typ: model-provider`). Only result codes and model ids come back (never a provider's body or the key).
+ */
+export function providerProbeClient(o: { url: string; signer: ServiceTokenSigner }): { models(tenantId: string, providerId: string): Promise<ProviderProbeResult>; test(tenantId: string, model: string): Promise<ProviderProbeResult> } {
+  const target = new URL('/internal/providers', o.url);
+  const post = async (body: Record<string, unknown>): Promise<ProviderProbeResult> => {
+    const res = await fetch(target, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${o.signer.sign({ sub: 'server', aud: 'model-gateway', typ: 'model-provider' }, 60)}` },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (res.status !== 200) throw new Error(`provider probe status ${res.status}`);
+    const j = (await res.json()) as { ok?: unknown; code?: unknown; models?: unknown; ms?: unknown };
+    if (typeof j.ok !== 'boolean' || typeof j.code !== 'string') throw new Error('malformed provider probe answer');
+    return { ok: j.ok, code: j.code, ...(Array.isArray(j.models) ? { models: j.models.filter((m): m is string => typeof m === 'string') } : {}), ...(typeof j.ms === 'number' ? { ms: j.ms } : {}) };
+  };
+  return { models: (tenantId, providerId) => post({ tenantId, op: 'models', providerId }), test: (tenantId, model) => post({ tenantId, op: 'test', model }) };
 }
 
 /**

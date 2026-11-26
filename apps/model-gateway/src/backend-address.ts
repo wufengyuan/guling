@@ -79,6 +79,43 @@ export function pinnedLookup(allow: ReadonlySet<string>, resolve: Resolver = sys
   }) as LookupFunction;
 }
 
+/**
+ * Spec 054: an address a tenant provider (always egress) may use — public only; `allowPrivate` (compose-dev, synthetic
+ * data only) also accepts loopback, private and shared addresses. Link-local (cloud metadata) and unspecified never.
+ */
+/** Security review L4: special-use ranges a tenant provider never gets (translation, benchmark, reserved, multicast). */
+const SPECIAL = blocks([['64:ff9b::', 96, 'ipv6'], ['64:ff9b:1::', 48, 'ipv6'], ['2002::', 16, 'ipv6'], ['::', 96, 'ipv6'], ['ff00::', 8, 'ipv6'], ['2001:db8::', 32, 'ipv6'], ['192.0.0.0', 24, 'ipv4'], ['192.0.2.0', 24, 'ipv4'], ['198.18.0.0', 15, 'ipv4'], ['198.51.100.0', 24, 'ipv4'], ['203.0.113.0', 24, 'ipv4'], ['224.0.0.0', 4, 'ipv4'], ['240.0.0.0', 4, 'ipv4']]);
+const special = (ip: string): boolean => {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  const addr = mapped ? mapped[1]! : ip;
+  const family = isIP(addr);
+  return family !== 0 && SPECIAL.check(addr, family === 4 ? 'ipv4' : 'ipv6');
+};
+
+export function providerAddress(ip: string, allowPrivate: boolean): boolean {
+  const c = classifyAddress(ip);
+  if (c === 'public' && special(ip)) return false;
+  return c === 'public' || (allowPrivate && (c === 'loopback' || c === 'private' || c === 'shared'));
+}
+
+/** Spec 054: the checked addresses of a tenant provider host (every connection); throws when any is refused. */
+export async function providerAddresses(host: string, allowPrivate: boolean, resolve: Resolver = systemResolver): Promise<LookupAddress[]> {
+  const bare = host.replace(/^\[|\]$/g, '');
+  const addrs = isIP(bare) === 0 ? await resolve(bare) : [{ address: bare, family: isIP(bare) }];
+  if (addrs.length === 0) throw new InDomainAddressError('provider host: no address');
+  for (const a of addrs) if (!providerAddress(a.address, allowPrivate)) throw new InDomainAddressError(`provider host: address ${classifyAddress(a.address)} is refused`);
+  return addrs;
+}
+
+function providerLookup(allowPrivate: boolean, resolve?: Resolver): LookupFunction {
+  return ((hostname: string, options: { all?: boolean }, callback: (err: Error | null, address: string | LookupAddress[], family?: number) => void) => {
+    providerAddresses(hostname, allowPrivate, resolve).then(
+      (addrs) => (options.all === true ? callback(null, addrs) : callback(null, addrs[0]!.address, addrs[0]!.family)),
+      (err: Error) => callback(err, ''),
+    );
+  }) as LookupFunction;
+}
+
 export interface BackendRequest {
   method: 'POST' | 'GET';
   headers: OutgoingHttpHeaders;
@@ -88,6 +125,8 @@ export interface BackendRequest {
   inDomain?: { allow: ReadonlySet<string>; resolve?: Resolver };
   /** PEM of the only CA trusted for this backend. */
   ca?: string;
+  /** Spec 054: a tenant provider — every connection resolves again and uses only checked (public) addresses. */
+  provider?: { allowPrivate: boolean; resolve?: Resolver };
 }
 
 /**
@@ -97,12 +136,14 @@ export interface BackendRequest {
 export async function backendRequest(url: string, o: BackendRequest): Promise<IncomingMessage> {
   const u = new URL(url);
   if (o.inDomain !== undefined && isIP(u.hostname.replace(/^\[|\]$/g, '')) !== 0) await checkedAddresses(u.hostname, o.inDomain.allow, o.inDomain.resolve);
+  if (o.provider !== undefined && isIP(u.hostname.replace(/^\[|\]$/g, '')) !== 0) await providerAddresses(u.hostname, o.provider.allowPrivate, o.provider.resolve);
   const req = (u.protocol === 'https:' ? httpsRequest : httpRequest)(u, {
     method: o.method,
     headers: { ...o.headers, ...(o.body === undefined ? {} : { 'content-length': Buffer.byteLength(o.body) }) },
     signal: o.signal,
     // In-domain: a fresh connection per request (no keep-alive pool), so every request resolves and checks again.
     ...(o.inDomain === undefined ? {} : { lookup: pinnedLookup(o.inDomain.allow, o.inDomain.resolve), agent: false }),
+    ...(o.provider === undefined ? {} : { lookup: providerLookup(o.provider.allowPrivate, o.provider.resolve), agent: false }),
     ...(o.ca === undefined ? {} : { ca: o.ca }),
   });
   return new Promise<IncomingMessage>((resolve, reject) => {

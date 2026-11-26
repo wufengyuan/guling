@@ -3,6 +3,7 @@ import { Button, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, T
 import { useState } from 'react';
 import { admin, type ModelEntry, type ModelInput } from '../api/admin.ts';
 import { ApiError } from '../api/client.ts';
+import { ModelProviders } from '../settings/ModelProviders.tsx';
 import { attempt } from './shared.tsx';
 
 /** Spec 007 AC5 / spec 013: the catalogue routes the model gateway; KMS references only; tenant egress switch. */
@@ -77,7 +78,13 @@ export function ModelsPage({ canManage, tenantId }: { canManage: boolean; tenant
         <span>允许本租户出域</span>
         <span className="gl-meta">关闭时，标为出域的模型改用本地模型（全域内模式）；开启后，发往云端的请求仍会逐次检查，含证件号、手机号、病历号等真实标识即拒绝。</span>
       </Space>
-      <p className="gl-meta">密钥只填 OpenBao 中的路径，不要填写密钥本身；带密钥引用的模型在密钥托管上线（步骤 4.3）前不可用。</p>
+      {/* Spec 054: the same providers as the workbench's 设置 › 模型 (one backend). */}
+      {canManage ? (
+        <div style={{ maxWidth: 820, margin: '8px 0 20px' }}>
+          <ModelProviders />
+        </div>
+      ) : null}
+      <p className="gl-meta">密钥只填 OpenBao 中的路径，不要填写密钥本身。由"模型提供商"添加的模型（后端以 tp- 开头）在上方管理。</p>
       <Table<ModelEntry>
         rowKey="name"
         size="small"

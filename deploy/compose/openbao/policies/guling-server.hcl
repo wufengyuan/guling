@@ -43,6 +43,10 @@ path "kv/metadata/guling/data-sources/*" { capabilities = ["read"] }
 # 引用名只经元数据 LIST（不含值）。server 以调用者所在租户拼接路径。
 path "kv/data/guling/data-sources/+/+" { capabilities = ["create", "update"] }
 path "kv/metadata/guling/data-sources/+" { capabilities = ["list"] }
+# 规格 054（原型期）：租户管理员在"设置 › 模型"中添加的提供商密钥——只写（新建 / 更新版本）与删除整条（元数据），不能读；
+# 只限 tp- 前缀（不能改写运维以 secrets:model-key 写入的其他模型密钥）。server 以调用者所在租户拼接路径。
+path "kv/data/guling/+/models/tp-*" { capabilities = ["create", "update"] }
+path "kv/metadata/guling/+/models/tp-*" { capabilities = ["delete"] }
 path "platform/data/archiver/legacy-audit-keys" { capabilities = ["read"] }
 path "transit/keys/guling-model-token" { capabilities = ["read"] }
 path "transit/keys/guling-audit-checkpoint" { capabilities = ["read"] }

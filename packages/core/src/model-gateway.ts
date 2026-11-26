@@ -7,6 +7,7 @@ import type { AuditSink } from './audit.ts';
 import { AliasCheckFailed, EgressAliases, sortedJson } from './egress-alias.ts';
 import { combinePlan, planScan, scanText, type EgressHit, type IdentifierFormat, type TextHits } from './egress-guard.ts';
 import type { BackendAuth, BackendKind } from './model-backends.ts';
+import { isProviderBackend, providerUrlProblem } from './model-provider-rules.ts';
 import { ScopedCache, scopeKey } from './review-cache.ts';
 import { ReviewFailed, SUPERVISOR_PROMPT_VERSION, type UnitVerdict } from './review-supervisor.ts';
 import { UnitCollector } from './review-units.ts';
@@ -18,6 +19,14 @@ export interface ModelRoute {
   backendModel: string;
   egress: boolean;
   keyRef: string | null;
+  /** Spec 054: the tenant provider of a `tp-` backend, read with the catalog row (same query, RLS). */
+  provider?: TenantProvider;
+}
+/** Spec 054: a tenant-added model provider as the gateway uses it — always egress, key on the tenant's own path. */
+export interface TenantProvider {
+  url: string;
+  kind: string;
+  keyVersion: number;
 }
 /** What the gateway learns about a live instance (`auth_model_instance`; spec 039 adds class, domain-only and host). */
 export interface InstanceFacts {
@@ -97,10 +106,11 @@ export class ModelKeySource {
     const m = KEY_REF.exec(keyRef);
     return m !== null && m[2] === tenantId ? m[1] : undefined;
   }
-  async get(tenantId: string, keyRef: string): Promise<string> {
+  /** `version` (spec 054): the provider's key version — a re-keyed provider never gets the cached old key. */
+  async get(tenantId: string, keyRef: string, version?: number): Promise<string> {
     const path = ModelKeySource.pathFor(tenantId, keyRef);
     if (path === undefined) throw new Error('key_ref does not belong to the tenant');
-    const id = `${tenantId}\0${path}`;
+    const id = `${tenantId}\0${path}\0${version ?? 0}`;
     const hit = this.cache.get(id);
     if (hit !== undefined && this.now() - hit.at < this.ttlMs) return hit.key;
     const key = await this.reader.read(path);
@@ -144,6 +154,8 @@ export interface ResolvedRoute {
   override?: 'domain-only-override';
   /** The catalog row's key reference (validated for this tenant), resolved by `backendKey` right before the call. */
   keyRef: string | null;
+  /** Spec 054: a tenant provider route — its URL (checked again here) and key version. */
+  provider?: TenantProvider;
 }
 
 /** OpenAI-style error: `{ error: { type, code, message } }`. Messages are fixed text, never request content. */
@@ -313,6 +325,8 @@ const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T> =>
       reject(e instanceof Error ? e : new Error('lookup failed'));
     });
   });
+/** Spec 054: how the gateway treats every tenant provider backend. */
+const TENANT_PROVIDER_BACKEND = { egress: true, auth: 'tenant' as const, kind: 'openai-compatible' as const };
 const refuse = (reason?: string) => new GatewayError(401, 'invalid_credential', '模型凭据无效', undefined, reason);
 /** A token count from a backend's usage, or 0. */
 const tokens = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
@@ -363,6 +377,8 @@ export class ModelGatewayService {
     defaultLocal: { backend: string; model: string };
     /** Global switch (all-in-domain deployment): false reroutes every egress request to the local default. */
     egressEnabled?: boolean;
+    /** Spec 054: GULING_DEPLOYMENT=compose-dev — tenant provider URLs may be plain http (synthetic data only). */
+    devProviderUrls?: boolean;
     /**
      * Development only (prototype period): GULING_DEV_DOMAIN_ONLY_EGRESS=1, honoured only with GULING_DEPLOYMENT=compose-dev
      * (`parseDomainOnlyEgressOverride`). A domain-only or authoring instance may then use an egress catalog model of its
@@ -485,7 +501,11 @@ export class ModelGatewayService {
     const egressOff = !auth.egressAllowed || this.deps.egressEnabled === false;
     // REQ-EGR-004: with egress off, a model the catalog marks as egress goes local even if its backend is missing.
     if (r.egress && egressOff) return offLocal();
-    const backend = this.deps.backends.get(r.backend);
+    // Spec 054: a `tp-` backend is a tenant provider — ALWAYS egress with a tenant key, whatever any file says; only its
+    // own row (same tenant, same query) supplies the URL, checked again here (https outside compose-dev).
+    const tenantProvider = isProviderBackend(r.backend);
+    if (tenantProvider && (r.provider === undefined || providerUrlProblem(r.provider.url, this.deps.devProviderUrls === true) !== undefined)) throw new GatewayError(503, 'backend_unavailable', '模型后端暂不可用');
+    const backend = tenantProvider ? TENANT_PROVIDER_BACKEND : this.deps.backends.get(r.backend);
     if (backend === undefined) throw new GatewayError(503, 'backend_unavailable', '模型后端暂不可用');
     // Actual egress: the backend's declared location OR the catalog flag — never the tenant's word alone. Spec 022 AC12:
     // only `egress === false` in the backends file is in-domain.
@@ -499,7 +519,7 @@ export class ModelGatewayService {
     // Key references resolve through OpenBao (spec 019 AC5): only a path naming this tenant, else unavailable.
     if (r.keyRef !== null && (this.deps.modelKeys === undefined || ModelKeySource.pathFor(auth.tenantId, r.keyRef) === undefined)) throw this.keyUnavailable(auth, model);
     // Security review L2: the L3 refusals come before the domain-only decision (no override audit for a refused route).
-    return this.domainOnlyCheck(auth, await this.l3Check(auth, { model, backend: r.backend, backendModel: r.backendModel, egress, rerouted: false, keyRef: r.keyRef }));
+    return this.domainOnlyCheck(auth, await this.l3Check(auth, { model, backend: r.backend, backendModel: r.backendModel, egress, rerouted: false, keyRef: r.keyRef, ...(tenantProvider ? { provider: r.provider! } : {}) }));
   }
 
   /** Spec 039 AC7: a domain-only instance's request goes to the local default, audited first (an audit failure refuses). */
@@ -570,7 +590,8 @@ export class ModelGatewayService {
 
   /** The provider key for the route (undefined without a key_ref). Any failure is 503 key_unavailable. */
   async backendKey(auth: GatewayAuth, route: ResolvedRoute): Promise<string | undefined> {
-    const b = this.deps.backends.get(route.backend);
+    // Spec 054: a tenant provider's key is only ever its own catalog key_ref (never a platform key).
+    const b = route.provider === undefined ? this.deps.backends.get(route.backend) : undefined;
     if (b?.auth === 'platform') {
       const key = this.deps.platformKeys?.get(route.backend);
       if (key === undefined) throw this.keyUnavailable(auth, route.model);
@@ -579,7 +600,7 @@ export class ModelGatewayService {
     if (route.keyRef === null) return undefined;
     try {
       if (this.deps.modelKeys === undefined) throw new Error('no key source');
-      return await this.deps.modelKeys.get(auth.tenantId, route.keyRef);
+      return await this.deps.modelKeys.get(auth.tenantId, route.keyRef, route.provider?.keyVersion);
     } catch {
       throw this.keyUnavailable(auth, route.model);
     }

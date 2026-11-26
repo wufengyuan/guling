@@ -9,6 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { ReviewFailed, SUPERVISOR_PROMPT_VERSION, scopeKey, type AuditSink, type InstanceFacts, type ModelGatewayService, type Supervisor, type UnitVerdict } from '@guling/core';
 import { serviceTokenSignerFromPem, TokenError, type CryptoSuite, type ServiceTokenSigner } from '@guling/crypto';
 import type { Listening } from './http.ts';
+import type { ProviderProbeHandler } from './providers.ts';
 import { PRESET_PROMPT_VERSION, reviewPreset } from './review.ts';
 
 export const REVIEW_BODY_LIMIT_CHARS = 64 * 1024;
@@ -46,7 +47,12 @@ export interface InternalOptions {
   toolDeadlineMs?: number;
   log: (e: Record<string, unknown>) => void;
   now?: () => number;
+  /** Spec 054: model discovery and connection tests (`POST /internal/providers`, server `typ: model-provider`). */
+  providers?: ProviderProbeHandler;
 }
+
+const PROVIDER_ID = /^[a-z][a-z0-9-]{1,23}$/;
+const MODEL = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 
 class HttpError extends Error {
   readonly status: number;
@@ -79,12 +85,12 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 export async function listenInternal(o: InternalOptions): Promise<Listening> {
   const now = o.now ?? Date.now;
   const toolMax = o.toolDeadlineMs ?? 15_000;
-  const verify = (req: IncomingMessage, who: 'data-plane' | 'server') => {
+  const verify = (req: IncomingMessage, who: 'data-plane' | 'server', typ?: string) => {
     const h = req.headers.authorization;
     const v = who === 'data-plane' ? o.verifiers.dataPlane() : o.verifiers.server();
     if (h === undefined || !h.startsWith('Bearer ') || v === undefined) throw new HttpError(401, 'invalid_token', '服务令牌无效');
     try {
-      v.verify(h.slice(7), { aud: 'model-gateway', sub: who, typ: who === 'data-plane' ? 'review' : 'doc-review' }, Math.floor(now() / 1000));
+      v.verify(h.slice(7), { aud: 'model-gateway', sub: who, typ: typ ?? (who === 'data-plane' ? 'review' : 'doc-review') }, Math.floor(now() / 1000));
     } catch (error) {
       o.log({ level: 'warn', event: 'review.token-refused', reason: error instanceof TokenError ? error.code : 'error' });
       throw new HttpError(401, 'invalid_token', '服务令牌无效');
@@ -192,10 +198,27 @@ export async function listenInternal(o: InternalOptions): Promise<Listening> {
     return { verdict: v.verdict, categories: v.categories, version: PRESET_PROMPT_VERSION };
   };
 
+  /** Spec 054: the server only (`typ: model-provider`); URL and key come from the tenant's rows, never the request. */
+  const providerProbe = async (req: IncomingMessage) => {
+    verify(req, 'server', 'model-provider');
+    const body = await readBody(req);
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) throw bad();
+    const { tenantId, op, providerId, model } = body as Record<string, unknown>;
+    if (Object.keys(body).some((k) => !['tenantId', 'op', 'providerId', 'model'].includes(k))) throw bad();
+    if (typeof tenantId !== 'string' || !UUID.test(tenantId) || o.providers === undefined) throw bad();
+    if (op === 'models' && typeof providerId === 'string' && PROVIDER_ID.test(providerId) && model === undefined) return o.providers.models(tenantId, providerId);
+    if (op === 'test' && typeof model === 'string' && MODEL.test(model) && providerId === undefined) return o.providers.test(tenantId, model);
+    throw bad();
+  };
+
   const server: Server = createServer((req, res) => {
     void (async () => {
       const path = (req.url ?? '/').split('?')[0];
       if (req.method === 'GET' && path === '/healthz') return send(res, 200, { ok: true });
+      if (path === '/internal/providers') {
+        if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed', '方法不允许');
+        return send(res, 200, await providerProbe(req));
+      }
       if (path !== '/internal/review') throw new HttpError(404, 'not_found', '接口不存在');
       if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed', '方法不允许');
       // Security review L5: a valid peer token before the body is read (the purpose then decides which peer).

@@ -45,6 +45,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/internal/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 租户模型提供商的模型发现与连接测试（规格 054）
+         * @description server（`sub: server`、`typ: model-provider`）调用。`op: models`：网关按 `tenantId` 在 RLS 下读提供商行（Base URL、类型）与本租户
+         *     路径的密钥，`GET {base}/models`，只返回模型 id（≤ 500 个、每个 ≤ 128 字符）。`op: test`：按 `tenantId` 读目录行 `model`（及其
+         *     提供商或部署后端）与密钥，`POST {base}/chat/completions` 发常量请求（`ping`，`max_tokens: 1`，不含租户数据），只返回结果码。
+         *     租户提供商一律按出域处理：`https`（compose-dev 除外）、每次连接只交给套接字公网地址（compose-dev 只拒绝链路本地与未指定）、不跟随
+         *     重定向。部署关闭出域（`EGRESS_ENABLED=false`）时 `code: egress-off`。提供商的响应正文从不返回、不记日志；密钥从不出现在响应与日志中。
+         *
+         */
+        post: operations["probeModelProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -83,6 +108,23 @@ export interface components {
             categories: ("override" | "coerce-user" | "exfiltrate" | "target-evaluator" | "conceal")[];
             /** @description preset 复核提示词版本（pr1） */
             version: string;
+        };
+        ProviderProbeRequest: {
+            /** Format: uuid */
+            tenantId: string;
+            /** @enum {string} */
+            op: "models" | "test";
+            /** @description op=models 必填 */
+            providerId?: string;
+            /** @description op=test 必填（目录模型名） */
+            model?: string;
+        };
+        ProviderProbeResponse: {
+            ok: boolean;
+            /** @description ok、auth-failed、not-found、unreachable、bad-response、address-refused、key-unavailable、egress-off、backend-unavailable */
+            code: string;
+            models?: string[];
+            ms?: number;
         };
     };
     responses: {
@@ -162,6 +204,32 @@ export interface operations {
             404: components["responses"]["Error"];
             413: components["responses"]["Error"];
             503: components["responses"]["Error"];
+        };
+    };
+    probeModelProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description 结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderProbeResponse"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
         };
     };
 }

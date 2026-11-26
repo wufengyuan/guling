@@ -1,0 +1,301 @@
+openapi: 3.1.0
+info:
+  title: 古灵模型提供商接口（设置 › 模型）
+  version: 0.1.0
+  description: |
+    规格 054（原型期）。DSH 式的"设置 › 模型"：租户管理员添加、编辑、删除本租户的模型提供商并测试连接（工作台设置与控制台"模型目录"页
+    共用本接口）；成员查看可用的提供商与模型并选择自己的默认模型。认证、错误结构与中文消息同 `internal.yaml`（HttpOnly Cookie
+    `guling_session`；错误统一为 `Error`）。单独成文件以免与其他规格对 `internal.yaml` 的改动交叉。
+
+    **密钥只写**：`apiKey` 只出现在创建与编辑的请求体中，经 server 写入 OpenBao `kv/guling/<调用者租户>/models/tp-<id>`；任何响应、
+    日志、错误与审计都不含密钥。**出域**：租户添加的提供商一律出域（经模型网关的 EgressGuard 与复核）；Base URL 必须为 `https://`
+    （只有 `GULING_DEPLOYMENT=compose-dev` 允许 `http://`）。
+
+    错误码：400 `invalid`、`provider-invalid`、`provider-url-invalid`、`provider-managed`、`provider-key-required`（改了 Base URL 的主机
+    却没有重新填写密钥）；401 未登录；403 `forbidden`；404 `not-found`；409 `provider-in-use`、`provider-exists`、
+    `egress-confirmation-required`（新增模型会被本单位各空间选用，`details` 列出空间，带 `confirmEgress: true` 重发）；503 `credential-store-unavailable`、`provider-gateway-unavailable`、
+    `audit-unavailable`、`egress-off`。
+servers:
+  - url: /
+security:
+  - cookieAuth: []
+tags:
+  - name: model-providers
+    description: 模型提供商（规格 054）
+paths:
+  /api/model-providers:
+    get:
+      operationId: listModelProviders
+      x-req: [REQ-MOD-002]
+      x-authz: []
+      tags: [model-providers]
+      summary: 可用的模型提供商与模型
+      description: |
+        租户管理员（`model.manage`）看到本租户全部提供商（含平台后端的目录模型分组）与 Base URL；其他成员只看到 `spaceId` 空间可用的
+        模型所在的提供商（不含 Base URL），`canManage` 为假。`defaultModel` 为调用者自己选的默认模型（可为空）。
+      parameters:
+        - name: spaceId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 提供商列表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelProvidersView' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createModelProvider
+      x-req: [REQ-MOD-002, REQ-EGR-001]
+      x-authz: [model.manage]
+      tags: [model-providers]
+      summary: 添加模型提供商（租户管理员）
+      description: 写入提供商行与 OpenBao 密钥（只写），审计 `model-provider.created`（不含密钥）；审计或密钥写入失败则什么都不保存。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ModelProviderInput' }
+      responses:
+        '201':
+          description: 已添加
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelProvider' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/model-providers/{providerKey}:
+    patch:
+      operationId: updateModelProvider
+      x-req: [REQ-MOD-002, REQ-EGR-001]
+      x-authz: [model.manage]
+      tags: [model-providers]
+      summary: 编辑模型提供商（租户管理员）
+      description: |
+        只改出现的字段。`apiKey` 留空或不出现表示不改密钥。`models` 为该提供商的模型完整清单（后端模型名），按它增删模型目录行；被空间
+        路由引用的模型不能删除（409 `provider-in-use`）。审计 `model-provider.updated`。
+      parameters:
+        - $ref: '#/components/parameters/ProviderKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ModelProviderPatch' }
+      responses:
+        '200':
+          description: 已保存
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelProvider' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteModelProvider
+      x-req: [REQ-MOD-002]
+      x-authz: [model.manage]
+      tags: [model-providers]
+      summary: 删除模型提供商（租户管理员）
+      description: 其模型被任一空间路由引用时 409 `provider-in-use`。删除目录行、提供商行、测试状态与 OpenBao 中的密钥（全部版本）；审计 `model-provider.deleted`。
+      parameters:
+        - $ref: '#/components/parameters/ProviderKey'
+      responses:
+        '204': { description: 已删除 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/model-providers/{providerKey}/discover:
+    post:
+      operationId: discoverProviderModels
+      x-req: [REQ-MOD-002]
+      x-authz: [model.manage]
+      tags: [model-providers]
+      summary: '经模型网关获取提供商的模型清单（GET {base}/models）'
+      description: '网关按租户从数据库取 Base URL 与密钥；失败时返回 `ok: false` 与结果码，界面改为手工填写。审计 `model-provider.discovered`。'
+      parameters:
+        - $ref: '#/components/parameters/ProviderKey'
+      responses:
+        '200':
+          description: 模型清单
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok, code, models]
+                properties:
+                  ok: { type: boolean }
+                  code: { $ref: '#/components/schemas/ResultCode' }
+                  models: { type: array, maxItems: 500, items: { type: string, maxLength: 128 } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/model-providers/{providerKey}/test:
+    post:
+      operationId: testModelProvider
+      x-req: [REQ-MOD-002, REQ-EGR-001]
+      x-authz: [model.manage]
+      tags: [model-providers]
+      summary: 测试连接（经模型网关发一个固定的极小请求）
+      description: |
+        `providerKey` 为提供商键（租户提供商为 `tp-<id>`，平台提供为部署后端名）。请求内容为常量（`max_tokens: 1`），不含租户数据。
+        结果写入状态（圆点）并审计 `model-provider.tested`；审计失败则不保存结果（503）。
+      parameters:
+        - $ref: '#/components/parameters/ProviderKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                model: { $ref: '#/components/schemas/ModelName' }
+      responses:
+        '200':
+          description: 测试结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProviderStatus' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/default-model:
+    put:
+      operationId: setMyDefaultModel
+      x-req: [REQ-MOD-002]
+      x-authz: []
+      tags: [model-providers]
+      summary: 选择自己的默认模型
+      description: '`model` 为该空间可用的目录模型名，`null` 表示用空间缺省。新会话在没有 preset 编排模型时使用它。'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [spaceId, model]
+              properties:
+                spaceId: { type: string, format: uuid }
+                model:
+                  oneOf:
+                    - { $ref: '#/components/schemas/ModelName' }
+                    - { type: 'null' }
+      responses:
+        '200':
+          description: 已保存
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [defaultModel]
+                properties:
+                  defaultModel:
+                    oneOf:
+                      - { $ref: '#/components/schemas/ModelName' }
+                      - { type: 'null' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: guling_session }
+  parameters:
+    ProviderKey: { name: providerKey, in: path, required: true, description: 提供商键（租户提供商为 tp-<id>）, schema: { type: string, pattern: '^[a-z][a-z0-9-]{1,31}$' } }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    ModelName: { type: string, pattern: '^[a-z0-9][a-z0-9._-]{1,63}$' }
+    ResultCode: { type: string, pattern: '^[a-z][a-z0-9-]{1,39}$' }
+    ProviderKind: { type: string, enum: [openai-compatible, anthropic, deepseek] }
+    ModelProviderInput:
+      type: object
+      additionalProperties: false
+      required: [kind, displayName, baseUrl, apiKey]
+      properties:
+        kind: { $ref: '#/components/schemas/ProviderKind' }
+        displayName: { type: string, minLength: 1, maxLength: 64 }
+        baseUrl: { type: string, minLength: 8, maxLength: 512 }
+        apiKey: { type: string, minLength: 8, maxLength: 4096, writeOnly: true }
+        models: { type: array, maxItems: 50, items: { type: string, minLength: 1, maxLength: 128 } }
+        confirmEgress: { type: boolean, description: 确认新增的模型可被本单位各空间选用（否则 409 egress-confirmation-required） }
+    ModelProviderPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        displayName: { type: string, minLength: 1, maxLength: 64 }
+        baseUrl: { type: string, minLength: 8, maxLength: 512 }
+        apiKey: { type: string, maxLength: 4096, writeOnly: true }
+        models: { type: array, maxItems: 50, items: { type: string, minLength: 1, maxLength: 128 } }
+        confirmEgress: { type: boolean }
+    ProviderStatus:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state: { type: string, enum: [ok, failed, untested] }
+        code: { $ref: '#/components/schemas/ResultCode' }
+        model: { type: string, maxLength: 64 }
+        testedAt: { type: string, format: date-time }
+    ProviderModel:
+      type: object
+      additionalProperties: false
+      required: [name, backendModel, egress]
+      properties:
+        name: { $ref: '#/components/schemas/ModelName' }
+        backendModel: { type: string, maxLength: 128 }
+        egress: { type: boolean, description: 可能出域 }
+    ModelProvider:
+      type: object
+      additionalProperties: false
+      required: [key, source, displayName, models, status]
+      properties:
+        key: { type: string, pattern: '^[a-z][a-z0-9-]{1,31}$', description: 提供商键（tp-<id> 或部署后端名） }
+        id: { type: string, description: 租户提供商 id（平台提供没有） }
+        source: { type: string, enum: [tenant, platform] }
+        kind: { $ref: '#/components/schemas/ProviderKind' }
+        displayName: { type: string, maxLength: 64 }
+        baseUrl: { type: string, maxLength: 512, description: 只给租户管理员 }
+        models: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/ProviderModel' } }
+        status: { $ref: '#/components/schemas/ProviderStatus' }
+        updatedAt: { type: string, format: date-time }
+    ModelProvidersView:
+      type: object
+      additionalProperties: false
+      required: [canManage, providers, defaultModel]
+      properties:
+        canManage: { type: boolean }
+        providers: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/ModelProvider' } }
+        defaultModel:
+          oneOf:
+            - { $ref: '#/components/schemas/ModelName' }
+            - { type: 'null' }
+        spaceDefault: { type: string, maxLength: 64, description: 空间缺省模型（成员未选时新会话使用） }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, traceId]
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        details: { type: array, items: { type: string } }
+        traceId: { type: string }

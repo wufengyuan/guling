@@ -9,7 +9,8 @@ import { suiteFromEnv, verifiersFor, type CryptoSuite, type Sm2PublicKey } from 
 import { CachedHostRegistry, personalListenerConfig, ValkeyNonceStore, type PersonalListenerConfig } from '@guling/relay-stamp';
 import { connectSecrets, parseVersionedPems, RefreshingKeySet } from '@guling/secrets';
 import { checkedAddresses, parseInDomainHosts } from './backend-address.ts';
-import { listenGateway, type Backends, type Listening } from './http.ts';
+import { listenGateway, providerNetwork, type Backends, type Listening } from './http.ts';
+import { providerProbe } from './providers.ts';
 import { listenInternal, peerVerifiers } from './internal.ts';
 import { loadPlatformKeys } from './platform-keys.ts';
 import { ScanPool } from './scan-pool.ts';
@@ -188,6 +189,13 @@ const supervisor = new Supervisor({
 // Unreachable at start-up: the gateway starts and warns; reviews fail (refused) until it answers (edge case 8).
 void supervisor.calibrate().then((ms) => log({ event: 'supervisor.calibrated', ms: Math.round(ms) }), (error: unknown) => log({ level: 'warn', event: 'supervisor.unavailable', reason: (error as { reason?: string }).reason ?? 'backend' }));
 const scanPool = new ScanPool({ formats: json('IDENTIFIER_FORMATS', '[]'), workers: scanWorkers, log });
+// Spec 054: tenant providers — plain http and private addresses only on the local compose stack (synthetic data only).
+// Security review M4: never just because of compose-dev (the remote demo is internet-facing) — an explicit local opt-in.
+if (env.GULING_DEV_PROVIDER_PRIVATE !== undefined && env.GULING_DEV_PROVIDER_PRIVATE !== '' && env.GULING_DEV_PROVIDER_PRIVATE !== '0' && (env.GULING_DEV_PROVIDER_PRIVATE !== '1' || env.GULING_DEPLOYMENT !== 'compose-dev')) fail('GULING_DEV_PROVIDER_PRIVATE=1 is allowed only with GULING_DEPLOYMENT=compose-dev (0 or unset otherwise)');
+const composeDev = env.GULING_DEPLOYMENT === 'compose-dev' && env.GULING_DEV_PROVIDER_PRIVATE === '1';
+providerNetwork.allowPrivate = composeDev;
+const modelKeys = new ModelKeySource({ read: (path) => secrets.read('kv', path, 'apiKey') });
+const routes = new PgModelRouteSource(db);
 let svc: ModelGatewayService;
 try {
   svc = new ModelGatewayService({
@@ -195,9 +203,9 @@ try {
     tokenKeys: (v) => tokenKeys.get(v),
     refreshTokenKeys: () => tokenKeys.refreshEarly(),
     ...(sm2TokenKeys === undefined ? {} : { sm2TokenKeys: (v: number) => sm2TokenKeys.get(v), refreshSm2TokenKeys: () => sm2TokenKeys.refreshEarly() }),
-    modelKeys: new ModelKeySource({ read: (path) => secrets.read('kv', path, 'apiKey') }),
+    modelKeys,
     instances: new PgModelInstanceAuth(db, grace),
-    routes: new PgModelRouteSource(db),
+    routes,
     usage: new PgUsageSink(db),
     audit: new PgAuditSink(db),
     formats: compileFormats(json('IDENTIFIER_FORMATS', '[]')),
@@ -209,6 +217,7 @@ try {
     scanOffload: (texts) => scanPool.scan(texts),
     aliasKey: randomBytes(32),
     egressEnabled,
+    devProviderUrls: composeDev,
     domainOnlyEgressOverride,
     egressImages,
     defaultLocal,
@@ -261,7 +270,8 @@ if (internalHost !== undefined) {
     process.exit(1);
   }
   setInterval(() => void loadPeers().catch(() => log({ level: 'warn', event: 'secrets.refresh-failed', category: 'peer-public-keys' })), 60_000).unref();
-  listeners.push(await listenInternal({ host: internalHost, port: intEnv('MODEL_GATEWAY_INTERNAL_PORT', 8094, 1, 65_535), svc, supervisor, instances: new PgModelInstanceAuth(db, grace), verifiers: peerVerifiers(suite, () => peerFields), audit: new PgAuditSink(db), toolDeadlineMs, log }));
+  listeners.push(await listenInternal({ host: internalHost, port: intEnv('MODEL_GATEWAY_INTERNAL_PORT', 8094, 1, 65_535), svc, supervisor, instances: new PgModelInstanceAuth(db, grace), verifiers: peerVerifiers(suite, () => peerFields), audit: new PgAuditSink(db), toolDeadlineMs, log,
+    providers: providerProbe({ routes, keys: modelKeys, platformKeys, backends, meta: new Map([...modelBackends].map(([name, b]) => [name, { egress: b.egress, auth: b.auth }])), egressEnabled, dev: composeDev, log }) }));
 }
 log({ event: 'model-gateway.ready', urls: listeners.map((l) => l.url), backends: [...modelBackends.keys()] });
 const shutdown = () => void Promise.all(listeners.map((l) => l.close())).then(() => scanPool.close()).then(() => supervisor.close()).then(() => db.close()).then(() => process.exit(0));

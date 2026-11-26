@@ -76,6 +76,8 @@ export interface ServerDeps {
   /** Spec 040 AC10: overdue kernel permission rows are expired at startup and every minute (security re-review N2). */
   kernelPermissions?: { sweepOverdue(limit?: number): Promise<number> };
   console: ConsoleService;
+  /** Spec 054: tenant model providers (设置 › 模型); absent → every provider route answers 503. */
+  modelProviders?: import('@guling/core').ModelProviderService;
   credentials: CredentialService;
   instructions: InstructionService;
   audit: AuditSink;

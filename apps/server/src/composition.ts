@@ -24,6 +24,9 @@ import {
   AuthService,
   BreakGlassService,
   ConsoleService,
+  ModelProviderService,
+  isProviderBackend,
+  type ProviderKeyStore,
   CredentialService,
   DEFAULT_APPROVAL_TIMEOUTS,
   DEFAULT_MODEL,
@@ -107,6 +110,7 @@ import {
   PgSpaceGrantStore,
   PgAuditQueryStore,
   PgModelCatalogStore,
+  PgModelProviderStore,
   PgExecutorStore,
   PgSpaceConfigStore,
   PgAuditSink,
@@ -164,7 +168,7 @@ import { HttpDataRunnerControl } from './data-runners.ts';
 
 export { CREDENTIAL_HEADER } from './context.ts';
 import { CREDENTIAL_HEADER } from './context.ts';
-import { metadataReviewer, presetReviewer, reviewUrlOf } from './review-client.ts';
+import { metadataReviewer, presetReviewer, providerProbeClient, reviewUrlOf } from './review-client.ts';
 
 /**
  * The tamper-evident audit log (spec 005) plus a one-line structured log entry (type and target only) so operators
@@ -268,6 +272,8 @@ export interface RuntimeConfig {
   dataPlaneInternalUrl: string;
   /** Server's Ed25519 private key (PEM): signs internal tokens to the data plane. */
   serverSigningKeyPem: string;
+  /** Spec 054: tenant model provider keys, write-only (OpenBao backend only; absent → adding a provider answers 503). */
+  modelProviderKeys?: ProviderKeyStore;
   /** Data plane's Ed25519 public key (PEM): verifies its internal tokens. */
   dataPlanePublicKeyPem: string;
   approvalTimeouts?: Partial<Record<ApprovalKind, number>>;
@@ -778,11 +784,13 @@ export function composeServices(
     const route = raw === undefined ? {} : spaceConfigOf(raw.raw).modelRoute;
     const orchestrator = route.orchestrator ?? DEFAULT_MODEL;
     const presetRoutes = await presetStore.activeRevisions(tenantId, spaceId).then((rs) => rs.flatMap((r) => [r.content.routes.orchestrator, r.content.routes.executor]));
-    const rest = [...new Set([route.executor, ...presetRoutes, ...extraRoutes].filter((n): n is string => n !== undefined && n !== orchestrator))].toSorted();
+    // Spec 054: every model of the tenant's own providers is usable in every space (always egress; the gateway decides).
+    const rows = await catalogRows(tenantId);
+    const providerModels = [...rows].filter(([, r]) => isProviderBackend(r.backend)).map(([name]) => name);
+    const rest = [...new Set([route.executor, ...presetRoutes, ...extraRoutes, ...providerModels].filter((n): n is string => n !== undefined && n !== orchestrator))].toSorted();
     const ids = [orchestrator, ...rest];
     if (ids.some((id) => id !== DEFAULT_MODEL && !MODEL_NAME.test(id))) throw new DomainError('invalid', '空间的模型路由无效');
     // Spec 052: a model accepts images when its catalog row's backend is declared `imageInput` in MODEL_BACKENDS_FILE.
-    const rows = await catalogRows(tenantId);
     const imageInput = (id: string) => executorBackends.get(rows.get(id)?.backend ?? '')?.imageInput === true;
     return KernelProfile.parse({
       modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: ids.map((id) => ({ id, contextWindow: 131072, ...(imageInput(id) ? { imageInput: true } : {}) })), defaultModel: orchestrator },
@@ -793,6 +801,7 @@ export function composeServices(
     return space?.kernelVersion ?? kernels.productionVersion();
   };
   const sessionStore = new PgSessionStore(db, columns);
+  const modelProviderStore = new PgModelProviderStore(db);
   const workspace = new WorkspaceService(runtime.workspaceRoot, runtime.fs ?? nodeWorkspaceFs, instructionStore, { log, suite, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) });
   const sessions: SessionService = new SessionService({
     audit,
@@ -818,6 +827,11 @@ export function composeServices(
       // Spec 024 security review M1: shared-instance turns are written too (auth_tool_context returns their source).
       sharedTurns: new PgTurnMarkers(db),
       ...(runtime.devDomainOnlyEgress === true ? { devDomainOnlyEgress: true } : {}),
+      // Spec 054: the member's default model, when the session's profile holds it.
+      memberDefaultModel: async (tenantId: string, memberId: string, ids: readonly string[]) => {
+        const m = await modelProviderStore.defaultModel(tenantId, memberId);
+        return m !== undefined && ids.includes(m) ? m : undefined;
+      },
       ...(runtime.nonprod === undefined ? {} : { toolBusUrlNonprod: runtime.nonprod.toolBusUrl }),
       ...(runtime.presets?.trialSessionTtlHours !== undefined ? { trialSessionTtlHours: runtime.presets.trialSessionTtlHours } : {}),
       // Spec 039: interactive sessions on personal instances; none configured → 503 (the test runner keeps shared ones).
@@ -1459,6 +1473,24 @@ export function composeServices(
   const auditKeys = auditKeyringFor(runtime);
   // Spec 022 AC1: the deployment's backends by name (MODEL_BACKENDS_FILE, shared with the gateway; malformed: refuse to start).
   const consoleService = new ConsoleService({ configs: new PgSpaceConfigStore(db), models: new PgModelCatalogStore(db), auditQuery: new PgAuditQueryStore(db), audit, tx, auditors: directory, auditAlgs: verifiersFor(suite).auditAlgs, ...(() => { const b = serverModelBackends(process.env, (f) => readFileSync(f, 'utf8')); return b === undefined ? {} : { backends: b }; })() });
+  // Spec 054: tenant model providers (设置 › 模型 and the console's catalog page share it).
+  const modelProviders = new ModelProviderService({
+    store: modelProviderStore,
+    catalog: modelCatalog,
+    audit,
+    tx,
+    tenancy: { assertCanEnterSpace: (p, spaceId) => tenancy.assertCanEnterSpace(p, spaceId), spacesOf: async (tenantId) => (await tenancy.spacesOf(tenantId)).filter((x) => x.status === 'active').map((x) => ({ id: x.id, name: x.name })) },
+    ...(runtime.modelProviderKeys === undefined ? {} : { keys: runtime.modelProviderKeys }),
+    ...(reviewUrlOf(process.env) === undefined ? {} : { probe: providerProbeClient({ url: reviewUrlOf(process.env)!, signer: serviceTokenSignerFromPem(suite, SERVER_KID, runtime.serverSigningKeyPem, servicePublicPem(runtime.serverSigningKeyPem)) }) }),
+    available: async (tenantId, spaceId) => {
+      const prof = await profileFor(tenantId, spaceId);
+      return { ids: prof.modelGateway.models.map((m) => m.id), spaceDefault: prof.modelGateway.defaultModel };
+    },
+    backends: executorBackends,
+    // Security review M4: plain http / private addresses only with the explicit local opt-in (never on the remote demo).
+    dev: process.env.GULING_DEPLOYMENT === 'compose-dev' && process.env.GULING_DEV_PROVIDER_PRIVATE === '1',
+    log,
+  });
   // Spec 024 AC6 / AC14: executor status on getSpaceConfig; catalog or route changes end running executors.
   consoleService.attachExecutors({
     status: executorStatus,
@@ -1501,6 +1533,7 @@ export function composeServices(
       instructions: new InstructionService(instructionStore, { audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
       audit,
       console: consoleService,
+      modelProviders,
       ...(executors === undefined ? {} : { executors }),
       runtime: {
         pool,

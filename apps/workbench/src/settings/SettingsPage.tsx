@@ -12,6 +12,7 @@ import { IconBot, IconCpu, IconSettings, IconSliders, IconUser } from '../compon
 import { zh } from '../i18n/zh.ts';
 import { RestartControl, useMyInstances } from '../plugins/common.tsx';
 import { useMyPlugins } from '../plugins/PluginsPage.tsx';
+import { ModelProviders } from './ModelProviders.tsx';
 
 const S = zh.wb.settings;
 type Section = 'account' | 'general' | 'models' | 'builtin' | 'presets';
@@ -204,7 +205,7 @@ export function SettingsPage({ spaceId, me, initial = 'general' }: { spaceId: st
       <div className="gl-settings-body">
         {section === 'account' ? <Account me={me} /> : null}
         {section === 'general' ? <General spaceId={spaceId} /> : null}
-        {section === 'models' ? <Presets spaceId={spaceId} models /> : null}
+        {section === 'models' ? <ModelProviders spaceId={spaceId} /> : null}
         {section === 'builtin' ? <Builtin spaceId={spaceId} /> : null}
         {section === 'presets' ? <Presets spaceId={spaceId} models={false} /> : null}
       </div>

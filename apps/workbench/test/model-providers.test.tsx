@@ -1,0 +1,83 @@
+// Spec 054: 设置 › 模型 as in DSH — provider rows with a status dot, 编辑 / 删除, dashed "+ 添加模型提供商" for tenant
+// admins; members see "由管理员配置" and pick their default model. Synthetic values only.
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ModelProviders } from '../src/settings/ModelProviders.tsx';
+import { mockApi, renderWith, SPACE } from './helpers.tsx';
+
+afterEach(() => vi.unstubAllGlobals());
+
+const claude = { key: 'claude-gate', source: 'platform', displayName: 'anthropic / Claude', models: [{ name: 'claude', backendModel: 'claude-sonnet-4-5', egress: true }], status: { state: 'ok', code: 'ok', model: 'claude', testedAt: '2026-11-26T08:00:00.000Z' } };
+const deepseek = { key: 'tp-deepseek', id: 'deepseek', source: 'tenant', kind: 'deepseek', displayName: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', models: [{ name: 'deepseek.deepseek-chat', backendModel: 'deepseek-chat', egress: true }], status: { state: 'untested' } };
+
+describe('规格 054 设置 › 模型', () => {
+  it('REQ-MOD-002 成员：由管理员配置、没有添加 / 编辑 / 删除；状态圆点；可能出域；可选默认模型', async () => {
+    const calls = mockApi({
+      [`GET /api/model-providers?spaceId=${SPACE}`]: { body: { canManage: false, providers: [{ ...deepseek, baseUrl: undefined }, claude], defaultModel: null, spaceDefault: 'claude' } },
+      'PUT /api/me/default-model': (b) => ({ body: { defaultModel: (b as { model: string }).model } }),
+    });
+    renderWith(<ModelProviders spaceId={SPACE} />);
+    expect(await screen.findByText(/由管理员配置/)).toBeTruthy();
+    const rows = await screen.findAllByTestId('provider-row');
+    expect(rows.map((r) => r.getAttribute('data-key'))).toEqual(['tp-deepseek', 'claude-gate']);
+    expect(screen.getAllByTestId('provider-dot').map((d) => d.getAttribute('data-state'))).toEqual(['untested', 'ok']);
+    expect(screen.getAllByText('可能出域').length).toBe(2);
+    expect(screen.queryByTestId('add-provider')).toBeNull();
+    expect(screen.queryByTestId('row-edit')).toBeNull();
+    expect(screen.queryByTestId('row-delete')).toBeNull();
+    expect(screen.getByTestId('default-model').textContent).toContain('claude（空间缺省）');
+    await userEvent.click(within(rows[0]!).getByTestId('set-default'));
+    await waitFor(() => expect(calls.find((c) => c.key === 'PUT /api/me/default-model')?.body).toEqual({ spaceId: SPACE, model: 'deepseek.deepseek-chat' }));
+  });
+
+  it('REQ-MOD-002 管理员：添加提供商（密钥只写）后自动获取模型，编辑 / 删除只对租户提供商', async () => {
+    let created = false;
+    const calls = mockApi({
+      [`GET /api/model-providers?spaceId=${SPACE}`]: () => ({ body: { canManage: true, providers: created ? [deepseek, claude] : [claude], defaultModel: null, spaceDefault: 'claude' } }),
+      'POST /api/model-providers': () => ((created = true), { status: 201, body: deepseek }),
+      'POST /api/model-providers/tp-deepseek/discover': { body: { ok: true, code: 'ok', models: ['deepseek-chat', 'deepseek-reasoner'] } },
+      'POST /api/model-providers/tp-deepseek/test': { body: { state: 'ok', code: 'ok', model: 'deepseek.deepseek-chat', testedAt: '2026-11-26T08:00:00.000Z' } },
+    });
+    renderWith(<ModelProviders spaceId={SPACE} />);
+    expect(await screen.findByText('填入各提供商的 API 密钥即可使用其模型。')).toBeTruthy();
+    // The platform row: test only.
+    const platformRow = (await screen.findAllByTestId('provider-row'))[0]!;
+    expect(within(platformRow).getByText('平台提供')).toBeTruthy();
+    expect(within(platformRow).queryByTestId('row-edit')).toBeNull();
+    await userEvent.click(screen.getByTestId('add-provider'));
+    // The editor opens inline at the bottom (no modal), with 自定义设置 expanded for a new provider.
+    expect(within(screen.getByTestId('provider-row-new')).getByTestId('provider-editor')).toBeTruthy();
+    fireEvent.change(await screen.findByTestId('provider-name'), { target: { value: 'DeepSeek' } });
+    fireEvent.change(screen.getByTestId('provider-url'), { target: { value: 'https://api.deepseek.com/v1' } });
+    fireEvent.change(screen.getByTestId('provider-key'), { target: { value: 'sk-synthetic-0123456789' } });
+    await userEvent.click(screen.getByTestId('provider-save'));
+    await waitFor(() => expect(calls.some((c) => c.key === 'POST /api/model-providers/tp-deepseek/discover')).toBe(true));
+    expect(calls.find((c) => c.key === 'POST /api/model-providers')?.body).toEqual({ kind: 'openai-compatible', displayName: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'sk-synthetic-0123456789' });
+    expect((await screen.findByTestId('provider-note')).textContent).toContain('已获取 2 个模型');
+    // The key field is emptied after saving: it is never shown again.
+    expect((screen.getByTestId('provider-key') as HTMLInputElement).value).toBe('');
+    await userEvent.click(screen.getByTestId('provider-test'));
+    await waitFor(() => expect(screen.getByTestId('provider-note').textContent).toContain('连接成功'));
+    // No GET ever returns a key.
+    expect(JSON.stringify(calls.filter((c) => c.key.startsWith('GET')))).not.toContain('sk-synthetic');
+  });
+
+  it('REQ-MOD-002 管理员：编辑在行内展开——API 密钥留空使用已保存凭据，自定义设置默认收起，取消 / 保存', async () => {
+    const calls = mockApi({
+      [`GET /api/model-providers?spaceId=${SPACE}`]: { body: { canManage: true, providers: [deepseek, claude], defaultModel: null, spaceDefault: 'claude' } },
+      'PATCH /api/model-providers/tp-deepseek': { body: deepseek },
+    });
+    renderWith(<ModelProviders spaceId={SPACE} />);
+    const row = (await screen.findAllByTestId('provider-row'))[0]!;
+    await userEvent.click(within(row).getByTestId('row-edit'));
+    const editor = within(row).getByTestId('provider-editor');
+    expect(within(editor).getByTestId('provider-key').getAttribute('placeholder')).toBe('留空使用已保存凭据');
+    expect(within(editor).getByText('自定义设置')).toBeTruthy();
+    expect(within(editor).getByTestId('provider-cancel').textContent).toContain('取消');
+    await userEvent.click(within(editor).getByTestId('provider-save'));
+    await waitFor(() => expect(calls.find((c) => c.key === 'PATCH /api/model-providers/tp-deepseek')?.body).toEqual({ displayName: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-chat'] }));
+    await userEvent.click(within(editor).getByTestId('provider-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('provider-editor')).toBeNull());
+  });
+});

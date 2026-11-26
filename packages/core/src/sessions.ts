@@ -304,6 +304,11 @@ export interface SessionConfig {
    * notice, `domainOnly: false` in the session view). The instance's composition and the gateway's audit are unchanged.
    */
   devDomainOnlyEgress?: boolean;
+  /**
+   * Spec 054: the member's own default model when `ids` (the session profile's models) holds it, else undefined. A new
+   * session without a preset orchestrator uses it when the kernel takes a per-session model.
+   */
+  memberDefaultModel?(tenantId: string, memberId: string, ids: readonly string[]): Promise<string | undefined>;
 }
 
 const PURPOSES: Purpose[] = ['clinical', 'qc_audit', 'research'];
@@ -803,6 +808,11 @@ export class SessionService {
       });
       // A personal instance's workspace is per purpose (design 3.4): /data/ws/T/S/M/<purpose>.
       if (personalCfg !== undefined) workingDirectory = `${workingDirectory}/${input.purpose}`;
+    }
+    // Spec 054: the member's default model (capabilities only: a kernel without per-session models keeps the space default).
+    if (model === undefined && plan?.content.routes.orchestrator === undefined && this.config.memberDefaultModel !== undefined && this.kernels.resolve(kernelVersion)?.adapter.capabilities.perSessionModel === true) {
+      const chosen = await this.config.memberDefaultModel(p.tenantId, p.memberId, profile.modelGateway.models.map((m) => m.id)).catch(() => undefined);
+      if (chosen !== undefined && chosen !== profile.modelGateway.defaultModel) model = chosen;
     }
     // ADR-0043: draft trial sessions run on trial-pool instances only; spec 039: every other session on a personal one.
     const acquired = personalCfg !== undefined

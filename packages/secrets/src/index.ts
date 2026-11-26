@@ -17,6 +17,9 @@ export type ServiceSecrets = SecretSource & { exists(mount: 'platform' | 'kv', p
   /** Prototype P0-2: data source credentials, write-only (OpenBao backend only; absent on the file backend). */
   writeDataSourceCredential?(tenantId: string, ref: string, value: string): Promise<void>;
   listDataSourceCredentialRefs?(tenantId: string): Promise<string[]>;
+  /** Spec 054: tenant model provider keys, write / delete only (OpenBao backend only). */
+  writeModelProviderKey?(tenantId: string, name: string, apiKey: string): Promise<void>;
+  deleteModelProviderKey?(tenantId: string, name: string): Promise<void>;
 };
 
 export function createSecrets(config: SecretsConfig, log: Log = () => undefined): ServiceSecrets {

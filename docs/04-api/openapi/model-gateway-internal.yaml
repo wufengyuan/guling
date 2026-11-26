@@ -68,6 +68,30 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '413': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /internal/providers:
+    post:
+      operationId: probeModelProvider
+      x-req: [REQ-MOD-002, REQ-EGR-001]
+      summary: 租户模型提供商的模型发现与连接测试（规格 054）
+      description: |
+        server（`sub: server`、`typ: model-provider`）调用。`op: models`：网关按 `tenantId` 在 RLS 下读提供商行（Base URL、类型）与本租户
+        路径的密钥，`GET {base}/models`，只返回模型 id（≤ 500 个、每个 ≤ 128 字符）。`op: test`：按 `tenantId` 读目录行 `model`（及其
+        提供商或部署后端）与密钥，`POST {base}/chat/completions` 发常量请求（`ping`，`max_tokens: 1`，不含租户数据），只返回结果码。
+        租户提供商一律按出域处理：`https`（compose-dev 除外）、每次连接只交给套接字公网地址（compose-dev 只拒绝链路本地与未指定）、不跟随
+        重定向。部署关闭出域（`EGRESS_ENABLED=false`）时 `code: egress-off`。提供商的响应正文从不返回、不记日志；密钥从不出现在响应与日志中。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProviderProbeRequest' }
+      responses:
+        '200':
+          description: 结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProviderProbeResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     serviceToken: { type: http, scheme: bearer, description: 服务令牌（JWS compact，EdDSA 或 SM2SM3），aud model-gateway，≤ 300 秒 }
@@ -121,6 +145,24 @@ components:
           type: array
           items: { type: string, enum: [override, coerce-user, exfiltrate, target-evaluator, conceal] }
         version: { type: string, description: preset 复核提示词版本（pr1） }
+    ProviderProbeRequest:
+      type: object
+      additionalProperties: false
+      required: [tenantId, op]
+      properties:
+        tenantId: { type: string, format: uuid }
+        op: { type: string, enum: [models, test] }
+        providerId: { type: string, pattern: '^[a-z][a-z0-9-]{1,23}$', description: op=models 必填 }
+        model: { type: string, pattern: '^[a-z0-9][a-z0-9._-]{1,63}$', description: op=test 必填（目录模型名） }
+    ProviderProbeResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, code]
+      properties:
+        ok: { type: boolean }
+        code: { type: string, pattern: '^[a-z][a-z0-9-]{1,39}$', description: ok、auth-failed、not-found、unreachable、bad-response、address-refused、key-unavailable、egress-off、backend-unavailable }
+        models: { type: array, maxItems: 500, items: { type: string, maxLength: 128 } }
+        ms: { type: integer, minimum: 0 }
   responses:
     Error:
       description: |

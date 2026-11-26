@@ -21,6 +21,12 @@ export interface Backends {
    */
   [backend: string]: { url: string; inDomain?: { allow: ReadonlySet<string>; resolve?: Resolver }; ca?: string };
 }
+/**
+ * Spec 054: how connections to tenant providers are checked. Default: public addresses only. The entry point sets
+ * `allowPrivate` only under GULING_DEPLOYMENT=compose-dev (synthetic data only); tests set `resolve`.
+ */
+export const providerNetwork: { allowPrivate: boolean; resolve?: Resolver } = { allowPrivate: false };
+
 export interface Listening {
   url: string;
   port: number;
@@ -185,7 +191,8 @@ export function gatewayHandlers(svc: ModelGatewayService, backends: Backends, lo
       idle = setTimeout(() => ctrl.abort(), BACKEND_IDLE_MS);
     };
     res.on('close', () => ctrl.abort());
-    const backend = backends[route.backend];
+    // Spec 054: a tenant provider's URL comes from its own row (route); never a deployment entry of the same name.
+    const backend = route.provider !== undefined ? { url: route.provider.url, provider: { ...providerNetwork } } : backends[route.backend];
     let upstream: IncomingMessage;
     try {
       if (backend === undefined) throw new Error('backend not configured');
@@ -195,8 +202,9 @@ export function gatewayHandlers(svc: ModelGatewayService, backends: Backends, lo
         headers: { 'content-type': 'application/json', ...(apiKey === undefined ? {} : { authorization: `Bearer ${apiKey}` }) },
         body: forwarded,
         signal: ctrl.signal,
-        ...(backend.inDomain === undefined ? {} : { inDomain: backend.inDomain }),
-        ...(backend.ca === undefined ? {} : { ca: backend.ca }),
+        ...('inDomain' in backend && backend.inDomain !== undefined ? { inDomain: backend.inDomain } : {}),
+        ...('ca' in backend && backend.ca !== undefined ? { ca: backend.ca } : {}),
+        ...('provider' in backend ? { provider: backend.provider } : {}),
       });
     } catch {
       clearTimeout(idle);

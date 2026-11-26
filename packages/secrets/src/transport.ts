@@ -17,7 +17,7 @@ export class BaoTransportError extends Error {
 }
 
 export interface Transport {
-  request(method: 'GET' | 'POST' | 'LIST', path: string, token: string | undefined, body?: unknown): Promise<BaoResponse>;
+  request(method: 'GET' | 'POST' | 'LIST' | 'DELETE', path: string, token: string | undefined, body?: unknown): Promise<BaoResponse>;
 }
 
 const MAX_BODY = 64 * 1024;

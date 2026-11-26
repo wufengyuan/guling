@@ -1,0 +1,66 @@
+---
+status: approved (autonomous, 2026-11-26；原型期，用户要求"设置 › 模型像 DSH 一样配置模型")
+spec: 054-model-providers
+requirements: [REQ-MOD-001, REQ-MOD-002, REQ-EGR-001, REQ-EGR-004]
+roadmap-step: 原型期（模型提供商）
+---
+
+# 模型提供商：在设置 › 模型中填入 API 密钥即可使用其模型
+
+## 目标
+
+DSH 的"设置 › 模型"：一行一个提供商（状态圆点、编辑 / 删除），下方虚线"+ 添加模型提供商"，填入 API 密钥即可使用其模型。古灵多租户：
+
+| 角色 | 能做什么 |
+|---|---|
+| 租户管理员 | 在工作台设置 › 模型（与 DSH 同样的界面）和控制台"模型目录"页添加、编辑、删除本租户的提供商，测试连接。两处共用同一后端。 |
+| 成员 | 看到本空间可用的提供商与模型（状态圆点、"可能出域"），选择自己的默认模型；看到"由管理员配置"，不能填密钥。 |
+
+成员个人 API 密钥不在本规格（P1 选项）。
+
+## 添加提供商
+
+1. 类型（OpenAI 兼容 / Anthropic 兼容 / DeepSeek）、显示名、Base URL（Anthropic 缺省 `https://api.anthropic.com/v1`，DeepSeek 缺省 `https://api.deepseek.com/v1`）、API 密钥。
+2. 模型列表：经模型网关 `GET {base}/models` 自动发现；失败时手工填写。
+3. "测试连接"：经模型网关发一个固定的极小请求（`max_tokens: 1`，内容为常量 `ping`，不含任何租户数据）。
+
+**协议**：模型网关只转发 OpenAI 兼容的 `/chat/completions`。"Anthropic 兼容"指提供商的 OpenAI 兼容端点（Anthropic 官方 `https://api.anthropic.com/v1/chat/completions`）；原生 `/v1/messages` 协议转换不在本规格（P1）。发现模型时对 Anthropic 类型另带 `x-api-key` 与 `anthropic-version` 头。
+
+## 数据与密钥
+
+- 迁移 0051：`model_providers`（`tenant_id`、`id`、`kind`、`display_name`、`base_url`、`key_version`、时间与修改人；全部 L1、不加密；RLS）、`model_provider_status`（按"提供商键"记最后一次测试结果；L1）、`member_model_preferences`（成员默认模型；L1）。server（`guling_app`）读写；网关（`guling_gateway`）只读 `model_providers`。
+- 提供商的每个模型是一行模型目录（`model_catalog`）：名称 `<id>.<模型名规整>`、后端 `tp-<id>`、`egress = true`、`key_ref = openbao:kv/guling/<租户>/models/tp-<id>`。目录行只由本功能在同一租户事务中维护；控制台"修改 / 删除目录项"对这些行返回 400 / 409 `provider-managed`；部署后端清单的名称不得以 `tp-` 开头（启动拒绝）。
+- 密钥**只写**：经 server 写入 OpenBao `kv/guling/<调用者租户>/models/tp-<id>`（字段 `apiKey`，同 `pnpm secrets:model-key`）；server 策略只增加 `tp-*` 的 create / update 与元数据 delete，不能读。响应、日志、错误、审计都不含密钥；编辑时留空表示不改。每次换密钥 `key_version + 1`，网关的密钥缓存以版本为键，换密钥立即生效。
+- 删除提供商：其模型被任一空间路由引用时 409；否则删目录行、提供商行、状态行与 OpenBao 元数据（全部版本）。
+
+## 出域（安全审查范围）
+
+- 租户添加的提供商**一律出域**：网关把 `tp-` 后端当作 `egress: true, auth: tenant`，经 EgressGuard 规则、监督复核、别名、审计；租户出域开关关闭时改投域内缺省（REQ-EGR-004）；只限域内的实例照旧改投 / 拒绝。只有平台的部署后端清单能声明域内后端。
+- Base URL 必须 `https://`，不得带用户信息、查询或片段；server 写入时检查，网关使用时再检查。只有本机开发显式设置 `GULING_DEV_PROVIDER_PRIVATE=1`（且 `GULING_DEPLOYMENT=compose-dev`，否则网关拒绝启动）才接受 `http://` 与私网地址；远程测试服务器不设（安全审查 M4：它面向公网）。
+- 防 SSRF：网关连接租户提供商时每次解析并只交给套接字**公网地址**（拒绝回环、私网、共享、链路本地、未指定，以及 NAT64、6to4、IPv4 兼容、基准测试、保留与组播地址），不跟随重定向。
+- 改 Base URL 的主机（origin）必须同时重新填写密钥（400 `provider-key-required`，安全审查 M2）；密钥版本取自全局序列，删除后同 id 重建也不会拿到网关缓存中的旧密钥（M1）。
+- 新增模型时列出本单位将可选用它们的空间，确认（`confirmEgress`）后才保存，审计记录这些空间（409 `egress-confirmation-required`，M3）。
+- 网关每次请求在同一查询（RLS）中读目录行与提供商行，不缓存提供商；租户只能用到本租户的行与本租户路径的密钥。
+- 发现与测试经网关内部监听 `POST /internal/providers`（server 服务令牌 `typ: model-provider`）；网关按租户从数据库取 URL，server 不能指定地址。部署关闭出域（`EGRESS_ENABLED=false`）或租户未允许出域时拒绝。
+
+## 可用模型与默认模型
+
+- 每个空间的内核配置（profile）在空间路由与 preset 路由之外，加入本租户全部提供商模型（租户级可用；按空间限制为 P1）。
+- 成员默认模型存在 `member_model_preferences`；新建会话没有 preset 编排模型时，若默认模型在该空间可用且内核支持按会话指定模型（`KernelCapabilities.perSessionModel`），会话使用它。
+- 平台后端的目录模型（如 `claude` 经 `claude-gate`）按后端分组显示为"平台提供"的一行（`claude` → "anthropic / Claude"），管理员可测试，不能编辑或删除。
+
+## 状态圆点与审计
+
+绿：最后一次测试成功；红：失败或从未测试。审计 `model-provider.created` / `updated` / `deleted` / `test-requested`（发出前）/ `tested` / `discovered`（发出前）（只记 id、类型、显示名、主机名、模型数、结果码，从不记密钥或完整 URL 路径之外的内容）；审计写入失败则拒绝该操作（创建 / 编辑 / 删除时审计与写入在同一租户事务中，OpenBao 写入失败回滚）。
+
+## 接口
+
+`docs/04-api/openapi/model-providers.yaml`（server）与 `model-gateway-internal.yaml` 的 `/internal/providers`。错误码：400 `invalid`、`provider-invalid`、`provider-url-invalid`、`provider-managed`；403；404 `not-found`；409 `provider-in-use`；503 `credential-store-unavailable`、`provider-gateway-unavailable`、`audit-unavailable`、`egress-off`。
+
+## 验证
+
+单元测试：core（服务：权限、只写密钥、审计失败拒绝、https、托管目录行）、网关（租户隔离、`tp-` 一律出域、地址检查、内部端点）、server（接口装配）、web（设置 › 模型的管理员与成员视图）。测试服务器上以 Playwright：管理员添加提供商 → 测试连接为绿 → 医生选为默认模型并得到回复。
+
+## 安全审查（2026-11-26）
+
+无高危。M1–M4 与 L1、L4 已修。余下记待办：L2（OpenBao 写入 / 删除在数据库事务内，提交失败会留下孤立密钥或缺密钥的行，不泄露）、L3（网关 `/internal/providers` 只查部署出域开关，租户开关由 server 检查）、L5（开发开关下 http 明文发送密钥，只用合成数据）、L6（控制台目录行可引用 `tp-` 密钥路径，同租户、可忽略）。

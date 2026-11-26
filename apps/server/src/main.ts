@@ -203,6 +203,10 @@ const { db, deps, columnKeys, runnerPool } = composeServices(
     })(),
     dataPlaneInternalUrl: config.dataPlaneInternalUrl,
     serverSigningKeyPem: config.serverSigningKeyPem,
+    // Spec 054: tenant model provider keys, write-only (the policy grants create / update / metadata delete on tp-*, never read).
+    ...(secrets.writeModelProviderKey === undefined || secrets.deleteModelProviderKey === undefined
+      ? {}
+      : { modelProviderKeys: { write: (t: string, n: string, k: string) => secrets.writeModelProviderKey!(t, n, k), remove: (t: string, n: string) => secrets.deleteModelProviderKey!(t, n) } }),
     dataPlanePublicKeyPem: config.dataPlanePublicKeyPem,
     oidc: config.oidc,
     ...(config.plugins === undefined

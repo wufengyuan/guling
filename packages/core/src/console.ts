@@ -5,6 +5,7 @@ import { INTL_AUDIT_ALGS, verifyAuditChain, type AuditRow, type AuditSink, type 
 import { authorize, can, type Principal } from './authz.ts';
 import { DomainError } from './errors.ts';
 import { classifyModelDomain } from './model-domain.ts';
+import { assertNotProviderManaged } from './model-provider-rules.ts';
 import type { Purpose } from './sessions.ts';
 
 export interface SpaceConfig {
@@ -366,6 +367,8 @@ export class ConsoleService {
     authorize(p, 'model.manage');
     // The platform default model name is the gateway's own (spec 013): a catalog entry would be shadowed by it.
     if (entry.name === 'guling-default') throw new DomainError('invalid', '模型名 guling-default 为平台保留');
+    // Spec 054: `tp-` backends are tenant providers, kept by ModelProviderService only.
+    assertNotProviderManaged(entry, 'change');
     if (this.backends !== undefined) {
       // Spec 022 AC1: only a backend the deployment configured.
       if (!this.backends.has(entry.backend)) throw new DomainError('invalid', `部署未配置后端 ${entry.backend.slice(0, 32)}`, { publicCode: 'unknown-backend' });
@@ -383,6 +386,7 @@ export class ConsoleService {
     return this.tx.inTenant(p.tenantId, async () => {
       // Spec 013 AC6: a routed model becoming possibly-egress takes the spaces using it along — confirm first.
       const before = await this.models.lockForDelete(p.tenantId, entry.name);
+      assertNotProviderManaged(before, 'change');
       let affected: { id: string; name: string }[] = [];
       if (possiblyEgress(entry, this.backends) && (before === undefined || !possiblyEgress(before, this.backends))) affected = await this.models.referencedBy(p.tenantId, entry.name);
       if (affected.length > 0 && !confirmEgress) {
@@ -404,6 +408,7 @@ export class ConsoleService {
     await this.tx.inTenant(p.tenantId, async () => {
       const existing = await this.models.lockForDelete(p.tenantId, name);
       if (existing === undefined) throw new DomainError('not-found', '模型不存在');
+      assertNotProviderManaged(existing, 'delete');
       const spaces = await this.models.referencedBy(p.tenantId, name);
       if (spaces.length > 0) throw new DomainError('conflict', '该模型正被空间的模型路由引用，请先修改这些空间的配置');
       await this.models.remove(p.tenantId, name);

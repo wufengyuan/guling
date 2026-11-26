@@ -35,6 +35,8 @@ export function classifyHealth(status: number | 'error'): HealthClass {
 const PATH = /^[A-Za-z0-9][A-Za-z0-9_.\-/]{0,200}$/;
 const DS_TENANT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const DS_REF = /^[a-z0-9][a-z0-9-]{2,62}$/;
+/** Spec 054: only tenant provider keys (`tp-<id>`) are written by the server — never another model key of the tenant. */
+const PROVIDER_KEY = /^tp-[a-z][a-z0-9-]{1,23}$/;
 const KEY = /^guling-[a-z0-9-]{1,80}$/;
 const DB_ROLES: readonly DbRole[] = ['guling-app', 'guling-dataplane', 'guling-gateway', 'guling-archiver', 'guling-backfill'];
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -206,7 +208,7 @@ export class OpenBaoClient implements SecretSource, TransitSigner, TransitKeys, 
     }
   }
 
-  private async call(method: 'GET' | 'POST', path: string, what: string, body?: unknown): Promise<Record<string, unknown>> {
+  private async call(method: 'GET' | 'POST' | 'DELETE', path: string, what: string, body?: unknown): Promise<Record<string, unknown>> {
     if (this.fatal || !this.token) throw new SecretsUnavailableError('unavailable', what);
     let res;
     try {
@@ -262,6 +264,25 @@ export class OpenBaoClient implements SecretSource, TransitSigner, TransitKeys, 
     } catch (error) {
       if (error instanceof SecretsUnavailableError && error.category === 'missing') return [];
       throw error;
+    }
+  }
+
+  /**
+   * Spec 054: a tenant model provider's key, `kv/guling/<tenant>/models/tp-<id>` field `apiKey` (the `secrets:model-key`
+   * entry shape), a new KV v2 version. Write-only: nothing is read back; errors name the mount only, never the key.
+   */
+  async writeModelProviderKey(tenantId: string, name: string, apiKey: string): Promise<void> {
+    if (!DS_TENANT.test(tenantId) || !PROVIDER_KEY.test(name)) throw new SecretsUnavailableError('malformed', 'kv:guling');
+    await this.call('POST', `kv/data/guling/${tenantId}/models/${name}`, 'kv:guling', { data: { apiKey } });
+  }
+
+  /** Spec 054: deletes the provider key's metadata — every version destroyed. Already gone: done. */
+  async deleteModelProviderKey(tenantId: string, name: string): Promise<void> {
+    if (!DS_TENANT.test(tenantId) || !PROVIDER_KEY.test(name)) throw new SecretsUnavailableError('malformed', 'kv:guling');
+    try {
+      await this.call('DELETE', `kv/metadata/guling/${tenantId}/models/${name}`, 'kv:guling');
+    } catch (error) {
+      if (!(error instanceof SecretsUnavailableError && error.category === 'missing')) throw error;
     }
   }
 
