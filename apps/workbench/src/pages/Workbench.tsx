@@ -650,9 +650,9 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
               setTab('evidence');
             }}
             titles={titles}
+            composerDock={apps.docks}
             trace={convTab === 'trace'}
             hideDomainOnlyNotice={domainOnly}
-            composerDock={apps.docks}
             {...(authoringSession ? { welcome: zh.authoring.welcome } : {})}
             {...(activeModel === undefined ? {} : { model: activeModel })}
             {...(personal && sessionInstance?.capabilityPolicy === 'personal-no-local-tools' ? { permissionMode: '只读工作区（本地工具关闭）' } : {})}
@@ -700,10 +700,10 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
         </main>
         {splitter}
         {rightPanel}
-      </div>
-      {/* Spec 042 2026-11-23: settings is a modal over the current view (DSH). */}
         {/* Spec 051: the apps' hidden probe frames (start page tiles, composer decorations), mounted once here. */}
         {apps.probes}
+      </div>
+      {/* Spec 042 2026-11-23: settings is a modal over the current view (DSH). */}
       <Modal open={route.view === 'settings'} title={zh.shell.settings} footer={null} width={880} onCancel={() => go({ view: 'chat' })} destroyOnHidden>
         {spaceId !== undefined ? <SettingsPage spaceId={spaceId} me={me} onAuthoring={openAuthoring} {...(canFactory ? { onFactory: () => switchView('factory') } : { factoryReason: '需要本空间的开发者或负责人角色' })} /> : <Empty description={zh.noSpace} />}
       </Modal>
