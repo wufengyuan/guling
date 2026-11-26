@@ -22,6 +22,7 @@
     "stack:reset": "node tools/stack/src/cli.ts reset",
     "stack:logs": "node tools/stack/src/cli.ts logs",
     "stack:smoke": "node tools/stack/src/cli.ts smoke",
+    "remote:redeploy": "node tools/stack/src/remote-redeploy.ts",
     "stack:demo": "node tools/stack/src/cli.ts demo",
     "stack:ps": "node tools/stack/src/cli.ts ps",
     "stack:dev-secrets": "node tools/stack/src/secrets-cli.ts dev-secrets",
