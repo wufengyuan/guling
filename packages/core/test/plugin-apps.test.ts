@@ -76,6 +76,49 @@ describe('REQ-PLG-001 插件应用（规格 051）', () => {
     expect(r.http).toHaveLength(1);
   });
 
+  it('规格 051 修订：加载状态经隧道读古灵回环路由，只留插件行；插件不能请求 /__guling/ 路径', async () => {
+    const body = { plugins: [{ moduleName: '@demo/pipeline', enabled: true, phase: 'active' }, { moduleName: 'bad', enabled: true, phase: 'failed', diagnostic: 'Error: boom' }, { moduleName: '@deepseek-ai/dsh-acp-app', enabled: true, phase: 'active' }, { moduleName: 'file:///opt/guling/dsh/guling-connection.mjs', enabled: true, phase: 'active' }] };
+    const r = rig({ appHttp: async (host, inst, req) => (r.http.push({ host, inst, r: req }), { status: 200, headers: [], bodyBase64: Buffer.from(JSON.stringify(body)).toString('base64') }) });
+    expect(await r.svc.status(P, 's1')).toEqual({ running: true, plugins: [{ packageName: '@demo/pipeline', enabled: true, phase: 'active' }, { packageName: 'bad', enabled: true, phase: 'failed', diagnostic: 'Error: boom' }] });
+    expect(r.http[0]!.r).toMatchObject({ method: 'GET', path: '/__guling/plugin-status' });
+    for (const path of ['/__guling/plugin-status', '/api/../__guling/plugin-status', '/api/%2e%2e/__guling/plugin-status', '/api%2F..%2F__guling']) {
+      await expect(r.svc.fetch(P, 's1', '@demo/pipeline', { method: 'GET', path, headers: {}, bodyBase64: '' })).rejects.toMatchObject({ publicCode: 'plugin-app-request-invalid' });
+    }
+    await r.svc.fetch(P, 's1', '@demo/pipeline', { method: 'GET', path: '/api/x?file=a%2Fb', headers: {}, bodyBase64: '' });
+    expect(await rig({ hostOf: async () => undefined }).svc.status(P, 's1')).toEqual({ running: false, plugins: [] });
+    expect(await rig({ cls: 'shared' }).svc.status(P, 's1')).toEqual({ running: false, plugins: [] });
+  });
+
+  it('读文件沙箱忙（intake-busy）时排队重试；同一模块的并发打开只读一次', async () => {
+    let busy = 2;
+    let active = 0;
+    let maxActive = 0;
+    const reads: string[] = [];
+    const r = rig({
+      readFile: async (_a, _pkg, path) => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((x) => setTimeout(x, 5));
+        active--;
+        if (busy-- > 0) throw new Error('intake-busy');
+        reads.push(path);
+        return path === 'package.json' ? Buffer.from(JSON.stringify(MANIFEST)) : Buffer.from('/* client */');
+      },
+    });
+    const all = await Promise.all([1, 2, 3].map(() => r.svc.module(P, 's1', '@demo/pipeline')));
+    expect(all.every((m) => m.source === '/* client */')).toBe(true);
+    expect(reads).toEqual(['package.json', 'client.js']);
+    expect(maxActive).toBe(1);
+  });
+
+  it('规格 051 修订：创作实例当前代中的草稿试用也有插件界面（以根包名为题，须带 dsh-client 提示）；个人实例不列草稿', async () => {
+    const SHA_DRAFT = 'c'.repeat(64);
+    const drafts = async () => [{ sha256: SHA_DRAFT, rootName: '@local/csv-nulls', rootVersion: '0.1.0', hints: ['dsh-client'] }, { sha256: 'd'.repeat(64), rootName: '@local/no-ui', rootVersion: '0.1.0', hints: [] }];
+    const current = async () => [{ sha256: SHA_DRAFT, name: '@local/csv-nulls' }, { sha256: 'd'.repeat(64), name: '@local/no-ui' }];
+    expect((await rig({ cls: 'authoring', drafts, currentArchives: current }).svc.list(P, 's1')).apps).toEqual([{ id: '@local/csv-nulls', title: '@local/csv-nulls（草稿）', version: '0.1.0' }]);
+    expect((await rig({ cls: 'personal', drafts, currentArchives: current }).svc.list(P, 's1')).apps).toEqual([]);
+  });
+
   it('撤回或不再可见的版本、已结束的会话：没有应用，打开与转发 404（安全审查 M1、L2）', async () => {
     expect(await rig({ revoked: true }).svc.list(P, 's1')).toEqual({ apps: [] });
     await expect(rig({ revoked: true }).svc.fetch(P, 's1', '@demo/pipeline', { method: 'GET', path: '/', headers: {}, bodyBase64: '' })).rejects.toMatchObject({ publicCode: 'plugin-app-not-found' });

@@ -1138,6 +1138,7 @@ export function composeServices(
       ? {}
       : {
           readFile: async (archive: Buffer, pkg: { name: string; version: string }, path: string) => {
+    drafts: (tenantId, instanceId) => tx.inTenant(tenantId, () => marketRepo.pluginAppDrafts(tenantId, instanceId)),
             const hostId = pickIntakeHost() ?? intakeHost.hosts()[0]?.hostId;
             if (hostId === undefined) throw new Error('no intake host');
             const job = `pa-${crypto.randomUUID()}`;

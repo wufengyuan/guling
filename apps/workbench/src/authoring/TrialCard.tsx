@@ -7,6 +7,7 @@ import { ApiError } from '../api/client.ts';
 import { ReportedTag } from '../components/Timeline.tsx';
 import { useNow } from '../components/time.ts';
 import { zh } from '../i18n/zh.ts';
+import { LoadStatusTag, usePluginLoadStatus } from '../plugins/PluginsPage.tsx';
 
 const T = zh.authoring;
 
@@ -14,6 +15,9 @@ export function TrialCard({ sessionId, step, onStarted }: { sessionId: string; s
   const [state, setState] = useState<'open' | 'busy' | 'started' | 'ignored'>('open');
   const now = useNow(15_000);
   const expired = Date.parse(step.expiresAt) <= now;
+  // Spec 051 revision (item 4): once the trial started, the authoring instance's own plugin list (DSH's load phase and
+  // startup diagnostic) — in an authoring instance these are the member's drafts and trials.
+  const load = usePluginLoadStatus(state === 'started' ? sessionId : undefined);
   const accept = async () => {
     setState('busy');
     try {
@@ -49,6 +53,16 @@ export function TrialCard({ sessionId, step, onStarted }: { sessionId: string; s
         ) : null}
         {expired && state === 'open' ? <span className="gl-meta">{T.expired}</span> : null}
       </Space>
+      {state === 'started' && (load.data?.plugins.length ?? 0) > 0 ? (
+        <div data-testid="trial-load-status" style={{ marginTop: 6 }}>
+          {load.data!.plugins.map((x) => (
+            <div key={x.packageName} className="gl-meta">
+              <span className="gl-mono">{x.packageName}</span> <LoadStatusTag status={x} />
+              {x.phase === 'failed' && x.diagnostic ? <span style={{ wordBreak: 'break-word' }}>{x.diagnostic.slice(0, 300)}</span> : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }

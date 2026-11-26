@@ -471,7 +471,9 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       </div>
     );
   } else if (route.view === 'plugins') {
-    main = <PluginsPage spaceId={spaceId} tab={route.tab} onTab={(t) => go({ view: 'plugins', tab: t })} onOpen={(source, entryId) => go({ view: 'plugin', source: source as 'platform' | 'tenant', entryId })} onAuthoring={openAuthoring} {...(reviewerId === undefined ? {} : { reviewerId })} canInstallData={me.member.tenantRoles.includes('tenant_admin')} />;
+    // Spec 051 revision (item 4): load status from the space's latest active personal session (its instance).
+    const statusSession = (sessions.data ?? []).filter((s) => s.spaceId === spaceId && s.instanceClass === 'personal' && s.kind !== 'authoring' && s.status === 'active').toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    main = <PluginsPage statusSessionId={statusSession?.id} spaceId={spaceId} tab={route.tab} onTab={(t) => go({ view: 'plugins', tab: t })} onOpen={(source, entryId) => go({ view: 'plugin', source: source as 'platform' | 'tenant', entryId })} onAuthoring={openAuthoring} {...(reviewerId === undefined ? {} : { reviewerId })} canInstallData={me.member.tenantRoles.includes('tenant_admin')} />;
   } else if (route.view === 'plugin') {
     main = (
       <PluginDetail

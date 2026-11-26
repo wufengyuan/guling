@@ -18,6 +18,10 @@ export function pluginAppHandlers(deps: ServerDeps): Record<string, Handler> {
       if (deps.pluginApps === undefined) return reply.header('cache-control', 'no-store').send({ apps: [] });
       return reply.header('cache-control', 'no-store').send(await deps.pluginApps.list(requireCtx(req).principal, sid(req)));
     },
+    async getPluginLoadStatus(req: FastifyRequest, reply: FastifyReply) {
+      if (deps.pluginApps === undefined) return reply.header('cache-control', 'no-store').send({ running: false, plugins: [] });
+      return reply.header('cache-control', 'no-store').send(await deps.pluginApps.status(requireCtx(req).principal, sid(req)));
+    },
     async getPluginAppModule(req: FastifyRequest, reply: FastifyReply) {
       const r = await svc().module(requireCtx(req).principal, sid(req), (req.query as { app: string }).app);
       return reply.header('cache-control', 'no-store').send(r);

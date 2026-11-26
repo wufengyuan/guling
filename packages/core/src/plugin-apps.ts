@@ -18,6 +18,21 @@ export const PLUGIN_APP_BODY_MAX = 16 * 1024 * 1024;
 /** read-file sandbox cap (spec 041). */
 export const PLUGIN_APP_MODULE_MAX = 1024 * 1024;
 const MANIFEST_MAX = 256 * 1024;
+/** Guling's own loopback route in the sandbox (the connection provider's plugin status); never a plugin path. */
+export const PLUGIN_STATUS_PATH = '/__guling/plugin-status';
+/** Security review L3: Guling's `/__guling/` routes, also through dot segments or encoded separators. */
+export function reservedPath(path: string): boolean {
+  const pathname = path.split('?', 1)[0]!;
+  if (/%2e|%2f|%5c|\\/i.test(pathname) || /(^|\/)\.\.?(\/|$)/.test(pathname)) return true;
+  return new URL(pathname, 'http://x').pathname.startsWith('/__');
+}
+export interface PluginLoadStatus {
+  packageName: string;
+  enabled: boolean;
+  phase: string | null;
+  diagnostic?: string;
+}
+const PKG_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 
 export interface PluginAppSession {
   id: string;
@@ -60,6 +75,8 @@ export interface PluginAppDeps {
   /** Archives of the instance's current generation (last successful preparation). */
   currentArchives(tenantId: string, instanceId: string): Promise<{ sha256: string; name: string }[] | undefined>;
   catalog(tenantId: string): Promise<PluginAppCatalogItem[]>;
+  /** Spec 051 revision: an authoring instance's own drafts in its current generation (trials of drafts get a tile too). */
+  drafts?(tenantId: string, instanceId: string): Promise<{ sha256: string; rootName: string | null; rootVersion: string | null; hints: string[] }[]>;
   /** Whole archive bytes when it belongs to the instance's current generation and is still visible (definer function). */
   archive(tenantId: string, instanceId: string, sha256: string): Promise<Buffer | null>;
   /** Security review M1: the same authorisation as `archive`, as a predicate (re-checked whenever the app list is built). */
@@ -109,6 +126,9 @@ export class PluginAppService {
   private readonly lists = new Map<string, { at: number; apps: (PluginApp & { sha256: string })[] }>();
   private readonly calls = new Map<string, number[]>();
   private readonly running = new Map<string, number>();
+  /** The intake host runs one read-file sandbox at a time ("intake host busy"): module reads are queued, and retried. */
+  private readQueue: Promise<unknown> = Promise.resolve();
+  private readonly loading = new Map<string, Promise<{ source: string; path: string }>>();
 
   constructor(d: PluginAppDeps) {
     this.d = d;
@@ -129,7 +149,14 @@ export class PluginAppService {
     const hit = this.lists.get(key);
     if (hit !== undefined && this.now() - hit.at < 15_000) return hit.apps;
     const current = (await this.d.currentArchives(s.tenantId, s.instanceId)) ?? [];
-    const catalog = current.length === 0 ? [] : await this.d.catalog(s.tenantId);
+    const catalog = current.length === 0 ? [] : [...(await this.d.catalog(s.tenantId))];
+    // Drafts tried in an authoring instance: the same rules, titled by their root package (they never reach the market as such).
+    if (current.length > 0 && this.d.instanceClass(s.instanceId) === 'authoring' && this.d.drafts !== undefined) {
+      for (const dr of await this.d.drafts(s.tenantId, s.instanceId)) {
+        if (dr.rootName === null || dr.rootVersion === null || catalog.some((c) => c.sha256 === dr.sha256)) continue;
+        catalog.push({ sha256: dr.sha256, packageName: dr.rootName, version: dr.rootVersion, title: `${dr.rootName}（草稿）`, hints: dr.hints, state: 'draft', blocked: false, installSuspended: false });
+      }
+    }
     const apps: (PluginApp & { sha256: string })[] = [];
     for (const a of current) {
       const c = catalog.find((x) => x.sha256 === a.sha256);
@@ -166,13 +193,48 @@ export class PluginAppService {
     const key = `${s.tenantId}\u0000${s.instanceId}\u0000${app.sha256}\u0000${app.id}`;
     let mod = this.modules.get(key);
     if (mod === undefined) {
+      // Probe frames of several apps open at once: one load per module, the reads one after another.
+      let pending = this.loading.get(key);
+      if (pending === undefined) {
+        pending = this.loadModule(s, app, key).finally(() => this.loading.delete(key));
+        this.loading.set(key, pending);
+      }
+      mod = await pending;
+    }
+    try {
+      await this.d.audit.record({ type: 'plugin-app.opened', tenantId: s.tenantId, actor: p.memberId, target: s.id, after: { sessionId: s.id, instanceId: s.instanceId, package: app.id, version: app.version, archiveSha256: app.sha256 } });
+    } catch (error) {
+      throw new DomainError('unavailable', '审计暂不可用，请稍后再试', { publicCode: 'audit-unavailable', cause: error });
+    }
+    return { id: app.id, version: app.version, source: mod.source };
+  }
+
+  private async read(archive: Buffer, pkg: { name: string; version: string }, path: string): Promise<Buffer> {
+    const run = async () => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await this.d.readFile!(archive, pkg, path);
+        } catch (error) {
+          if (attempt >= 8 || !/busy/i.test(String((error as { message?: unknown })?.message ?? error) + String((error as { cause?: unknown })?.cause ?? ''))) throw error;
+          await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+        }
+      }
+    };
+    const next = this.readQueue.then(run, run);
+    this.readQueue = next.catch(() => undefined);
+    return next;
+  }
+
+  private async loadModule(s: PluginAppSession, app: PluginApp & { sha256: string }, key: string): Promise<{ source: string; path: string }> {
+    let mod: { source: string; path: string };
+    {
       if (this.d.readFile === undefined) throw unavailable();
       const archive = await this.d.archive(s.tenantId, s.instanceId, app.sha256);
       if (archive === null) throw notFound();
       const pkg = { name: app.id, version: app.version };
       let manifest: unknown;
       try {
-        const bytes = await this.d.readFile(archive, pkg, 'package.json');
+        const bytes = await this.read(archive, pkg, 'package.json');
         if (bytes.length > MANIFEST_MAX) throw new Error('manifest too large');
         manifest = JSON.parse(bytes.toString('utf8'));
       } catch (error) {
@@ -182,7 +244,7 @@ export class PluginAppService {
       if (path === undefined) throw new DomainError('not-found', '该插件没有可用的界面模块', { publicCode: 'plugin-app-no-module' });
       let source: Buffer;
       try {
-        source = await this.d.readFile(archive, pkg, path);
+        source = await this.read(archive, pkg, path);
       } catch (error) {
         throw error instanceof DomainError ? error : unavailable(error);
       }
@@ -196,12 +258,7 @@ export class PluginAppService {
         this.modules.delete(first);
       }
     }
-    try {
-      await this.d.audit.record({ type: 'plugin-app.opened', tenantId: s.tenantId, actor: p.memberId, target: s.id, after: { sessionId: s.id, instanceId: s.instanceId, package: app.id, version: app.version, archiveSha256: app.sha256 } });
-    } catch (error) {
-      throw new DomainError('unavailable', '审计暂不可用，请稍后再试', { publicCode: 'audit-unavailable', cause: error });
-    }
-    return { id: app.id, version: app.version, source: mod.source };
+    return mod;
   }
 
   private rate(memberId: string): void {
@@ -213,9 +270,48 @@ export class PluginAppService {
     if (this.calls.size > 10_000) this.calls.delete(this.calls.keys().next().value!);
   }
 
+  /**
+   * Spec 051 revision (item 4): the load status of the session instance's plugins, from the instance itself (DSH's plugin
+   * manager list via Guling's connection provider). Display only; plugin rows only (no kernel or Guling-layer rows).
+   */
+  async status(p: Principal, sessionId: string): Promise<{ running: boolean; plugins: PluginLoadStatus[] }> {
+    const s = await this.scope(p, sessionId);
+    if (s === undefined) return { running: false, plugins: [] };
+    const host = await this.d.hostOf(s.tenantId, s.instanceId);
+    if (host === undefined || this.d.appHttp === undefined) return { running: false, plugins: [] };
+    let res: PluginAppHttpResponse;
+    try {
+      res = await this.d.appHttp(host, s.instanceId, { method: 'GET', path: PLUGIN_STATUS_PATH, headers: { accept: 'application/json' }, bodyBase64: '' });
+    } catch {
+      return { running: false, plugins: [] };
+    }
+    if (res.status !== 200 || res.bodyBase64.length > 2_000_000) return { running: true, plugins: [] };
+    let doc: unknown;
+    try {
+      doc = JSON.parse(Buffer.from(res.bodyBase64, 'base64').toString('utf8'));
+    } catch {
+      return { running: true, plugins: [] };
+    }
+    const rows = doc !== null && typeof doc === 'object' && Array.isArray((doc as { plugins?: unknown }).plugins) ? (doc as { plugins: unknown[] }).plugins : [];
+    const out: PluginLoadStatus[] = [];
+    for (const r of rows.slice(0, 2000)) {
+      if (r === null || typeof r !== 'object') continue;
+      const x = r as Record<string, unknown>;
+      if (typeof x.moduleName !== 'string' || !PKG_RE.test(x.moduleName) || x.moduleName.startsWith('@deepseek-ai/')) continue;
+      out.push({
+        packageName: x.moduleName,
+        enabled: x.enabled === true,
+        phase: typeof x.phase === 'string' && /^[a-z-]{1,32}$/.test(x.phase) ? x.phase : null,
+        ...(typeof x.diagnostic === 'string' ? { diagnostic: x.diagnostic.slice(0, 1000) } : {}),
+      });
+      if (out.length >= 500) break;
+    }
+    return { running: true, plugins: out };
+  }
+
   /** One HTTP call of the module to its Host routes, bound to the caller, the session's instance and the app. */
   async fetch(p: Principal, sessionId: string, appId: string, r: PluginAppHttpRequest): Promise<PluginAppHttpResponse> {
-    if (!(PLUGIN_APP_METHODS as readonly string[]).includes(r.method) || !PLUGIN_APP_PATH_RE.test(r.path)) throw new DomainError('invalid', '插件请求无效', { publicCode: 'plugin-app-request-invalid' });
+    if (!(PLUGIN_APP_METHODS as readonly string[]).includes(r.method) || !PLUGIN_APP_PATH_RE.test(r.path) || reservedPath(r.path)) throw new DomainError('invalid', '插件请求无效', { publicCode: 'plugin-app-request-invalid' });
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(r.headers)) {
       const name = k.toLowerCase();

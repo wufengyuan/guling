@@ -24,6 +24,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{sessionId}/plugin-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 会话实例中插件的加载状态（已加载 / 加载失败与诊断）
+         * @description 规格 051 修订（2026-11-26）。授权同 `listPluginApps`（会话本人、进行中、个人或创作实例）。经应用隧道读取实例中古灵 connection 提供者的
+         *     回环路由 `/__guling/plugin-status`：DSH 插件管理自己的插件清单（`fiberPhase` 与启动诊断）。只列插件行（不含 DSH 基础包与古灵层行），
+         *     只用于显示；实例由同一成员的插件组成，插件可影响该结果（同一信任域），古灵从不据此做授权决定。实例未运行时 `running: false`。
+         *
+         */
+        get: operations["getPluginLoadStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{sessionId}/plugin-app-module": {
         parameters: {
             query?: never;
@@ -130,6 +153,40 @@ export interface operations {
                 content: {
                     "application/json": {
                         apps: components["schemas"]["PluginApp"][];
+                    };
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    getPluginLoadStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 加载状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        running: boolean;
+                        plugins: {
+                            packageName: string;
+                            enabled: boolean;
+                            /** @description DSH 的 fiberPhase（如 active、failed、loading） */
+                            phase: string | null;
+                            /** @description 加载失败时 DSH 的启动诊断 */
+                            diagnostic?: string;
+                        }[];
                     };
                 };
             };

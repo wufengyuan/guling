@@ -368,6 +368,12 @@ export class PgTenantMarketRepository implements TenantMarketRepository {
     const r = await this.run<{ a: Buffer | null }>(tenantId, 'select plugin_app_archive($1, $2) as a', [instanceId, sha256]);
     return r[0]?.a ?? null;
   }
+
+  /** Spec 051 revision: the member's drafts in an authoring instance's current generation (`plugin_app_drafts`). */
+  async pluginAppDrafts(tenantId: string, instanceId: string): Promise<{ sha256: string; rootName: string | null; rootVersion: string | null; hints: string[] }[]> {
+    const r = await this.run<{ sha256: string; root_name: string | null; root_version: string | null; hints: unknown }>(tenantId, 'select * from plugin_app_drafts($1)', [instanceId]);
+    return r.map((x) => ({ sha256: x.sha256, rootName: x.root_name, rootVersion: x.root_version, hints: Array.isArray(x.hints) ? x.hints.filter((h): h is string => typeof h === 'string') : [] }));
+  }
 }
 
 const PLATFORM_META = (r: Record<string, unknown>) => toMeta('platform', r as unknown as MetaRow);

@@ -48,6 +48,44 @@ paths:
                   apps: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/PluginApp' } }
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /api/sessions/{sessionId}/plugin-status:
+    get:
+      operationId: getPluginLoadStatus
+      x-req: [REQ-PLG-001, REQ-PLG-005]
+      x-authz: []
+      tags: [plugin-apps]
+      summary: 会话实例中插件的加载状态（已加载 / 加载失败与诊断）
+      description: |
+        规格 051 修订（2026-11-26）。授权同 `listPluginApps`（会话本人、进行中、个人或创作实例）。经应用隧道读取实例中古灵 connection 提供者的
+        回环路由 `/__guling/plugin-status`：DSH 插件管理自己的插件清单（`fiberPhase` 与启动诊断）。只列插件行（不含 DSH 基础包与古灵层行），
+        只用于显示；实例由同一成员的插件组成，插件可影响该结果（同一信任域），古灵从不据此做授权决定。实例未运行时 `running: false`。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: 加载状态
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [running, plugins]
+                properties:
+                  running: { type: boolean }
+                  plugins:
+                    type: array
+                    maxItems: 500
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [packageName, enabled, phase]
+                      properties:
+                        packageName: { type: string, maxLength: 214 }
+                        enabled: { type: boolean }
+                        phase: { type: [string, 'null'], maxLength: 32, description: DSH 的 fiberPhase（如 active、failed、loading） }
+                        diagnostic: { type: string, maxLength: 1000, description: 加载失败时 DSH 的启动诊断 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /api/sessions/{sessionId}/plugin-app-module:
     get:
       operationId: getPluginAppModule

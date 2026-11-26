@@ -77,3 +77,22 @@ runtime-host：POST /instances/{id}/app-http  ── 取一条空闲隧道连接
 ## 安全审查（2026-11-25，一次）
 
 无高危。中危 4 项全部修复：M1 撤回 / 关闭 / 暂停的版本不再列出，打开与转发前经定义者谓词 `plugin_app_visible` 复核（每 15 s），模块缓存按租户与实例分键；M2 见上；M3 每成员同时 ≤ 4 个请求（server），每实例同时 ≤ 4 个（宿主隧道，超出 503 `app-busy`）；M4 补测试：`e2e/browser/plugin-apps.spec.ts`（框架内读不到 Cookie / 父页面 / 存储，XHR `/api` 被拒，无 WebRTC，响应头）、`tools/stack/test/plugin-frame-edge.test.ts`（边缘头）。低危已修：L2 只限进行中的会话、L3 宿主路径不得以 `//` 开头、L4 访问日志、L6 磁贴标"插件"；L1（转发只记方法、状态、大小与耗时，不审计）、L5、L7（隧道从不转发 `upgrade` / `connection`）记为待办。定义者函数的数据库测试列为里程碑项。
+
+## 修订记录
+
+### 2026-11-26 修订（原型期；"DSH 支持的，古灵都支持"）
+
+1. **插件写自身目录**（如 `<插件>/output/`）：profile 的 `node_modules` 条目在个人 / 创作沙箱中改为**读写**挂载，来源是启动器在每次启动前新建的内核 overlayfs：下层是该代原样的 `node_modules`（从不写入；核对与 `--dump-config` 仍对原样的代目录运行），上层与工作目录在实例数据 tmpfs 的 `pkg-rw/`（计入实例配额），**每次启动前清空**——插件写入只在本次运行内可见，重启、重建、新的一代都丢弃。OCI 规格只允许 `<实例>/pw/e<n>` 读写，其他 profile 条目照旧只读。被否决：gVisor `--overlay2=all:memory`（实测会把工作区等读写挂载也变成内存层、数据不再落盘，且对只读绑定不生效）、挂载提示 `type=tmpfs`（实测得到空 tmpfs 而非叠加）、OCI `overlay` 类型（gVisor 忽略）、沙箱内复制插件目录（须读取 DSH_HOME 内容，违反 CLAUDE.md）。同一实例内插件仍是同一信任域（本可在进程内互相修改）。
+2. **DSH 客户端 / Host 接口**：
+   - `ctx.connection`（`@deepseek-ai/dsh-client-connection` 的协议）：个人与创作层另插入基础行 `guling-plugin-connection`（`file:///opt/guling/dsh/guling-connection.mjs`，源码 `packages/kernel-dsh/host-plugins/`，镜像复制到沙箱根）。它在同一 web 服务上提供 Host `connection` 服务：`/api/` 下的精确 Fetch 路由、`rpc.handle` 通道，按 DSH 的 `client-request` / `server-response` 信封应答；不做 DSH 的启动令牌 / Cookie 鉴权（古灵不用实例令牌；回环只经应用隧道可达）。DSH Typert 网关的 `/api` 拦截器（内核远程服务：会话、终端、工作区文件）**只接受不服务**，WebSocket 升级与 DSH 浏览器鉴权一律拒绝。框架侧 `ctx.connection.rpc.call` 照 DSH 客户端实现（JSON 与带字节附件的 multipart），流式 `rpc.open` / `openWebSocket` 明确报不支持。
+   - XHR：框架内以桥接 fetch 实现（只到插件自己的 Host 路由）。EventSource：经桥接取完整响应后派发事件并按 `retry` 重连（隧道不流式；长连接流只在隧道超时时出错）。WebSocket：明确报不支持。
+   - 下载与打开文档：沙箱无 `allow-downloads` / `allow-popups`；`blob:` / `data:` 链接的 `download` 与 `window.open(blob:)` 把字节交给工作台：保存为文件（始终 `application/octet-stream`），HTML / 文本在 `sandbox=""` 的无脚本框架中显示。
+   - 槽位：另支持 DSH Creator 装饰模板的 `conversation.composer.dock`（输入框上方，独立沙箱框架，按框架上报的尺寸显示，≤ 480×160）；其他未托管的槽位在面板中提示。
+   - Typert `ctx.remote`、`/plugins/<包>/assets/` 静态资源：仍不支持，面板显示"此插件使用了古灵暂不支持的 DSH 接口：X"（不再静默失败）。
+   - 有会话时探测框架即运行插件的界面模块（DSH 的 `immediately`），磁贴与输入框装饰无须先打开"开始"页。
+3. **Python 依赖**：沙箱根加 Debian 的 `python3-venv` / ensurepip 轮子与离线轮子仓 `/opt/guling/pywheels`（`runtime/sandbox-python/requirements.lock`：fastapi、uvicorn、openpyxl 及闭包，逐包版本与 SHA-256，pydantic-core 含 aarch64 / x86_64 两个杂凑），`/etc/pip.conf` 只允许从轮子仓安装。插件照 DSH 的做法 `python3 -m venv` 后 `pip install -r requirements.txt`；不在轮子仓中的包安装失败（插件自己报错）。
+4. **加载状态**：古灵 connection 提供者另注册回环路由 `/__guling/plugin-status`（DSH 插件管理的 `listPlugins()`：`fiberPhase` 与启动诊断）；server 经应用隧道读取（`GET /api/sessions/{id}/plugin-status`，只列插件行，只用于显示），插件框架不能请求 `/__guling/`。插件页"已安装"卡片（取本空间最近的进行中个人会话的实例）与试用卡（创作实例）显示"已加载 / 加载失败：诊断"。插件可影响该结果（同一信任域），古灵从不据此授权。
+5. **入库**：npm 上部分打包器把 ustar 的 uid / gid 写成全 NUL，严格读取器改为接受全 NUL（按 0 读，仍无未计字节）。**NFR-SEC-010 修订（待用户确认）**：与公共注册表记录一致的根包，其**文件内容**中的敏感数据命中可由平台管理员以包决定豁免（与依赖包同一机制，按命中清单杂凑绑定）；名称、版本、路径中的命中与登记格式仍不可豁免。`sensitive-root` 随之成为可重新入库的原因码（迁移 0047）。用于用户自己的 `dsh-medical-pipeline` / `dsh-chronic-care-pipeline` 随包的程序生成示例 CSV。
+6. 会话标题栏显示会话所在的工作区（空间）名。
+
+验证：单元（启动器 overlay、OCI 只允许 overlay 读写、connection 提供者、框架协议、入库 uid/gid 与根包豁免、加载状态）；本地栈 demo-hospital 浏览器验证两个 npm 插件。剩余：Typert `ctx.remote`、静态资源路由、流式 RPC / WebSocket、真正的 SSE 流式（P1）；离线轮子仓之外的 Python 依赖（P1）。

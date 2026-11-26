@@ -4,6 +4,7 @@ import { Alert, Button, Card, Dropdown, Empty, Input, Select, Space, Tabs, Tag, 
 import { useEffect, useState } from 'react';
 import { authoring } from '../api/authoring.ts';
 import { ApiError } from '../api/client.ts';
+import { pluginApps, type PluginLoadStatus } from '../api/plugin-apps.ts';
 import { market, type EntrySummary, type MyPlugins } from '../api/market.ts';
 import { ReviewQueue } from '../authoring/ReviewQueue.tsx';
 import { zh } from '../i18n/zh.ts';
@@ -15,13 +16,13 @@ export function useMyPlugins(spaceId: string, enabled = true) {
   return useQuery({ queryKey: ['my-plugins', spaceId], queryFn: () => market.myPlugins(spaceId), enabled: enabled && spaceId !== '' });
 }
 
-type Card = { key: string; scope: string; title: string; description: string; version: string; status: string; newVersion?: boolean; data?: boolean; open?: { source: string; entryId: string } };
+type Card = { key: string; packageName?: string; scope: string; title: string; description: string; version: string; status: string; newVersion?: boolean; data?: boolean; open?: { source: string; entryId: string } };
 
 /** Every card of AC3 from `me/plugins` itself: effective, overridden and disabled installs (docs review M1). */
 export function installedCards(m: MyPlugins): Card[] {
   const cards: Card[] = [];
   for (const p of m.plugins) {
-    cards.push({ key: p.installId, scope: p.scope, title: p.title ?? p.packageName, description: p.description ?? '', version: p.version, status: p.withdrawn ? 'withdrawn' : (p.status ?? 'active'), newVersion: (p.latestVersion ?? null) !== null, data: (p.dataServers ?? []).length > 0, open: { source: p.source, entryId: p.entryId } });
+    cards.push({ key: p.installId, packageName: p.packageName, scope: p.scope, title: p.title ?? p.packageName, description: p.description ?? '', version: p.version, status: p.withdrawn ? 'withdrawn' : (p.status ?? 'active'), newVersion: (p.latestVersion ?? null) !== null, data: (p.dataServers ?? []).length > 0, open: { source: p.source, entryId: p.entryId } });
   }
   for (const d of m.disabledPlugins ?? []) {
     cards.push({ key: `${d.installId}-off`, scope: d.scope, title: d.title, description: d.description, version: d.version, status: d.disabledBy === 'member' ? 'disabledMember' : 'disabledSpace', open: { source: d.source, entryId: d.entryId } });
@@ -35,8 +36,29 @@ export function installedCards(m: MyPlugins): Card[] {
 const STATUS_COLOR: Record<string, string> = { active: 'green', 'pending-restart': 'gold', incompatible: 'default', withdrawn: 'red', disabledMember: 'default', disabledSpace: 'default' };
 const statusText = (s: string) => T.status[s] ?? T.overridden[s] ?? s;
 
-function InstalledList({ spaceId, onOpen }: { spaceId: string; onOpen(source: string, entryId: string): void }) {
+/** Spec 051 revision (item 4): load status from the space's latest running personal session instance (display only). */
+export function usePluginLoadStatus(sessionId: string | undefined) {
+  return useQuery({ queryKey: ['plugin-load-status', sessionId], queryFn: () => pluginApps.status(sessionId!), enabled: sessionId !== undefined, refetchInterval: 20_000, retry: false, meta: { quiet: true } });
+}
+
+export function LoadStatusTag({ status }: { status: PluginLoadStatus | undefined }) {
+  if (status === undefined) return null;
+  if (status.phase === 'failed') {
+    return (
+      <Tooltip title={status.diagnostic ?? T.loadFailedNoDiagnostic}>
+        <Tag color="red" data-testid="plugin-load-status">{T.loadFailed}</Tag>
+      </Tooltip>
+    );
+  }
+  if (status.phase === 'active') return <Tag color="green" data-testid="plugin-load-status">{T.loadActive}</Tag>;
+  if (!status.enabled) return <Tag data-testid="plugin-load-status">{T.loadDisabled}</Tag>;
+  return <Tag color="gold" data-testid="plugin-load-status">{T.loadPending}</Tag>;
+}
+
+function InstalledList({ spaceId, onOpen, statusSessionId }: { spaceId: string; onOpen(source: string, entryId: string): void; statusSessionId?: string }) {
   const mine = useMyPlugins(spaceId);
+  const load = usePluginLoadStatus(statusSessionId);
+  const loadOf = (pkg: string | undefined) => (pkg === undefined ? undefined : load.data?.plugins.find((x) => x.packageName === pkg));
   if (mine.isError) return <Alert type="error" showIcon title={String((mine.error as Error).message)} />;
   if (mine.data === undefined) return null;
   const cards = installedCards(mine.data);
@@ -58,12 +80,18 @@ function InstalledList({ spaceId, onOpen }: { spaceId: string; onOpen(source: st
                   <div className="gl-meta" style={{ minHeight: 20 }}>
                     {c.description}
                   </div>
+                  {loadOf(c.packageName)?.phase === 'failed' ? (
+                    <div className="gl-meta" style={{ color: 'var(--gl-danger, #c0392b)', wordBreak: 'break-word' }} data-testid="plugin-load-diagnostic">
+                      {T.loadFailed}：{(loadOf(c.packageName)?.diagnostic ?? T.loadFailedNoDiagnostic).slice(0, 200)}
+                    </div>
+                  ) : null}
                   <Space size={4} wrap>
                     <Tag>{c.version}</Tag>
                     <Tag>{T.scope[c.scope]}</Tag>
                     <Tag color={STATUS_COLOR[c.status] ?? 'default'} data-testid="plugin-status">
                       {statusText(c.status)}
                     </Tag>
+                    <LoadStatusTag status={loadOf(c.packageName)} />
                     {c.newVersion ? <Tag color="blue">{T.newVersion}</Tag> : null}
                     {c.data ? <Tag color="cyan" data-testid="data-plugin-tag">{T.dataPlugin}</Tag> : null}
                   </Space>
@@ -193,7 +221,7 @@ export function useAuthoringEntry(spaceId: string, onAuthoring?: (sessionId: str
   return { reason, busy, start, enabled: onAuthoring !== undefined && reason === undefined };
 }
 
-export function PluginsPage({ spaceId, tab, onTab, onOpen, onAuthoring, reviewerId, canInstallData = false }: { spaceId: string; tab: 'installed' | 'discover'; onTab(t: 'installed' | 'discover'): void; onOpen(source: string, entryId: string): void; onAuthoring?: (sessionId: string) => void; reviewerId?: string; canInstallData?: boolean }) {
+export function PluginsPage({ spaceId, tab, onTab, onOpen, onAuthoring, reviewerId, canInstallData = false, statusSessionId }: { spaceId: string; tab: 'installed' | 'discover'; onTab(t: 'installed' | 'discover'): void; onOpen(source: string, entryId: string): void; onAuthoring?: (sessionId: string) => void; reviewerId?: string; canInstallData?: boolean; statusSessionId?: string }) {
   const qc = useQueryClient();
   const entry = useAuthoringEntry(spaceId, onAuthoring);
   const mine = useMyPlugins(spaceId);
@@ -240,7 +268,7 @@ export function PluginsPage({ spaceId, tab, onTab, onOpen, onAuthoring, reviewer
         activeKey={tab}
         onChange={(k) => onTab(k as 'installed' | 'discover')}
         items={[
-          { key: 'installed', label: T.installed, children: <InstalledList spaceId={spaceId} onOpen={onOpen} /> },
+          { key: 'installed', label: T.installed, children: <InstalledList spaceId={spaceId} onOpen={onOpen} {...(statusSessionId === undefined ? {} : { statusSessionId })} /> },
           { key: 'discover', label: T.discover, children: <DiscoverList spaceId={spaceId} onOpen={onOpen} canInstallData={canInstallData} /> },
         ]}
       />
