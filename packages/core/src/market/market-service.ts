@@ -119,6 +119,7 @@ export class MarketService {
   private readonly audit: AuditSink;
   private readonly tx: Transactor;
   private readonly formats: IdentifierFormat[];
+  private readonly rootContentExemption: boolean;
   private readonly host: IntakeHost | undefined;
   private readonly log: (e: Record<string, unknown>) => void;
   private readonly maxBytes: number;
@@ -137,6 +138,8 @@ export class MarketService {
     tx?: Transactor;
     /** IDENTIFIER_FORMATS (raw list; registered formats are never exemptable). */
     formats?: unknown;
+    /** NFR-SEC-010 revision, development switch only: `sensitive-root` becomes recheckable. */
+    rootContentExemption?: boolean;
     intakeHost?: IntakeHost;
     archiveMaxBytes?: number;
     revocation?: RevocationSink;
@@ -156,6 +159,7 @@ export class MarketService {
     this.hmac = deps.hmac;
     this.pickHost = deps.pickHost;
     this.tenantRepo = deps.tenant;
+    this.rootContentExemption = deps.rootContentExemption === true;
     this.platform = deps.platform;
     this.audit = deps.audit;
     this.tx = deps.tx ?? directTransactor;
@@ -513,7 +517,8 @@ export class MarketService {
     });
   }
 
-  private static recheckable(m: VersionMeta): boolean {
+  private recheckable(m: VersionMeta): boolean {
+    if (m.state === 'rejected' && m.rejectCode === 'sensitive-root') return this.rootContentExemption;
     return m.state === 'needs-decision' || (m.state === 'rejected' && m.rejectCode !== null && RETRYABLE_REJECT_CODES.includes(m.rejectCode));
   }
 
@@ -521,7 +526,7 @@ export class MarketService {
     this.requireTenantAdmin(p);
     await this.tx.inTenant(p.tenantId, async () => {
       const v = await this.tenantVersion(p.tenantId, versionId);
-      if (!MarketService.recheckable(v)) throw stateConflict();
+      if (!this.recheckable(v)) throw stateConflict();
       const r = await this.tenantRepo.recheck(p.tenantId, versionId);
       await this.audit.record({ type: 'market.version-rechecked', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, fromState: r.fromState, rejectCode: r.rejectCode } });
     });
@@ -782,7 +787,7 @@ export class MarketService {
   async recheckPlatformVersion(p: Principal, versionId: string): Promise<void> {
     this.requirePlatform(p, 'platform.market.review');
     const v = await this.platformVersion(p, versionId);
-    if (!MarketService.recheckable(v)) throw stateConflict();
+    if (!this.recheckable(v)) throw stateConflict();
     await this.tx.inTenant(p.tenantId, async () => {
       const r = await this.platform.recheck(p.memberId, versionId);
       await this.audit.record({ type: 'market.version-rechecked', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { versionId, fromState: r.fromState, rejectCode: r.rejectCode } });

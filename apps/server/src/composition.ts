@@ -260,6 +260,8 @@ export interface RuntimeConfig {
   /** Prototype period: GULING_DEV_DOMAIN_ONLY_EGRESS=1 (compose-dev only) — the "only domain models" label is not shown. */
   devDomainOnlyEgress?: boolean;
   /** Base URL of the data plane's internal API (write execution). */
+  /** NFR-SEC-010 revision pending the user's decision: GULING_DEV_ROOT_SAMPLE_EXEMPTION=1 (compose-dev only). */
+  devRootSampleExemption?: boolean;
   dataPlaneInternalUrl: string;
   /** Server's Ed25519 private key (PEM): signs internal tokens to the data plane. */
   serverSigningKeyPem: string;
@@ -1101,12 +1103,12 @@ export function composeServices(
   });
   const intakeHost = marketRt?.intake ?? (marketRt !== undefined && marketRt.intakeHosts.length > 0 ? new HttpIntakeHosts(marketRt.intakeHosts) : undefined);
   let pickIntakeHost: () => string | undefined = noHost;
-  const market = new MarketService({ suite, hmac: envelope.hmac, tenant: marketRepo, platform: platformMarketRepo, audit, tx, formats: marketRt?.identifierFormats ?? [], ...(intakeHost === undefined ? {} : { intakeHost }), archiveMaxBytes: marketRt?.archiveMaxBytes ?? 67_108_864, revocation, log, clock: marketClock, pickHost: () => pickIntakeHost() });
+  const market = new MarketService({ rootContentExemption: runtime.devRootSampleExemption === true, suite, hmac: envelope.hmac, tenant: marketRepo, platform: platformMarketRepo, audit, tx, formats: marketRt?.identifierFormats ?? [], ...(intakeHost === undefined ? {} : { intakeHost }), archiveMaxBytes: marketRt?.archiveMaxBytes ?? 67_108_864, revocation, log, clock: marketClock, pickHost: () => pickIntakeHost() });
   let formatsMatch = marketRt?.gatewayFormatsSha256 === undefined;
   const localFormats = identifierFormatsDigest(marketRt?.identifierFormats ?? [], (t) => createHash('sha256').update(t).digest('hex'));
   const intakeWorker = intakeHost === undefined || marketRt === undefined ? undefined : new MarketIntakeWorker({
     suite,
-    repo: new PgIntakeRepository(db), host: intakeHost, audit, tx, clock: marketClock, log, formats: marketRt.identifierFormats, pathHmacKey: marketRt.pathHmacKey,
+    repo: new PgIntakeRepository(db), host: intakeHost, audit, tx, clock: marketClock, log, formats: marketRt.identifierFormats, rootContentExemption: runtime.devRootSampleExemption === true, pathHmacKey: marketRt.pathHmacKey,
     kernels: [...new Set(intakeHost.hosts().map((h) => h.kernelVersion))].flatMap((version) => {
       try {
         return [{ version, adapter: runtime.adapterFor ? runtime.adapterFor(version) : new DshAdapter({ version }) }];

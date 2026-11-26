@@ -58,6 +58,8 @@ export interface IntakeWorkerDeps {
   log?: (e: Record<string, unknown>) => void;
   /** IDENTIFIER_FORMATS (raw), passed to the scan sandbox; registered rules are never exemptable. */
   formats: unknown;
+  /** NFR-SEC-010 revision, development switch only (GULING_DEV_ROOT_SAMPLE_EXEMPTION=1, compose-dev). */
+  rootContentExemption?: boolean;
   /** MARKET_PATH_HMAC_KEY (≥ 32 bytes; written only into the job directory). */
   pathHmacKey: Buffer;
   /** Supported kernel versions and their adapters (reference preparation). */
@@ -92,6 +94,7 @@ export class MarketIntakeWorker {
     this.d = {
       concurrency: 2, timeoutMs: 600_000, vulndbMaxAgeDays: 30, recycleJobs: 50, recycleConfirmMs: 180_000,
       ...deps,
+      rootContentExemption: deps.rootContentExemption === true,
       tx: deps.tx ?? directTransactor,
       log: deps.log ?? (() => undefined),
       paused: deps.paused ?? (() => false),
@@ -377,7 +380,7 @@ export class MarketIntakeWorker {
     summary.vulns = vulns;
     const withVuln = { sbomSha256, vulndbImportId: db.id };
     const [decisions, registry] = await Promise.all([this.d.repo.decisions(triples), this.d.repo.registry(triples)]);
-    const ctx = { entryPackageName: c.entryPackageName, decisions, registry, conflicts: [] as string[], registeredRules: this.registered, now: this.d.clock.now(), hash: this.d.suite.hash };
+    const ctx = { entryPackageName: c.entryPackageName, decisions, registry, conflicts: [] as string[], registeredRules: this.registered, rootContentExemption: this.d.rootContentExemption === true, now: this.d.clock.now(), hash: this.d.suite.hash };
     // Spec 044 AC1: a data entry's version needs a valid declaration (read in the scan sandbox, re-validated here), no
     // install script anywhere and no kernel import; `dsh` entries treat guling-data.json as an ordinary file.
     // Spec 050: the preparation ports of the configured kernels (only kernels with profile preparation take part).

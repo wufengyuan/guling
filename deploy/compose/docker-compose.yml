@@ -1400,6 +1400,8 @@ services:
       DATA_RUNNER_KEY_FILE: /run/secrets/data_server_key
       GULING_DEPLOYMENT: compose-dev
       GULING_DEV_DOMAIN_ONLY_EGRESS: ${GULING_DEV_DOMAIN_ONLY_EGRESS:-0} # 与 model-gateway 同一开关：打开时界面不显示"本会话只使用域内模型"（只影响显示）
+      # NFR-SEC-010 修订（2026-11-26，待用户决定）：根包文件内容中的敏感命中可由平台管理员豁免（如插件随包的合成示例 CSV）；仅开发 compose，缺省关
+      GULING_DEV_ROOT_SAMPLE_EXEMPTION: ${GULING_DEV_ROOT_SAMPLE_EXEMPTION:-0}
       GULING_DEV_DATA_CARVEOUT: "1" # 仅开发 compose：DATA_ALWAYS_DENY 不含 dsnet-*（其他形态出现即拒绝启动）
       DATA_ALWAYS_DENY: ${DATA_ALWAYS_DENY:-}
       # 规格 022：后端名称（目录校验、可能出域、listModelBackends）与 preset / 数据工具元数据的监督复核

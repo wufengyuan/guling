@@ -60,6 +60,22 @@ describe('敏感数据', () => {
     expect(reg.codes).toEqual(['sensitive-registered-format']);
   });
 
+  it('NFR-SEC-010 修订（2026-11-26，开发开关，缺省关）：与公共注册表记录一致的根包，只有文件内容中的命中可按同一机制请求平台豁免', () => {
+    const content = [f(0, { path: 'samples/sample.csv', rule: 'cn-id', count: 241 })];
+    // root not in the registry records: never exemptible
+    expect(decideSensitive(content, [ROOT, DEP], 0, [], [DEP], new Set(), undefined, true).codes).toEqual(['sensitive-root']);
+    // in the records: an exemption request (needs-decision), and with the matching decision no code at all
+    // switch off (the default): unchanged, never exemptible
+    expect(decideSensitive(content, [ROOT, DEP], 0, [], [ROOT], new Set()).codes).toEqual(['sensitive-root']);
+    const r = decideSensitive(content, [ROOT, DEP], 0, [], [ROOT], new Set(), undefined, true);
+    expect(r).toEqual({ codes: [], requests: [{ kind: 'sensitive-exemption', ...ROOT, detail: findingDetail(content) }] });
+    const sha = detailSha256(findingDetail(content));
+    expect(decideSensitive(content, [ROOT, DEP], 0, [decision('sensitive-exemption', ROOT, { detailSha256: sha })], [ROOT], new Set(), undefined, true)).toEqual({ codes: [], requests: [] });
+    // a hit in a path (or a registered format) of the root keeps it unexemptible
+    expect(decideSensitive([...content, f(0, { location: 'path', path: '<redacted-path-1>' })], [ROOT, DEP], 0, [], [ROOT], new Set(), undefined, true).codes).toEqual(['sensitive-root']);
+    expect(decideSensitive([f(0, { rule: 'idfmt:mrn' })], [ROOT, DEP], 0, [], [ROOT], new Set(['idfmt:mrn']), undefined, true).codes).toContain('sensitive-registered-format');
+  });
+
   it('NFR-SEC-010 豁免按三元组与完整命中清单判定，任一变化即失效', () => {
     const findings = [f(1), f(1, { path: 'lib/a.js', rule: 'id-card-cn', count: 2 })];
     const sha = detailSha256(findingDetail(findings));

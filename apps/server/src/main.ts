@@ -191,6 +191,16 @@ const { db, deps, columnKeys, runnerPool } = composeServices(
         process.exit(1);
       }
     })(),
+    // NFR-SEC-010 revision pending the user's decision (2026-11-26): a root package's content-only sensitive hits may get a
+    // platform exemption — development compose only; any other deployment with the switch on refuses to start.
+    devRootSampleExemption: (() => {
+      if (process.env.GULING_DEV_ROOT_SAMPLE_EXEMPTION !== '1') return false;
+      if (process.env.GULING_DEPLOYMENT !== 'compose-dev') {
+        console.error('GULING_DEV_ROOT_SAMPLE_EXEMPTION 只允许在 compose-dev 中打开');
+        process.exit(1);
+      }
+      return true;
+    })(),
     dataPlaneInternalUrl: config.dataPlaneInternalUrl,
     serverSigningKeyPem: config.serverSigningKeyPem,
     dataPlanePublicKeyPem: config.dataPlanePublicKeyPem,

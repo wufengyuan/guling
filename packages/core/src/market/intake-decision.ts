@@ -14,6 +14,8 @@ export interface IntakeContext {
   conflicts: readonly string[];
   /** Rule names that are deployment-registered identifier formats (never exemptable). */
   registeredRules: ReadonlySet<string>;
+  /** NFR-SEC-010 revision (2026-11-26, pending the user's decision): off unless the deployment's development switch is on. */
+  rootContentExemption?: boolean;
   now: Date;
   /** The deployment suite's hash of the decision-detail digest (spec 021 table A A21; default intl SHA-256). */
   hash?: HashFn;
@@ -59,15 +61,20 @@ export const findingDetail = (findings: readonly Finding[]) => ({
   findings: findings.map((f) => ({ location: f.location, path: f.path, rule: f.rule, count: f.count })).toSorted((a, b) => canonicalJson(a).localeCompare(canonicalJson(b))),
 });
 
-export function decideSensitive(findings: readonly Finding[], packages: readonly Triple[], rootIndex: number, decisions: readonly PackageDecision[], registry: readonly Triple[], registeredRules: ReadonlySet<string>, hash: HashFn = INTL.hash): { codes: string[]; requests: DecisionRequest[] } {
+export function decideSensitive(findings: readonly Finding[], packages: readonly Triple[], rootIndex: number, decisions: readonly PackageDecision[], registry: readonly Triple[], registeredRules: ReadonlySet<string>, hash: HashFn = INTL.hash, rootContentExemption = false): { codes: string[]; requests: DecisionRequest[] } {
   const codes = new Set<string>();
   const requests: DecisionRequest[] = [];
   const byPackage = new Map<number, Finding[]>();
   for (const f of findings) byPackage.set(f.package, [...(byPackage.get(f.package) ?? []), f]);
   for (const [i, list] of [...byPackage.entries()].toSorted(([a], [b]) => a - b)) {
-    if (i === rootIndex) codes.add('sensitive-root');
+    // 2026-11-26 revision (prototype period, pending the user's confirmation; spec 051 revision log): the root package
+    // may get the same platform-admin exemption as a dependency, but only for hits inside file contents (e.g. a plugin's
+    // published synthetic sample CSV) of a root identical to a public registry record. Hits in its name, version or
+    // paths, and registered formats, stay never exemptible.
+    const rootExemptible = rootContentExemption && i === rootIndex && list.every((f) => f.location === 'content') && packages[i] !== undefined && inRegistry(packages[i]!, registry);
+    if (i === rootIndex && !rootExemptible) codes.add('sensitive-root');
     if (list.some((f) => registeredRules.has(f.rule))) codes.add('sensitive-registered-format');
-    if (i === rootIndex || list.some((f) => registeredRules.has(f.rule))) continue;
+    if ((i === rootIndex && !rootExemptible) || list.some((f) => registeredRules.has(f.rule))) continue;
     const p = packages[i];
     if (p === undefined) {
       codes.add('sensitive-dependency-unverifiable');
@@ -124,7 +131,7 @@ export function decideIntake(report: IntakeReport, vulns: readonly Vulnerability
   if (root.code !== undefined) codes.add(root.code);
   if (nonRegistrySpecs(report.packages).length > 0) codes.add('non-registry-spec');
   if (ctx.conflicts.length > 0) codes.add('name-version-conflict');
-  const s = decideSensitive(report.findings, report.packages, root.index, ctx.decisions, ctx.registry, ctx.registeredRules, ctx.hash);
+  const s = decideSensitive(report.findings, report.packages, root.index, ctx.decisions, ctx.registry, ctx.registeredRules, ctx.hash, ctx.rootContentExemption === true);
   const b = decideBuilds(report.packages, ctx.decisions, ctx.registry);
   const v = decideVulns(vulns, ctx.decisions, ctx.registry, ctx.now, ctx.hash);
   for (const c of [...s.codes, ...b.codes, ...v.codes]) codes.add(c);
