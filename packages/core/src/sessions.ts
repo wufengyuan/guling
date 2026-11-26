@@ -914,6 +914,8 @@ export class SessionService {
         await this.store.setStatus(p.tenantId, failedId, 'closed').catch(() => undefined);
       }
       await this.pool.release(p.tenantId, instanceId);
+      // An unexpected failure is otherwise invisible behind the generic 503 (test server 2026-11-26: a missing column grant).
+      if (!(error instanceof DomainError)) this.log({ level: 'warn', event: 'session.create-failed', tenantId: p.tenantId, instanceId, error: String(error).slice(0, 300) });
       throw error instanceof DomainError ? error : new DomainError('unavailable', '会话创建失败，请稍后再试');
     }
   }
@@ -1006,6 +1008,8 @@ export class SessionService {
         await this.store.setStatus(p.tenantId, failedId, 'closed').catch(() => undefined);
       }
       await this.pool.release(p.tenantId, instanceId);
+      // An unexpected failure is otherwise invisible behind the generic 503 (test server 2026-11-26: a missing column grant).
+      if (!(error instanceof DomainError)) this.log({ level: 'warn', event: 'session.create-failed', tenantId: p.tenantId, instanceId, error: String(error).slice(0, 300) });
       throw error instanceof DomainError ? error : new DomainError('unavailable', '会话创建失败，请稍后再试');
     }
   }
