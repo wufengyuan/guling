@@ -19,6 +19,11 @@ const INSTANCE_ROOT_TOKEN = '${INSTANCE_ROOT}';
 export interface LauncherSys {
   mountTmpfs(target: string, sizeMiB: number): void;
   umount(target: string): void;
+  /**
+   * Spec 051 revision (2026-11-26): kernel overlayfs `lower` (the pristine generation entry, never written) +
+   * `upper` / `work` (instance data) at `target`, so plugins can write into their own package directories.
+   */
+  mountOverlay(lower: string, upper: string, work: string, target: string): void;
   /** statfs of a mounted data tmpfs (design 3.1 "磁盘用量": never a tree walk). */
   statfs(path: string): { usedBytes: number };
   /** Opens `path` with O_DIRECTORY | O_NOFOLLOW and changes the directory itself: fchmod, then fchown (T001 order). */
@@ -188,6 +193,12 @@ interface Inst {
   /** Spec 040: the profile generation mounted by the running (or last) sandbox, and the one just prepared. */
   mountedGen?: number;
   preparedGen?: number;
+  /** Spec 051 revision: mounted package overlays (`pw/e<n>`), unmounted when the sandbox stops. */
+  overlays?: string[];
+  /** Security review L2: the overlays were mounted (upper emptied) by the last create and not yet used by a run. */
+  overlaysFresh?: boolean;
+  /** The last create's bundle mounts package overlays (a start then needs them fresh). */
+  usesOverlays?: boolean;
   /** Prepared (exit 0) but not yet verified: start-eligible only after a verify of it exits 0 (security review L3). */
   unverifiedGen?: number;
   /** Spec 041: the pnpm settings the generation was set up with (rewritten as constants after a build). */
@@ -211,6 +222,8 @@ const bad = (what: string) => new LauncherError('launch-invalid', `${what} not a
 const AUTHORING_REGISTRY = 'http://127.0.0.1:18082/';
 /** The data tmpfs holds the plan's directories and the workspace. */
 const WORKSPACE_DIR = 'ws';
+/** Spec 051 revision: upper / work layers of the package overlays, in the instance data tmpfs (never in the sandbox). */
+const PKG_RW_DIR = 'pkg-rw';
 
 /** Design 3.1 step 7: the typed exec is checked against the launcher's own allowlists (never the host's). */
 export function checkExec(p: CreateParams, policy: ExecPolicy): void {
@@ -1047,7 +1060,11 @@ export class Launcher {
         throw new LauncherError('mount-type-mismatch', 'profile mount points');
       }
       const fixed = this.fixedDir(p.id);
-      profileMounts = [...sources.map((s) => ({ source: s.source, destination: `/inst/dsh-home/${p.profile!.profileDir}/${s.name}` })), { source: join(fixed, 'empty-patch.yml'), destination: `/inst/dsh-home/${p.profile.homePatch}` }];
+      const writable = await this.mountPackageOverlays(p.id, inst, p.profile, sources);
+      profileMounts = [
+        ...sources.map((s) => ({ source: writable.get(s.name) ?? s.source, destination: `/inst/dsh-home/${p.profile!.profileDir}/${s.name}`, ...(writable.has(s.name) ? { rw: true } : {}) })),
+        { source: join(fixed, 'empty-patch.yml'), destination: `/inst/dsh-home/${p.profile.homePatch}` },
+      ];
     }
     inst.params = p;
     this.instances.set(p.id, inst);
@@ -1086,6 +1103,61 @@ export class Launcher {
     inst.dataRetained = false;
     this.cfg.log({ event: 'launcher.created', inst: p.id, quotaMiB: inst.quotaMiB, reused: existing !== undefined });
     return { quotaMiB: inst.quotaMiB, dataRetained: existing !== undefined };
+  }
+
+  /**
+   * Spec 051 revision (2026-11-26): DSH plugins may write into their own package directory (e.g. `<plugin>/output/`).
+   * Each directory entry of the generation (`node_modules`) is mounted read-write in the sandbox through a kernel
+   * overlayfs whose lower layer is the pristine generation entry (never written: verify and `--dump-config` keep
+   * running against it) and whose upper layer lives in the instance data tmpfs (quota-bound). The upper layer is
+   * emptied before every start, so nothing a plugin wrote survives a restart or a new generation. The launcher only
+   * lstat-checks the entry (profileSources) and never opens it.
+   */
+  private async mountPackageOverlays(id: string, inst: Inst, profile: ProfileMountParams, sources: readonly { name: string; source: string }[]): Promise<Map<string, string>> {
+    if (!this.unmountPackageOverlays(inst)) throw new LauncherError('sandbox-unavailable', 'package overlay still mounted');
+    const out = new Map<string, string>();
+    const dirEntries = profile.entries.map((e, i) => ({ ...e, i })).filter((e) => e.kind === 'dir');
+    const genDir = join(this.dir(id), 'data', 'prep', `g${profile.generation}`);
+    const data = join(this.dir(id), 'data');
+    const chosen = dirEntries.flatMap((e) => {
+      const s = sources.find((x) => x.name === e.name);
+      return s !== undefined && s.source.startsWith(`${genDir}/`) ? [{ name: e.name, lower: s.source, n: `e${e.i}` }] : [];
+    });
+    inst.usesOverlays = false;
+    if (chosen.length === 0) return out;
+    await this.cfg.sys.fsops('mkdirs', data, PKG_RW_DIR, SANDBOX_UID);
+    await this.cfg.sys.fsops('empty', join(data, PKG_RW_DIR), undefined, SANDBOX_UID);
+    await this.cfg.sys.fsops('mkdirs', join(data, PKG_RW_DIR), chosen.flatMap((c) => [`${c.n}-u`, `${c.n}-w`]).join(','), SANDBOX_UID);
+    safeRemove(join(this.dir(id), 'pw'));
+    for (const c of chosen) {
+      const target = ensureDirChain(this.cfg.root, [id, 'pw', c.n]);
+      const upper = join(data, PKG_RW_DIR, `${c.n}-u`);
+      const work = join(data, PKG_RW_DIR, `${c.n}-w`);
+      // overlayfs option syntax: a path holding `,`, `:` or `\\` would change the meaning of the option string.
+      if ([c.lower, upper, work].some((x) => /[,:\\\s]/.test(x))) throw new LauncherError('mount-type-mismatch', 'overlay path');
+      this.cfg.sys.mountOverlay(c.lower, upper, work, target);
+      (inst.overlays ??= []).push(target);
+      out.set(c.name, target);
+    }
+    inst.overlaysFresh = true;
+    inst.usesOverlays = true;
+    return out;
+  }
+
+  /** Security review L1: a target that fails to unmount stays recorded (false), so nothing is emptied under it. */
+  private unmountPackageOverlays(inst: Inst | undefined): boolean {
+    if (inst === undefined) return true;
+    inst.overlaysFresh = false;
+    const left: string[] = [];
+    for (const t of inst.overlays ?? []) {
+      try {
+        this.cfg.sys.umount(t);
+      } catch {
+        left.push(t);
+      }
+    }
+    inst.overlays = left;
+    return left.length === 0;
   }
 
   /**
@@ -1133,6 +1205,9 @@ export class Launcher {
     if (inst === undefined) throw new LauncherError('not-found', 'no such instance');
     if (inst.proc !== undefined) throw new LauncherError('exists', 'instance running');
     if (!this.cfg.sandboxOk || this.draining) throw new LauncherError('sandbox-unavailable', 'sandbox unavailable');
+    // Security review L2: package overlays are used by exactly one run after the create that emptied them.
+    if (inst.usesOverlays === true && inst.overlaysFresh !== true) throw new LauncherError('generation-not-prepared', 'package overlays not fresh: create first');
+    inst.overlaysFresh = false;
     const proc = this.cfg.sys.spawnSandbox(id, join(this.cfg.bundles, id));
     const gen = ++inst.gen;
     inst.proc = proc;
@@ -1192,6 +1267,7 @@ export class Launcher {
     }
     safeRemove(join(this.cfg.bundles, id));
     if (inst !== undefined) inst.proc = undefined;
+    this.unmountPackageOverlays(inst);
   }
 
   async stop(id: string, keepData: boolean): Promise<{ dataRetained: boolean }> {
@@ -1218,12 +1294,13 @@ export class Launcher {
   private async removeInstanceDir(id: string, inst: Inst | undefined): Promise<void> {
     const dir = this.dir(id);
     const data = join(dir, 'data');
+    if (!this.unmountPackageOverlays(inst)) throw new LauncherError('sandbox-unavailable', 'package overlay still mounted');
     if (inst?.mounted === true) {
       await this.cfg.sys.fsops('empty', data, undefined, SANDBOX_UID);
       this.cfg.sys.umount(data);
       inst.mounted = false;
     }
-    for (const sub of ['instr', 'profile', 'fixed', 'vprofile', ...ALLOWED_LAUNCH_DIRS]) safeRemove(join(dir, sub));
+    for (const sub of ['instr', 'profile', 'fixed', 'vprofile', 'pw', ...ALLOWED_LAUNCH_DIRS]) safeRemove(join(dir, sub));
     // Spec 043: an authoring instance's packing relay directory `upk/` (host owned) goes the same way as `upp/`.
     for (const hostDir of ['upp', 'upk']) {
       const u = join(dir, hostDir);

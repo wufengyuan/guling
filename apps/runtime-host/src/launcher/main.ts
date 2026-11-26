@@ -61,6 +61,9 @@ const runscOut = (args: string[]) =>
 const sys: LauncherSys = {
   mountTmpfs: (target, sizeMiB) => void execFileSync('mount', ['-t', 'tmpfs', '-o', `size=${sizeMiB}m,mode=0700,uid=65534,gid=65534,nosuid,nodev`, 'tmpfs', target], { stdio: 'ignore', env: {} }),
   umount: (target) => void execFileSync('umount', [target], { stdio: 'ignore', env: {} }),
+  // Spec 051 revision: no index / redirect / metacopy features (plain copy-up); nosuid, nodev like every data mount.
+  mountOverlay: (lower, upper, work, target) =>
+    void execFileSync('mount', ['-t', 'overlay', '-o', `lowerdir=${lower},upperdir=${upper},workdir=${work},index=off,redirect_dir=off,metacopy=off,xino=off,nosuid,nodev`, 'overlay', target], { stdio: 'ignore', env: {} }),
   statfs: (path) => {
     const s = statfsSync(path);
     return { usedBytes: (s.blocks - s.bfree) * s.bsize };

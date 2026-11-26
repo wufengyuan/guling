@@ -45,8 +45,11 @@ export interface PersonalOciInput {
   /** The kernel plan's data directories and launch directory (already checked against the launcher allowlist). */
   dirs: readonly string[];
   launchDir: string;
-  /** Spec 040 AC6: profile entries (read-only, entry by entry) and the read-only empty home patch. */
-  profileMounts?: readonly { source: string; destination: string }[];
+  /**
+   * Spec 040 AC6: profile entries (read-only, entry by entry) and the read-only empty home patch. Spec 051 revision:
+   * `rw` only for the launcher's package overlay (`<instance>/pw/e<n>`), never for a generation path.
+   */
+  profileMounts?: readonly { source: string; destination: string; rw?: boolean }[];
   /** Spec 040 AC15: `presets/<h>` (read-write) on the `work/` mount points of the preset instruction directories. */
   presetMounts?: readonly { source: string; destination: string }[];
 }
@@ -114,7 +117,10 @@ export function personalOciSpec(input: PersonalOciInput): Record<string, unknown
       // Profile files of the kernel launch plan (patches), written by the launcher (spec 039 implementation deviation).
       bind(`${d}/profile`, `${SANDBOX_INSTANCE_ROOT}/profile`, true),
       bind(`${d}/up`, SANDBOX_UP_DIR, true),
-      ...(input.profileMounts ?? []).map((m) => bind(m.source, m.destination, true)),
+      ...(input.profileMounts ?? []).map((m) => {
+        if (m.rw === true && !m.source.startsWith(`${d}/pw/`)) throw new Error('only a package overlay is mounted read-write');
+        return bind(m.source, m.destination, m.rw !== true);
+      }),
       ...(input.presetMounts ?? []).map((m) => bind(m.source, m.destination, false)),
     ],
     linux: {

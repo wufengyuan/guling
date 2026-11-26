@@ -40,6 +40,7 @@ export const params = (o: Partial<CreateParams> = {}): CreateParams => ({
 export interface Calls {
   mounts: string[];
   umounts: string[];
+  overlays: { lower: string; upper: string; work: string; target: string }[];
   chown: { path: string; uid: number; mode: number }[];
   fsops: { op: string; path: string; uid: number }[];
   runsc: string[];
@@ -80,7 +81,7 @@ export function launcherRig(o: Partial<Omit<LauncherConfig, 'sys' | 'emit' | 'lo
   const bundles = join(dir, 'bundles');
   mkdirSync(root, { mode: 0o711 });
   mkdirSync(bundles, { mode: 0o700 });
-  const calls: Calls = { mounts: [], umounts: [], chown: [], fsops: [], runsc: [], statfs: [], cgroupsRemoved: [] };
+  const calls: Calls = { mounts: [], umounts: [], overlays: [], chown: [], fsops: [], runsc: [], statfs: [], cgroupsRemoved: [] };
   const procs = new Map<string, ChildProcess>();
   const residue = { list: [] as string[], cgroups: new Set<string>() };
   const cgroupValues = new Map<string, Record<string, string>>();
@@ -89,6 +90,7 @@ export function launcherRig(o: Partial<Omit<LauncherConfig, 'sys' | 'emit' | 'lo
   const sys: LauncherSys = {
     mountTmpfs: (target) => void calls.mounts.push(target),
     umount: (target) => void calls.umounts.push(target),
+    mountOverlay: (lower, upper, work, target) => void calls.overlays.push({ lower, upper, work, target }),
     statfs: (path) => (calls.statfs.push(path), { usedBytes: 12_288 }),
     chownDir: (path, uid, mode) => {
       calls.chown.push({ path, uid, mode });

@@ -71,6 +71,11 @@ describe('personal OCI spec (spec 039 design 3.3)', () => {
     expect(() => personalOciSpec({ ...input, purpose: 'admin' as never })).toThrow();
     expect(() => personalOciSpec({ ...input, limits: { memoryMiB: 2048, pids: 512, cpus: 2 } })).toThrow();
     expect(() => personalOciSpec({ ...input, instanceDir: '/var/lib/guling/p/../x' })).toThrow();
+    // Spec 051 revision: only the launcher's package overlay may be a read-write profile mount
+    const nm = '/inst/dsh-home/profiles/acp/node_modules';
+    expect(() => personalOciSpec({ ...input, profileMounts: [{ source: `${input.instanceDir}/data/prep/g1/dsh-home/profiles/acp/node_modules`, destination: nm, rw: true }] })).toThrow();
+    const s = personalOciSpec({ ...input, profileMounts: [{ source: `${input.instanceDir}/pw/e4`, destination: nm, rw: true }] }) as unknown as Spec;
+    expect(s.mounts.find((m) => m.destination === nm)!.options).toEqual(['rbind', 'rw', 'nosuid', 'nodev']);
   });
 
   it('REQ-SES-010 个人沙箱的 runsc 全局参数固定', () => {

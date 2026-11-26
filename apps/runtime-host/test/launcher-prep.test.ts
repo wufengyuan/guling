@@ -143,6 +143,40 @@ describe('REQ-KER-011 准备与核对（规格 040 AC5）', () => {
     expect(await code(r.launcher.create(personal({ profile: profile(1) })))).toBe('mount-type-mismatch');
   });
 
+  it('REQ-KER-011 规格 051 修订：插件包目录经每次启动新建的 overlay 可写，原始代目录只作下层；停止即卸载', async () => {
+    const r = rig();
+    await prepared(r, 1, { 'package.json': 'file', 'cordis.patch.yml': 'file', 'pnpm-workspace.yaml': 'file', node_modules: 'dir' });
+    await r.launcher.create(personal({ profile: profile(1, ['package.json', 'cordis.patch.yml', 'pnpm-workspace.yaml', 'node_modules']) }));
+    const m = mounts(JSON.parse(readFileSync(join(r.bundles, 'pi-abc123', 'config.json'), 'utf8')));
+    expect(m.filter((x) => x.includes('node_modules'))).toEqual(['/inst/dsh-home/profiles/acp/node_modules<-pw/e4:rw']);
+    // every other profile entry stays read-only
+    expect(m).toContain('/inst/dsh-home/profiles/acp/package.json<-data/prep/g1/dsh-home/profiles/acp/package.json:ro');
+    const inst = join(r.root, 'pi-abc123');
+    expect(r.calls.overlays).toEqual([{ lower: join(inst, 'data/prep/g1/dsh-home/profiles/acp/node_modules'), upper: join(inst, 'data/pkg-rw/e4-u'), work: join(inst, 'data/pkg-rw/e4-w'), target: join(inst, 'pw/e4') }]);
+    // a write of the last run is discarded on the next start (the upper layer is emptied before the new mount)
+    writeFileSync(join(inst, 'data/pkg-rw/e4-u/stale'), 'x');
+    await r.launcher.create(personal({ profile: profile(1, ['package.json', 'cordis.patch.yml', 'pnpm-workspace.yaml', 'node_modules']) }));
+    expect(r.calls.umounts).toContain(join(inst, 'pw/e4'));
+    expect(existsSync(join(inst, 'data/pkg-rw/e4-u/stale'))).toBe(false);
+    expect(r.calls.overlays).toHaveLength(2);
+    // the pristine generation directory is never written by the launcher
+    expect(readdirSync(join(inst, 'data/prep/g1/dsh-home/profiles/acp/node_modules'))).toEqual([]);
+    await r.launcher.start('pi-abc123', 1);
+    const before = r.calls.umounts.length;
+    await r.launcher.stop('pi-abc123', true);
+    expect(r.calls.umounts.slice(before)).toContain(join(inst, 'pw/e4'));
+    // security review L2: a second start without a new create would reuse the last run's upper layer — refused
+    await r.launcher.create(personal({ profile: profile(1, ['package.json', 'cordis.patch.yml', 'pnpm-workspace.yaml', 'node_modules']) }));
+    await r.launcher.start('pi-abc123', 2);
+    await r.launcher.stop('pi-abc123', true);
+    expect(await code(r.launcher.start('pi-abc123', 3))).toBe('generation-not-prepared');
+    // no plugins (no node_modules in the generation): the read-only empty directory, no overlay
+    const r2 = rig();
+    await prepared(r2, 1);
+    await r2.launcher.create(personal({ profile: profile(1) }));
+    expect(r2.calls.overlays).toEqual([]);
+  });
+
   it('REQ-KER-011 核对超过 60 秒即杀掉沙箱并按核对失败处理；核对沙箱没有套接字与密钥', async () => {
     const r = rig();
     await prepared(r, 1);
