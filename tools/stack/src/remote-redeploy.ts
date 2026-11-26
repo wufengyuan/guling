@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// pnpm remote:redeploy [--services a,b,…] [--seed] [--all] — incremental redeploy of the committed HEAD to the shared test
+// pnpm remote:redeploy [--services a,b,…] [--seed] [--all] [--prune] — incremental redeploy of the committed HEAD to the shared test
 // server (docs/07-operations/remote-dev-deploy.md). Several agents may run it at once: the server-side job holds
 // `flock /opt/guling/deploy.lock`, so runs queue. The job runs detached on the server (setsid nohup) and is polled through
 // its log, so a dropped SSH connection never kills a build. Synthetic data only (GULING_DEPLOYMENT=compose-dev).
@@ -35,11 +35,11 @@ export function servicesForPaths(paths: string[]): string[] {
   return BUILD_SERVICES.filter((s) => out.has(s));
 }
 
-/** The server-side job (sh). Arguments: commit, comma-separated services, seed (0/1), record (0/1). */
+/** The server-side job (sh). Arguments: commit, comma-separated services, seed (0/1), record (0/1), prune (0/1). */
 const JOB = String.raw`#!/bin/sh
 # Written by tools/stack/src/remote-redeploy.ts; runs under flock /opt/guling/deploy.lock.
 set -u
-SHA=$1 SERVICES=$2 SEED=$3 RECORD=$4
+SHA=$1 SERVICES=$2 SEED=$3 RECORD=$4 PRUNE=$5
 fail() { echo "REDEPLOY-FAIL $*"; echo "REDEPLOY-EXIT=1"; exit 1; }
 echo "REDEPLOY lock acquired $(date -u +%FT%TZ) commit $SHA services [$SERVICES] seed $SEED"
 cd /opt/guling/repo || fail "no /opt/guling/repo"
@@ -58,15 +58,15 @@ echo "REDEPLOY up (no build)"
 node tools/stack/src/cli.ts up --no-build || fail "stack up"
 if [ "$SEED" = 1 ]; then echo "REDEPLOY seed"; node tools/stack/src/demo-showcase.ts || fail "demo-showcase"; fi
 [ "$RECORD" = 1 ] && echo "$SHA" > /opt/guling/deployed-commit
-# Housekeeping (Guling is the only Docker user on this host): keep digest-pinned images tagged, then drop dangling images
-# and cap the build cache.
+# Housekeeping (Guling is the only Docker user on this host): keep digest-pinned images tagged; with --prune, then drop
+# dangling images and cap the build cache.
 ok=1
 for ref in $(grep -oE '[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}' deploy/compose/docker-compose.yml | sed 's/^-//' | sort -u); do
   tag=\${ref%@*}
   if docker image inspect "$ref" > /dev/null 2>&1; then docker tag "$ref" "$tag"; fi
   docker image inspect "$tag" > /dev/null 2>&1 || { ok=0; echo "REDEPLOY warn: pinned image $tag not tagged; prune skipped"; }
 done
-if [ $ok = 1 ]; then
+if [ $ok = 1 ] && [ "$PRUNE" = 1 ]; then
   docker image prune -f | tail -1
   docker builder prune --keep-storage 15GB -f 2>/dev/null | tail -1 || docker builder prune --reserved-space 15GB -f | tail -1
 fi
@@ -122,7 +122,7 @@ async function main(): Promise<void> {
   if (ssh(`mkdir -p /opt/guling/incoming /opt/guling/redeploy && cat > /opt/guling/incoming/${head}.tar.gz`, archive).code !== 0) throw new Error('上传失败');
   if (ssh('cat > /opt/guling/redeploy-job.sh && chmod 700 /opt/guling/redeploy-job.sh', JOB).code !== 0) throw new Error('写入服务器作业脚本失败');
   const log = `/opt/guling/redeploy/${new Date().toISOString().replace(/[:.]/g, '-')}-${head.slice(0, 8)}.log`;
-  const start = ssh(`setsid nohup flock /opt/guling/deploy.lock /opt/guling/redeploy-job.sh ${head} '${services.join(',')}' ${seed ? 1 : 0} ${record ? 1 : 0} > ${log} 2>&1 < /dev/null & echo started`);
+  const start = ssh(`setsid nohup flock /opt/guling/deploy.lock /opt/guling/redeploy-job.sh ${head} '${services.join(',')}' ${seed ? 1 : 0} ${record ? 1 : 0} ${flag('--prune') ? 1 : 0} > ${log} 2>&1 < /dev/null & echo started`);
   if (!start.out.includes('started')) throw new Error(`启动服务器作业失败：${start.out}`);
   console.log(`服务器作业已启动（排队等锁时会停在这里）；日志：${log}`);
 
