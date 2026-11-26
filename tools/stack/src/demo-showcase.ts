@@ -14,7 +14,14 @@
 //   written beforehand by `pnpm secrets:model-key put --tenant <code> --name claude-gate` (the key is never handled here);
 //   the tenants' egress switch on; 演示内科's default model (also the authoring model) routed to it. Authoring instances
 //   use it only with GULING_DEV_DOMAIN_ONLY_EGRESS=1 in the local env file (compose-dev only). Skipped without the key.
-// Synthetic data only. Usage: node tools/stack/src/demo-showcase.ts [--no-session] [--no-claude]
+//   Every active demo space (not `冒烟…`) of both tenants gets the same default, so any member's new session answers with Claude.
+// - Plugin apps (spec 051) installed at tenant scope, so every member sees their tiles in the right panel's "开始" page:
+//   the fixture 医疗数据治理流水线（演示） and, when present in the platform market, the community plugin 慢病健康管理专家团
+//   (imported here first from --ext <dir>, default .tmp/dsh-plugins-ext/flying-ovaltine_chronic-care-workbench, a
+//   downloaded DSH plugin directory that is only packed, never executed). A member's next new session recomposes their
+//   personal instance with the tenant installs; the tiles come from that instance.
+// - Leftovers of `pnpm stack:smoke` in the demo tenant disabled at the end (smoke-cleanup.ts).
+// Synthetic data only. Usage: node tools/stack/src/demo-showcase.ts [--no-session] [--no-claude] [--ext <dir>]
 import { spawnSync } from 'node:child_process';
 import { buildAll } from '../../plugin-fixtures/src/build.ts';
 import { caller, ensureConfigured, ensureInstalled, SAMPLES, untilTurnEnd } from './data-plugin-checks.ts';
@@ -23,6 +30,10 @@ import { vulndbRecord } from './market-checks.ts';
 import { Bao, opsToken } from './openbao.ts';
 import { modelKeyPath, tenantIdOf } from './secrets-cli.ts';
 import { ENV_PATH, stackPaths, stackRunner } from './compose.ts';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { archiveBytes, packDir } from '../../plugin-archive/src/index.ts';
+import { cleanSmokeLeftovers, SMOKE_SPACE } from './smoke-cleanup.ts';
 
 const SPACE = '演示内科';
 /** Sample plugins for the platform market (synthetic fixtures). */
@@ -35,6 +46,10 @@ const PLUGINS: { fixture: string; title: string; description: string }[] = [
   { fixture: 'dsh-pipeline-demo', title: '医疗数据治理流水线（演示）', description: '合成：DSH 插件应用——右侧面板页面与插件自带的 Python 后端' },
 ];
 const DOCTOR_PLUGIN = 'wb-demo';
+/** Plugin apps installed at tenant scope (root package names in the platform market). */
+const TENANT_APPS = ['@guling-fixture/dsh-pipeline-demo', 'dsh-chronic-care-team'];
+/** The community DSH plugin app (downloaded directory; packed only) and its market entry. */
+const EXT_APP = { dir: '.tmp/dsh-plugins-ext/flying-ovaltine_chronic-care-workbench', title: '慢病健康管理专家团（社区插件）', description: '社区 DSH 插件应用（原样入库）：慢病健康管理专家团的右侧面板' };
 /** Claude via the egress gateway (catalog name, deployment backend, OpenBao key name, backend model id). */
 const CLAUDE = { name: 'claude', backend: 'claude-gate', keyName: 'claude-gate', model: process.env.CLAUDE_MODEL ?? 'claude-sonnet-4-6' };
 
@@ -84,6 +99,17 @@ async function ensureClaude(admin: Caller, tenantCode: string): Promise<boolean>
   return true;
 }
 
+/** Routes the default (orchestrator, also authoring) model of every active non-smoke space of the tenant to Claude. */
+async function routeSpacesToClaude(admin: Caller, tenantCode: string): Promise<void> {
+  const spaces = ((await (await admin('GET', '/api/admin/spaces')).json()) as { id: string; name: string; status: string }[]).filter((s) => s.status === 'active' && !SMOKE_SPACE.test(s.name));
+  for (const sp of spaces) {
+    const now = (await (await admin('GET', `/api/admin/spaces/${sp.id}/config`)).json()) as { revision: number; config: { modelRoute?: Record<string, unknown> } & Record<string, unknown> };
+    if (now.config.modelRoute?.orchestrator === CLAUDE.name) continue;
+    const r = await admin('PUT', `/api/admin/spaces/${sp.id}/config`, { revision: now.revision, config: { ...now.config, modelRoute: { ...now.config.modelRoute, orchestrator: CLAUDE.name } } });
+    log(r.status === 200 ? `${tenantCode}/${sp.name} 的缺省模型（也是创作模型）已设为 ${CLAUDE.name}` : `${tenantCode}/${sp.name} 的缺省模型未设置：${r.status} ${(await r.text()).slice(0, 160)}`);
+  }
+}
+
 async function main(): Promise<void> {
   const env = ensureEnv(ENV_PATH);
   const base = `http://127.0.0.1:${env.EDGE_PORT ?? '18080'}`;
@@ -121,25 +147,21 @@ async function main(): Promise<void> {
   }
   await admin('PUT', `/api/admin/spaces/${spaceId}/members/${doctor.id}`, { roles: ['member', 'doctor'] });
   await admin('PUT', `/api/admin/spaces/${spaceId}/members/${me.member.id}`, { roles: ['member', 'space_owner'] });
+  await admin('PUT', `/api/admin/spaces/${spaceId}/members/${reviewer.id}`, { roles: ['member'] });
   const cfg = (await (await admin('GET', `/api/admin/spaces/${spaceId}/config`)).json()) as { revision: number; config: Record<string, unknown> };
   if (cfg.config.defaultScope !== 'space') {
     const r = await admin('PUT', `/api/admin/spaces/${spaceId}/config`, { revision: cfg.revision, config: { ...cfg.config, defaultScope: 'space' } });
     if (r.status !== 200) log(`空间默认范围未设置：${r.status}`);
   }
 
-  // Claude (prototype period): catalog entry in both demo tenants; 演示内科's default (and authoring) model.
+  // Claude (prototype period): catalog entry in both demo tenants; every demo space's default (and authoring) model.
   if (!process.argv.includes('--no-claude')) {
-    if (await ensureClaude(admin, tenantCode)) {
-      const now = (await (await admin('GET', `/api/admin/spaces/${spaceId}/config`)).json()) as { revision: number; config: { modelRoute?: Record<string, unknown> } & Record<string, unknown> };
-      if (now.config.modelRoute?.orchestrator !== CLAUDE.name) {
-        const r = await admin('PUT', `/api/admin/spaces/${spaceId}/config`, { revision: now.revision, config: { ...now.config, modelRoute: { ...now.config.modelRoute, orchestrator: CLAUDE.name } } });
-        log(r.status === 200 ? `${SPACE} 的缺省模型（也是创作模型）已设为 ${CLAUDE.name}` : `${SPACE} 的缺省模型未设置：${r.status} ${(await r.text()).slice(0, 160)}`);
-      }
-    }
+    if (await ensureClaude(admin, tenantCode)) await routeSpacesToClaude(admin, tenantCode);
     const code2 = env.DEMO2_TENANT_CODE ?? 'demo-clinic';
     if (env.DEMO2_ADMIN_PASSWORD !== undefined) {
       try {
-        await ensureClaude(caller(base, await loginCookie(base, code2, 'admin', env.DEMO2_ADMIN_PASSWORD)), code2);
+        const admin2 = caller(base, await loginCookie(base, code2, 'admin', env.DEMO2_ADMIN_PASSWORD));
+        if (await ensureClaude(admin2, code2)) await routeSpacesToClaude(admin2, code2);
       } catch (error) {
         log(`${code2} 的 Claude 未就绪：${(error as Error).message}`);
       }
@@ -163,7 +185,9 @@ async function main(): Promise<void> {
   for (const p of PLUGINS) {
     try {
       const b = builds.find((x) => x.fixture === p.fixture)!;
-      const listed = ((await (await admin('GET', '/api/platform/market/versions')).json()) as { versionId: string; entryId: string; sha256: string }[]).find((x) => x.sha256 === b.sha256);
+      // The published version of this package and version wins (a rebuilt fixture may differ in its hash), then the hash.
+      const all = (await (await admin('GET', '/api/platform/market/versions')).json()) as { versionId: string; entryId: string; sha256: string; packageName: string; version: string; state: string }[];
+      const listed = all.find((x) => x.packageName === b.root.name && x.version === b.root.version && x.state === 'published') ?? all.find((x) => x.sha256 === b.sha256);
       let ids: { versionId: string; entryId: string };
       if (listed !== undefined) ids = listed;
       else {
@@ -179,7 +203,7 @@ async function main(): Promise<void> {
       }
       if (meta.state === 'pending-review') {
         if (meta.reviewerId !== reviewer.id) await admin('POST', `/api/platform/market/versions/${ids.versionId}/reviewer`, { reviewerId: reviewer.id });
-        const d = await rev('POST', `/api/platform/market/versions/${ids.versionId}/decision`, { decision: 'approve', archiveSha256: b.sha256 });
+        const d = await rev('POST', `/api/platform/market/versions/${ids.versionId}/decision`, { decision: 'approve', archiveSha256: (ids as { sha256?: string }).sha256 ?? b.sha256 });
         if (d.status !== 204) throw new Error(`批准 ${d.status} ${(await d.text()).slice(0, 200)}`);
       } else if (meta.state !== 'published') throw new Error(`入库结果 ${meta.state} ${meta.rejectCode ?? ''}`);
       if (!(await openings()).includes(ids.entryId)) await admin('POST', '/api/admin/market/platform-openings', { entryId: ids.entryId });
@@ -190,9 +214,53 @@ async function main(): Promise<void> {
     }
   }
 
+  // The community plugin app (packed from the downloaded directory, reviewed and opened like the fixtures).
+  const extArg = process.argv.indexOf('--ext');
+  const extDir = resolve(extArg === -1 ? EXT_APP.dir : process.argv[extArg + 1]!);
+  if (existsSync(extDir)) {
+    try {
+      const root = packDir(extDir);
+      const { bytes, sha256 } = archiveBytes(root, []);
+      let ids = ((await (await admin('GET', '/api/platform/market/versions')).json()) as { versionId: string; entryId: string; sha256: string }[]).find((x) => x.sha256 === sha256);
+      if (ids === undefined) {
+        const q = new URLSearchParams({ expectSha256: sha256, reviewerId: reviewer.id, entry: JSON.stringify({ packageName: root.name, title: EXT_APP.title, description: EXT_APP.description }) });
+        const imp = await admin('POST', `/api/platform/market/imports?${q}`, bytes, 'application/octet-stream');
+        if (![200, 201].includes(imp.status)) throw new Error(`导入 ${imp.status} ${(await imp.text()).slice(0, 200)}`);
+        ids = { ...((await imp.json()) as { versionId: string; entryId: string }), sha256 };
+      }
+      let meta = { state: 'checking', rejectCode: null as string | null, reviewerId: null as string | null };
+      for (let i = 0; i < 150 && meta.state === 'checking'; i++) {
+        meta = ((await (await admin('GET', `/api/platform/market/versions/${ids.versionId}`)).json()) as { meta: typeof meta }).meta;
+        if (meta.state === 'checking') await sleep(2000);
+      }
+      if (meta.state === 'pending-review') {
+        if (meta.reviewerId !== reviewer.id) await admin('POST', `/api/platform/market/versions/${ids.versionId}/reviewer`, { reviewerId: reviewer.id });
+        const d = await rev('POST', `/api/platform/market/versions/${ids.versionId}/decision`, { decision: 'approve', archiveSha256: sha256 });
+        if (d.status !== 204) throw new Error(`批准 ${d.status} ${(await d.text()).slice(0, 200)}`);
+      } else if (meta.state !== 'published') throw new Error(`入库结果 ${meta.state} ${meta.rejectCode ?? ''}`);
+      if (!(await openings()).includes(ids.entryId)) await admin('POST', '/api/admin/market/platform-openings', { entryId: ids.entryId });
+      log(`平台市场已发布并开放：${EXT_APP.title}`);
+    } catch (error) {
+      log(`社区插件 ${EXT_APP.title} 未就绪：${(error as Error).message}`);
+    }
+  } else log(`没有社区插件目录 ${extDir}，跳过 ${EXT_APP.title}`);
+
+  // Plugin apps at tenant scope: every member of every space gets them (their next new session recomposes the instance).
+  const versions = (await (await admin('GET', '/api/platform/market/versions')).json()) as { versionId: string; entryId: string; packageName: string; entryTitle: string; state: string; createdAt: string }[];
+  const tenantInstalls = ((await (await admin('GET', '/api/admin/market/installs?scope=tenant')).json()) as { installs: { packageName: string }[] }).installs;
+  for (const pkg of TENANT_APPS) {
+    const latest = versions.filter((x) => x.packageName === pkg && x.state === 'published').toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    if (latest === undefined) { log(`平台市场没有已发布的 ${pkg}，未装到租户`); continue; }
+    if (tenantInstalls.some((i) => i.packageName === pkg)) continue;
+    const r = await admin('POST', '/api/market/installs', { scope: 'tenant', source: 'platform', entryId: latest.entryId, versionId: latest.versionId });
+    log(r.status === 201 ? `已装到全租户：${latest.entryTitle}` : `装到全租户失败 ${latest.entryTitle}：${r.status} ${(await r.text()).slice(0, 160)}`);
+  }
+
   // Data plugin: the platform sample (import, review, opening; smoke may have done it), installed in 演示内科.
-  const smoke = await ensureInstalled(base, env, admin);
   const sample = builds.find((b) => b.root.name === SAMPLES.stdio.pkg)!;
+  const samplePublished = ((await (await admin('GET', '/api/platform/market/versions')).json()) as { sha256: string; state: string }[]).some((x) => x.sha256 === sample.sha256 && x.state === 'published');
+  // Only when the sample is not in the market yet (it then also gets a smoke space and install, used as the fallback).
+  let smoke: { installId: string; spaceId: string } | undefined = samplePublished ? undefined : await ensureInstalled(base, env, admin);
   const dps = (await (await admin('GET', '/api/admin/data-plugins')).json()) as { installId: string; archiveSha256: string; scope: string; spaceId?: string }[];
   let installId = dps.find((x) => x.archiveSha256 === sample.sha256 && x.spaceId === spaceId)?.installId;
   if (installId === undefined) {
@@ -201,7 +269,10 @@ async function main(): Promise<void> {
     if (ins.status === 201) installId = ((await ins.json()) as { installId: string }).installId;
     else log(`数据插件装到 ${SPACE} 失败（${ins.status} ${(await ins.text()).slice(0, 160)}），改用冒烟空间`);
   }
+  let fallback = false;
   if (installId === undefined) {
+    smoke ??= await ensureInstalled(base, env, admin);
+    fallback = true;
     installId = smoke.installId;
     await admin('PUT', `/api/admin/spaces/${smoke.spaceId}/members/${doctor.id}`, { roles: ['member'] });
     await ensureConfigured(admin, me.tenantId, installId);
@@ -225,7 +296,9 @@ async function main(): Promise<void> {
     if (!installs.includes(mine.entryId)) {
       let r = await doc('POST', '/api/market/installs', { scope: 'member', source: 'platform', ...mine });
       if (r.status !== 201) r = await doc('POST', '/api/market/installs', { scope: 'member', spaceId, source: 'platform', ...mine });
-      log(r.status === 201 ? '已为医生安装 工作台示例插件' : `医生安装插件失败：${r.status} ${(await r.text()).slice(0, 160)}`);
+      // 409 package-name-installed: already installed (an earlier run).
+      if (r.status === 201) log('已为医生安装 工作台示例插件');
+      else if (r.status !== 409) log(`医生安装插件失败：${r.status} ${(await r.text()).slice(0, 160)}`);
     }
   }
 
@@ -240,6 +313,11 @@ async function main(): Promise<void> {
       const events = await untilTurnEnd(base, docCookie, s.id, 300_000);
       log(events.includes('event: turn.end') ? '医生的示例会话已得到回复' : '医生的示例会话未在 5 分钟内结束');
     }
+  }
+  if (fallback) log('数据插件用的是冒烟空间，未清理冒烟遗留');
+  else {
+    const n = await cleanSmokeLeftovers(admin);
+    if (n.spaces + n.members > 0) log(`已停用冒烟遗留：空间 ${n.spaces} 个、成员 ${n.members} 个（卸载数据插件 ${n.installs} 个）`);
   }
   log('完成');
 }

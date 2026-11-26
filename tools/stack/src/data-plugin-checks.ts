@@ -10,6 +10,7 @@ import type { Check } from './check-types.ts';
 import { DATA_ALLOWLIST_SEED, DATA_SOURCE_HOSTS } from './data-stack.ts';
 import { vulndbRecord } from './market-checks.ts';
 import { docker } from './network-checks.ts';
+import { SMOKE_SPACE } from './smoke-cleanup.ts';
 
 const SAMPLE = '@guling-sample/synth-data';
 /** Spec 046: the HTTP sample (official MCP template row) and its own credential references. */
@@ -41,7 +42,9 @@ interface DataPluginView { installId: string; title: string; archiveSha256: stri
 export async function ensureInstalled(base: string, env: Record<string, string>, admin: Call, which: Sample = SAMPLES.stdio): Promise<{ installId: string; spaceId: string }> {
   const sample = buildAll().find((b) => b.root.name === which.pkg);
   if (sample === undefined) throw new Error(`${which.pkg} fixture missing`);
-  const existing = ((await (await admin('GET', '/api/admin/data-plugins')).json()) as (DataPluginView & { scope: string; spaceId?: string })[]).find((x) => x.archiveSha256 === sample.sha256 && x.scope === 'space' && x.spaceId !== undefined);
+  // Only an install in an active smoke space (smoke-cleanup.ts disables them after a run; demo spaces are not reused).
+  const smokeSpaces = new Set(((await (await admin('GET', '/api/admin/spaces')).json()) as { id: string; name: string; status: string }[]).filter((s) => SMOKE_SPACE.test(s.name) && s.status === 'active').map((s) => s.id));
+  const existing = ((await (await admin('GET', '/api/admin/data-plugins')).json()) as (DataPluginView & { scope: string; spaceId?: string })[]).find((x) => x.archiveSha256 === sample.sha256 && x.scope === 'space' && x.spaceId !== undefined && smokeSpaces.has(x.spaceId));
   if (existing !== undefined) return { installId: existing.installId, spaceId: existing.spaceId! };
   const record = await vulndbRecord();
   if (record === undefined) throw new Error('no offline vulnerability database (MARKET_VULNDB_DIR)');

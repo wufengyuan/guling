@@ -99,6 +99,12 @@ async function auditorCookie(base: string, env: Record<string, string>, adminCoo
   const password = createHash('sha256').update(`smoke-auditor:${env.DEMO_ADMIN_PASSWORD}`).digest('base64url').slice(0, 24);
   const created = await fetch(`${base}/api/admin/members`, { method: 'POST', headers: { cookie: adminCookie, 'content-type': 'application/json' }, body: JSON.stringify({ login: 'smoke-auditor', displayName: '冒烟审计员（合成）', password, tenantRoles: ['auditor'] }) });
   if (created.status !== 201 && created.status !== 409) throw new Error(`创建审计员 ${created.status}`);
+  if (created.status === 409) {
+    // An earlier run's cleanup (smoke-cleanup.ts) disabled it: enable it again for this run.
+    const all = (await (await fetch(`${base}/api/admin/members`, { headers: { cookie: adminCookie } })).json()) as { id: string; login: string; status: string }[];
+    const a = all.find((m) => m.login === 'smoke-auditor');
+    if (a !== undefined && a.status !== 'active') await fetch(`${base}/api/admin/members/${a.id}/status`, { method: 'PUT', headers: { cookie: adminCookie, 'content-type': 'application/json' }, body: JSON.stringify({ status: 'active' }) });
+  }
   const login = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantCode: env.DEMO_TENANT_CODE, login: 'smoke-auditor', password }) });
   if (login.status !== 200) throw new Error(`审计员登录 ${login.status}`);
   return (login.headers.get('set-cookie') ?? '').split(';')[0] ?? '';

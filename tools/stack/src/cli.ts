@@ -14,6 +14,7 @@ import { Bao, configureOpenBao, openbaoUp, ownerSql, pathsOf, rootToken } from '
 import { baoKv, initSm } from './sm-secrets.ts';
 import { REALM_FILE } from './keycloak-realm.ts';
 import { runChecks } from './smoke.ts';
+import { cleanDemoTenant } from './smoke-cleanup.ts';
 import { ensurePluginRunnerKeys, keyDirOf, KeyDirError } from './plugin-runner-keys.ts';
 import { ensurePersonalTls, personalComposeEnv, personalHostsFor, writeValkeyAcl } from './personal-tls.ts';
 import { capacityWarning, cleanupSlices, waitRunnerSelfChecks } from './plugin-stack.ts';
@@ -233,6 +234,13 @@ switch (command) {
     for (const r of results) console.log(`${r.skipped === true ? '–' : r.ok ? '✔' : '✘'} ${r.name}  (${r.skipped === true ? `跳过：${r.detail}` : r.detail})`);
     // Skipped is neither a pass nor a failure: the exit code follows the failures only (spec 015).
     const failed = results.filter((r) => !r.ok && r.skipped !== true).length;
+    // Prototype period: the demo tenant keeps no smoke spaces or members (spaces and members disabled, not deleted).
+    try {
+      const n = await cleanDemoTenant(env);
+      console.log(`冒烟清理：停用空间 ${n.spaces} 个、成员 ${n.members} 个，卸载数据插件 ${n.installs} 个`);
+    } catch (error) {
+      console.log(`冒烟清理未完成：${(error as Error).message}`);
+    }
     const skipped = results.filter((r) => r.skipped === true).length;
     const tail = skipped > 0 ? `（跳过 ${skipped} 项）` : '';
     console.log(failed === 0 ? `冒烟通过：${results.length - skipped} 项${tail}` : `冒烟失败：${failed}/${results.length} 项${tail}`);
