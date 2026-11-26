@@ -2,7 +2,7 @@
 // says so; the real controls are the packing sandbox, the scan and the trial rules on the server.
 import { Button, Space, Tag, message } from 'antd';
 import { useState } from 'react';
-import { authoring } from '../api/authoring.ts';
+import { authoring, codeText } from '../api/authoring.ts';
 import { ApiError } from '../api/client.ts';
 import { ReportedTag } from '../components/Timeline.tsx';
 import { useNow } from '../components/time.ts';
@@ -11,8 +11,13 @@ import { LoadStatusTag, usePluginLoadStatus } from '../plugins/PluginsPage.tsx';
 
 const T = zh.authoring;
 
-export function TrialCard({ sessionId, step, onStarted }: { sessionId: string; step: { requestId: string; path: string; expiresAt: string }; onStarted?: (draftId: string) => void }) {
-  const [state, setState] = useState<'open' | 'busy' | 'started' | 'ignored'>('open');
+/** Spec 053: the progress of a trial the agent's install_bundle started by itself (no click). */
+export const AUTO_STATE: Record<string, string> = { packing: '正在打包…', scanning: '正在扫描…', ready: '已加入试用：创作实例空闲后重建并加载，右侧"开始"页会出现它的磁贴', rejected: '没有通过打包或扫描' };
+
+export function TrialCard({ sessionId, step, onStarted, auto }: { sessionId: string; step: { requestId: string; path: string; expiresAt: string }; onStarted?: (draftId: string) => void; auto?: { state: string; codes?: string[] } }) {
+  const [clicked, setState] = useState<'open' | 'busy' | 'started' | 'ignored'>('open');
+  // Spec 053: started by the agent's own install_bundle — no buttons, the automatic progress instead.
+  const state = auto !== undefined ? 'started' : clicked;
   const now = useNow(15_000);
   const expired = Date.parse(step.expiresAt) <= now;
   // Spec 051 revision (item 4): once the trial started, the authoring instance's own plugin list (DSH's load phase and
@@ -38,9 +43,10 @@ export function TrialCard({ sessionId, step, onStarted }: { sessionId: string; s
         {state === 'ignored' ? <span className="gl-meta">{T.ignored}</span> : null}
         {state === 'started' ? (
           <span className="gl-meta" data-testid="trial-started">
-            {T.trialStarted}
+            {auto !== undefined ? `自动试用：${AUTO_STATE[auto.state] ?? auto.state}` : T.trialStarted}
           </span>
         ) : null}
+        {auto?.state === 'rejected' ? (auto.codes ?? []).map((c) => <Tag key={c} color="red">{codeText(c)}</Tag>) : null}
         {state === 'open' || state === 'busy' ? (
           <>
             <Button size="small" type="primary" data-testid="trial-accept" loading={state === 'busy'} disabled={expired} onClick={() => void accept()}>

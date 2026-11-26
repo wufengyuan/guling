@@ -445,6 +445,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/instances/{instanceId}/workspace-seed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 把已安装插件的文件写入创作实例工作区的新目录（规格 053"修改此插件"，原型期）
+         * @description 只在 `HOST_CLASS=personal-nonprod` 上、只对 `authoring` 实例（否则 409 `instance-class`）。文件由 server 经入库宿主的读文件沙箱从成员有权使用的
+         *     归档中读出并按文件清单核对过；宿主只转交。启动器把文件清单写到它自己拥有的暂存目录，以一次性工作区沙箱（`/seed` 只读、`/ws` 读写，无网络、无凭据）
+         *     运行 `wsops seed <target>`：目标目录必须不存在，路径逐段 lstat、从不跟随链接，文件以 O_EXCL|O_NOFOLLOW 新建；≤ 300 个文件、每个 ≤ 1 MiB、合计 ≤ 16 MiB。
+         *     与工作区操作共用名额（429 `workspace-ops-busy`）；失败 422 `workspace-op-failed`。
+         *
+         */
+        post: operations["seedAuthoringWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/instances/{instanceId}/authoring-pack": {
         parameters: {
             query?: never;
@@ -1516,6 +1540,48 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["WorkspaceOpResult"];
                     "application/x-tar": string;
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+        };
+    };
+    seedAuthoringWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description 工作区相对路径（新目录） */
+                    target: string;
+                    files: {
+                        path: string;
+                        base64: string;
+                    }[];
+                };
+            };
+        };
+        responses: {
+            /** @description 已写入 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        written: number;
+                        bytes: number;
+                    };
                 };
             };
             400: components["responses"]["Error"];

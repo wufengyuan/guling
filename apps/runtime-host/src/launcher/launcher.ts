@@ -354,6 +354,9 @@ export class Launcher {
       case 'authoring-pack':
         // Spec 043 AC7: next to a running instance (read-only shared mount); one per instance.
         return this.authoringPack(req.id, req.dir, req.limits);
+      case 'workspace-seed':
+        // Spec 053: next to a running instance (it writes only a directory that did not exist).
+        return this.workspaceSeed(req.id, req.target, req.files);
       case 'drop-generations':
         return this.serial(req.id, () => this.dropGenerations(req.id, req.keep));
     }
@@ -952,6 +955,49 @@ export class Launcher {
       return { failure: { code: 'pack-failed', items: [] } };
     } finally {
       this.packBusy.delete(id);
+      this.workspaceRunning--;
+    }
+  }
+
+  /**
+   * Spec 053 ("修改此插件"): the files of an installed plugin version (read from its archive in the intake host's read-file
+   * sandbox and checked against the stored file list by the server) are staged in a launcher-owned directory and written
+   * into a NEW workspace directory by the workspace sandbox (`wsops seed`: never following links). Authoring instances on
+   * non-production hosts only; shares the per-host workspace slots.
+   */
+  async workspaceSeed(id: string, target: string, files: { path: string; base64: string }[]): Promise<Record<string, unknown>> {
+    const inst = this.instances.get(id);
+    if (inst === undefined || !inst.mounted) throw new LauncherError('not-found', 'no such instance');
+    if (inst.ident.purpose !== 'authoring' || this.cfg.hostClass !== 'personal-nonprod') throw new LauncherError('instance-class', 'not an authoring instance');
+    const max = this.cfg.workspaceOpsMax ?? 2;
+    if (this.workspaceBusy.has(id) || this.workspaceRunning >= max) throw new LauncherError('workspace-ops-busy', 'workspace operations busy');
+    this.workspaceBusy.add(id);
+    this.workspaceRunning++;
+    const d = this.dir(id);
+    const stage = join(d, 'seed-in');
+    try {
+      const data = join(d, 'data');
+      await this.cfg.sys.fsops('mkdirs', data, 'ws', SANDBOX_UID);
+      safeRemove(stage);
+      ensureDirChain(d, ['seed-in'], 0o755);
+      writeFileSync(join(stage, 'payload.json'), JSON.stringify(files), { mode: 0o444, flag: 'wx' });
+      const spec = auxiliaryOciSpec({
+        id: this.auxId(id, 'workspace'), kind: 'workspace', rootfs: this.cfg.rootfs,
+        readOnly: [{ source: stage, destination: '/seed' }], readWrite: [{ source: join(data, 'ws'), destination: '/ws' }],
+        env: {}, args: [SANDBOX_NODE, WSOPS_PATH, 'seed', target], cwd: '/',
+      });
+      const r = await this.runAuxSandbox(id, 'workspace', spec, 60_000, 64 * 1024);
+      if (r.timedOut || r.code !== 0) throw new LauncherError('workspace-op-failed', 'workspace seed failed');
+      try {
+        const parsed = JSON.parse(r.stdout.toString('utf8')) as unknown;
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('shape');
+        return parsed as Record<string, unknown>;
+      } catch {
+        throw new LauncherError('workspace-op-failed', 'unparsable workspace result');
+      }
+    } finally {
+      safeRemove(stage);
+      this.workspaceBusy.delete(id);
       this.workspaceRunning--;
     }
   }

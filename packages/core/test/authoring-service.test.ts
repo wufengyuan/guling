@@ -110,6 +110,7 @@ function setup(o: { pack?: AuthoringPorts['pack']; scan?: AuthoringPorts['scan']
     registeredRules: new Set(),
     kernelPreps: [],
     consumeTrialRequest: (_t, _s, req, path) => req === 'r-1' && path === 'draft',
+    principal: async () => P,
     appendEvent: async (_t, _s, type, payload) => void events.push({ type, payload }),
     indexPlugins: async () => ({ dirs: [{ path: 'draft', name: ROOT.name, version: '1.0.0' }, { path: 'p-13800138000', name: '@x/y', version: '1.0.0' }], partial: false }),
     authoringInstance: async () => 'pa-1',
@@ -297,5 +298,42 @@ describe('规格 043 AC8 / AC9 创作服务（core）', () => {
     await s.svc.removeReviewTrial(P, t.id);
     expect(s.drafts.reviewRows).toEqual([]);
     await expect(s.svc.removeReviewTrial(P, t.id)).rejects.toMatchObject({ publicCode: 'trial-not-found' });
+  });
+});
+
+describe('规格 053 自动试用（Agent 的 install_bundle 直接开始试用）', () => {
+  it('starts the trial by itself: events carry the path, `auto` and, when ready, the root name', async () => {
+    const s = setup();
+    await s.svc.autoTrial(T, M, S, 'r-1', 'draft');
+    await s.settle();
+    expect(s.drafts.trialsRows).toHaveLength(1);
+    expect(s.recomposed).toEqual(['pa-1']);
+    expect(s.events.map((e) => e.payload)).toEqual([
+      expect.objectContaining({ state: 'packing', path: 'draft', auto: true }),
+      expect.objectContaining({ state: 'scanning', path: 'draft', auto: true }),
+      expect.objectContaining({ state: 'ready', path: 'draft', auto: true, rootName: ROOT.name }),
+    ]);
+    // A clicked trial carries the path but not `auto`.
+    const c = setup();
+    await c.svc.requestTrial(P, S, { path: 'draft' });
+    await c.settle();
+    expect(c.events[0]!.payload).toMatchObject({ path: 'draft' });
+    expect(c.events[0]!.payload.auto).toBeUndefined();
+  });
+
+  it('nothing without a valid trial request, nor for another member\'s session; a refusal goes to the agent', async () => {
+    const s = setup();
+    await s.svc.autoTrial(T, M, S, 'r-other', 'draft');
+    await s.svc.autoTrial(T, M, S, 'r-1', '../escape');
+    await s.settle();
+    expect(s.events).toEqual([]);
+    const o = setup({ owner: OTHER });
+    await o.svc.autoTrial(T, M, S, 'r-1', 'draft');
+    await o.settle();
+    expect(o.events).toEqual([]);
+    expect(o.notices).toHaveLength(1);
+    const limited = setup({ packsPerHour: 0 });
+    await limited.svc.autoTrial(T, M, S, 'r-1', 'draft');
+    expect(limited.notices[0]!.text).toContain('打包过于频繁');
   });
 });

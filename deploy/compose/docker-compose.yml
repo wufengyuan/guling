@@ -1362,6 +1362,8 @@ services:
       PLUGIN_FIXTURE_ASSIGNMENTS_FILE: /run/plugin-fixtures/assignments.json
       PLUGIN_FIXTURE_MANIFEST: /run/plugin-fixtures/manifest.json
       PERSONAL_PREPARE_TIMEOUT_MS: "120000"
+      # 规格 053（原型期）：创作实例加载试用中的插件（含 Python 后端的 DSH 插件）冷启动常超过缺省的 30 s（"personal start timeout"）
+      PERSONAL_START_TIMEOUT_MS: "90000"
       # 规格 041：入库宿主（密钥经 OpenBao platform/server/runtime-host-p/runtime-dsh-pi）、与模型网关同源的标识格式（路径 HMAC 密钥经 OpenBao server/market-path-hmac）
       RUNTIME_HOSTS_INTAKE: ${RUNTIME_HOSTS_INTAKE:-runtime-dsh-pi=${DSH_VERSION}@http://172.30.25.20:7070}
       # 规格 043：创作实例只在非生产个人宿主上（密钥经 OpenBao platform/server/runtime-host-pn/<宿主 id>；宿主清单中类别 personal-nonprod）

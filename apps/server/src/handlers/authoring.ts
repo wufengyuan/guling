@@ -53,6 +53,12 @@ export function authoringHandlers(deps: ServerDeps): Record<string, Handler> {
       const s = await api().service.createSession(p(req), spaceId);
       return reply.status(201).send({ sessionId: s.sessionId, spaceId, kind: 'authoring', label: LABEL, instanceClass: 'authoring', instanceId: s.instanceId, purpose: s.purpose });
     },
+    forkInstalledPlugin: async (req, reply) => {
+      const fork = api().fork;
+      if (fork === undefined) throw unavailable();
+      const r = await fork.fork(p(req), req.body as { sessionId: string; packageName: string });
+      return reply.status(201).send(r);
+    },
     listAuthoringPluginDirs: async (req) => api().service.pluginDirs(p(req), params(req).sessionId!),
     getAuthoringTrials: async (req) => {
       const r = await api().service.trials(p(req), params(req).sessionId!);

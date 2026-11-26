@@ -573,7 +573,9 @@ export class SessionService {
         if (error instanceof DomainError && error.code === 'invalid') this.log({ level: 'alert', event: 'instructions.render-refused', tenantId: s.tenantId, spaceId: s.spaceId });
         throw error;
       });
-      if (personalCfg !== undefined) workingDirectory = `${workingDirectory}/${s.purpose}`;
+      // Spec 053: an authoring session's working directory is `<member>/authoring` (as created), whatever its purpose.
+      if (personalCfg !== undefined) workingDirectory = `${workingDirectory}/${s.kind === 'authoring' ? AUTHORING_WORKSPACE_SEGMENT : s.purpose}`;
+      if (s.kind === 'authoring') this.authoringRoots.set(s.instanceId, workingDirectory);
     }
     if (personalWs !== undefined) await this.pool.pushPersonalInstructions(s.tenantId, s.instanceId, [...personalWs.fs.files(), ...personalExtra]);
     const credential = await this.credentials.issue({ tenantId: s.tenantId, memberId: s.memberId, spaceId: s.spaceId, sessionId: s.id, instanceId: s.instanceId, parentSessionId: null });
@@ -595,6 +597,8 @@ export class SessionService {
       await this.audit.record({ type: 'session.recovered', tenantId: s.tenantId, actor: 'system', target: s.id, after: { instanceId: s.instanceId } });
     });
     await this.events.append(s.tenantId, s.id, 'session.recovered', { reason: '会话已恢复；中断时进行中的一轮未完成，如需请重新发送' }).catch(() => undefined);
+    // Spec 053: an authoring instance restarted with new trials (the agent's install_bundle) — the agent checks them now.
+    if (s.kind === 'authoring') this.announceTrials(s.tenantId, s.id, s.instanceId, this.pool.personalRunning(s.instanceId)?.acquire.plugins ?? []);
     return true;
   }
 
@@ -1048,6 +1052,10 @@ export class SessionService {
   private readonly permissionDrivers = new WeakSet<KernelDriver>();
   /** Spec 043: an authoring instance's workspace root as the instance sees it (install targets resolve against it). */
   private readonly authoringRoots = new Map<string, string>();
+  /** Spec 053: the working directory (workspace root) of a live authoring instance, as the instance sees it. */
+  authoringRoot(instanceId: string): string | undefined {
+    return this.authoringRoots.get(instanceId);
+  }
   private attachPermissionHandler(cfg: PersonalSessionConfig, instanceId: string, driver: KernelDriver, kernelVersion: string, instanceClass: 'personal' | 'authoring' = 'personal'): void {
     const svc = cfg.kernelPermissions;
     const adapter = this.kernels.resolve(kernelVersion, 'personal')?.adapter ?? this.kernels.resolve(kernelVersion)?.adapter;
@@ -1101,7 +1109,7 @@ export class SessionService {
     if (this.announcedTrials.size >= 1024 && !this.announcedTrials.has(instanceId)) this.announcedTrials.delete(this.announcedTrials.keys().next().value!);
     this.announcedTrials.set(instanceId, seen);
     const names = fresh.slice(0, 8).map((x) => `${x.root.name}@${x.root.version}`).join('、');
-    const text = `[古灵试用] 创作实例已重建并加载试用插件：${names}。请只用 plugin_manager 的 list_plugins 查看这些插件的加载状态（fiberPhase 应为 active，且没有 diagnostic），并确认它们的工具出现在你的工具列表中；不要自行调用这些工具。用中文简短告诉用户结果：加载成功时列出可用的工具并询问用户是否要试用；加载失败时说明 diagnostic，并提出修改方案。`;
+    const text = `[古灵试用] 创作实例已重建并加载试用插件：${names}。请只用 plugin_manager 的 list_plugins 查看这些插件的加载状态（fiberPhase 应为 active，且没有 diagnostic），并确认它们的工具出现在你的工具列表中；不要自行调用这些工具。用中文简短告诉用户结果：加载成功时列出可用的工具并询问用户是否要试用；加载失败时说明 diagnostic，并提出修改方案。之后每次修改插件文件，都再用同样的安装操作安装同一目录，古灵会自动重新打包、扫描并重建试用（右侧"开始"页的磁贴随之更新）。`;
     void this.deliver(tenantId, sessionId, text, 'approval').catch(() => undefined);
   }
 

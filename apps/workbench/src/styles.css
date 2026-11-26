@@ -180,3 +180,24 @@ body { background: var(--paper); color: var(--ink); }
 .gl-image-chip-x { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; border-radius: 50%; border: none; background: rgba(31, 35, 40, 0.72); color: #fff; font-size: 13px; line-height: 18px; padding: 0; cursor: pointer; display: grid; place-items: center; }
 .gl-image-chip-x:hover { background: rgba(31, 35, 40, 0.9); }
 .gl-prompt-images { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-bottom: 4px; white-space: normal; }
+
+/* 2026-11-26 (DSH composer): messages queued while a turn runs. */
+.gl-queued { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
+.gl-queued-chip { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 10px; border: 1px dashed var(--rule); border-radius: 10px; background: var(--side); font-size: 13px; min-width: 0; }
+.gl-queued-tag { flex: none; color: var(--accent); font-size: 12px; }
+.gl-queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gl-queued-remove { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.gl-queued-remove:hover { background: var(--side-hover); }
+
+/* 2026-11-26 (DSH): the draggable divider between the conversation and the right panel. */
+.gl-splitter { flex: none; width: 6px; margin: 0 -3px; position: relative; z-index: 5; cursor: col-resize; touch-action: none; }
+.gl-splitter::after { content: ''; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; background: transparent; transition: background 0.15s; }
+.gl-splitter:hover::after, .gl-splitter.is-dragging::after, .gl-splitter:focus-visible::after { background: var(--accent); }
+.gl-splitter:focus-visible { outline: none; }
+.gl-drag-shield { position: fixed; inset: 0; z-index: 1000; cursor: col-resize; background: transparent; }
+.gl-text-btn { height: 26px; padding: 0 10px; border: 1px solid var(--rule); border-radius: 8px; background: #fff; color: var(--ink, inherit); font-size: 12px; cursor: pointer; white-space: nowrap; }
+.gl-text-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.gl-text-btn:disabled { opacity: 0.5; cursor: default; }
+/* Spec 053: a trial plugin on its way (准备中 / 更新中) or failed. */
+.gl-tile.is-pending { cursor: default; opacity: 0.85; border-style: dashed; }
+.gl-tile.is-pending.is-failed { opacity: 1; border-color: var(--cinnabar); }

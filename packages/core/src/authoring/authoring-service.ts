@@ -61,6 +61,8 @@ export interface AuthoringPorts {
   /** Spec 050 AC6: preparation ports of the configured kernels with profile preparation (kernel-scope package check). */
   kernelPreps: readonly ProfilePreparation[];
   consumeTrialRequest(tenantId: string, sessionId: string, requestId: string, path: string): boolean;
+  /** Spec 053: the member's principal for a trial the agent started (absent: no automatic trial). */
+  principal?(tenantId: string, memberId: string): Promise<Principal>;
   appendEvent(tenantId: string, sessionId: string, type: string, payload: Record<string, unknown>): Promise<unknown>;
   /**
    * Prototype period: tells the agent of the authoring session that requested a trial why the trial failed (fixed text with
@@ -336,6 +338,42 @@ export class AuthoringService {
     return this.start(p, s, rel.path, 'trial', undefined);
   }
 
+  /**
+   * Spec 053 (prototype period, DSH-like): the agent's `plugin_manager install_bundle` starts the trial by itself — pack,
+   * scan, then the instance restarts with it when idle; no "试用" click. A pack already running on the instance is waited
+   * for (up to about two minutes); a refusal goes to the agent as text. Never throws.
+   */
+  async autoTrial(tenantId: string, memberId: string, sessionId: string, requestId: string, path: string): Promise<void> {
+    if (this.ports.principal === undefined) return;
+    let p: Principal;
+    try {
+      p = await this.ports.principal(tenantId, memberId);
+    } catch {
+      return;
+    }
+    const rel = resolveWorkspacePath('workspace', path, '/ws');
+    if (!rel.ok || !this.ports.consumeTrialRequest(tenantId, sessionId, requestId, rel.path)) return;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const s = await this.ownSession(p, sessionId);
+        await this.start(p, s, rel.path, 'trial', undefined, true);
+        return;
+      } catch (error) {
+        const code = error instanceof DomainError ? error.publicCode : undefined;
+        if (code === 'authoring-busy' && attempt < 24) {
+          await new Promise((r) => setTimeout(r, 5_000));
+          continue;
+        }
+        this.log({ level: 'warn', event: 'authoring.auto-trial-refused', tenantId, sessionId, code: code ?? 'error' });
+        const text = code === 'rate-limited' ? '打包过于频繁（每小时有上限），请稍后再请求安装' : code === 'authoring-busy' ? '上一次试用仍在打包或扫描，请稍后再请求安装' : '试用暂时无法开始，请稍后再试';
+        await this.ports.notifyAgent?.(tenantId, sessionId, `[古灵试用] ${text}。`).catch(() => undefined);
+        return;
+      }
+    }
+  }
+  /** Spec 053: per draft in progress, what its events carry besides the state (path, started by the agent). */
+  private readonly draftInfo = new Map<string, { path: string; auto: boolean }>();
+
   async submit(p: Principal, input: { sessionId: string; path: string; entry: { title: string; description: string; categories?: string[]; labels?: string[] }; reviewer: string }): Promise<DraftView> {
     const s = await this.ownSession(p, input.sessionId);
     const rel = resolveWorkspacePath('workspace', input.path, '/ws');
@@ -348,7 +386,7 @@ export class AuthoringService {
     return this.start(p, s, rel.path, 'submit', { entry, reviewer: input.reviewer });
   }
 
-  private async start(p: Principal, s: AuthoringSessionRef, path: string, purpose: 'trial' | 'submit', submit: { entry: { title: string; description: string; categories: string[]; labels: string[] }; reviewer: string } | undefined): Promise<DraftView> {
+  private async start(p: Principal, s: AuthoringSessionRef, path: string, purpose: 'trial' | 'submit', submit: { entry: { title: string; description: string; categories: string[]; labels: string[] }; reviewer: string } | undefined, auto = false): Promise<DraftView> {
     if ((await this.drafts.inFlight(p.tenantId, p.memberId, s.instanceId)) > 0) throw new DomainError('rate-limited', '该创作实例已有打包任务在进行', { publicCode: 'authoring-busy' });
     if ((await this.drafts.packsLastHour(p.tenantId, p.memberId)) >= this.cfg.packsPerHour) throw new DomainError('rate-limited', '打包过于频繁，请稍后再试', { publicCode: 'rate-limited' });
     const id = randomUUID();
@@ -369,8 +407,10 @@ export class AuthoringService {
       this.buffer.release(id);
       throw error;
     }
+    this.draftInfo.set(id, { path: sourcePath, auto });
     const task = this.run(p, s, id, path, purpose, submit).catch((error: unknown) => this.log({ level: 'alert', event: 'authoring.task-failed', tenantId: p.tenantId, draftId: id, error: String(error) })).finally(() => {
       this.buffer.release(id);
+      this.draftInfo.delete(id);
       this.tasks.delete(task);
     });
     this.tasks.add(task);
@@ -378,7 +418,8 @@ export class AuthoringService {
   }
 
   private async emit(s: AuthoringSessionRef, payload: Record<string, unknown>): Promise<void> {
-    await this.ports.appendEvent(s.tenantId, s.id, 'authoring.draft-updated', payload).catch(() => undefined);
+    const info = typeof payload.draftId === 'string' ? this.draftInfo.get(payload.draftId) : undefined;
+    await this.ports.appendEvent(s.tenantId, s.id, 'authoring.draft-updated', info === undefined ? payload : { ...payload, path: info.path, ...(info.auto ? { auto: true } : {}) }).catch(() => undefined);
   }
 
   private async rejectDraft(p: Principal, s: AuthoringSessionRef, id: string, purpose: string, codes: string[], details: string[], findings: DraftFinding[]): Promise<void> {
@@ -451,7 +492,7 @@ export class AuthoringService {
       this.log({ level: 'alert', event: 'authoring.ready-failed', tenantId: p.tenantId, draftId: id, error: String(error) });
       return this.rejectDraft(p, s, id, purpose, ['pack-failed'], [], []);
     }
-    await this.emit(s, { draftId: id, state: 'ready', phase: purpose === 'trial' ? 'done' : 'decide', purpose });
+    await this.emit(s, { draftId: id, state: 'ready', phase: purpose === 'trial' ? 'done' : 'decide', purpose, rootName: safeRoot });
     if (purpose === 'trial') {
       await this.ports.recompose(p.tenantId, p.memberId, s.spaceId, s.instanceId);
       return;

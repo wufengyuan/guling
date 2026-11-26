@@ -20,7 +20,7 @@ info:
     `draft-name-collision`、`draft-name-reserved`，及规格 041 的结构类原因码。
 
     错误码：400 `invalid`、`path-invalid`、`entry-invalid`、`text-sensitive`、`reviewer-invalid`；401 未登录；403 `authoring-forbidden`（不能进入该空间）、
-    `review-trial-forbidden`；404 `session-not-found`、`draft-not-found`、`version-not-found`、`trial-not-found`；409 `authoring-needs-local-tools`、
+    `review-trial-forbidden`；404 `session-not-found`、`draft-not-found`、`plugin-not-installed`（规格 053）、`version-not-found`、`trial-not-found`；409 `authoring-needs-local-tools`、
     `trial-request-invalid`、`entry-owned-by-other`、`version-exists`、`name-version-conflict`、`state-conflict`、`review-trial-build-required`、
     `review-trial-not-allowed`、`review-trial-unavailable`、`review-trial-conflict`（规格 049：平台版本的审核试用）；413 `archive-too-large`；
     429 `authoring-quota`、`authoring-busy`、`submission-quota`、`rate-limited`；503 `authoring-unavailable`、`audit-unavailable`、`plugin-set-unavailable`、`profile-preparation-failed`、
@@ -62,6 +62,61 @@ paths:
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/authoring/forks:
+    post:
+      operationId: forkInstalledPlugin
+      x-req: [REQ-PLG-005, REQ-CH-008]
+      tags: [authoring]
+      summary: 修改此插件——把已安装的插件版本作为草稿放进新的创作会话（规格 053，原型期）
+      description: |
+        `sessionId` 须是调用者自己的、活动的个人会话（非创作）；`packageName` 须是该会话个人实例当前代中已安装、对本租户可见（已发布或已撤回、
+        未安全撤回、未屏蔽、未暂停安装）的插件根包，否则 404 `plugin-not-installed`。文件经入库宿主的读文件沙箱逐个读出，并按入库时保存的文件清单
+        核对 SHA-256（服务端从不解包；从不读取 DSH_HOME）；数据文件、敏感命中与超过 1 MiB 的文件不放入草稿。先写审计 `authoring.plugin-forked`
+        （失败 503 `audit-unavailable`，不生效），再新建创作会话（同 `createAuthoringSession` 的条件与错误码），后台把文件写入创作工作区的新目录，
+        进度经会话事件 `authoring.forked` 推送，完成后向 Agent 发送一条说明（基于哪个插件与版本、文件在哪里）。草稿的 package.json 版本自动递增；
+        调用者是本单位市场条目的作者时 `mode = new-version`（提交为原条目的新版本），否则 `mode = derived`，包名改为 `<原名>-mod-<6 位>`，提交后成为新条目。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sessionId, packageName]
+              properties:
+                sessionId: { $ref: '#/components/schemas/Id' }
+                packageName: { $ref: '#/components/schemas/PackageName' }
+      responses:
+        '201':
+          description: 已新建创作会话；草稿在后台写入
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessionId, mode, path, name, version, basedOn]
+                properties:
+                  sessionId: { $ref: '#/components/schemas/Id' }
+                  mode: { type: string, enum: [new-version, derived] }
+                  path: { $ref: '#/components/schemas/WorkspacePath' }
+                  name: { $ref: '#/components/schemas/PackageName' }
+                  version: { type: string, maxLength: 64 }
+                  basedOn:
+                    type: object
+                    required: [source, entryId, versionId, title, packageName, version]
+                    properties:
+                      source: { type: string, enum: [tenant, platform] }
+                      entryId: { $ref: '#/components/schemas/Id' }
+                      versionId: { $ref: '#/components/schemas/Id' }
+                      title: { type: string }
+                      packageName: { $ref: '#/components/schemas/PackageName' }
+                      version: { type: string, maxLength: 64 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }

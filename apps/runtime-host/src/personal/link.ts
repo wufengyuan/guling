@@ -123,6 +123,10 @@ export class LauncherLink {
   authoringPack(id: string, dir: string, limits: { files: number; bytes: number }): Promise<{ archiveBase64: string } | { failure: { code: string; items: string[] } }> {
     return this.request({ op: 'authoring-pack', id, dir, limits });
   }
+  // Spec 053
+  workspaceSeed(id: string, target: string, files: { path: string; base64: string }[]): Promise<Record<string, unknown>> {
+    return this.request({ op: 'workspace-seed', id, target, files });
+  }
   dropGenerations(id: string, keep: number): Promise<void> {
     return this.request({ op: 'drop-generations', id, keep });
   }

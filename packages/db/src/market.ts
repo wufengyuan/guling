@@ -369,6 +369,15 @@ export class PgTenantMarketRepository implements TenantMarketRepository {
     return r[0]?.a ?? null;
   }
 
+  /** Spec 053: the file list of an archive in a personal instance's current generation, visible to the tenant (`plugin_fork_files`). */
+  async pluginForkFiles(tenantId: string, instanceId: string, sha256: string): Promise<{ package: string; version: string; path: string; size: number; sha256: string }[] | null> {
+    if (!/^[0-9a-f]{64}$/.test(sha256)) return null;
+    const r = await this.run<{ f: unknown }>(tenantId, 'select plugin_fork_files($1, $2) as f', [instanceId, sha256]);
+    const f = r[0]?.f;
+    if (!Array.isArray(f)) return null;
+    return f.filter((x): x is { package: string; version: string; path: string; size: number; sha256: string } => x !== null && typeof x === 'object' && typeof x.package === 'string' && typeof x.version === 'string' && typeof x.path === 'string' && typeof x.size === 'number' && typeof x.sha256 === 'string');
+  }
+
   /** Spec 051 revision: the member's drafts in an authoring instance's current generation (`plugin_app_drafts`). */
   async pluginAppDrafts(tenantId: string, instanceId: string): Promise<{ sha256: string; rootName: string | null; rootVersion: string | null; hints: string[] }[]> {
     const r = await this.run<{ sha256: string; root_name: string | null; root_version: string | null; hints: unknown }>(tenantId, 'select * from plugin_app_drafts($1)', [instanceId]);

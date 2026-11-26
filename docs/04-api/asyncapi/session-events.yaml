@@ -46,6 +46,7 @@ channels:
       breakGlassEnded: { $ref: '#/components/messages/breakGlassEnded' }
       authoringTrialRequested: { $ref: '#/components/messages/authoringTrialRequested' }
       authoringDraftUpdated: { $ref: '#/components/messages/authoringDraftUpdated' }
+      authoringForked: { $ref: '#/components/messages/authoringForked' }
       authoringClosed: { $ref: '#/components/messages/authoringClosed' }
       executorStarted: { $ref: '#/components/messages/executorStarted' }
       executorStep: { $ref: '#/components/messages/executorStep' }
@@ -92,6 +93,34 @@ components:
           purpose: { type: string, enum: [trial, submit] }
           codes: { type: array, items: { type: string }, description: 拒绝原因码 }
           versionId: { type: string, format: uuid, description: 提交成功时的市场版本 }
+          path: { type: string, maxLength: 512, description: '规格 053（原型期）：草稿的工作区相对路径（命中敏感规则时为 `<redacted>`）' }
+          rootName: { type: string, maxLength: 214, description: 规格 053：扫描后得到的根包名（拒绝时不给） }
+          auto: { type: boolean, description: 规格 053：由 Agent 的 install_bundle 自动发起的试用（不需要用户点"试用"） }
+    authoringForked:
+      name: authoring.forked
+      summary: "规格 053（原型期）：\"修改此插件\"——已安装插件的文件写入创作工作区的进度（seeding → ready / failed）；不含文件内容"
+      payload:
+        type: object
+        required: [state, path, name, version, mode, basedOn]
+        properties:
+          state: { type: string, enum: [seeding, ready, failed] }
+          path: { type: string, maxLength: 512, description: 草稿目录（工作区相对路径） }
+          name: { type: string, maxLength: 214, description: 草稿的包名 }
+          version: { type: string, maxLength: 64, description: 草稿的版本（已自动递增） }
+          mode: { type: string, enum: [new-version, derived], description: 'new-version：提交为原条目的新版本；derived：提交为新条目"基于 X 修改"' }
+          basedOn:
+            type: object
+            required: [source, entryId, versionId, title, packageName, version]
+            properties:
+              source: { type: string, enum: [tenant, platform] }
+              entryId: { type: string, format: uuid }
+              versionId: { type: string, format: uuid }
+              title: { type: string }
+              packageName: { type: string }
+              version: { type: string }
+          files: { type: integer, description: 写入的文件数 }
+          skipped: { type: integer, description: 没有放入草稿的文件数 }
+          reason: { type: string, description: 失败时的中文原因 }
     authoringClosed:
       name: authoring.closed
       summary: "创作会话被关闭（规格 043 AC12）：作者离开空间、租户下线、空间关闭本地工具或保留期到期；规格 049：被移出平台审核试用名单（platform-review-consent-removed）、失去平台身份（platform-role-removed）时停止，平台审核项失效时立即以新组合重启（review-item-invalid）。停止类原因之后会话收到 session.interrupted；review-item-invalid 的重启由恢复监听器恢复会话（不另标中断），重启失败或未发生时改为停止实例，会话随后收到 session.interrupted"

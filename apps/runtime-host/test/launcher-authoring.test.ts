@@ -136,3 +136,35 @@ describe('规格 043 AC13 index-plugins', () => {
     expect((spec.process as { args: string[] }).args.slice(1)).toEqual(['/opt/guling/wsops.ts', 'index-plugins']);
   });
 });
+
+describe('规格 053 workspace-seed', () => {
+  it('REQ-PLG-005 写入新目录：暂存只读挂载到 /seed、工作区读写挂载到 /ws，不挂载内核目录；暂存在结束后删除；只对创作实例', async () => {
+    const r = rig();
+    await r.launcher.create(authoring());
+    let staged = '';
+    r.aux.run = async (_id, spec) => {
+      const seed = mountsOf(spec).find((x) => x.destination === '/seed')!;
+      staged = (seed as unknown as { source: string }).source;
+      expect(existsSync(join(staged, 'payload.json'))).toBe(true);
+      return { code: 0, stdout: Buffer.from('{"written":1,"bytes":2}'), timedOut: false };
+    };
+    expect(await r.launcher.workspaceSeed('pa-abc123', 'p-1.0.1', [{ path: 'package.json', base64: Buffer.from('{}').toString('base64') }])).toEqual({ written: 1, bytes: 2 });
+    const { spec } = r.aux.specs.at(-1)!;
+    const binds = mountsOf(spec).filter((x) => x.options?.includes('rbind'));
+    expect(binds.map((x) => x.destination).toSorted()).toEqual(['/seed', '/ws']);
+    expect(binds.find((x) => x.destination === '/seed')!.options).toContain('ro');
+    expect(binds.find((x) => x.destination === '/ws')!.options).not.toContain('ro');
+    expect((spec.process as { args: string[] }).args.slice(1)).toEqual(['/opt/guling/wsops.ts', 'seed', 'p-1.0.1']);
+    expect(existsSync(staged)).toBe(false);
+    // a failing sandbox is an error; a personal (production) host seeds nothing
+    r.aux.run = async () => ({ code: 3, stdout: Buffer.alloc(0), timedOut: false });
+    expect(await code(r.launcher.workspaceSeed('pa-abc123', 'p-x', [{ path: 'a', base64: '' }]))).toBe('workspace-op-failed');
+    const p = rig('personal');
+    await p.launcher.create(params());
+    expect(await code(p.launcher.workspaceSeed('pi-abc123', 'p', [{ path: 'a', base64: '' }]))).toBe('instance-class');
+    // the protocol refuses paths that leave the directory
+    for (const target of ['../x', 'a/../b', '/abs', '']) expect(() => parseLauncherRequest({ rid: 1, op: 'workspace-seed', id: 'pa-abc123', target, files: [{ path: 'a', base64: '' }] }), target).toThrow(LauncherError);
+    for (const path of ['../x', '/abs', 'a//b']) expect(() => parseLauncherRequest({ rid: 1, op: 'workspace-seed', id: 'pa-abc123', target: 'x', files: [{ path, base64: '' }] }), path).toThrow(LauncherError);
+    expect(parseLauncherRequest({ rid: 1, op: 'workspace-seed', id: 'pa-abc123', target: 'x', files: [{ path: 'a/b.js', base64: 'eA==' }] })).toMatchObject({ op: 'workspace-seed', target: 'x' });
+  });
+});

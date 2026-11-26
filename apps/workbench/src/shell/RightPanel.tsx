@@ -9,6 +9,14 @@ import { tileIcon, type AppTile } from '../plugin-apps/usePluginApps.tsx';
 import { IconApps, IconClose, IconCompass, IconExpand, IconFolder, IconPlugin, IconPlus } from '../components/icons.tsx';
 import { zh } from '../i18n/zh.ts';
 
+/** Spec 053: a plugin on its way (an authoring trial being packed, scanned or loaded), or the reason it failed. */
+export interface PendingTile {
+  key: string;
+  title: string;
+  status: string;
+  failed: boolean;
+}
+
 export interface PanelTab {
   key: string;
   label: ReactNode;
@@ -16,10 +24,16 @@ export interface PanelTab {
   content: ReactNode;
 }
 
-export function RightPanel(props: { tabs: PanelTab[]; active: string; onActive(key: string): void; onCloseTab(key: string): void; onAdd(): void; wide: boolean; onWide(): void; onClose(): void }) {
+export function RightPanel(props: { tabs: PanelTab[]; active: string; onActive(key: string): void; onCloseTab(key: string): void; onAdd(): void; wide: boolean; onWide(): void; onClose(): void; width?: number; maxWidth?: string; actions?: ReactNode }) {
   const current = props.tabs.find((t) => t.key === props.active) ?? props.tabs[0];
   return (
-    <aside className={`gl-right${props.wide ? ' is-wide' : ''}`} data-testid="right-panel" aria-label={zh.shell.rightPanel}>
+    <aside
+      className={`gl-right${props.wide ? ' is-wide' : ''}`}
+      data-testid="right-panel"
+      aria-label={zh.shell.rightPanel}
+      // 2026-11-26: the splitter's width (the wide view overrides it), never so wide the conversation disappears.
+      style={{ ...(props.width !== undefined && !props.wide ? { width: props.width } : {}), ...(props.maxWidth === undefined ? {} : { maxWidth: props.maxWidth }) }}
+    >
       <div className="gl-right-tabs" role="tablist">
         {props.tabs.map((t) => (
           <button key={t.key} type="button" role="tab" aria-selected={t.key === current?.key} className={`gl-right-tab${t.key === current?.key ? ' is-active' : ''}`} onClick={() => props.onActive(t.key)}>
@@ -41,6 +55,7 @@ export function RightPanel(props: { tabs: PanelTab[]; active: string; onActive(k
           <IconPlus size={16} />
         </button>
         <span style={{ flex: 1 }} />
+        {props.actions}
         <button type="button" className="gl-icon-btn" aria-label={props.wide ? zh.shell.narrow : zh.shell.wide} title={props.wide ? zh.shell.narrow : zh.shell.wide} onClick={props.onWide}>
           <IconExpand size={15} />
         </button>
@@ -67,6 +82,7 @@ export function StartPage(props: {
   appIds?: ReadonlySet<string>;
   appFailures?: readonly { appId: string; title: string; message: string }[];
   probes?: ReactNode;
+  pendingTiles?: readonly PendingTile[];
 }) {
   const appIds = props.appIds ?? new Set<string>();
   return (
@@ -82,6 +98,12 @@ export function StartPage(props: {
           <button key={t.key} type="button" className="gl-tile" onClick={() => props.onAppTile?.(t)} data-testid="tile-plugin-app" data-app={t.appId} title={t.description}>
             {tileIcon(t.iconSvg) !== undefined ? <img src={tileIcon(t.iconSvg)} alt="" width={20} height={20} /> : <IconPlugin size={20} />} {t.title}
             <span className="gl-meta" style={{ marginLeft: 'auto', fontSize: 11 }}>插件</span>
+          </button>
+        ))}
+        {(props.pendingTiles ?? []).map((t) => (
+          <button key={`pending:${t.key}`} type="button" className={`gl-tile is-pending${t.failed ? ' is-failed' : ''}`} disabled data-testid="tile-plugin-pending" title={t.status}>
+            <IconPlugin size={20} /> {t.title}
+            <span className="gl-meta" style={{ marginLeft: 'auto', fontSize: 11, maxWidth: '60%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: t.failed ? 'var(--cinnabar)' : undefined }}>{t.status}</span>
           </button>
         ))}
         {props.plugins.filter((p) => !appIds.has(p.packageName)).map((p) => (

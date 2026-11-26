@@ -31,6 +31,7 @@ export const EVENT_TYPES = [
   'break-glass.ended',
   'authoring.trial-requested',
   'authoring.draft-updated',
+  'authoring.forked',
   'authoring.closed',
   'executor.started',
   'executor.step',
@@ -93,7 +94,9 @@ export interface Payloads {
   'break-glass.ended': { breakGlassId: string; reason: 'user' | 'expired' | 'session-closed' | 'disabled' | 'cap-lowered' };
   // Spec 043 AC6 / AC9 / AC12: authoring sessions.
   'authoring.trial-requested': { requestId: string; path: string; reportedBy: 'instance'; expiresAt: string };
-  'authoring.draft-updated': { draftId: string; state: 'packing' | 'scanning' | 'ready' | 'rejected' | 'submitted' | 'discarded'; phase?: 'pack' | 'scan' | 'decide' | 'done'; purpose?: 'trial' | 'submit'; codes?: string[]; versionId?: string };
+  'authoring.draft-updated': { draftId: string; state: 'packing' | 'scanning' | 'ready' | 'rejected' | 'submitted' | 'discarded'; phase?: 'pack' | 'scan' | 'decide' | 'done'; purpose?: 'trial' | 'submit'; codes?: string[]; versionId?: string; path?: string; rootName?: string; auto?: boolean };
+  // Spec 053: "修改此插件" — the installed plugin's files written into the authoring workspace.
+  'authoring.forked': ForkInfo;
   // Spec 024: Guling executors (server-written; never the DSH in-process subagents reported by an instance).
   'executor.started': { executorId: string; number: number; model: string; ceiling: 'L1' | 'L2' | 'L3' };
   'executor.step': { executorId: string; kind?: 'tool' | 'permission' | 'unknown'; toolCallId?: string; tool?: string; status?: string; unknownKind?: string };
@@ -108,3 +111,16 @@ export type SessionEvent = { [K in EventType]: { seq: number; type: K; at: strin
 export const TODO_EVENT_TYPES = ['todo.changed'] as const;
 export const TODO_KINDS = ['space-grant', 'break-glass-review'] as const;
 export type TodoKind = (typeof TODO_KINDS)[number];
+
+/** Spec 053: the draft an authoring session was opened with ("修改此插件"). */
+export interface ForkInfo {
+  state: 'seeding' | 'ready' | 'failed';
+  path: string;
+  name: string;
+  version: string;
+  mode: 'new-version' | 'derived';
+  basedOn: { source: 'tenant' | 'platform'; entryId: string; versionId: string; title: string; packageName: string; version: string };
+  files?: number;
+  skipped?: number;
+  reason?: string;
+}

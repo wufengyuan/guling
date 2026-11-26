@@ -11,6 +11,7 @@ import { useRevealView } from '../reveal/context.tsx';
 import { HiddenEvents, MarkView, TurnView, type TurnExtras } from './Timeline.tsx';
 import { IconPlus, IconShield } from './icons.tsx';
 import { IMAGE_TYPES, ImageChips, imageFilesOf, usePendingImages } from './ComposerImages.tsx';
+import { QueuedChips, useSendQueue, type QueuedMessage } from './SendQueue.tsx';
 
 /**
  * Spec 042 2026-11-23 (DSH composer): "+" (insert a skill; attachments later), the permission mode, the model of the
@@ -122,7 +123,10 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
     const swapped = reveal?.store.replaceInText(raw) ?? { text: raw, replaced: false };
     const value = swapped.text;
     try {
-      await api.send(props.session.id, value, await pending.payload());
+      const images = await pending.payload();
+      // 2026-11-26 (DSH): while a turn runs, the message waits in the queue ("排队中") and goes after the turn.
+      if (running) queue.add(value, images);
+      else await api.send(props.session.id, value, images);
       if (swapped.replaced) void message.info(zh.reveal.replaced);
       setText('');
       pending.clear();
@@ -130,6 +134,19 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
       setError(e instanceof ApiError ? (e.status === 429 ? zh.queueFull : e.message) : String(e));
     }
   };
+  const queue = useSendQueue({
+    running,
+    turns: timeline.turns.length,
+    dispatch: async (m: QueuedMessage) => {
+      try {
+        await api.send(props.session.id, m.text, m.images);
+        return true;
+      } catch (e) {
+        setError(e instanceof ApiError ? (e.status === 429 ? zh.queueFull : e.message) : String(e));
+        return false;
+      }
+    },
+  });
   const cancel = async () => {
     try {
       await api.cancel(props.session.id);
@@ -144,7 +161,7 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
   };
   const onKeyDownCapture = (e: KeyboardEvent) => {
     // Spec 052: a message of images only (the send button needs text; Enter sends it).
-    if ((menu === undefined || menu.length === 0) && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && text.trim() === '' && pending.images.length > 0 && !running) {
+    if ((menu === undefined || menu.length === 0) && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && text.trim() === '' && pending.images.length > 0) {
       e.preventDefault();
       e.stopPropagation();
       void send('');
@@ -252,11 +269,13 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
           ) : null}
           {/* Spec 051 revision: plugins' composer decorations (`conversation.composer.dock`), each in its own sandboxed frame. */}
           {props.composerDock ? <div className="gl-composer-dock" data-testid="composer-dock" style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, alignItems: 'flex-end' }}>{props.composerDock}</div> : null}
+          <QueuedChips queue={queue.queue} onRemove={queue.remove} />
           <Sender
             value={text}
             onChange={(v) => setText(v)}
             onSubmit={(v) => void send(v)}
-            loading={running}
+            // 2026-11-26 (DSH): with text typed during a turn the button sends (queues); with an empty input it stops.
+            loading={running && text.trim() === '' && pending.images.length === 0}
             onCancel={() => void cancel()}
             placeholder={zh.placeholder}
             header={pending.images.length > 0 ? <ImageChips images={pending.images} onRemove={pending.remove} /> : undefined}

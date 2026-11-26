@@ -27,6 +27,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/authoring/forks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 修改此插件——把已安装的插件版本作为草稿放进新的创作会话（规格 053，原型期）
+         * @description `sessionId` 须是调用者自己的、活动的个人会话（非创作）；`packageName` 须是该会话个人实例当前代中已安装、对本租户可见（已发布或已撤回、
+         *     未安全撤回、未屏蔽、未暂停安装）的插件根包，否则 404 `plugin-not-installed`。文件经入库宿主的读文件沙箱逐个读出，并按入库时保存的文件清单
+         *     核对 SHA-256（服务端从不解包；从不读取 DSH_HOME）；数据文件、敏感命中与超过 1 MiB 的文件不放入草稿。先写审计 `authoring.plugin-forked`
+         *     （失败 503 `audit-unavailable`，不生效），再新建创作会话（同 `createAuthoringSession` 的条件与错误码），后台把文件写入创作工作区的新目录，
+         *     进度经会话事件 `authoring.forked` 推送，完成后向 Agent 发送一条说明（基于哪个插件与版本、文件在哪里）。草稿的 package.json 版本自动递增；
+         *     调用者是本单位市场条目的作者时 `mode = new-version`（提交为原条目的新版本），否则 `mode = derived`，包名改为 `<原名>-mod-<6 位>`，提交后成为新条目。
+         *
+         */
+        post: operations["forkInstalledPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/authoring/sessions/{sessionId}/plugin-dirs": {
         parameters: {
             query?: never;
@@ -434,6 +460,56 @@ export interface operations {
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    forkInstalledPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    sessionId: components["schemas"]["Id"];
+                    packageName: components["schemas"]["PackageName"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已新建创作会话；草稿在后台写入 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        sessionId: components["schemas"]["Id"];
+                        /** @enum {string} */
+                        mode: "new-version" | "derived";
+                        path: components["schemas"]["WorkspacePath"];
+                        name: components["schemas"]["PackageName"];
+                        version: string;
+                        basedOn: {
+                            /** @enum {string} */
+                            source: "tenant" | "platform";
+                            entryId: components["schemas"]["Id"];
+                            versionId: components["schemas"]["Id"];
+                            title: string;
+                            packageName: components["schemas"]["PackageName"];
+                            version: string;
+                        };
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
             409: components["responses"]["Error"];
             429: components["responses"]["Error"];
             503: components["responses"]["Error"];

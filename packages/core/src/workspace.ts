@@ -136,8 +136,11 @@ export class WorkspaceService {
   /** Spec 021 table A A9: the suite's hash of the rendered preset file (`~p<h>` and sessions.preset_hash). */
   private readonly fileHash: HashFn;
   private readonly log: (event: Record<string, unknown>) => void;
+  /** Spec 053: a fixed platform text appended to the tenant-level AGENTS.md this service writes (personal instances). */
+  private readonly platformNote: string;
 
-  constructor(root: string, fs: WorkspaceFs, store: InstructionStore, options: { presetBudgetMarginBytes?: number; log?: (event: Record<string, unknown>) => void; suite?: CryptoSuite } = {}) {
+  constructor(root: string, fs: WorkspaceFs, store: InstructionStore, options: { presetBudgetMarginBytes?: number; log?: (event: Record<string, unknown>) => void; suite?: CryptoSuite; platformNote?: string } = {}) {
+    this.platformNote = options.platformNote?.trim() ?? '';
     this.fileHash = (options.suite ?? INTL).hash;
     this.root = root.replace(/\/+$/, '');
     this.fs = fs;
@@ -145,6 +148,11 @@ export class WorkspaceService {
     this.marginBytes = options.presetBudgetMarginBytes ?? PRESET_BUDGET_MARGIN_BYTES;
     if (!Number.isInteger(this.marginBytes) || this.marginBytes < 1024 || this.marginBytes > 16384) throw new Error('PRESET_BUDGET_MARGIN_BYTES must be an integer 1024–16384');
     this.log = options.log ?? (() => undefined);
+  }
+
+  private withNote(text: string): string {
+    if (this.platformNote === '') return text;
+    return text.trim() === '' ? `${this.platformNote}\n` : `${text.replace(/\s+$/, '')}\n\n${this.platformNote}\n`;
   }
 
   private assertIds(rootMarker: string, ...ids: string[]): void {
@@ -171,7 +179,7 @@ export class WorkspaceService {
   private async writeUpperLevels(tenantId: string, spaceId: string, texts: Record<InstructionScope, string>, rootMarker: string): Promise<void> {
     await this.fs.ensureDir(`${this.root}/${tenantId}/${spaceId}`);
     await this.fs.writeFile(`${this.root}/${tenantId}/${rootMarker}`, '');
-    for (const [dir, content] of [[`${this.root}/${tenantId}`, texts.tenant], [`${this.root}/${tenantId}/${spaceId}`, texts.space]] as const) {
+    for (const [dir, content] of [[`${this.root}/${tenantId}`, this.withNote(texts.tenant)], [`${this.root}/${tenantId}/${spaceId}`, texts.space]] as const) {
       if (content.trim() === '') await this.fs.removeFile(`${dir}/AGENTS.md`);
       else await this.fs.writeFile(`${dir}/AGENTS.md`, content);
     }
@@ -325,7 +333,7 @@ export class WorkspaceService {
         const who = scope === 'member' ? '请先修改' : `请联系${scope === 'tenant' ? '租户' : '空间'}管理员修改`;
         throw new DomainError('invalid', `${SCOPE_NAMES[scope]}的偏好与约定疑似包含敏感信息（${findings.join('、')}），${who}后再新建会话`);
       }
-      rendered.push({ dir, content });
+      rendered.push({ dir, content: scope === 'tenant' ? this.withNote(content) : content });
     }
     await this.fs.ensureDir(levels[2]![2]);
     await this.fs.writeFile(`${levels[0]![2]}/${rootMarker}`, '');

@@ -13,6 +13,7 @@ export type TrialSet = AuthoringOperations['getAuthoringTrials']['responses']['2
 export type PluginDirs = AuthoringOperations['listAuthoringPluginDirs']['responses']['200']['content']['application/json'];
 export type ReviewerCandidates = AuthoringOperations['listAuthoringReviewerCandidates']['responses']['200']['content']['application/json'];
 export type SubmissionList = AuthoringOperations['listAuthoringSubmissions']['responses']['200']['content']['application/json'];
+export type ForkResult = AuthoringOperations['forkInstalledPlugin']['responses']['201']['content']['application/json'];
 export type VersionMeta = InternalComponents['schemas']['MarketVersionMeta'];
 export type SubmitInput = { sessionId: string; path: string; entry: { title: string; description: string; categories?: string[]; labels?: string[] }; reviewer: string };
 
@@ -20,6 +21,8 @@ const enc = encodeURIComponent;
 
 export const authoring = {
   createSession: (spaceId: string) => request<AuthoringSession>('POST', '/api/authoring/sessions', { spaceId }),
+  /** Spec 053: "修改此插件" — the installed version (of the personal session's instance) as a draft in a new authoring session. */
+  fork: (body: { sessionId: string; packageName: string }) => request<ForkResult>('POST', '/api/authoring/forks', body),
   pluginDirs: (sessionId: string) => request<PluginDirs>('GET', `/api/authoring/sessions/${enc(sessionId)}/plugin-dirs`),
   trials: (sessionId: string) => request<TrialSet>('GET', `/api/authoring/sessions/${enc(sessionId)}/trials`),
   requestTrial: (sessionId: string, body: { path: string; requestId?: string }) => request<Draft>('POST', `/api/authoring/sessions/${enc(sessionId)}/trials`, body),

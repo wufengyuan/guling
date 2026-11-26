@@ -1,6 +1,6 @@
 // Session events → turns (spec 006 design). Queue model: the server writes `user.message` when a message is
 // queued, and runs queued messages one at a time, so output always belongs to the oldest unfinished turn.
-import type { SessionEvent, ToolSource } from '../events/types.ts';
+import type { ForkInfo, SessionEvent, ToolSource } from '../events/types.ts';
 
 export interface ToolCall {
   toolCallId: string;
@@ -106,7 +106,9 @@ export interface Timeline {
   /** Spec 042 AC11: approval outcomes seen in the stream (the in-conversation card's final state). */
   approvalOutcomes: Map<string, string>;
   /** Spec 043 AC9: the latest state per draft (the drafts panel refetches on change). */
-  drafts: Map<string, { state: string; phase?: string; purpose?: string; codes?: string[]; versionId?: string; seq: number }>;
+  drafts: Map<string, { state: string; phase?: string; purpose?: string; codes?: string[]; versionId?: string; path?: string; rootName?: string; auto?: boolean; seq: number }>;
+  /** Spec 053: the installed plugin this authoring session was opened with ("修改此插件"), latest state. */
+  fork?: ForkInfo;
   /** Spec 049 AC6: the latest `authoring.closed` reason (the drafts panel explains a platform review item that left). */
   authoringClosed?: string;
 }
@@ -363,9 +365,16 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
         break;
       }
       case 'authoring.draft-updated':
-        t.drafts.set(e.draftId, { state: e.state, ...(e.phase === undefined ? {} : { phase: e.phase }), ...(e.purpose === undefined ? {} : { purpose: e.purpose }), ...(e.codes === undefined ? {} : { codes: e.codes }), ...(e.versionId === undefined ? {} : { versionId: e.versionId }), seq: e.seq });
+        t.drafts.set(e.draftId, { state: e.state, ...(e.phase === undefined ? {} : { phase: e.phase }), ...(e.purpose === undefined ? {} : { purpose: e.purpose }), ...(e.codes === undefined ? {} : { codes: e.codes }), ...(e.versionId === undefined ? {} : { versionId: e.versionId }), ...(e.path === undefined ? {} : { path: e.path }), ...(e.rootName === undefined ? {} : { rootName: e.rootName }), ...(e.auto === undefined ? {} : { auto: e.auto }), seq: e.seq });
         t.hidden.push({ seq: e.seq, type: e.type, at: e.at });
         break;
+      case 'authoring.forked': {
+        const { seq: _s, at: _a, type: _t, ...info } = e;
+        if (info.basedOn === undefined) break;
+        t.fork = info;
+        t.notices.push({ seq: e.seq, type: e.type, text: e.state === 'seeding' ? `正在把「${e.basedOn.title}」${e.basedOn.version} 的文件放进创作工作区…` : e.state === 'ready' ? `已基于「${e.basedOn.title}」${e.basedOn.version} 建立草稿 ${e.path}（${e.mode === 'derived' ? '提交后成为新条目「基于 ' + e.basedOn.title + ' 修改」' : '提交后作为原条目的新版本'}，版本 ${e.version}）` : `没能放入「${e.basedOn.title}」的文件：${e.reason ?? '请稍后重试'}`, at: e.at });
+        break;
+      }
       case 'authoring.closed':
         t.notices.push({ seq: e.seq, type: e.type, text: AUTHORING_CLOSED[e.reason === 'review-item-invalid' && e.restarted === true ? 'review-item-invalid-restarted' : e.reason] ?? '创作会话已关闭', at: e.at });
         t.authoringClosed = e.reason;

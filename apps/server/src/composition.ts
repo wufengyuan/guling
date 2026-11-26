@@ -9,6 +9,8 @@ import { executorModelRouting, KernelProfile, missingCapabilities, type KernelAd
 import {
   ACCESS_POLICY,
   PluginAppService,
+  PluginForkService,
+  PERSONAL_PLUGIN_MODIFY_NOTE,
   classifyModelDomain,
   ExecutorService,
   routeInDomain,
@@ -824,7 +826,7 @@ export function composeServices(
             personal: {
               workspace: () => {
                 const fs = new HostInstructionFs(PERSONAL_WORKSPACE_ROOT);
-                return { fs, workspace: new WorkspaceService(PERSONAL_WORKSPACE_ROOT, fs, instructionStore, { log, suite, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) }) };
+                return { fs, workspace: new WorkspaceService(PERSONAL_WORKSPACE_ROOT, fs, instructionStore, { log, suite, platformNote: PERSONAL_PLUGIN_MODIFY_NOTE, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) }) };
               },
               executable: pluginExecutable,
               involvesPatientData: (tenantId: string, spaceId: string) => dataProfileInvolves(runtime.dataPlaneInternalUrl, signer, tenantId, spaceId),
@@ -1158,6 +1160,63 @@ export function composeServices(
     ...(pluginAppHosts?.appHttp === undefined ? {} : { appHttp: (hostId: string, instanceId: string, r: Parameters<HttpPersonalHosts['appHttp']>[2]) => pluginAppHosts.appHttp!.call(personalHosts, hostId, instanceId, r) }),
     audit,
   });
+  // Spec 053: "修改此插件" — an installed version (the caller's personal instance's current generation, definer functions) as a
+  // draft in a new authoring session; files read in the intake host's read-file sandbox (one at a time, retried while busy).
+  const forkHosts = personalHosts as { workspaceSeed?: HttpPersonalHosts['workspaceSeed'] } | undefined;
+  let forkReads: Promise<unknown> = Promise.resolve();
+  const pluginFork = runtime.personal === undefined || intakeHost === undefined || forkHosts?.workspaceSeed === undefined ? undefined : new PluginForkService({
+    audit,
+    log,
+    ports: {
+      session: async (p, sessionId) => {
+        const s = await sessions.get(p, sessionId);
+        return { id: s.id, tenantId: s.tenantId, memberId: s.memberId, spaceId: s.spaceId, instanceId: s.instanceId, status: s.status, ...(s.kind === undefined ? {} : { kind: s.kind }) };
+      },
+      instanceClass: (instanceId) => pool.instanceClassOf(instanceId),
+      currentArchives: async (tenantId, instanceId) => (await preparationStore?.latestOk(tenantId, instanceId))?.plugins.map((x) => ({ sha256: x.sha256, name: x.name })),
+      catalog: (tenantId) => tx.inTenant(tenantId, () => marketRepo.catalog(tenantId)),
+      files: (tenantId, instanceId, sha256) => tx.inTenant(tenantId, () => marketRepo.pluginForkFiles(tenantId, instanceId, sha256)),
+      archive: (tenantId, instanceId, sha256) => tx.inTenant(tenantId, () => marketRepo.pluginAppArchive(tenantId, instanceId, sha256)),
+      readFile: (archive, pkg, path) => {
+        const run = async () => {
+          for (let attempt = 0; ; attempt++) {
+            const hostId = pickIntakeHost() ?? intakeHost.hosts()[0]?.hostId;
+            if (hostId === undefined) throw new DomainError('unavailable', '入库检查暂不可用', { publicCode: 'intake-unavailable' });
+            const job = `pf-${crypto.randomUUID()}`;
+            try {
+              return await intakeHost.readFile(hostId, { job, archive, package: pkg, path });
+            } catch (error) {
+              if (attempt >= 8 || !/busy/i.test(String((error as { message?: unknown })?.message ?? error) + String((error as { code?: unknown })?.code ?? ''))) throw error;
+              await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+            } finally {
+              await intakeHost.done(hostId, job).catch(() => undefined);
+            }
+          }
+        };
+        const next = forkReads.then(run, run);
+        forkReads = next.catch(() => undefined);
+        return next;
+      },
+      entryAuthor: async (tenantId, packageName) => {
+        const e = await tx.inTenant(tenantId, () => marketRepo.entryByPackage(tenantId, packageName));
+        return e === undefined ? undefined : { authorMemberId: e.authorMemberId };
+      },
+      createAuthoring: async (p, spaceId) => {
+        const r = await sessions.createAuthoring(p, spaceId);
+        const workingDirectory = sessions.authoringRoot(r.instanceId);
+        if (workingDirectory === undefined) throw new DomainError('unavailable', '创作实例暂不可用，请稍后再试', { publicCode: 'authoring-unavailable' });
+        return { sessionId: r.id, instanceId: r.instanceId, workingDirectory };
+      },
+      seed: async (tenantId, instanceId, target, files) => {
+        const live = pool.personalLive(tenantId).find((r) => r.id === instanceId && r.instanceClass === 'authoring');
+        if (live === undefined) throw new DomainError('unavailable', '创作实例未运行', { publicCode: 'authoring-unavailable' });
+        await forkHosts.workspaceSeed!.call(personalHosts, live.host, instanceId, target, files);
+      },
+      appendEvent: (tenantId, sessionId, type, payload) => sessions.events.append(tenantId, sessionId, type, payload),
+      deliver: (tenantId, sessionId, text) => sessions.deliver(tenantId, sessionId, text, 'approval'),
+      sensitive: (text) => intakeWorker?.isSensitive(text) ?? true,
+    },
+  });
   // Spec 043: the authoring service (packing on the instance's host, scanning on an intake host, decision on the server).
   const authoringKernel = (kernelVersion: string) => kernels.resolve(kernelVersion, 'personal')?.adapter;
   const authoring = new AuthoringService({ hmac: envelope.hmac,
@@ -1201,6 +1260,7 @@ export function composeServices(
         return prep === undefined ? [] : [prep];
       }),
       consumeTrialRequest: (tenantId, sessionId, requestId, path) => kernelPermissions.consumeTrialRequest(tenantId, sessionId, requestId, path),
+      principal: (tenantId, memberId) => tenancy.principal(tenantId, memberId),
       appendEvent: (tenantId, sessionId, type, payload) => sessions.events.append(tenantId, sessionId, type, payload),
       notifyAgent: (tenantId, sessionId, text) => sessions.deliver(tenantId, sessionId, text, 'approval'),
       indexPlugins: async (tenantId, instanceId) => {
@@ -1276,6 +1336,8 @@ export function composeServices(
     config: { packsPerHour: authoringLimits.packsPerHour, scanConcurrency: authoringLimits.scanConcurrency, openSubmissionsMax: authoringLimits.openSubmissionsMax, resetsPerHour: authoringLimits.resetsPerHour, packTimeoutMs: authoringLimits.packTimeoutMs, draftsPerInstance: authoringLimits.draftsPerInstance, draftRetentionDays: authoringLimits.draftRetentionDays, limits: { files: authoringLimits.packMaxFiles, bytes: authoringLimits.packMaxBytes } },
     log,
   });
+  // Spec 053 (prototype period, DSH-like): the agent's install_bundle starts the trial by itself.
+  kernelPermissions.onTrialOffered = (t, requestId, path) => void authoring.autoTrial(t.tenantId, t.memberId, t.sessionId, requestId, path);
   // Spec 043 design 2.4 (security review L7): a member disabled or a space disabled drops the authoring instances at once
   // (authoring.closed); reconciliation stays the backstop.
   tenancy.onMembershipEnded(async (tenantId, ended) => {
@@ -1429,7 +1491,7 @@ export function composeServices(
       presets,
       plugins,
       market: withReviewHooks(marketDeps, () => authoring.versionChanged()),
-      authoring: { service: authoring, market },
+      authoring: { service: authoring, market, ...(pluginFork === undefined ? {} : { fork: pluginFork }) },
       approvals,
       dataPlugins: dataPluginService,
       installsAdmin: new InstallsAdmin({ repo: new PgAdminInstallsRepository(db), market: marketRepo, tx }),

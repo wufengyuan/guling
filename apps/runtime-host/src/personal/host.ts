@@ -293,7 +293,7 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
         return r === undefined ? send(res, 204) : send(res, 200, r);
       }
       if (cfg.hostClass === 'intake' && url.pathname.startsWith('/instances')) return send(res, 409, { code: 'intake-host', message: '入库宿主不承载实例' });
-      const m = /^\/instances\/([a-z0-9][a-z0-9-]{2,62})(\/restart|\/instructions|\/prepare|\/verify|\/build|\/rebuild|\/workspace-ops|\/drop-generations|\/authoring-pack|\/data-mounts|\/app-http)?$/.exec(url.pathname);
+      const m = /^\/instances\/([a-z0-9][a-z0-9-]{2,62})(\/restart|\/instructions|\/prepare|\/verify|\/build|\/rebuild|\/workspace-ops|\/drop-generations|\/authoring-pack|\/workspace-seed|\/data-mounts|\/app-http)?$/.exec(url.pathname);
       if (m === null) return send(res, 404, { code: 'not-found', message: '接口不存在' });
       const id = m[1]!;
       if (req.method === 'DELETE' && m[2] === undefined) {
@@ -360,6 +360,13 @@ export async function startPersonalHost(cfg: PersonalHostConfig): Promise<Person
         const body = (await readBody(req)) as Record<string, unknown> | undefined;
         if (body === undefined || Object.keys(body).toSorted().join(',') !== 'exec,generation,packages') return send(res, 400, { code: 'launch-invalid', message: '请求无效' });
         return serial(id, async () => send(res, 200, await link.build(id, body.generation as number, body.exec as never, body.packages as never)));
+      }
+      // ── Spec 053: an installed plugin's files into a new authoring workspace directory (the host only passes them on) ──
+      if (req.method === 'POST' && m[2] === '/workspace-seed') {
+        const body = (await readBody(req, 24 * 1024 * 1024)) as Record<string, unknown> | undefined;
+        if (body === undefined || Object.keys(body).toSorted().join(',') !== 'files,target' || typeof body.target !== 'string' || !Array.isArray(body.files)) return send(res, 400, { code: 'launch-invalid', message: '请求无效' });
+        if (hostClass !== 'personal-nonprod') return send(res, 409, { code: 'instance-class', message: '不是创作实例' });
+        return send(res, 200, await link.workspaceSeed(id, body.target, body.files as { path: string; base64: string }[]));
       }
       // ── Spec 043 AC7: packing an authoring workspace directory (the host never reads the workspace or the archive) ──
       if (req.method === 'POST' && m[2] === '/authoring-pack') {

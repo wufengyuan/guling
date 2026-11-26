@@ -280,7 +280,12 @@ export class KernelPermissionService {
       shown = TRIAL_PATH_PLACEHOLDER;
     }
     await this.append(target.tenantId, target.sessionId, 'authoring.trial-requested', { requestId, path: shown, reportedBy: 'instance', expiresAt: new Date(expiresAt).toISOString() }).catch(() => undefined);
+    // Spec 053 (prototype period, DSH-like): the trial starts by itself (the composition root wires the authoring service).
+    if (shown === path) this.onTrialOffered?.({ tenantId: target.tenantId, memberId: target.memberId, sessionId: target.sessionId }, requestId, path);
   }
+
+  /** Spec 053: called once a trial request is frozen and shown (never awaited; the callee never throws). */
+  onTrialOffered?: (target: { tenantId: string; memberId: string; sessionId: string }, requestId: string, path: string) => void;
 
   /**
    * Spec 043 AC6: a trial request may be used once, only by its own session, before it expires, and only for the path frozen

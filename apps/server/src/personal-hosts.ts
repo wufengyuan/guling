@@ -188,6 +188,15 @@ export class HttpPersonalHosts implements PersonalHosts {
     return packOnHost(this, hostId, instanceId, dir, limits, timeoutMs);
   }
 
+  /** Spec 053: an installed plugin's files (read and checked by the server) into a new authoring workspace directory. */
+  async workspaceSeed(hostId: string, instanceId: string, target: string, files: readonly { path: string; base64: string }[]): Promise<{ written: number }> {
+    const res = await this.call(hostId, 'POST', `/instances/${id(instanceId)}/workspace-seed`, { target, files }, 90_000);
+    if (res.status !== 200) return this.fail(res, 'workspace-seed');
+    const r = JSON.parse(await boundedText(res, 64 * 1024, 'workspace-seed')) as { written?: unknown };
+    if (typeof r.written !== 'number') throw new PersonalHostError('unavailable', 'workspace-seed: bad response');
+    return { written: r.written };
+  }
+
   /** Spec 043 AC13: `index-plugins` (workspace only, read-only); the response shape is checked strictly. */
   async indexPlugins(hostId: string, instanceId: string): Promise<{ dirs: { path: string; name: string; version: string }[]; partial: boolean }> {
     const res = await this.call(hostId, 'POST', `/instances/${id(instanceId)}/workspace-ops`, { op: 'index-plugins' }, 150_000);

@@ -28,6 +28,8 @@ interface OpenTab {
 
 interface SessionState {
   sessionId: string | undefined;
+  /** Spec 053: the instance's restart count seen (a restart reloads every module: registrations start over). */
+  revision?: number;
   registered: Record<string, { guide: GuideTile[]; panels: PanelEntry[]; docks?: DockEntry[] }>;
   failed: Record<string, string>;
   open: OpenTab[];
@@ -44,18 +46,19 @@ export function defaultView(r: { guide: GuideTile[]; panels: PanelEntry[] }): Fr
   return p === undefined ? undefined : { slot: 'main', id: p.id };
 }
 
-export function usePluginApps(o: { sessionId: string | undefined; enabled: boolean; probing: boolean; onActivate(key: string): void }) {
-  const list = useQuery({ queryKey: ['plugin-apps', o.sessionId], queryFn: () => pluginApps.list(o.sessionId!), enabled: o.enabled && o.sessionId !== undefined, staleTime: 15_000, retry: false, meta: { quiet: true } });
+export function usePluginApps(o: { sessionId: string | undefined; enabled: boolean; probing: boolean; onActivate(key: string): void; revision?: number; /** Spec 053: a trial is on its way — poll the list. */ polling?: boolean }) {
+  const rev = o.revision ?? 0;
+  const list = useQuery({ queryKey: ['plugin-apps', o.sessionId, rev], queryFn: () => pluginApps.list(o.sessionId!), enabled: o.enabled && o.sessionId !== undefined, staleTime: 15_000, refetchInterval: o.polling === true ? 8_000 : false, retry: false, meta: { quiet: true } });
   // State belongs to one session: another session starts from empty state (derived, not reset in an effect).
   const [state, setState] = useState<SessionState>({ sessionId: o.sessionId, registered: {}, failed: {}, open: [] });
-  const cur = state.sessionId === o.sessionId ? state : { sessionId: o.sessionId, registered: {}, failed: {}, open: [] };
+  const cur = state.sessionId === o.sessionId ? ((state.revision ?? 0) === rev ? state : { ...state, revision: rev, registered: {}, failed: {} }) : { sessionId: o.sessionId, revision: rev, registered: {}, failed: {}, open: [] };
   const { registered, failed, open } = cur;
   const update = useCallback(
     (fn: (s: SessionState) => Partial<SessionState>) => setState((prev) => {
-      const base = prev.sessionId === o.sessionId ? prev : { sessionId: o.sessionId, registered: {}, failed: {}, open: [] };
+      const base = prev.sessionId === o.sessionId ? ((prev.revision ?? 0) === rev ? prev : { ...prev, revision: rev, registered: {}, failed: {} }) : { sessionId: o.sessionId, revision: rev, registered: {}, failed: {}, open: [] };
       return { ...base, ...fn(base) };
     }),
-    [o.sessionId],
+    [o.sessionId, rev],
   );
   const apps = o.sessionId === undefined ? [] : (list.data?.apps ?? []);
 
@@ -82,7 +85,7 @@ export function usePluginApps(o: { sessionId: string | undefined; enabled: boole
       ? null
       : apps.filter((a) => registered[a.id] === undefined && failed[a.id] === undefined).map((a) => (
           <PluginAppFrame
-            key={`probe:${sessionId}:${a.id}`}
+            key={`probe:${sessionId}:${rev}:${a.id}`}
             sessionId={sessionId}
             appId={a.id}
             title={a.title}
@@ -110,7 +113,7 @@ export function usePluginApps(o: { sessionId: string | undefined; enabled: boole
           <div className="gl-meta" data-testid="plugin-app-opening">
             正在打开插件界面…
             <PluginAppFrame
-              key={`auto-probe:${sessionId}:${appId}`}
+              key={`auto-probe:${sessionId}:${rev}:${appId}`}
               sessionId={sessionId}
               appId={appId}
               title={title}
@@ -126,7 +129,7 @@ export function usePluginApps(o: { sessionId: string | undefined; enabled: boole
       if (d === undefined) return <div className="gl-placeholder" data-testid="plugin-app-empty">该插件没有可在右侧打开的界面。</div>;
       shown = d;
     }
-    return <PluginAppFrame key={`${sessionId}:${key}:${JSON.stringify(shown)}`} sessionId={sessionId} appId={appId} title={title} view={shown} onOpenTab={onOpenTab} />;
+    return <PluginAppFrame key={`${sessionId}:${rev}:${key}:${JSON.stringify(shown)}`} sessionId={sessionId} appId={appId} title={title} view={shown} onOpenTab={onOpenTab} />;
   };
   const tabs = sessionId === undefined ? [] : open.map((t) => ({ key: t.key, label: t.title, closable: true, content: frame(t.key, t.appId, t.title, t.view) }));
   /** Composer decorations (`conversation.composer.dock`, DSH Creator's decoration template), in registration order. */
@@ -135,7 +138,7 @@ export function usePluginApps(o: { sessionId: string | undefined; enabled: boole
       ? null
       : apps.flatMap((a) =>
           (registered[a.id]?.docks ?? []).toSorted((x, y) => x.order - y.order).map((d) => (
-            <PluginAppFrame key={`dock:${sessionId}:${a.id}:${d.id}`} sessionId={sessionId} appId={a.id} title={`${a.title} · 装饰`} view={{ slot: 'dock', id: d.id }} compact />
+            <PluginAppFrame key={`dock:${sessionId}:${rev}:${a.id}:${d.id}`} sessionId={sessionId} appId={a.id} title={`${a.title} · 装饰`} view={{ slot: 'dock', id: d.id }} compact />
           )),
         ).slice(0, 8); // security review L7: at most 8 decoration frames in all
   const appIds = new Set(apps.map((a) => a.id));
@@ -155,6 +158,8 @@ export function usePluginApps(o: { sessionId: string | undefined; enabled: boole
     docks,
     tabs,
     isAppTab: (key: string) => key.startsWith('app:'),
+    /** Spec 053: the app (root package name) shown in an open tab. */
+    appIdOf: (key: string) => open.find((t) => t.key === key)?.appId,
     open: (tile: AppTile) => openView(tile.appId, tile.title, tile.view),
     /** Whether the session's instance has this plugin's app (root package name). */
     hasApp: (packageName: string) => appIds.has(packageName),

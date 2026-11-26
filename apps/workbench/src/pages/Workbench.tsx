@@ -9,6 +9,7 @@ import { PluginDetail } from '../plugins/PluginDetail.tsx';
 import { PluginsPage, useAuthoringEntry, useMyPlugins } from '../plugins/PluginsPage.tsx';
 import { RestartControl } from '../plugins/common.tsx';
 import { AuthoringLabel } from '../authoring/AuthoringLabel.tsx';
+import { authoring as authoringApi, codeText } from '../api/authoring.ts';
 import { DraftsPanel } from '../authoring/DraftsPanel.tsx';
 import { TrialCard } from '../authoring/TrialCard.tsx';
 import { FilesPanel } from '../right/FilesPanel.tsx';
@@ -36,9 +37,10 @@ import { zh } from '../i18n/zh.ts';
 import { reduceEvents } from '../timeline/model.ts';
 import { RevealProvider } from '../reveal/context.tsx';
 import { Landing } from '../shell/Landing.tsx';
-import { PluginTab, RightPanel, StartPage, type PanelTab } from '../shell/RightPanel.tsx';
+import { PluginTab, RightPanel, StartPage, type PanelTab, type PendingTile } from '../shell/RightPanel.tsx';
 import { usePluginApps } from '../plugin-apps/usePluginApps.tsx';
 import { Sidebar } from '../shell/Sidebar.tsx';
+import { MAIN_MIN, PANEL_DEFAULT, PANEL_MIN, Splitter, usePanelWidth } from '../shell/Splitter.tsx';
 import { displayTitle } from '../text/sessionTitle.ts';
 
 /** Spec 044 AC15: the session page's data evidence comes only from the data gateway's audit (evidence endpoint). */
@@ -90,6 +92,8 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   const [sideCollapsed, setSideCollapsed] = useState(false);
   const [rightOpen, setRightOpen] = useState(true);
   const [rightWide, setRightWide] = useState(false);
+  // 2026-11-26 (DSH): the right panel's width, set with the splitter and kept per member.
+  const [rightWidth, setRightWidth] = usePanelWidth(me.member.id);
   const [pluginTabs, setPluginTabs] = useState<MyPlugin[]>([]);
   const [startOpen, setStartOpen] = useState(false);
   const [convTab, setConvTab] = useState<'chat' | 'trace'>('chat');
@@ -196,7 +200,54 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   const appSessionId = lender?.id ?? sessionId;
   // DSH activates `immediately` client modules at start: with a personal session open the apps' modules run (hidden
   // probes) so composer decorations show and the start page's tiles are ready.
-  const apps = usePluginApps({ sessionId: appSessionId, enabled: personal || lender !== undefined, probing: startOpen || (personal && session !== undefined), onActivate: (key) => (setRightOpen(true), setTab(key)) });
+  // Spec 053 (DSH): in an authoring session the trials on their way show as tiles ("准备中…" / "更新中…" / the reason it
+  // failed); every instance restart (session.recovered) reloads the plugins' modules in place.
+  const restarts = timeline.notices.filter((n) => n.type === 'session.recovered');
+  const lastRestartSeq = restarts.at(-1)?.seq ?? 0;
+  const trialDrafts = authoringSession ? [...new Map([...timeline.drafts.values()].filter((d) => d.purpose === 'trial' && d.path !== undefined).toSorted((a, b) => a.seq - b.seq).map((d) => [d.path!, d])).values()] : [];
+  const apps = usePluginApps({ sessionId: appSessionId, enabled: personal || lender !== undefined, probing: startOpen || (personal && session !== undefined), onActivate: (key) => (setRightOpen(true), setTab(key)), revision: restarts.length, polling: trialDrafts.some((d) => d.state !== 'rejected' && lastRestartSeq < d.seq) });
+  const pendingTiles: PendingTile[] = trialDrafts.flatMap((d): PendingTile[] => {
+    const name = d.rootName ?? d.path!.split('/').at(-1)!;
+    const live = apps.hasApp(name);
+    if (d.state === 'rejected') return [{ key: d.path!, title: name, status: `未通过：${(d.codes ?? []).map(codeText).join('；') || '打包或扫描失败'}`, failed: true }];
+    if (d.state === 'ready' && lastRestartSeq > d.seq && live) return [];
+    if (d.state !== 'packing' && d.state !== 'scanning' && d.state !== 'ready') return [];
+    const step = d.state === 'packing' ? '打包' : d.state === 'scanning' ? '扫描' : '等待创作实例重建';
+    return [{ key: d.path!, title: name, status: `${live ? '更新中' : '准备中'}…（${step}）`, failed: false }];
+  });
+  const autoOf = (path: string) => {
+    const d = trialDrafts.find((x) => x.path === path && x.auto === true);
+    return d === undefined ? {} : { auto: { state: d.state, ...(d.codes === undefined ? {} : { codes: d.codes }) } };
+  };
+  // The first trial of the session opens the start page (DSH: the panel shows the new plugin's tile).
+  const anyTrial = trialDrafts.length > 0;
+  useEffect(() => {
+    if (!anyTrial) return;
+    setStartOpen(true);
+    if (!rightOpen) setTab('start');
+    // only when the first trial appears
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anyTrial]);
+  // Spec 053: "修改此插件" takes the installed version from a personal session of the member (this one, or the space's latest).
+  const forkFrom = session !== undefined && session.instanceClass === 'personal' && session.kind !== 'authoring' && session.status === 'active'
+    ? session
+    : (sessions.data ?? []).filter((s) => s.spaceId === spaceId && s.instanceClass === 'personal' && s.kind !== 'authoring' && s.status === 'active').toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  const [forking, setForking] = useState(false);
+  const modifyPlugin = async (packageName: string) => {
+    if (forkFrom === undefined || forking) return;
+    setForking(true);
+    const hide = message.loading('正在打开创作会话并放入插件文件…', 0);
+    try {
+      const r = await authoringApi.fork({ sessionId: forkFrom.id, packageName });
+      void message.success(r.mode === 'derived' ? `已基于「${r.basedOn.title}」建立草稿；提交后成为新条目「基于 ${r.basedOn.title} 修改」` : `已基于「${r.basedOn.title}」建立草稿；提交后作为新版本 ${r.version}`);
+      openAuthoring(r.sessionId);
+    } catch (e) {
+      void message.error(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      hide();
+      setForking(false);
+    }
+  };
   const openPlugin = (p: MyPlugin) => {
     const title = p.title ?? p.packageName;
     if (apps.hasApp(p.packageName)) return apps.openApp(p.packageName, title);
@@ -235,7 +286,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   const panelTabs: PanelTab[] = [
     // Spec 043 AC13: the drafts panel, only in an authoring session.
     ...(authoringSession && sessionId !== undefined && spaceId !== undefined
-      ? [{ key: 'drafts', label: <span data-testid="tab-drafts">{zh.authoring.panel}</span>, content: <DraftsPanel sessionId={sessionId} spaceId={session!.spaceId} updates={timeline.drafts} suggestedPath={timeline.turns.flatMap((t) => t.steps.flatMap((s) => (s.kind === 'trial' ? [s.path] : []))).at(-1)} {...(timeline.authoringClosed === undefined ? {} : { closedReason: timeline.authoringClosed })} /> }]
+      ? [{ key: 'drafts', label: <span data-testid="tab-drafts">{zh.authoring.panel}</span>, content: <DraftsPanel sessionId={sessionId} spaceId={session!.spaceId} updates={timeline.drafts} suggestedPath={timeline.turns.flatMap((t) => t.steps.flatMap((s) => (s.kind === 'trial' ? [s.path] : []))).at(-1)} {...(timeline.authoringClosed === undefined ? {} : { closedReason: timeline.authoringClosed })} {...(timeline.fork === undefined ? {} : { fork: timeline.fork })} /> }]
       : []),
     {
       key: 'todos',
@@ -297,11 +348,14 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
               onAppTile={apps.open}
               appIds={new Set(apps.tiles.map((t) => t.appId))}
               appFailures={apps.failed}
+              pendingTiles={pendingTiles}
             />
           ),
         }]
       : []),
   ];
+  // The plugin (root package) of the active right-panel tab, if it is a plugin's tab.
+  const activePluginPackage = tab.startsWith('plugin:') ? pluginTabs.find((p) => `plugin:${p.installId}` === tab)?.packageName : apps.isAppTab(tab) ? apps.appIdOf(tab) : undefined;
   const rightPanel = rightOpen ? (
     <RightPanel
       tabs={panelTabs}
@@ -318,8 +372,32 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
         setTab('start');
       }}
       wide={rightWide}
+      {...(activePluginPackage === undefined || forkFrom === undefined || authoringSession ? {} : {
+        actions: (
+          <Tooltip title="在创作会话中基于已安装的版本修改">
+            <button type="button" className="gl-text-btn" disabled={forking} onClick={() => void modifyPlugin(activePluginPackage)} data-testid="panel-modify-plugin">
+              修改此插件
+            </button>
+          </Tooltip>
+        ),
+      })}
       onWide={() => setRightWide((v) => !v)}
       onClose={() => setRightOpen(false)}
+      {...(rightWidth === undefined ? {} : { width: rightWidth })}
+      maxWidth={`max(${PANEL_MIN}px, calc(100vw - ${sideCollapsed ? 56 : 264}px - ${MAIN_MIN}px))`}
+    />
+  ) : null;
+  const splitter = rightOpen ? (
+    <Splitter
+      width={rightWidth ?? PANEL_DEFAULT}
+      onResize={(w) => {
+        setRightWide(false);
+        setRightWidth(w);
+      }}
+      onReset={() => {
+        setRightWide(false);
+        setRightWidth(undefined);
+      }}
     />
   ) : null;
 
@@ -483,6 +561,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
         onBack={() => go({ view: 'plugins', tab: 'installed' })}
         canInstallData={me.member.tenantRoles.includes('tenant_admin')}
         canOpen={apps.hasApp}
+        {...(forkFrom === undefined ? {} : { onModify: (packageName: string) => void modifyPlugin(packageName) })}
         onOpen={(packageName, title) => {
           if (lender !== undefined) setSessionId(lender.id);
           apps.openApp(packageName, title);
@@ -583,7 +662,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
               ) : null
             }
             renderPermission={renderPermission}
-            {...(authoringSession && sessionId !== undefined ? { renderTrial: (step: { requestId: string; path: string; expiresAt: string }) => <TrialCard sessionId={sessionId} step={step} onStarted={() => (setRightOpen(true), setTab('drafts'))} /> } : {})}
+            {...(authoringSession && sessionId !== undefined ? { renderTrial: (step: { requestId: string; path: string; expiresAt: string }) => <TrialCard sessionId={sessionId} step={step} onStarted={() => (setRightOpen(true), setTab('drafts'))} {...autoOf(step.path)} /> } : {})}
             {...(personal ? { onOpenSkill: openSkill } : {})}
           />
         </div>
@@ -616,6 +695,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
           ) : null}
           <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: route.view === 'plugins' || route.view === 'plugin' ? 'auto' : undefined }}>{main}</div>
         </main>
+        {splitter}
         {rightPanel}
       </div>
       {/* Spec 042 2026-11-23: settings is a modal over the current view (DSH). */}

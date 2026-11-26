@@ -3,7 +3,7 @@ import { linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
 import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { allowlistGitConfig, exportTar, indexPlugins, indexSkills, parseWorkspaceShape, quarantine, readSkillBody, reset, MAX_DEPTH } from '../sandbox/wsops.ts';
+import { allowlistGitConfig, exportTar, indexPlugins, indexSkills, parseWorkspaceShape, quarantine, readSkillBody, reset, seed, MAX_DEPTH } from '../sandbox/wsops.ts';
 
 /** The workspace shape the DSH image passes in `WSOPS_SHAPE` (the dialect's, see packages/kernel-dsh runtime-images test). */
 const SHAPE = parseWorkspaceShape(JSON.stringify({ quarantineNames: ['.agents', '.dsh', 'AGENTS.md', '.guling-root', '.npmrc', '.pnpmfile.cjs', '.yarnrc.yml', '.envrc'], projectSkillDirs: [{ path: ['.agents', 'skills'] }, { path: ['.dsh', 'skills'], flatMarkdown: true }, { path: ['.dsh', 'skills'] }], dshHomeSkills: 'skills', agentsHomeSkills: 'skills' }));
@@ -212,5 +212,36 @@ describe('规格 043 AC13 index-plugins', () => {
     } finally {
       rmSync(ws, { recursive: true, force: true });
     }
+  });
+});
+
+const payload = (dir: string, files: unknown) => {
+  const p = join(dir, 'payload.json');
+  writeFileSync(p, JSON.stringify(files));
+  return p;
+};
+const b64 = (t: string) => Buffer.from(t).toString('base64');
+
+describe('规格 053 seed：已安装插件的文件写入新的创作工作区目录', () => {
+  it('writes the files into a new directory (parents created), refuses an existing target', () => {
+    const { ws, outside } = tree({});
+    const p = payload(outside, [{ path: 'package.json', base64: b64('{"name":"x","version":"1.0.1"}') }, { path: 'locale/zh.json', base64: b64('{}') }]);
+    expect(seed(p, ws, 't/s/m/authoring/x-modified')).toEqual({ written: 2, bytes: 32 });
+    expect(readFileSync(join(ws, 't/s/m/authoring/x-modified/locale/zh.json'), 'utf8')).toBe('{}');
+    expect(() => seed(p, ws, 't/s/m/authoring/x-modified')).toThrow('target-exists');
+  });
+
+  it('never follows a link on the way and refuses bad paths', () => {
+    const { ws, outside } = tree({});
+    mkdirSync(join(ws, 'a'), { recursive: true });
+    symlinkSync(outside, join(ws, 'a', 'link'));
+    const p = payload(outside, [{ path: 'f.txt', base64: b64('x') }]);
+    expect(() => seed(p, ws, 'a/link/new')).toThrow('target-invalid');
+    expect(existsSync(join(outside, 'new'))).toBe(false);
+    expect(() => seed(p, ws, 'a/../b')).toThrow('target-invalid');
+    expect(() => seed(payload(outside, [{ path: '../escape', base64: b64('x') }]), ws, 'a/c')).toThrow('path-invalid');
+    expect(() => seed(payload(outside, [{ path: '/abs', base64: b64('x') }]), ws, 'a/d')).toThrow('path-invalid');
+    expect(() => seed(payload(outside, []), ws, 'a/e')).toThrow('payload-invalid');
+    expect(() => seed(payload(outside, [{ path: 'big', base64: Buffer.alloc(1024 * 1024 + 1).toString('base64') }]), ws, 'a/f')).toThrow('file-too-large');
   });
 });

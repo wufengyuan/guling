@@ -3,7 +3,7 @@
 // `index-skills`, the launcher-owned roots /roots/dsh-home and /roots/agents-home read-only. No network, no secret.
 // lstat only, never following a link; explicit-stack iteration (no recursion); path segments checked one by one.
 // Output: one JSON object on stdout (`export`: a ustar stream). Any exception exits non-zero with a reason code.
-// Usage: node wsops.ts quarantine | index-skills <cwd> | read-skill <cwd> <name> | export | reset
+// Usage: node wsops.ts quarantine | index-skills <cwd> | read-skill <cwd> <name> | export | reset | seed <target>
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 
@@ -535,6 +535,78 @@ export function indexPlugins(root: string, bundleKey: readonly string[]): { plug
   return { plugins, skipped, partial: partial || skipped > 0 };
 }
 
+/**
+ * Spec 053 ("修改此插件"): writes the files the launcher staged in `payloadPath` (JSON `[{ path, base64 }]`, from an
+ * installed archive the server read and checked) into a NEW directory `target` (workspace-relative) of `wsRoot`. Every
+ * existing segment must be a real directory (never a link); the last segment must not exist; files are created
+ * exclusively without following links. Limits: ≤ 300 files, ≤ 1 MiB each, ≤ 16 MiB in all, depth ≤ 16.
+ */
+export function seed(payloadPath: string, wsRoot: string, target: string): { written: number; bytes: number } {
+  const segs = target.split('/');
+  if (segs.length === 0 || segs.length > 32 || segs.some(badSegment)) throw new WsError('target-invalid');
+  const st = lst(payloadPath);
+  if (st === undefined || !st.isFile() || st.size > 24 * 1024 * 1024) throw new WsError('payload-invalid');
+  const raw = JSON.parse(readWholeText(payloadPath)) as unknown;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 300) throw new WsError('payload-invalid');
+  const files = raw.map((f) => {
+    const o = f as { path?: unknown; base64?: unknown };
+    if (typeof o.path !== 'string' || typeof o.base64 !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(o.base64)) throw new WsError('payload-invalid');
+    const parts = o.path.split('/');
+    if (parts.length > 16 || parts.some(badSegment)) throw new WsError('path-invalid');
+    const data = Buffer.from(o.base64, 'base64');
+    if (data.length > 1024 * 1024) throw new WsError('file-too-large');
+    return { parts, data };
+  });
+  if (files.reduce((n, f) => n + f.data.length, 0) > 16 * 1024 * 1024) throw new WsError('payload-too-large');
+  // The target directory: existing parents must be real directories; the last one is created here (refused if present).
+  let cur = wsRoot;
+  for (const [i, s] of segs.entries()) {
+    cur = join(cur, s);
+    const t = lst(cur);
+    if (i === segs.length - 1) {
+      if (t !== undefined) throw new WsError('target-exists');
+      mkdirSync(cur, { mode: 0o755 });
+    } else if (t === undefined) mkdirSync(cur, { mode: 0o755 });
+    else if (!t.isDirectory() || t.isSymbolicLink()) throw new WsError('target-invalid');
+  }
+  const root = cur;
+  let bytes = 0;
+  for (const f of files) {
+    let dir = root;
+    for (const d of f.parts.slice(0, -1)) {
+      dir = join(dir, d);
+      const t = lst(dir);
+      if (t === undefined) mkdirSync(dir, { mode: 0o755 });
+      else if (!t.isDirectory() || t.isSymbolicLink()) throw new WsError('path-invalid');
+    }
+    const fd = openSync(join(dir, f.parts.at(-1)!), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
+    try {
+      writeFileSync(fd, f.data);
+    } finally {
+      closeSync(fd);
+    }
+    bytes += f.data.length;
+  }
+  return { written: files.length, bytes };
+}
+
+function readWholeText(path: string): string {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const size = fstatSync(fd).size;
+    const buf = Buffer.alloc(size);
+    let off = 0;
+    while (off < size) {
+      const n = readSync(fd, buf, off, size - off, off);
+      if (n === 0) break;
+      off += n;
+    }
+    return buf.subarray(0, off).toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 const isMain = process.argv[1] !== undefined && import.meta.url === new URL(`file://${process.argv[1]}`).href;
 if (isMain) {
   const [op, arg] = process.argv.slice(2);
@@ -543,6 +615,7 @@ if (isMain) {
     else if (op === 'read-skill') process.stdout.write(JSON.stringify(readSkillBody(arg ?? '', process.argv[4] ?? '', { ws: '/ws', presets: '/presets' }, parseWorkspaceShape(process.env.WSOPS_SHAPE))));
     else if (op === 'index-skills') process.stdout.write(JSON.stringify(indexSkills(arg ?? '', { ws: '/ws', presets: '/presets', dshHome: '/roots/dsh-home', agentsHome: '/roots/agents-home' }, parseWorkspaceShape(process.env.WSOPS_SHAPE))));
     else if (op === 'reset') process.stdout.write(JSON.stringify(reset(['/ws', '/presets'])));
+    else if (op === 'seed') process.stdout.write(JSON.stringify(seed('/seed/payload.json', '/ws', arg ?? '')));
     else if (op === 'index-plugins') {
       const shape = JSON.parse(process.env.PACK_SHAPE ?? '') as { bundleKey?: unknown };
       if (!Array.isArray(shape.bundleKey) || !shape.bundleKey.every((k) => typeof k === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(k))) throw new WsError('bad-shape');

@@ -142,7 +142,7 @@ export function InstallDialog({ entry, mine, spaceId, open, onClose }: { entry: 
   );
 }
 
-export function PluginDetail({ source, entryId, spaceId, onBack, canInstallData = false, canOpen, onOpen }: {
+export function PluginDetail({ source, entryId, spaceId, onBack, canInstallData = false, canOpen, onOpen, onModify }: {
   source: 'platform' | 'tenant';
   entryId: string;
   spaceId: string;
@@ -151,6 +151,8 @@ export function PluginDetail({ source, entryId, spaceId, onBack, canInstallData 
   /** Spec 051: whether the session's instance has this plugin's app (root package name); `onOpen` opens it on the right. */
   canOpen?: (packageName: string) => boolean;
   onOpen?: (packageName: string, title: string) => void;
+  /** Spec 053: "修改此插件" (an installed plugin, with a personal session to take the installed version from). */
+  onModify?: (packageName: string) => void;
 }) {
   const qc = useQueryClient();
   const detail = useQuery({ queryKey: ['market-entry', source, entryId], queryFn: () => market.entry(source, entryId) });
@@ -212,6 +214,13 @@ export function PluginDetail({ source, entryId, spaceId, onBack, canInstallData 
           <Button type="primary" size="large" onClick={() => onOpen(e.packageName, installed.title ?? e.title)} data-testid="detail-open">
             {T.open}
           </Button>
+        ) : null}
+        {installed !== undefined && onModify !== undefined && e.kind !== 'data' ? (
+          <Tooltip title="在创作会话中基于已安装的版本修改（不是你创作的插件，提交后成为新条目「基于此插件修改」）">
+            <Button size="large" onClick={() => onModify(e.packageName)} data-testid="detail-modify">
+              修改此插件
+            </Button>
+          </Tooltip>
         ) : null}
       </div>
 

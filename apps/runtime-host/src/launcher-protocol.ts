@@ -97,6 +97,8 @@ export type LauncherRequest =
   | { rid: number; op: 'workspace'; id: string; wsop: 'quarantine' | 'index-skills' | 'export' | 'reset' | 'read-skill' | 'index-plugins'; cwd?: string; name?: string }
   // Spec 043 AC7: pack one workspace directory of an authoring instance (the host process runs its author-view relay).
   | { rid: number; op: 'authoring-pack'; id: string; dir: string; limits: { files: number; bytes: number } }
+  // Spec 053: write an installed plugin's files (read and checked by the server) into a new authoring workspace directory.
+  | { rid: number; op: 'workspace-seed'; id: string; target: string; files: { path: string; base64: string }[] }
   | { rid: number; op: 'drop-generations'; id: string; keep: number }
   // Spec 041 AC13: approved builds of a freshly prepared generation (before its verify).
   | { rid: number; op: 'build'; id: string; generation: number; exec: PrepExec; packages: BuildPackage[] }
@@ -428,6 +430,19 @@ export function parseLauncherRequest(v: unknown): LauncherRequest {
       const dir = str(o.dir, PACK_DIR, 512, 'dir');
       if (dir.split('/').some((x) => x === '' || x === '.' || x === '..' || Buffer.byteLength(x) > 255) || dir.split('/').length > 32) invalid('dir');
       return { rid, op: 'authoring-pack', id: str(o.id, INSTANCE_ID, 63, 'id'), dir, limits: { files: int(l.files, 1, 5000, 'limits.files'), bytes: int(l.bytes, 1, 16 * 1024 * 1024, 'limits.bytes') } };
+    }
+    case 'workspace-seed': {
+      const o = exactKeys(v, ['rid', 'op', 'id', 'target', 'files']);
+      const target = str(o.target, PACK_DIR, 512, 'target');
+      if (target.split('/').some((x) => x === '' || x === '.' || x === '..' || Buffer.byteLength(x) > 255) || target.split('/').length > 32) invalid('target');
+      if (!Array.isArray(o.files) || o.files.length === 0 || o.files.length > 300) invalid('files');
+      const files = (o.files as unknown[]).map((f) => {
+        const x = exactKeys(f, ['path', 'base64'], [], 'file');
+        const path = str(x.path, PACK_DIR, 1024, 'file path');
+        if (path.split('/').some((s) => s === '' || s === '.' || s === '..' || Buffer.byteLength(s) > 255) || path.split('/').length > 16) invalid('file path');
+        return { path, base64: str(x.base64, /^[A-Za-z0-9+/]*={0,2}$/, 1_398_104, 'file content') };
+      });
+      return { rid, op: 'workspace-seed', id: str(o.id, INSTANCE_ID, 63, 'id'), target, files };
     }
     case 'drop-generations': {
       const o = exactKeys(v, ['rid', 'op', 'id', 'keep']);

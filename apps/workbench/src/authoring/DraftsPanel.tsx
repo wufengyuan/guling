@@ -9,6 +9,7 @@ import { ApiError } from '../api/client.ts';
 import { market } from '../api/market.ts';
 import { zh } from '../i18n/zh.ts';
 import { DraftFailure, SubmitDialog } from './SubmitDialog.tsx';
+import type { ForkInfo } from '../events/types.ts';
 
 const T = zh.authoring;
 const STATE_COLOR: Record<string, string> = { packing: 'processing', scanning: 'processing', ready: 'green', rejected: 'red', submitted: 'blue', discarded: 'default' };
@@ -35,7 +36,7 @@ export function primaryDrafts<T extends { path: string; state: string }>(drafts:
   return { rows, hidden: drafts.length - rows.length };
 }
 
-export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggestedPath }: { sessionId: string; spaceId: string; updates?: ReadonlyMap<string, { state: string; codes?: string[]; seq: number }>; closedReason?: string; suggestedPath?: string }) {
+export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggestedPath, fork }: { sessionId: string; spaceId: string; updates?: ReadonlyMap<string, { state: string; codes?: string[]; seq: number }>; closedReason?: string; suggestedPath?: string; fork?: ForkInfo }) {
   const qc = useQueryClient();
   // Refetch whenever a draft event arrives (the latest event seq is part of the key).
   const latest = Math.max(0, ...[...(updates?.values() ?? [])].map((u) => u.seq));
@@ -231,7 +232,7 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggest
           ))
         )}
       </div>
-      {submitting ? <SubmitDialog open sessionId={sessionId} spaceId={spaceId} onClose={() => (setSubmitting(false), void qc.invalidateQueries({ queryKey: ['authoring-submissions'] }))} {...(updates === undefined ? {} : { updates })} /> : null}
+      {submitting ? <SubmitDialog open sessionId={sessionId} spaceId={spaceId} onClose={() => (setSubmitting(false), void qc.invalidateQueries({ queryKey: ['authoring-submissions'] }))} {...(updates === undefined ? {} : { updates })} {...(fork === undefined ? {} : { fork })} /> : null}
     </div>
   );
 }

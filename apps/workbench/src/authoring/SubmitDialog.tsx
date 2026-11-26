@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { authoring, codeText, type Draft } from '../api/authoring.ts';
 import { ApiError } from '../api/client.ts';
 import { zh } from '../i18n/zh.ts';
+import type { ForkInfo } from '../events/types.ts';
 
 const T = zh.authoring;
 const STEP: Record<string, number> = { packing: 0, scanning: 1, ready: 2, submitted: 3 };
@@ -31,14 +32,16 @@ export function DraftFailure({ d, testId = 'draft-failure' }: { d: Pick<Draft, '
   );
 }
 
-export function SubmitDialog({ open, sessionId, spaceId, onClose, updates, pollMs = 1500 }: { open: boolean; sessionId: string; spaceId: string; onClose(): void; updates?: ReadonlyMap<string, { state: string; codes?: string[] }>; pollMs?: number }) {
+export function SubmitDialog({ open, sessionId, spaceId, onClose, updates, pollMs = 1500, fork }: { open: boolean; sessionId: string; spaceId: string; onClose(): void; updates?: ReadonlyMap<string, { state: string; codes?: string[] }>; pollMs?: number; fork?: ForkInfo }) {
   const dirs = useQuery({ queryKey: ['authoring-dirs', sessionId], queryFn: () => authoring.pluginDirs(sessionId), enabled: open });
   const candidates = useQuery({ queryKey: ['authoring-reviewers', spaceId], queryFn: () => authoring.reviewerCandidates(spaceId), enabled: open });
-  const [path, setPath] = useState<string>();
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
+  // Spec 053: a draft opened with "修改此插件" is pre-filled — the same entry (new version) or "基于 X 修改" (a new entry).
+  const forked = fork?.state === 'ready' ? fork : undefined;
+  const [path, setPath] = useState<string | undefined>(forked?.path);
+  const [title, setTitle] = useState(forked === undefined ? '' : forked.mode === 'derived' ? `${forked.basedOn.title}（修改版）`.slice(0, 60) : forked.basedOn.title.slice(0, 60));
+  const [description, setDescription] = useState(forked?.mode === 'derived' ? `基于「${forked.basedOn.title}」${forked.basedOn.version} 修改。`.slice(0, 300) : '');
   const [categories, setCategories] = useState<string[]>([]);
-  const [labels, setLabels] = useState<string[]>([]);
+  const [labels, setLabels] = useState<string[]>(forked?.mode === 'derived' ? [`基于 ${forked.basedOn.title} 修改`.slice(0, 32)] : []);
   const [reviewer, setReviewer] = useState<string>();
   const [error, setError] = useState<string>();
   const [draft, setDraft] = useState<Draft>();
@@ -78,6 +81,9 @@ export function SubmitDialog({ open, sessionId, spaceId, onClose, updates, pollM
     <Modal open={open} title={T.submitTitle} onCancel={onClose} onOk={() => void submit()} okText={T.submitOk} cancelText={zh.cancel} okButtonProps={{ 'data-testid': 'submit-ok', loading: busy, disabled: draft !== undefined } as never} width={560} destroyOnHidden>
       <Space direction="vertical" style={{ width: '100%' }}>
         <Alert type="info" showIcon title={<span data-testid="submit-notice">{T.submitNotice}</span>} />
+        {forked !== undefined ? (
+          <Alert type="success" showIcon data-testid="submit-fork" title={forked.mode === 'derived' ? `基于「${forked.basedOn.title}」${forked.basedOn.version} 修改：提交后成为新条目（包名 ${forked.name}，版本 ${forked.version}），条目注明出处` : `「${forked.basedOn.title}」的新版本 ${forked.version}（原 ${forked.basedOn.version}）`} />
+        ) : null}
         <Select
           aria-label={T.submitDir}
           placeholder={T.submitDir}
